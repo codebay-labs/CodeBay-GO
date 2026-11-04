@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -345,6 +346,18 @@ func (a *App) groupRow(c *ui.Context, group railGroup) {
 	})
 	if len(group.projects) == 1 {
 		a.projectRowMenu(row, group.projects[0])
+	} else {
+		row.PopoverMenu(func(m *ui.Menu) {
+			if m.Item(fmt.Sprintf("移出列表（%d 个项目）", len(group.projects))).Chosen() {
+				a.removeGroup(group)
+			}
+			if m.Item("在文件管理器中显示").Chosen() {
+				for _, project := range group.projects {
+					a.revealProject(project)
+					break
+				}
+			}
+		})
 	}
 	if row.Clicked() {
 		a.expanded[group.key] = !open
@@ -384,4 +397,32 @@ func (a *App) groupSessions(c *ui.Context, group railGroup) {
 	for _, item := range all {
 		a.sessionRow(c, item.project, item.session)
 	}
+}
+
+// removeGroup removes every project the group holds, so a workspace row cannot
+// come back just because one of its members was left behind.
+func (a *App) removeGroup(group railGroup) {
+	a.post(func() {
+		for _, project := range group.projects {
+			if err := a.projectsStore.Remove(project.ID); err != nil {
+				a.err = err.Error()
+				return
+			}
+			if a.index != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				_ = a.index.DeleteProject(ctx, project.ID)
+				cancel()
+			}
+			delete(a.expanded, project.ID)
+			delete(a.sessions, project.ID)
+		}
+		delete(a.expanded, group.key)
+		a.reload()
+		if _, ok := a.project(a.activeProject); !ok {
+			a.activeProject = ""
+			if len(a.projectList) > 0 {
+				a.activeProject = a.projectList[0].ID
+			}
+		}
+	})
 }

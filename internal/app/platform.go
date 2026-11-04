@@ -39,9 +39,12 @@ type menuActions struct {
 
 // trayActions are the handlers of the tray menu.
 type trayActions struct {
-	showWindow func()
-	selectTab  func(id string)
-	quit       func()
+	showWindow     func()
+	selectTab      func(id string)
+	toggleFloating func()
+	floatingLabel  string
+	floatingNote   string
+	quit           func()
 }
 
 // SetupPlatform installs the menu bar, the tray and close-to-tray. Call it
@@ -57,6 +60,7 @@ func (a *App) SetupPlatform() {
 	mygo.App.SetMenu(mygo.NewMenu(a.menuBar()))
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		platform.quitting = true
+		a.teardownFloating()
 		a.runs.CloseAll()
 	})
 	a.win.OnClose(func(e *mygo.CloseEvent) {
@@ -75,6 +79,7 @@ func (a *App) SetupPlatform() {
 	// TODO(macOS): the bundle registers "codebay" only when mygo.config.ts
 	// lists it in urlSchemes, which this repo does not have yet.
 	_ = mygo.App.RegisterURLScheme("codebay")
+	a.setupFloating()
 	a.installTray()
 	go a.watchSessions()
 }
@@ -199,18 +204,25 @@ func (a *App) installTray() {
 		return
 	}
 	platform.tray = tray
-	platform.menuSig = traySignature(tabs, a.activeTab)
+	platform.menuSig = traySignature(tabs, a.activeTab) + "|" + a.floatingSignature()
 	tray.OnClick(a.showWindow)
 }
 
 func (a *App) trayMenu(tabs []*Tab) []*mygo.MenuItem {
+	label := "显示悬浮窗"
+	if a.floatingOpen {
+		label = "隐藏悬浮窗"
+	}
 	return trayMenuTemplate(trayTabs(tabs, a.activeTab), trayActions{
 		showWindow: a.showWindow,
 		selectTab: func(id string) {
 			a.activeTab = id
 			a.showWindow()
 		},
-		quit: a.Quit,
+		toggleFloating: a.toggleFloating,
+		floatingLabel:  label,
+		floatingNote:   a.floatingTrayNote(),
+		quit:           a.Quit,
 	})
 }
 
@@ -227,8 +239,18 @@ func trayTabs(tabs []*Tab, activeID string) []trayTab {
 func trayMenuTemplate(tabs []trayTab, act trayActions) []*mygo.MenuItem {
 	items := []*mygo.MenuItem{
 		{Label: "显示窗口", Click: click(act.showWindow)},
-		mygo.Separator(),
 	}
+	if act.toggleFloating != nil {
+		label := act.floatingLabel
+		if label == "" {
+			label = "显示悬浮窗"
+		}
+		items = append(items, &mygo.MenuItem{Label: label, Click: click(act.toggleFloating)})
+		if act.floatingNote != "" {
+			items = append(items, &mygo.MenuItem{Label: act.floatingNote, Disabled: true})
+		}
+	}
+	items = append(items, mygo.Separator())
 	if len(tabs) == 0 {
 		items = append(items, &mygo.MenuItem{Label: "没有打开的会话", Disabled: true})
 	} else {
@@ -307,6 +329,8 @@ func (a *App) syncPlatform() {
 	if platform.quitting {
 		return
 	}
+	// The panel follows the active tab; this poll is when it hears a switch.
+	a.applyFloatingPlan(followPlan(floating.plan, a.activeTab))
 	tabs := a.runs.List()
 	for _, tab := range tabs {
 		exited, code := tab.Exited()
@@ -321,7 +345,7 @@ func (a *App) syncPlatform() {
 		// TODO: attention signals should notify through this seam once wired.
 		go notify("会话异常退出", fmt.Sprintf("%s 退出码 %d", trayLabel(tab), code))
 	}
-	sig := traySignature(tabs, a.activeTab)
+	sig := traySignature(tabs, a.activeTab) + "|" + a.floatingSignature()
 	if sig == platform.menuSig {
 		return
 	}

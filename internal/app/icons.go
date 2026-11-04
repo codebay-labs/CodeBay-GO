@@ -102,5 +102,3 @@ func AgentMark(c *ui.Context, kind string, size float32, color ui.Color) ui.Elem
 	}
 	return ui.Box(c).Width(size).Height(size).Radius(size / 4).Background(color)
 }
-
-var _ = iconOnce

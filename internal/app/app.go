@@ -394,6 +394,9 @@ func (a *App) ExpandForRender(name string) bool {
 	return false
 }
 
+// SetDockFaceForRender picks a dock face, for the headless harness.
+func (a *App) SetDockFaceForRender(face int) { a.dockFace = face }
+
 // OpenFindForRender shows the terminal find bar, for the headless harness.
 func (a *App) OpenFindForRender(query string) {
 	a.findOpen = true

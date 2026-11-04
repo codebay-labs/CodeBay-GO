@@ -205,17 +205,31 @@ func settingsAgentInstalls(values map[string]any) map[string]string {
 
 func (a *App) settingsFloatingPage(c *ui.Context, writeErr *string) {
 	p := a.palette
-	settingsTitle(c, p, "悬浮窗", "悬浮窗口尚未接入，热键与透明度先按 settings.json 读写")
-	keyCode := settingsInt(a.settingsValues, -1, "floating", "hotkey", "keyCode")
+	settingsTitle(c, p, "悬浮窗", "全局热键呼出的置顶会话窗口")
+	keyCode := settingsInt(a.settingsValues, floatingDefaultKeyCode, "floating", "hotkey", "keyCode")
+	modifiers := settingsInt(a.settingsValues, floatingDefaultModifiers, "floating", "hotkey", "modifiers")
 	hotkey := "未设置"
-	if keyCode >= 0 {
-		hotkey = settingsHotkeyLabel(keyCode, settingsInt(a.settingsValues, 0, "floating", "hotkey", "modifiers"))
+	if keyCode > 0 {
+		hotkey = floatingHotkeyLabel(keyCode, modifiers)
+	}
+	statusColor := p.Faint
+	if floating.hotkey.problem != "" {
+		statusColor = p.Red
 	}
 	ui.Form(c, func() {
-		a.settingsToggle(c, "启用悬浮窗", "", []string{"floating", "isEnabled"}, true, writeErr)
+		enabled := settingsBool(a.settingsValues, true, "floating", "isEnabled")
+		ui.Field(c, "启用悬浮窗", func() {
+			if ui.Switch(c, &enabled).Changed() {
+				a.settingsWrite(c, settingsPatch([]string{"floating", "isEnabled"}, enabled), writeErr)
+				a.reregisterFloatingHotkey()
+			}
+		})
 		ui.Field(c, "热键", func() {
-			ui.Text(c, hotkey).FontSize(12).TextColor(p.Ink).Selectable()
-		}).Description("热键录制会在悬浮窗接入时提供")
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, hotkey).FontSize(12).TextColor(p.Ink).Selectable()
+				ui.Text(c, a.floatingStatusText()).FontSize(10).TextColor(statusColor).Selectable()
+			})
+		}).Description("在 settings.json 的 floating.hotkey 中修改（Carbon 键码与修饰位），重启后生效")
 		a.settingsStepper(c, "窗口不透明度", "", []string{"floating", "sheetOpacity"},
 			0.4, 0.1, 1, 0.05, 100, "%.0f%%", writeErr)
 		a.settingsStepper(c, "终端不透明度", "", []string{"floating", "glassOpacity"},

@@ -55,14 +55,16 @@ func (a *App) railLightsRow(c *ui.Context) {
 // railNavigation is the two actions under the lights: new session and search.
 func (a *App) railNavigation(c *ui.Context) {
 	p := a.palette
-	navRow := func(glyph, label, hint string, run func()) {
+	navRow := func(icon, label, hint string, run func()) {
 		row := ui.Row(c).Height(navRowHeight).Padding(0, 12).Gap(iconTextGap + 2).
 			Radius(itemRadius).AlignItems(ui.Center)
 		if row.Hovered() {
 			row.Background(p.Hover)
 		}
 		row.Children(func() {
-			ui.Text(c, glyph).FontSize(14).TextColor(p.Muted).Width(18).TextAlign(ui.Center)
+			if svg := Chrome(icon); svg != nil {
+				ui.Icon(c, svg).Size(16, 16).TextColor(p.Muted)
+			}
 			ui.Text(c, label).FontSize(13).TextColor(p.Ink).Grow(1)
 			if hint != "" {
 				ui.Text(c, hint).FontSize(11).TextColor(p.Faint)
@@ -72,12 +74,12 @@ func (a *App) railNavigation(c *ui.Context) {
 			run()
 		}
 	}
-	navRow("＋", "新建会话", "", func() {
+	navRow("pencil", "新建会话", "", func() {
 		if pr, ok := a.project(a.activeProject); ok {
 			a.newSession(pr, "")
 		}
 	})
-	navRow("⌕", "搜索", "⌘K", func() {
+	navRow("search", "搜索", "⌘K", func() {
 		a.paletteOpen = true
 		a.paletteIndex = 0
 	})
@@ -88,8 +90,30 @@ func (a *App) railSectionHeader(c *ui.Context) {
 	p := a.palette
 	ui.Row(c).Height(railSectionHeight).Padding(14, 12, 4, 12).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, "项目").FontSize(10).LetterSpacing(0.6).TextColor(p.Faint).Grow(1)
-		if len(a.projectList) > 0 {
-			ui.Text(c, fmt.Sprint(len(a.projectList))).FontSize(10).TextColor(p.Faint)
+		if svg := Chrome("folder-plus"); svg != nil {
+			plus := ui.Button(c, "").Width(20).Height(20).Radius(5).Label("添加项目")
+			if plus.Hovered() {
+				plus.Background(p.Hover)
+			}
+			plus.Children(func() { ui.Icon(c, svg).Size(14, 14).TextColor(p.Faint) })
+			if plus.Clicked() {
+				a.pickProject()
+			}
+		}
+		if svg := Chrome("ellipsis"); svg != nil {
+			more := ui.Button(c, "").Width(20).Height(20).Radius(5).Label("更多")
+			if more.Hovered() {
+				more.Background(p.Hover)
+			}
+			more.Children(func() { ui.Icon(c, svg).Size(14, 14).TextColor(p.Faint) })
+			more.PopoverMenuButton(func(m *ui.Menu) {
+				if m.Item("重新扫描全部项目").Chosen() {
+					a.rescan()
+				}
+				if m.Item("添加项目…").Chosen() {
+					a.pickProject()
+				}
+			})
 		}
 	})
 }
@@ -191,7 +215,13 @@ func (a *App) railFooter(c *ui.Context) {
 	p := a.palette
 	ui.Box(c).Height(1).Background(p.Hairline)
 	ui.Row(c).Height(bottomBarHeight+8).Padding(0, 10).Gap(4).AlignItems(ui.Center).Children(func() {
-		if ui.Button(c, "⚙").Width(bottomButtonSize).Height(bottomButtonSize).Label("设置").Clicked() {
+		gear := ui.Button(c, "").Width(bottomButtonSize).Height(bottomButtonSize).Label("设置")
+		gear.Children(func() {
+			if svg := Chrome("gear"); svg != nil {
+				ui.Icon(c, svg).Size(15, 15).TextColor(p.Muted)
+			}
+		})
+		if gear.Clicked() {
 			a.settingsOpen = true
 		}
 		settings := ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(0, 4)
@@ -206,7 +236,17 @@ func (a *App) railFooter(c *ui.Context) {
 		}
 		a.railFooterActions(c)
 		ui.Spacer(c)
-		if ui.Button(c, "☾").Width(bottomButtonSize).Height(bottomButtonSize).Label("切换外观").Clicked() {
+		appearanceIcon := "moon"
+		if a.palette.Dark {
+			appearanceIcon = "sun"
+		}
+		appearance := ui.Button(c, "").Width(bottomButtonSize).Height(bottomButtonSize).Label("切换外观")
+		appearance.Children(func() {
+			if svg := Chrome(appearanceIcon); svg != nil {
+				ui.Icon(c, svg).Size(15, 15).TextColor(p.Muted)
+			}
+		})
+		if appearance.Clicked() {
 			a.toggleAppearance()
 		}
 	})

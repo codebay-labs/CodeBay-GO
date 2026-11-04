@@ -17,13 +17,13 @@ import (
 
 var dockFaces = []string{"树", "文件", "Git", "shell", "分支"}
 
-// dockFaceIcons are the drawings each face wears, from the vendored set.
+// dockFaceIcons are the chrome icons each face wears.
 var dockFaceIcons = []string{
-	"default_folder_opened",
-	"file_type_text",
-	"file_type_git",
-	"file_type_shell",
-	"file_type_git",
+	"stack",
+	"folder",
+	"git-branch",
+	"terminal",
+	"git-branch",
 }
 
 // dockUI is the dock's own state: its forms, its last message and the branch
@@ -69,11 +69,13 @@ func (a *App) dockFaceButton(c *ui.Context) {
 	button := ui.Button(c, "").Padding(2, 8).Height(toolButtonSize).Radius(8)
 	button.Children(func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			if icon := loadIcon(dockFaceIcons[a.dockFace]); icon != nil {
+			if icon := Chrome(dockFaceIcons[a.dockFace]); icon != nil {
 				ui.Icon(c, icon).Size(14, 14).TextColor(p.Muted)
 			}
 			ui.Text(c, dockFaces[a.dockFace]).FontSize(12).TextColor(p.Muted)
-			ui.Text(c, "⌄").FontSize(9).TextColor(p.Faint)
+			if svg := Chrome("chevron-down"); svg != nil {
+				ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
+			}
 		})
 	})
 	button.PopoverMenuButton(func(m *ui.Menu) {

@@ -9,7 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-//go:embed assets/fileicons/*.svg assets/agents/*.svg
+//go:embed assets/fileicons/*.svg assets/agents/*.svg assets/uiicons/*.svg
 var iconFS embed.FS
 
 var iconCache sync.Map // resource name -> *ui.SVG
@@ -25,6 +25,23 @@ var iconNameOverrides = map[string]string{
 	"build.gradle.kts": "gradle",
 	"pom.xml":          "maven",
 	"build.sbt":        "sbt",
+}
+
+// Chrome is one of the app's own line icons, by name.
+func Chrome(name string) *ui.SVG {
+	if cached, ok := iconCache.Load("ui:" + name); ok {
+		return cached.(*ui.SVG)
+	}
+	data, err := iconFS.ReadFile("assets/uiicons/" + name + ".svg")
+	if err != nil {
+		return nil
+	}
+	svg, err := ui.ParseSVG(data)
+	if err != nil {
+		return nil
+	}
+	iconCache.Store("ui:"+name, svg)
+	return svg
 }
 
 func loadIcon(resource string) *ui.SVG {
@@ -101,4 +118,22 @@ func AgentMark(c *ui.Context, kind string, size float32, color ui.Color) ui.Elem
 		return ui.Icon(c, svg).Size(size, size).TextColor(color)
 	}
 	return ui.Box(c).Width(size).Height(size).Radius(size / 4).Background(color)
+}
+
+// iconButton is a square tool button wearing one of the app's line icons.
+func (a *App) iconButton(c *ui.Context, name, label string, run func()) ui.Element {
+	p := a.palette
+	button := ui.Button(c, "").Width(toolButtonSize).Height(toolButtonSize).Radius(6).Label(label)
+	if button.Hovered() {
+		button.Background(p.Hover)
+	}
+	button.Children(func() {
+		if svg := Chrome(name); svg != nil {
+			ui.Icon(c, svg).Size(15, 15).TextColor(p.Muted)
+		}
+	})
+	if button.Clicked() && run != nil {
+		run()
+	}
+	return button
 }

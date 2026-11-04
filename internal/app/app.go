@@ -51,6 +51,8 @@ type App struct {
 	activeTab string
 
 	dockFace       int
+	railCollapsed  bool
+	dockCollapsed  bool
 	railWidth      float32
 	draft          string
 	draftAgent     string

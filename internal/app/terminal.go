@@ -117,7 +117,9 @@ func (a *App) terminalFooter(c *ui.Context, tab *Tab) {
 	}
 	ui.Box(c).Height(1).Background(p.Hairline)
 	ui.Row(c).Height(statusBarHeight).Padding(0, 14).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "↑").FontSize(10).TextColor(p.Faint)
+		if svg := Chrome("folder"); svg != nil {
+			ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
+		}
 		ui.Text(c, project.Name).FontSize(11).TextColor(p.Muted)
 		ui.Text(c, "·").FontSize(11).TextColor(p.Faint)
 		ui.Text(c, shorten(path)).FontSize(11).TextColor(p.Faint).MaxLines(1).Ellipsis("…")
@@ -126,7 +128,10 @@ func (a *App) terminalFooter(c *ui.Context, tab *Tab) {
 			ui.Text(c, fmt.Sprintf("%d×%d", cols, rows)).FontSize(10).TextColor(p.Faint)
 		}
 		if branch != "" {
-			ui.Text(c, "⎇ "+branch).FontSize(10).TextColor(p.Faint)
+			if svg := Chrome("git-branch"); svg != nil {
+				ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
+			}
+			ui.Text(c, branch).FontSize(10).TextColor(p.Faint)
 		}
 	})
 }
@@ -141,18 +146,20 @@ func (a *App) tabStrip(c *ui.Context) {
 				}
 			})
 		})
-		if ui.Button(c, "⟳").Width(toolButtonSize).Height(toolButtonSize).Label("重新扫描会话").Clicked() {
+		a.iconButton(c, "sidebar", "切换左栏", func() { a.railCollapsed = !a.railCollapsed })
+		a.iconButton(c, "plus", "新建标签", func() {
+			if pr, ok := a.project(a.activeProject); ok {
+				a.newSession(pr, "")
+			}
+		})
+		a.iconButton(c, "refresh", "重新扫描会话", func() {
 			if pr, ok := a.project(a.activeProject); ok {
 				a.scanProject(pr)
 				a.loadSessions(pr.ID)
 				a.status = "正在重新扫描 " + pr.Name
 			}
-		}
-		if ui.Button(c, "＋").Width(toolButtonSize).Height(toolButtonSize).Label("新建标签").Clicked() {
-			if pr, ok := a.project(a.activeProject); ok {
-				a.newSession(pr, "")
-			}
-		}
+		})
+		a.iconButton(c, "panels", "切换右栏", func() { a.dockCollapsed = !a.dockCollapsed })
 	})
 }
 
@@ -178,8 +185,8 @@ func (a *App) tabItem(c *ui.Context, tab *Tab, number int) {
 			title = tab.AgentName
 		}
 		ui.Text(c, fmt.Sprintf("%s %d", title, number)).FontSize(12).TextColor(p.Ink).Grow(1).Ellipsis("…")
-		if close := ui.Text(c, "×"); close.FontSize(12).TextColor(p.Faint).Width(14).Hovered() {
-			close.TextColor(p.Ink)
+		if svg := Chrome("x"); svg != nil {
+			ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
 		}
 		// The close mark is a text element; hit testing via a small button is
 		// cheaper than a custom widget for now.
@@ -254,18 +261,29 @@ func (a *App) emptyState(c *ui.Context) {
 					} else {
 						ui.Spacer(c)
 					}
-					rewrite := "✨"
-					if a.rewriteBusy {
-						rewrite = "…"
-					}
-					if ui.Button(c, rewrite).Width(toolButtonSize).Height(toolButtonSize).
+					rewrite := ui.Button(c, "").Width(toolButtonSize).Height(toolButtonSize).
 						Label("让 AI 把这段话改写成给 Agent 的提示").
-						Disabled(a.rewriteBusy).Clicked() {
+						Disabled(a.rewriteBusy)
+					rewrite.Children(func() {
+						if svg := Chrome("sparkles"); svg != nil {
+							ui.Icon(c, svg).Size(15, 15).TextColor(p.Muted)
+						}
+					})
+					if rewrite.Clicked() {
 						a.rewriteDraft()
 					}
 					empty := strings.TrimSpace(a.draft) == ""
-					send := ui.Button(c, "↑").Width(sendButtonSize).Height(sendButtonSize).
+					send := ui.Button(c, "").Width(sendButtonSize).Height(sendButtonSize).
 						Radius(sendButtonSize / 2).Label("开始会话")
+					send.Children(func() {
+						if svg := Chrome("arrow-up"); svg != nil {
+							color := p.Surface
+							if strings.TrimSpace(a.draft) == "" {
+								color = p.Faint
+							}
+							ui.Icon(c, svg).Size(14, 14).TextColor(color)
+						}
+					})
 					if empty {
 						send.Background(p.Chip).TextColor(p.Faint).Disabled(true)
 					} else {
@@ -281,6 +299,13 @@ func (a *App) emptyState(c *ui.Context) {
 			if !ok {
 				return
 			}
+			ui.Row(c).MaxWidth(composerMaxWidth).FillWidth().Gap(6).AlignItems(ui.Center).
+				Padding(4, 2).Children(func() {
+				if svg := Chrome("folder"); svg != nil {
+					ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
+				}
+				ui.Text(c, "本地").FontSize(11).TextColor(p.Muted)
+			})
 			recent := a.sessionsOf(project.ID)
 			if len(recent) == 0 {
 				return
@@ -445,9 +470,13 @@ func (a *App) workspacePicker(c *ui.Context) {
 			button.Background(p.Hover)
 		}
 		button.Children(func() {
-			ui.Text(c, "⊞").FontSize(12).TextColor(p.Muted)
+			if svg := Chrome("panels"); svg != nil {
+				ui.Icon(c, svg).Size(13, 13).TextColor(p.Muted)
+			}
 			ui.Text(c, label).FontSize(12).TextColor(p.Muted)
-			ui.Text(c, "⌄").FontSize(9).TextColor(p.Faint)
+			if svg := Chrome("chevron-down"); svg != nil {
+				ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
+			}
 		})
 		button.PopoverMenuButton(func(m *ui.Menu) {
 			if m.Item("主工作区").Checked(a.draftWorkspace == "").Chosen() {
@@ -473,9 +502,13 @@ func (a *App) workspacePicker(c *ui.Context) {
 				count.Background(p.Hover)
 			}
 			count.Children(func() {
-				ui.Text(c, "🗀").FontSize(11).TextColor(p.Muted)
+				if svg := Chrome("folder"); svg != nil {
+					ui.Icon(c, svg).Size(13, 13).TextColor(p.Muted)
+				}
 				ui.Text(c, fmt.Sprintf("%d 个仓库", len(data.worktrees))).FontSize(12).TextColor(p.Muted)
-				ui.Text(c, "⌄").FontSize(9).TextColor(p.Faint)
+				if svg := Chrome("chevron-down"); svg != nil {
+					ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
+				}
 			})
 			count.PopoverMenuButton(func(m *ui.Menu) {
 				for _, wt := range data.worktrees {

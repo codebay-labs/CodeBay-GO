@@ -12,10 +12,7 @@ import (
 //go:embed assets/fileicons/*.svg assets/agents/*.svg
 var iconFS embed.FS
 
-var (
-	iconCache sync.Map // resource name -> *ui.SVG
-	iconOnce  sync.Once
-)
+var iconCache sync.Map // resource name -> *ui.SVG
 
 // iconNameOverrides covers build files whose type is their own name and which
 // upstream only knows as an extension (".makefile"), as the old app resolved

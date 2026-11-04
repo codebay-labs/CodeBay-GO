@@ -189,6 +189,9 @@ func (a *App) reload() {
 		}
 	}
 	a.palette = PaletteFor(a.appearance, false)
+	if warning := legacyDaemonWarning(); warning != "" {
+		a.status = warning
+	}
 
 	list, err := a.projectsStore.Load()
 	if err != nil {

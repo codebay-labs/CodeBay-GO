@@ -70,7 +70,7 @@ func (a *App) dockView(c *ui.Context) {
 		Padding(0, 10, 10, 10).Gap(8).Children(func() {
 		ui.Row(c).Height(topBarHeight).Gap(2).AlignItems(ui.Center).Children(func() {
 			for i, name := range dockFaces {
-				pill := ui.Button(c, name).FontSize(10).Padding(0, 2).Grow(1).MinWidth(0).Height(controlSize)
+				pill := ui.Button(c, name).FontSize(11).Padding(0, 2).Basis(0).Grow(1).MinWidth(0).Height(toolButtonSize)
 				if i == a.dockFace {
 					pill.Background(p.Chip).TextColor(p.Ink)
 				}

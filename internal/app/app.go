@@ -448,6 +448,12 @@ func (a *App) ExpandForRender(name string) bool {
 // SetDockFaceForRender picks a dock face, for the headless harness.
 func (a *App) SetDockFaceForRender(face int) { a.dockFace = face }
 
+// ForceDarkForRender pins the dark palette, for the headless harness.
+func (a *App) ForceDarkForRender() {
+	a.appearance = "dark"
+	a.palette = Dark()
+}
+
 // OpenFileForRender opens one project file in the reader, for the headless harness.
 func (a *App) OpenFileForRender(path string) { a.openPreview(a.activeProject, path) }
 

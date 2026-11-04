@@ -225,15 +225,19 @@ func (a *App) emptyState(c *ui.Context) {
 				Padding(16).Gap(8).Radius(composerRadius).Background(p.Surface).
 				Border(1, p.Hairline).Shadow(0, 2, 10, 0, hexaAlpha(ui.RGB(0, 0, 0), 0.08))
 			card.Children(func() {
-				a.agentPicker(c)
+				a.workspacePicker(c)
 				input := ui.TextInput(c, &a.draft).Placeholder("让 Agent 做点什么…").
 					FontSize(14).FillWidth()
 				if input.Submitted() {
 					a.startDraft()
 				}
-				a.workspacePicker(c)
 				ui.Spacer(c)
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					a.composerAgentButton(c)
+					if ui.Button(c, "＋").Width(toolButtonSize).Height(toolButtonSize).
+						Label("添加附件").Clicked() {
+						a.status = "附件将在后续接入"
+					}
 					note := a.status
 					if a.rewriteNote != "" {
 						note = a.rewriteNote
@@ -300,6 +304,62 @@ func (a *App) recentRow(c *ui.Context, project projects.Project, session agentse
 	if row.Clicked() {
 		a.openSession(project, session)
 	}
+}
+
+// composerAgentButton is the agent the composer will start, with a menu of the
+// built-in ones and the user's own definitions.
+func (a *App) composerAgentButton(c *ui.Context) {
+	p := a.palette
+	button := ui.Button(c, "").Padding(2, 6).Height(toolButtonSize).Radius(8)
+	button.Children(func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			AgentMark(c, a.draftAgentKind(), 14, agentColor(p, agentsession.AgentKind(a.draftAgentKind())))
+			ui.Text(c, a.draftAgentName()).FontSize(12).TextColor(p.Muted)
+			ui.Text(c, "⌄").FontSize(9).TextColor(p.Faint)
+		})
+	})
+	button.PopoverMenuButton(func(m *ui.Menu) {
+		for _, kind := range launch.BuiltinKinds() {
+			agent, err := launch.Builtin(kind)
+			if err != nil {
+				continue
+			}
+			if m.Item(agent.Name).Checked(a.draftAgent == string(kind)).Chosen() {
+				a.draftAgent = string(kind)
+			}
+		}
+		if custom := a.customAgents(); len(custom) > 0 {
+			m.Separator()
+			for _, definition := range custom {
+				kind := customAgentKind(definition.ID)
+				if m.Item(definition.Name).Checked(a.draftAgent == kind).Chosen() {
+					a.draftAgent = kind
+				}
+			}
+		}
+	})
+}
+
+// draftAgentKind is the composer's agent, defaulting to Claude Code.
+func (a *App) draftAgentKind() string {
+	if a.draftAgent == "" {
+		return string(launch.Claude)
+	}
+	return a.draftAgent
+}
+
+// draftAgentName is the display name of the composer's agent.
+func (a *App) draftAgentName() string {
+	kind := a.draftAgentKind()
+	if id, ok := strings.CutPrefix(kind, "custom:"); ok {
+		if definition, found := a.customAgentFor(id); found {
+			return definition.Name
+		}
+	}
+	if agent, err := launch.Builtin(launch.Kind(kind)); err == nil {
+		return agent.Name
+	}
+	return kind
 }
 
 // agentPicker is the composer's row of the six built-in agents.

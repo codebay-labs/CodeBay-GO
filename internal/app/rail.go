@@ -283,26 +283,50 @@ type railGroup struct {
 	projects []projects.Project
 }
 
-// railGroups folds the project list into its groups, keeping the list's order.
+// railGroups folds the project list into one row per workspace: a project that
+// sits on a group's own directory is that group's checkout, not a second row.
 func (a *App) railGroups() []railGroup {
-	groups := make([]railGroup, 0, len(a.projectList))
-	index := map[string]int{}
+	type acc struct {
+		group railGroup
+		self  *projects.Project
+	}
+	order := make([]string, 0, len(a.projectList))
+	byKey := map[string]*acc{}
 	for _, project := range a.projectList {
-		key := "p:" + project.ID
-		name := project.Name
-		path := project.Path
-		if project.GroupPath != nil && strings.TrimSpace(*project.GroupPath) != "" {
-			key = "g:" + filepath.Clean(*project.GroupPath)
-			name = filepath.Base(filepath.Clean(*project.GroupPath))
-			path = filepath.Clean(*project.GroupPath)
-		}
-		if at, ok := index[key]; ok {
-			groups[at].projects = append(groups[at].projects, project)
+		if project.GroupPath == nil || strings.TrimSpace(*project.GroupPath) == "" {
 			continue
 		}
-		index[key] = len(groups)
-		groups = append(groups, railGroup{key: key, name: name, path: path,
-			projects: []projects.Project{project}})
+		path := filepath.Clean(*project.GroupPath)
+		key := "g:" + path
+		if _, ok := byKey[key]; !ok {
+			byKey[key] = &acc{group: railGroup{key: key, name: filepath.Base(path), path: path}}
+			order = append(order, key)
+		}
+		byKey[key].group.projects = append(byKey[key].group.projects, project)
+	}
+	for i := range a.projectList {
+		project := a.projectList[i]
+		if project.GroupPath != nil && strings.TrimSpace(*project.GroupPath) != "" {
+			continue
+		}
+		key := "g:" + filepath.Clean(project.Path)
+		if found, ok := byKey[key]; ok {
+			found.self = &project
+			continue
+		}
+		own := "p:" + project.ID
+		byKey[own] = &acc{group: railGroup{key: own, name: project.Name,
+			path: project.Path, projects: []projects.Project{project}}}
+		order = append(order, own)
+	}
+	groups := make([]railGroup, 0, len(order))
+	for _, key := range order {
+		found := byKey[key]
+		group := found.group
+		if found.self != nil {
+			group.projects = append([]projects.Project{*found.self}, group.projects...)
+		}
+		groups = append(groups, group)
 	}
 	return groups
 }

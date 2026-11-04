@@ -51,6 +51,8 @@ func main() {
 	state.ForceDarkForRender()
 	time.Sleep(400 * time.Millisecond)
 	write("/tmp/codebay-go-dark.png", ui.Render(state.View, 1280, 820, 2))
+	state.ClosePaletteForRender()
+	state.ForceLightForRender()
 	state.OpenSettingsPageForRender(5)
 	time.Sleep(500 * time.Millisecond)
 	write("/tmp/codebay-go-agents.png", ui.Render(state.View, 1280, 820, 2))

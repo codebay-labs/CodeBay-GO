@@ -448,6 +448,15 @@ func (a *App) ExpandForRender(name string) bool {
 // SetDockFaceForRender picks a dock face, for the headless harness.
 func (a *App) SetDockFaceForRender(face int) { a.dockFace = face }
 
+// ClosePaletteForRender closes the palette, for the headless harness.
+func (a *App) ClosePaletteForRender() { a.paletteOpen = false }
+
+// ForceLightForRender pins the light palette, for the headless harness.
+func (a *App) ForceLightForRender() {
+	a.appearance = "light"
+	a.palette = Light()
+}
+
 // ForceDarkForRender pins the dark palette, for the headless harness.
 func (a *App) ForceDarkForRender() {
 	a.appearance = "dark"

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
 
@@ -205,10 +206,22 @@ func (a *App) emptyState(c *ui.Context) {
 					a.startDraft()
 				}
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					if a.status != "" {
-						ui.Text(c, a.status).FontSize(11).TextColor(p.Faint).Grow(1)
+					note := a.status
+					if a.rewriteNote != "" {
+						note = a.rewriteNote
+					}
+					if note != "" {
+						ui.Text(c, note).FontSize(11).TextColor(p.Faint).Grow(1).MaxLines(2)
 					} else {
 						ui.Spacer(c)
+					}
+					label := "✨ 改写"
+					if a.rewriteBusy {
+						label = "改写中…"
+					}
+					if ui.Button(c, label).FontSize(11).Label("让 AI 把这段话改写成给 Agent 的提示").
+						Disabled(a.rewriteBusy).Clicked() {
+						a.rewriteDraft()
 					}
 					if ui.PrimaryButton(c, "开始会话").Clicked() {
 						a.startDraft()
@@ -319,6 +332,43 @@ func (a *App) workspacePicker(c *ui.Context) {
 			}
 		}
 	})
+}
+
+// rewriteDraft asks the configured model to turn the draft into a prompt.
+func (a *App) rewriteDraft() {
+	if strings.TrimSpace(a.draft) == "" {
+		a.rewriteNote = "先写点要改写的话"
+		return
+	}
+	project, _ := a.project(a.activeProject)
+	directory := project.Path
+	if a.draftWorkspace != "" {
+		directory = a.draftWorkspace
+	}
+	a.rewriteBusy = true
+	a.rewriteNote = "正在改写…"
+	draft := a.draft
+	go func() {
+		result, err := a.aiComplete(map[string]any{
+			"mode":      "rewrite",
+			"directory": directory,
+			"draft":     draft,
+			"settings":  a.aiSettings(),
+		}, 120*time.Second)
+		if err != nil {
+			a.post(func() { a.rewriteBusy = false; a.rewriteNote = "改写失败：" + err.Error() })
+			return
+		}
+		a.post(func() {
+			a.rewriteBusy = false
+			a.draft = strings.TrimSpace(result.Text)
+			if result.Truncated {
+				a.rewriteNote = "已改写（原稿过长，已截断）"
+			} else {
+				a.rewriteNote = "已改写，检查后开始"
+			}
+		})
+	}()
 }
 
 func (a *App) startDraft() {

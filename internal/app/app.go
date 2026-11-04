@@ -61,6 +61,8 @@ type App struct {
 	customDraft     string
 	customErr       string
 	customInfo      string
+	rewriteBusy     bool
+	rewriteNote     string
 	activeWorkspace string
 	panels          map[string]*panelData
 	scanned         map[string]bool

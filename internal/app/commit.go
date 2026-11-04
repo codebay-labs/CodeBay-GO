@@ -2,11 +2,9 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/ai"
-	"github.com/codebay-labs/codebay-go/internal/aiapi"
 	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/projects"
@@ -68,26 +66,17 @@ func (a *App) generateCommitMessage(project projects.Project) {
 	a.commitBusy = true
 	a.commitStatus = "正在生成…"
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
-		defer cancel()
-		params, err := json.Marshal(map[string]any{
+		result, err := a.aiComplete(map[string]any{
 			"mode":      "commit_message",
 			"directory": project.Path,
 			"settings":  a.aiSettings(),
-		})
-		if err != nil {
-			a.post(func() { a.commitBusy = false; a.commitStatus = err.Error() })
-			return
-		}
-		result, err := aiapi.New().Complete(ctx, params)
+		}, 120*time.Second)
 		if err != nil {
 			a.post(func() { a.commitBusy = false; a.commitStatus = "生成失败：" + err.Error() })
 			return
 		}
 		a.post(func() {
-			if text, ok := result.(interface{ GetText() string }); ok {
-				a.commitDraft = text.GetText()
-			}
+			a.commitDraft = result.Text
 			a.commitBusy = false
 			a.commitStatus = "已生成，检查后提交"
 		})

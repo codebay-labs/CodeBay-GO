@@ -146,7 +146,7 @@ func (a *App) tabStrip(c *ui.Context) {
 				}
 			})
 		})
-		a.iconButton(c, "sidebar", "切换左栏", func() { a.railCollapsed = !a.railCollapsed })
+		a.toggleButton(c, "sidebar", "切换左栏", a.railCollapsed, func() { a.railCollapsed = !a.railCollapsed })
 		a.iconButton(c, "plus", "新建标签", func() {
 			if pr, ok := a.project(a.activeProject); ok {
 				a.newSession(pr, "")
@@ -159,7 +159,7 @@ func (a *App) tabStrip(c *ui.Context) {
 				a.status = "正在重新扫描 " + pr.Name
 			}
 		})
-		a.iconButton(c, "panels", "切换右栏", func() { a.dockCollapsed = !a.dockCollapsed })
+		a.toggleButton(c, "panels", "切换右栏", a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
 	})
 }
 

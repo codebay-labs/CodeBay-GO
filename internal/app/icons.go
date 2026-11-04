@@ -137,3 +137,29 @@ func (a *App) iconButton(c *ui.Context, name, label string, run func()) ui.Eleme
 	}
 	return button
 }
+
+// toggleButton is an icon button that stays lit while its panel is hidden, so
+// the strip says which columns the window is showing.
+func (a *App) toggleButton(c *ui.Context, name, label string, on bool, run func()) ui.Element {
+	p := a.palette
+	button := ui.Button(c, "").Width(toolButtonSize).Height(toolButtonSize).Radius(6).Label(label)
+	switch {
+	case on:
+		button.Background(p.Chip)
+	case button.Hovered():
+		button.Background(p.Hover)
+	}
+	button.Children(func() {
+		color := p.Muted
+		if on {
+			color = p.Ink
+		}
+		if svg := Chrome(name); svg != nil {
+			ui.Icon(c, svg).Size(15, 15).TextColor(color)
+		}
+	})
+	if button.Clicked() && run != nil {
+		run()
+	}
+	return button
+}

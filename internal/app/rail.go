@@ -72,6 +72,7 @@ func (a *App) projectRow(c *ui.Context, project projects.Project) {
 	if row.Clicked() {
 		a.toggleProject(project.ID)
 	}
+	a.projectRowMenu(row, project)
 	if open {
 		a.sessionRows(c, project)
 	}
@@ -142,6 +143,7 @@ func (a *App) railFooter(c *ui.Context) {
 				a.palette = Dark()
 			}
 		}
+		a.railFooterActions(c)
 		ui.Text(c, fmt.Sprintf("%d 个项目", len(a.projectList))).FontSize(10).TextColor(p.Faint).Grow(1)
 	})
 }

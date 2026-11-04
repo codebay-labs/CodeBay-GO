@@ -1,24 +1,225 @@
 package app
 
-import "github.com/egoist/mygo/ui"
+import (
+	"fmt"
 
-// settingsOverlay draws the settings sheet over the window while settingsOpen.
-//
-// OWNER: settings workstream. Replace this file's body; keep the signature.
+	"github.com/egoist/mygo/ui"
+)
+
+// Sheet-only sizes, in DIPs; theme.go owns every shared token.
+// ponytail: move these to theme.go when another panel needs them.
+const (
+	settingsPanelWidth  float32 = 720
+	settingsPanelHeight float32 = 560
+	settingsNavWidth    float32 = 152
+	settingsPagePadding float32 = 18
+)
+
+// settingsOverlay opens the settings sheet: ⌘, toggles it, Escape closes it.
 func (a *App) settingsOverlay(c *ui.Context) {
-	if !a.settingsOpen {
+	if c.Shortcut(ui.Cmd, ui.KeyComma) {
+		a.settingsOpen = !a.settingsOpen
+	}
+	ui.Modal(c, &a.settingsOpen, func() {
+		a.settingsPanel(c)
+	})
+}
+
+// settingsLoadOnce reads settings.json the first time the sheet opens. The
+// Swift client may have written it since launch, so a fresh read is right.
+func (a *App) settingsLoadOnce() {
+	if a.settingsValues != nil {
 		return
 	}
-	ui.Overlay(c, func() {
-		ui.Column(c).Width(560).MaxHeight(560).Padding(20).Gap(12).Radius(12).
-			Background(a.palette.Surface).Border(1, a.palette.Edge).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "设置").FontSize(16).Bold().TextColor(a.palette.Ink).Grow(1)
-				if ui.Button(c, "关闭").Clicked() {
-					a.settingsOpen = false
-				}
+	doc, err := a.settingsStore.Load()
+	if err != nil {
+		a.err = err.Error()
+		a.settingsValues = map[string]any{}
+		return
+	}
+	a.settingsValues = doc.Values
+}
+
+// settingsWrite patches settings.json and shows a refused write in the footer.
+// Patch keeps unknown keys and refuses the migration markers, which stay the
+// client migration's business, never a form's.
+func (a *App) settingsWrite(c *ui.Context, patch map[string]any, writeErr *string) {
+	doc, err := a.settingsStore.Patch(patch)
+	if err != nil {
+		*writeErr = "保存失败：" + err.Error()
+		return
+	}
+	a.settingsValues = doc.Values
+	if appearance, ok := doc.Values["appearance"].(string); ok {
+		a.appearance = appearance
+	}
+	a.palette = PaletteFor(a.appearance, a.systemDark)
+	*writeErr = ""
+	c.Invalidate()
+}
+
+// settingsPanel is the sheet: a title bar, the page list beside the page, and
+// a footer that reports a refused write.
+func (a *App) settingsPanel(c *ui.Context) {
+	if c.Shortcut(ui.Cmd, ui.KeyComma) {
+		a.settingsOpen = false
+		return
+	}
+	a.settingsLoadOnce()
+	if a.settingsPage < 0 || a.settingsPage >= len(settingsPages) {
+		a.settingsPage = 0
+	}
+	p := a.palette
+	panel := ui.Column(c).Width(settingsPanelWidth).Height(settingsPanelHeight)
+	writeErr := ui.Local(panel, "settings-write-error", func() string { return "" })
+	panel.Children(func() {
+		ui.Row(c).Height(lightsRowHeight).Padding(0, 2).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "设置").FontSize(16).Bold().TextColor(p.Ink).Grow(1)
+			ui.Text(c, "⌘,").FontSize(11).TextColor(p.Faint)
+			if ui.Button(c, "完成").Clicked() {
+				a.settingsOpen = false
+			}
+		})
+		ui.Box(c).Height(1).Background(p.Separator)
+		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+			a.settingsNav(c)
+			ui.Box(c).Width(1).Background(p.Separator)
+			ui.Scroll(c).Grow(1).MinWidth(0).Padding(settingsPagePadding).Gap(10).Children(func() {
+				a.settingsPageBody(c, writeErr)
 			})
-			ui.Text(c, "设置面板正在迁移。").FontSize(12).TextColor(a.palette.Muted)
+		})
+		ui.Box(c).Height(1).Background(p.Separator)
+		ui.Row(c).Height(bottomBarHeight).Gap(8).AlignItems(ui.Center).Children(func() {
+			note, color := "改动立即写入 settings.json", p.Faint
+			if *writeErr != "" {
+				note, color = *writeErr, p.Red
+			}
+			ui.Text(c, note).FontSize(11).TextColor(color).Grow(1).SingleLine()
 		})
 	})
+}
+
+func (a *App) settingsNav(c *ui.Context) {
+	p := a.palette
+	ui.Column(c).Width(settingsNavWidth).Shrink(0).Padding(8, 8).Gap(1).Children(func() {
+		for i, page := range settingsPages {
+			row := ui.Row(c).Height(navRowHeight-4).Padding(0, 10).Radius(rowRadius).AlignItems(ui.Center)
+			switch {
+			case i == a.settingsPage:
+				row.Background(p.Selection)
+			case row.Hovered():
+				row.Background(p.Hover)
+			}
+			row.Children(func() {
+				ui.Text(c, page.title).FontSize(13).TextColor(p.Ink).Grow(1)
+			})
+			if row.Clicked() {
+				a.settingsPage = i
+			}
+		}
+	})
+}
+
+func (a *App) settingsPageBody(c *ui.Context, writeErr *string) {
+	switch settingsPages[a.settingsPage].key {
+	case "general":
+		a.settingsGeneralPage(c, writeErr)
+	case "appearance":
+		a.settingsAppearancePage(c, writeErr)
+	case "terminal":
+		a.settingsTerminalPage(c, writeErr)
+	case "notifications":
+		a.settingsNotificationsPage(c, writeErr)
+	case "ai":
+		a.settingsAIPage(c, writeErr)
+	case "agents":
+		a.settingsAgentsPage(c, writeErr)
+	case "floating":
+		a.settingsFloatingPage(c, writeErr)
+	case "about":
+		a.settingsAboutPage(c)
+	}
+}
+
+// settingsTitle heads one page with its name and a one-line summary.
+func settingsTitle(c *ui.Context, p Palette, title, detail string) {
+	ui.Column(c).Gap(2).Children(func() {
+		ui.Text(c, title).FontSize(15).Bold().TextColor(p.Ink)
+		if detail != "" {
+			ui.Text(c, detail).FontSize(11).TextColor(p.Muted)
+		}
+	})
+}
+
+func (a *App) settingsSelectField(c *ui.Context, label string, path []string, choices []settingsChoice, current string, encode func(string) any, writeErr *string) {
+	selected := settingsChoiceLabel(choices, current)
+	ui.Field(c, label, func() {
+		if !ui.Select(c, &selected, settingsChoiceLabels(choices)).Changed() {
+			return
+		}
+		value, ok := settingsChoiceValue(choices, selected)
+		if !ok {
+			return
+		}
+		a.settingsWrite(c, settingsPatch(path, encode(value)), writeErr)
+	})
+}
+
+func (a *App) settingsToggle(c *ui.Context, label, detail string, path []string, def bool, writeErr *string) {
+	value := settingsBool(a.settingsValues, def, path...)
+	field := ui.Field(c, label, func() {
+		if ui.Switch(c, &value).Changed() {
+			a.settingsWrite(c, settingsPatch(path, value), writeErr)
+		}
+	})
+	if detail != "" {
+		field.Description(detail)
+	}
+}
+
+func (a *App) settingsTextField(c *ui.Context, label, detail, placeholder string, path []string, removeEmpty bool, writeErr *string) {
+	value := settingsString(a.settingsValues, path...)
+	field := ui.Field(c, label, func() {
+		if !ui.TextInput(c, &value).Placeholder(placeholder).Changed() {
+			return
+		}
+		var stored any = value
+		if removeEmpty && value == "" {
+			stored = nil
+		}
+		a.settingsWrite(c, settingsPatch(path, stored), writeErr)
+	})
+	if detail != "" {
+		field.Description(detail)
+	}
+}
+
+func (a *App) settingsStepper(c *ui.Context, label, detail string, path []string, def, lo, hi, step, scale float64, format string, writeErr *string) {
+	value := settingsClamp(settingsFloat(a.settingsValues, def, path...), lo, hi)
+	field := ui.Field(c, label, func() {
+		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, fmt.Sprintf(format, value*scale)).FontSize(12).TextColor(a.palette.Muted).MinWidth(52)
+			if ui.Stepper(c, &value, lo, hi, step).Changed() {
+				a.settingsWrite(c, settingsPatch(path, value), writeErr)
+			}
+		})
+	})
+	if detail != "" {
+		field.Description(detail)
+	}
+}
+
+func (a *App) settingsIntStepper(c *ui.Context, label, detail string, path []string, def, lo, hi, step int, suffix string, writeErr *string) {
+	value := settingsClamp(float64(settingsInt(a.settingsValues, def, path...)), float64(lo), float64(hi))
+	field := ui.Field(c, label, func() {
+		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, fmt.Sprintf("%d%s", int(value), suffix)).FontSize(12).TextColor(a.palette.Muted).MinWidth(52)
+			if ui.Stepper(c, &value, float64(lo), float64(hi), float64(step)).Changed() {
+				a.settingsWrite(c, settingsPatch(path, int(value)), writeErr)
+			}
+		})
+	})
+	if detail != "" {
+		field.Description(detail)
+	}
 }

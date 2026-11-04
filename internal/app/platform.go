@@ -206,8 +206,11 @@ func (a *App) installTray() {
 func (a *App) trayMenu(tabs []*Tab) []*mygo.MenuItem {
 	return trayMenuTemplate(trayTabs(tabs, a.activeTab), trayActions{
 		showWindow: a.showWindow,
-		selectTab:  func(id string) { a.activeTab = id },
-		quit:       a.Quit,
+		selectTab: func(id string) {
+			a.activeTab = id
+			a.showWindow()
+		},
+		quit: a.Quit,
 	})
 }
 
@@ -294,12 +297,16 @@ func (a *App) watchSessions() {
 		if a.win == nil {
 			continue
 		}
-		a.post(a.syncPlatform)
+		// RunOnMain, not App.post: a tray refresh alone needs no redraw.
+		mygo.RunOnMain(a.syncPlatform)
 	}
 }
 
 // syncPlatform runs on the main thread: it reads the tab titles.
 func (a *App) syncPlatform() {
+	if platform.quitting {
+		return
+	}
 	tabs := a.runs.List()
 	for _, tab := range tabs {
 		exited, code := tab.Exited()
@@ -311,6 +318,7 @@ func (a *App) syncPlatform() {
 			continue
 		}
 		platform.notified[key] = true
+		// TODO: attention signals should notify through this seam once wired.
 		go notify("会话异常退出", fmt.Sprintf("%s 退出码 %d", trayLabel(tab), code))
 	}
 	sig := traySignature(tabs, a.activeTab)
@@ -394,7 +402,6 @@ func (a *App) openLink(raw string) {
 				if session.ID != id {
 					continue
 				}
-				session, project := session, project
 				a.post(func() { a.openSession(project, session) })
 				return
 			}

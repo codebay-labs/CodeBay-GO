@@ -56,6 +56,11 @@ type App struct {
 	panels          map[string]*panelData
 	scanned         map[string]bool
 
+	// Git commit box.
+	commitDraft  string
+	commitStatus string
+	commitBusy   bool
+
 	// Settings workstream.
 	settingsValues map[string]any
 	settingsPage   int
@@ -146,6 +151,7 @@ func (a *App) reload() {
 	if err != nil {
 		a.err = err.Error()
 	} else {
+		a.settingsValues = doc.Values
 		if v, ok := doc.Values["appearance"].(string); ok {
 			a.appearance = v
 		}

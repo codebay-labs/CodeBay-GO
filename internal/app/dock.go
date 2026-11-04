@@ -164,6 +164,32 @@ func (a *App) gitFace(c *ui.Context, project projects.Project, data *panelData) 
 			}
 		}
 	})
+	a.commitBox(c, project)
+}
+
+// commitBox is the dock's commit form: staged changes, a message, commit.
+func (a *App) commitBox(c *ui.Context, project projects.Project) {
+	p := a.palette
+	ui.Column(c).Gap(6).Padding(6, 0).Children(func() {
+		ui.Box(c).Height(1).Background(p.Separator)
+		ui.TextArea(c, &a.commitDraft).Placeholder("提交信息").Height(56).FontSize(12)
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			if a.commitBusy {
+				ui.Text(c, a.commitStatus).FontSize(10).TextColor(p.Faint).Grow(1)
+			} else {
+				ui.Text(c, a.commitStatus).FontSize(10).TextColor(p.Muted).Grow(1).MaxLines(2).Ellipsis("…")
+			}
+			if ui.Button(c, "暂存全部").FontSize(11).Clicked() {
+				a.stageAll(project)
+			}
+			if ui.Button(c, "✨").FontSize(11).Label("用 AI 生成提交信息").Clicked() {
+				a.generateCommitMessage(project)
+			}
+			if ui.PrimaryButton(c, "提交").FontSize(11).Clicked() {
+				a.commitIndex(project, strings.TrimSpace(a.commitDraft))
+			}
+		})
+	})
 }
 
 func (a *App) shellFace(c *ui.Context, project projects.Project) {

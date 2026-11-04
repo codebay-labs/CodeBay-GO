@@ -231,7 +231,9 @@ func (a *App) emptyState(c *ui.Context) {
 			ui.Text(c, greeting()+"，接着往下推。").FontSize(26).Bold().TextColor(p.Ink).PaddingY(6)
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, a.activeProjectName()).FontSize(17).TextColor(p.Muted)
-				ui.Text(c, "⌄").FontSize(12).TextColor(p.Faint)
+				if svg := Chrome("chevron-down"); svg != nil {
+					ui.Icon(c, svg).Size(13, 13).TextColor(p.Faint)
+				}
 			})
 			ui.Text(c, a.activeProjectPath()).FontSize(11).TextColor(p.Faint).PaddingY(2)
 
@@ -353,7 +355,9 @@ func (a *App) composerAgentButton(c *ui.Context) {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			AgentMark(c, a.draftAgentKind(), 14, agentColor(p, agentsession.AgentKind(a.draftAgentKind())))
 			ui.Text(c, a.draftAgentName()).FontSize(12).TextColor(p.Muted)
-			ui.Text(c, "⌄").FontSize(9).TextColor(p.Faint)
+			if svg := Chrome("chevron-down"); svg != nil {
+				ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
+			}
 		})
 	})
 	button.PopoverMenuButton(func(m *ui.Menu) {

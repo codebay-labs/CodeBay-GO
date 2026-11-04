@@ -47,10 +47,8 @@ func (a *App) railCard(c *ui.Context) {
 func (a *App) railLightsRow(c *ui.Context) {
 	ui.Row(c).Height(lightsRowHeight).Padding(0, 12).AlignItems(ui.Center).Children(func() {
 		ui.Spacer(c)
-		a.iconButton(c, "plus", "新建会话", func() {
-			if pr, ok := a.project(a.activeProject); ok {
-				a.newSession(pr, "")
-			}
+		a.chromeButton(c, "sidebar", toolButtonSize, "折叠左栏", false, func() {
+			a.railCollapsed = true
 		})
 	})
 }

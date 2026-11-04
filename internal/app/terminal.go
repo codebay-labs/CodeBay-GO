@@ -146,7 +146,9 @@ func (a *App) tabStrip(c *ui.Context) {
 				}
 			})
 		})
-		a.toggleButton(c, "sidebar", "切换左栏", !a.railCollapsed, func() { a.railCollapsed = !a.railCollapsed })
+		if a.railCollapsed {
+			a.toggleButton(c, "sidebar", "显示左栏", true, func() { a.railCollapsed = false })
+		}
 		a.iconButton(c, "plus", "新建标签", func() {
 			if pr, ok := a.project(a.activeProject); ok {
 				a.newSession(pr, "")

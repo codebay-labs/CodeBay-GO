@@ -92,6 +92,8 @@ type App struct {
 	floatingOpen bool
 	floatingWin  *mygo.Window
 
+	windowTitle string
+
 	status string
 	err    string
 }
@@ -423,6 +425,21 @@ func (a *App) OpenFirstFileForRender() bool {
 // OpenShellForRender opens a shell tab, for the headless render harness.
 func (a *App) OpenShellForRender(dir string) { a.openShell(dir) }
 
+// syncWindowTitle shows outstanding attention in the title bar.
+func (a *App) syncWindowTitle() {
+	if a.win == nil {
+		return
+	}
+	title := "CodeBay"
+	if count := a.runs.AttentionCount(); count > 0 {
+		title = fmt.Sprintf("(%d) CodeBay", count)
+	}
+	if title != a.windowTitle {
+		a.windowTitle = title
+		a.win.SetTitle(title)
+	}
+}
+
 // View builds the window.
 func (a *App) View(c *ui.Context) {
 	if a.appearance == "system" {
@@ -445,6 +462,8 @@ func (a *App) View(c *ui.Context) {
 	})
 	a.settingsOverlay(c)
 	a.paletteOverlay(c)
+	a.syncWindowTitle()
+
 	if a.err != "" {
 		ui.Overlay(c, func() {
 			ui.Row(c).Fill().Justify(ui.End).AlignItems(ui.End).Padding(16).Children(func() {

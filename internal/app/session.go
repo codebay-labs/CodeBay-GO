@@ -2,10 +2,13 @@ package app
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
+
+	"github.com/codebay-labs/codebay-go/internal/attention"
 
 	"github.com/codebay-labs/codebay-go/internal/launch"
 )
@@ -22,11 +25,20 @@ type Tab struct {
 	Prompt        string
 	StartedAt     time.Time
 
-	term     *terminal.Terminal
-	exited   bool
-	exitCode int
-	failure  string
+	term      *terminal.Terminal
+	exited    bool
+	exitCode  int
+	failure   string
+	activity  attention.Activity
+	attention bool
 }
+
+// NeedsAttention reports whether the agent's title says it is blocked on the
+// user.
+func (t *Tab) NeedsAttention() bool { return t.attention }
+
+// Activity is what the agent's title last reported.
+func (t *Tab) Activity() attention.Activity { return t.activity }
 
 // Exited reports whether the program ended, with its code.
 func (t *Tab) Exited() (bool, int) { return t.exited, t.exitCode }
@@ -96,7 +108,7 @@ func (s *Sessions) Open(spec launch.Spec, projectID, agentName, sessionID, promp
 	s.mu.Unlock()
 
 	opts.OnTitle = func(title string) {
-		s.update(func() { tab.Title = title })
+		s.update(func() { tab.adopt(title) })
 	}
 	opts.OnExit = func(code int) {
 		s.update(func() {
@@ -135,7 +147,7 @@ func (s *Sessions) OpenShell(dir string) (*Tab, error) {
 	s.tabs = append(s.tabs, tab)
 	s.mu.Unlock()
 
-	opts.OnTitle = func(title string) { s.update(func() { tab.Title = title }) }
+	opts.OnTitle = func(title string) { s.update(func() { tab.adopt(title) }) }
 	opts.OnExit = func(code int) {
 		s.update(func() {
 			tab.exited = true
@@ -149,6 +161,53 @@ func (s *Sessions) OpenShell(dir string) (*Tab, error) {
 	}
 	tab.term = term
 	return tab, nil
+}
+
+// adopt reads an agent's state out of its title, as attention.Adopt defines it.
+func (t *Tab) adopt(title string) {
+	t.Title = strings.TrimSpace(title)
+	agent := &attention.Agent{ShortName: agentShortName(t.AgentKind)}
+	adoption, ok := attention.Adopt(title, agent)
+	if !ok {
+		t.activity = attention.ActivityUnknown
+		t.attention = false
+		return
+	}
+	t.Title = adoption.Title
+	t.activity = adoption.Activity
+	t.attention = adoption.Activity == attention.ActivityWaiting
+}
+
+// agentShortName is the token an agent writes into its own title.
+func agentShortName(kind string) string {
+	switch kind {
+	case "claudeCode":
+		return "claude"
+	case "codex":
+		return "codex"
+	case "openCode":
+		return "opencode"
+	case "deepSeek":
+		return "deepseek"
+	case "omp":
+		return "omp"
+	case "pi":
+		return "pi"
+	}
+	return ""
+}
+
+// AttentionCount is how many live sessions are blocked on the user.
+func (s *Sessions) AttentionCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	count := 0
+	for _, tab := range s.tabs {
+		if tab.attention && !tab.exited {
+			count++
+		}
+	}
+	return count
 }
 
 // Close ends a tab's program and forgets it.

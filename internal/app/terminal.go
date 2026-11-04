@@ -81,7 +81,7 @@ func (a *App) tabItem(c *ui.Context, tab *Tab) {
 		row.Background(p.Hover)
 	}
 	row.Children(func() {
-		ui.Box(c).Width(6).Height(6).Radius(3).Background(agentColor(p, agentsession.AgentKind(tab.AgentKind)))
+		AgentMark(c, tab.AgentKind, 12, agentColor(p, agentsession.AgentKind(tab.AgentKind)))
 		title := strings.TrimSpace(tab.Title)
 		if title == "" {
 			title = tab.AgentName

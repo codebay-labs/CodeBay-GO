@@ -85,6 +85,13 @@ type App struct {
 	// Platform workstream.
 	platformReady bool
 
+	// Dock workstream (worktrees and branches).
+	dockState any
+
+	// Floating workstream.
+	floatingOpen bool
+	floatingWin  *mygo.Window
+
 	status string
 	err    string
 }

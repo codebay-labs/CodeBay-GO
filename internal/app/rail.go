@@ -59,9 +59,12 @@ func (a *App) projectRow(c *ui.Context, project projects.Project) {
 	}
 	row.Children(func() {
 		ui.Text(c, "›").FontSize(11).TextColor(p.Faint).Width(8)
-		ui.Box(c).Width(iconSlot).Height(iconSlot).Radius(5).Background(p.Chip).
-			Center().Children(func() {
-			ui.Text(c, strings.ToUpper(firstRune(project.Name))).FontSize(10).Bold().TextColor(p.Muted)
+		ui.Box(c).Width(iconSlot).Height(iconSlot).Center().Children(func() {
+			if folder := FileIcon(project.Path, true, false, p.Dark); folder != nil {
+				ui.Icon(c, folder).Size(15, 15).TextColor(p.Muted)
+			} else {
+				ui.Text(c, strings.ToUpper(firstRune(project.Name))).FontSize(10).Bold().TextColor(p.Muted)
+			}
 		})
 		ui.Text(c, project.Name).FontSize(13).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
 		count := len(a.sessions[project.ID])
@@ -120,7 +123,7 @@ func (a *App) sessionRow(c *ui.Context, project projects.Project, session agents
 		row.Background(p.Hover)
 	}
 	row.Children(func() {
-		ui.Box(c).Width(6).Height(6).Radius(3).Background(agentColor(p, session.Agent))
+		AgentMark(c, string(session.Agent), 13, agentColor(p, session.Agent))
 		ui.Text(c, title).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
 		ui.Text(c, relative(session.LastActiveAt)).FontSize(10).TextColor(p.Faint)
 	})

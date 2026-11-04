@@ -117,7 +117,7 @@ func (a *App) projectRow(c *ui.Context, project projects.Project) {
 			ui.Text(c, branch).Font("SF Mono").FontSize(10.5).TextColor(p.Faint).MaxLines(1)
 		}
 	})
-	row.ContextMenu(func(m *ui.Menu) { a.projectRowMenu(row, project) })
+	a.projectRowMenu(row, project)
 	if row.Clicked() {
 		a.toggleProject(project.ID)
 	}
@@ -204,6 +204,7 @@ func (a *App) railFooter(c *ui.Context) {
 		if settings.Clicked() {
 			a.settingsOpen = true
 		}
+		a.railFooterActions(c)
 		ui.Spacer(c)
 		if ui.Button(c, "☾").Width(bottomButtonSize).Height(bottomButtonSize).Label("切换外观").Clicked() {
 			a.toggleAppearance()

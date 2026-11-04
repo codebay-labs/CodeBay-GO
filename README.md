@@ -6,9 +6,13 @@ macOS / Windows / Linux 同一份代码。
 ## 跑起来
 
 ```sh
-export GOTOOLCHAIN=auto            # go.mod 要求 Go 1.27.3
-MYGO_GHOSTTY_VT=/path/libghostty-vt.dylib go run ./cmd/codebay
+make run        # 起应用（自动带上 GOTOOLCHAIN 与终端库路径）
+make test       # 全部测试
+make build      # 打包当前平台到 build/<os>-<arch>/
+make render     # 无窗口渲染截图到 /tmp/codebay-go-*.png
 ```
+
+没有 make 时等价于：`export GOTOOLCHAIN=auto; MYGO_GHOSTTY_VT=/path/libghostty-vt.dylib go run ./cmd/codebay`。
 
 没设置 `MYGO_GHOSTTY_VT` 时，插件会去 user cache（`~/Library/Caches/mygo/natives/<sha256>/`）
 找库，找不到会从 GitHub releases 下载。国内网络请先手动放好（见 `docs/ghostty.md`）。

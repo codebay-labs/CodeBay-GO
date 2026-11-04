@@ -1,0 +1,38 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+          - os: ubuntu-22.04
+          - os: windows-2022
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.3"
+          cache: true
+      - name: Test
+        shell: bash
+        run: |
+          go build ./...
+          go vet ./...
+          go test ./internal/...
+      - name: Package
+        shell: bash
+        env:
+          GOTOOLCHAIN: auto
+        run: go tool mygo build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: codebay-${{ matrix.os }}
+          path: build/

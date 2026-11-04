@@ -1,0 +1,39 @@
+package main
+
+import (
+	"image"
+	"image/png"
+	"log"
+	"os"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/codebay-labs/codebay-go/internal/app"
+)
+
+func main() {
+	state := app.New()
+	state.Reload()
+
+	// Give the dock's async reads a moment so the first frame is not "读取中".
+	time.Sleep(1200 * time.Millisecond)
+	state.Reload()
+
+	write("/tmp/codebay-go-empty.png", ui.Render(state.View, 1280, 820, 2))
+
+	state.OpenShellForRender("/tmp")
+	time.Sleep(600 * time.Millisecond)
+	write("/tmp/codebay-go-tab.png", ui.Render(state.View, 1280, 820, 2))
+}
+
+func write(path string, img interface{ Bounds() image.Rectangle }) {
+	f, err := os.Create(path)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, img.(*image.RGBA)); err != nil {
+		log.Fatal(err)
+	}
+}

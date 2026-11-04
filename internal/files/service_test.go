@@ -1,0 +1,164 @@
+package files
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+// project builds a directory with one git-visible file, one ignored file and one
+// hidden directory.
+func project(t *testing.T, withGit bool) string {
+	t.Helper()
+	root := t.TempDir()
+	write(t, filepath.Join(root, "README.md"), "# title\n")
+	write(t, filepath.Join(root, "src", "main.go"), "package main\n")
+	write(t, filepath.Join(root, ".gitignore"), "ignored.txt\n")
+	write(t, filepath.Join(root, "ignored.txt"), "ignored\n")
+	write(t, filepath.Join(root, ".hidden", "secret.txt"), "hidden\n")
+	if withGit {
+		runGit(t, root, "init", "-q")
+	}
+	return root
+}
+
+func write(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestListUsesGitignoreWhenGitAnswers(t *testing.T) {
+	root := project(t, true)
+	service := New()
+	if service.git == nil {
+		t.Skip("git not installed")
+	}
+	tree, err := service.List(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tree.Truncated {
+		t.Fatal("truncated on a tiny tree")
+	}
+	if contains(tree.Paths, "ignored.txt") {
+		t.Fatalf("gitignore not respected: %v", tree.Paths)
+	}
+	if !contains(tree.Paths, "README.md") || !contains(tree.Paths, "src/main.go") {
+		t.Fatalf("missing files: %v", tree.Paths)
+	}
+}
+
+func TestListFallsBackToWalking(t *testing.T) {
+	root := project(t, false)
+	service := &Service{}
+	tree, err := service.List(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if contains(tree.Paths, ".hidden/secret.txt") {
+		t.Fatalf("hidden directory leaked: %v", tree.Paths)
+	}
+	// Without git there is no ignore semantics: the fallback walk lists what is on
+	// disk, hidden entries aside, which is the same answer the Swift reader gives.
+	if !contains(tree.Paths, "ignored.txt") {
+		t.Fatalf("fallback should list every visible file: %v", tree.Paths)
+	}
+	if !contains(tree.Paths, "README.md") {
+		t.Fatalf("missing README: %v", tree.Paths)
+	}
+}
+
+func TestListRejectsAMissingDirectory(t *testing.T) {
+	service := &Service{}
+	if _, err := service.List(context.Background(), filepath.Join(t.TempDir(), "absent")); err == nil {
+		t.Fatal("expected an error")
+	}
+}
+
+func TestSearchMatchesNamesAndContents(t *testing.T) {
+	root := project(t, false)
+	service := &Service{}
+	matches, err := service.Search(context.Background(), root, "readme", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches.Name) != 1 || matches.Name[0] != "README.md" {
+		t.Fatalf("name matches %v", matches.Name)
+	}
+	matches, err = service.Search(context.Background(), root, "package main", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches.Content) != 1 || matches.Content[0] != "src/main.go" {
+		t.Fatalf("content matches %v", matches.Content)
+	}
+}
+
+func TestSearchEmptyQueryFindsNothing(t *testing.T) {
+	root := project(t, false)
+	matches, err := (&Service{}).Search(context.Background(), root, "   ", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches.Name)+len(matches.Content) != 0 {
+		t.Fatalf("matches %+v", matches)
+	}
+}
+
+func TestReadReturnsText(t *testing.T) {
+	root := project(t, false)
+	text, err := (&Service{}).Read(context.Background(), root, "README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text.Binary || text.Text != "# title\n" || text.Lines != 2 {
+		t.Fatalf("text %+v", text)
+	}
+}
+
+func TestReadFlagsBinary(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "blob.bin"), []byte{0x00, 0x01, 0x02}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	text, err := (&Service{}).Read(context.Background(), root, "blob.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !text.Binary || text.Text != "" {
+		t.Fatalf("binary not flagged: %+v", text)
+	}
+}
+
+func TestReadRefusesEscapingPaths(t *testing.T) {
+	root := project(t, false)
+	for _, path := range []string{"../outside.txt", "/etc/passwd", "src/../../outside"} {
+		if _, err := (&Service{}).Read(context.Background(), root, path); err == nil {
+			t.Fatalf("%q escaped the root", path)
+		}
+	}
+}
+
+func contains(paths []string, want string) bool {
+	for _, path := range paths {
+		if path == want {
+			return true
+		}
+	}
+	return false
+}
+
+func runGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v (%s)", args, err, out)
+	}
+}

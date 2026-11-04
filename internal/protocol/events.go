@@ -1,0 +1,37 @@
+package protocol
+
+// Event types pushed to subscribed clients. They are the control-plane mirror of
+// the data-plane TITLE/ATTENTION/EXIT frames: a client that only draws a list
+// does not have to attach to a PTY to learn who is waiting.
+const (
+	EventSessionCreated   = "session.created"
+	EventSessionTitle     = "session.title"
+	EventSessionAttention = "session.attention"
+	EventSessionExit      = "session.exit"
+)
+
+// SubscribeParams is the body of events.subscribe. An empty Kinds list means
+// every event: a browser client has no reason to enumerate them.
+type SubscribeParams struct {
+	Kinds []string `json:"kinds,omitempty"`
+}
+
+// SubscribeResult names what the subscription will carry, so a client can assert
+// it understood the server.
+type SubscribeResult struct {
+	Kinds []string `json:"kinds"`
+}
+
+// DescribeResult is the capability handshake. A client reads it before deciding
+// which panels it can draw; the method list is part of the contract, not an
+// implementation detail.
+type DescribeResult struct {
+	// Protocol is the terminal data-plane protocol version.
+	Protocol uint8 `json:"protocol"`
+	// Capabilities are coarse features: "rpc", "events", "terminal.data".
+	Capabilities []string `json:"capabilities"`
+	// Methods are every control-plane method this daemon answers.
+	Methods []string `json:"methods"`
+	// Events are every event type a client may subscribe to.
+	Events []string `json:"events"`
+}

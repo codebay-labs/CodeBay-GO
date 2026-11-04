@@ -1,0 +1,316 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/codebay-labs/codebay-go/internal/agentsession"
+	"github.com/codebay-labs/codebay-go/internal/indexdb"
+	"github.com/codebay-labs/codebay-go/internal/launch"
+	"github.com/codebay-labs/codebay-go/internal/paths"
+	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/settings"
+	"github.com/codebay-labs/codebay-go/internal/tabs"
+)
+
+// App is the whole window's state: the stores, what they hold, and what the
+// view shows of it.
+type App struct {
+	win *mygo.Window
+
+	palette    Palette
+	appearance string
+	systemDark bool
+
+	settingsStore *settings.Store
+	projectsStore *projects.Store
+	tabsStore     *tabs.Store
+	index         *indexdb.Store
+
+	projectList []projects.Project
+	sessions    map[string][]agentsession.AgentSession
+	expanded    map[string]bool
+	loading     map[string]bool
+
+	activeProject string
+	activeSession string
+
+	runs      *Sessions
+	activeTab string
+
+	dockFace        int
+	railWidth       float32
+	draft           string
+	activeWorkspace string
+	panels          map[string]*panelData
+
+	status string
+	err    string
+}
+
+// New builds the app state and reads what is on disk.
+func New() *App {
+	a := &App{
+		palette:       Light(),
+		appearance:    "system",
+		sessions:      map[string][]agentsession.AgentSession{},
+		expanded:      map[string]bool{},
+		loading:       map[string]bool{},
+		railWidth:     railWidth,
+		dockFace:      0,
+		panels:        map[string]*panelData{},
+		settingsStore: settings.Open(settings.DefaultPath()),
+		projectsStore: projects.Open(paths.ProjectsFile()),
+		tabsStore:     tabs.Open(paths.TerminalTabsFile()),
+	}
+	a.runs = NewSessions(a.post, a.terminalOptions)
+	return a
+}
+
+// post runs fn on the main thread, or at once when no window is attached yet.
+func (a *App) post(fn func()) {
+	if a.win != nil {
+		a.win.Update(fn)
+		return
+	}
+	fn()
+}
+
+// Attach binds the window and loads the stored data.
+func (a *App) Attach(win *mygo.Window) {
+	a.win = win
+	a.reload()
+}
+
+// Quit ends every session before the app leaves.
+func (a *App) Quit() {
+	if a.runs != nil {
+		a.runs.CloseAll()
+	}
+	mygo.App.Quit()
+}
+
+func (a *App) terminalOptions() terminal.Options {
+	return terminal.Options{
+		Font: terminal.Font{Size: 13},
+		OnBell: func() {
+			if a.win != nil {
+				a.win.Update(func() {})
+			}
+		},
+	}
+}
+
+// Reload reads settings, projects and the index.
+func (a *App) Reload() {
+	a.reload()
+}
+
+// reload reads settings, projects and the index.
+func (a *App) reload() {
+	doc, err := a.settingsStore.Load()
+	if err != nil {
+		a.err = err.Error()
+	} else {
+		if v, ok := doc.Values["appearance"].(string); ok {
+			a.appearance = v
+		}
+	}
+	a.palette = PaletteFor(a.appearance, false)
+
+	list, err := a.projectsStore.Load()
+	if err != nil {
+		a.err = err.Error()
+	}
+	sort.SliceStable(list, func(i, j int) bool {
+		return strings.ToLower(list[i].Name) < strings.ToLower(list[j].Name)
+	})
+	a.projectList = list
+
+	if a.index == nil {
+		store, err := indexdb.Open(paths.SessionIndex())
+		if err != nil {
+			a.err = err.Error()
+		} else {
+			a.index = store
+		}
+	}
+	if a.activeProject == "" && len(a.projectList) > 0 {
+		a.activeProject = a.projectList[0].ID
+	}
+}
+
+// sessionsOf returns the indexed sessions of a project, newest first.
+func (a *App) sessionsOf(projectID string) []agentsession.AgentSession {
+	return a.sessions[projectID]
+}
+
+// toggleProject expands or collapses a project and loads its sessions once.
+func (a *App) toggleProject(id string) {
+	a.activeProject = id
+	a.expanded[id] = !a.expanded[id]
+	if a.expanded[id] && a.sessions[id] == nil && !a.loading[id] {
+		a.loadSessions(id)
+	}
+}
+
+func (a *App) loadSessions(projectID string) {
+	if a.index == nil {
+		return
+	}
+	a.loading[projectID] = true
+	index := a.index
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		list, err := index.Load(ctx, projectID, nil, 400)
+		a.win.Update(func() {
+			a.loading[projectID] = false
+			if err != nil {
+				a.err = err.Error()
+				return
+			}
+			a.sessions[projectID] = list
+		})
+	}()
+}
+
+func (a *App) project(id string) (projects.Project, bool) {
+	for _, p := range a.projectList {
+		if p.ID == id {
+			return p, true
+		}
+	}
+	return projects.Project{}, false
+}
+
+// openSession resumes an indexed conversation in a new tab.
+func (a *App) openSession(p projects.Project, s agentsession.AgentSession) {
+	agent, err := launch.Builtin(launch.Kind(s.Agent))
+	if err != nil {
+		a.err = err.Error()
+		return
+	}
+	req := launch.Request{
+		Agent:   agent,
+		Project: launch.Project{Name: p.Name, Path: p.Path},
+	}
+	session := launch.Session{ID: s.ID, Title: s.Title}
+	if s.FileURL != nil {
+		session.FilePath = s.FileURL.Path()
+	}
+	spec, err := launch.Resume(req, session)
+	if err != nil {
+		a.err = err.Error()
+		return
+	}
+	a.startTab(p, spec, string(s.Agent), agent.Name, s.ID, "")
+}
+
+// newSession starts a fresh conversation for a project; an empty prompt opens
+// the CLI's own first screen.
+func (a *App) newSession(p projects.Project, prompt string) {
+	agent, err := launch.Builtin(launch.Claude)
+	if err != nil {
+		a.err = err.Error()
+		return
+	}
+	req := launch.Request{
+		Agent:   agent,
+		Project: launch.Project{Name: p.Name, Path: p.Path},
+	}
+	spec, err := launch.New(req, prompt)
+	if err != nil {
+		a.err = err.Error()
+		return
+	}
+	a.startTab(p, spec, string(agent.Kind), agent.Name, "", prompt)
+}
+
+func (a *App) startTab(p projects.Project, spec launch.Spec, kind, agentName, sessionID, prompt string) {
+	tab, err := a.runs.Open(spec, p.ID, agentName, sessionID, prompt)
+	if err != nil {
+		a.err = fmt.Sprintf("%s：%v", agentName, err)
+		return
+	}
+	tab.Title = fallback(sessionID, prompt, agentName)
+	a.activeTab = tab.ID
+	a.activeProject = p.ID
+	a.err = ""
+}
+
+func fallback(sessionID, prompt, agentName string) string {
+	if s := strings.TrimSpace(prompt); s != "" {
+		if i := strings.IndexByte(s, '\n'); i >= 0 {
+			s = s[:i]
+		}
+		if len(s) > 48 {
+			s = s[:48] + "…"
+		}
+		return s
+	}
+	if sessionID != "" {
+		if len(sessionID) > 8 {
+			return agentName + " · " + sessionID[:8]
+		}
+		return agentName + " · " + sessionID
+	}
+	return "新会话 · " + agentName
+}
+
+// openShell starts a login shell in dir, with no agent in front of it.
+func (a *App) openShell(dir string) {
+	tab, err := a.runs.OpenShell(dir)
+	if err != nil {
+		a.err = err.Error()
+		return
+	}
+	a.activeTab = tab.ID
+}
+
+// OpenShellForRender opens a shell tab, for the headless render harness.
+func (a *App) OpenShellForRender(dir string) { a.openShell(dir) }
+
+// View builds the window.
+func (a *App) View(c *ui.Context) {
+	c.SetTheme(a.palette.Theme())
+	ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
+		a.railView(c)
+		ui.Column(c).Grow(1).MinWidth(0).Background(a.palette.Surface).Children(func() {
+			a.terminalView(c)
+		})
+		a.dockView(c)
+	})
+	if a.err != "" {
+		ui.Overlay(c, func() {
+			ui.Row(c).Fill().Justify(ui.End).AlignItems(ui.End).Padding(16).Children(func() {
+				ui.Row(c).MaxWidth(520).Padding(10, 14).Radius(8).Background(a.palette.Raised).
+					Border(1, a.palette.Edge).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, a.err).TextColor(a.palette.Red).FontSize(12).Grow(1)
+					if ui.Button(c, "关闭").Clicked() {
+						a.err = ""
+					}
+				})
+			})
+		})
+	}
+}
+
+// dataDir is where user data lives, for the settings and reveal actions.
+func dataDir() string { return paths.DataDir() }
+
+func homeDir() string {
+	if h, err := os.UserHomeDir(); err == nil {
+		return h
+	}
+	return string(filepath.Separator)
+}

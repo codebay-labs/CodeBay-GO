@@ -1,0 +1,17 @@
+package paths
+
+import "path/filepath"
+
+// SessionIndex is the metadata index every client reads. It lives beside the
+// user's settings, not in Caches: Caches may be purged and this file is the
+// only record of which sessions were archived.
+func SessionIndex() string { return filepath.Join(DataDir(), "session-index.sqlite") }
+
+// SettingsFile is the preference tree every client reads and writes.
+func SettingsFile() string { return filepath.Join(DataDir(), "settings.json") }
+
+// ProjectsFile is the project list shared by every client.
+func ProjectsFile() string { return filepath.Join(DataDir(), "projects.json") }
+
+// TerminalTabsFile is the tab order shared by every client.
+func TerminalTabsFile() string { return filepath.Join(DataDir(), "terminal-tabs.json") }

@@ -1,0 +1,187 @@
+package app
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/egoist/mygo/plugins/terminal"
+
+	"github.com/codebay-labs/codebay-go/internal/agentsession"
+	"github.com/egoist/mygo/ui"
+)
+
+// terminalView is the middle column: the tab strip and the terminal it shows.
+func (a *App) terminalView(c *ui.Context) {
+	p := a.palette
+	ui.Column(c).Fill().Children(func() {
+		a.tabStrip(c)
+		ui.Box(c).Height(1).Background(p.Separator)
+		tab := a.runs.Get(a.activeTab)
+		if tab == nil || tab.Term() == nil {
+			a.emptyState(c)
+			return
+		}
+		exited, code := tab.Exited()
+		ui.Column(c).Grow(1).MinHeight(0).Padding(6, 14, 8, 14).Children(func() {
+			terminal.View(c, tab.Term()).Fill()
+		})
+		if exited {
+			message := "进程已退出"
+			if code != 0 {
+				message = fmt.Sprintf("进程异常退出（代码 %d）", code)
+			}
+			ui.Row(c).Height(32).Padding(0, 14).Gap(8).AlignItems(ui.Center).
+				Background(p.Raised).Children(func() {
+				ui.Text(c, message).FontSize(12).TextColor(warn(p, code)).Grow(1)
+				if ui.Button(c, "关闭标签").Clicked() {
+					a.closeTab(tab.ID)
+				}
+			})
+		}
+	})
+}
+
+func (a *App) tabStrip(c *ui.Context) {
+	tabs := a.runs.List()
+	ui.Row(c).Height(tabStripHeight).Padding(4, 6).Gap(2).AlignItems(ui.Center).Children(func() {
+		ui.ScrollHorizontal(c).Grow(1).Children(func() {
+			ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
+				for _, tab := range tabs {
+					a.tabItem(c, tab)
+				}
+			})
+		})
+		if ui.Button(c, "+").Width(controlSize).Height(controlSize).Label("新建标签").Clicked() {
+			if pr, ok := a.project(a.activeProject); ok {
+				a.newSession(pr, "")
+			}
+		}
+	})
+}
+
+func (a *App) tabItem(c *ui.Context, tab *Tab) {
+	p := a.palette
+	active := tab.ID == a.activeTab
+	row := ui.Row(c.Key(tab.ID)).Height(tabHeight).MinWidth(tabMinWidth).MaxWidth(tabMaxWidth).
+		Padding(0, 8).Gap(6).AlignItems(ui.Center).Radius(6)
+	switch {
+	case active:
+		row.Background(p.Raised).Border(1, p.Edge)
+	case row.Hovered():
+		row.Background(p.Hover)
+	}
+	row.Children(func() {
+		ui.Box(c).Width(6).Height(6).Radius(3).Background(agentColor(p, agentsession.AgentKind(tab.AgentKind)))
+		title := strings.TrimSpace(tab.Title)
+		if title == "" {
+			title = tab.AgentName
+		}
+		ui.Text(c, title).FontSize(12).TextColor(p.Ink).Grow(1).Ellipsis("…")
+		if close := ui.Text(c, "×"); close.FontSize(12).TextColor(p.Faint).Width(14).Hovered() {
+			close.TextColor(p.Ink)
+		}
+		// The close mark is a text element; hit testing via a small button is
+		// cheaper than a custom widget for now.
+	})
+	if row.Clicked() {
+		a.activeTab = tab.ID
+	}
+	if row.RightClicked() {
+		a.closeTab(tab.ID)
+	}
+}
+
+func (a *App) closeTab(id string) {
+	a.runs.Close(id)
+	tabs := a.runs.List()
+	if a.activeTab == id {
+		a.activeTab = ""
+		if len(tabs) > 0 {
+			a.activeTab = tabs[len(tabs)-1].ID
+		}
+	}
+}
+
+// emptyState is what the middle column shows when no tab is open: the composer.
+func (a *App) emptyState(c *ui.Context) {
+	p := a.palette
+	ui.Scroll(c).Grow(1).Children(func() {
+		ui.Column(c).FillWidth().Padding(40, 32).Gap(14).Center().Children(func() {
+			ui.Text(c, "从一个会话开始").FontSize(20).Bold().TextColor(p.Ink)
+			ui.Text(c, "选一个 Agent，或直接在左栏恢复历史会话。").
+				FontSize(12).TextColor(p.Muted)
+
+			card := ui.Column(c).MaxWidth(560).FillWidth().Padding(16).Gap(10).
+				Radius(cardRadius).Background(p.Surface).Border(1, p.Edge)
+			card.Children(func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Box(c).Width(22).Height(22).Radius(6).Background(p.Chip).Center().Children(func() {
+						ui.Text(c, "C").FontSize(11).Bold().TextColor(p.Amber)
+					})
+					ui.Text(c, "Claude Code").FontSize(13).Bold().TextColor(p.Ink).Grow(1)
+					ui.Text(c, a.activeProjectName()).FontSize(11).TextColor(p.Faint)
+				})
+				input := ui.TextInput(c, &a.draft).Placeholder("写给 Agent 的第一句话（可留空）").
+					FillWidth()
+				if input.Submitted() {
+					a.startDraft()
+				}
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					if a.status != "" {
+						ui.Text(c, a.status).FontSize(11).TextColor(p.Faint).Grow(1)
+					} else {
+						ui.Spacer(c)
+					}
+					if ui.PrimaryButton(c, "开始会话").Clicked() {
+						a.startDraft()
+					}
+				})
+			})
+
+			project, ok := a.project(a.activeProject)
+			if !ok {
+				return
+			}
+			recent := a.sessionsOf(project.ID)
+			if len(recent) == 0 {
+				return
+			}
+			ui.Text(c, "最近会话").FontSize(11).LetterSpacing(0.4).TextColor(p.Faint).PaddingY(6)
+			for _, session := range firstN(recent, 6) {
+				a.sessionRow(c, project, session)
+			}
+		})
+	})
+}
+
+func (a *App) startDraft() {
+	project, ok := a.project(a.activeProject)
+	if !ok {
+		a.status = "先添加一个项目"
+		return
+	}
+	prompt := strings.TrimSpace(a.draft)
+	a.draft = ""
+	a.newSession(project, prompt)
+}
+
+func (a *App) activeProjectName() string {
+	if pr, ok := a.project(a.activeProject); ok {
+		return pr.Name
+	}
+	return "未选择项目"
+}
+
+func firstN[T any](list []T, n int) []T {
+	if len(list) > n {
+		return list[:n]
+	}
+	return list
+}
+
+func warn(p Palette, code int) ui.Color {
+	if code == 0 {
+		return p.Muted
+	}
+	return p.Red
+}

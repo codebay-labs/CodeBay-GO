@@ -1,0 +1,96 @@
+{
+  "agentOptInMigrated" : true,
+  "agentSetupOffered" : true,
+  "agents" : [
+    "pi",
+    {
+      "executablePath" : "/Users/wu/.local/bin/pi",
+      "extraArguments" : [
+
+      ],
+      "isEnabled" : true,
+      "kind" : "pi",
+      "sessionsDirectoryOverride" : "/Users/wu/.pi/agent/sessions"
+    },
+    "claudeCode",
+    {
+      "extraArguments" : [
+
+      ],
+      "isEnabled" : false,
+      "kind" : "claudeCode"
+    }
+  ],
+  "ai" : {
+    "baseURL" : "https://api.deepseek.com/v1",
+    "maxTokens" : 1024,
+    "model" : "deepseek-flash",
+    "temperature" : 0.3
+  },
+  "appearance" : "light",
+  "autoScan" : true,
+  "autoScanDefaultDirectoryForNewProjects" : true,
+  "customAgents" : [
+
+  ],
+  "defaultSessionAgent" : "openCode",
+  "floating" : {
+    "appearsOn" : "mouseScreen",
+    "coversMenuBar" : true,
+    "glassOpacity" : 0.15,
+    "hotkey" : {
+      "keyCode" : 11,
+      "modifiers" : 256
+    },
+    "isDrawerOpen" : false,
+    "isEnabled" : true,
+    "sheetOpacity" : 0.5,
+    "usesCommandDoubleTap" : false,
+    "usesGlass" : true
+  },
+  "futureFeature" : {
+    "enabled" : true,
+    "rollout" : 0.25,
+    "sequence" : 123456789012345678
+  },
+  "ignoreRules" : [
+    ".git",
+    "node_modules",
+    ".DS_Store"
+  ],
+  "language" : "zh-Hans",
+  "lastProjectID" : "26E64E56-6FC8-4E8C-AEFB-50F0E6A735AB",
+  "launchBehavior" : "restoreLastProject",
+  "notifications" : {
+    "bouncesDockIcon" : true,
+    "isEnabled" : true,
+    "playsSound" : true,
+    "quietThreshold" : 3,
+    "showsBanner" : true,
+    "usesNotificationCenter" : true
+  },
+  "pluginInstalls" : {
+
+  },
+  "sidePanelWidth" : 300,
+  "sidePanelWidthMigrated" : true,
+  "sidePanelWidths" : {
+    "git" : 289.5546875,
+    "terminal" : 240,
+    "worktrees" : 259.6484375
+  },
+  "terminal" : {
+    "cursorStyle" : "blinkBlock",
+    "darkBackgroundHex" : "1E1E28",
+    "lightBackgroundHex" : "FFFFFF",
+    "lineHeight" : 1.2,
+    "scrollbackLines" : 10000,
+    "shell" : null,
+    "themes" : {
+      "dark" : "ayu-dark",
+      "light" : "light"
+    },
+    "useMetalRenderer" : true
+  },
+  "terminalLineHeightMigrated" : true
+}

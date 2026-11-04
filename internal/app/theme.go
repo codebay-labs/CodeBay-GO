@@ -1,0 +1,159 @@
+package app
+
+import "github.com/egoist/mygo/ui"
+
+// Palette is every color the chrome is allowed to use, one struct per appearance.
+type Palette struct {
+	Dark bool
+
+	Canvas, Surface, Raised, Rail, SideFill ui.Color
+	Chip, ChipHover                         ui.Color
+	Ink, Muted, Label, Faint                ui.Color
+	Hairline, Separator, Edge, Ring         ui.Color
+	Hover, Selection                        ui.Color
+	Accent, Brand                           ui.Color
+	Red, Amber, Green, Purple, Cyan, Gold   ui.Color
+}
+
+func hex(v uint32) ui.Color {
+	return ui.RGB(uint8(v>>16), uint8(v>>8), uint8(v))
+}
+
+func hexa(v uint32, alpha float32) ui.Color {
+	return ui.RGBA(uint8(v>>16), uint8(v>>8), uint8(v), alpha)
+}
+
+// Light is the light palette.
+func Light() Palette {
+	return Palette{
+		Canvas:    hex(0xEFEFF0),
+		Surface:   hex(0xFFFFFF),
+		Raised:    hex(0xF5F5F7),
+		Rail:      hex(0xF5F5F7),
+		SideFill:  hex(0xF4F4F5),
+		Chip:      hex(0xF5F5F7),
+		ChipHover: hex(0xEDEDEF),
+		Ink:       hex(0x1D1D1F),
+		Muted:     hex(0x86868B),
+		Label:     hex(0x8E8E93),
+		Faint:     hex(0x9A9AA0),
+		Hairline:  hexa(0x000000, 0.08),
+		Separator: hex(0xE8E8ED),
+		Edge:      hexa(0x000000, 0.14),
+		Ring:      hexa(0x0066CC, 0.38),
+		Hover:     hexa(0x000000, 0.05),
+		Selection: hexa(0x000000, 0.07),
+		Accent:    hex(0x3A3A40),
+		Brand:     hex(0x0066CC),
+		Red:       hex(0xFF3B30),
+		Amber:     hex(0xD97757),
+		Green:     hex(0x2F9E44),
+		Purple:    hex(0xAF52DE),
+		Cyan:      hex(0x0E8A8A),
+		Gold:      hex(0xD9A227),
+	}
+}
+
+// Dark is the dark palette.
+func Dark() Palette {
+	return Palette{
+		Dark:      true,
+		Canvas:    hex(0x0D0D0F),
+		Surface:   hex(0x1C1C1E),
+		Raised:    hex(0x232326),
+		Rail:      hex(0x1C1C1E),
+		SideFill:  hex(0x1C1C1E),
+		Chip:      hex(0x2C2C2E),
+		ChipHover: hex(0x38383A),
+		Ink:       hex(0xF2F2F3),
+		Muted:     hex(0x8E8E93),
+		Label:     hex(0x8E8E93),
+		Faint:     hex(0x6C6C74),
+		Hairline:  hexa(0xFFFFFF, 0.10),
+		Separator: hex(0x38383A),
+		Edge:      hexa(0xFFFFFF, 0.16),
+		Ring:      hexa(0x0071E3, 0.62),
+		Hover:     hexa(0xFFFFFF, 0.06),
+		Selection: hexa(0xFFFFFF, 0.09),
+		Accent:    hex(0xD8D8DE),
+		Brand:     hex(0x0071E3),
+		Red:       hex(0xFF453A),
+		Amber:     hex(0xF0A25C),
+		Green:     hex(0x30D158),
+		Purple:    hex(0xBF5AF2),
+		Cyan:      hex(0x4CD4D4),
+		Gold:      hex(0xE5B544),
+	}
+}
+
+// PaletteFor resolves an appearance preference against the system scheme.
+func PaletteFor(preference string, systemDark bool) Palette {
+	switch preference {
+	case "light":
+		return Light()
+	case "dark":
+		return Dark()
+	}
+	if systemDark {
+		return Dark()
+	}
+	return Light()
+}
+
+// Theme maps the palette onto mygo's widget theme.
+func (p Palette) Theme() *ui.Theme {
+	t := *ui.LightTheme()
+	if p.Dark {
+		t = *ui.DarkTheme()
+	}
+	t.Dark = p.Dark
+	t.Background = p.Canvas
+	t.Surface = p.Surface
+	t.SurfaceHover = p.ChipHover
+	t.SurfacePressed = p.Chip
+	t.Border = p.Separator
+	t.Text = p.Ink
+	t.TextMuted = p.Muted
+	t.Accent = p.Brand
+	t.AccentText = hex(0xFFFFFF)
+	t.Danger = p.Red
+	t.Warning = p.Amber
+	t.Success = p.Green
+	t.Selection = p.Selection
+	t.Focus = p.Ring
+	t.Inverse = p.Ink
+	t.InverseText = p.Surface
+	t.Scrollbar = p.Hairline
+	t.Radius = 8
+	t.Spacing = 4
+	t.FontSize = 13
+	return &t
+}
+
+// Layout tokens, in DIPs. Sizes live here and nowhere else.
+const (
+	railWidth        float32 = 244
+	railMinWidth     float32 = 200
+	railMaxWidth     float32 = 360
+	lightsRowHeight  float32 = 44
+	navRowHeight     float32 = 36
+	sessionRowHeight float32 = 34
+	sessionIndent    float32 = 12
+	treeHInset       float32 = 12
+	iconSlot         float32 = 18
+	iconSize         float32 = 16
+	iconTextGap      float32 = 10
+	bottomBarHeight  float32 = 32
+	bottomButtonSize float32 = 28
+	tabStripHeight   float32 = 38
+	tabHeight        float32 = 28
+	tabMinWidth      float32 = 110
+	tabMaxWidth      float32 = 190
+	dockWidth        float32 = 252
+	dockRowHeight    float32 = 32
+	panelRadius      float32 = 10
+	rowRadius        float32 = 8
+	cardRadius       float32 = 14
+	controlSize      float32 = 24
+	chipSize         float32 = 26
+)

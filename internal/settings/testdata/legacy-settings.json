@@ -1,0 +1,11 @@
+{
+  "appearance" : "dark",
+  "agents" : [
+
+  ],
+  "clientExtension" : "keep-me",
+  "terminal" : {
+    "fontSize" : 12,
+    "theme" : "solarized-dark"
+  }
+}

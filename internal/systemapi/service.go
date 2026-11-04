@@ -1,0 +1,70 @@
+// Package systemapi answers the handshake: what this daemon is, what it can do,
+// and which events a client may subscribe to.
+package systemapi
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/codebay-labs/codebay-go/internal/rpc"
+)
+
+// Service answers ping, version, describe and events.subscribe.
+type Service struct {
+	registry *rpc.Registry
+	hub      *rpc.Hub
+	version  uint8
+}
+
+func New(registry *rpc.Registry, hub *rpc.Hub, version uint8) *Service {
+	return &Service{registry: registry, hub: hub, version: version}
+}
+
+// Events is every event type this daemon publishes.
+var Events = []string{
+	protocol.EventSessionCreated,
+	protocol.EventSessionTitle,
+	protocol.EventSessionAttention,
+	protocol.EventSessionExit,
+}
+
+// Describe answers describe: the terminal protocol version, coarse caps, every
+// method and every event. A client reads this before it draws anything.
+func (s *Service) Describe(context.Context, json.RawMessage) (any, error) {
+	return protocol.DescribeResult{
+		Protocol:     s.version,
+		Capabilities: []string{"rpc", "events", "terminal.data", "files", "git", "agents", "ai"},
+		Methods:      s.registry.Methods(),
+		Events:       append([]string(nil), Events...),
+	}, nil
+}
+
+// Subscribe answers events.subscribe for the calling connection. The handler
+// cannot see the connection id, so the daemon wraps this call; the method here
+// exists for the describe contract and tests.
+func (s *Service) Subscribe(_ context.Context, raw json.RawMessage) (any, error) {
+	var params protocol.SubscribeParams
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &params); err != nil {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
+		}
+	}
+	kinds := params.Kinds
+	known := map[string]bool{}
+	for _, event := range Events {
+		known[event] = true
+	}
+	for _, kind := range kinds {
+		if !known[kind] {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "unknown event %q", kind)
+		}
+	}
+	if len(kinds) == 0 {
+		kinds = append([]string(nil), Events...)
+	}
+	return protocol.SubscribeResult{Kinds: kinds}, nil
+}
+
+// Hub gives the daemon's handler the subscription table to write into.
+func (s *Service) Hub() *rpc.Hub { return s.hub }

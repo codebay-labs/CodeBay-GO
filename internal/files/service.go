@@ -1,0 +1,324 @@
+// Package files serves the project browser's facts: the file tree, a bounded
+// search, and one file's text. Nothing here renders; a client draws what these
+// answer.
+package files
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/codebay-labs/codebay-go/internal/gitx"
+)
+
+// Limits are the ceilings a per-keystroke call cannot exceed. They are exported
+// so a client can say "truncated" rather than guessing why the list ended.
+const (
+	// MaxEntries bounds a file tree; far past what a sidebar draws, but finite.
+	MaxEntries = 20_000
+	// MaxBytesPerFile is how much of a file a content search reads.
+	MaxBytesPerFile = 1024 * 1024
+	// MaxFilesRead bounds how many files one content search opens.
+	MaxFilesRead = 3_000
+	// MaxContentMatches bounds the content half of one search.
+	MaxContentMatches = 200
+	// MaxTextBytes bounds a preview read; past it the client shows the head and
+	// says so.
+	MaxTextBytes = 4 * 1024 * 1024
+)
+
+var (
+	// ErrNotADirectory means the path is missing or is a file.
+	ErrNotADirectory = errors.New("files: not a directory")
+	// ErrOutsideRoot rejects a path that escapes the tree it was asked about.
+	ErrOutsideRoot = errors.New("files: path escapes the root")
+)
+
+// Tree is one directory's files, relative and "/"-separated.
+type Tree struct {
+	Root      string   `json:"root"`
+	Paths     []string `json:"paths"`
+	Truncated bool     `json:"truncated"`
+}
+
+// Matches is one search's answer: path matches first, then content-only ones.
+type Matches struct {
+	Name    []string `json:"name"`
+	Content []string `json:"content"`
+	// Truncated reports that a ceiling cut the answer, not that the files ended.
+	Truncated bool `json:"truncated"`
+}
+
+// Text is one file's head as text, with the facts a reader needs to label it.
+type Text struct {
+	Path      string `json:"path"`
+	Text      string `json:"text"`
+	Binary    bool   `json:"binary"`
+	Truncated bool   `json:"truncated"`
+	Bytes     int    `json:"bytes"`
+	// Lines is the number of lines kept, so a client can show "20,000 of …".
+	Lines int `json:"lines"`
+}
+
+// Service answers files.* methods. It is stateless: every call reads the disk,
+// because a cache here would be wrong the moment an agent writes a file.
+type Service struct {
+	git *gitx.Runner
+}
+
+// New returns a service, or one without git (which falls back to walking).
+func New() *Service {
+	service := &Service{}
+	if runner, err := gitx.NewRunner(); err == nil {
+		service.git = runner
+	}
+	return service
+}
+
+// List returns every file under directory. Git is preferred when it can answer,
+// because it is the only source that respects .gitignore; an empty git answer is
+// a real answer and does not fall through to the filesystem.
+func (s *Service) List(ctx context.Context, directory string) (Tree, error) {
+	root, err := directoryRoot(directory)
+	if err != nil {
+		return Tree{}, err
+	}
+	paths, truncated := s.listWithGit(ctx, root)
+	if paths == nil {
+		paths, truncated = walk(root, MaxEntries)
+	}
+	unique := dedupeSort(paths)
+	if len(unique) > MaxEntries {
+		unique = unique[:MaxEntries]
+		truncated = true
+	}
+	return Tree{Root: root, Paths: unique, Truncated: truncated}, nil
+}
+
+// listWithGit returns nil when git cannot answer at all: no git, not a
+// repository, or a refusal. That is distinct from an empty list, which is a
+// repository whose every file is ignored.
+func (s *Service) listWithGit(ctx context.Context, root string) ([]string, bool) {
+	if s.git == nil {
+		return nil, false
+	}
+	output, err := s.git.Query(ctx, root, gitx.TierRead,
+		"ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	if err != nil || output.Status != 0 {
+		return nil, false
+	}
+	var paths []string
+	truncated := output.Truncated
+	for _, record := range strings.Split(output.Stdout, string(rune(0))) {
+		if record == "" {
+			continue
+		}
+		relative := normalize(record)
+		if relative == "" {
+			continue
+		}
+		// git lists the index, including a tracked file deleted from the worktree;
+		// the browser must draw only what is there.
+		if info, statErr := os.Stat(filepath.Join(root, filepath.FromSlash(relative))); statErr == nil && !info.IsDir() {
+			paths = append(paths, relative)
+		}
+		if len(paths) > MaxEntries*2 {
+			truncated = true
+			break
+		}
+	}
+	return paths, truncated
+}
+
+// walk is the filesystem fallback: hidden entries and their descendants are
+// skipped by name, so a build directory the machine happens to hide cannot
+// reappear depending on a per-machine flag.
+func walk(root string, limit int) ([]string, bool) {
+	var paths []string
+	truncated := false
+	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if path == root {
+			return nil
+		}
+		if strings.HasPrefix(entry.Name(), ".") {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		relative, relErr := filepath.Rel(root, path)
+		if relErr != nil {
+			return nil
+		}
+		paths = append(paths, filepath.ToSlash(relative))
+		if len(paths) >= limit*2 {
+			truncated = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return paths, truncated
+}
+
+// Search answers a query in two halves: a path matches by name when the query
+// appears anywhere in it, and everything else is read (bounded) and matched
+// case-insensitively. Binary and non-UTF-8 files are skipped rather than guessed.
+func (s *Service) Search(ctx context.Context, directory, query string, paths []string) (Matches, error) {
+	root, err := directoryRoot(directory)
+	if err != nil {
+		return Matches{}, err
+	}
+	needle := strings.TrimSpace(query)
+	if needle == "" {
+		return Matches{}, nil
+	}
+	if len(paths) == 0 {
+		tree, listErr := s.List(ctx, root)
+		if listErr != nil {
+			return Matches{}, listErr
+		}
+		paths = tree.Paths
+	}
+	lowered := strings.ToLower(needle)
+	var matches Matches
+	var candidates []string
+	for _, path := range paths {
+		if strings.Contains(strings.ToLower(path), lowered) {
+			matches.Name = append(matches.Name, path)
+		} else {
+			candidates = append(candidates, path)
+		}
+	}
+	read := 0
+	for _, path := range candidates {
+		if err := ctx.Err(); err != nil {
+			return matches, err
+		}
+		if len(matches.Content) >= MaxContentMatches || read >= MaxFilesRead {
+			matches.Truncated = true
+			break
+		}
+		read++
+		data, readErr := readHead(filepath.Join(root, filepath.FromSlash(path)), MaxBytesPerFile)
+		if readErr != nil || len(data) == 0 || bytes.IndexByte(data[:min(len(data), 8*1024)], 0) >= 0 {
+			continue
+		}
+		if !utf8.Valid(data) {
+			continue
+		}
+		if strings.Contains(strings.ToLower(string(data)), lowered) {
+			matches.Content = append(matches.Content, path)
+		}
+	}
+	return matches, nil
+}
+
+// Read returns one file's head as text. A NUL in the head is the binary signal
+// the preview uses: it separates text from binary without guessing encodings.
+func (s *Service) Read(ctx context.Context, directory, path string) (Text, error) {
+	root, err := directoryRoot(directory)
+	if err != nil {
+		return Text{}, err
+	}
+	full, err := resolveInside(root, path)
+	if err != nil {
+		return Text{}, err
+	}
+	data, err := readHead(full, MaxTextBytes)
+	if err != nil {
+		return Text{}, err
+	}
+	text := Text{Path: path, Bytes: len(data)}
+	if len(data) == 0 || bytes.IndexByte(data[:min(len(data), 8*1024)], 0) >= 0 {
+		text.Binary = true
+		return text, nil
+	}
+	if len(data) >= MaxTextBytes {
+		text.Truncated = true
+	}
+	text.Text = string(data)
+	text.Lines = strings.Count(text.Text, "\n") + 1
+	return text, nil
+}
+
+func directoryRoot(directory string) (string, error) {
+	absolute, err := filepath.Abs(directory)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(absolute)
+	if err != nil || !info.IsDir() {
+		return "", fmt.Errorf("%w: %s", ErrNotADirectory, directory)
+	}
+	return absolute, nil
+}
+
+// resolveInside refuses a path that would read outside the tree it was asked
+// about: a client sending "../" must not become a file read of its choice.
+func resolveInside(root, path string) (string, error) {
+	cleaned := filepath.Clean(filepath.FromSlash(path))
+	if cleaned == "." || filepath.IsAbs(cleaned) || strings.HasPrefix(cleaned, "..") {
+		return "", fmt.Errorf("%w: %s", ErrOutsideRoot, path)
+	}
+	full := filepath.Join(root, cleaned)
+	relative, err := filepath.Rel(root, full)
+	if err != nil || strings.HasPrefix(relative, "..") {
+		return "", fmt.Errorf("%w: %s", ErrOutsideRoot, path)
+	}
+	return full, nil
+}
+
+func readHead(path string, limit int) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	buffer := make([]byte, limit)
+	n, err := file.Read(buffer)
+	if err != nil && n == 0 {
+		return nil, err
+	}
+	return buffer[:n], nil
+}
+
+func normalize(path string) string {
+	normalized := strings.ReplaceAll(path, string(rune(92)), "/")
+	normalized = strings.TrimPrefix(normalized, "./")
+	return normalized
+}
+
+// dedupeSort sorts ascending by byte order, not a localized compare: paths are
+// machine text, and a list that reorders between machines is one nobody learns.
+func dedupeSort(paths []string) []string {
+	seen := make(map[string]struct{}, len(paths))
+	out := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if _, ok := seen[path]; ok {
+			continue
+		}
+		seen[path] = struct{}{}
+		out = append(out, path)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

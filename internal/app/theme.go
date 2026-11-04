@@ -172,6 +172,7 @@ const (
 	panelRadius       float32 = 10
 	rowRadius         float32 = 8
 	cardInset         float32 = 7
+	railToggleLeading float32 = 85
 	cardGap           float32 = 8
 	projectRowHeight  float32 = 36
 	railSectionHeight float32 = 28

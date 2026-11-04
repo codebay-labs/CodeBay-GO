@@ -23,6 +23,11 @@ func main() {
 
 	write("/tmp/codebay-go-empty.png", ui.Render(state.View, 1280, 820, 2))
 
+	state.CollapseRailForRender()
+	time.Sleep(300 * time.Millisecond)
+	write("/tmp/codebay-go-collapsed.png", ui.Render(state.View, 1280, 820, 2))
+	state.ExpandRailForRender()
+
 	state.OpenShellForRender("/tmp")
 	time.Sleep(600 * time.Millisecond)
 	write("/tmp/codebay-go-tab.png", ui.Render(state.View, 1280, 820, 2))

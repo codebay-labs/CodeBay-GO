@@ -138,7 +138,17 @@ func (a *App) terminalFooter(c *ui.Context, tab *Tab) {
 
 func (a *App) tabStrip(c *ui.Context) {
 	tabs := a.runs.List()
-	ui.Row(c).Height(topBarHeight).Padding(0, 12).Gap(6).AlignItems(ui.Center).Children(func() {
+	leading := float32(12)
+	if a.railCollapsed {
+		leading = railToggleLeading
+	}
+	ui.Row(c).Height(topBarHeight).PaddingStart(leading).PaddingEnd(12).Gap(6).
+		AlignItems(ui.Center).Children(func() {
+		if a.railCollapsed {
+			a.chromeButton(c, "sidebar", toolButtonSize, "展开左栏", false, func() {
+				a.railCollapsed = false
+			})
+		}
 		ui.ScrollHorizontal(c).Grow(1).Children(func() {
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 				for i, tab := range tabs {
@@ -146,9 +156,6 @@ func (a *App) tabStrip(c *ui.Context) {
 				}
 			})
 		})
-		if a.railCollapsed {
-			a.toggleButton(c, "sidebar", "显示左栏", true, func() { a.railCollapsed = false })
-		}
 		a.iconButton(c, "plus", "新建标签", func() {
 			if pr, ok := a.project(a.activeProject); ok {
 				a.newSession(pr, "")

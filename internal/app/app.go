@@ -453,6 +453,12 @@ func (a *App) SetDockFaceForRender(face int) { a.dockFace = face }
 // ClosePaletteForRender closes the palette, for the headless harness.
 func (a *App) ClosePaletteForRender() { a.paletteOpen = false }
 
+// CollapseRailForRender hides the rail, for the headless harness.
+func (a *App) CollapseRailForRender() { a.railCollapsed = true }
+
+// ExpandRailForRender shows the rail again, for the headless harness.
+func (a *App) ExpandRailForRender() { a.railCollapsed = false }
+
 // ForceLightForRender pins the light palette, for the headless harness.
 func (a *App) ForceLightForRender() {
 	a.appearance = "light"

@@ -20,10 +20,7 @@ func (a *App) worktreesFace(c *ui.Context, project projects.Project, data *panel
 	p := a.palette
 	st := a.dockSt()
 	ui.Row(c).Height(dockRowHeight).AlignItems(ui.Center).Gap(6).Children(func() {
-		ui.Text(c, "工作区").FontSize(11).Bold().TextColor(p.Ink).Grow(1)
-		if detail := branchOf(data); detail != "" {
-			ui.Text(c, detail).FontSize(10).TextColor(p.Faint).Ellipsis("…")
-		}
+		ui.Text(c, project.Name).FontSize(13).Bold().TextColor(p.Ink).Grow(1)
 		if st.busy {
 			ui.Text(c, "执行中…").FontSize(10).TextColor(p.Faint)
 		} else if data.root != "" {
@@ -32,7 +29,12 @@ func (a *App) worktreesFace(c *ui.Context, project projects.Project, data *panel
 				a.pruneWorktrees(project)
 			}
 		}
+		a.iconButton(c, "plus", "新建工作树", func() {
+			st.worktreeName, st.worktreeBranch = "", ""
+			st.worktreeOpen = true
+		}).MinWidth(0)
 	})
+	ui.Text(c, "工作区").FontSize(10).LetterSpacing(0.4).TextColor(p.Faint).Padding(8, 6, 4, 6)
 	ui.Scroll(c).Grow(1).Gap(1).Children(func() {
 		switch {
 		case data.loading:
@@ -40,7 +42,10 @@ func (a *App) worktreesFace(c *ui.Context, project projects.Project, data *panel
 		case data.root == "":
 			a.dockEmpty(c, "不是 git 仓库。", "工作树和分支需要这个目录在 git 仓库里。")
 		default:
-			a.worktreeRows(c, project, data)
+			a.worktreeGroup(c, project, data)
+			if st.worktreeTreeOpen {
+				a.worktreeRows(c, project, data)
+			}
 		}
 	})
 	a.dockStatusLine(c)
@@ -49,6 +54,40 @@ func (a *App) worktreesFace(c *ui.Context, project projects.Project, data *panel
 			st.worktreeName, st.worktreeBranch = "", ""
 			st.worktreeOpen = true
 		}
+	}
+}
+
+// worktreeGroup is the tree's root row: the checkout, its worktrees, and how
+// many of them there are.
+func (a *App) worktreeGroup(c *ui.Context, project projects.Project, data *panelData) {
+	p := a.palette
+	st := a.dockSt()
+	count := len(data.worktrees)
+	if count == 0 {
+		count = 1
+	}
+	row := ui.Row(c).Key("wt-group").Height(dockRowHeight).Padding(0, 6).Gap(6).
+		Radius(rowRadius).AlignItems(ui.Center)
+	if row.Hovered() {
+		row.Background(p.Hover)
+	}
+	row.Children(func() {
+		arrow := "chevron-right"
+		if st.worktreeTreeOpen {
+			arrow = "chevron-down"
+		}
+		if svg := Chrome(arrow); svg != nil {
+			ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
+		}
+		if svg := Chrome("stack"); svg != nil {
+			ui.Icon(c, svg).Size(14, 14).TextColor(p.Muted)
+		}
+		ui.Text(c, "主工作区").FontSize(12).TextColor(p.Ink)
+		ui.Spacer(c)
+		ui.Text(c, fmt.Sprintf("%d 个子项目", count)).FontSize(10).TextColor(p.Faint)
+	})
+	if row.Clicked() {
+		st.worktreeTreeOpen = !st.worktreeTreeOpen
 	}
 }
 
@@ -95,14 +134,14 @@ func (a *App) worktreeRows(c *ui.Context, project projects.Project, data *panelD
 			if icon := FileIcon(path, true, false, p.Dark); icon != nil {
 				ui.Icon(c, icon).Size(14, 14).TextColor(p.Muted)
 			}
-			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-				title := branch
-				if title == "" {
-					title = filepath.Base(path)
+			ui.Text(c, filepath.Base(path)).FontSize(12).TextColor(p.Ink).Grow(1).
+				MaxLines(1).Ellipsis("…")
+			if branch != "" {
+				if svg := Chrome("git-branch"); svg != nil {
+					ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
 				}
-				ui.Text(c, title).FontSize(12).TextColor(p.Ink).MaxLines(1).Ellipsis("…")
-				ui.Text(c, shorten(path)).FontSize(9).TextColor(p.Faint).MaxLines(1).Ellipsis("…")
-			})
+				ui.Text(c, branch).FontSize(10).TextColor(p.Faint).MaxLines(1)
+			}
 			if current {
 				ui.Text(c, "当前").FontSize(9).TextColor(p.Green)
 			}

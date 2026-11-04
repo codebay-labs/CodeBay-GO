@@ -29,14 +29,15 @@ var dockFaceIcons = []string{
 // dockUI is the dock's own state: its forms, its last message and the branch
 // table the fifth face lists.
 type dockUI struct {
-	worktreeOpen   bool
-	worktreeName   string
-	worktreeBranch string
-	branchOpen     bool
-	branchName     string
-	renameOpen     bool
-	renameFrom     string
-	renameDraft    string
+	worktreeOpen     bool
+	worktreeTreeOpen bool
+	worktreeName     string
+	worktreeBranch   string
+	branchOpen       bool
+	branchName       string
+	renameOpen       bool
+	renameFrom       string
+	renameDraft      string
 
 	confirm dockConfirm
 	status  string
@@ -92,7 +93,7 @@ func (a *App) dockSt() *dockUI {
 	if st, ok := a.dockState.(*dockUI); ok {
 		return st
 	}
-	st := &dockUI{branches: map[string]*branchPanel{}}
+	st := &dockUI{branches: map[string]*branchPanel{}, worktreeTreeOpen: true}
 	a.dockState = st
 	return st
 }

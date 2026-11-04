@@ -335,13 +335,12 @@ func (a *App) groupRow(c *ui.Context, group railGroup) {
 			ui.Icon(c, svg).Size(18, 18).TextColor(p.Muted)
 		}
 		ui.Text(c, group.name).FontSize(14).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
-		if len(group.projects) > 1 {
-			ui.Text(c, fmt.Sprintf("%d 个项目", len(group.projects))).FontSize(10).TextColor(p.Faint)
-		} else if branch := a.branchOfProject(group.projects[0]); branch != "" {
+		if branch := a.branchOfProject(group.projects[0]); branch != "" {
 			if svg := Chrome("git-branch"); svg != nil {
 				ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
 			}
-			ui.Text(c, branch).FontSize(11).TextColor(p.Faint).MaxLines(1)
+			ui.Text(c, branch).FontSize(11).TextColor(p.Faint).MaxLines(1).
+				MaxWidth(96).Ellipsis("…")
 		}
 	})
 	if len(group.projects) == 1 {

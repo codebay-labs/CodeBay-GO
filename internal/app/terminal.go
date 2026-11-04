@@ -269,23 +269,25 @@ func (a *App) emptyState(c *ui.Context) {
 							}
 						})
 					empty := strings.TrimSpace(a.draft) == ""
-					send := ui.Button(c, "").Width(sendButtonSize).Height(sendButtonSize).
-						Radius(sendButtonSize / 2).Label("开始会话")
-					send.Children(func() {
-						if svg := Chrome("arrow-up"); svg != nil {
-							color := p.Surface
-							if strings.TrimSpace(a.draft) == "" {
-								color = p.Muted
-							}
-							ui.Icon(c, svg).Size(14, 14).TextColor(color)
-						}
-					})
+					send := ui.Row(c).Width(sendButtonSize).Height(sendButtonSize).
+						Radius(sendButtonSize / 2).Shrink(0).Label("开始会话")
 					if empty {
-						send.Background(p.Chip).TextColor(p.Muted).Disabled(true)
+						send.Background(p.Chip)
 					} else {
-						send.Background(p.Ink).TextColor(p.Surface)
+						send.Background(p.Ink)
 					}
-					if send.Clicked() {
+					send.Children(func() {
+						ui.Box(c).Width(sendButtonSize).Height(sendButtonSize).Center().Children(func() {
+							if svg := Chrome("arrow-up"); svg != nil {
+								color := p.Surface
+								if empty {
+									color = p.Muted
+								}
+								ui.Icon(c, svg).Size(14, 14).TextColor(color)
+							}
+						})
+					})
+					if !empty && send.Clicked() {
 						a.startDraft()
 					}
 				})

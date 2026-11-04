@@ -134,7 +134,7 @@ func (a *App) railFooter(c *ui.Context) {
 	ui.Box(c).Height(1).Background(p.Separator)
 	ui.Row(c).Height(bottomBarHeight).Padding(0, 10).Gap(4).AlignItems(ui.Center).Children(func() {
 		if ui.Button(c, "⚙").Width(bottomButtonSize).Height(bottomButtonSize).Label("设置").Clicked() {
-			a.status = "设置面板在下一批任务里接入"
+			a.settingsOpen = true
 		}
 		if ui.Button(c, "◐").Width(bottomButtonSize).Height(bottomButtonSize).Label("切换外观").Clicked() {
 			if a.palette.Dark {

@@ -254,6 +254,12 @@ func TestPaletteKeyboardAndProjectMenu(t *testing.T) {
 		t.Fatal("escape did not close the palette")
 	}
 
+	tt.Key(ui.Cmd, ui.KeyK)
+	tt.ClickAt(4, 4)
+	if state.paletteOpen {
+		t.Fatal("a press on the backdrop did not close the palette")
+	}
+
 	tt.RightClick("notes")
 	if !tt.HasText("重命名…") || !tt.HasText("移出列表") {
 		t.Fatalf("right-click menu shows %q", tt.Texts())

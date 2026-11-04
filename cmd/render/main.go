@@ -35,6 +35,12 @@ func main() {
 		time.Sleep(900 * time.Millisecond)
 		write("/tmp/codebay-go-diff.png", ui.Render(state.View, 1280, 820, 2))
 	}
+	state.OpenPaletteForRender()
+	time.Sleep(700 * time.Millisecond)
+	write("/tmp/codebay-go-palette.png", ui.Render(state.View, 1280, 820, 2))
+	state.OpenSettingsForRender()
+	time.Sleep(700 * time.Millisecond)
+	write("/tmp/codebay-go-settings.png", ui.Render(state.View, 1280, 820, 2))
 }
 
 func write(path string, img interface{ Bounds() image.Rectangle }) {

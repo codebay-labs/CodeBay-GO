@@ -132,10 +132,42 @@ func (a *App) Quit() {
 }
 
 func (a *App) terminalOptions() terminal.Options {
-	opts := terminal.Options{Font: terminal.Font{Size: 13}}
-	opts.Theme = themeFor(a.palette, a.palette.Dark)
+	v := a.settingsValues
+	font := terminal.Font{
+		Family:     settingsString(v, "terminal", "fontName"),
+		Size:       float32(settingsFloat(v, 13, "terminal", "fontSize")),
+		LineHeight: float32(settingsFloat(v, 1.2, "terminal", "lineHeight")),
+	}
+	opts := terminal.Options{Font: font}
+	// scrollbackLines is a line count in settings.json; the plugin takes bytes.
+	// 1 KiB a line keeps the 10,000-line default at the plugin's own 10 MB.
+	opts.Scrollback = settingsInt(v, 10000, "terminal", "scrollbackLines") * 1024
+	switch settingsString(v, "terminal", "cursorStyle") {
+	case "block":
+		opts.Cursor, opts.NoBlink = terminal.CursorBlock, true
+	case "bar", "blinkBar":
+		opts.Cursor = terminal.CursorBar
+	case "underline", "blinkUnderline":
+		opts.Cursor = terminal.CursorUnderline
+	default:
+		opts.Cursor = terminal.CursorBlock
+	}
+	light := themeFor(a.palette, false)
+	dark := themeFor(a.palette, true)
+	if name := settingsString(v, "terminal", "themes", "light"); name != "" && name != "light" {
+		if theme, err := terminal.GhosttyTheme(name); err == nil {
+			light = theme
+		}
+	}
+	if name := settingsString(v, "terminal", "themes", "dark"); name != "" && name != "dark" {
+		if theme, err := terminal.GhosttyTheme(name); err == nil {
+			dark = theme
+		}
+	}
 	if a.palette.Dark {
-		opts.DarkTheme = opts.Theme
+		opts.Theme, opts.DarkTheme = dark, dark
+	} else {
+		opts.Theme, opts.DarkTheme = light, dark
 	}
 	return opts
 }
@@ -335,6 +367,15 @@ func (a *App) ExpandForRender(name string) bool {
 		}
 	}
 	return false
+}
+
+// OpenSettingsForRender opens the settings sheet, for the headless harness.
+func (a *App) OpenSettingsForRender() { a.settingsOpen = true }
+
+// OpenPaletteForRender opens the command palette, for the headless harness.
+func (a *App) OpenPaletteForRender() {
+	a.paletteOpen = true
+	a.paletteQuery = "Code"
 }
 
 // OpenFirstDiffForRender opens the first changed file's patch, for the

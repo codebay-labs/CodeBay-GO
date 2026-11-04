@@ -415,7 +415,8 @@ func (a *App) agentPicker(c *ui.Context) {
 	})
 }
 
-// workspacePicker chooses between the project and its worktrees.
+// workspacePicker is the composer's top row: the directory the session will
+// start in, and how many repositories the workspace holds.
 func (a *App) workspacePicker(c *ui.Context) {
 	p := a.palette
 	project, ok := a.project(a.activeProject)
@@ -423,37 +424,46 @@ func (a *App) workspacePicker(c *ui.Context) {
 		return
 	}
 	data := a.panelsFor(project.ID)
-	if len(data.worktrees) < 2 {
-		return
-	}
-	labels := []string{"项目根目录"}
-	paths := []string{""}
-	for _, wt := range data.worktrees {
-		if wt.Path == "" || wt.Path == project.Path {
-			continue
-		}
-		name := wt.Branch
-		if name == "" {
-			name = filepath.Base(wt.Path)
-		}
-		labels = append(labels, "⎇ "+name)
-		paths = append(paths, wt.Path)
-	}
-	current := labels[0]
-	for i, path := range paths {
-		if path != "" && path == a.draftWorkspace {
-			current = labels[i]
-		}
-	}
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "工作目录").FontSize(11).TextColor(p.Faint)
-		if ui.Select(c, &current, labels).FillWidth().Changed() {
-			for i, label := range labels {
-				if label == current {
-					a.draftWorkspace = paths[i]
-				}
+	label := "主工作区"
+	if a.draftWorkspace != "" {
+		for _, wt := range data.worktrees {
+			if wt.Path == a.draftWorkspace && wt.Branch != "" {
+				label = wt.Branch
 			}
 		}
+	}
+	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		button := ui.Row(c).Height(toolButtonSize).Padding(0, 6).Gap(6).Radius(8).
+			AlignItems(ui.Center)
+		if button.Hovered() {
+			button.Background(p.Hover)
+		}
+		button.Children(func() {
+			ui.Text(c, "⊞").FontSize(12).TextColor(p.Muted)
+			ui.Text(c, label).FontSize(12).TextColor(p.Muted)
+			ui.Text(c, "⌄").FontSize(9).TextColor(p.Faint)
+		})
+		button.PopoverMenuButton(func(m *ui.Menu) {
+			if m.Item("主工作区").Checked(a.draftWorkspace == "").Chosen() {
+				a.draftWorkspace = ""
+			}
+			for _, wt := range data.worktrees {
+				if wt.Path == "" || wt.Path == project.Path {
+					continue
+				}
+				name := wt.Branch
+				if name == "" {
+					name = filepath.Base(wt.Path)
+				}
+				if m.Item(name).Checked(a.draftWorkspace == wt.Path).Chosen() {
+					a.draftWorkspace = wt.Path
+				}
+			}
+		})
+		if len(data.worktrees) > 1 {
+			ui.Text(c, fmt.Sprintf("%d 个仓库", len(data.worktrees))).FontSize(11).TextColor(p.Faint)
+		}
+		ui.Spacer(c)
 	})
 }
 

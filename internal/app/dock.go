@@ -125,7 +125,7 @@ func (a *App) filesFace(c *ui.Context, project projects.Project, data *panelData
 				}
 			})
 			if row.Clicked() {
-				a.status = path
+				a.openPreview(project.ID, path)
 			}
 		}
 	})

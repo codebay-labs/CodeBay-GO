@@ -14,8 +14,14 @@ import (
 func (a *App) terminalView(c *ui.Context) {
 	p := a.palette
 	ui.Column(c).Fill().Children(func() {
-		a.tabStrip(c)
-		ui.Box(c).Height(1).Background(p.Separator)
+		if a.previewPath != "" {
+			a.previewView(c)
+			return
+		}
+		if len(a.runs.List()) > 0 {
+			a.tabStrip(c)
+			ui.Box(c).Height(1).Background(p.Separator)
+		}
 		tab := a.runs.Get(a.activeTab)
 		if tab == nil || tab.Term() == nil {
 			a.emptyState(c)

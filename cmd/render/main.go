@@ -25,6 +25,11 @@ func main() {
 	state.OpenShellForRender("/tmp")
 	time.Sleep(600 * time.Millisecond)
 	write("/tmp/codebay-go-tab.png", ui.Render(state.View, 1280, 820, 2))
+
+	if state.OpenFirstFileForRender() {
+		time.Sleep(900 * time.Millisecond)
+		write("/tmp/codebay-go-preview.png", ui.Render(state.View, 1280, 820, 2))
+	}
 }
 
 func write(path string, img interface{ Bounds() image.Rectangle }) {

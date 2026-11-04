@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
+	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/indexdb"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/paths"
@@ -52,6 +53,25 @@ type App struct {
 	draft           string
 	activeWorkspace string
 	panels          map[string]*panelData
+
+	// Settings workstream.
+	settingsValues map[string]any
+	settingsPage   int
+	settingsOpen   bool
+
+	// Palette workstream.
+	paletteOpen  bool
+	paletteQuery string
+	paletteIndex int
+	paletteState any
+
+	// Reader workstream: the file preview shown instead of the terminal.
+	previewPath string
+	preview     files.Text
+	previewErr  string
+
+	// Platform workstream.
+	platformReady bool
 
 	status string
 	err    string
@@ -100,14 +120,12 @@ func (a *App) Quit() {
 }
 
 func (a *App) terminalOptions() terminal.Options {
-	return terminal.Options{
-		Font: terminal.Font{Size: 13},
-		OnBell: func() {
-			if a.win != nil {
-				a.win.Update(func() {})
-			}
-		},
+	opts := terminal.Options{Font: terminal.Font{Size: 13}}
+	opts.Theme = themeFor(a.palette, a.palette.Dark)
+	if a.palette.Dark {
+		opts.DarkTheme = opts.Theme
 	}
+	return opts
 }
 
 // Reload reads settings, projects and the index.
@@ -277,12 +295,39 @@ func (a *App) openShell(dir string) {
 	a.activeTab = tab.ID
 }
 
+// OpenFirstFileForRender opens the first project file in the reader, for the
+// headless render harness.
+func (a *App) OpenFirstFileForRender() bool {
+	data := a.panelsFor(a.activeProject)
+	for _, path := range data.files {
+		if strings.HasSuffix(path, ".md") || strings.HasSuffix(path, ".go") {
+			a.openPreview(a.activeProject, path)
+			return true
+		}
+	}
+	if len(data.files) > 0 {
+		a.openPreview(a.activeProject, data.files[0])
+		return true
+	}
+	return false
+}
+
 // OpenShellForRender opens a shell tab, for the headless render harness.
 func (a *App) OpenShellForRender(dir string) { a.openShell(dir) }
 
 // View builds the window.
 func (a *App) View(c *ui.Context) {
+	if a.appearance == "system" {
+		if dark := c.Theme().Dark; dark != a.systemDark {
+			a.systemDark = dark
+			a.palette = PaletteFor("system", dark)
+		}
+	}
 	c.SetTheme(a.palette.Theme())
+	if c.Shortcut(ui.Cmd, ui.KeyK) {
+		a.paletteOpen = !a.paletteOpen
+		a.paletteIndex = 0
+	}
 	ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
 		a.railView(c)
 		ui.Column(c).Grow(1).MinWidth(0).Background(a.palette.Surface).Children(func() {
@@ -290,6 +335,8 @@ func (a *App) View(c *ui.Context) {
 		})
 		a.dockView(c)
 	})
+	a.settingsOverlay(c)
+	a.paletteOverlay(c)
 	if a.err != "" {
 		ui.Overlay(c, func() {
 			ui.Row(c).Fill().Justify(ui.End).AlignItems(ui.End).Padding(16).Children(func() {

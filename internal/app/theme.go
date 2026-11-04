@@ -1,6 +1,9 @@
 package app
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/ui"
+)
 
 // Palette is every color the chrome is allowed to use, one struct per appearance.
 type Palette struct {
@@ -128,6 +131,21 @@ func (p Palette) Theme() *ui.Theme {
 	t.Spacing = 4
 	t.FontSize = 13
 	return &t
+}
+
+// themeFor maps the chrome palette onto the terminal's colors.
+func themeFor(p Palette, dark bool) *terminal.Theme {
+	var t *terminal.Theme
+	if dark {
+		t = terminal.DarkTheme()
+	} else {
+		t = terminal.LightTheme()
+	}
+	t.Foreground = p.Ink
+	t.Background = p.Surface
+	t.Cursor = p.Brand
+	t.Selection = p.Ring
+	return t
 }
 
 // Layout tokens, in DIPs. Sizes live here and nowhere else.

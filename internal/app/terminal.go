@@ -14,6 +14,10 @@ import (
 func (a *App) terminalView(c *ui.Context) {
 	p := a.palette
 	ui.Column(c).Fill().Children(func() {
+		if a.diff != nil || a.diffErr != "" {
+			a.diffView(c)
+			return
+		}
 		if a.previewPath != "" {
 			a.previewView(c)
 			return
@@ -152,10 +156,11 @@ func (a *App) emptyState(c *ui.Context) {
 			if len(recent) == 0 {
 				return
 			}
+			shown := firstN(recent, 6)
 			ui.Text(c, "最近会话").FontSize(11).LetterSpacing(0.4).TextColor(p.Faint).PaddingY(6)
-			for _, session := range firstN(recent, 6) {
-				a.sessionRow(c, project, session)
-			}
+			ui.List(c, nil, len(shown), func(i int) {
+				a.sessionRow(c, project, shown[i])
+			}).Height(float32(len(shown)) * sessionRowHeight)
 		})
 	})
 }

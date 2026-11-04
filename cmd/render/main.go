@@ -17,7 +17,8 @@ func main() {
 	state.Reload()
 
 	// Give the dock's async reads a moment so the first frame is not "读取中".
-	time.Sleep(1200 * time.Millisecond)
+	state.ExpandForRender("CodeBay")
+	time.Sleep(4 * time.Second)
 	state.Reload()
 
 	write("/tmp/codebay-go-empty.png", ui.Render(state.View, 1280, 820, 2))
@@ -29,6 +30,10 @@ func main() {
 	if state.OpenFirstFileForRender() {
 		time.Sleep(900 * time.Millisecond)
 		write("/tmp/codebay-go-preview.png", ui.Render(state.View, 1280, 820, 2))
+	}
+	if state.OpenFirstDiffForRender() {
+		time.Sleep(900 * time.Millisecond)
+		write("/tmp/codebay-go-diff.png", ui.Render(state.View, 1280, 820, 2))
 	}
 }
 

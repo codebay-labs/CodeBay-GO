@@ -63,7 +63,7 @@ func (a *App) projectRow(c *ui.Context, project projects.Project) {
 			Center().Children(func() {
 			ui.Text(c, strings.ToUpper(firstRune(project.Name))).FontSize(10).Bold().TextColor(p.Muted)
 		})
-		ui.Text(c, project.Name).FontSize(13).TextColor(p.Ink).Grow(1).Ellipsis("…")
+		ui.Text(c, project.Name).FontSize(13).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
 		count := len(a.sessions[project.ID])
 		if count > 0 {
 			ui.Text(c, fmt.Sprint(count)).FontSize(10).TextColor(p.Faint)
@@ -120,7 +120,7 @@ func (a *App) sessionRow(c *ui.Context, project projects.Project, session agents
 	}
 	row.Children(func() {
 		ui.Box(c).Width(6).Height(6).Radius(3).Background(agentColor(p, session.Agent))
-		ui.Text(c, title).FontSize(12).TextColor(p.Ink).Grow(1).Ellipsis("…")
+		ui.Text(c, title).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
 		ui.Text(c, relative(session.LastActiveAt)).FontSize(10).TextColor(p.Faint)
 	})
 	if row.Clicked() {

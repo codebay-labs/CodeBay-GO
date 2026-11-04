@@ -11,6 +11,7 @@ import (
 
 func main() {
 	state := app.New()
+	mygo.App.SetName("CodeBay")
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:   "CodeBay",
@@ -19,9 +20,7 @@ func main() {
 			Content: ui.View(state.View),
 		})
 		state.Attach(win)
-		win.OnClosed(func() {
-			state.Quit()
-		})
+		state.SetupPlatform()
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)

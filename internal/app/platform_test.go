@@ -1,0 +1,182 @@
+package app
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo"
+)
+
+func itemWithLabel(items []*mygo.MenuItem, label string) *mygo.MenuItem {
+	for _, item := range items {
+		if item.Label == label {
+			return item
+		}
+	}
+	return nil
+}
+
+func TestAppMenuTemplate(t *testing.T) {
+	var calls []string
+	act := menuActions{
+		newSession:  func() { calls = append(calls, "new") },
+		closeTab:    func() { calls = append(calls, "close") },
+		toggleLook:  func() { calls = append(calls, "look") },
+		showWindow:  func() { calls = append(calls, "show") },
+		showDataDir: func() { calls = append(calls, "data") },
+		quit:        func() { calls = append(calls, "quit") },
+	}
+	menu := appMenuTemplate(act)
+
+	var labels []string
+	for _, item := range menu {
+		labels = append(labels, item.Label)
+	}
+	want := []string{"CodeBay", "文件", "编辑", "视图", "窗口", "帮助"}
+	if !slices.Equal(labels, want) {
+		t.Fatalf("top level = %q, want %q", labels, want)
+	}
+	if menu[0].Role != mygo.RoleAppMenu {
+		t.Fatalf("app menu role = %q", menu[0].Role)
+	}
+
+	quit := itemWithLabel(menu[0].Submenu, "退出 CodeBay")
+	if quit == nil || quit.Accelerator != "Cmd+Q" {
+		t.Fatalf("app quit item = %#v, want Cmd+Q", quit)
+	}
+	quit.Click(quit, nil)
+
+	newSession := itemWithLabel(menu[1].Submenu, "新建会话")
+	if newSession == nil || newSession.Accelerator != "CmdOrCtrl+N" {
+		t.Fatalf("new session item = %#v", newSession)
+	}
+	newSession.Click(newSession, nil)
+	closeTab := itemWithLabel(menu[1].Submenu, "关闭标签")
+	if closeTab == nil || closeTab.Accelerator != "CmdOrCtrl+W" {
+		t.Fatalf("close tab item = %#v", closeTab)
+	}
+	closeTab.Click(closeTab, nil)
+
+	edit := menu[2].Submenu
+	if itemWithLabel(edit, "复制") == nil || itemWithLabel(edit, "撤销") == nil ||
+		itemWithLabel(edit, "全选") == nil {
+		t.Fatalf("edit roles missing: %#v", edit)
+	}
+
+	look := itemWithLabel(menu[3].Submenu, "切换外观")
+	if look == nil || look.Accelerator != "Shift+Cmd+L" {
+		t.Fatalf("appearance item = %#v, want Shift+Cmd+L", look)
+	}
+	look.Click(look, nil)
+	full := itemWithLabel(menu[3].Submenu, "进入全屏")
+	if full == nil || full.Role != mygo.RoleToggleFullScreen {
+		t.Fatalf("full screen item = %#v", full)
+	}
+
+	data := itemWithLabel(menu[5].Submenu, "显示数据目录")
+	if data == nil {
+		t.Fatalf("help menu = %#v", menu[5].Submenu)
+	}
+	data.Click(data, nil)
+
+	wantCalls := []string{"quit", "new", "close", "look", "data"}
+	if !slices.Equal(calls, wantCalls) {
+		t.Fatalf("actions = %q, want %q", calls, wantCalls)
+	}
+}
+
+func TestTrayMenuTemplate(t *testing.T) {
+	tabs := []*Tab{
+		{ID: "tab-1", Title: "修复登录"},
+		{ID: "tab-2", AgentName: "Codex"},
+	}
+	rows := trayTabs(tabs, "tab-2")
+	if len(rows) != 2 || rows[0].label != "修复登录" || rows[1].label != "Codex" {
+		t.Fatalf("rows = %#v", rows)
+	}
+	if rows[0].active || !rows[1].active {
+		t.Fatalf("active flags = %v %v", rows[0].active, rows[1].active)
+	}
+
+	var switched string
+	quit := false
+	menu := trayMenuTemplate(rows, trayActions{
+		selectTab: func(id string) { switched = id },
+		quit:      func() { quit = true },
+	})
+	if menu[0].Label != "显示窗口" {
+		t.Fatalf("first item = %q", menu[0].Label)
+	}
+	if header := menu[2]; header.Label != "会话列表 · 2" || !header.Disabled {
+		t.Fatalf("header = %#v", header)
+	}
+	var radios []*mygo.MenuItem
+	for _, item := range menu {
+		if item.Type == mygo.MenuItemRadio {
+			radios = append(radios, item)
+		}
+	}
+	if len(radios) != 2 || radios[0].Checked || !radios[1].Checked {
+		t.Fatalf("radios = %#v", radios)
+	}
+	radios[1].Click(radios[1], nil)
+	if switched != "tab-2" {
+		t.Fatalf("switched = %q, want tab-2", switched)
+	}
+
+	stop := menu[len(menu)-1]
+	if stop.Label != "全部结束并退出" {
+		t.Fatalf("last item = %q", stop.Label)
+	}
+	stop.Click(stop, nil)
+	if !quit {
+		t.Fatal("quit was not called")
+	}
+
+	empty := trayMenuTemplate(nil, trayActions{})
+	if empty[2].Label != "没有打开的会话" || !empty[2].Disabled {
+		t.Fatalf("empty placeholder = %#v", empty[2])
+	}
+}
+
+func TestTrayLabel(t *testing.T) {
+	long := strings.Repeat("会", 40)
+	tests := []struct {
+		tab  *Tab
+		want string
+	}{
+		{&Tab{Title: "  修复登录  "}, "修复登录"},
+		{&Tab{AgentName: "Codex"}, "Codex"},
+		{&Tab{}, "新会话"},
+		{&Tab{Title: long}, truncateRunes(long, 32)},
+		{&Tab{Title: "构建", exited: true, exitCode: 2}, "构建（已退出）"},
+	}
+	for _, test := range tests {
+		if got := trayLabel(test.tab); got != test.want {
+			t.Errorf("trayLabel(%#v) = %q, want %q", test.tab, got, test.want)
+		}
+	}
+}
+
+func TestParseSessionLink(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want string
+		ok   bool
+	}{
+		{"codebay://session?id=abc", "abc", true},
+		{"codebay://session/?id=abc%2F1", "abc/1", true},
+		{"codebay://session/xyz", "xyz", true},
+		{"codebay://session", "", false},
+		{"codebay://project?id=abc", "", false},
+		{"https://example.com/?id=abc", "", false},
+		{"", "", false},
+	}
+	for _, test := range tests {
+		got, ok := parseSessionLink(test.raw)
+		if got != test.want || ok != test.ok {
+			t.Errorf("parseSessionLink(%q) = %q, %v; want %q, %v", test.raw, got, ok, test.want, test.ok)
+		}
+	}
+}

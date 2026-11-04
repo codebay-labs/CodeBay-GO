@@ -143,8 +143,8 @@ func (a *App) gitFace(c *ui.Context, project projects.Project, data *panelData) 
 			ui.Text(c, "工作区干净。").FontSize(11).TextColor(p.Faint).Padding(6)
 			return
 		}
-		for i, change := range data.changes {
-			change := change
+		for i, rawChange := range data.changes {
+			change := rawChange
 			row := ui.Row(c).Key(fmt.Sprintf("g:%d", i)).Height(dockRowHeight-4).
 				Padding(0, 6).Gap(6).Radius(rowRadius).AlignItems(ui.Center)
 			if row.Hovered() {
@@ -159,6 +159,9 @@ func (a *App) gitFace(c *ui.Context, project projects.Project, data *panelData) 
 					ui.Text(c, counts(change)).FontSize(10).TextColor(p.Faint)
 				}
 			})
+			if row.Clicked() {
+				a.openDiff(project, change)
+			}
 		}
 	})
 }

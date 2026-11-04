@@ -15,6 +15,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/files"
+	"github.com/codebay-labs/codebay-go/internal/gitdiff"
 	"github.com/codebay-labs/codebay-go/internal/indexdb"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/paths"
@@ -53,6 +54,7 @@ type App struct {
 	draft           string
 	activeWorkspace string
 	panels          map[string]*panelData
+	scanned         map[string]bool
 
 	// Settings workstream.
 	settingsValues map[string]any
@@ -69,6 +71,11 @@ type App struct {
 	previewPath string
 	preview     files.Text
 	previewErr  string
+
+	// Diff reader.
+	diff      *gitdiff.Patch
+	diffTitle string
+	diffErr   string
 
 	// Platform workstream.
 	platformReady bool
@@ -176,8 +183,22 @@ func (a *App) sessionsOf(projectID string) []agentsession.AgentSession {
 func (a *App) toggleProject(id string) {
 	a.activeProject = id
 	a.expanded[id] = !a.expanded[id]
-	if a.expanded[id] && a.sessions[id] == nil && !a.loading[id] {
+	if !a.expanded[id] {
+		return
+	}
+	if a.sessions[id] == nil && !a.loading[id] {
 		a.loadSessions(id)
+	}
+	project, ok := a.project(id)
+	if !ok {
+		return
+	}
+	if a.scanned == nil {
+		a.scanned = map[string]bool{}
+	}
+	if !a.scanned[id] {
+		a.scanned[id] = true
+		a.scanProject(project)
 	}
 }
 
@@ -293,6 +314,36 @@ func (a *App) openShell(dir string) {
 		return
 	}
 	a.activeTab = tab.ID
+}
+
+// ExpandForRender opens a project by name and waits for its scan, for the
+// headless render harness.
+func (a *App) ExpandForRender(name string) bool {
+	for _, project := range a.projectList {
+		if project.Name == name {
+			a.activeProject = project.ID
+			a.expanded[project.ID] = true
+			a.loadSessions(project.ID)
+			a.scanProject(project)
+			return true
+		}
+	}
+	return false
+}
+
+// OpenFirstDiffForRender opens the first changed file's patch, for the
+// headless render harness.
+func (a *App) OpenFirstDiffForRender() bool {
+	data := a.panelsFor(a.activeProject)
+	if len(data.changes) == 0 {
+		return false
+	}
+	project, ok := a.project(a.activeProject)
+	if !ok {
+		return false
+	}
+	a.openDiff(project, data.changes[0])
+	return true
 }
 
 // OpenFirstFileForRender opens the first project file in the reader, for the

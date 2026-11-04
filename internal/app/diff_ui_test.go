@@ -1,0 +1,87 @@
+package app
+
+import (
+	"testing"
+
+	"github.com/codebay-labs/codebay-go/internal/gitdiff"
+)
+
+// TestEditorPatch pins the conversion the diff viewer depends on: the hunk
+// lines keep their +/- prefixes and the counts the editor numbers the gutter
+// from are the sides' own.
+func TestEditorPatch(t *testing.T) {
+	oldStart, newStart := 10, 10
+	patch := &gitdiff.Patch{
+		Path: "a.go",
+		Hunks: []gitdiff.Hunk{{
+			OldStart: &oldStart,
+			NewStart: &newStart,
+			Section:  "func main()",
+			Lines: []gitdiff.Line{
+				{Kind: gitdiff.Context, Text: "one"},
+				{Kind: gitdiff.Removed, Text: "two"},
+				{Kind: gitdiff.Added, Text: "TWO"},
+				{Kind: gitdiff.NoNewline, Text: " No newline at end of file"},
+				{Kind: gitdiff.Context, Text: "three"},
+			},
+		}},
+	}
+	got := editorPatch(patch)
+	if got.OldName != "a.go" || got.NewName != "a.go" {
+		t.Fatalf("names = %q/%q", got.OldName, got.NewName)
+	}
+	if len(got.Hunks) != 1 {
+		t.Fatalf("hunks = %d", len(got.Hunks))
+	}
+	h := got.Hunks[0]
+	if h.OldStart != 10 || h.NewStart != 10 || h.Section != "func main()" {
+		t.Errorf("hunk header = %d/%d %q", h.OldStart, h.NewStart, h.Section)
+	}
+	if h.OldLines != 3 || h.NewLines != 3 {
+		t.Errorf("line counts = %d/%d, want 3/3", h.OldLines, h.NewLines)
+	}
+	want := []string{" one", "-two", "+TWO", " three"}
+	if len(h.Lines) != len(want) {
+		t.Fatalf("lines = %v", h.Lines)
+	}
+	for i := range want {
+		if h.Lines[i] != want[i] {
+			t.Errorf("line %d = %q, want %q", i, h.Lines[i], want[i])
+		}
+	}
+}
+
+// TestEditorPatchWithoutStarts covers a hunk with no ranges: the viewer needs
+// a start of at least 1 to number from.
+func TestEditorPatchWithoutStarts(t *testing.T) {
+	patch := &gitdiff.Patch{Path: "new.go", Hunks: []gitdiff.Hunk{{Lines: []gitdiff.Line{
+		{Kind: gitdiff.Added, Text: "x"},
+	}}}}
+	got := editorPatch(patch)
+	if got.Hunks[0].OldStart != 1 || got.Hunks[0].NewStart != 1 {
+		t.Errorf("starts = %d/%d", got.Hunks[0].OldStart, got.Hunks[0].NewStart)
+	}
+	if got.Hunks[0].OldLines != 0 || got.Hunks[0].NewLines != 1 {
+		t.Errorf("counts = %d/%d", got.Hunks[0].OldLines, got.Hunks[0].NewLines)
+	}
+}
+
+// TestSplitLineAndColumn pins the suffix rules editors and grep print.
+func TestSplitLineAndColumn(t *testing.T) {
+	tests := []struct {
+		link string
+		path string
+		line int
+	}{
+		{"main.go", "main.go", 0},
+		{"main.go:12", "main.go", 12},
+		{"src/main.go:12:3", "src/main.go", 12},
+		{"/tmp/a:b.go", "/tmp/a:b.go", 0},
+	}
+	for _, tc := range tests {
+		path, line := splitLineAndColumn(tc.link)
+		if path != tc.path || line != tc.line {
+			t.Errorf("%q = %q/%d, want %q/%d", tc.link, path, line, tc.path, tc.line)
+		}
+	}
+}

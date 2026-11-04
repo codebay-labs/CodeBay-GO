@@ -11,7 +11,6 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 )
 
@@ -19,14 +18,18 @@ import (
 // change the project itself rather than open one of its sessions.
 func (a *App) projectRowMenu(row ui.Element, project projects.Project) {
 	row.PopoverMenu(func(m *ui.Menu) {
-		if m.Item("重命名…").Chosen() {
+		if m.Item(t("重命名…", "Rename…")).Chosen() {
 			a.beginRename(project)
 		}
-		if m.Item("在文件管理器中显示").Chosen() {
+		if m.Item(t("在文件管理器中显示", "Show in file manager")).Chosen() {
 			a.revealProject(project)
 		}
+		if m.Item(t("重建索引", "Rebuild index")).Chosen() {
+			a.scanProject(project)
+			a.loadSessions(project.ID)
+		}
 		m.Separator()
-		if m.Item("移出列表").Chosen() {
+		if m.Item(t("移出列表", "Remove from list")).Chosen() {
 			a.removeProject(project.ID)
 		}
 	})
@@ -35,8 +38,8 @@ func (a *App) projectRowMenu(row ui.Element, project projects.Project) {
 // railFooterActions draws the add-project button and the sheets the project
 // menu opens.
 func (a *App) railFooterActions(c *ui.Context) {
-	if ui.Button(c, "＋ 添加项目").FontSize(11).Height(bottomButtonSize).
-		Label("添加项目").Clicked() {
+	if ui.Button(c, t("＋ 添加项目", "+ Add project")).FontSize(11).Height(bottomButtonSize).
+		Label(t("添加项目", "Add project")).Clicked() {
 		a.pickProject()
 	}
 	a.projectDialogs(c)
@@ -74,15 +77,15 @@ func (a *App) projectDialogs(c *ui.Context) {
 	p := a.palette
 	open := true
 	ui.Modal(c, &open, func() {
-		ui.Text(c, "重命名项目").FontSize(15).Bold().TextColor(p.Ink)
+		ui.Text(c, t("重命名项目", "Rename project")).FontSize(15).Bold().TextColor(p.Ink)
 		input := ui.TextInput(c, &st.renameDraft).AutoFocus().FillWidth()
 		submitted := input.Submitted()
 		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-			if ui.Button(c, "取消").Clicked() {
+			if ui.Button(c, t("取消", "Cancel")).Clicked() {
 				st.renameID = ""
 				open = false
 			}
-			if ui.PrimaryButton(c, "重命名").Clicked() || submitted {
+			if ui.PrimaryButton(c, t("重命名", "Rename")).Clicked() || submitted {
 				a.commitRename()
 				open = false
 			}
@@ -125,12 +128,7 @@ func (a *App) revealProject(project projects.Project) {
 	if project.Path == "" {
 		return
 	}
-	url := string(agentsession.FileURLForPath(project.Path))
-	go func() {
-		if err := mygo.Shell.OpenExternal(url); err != nil {
-			a.post(func() { a.err = err.Error() })
-		}
-	}()
+	mygo.Shell.ShowItemInFolder(project.Path)
 }
 
 // pickProject asks for a directory with the system's dialog, which blocks
@@ -139,9 +137,9 @@ func (a *App) pickProject() {
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:            a.win,
-			Title:             "添加项目",
-			Message:           "选择一个项目目录",
-			ButtonLabel:       "添加",
+			Title:             t("添加项目", "Add project"),
+			Message:           t("选择一个项目目录", "Choose a project directory"),
+			ButtonLabel:       t("添加", "Add"),
 			Directory:         true,
 			CreateDirectories: true,
 		})

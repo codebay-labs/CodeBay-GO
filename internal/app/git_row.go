@@ -3,8 +3,11 @@ package app
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/gitread"
@@ -15,7 +18,7 @@ import (
 // stageOne stages one row's change.
 func (a *App) stageOne(project projects.Project, change gitread.FileChange) {
 	path := change.Path
-	a.dockWrite("暂存失败", "已暂存 "+path, project, func(ctx context.Context, w *gitwrite.Writer) error {
+	a.dockWrite(t("暂存失败", "Staging failed"), fmt.Sprintf(t("已暂存 %s", "Staged %s"), path), project, func(ctx context.Context, w *gitwrite.Writer) error {
 		return w.Stage(ctx, project.Path, []string{path})
 	}, a.afterGitChange)
 }
@@ -23,14 +26,14 @@ func (a *App) stageOne(project projects.Project, change gitread.FileChange) {
 // unstageOne takes one row out of the index.
 func (a *App) unstageOne(project projects.Project, change gitread.FileChange) {
 	path := change.Path
-	a.dockWrite("取消暂存失败", "已取消暂存 "+path, project, func(ctx context.Context, w *gitwrite.Writer) error {
+	a.dockWrite(t("取消暂存失败", "Unstaging failed"), fmt.Sprintf(t("已取消暂存 %s", "Unstaged %s"), path), project, func(ctx context.Context, w *gitwrite.Writer) error {
 		return w.Unstage(ctx, project.Path, []string{path})
 	}, a.afterGitChange)
 }
 
 // discardOne plans a revert of one path and asks before spending it.
 func (a *App) discardOne(project projects.Project, change gitread.FileChange) {
-	if !a.dockBegin("正在检查丢弃影响…") {
+	if !a.dockBegin(t("正在检查丢弃影响…", "Checking what discarding would affect…")) {
 		return
 	}
 	path := change.Path
@@ -44,35 +47,35 @@ func (a *App) discardOne(project projects.Project, change gitread.FileChange) {
 		}
 		if err != nil {
 			a.post(func() {
-				a.dockFinish("检查丢弃影响失败："+err.Error(), true)
+				a.dockFinish(t("检查丢弃影响失败：", "Could not check the discard impact: ")+err.Error(), true)
 				a.refreshDock(project)
 			})
 			return
 		}
-		details := []string{"路径：" + path}
+		details := []string{fmt.Sprintf(t("路径：%s", "Path: %s"), path)}
 		if plan.Impact.Tracked > 0 {
-			details = append(details, fmt.Sprintf("已跟踪文件：%d", plan.Impact.Tracked))
+			details = append(details, fmt.Sprintf(t("已跟踪文件：%d", "Tracked files: %d"), plan.Impact.Tracked))
 		}
 		if plan.Impact.Untracked > 0 {
-			details = append(details, fmt.Sprintf("未跟踪文件：%d", plan.Impact.Untracked))
+			details = append(details, fmt.Sprintf(t("未跟踪文件：%d", "Untracked files: %d"), plan.Impact.Untracked))
 		}
 		confirm := dockConfirm{
 			open:    true,
-			title:   "丢弃改动？",
-			action:  "确认丢弃",
+			title:   t("丢弃改动？", "Discard Changes?"),
+			action:  t("确认丢弃", "Discard"),
 			details: details,
-			warning: "丢弃后这些文件回到上次提交的样子，无法撤销。",
+			warning: t("丢弃后这些文件回到上次提交的样子，无法撤销。", "Discarded files return to what they were at the last commit; this cannot be undone."),
 			token:   plan.Token,
 			writer:  writer,
 			project: project,
-			done:    "已丢弃 " + path,
-			failure: "丢弃失败",
+			done:    fmt.Sprintf(t("已丢弃 %s", "Discarded %s"), path),
+			failure: t("丢弃失败", "Discard failed"),
 		}
 		a.post(func() {
 			st := a.dockSt()
 			st.busy = false
 			st.confirm = confirm
-			st.status, st.failed = "等待确认。", false
+			st.status, st.failed = t("等待确认。", "Waiting for confirmation."), false
 		})
 	}()
 }
@@ -80,29 +83,43 @@ func (a *App) discardOne(project projects.Project, change gitread.FileChange) {
 // afterGitChange clears a stale commit message once the index changed.
 func (a *App) afterGitChange() {}
 
-// gitRowMenu is the row's secondary click: stage, unstage or discard.
+// gitRowMenu is the row's secondary click: preview, reveal, then the writes a
+// non-conflicted path allows.
 func (a *App) gitRowMenu(m *ui.Menu, project projects.Project, change gitread.FileChange) {
+	full := filepath.Join(project.Path, change.Path)
+	if info, err := os.Stat(full); err == nil && !info.IsDir() {
+		if m.Item(t("打开预览", "Open Preview")).Chosen() {
+			a.openPreviewAt(project.ID, change.Path, 0)
+		}
+	}
+	if m.Item(t("在文件管理器中显示", "Reveal in File Manager")).Chosen() {
+		mygo.Shell.ShowItemInFolder(full)
+	}
+	if change.Area == gitread.Conflicted {
+		return
+	}
+	m.Separator()
 	switch change.Area {
 	case gitread.Staged:
-		if m.Item("取消暂存").Chosen() {
+		if m.Item(t("取消暂存", "Unstage")).Chosen() {
 			a.unstageOne(project, change)
 		}
 	case gitread.UntrackedArea:
-		if m.Item("暂存").Chosen() {
+		if m.Item(t("暂存", "Stage")).Chosen() {
 			a.stageOne(project, change)
 		}
 	default:
-		if m.Item("暂存").Chosen() {
+		if m.Item(t("暂存", "Stage")).Chosen() {
 			a.stageOne(project, change)
 		}
 	}
 	if change.Area != gitread.UntrackedArea {
 		m.Separator()
 		if change.Area == gitread.Staged {
-			if m.Item("丢弃暂存的改动…").Chosen() {
+			if m.Item(t("丢弃暂存的改动…", "Discard Staged Changes…")).Chosen() {
 				a.discardOne(project, change)
 			}
-		} else if m.Item("丢弃改动…").Chosen() {
+		} else if m.Item(t("丢弃改动…", "Discard Changes…")).Chosen() {
 			a.discardOne(project, change)
 		}
 	}

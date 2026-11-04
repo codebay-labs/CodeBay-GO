@@ -33,7 +33,7 @@ func TestAppMenuTemplate(t *testing.T) {
 	for _, item := range menu {
 		labels = append(labels, item.Label)
 	}
-	want := []string{"CodeBay", "文件", "编辑", "视图", "窗口", "帮助"}
+	want := []string{"CodeBay", "文件", "编辑", "视图", "终端", "窗口", "帮助"}
 	if !slices.Equal(labels, want) {
 		t.Fatalf("top level = %q, want %q", labels, want)
 	}
@@ -48,12 +48,12 @@ func TestAppMenuTemplate(t *testing.T) {
 	quit.Click(quit, nil)
 
 	newSession := itemWithLabel(menu[1].Submenu, "新建会话")
-	if newSession == nil || newSession.Accelerator != "CmdOrCtrl+N" {
+	if newSession == nil || newSession.Accelerator != "Shift+Cmd+N" {
 		t.Fatalf("new session item = %#v", newSession)
 	}
 	newSession.Click(newSession, nil)
 	closeTab := itemWithLabel(menu[1].Submenu, "关闭标签")
-	if closeTab == nil || closeTab.Accelerator != "CmdOrCtrl+W" {
+	if closeTab == nil || closeTab.Accelerator != "Cmd+W" {
 		t.Fatalf("close tab item = %#v", closeTab)
 	}
 	closeTab.Click(closeTab, nil)
@@ -65,8 +65,8 @@ func TestAppMenuTemplate(t *testing.T) {
 	}
 
 	look := itemWithLabel(menu[3].Submenu, "切换外观")
-	if look == nil || look.Accelerator != "Shift+Cmd+L" {
-		t.Fatalf("appearance item = %#v, want Shift+Cmd+L", look)
+	if look == nil || look.Accelerator != "Shift+Cmd+D" {
+		t.Fatalf("appearance item = %#v, want Shift+Cmd+D", look)
 	}
 	look.Click(look, nil)
 	full := itemWithLabel(menu[3].Submenu, "进入全屏")
@@ -74,9 +74,9 @@ func TestAppMenuTemplate(t *testing.T) {
 		t.Fatalf("full screen item = %#v", full)
 	}
 
-	data := itemWithLabel(menu[5].Submenu, "显示数据目录")
+	data := itemWithLabel(menu[6].Submenu, "显示数据目录")
 	if data == nil {
-		t.Fatalf("help menu = %#v", menu[5].Submenu)
+		t.Fatalf("help menu = %#v", menu[6].Submenu)
 	}
 	data.Click(data, nil)
 

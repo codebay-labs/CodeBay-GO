@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -29,13 +30,25 @@ func (a *App) railCard(c *ui.Context) {
 	a.card(ui.Column(c), p.Rail).Width(a.railWidth).Shrink(0).Children(func() {
 		a.railLightsRow(c)
 		a.railNavigation(c)
+		if a.railSearchOpen {
+			a.railSearchRow(c)
+		}
 		a.railSectionHeader(c)
 		ui.Scroll(c).Grow(1).Padding(6, 8).Gap(1).Children(func() {
+			query := a.railQuery()
+			shown := 0
 			for _, group := range a.railGroups() {
+				if query != "" && !a.groupMatchesQuery(group, query) {
+					continue
+				}
 				a.groupRow(c, group)
+				shown++
 			}
-			if len(a.projectList) == 0 {
-				ui.Text(c, "还没有项目。").FontSize(12).TextColor(p.Muted).Padding(10)
+			switch {
+			case query != "" && shown == 0:
+				ui.Text(c, t("没有匹配的项目。", "No matching projects.")).FontSize(12).TextColor(p.Muted).Padding(10)
+			case len(a.projectList) == 0:
+				ui.Text(c, t("还没有项目。", "No projects yet.")).FontSize(12).TextColor(p.Muted).Padding(10)
 			}
 		})
 		a.railFooter(c)
@@ -47,7 +60,7 @@ func (a *App) railCard(c *ui.Context) {
 func (a *App) railLightsRow(c *ui.Context) {
 	ui.Row(c).Height(lightsRowHeight).Padding(0, 12).AlignItems(ui.Center).Children(func() {
 		a.dragBand(c).Grow(1)
-		a.chromeButton(c, "sidebar", toolButtonSize, "折叠左栏", false, func() {
+		a.chromeButton(c, "sidebar", toolButtonSize, t("折叠左栏", "Collapse sidebar"), false, func() {
 			a.railCollapsed = true
 		})
 	})
@@ -77,29 +90,73 @@ func (a *App) railNavigation(c *ui.Context) {
 			run()
 		}
 	}
-	navRow("pencil", "新建会话", "", func() {
+	navRow("pencil", t("新建会话", "New session"), "", func() {
 		if pr, ok := a.project(a.activeProject); ok {
 			a.newSession(pr, "")
 		}
 	})
-	navRow("search", "搜索", "⌘K", func() {
-		a.paletteOpen = true
-		a.paletteIndex = 0
+	navRow("search", t("搜索", "Search"), "", func() {
+		a.railSearchOpen = !a.railSearchOpen
+		a.railSearch = ""
 	})
+}
+
+// railSearchRow is the rail's own filter, drawn only while it is in use.
+func (a *App) railSearchRow(c *ui.Context) {
+	p := a.palette
+	ui.Row(c).Height(searchRowHeight).Padding(0, 12).Gap(6).AlignItems(ui.Center).Children(func() {
+		if svg := Chrome("search"); svg != nil {
+			ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
+		}
+		input := ui.TextInput(c, &a.railSearch).Placeholder(t("搜索会话…", "Search sessions…")).AutoFocus().FillWidth()
+		input.OnTextKey(func(k ui.TextKey) bool {
+			if k.Key != ui.KeyEscape || k.Mods != 0 {
+				return false
+			}
+			a.railSearch = ""
+			a.railSearchOpen = false
+			return true
+		})
+	})
+}
+
+// railQuery is the rail's filter, trimmed and lowered once per frame.
+func (a *App) railQuery() string {
+	return strings.ToLower(strings.TrimSpace(a.railSearch))
+}
+
+func sessionTitleMatches(session agentsession.AgentSession, needle string) bool {
+	return strings.Contains(strings.ToLower(session.Title), needle)
+}
+
+// groupMatchesQuery keeps a row the query names, or one holding a matching session.
+func (a *App) groupMatchesQuery(group railGroup, query string) bool {
+	for _, project := range group.projects {
+		if strings.Contains(strings.ToLower(project.Name), query) ||
+			strings.Contains(strings.ToLower(project.Path), query) {
+			return true
+		}
+		for _, session := range a.sessionsOf(project.ID) {
+			if sessionTitleMatches(session, query) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // railSectionHeader names the list; the count is the only badge the rail has.
 func (a *App) railSectionHeader(c *ui.Context) {
 	p := a.palette
 	ui.Row(c).Height(railSectionHeight).Padding(14, 12, 4, 12).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "项目").FontSize(10).LetterSpacing(0.6).TextColor(p.Faint).Grow(1)
-		a.chromeButton(c, "folder-plus", 22, "添加项目", false, func() { a.pickProject() })
-		more := a.chromeButton(c, "ellipsis", 22, "更多", false, nil)
+		ui.Text(c, t("项目", "Projects")).FontSize(10).LetterSpacing(0.6).TextColor(p.Faint).Grow(1)
+		a.chromeButton(c, "folder-plus", 22, t("添加项目", "Add project"), false, func() { a.pickProject() })
+		more := a.chromeButton(c, "ellipsis", 22, t("更多", "More"), false, nil)
 		more.PopoverMenuButton(func(m *ui.Menu) {
-			if m.Item("重新扫描全部项目").Chosen() {
+			if m.Item(t("重新扫描全部项目", "Rescan all projects")).Chosen() {
 				a.rescan()
 			}
-			if m.Item("添加项目…").Chosen() {
+			if m.Item(t("添加项目…", "Add project…")).Chosen() {
 				a.pickProject()
 			}
 		})
@@ -132,6 +189,9 @@ func (a *App) projectRow(c *ui.Context, project projects.Project) {
 			}
 			ui.Text(c, branch).FontSize(11).TextColor(p.Faint).MaxLines(1)
 		}
+		if len(a.liveTabs([]projects.Project{project})) > 0 {
+			runningDot(c, p.Green)
+		}
 	})
 	a.projectRowMenu(row, project)
 	if row.Clicked() {
@@ -145,31 +205,43 @@ func (a *App) projectRow(c *ui.Context, project projects.Project) {
 
 func (a *App) sessionRows(c *ui.Context, project projects.Project) {
 	p := a.palette
+	query := a.railQuery()
+	if query == "" {
+		for _, tab := range a.liveTabs([]projects.Project{project}) {
+			a.runningSessionRow(c, tab)
+		}
+	}
 	list := a.sessionsOf(project.ID)
+	if query != "" {
+		for _, session := range list {
+			if sessionTitleMatches(session, query) {
+				a.sessionRow(c, project, session)
+			}
+		}
+		return
+	}
 	if a.loading[project.ID] && list == nil {
 		ui.Row(c).Height(sessionRowHeight).PaddingStart(sessionIndent + 22).Children(func() {
-			ui.Text(c, "读取会话…").FontSize(11).TextColor(p.Faint)
+			ui.Text(c, t("读取会话…", "Loading sessions…")).FontSize(11).TextColor(p.Faint)
 		})
 		return
 	}
 	if len(list) == 0 {
 		ui.Row(c).Height(sessionRowHeight).PaddingStart(sessionIndent + 22).Children(func() {
-			ui.Text(c, "没有记录。点 ＋ 新开一个。").FontSize(11).TextColor(p.Faint)
+			ui.Text(c, t("没有记录。点 ＋ 新开一个。", "No history. Press + to start one.")).FontSize(11).TextColor(p.Faint)
 		})
 		return
 	}
-	shown := list
-	if len(shown) > sessionsShown {
-		shown = shown[:sessionsShown]
+	total := len(list)
+	limit := sessionsShown + a.railShown[project.ID]
+	if total > limit {
+		list = list[:limit]
 	}
-	for _, session := range shown {
+	for _, session := range list {
 		a.sessionRow(c, project, session)
 	}
-	if len(list) > sessionsShown {
-		more := ui.Row(c).Height(sessionRowHeight - 6).PaddingStart(sessionIndent + 22)
-		more.Children(func() {
-			ui.Text(c, fmt.Sprintf("更多 %d 条", len(list)-sessionsShown)).FontSize(11).TextColor(p.Brand)
-		})
+	if total > limit {
+		a.showMoreRow(c, project.ID, total-limit)
 	}
 }
 
@@ -177,7 +249,20 @@ func (a *App) sessionRow(c *ui.Context, project projects.Project, session agents
 	p := a.palette
 	title := strings.TrimSpace(session.Title)
 	if title == "" {
-		title = "（无标题会话）"
+		title = t("（无标题会话）", "(untitled session)")
+	}
+	gone := sessionRecordGone(session)
+	ink, mark := p.Ink, agentColor(p, session.Agent)
+	if gone {
+		ink, mark = p.Faint, p.Faint
+	}
+	trailing := relative(session.LastActiveAt)
+	if gone {
+		if trailing == "" {
+			trailing = t("记录已删除", "record deleted")
+		} else {
+			trailing += t(" · 记录已删除", " · record deleted")
+		}
 	}
 	row := ui.Row(c.Key("s:" + session.StableIdentity())).Height(sessionRowHeight).
 		PaddingStart(sessionIndent + 22).PaddingEnd(10).Gap(8).AlignItems(ui.Center).Radius(itemRadius)
@@ -185,20 +270,103 @@ func (a *App) sessionRow(c *ui.Context, project projects.Project, session agents
 		row.Background(p.Hover)
 	}
 	row.Children(func() {
-		AgentMark(c, string(session.Agent), 13, agentColor(p, session.Agent))
-		ui.Text(c, title).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
-		ui.Text(c, relative(session.LastActiveAt)).FontSize(10).TextColor(p.Faint)
+		AgentMark(c, string(session.Agent), 13, mark)
+		ui.Text(c, title).FontSize(12).TextColor(ink).Grow(1).MaxLines(1).Ellipsis("…")
+		if trailing != "" {
+			ui.Text(c, trailing).FontSize(10).TextColor(p.Faint).MaxLines(1)
+		}
 	})
 	row.ContextMenu(func(m *ui.Menu) {
-		if m.Item("归档会话").Chosen() {
+		if m.Item(t("归档会话", "Archive session")).Chosen() {
 			a.archiveSession(project, session)
 		}
-		if m.Item("打开所在目录").Chosen() {
+		if m.Item(t("打开所在目录", "Open its folder")).Chosen() {
 			a.status = shorten(project.Path)
 		}
 	})
 	if row.Clicked() {
+		if gone {
+			a.status = t("会话记录已被清理，无法恢复。", "The session record was cleaned up and cannot be restored.")
+			return
+		}
 		a.openSession(project, session)
+	}
+}
+
+// sessionRecordGone reports whether the transcript a history row names is gone.
+func sessionRecordGone(session agentsession.AgentSession) bool {
+	if session.FileURL == nil {
+		return true
+	}
+	_, err := os.Stat(session.FileURL.Path())
+	return err != nil
+}
+
+// runningSessionRow draws a session running right now, before the history.
+func (a *App) runningSessionRow(c *ui.Context, tab *Tab) {
+	p := a.palette
+	title := strings.TrimSpace(tab.Title)
+	if title == "" {
+		title = tab.AgentName
+	}
+	row := ui.Row(c.Key("r:" + tab.ID)).Height(sessionRowHeight).
+		PaddingStart(sessionIndent + 22).PaddingEnd(10).Gap(8).AlignItems(ui.Center).Radius(itemRadius)
+	if row.Hovered() {
+		row.Background(p.SidebarHoverFill)
+	}
+	row.Children(func() {
+		ui.Box(c).Width(13).Height(13).Center().Children(func() {
+			runningDot(c, p.Green)
+		})
+		ui.Text(c, title).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+		ui.Text(c, t("运行中", "Running")).FontSize(10).TextColor(p.Faint)
+	})
+	if row.Clicked() {
+		a.activeTab = tab.ID
+	}
+}
+
+// liveTabs are the tabs of these projects that are still running, shells aside.
+func (a *App) liveTabs(projects []projects.Project) []*Tab {
+	ids := make(map[string]struct{}, len(projects))
+	for _, project := range projects {
+		ids[project.ID] = struct{}{}
+	}
+	var out []*Tab
+	for _, tab := range a.runs.List() {
+		if _, ok := ids[tab.ProjectID]; !ok || tab.AgentKind == "shell" {
+			continue
+		}
+		if exited, _ := tab.Exited(); exited {
+			continue
+		}
+		out = append(out, tab)
+	}
+	return out
+}
+
+func runningDot(c *ui.Context, color ui.Color) {
+	ui.Box(c).Width(6).Height(6).Radius(3).Background(color)
+}
+
+// showMoreRow reveals one step of a project's history on each press.
+func (a *App) showMoreRow(c *ui.Context, key string, left int) {
+	p := a.palette
+	button := ui.ButtonBase(c).Height(showMoreRowHeight).FillWidth().Justify(ui.Start).
+		PaddingStart(sessionIndent + 22).PaddingEnd(10).Radius(itemRadius)
+	if button.Pressed() {
+		button.Background(p.SidebarPressedFill)
+	} else if button.Hovered() {
+		button.Background(p.SidebarHoverFill)
+	}
+	button.Children(func() {
+		ui.Text(c, fmt.Sprintf(t("显示更多（还剩 %d 条）", "Show %d more"), left)).FontSize(11).TextColor(p.Brand)
+	})
+	if button.Clicked() {
+		if a.railShown == nil {
+			a.railShown = map[string]int{}
+		}
+		a.railShown[key] += 10
 	}
 }
 
@@ -208,13 +376,13 @@ func (a *App) railFooter(c *ui.Context) {
 	p := a.palette
 	ui.Box(c).Height(1).Background(p.Hairline)
 	ui.Row(c).Height(bottomBarHeight+10).Padding(0, 12).Gap(4).AlignItems(ui.Center).Children(func() {
-		a.chromeButton(c, "gear", 26, "设置", false, func() { a.settingsOpen = true })
+		a.chromeButton(c, "gear", 26, t("设置", "Settings"), false, func() { a.settingsOpen = true })
 		settings := ui.Row(c).Height(26).Padding(0, 6).Radius(6).Gap(6).AlignItems(ui.Center)
 		if settings.Hovered() {
 			settings.Background(p.Hover)
 		}
 		settings.Children(func() {
-			ui.Text(c, "设置").FontSize(12).TextColor(p.Muted)
+			ui.Text(c, t("设置", "Settings")).FontSize(12).TextColor(p.Muted)
 		})
 		if settings.Clicked() {
 			a.settingsOpen = true
@@ -224,7 +392,7 @@ func (a *App) railFooter(c *ui.Context) {
 		if p.Dark {
 			appearance = "sun"
 		}
-		a.chromeButton(c, appearance, 26, "切换外观", false, func() { a.toggleAppearance() })
+		a.chromeButton(c, appearance, 26, t("切换外观", "Switch appearance"), false, func() { a.toggleAppearance() })
 	})
 	a.projectDialogs(c)
 }
@@ -254,22 +422,22 @@ func firstRune(s string) string {
 	return "?"
 }
 
-func relative(t time.Time) string {
-	if t.IsZero() {
+func relative(at time.Time) string {
+	if at.IsZero() {
 		return ""
 	}
-	d := time.Since(t)
+	d := time.Since(at)
 	switch {
 	case d < time.Minute:
-		return "刚刚"
+		return t("刚刚", "just now")
 	case d < time.Hour:
-		return fmt.Sprintf("%d 分钟前", int(d.Minutes()))
+		return fmt.Sprintf(t("%d 分钟前", "%d min ago"), int(d.Minutes()))
 	case d < 24*time.Hour:
-		return fmt.Sprintf("%d 小时前", int(d.Hours()))
+		return fmt.Sprintf(t("%d 小时前", "%d h ago"), int(d.Hours()))
 	case d < 7*24*time.Hour:
-		return fmt.Sprintf("%d 天前", int(d.Hours()/24))
+		return fmt.Sprintf(t("%d 天前", "%d d ago"), int(d.Hours()/24))
 	}
-	return t.Format("1月2日")
+	return at.Format(t("1月2日", "Jan 2"))
 }
 
 // railGroup is one row of the rail: a workspace directory and the projects
@@ -365,15 +533,18 @@ func (a *App) groupRow(c *ui.Context, group railGroup) {
 			ui.Text(c, branch).FontSize(11).TextColor(p.Faint).MaxLines(1).
 				MaxWidth(96).Ellipsis("…")
 		}
+		if len(a.liveTabs(group.projects)) > 0 {
+			runningDot(c, p.Green)
+		}
 	})
 	if len(group.projects) == 1 {
 		a.projectRowMenu(row, group.projects[0])
 	} else {
 		row.PopoverMenu(func(m *ui.Menu) {
-			if m.Item(fmt.Sprintf("移出列表（%d 个项目）", len(group.projects))).Chosen() {
+			if m.Item(fmt.Sprintf(t("移出列表（%d 个项目）", "Remove from list (%d projects)"), len(group.projects))).Chosen() {
 				a.removeGroup(group)
 			}
-			if m.Item("在文件管理器中显示").Chosen() {
+			if m.Item(t("在文件管理器中显示", "Show in file manager")).Chosen() {
 				for _, project := range group.projects {
 					a.revealProject(project)
 					break
@@ -391,9 +562,17 @@ func (a *App) groupRow(c *ui.Context, group railGroup) {
 	}
 }
 
-// groupSessions lists the group's sessions, newest first across its projects.
+// groupSessions lists what is running, then the group's sessions, newest first.
 func (a *App) groupSessions(c *ui.Context, group railGroup) {
 	p := a.palette
+	query := a.railQuery()
+	var running []*Tab
+	if query == "" {
+		running = a.liveTabs(group.projects)
+		for _, tab := range running {
+			a.runningSessionRow(c, tab)
+		}
+	}
 	type entry struct {
 		project projects.Project
 		session agentsession.AgentSession
@@ -401,24 +580,52 @@ func (a *App) groupSessions(c *ui.Context, group railGroup) {
 	var all []entry
 	for _, project := range group.projects {
 		for _, session := range a.sessionsOf(project.ID) {
+			if query != "" && !sessionTitleMatches(session, query) {
+				continue
+			}
 			all = append(all, entry{project: project, session: session})
 		}
-	}
-	if len(all) == 0 {
-		ui.Row(c).Height(sessionRowHeight).PaddingStart(sessionIndent + 22).Children(func() {
-			ui.Text(c, "没有会话记录。").FontSize(11).TextColor(p.Faint)
-		})
-		return
 	}
 	sort.Slice(all, func(i, j int) bool {
 		return all[i].session.LastActiveAt.After(all[j].session.LastActiveAt)
 	})
-	if len(all) > sessionsShown {
-		all = all[:sessionsShown]
+	if query != "" {
+		for _, item := range all {
+			a.sessionRow(c, item.project, item.session)
+		}
+		return
+	}
+	if len(all) == 0 {
+		if len(running) == 0 {
+			ui.Row(c).Height(sessionRowHeight).PaddingStart(sessionIndent + 22).Children(func() {
+				ui.Text(c, t("没有会话记录。", "No session history.")).FontSize(11).TextColor(p.Faint)
+			})
+		}
+		return
+	}
+	total := len(all)
+	limit := sessionsShown + a.shownOf(group)
+	if total > limit {
+		all = all[:limit]
 	}
 	for _, item := range all {
 		a.sessionRow(c, item.project, item.session)
 	}
+	if total > limit {
+		a.showMoreRow(c, a.shownKey(group), total-limit)
+	}
+}
+
+// shownKey is where a group's show-more steps live: a lone project answers to its id.
+func (a *App) shownKey(group railGroup) string {
+	if len(group.projects) == 1 {
+		return group.projects[0].ID
+	}
+	return group.key
+}
+
+func (a *App) shownOf(group railGroup) int {
+	return a.railShown[a.shownKey(group)]
 }
 
 // removeGroup removes every project the group holds, so a workspace row cannot

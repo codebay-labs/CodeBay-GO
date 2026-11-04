@@ -43,6 +43,7 @@ func main() {
 			TitleBarStyle:        mygo.TitleBarHidden,
 			TrafficLightPosition: &mygo.Point{X: 21, Y: 21},
 			TitleBarHeight:       40,
+			StateKey:             "main",
 			Content:              ui.View(state.View),
 		})
 		state.AttachWindow(win)

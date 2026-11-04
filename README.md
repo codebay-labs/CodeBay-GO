@@ -27,17 +27,20 @@ go tool mygo build      # → build/<平台>/CodeBay.app + dmg / 安装器
 
 ```
 cmd/codebay        应用入口（mygo.App、窗口、Attach）
+cmd/codebayd       后台服务（PTY 与会话存活跨应用退出）
 internal/app       状态 + 视图 + 会话注册（单包，按文件分面）
-internal/session*  终端会话：terminal.Terminal（权威）+ 每视图一个 View
 internal/{launch,agents*,git*,projects,tabs,settings,indexdb,files,ai,attention,...}
-                   复用 Go 核心；没有 daemon、没有 IPC、没有帧协议
+                   复用 Go 核心
 ```
 
-- **终端**：每个标签一个 `terminal.Terminal`，PTY 由插件按平台创建（Windows 走 ConPTY）。
-  mygo 的终端协议、选择、搜索、剪贴板、Kitty 键鼠协议全部来自 libghostty-vt。
-- **数据**：沿用旧版 `settings.json` / `projects.json` / `session-index.sqlite`，
-  单写者、格式不变（`internal/paths`）。
-- **不用 daemon**：关窗进托盘、会话随进程；退出即结束会话。
+- **终端**：每个标签一个 `terminal.Terminal`。本地模式由插件创建 PTY（Windows 走 ConPTY）；
+  有 `codebayd` 时程序在 daemon 里跑，界面用同一套 `terminal.Terminal` 做显示端
+  （`Options.Conn` 喂 daemon 的字节流、输入与尺寸转回去），所以标题解析、搜索、选区都不变。
+- **会话**：启动时连 `paths.DaemonSocket()`，没有就尝试启动应用旁的 `codebayd`（再试 PATH）；
+  都没有就退回本地进程。daemon 在时，退出可以选择「保留会话」，下次启动按
+  `terminal-tabs.json` 里的 daemon 会话 id 直接 attach 回原屏。
+- **数据**：沿用旧版 `settings.json` / `projects.json` / `session-index.sqlite` /
+  `terminal-tabs.json`，单写者、格式不变（`internal/paths`）。
 
 ## 目录
 
@@ -54,9 +57,12 @@ internal/{launch,agents*,git*,projects,tabs,settings,indexdb,files,ai,attention,
 | `settings_*.go` | 8 页设置面板 |
 | `palette.go` / `projects_ui.go` | ⌘K 命令面板、项目右键菜单与添加 |
 | `platform.go` | 菜单、托盘、通知、深链、退出语义 |
-| `floating.go` | ⌥Space 悬浮窗（Mirror 第二视图）+ 全局热键 |
+| `floating.go` / `floating_model.go` | ⌥Space 悬浮窗：自己的项目/标签/抽屉/composer + 全局热键 |
 | `mirror.go` | 同一会话的第二视图（悬浮窗用） |
-| `worktrees.go` / `branches.go` | 工作树增删清理、分支面板与两阶段确认 |
+| `daemon_client.go` / `daemon_transport.go` | codebayd 客户端与显示端适配（spawn/attach/input/resize/ACK） |
+| `i18n.go` | 中英文案（`t(中, 英)`）与语言解析 |
+| `plugins.go` | `.codebayagent` 解析、7 项校验、粘贴/文件/https 导入 |
+| `worktrees.go` / `branches.go` | 工作树与工作树组增删清理、分支面板与两阶段确认 |
 | `icons.go` / `icon_names.go` | vscode-icons 文件图标与 Agent 图标 |
 | `session.go` | 会话注册表（terminal 生命周期）、标题活动/注意判定 |
 
@@ -70,24 +76,30 @@ go run ./cmd/render                           # 渲染 /tmp/codebay-go-*.png 自
 
 ## 已有
 
-- 三栏布局、项目/会话索引、六个 Agent 的启动与恢复、会话扫描
-- 终端：libghostty-vt（滚动回看、选区、⌘F 搜索、Kitty 键鼠、剪贴板、主题、连字）
-- 标签条、⌘1-9 切换、退出横幅、会话页脚
-- 阅读列：代码编辑器预览（语法高亮 + 行号，⌘+click 终端里的路径直达）、图片预览（png/jpg/gif/webp/svg）、CSV/TSV 表格、Git 补丁
-- Git：变更列表、暂存全部、提交、✨ AI 提交信息；工作树增删清理；分支列表/检出/新建/删除/快进/Fetch，破坏性操走 Plan→Impact→Apply
-- ⌘K 命令面板、项目右键菜单、添加项目、会话归档（右键）
-- AI：✨ 生成提交信息、composer 的 ✨ 改写首条提示（同一套 OpenAI 兼容设置）
-- 自定义 Agent：设置 → Agents 里粘贴 JSON 定义（启动参数 + 会话目录），保存到 settings.json 并立即重扫；composer 里直接可选
-- 单实例锁；GitHub Actions 三平台构建 + macOS app 测试
-- 设置 8 页（写回同一份 settings.json）
-- 悬浮窗（⌥Space，Mirror 第二视图）、托盘、菜单、通知、深链、关窗进托盘
-- 文件图标（vscode-icons）+ Agent 图标；标题里的等待状态进标签与窗口标题，并弹系统通知（正在看的标签不弹）
-- 旧版后台服务检测与一键停用
+- 三栏布局、项目/会话索引、六个 Agent 的启动与恢复、会话扫描；工作区目录与子项目聚合
+- **中英双语**：所有界面文案 `t(中, 英)`，设置里切换即时生效，跟随系统语言
+- 终端：libghostty-vt（滚动回看、选区、⌘F 搜索、Kitty 键鼠、剪贴板、主题、连字）；
+  daemon 模式下同一份显示端
+- 标签：去序号、只显示当前项目过滤、关闭确认、重启/停止、失败横幅、自动滚到选中、
+  `terminal-tabs.json` 持久化与恢复（daemon 在时 attach 回原屏）
+- composer：多 Agent 一次启动、新建工作树开关、附件（拖入 / ⌘V 粘贴 / 选择，路径拼进首条消息）
+- 阅读列：编辑器预览（语法高亮、行号、软换行、⌘F、:line 跳转）、图片、CSV/TSV；diff 用编辑器 diff：
+  并排/统一、行内高亮、hunk 导航、换行、**行批注**（持久化到 `diff-notes.json`）
+- Git：四区分组（冲突/已暂存/未暂存/未跟踪）+ 区头批量暂存/取消暂存、行菜单（预览/揭示）、
+  提交框（已暂存计数、⌘↩、✨）；工作树与**工作树组**（多仓一条分支，全有或全无 + 回滚）；
+  分支面板（检出/新建/重命名/删除/快进/Fetch，两阶段确认）
+- 右栏宽度可拖并持久化；⌘K 面板（按项目最近会话 + 文件搜索）；左栏搜索与分页、运行中会话行
+- AI：✨ 生成提交信息、composer 的 ✨ 改写首条提示、设置里的「测试连接」（温度/上限真正进请求）
+- 自定义 Agent：JSON 粘贴 + **插件校验流水线**（7 项检查、粘贴/文件/https、安装即扫描）；字段保真
+- 设置 8 页（写回同一份 settings.json），关闭的 Agent 不进 composer，可执行文件覆盖真正生效
+- 会话存活：daemon 在时 ⌘Q 可「保留会话并退出」，下次启动 attach 回来；工作树会话也进索引
+- 悬浮窗（⌥Space）：独立的项目/标签/会话抽屉/composer，不再镜像主窗口
+- 托盘、菜单（含 ⌘\ ⌥⌘R/G/T ⇧⌘D ⌘R ⌘. ⇧⌘K）、通知（可点击直达标签）、深链、关窗进托盘
+- 文件图标（vscode-icons）+ Agent 图标；等待状态进标签与窗口标题
+- 单实例锁；GitHub Actions 三平台构建 + app 测试；旧版后台服务检测与一键停用
 
 ## 还没做
 
-- 英文界面与 i18n（当前只有中文）。
-- 工作树组（多仓一条分支）。
-- 标签持久化（terminal-tabs.json 未接）。
 - Windows/Linux 真机冒烟（CI 文件已写好，本机只验证了 macOS）。
+- 打包：`codebayd` 还没进应用包，当前只从应用旁或 PATH 找；没有就退回本地进程。
 - 远端/浏览器客户端（旧的 ipc/websocket 代码仍在仓库里，未接）。

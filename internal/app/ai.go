@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/codebay-labs/codebay-go/internal/ai"
 	"github.com/codebay-labs/codebay-go/internal/aiapi"
 )
 
@@ -13,6 +14,27 @@ import (
 type aiResult struct {
 	Text      string `json:"text"`
 	Truncated bool   `json:"truncated"`
+}
+
+// aiSettings reads the AI block of settings.json: the server, the model and
+// the two knobs the page offers, which the request would otherwise ignore.
+func (a *App) aiSettings() ai.Settings {
+	settings := ai.DefaultSettings()
+	if obj, ok := a.settingsValues["ai"].(map[string]any); ok {
+		if v, ok := obj["baseURL"].(string); ok && v != "" {
+			settings.BaseURL = v
+		}
+		if v, ok := obj["model"].(string); ok && v != "" {
+			settings.Model = v
+		}
+		if v, ok := obj["temperature"].(float64); ok {
+			settings.Temperature = v
+		}
+		if v, ok := obj["maxTokens"].(float64); ok {
+			settings.MaxTokens = int(v)
+		}
+	}
+	return settings
 }
 
 // aiComplete runs one AI request and decodes its answer.

@@ -15,20 +15,24 @@ func (a *App) scanProject(project projects.Project) {
 	if a.index == nil {
 		return
 	}
+	a.ensurePanels(project)
+	params := agentsapi.ScanParams{
+		ProjectID:   project.ID,
+		ProjectPath: project.Path,
+		Worktrees:   a.scanWorktrees(project),
+		Agents:      a.scanAgentSettings(),
+		Custom:      a.scanDefinitions(),
+	}
 	service := agentsapi.New(a.index)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		raw, err := json.Marshal(agentsapi.ScanParams{
-			ProjectID:   project.ID,
-			ProjectPath: project.Path,
-			Custom:      a.scanDefinitions(),
-		})
+		raw, err := json.Marshal(params)
 		if err != nil {
 			return
 		}
 		if _, err := service.Scan(ctx, raw); err != nil {
-			a.post(func() { a.err = "扫描会话失败：" + err.Error() })
+			a.post(func() { a.err = t("扫描会话失败：", "Session scan failed: ") + err.Error() })
 			return
 		}
 		if a.index == nil {
@@ -44,9 +48,47 @@ func (a *App) scanProject(project projects.Project) {
 	}()
 }
 
+// scanWorktrees is the linked worktrees a scan reads besides the project root.
+func (a *App) scanWorktrees(project projects.Project) []string {
+	cached := a.panelsFor(project.ID)
+	out := make([]string, 0, len(cached.worktrees))
+	for _, worktree := range cached.worktrees {
+		if worktree.Path == "" || worktree.Path == project.Path || worktree.Prunable {
+			continue
+		}
+		out = append(out, worktree.Path)
+	}
+	return out
+}
+
+// scanAgentSettings maps the settings tree onto the scan's per-agent overrides.
+func (a *App) scanAgentSettings() map[string]agentsapi.AgentSettings {
+	list, _ := a.settingsValues["agents"].([]any)
+	out := make(map[string]agentsapi.AgentSettings, len(list)/2)
+	for i := 0; i+1 < len(list); i += 2 {
+		kind, _ := list[i].(string)
+		if kind == "" {
+			continue
+		}
+		entry, _ := list[i+1].(map[string]any)
+		enabled := a.agentEnabled(kind)
+		settings := agentsapi.AgentSettings{Enabled: &enabled}
+		if path := settingsString(entry, "executablePath"); path != "" {
+			settings.ExecutablePath = &path
+		}
+		if root := settingsString(entry, "sessionsDirectoryOverride"); root != "" {
+			settings.SessionsRoot = &root
+		}
+		out[kind] = settings
+	}
+	return out
+}
+
 // rescan refreshes every project in the background.
 func (a *App) rescan() {
-	for _, project := range a.projectList {
-		a.scanProject(project)
-	}
+	a.post(func() {
+		for _, project := range a.projectList {
+			a.scanProject(project)
+		}
+	})
 }

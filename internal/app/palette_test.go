@@ -137,11 +137,13 @@ func TestAssemblePalette(t *testing.T) {
 				"命令/新建会话", "命令/切换外观", "命令/打开设置"),
 		},
 		{
+			// "session" also matches the New Session command by its English
+			// label, which is the bilingual search the panel offers.
 			name:     "the session group stops at its limit",
 			query:    "session",
 			projects: list,
 			sessions: manySessions,
-			want:     sessionRows(manySessions[:paletteSessionLimit]),
+			want:     append(sessionRows(manySessions[:paletteSessionLimit]), "命令/新建会话"),
 		},
 	}
 

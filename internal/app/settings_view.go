@@ -46,10 +46,11 @@ func (a *App) settingsLoadOnce() {
 func (a *App) settingsWrite(c *ui.Context, patch map[string]any, writeErr *string) {
 	doc, err := a.settingsStore.Patch(patch)
 	if err != nil {
-		*writeErr = "保存失败：" + err.Error()
+		*writeErr = t("保存失败：", "Save failed: ") + err.Error()
 		return
 	}
 	a.settingsValues = doc.Values
+	a.applyLanguage()
 	if appearance, ok := doc.Values["appearance"].(string); ok {
 		a.appearance = appearance
 	}
@@ -74,9 +75,9 @@ func (a *App) settingsPanel(c *ui.Context) {
 	writeErr := ui.Local(panel, "settings-write-error", func() string { return "" })
 	panel.Children(func() {
 		ui.Row(c).Height(lightsRowHeight).Padding(0, 2).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "设置").FontSize(16).Bold().TextColor(p.Ink).Grow(1)
+			ui.Text(c, t("设置", "Settings")).FontSize(16).Bold().TextColor(p.Ink).Grow(1)
 			ui.Text(c, "⌘,").FontSize(11).TextColor(p.Faint)
-			if ui.Button(c, "完成").Clicked() {
+			if ui.Button(c, t("完成", "Done")).Clicked() {
 				a.settingsOpen = false
 			}
 		})
@@ -90,7 +91,7 @@ func (a *App) settingsPanel(c *ui.Context) {
 		})
 		ui.Box(c).Height(1).Background(p.Separator)
 		ui.Row(c).Height(bottomBarHeight).Gap(8).AlignItems(ui.Center).Children(func() {
-			note, color := "改动立即写入 settings.json", p.Faint
+			note, color := t("改动立即写入 settings.json", "Changes are written to settings.json immediately"), p.Faint
 			if *writeErr != "" {
 				note, color = *writeErr, p.Red
 			}
@@ -111,7 +112,7 @@ func (a *App) settingsNav(c *ui.Context) {
 				row.Background(p.Hover)
 			}
 			row.Children(func() {
-				ui.Text(c, page.title).FontSize(12.5).TextColor(p.Ink).Grow(1)
+				ui.Text(c, page.title()).FontSize(12.5).TextColor(p.Ink).Grow(1)
 			})
 			if row.Clicked() {
 				a.settingsPage = i

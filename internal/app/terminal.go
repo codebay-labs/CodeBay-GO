@@ -2,11 +2,15 @@ package app
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/transfer"
 
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/gitread"
@@ -15,10 +19,22 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// ignoredFailures remembers the exited tabs the user dismissed, so the banner
+// stays gone until the tab is restarted.
+var ignoredFailures = map[string]bool{}
+
+// stripScrolled is the tab the strip last brought into view, so a rebuild does
+// not drag the strip back from where the user scrolled it.
+var stripScrolled string
+
+// pendingCloseOthers makes the close prompt close every tab but pendingCloseTab.
+var pendingCloseOthers bool
+
 // terminalView is the middle column: the tab strip and the terminal it shows.
 func (a *App) terminalView(c *ui.Context) {
 	p := a.palette
 	ui.Column(c).Fill().Children(func() {
+		a.closeConfirm(c)
 		if a.diff != nil || a.diffErr != "" {
 			a.diffView(c)
 			return
@@ -42,16 +58,22 @@ func (a *App) terminalView(c *ui.Context) {
 		ui.Column(c).Grow(1).MinHeight(0).Padding(6, 14, 8, 14).Children(func() {
 			terminal.View(c, tab.Term()).Fill()
 		})
-		if exited {
-			message := "进程已退出"
+		if exited && !ignoredFailures[tab.ID] {
+			message := t("进程已退出", "Process exited")
 			if code != 0 {
-				message = fmt.Sprintf("进程异常退出（代码 %d）", code)
+				message = fmt.Sprintf(t("进程异常退出（代码 %d）", "Process exited with code %d"), code)
 			}
 			ui.Row(c).Height(32).Padding(0, 14).Gap(8).AlignItems(ui.Center).
 				Background(p.Raised).Children(func() {
 				ui.Text(c, message).FontSize(12).TextColor(warn(p, code)).Grow(1)
-				if ui.Button(c, "关闭标签").Clicked() {
-					a.closeTab(tab.ID)
+				if ui.Button(c, t("重启会话", "Restart session")).FontSize(11).Clicked() {
+					a.restartActive()
+				}
+				if ui.Button(c, t("忽略", "Ignore")).FontSize(11).Clicked() {
+					ignoredFailures[tab.ID] = true
+				}
+				if ui.Button(c, t("关闭标签", "Close tab")).FontSize(11).Clicked() {
+					a.requestClose(tab)
 				}
 			})
 		}
@@ -62,7 +84,7 @@ func (a *App) terminalView(c *ui.Context) {
 // findBar searches the shown terminal's screen and scrollback.
 func (a *App) findBar(c *ui.Context, tab *Tab) {
 	p := a.palette
-	changed := ui.TextInput(c, &a.findQuery).Placeholder("在终端里搜索").AutoFocus().
+	changed := ui.TextInput(c, &a.findQuery).Placeholder(t("在终端里搜索", "Search the terminal")).AutoFocus().
 		FillWidth().MaxWidth(320)
 	if changed.Submitted() {
 		tab.Term().SearchNext()
@@ -77,14 +99,14 @@ func (a *App) findBar(c *ui.Context, tab *Tab) {
 	}
 	ui.Row(c).Height(32).Padding(0, 14).Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, a.findStatus).FontSize(11).TextColor(p.Muted)
-		if ui.Button(c, "下一个").FontSize(11).Clicked() {
+		if ui.Button(c, t("下一个", "Next")).FontSize(11).Clicked() {
 			tab.Term().SearchNext()
 		}
-		if ui.Button(c, "上一个").FontSize(11).Clicked() {
+		if ui.Button(c, t("上一个", "Previous")).FontSize(11).Clicked() {
 			tab.Term().SearchPrevious()
 		}
 		ui.Spacer(c)
-		if ui.Button(c, "关闭").FontSize(11).Clicked() {
+		if ui.Button(c, t("关闭", "Close")).FontSize(11).Clicked() {
 			a.closeFind(tab)
 		}
 	})
@@ -117,6 +139,9 @@ func (a *App) terminalFooter(c *ui.Context, tab *Tab) {
 	}
 	ui.Box(c).Height(1).Background(p.Hairline)
 	ui.Row(c).Height(statusBarHeight).Padding(0, 14).Gap(8).AlignItems(ui.Center).Children(func() {
+		if tab != nil {
+			ui.Box(c).Width(6).Height(6).Radius(3).Background(tabStatusColor(p, tab))
+		}
 		if svg := Chrome("folder"); svg != nil {
 			ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
 		}
@@ -137,7 +162,13 @@ func (a *App) terminalFooter(c *ui.Context, tab *Tab) {
 }
 
 func (a *App) tabStrip(c *ui.Context) {
-	tabs := a.runs.List()
+	tabs := make([]*Tab, 0, len(a.runs.List()))
+	for _, tab := range a.runs.List() {
+		if tab.Surface == "floating" || a.stripCurrentProject && tab.ProjectID != a.activeProject {
+			continue
+		}
+		tabs = append(tabs, tab)
+	}
 	leading := float32(12)
 	if a.railCollapsed {
 		leading = railToggleLeading
@@ -145,37 +176,38 @@ func (a *App) tabStrip(c *ui.Context) {
 	ui.Row(c).Height(topBarHeight).PaddingStart(leading).PaddingEnd(12).Gap(6).
 		AlignItems(ui.Center).Children(func() {
 		if a.railCollapsed {
-			a.chromeButton(c, "sidebar", toolButtonSize, "展开左栏", false, func() {
+			a.chromeButton(c, "sidebar", toolButtonSize, t("展开左栏", "Show sidebar"), false, func() {
 				a.railCollapsed = false
 			})
 		}
 		ui.ScrollHorizontal(c).Shrink(0).Children(func() {
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-				for i, tab := range tabs {
-					a.tabItem(c, tab, i+1)
+				for _, tab := range tabs {
+					a.tabItem(c, tab)
 				}
 			})
 		})
 		a.dragBand(c)
-		a.iconButton(c, "plus", "新建标签", func() {
+		a.iconButton(c, "plus", t("新建标签", "New tab"), func() {
 			if pr, ok := a.project(a.activeProject); ok {
 				a.newSession(pr, "")
 			}
 		})
-		a.iconButton(c, "refresh", "重新扫描会话", func() {
-			if pr, ok := a.project(a.activeProject); ok {
-				a.scanProject(pr)
-				a.loadSessions(pr.ID)
-				a.status = "正在重新扫描 " + pr.Name
-			}
+		a.toggleButton(c, "folder", t("只显示当前项目", "Current project only"), a.stripCurrentProject, func() {
+			a.stripCurrentProject = !a.stripCurrentProject
 		})
-		a.toggleButton(c, "panels", "切换右栏", !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
+		a.iconButton(c, "refresh", t("重启当前会话", "Restart the current session"), a.restartActive)
+		a.toggleButton(c, "panels", t("切换右栏", "Toggle sidebar"), !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
 	})
 }
 
-func (a *App) tabItem(c *ui.Context, tab *Tab, number int) {
+func (a *App) tabItem(c *ui.Context, tab *Tab) {
 	p := a.palette
 	active := tab.ID == a.activeTab
+	title := strings.TrimSpace(tab.Title)
+	if title == "" {
+		title = tab.AgentName
+	}
 	row := ui.Row(c.Key(tab.ID)).Height(tabHeight).MinWidth(tabMinWidth).MaxWidth(tabMaxWidth).
 		Padding(0, 10).Gap(6).AlignItems(ui.Center).Radius(itemRadius)
 	switch {
@@ -190,35 +222,43 @@ func (a *App) tabItem(c *ui.Context, tab *Tab, number int) {
 		} else {
 			AgentMark(c, tab.AgentKind, 12, agentColor(p, agentsession.AgentKind(tab.AgentKind)))
 		}
-		title := strings.TrimSpace(tab.Title)
-		if title == "" {
-			title = tab.AgentName
-		}
-		ui.Text(c, fmt.Sprintf("%s %d", title, number)).FontSize(12).TextColor(p.Ink).Grow(1).Ellipsis("…")
-		close := ui.Row(c).Width(16).Height(16).Radius(4).Shrink(0).Label("关闭标签")
-		if close.Hovered() {
-			close.Background(p.Hover)
-		}
-		close.Children(func() {
-			ui.Box(c).Width(16).Height(16).Center().Children(func() {
-				if svg := Chrome("x"); svg != nil {
-					ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
-				}
+		ui.Text(c, title).FontSize(12).TextColor(p.Ink).Grow(1).Ellipsis("…")
+		if active || row.Hovered() {
+			close := ui.Row(c).Width(16).Height(16).Radius(4).Shrink(0).Label(t("关闭标签", "Close tab"))
+			if close.Hovered() {
+				close.Background(p.Hover)
+			}
+			close.Children(func() {
+				ui.Box(c).Width(16).Height(16).Center().Children(func() {
+					if svg := Chrome("x"); svg != nil {
+						ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
+					}
+				})
 			})
-		})
-		if close.Clicked() {
-			a.closeTab(tab.ID)
+			if close.Clicked() {
+				a.requestClose(tab)
+			}
 		}
 	})
 	if row.Clicked() {
 		a.activeTab = tab.ID
 	}
-	if row.RightClicked() {
-		a.closeTab(tab.ID)
+	row.ContextMenu(func(m *ui.Menu) {
+		if m.Item(t("关闭", "Close")).Chosen() {
+			a.requestClose(tab)
+		}
+		if m.Item(t("关闭其他", "Close others")).Disabled(len(a.runs.List()) <= 1).Chosen() {
+			a.requestCloseOthers(tab.ID)
+		}
+	})
+	if active && stripScrolled != a.activeTab {
+		row.ScrollIntoView()
+		stripScrolled = a.activeTab
 	}
 }
 
 func (a *App) closeTab(id string) {
+	delete(ignoredFailures, id)
 	a.runs.Close(id)
 	tabs := a.runs.List()
 	if a.activeTab == id {
@@ -226,6 +266,91 @@ func (a *App) closeTab(id string) {
 		if len(tabs) > 0 {
 			a.activeTab = tabs[len(tabs)-1].ID
 		}
+	}
+}
+
+// requestClose closes a tab at once when its program ended, and asks first
+// otherwise: ending a live session throws away what it was doing.
+func (a *App) requestClose(tab *Tab) {
+	if tab == nil {
+		return
+	}
+	if exited, _ := tab.Exited(); exited {
+		a.closeTab(tab.ID)
+		return
+	}
+	a.pendingCloseTab = tab.ID
+	pendingCloseOthers = false
+}
+
+// requestCloseOthers closes the other tabs, asking first when one still runs.
+func (a *App) requestCloseOthers(id string) {
+	for _, tab := range a.runs.List() {
+		if tab.ID == id {
+			continue
+		}
+		if exited, _ := tab.Exited(); !exited {
+			a.pendingCloseTab = id
+			pendingCloseOthers = true
+			return
+		}
+	}
+	a.closeOthers(id)
+}
+
+// closeOthers closes every tab but id and leaves id showing.
+func (a *App) closeOthers(id string) {
+	for _, tab := range a.runs.List() {
+		if tab.ID != id {
+			a.closeTab(tab.ID)
+		}
+	}
+	if a.runs.Get(id) != nil {
+		a.activeTab = id
+	}
+}
+
+// confirmClose does what the prompt was asked for.
+func (a *App) confirmClose() {
+	id := a.pendingCloseTab
+	others := pendingCloseOthers
+	a.pendingCloseTab = ""
+	pendingCloseOthers = false
+	if id == "" {
+		return
+	}
+	if others {
+		a.closeOthers(id)
+		return
+	}
+	a.closeTab(id)
+}
+
+// closeConfirm draws the prompt a close of a running tab raises; Modal puts it
+// above the window whichever column built it.
+func (a *App) closeConfirm(c *ui.Context) {
+	if a.pendingCloseTab == "" {
+		return
+	}
+	p := a.palette
+	open := true
+	ui.Modal(c, &open, func() {
+		ui.Column(c).Width(360).Gap(10).Children(func() {
+			ui.Text(c, t("关闭标签？", "Close the tab?")).FontSize(15).Bold().TextColor(p.Ink)
+			ui.Text(c, t("这会结束正在运行的会话。", "This ends the session that is running.")).FontSize(12).TextColor(p.Muted)
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+					open = false
+				}
+				if ui.Button(c, t("关闭并结束", "Close and End")).Background(p.Red).TextColor(hex(0xFFFFFF)).Clicked() {
+					a.confirmClose()
+				}
+			})
+		})
+	})
+	if !open {
+		a.pendingCloseTab = ""
+		pendingCloseOthers = false
 	}
 }
 
@@ -238,7 +363,7 @@ func (a *App) emptyState(c *ui.Context) {
 				Center().Children(func() {
 				ui.Text(c, "</>").Font("SF Mono").FontSize(15).Bold().TextColor(p.Surface)
 			})
-			ui.Text(c, greeting()+"，接着往下推。").FontSize(26).Bold().TextColor(p.Ink).PaddingY(6)
+			ui.Text(c, greeting()+t("，接着往下推。", " — keep going.")).FontSize(26).Bold().TextColor(p.Ink).PaddingY(6)
 			switcher := ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(2, 6).Radius(6)
 			if switcher.Hovered() {
 				switcher.Background(p.Hover)
@@ -259,19 +384,30 @@ func (a *App) emptyState(c *ui.Context) {
 			})
 			ui.Text(c, a.activeProjectPath()).FontSize(11).TextColor(p.Faint).PaddingY(2)
 
-			card := ui.Column(c).MaxWidth(composerMaxWidth).FillWidth().Height(196).
+			cardHeight := float32(196)
+			if len(a.draftAttachments) > 0 {
+				cardHeight = 220
+			}
+			card := ui.Column(c).MaxWidth(composerMaxWidth).FillWidth().Height(cardHeight).
 				Padding(16).Gap(8).Radius(composerRadius).Background(p.Surface).
 				Border(1, p.Hairline).Shadow(0, 2, 10, 0, hexaAlpha(ui.RGB(0, 0, 0), 0.08))
+			if card.FileDragOver() {
+				card.Border(1, p.Brand)
+			}
+			if dropped := card.DroppedFiles(); len(dropped) > 0 {
+				a.addDraftAttachments(dropped)
+			}
 			card.Children(func() {
 				a.workspacePicker(c)
-				ui.TextArea(c, &a.draft).Placeholder(a.draftAgentName() + " 做点什么…").
+				a.draftAttachmentsRow(c)
+				input := ui.TextArea(c, &a.draft).
+					Placeholder(fmt.Sprintf(t("%s 做点什么…", "%s — what should we build?"), a.draftAgentName())).
 					FontSize(14).Height(76).FillWidth()
+				input.OnPaste(func(text string) bool { return a.pasteClipboardAttachments(c, text) })
 				ui.Spacer(c)
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					a.composerAgentButton(c)
-					a.iconButton(c, "plus", "添加附件", func() {
-						a.status = "附件将在后续接入"
-					})
+					a.iconButton(c, "plus", t("添加附件", "Add attachments"), a.pickAttachments)
 					note := a.status
 					if a.rewriteNote != "" {
 						note = a.rewriteNote
@@ -282,14 +418,14 @@ func (a *App) emptyState(c *ui.Context) {
 						ui.Spacer(c)
 					}
 					a.chromeButton(c, "sparkles", toolButtonSize,
-						"让 AI 把这段话改写成给 Agent 的提示", false, func() {
+						t("让 AI 把这段话改写成给 Agent 的提示", "Have AI rewrite this into an agent prompt"), false, func() {
 							if !a.rewriteBusy {
 								a.rewriteDraft()
 							}
 						})
-					empty := strings.TrimSpace(a.draft) == ""
+					empty := strings.TrimSpace(a.draft) == "" && len(a.draftAttachments) == 0
 					send := ui.Row(c).Width(sendButtonSize).Height(sendButtonSize).
-						Radius(sendButtonSize / 2).Shrink(0).Label("开始会话")
+						Radius(sendButtonSize / 2).Shrink(0).Label(t("开始会话", "Start session"))
 					if empty {
 						send.Background(p.Chip)
 					} else {
@@ -311,6 +447,9 @@ func (a *App) emptyState(c *ui.Context) {
 					}
 				})
 			})
+			if c.Shortcut(ui.Cmd, ui.KeyV) {
+				a.pasteClipboardAttachments(c, "")
+			}
 
 			project, ok := a.project(a.activeProject)
 			if !ok {
@@ -321,7 +460,7 @@ func (a *App) emptyState(c *ui.Context) {
 				if svg := Chrome("folder"); svg != nil {
 					ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
 				}
-				ui.Text(c, "本地").FontSize(11).TextColor(p.Muted)
+				ui.Text(c, t("本地", "Local")).FontSize(11).TextColor(p.Muted)
 			})
 			recent := a.sessionsOf(project.ID)
 			if len(recent) == 0 {
@@ -329,7 +468,7 @@ func (a *App) emptyState(c *ui.Context) {
 			}
 			shown := firstN(recent, 6)
 			ui.Column(c).MaxWidth(composerMaxWidth).FillWidth().Gap(2).PaddingY(18).Children(func() {
-				ui.Text(c, "继续上次").FontSize(11).TextColor(p.Faint).Padding(4, 2)
+				ui.Text(c, t("继续上次", "Continue")).FontSize(11).TextColor(p.Faint).Padding(4, 2)
 				for _, session := range shown {
 					a.recentRow(c, project, session)
 				}
@@ -344,7 +483,7 @@ func (a *App) recentRow(c *ui.Context, project projects.Project, session agentse
 	p := a.palette
 	title := strings.TrimSpace(session.Title)
 	if title == "" {
-		title = "（无标题会话）"
+		title = t("（无标题会话）", "(Untitled session)")
 	}
 	row := ui.Row(c).Key("recent:"+session.StableIdentity()).Height(navRowHeight).
 		Padding(0, 6).Gap(10).Radius(itemRadius).AlignItems(ui.Center)
@@ -361,10 +500,14 @@ func (a *App) recentRow(c *ui.Context, project projects.Project, session agentse
 	}
 }
 
-// composerAgentButton is the agent the composer will start, with a menu of the
+// composerAgentButton is the agents the composer will start, with a menu of the
 // built-in ones and the user's own definitions.
 func (a *App) composerAgentButton(c *ui.Context) {
 	p := a.palette
+	label := a.draftAgentName()
+	if len(a.draftAgents) > 1 {
+		label = fmt.Sprintf(t("%d 个 Agent", "%d agents"), len(a.draftAgents))
+	}
 	button := ui.Row(c).Padding(2, 6).Height(toolButtonSize).Radius(8).Shrink(0)
 	if button.Hovered() {
 		button.Background(p.Hover)
@@ -372,36 +515,67 @@ func (a *App) composerAgentButton(c *ui.Context) {
 	button.Children(func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			AgentMark(c, a.draftAgentKind(), 14, agentColor(p, agentsession.AgentKind(a.draftAgentKind())))
-			ui.Text(c, a.draftAgentName()).FontSize(12).TextColor(p.Muted)
+			ui.Text(c, label).FontSize(12).TextColor(p.Muted)
 			if svg := Chrome("chevron-down"); svg != nil {
 				ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
 			}
 		})
 	})
 	button.PopoverMenuButton(func(m *ui.Menu) {
+		chosen := a.composerAgents()
 		for _, kind := range launch.BuiltinKinds() {
 			agent, err := launch.Builtin(kind)
 			if err != nil {
 				continue
 			}
-			if m.Item(agent.Name).Checked(a.draftAgent == string(kind)).Chosen() {
-				a.draftAgent = string(kind)
+			if m.Item(agent.Name).Checked(slices.Contains(chosen, string(kind))).Chosen() {
+				a.toggleAgent(string(kind))
 			}
 		}
 		if custom := a.customAgents(); len(custom) > 0 {
 			m.Separator()
 			for _, definition := range custom {
 				kind := customAgentKind(definition.ID)
-				if m.Item(definition.Name).Checked(a.draftAgent == kind).Chosen() {
-					a.draftAgent = kind
+				if m.Item(definition.Name).Checked(slices.Contains(chosen, kind)).Chosen() {
+					a.toggleAgent(kind)
 				}
 			}
 		}
 	})
 }
 
-// draftAgentKind is the composer's agent, defaulting to Claude Code.
+// composerAgents is the composer's selection, defaulting to its single agent.
+func (a *App) composerAgents() []string {
+	if len(a.draftAgents) > 0 {
+		return a.draftAgents
+	}
+	return []string{a.draftAgentKind()}
+}
+
+// toggleAgent adds or removes one agent from the selection and keeps the last
+// one: a launch needs an agent.
+func (a *App) toggleAgent(kind string) {
+	selected := a.composerAgents()
+	next := make([]string, 0, len(selected)+1)
+	for _, k := range selected {
+		if k != kind {
+			next = append(next, k)
+		}
+	}
+	if !slices.Contains(selected, kind) {
+		next = append(next, kind)
+	}
+	if len(next) == 0 {
+		return
+	}
+	a.draftAgents = next
+}
+
+// draftAgentKind is the composer's first agent, defaulting to Claude Code.
 func (a *App) draftAgentKind() string {
+	if len(a.draftAgents) > 0 {
+		return a.draftAgents[0]
+	}
 	if a.draftAgent == "" {
 		return string(launch.Claude)
 	}
@@ -422,52 +596,6 @@ func (a *App) draftAgentName() string {
 	return kind
 }
 
-// agentPicker is the composer's row of the six built-in agents.
-func (a *App) agentPicker(c *ui.Context) {
-	p := a.palette
-	ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
-		for _, kind := range launch.BuiltinKinds() {
-			agent, err := launch.Builtin(kind)
-			if err != nil {
-				continue
-			}
-			selected := string(kind) == a.draftAgent || (a.draftAgent == "" && kind == launch.Claude)
-			chip := ui.Button(c, "").Padding(4, 8).Height(28).Radius(6)
-			if selected {
-				chip.Background(p.Chip)
-			}
-			if chip.Clicked() {
-				a.draftAgent = string(kind)
-			}
-			chip.Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					AgentMark(c, string(kind), 13, agentColor(p, agentsession.AgentKind(kind)))
-					ui.Text(c, agent.Name).FontSize(12).TextColor(p.Ink)
-				})
-			})
-		}
-		for _, definition := range a.customAgents() {
-			kind := customAgentKind(definition.ID)
-			selected := a.draftAgent == kind
-			chip := ui.Button(c, "").Padding(4, 8).Height(28).Radius(6)
-			if selected {
-				chip.Background(p.Chip)
-			}
-			if chip.Clicked() {
-				a.draftAgent = kind
-			}
-			chip.Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Width(13).Height(13).Radius(3).Background(p.Purple)
-					ui.Text(c, definition.Name).FontSize(12).TextColor(p.Ink)
-				})
-			})
-		}
-		ui.Spacer(c)
-		ui.Text(c, a.activeProjectName()).FontSize(11).TextColor(p.Faint)
-	})
-}
-
 // workspacePicker is the composer's top row: the directory the session will
 // start in, and how many repositories the workspace holds.
 func (a *App) workspacePicker(c *ui.Context) {
@@ -477,8 +605,11 @@ func (a *App) workspacePicker(c *ui.Context) {
 		return
 	}
 	data := a.panelsFor(project.ID)
-	label := "主工作区"
-	if a.draftWorkspace != "" {
+	label := t("主工作区", "Main workspace")
+	switch {
+	case a.draftNewWorktree:
+		label = t("新工作树", "New worktree")
+	case a.draftWorkspace != "":
 		for _, wt := range data.worktrees {
 			if wt.Path == a.draftWorkspace && wt.Branch != "" {
 				label = wt.Branch
@@ -501,8 +632,9 @@ func (a *App) workspacePicker(c *ui.Context) {
 			}
 		})
 		button.PopoverMenuButton(func(m *ui.Menu) {
-			if m.Item("主工作区").Checked(a.draftWorkspace == "").Chosen() {
+			if m.Item(t("主工作区", "Main workspace")).Checked(a.draftWorkspace == "").Chosen() {
 				a.draftWorkspace = ""
+				a.draftNewWorktree = false
 			}
 			for _, wt := range data.worktrees {
 				if wt.Path == "" || wt.Path == project.Path {
@@ -514,6 +646,7 @@ func (a *App) workspacePicker(c *ui.Context) {
 				}
 				if m.Item(name).Checked(a.draftWorkspace == wt.Path).Chosen() {
 					a.draftWorkspace = wt.Path
+					a.draftNewWorktree = false
 				}
 			}
 		})
@@ -527,7 +660,7 @@ func (a *App) workspacePicker(c *ui.Context) {
 				if svg := Chrome("folder"); svg != nil {
 					ui.Icon(c, svg).Size(13, 13).TextColor(p.Muted)
 				}
-				ui.Text(c, fmt.Sprintf("%d 个仓库", len(data.worktrees))).FontSize(12).TextColor(p.Muted)
+				ui.Text(c, fmt.Sprintf(t("%d 个仓库", "%d repositories"), len(data.worktrees))).FontSize(12).TextColor(p.Muted)
 				if svg := Chrome("chevron-down"); svg != nil {
 					ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
 				}
@@ -543,9 +676,27 @@ func (a *App) workspacePicker(c *ui.Context) {
 					}
 					if m.Item(name).Checked(a.draftWorkspace == wt.Path).Chosen() {
 						a.draftWorkspace = wt.Path
+						a.draftNewWorktree = false
 					}
 				}
 			})
+		}
+		chip := ui.Row(c).Height(toolButtonSize).Padding(0, 8).Gap(6).Radius(8).
+			AlignItems(ui.Center).Border(1, p.Hairline).Label(t("新工作树", "New worktree"))
+		switch {
+		case a.draftNewWorktree:
+			chip.Background(p.Chip)
+		case chip.Hovered():
+			chip.Background(p.Hover)
+		}
+		chip.Children(func() {
+			if svg := Chrome("git-branch"); svg != nil {
+				ui.Icon(c, svg).Size(13, 13).TextColor(p.Muted)
+			}
+			ui.Text(c, t("新工作树", "New worktree")).FontSize(12).TextColor(p.Muted)
+		})
+		if chip.Clicked() {
+			a.draftNewWorktree = !a.draftNewWorktree
 		}
 		ui.Spacer(c)
 	})
@@ -554,7 +705,7 @@ func (a *App) workspacePicker(c *ui.Context) {
 // rewriteDraft asks the configured model to turn the draft into a prompt.
 func (a *App) rewriteDraft() {
 	if strings.TrimSpace(a.draft) == "" {
-		a.rewriteNote = "先写点要改写的话"
+		a.rewriteNote = t("先写点要改写的话", "Write something to rewrite first.")
 		return
 	}
 	project, _ := a.project(a.activeProject)
@@ -563,7 +714,7 @@ func (a *App) rewriteDraft() {
 		directory = a.draftWorkspace
 	}
 	a.rewriteBusy = true
-	a.rewriteNote = "正在改写…"
+	a.rewriteNote = t("正在改写…", "Rewriting…")
 	draft := a.draft
 	go func() {
 		result, err := a.aiComplete(map[string]any{
@@ -573,16 +724,16 @@ func (a *App) rewriteDraft() {
 			"settings":  a.aiSettings(),
 		}, 120*time.Second)
 		if err != nil {
-			a.post(func() { a.rewriteBusy = false; a.rewriteNote = "改写失败：" + err.Error() })
+			a.post(func() { a.rewriteBusy = false; a.rewriteNote = t("改写失败：", "Rewrite failed: ") + err.Error() })
 			return
 		}
 		a.post(func() {
 			a.rewriteBusy = false
 			a.draft = strings.TrimSpace(result.Text)
 			if result.Truncated {
-				a.rewriteNote = "已改写（原稿过长，已截断）"
+				a.rewriteNote = t("已改写（原稿过长，已截断）", "Rewritten (the draft was truncated)")
 			} else {
-				a.rewriteNote = "已改写，检查后开始"
+				a.rewriteNote = t("已改写，检查后开始", "Rewritten — review it, then start")
 			}
 		})
 	}()
@@ -591,12 +742,150 @@ func (a *App) rewriteDraft() {
 func (a *App) startDraft() {
 	project, ok := a.project(a.activeProject)
 	if !ok {
-		a.status = "先添加一个项目"
+		a.status = t("先添加一个项目", "Add a project first")
 		return
 	}
 	prompt := strings.TrimSpace(a.draft)
 	a.draft = ""
-	a.newSession(project, prompt)
+	if len(a.draftAttachments) > 0 {
+		prompt = strings.TrimSpace(prompt + " " + strings.Join(a.draftAttachments, " "))
+	}
+	kinds := a.draftAgents
+	launched := func(start func()) {
+		before := len(a.runs.List())
+		start()
+		if len(a.runs.List()) > before {
+			a.draftAttachments = nil
+		}
+	}
+	if a.draftNewWorktree {
+		a.worktreeForLaunch(project, prompt, func(dir string) {
+			launched(func() { a.startSessions(project, kinds, dir, prompt) })
+		})
+		return
+	}
+	launched(func() { a.startSessions(project, kinds, a.draftWorkspace, prompt) })
+}
+
+// pickAttachments appends the chosen files to the composer; the system
+// dialog blocks until answered, so it runs off the view.
+func (a *App) pickAttachments() {
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:      a.win,
+			Title:       t("添加附件", "Add attachments"),
+			ButtonLabel: t("添加", "Add"),
+			Multiple:    true,
+		})
+		if err != nil {
+			a.post(func() { a.err = err.Error() })
+			return
+		}
+		if len(paths) == 0 {
+			return
+		}
+		a.post(func() { a.addDraftAttachments(paths) })
+	}()
+}
+
+// addDraftAttachments keeps the composer's files unique and absolute.
+func (a *App) addDraftAttachments(paths []string) {
+	for _, path := range paths {
+		path = strings.TrimSpace(path)
+		if path == "" {
+			continue
+		}
+		absolute, err := filepath.Abs(path)
+		if err != nil {
+			absolute = path
+		}
+		if slices.Contains(a.draftAttachments, absolute) {
+			continue
+		}
+		a.draftAttachments = append(a.draftAttachments, absolute)
+	}
+}
+
+// draftAttachmentsRow shows what the prompt will carry, above the input.
+func (a *App) draftAttachmentsRow(c *ui.Context) {
+	if len(a.draftAttachments) == 0 {
+		return
+	}
+	p := a.palette
+	remove := -1
+	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		for i, path := range a.draftAttachments {
+			chip := ui.Row(c).Key("draft-attachment:"+path).Gap(4).Height(20).
+				Padding(0, 6).Radius(6).AlignItems(ui.Center).Background(p.Chip).Tooltip(path)
+			if chip.Hovered() {
+				chip.Background(p.ChipHover)
+			}
+			chip.Children(func() {
+				ui.Text(c, filepath.Base(path)).FontSize(10).TextColor(p.Muted).MaxWidth(160).Ellipsis("…")
+				close := ui.Row(c).Width(12).Height(12).Radius(6).Shrink(0).
+					Label(t("移除附件", "Remove attachment"))
+				if close.Hovered() {
+					close.Background(p.Hover)
+				}
+				close.Children(func() {
+					ui.Text(c, "×").FontSize(11).TextColor(p.Faint)
+				})
+				if close.Clicked() {
+					remove = i
+				}
+			})
+		}
+	})
+	if remove >= 0 {
+		a.draftAttachments = slices.Delete(a.draftAttachments, remove, remove+1)
+	}
+}
+
+// pasteClipboardAttachments adds the files a clipboard carries, and reports
+// whether it found any: a clipboard of plain prose stays a normal paste.
+func (a *App) pasteClipboardAttachments(c *ui.Context, text string) bool {
+	paths, _ := c.Services().ReadClipboardData(transfer.FileList, transfer.URIList).Files()
+	if len(paths) == 0 {
+		if text == "" {
+			text = c.ReadClipboard()
+		}
+		projectPath := ""
+		if project, ok := a.project(a.activeProject); ok {
+			projectPath = project.Path
+		}
+		paths = existingFilePaths(text, projectPath)
+	}
+	if len(paths) == 0 {
+		return false
+	}
+	a.addDraftAttachments(paths)
+	return true
+}
+
+// existingFilePaths keeps the words of text that name a file: the fallback for
+// clipboards that carry paths as plain text.
+func existingFilePaths(text, base string) []string {
+	paths := make([]string, 0)
+	for _, field := range strings.FieldsFunc(text, func(r rune) bool {
+		return r == ' ' || r == '\n' || r == '\r' || r == '\t'
+	}) {
+		field = strings.Trim(field, "\"'“”")
+		if field == "" {
+			continue
+		}
+		if strings.HasPrefix(field, "~/") {
+			if home, err := os.UserHomeDir(); err == nil {
+				field = filepath.Join(home, field[2:])
+			}
+		}
+		if !filepath.IsAbs(field) && base != "" {
+			field = filepath.Join(base, field)
+		}
+		if info, err := os.Stat(field); err == nil && !info.IsDir() {
+			paths = append(paths, field)
+		}
+	}
+	return paths
 }
 
 // activeProjectPath is the active project's directory, shortened for display.
@@ -611,7 +900,7 @@ func (a *App) activeProjectName() string {
 	if pr, ok := a.project(a.activeProject); ok {
 		return pr.Name
 	}
-	return "未选择项目"
+	return t("未选择项目", "No project selected")
 }
 
 func firstN[T any](list []T, n int) []T {
@@ -628,16 +917,31 @@ func warn(p Palette, code int) ui.Color {
 	return p.Red
 }
 
+// tabStatusColor is the footer's dot: green while the session runs, amber while
+// it waits on the user, red when it ended badly.
+func tabStatusColor(p Palette, tab *Tab) ui.Color {
+	exited, code := tab.Exited()
+	switch {
+	case exited && code != 0:
+		return p.Red
+	case tab.NeedsAttention():
+		return p.Amber
+	case exited:
+		return p.Muted
+	}
+	return p.Green
+}
+
 // greeting is the page's opening word, chosen by the hour.
 func greeting() string {
 	switch hour := time.Now().Hour(); {
 	case hour < 6:
-		return "夜深了"
+		return t("夜深了", "Working late")
 	case hour < 12:
-		return "早上好"
+		return t("早上好", "Good morning")
 	case hour < 18:
-		return "下午好"
+		return t("下午好", "Good afternoon")
 	default:
-		return "晚上好"
+		return t("晚上好", "Good evening")
 	}
 }

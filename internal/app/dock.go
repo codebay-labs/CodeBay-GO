@@ -15,7 +15,10 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/projects"
 )
 
-var dockFaces = []string{"树", "文件", "Git", "shell", "分支"}
+// dockFaceNames are the face labels, read per render so a language switch reaches the picker.
+func dockFaceNames() []string {
+	return []string{t("树", "Tree"), t("文件", "Files"), "Git", t("shell", "Shell"), t("分支", "Branches")}
+}
 
 // dockFaceIcons are the chrome icons each face wears.
 var dockFaceIcons = []string{
@@ -46,6 +49,9 @@ type dockUI struct {
 	busy    bool
 
 	branches map[string]*branchPanel
+
+	// widthRestored marks the saved dock width as read.
+	widthRestored bool
 }
 
 // dockConfirm is a plan waiting for its second yes: what it would do, the
@@ -68,20 +74,21 @@ type dockConfirm struct {
 // the others, as the original dock's top bar does.
 func (a *App) dockFaceButton(c *ui.Context) {
 	p := a.palette
+	faces := dockFaceNames()
 	button := ui.Button(c, "").Padding(2, 8).Height(toolButtonSize).Radius(8)
 	button.Children(func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			if icon := Chrome(dockFaceIcons[a.dockFace]); icon != nil {
 				ui.Icon(c, icon).Size(14, 14).TextColor(p.Muted)
 			}
-			ui.Text(c, dockFaces[a.dockFace]).FontSize(12).TextColor(p.Muted)
+			ui.Text(c, faces[a.dockFace]).FontSize(12).TextColor(p.Muted)
 			if svg := Chrome("chevron-down"); svg != nil {
 				ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
 			}
 		})
 	})
 	button.PopoverMenuButton(func(m *ui.Menu) {
-		for i, face := range dockFaces {
+		for i, face := range faces {
 			if m.Item(face).Checked(i == a.dockFace).Chosen() {
 				a.dockFace = i
 			}
@@ -99,39 +106,106 @@ func (a *App) dockSt() *dockUI {
 	return st
 }
 
-// dockView is the right column: a face switcher and the face it shows.
+// dockView is the right column: a resize strip, a face switcher and the face it shows.
 func (a *App) dockView(c *ui.Context) {
 	p := a.palette
-	a.card(ui.Column(c), p.Surface).Width(dockWidth).Shrink(0).
-		Padding(0, 10, 10, 10).Gap(8).Children(func() {
-		ui.Row(c).Height(topBarHeight).AlignItems(ui.Center).Children(func() {
-			ui.Spacer(c)
-			a.dockFaceButton(c)
-		})
-		project, ok := a.project(a.activeProject)
-		if !ok {
-			ui.Text(c, "先添加一个项目。").FontSize(12).TextColor(p.Muted).Padding(8)
-			a.dockDialogs(c)
-			return
-		}
-		a.ensurePanels(project)
-		data := a.panelsFor(project.ID)
-		ui.Column(c).Grow(1).MinHeight(0).FillWidth().Gap(6).Children(func() {
-			switch a.dockFace {
-			case 0:
-				a.worktreesFace(c, project, data)
-			case 1:
-				a.filesFace(c, project, data)
-			case 2:
-				a.gitFace(c, project, data)
-			case 4:
-				a.branchesFace(c, project, data)
-			default:
-				a.shellFace(c, project)
+	a.restoreDockWidth()
+	shell := ui.Row(c).Width(a.resolvedDockWidth() + dockResizeWidth).Shrink(0)
+	offset := ui.Local(shell, "dock-resize-offset", func() ui.Point { return ui.Point{} })
+	startWidth := ui.Local(shell, "dock-resize-start", func() float32 { return 0 })
+	shell.Children(func() {
+		a.dockResizeBar(c, offset, startWidth)
+		a.card(ui.Column(c), p.Surface).Width(a.resolvedDockWidth()).Shrink(0).
+			Padding(0, 10, 10, 10).Gap(8).Children(func() {
+			ui.Row(c).Height(topBarHeight).AlignItems(ui.Center).Children(func() {
+				ui.Spacer(c)
+				a.dockFaceButton(c)
+			})
+			project, ok := a.project(a.activeProject)
+			if !ok {
+				ui.Text(c, t("先添加一个项目。", "Add a project first.")).FontSize(12).TextColor(p.Muted).Padding(8)
+				a.dockDialogs(c)
+				return
 			}
+			a.ensurePanels(project)
+			data := a.panelsFor(project.ID)
+			ui.Column(c).Grow(1).MinHeight(0).FillWidth().Gap(6).Children(func() {
+				switch a.dockFace {
+				case 0:
+					a.worktreesFace(c, project, data)
+				case 1:
+					a.filesFace(c, project, data)
+				case 2:
+					a.gitFace(c, project, data)
+				case 4:
+					a.branchesFace(c, project, data)
+				default:
+					a.shellFace(c, project)
+				}
+			})
+			a.dockDialogs(c)
 		})
-		a.dockDialogs(c)
 	})
+}
+
+// The strip's width and the range the card stays usable in.
+const (
+	dockResizeWidth float32 = 6
+	dockMinWidth    float32 = 220
+	dockMaxWidth    float32 = 560
+)
+
+// restoreDockWidth applies the saved width once, when settings are first read.
+func (a *App) restoreDockWidth() {
+	st := a.dockSt()
+	if st.widthRestored || a.settingsValues == nil {
+		return
+	}
+	st.widthRestored = true
+	a.dockWidth = dockWidthClamp(float32(settingsFloat(a.settingsValues, float64(dockWidth), "ui", "dockWidth")))
+}
+
+// dockResizeBar is the strip left of the card. Dragging it left widens the
+// card; the width is saved once the drag ends.
+func (a *App) dockResizeBar(c *ui.Context, offset *ui.Point, startWidth *float32) {
+	p := a.palette
+	bar := ui.Box(c).Width(dockResizeWidth).FillHeight().Cursor(ui.CursorResizeColumn)
+	bar.Draggable(offset, ui.DraggableOptions{Axis: ui.Horizontal, Rigid: true})
+	live := bar.DragOffset().X
+	dragging := bar.Dragging()
+	if dragging && *startWidth == 0 {
+		*startWidth = a.resolvedDockWidth()
+	}
+	if *startWidth != 0 {
+		a.dockWidth = dockWidthClamp(*startWidth - live)
+	}
+	if !dragging && *startWidth != 0 {
+		from := *startWidth
+		*startWidth = 0
+		*offset = ui.Point{}
+		if a.dockWidth != from {
+			// ui.* stays outside the settings schema, so Patch keeps it as is.
+			if err := a.saveSetting([]string{"ui", "dockWidth"}, float64(a.dockWidth)); err != nil {
+				a.status = t("保存侧栏宽度失败：", "Could not save the sidebar width: ") + err.Error()
+			}
+		}
+	}
+	if bar.Hovered() && !dragging {
+		bar.Background(p.Hover)
+	}
+}
+
+// resolvedDockWidth is the card's width; an App built without New still gets the default.
+func (a *App) resolvedDockWidth() float32 {
+	if a.dockWidth <= 0 {
+		return dockWidth
+	}
+	return a.dockWidth
+}
+
+// dockWidthClamp holds a dragged width between the bounds the card needs.
+func dockWidthClamp(width float32) float32 {
+	return float32(settingsClamp(float64(width), float64(dockMinWidth), float64(dockMaxWidth)))
 }
 
 // ShowDockFaceForRender selects a dock face, for the headless render harness.
@@ -167,12 +241,12 @@ func (a *App) confirmDialog(c *ui.Context) {
 				ui.Text(c, confirm.warning).FontSize(11).TextColor(p.Amber).MaxLines(3)
 			}
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "取消").Clicked() {
+				if ui.Button(c, t("取消", "Cancel")).Clicked() {
 					confirm.open = false
 				}
 				action := confirm.action
 				if action == "" {
-					action = "确认"
+					action = t("确认", "Confirm")
 				}
 				if ui.Button(c, action).Background(p.Red).TextColor(hex(0xFFFFFF)).Clicked() {
 					a.applyDockConfirm()
@@ -190,10 +264,10 @@ func (a *App) dockBegin(text string) bool {
 	st := a.dockSt()
 	switch {
 	case st.confirm.open:
-		st.status, st.failed = "先处理当前的确认对话框。", true
+		st.status, st.failed = t("先处理当前的确认对话框。", "Finish the confirmation dialog first."), true
 		return false
 	case st.busy:
-		st.status, st.failed = "上一个操作还没完成。", true
+		st.status, st.failed = t("上一个操作还没完成。", "The previous operation is still running."), true
 		return false
 	}
 	st.busy, st.status, st.failed = true, text, false
@@ -213,7 +287,7 @@ func (a *App) dockFinish(text string, failed bool) {
 // must fail faster.
 func (a *App) dockWrite(failure, success string, project projects.Project,
 	run func(context.Context, *gitwrite.Writer) error, after func()) {
-	if !a.dockBegin("正在执行…") {
+	if !a.dockBegin(t("正在执行…", "Working…")) {
 		return
 	}
 	go func() {
@@ -225,7 +299,7 @@ func (a *App) dockWrite(failure, success string, project projects.Project,
 		}
 		if err != nil {
 			a.post(func() {
-				a.dockFinish(failure+"："+err.Error(), true)
+				a.dockFinish(failure+t("：", ": ")+err.Error(), true)
 				a.refreshDock(project)
 			})
 			return
@@ -245,7 +319,7 @@ func (a *App) applyDockConfirm() {
 	st := a.dockSt()
 	confirm := st.confirm
 	st.confirm = dockConfirm{}
-	if confirm.writer == nil || confirm.token == "" || !a.dockBegin("正在执行…") {
+	if confirm.writer == nil || confirm.token == "" || !a.dockBegin(t("正在执行…", "Working…")) {
 		return
 	}
 	go func() {
@@ -254,7 +328,7 @@ func (a *App) applyDockConfirm() {
 		result, err := confirm.writer.Apply(ctx, confirm.token)
 		if err != nil {
 			a.post(func() {
-				a.dockFinish(confirm.failure+"："+dockPlanError(err), true)
+				a.dockFinish(confirm.failure+t("：", ": ")+dockPlanError(err), true)
 				a.refreshDock(confirm.project)
 			})
 			return
@@ -277,9 +351,9 @@ func (a *App) applyDockConfirm() {
 func dockPlanError(err error) string {
 	switch {
 	case errors.Is(err, gitwrite.ErrTokenExpired):
-		return "确认已过期，请重新发起。"
+		return t("确认已过期，请重新发起。", "The confirmation expired; start the action again.")
 	case errors.Is(err, gitwrite.ErrTokenUnknown):
-		return "确认已失效，请重新发起。"
+		return t("确认已失效，请重新发起。", "The confirmation is no longer valid; start the action again.")
 	}
 	return err.Error()
 }
@@ -317,10 +391,10 @@ func (a *App) dockHeader(c *ui.Context, title, detail string) {
 
 func (a *App) filesFace(c *ui.Context, project projects.Project, data *panelData) {
 	p := a.palette
-	a.dockHeader(c, "项目文件", fmt.Sprintf("%d", len(data.files)))
+	a.dockHeader(c, t("项目文件", "Project Files"), fmt.Sprintf("%d", len(data.files)))
 	ui.Scroll(c).Grow(1).Gap(0).Children(func() {
 		if data.loading {
-			ui.Text(c, "读取中…").FontSize(11).TextColor(p.Faint).Padding(6)
+			ui.Text(c, t("读取中…", "Loading…")).FontSize(11).TextColor(p.Faint).Padding(6)
 			return
 		}
 		limit := len(data.files)
@@ -351,74 +425,153 @@ func (a *App) filesFace(c *ui.Context, project projects.Project, data *panelData
 
 func (a *App) gitFace(c *ui.Context, project projects.Project, data *panelData) {
 	p := a.palette
-	a.dockHeader(c, "Git 变更", fmt.Sprintf("%d 个", len(data.changes)))
+	a.dockHeader(c, t("Git 变更", "Git Changes"), fmt.Sprintf(t("%d 个", "%d changes"), len(data.changes)))
 	ui.Scroll(c).Grow(1).Gap(0).Children(func() {
 		if data.loading {
-			ui.Text(c, "读取中…").FontSize(11).TextColor(p.Faint).Padding(6)
+			ui.Text(c, t("读取中…", "Loading…")).FontSize(11).TextColor(p.Faint).Padding(6)
 			return
 		}
 		if len(data.changes) == 0 {
-			ui.Text(c, "工作区干净。").FontSize(11).TextColor(p.Faint).Padding(6)
+			ui.Text(c, t("工作区干净。", "Working tree clean.")).FontSize(11).TextColor(p.Faint).Padding(6)
 			return
 		}
-		for i, rawChange := range data.changes {
-			change := rawChange
-			row := ui.Row(c).Key(fmt.Sprintf("g:%d", i)).Height(dockRowHeight-4).
-				Padding(0, 6).Gap(6).Radius(rowRadius).AlignItems(ui.Center)
-			if row.Hovered() {
-				row.Background(p.Hover)
+		for _, area := range gitAreaOrder {
+			changes := changesInArea(data.changes, area)
+			if len(changes) == 0 {
+				continue
 			}
-			row.Children(func() {
-				ui.Text(c, markOf(change)).FontSize(10).Bold().TextColor(colorOf(p, change)).
-					Width(12).TextAlign(ui.Center)
-				ui.Text(c, filepath.Base(change.Path)).FontSize(12).TextColor(p.Ink).
-					Grow(1).Ellipsis("…")
-				if change.Added != nil || change.Removed != nil {
-					ui.Text(c, counts(change)).FontSize(10).TextColor(p.Faint)
-				}
-			})
-			row.ContextMenu(func(m *ui.Menu) { a.gitRowMenu(m, project, change) })
-			if row.Clicked() {
-				a.openDiff(project, change)
+			a.gitSectionHeader(c, project, area, changes)
+			for _, change := range changes {
+				a.gitChangeRow(c, project, change)
 			}
 		}
 	})
 	a.commitBox(c, project)
 }
 
+// gitAreaOrder is the order a list draws: conflicts first, untracked last.
+var gitAreaOrder = []gitread.Area{gitread.Conflicted, gitread.Staged, gitread.Unstaged, gitread.UntrackedArea}
+
+// changesInArea keeps git's own order inside one section.
+func changesInArea(changes []gitread.FileChange, area gitread.Area) []gitread.FileChange {
+	var rows []gitread.FileChange
+	for _, change := range changes {
+		if change.Area == area {
+			rows = append(rows, change)
+		}
+	}
+	return rows
+}
+
+// gitSectionHeader names one section and offers the one bulk write it allows: a
+// conflict has no bulk answer, so its header carries no button.
+func (a *App) gitSectionHeader(c *ui.Context, project projects.Project, area gitread.Area, changes []gitread.FileChange) {
+	p := a.palette
+	ui.Row(c).Height(26).Padding(0, 6).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, gitAreaTitle(area)).FontSize(10).LetterSpacing(0.4).TextColor(p.Muted)
+		ui.Text(c, fmt.Sprintf("%d", len(changes))).FontSize(10).TextColor(p.Faint)
+		ui.Spacer(c)
+		switch area {
+		case gitread.Conflicted:
+			return
+		case gitread.Staged:
+			if ui.Button(c, t("取消暂存全部", "Unstage All")).FontSize(10).Height(20).Clicked() {
+				a.unstageAll(project)
+			}
+		default:
+			if ui.Button(c, t("暂存全部", "Stage All")).FontSize(10).Height(20).Clicked() {
+				paths := make([]string, 0, len(changes))
+				for _, change := range changes {
+					paths = append(paths, change.Path)
+				}
+				a.stagePaths(project, paths)
+			}
+		}
+	})
+}
+
+func gitAreaTitle(area gitread.Area) string {
+	switch area {
+	case gitread.Conflicted:
+		return t("冲突", "Conflicts")
+	case gitread.Staged:
+		return t("已暂存", "Staged")
+	case gitread.Unstaged:
+		return t("未暂存", "Unstaged")
+	case gitread.UntrackedArea:
+		return t("未跟踪", "Untracked")
+	}
+	return ""
+}
+
+func (a *App) gitChangeRow(c *ui.Context, project projects.Project, change gitread.FileChange) {
+	p := a.palette
+	row := ui.Row(c).Key(fmt.Sprintf("g:%d:%s", change.Area, change.Path)).Height(dockRowHeight-4).
+		Padding(0, 6).Gap(6).Radius(rowRadius).AlignItems(ui.Center)
+	if row.Hovered() {
+		row.Background(p.Hover)
+	}
+	row.Children(func() {
+		ui.Text(c, markOf(change)).FontSize(10).Bold().TextColor(colorOf(p, change)).
+			Width(12).TextAlign(ui.Center)
+		ui.Text(c, filepath.Base(change.Path)).FontSize(12).TextColor(p.Ink).
+			Grow(1).Ellipsis("…")
+		if change.Added != nil || change.Removed != nil {
+			ui.Text(c, counts(change)).FontSize(10).TextColor(p.Faint)
+		}
+	})
+	row.ContextMenu(func(m *ui.Menu) { a.gitRowMenu(m, project, change) })
+	if row.Clicked() {
+		a.openDiff(project, change)
+	}
+}
+
 // commitBox is the dock's commit form: staged changes, a message, commit.
 func (a *App) commitBox(c *ui.Context, project projects.Project) {
 	p := a.palette
-	ui.Column(c).Gap(6).Padding(6, 0).Children(func() {
+	staged := 0
+	for _, change := range a.panelsFor(project.ID).changes {
+		if change.Area == gitread.Staged {
+			staged++
+		}
+	}
+	ui.Column(c).Gap(6).Padding(6, 0).MinHeight(commitBoxMinHeight).Children(func() {
 		ui.Box(c).Height(1).Background(p.Separator)
-		ui.TextArea(c, &a.commitDraft).Placeholder("提交信息").Height(56).FontSize(12)
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.TextArea(c, &a.commitDraft).Placeholder(t("提交信息", "Commit Message")).Height(76).FontSize(12)
+		if a.commitStatus != "" {
+			color := p.Muted
 			if a.commitBusy {
-				ui.Text(c, a.commitStatus).FontSize(10).TextColor(p.Faint).Grow(1)
-			} else {
-				ui.Text(c, a.commitStatus).FontSize(10).TextColor(p.Muted).Grow(1).MaxLines(2).Ellipsis("…")
+				color = p.Faint
 			}
-			if ui.Button(c, "暂存全部").FontSize(11).Clicked() {
+			ui.Text(c, a.commitStatus).FontSize(10).TextColor(color).MaxLines(2).Ellipsis("…")
+		}
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Spacer(c)
+			if ui.Button(c, t("暂存全部", "Stage All")).FontSize(11).Clicked() {
 				a.stageAll(project)
 			}
-			if ui.Button(c, "✨").FontSize(11).Label("用 AI 生成提交信息").Clicked() {
+			if ui.Button(c, "✨").FontSize(11).Label(t("用 AI 生成提交信息", "Generate Commit Message with AI")).Clicked() {
 				a.generateCommitMessage(project)
 			}
-			if ui.PrimaryButton(c, "提交").FontSize(11).Clicked() {
+			if ui.PrimaryButton(c, fmt.Sprintf(t("提交 %d 个文件", "Commit %d file(s)"), staged)).FontSize(11).
+				Disabled(staged == 0).Clicked() {
 				a.commitIndex(project, strings.TrimSpace(a.commitDraft))
 			}
 		})
 	})
+	if staged > 0 && c.Shortcut(ui.Cmd, ui.KeyEnter) {
+		a.commitIndex(project, strings.TrimSpace(a.commitDraft))
+	}
 }
 
 func (a *App) shellFace(c *ui.Context, project projects.Project) {
 	p := a.palette
 	a.dockHeader(c, "shell", "")
 	ui.Text(c, shorten(project.Path)).FontSize(10).TextColor(p.Faint).Padding(2)
-	if ui.Button(c, "在这个目录打开 shell").Clicked() {
+	if ui.Button(c, t("在这个目录打开 shell", "Open a Shell in This Directory")).Clicked() {
 		a.openShell(project.Path)
 	}
-	ui.Text(c, "shell 会在中间列开一个新标签。").FontSize(10).TextColor(p.Faint).Padding(2)
+	ui.Text(c, t("shell 会在中间列开一个新标签。", "The shell opens as a new tab in the middle column.")).FontSize(10).TextColor(p.Faint).Padding(2)
 }
 
 func branchOf(data *panelData) string {

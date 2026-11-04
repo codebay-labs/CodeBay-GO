@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+
+	"github.com/codebay-labs/codebay-go/internal/attention"
 )
 
 // platform is the state that lives outside the window: the tray, the quit
@@ -24,17 +26,29 @@ var platform struct {
 	quitting bool
 	notified map[string]bool
 	menuSig  string
+	// lastProject is the project last written to settings.json, so the one
+	// the next launch restores is not rewritten every second.
+	lastProject string
 }
 
 // menuActions are the handlers a menu template wires to, so a template can
 // be tested without a window.
 type menuActions struct {
-	newSession  func()
-	closeTab    func()
-	toggleLook  func()
-	showWindow  func()
-	showDataDir func()
-	quit        func()
+	newSession   func()
+	addProject   func()
+	closeTab     func()
+	toggleRail   func()
+	toggleDock   func()
+	gitFace      func()
+	terminalFace func()
+	toggleLook   func()
+	restartTab   func()
+	stopTab      func()
+	clearTab     func()
+	openSettings func()
+	showWindow   func()
+	showDataDir  func()
+	quit         func()
 }
 
 // trayActions are the handlers of the tray menu.
@@ -58,10 +72,22 @@ func (a *App) SetupPlatform() {
 	platform.notified = map[string]bool{}
 
 	mygo.App.SetMenu(mygo.NewMenu(a.menuBar()))
-	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
+		if !a.readyToQuit {
+			e.PreventDefault()
+			a.requestQuit()
+			return
+		}
 		platform.quitting = true
 		a.teardownFloating()
-		a.runs.CloseAll()
+		if a.keepSessions {
+			a.runs.DetachAll()
+			if a.daemon != nil {
+				a.daemon.closeAll()
+			}
+		} else {
+			a.runs.CloseAll()
+		}
 	})
 	a.win.OnClose(func(e *mygo.CloseEvent) {
 		if platform.quitting {
@@ -76,11 +102,13 @@ func (a *App) SetupPlatform() {
 		}
 	})
 	mygo.App.OnOpenURL(func(raw string) { a.openLink(raw) })
-	// TODO(macOS): the bundle registers "codebay" only when mygo.config.ts
-	// lists it in urlSchemes, which this repo does not have yet.
+	// The scheme is also listed in mygo.json, which is what the built bundle
+	// registers; this call covers the run-from-source case.
 	_ = mygo.App.RegisterURLScheme("codebay")
+	a.initDaemon()
 	a.setupFloating()
 	a.installTray()
+	go a.restoreTabs()
 	go a.watchSessions()
 }
 
@@ -94,7 +122,8 @@ func (a *App) showWindow() {
 	mygo.App.Focus()
 }
 
-// toggleAppearance flips between the light and the dark palette.
+// toggleAppearance flips between the light and the dark palette, and writes
+// the choice: a switch that a restart undoes is not a setting.
 func (a *App) toggleAppearance() {
 	if a.palette.Dark {
 		a.appearance = "light"
@@ -102,6 +131,9 @@ func (a *App) toggleAppearance() {
 		a.appearance = "dark"
 	}
 	a.palette = PaletteFor(a.appearance, false)
+	if err := a.saveSetting([]string{"appearance"}, a.appearance); err != nil {
+		a.err = t("保存外观失败：", "Could not save appearance: ") + err.Error()
+	}
 }
 
 func (a *App) menuBar() []*mygo.MenuItem {
@@ -110,52 +142,73 @@ func (a *App) menuBar() []*mygo.MenuItem {
 			if project, ok := a.project(a.activeProject); ok {
 				a.newSession(project, "")
 			} else {
-				a.status = "先添加一个项目"
+				a.status = t("先添加一个项目", "Add a project first")
 			}
 		},
-		closeTab:    func() { a.closeTab(a.activeTab) },
-		toggleLook:  a.toggleAppearance,
-		showWindow:  a.showWindow,
-		showDataDir: func() { mygo.Shell.ShowItemInFolder(dataDir()) },
-		quit:        a.Quit,
+		addProject:   a.pickProject,
+		closeTab:     func() { a.closeTab(a.activeTab) },
+		toggleRail:   a.toggleRail,
+		toggleDock:   func() { a.dockCollapsed = !a.dockCollapsed },
+		gitFace:      func() { a.dockCollapsed = false; a.dockFace = 2 },
+		terminalFace: func() { a.dockCollapsed = false; a.dockFace = 3 },
+		toggleLook:   a.toggleAppearance,
+		restartTab:   a.restartActive,
+		stopTab:      a.stopActive,
+		clearTab:     a.clearActive,
+		openSettings: func() { a.settingsOpen = true },
+		showWindow:   a.showWindow,
+		showDataDir:  func() { mygo.Shell.ShowItemInFolder(dataDir()) },
+		quit:         a.Quit,
 	})
 }
 
 // appMenuTemplate builds the menu bar; nil handlers leave items inert.
 func appMenuTemplate(act menuActions) []*mygo.MenuItem {
 	file := []*mygo.MenuItem{
-		{Label: "新建会话", Accelerator: "CmdOrCtrl+N", Click: click(act.newSession)},
-		{Label: "关闭标签", Accelerator: "CmdOrCtrl+W", Click: click(act.closeTab)},
+		{Label: t("新建会话", "New Session"), Accelerator: "Shift+Cmd+N", Click: click(act.newSession)},
+		{Label: t("添加项目…", "Add Project…"), Accelerator: "Cmd+O", Click: click(act.addProject)},
+		mygo.Separator(),
+		{Label: t("关闭标签", "Close Tab"), Accelerator: "Cmd+W", Click: click(act.closeTab)},
 	}
 	if runtime.GOOS != "darwin" {
-		file = append(file, mygo.Separator(), &mygo.MenuItem{Role: mygo.RoleQuit, Label: "退出 CodeBay"})
+		file = append(file, mygo.Separator(), &mygo.MenuItem{Role: mygo.RoleQuit, Label: t("退出 CodeBay", "Quit CodeBay")})
 	}
 	return []*mygo.MenuItem{
 		{Label: "CodeBay", Role: mygo.RoleAppMenu, Submenu: appSubmenu(act)},
-		{Label: "文件", Submenu: file},
-		{Label: "编辑", Submenu: []*mygo.MenuItem{
-			{Label: "撤销", Role: mygo.RoleUndo},
-			{Label: "重做", Role: mygo.RoleRedo},
+		{Label: t("文件", "File"), Submenu: file},
+		{Label: t("编辑", "Edit"), Submenu: []*mygo.MenuItem{
+			{Label: t("撤销", "Undo"), Role: mygo.RoleUndo},
+			{Label: t("重做", "Redo"), Role: mygo.RoleRedo},
 			mygo.Separator(),
-			{Label: "剪切", Role: mygo.RoleCut},
-			{Label: "复制", Role: mygo.RoleCopy},
-			{Label: "粘贴", Role: mygo.RolePaste},
-			{Label: "全选", Role: mygo.RoleSelectAll},
+			{Label: t("剪切", "Cut"), Role: mygo.RoleCut},
+			{Label: t("复制", "Copy"), Role: mygo.RoleCopy},
+			{Label: t("粘贴", "Paste"), Role: mygo.RolePaste},
+			{Label: t("全选", "Select All"), Role: mygo.RoleSelectAll},
 		}},
-		{Label: "视图", Submenu: []*mygo.MenuItem{
-			{Label: "切换外观", Accelerator: "Shift+Cmd+L", Click: click(act.toggleLook)},
+		{Label: t("视图", "View"), Submenu: []*mygo.MenuItem{
+			{Label: t("显示/隐藏左栏", "Show/Hide Sidebar"), Click: click(act.toggleRail)},
+			{Label: t("显示/隐藏右栏", "Show/Hide Dock"), Accelerator: "Alt+Cmd+R", Click: click(act.toggleDock)},
 			mygo.Separator(),
-			{Label: "进入全屏", Role: mygo.RoleToggleFullScreen},
-		}},
-		{Label: "窗口", Submenu: []*mygo.MenuItem{
-			{Label: "最小化", Role: mygo.RoleMinimize},
-			{Label: "缩放", Role: mygo.RoleZoom},
+			{Label: t("Git 变更面", "Git Changes"), Accelerator: "Alt+Cmd+G", Click: click(act.gitFace)},
+			{Label: t("终端面", "Terminal"), Accelerator: "Alt+Cmd+T", Click: click(act.terminalFace)},
 			mygo.Separator(),
-			{Label: "全部置于前台", Role: mygo.RoleFront},
+			{Label: t("切换外观", "Toggle Appearance"), Accelerator: "Shift+Cmd+D", Click: click(act.toggleLook)},
+			{Label: t("进入全屏", "Enter Full Screen"), Role: mygo.RoleToggleFullScreen},
 		}},
-		{Label: "帮助", Submenu: []*mygo.MenuItem{
-			{Label: "显示数据目录", Click: click(act.showDataDir)},
-			{Label: "显示主窗口", Click: click(act.showWindow)},
+		{Label: t("终端", "Terminal"), Submenu: []*mygo.MenuItem{
+			{Label: t("重启会话", "Restart Session"), Accelerator: "Cmd+R", Click: click(act.restartTab)},
+			{Label: t("停止会话", "Stop Session"), Accelerator: "Cmd+.", Click: click(act.stopTab)},
+			{Label: t("清空回滚", "Clear Scrollback"), Accelerator: "Shift+Cmd+K", Click: click(act.clearTab)},
+		}},
+		{Label: t("窗口", "Window"), Submenu: []*mygo.MenuItem{
+			{Label: t("最小化", "Minimize"), Role: mygo.RoleMinimize},
+			{Label: t("缩放", "Zoom"), Role: mygo.RoleZoom},
+			mygo.Separator(),
+			{Label: t("全部置于前台", "Bring All to Front"), Role: mygo.RoleFront},
+		}},
+		{Label: t("帮助", "Help"), Submenu: []*mygo.MenuItem{
+			{Label: t("显示数据目录", "Show Data Folder"), Click: click(act.showDataDir)},
+			{Label: t("显示主窗口", "Show Main Window"), Click: click(act.showWindow)},
 		}},
 	}
 }
@@ -164,15 +217,16 @@ func appMenuTemplate(act menuActions) []*mygo.MenuItem {
 // app leaves, as the tray's quit does.
 func appSubmenu(act menuActions) []*mygo.MenuItem {
 	return []*mygo.MenuItem{
-		{Label: "关于 CodeBay", Role: mygo.RoleAbout},
+		{Label: t("关于 CodeBay", "About CodeBay"), Role: mygo.RoleAbout},
+		{Label: t("设置…", "Settings…"), Click: click(act.openSettings)},
 		mygo.Separator(),
 		{Role: mygo.RoleServices},
 		mygo.Separator(),
-		{Label: "隐藏 CodeBay", Role: mygo.RoleHide},
-		{Label: "隐藏其他", Role: mygo.RoleHideOthers},
-		{Label: "全部显示", Role: mygo.RoleUnhide},
+		{Label: t("隐藏 CodeBay", "Hide CodeBay"), Role: mygo.RoleHide},
+		{Label: t("隐藏其他", "Hide Others"), Role: mygo.RoleHideOthers},
+		{Label: t("全部显示", "Show All"), Role: mygo.RoleUnhide},
 		mygo.Separator(),
-		{Label: "退出 CodeBay", Accelerator: "Cmd+Q", Click: click(act.quit)},
+		{Label: t("退出 CodeBay", "Quit CodeBay"), Accelerator: "Cmd+Q", Click: click(act.quit)},
 	}
 }
 
@@ -200,7 +254,7 @@ func (a *App) installTray() {
 		Menu:           mygo.NewMenu(a.trayMenu(tabs)),
 	})
 	if err != nil {
-		log.Println("托盘：", err)
+		log.Println(t("托盘：", "Tray: "), err)
 		return
 	}
 	platform.tray = tray
@@ -209,9 +263,9 @@ func (a *App) installTray() {
 }
 
 func (a *App) trayMenu(tabs []*Tab) []*mygo.MenuItem {
-	label := "显示悬浮窗"
+	label := t("显示悬浮窗", "Show Panel")
 	if a.floatingOpen {
-		label = "隐藏悬浮窗"
+		label = t("隐藏悬浮窗", "Hide Panel")
 	}
 	return trayMenuTemplate(trayTabs(tabs, a.activeTab), trayActions{
 		showWindow: a.showWindow,
@@ -222,7 +276,7 @@ func (a *App) trayMenu(tabs []*Tab) []*mygo.MenuItem {
 		toggleFloating: a.toggleFloating,
 		floatingLabel:  label,
 		floatingNote:   a.floatingTrayNote(),
-		quit:           a.Quit,
+		quit:           a.QuitEnding,
 	})
 }
 
@@ -238,12 +292,12 @@ func trayTabs(tabs []*Tab, activeID string) []trayTab {
 // trayMenuTemplate builds the tray menu; nil handlers leave items inert.
 func trayMenuTemplate(tabs []trayTab, act trayActions) []*mygo.MenuItem {
 	items := []*mygo.MenuItem{
-		{Label: "显示窗口", Click: click(act.showWindow)},
+		{Label: t("显示窗口", "Show Window"), Click: click(act.showWindow)},
 	}
 	if act.toggleFloating != nil {
 		label := act.floatingLabel
 		if label == "" {
-			label = "显示悬浮窗"
+			label = t("显示悬浮窗", "Show Panel")
 		}
 		items = append(items, &mygo.MenuItem{Label: label, Click: click(act.toggleFloating)})
 		if act.floatingNote != "" {
@@ -252,9 +306,9 @@ func trayMenuTemplate(tabs []trayTab, act trayActions) []*mygo.MenuItem {
 	}
 	items = append(items, mygo.Separator())
 	if len(tabs) == 0 {
-		items = append(items, &mygo.MenuItem{Label: "没有打开的会话", Disabled: true})
+		items = append(items, &mygo.MenuItem{Label: t("没有打开的会话", "No open sessions"), Disabled: true})
 	} else {
-		items = append(items, &mygo.MenuItem{Label: fmt.Sprintf("会话列表 · %d", len(tabs)), Disabled: true})
+		items = append(items, &mygo.MenuItem{Label: fmt.Sprintf(t("会话列表 · %d", "Sessions · %d"), len(tabs)), Disabled: true})
 		for _, tab := range tabs {
 			id := tab.id
 			items = append(items, &mygo.MenuItem{
@@ -271,7 +325,7 @@ func trayMenuTemplate(tabs []trayTab, act trayActions) []*mygo.MenuItem {
 		}
 	}
 	return append(items, mygo.Separator(),
-		&mygo.MenuItem{Label: "全部结束并退出", Click: click(act.quit)})
+		&mygo.MenuItem{Label: t("全部结束并退出", "End Everything and Quit"), Click: click(act.quit)})
 }
 
 // trayLabel is a tab's tray row: its title, or its agent, marked when it
@@ -282,11 +336,11 @@ func trayLabel(tab *Tab) string {
 		label = strings.TrimSpace(tab.AgentName)
 	}
 	if label == "" {
-		label = "新会话"
+		label = t("新会话", "New Session")
 	}
 	label = truncateRunes(label, 32)
 	if exited, _ := tab.Exited(); exited {
-		label += "（已退出）"
+		label += t("（已退出）", " (exited)")
 	}
 	return label
 }
@@ -331,7 +385,13 @@ func (a *App) syncPlatform() {
 	}
 	// The panel follows the active tab; this poll is when it hears a switch.
 	a.applyFloatingPlan(followPlan(floating.plan, a.activeTab))
+	// The tick is where a session that stopped is noticed; it runs once a
+	// second because the terminal reports titles, not output.
+	a.tickAttention()
+	a.persistActiveProject()
+	a.persistTabsIfChanged()
 	tabs := a.runs.List()
+	enabled, _, _ := a.notifications()
 	for _, tab := range tabs {
 		exited, code := tab.Exited()
 		if !exited || code == 0 {
@@ -342,23 +402,10 @@ func (a *App) syncPlatform() {
 			continue
 		}
 		platform.notified[key] = true
-		go notify("会话异常退出", fmt.Sprintf("%s 退出码 %d", trayLabel(tab), code))
-	}
-	for _, tab := range tabs {
-		if !tab.NeedsAttention() {
-			tab.ClearAttentionNotified()
-			continue
+		if enabled {
+			go a.notify(t("会话异常退出", "Session exited unexpectedly"),
+				fmt.Sprintf(t("%s 退出码 %d", "%s exited with code %d"), trayLabel(tab), code), tab.ID)
 		}
-		// The tab the user is looking at does not need a notification.
-		if tab.AttentionNotified() || tab.ID == a.activeTab {
-			continue
-		}
-		tab.MarkAttentionNotified()
-		title := tab.Title
-		if title == "" {
-			title = trayLabel(tab)
-		}
-		go notify("需要你："+trayLabel(tab), title)
 	}
 	sig := traySignature(tabs, a.activeTab) + "|" + a.floatingSignature()
 	if sig == platform.menuSig {
@@ -370,8 +417,9 @@ func (a *App) syncPlatform() {
 	}
 }
 
-// notify shows a desktop notification whose click brings the window back.
-func notify(title, body string) {
+// notify shows a desktop notification whose click brings the window back and
+// puts the session that asked for the user on screen.
+func (a *App) notify(title, body, tabID string) {
 	if !mygo.NotificationsSupported() {
 		return
 	}
@@ -382,13 +430,41 @@ func notify(title, body string) {
 		Group: "codebay",
 	})
 	n.OnClick(func() {
-		if platform.win != nil {
-			platform.win.Show()
-			platform.win.Focus()
-		}
+		mygo.RunOnMain(func() {
+			if tabID != "" && a.runs.Get(tabID) != nil {
+				a.activeTab = tabID
+			}
+			a.showWindow()
+		})
 	})
 	if err := n.Show(); err != nil {
-		log.Println("通知：", err)
+		log.Println(t("通知：", "Notification: "), err)
+	}
+}
+
+// notifyAttention is the notice for a session that stopped: a finished turn
+// and a declared block read differently, because they ask different things.
+func (a *App) notifyAttention(tab *Tab, reason attention.Reason) {
+	title := t("需要你：", "Needs you: ") + trayLabel(tab)
+	if reason == attention.ReasonFinished {
+		title = t("跑完了：", "Finished: ") + trayLabel(tab)
+	}
+	body := strings.TrimSpace(tab.Title)
+	if body == "" {
+		body = trayLabel(tab)
+	}
+	a.notify(title, body, tab.ID)
+}
+
+// persistActiveProject writes the project the next launch restores, when the
+// selection moved since the last write.
+func (a *App) persistActiveProject() {
+	if a.activeProject == "" || a.activeProject == platform.lastProject {
+		return
+	}
+	platform.lastProject = a.activeProject
+	if err := a.saveSetting([]string{"lastProjectID"}, a.activeProject); err != nil {
+		a.err = t("保存当前项目失败：", "Could not save the current project: ") + err.Error()
 	}
 }
 
@@ -424,7 +500,7 @@ func (a *App) openLink(raw string) {
 	index := a.index
 	projects := a.projectList
 	if index == nil || len(projects) == 0 {
-		a.err = "没有找到会话 " + id
+		a.err = t("没有找到会话 ", "Session not found: ") + id
 		return
 	}
 	go func() {
@@ -445,7 +521,7 @@ func (a *App) openLink(raw string) {
 				return
 			}
 		}
-		a.post(func() { a.err = "没有找到会话 " + id })
+		a.post(func() { a.err = t("没有找到会话 ", "Session not found: ") + id })
 	}()
 }
 

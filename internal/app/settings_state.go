@@ -7,20 +7,24 @@ import (
 
 // settingsPageSpec is one entry of the settings sheet's page list.
 type settingsPageSpec struct {
-	key   string
-	title string
+	key string
+	zh  string
+	en  string
 }
+
+// title is read per frame, so a language switch reaches the sheet's menu.
+func (p settingsPageSpec) title() string { return t(p.zh, p.en) }
 
 // settingsPages is the sheet's page list, in display order.
 var settingsPages = []settingsPageSpec{
-	{"general", "通用"},
-	{"appearance", "外观"},
-	{"terminal", "终端"},
-	{"notifications", "通知"},
-	{"ai", "AI"},
-	{"agents", "Agents"},
-	{"floating", "悬浮窗"},
-	{"about", "关于"},
+	{"general", "通用", "General"},
+	{"appearance", "外观", "Appearance"},
+	{"terminal", "终端", "Terminal"},
+	{"notifications", "通知", "Notifications"},
+	{"ai", "AI", "AI"},
+	{"agents", "Agents", "Agents"},
+	{"floating", "悬浮窗", "Floating Window"},
+	{"about", "关于", "About"},
 }
 
 // settingsValue walks path through nested objects; a missing or mistyped key

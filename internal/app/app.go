@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -17,6 +20,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/gitdiff"
+	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/indexdb"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/paths"
@@ -70,6 +74,19 @@ type App struct {
 	panels          map[string]*panelData
 	scanned         map[string]bool
 
+	// Rail workstream: its search field and how much history each project
+	// shows. The rail's own view state, never written anywhere.
+	railSearch     string
+	railSearchOpen bool
+	railShown      map[string]int
+
+	// Composer workstream: the agents one launch starts, whether the launch
+	// makes a worktree for itself first, and the files attached to the first
+	// message (their paths, which is how an agent reads them).
+	draftAgents      []string
+	draftNewWorktree bool
+	draftAttachments []string
+
 	// Git commit box.
 	commitDraft  string
 	commitStatus string
@@ -93,6 +110,13 @@ type App struct {
 	previewImage ui.ImageSource
 	reader       *editor.State
 	readerPath   string
+	previewLine  int
+	readerWrap   bool
+	readerFocus  bool
+	diffState    *editor.DiffState
+	diffLayout   int
+	diffWrap     bool
+	diffFocus    bool
 
 	// Diff reader.
 	diff      *gitdiff.Patch
@@ -104,10 +128,21 @@ type App struct {
 
 	// Dock workstream (worktrees and branches).
 	dockState any
+	dockWidth float32
 
-	// Floating workstream.
-	floatingOpen bool
-	floatingWin  *mygo.Window
+	// Tab strip: whether it narrows to the active project, and the tab whose
+	// close waits for an answer.
+	stripCurrentProject bool
+	pendingCloseTab     string
+
+	// daemon is the link to codebayd, nil when sessions run as children of
+	// this process.
+	daemon *daemonTransport
+
+	// Floating workstream: the panel's own model of what it shows.
+	floatingOpen  bool
+	floatingWin   *mygo.Window
+	floatingState any
 
 	windowTitle string
 	legacy      string
@@ -117,8 +152,24 @@ type App struct {
 	findQuery  string
 	findStatus string
 
-	status string
-	err    string
+	status       string
+	err          string
+	started      bool
+	legacyHidden bool
+
+	// Quit flow: readyToQuit lets the second pass through, and keepSessions
+	// decides whether the sessions are ended or left to a daemon.
+	readyToQuit  bool
+	keepSessions bool
+	quitAsking   bool
+
+	// tabsSig is the open tabs as last written, so a second of no change
+	// writes nothing.
+	tabsSig string
+
+	// stateMu serialises a headless render with the goroutines that post into
+	// it: without a window there is no main-thread queue to do it for us.
+	stateMu sync.Mutex
 }
 
 // New builds the app state and reads what is on disk.
@@ -129,7 +180,9 @@ func New() *App {
 		sessions:      map[string][]agentsession.AgentSession{},
 		expanded:      map[string]bool{},
 		loading:       map[string]bool{},
+		railShown:     map[string]int{},
 		railWidth:     railWidth,
+		dockWidth:     dockWidth,
 		dockFace:      0,
 		panels:        map[string]*panelData{},
 		settingsStore: settings.Open(settings.DefaultPath()),
@@ -146,6 +199,8 @@ func (a *App) post(fn func()) {
 		a.win.Update(fn)
 		return
 	}
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
 	fn()
 }
 
@@ -155,12 +210,140 @@ func (a *App) Attach(win *mygo.Window) {
 	a.reload()
 }
 
-// Quit ends every session before the app leaves.
+// Quit asks the app to leave; the before-quit listener asks about sessions.
 func (a *App) Quit() {
-	if a.runs != nil {
-		a.runs.CloseAll()
-	}
 	mygo.App.Quit()
+}
+
+// QuitEnding ends every session and leaves without asking.
+func (a *App) QuitEnding() {
+	a.readyToQuit = true
+	mygo.App.Quit()
+}
+
+// requestQuit is the before-quit listener's question. A session a daemon keeps
+// can be left running; without one, leaving ends them, and the dialog says so.
+func (a *App) requestQuit() {
+	if a.readyToQuit || a.quitAsking {
+		return
+	}
+	live := a.runs.LiveCount()
+	if live == 0 {
+		a.readyToQuit = true
+		mygo.App.Quit()
+		return
+	}
+	a.quitAsking = true
+	keep := a.daemonKeepsSessions()
+	var buttons []string
+	if keep {
+		buttons = []string{
+			t("保留会话并退出", "Keep Sessions and Quit"),
+			t("全部结束并退出", "End Everything and Quit"),
+			t("取消", "Cancel"),
+		}
+	} else {
+		buttons = []string{
+			t("全部结束并退出", "End Everything and Quit"),
+			t("取消", "Cancel"),
+		}
+	}
+	cancel := len(buttons) - 1
+	result, _ := mygo.Dialog.Message(mygo.MessageOptions{
+		Type:               mygo.MessageWarning,
+		Title:              t("还有会话在运行", "Sessions are still running"),
+		Message:            fmt.Sprintf(t("%d 个会话正在运行。退出会结束它们。", "%d session(s) are running. Quitting ends them."), live),
+		Buttons:            buttons,
+		DefaultButton:      cancel,
+		CancelButton:       cancel,
+		DestructiveButtons: []int{len(buttons) - 2},
+	})
+	a.quitAsking = false
+	switch {
+	case result.Button < 0 || result.Button == cancel:
+		return
+	case keep && result.Button == 0:
+		a.keepSessions = true
+	case !keep:
+		a.keepSessions = false
+	default:
+		a.keepSessions = false
+	}
+	a.readyToQuit = true
+	mygo.App.Quit()
+}
+
+// daemonKeepsSessions reports whether a daemon is holding this app's sessions.
+func (a *App) daemonKeepsSessions() bool { return a.daemon != nil }
+
+// initDaemon connects to codebayd, or starts one beside the app, so sessions can
+// outlive the window. Without one, every session is a child of this process.
+func (a *App) initDaemon() {
+	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+	client, err := dialDaemon(ctx, paths.DaemonSocket())
+	cancel()
+	if err == nil {
+		client.Close()
+		a.useDaemon()
+		return
+	}
+	go a.launchDaemon()
+}
+
+// useDaemon routes every session opened from now on through the daemon.
+func (a *App) useDaemon() {
+	transport := newDaemonTransport(func(ctx context.Context) (*daemonClient, error) {
+		return dialDaemon(ctx, paths.DaemonSocket())
+	})
+	a.daemon = transport
+	a.runs.UseDaemon(transport)
+}
+
+// launchDaemon starts codebayd when it is not already running, and waits for its
+// socket before adopting it.
+func (a *App) launchDaemon() {
+	binary := daemonBinary()
+	if binary == "" {
+		return
+	}
+	command := exec.Command(binary)
+	command.Env = os.Environ()
+	if err := command.Start(); err != nil {
+		return
+	}
+	for range 20 {
+		time.Sleep(150 * time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		client, err := dialDaemon(ctx, paths.DaemonSocket())
+		cancel()
+		if err != nil {
+			continue
+		}
+		client.Close()
+		a.post(func() {
+			a.useDaemon()
+			a.restoreTabs()
+		})
+		return
+	}
+}
+
+// daemonBinary finds codebayd beside the app, then on PATH.
+func daemonBinary() string {
+	candidates := []string{"codebayd"}
+	if executable, err := os.Executable(); err == nil {
+		directory := filepath.Dir(executable)
+		candidates = append([]string{
+			filepath.Join(directory, "codebayd"),
+			filepath.Join(directory, "..", "Resources", "codebayd"),
+		}, candidates...)
+	}
+	for _, candidate := range candidates {
+		if path, err := exec.LookPath(candidate); err == nil {
+			return path
+		}
+	}
+	return ""
 }
 
 func (a *App) terminalOptions() terminal.Options {
@@ -219,6 +402,15 @@ func (a *App) Reload() {
 	a.reload()
 }
 
+// applyLanguage re-reads the language preference: a switch in Settings must
+// repaint the window without a restart.
+func (a *App) applyLanguage() {
+	setLanguageFromSetting(settingsString(a.settingsValues, "language"))
+	// The warning is a sentence, not a flag: resolve it again so a language
+	// switch does not leave one line in the old language.
+	a.legacy = legacyDaemonWarning()
+}
+
 // reload reads settings, projects and the index.
 func (a *App) reload() {
 	doc, err := a.settingsStore.Load()
@@ -231,7 +423,7 @@ func (a *App) reload() {
 		}
 	}
 	a.palette = PaletteFor(a.appearance, false)
-	a.legacy = legacyDaemonWarning()
+	a.applyLanguage()
 
 	list, err := a.projectsStore.Load()
 	if err != nil {
@@ -253,6 +445,241 @@ func (a *App) reload() {
 	if a.activeProject == "" && len(a.projectList) > 0 {
 		a.activeProject = a.projectList[0].ID
 	}
+	if !a.started {
+		a.started = true
+		a.applyStartupSettings()
+	}
+}
+
+// applyStartupSettings reads the preferences that decide what the first frame
+// shows: the project to restore, the agent a session starts with, and whether
+// the index is scanned at launch.
+func (a *App) applyStartupSettings() {
+	if a.draftAgent == "" {
+		if kind := settingsString(a.settingsValues, "defaultSessionAgent"); kind != "" {
+			a.draftAgent = kind
+		}
+	}
+	if settingsString(a.settingsValues, "launchBehavior") == "restoreLastProject" {
+		if id := settingsString(a.settingsValues, "lastProjectID"); id != "" {
+			if _, ok := a.project(id); ok {
+				a.activeProject = id
+			}
+		}
+	}
+	if settingsBool(a.settingsValues, true, "autoScan") && len(a.projectList) > 0 {
+		go a.rescan()
+	}
+}
+
+// persistTabsIfChanged writes the open tabs when they differ from what was
+// last written, so a switch is remembered without a write every second.
+func (a *App) persistTabsIfChanged() {
+	list := a.runs.List()
+	var b strings.Builder
+	for _, tab := range list {
+		if tab.Surface == "floating" {
+			continue
+		}
+		fmt.Fprintf(&b, "%s|%s|%s|%s;", tab.ID, tab.ProjectID, tab.WorkspacePath, tab.SessionID)
+	}
+	if sig := b.String(); sig != a.tabsSig {
+		a.tabsSig = sig
+		a.persistTabs()
+	}
+}
+
+// persistTabs writes the main window's tabs to terminal-tabs.json, grouped by
+// the workspace each runs in as the file's shape requires.
+func (a *App) persistTabs() {
+	if a.tabsStore == nil {
+		return
+	}
+	want := map[string][]tabs.Tab{}
+	order := 0
+	for _, tab := range a.runs.List() {
+		if tab.Surface == "floating" {
+			continue
+		}
+		workspace := tab.WorkspacePath
+		if workspace == "" {
+			if project, ok := a.project(tab.ProjectID); ok {
+				workspace = project.Path
+			}
+		}
+		if workspace == "" {
+			continue
+		}
+		entry := tabs.Tab{
+			ID:            tab.ID,
+			ProjectID:     tab.ProjectID,
+			WorkspacePath: workspace,
+			Number:        order + 1,
+			Order:         order,
+		}
+		if tab.SessionID != "" {
+			id := tab.SessionID
+			entry.SessionID = &id
+		}
+		if tab.daemonID != "" {
+			id := tab.daemonID
+			entry.DaemonSessionID = &id
+		}
+		want[workspace] = append(want[workspace], entry)
+		order++
+	}
+	existing, err := a.tabsStore.Load()
+	if err == nil {
+		for workspace := range existing {
+			if _, ok := want[workspace]; !ok {
+				_ = a.tabsStore.RemoveWorkspace(workspace)
+			}
+		}
+	}
+	for workspace, list := range want {
+		if err := a.tabsStore.Replace(workspace, list); err != nil {
+			a.err = t("保存标签失败：", "Could not save tabs: ") + err.Error()
+			return
+		}
+	}
+}
+
+// restoreTabs reopens the conversations the last run had on screen: a tab
+// without a session has nothing to resume, so it is not restored.
+func (a *App) restoreTabs() {
+	strips, err := a.tabsStore.Load()
+	if err != nil {
+		return
+	}
+	saved := make([]tabs.Tab, 0, 8)
+	for _, list := range strips {
+		saved = append(saved, list...)
+	}
+	sort.SliceStable(saved, func(i, j int) bool { return saved[i].Order < saved[j].Order })
+	live := map[string]daemonSession{}
+	if a.daemon != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		sessions, err := a.daemon.live(ctx)
+		cancel()
+		if err == nil {
+			for _, session := range sessions {
+				live[session.ID] = session
+			}
+		}
+	}
+	restored := 0
+	for _, entry := range saved {
+		if restored == 8 {
+			break
+		}
+		if entry.DaemonSessionID != nil {
+			if session, ok := live[*entry.DaemonSessionID]; ok {
+				project, found := a.project(entry.ProjectID)
+				if !found {
+					continue
+				}
+				spec := launch.Spec{WorkspacePath: entry.WorkspacePath}
+				name := ""
+				if agent, err := a.launchAgent(session.Agent); err == nil {
+					spec.Agent = agent
+					name = agent.Name
+				}
+				sessionID := ""
+				if entry.SessionID != nil {
+					sessionID = *entry.SessionID
+				}
+				attached := make(chan struct{})
+				a.post(func() {
+					_, _ = a.runs.Attach(*entry.DaemonSessionID, session.Title, spec,
+						project.ID, name, sessionID, "", "main")
+					close(attached)
+				})
+				<-attached
+				restored++
+				continue
+			}
+		}
+		if entry.SessionID == nil || *entry.SessionID == "" {
+			continue
+		}
+		project, ok := a.project(entry.ProjectID)
+		if !ok {
+			continue
+		}
+		session, ok := a.sessionByID(project.ID, *entry.SessionID)
+		if !ok {
+			continue
+		}
+		agent, err := a.launchAgent(string(session.Agent))
+		if err != nil {
+			continue
+		}
+		filePath := ""
+		if session.FileURL != nil {
+			filePath = session.FileURL.Path()
+		}
+		spec, err := launch.Resume(a.launchRequest(agent, project, entry.WorkspacePath),
+			launch.Session{ID: session.ID, Title: session.Title, FilePath: filePath})
+		if err != nil {
+			continue
+		}
+		a.post(func() {
+			a.startTabOnSurface("main", project, spec, string(agent.Kind), agent.Name, session.ID, "")
+		})
+		restored++
+	}
+}
+
+// resumeSpec rebuilds the launch line that reopens a tab's conversation, for a
+// tab that came back by attaching rather than by spawning.
+func (a *App) resumeSpec(tab *Tab) (launch.Spec, bool) {
+	project, ok := a.project(tab.ProjectID)
+	if !ok {
+		return launch.Spec{}, false
+	}
+	agent, err := a.launchAgent(tab.AgentKind)
+	if err != nil {
+		return launch.Spec{}, false
+	}
+	session, ok := a.sessionByID(tab.ProjectID, tab.SessionID)
+	if !ok {
+		return launch.Spec{}, false
+	}
+	filePath := ""
+	if session.FileURL != nil {
+		filePath = session.FileURL.Path()
+	}
+	spec, err := launch.Resume(a.launchRequest(agent, project, tab.WorkspacePath),
+		launch.Session{ID: session.ID, Title: session.Title, FilePath: filePath})
+	if err != nil {
+		return launch.Spec{}, false
+	}
+	return spec, true
+}
+
+// sessionByID finds an indexed conversation, from what the rail loaded or from
+// the index itself.
+func (a *App) sessionByID(projectID, id string) (agentsession.AgentSession, bool) {
+	for _, session := range a.sessions[projectID] {
+		if session.ID == id {
+			return session, true
+		}
+	}
+	if a.index == nil {
+		return agentsession.AgentSession{}, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	list, err := a.index.Load(ctx, projectID, nil, 400)
+	if err != nil {
+		return agentsession.AgentSession{}, false
+	}
+	for _, session := range list {
+		if session.ID == id {
+			return session, true
+		}
+	}
+	return agentsession.AgentSession{}, false
 }
 
 // sessionsOf returns the indexed sessions of a project, newest first.
@@ -327,13 +754,13 @@ func (a *App) archiveSession(project projects.Project, session agentsession.Agen
 		list, loadErr := index.Load(ctx, project.ID, nil, 400)
 		a.post(func() {
 			if err != nil {
-				a.err = "归档失败：" + err.Error()
+				a.err = t("归档失败：", "Could not archive: ") + err.Error()
 				return
 			}
 			if loadErr == nil {
 				a.sessions[project.ID] = list
 			}
-			a.status = "已归档"
+			a.status = t("已归档", "Archived")
 		})
 	}()
 }
@@ -393,15 +820,42 @@ func (a *App) newSessionWith(p projects.Project, kind launch.Kind, directory, pr
 }
 
 func (a *App) startTab(p projects.Project, spec launch.Spec, kind, agentName, sessionID, prompt string) {
+	a.startTabOnSurface("main", p, spec, kind, agentName, sessionID, prompt)
+}
+
+// startTabOnSurface starts a tab on the window that asked for it: "main" or
+// "floating". A strip draws only its own surface's tabs.
+func (a *App) startTabOnSurface(surface string, p projects.Project, spec launch.Spec,
+	kind, agentName, sessionID, prompt string) *Tab {
 	tab, err := a.runs.Open(spec, p.ID, agentName, sessionID, prompt)
 	if err != nil {
 		a.err = fmt.Sprintf("%s：%v", agentName, err)
-		return
+		return nil
 	}
+	tab.Surface = surface
 	tab.Title = fallback(sessionID, prompt, agentName)
 	a.activeTab = tab.ID
 	a.activeProject = p.ID
 	a.err = ""
+	return tab
+}
+
+// startFloatingSessionTab opens a session for the floating panel, whose tab
+// list is its own.
+func (a *App) startFloatingSessionTab(kind string, p projects.Project, directory, prompt string) (string, error) {
+	agent, err := a.launchAgent(kind)
+	if err != nil {
+		return "", err
+	}
+	spec, err := launch.New(a.launchRequest(agent, p, directory), prompt)
+	if err != nil {
+		return "", err
+	}
+	tab := a.startTabOnSurface("floating", p, spec, string(agent.Kind), agent.Name, "", prompt)
+	if tab == nil {
+		return "", fmt.Errorf("%s", t("无法打开会话", "Could not open the session"))
+	}
+	return tab.ID, nil
 }
 
 func fallback(sessionID, prompt, agentName string) string {
@@ -420,7 +874,7 @@ func fallback(sessionID, prompt, agentName string) string {
 		}
 		return agentName + " · " + sessionID
 	}
-	return "新会话 · " + agentName
+	return t("新会话 · ", "New Session · ") + agentName
 }
 
 // openShell starts a login shell in dir, with no agent in front of it.
@@ -463,6 +917,10 @@ func (a *App) CollapseRailForRender() { a.railCollapsed = true }
 // ExpandRailForRender shows the rail again, for the headless harness.
 func (a *App) ExpandRailForRender() { a.railCollapsed = false }
 
+// ForceLanguageForRender switches the interface language, for the headless
+// harness: the English screenshots are how the translation is checked.
+func (a *App) ForceLanguageForRender(language string) { setUILanguage(language) }
+
 // ForceLightForRender pins the light palette, for the headless harness.
 func (a *App) ForceLightForRender() {
 	a.appearance = "light"
@@ -500,8 +958,33 @@ func (a *App) OpenFindForRender(query string) {
 	}
 }
 
+// OpenWorktreeGroupForRender opens the group sheet on the active project, for
+// the headless harness.
+func (a *App) OpenWorktreeGroupForRender() bool {
+	project, ok := a.project(a.activeProject)
+	if !ok {
+		return false
+	}
+	a.openWorktreeGroupDialog(project)
+	return groupForm.open
+}
+
+// CloseWorktreeGroupForRender closes the group sheet, for the headless harness.
+func (a *App) CloseWorktreeGroupForRender() { groupForm = worktreeGroupForm{} }
+
+// SeedAttachmentsForRender puts files on the composer, for the headless harness.
+func (a *App) SeedAttachmentsForRender(paths ...string) {
+	a.draftAttachments = append([]string(nil), paths...)
+}
+
+// ClearAttachmentsForRender empties the composer's attachments.
+func (a *App) ClearAttachmentsForRender() { a.draftAttachments = nil }
+
 // OpenSettingsForRender opens the settings sheet, for the headless harness.
 func (a *App) OpenSettingsForRender() { a.settingsOpen = true }
+
+// CloseSettingsForRender closes the settings sheet, for the headless harness.
+func (a *App) CloseSettingsForRender() { a.settingsOpen = false }
 
 // OpenSettingsPageForRender opens one settings page, for the headless harness.
 func (a *App) OpenSettingsPageForRender(page int) {
@@ -557,7 +1040,7 @@ func (a *App) openTerminalLink(link string) bool {
 	if !ok {
 		return false
 	}
-	path := stripLineAndColumn(link)
+	path, line := splitLineAndColumn(link)
 	if path == "" {
 		return false
 	}
@@ -572,29 +1055,45 @@ func (a *App) openTerminalLink(link string) bool {
 	if err != nil || info.IsDir() {
 		return false
 	}
-	a.post(func() { a.openPreview(project.ID, relative) })
+	a.post(func() { a.openPreviewAt(project.ID, relative, line) })
 	return true
 }
 
-// stripLineAndColumn removes the ":12:3" suffix editors and shell tools print.
-func stripLineAndColumn(link string) string {
+// splitLineAndColumn removes the ":12:3" suffix editors and shell tools print,
+// and returns the line it named: the outermost number, as in file:line:col.
+func splitLineAndColumn(link string) (string, int) {
 	if !strings.Contains(link, ":") {
-		return link
+		return link, 0
 	}
 	parts := strings.Split(link, ":")
+	var numbers []int
 	for len(parts) > 1 {
 		last := parts[len(parts)-1]
 		if last == "" || strings.Trim(last, "0123456789") != "" {
 			break
 		}
+		n, err := strconv.Atoi(last)
+		if err != nil {
+			break
+		}
+		numbers = append(numbers, n)
 		parts = parts[:len(parts)-1]
 	}
-	return strings.Join(parts, ":")
+	line := 0
+	if len(numbers) > 0 {
+		line = numbers[len(numbers)-1]
+	}
+	return strings.Join(parts, ":"), line
 }
 
 // tabShortcuts selects a tab by number, as every tabbed app does.
 func (a *App) tabShortcuts(c *ui.Context) {
-	tabs := a.runs.List()
+	tabs := make([]*Tab, 0, 4)
+	for _, tab := range a.runs.List() {
+		if tab.Surface != "floating" {
+			tabs = append(tabs, tab)
+		}
+	}
 	keys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8}
 	for i, key := range keys {
 		if i >= len(tabs) {
@@ -627,6 +1126,12 @@ func (a *App) syncWindowTitle() {
 
 // View builds the window.
 func (a *App) View(c *ui.Context) {
+	if a.win == nil {
+		// The headless harness renders off the main thread: hold the posts
+		// still for the frame rather than reading a map mid-write.
+		a.stateMu.Lock()
+		defer a.stateMu.Unlock()
+	}
 	if a.appearance == "system" {
 		if dark := c.Theme().Dark; dark != a.systemDark {
 			a.systemDark = dark
@@ -635,6 +1140,9 @@ func (a *App) View(c *ui.Context) {
 	}
 	c.SetTheme(a.palette.Theme())
 	a.tabShortcuts(c)
+	if c.Shortcut(ui.Cmd, ui.KeyBackslash) {
+		a.toggleRail()
+	}
 	if c.Shortcut(ui.Cmd, ui.KeyF) {
 		a.findOpen = !a.findOpen
 		if !a.findOpen {
@@ -660,6 +1168,9 @@ func (a *App) View(c *ui.Context) {
 			a.dockView(c)
 		}
 	})
+	if !a.settingsOpen && !a.paletteOpen {
+		a.legacyBanner(c)
+	}
 	a.settingsOverlay(c)
 	a.paletteOverlay(c)
 	a.syncWindowTitle()
@@ -670,13 +1181,36 @@ func (a *App) View(c *ui.Context) {
 				ui.Row(c).MaxWidth(520).Padding(10, 14).Radius(8).Background(a.palette.Raised).
 					Border(1, a.palette.Edge).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, a.err).TextColor(a.palette.Red).FontSize(12).Grow(1)
-					if ui.Button(c, "关闭").Clicked() {
+					if ui.Button(c, t("关闭", "Close")).Clicked() {
 						a.err = ""
 					}
 				})
 			})
 		})
 	}
+}
+
+// legacyBanner offers to stop the old macOS daemon: a stale service holds the
+// sessions and the socket, and nothing on screen would say so otherwise.
+func (a *App) legacyBanner(c *ui.Context) {
+	if a.legacy == "" || a.legacyHidden {
+		return
+	}
+	p := a.palette
+	ui.Overlay(c, func() {
+		ui.Row(c).Fill().Justify(ui.Center).AlignItems(ui.End).Padding(0, 16, 56, 16).Children(func() {
+			ui.Row(c).MaxWidth(680).Padding(8, 12).Gap(8).Radius(8).
+				Background(p.Raised).Border(1, p.Amber).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, a.legacy).FontSize(11).TextColor(p.Muted).Grow(1).MaxLines(2)
+				if ui.Button(c, t("停用旧服务", "Stop the Old Service")).FontSize(11).Clicked() {
+					a.stopLegacyDaemon()
+				}
+				if ui.Button(c, t("关闭", "Close")).FontSize(11).Clicked() {
+					a.legacyHidden = true
+				}
+			})
+		})
+	})
 }
 
 // dataDir is where user data lives, for the settings and reveal actions.
@@ -688,3 +1222,195 @@ func homeDir() string {
 	}
 	return string(filepath.Separator)
 }
+
+// agentSettings is one agent's launch overrides from settings.json.
+func (a *App) agentSettings(kind string) launch.Settings {
+	entry := settingsAgentEntry(a.settingsValues, kind)
+	out := launch.Settings{
+		ExecutablePath: settingsString(entry, "executablePath"),
+		SessionsRoot:   settingsString(entry, "sessionsDirectoryOverride"),
+	}
+	raw, _ := entry["extraArguments"].([]any)
+	for _, item := range raw {
+		if s, ok := item.(string); ok && s != "" {
+			out.ExtraArguments = append(out.ExtraArguments, s)
+		}
+	}
+	return out
+}
+
+// agentEnabled reports whether the user left an agent on. An agent with no
+// entry counts as on: a settings file written before the toggle existed never
+// disabled one.
+func (a *App) agentEnabled(kind string) bool {
+	return settingsBool(settingsAgentEntry(a.settingsValues, kind), true, "isEnabled")
+}
+
+// launchRequest is what one launch needs: the agent, the project, the
+// directory, and the agent's own overrides.
+func (a *App) launchRequest(agent launch.Agent, p projects.Project, directory string) launch.Request {
+	return launch.Request{
+		Agent:     agent,
+		Project:   launch.Project{Name: p.Name, Path: p.Path},
+		Settings:  a.agentSettings(string(agent.Kind)),
+		Directory: directory,
+	}
+}
+
+// startSessionTab starts one session and returns the tab it opened, which is
+// how the floating panel keeps a list of its own tabs.
+func (a *App) startSessionTab(kind string, p projects.Project, directory, prompt string) (string, error) {
+	agent, err := a.launchAgent(kind)
+	if err != nil {
+		return "", err
+	}
+	spec, err := launch.New(a.launchRequest(agent, p, directory), prompt)
+	if err != nil {
+		return "", err
+	}
+	a.startTab(p, spec, string(agent.Kind), agent.Name, "", prompt)
+	return a.activeTab, nil
+}
+
+// startSessions starts one tab per agent, the same first message in each.
+func (a *App) startSessions(p projects.Project, kinds []string, directory, prompt string) {
+	if len(kinds) == 0 {
+		kinds = []string{a.draftAgentKind()}
+	}
+	for _, kind := range kinds {
+		agent, err := a.launchAgent(kind)
+		if err != nil {
+			a.err = err.Error()
+			return
+		}
+		if !a.agentEnabled(string(agent.Kind)) {
+			a.err = agent.Name + t(" 没有启用，去设置里打开它。", " is not enabled; turn it on in Settings.")
+			return
+		}
+		spec, err := launch.New(a.launchRequest(agent, p, directory), prompt)
+		if err != nil {
+			a.err = err.Error()
+			return
+		}
+		a.startTab(p, spec, string(agent.Kind), agent.Name, "", prompt)
+	}
+}
+
+// notifications reads the notification block: whether reminders run, how long
+// a quiet session waits, and whether a waiting tab is tinted.
+func (a *App) notifications() (enabled bool, quiet time.Duration, tint bool) {
+	seconds := settingsFloat(a.settingsValues, 8, "notifications", "quietThreshold")
+	return settingsBool(a.settingsValues, true, "notifications", "isEnabled"),
+		time.Duration(seconds * float64(time.Second)),
+		settingsBool(a.settingsValues, true, "notifications", "showsBanner")
+}
+
+// saveSetting patches settings.json and keeps the app's copy of it. The
+// appearance is applied at once, so a toggle never waits for a restart.
+func (a *App) saveSetting(path []string, value any) error {
+	doc, err := a.settingsStore.Patch(settingsPatch(path, value))
+	if err != nil {
+		return err
+	}
+	a.settingsValues = doc.Values
+	if v, ok := doc.Values["appearance"].(string); ok && v != a.appearance {
+		a.appearance = v
+		a.palette = PaletteFor(v, a.systemDark)
+	}
+	a.applyLanguage()
+	return nil
+}
+
+// worktreeForLaunch makes a worktree for one session and calls then with its
+// path. A failure starts nothing: an agent in the wrong directory is worse
+// than one that did not start.
+func (a *App) worktreeForLaunch(p projects.Project, prompt string, then func(dir string)) {
+	root := a.panelsFor(p.ID).root
+	if root == "" {
+		a.err = t("这个项目不是 git 仓库，无法新建工作树。", "This project is not a git repository, so a worktree cannot be made for it.")
+		return
+	}
+	name := launchWorktreeName(prompt)
+	path := availableWorktreePath(root, name)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		writer, err := gitwrite.New()
+		if err == nil {
+			_, err = writer.AddWorktree(ctx, gitwrite.AddWorktreeOptions{
+				RepositoryRoot: root, Path: path, Branch: name,
+			})
+		}
+		if err != nil {
+			a.post(func() { a.err = t("新建工作树失败：", "Could not create the worktree: ") + err.Error() })
+			return
+		}
+		a.post(func() { then(path) })
+	}()
+}
+
+// launchWorktreeName is a branch name taken from the prompt, so the worktree
+// can be found later by what it was for.
+func launchWorktreeName(prompt string) string {
+	var b strings.Builder
+	for _, word := range strings.Fields(prompt) {
+		clean := strings.Map(func(r rune) rune {
+			switch {
+			case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+				return r
+			}
+			return -1
+		}, word)
+		if clean == "" {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteByte('-')
+		}
+		b.WriteString(clean)
+		if b.Len() >= 32 {
+			break
+		}
+	}
+	name := strings.Trim(strings.ToLower(b.String()), "-")
+	if name == "" {
+		name = "session"
+	}
+	if len(name) > 40 {
+		name = name[:40]
+	}
+	return "agent-" + name
+}
+
+// restartActive relaunches the active tab's session.
+func (a *App) restartActive() {
+	if a.activeTab == "" {
+		return
+	}
+	// A tab restored by attaching has no launch line of its own: the session it
+	// points at is what restart resumes.
+	if tab := a.runs.Get(a.activeTab); tab != nil && len(tab.spec.Argv) == 0 && tab.SessionID != "" {
+		if spec, ok := a.resumeSpec(tab); ok {
+			tab.spec = spec
+		}
+	}
+	next, err := a.runs.Restart(a.activeTab)
+	if err != nil {
+		a.err = err.Error()
+		return
+	}
+	a.activeTab = next.ID
+}
+
+// stopActive ends the active tab's session without asking.
+func (a *App) stopActive() { a.closeTab(a.activeTab) }
+
+// clearActive clears the active terminal's scrollback.
+func (a *App) clearActive() {
+	if tab := a.runs.Get(a.activeTab); tab != nil && tab.Term() != nil {
+		tab.Term().ClearScrollback()
+	}
+}
+
+// toggleRail hides or shows the project rail.
+func (a *App) toggleRail() { a.railCollapsed = !a.railCollapsed }

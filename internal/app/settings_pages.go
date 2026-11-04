@@ -2,6 +2,7 @@ package app
 
 import (
 	"runtime/debug"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -11,26 +12,34 @@ import (
 
 func (a *App) settingsGeneralPage(c *ui.Context, writeErr *string) {
 	p := a.palette
-	settingsTitle(c, p, "通用", "语言、启动行为与默认 Agent")
+	settingsTitle(c, p, t("通用", "General"), t("语言、启动行为与默认 Agent", "Language, launch behavior and the default agent"))
 	ui.Form(c, func() {
 		languages := []settingsChoice{
-			{"跟随系统", ""},
-			{"简体中文", "zh-Hans"},
+			{t("跟随系统", "Follow System"), ""},
+			{t("简体中文", "Simplified Chinese"), "zh-Hans"},
 			{"English", "en"},
 		}
-		a.settingsSelectField(c, "语言", []string{"language"}, languages,
-			settingsString(a.settingsValues, "language"), func(value string) any {
-				if value == "" {
-					return nil // absent follows the system; "" is not a language
-				}
-				return value
-			}, writeErr)
+		a.settingsRow(c, t("语言", "Language"), t("影响界面语言；跟随系统时按系统首选语言", "Sets the interface language; Follow System uses your preferred languages"), func() {
+			selected := settingsChoiceLabel(languages, settingsString(a.settingsValues, "language"))
+			if !ui.Select(c, &selected, settingsChoiceLabels(languages)).Width(180).Changed() {
+				return
+			}
+			value, ok := settingsChoiceValue(languages, selected)
+			if !ok {
+				return
+			}
+			var stored any = value
+			if value == "" {
+				stored = nil // an absent key follows the system; "" is not a language
+			}
+			a.settingsWrite(c, settingsPatch([]string{"language"}, stored), writeErr)
+		})
 
 		behaviors := []settingsChoice{
-			{"恢复上次项目", "restoreLastProject"},
-			{"显示欢迎页", "showWelcome"},
+			{t("恢复上次项目", "Restore Last Project"), "restoreLastProject"},
+			{t("显示欢迎页", "Show Welcome Page"), "showWelcome"},
 		}
-		a.settingsSelectField(c, "启动行为", []string{"launchBehavior"}, behaviors,
+		a.settingsSelectField(c, t("启动行为", "Launch Behavior"), []string{"launchBehavior"}, behaviors,
 			settingsString(a.settingsValues, "launchBehavior"), settingsKeepValue, writeErr)
 
 		var agents []settingsChoice
@@ -41,60 +50,59 @@ func (a *App) settingsGeneralPage(c *ui.Context, writeErr *string) {
 			}
 			agents = append(agents, settingsChoice{name, string(kind)})
 		}
-		a.settingsSelectField(c, "默认 Agent", []string{"defaultSessionAgent"}, agents,
+		a.settingsSelectField(c, t("默认 Agent", "Default Agent"), []string{"defaultSessionAgent"}, agents,
 			settingsString(a.settingsValues, "defaultSessionAgent"), settingsKeepValue, writeErr)
 
-		a.settingsToggle(c, "自动扫描会话", "启动时扫描各项目的会话目录", []string{"autoScan"}, true, writeErr)
+		a.settingsToggle(c, t("自动扫描会话", "Scan Sessions Automatically"), t("启动时扫描各项目的会话目录", "Scans each project's session stores at launch"), []string{"autoScan"}, true, writeErr)
 	})
 }
 
 func (a *App) settingsAppearancePage(c *ui.Context, writeErr *string) {
 	p := a.palette
-	settingsTitle(c, p, "外观", "切换立即生效；系统模式跟随桌面的深浅色")
+	settingsTitle(c, p, t("外观", "Appearance"), t("切换立即生效；系统模式跟随桌面的深浅色", "Changes apply instantly; System follows the desktop's light or dark mode"))
 	ui.Form(c, func() {
 		modes := []settingsChoice{
-			{"跟随系统", "system"},
-			{"浅色", "light"},
-			{"深色", "dark"},
+			{t("跟随系统", "Follow System"), "system"},
+			{t("浅色", "Light"), "light"},
+			{t("深色", "Dark"), "dark"},
 		}
-		a.settingsSelectField(c, "模式", []string{"appearance"}, modes,
+		a.settingsSelectField(c, t("模式", "Mode"), []string{"appearance"}, modes,
 			settingsString(a.settingsValues, "appearance"), settingsKeepValue, writeErr)
 	})
 }
 
 func (a *App) settingsTerminalPage(c *ui.Context, writeErr *string) {
 	p := a.palette
-	settingsTitle(c, p, "终端", "字体、光标与回看；主题与 Swift 版共用")
+	settingsTitle(c, p, t("终端", "Terminal"), t("字体、光标与回看；主题与 Swift 版共用", "Font, cursor and scrollback; themes are shared with the Swift app"))
 	ui.Form(c, func() {
-		a.settingsTextField(c, "字体族", "留空跟随系统等宽字体", "系统默认",
+		a.settingsTextField(c, t("字体族", "Font Family"), t("留空跟随系统等宽字体", "Empty follows the system monospace font"), t("系统默认", "System Default"),
 			[]string{"terminal", "fontName"}, true, writeErr)
-		a.settingsStepper(c, "字号", "", []string{"terminal", "fontSize"},
+		a.settingsStepper(c, t("字号", "Font Size"), "", []string{"terminal", "fontSize"},
 			13, 9, 24, 1, 1, "%g px", writeErr)
 		cursors := []settingsChoice{
-			{"闪烁方块", "blinkBlock"}, {"方块", "block"},
-			{"闪烁竖线", "blinkBar"}, {"竖线", "bar"},
-			{"闪烁下划线", "blinkUnderline"}, {"下划线", "underline"},
+			{t("闪烁方块", "Blinking Block"), "blinkBlock"}, {t("方块", "Block"), "block"},
+			{t("闪烁竖线", "Blinking Bar"), "blinkBar"}, {t("竖线", "Bar"), "bar"},
+			{t("闪烁下划线", "Blinking Underline"), "blinkUnderline"}, {t("下划线", "Underline"), "underline"},
 		}
-		a.settingsSelectField(c, "光标", []string{"terminal", "cursorStyle"}, cursors,
+		a.settingsSelectField(c, t("光标", "Cursor"), []string{"terminal", "cursorStyle"}, cursors,
 			settingsString(a.settingsValues, "terminal", "cursorStyle"), settingsKeepValue, writeErr)
-		a.settingsIntStepper(c, "滚动回看", "保留的历史行数", []string{"terminal", "scrollbackLines"},
-			10000, 1000, 100000, 1000, " 行", writeErr)
-		a.settingsSelectField(c, "浅色主题", []string{"terminal", "themes", "light"}, settingsTerminalThemes,
+		a.settingsIntStepper(c, t("滚动回看", "Scrollback"), t("保留的历史行数", "History lines kept"), []string{"terminal", "scrollbackLines"},
+			10000, 1000, 100000, 1000, t(" 行", " lines"), writeErr)
+		a.settingsSelectField(c, t("浅色主题", "Light Theme"), []string{"terminal", "themes", "light"}, settingsTerminalThemes,
 			settingsString(a.settingsValues, "terminal", "themes", "light"), settingsKeepValue, writeErr)
-		a.settingsSelectField(c, "深色主题", []string{"terminal", "themes", "dark"}, settingsTerminalThemes,
+		a.settingsSelectField(c, t("深色主题", "Dark Theme"), []string{"terminal", "themes", "dark"}, settingsTerminalThemes,
 			settingsString(a.settingsValues, "terminal", "themes", "dark"), settingsKeepValue, writeErr)
 	})
 }
 
 func (a *App) settingsNotificationsPage(c *ui.Context, writeErr *string) {
 	p := a.palette
-	settingsTitle(c, p, "通知", "会话停止输出时提醒")
+	settingsTitle(c, p, t("通知", "Notifications"), t("会话安静超过阈值即提醒；等待中的标签亮起琥珀点", "A quiet session raises an alert past the threshold; waiting tabs show an amber dot"))
 	ui.Form(c, func() {
-		a.settingsToggle(c, "启用通知", "", []string{"notifications", "isEnabled"}, true, writeErr)
-		a.settingsStepper(c, "安静阈值", "会话多久没有输出才算停止", []string{"notifications", "quietThreshold"},
-			8, 3, 60, 1, 1, "%.0f 秒", writeErr)
-		a.settingsToggle(c, "播放声音", "", []string{"notifications", "playsSound"}, true, writeErr)
-		a.settingsToggle(c, "等待标签着色", "", []string{"notifications", "showsBanner"}, true, writeErr)
+		a.settingsToggle(c, t("启用通知", "Enable Notifications"), t("会话停下且不是当前标签时提醒", "Alerts when a session stops and is not the active tab"), []string{"notifications", "isEnabled"}, true, writeErr)
+		a.settingsStepper(c, t("安静阈值", "Quiet Threshold"), t("会话多久没有输出才算在等你", "How long a session must stay silent to count as waiting"), []string{"notifications", "quietThreshold"},
+			8, 3, 60, 1, 1, t("%.0f 秒", "%.0f s"), writeErr)
+		a.settingsToggle(c, t("等待标签着色", "Tint Waiting Tabs"), t("会话在等你时，标签上亮一个琥珀点", "Shows an amber dot on the tab when a session waits for you"), []string{"notifications", "showsBanner"}, true, writeErr)
 	})
 }
 
@@ -104,45 +112,91 @@ func (a *App) settingsAIPage(c *ui.Context, writeErr *string) {
 	keyReady := ui.Local(root, "settings-ai-key", func() bool {
 		return ai.NewKeyStore().Load() != ""
 	})
+	testNote := ui.Local(root, "settings-ai-test-note", func() string { return "" })
+	testBusy := ui.Local(root, "settings-ai-test-busy", func() bool { return false })
+	testOK := ui.Local(root, "settings-ai-test-ok", func() bool { return false })
+	project, hasProject := a.project(a.activeProject)
+	testDetail := t("用当前项目目录发一次 ping，验证服务器、模型与密钥", "Sends one ping from the current project to check the server, model and key")
+	if !hasProject {
+		testDetail = t("先添加并选中一个项目，测试会用它作为请求目录", "Add and select a project first; the test uses its directory")
+	}
 	root.Children(func() {
-		settingsTitle(c, p, "AI", "OpenAI 兼容服务器，供改写提示与生成提交信息使用")
+		settingsTitle(c, p, "AI", t("OpenAI 兼容服务器，供改写提示与生成提交信息使用", "An OpenAI-compatible server for rewriting prompts and generating commit messages"))
 		ui.Form(c, func() {
-			a.settingsTextField(c, "服务器", "只填 base URL，请求路径由 CodeBay 拼接", ai.DefaultBaseURL,
+			a.settingsTextField(c, t("服务器", "Server"), t("只填 base URL，请求路径由 CodeBay 拼接", "Base URL only; CodeBay appends the request path"), ai.DefaultBaseURL,
 				[]string{"ai", "baseURL"}, false, writeErr)
-			a.settingsTextField(c, "模型", "", "gpt-4o-mini", []string{"ai", "model"}, false, writeErr)
-			a.settingsStepper(c, "温度", "", []string{"ai", "temperature"},
+			a.settingsTextField(c, t("模型", "Model"), "", "gpt-4o-mini", []string{"ai", "model"}, false, writeErr)
+			a.settingsStepper(c, t("温度", "Temperature"), "", []string{"ai", "temperature"},
 				ai.DefaultTemperature, ai.MinTemperature, ai.MaxTemperature, 0.1, 1, "%.1f", writeErr)
-			a.settingsIntStepper(c, "回复上限", "单次回复的 token 上限", []string{"ai", "maxTokens"},
+			a.settingsIntStepper(c, t("回复上限", "Max Reply Tokens"), t("单次回复的 token 上限", "Token limit for one reply"), []string{"ai", "maxTokens"},
 				ai.DefaultMaxTokens, ai.MinMaxTokens, ai.MaxMaxTokens, 256, " tokens", writeErr)
-			keyLabel, keyColor := "未配置", p.Faint
+			keyLabel, keyColor := t("未配置", "Not Configured"), p.Faint
 			if *keyReady {
-				keyLabel, keyColor = "已配置", p.Green
+				keyLabel, keyColor = t("已配置", "Configured"), p.Green
 			}
 			draft := ui.Local(root, "settings-ai-key-draft", func() string { return "" })
-			ui.Field(c, "API 密钥", func() {
+			ui.Field(c, t("API 密钥", "API Key"), func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Box(c).Width(6).Height(6).Radius(3).Background(keyColor)
 					ui.Text(c, keyLabel).FontSize(12).TextColor(keyColor)
 					ui.TextInput(c, draft).Password().Placeholder("sk-…").Grow(1)
-					if ui.Button(c, "保存").Clicked() {
+					if ui.Button(c, t("保存", "Save")).Clicked() {
 						store := ai.NewKeyStore()
 						if err := store.Save(*draft); err != nil {
-							*writeErr = "保存密钥失败：" + err.Error()
+							*writeErr = t("保存密钥失败：", "Could not save the key: ") + err.Error()
 						} else {
 							*draft = ""
 							*keyReady = store.Load() != ""
 						}
 					}
 					if *keyReady {
-						if ui.Button(c, "清除").Clicked() {
+						if ui.Button(c, t("清除", "Clear")).Clicked() {
 							if err := ai.NewKeyStore().Save(""); err == nil {
 								*keyReady = false
 							}
 						}
 					}
 				})
-			}).Description("密钥保存在数据目录的 ai-key 文件（0600），不写入 settings.json")
+			}).Description(t("密钥保存在数据目录的 ai-key 文件（0600），不写入 settings.json", "The key is stored in the data directory's ai-key file (0600), not in settings.json"))
 		})
+		ui.Field(c, t("连接", "Connection"), func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				if ui.Button(c, t("测试连接", "Test Connection")).Disabled(!hasProject || *testBusy).Clicked() && hasProject && !*testBusy {
+					*testBusy = true
+					*testOK = false
+					*testNote = t("正在连接…", "Connecting…")
+					settings := a.aiSettings()
+					directory := project.Path
+					go func() {
+						_, err := a.aiComplete(map[string]any{
+							"mode":      "rewrite",
+							"draft":     "ping",
+							"directory": directory,
+							"settings":  settings,
+						}, 20*time.Second)
+						a.post(func() {
+							*testBusy = false
+							*testOK = err == nil
+							if err != nil {
+								*testNote = t("连接失败：", "Connection failed: ") + err.Error()
+								return
+							}
+							*testNote = t("连接正常", "Connection OK")
+						})
+					}()
+				}
+				if *testNote != "" {
+					color := p.Red
+					switch {
+					case *testBusy:
+						color = p.Muted
+					case *testOK:
+						color = p.Green
+					}
+					ui.Text(c, *testNote).FontSize(11).TextColor(color).MaxLines(2)
+				}
+			})
+		}).Description(testDetail)
 	})
 }
 
@@ -153,11 +207,12 @@ func (a *App) settingsAgentsPage(c *ui.Context, writeErr *string) {
 		return settingsAgentInstalls(a.settingsValues)
 	})
 	root.Children(func() {
-		settingsTitle(c, p, "Agents", "内置 Agent 的安装状态、启用开关与可执行文件覆盖")
+		settingsTitle(c, p, "Agents", t("内置 Agent 的安装状态、启用开关与可执行文件覆盖；关闭的 Agent 不会出现在 composer", "Built-in agents' install state, enable switches and executable overrides; disabled agents stay out of the composer"))
 		for _, kind := range launch.BuiltinKinds() {
 			a.settingsAgentRow(c, kind, *installs, writeErr)
 		}
 		a.settingsCustomAgentSection(c)
+		a.settingsPluginSection(c)
 	})
 }
 
@@ -167,16 +222,15 @@ func (a *App) settingsAgentRow(c *ui.Context, kind launch.Kind, installs map[str
 	if agent, err := launch.Builtin(kind); err == nil {
 		name, executable = agent.Name, agent.Executable
 	}
-	entry := settingsAgentEntry(a.settingsValues, string(kind))
-	on, _ := entry["isEnabled"].(bool)
-	command := settingsString(entry, "executablePath")
+	on := a.agentEnabled(string(kind))
+	command := a.agentSettings(string(kind)).ExecutablePath
 	ui.Column(c).Padding(10, 12).Gap(8).Radius(rowRadius).Background(p.Raised).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, name).FontSize(12).Bold().TextColor(p.Ink)
-			status, color := "未安装", p.Faint
+			status, color := t("未安装", "Not Installed"), p.Faint
 			path, installed := installs[string(kind)]
 			if installed {
-				status, color = "已安装", p.Green
+				status, color = t("已安装", "Installed"), p.Green
 			}
 			ui.Text(c, status).FontSize(10).TextColor(color)
 			if installed {
@@ -189,7 +243,7 @@ func (a *App) settingsAgentRow(c *ui.Context, kind launch.Kind, installs map[str
 				}, writeErr)
 			}
 		})
-		if ui.TextInput(c, &command).Placeholder("默认：" + executable).Changed() {
+		if ui.TextInput(c, &command).Placeholder(t("默认：", "Default: ") + executable).Changed() {
 			var stored any = command
 			if command == "" {
 				stored = nil
@@ -224,10 +278,10 @@ func settingsAgentInstalls(values map[string]any) map[string]string {
 
 func (a *App) settingsFloatingPage(c *ui.Context, writeErr *string) {
 	p := a.palette
-	settingsTitle(c, p, "悬浮窗", "全局热键呼出的置顶会话窗口")
+	settingsTitle(c, p, t("悬浮窗", "Floating Window"), t("全局热键呼出的置顶会话窗口", "A pinned session window summoned by a global hotkey"))
 	keyCode := settingsInt(a.settingsValues, floatingDefaultKeyCode, "floating", "hotkey", "keyCode")
 	modifiers := settingsInt(a.settingsValues, floatingDefaultModifiers, "floating", "hotkey", "modifiers")
-	hotkey := "未设置"
+	hotkey := t("未设置", "Not Set")
 	if keyCode > 0 {
 		hotkey = floatingHotkeyLabel(keyCode, modifiers)
 	}
@@ -237,37 +291,47 @@ func (a *App) settingsFloatingPage(c *ui.Context, writeErr *string) {
 	}
 	ui.Form(c, func() {
 		enabled := settingsBool(a.settingsValues, true, "floating", "isEnabled")
-		ui.Field(c, "启用悬浮窗", func() {
+		ui.Field(c, t("启用悬浮窗", "Enable Floating Window"), func() {
 			if ui.Switch(c, &enabled).Changed() {
 				a.settingsWrite(c, settingsPatch([]string{"floating", "isEnabled"}, enabled), writeErr)
 				a.reregisterFloatingHotkey()
 			}
 		})
-		ui.Field(c, "热键", func() {
+		ui.Field(c, t("热键", "Hotkey"), func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, hotkey).FontSize(12).TextColor(p.Ink).Selectable()
 				ui.Text(c, a.floatingStatusText()).FontSize(10).TextColor(statusColor).Selectable()
+				ui.Spacer(c)
+				if ui.Button(c, t("恢复默认 ", "Reset to ")+floatingHotkeyLabel(floatingDefaultKeyCode, floatingDefaultModifiers)).FontSize(11).Clicked() {
+					a.settingsWrite(c, settingsPatch([]string{"floating", "hotkey"}, map[string]any{
+						"keyCode":   floatingDefaultKeyCode,
+						"modifiers": floatingDefaultModifiers,
+					}), writeErr)
+					a.reregisterFloatingHotkey()
+				}
 			})
-		}).Description("在 settings.json 的 floating.hotkey 中修改（Carbon 键码与修饰位），重启后生效")
-		a.settingsStepper(c, "窗口不透明度", "", []string{"floating", "sheetOpacity"},
-			0.4, 0.1, 1, 0.05, 100, "%.0f%%", writeErr)
-		a.settingsStepper(c, "终端不透明度", "", []string{"floating", "glassOpacity"},
-			0.6, 0.1, 1, 0.05, 100, "%.0f%%", writeErr)
-		a.settingsToggle(c, "玻璃效果", "", []string{"floating", "usesGlass"}, true, writeErr)
+		}).Description(t("热键只读；要换组合改 settings.json 的 floating.hotkey（Carbon 键码与修饰位），重启后生效", "The hotkey is read-only; edit floating.hotkey (Carbon key code and modifiers) in settings.json and restart"))
+		a.settingsStepper(c, t("窗口不透明度", "Window Opacity"), "", []string{"floating", "sheetOpacity"},
+			floatingDefaultSheetOpacity, floatingMinSheetOpacity, floatingMaxSheetOpacity, 0.05, 100, "%.0f%%", writeErr)
+		a.settingsStepper(c, t("终端不透明度", "Terminal Opacity"), "", []string{"floating", "glassOpacity"},
+			floatingDefaultGlassOpacity, floatingMinGlassOpacity, floatingMaxGlassOpacity, 0.05, 100, "%.0f%%", writeErr)
+		a.settingsToggle(c, t("玻璃效果", "Glass Effect"), t("需重建窗口，下次呼出生效", "Needs a window rebuild; applies on the next summon"), []string{"floating", "usesGlass"}, true, writeErr)
 	})
+	// Writes above land during this render, so the panel picks them up now.
+	a.applyFloatingAppearance()
 }
 
 func (a *App) settingsAboutPage(c *ui.Context) {
 	p := a.palette
-	settingsTitle(c, p, "关于", "CodeBay — AI 编程助手会话中枢")
+	settingsTitle(c, p, t("关于", "About"), t("CodeBay — AI 编程助手会话中枢", "CodeBay — the hub for AI coding assistant sessions"))
 	ui.Form(c, func() {
-		ui.Field(c, "版本", func() {
+		ui.Field(c, t("版本", "Version"), func() {
 			ui.Text(c, settingsVersion()).FontSize(12).TextColor(p.Ink).Selectable()
 		})
-		ui.Field(c, "数据目录", func() {
+		ui.Field(c, t("数据目录", "Data Directory"), func() {
 			ui.Text(c, dataDir()).FontSize(11).TextColor(p.Muted).Selectable().MaxWidth(360).SingleLine()
 		})
-		ui.Field(c, "设置文件", func() {
+		ui.Field(c, t("设置文件", "Settings File"), func() {
 			ui.Text(c, a.settingsStore.Path()).FontSize(11).TextColor(p.Muted).Selectable().MaxWidth(360).SingleLine()
 		})
 	})
@@ -277,5 +341,5 @@ func settingsVersion() string {
 	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
 		return info.Main.Version
 	}
-	return "开发版"
+	return t("开发版", "Development Build")
 }

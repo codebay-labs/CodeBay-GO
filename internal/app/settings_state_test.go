@@ -19,17 +19,18 @@ func TestSettingsPagesAreEightDistinctPages(t *testing.T) {
 	keys := map[string]bool{}
 	titles := map[string]bool{}
 	for _, page := range settingsPages {
-		if page.key == "" || page.title == "" {
+		title := page.title()
+		if page.key == "" || title == "" {
 			t.Errorf("page %+v has an empty field", page)
 		}
 		if keys[page.key] {
 			t.Errorf("duplicate page key %q", page.key)
 		}
-		if titles[page.title] {
-			t.Errorf("duplicate page title %q", page.title)
+		if titles[title] {
+			t.Errorf("duplicate page title %q", title)
 		}
 		keys[page.key] = true
-		titles[page.title] = true
+		titles[title] = true
 	}
 }
 

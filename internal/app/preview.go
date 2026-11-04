@@ -14,8 +14,22 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/files"
 )
 
-// openPreview reads a project file into the reader column.
+// openPreviewAt opens a file and asks the reader to show a line, which is what
+// a path click in the terminal carries.
+func (a *App) openPreviewAt(projectID, path string, line int) {
+	a.previewLine = line
+	a.loadPreview(projectID, path)
+	a.readerFocus = true
+}
+
+// openPreview reads a project file into the reader column from its start.
 func (a *App) openPreview(projectID, path string) {
+	a.previewLine = 0
+	a.loadPreview(projectID, path)
+	a.readerFocus = true
+}
+
+func (a *App) loadPreview(projectID, path string) {
 	a.previewPath = path
 	a.previewErr = ""
 	a.preview = files.Text{}
@@ -72,7 +86,7 @@ func (a *App) loadPreviewImage(dir, path string) {
 			return
 		}
 		if err != nil {
-			a.previewErr = "无法解码图片：" + err.Error()
+			a.previewErr = t("无法解码图片：", "Could not decode image: ") + err.Error()
 			return
 		}
 		a.previewImage = source
@@ -114,13 +128,19 @@ func csvTable(c *ui.Context, path, text string) {
 	}).Grow(1)
 }
 
-// previewEditor is the read-only editor the reader shows: syntax colors and
-// line numbers come from the editor rather than a hand-built list.
+// previewEditor is the read-only editor the reader shows: syntax colors, line
+// numbers, soft wrap, find and go-to-line come from the editor.
 func (a *App) previewEditor() *editor.State {
 	if a.reader != nil && a.readerPath == a.previewPath {
+		a.reader.SoftWrap = a.readerWrap
 		return a.reader
 	}
-	state := &editor.State{Buffer: editor.NewBuffer(a.preview.Text), ReadOnly: true}
+	state := &editor.State{
+		Buffer:      editor.NewBuffer(a.preview.Text),
+		ReadOnly:    true,
+		SoftWrap:    a.readerWrap,
+		LineNumbers: editor.LineNumbersOn,
+	}
 	if language := editor.LanguageFor(filepath.Base(a.previewPath)); language != nil {
 		state.Buffer.SetLanguage(language)
 	}
@@ -133,11 +153,22 @@ func (a *App) previewView(c *ui.Context) {
 	p := a.palette
 	ui.Column(c).Fill().Children(func() {
 		ui.Row(c).Height(tabStripHeight).Padding(0, 10).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, filepath.Base(a.previewPath)).FontSize(13).Bold().TextColor(p.Ink).Grow(1).Ellipsis("…")
+			ui.Text(c, filepath.Base(a.previewPath)).FontSize(13).Bold().TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
 			if a.preview.Binary {
-				ui.Text(c, "二进制").FontSize(10).TextColor(p.Faint)
+				ui.Text(c, t("二进制", "Binary")).FontSize(10).TextColor(p.Faint)
 			}
-			if ui.Button(c, "关闭").FontSize(11).Clicked() {
+			if a.preview.Text != "" && !a.preview.Binary {
+				detail := fmt.Sprintf(t("%d 行 · %d 字节", "%d lines · %d bytes"), a.preview.Lines, a.preview.Bytes)
+				if a.preview.Truncated {
+					detail += t(" · 已截断", " · Truncated")
+				}
+				ui.Text(c, detail).FontSize(10).TextColor(p.Faint)
+				a.previewToggle(c, t("换行", "Wrap"), a.readerWrap, func() { a.readerWrap = !a.readerWrap })
+				if ui.Button(c, t("搜索", "Find")).FontSize(11).Label(t("在文件里搜索（⌘F）", "Find in file (⌘F)")).Clicked() {
+					a.previewEditor().Run(editor.Find)
+				}
+			}
+			if ui.Button(c, t("关闭", "Close")).FontSize(11).Clicked() {
 				a.previewPath = ""
 			}
 		})
@@ -150,20 +181,41 @@ func (a *App) previewView(c *ui.Context) {
 		case isCSVPath(a.previewPath) && a.preview.Text != "":
 			csvTable(c, a.previewPath, a.preview.Text)
 		case a.preview.Text == "":
-			ui.Text(c, "读取中…").FontSize(12).TextColor(p.Faint).Padding(16)
+			ui.Text(c, t("读取中…", "Loading…")).FontSize(12).TextColor(p.Faint).Padding(16)
 		default:
 			if a.preview.Binary {
-				ui.Text(c, "二进制文件，没有可预览的文本。").FontSize(12).TextColor(p.Muted).Padding(16)
+				ui.Text(c, t("二进制文件，没有可预览的文本。", "Binary file; nothing to preview.")).FontSize(12).TextColor(p.Muted).Padding(16)
 				return
 			}
-			editor.View(c, a.previewEditor()).Grow(1).ReadOnly(true)
-			ui.Row(c).Height(26).Padding(0, 14).AlignItems(ui.Center).Children(func() {
-				detail := fmt.Sprintf("%d 行 · %d 字节", a.preview.Lines, a.preview.Bytes)
-				if a.preview.Truncated {
-					detail += " · 已截断"
+			state := a.previewEditor()
+			if a.previewLine > 0 {
+				line := a.previewLine - 1
+				if last := a.preview.Lines - 1; line > last {
+					line = last
 				}
-				ui.Text(c, detail).FontSize(10).TextColor(p.Faint)
-			})
+				if line < 0 {
+					line = 0
+				}
+				state.GoTo(editor.Pos{Line: line})
+				a.previewLine = 0
+			}
+			view := editor.View(c, state).Grow(1)
+			if a.readerFocus {
+				a.readerFocus = false
+				view = view.AutoFocus()
+			}
 		}
 	})
+}
+
+// previewToggle is one option in the reader's header: a chip when it is on.
+func (a *App) previewToggle(c *ui.Context, label string, on bool, run func()) {
+	p := a.palette
+	button := ui.Button(c, label).FontSize(11).Padding(2, 6)
+	if on {
+		button.Background(p.Chip)
+	}
+	if button.Clicked() {
+		run()
+	}
 }

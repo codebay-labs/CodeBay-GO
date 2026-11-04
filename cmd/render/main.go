@@ -22,6 +22,10 @@ func main() {
 	state.Reload()
 
 	write("/tmp/codebay-go-empty.png", ui.Render(state.View, 1280, 820, 2))
+	state.SeedAttachmentsForRender("/Users/wu/VibeCodeProjects/CodeBay/README.md", "/tmp/libghostty-vt.dylib")
+	time.Sleep(200 * time.Millisecond)
+	write("/tmp/codebay-go-attachments.png", ui.Render(state.View, 1280, 820, 2))
+	state.ClearAttachmentsForRender()
 
 	state.CollapseRailForRender()
 	time.Sleep(300 * time.Millisecond)
@@ -46,6 +50,9 @@ func main() {
 		time.Sleep(900 * time.Millisecond)
 		write("/tmp/codebay-go-diff.png", ui.Render(state.View, 1280, 820, 2))
 	}
+	state.SetDockFaceForRender(2)
+	time.Sleep(700 * time.Millisecond)
+	write("/tmp/codebay-go-git.png", ui.Render(state.View, 1280, 820, 2))
 	state.SetDockFaceForRender(4)
 	time.Sleep(600 * time.Millisecond)
 	write("/tmp/codebay-go-branches.png", ui.Render(state.View, 1280, 820, 2))
@@ -59,6 +66,11 @@ func main() {
 		state.SetDockFaceForRender(0)
 		time.Sleep(2500 * time.Millisecond)
 		write("/tmp/codebay-go-groups.png", ui.Render(state.View, 1280, 820, 2))
+		if state.OpenWorktreeGroupForRender() {
+			time.Sleep(200 * time.Millisecond)
+			write("/tmp/codebay-go-worktree-group.png", ui.Render(state.View, 1280, 820, 2))
+			state.CloseWorktreeGroupForRender()
+		}
 	}
 	state.ForceDarkForRender()
 	time.Sleep(400 * time.Millisecond)
@@ -71,6 +83,14 @@ func main() {
 	state.OpenSettingsForRender()
 	time.Sleep(700 * time.Millisecond)
 	write("/tmp/codebay-go-settings.png", ui.Render(state.View, 1280, 820, 2))
+	// The same screens in English, which is how the translation is checked.
+	state.CloseSettingsForRender()
+	state.ForceLanguageForRender("en")
+	time.Sleep(300 * time.Millisecond)
+	write("/tmp/codebay-go-en.png", ui.Render(state.View, 1280, 820, 2))
+	state.OpenSettingsForRender()
+	time.Sleep(500 * time.Millisecond)
+	write("/tmp/codebay-go-en-settings.png", ui.Render(state.View, 1280, 820, 2))
 }
 
 func write(path string, img interface{ Bounds() image.Rectangle }) {

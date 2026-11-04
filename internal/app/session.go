@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -25,27 +27,32 @@ type Tab struct {
 	Prompt        string
 	StartedAt     time.Time
 
-	term      *terminal.Terminal
-	exited    bool
-	exitCode  int
-	failure   string
-	activity  attention.Activity
+	term     *terminal.Terminal
+	exited   bool
+	exitCode int
+	failure  string
+	activity attention.Activity
+	// attention is what the last quiet tick decided: the session stopped and
+	// is waiting on the user.
 	attention bool
-	notified  bool
+	// Surface is the window that opened the tab: "main" or "floating". A
+	// strip draws its own surface's tabs only.
+	Surface string
+	// daemon and daemonID are the session's life in codebayd, when a daemon
+	// owns it: closing the tab kills through them, quitting just detaches.
+	daemon   *daemonConn
+	daemonID string
+	// spec, shell and lastTitleAt are what Restart relaunches with, and how
+	// long the title has been still, which is how a finished turn is told
+	// from a working one.
+	spec        launch.Spec
+	shell       bool
+	lastTitleAt time.Time
+	detector    attention.Detector
 }
 
-// NeedsAttention reports whether the agent's title says it is blocked on the
-// user.
+// NeedsAttention reports whether the session stopped and wants the user.
 func (t *Tab) NeedsAttention() bool { return t.attention }
-
-// AttentionNotified reports whether this block was already announced.
-func (t *Tab) AttentionNotified() bool { return t.notified }
-
-// MarkAttentionNotified records that the block was announced.
-func (t *Tab) MarkAttentionNotified() { t.notified = true }
-
-// ClearAttentionNotified re-arms the announcement when the block clears.
-func (t *Tab) ClearAttentionNotified() { t.notified = false }
 
 // Activity is what the agent's title last reported.
 func (t *Tab) Activity() attention.Activity { return t.activity }
@@ -64,7 +71,24 @@ type Sessions struct {
 	next    int
 	update  func(func())
 	options func() terminal.Options
+	daemon  *daemonTransport
 }
+
+// UseDaemon makes the daemon own every session opened from now on.
+func (s *Sessions) UseDaemon(daemon *daemonTransport) {
+	s.mu.Lock()
+	s.daemon = daemon
+	s.mu.Unlock()
+}
+
+func (s *Sessions) daemonFor() *daemonTransport {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.daemon
+}
+
+// DaemonID is the tab's session in codebayd, empty when the program is local.
+func (t *Tab) DaemonID() string { return t.daemonID }
 
 // NewSessions builds the registry. update schedules work on the main thread;
 // options returns the base terminal options for the current settings.
@@ -96,10 +120,25 @@ func (s *Sessions) Get(id string) *Tab {
 // Open starts spec in a new tab.
 func (s *Sessions) Open(spec launch.Spec, projectID, agentName, sessionID, prompt string) (*Tab, error) {
 	opts := s.options()
-	opts.Command = spec.Argv
 	opts.Dir = spec.WorkspacePath
-	if len(spec.Env) > 0 {
-		opts.Env = append(opts.Env, spec.Environ()...)
+	var conn *daemonConn
+	var daemonID string
+	if daemon := s.daemonFor(); daemon != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		spawned, id, err := daemon.spawn(ctx, spec)
+		cancel()
+		if err == nil {
+			conn, daemonID = spawned, id
+			opts.Conn = conn
+			opts.ResizeByConn = true
+		}
+	}
+	if conn == nil {
+		// No daemon, or it refused: the program runs here, as it always could.
+		opts.Command = spec.Argv
+		if len(spec.Env) > 0 {
+			opts.Env = append(opts.Env, spec.Environ()...)
+		}
 	}
 
 	s.mu.Lock()
@@ -113,6 +152,10 @@ func (s *Sessions) Open(spec launch.Spec, projectID, agentName, sessionID, promp
 		SessionID:     sessionID,
 		Prompt:        prompt,
 		StartedAt:     time.Now(),
+		spec:          spec,
+		lastTitleAt:   time.Now(),
+		daemon:        conn,
+		daemonID:      daemonID,
 	}
 	s.tabs = append(s.tabs, tab)
 	s.mu.Unlock()
@@ -125,7 +168,7 @@ func (s *Sessions) Open(spec launch.Spec, projectID, agentName, sessionID, promp
 			tab.exited = true
 			tab.exitCode = code
 			if code != 0 {
-				tab.failure = fmt.Sprintf("进程退出，代码 %d", code)
+				tab.failure = fmt.Sprintf(t("进程退出，代码 %d", "Process exited with code %d"), code)
 			}
 		})
 	}
@@ -153,6 +196,7 @@ func (s *Sessions) OpenShell(dir string) (*Tab, error) {
 		AgentName:     "shell",
 		Title:         "shell",
 		StartedAt:     time.Now(),
+		shell:         true,
 	}
 	s.tabs = append(s.tabs, tab)
 	s.mu.Unlock()
@@ -174,22 +218,19 @@ func (s *Sessions) OpenShell(dir string) (*Tab, error) {
 }
 
 // adopt reads an agent's state out of its title, as attention.Adopt defines it.
+// The title clock is the only output signal the terminal plugin gives us: a
+// spinner redraw resets it, and the tick tells a finished turn by its silence.
 func (t *Tab) adopt(title string) {
 	t.Title = strings.TrimSpace(title)
+	t.lastTitleAt = time.Now()
 	agent := &attention.Agent{ShortName: agentShortName(t.AgentKind)}
 	adoption, ok := attention.Adopt(title, agent)
 	if !ok {
 		t.activity = attention.ActivityUnknown
-		t.attention = false
 		return
 	}
 	t.Title = adoption.Title
 	t.activity = adoption.Activity
-	was := t.attention
-	t.attention = adoption.Activity == attention.ActivityWaiting
-	if was && !t.attention {
-		t.notified = false
-	}
 }
 
 // agentShortName is the token an agent writes into its own title.
@@ -224,11 +265,32 @@ func (s *Sessions) AttentionCount() int {
 	return count
 }
 
+// LiveCount is how many tabs still hold a running program.
+func (s *Sessions) LiveCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	count := 0
+	for _, tab := range s.tabs {
+		if !tab.exited {
+			count++
+		}
+	}
+	return count
+}
+
 // Close ends a tab's program and forgets it.
 func (s *Sessions) Close(id string) {
 	tab := s.Get(id)
 	if tab == nil {
 		return
+	}
+	if tab.daemon != nil {
+		// The daemon is told before the connection goes: a close is not a
+		// detach, and the session must not outlive its tab.
+		tab.daemon.kill()
+		if daemon := s.daemonFor(); daemon != nil {
+			daemon.forget(tab.daemon.client)
+		}
 	}
 	if tab.term != nil {
 		tab.term.Close()
@@ -236,10 +298,129 @@ func (s *Sessions) Close(id string) {
 	s.remove(id)
 }
 
+// DetachAll drops the app's view of every session without ending it: what
+// quitting leaves running in the daemon.
+func (s *Sessions) DetachAll() {
+	for _, tab := range s.List() {
+		if tab.term != nil {
+			tab.term.Close()
+		}
+	}
+}
+
+// Attach opens a tab on a session the daemon already holds, so a run that quit
+// with its agents working comes back to the same screens.
+func (s *Sessions) Attach(daemonID, title string, spec launch.Spec,
+	projectID, agentName, sessionID, prompt, surface string) (*Tab, error) {
+	daemon := s.daemonFor()
+	if daemon == nil {
+		return nil, errors.New(t("没有后台服务，无法恢复会话", "no daemon to restore the session from"))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	conn, err := daemon.attach(ctx, daemonID)
+	if err != nil {
+		return nil, err
+	}
+	opts := s.options()
+	opts.Dir = spec.WorkspacePath
+	opts.Conn = conn
+	opts.ResizeByConn = true
+
+	s.mu.Lock()
+	s.next++
+	tab := &Tab{
+		ID:            fmt.Sprintf("tab-%d", s.next),
+		ProjectID:     projectID,
+		WorkspacePath: spec.WorkspacePath,
+		AgentKind:     string(spec.Agent.Kind),
+		AgentName:     agentName,
+		SessionID:     sessionID,
+		Prompt:        prompt,
+		Title:         title,
+		Surface:       surface,
+		StartedAt:     time.Now(),
+		spec:          spec,
+		lastTitleAt:   time.Now(),
+		daemon:        conn,
+		daemonID:      daemonID,
+	}
+	s.tabs = append(s.tabs, tab)
+	s.mu.Unlock()
+
+	opts.OnTitle = func(next string) { s.update(func() { tab.adopt(next) }) }
+	opts.OnExit = func(code int) {
+		s.update(func() {
+			tab.exited = true
+			tab.exitCode = code
+		})
+	}
+	term, err := terminal.New(opts)
+	if err != nil {
+		conn.Close()
+		s.remove(tab.ID)
+		return nil, err
+	}
+	tab.term = term
+	return tab, nil
+}
+
 // CloseAll ends every session.
 func (s *Sessions) CloseAll() {
 	for _, tab := range s.List() {
 		s.Close(tab.ID)
+	}
+}
+
+// Restart ends a tab's program and starts the same launch again.
+func (s *Sessions) Restart(id string) (*Tab, error) {
+	old := s.Get(id)
+	if old == nil {
+		return nil, fmt.Errorf(t("标签 %s 不存在", "Tab %s does not exist"), id)
+	}
+	spec := old.spec
+	shell := old.shell
+	dir := old.WorkspacePath
+	projectID := old.ProjectID
+	agentName := old.AgentName
+	sessionID := old.SessionID
+	prompt := old.Prompt
+	s.Close(id)
+	if shell {
+		return s.OpenShell(dir)
+	}
+	return s.Open(spec, projectID, agentName, sessionID, prompt)
+}
+
+// observe takes one look at the tab and keeps NeedsAttention on while a notice
+// is outstanding, which is what the strip and the window title draw.
+func (t *Tab) observe(quiet, threshold time.Duration) attention.Signal {
+	signal := t.detector.Observe(true, true, t.activity, quiet, threshold)
+	t.attention = t.detector.IsPending
+	return signal
+}
+
+// tickAttention looks at every session once a second and decides which ones
+// stopped wanting nothing. A plain shell has no turns and is never announced.
+// ponytail: the clock is the title's, not the output's — the terminal plugin
+// exposes no output callback; add one there if a silent agent must be caught
+// mid-work.
+func (a *App) tickAttention() {
+	enabled, threshold, _ := a.notifications()
+	for _, tab := range a.runs.List() {
+		if tab.exited || tab.AgentKind == "shell" {
+			tab.detector.Reset()
+			tab.attention = false
+			continue
+		}
+		quiet := time.Since(tab.lastTitleAt)
+		if tab.lastTitleAt.IsZero() {
+			quiet = 0
+		}
+		signal := tab.observe(quiet, threshold)
+		if signal.Kind == attention.SignalNeedsAttention && enabled && tab.ID != a.activeTab {
+			a.notifyAttention(tab, signal.Reason)
+		}
 	}
 }
 

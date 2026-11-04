@@ -11,11 +11,18 @@ type Palette struct {
 
 	Canvas, Surface, Raised, Rail, SideFill ui.Color
 	Chip, ChipHover                         ui.Color
-	Ink, Muted, Label, Faint                ui.Color
-	Hairline, Separator, Edge, Ring         ui.Color
-	Hover, Selection                        ui.Color
-	Accent, Brand                           ui.Color
-	Red, Amber, Green, Purple, Cyan, Gold   ui.Color
+	// SidebarHoverFill and SidebarPressedFill are the rail's pointer states,
+	// a step under the selected row's plate.
+	SidebarHoverFill, SidebarPressedFill ui.Color
+	// SelectedRow is the plate a selected rail row wears; Tile the plate a
+	// session row's mark sits on; OnInk the ink drawn on Ink.
+	SelectedRow, Tile, OnInk              ui.Color
+	CardShadow                            ui.Color
+	Ink, Muted, Label, Faint              ui.Color
+	Hairline, Separator, Edge, Ring       ui.Color
+	Hover, Selection                      ui.Color
+	Accent, Brand                         ui.Color
+	Red, Amber, Green, Purple, Cyan, Gold ui.Color
 }
 
 func hex(v uint32) ui.Color {
@@ -36,24 +43,31 @@ func Light() Palette {
 		SideFill:  hex(0xF4F4F5),
 		Chip:      hex(0xF5F5F7),
 		ChipHover: hex(0xEDEDEF),
-		Ink:       hex(0x1D1D1F),
-		Muted:     hex(0x86868B),
-		Label:     hex(0x8E8E93),
-		Faint:     hex(0x9A9AA0),
-		Hairline:  hexa(0x000000, 0.08),
-		Separator: hex(0xE8E8ED),
-		Edge:      hexa(0x000000, 0.14),
-		Ring:      hexa(0x0066CC, 0.38),
-		Hover:     hexa(0x000000, 0.05),
-		Selection: hexa(0x000000, 0.07),
-		Accent:    hex(0x3A3A40),
-		Brand:     hex(0x0066CC),
-		Red:       hex(0xFF3B30),
-		Amber:     hex(0xD97757),
-		Green:     hex(0x2F9E44),
-		Purple:    hex(0xAF52DE),
-		Cyan:      hex(0x0E8A8A),
-		Gold:      hex(0xD9A227),
+
+		SidebarHoverFill:   hexa(0x000000, 0.06),
+		SidebarPressedFill: hexa(0x000000, 0.09),
+		SelectedRow:        hex(0xFFFFFF),
+		Tile:               hex(0xFFFFFF),
+		OnInk:              hex(0xFFFFFF),
+		CardShadow:         hexa(0x000000, 0.04),
+		Ink:                hex(0x1D1D1F),
+		Muted:              hex(0x86868B),
+		Label:              hex(0x8E8E93),
+		Faint:              hex(0x9A9AA0),
+		Hairline:           hexa(0x000000, 0.08),
+		Separator:          hex(0xE8E8ED),
+		Edge:               hexa(0x000000, 0.14),
+		Ring:               hexa(0x0066CC, 0.38),
+		Hover:              hexa(0x000000, 0.05),
+		Selection:          hexa(0x000000, 0.07),
+		Accent:             hex(0x3A3A40),
+		Brand:              hex(0x0066CC),
+		Red:                hex(0xFF3B30),
+		Amber:              hex(0xD97757),
+		Green:              hex(0x2F9E44),
+		Purple:             hex(0xAF52DE),
+		Cyan:               hex(0x0E8A8A),
+		Gold:               hex(0xD9A227),
 	}
 }
 
@@ -68,24 +82,31 @@ func Dark() Palette {
 		SideFill:  hex(0x1C1C1E),
 		Chip:      hex(0x2C2C2E),
 		ChipHover: hex(0x38383A),
-		Ink:       hex(0xF2F2F3),
-		Muted:     hex(0x8E8E93),
-		Label:     hex(0x8E8E93),
-		Faint:     hex(0x6C6C74),
-		Hairline:  hexa(0xFFFFFF, 0.10),
-		Separator: hex(0x38383A),
-		Edge:      hexa(0xFFFFFF, 0.16),
-		Ring:      hexa(0x0071E3, 0.62),
-		Hover:     hexa(0xFFFFFF, 0.06),
-		Selection: hexa(0xFFFFFF, 0.09),
-		Accent:    hex(0xD8D8DE),
-		Brand:     hex(0x0071E3),
-		Red:       hex(0xFF453A),
-		Amber:     hex(0xF0A25C),
-		Green:     hex(0x30D158),
-		Purple:    hex(0xBF5AF2),
-		Cyan:      hex(0x4CD4D4),
-		Gold:      hex(0xE5B544),
+
+		SidebarHoverFill:   hexa(0xFFFFFF, 0.07),
+		SidebarPressedFill: hexa(0xFFFFFF, 0.10),
+		SelectedRow:        hex(0x3A3A3D),
+		Tile:               hex(0x48484B),
+		OnInk:              hex(0x0D0D0F),
+		CardShadow:         hexa(0x000000, 0),
+		Ink:                hex(0xF2F2F3),
+		Muted:              hex(0x8E8E93),
+		Label:              hex(0x8E8E93),
+		Faint:              hex(0x6C6C74),
+		Hairline:           hexa(0xFFFFFF, 0.10),
+		Separator:          hex(0x38383A),
+		Edge:               hexa(0xFFFFFF, 0.16),
+		Ring:               hexa(0x0071E3, 0.62),
+		Hover:              hexa(0xFFFFFF, 0.06),
+		Selection:          hexa(0xFFFFFF, 0.09),
+		Accent:             hex(0xD8D8DE),
+		Brand:              hex(0x0071E3),
+		Red:                hex(0xFF453A),
+		Amber:              hex(0xF0A25C),
+		Green:              hex(0x30D158),
+		Purple:             hex(0xBF5AF2),
+		Cyan:               hex(0x4CD4D4),
+		Gold:               hex(0xE5B544),
 	}
 }
 
@@ -186,5 +207,11 @@ const (
 	itemRadius        float32 = 10
 	statusBarHeight   float32 = 28
 	controlSize       float32 = 24
-	chipSize          float32 = 26
+	// A project's "show more" row, and the rail's search field, which is one
+	// of the rail's rows.
+	showMoreRowHeight  float32 = 30
+	searchRowHeight    float32 = 32
+	commitBoxMinHeight float32 = 84
+	// The plate a session row's mark sits on.
+	sessionTileSize float32 = 22
 )

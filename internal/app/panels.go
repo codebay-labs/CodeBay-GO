@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"path/filepath"
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/files"
@@ -18,8 +19,11 @@ type panelData struct {
 	branch    string
 	changes   []gitread.FileChange
 	worktrees []gitread.Worktree
-	files     []string
-	err       string
+	// repos are the child repositories of a workspace folder: its group
+	// members, whose checkouts the face lists beside the folder's own.
+	repos []string
+	files []string
+	err   string
 }
 
 func (a *App) panelsFor(projectID string) *panelData {
@@ -42,7 +46,9 @@ func (a *App) ensurePanels(project projects.Project) {
 	}
 	data.loading = true
 	filesService := files.New()
-	go func() {
+	// Read on the main thread: the project list is only safe to touch here.
+	children := a.worktreeGroupChildren(project)
+	go func(children []projects.Project) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 
@@ -61,11 +67,26 @@ func (a *App) ensurePanels(project projects.Project) {
 					result.worktrees, _ = reader.Worktrees(ctx, result.root)
 				}
 			}
+			// A folder is not a repository: the worktrees worth listing are
+			// its members', which is what a group's checkouts are.
+			for _, child := range children {
+				result.repos = append(result.repos, child.Path)
+				worktrees, err := reader.Worktrees(ctx, child.Path)
+				if err != nil {
+					continue
+				}
+				for _, worktree := range worktrees {
+					if filepath.Clean(worktree.Path) == filepath.Clean(child.Path) {
+						continue
+					}
+					result.worktrees = append(result.worktrees, worktree)
+				}
+			}
 		}
 		a.post(func() {
 			a.panels[project.ID] = result
 		})
-	}()
+	}(children)
 }
 
 // refreshPanels drops the cache for a project and loads it again.

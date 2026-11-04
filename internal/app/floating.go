@@ -7,17 +7,31 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
+
+	"github.com/codebay-labs/codebay-go/internal/agentsession"
+	"github.com/codebay-labs/codebay-go/internal/launch"
+	"github.com/codebay-labs/codebay-go/internal/projects"
 )
 
 // Panel-only sizes, in DIPs; theme.go owns every shared token.
 const (
-	floatingWidth             = 760
-	floatingHeight            = 460
-	floatingMinWidth          = 420
-	floatingMinHeight         = 240
-	floatingBarHeight float32 = 36
-	floatingCorner            = 12
-	floatingPadX      float32 = 12
+	floatingWidth                  = 760
+	floatingHeight                 = 460
+	floatingMinWidth               = 420
+	floatingMinHeight              = 240
+	floatingBarHeight      float32 = 36
+	floatingComposerHeight float32 = 46
+	floatingDrawerWidth    float32 = 260
+	floatingDrawerSessions         = 10
+	floatingCorner                 = 12
+	floatingPadX           float32 = 12
+
+	floatingDefaultSheetOpacity = 0.4
+	floatingDefaultGlassOpacity = 0.6
+	floatingMinSheetOpacity     = 0.05
+	floatingMaxSheetOpacity     = 0.9
+	floatingMinGlassOpacity     = 0.15
+	floatingMaxGlassOpacity     = 1.0
 )
 
 // floating is the panel's state, outside the main window like platform.
@@ -28,6 +42,17 @@ var floating struct {
 	plan   floatingPlan
 	err    string
 	hotkey floatingHotkey
+	// attachedTab is the session the second view shows; "" for none.
+	attachedTab string
+	// pendingClose is the tab whose close waits for an answer.
+	pendingClose string
+	// composer is the draft field's identity, so Escape can leave a typing user
+	// alone without guessing.
+	composer ui.Handle
+	// appliedSheet and appliedGlass are what the panel already shows, so a
+	// settings render does not touch AppKit when nothing changed.
+	appliedSheet float64
+	appliedGlass float64
 }
 
 // floatingHotkey is the registered chord and why it did not register.
@@ -37,8 +62,8 @@ type floatingHotkey struct {
 	problem     string
 }
 
-// floatingPlan is what the panel shows: whether it is up, and the tab whose
-// mirror it shows ("" for none).
+// floatingPlan is whether the panel is up. Its tab is only a memory of the last
+// session shown: the panel picks its own tabs, never the main window's.
 type floatingPlan struct {
 	visible bool
 	tab     string
@@ -111,18 +136,18 @@ func floatingHotkeyLabel(keyCode, modifiers int) string {
 // refusing chords that would shadow a menu key or that mygo cannot register.
 func floatingAccelerator(keyCode, modifiers int) (string, error) {
 	if keyCode == 0 {
-		return "", fmt.Errorf("未设置热键")
+		return "", fmt.Errorf("%s", t("未设置热键", "No hotkey is set"))
 	}
 	key, ok := carbonKeys[keyCode]
 	if !ok {
-		return "", fmt.Errorf("键码 %d 不支持全局热键", keyCode)
+		return "", fmt.Errorf(t("键码 %d 不支持全局热键", "Key code %d cannot be a global hotkey"), keyCode)
 	}
 	modifiers &= settingsModCommand | settingsModShift | settingsModOption | settingsModControl
 	if modifiers&(settingsModCommand|settingsModOption|settingsModControl) == 0 {
-		return "", fmt.Errorf("热键需要 ⌘、⌥ 或 ⌃ 修饰键")
+		return "", fmt.Errorf("%s", t("热键需要 ⌘、⌥ 或 ⌃ 修饰键", "A global hotkey needs ⌘, ⌥ or ⌃"))
 	}
 	if keyCode == 37 && modifiers == settingsModCommand|settingsModShift {
-		return "", fmt.Errorf("与菜单快捷键 ⇧⌘L 冲突")
+		return "", fmt.Errorf("%s", t("与菜单快捷键 ⇧⌘L 冲突", "Conflicts with the ⇧⌘L menu shortcut"))
 	}
 	var parts []string
 	if modifiers&settingsModCommand != 0 {
@@ -156,8 +181,9 @@ func (a *App) setupFloating() {
 	if settingsBool(a.settingsValues, true, "floating", "usesGlass") {
 		vibrancy = mygo.VibrancyHUD
 	}
+	sheetOpacity, glassOpacity := a.floatingSheetOpacity(), a.floatingGlassOpacity()
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:        "CodeBay 悬浮窗",
+		Title:        t("CodeBay 悬浮窗", "CodeBay Panel"),
 		Panel:        true,
 		Hidden:       true,
 		Frameless:    true,
@@ -170,9 +196,11 @@ func (a *App) setupFloating() {
 		Height:       floatingHeight,
 		MinWidth:     floatingMinWidth,
 		MinHeight:    floatingMinHeight,
+		Opacity:      sheetOpacity,
 		Content:      ui.View(a.floatingView),
 	})
 	floating.win = win
+	floating.appliedSheet, floating.appliedGlass = sheetOpacity, glassOpacity
 	a.floatingWin = win
 	win.OnClose(func(e *mygo.CloseEvent) {
 		if platform.quitting {
@@ -190,7 +218,7 @@ func (a *App) setupFloating() {
 func (a *App) registerFloatingHotkey() {
 	floating.hotkey = floatingHotkey{}
 	if !settingsBool(a.settingsValues, true, "floating", "isEnabled") {
-		floating.hotkey.problem = "悬浮窗已关闭，未注册热键"
+		floating.hotkey.problem = t("悬浮窗已关闭，未注册热键", "The panel is off, so no hotkey is registered")
 		return
 	}
 	keyCode := settingsInt(a.settingsValues, floatingDefaultKeyCode, "floating", "hotkey", "keyCode")
@@ -204,7 +232,8 @@ func (a *App) registerFloatingHotkey() {
 		return
 	}
 	if err := mygo.GlobalShortcut.Register(accelerator, a.toggleFloating); err != nil {
-		floating.hotkey.problem = "热键 " + floating.hotkey.label + " 不可用：" + err.Error()
+		floating.hotkey.problem = t("热键 ", "Hotkey ") + floating.hotkey.label +
+			t(" 不可用：", " is unavailable: ") + err.Error()
 		return
 	}
 	floating.hotkey.accelerator = accelerator
@@ -221,7 +250,33 @@ func (a *App) reregisterFloatingHotkey() {
 	a.registerFloatingHotkey()
 }
 
-// toggleFloating shows the panel on the current tab or hides it.
+// floatingSheetOpacity is the panel's own translucency, clamped to its range.
+func (a *App) floatingSheetOpacity() float64 {
+	return settingsClamp(settingsFloat(a.settingsValues, floatingDefaultSheetOpacity, "floating", "sheetOpacity"), floatingMinSheetOpacity, floatingMaxSheetOpacity)
+}
+
+// floatingGlassOpacity is the terminal container's translucency.
+func (a *App) floatingGlassOpacity() float64 {
+	return settingsClamp(settingsFloat(a.settingsValues, floatingDefaultGlassOpacity, "floating", "glassOpacity"), floatingMinGlassOpacity, floatingMaxGlassOpacity)
+}
+
+// applyFloatingAppearance pushes the saved opacities into the live panel. A
+// settings render calls it after a write, so AppKit is only touched when one changed.
+func (a *App) applyFloatingAppearance() {
+	if floating.win == nil {
+		return
+	}
+	if sheet := a.floatingSheetOpacity(); sheet != floating.appliedSheet {
+		floating.appliedSheet = sheet
+		floating.win.SetOpacity(sheet)
+	}
+	if glass := a.floatingGlassOpacity(); glass != floating.appliedGlass {
+		floating.appliedGlass = glass
+		floating.win.Invalidate()
+	}
+}
+
+// toggleFloating shows the panel on its own tabs or hides it.
 func (a *App) toggleFloating() {
 	if floating.win == nil {
 		return
@@ -234,27 +289,21 @@ func (a *App) hideFloating() {
 	if floating.win != nil && floating.win.IsVisible() {
 		floating.win.Hide()
 	}
-	a.detachFloatingMirror()
-	floating.plan = floatingPlan{}
 	a.floatingOpen = false
+	floating.plan = floatingPlan{}
+	a.syncFloatingMirror()
 }
 
-// applyFloatingPlan moves the panel to plan: it attaches or drops the mirror
-// as the tab changes, and only touches the window when showing or hiding.
+// applyFloatingPlan shows or hides the panel. The plan's tab is the main
+// window's selection, which the panel deliberately does not follow.
 func (a *App) applyFloatingPlan(plan floatingPlan) {
-	if plan == floating.plan {
-		return
-	}
 	if !plan.visible {
 		a.hideFloating()
 		return
 	}
-	if plan.tab != floating.plan.tab {
-		a.detachFloatingMirror()
-		a.attachFloatingMirror(plan.tab)
-	}
-	floating.plan = plan
+	floating.plan = floatingPlan{visible: true, tab: a.floatingModel().activeTab}
 	a.floatingOpen = true
+	a.syncFloatingMirror()
 	if floating.win != nil && !floating.win.IsVisible() {
 		a.placeFloating()
 		floating.win.Show()
@@ -281,12 +330,12 @@ func (a *App) attachFloatingMirror(tabID string) {
 	}
 	tab := a.runs.Get(tabID)
 	if tab == nil || tab.Term() == nil {
-		floating.err = "会话已结束"
+		floating.err = t("会话已结束", "The session has ended")
 		return
 	}
 	view, err := tab.Attach()
 	if err != nil {
-		floating.err = "无法打开第二视图：" + err.Error()
+		floating.err = t("无法打开第二视图：", "Cannot open the second view: ") + err.Error()
 		return
 	}
 	// A secondary view starts with bare options; give it the session's font
@@ -307,6 +356,29 @@ func (a *App) detachFloatingMirror() {
 	floating.err = ""
 }
 
+// syncFloatingMirror gives the second view to the model's active tab, and to
+// nothing while the panel is hidden.
+func (a *App) syncFloatingMirror() {
+	want := ""
+	if a.floatingOpen {
+		if model := a.floatingModel(); model.activeTab != "" {
+			want = model.activeTab
+		}
+	}
+	if want == floating.attachedTab {
+		return
+	}
+	a.detachFloatingMirror()
+	floating.attachedTab = ""
+	if want == "" {
+		return
+	}
+	a.attachFloatingMirror(want)
+	if floating.view != nil {
+		floating.attachedTab = want
+	}
+}
+
 // teardownFloating gives the hotkey and the second view back before quitting.
 func (a *App) teardownFloating() {
 	if floating.hotkey.accelerator != "" {
@@ -314,19 +386,17 @@ func (a *App) teardownFloating() {
 	}
 	floating.hotkey = floatingHotkey{}
 	a.detachFloatingMirror()
+	floating.attachedTab = ""
 	floating.plan = floatingPlan{}
 	a.floatingOpen = false
 }
 
-// floatingView builds the panel: one bar over the current tab's mirror.
+// floatingView builds the panel: its own tab strip, terminal, session drawer
+// and composer.
 func (a *App) floatingView(c *ui.Context) {
 	if floating.win == nil {
 		return
 	}
-	if c.Shortcut(0, ui.KeyEscape) {
-		a.hideFloating()
-	}
-	a.applyFloatingPlan(followPlan(floating.plan, a.activeTab))
 	c.SetTheme(a.palette.Theme())
 	p := a.palette
 	if c.Vibrancy() {
@@ -334,43 +404,152 @@ func (a *App) floatingView(c *ui.Context) {
 	} else {
 		c.Root().Background(p.Surface)
 	}
-	ui.Column(c).Fill().Children(func() {
-		a.floatingBar(c)
+	model := a.floatingModel()
+	a.syncFloatingMirror()
+	// The panel's Escape is an overlay made before its menus and dialog, which
+	// then close first.
+	panel := ui.Column(c).Fill()
+	escape := panel.OverlayShortcut(0, ui.KeyEscape)
+	panel.Children(func() {
+		a.floatingBar(c, model)
 		ui.Box(c).Height(1).Background(p.Separator)
-		a.floatingBody(c)
+		ui.Row(c).Grow(1).MinHeight(0).Children(func() {
+			a.floatingBody(c)
+			if model.drawerOpen {
+				a.floatingDrawer(c, model)
+			}
+		})
+		ui.Box(c).Height(1).Background(p.Separator)
+		a.floatingComposer(c, model)
+	})
+	a.floatingCloseDialog(c)
+	if escape {
+		a.floatingEscape(c, model)
+	}
+}
+
+// floatingBar is the drag handle: the panel's project, its tab chips and the
+// actions over them.
+func (a *App) floatingBar(c *ui.Context, model *floatingModel) {
+	ui.Row(c).Height(floatingBarHeight).Padding(0, floatingPadX).Gap(8).
+		AlignItems(ui.Center).DragWindow().Children(func() {
+		a.floatingProjectButton(c, model)
+		ui.ScrollHorizontal(c).Grow(1).MinWidth(0).Children(func() {
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+				for _, id := range model.tabs {
+					a.floatingTabChip(c, model, id)
+				}
+			})
+		})
+		a.iconButton(c, "plus", t("新建会话", "New session"), func() {
+			floating.composer.Focus(c)
+		})
+		a.toggleButton(c, "stack", t("会话抽屉", "Session drawer"), model.drawerOpen, func() {
+			a.toggleFloatingDrawer(model)
+		})
+		a.iconButton(c, "x", t("隐藏悬浮窗", "Hide the panel"), a.hideFloating)
 	})
 }
 
-// floatingBar is the drag handle: project, branch, title and the close mark.
-func (a *App) floatingBar(c *ui.Context) {
+// floatingProjectButton is the panel's project, with the list as a menu.
+func (a *App) floatingProjectButton(c *ui.Context, model *floatingModel) {
 	p := a.palette
-	tab := a.runs.Get(floating.plan.tab)
-	ui.Row(c).Height(floatingBarHeight).Padding(0, floatingPadX).Gap(8).
-		AlignItems(ui.Center).DragWindow().Children(func() {
-		name, branch := "CodeBay", ""
-		if tab != nil {
-			if project, ok := a.project(tab.ProjectID); ok {
-				name = project.Name
-				a.ensurePanels(project)
-				branch = a.panelsFor(tab.ProjectID).branch
-			}
+	button := ui.Row(c).Height(24).Padding(0, 8).Gap(6).Radius(8).Shrink(0).
+		AlignItems(ui.Center)
+	if button.Hovered() {
+		button.Background(p.Hover)
+	}
+	button.Children(func() {
+		if svg := Chrome("folder"); svg != nil {
+			ui.Icon(c, svg).Size(13, 13).TextColor(p.Muted)
 		}
-		ui.Text(c, name).FontSize(12).Bold().TextColor(p.Ink).MaxWidth(180).Ellipsis("…")
-		if branch != "" {
-			ui.Text(c, "⎇ "+branch).FontSize(10).TextColor(p.Faint).MaxWidth(150).Ellipsis("…")
-		}
-		title := ""
-		if tab != nil {
-			title = strings.TrimSpace(tab.Title)
-			if title == "" {
-				title = tab.AgentName
-			}
-		}
-		ui.Text(c, title).FontSize(11).TextColor(p.Muted).Grow(1).Ellipsis("…")
-		if ui.Button(c, "关闭").FontSize(11).Label("隐藏悬浮窗").Clicked() {
-			a.hideFloating()
+		ui.Text(c, a.floatingProjectName(model)).FontSize(12).TextColor(p.Ink).
+			MaxWidth(160).MaxLines(1).Ellipsis("…")
+		if svg := Chrome("chevron-down"); svg != nil {
+			ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
 		}
 	})
+	button.PopoverMenuButton(func(m *ui.Menu) {
+		if len(a.projectList) == 0 {
+			m.Item(t("还没有项目", "No projects yet")).Disabled(true)
+			return
+		}
+		for _, project := range a.projectList {
+			if m.Item(project.Name).Checked(project.ID == model.projectID).Chosen() {
+				a.switchFloatingProject(model, project)
+			}
+		}
+	})
+}
+
+func (a *App) floatingProjectName(model *floatingModel) string {
+	if project, ok := a.project(model.projectID); ok {
+		return project.Name
+	}
+	return t("选择项目", "Pick a project")
+}
+
+// switchFloatingProject moves the panel to another project and drops the tabs it
+// showed; their sessions keep running outside the panel.
+func (a *App) switchFloatingProject(model *floatingModel, project projects.Project) {
+	if project.ID == model.projectID {
+		return
+	}
+	model.projectID = project.ID
+	model.reset()
+	a.syncFloatingMirror()
+}
+
+// floatingTabChip is one of the panel's sessions: its mark, title and close.
+func (a *App) floatingTabChip(c *ui.Context, model *floatingModel, id string) {
+	tab := a.runs.Get(id)
+	if tab == nil {
+		return
+	}
+	p := a.palette
+	row := ui.Row(c.Key("float-tab:"+id)).Height(24).Padding(0, 8).Gap(6).Radius(itemRadius).
+		Shrink(0).AlignItems(ui.Center)
+	switch {
+	case id == model.activeTab:
+		row.Background(p.Chip)
+	case row.Hovered():
+		row.Background(p.Hover)
+	}
+	row.Children(func() {
+		AgentMark(c, tab.AgentKind, 12, agentColor(p, agentsession.AgentKind(tab.AgentKind)))
+		ui.Text(c, floatingTabTitle(tab)).FontSize(11).TextColor(p.Ink).
+			MaxWidth(120).MaxLines(1).Ellipsis("…")
+		close := ui.Row(c).Width(14).Height(14).Radius(4).Shrink(0).Label(t("关闭标签", "Close tab"))
+		if close.Hovered() {
+			close.Background(p.Hover)
+		}
+		close.Children(func() {
+			ui.Box(c).Width(14).Height(14).Center().Children(func() {
+				if svg := Chrome("x"); svg != nil {
+					ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
+				}
+			})
+		})
+		if close.Clicked() {
+			a.requestFloatingClose(tab)
+		}
+	})
+	if row.Clicked() {
+		model.activeTab = id
+		model.drawerOpen = false
+		a.syncFloatingMirror()
+	}
+}
+
+func floatingTabTitle(tab *Tab) string {
+	title := strings.TrimSpace(tab.Title)
+	if title == "" {
+		title = strings.TrimSpace(tab.AgentName)
+	}
+	if title == "" {
+		title = t("新会话", "New session")
+	}
+	return title
 }
 
 // floatingBody is the mirror terminal, or why there is none.
@@ -380,25 +559,289 @@ func (a *App) floatingBody(c *ui.Context) {
 		return
 	}
 	ui.Column(c).Grow(1).MinHeight(0).Padding(8, floatingPadX, 10, floatingPadX).
-		Children(func() {
-			terminal.View(c, floating.view.Term()).Fill().AutoFocus()
-		})
+		Opacity(float32(a.floatingGlassOpacity())).Children(func() {
+		terminal.View(c, floating.view.Term()).Fill().AutoFocus()
+	})
 }
 
 func (a *App) floatingPlaceholder(c *ui.Context) {
 	p := a.palette
-	title, detail := "没有正在跑的会话", "回主窗口开一个会话，再按热键回来。"
+	title := t("面板里还没有会话", "No session in the panel")
+	detail := t("在下面选个 Agent，回车开始。", "Pick an agent below and press return.")
 	if floating.err != "" {
-		title, detail = "悬浮窗打不开会话", floating.err
+		title, detail = t("悬浮窗打不开会话", "The panel could not open a session"), floating.err
 	}
 	ui.Column(c).Grow(1).Center().Gap(10).Children(func() {
 		ui.Text(c, title).FontSize(15).Bold().TextColor(p.Ink)
 		ui.Text(c, detail).FontSize(11).TextColor(p.Muted)
-		if ui.PrimaryButton(c, "回主窗口").Clicked() {
-			a.showWindow()
-			a.hideFloating()
+	})
+}
+
+// floatingDrawer lists the project's recent conversations and opens one in the
+// panel instead of the main window.
+func (a *App) floatingDrawer(c *ui.Context, model *floatingModel) {
+	p := a.palette
+	ui.Column(c).Width(floatingDrawerWidth).Shrink(0).FillHeight().Padding(8).Gap(2).
+		Background(p.Raised).Border(1, p.Hairline).Children(func() {
+		ui.Text(c, t("最近会话", "Recent sessions")).FontSize(11).Bold().
+			TextColor(p.Muted).Padding(4, 2)
+		project, ok := a.project(model.projectID)
+		if !ok {
+			ui.Text(c, t("先选择一个项目", "Pick a project first")).FontSize(11).
+				TextColor(p.Faint).Padding(6)
+			return
+		}
+		sessions := firstN(a.sessionsOf(project.ID), floatingDrawerSessions)
+		if len(sessions) == 0 {
+			ui.Text(c, t("这个项目还没有可恢复的会话", "No resumable sessions yet")).
+				FontSize(11).TextColor(p.Faint).Padding(6)
+			return
+		}
+		ui.Scroll(c).Grow(1).Gap(0).Children(func() {
+			for _, session := range sessions {
+				a.floatingSessionRow(c, model, project, session)
+			}
+		})
+	})
+}
+
+func (a *App) floatingSessionRow(c *ui.Context, model *floatingModel,
+	project projects.Project, session agentsession.AgentSession) {
+	p := a.palette
+	row := ui.Row(c.Key("float-drawer:"+session.StableIdentity())).Height(navRowHeight).
+		Padding(0, 6).Gap(8).Radius(itemRadius).AlignItems(ui.Center)
+	if row.Hovered() {
+		row.Background(p.Hover)
+	}
+	row.Children(func() {
+		AgentMark(c, string(session.Agent), 14, agentColor(p, session.Agent))
+		ui.Text(c, floatingSessionTitle(session)).FontSize(12).TextColor(p.Ink).
+			Grow(1).MaxLines(1).Ellipsis("…")
+		ui.Text(c, relative(session.LastActiveAt)).FontSize(10).TextColor(p.Faint)
+	})
+	if row.Clicked() {
+		model.drawerOpen = false
+		a.resumeFloatingSession(project, session)
+	}
+}
+
+func floatingSessionTitle(session agentsession.AgentSession) string {
+	title := strings.TrimSpace(session.Title)
+	if title == "" {
+		return t("（无标题会话）", "(Untitled session)")
+	}
+	return title
+}
+
+// toggleFloatingDrawer opens the drawer and asks the index for the project's
+// conversations once.
+func (a *App) toggleFloatingDrawer(model *floatingModel) {
+	model.drawerOpen = !model.drawerOpen
+	if !model.drawerOpen || a.win == nil {
+		return
+	}
+	if project, ok := a.project(model.projectID); ok && a.sessions[project.ID] == nil {
+		a.loadSessions(project.ID)
+	}
+}
+
+// floatingComposer starts a panel session: the draft, the agent it goes to and
+// the button that starts it.
+func (a *App) floatingComposer(c *ui.Context, model *floatingModel) {
+	p := a.palette
+	ui.Row(c).Height(floatingComposerHeight).Padding(0, floatingPadX).Gap(8).
+		AlignItems(ui.Center).Children(func() {
+		ui.Text(c, a.floatingProjectName(model)).FontSize(11).TextColor(p.Muted).
+			MaxWidth(140).MaxLines(1).Ellipsis("…")
+		input := ui.TextInput(c, &model.draft).
+			Placeholder(t("新会话要做什么…", "What should the session do?")).
+			FontSize(12).FillWidth()
+		input.Ref(&floating.composer)
+		a.floatingAgentButton(c, model)
+		if ui.Button(c, t("启动", "Launch")).FontSize(11).
+			Label(t("启动会话", "Launch session")).Clicked() {
+			a.startFloatingDraft(model)
+		}
+		if input.Submitted() || c.Shortcut(ui.Cmd, ui.KeyEnter) {
+			a.startFloatingDraft(model)
 		}
 	})
+}
+
+// floatingAgentButton is the one agent the composer starts, built-in or the
+// user's own.
+func (a *App) floatingAgentButton(c *ui.Context, model *floatingModel) {
+	p := a.palette
+	button := ui.Row(c).Height(toolButtonSize).Padding(0, 8).Gap(6).Radius(8).
+		Shrink(0).AlignItems(ui.Center)
+	if button.Hovered() {
+		button.Background(p.Hover)
+	}
+	button.Children(func() {
+		AgentMark(c, model.draftAgent, 14, agentColor(p, agentsession.AgentKind(model.draftAgent)))
+		ui.Text(c, a.floatingAgentName(model.draftAgent)).FontSize(12).TextColor(p.Muted)
+		if svg := Chrome("chevron-down"); svg != nil {
+			ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
+		}
+	})
+	button.PopoverMenuButton(func(m *ui.Menu) {
+		for _, kind := range launch.BuiltinKinds() {
+			agent, err := launch.Builtin(kind)
+			if err != nil {
+				continue
+			}
+			if m.Item(agent.Name).Checked(model.draftAgent == string(kind)).Chosen() {
+				model.draftAgent = string(kind)
+			}
+		}
+		if custom := a.customAgents(); len(custom) > 0 {
+			m.Separator()
+			for _, definition := range custom {
+				kind := customAgentKind(definition.ID)
+				if m.Item(definition.Name).Checked(model.draftAgent == kind).Chosen() {
+					model.draftAgent = kind
+				}
+			}
+		}
+	})
+}
+
+func (a *App) floatingAgentName(kind string) string {
+	if id, ok := strings.CutPrefix(kind, "custom:"); ok {
+		if definition, found := a.customAgentFor(id); found {
+			return definition.Name
+		}
+	}
+	if agent, err := launch.Builtin(launch.Kind(kind)); err == nil {
+		return agent.Name
+	}
+	return kind
+}
+
+// floatingEscape takes one layer per press: the close prompt, then the drawer,
+// then the panel; a focused composer keeps Escape for the text field.
+func (a *App) floatingEscape(c *ui.Context, model *floatingModel) {
+	switch {
+	case floating.pendingClose != "":
+		floating.pendingClose = ""
+	case model.drawerOpen:
+		model.drawerOpen = false
+	case c.Focused(floating.composer):
+		// The draft field handles Escape; the panel stays up.
+	default:
+		a.hideFloating()
+	}
+}
+
+// requestFloatingClose asks before ending a live session, and closes at once
+// when the program already ended.
+func (a *App) requestFloatingClose(tab *Tab) {
+	if tab == nil {
+		return
+	}
+	if exited, _ := tab.Exited(); exited {
+		a.closeFloatingTab(tab.ID)
+		return
+	}
+	floating.pendingClose = tab.ID
+}
+
+// closeFloatingTab ends one panel session and forgets it.
+func (a *App) closeFloatingTab(id string) {
+	floating.pendingClose = ""
+	model := a.floatingModel()
+	model.removeTab(id)
+	a.syncFloatingMirror()
+	a.closeTab(id)
+}
+
+// floatingCloseDialog draws the prompt a close of a live panel session raises.
+func (a *App) floatingCloseDialog(c *ui.Context) {
+	if floating.pendingClose == "" {
+		return
+	}
+	p := a.palette
+	open := true
+	ui.Modal(c, &open, func() {
+		ui.Column(c).Width(360).Gap(10).Children(func() {
+			ui.Text(c, t("关闭这个标签？", "Close this tab?")).FontSize(15).Bold().TextColor(p.Ink)
+			ui.Text(c, t("这会结束正在运行的会话。", "This ends the running session.")).
+				FontSize(12).TextColor(p.Muted)
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+					open = false
+				}
+				if ui.Button(c, t("关闭并结束", "Close and end")).Background(p.Red).
+					TextColor(hex(0xFFFFFF)).Clicked() {
+					a.closeFloatingTab(floating.pendingClose)
+				}
+			})
+		})
+	})
+	if !open {
+		floating.pendingClose = ""
+	}
+}
+
+// startFloatingDraft starts the composer's agent with its draft as the first
+// message.
+func (a *App) startFloatingDraft(model *floatingModel) {
+	project, ok := a.project(model.projectID)
+	if !ok {
+		floating.err = t("先选择一个项目", "Pick a project first")
+		return
+	}
+	kind := model.draftAgent
+	if kind == "" {
+		kind = a.draftAgentKind()
+	}
+	// startFloatingSessionTab also selects the new tab for the main window, so
+	// the selection is put back: the panel launch must not move the user.
+	mainTab, mainProject := a.activeTab, a.activeProject
+	id, err := a.startFloatingSessionTab(kind, project, "", strings.TrimSpace(model.draft))
+	a.activeTab, a.activeProject = mainTab, mainProject
+	if err != nil {
+		floating.err = err.Error()
+		return
+	}
+	floating.err = ""
+	model.draft = ""
+	model.addTab(id)
+	a.syncFloatingMirror()
+}
+
+// resumeFloatingSession reopens an indexed conversation in the panel, where
+// openSession would put it in the main window.
+func (a *App) resumeFloatingSession(project projects.Project, indexed agentsession.AgentSession) {
+	agent, err := launch.Builtin(launch.Kind(indexed.Agent))
+	if err != nil {
+		floating.err = err.Error()
+		return
+	}
+	conversation := launch.Session{ID: indexed.ID, Title: indexed.Title}
+	if indexed.FileURL != nil {
+		conversation.FilePath = indexed.FileURL.Path()
+	}
+	spec, err := launch.Resume(a.launchRequest(agent, project, ""), conversation)
+	if err != nil {
+		floating.err = err.Error()
+		return
+	}
+	a.openFloatingTab(project, spec, string(indexed.Agent), agent.Name, indexed.ID)
+}
+
+// openFloatingTab starts spec on the panel's surface and remembers its tab.
+func (a *App) openFloatingTab(project projects.Project, spec launch.Spec, kind, agentName, sessionID string) {
+	mainTab, mainProject := a.activeTab, a.activeProject
+	tab := a.startTabOnSurface("floating", project, spec, kind, agentName, sessionID, "")
+	a.activeTab, a.activeProject = mainTab, mainProject
+	if tab == nil {
+		return
+	}
+	floating.err = ""
+	model := a.floatingModel()
+	model.addTab(tab.ID)
+	a.syncFloatingMirror()
 }
 
 // floatingStatusText is the settings page's line under the hotkey: the chord
@@ -409,21 +852,21 @@ func (a *App) floatingStatusText() string {
 	case h.problem != "":
 		return h.problem
 	case h.accelerator != "":
-		return h.label + " 已注册"
+		return h.label + t(" 已注册", " registered")
 	case h.label != "":
-		return h.label + " 已设置"
+		return h.label + t(" 已设置", " set")
 	}
-	return "尚未注册热键"
+	return t("尚未注册热键", "No hotkey registered yet")
 }
 
 // floatingTrayNote is the tray's line about the panel, or "" when the hotkey
 // works.
 func (a *App) floatingTrayNote() string {
 	if floating.hotkey.problem != "" {
-		return truncateRunes("悬浮窗："+floating.hotkey.problem, 60)
+		return truncateRunes(t("悬浮窗：", "Panel: ")+floating.hotkey.problem, 60)
 	}
 	if floating.hotkey.label != "" {
-		return truncateRunes("悬浮窗热键 "+floating.hotkey.label, 60)
+		return truncateRunes(t("悬浮窗热键 ", "Panel hotkey ")+floating.hotkey.label, 60)
 	}
 	return ""
 }

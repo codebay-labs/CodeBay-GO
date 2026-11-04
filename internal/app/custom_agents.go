@@ -12,19 +12,22 @@ import (
 // customAgent is one user-defined agent, as settings.json stores it. The fields
 // it does not need are left out of the struct rather than carried around.
 type customAgent struct {
-	ID                  string   `json:"id"`
-	Name                string   `json:"name"`
-	SymbolName          string   `json:"symbolName,omitempty"`
-	Summary             string   `json:"summary,omitempty"`
-	ExecutableName      string   `json:"executableName,omitempty"`
-	NewSessionArguments []string `json:"newSessionArguments,omitempty"`
-	ResumeArguments     []string `json:"resumeArguments,omitempty"`
-	SessionsDirectory   string   `json:"sessionsDirectory,omitempty"`
-	Scope               string   `json:"scope,omitempty"`
-	WatchDirectories    []string `json:"watchDirectories,omitempty"`
-	FileExtensions      []string `json:"fileExtensions,omitempty"`
-	IDFields            []string `json:"idFields,omitempty"`
-	TitleFields         []string `json:"titleFields,omitempty"`
+	ID                  string          `json:"id"`
+	Name                string          `json:"name"`
+	SymbolName          string          `json:"symbolName,omitempty"`
+	AccentHex           string          `json:"accentHex,omitempty"`
+	Summary             string          `json:"summary,omitempty"`
+	ExecutableName      string          `json:"executableName,omitempty"`
+	NewSessionArguments []string        `json:"newSessionArguments,omitempty"`
+	ResumeArguments     []string        `json:"resumeArguments,omitempty"`
+	SessionsDirectory   string          `json:"sessionsDirectory,omitempty"`
+	Scope               string          `json:"scope,omitempty"`
+	WatchDirectories    []string        `json:"watchDirectories,omitempty"`
+	HomepageURL         string          `json:"homepageURL,omitempty"`
+	FileExtensions      []string        `json:"fileExtensions,omitempty"`
+	IDFields            []string        `json:"idFields,omitempty"`
+	TitleFields         []string        `json:"titleFields,omitempty"`
+	SQLite              json.RawMessage `json:"sqlite,omitempty"`
 }
 
 // customAgentKind is the AgentKind raw value a definition gets.
@@ -82,7 +85,7 @@ func (a *App) launchAgent(kind string) (launch.Agent, error) {
 	if id, ok := strings.CutPrefix(kind, "custom:"); ok {
 		definition, found := a.customAgentFor(id)
 		if !found {
-			return launch.Agent{}, fmt.Errorf("自定义 Agent %q 不存在", id)
+			return launch.Agent{}, fmt.Errorf(t("自定义 Agent %q 不存在", "Custom agent %q does not exist"), id)
 		}
 		template := launch.Template{
 			Executable:      definition.ExecutableName,
@@ -90,7 +93,7 @@ func (a *App) launchAgent(kind string) (launch.Agent, error) {
 			ResumeArguments: definition.ResumeArguments,
 		}
 		if template.Executable == "" {
-			return launch.Agent{}, fmt.Errorf("自定义 Agent %q 没有配置可执行文件", definition.Name)
+			return launch.Agent{}, fmt.Errorf(t("自定义 Agent %q 没有配置可执行文件", "Custom agent %q has no executable configured"), definition.Name)
 		}
 		return launch.CustomAgent(launch.Kind(customAgentKind(id)), definition.Name, template), nil
 	}
@@ -108,23 +111,24 @@ func (a *App) saveCustomAgent(definition customAgent) error {
 	if err := json.Unmarshal(encoded, &object); err != nil {
 		return err
 	}
-	current := a.customAgents()
+	current, _ := a.settingsValues["customAgents"].([]any)
 	list := make([]any, 0, len(current)+1)
-	for _, existing := range current {
-		if existing.ID == definition.ID {
-			continue
+	replaced := false
+	for _, item := range current {
+		if existing, ok := item.(map[string]any); ok {
+			id, _ := existing["id"].(string)
+			if id == definition.ID {
+				if !replaced {
+					list = append(list, object)
+					replaced = true
+				}
+				continue
+			}
 		}
-		raw, _ := json.Marshal(existing)
-		var item map[string]any
-		if err := json.Unmarshal(raw, &item); err == nil {
-			list = append(list, item)
-		}
+		list = append(list, item)
 	}
-	list = append(list, object)
-	doc, err := a.settingsStore.Patch(map[string]any{"customAgents": list})
-	if err != nil {
-		return err
+	if !replaced {
+		list = append(list, object)
 	}
-	a.settingsValues = doc.Values
-	return nil
+	return a.saveSetting([]string{"customAgents"}, list)
 }

@@ -70,18 +70,18 @@ func (a *App) branchesFace(c *ui.Context, project projects.Project, data *panelD
 	p := a.palette
 	panel := a.ensureBranches(project, data.root)
 	locals := localBranches(panel.branches)
-	a.dockHeader(c, "分支", fmt.Sprintf("%d 个", len(locals)))
+	a.dockHeader(c, t("分支", "Branches"), fmt.Sprintf(t("%d 个", "%d"), len(locals)))
 	ui.Scroll(c).Grow(1).Gap(1).Children(func() {
 		switch {
 		case data.loading || (data.root != "" && panel.loading):
-			ui.Text(c, "读取中…").FontSize(11).TextColor(p.Faint).Padding(6)
+			ui.Text(c, t("读取中…", "Loading…")).FontSize(11).TextColor(p.Faint).Padding(6)
 		case data.root == "":
-			a.dockEmpty(c, "不是 git 仓库。", "分支和检出需要这个目录在 git 仓库里。")
+			a.dockEmpty(c, t("不是 git 仓库。", "Not a git repository."), t("分支和检出需要这个目录在 git 仓库里。", "Branches and checkouts need this directory to be a git repository."))
 		case panel.err != "":
-			ui.Text(c, "读取分支失败。").FontSize(11).TextColor(p.Red).Padding(6)
+			ui.Text(c, t("读取分支失败。", "Could not read the branches.")).FontSize(11).TextColor(p.Red).Padding(6)
 			ui.Text(c, panel.err).FontSize(9).TextColor(p.Faint).MaxLines(3).Padding(0, 6)
 		case len(locals) == 0:
-			a.dockEmpty(c, "还没有分支。", "新建分支会从当前 HEAD 开始。")
+			a.dockEmpty(c, t("还没有分支。", "No branches yet."), t("新建分支会从当前 HEAD 开始。", "A new branch starts at the current HEAD."))
 		default:
 			for _, branch := range locals {
 				a.branchRow(c, project, branch, data)
@@ -91,11 +91,11 @@ func (a *App) branchesFace(c *ui.Context, project projects.Project, data *panelD
 	a.dockStatusLine(c)
 	ui.Row(c).Gap(4).Children(func() {
 		disabled := data.root == ""
-		if ui.Button(c, "新建分支").FontSize(10).Grow(1).MinWidth(0).Disabled(disabled).Clicked() {
+		if ui.Button(c, t("新建分支", "New Branch")).FontSize(10).Grow(1).MinWidth(0).Disabled(disabled).Clicked() {
 			a.dockSt().branchName = ""
 			a.dockSt().branchOpen = true
 		}
-		if ui.Button(c, "快进 main").FontSize(10).Grow(1).MinWidth(0).Disabled(disabled).Clicked() {
+		if ui.Button(c, t("快进 main", "Fast-forward main")).FontSize(10).Grow(1).MinWidth(0).Disabled(disabled).Clicked() {
 			a.fastForwardMain(project)
 		}
 		if ui.Button(c, "Fetch").FontSize(10).Grow(1).MinWidth(0).Disabled(disabled).Clicked() {
@@ -129,11 +129,11 @@ func (a *App) branchRow(c *ui.Context, project projects.Project, branch gitread.
 		a.checkoutBranch(project, branch)
 	}
 	row.PopoverMenu(func(m *ui.Menu) {
-		if m.Item("重命名…").Chosen() {
+		if m.Item(t("重命名…", "Rename…")).Chosen() {
 			st := a.dockSt()
 			st.renameFrom, st.renameDraft, st.renameOpen = branch.Name, branch.Name, true
 		}
-		item := m.Item("删除…")
+		item := m.Item(t("删除…", "Delete…"))
 		if current || branch.CheckedOutAt != "" {
 			item.Disabled(true)
 		}
@@ -160,15 +160,15 @@ func localBranches(list []gitread.Branch) []gitread.Branch {
 func branchMeta(branch gitread.Branch, current bool) string {
 	switch {
 	case current:
-		return "当前"
+		return t("当前", "Current")
 	case branch.UpstreamGone:
-		return "上游已删除"
+		return t("上游已删除", "Upstream gone")
 	case branch.Ahead > 0 || branch.Behind > 0:
 		return driftOf(branch)
 	case branch.CheckedOutAt != "":
-		return "已检出"
+		return t("已检出", "Checked out")
 	case branch.MergedIntoTarget:
-		return "已合并"
+		return t("已合并", "Merged")
 	}
 	return ""
 }
@@ -198,19 +198,19 @@ func branchMetaColor(p Palette, branch gitread.Branch, current bool) ui.Color {
 func (a *App) checkoutBranch(project projects.Project, branch gitread.Branch) {
 	data := a.panelsFor(project.ID)
 	if branch.Name == data.branch {
-		a.dockFinish("已经在这个分支上。", false)
+		a.dockFinish(t("已经在这个分支上。", "Already on this branch."), false)
 		return
 	}
 	if branch.CheckedOutAt != "" {
-		a.dockFinish(fmt.Sprintf("「%s」已在 %s 检出。", branch.Name, shorten(branch.CheckedOutAt)), true)
+		a.dockFinish(fmt.Sprintf(t("「%s」已在 %s 检出。", "“%s” is already checked out at %s."), branch.Name, shorten(branch.CheckedOutAt)), true)
 		return
 	}
 	root := data.root
 	if root == "" {
-		a.dockFinish("检出失败：不是 git 仓库。", true)
+		a.dockFinish(t("检出失败：不是 git 仓库。", "Checkout failed: not a git repository."), true)
 		return
 	}
-	a.dockWrite("检出失败", "已检出 "+branch.Name+"。", project,
+	a.dockWrite(t("检出失败", "Checkout failed"), t("已检出 ", "Checked out ")+branch.Name+t("。", "."), project,
 		func(ctx context.Context, writer *gitwrite.Writer) error {
 			return writer.Checkout(ctx, root, branch.Name, nil)
 		}, nil)
@@ -231,15 +231,15 @@ func (a *App) newBranchDialog(c *ui.Context) {
 	p := a.palette
 	ui.Modal(c, &st.branchOpen, func() {
 		ui.Column(c).Width(360).Gap(10).Children(func() {
-			ui.Text(c, "新建分支").FontSize(15).Bold().TextColor(p.Ink)
-			ui.Text(c, "从当前 HEAD 创建，不切换检出。").FontSize(10).TextColor(p.Faint)
+			ui.Text(c, t("新建分支", "New Branch")).FontSize(15).Bold().TextColor(p.Ink)
+			ui.Text(c, t("从当前 HEAD 创建，不切换检出。", "Created at the current HEAD, without checking it out.")).FontSize(10).TextColor(p.Faint)
 			ui.TextInput(c, &st.branchName).AutoFocus().Placeholder("feat/login").FillWidth()
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "取消").Clicked() {
+				if ui.Button(c, t("取消", "Cancel")).Clicked() {
 					st.branchOpen = false
 				}
 				name := strings.TrimSpace(st.branchName)
-				create := ui.PrimaryButton(c, "创建").Disabled(name == "" || root == "")
+				create := ui.PrimaryButton(c, t("创建", "Create")).Disabled(name == "" || root == "")
 				if create.Clicked() && name != "" && root != "" {
 					st.branchOpen = false
 					a.createBranch(project, name)
@@ -252,10 +252,10 @@ func (a *App) newBranchDialog(c *ui.Context) {
 func (a *App) createBranch(project projects.Project, name string) {
 	root := a.panelsFor(project.ID).root
 	if root == "" {
-		a.dockFinish("新建分支失败：不是 git 仓库。", true)
+		a.dockFinish(t("新建分支失败：不是 git 仓库。", "Could not create the branch: not a git repository."), true)
 		return
 	}
-	a.dockWrite("新建分支失败", "已新建分支 "+name+"（未检出）。", project,
+	a.dockWrite(t("新建分支失败", "Could not create the branch"), t("已新建分支 ", "Created ")+name+t("（未检出）。", " (not checked out)."), project,
 		func(ctx context.Context, writer *gitwrite.Writer) error {
 			return writer.CreateBranch(ctx, root, name, "")
 		}, nil)
@@ -277,16 +277,16 @@ func (a *App) renameBranchDialog(c *ui.Context) {
 	p := a.palette
 	ui.Modal(c, &st.renameOpen, func() {
 		ui.Column(c).Width(380).Gap(10).Children(func() {
-			ui.Text(c, "重命名分支").FontSize(15).Bold().TextColor(p.Ink)
+			ui.Text(c, t("重命名分支", "Rename Branch")).FontSize(15).Bold().TextColor(p.Ink)
 			ui.Text(c, "「"+st.renameFrom+"」").FontSize(11).TextColor(p.Muted).Ellipsis("…")
 			input := ui.TextInput(c, &st.renameDraft).AutoFocus().FillWidth()
 			submitted := input.Submitted()
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "取消").Clicked() {
+				if ui.Button(c, t("取消", "Cancel")).Clicked() {
 					st.renameOpen = false
 				}
 				name := strings.TrimSpace(st.renameDraft)
-				rename := ui.PrimaryButton(c, "重命名").
+				rename := ui.PrimaryButton(c, t("重命名", "Rename")).
 					Disabled(name == "" || name == st.renameFrom || root == "")
 				if (rename.Clicked() || submitted) && name != "" && name != st.renameFrom && root != "" {
 					from := st.renameFrom
@@ -301,10 +301,10 @@ func (a *App) renameBranchDialog(c *ui.Context) {
 func (a *App) renameBranch(project projects.Project, from, to string) {
 	root := a.panelsFor(project.ID).root
 	if root == "" {
-		a.dockFinish("重命名失败：不是 git 仓库。", true)
+		a.dockFinish(t("重命名失败：不是 git 仓库。", "Rename failed: not a git repository."), true)
 		return
 	}
-	a.dockWrite("重命名失败", "已重命名为 "+to+"。", project,
+	a.dockWrite(t("重命名失败", "Rename failed"), t("已重命名为 ", "Renamed to ")+to+t("。", "."), project,
 		func(ctx context.Context, writer *gitwrite.Writer) error {
 			return writer.RenameBranch(ctx, root, from, to)
 		}, nil)
@@ -315,14 +315,14 @@ func (a *App) renameBranch(project projects.Project, from, to string) {
 func (a *App) askDeleteBranch(project projects.Project, branch gitread.Branch) {
 	root := a.panelsFor(project.ID).root
 	if root == "" {
-		a.dockFinish("删除分支失败：不是 git 仓库。", true)
+		a.dockFinish(t("删除分支失败：不是 git 仓库。", "Could not delete the branch: not a git repository."), true)
 		return
 	}
 	if branch.CheckedOutAt != "" {
-		a.dockFinish("删除分支失败：它已被检出，git 不允许删除。", true)
+		a.dockFinish(t("删除分支失败：它已被检出，git 不允许删除。", "Could not delete the branch: it is checked out, and git refuses."), true)
 		return
 	}
-	if !a.dockBegin("正在准备删除…") {
+	if !a.dockBegin(t("正在准备删除…", "Preparing the delete…")) {
 		return
 	}
 	go func() {
@@ -340,44 +340,44 @@ func (a *App) askDeleteBranch(project projects.Project, branch gitread.Branch) {
 		}
 		if err != nil {
 			a.post(func() {
-				a.dockFinish("删除分支失败："+err.Error(), true)
+				a.dockFinish(t("删除分支失败：", "Could not delete the branch: ")+err.Error(), true)
 				a.refreshDock(project)
 			})
 			return
 		}
 		confirm := dockConfirm{
 			open:    true,
-			title:   "删除分支？",
-			action:  "确认删除",
+			title:   t("删除分支？", "Delete the branch?"),
+			action:  t("确认删除", "Delete"),
 			details: branchImpactLines(branch, forced),
 			token:   plan.Token,
 			writer:  writer,
 			project: project,
-			done:    "已删除分支。",
-			failure: "删除分支失败",
+			done:    t("已删除分支。", "Branch deleted."),
+			failure: t("删除分支失败", "Could not delete the branch"),
 		}
 		if forced {
-			confirm.warning = "这个分支的提交还没有全部进入当前分支；强制删除后分支名不再指向它们。"
+			confirm.warning = t("这个分支的提交还没有全部进入当前分支；强制删除后分支名不再指向它们。", "This branch has commits that are not in the current branch; once force-deleted, the branch name no longer points at them.")
 		}
 		a.post(func() {
 			st := a.dockSt()
 			st.busy = false
 			st.confirm = confirm
-			st.status, st.failed = "等待确认。", false
+			st.status, st.failed = t("等待确认。", "Waiting for confirmation."), false
 		})
 	}()
 }
 
 // branchImpactLines is what a deletion says it would lose.
 func branchImpactLines(branch gitread.Branch, forced bool) []string {
-	lines := []string{"分支：" + branch.Name}
+	lines := []string{t("分支：", "Branch: ") + branch.Name}
 	if forced {
-		lines = append(lines, "提交还没有全部进入当前分支。")
+		lines = append(lines, t("提交还没有全部进入当前分支。", "Not every commit is in the current branch yet."))
 	} else {
-		lines = append(lines, "提交已全部进入当前分支。")
+		lines = append(lines, t("提交已全部进入当前分支。", "Every commit is already in the current branch."))
 	}
 	if subject := strings.TrimSpace(branch.Subject); subject != "" {
-		lines = append(lines, "最新提交："+subject)
+		lines = append(lines, t("最新提交：", "Latest commit: ")+subject)
 	}
 	return lines
 }
@@ -387,10 +387,10 @@ func branchImpactLines(branch gitread.Branch, forced bool) []string {
 func (a *App) fastForwardMain(project projects.Project) {
 	root := a.panelsFor(project.ID).root
 	if root == "" {
-		a.dockFinish("快进失败：不是 git 仓库。", true)
+		a.dockFinish(t("快进失败：不是 git 仓库。", "Fast-forward failed: not a git repository."), true)
 		return
 	}
-	a.dockWrite("快进失败", "快进完成。", project,
+	a.dockWrite(t("快进失败", "Fast-forward failed"), t("快进完成。", "Fast-forwarded."), project,
 		func(ctx context.Context, writer *gitwrite.Writer) error {
 			_, err := writer.MergeFastForward(ctx, root, "origin/main")
 			return err
@@ -400,10 +400,10 @@ func (a *App) fastForwardMain(project projects.Project) {
 func (a *App) fetchBranches(project projects.Project) {
 	root := a.panelsFor(project.ID).root
 	if root == "" {
-		a.dockFinish("Fetch 失败：不是 git 仓库。", true)
+		a.dockFinish(t("Fetch 失败：不是 git 仓库。", "Fetch failed: not a git repository."), true)
 		return
 	}
-	a.dockWrite("Fetch 失败", "Fetch 完成。", project,
+	a.dockWrite(t("Fetch 失败", "Fetch failed"), t("Fetch 完成。", "Fetched."), project,
 		func(ctx context.Context, writer *gitwrite.Writer) error {
 			return writer.FetchAll(ctx, root)
 		}, nil)

@@ -388,7 +388,10 @@ func (a *App) paletteOverlay(c *ui.Context) {
 }
 
 func (a *App) paletteField(c *ui.Context) {
-	ui.Row(c).Height(paletteFieldHeight).Padding(0, 16).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).Height(paletteFieldHeight).Padding(0, 16).Gap(10).AlignItems(ui.Center).Children(func() {
+		if svg := Chrome("search"); svg != nil {
+			ui.Icon(c, svg).Size(15, 15).TextColor(a.palette.Faint)
+		}
 		input := ui.TextInput(c, &a.paletteQuery).Placeholder("搜索会话、项目或命令").
 			AutoFocus().FillWidth()
 		input.OnTextKey(func(k ui.TextKey) bool {
@@ -414,6 +417,13 @@ func (a *App) paletteField(c *ui.Context) {
 		}
 		if input.Submitted() {
 			a.activatePalette()
+		}
+		if a.paletteQuery != "" {
+			a.chromeButton(c, "x", 22, "清空搜索", false, func() {
+				a.paletteQuery = ""
+				a.paletteIndex = 0
+				a.runPaletteSearch()
+			})
 		}
 	})
 }

@@ -127,6 +127,14 @@ func (a *App) sessionRow(c *ui.Context, project projects.Project, session agents
 		ui.Text(c, title).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
 		ui.Text(c, relative(session.LastActiveAt)).FontSize(10).TextColor(p.Faint)
 	})
+	row.ContextMenu(func(m *ui.Menu) {
+		if m.Item("归档会话").Chosen() {
+			a.archiveSession(project, session)
+		}
+		if m.Item("打开所在目录").Chosen() {
+			a.status = shorten(project.Path)
+		}
+	})
 	if row.Clicked() {
 		a.openSession(project, session)
 	}

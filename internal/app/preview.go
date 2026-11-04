@@ -4,10 +4,10 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/codebay-labs/codebay-go/internal/files"
 )
@@ -39,6 +39,20 @@ func (a *App) openPreview(projectID, path string) {
 	}()
 }
 
+// previewEditor is the read-only editor the reader shows: syntax colors and
+// line numbers come from the editor rather than a hand-built list.
+func (a *App) previewEditor() *editor.State {
+	if a.reader != nil && a.readerPath == a.previewPath {
+		return a.reader
+	}
+	state := &editor.State{Buffer: editor.NewBuffer(a.preview.Text), ReadOnly: true}
+	if language := editor.LanguageFor(filepath.Base(a.previewPath)); language != nil {
+		state.Buffer.SetLanguage(language)
+	}
+	a.reader, a.readerPath = state, a.previewPath
+	return state
+}
+
 // previewView is the reader: a file's head, with line numbers.
 func (a *App) previewView(c *ui.Context) {
 	p := a.palette
@@ -59,14 +73,7 @@ func (a *App) previewView(c *ui.Context) {
 		case a.preview.Text == "":
 			ui.Text(c, "读取中…").FontSize(12).TextColor(p.Faint).Padding(16)
 		default:
-			lines := strings.Split(a.preview.Text, "\n")
-			ui.List(c, nil, len(lines), func(i int) {
-				ui.Row(c).Key(i).Padding(0, 14).Gap(10).AlignItems(ui.Baseline).Children(func() {
-					ui.Text(c, fmt.Sprintf("%4d", i+1)).Font("SF Mono").FontSize(10).
-						TextColor(p.Faint).Width(38)
-					ui.Text(c, lines[i]).Font("SF Mono").FontSize(12).TextColor(p.Ink)
-				})
-			}).Grow(1)
+			editor.View(c, a.previewEditor()).Grow(1).ReadOnly(true)
 			ui.Row(c).Height(26).Padding(0, 14).AlignItems(ui.Center).Children(func() {
 				detail := fmt.Sprintf("%d 行 · %d 字节", a.preview.Lines, a.preview.Bytes)
 				if a.preview.Truncated {

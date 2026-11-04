@@ -69,9 +69,9 @@ go run ./cmd/render                           # 渲染 /tmp/codebay-go-*.png 自
 - 三栏布局、项目/会话索引、六个 Agent 的启动与恢复、会话扫描
 - 终端：libghostty-vt（滚动回看、选区、⌘F 搜索、Kitty 键鼠、剪贴板、主题、连字）
 - 标签条、⌘1-9 切换、退出横幅、会话页脚
-- 阅读列：文件预览、Git 补丁
+- 阅读列：代码编辑器预览（语法高亮 + 行号，⌘+click 终端里的路径直达）、Git 补丁
 - Git：变更列表、暂存全部、提交、✨ AI 提交信息；工作树增删清理；分支列表/检出/新建/删除/快进/Fetch，破坏性操走 Plan→Impact→Apply
-- ⌘K 命令面板、项目右键菜单、添加项目
+- ⌘K 命令面板、项目右键菜单、添加项目、会话归档（右键）
 - 设置 8 页（写回同一份 settings.json）
 - 悬浮窗（⌥Space，Mirror 第二视图）、托盘、菜单、通知、深链、关窗进托盘
 - 文件图标（vscode-icons）+ Agent 图标；标题里的等待状态进标签与窗口标题
@@ -80,8 +80,8 @@ go run ./cmd/render                           # 渲染 /tmp/codebay-go-*.png 自
 ## 还没做
 
 - 英文界面与 i18n（当前只有中文）。
+- 自定义 Agent / 插件安装流水线（核心层的 `agentadapters.Custom` 与扫描已支持，缺 UI）。
+- CSV / 图片预览、AI 改写首条提示、工作树组（多仓一条分支）。
 - 标签持久化（terminal-tabs.json 未接）。
-- Git 行级暂存/丢弃、diff 内联操作。
-- AI key 的录入（`internal/ai` 没有写 key 的 API，设置页只显示状态）。
-- 单实例锁（Windows/Linux 深链转发）、Windows/Linux 真机冒烟与 CI。
+- Windows/Linux 真机冒烟（CI 文件已写好，本机只验证了 macOS）。
 - 远端/浏览器客户端（旧的 ipc/websocket 代码仍在仓库里，未接）。

@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/files"
@@ -78,6 +79,8 @@ type App struct {
 	previewPath string
 	preview     files.Text
 	previewErr  string
+	reader      *editor.State
+	readerPath  string
 
 	// Diff reader.
 	diff      *gitdiff.Patch
@@ -156,6 +159,7 @@ func (a *App) terminalOptions() terminal.Options {
 		LineHeight: float32(settingsFloat(v, 1.2, "terminal", "lineHeight")),
 	}
 	opts := terminal.Options{Font: font}
+	opts.OpenLink = a.openTerminalLink
 	opts.OnSearch = func(status terminal.SearchStatus) {
 		a.post(func() {
 			if status.Text == "" {
@@ -295,6 +299,31 @@ func (a *App) project(id string) (projects.Project, bool) {
 		}
 	}
 	return projects.Project{}, false
+}
+
+// archiveSession hides a conversation from the rail for good: the index keeps
+// the row out of the next scan too.
+func (a *App) archiveSession(project projects.Project, session agentsession.AgentSession) {
+	if a.index == nil {
+		return
+	}
+	index := a.index
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		err := index.Archive(ctx, session, time.Now())
+		list, loadErr := index.Load(ctx, project.ID, nil, 400)
+		a.post(func() {
+			if err != nil {
+				a.err = "归档失败：" + err.Error()
+				return
+			}
+			if loadErr == nil {
+				a.sessions[project.ID] = list
+			}
+			a.status = "已归档"
+		})
+	}()
 }
 
 // openSession resumes an indexed conversation in a new tab.
@@ -462,6 +491,48 @@ func (a *App) OpenFirstFileForRender() bool {
 
 // OpenShellForRender opens a shell tab, for the headless render harness.
 func (a *App) OpenShellForRender(dir string) { a.openShell(dir) }
+
+// openTerminalLink opens a path printed in the terminal in the reader; URLs and
+// paths outside the project go to the system.
+func (a *App) openTerminalLink(link string) bool {
+	project, ok := a.project(a.activeProject)
+	if !ok {
+		return false
+	}
+	path := stripLineAndColumn(link)
+	if path == "" {
+		return false
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(project.Path, path)
+	}
+	relative, err := filepath.Rel(project.Path, path)
+	if err != nil || strings.HasPrefix(relative, "..") {
+		return false
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	a.post(func() { a.openPreview(project.ID, relative) })
+	return true
+}
+
+// stripLineAndColumn removes the ":12:3" suffix editors and shell tools print.
+func stripLineAndColumn(link string) string {
+	if !strings.Contains(link, ":") {
+		return link
+	}
+	parts := strings.Split(link, ":")
+	for len(parts) > 1 {
+		last := parts[len(parts)-1]
+		if last == "" || strings.Trim(last, "0123456789") != "" {
+			break
+		}
+		parts = parts[:len(parts)-1]
+	}
+	return strings.Join(parts, ":")
+}
 
 // tabShortcuts selects a tab by number, as every tabbed app does.
 func (a *App) tabShortcuts(c *ui.Context) {

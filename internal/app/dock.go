@@ -66,9 +66,9 @@ func (a *App) dockSt() *dockUI {
 // dockView is the right column: a face switcher and the face it shows.
 func (a *App) dockView(c *ui.Context) {
 	p := a.palette
-	ui.Column(c).Width(dockWidth).Shrink(0).FillHeight().Background(p.Canvas).
-		Padding(8).Gap(8).Children(func() {
-		ui.Row(c).Gap(2).Children(func() {
+	a.card(ui.Column(c), p.Surface).Width(dockWidth).Shrink(0).
+		Padding(0, 10, 10, 10).Gap(8).Children(func() {
+		ui.Row(c).Height(topBarHeight).Gap(2).AlignItems(ui.Center).Children(func() {
 			for i, name := range dockFaces {
 				pill := ui.Button(c, name).FontSize(10).Padding(0, 2).Grow(1).MinWidth(0).Height(controlSize)
 				if i == a.dockFace {

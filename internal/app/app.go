@@ -608,9 +608,10 @@ func (a *App) View(c *ui.Context) {
 		a.paletteOpen = !a.paletteOpen
 		a.paletteIndex = 0
 	}
-	ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-		a.railView(c)
-		ui.Column(c).Grow(1).MinWidth(0).Background(a.palette.Surface).Children(func() {
+	ui.Row(c).Fill().Background(a.palette.Canvas).Padding(cardInset).Gap(cardGap).
+		AlignItems(ui.Stretch).Children(func() {
+		a.railCard(c)
+		a.card(ui.Column(c), a.palette.Surface).Grow(1).MinWidth(0).Children(func() {
 			a.terminalView(c)
 		})
 		a.dockView(c)

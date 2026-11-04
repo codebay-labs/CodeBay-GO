@@ -13,15 +13,21 @@ import (
 
 const sessionsShown = 12
 
-// railView is the left column: projects, their sessions, and the bottom bar.
-func (a *App) railView(c *ui.Context) {
+// card is the shell every column wears: a raised rounded panel on the canvas.
+func (a *App) card(e ui.Element, fill ui.Color) ui.Element {
+	return e.FillHeight().Radius(cardRadius).Background(fill).
+		Border(1, a.palette.Hairline).
+		Shadow(0, 1, 4, 0, hexaAlpha(ui.RGB(0, 0, 0), 0.06))
+}
+
+// railCard is the left card: the project rail with its actions and footer.
+func (a *App) railCard(c *ui.Context) {
 	p := a.palette
-	ui.Column(c).Width(a.railWidth).Shrink(0).FillHeight().
-		Background(p.Rail).BorderEndWidth(1).BorderColor(p.Separator).Children(func() {
-		a.railHeader(c)
-		ui.Text(c, "项目").FontSize(10).LetterSpacing(0.6).TextColor(p.Faint).
-			Padding(14, 12, 4, 12)
-		ui.Scroll(c).Grow(1).Padding(6, 6).Gap(1).Children(func() {
+	a.card(ui.Column(c), p.Rail).Width(a.railWidth).Shrink(0).Children(func() {
+		a.railLightsRow(c)
+		a.railNavigation(c)
+		a.railSectionHeader(c)
+		ui.Scroll(c).Grow(1).Padding(6, 8).Gap(1).Children(func() {
 			for _, project := range a.projectList {
 				a.projectRow(c, project)
 			}
@@ -33,12 +39,12 @@ func (a *App) railView(c *ui.Context) {
 	})
 }
 
-func (a *App) railHeader(c *ui.Context) {
-	p := a.palette
-	ui.Row(c).Height(lightsRowHeight).Padding(0, 12).AlignItems(ui.Center).Gap(8).Children(func() {
-		ui.Text(c, "CodeBay").FontSize(15).Bold().TextColor(p.Ink).Grow(1)
-		plus := ui.Button(c, "+").Label("新建会话").Width(bottomButtonSize).Height(bottomButtonSize)
-		if plus.Clicked() {
+// railLightsRow leaves the traffic lights their band and puts the rail's own
+// control at the trailing edge.
+func (a *App) railLightsRow(c *ui.Context) {
+	ui.Row(c).Height(lightsRowHeight).Padding(0, 12).AlignItems(ui.Center).Children(func() {
+		ui.Spacer(c)
+		if ui.Button(c, "＋").Width(toolButtonSize).Height(toolButtonSize).Label("新建会话").Clicked() {
 			if pr, ok := a.project(a.activeProject); ok {
 				a.newSession(pr, "")
 			}
@@ -46,11 +52,53 @@ func (a *App) railHeader(c *ui.Context) {
 	})
 }
 
+// railNavigation is the two actions under the lights: new session and search.
+func (a *App) railNavigation(c *ui.Context) {
+	p := a.palette
+	navRow := func(glyph, label, hint string, run func()) {
+		row := ui.Row(c).Height(navRowHeight).Padding(0, 12).Gap(iconTextGap + 2).
+			Radius(itemRadius).AlignItems(ui.Center)
+		if row.Hovered() {
+			row.Background(p.Hover)
+		}
+		row.Children(func() {
+			ui.Text(c, glyph).FontSize(14).TextColor(p.Muted).Width(18).TextAlign(ui.Center)
+			ui.Text(c, label).FontSize(13).TextColor(p.Ink).Grow(1)
+			if hint != "" {
+				ui.Text(c, hint).FontSize(11).TextColor(p.Faint)
+			}
+		})
+		if row.Clicked() {
+			run()
+		}
+	}
+	navRow("＋", "新建会话", "", func() {
+		if pr, ok := a.project(a.activeProject); ok {
+			a.newSession(pr, "")
+		}
+	})
+	navRow("⌕", "搜索", "⌘K", func() {
+		a.paletteOpen = true
+		a.paletteIndex = 0
+	})
+}
+
+// railSectionHeader names the list; the count is the only badge the rail has.
+func (a *App) railSectionHeader(c *ui.Context) {
+	p := a.palette
+	ui.Row(c).Height(railSectionHeight).Padding(14, 12, 4, 12).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, "项目").FontSize(10).LetterSpacing(0.6).TextColor(p.Faint).Grow(1)
+		if len(a.projectList) > 0 {
+			ui.Text(c, fmt.Sprint(len(a.projectList))).FontSize(10).TextColor(p.Faint)
+		}
+	})
+}
+
 func (a *App) projectRow(c *ui.Context, project projects.Project) {
 	p := a.palette
 	open := a.expanded[project.ID]
-	row := ui.Row(c.Key("p:"+project.ID)).Height(navRowHeight).Padding(0, 10).Gap(iconTextGap).
-		AlignItems(ui.Center).Radius(rowRadius)
+	row := ui.Row(c.Key("p:"+project.ID)).Height(projectRowHeight).Padding(0, 8).Gap(8).
+		AlignItems(ui.Center).Radius(itemRadius)
 	switch {
 	case project.ID == a.activeProject:
 		row.Background(p.Selection)
@@ -59,23 +107,20 @@ func (a *App) projectRow(c *ui.Context, project projects.Project) {
 	}
 	row.Children(func() {
 		ui.Text(c, "›").FontSize(11).TextColor(p.Faint).Width(8)
-		ui.Box(c).Width(iconSlot).Height(iconSlot).Center().Children(func() {
-			if folder := FileIcon(project.Path, true, false, p.Dark); folder != nil {
-				ui.Icon(c, folder).Size(15, 15).TextColor(p.Muted)
-			} else {
-				ui.Text(c, strings.ToUpper(firstRune(project.Name))).FontSize(10).Bold().TextColor(p.Muted)
-			}
-		})
+		if folder := FileIcon(project.Path, true, open, p.Dark); folder != nil {
+			ui.Icon(c, folder).Size(iconSize, iconSize).TextColor(p.Muted)
+		} else {
+			ui.Box(c).Width(iconSlot).Height(iconSlot)
+		}
 		ui.Text(c, project.Name).FontSize(13).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
-		count := len(a.sessions[project.ID])
-		if count > 0 {
-			ui.Text(c, fmt.Sprint(count)).FontSize(10).TextColor(p.Faint)
+		if branch := a.branchOfProject(project); branch != "" {
+			ui.Text(c, branch).Font("SF Mono").FontSize(10.5).TextColor(p.Faint).MaxLines(1)
 		}
 	})
+	row.ContextMenu(func(m *ui.Menu) { a.projectRowMenu(row, project) })
 	if row.Clicked() {
 		a.toggleProject(project.ID)
 	}
-	a.projectRowMenu(row, project)
 	if open {
 		a.sessionRows(c, project)
 	}
@@ -85,14 +130,14 @@ func (a *App) sessionRows(c *ui.Context, project projects.Project) {
 	p := a.palette
 	list := a.sessionsOf(project.ID)
 	if a.loading[project.ID] && list == nil {
-		ui.Row(c).Height(sessionRowHeight).PaddingStart(sessionIndent + 20).Children(func() {
+		ui.Row(c).Height(sessionRowHeight).PaddingStart(sessionIndent + 22).Children(func() {
 			ui.Text(c, "读取会话…").FontSize(11).TextColor(p.Faint)
 		})
 		return
 	}
 	if len(list) == 0 {
-		ui.Row(c).Height(sessionRowHeight).PaddingStart(sessionIndent + 20).Children(func() {
-			ui.Text(c, "没有记录。点 + 新开一个。").FontSize(11).TextColor(p.Faint)
+		ui.Row(c).Height(sessionRowHeight).PaddingStart(sessionIndent + 22).Children(func() {
+			ui.Text(c, "没有记录。点 ＋ 新开一个。").FontSize(11).TextColor(p.Faint)
 		})
 		return
 	}
@@ -104,7 +149,7 @@ func (a *App) sessionRows(c *ui.Context, project projects.Project) {
 		a.sessionRow(c, project, session)
 	}
 	if len(list) > sessionsShown {
-		more := ui.Row(c).Height(sessionRowHeight - 6).PaddingStart(sessionIndent + 20)
+		more := ui.Row(c).Height(sessionRowHeight - 6).PaddingStart(sessionIndent + 22)
 		more.Children(func() {
 			ui.Text(c, fmt.Sprintf("更多 %d 条", len(list)-sessionsShown)).FontSize(11).TextColor(p.Brand)
 		})
@@ -118,7 +163,7 @@ func (a *App) sessionRow(c *ui.Context, project projects.Project, session agents
 		title = "（无标题会话）"
 	}
 	row := ui.Row(c.Key("s:" + session.StableIdentity())).Height(sessionRowHeight).
-		PaddingStart(sessionIndent + 20).PaddingEnd(10).Gap(8).AlignItems(ui.Center).Radius(rowRadius)
+		PaddingStart(sessionIndent + 22).PaddingEnd(10).Gap(8).AlignItems(ui.Center).Radius(itemRadius)
 	if row.Hovered() {
 		row.Background(p.Hover)
 	}
@@ -140,22 +185,29 @@ func (a *App) sessionRow(c *ui.Context, project projects.Project, session agents
 	}
 }
 
+// railFooter is the rail's own bottom bar: settings on the left, appearance on
+// the right.
 func (a *App) railFooter(c *ui.Context) {
 	p := a.palette
-	ui.Box(c).Height(1).Background(p.Separator)
-	ui.Row(c).Height(bottomBarHeight).Padding(0, 10).Gap(4).AlignItems(ui.Center).Children(func() {
+	ui.Box(c).Height(1).Background(p.Hairline)
+	ui.Row(c).Height(bottomBarHeight+8).Padding(0, 10).Gap(4).AlignItems(ui.Center).Children(func() {
 		if ui.Button(c, "⚙").Width(bottomButtonSize).Height(bottomButtonSize).Label("设置").Clicked() {
 			a.settingsOpen = true
 		}
-		if ui.Button(c, "◐").Width(bottomButtonSize).Height(bottomButtonSize).Label("切换外观").Clicked() {
-			if a.palette.Dark {
-				a.palette = Light()
-			} else {
-				a.palette = Dark()
-			}
+		settings := ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(0, 4)
+		if settings.Hovered() {
+			settings.Background(p.Hover)
 		}
-		a.railFooterActions(c)
-		ui.Text(c, fmt.Sprintf("%d 个项目", len(a.projectList))).FontSize(10).TextColor(p.Faint).Grow(1)
+		settings.Children(func() {
+			ui.Text(c, "设置").FontSize(12).TextColor(p.Muted)
+		})
+		if settings.Clicked() {
+			a.settingsOpen = true
+		}
+		ui.Spacer(c)
+		if ui.Button(c, "☾").Width(bottomButtonSize).Height(bottomButtonSize).Label("切换外观").Clicked() {
+			a.toggleAppearance()
+		}
 	})
 }
 
@@ -193,11 +245,11 @@ func relative(t time.Time) string {
 	case d < time.Minute:
 		return "刚刚"
 	case d < time.Hour:
-		return fmt.Sprintf("%d 分钟", int(d.Minutes()))
+		return fmt.Sprintf("%d 分钟前", int(d.Minutes()))
 	case d < 24*time.Hour:
-		return fmt.Sprintf("%d 小时", int(d.Hours()))
+		return fmt.Sprintf("%d 小时前", int(d.Hours()))
 	case d < 7*24*time.Hour:
-		return fmt.Sprintf("%d 天", int(d.Hours()/24))
+		return fmt.Sprintf("%d 天前", int(d.Hours()/24))
 	}
 	return t.Format("1月2日")
 }

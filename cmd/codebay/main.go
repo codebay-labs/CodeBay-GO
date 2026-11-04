@@ -35,10 +35,15 @@ func main() {
 	mygo.App.SetName("CodeBay")
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:   "CodeBay",
-			Width:   1280,
-			Height:  820,
-			Content: ui.View(state.View),
+			Title:                "CodeBay",
+			Width:                1280,
+			Height:               820,
+			MinWidth:             900,
+			MinHeight:            600,
+			TitleBarStyle:        mygo.TitleBarHidden,
+			TrafficLightPosition: &mygo.Point{X: 21, Y: 21},
+			TitleBarHeight:       40,
+			Content:              ui.View(state.View),
 		})
 		state.Attach(win)
 		state.SetupPlatform()

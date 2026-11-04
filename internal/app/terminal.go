@@ -146,7 +146,7 @@ func (a *App) tabStrip(c *ui.Context) {
 				}
 			})
 		})
-		a.toggleButton(c, "sidebar", "切换左栏", a.railCollapsed, func() { a.railCollapsed = !a.railCollapsed })
+		a.toggleButton(c, "sidebar", "切换左栏", !a.railCollapsed, func() { a.railCollapsed = !a.railCollapsed })
 		a.iconButton(c, "plus", "新建标签", func() {
 			if pr, ok := a.project(a.activeProject); ok {
 				a.newSession(pr, "")
@@ -159,7 +159,7 @@ func (a *App) tabStrip(c *ui.Context) {
 				a.status = "正在重新扫描 " + pr.Name
 			}
 		})
-		a.toggleButton(c, "panels", "切换右栏", a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
+		a.toggleButton(c, "panels", "切换右栏", !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
 	})
 }
 
@@ -185,11 +185,20 @@ func (a *App) tabItem(c *ui.Context, tab *Tab, number int) {
 			title = tab.AgentName
 		}
 		ui.Text(c, fmt.Sprintf("%s %d", title, number)).FontSize(12).TextColor(p.Ink).Grow(1).Ellipsis("…")
-		if svg := Chrome("x"); svg != nil {
-			ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
+		close := ui.Row(c).Width(16).Height(16).Radius(4).Shrink(0).Label("关闭标签")
+		if close.Hovered() {
+			close.Background(p.Hover)
 		}
-		// The close mark is a text element; hit testing via a small button is
-		// cheaper than a custom widget for now.
+		close.Children(func() {
+			ui.Box(c).Width(16).Height(16).Center().Children(func() {
+				if svg := Chrome("x"); svg != nil {
+					ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
+				}
+			})
+		})
+		if close.Clicked() {
+			a.closeTab(tab.ID)
+		}
 	})
 	if row.Clicked() {
 		a.activeTab = tab.ID

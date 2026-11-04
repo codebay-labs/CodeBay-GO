@@ -640,11 +640,15 @@ func (a *App) View(c *ui.Context) {
 	}
 	ui.Row(c).Fill().Background(a.palette.Canvas).Padding(cardInset).Gap(cardGap).
 		AlignItems(ui.Stretch).Children(func() {
-		a.railCard(c)
+		if !a.railCollapsed {
+			a.railCard(c)
+		}
 		a.card(ui.Column(c), a.palette.Surface).Grow(1).MinWidth(0).Children(func() {
 			a.terminalView(c)
 		})
-		a.dockView(c)
+		if !a.dockCollapsed {
+			a.dockView(c)
+		}
 	})
 	a.settingsOverlay(c)
 	a.paletteOverlay(c)

@@ -48,6 +48,13 @@ func main() {
 	state.OpenPaletteForRender()
 	time.Sleep(700 * time.Millisecond)
 	write("/tmp/codebay-go-palette.png", ui.Render(state.View, 1280, 820, 2))
+	// The dock's grouped worktrees, on a project that has a group.
+	if state.SelectProjectForRender("keban") {
+		state.ClosePaletteForRender()
+		state.SetDockFaceForRender(0)
+		time.Sleep(2500 * time.Millisecond)
+		write("/tmp/codebay-go-groups.png", ui.Render(state.View, 1280, 820, 2))
+	}
 	state.ForceDarkForRender()
 	time.Sleep(400 * time.Millisecond)
 	write("/tmp/codebay-go-dark.png", ui.Render(state.View, 1280, 820, 2))

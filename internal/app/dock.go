@@ -31,6 +31,7 @@ var dockFaceIcons = []string{
 type dockUI struct {
 	worktreeOpen     bool
 	worktreeTreeOpen bool
+	worktreeGroups   map[string]bool
 	worktreeName     string
 	worktreeBranch   string
 	branchOpen       bool

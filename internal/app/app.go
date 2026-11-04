@@ -465,6 +465,19 @@ func (a *App) ForceDarkForRender() {
 	a.palette = Dark()
 }
 
+// SelectProjectForRender focuses a project by name, for the headless harness.
+func (a *App) SelectProjectForRender(name string) bool {
+	for _, pr := range a.projectList {
+		if pr.Name == name {
+			a.activeProject = pr.ID
+			a.expanded[pr.ID] = true
+			a.loadSessions(pr.ID)
+			return true
+		}
+	}
+	return false
+}
+
 // OpenFileForRender opens one project file in the reader, for the headless harness.
 func (a *App) OpenFileForRender(path string) { a.openPreview(a.activeProject, path) }
 

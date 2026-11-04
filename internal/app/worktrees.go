@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -91,75 +92,147 @@ func (a *App) worktreeGroup(c *ui.Context, project projects.Project, data *panel
 	}
 }
 
-// worktreeRows draws the project directory first, then every other worktree.
+// worktreeRows draws the project directory, then the worktrees of the project,
+// with the checkouts that share a group directory folded under one row.
 func (a *App) worktreeRows(c *ui.Context, project projects.Project, data *panelData) {
 	p := a.palette
+	st := a.dockSt()
 	branchAt := make(map[string]string, len(data.worktrees))
 	for _, worktree := range data.worktrees {
 		if worktree.Path != "" {
 			branchAt[filepath.Clean(worktree.Path)] = worktree.Branch
 		}
 	}
-	paths := []string{project.Path}
-	for _, worktree := range data.worktrees {
-		path := filepath.Clean(worktree.Path)
-		if worktree.Path != "" && path != filepath.Clean(project.Path) {
-			paths = append(paths, worktree.Path)
-		}
+	selected := filepath.Clean(a.activeWorkspace)
+	if selected == "" || selected == "." {
+		selected = filepath.Clean(project.Path)
 	}
-	selected := a.activeWorkspace
-	if selected == "" {
-		selected = project.Path
-	}
+	root := filepath.Clean(project.Path)
+
+	// Group membership is the directory a checkout lives in, as the original
+	// reads it: two or more checkouts under one directory are one group.
+	grouped := map[string][]string{}
+	singles := []string{}
 	seen := map[string]bool{}
-	for _, rawPath := range paths {
-		path := filepath.Clean(rawPath)
-		if seen[path] {
+	for _, worktree := range data.worktrees {
+		if worktree.Path == "" {
+			continue
+		}
+		path := filepath.Clean(worktree.Path)
+		if path == root || seen[path] {
 			continue
 		}
 		seen[path] = true
-		current := path == filepath.Clean(selected)
-		isMain := path == filepath.Clean(project.Path)
-		branch := branchAt[path]
+		if parent := filepath.Dir(path); parent != filepath.Dir(root) {
+			grouped[parent] = append(grouped[parent], path)
+		} else {
+			singles = append(singles, path)
+		}
+	}
+	for parent, paths := range grouped {
+		if len(paths) < 2 {
+			singles = append(singles, paths...)
+			delete(grouped, parent)
+		}
+	}
+	sort.Slice(singles, func(i, j int) bool { return singles[i] < singles[j] })
 
-		row := ui.Row(c).Key("wt:"+path).Height(dockRowHeight).Padding(0, 6).Gap(6).
+	parents := make([]string, 0, len(grouped))
+	for parent := range grouped {
+		parents = append(parents, parent)
+	}
+	sort.Strings(parents)
+
+	a.worktreeRow(c, project, root, branchAt[root], selected, true)
+	for _, path := range singles {
+		a.worktreeRow(c, project, path, branchAt[path], selected, false)
+	}
+	for _, parent := range parents {
+		paths := grouped[parent]
+		sort.Strings(paths)
+		name := filepath.Base(parent)
+		opened := st.worktreeGroups[parent]
+		row := ui.Row(c).Key("wtg:"+parent).Height(dockRowHeight).Padding(0, 6).Gap(6).
 			Radius(rowRadius).AlignItems(ui.Center)
-		switch {
-		case current:
-			row.Background(p.Selection)
-		case row.Hovered():
+		if row.Hovered() {
 			row.Background(p.Hover)
 		}
 		row.Children(func() {
-			if icon := FileIcon(path, true, false, p.Dark); icon != nil {
-				ui.Icon(c, icon).Size(14, 14).TextColor(p.Muted)
+			arrow := "chevron-right"
+			if opened {
+				arrow = "chevron-down"
 			}
-			ui.Text(c, filepath.Base(path)).FontSize(12).TextColor(p.Ink).Grow(1).
-				MaxLines(1).Ellipsis("…")
-			if branch != "" {
-				if svg := Chrome("git-branch"); svg != nil {
-					ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
-				}
-				ui.Text(c, branch).FontSize(10).TextColor(p.Faint).MaxLines(1)
+			if svg := Chrome(arrow); svg != nil {
+				ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
 			}
-			if current {
-				ui.Text(c, "当前").FontSize(9).TextColor(p.Green)
+			if svg := Chrome("stack"); svg != nil {
+				ui.Icon(c, svg).Size(13, 13).TextColor(p.Muted)
 			}
+			ui.Text(c, name).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+			ui.Text(c, fmt.Sprintf("%d 个仓库", len(paths))).FontSize(10).TextColor(p.Faint)
 		})
 		if row.Clicked() {
-			a.activeWorkspace = path
+			if st.worktreeGroups == nil {
+				st.worktreeGroups = map[string]bool{}
+			}
+			st.worktreeGroups[parent] = !opened
 		}
-		if !isMain {
-			row.PopoverMenu(func(m *ui.Menu) {
-				if m.Item("删除工作树…").Chosen() {
-					a.askRemoveWorktree(project, path)
-				}
-			})
+		if opened {
+			for _, path := range paths {
+				a.worktreeRow(c, project, path, branchAt[path], selected, false)
+			}
 		}
 	}
 }
 
-// newWorktreeDialog asks for the directory name and the branch to check out.
+// worktreeRow is one checkout: its folder, name, branch and whether the session
+// would start there.
+func (a *App) worktreeRow(c *ui.Context, project projects.Project, path, branch, selected string, isMain bool) {
+	p := a.palette
+	current := path == selected
+	row := ui.Row(c).Key("wt:"+path).Height(dockRowHeight).Padding(0, 6).Gap(6).
+		Radius(rowRadius).AlignItems(ui.Center)
+	switch {
+	case current:
+		row.Background(p.Selection)
+	case row.Hovered():
+		row.Background(p.Hover)
+	}
+	name := filepath.Base(path)
+	row.Children(func() {
+		if icon := FileIcon(path, true, false, p.Dark); icon != nil {
+			ui.Icon(c, icon).Size(14, 14).TextColor(p.Muted)
+		} else if svg := Chrome("folder"); svg != nil {
+			ui.Icon(c, svg).Size(14, 14).TextColor(p.Muted)
+		}
+		if isMain {
+			ui.Text(c, name+"（主工作区）").FontSize(12).TextColor(p.Ink).Grow(1).
+				MaxLines(1).Ellipsis("…")
+		} else {
+			ui.Text(c, name).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+		}
+		if branch != "" {
+			if svg := Chrome("git-branch"); svg != nil {
+				ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
+			}
+			ui.Text(c, branch).FontSize(10).TextColor(p.Faint).MaxLines(1)
+		}
+		if current {
+			ui.Text(c, "当前").FontSize(9).TextColor(p.Green)
+		}
+	})
+	if row.Clicked() {
+		a.activeWorkspace = path
+	}
+	if !isMain {
+		row.PopoverMenu(func(m *ui.Menu) {
+			if m.Item("删除工作树…").Chosen() {
+				a.askRemoveWorktree(project, path)
+			}
+		})
+	}
+}
+
 func (a *App) newWorktreeDialog(c *ui.Context) {
 	st := a.dockSt()
 	if !st.worktreeOpen {

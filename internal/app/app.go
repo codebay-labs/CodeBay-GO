@@ -84,11 +84,12 @@ type App struct {
 	paletteState any
 
 	// Reader workstream: the file preview shown instead of the terminal.
-	previewPath string
-	preview     files.Text
-	previewErr  string
-	reader      *editor.State
-	readerPath  string
+	previewPath  string
+	preview      files.Text
+	previewErr   string
+	previewImage ui.ImageSource
+	reader       *editor.State
+	readerPath   string
 
 	// Diff reader.
 	diff      *gitdiff.Patch
@@ -446,6 +447,9 @@ func (a *App) ExpandForRender(name string) bool {
 
 // SetDockFaceForRender picks a dock face, for the headless harness.
 func (a *App) SetDockFaceForRender(face int) { a.dockFace = face }
+
+// OpenFileForRender opens one project file in the reader, for the headless harness.
+func (a *App) OpenFileForRender(path string) { a.openPreview(a.activeProject, path) }
 
 // OpenFindForRender shows the terminal find bar, for the headless harness.
 func (a *App) OpenFindForRender(query string) {

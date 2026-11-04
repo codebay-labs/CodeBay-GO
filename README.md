@@ -69,7 +69,7 @@ go run ./cmd/render                           # 渲染 /tmp/codebay-go-*.png 自
 - 三栏布局、项目/会话索引、六个 Agent 的启动与恢复、会话扫描
 - 终端：libghostty-vt（滚动回看、选区、⌘F 搜索、Kitty 键鼠、剪贴板、主题、连字）
 - 标签条、⌘1-9 切换、退出横幅、会话页脚
-- 阅读列：代码编辑器预览（语法高亮 + 行号，⌘+click 终端里的路径直达）、Git 补丁
+- 阅读列：代码编辑器预览（语法高亮 + 行号，⌘+click 终端里的路径直达）、图片预览（png/jpg/gif/webp/svg）、CSV/TSV 表格、Git 补丁
 - Git：变更列表、暂存全部、提交、✨ AI 提交信息；工作树增删清理；分支列表/检出/新建/删除/快进/Fetch，破坏性操走 Plan→Impact→Apply
 - ⌘K 命令面板、项目右键菜单、添加项目、会话归档（右键）
 - AI：✨ 生成提交信息、composer 的 ✨ 改写首条提示（同一套 OpenAI 兼容设置）
@@ -83,7 +83,7 @@ go run ./cmd/render                           # 渲染 /tmp/codebay-go-*.png 自
 ## 还没做
 
 - 英文界面与 i18n（当前只有中文）。
-- CSV / 图片预览、工作树组（多仓一条分支）。
+- 工作树组（多仓一条分支）。
 - 标签持久化（terminal-tabs.json 未接）。
 - Windows/Linux 真机冒烟（CI 文件已写好，本机只验证了 macOS）。
 - 远端/浏览器客户端（旧的 ipc/websocket 代码仍在仓库里，未接）。

@@ -80,7 +80,7 @@ func (a *App) settingsPanel(c *ui.Context) {
 				a.settingsOpen = false
 			}
 		})
-		ui.Box(c).Height(1).Background(p.Separator)
+		ui.Box(c).Height(0.5).Background(p.Separator)
 		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 			a.settingsNav(c)
 			ui.Box(c).Width(1).Background(p.Separator)
@@ -103,7 +103,7 @@ func (a *App) settingsNav(c *ui.Context) {
 	p := a.palette
 	ui.Column(c).Width(settingsNavWidth).Shrink(0).Padding(8, 8).Gap(1).Children(func() {
 		for i, page := range settingsPages {
-			row := ui.Row(c).Height(navRowHeight-4).Padding(0, 10).Radius(rowRadius).AlignItems(ui.Center)
+			row := ui.Row(c).Height(toolButtonSize).Padding(0, 10).Radius(rowRadius).AlignItems(ui.Center)
 			switch {
 			case i == a.settingsPage:
 				row.Background(p.Selection)
@@ -111,7 +111,7 @@ func (a *App) settingsNav(c *ui.Context) {
 				row.Background(p.Hover)
 			}
 			row.Children(func() {
-				ui.Text(c, page.title).FontSize(13).TextColor(p.Ink).Grow(1)
+				ui.Text(c, page.title).FontSize(12.5).TextColor(p.Ink).Grow(1)
 			})
 			if row.Clicked() {
 				a.settingsPage = i

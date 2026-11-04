@@ -141,6 +141,13 @@ func (a *App) tabStrip(c *ui.Context) {
 				}
 			})
 		})
+		if ui.Button(c, "⟳").Width(toolButtonSize).Height(toolButtonSize).Label("重新扫描会话").Clicked() {
+			if pr, ok := a.project(a.activeProject); ok {
+				a.scanProject(pr)
+				a.loadSessions(pr.ID)
+				a.status = "正在重新扫描 " + pr.Name
+			}
+		}
 		if ui.Button(c, "＋").Width(toolButtonSize).Height(toolButtonSize).Label("新建标签").Clicked() {
 			if pr, ok := a.project(a.activeProject); ok {
 				a.newSession(pr, "")

@@ -92,31 +92,16 @@ func (a *App) railSectionHeader(c *ui.Context) {
 	p := a.palette
 	ui.Row(c).Height(railSectionHeight).Padding(14, 12, 4, 12).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, "项目").FontSize(10).LetterSpacing(0.6).TextColor(p.Faint).Grow(1)
-		if svg := Chrome("folder-plus"); svg != nil {
-			plus := ui.Button(c, "").Width(22).Height(22).Radius(6).Border(0, p.Hover).Label("添加项目")
-			if plus.Hovered() {
-				plus.Background(p.Hover)
+		a.chromeButton(c, "folder-plus", 22, "添加项目", false, func() { a.pickProject() })
+		more := a.chromeButton(c, "ellipsis", 22, "更多", false, nil)
+		more.PopoverMenuButton(func(m *ui.Menu) {
+			if m.Item("重新扫描全部项目").Chosen() {
+				a.rescan()
 			}
-			plus.Children(func() { ui.Icon(c, svg).Size(14, 14).TextColor(p.Faint) })
-			if plus.Clicked() {
+			if m.Item("添加项目…").Chosen() {
 				a.pickProject()
 			}
-		}
-		if svg := Chrome("ellipsis"); svg != nil {
-			more := ui.Button(c, "").Width(22).Height(22).Radius(6).Border(0, p.Hover).Label("更多")
-			if more.Hovered() {
-				more.Background(p.Hover)
-			}
-			more.Children(func() { ui.Icon(c, svg).Size(14, 14).TextColor(p.Faint) })
-			more.PopoverMenuButton(func(m *ui.Menu) {
-				if m.Item("重新扫描全部项目").Chosen() {
-					a.rescan()
-				}
-				if m.Item("添加项目…").Chosen() {
-					a.pickProject()
-				}
-			})
-		}
+		})
 	})
 }
 
@@ -216,17 +201,9 @@ func (a *App) sessionRow(c *ui.Context, project projects.Project, session agents
 func (a *App) railFooter(c *ui.Context) {
 	p := a.palette
 	ui.Box(c).Height(1).Background(p.Hairline)
-	ui.Row(c).Height(bottomBarHeight+8).Padding(0, 10).Gap(4).AlignItems(ui.Center).Children(func() {
-		gear := ui.Button(c, "").Width(bottomButtonSize).Height(bottomButtonSize).Label("设置")
-		gear.Children(func() {
-			if svg := Chrome("gear"); svg != nil {
-				ui.Icon(c, svg).Size(15, 15).TextColor(p.Muted)
-			}
-		})
-		if gear.Clicked() {
-			a.settingsOpen = true
-		}
-		settings := ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(0, 4)
+	ui.Row(c).Height(bottomBarHeight+10).Padding(0, 12).Gap(4).AlignItems(ui.Center).Children(func() {
+		a.chromeButton(c, "gear", 26, "设置", false, func() { a.settingsOpen = true })
+		settings := ui.Row(c).Height(26).Padding(0, 6).Radius(6).Gap(6).AlignItems(ui.Center)
 		if settings.Hovered() {
 			settings.Background(p.Hover)
 		}
@@ -236,22 +213,14 @@ func (a *App) railFooter(c *ui.Context) {
 		if settings.Clicked() {
 			a.settingsOpen = true
 		}
-		a.railFooterActions(c)
 		ui.Spacer(c)
-		appearanceIcon := "moon"
-		if a.palette.Dark {
-			appearanceIcon = "sun"
+		appearance := "moon"
+		if p.Dark {
+			appearance = "sun"
 		}
-		appearance := ui.Button(c, "").Width(bottomButtonSize).Height(bottomButtonSize).Label("切换外观")
-		appearance.Children(func() {
-			if svg := Chrome(appearanceIcon); svg != nil {
-				ui.Icon(c, svg).Size(15, 15).TextColor(p.Muted)
-			}
-		})
-		if appearance.Clicked() {
-			a.toggleAppearance()
-		}
+		a.chromeButton(c, appearance, 26, "切换外观", false, func() { a.toggleAppearance() })
 	})
+	a.projectDialogs(c)
 }
 
 func agentColor(p Palette, kind agentsession.AgentKind) ui.Color {

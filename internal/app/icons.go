@@ -120,54 +120,40 @@ func AgentMark(c *ui.Context, kind string, size float32, color ui.Color) ui.Elem
 	return ui.Box(c).Width(size).Height(size).Radius(size / 4).Background(color)
 }
 
-// iconButton is a square tool button wearing one of the app's line icons.
-func (a *App) iconButton(c *ui.Context, name, label string, run func()) ui.Element {
+// chromeButton is a pressable row wearing one of the app's line icons. It has
+// no chrome of its own: only hover and the on state paint a chip.
+func (a *App) chromeButton(c *ui.Context, name string, size float32, label string, on bool, run func()) ui.Element {
 	p := a.palette
-	button := ui.Button(c, "").Width(toolButtonSize).Height(toolButtonSize).Radius(8).
-		Border(0, p.Hover).Label(label)
-	if button.Hovered() {
-		button.Background(p.Hover)
-	}
-	button.Padding(0)
-	button.Children(func() {
-		ui.Row(c).Fill().Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-			if svg := Chrome(name); svg != nil {
-				ui.Icon(c, svg).Size(15, 15).TextColor(p.Muted)
-			}
-		})
-	})
-	if button.Clicked() && run != nil {
-		run()
-	}
-	return button
-}
-
-// toggleButton is an icon button that stays lit while its panel is hidden, so
-// the strip says which columns the window is showing.
-func (a *App) toggleButton(c *ui.Context, name, label string, on bool, run func()) ui.Element {
-	p := a.palette
-	button := ui.Button(c, "").Width(toolButtonSize).Height(toolButtonSize).Radius(8).
-		Border(0, p.Hover).Label(label)
+	row := ui.Row(c).Width(size).Height(size).Radius(8).Shrink(0).Label(label)
 	switch {
 	case on:
-		button.Background(p.Chip)
-	case button.Hovered():
-		button.Background(p.Hover)
+		row.Background(p.Chip)
+	case row.Hovered():
+		row.Background(p.Hover)
 	}
-	button.Padding(0)
-	button.Children(func() {
-		color := p.Muted
-		if on {
-			color = p.Ink
-		}
-		ui.Row(c).Fill().Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+	color := p.Muted
+	if on {
+		color = p.Ink
+	}
+	row.Children(func() {
+		ui.Box(c).Fill().Center().Children(func() {
 			if svg := Chrome(name); svg != nil {
-				ui.Icon(c, svg).Size(15, 15).TextColor(color)
+				ui.Icon(c, svg).Size(size*0.52, size*0.52).TextColor(color)
 			}
 		})
 	})
-	if button.Clicked() && run != nil {
+	if row.Clicked() && run != nil {
 		run()
 	}
-	return button
+	return row
+}
+
+// iconButton is a tool-sized icon button.
+func (a *App) iconButton(c *ui.Context, name, label string, run func()) ui.Element {
+	return a.chromeButton(c, name, toolButtonSize, label, false, run)
+}
+
+// toggleButton stays lit while its panel is hidden.
+func (a *App) toggleButton(c *ui.Context, name, label string, on bool, run func()) ui.Element {
+	return a.chromeButton(c, name, toolButtonSize, label, on, run)
 }

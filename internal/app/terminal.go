@@ -250,10 +250,9 @@ func (a *App) emptyState(c *ui.Context) {
 				ui.Spacer(c)
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					a.composerAgentButton(c)
-					if ui.Button(c, "＋").Width(toolButtonSize).Height(toolButtonSize).
-						Label("添加附件").Clicked() {
+					a.iconButton(c, "plus", "添加附件", func() {
 						a.status = "附件将在后续接入"
-					}
+					})
 					note := a.status
 					if a.rewriteNote != "" {
 						note = a.rewriteNote
@@ -263,17 +262,12 @@ func (a *App) emptyState(c *ui.Context) {
 					} else {
 						ui.Spacer(c)
 					}
-					rewrite := ui.Button(c, "").Width(toolButtonSize).Height(toolButtonSize).
-						Label("让 AI 把这段话改写成给 Agent 的提示").
-						Disabled(a.rewriteBusy)
-					rewrite.Children(func() {
-						if svg := Chrome("sparkles"); svg != nil {
-							ui.Icon(c, svg).Size(15, 15).TextColor(p.Muted)
-						}
-					})
-					if rewrite.Clicked() {
-						a.rewriteDraft()
-					}
+					a.chromeButton(c, "sparkles", toolButtonSize,
+						"让 AI 把这段话改写成给 Agent 的提示", false, func() {
+							if !a.rewriteBusy {
+								a.rewriteDraft()
+							}
+						})
 					empty := strings.TrimSpace(a.draft) == ""
 					send := ui.Button(c, "").Width(sendButtonSize).Height(sendButtonSize).
 						Radius(sendButtonSize / 2).Label("开始会话")
@@ -350,7 +344,10 @@ func (a *App) recentRow(c *ui.Context, project projects.Project, session agentse
 // built-in ones and the user's own definitions.
 func (a *App) composerAgentButton(c *ui.Context) {
 	p := a.palette
-	button := ui.Button(c, "").Padding(2, 6).Height(toolButtonSize).Radius(8)
+	button := ui.Row(c).Padding(2, 6).Height(toolButtonSize).Radius(8).Shrink(0)
+	if button.Hovered() {
+		button.Background(p.Hover)
+	}
 	button.Children(func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			AgentMark(c, a.draftAgentKind(), 14, agentColor(p, agentsession.AgentKind(a.draftAgentKind())))

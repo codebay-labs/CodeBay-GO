@@ -22,6 +22,7 @@ func (a *App) scanProject(project projects.Project) {
 		raw, err := json.Marshal(agentsapi.ScanParams{
 			ProjectID:   project.ID,
 			ProjectPath: project.Path,
+			Custom:      a.scanDefinitions(),
 		})
 		if err != nil {
 			return

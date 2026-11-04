@@ -50,11 +50,17 @@ type App struct {
 	runs      *Sessions
 	activeTab string
 
-	dockFace        int
-	railWidth       float32
-	draft           string
-	draftAgent      string
-	draftWorkspace  string
+	dockFace       int
+	railWidth      float32
+	draft          string
+	draftAgent     string
+	draftWorkspace string
+
+	// Custom agent install dialog.
+	customOpen      bool
+	customDraft     string
+	customErr       string
+	customInfo      string
 	activeWorkspace string
 	panels          map[string]*panelData
 	scanned         map[string]bool
@@ -362,7 +368,7 @@ func (a *App) newSession(p projects.Project, prompt string) {
 
 // newSessionWith starts an agent in one project, optionally in a worktree.
 func (a *App) newSessionWith(p projects.Project, kind launch.Kind, directory, prompt string) {
-	agent, err := launch.Builtin(kind)
+	agent, err := a.launchAgent(string(kind))
 	if err != nil {
 		a.err = err.Error()
 		return
@@ -450,6 +456,12 @@ func (a *App) OpenFindForRender(query string) {
 
 // OpenSettingsForRender opens the settings sheet, for the headless harness.
 func (a *App) OpenSettingsForRender() { a.settingsOpen = true }
+
+// OpenSettingsPageForRender opens one settings page, for the headless harness.
+func (a *App) OpenSettingsPageForRender(page int) {
+	a.settingsOpen = true
+	a.settingsPage = page
+}
 
 // OpenPaletteForRender opens the command palette, for the headless harness.
 func (a *App) OpenPaletteForRender() {

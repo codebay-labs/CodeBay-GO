@@ -157,6 +157,7 @@ func (a *App) settingsAgentsPage(c *ui.Context, writeErr *string) {
 		for _, kind := range launch.BuiltinKinds() {
 			a.settingsAgentRow(c, kind, *installs, writeErr)
 		}
+		a.settingsCustomAgentSection(c)
 	})
 }
 

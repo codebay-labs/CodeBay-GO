@@ -257,6 +257,23 @@ func (a *App) agentPicker(c *ui.Context) {
 				})
 			})
 		}
+		for _, definition := range a.customAgents() {
+			kind := customAgentKind(definition.ID)
+			selected := a.draftAgent == kind
+			chip := ui.Button(c, "").Padding(4, 8).Height(28).Radius(6)
+			if selected {
+				chip.Background(p.Chip)
+			}
+			if chip.Clicked() {
+				a.draftAgent = kind
+			}
+			chip.Children(func() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Box(c).Width(13).Height(13).Radius(3).Background(p.Purple)
+					ui.Text(c, definition.Name).FontSize(12).TextColor(p.Ink)
+				})
+			})
+		}
 		ui.Spacer(c)
 		ui.Text(c, a.activeProjectName()).FontSize(11).TextColor(p.Faint)
 	})

@@ -215,38 +215,38 @@ func (a *App) emptyState(c *ui.Context) {
 	p := a.palette
 	ui.Scroll(c).Grow(1).Children(func() {
 		ui.Column(c).FillWidth().Padding(48, 32).Gap(8).Center().Children(func() {
-			if a.legacy != "" {
-				ui.Row(c).MaxWidth(composerMaxWidth).FillWidth().Padding(10, 12).Gap(8).Radius(8).
-					Background(p.Raised).Border(1, p.Edge).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, a.legacy).FontSize(11).TextColor(p.Amber).Grow(1).MaxLines(2)
-					if ui.Button(c, "停用旧服务").FontSize(11).Clicked() {
-						a.stopLegacyDaemon()
-					}
-				})
-			}
 			ui.Box(c).Width(44).Height(44).Radius(11).Background(p.Ink).
 				Center().Children(func() {
 				ui.Text(c, "</>").Font("SF Mono").FontSize(15).Bold().TextColor(p.Surface)
 			})
 			ui.Text(c, greeting()+"，接着往下推。").FontSize(26).Bold().TextColor(p.Ink).PaddingY(6)
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+			switcher := ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(2, 6).Radius(6)
+			if switcher.Hovered() {
+				switcher.Background(p.Hover)
+			}
+			switcher.Children(func() {
 				ui.Text(c, a.activeProjectName()).FontSize(17).TextColor(p.Muted)
 				if svg := Chrome("chevron-down"); svg != nil {
 					ui.Icon(c, svg).Size(13, 13).TextColor(p.Faint)
 				}
 			})
+			switcher.PopoverMenuButton(func(m *ui.Menu) {
+				for _, group := range a.railGroups() {
+					if m.Item(group.name).Checked(a.activeProject == group.projects[0].ID).Chosen() {
+						a.activeProject = group.projects[0].ID
+						a.loadSessions(group.projects[0].ID)
+					}
+				}
+			})
 			ui.Text(c, a.activeProjectPath()).FontSize(11).TextColor(p.Faint).PaddingY(2)
 
-			card := ui.Column(c).MaxWidth(composerMaxWidth).FillWidth().Height(132).
+			card := ui.Column(c).MaxWidth(composerMaxWidth).FillWidth().Height(196).
 				Padding(16).Gap(8).Radius(composerRadius).Background(p.Surface).
 				Border(1, p.Hairline).Shadow(0, 2, 10, 0, hexaAlpha(ui.RGB(0, 0, 0), 0.08))
 			card.Children(func() {
 				a.workspacePicker(c)
-				input := ui.TextInput(c, &a.draft).Placeholder(a.draftAgentName() + " 做点什么…").
-					FontSize(14).FillWidth()
-				if input.Submitted() {
-					a.startDraft()
-				}
+				ui.TextArea(c, &a.draft).Placeholder(a.draftAgentName() + " 做点什么…").
+					FontSize(14).Height(76).FillWidth()
 				ui.Spacer(c)
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					a.composerAgentButton(c)
@@ -275,13 +275,13 @@ func (a *App) emptyState(c *ui.Context) {
 						if svg := Chrome("arrow-up"); svg != nil {
 							color := p.Surface
 							if strings.TrimSpace(a.draft) == "" {
-								color = p.Faint
+								color = p.Muted
 							}
 							ui.Icon(c, svg).Size(14, 14).TextColor(color)
 						}
 					})
 					if empty {
-						send.Background(p.Chip).TextColor(p.Faint).Disabled(true)
+						send.Background(p.Chip).TextColor(p.Muted).Disabled(true)
 					} else {
 						send.Background(p.Ink).TextColor(p.Surface)
 					}

@@ -136,7 +136,7 @@ func (a *App) chromeButton(c *ui.Context, name string, size float32, label strin
 		color = p.Ink
 	}
 	row.Children(func() {
-		ui.Box(c).Fill().Center().Children(func() {
+		ui.Box(c).Width(size).Height(size).Center().Children(func() {
 			if svg := Chrome(name); svg != nil {
 				ui.Icon(c, svg).Size(size*0.52, size*0.52).TextColor(color)
 			}

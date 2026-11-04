@@ -20,7 +20,7 @@ func (a *App) worktreesFace(c *ui.Context, project projects.Project, data *panel
 	p := a.palette
 	st := a.dockSt()
 	ui.Row(c).Height(dockRowHeight).AlignItems(ui.Center).Gap(6).Children(func() {
-		ui.Text(c, "工作树").FontSize(11).Bold().TextColor(p.Ink).Grow(1)
+		ui.Text(c, "工作区").FontSize(11).Bold().TextColor(p.Ink).Grow(1)
 		if detail := branchOf(data); detail != "" {
 			ui.Text(c, detail).FontSize(10).TextColor(p.Faint).Ellipsis("…")
 		}

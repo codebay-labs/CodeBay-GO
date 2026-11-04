@@ -106,16 +106,16 @@ func (a *App) projectRow(c *ui.Context, project projects.Project) {
 		row.Background(p.Hover)
 	}
 	row.Children(func() {
-		ui.Text(c, "›").FontSize(11).TextColor(p.Faint).Width(8)
 		if folder := FileIcon(project.Path, true, open, p.Dark); folder != nil {
 			ui.Icon(c, folder).Size(iconSize, iconSize).TextColor(p.Muted)
 		} else {
 			ui.Box(c).Width(iconSlot).Height(iconSlot)
 		}
-		ui.Text(c, project.Name).FontSize(13).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+		ui.Text(c, project.Name).FontSize(13).TextColor(p.Ink).MaxLines(1).Ellipsis("…")
 		if branch := a.branchOfProject(project); branch != "" {
-			ui.Text(c, branch).Font("SF Mono").FontSize(10.5).TextColor(p.Faint).MaxLines(1)
+			ui.Text(c, "⑂ "+branch).Font("SF Mono").FontSize(10.5).TextColor(p.Faint).MaxLines(1)
 		}
+		ui.Spacer(c)
 	})
 	a.projectRowMenu(row, project)
 	if row.Clicked() {

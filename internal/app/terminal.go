@@ -136,8 +136,8 @@ func (a *App) tabStrip(c *ui.Context) {
 	ui.Row(c).Height(topBarHeight).Padding(0, 12).Gap(6).AlignItems(ui.Center).Children(func() {
 		ui.ScrollHorizontal(c).Grow(1).Children(func() {
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-				for _, tab := range tabs {
-					a.tabItem(c, tab)
+				for i, tab := range tabs {
+					a.tabItem(c, tab, i+1)
 				}
 			})
 		})
@@ -156,7 +156,7 @@ func (a *App) tabStrip(c *ui.Context) {
 	})
 }
 
-func (a *App) tabItem(c *ui.Context, tab *Tab) {
+func (a *App) tabItem(c *ui.Context, tab *Tab, number int) {
 	p := a.palette
 	active := tab.ID == a.activeTab
 	row := ui.Row(c.Key(tab.ID)).Height(tabHeight).MinWidth(tabMinWidth).MaxWidth(tabMaxWidth).
@@ -177,7 +177,7 @@ func (a *App) tabItem(c *ui.Context, tab *Tab) {
 		if title == "" {
 			title = tab.AgentName
 		}
-		ui.Text(c, title).FontSize(12).TextColor(p.Ink).Grow(1).Ellipsis("…")
+		ui.Text(c, fmt.Sprintf("%s %d", title, number)).FontSize(12).TextColor(p.Ink).Grow(1).Ellipsis("…")
 		if close := ui.Text(c, "×"); close.FontSize(12).TextColor(p.Faint).Width(14).Hovered() {
 			close.TextColor(p.Ink)
 		}
@@ -217,11 +217,11 @@ func (a *App) emptyState(c *ui.Context) {
 					}
 				})
 			}
-			ui.Box(c).Width(homeMarkSize).Height(homeMarkSize).Radius(12).Background(p.Ink).
+			ui.Box(c).Width(44).Height(44).Radius(11).Background(p.Ink).
 				Center().Children(func() {
-				ui.Text(c, "❯_").Font("SF Mono").FontSize(14).Bold().TextColor(p.Surface)
+				ui.Text(c, "</>").Font("SF Mono").FontSize(15).Bold().TextColor(p.Surface)
 			})
-			ui.Text(c, "准备好了就开始。").FontSize(26).Bold().TextColor(p.Ink).PaddingY(6)
+			ui.Text(c, greeting()+"，接着往下推。").FontSize(26).Bold().TextColor(p.Ink).PaddingY(6)
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, a.activeProjectName()).FontSize(17).TextColor(p.Muted)
 				ui.Text(c, "⌄").FontSize(12).TextColor(p.Faint)
@@ -233,7 +233,7 @@ func (a *App) emptyState(c *ui.Context) {
 				Border(1, p.Hairline).Shadow(0, 2, 10, 0, hexaAlpha(ui.RGB(0, 0, 0), 0.08))
 			card.Children(func() {
 				a.workspacePicker(c)
-				input := ui.TextInput(c, &a.draft).Placeholder("让 Agent 做点什么…").
+				input := ui.TextInput(c, &a.draft).Placeholder(a.draftAgentName() + " 做点什么…").
 					FontSize(14).FillWidth()
 				if input.Submitted() {
 					a.startDraft()
@@ -263,9 +263,15 @@ func (a *App) emptyState(c *ui.Context) {
 						Disabled(a.rewriteBusy).Clicked() {
 						a.rewriteDraft()
 					}
-					if ui.Button(c, "↑").Width(sendButtonSize).Height(sendButtonSize).
-						Radius(sendButtonSize / 2).Background(p.Ink).TextColor(p.Surface).
-						Label("开始会话").Clicked() {
+					empty := strings.TrimSpace(a.draft) == ""
+					send := ui.Button(c, "↑").Width(sendButtonSize).Height(sendButtonSize).
+						Radius(sendButtonSize / 2).Label("开始会话")
+					if empty {
+						send.Background(p.Chip).TextColor(p.Faint).Disabled(true)
+					} else {
+						send.Background(p.Ink).TextColor(p.Surface)
+					}
+					if send.Clicked() {
 						a.startDraft()
 					}
 				})
@@ -433,8 +439,8 @@ func (a *App) workspacePicker(c *ui.Context) {
 		}
 	}
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-		button := ui.Row(c).Height(toolButtonSize).Padding(0, 6).Gap(6).Radius(8).
-			AlignItems(ui.Center)
+		button := ui.Row(c).Height(toolButtonSize).Padding(0, 8).Gap(6).Radius(8).
+			AlignItems(ui.Center).Border(1, p.Hairline)
 		if button.Hovered() {
 			button.Background(p.Hover)
 		}
@@ -461,7 +467,30 @@ func (a *App) workspacePicker(c *ui.Context) {
 			}
 		})
 		if len(data.worktrees) > 1 {
-			ui.Text(c, fmt.Sprintf("%d 个仓库", len(data.worktrees))).FontSize(11).TextColor(p.Faint)
+			count := ui.Row(c).Height(toolButtonSize).Padding(0, 8).Gap(6).Radius(8).
+				AlignItems(ui.Center).Border(1, p.Hairline)
+			if count.Hovered() {
+				count.Background(p.Hover)
+			}
+			count.Children(func() {
+				ui.Text(c, "🗀").FontSize(11).TextColor(p.Muted)
+				ui.Text(c, fmt.Sprintf("%d 个仓库", len(data.worktrees))).FontSize(12).TextColor(p.Muted)
+				ui.Text(c, "⌄").FontSize(9).TextColor(p.Faint)
+			})
+			count.PopoverMenuButton(func(m *ui.Menu) {
+				for _, wt := range data.worktrees {
+					if wt.Path == "" || wt.Path == project.Path {
+						continue
+					}
+					name := wt.Branch
+					if name == "" {
+						name = filepath.Base(wt.Path)
+					}
+					if m.Item(name).Checked(a.draftWorkspace == wt.Path).Chosen() {
+						a.draftWorkspace = wt.Path
+					}
+				}
+			})
 		}
 		ui.Spacer(c)
 	})
@@ -542,4 +571,18 @@ func warn(p Palette, code int) ui.Color {
 		return p.Muted
 	}
 	return p.Red
+}
+
+// greeting is the page's opening word, chosen by the hour.
+func greeting() string {
+	switch hour := time.Now().Hour(); {
+	case hour < 6:
+		return "夜深了"
+	case hour < 12:
+		return "早上好"
+	case hour < 18:
+		return "下午好"
+	default:
+		return "晚上好"
+	}
 }

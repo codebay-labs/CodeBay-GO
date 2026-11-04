@@ -62,6 +62,29 @@ type dockConfirm struct {
 	after   func()
 }
 
+// dockFaceButton is the card's face picker: the face it shows, with a menu of
+// the others, as the original dock's top bar does.
+func (a *App) dockFaceButton(c *ui.Context) {
+	p := a.palette
+	button := ui.Button(c, "").Padding(2, 8).Height(toolButtonSize).Radius(8)
+	button.Children(func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			if icon := loadIcon(dockFaceIcons[a.dockFace]); icon != nil {
+				ui.Icon(c, icon).Size(14, 14).TextColor(p.Muted)
+			}
+			ui.Text(c, dockFaces[a.dockFace]).FontSize(12).TextColor(p.Muted)
+			ui.Text(c, "⌄").FontSize(9).TextColor(p.Faint)
+		})
+	})
+	button.PopoverMenuButton(func(m *ui.Menu) {
+		for i, face := range dockFaces {
+			if m.Item(face).Checked(i == a.dockFace).Chosen() {
+				a.dockFace = i
+			}
+		}
+	})
+}
+
 // dockSt returns the dock state, creating it on first use.
 func (a *App) dockSt() *dockUI {
 	if st, ok := a.dockState.(*dockUI); ok {
@@ -77,29 +100,9 @@ func (a *App) dockView(c *ui.Context) {
 	p := a.palette
 	a.card(ui.Column(c), p.Surface).Width(dockWidth).Shrink(0).
 		Padding(0, 10, 10, 10).Gap(8).Children(func() {
-		ui.Row(c).Height(topBarHeight).Gap(2).AlignItems(ui.Center).Children(func() {
-			for i, name := range dockFaces {
-				pill := ui.Button(c, "").Padding(0, 2).Basis(0).Grow(1).MinWidth(0).Height(toolButtonSize)
-				active := i == a.dockFace
-				if active {
-					pill.Background(p.Chip)
-				}
-				if pill.Clicked() {
-					a.dockFace = i
-				}
-				color := p.Muted
-				if active {
-					color = p.Ink
-				}
-				pill.Label(name)
-				pill.Children(func() {
-					if icon := loadIcon(dockFaceIcons[i]); icon != nil {
-						ui.Icon(c, icon).Size(15, 15).TextColor(color)
-					} else {
-						ui.Text(c, name).FontSize(11).TextColor(color)
-					}
-				})
-			}
+		ui.Row(c).Height(topBarHeight).AlignItems(ui.Center).Children(func() {
+			ui.Spacer(c)
+			a.dockFaceButton(c)
 		})
 		project, ok := a.project(a.activeProject)
 		if !ok {

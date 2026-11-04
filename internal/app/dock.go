@@ -17,6 +17,15 @@ import (
 
 var dockFaces = []string{"树", "文件", "Git", "shell", "分支"}
 
+// dockFaceIcons are the drawings each face wears, from the vendored set.
+var dockFaceIcons = []string{
+	"default_folder_opened",
+	"file_type_text",
+	"file_type_git",
+	"file_type_shell",
+	"file_type_git",
+}
+
 // dockUI is the dock's own state: its forms, its last message and the branch
 // table the fifth face lists.
 type dockUI struct {
@@ -70,13 +79,26 @@ func (a *App) dockView(c *ui.Context) {
 		Padding(0, 10, 10, 10).Gap(8).Children(func() {
 		ui.Row(c).Height(topBarHeight).Gap(2).AlignItems(ui.Center).Children(func() {
 			for i, name := range dockFaces {
-				pill := ui.Button(c, name).FontSize(11).Padding(0, 2).Basis(0).Grow(1).MinWidth(0).Height(toolButtonSize)
-				if i == a.dockFace {
-					pill.Background(p.Chip).TextColor(p.Ink)
+				pill := ui.Button(c, "").Padding(0, 2).Basis(0).Grow(1).MinWidth(0).Height(toolButtonSize)
+				active := i == a.dockFace
+				if active {
+					pill.Background(p.Chip)
 				}
 				if pill.Clicked() {
 					a.dockFace = i
 				}
+				color := p.Muted
+				if active {
+					color = p.Ink
+				}
+				pill.Label(name)
+				pill.Children(func() {
+					if icon := loadIcon(dockFaceIcons[i]); icon != nil {
+						ui.Icon(c, icon).Size(15, 15).TextColor(color)
+					} else {
+						ui.Text(c, name).FontSize(11).TextColor(color)
+					}
+				})
 			}
 		})
 		project, ok := a.project(a.activeProject)

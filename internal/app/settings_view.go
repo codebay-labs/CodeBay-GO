@@ -151,10 +151,28 @@ func settingsTitle(c *ui.Context, p Palette, title, detail string) {
 	})
 }
 
+// settingsRow lays one setting out as the original app's settings do: title
+// and detail on the left, the control on the right, a hairline under the row.
+func (a *App) settingsRow(c *ui.Context, label, detail string, control func()) ui.Element {
+	p := a.palette
+	row := ui.Row(c).Padding(14, 2).PaddingY(9).MinHeight(44).Gap(12).AlignItems(ui.Center)
+	row.Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+			ui.Text(c, label).FontSize(13).TextColor(p.Ink)
+			if detail != "" {
+				ui.Text(c, detail).FontSize(11).TextColor(p.Faint).MaxLines(2)
+			}
+		})
+		control()
+	})
+	ui.Box(c).Height(0.5).Background(p.Separator)
+	return row
+}
+
 func (a *App) settingsSelectField(c *ui.Context, label string, path []string, choices []settingsChoice, current string, encode func(string) any, writeErr *string) {
 	selected := settingsChoiceLabel(choices, current)
-	ui.Field(c, label, func() {
-		if !ui.Select(c, &selected, settingsChoiceLabels(choices)).Changed() {
+	a.settingsRow(c, label, "", func() {
+		if !ui.Select(c, &selected, settingsChoiceLabels(choices)).Width(180).Changed() {
 			return
 		}
 		value, ok := settingsChoiceValue(choices, selected)
@@ -167,20 +185,24 @@ func (a *App) settingsSelectField(c *ui.Context, label string, path []string, ch
 
 func (a *App) settingsToggle(c *ui.Context, label, detail string, path []string, def bool, writeErr *string) {
 	value := settingsBool(a.settingsValues, def, path...)
-	field := ui.Field(c, label, func() {
+	changed := false
+	row := a.settingsRow(c, label, detail, func() {
 		if ui.Switch(c, &value).Changed() {
+			changed = true
 			a.settingsWrite(c, settingsPatch(path, value), writeErr)
 		}
 	})
-	if detail != "" {
-		field.Description(detail)
+	// A click on the row's words flips the switch, as a settings row does.
+	if !changed && row.Clicked() {
+		value = !value
+		a.settingsWrite(c, settingsPatch(path, value), writeErr)
 	}
 }
 
 func (a *App) settingsTextField(c *ui.Context, label, detail, placeholder string, path []string, removeEmpty bool, writeErr *string) {
 	value := settingsString(a.settingsValues, path...)
-	field := ui.Field(c, label, func() {
-		if !ui.TextInput(c, &value).Placeholder(placeholder).Changed() {
+	a.settingsRow(c, label, detail, func() {
+		if !ui.TextInput(c, &value).Placeholder(placeholder).Width(240).Changed() {
 			return
 		}
 		var stored any = value
@@ -189,14 +211,11 @@ func (a *App) settingsTextField(c *ui.Context, label, detail, placeholder string
 		}
 		a.settingsWrite(c, settingsPatch(path, stored), writeErr)
 	})
-	if detail != "" {
-		field.Description(detail)
-	}
 }
 
 func (a *App) settingsStepper(c *ui.Context, label, detail string, path []string, def, lo, hi, step, scale float64, format string, writeErr *string) {
 	value := settingsClamp(settingsFloat(a.settingsValues, def, path...), lo, hi)
-	field := ui.Field(c, label, func() {
+	a.settingsRow(c, label, detail, func() {
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, fmt.Sprintf(format, value*scale)).FontSize(12).TextColor(a.palette.Muted).MinWidth(52)
 			if ui.Stepper(c, &value, lo, hi, step).Changed() {
@@ -204,14 +223,11 @@ func (a *App) settingsStepper(c *ui.Context, label, detail string, path []string
 			}
 		})
 	})
-	if detail != "" {
-		field.Description(detail)
-	}
 }
 
 func (a *App) settingsIntStepper(c *ui.Context, label, detail string, path []string, def, lo, hi, step int, suffix string, writeErr *string) {
 	value := settingsClamp(float64(settingsInt(a.settingsValues, def, path...)), float64(lo), float64(hi))
-	field := ui.Field(c, label, func() {
+	a.settingsRow(c, label, detail, func() {
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, fmt.Sprintf("%d%s", int(value), suffix)).FontSize(12).TextColor(a.palette.Muted).MinWidth(52)
 			if ui.Stepper(c, &value, float64(lo), float64(hi), float64(step)).Changed() {
@@ -219,7 +235,4 @@ func (a *App) settingsIntStepper(c *ui.Context, label, detail string, path []str
 			}
 		})
 	})
-	if detail != "" {
-		field.Description(detail)
-	}
 }

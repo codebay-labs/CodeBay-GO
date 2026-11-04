@@ -31,11 +31,21 @@ type Tab struct {
 	failure   string
 	activity  attention.Activity
 	attention bool
+	notified  bool
 }
 
 // NeedsAttention reports whether the agent's title says it is blocked on the
 // user.
 func (t *Tab) NeedsAttention() bool { return t.attention }
+
+// AttentionNotified reports whether this block was already announced.
+func (t *Tab) AttentionNotified() bool { return t.notified }
+
+// MarkAttentionNotified records that the block was announced.
+func (t *Tab) MarkAttentionNotified() { t.notified = true }
+
+// ClearAttentionNotified re-arms the announcement when the block clears.
+func (t *Tab) ClearAttentionNotified() { t.notified = false }
 
 // Activity is what the agent's title last reported.
 func (t *Tab) Activity() attention.Activity { return t.activity }
@@ -175,7 +185,11 @@ func (t *Tab) adopt(title string) {
 	}
 	t.Title = adoption.Title
 	t.activity = adoption.Activity
+	was := t.attention
 	t.attention = adoption.Activity == attention.ActivityWaiting
+	if was && !t.attention {
+		t.notified = false
+	}
 }
 
 // agentShortName is the token an agent writes into its own title.

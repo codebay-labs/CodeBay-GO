@@ -81,7 +81,7 @@ go run ./cmd/render                           # 渲染 /tmp/codebay-go-*.png 自
 - 单实例锁；GitHub Actions 三平台构建 + macOS app 测试
 - 设置 8 页（写回同一份 settings.json）
 - 悬浮窗（⌥Space，Mirror 第二视图）、托盘、菜单、通知、深链、关窗进托盘
-- 文件图标（vscode-icons）+ Agent 图标；标题里的等待状态进标签与窗口标题
+- 文件图标（vscode-icons）+ Agent 图标；标题里的等待状态进标签与窗口标题，并弹系统通知（正在看的标签不弹）
 - 旧版后台服务检测与一键停用
 
 ## 还没做

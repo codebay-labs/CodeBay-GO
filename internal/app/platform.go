@@ -342,8 +342,23 @@ func (a *App) syncPlatform() {
 			continue
 		}
 		platform.notified[key] = true
-		// TODO: attention signals should notify through this seam once wired.
 		go notify("会话异常退出", fmt.Sprintf("%s 退出码 %d", trayLabel(tab), code))
+	}
+	for _, tab := range tabs {
+		if !tab.NeedsAttention() {
+			tab.ClearAttentionNotified()
+			continue
+		}
+		// The tab the user is looking at does not need a notification.
+		if tab.AttentionNotified() || tab.ID == a.activeTab {
+			continue
+		}
+		tab.MarkAttentionNotified()
+		title := tab.Title
+		if title == "" {
+			title = trayLabel(tab)
+		}
+		go notify("需要你："+trayLabel(tab), title)
 	}
 	sig := traySignature(tabs, a.activeTab) + "|" + a.floatingSignature()
 	if sig == platform.menuSig {

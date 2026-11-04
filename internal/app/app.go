@@ -93,6 +93,7 @@ type App struct {
 	floatingWin  *mygo.Window
 
 	windowTitle string
+	legacy      string
 
 	status string
 	err    string
@@ -198,9 +199,7 @@ func (a *App) reload() {
 		}
 	}
 	a.palette = PaletteFor(a.appearance, false)
-	if warning := legacyDaemonWarning(); warning != "" {
-		a.status = warning
-	}
+	a.legacy = legacyDaemonWarning()
 
 	list, err := a.projectsStore.Load()
 	if err != nil {
@@ -425,6 +424,24 @@ func (a *App) OpenFirstFileForRender() bool {
 // OpenShellForRender opens a shell tab, for the headless render harness.
 func (a *App) OpenShellForRender(dir string) { a.openShell(dir) }
 
+// tabShortcuts selects a tab by number, as every tabbed app does.
+func (a *App) tabShortcuts(c *ui.Context) {
+	tabs := a.runs.List()
+	keys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8}
+	for i, key := range keys {
+		if i >= len(tabs) {
+			return
+		}
+		if c.Shortcut(ui.Cmd, key) {
+			a.activeTab = tabs[i].ID
+			return
+		}
+	}
+	if len(tabs) > 0 && c.Shortcut(ui.Cmd, ui.Key9) {
+		a.activeTab = tabs[len(tabs)-1].ID
+	}
+}
+
 // syncWindowTitle shows outstanding attention in the title bar.
 func (a *App) syncWindowTitle() {
 	if a.win == nil {
@@ -449,6 +466,7 @@ func (a *App) View(c *ui.Context) {
 		}
 	}
 	c.SetTheme(a.palette.Theme())
+	a.tabShortcuts(c)
 	if c.Shortcut(ui.Cmd, ui.KeyK) {
 		a.paletteOpen = !a.paletteOpen
 		a.paletteIndex = 0

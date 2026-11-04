@@ -121,6 +121,15 @@ func (a *App) emptyState(c *ui.Context) {
 	p := a.palette
 	ui.Scroll(c).Grow(1).Children(func() {
 		ui.Column(c).FillWidth().Padding(40, 32).Gap(14).Center().Children(func() {
+			if a.legacy != "" {
+				ui.Row(c).MaxWidth(560).FillWidth().Padding(10, 12).Gap(8).Radius(8).
+					Background(p.Raised).Border(1, p.Edge).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, a.legacy).FontSize(11).TextColor(p.Amber).Grow(1).MaxLines(2)
+					if ui.Button(c, "停用旧服务").FontSize(11).Clicked() {
+						a.stopLegacyDaemon()
+					}
+				})
+			}
 			ui.Text(c, "从一个会话开始").FontSize(20).Bold().TextColor(p.Ink)
 			ui.Text(c, "选一个 Agent，或直接在左栏恢复历史会话。").
 				FontSize(12).TextColor(p.Muted)

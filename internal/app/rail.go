@@ -108,25 +108,29 @@ func (a *App) railSectionHeader(c *ui.Context) {
 func (a *App) projectRow(c *ui.Context, project projects.Project) {
 	p := a.palette
 	open := a.expanded[project.ID]
-	row := ui.Row(c.Key("p:"+project.ID)).Height(projectRowHeight).Padding(0, 8).Gap(8).
+	row := ui.Row(c.Key("p:"+project.ID)).Height(projectRowHeight).Padding(0, 10).Gap(10).
 		AlignItems(ui.Center).Radius(itemRadius)
 	switch {
 	case project.ID == a.activeProject:
-		row.Background(p.Selection)
+		row.Background(p.Surface).Border(1, p.Hairline)
 	case row.Hovered():
 		row.Background(p.Hover)
 	}
 	row.Children(func() {
-		if folder := FileIcon(project.Path, true, open, p.Dark); folder != nil {
-			ui.Icon(c, folder).Size(iconSize, iconSize).TextColor(p.Muted)
-		} else {
-			ui.Box(c).Width(iconSlot).Height(iconSlot)
+		folder := "folder"
+		if open {
+			folder = "folder-open"
 		}
-		ui.Text(c, project.Name).FontSize(13).TextColor(p.Ink).MaxLines(1).Ellipsis("…")
+		if svg := Chrome(folder); svg != nil {
+			ui.Icon(c, svg).Size(18, 18).TextColor(p.Muted)
+		}
+		ui.Text(c, project.Name).FontSize(14).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
 		if branch := a.branchOfProject(project); branch != "" {
-			ui.Text(c, "⑂ "+branch).Font("SF Mono").FontSize(10.5).TextColor(p.Faint).MaxLines(1)
+			if svg := Chrome("git-branch"); svg != nil {
+				ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
+			}
+			ui.Text(c, branch).FontSize(11).TextColor(p.Faint).MaxLines(1)
 		}
-		ui.Spacer(c)
 	})
 	a.projectRowMenu(row, project)
 	if row.Clicked() {
@@ -135,6 +139,7 @@ func (a *App) projectRow(c *ui.Context, project projects.Project) {
 	if open {
 		a.sessionRows(c, project)
 	}
+
 }
 
 func (a *App) sessionRows(c *ui.Context, project projects.Project) {

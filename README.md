@@ -50,7 +50,11 @@ internal/{launch,agents*,git*,projects,tabs,settings,indexdb,files,ai,attention,
 | `settings_*.go` | 8 页设置面板 |
 | `palette.go` / `projects_ui.go` | ⌘K 命令面板、项目右键菜单与添加 |
 | `platform.go` | 菜单、托盘、通知、深链、退出语义 |
-| `session.go` | 会话注册表（terminal 生命周期） |
+| `floating.go` | ⌥Space 悬浮窗（Mirror 第二视图）+ 全局热键 |
+| `mirror.go` | 同一会话的第二视图（悬浮窗用） |
+| `worktrees.go` / `branches.go` | 工作树增删清理、分支面板与两阶段确认 |
+| `icons.go` / `icon_names.go` | vscode-icons 文件图标与 Agent 图标 |
+| `session.go` | 会话注册表（terminal 生命周期）、标题活动/注意判定 |
 
 ## 验证
 
@@ -60,11 +64,24 @@ MYGO_GHOSTTY_VT=... go test ./internal/app   # 含真 shell 会话、设置、�
 go run ./cmd/render                           # 渲染 /tmp/codebay-go-*.png 自查
 ```
 
+## 已有
+
+- 三栏布局、项目/会话索引、六个 Agent 的启动与恢复、会话扫描
+- 终端：libghostty-vt（滚动回看、选区、⌘F 搜索、Kitty 键鼠、剪贴板、主题、连字）
+- 标签条、⌘1-9 切换、退出横幅、会话页脚
+- 阅读列：文件预览、Git 补丁
+- Git：变更列表、暂存全部、提交、✨ AI 提交信息；工作树增删清理；分支列表/检出/新建/删除/快进/Fetch，破坏性操走 Plan→Impact→Apply
+- ⌘K 命令面板、项目右键菜单、添加项目
+- 设置 8 页（写回同一份 settings.json）
+- 悬浮窗（⌥Space，Mirror 第二视图）、托盘、菜单、通知、深链、关窗进托盘
+- 文件图标（vscode-icons）+ Agent 图标；标题里的等待状态进标签与窗口标题
+- 旧版后台服务检测与一键停用
+
 ## 还没做
 
-- 悬浮窗与全局热键只读，未接线；外观切换不落盘（设置页可改）。
-- 工作树/分支的创建、删除、快进；Git 行级暂存。
-- AI key 只在设置里显示状态（`internal/ai` 没有写 key 的 API）。
-- 文件图标（vscode-icons）与 Agent 图标仍是字母牌。
-- 单实例锁（Windows/Linux 深链转发）、Windows/Linux 真机冒烟。
 - 英文界面与 i18n（当前只有中文）。
+- 标签持久化（terminal-tabs.json 未接）。
+- Git 行级暂存/丢弃、diff 内联操作。
+- AI key 的录入（`internal/ai` 没有写 key 的 API，设置页只显示状态）。
+- 单实例锁（Windows/Linux 深链转发）、Windows/Linux 真机冒烟与 CI。
+- 远端/浏览器客户端（旧的 ipc/websocket 代码仍在仓库里，未接）。

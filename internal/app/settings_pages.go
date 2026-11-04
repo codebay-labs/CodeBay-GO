@@ -118,12 +118,30 @@ func (a *App) settingsAIPage(c *ui.Context, writeErr *string) {
 			if *keyReady {
 				keyLabel, keyColor = "已配置", p.Green
 			}
+			draft := ui.Local(root, "settings-ai-key-draft", func() string { return "" })
 			ui.Field(c, "API 密钥", func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Box(c).Width(6).Height(6).Radius(3).Background(keyColor)
 					ui.Text(c, keyLabel).FontSize(12).TextColor(keyColor)
+					ui.TextInput(c, draft).Password().Placeholder("sk-…").Grow(1)
+					if ui.Button(c, "保存").Clicked() {
+						store := ai.NewKeyStore()
+						if err := store.Save(*draft); err != nil {
+							*writeErr = "保存密钥失败：" + err.Error()
+						} else {
+							*draft = ""
+							*keyReady = store.Load() != ""
+						}
+					}
+					if *keyReady {
+						if ui.Button(c, "清除").Clicked() {
+							if err := ai.NewKeyStore().Save(""); err == nil {
+								*keyReady = false
+							}
+						}
+					}
 				})
-			}).Description("密钥保存在数据目录的 ai-key 文件，不写入 settings.json")
+			}).Description("密钥保存在数据目录的 ai-key 文件（0600），不写入 settings.json")
 		})
 	})
 }

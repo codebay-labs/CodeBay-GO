@@ -1,0 +1,44 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, ubuntu-22.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.3"
+          cache: true
+      - name: Build
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Test core
+        run: go test ./internal/...
+
+  app-tests:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.3"
+          cache: true
+      - name: Fetch libghostty-vt
+        run: |
+          curl -L -o "$RUNNER_TEMP/libghostty-vt.dylib" \
+            "https://github.com/egoist/mygo/releases/download/libghostty-vt-befcdfd2c3a1/libghostty-vt-darwin-arm64.dylib"
+          shasum -a 256 "$RUNNER_TEMP/libghostty-vt.dylib" | grep 6f385d3221f8c776ba40530db9baf8c71478907897959849896eeb0ddbf16b41
+      - name: Test app
+        env:
+          MYGO_GHOSTTY_VT: ${{ runner.temp }}/libghostty-vt.dylib
+        run: go test ./internal/app

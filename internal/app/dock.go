@@ -348,6 +348,7 @@ func (a *App) gitFace(c *ui.Context, project projects.Project, data *panelData) 
 					ui.Text(c, counts(change)).FontSize(10).TextColor(p.Faint)
 				}
 			})
+			row.ContextMenu(func(m *ui.Menu) { a.gitRowMenu(m, project, change) })
 			if row.Clicked() {
 				a.openDiff(project, change)
 			}

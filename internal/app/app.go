@@ -52,6 +52,8 @@ type App struct {
 	dockFace        int
 	railWidth       float32
 	draft           string
+	draftAgent      string
+	draftWorkspace  string
 	activeWorkspace string
 	panels          map[string]*panelData
 	scanned         map[string]bool
@@ -319,16 +321,27 @@ func (a *App) openSession(p projects.Project, s agentsession.AgentSession) {
 }
 
 // newSession starts a fresh conversation for a project; an empty prompt opens
-// the CLI's own first screen.
+// the CLI's own first screen. The agent and the workspace come from the
+// composer.
 func (a *App) newSession(p projects.Project, prompt string) {
-	agent, err := launch.Builtin(launch.Claude)
+	kind := launch.Kind(a.draftAgent)
+	if kind == "" {
+		kind = launch.Claude
+	}
+	a.newSessionWith(p, kind, a.draftWorkspace, prompt)
+}
+
+// newSessionWith starts an agent in one project, optionally in a worktree.
+func (a *App) newSessionWith(p projects.Project, kind launch.Kind, directory, prompt string) {
+	agent, err := launch.Builtin(kind)
 	if err != nil {
 		a.err = err.Error()
 		return
 	}
 	req := launch.Request{
-		Agent:   agent,
-		Project: launch.Project{Name: p.Name, Path: p.Path},
+		Agent:     agent,
+		Project:   launch.Project{Name: p.Name, Path: p.Path},
+		Directory: directory,
 	}
 	spec, err := launch.New(req, prompt)
 	if err != nil {

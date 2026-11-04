@@ -2,11 +2,13 @@ package app
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/egoist/mygo/plugins/terminal"
 
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
+	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -195,13 +197,8 @@ func (a *App) emptyState(c *ui.Context) {
 			card := ui.Column(c).MaxWidth(560).FillWidth().Padding(16).Gap(10).
 				Radius(cardRadius).Background(p.Surface).Border(1, p.Edge)
 			card.Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Width(22).Height(22).Radius(6).Background(p.Chip).Center().Children(func() {
-						ui.Text(c, "C").FontSize(11).Bold().TextColor(p.Amber)
-					})
-					ui.Text(c, "Claude Code").FontSize(13).Bold().TextColor(p.Ink).Grow(1)
-					ui.Text(c, a.activeProjectName()).FontSize(11).TextColor(p.Faint)
-				})
+				a.agentPicker(c)
+				a.workspacePicker(c)
 				input := ui.TextInput(c, &a.draft).Placeholder("写给 Agent 的第一句话（可留空）").
 					FillWidth()
 				if input.Submitted() {
@@ -233,6 +230,77 @@ func (a *App) emptyState(c *ui.Context) {
 				a.sessionRow(c, project, shown[i])
 			}).Height(float32(len(shown)) * sessionRowHeight)
 		})
+	})
+}
+
+// agentPicker is the composer's row of the six built-in agents.
+func (a *App) agentPicker(c *ui.Context) {
+	p := a.palette
+	ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
+		for _, kind := range launch.BuiltinKinds() {
+			agent, err := launch.Builtin(kind)
+			if err != nil {
+				continue
+			}
+			selected := string(kind) == a.draftAgent || (a.draftAgent == "" && kind == launch.Claude)
+			chip := ui.Button(c, "").Padding(4, 8).Height(28).Radius(6)
+			if selected {
+				chip.Background(p.Chip)
+			}
+			if chip.Clicked() {
+				a.draftAgent = string(kind)
+			}
+			chip.Children(func() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					AgentMark(c, string(kind), 13, agentColor(p, agentsession.AgentKind(kind)))
+					ui.Text(c, agent.Name).FontSize(12).TextColor(p.Ink)
+				})
+			})
+		}
+		ui.Spacer(c)
+		ui.Text(c, a.activeProjectName()).FontSize(11).TextColor(p.Faint)
+	})
+}
+
+// workspacePicker chooses between the project and its worktrees.
+func (a *App) workspacePicker(c *ui.Context) {
+	p := a.palette
+	project, ok := a.project(a.activeProject)
+	if !ok {
+		return
+	}
+	data := a.panelsFor(project.ID)
+	if len(data.worktrees) < 2 {
+		return
+	}
+	labels := []string{"项目根目录"}
+	paths := []string{""}
+	for _, wt := range data.worktrees {
+		if wt.Path == "" || wt.Path == project.Path {
+			continue
+		}
+		name := wt.Branch
+		if name == "" {
+			name = filepath.Base(wt.Path)
+		}
+		labels = append(labels, "⎇ "+name)
+		paths = append(paths, wt.Path)
+	}
+	current := labels[0]
+	for i, path := range paths {
+		if path != "" && path == a.draftWorkspace {
+			current = labels[i]
+		}
+	}
+	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, "工作目录").FontSize(11).TextColor(p.Faint)
+		if ui.Select(c, &current, labels).FillWidth().Changed() {
+			for i, label := range labels {
+				if label == current {
+					a.draftWorkspace = paths[i]
+				}
+			}
+		}
 	})
 }
 

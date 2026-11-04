@@ -44,11 +44,11 @@ func (a *App) railCard(c *ui.Context) {
 func (a *App) railLightsRow(c *ui.Context) {
 	ui.Row(c).Height(lightsRowHeight).Padding(0, 12).AlignItems(ui.Center).Children(func() {
 		ui.Spacer(c)
-		if ui.Button(c, "＋").Width(toolButtonSize).Height(toolButtonSize).Label("新建会话").Clicked() {
+		a.iconButton(c, "plus", "新建会话", func() {
 			if pr, ok := a.project(a.activeProject); ok {
 				a.newSession(pr, "")
 			}
-		}
+		})
 	})
 }
 
@@ -93,7 +93,7 @@ func (a *App) railSectionHeader(c *ui.Context) {
 	ui.Row(c).Height(railSectionHeight).Padding(14, 12, 4, 12).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, "项目").FontSize(10).LetterSpacing(0.6).TextColor(p.Faint).Grow(1)
 		if svg := Chrome("folder-plus"); svg != nil {
-			plus := ui.Button(c, "").Width(20).Height(20).Radius(5).Label("添加项目")
+			plus := ui.Button(c, "").Width(22).Height(22).Radius(6).Border(0, p.Hover).Label("添加项目")
 			if plus.Hovered() {
 				plus.Background(p.Hover)
 			}
@@ -103,7 +103,7 @@ func (a *App) railSectionHeader(c *ui.Context) {
 			}
 		}
 		if svg := Chrome("ellipsis"); svg != nil {
-			more := ui.Button(c, "").Width(20).Height(20).Radius(5).Label("更多")
+			more := ui.Button(c, "").Width(22).Height(22).Radius(6).Border(0, p.Hover).Label("更多")
 			if more.Hovered() {
 				more.Background(p.Hover)
 			}

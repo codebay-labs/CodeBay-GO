@@ -62,9 +62,11 @@ func (a *App) railNavigation(c *ui.Context) {
 			row.Background(p.Hover)
 		}
 		row.Children(func() {
-			if svg := Chrome(icon); svg != nil {
-				ui.Icon(c, svg).Size(16, 16).TextColor(p.Muted)
-			}
+			ui.Box(c).Width(18).Height(18).Center().Children(func() {
+				if svg := Chrome(icon); svg != nil {
+					ui.Icon(c, svg).Size(16, 16).TextColor(p.Muted)
+				}
+			})
 			ui.Text(c, label).FontSize(13).TextColor(p.Ink).Grow(1)
 			if hint != "" {
 				ui.Text(c, hint).FontSize(11).TextColor(p.Faint)

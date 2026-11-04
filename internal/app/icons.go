@@ -123,14 +123,18 @@ func AgentMark(c *ui.Context, kind string, size float32, color ui.Color) ui.Elem
 // iconButton is a square tool button wearing one of the app's line icons.
 func (a *App) iconButton(c *ui.Context, name, label string, run func()) ui.Element {
 	p := a.palette
-	button := ui.Button(c, "").Width(toolButtonSize).Height(toolButtonSize).Radius(6).Label(label)
+	button := ui.Button(c, "").Width(toolButtonSize).Height(toolButtonSize).Radius(8).
+		Border(0, p.Hover).Label(label)
 	if button.Hovered() {
 		button.Background(p.Hover)
 	}
+	button.Padding(0)
 	button.Children(func() {
-		if svg := Chrome(name); svg != nil {
-			ui.Icon(c, svg).Size(15, 15).TextColor(p.Muted)
-		}
+		ui.Row(c).Fill().Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+			if svg := Chrome(name); svg != nil {
+				ui.Icon(c, svg).Size(15, 15).TextColor(p.Muted)
+			}
+		})
 	})
 	if button.Clicked() && run != nil {
 		run()
@@ -142,21 +146,25 @@ func (a *App) iconButton(c *ui.Context, name, label string, run func()) ui.Eleme
 // the strip says which columns the window is showing.
 func (a *App) toggleButton(c *ui.Context, name, label string, on bool, run func()) ui.Element {
 	p := a.palette
-	button := ui.Button(c, "").Width(toolButtonSize).Height(toolButtonSize).Radius(6).Label(label)
+	button := ui.Button(c, "").Width(toolButtonSize).Height(toolButtonSize).Radius(8).
+		Border(0, p.Hover).Label(label)
 	switch {
 	case on:
 		button.Background(p.Chip)
 	case button.Hovered():
 		button.Background(p.Hover)
 	}
+	button.Padding(0)
 	button.Children(func() {
 		color := p.Muted
 		if on {
 			color = p.Ink
 		}
-		if svg := Chrome(name); svg != nil {
-			ui.Icon(c, svg).Size(15, 15).TextColor(color)
-		}
+		ui.Row(c).Fill().Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+			if svg := Chrome(name); svg != nil {
+				ui.Icon(c, svg).Size(15, 15).TextColor(color)
+			}
+		})
 	})
 	if button.Clicked() && run != nil {
 		run()

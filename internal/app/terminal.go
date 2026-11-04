@@ -156,6 +156,7 @@ func (a *App) tabStrip(c *ui.Context) {
 				}
 			})
 		})
+		a.dragBand(c)
 		a.iconButton(c, "plus", "新建标签", func() {
 			if pr, ok := a.project(a.activeProject); ok {
 				a.newSession(pr, "")
@@ -168,7 +169,6 @@ func (a *App) tabStrip(c *ui.Context) {
 				a.status = "正在重新扫描 " + pr.Name
 			}
 		})
-		a.dragBand(c).Grow(1)
 		a.toggleButton(c, "panels", "切换右栏", !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
 	})
 }

@@ -452,7 +452,7 @@ func (a *App) removeGroup(group railGroup) {
 // dragBand is the window's handle: dragging it moves the window, a double click
 // zooms it, as the title bar it replaces does.
 func (a *App) dragBand(c *ui.Context) ui.Element {
-	band := ui.Box(c).FillHeight().DragWindow()
+	band := ui.Row(c).Height(topBarHeight).Grow(1).DragWindow()
 	if band.DoubleClicked() && a.window != nil {
 		a.window.ToggleMaximize()
 	}

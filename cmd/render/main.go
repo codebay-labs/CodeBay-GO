@@ -27,6 +27,9 @@ func main() {
 	time.Sleep(600 * time.Millisecond)
 	write("/tmp/codebay-go-tab.png", ui.Render(state.View, 1280, 820, 2))
 
+	state.OpenFindForRender("line")
+	time.Sleep(400 * time.Millisecond)
+	write("/tmp/codebay-go-find.png", ui.Render(state.View, 1280, 820, 2))
 	if state.OpenFirstFileForRender() {
 		time.Sleep(900 * time.Millisecond)
 		write("/tmp/codebay-go-preview.png", ui.Render(state.View, 1280, 820, 2))

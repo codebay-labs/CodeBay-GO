@@ -32,9 +32,13 @@ func (a *App) terminalView(c *ui.Context) {
 			return
 		}
 		exited, code := tab.Exited()
+		if a.findOpen {
+			a.findBar(c, tab)
+		}
 		ui.Column(c).Grow(1).MinHeight(0).Padding(6, 14, 8, 14).Children(func() {
 			terminal.View(c, tab.Term()).Fill()
 		})
+		a.terminalFooter(c, tab)
 		if exited {
 			message := "进程已退出"
 			if code != 0 {
@@ -48,6 +52,60 @@ func (a *App) terminalView(c *ui.Context) {
 				}
 			})
 		}
+	})
+}
+
+// findBar searches the shown terminal's screen and scrollback.
+func (a *App) findBar(c *ui.Context, tab *Tab) {
+	p := a.palette
+	changed := ui.TextInput(c, &a.findQuery).Placeholder("在终端里搜索").AutoFocus().
+		FillWidth().MaxWidth(320)
+	if changed.Submitted() {
+		tab.Term().SearchNext()
+	}
+	if changed.Changed() {
+		if a.findQuery == "" {
+			tab.Term().EndSearch()
+			a.findStatus = ""
+		} else {
+			tab.Term().Search(a.findQuery)
+		}
+	}
+	ui.Row(c).Height(32).Padding(0, 14).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, a.findStatus).FontSize(11).TextColor(p.Muted)
+		if ui.Button(c, "下一个").FontSize(11).Clicked() {
+			tab.Term().SearchNext()
+		}
+		if ui.Button(c, "上一个").FontSize(11).Clicked() {
+			tab.Term().SearchPrevious()
+		}
+		ui.Spacer(c)
+		if ui.Button(c, "关闭").FontSize(11).Clicked() {
+			a.closeFind(tab)
+		}
+	})
+}
+
+// closeFind ends a search and clears the bar.
+func (a *App) closeFind(tab *Tab) {
+	if tab != nil && tab.Term() != nil {
+		tab.Term().EndSearch()
+	}
+	a.findOpen = false
+	a.findQuery = ""
+	a.findStatus = ""
+}
+
+// terminalFooter names the session: agent, project and the size it runs at.
+func (a *App) terminalFooter(c *ui.Context, tab *Tab) {
+	p := a.palette
+	cols, rows := tab.Term().Size()
+	ui.Row(c).Height(24).Padding(0, 14).Gap(10).AlignItems(ui.Center).
+		Border(0, p.Separator).Children(func() {
+		ui.Text(c, tab.AgentName).FontSize(10).TextColor(p.Faint)
+		ui.Text(c, shorten(tab.WorkspacePath)).FontSize(10).TextColor(p.Faint).Ellipsis("…")
+		ui.Spacer(c)
+		ui.Text(c, fmt.Sprintf("%d×%d", cols, rows)).FontSize(10).TextColor(p.Faint)
 	})
 }
 

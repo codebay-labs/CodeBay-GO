@@ -95,6 +95,11 @@ type App struct {
 	windowTitle string
 	legacy      string
 
+	// Terminal find bar.
+	findOpen   bool
+	findQuery  string
+	findStatus string
+
 	status string
 	err    string
 }
@@ -149,6 +154,15 @@ func (a *App) terminalOptions() terminal.Options {
 		LineHeight: float32(settingsFloat(v, 1.2, "terminal", "lineHeight")),
 	}
 	opts := terminal.Options{Font: font}
+	opts.OnSearch = func(status terminal.SearchStatus) {
+		a.post(func() {
+			if status.Text == "" {
+				a.findStatus = ""
+				return
+			}
+			a.findStatus = fmt.Sprintf("%d/%d", status.Selected, status.Total)
+		})
+	}
 	// scrollbackLines is a line count in settings.json; the plugin takes bytes.
 	// 1 KiB a line keeps the 10,000-line default at the plugin's own 10 MB.
 	opts.Scrollback = settingsInt(v, 10000, "terminal", "scrollbackLines") * 1024
@@ -380,6 +394,15 @@ func (a *App) ExpandForRender(name string) bool {
 	return false
 }
 
+// OpenFindForRender shows the terminal find bar, for the headless harness.
+func (a *App) OpenFindForRender(query string) {
+	a.findOpen = true
+	a.findQuery = query
+	if tab := a.runs.Get(a.activeTab); tab != nil && tab.Term() != nil {
+		tab.Term().Search(query)
+	}
+}
+
 // OpenSettingsForRender opens the settings sheet, for the headless harness.
 func (a *App) OpenSettingsForRender() { a.settingsOpen = true }
 
@@ -467,6 +490,15 @@ func (a *App) View(c *ui.Context) {
 	}
 	c.SetTheme(a.palette.Theme())
 	a.tabShortcuts(c)
+	if c.Shortcut(ui.Cmd, ui.KeyF) {
+		a.findOpen = !a.findOpen
+		if !a.findOpen {
+			a.closeFind(a.runs.Get(a.activeTab))
+		}
+	}
+	if a.findOpen && c.Shortcut(ui.Cmd, ui.KeyEscape) {
+		a.closeFind(a.runs.Get(a.activeTab))
+	}
 	if c.Shortcut(ui.Cmd, ui.KeyK) {
 		a.paletteOpen = !a.paletteOpen
 		a.paletteIndex = 0

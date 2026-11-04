@@ -2,6 +2,8 @@ package app
 
 import (
 	"fmt"
+	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -28,8 +30,8 @@ func (a *App) railCard(c *ui.Context) {
 		a.railNavigation(c)
 		a.railSectionHeader(c)
 		ui.Scroll(c).Grow(1).Padding(6, 8).Gap(1).Children(func() {
-			for _, project := range a.projectList {
-				a.projectRow(c, project)
+			for _, group := range a.railGroups() {
+				a.groupRow(c, group)
 			}
 			if len(a.projectList) == 0 {
 				ui.Text(c, "还没有项目。").FontSize(12).TextColor(p.Muted).Padding(10)
@@ -269,4 +271,118 @@ func relative(t time.Time) string {
 		return fmt.Sprintf("%d 天前", int(d.Hours()/24))
 	}
 	return t.Format("1月2日")
+}
+
+// railGroup is one row of the rail: a workspace directory and the projects
+// inside it, so a keban workspace is one row rather than thirteen.
+type railGroup struct {
+	key      string
+	name     string
+	path     string
+	projects []projects.Project
+}
+
+// railGroups folds the project list into its groups, keeping the list's order.
+func (a *App) railGroups() []railGroup {
+	groups := make([]railGroup, 0, len(a.projectList))
+	index := map[string]int{}
+	for _, project := range a.projectList {
+		key := "p:" + project.ID
+		name := project.Name
+		path := project.Path
+		if project.GroupPath != nil && strings.TrimSpace(*project.GroupPath) != "" {
+			key = "g:" + filepath.Clean(*project.GroupPath)
+			name = filepath.Base(filepath.Clean(*project.GroupPath))
+			path = filepath.Clean(*project.GroupPath)
+		}
+		if at, ok := index[key]; ok {
+			groups[at].projects = append(groups[at].projects, project)
+			continue
+		}
+		index[key] = len(groups)
+		groups = append(groups, railGroup{key: key, name: name, path: path,
+			projects: []projects.Project{project}})
+	}
+	return groups
+}
+
+// groupRow draws one group: its folder, name, branch, and when open the
+// sessions its projects ran.
+func (a *App) groupRow(c *ui.Context, group railGroup) {
+	p := a.palette
+	open := a.expanded[group.key]
+	active := false
+	for _, project := range group.projects {
+		if project.ID == a.activeProject {
+			active = true
+			break
+		}
+	}
+	row := ui.Row(c.Key(group.key)).Height(projectRowHeight).Padding(0, 10).Gap(10).
+		AlignItems(ui.Center).Radius(itemRadius)
+	switch {
+	case active:
+		row.Background(p.Surface).Border(1, p.Hairline)
+	case row.Hovered():
+		row.Background(p.Hover)
+	}
+	row.Children(func() {
+		folder := "folder"
+		if open {
+			folder = "folder-open"
+		}
+		if svg := Chrome(folder); svg != nil {
+			ui.Icon(c, svg).Size(18, 18).TextColor(p.Muted)
+		}
+		ui.Text(c, group.name).FontSize(14).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+		if len(group.projects) > 1 {
+			ui.Text(c, fmt.Sprintf("%d 个项目", len(group.projects))).FontSize(10).TextColor(p.Faint)
+		} else if branch := a.branchOfProject(group.projects[0]); branch != "" {
+			if svg := Chrome("git-branch"); svg != nil {
+				ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
+			}
+			ui.Text(c, branch).FontSize(11).TextColor(p.Faint).MaxLines(1)
+		}
+	})
+	if len(group.projects) == 1 {
+		a.projectRowMenu(row, group.projects[0])
+	}
+	if row.Clicked() {
+		a.expanded[group.key] = !open
+		a.activeProject = group.projects[0].ID
+		a.loadSessions(group.projects[0].ID)
+	}
+	if open {
+		a.groupSessions(c, group)
+	}
+}
+
+// groupSessions lists the group's sessions, newest first across its projects.
+func (a *App) groupSessions(c *ui.Context, group railGroup) {
+	p := a.palette
+	type entry struct {
+		project projects.Project
+		session agentsession.AgentSession
+	}
+	var all []entry
+	for _, project := range group.projects {
+		for _, session := range a.sessionsOf(project.ID) {
+			all = append(all, entry{project: project, session: session})
+		}
+	}
+	if len(all) == 0 {
+		ui.Row(c).Height(sessionRowHeight).PaddingStart(sessionIndent + 22).Children(func() {
+			ui.Text(c, "没有会话记录。").FontSize(11).TextColor(p.Faint)
+		})
+		return
+	}
+	sort.Slice(all, func(i, j int) bool {
+		return all[i].session.LastActiveAt.After(all[j].session.LastActiveAt)
+	})
+	if len(all) > sessionsShown {
+		all = all[:sessionsShown]
+	}
+	for _, item := range all {
+		a.sessionRow(c, item.project, item.session)
+	}
 }

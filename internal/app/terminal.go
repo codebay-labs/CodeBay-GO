@@ -149,7 +149,7 @@ func (a *App) tabStrip(c *ui.Context) {
 				a.railCollapsed = false
 			})
 		}
-		ui.ScrollHorizontal(c).Grow(1).Children(func() {
+		ui.ScrollHorizontal(c).Shrink(0).Children(func() {
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 				for i, tab := range tabs {
 					a.tabItem(c, tab, i+1)
@@ -168,6 +168,7 @@ func (a *App) tabStrip(c *ui.Context) {
 				a.status = "正在重新扫描 " + pr.Name
 			}
 		})
+		a.dragBand(c).Grow(1)
 		a.toggleButton(c, "panels", "切换右栏", !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
 	})
 }

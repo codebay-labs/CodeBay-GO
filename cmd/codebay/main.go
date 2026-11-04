@@ -45,6 +45,7 @@ func main() {
 			TitleBarHeight:       40,
 			Content:              ui.View(state.View),
 		})
+		state.AttachWindow(win)
 		state.Attach(win)
 		state.SetupPlatform()
 	})

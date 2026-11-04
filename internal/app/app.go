@@ -53,6 +53,7 @@ type App struct {
 	dockFace       int
 	railCollapsed  bool
 	dockCollapsed  bool
+	window         *mygo.Window
 	railWidth      float32
 	draft          string
 	draftAgent     string
@@ -452,6 +453,9 @@ func (a *App) SetDockFaceForRender(face int) { a.dockFace = face }
 
 // ClosePaletteForRender closes the palette, for the headless harness.
 func (a *App) ClosePaletteForRender() { a.paletteOpen = false }
+
+// AttachWindow gives the view the window it draws into.
+func (a *App) AttachWindow(window *mygo.Window) { a.window = window }
 
 // CollapseRailForRender hides the rail, for the headless harness.
 func (a *App) CollapseRailForRender() { a.railCollapsed = true }

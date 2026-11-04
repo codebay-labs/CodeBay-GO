@@ -46,7 +46,7 @@ func (a *App) railCard(c *ui.Context) {
 // control at the trailing edge.
 func (a *App) railLightsRow(c *ui.Context) {
 	ui.Row(c).Height(lightsRowHeight).Padding(0, 12).AlignItems(ui.Center).Children(func() {
-		ui.Spacer(c)
+		a.dragBand(c).Grow(1)
 		a.chromeButton(c, "sidebar", toolButtonSize, "折叠左栏", false, func() {
 			a.railCollapsed = true
 		})
@@ -447,4 +447,14 @@ func (a *App) removeGroup(group railGroup) {
 			}
 		}
 	})
+}
+
+// dragBand is the window's handle: dragging it moves the window, a double click
+// zooms it, as the title bar it replaces does.
+func (a *App) dragBand(c *ui.Context) ui.Element {
+	band := ui.Box(c).FillHeight().DragWindow()
+	if band.DoubleClicked() && a.window != nil {
+		a.window.ToggleMaximize()
+	}
+	return band
 }

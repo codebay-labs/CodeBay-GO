@@ -30,6 +30,10 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/tabs"
 )
 
+// Name is the product's own name: the old app is a separate application, with
+// its own identity, files and daemon.
+const Name = "CodeBay Go"
+
 // App is the whole window's state: the stores, what they hold, and what the
 // view shows of it.
 type App struct {
@@ -146,17 +150,15 @@ type App struct {
 	floatingState any
 
 	windowTitle string
-	legacy      string
 
 	// Terminal find bar.
 	findOpen   bool
 	findQuery  string
 	findStatus string
 
-	status       string
-	err          string
-	started      bool
-	legacyHidden bool
+	status  string
+	err     string
+	started bool
 
 	// Quit flow: readyToQuit lets the second pass through, and keepSessions
 	// decides whether the sessions are ended or left to a daemon.
@@ -454,9 +456,6 @@ func (a *App) Reload() {
 // repaint the window without a restart.
 func (a *App) applyLanguage() {
 	setLanguageFromSetting(settingsString(a.settingsValues, "language"))
-	// The warning is a sentence, not a flag: resolve it again so a language
-	// switch does not leave one line in the old language.
-	a.legacy = legacyDaemonWarning()
 }
 
 // reload reads settings, projects and the index.
@@ -1162,9 +1161,9 @@ func (a *App) syncWindowTitle() {
 	if a.win == nil {
 		return
 	}
-	title := "CodeBay"
+	title := Name
 	if count := a.runs.AttentionCount(); count > 0 {
-		title = fmt.Sprintf("(%d) CodeBay", count)
+		title = fmt.Sprintf("(%d) %s", count, Name)
 	}
 	if title != a.windowTitle {
 		a.windowTitle = title
@@ -1216,9 +1215,6 @@ func (a *App) View(c *ui.Context) {
 			a.dockView(c)
 		}
 	})
-	if !a.settingsOpen && !a.paletteOpen {
-		a.legacyBanner(c)
-	}
 	a.settingsOverlay(c)
 	a.paletteOverlay(c)
 	a.syncWindowTitle()
@@ -1236,29 +1232,6 @@ func (a *App) View(c *ui.Context) {
 			})
 		})
 	}
-}
-
-// legacyBanner offers to stop the old macOS daemon: a stale service holds the
-// sessions and the socket, and nothing on screen would say so otherwise.
-func (a *App) legacyBanner(c *ui.Context) {
-	if a.legacy == "" || a.legacyHidden {
-		return
-	}
-	p := a.palette
-	ui.Overlay(c, func() {
-		ui.Row(c).Fill().Justify(ui.Center).AlignItems(ui.End).Padding(0, 16, 56, 16).Children(func() {
-			ui.Row(c).MaxWidth(680).Padding(8, 12).Gap(8).Radius(8).
-				Background(p.Raised).Border(1, p.Amber).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, a.legacy).FontSize(11).TextColor(p.Muted).Grow(1).MaxLines(2)
-				if ui.Button(c, t("停用旧服务", "Stop the Old Service")).FontSize(11).Clicked() {
-					a.stopLegacyDaemon()
-				}
-				if ui.Button(c, t("关闭", "Close")).FontSize(11).Clicked() {
-					a.legacyHidden = true
-				}
-			})
-		})
-	})
 }
 
 // dataDir is where user data lives, for the settings and reveal actions.

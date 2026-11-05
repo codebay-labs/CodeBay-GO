@@ -33,7 +33,7 @@ func TestAppMenuTemplate(t *testing.T) {
 	for _, item := range menu {
 		labels = append(labels, item.Label)
 	}
-	want := []string{"CodeBay", "文件", "编辑", "视图", "终端", "窗口", "帮助"}
+	want := []string{Name, "文件", "编辑", "视图", "终端", "窗口", "帮助"}
 	if !slices.Equal(labels, want) {
 		t.Fatalf("top level = %q, want %q", labels, want)
 	}
@@ -165,11 +165,12 @@ func TestParseSessionLink(t *testing.T) {
 		want string
 		ok   bool
 	}{
-		{"codebay://session?id=abc", "abc", true},
-		{"codebay://session/?id=abc%2F1", "abc/1", true},
-		{"codebay://session/xyz", "xyz", true},
-		{"codebay://session", "", false},
-		{"codebay://project?id=abc", "", false},
+		{"codebay-go://session?id=abc", "abc", true},
+		{"codebay-go://session/?id=abc%2F1", "abc/1", true},
+		{"codebay-go://session/xyz", "xyz", true},
+		{"codebay-go://session", "", false},
+		{"codebay-go://project?id=abc", "", false},
+		{"codebay://session?id=abc", "", false},
 		{"https://example.com/?id=abc", "", false},
 		{"", "", false},
 	}

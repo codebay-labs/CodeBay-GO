@@ -13,13 +13,13 @@ import (
 
 func main() {
 	// One instance per user: two would write the same JSON and index files.
-	instance, err := lock.AcquireNamed(paths.RuntimeDir(), "codebay-app")
+	instance, err := lock.AcquireNamed(paths.RuntimeDir(), "codebay-go")
 	if err != nil {
-		mygo.App.SetName("CodeBay")
+		mygo.App.SetName(app.Name)
 		mygo.App.WhenReady(func() {
 			mygo.Dialog.Message(mygo.MessageOptions{
 				Type:    mygo.MessageInfo,
-				Message: "CodeBay 已经在运行",
+				Message: app.Name + " 已经在运行",
 				Detail:  "切换回已打开的窗口，或先退出它再启动。",
 			})
 			mygo.App.Quit()
@@ -32,10 +32,10 @@ func main() {
 	defer instance.Release()
 
 	state := app.New()
-	mygo.App.SetName("CodeBay")
+	mygo.App.SetName(app.Name)
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:                "CodeBay",
+			Title:                app.Name,
 			Width:                1280,
 			Height:               820,
 			MinWidth:             900,

@@ -3,6 +3,9 @@
 CodeBay 的跨平台重写：**Go + mygo 原生 UI**，终端用 **libghostty-vt**（mygo `plugins/terminal`），
 macOS / Windows / Linux 同一份代码。
 
+和旧版 macOS app 可以同时安装、同时运行：不同的 bundle id（`com.codebay.go`）、
+URL scheme（`codebay-go://`）、数据目录与 daemon socket，互不读写对方的文件。
+
 ## 跑起来
 
 ```sh
@@ -47,8 +50,10 @@ internal/{launch,agents*,git*,projects,tabs,settings,indexdb,files,ai,attention,
   都没有就退回本地进程。daemon 在时，退出可以「保留会话」，下次启动按
   `terminal-tabs.json` 里的 daemon 会话 id 直接 attach 回原屏。旧版 daemon 只做存在性检测与
   提示（共享数据文件时提醒你），不参与任何连接。
-- **数据**：沿用旧版 `settings.json` / `projects.json` / `session-index.sqlite` /
-  `terminal-tabs.json`，单写者、格式不变（`internal/paths`）。
+- **数据**：文件格式与旧版一致（`settings.json` / `projects.json` / `session-index.sqlite` /
+  `terminal-tabs.json`），但落在本应用自己的目录：macOS `~/Library/Application Support/CodeBay Go`、
+  Linux `~/.local/share/codebay-go`、Windows `%LOCALAPPDATA%\CodeBayGo`，单写者
+  （`internal/paths`）。首次启动是空的，项目需要重新添加。
 
 ## 目录
 
@@ -104,7 +109,7 @@ go run ./cmd/render                           # 渲染 /tmp/codebay-go-*.png 自
 - 悬浮窗（⌥Space）：独立的项目/标签/会话抽屉/composer，不再镜像主窗口
 - 托盘、菜单（含 ⌘\ ⌥⌘R/G/T ⇧⌘D ⌘R ⌘. ⇧⌘K）、通知（可点击直达标签）、深链、关窗进托盘
 - 文件图标（vscode-icons）+ Agent 图标；等待状态进标签与窗口标题
-- 单实例锁；GitHub Actions 三平台构建 + app 测试；旧版后台服务检测与一键停用
+- 单实例锁；GitHub Actions 三平台构建 + app 测试
 
 ## 还没做
 

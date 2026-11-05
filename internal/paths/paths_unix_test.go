@@ -9,7 +9,7 @@ import (
 )
 
 func TestDaemonSocketFitsUnixLimit(t *testing.T) {
-	// The daemon and the Swift client both derive the socket from the real home
+	// The daemon and the app both derive the socket from the real home
 	// directory, and a real macOS account's is short. A test that overrides HOME
 	// with a temp directory would only measure that directory's depth.
 	home, _ := os.UserHomeDir()

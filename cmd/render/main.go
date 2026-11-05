@@ -17,7 +17,9 @@ func main() {
 	state.Reload()
 
 	// Give the dock's async reads a moment so the first frame is not "读取中".
-	state.ExpandForRender("CodeBay")
+	if !state.ExpandForRender("CodeBay") {
+		log.Println("render: no project named CodeBay here; the window will be empty")
+	}
 	time.Sleep(4 * time.Second)
 	state.Reload()
 

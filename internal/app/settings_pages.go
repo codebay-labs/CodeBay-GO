@@ -323,7 +323,7 @@ func (a *App) settingsFloatingPage(c *ui.Context, writeErr *string) {
 
 func (a *App) settingsAboutPage(c *ui.Context) {
 	p := a.palette
-	settingsTitle(c, p, t("关于", "About"), t("CodeBay — AI 编程助手会话中枢", "CodeBay — the hub for AI coding assistant sessions"))
+	settingsTitle(c, p, t("关于", "About"), t("CodeBay Go — AI 编程助手会话中枢", "CodeBay Go — the hub for AI coding assistant sessions"))
 	ui.Form(c, func() {
 		ui.Field(c, t("版本", "Version"), func() {
 			ui.Text(c, settingsVersion()).FontSize(12).TextColor(p.Ink).Selectable()

@@ -104,7 +104,7 @@ func (a *App) SetupPlatform() {
 	mygo.App.OnOpenURL(func(raw string) { a.openLink(raw) })
 	// The scheme is also listed in mygo.json, which is what the built bundle
 	// registers; this call covers the run-from-source case.
-	_ = mygo.App.RegisterURLScheme("codebay")
+	_ = mygo.App.RegisterURLScheme("codebay-go")
 	a.initDaemon()
 	a.setupFloating()
 	a.installTray()
@@ -174,7 +174,7 @@ func appMenuTemplate(act menuActions) []*mygo.MenuItem {
 		file = append(file, mygo.Separator(), &mygo.MenuItem{Role: mygo.RoleQuit, Label: t("退出 CodeBay", "Quit CodeBay")})
 	}
 	return []*mygo.MenuItem{
-		{Label: "CodeBay", Role: mygo.RoleAppMenu, Submenu: appSubmenu(act)},
+		{Label: Name, Role: mygo.RoleAppMenu, Submenu: appSubmenu(act)},
 		{Label: t("文件", "File"), Submenu: file},
 		{Label: t("编辑", "Edit"), Submenu: []*mygo.MenuItem{
 			{Label: t("撤销", "Undo"), Role: mygo.RoleUndo},
@@ -247,10 +247,10 @@ type trayTab struct {
 func (a *App) installTray() {
 	tabs := a.runs.List()
 	tray, err := mygo.NewTray(mygo.TrayOptions{
-		ID:             "codebay",
+		ID:             "codebay-go",
 		Icon:           trayIconPNG(),
 		IconIsTemplate: true,
-		ToolTip:        "CodeBay",
+		ToolTip:        Name,
 		Menu:           mygo.NewMenu(a.trayMenu(tabs)),
 	})
 	if err != nil {
@@ -424,10 +424,10 @@ func (a *App) notify(title, body, tabID string) {
 		return
 	}
 	n := mygo.NewNotification(mygo.NotificationOptions{
-		ID:    fmt.Sprintf("codebay-%d", time.Now().UnixNano()),
+		ID:    fmt.Sprintf("codebay-go-%d", time.Now().UnixNano()),
 		Title: title,
 		Body:  body,
-		Group: "codebay",
+		Group: "codebay-go",
 	})
 	n.OnClick(func() {
 		mygo.RunOnMain(func() {
@@ -468,11 +468,11 @@ func (a *App) persistActiveProject() {
 	}
 }
 
-// parseSessionLink returns the session id of a codebay://session?id=… URL,
-// and of the older codebay://session/<id> form.
+// parseSessionLink returns the session id of a codebay-go://session?id=… URL,
+// and of the codebay-go://session/<id> form.
 func parseSessionLink(raw string) (string, bool) {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || !strings.EqualFold(u.Scheme, "codebay") ||
+	if err != nil || !strings.EqualFold(u.Scheme, "codebay-go") ||
 		!strings.EqualFold(strings.Trim(u.Host, "/"), "session") {
 		return "", false
 	}

@@ -1,12 +1,12 @@
 {
-  "name": "CodeBay",
-  "slug": "codebay",
-  "identifier": "com.codebay.app",
+  "name": "CodeBay Go",
+  "slug": "codebay-go",
+  "identifier": "com.codebay.go",
   "version": "2.0.0",
   "copyright": "© 2026 CodeBay",
   "main": "./cmd/codebay",
   "out": "build",
   "resources": [".build-helpers/codebayd"],
-  "urlSchemes": ["codebay"],
+  "urlSchemes": ["codebay-go"],
   "macos": { "minimumSystemVersion": "13.0" }
 }

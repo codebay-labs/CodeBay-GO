@@ -183,7 +183,7 @@ func (a *App) setupFloating() {
 	}
 	sheetOpacity, glassOpacity := a.floatingSheetOpacity(), a.floatingGlassOpacity()
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:        t("CodeBay 悬浮窗", "CodeBay Panel"),
+		Title:        t("CodeBay Go 悬浮窗", "CodeBay Go Panel"),
 		Panel:        true,
 		Hidden:       true,
 		Frameless:    true,

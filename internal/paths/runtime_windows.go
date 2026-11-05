@@ -14,5 +14,5 @@ func RuntimeDir() string {
 	if base == "" {
 		base, _ = os.UserCacheDir()
 	}
-	return filepath.Join(base, "CodeBay", "run")
+	return filepath.Join(base, "CodeBayGo", "run")
 }

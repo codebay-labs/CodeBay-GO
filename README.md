@@ -6,9 +6,9 @@ macOS / Windows / Linux 同一份代码。
 ## 跑起来
 
 ```sh
-make run        # 起应用（自动带上 GOTOOLCHAIN 与终端库路径）
+make run        # 起应用（先编 codebayd，并放进 PATH）
 make test       # 全部测试
-make build      # 打包当前平台到 build/<os>-<arch>/
+make build      # 打包当前平台到 build/<os>-<arch>/，codebayd 随包
 make render     # 无窗口渲染截图到 /tmp/codebay-go-*.png
 ```
 
@@ -20,8 +20,14 @@ make render     # 无窗口渲染截图到 /tmp/codebay-go-*.png
 打包：
 
 ```sh
-go tool mygo build      # → build/<平台>/CodeBay.app + dmg / 安装器
+make build              # = make helper + go tool mygo build
 ```
+
+`codebayd` 由 `make helper` 编到 `.build-helpers/`，`mygo.json` 的 `resources`
+把它放进应用包：macOS 在 `Contents/Resources/codebayd`，其它平台在可执行文件旁。
+应用启动时先找这个随包的 daemon，再找可执行文件旁、最后 PATH，所以安装后不需要
+另装后台服务。直接跑 `go tool mygo build` 的话要先 `make helper`，否则 mygo 会报
+资源缺失。当前只按本机架构构建；macOS universal 包需要两种架构各放一个 `codebayd`。
 
 ## 架构
 
@@ -101,5 +107,5 @@ go run ./cmd/render                           # 渲染 /tmp/codebay-go-*.png 自
 ## 还没做
 
 - Windows/Linux 真机冒烟（CI 文件已写好，本机只验证了 macOS）。
-- 打包：`codebayd` 还没进应用包，当前只从应用旁或 PATH 找；没有就退回本地进程。
+- macOS universal 包的 `codebayd` 仍是单架构（按构建机），需要时补第二架构产物。
 - 远端/浏览器客户端（旧的 ipc/websocket 代码仍在仓库里，未接）。

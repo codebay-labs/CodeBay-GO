@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -308,6 +309,11 @@ func (a *App) launchDaemon() {
 	}
 	command := exec.Command(binary)
 	command.Env = os.Environ()
+	if logFile := daemonLogFile(); logFile != nil {
+		command.Stdout, command.Stderr = logFile, logFile
+		defer logFile.Close()
+	}
+	detachProcess(command)
 	if err := command.Start(); err != nil {
 		return
 	}
@@ -328,22 +334,64 @@ func (a *App) launchDaemon() {
 	}
 }
 
-// daemonBinary finds codebayd beside the app, then on PATH.
+// daemonLogFile is where a daemon this app starts writes its diagnostics.
+func daemonLogFile() *os.File {
+	dir, err := mygo.App.Path(mygo.PathLogs)
+	if err != nil {
+		return nil
+	}
+	file, err := os.OpenFile(filepath.Join(dir, "daemon.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return nil
+	}
+	return file
+}
+
+// daemonBinary finds codebayd: the app's resources first (where the package
+// ships it), then beside the executable, then on PATH.
 func daemonBinary() string {
-	candidates := []string{"codebayd"}
-	if executable, err := os.Executable(); err == nil {
+	resources, _ := mygo.App.Path(mygo.PathResources)
+	executable, _ := os.Executable()
+	if path := daemonBinaryIn(resources, executable); path != "" {
+		return path
+	}
+	if path, err := exec.LookPath("codebayd"); err == nil {
+		return path
+	}
+	return ""
+}
+
+// daemonBinaryIn is the layout half of daemonBinary, split out so the search
+// order is testable without a bundle.
+func daemonBinaryIn(resources, executable string) string {
+	var candidates []string
+	if resources != "" {
+		candidates = append(candidates, filepath.Join(resources, "codebayd"))
+	}
+	if executable != "" {
 		directory := filepath.Dir(executable)
-		candidates = append([]string{
+		candidates = append(candidates,
 			filepath.Join(directory, "codebayd"),
-			filepath.Join(directory, "..", "Resources", "codebayd"),
-		}, candidates...)
+			filepath.Join(directory, "..", "Resources", "codebayd"))
 	}
 	for _, candidate := range candidates {
-		if path, err := exec.LookPath(candidate); err == nil {
-			return path
+		if daemonExecutable(candidate) {
+			return candidate
 		}
 	}
 	return ""
+}
+
+// daemonExecutable reports whether path is a file this platform can run.
+func daemonExecutable(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return true
+	}
+	return info.Mode().Perm()&0o111 != 0
 }
 
 func (a *App) terminalOptions() terminal.Options {

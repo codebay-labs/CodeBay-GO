@@ -6,6 +6,7 @@
   "copyright": "© 2026 CodeBay",
   "main": "./cmd/codebay",
   "out": "build",
+  "resources": [".build-helpers/codebayd"],
   "urlSchemes": ["codebay"],
   "macos": { "minimumSystemVersion": "13.0" }
 }

@@ -1,4 +1,5 @@
 .build/
+.build-helpers/
 build/
 dist/
 *.png

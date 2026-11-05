@@ -109,6 +109,7 @@ go run ./cmd/render                           # 渲染 /tmp/codebay-go-*.png 自
 - 悬浮窗（⌥Space）：独立的项目/标签/会话抽屉/composer，不再镜像主窗口
 - 托盘、菜单（含 ⌘\ ⌥⌘R/G/T ⇧⌘D ⌘R ⌘. ⇧⌘K）、通知（可点击直达标签）、深链、关窗进托盘
 - 文件图标（vscode-icons）+ Agent 图标；等待状态进标签与窗口标题
+- GUI 从 Dock 启动时补全登录 shell 的 PATH（node、brew、fnm/nvm 等），Claude/Codex 的 hooks 不再报 command not found
 - 单实例锁；GitHub Actions 三平台构建 + app 测试
 
 ## 还没做

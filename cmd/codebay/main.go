@@ -9,6 +9,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/app"
 	"github.com/codebay-labs/codebay-go/internal/lock"
 	"github.com/codebay-labs/codebay-go/internal/paths"
+	"github.com/codebay-labs/codebay-go/internal/shellenv"
 )
 
 func main() {
@@ -30,6 +31,10 @@ func main() {
 		return
 	}
 	defer instance.Release()
+
+	// A window started from the Dock gets launchd's minimal PATH; sessions must
+	// see the commands the user's terminal does.
+	shellenv.Apply()
 
 	state := app.New()
 	mygo.App.SetName(app.Name)

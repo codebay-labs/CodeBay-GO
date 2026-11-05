@@ -42,9 +42,11 @@ internal/{launch,agents*,git*,projects,tabs,settings,indexdb,files,ai,attention,
 - **终端**：每个标签一个 `terminal.Terminal`。本地模式由插件创建 PTY（Windows 走 ConPTY）；
   有 `codebayd` 时程序在 daemon 里跑，界面用同一套 `terminal.Terminal` 做显示端
   （`Options.Conn` 喂 daemon 的字节流、输入与尺寸转回去），所以标题解析、搜索、选区都不变。
-- **会话**：启动时连 `paths.DaemonSocket()`，没有就尝试启动应用旁的 `codebayd`（再试 PATH）；
-  都没有就退回本地进程。daemon 在时，退出可以选择「保留会话」，下次启动按
-  `terminal-tabs.json` 里的 daemon 会话 id 直接 attach 回原屏。
+- **会话**：socket 是本应用自己的（macOS `~/Library/Caches/com.codebay.go/daemon.sock`），
+  不会连旧版 app 的 daemon；启动时连它，没有就启动随包的 `codebayd`（再试可执行文件旁、PATH），
+  都没有就退回本地进程。daemon 在时，退出可以「保留会话」，下次启动按
+  `terminal-tabs.json` 里的 daemon 会话 id 直接 attach 回原屏。旧版 daemon 只做存在性检测与
+  提示（共享数据文件时提醒你），不参与任何连接。
 - **数据**：沿用旧版 `settings.json` / `projects.json` / `session-index.sqlite` /
   `terminal-tabs.json`，单写者、格式不变（`internal/paths`）。
 

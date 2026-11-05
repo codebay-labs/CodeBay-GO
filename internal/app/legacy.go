@@ -12,7 +12,7 @@ import (
 // legacyDaemonWarning reports the old macOS daemon when its socket is alive: it
 // writes the same JSON and index files, so two writers would lose updates.
 func legacyDaemonWarning() string {
-	if _, err := os.Stat(paths.DaemonSocket()); err != nil {
+	if _, err := os.Stat(paths.LegacyDaemonSocket()); err != nil {
 		return ""
 	}
 	return t("旧版后台服务仍在运行，两个进程同时写会丢数据。", "The old background service is still running; two writers would lose data.")

@@ -13,7 +13,7 @@ func TestDaemonSocketFitsUnixLimit(t *testing.T) {
 	// directory, and a real macOS account's is short. A test that overrides HOME
 	// with a temp directory would only measure that directory's depth.
 	home, _ := os.UserHomeDir()
-	fixed := len("/Library/Caches/com.codebay.daemon/daemon.sock")
+	fixed := len("/Library/Caches/com.codebay.go/daemon.sock")
 	if len(home)+fixed > socketPathLimit {
 		t.Skipf("synthetic HOME %q cannot satisfy the unix limit by construction", home)
 	}

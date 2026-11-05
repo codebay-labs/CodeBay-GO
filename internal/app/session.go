@@ -178,6 +178,9 @@ func (s *Sessions) Open(spec launch.Spec, projectID, agentName, sessionID, promp
 		s.remove(tab.ID)
 		return nil, err
 	}
+	if conn != nil {
+		conn.prepare(term)
+	}
 	tab.term = term
 	return tab, nil
 }
@@ -361,6 +364,7 @@ func (s *Sessions) Attach(daemonID, title string, spec launch.Spec,
 		s.remove(tab.ID)
 		return nil, err
 	}
+	conn.prepare(term)
 	tab.term = term
 	return tab, nil
 }

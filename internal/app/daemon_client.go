@@ -26,10 +26,12 @@ type daemonSession struct {
 // run on the client's read goroutine: hand slow work to the UI thread instead
 // of blocking, and never call Detach from inside one.
 type daemonEvents struct {
-	Output   func([]byte)
-	Title    func(string)
-	Exit     func(int)
-	Snapshot func([]byte)
+	Output func([]byte)
+	Title  func(string)
+	Exit   func(int)
+	// Snapshot is the screen to replay, and the size the daemon laid it out
+	// at: a client that parses it at another width hard-wraps its lines.
+	Snapshot func(vt []byte, cols, rows int)
 }
 
 // OUTPUT puts its stream epoch and offset before the bytes.
@@ -558,7 +560,7 @@ func (a *daemonAttachment) snapshot(frame ipc.Frame) {
 	a.signaled = true
 	a.mu.Unlock()
 	if a.events.Snapshot != nil {
-		a.events.Snapshot([]byte(snap.VT))
+		a.events.Snapshot([]byte(snap.VT), snap.Cols, snap.Rows)
 	}
 	if first {
 		select {

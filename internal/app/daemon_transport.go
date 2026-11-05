@@ -56,7 +56,8 @@ func (d *daemonTransport) spawn(ctx context.Context, spec launch.Spec) (*daemonC
 	if err != nil {
 		return nil, "", err
 	}
-	id, err := client.Spawn(ctx, spec.Argv, spec.WorkspacePath, spec.Environ(), 0, 0)
+	id, err := client.Spawn(ctx, spec.Argv, spec.WorkspacePath, spec.Environ(),
+		daemonDefaultCols, daemonDefaultRows)
 	if err != nil {
 		client.Close()
 		return nil, "", err
@@ -109,6 +110,9 @@ func (d *daemonTransport) closeAll() {
 	}
 }
 
+// screenSizer is the screen that displays a connection; a terminal is one.
+type screenSizer interface{ Resize(cols, rows int) }
+
 // daemonConn is one daemon session as the terminal plugin sees it: a reader of
 // the stream the daemon sends, a writer of input, and a grid to resize. The
 // plugin makes it a display terminal, so the VT state is local and the program
@@ -124,6 +128,16 @@ type daemonConn struct {
 	closeOnce sync.Once
 	mu        sync.Mutex
 	buf       []byte
+
+	// Read has nothing to hand out until prepare gives the stream a screen:
+	// the snapshot carries the width its lines were laid out at, and parsing
+	// it at another width would hard-wrap them.
+	sendMu  sync.Mutex
+	started bool
+	screen  screenSizer
+	cols    int
+	rows    int
+	pending [][]byte
 }
 
 func newDaemonConn(client *daemonClient, id string) *daemonConn {
@@ -139,20 +153,65 @@ func newDaemonConn(client *daemonClient, id string) *daemonConn {
 // bytes themselves, as a local program's would be.
 func (c *daemonConn) events() daemonEvents {
 	return daemonEvents{
-		Snapshot: c.push,
-		Output:   c.push,
-		Title:    func(string) {},
-		Exit:     func(int) { c.Close() },
+		Snapshot: func(vt []byte, cols, rows int) {
+			c.noteSize(cols, rows)
+			c.push(vt)
+		},
+		Output: c.push,
+		Title:  func(string) {},
+		Exit:   func(int) { c.Close() },
 	}
+}
+
+// noteSize keeps the screen at the width the daemon laid its bytes out at.
+func (c *daemonConn) noteSize(cols, rows int) {
+	if cols <= 0 || rows <= 0 {
+		return
+	}
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	c.cols, c.rows = cols, rows
+	if c.screen != nil {
+		c.screen.Resize(cols, rows)
+	}
+}
+
+// prepare binds the screen that shows this connection: it takes the daemon's
+// size first, then replays what arrived before the screen existed.
+func (c *daemonConn) prepare(screen screenSizer) {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	if c.started {
+		return
+	}
+	c.started = true
+	c.screen = screen
+	if screen != nil && c.cols > 0 && c.rows > 0 {
+		screen.Resize(c.cols, c.rows)
+	}
+	for _, chunk := range c.pending {
+		c.send(chunk)
+	}
+	c.pending = nil
 }
 
 func (c *daemonConn) push(data []byte) {
 	if len(data) == 0 {
 		return
 	}
-	copyOf := append([]byte(nil), data...)
+	chunk := append([]byte(nil), data...)
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	if !c.started {
+		c.pending = append(c.pending, chunk)
+		return
+	}
+	c.send(chunk)
+}
+
+func (c *daemonConn) send(chunk []byte) {
 	select {
-	case c.ch <- copyOf:
+	case c.ch <- chunk:
 	case <-c.done:
 	}
 }
@@ -196,8 +255,18 @@ func (c *daemonConn) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Resize tells the daemon the grid the view draws into, which is the PTY's size.
+// Resize keeps the screen at the size the daemon's PTY takes, then tells the
+// daemon: a screen left at another width wraps every line the program draws.
 func (c *daemonConn) Resize(cols, rows int) error {
+	if cols <= 0 || rows <= 0 {
+		return errors.New(t("会话尺寸无效", "invalid session size"))
+	}
+	c.sendMu.Lock()
+	c.cols, c.rows = cols, rows
+	if c.started && c.screen != nil {
+		c.screen.Resize(cols, rows)
+	}
+	c.sendMu.Unlock()
 	if c.attachment == nil {
 		return errors.New(t("会话还没有附加", "the session is not attached yet"))
 	}

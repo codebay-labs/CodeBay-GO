@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
+	"github.com/egoist/mygo/plugins/terminal"
+
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/projects"
@@ -49,6 +51,7 @@ func TestDaemonTransportSpawnsAndReads(t *testing.T) {
 		t.Fatalf("resize: %v", err)
 	}
 
+	conn.prepare(nil)
 	stream, err := io.ReadAll(conn)
 	if err != nil {
 		t.Fatalf("read: %v", err)
@@ -95,6 +98,7 @@ func TestLiveDaemonSpawns(t *testing.T) {
 		t.Fatalf("spawn: %v", err)
 	}
 	defer conn.Close()
+	conn.prepare(nil)
 	stream, err := io.ReadAll(conn)
 	if err != nil {
 		t.Fatalf("read: %v", err)
@@ -124,6 +128,7 @@ func TestLiveDaemonSurvivesDetach(t *testing.T) {
 	if err != nil {
 		t.Fatalf("spawn: %v", err)
 	}
+	conn.prepare(nil)
 	var seen strings.Builder
 	buffer := make([]byte, 256)
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
@@ -150,6 +155,7 @@ func TestLiveDaemonSurvivesDetach(t *testing.T) {
 		t.Fatalf("attach again: %v", err)
 	}
 	defer reattached.Close()
+	reattached.prepare(nil)
 	stream, err := io.ReadAll(reattached)
 	if err != nil {
 		t.Fatalf("read again: %v", err)
@@ -214,5 +220,94 @@ func TestRestoreAttachesLiveSession(t *testing.T) {
 	}
 	if restored[0].DaemonID() != daemonID {
 		t.Fatalf("restored tab attaches %q, want %q", restored[0].DaemonID(), daemonID)
+	}
+}
+
+// fakeScreen records the sizes a connection imposes on its screen.
+type fakeScreen struct{ sizes [][2]int }
+
+func (f *fakeScreen) Resize(cols, rows int) { f.sizes = append(f.sizes, [2]int{cols, rows}) }
+
+// TestDaemonConnWaitsForItsScreen proves the replay order: the screen takes the
+// daemon's size before the snapshot bytes reach it, and nothing is readable
+// until a screen exists.
+func TestDaemonConnWaitsForItsScreen(t *testing.T) {
+	conn := newDaemonConn(nil, "sess-1")
+	conn.noteSize(120, 40)
+	conn.push([]byte("first"))
+
+	read := make(chan string, 1)
+	go func() {
+		buffer := make([]byte, 16)
+		n, _ := conn.Read(buffer)
+		read <- string(buffer[:n])
+	}()
+	select {
+	case got := <-read:
+		t.Fatalf("read %q before a screen was bound", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	screen := &fakeScreen{}
+	conn.prepare(screen)
+	select {
+	case got := <-read:
+		if got != "first" {
+			t.Fatalf("read %q, want the buffered snapshot", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the buffered bytes did not arrive after prepare")
+	}
+	if len(screen.sizes) != 1 || screen.sizes[0] != [2]int{120, 40} {
+		t.Fatalf("screen sizes = %v, want the daemon's 120x40 first", screen.sizes)
+	}
+
+	if err := conn.Resize(100, 30); err == nil {
+		t.Fatal("Resize without an attachment should fail")
+	}
+	if got := screen.sizes[len(screen.sizes)-1]; got != [2]int{100, 30} {
+		t.Fatalf("screen sizes = %v, want the resize to reach the screen", screen.sizes)
+	}
+}
+
+// TestDaemonSessionScreenFollowsTheDaemonSize is the regression for a screen
+// stuck at 80x24 while the daemon's PTY took the view's size: every line the
+// program drew at the wider grid was wrapped here, which showed up in TUIs.
+func TestDaemonSessionScreenFollowsTheDaemonSize(t *testing.T) {
+	if os.Getenv("MYGO_GHOSTTY_VT") == "" {
+		t.Skip("terminal library not configured")
+	}
+	socket := paths.DaemonSocket()
+	if _, err := os.Stat(socket); err != nil {
+		t.Skip("no daemon running on this machine")
+	}
+	dial := func(ctx context.Context) (*daemonClient, error) { return dialDaemon(ctx, socket) }
+	transport := newDaemonTransport(dial)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	conn, _, err := transport.spawn(ctx, launch.Spec{Argv: []string{"/bin/sh", "-c", "sleep 30"}})
+	if err != nil {
+		t.Fatalf("spawn: %v", err)
+	}
+	defer func() {
+		conn.kill()
+		conn.Close()
+	}()
+
+	term, err := terminal.New(terminal.Options{Conn: conn, ResizeByConn: true})
+	if err != nil {
+		t.Skipf("terminal library unavailable: %v", err)
+	}
+	defer term.Close()
+	conn.prepare(term)
+	if cols, rows := term.Size(); cols != daemonDefaultCols || rows != daemonDefaultRows {
+		t.Fatalf("screen %dx%d, want the daemon's %dx%d", cols, rows, daemonDefaultCols, daemonDefaultRows)
+	}
+	if err := conn.Resize(120, 40); err != nil {
+		t.Fatalf("resize: %v", err)
+	}
+	if cols, rows := term.Size(); cols != 120 || rows != 40 {
+		t.Fatalf("screen %dx%d after resize, want 120x40", cols, rows)
 	}
 }

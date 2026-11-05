@@ -191,7 +191,7 @@ func TestDaemonClientFlow(t *testing.T) {
 		done <- struct{}{}
 	}
 	attachment, err := client.Attach(ctx, "sess-1", -1, daemonEvents{
-		Snapshot: func(b []byte) { record("snapshot:" + string(b)) },
+		Snapshot: func(b []byte, cols, rows int) { record("snapshot:" + string(b)) },
 		Output:   func(b []byte) { record("output:" + string(b)) },
 		Title:    func(s string) { record("title:" + s) },
 		Exit:     func(code int) { record("exit:" + strconv.Itoa(code)) },

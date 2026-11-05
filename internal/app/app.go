@@ -514,9 +514,75 @@ func (a *App) applyStartupSettings() {
 			}
 		}
 	}
+	if a.win != nil {
+		a.ensureAgentsConfigured()
+	}
 	if settingsBool(a.settingsValues, true, "autoScan") && len(a.projectList) > 0 {
 		go a.rescan()
 	}
+}
+
+// ensureAgentsConfigured switches on the agents installed here when none has
+// ever been on: a fresh install would otherwise start nothing.
+func (a *App) ensureAgentsConfigured() {
+	if settingsBool(a.settingsValues, false, "agentSetupOffered") {
+		return
+	}
+	if len(a.enabledBuiltinKinds()) > 0 {
+		_ = a.saveSetting([]string{"agentSetupOffered"}, true)
+		return
+	}
+	installed := a.installedAgents()
+	if len(installed) == 0 {
+		return
+	}
+	a.enableAgents(installed)
+}
+
+// enabledBuiltinKinds is the built-ins the user left on, in menu order.
+func (a *App) enabledBuiltinKinds() []string {
+	var kinds []string
+	for _, kind := range launch.BuiltinKinds() {
+		if a.agentEnabled(string(kind)) {
+			kinds = append(kinds, string(kind))
+		}
+	}
+	return kinds
+}
+
+// installedAgents is the built-ins whose executable resolves on this machine.
+func (a *App) installedAgents() []string {
+	resolver := launch.Machine{}.Resolver()
+	var installed []string
+	for _, kind := range launch.BuiltinKinds() {
+		agent, err := launch.Builtin(kind)
+		if err != nil {
+			continue
+		}
+		name := a.agentSettings(string(kind)).ExecutablePath
+		if name == "" {
+			name = agent.Executable
+		}
+		if _, err := resolver.Resolve(name); err == nil {
+			installed = append(installed, string(kind))
+		}
+	}
+	return installed
+}
+
+// enableAgents switches these built-ins on and records that setup ran, so a
+// later all-off choice is not mistaken for a fresh install.
+func (a *App) enableAgents(kinds []string) {
+	agents := a.settingsValues["agents"]
+	for _, kind := range kinds {
+		agents = settingsWithAgentField(map[string]any{"agents": agents}, kind, "isEnabled", true)
+	}
+	doc, err := a.settingsStore.Patch(map[string]any{"agents": agents, "agentSetupOffered": true})
+	if err != nil {
+		a.err = err.Error()
+		return
+	}
+	a.settingsValues = doc.Values
 }
 
 // persistTabsIfChanged writes the open tabs when they differ from what was
@@ -894,6 +960,9 @@ func (a *App) startFloatingSessionTab(kind string, p projects.Project, directory
 	if err != nil {
 		return "", err
 	}
+	if !a.agentEnabled(string(agent.Kind)) {
+		return "", fmt.Errorf("%s%s", agent.Name, t(" 没有启用，去设置里打开它。", " is not enabled; turn it on in Settings."))
+	}
 	spec, err := launch.New(a.launchRequest(agent, p, directory), prompt)
 	if err != nil {
 		return "", err
@@ -1242,6 +1311,12 @@ func homeDir() string {
 		return h
 	}
 	return string(filepath.Separator)
+}
+
+// openAgentSettings brings the Agents page up, which is where the switches live.
+func (a *App) openAgentSettings() {
+	a.settingsOpen = true
+	a.settingsPage = settingsPageIndex("agents")
 }
 
 // agentSettings is one agent's launch overrides from settings.json.

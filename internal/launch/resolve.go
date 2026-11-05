@@ -134,7 +134,7 @@ func installDirs(m Machine) []string {
 		}
 		return dirs
 	case "darwin":
-		return []string{
+		dirs := []string{
 			"/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/local/sbin",
 			joinIf(home, ".local", "bin"), joinIf(home, ".opencode", "bin"),
 			joinIf(home, ".bun", "bin"), joinIf(home, ".npm-global", "bin"),
@@ -142,14 +142,36 @@ func installDirs(m Machine) []string {
 			joinIf(home, ".g", "bin"), joinIf(home, "bin"),
 			"/usr/bin", "/bin", "/usr/sbin", "/sbin",
 		}
+		return append(dirs, nodeVersionBinDirs(home)...)
 	}
-	return []string{
+	dirs := []string{
 		joinIf(home, ".local", "bin"), joinIf(home, ".opencode", "bin"),
 		joinIf(home, ".bun", "bin"), joinIf(home, ".npm-global", "bin"),
 		joinIf(home, ".cargo", "bin"), joinIf(home, ".volta", "bin"),
 		joinIf(home, "bin"), "/usr/local/bin", "/usr/local/sbin",
 		"/usr/bin", "/bin", "/usr/sbin", "/sbin", "/snap/bin",
 	}
+	return append(dirs, nodeVersionBinDirs(home)...)
+}
+
+// nodeVersionBinDirs is where fnm and nvm install tools that run on node, such
+// as pi: their login-shell PATH entries can point at a per-shell directory.
+func nodeVersionBinDirs(home string) []string {
+	patterns := []string{
+		filepath.Join(home, ".local", "share", "fnm", "node-versions", "*", "installation", "bin"),
+		filepath.Join(home, ".nvm", "versions", "node", "*", "bin"),
+	}
+	var dirs []string
+	for _, pattern := range patterns {
+		matches, err := filepath.Glob(pattern)
+		if err != nil {
+			continue
+		}
+		for i := len(matches) - 1; i >= 0; i-- {
+			dirs = append(dirs, matches[i])
+		}
+	}
+	return dirs
 }
 
 // joinIf joins only when the base is there, so an unset variable cannot turn an

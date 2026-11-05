@@ -15,6 +15,16 @@ type settingsPageSpec struct {
 // title is read per frame, so a language switch reaches the sheet's menu.
 func (p settingsPageSpec) title() string { return t(p.zh, p.en) }
 
+// settingsPageIndex is the page with key, or the first page when unknown.
+func settingsPageIndex(key string) int {
+	for i, page := range settingsPages {
+		if page.key == key {
+			return i
+		}
+	}
+	return 0
+}
+
 // settingsPages is the sheet's page list, in display order.
 var settingsPages = []settingsPageSpec{
 	{"general", "通用", "General"},

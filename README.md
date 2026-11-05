@@ -110,6 +110,8 @@ go run ./cmd/render                           # 渲染 /tmp/codebay-go-*.png 自
 - 托盘、菜单（含 ⌘\ ⌥⌘R/G/T ⇧⌘D ⌘R ⌘. ⇧⌘K）、通知（可点击直达标签）、深链、关窗进托盘
 - 文件图标（vscode-icons）+ Agent 图标；等待状态进标签与窗口标题
 - GUI 从 Dock 启动时补全登录 shell 的 PATH（node、brew、fnm/nvm 等），Claude/Codex 的 hooks 不再报 command not found
+- 首次启动自动启用已安装的 Agent（`agentSetupOffered` 记录后不再改），主窗口与悬浮窗的 composer 都只列已启用的
+- Agent 解析会搜 fnm/nvm 的 node-versions 安装目录，pi 这类装在版本管理器里的命令不依赖某个 shell 的临时 PATH
 - 单实例锁；GitHub Actions 三平台构建 + app 测试
 
 ## 还没做

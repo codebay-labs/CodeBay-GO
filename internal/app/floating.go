@@ -685,13 +685,20 @@ func (a *App) floatingAgentButton(c *ui.Context, model *floatingModel) {
 		}
 	})
 	button.PopoverMenuButton(func(m *ui.Menu) {
-		for _, kind := range launch.BuiltinKinds() {
-			agent, err := launch.Builtin(kind)
+		enabled := a.enabledBuiltinKinds()
+		for _, name := range enabled {
+			agent, err := launch.Builtin(launch.Kind(name))
 			if err != nil {
 				continue
 			}
-			if m.Item(agent.Name).Checked(model.draftAgent == string(kind)).Chosen() {
-				model.draftAgent = string(kind)
+			if m.Item(agent.Name).Checked(model.draftAgent == name).Chosen() {
+				model.draftAgent = name
+			}
+		}
+		if len(enabled) == 0 {
+			if m.Item(t("没有启用的 Agent，去设置…", "No agents enabled — open Settings…")).Chosen() {
+				a.showWindow()
+				a.openAgentSettings()
 			}
 		}
 		if custom := a.customAgents(); len(custom) > 0 {
@@ -794,6 +801,10 @@ func (a *App) startFloatingDraft(model *floatingModel) {
 	kind := model.draftAgent
 	if kind == "" {
 		kind = a.draftAgentKind()
+	}
+	if kind == "" {
+		floating.err = t("没有可用的 Agent，请先在设置里启用一个。", "No agent is available; enable one in Settings.")
+		return
 	}
 	// startFloatingSessionTab also selects the new tab for the main window, so
 	// the selection is put back: the panel launch must not move the user.

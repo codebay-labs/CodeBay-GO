@@ -101,3 +101,21 @@ func TestWindowsInstallDirectories(t *testing.T) {
 		t.Fatalf("roaming npm directory missing: %q", paths)
 	}
 }
+
+// TestResolveFindsNodeVersionTools covers pi: fnm's login-shell PATH can name a
+// per-shell directory, so the stable installation directory must be searched.
+func TestResolveFindsNodeVersionTools(t *testing.T) {
+	home := t.TempDir()
+	bin := filepath.Join(home, ".local", "share", "fnm", "node-versions", "v24.14.0", "installation", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tool := filepath.Join(bin, "pi")
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := Machine{GOOS: "darwin", Home: home, Env: map[string]string{"PATH": "/usr/bin:/bin"}}
+	if got, err := (Resolver{Machine: m}).Resolve("pi"); err != nil || got != tool {
+		t.Fatalf("Resolve(pi) = %q, %v; want %q", got, err, tool)
+	}
+}

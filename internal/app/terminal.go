@@ -523,13 +523,16 @@ func (a *App) composerAgentButton(c *ui.Context) {
 	})
 	button.PopoverMenuButton(func(m *ui.Menu) {
 		chosen := a.composerAgents()
-		for _, kind := range launch.BuiltinKinds() {
-			agent, err := launch.Builtin(kind)
-			if err != nil {
-				continue
+		enabled := a.enabledBuiltinKinds()
+		for _, name := range enabled {
+			kind, _ := launch.Builtin(launch.Kind(name))
+			if m.Item(kind.Name).Checked(slices.Contains(chosen, name)).Chosen() {
+				a.toggleAgent(name)
 			}
-			if m.Item(agent.Name).Checked(slices.Contains(chosen, string(kind))).Chosen() {
-				a.toggleAgent(string(kind))
+		}
+		if len(enabled) == 0 {
+			if m.Item(t("没有启用的 Agent，去设置…", "No agents enabled — open Settings…")).Chosen() {
+				a.openAgentSettings()
 			}
 		}
 		if custom := a.customAgents(); len(custom) > 0 {
@@ -571,20 +574,31 @@ func (a *App) toggleAgent(kind string) {
 	a.draftAgents = next
 }
 
-// draftAgentKind is the composer's first agent, defaulting to Claude Code.
+// draftAgentKind is the composer's first agent: the stored default when it is
+// enabled, otherwise the first enabled one, and empty when none is.
 func (a *App) draftAgentKind() string {
 	if len(a.draftAgents) > 0 {
 		return a.draftAgents[0]
 	}
-	if a.draftAgent == "" {
-		return string(launch.Claude)
+	kind := a.draftAgent
+	if kind == "" {
+		kind = settingsString(a.settingsValues, "defaultSessionAgent")
 	}
-	return a.draftAgent
+	if kind != "" && a.agentEnabled(kind) {
+		return kind
+	}
+	if enabled := a.enabledBuiltinKinds(); len(enabled) > 0 {
+		return enabled[0]
+	}
+	return ""
 }
 
 // draftAgentName is the display name of the composer's agent.
 func (a *App) draftAgentName() string {
 	kind := a.draftAgentKind()
+	if kind == "" {
+		return t("没有可用 Agent", "No agent available")
+	}
 	if id, ok := strings.CutPrefix(kind, "custom:"); ok {
 		if definition, found := a.customAgentFor(id); found {
 			return definition.Name
@@ -743,6 +757,11 @@ func (a *App) startDraft() {
 	project, ok := a.project(a.activeProject)
 	if !ok {
 		a.status = t("先添加一个项目", "Add a project first")
+		return
+	}
+	if a.draftAgentKind() == "" {
+		a.err = t("没有可用的 Agent，请先在设置里启用一个。", "No agent is available; enable one in Settings.")
+		a.openAgentSettings()
 		return
 	}
 	prompt := strings.TrimSpace(a.draft)

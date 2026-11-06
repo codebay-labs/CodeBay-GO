@@ -1319,8 +1319,9 @@ func (a *App) View(c *ui.Context) {
 		// The rail is the window ground, not a card: it runs edge to edge and is
 		// closed by a hairline, as the Swift app draws it.
 		if !a.railCollapsed {
+			// No divider between the rail and the card: the card's own hairline is
+			// the edge, and it starts where the card does, not at the window top.
 			a.railCard(c)
-			ui.Box(c).Width(0.5).FillHeight().Background(a.palette.Separator)
 		}
 		ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Stretch).
 			PaddingY(cardInset).PaddingEnd(cardInset).Children(func() {

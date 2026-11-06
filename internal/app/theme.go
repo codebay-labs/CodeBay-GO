@@ -19,10 +19,12 @@ type Palette struct {
 	SidebarHoverFill, SidebarPressedFill ui.Color
 	// SelectedRow is the plate a selected rail row wears; Tile the plate a
 	// session row's mark sits on; OnInk the ink drawn on Ink.
-	SelectedRow, Tile, OnInk              ui.Color
-	CardShadow                            ui.Color
-	Ink, Muted, Label, Faint              ui.Color
-	Hairline, Separator, Edge, Ring       ui.Color
+	SelectedRow, Tile, OnInk        ui.Color
+	CardShadow                      ui.Color
+	Ink, Muted, Label, Faint        ui.Color
+	Hairline, Separator, Edge, Ring ui.Color
+	// CardEdge is the 0.5pt rule around a column card, at rest.
+	CardEdge                              ui.Color
 	Hover, Selection                      ui.Color
 	Accent, Brand                         ui.Color
 	Red, Amber, Green, Purple, Cyan, Gold ui.Color
@@ -62,6 +64,7 @@ func Light() Palette {
 		Hairline:           hexa(0x000000, 0.08),
 		Separator:          hex(0xE8E8ED),
 		Edge:               hexa(0x000000, 0.14),
+		CardEdge:           hexa(0x000000, 0.10),
 		Ring:               hexa(0x0066CC, 0.38),
 		Hover:              hexa(0x000000, 0.05),
 		Selection:          hexa(0x000000, 0.07),
@@ -103,6 +106,7 @@ func Dark() Palette {
 		Hairline:           hexa(0xFFFFFF, 0.10),
 		Separator:          hex(0x38383A),
 		Edge:               hexa(0xFFFFFF, 0.16),
+		CardEdge:           hexa(0xFFFFFF, 0.10),
 		Ring:               hexa(0x0071E3, 0.62),
 		Hover:              hexa(0xFFFFFF, 0.06),
 		Selection:          hexa(0xFFFFFF, 0.09),

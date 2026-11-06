@@ -19,8 +19,10 @@ const sessionsShown = 12
 
 // card is the shell every column wears: a raised rounded panel on the canvas.
 func (a *App) card(e ui.Element, fill ui.Color) ui.Element {
+	// 0.5pt, as the Swift card's hairline: one pixel at 2x, so the edge reads as
+	// a rule rather than a border.
 	return e.FillHeight().Radius(cardRadius).Background(fill).
-		Border(1, a.palette.Hairline).
+		Border(0.5, a.palette.CardEdge).
 		Shadow(0, 1, 4, 0, hexaAlpha(ui.RGB(0, 0, 0), 0.06))
 }
 

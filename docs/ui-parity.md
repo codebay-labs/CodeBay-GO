@@ -709,3 +709,34 @@ Scripts/run-ui-harness.sh /tmp/go-window/main-rail-scenario.txt --temp-storage
 ### 32.4 合并
 
 分支 `align/settings-window` 由 main 直出，可直接快进合并；合并后 main 上的验证命令同上。回滚只需 `git reset --hard 03544ec`（合并前 main 的位置）。
+
+## 33. 左栏与中栏之间的那条线（本轮，用户反馈）
+
+用户指出：Swift 版里这条线已经没有了，GO 还在。
+
+### 查证
+
+Swift 的 `ContentView.body` 是 `HStack(spacing: 0)` 直接拼 `projectRail` 与卡片栈，**两者之间没有任何分隔视图**；边界上那条线来自中栏卡片自己的 `.cbCard()` 描边（`edgeRest` 0.10、0.5pt）。
+
+GO 的问题有两处叠加：
+
+1. 我在左栏后面额外画了一条 `FillHeight` 的分隔线 —— **整窗高度**，而 Swift 的卡片描边只从卡片顶部（7.5pt 内缩处）开始，所以窗口顶部与底部本来不该有线；
+2. 卡片描边用的是 `Border(1, Hairline)` —— 2 倍图下 2px、颜色 8%，而 Swift 是 `Border(0.5, edgeRest 10%)` → 1px、更明显但更细。
+
+### 处理
+
+| 改动 | 位置 |
+|---|---|
+| 删掉整高的分隔线 | `app.go` 根布局 |
+| 卡片描边 1pt → 0.5pt | `rail.go` `card()` |
+| 描边颜色 Hairline(8%) → 新增 `Palette.CardEdge`（亮/暗均 10%） | `theme.go` |
+
+### 验证（采同一位置像素，2 倍图）
+
+| y | Swift x=488 | GO x=488 |
+|---|---|---|
+| 10（卡片上方） | `(241,241,242)` 底色 | `(241,241,242)` 底色 |
+| 200（卡片中段） | `(229,229,229)` 1px | `(229,229,229)` 1px |
+| 1480（卡片下方） | `(241,241,242)` 底色 | `(241,241,242)` 底色 |
+
+三者一致：卡片范围内一条 1px 的线，卡片上下为窗口底色，没有整高的分隔。

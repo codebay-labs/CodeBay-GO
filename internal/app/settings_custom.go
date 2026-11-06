@@ -10,6 +10,8 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+
+	"github.com/codebay-labs/codebay-go/internal/ai"
 )
 
 // settingsCustomAgentSection lists user-defined agents and installs one from a
@@ -142,6 +144,9 @@ func defaultCustomAgentTemplate() string {
 // pluginPanelState is the import sheet's draft, report and last failure.
 type pluginPanelState struct {
 	jsonText    string
+	request     string
+	aiBusy      bool
+	aiNote      string
 	source      string
 	address     string
 	busy        bool
@@ -163,6 +168,15 @@ func (a *App) settingsPluginSection(c *ui.Context) {
 			ui.Text(c, t("插件是数据不是代码：先校验，再安装为自定义 Agent。",
 				"A plugin is data, not code: test it first, then install it as a custom agent.")).
 				FontSize(11).TextColor(p.Faint)
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.TextInput(c, &state.request).
+					Placeholder(t("命令名或这个 Agent 做什么，例如 aider", "A command name or what the agent does, e.g. aider")).
+					FontSize(12).Grow(1).MaxWidth(360)
+				a.pluginAIButtons(c, state)
+			})
+			if state.aiNote != "" {
+				ui.Text(c, state.aiNote).FontSize(10).TextColor(p.Faint).MaxLines(2)
+			}
 			if ui.TextArea(c, &state.jsonText).Placeholder(t("粘贴插件 JSON…", "Paste the plugin JSON…")).
 				FontSize(12).Height(150).FillWidth().Changed() {
 				state.checks, state.installable, state.installed = nil, false, ""
@@ -212,6 +226,21 @@ func (a *App) settingsPluginSection(c *ui.Context) {
 					ui.Text(c, mark).FontSize(11).TextColor(color).Width(12)
 					ui.Text(c, check.Name).FontSize(11).TextColor(p.Ink).Width(100)
 					ui.Text(c, check.Detail).FontSize(10).TextColor(p.Muted).Grow(1).MaxLines(2)
+				})
+			}
+			if failures := pluginFailureReport(state.checks); failures != "" {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					if ai.NewKeyStore().Load() != "" {
+						if ui.Button(c, t("让 AI 修复", "Fix with AI")).FontSize(11).Clicked() {
+							a.writePluginWithAI(state, failures)
+						}
+						return
+					}
+					if ui.Button(c, t("复制失败原因", "Copy failure")).FontSize(11).Clicked() {
+						c.Services().WriteClipboard(state.jsonText + "\n\nThis plugin failed these checks:\n" + failures)
+						state.aiNote = t("已复制原始 JSON 与失败原因。",
+							"The JSON and the failures are on the clipboard.")
+					}
 				})
 			}
 		})
@@ -318,4 +347,90 @@ func (a *App) installPluginDraft(state *pluginPanelState) {
 	state.installed = state.plugin.Name
 	state.installable = false
 	state.err = ""
+}
+
+// pluginAIButtons writes a plugin with the configured model, or offers the
+// prompt when no model is set: the Swift panel's two paths.
+func (a *App) pluginAIButtons(c *ui.Context, state *pluginPanelState) {
+	if state.aiBusy {
+		ui.Text(c, t("正在写…", "Writing…")).FontSize(11).TextColor(a.palette.Muted)
+		return
+	}
+	if ai.NewKeyStore().Load() != "" {
+		if ui.Button(c, t("用内置 AI 写", "Write with AI")).FontSize(11).Clicked() {
+			a.writePluginWithAI(state, "")
+		}
+		return
+	}
+	if ui.Button(c, t("复制提示词", "Copy prompt")).FontSize(11).Clicked() {
+		c.Services().WriteClipboard(ai.PluginAuthorInstructions + "\n\n" +
+			ai.PluginAuthorMessage(strings.TrimSpace(state.request), "zh-Hans", ai.Context{}))
+		state.aiNote = t("提示词已复制，粘到任意外部 AI 即可。",
+			"The prompt is on the clipboard; paste it into any AI.")
+	}
+}
+
+// writePluginWithAI asks the model for a plugin file and tests what comes back.
+// extra carries the previous failure so a second pass can repair it.
+func (a *App) writePluginWithAI(state *pluginPanelState, extra string) {
+	request := strings.TrimSpace(state.request)
+	if request == "" {
+		state.aiNote = t("先写上命令名或需求。", "Name the command or say what it should do.")
+		return
+	}
+	if extra != "" {
+		request += "\n\nThe previous attempt failed these checks:\n" + extra
+	}
+	projectPath := ""
+	if project, ok := a.project(a.activeProject); ok {
+		projectPath = project.Path
+	}
+	state.aiBusy, state.aiNote = true, ""
+	go func() {
+		result, err := a.aiComplete(map[string]any{
+			"mode":      "plugin",
+			"request":   request,
+			"language":  "zh-Hans",
+			"directory": projectPath,
+			"settings":  a.aiSettings(),
+		}, 90*time.Second)
+		a.post(func() {
+			state.aiBusy = false
+			if err != nil {
+				state.aiNote = t("AI 没有返回可用的插件：", "The AI returned no usable plugin: ") + err.Error()
+				return
+			}
+			state.jsonText = stripCodeFence(result.Text)
+			state.checks, state.installable, state.installed = nil, false, ""
+			state.source = t("内置 AI 写的", "Written by the built-in AI")
+			a.validatePluginDraft(state)
+		})
+	}()
+}
+
+// pluginFailureReport lists the checks that did not pass, for a repair pass.
+func pluginFailureReport(checks []PluginCheck) string {
+	var lines []string
+	for _, check := range checks {
+		if !check.OK {
+			lines = append(lines, "- "+check.Name+": "+check.Detail)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// stripCodeFence removes a fenced wrapper a model likes to add around the JSON.
+func stripCodeFence(text string) string {
+	const fence = "\x60\x60\x60"
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, fence) {
+		return trimmed
+	}
+	if index := strings.Index(trimmed, "\n"); index >= 0 {
+		trimmed = trimmed[index+1:]
+	}
+	if index := strings.LastIndex(trimmed, fence); index >= 0 {
+		trimmed = trimmed[:index]
+	}
+	return strings.TrimSpace(trimmed)
 }

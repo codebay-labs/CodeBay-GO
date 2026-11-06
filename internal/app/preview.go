@@ -133,6 +133,7 @@ func csvTable(c *ui.Context, path, text string) {
 func (a *App) previewEditor() *editor.State {
 	if a.reader != nil && a.readerPath == a.previewPath {
 		a.reader.SoftWrap = a.readerWrap
+		a.applyReaderTheme(a.reader)
 		return a.reader
 	}
 	state := &editor.State{
@@ -144,6 +145,7 @@ func (a *App) previewEditor() *editor.State {
 	if language := editor.LanguageFor(filepath.Base(a.previewPath)); language != nil {
 		state.Buffer.SetLanguage(language)
 	}
+	a.applyReaderTheme(state)
 	a.reader, a.readerPath = state, a.previewPath
 	return state
 }
@@ -197,6 +199,7 @@ func (a *App) previewView(c *ui.Context) {
 			if a.previewLine == 0 && a.previewFind != "" {
 				if line, ok := firstMatchLine(a.preview.Text, a.previewFind); ok {
 					state.GoTo(editor.Pos{Line: line})
+					a.previewMatchLine = line
 				}
 				a.previewFind = ""
 			}
@@ -211,7 +214,8 @@ func (a *App) previewView(c *ui.Context) {
 				state.GoTo(editor.Pos{Line: line})
 				a.previewLine = 0
 			}
-			view := editor.View(c, state).Grow(1).Background(p.Surface)
+			a.applyReaderHighlight(state)
+			view := editor.View(c, state).Grow(1)
 			if a.readerFocus {
 				a.readerFocus = false
 				view = view.AutoFocus()
@@ -244,4 +248,25 @@ func firstMatchLine(text, needle string) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// applyReaderTheme paints the reader on the card rather than on the editor's
+// own grey ground: the Swift reader's page is the card's colour.
+func (a *App) applyReaderTheme(state *editor.State) {
+	theme := editor.DefaultTheme(a.palette.Theme())
+	theme.Background = a.palette.Surface
+	state.Theme = theme
+}
+
+// applyReaderHighlight marks the line a content-match landed on.
+func (a *App) applyReaderHighlight(state *editor.State) {
+	if a.previewMatchLine < 0 {
+		state.LineBackgrounds = nil
+		return
+	}
+	state.LineBackgrounds = []editor.LineBackground{{
+		First: a.previewMatchLine,
+		Last:  a.previewMatchLine,
+		Color: a.palette.Amber.Alpha(0.16),
+	}}
 }

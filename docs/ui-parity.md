@@ -31,6 +31,8 @@
 | 插件页 | 内置 AI 写 / 复制提示词 / 让 AI 修复 / 复制失败原因，按密钥状态切换 | §20，`30d8805` |
 | 悬浮窗 | 恒深色、composer 作为空态、底部状态栏、去掉重复项目名 | §21，`e8e9f2b` |
 | 深色模式 | 主窗口与设置页的侧栏/底色/卡片/选中行均与 Swift 一致 | §14 §22 |
+| 阅读器底色 | 编辑器主题的 Background 改为卡片色，实测与 Swift 同为 #FFFFFF | §28，`TestReaderThemePaintsTheCard` |
+| 内容命中高亮 | 命中行用 `LineBackgrounds` 标出（琥珀 16%） | §28，`TestReaderHighlightMarksTheMatchedLine` |
 | 通知渠道 | 「播放提示音」接 `mygo.Shell.Beep()`；「系统通知」真正开关投递（原来无开关） | §27，`TestNotificationChannels` |
 | 菜单快捷键 | 与 Swift 一致：⌘⇧N / ⌘O / ⌘W / ⇧⌘W / ⌘\ / ⌘K / ⌥⌘R / ⌥⌘G / ⌥⌘T / ⇧⌘D / ⇧⌘K / ⌘R / ⌘. / ⌘, / ⌘Q | §26, `TestAppMenuTemplate` |
 
@@ -44,8 +46,6 @@
 | 悬浮窗呼出 | Swift 支持双击 ⌘；GO 只有热键 | 全局修饰键监听 + 辅助功能授权 |
 | 悬浮窗出现在哪 | Swift 可选「鼠标所在屏幕」；GO 固定 | 屏幕选择逻辑 |
 | 悬浮窗覆盖菜单栏 | Swift 有开关；GO 无 | 面板层级设置 |
-| 内容命中高亮 | Swift 会行内高亮并展开目录；GO 跳行但不高亮 | 编辑器层支持高亮区间 |
-| 阅读器底色 | Swift 纯白；GO 是 mygo 编辑器自绘浅灰 | 编辑器层支持外部底色 |
 | 插件用本机证据 | Swift 把 `--help`、会话目录、候选库喂给模型，且失败自动重试 8 轮 | 探测流程 + 自动重写循环 |
 
 ### 0.3 允许的例外（✖）
@@ -581,3 +581,19 @@ Swift 的 Agent 行是「名称 / `v2.1.292 · /opt/homebrew/bin/claude`」，�
 验证：`TestNotificationChannels` 覆盖默认开、显式关两种情形；渲染通知页确认 5 行按 Swift 顺序排列。
 
 仍未对齐：**Dock 图标弹跳** —— mygo 只有 Dock 徽标与系统提示音，没有弹跳 API。要一致需要 mygo 增加该能力。
+
+## 28. 阅读器底色与命中行高亮（本轮）
+
+前几轮我把这两项记成「需要 mygo 编辑器层支持」，本轮查了 API，其实**已经支持**，只是没用：
+
+- `editor.State.Theme *Theme`，且导出了 `editor.DefaultTheme(*ui.Theme)`；
+- `editor.State.LineBackgrounds []LineBackground{First, Last int; Color ui.Color}`。
+
+已实现：
+
+| 项 | 做法 | 结果 |
+|---|---|---|
+| 阅读器底色 | `applyReaderTheme`：由窗口主题派生编辑器主题，把 Background 换成卡片色 | 采样代码区与行号槽，Swift/GO 均为 `(255,255,255)` |
+| 内容命中高亮 | `applyReaderHighlight`：命中行写一条 `LineBackground`（琥珀 16%） | `TestReaderHighlightMarksTheMatchedLine` |
+
+打开新文件时清掉上一条高亮（`previewMatchLine = -1`），避免标错行。

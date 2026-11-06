@@ -117,8 +117,10 @@ type App struct {
 	// previewFind is the search text the preview should land on, set when the
 	// file was opened from a content match.
 	previewFind string
-	fileQuery   string
-	openDirs    map[string]bool
+	// previewMatchLine is the line the last content match landed on, -1 for none.
+	previewMatchLine int
+	fileQuery        string
+	openDirs         map[string]bool
 	// fileHits is the current query's answer: the files that matched, and which
 	// of them matched on their content rather than their name.
 	fileHits     []string

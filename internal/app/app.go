@@ -116,6 +116,8 @@ type App struct {
 	previewPath  string
 	fileQuery    string
 	openDirs     map[string]bool
+	agentQuery   string
+	agentFilter  string
 	preview      files.Text
 	previewErr   string
 	previewImage ui.ImageSource

@@ -209,15 +209,92 @@ func (a *App) settingsAgentsPage(c *ui.Context, writeErr *string) {
 		return settingsAgentInstalls(a.settingsValues)
 	})
 	root.Children(func() {
-		for _, kind := range launch.BuiltinKinds() {
-			a.settingsAgentRow(c, kind, *installs, writeErr)
-		}
+		a.settingsAgentsHeader(c, *installs)
+		a.settingsGroup(c, func() {
+			for _, kind := range launch.BuiltinKinds() {
+				a.settingsAgentRow(c, kind, *installs, writeErr)
+			}
+		})
 		a.settingsCustomAgentSection(c)
 		a.settingsPluginSection(c)
 	})
 }
 
+// settingsAgentsHeader is the Agents page's own head: what the page is for,
+// then the controls over the list, as the Swift page draws them.
+func (a *App) settingsAgentsHeader(c *ui.Context, installs map[string]string) {
+	p := a.palette
+	ui.Column(c).Gap(10).Children(func() {
+		ui.Column(c).Gap(2).Children(func() {
+			ui.Text(c, "Agents").FontSize(22).Bold().TextColor(p.Ink)
+			ui.Text(c, t("管理和配置你使用的 AI 编程助手", "Manage and configure the AI coding agents you use.")).
+				FontSize(12.5).TextColor(p.Muted)
+		})
+		ui.Row(c).Height(30).Gap(10).AlignItems(ui.Center).Children(func() {
+			search := ui.Row(c).Height(28).PaddingStart(8).PaddingEnd(8).Gap(5).
+				Radius(rowRadius).Background(p.Chip).AlignItems(ui.Center)
+			search.Children(func() {
+				if svg := Chrome("search"); svg != nil {
+					ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
+				}
+				ui.TextInput(c, &a.agentQuery).Placeholder(t("搜索 Agent…", "Search agents…")).
+					FontSize(12).Width(180).Border(1, p.Chip)
+			})
+			ui.Spacer(c)
+			a.settingsValueMenu(c, a.agentFilter, []settingsChoice{
+				{t("全部", "All"), ""},
+				{t("已安装", "Installed"), "installed"},
+				{t("未安装", "Missing"), "missing"},
+			}, func(value string) { a.agentFilter = value })
+			a.settingsChipButton2(c, t("添加 Agent", "Add Agent"), func() { a.customOpen = true })
+		})
+	})
+}
+
+// settingsChipButton2 is a chip button that reports its own click, for controls
+// that live outside a settings row.
+func (a *App) settingsChipButton2(c *ui.Context, label string, run func()) {
+	p := a.palette
+	chip := ui.Row(c).Height(28).PaddingStart(10).PaddingEnd(10).Gap(5).
+		Radius(rowRadius).Background(p.Chip).AlignItems(ui.Center)
+	if chip.Hovered() {
+		chip.Background(p.ChipHover)
+	}
+	chip.Children(func() {
+		if svg := Chrome("plus"); svg != nil {
+			ui.Icon(c, svg).Size(11, 11).TextColor(p.Muted)
+		}
+		ui.Text(c, label).FontSize(12).TextColor(p.Ink)
+	})
+	if chip.Clicked() {
+		run()
+	}
+}
+
+// agentVisible reports whether the page's query and filter keep this agent.
+func (a *App) agentVisible(kind launch.Kind, installs map[string]string) bool {
+	name := string(kind)
+	if agent, err := launch.Builtin(kind); err == nil {
+		name = agent.Name
+	}
+	if query := strings.ToLower(strings.TrimSpace(a.agentQuery)); query != "" &&
+		!strings.Contains(strings.ToLower(name), query) {
+		return false
+	}
+	_, installed := installs[string(kind)]
+	switch a.agentFilter {
+	case "installed":
+		return installed
+	case "missing":
+		return !installed
+	}
+	return true
+}
+
 func (a *App) settingsAgentRow(c *ui.Context, kind launch.Kind, installs map[string]string, writeErr *string) {
+	if !a.agentVisible(kind, installs) {
+		return
+	}
 	p := a.palette
 	name, executable := string(kind), string(kind)
 	if agent, err := launch.Builtin(kind); err == nil {
@@ -225,7 +302,12 @@ func (a *App) settingsAgentRow(c *ui.Context, kind launch.Kind, installs map[str
 	}
 	on := a.agentEnabled(string(kind))
 	command := a.agentSettings(string(kind)).ExecutablePath
-	ui.Column(c).Padding(10, 12).Gap(8).Radius(rowRadius).Background(p.Raised).Children(func() {
+	// One card holds every agent, divided by hairlines, as the Swift page lists them.
+	if a.settingsRows > 0 {
+		ui.Box(c).Height(0.5).Background(p.Separator)
+	}
+	a.settingsRows++
+	ui.Column(c).Padding(10, 14).Gap(8).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, name).FontSize(12).Bold().TextColor(p.Ink)
 			status, color := t("未安装", "Not Installed"), p.Faint

@@ -106,12 +106,10 @@ func (a *App) railNavigation(c *ui.Context) {
 
 // railSearchRow is the rail's own filter, drawn only while it is in use.
 func (a *App) railSearchRow(c *ui.Context) {
-	p := a.palette
-	ui.Row(c).Height(searchRowHeight).Padding(0, 12).Gap(6).AlignItems(ui.Center).Children(func() {
-		if svg := Chrome("search"); svg != nil {
-			ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
-		}
-		input := ui.TextInput(c, &a.railSearch).Placeholder(t("搜索会话…", "Search sessions…")).AutoFocus().FillWidth()
+	// No magnifier and no well behind it: the row itself is the field.
+	ui.Row(c).Height(searchRowHeight).Padding(0, 12).AlignItems(ui.Center).Children(func() {
+		input := ui.TextInput(c, &a.railSearch).Placeholder(t("搜索会话…", "Search sessions…")).
+			AutoFocus().FillWidth()
 		input.OnTextKey(func(k ui.TextKey) bool {
 			if k.Key != ui.KeyEscape || k.Mods != 0 {
 				return false
@@ -674,3 +672,6 @@ func (a *App) dragBand(c *ui.Context) ui.Element {
 	}
 	return band
 }
+
+// OpenRailSearchForRender opens the rail's search row, for the headless renderer.
+func (a *App) OpenRailSearchForRender() { a.railSearchOpen = true }

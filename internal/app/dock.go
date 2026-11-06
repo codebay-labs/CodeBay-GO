@@ -705,7 +705,8 @@ func (a *App) readerList(c *ui.Context) {
 func (a *App) fileSearchRow(c *ui.Context) {
 	p := a.palette
 	ui.Row(c).Padding(0, 8).Children(func() {
-		pill := ui.Row(c).Height(28).PaddingStart(8).PaddingEnd(8).Gap(6).
+		// The grey is a well the field sits in: padding keeps the field off its edges.
+		pill := ui.Row(c).Height(32).Padding(4, 6).PaddingStart(8).Gap(6).
 			Radius(rowRadius).Background(p.Chip).FillWidth().AlignItems(ui.Center)
 		pill.Children(func() {
 			if svg := Chrome("search"); svg != nil {

@@ -836,3 +836,15 @@ Swift 的等宽字体栈是 `JetBrains Mono → SF Mono → Menlo`；GO 之前�
 | 标签条位置 | 卡片左移了 `cardInset`，标签条会跟着右移 | 收起时同样减去 `cardInset`，保持绝对位置不变 |
 
 验证：渲染「收起左栏 + 打开补丁」，头部标题起点在 85pt 处、卡片左侧留出 `cardInset`；再渲染「收起左栏 + 会话」，折叠按钮与标签从红绿灯右侧开始。
+## 39. 文件搜索框改成单层面（本轮，用户反馈「突兀」）
+
+之前是**两层表面**：灰色底槽里再放一个带描边的白色输入框，在白色卡片上读起来很吵。
+
+Swift 的做法是一个面：`ProjectFilesPanel.searchField` —— `theme.chipOnPaper` 填充、`sidebarRowRadius` 圆角、高 `dockSearchHeight`=32、内部左右 9、外部 `hInset`=12，**没有描边**，注释写着「the fill is what says it is a field, which keeps the column's quietest control from being its loudest object」。
+
+已改：
+
+- 单一灰色药丸（Chip）高 32、左右内距 9、外部左右 12、圆角 8
+- 输入框背景设为同色、描边设为同色（等于隐形），放大镜 11pt 在框内
+- 有内容时右侧出现清空按钮（×）
+- 底部留 7pt，与 Swift 的 `padding(.bottom, 7)` 一致

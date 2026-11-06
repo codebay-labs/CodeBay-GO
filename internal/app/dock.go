@@ -711,22 +711,32 @@ func (a *App) readerList(c *ui.Context) {
 // fileSearchRow is the file list's filter, on top of the list itself.
 func (a *App) fileSearchRow(c *ui.Context) {
 	p := a.palette
-	ui.Row(c).Padding(0, 8).Children(func() {
-		// The grey is a well the field sits in: padding keeps the field off its edges.
-		pill := ui.Row(c).Height(32).Padding(4, 6).PaddingStart(8).Gap(6).
+	// One surface, as the Swift panel's field is: the fill is what says it is a
+	// field, so it carries no border of its own.
+	ui.Row(c).PaddingStart(12).PaddingEnd(12).Children(func() {
+		well := ui.Row(c).Height(32).PaddingStart(9).PaddingEnd(9).Gap(6).
 			Radius(rowRadius).Background(p.Chip).FillWidth().AlignItems(ui.Center)
-		pill.Children(func() {
+		well.Children(func() {
 			if svg := Chrome("search"); svg != nil {
-				ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
+				ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
 			}
 			if ui.TextInput(c, &a.fileQuery).Placeholder(t("搜索文件", "Search files")).FontSize(12).
-				FillWidth().Border(1, p.Chip).Changed() {
+				FillWidth().Background(p.Chip).Border(1, p.Chip).Changed() {
 				if project, ok := a.project(a.activeProject); ok {
 					a.runFileSearch(project, a.panelsFor(project.ID), a.fileQuery)
 				}
 			}
+			if strings.TrimSpace(a.fileQuery) != "" {
+				if ui.Button(c, "×").FontSize(12).Label(t("清空搜索", "Clear search")).Clicked() {
+					a.fileQuery = ""
+					if project, ok := a.project(a.activeProject); ok {
+						a.runFileSearch(project, a.panelsFor(project.ID), "")
+					}
+				}
+			}
 		})
 	})
+	ui.Box(c).Height(7)
 }
 
 // fileRows is the project's file list, shared by the dock's face and the reader:

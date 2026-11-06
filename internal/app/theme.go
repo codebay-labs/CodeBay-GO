@@ -35,7 +35,7 @@ func hexa(v uint32, alpha float32) ui.Color {
 // Light is the light palette.
 func Light() Palette {
 	return Palette{
-		Canvas:    hex(0xEFEFF0),
+		Canvas:    hex(0xF1F1F2),
 		Surface:   hex(0xFFFFFF),
 		Raised:    hex(0xF5F5F7),
 		Rail:      hex(0xF5F5F7),
@@ -74,7 +74,7 @@ func Light() Palette {
 func Dark() Palette {
 	return Palette{
 		Dark:      true,
-		Canvas:    hex(0x0D0D0F),
+		Canvas:    hex(0x262628),
 		Surface:   hex(0x1C1C1E),
 		Raised:    hex(0x232326),
 		Rail:      hex(0x1C1C1E),
@@ -155,42 +155,49 @@ func (p Palette) Theme() *ui.Theme {
 
 // Layout tokens, in DIPs. Sizes live here and nowhere else.
 const (
-	railWidth         float32 = 244
-	railMinWidth      float32 = 200
-	railMaxWidth      float32 = 360
-	lightsRowHeight   float32 = 44
-	navRowHeight      float32 = 36
-	sessionRowHeight  float32 = 34
-	sessionIndent     float32 = 12
-	treeHInset        float32 = 12
-	iconSlot          float32 = 18
-	iconSize          float32 = 16
-	iconTextGap       float32 = 10
-	bottomBarHeight   float32 = 32
-	bottomButtonSize  float32 = 28
-	tabStripHeight    float32 = 38
-	tabHeight         float32 = 28
-	tabMinWidth       float32 = 110
-	tabMaxWidth       float32 = 190
-	dockWidth         float32 = 252
-	dockRowHeight     float32 = 32
-	panelRadius       float32 = 10
-	rowRadius         float32 = 8
-	cardInset         float32 = 7
-	railToggleLeading float32 = 85
-	cardGap           float32 = 8
-	projectRowHeight  float32 = 36
-	railSectionHeight float32 = 28
-	cardRadius        float32 = 14
-	composerRadius    float32 = 20
-	composerMaxWidth  float32 = 720
-	homeMarkSize      float32 = 40
-	sendButtonSize    float32 = 32
-	toolButtonSize    float32 = 28
-	topBarHeight      float32 = 40
-	itemRadius        float32 = 10
-	statusBarHeight   float32 = 28
-	controlSize       float32 = 24
+	railWidth        float32 = 244
+	railMinWidth     float32 = 200
+	railMaxWidth     float32 = 360
+	lightsRowHeight  float32 = 50
+	railRowLeading   float32 = 22
+	navRowHeight     float32 = 36
+	sessionRowHeight float32 = 34
+	// emptySessionRowHeight matches the Swift rail's empty line, shorter than a session row.
+	emptySessionRowHeight float32 = 22
+	sessionIndent         float32 = 12
+	treeHInset            float32 = 12
+	iconSlot              float32 = 18
+	iconSize              float32 = 16
+	iconTextGap           float32 = 10
+	bottomBarHeight       float32 = 32
+	bottomButtonSize      float32 = 28
+	tabStripHeight        float32 = 38
+	tabHeight             float32 = 28
+	tabMinWidth           float32 = 110
+	tabMaxWidth           float32 = 190
+	dockWidth             float32 = 252
+	dockRowHeight         float32 = 32
+	panelRadius           float32 = 10
+	rowRadius             float32 = 8
+	cardInset             float32 = 7.5
+	railToggleLeading     float32 = 85
+	cardGap               float32 = 8
+	projectRowHeight      float32 = 36
+	railSectionHeight     float32 = 28
+	railSectionTop        float32 = 14
+	railTopInset          float32 = 2
+	navTopInset           float32 = 1
+	railSectionBottom     float32 = 0
+	cardRadius            float32 = 14
+	composerRadius        float32 = 20
+	composerMaxWidth      float32 = 720
+	homeMarkSize          float32 = 40
+	sendButtonSize        float32 = 32
+	toolButtonSize        float32 = 28
+	topBarHeight          float32 = 40
+	itemRadius            float32 = 10
+	statusBarHeight       float32 = 28
+	controlSize           float32 = 24
 	// A project's "show more" row, and the rail's search field, which is one
 	// of the rail's rows.
 	showMoreRowHeight  float32 = 30

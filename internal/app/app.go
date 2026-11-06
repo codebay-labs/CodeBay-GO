@@ -1002,7 +1002,7 @@ func (a *App) ExpandForRender(name string) bool {
 	for _, project := range a.projectList {
 		if project.Name == name {
 			a.activeProject = project.ID
-			a.expanded[project.ID] = true
+			a.expanded["p:"+project.ID] = true
 			a.loadSessions(project.ID)
 			a.scanProject(project)
 			return true
@@ -1265,17 +1265,22 @@ func (a *App) View(c *ui.Context) {
 		a.paletteOpen = !a.paletteOpen
 		a.paletteIndex = 0
 	}
-	ui.Row(c).Fill().Background(a.palette.Canvas).Padding(cardInset).Gap(cardGap).
-		AlignItems(ui.Stretch).Children(func() {
+	ui.Row(c).Fill().Background(a.palette.Canvas).AlignItems(ui.Stretch).Children(func() {
+		// The rail is the window ground, not a card: it runs edge to edge and is
+		// closed by a hairline, as the Swift app draws it.
 		if !a.railCollapsed {
 			a.railCard(c)
+			ui.Box(c).Width(0.5).FillHeight().Background(a.palette.Separator)
 		}
-		a.card(ui.Column(c), a.palette.Surface).Grow(1).MinWidth(0).Children(func() {
-			a.terminalView(c)
+		ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Stretch).
+			PaddingY(cardInset).PaddingEnd(cardInset).Children(func() {
+			a.card(ui.Column(c), a.palette.Surface).Grow(1).MinWidth(0).Children(func() {
+				a.terminalView(c)
+			})
+			if !a.dockCollapsed {
+				a.dockView(c)
+			}
 		})
-		if !a.dockCollapsed {
-			a.dockView(c)
-		}
 	})
 	a.settingsOverlay(c)
 	a.paletteOverlay(c)

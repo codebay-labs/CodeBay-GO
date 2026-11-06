@@ -27,14 +27,15 @@ func (a *App) card(e ui.Element, fill ui.Color) ui.Element {
 // railCard is the left card: the project rail with its actions and footer.
 func (a *App) railCard(c *ui.Context) {
 	p := a.palette
-	a.card(ui.Column(c), p.Rail).Width(a.railWidth).Shrink(0).Children(func() {
+	ui.Column(c).Width(a.railWidth).Shrink(0).Background(p.Canvas).Children(func() {
+		ui.Box(c).Height(railTopInset)
 		a.railLightsRow(c)
 		a.railNavigation(c)
 		if a.railSearchOpen {
 			a.railSearchRow(c)
 		}
 		a.railSectionHeader(c)
-		ui.Scroll(c).Grow(1).Padding(6, 8).Gap(1).Children(func() {
+		ui.Scroll(c).Grow(1).Padding(5, 8).Gap(1).Children(func() {
 			query := a.railQuery()
 			shown := 0
 			for _, group := range a.railGroups() {
@@ -70,7 +71,7 @@ func (a *App) railLightsRow(c *ui.Context) {
 func (a *App) railNavigation(c *ui.Context) {
 	p := a.palette
 	navRow := func(icon, label, hint string, run func()) {
-		row := ui.Row(c).Height(navRowHeight).Padding(0, 12).Gap(iconTextGap + 2).
+		row := ui.Row(c).Height(navRowHeight).PaddingStart(railRowLeading).PaddingEnd(12).Gap(iconTextGap).
 			Radius(itemRadius).AlignItems(ui.Center)
 		if row.Hovered() {
 			row.Background(p.Hover)
@@ -148,7 +149,9 @@ func (a *App) groupMatchesQuery(group railGroup, query string) bool {
 // railSectionHeader names the list; the count is the only badge the rail has.
 func (a *App) railSectionHeader(c *ui.Context) {
 	p := a.palette
-	ui.Row(c).Height(railSectionHeight).Padding(14, 12, 4, 12).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).Height(navTopInset)
+	ui.Box(c).Height(railSectionTop)
+	ui.Row(c).Height(railSectionHeight).Padding(0, 12).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, t("项目", "Projects")).FontSize(10).LetterSpacing(0.6).TextColor(p.Faint).Grow(1)
 		a.chromeButton(c, "folder-plus", 22, t("添加项目", "Add project"), false, func() { a.pickProject() })
 		more := a.chromeButton(c, "ellipsis", 22, t("更多", "More"), false, nil)
@@ -161,6 +164,7 @@ func (a *App) railSectionHeader(c *ui.Context) {
 			}
 		})
 	})
+	ui.Box(c).Height(railSectionBottom)
 }
 
 func (a *App) projectRow(c *ui.Context, project projects.Project) {
@@ -228,7 +232,7 @@ func (a *App) sessionRows(c *ui.Context, project projects.Project) {
 	}
 	if len(list) == 0 {
 		ui.Row(c).Height(sessionRowHeight).PaddingStart(sessionIndent + 22).Children(func() {
-			ui.Text(c, t("没有记录。点 ＋ 新开一个。", "No history. Press + to start one.")).FontSize(11).TextColor(p.Faint)
+			ui.Text(c, t("还没有会话记录", "No sessions yet")).FontSize(11).TextColor(p.Faint)
 		})
 		return
 	}
@@ -375,7 +379,7 @@ func (a *App) showMoreRow(c *ui.Context, key string, left int) {
 func (a *App) railFooter(c *ui.Context) {
 	p := a.palette
 	ui.Box(c).Height(1).Background(p.Hairline)
-	ui.Row(c).Height(bottomBarHeight+10).Padding(0, 12).Gap(4).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).Height(bottomBarHeight + 10).PaddingStart(16).PaddingEnd(12).Gap(4).AlignItems(ui.Center).Children(func() {
 		a.chromeButton(c, "gear", 26, t("设置", "Settings"), false, func() { a.settingsOpen = true })
 		settings := ui.Row(c).Height(26).Padding(0, 6).Radius(6).Gap(6).AlignItems(ui.Center)
 		if settings.Hovered() {
@@ -597,8 +601,8 @@ func (a *App) groupSessions(c *ui.Context, group railGroup) {
 	}
 	if len(all) == 0 {
 		if len(running) == 0 {
-			ui.Row(c).Height(sessionRowHeight).PaddingStart(sessionIndent + 22).Children(func() {
-				ui.Text(c, t("没有会话记录。", "No session history.")).FontSize(11).TextColor(p.Faint)
+			ui.Row(c).Height(emptySessionRowHeight).PaddingStart(sessionIndent + 22).Children(func() {
+				ui.Text(c, t("还没有会话记录", "No sessions yet")).FontSize(11).TextColor(p.Faint)
 			})
 		}
 		return

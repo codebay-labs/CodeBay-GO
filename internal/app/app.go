@@ -430,18 +430,8 @@ func (a *App) terminalOptions() terminal.Options {
 	default:
 		opts.Cursor = terminal.CursorBlock
 	}
-	light := themeFor(a.palette, false)
-	dark := themeFor(a.palette, true)
-	if name := settingsString(v, "terminal", "themes", "light"); name != "" && name != "light" {
-		if theme, err := terminal.GhosttyTheme(name); err == nil {
-			light = theme
-		}
-	}
-	if name := settingsString(v, "terminal", "themes", "dark"); name != "" && name != "dark" {
-		if theme, err := terminal.GhosttyTheme(name); err == nil {
-			dark = theme
-		}
-	}
+	light := terminalThemeFor(settingsString(v, "terminal", "themes", "light"), false)
+	dark := terminalThemeFor(settingsString(v, "terminal", "themes", "dark"), true)
 	if a.palette.Dark {
 		opts.Theme, opts.DarkTheme = dark, dark
 	} else {

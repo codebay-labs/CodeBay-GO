@@ -62,6 +62,28 @@ func (a *App) settingsGeneralPage(c *ui.Context, writeErr *string) {
 
 func (a *App) settingsTerminalPage(c *ui.Context, writeErr *string) {
 	a.settingsGroup(c, func() {
+		shells := []settingsChoice{{t("系统默认", "System Default"), ""}}
+		for _, shell := range (launch.Catalog{Machine: launch.Machine{}}).Installed() {
+			shells = append(shells, settingsChoice{shell.Name, shell.Path})
+		}
+		a.settingsSelectField(c, t("面板 Shell", "Panel Shell"), []string{"terminal", "shell"}, shells,
+			settingsString(a.settingsValues, "terminal", "shell"), func(v string) any {
+				if v == "" {
+					return nil
+				}
+				return v
+			}, writeErr)
+	})
+	a.settingsFooter(c, t("底部面板中的终端将运行此 Shell，并在所选项目目录中启动。", "The terminal panel along the bottom edge runs this shell. It starts in the selected project's directory."))
+	a.settingsSectionTitle(c, t("终端主题", "Terminal Theme"))
+	a.settingsGroup(c, func() {
+		ui.Column(c).PaddingY(10).PaddingStart(14).PaddingEnd(14).Gap(16).Children(func() {
+			a.settingsThemeCards(c, t("浅色", "Light"), false, []string{"terminal", "themes", "light"}, writeErr)
+			a.settingsThemeCards(c, t("深色", "Dark"), true, []string{"terminal", "themes", "dark"}, writeErr)
+		})
+	})
+	a.settingsFooter(c, t("终端默认跟随窗口外观，因此亮色窗口里不会出现黑底终端。", "The terminal follows the window's appearance by default, so a light window never opens a black terminal."))
+	a.settingsGroup(c, func() {
 		a.settingsTextField(c, t("字体族", "Font Family"), t("留空跟随系统等宽字体", "Empty follows the system monospace font"), t("系统默认", "System Default"),
 			[]string{"terminal", "fontName"}, true, writeErr)
 		a.settingsStepper(c, t("字号", "Font Size"), "", []string{"terminal", "fontSize"},
@@ -75,11 +97,8 @@ func (a *App) settingsTerminalPage(c *ui.Context, writeErr *string) {
 			settingsString(a.settingsValues, "terminal", "cursorStyle"), settingsKeepValue, writeErr)
 		a.settingsIntStepper(c, t("滚动回看", "Scrollback"), t("保留的历史行数", "History lines kept"), []string{"terminal", "scrollbackLines"},
 			10000, 1000, 100000, 1000, t(" 行", " lines"), writeErr)
-		a.settingsSelectField(c, t("浅色主题", "Light Theme"), []string{"terminal", "themes", "light"}, settingsTerminalThemes,
-			settingsString(a.settingsValues, "terminal", "themes", "light"), settingsKeepValue, writeErr)
-		a.settingsSelectField(c, t("深色主题", "Dark Theme"), []string{"terminal", "themes", "dark"}, settingsTerminalThemes,
-			settingsString(a.settingsValues, "terminal", "themes", "dark"), settingsKeepValue, writeErr)
 	})
+	a.settingsFooter(c, t("支持字体族名（如 JetBrains Mono、SF Mono）或字体文件名；也可直接输入 PostScript 名。", "Accepts a family name (JetBrains Mono, SF Mono), a font file name, or a PostScript name."))
 }
 
 func (a *App) settingsNotificationsPage(c *ui.Context, writeErr *string) {

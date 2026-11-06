@@ -320,3 +320,13 @@ func (a *App) settingsIntStepper(c *ui.Context, label, detail string, path []str
 		})
 	})
 }
+
+// settingsSectionTitle heads a group that sits outside any container.
+func (a *App) settingsSectionTitle(c *ui.Context, title string) {
+	ui.Text(c, title).FontSize(11).TextColor(a.palette.Label)
+}
+
+// settingsFooter is the note under a group, in the Swift settings' footer style.
+func (a *App) settingsFooter(c *ui.Context, note string) {
+	ui.Text(c, note).FontSize(11).TextColor(a.palette.Faint).MaxLines(2).PaddingStart(2)
+}

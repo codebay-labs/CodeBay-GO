@@ -92,9 +92,15 @@ func editorPatch(patch *gitdiff.Patch) editor.FilePatch {
 
 // diffViewer builds the viewer once per patch, and re-reads the options that
 // can change while it is on screen.
+// diffLineHeight is the patch's line pitch, as a multiple of the font size.
+const diffLineHeight float32 = 1.65
+
 func (a *App) diffViewer() *editor.DiffState {
 	if a.diffState == nil {
 		state := &editor.DiffState{
+			// A patch reads better with a little more air than the editor's default
+			// 1.5: the +/- markers and the word highlights need the room.
+			LineHeight:       diffLineHeight,
 			Indicators:       editor.DiffBars,
 			Inline:           editor.DiffInlineWordAlt,
 			ContextLines:     3,

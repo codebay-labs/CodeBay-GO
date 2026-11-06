@@ -793,3 +793,13 @@ Swift 的等宽字体栈是 `JetBrains Mono → SF Mono → Menlo`；GO 之前�
 3. 设置 → 终端 → 字体族：输入框可**筛选**，下方给出最多 6 个等宽族**芯片**，点一下即选中；第一个芯片「系统默认（<解析出的字体>）」用于清空。
 
 验证：`TestFontStackResolves`（默认不为空、栈内成员识别、无匹配返回空）；设置页 tester 确认渲染出「字体族」「系统默认（…）」与 JetBrains 芯片。
+
+## 36. Diff 行高（本轮，用户反馈）
+
+编辑器默认行高是 1.5 倍字号（`view.setStyle` 里 `lineHeight <= 0 → 1.5`），补丁读起来偏挤。
+
+按用户要求「稍微调高」：在 `diffViewer` 里显式设 `DiffState.LineHeight = 1.65`（常量 `diffLineHeight`），约比默认多 10%。
+
+注：Swift 的补丁视图用的是终端行高（`settings.terminal.resolvedLineHeight`，默认 1.2），比 GO 现在更紧，这一处按用户实机感受取值，未跟随 Swift。
+
+若还想更松/更紧，改 `internal/app/diff.go` 的 `diffLineHeight` 一个数即可。

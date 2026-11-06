@@ -803,3 +803,25 @@ Swift 的等宽字体栈是 `JetBrains Mono → SF Mono → Menlo`；GO 之前�
 注：Swift 的补丁视图用的是终端行高（`settings.terminal.resolvedLineHeight`，默认 1.2），比 GO 现在更紧，这一处按用户实机感受取值，未跟随 Swift。
 
 若还想更松/更紧，改 `internal/app/diff.go` 的 `diffLineHeight` 一个数即可。
+## 37. Git 变更的闪烁与工具条（本轮，用户反馈）
+
+### 37.1 切换文件时闪屏
+
+原因：阅读布局是否成立由 `readingActive()` 判断，而它只看 `previewPath / diff / diffErr`。打开补丁时 `openDiff` 先把 `a.diff` 置空、再异步读，读的过程中三者都是空 → 布局判定为「不在阅读」，于是回到会话列；补丁到达后又切回阅读布局，看起来就是闪一下。
+
+处理：新增 `diffPending`，在 `openDiff` 开始时置真、读到或出错时置假，`readingActive()` 一并计入；关闭补丁与 `closeReading` 也清掉它。切换文件时布局不再来回翻。
+
+### 37.2 工具条文字按钮改图标
+
+| 之前 | 现在 |
+|---|---|
+| ↑ / ↓ 文本 | chevron-up / chevron-down 图标 |
+| 并排 / 统一 两个文字开关 | 一个布局图标：并排时为分栏图标、统一时为整块图标，点击切换 |
+| 换行 文字 | wrap 图标（箭头折回） |
+| 批注 文字 | note 图标；有批注时旁边显示条数 |
+| 清空 文字 | trash 图标（仅在有条目时出现） |
+| 关闭 文字 | x 图标 |
+
+标题、增删行数（`+1 −1`）与改动计数（`0/1`）保持文字，与 Swift 的 `%1$ld of %2$ld` 一致。
+
+验证：渲染确认头部为 `+1 −1 ⌃ ⌄ 0/1 [分栏] [换行] [批注] ×` 的图标串；闪烁为状态修正，无头渲染看不出来，靠 `readingActive` 的判定保证。

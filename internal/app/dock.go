@@ -646,12 +646,13 @@ func counts(change gitread.FileChange) string {
 
 // readingActive reports whether the window is showing a file or a patch.
 func (a *App) readingActive() bool {
-	return a.previewPath != "" || a.diff != nil || a.diffErr != ""
+	return a.previewPath != "" || a.diff != nil || a.diffErr != "" || a.diffPending
 }
 
 // closeReading leaves the reading layout for the session column.
 func (a *App) closeReading() {
 	a.previewPath = ""
+	a.diffPending = false
 	a.diff = nil
 	a.diffErr = ""
 }

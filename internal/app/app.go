@@ -119,8 +119,11 @@ type App struct {
 	previewFind string
 	// previewMatchLine is the line the last content match landed on, -1 for none.
 	previewMatchLine int
-	fileQuery        string
-	openDirs         map[string]bool
+	// diffPending keeps the reading layout up while a patch loads, so switching
+	// files does not flash the session column and back.
+	diffPending bool
+	fileQuery   string
+	openDirs    map[string]bool
 	// fileHits is the current query's answer: the files that matched, and which
 	// of them matched on their content rather than their name.
 	fileHits    []string

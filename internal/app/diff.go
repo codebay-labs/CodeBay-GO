@@ -28,12 +28,16 @@ func (a *App) openDiff(project projects.Project, change gitread.FileChange) {
 	a.diffErr = ""
 	a.diffLayout = 0
 	a.diffFocus = true
+	a.diffPending = true
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		reader, err := gitread.New()
 		if err != nil {
-			a.post(func() { a.diffErr = err.Error() })
+			a.post(func() {
+				a.diffPending = false
+				a.diffErr = err.Error()
+			})
 			return
 		}
 		patch, err := reader.FilePatch(ctx, project.Path, change)
@@ -41,6 +45,7 @@ func (a *App) openDiff(project projects.Project, change gitread.FileChange) {
 			if a.diffTitle != change.Path {
 				return
 			}
+			a.diffPending = false
 			if err != nil {
 				a.diffErr = err.Error()
 				return
@@ -144,38 +149,50 @@ func (a *App) diffView(c *ui.Context) {
 				if inside {
 					label = fmt.Sprintf("%d/%d", index+1, hunks)
 				}
-				up := ui.Button(c, "↑").Label(t("上一个改动", "Previous change")).FontSize(11).Disabled(hunks == 0)
-				if up.Clicked() {
+				a.chromeButton(c, "chevron-up", toolButtonSize, t("上一个改动", "Previous change"), false, func() {
+					if hunks == 0 {
+						return
+					}
 					if inside {
 						state.GoToHunk(index - 1)
 					} else {
 						state.GoToHunk(0)
 					}
-				}
-				down := ui.Button(c, "↓").Label(t("下一个改动", "Next change")).FontSize(11).Disabled(hunks == 0)
-				if down.Clicked() {
-					state.GoToHunk(index + 1)
-				}
-				ui.Text(c, label).FontSize(10).TextColor(p.Faint)
-				a.diffToggle(c, t("并排", "Split"), a.diffLayout == 0, func() { a.diffLayout = 0 })
-				a.diffToggle(c, t("统一", "Unified"), a.diffLayout == 1, func() { a.diffLayout = 1 })
-				a.diffToggle(c, t("换行", "Wrap"), a.diffWrap, func() { a.diffWrap = !a.diffWrap })
-				notes := diffNotesFor(a.diffTitle)
-				ui.Text(c, fmt.Sprintf(t("批注 %d", "%d notes"), len(notes))).FontSize(10).TextColor(p.Faint)
-				a.diffToggle(c, t("批注", "Notes"), diffNotesShown, func() { diffNotesShown = !diffNotesShown })
-				if ui.Button(c, t("清空", "Clear")).FontSize(11).Disabled(len(notes) == 0).Clicked() {
-					if err := diffNoteClear(a.diffTitle); err != nil {
-						a.err = err.Error()
+				})
+				a.chromeButton(c, "chevron-down", toolButtonSize, t("下一个改动", "Next change"), false, func() {
+					if hunks == 0 {
+						return
 					}
+					state.GoToHunk(index + 1)
+				})
+				ui.Text(c, label).FontSize(10).TextColor(p.Faint)
+				layoutIcon, layoutHint := "columns", t("并排显示（点击切换为统一）", "Side by side (click for unified)")
+				if a.diffLayout == 1 {
+					layoutIcon, layoutHint = "rows", t("统一显示（点击切换为并排）", "Unified (click for side by side)")
+				}
+				a.toggleButton(c, layoutIcon, layoutHint, a.diffLayout == 0, func() {
+					a.diffLayout = (a.diffLayout + 1) % 2
+				})
+				a.toggleButton(c, "wrap", t("换行", "Wrap lines"), a.diffWrap, func() { a.diffWrap = !a.diffWrap })
+				notes := diffNotesFor(a.diffTitle)
+				a.toggleButton(c, "note", t("批注", "Notes"), diffNotesShown, func() { diffNotesShown = !diffNotesShown })
+				if len(notes) > 0 {
+					ui.Text(c, fmt.Sprintf("%d", len(notes))).FontSize(10).TextColor(p.Faint)
+					a.chromeButton(c, "trash", toolButtonSize, t("清空批注", "Clear notes"), false, func() {
+						if err := diffNoteClear(a.diffTitle); err != nil {
+							a.err = err.Error()
+						}
+					})
 				}
 			}
-			if ui.Button(c, t("关闭", "Close")).FontSize(11).Clicked() {
+			a.chromeButton(c, "x", toolButtonSize, t("关闭", "Close"), false, func() {
+				a.diffPending = false
 				a.diff = nil
 				a.diffState = nil
 				a.diffTitle = ""
 				a.diffErr = ""
 				diffNoteEditor.open = false
-			}
+			})
 		})
 		ui.Box(c).Height(1).Background(p.Separator)
 		switch {

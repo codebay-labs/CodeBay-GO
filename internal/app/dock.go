@@ -17,7 +17,7 @@ import (
 
 // dockFaceNames are the face labels, read per render so a language switch reaches the picker.
 func dockFaceNames() []string {
-	return []string{t("树", "Tree"), t("文件", "Files"), "Git", t("shell", "Shell"), t("分支", "Branches")}
+	return []string{t("工作树", "Worktrees & Subprojects"), t("项目文件", "Project Files"), t("Git 变更", "Git Changes"), t("终端", "Terminal"), t("分支", "Branches")}
 }
 
 // dockFaceIcons are the chrome icons each face wears.

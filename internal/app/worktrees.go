@@ -21,7 +21,7 @@ func (a *App) worktreesFace(c *ui.Context, project projects.Project, data *panel
 	p := a.palette
 	st := a.dockSt()
 	ui.Row(c).Height(dockRowHeight).AlignItems(ui.Center).Gap(6).Children(func() {
-		ui.Text(c, project.Name).FontSize(13).Bold().TextColor(p.Ink).Grow(1)
+		ui.Text(c, project.Name).FontSize(13).TextColor(p.Muted).Grow(1)
 		if st.busy {
 			ui.Text(c, t("执行中…", "Working…")).FontSize(10).TextColor(p.Faint)
 		} else if data.root != "" {

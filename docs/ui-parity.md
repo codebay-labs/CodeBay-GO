@@ -460,3 +460,20 @@ Swift 的文件搜索是「文件名 + 内容」，命中内容的行尾带一�
 
 - Swift 的**内容命中会自动展开所在文件夹并高亮行**；GO 展开文件夹后跳到行，但没有行内高亮。
 - **Agents 行的 CLI 版本号**（Swift 显示 `v2.1.292 · /path`）：GO 的 `internal/launch` 没有任何 `--version` 探测，需要新增探测（每个 Agent 起一个子进程，带上限与缓存）才能显示。
+
+## 25. Agents 行的 CLI 版本号（本轮）
+
+Swift 的 Agent 行是「名称 / `v2.1.292 · /opt/homebrew/bin/claude`」，版本来自跑一次 `--version`。GO 之前只显示「已安装 + 路径」。
+
+已补：
+
+- `internal/launch.Version`：跑 `<cli> --version`，3 秒上限；`ParseVersion` 取第一个像版本号的 token（支持 `2.1.292`、`v1.3.0`、`0.2.0-rc.2`）
+- 设置页每次挂载时按 kind 各探一次（`sync.Map` 缓存 + 在途去重），答案落地后触发重绘
+- 行内第二行改为 `版本 · 路径`；未安装显示琥珀色「未找到该命令」
+
+验证：`TestParseVersion` 覆盖 5 种真实输出与 3 种无版本输出；渲染设置页确认 Claude Code `v2.1.292`、Codex `v0.164.0`、Pi `v1.4.0` 等与 Swift 一致。
+
+已知差异：
+
+- 探测失败（CLI 不认 `--version`，例如 OMP 的 shim）时不显示版本，Swift 那台机器上有 `v18.11.1`。
+- 行的交互仍是「行内可执行文件输入框」，Swift 是「› 进入子页面」，这一条仍未对齐。

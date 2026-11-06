@@ -1,9 +1,11 @@
 package app
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -315,18 +317,23 @@ func (a *App) settingsAgentRow(c *ui.Context, kind launch.Kind, installs map[str
 	}
 	a.settingsRows++
 	ui.Column(c).Padding(10, 14).Gap(8).Children(func() {
+		path, installed := installs[string(kind)]
+		if installed {
+			a.probeAgentVersion(string(kind), path)
+		}
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, name).FontSize(12).Bold().TextColor(p.Ink)
-			status, color := t("未安装", "Not Installed"), p.Faint
-			path, installed := installs[string(kind)]
-			if installed {
-				status, color = t("已安装", "Installed"), p.Green
-			}
-			ui.Text(c, status).FontSize(10).TextColor(color)
-			if installed {
-				ui.Text(c, shorten(path)).FontSize(10).TextColor(p.Faint).MaxWidth(200).Ellipsis("…")
-			}
-			ui.Spacer(c)
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Text(c, name).FontSize(12).Bold().TextColor(p.Ink)
+				if installed {
+					detail := shorten(path)
+					if version := agentVersion(string(kind)); version != "" {
+						detail = version + " · " + detail
+					}
+					ui.Text(c, detail).FontSize(10).TextColor(p.Faint).MaxLines(1).Ellipsis("…")
+				} else {
+					ui.Text(c, t("未找到该命令", "Command not found")).FontSize(10).TextColor(p.Amber)
+				}
+			})
 			if ui.Switch(c, &on).Label(name).Changed() {
 				a.settingsWrite(c, map[string]any{
 					"agents": settingsWithAgentField(a.settingsValues, string(kind), "isEnabled", on),
@@ -508,4 +515,39 @@ func (a *App) settingsChipButton(c *ui.Context, label string) bool {
 		ui.Text(c, label).FontSize(12).TextColor(p.Ink)
 	})
 	return chip.Clicked()
+}
+
+// agentVersionCache holds what each CLI answered for --version, keyed by kind:
+// the probe costs a process, so one answer serves every later mount.
+var agentVersionCache sync.Map
+var agentVersionPending sync.Map
+
+func agentVersion(kind string) string {
+	if value, ok := agentVersionCache.Load(kind); ok {
+		version, _ := value.(string)
+		return version
+	}
+	return ""
+}
+
+// probeAgentVersion asks once per kind, off the UI thread, and repaints when an
+// answer lands.
+func (a *App) probeAgentVersion(kind, path string) {
+	if agentVersion(kind) != "" {
+		return
+	}
+	if _, busy := agentVersionPending.LoadOrStore(kind, true); busy {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		version, err := launch.Version(ctx, path)
+		agentVersionPending.Delete(kind)
+		if err != nil || version == "" {
+			return
+		}
+		agentVersionCache.Store(kind, version)
+		a.post(func() {})
+	}()
 }

@@ -174,7 +174,7 @@ func (a *App) projectRow(c *ui.Context, project projects.Project) {
 		AlignItems(ui.Center).Radius(itemRadius)
 	switch {
 	case project.ID == a.activeProject:
-		row.Background(p.Surface).Border(1, p.Hairline)
+		row.Background(p.SelectedRow).Border(1, p.Edge)
 	case row.Hovered():
 		row.Background(p.Hover)
 	}
@@ -339,6 +339,10 @@ func (a *App) liveTabs(projects []projects.Project) []*Tab {
 	var out []*Tab
 	for _, tab := range a.runs.List() {
 		if _, ok := ids[tab.ProjectID]; !ok || tab.AgentKind == "shell" {
+			continue
+		}
+		// A blank tab is the window's empty page, not something the rail counts.
+		if tab.Term() == nil {
 			continue
 		}
 		if exited, _ := tab.Exited(); exited {
@@ -517,7 +521,7 @@ func (a *App) groupRow(c *ui.Context, group railGroup) {
 		AlignItems(ui.Center).Radius(itemRadius)
 	switch {
 	case active:
-		row.Background(p.Surface).Border(1, p.Hairline)
+		row.Background(p.SelectedRow).Border(1, p.Edge)
 	case row.Hovered():
 		row.Background(p.Hover)
 	}

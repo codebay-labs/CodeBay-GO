@@ -226,3 +226,20 @@
 对比用的数据目录固定在 `/tmp/cb-parity-data`（配合 `CODEBAY_DATA_DIR`），其中的 `settings.json` 启用 Claude 并设默认 Agent，与 Swift harness 的初始状态一致。
 
 至此左栏、dock 四面、标签条、空页与 composer 的主要可见差异已对齐。仍未覆盖：文件预览、Git 面、命令面板、设置页深色模式、悬浮窗。
+
+## 14. 深色模式（本轮）
+
+同一 fixture、1200×748、Swift harness `--appearance=dark` vs GO `appearance: dark` 截图比对：
+
+| 项 | Swift 实测 | GO | 结果 |
+|---|---|---|---|
+| 窗口底色 | #262628 | #262628 | 一致 |
+| 左栏底色 | #262628（同窗口底） | 同 | 一致 |
+| 卡片 | #1C1C1E | #1C1C1E | 一致 |
+| 中栏与 dock 间隙 | #262628 | 同 | 一致 |
+| 选中项目行 | 填充 #3A3A3D + 描边 | 原为卡片色 #1C1C1E | 改为 `SelectedRow` + `Edge`，现一致 |
+| 亮色选中行 | #FFFFFF | #FFFFFF | 未回归 |
+
+顺带修掉一个由空白标签引入的缺陷：左栏把无进程的空白标签当作「运行中」列出（多一行「新会话 1 运行中」和多一个绿点）。`liveTabs` 与 `LiveCount` 现在都跳过 `Term() == nil` 的标签。
+
+对比方法固定为：Swift `--appearance=dark` 生成参照，GO 用 `CODEBAY_DATA_DIR` 指向同一 fixture 数据目录渲染，避免读到用户真实配置。

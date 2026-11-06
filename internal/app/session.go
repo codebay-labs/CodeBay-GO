@@ -292,6 +292,9 @@ func (s *Sessions) LiveCount() int {
 	defer s.mu.Unlock()
 	count := 0
 	for _, tab := range s.tabs {
+		if tab.Term() == nil {
+			continue
+		}
 		if !tab.exited {
 			count++
 		}

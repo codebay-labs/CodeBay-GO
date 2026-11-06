@@ -3,29 +3,103 @@ package app
 import (
 	"fmt"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
-// Sheet-only sizes, in DIPs; theme.go owns every shared token.
-// ponytail: move these to theme.go when another panel needs them.
+// Settings window in DIPs, as the Swift app opens it. Fixed size: the settings
+// are a form, not a workspace.
 const (
-	settingsPanelWidth  float32 = 720
-	settingsPanelHeight float32 = 560
-	settingsNavWidth    float32 = 152
-	settingsPagePadding float32 = 18
+	settingsWindowWidth          = 720
+	settingsWindowHeight         = 640
+	settingsNavWidth     float32 = 160
+	settingsPagePadding  float32 = 20
+	settingsTopInset     float32 = 52
 )
 
-// settingsOverlay opens the settings sheet: ⌘, toggles it, Escape closes it.
+// settingsOverlay answers ⌘, in the main window and keeps the settings window
+// in step with settingsOpen.
 func (a *App) settingsOverlay(c *ui.Context) {
 	if c.Shortcut(ui.Cmd, ui.KeyComma) {
 		a.settingsOpen = !a.settingsOpen
 	}
-	ui.Modal(c, &a.settingsOpen, func() {
-		a.settingsPanel(c)
+	a.syncSettingsWindow()
+}
+
+// setupSettings creates the settings window hidden. Call it once the main window exists.
+func (a *App) setupSettings() {
+	if a.settingsWin != nil || a.win == nil {
+		return
+	}
+	win := mygo.NewWindow(mygo.WindowOptions{
+		Title:         t("设置", "Settings"),
+		TitleBarStyle: mygo.TitleBarHidden,
+		Hidden:        true,
+		Width:         settingsWindowWidth,
+		Height:        settingsWindowHeight,
+		MinWidth:      settingsWindowWidth,
+		MinHeight:     settingsWindowHeight,
+		MaxWidth:      settingsWindowWidth,
+		MaxHeight:     settingsWindowHeight,
+		Content:       ui.View(a.settingsWindowView),
+	})
+	win.OnClose(func(e *mygo.CloseEvent) {
+		if platform.quitting {
+			return
+		}
+		e.PreventDefault()
+		a.settingsOpen = false
+		a.syncSettingsWindow()
+	})
+	a.settingsWin = win
+}
+
+// syncSettingsWindow shows or hides the settings window to match settingsOpen.
+func (a *App) syncSettingsWindow() {
+	if a.settingsWin == nil || a.settingsShown == a.settingsOpen {
+		return
+	}
+	if a.settingsOpen {
+		a.settingsWin.Show()
+		a.settingsWin.Focus()
+	} else {
+		a.settingsWin.Hide()
+	}
+	a.settingsShown = a.settingsOpen
+}
+
+// SettingsViewForRender is the settings window's content, for the headless renderer.
+func (a *App) SettingsViewForRender() func(c *ui.Context) { return a.settingsWindowView }
+
+// settingsWindowView is the settings window's content: the page list beside the
+// page, with a refused save shown under the page.
+func (a *App) settingsWindowView(c *ui.Context) {
+	if c.Shortcut(ui.Cmd, ui.KeyComma) || c.Shortcut(0, ui.KeyEscape) {
+		a.settingsOpen = false
+		a.syncSettingsWindow()
+		return
+	}
+	a.settingsLoadOnce()
+	if a.settingsPage < 0 || a.settingsPage >= len(settingsPages) {
+		a.settingsPage = 0
+	}
+	p := a.palette
+	root := ui.Column(c).Width(settingsWindowWidth).Height(settingsWindowHeight).Background(p.Canvas)
+	writeErr := ui.Local(root, "settings-write-error", func() string { return "" })
+	root.Children(func() {
+		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+			a.settingsNav(c)
+			ui.Scroll(c).Grow(1).MinWidth(0).PaddingStart(settingsPagePadding).PaddingEnd(settingsPagePadding).PaddingY(settingsTopInset).Gap(12).Children(func() {
+				a.settingsPageBody(c, writeErr)
+			})
+		})
+		if *writeErr != "" {
+			ui.Text(c, *writeErr).FontSize(11).TextColor(p.Red).PaddingStart(settingsPagePadding).PaddingY(8).SingleLine()
+		}
 	})
 }
 
-// settingsLoadOnce reads settings.json the first time the sheet opens. The
+// settingsLoadOnce reads settings.json the first time the window opens. The
 // Swift client may have written it since launch, so a fresh read is right.
 func (a *App) settingsLoadOnce() {
 	if a.settingsValues != nil {
@@ -40,7 +114,7 @@ func (a *App) settingsLoadOnce() {
 	a.settingsValues = doc.Values
 }
 
-// settingsWrite patches settings.json and shows a refused write in the footer.
+// settingsWrite patches settings.json and shows a refused write under the page.
 // Patch keeps unknown keys and refuses the migration markers, which stay the
 // client migration's business, never a form's.
 func (a *App) settingsWrite(c *ui.Context, patch map[string]any, writeErr *string) {
@@ -59,60 +133,24 @@ func (a *App) settingsWrite(c *ui.Context, patch map[string]any, writeErr *strin
 	c.Invalidate()
 }
 
-// settingsPanel is the sheet: a title bar, the page list beside the page, and
-// a footer that reports a refused write.
-func (a *App) settingsPanel(c *ui.Context) {
-	if c.Shortcut(ui.Cmd, ui.KeyComma) {
-		a.settingsOpen = false
-		return
-	}
-	a.settingsLoadOnce()
-	if a.settingsPage < 0 || a.settingsPage >= len(settingsPages) {
-		a.settingsPage = 0
-	}
-	p := a.palette
-	panel := ui.Column(c).Width(settingsPanelWidth).Height(settingsPanelHeight)
-	writeErr := ui.Local(panel, "settings-write-error", func() string { return "" })
-	panel.Children(func() {
-		ui.Row(c).Height(lightsRowHeight).Padding(0, 2).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, t("设置", "Settings")).FontSize(16).Bold().TextColor(p.Ink).Grow(1)
-			ui.Text(c, "⌘,").FontSize(11).TextColor(p.Faint)
-			if ui.Button(c, t("完成", "Done")).Clicked() {
-				a.settingsOpen = false
-			}
-		})
-		ui.Box(c).Height(0.5).Background(p.Separator)
-		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-			a.settingsNav(c)
-			ui.Box(c).Width(1).Background(p.Separator)
-			ui.Scroll(c).Grow(1).MinWidth(0).Padding(settingsPagePadding).Gap(10).Children(func() {
-				a.settingsPageBody(c, writeErr)
-			})
-		})
-		ui.Box(c).Height(1).Background(p.Separator)
-		ui.Row(c).Height(bottomBarHeight).Gap(8).AlignItems(ui.Center).Children(func() {
-			note, color := t("改动立即写入 settings.json", "Changes are written to settings.json immediately"), p.Faint
-			if *writeErr != "" {
-				note, color = *writeErr, p.Red
-			}
-			ui.Text(c, note).FontSize(11).TextColor(color).Grow(1).SingleLine()
-		})
-	})
-}
-
 func (a *App) settingsNav(c *ui.Context) {
 	p := a.palette
-	ui.Column(c).Width(settingsNavWidth).Shrink(0).Padding(8, 8).Gap(1).Children(func() {
+	ui.Column(c).Width(settingsNavWidth).Shrink(0).PaddingY(40).PaddingStart(10).PaddingEnd(10).Gap(2).Background(p.SideFill).Children(func() {
 		for i, page := range settingsPages {
-			row := ui.Row(c).Height(toolButtonSize).Padding(0, 10).Radius(rowRadius).AlignItems(ui.Center)
+			row := ui.Row(c).Height(30).PaddingStart(9).PaddingEnd(10).Radius(rowRadius).Gap(7).AlignItems(ui.Center)
+			ink := p.Muted
 			switch {
 			case i == a.settingsPage:
 				row.Background(p.Selection)
+				ink = p.Ink
 			case row.Hovered():
 				row.Background(p.Hover)
 			}
 			row.Children(func() {
-				ui.Text(c, page.title()).FontSize(12.5).TextColor(p.Ink).Grow(1)
+				if svg := Chrome(settingsPageIcon(page.key)); svg != nil {
+					ui.Icon(c, svg).Size(16, 16).TextColor(ink)
+				}
+				ui.Text(c, page.title()).FontSize(13).TextColor(ink).Grow(1)
 			})
 			if row.Clicked() {
 				a.settingsPage = i
@@ -121,12 +159,66 @@ func (a *App) settingsNav(c *ui.Context) {
 	})
 }
 
+// settingsPageIcon names the sidebar glyph of each page; the Swift settings use
+// the SF Symbols of the same meaning.
+func settingsPageIcon(key string) string {
+	switch key {
+	case "general":
+		return "gear"
+	case "agents":
+		return "cpu"
+	case "terminal":
+		return "terminal"
+	case "floating":
+		return "macwindow"
+	case "notifications":
+		return "bell"
+	case "ai":
+		return "sparkles"
+	case "projects":
+		return "folder"
+	case "advanced":
+		return "wrench"
+	}
+	return "gear"
+}
+
+// settingsValueMenu shows a choice as plain text with an up-down chevron; a
+// click opens the choices, as the Swift settings' pop-up menus do.
+func (a *App) settingsValueMenu(c *ui.Context, current string, choices []settingsChoice, pick func(value string)) {
+	p := a.palette
+	labels := settingsChoiceLabels(choices)
+	row := ui.Row(c).PaddingY(3).PaddingStart(6).PaddingEnd(6).Radius(rowRadius).Gap(6).AlignItems(ui.Center)
+	if row.Hovered() {
+		row.Background(p.Hover)
+	}
+	row.Children(func() {
+		ui.Text(c, settingsChoiceLabel(choices, current)).FontSize(12.5).TextColor(p.Ink)
+		if svg := Chrome("chevrons-up-down"); svg != nil {
+			ui.Icon(c, svg).Size(10, 10).TextColor(p.Muted)
+		}
+	})
+	row.Menu(func(m *ui.Menu) {
+		for _, label := range labels {
+			if m.Item(label).Chosen() {
+				if value, ok := settingsChoiceValue(choices, label); ok {
+					pick(value)
+				}
+			}
+		}
+	})
+}
+
+// settingsGroup holds one page's rows in a single white container, as the
+// Swift settings do.
+func (a *App) settingsGroup(c *ui.Context, children func()) {
+	ui.Column(c).Background(a.palette.Surface).Radius(panelRadius).Children(children)
+}
+
 func (a *App) settingsPageBody(c *ui.Context, writeErr *string) {
 	switch settingsPages[a.settingsPage].key {
 	case "general":
 		a.settingsGeneralPage(c, writeErr)
-	case "appearance":
-		a.settingsAppearancePage(c, writeErr)
 	case "terminal":
 		a.settingsTerminalPage(c, writeErr)
 	case "notifications":
@@ -137,26 +229,18 @@ func (a *App) settingsPageBody(c *ui.Context, writeErr *string) {
 		a.settingsAgentsPage(c, writeErr)
 	case "floating":
 		a.settingsFloatingPage(c, writeErr)
-	case "about":
-		a.settingsAboutPage(c)
+	case "projects":
+		a.settingsProjectsPage(c, writeErr)
+	case "advanced":
+		a.settingsAdvancedPage(c, writeErr)
 	}
 }
 
-// settingsTitle heads one page with its name and a one-line summary.
-func settingsTitle(c *ui.Context, p Palette, title, detail string) {
-	ui.Column(c).Gap(2).Children(func() {
-		ui.Text(c, title).FontSize(15).Bold().TextColor(p.Ink)
-		if detail != "" {
-			ui.Text(c, detail).FontSize(11).TextColor(p.Muted)
-		}
-	})
-}
-
-// settingsRow lays one setting out as the original app's settings do: title
-// and detail on the left, the control on the right, a hairline under the row.
+// settingsRow lays one setting out as the Swift settings do: the label on the
+// left, the control on the right, a hairline under the row.
 func (a *App) settingsRow(c *ui.Context, label, detail string, control func()) ui.Element {
 	p := a.palette
-	row := ui.Row(c).Padding(14, 2).PaddingY(9).MinHeight(44).Gap(12).AlignItems(ui.Center)
+	row := ui.Row(c).PaddingY(9).PaddingStart(14).PaddingEnd(14).MinHeight(36).Gap(12).AlignItems(ui.Center)
 	row.Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Text(c, label).FontSize(13).TextColor(p.Ink)
@@ -171,16 +255,10 @@ func (a *App) settingsRow(c *ui.Context, label, detail string, control func()) u
 }
 
 func (a *App) settingsSelectField(c *ui.Context, label string, path []string, choices []settingsChoice, current string, encode func(string) any, writeErr *string) {
-	selected := settingsChoiceLabel(choices, current)
 	a.settingsRow(c, label, "", func() {
-		if !ui.Select(c, &selected, settingsChoiceLabels(choices)).Width(180).Changed() {
-			return
-		}
-		value, ok := settingsChoiceValue(choices, selected)
-		if !ok {
-			return
-		}
-		a.settingsWrite(c, settingsPatch(path, encode(value)), writeErr)
+		a.settingsValueMenu(c, current, choices, func(value string) {
+			a.settingsWrite(c, settingsPatch(path, encode(value)), writeErr)
+		})
 	})
 }
 

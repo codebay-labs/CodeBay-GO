@@ -101,6 +101,8 @@ type App struct {
 	settingsValues map[string]any
 	settingsPage   int
 	settingsOpen   bool
+	settingsWin    *mygo.Window
+	settingsShown  bool
 
 	// Palette workstream.
 	paletteOpen  bool

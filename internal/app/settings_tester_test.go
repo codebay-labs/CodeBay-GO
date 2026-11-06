@@ -31,8 +31,10 @@ func TestSettingsSheetSmoke(t *testing.T) {
 	if !state.settingsOpen {
 		t.Fatal("⌘, did not open the sheet")
 	}
-	texts := tt.Texts()
-	for _, want := range []string{"设置", "通用", "外观", "终端", "通知", "AI", "Agents", "悬浮窗", "关于", "自动扫描会话"} {
+	st := ui.NewTester(state.settingsWindowView, 720, 640)
+	st.Frame()
+	texts := st.Texts()
+	for _, want := range []string{"通用", "外观", "终端", "通知", "AI", "Agents", "悬浮窗", "项目", "高级"} {
 		found := false
 		for _, text := range texts {
 			if text == want {
@@ -44,10 +46,12 @@ func TestSettingsSheetSmoke(t *testing.T) {
 			t.Fatalf("missing %q; texts = %v", want, texts)
 		}
 	}
-	if err := tt.Click("自动扫描会话"); err != nil {
+	state.settingsPage = settingsPageIndex("projects")
+	st.Frame()
+	if err := st.Click("自动扫描会话"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
+	st.Frame()
 	doc, err := settings.Open(paths.SettingsFile()).Load()
 	if err != nil {
 		t.Fatal(err)
@@ -56,12 +60,10 @@ func TestSettingsSheetSmoke(t *testing.T) {
 		t.Errorf("autoScan = %v, want false after the click", doc.Values["autoScan"])
 	}
 
-	if err := tt.Click("外观"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if !tt.HasText("浅色") {
-		t.Fatalf("appearance page missing; texts = %v", tt.Texts())
+	state.settingsPage = settingsPageIndex("general")
+	st.Frame()
+	if !st.HasText("浅色") {
+		t.Fatalf("appearance row missing; texts = %v", st.Texts())
 	}
 
 	tt.Key(ui.Cmd, ui.KeyComma)
@@ -92,11 +94,14 @@ func TestSettingsWriteFailureShowsInFooter(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(file), 0o755) })
-	if err := tt.Click("自动扫描会话"); err != nil {
+	st := ui.NewTester(state.settingsWindowView, 720, 640)
+	state.settingsPage = settingsPageIndex("projects")
+	st.Frame()
+	if err := st.Click("自动扫描会话"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
-	for _, text := range tt.Texts() {
+	st.Frame()
+	for _, text := range st.Texts() {
 		if strings.HasPrefix(text, "保存失败") {
 			return
 		}

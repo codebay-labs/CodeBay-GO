@@ -28,13 +28,13 @@ func settingsPageIndex(key string) int {
 // settingsPages is the sheet's page list, in display order.
 var settingsPages = []settingsPageSpec{
 	{"general", "通用", "General"},
-	{"appearance", "外观", "Appearance"},
+	{"agents", "Agents", "Agents"},
 	{"terminal", "终端", "Terminal"},
+	{"floating", "悬浮窗", "Floating Window"},
 	{"notifications", "通知", "Notifications"},
 	{"ai", "AI", "AI"},
-	{"agents", "Agents", "Agents"},
-	{"floating", "悬浮窗", "Floating Window"},
-	{"about", "关于", "About"},
+	{"projects", "项目", "Projects"},
+	{"advanced", "高级", "Advanced"},
 }
 
 // settingsValue walks path through nested objects; a missing or mistyped key

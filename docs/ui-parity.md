@@ -1,0 +1,121 @@
+# UI 外观对齐：差异清单与修复方案
+
+> 基准：Swift 版 CodeBay（`/Users/wu/VibeCodeProjects/CodeBay`）的**现行代码**与其 UI harness 截图。
+> 目标：外观完全一致。允许的例外见第 5 节。
+> 状态标记：✅ 已完成　🟡 进行中　⬜ 未开始　❓ 待核实
+
+## 1. 基准与口径
+
+- Swift 仓库的 README 与现行代码有出入（例如 README 写「没有状态栏」，代码里有 `TerminalFooterView`；README 写项目行是首字母色块，代码里是文件夹图标）。**以代码为准，不以 README 为准。**
+- `web/assets/shots/hero.webp` 是官网宣传图，不作为像素基准。
+- Swift 侧基线：`Tests/UIHarness` 的 `settings` 场景（`--temp-storage`），截图在 `.build-ui/snapshots/`。
+- GO 侧基线：临时渲染程序（用完即删）按同样尺寸（720×640pt，2 倍缩放）截取，输出 `/tmp/go-window/`。
+- 两边初始状态对齐：语言为简体中文，外观为浅色，默认 Agent 为 Claude Code，启动行为为恢复上次项目。
+
+## 2. 设置页（窗口与通用结构）
+
+### 2.1 已完成 ✅
+
+| 项 | 改动 | 位置 |
+|---|---|---|
+| 独立窗口 | 由 `ui.Modal` 弹层改为独立窗口，固定 720×640，隐藏标题栏文字；`settingsOpen` 驱动显示/隐藏；关闭按钮只隐藏窗口 | `settings_view.go` `setupSettings` / `syncSettingsWindow` |
+| 窗口内快捷键 | ⌘, 与 Escape 关闭设置窗口 | `settings_view.go` `settingsWindowView` |
+| 页面顺序 | 通用、Agents、终端、悬浮窗、通知、AI、项目、高级（与 Swift 一致） | `settings_state.go` `settingsPages` |
+| 外观并入通用 | 「外观」成为通用页第一行，原独立「外观」页已删除 | `settings_pages.go` |
+| 自动扫描移位 | 「自动扫描会话」从通用移到「项目」页，并新增「自动索引新项目」「默认项目目录」「忽略规则」 | `settings_pages.go` `settingsProjectsPage` |
+| 高级页 | 取代原「关于」页：日志级别、数据目录覆盖、重建索引，以及版本/数据目录/设置文件三项信息 | `settings_pages.go` `settingsAdvancedPage` |
+| 侧栏 | 160 宽、实色底、左右内边距 10、选中为圆角底 | `settingsWindowView` / `settingsNav` |
+| 内容区 | 左右内边距 20，去掉页面大标题、副标题与底部「改动立即写入」页脚 | `settingsWindowView` |
+| 卡片 | 每页设置项放进白色（深色 #1C1C1E）圆角 10 的容器，行间细分隔线 | `settingsGroup` / `settingsRow` |
+| 写入失败 | 仅出错时在页面底部显示红色提示 | `settingsWindowView` |
+| 通用页说明 | 底部加入 Swift 同款说明文字 | `settingsGeneralPage` |
+| 测试 | 设置相关测试改为对设置窗口内容建独立 tester；`go test ./internal/app` 通过 | `settings_tester_test.go` |
+
+### 2.2 未完成（设置页）
+
+| # | 差异 | Swift 现状 | GO 现状 | 优先级 | 修复方案 |
+|---|---|---|---|---|---|
+| S1 | 侧栏图标 | 每项有 SF Symbol 图标（通用=gearshape，Agents=cpu，终端=terminal，悬浮窗=macwindow，通知=bell，AI=sparkles，项目=folder，高级=wrench.and.screwdriver） | 无图标 | P1 | 导出 8 个符号为 SVG，放入 `internal/app/assets/uiicons`，侧栏行加 18pt 图标位（图标 16pt，与文字间距 10pt） |
+| S2 | 下拉控件样式 | 文字 + 上下箭头（chevron.up.chevron.down），无边框 | 带边框的 `ui.Select` 方框 + 下箭头 | P1 | 新增 `settingsValueControl`：文字 + 上下箭头图标，无边框，hover 时才有底色；同时解决行高偏大（当前约 42pt，目标约 35.5pt）的问题 |
+| S3 | 行分隔线 | 行间分隔，首行无上线 | 每行下方都有分隔线，末行也有 | P2 | `settingsRow` 改为只在非末行绘制分隔线（需要知道行序号，通过 `settingsGroup` 传入） |
+| S4 | 终端主题选择 | 配色卡片（`TerminalThemeCards.swift`），每张卡直接画出前景、背景与 16 色 | 下拉框选择主题 id | P2 | 实现卡片网格（浅色/深色两组），点击切换；主题 id 集合先按 S8 对齐 |
+| S5 | 悬浮窗热键 | `HotkeyRecorderField`：可录制新热键 | 只读显示，需改 settings.json 才能换 | P2 | 实现录制控件（监听按键组合，写回 `floating.hotkey`）；Carbon 键码映射需对照 Swift `HotkeyManager` |
+| S6 | 高级页内容 | 另有「日志文件」（路径或「未启用」）与「Agent 搜索路径」两行 | 缺这两行 | P2 | 日志文件：GO 当前无日志文件，需先确认 GO 的日志位置，再决定显示「未启用」还是真实路径；Agent 搜索路径：读取 `internal/launch` 的搜索路径列表 |
+| S7 | Agents 页 | 行是卡片，含开关与可执行文件覆盖 | 行为 `Raised` 底色卡片，结构相近 | P2 | 与 Swift `AgentSettingsRow` 逐项比对后调整（未核对，❓） |
+| S8 | 终端主题 id 集合 | `TerminalThemeCatalog.swift`（约 506 行，含 40+ 套） | GO 设置里列出 28 个 id | P2 | 脚本提取两边的主题名做集合差，补齐缺失项 ❓ |
+| S9 | 通知/AI/悬浮窗页视觉 | 字段布局与间距 | 未逐页比对 | P2 | 逐页截图对比后修正（❓） |
+| S10 | 深色模式 | — | 只核对了通用页浅色 | P2 | 对每页跑深色截图对比（❓） |
+
+## 3. 主窗口与其他区域（未核对，多数已通过代码检索确认）
+
+| # | 区域 | 差异 | 证据 | 状态 | 优先级 | 修复方案 |
+|---|---|---|---|---|---|---|
+| M1 | 左栏视图菜单 | Swift 有 All Projects / Recent / Starred 三个智能视图与排序（A-Z / RECENT / ACTIVE）；GO 未检出 | Swift `ProjectRailModels.swift`、`ProjectRailView+Header.swift`；GO 检索无命中 | ✅ 已确认 | P1 | 在 `rail.go` 项目小节头加视图菜单；状态写入 settings.json 的新字段（需先确认数据模型，见 M9） |
+| M2 | 项目行 | Swift 行右侧有运行中终端数、星标、脏状态点（CBDirtyDot）；GO 只有分支内联 | Swift `ProjectRailView+Rows.swift`；GO `rail.go` 无星标 | ✅ 已确认（脏点/星标）；❓（运行数） | P1 | 补星标按钮与脏点；运行数从 `session.go` 的活动会话计数得出 |
+| M3 | 插件 AI 辅助 | Swift 有「用内置 AI 写插件」「让 AI 修复」「复制提示词」「复制失败原因给 AI」；GO 插件页无入口 | Swift `Localizable.strings`、`AIAssistant.swift`；GO 检索无命中 | ✅ 已确认 | P1 | 复用 GO 的 `internal/ai/prompts.go` 与 `internal/aiapi`，在 `plugins.go` 加三个入口；失败原因回传给模型，最多 8 轮 |
+| M4 | 快捷键 | Swift 菜单：⌘⇧N 新建会话、⌘O 添加项目、⌘W/⇧⌘W 关闭、⌘, 设置 等；GO README 只列了部分 | Swift `CodeBayApp.swift`；GO `platform.go` 菜单模板 | ❓ | P1 | 逐项核对 `appSubmenu` 与 `terminalSubmenu`，缺的补上；同步更新 GO README 的键位表 |
+| M5 | 悬浮窗呼出 | Swift 支持双击 ⌘ 呼出（`CommandDoubleTapMonitor`，需辅助功能授权）；GO 只有 ⌥Space 热键 | Swift `Views/FloatingWindow/`；GO `floating.go` | ✅ 已确认 | P2 | 评估 mygo 是否提供修饰键监听；如不能，记为例外并说明 |
+| M6 | 终端底部栏 | Swift 有 `TerminalFooterView`（项目、目录、分支漂移）；GO 有 `statusBarHeight = 28` 的状态栏 | Swift `TerminalFooterView.swift`；GO `terminal.go:141` | ✅ 概念一致；样式❓ | P1 | 截图对比底栏字体、分隔符与漂移标记的样式 |
+| M7 | 项目行图标 | Swift 与 GO 都是文件夹图标 | Swift `ProjectRailView+Rows.swift:10`；GO `rail.go` | ✅ 一致 | — | 无需改动 |
+| M8 | Diff 视图 | GO 多了行批注（`diff-notes.json`）；Swift 有 `SideBySideDiffView` 与 `DiffTextView` | Swift `Views/SidePanel/`；GO `diff.go` | ✅ 已确认 | P2 | 行批注属于 GO 额外功能，决定保留或删除（需确认）；并排/统一视图逐项对比样式 |
+| M9 | 数据模型 | 左栏星标、排序、视图状态需要持久化 | — | ⬜ | P1 | 先在 `internal/settings/schema.go` 确认字段命名，与 Swift `AppSettings` 对齐后再实现 M1/M2 |
+| M10 | 深链 | Swift `codebay://session`、`codebay://settings`；GO `codebay-go://` | Swift `DeepLinkRouter.swift`；GO `platform.go` | ✅ 有意不同 | — | 协议名保留（与旧版隔离）；路由名对齐 |
+| M11 | 图标体系 | Swift 用 33 个 SF Symbol；GO 用自绘 19 个 SVG | Swift `grep systemName`；GO `internal/app/assets/uiicons` | ✅ 已确认 | P1 | 导出 Swift 用到的 33 个符号，替换 GO 对应的自绘图标（与 S1 合并实施） |
+| M12 | 设计令牌 | 颜色、尺寸来自 `Theme.swift` / `Layout.swift` | GO `theme.go` | 🟡 颜色看起来同源 | P2 | 写脚本逐项比对，输出差异表后修正 |
+
+## 4. 分期修复方案
+
+### 第一期：设置页收尾（P1）
+- S1 侧栏图标（8 个符号）
+- S2 下拉控件样式（同时修正行高）
+- 验收：通用页与 Swift 的并排对比图无可见差异（允许文字光栅化差异）
+
+### 第二期：设置页其余（P2）
+- S3 行分隔线、S4 终端主题卡片、S5 热键录制、S6 高级页补行、S7 Agents、S8 主题 id、S9 逐页视觉、S10 深色
+- 验收：8 页逐页对比图通过
+
+### 第三期：主窗口（P1 为主）
+- M9 数据模型 → M1 视图菜单 → M2 星标与脏点
+- M3 插件 AI 辅助
+- M4 快捷键核对
+- M6 底栏样式、M11 图标替换
+- 验收：左栏、标签条、底栏、dock 四面、composer、命令面板逐项对比图通过
+
+### 第四期：细节与额外功能（P2）
+- M5 双击 ⌘（若 mygo 支持）、M8 行批注去留、M12 令牌比对
+
+## 5. 允许的例外
+
+以下差异无法从技术上完全消除，经你确认接受：
+
+1. **文字光栅化**：SF 字体与 mygo 文字引擎的抗锯齿、字形提示不同。位置、字号、行高、字距与 Swift 保持一致（误差 ≤1px），字形边缘不做到像素级一致。
+2. **原生控件**：NSAlert 确认框、NSMenu 右键菜单、系统滚动条、NSTextView 光标。GO 只能模仿样式，不能复用同一套控件。
+3. **SF Symbols**：导出后嵌入 GO 使用，需确认是否符合 SF Symbols 的使用条款。
+
+## 6. 验证方法
+
+- **设置页**：在 `/tmp/cb-baseline-home` 下固定语言与外观，用临时渲染程序截取 8 页与深色通用页；与 Swift `settings` 场景截图并排输出（`/tmp/go-window/compare-*.png`），人工逐页对比。
+- **主窗口**：沿用 GO 的 `cmd/render`，同时补充 Swift 侧的同状态截图（需要 `--temp-storage` 与固定 fixture）。
+- **自动化**：`go test ./internal/app` 必须通过；设置相关断言改为对设置窗口内容建独立 tester。
+- **像素对比**：屏蔽 Swift 截图中的 harness 调试网格与时间相关文本后，再做区域级差异统计。
+
+## 7. 未决事项（需要你确认）
+
+1. 「外观」「关于」两项的处理：外观已并入通用，关于已并入高级。是否接受？
+2. 行批注（M8）保留还是删除？
+3. 双击 ⌘ 呼出（M5）是否要做，需要辅助功能授权？
+4. 左栏的排序与星标数据存放在 settings.json 的哪些字段？（需确认后实施 M9）
+5. 当前分支 `align/settings-window` 是否提交？
+
+## 8. 进展更新（本轮）
+
+| 项 | 状态 | 说明 |
+|---|---|---|
+| S1 侧栏图标 | 🟡 | 8 个图标已接入：gear、terminal、sparkles、folder 复用现有图标；cpu、macwindow、bell、wrench 为新画的线性 SVG（`internal/app/assets/uiicons`）。这是手绘近似，不是 SF Symbol 的精确导出，高级页的扳手图标与 Swift 差异最明显。 |
+| S2 下拉控件 | ✅ | 改为「文字 + 上下箭头」，无边框，左键弹出菜单（`settingsValueMenu`）。通用页的「语言」行也已统一。 |
+| 未选中导航文字 | ✅ | 改为次级色，选中项为主色。 |
+| 行高 | ✅ | 与 Swift 基本一致（约 36pt），原因是下拉框撑高的问题已消除。 |
+
+验证：`go build ./...`、`go vet ./internal/app`、`go test ./internal/app` 通过。通用页并排对比图已生成（`/tmp/go-window/compare-general.png`）。
+
+仍待处理：S3（行分隔线去掉末行）、S4（终端主题卡片）、S5（热键录制）、S6（高级页补两行）、S7–S10，以及主窗口的 M1–M12。

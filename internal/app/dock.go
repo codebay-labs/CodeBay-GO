@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -396,6 +397,8 @@ func (a *App) dockHeader(c *ui.Context, title, detail string) {
 
 func (a *App) filesFace(c *ui.Context, project projects.Project, data *panelData) {
 	a.dockHeader(c, t("项目文件", "Project Files"), fmt.Sprintf("%d", len(data.files)))
+	a.fileSearchRow(c)
+	ui.Box(c).Height(1).Background(a.palette.Separator)
 	ui.Scroll(c).Grow(1).Gap(0).Children(func() {
 		a.fileRows(c, project, data)
 	})
@@ -672,9 +675,13 @@ func (a *App) readerList(c *ui.Context) {
 		ui.Text(c, title).FontSize(12).Bold().TextColor(p.Ink).MaxLines(1)
 		ui.Text(c, detail).FontSize(10).TextColor(p.Faint).Grow(1).MaxLines(1).Ellipsis("…")
 		a.iconButton(c, "refresh", t("刷新", "Refresh"), func() { a.refreshPanels(project) })
-		a.iconButton(c, "x", t("退出阅读", "Close reading"), func() { a.closeReading() })
+		a.iconButton(c, "chevron-left", t("退出阅读", "Close reading"), func() { a.closeReading() })
 	})
 	ui.Box(c).Height(1).Background(p.Separator)
+	if a.previewPath != "" {
+		a.fileSearchRow(c)
+		ui.Box(c).Height(1).Background(p.Separator)
+	}
 	ui.Scroll(c).Grow(1).Gap(0).Children(func() {
 		if a.previewPath != "" {
 			a.fileRows(c, project, data)
@@ -693,34 +700,119 @@ func (a *App) readerList(c *ui.Context) {
 	})
 }
 
-// fileRows is the project's file list, shared by the dock's face and the reader.
+// fileSearchRow is the file list's filter, on top of the list itself.
+func (a *App) fileSearchRow(c *ui.Context) {
+	p := a.palette
+	ui.Row(c).Padding(0, 8).Children(func() {
+		pill := ui.Row(c).Height(28).PaddingStart(8).PaddingEnd(8).Gap(6).
+			Radius(rowRadius).Background(p.Chip).FillWidth().AlignItems(ui.Center)
+		pill.Children(func() {
+			if svg := Chrome("search"); svg != nil {
+				ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
+			}
+			ui.TextInput(c, &a.fileQuery).Placeholder(t("搜索文件", "Search files")).FontSize(12).
+				FillWidth().Border(1, p.Chip)
+		})
+	})
+}
+
+// fileRows is the project's file list, shared by the dock's face and the reader:
+// folders fold, and the query keeps only the names that match.
 func (a *App) fileRows(c *ui.Context, project projects.Project, data *panelData) {
 	p := a.palette
 	if data.loading {
 		ui.Text(c, t("读取中…", "Loading…")).FontSize(11).TextColor(p.Faint).Padding(6)
 		return
 	}
-	limit := len(data.files)
-	if limit > 400 {
-		limit = 400
+	query := strings.ToLower(strings.TrimSpace(a.fileQuery))
+	inFolders := map[string][]string{}
+	var rootFiles []string
+	for _, path := range data.files {
+		if query != "" && !strings.Contains(strings.ToLower(path), query) {
+			continue
+		}
+		if dir := filepath.Dir(path); dir != "." {
+			top := strings.SplitN(filepath.ToSlash(dir), "/", 2)[0]
+			inFolders[top] = append(inFolders[top], path)
+			continue
+		}
+		rootFiles = append(rootFiles, path)
 	}
-	for _, path := range data.files[:limit] {
-		row := ui.Row(c).Key("f:"+path).Height(dockRowHeight-4).Padding(0, 6).Gap(6).
+	dirs := make([]string, 0, len(inFolders))
+	for dir := range inFolders {
+		dirs = append(dirs, dir)
+	}
+	sort.Strings(dirs)
+	for _, dir := range dirs {
+		// Folders start folded, as the Swift file panel shows them; a search
+		// opens the folder that holds a hit.
+		opened := a.openDirs[dir]
+		if query != "" {
+			opened = true
+		}
+		row := ui.Row(c).Key("d:"+dir).Height(dockRowHeight-4).Padding(0, 6).Gap(6).
 			Radius(rowRadius).AlignItems(ui.Center)
 		if row.Hovered() {
 			row.Background(p.Hover)
 		}
 		row.Children(func() {
-			if icon := FileIcon(path, false, false, p.Dark); icon != nil {
-				ui.Icon(c, icon).Size(14, 14).TextColor(p.Muted)
+			arrow := "chevron-right"
+			if opened {
+				arrow = "chevron-down"
 			}
-			ui.Text(c, filepath.Base(path)).FontSize(12).TextColor(p.Ink).Grow(1).Ellipsis("…")
+			if svg := Chrome(arrow); svg != nil {
+				ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
+			}
+			if svg := Chrome("folder"); svg != nil {
+				ui.Icon(c, svg).Size(14, 14).TextColor(p.Muted)
+			}
+			ui.Text(c, dir).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+			ui.Text(c, fmt.Sprintf("%d", len(inFolders[dir]))).FontSize(10).TextColor(p.Faint)
+		})
+		if row.Clicked() {
+			if a.openDirs == nil {
+				a.openDirs = map[string]bool{}
+			}
+			a.openDirs[dir] = !opened
+		}
+		if opened {
+			for _, path := range inFolders[dir] {
+				a.fileRow(c, project, path, true)
+			}
+		}
+	}
+	for _, path := range rootFiles {
+		a.fileRow(c, project, path, false)
+	}
+}
+
+// fileRow is one file: its icon, its name, and the folder it sits in when the
+// row is outside that folder.
+func (a *App) fileRow(c *ui.Context, project projects.Project, path string, nested bool) {
+	p := a.palette
+	row := ui.Row(c).Key("f:"+path).Height(dockRowHeight-4).Padding(0, 6).Gap(6).
+		Radius(rowRadius).AlignItems(ui.Center)
+	if nested {
+		row.PaddingStart(18)
+	}
+	switch {
+	case path == a.previewPath:
+		row.Background(p.Selection)
+	case row.Hovered():
+		row.Background(p.Hover)
+	}
+	row.Children(func() {
+		if icon := FileIcon(path, false, false, p.Dark); icon != nil {
+			ui.Icon(c, icon).Size(14, 14).TextColor(p.Muted)
+		}
+		ui.Text(c, filepath.Base(path)).FontSize(12).TextColor(p.Ink).Grow(1).Ellipsis("…")
+		if !nested {
 			if dir := filepath.Dir(path); dir != "." {
 				ui.Text(c, dir).FontSize(10).TextColor(p.Faint).MaxWidth(96).Ellipsis("…")
 			}
-		})
-		if row.Clicked() {
-			a.openPreview(project.ID, path)
 		}
+	})
+	if row.Clicked() {
+		a.openPreview(project.ID, path)
 	}
 }

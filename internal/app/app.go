@@ -114,6 +114,8 @@ type App struct {
 
 	// Reader workstream: the file preview shown instead of the terminal.
 	previewPath  string
+	fileQuery    string
+	openDirs     map[string]bool
 	preview      files.Text
 	previewErr   string
 	previewImage ui.ImageSource

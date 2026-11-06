@@ -103,6 +103,7 @@ type App struct {
 	settingsOpen   bool
 	settingsWin    *mygo.Window
 	settingsShown  bool
+	blankSeq       int
 	settingsRows   int
 
 	// Palette workstream.
@@ -488,6 +489,36 @@ func (a *App) reload() {
 	if !a.started {
 		a.started = true
 		a.applyStartupSettings()
+	}
+	a.ensureBlankTab()
+}
+
+// ensureBlankTab keeps one empty tab open, which is the window's blank page: the
+// Swift app opens a session tab before anything runs in it.
+func (a *App) ensureBlankTab() {
+	if a.activeProject == "" {
+		return
+	}
+	project, ok := a.project(a.activeProject)
+	if !ok {
+		return
+	}
+	for _, tab := range a.runs.List() {
+		if tab.Surface != "floating" && tab.Term() == nil {
+			return
+		}
+	}
+	a.blankSeq++
+	title := fmt.Sprintf("%s %d", t("新会话", "New session"), a.blankSeq)
+	a.activeTab = a.runs.AddBlank(project.ID, project.Path, title).ID
+}
+
+// dropBlankTabs removes the blank page once a session takes its place.
+func (a *App) dropBlankTabs() {
+	for _, tab := range a.runs.List() {
+		if tab.Term() == nil && tab.Surface != "floating" {
+			a.runs.Close(tab.ID)
+		}
 	}
 }
 
@@ -938,6 +969,7 @@ func (a *App) startTabOnSurface(surface string, p projects.Project, spec launch.
 		a.err = fmt.Sprintf("%s：%v", agentName, err)
 		return nil
 	}
+	a.dropBlankTabs()
 	tab.Surface = surface
 	tab.Title = fallback(sessionID, prompt, agentName)
 	a.activeTab = tab.ID

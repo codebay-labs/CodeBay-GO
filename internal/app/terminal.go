@@ -188,13 +188,13 @@ func (a *App) tabStrip(c *ui.Context) {
 			})
 		})
 		a.dragBand(c)
+		a.toggleButton(c, "list", t("只显示当前项目", "Current project only"), a.stripCurrentProject, func() {
+			a.stripCurrentProject = !a.stripCurrentProject
+		})
 		a.iconButton(c, "plus", t("新建标签", "New tab"), func() {
 			if pr, ok := a.project(a.activeProject); ok {
 				a.newSession(pr, "")
 			}
-		})
-		a.toggleButton(c, "folder", t("只显示当前项目", "Current project only"), a.stripCurrentProject, func() {
-			a.stripCurrentProject = !a.stripCurrentProject
 		})
 		a.iconButton(c, "refresh", t("重启当前会话", "Restart the current session"), a.restartActive)
 		a.toggleButton(c, "panels", t("切换右栏", "Toggle sidebar"), !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
@@ -212,14 +212,18 @@ func (a *App) tabItem(c *ui.Context, tab *Tab) {
 		Padding(0, 10).Gap(6).AlignItems(ui.Center).Radius(itemRadius)
 	switch {
 	case active:
-		row.Background(p.Surface).Border(1, p.Edge)
+		row.Background(p.Hover)
 	case row.Hovered():
 		row.Background(p.Hover)
 	}
 	row.Children(func() {
-		if tab.NeedsAttention() {
+		switch {
+		case tab.NeedsAttention():
 			ui.Box(c).Width(6).Height(6).Radius(3).Background(p.Amber)
-		} else {
+		case tab.Term() == nil:
+			kind := a.draftAgentKind()
+			AgentMark(c, kind, 12, agentColor(p, agentsession.AgentKind(kind)))
+		default:
 			AgentMark(c, tab.AgentKind, 12, agentColor(p, agentsession.AgentKind(tab.AgentKind)))
 		}
 		ui.Text(c, title).FontSize(12).TextColor(p.Ink).Grow(1).Ellipsis("…")
@@ -402,12 +406,12 @@ func (a *App) emptyState(c *ui.Context) {
 				a.draftAttachmentsRow(c)
 				input := ui.TextArea(c, &a.draft).
 					Placeholder(fmt.Sprintf(t("%s 做点什么…", "%s — what should we build?"), a.draftAgentName())).
-					FontSize(14).Height(76).FillWidth()
+					FontSize(14).Height(76).FillWidth().Border(1, p.Surface)
 				input.OnPaste(func(text string) bool { return a.pasteClipboardAttachments(c, text) })
 				ui.Spacer(c)
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					a.composerAgentButton(c)
 					a.iconButton(c, "plus", t("添加附件", "Add attachments"), a.pickAttachments)
+					a.composerAgentButton(c)
 					note := a.status
 					if a.rewriteNote != "" {
 						note = a.rewriteNote
@@ -423,6 +427,7 @@ func (a *App) emptyState(c *ui.Context) {
 								a.rewriteDraft()
 							}
 						})
+					a.newWorktreeChip(c)
 					empty := strings.TrimSpace(a.draft) == "" && len(a.draftAttachments) == 0
 					send := ui.Row(c).Width(sendButtonSize).Height(sendButtonSize).
 						Radius(sendButtonSize / 2).Shrink(0).Label(t("开始会话", "Start session"))
@@ -632,7 +637,7 @@ func (a *App) workspacePicker(c *ui.Context) {
 	}
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 		button := ui.Row(c).Height(toolButtonSize).Padding(0, 8).Gap(6).Radius(8).
-			AlignItems(ui.Center).Border(1, p.Hairline)
+			AlignItems(ui.Center).Background(p.Chip)
 		if button.Hovered() {
 			button.Background(p.Hover)
 		}
@@ -664,54 +669,6 @@ func (a *App) workspacePicker(c *ui.Context) {
 				}
 			}
 		})
-		if len(data.worktrees) > 1 {
-			count := ui.Row(c).Height(toolButtonSize).Padding(0, 8).Gap(6).Radius(8).
-				AlignItems(ui.Center).Border(1, p.Hairline)
-			if count.Hovered() {
-				count.Background(p.Hover)
-			}
-			count.Children(func() {
-				if svg := Chrome("folder"); svg != nil {
-					ui.Icon(c, svg).Size(13, 13).TextColor(p.Muted)
-				}
-				ui.Text(c, fmt.Sprintf(t("%d 个仓库", "%d repositories"), len(data.worktrees))).FontSize(12).TextColor(p.Muted)
-				if svg := Chrome("chevron-down"); svg != nil {
-					ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
-				}
-			})
-			count.PopoverMenuButton(func(m *ui.Menu) {
-				for _, wt := range data.worktrees {
-					if wt.Path == "" || wt.Path == project.Path {
-						continue
-					}
-					name := wt.Branch
-					if name == "" {
-						name = filepath.Base(wt.Path)
-					}
-					if m.Item(name).Checked(a.draftWorkspace == wt.Path).Chosen() {
-						a.draftWorkspace = wt.Path
-						a.draftNewWorktree = false
-					}
-				}
-			})
-		}
-		chip := ui.Row(c).Height(toolButtonSize).Padding(0, 8).Gap(6).Radius(8).
-			AlignItems(ui.Center).Border(1, p.Hairline).Label(t("新工作树", "New worktree"))
-		switch {
-		case a.draftNewWorktree:
-			chip.Background(p.Chip)
-		case chip.Hovered():
-			chip.Background(p.Hover)
-		}
-		chip.Children(func() {
-			if svg := Chrome("git-branch"); svg != nil {
-				ui.Icon(c, svg).Size(13, 13).TextColor(p.Muted)
-			}
-			ui.Text(c, t("新工作树", "New worktree")).FontSize(12).TextColor(p.Muted)
-		})
-		if chip.Clicked() {
-			a.draftNewWorktree = !a.draftNewWorktree
-		}
 		ui.Spacer(c)
 	})
 }
@@ -949,4 +906,27 @@ func tabStatusColor(p Palette, tab *Tab) ui.Color {
 		return p.Muted
 	}
 	return p.Green
+}
+
+// newWorktreeChip is the composer's switch into a fresh worktree: an icon and a
+// word, as the Swift composer carries it beside the send button.
+func (a *App) newWorktreeChip(c *ui.Context) {
+	p := a.palette
+	chip := ui.Row(c).Height(toolButtonSize).Padding(0, 8).Gap(6).Radius(8).
+		AlignItems(ui.Center).Label(t("新建工作树", "New worktree"))
+	switch {
+	case a.draftNewWorktree:
+		chip.Background(p.Chip)
+	case chip.Hovered():
+		chip.Background(p.Hover)
+	}
+	chip.Children(func() {
+		if svg := Chrome("folder-plus"); svg != nil {
+			ui.Icon(c, svg).Size(13, 13).TextColor(p.Muted)
+		}
+		ui.Text(c, t("新建工作树", "New worktree")).FontSize(12).TextColor(p.Muted)
+	})
+	if chip.Clicked() {
+		a.draftNewWorktree = !a.draftNewWorktree
+	}
 }

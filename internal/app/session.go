@@ -185,6 +185,24 @@ func (s *Sessions) Open(spec launch.Spec, projectID, agentName, sessionID, promp
 	return tab, nil
 }
 
+// AddBlank opens a tab with no program yet: the window's blank page. The first
+// session started from it replaces it, as the Swift app does.
+func (s *Sessions) AddBlank(projectID, workspacePath, title string) *Tab {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.next++
+	tab := &Tab{
+		ID:            fmt.Sprintf("tab-%d", s.next),
+		ProjectID:     projectID,
+		WorkspacePath: workspacePath,
+		Title:         title,
+		StartedAt:     time.Now(),
+		Surface:       "main",
+	}
+	s.tabs = append(s.tabs, tab)
+	return tab
+}
+
 // OpenShell starts a login shell in dir.
 func (s *Sessions) OpenShell(dir string) (*Tab, error) {
 	opts := s.options()

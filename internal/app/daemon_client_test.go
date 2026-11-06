@@ -25,6 +25,14 @@ type fakeDaemon struct {
 	inputs  chan []byte
 	sizes   chan [2]int
 	stopped chan struct{}
+	// gotInput and gotResize let the scripted exit wait for the client's own
+	// writes: sending it right after the attach is a race against them.
+	gotInput  bool
+	gotResize bool
+	sentExit  bool
+	// deferExit holds the scripted exit until the client has driven the session;
+	// the flow test wants it immediately, the transport test writes afterwards.
+	deferExit bool
 }
 
 func newFakeDaemon(conn net.Conn) *fakeDaemon {
@@ -96,9 +104,9 @@ func (d *fakeDaemon) run(t *testing.T) {
 			d.send(ipc.Frame{Type: ipc.TypeTitle, Payload: fakeJSON(t, map[string]any{
 				"id": "sess-1", "title": "demo", "activity": "working",
 			})})
-			d.send(ipc.Frame{Type: ipc.TypeExit, Payload: fakeJSON(t, map[string]any{
-				"id": "sess-1", "code": 3, "signal": 0, "reason": "exited",
-			})})
+			// The exit follows the client's input and resize, so a test that writes
+			// after attaching never finds the connection already gone.
+			d.exitWhenDriven(t)
 		case ipc.TypeAck:
 			var ack daemonAck
 			if err := json.Unmarshal(frame.Payload, &ack); err != nil {
@@ -115,6 +123,8 @@ func (d *fakeDaemon) run(t *testing.T) {
 				t.Errorf("input names %q", id)
 			}
 			d.inputs <- body
+			d.gotInput = true
+			d.exitWhenDriven(t)
 		case ipc.TypeResize:
 			id, body := fakeSplitID(frame.Payload)
 			if id != "sess-1" || len(body) != 4 {
@@ -122,6 +132,8 @@ func (d *fakeDaemon) run(t *testing.T) {
 				continue
 			}
 			d.sizes <- [2]int{int(binary.BigEndian.Uint16(body[0:2])), int(binary.BigEndian.Uint16(body[2:4]))}
+			d.gotResize = true
+			d.exitWhenDriven(t)
 		}
 	}
 }
@@ -319,4 +331,19 @@ func TestDaemonClientClosesAfterATimedOutCall(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the read loop survived a timed-out call")
 	}
+}
+
+// exitWhenDriven sends the scripted exit once the client has both typed and
+// resized: the order a real session ends in, and no race with the test's writes.
+func (d *fakeDaemon) exitWhenDriven(t *testing.T) {
+	if d.sentExit {
+		return
+	}
+	if d.deferExit && (!d.gotInput || !d.gotResize) {
+		return
+	}
+	d.sentExit = true
+	d.send(ipc.Frame{Type: ipc.TypeExit, Payload: fakeJSON(t, map[string]any{
+		"id": "sess-1", "code": 3, "signal": 0, "reason": "exited",
+	})})
 }

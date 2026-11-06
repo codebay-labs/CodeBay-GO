@@ -25,7 +25,13 @@ func fakeDaemonDialer(t *testing.T, fake *fakeDaemon) daemonDialer {
 	return func(ctx context.Context) (*daemonClient, error) {
 		clientConn, serverConn := net.Pipe()
 		t.Cleanup(func() { serverConn.Close() })
-		go newFakeDaemon(serverConn).run(t)
+		go func() {
+			fake := newFakeDaemon(serverConn)
+			// This test types and resizes after attaching, so the scripted exit
+			// waits for both rather than racing them.
+			fake.deferExit = true
+			fake.run(t)
+		}()
 		return newDaemonClient(ctx, clientConn)
 	}
 }

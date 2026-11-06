@@ -84,7 +84,7 @@ func (a *App) settingsWindowView(c *ui.Context) {
 		a.settingsPage = 0
 	}
 	p := a.palette
-	root := ui.Column(c).Width(settingsWindowWidth).Height(settingsWindowHeight).Background(p.Canvas)
+	root := ui.Column(c).Width(settingsWindowWidth).Height(settingsWindowHeight).Background(p.SettingsGround)
 	writeErr := ui.Local(root, "settings-write-error", func() string { return "" })
 	root.Children(func() {
 		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
@@ -135,7 +135,7 @@ func (a *App) settingsWrite(c *ui.Context, patch map[string]any, writeErr *strin
 
 func (a *App) settingsNav(c *ui.Context) {
 	p := a.palette
-	ui.Column(c).Width(settingsNavWidth).Shrink(0).PaddingY(40).PaddingStart(10).PaddingEnd(10).Gap(2).Background(p.SideFill).Children(func() {
+	ui.Column(c).Width(settingsNavWidth).Shrink(0).PaddingY(40).PaddingStart(10).PaddingEnd(10).Gap(2).Background(p.SettingsSide).Children(func() {
 		for i, page := range settingsPages {
 			row := ui.Row(c).Height(30).PaddingStart(9).PaddingEnd(10).Radius(rowRadius).Gap(7).AlignItems(ui.Center)
 			ink := p.Muted

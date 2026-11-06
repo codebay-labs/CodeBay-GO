@@ -8,6 +8,10 @@ import (
 type Palette struct {
 	Dark bool
 
+	// SettingsGround and SettingsSide are the settings window's own ground and
+	// sidebar: the window is a different surface from the main one.
+	SettingsGround, SettingsSide ui.Color
+
 	Canvas, Surface, Raised, Rail, SideFill ui.Color
 	Chip, ChipHover                         ui.Color
 	// SidebarHoverFill and SidebarPressedFill are the rail's pointer states,
@@ -35,13 +39,15 @@ func hexa(v uint32, alpha float32) ui.Color {
 // Light is the light palette.
 func Light() Palette {
 	return Palette{
-		Canvas:    hex(0xF1F1F2),
-		Surface:   hex(0xFFFFFF),
-		Raised:    hex(0xF5F5F7),
-		Rail:      hex(0xF5F5F7),
-		SideFill:  hex(0xF4F4F5),
-		Chip:      hex(0xF5F5F7),
-		ChipHover: hex(0xEDEDEF),
+		Canvas:         hex(0xF1F1F2),
+		SettingsGround: hex(0xEFEFF0),
+		SettingsSide:   hex(0xF5F5F7),
+		Surface:        hex(0xFFFFFF),
+		Raised:         hex(0xF5F5F7),
+		Rail:           hex(0xF5F5F7),
+		SideFill:       hex(0xF4F4F5),
+		Chip:           hex(0xF5F5F7),
+		ChipHover:      hex(0xEDEDEF),
 
 		SidebarHoverFill:   hexa(0x000000, 0.06),
 		SidebarPressedFill: hexa(0x000000, 0.09),
@@ -73,14 +79,16 @@ func Light() Palette {
 // Dark is the dark palette.
 func Dark() Palette {
 	return Palette{
-		Dark:      true,
-		Canvas:    hex(0x262628),
-		Surface:   hex(0x1C1C1E),
-		Raised:    hex(0x232326),
-		Rail:      hex(0x1C1C1E),
-		SideFill:  hex(0x1C1C1E),
-		Chip:      hex(0x2C2C2E),
-		ChipHover: hex(0x38383A),
+		Dark:           true,
+		Canvas:         hex(0x262628),
+		SettingsGround: hex(0x0D0D0F),
+		SettingsSide:   hex(0x1C1C1E),
+		Surface:        hex(0x1C1C1E),
+		Raised:         hex(0x232326),
+		Rail:           hex(0x1C1C1E),
+		SideFill:       hex(0x1C1C1E),
+		Chip:           hex(0x2C2C2E),
+		ChipHover:      hex(0x38383A),
 
 		SidebarHoverFill:   hexa(0xFFFFFF, 0.07),
 		SidebarPressedFill: hexa(0xFFFFFF, 0.10),

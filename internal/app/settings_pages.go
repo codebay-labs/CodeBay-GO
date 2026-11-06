@@ -120,30 +120,24 @@ func (a *App) settingsAIPage(c *ui.Context, writeErr *string) {
 	testBusy := ui.Local(root, "settings-ai-test-busy", func() bool { return false })
 	testOK := ui.Local(root, "settings-ai-test-ok", func() bool { return false })
 	project, hasProject := a.project(a.activeProject)
-	testDetail := t("用当前项目目录发一次 ping，验证服务器、模型与密钥", "Sends one ping from the current project to check the server, model and key")
-	if !hasProject {
-		testDetail = t("先添加并选中一个项目，测试会用它作为请求目录", "Add and select a project first; the test uses its directory")
-	}
 	root.Children(func() {
 		a.settingsGroup(c, func() {
 			a.settingsTextField(c, t("服务器", "Server"), t("只填 base URL，请求路径由 CodeBay 拼接", "Base URL only; CodeBay appends the request path"), ai.DefaultBaseURL,
 				[]string{"ai", "baseURL"}, false, writeErr)
 			a.settingsTextField(c, t("模型", "Model"), "", "gpt-4o-mini", []string{"ai", "model"}, false, writeErr)
-			a.settingsStepper(c, t("温度", "Temperature"), "", []string{"ai", "temperature"},
-				ai.DefaultTemperature, ai.MinTemperature, ai.MaxTemperature, 0.1, 1, "%.1f", writeErr)
-			a.settingsIntStepper(c, t("回复上限", "Max Reply Tokens"), t("单次回复的 token 上限", "Token limit for one reply"), []string{"ai", "maxTokens"},
-				ai.DefaultMaxTokens, ai.MinMaxTokens, ai.MaxMaxTokens, 256, " tokens", writeErr)
-			keyLabel, keyColor := t("未配置", "Not Configured"), p.Faint
-			if *keyReady {
-				keyLabel, keyColor = t("已配置", "Configured"), p.Green
-			}
 			draft := ui.Local(root, "settings-ai-key-draft", func() string { return "" })
-			ui.Field(c, t("API 密钥", "API Key"), func() {
+			a.settingsRow(c, t("API 密钥", "API Key"), "", func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Width(6).Height(6).Radius(3).Background(keyColor)
-					ui.Text(c, keyLabel).FontSize(12).TextColor(keyColor)
-					ui.TextInput(c, draft).Password().Placeholder("sk-…").Grow(1)
-					if ui.Button(c, t("保存", "Save")).Clicked() {
+					if *keyReady {
+						if ui.Button(c, t("移除", "Remove")).FontSize(11).Clicked() {
+							if err := ai.NewKeyStore().Save(""); err == nil {
+								*keyReady = false
+							}
+						}
+						return
+					}
+					ui.TextInput(c, draft).Password().Placeholder("sk-…").Width(220)
+					if ui.Button(c, t("保存", "Save")).FontSize(11).Clicked() {
 						store := ai.NewKeyStore()
 						if err := store.Save(*draft); err != nil {
 							*writeErr = t("保存密钥失败：", "Could not save the key: ") + err.Error()
@@ -152,54 +146,67 @@ func (a *App) settingsAIPage(c *ui.Context, writeErr *string) {
 							*keyReady = store.Load() != ""
 						}
 					}
-					if *keyReady {
-						if ui.Button(c, t("清除", "Clear")).Clicked() {
-							if err := ai.NewKeyStore().Save(""); err == nil {
-								*keyReady = false
-							}
+				})
+			})
+			a.settingsStepper(c, t("温度", "Temperature"), "", []string{"ai", "temperature"},
+				ai.DefaultTemperature, ai.MinTemperature, ai.MaxTemperature, 0.1, 1, "%.1f", writeErr)
+			a.settingsIntStepper(c, t("回复上限", "Max Reply Tokens"), t("单次回复的 token 上限", "Token limit for one reply"), []string{"ai", "maxTokens"},
+				ai.DefaultMaxTokens, ai.MinMaxTokens, ai.MaxMaxTokens, 256, " tokens", writeErr)
+		})
+		a.settingsFooter(c, t("兼容 OpenAI 的服务端。CodeBay 向它发 chat completions：模型厂商、本地推理程序和中间的网关说的都是这一套。这里填的是 base URL——https://api.openai.com/v1、http://localhost:11434/v1——请求路径会拼在它后面。",
+			"An OpenAI-compatible server. CodeBay sends chat completions to it: model vendors, local runners and the gateways in between all speak it. The address is a base URL — https://api.openai.com/v1, http://localhost:11434/v1 — and the request path is appended to it."))
+		a.settingsGroup(c, func() {
+			a.settingsRow(c, t("测试连接", "Test Connection"), "", func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					if *testNote != "" {
+						color := p.Red
+						switch {
+						case *testBusy:
+							color = p.Muted
+						case *testOK:
+							color = p.Green
 						}
+						ui.Text(c, *testNote).FontSize(11).TextColor(color).MaxLines(2)
+					}
+					if ui.Button(c, t("发一次", "Send One")).FontSize(11).Disabled(!hasProject || *testBusy).Clicked() && hasProject && !*testBusy {
+						*testBusy = true
+						*testOK = false
+						*testNote = t("正在连接…", "Connecting…")
+						settings := a.aiSettings()
+						directory := project.Path
+						go func() {
+							_, err := a.aiComplete(map[string]any{
+								"mode":      "rewrite",
+								"draft":     "ping",
+								"directory": directory,
+								"settings":  settings,
+							}, 20*time.Second)
+							a.post(func() {
+								*testBusy = false
+								*testOK = err == nil
+								if err != nil {
+									*testNote = t("连接失败：", "Connection failed: ") + err.Error()
+									return
+								}
+								*testNote = t("连接正常", "Connection OK")
+							})
+						}()
 					}
 				})
-			}).Description(t("密钥保存在数据目录的 ai-key 文件（0600），不写入 settings.json", "The key is stored in the data directory's ai-key file (0600), not in settings.json"))
-		})
-		ui.Field(c, t("连接", "Connection"), func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				if ui.Button(c, t("测试连接", "Test Connection")).Disabled(!hasProject || *testBusy).Clicked() && hasProject && !*testBusy {
-					*testBusy = true
-					*testOK = false
-					*testNote = t("正在连接…", "Connecting…")
-					settings := a.aiSettings()
-					directory := project.Path
-					go func() {
-						_, err := a.aiComplete(map[string]any{
-							"mode":      "rewrite",
-							"draft":     "ping",
-							"directory": directory,
-							"settings":  settings,
-						}, 20*time.Second)
-						a.post(func() {
-							*testBusy = false
-							*testOK = err == nil
-							if err != nil {
-								*testNote = t("连接失败：", "Connection failed: ") + err.Error()
-								return
-							}
-							*testNote = t("连接正常", "Connection OK")
-						})
-					}()
-				}
-				if *testNote != "" {
-					color := p.Red
-					switch {
-					case *testBusy:
-						color = p.Muted
-					case *testOK:
-						color = p.Green
-					}
-					ui.Text(c, *testNote).FontSize(11).TextColor(color).MaxLines(2)
-				}
 			})
-		}).Description(testDetail)
+		})
+		a.settingsFooter(c, t("向配置好的服务端发一个短请求，把它的回答显示出来。在真正用那两个功能之前，用这一步确认地址、模型和密钥能配合工作。",
+			"Send a short request to the configured server and show what it answers. Before either feature runs for real, this is the step that proves the address, the model and the key work together."))
+		a.settingsGroup(c, func() {
+			a.settingsRow(c, t("改写提示词", "Rewrite Prompt"), t("空页面里，把你写的内容拿过去换个更清楚的说法", "On the blank page, takes what you wrote and comes back with it said more clearly"), func() {
+				ui.Text(c, t("附件旁", "Beside the attachments")).FontSize(11).TextColor(p.Faint)
+			})
+			a.settingsRow(c, t("生成提交信息", "Generate Commit Message"), t("在 Git 面板里，描述已暂存的内容", "In the git panel, describes what is staged"), func() {
+				ui.Text(c, "Git").FontSize(11).TextColor(p.Faint)
+			})
+		})
+		a.settingsFooter(c, t("两者都要先配好上面三样才会运行。",
+			"Neither runs until a server, a model and a key are set above."))
 	})
 }
 
@@ -373,17 +380,16 @@ func (a *App) settingsFloatingPage(c *ui.Context, writeErr *string) {
 	}
 	a.settingsGroup(c, func() {
 		enabled := settingsBool(a.settingsValues, true, "floating", "isEnabled")
-		ui.Field(c, t("启用悬浮窗", "Enable Floating Window"), func() {
+		a.settingsRow(c, t("启用悬浮窗", "Enable Floating Window"), "", func() {
 			if ui.Switch(c, &enabled).Changed() {
 				a.settingsWrite(c, settingsPatch([]string{"floating", "isEnabled"}, enabled), writeErr)
 				a.reregisterFloatingHotkey()
 			}
 		})
-		ui.Field(c, t("热键", "Hotkey"), func() {
+		a.settingsRow(c, t("快捷键", "Hotkey"), "", func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, hotkey).FontSize(12).TextColor(p.Ink).Selectable()
 				ui.Text(c, a.floatingStatusText()).FontSize(10).TextColor(statusColor).Selectable()
-				ui.Spacer(c)
 				if ui.Button(c, t("恢复默认 ", "Reset to ")+floatingHotkeyLabel(floatingDefaultKeyCode, floatingDefaultModifiers)).FontSize(11).Clicked() {
 					a.settingsWrite(c, settingsPatch([]string{"floating", "hotkey"}, map[string]any{
 						"keyCode":   floatingDefaultKeyCode,
@@ -392,13 +398,18 @@ func (a *App) settingsFloatingPage(c *ui.Context, writeErr *string) {
 					a.reregisterFloatingHotkey()
 				}
 			})
-		}).Description(t("热键只读；要换组合改 settings.json 的 floating.hotkey（Carbon 键码与修饰位），重启后生效", "The hotkey is read-only; edit floating.hotkey (Carbon key code and modifiers) in settings.json and restart"))
-		a.settingsStepper(c, t("窗口不透明度", "Window Opacity"), "", []string{"floating", "sheetOpacity"},
+		})
+		a.settingsFooter(c, t("热键只读；要换组合改 settings.json 的 floating.hotkey（Carbon 键码与修饰位），重启后生效",
+			"The hotkey is read-only; edit floating.hotkey (Carbon key code and modifiers) in settings.json and restart"))
+		a.settingsRow(c, t("退出方式", "Dismiss"), t("按 Esc，或再按一次热键；其它操作都不会关闭悬浮窗。", "Esc, or the chord again; nothing else closes the panel."), func() {})
+		a.settingsToggle(c, t("毛玻璃", "Glass"), t("需重建窗口，下次呼出生效", "Needs a window rebuild; applies on the next summon"), []string{"floating", "usesGlass"}, true, writeErr)
+		a.settingsStepper(c, t("窗口暗度", "Window Dim"), "", []string{"floating", "sheetOpacity"},
 			floatingDefaultSheetOpacity, floatingMinSheetOpacity, floatingMaxSheetOpacity, 0.05, 100, "%.0f%%", writeErr)
 		a.settingsStepper(c, t("终端不透明度", "Terminal Opacity"), "", []string{"floating", "glassOpacity"},
 			floatingDefaultGlassOpacity, floatingMinGlassOpacity, floatingMaxGlassOpacity, 0.05, 100, "%.0f%%", writeErr)
-		a.settingsToggle(c, t("玻璃效果", "Glass Effect"), t("需重建窗口，下次呼出生效", "Needs a window rebuild; applies on the next summon"), []string{"floating", "usesGlass"}, true, writeErr)
 	})
+	a.settingsFooter(c, t("悬浮窗是一张玻璃：背后景物被模糊，再叠上一层暗度。终端自身的底色以半透明画在它之上，程序自己画的内容保持原色——文字、选中内容和光标不透明。",
+		"The panel is a sheet of glass: what is behind it is blurred, then dimmed. The terminal's own ground is drawn over it at partial opacity; what a program paints keeps its colour — text, selections and the cursor stay opaque."))
 	// Writes above land during this render, so the panel picks them up now.
 	a.applyFloatingAppearance()
 }

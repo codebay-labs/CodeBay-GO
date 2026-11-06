@@ -31,13 +31,14 @@
 | 插件页 | 内置 AI 写 / 复制提示词 / 让 AI 修复 / 复制失败原因，按密钥状态切换 | §20，`30d8805` |
 | 悬浮窗 | 恒深色、composer 作为空态、底部状态栏、去掉重复项目名 | §21，`e8e9f2b` |
 | 深色模式 | 主窗口与设置页的侧栏/底色/卡片/选中行均与 Swift 一致 | §14 §22 |
+| 通知渠道 | 「播放提示音」接 `mygo.Shell.Beep()`；「系统通知」真正开关投递（原来无开关） | §27，`TestNotificationChannels` |
 | 菜单快捷键 | 与 Swift 一致：⌘⇧N / ⌘O / ⌘W / ⇧⌘W / ⌘\ / ⌘K / ⌥⌘R / ⌥⌘G / ⌥⌘T / ⇧⌘D / ⇧⌘K / ⌘R / ⌘. / ⌘, / ⌘Q | §26, `TestAppMenuTemplate` |
 
 ### 0.2 待决策或需要新行为（⧗）
 
 | 项 | 差距 | 需要什么 |
 |---|---|---|
-| 通知页 | Swift 有「播放提示音 / Dock 图标弹跳 / 系统通知」三项 + 两段页脚；GO 只有前三行 | 真实行为：声音、Dock 徽标、系统通知授权（不是加开关） |
+| 通知页 · Dock 弹跳 | Swift 有「Dock 图标弹跳」；mygo 只提供 Dock 徽标与系统提示音，没有弹跳 API | mygo 增加弹跳能力，或接受用徽标代替 |
 | Agents 行交互 | Swift 行尾 `›` 进入子页面编辑；GO 是行内可执行文件输入框 | 把编辑改成子页面（`AgentEditorPage` 那套流程），属交互重构 |
 | 自定义 Agent 位置 | Swift 与内置同列；GO 分在下方小节 | 列表合并 |
 | 悬浮窗呼出 | Swift 支持双击 ⌘；GO 只有热键 | 全局修饰键监听 + 辅助功能授权 |
@@ -560,3 +561,23 @@ Swift 的 Agent 行是「名称 / `v2.1.292 · /opt/homebrew/bin/claude`」，�
 配套：⌘\、⌘K、⌘, 原本也在视图层处理。菜单装上后同一次按键可能被处理两次（开关会翻两下），因此视图层现在只在菜单未安装时（`!a.platformReady`，含无头测试）才响应，真实应用交给菜单项。
 
 验证：`TestAppMenuTemplate` 扩充为逐项断言快捷键与动作，并验证点击后动作被调用。
+
+## 27. 通知渠道（本轮）
+
+发现 schema 里早就有 `playsSound` / `usesNotificationCenter` 两个字段（沿用 Swift 的 settings.json 格式），但**没有任何代码读它们**：
+
+- 系统通知一直在投递，用户却关不掉；
+- 提示音从来没有响过。
+
+已接上真实行为：
+
+| 行 | 行为 |
+|---|---|
+| 播放提示音（`playsSound`） | 会话需要人时调用 `mygo.Shell.Beep()` |
+| 系统通知（`usesNotificationCenter`） | 关掉后 `notify()` 直接返回，不再投递 |
+
+顺带修了一个会在无头环境 panic 的问题：`mygo.NotificationsSupported()` 在 `App.Run` 之前调用会 panic（渲染设置页时就踩到了）。现在在 `SetupPlatform` 里取一次结果缓存到 `platform.notifyOK`，投递与提示文案都读缓存。
+
+验证：`TestNotificationChannels` 覆盖默认开、显式关两种情形；渲染通知页确认 5 行按 Swift 顺序排列。
+
+仍未对齐：**Dock 图标弹跳** —— mygo 只有 Dock 徽标与系统提示音，没有弹跳 API。要一致需要 mygo 增加该能力。

@@ -109,6 +109,8 @@ func (a *App) settingsNotificationsPage(c *ui.Context, writeErr *string) {
 		a.settingsStepper(c, t("安静阈值", "Quiet Threshold"), t("会话多久没有输出才算在等你", "How long a session must stay silent to count as waiting"), []string{"notifications", "quietThreshold"},
 			8, 3, 60, 1, 1, t("%.0f 秒", "%.0f s"), writeErr)
 		a.settingsToggle(c, t("等待标签着色", "Tint Waiting Tabs"), t("会话在等你时，标签上亮一个琥珀点", "Shows an amber dot on the tab when a session waits for you"), []string{"notifications", "showsBanner"}, true, writeErr)
+		a.settingsToggle(c, t("播放提示音", "Play a Sound"), t("另外两条是安静的，这一条不一定", "The other two are quiet; this one is not"), []string{"notifications", "playsSound"}, true, writeErr)
+		a.settingsToggle(c, t("系统通知", "System Notification"), a.notificationHint(), []string{"notifications", "usesNotificationCenter"}, true, writeErr)
 	})
 }
 
@@ -550,4 +552,15 @@ func (a *App) probeAgentVersion(kind, path string) {
 		agentVersionCache.Store(kind, version)
 		a.post(func() {})
 	}()
+}
+
+// notificationHint says whether this build can post at all: macOS refuses an
+// unsigned app's notification requests, and a silent switch is worse than a note.
+func (a *App) notificationHint() string {
+	if !platform.notifyOK {
+		return t("这个构建用不了：以这种方式签名的应用，macOS 会拒绝授予通知权限。",
+			"This build cannot: macOS refuses notification permission to an app signed this way.")
+	}
+	return t("会话停下时由系统通知提醒，点通知可直接跳回会话。",
+		"A system notification says the session stopped; clicking it brings the session back.")
 }

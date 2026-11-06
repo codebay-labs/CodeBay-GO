@@ -26,6 +26,9 @@ var platform struct {
 	quitting bool
 	notified map[string]bool
 	menuSig  string
+	// notifyOK is whether this build may post at all; asking mygo before the app
+	// is running panics, so the answer is taken once, at setup.
+	notifyOK bool
 	// lastProject is the project last written to settings.json, so the one
 	// the next launch restores is not rewritten every second.
 	lastProject string
@@ -72,6 +75,7 @@ func (a *App) SetupPlatform() {
 	a.platformReady = true
 	platform.win = a.win
 	platform.notified = map[string]bool{}
+	platform.notifyOK = mygo.NotificationsSupported()
 
 	mygo.App.SetMenu(mygo.NewMenu(a.menuBar()))
 	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
@@ -432,7 +436,10 @@ func (a *App) syncPlatform() {
 // notify shows a desktop notification whose click brings the window back and
 // puts the session that asked for the user on screen.
 func (a *App) notify(title, body, tabID string) {
-	if !mygo.NotificationsSupported() {
+	if _, systemNotification := a.notificationChannels(); !systemNotification {
+		return
+	}
+	if !platform.notifyOK {
 		return
 	}
 	n := mygo.NewNotification(mygo.NotificationOptions{
@@ -464,6 +471,9 @@ func (a *App) notifyAttention(tab *Tab, reason attention.Reason) {
 	body := strings.TrimSpace(tab.Title)
 	if body == "" {
 		body = trayLabel(tab)
+	}
+	if sound, _ := a.notificationChannels(); sound {
+		mygo.Shell.Beep()
 	}
 	a.notify(title, body, tab.ID)
 }

@@ -1465,6 +1465,12 @@ func (a *App) notifications() (enabled bool, quiet time.Duration, tint bool) {
 		settingsBool(a.settingsValues, true, "notifications", "showsBanner")
 }
 
+// notificationChannels reads the three ways a reminder can reach the user.
+func (a *App) notificationChannels() (sound bool, systemNotification bool) {
+	return settingsBool(a.settingsValues, true, "notifications", "playsSound"),
+		settingsBool(a.settingsValues, true, "notifications", "usesNotificationCenter")
+}
+
 // saveSetting patches settings.json and keeps the app's copy of it. The
 // appearance is applied at once, so a toggle never waits for a restart.
 func (a *App) saveSetting(path []string, value any) error {

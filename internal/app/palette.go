@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -23,7 +22,8 @@ const (
 	paletteListHeight   float32 = 424
 	paletteEmptyHeight  float32 = 52
 	paletteRowHeight    float32 = 34
-	paletteGroupHeight  float32 = 26
+	paletteGroupHeight  float32 = 30
+	paletteRadius       float32 = 12
 	paletteFooterHeight float32 = 26
 )
 
@@ -515,14 +515,12 @@ func (a *App) paletteOverlay(c *ui.Context) {
 		backdrop := ui.Row(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).
 			Background(ui.RGBA(0, 0, 0, 0.26)).Center()
 		backdrop.Children(func() {
-			panel := ui.Column(c).Width(paletteWidth).Radius(cardRadius).
+			panel := ui.Column(c).Width(paletteWidth).Radius(paletteRadius).
 				Background(p.Surface).Border(1, p.Edge).Shadow(0, 18, 48, 0, ui.RGBA(0, 0, 0, 0.28))
 			panel.Children(func() {
 				a.paletteField(c)
 				ui.Box(c).Height(1).Background(p.Separator)
 				a.paletteResults(c, plan)
-				ui.Box(c).Height(1).Background(p.Separator)
-				a.paletteFooter(c, len(plan.hits))
 			})
 			if panel.PressedOutside() {
 				a.closePalette()
@@ -536,9 +534,10 @@ func (a *App) paletteField(c *ui.Context) {
 		if svg := Chrome("search"); svg != nil {
 			ui.Icon(c, svg).Size(15, 15).TextColor(a.palette.Faint)
 		}
+		// The field is a line inside the panel, not a box of its own.
 		input := ui.TextInput(c, &a.paletteQuery).
 			Placeholder(t("搜索会话、项目或命令", "Search sessions, projects or commands")).
-			AutoFocus().FillWidth()
+			AutoFocus().FillWidth().Border(1, a.palette.Surface)
 		input.OnTextKey(func(k ui.TextKey) bool {
 			if k.Mods != 0 {
 				return false
@@ -587,8 +586,11 @@ func (a *App) paletteResults(c *ui.Context, plan palettePlan) {
 			if len(group.hits) == 0 {
 				continue
 			}
-			ui.Text(c, group.title).FontSize(10).LetterSpacing(0.6).TextColor(p.Faint).
-				Padding(8, 10, 4, 10)
+			ui.Column(c).Height(paletteGroupHeight).PaddingStart(14).PaddingEnd(10).
+				Justify(ui.End).Children(func() {
+				ui.Text(c, group.title).FontSize(12).TextColor(p.Faint)
+			})
+			ui.Box(c).Height(4)
 			for _, hit := range group.hits {
 				a.paletteRow(c, hit, index, reveal)
 				index++
@@ -642,16 +644,6 @@ func (a *App) paletteRow(c *ui.Context, hit paletteHit, index int, reveal bool) 
 		a.paletteIndex = index
 		a.activatePalette()
 	}
-}
-
-func (a *App) paletteFooter(c *ui.Context, count int) {
-	p := a.palette
-	ui.Row(c).Height(paletteFooterHeight).Padding(0, 14).Gap(10).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, t("↑↓ 选择 · ↵ 打开 · Esc 关闭", "↑↓ select · ↵ open · Esc close")).FontSize(10).TextColor(p.Faint).Grow(1)
-		if count > 0 {
-			ui.Text(c, fmt.Sprintf(t("%d 项", "%d items"), count)).FontSize(10).TextColor(p.Faint)
-		}
-	})
 }
 
 func (a *App) paletteEmptyText() string {

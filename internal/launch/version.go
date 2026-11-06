@@ -46,3 +46,22 @@ func ParseVersion(output string) (string, error) {
 	}
 	return "", errors.New("no version in the output")
 }
+
+// Help runs the executable's own --help and returns its first headBudget
+// characters: the model needs the flags, not the whole manual.
+func Help(ctx context.Context, executable string) (string, error) {
+	if executable == "" {
+		return "", errors.New("no executable")
+	}
+	ctx, cancel := context.WithTimeout(ctx, versionProbeTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, executable, "--help").CombinedOutput()
+	text := strings.TrimSpace(string(out))
+	if len(text) > 4000 {
+		text = text[:4000] + "\n[truncated]"
+	}
+	if err != nil && text == "" {
+		return "", err
+	}
+	return text, nil
+}

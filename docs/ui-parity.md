@@ -33,6 +33,8 @@
 | 深色模式 | 主窗口与设置页的侧栏/底色/卡片/选中行均与 Swift 一致 | §14 §22 |
 | 阅读器底色 | 编辑器主题的 Background 改为卡片色，实测与 Swift 同为 #FFFFFF | §28，`TestReaderThemePaintsTheCard` |
 | 内容命中高亮 | 命中行用 `LineBackgrounds` 标出（琥珀 16%） | §28，`TestReaderHighlightMarksTheMatchedLine` |
+| 插件本机证据 | 解析可执行文件、跑 `--help`、列出确实存在的会话目录，随请求发给模型 | §30，`TestPluginEvidenceLines` `TestPluginEvidenceListsOnlyRealStores` |
+| 插件自动重写 | AI 写的插件校验失败时自动回传失败项重写，最多 8 轮 | §30，`TestPluginRepairStopsWithoutAuto` |
 | 悬浮窗出现位置 | `appearsOn`：鼠标所在屏幕 / 主屏幕，接上 `placeFloating` | §29，`TestFloatingScreenChoice` |
 | 打开时显示会话列表 | `isDrawerOpen` 控制面板打开时的抽屉 | §29 |
 | 通知渠道 | 「播放提示音」接 `mygo.Shell.Beep()`；「系统通知」真正开关投递（原来无开关） | §27，`TestNotificationChannels` |
@@ -47,7 +49,6 @@
 | 自定义 Agent 位置 | Swift 与内置同列；GO 分在下方小节 | 列表合并 |
 | 悬浮窗呼出 · 双击 ⌘ | Swift 支持双击 ⌘；mygo 的 `GlobalShortcut` 只能注册组合键，没有单独修饰键的监听 | 需要 mygo 增加全局事件监听 |
 | 悬浮窗覆盖菜单栏 | Swift 有开关；mygo 只有 `AlwaysOnTop`，没有高于菜单栏的窗口层级 | 需要 mygo 增加窗口层级 |
-| 插件用本机证据 | Swift 把 `--help`、会话目录、候选库喂给模型，且失败自动重试 8 轮 | 探测流程 + 自动重写循环 |
 
 ### 0.3 允许的例外（✖）
 
@@ -618,3 +619,25 @@ Swift 的 Agent 行是「名称 / `v2.1.292 · /opt/homebrew/bin/claude`」，�
 | 覆盖菜单栏 | **mygo 无法支持** | `WindowOptions` 只有 `AlwaysOnTop` 与 `AutoHideMenuBar`，没有高于菜单栏的窗口层级 |
 
 这两项要一致，需要 mygo 侧新增能力；在 GO 仓库内无法实现。
+
+## 30. 插件的本机证据与自动重写（本轮）
+
+Swift 的插件流水线比 GO 之前强在两处，本轮都补上了：
+
+### 30.1 本机证据
+
+模型自己跑不了命令，所以要由应用把事实递过去：
+
+| 事实 | 来源 |
+|---|---|
+| 可执行文件绝对路径 | `launch.Resolver().Resolve(name)`（找不到就明写 NOT INSTALLED） |
+| 该命令自己的 flag 列表 | 新增 `launch.Help`：跑 `--help`，3 秒上限，取前 4000 字符 |
+| 已存在的会话目录 | 只报 `~/.<name>`、`~/Library/Application Support/<name>`、`~/.config/<name>`、`~/.local/share/<name>` 里**确实存在**的 |
+
+证据经 `ai.complete` 的 `evidence` 字段传到 `ai.PluginAuthorMessageWithEvidence`，并要求模型「只用这些事实，不要编造会话目录」。
+
+### 30.2 自动重写
+
+AI 写的插件校验不过时，不再只留着等用户点按钮：把失败项拼进请求、自动再生成一次，**最多 8 轮**（与 Swift 一致），到上限就停下并说明。手动粘贴的草稿不受影响（只有 `aiAuto` 的草稿会进入循环）。
+
+验证：`TestPluginEvidenceLines`（证据渲染）、`TestPluginEvidenceListsOnlyRealStores`（临时 HOME，只报存在的目录、未安装不编造路径、空请求无证据）、`TestPluginRepairStopsWithoutAuto`（手动草稿/已通过/到上限三种不重写）。

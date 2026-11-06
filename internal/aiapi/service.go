@@ -50,6 +50,9 @@ type completeParams struct {
 	Language string `json:"language,omitempty"`
 	// Request is the plugin request text.
 	Request string `json:"request,omitempty"`
+	// Evidence is what the machine reported about the command: its path, its
+	// --help, and the session stores that exist. The model runs nothing itself.
+	Evidence *ai.PluginEvidence `json:"evidence,omitempty"`
 	// Draft is the prompt to rewrite, for mode "rewrite".
 	Draft string `json:"draft,omitempty"`
 	// Attachments are paths the draft refers to: they travel as names, because
@@ -104,7 +107,11 @@ func (s *Service) Complete(ctx context.Context, raw json.RawMessage) (any, error
 		if strings.TrimSpace(p.Request) == "" {
 			return nil, protocol.Errorf(protocol.CodeInvalidParams, "request is required")
 		}
-		user := ai.PluginAuthorMessage(p.Request, p.Language, ai.Context{})
+		var evidence ai.PluginEvidence
+		if p.Evidence != nil {
+			evidence = *p.Evidence
+		}
+		user := ai.PluginAuthorMessageWithEvidence(p.Request, p.Language, ai.Context{}, evidence)
 		reply, err := s.client.Complete(ctx, p.Settings, ai.PluginAuthorInstructions, user, key)
 		if err != nil {
 			return nil, clientError(err)

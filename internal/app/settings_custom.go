@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/ai"
+	"github.com/codebay-labs/codebay-go/internal/launch"
 )
 
 // settingsCustomAgentSection lists user-defined agents and installs one from a
@@ -143,10 +145,14 @@ func defaultCustomAgentTemplate() string {
 
 // pluginPanelState is the import sheet's draft, report and last failure.
 type pluginPanelState struct {
-	jsonText    string
-	request     string
-	aiBusy      bool
-	aiNote      string
+	jsonText string
+	request  string
+	aiBusy   bool
+	aiNote   string
+	// aiRound and aiAuto drive the repair loop: an AI-written plugin that fails
+	// its checks is sent back with the failures, a bounded number of times.
+	aiRound     int
+	aiAuto      bool
 	source      string
 	address     string
 	busy        bool
@@ -334,6 +340,7 @@ func (a *App) validatePluginDraft(state *pluginPanelState) {
 			state.checks = report.Checks
 			state.plugin = report.Plugin
 			state.installable = report.Installable
+			a.repairPluginDraft(state)
 		})
 	}()
 }
@@ -386,6 +393,10 @@ func (a *App) writePluginWithAI(state *pluginPanelState, extra string) {
 		projectPath = project.Path
 	}
 	state.aiBusy, state.aiNote = true, ""
+	if extra == "" {
+		state.aiRound, state.aiAuto = 0, true
+	}
+	evidence := pluginEvidenceFor(state.request)
 	go func() {
 		result, err := a.aiComplete(map[string]any{
 			"mode":      "plugin",
@@ -393,6 +404,7 @@ func (a *App) writePluginWithAI(state *pluginPanelState, extra string) {
 			"language":  "zh-Hans",
 			"directory": projectPath,
 			"settings":  a.aiSettings(),
+			"evidence":  evidence,
 		}, 90*time.Second)
 		a.post(func() {
 			state.aiBusy = false
@@ -433,4 +445,63 @@ func stripCodeFence(text string) string {
 		trimmed = trimmed[:index]
 	}
 	return strings.TrimSpace(trimmed)
+}
+
+// pluginMaxRepairRounds bounds the repair loop: a model that cannot get it right
+// in this many tries will not get it right in the next hundred.
+const pluginMaxRepairRounds = 8
+
+// repairPluginDraft sends a failed AI-written plugin back with what went wrong,
+// which is the half of the Swift flow the manual button only did on request.
+func (a *App) repairPluginDraft(state *pluginPanelState) {
+	if !state.aiAuto || state.installable {
+		return
+	}
+	failures := pluginFailureReport(state.checks)
+	if failures == "" {
+		return
+	}
+	if state.aiRound >= pluginMaxRepairRounds {
+		state.aiNote = t("AI 连续 ", "The AI tried ") + fmt.Sprintf("%d", pluginMaxRepairRounds) +
+			t(" 轮都没通过校验，停下来等你看看。", " times without passing the checks; stopping here.")
+		state.aiAuto = false
+		return
+	}
+	state.aiRound++
+	state.aiNote = fmt.Sprintf(t("第 %d 轮重写中…", "Repairing, round %d…"), state.aiRound)
+	a.writePluginWithAI(state, failures)
+}
+
+// pluginEvidenceFor collects what this machine can tell about the command: the
+// executable, its own --help, and the session stores that already exist.
+func pluginEvidenceFor(command string) ai.PluginEvidence {
+	evidence := ai.PluginEvidence{Command: strings.TrimSpace(command)}
+	name := evidence.Command
+	if name == "" {
+		return evidence
+	}
+	if path, err := (launch.Machine{}).Resolver().Resolve(name); err == nil {
+		evidence.Path = path
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if help, helpErr := launch.Help(ctx, path); helpErr == nil {
+			evidence.Help = help
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return evidence
+	}
+	// Only what exists is reported: a made-up path is worse than none.
+	for _, candidate := range []string{
+		filepath.Join(home, "."+name),
+		filepath.Join(home, "Library", "Application Support", name),
+		filepath.Join(home, ".config", name),
+		filepath.Join(home, ".local", "share", name),
+	} {
+		if info, statErr := os.Stat(candidate); statErr == nil && info.IsDir() {
+			evidence.SessionCandidates = append(evidence.SessionCandidates, shorten(candidate))
+		}
+	}
+	return evidence
 }

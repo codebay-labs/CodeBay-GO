@@ -176,6 +176,7 @@ const (
 	tabMinWidth           float32 = 110
 	tabMaxWidth           float32 = 190
 	dockWidth             float32 = 252
+	readerListWidth       float32 = 300
 	dockRowHeight         float32 = 32
 	panelRadius           float32 = 10
 	rowRadius             float32 = 8

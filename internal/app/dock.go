@@ -395,36 +395,9 @@ func (a *App) dockHeader(c *ui.Context, title, detail string) {
 }
 
 func (a *App) filesFace(c *ui.Context, project projects.Project, data *panelData) {
-	p := a.palette
 	a.dockHeader(c, t("项目文件", "Project Files"), fmt.Sprintf("%d", len(data.files)))
 	ui.Scroll(c).Grow(1).Gap(0).Children(func() {
-		if data.loading {
-			ui.Text(c, t("读取中…", "Loading…")).FontSize(11).TextColor(p.Faint).Padding(6)
-			return
-		}
-		limit := len(data.files)
-		if limit > 400 {
-			limit = 400
-		}
-		for _, path := range data.files[:limit] {
-			row := ui.Row(c).Key("f:"+path).Height(dockRowHeight-4).Padding(0, 6).Gap(6).
-				Radius(rowRadius).AlignItems(ui.Center)
-			if row.Hovered() {
-				row.Background(p.Hover)
-			}
-			row.Children(func() {
-				if icon := FileIcon(path, false, false, p.Dark); icon != nil {
-					ui.Icon(c, icon).Size(14, 14).TextColor(p.Muted)
-				}
-				ui.Text(c, filepath.Base(path)).FontSize(12).TextColor(p.Ink).Grow(1).Ellipsis("…")
-				if dir := filepath.Dir(path); dir != "." {
-					ui.Text(c, dir).FontSize(10).TextColor(p.Faint).MaxWidth(96).Ellipsis("…")
-				}
-			})
-			if row.Clicked() {
-				a.openPreview(project.ID, path)
-			}
-		}
+		a.fileRows(c, project, data)
 	})
 }
 
@@ -665,4 +638,89 @@ func counts(change gitread.FileChange) string {
 		removed = *change.Removed
 	}
 	return fmt.Sprintf("+%d −%d", added, removed)
+}
+
+// readingActive reports whether the window is showing a file or a patch.
+func (a *App) readingActive() bool {
+	return a.previewPath != "" || a.diff != nil || a.diffErr != ""
+}
+
+// closeReading leaves the reading layout for the session column.
+func (a *App) closeReading() {
+	a.previewPath = ""
+	a.diff = nil
+	a.diffErr = ""
+}
+
+// readerList is the reading layout's left pane: the files while a file is open,
+// what changed while a patch is.
+func (a *App) readerList(c *ui.Context) {
+	p := a.palette
+	project, ok := a.project(a.activeProject)
+	if !ok {
+		return
+	}
+	data := a.panelsFor(project.ID)
+	title, detail := t("项目文件", "Project Files"), ""
+	if a.previewPath != "" {
+		detail = fmt.Sprintf(t("%s · %d 个文件", "%s · %d files"), project.Name, len(data.files))
+	} else {
+		title = t("Git 变更", "Git Changes")
+		detail = fmt.Sprintf(t("%s · %d 个变更", "%s · %d changes"), project.Name, len(data.changes))
+	}
+	ui.Row(c).Height(tabStripHeight).PaddingStart(12).PaddingEnd(8).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, title).FontSize(12).Bold().TextColor(p.Ink).MaxLines(1)
+		ui.Text(c, detail).FontSize(10).TextColor(p.Faint).Grow(1).MaxLines(1).Ellipsis("…")
+		a.iconButton(c, "refresh", t("刷新", "Refresh"), func() { a.refreshPanels(project) })
+		a.iconButton(c, "x", t("退出阅读", "Close reading"), func() { a.closeReading() })
+	})
+	ui.Box(c).Height(1).Background(p.Separator)
+	ui.Scroll(c).Grow(1).Gap(0).Children(func() {
+		if a.previewPath != "" {
+			a.fileRows(c, project, data)
+			return
+		}
+		for _, area := range gitAreaOrder {
+			changes := changesInArea(data.changes, area)
+			if len(changes) == 0 {
+				continue
+			}
+			a.gitSectionHeader(c, project, area, changes)
+			for _, change := range changes {
+				a.gitChangeRow(c, project, change)
+			}
+		}
+	})
+}
+
+// fileRows is the project's file list, shared by the dock's face and the reader.
+func (a *App) fileRows(c *ui.Context, project projects.Project, data *panelData) {
+	p := a.palette
+	if data.loading {
+		ui.Text(c, t("读取中…", "Loading…")).FontSize(11).TextColor(p.Faint).Padding(6)
+		return
+	}
+	limit := len(data.files)
+	if limit > 400 {
+		limit = 400
+	}
+	for _, path := range data.files[:limit] {
+		row := ui.Row(c).Key("f:"+path).Height(dockRowHeight-4).Padding(0, 6).Gap(6).
+			Radius(rowRadius).AlignItems(ui.Center)
+		if row.Hovered() {
+			row.Background(p.Hover)
+		}
+		row.Children(func() {
+			if icon := FileIcon(path, false, false, p.Dark); icon != nil {
+				ui.Icon(c, icon).Size(14, 14).TextColor(p.Muted)
+			}
+			ui.Text(c, filepath.Base(path)).FontSize(12).TextColor(p.Ink).Grow(1).Ellipsis("…")
+			if dir := filepath.Dir(path); dir != "." {
+				ui.Text(c, dir).FontSize(10).TextColor(p.Faint).MaxWidth(96).Ellipsis("…")
+			}
+		})
+		if row.Clicked() {
+			a.openPreview(project.ID, path)
+		}
+	}
 }

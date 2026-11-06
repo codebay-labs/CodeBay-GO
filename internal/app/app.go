@@ -1306,6 +1306,26 @@ func (a *App) View(c *ui.Context) {
 		}
 		ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Stretch).
 			PaddingY(cardInset).PaddingEnd(cardInset).Children(func() {
+			// Reading a file or a patch takes the whole middle: the list beside what
+			// is being read, and the dock's column away, as the Swift window does.
+			if a.readingActive() {
+				a.card(ui.Column(c), a.palette.Surface).Grow(1).MinWidth(0).Children(func() {
+					ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
+						ui.Column(c).Width(readerListWidth).Shrink(0).Children(func() {
+							a.readerList(c)
+						})
+						ui.Box(c).Width(1).FillHeight().Background(a.palette.Separator)
+						ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+							if a.previewPath != "" {
+								a.previewView(c)
+							} else {
+								a.diffView(c)
+							}
+						})
+					})
+				})
+				return
+			}
 			a.card(ui.Column(c), a.palette.Surface).Grow(1).MinWidth(0).Children(func() {
 				a.terminalView(c)
 			})

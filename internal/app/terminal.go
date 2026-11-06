@@ -35,12 +35,7 @@ func (a *App) terminalView(c *ui.Context) {
 	p := a.palette
 	ui.Column(c).Fill().Children(func() {
 		a.closeConfirm(c)
-		if a.diff != nil || a.diffErr != "" {
-			a.diffView(c)
-			return
-		}
-		if a.previewPath != "" {
-			a.previewView(c)
+		if a.readingActive() {
 			return
 		}
 		a.tabStrip(c)

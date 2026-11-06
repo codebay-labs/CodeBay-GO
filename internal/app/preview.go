@@ -157,20 +157,26 @@ func (a *App) previewView(c *ui.Context) {
 			if a.preview.Binary {
 				ui.Text(c, t("二进制", "Binary")).FontSize(10).TextColor(p.Faint)
 			}
+			if a.preview.Text != "" && a.preview.Binary {
+				ui.Text(c, t("二进制", "Binary")).FontSize(10).TextColor(p.Faint)
+			}
 			if a.preview.Text != "" && !a.preview.Binary {
-				detail := fmt.Sprintf(t("%d 行 · %d 字节", "%d lines · %d bytes"), a.preview.Lines, a.preview.Bytes)
+				// A file ending in a newline has one fewer line than newline count + 1.
+				lines := a.preview.Lines
+				if lines > 1 && strings.HasSuffix(a.preview.Text, "\n") {
+					lines--
+				}
+				detail := fmt.Sprintf(t("%d 行 · %d 字节", "%d lines · %d bytes"), lines, a.preview.Bytes)
 				if a.preview.Truncated {
 					detail += t(" · 已截断", " · Truncated")
 				}
 				ui.Text(c, detail).FontSize(10).TextColor(p.Faint)
-				a.previewToggle(c, t("换行", "Wrap"), a.readerWrap, func() { a.readerWrap = !a.readerWrap })
-				if ui.Button(c, t("搜索", "Find")).FontSize(11).Label(t("在文件里搜索（⌘F）", "Find in file (⌘F)")).Clicked() {
+				a.chromeButton(c, "list", toolButtonSize, t("换行", "Wrap"), a.readerWrap, func() { a.readerWrap = !a.readerWrap })
+				a.iconButton(c, "search", t("在文件里搜索（⌘F）", "Find in file (⌘F)"), func() {
 					a.previewEditor().Run(editor.Find)
-				}
+				})
 			}
-			if ui.Button(c, t("关闭", "Close")).FontSize(11).Clicked() {
-				a.previewPath = ""
-			}
+			a.iconButton(c, "x", t("关闭", "Close"), func() { a.previewPath = "" })
 		})
 		ui.Box(c).Height(1).Background(p.Separator)
 		switch {
@@ -199,7 +205,7 @@ func (a *App) previewView(c *ui.Context) {
 				state.GoTo(editor.Pos{Line: line})
 				a.previewLine = 0
 			}
-			view := editor.View(c, state).Grow(1)
+			view := editor.View(c, state).Grow(1).Background(p.Surface)
 			if a.readerFocus {
 				a.readerFocus = false
 				view = view.AutoFocus()

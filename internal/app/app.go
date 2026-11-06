@@ -103,6 +103,7 @@ type App struct {
 	settingsOpen   bool
 	settingsWin    *mygo.Window
 	settingsShown  bool
+	settingsRows   int
 
 	// Palette workstream.
 	paletteOpen  bool

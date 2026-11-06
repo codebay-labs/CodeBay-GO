@@ -1,10 +1,12 @@
 package app
 
 import (
-	"runtime/debug"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/ai"
@@ -342,32 +344,56 @@ func settingsSplitRules(value string) []string {
 }
 
 func (a *App) settingsAdvancedPage(c *ui.Context, writeErr *string) {
-	p := a.palette
 	a.settingsGroup(c, func() {
 		levels := []settingsChoice{{"debug", "debug"}, {"info", "info"}, {"warning", "warning"}, {"error", "error"}}
 		a.settingsSelectField(c, t("日志级别", "Log Level"), []string{"logLevel"}, levels,
 			settingsString(a.settingsValues, "logLevel"), settingsKeepValue, writeErr)
 		a.settingsTextField(c, t("数据目录覆盖", "Data Directory Override"), "", "", []string{"dataDirectoryOverride"}, true, writeErr)
 		a.settingsRow(c, t("重建索引", "Rebuild Index"), "", func() {
-			if ui.Button(c, t("重建", "Rebuild")).Clicked() {
+			if a.settingsChipButton(c, t("重建", "Rebuild")) {
 				a.rescan()
 			}
 		})
-		a.settingsRow(c, t("版本", "Version"), "", func() {
-			ui.Text(c, settingsVersion()).FontSize(12).TextColor(p.Ink).Selectable()
-		})
-		a.settingsRow(c, t("数据目录", "Data Directory"), "", func() {
-			ui.Text(c, dataDir()).FontSize(11).TextColor(p.Muted).Selectable().MaxWidth(360).SingleLine()
-		})
-		a.settingsRow(c, t("设置文件", "Settings File"), "", func() {
-			ui.Text(c, a.settingsStore.Path()).FontSize(11).TextColor(p.Muted).Selectable().MaxWidth(360).SingleLine()
-		})
+	})
+	a.settingsGroup(c, func() {
+		a.settingsRow(c, t("日志文件", "Log file"), settingsLogFileValue(), func() {})
+		a.settingsRow(c, t("Agent 搜索路径", "Agent search paths"), settingsSearchPathsValue(), func() {})
 	})
 }
 
-func settingsVersion() string {
-	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
-		return info.Main.Version
+// settingsLogFileValue is the daemon's diagnostics file when one exists; the
+// app itself writes no log file.
+func settingsLogFileValue() string {
+	dir, err := mygo.App.Path(mygo.PathLogs)
+	if err != nil {
+		return t("未启用", "Not enabled")
 	}
-	return t("开发版", "Development Build")
+	file := filepath.Join(dir, "daemon.log")
+	if _, err := os.Stat(file); err != nil {
+		return t("未启用", "Not enabled")
+	}
+	return file
+}
+
+// settingsSearchPathsValue lists the first agent lookup directories, as the Swift settings do.
+func settingsSearchPathsValue() string {
+	paths := launch.Machine{}.Resolver().SearchPaths()
+	if len(paths) > 6 {
+		paths = paths[:6]
+	}
+	return strings.Join(paths, " · ")
+}
+
+// settingsChipButton is the small grey button the Swift settings use for actions;
+// it reports a click.
+func (a *App) settingsChipButton(c *ui.Context, label string) bool {
+	p := a.palette
+	chip := ui.Row(c).PaddingY(4).PaddingStart(10).PaddingEnd(10).Radius(rowRadius).Background(p.Chip).AlignItems(ui.Center)
+	if chip.Hovered() {
+		chip.Background(p.ChipHover)
+	}
+	chip.Children(func() {
+		ui.Text(c, label).FontSize(12).TextColor(p.Ink)
+	})
+	return chip.Clicked()
 }

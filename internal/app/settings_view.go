@@ -89,7 +89,7 @@ func (a *App) settingsWindowView(c *ui.Context) {
 	root.Children(func() {
 		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 			a.settingsNav(c)
-			ui.Scroll(c).Grow(1).MinWidth(0).PaddingStart(settingsPagePadding).PaddingEnd(settingsPagePadding).PaddingY(settingsTopInset).Gap(12).Children(func() {
+			ui.Scroll(c).Grow(1).MinWidth(0).PaddingStart(settingsPagePadding).PaddingEnd(settingsPagePadding).PaddingY(settingsTopInset).Gap(16).Children(func() {
 				a.settingsPageBody(c, writeErr)
 			})
 		})
@@ -212,6 +212,7 @@ func (a *App) settingsValueMenu(c *ui.Context, current string, choices []setting
 // settingsGroup holds one page's rows in a single white container, as the
 // Swift settings do.
 func (a *App) settingsGroup(c *ui.Context, children func()) {
+	a.settingsRows = 0
 	ui.Column(c).Background(a.palette.Surface).Radius(panelRadius).Children(children)
 }
 
@@ -240,17 +241,21 @@ func (a *App) settingsPageBody(c *ui.Context, writeErr *string) {
 // left, the control on the right, a hairline under the row.
 func (a *App) settingsRow(c *ui.Context, label, detail string, control func()) ui.Element {
 	p := a.palette
+	// The hairline sits above every row but the first, so the last row of a group has none.
+	if a.settingsRows > 0 {
+		ui.Box(c).Height(0.5).Background(p.Separator)
+	}
+	a.settingsRows++
 	row := ui.Row(c).PaddingY(9).PaddingStart(14).PaddingEnd(14).MinHeight(36).Gap(12).AlignItems(ui.Center)
 	row.Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Text(c, label).FontSize(13).TextColor(p.Ink)
 			if detail != "" {
-				ui.Text(c, detail).FontSize(11).TextColor(p.Faint).MaxLines(2)
+				ui.Text(c, detail).FontSize(11).TextColor(p.Faint).MaxLines(1).Ellipsis("…")
 			}
 		})
 		control()
 	})
-	ui.Box(c).Height(0.5).Background(p.Separator)
 	return row
 }
 
@@ -281,7 +286,7 @@ func (a *App) settingsToggle(c *ui.Context, label, detail string, path []string,
 func (a *App) settingsTextField(c *ui.Context, label, detail, placeholder string, path []string, removeEmpty bool, writeErr *string) {
 	value := settingsString(a.settingsValues, path...)
 	a.settingsRow(c, label, detail, func() {
-		if !ui.TextInput(c, &value).Placeholder(placeholder).Width(240).Changed() {
+		if !ui.TextInput(c, &value).Placeholder(placeholder).Width(240).Background(a.palette.Surface).Border(1, a.palette.Edge).Radius(rowRadius).Changed() {
 			return
 		}
 		var stored any = value

@@ -119,3 +119,18 @@
 验证：`go build ./...`、`go vet ./internal/app`、`go test ./internal/app` 通过。通用页并排对比图已生成（`/tmp/go-window/compare-general.png`）。
 
 仍待处理：S3（行分隔线去掉末行）、S4（终端主题卡片）、S5（热键录制）、S6（高级页补两行）、S7–S10，以及主窗口的 M1–M12。
+
+## 9. 进展更新（第二批）
+
+| 项 | 状态 | 说明 |
+|---|---|---|
+| S3 行分隔线 | ✅ | 分隔线改为画在第 2 行起的行上方，组内末行没有线。 |
+| S6 高级页 | ✅ | 分成两组，与 Swift 一致。补上「Agent 搜索路径」（取 launch 解析结果，前 6 个，单行省略）。「日志文件」：GO 没有应用日志，只在 daemon.log 存在时显示其路径，否则「未启用」——这是架构差异，记为例外。去掉了原来 GO 自有的「版本 / 数据目录 / 设置文件」三行，因为 Swift 的高级页没有这些行。 |
+| 文本输入框 | ✅ | 白底、1pt 边框、圆角，与 Swift 的 roundedBorder 一致（影响所有设置页的文本框）。 |
+| 「重建」按钮 | ✅ | 改为浅灰 chip 样式（`settingsChipButton`）。 |
+| 分组间距 | ✅ | 16pt，与 Swift 一致。 |
+| 设置行说明 | ✅ | 单行省略，不再换行。 |
+
+验证：`go build ./...`、`go vet ./internal/app`、`go test ./internal/app` 通过。高级页并排对比图：`/tmp/go-window/compare-advanced.png`。
+
+仍待处理：终端页（主题卡片，S4）、悬浮窗页（热键录制，S5）、Agents 页（S7）、通知与 AI 页（S9）、深色模式（S10），以及主窗口 M1–M12。

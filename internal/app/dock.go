@@ -712,7 +712,9 @@ func (a *App) readerList(c *ui.Context) {
 func (a *App) fileSearchRow(c *ui.Context) {
 	p := a.palette
 	// One surface, as the Swift panel's field is: the fill is what says it is a
-	// field, so it carries no border of its own.
+	// field, so it carries no border of its own. The air above and below it is the
+	// same 7pt, or the box reads as sitting low.
+	ui.Box(c).Height(7)
 	ui.Row(c).PaddingStart(12).PaddingEnd(12).Children(func() {
 		well := ui.Row(c).Height(32).PaddingStart(9).PaddingEnd(9).Gap(6).
 			Radius(rowRadius).Background(p.Chip).FillWidth().AlignItems(ui.Center)

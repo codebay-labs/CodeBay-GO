@@ -15,16 +15,18 @@ import (
 
 // Panel-only sizes, in DIPs; theme.go owns every shared token.
 const (
-	floatingWidth                  = 760
-	floatingHeight                 = 460
-	floatingMinWidth               = 420
-	floatingMinHeight              = 240
-	floatingBarHeight      float32 = 36
-	floatingComposerHeight float32 = 46
-	floatingDrawerWidth    float32 = 260
-	floatingDrawerSessions         = 10
-	floatingCorner                 = 12
-	floatingPadX           float32 = 12
+	floatingWidth                    = 760
+	floatingHeight                   = 460
+	floatingMinWidth                 = 420
+	floatingMinHeight                = 240
+	floatingBarHeight        float32 = 36
+	floatingComposerHeight   float32 = 46
+	floatingDrawerWidth      float32 = 260
+	floatingDrawerSessions           = 10
+	floatingCorner                   = 12
+	headerHeightFloat                = 26
+	floatingComposerMaxWidth         = 620
+	floatingPadX             float32 = 12
 
 	floatingDefaultSheetOpacity = 0.4
 	floatingDefaultGlassOpacity = 0.6
@@ -53,6 +55,8 @@ var floating struct {
 	// settings render does not touch AppKit when nothing changed.
 	appliedSheet float64
 	appliedGlass float64
+	// render lets the headless renderer draw the panel without a window.
+	render bool
 }
 
 // floatingHotkey is the registered chord and why it did not register.
@@ -394,9 +398,14 @@ func (a *App) teardownFloating() {
 // floatingView builds the panel: its own tab strip, terminal, session drawer
 // and composer.
 func (a *App) floatingView(c *ui.Context) {
-	if floating.win == nil {
+	if floating.win == nil && !floating.render {
 		return
 	}
+	// The panel is always dark, whatever the window's appearance says: it is an
+	// overlay on the desktop, and a light one would disagree with it.
+	previous := a.palette
+	a.palette = PaletteFor("dark", true)
+	defer func() { a.palette = previous }()
 	c.SetTheme(a.palette.Theme())
 	p := a.palette
 	if c.Vibrancy() {
@@ -414,13 +423,13 @@ func (a *App) floatingView(c *ui.Context) {
 		a.floatingBar(c, model)
 		ui.Box(c).Height(1).Background(p.Separator)
 		ui.Row(c).Grow(1).MinHeight(0).Children(func() {
-			a.floatingBody(c)
+			a.floatingBody(c, model)
 			if model.drawerOpen {
 				a.floatingDrawer(c, model)
 			}
 		})
 		ui.Box(c).Height(1).Background(p.Separator)
-		a.floatingComposer(c, model)
+		a.floatingStatusBar(c, model)
 	})
 	a.floatingCloseDialog(c)
 	if escape {
@@ -553,9 +562,16 @@ func floatingTabTitle(tab *Tab) string {
 }
 
 // floatingBody is the mirror terminal, or why there is none.
-func (a *App) floatingBody(c *ui.Context) {
+func (a *App) floatingBody(c *ui.Context, model *floatingModel) {
 	if floating.view == nil || floating.view.Term() == nil {
-		a.floatingPlaceholder(c)
+		// The composer is the pane's empty state, as the Swift panel shows it,
+		// rather than a bar bolted under a running session.
+		ui.Column(c).Grow(1).MinHeight(0).Center().Gap(12).Padding(16).Children(func() {
+			a.floatingPlaceholder(c)
+			ui.Row(c).MaxWidth(floatingComposerMaxWidth).FillWidth().Children(func() {
+				a.floatingComposer(c, model)
+			})
+		})
 		return
 	}
 	ui.Column(c).Grow(1).MinHeight(0).Padding(8, floatingPadX, 10, floatingPadX).
@@ -633,6 +649,15 @@ func floatingSessionTitle(session agentsession.AgentSession) string {
 	return title
 }
 
+// OpenFloatingForRender lets the headless renderer draw the panel on its own.
+func (a *App) OpenFloatingForRender() { floating.render = true }
+
+// FloatingViewForRender is the panel's content, for the headless renderer.
+func (a *App) FloatingViewForRender(c *ui.Context) { a.floatingView(c) }
+
+// CloseFloatingForRender stops drawing the panel headlessly.
+func (a *App) CloseFloatingForRender() { floating.render = false }
+
 // toggleFloatingDrawer opens the drawer and asks the index for the project's
 // conversations once.
 func (a *App) toggleFloatingDrawer(model *floatingModel) {
@@ -648,11 +673,8 @@ func (a *App) toggleFloatingDrawer(model *floatingModel) {
 // floatingComposer starts a panel session: the draft, the agent it goes to and
 // the button that starts it.
 func (a *App) floatingComposer(c *ui.Context, model *floatingModel) {
-	p := a.palette
-	ui.Row(c).Height(floatingComposerHeight).Padding(0, floatingPadX).Gap(8).
+	ui.Row(c).Height(floatingComposerHeight).Gap(8).
 		AlignItems(ui.Center).Children(func() {
-		ui.Text(c, a.floatingProjectName(model)).FontSize(11).TextColor(p.Muted).
-			MaxWidth(140).MaxLines(1).Ellipsis("…")
 		input := ui.TextInput(c, &model.draft).
 			Placeholder(t("新会话要做什么…", "What should the session do?")).
 			FontSize(12).FillWidth()
@@ -885,4 +907,69 @@ func (a *App) floatingTrayNote() string {
 // floatingSignature tells the tray when its floating rows change.
 func (a *App) floatingSignature() string {
 	return fmt.Sprintf("%v|%s", a.floatingOpen, a.floatingTrayNote())
+}
+
+// floatingStatusBar closes the panel: what is running, where, and the chords
+// worth remembering, as the Swift status bar lists them.
+func (a *App) floatingStatusBar(c *ui.Context, model *floatingModel) {
+	p := a.palette
+	live := floating.view != nil && floating.view.Term() != nil
+	agent := a.draftAgentName()
+	if live {
+		if kind := a.floatingActiveKind(model); kind != "" {
+			agent = a.floatingAgentName(kind)
+		}
+	}
+	ui.Row(c).Height(headerHeightFloat).Padding(0, floatingPadX).Gap(10).AlignItems(ui.Center).Children(func() {
+		ui.Box(c).Width(6).Height(6).Radius(3).Background(func() ui.Color {
+			if live {
+				return p.Green
+			}
+			return p.Faint
+		}())
+		ui.Text(c, func() string {
+			if live {
+				return "LIVE"
+			}
+			return "IDLE"
+		}()).FontSize(9).LetterSpacing(0.6).TextColor(func() ui.Color {
+			if live {
+				return p.Green
+			}
+			return p.Faint
+		}())
+		ui.Text(c, agent).FontSize(10).TextColor(p.Muted).MaxLines(1)
+		if name := a.floatingProjectName(model); name != "" {
+			ui.Text(c, "·").FontSize(10).TextColor(p.Faint)
+			ui.Text(c, name).FontSize(10).TextColor(p.Faint).MaxLines(1).Ellipsis("…")
+		}
+		ui.Spacer(c)
+		if floating.hotkey.label != "" {
+			a.floatingHint(c, floating.hotkey.label, t("唤出", "Toggle"))
+		}
+		a.floatingHint(c, "⌘L", t("会话", "Sessions"))
+		a.floatingHint(c, "⌘T", t("新建", "New"))
+	})
+}
+
+// floatingHint is one chord and what it does.
+func (a *App) floatingHint(c *ui.Context, chord, label string) {
+	p := a.palette
+	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+		key := ui.Row(c).Padding(1, 4).Radius(4).Background(p.Chip).AlignItems(ui.Center)
+		key.Children(func() {
+			ui.Text(c, chord).FontSize(9).TextColor(p.Muted)
+		})
+		ui.Text(c, label).FontSize(10).TextColor(p.Faint)
+	})
+}
+
+// floatingActiveKind is the agent kind of the panel's session on screen.
+func (a *App) floatingActiveKind(model *floatingModel) string {
+	for _, tab := range a.runs.List() {
+		if tab.ID == model.activeTab {
+			return tab.AgentKind
+		}
+	}
+	return ""
 }

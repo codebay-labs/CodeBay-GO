@@ -370,3 +370,25 @@ Swift 的插件页是一条「AI 写 → 检查 → 实测」的流水线；GO �
 - Swift 会用本机证据喂给模型（跑 `--help`、探测会话目录、扫描 home 下的候选会话库）；GO 只把用户写的需求发过去，模型看不到本机事实。
 - Swift 失败后自动把原因发回重写，最多 8 轮；GO 是手动点「让 AI 修复」。
 - Swift 还有「…或者链接」的 https 导入与插件导出；GO 有 https 获取，没有导出。
+
+## 21. 悬浮窗（本轮）
+
+Swift 的悬浮窗是**独立面板**，harness 截不到、GO 的窗口也依赖真实窗口，因此先补了一个渲染钩子（`OpenFloatingForRender` / `FloatingViewForRender`），再用「Swift 代码结构 vs GO 渲染图」对照。
+
+Swift 的 `FloatingRootView` 结构：`TopBar → [ProjectMenu] → HStack(Pane + [Drawer]) → [错误条] → StatusBar`，且**主题恒为 dark**。
+
+| 项 | Swift | GO 修正前 | 处理 |
+|---|---|---|---|
+| 主题 | 恒为深色（面板是叠加层） | 跟随应用外观 | 渲染时切到深色调色板，退出时恢复 |
+| composer 位置 | 面板内的空态（pane 内容） | 常驻底部一行 | 移到 pane 内，仅无会话时出现 |
+| 底部 | `FloatingStatusBar`（状态点 + LIVE/IDLE + Agent + 项目 + 快捷键提示） | 无 | 新增状态栏 |
+| composer 里的项目名 | 无（项目名在状态栏） | 有，重复 | 移除 |
+| 渲染能力 | — | 无窗口时画不出来 | 加 `OpenFloatingForRender` / `CloseFloatingForRender` / `FloatingViewForRender` |
+
+验证：渲染 760×460 面板，确认深色、顶栏、空态标题与 composer、状态栏（● IDLE · Claude Code · parity-repo · ⌘L 会话 · ⌘T 新建）都在位。
+
+仍未对齐：
+
+- Swift 的 `FloatingComposer` 是 489 行的完整卡片（附件、模型、多行）；GO 是单行输入 + Agent 选择 + 启动。
+- 状态栏的「唤出热键」只在真实窗口注册后才有，headless 渲染里为空。
+- Swift 的错误条（error banner）、项目菜单的上滑过渡动画未对齐。

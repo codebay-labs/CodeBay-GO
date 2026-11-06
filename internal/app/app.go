@@ -113,9 +113,14 @@ type App struct {
 	paletteState any
 
 	// Reader workstream: the file preview shown instead of the terminal.
-	previewPath  string
-	fileQuery    string
-	openDirs     map[string]bool
+	previewPath string
+	fileQuery   string
+	openDirs    map[string]bool
+	// fileHits is the current query's answer: the files that matched, and which
+	// of them matched on their content rather than their name.
+	fileHits     []string
+	fileHitBody  map[string]bool
+	fileHitsID   int
 	agentQuery   string
 	agentFilter  string
 	preview      files.Text

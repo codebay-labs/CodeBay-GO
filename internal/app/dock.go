@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/projects"
@@ -710,8 +711,12 @@ func (a *App) fileSearchRow(c *ui.Context) {
 			if svg := Chrome("search"); svg != nil {
 				ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
 			}
-			ui.TextInput(c, &a.fileQuery).Placeholder(t("搜索文件", "Search files")).FontSize(12).
-				FillWidth().Border(1, p.Chip)
+			if ui.TextInput(c, &a.fileQuery).Placeholder(t("搜索文件", "Search files")).FontSize(12).
+				FillWidth().Border(1, p.Chip).Changed() {
+				if project, ok := a.project(a.activeProject); ok {
+					a.runFileSearch(project, a.panelsFor(project.ID), a.fileQuery)
+				}
+			}
 		})
 	})
 }
@@ -724,13 +729,14 @@ func (a *App) fileRows(c *ui.Context, project projects.Project, data *panelData)
 		ui.Text(c, t("读取中…", "Loading…")).FontSize(11).TextColor(p.Faint).Padding(6)
 		return
 	}
-	query := strings.ToLower(strings.TrimSpace(a.fileQuery))
+	query := strings.TrimSpace(a.fileQuery)
+	listed := data.files
+	if query != "" {
+		listed = a.fileHits
+	}
 	inFolders := map[string][]string{}
 	var rootFiles []string
-	for _, path := range data.files {
-		if query != "" && !strings.Contains(strings.ToLower(path), query) {
-			continue
-		}
+	for _, path := range listed {
 		if dir := filepath.Dir(path); dir != "." {
 			top := strings.SplitN(filepath.ToSlash(dir), "/", 2)[0]
 			inFolders[top] = append(inFolders[top], path)
@@ -806,6 +812,11 @@ func (a *App) fileRow(c *ui.Context, project projects.Project, path string, nest
 			ui.Icon(c, icon).Size(14, 14).TextColor(p.Muted)
 		}
 		ui.Text(c, filepath.Base(path)).FontSize(12).TextColor(p.Ink).Grow(1).Ellipsis("…")
+		if a.fileHitBody[path] {
+			if svg := Chrome("search"); svg != nil {
+				ui.Icon(c, svg).Size(9, 9).TextColor(p.Faint)
+			}
+		}
 		if !nested {
 			if dir := filepath.Dir(path); dir != "." {
 				ui.Text(c, dir).FontSize(10).TextColor(p.Faint).MaxWidth(96).Ellipsis("…")
@@ -815,4 +826,40 @@ func (a *App) fileRow(c *ui.Context, project projects.Project, path string, nest
 	if row.Clicked() {
 		a.openPreview(project.ID, path)
 	}
+}
+
+// runFileSearch asks the files service for the query's matches: names first,
+// then the content of what is left, as the Swift panel searches both.
+func (a *App) runFileSearch(project projects.Project, data *panelData, query string) {
+	trimmed := strings.TrimSpace(query)
+	if trimmed == "" {
+		a.fileHits, a.fileHitBody = nil, nil
+		return
+	}
+	a.fileHitsID++
+	generation := a.fileHitsID
+	paths := make([]string, len(data.files))
+	copy(paths, data.files)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		matches, err := files.New().Search(ctx, project.Path, trimmed, paths)
+		a.post(func() {
+			if generation != a.fileHitsID {
+				return
+			}
+			if err != nil {
+				return
+			}
+			body := make(map[string]bool, len(matches.Content))
+			for _, path := range matches.Content {
+				body[path] = true
+			}
+			hits := make([]string, 0, len(matches.Name)+len(matches.Content))
+			hits = append(hits, matches.Name...)
+			hits = append(hits, matches.Content...)
+			a.fileHitBody = body
+			a.fileHits = hits
+		})
+	}()
 }

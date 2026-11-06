@@ -431,3 +431,19 @@ Swift 的 `FloatingRootView` 结构：`TopBar → [ProjectMenu] → HStack(Pane 
 ### 附：一个既有缺陷
 
 `TestDaemonTransportSpawnsAndReads` 偶发失败（5 次运行失败 1 次），该文件在本分支未改动，与本次对齐工作无关。
+
+## 23. 文件内容搜索（本轮）
+
+Swift 的文件搜索是「文件名 + 内容」，命中内容的行尾带一个放大镜；GO 之前只按路径过滤。
+
+实际上 `internal/files` 早就实现了这套（`Service.Search`：先按名字匹配，其余**限次限大小**地读内容匹配，返回 `Name` / `Content` / `Truncated`），缺的是界面接线。
+
+已接上：
+
+- 搜索框内容变化时调用 `Service.Search`（8 秒超时、带代次号，结果过期即丢弃）
+- 列表在有查询时改用搜索结果，而不是本地按路径过滤
+- 内容命中的行尾显示放大镜图标
+
+验证：新增 `TestFileSearchMatchesContent` —— 构造只出现在 README.md 正文里的关键词「twice」，断言只命中该文件且被标记为内容命中。
+
+仍未对齐：Swift 会在内容命中时把文件夹自动展开并高亮到命中行；GO 只标出文件，不定位到行。

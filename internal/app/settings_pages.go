@@ -410,6 +410,11 @@ func (a *App) settingsFloatingPage(c *ui.Context, writeErr *string) {
 		})
 		a.settingsFooter(c, t("热键只读；要换组合改 settings.json 的 floating.hotkey（Carbon 键码与修饰位），重启后生效",
 			"The hotkey is read-only; edit floating.hotkey (Carbon key code and modifiers) in settings.json and restart"))
+		a.settingsSelectField(c, t("出现在", "Appears On"), []string{"floating", "appearsOn"}, []settingsChoice{
+			{t("鼠标所在屏幕", "The Screen with the Pointer"), "mouseScreen"},
+			{t("主屏幕", "The Main Screen"), "mainScreen"},
+		}, settingsString(a.settingsValues, "floating", "appearsOn"), settingsKeepValue, writeErr)
+		a.settingsToggle(c, t("打开时显示会话列表", "Show the Session List on Open"), "", []string{"floating", "isDrawerOpen"}, true, writeErr)
 		a.settingsRow(c, t("退出方式", "Dismiss"), t("按 Esc，或再按一次热键；其它操作都不会关闭悬浮窗。", "Esc, or the chord again; nothing else closes the panel."), func() {})
 		a.settingsToggle(c, t("毛玻璃", "Glass"), t("需重建窗口，下次呼出生效", "Needs a window rebuild; applies on the next summon"), []string{"floating", "usesGlass"}, true, writeErr)
 		a.settingsStepper(c, t("窗口暗度", "Window Dim"), "", []string{"floating", "sheetOpacity"},

@@ -307,6 +307,11 @@ func (a *App) applyFloatingPlan(plan floatingPlan) {
 	}
 	floating.plan = floatingPlan{visible: true, tab: a.floatingModel().activeTab}
 	a.floatingOpen = true
+	// The drawer's default comes from settings on the way in, then follows the
+	// button: opening the panel should look the way the user left it configured.
+	if model := a.floatingModel(); settingsBool(a.settingsValues, true, "floating", "isDrawerOpen") {
+		model.drawerOpen = true
+	}
 	a.syncFloatingMirror()
 	if floating.win != nil && !floating.win.IsVisible() {
 		a.placeFloating()
@@ -321,6 +326,9 @@ func (a *App) placeFloating() {
 		return
 	}
 	display := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint())
+	if a.floatingOnMainScreen() {
+		display = mygo.Screen.PrimaryDisplay()
+	}
 	width, height := floating.win.Size()
 	area := display.WorkArea
 	floating.win.SetPosition(area.X+(area.Width-width)/2, area.Y+(area.Height-height)/3)
@@ -972,4 +980,10 @@ func (a *App) floatingActiveKind(model *floatingModel) string {
 		}
 	}
 	return ""
+}
+
+// floatingOnMainScreen reports whether the panel opens on the main display
+// rather than on the one the pointer is on.
+func (a *App) floatingOnMainScreen() bool {
+	return settingsString(a.settingsValues, "floating", "appearsOn") == "mainScreen"
 }

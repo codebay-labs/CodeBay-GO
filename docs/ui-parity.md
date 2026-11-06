@@ -33,6 +33,8 @@
 | 深色模式 | 主窗口与设置页的侧栏/底色/卡片/选中行均与 Swift 一致 | §14 §22 |
 | 阅读器底色 | 编辑器主题的 Background 改为卡片色，实测与 Swift 同为 #FFFFFF | §28，`TestReaderThemePaintsTheCard` |
 | 内容命中高亮 | 命中行用 `LineBackgrounds` 标出（琥珀 16%） | §28，`TestReaderHighlightMarksTheMatchedLine` |
+| 悬浮窗出现位置 | `appearsOn`：鼠标所在屏幕 / 主屏幕，接上 `placeFloating` | §29，`TestFloatingScreenChoice` |
+| 打开时显示会话列表 | `isDrawerOpen` 控制面板打开时的抽屉 | §29 |
 | 通知渠道 | 「播放提示音」接 `mygo.Shell.Beep()`；「系统通知」真正开关投递（原来无开关） | §27，`TestNotificationChannels` |
 | 菜单快捷键 | 与 Swift 一致：⌘⇧N / ⌘O / ⌘W / ⇧⌘W / ⌘\ / ⌘K / ⌥⌘R / ⌥⌘G / ⌥⌘T / ⇧⌘D / ⇧⌘K / ⌘R / ⌘. / ⌘, / ⌘Q | §26, `TestAppMenuTemplate` |
 
@@ -43,9 +45,8 @@
 | 通知页 · Dock 弹跳 | Swift 有「Dock 图标弹跳」；mygo 只提供 Dock 徽标与系统提示音，没有弹跳 API | mygo 增加弹跳能力，或接受用徽标代替 |
 | Agents 行交互 | Swift 行尾 `›` 进入子页面编辑；GO 是行内可执行文件输入框 | 把编辑改成子页面（`AgentEditorPage` 那套流程），属交互重构 |
 | 自定义 Agent 位置 | Swift 与内置同列；GO 分在下方小节 | 列表合并 |
-| 悬浮窗呼出 | Swift 支持双击 ⌘；GO 只有热键 | 全局修饰键监听 + 辅助功能授权 |
-| 悬浮窗出现在哪 | Swift 可选「鼠标所在屏幕」；GO 固定 | 屏幕选择逻辑 |
-| 悬浮窗覆盖菜单栏 | Swift 有开关；GO 无 | 面板层级设置 |
+| 悬浮窗呼出 · 双击 ⌘ | Swift 支持双击 ⌘；mygo 的 `GlobalShortcut` 只能注册组合键，没有单独修饰键的监听 | 需要 mygo 增加全局事件监听 |
+| 悬浮窗覆盖菜单栏 | Swift 有开关；mygo 只有 `AlwaysOnTop`，没有高于菜单栏的窗口层级 | 需要 mygo 增加窗口层级 |
 | 插件用本机证据 | Swift 把 `--help`、会话目录、候选库喂给模型，且失败自动重试 8 轮 | 探测流程 + 自动重写循环 |
 
 ### 0.3 允许的例外（✖）
@@ -597,3 +598,23 @@ Swift 的 Agent 行是「名称 / `v2.1.292 · /opt/homebrew/bin/claude`」，�
 | 内容命中高亮 | `applyReaderHighlight`：命中行写一条 `LineBackground`（琥珀 16%） | `TestReaderHighlightMarksTheMatchedLine` |
 
 打开新文件时清掉上一条高亮（`previewMatchLine = -1`），避免标错行。
+
+## 29. 悬浮窗设置项：出现在 / 打开时显示列表（本轮）
+
+又是同一类问题：schema 里早有 `floating.appearsOn` 与 `floating.isDrawerOpen`（沿用 Swift 格式），代码没读。
+
+| 项 | 之前 | 现在 |
+|---|---|---|
+| 出现在 | `placeFloating` 恒用鼠标所在屏幕，不可选 | 读 `appearsOn`：`mouseScreen` 跟随指针、`mainScreen` 用 `mygo.Screen.PrimaryDisplay()` |
+| 打开时显示会话列表 | 抽屉状态与设置无关 | 面板出现时按 `isDrawerOpen` 决定抽屉是否展开 |
+
+设置页补了两行（出现在 / 打开时显示会话列表），顺序与 Swift 一致；`TestFloatingScreenChoice` 覆盖三种取值。
+
+### 剩下两项的可行性结论（已核实 API，不是推测）
+
+| 项 | 结论 | 依据 |
+|---|---|---|
+| 双击 ⌘ 呼出 | **mygo 无法支持** | `mygo.GlobalShortcut` 只接受组合键（`Register(acc, fn)`），没有单独修饰键的全局监听 |
+| 覆盖菜单栏 | **mygo 无法支持** | `WindowOptions` 只有 `AlwaysOnTop` 与 `AutoHideMenuBar`，没有高于菜单栏的窗口层级 |
+
+这两项要一致，需要 mygo 侧新增能力；在 GO 仓库内无法实现。

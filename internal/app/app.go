@@ -1328,20 +1328,18 @@ func (a *App) View(c *ui.Context) {
 			// Reading a file or a patch takes the whole middle: the list beside what
 			// is being read, and the dock's column away, as the Swift window does.
 			if a.readingActive() {
+				// Two cards with the window's ground between them, as the Swift reading
+				// layout composes its list and its content — no rule of their own.
+				a.card(ui.Column(c), a.palette.Surface).Width(readerListWidth).Shrink(0).Children(func() {
+					a.readerList(c)
+				})
+				ui.Box(c).Width(cardInset).Shrink(0)
 				a.card(ui.Column(c), a.palette.Surface).Grow(1).MinWidth(0).Children(func() {
-					ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-						ui.Column(c).Width(readerListWidth).Shrink(0).Children(func() {
-							a.readerList(c)
-						})
-						ui.Box(c).Width(1).FillHeight().Background(a.palette.Separator)
-						ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-							if a.previewPath != "" {
-								a.previewView(c)
-							} else {
-								a.diffView(c)
-							}
-						})
-					})
+					if a.previewPath != "" {
+						a.previewView(c)
+					} else {
+						a.diffView(c)
+					}
 				})
 				return
 			}
@@ -1353,6 +1351,14 @@ func (a *App) View(c *ui.Context) {
 			}
 		})
 	})
+	if !a.railCollapsed {
+		// A card's 0.5pt stroke is its own edge; where it meets the rail it would
+		// read as a border on the rail, so the window's ground covers that seam.
+		ui.Overlay(c, func() {
+			ui.Box(c).Absolute().Left(a.railWidth).Top(0).Bottom(0).Width(0.5).
+				Background(a.palette.Canvas)
+		})
+	}
 	a.settingsOverlay(c)
 	a.paletteOverlay(c)
 	a.syncWindowTitle()

@@ -384,7 +384,6 @@ func (a *App) showMoreRow(c *ui.Context, key string, left int) {
 // the right.
 func (a *App) railFooter(c *ui.Context) {
 	p := a.palette
-	ui.Box(c).Height(1).Background(p.Hairline)
 	ui.Row(c).Height(bottomBarHeight + 10).PaddingStart(16).PaddingEnd(12).Gap(4).AlignItems(ui.Center).Children(func() {
 		a.chromeButton(c, "gear", 26, t("设置", "Settings"), false, func() { a.settingsOpen = true })
 		settings := ui.Row(c).Height(26).Padding(0, 6).Radius(6).Gap(6).AlignItems(ui.Center)

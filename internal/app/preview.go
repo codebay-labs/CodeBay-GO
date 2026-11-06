@@ -31,6 +31,8 @@ func (a *App) openPreview(projectID, path string) {
 
 func (a *App) loadPreview(projectID, path string) {
 	a.previewPath = path
+	// No content match yet: -1, because a zero line would highlight the first one.
+	a.previewMatchLine = -1
 	a.previewErr = ""
 	a.preview = files.Text{}
 	a.previewImage = nil
@@ -255,6 +257,12 @@ func firstMatchLine(text, needle string) (int, bool) {
 func (a *App) applyReaderTheme(state *editor.State) {
 	theme := editor.DefaultTheme(a.palette.Theme())
 	theme.Background = a.palette.Surface
+	// A read-only reader has no caret, so no active line and no cursor: the Swift
+	// reader paints neither.
+	// A zero colour means "use the default", so the card's own colour is what hides
+	// them, not transparency.
+	theme.ActiveLine = a.palette.Surface
+	theme.Cursor = a.palette.Surface
 	state.Theme = theme
 }
 

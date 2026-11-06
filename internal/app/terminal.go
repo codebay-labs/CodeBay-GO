@@ -39,7 +39,7 @@ func (a *App) terminalView(c *ui.Context) {
 			return
 		}
 		a.tabStrip(c)
-		ui.Box(c).Height(1).Background(p.Hairline)
+		// The strip and the surface are one card: the Swift column draws no rule between them.
 		tab := a.runs.Get(a.activeTab)
 		if tab == nil || tab.Term() == nil {
 			a.emptyState(c)

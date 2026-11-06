@@ -765,3 +765,31 @@ GO 的问题有两处叠加：
 | 标签条下方、底栏上方 | 无线条（此前分别在 y≈86、y≈1491 各有一条） |
 
 > 说明：Swift 源码的卡片确实带 0.5pt 描边，harness 截图里这条描边也能量到（229）。按用户实机观感，GO 选择把这条缝盖掉；若要严格照源码保留，把 `app.go` 里那段 overlay 删掉即可。
+## 35. 图标尺寸与字体（本轮，用户反馈）
+
+### 35.1 图标偏小
+
+采点（2 倍图，取墨迹包围盒）：
+
+| 图标 | Swift | GO 修正前 |
+|---|---|---|
+| 搜索（放大镜） | 30×31 px | 24×24 px |
+| 新建会话（画笔） | 31×31 px | 26×26 px |
+
+原因：自绘 SVG 在 24 单位画布里留了 2 单位边距，按 16pt 绘制时墨迹只有 12–13pt，而 SF Symbols 接近满格。
+
+处理：先用一个测量程序把每个图标的墨迹范围渲染出来，再把**块状图标**（folder / gear / search / cpu / terminal / panels / sidebar / macwindow / stack / refresh / moon / sun / pencil / bell / git-branch / wrench）的 `viewBox` 收紧到墨迹外框 + 0.6 单位；小箭头类（chevron / ellipsis / x / plus / check / list / arrow-up / sparkles）保持原样，避免过度放大。
+
+复测：搜索 30×30、画笔 30×30（Swift 30×31 / 31×31），位置差 1–3px。
+
+### 35.2 字体
+
+Swift 的等宽字体栈是 `JetBrains Mono → SF Mono → Menlo`；GO 之前字体为空时直接用 mygo 的系统默认，没有这套回退。
+
+改动：
+
+1. `internal/app/fonts.go`：设计字体栈、按安装情况解析默认值、`ui.FontFamilies()` 过滤出等宽族并排序。
+2. 终端字体：设置为空时按栈回退（装了 JetBrains Mono 就用它）。
+3. 设置 → 终端 → 字体族：输入框可**筛选**，下方给出最多 6 个等宽族**芯片**，点一下即选中；第一个芯片「系统默认（<解析出的字体>）」用于清空。
+
+验证：`TestFontStackResolves`（默认不为空、栈内成员识别、无匹配返回空）；设置页 tester 确认渲染出「字体族」「系统默认（…）」与 JetBrains 芯片。

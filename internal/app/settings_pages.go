@@ -86,8 +86,7 @@ func (a *App) settingsTerminalPage(c *ui.Context, writeErr *string) {
 	})
 	a.settingsFooter(c, t("终端默认跟随窗口外观，因此亮色窗口里不会出现黑底终端。", "The terminal follows the window's appearance by default, so a light window never opens a black terminal."))
 	a.settingsGroup(c, func() {
-		a.settingsTextField(c, t("字体族", "Font Family"), t("留空跟随系统等宽字体", "Empty follows the system monospace font"), t("系统默认", "System Default"),
-			[]string{"terminal", "fontName"}, true, writeErr)
+		a.settingsFontRow(c, writeErr)
 		a.settingsStepper(c, t("字号", "Font Size"), "", []string{"terminal", "fontSize"},
 			13, 9, 24, 1, 1, "%g px", writeErr)
 		cursors := []settingsChoice{
@@ -652,4 +651,61 @@ func (a *App) settingsAgentDetailPage(c *ui.Context, writeErr *string) {
 		a.settingsFooter(c, t("这些覆盖项只影响这台机器上的这个 Agent；留空即恢复默认。",
 			"These overrides apply to this agent on this machine; empty restores the default."))
 	})
+}
+
+// settingsFontRow picks the terminal's font family: the field filters the
+// installed monospaced families, and a chip picks one. Empty is the design
+// stack, so a machine with JetBrains Mono installed opens on it.
+func (a *App) settingsFontRow(c *ui.Context, writeErr *string) {
+	current := settingsString(a.settingsValues, "terminal", "fontName")
+	fallback := defaultMonoFamily()
+	a.settingsRow(c, t("字体族", "Font Family"),
+		t("留空用 ", "Empty uses ")+fallback+t("；输入可筛选，点一下即选中", "; type to filter, click to pick"), func() {
+			value := current
+			if ui.TextInput(c, &value).Placeholder(fallback).Width(200).Changed() {
+				var stored any = strings.TrimSpace(value)
+				if strings.TrimSpace(value) == "" {
+					stored = nil
+				}
+				a.settingsWrite(c, settingsPatch([]string{"terminal", "fontName"}, stored), writeErr)
+			}
+		})
+	choices := append([]string{""}, matchingMonoFamilies(current)...)
+	for start := 0; start < len(choices); start += 3 {
+		ui.Row(c).Gap(6).Padding(0, 14).Children(func() {
+			for i := start; i < start+3 && i < len(choices); i++ {
+				a.settingsFontChip(c, current, fallback, choices[i], writeErr)
+			}
+		})
+	}
+}
+
+// settingsFontChip is one family in that list: the design stack when name is
+// empty, and checked when it is the one in use.
+func (a *App) settingsFontChip(c *ui.Context, current, fallback, name string, writeErr *string) {
+	p := a.palette
+	label := name
+	if label == "" {
+		label = t("系统默认（", "System (") + fallback + t("）", ")")
+	}
+	selected := strings.EqualFold(current, name) || (current == "" && name == "")
+	chip := ui.Row(c).Height(24).Padding(0, 8).Radius(rowRadius).Gap(4).AlignItems(ui.Center)
+	switch {
+	case selected:
+		chip.Background(p.Selection).Border(1, p.Edge)
+	case chip.Hovered():
+		chip.Background(p.Hover)
+	default:
+		chip.Background(p.Chip)
+	}
+	chip.Children(func() {
+		ui.Text(c, label).FontSize(11).TextColor(p.Ink).MaxLines(1)
+	})
+	if chip.Clicked() && !selected {
+		var stored any = name
+		if name == "" {
+			stored = nil
+		}
+		a.settingsWrite(c, settingsPatch([]string{"terminal", "fontName"}, stored), writeErr)
+	}
 }

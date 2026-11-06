@@ -418,8 +418,12 @@ func daemonExecutable(path string) bool {
 
 func (a *App) terminalOptions() terminal.Options {
 	v := a.settingsValues
+	family := settingsString(v, "terminal", "fontName")
+	if family == "" {
+		family = defaultMonoFamily()
+	}
 	font := terminal.Font{
-		Family:     settingsString(v, "terminal", "fontName"),
+		Family:     family,
 		Size:       float32(settingsFloat(v, 13, "terminal", "fontSize")),
 		LineHeight: float32(settingsFloat(v, 1.2, "terminal", "lineHeight")),
 	}

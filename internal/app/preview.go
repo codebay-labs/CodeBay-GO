@@ -194,6 +194,12 @@ func (a *App) previewView(c *ui.Context) {
 				return
 			}
 			state := a.previewEditor()
+			if a.previewLine == 0 && a.previewFind != "" {
+				if line, ok := firstMatchLine(a.preview.Text, a.previewFind); ok {
+					state.GoTo(editor.Pos{Line: line})
+				}
+				a.previewFind = ""
+			}
 			if a.previewLine > 0 {
 				line := a.previewLine - 1
 				if last := a.preview.Lines - 1; line > last {
@@ -224,4 +230,18 @@ func (a *App) previewToggle(c *ui.Context, label string, on bool, run func()) {
 	if button.Clicked() {
 		run()
 	}
+}
+
+// firstMatchLine is the zero-based line that first holds needle, ignoring case.
+func firstMatchLine(text, needle string) (int, bool) {
+	lowered := strings.ToLower(needle)
+	if lowered == "" {
+		return 0, false
+	}
+	for index, line := range strings.Split(text, "\n") {
+		if strings.Contains(strings.ToLower(line), lowered) {
+			return index, true
+		}
+	}
+	return 0, false
 }

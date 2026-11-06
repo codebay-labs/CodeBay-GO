@@ -114,6 +114,9 @@ type App struct {
 
 	// Reader workstream: the file preview shown instead of the terminal.
 	previewPath string
+	// previewFind is the search text the preview should land on, set when the
+	// file was opened from a content match.
+	previewFind string
 	fileQuery   string
 	openDirs    map[string]bool
 	// fileHits is the current query's answer: the files that matched, and which

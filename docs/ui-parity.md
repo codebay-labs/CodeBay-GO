@@ -447,3 +447,16 @@ Swift 的文件搜索是「文件名 + 内容」，命中内容的行尾带一�
 验证：新增 `TestFileSearchMatchesContent` —— 构造只出现在 README.md 正文里的关键词「twice」，断言只命中该文件且被标记为内容命中。
 
 仍未对齐：Swift 会在内容命中时把文件夹自动展开并高亮到命中行；GO 只标出文件，不定位到行。
+
+## 24. 内容命中定位到行（本轮）
+
+上一轮接上内容搜索后，Swift 还有一半行为没对齐：从内容命中打开文件时，阅读器会落到命中行。GO 打开时总是从第 1 行开始。
+
+已补：`fileRow` 点击内容命中时把查询记到 `previewFind`，预览加载完成后用 `firstMatchLine` 找到首个含该词的行并 `GoTo`（不区分大小写，忽略空查询），随后清空标记，避免重复跳转。
+
+验证：新增 `TestFirstMatchLine`（三种情形：命中第 3 行、词不存在、空关键词），连同上一轮的 `TestFileSearchMatchesContent` 一起通过。
+
+仍未对齐：
+
+- Swift 的**内容命中会自动展开所在文件夹并高亮行**；GO 展开文件夹后跳到行，但没有行内高亮。
+- **Agents 行的 CLI 版本号**（Swift 显示 `v2.1.292 · /path`）：GO 的 `internal/launch` 没有任何 `--version` 探测，需要新增探测（每个 Agent 起一个子进程，带上限与缓存）才能显示。

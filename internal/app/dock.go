@@ -824,6 +824,11 @@ func (a *App) fileRow(c *ui.Context, project projects.Project, path string, nest
 		}
 	})
 	if row.Clicked() {
+		// Opening a content match lands on the line the query is on.
+		a.previewFind = ""
+		if a.fileHitBody[path] {
+			a.previewFind = strings.TrimSpace(a.fileQuery)
+		}
 		a.openPreview(project.ID, path)
 	}
 }

@@ -1293,7 +1293,9 @@ func (a *App) View(c *ui.Context) {
 	}
 	c.SetTheme(a.palette.Theme())
 	a.tabShortcuts(c)
-	if c.Shortcut(ui.Cmd, ui.KeyBackslash) {
+	// With the menu bar installed these chords belong to its items: answering
+	// them here too would toggle twice for one press.
+	if !a.platformReady && c.Shortcut(ui.Cmd, ui.KeyBackslash) {
 		a.toggleRail()
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyF) {
@@ -1305,7 +1307,7 @@ func (a *App) View(c *ui.Context) {
 	if a.findOpen && c.Shortcut(ui.Cmd, ui.KeyEscape) {
 		a.closeFind(a.runs.Get(a.activeTab))
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyK) {
+	if !a.platformReady && c.Shortcut(ui.Cmd, ui.KeyK) {
 		a.paletteOpen = !a.paletteOpen
 		a.paletteIndex = 0
 	}

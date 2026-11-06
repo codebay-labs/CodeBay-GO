@@ -37,6 +37,8 @@ type menuActions struct {
 	newSession   func()
 	addProject   func()
 	closeTab     func()
+	closeWindow  func()
+	palette      func()
 	toggleRail   func()
 	toggleDock   func()
 	gitFace      func()
@@ -146,8 +148,15 @@ func (a *App) menuBar() []*mygo.MenuItem {
 				a.status = t("先添加一个项目", "Add a project first")
 			}
 		},
-		addProject:   a.pickProject,
-		closeTab:     func() { a.closeTab(a.activeTab) },
+		addProject: a.pickProject,
+		closeTab:   func() { a.closeTab(a.activeTab) },
+		closeWindow: func() {
+			if a.win != nil {
+				a.win.Close()
+			}
+		},
+		palette: func() { a.paletteOpen = !a.paletteOpen },
+
 		toggleRail:   a.toggleRail,
 		toggleDock:   func() { a.dockCollapsed = !a.dockCollapsed },
 		gitFace:      func() { a.dockCollapsed = false; a.dockFace = 2 },
@@ -170,6 +179,7 @@ func appMenuTemplate(act menuActions) []*mygo.MenuItem {
 		{Label: t("添加项目…", "Add Project…"), Accelerator: "Cmd+O", Click: click(act.addProject)},
 		mygo.Separator(),
 		{Label: t("关闭标签", "Close Tab"), Accelerator: "Cmd+W", Click: click(act.closeTab)},
+		{Label: t("关闭窗口", "Close Window"), Accelerator: "Shift+Cmd+W", Click: click(act.closeWindow)},
 	}
 	if runtime.GOOS != "darwin" {
 		file = append(file, mygo.Separator(), &mygo.MenuItem{Role: mygo.RoleQuit, Label: t("退出 CodeBay", "Quit CodeBay")})
@@ -187,7 +197,8 @@ func appMenuTemplate(act menuActions) []*mygo.MenuItem {
 			{Label: t("全选", "Select All"), Role: mygo.RoleSelectAll},
 		}},
 		{Label: t("视图", "View"), Submenu: []*mygo.MenuItem{
-			{Label: t("显示/隐藏左栏", "Show/Hide Sidebar"), Click: click(act.toggleRail)},
+			{Label: t("显示/隐藏左栏", "Show/Hide Sidebar"), Accelerator: "Cmd+\\", Click: click(act.toggleRail)},
+			{Label: t("会话与文件", "Sessions and Files"), Accelerator: "Cmd+K", Click: click(act.palette)},
 			{Label: t("显示/隐藏右栏", "Show/Hide Dock"), Accelerator: "Alt+Cmd+R", Click: click(act.toggleDock)},
 			mygo.Separator(),
 			{Label: t("Git 变更面", "Git Changes"), Accelerator: "Alt+Cmd+G", Click: click(act.gitFace)},
@@ -219,7 +230,7 @@ func appMenuTemplate(act menuActions) []*mygo.MenuItem {
 func appSubmenu(act menuActions) []*mygo.MenuItem {
 	return []*mygo.MenuItem{
 		{Label: t("关于 CodeBay", "About CodeBay"), Role: mygo.RoleAbout},
-		{Label: t("设置…", "Settings…"), Click: click(act.openSettings)},
+		{Label: t("设置…", "Settings…"), Accelerator: "Cmd+,", Click: click(act.openSettings)},
 		mygo.Separator(),
 		{Role: mygo.RoleServices},
 		mygo.Separator(),

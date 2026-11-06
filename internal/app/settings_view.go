@@ -20,7 +20,9 @@ const (
 // settingsOverlay answers ⌘, in the main window and keeps the settings window
 // in step with settingsOpen.
 func (a *App) settingsOverlay(c *ui.Context) {
-	if c.Shortcut(ui.Cmd, ui.KeyComma) {
+	// The menu's Settings… item owns ⌘, once it is installed; before that (and in
+	// the headless harness) the view answers it.
+	if !a.platformReady && c.Shortcut(ui.Cmd, ui.KeyComma) {
 		a.settingsOpen = !a.settingsOpen
 	}
 	a.syncSettingsWindow()

@@ -22,6 +22,9 @@ func TestAppMenuTemplate(t *testing.T) {
 	act := menuActions{
 		newSession:  func() { calls = append(calls, "new") },
 		closeTab:    func() { calls = append(calls, "close") },
+		closeWindow: func() { calls = append(calls, "closeWindow") },
+		palette:     func() { calls = append(calls, "palette") },
+		toggleRail:  func() { calls = append(calls, "rail") },
 		toggleLook:  func() { calls = append(calls, "look") },
 		showWindow:  func() { calls = append(calls, "show") },
 		showDataDir: func() { calls = append(calls, "data") },
@@ -57,6 +60,23 @@ func TestAppMenuTemplate(t *testing.T) {
 		t.Fatalf("close tab item = %#v", closeTab)
 	}
 	closeTab.Click(closeTab, nil)
+	// The chords the Swift menus carry and this one must not lose.
+	closeWindow := itemWithLabel(menu[1].Submenu, "关闭窗口")
+	if closeWindow == nil || closeWindow.Accelerator != "Shift+Cmd+W" {
+		t.Fatalf("close window item = %#v, want Shift+Cmd+W", closeWindow)
+	}
+	closeWindow.Click(closeWindow, nil)
+
+	rail := itemWithLabel(menu[3].Submenu, "显示/隐藏左栏")
+	if rail == nil || rail.Accelerator != "Cmd+\\" {
+		t.Fatalf("rail item = %#v, want Cmd+\\", rail)
+	}
+	rail.Click(rail, nil)
+	palette := itemWithLabel(menu[3].Submenu, "会话与文件")
+	if palette == nil || palette.Accelerator != "Cmd+K" {
+		t.Fatalf("palette item = %#v, want Cmd+K", palette)
+	}
+	palette.Click(palette, nil)
 
 	edit := menu[2].Submenu
 	if itemWithLabel(edit, "复制") == nil || itemWithLabel(edit, "撤销") == nil ||
@@ -80,7 +100,12 @@ func TestAppMenuTemplate(t *testing.T) {
 	}
 	data.Click(data, nil)
 
-	wantCalls := []string{"quit", "new", "close", "look", "data"}
+	settings := itemWithLabel(menu[0].Submenu, "设置…")
+	if settings == nil || settings.Accelerator != "Cmd+," {
+		t.Fatalf("settings item = %#v, want Cmd+,", settings)
+	}
+
+	wantCalls := []string{"quit", "new", "close", "closeWindow", "rail", "palette", "look", "data"}
 	if !slices.Equal(calls, wantCalls) {
 		t.Fatalf("actions = %q, want %q", calls, wantCalls)
 	}

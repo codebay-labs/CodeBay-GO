@@ -72,35 +72,39 @@ func (a *App) railLightsRow(c *ui.Context) {
 // railNavigation is the two actions under the lights: new session and search.
 func (a *App) railNavigation(c *ui.Context) {
 	p := a.palette
-	navRow := func(icon, label, hint string, run func()) {
-		row := ui.Row(c).Height(navRowHeight).PaddingStart(railRowLeading).PaddingEnd(12).Gap(iconTextGap).
-			Radius(itemRadius).AlignItems(ui.Center)
-		if row.Hovered() {
-			row.Background(p.Hover)
-		}
-		row.Children(func() {
-			ui.Box(c).Width(18).Height(18).Center().Children(func() {
-				if svg := Chrome(icon); svg != nil {
-					ui.Icon(c, svg).Size(16, 16).TextColor(p.Muted)
+	// The rows sit in the list's own gutter, so a hover fill stops short of the
+	// rail's edges the way a project row's does.
+	ui.Column(c).Padding(0, railGutter).Children(func() {
+		navRow := func(icon, label, hint string, run func()) {
+			row := ui.Row(c).Height(navRowHeight).PaddingStart(railRowLeading - railGutter).PaddingEnd(12).Gap(iconTextGap).
+				Radius(itemRadius).AlignItems(ui.Center)
+			if row.Hovered() {
+				row.Background(p.Hover)
+			}
+			row.Children(func() {
+				ui.Box(c).Width(18).Height(18).Center().Children(func() {
+					if svg := Chrome(icon); svg != nil {
+						ui.Icon(c, svg).Size(16, 16).TextColor(p.Muted)
+					}
+				})
+				ui.Text(c, label).FontSize(13).TextColor(p.Ink).Grow(1)
+				if hint != "" {
+					ui.Text(c, hint).FontSize(11).TextColor(p.Faint)
 				}
 			})
-			ui.Text(c, label).FontSize(13).TextColor(p.Ink).Grow(1)
-			if hint != "" {
-				ui.Text(c, hint).FontSize(11).TextColor(p.Faint)
+			if row.Clicked() {
+				run()
+			}
+		}
+		navRow("pencil", t("新建会话", "New session"), "", func() {
+			if pr, ok := a.project(a.activeProject); ok {
+				a.newSession(pr, "")
 			}
 		})
-		if row.Clicked() {
-			run()
-		}
-	}
-	navRow("pencil", t("新建会话", "New session"), "", func() {
-		if pr, ok := a.project(a.activeProject); ok {
-			a.newSession(pr, "")
-		}
-	})
-	navRow("search", t("搜索", "Search"), "", func() {
-		a.railSearchOpen = !a.railSearchOpen
-		a.railSearch = ""
+		navRow("search", t("搜索", "Search"), "", func() {
+			a.railSearchOpen = !a.railSearchOpen
+			a.railSearch = ""
+		})
 	})
 }
 
@@ -383,12 +387,18 @@ func (a *App) showMoreRow(c *ui.Context, key string, left int) {
 func (a *App) railFooter(c *ui.Context) {
 	p := a.palette
 	ui.Row(c).Height(bottomBarHeight + 10).PaddingStart(16).PaddingEnd(12).Gap(4).AlignItems(ui.Center).Children(func() {
-		a.chromeButton(c, "gear", 26, t("设置", "Settings"), false, func() { a.settingsOpen = true })
-		settings := ui.Row(c).Height(26).Padding(0, 6).Radius(6).Gap(6).AlignItems(ui.Center)
+		// One button: the glyph and the word are the same target, as the Swift
+		// footer's settings control is.
+		settings := ui.Row(c).Height(26).PaddingStart(6).PaddingEnd(8).Radius(6).Gap(6).AlignItems(ui.Center)
 		if settings.Hovered() {
 			settings.Background(p.Hover)
 		}
 		settings.Children(func() {
+			ui.Box(c).Width(18).Height(18).Center().Children(func() {
+				if svg := Chrome("gear"); svg != nil {
+					ui.Icon(c, svg).Size(15, 15).TextColor(p.Muted)
+				}
+			})
 			ui.Text(c, t("设置", "Settings")).FontSize(12).TextColor(p.Muted)
 		})
 		if settings.Clicked() {

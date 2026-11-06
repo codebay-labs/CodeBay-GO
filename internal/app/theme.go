@@ -172,6 +172,7 @@ const (
 	railMaxWidth     float32 = 360
 	lightsRowHeight  float32 = 50
 	railRowLeading   float32 = 22
+	railGutter       float32 = 8
 	navRowHeight     float32 = 36
 	sessionRowHeight float32 = 34
 	// emptySessionRowHeight matches the Swift rail's empty line, shorter than a session row.

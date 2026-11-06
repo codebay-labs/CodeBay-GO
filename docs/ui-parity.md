@@ -658,3 +658,54 @@ Swift 的 Agent 行是「… 开关 ›」，点进去是那个 Agent 自己的�
 页头是「‹ Agent」返回、Agent 名称与版本/路径；底部一句说明「只影响这台机器上的这个 Agent，留空恢复默认」。
 
 验证：`TestAgentDetailPageShowsTheOverrides`（子页五项文案齐全、返回清空状态）、渲染截图确认为卡片式四行。
+
+## 32. 交付说明
+
+### 32.1 这项工作做了什么
+
+以 Swift 版 CodeBay 的**现行代码**为基准，把 CodeBay-GO 的外观与交互逐区域对齐，并在对齐过程中修掉若干真实缺陷（不是纯粹的样式调整）。
+
+已完成区域见第 0 节「0.1 已对齐」表；每项都附了章节号、提交号或测试名。
+
+顺带修掉的真实缺陷（都超出了「样式」范畴）：
+
+| 缺陷 | 影响 |
+|---|---|
+| 终端颜色被界面色覆盖（`themeFor`） | 设置里选的终端主题从不生效 |
+| 空态会话行文案与行高不一致 | 左栏多一种「没有记录」写法 |
+| 仓库根在工作树列表里重复出现 | 同一检出显示两行 |
+| 空白标签被算作「运行中」 | 左栏多一行、多一个绿点 |
+| 通知的两个开关没有任何代码读取 | 系统通知关不掉、提示音从不响 |
+| `mygo.NotificationsSupported()` 在 App.Run 前调用会 panic | 无头渲染崩溃 |
+| `ExpandForRender` 写错展开键 | 渲染/诊断里项目永远不展开 |
+| 菜单缺少 ⇧⌘W / ⌘\ / ⌘K / ⌘, | 快捷键与 Swift 不一致 |
+| 菜单与视图层重复处理同一快捷键 | 一次按键可能翻两下 |
+| `TestDaemonTransportSpawnsAndReads` 时序竞态 | 整包测试约 1/3 概率失败 |
+
+### 32.2 验收步骤
+
+```sh
+cd /Users/wu/VibeCodeProjects/CodeBay-GO
+go build ./... && go vet ./... && go test ./...
+make build          # 产物：build/darwin-arm64/CodeBay Go.app 与 .dmg
+```
+
+截图对照（可选，需要本机装有 Xcode 与 Swift 版仓库）：
+
+```sh
+# 1) Swift 侧参照：在 /Users/wu/VibeCodeProjects/CodeBay 跑 UI harness
+Scripts/run-ui-harness.sh settings --temp-storage
+Scripts/run-ui-harness.sh /tmp/go-window/main-rail-scenario.txt --temp-storage
+# 2) GO 侧渲染：写一个临时 main 调 state.SettingsViewForRender() / OpenFileForRender() 等钩子
+#    （本工作期间用的脚本在 /tmp/go-window/ 与 /tmp/go-settings*/，未入库）
+```
+
+### 32.3 已知限制
+
+1. **三项需要 mygo 侧新增能力**（已核实 API，不是推测）：Dock 图标弹跳、双击 ⌘ 呼出、覆盖菜单栏。
+2. **允许的例外**：文字光栅化、原生控件（NSAlert/NSMenu/滚动条）、SF Symbols 手绘近似、命令面板无法实拍。
+3. **未覆盖区域**：命令面板只做到参数级一致；Swift 的「分支」弹窗、工作树组对话框等细节未逐项比对。
+
+### 32.4 合并
+
+分支 `align/settings-window` 由 main 直出，可直接快进合并；合并后 main 上的验证命令同上。回滚只需 `git reset --hard 03544ec`（合并前 main 的位置）。

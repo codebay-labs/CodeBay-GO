@@ -332,3 +332,9 @@ func (a *App) settingsSectionTitle(c *ui.Context, title string) {
 func (a *App) settingsFooter(c *ui.Context, note string) {
 	ui.Text(c, note).FontSize(11).TextColor(a.palette.Faint).MaxLines(2).PaddingStart(2)
 }
+
+// OpenAgentDetailForRender opens one agent's sub-page, for the headless renderer.
+func (a *App) OpenAgentDetailForRender(kind string) { a.agentDetail = kind }
+
+// CloseAgentDetailForRender returns to the agent list.
+func (a *App) CloseAgentDetailForRender() { a.agentDetail = "" }

@@ -123,11 +123,13 @@ type App struct {
 	openDirs         map[string]bool
 	// fileHits is the current query's answer: the files that matched, and which
 	// of them matched on their content rather than their name.
-	fileHits     []string
-	fileHitBody  map[string]bool
-	fileHitsID   int
-	agentQuery   string
-	agentFilter  string
+	fileHits    []string
+	fileHitBody map[string]bool
+	fileHitsID  int
+	agentQuery  string
+	agentFilter string
+	// agentDetail is the agent whose sub-page is open, "" for the list.
+	agentDetail  string
 	preview      files.Text
 	previewErr   string
 	previewImage ui.ImageSource

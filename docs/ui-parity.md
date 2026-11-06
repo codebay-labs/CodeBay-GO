@@ -33,6 +33,7 @@
 | 深色模式 | 主窗口与设置页的侧栏/底色/卡片/选中行均与 Swift 一致 | §14 §22 |
 | 阅读器底色 | 编辑器主题的 Background 改为卡片色，实测与 Swift 同为 #FFFFFF | §28，`TestReaderThemePaintsTheCard` |
 | 内容命中高亮 | 命中行用 `LineBackgrounds` 标出（琥珀 16%） | §28，`TestReaderHighlightMarksTheMatchedLine` |
+| Agents 子页 | 行尾 `›` 进入该 Agent 的页面：启用 / 可执行文件 / 额外参数 / 会话目录 + 返回 | §31，`TestAgentDetailPageShowsTheOverrides` |
 | 插件本机证据 | 解析可执行文件、跑 `--help`、列出确实存在的会话目录，随请求发给模型 | §30，`TestPluginEvidenceLines` `TestPluginEvidenceListsOnlyRealStores` |
 | 插件自动重写 | AI 写的插件校验失败时自动回传失败项重写，最多 8 轮 | §30，`TestPluginRepairStopsWithoutAuto` |
 | 悬浮窗出现位置 | `appearsOn`：鼠标所在屏幕 / 主屏幕，接上 `placeFloating` | §29，`TestFloatingScreenChoice` |
@@ -45,7 +46,6 @@
 | 项 | 差距 | 需要什么 |
 |---|---|---|
 | 通知页 · Dock 弹跳 | Swift 有「Dock 图标弹跳」；mygo 只提供 Dock 徽标与系统提示音，没有弹跳 API | mygo 增加弹跳能力，或接受用徽标代替 |
-| Agents 行交互 | Swift 行尾 `›` 进入子页面编辑；GO 是行内可执行文件输入框 | 把编辑改成子页面（`AgentEditorPage` 那套流程），属交互重构 |
 | 自定义 Agent 位置 | Swift 与内置同列；GO 分在下方小节 | 列表合并 |
 | 悬浮窗呼出 · 双击 ⌘ | Swift 支持双击 ⌘；mygo 的 `GlobalShortcut` 只能注册组合键，没有单独修饰键的监听 | 需要 mygo 增加全局事件监听 |
 | 悬浮窗覆盖菜单栏 | Swift 有开关；mygo 只有 `AlwaysOnTop`，没有高于菜单栏的窗口层级 | 需要 mygo 增加窗口层级 |
@@ -641,3 +641,20 @@ Swift 的插件流水线比 GO 之前强在两处，本轮都补上了：
 AI 写的插件校验不过时，不再只留着等用户点按钮：把失败项拼进请求、自动再生成一次，**最多 8 轮**（与 Swift 一致），到上限就停下并说明。手动粘贴的草稿不受影响（只有 `aiAuto` 的草稿会进入循环）。
 
 验证：`TestPluginEvidenceLines`（证据渲染）、`TestPluginEvidenceListsOnlyRealStores`（临时 HOME，只报存在的目录、未安装不编造路径、空请求无证据）、`TestPluginRepairStopsWithoutAuto`（手动草稿/已通过/到上限三种不重写）。
+
+## 31. Agents 子页（本轮）
+
+Swift 的 Agent 行是「… 开关 ›」，点进去是那个 Agent 自己的页面（`AgentEditorPage`）；GO 之前把可执行文件输入框塞在行里。
+
+本轮改成子页，且四个控件都对应**已有实现**的字段，不是空壳：
+
+| 控件 | 存储字段 | 谁在用 |
+|---|---|---|
+| 启用 | `agents.<kind>.isEnabled` | `agentEnabled` → composer 与启动 |
+| 可执行文件 | `executablePath` | `agentSettings` → 解析可执行文件 |
+| 额外参数 | `extraArguments` | `agentSettings` → 启动参数 |
+| 会话目录 | `sessionsDirectoryOverride` | `scan.go` → 会话扫描根 |
+
+页头是「‹ Agent」返回、Agent 名称与版本/路径；底部一句说明「只影响这台机器上的这个 Agent，留空恢复默认」。
+
+验证：`TestAgentDetailPageShowsTheOverrides`（子页五项文案齐全、返回清空状态）、渲染截图确认为卡片式四行。

@@ -215,6 +215,10 @@ func (a *App) settingsAIPage(c *ui.Context, writeErr *string) {
 }
 
 func (a *App) settingsAgentsPage(c *ui.Context, writeErr *string) {
+	if a.agentDetail != "" {
+		a.settingsAgentDetailPage(c, writeErr)
+		return
+	}
 	root := ui.Column(c).Gap(10)
 	installs := ui.Local(root, "settings-agent-installs", func() map[string]string {
 		return settingsAgentInstalls(a.settingsValues)
@@ -341,16 +345,12 @@ func (a *App) settingsAgentRow(c *ui.Context, kind launch.Kind, installs map[str
 					"agents": settingsWithAgentField(a.settingsValues, string(kind), "isEnabled", on),
 				}, writeErr)
 			}
-		})
-		if ui.TextInput(c, &command).Placeholder(t("默认：", "Default: ") + executable).Changed() {
-			var stored any = command
-			if command == "" {
-				stored = nil
+			if ui.Button(c, "›").FontSize(14).Label(t("打开 Agent 设置", "Open agent settings")).Clicked() {
+				a.agentDetail = string(kind)
 			}
-			a.settingsWrite(c, map[string]any{
-				"agents": settingsWithAgentField(a.settingsValues, string(kind), "executablePath", stored),
-			}, writeErr)
-		}
+		})
+		_ = command
+		_ = executable
 	})
 }
 
@@ -568,4 +568,88 @@ func (a *App) notificationHint() string {
 	}
 	return t("会话停下时由系统通知提醒，点通知可直接跳回会话。",
 		"A system notification says the session stopped; clicking it brings the session back.")
+}
+
+// settingsAgentDetailPage is one agent's own page: the toggle, the executable
+// override, extra arguments and the session directory, as the Swift editor
+// carries them behind the row's chevron.
+func (a *App) settingsAgentDetailPage(c *ui.Context, writeErr *string) {
+	p := a.palette
+	kind := launch.Kind(a.agentDetail)
+	name, executable := string(kind), string(kind)
+	if agent, err := launch.Builtin(kind); err == nil {
+		name, executable = agent.Name, agent.Executable
+	}
+	installs := settingsAgentInstalls(a.settingsValues)
+	path, installed := installs[string(kind)]
+	ui.Column(c).Gap(10).Children(func() {
+		ui.Row(c).Height(30).Gap(8).AlignItems(ui.Center).Children(func() {
+			if ui.Button(c, t("‹ Agent", "‹ Agents")).FontSize(12).Clicked() {
+				a.agentDetail = ""
+			}
+			ui.Spacer(c)
+		})
+		ui.Column(c).Gap(2).Children(func() {
+			ui.Text(c, name).FontSize(22).Bold().TextColor(p.Ink)
+			if installed {
+				detail := path
+				if version := agentVersion(string(kind)); version != "" {
+					detail = version + " · " + detail
+				}
+				ui.Text(c, shorten(detail)).FontSize(12.5).TextColor(p.Muted).MaxLines(1).Ellipsis("…")
+			} else {
+				ui.Text(c, t("未找到该命令，装好后再扫描一次。", "Not on this machine; install it and scan again.")).
+					FontSize(12.5).TextColor(p.Amber)
+			}
+		})
+		a.settingsGroup(c, func() {
+			enabled := a.agentEnabled(string(kind))
+			a.settingsRow(c, t("启用", "Enabled"), t("关闭的 Agent 不进入 composer", "A disabled agent stays out of the composer"), func() {
+				if ui.Switch(c, &enabled).Changed() {
+					a.settingsWrite(c, map[string]any{
+						"agents": settingsWithAgentField(a.settingsValues, string(kind), "isEnabled", enabled),
+					}, writeErr)
+				}
+			})
+			command := a.agentSettings(string(kind)).ExecutablePath
+			a.settingsRow(c, t("可执行文件", "Executable"), t("留空用默认的 ", "Empty uses ")+executable, func() {
+				if ui.TextInput(c, &command).Placeholder(executable).Width(220).Changed() {
+					var stored any = command
+					if command == "" {
+						stored = nil
+					}
+					a.settingsWrite(c, map[string]any{
+						"agents": settingsWithAgentField(a.settingsValues, string(kind), "executablePath", stored),
+					}, writeErr)
+				}
+			})
+			extra := strings.Join(a.agentSettings(string(kind)).ExtraArguments, " ")
+			a.settingsRow(c, t("额外参数", "Extra Arguments"), t("启动这个 Agent 时追加，空格分隔", "Appended when this agent starts, space separated"), func() {
+				if ui.TextInput(c, &extra).Placeholder("--flag value").Width(220).Changed() {
+					fields := strings.Fields(extra)
+					stored := make([]any, 0, len(fields))
+					for _, field := range fields {
+						stored = append(stored, field)
+					}
+					a.settingsWrite(c, map[string]any{
+						"agents": settingsWithAgentField(a.settingsValues, string(kind), "extraArguments", stored),
+					}, writeErr)
+				}
+			})
+			sessions := a.agentSettings(string(kind)).SessionsRoot
+			a.settingsRow(c, t("会话目录", "Session Directory"), t("留空用这个 Agent 自己的默认位置", "Empty uses the agent's own default"), func() {
+				if ui.TextInput(c, &sessions).Placeholder(t("默认位置", "Default")).Width(220).Changed() {
+					var stored any = sessions
+					if sessions == "" {
+						stored = nil
+					}
+					a.settingsWrite(c, map[string]any{
+						"agents": settingsWithAgentField(a.settingsValues, string(kind), "sessionsDirectoryOverride", stored),
+					}, writeErr)
+				}
+			})
+		})
+		a.settingsFooter(c, t("这些覆盖项只影响这台机器上的这个 Agent；留空即恢复默认。",
+			"These overrides apply to this agent on this machine; empty restores the default."))
+	})
 }

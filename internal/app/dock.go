@@ -430,7 +430,10 @@ func (a *App) filesFace(c *ui.Context, project projects.Project, data *panelData
 
 func (a *App) gitFace(c *ui.Context, project projects.Project, data *panelData) {
 	p := a.palette
-	a.dockHeader(c, t("Git 变更", "Git Changes"), fmt.Sprintf(t("%d 个", "%d changes"), len(data.changes)))
+	a.gitSummaryRow(c, project, data)
+	// The commit box sits above the list, as the Swift panel puts it: what you are
+	// about to commit, then what changed.
+	a.commitBox(c, project)
 	ui.Scroll(c).Grow(1).Gap(0).Children(func() {
 		if data.loading {
 			ui.Text(c, t("读取中…", "Loading…")).FontSize(11).TextColor(p.Faint).Padding(6)
@@ -451,7 +454,35 @@ func (a *App) gitFace(c *ui.Context, project projects.Project, data *panelData) 
 			}
 		}
 	})
-	a.commitBox(c, project)
+}
+
+// gitSummaryRow is the git face's header: the repository and how far it moved,
+// then the controls, as the Swift panel heads its change list.
+func (a *App) gitSummaryRow(c *ui.Context, project projects.Project, data *panelData) {
+	p := a.palette
+	added, removed := 0, 0
+	for _, change := range data.changes {
+		if change.Added != nil {
+			added += *change.Added
+		}
+		if change.Removed != nil {
+			removed += *change.Removed
+		}
+	}
+	name := project.Name
+	if data.root != "" {
+		if base := filepath.Base(data.root); base != "" && base != "." {
+			name = base
+		}
+	}
+	ui.Row(c).Height(dockRowHeight).AlignItems(ui.Center).Gap(6).Children(func() {
+		ui.Text(c, name).FontSize(11).TextColor(p.Muted).MaxLines(1).Ellipsis("…")
+		if len(data.changes) > 0 {
+			ui.Text(c, fmt.Sprintf("· +%d −%d", added, removed)).FontSize(10).TextColor(p.Faint)
+		}
+		ui.Spacer(c)
+		a.iconButton(c, "refresh", t("刷新", "Refresh"), func() { a.refreshPanels(project) })
+	})
 }
 
 // gitAreaOrder is the order a list draws: conflicts first, untracked last.
@@ -472,7 +503,11 @@ func changesInArea(changes []gitread.FileChange, area gitread.Area) []gitread.Fi
 // conflict has no bulk answer, so its header carries no button.
 func (a *App) gitSectionHeader(c *ui.Context, project projects.Project, area gitread.Area, changes []gitread.FileChange) {
 	p := a.palette
-	ui.Row(c).Height(26).Padding(0, 6).Gap(6).AlignItems(ui.Center).Children(func() {
+	header := ui.Row(c).Height(26).Padding(0, 6).Gap(6).AlignItems(ui.Center)
+	if header.Hovered() {
+		header.Background(p.Hover)
+	}
+	header.Children(func() {
 		ui.Text(c, gitAreaTitle(area)).FontSize(10).LetterSpacing(0.4).TextColor(p.Muted)
 		ui.Text(c, fmt.Sprintf("%d", len(changes))).FontSize(10).TextColor(p.Faint)
 		ui.Spacer(c)
@@ -502,7 +537,7 @@ func gitAreaTitle(area gitread.Area) string {
 	case gitread.Staged:
 		return t("已暂存", "Staged")
 	case gitread.Unstaged:
-		return t("未暂存", "Unstaged")
+		return t("变更", "Changes")
 	case gitread.UntrackedArea:
 		return t("未跟踪", "Untracked")
 	}
@@ -550,16 +585,15 @@ func (a *App) commitBox(c *ui.Context, project projects.Project) {
 			}
 			ui.Text(c, a.commitStatus).FontSize(10).TextColor(color).MaxLines(2).Ellipsis("…")
 		}
+		if staged == 0 {
+			ui.Text(c, t("还没有暂存任何内容", "Nothing staged yet")).FontSize(10).TextColor(p.Faint)
+		}
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Spacer(c)
-			if ui.Button(c, t("暂存全部", "Stage All")).FontSize(11).Clicked() {
-				a.stageAll(project)
-			}
-			if ui.Button(c, "✨").FontSize(11).Label(t("用 AI 生成提交信息", "Generate Commit Message with AI")).Clicked() {
+			if ui.Button(c, "✨").FontSize(11).Label(t("用 AI 生成提交信息", "Generate Commit Message with AI")).Disabled(staged == 0).Clicked() {
 				a.generateCommitMessage(project)
 			}
-			if ui.PrimaryButton(c, fmt.Sprintf(t("提交 %d 个文件", "Commit %d file(s)"), staged)).FontSize(11).
-				Disabled(staged == 0).Clicked() {
+			if ui.Button(c, t("提交", "Commit")).FontSize(11).Disabled(staged == 0).Clicked() {
 				a.commitIndex(project, strings.TrimSpace(a.commitDraft))
 			}
 		})

@@ -673,7 +673,13 @@ func (a *App) readerList(c *ui.Context) {
 		title = t("Git 变更", "Git Changes")
 		detail = fmt.Sprintf(t("%s · %d 个变更", "%s · %d changes"), project.Name, len(data.changes))
 	}
-	ui.Row(c).Height(tabStripHeight).PaddingStart(12).PaddingEnd(8).Gap(6).AlignItems(ui.Center).Children(func() {
+	// With the rail away the traffic lights sit over this card, so its header
+	// starts past them rather than under them.
+	leading := float32(12)
+	if a.railCollapsed {
+		leading = railToggleLeading - cardInset
+	}
+	ui.Row(c).Height(tabStripHeight).PaddingStart(leading).PaddingEnd(8).Gap(6).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, title).FontSize(12).Bold().TextColor(p.Ink).MaxLines(1)
 		ui.Text(c, detail).FontSize(10).TextColor(p.Faint).Grow(1).MaxLines(1).Ellipsis("…")
 		a.iconButton(c, "refresh", t("刷新", "Refresh"), func() { a.refreshPanels(project) })

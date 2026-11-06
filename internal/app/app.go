@@ -1331,7 +1331,7 @@ func (a *App) View(c *ui.Context) {
 			a.railCard(c)
 		}
 		ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Stretch).
-			PaddingY(cardInset).PaddingEnd(cardInset).Children(func() {
+			PaddingStart(a.cardLeadingInset()).PaddingY(cardInset).PaddingEnd(cardInset).Children(func() {
 			// Reading a file or a patch takes the whole middle: the list beside what
 			// is being read, and the dock's column away, as the Swift window does.
 			if a.readingActive() {
@@ -1598,3 +1598,12 @@ func (a *App) clearActive() {
 
 // toggleRail hides or shows the project rail.
 func (a *App) toggleRail() { a.railCollapsed = !a.railCollapsed }
+
+// cardLeadingInset is the window's own air on the cards' leading edge: none while
+// the rail is there (the rail is that edge), the card inset once it is away.
+func (a *App) cardLeadingInset() float32 {
+	if a.railCollapsed {
+		return cardInset
+	}
+	return 0
+}

@@ -166,7 +166,7 @@ func (a *App) tabStrip(c *ui.Context) {
 	}
 	leading := float32(12)
 	if a.railCollapsed {
-		leading = railToggleLeading
+		leading = railToggleLeading - cardInset
 	}
 	ui.Row(c).Height(topBarHeight).PaddingStart(leading).PaddingEnd(12).Gap(6).
 		AlignItems(ui.Center).Children(func() {

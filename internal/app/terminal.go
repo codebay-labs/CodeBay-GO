@@ -363,7 +363,7 @@ func (a *App) emptyState(c *ui.Context) {
 				Center().Children(func() {
 				ui.Text(c, "</>").Font("SF Mono").FontSize(15).Bold().TextColor(p.Surface)
 			})
-			ui.Text(c, greeting()+t("，接着往下推。", " — keep going.")).FontSize(26).Bold().TextColor(p.Ink).PaddingY(6)
+			ui.Text(c, t("一张白纸，从哪儿下笔？", "A clean slate. Where do we start?")).FontSize(26).Bold().TextColor(p.Ink).PaddingY(6)
 			switcher := ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(2, 6).Radius(6)
 			if switcher.Hovered() {
 				switcher.Background(p.Hover)
@@ -949,18 +949,4 @@ func tabStatusColor(p Palette, tab *Tab) ui.Color {
 		return p.Muted
 	}
 	return p.Green
-}
-
-// greeting is the page's opening word, chosen by the hour.
-func greeting() string {
-	switch hour := time.Now().Hour(); {
-	case hour < 6:
-		return t("夜深了", "Working late")
-	case hour < 12:
-		return t("早上好", "Good morning")
-	case hour < 18:
-		return t("下午好", "Good afternoon")
-	default:
-		return t("晚上好", "Good evening")
-	}
 }

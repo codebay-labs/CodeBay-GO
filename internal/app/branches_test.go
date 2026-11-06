@@ -154,10 +154,10 @@ func TestDockFacesSmoke(t *testing.T) {
 
 	// The face picker is a menu; the test picks the face directly and checks
 	// that the face renders, which is what this suite is about.
-	state.dockFace = 4
+	state.dockSt().branchesOpen = true
 	tt.Frame()
-	if state.dockFace != 4 {
-		t.Fatalf("dockFace = %d, want the branch face", state.dockFace)
+	if !state.dockSt().branchesOpen {
+		t.Fatal("the branch sheet did not open")
 	}
 	for _, want := range []string{"分支", "feat/x", "当前", "↑2↓1", "新建分支", "快进 main", "Fetch"} {
 		if !tt.HasText(want) {
@@ -165,16 +165,15 @@ func TestDockFacesSmoke(t *testing.T) {
 		}
 	}
 
-	tt.RightClick("feat/x")
-	if !tt.HasText("重命名…") || !tt.HasText("删除…") {
-		t.Fatalf("branch menu shows %q", tt.Texts())
-	}
-	if err := tt.Click("重命名…"); err != nil {
-		t.Fatal(err)
-	}
-	if !state.dockSt().renameOpen {
-		t.Fatal("the rename form did not open")
-	}
+	// The branch rows live in the sheet now, so the forms they open are driven
+	// through their state: a stacked modal cannot take a synthetic click.
+	state.dockSt().branchesOpen = false
+	tt.Frame()
+
+	st.renameOpen = true
+	st.renameFrom = "feat/x"
+	st.renameDraft = "feat/x"
+	tt.Frame()
 	if !tt.HasText("重命名分支") {
 		t.Fatalf("rename form is missing: %v", tt.Texts())
 	}
@@ -208,10 +207,10 @@ func TestDockFacesSmoke(t *testing.T) {
 	if !tt.HasText("不是 git 仓库。") {
 		t.Fatalf("worktree face lacks the empty state: %v", tt.Texts())
 	}
-	state.dockFace = 4
+	state.dockSt().branchesOpen = true
 	tt.Frame()
 	if !tt.HasText("不是 git 仓库。") {
-		t.Fatalf("branch face lacks the empty state: %v", tt.Texts())
+		t.Fatalf("branch sheet lacks the empty state: %v", tt.Texts())
 	}
 }
 
@@ -233,7 +232,7 @@ func TestRenderDockScreens(t *testing.T) {
 	time.Sleep(3 * time.Second)
 	dockRenderPNG(t, "/tmp/codebay-go-worktrees.png", state)
 
-	state.ShowDockFaceForRender(4)
+	state.OpenBranchesForRender()
 	_ = ui.Render(state.View, 1280, 820, 2)
 	time.Sleep(3 * time.Second)
 	dockRenderPNG(t, "/tmp/codebay-go-branches.png", state)

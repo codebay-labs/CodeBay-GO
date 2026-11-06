@@ -17,7 +17,7 @@ import (
 
 // dockFaceNames are the face labels, read per render so a language switch reaches the picker.
 func dockFaceNames() []string {
-	return []string{t("工作树", "Worktrees & Subprojects"), t("项目文件", "Project Files"), t("Git 变更", "Git Changes"), t("终端", "Terminal"), t("分支", "Branches")}
+	return []string{t("工作树", "Worktrees & Subprojects"), t("项目文件", "Project Files"), t("Git 变更", "Git Changes"), t("终端", "Terminal")}
 }
 
 // dockFaceIcons are the chrome icons each face wears.
@@ -26,7 +26,6 @@ var dockFaceIcons = []string{
 	"folder",
 	"git-branch",
 	"terminal",
-	"git-branch",
 }
 
 // dockUI is the dock's own state: its forms, its last message and the branch
@@ -38,6 +37,7 @@ type dockUI struct {
 	worktreeName     string
 	worktreeBranch   string
 	branchOpen       bool
+	branchesOpen     bool
 	branchName       string
 	renameOpen       bool
 	renameFrom       string
@@ -137,8 +137,6 @@ func (a *App) dockView(c *ui.Context) {
 					a.filesFace(c, project, data)
 				case 2:
 					a.gitFace(c, project, data)
-				case 4:
-					a.branchesFace(c, project, data)
 				default:
 					a.shellFace(c, project)
 				}
@@ -208,6 +206,12 @@ func dockWidthClamp(width float32) float32 {
 	return float32(settingsClamp(float64(width), float64(dockMinWidth), float64(dockMaxWidth)))
 }
 
+// OpenBranchesForRender opens the branch sheet, for the headless renderer.
+func (a *App) OpenBranchesForRender() { a.dockSt().branchesOpen = true }
+
+// CloseBranchesForRender closes the branch sheet again.
+func (a *App) CloseBranchesForRender() { a.dockSt().branchesOpen = false }
+
 // ShowDockFaceForRender selects a dock face, for the headless render harness.
 func (a *App) ShowDockFaceForRender(face int) { a.dockFace = face }
 
@@ -218,6 +222,7 @@ func (a *App) dockDialogs(c *ui.Context) {
 	a.newWorktreeDialog(c)
 	a.newBranchDialog(c)
 	a.renameBranchDialog(c)
+	a.branchesDialog(c)
 }
 
 // confirmDialog is the reusable second stage of every destructive action: what

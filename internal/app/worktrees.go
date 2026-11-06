@@ -24,11 +24,6 @@ func (a *App) worktreesFace(c *ui.Context, project projects.Project, data *panel
 		ui.Text(c, project.Name).FontSize(13).TextColor(p.Muted).Grow(1)
 		if st.busy {
 			ui.Text(c, t("执行中…", "Working…")).FontSize(10).TextColor(p.Faint)
-		} else if data.root != "" {
-			if ui.Button(c, t("清理", "Prune")).FontSize(10).Height(20).
-				Label(t("清理失效的工作树记录", "Prune records of worktrees that are gone")).Clicked() {
-				a.pruneWorktrees(project)
-			}
 		}
 		a.iconButton(c, "plus", t("新建工作树", "New Worktree"), func() {
 			st.worktreeName, st.worktreeBranch = "", ""
@@ -45,10 +40,7 @@ func (a *App) worktreesFace(c *ui.Context, project projects.Project, data *panel
 				t("工作树和分支需要这个目录在 git 仓库里。",
 					"Worktrees and branches need this folder to be a git repository."))
 		default:
-			a.worktreeGroup(c, project, data)
-			if st.worktreeTreeOpen {
-				a.worktreeRows(c, project, data)
-			}
+			a.worktreeRows(c, project, data)
 		}
 	})
 	a.dockStatusLine(c)
@@ -69,40 +61,6 @@ func (a *App) worktreesFace(c *ui.Context, project projects.Project, data *panel
 	a.removeWorktreeGroupDialog(c)
 }
 
-// worktreeGroup is the tree's root row: the checkout, its worktrees, and how
-// many of them there are.
-func (a *App) worktreeGroup(c *ui.Context, project projects.Project, data *panelData) {
-	p := a.palette
-	st := a.dockSt()
-	count := len(data.worktrees)
-	if count == 0 {
-		count = 1
-	}
-	row := ui.Row(c).Key("wt-group").Height(dockRowHeight).Padding(0, 6).Gap(6).
-		Radius(rowRadius).AlignItems(ui.Center)
-	if row.Hovered() {
-		row.Background(p.Hover)
-	}
-	row.Children(func() {
-		arrow := "chevron-right"
-		if st.worktreeTreeOpen {
-			arrow = "chevron-down"
-		}
-		if svg := Chrome(arrow); svg != nil {
-			ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
-		}
-		if svg := Chrome("stack"); svg != nil {
-			ui.Icon(c, svg).Size(14, 14).TextColor(p.Muted)
-		}
-		ui.Text(c, t("主工作区", "Main Workspace")).FontSize(12).TextColor(p.Ink)
-		ui.Spacer(c)
-		ui.Text(c, fmt.Sprintf(t("%d 个子项目", "%d sub-projects"), count)).FontSize(10).TextColor(p.Faint)
-	})
-	if row.Clicked() {
-		st.worktreeTreeOpen = !st.worktreeTreeOpen
-	}
-}
-
 // worktreeRows draws the project directory, then the worktrees of the project,
 // with the checkouts that share a group directory folded under one row.
 func (a *App) worktreeRows(c *ui.Context, project projects.Project, data *panelData) {
@@ -119,6 +77,9 @@ func (a *App) worktreeRows(c *ui.Context, project projects.Project, data *panelD
 		selected = filepath.Clean(project.Path)
 	}
 	root := filepath.Clean(project.Path)
+	// The repository root is the main workspace row already; listing it again
+	// would show the same checkout twice.
+	repoRoot := filepath.Clean(data.root)
 
 	// Group membership is the directory a checkout lives in, as the original
 	// reads it: two or more checkouts under one directory are one group.
@@ -130,7 +91,7 @@ func (a *App) worktreeRows(c *ui.Context, project projects.Project, data *panelD
 			continue
 		}
 		path := filepath.Clean(worktree.Path)
-		if path == root || seen[path] {
+		if path == root || (repoRoot != "" && path == repoRoot) || seen[path] {
 			continue
 		}
 		seen[path] = true
@@ -147,6 +108,24 @@ func (a *App) worktreeRows(c *ui.Context, project projects.Project, data *panelD
 		}
 	}
 	sort.Slice(singles, func(i, j int) bool { return singles[i] < singles[j] })
+
+	// A group is one branch checked out in several repositories. Checkouts that
+	// merely share a folder are flat rows, which is how the Swift app lists them.
+	for parent, paths := range grouped {
+		fold := len(paths) > 1 && branchAt[paths[0]] != ""
+		for _, path := range paths {
+			if branchAt[path] != branchAt[paths[0]] {
+				fold = false
+				break
+			}
+		}
+		if fold {
+			continue
+		}
+		singles = append(singles, paths...)
+		delete(grouped, parent)
+	}
+	sort.Strings(singles)
 
 	parents := make([]string, 0, len(grouped))
 	for parent := range grouped {
@@ -216,26 +195,21 @@ func (a *App) worktreeRow(c *ui.Context, project projects.Project, path, branch,
 	}
 	name := filepath.Base(path)
 	row.Children(func() {
-		if icon := FileIcon(path, true, false, p.Dark); icon != nil {
-			ui.Icon(c, icon).Size(14, 14).TextColor(p.Muted)
-		} else if svg := Chrome("folder"); svg != nil {
-			ui.Icon(c, svg).Size(14, 14).TextColor(p.Muted)
-		}
 		if isMain {
-			ui.Text(c, fmt.Sprintf(t("%s（主工作区）", "%s (main workspace)"), name)).
-				FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
-		} else {
-			ui.Text(c, name).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+			if svg := Chrome("folder"); svg != nil {
+				ui.Icon(c, svg).Size(14, 14).TextColor(p.Muted)
+			}
+			ui.Text(c, t("主工作区", "Main Workspace")).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1)
+			return
 		}
+		// A checkout reads as its branch first, then the folder that holds it.
 		if branch != "" {
 			if svg := Chrome("git-branch"); svg != nil {
-				ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
+				ui.Icon(c, svg).Size(11, 11).TextColor(p.Muted)
 			}
-			ui.Text(c, branch).FontSize(10).TextColor(p.Faint).MaxLines(1)
+			ui.Text(c, branch).FontSize(12).TextColor(p.Ink).MaxLines(1)
 		}
-		if current {
-			ui.Text(c, t("当前", "current")).FontSize(9).TextColor(p.Green)
-		}
+		ui.Text(c, name).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
 	})
 	if row.Clicked() {
 		a.activeWorkspace = path
@@ -244,6 +218,9 @@ func (a *App) worktreeRow(c *ui.Context, project projects.Project, path, branch,
 		row.PopoverMenu(func(m *ui.Menu) {
 			if m.Item(t("删除工作树…", "Delete Worktree…")).Chosen() {
 				a.askRemoveWorktree(project, path)
+			}
+			if m.Item(t("分支…", "Branches…")).Chosen() {
+				a.dockSt().branchesOpen = true
 			}
 		})
 	}

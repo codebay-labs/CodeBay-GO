@@ -408,3 +408,70 @@ func (a *App) fetchBranches(project projects.Project) {
 			return writer.FetchAll(ctx, root)
 		}, nil)
 }
+
+// branchesDialog is the branch panel as a sheet, opened from a checkout's menu,
+// which is how the Swift app reaches it.
+func (a *App) branchesDialog(c *ui.Context) {
+	st := a.dockSt()
+	if !st.branchesOpen {
+		return
+	}
+	p := a.palette
+	ui.Modal(c, &st.branchesOpen, func() {
+		dialog := ui.Column(c).Width(branchDialogWidth).Height(branchDialogHeight).
+			Padding(16).Gap(10).Radius(panelRadius).Background(p.Surface).Border(1, p.Hairline)
+		dialog.Children(func() {
+			project, ok := a.project(a.activeProject)
+			if !ok {
+				ui.Text(c, t("先添加一个项目。", "Add a project first.")).FontSize(12).TextColor(p.Muted)
+				return
+			}
+			a.ensurePanels(project)
+			data := a.panelsFor(project.ID)
+			panel := a.ensureBranches(project, data.root)
+			locals := localBranches(panel.branches)
+			ui.Row(c).Height(dockRowHeight).AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Text(c, t("分支", "Branches")).FontSize(14).Bold().TextColor(p.Ink).Grow(1)
+				ui.Text(c, fmt.Sprintf(t("%d 个", "%d"), len(locals))).FontSize(11).TextColor(p.Faint)
+			})
+			ui.Scroll(c).Grow(1).Gap(1).Children(func() {
+				switch {
+				case data.loading || (data.root != "" && panel.loading):
+					ui.Text(c, t("读取中…", "Loading…")).FontSize(11).TextColor(p.Faint).Padding(6)
+				case data.root == "":
+					a.dockEmpty(c, t("不是 git 仓库。", "Not a git repository."),
+						t("分支和检出需要这个目录在 git 仓库里。", "Branches and checkouts need this directory to be a git repository."))
+				case panel.err != "":
+					ui.Text(c, t("读取分支失败。", "Could not read the branches.")).FontSize(11).TextColor(p.Red).Padding(6)
+				case len(locals) == 0:
+					a.dockEmpty(c, t("还没有分支。", "No branches yet."), t("新建分支会从当前 HEAD 开始。", "A new branch starts at the current HEAD."))
+				default:
+					for _, branch := range locals {
+						a.branchRow(c, project, branch, data)
+					}
+				}
+			})
+			ui.Row(c).Gap(4).Children(func() {
+				disabled := data.root == ""
+				if ui.Button(c, t("新建分支", "New Branch")).FontSize(10).Grow(1).MinWidth(0).Disabled(disabled).Clicked() {
+					st.branchName = ""
+					st.branchOpen = true
+				}
+				if ui.Button(c, t("快进 main", "Fast-forward main")).FontSize(10).Grow(1).MinWidth(0).Disabled(disabled).Clicked() {
+					a.fastForwardMain(project)
+				}
+				if ui.Button(c, "Fetch").FontSize(10).Grow(1).MinWidth(0).Disabled(disabled).Clicked() {
+					a.fetchBranches(project)
+				}
+				if ui.Button(c, t("关闭", "Close")).FontSize(10).Clicked() {
+					st.branchesOpen = false
+				}
+			})
+		})
+	})
+}
+
+const (
+	branchDialogWidth  float32 = 520
+	branchDialogHeight float32 = 460
+)

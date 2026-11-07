@@ -1335,7 +1335,7 @@ func (a *App) View(c *ui.Context) {
 		a.paletteOpen = !a.paletteOpen
 		a.paletteIndex = 0
 	}
-	ui.Row(c).Fill().Background(a.palette.Canvas).AlignItems(ui.Stretch).Children(func() {
+	ui.Row(c).Fill().Background(a.windowGround()).AlignItems(ui.Stretch).Children(func() {
 		// The rail is the window ground, not a card: it runs edge to edge and is
 		// closed by a hairline, as the Swift app draws it.
 		if !a.railCollapsed {
@@ -1368,7 +1368,7 @@ func (a *App) View(c *ui.Context) {
 				// read as a border on the rail. This child paints the window's ground
 				// over that seam — inside the card, so a modal's scrim still dims it.
 				ui.Box(c).Absolute().Left(-0.5).Top(0).Bottom(0).Width(0.5).
-					Background(a.palette.Canvas)
+					Background(a.windowGround())
 				a.terminalView(c)
 			})
 			if !a.dockCollapsed {

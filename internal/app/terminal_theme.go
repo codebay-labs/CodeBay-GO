@@ -137,3 +137,23 @@ func (a *App) applyTerminalTheme() {
 		floating.view.Term().SetTheme(options.Theme, options.DarkTheme)
 	}
 }
+
+// windowGround is the desk under the cards, derived from the column's ground:
+// a light card sits on a slightly darker desk and a dark one on a slightly
+// lighter desk, so the two never land on the same colour whatever theme is on.
+func (a *App) windowGround() ui.Color {
+	ground := a.terminalGround()
+	luminance := 0.2126*float32(ground.R) + 0.7152*float32(ground.G) + 0.0722*float32(ground.B)
+	if luminance > 128 {
+		return mixColor(ground, ui.RGB(0x00, 0x00, 0x00), 0.05)
+	}
+	return mixColor(ground, ui.RGB(0xFF, 0xFF, 0xFF), 0.10)
+}
+
+// mixColor blends other into base by amount, 0 for base and 1 for other.
+func mixColor(base, other ui.Color, amount float32) ui.Color {
+	mix := func(from, to uint8) uint8 {
+		return uint8(float32(from) + (float32(to)-float32(from))*amount + 0.5)
+	}
+	return ui.RGB(mix(base.R, other.R), mix(base.G, other.G), mix(base.B, other.B))
+}

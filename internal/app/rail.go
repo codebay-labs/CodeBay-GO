@@ -29,7 +29,7 @@ func (a *App) card(e ui.Element, fill ui.Color) ui.Element {
 // railCard is the left card: the project rail with its actions and footer.
 func (a *App) railCard(c *ui.Context) {
 	p := a.palette
-	ui.Column(c).Width(a.railWidth).Shrink(0).Background(p.Canvas).Children(func() {
+	ui.Column(c).Width(a.railWidth).Shrink(0).Background(a.windowGround()).Children(func() {
 		ui.Box(c).Height(railTopInset)
 		a.railLightsRow(c)
 		a.railNavigation(c)

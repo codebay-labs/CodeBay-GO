@@ -1157,3 +1157,10 @@ Swift 用的是打包资产 `Assets.xcassets/menubarIcon.imageset`（18/36/54 �
 - 切换亮/暗外观后调用（`toggleAppearance`），主题跟着外观切换
 
 验证：`TestTerminalThemeFollowsTheSetting`（设置里选 `acrylic-dark` 后 `terminalOptions().Theme.Background` 为 `202020`；无运行终端时 `applyTerminalTheme` 安全空转）。
+### 52.2 字体族芯片压住下面的横线（本轮，用户反馈）
+
+字体族那一行下面还有一排可选字体的芯片，芯片行与下一行的分隔线之间没有留白，看起来像横线压在了芯片上。
+
+改法：芯片行之后补 10pt 的空白（`ui.Box(c).Height(10)`），与 `settingsRow` 的 `PaddingY(9)` 相当。
+
+> 无头渲染只能画设置窗口的可视区域（720×640），字体族一行在主题卡片下方，需滚动才可见，这一处靠布局改动保证，请实机确认。

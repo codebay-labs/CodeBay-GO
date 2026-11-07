@@ -706,6 +706,8 @@ func (a *App) settingsFontRow(c *ui.Context, writeErr *string) {
 			}
 		})
 	choices := append([]string{""}, matchingMonoFamilies(current)...)
+	// The chips sit under the row, so they carry their own air: against the next
+	// row's hairline they would otherwise touch it.
 	for start := 0; start < len(choices); start += 3 {
 		ui.Row(c).Gap(6).Padding(0, 14).Children(func() {
 			for i := start; i < start+3 && i < len(choices); i++ {
@@ -713,6 +715,7 @@ func (a *App) settingsFontRow(c *ui.Context, writeErr *string) {
 			}
 		})
 	}
+	ui.Box(c).Height(10)
 }
 
 // settingsFontChip is one family in that list: the design stack when name is

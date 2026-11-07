@@ -848,3 +848,25 @@ Swift 的做法是一个面：`ProjectFilesPanel.searchField` —— `theme.chip
 - 输入框背景设为同色、描边设为同色（等于隐形），放大镜 11pt 在框内
 - 有内容时右侧出现清空按钮（×）
 - 底部留 7pt，与 Swift 的 `padding(.bottom, 7)` 一致
+
+## 40. Agent 图标颜色（本轮，用户反馈）
+
+两边的取色依据根本不同：
+
+- **Swift**：`AgentKind.accent` 给每个 Agent 一套 `AgentAccent{base, soft, deep}`，且 `markStyle` 区分 `.color`（品牌原色画）/`.tile`（整块彩色）/`.tinted`（强调色染）。Claude / Codex / DeepSeek / Pi 是 `.color`，OMP 是 `.tile`，只有 OpenCode 是染的。
+- **GO 之前**：把六个图标统统用**界面调色板的语义色**染色（Claude=Amber、Codex=Ink、OpenCode=Cyan、DeepSeek=Brand、OMP=Purple、Pi=Green）——这些颜色和品牌无关，所以看起来完全对不上。
+
+已改为 Swift 的 `AgentAccent.base` 值：
+
+| Agent | 颜色 |
+|---|---|
+| Claude Code | `D97757` |
+| Codex | `10A37F` |
+| OpenCode | `18181B`（暗色窗口用 `E4E4E7`，否则近黑看不见） |
+| DeepSeek | `4D6BFE` |
+| OMP | `F59E0B` |
+| Pi | `F09082` |
+
+验证：`TestAgentMarkColours` 逐项断言六个值，并断言 OpenCode 在暗色下不再是近黑。
+
+仍存的差异：GO 的 Agent SVG 是**单色路径**，只能染一个颜色；Swift 的品牌图是多色原图（Claude 的橙、Pi 的多色），所以 GO 是「用品牌主色染的单色标」，观感比之前接近，但还到不了多色。要完全一致需要把品牌资产换成多色 SVG 并取消染色。

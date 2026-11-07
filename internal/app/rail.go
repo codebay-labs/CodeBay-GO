@@ -414,20 +414,26 @@ func (a *App) railFooter(c *ui.Context) {
 	a.projectDialogs(c)
 }
 
+// agentColor is the colour an agent's mark wears, from the Swift app's AgentAccent
+// table: the brand hues its vendored marks are drawn in, not the chrome's palette.
 func agentColor(p Palette, kind agentsession.AgentKind) ui.Color {
 	switch strings.ToLower(string(kind)) {
 	case "claudecode", "claude":
-		return p.Amber
+		return hex(0xD97757)
 	case "codex":
-		return p.Ink
+		return hex(0x10A37F)
 	case "opencode":
-		return p.Cyan
+		// Near black in the brand art; the dark window needs the light end of it.
+		if p.Dark {
+			return hex(0xE4E4E7)
+		}
+		return hex(0x18181B)
 	case "deepseek":
-		return p.Brand
+		return hex(0x4D6BFE)
 	case "omp":
-		return p.Purple
+		return hex(0xF59E0B)
 	case "pi":
-		return p.Green
+		return hex(0xF09082)
 	}
 	return p.Muted
 }

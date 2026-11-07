@@ -432,7 +432,9 @@ func (a *App) floatingView(c *ui.Context) {
 	panel.Children(func() {
 		a.floatingBar(c, model)
 		ui.Box(c).Height(1).Background(p.Separator)
-		ui.Row(c).Grow(1).MinHeight(0).Children(func() {
+		// Stretch, or the terminal gets its content's height and the grid ends up
+		// one row tall.
+		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 			a.floatingBody(c, model)
 			if model.drawerOpen {
 				a.floatingDrawer(c, model)

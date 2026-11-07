@@ -119,6 +119,11 @@ func AgentMark(c *ui.Context, kind string, size float32, color ui.Color) ui.Elem
 		// and the one that ships currentColor (opencode) takes the accent.
 		return ui.Image(c, svg).Size(size, size).TextColor(color)
 	}
+	// A session with no agent — a plain shell — wears the terminal glyph: a box
+	// of one colour says nothing in a tab.
+	if svg := Chrome("terminal"); svg != nil {
+		return ui.Icon(c, svg).Size(size, size).TextColor(color)
+	}
 	return ui.Box(c).Width(size).Height(size).Radius(size / 4).Background(color)
 }
 

@@ -137,8 +137,11 @@ type App struct {
 	agentPickerOpen bool
 	// customEdit is the custom agent whose editor page is open; newCustom marks
 	// a definition that is not saved yet.
-	customEdit   *customAgent
-	newCustom    bool
+	customEdit *customAgent
+	newCustom  bool
+	// addAgentOpen shows the Add Agent page, and addAgentTab picks its section.
+	addAgentOpen bool
+	addAgentTab  int
 	preview      files.Text
 	previewErr   string
 	previewImage ui.ImageSource

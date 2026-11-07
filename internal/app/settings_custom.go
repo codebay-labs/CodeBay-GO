@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/codebay-labs/codebay-go/internal/agentadapters"
 	"github.com/codebay-labs/codebay-go/internal/ai"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 )
@@ -528,6 +529,28 @@ func (a *App) settingsCustomAgentEditor(c *ui.Context, writeErr *string) {
 			a.customAgentField(c, writeErr, t("说明", "Description"), t("显示在名字下面，可留空", "Shown under the name. Optional."), t("可选", "Optional"), &agent.Summary, &dirty.Summary)
 			a.customAgentField(c, writeErr, t("强调色", "Colour"), t("图标底色与首字母的颜色，十六进制", "The chip's tint and the initial's colour, in hex"), "3B82F6", &agent.AccentHex, &dirty.AccentHex)
 			a.customAgentField(c, writeErr, t("官网", "Website"), t("可留空", "Optional"), "https://", &agent.HomepageURL, &dirty.HomepageURL)
+			a.settingsRow(c, t("图标", "Symbol"), t("列表与选择器里显示哪一个", "The glyph the list and pickers show"), func() {
+				ui.Row(c).Gap(6).Children(func() {
+					for _, name := range markSymbols {
+						mark := ui.Row(c).Width(24).Height(24).Radius(6).AlignItems(ui.Center).Justify(ui.Center).
+							Label(name)
+						switch {
+						case agent.SymbolName == name:
+							mark.Background(hexaAlpha(agent.accentOf(), 0.18))
+						case mark.Hovered():
+							mark.Background(p.Hover)
+						}
+						mark.Children(func() {
+							if svg := Chrome(name); svg != nil {
+								ui.Icon(c, svg).Size(14, 14).TextColor(p.Ink)
+							}
+						})
+						if mark.Clicked() {
+							dirty.SymbolName = name
+						}
+					}
+				})
+			})
 		})
 		a.settingsSectionTitle(c, t("启动", "Launch"))
 		a.settingsGroup(c, func() {
@@ -548,9 +571,42 @@ func (a *App) settingsCustomAgentEditor(c *ui.Context, writeErr *string) {
 		})
 		a.settingsSectionTitle(c, t("会话", "Sessions"))
 		a.settingsGroup(c, func() {
-			a.customAgentField(c, writeErr, t("会话目录", "Sessions directory"), t("留空则不扫描", "Empty means no scanning"),
+			a.settingsRow(c, t("布局", "Layout"), t("每个项目一个目录，还是全部共用一个", "A directory per project, or one shared by all"), func() {
+				label := t("每个项目一个目录", "One directory per project")
+				if agent.Scope == string(agentadapters.ScopeShared) {
+					label = t("共享", "Shared")
+				}
+				a.settingsValueMenu(c, label, []settingsChoice{
+					{t("每个项目一个目录", "One directory per project"), string(agentadapters.ScopePerProject)},
+					{t("共享", "Shared"), string(agentadapters.ScopeShared)},
+				}, func(value string) { dirty.Scope = value })
+			})
+			a.customAgentField(c, writeErr, t("会话目录", "Sessions directory"), t("留空则不扫描；支持 {project-path} 等占位符", "Empty means no scanning; {project-path} and friends work here"),
 				"~/.aider/sessions", &agent.SessionsDirectory, &dirty.SessionsDirectory)
+			watch := strings.Join(agent.WatchDirectories, ", ")
+			a.settingsRow(c, t("监视目录", "Watch directories"), t("逗号分隔；这些目录只用来触发扫描", "Comma separated; these only trigger a rescan"), func() {
+				if ui.TextInput(c, &watch).Placeholder("~/.aider/index").Width(220).Changed() {
+					dirty.WatchDirectories = splitCommas(watch)
+				}
+			})
 		})
+		if store, ok := agent.sqliteStore(); ok {
+			a.settingsSectionTitle(c, t("会话数据库", "Sessions Database"))
+			a.settingsGroup(c, func() {
+				a.settingsReadOnlyRow(c, t("数据库", "Database"), store.Database)
+				a.settingsReadOnlyRow(c, t("表", "Table"), store.Table)
+				a.settingsReadOnlyRow(c, t("ID 列", "Id column"), store.IDColumn)
+				if store.TitleColumn != "" {
+					a.settingsReadOnlyRow(c, t("标题列", "Title column"), store.TitleColumn)
+				}
+				if store.TimeColumn != "" {
+					a.settingsReadOnlyRow(c, t("时间列", "Time column"), store.TimeColumn)
+				}
+				if store.ProjectColumn != "" {
+					a.settingsReadOnlyRow(c, t("项目列", "Project column"), store.ProjectColumn)
+				}
+			})
+		}
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			if !a.newCustom {
 				if ui.Button(c, t("移除", "Remove")).FontSize(11).Clicked() {
@@ -609,4 +665,153 @@ func (a *App) OpenCustomAgentEditorForRender(id string, isNew bool) {
 		a.customEdit = &existing
 	}
 	a.newCustom = isNew
+}
+
+// markSymbols are the glyphs a custom agent may wear, from the app's own set.
+var markSymbols = []string{"terminal", "sparkles", "cpu", "wrench", "list", "panels", "stack", "search", "gear", "folder"}
+
+// splitCommas turns a comma-separated field into a list.
+func splitCommas(text string) []string {
+	var out []string
+	for _, part := range strings.Split(text, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+// customSQLite is the storage a definition's plugin declared: the names describe
+// somebody else's schema, so this reads them rather than editing them.
+type customSQLite struct {
+	Database      string `json:"database"`
+	Table         string `json:"table"`
+	IDColumn      string `json:"idColumn"`
+	TitleColumn   string `json:"titleColumn"`
+	TimeColumn    string `json:"timeColumn"`
+	ProjectColumn string `json:"projectColumn"`
+	ProjectMatch  string `json:"projectMatch"`
+}
+
+// sqliteStore reads a definition's database block, when it has one.
+func (d customAgent) sqliteStore() (customSQLite, bool) {
+	if len(d.SQLite) == 0 || string(d.SQLite) == "null" {
+		return customSQLite{}, false
+	}
+	var store customSQLite
+	if err := json.Unmarshal(d.SQLite, &store); err != nil || store.Database == "" {
+		return customSQLite{}, false
+	}
+	return store, true
+}
+
+// settingsReadOnlyRow is a row that shows a value the page does not edit.
+func (a *App) settingsReadOnlyRow(c *ui.Context, label, value string) {
+	p := a.palette
+	ui.Row(c).MinHeight(36).Padding(8, 14).Gap(12).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, label).FontSize(12).TextColor(p.Ink).Grow(1)
+		ui.Text(c, value).FontSize(11).TextColor(p.Muted).MaxLines(1).Ellipsis("…")
+	})
+}
+
+// settingsAddAgentPage is the second level the Add Agent button opens: the
+// agents the app already drives, the custom one being described, and a plugin
+// somebody else wrote, as the Swift page offers them.
+func (a *App) settingsAddAgentPage(c *ui.Context, writeErr *string) {
+	p := a.palette
+	tabs := []string{t("官方", "Official"), t("自定义", "Custom"), t("插件", "From Plugin")}
+	ui.Column(c).Gap(10).Children(func() {
+		ui.Row(c).Height(30).Gap(8).AlignItems(ui.Center).Children(func() {
+			if ui.Button(c, t("‹ Agent", "‹ Agents")).FontSize(12).Clicked() {
+				a.addAgentOpen = false
+			}
+			ui.Spacer(c)
+		})
+		ui.Column(c).Gap(2).Children(func() {
+			ui.Text(c, t("添加 Agent", "Add Agent")).FontSize(22).Bold().TextColor(p.Ink)
+			ui.Text(c, t("选一个已经支持的，描述一个新的，或者装一个别人写好的插件。",
+				"Pick one CodeBay already drives, describe a new one, or install a plugin somebody wrote.")).
+				FontSize(12.5).TextColor(p.Muted)
+		})
+		ui.Row(c).Gap(6).Children(func() {
+			for i, label := range tabs {
+				index := i
+				chip := ui.Row(c).Height(26).Padding(0, 10).Radius(rowRadius).AlignItems(ui.Center)
+				switch {
+				case index == a.addAgentTab:
+					chip.Background(p.Chip)
+				case chip.Hovered():
+					chip.Background(p.Hover)
+				}
+				chip.Children(func() {
+					ui.Text(c, label).FontSize(11.5).TextColor(p.Ink)
+				})
+				if chip.Clicked() {
+					a.addAgentTab = index
+				}
+			}
+		})
+		switch a.addAgentTab {
+		case 0:
+			a.settingsAgentInstallStatus(c)
+		case 1:
+			a.settingsAddAgentCustom(c)
+		default:
+			a.settingsPluginSection(c)
+		}
+	})
+}
+
+// settingsAgentInstallStatus lists the built-in agents and what this machine has.
+func (a *App) settingsAgentInstallStatus(c *ui.Context) {
+	p := a.palette
+	installs := settingsAgentInstalls(a.settingsValues)
+	a.settingsGroup(c, func() {
+		for _, kind := range launch.BuiltinKinds() {
+			agent, err := launch.Builtin(kind)
+			if err != nil {
+				continue
+			}
+			path, installed := installs[string(kind)]
+			ui.Row(c).MinHeight(38).Padding(8, 14).Gap(10).AlignItems(ui.Center).Children(func() {
+				a.agentMarkChip(c, string(kind), 22)
+				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+					ui.Text(c, agent.Name).FontSize(12).TextColor(p.Ink)
+					detail := t("未找到该命令", "Command not found")
+					if installed {
+						detail = shorten(path)
+						if version := agentVersion(string(kind)); version != "" {
+							detail = version + " · " + detail
+						}
+					}
+					ui.Text(c, detail).FontSize(10).TextColor(p.Faint).MaxLines(1).Ellipsis("…")
+				})
+			})
+		}
+	})
+}
+
+// settingsAddAgentCustom is the custom section: one line of explanation and the
+// button that opens the editor.
+func (a *App) settingsAddAgentCustom(c *ui.Context) {
+	p := a.palette
+	a.settingsGroup(c, func() {
+		ui.Column(c).Padding(12, 14).Gap(8).Children(func() {
+			ui.Text(c, t("自定义 Agent 添加后即为启用。", "A custom agent is switched on as soon as it is added.")).
+				FontSize(11).TextColor(p.Muted)
+			ui.Row(c).Children(func() {
+				if ui.Button(c, t("添加自定义 Agent", "Add Custom Agent")).FontSize(11).Clicked() {
+					draft := customAgent{AccentHex: "3B82F6"}
+					a.customEdit = &draft
+					a.newCustom = true
+				}
+			})
+		})
+	})
+}
+
+// OpenAddAgentPageForRender opens the Add Agent page at a section, for the renderer.
+func (a *App) OpenAddAgentPageForRender(tab int) {
+	a.addAgentOpen = true
+	a.addAgentTab = tab
 }

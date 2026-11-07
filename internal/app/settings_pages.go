@@ -219,6 +219,10 @@ func (a *App) settingsAgentsPage(c *ui.Context, writeErr *string) {
 		a.settingsCustomAgentEditor(c, writeErr)
 		return
 	}
+	if a.addAgentOpen {
+		a.settingsAddAgentPage(c, writeErr)
+		return
+	}
 	if a.agentDetail != "" {
 		a.settingsAgentDetailPage(c, writeErr)
 		return
@@ -269,9 +273,8 @@ func (a *App) settingsAgentsHeader(c *ui.Context, installs map[string]string) {
 				{t("未安装", "Missing"), "missing"},
 			}, func(value string) { a.agentFilter = value })
 			a.settingsChipButton2(c, t("添加 Agent", "Add Agent"), func() {
-				draft := customAgent{AccentHex: "3B82F6"}
-				a.customEdit = &draft
-				a.newCustom = true
+				a.addAgentOpen = true
+				a.addAgentTab = 1
 			})
 		})
 	})
@@ -738,11 +741,15 @@ func (a *App) agentMarkChip(c *ui.Context, kind string, size float32) {
 	ui.Box(c).Width(size).Height(size).Radius(size * 0.28).Shrink(0).
 		Background(a.agentSoft(kind)).Center().Children(func() {
 		if id, ok := strings.CutPrefix(kind, "custom:"); ok {
-			// A definition has no vendored mark, so its initial stands in — the
-			// Swift editor's own placeholder.
 			tint := agentColor(p, agentsession.AgentKind(kind))
 			if definition, found := a.customAgentFor(id); found {
 				tint = definition.accentOf()
+				// A definition wears the glyph its editor chose, and its initial
+				// otherwise.
+				if svg := Chrome(definition.SymbolName); svg != nil {
+					ui.Icon(c, svg).Size(size*0.58, size*0.58).TextColor(tint)
+					return
+				}
 			}
 			ui.Text(c, firstRuneName(kind, a, id)).FontSize(size * 0.46).Bold().TextColor(tint)
 			return

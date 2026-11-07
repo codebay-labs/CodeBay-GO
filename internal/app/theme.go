@@ -122,6 +122,18 @@ func Dark() Palette {
 }
 
 // PaletteFor resolves an appearance preference against the system scheme.
+// onGround re-derives the fills that sit on content — chips, hover, the selected
+// row — from the ground they sit on: a fixed grey reads as a bright box once a
+// theme paints the card nearly black, and as a smudge on a light one.
+func (p Palette) onGround(ground ui.Color) Palette {
+	towards := p.Ink
+	p.Chip = mixColor(ground, towards, 0.10)
+	p.ChipHover = mixColor(ground, towards, 0.16)
+	p.Hover = mixColor(ground, towards, 0.06)
+	p.Selection = mixColor(ground, towards, 0.09)
+	return p
+}
+
 func PaletteFor(preference string, systemDark bool) Palette {
 	switch preference {
 	case "light":

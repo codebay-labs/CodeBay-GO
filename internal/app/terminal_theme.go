@@ -114,7 +114,7 @@ func (a *App) settingsThemeCard(c *ui.Context, id string, selected bool, path []
 // background, so a theme brings its ground with it, and the card's otherwise.
 func (a *App) terminalGround() ui.Color {
 	id := "light"
-	if a.palette.Dark {
+	if a.appearance == "dark" || (a.appearance != "light" && a.systemDark) {
 		id = "dark"
 	}
 	theme := terminalThemeFor(settingsString(a.settingsValues, "terminal", "themes", id), a.palette.Dark)
@@ -156,4 +156,9 @@ func mixColor(base, other ui.Color, amount float32) ui.Color {
 		return uint8(float32(from) + (float32(to)-float32(from))*amount + 0.5)
 	}
 	return ui.RGB(mix(base.R, other.R), mix(base.G, other.G), mix(base.B, other.B))
+}
+
+// groundPalette is the palette whose content fills sit on this build's ground.
+func (a *App) groundPalette() Palette {
+	return a.palette.onGround(a.terminalGround())
 }

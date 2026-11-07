@@ -498,7 +498,7 @@ func (a *App) reload() {
 			a.appearance = v
 		}
 	}
-	a.palette = PaletteFor(a.appearance, false)
+	a.palette = PaletteFor(a.appearance, false).onGround(a.terminalGround())
 	a.applyLanguage()
 
 	list, err := a.projectsStore.Load()
@@ -1312,7 +1312,7 @@ func (a *App) View(c *ui.Context) {
 	if a.appearance == "system" {
 		if dark := c.Theme().Dark; dark != a.systemDark {
 			a.systemDark = dark
-			a.palette = PaletteFor("system", dark)
+			a.palette = PaletteFor("system", dark).onGround(a.terminalGround())
 		}
 	}
 	c.SetTheme(a.palette.Theme())
@@ -1520,7 +1520,7 @@ func (a *App) saveSetting(path []string, value any) error {
 	a.settingsValues = doc.Values
 	if v, ok := doc.Values["appearance"].(string); ok && v != a.appearance {
 		a.appearance = v
-		a.palette = PaletteFor(v, a.systemDark)
+		a.palette = PaletteFor(v, a.systemDark).onGround(a.terminalGround())
 	}
 	a.applyLanguage()
 	return nil

@@ -157,15 +157,19 @@ func (a *App) railSectionHeader(c *ui.Context) {
 	ui.Box(c).Height(railSectionTop)
 	ui.Row(c).Height(railSectionHeight).Padding(0, 12).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, t("项目", "Projects")).FontSize(10).LetterSpacing(0.6).TextColor(p.Faint).Grow(1)
-		a.chromeButton(c, "folder-plus", 22, t("添加项目", "Add project"), false, func() { a.pickProject() })
-		more := a.chromeButton(c, "ellipsis", 22, t("更多", "More"), false, nil)
-		more.PopoverMenuButton(func(m *ui.Menu) {
-			if m.Item(t("重新扫描全部项目", "Rescan all projects")).Chosen() {
-				a.rescan()
-			}
-			if m.Item(t("添加项目…", "Add project…")).Chosen() {
-				a.pickProject()
-			}
+		ui.Row(c).Gap(2).Children(func() {
+			a.headerButton(c, "folder-plus", t("添加项目（⌘O）", "Add Project (⌘O)"), false, func() { a.pickProject() }, 18)
+			more := a.headerButton(c, "ellipsis", t("更多", "More"), false, nil, 14)
+			more.PopoverMenuButton(func(m *ui.Menu) {
+				// The list, not the window: the menu says what the order is by ticking it.
+				m.Item(t("排序方式", "Sort by")).Disabled(true)
+				for _, option := range projectSortOptions {
+					if m.Item(option.label).Radio(a.projectSort == option.id).Chosen() {
+						a.projectSort = option.id
+						a.applyProjectSort()
+					}
+				}
+			})
 		})
 	})
 	ui.Box(c).Height(railSectionBottom)
@@ -701,4 +705,69 @@ func (a *App) agentSoft(kind string) ui.Color {
 		}
 	}
 	return hexaAlpha(agentColor(a.palette, agentsession.AgentKind(kind)), 0.14)
+}
+
+// headerButton is a section header's control: a 24pt hit area with a 14pt glyph,
+// the size the Swift rail's header icons are drawn at.
+func (a *App) headerButton(c *ui.Context, name, label string, on bool, run func(), iconSize float32) ui.Element {
+	p := a.palette
+	button := ui.Row(c).Width(24).Height(24).Radius(7).Shrink(0).AlignItems(ui.Center).
+		Justify(ui.Center).Label(label)
+	switch {
+	case on:
+		button.Background(p.Chip)
+	case button.Hovered():
+		button.Background(p.Hover)
+	}
+	colour := p.Label
+	if on {
+		colour = p.Ink
+	}
+	button.Children(func() {
+		if svg := Chrome(name); svg != nil {
+			ui.Icon(c, svg).Size(iconSize, iconSize).TextColor(colour)
+		}
+	})
+	if button.Clicked() && run != nil {
+		run()
+	}
+	return button
+}
+
+// applyProjectSort orders the rail's projects by the chosen key.
+func (a *App) applyProjectSort() {
+	lastOpened := func(project projects.Project) time.Time {
+		if project.LastOpenedAt != nil {
+			return *project.LastOpenedAt
+		}
+		return project.CreatedAt
+	}
+	live := map[string]int{}
+	for _, tab := range a.runs.List() {
+		live[tab.ProjectID]++
+	}
+	sort.SliceStable(a.projectList, func(i, j int) bool {
+		left, right := a.projectList[i], a.projectList[j]
+		switch a.projectSort {
+		case "recent":
+			return lastOpened(left).After(lastOpened(right))
+		case "active":
+			if live[left.ID] != live[right.ID] {
+				return live[left.ID] > live[right.ID]
+			}
+			return strings.ToLower(left.Name) < strings.ToLower(right.Name)
+		default:
+			return strings.ToLower(left.Name) < strings.ToLower(right.Name)
+		}
+	})
+}
+
+// projectSortOptions are the rail's orders, as the Swift header's menu lists them.
+var projectSortOptions = []struct {
+	id    string
+	label string
+}{
+	{"name", t("按名称", "By name")},
+	{"recent", t("按最近使用", "By recency")},
+	{"active", t("按活跃度", "By activity")},
 }

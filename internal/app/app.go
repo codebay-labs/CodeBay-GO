@@ -135,6 +135,8 @@ type App struct {
 	agentDetail string
 	// agentPickerOpen drives the composer's own agent list, which carries the marks.
 	agentPickerOpen bool
+	// projectSort orders the rail: "name", "recent" or "active".
+	projectSort string
 	// customEdit is the custom agent whose editor page is open; newCustom marks
 	// a definition that is not saved yet.
 	customEdit *customAgent
@@ -219,6 +221,7 @@ func New() *App {
 		railWidth:     railWidth,
 		dockWidth:     dockWidth,
 		dockFace:      0,
+		projectSort:   "name",
 		panels:        map[string]*panelData{},
 		settingsStore: settings.Open(settings.DefaultPath()),
 		projectsStore: projects.Open(paths.ProjectsFile()),
@@ -506,6 +509,7 @@ func (a *App) reload() {
 		return strings.ToLower(list[i].Name) < strings.ToLower(list[j].Name)
 	})
 	a.projectList = list
+	a.applyProjectSort()
 
 	if a.index == nil {
 		store, err := indexdb.Open(paths.SessionIndex())

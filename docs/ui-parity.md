@@ -1081,3 +1081,23 @@ Swift 是三节（`official / custom / plugin`）的二级页。GO 之前点「�
 - `settings_state.go` 里的按键名称表（菜单快捷键）
 
 测试影响：`TestBranchMeta` 的漂移用例改为「不产生文本」（由图标绘制），`TestDockFacesSmoke` 的断言改为检查两个计数与按钮文案。
+## 51. 菜单栏（托盘）与 Swift 对齐（本轮，用户反馈）
+
+对照 Swift 的 `DaemonMenuBarController` + `TrayMenu` + `TraySessionRow`：
+
+| 项 | Swift | GO 之前 | 现在 |
+|---|---|---|---|
+| 顺序 | 会话 → 结束全部 → 分隔 → 打开 / 退出 | 显示窗口 / 悬浮窗 / 热键 → 分隔 → 会话 → 全部结束并退出 | 同 Swift |
+| 会话区标题 | `会话 · N` | `会话列表 · N` | 同 Swift |
+| 空态 | 置灰「没有活动的会话」 | 「没有打开的会话」 | 同 Swift |
+| 会话行 | 图标 + 标题，悬停显示完整标题与路径，子菜单「打开 / 停止」 | 单选行、只有标题、点击切换 | 同 Swift（含 agent 图标、tooltip、子菜单） |
+| 超过 8 个会话 | 「更多会话…」 | 无上限全列 | 同 Swift（8 行 + 更多会话…） |
+| 结束全部 | 「结束全部会话…」，无会话时置灰 | 「全部结束并退出」直接退出 | 同 Swift，并加了确认框 |
+| 打开 / 退出 | `Open`（⌘O）/ `Quit`（⌘Q） | 只有「显示窗口」 | 同 Swift，含快捷键 |
+| 悬浮窗项 | 没有（由热键呼出） | 有「显示悬浮窗」与热键提示 | 已移除 |
+
+实现要点：
+
+- 会话行的图标是**运行时把 agent 的 SVG 画成 32×32 PNG** 再交给 `mygo.NewMenuIcon`（菜单项只收 PNG），每种 Agent 缓存一次；`TestTrayAgentIconRenders` 覆盖六个内置 Agent
+- 子菜单「停止」走 `stopTab`（关闭该标签），「结束全部会话…」走 `confirmStopAll`（确认后逐个关闭）
+- `TestTrayMenuTemplate` / `TestTrayMenuHasNoFloatingRow` 覆盖新结构与「托盘不再有悬浮窗项」

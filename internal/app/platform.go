@@ -9,11 +9,14 @@ import (
 	"image/png"
 	"log"
 	"net/url"
+	"os"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/attention"
 )
@@ -58,12 +61,11 @@ type menuActions struct {
 
 // trayActions are the handlers of the tray menu.
 type trayActions struct {
-	showWindow     func()
-	selectTab      func(id string)
-	toggleFloating func()
-	floatingLabel  string
-	floatingNote   string
-	quit           func()
+	showWindow func()
+	selectTab  func(id string)
+	stopTab    func(id string)
+	stopAll    func()
+	quit       func()
 }
 
 // SetupPlatform installs the menu bar, the tray and close-to-tray. Call it
@@ -255,9 +257,11 @@ func click(fn func()) func(*mygo.MenuItem, *mygo.Window) {
 
 // trayTab is one row of the tray's session list.
 type trayTab struct {
-	id     string
-	label  string
-	active bool
+	id      string
+	label   string
+	active  bool
+	agent   string
+	tooltip string
 }
 
 func (a *App) installTray() {
@@ -279,20 +283,17 @@ func (a *App) installTray() {
 }
 
 func (a *App) trayMenu(tabs []*Tab) []*mygo.MenuItem {
-	label := t("显示悬浮窗", "Show Panel")
-	if a.floatingOpen {
-		label = t("隐藏悬浮窗", "Hide Panel")
-	}
 	return trayMenuTemplate(trayTabs(tabs, a.activeTab), trayActions{
 		showWindow: a.showWindow,
 		selectTab: func(id string) {
 			a.activeTab = id
 			a.showWindow()
 		},
-		toggleFloating: a.toggleFloating,
-		floatingLabel:  label,
-		floatingNote:   a.floatingTrayNote(),
-		quit:           a.QuitEnding,
+		stopTab: a.stopTab,
+		stopAll: func() {
+			a.confirmStopAll()
+		},
+		quit: a.QuitEnding,
 	})
 }
 
@@ -300,48 +301,88 @@ func (a *App) trayMenu(tabs []*Tab) []*mygo.MenuItem {
 func trayTabs(tabs []*Tab, activeID string) []trayTab {
 	rows := make([]trayTab, 0, len(tabs))
 	for _, tab := range tabs {
-		rows = append(rows, trayTab{id: tab.ID, label: trayLabel(tab), active: tab.ID == activeID})
+		rows = append(rows, trayTab{
+			id:      tab.ID,
+			label:   trayLabel(tab),
+			active:  tab.ID == activeID,
+			agent:   tab.AgentKind,
+			tooltip: trayTooltip(tab),
+		})
 	}
 	return rows
 }
 
-// trayMenuTemplate builds the tray menu; nil handlers leave items inert.
+// trayMenuTooMany is how many session rows the tray lists before offering the
+// window instead, as the Swift tray's maxVisibleSessions does.
+const trayMenuTooMany = 8
+
+// trayMenuTemplate builds the tray menu in the Swift app's order: the sessions
+// first, then the one action that ends them, then the window and quit.
 func trayMenuTemplate(tabs []trayTab, act trayActions) []*mygo.MenuItem {
-	items := []*mygo.MenuItem{
-		{Label: t("显示窗口", "Show Window"), Click: click(act.showWindow)},
-	}
-	if act.toggleFloating != nil {
-		label := act.floatingLabel
-		if label == "" {
-			label = t("显示悬浮窗", "Show Panel")
-		}
-		items = append(items, &mygo.MenuItem{Label: label, Click: click(act.toggleFloating)})
-		if act.floatingNote != "" {
-			items = append(items, &mygo.MenuItem{Label: act.floatingNote, Disabled: true})
-		}
-	}
-	items = append(items, mygo.Separator())
+	var items []*mygo.MenuItem
 	if len(tabs) == 0 {
-		items = append(items, &mygo.MenuItem{Label: t("没有打开的会话", "No open sessions"), Disabled: true})
+		items = append(items, &mygo.MenuItem{Label: t("没有活动的会话", "No Active Sessions"), Disabled: true})
 	} else {
-		items = append(items, &mygo.MenuItem{Label: fmt.Sprintf(t("会话列表 · %d", "Sessions · %d"), len(tabs)), Disabled: true})
-		for _, tab := range tabs {
-			id := tab.id
+		items = append(items, &mygo.MenuItem{
+			Label: fmt.Sprintf(t("会话 · %d", "Sessions · %d"), len(tabs)), Disabled: true,
+		})
+		visible := tabs
+		if len(visible) > trayMenuTooMany {
+			visible = visible[:trayMenuTooMany]
+		}
+		for _, tab := range visible {
+			items = append(items, traySessionItem(tab, act))
+		}
+		if len(tabs) > trayMenuTooMany {
 			items = append(items, &mygo.MenuItem{
-				ID:      id,
-				Label:   tab.label,
-				Type:    mygo.MenuItemRadio,
-				Checked: tab.active,
-				Click: func(*mygo.MenuItem, *mygo.Window) {
-					if act.selectTab != nil {
-						act.selectTab(id)
-					}
-				},
+				Label: t("更多会话…", "More Sessions…"), Click: click(act.showWindow),
 			})
 		}
 	}
-	return append(items, mygo.Separator(),
-		&mygo.MenuItem{Label: t("全部结束并退出", "End Everything and Quit"), Click: click(act.quit)})
+	stopAll := &mygo.MenuItem{Label: t("结束全部会话…", "Stop All Sessions…"), Click: click(act.stopAll)}
+	stopAll.Disabled = len(tabs) == 0
+	items = append(items, stopAll, mygo.Separator())
+	items = append(items,
+		&mygo.MenuItem{
+			Label: t("打开", "Open"), Accelerator: "CmdOrCtrl+O", Click: click(act.showWindow),
+		},
+		&mygo.MenuItem{
+			Label: t("退出", "Quit"), Accelerator: "CmdOrCtrl+Q", Click: click(act.quit),
+		})
+	return items
+}
+
+// traySessionItem is one session's row: its mark, its title, its path in the
+// tooltip, and the open/stop pair in its submenu.
+func traySessionItem(tab trayTab, act trayActions) *mygo.MenuItem {
+	id := tab.id
+	item := &mygo.MenuItem{
+		ID:      id,
+		Label:   tab.label,
+		ToolTip: tab.tooltip,
+		Icon:    trayAgentIcon(tab.agent),
+		Type:    mygo.MenuItemRadio,
+		Checked: tab.active,
+		Click: func(*mygo.MenuItem, *mygo.Window) {
+			if act.selectTab != nil {
+				act.selectTab(id)
+			}
+		},
+		Submenu: []*mygo.MenuItem{
+			{Label: t("打开", "Open"), Click: func(*mygo.MenuItem, *mygo.Window) {
+				if act.selectTab != nil {
+					act.selectTab(id)
+				}
+			}},
+			mygo.Separator(),
+			{Label: t("停止", "Stop"), Click: func(*mygo.MenuItem, *mygo.Window) {
+				if act.stopTab != nil {
+					act.stopTab(id)
+				}
+			}},
+		},
+	}
+	return item
 }
 
 // trayLabel is a tab's tray row: its title, or its agent, marked when it
@@ -567,4 +608,88 @@ func trayIconPNG() []byte {
 		return nil
 	}
 	return buf.Bytes()
+}
+
+// stopTab ends one session, as the tray row's Stop does: the tab closes and the
+// agent it was running goes with it.
+func (a *App) stopTab(id string) {
+	if tab := a.runs.Get(id); tab != nil {
+		a.closeTab(id)
+	}
+}
+
+// confirmStopAll ends every session, asking first: running agents are terminated
+// and unsaved output is lost.
+func (a *App) confirmStopAll() {
+	tabs := a.runs.List()
+	if len(tabs) == 0 {
+		return
+	}
+	result, _ := mygo.Dialog.Message(mygo.MessageOptions{
+		Type:          mygo.MessageWarning,
+		Title:         t("结束全部会话？", "Stop All Sessions?"),
+		Message:       t("正在运行的 Agent 会被终止，未保存的输出会丢失。", "Running agents will be terminated; unsaved output may be lost."),
+		Buttons:       []string{t("结束全部会话", "Stop All Sessions"), t("取消", "Cancel")},
+		DefaultButton: 1,
+		CancelButton:  1,
+	})
+	if result.Button != 0 {
+		return
+	}
+	ids := make([]string, 0, len(tabs))
+	for _, tab := range tabs {
+		ids = append(ids, tab.ID)
+	}
+	for _, id := range ids {
+		a.closeTab(id)
+	}
+}
+
+// trayTooltip is a row's full title and path, as the Swift tray shows on hover.
+func trayTooltip(tab *Tab) string {
+	title := strings.TrimSpace(tab.Title)
+	if title == "" {
+		title = strings.TrimSpace(tab.AgentName)
+	}
+	path := tab.WorkspacePath
+	if home, err := os.UserHomeDir(); err == nil && home != "" && strings.HasPrefix(path, home) {
+		path = "~" + strings.TrimPrefix(path, home)
+	}
+	if title == "" {
+		return path
+	}
+	return title + "\n" + path
+}
+
+var trayIcons sync.Map
+
+// trayAgentIcon draws an agent's mark into the 16pt box a menu item shows.
+func trayAgentIcon(kind string) *mygo.MenuIcon {
+	if kind == "" {
+		return nil
+	}
+	if cached, ok := trayIcons.Load(kind); ok {
+		icon, _ := cached.(*mygo.MenuIcon)
+		return icon
+	}
+	svg := AgentIcon(kind)
+	if svg == nil {
+		return nil
+	}
+	view := func(c *ui.Context) {
+		ui.Box(c).Width(16).Height(16).Children(func() {
+			ui.Image(c, svg).Size(16, 16)
+		})
+	}
+	rendered := ui.Render(view, 16, 16, 2)
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, rendered); err != nil {
+		return nil
+	}
+	icon, err := mygo.NewMenuIcon(buf.Bytes(), false)
+	if err != nil {
+		return nil
+	}
+	trayIcons.Store(kind, icon)
+	return icon
 }

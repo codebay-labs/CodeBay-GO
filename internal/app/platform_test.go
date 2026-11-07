@@ -124,16 +124,15 @@ func TestTrayMenuTemplate(t *testing.T) {
 		t.Fatalf("active flags = %v %v", rows[0].active, rows[1].active)
 	}
 
-	var switched string
+	var switched, stopped string
 	quit := false
 	menu := trayMenuTemplate(rows, trayActions{
 		selectTab: func(id string) { switched = id },
+		stopTab:   func(id string) { stopped = id },
 		quit:      func() { quit = true },
 	})
-	if menu[0].Label != "显示窗口" {
-		t.Fatalf("first item = %q", menu[0].Label)
-	}
-	if header := menu[2]; header.Label != "会话列表 · 2" || !header.Disabled {
+	// The Swift tray leads with the sessions, so the header is the first item.
+	if header := menu[0]; header.Label != "会话 · 2" || !header.Disabled {
 		t.Fatalf("header = %#v", header)
 	}
 	var radios []*mygo.MenuItem
@@ -149,19 +148,33 @@ func TestTrayMenuTemplate(t *testing.T) {
 	if switched != "tab-2" {
 		t.Fatalf("switched = %q, want tab-2", switched)
 	}
-
-	stop := menu[len(menu)-1]
-	if stop.Label != "全部结束并退出" {
-		t.Fatalf("last item = %q", stop.Label)
+	// Each row carries its own open and stop pair.
+	if sub := radios[1].Submenu; len(sub) != 3 || sub[2].Label != "停止" {
+		t.Fatalf("row submenu = %#v", sub)
+	} else {
+		sub[2].Click(sub[2], nil)
+		if stopped != "tab-2" {
+			t.Fatalf("stopped = %q, want tab-2", stopped)
+		}
 	}
-	stop.Click(stop, nil)
+
+	if stopAll := menu[3]; stopAll.Label != "结束全部会话…" {
+		t.Fatalf("stop all = %#v", stopAll)
+	}
+	if quitItem := menu[len(menu)-1]; quitItem.Label != "退出" || quitItem.Accelerator == "" {
+		t.Fatalf("quit = %#v", quitItem)
+	}
+	menu[len(menu)-1].Click(menu[len(menu)-1], nil)
 	if !quit {
 		t.Fatal("quit was not called")
 	}
 
 	empty := trayMenuTemplate(nil, trayActions{})
-	if empty[2].Label != "没有打开的会话" || !empty[2].Disabled {
-		t.Fatalf("empty placeholder = %#v", empty[2])
+	if empty[0].Label != "没有活动的会话" || !empty[0].Disabled {
+		t.Fatalf("empty placeholder = %#v", empty[0])
+	}
+	if !empty[1].Disabled {
+		t.Fatalf("stop all should be disabled with no sessions: %#v", empty[1])
 	}
 }
 

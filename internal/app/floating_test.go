@@ -113,28 +113,13 @@ func TestFloatingStatusText(t *testing.T) {
 	}
 }
 
-func TestTrayMenuFloating(t *testing.T) {
-	var toggled bool
-	menu := trayMenuTemplate(nil, trayActions{
-		toggleFloating: func() { toggled = true },
-		floatingLabel:  "显示悬浮窗",
-		floatingNote:   "悬浮窗热键 ⌥Space",
-	})
-	if len(menu) < 5 {
-		t.Fatalf("menu = %#v", menu)
-	}
-	if menu[1].Label != "显示悬浮窗" {
-		t.Fatalf("floating item = %#v", menu[1])
-	}
-	menu[1].Click(menu[1], nil)
-	if !toggled {
-		t.Fatal("floating item did not toggle")
-	}
-	note := menu[2]
-	if note.Label != "悬浮窗热键 ⌥Space" || !note.Disabled {
-		t.Fatalf("note = %#v", note)
-	}
-	if menu[4].Label != "没有打开的会话" {
-		t.Fatalf("tabs header = %#v", menu[4])
+// TestTrayMenuHasNoFloatingRow keeps the tray on the Swift app's script: the
+// panel is summoned by its hotkey, not from the menu bar.
+func TestTrayMenuHasNoFloatingRow(t *testing.T) {
+	menu := trayMenuTemplate(nil, trayActions{})
+	for _, item := range menu {
+		if strings.Contains(item.Label, "悬浮窗") {
+			t.Fatalf("tray still offers %q", item.Label)
+		}
 	}
 }

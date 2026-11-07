@@ -358,6 +358,7 @@ func (a *App) attachFloatingMirror(tabID string) {
 	// and colors.
 	options := a.terminalOptions()
 	view.Term().SetFont(options.Font)
+	defer a.fitFloatingFont(a.floatingModel())
 	view.Term().SetTheme(a.floatingTheme(options.Theme), a.floatingTheme(options.DarkTheme))
 	floating.view = view
 	floating.err = ""
@@ -517,7 +518,14 @@ func (a *App) switchFloatingProject(model *floatingModel, project projects.Proje
 		return
 	}
 	model.projectID = project.ID
-	model.reset()
+	// The strip keeps every tab the panel opened: switching a project away and
+	// back must find the session where it was left.
+	model.activeTab = ""
+	for _, id := range model.tabs {
+		if tab := a.runs.Get(id); tab != nil && tab.ProjectID == project.ID {
+			model.activeTab = id
+		}
+	}
 	a.syncFloatingMirror()
 }
 
@@ -676,6 +684,7 @@ func (a *App) CloseFloatingForRender() { floating.render = false }
 // conversations once.
 func (a *App) toggleFloatingDrawer(model *floatingModel) {
 	model.drawerOpen = !model.drawerOpen
+	defer a.fitFloatingFont(model)
 	// The state a summon opens in is the last one the user chose.
 	_ = a.saveSetting([]string{"floating", "isDrawerOpen"}, model.drawerOpen)
 	if !model.drawerOpen || a.win == nil {
@@ -1059,4 +1068,49 @@ func (a *App) floatingTheme(theme *terminal.Theme) *terminal.Theme {
 	copied := *theme
 	copied.Background = a.floatingGround()
 	return &copied
+}
+
+// floatingFitFont is the font the panel's mirror can show whole. A mirror keeps
+// the main window's grid, which is usually taller than the panel: at the normal
+// size the last rows — the prompt among them — fall below the fold.
+func (a *App) floatingFitFont(model *floatingModel) terminal.Font {
+	font := a.terminalOptions().Font
+	if floating.view == nil || floating.view.Term() == nil {
+		return font
+	}
+	cols, rows := floating.view.Term().Size()
+	if cols <= 0 || rows <= 0 {
+		return font
+	}
+	width := float32(floatingWidth) - 2*floatingPadX - 16
+	if model != nil && model.drawerOpen {
+		width -= floatingDrawerWidth
+	}
+	height := float32(floatingHeight) - floatingBarHeight - 28 - 24
+	byWidth := width / (float32(cols) * 0.6)
+	byHeight := height / (float32(rows) * 1.2)
+	size := font.Size
+	if byWidth < size {
+		size = byWidth
+	}
+	if byHeight < size {
+		size = byHeight
+	}
+	if size < 6 {
+		size = 6
+	}
+	if size > font.Size {
+		size = font.Size
+	}
+	font.Size = size
+	return font
+}
+
+// fitFloatingFont applies that size to the mirror after a resize or a drawer
+// toggle.
+func (a *App) fitFloatingFont(model *floatingModel) {
+	if floating.view == nil || floating.view.Term() == nil {
+		return
+	}
+	floating.view.Term().SetFont(a.floatingFitFont(model))
 }

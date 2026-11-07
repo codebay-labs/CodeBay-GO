@@ -17,11 +17,13 @@ import (
 // The palette's own sizes, in DIPs. theme.go owns the shared tokens; these
 // describe one panel only.
 const (
-	paletteWidth        float32 = 680
-	paletteFieldHeight  float32 = 52
-	paletteListHeight   float32 = 424
-	paletteEmptyHeight  float32 = 52
-	paletteRowHeight    float32 = 34
+	paletteWidth       float32 = 680
+	paletteFieldHeight float32 = 52
+	paletteListHeight  float32 = 344
+	paletteEmptyHeight float32 = 52
+	paletteRowHeight   float32 = 34
+	// paletteTitleLimit caps a row's title, in runes.
+	paletteTitleLimit           = 110
 	paletteGroupHeight  float32 = 30
 	paletteRadius       float32 = 12
 	paletteFooterHeight float32 = 26
@@ -315,9 +317,8 @@ func (a *App) runPaletteSearch() {
 	st.mu.Lock()
 	st.gen++
 	gen := st.gen
-	st.sessions = nil
-	st.files = nil
-	st.filesProject = ""
+	// The previous hits stay on screen while the new ones are on their way: a
+	// list that empties on every keystroke reads as a flicker.
 	st.searching = query != "" && index != nil
 	st.fileSearching = query != "" && hasFiles
 	if st.fileCancel != nil {
@@ -605,17 +606,21 @@ func paletteListSize(plan palettePlan) float32 {
 	if len(plan.hits) == 0 {
 		return paletteEmptyHeight
 	}
-	used := float32(12) // the scroll's padding
-	for _, group := range plan.groups {
-		if len(group.hits) == 0 {
-			continue
-		}
-		used += paletteGroupHeight + float32(len(group.hits))*paletteRowHeight
+	// One height while results stream in: a panel that resizes per keystroke
+	// reads as a flicker.
+	return paletteListHeight
+}
+
+// paletteLine folds a title onto one line: session titles carry newlines and
+// command text, which would otherwise run over the rows below.
+func paletteLine(text string) string {
+	fields := strings.Fields(text)
+	line := strings.Join(fields, " ")
+	runes := []rune(line)
+	if len(runes) > paletteTitleLimit {
+		return string(runes[:paletteTitleLimit]) + "…"
 	}
-	if used > paletteListHeight {
-		return paletteListHeight
-	}
-	return used
+	return line
 }
 
 func (a *App) paletteRow(c *ui.Context, hit paletteHit, index int, reveal bool) {
@@ -632,9 +637,11 @@ func (a *App) paletteRow(c *ui.Context, hit paletteHit, index int, reveal bool) 
 		if hit.kind == hitSession {
 			ui.Box(c).Width(6).Height(6).Radius(3).Background(agentColor(p, hit.session.Agent))
 		}
-		ui.Text(c, hit.title).FontSize(13).TextColor(p.Ink).Grow(1).Ellipsis("…")
+		ui.Text(c, paletteLine(hit.title)).FontSize(13).TextColor(p.Ink).Grow(1).
+			MaxLines(1).Ellipsis("…")
 		if hit.detail != "" {
-			ui.Text(c, hit.detail).FontSize(10).TextColor(p.Faint).MaxWidth(180).Ellipsis("…")
+			ui.Text(c, paletteLine(hit.detail)).FontSize(10).TextColor(p.Faint).
+				MaxWidth(180).MaxLines(1).Ellipsis("…")
 		}
 	})
 	if index == a.paletteIndex && reveal {

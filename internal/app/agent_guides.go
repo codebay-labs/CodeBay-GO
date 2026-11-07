@@ -201,7 +201,7 @@ func (a *App) settingsAgentInstallPanel(c *ui.Context, kind, path string) {
 	} else if installed == "" {
 		verdict = "installed"
 	}
-	ui.Column(c).Gap(7).Padding(0, 14).Children(func() {
+	ui.Column(c).Gap(7).Padding(0, agentPageInset).Children(func() {
 		status := t("未找到该命令", "Command not found")
 		colour := p.Amber
 		switch verdict {
@@ -289,7 +289,7 @@ var agentHomepages = map[string]string{
 // and the reset that puts an agent back to the defaults.
 func (a *App) settingsAgentActions(c *ui.Context, kind string, writeErr *string) {
 	p := a.palette
-	ui.Row(c).Gap(8).Padding(0, 14).Children(func() {
+	ui.Row(c).Gap(8).Padding(0, agentPageInset).Children(func() {
 		if url, ok := agentHomepages[strings.ToLower(kind)]; ok {
 			if ui.Button(c, t("打开官网", "Open Website")).FontSize(10.5).Clicked() {
 				a.openExternal(url)
@@ -328,3 +328,7 @@ func (a *App) chooseAgentDirectory(c *ui.Context, kind string, writeErr *string)
 		"agents": settingsWithAgentField(a.settingsValues, kind, "sessionsDirectoryOverride", paths[0]),
 	}, writeErr)
 }
+
+// agentPageInset is the inset every block under an agent's card uses, so the
+// panel lines up with the card's own rows.
+const agentPageInset float32 = 14

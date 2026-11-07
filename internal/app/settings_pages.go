@@ -612,9 +612,7 @@ func (a *App) settingsAgentDetailPage(c *ui.Context, writeErr *string) {
 	path, installed := installs[string(kind)]
 	ui.Column(c).Gap(10).Children(func() {
 		ui.Row(c).Height(30).Gap(8).AlignItems(ui.Center).Children(func() {
-			if ui.Button(c, t("‹ Agent", "‹ Agents")).FontSize(12).Clicked() {
-				a.agentDetail = ""
-			}
+			a.settingsBackButton(c, t("Agent", "Agents"), func() { a.agentDetail = "" })
 			ui.Spacer(c)
 		})
 		ui.Column(c).Gap(2).Children(func() {

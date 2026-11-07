@@ -515,10 +515,10 @@ func (a *App) settingsCustomAgentEditor(c *ui.Context, writeErr *string) {
 	agent := *dirty
 	root.Gap(10).Children(func() {
 		ui.Row(c).Height(30).Gap(8).AlignItems(ui.Center).Children(func() {
-			if ui.Button(c, t("‹ 返回", "‹ Back")).FontSize(12).Clicked() {
+			a.settingsBackButton(c, t("Agent", "Agents"), func() {
 				a.customEdit = nil
 				a.newCustom = false
-			}
+			})
 			ui.Spacer(c)
 		})
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
@@ -740,9 +740,9 @@ func (a *App) settingsAddAgentPage(c *ui.Context, writeErr *string) {
 	tabs := []string{t("官方", "Official"), t("自定义", "Custom"), t("插件", "From Plugin")}
 	ui.Column(c).Gap(10).Children(func() {
 		ui.Row(c).Height(30).Gap(8).AlignItems(ui.Center).Children(func() {
-			if ui.Button(c, t("‹ Agent", "‹ Agents")).FontSize(12).Clicked() {
+			a.settingsBackButton(c, t("Agent", "Agents"), func() {
 				a.addAgentOpen = false
-			}
+			})
 			ui.Spacer(c)
 		})
 		ui.Column(c).Gap(2).Children(func() {

@@ -379,3 +379,25 @@ func (a *App) openExternal(url string) {
 	}
 	a.afterSettingsDialog()
 }
+
+// settingsBackButton is the "back to the list" control of a drilled-in page: a
+// chevron and a word in one hit area, both centred on the row.
+func (a *App) settingsBackButton(c *ui.Context, label string, run func()) {
+	p := a.palette
+	button := ui.Row(c).Height(24).PaddingStart(7).PaddingEnd(10).Radius(6).Gap(4).
+		AlignItems(ui.Center).Label(t("返回", "Back"))
+	if button.Hovered() {
+		button.Background(p.Hover)
+	}
+	button.Children(func() {
+		if svg := Chrome("chevron-left"); svg != nil {
+			ui.Box(c).Width(12).Height(12).Center().Children(func() {
+				ui.Icon(c, svg).Size(12, 12).TextColor(p.Muted)
+			})
+		}
+		ui.Text(c, label).FontSize(12).TextColor(p.Muted)
+	})
+	if button.Clicked() {
+		run()
+	}
+}

@@ -121,7 +121,9 @@ func (a *App) branchRow(c *ui.Context, project projects.Project, branch gitread.
 			dot.Background(p.Green)
 		}
 		ui.Text(c, branch.Name).FontSize(12).TextColor(p.Ink).Grow(1).Ellipsis("…")
-		if meta := branchMeta(branch, current); meta != "" {
+		if !current && (branch.Ahead > 0 || branch.Behind > 0) {
+			a.branchDrift(c, branch)
+		} else if meta := branchMeta(branch, current); meta != "" {
 			ui.Text(c, meta).FontSize(9).TextColor(branchMetaColor(p, branch, current))
 		}
 	})
@@ -163,25 +165,12 @@ func branchMeta(branch gitread.Branch, current bool) string {
 		return t("当前", "Current")
 	case branch.UpstreamGone:
 		return t("上游已删除", "Upstream gone")
-	case branch.Ahead > 0 || branch.Behind > 0:
-		return driftOf(branch)
 	case branch.CheckedOutAt != "":
 		return t("已检出", "Checked out")
 	case branch.MergedIntoTarget:
 		return t("已合并", "Merged")
 	}
 	return ""
-}
-
-func driftOf(branch gitread.Branch) string {
-	var b strings.Builder
-	if branch.Ahead > 0 {
-		fmt.Fprintf(&b, "↑%d", branch.Ahead)
-	}
-	if branch.Behind > 0 {
-		fmt.Fprintf(&b, "↓%d", branch.Behind)
-	}
-	return b.String()
 }
 
 func branchMetaColor(p Palette, branch gitread.Branch, current bool) ui.Color {
@@ -475,3 +464,24 @@ const (
 	branchDialogWidth  float32 = 520
 	branchDialogHeight float32 = 460
 )
+
+// branchDrift draws how far a branch drifted from its upstream: the arrows are
+// glyphs the app owns, not characters a font might draw differently.
+func (a *App) branchDrift(c *ui.Context, branch gitread.Branch) {
+	p := a.palette
+	colour := branchMetaColor(p, branch, false)
+	ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
+		if branch.Ahead > 0 {
+			if svg := Chrome("arrow-up"); svg != nil {
+				ui.Icon(c, svg).Size(9, 9).TextColor(colour)
+			}
+			ui.Text(c, fmt.Sprintf("%d", branch.Ahead)).FontSize(9).TextColor(colour)
+		}
+		if branch.Behind > 0 {
+			if svg := Chrome("arrow-down"); svg != nil {
+				ui.Icon(c, svg).Size(9, 9).TextColor(colour)
+			}
+			ui.Text(c, fmt.Sprintf("%d", branch.Behind)).FontSize(9).TextColor(colour)
+		}
+	})
+}

@@ -842,7 +842,9 @@ func (a *App) draftAttachmentsRow(c *ui.Context) {
 					close.Background(p.Hover)
 				}
 				close.Children(func() {
-					ui.Text(c, "×").FontSize(11).TextColor(p.Faint)
+					if svg := Chrome("x"); svg != nil {
+						ui.Icon(c, svg).Size(9, 9).TextColor(p.Faint)
+					}
 				})
 				if close.Clicked() {
 					remove = i

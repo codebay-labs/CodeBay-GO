@@ -787,7 +787,9 @@ func (a *App) rowChevron(c *ui.Context, label string, run func()) {
 		arrow.Background(p.Hover)
 	}
 	arrow.Children(func() {
-		ui.Text(c, "›").FontSize(15).TextColor(p.Faint)
+		if svg := Chrome("chevron-right"); svg != nil {
+			ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
+		}
 	})
 	if arrow.Clicked() {
 		run()

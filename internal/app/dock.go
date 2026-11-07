@@ -729,12 +729,12 @@ func (a *App) fileSearchRow(c *ui.Context) {
 				}
 			}
 			if strings.TrimSpace(a.fileQuery) != "" {
-				if ui.Button(c, "×").FontSize(12).Label(t("清空搜索", "Clear search")).Clicked() {
+				a.iconButton(c, "x", t("清空搜索", "Clear search"), func() {
 					a.fileQuery = ""
 					if project, ok := a.project(a.activeProject); ok {
 						a.runFileSearch(project, a.panelsFor(project.ID), "")
 					}
-				}
+				})
 			}
 		})
 	})

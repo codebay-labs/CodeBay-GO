@@ -38,10 +38,7 @@ func (a *App) projectRowMenu(row ui.Element, project projects.Project) {
 // railFooterActions draws the add-project button and the sheets the project
 // menu opens.
 func (a *App) railFooterActions(c *ui.Context) {
-	if ui.Button(c, t("＋ 添加项目", "+ Add project")).FontSize(11).Height(bottomButtonSize).
-		Label(t("添加项目", "Add project")).Clicked() {
-		a.pickProject()
-	}
+	a.addButton(c, t("添加项目", "Add project"), bottomButtonSize, false, func() { a.pickProject() })
 	a.projectDialogs(c)
 }
 

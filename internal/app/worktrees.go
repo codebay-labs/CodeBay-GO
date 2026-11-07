@@ -45,10 +45,10 @@ func (a *App) worktreesFace(c *ui.Context, project projects.Project, data *panel
 	})
 	a.dockStatusLine(c)
 	if data.root != "" {
-		if ui.Button(c, t("＋ 新建工作树", "＋ New Worktree")).FontSize(11).FillWidth().Clicked() {
+		a.addButton(c, t("新建工作树", "New Worktree"), 24, true, func() {
 			st.worktreeName, st.worktreeBranch = "", ""
 			st.worktreeOpen = true
-		}
+		})
 	}
 	// A group needs sub-projects, not a repository of its own: the folder is a
 	// scope, and every member is checked out inside it.

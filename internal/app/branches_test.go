@@ -23,7 +23,7 @@ func TestBranchMeta(t *testing.T) {
 		want    string
 	}{
 		{"current wins", gitread.Branch{Name: "main", Ahead: 2}, true, "当前"},
-		{"drift", gitread.Branch{Name: "feat/x", Ahead: 2, Behind: 1}, false, "↑2↓1"},
+		{"drift is drawn, not written", gitread.Branch{Name: "feat/x", Ahead: 2, Behind: 1}, false, ""},
 		{"upstream gone", gitread.Branch{Name: "feat/x", UpstreamGone: true}, false, "上游已删除"},
 		{"checked out elsewhere", gitread.Branch{Name: "feat/x", CheckedOutAt: "/tmp/wt"}, false, "已检出"},
 		{"merged", gitread.Branch{Name: "feat/x", MergedIntoTarget: true}, false, "已合并"},
@@ -146,7 +146,7 @@ func TestDockFacesSmoke(t *testing.T) {
 
 	tt := ui.NewTester(state.View, 1280, 820)
 	tt.Frame()
-	for _, want := range []string{"工作树", "main", "feat/wt", "＋ 新建工作树"} {
+	for _, want := range []string{"工作树", "main", "feat/wt", "新建工作树"} {
 		if !tt.HasText(want) {
 			t.Fatalf("worktree face lacks %q; texts = %v", want, tt.Texts())
 		}
@@ -159,7 +159,9 @@ func TestDockFacesSmoke(t *testing.T) {
 	if !state.dockSt().branchesOpen {
 		t.Fatal("the branch sheet did not open")
 	}
-	for _, want := range []string{"分支", "feat/x", "当前", "↑2↓1", "新建分支", "快进 main", "Fetch"} {
+	// The drift arrows are drawn icons now, so the row reports its two counts
+	// as their own labels rather than one string.
+	for _, want := range []string{"分支", "feat/x", "当前", "2", "1", "新建分支", "快进 main", "Fetch"} {
 		if !tt.HasText(want) {
 			t.Fatalf("branch face lacks %q; texts = %v", want, tt.Texts())
 		}

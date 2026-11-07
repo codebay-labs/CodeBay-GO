@@ -24,7 +24,7 @@ func (a *App) settingsCustomAgentSection(c *ui.Context) {
 	ui.Field(c, t("自定义 Agent", "Custom agents"), func() {
 		ui.Column(c).Gap(4).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				if ui.Button(c, t("＋ 添加自定义 Agent", "＋ Add custom agent")).FontSize(11).Clicked() {
+				if ui.Button(c, t("添加自定义 Agent", "Add custom agent")).FontSize(11).Clicked() {
 					draft := customAgent{AccentHex: "3B82F6"}
 					a.customEdit = &draft
 					a.newCustom = true
@@ -209,12 +209,16 @@ func (a *App) settingsPluginSection(c *ui.Context) {
 					FontSize(11).TextColor(p.Green)
 			}
 			for _, check := range state.checks {
-				mark, color := "✓", p.Green
+				mark, color := "check", p.Green
 				if !check.OK {
-					mark, color = "✗", p.Red
+					mark, color = "x", p.Red
 				}
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, mark).FontSize(11).TextColor(color).Width(12)
+					ui.Box(c).Width(12).Center().Children(func() {
+						if svg := Chrome(mark); svg != nil {
+							ui.Icon(c, svg).Size(11, 11).TextColor(color)
+						}
+					})
 					ui.Text(c, check.Name).FontSize(11).TextColor(p.Ink).Width(100)
 					ui.Text(c, check.Detail).FontSize(10).TextColor(p.Muted).Grow(1).MaxLines(2)
 				})

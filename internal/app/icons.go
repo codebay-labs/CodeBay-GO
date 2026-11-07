@@ -159,3 +159,26 @@ func (a *App) iconButton(c *ui.Context, name, label string, run func()) ui.Eleme
 func (a *App) toggleButton(c *ui.Context, name, label string, on bool, run func()) ui.Element {
 	return a.chromeButton(c, name, toolButtonSize, label, on, run)
 }
+
+// addButton is a bordered button with a plus glyph before its label, so the
+// plus is drawn rather than typed.
+func (a *App) addButton(c *ui.Context, label string, height float32, fill bool, run func()) {
+	p := a.palette
+	button := ui.Row(c).Height(height).PaddingStart(10).PaddingEnd(12).Radius(6).Gap(5).
+		Background(p.Surface).Border(1, p.Separator).AlignItems(ui.Center).Label(label)
+	if fill {
+		button.FillWidth()
+	}
+	if button.Hovered() {
+		button.Background(p.Hover)
+	}
+	button.Children(func() {
+		if svg := Chrome("plus"); svg != nil {
+			ui.Icon(c, svg).Size(10, 10).TextColor(p.Muted)
+		}
+		ui.Text(c, label).FontSize(11).TextColor(p.Ink)
+	})
+	if button.Clicked() {
+		run()
+	}
+}

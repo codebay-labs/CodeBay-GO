@@ -676,20 +676,77 @@ func trayAgentIcon(kind string) *mygo.MenuIcon {
 	if svg == nil {
 		return nil
 	}
-	view := func(c *ui.Context) {
-		ui.Box(c).Width(16).Height(16).Children(func() {
-			ui.Image(c, svg).Size(16, 16)
-		})
-	}
-	rendered := ui.Render(view, 16, 16, 2)
+	rendered := renderMarkWithAlpha(svg, 16, 2)
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, rendered); err != nil {
 		return nil
 	}
-	icon, err := mygo.NewMenuIcon(buf.Bytes(), false)
+	// The mark that ships currentColor is drawn as a template, so the menu tints
+	// it to its own text colour, light or dark; brand art keeps its colours.
+	icon, err := mygo.NewMenuIcon(buf.Bytes(), tintedAgentMarks[kind])
 	if err != nil {
 		return nil
 	}
 	trayIcons.Store(kind, icon)
 	return icon
 }
+
+// renderMarkWithAlpha draws an SVG on white and on black and solves each pixel
+// for its colour and coverage: the headless renderer clears to white, so a
+// single pass cannot tell an opaque white pixel from an empty one.
+func renderMarkWithAlpha(svg *ui.SVG, size int, scale float32) *image.NRGBA {
+	layered := func(ground ui.Color) *image.RGBA {
+		view := func(c *ui.Context) {
+			ui.Box(c).Width(float32(size)).Height(float32(size)).Background(ground).Children(func() {
+				ui.Image(c, svg).Size(float32(size), float32(size))
+			})
+		}
+		return ui.Render(view, size, size, scale)
+	}
+	onWhite := layered(ui.RGB(0xFF, 0xFF, 0xFF))
+	onBlack := layered(ui.RGB(0x00, 0x00, 0x00))
+	bounds := onWhite.Bounds()
+	out := image.NewNRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
+	for y := 0; y < bounds.Dy(); y++ {
+		for x := 0; x < bounds.Dx(); x++ {
+			wi := onWhite.PixOffset(bounds.Min.X+x, bounds.Min.Y+y)
+			bi := onBlack.PixOffset(bounds.Min.X+x, bounds.Min.Y+y)
+			var alpha float64
+			for channel := 0; channel < 3; channel++ {
+				white := float64(onWhite.Pix[wi+channel])
+				black := float64(onBlack.Pix[bi+channel])
+				alpha += 1 - (white-black)/255
+			}
+			alpha /= 3
+			if alpha <= 0.004 {
+				continue
+			}
+			if alpha > 1 {
+				alpha = 1
+			}
+			// The black pass is the colour times the coverage, so dividing it back
+			// out recovers the colour the art was drawn in.
+			oi := out.PixOffset(x, y)
+			out.Pix[oi+0] = clampByte(float64(onBlack.Pix[bi]) / alpha)
+			out.Pix[oi+1] = clampByte(float64(onBlack.Pix[bi+1]) / alpha)
+			out.Pix[oi+2] = clampByte(float64(onBlack.Pix[bi+2]) / alpha)
+			out.Pix[oi+3] = clampByte(alpha * 255)
+		}
+	}
+	return out
+}
+
+// clampByte keeps a solved channel in range.
+func clampByte(value float64) uint8 {
+	if value <= 0 {
+		return 0
+	}
+	if value >= 255 {
+		return 255
+	}
+	return uint8(value + 0.5)
+}
+
+// tintedAgentMarks are the agents whose vendored mark is a single-colour glyph:
+// a menu draws those in its own text colour, not in ink.
+var tintedAgentMarks = map[string]bool{"openCode": true, "opencode": true}

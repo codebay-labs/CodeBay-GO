@@ -1101,3 +1101,15 @@ Swift 是三节（`official / custom / plugin`）的二级页。GO 之前点「�
 - 会话行的图标是**运行时把 agent 的 SVG 画成 32×32 PNG** 再交给 `mygo.NewMenuIcon`（菜单项只收 PNG），每种 Agent 缓存一次；`TestTrayAgentIconRenders` 覆盖六个内置 Agent
 - 子菜单「停止」走 `stopTab`（关闭该标签），「结束全部会话…」走 `confirmStopAll`（确认后逐个关闭）
 - `TestTrayMenuTemplate` / `TestTrayMenuHasNoFloatingRow` 覆盖新结构与「托盘不再有悬浮窗项」
+### 51.1 托盘图标的透明与模板（本轮续）
+
+问题：会话行的图标带一块白色底。原因：无头渲染器把画面清成**不透明白**，单次渲染无法区分「白色像素」与「空白像素」。
+
+处理：同一 SVG 分别画在白底与黑底上，逐像素解出 alpha 与真彩——
+
+- `alpha = 1 - (白 - 黑)/255`（三通道平均）
+- `颜色 = 黑底 / alpha`（黑底即「颜色 × 覆盖率」）
+
+另：OpenCode 的素材是 `currentColor` 单色字形，Swift 以模板图渲染。GO 对这类标记用 `NewMenuIcon(…, template=true)`，让菜单按自身明暗上色；品牌多色标记保持原色。
+
+验证：`TestTrayIconIsTransparent`（角落 alpha=0、非全透、非全覆盖），并把六个标记合成在深/浅两种底上目视确认。

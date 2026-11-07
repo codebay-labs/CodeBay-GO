@@ -1122,3 +1122,18 @@ Swift 用的是打包资产 `Assets.xcassets/menubarIcon.imageset`（18/36/54 �
 改法：把 Swift 的 `menubaricon-2x.png`（36×36，正好是 mygo 要求的 Retina 尺寸）复制进 `internal/app/assets/menubaricon@2x.png`，用 `go:embed` 嵌入，托盘直接用它，`IconIsTemplate` 保持 true 让系统按菜单栏明暗上色。
 
 原来的绘制函数删除，避免两套图形并存。
+## 52. 暗色下终端底色与卡片不一致（本轮，用户反馈）
+
+Swift 在 `TerminalAreaView.applyTerminalGround()` 里明确做了一件事：
+
+```swift
+terminal.engine.backgroundFill = NSColor(theme.cardBackground)
+```
+
+「The grid is painted with the card's fill, so the inset cannot show a seam.」——终端的背景就是卡片色，不是主题自带底色。
+
+GO 之前直接用了所选终端主题的 `background`（暗色主题是纯黑），于是终端区域比卡片更黑。
+
+改法：新增 `groundTheme(theme, ground)`，把主题复制一份、只把 `Background` 换成 `palette.Surface`，前景与 ANSI 调色板保持不变；`terminalOptions()` 里亮/暗两套主题都这样处理。悬浮窗在 `floatingView` 的暗色调色板作用域内取选项，所以它拿到的也是暗色卡片底。
+
+验证：`TestTerminalGroundIsTheCard`（亮/暗两种外观下 `Theme.Background` 与 `DarkTheme.Background` 都等于 `palette.Surface`）。

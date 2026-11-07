@@ -463,8 +463,8 @@ func (a *App) terminalOptions() terminal.Options {
 	default:
 		opts.Cursor = terminal.CursorBlock
 	}
-	light := terminalThemeFor(settingsString(v, "terminal", "themes", "light"), false)
-	dark := terminalThemeFor(settingsString(v, "terminal", "themes", "dark"), true)
+	light := groundTheme(terminalThemeFor(settingsString(v, "terminal", "themes", "light"), false), a.palette.Surface)
+	dark := groundTheme(terminalThemeFor(settingsString(v, "terminal", "themes", "dark"), true), a.palette.Surface)
 	if a.palette.Dark {
 		opts.Theme, opts.DarkTheme = dark, dark
 	} else {

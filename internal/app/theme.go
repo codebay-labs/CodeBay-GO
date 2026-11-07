@@ -134,6 +134,15 @@ func (p Palette) onGround(ground ui.Color) Palette {
 	return p
 }
 
+// popoverPalette is the palette for content drawn on a popover: mygo fills the
+// panel with the theme's Background — the canvas — not the page's ground, so the
+// hover has to be derived from the canvas too. Derived from a light page ground
+// it lands one level off the light canvas (#F0F0F1 on #F1F1F2), which reads as no
+// hover at all.
+func (a *App) popoverPalette() Palette {
+	return a.palette.onGround(a.palette.Canvas)
+}
+
 func PaletteFor(preference string, systemDark bool) Palette {
 	switch preference {
 	case "light":

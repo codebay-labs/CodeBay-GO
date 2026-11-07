@@ -725,7 +725,7 @@ func (a *App) floatingAgentButton(c *ui.Context, model *floatingModel) {
 // floatingAgentPickerList is the panel's agent list: the same rows as the
 // composer's picker, choosing the one agent the panel starts.
 func (a *App) floatingAgentPickerList(c *ui.Context, model *floatingModel) {
-	p := a.palette
+	p := a.popoverPalette()
 	enabled := a.enabledBuiltinKinds()
 	ui.Column(c).MinWidth(180).Padding(4).Gap(1).Children(func() {
 		for _, name := range enabled {
@@ -757,7 +757,7 @@ func (a *App) floatingAgentPickerList(c *ui.Context, model *floatingModel) {
 
 // floatingAgentPickerRow is one agent in the panel's list.
 func (a *App) floatingAgentPickerRow(c *ui.Context, model *floatingModel, kind, name string) {
-	p := a.palette
+	p := a.popoverPalette()
 	on := model.draftAgent == kind
 	row := ui.Row(c).Height(28).Padding(0, 8).Gap(8).Radius(rowRadius).AlignItems(ui.Center)
 	if row.Hovered() {

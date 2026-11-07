@@ -1369,3 +1369,38 @@ if target.flags&flagDragWindow != 0 && target.flags&(interactive&^flagDragWindow
 - 搜索期间**保留旧结果**，新结果到达时整体替换（`gen` 计数已保证过期结果被丢弃）
 
 验证：`TestPaletteLineFoldsLongTitles` 覆盖换行折叠、空白折叠与超长截断。
+
+## 62. Agent 选择器悬停没有反应（本轮，用户反馈）
+
+### 62.1 根因
+
+选择器每一行的悬停底色用的是 `palette.Hover`。第 59 节把这几个填充色改成「从所在地面推导」（`Palette.onGround`），而窗口调色板是按**终端地面**推导的（亮色 `#FDFDFE`）；自绘弹出层的面板底却是 mygo 的 `theme.Background`，也就是 **canvas**（亮色 `#F1F1F2`）。
+
+于是亮色下悬停色落在面板上只差一档：
+
+| | 面板底 | 旧悬停 | 差 |
+|---|---|---|---|
+| 亮 | `(241,241,242)` | `(240,240,241)` | 1 |
+| 暗 | `(38,38,40)` | `(29,29,31)` | 9（偏暗，不是浮起） |
+
+1 个色阶的差肉眼看不出来，所以「鼠标移到 Agent 上没有任何反馈」。
+
+### 62.2 改法
+
+新增 `App.popoverPalette()`：`a.palette.onGround(a.palette.Canvas)`——弹出层里的悬停/选中色从**弹出层自己的地面**（canvas）推导，而不是页面地面。
+
+用于两处自绘选择器：composer 的 `agentPickerList` / `agentPickerRow`，悬浮窗的 `floatingAgentPickerList` / `floatingAgentPickerRow`。
+
+现在：
+
+| | 面板底 | 新悬停 | 差 |
+|---|---|---|---|
+| 亮 | `(241,241,242)` | `(228,228,229)` | 13 |
+| 暗 | `(38,38,40)` | `(50,50,52)` | 12 |
+
+两档都是「离开面板一档」的浮起感，与暗色下其余行的悬停一致。
+
+### 62.3 验证
+
+- `TestAgentPickerRowHoverPaints`：无头渲染把指针移到 `Codex` 行上，断言行内像素变化 ≥ 8 个色阶；把该行改回旧写法时实测失败（`light: hovering the row moved it by 1 levels`）
+- `TestAgentPickerHoverClearsThePopoverFill`：遍历全部 27 个终端主题 × 亮/暗两档调色板，断言悬停色与弹出层底色的差距 ≥ 6 阶

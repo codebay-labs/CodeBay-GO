@@ -540,7 +540,7 @@ func (a *App) composerAgentButton(c *ui.Context) {
 
 // agentPickerList draws one row per agent, mark first, the chosen one ticked.
 func (a *App) agentPickerList(c *ui.Context, pick func(kind string)) {
-	p := a.palette
+	p := a.popoverPalette()
 	chosen := a.composerAgents()
 	enabled := a.enabledBuiltinKinds()
 	ui.Column(c).MinWidth(180).Padding(4).Gap(1).Children(func() {
@@ -575,7 +575,7 @@ func (a *App) agentPickerList(c *ui.Context, pick func(kind string)) {
 // agentPickerRow is one agent in the picker: its mark, its name, and a tick when
 // it is one of the agents the next session starts.
 func (a *App) agentPickerRow(c *ui.Context, kind, name string, on bool, pick func(kind string)) {
-	p := a.palette
+	p := a.popoverPalette()
 	row := ui.Row(c).Height(28).Padding(0, 8).Gap(8).Radius(rowRadius).AlignItems(ui.Center)
 	if row.Hovered() {
 		row.Background(p.Hover)

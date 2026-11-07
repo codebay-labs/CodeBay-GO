@@ -15,8 +15,12 @@ import (
 
 // Panel-only sizes, in DIPs; theme.go owns every shared token.
 const (
-	floatingWidth                    = 760
-	floatingHeight                   = 460
+	floatingWidth  = 760
+	floatingHeight = 460
+	// The panel grows to the grid it mirrors, up to these: a mirror cannot
+	// reflow, so the whole grid has to fit.
+	floatingMaxWidth         float32 = 1180
+	floatingMaxHeight        float32 = 900
 	floatingMinWidth                 = 420
 	floatingMinHeight                = 240
 	floatingBarHeight        float32 = 36
@@ -358,7 +362,10 @@ func (a *App) attachFloatingMirror(tabID string) {
 	// and colors.
 	options := a.terminalOptions()
 	view.Term().SetFont(options.Font)
-	defer a.fitFloatingFont(a.floatingModel())
+	defer func() {
+		a.sizePanelForGrid()
+		a.fitFloatingFont(a.floatingModel())
+	}()
 	view.Term().SetTheme(a.floatingTheme(options.Theme), a.floatingTheme(options.DarkTheme))
 	floating.view = view
 	floating.err = ""
@@ -1082,13 +1089,19 @@ func (a *App) floatingFitFont(model *floatingModel) terminal.Font {
 	if cols <= 0 || rows <= 0 {
 		return font
 	}
-	width := float32(floatingWidth) - 2*floatingPadX - 16
-	if model != nil && model.drawerOpen {
-		width -= floatingDrawerWidth
+	width, height := int(floatingWidth), int(floatingHeight)
+	if floating.win != nil {
+		if w, h := floating.win.Size(); w > 0 && h > 0 {
+			width, height = w, h
+		}
 	}
-	height := float32(floatingHeight) - floatingBarHeight - 28 - 24
-	byWidth := width / (float32(cols) * 0.6)
-	byHeight := height / (float32(rows) * 1.2)
+	available := float32(width) - 2*floatingPadX - 16
+	if model != nil && model.drawerOpen {
+		available -= floatingDrawerWidth
+	}
+	usable := float32(height) - floatingBarHeight - 28 - 24
+	byWidth := available / (float32(cols) * 0.6)
+	byHeight := usable / (float32(rows) * 1.2)
 	size := font.Size
 	if byWidth < size {
 		size = byWidth
@@ -1113,4 +1126,39 @@ func (a *App) fitFloatingFont(model *floatingModel) {
 		return
 	}
 	floating.view.Term().SetFont(a.floatingFitFont(model))
+}
+
+// sizePanelForGrid grows the panel to the grid the mirror shows. A mirror keeps
+// the main window's grid, so a small panel either clips its last rows or shrinks
+// the text; making the panel fit keeps the text at its normal size.
+func (a *App) sizePanelForGrid() {
+	if floating.win == nil {
+		return
+	}
+	if floating.view == nil || floating.view.Term() == nil {
+		return
+	}
+	cols, rows := floating.view.Term().Size()
+	if cols <= 0 || rows <= 0 {
+		return
+	}
+	font := a.terminalOptions().Font
+	cellWidth := font.Size * 0.6
+	cellHeight := font.Size * 1.2
+	width := float32(cols)*cellWidth + 2*floatingPadX + 16
+	height := float32(rows)*cellHeight + floatingBarHeight + 28 + 24
+	width = clampFloat(width, floatingMinWidth, floatingMaxWidth)
+	height = clampFloat(height, floatingMinHeight, floatingMaxHeight)
+	floating.win.SetSize(int(width), int(height))
+}
+
+// clampFloat keeps v between lo and hi.
+func clampFloat(v, lo, hi float32) float32 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
 }

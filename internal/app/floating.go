@@ -1,11 +1,8 @@
 package app
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
@@ -43,7 +40,7 @@ const (
 // Main thread only.
 var floating struct {
 	win    *mygo.Window
-	view   floatingTermView
+	view   *MirrorView
 	plan   floatingPlan
 	err    string
 	hotkey floatingHotkey
@@ -346,14 +343,6 @@ func (a *App) attachFloatingMirror(tabID string) {
 	tab := a.runs.Get(tabID)
 	if tab == nil || tab.Term() == nil {
 		floating.err = t("会话已结束", "The session has ended")
-		return
-	}
-	// A daemon session can be attached again, as a client of its own: the panel
-	// then has its own grid. A local one can only be mirrored at the main
-	// window's size.
-	if view, err := a.attachPanelView(tab); err == nil {
-		floating.view = view
-		floating.err = ""
 		return
 	}
 	view, err := tab.Attach()
@@ -1046,52 +1035,6 @@ func (a *App) floatingOnMainScreen() bool {
 
 // OpenFloatingDrawerForRender opens the panel's session drawer headlessly.
 func (a *App) OpenFloatingDrawerForRender() { a.floatingModel().drawerOpen = true }
-
-// floatingTermView is what the panel shows: a terminal and a way to close it.
-type floatingTermView interface {
-	Term() *terminal.Terminal
-	Close()
-}
-
-// panelView is the panel's own attachment to a daemon session: a second client,
-// so its grid is the panel's size rather than the main window's.
-type panelView struct {
-	conn *daemonConn
-	term *terminal.Terminal
-}
-
-func (v *panelView) Term() *terminal.Terminal { return v.term }
-
-func (v *panelView) Close() {
-	v.term.Close()
-	v.conn.Close()
-}
-
-// attachPanelView opens the panel's own attachment to a session the daemon
-// holds. A local session has none, and falls back to the mirror.
-func (a *App) attachPanelView(tab *Tab) (floatingTermView, error) {
-	if a.daemon == nil || tab.daemonID == "" {
-		return nil, errors.New(t("没有后台会话", "no daemon session"))
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	conn, err := a.daemon.attach(ctx, tab.daemonID)
-	if err != nil {
-		return nil, err
-	}
-	options := a.terminalOptions()
-	options.Theme = a.floatingTheme(options.Theme)
-	options.DarkTheme = a.floatingTheme(options.DarkTheme)
-	options.Conn = conn
-	options.ResizeByConn = true
-	term, err := terminal.New(options)
-	if err != nil {
-		conn.Close()
-		return nil, err
-	}
-	conn.prepare(term)
-	return &panelView{conn: conn, term: term}, nil
-}
 
 // floatingGround is the panel's fill: the dark terminal theme's background,
 // dimmed by "窗口暗度", so the chrome and the grid are one colour.

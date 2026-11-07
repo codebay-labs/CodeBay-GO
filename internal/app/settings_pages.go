@@ -355,9 +355,15 @@ func (a *App) settingsAgentRow(c *ui.Context, kind launch.Kind, installs map[str
 					ui.Text(c, t("未找到该命令", "Command not found")).FontSize(10).TextColor(p.Amber)
 				}
 			})
-			if verdict, _ := agentCompatibility(string(kind), agentVersion(string(kind))); installed && verdict != "supported" && verdict != "installed" {
-				if svg := Chrome("alert"); svg != nil {
-					ui.Icon(c, svg).Size(12, 12).TextColor(p.Amber)
+			// Warn only about a version that is known and too old: an answer still
+			// in flight is not a fault, and marking it would flash on every open.
+			if installed {
+				if version := agentVersion(string(kind)); version != "" {
+					if verdict, _ := agentCompatibility(string(kind), version); verdict == "below" {
+						if svg := Chrome("alert"); svg != nil {
+							ui.Icon(c, svg).Size(12, 12).TextColor(p.Amber)
+						}
+					}
 				}
 			}
 			if ui.Switch(c, &on).Label(name).Changed() {

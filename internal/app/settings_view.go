@@ -98,6 +98,9 @@ func (a *App) settingsWindowView(c *ui.Context) {
 		a.settingsPage = 0
 	}
 	p := a.palette
+	// The window's controls — fields, buttons, steppers — take their colours from
+	// this theme; without it they keep mygo's light defaults in a dark window.
+	c.SetTheme(p.Theme())
 	root := ui.Column(c).Width(settingsWindowWidth).Height(settingsWindowHeight).Background(p.SettingsGround)
 	writeErr := ui.Local(root, "settings-write-error", func() string { return "" })
 	root.Children(func() {

@@ -307,11 +307,15 @@ func (a *App) applyFloatingPlan(plan floatingPlan) {
 		a.hideFloating()
 		return
 	}
+	wasOpen := a.floatingOpen
 	floating.plan = floatingPlan{visible: true, tab: a.floatingModel().activeTab}
 	a.floatingOpen = true
-	// A summon always starts without the drawer: it covers half a small panel, and
-	// the session being shown is the point of summoning.
-	a.floatingModel().drawerOpen = false
+	// A summon starts without the drawer — it covers half a small panel — but only
+	// the summon may say so: this runs whenever the plan is applied, and closing
+	// the drawer on every one of those would fold it under the pointer.
+	if !wasOpen {
+		a.floatingModel().drawerOpen = false
+	}
 	a.syncFloatingMirror()
 	if floating.win != nil && !floating.win.IsVisible() {
 		a.placeFloating()

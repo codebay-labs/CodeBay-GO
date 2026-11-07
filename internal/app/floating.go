@@ -200,8 +200,10 @@ func (a *App) setupFloating() {
 		Height:       floatingHeight,
 		MinWidth:     floatingMinWidth,
 		MinHeight:    floatingMinHeight,
-		Opacity:      sheetOpacity,
-		Content:      ui.View(a.floatingView),
+		// The panel paints its own background: a window-level alpha would let the
+		// window behind it show through the terminal.
+		Opacity: 1,
+		Content: ui.View(a.floatingView),
 	})
 	floating.win = win
 	floating.appliedSheet, floating.appliedGlass = sheetOpacity, glassOpacity
@@ -417,7 +419,10 @@ func (a *App) floatingView(c *ui.Context) {
 	defer func() { a.palette = previous }()
 	c.SetTheme(a.palette.Theme())
 	p := a.palette
-	c.Root().Background(p.Surface)
+	// The dark ground the panel draws itself; "窗口暗度" still dims it.
+	ground := mixColor(p.Surface, ui.RGB(0x00, 0x00, 0x00),
+		float32(1-a.floatingSheetOpacity())*0.5)
+	c.Root().Background(ground)
 	model := a.floatingModel()
 	a.syncFloatingMirror()
 	// The panel's Escape is an overlay made before its menus and dialog, which

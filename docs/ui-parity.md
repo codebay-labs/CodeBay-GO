@@ -1488,3 +1488,14 @@ mygo 的 `terminal.Font.Family` 支持**逗号分隔的族列表**，于是改�
 本机实测：链为 `Menlo, JetBrainsMonoNL Nerd Font Mono, JetBrainsMono Nerd Font Mono, Sarasa Term SC Nerd, Apple Symbols`。
 
 验证：`TestMonoFamilyChainKeepsTheChosenFontFirst`（首项是所选族、其余都确实安装、不重复、空设置也有结果）。
+### 63.4 面板里的终端看不见
+
+现象：有会话在跑（底栏 LIVE），但面板里看到的却是主窗口的空白页。
+
+原因：窗口级 `Opacity` 被设成了「窗口暗度」设置值（用户这里是 0.65）。整个窗口只有 65% 不透明，终端画得再对也会透出后面的主窗口。这条在还有毛玻璃的时候说得通，现在面板自绘底色，它只会让内容透出去。
+
+改法：
+
+- 窗口 `Opacity` 固定为 1（面板不透明）
+- 「窗口暗度」改为**调暗面板自己的底色**：底色 = Surface 向黑混合 `(1 - 窗口暗度) × 50%`（用户 0.65 → 深 17.5%）
+- 「终端不透明度」仍然作用在终端绘制上（用户这里是 1，等效不透明）

@@ -1325,3 +1325,23 @@ if target.flags&flagDragWindow != 0 && target.flags&(interactive&^flagDragWindow
 | 暗 | `(15,15,17)` | `(29,29,31)` | 14 |
 
 两档都是「同一色系、差一档」的层次，不再出现与背景无关的亮块。
+## 60. 重新打开多出空白标签、恢复的标签没有图标（本轮，用户反馈）
+
+### 60.1 多出来的空白标签
+
+`ensureBlankTab` 在 `Reload` 里就调用，而恢复标签是之后**异步**跑的（`go a.restoreTabs()`）。所以启动时先看到一张空白页，会话恢复回来后再追加——空白页没人收。
+
+改法：恢复结束后，只要恢复出至少一个会话，就 `dropBlankTabs()` 并选中第一个恢复的标签；一个都没恢复时保留空白页（与之前一致）。
+
+### 60.2 恢复的标签没有图标
+
+标签的图标取自 `tab.AgentKind`，而 `terminal-tabs.json` 之前**不存 AgentKind**；恢复时靠会话自己报的 agent 反查，查不到就成了空。
+
+改法：
+
+- `tabs.Tab` 增加 `agentKind` 字段（JSON 追加字段，Swift 端读这个文件时忽略未知键，仍是双方可读的格式），保存时写入
+- 恢复时按「会话自己报的 agent → 文件里记的 `agentKind`」依次取；名字同样回退，实在没有就用 kind 原文，保证标签一定有标记
+
+### 60.3 composer 输入框底色
+
+输入框 `TextArea` 的背景来自 ui 主题的 Surface，而 composer 卡片已经是主题底色，于是输入区比卡片浅一档。改为 `Background(ground)` + `Border(1, ground)`（同色即隐形），采点：卡片、卡片内输入区、栏目地面在暗色下都是 `(15,15,17)`。

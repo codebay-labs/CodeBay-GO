@@ -689,6 +689,7 @@ func (a *App) persistTabs() {
 			WorkspacePath: workspace,
 			Number:        order + 1,
 			Order:         order,
+			AgentKind:     tab.AgentKind,
 		}
 		if tab.SessionID != "" {
 			id := tab.SessionID
@@ -757,6 +758,22 @@ func (a *App) restoreTabs() {
 					spec.Agent = agent
 					name = agent.Name
 				}
+				// The tab keeps a mark whichever way the session names its agent:
+				// the session's own, then what the file remembered.
+				if spec.Agent.Kind == "" {
+					if kind := string(session.Agent); kind != "" {
+						spec.Agent.Kind = launch.Kind(kind)
+					} else if entry.AgentKind != "" {
+						spec.Agent.Kind = launch.Kind(entry.AgentKind)
+					}
+				}
+				if name == "" {
+					if builtin, err := launch.Builtin(spec.Agent.Kind); err == nil {
+						name = builtin.Name
+					} else {
+						name = string(spec.Agent.Kind)
+					}
+				}
 				sessionID := ""
 				if entry.SessionID != nil {
 					sessionID = *entry.SessionID
@@ -800,6 +817,22 @@ func (a *App) restoreTabs() {
 			a.startTabOnSurface("main", project, spec, string(agent.Kind), agent.Name, session.ID, "")
 		})
 		restored++
+	}
+	if restored > 0 {
+		a.post(func() {
+			// The window opened on a blank page because the restore had not
+			// answered yet; with conversations back, the blank page goes.
+			a.dropBlankTabs()
+			if tab := a.runs.Get(a.activeTab); tab == nil || tab.Term() == nil {
+				for _, candidate := range a.runs.List() {
+					if candidate.Surface != "floating" && candidate.Term() != nil {
+						a.activeTab = candidate.ID
+						break
+					}
+				}
+			}
+			a.persistTabs()
+		})
 	}
 }
 

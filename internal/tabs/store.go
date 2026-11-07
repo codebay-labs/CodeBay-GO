@@ -16,12 +16,15 @@ import (
 // Tab mirrors CodeBayCore.TerminalTab's JSON. Title is not stored: it is derived
 // from number by whichever client renders it.
 type Tab struct {
-	ID               string  `json:"id"`
-	ProjectID        string  `json:"projectID"`
-	WorkspacePath    string  `json:"workspacePath"`
-	Number           int     `json:"number"`
-	Order            int     `json:"order"`
-	SessionID        *string `json:"sessionID,omitempty"`
+	ID            string  `json:"id"`
+	ProjectID     string  `json:"projectID"`
+	WorkspacePath string  `json:"workspacePath"`
+	Number        int     `json:"number"`
+	Order         int     `json:"order"`
+	SessionID     *string `json:"sessionID,omitempty"`
+	// AgentKind is which agent the tab ran: a restore names it when the session
+	// itself cannot say, so the tab keeps its mark.
+	AgentKind        string  `json:"agentKind,omitempty"`
 	DaemonSessionID  *string `json:"daemonSessionID,omitempty"`
 	DaemonGeneration *uint32 `json:"daemonGeneration,omitempty"`
 }

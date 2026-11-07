@@ -399,9 +399,13 @@ func (a *App) emptyState(c *ui.Context) {
 			card.Children(func() {
 				a.workspacePicker(c)
 				a.draftAttachmentsRow(c)
+				// The field is the card: it carries the card's fill rather than the
+				// theme's surface, which would sit a shade off the composer.
+				ground := a.terminalGround()
 				input := ui.TextArea(c, &a.draft).
 					Placeholder(fmt.Sprintf(t("%s 做点什么…", "%s — what should we build?"), a.draftAgentName())).
-					FontSize(14).Height(76).FillWidth().Border(1, p.Surface)
+					FontSize(14).Height(76).FillWidth().
+					Background(ground).Border(1, ground)
 				input.OnPaste(func(text string) bool { return a.pasteClipboardAttachments(c, text) })
 				ui.Spacer(c)
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {

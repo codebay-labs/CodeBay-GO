@@ -312,7 +312,6 @@ func (a *App) applyFloatingPlan(plan floatingPlan) {
 	// drawer while the panel is up must not bring it back on the next frame.
 	if model := a.floatingModel(); !wasOpen && settingsBool(a.settingsValues, true, "floating", "isDrawerOpen") {
 		model.drawerOpen = true
-		a.resizeFloatingForDrawer(true)
 	}
 	a.syncFloatingMirror()
 	if floating.win != nil && !floating.win.IsVisible() {
@@ -668,7 +667,6 @@ func (a *App) CloseFloatingForRender() { floating.render = false }
 // conversations once.
 func (a *App) toggleFloatingDrawer(model *floatingModel) {
 	model.drawerOpen = !model.drawerOpen
-	a.resizeFloatingForDrawer(model.drawerOpen)
 	if !model.drawerOpen || a.win == nil {
 		return
 	}
@@ -1030,23 +1028,3 @@ func (a *App) floatingOnMainScreen() bool {
 
 // OpenFloatingDrawerForRender opens the panel's session drawer headlessly.
 func (a *App) OpenFloatingDrawerForRender() { a.floatingModel().drawerOpen = true }
-
-// resizeFloatingForDrawer widens the panel by the drawer's width, and narrows it
-// back: the drawer is a column of the panel, not something drawn over the
-// terminal.
-func (a *App) resizeFloatingForDrawer(open bool) {
-	if floating.win == nil {
-		return
-	}
-	width, height := floating.win.Size()
-	step := int(floatingDrawerWidth)
-	if open {
-		floating.win.SetSize(width+step, height)
-		return
-	}
-	if width-step < int(floatingMinWidth) {
-		floating.win.SetSize(int(floatingMinWidth), height)
-		return
-	}
-	floating.win.SetSize(width-step, height)
-}

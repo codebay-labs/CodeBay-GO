@@ -1464,3 +1464,27 @@ mygo 的文本框聚焦时把边框画成 **主题的 Accent**（`ui/form.go` �
 - 主体：终端；没有会话时是空态（标题+副标题+两行 composer）
 - 抽屉：最近会话标题 + 列表；空态一句话
 - 底栏：IDLE · Agent · 项目，右侧快捷键提示
+
+## 63. 最后三个问题（本轮）
+
+### 63.1 空白页刷新会多出一个终端
+
+标签条的刷新按钮无条件显示，空白页（没有终端的标签）上按它就会启动一个空会话。改为：活动标签没有终端时不显示该按钮。
+
+### 63.2 悬浮窗改宽度卡顿
+
+上一轮让抽屉开合改变面板宽度（`SetSize`），实测有卡顿。按用户意见取「宽度不变」：抽屉改为占面板内的一列，面板尺寸不再变。
+
+### 63.3 终端字符显示为方框
+
+终端字体设置只给了一个族（Menlo 等），缺字形的 Powerline / Nerd Font 图标就成了方框。
+
+mygo 的 `terminal.Font.Family` 支持**逗号分隔的族列表**，于是改为一条回退链：
+
+- 用户选的族（或默认解析出的族）排第一
+- 之后依次追加本机确实安装了的**等宽** Nerd Font / 符号字体：JetBrainsMonoNL Nerd Font Mono、JetBrainsMono Nerd Font Mono、Sarasa Term SC Nerd、FiraCode Nerd Font Mono、Hack Nerd Font Mono、Symbols Nerd Font Mono、Apple Symbols
+- 只收等宽族：比例字体的回退字形会把单元格撑宽、破坏网格
+
+本机实测：链为 `Menlo, JetBrainsMonoNL Nerd Font Mono, JetBrainsMono Nerd Font Mono, Sarasa Term SC Nerd, Apple Symbols`。
+
+验证：`TestMonoFamilyChainKeepsTheChosenFontFirst`（首项是所选族、其余都确实安装、不重复、空设置也有结果）。

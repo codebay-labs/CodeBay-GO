@@ -191,7 +191,11 @@ func (a *App) tabStrip(c *ui.Context) {
 				a.newSession(pr, "")
 			}
 		})
-		a.iconButton(c, "refresh", t("重启当前会话", "Restart the current session"), a.restartActive)
+		// A blank page has no session to restart: the button would start an
+		// empty terminal instead.
+		if active := a.runs.Get(a.activeTab); active != nil && active.Term() != nil {
+			a.iconButton(c, "refresh", t("重启当前会话", "Restart the current session"), a.restartActive)
+		}
 		a.toggleButton(c, "panels", t("切换右栏", "Toggle sidebar"), !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
 	})
 }

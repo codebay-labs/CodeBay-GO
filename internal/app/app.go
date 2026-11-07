@@ -438,7 +438,9 @@ func (a *App) terminalOptions() terminal.Options {
 		family = defaultMonoFamily()
 	}
 	font := terminal.Font{
-		Family:     family,
+		// A list, not one family: the prompt glyphs and icons come from the
+		// Nerd Fonts when the chosen family has no shape for them.
+		Family:     monoFamilyChain(family),
 		Size:       float32(settingsFloat(v, 13, "terminal", "fontSize")),
 		LineHeight: float32(settingsFloat(v, 1.2, "terminal", "lineHeight")),
 	}

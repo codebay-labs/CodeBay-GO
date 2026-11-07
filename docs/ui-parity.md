@@ -883,3 +883,16 @@ Swift 的做法是一个面：`ProjectFilesPanel.searchField` —— `theme.chip
 3. 渐变、多色都正常：渲染六个标记逐一核对，与 Swift 的品牌图一致。
 
 验证：以 64pt 在亮/暗两种底色上渲染六个标记（`/tmp/go-window/marks-light.png`、套餐 `marks-dark.png`），并确认应用内标签上的 Claude 标记为橙色。
+## 42. Agent 选择器带图标（本轮，用户反馈）
+
+Swift 的 Agent 选择列表每一项前面有该 Agent 的标记；GO 之前是系统原生菜单，只有文字。
+
+查证：mygo v0.7.4 的 `ui.MenuItem` 没有图标 API（`internal/platform.MenuItem` 有 `Icon` 字段，但没暴露到 `ui` 层），所以**原生菜单加不了图标**。
+
+处理：用 `ui.Popover`（窗口内自绘、点外部或 Esc 关闭）替换那个原生菜单：
+
+- 组合框：`composerAgentButton` → `agentPickerList` / `agentPickerRow`，每行 [标记 14pt][名称][选中打勾]，多选（组合框可以同时选多个 Agent）
+- 悬浮窗：`floatingAgentButton` → `floatingAgentPickerList` / `floatingAgentPickerRow`，单选
+- 新增 `OpenAgentPickerForRender`，无头渲染可核对这一层
+
+验证：渲染确认六行分别带 Claude 橙太阳、Codex 蓝紫云、OpenCode 黑白块、DeepSeek 蓝鲸、OMP 深底紫 T、Pi 三色块，当前项右侧有勾。

@@ -521,30 +521,73 @@ func (a *App) composerAgentButton(c *ui.Context) {
 			}
 		})
 	})
-	button.PopoverMenuButton(func(m *ui.Menu) {
-		chosen := a.composerAgents()
-		enabled := a.enabledBuiltinKinds()
-		for _, name := range enabled {
-			kind, _ := launch.Builtin(launch.Kind(name))
-			if m.Item(kind.Name).Checked(slices.Contains(chosen, name)).Chosen() {
-				a.toggleAgent(name)
-			}
-		}
+	if button.Clicked() {
+		a.agentPickerOpen = !a.agentPickerOpen
+	}
+	// The picker is drawn in the window rather than by the system: a native menu
+	// cannot carry the agents' marks.
+	ui.Popover(c, button, &a.agentPickerOpen, func() {
+		a.agentPickerList(c, func(kind string) {
+			a.toggleAgent(kind)
+			a.agentPickerOpen = false
+		})
+	})
+}
+
+// agentPickerList draws one row per agent, mark first, the chosen one ticked.
+func (a *App) agentPickerList(c *ui.Context, pick func(kind string)) {
+	p := a.palette
+	chosen := a.composerAgents()
+	enabled := a.enabledBuiltinKinds()
+	ui.Column(c).MinWidth(180).Padding(4).Gap(1).Children(func() {
 		if len(enabled) == 0 {
-			if m.Item(t("没有启用的 Agent，去设置…", "No agents enabled — open Settings…")).Chosen() {
+			row := ui.Row(c).Height(28).Padding(0, 8).Radius(rowRadius).AlignItems(ui.Center)
+			if row.Hovered() {
+				row.Background(p.Hover)
+			}
+			row.Children(func() {
+				ui.Text(c, t("没有启用的 Agent，去设置…", "No agents enabled — open Settings…")).FontSize(12).TextColor(p.Muted)
+			})
+			if row.Clicked() {
+				a.agentPickerOpen = false
 				a.openAgentSettings()
 			}
+			return
 		}
-		if custom := a.customAgents(); len(custom) > 0 {
-			m.Separator()
-			for _, definition := range custom {
-				kind := customAgentKind(definition.ID)
-				if m.Item(definition.Name).Checked(slices.Contains(chosen, kind)).Chosen() {
-					a.toggleAgent(kind)
-				}
+		for _, name := range enabled {
+			agent, err := launch.Builtin(launch.Kind(name))
+			if err != nil {
+				continue
+			}
+			a.agentPickerRow(c, name, agent.Name, slices.Contains(chosen, name), pick)
+		}
+		for _, definition := range a.customAgents() {
+			kind := customAgentKind(definition.ID)
+			a.agentPickerRow(c, kind, definition.Name, slices.Contains(chosen, kind), pick)
+		}
+	})
+}
+
+// agentPickerRow is one agent in the picker: its mark, its name, and a tick when
+// it is one of the agents the next session starts.
+func (a *App) agentPickerRow(c *ui.Context, kind, name string, on bool, pick func(kind string)) {
+	p := a.palette
+	row := ui.Row(c).Height(28).Padding(0, 8).Gap(8).Radius(rowRadius).AlignItems(ui.Center)
+	if row.Hovered() {
+		row.Background(p.Hover)
+	}
+	row.Children(func() {
+		AgentMark(c, kind, 14, agentColor(p, agentsession.AgentKind(kind)))
+		ui.Text(c, name).FontSize(12).TextColor(p.Ink).Grow(1)
+		if on {
+			if svg := Chrome("check"); svg != nil {
+				ui.Icon(c, svg).Size(11, 11).TextColor(p.Ink)
 			}
 		}
 	})
+	if row.Clicked() {
+		pick(kind)
+	}
 }
 
 // composerAgents is the composer's selection, defaulting to its single agent.
@@ -925,3 +968,6 @@ func (a *App) newWorktreeChip(c *ui.Context) {
 		a.draftNewWorktree = !a.draftNewWorktree
 	}
 }
+
+// OpenAgentPickerForRender opens the composer's agent list, for the renderer.
+func (a *App) OpenAgentPickerForRender() { a.agentPickerOpen = true }

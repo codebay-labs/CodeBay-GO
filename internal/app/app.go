@@ -132,19 +132,21 @@ type App struct {
 	agentQuery  string
 	agentFilter string
 	// agentDetail is the agent whose sub-page is open, "" for the list.
-	agentDetail  string
-	preview      files.Text
-	previewErr   string
-	previewImage ui.ImageSource
-	reader       *editor.State
-	readerPath   string
-	previewLine  int
-	readerWrap   bool
-	readerFocus  bool
-	diffState    *editor.DiffState
-	diffLayout   int
-	diffWrap     bool
-	diffFocus    bool
+	agentDetail string
+	// agentPickerOpen drives the composer's own agent list, which carries the marks.
+	agentPickerOpen bool
+	preview         files.Text
+	previewErr      string
+	previewImage    ui.ImageSource
+	reader          *editor.State
+	readerPath      string
+	previewLine     int
+	readerWrap      bool
+	readerFocus     bool
+	diffState       *editor.DiffState
+	diffLayout      int
+	diffWrap        bool
+	diffFocus       bool
 
 	// Diff reader.
 	diff      *gitdiff.Patch

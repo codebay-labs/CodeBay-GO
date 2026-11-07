@@ -714,33 +714,68 @@ func (a *App) floatingAgentButton(c *ui.Context, model *floatingModel) {
 			ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
 		}
 	})
-	button.PopoverMenuButton(func(m *ui.Menu) {
-		enabled := a.enabledBuiltinKinds()
+	if button.Clicked() {
+		model.pickerOpen = !model.pickerOpen
+	}
+	ui.Popover(c, button, &model.pickerOpen, func() {
+		a.floatingAgentPickerList(c, model)
+	})
+}
+
+// floatingAgentPickerList is the panel's agent list: the same rows as the
+// composer's picker, choosing the one agent the panel starts.
+func (a *App) floatingAgentPickerList(c *ui.Context, model *floatingModel) {
+	p := a.palette
+	enabled := a.enabledBuiltinKinds()
+	ui.Column(c).MinWidth(180).Padding(4).Gap(1).Children(func() {
 		for _, name := range enabled {
 			agent, err := launch.Builtin(launch.Kind(name))
 			if err != nil {
 				continue
 			}
-			if m.Item(agent.Name).Checked(model.draftAgent == name).Chosen() {
-				model.draftAgent = name
-			}
+			a.floatingAgentPickerRow(c, model, name, agent.Name)
+		}
+		for _, definition := range a.customAgents() {
+			a.floatingAgentPickerRow(c, model, customAgentKind(definition.ID), definition.Name)
 		}
 		if len(enabled) == 0 {
-			if m.Item(t("没有启用的 Agent，去设置…", "No agents enabled — open Settings…")).Chosen() {
+			row := ui.Row(c).Height(28).Padding(0, 8).Radius(rowRadius).AlignItems(ui.Center)
+			if row.Hovered() {
+				row.Background(p.Hover)
+			}
+			row.Children(func() {
+				ui.Text(c, t("没有启用的 Agent，去设置…", "No agents enabled — open Settings…")).FontSize(12).TextColor(p.Muted)
+			})
+			if row.Clicked() {
+				model.pickerOpen = false
 				a.showWindow()
 				a.openAgentSettings()
 			}
 		}
-		if custom := a.customAgents(); len(custom) > 0 {
-			m.Separator()
-			for _, definition := range custom {
-				kind := customAgentKind(definition.ID)
-				if m.Item(definition.Name).Checked(model.draftAgent == kind).Chosen() {
-					model.draftAgent = kind
-				}
+	})
+}
+
+// floatingAgentPickerRow is one agent in the panel's list.
+func (a *App) floatingAgentPickerRow(c *ui.Context, model *floatingModel, kind, name string) {
+	p := a.palette
+	on := model.draftAgent == kind
+	row := ui.Row(c).Height(28).Padding(0, 8).Gap(8).Radius(rowRadius).AlignItems(ui.Center)
+	if row.Hovered() {
+		row.Background(p.Hover)
+	}
+	row.Children(func() {
+		AgentMark(c, kind, 14, agentColor(p, agentsession.AgentKind(kind)))
+		ui.Text(c, name).FontSize(12).TextColor(p.Ink).Grow(1)
+		if on {
+			if svg := Chrome("check"); svg != nil {
+				ui.Icon(c, svg).Size(11, 11).TextColor(p.Ink)
 			}
 		}
 	})
+	if row.Clicked() {
+		model.draftAgent = kind
+		model.pickerOpen = false
+	}
 }
 
 func (a *App) floatingAgentName(kind string) string {

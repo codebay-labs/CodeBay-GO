@@ -9,6 +9,8 @@ type floatingModel struct {
 	tabs       []string
 	activeTab  string
 	drawerOpen bool
+	// pickerOpen drives the panel's agent list, which carries the marks.
+	pickerOpen bool
 	draft      string
 	draftAgent string
 }

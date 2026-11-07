@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/ai"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 )
@@ -214,6 +215,10 @@ func (a *App) settingsAIPage(c *ui.Context, writeErr *string) {
 }
 
 func (a *App) settingsAgentsPage(c *ui.Context, writeErr *string) {
+	if a.customEdit != nil {
+		a.settingsCustomAgentEditor(c, writeErr)
+		return
+	}
 	if a.agentDetail != "" {
 		a.settingsAgentDetailPage(c, writeErr)
 		return
@@ -227,6 +232,9 @@ func (a *App) settingsAgentsPage(c *ui.Context, writeErr *string) {
 		a.settingsGroup(c, func() {
 			for _, kind := range launch.BuiltinKinds() {
 				a.settingsAgentRow(c, kind, *installs, writeErr)
+			}
+			for _, definition := range a.customAgents() {
+				a.settingsCustomAgentRow(c, definition, *installs, writeErr)
 			}
 		})
 		a.settingsCustomAgentSection(c)
@@ -260,7 +268,11 @@ func (a *App) settingsAgentsHeader(c *ui.Context, installs map[string]string) {
 				{t("已安装", "Installed"), "installed"},
 				{t("未安装", "Missing"), "missing"},
 			}, func(value string) { a.agentFilter = value })
-			a.settingsChipButton2(c, t("添加 Agent", "Add Agent"), func() { a.customOpen = true })
+			a.settingsChipButton2(c, t("添加 Agent", "Add Agent"), func() {
+				draft := customAgent{AccentHex: "3B82F6"}
+				a.customEdit = &draft
+				a.newCustom = true
+			})
 		})
 	})
 }
@@ -321,12 +333,13 @@ func (a *App) settingsAgentRow(c *ui.Context, kind launch.Kind, installs map[str
 		ui.Box(c).Height(0.5).Background(p.Separator)
 	}
 	a.settingsRows++
-	ui.Column(c).Padding(10, 14).Gap(8).Children(func() {
+	ui.Column(c).Padding(10, 14).Children(func() {
 		path, installed := installs[string(kind)]
 		if installed {
 			a.probeAgentVersion(string(kind), path)
 		}
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+			a.agentMarkChip(c, string(kind), 26)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 				ui.Text(c, name).FontSize(12).Bold().TextColor(p.Ink)
 				if installed {
@@ -344,9 +357,9 @@ func (a *App) settingsAgentRow(c *ui.Context, kind launch.Kind, installs map[str
 					"agents": settingsWithAgentField(a.settingsValues, string(kind), "isEnabled", on),
 				}, writeErr)
 			}
-			if ui.Button(c, "›").FontSize(14).Label(t("打开 Agent 设置", "Open agent settings")).Clicked() {
+			a.rowChevron(c, t("打开 Agent 设置", "Open agent settings"), func() {
 				a.agentDetail = string(kind)
-			}
+			})
 		})
 		_ = command
 		_ = executable
@@ -369,6 +382,14 @@ func settingsAgentInstalls(values map[string]any) map[string]string {
 		}
 		if path, err := resolver.Resolve(name); err == nil {
 			installs[string(kind)] = path
+		}
+	}
+	for _, definition := range customAgentDefs(values) {
+		if definition.ExecutableName == "" {
+			continue
+		}
+		if path, err := resolver.Resolve(definition.ExecutableName); err == nil {
+			installs[customAgentKind(definition.ID)] = path
 		}
 	}
 	return installs
@@ -708,4 +729,110 @@ func (a *App) settingsFontChip(c *ui.Context, current, fallback, name string, wr
 		}
 		a.settingsWrite(c, settingsPatch([]string{"terminal", "fontName"}, stored), writeErr)
 	}
+}
+
+// agentMarkChip is an agent's mark on its accent's soft tint, as the Swift list
+// draws each row's icon.
+func (a *App) agentMarkChip(c *ui.Context, kind string, size float32) {
+	p := a.palette
+	ui.Box(c).Width(size).Height(size).Radius(size * 0.28).Shrink(0).
+		Background(a.agentSoft(kind)).Center().Children(func() {
+		if id, ok := strings.CutPrefix(kind, "custom:"); ok {
+			// A definition has no vendored mark, so its initial stands in — the
+			// Swift editor's own placeholder.
+			tint := agentColor(p, agentsession.AgentKind(kind))
+			if definition, found := a.customAgentFor(id); found {
+				tint = definition.accentOf()
+			}
+			ui.Text(c, firstRuneName(kind, a, id)).FontSize(size * 0.46).Bold().TextColor(tint)
+			return
+		}
+		AgentMark(c, kind, size*0.62, agentColor(p, agentsession.AgentKind(kind)))
+	})
+}
+
+// firstRuneName is a definition's leading letter, or the agent's when it has none.
+func firstRuneName(kind string, a *App, id string) string {
+	if definition, ok := a.customAgentFor(id); ok && definition.Name != "" {
+		return firstRune(definition.Name)
+	}
+	return firstRune(kind)
+}
+
+// rowChevron is the disclosure arrow at a row's end: a hit area and a hover
+// wash, with no frame of its own.
+func (a *App) rowChevron(c *ui.Context, label string, run func()) {
+	p := a.palette
+	arrow := ui.Row(c).Width(16).Height(22).Radius(5).Shrink(0).
+		AlignItems(ui.Center).Justify(ui.Center).Label(label)
+	if arrow.Hovered() {
+		arrow.Background(p.Hover)
+	}
+	arrow.Children(func() {
+		ui.Text(c, "›").FontSize(15).TextColor(p.Faint)
+	})
+	if arrow.Clicked() {
+		run()
+	}
+}
+
+// settingsCustomAgentRow lists a user-defined agent in the same card as the
+// built-in ones: same mark, same switch, same arrow.
+func (a *App) settingsCustomAgentRow(c *ui.Context, definition customAgent, installs map[string]string, writeErr *string) {
+	p := a.palette
+	if a.agentFilter == "installed" && !haveAgentCommand(definition) {
+		return
+	}
+	if a.agentFilter == "missing" && haveAgentCommand(definition) {
+		return
+	}
+	kind := customAgentKind(definition.ID)
+	if a.agentQuery != "" && !strings.Contains(strings.ToLower(definition.Name), strings.ToLower(a.agentQuery)) {
+		return
+	}
+	if a.settingsRows > 0 {
+		ui.Box(c).Height(0.5).Background(p.Separator)
+	}
+	a.settingsRows++
+	on := a.agentEnabled(kind)
+	ui.Column(c).Padding(10, 14).Children(func() {
+		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+			a.agentMarkChip(c, kind, 26)
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Text(c, definition.Name).FontSize(12).Bold().TextColor(p.Ink)
+				if path, ok := installs[kind]; ok {
+					ui.Text(c, shorten(path)).FontSize(10).TextColor(p.Faint).MaxLines(1).Ellipsis("…")
+				} else if definition.ExecutableName != "" {
+					ui.Text(c, t("未找到该命令", "Command not found")).FontSize(10).TextColor(p.Amber)
+				} else {
+					ui.Text(c, t("未设置可执行文件", "No executable set")).FontSize(10).TextColor(p.Amber)
+				}
+			})
+			if a.agentFilter == "" && !haveAgentCommand(definition) && definition.ExecutableName != "" {
+				if svg := Chrome("alert"); svg != nil {
+					ui.Icon(c, svg).Size(12, 12).TextColor(p.Amber)
+				}
+			}
+			if ui.Switch(c, &on).Label(definition.Name).Changed() {
+				a.settingsWrite(c, map[string]any{
+					"agents": settingsWithAgentField(a.settingsValues, kind, "isEnabled", on),
+				}, writeErr)
+			}
+			a.rowChevron(c, t("编辑自定义 Agent", "Edit custom agent"), func() {
+				definition := definition
+				a.customEdit = &definition
+				a.newCustom = false
+			})
+		})
+	})
+}
+
+// haveAgentCommand reports whether a definition's executable resolves here.
+func haveAgentCommand(definition customAgent) bool {
+	name := definition.ExecutableName
+	if name == "" {
+		return false
+	}
+	_, err := launch.Machine{}.Resolver().Resolve(name)
+	return err == nil
 }

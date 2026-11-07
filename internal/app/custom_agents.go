@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/egoist/mygo/ui"
+
 	"github.com/codebay-labs/codebay-go/internal/agentadapters"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 )
@@ -131,4 +133,56 @@ func (a *App) saveCustomAgent(definition customAgent) error {
 		list = append(list, object)
 	}
 	return a.saveSetting([]string{"customAgents"}, list)
+}
+
+// accentOf reads a definition's hex accent, falling back to the brand blue the
+// Swift editor offers first.
+func (d customAgent) accentOf() ui.Color {
+	cleaned := strings.TrimPrefix(strings.TrimSpace(d.AccentHex), "#")
+	if len(cleaned) == 6 {
+		var value uint32
+		if _, err := fmt.Sscanf(cleaned, "%06x", &value); err == nil {
+			return hex(value)
+		}
+	}
+	return hex(0x3B82F6)
+}
+
+// customAgentDefs reads the definitions out of a settings tree, for callers that
+// have the values but no App.
+func customAgentDefs(values map[string]any) []customAgent {
+	raw, _ := values["customAgents"].([]any)
+	out := make([]customAgent, 0, len(raw))
+	for _, item := range raw {
+		encoded, err := json.Marshal(item)
+		if err != nil {
+			continue
+		}
+		var definition customAgent
+		if err := json.Unmarshal(encoded, &definition); err != nil || definition.ID == "" {
+			continue
+		}
+		out = append(out, definition)
+	}
+	return out
+}
+
+// slugForAgent is the id a new definition gets from its name.
+func slugForAgent(name string) string {
+	var out strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			out.WriteRune(r)
+			lastDash = false
+		case !lastDash:
+			out.WriteByte('-')
+			lastDash = true
+		}
+	}
+	if slug := strings.Trim(out.String(), "-"); slug != "" {
+		return slug
+	}
+	return "agent"
 }

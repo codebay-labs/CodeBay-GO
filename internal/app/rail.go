@@ -691,3 +691,14 @@ func (a *App) dragBand(c *ui.Context) ui.Element {
 
 // OpenRailSearchForRender opens the rail's search row, for the headless renderer.
 func (a *App) OpenRailSearchForRender() { a.railSearchOpen = true }
+
+// agentSoft is the tint behind an agent's mark: the accent thinned over the card,
+// so it reads as a pastel in the light window and a deep tint in the dark one.
+func (a *App) agentSoft(kind string) ui.Color {
+	if id, ok := strings.CutPrefix(kind, "custom:"); ok {
+		if definition, found := a.customAgentFor(id); found {
+			return hexaAlpha(definition.accentOf(), 0.16)
+		}
+	}
+	return hexaAlpha(agentColor(a.palette, agentsession.AgentKind(kind)), 0.14)
+}

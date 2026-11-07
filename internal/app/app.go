@@ -135,18 +135,22 @@ type App struct {
 	agentDetail string
 	// agentPickerOpen drives the composer's own agent list, which carries the marks.
 	agentPickerOpen bool
-	preview         files.Text
-	previewErr      string
-	previewImage    ui.ImageSource
-	reader          *editor.State
-	readerPath      string
-	previewLine     int
-	readerWrap      bool
-	readerFocus     bool
-	diffState       *editor.DiffState
-	diffLayout      int
-	diffWrap        bool
-	diffFocus       bool
+	// customEdit is the custom agent whose editor page is open; newCustom marks
+	// a definition that is not saved yet.
+	customEdit   *customAgent
+	newCustom    bool
+	preview      files.Text
+	previewErr   string
+	previewImage ui.ImageSource
+	reader       *editor.State
+	readerPath   string
+	previewLine  int
+	readerWrap   bool
+	readerFocus  bool
+	diffState    *editor.DiffState
+	diffLayout   int
+	diffWrap     bool
+	diffFocus    bool
 
 	// Diff reader.
 	diff      *gitdiff.Patch
@@ -1422,8 +1426,19 @@ func (a *App) agentSettings(kind string) launch.Settings {
 // agentEnabled reports whether the user left an agent on. An agent with no
 // entry counts as on: a settings file written before the toggle existed never
 // disabled one.
+// agentEnabled reports whether the user follows an agent. A fresh entry is off,
+// as the Swift app's is; one the user configured by hand stays on, which is the
+// same line its opt-in migration draws.
 func (a *App) agentEnabled(kind string) bool {
-	return settingsBool(settingsAgentEntry(a.settingsValues, kind), true, "isEnabled")
+	entry := settingsAgentEntry(a.settingsValues, kind)
+	if _, set := entry["isEnabled"]; set {
+		return settingsBool(entry, false, "isEnabled")
+	}
+	if settingsString(entry, "executablePath") != "" || settingsString(entry, "sessionsDirectoryOverride") != "" {
+		return true
+	}
+	extra, _ := entry["extraArguments"].([]any)
+	return len(extra) > 0
 }
 
 // launchRequest is what one launch needs: the agent, the project, the

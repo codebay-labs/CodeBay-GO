@@ -896,3 +896,31 @@ Swift 的 Agent 选择列表每一项前面有该 Agent 的标记；GO 之前是
 - 新增 `OpenAgentPickerForRender`，无头渲染可核对这一层
 
 验证：渲染确认六行分别带 Claude 橙太阳、Codex 蓝紫云、OpenCode 黑白块、DeepSeek 蓝鲸、OMP 深底紫 T、Pi 三色块，当前项右侧有勾。
+## 43. Agent 管理页与自定义 Agent（本轮，用户反馈）
+
+对照来源：Swift 的 `Scripts/run-ui-harness.sh settings --temp-storage`（场景里 `customagent Aider` 造了一个自定义 Agent），与 GO 同数据渲染逐项比对。
+
+### 43.1 列表行
+
+| 项 | Swift | GO 之前 | 现在 |
+|---|---|---|---|
+| 行首 | 强调色的**软色底圆角块** + Agent 标记 | 无图标，只有文字 | 26pt 软色块 + 标记（自定义 Agent 用其强调色 + 首字母） |
+| 自定义 Agent | 与内置 Agent **同一个列表** | 单独一节、样式不同 | 并入同一张卡片，同一套行式样 |
+| 命令缺失 | 行内「未找到该命令」+ ⚠ | 只在自定义节里一行小字 | 行内警告色文案 + ⚠ 图标 |
+| 行尾箭头 | 纯 chevron | 带方框的按钮 | 纯 chevron（悬停才出现底色） |
+| 未安装时的副行 | 版本 · 路径 | 只有路径 | 保持（版本探测在装了的时候才有） |
+
+### 43.2 开关默认值
+
+Swift 的 `AgentSettings.isEnabled` 默认 **false**（注释：没人装的 Agent 去扫描一个不存在的目录没有意义），并有一条「手工配置过的条目保留开启」的迁移。GO 之前默认 **true**。已改为同一套规则：`isEnabled` 显式为准则听它，否则只要用户配过可执行文件/会话目录/额外参数就算开启。
+
+### 43.3 自定义 Agent 的编辑
+
+GO 之前是「＋ 从 JSON 添加」弹一个 JSON 文本框；Swift 是**窗口内的第二层页**（`CustomAgentEditorPage`）。已改为：
+
+- 「添加 Agent」「＋ 添加自定义 Agent」→ 打开编辑器页（新建）
+- 自定义行尾的 chevron → 打开该定义的编辑器页
+- 页内分组与 Swift 对齐：**身份**（名称、说明、强调色、官网）、**启动**（可执行文件、新会话参数、恢复参数）、**会话**（会话目录）
+- 底部：移除（仅已有）、取消、保存；保存时按名字生成 id（`slug`），同名覆盖不新增
+
+新增 `OpenCustomAgentEditorForRender` 供无头渲染核对这一页。

@@ -20,37 +20,21 @@ import (
 // pasted definition: a plugin is data, not code, so JSON is the whole format.
 func (a *App) settingsCustomAgentSection(c *ui.Context) {
 	p := a.palette
-	definitions := a.customAgents()
 	ui.Field(c, t("自定义 Agent", "Custom agents"), func() {
 		ui.Column(c).Gap(4).Children(func() {
-			if len(definitions) == 0 {
-				ui.Text(c, t("还没有自定义 Agent。", "No custom agents yet.")).FontSize(11).TextColor(p.Faint)
-			}
-			for _, definition := range definitions {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, definition.Name).FontSize(12).TextColor(p.Ink)
-					ui.Text(c, customAgentKind(definition.ID)).FontSize(10).TextColor(p.Faint).Grow(1)
-					if definition.ExecutableName != "" {
-						ui.Text(c, definition.ExecutableName).FontSize(10).TextColor(p.Muted)
-					}
-					if ui.Button(c, t("移除", "Remove")).FontSize(10).Clicked() {
-						a.removeCustomAgent(definition.ID)
-					}
-				})
-			}
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				if ui.Button(c, t("＋ 从 JSON 添加", "＋ Add from JSON")).FontSize(11).Clicked() {
-					a.customOpen = true
-					a.customErr = ""
-					a.customDraft = defaultCustomAgentTemplate()
+				if ui.Button(c, t("＋ 添加自定义 Agent", "＋ Add custom agent")).FontSize(11).Clicked() {
+					draft := customAgent{AccentHex: "3B82F6"}
+					a.customEdit = &draft
+					a.newCustom = true
 				}
 				if a.customInfo != "" {
 					ui.Text(c, a.customInfo).FontSize(10).TextColor(p.Green)
 				}
 			})
 		})
-	}).Description(t("定义保存在 settings.json 的 customAgents；添加后会自动重新扫描当前项目",
-		"Definitions live in settings.json under customAgents; adding one rescans the current project."))
+	}).Description(t("定义保存在 settings.json 的 customAgents；保存后会自动重新扫描当前项目",
+		"Definitions live in settings.json under customAgents; saving one rescans the current project."))
 
 	ui.Modal(c, &a.customOpen, func() {
 		ui.Column(c).Width(520).Gap(10).Children(func() {
@@ -504,4 +488,125 @@ func pluginEvidenceFor(command string) ai.PluginEvidence {
 		}
 	}
 	return evidence
+}
+
+// settingsCustomAgentEditor is a definition's own page: identity, launch and
+// sessions, as the Swift editor lays them out, with its save and cancel footer.
+func (a *App) settingsCustomAgentEditor(c *ui.Context, writeErr *string) {
+	p := a.palette
+	draft := a.customEdit
+	if draft == nil {
+		return
+	}
+	title := t("添加自定义 Agent", "Add Custom Agent")
+	if !a.newCustom {
+		title = draft.Name
+	}
+	root := ui.Column(c)
+	dirty := ui.Local(root, "custom-agent-draft", func() customAgent { return *draft })
+	agent := *dirty
+	root.Gap(10).Children(func() {
+		ui.Row(c).Height(30).Gap(8).AlignItems(ui.Center).Children(func() {
+			if ui.Button(c, t("‹ 返回", "‹ Back")).FontSize(12).Clicked() {
+				a.customEdit = nil
+				a.newCustom = false
+			}
+			ui.Spacer(c)
+		})
+		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+			a.agentMarkChip(c, customAgentKind(agent.ID), 30)
+			ui.Column(c).Gap(2).Children(func() {
+				ui.Text(c, title).FontSize(22).Bold().TextColor(p.Ink)
+				ui.Text(c, t("CodeBay 启动这个 CLI、监视它的会话目录，并列出找到的会话。",
+					"CodeBay launches this CLI, watches its sessions directory, and lists what it finds.")).
+					FontSize(12.5).TextColor(p.Muted)
+			})
+		})
+		a.settingsSectionTitle(c, t("身份", "Identity"))
+		a.settingsGroup(c, func() {
+			a.customAgentField(c, writeErr, t("名称", "Name"), t("列表里显示的名字", "The name the list shows"), "Aider", &agent.Name, &dirty.Name)
+			a.customAgentField(c, writeErr, t("说明", "Description"), t("显示在名字下面，可留空", "Shown under the name. Optional."), t("可选", "Optional"), &agent.Summary, &dirty.Summary)
+			a.customAgentField(c, writeErr, t("强调色", "Colour"), t("图标底色与首字母的颜色，十六进制", "The chip's tint and the initial's colour, in hex"), "3B82F6", &agent.AccentHex, &dirty.AccentHex)
+			a.customAgentField(c, writeErr, t("官网", "Website"), t("可留空", "Optional"), "https://", &agent.HomepageURL, &dirty.HomepageURL)
+		})
+		a.settingsSectionTitle(c, t("启动", "Launch"))
+		a.settingsGroup(c, func() {
+			a.customAgentField(c, writeErr, t("可执行文件", "Executable"), t("命令名或绝对路径", "A command on PATH or an absolute path"),
+				"aider, or /usr/local/bin/aider", &agent.ExecutableName, &dirty.ExecutableName)
+			newArgs := strings.Join(agent.NewSessionArguments, " ")
+			a.settingsRow(c, t("新会话参数", "New session arguments"), t("按空格切分；{{PROMPT}} 换成提示词", "Split on spaces; {{PROMPT}} is the prompt"), func() {
+				if ui.TextInput(c, &newArgs).Placeholder("--model gpt-5").Width(220).Changed() {
+					dirty.NewSessionArguments = splitArguments(newArgs)
+				}
+			})
+			resume := strings.Join(agent.ResumeArguments, " ")
+			a.settingsRow(c, t("恢复参数", "Resume arguments"), t("{{SESSION_ID}} 换成会话 id", "{{SESSION_ID}} is the session id"), func() {
+				if ui.TextInput(c, &resume).Placeholder("--resume {{SESSION_ID}}").Width(220).Changed() {
+					dirty.ResumeArguments = splitArguments(resume)
+				}
+			})
+		})
+		a.settingsSectionTitle(c, t("会话", "Sessions"))
+		a.settingsGroup(c, func() {
+			a.customAgentField(c, writeErr, t("会话目录", "Sessions directory"), t("留空则不扫描", "Empty means no scanning"),
+				"~/.aider/sessions", &agent.SessionsDirectory, &dirty.SessionsDirectory)
+		})
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			if !a.newCustom {
+				if ui.Button(c, t("移除", "Remove")).FontSize(11).Clicked() {
+					a.removeCustomAgent(agent.ID)
+					a.customEdit = nil
+					return
+				}
+			}
+			ui.Spacer(c)
+			if ui.Button(c, t("取消", "Cancel")).FontSize(11).Clicked() {
+				a.customEdit = nil
+				a.newCustom = false
+			}
+			if ui.Button(c, t("保存", "Save")).FontSize(11).Clicked() {
+				if strings.TrimSpace(agent.Name) == "" {
+					*writeErr = t("名字不能为空", "The name is required")
+					return
+				}
+				if agent.ID == "" {
+					agent.ID = slugForAgent(agent.Name)
+				}
+				if err := a.saveCustomAgent(agent); err != nil {
+					*writeErr = err.Error()
+					return
+				}
+				a.customEdit = nil
+				a.newCustom = false
+			}
+		})
+	})
+}
+
+// customAgentField is one text field of the editor, writing into the draft the
+// page keeps across builds.
+func (a *App) customAgentField(c *ui.Context, writeErr *string, label, detail, placeholder string, value, target *string) {
+	a.settingsRow(c, label, detail, func() {
+		if ui.TextInput(c, value).Placeholder(placeholder).Width(220).Changed() {
+			*target = *value
+		}
+	})
+}
+
+// splitArguments turns a field's words into an argument list.
+func splitArguments(text string) []string {
+	fields := strings.Fields(text)
+	if len(fields) == 0 {
+		return nil
+	}
+	return fields
+}
+
+// OpenCustomAgentEditorForRender opens a definition's page, for the renderer.
+func (a *App) OpenCustomAgentEditorForRender(id string, isNew bool) {
+	a.customEdit = &customAgent{ID: id, AccentHex: "3B82F6"}
+	if existing, ok := a.customAgentFor(id); ok {
+		a.customEdit = &existing
+	}
+	a.newCustom = isNew
 }

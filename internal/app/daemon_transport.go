@@ -210,9 +210,15 @@ func (c *daemonConn) push(data []byte) {
 }
 
 func (c *daemonConn) send(chunk []byte) {
+	// A closed done does not mean the reader stopped: it drains what is already
+	// queued before answering EOF, so a frame that raced the exit still counts.
 	select {
 	case c.ch <- chunk:
 	case <-c.done:
+		select {
+		case c.ch <- chunk:
+		default:
+		}
 	}
 }
 

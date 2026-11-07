@@ -870,3 +870,16 @@ Swift 的做法是一个面：`ProjectFilesPanel.searchField` —— `theme.chip
 验证：`TestAgentMarkColours` 逐项断言六个值，并断言 OpenCode 在暗色下不再是近黑。
 
 仍存的差异：GO 的 Agent SVG 是**单色路径**，只能染一个颜色；Swift 的品牌图是多色原图（Claude 的橙、Pi 的多色），所以 GO 是「用品牌主色染的单色标」，观感比之前接近，但还到不了多色。要完全一致需要把品牌资产换成多色 SVG 并取消染色。
+## 41. Agent 图标：改用 Swift 的品牌资产原色绘制（本轮）
+
+上一轮只把染色换成了品牌主色，仍是「单色染」。这一轮查清了 Swift 的资产：
+
+`Sources/CodeBay/Assets.xcassets/AgentIcons/*.imageset/*.svg` 里的六个 SVG **自带颜色**——Claude `#D97757`、Codex 渐变、DeepSeek `#4D6BFE`、OMP 深底 + 渐变、Pi 三色（`#4D9ABF` / `#F09082` / `#F1BE58`）、OpenCode 用 `currentColor`。
+
+处理：
+
+1. 把这六个 SVG 原样复制到 `internal/app/assets/agents/`（替换此前的手绘单色版）；
+2. `AgentMark` 从 `ui.Icon`（按文字颜色染色）改成 `ui.Image`（按自身颜色绘制），`currentColor` 仍由 `TextColor` 注入——所以 OpenCode 在亮色下是深色块、暗色下是浅色块；
+3. 渐变、多色都正常：渲染六个标记逐一核对，与 Swift 的品牌图一致。
+
+验证：以 64pt 在亮/暗两种底色上渲染六个标记（`/tmp/go-window/marks-light.png`、套餐 `marks-dark.png`），并确认应用内标签上的 Claude 标记为橙色。

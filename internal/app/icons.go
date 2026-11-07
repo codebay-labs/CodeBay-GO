@@ -115,7 +115,9 @@ func AgentIcon(kind string) *ui.SVG {
 // has no drawing for it.
 func AgentMark(c *ui.Context, kind string, size float32, color ui.Color) ui.Element {
 	if svg := AgentIcon(kind); svg != nil {
-		return ui.Icon(c, svg).Size(size, size).TextColor(color)
+		// The vendored marks carry their own colours; Image paints them as drawn,
+		// and the one that ships currentColor (opencode) takes the accent.
+		return ui.Image(c, svg).Size(size, size).TextColor(color)
 	}
 	return ui.Box(c).Width(size).Height(size).Radius(size / 4).Background(color)
 }

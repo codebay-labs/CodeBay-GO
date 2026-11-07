@@ -56,6 +56,18 @@ func (a *App) setupSettings() {
 	a.settingsWin = win
 }
 
+// openSettings brings the settings window up, raising it when it is already
+// open: a second press must not leave it behind the main window.
+func (a *App) openSettings() {
+	a.settingsOpen = true
+	if a.settingsWin != nil && a.settingsShown {
+		a.settingsWin.Show()
+		a.settingsWin.Focus()
+		return
+	}
+	a.syncSettingsWindow()
+}
+
 // syncSettingsWindow shows or hides the settings window to match settingsOpen.
 func (a *App) syncSettingsWindow() {
 	if a.settingsWin == nil || a.settingsShown == a.settingsOpen {

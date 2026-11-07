@@ -1399,8 +1399,8 @@ func homeDir() string {
 
 // openAgentSettings brings the Agents page up, which is where the switches live.
 func (a *App) openAgentSettings() {
-	a.settingsOpen = true
 	a.settingsPage = settingsPageIndex("agents")
+	a.openSettings()
 }
 
 // agentSettings is one agent's launch overrides from settings.json.

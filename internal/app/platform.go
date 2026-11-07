@@ -169,7 +169,7 @@ func (a *App) menuBar() []*mygo.MenuItem {
 		restartTab:   a.restartActive,
 		stopTab:      a.stopActive,
 		clearTab:     a.clearActive,
-		openSettings: func() { a.settingsOpen = true },
+		openSettings: func() { a.openSettings() },
 		showWindow:   a.showWindow,
 		showDataDir:  func() { mygo.Shell.ShowItemInFolder(dataDir()) },
 		quit:         a.Quit,

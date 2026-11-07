@@ -402,7 +402,7 @@ func (a *App) railFooter(c *ui.Context) {
 			ui.Text(c, t("设置", "Settings")).FontSize(12).TextColor(p.Muted)
 		})
 		if settings.Clicked() {
-			a.settingsOpen = true
+			a.openSettings()
 		}
 		ui.Spacer(c)
 		appearance := "moon"

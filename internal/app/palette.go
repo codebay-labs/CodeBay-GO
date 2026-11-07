@@ -120,7 +120,7 @@ func (command paletteCommand) matches(needle string) bool {
 var paletteCommands = []paletteCommand{
 	{id: "new-session", zh: "新建会话", en: "New session", run: (*App).paletteNewSession},
 	{id: "appearance", zh: "切换外观", en: "Switch appearance", run: (*App).paletteToggleAppearance},
-	{id: "settings", zh: "打开设置", en: "Open settings", run: func(a *App) { a.settingsOpen = true }},
+	{id: "settings", zh: "打开设置", en: "Open settings", run: func(a *App) { a.openSettings() }},
 }
 
 func paletteCommandByID(id string) (paletteCommand, bool) {

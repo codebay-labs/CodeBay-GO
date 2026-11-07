@@ -310,14 +310,11 @@ func (a *App) applyFloatingPlan(plan floatingPlan) {
 		a.hideFloating()
 		return
 	}
-	wasOpen := a.floatingOpen
 	floating.plan = floatingPlan{visible: true, tab: a.floatingModel().activeTab}
 	a.floatingOpen = true
-	// The drawer's setting is the state a *summoned* panel opens in: closing the
-	// drawer while the panel is up must not bring it back on the next frame.
-	if model := a.floatingModel(); !wasOpen && settingsBool(a.settingsValues, true, "floating", "isDrawerOpen") {
-		model.drawerOpen = true
-	}
+	// A summon always starts without the drawer: it covers half a small panel, and
+	// the session being shown is the point of summoning.
+	a.floatingModel().drawerOpen = false
 	a.syncFloatingMirror()
 	if floating.win != nil && !floating.win.IsVisible() {
 		a.placeFloating()
@@ -368,7 +365,7 @@ func (a *App) attachFloatingMirror(tabID string) {
 	// and colors.
 	options := a.terminalOptions()
 	view.Term().SetFont(options.Font)
-	view.Term().SetTheme(options.Theme, options.DarkTheme)
+	view.Term().SetTheme(a.floatingTheme(options.Theme), a.floatingTheme(options.DarkTheme))
 	floating.view = view
 	floating.err = ""
 }
@@ -430,10 +427,9 @@ func (a *App) floatingView(c *ui.Context) {
 	defer func() { a.palette = previous }()
 	c.SetTheme(a.palette.Theme())
 	p := a.palette
-	// The dark ground the panel draws itself; "窗口暗度" still dims it.
-	ground := mixColor(p.Surface, ui.RGB(0x00, 0x00, 0x00),
-		float32(1-a.floatingSheetOpacity())*0.5)
-	c.Root().Background(ground)
+	// One fill for the chrome and the grid, as the main window's column has: the
+	// panel's ground is the terminal theme's own, dimmed by "窗口暗度".
+	c.Root().Background(a.floatingGround())
 	model := a.floatingModel()
 	a.syncFloatingMirror()
 	// The panel's Escape is an overlay made before its menus and dialog, which
@@ -687,6 +683,8 @@ func (a *App) CloseFloatingForRender() { floating.render = false }
 // conversations once.
 func (a *App) toggleFloatingDrawer(model *floatingModel) {
 	model.drawerOpen = !model.drawerOpen
+	// The state a summon opens in is the last one the user chose.
+	_ = a.saveSetting([]string{"floating", "isDrawerOpen"}, model.drawerOpen)
 	if !model.drawerOpen || a.win == nil {
 		return
 	}
@@ -1082,6 +1080,8 @@ func (a *App) attachPanelView(tab *Tab) (floatingTermView, error) {
 		return nil, err
 	}
 	options := a.terminalOptions()
+	options.Theme = a.floatingTheme(options.Theme)
+	options.DarkTheme = a.floatingTheme(options.DarkTheme)
 	options.Conn = conn
 	options.ResizeByConn = true
 	term, err := terminal.New(options)
@@ -1091,4 +1091,25 @@ func (a *App) attachPanelView(tab *Tab) (floatingTermView, error) {
 	}
 	conn.prepare(term)
 	return &panelView{conn: conn, term: term}, nil
+}
+
+// floatingGround is the panel's fill: the dark terminal theme's background,
+// dimmed by "窗口暗度", so the chrome and the grid are one colour.
+func (a *App) floatingGround() ui.Color {
+	theme := terminalThemeFor(settingsString(a.settingsValues, "terminal", "themes", "dark"), true)
+	base := a.palette.Surface
+	if theme != nil {
+		base = theme.Background
+	}
+	return mixColor(base, ui.RGB(0x00, 0x00, 0x00), float32(1-a.floatingSheetOpacity())*0.5)
+}
+
+// floatingTheme is the terminal theme painted on that ground.
+func (a *App) floatingTheme(theme *terminal.Theme) *terminal.Theme {
+	if theme == nil {
+		return nil
+	}
+	copied := *theme
+	copied.Background = a.floatingGround()
+	return &copied
 }

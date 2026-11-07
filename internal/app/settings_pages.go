@@ -448,7 +448,9 @@ func (a *App) settingsFloatingPage(c *ui.Context, writeErr *string) {
 			{t("鼠标所在屏幕", "The Screen with the Pointer"), "mouseScreen"},
 			{t("主屏幕", "The Main Screen"), "mainScreen"},
 		}, settingsString(a.settingsValues, "floating", "appearsOn"), settingsKeepValue, writeErr)
-		a.settingsToggle(c, t("打开时显示会话列表", "Show the Session List on Open"), "", []string{"floating", "isDrawerOpen"}, true, writeErr)
+		a.settingsToggle(c, t("会话抽屉", "Session Drawer"),
+			t("面板唤出时总是收起；这里记住的是上次的开关状态", "A summoned panel always starts folded; this remembers the last state"),
+			[]string{"floating", "isDrawerOpen"}, false, writeErr)
 		a.settingsRow(c, t("退出方式", "Dismiss"), t("按 Esc，或再按一次热键；其它操作都不会关闭悬浮窗。", "Esc, or the chord again; nothing else closes the panel."), func() {})
 		a.settingsToggle(c, t("毛玻璃", "Glass"), t("需重建窗口，下次呼出生效", "Needs a window rebuild; applies on the next summon"), []string{"floating", "usesGlass"}, true, writeErr)
 		a.settingsStepper(c, t("窗口暗度", "Window Dim"), "", []string{"floating", "sheetOpacity"},

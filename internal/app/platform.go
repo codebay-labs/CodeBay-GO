@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"image"
-	"image/color"
 	"image/png"
 	"log"
 	"net/url"
@@ -590,25 +589,9 @@ func (a *App) openLink(raw string) {
 
 // trayIconPNG draws the menu bar glyph, a ring with a center dot, as a black
 // template image macOS tints for light and dark bars.
-func trayIconPNG() []byte {
-	const size = 32
-	img := image.NewNRGBA(image.Rect(0, 0, size, size))
-	ink := color.NRGBA{A: 0xFF}
-	for y := 0; y < size; y++ {
-		for x := 0; x < size; x++ {
-			dx, dy := float64(x)+0.5-size/2, float64(y)+0.5-size/2
-			d2 := dx*dx + dy*dy
-			if d2 <= 9 || (d2 >= 49 && d2 <= 169) {
-				img.SetNRGBA(x, y, ink)
-			}
-		}
-	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		return nil
-	}
-	return buf.Bytes()
-}
+// trayIconPNG is the menu bar glyph: the Swift app's own template image, at the
+// Retina size mygo asks for.
+func trayIconPNG() []byte { return menuBarIconPNG }
 
 // stopTab ends one session, as the tray row's Stop does: the tab closes and the
 // agent it was running goes with it.

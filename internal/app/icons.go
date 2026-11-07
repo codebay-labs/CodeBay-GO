@@ -9,7 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-//go:embed assets/fileicons/*.svg assets/agents/*.svg assets/uiicons/*.svg
+//go:embed assets/fileicons/*.svg assets/agents/*.svg assets/uiicons/*.svg assets/menubaricon@2x.png
 var iconFS embed.FS
 
 var iconCache sync.Map // resource name -> *ui.SVG
@@ -182,3 +182,8 @@ func (a *App) addButton(c *ui.Context, label string, height float32, fill bool, 
 		run()
 	}
 }
+
+// menuBarIconPNG is the template image the status item shows.
+//
+//go:embed assets/menubaricon@2x.png
+var menuBarIconPNG []byte

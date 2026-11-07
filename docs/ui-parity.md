@@ -1113,3 +1113,12 @@ Swift 是三节（`official / custom / plugin`）的二级页。GO 之前点「�
 另：OpenCode 的素材是 `currentColor` 单色字形，Swift 以模板图渲染。GO 对这类标记用 `NewMenuIcon(…, template=true)`，让菜单按自身明暗上色；品牌多色标记保持原色。
 
 验证：`TestTrayIconIsTransparent`（角落 alpha=0、非全透、非全覆盖），并把六个标记合成在深/浅两种底上目视确认。
+### 51.2 菜单栏图标（本轮，用户反馈）
+
+GO 之前自己画了一个「圆点 + 圆环」的图形当菜单栏图标，和 Swift 的形状无关。
+
+Swift 用的是打包资产 `Assets.xcassets/menubarIcon.imageset`（18/36/54 三种尺寸，模板渲染意图 template）。
+
+改法：把 Swift 的 `menubaricon-2x.png`（36×36，正好是 mygo 要求的 Retina 尺寸）复制进 `internal/app/assets/menubaricon@2x.png`，用 `go:embed` 嵌入，托盘直接用它，`IconIsTemplate` 保持 true 让系统按菜单栏明暗上色。
+
+原来的绘制函数删除，避免两套图形并存。

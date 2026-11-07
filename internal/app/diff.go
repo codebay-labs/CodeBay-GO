@@ -106,6 +106,7 @@ func (a *App) diffViewer() *editor.DiffState {
 			// A patch reads better with a little more air than the editor's default
 			// 1.5: the +/- markers and the word highlights need the room.
 			LineHeight:       diffLineHeight,
+			Theme:            a.cardEditorTheme(),
 			Indicators:       editor.DiffBars,
 			Inline:           editor.DiffInlineWordAlt,
 			ContextLines:     3,

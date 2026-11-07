@@ -117,7 +117,7 @@ func (a *App) dockView(c *ui.Context) {
 	startWidth := ui.Local(shell, "dock-resize-start", func() float32 { return 0 })
 	shell.Children(func() {
 		a.dockResizeBar(c, offset, startWidth)
-		a.card(ui.Column(c), p.Surface).Width(a.resolvedDockWidth()).Shrink(0).
+		a.card(ui.Column(c), a.terminalGround()).Width(a.resolvedDockWidth()).Shrink(0).
 			Padding(0, 10, 10, 10).Gap(8).Children(func() {
 			ui.Row(c).Height(topBarHeight).AlignItems(ui.Center).Children(func() {
 				ui.Spacer(c)

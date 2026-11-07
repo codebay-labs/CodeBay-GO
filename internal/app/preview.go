@@ -255,15 +255,20 @@ func firstMatchLine(text, needle string) (int, bool) {
 // applyReaderTheme paints the reader on the card rather than on the editor's
 // own grey ground: the Swift reader's page is the card's colour.
 func (a *App) applyReaderTheme(state *editor.State) {
+	state.Theme = a.cardEditorTheme()
+}
+
+// cardEditorTheme is the editor painted on a card: its ground is the column's,
+// and a read-only reader shows neither an active line nor a caret.
+func (a *App) cardEditorTheme() *editor.Theme {
+	ground := a.terminalGround()
 	theme := editor.DefaultTheme(a.palette.Theme())
-	theme.Background = a.palette.Surface
-	// A read-only reader has no caret, so no active line and no cursor: the Swift
-	// reader paints neither.
+	theme.Background = ground
 	// A zero colour means "use the default", so the card's own colour is what hides
 	// them, not transparency.
-	theme.ActiveLine = a.palette.Surface
-	theme.Cursor = a.palette.Surface
-	state.Theme = theme
+	theme.ActiveLine = ground
+	theme.Cursor = ground
+	return theme
 }
 
 // applyReaderHighlight marks the line a content-match landed on.

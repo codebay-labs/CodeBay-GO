@@ -1350,11 +1350,11 @@ func (a *App) View(c *ui.Context) {
 			if a.readingActive() {
 				// Two cards with the window's ground between them, as the Swift reading
 				// layout composes its list and its content — no rule of their own.
-				a.card(ui.Column(c), a.palette.Surface).Width(readerListWidth).Shrink(0).Children(func() {
+				a.card(ui.Column(c), a.terminalGround()).Width(readerListWidth).Shrink(0).Children(func() {
 					a.readerList(c)
 				})
 				ui.Box(c).Width(cardInset).Shrink(0)
-				a.card(ui.Column(c), a.palette.Surface).Grow(1).MinWidth(0).Children(func() {
+				a.card(ui.Column(c), a.terminalGround()).Grow(1).MinWidth(0).Children(func() {
 					if a.previewPath != "" {
 						a.previewView(c)
 					} else {

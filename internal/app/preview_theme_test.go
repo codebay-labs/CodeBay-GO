@@ -6,8 +6,8 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 )
 
-// TestReaderThemePaintsTheCard proves the reader is drawn on the card's colour
-// rather than the editor's own grey ground.
+// TestReaderThemePaintsTheCard proves the reader is drawn on the column's ground
+// — the terminal theme's own colour — rather than the editor's grey.
 func TestReaderThemePaintsTheCard(t *testing.T) {
 	state := &App{palette: Light()}
 	editorState := &editor.State{}
@@ -15,8 +15,8 @@ func TestReaderThemePaintsTheCard(t *testing.T) {
 	if editorState.Theme == nil {
 		t.Fatal("the reader has no theme")
 	}
-	if editorState.Theme.Background != state.palette.Surface {
-		t.Fatalf("background = %v, want the card's colour", editorState.Theme.Background)
+	if editorState.Theme.Background != state.terminalGround() {
+		t.Fatalf("background = %v, want the column's %v", editorState.Theme.Background, state.terminalGround())
 	}
 }
 

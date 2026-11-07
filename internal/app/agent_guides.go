@@ -233,7 +233,7 @@ func (a *App) settingsAgentInstallPanel(c *ui.Context, kind, path string) {
 		if guide.DocsURL != "" {
 			ui.Row(c).Children(func() {
 				if ui.Button(c, t("打开文档", "Open Docs")).FontSize(10.5).Clicked() {
-					a.openLink(guide.DocsURL)
+					a.openExternal(guide.DocsURL)
 				}
 			})
 		}
@@ -292,7 +292,7 @@ func (a *App) settingsAgentActions(c *ui.Context, kind string, writeErr *string)
 	ui.Row(c).Gap(8).Padding(0, 14).Children(func() {
 		if url, ok := agentHomepages[strings.ToLower(kind)]; ok {
 			if ui.Button(c, t("打开官网", "Open Website")).FontSize(10.5).Clicked() {
-				a.openLink(url)
+				a.openExternal(url)
 			}
 		}
 		if ui.Button(c, t("重置配置", "Reset Configuration")).FontSize(10.5).Clicked() {
@@ -315,11 +315,12 @@ func (a *App) resetAgentSettings(c *ui.Context, kind string, writeErr *string) {
 // dialog and stores it, as the Swift editor's Choose… does.
 func (a *App) chooseAgentDirectory(c *ui.Context, kind string, writeErr *string) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-		Parent:            a.win,
+		Parent:            a.settingsDialogWindow(),
 		Title:             t("选择会话目录", "Choose the sessions directory"),
 		Directory:         true,
 		CreateDirectories: true,
 	})
+	a.afterSettingsDialog()
 	if err != nil || len(paths) == 0 {
 		return
 	}

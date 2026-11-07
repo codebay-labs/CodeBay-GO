@@ -350,3 +350,32 @@ func (a *App) OpenAgentDetailForRender(kind string) { a.agentDetail = kind }
 
 // CloseAgentDetailForRender returns to the agent list.
 func (a *App) CloseAgentDetailForRender() { a.agentDetail = "" }
+
+// settingsDialogWindow is the window a dialog opened from Settings attaches to:
+// the settings window while it is up, so answering a panel does not hand the
+// main window the focus.
+func (a *App) settingsDialogWindow() *mygo.Window {
+	if a.settingsWin != nil && a.settingsShown {
+		return a.settingsWin
+	}
+	return a.win
+}
+
+// afterSettingsDialog puts the settings window back in front once a panel closes.
+func (a *App) afterSettingsDialog() {
+	if a.settingsOpen {
+		a.openSettings()
+	}
+}
+
+// openExternal hands a URL to the browser: Settings links are documents, not
+// session deep links.
+func (a *App) openExternal(url string) {
+	if url == "" {
+		return
+	}
+	if err := mygo.Shell.OpenExternal(url); err != nil {
+		a.openSettings()
+	}
+	a.afterSettingsDialog()
+}

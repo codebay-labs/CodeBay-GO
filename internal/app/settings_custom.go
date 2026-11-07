@@ -242,18 +242,25 @@ func (a *App) settingsPluginSection(c *ui.Context) {
 // choosePluginFile reads a file off the view: the system dialog waits for an
 // answer, and reading it is not the UI thread's work.
 func (a *App) choosePluginFile(state *pluginPanelState) {
+	// The parent is read here, on the UI thread, not from the goroutine that
+	// waits for the panel.
+	parent := a.settingsDialogWindow()
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Parent:      a.win,
+			Parent:      parent,
 			Title:       t("选择插件", "Choose a plugin"),
 			ButtonLabel: t("打开", "Open"),
 			Multiple:    false,
 		})
 		if err != nil {
-			a.post(func() { state.err = err.Error() })
+			a.post(func() {
+				state.err = err.Error()
+				a.afterSettingsDialog()
+			})
 			return
 		}
 		if len(paths) == 0 {
+			a.post(a.afterSettingsDialog)
 			return
 		}
 		text, readErr := readPluginFile(paths[0])

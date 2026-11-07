@@ -158,8 +158,8 @@ func (a *App) railSectionHeader(c *ui.Context) {
 	ui.Row(c).Height(railSectionHeight).Padding(0, 12).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, t("项目", "Projects")).FontSize(10).LetterSpacing(0.6).TextColor(p.Faint).Grow(1)
 		ui.Row(c).Gap(2).Children(func() {
-			a.headerButton(c, "folder-plus", t("添加项目（⌘O）", "Add Project (⌘O)"), false, func() { a.pickProject() }, 18)
-			more := a.headerButton(c, "ellipsis", t("更多", "More"), false, nil, 14)
+			a.headerButton(c, "folder-plus", t("添加项目（⌘O）", "Add Project (⌘O)"), false, func() { a.pickProject() })
+			more := a.headerButton(c, "ellipsis", t("更多", "More"), false, nil)
 			more.PopoverMenuButton(func(m *ui.Menu) {
 				// The list, not the window: the menu says what the order is by ticking it.
 				m.Item(t("排序方式", "Sort by")).Disabled(true)
@@ -707,9 +707,13 @@ func (a *App) agentSoft(kind string) ui.Color {
 	return hexaAlpha(agentColor(a.palette, agentsession.AgentKind(kind)), 0.14)
 }
 
-// headerButton is a section header's control: a 24pt hit area with a 14pt glyph,
-// the size the Swift rail's header icons are drawn at.
-func (a *App) headerButton(c *ui.Context, name, label string, on bool, run func(), iconSize float32) ui.Element {
+// headerIconSize matches the rail footer's controls (chromeButton at 26pt draws
+// 13.5pt), so a header icon carries the same weight as the settings one.
+
+const headerIconSize float32 = 14
+
+// headerButton is a section header's control: a 24pt hit area with a 14pt glyph.
+func (a *App) headerButton(c *ui.Context, name, label string, on bool, run func()) ui.Element {
 	p := a.palette
 	button := ui.Row(c).Width(24).Height(24).Radius(7).Shrink(0).AlignItems(ui.Center).
 		Justify(ui.Center).Label(label)
@@ -725,7 +729,7 @@ func (a *App) headerButton(c *ui.Context, name, label string, on bool, run func(
 	}
 	button.Children(func() {
 		if svg := Chrome(name); svg != nil {
-			ui.Icon(c, svg).Size(iconSize, iconSize).TextColor(colour)
+			ui.Icon(c, svg).Size(headerIconSize, headerIconSize).TextColor(colour)
 		}
 	})
 	if button.Clicked() && run != nil {

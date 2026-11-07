@@ -959,3 +959,36 @@ Swift 是三节（`official / custom / plugin`）的二级页。GO 之前点「�
 |---|---|
 | SQLite 会话**扫描** | GO 的 `agentadapters` 目前只做文件扫描，SQLite 定义「扫不到任何东西」；Swift 也只是把库名读出来显示，不扫 |
 | 内置 Agent 的安装命令提示 | Swift 的 `AgentInstallPanel` 会给出各平台的安装命令，GO 目前只显示路径与版本 |
+
+## 45. 内置 Agent 的安装指引（本轮）
+
+对照 Swift 的 `AgentInstallPanel.swift` + `AgentInstallGuide.swift` 补齐：
+
+### 45.1 数据
+
+新增 `internal/app/agent_guides.go`，把六个内置 Agent 的指引按数据搬过来（与 Swift 逐条一致）：
+
+| Agent | 最低版本 | 已适配 | 安装方式 |
+|---|---|---|---|
+| Claude Code | 2.0.0 | 2.1.292 | Homebrew / npm / 官方脚本 |
+| Codex | 0.120.0 | 0.162.1 | Homebrew / npm / 官方脚本 |
+| OpenCode | 1.0.0 | 2.0.32 | 四条 brew/npm/脚本（1.x 与 2.x 各一套） |
+| DeepSeek | 0.2.0-rc.2 | 0.2.0-rc.2 | npm（含 dsh-tui profile 补充命令） |
+| OMP | 18.1.20 | 18.11.1 | brew tap / bun / 官方脚本 |
+| Pi | 1.0.0 | 1.3.0 | Homebrew / npm / 官方脚本 |
+
+### 45.2 版本判定
+
+`compareVersions` 比数字段，**预发布版低于同号正式版**（`0.2.0-rc.2 < 0.2.0`）；判定分四态：
+
+- `missing`：命令解析不到 → 显示「安装方式」与全部命令
+- `installed`：有路径但版本还没回来 → 「已安装，版本待确认 · 路径」
+- `below`：低于最低版本 → 只给「升级方式」
+- `supported`：符合 → 只显示版本
+
+面板落在内置 Agent 的设置页底部：状态行、`需要的版本 ≥ x，已适配 y`、Swift 的 versionNote、可复制的命令块（Homebrew / Node.js·Bun / 官方安装脚本 三种标题）、DeepSeek 的 dsh-tui profile 命令、以及「打开文档」。
+
+### 45.3 验证
+
+- `TestAgentVersionVerdicts`：四个版本比较边界 + 三种判定 + 未知 Agent 无指引
+- 渲染：未安装的 Agent 显示安装命令块，已安装的显示「已安装，版本待确认 · 路径」；版本探测会在打开该页时触发

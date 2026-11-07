@@ -674,6 +674,7 @@ func (a *App) settingsAgentDetailPage(c *ui.Context, writeErr *string) {
 		})
 		a.settingsFooter(c, t("这些覆盖项只影响这台机器上的这个 Agent；留空即恢复默认。",
 			"These overrides apply to this agent on this machine; empty restores the default."))
+		a.settingsAgentInstallPanel(c, string(kind), settingsAgentInstalls(a.settingsValues)[string(kind)])
 	})
 }
 

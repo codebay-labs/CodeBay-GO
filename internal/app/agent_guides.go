@@ -1,0 +1,268 @@
+package app
+
+import (
+	"strconv"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// agentInstallCommand is one way to put an agent's CLI on this machine.
+type agentInstallCommand struct {
+	Method  string
+	Command string
+	Note    string
+}
+
+// agentInstallGuide is what the settings page says about an agent before the
+// user has it: the version this build drives and the commands that get there.
+type agentInstallGuide struct {
+	Minimum     string
+	Verified    string
+	Commands    []agentInstallCommand
+	Upgrade     string
+	Note        string
+	DocsURL     string
+	Requirement string
+}
+
+// agentGuides are the Swift app's AgentInstallGuide entries, kept as data so the
+// window can answer "what do I type" without a network round trip.
+var agentGuides = map[string]agentInstallGuide{
+	"claudecode": {
+		Minimum:  "2.0.0",
+		Verified: "2.1.292",
+		Commands: []agentInstallCommand{
+			{"homebrew", "brew install --cask claude-code", ""},
+			{"node", "npm install -g @anthropic-ai/claude-code", "The vendor marks the npm install deprecated; Homebrew is preferred."},
+			{"official", "curl -fsSL https://claude.ai/install.sh | bash", ""},
+		},
+		Upgrade: "brew upgrade --cask claude-code",
+		Note:    "CodeBay drives the 2.x CLI: --resume, and sessions under ~/.claude.",
+		DocsURL: "https://code.claude.com/docs/en/setup",
+	},
+	"codex": {
+		Minimum:  "0.120.0",
+		Verified: "0.162.1",
+		Commands: []agentInstallCommand{
+			{"homebrew", "brew install --cask codex", ""},
+			{"node", "npm install -g @openai/codex", ""},
+			{"official", "curl -fsSL https://chatgpt.com/codex/install.sh | sh", ""},
+		},
+		Upgrade: "brew upgrade --cask codex",
+		Note:    "Adapted to Codex 0.162.1; older 0.x releases moved the session files.",
+		DocsURL: "https://github.com/openai/codex#readme",
+	},
+	"opencode": {
+		Minimum:  "1.0.0",
+		Verified: "2.0.32",
+		Commands: []agentInstallCommand{
+			{"homebrew", "brew install opencode", "Installs the 2.x line."},
+			{"homebrew", "brew install anomalyco/tap/opencode", "Installs the 1.x line."},
+			{"node", "npm install -g @opencode/cli", "Installs the 2.x line."},
+			{"node", "npm install -g opencode-ai", "Installs the 1.x line."},
+			{"official", "curl -fsSL https://opencode.ai/v2/install | bash", "Installs the 2.x line."},
+			{"official", "curl -fsSL https://opencode.ai/install | bash", "Installs the 1.x line."},
+		},
+		Upgrade: "brew upgrade opencode",
+		Note:    "CodeBay drives both OpenCode lines; 2.x keeps the same session database.",
+		DocsURL: "https://opencode.ai/v2/docs/",
+	},
+	"deepseek": {
+		Minimum:     "0.2.0-rc.2",
+		Verified:    "0.2.0-rc.2",
+		Commands:    []agentInstallCommand{{"node", "npm install -g @deepseek-ai/dsh @deepseek-harness-tui/dsh-tui", "Needs Node.js and pnpm."}},
+		Upgrade:     "npm install -g @deepseek-ai/dsh@latest @deepseek-harness-tui/dsh-tui@latest",
+		Note:        "Adapted to dsh 0.2.0-rc.2 with the dsh-tui 0.14.0 profile.",
+		DocsURL:     "https://github.com/ccch1mneyyy/dsh-TUI#readme",
+		Requirement: "dsh plugin --profile dsh-tui add @deepseek-harness-tui/dsh-tui",
+	},
+	"omp": {
+		Minimum:  "18.1.20",
+		Verified: "18.11.1",
+		Commands: []agentInstallCommand{
+			{"homebrew", "brew install can1357/tap/omp", ""},
+			{"node", "bun install -g @oh-my-pi/pi-coding-agent", "Uses Bun, not Node.js."},
+			{"official", "curl -fsSL https://omp.sh/install | sh", ""},
+		},
+		Upgrade: "brew upgrade omp",
+		Note:    "Adapted to omp 18.1.20's session-directory slug rule.",
+		DocsURL: "https://github.com/can1357/oh-my-pi#install",
+	},
+	"pi": {
+		Minimum:  "1.0.0",
+		Verified: "1.3.0",
+		Commands: []agentInstallCommand{
+			{"homebrew", "brew install pi-coding-agent", ""},
+			{"node", "npm install -g @earendil-works/pi-coding-agent", ""},
+			{"official", "curl -fsSL https://pi.dev/install.sh | sh", ""},
+		},
+		Upgrade: "brew upgrade pi-coding-agent",
+		Note:    "Adapted to the Pi 1.x session flags and cwd-slug layout.",
+		DocsURL: "https://pi.dev/docs/latest",
+	},
+}
+
+// agentGuideFor reads the guide of a built-in kind, by its settings key.
+func agentGuideFor(kind string) (agentInstallGuide, bool) {
+	guide, ok := agentGuides[strings.ToLower(kind)]
+	return guide, ok
+}
+
+// parseVersionParts splits a version into its numbers and its pre-release tail.
+func parseVersionParts(text string) ([]int, string) {
+	cleaned := strings.TrimPrefix(strings.TrimSpace(text), "v")
+	core := cleaned
+	pre := ""
+	if index := strings.IndexAny(cleaned, "-+"); index >= 0 {
+		core, pre = cleaned[:index], cleaned[index+1:]
+	}
+	var parts []int
+	for _, field := range strings.Split(core, ".") {
+		value, err := strconv.Atoi(field)
+		if err != nil {
+			break
+		}
+		parts = append(parts, value)
+	}
+	return parts, pre
+}
+
+// compareVersions orders two versions: negative when a is older than b.
+func compareVersions(a, b string) int {
+	left, leftPre := parseVersionParts(a)
+	right, rightPre := parseVersionParts(b)
+	for i := 0; i < len(left) || i < len(right); i++ {
+		var l, r int
+		if i < len(left) {
+			l = left[i]
+		}
+		if i < len(right) {
+			r = right[i]
+		}
+		if l != r {
+			if l < r {
+				return -1
+			}
+			return 1
+		}
+	}
+	switch {
+	case leftPre == rightPre:
+		return 0
+	case leftPre == "":
+		return 1
+	case rightPre == "":
+		return -1
+	}
+	return strings.Compare(leftPre, rightPre)
+}
+
+// agentCompatibility says whether the installed version is one this build drives.
+func agentCompatibility(kind, installed string) (verdict, required string) {
+	guide, ok := agentGuideFor(kind)
+	if !ok {
+		return "unknown", ""
+	}
+	if installed == "" {
+		return "missing", guide.Minimum
+	}
+	if compareVersions(installed, guide.Minimum) < 0 {
+		return "below", guide.Minimum
+	}
+	return "supported", guide.Minimum
+}
+
+// settingsAgentInstallPanel is the block under a built-in agent: what this
+// machine has, the version the build drives, and the commands that close the gap.
+func (a *App) settingsAgentInstallPanel(c *ui.Context, kind, path string) {
+	p := a.palette
+	guide, ok := agentGuideFor(kind)
+	if !ok {
+		return
+	}
+	// A path on disk but no version yet is "installed, still asking": only a
+	// command that does not resolve is missing.
+	if path != "" {
+		a.probeAgentVersion(kind, path)
+	}
+	installed := agentVersion(kind)
+	verdict, required := agentCompatibility(kind, installed)
+	if path == "" {
+		verdict = "missing"
+	} else if installed == "" {
+		verdict = "installed"
+	}
+	ui.Column(c).Gap(7).Padding(0, 14).Children(func() {
+		status := t("未找到该命令", "Command not found")
+		colour := p.Amber
+		switch verdict {
+		case "supported":
+			status = t("已安装 ", "Installed ") + installed
+			colour = p.Muted
+		case "installed":
+			status = t("已安装，版本待确认", "Installed, version pending") + " · " + shorten(path)
+			colour = p.Muted
+		case "below":
+			status = installed + t("，低于需要的 ", ", older than ") + "v" + required
+		}
+		ui.Text(c, status).FontSize(11.5).TextColor(colour)
+		ui.Text(c, t("需要的版本 ≥ ", "Needs ≥ ")+required+t("，已适配 ", ", adapted to ")+guide.Verified).
+			FontSize(10.5).TextColor(p.Faint)
+		if guide.Note != "" {
+			ui.Text(c, guide.Note).FontSize(10.5).TextColor(p.Faint)
+		}
+		switch verdict {
+		case "missing":
+			a.agentCommandBlock(c, t("安装方式", "Install with:"), guide.Commands)
+		case "below":
+			a.agentCommandBlock(c, t("升级方式", "Upgrade with:"), []agentInstallCommand{{Method: "homebrew", Command: guide.Upgrade}})
+		}
+		if guide.Requirement != "" && verdict != "supported" {
+			a.agentCommandBlock(c, t("再补一个 dsh-tui profile：", "Add the dsh-tui profile with:"),
+				[]agentInstallCommand{{Command: guide.Requirement}})
+		}
+		if guide.DocsURL != "" {
+			ui.Row(c).Children(func() {
+				if ui.Button(c, t("打开文档", "Open Docs")).FontSize(10.5).Clicked() {
+					a.openLink(guide.DocsURL)
+				}
+			})
+		}
+	})
+}
+
+// agentCommandBlock is a set of copyable install commands on the chip colour.
+func (a *App) agentCommandBlock(c *ui.Context, title string, commands []agentInstallCommand) {
+	p := a.palette
+	ui.Column(c).Gap(6).Padding(9, 10).Radius(rowRadius).Background(p.Chip).Children(func() {
+		ui.Text(c, title).FontSize(10.5).Bold().TextColor(p.Muted)
+		for _, command := range commands {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				if command.Method != "" {
+					ui.Text(c, agentMethodTitle(command.Method)).FontSize(10).TextColor(p.Faint)
+				}
+				ui.Text(c, command.Command).FontSize(10.5).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+				if ui.Button(c, t("复制", "Copy")).FontSize(10).Clicked() {
+					c.WriteClipboard(command.Command)
+				}
+			})
+			if command.Note != "" {
+				ui.Text(c, command.Note).FontSize(9.5).TextColor(p.Faint)
+			}
+		}
+	})
+}
+
+// agentMethodTitle names an install method, as the Swift panel does.
+func agentMethodTitle(method string) string {
+	switch method {
+	case "homebrew":
+		return t("Homebrew", "Homebrew")
+	case "node":
+		return t("Node.js / Bun", "Node.js / Bun")
+	case "official":
+		return t("官方安装脚本", "Official installer")
+	}
+	return method
+}

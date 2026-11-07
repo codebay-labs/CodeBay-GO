@@ -15,10 +15,13 @@ import (
 
 // Panel-only sizes, in DIPs; theme.go owns every shared token.
 const (
-	floatingWidth                    = 900
-	floatingHeight                   = 700
-	floatingMinWidth                 = 560
-	floatingMinHeight                = 480
+	floatingWidth     = 900
+	floatingHeight    = 700
+	floatingMinWidth  = 560
+	floatingMinHeight = 480
+	// The panel takes the grid's size, up to these: a mirror cannot reflow.
+	floatingMaxWidth                 = 1800
+	floatingMaxHeight                = 1200
 	floatingBarHeight        float32 = 36
 	floatingComposerHeight   float32 = 46
 	floatingDrawerWidth      float32 = 260
@@ -208,9 +211,6 @@ func (a *App) setupFloating() {
 	floating.win = win
 	floating.appliedSheet, floating.appliedGlass = sheetOpacity, glassOpacity
 	a.floatingWin = win
-	win.OnResize(func() {
-		a.fitFloatingFont(a.floatingModel())
-	})
 	win.OnClose(func(e *mygo.CloseEvent) {
 		if platform.quitting {
 			return
@@ -361,9 +361,11 @@ func (a *App) attachFloatingMirror(tabID string) {
 	// and colors.
 	options := a.terminalOptions()
 	view.Term().SetFont(options.Font)
-	defer a.fitFloatingFont(a.floatingModel())
 	view.Term().SetTheme(a.floatingTheme(options.Theme), a.floatingTheme(options.DarkTheme))
+	// The grid is the main window's, and changes with it: the panel follows.
+	view.onSize = func() { a.post(func() { a.sizePanelToGrid() }) }
 	floating.view = view
+	defer a.sizePanelToGrid()
 	floating.err = ""
 }
 
@@ -687,7 +689,6 @@ func (a *App) CloseFloatingForRender() { floating.render = false }
 // conversations once.
 func (a *App) toggleFloatingDrawer(model *floatingModel) {
 	model.drawerOpen = !model.drawerOpen
-	defer a.fitFloatingFont(model)
 	// The state a summon opens in is the last one the user chose.
 	_ = a.saveSetting([]string{"floating", "isDrawerOpen"}, model.drawerOpen)
 	if !model.drawerOpen || a.win == nil {
@@ -1073,57 +1074,6 @@ func (a *App) floatingTheme(theme *terminal.Theme) *terminal.Theme {
 	return &copied
 }
 
-// floatingFitFont is the font the panel's mirror can show whole. A mirror keeps
-// the main window's grid, which is usually taller than the panel: at the normal
-// size the last rows — the prompt among them — fall below the fold.
-func (a *App) floatingFitFont(model *floatingModel) terminal.Font {
-	font := a.terminalOptions().Font
-	if floating.view == nil || floating.view.Term() == nil {
-		return font
-	}
-	cols, rows := floating.view.Term().Size()
-	if cols <= 0 || rows <= 0 {
-		return font
-	}
-	width, height := int(floatingWidth), int(floatingHeight)
-	if floating.win != nil {
-		if w, h := floating.win.Size(); w > 0 && h > 0 {
-			width, height = w, h
-		}
-	}
-	available := float32(width) - 2*floatingPadX - 16
-	if model != nil && model.drawerOpen {
-		available -= floatingDrawerWidth
-	}
-	usable := float32(height) - floatingBarHeight - 28 - 24
-	byWidth := available / (float32(cols) * 0.6)
-	byHeight := usable / (float32(rows) * 1.2)
-	size := font.Size
-	if byWidth < size {
-		size = byWidth
-	}
-	if byHeight < size {
-		size = byHeight
-	}
-	if size < 6 {
-		size = 6
-	}
-	if size > font.Size {
-		size = font.Size
-	}
-	font.Size = size
-	return font
-}
-
-// fitFloatingFont applies that size to the mirror after a resize or a drawer
-// toggle.
-func (a *App) fitFloatingFont(model *floatingModel) {
-	if floating.view == nil || floating.view.Term() == nil {
-		return
-	}
-	floating.view.Term().SetFont(a.floatingFitFont(model))
-}
-
 // clampFloat keeps v between lo and hi.
 func clampFloat(v, lo, hi float32) float32 {
 	if v < lo {
@@ -1133,4 +1083,23 @@ func clampFloat(v, lo, hi float32) float32 {
 		return hi
 	}
 	return v
+}
+
+// sizePanelToGrid sizes the panel to the grid the mirror shows. A mirror cannot
+// reflow, so the panel is what adapts: it takes the grid's size, at the cell the
+// terminal font gives.
+func (a *App) sizePanelToGrid() {
+	if floating.win == nil || floating.view == nil || floating.view.Term() == nil {
+		return
+	}
+	cols, rows := floating.view.Term().Size()
+	if cols <= 0 || rows <= 0 {
+		return
+	}
+	font := a.terminalOptions().Font
+	width := float32(cols)*font.Size*0.6 + 2*floatingPadX + 16
+	height := float32(rows)*font.Size*1.2 + floatingBarHeight + 52
+	width = clampFloat(width, floatingMinWidth, floatingMaxWidth)
+	height = clampFloat(height, floatingMinHeight, floatingMaxHeight)
+	floating.win.SetSize(int(width), int(height))
 }

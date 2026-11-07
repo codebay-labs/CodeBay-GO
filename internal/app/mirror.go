@@ -15,8 +15,10 @@ type MirrorView struct {
 	mir  *terminal.Mirror
 	term *terminal.Terminal
 	conn *frameConn
-	done chan struct{}
-	once sync.Once
+	// onSize is called when the grid's size changed, on the session's goroutine.
+	onSize func()
+	done   chan struct{}
+	once   sync.Once
 }
 
 // frameConn carries frames to the view terminal and keystrokes back.
@@ -146,6 +148,9 @@ func (v *MirrorView) pump() {
 			cols, rows = c, r
 			v.term.Resize(cols, rows)
 			v.mir.Reset()
+			if v.onSize != nil {
+				v.onSize()
+			}
 		}
 		if frame, _ := v.mir.Frame(); len(frame) > 0 {
 			v.conn.push(frame)

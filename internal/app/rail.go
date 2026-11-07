@@ -685,12 +685,12 @@ func (a *App) removeGroup(group railGroup) {
 
 // dragBand is the window's handle: dragging it moves the window, a double click
 // zooms it, as the title bar it replaces does.
+// dragBand is the empty part of a top bar: pressing it moves the window, and a
+// double press does what the system's title bar double click does. Reading a
+// click from it would make it a clickable element, and mygo moves the window
+// only for elements that are nothing but a drag handle.
 func (a *App) dragBand(c *ui.Context) ui.Element {
-	band := ui.Row(c).Height(topBarHeight).Grow(1).DragWindow()
-	if band.DoubleClicked() && a.window != nil {
-		a.window.ToggleMaximize()
-	}
-	return band
+	return ui.Row(c).Height(topBarHeight).Grow(1).DragWindow()
 }
 
 // OpenRailSearchForRender opens the rail's search row, for the headless renderer.

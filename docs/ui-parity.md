@@ -1279,3 +1279,22 @@ Swift 的 `moreMenu` 只有一个「排序方式」分组，三选一：按名�
 | 暗 | `(39,39,41)` | `(15,15,17)` | 24 |
 
 测试：`TestWindowGroundStepsAwayFromTheCard` —— 亮色桌面必须比卡片暗、暗色桌面必须比卡片亮，并在换成 `acrylic-dark`（`202020`）后仍然成立。
+## 58. 双击能缩放、但按住拖不动窗口（本轮，用户反馈）
+
+### 58.1 根因
+
+mygo 的拖动分支有前提：目标元素**只能**是拖动把手——
+
+```
+if target.flags&flagDragWindow != 0 && target.flags&(interactive&^flagDragWindow) == 0 { ... startDrag ... }
+```
+
+而 `dragBand` 上写着 `band.DoubleClicked()`（自己处理双击缩放）。这个调用把元素标成**可点击**，于是它同时带上了 `flagClickable`，拖动分支被跳过——所以双击有效、拖动没反应。
+
+### 58.2 改法
+
+`dragBand` 只保留 `DragWindow()`，去掉自己的双击处理：mygo 在拖动区域上的双击会转给平台，macOS 按系统偏好执行（默认缩放，可在系统设置里改成最小化），比我们写死「缩放」更正确。
+
+覆盖到的地方：左栏顶部红绿灯右侧的空白、标签条右侧的空白。悬浮窗的标题条本来就是纯 `DragWindow()`，不受影响。
+
+> 说明：拖动无法在无头渲染里验证，需要实机确认。

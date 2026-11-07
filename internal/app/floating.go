@@ -15,14 +15,10 @@ import (
 
 // Panel-only sizes, in DIPs; theme.go owns every shared token.
 const (
-	floatingWidth  = 760
-	floatingHeight = 460
-	// The panel grows to the grid it mirrors, up to these: a mirror cannot
-	// reflow, so the whole grid has to fit.
-	floatingMaxWidth         float32 = 1180
-	floatingMaxHeight        float32 = 900
-	floatingMinWidth                 = 420
-	floatingMinHeight                = 240
+	floatingWidth                    = 900
+	floatingHeight                   = 700
+	floatingMinWidth                 = 560
+	floatingMinHeight                = 480
 	floatingBarHeight        float32 = 36
 	floatingComposerHeight   float32 = 46
 	floatingDrawerWidth      float32 = 260
@@ -212,6 +208,9 @@ func (a *App) setupFloating() {
 	floating.win = win
 	floating.appliedSheet, floating.appliedGlass = sheetOpacity, glassOpacity
 	a.floatingWin = win
+	win.OnResize(func() {
+		a.fitFloatingFont(a.floatingModel())
+	})
 	win.OnClose(func(e *mygo.CloseEvent) {
 		if platform.quitting {
 			return
@@ -362,10 +361,7 @@ func (a *App) attachFloatingMirror(tabID string) {
 	// and colors.
 	options := a.terminalOptions()
 	view.Term().SetFont(options.Font)
-	defer func() {
-		a.sizePanelForGrid()
-		a.fitFloatingFont(a.floatingModel())
-	}()
+	defer a.fitFloatingFont(a.floatingModel())
 	view.Term().SetTheme(a.floatingTheme(options.Theme), a.floatingTheme(options.DarkTheme))
 	floating.view = view
 	floating.err = ""
@@ -1126,30 +1122,6 @@ func (a *App) fitFloatingFont(model *floatingModel) {
 		return
 	}
 	floating.view.Term().SetFont(a.floatingFitFont(model))
-}
-
-// sizePanelForGrid grows the panel to the grid the mirror shows. A mirror keeps
-// the main window's grid, so a small panel either clips its last rows or shrinks
-// the text; making the panel fit keeps the text at its normal size.
-func (a *App) sizePanelForGrid() {
-	if floating.win == nil {
-		return
-	}
-	if floating.view == nil || floating.view.Term() == nil {
-		return
-	}
-	cols, rows := floating.view.Term().Size()
-	if cols <= 0 || rows <= 0 {
-		return
-	}
-	font := a.terminalOptions().Font
-	cellWidth := font.Size * 0.6
-	cellHeight := font.Size * 1.2
-	width := float32(cols)*cellWidth + 2*floatingPadX + 16
-	height := float32(rows)*cellHeight + floatingBarHeight + 28 + 24
-	width = clampFloat(width, floatingMinWidth, floatingMaxWidth)
-	height = clampFloat(height, floatingMinHeight, floatingMaxHeight)
-	floating.win.SetSize(int(width), int(height))
 }
 
 // clampFloat keeps v between lo and hi.

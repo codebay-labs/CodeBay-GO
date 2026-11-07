@@ -1364,6 +1364,11 @@ func (a *App) View(c *ui.Context) {
 				return
 			}
 			a.card(ui.Column(c), a.terminalGround()).Grow(1).MinWidth(0).Children(func() {
+				// The card's stroke is its own edge; where it meets the rail it would
+				// read as a border on the rail. This child paints the window's ground
+				// over that seam — inside the card, so a modal's scrim still dims it.
+				ui.Box(c).Absolute().Left(-0.5).Top(0).Bottom(0).Width(0.5).
+					Background(a.palette.Canvas)
 				a.terminalView(c)
 			})
 			if !a.dockCollapsed {
@@ -1371,14 +1376,6 @@ func (a *App) View(c *ui.Context) {
 			}
 		})
 	})
-	if !a.railCollapsed {
-		// A card's 0.5pt stroke is its own edge; where it meets the rail it would
-		// read as a border on the rail, so the window's ground covers that seam.
-		ui.Overlay(c, func() {
-			ui.Box(c).Absolute().Left(a.railWidth).Top(0).Bottom(0).Width(0.5).
-				Background(a.palette.Canvas)
-		})
-	}
 	a.settingsOverlay(c)
 	a.paletteOverlay(c)
 	a.syncWindowTitle()

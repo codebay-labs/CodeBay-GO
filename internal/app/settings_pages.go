@@ -619,6 +619,9 @@ func (a *App) settingsAgentDetailPage(c *ui.Context, writeErr *string) {
 		})
 		ui.Column(c).Gap(2).Children(func() {
 			ui.Text(c, name).FontSize(22).Bold().TextColor(p.Ink)
+			if guide, ok := agentGuideFor(string(kind)); ok && guide.Summary != "" {
+				ui.Text(c, guide.Summary).FontSize(12.5).TextColor(p.Muted)
+			}
 			if installed {
 				detail := path
 				if version := agentVersion(string(kind)); version != "" {
@@ -666,7 +669,10 @@ func (a *App) settingsAgentDetailPage(c *ui.Context, writeErr *string) {
 			})
 			sessions := a.agentSettings(string(kind)).SessionsRoot
 			a.settingsRow(c, t("会话目录", "Session Directory"), t("留空用这个 Agent 自己的默认位置", "Empty uses the agent's own default"), func() {
-				if ui.TextInput(c, &sessions).Placeholder(t("默认位置", "Default")).Width(220).Changed() {
+				if ui.Button(c, t("选择…", "Choose…")).FontSize(10.5).Clicked() {
+					a.chooseAgentDirectory(c, string(kind), writeErr)
+				}
+				if ui.TextInput(c, &sessions).Placeholder(t("默认位置", "Default")).Width(180).Changed() {
 					var stored any = sessions
 					if sessions == "" {
 						stored = nil

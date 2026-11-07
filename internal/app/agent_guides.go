@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -22,6 +23,7 @@ type agentInstallGuide struct {
 	Commands    []agentInstallCommand
 	Upgrade     string
 	Note        string
+	Summary     string
 	DocsURL     string
 	Requirement string
 }
@@ -30,6 +32,7 @@ type agentInstallGuide struct {
 // window can answer "what do I type" without a network round trip.
 var agentGuides = map[string]agentInstallGuide{
 	"claudecode": {
+		Summary:  "Anthropic 的编程 Agent，读现有代码库、做重构最稳。",
 		Minimum:  "2.0.0",
 		Verified: "2.1.292",
 		Commands: []agentInstallCommand{
@@ -42,6 +45,7 @@ var agentGuides = map[string]agentInstallGuide{
 		DocsURL: "https://code.claude.com/docs/en/setup",
 	},
 	"codex": {
+		Summary:  "OpenAI 的编程 Agent，日常改动的语言覆盖很广。",
 		Minimum:  "0.120.0",
 		Verified: "0.162.1",
 		Commands: []agentInstallCommand{
@@ -54,6 +58,7 @@ var agentGuides = map[string]agentInstallGuide{
 		DocsURL: "https://github.com/openai/codex#readme",
 	},
 	"opencode": {
+		Summary:  "开源、本地优先，模型、供应商与工作流都自己带。",
 		Minimum:  "1.0.0",
 		Verified: "2.0.32",
 		Commands: []agentInstallCommand{
@@ -69,6 +74,7 @@ var agentGuides = map[string]agentInstallGuide{
 		DocsURL: "https://opencode.ai/v2/docs/",
 	},
 	"deepseek": {
+		Summary:     "DeepSeek Harness（dsh），这里通过 dsh tui profile 启动。",
 		Minimum:     "0.2.0-rc.2",
 		Verified:    "0.2.0-rc.2",
 		Commands:    []agentInstallCommand{{"node", "npm install -g @deepseek-ai/dsh @deepseek-harness-tui/dsh-tui", "Needs Node.js and pnpm."}},
@@ -78,6 +84,7 @@ var agentGuides = map[string]agentInstallGuide{
 		Requirement: "dsh plugin --profile dsh-tui add @deepseek-harness-tui/dsh-tui",
 	},
 	"omp": {
+		Summary:  "Oh My Pi，轻量终端 harness，支持会话恢复。",
 		Minimum:  "18.1.20",
 		Verified: "18.11.1",
 		Commands: []agentInstallCommand{
@@ -90,6 +97,7 @@ var agentGuides = map[string]agentInstallGuide{
 		DocsURL: "https://github.com/can1357/oh-my-pi#install",
 	},
 	"pi": {
+		Summary:  "Pi 编程 Agent，按 1.x 的会话参数与 cwd-slug 布局适配。",
 		Minimum:  "1.0.0",
 		Verified: "1.3.0",
 		Commands: []agentInstallCommand{
@@ -301,4 +309,21 @@ func (a *App) resetAgentSettings(c *ui.Context, kind string, writeErr *string) {
 		values = map[string]any{"agents": settingsWithAgentField(values, kind, field, nil)}
 	}
 	a.settingsWrite(c, map[string]any{"agents": values["agents"]}, writeErr)
+}
+
+// chooseAgentDirectory picks the sessions directory with the system's folder
+// dialog and stores it, as the Swift editor's Choose… does.
+func (a *App) chooseAgentDirectory(c *ui.Context, kind string, writeErr *string) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent:            a.win,
+		Title:             t("选择会话目录", "Choose the sessions directory"),
+		Directory:         true,
+		CreateDirectories: true,
+	})
+	if err != nil || len(paths) == 0 {
+		return
+	}
+	a.settingsWrite(c, map[string]any{
+		"agents": settingsWithAgentField(a.settingsValues, kind, "sessionsDirectoryOverride", paths[0]),
+	}, writeErr)
 }

@@ -1006,3 +1006,16 @@ Swift 是三节（`official / custom / plugin`）的二级页。GO 之前点「�
 ### 46.1 更正
 
 §44.4 曾写「SQLite 会话扫描未实现」，**这是错的**——`internal/agentadapters/customsqlite.go` 早已实现只读扫描（含标识符校验、项目过滤、行数上限），并有三个测试覆盖。已在该处改正。
+
+## 47. Agent 设置的剩余项（本轮续）
+
+| 项 | 状态 |
+|---|---|
+| Agent 简介（`AgentKind.summary`） | 已补：六个内置 Agent 的中文简介显示在名字下 |
+| 会话目录「选择…」 | 已补：系统目录选择框，选中即写入 `sessionsDirectoryOverride` |
+| 自定义 Agent「导出为插件」 | 已补：把定义序列化为 JSON 复制到剪贴板 |
+| 「打开配置文件夹」 | 已补：在 Finder 中显示 settings.json |
+| 内置 Agent「完成」按钮 | GO 用页首「‹ Agent」返回，行为等价 |
+| 图标选择器 | GO 用自绘字形集，Swift 用 SF Symbols；语义一致、字形集不同 |
+
+至此 Agent 设置的字段与动作已与 Swift 对齐，差异只剩「字形集来源」这一条属于实现手段不同。

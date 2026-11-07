@@ -523,6 +523,11 @@ func (a *App) settingsCustomAgentEditor(c *ui.Context, writeErr *string) {
 					FontSize(12.5).TextColor(p.Muted)
 			})
 		})
+		ui.Row(c).Gap(8).Children(func() {
+			if ui.Button(c, t("打开配置文件夹", "Open Configuration Folder")).FontSize(10.5).Clicked() {
+				mygo.Shell.ShowItemInFolder(a.settingsStore.Path())
+			}
+		})
 		a.settingsSectionTitle(c, t("身份", "Identity"))
 		a.settingsGroup(c, func() {
 			a.customAgentField(c, writeErr, t("名称", "Name"), t("列表里显示的名字", "The name the list shows"), "Aider", &agent.Name, &dirty.Name)
@@ -613,6 +618,12 @@ func (a *App) settingsCustomAgentEditor(c *ui.Context, writeErr *string) {
 					a.removeCustomAgent(agent.ID)
 					a.customEdit = nil
 					return
+				}
+				if ui.Button(c, t("导出为插件", "Export as Plugin")).FontSize(11).Clicked() {
+					encoded, err := json.MarshalIndent(agent, "", "  ")
+					if err == nil {
+						c.WriteClipboard(string(encoded))
+					}
 				}
 			}
 			ui.Spacer(c)

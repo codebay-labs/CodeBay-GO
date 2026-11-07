@@ -1144,3 +1144,16 @@ Swift 用的是打包资产 `Assets.xcassets/menubarIcon.imageset`（18/36/54 �
 测试：" + BT + "TestTerminalGroundFollowsTheTheme" + BT + " —— 亮/暗下 " + BT + "terminalGround()" + BT + " 都等于所选主题的 " + BT + "Background" + BT + "；把暗色主题换成 " + BT + "acrylic-dark" + BT + " 后，底色随之变成 " + BT + "202020" + BT + "。
 
 > 与 Swift 的差异：Swift 让卡片决定终端底色，这里让终端主题决定卡片底色。二者都保证「没有接缝」，但谁做主不同——按用户要求取后者。
+
+### 52.1 改主题后终端不变色（本轮，用户反馈）
+
+现象：在设置里换终端主题，卡片底色变了，终端里的文字/背景没变。
+
+原因：终端的主题只在**新建会话时**通过 `terminalOptions()` 交给终端；已经跑着的终端保留旧配色。卡片每帧按 `terminalGround()` 重算，所以只有卡片变。
+
+改法：新增 `applyTerminalTheme()` —— 用当前设置重建两套主题，对每个运行中的终端调用 `Term().SetTheme(theme, darkTheme)`（悬浮窗的镜像视图一并处理），然后：
+
+- 设置保存成功后调用（`settingsWrite`），换主题立刻生效
+- 切换亮/暗外观后调用（`toggleAppearance`），主题跟着外观切换
+
+验证：`TestTerminalThemeFollowsTheSetting`（设置里选 `acrylic-dark` 后 `terminalOptions().Theme.Background` 为 `202020`；无运行终端时 `applyTerminalTheme` 安全空转）。

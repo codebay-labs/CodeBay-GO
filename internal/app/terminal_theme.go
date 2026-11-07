@@ -123,3 +123,17 @@ func (a *App) terminalGround() ui.Color {
 	}
 	return theme.Background
 }
+
+// applyTerminalTheme repaints every open terminal with the themes the settings
+// name: a terminal keeps the colours it started with until it is told otherwise.
+func (a *App) applyTerminalTheme() {
+	options := a.terminalOptions()
+	for _, tab := range a.runs.List() {
+		if term := tab.Term(); term != nil {
+			term.SetTheme(options.Theme, options.DarkTheme)
+		}
+	}
+	if floating.view != nil {
+		floating.view.Term().SetTheme(options.Theme, options.DarkTheme)
+	}
+}

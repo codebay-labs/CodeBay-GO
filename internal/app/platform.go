@@ -139,6 +139,7 @@ func (a *App) toggleAppearance() {
 		a.appearance = "dark"
 	}
 	a.palette = PaletteFor(a.appearance, false)
+	a.applyTerminalTheme()
 	if err := a.saveSetting([]string{"appearance"}, a.appearance); err != nil {
 		a.err = t("保存外观失败：", "Could not save appearance: ") + err.Error()
 	}

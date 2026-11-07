@@ -143,6 +143,7 @@ func (a *App) settingsWrite(c *ui.Context, patch map[string]any, writeErr *strin
 		a.appearance = appearance
 	}
 	a.palette = PaletteFor(a.appearance, a.systemDark)
+	a.applyTerminalTheme()
 	*writeErr = ""
 	c.Invalidate()
 }

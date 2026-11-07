@@ -355,6 +355,11 @@ func (a *App) settingsAgentRow(c *ui.Context, kind launch.Kind, installs map[str
 					ui.Text(c, t("未找到该命令", "Command not found")).FontSize(10).TextColor(p.Amber)
 				}
 			})
+			if verdict, _ := agentCompatibility(string(kind), agentVersion(string(kind))); installed && verdict != "supported" && verdict != "installed" {
+				if svg := Chrome("alert"); svg != nil {
+					ui.Icon(c, svg).Size(12, 12).TextColor(p.Amber)
+				}
+			}
 			if ui.Switch(c, &on).Label(name).Changed() {
 				a.settingsWrite(c, map[string]any{
 					"agents": settingsWithAgentField(a.settingsValues, string(kind), "isEnabled", on),
@@ -674,6 +679,7 @@ func (a *App) settingsAgentDetailPage(c *ui.Context, writeErr *string) {
 		})
 		a.settingsFooter(c, t("这些覆盖项只影响这台机器上的这个 Agent；留空即恢复默认。",
 			"These overrides apply to this agent on this machine; empty restores the default."))
+		a.settingsAgentActions(c, string(kind), writeErr)
 		a.settingsAgentInstallPanel(c, string(kind), settingsAgentInstalls(a.settingsValues)[string(kind)])
 	})
 }

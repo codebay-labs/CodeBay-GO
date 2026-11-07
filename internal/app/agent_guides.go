@@ -266,3 +266,39 @@ func agentMethodTitle(method string) string {
 	}
 	return method
 }
+
+// agentHomepages are the agents' own sites, as the Swift app opens them.
+var agentHomepages = map[string]string{
+	"claudecode": "https://www.anthropic.com/claude-code",
+	"codex":      "https://openai.com/codex/",
+	"opencode":   "https://opencode.ai/",
+	"deepseek":   "https://github.com/ccch1mneyyy/dsh-TUI#readme",
+	"omp":        "https://github.com/can1357/oh-my-pi#install",
+	"pi":         "https://pi.dev/docs/latest",
+}
+
+// settingsAgentActions is the line under an agent's overrides: where its site is,
+// and the reset that puts an agent back to the defaults.
+func (a *App) settingsAgentActions(c *ui.Context, kind string, writeErr *string) {
+	p := a.palette
+	ui.Row(c).Gap(8).Padding(0, 14).Children(func() {
+		if url, ok := agentHomepages[strings.ToLower(kind)]; ok {
+			if ui.Button(c, t("打开官网", "Open Website")).FontSize(10.5).Clicked() {
+				a.openLink(url)
+			}
+		}
+		if ui.Button(c, t("重置配置", "Reset Configuration")).FontSize(10.5).Clicked() {
+			a.resetAgentSettings(c, kind, writeErr)
+		}
+		_ = p
+	})
+}
+
+// resetAgentSettings drops a built-in agent's overrides, leaving it as shipped.
+func (a *App) resetAgentSettings(c *ui.Context, kind string, writeErr *string) {
+	values := a.settingsValues
+	for _, field := range []string{"executablePath", "extraArguments", "sessionsDirectoryOverride"} {
+		values = map[string]any{"agents": settingsWithAgentField(values, kind, field, nil)}
+	}
+	a.settingsWrite(c, map[string]any{"agents": values["agents"]}, writeErr)
+}

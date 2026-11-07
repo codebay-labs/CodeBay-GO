@@ -957,8 +957,8 @@ Swift 是三节（`official / custom / plugin`）的二级页。GO 之前点「�
 
 | 项 | 原因 |
 |---|---|
-| SQLite 会话**扫描** | GO 的 `agentadapters` 目前只做文件扫描，SQLite 定义「扫不到任何东西」；Swift 也只是把库名读出来显示，不扫 |
-| 内置 Agent 的安装命令提示 | Swift 的 `AgentInstallPanel` 会给出各平台的安装命令，GO 目前只显示路径与版本 |
+| ~~SQLite 会话扫描~~ | **已实现，先前误记**：GO 的 `agentadapters/customsqlite.go` + `internal/agentsqlite` 读只读库，`TestCustomReadsASQLiteStore` / `TestCustomFiltersByProject` / `TestCustomRefusesAnUnsafeIdentifier` 覆盖 |
+| ~~内置 Agent 的安装命令提示~~ | 已在 §45 补齐 |
 
 ## 45. 内置 Agent 的安装指引（本轮）
 
@@ -992,3 +992,17 @@ Swift 是三节（`official / custom / plugin`）的二级页。GO 之前点「�
 
 - `TestAgentVersionVerdicts`：四个版本比较边界 + 三种判定 + 未知 Agent 无指引
 - 渲染：未安装的 Agent 显示安装命令块，已安装的显示「已安装，版本待确认 · 路径」；版本探测会在打开该页时触发
+## 46. 内置 Agent 的页面动作（本轮）
+
+对照 Swift 的 `AgentSettingsRow`（展开态与动作菜单）补齐：
+
+| 项 | Swift | GO |
+|---|---|---|
+| 打开官网 | 详情里一枚 `Open Website` | 已补：按 `AgentKind.homepageURL` 的六个地址 |
+| 重置配置 | 动作菜单里的 `Reset Configuration` | 已补：清掉 `executablePath` / `extraArguments` / `sessionsDirectoryOverride` 三项覆盖 |
+| 不可用的提示 | 行尾 ⚠（版本过低或缺失） | 已补：内置 Agent 在「已安装但版本不符」时显示 ⚠ |
+| 编辑配置 / 打开配置文件夹 / 导出为插件 / 删除 | 自定义 Agent 的动作菜单 | 部分：编辑与删除在编辑页里；导出与打开文件夹未做 |
+
+### 46.1 更正
+
+§44.4 曾写「SQLite 会话扫描未实现」，**这是错的**——`internal/agentadapters/customsqlite.go` 早已实现只读扫描（含标识符校验、项目过滤、行数上限），并有三个测试覆盖。已在该处改正。

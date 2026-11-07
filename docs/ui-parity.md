@@ -1404,3 +1404,63 @@ if target.flags&flagDragWindow != 0 && target.flags&(interactive&^flagDragWindow
 
 - `TestAgentPickerRowHoverPaints`：无头渲染把指针移到 `Codex` 行上，断言行内像素变化 ≥ 8 个色阶；把该行改回旧写法时实测失败（`light: hovering the row moved it by 1 levels`）
 - `TestAgentPickerHoverClearsThePopoverFill`：遍历全部 27 个终端主题 × 亮/暗两档调色板，断言悬停色与弹出层底色的差距 ≥ 6 阶
+## 63. 输入框焦点边框是蓝的，和主题不搭（本轮，用户反馈）
+
+### 63.1 根因
+
+mygo 的文本框聚焦时把边框画成 **主题的 Accent**（`ui/form.go` 的 `inputBorder`），光标也用 Accent；而 `Palette.Theme()` 里把 mygo 的 Accent 映射成了**品牌蓝** `p.Brand`：
+
+| 调色板 | 旧 Accent（= Brand） | 新 Accent（调色板自带的石墨） |
+|---|---|---|
+| 亮 | `#0066CC (0,102,204)` | `#3A3A40 (58,58,64)` |
+| 暗 | `#0071E3 (0,113,227)` | `#D8D8DE (216,216,222)` |
+
+于是每个输入框（composer、设置页、命令面板、重命名框……）一聚焦就多出一圈蓝边；composer 因为自动聚焦，蓝边一直挂着，最显眼。键盘 Tab 的焦点环同理，用的是 `p.Ring`（也是品牌蓝）。
+
+### 63.2 改法
+
+- `Theme()`：`t.Accent` 改为调色板自带的 `p.Accent`（设计令牌里的石墨色），并补上 `AccentHover`/`AccentPressed`（原先没设，还是 mygo 默认的蓝）与 `AccentText = p.OnInk`
+- `Light()` / `Dark()` 的 `Ring` 从品牌蓝改为石墨：亮 `#3A3A40 @ 55%`、暗 `#D8D8DE @ 55%`
+
+品牌蓝 `p.Brand` 仍留给链接（「显示更多」）、拖放高亮、选中的终端主题卡。附带地，开关、复选框、主按钮、自绘菜单的高亮也一起变成石墨——即 macOS 的「石墨」外观，和这套中性界面一致。
+
+采点（2 倍图，输入框聚焦后的边框像素）：
+
+| 外观 | 之前 | 现在 |
+|---|---|---|
+| 亮 | `(0,102,204)` | `(58,58,64)` |
+| 暗 | `(0,113,227)` | `(216,216,222)` |
+
+### 63.3 验证
+
+- `TestThemeAccentIsTheChromesGraphite`：断言两套调色板的 `Theme().Accent` 是 `p.Accent` 而不是 `p.Brand`、`AccentText` 是 `OnInk`、`Focus` 是 `Ring` 且为中性色
+- `TestFocusedFieldRingsInTheChromesInk`：无头渲染一个聚焦的文本框，取离底色最远的像素——即焦点边框——断言它是中性色；改回 `p.Brand` 时实测失败（`light: the focused field's border is {0 102 204}`）
+- 渲染核对：composer 聚焦、通知设置页（开关）、自绘菜单高亮、Tab 焦点环，亮/暗各一遍，画面里不再有蓝色
+
+## 62. 悬浮窗看不清、布局不对（本轮，用户反馈）
+
+### 62.1 为什么看不清
+
+面板用了系统的毛玻璃材质（`VibrancyHUD`），而这个材质**跟随应用的亮暗外观**——应用是亮色时它就是浅色的， nuestros 深色界面文字于是全糊在浅灰上。Swift 的对应做法是把面板外观固定成 darkAqua，mygo 没有这个 API。
+
+改法：**面板自己画底色**——去掉毛玻璃，`floatingView` 的根背景用暗色 Surface。代价是没有系统模糊，但文字清晰、任何时候都一样。
+
+### 62.2 会话抽屉关不掉
+
+`applyFloatingPlan` 每次应用计划都按设置 `floating.isDrawerOpen` 把抽屉**强制打开**，关掉后下一帧又被打开。改为只在面板**从隐藏到显示**时播种一次。
+
+### 62.3 新会话布局
+
+- composer 原来是单行 `[输入框 | Agent | 启动]`，抽屉一开面板变窄，输入框被挤到只剩几个字。改为**两行卡片**：输入框一行，Agent 与「启动」一行
+- 抽屉本身是面板的一列，所以打开时**面板加宽** `floatingDrawerWidth`、关闭时收窄（不低于最小宽度），与 Swift「抽屉切换改变面板宽度」一致
+
+### 62.4 项目看不到
+
+同样是 62.1 的连因：浅色材质上的浅色文字。面板改自绘暗底后，项目名（folder 图标 + 名称 + 下箭头）恢复可读。
+
+### 62.5 当前效果
+
+- 顶栏：项目（图标+名称+展开箭头）｜标签｜＋ / 抽屉 / ×
+- 主体：终端；没有会话时是空态（标题+副标题+两行 composer）
+- 抽屉：最近会话标题 + 列表；空态一句话
+- 底栏：IDLE · Agent · 项目，右侧快捷键提示

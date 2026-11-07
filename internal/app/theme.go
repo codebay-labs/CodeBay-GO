@@ -65,7 +65,7 @@ func Light() Palette {
 		Separator:          hex(0xE8E8ED),
 		Edge:               hexa(0x000000, 0.14),
 		CardEdge:           hexa(0x000000, 0.10),
-		Ring:               hexa(0x0066CC, 0.38),
+		Ring:               hexa(0x3A3A40, 0.55),
 		Hover:              hexa(0x000000, 0.05),
 		Selection:          hexa(0x000000, 0.07),
 		Accent:             hex(0x3A3A40),
@@ -107,7 +107,7 @@ func Dark() Palette {
 		Separator:          hex(0x38383A),
 		Edge:               hexa(0xFFFFFF, 0.16),
 		CardEdge:           hexa(0xFFFFFF, 0.10),
-		Ring:               hexa(0x0071E3, 0.62),
+		Ring:               hexa(0xD8D8DE, 0.55),
 		Hover:              hexa(0xFFFFFF, 0.06),
 		Selection:          hexa(0xFFFFFF, 0.09),
 		Accent:             hex(0xD8D8DE),
@@ -170,8 +170,13 @@ func (p Palette) Theme() *ui.Theme {
 	t.Border = p.Separator
 	t.Text = p.Ink
 	t.TextMuted = p.Muted
-	t.Accent = p.Brand
-	t.AccentText = hex(0xFFFFFF)
+	// MyGo rings a focused field, colours its caret and fills the checked
+	// controls with the Accent, so it is the chrome's neutral emphasis: the
+	// brand blue belongs to links and the marks that stand for one.
+	t.Accent = p.Accent
+	t.AccentHover = mixColor(p.Accent, p.Muted, 0.25)
+	t.AccentPressed = mixColor(p.Accent, p.Muted, 0.45)
+	t.AccentText = p.OnInk
 	t.Danger = p.Red
 	t.Warning = p.Amber
 	t.Success = p.Green

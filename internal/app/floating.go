@@ -182,9 +182,9 @@ func (a *App) setupFloating() {
 		return
 	}
 	vibrancy := mygo.VibrancyNone
-	if settingsBool(a.settingsValues, true, "floating", "usesGlass") {
-		vibrancy = mygo.VibrancyHUD
-	}
+	// The panel paints itself: the system's material follows the app's light or
+	// dark appearance, and behind a light one this dark UI cannot be read.
+	vibrancy = mygo.VibrancyNone
 	sheetOpacity, glassOpacity := a.floatingSheetOpacity(), a.floatingGlassOpacity()
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:        t("CodeBay Go 悬浮窗", "CodeBay Go Panel"),
@@ -305,12 +305,14 @@ func (a *App) applyFloatingPlan(plan floatingPlan) {
 		a.hideFloating()
 		return
 	}
+	wasOpen := a.floatingOpen
 	floating.plan = floatingPlan{visible: true, tab: a.floatingModel().activeTab}
 	a.floatingOpen = true
-	// The drawer's default comes from settings on the way in, then follows the
-	// button: opening the panel should look the way the user left it configured.
-	if model := a.floatingModel(); settingsBool(a.settingsValues, true, "floating", "isDrawerOpen") {
+	// The drawer's setting is the state a *summoned* panel opens in: closing the
+	// drawer while the panel is up must not bring it back on the next frame.
+	if model := a.floatingModel(); !wasOpen && settingsBool(a.settingsValues, true, "floating", "isDrawerOpen") {
 		model.drawerOpen = true
+		a.resizeFloatingForDrawer(true)
 	}
 	a.syncFloatingMirror()
 	if floating.win != nil && !floating.win.IsVisible() {
@@ -416,11 +418,7 @@ func (a *App) floatingView(c *ui.Context) {
 	defer func() { a.palette = previous }()
 	c.SetTheme(a.palette.Theme())
 	p := a.palette
-	if c.Vibrancy() {
-		c.Root().Background(ui.Transparent)
-	} else {
-		c.Root().Background(a.terminalGround())
-	}
+	c.Root().Background(p.Surface)
 	model := a.floatingModel()
 	a.syncFloatingMirror()
 	// The panel's Escape is an overlay made before its menus and dialog, which
@@ -670,6 +668,7 @@ func (a *App) CloseFloatingForRender() { floating.render = false }
 // conversations once.
 func (a *App) toggleFloatingDrawer(model *floatingModel) {
 	model.drawerOpen = !model.drawerOpen
+	a.resizeFloatingForDrawer(model.drawerOpen)
 	if !model.drawerOpen || a.win == nil {
 		return
 	}
@@ -681,17 +680,23 @@ func (a *App) toggleFloatingDrawer(model *floatingModel) {
 // floatingComposer starts a panel session: the draft, the agent it goes to and
 // the button that starts it.
 func (a *App) floatingComposer(c *ui.Context, model *floatingModel) {
-	ui.Row(c).Height(floatingComposerHeight).Gap(8).
-		AlignItems(ui.Center).Children(func() {
+	p := a.palette
+	// Two rows, so a narrow pane — the drawer takes half of it — keeps the field
+	// legible and the button reachable.
+	ui.Column(c).FillWidth().Padding(10).Gap(8).Radius(10).
+		Background(p.Raised).Border(1, p.Separator).Children(func() {
 		input := ui.TextInput(c, &model.draft).
 			Placeholder(t("新会话要做什么…", "What should the session do?")).
 			FontSize(12).FillWidth()
 		input.Ref(&floating.composer)
-		a.floatingAgentButton(c, model)
-		if ui.Button(c, t("启动", "Launch")).FontSize(11).
-			Label(t("启动会话", "Launch session")).Clicked() {
-			a.startFloatingDraft(model)
-		}
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			a.floatingAgentButton(c, model)
+			ui.Spacer(c)
+			if ui.Button(c, t("启动", "Launch")).FontSize(11).
+				Label(t("启动会话", "Launch session")).Clicked() {
+				a.startFloatingDraft(model)
+			}
+		})
 		if input.Submitted() || c.Shortcut(ui.Cmd, ui.KeyEnter) {
 			a.startFloatingDraft(model)
 		}
@@ -1021,4 +1026,27 @@ func (a *App) floatingActiveKind(model *floatingModel) string {
 // rather than on the one the pointer is on.
 func (a *App) floatingOnMainScreen() bool {
 	return settingsString(a.settingsValues, "floating", "appearsOn") == "mainScreen"
+}
+
+// OpenFloatingDrawerForRender opens the panel's session drawer headlessly.
+func (a *App) OpenFloatingDrawerForRender() { a.floatingModel().drawerOpen = true }
+
+// resizeFloatingForDrawer widens the panel by the drawer's width, and narrows it
+// back: the drawer is a column of the panel, not something drawn over the
+// terminal.
+func (a *App) resizeFloatingForDrawer(open bool) {
+	if floating.win == nil {
+		return
+	}
+	width, height := floating.win.Size()
+	step := int(floatingDrawerWidth)
+	if open {
+		floating.win.SetSize(width+step, height)
+		return
+	}
+	if width-step < int(floatingMinWidth) {
+		floating.win.SetSize(int(floatingMinWidth), height)
+		return
+	}
+	floating.win.SetSize(width-step, height)
 }

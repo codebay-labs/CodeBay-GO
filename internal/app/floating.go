@@ -419,7 +419,7 @@ func (a *App) floatingView(c *ui.Context) {
 	if c.Vibrancy() {
 		c.Root().Background(ui.Transparent)
 	} else {
-		c.Root().Background(p.Surface)
+		c.Root().Background(a.terminalGround())
 	}
 	model := a.floatingModel()
 	a.syncFloatingMirror()

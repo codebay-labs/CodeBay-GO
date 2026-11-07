@@ -110,13 +110,16 @@ func (a *App) settingsThemeCard(c *ui.Context, id string, selected bool, path []
 	}
 }
 
-// groundTheme is a theme painted on the card: the grid and the air around it are
-// one fill, so the terminal's own background never differs from the column.
-func groundTheme(theme *terminal.Theme, ground ui.Color) *terminal.Theme {
-	if theme == nil {
-		return nil
+// terminalGround is the fill of the terminal column: the chosen theme's own
+// background, so a theme brings its ground with it, and the card's otherwise.
+func (a *App) terminalGround() ui.Color {
+	id := "light"
+	if a.palette.Dark {
+		id = "dark"
 	}
-	copied := *theme
-	copied.Background = ground
-	return &copied
+	theme := terminalThemeFor(settingsString(a.settingsValues, "terminal", "themes", id), a.palette.Dark)
+	if theme == nil {
+		return a.palette.Surface
+	}
+	return theme.Background
 }

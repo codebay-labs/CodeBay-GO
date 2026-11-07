@@ -463,8 +463,8 @@ func (a *App) terminalOptions() terminal.Options {
 	default:
 		opts.Cursor = terminal.CursorBlock
 	}
-	light := groundTheme(terminalThemeFor(settingsString(v, "terminal", "themes", "light"), false), a.palette.Surface)
-	dark := groundTheme(terminalThemeFor(settingsString(v, "terminal", "themes", "dark"), true), a.palette.Surface)
+	light := terminalThemeFor(settingsString(v, "terminal", "themes", "light"), false)
+	dark := terminalThemeFor(settingsString(v, "terminal", "themes", "dark"), true)
 	if a.palette.Dark {
 		opts.Theme, opts.DarkTheme = dark, dark
 	} else {
@@ -1359,7 +1359,7 @@ func (a *App) View(c *ui.Context) {
 				})
 				return
 			}
-			a.card(ui.Column(c), a.palette.Surface).Grow(1).MinWidth(0).Children(func() {
+			a.card(ui.Column(c), a.terminalGround()).Grow(1).MinWidth(0).Children(func() {
 				a.terminalView(c)
 			})
 			if !a.dockCollapsed {

@@ -1122,18 +1122,25 @@ Swift 用的是打包资产 `Assets.xcassets/menubarIcon.imageset`（18/36/54 �
 改法：把 Swift 的 `menubaricon-2x.png`（36×36，正好是 mygo 要求的 Retina 尺寸）复制进 `internal/app/assets/menubaricon@2x.png`，用 `go:embed` 嵌入，托盘直接用它，`IconIsTemplate` 保持 true 让系统按菜单栏明暗上色。
 
 原来的绘制函数删除，避免两套图形并存。
-## 52. 暗色下终端底色与卡片不一致（本轮，用户反馈）
+## 52. 终端底色与卡片（本轮，用户两次反馈后定稿）
 
-Swift 在 `TerminalAreaView.applyTerminalGround()` 里明确做了一件事：
+第一版按 Swift 的做法把终端背景强制成卡片色（" + BT + "applyTerminalGround" + BT + "），代价是终端主题自带的底色失效。
+用户明确要求「主题要能带来自己的底色」，于是反过来做：
 
-```swift
-terminal.engine.backgroundFill = NSColor(theme.cardBackground)
-```
+**卡片跟随主题的底色。**
 
-「The grid is painted with the card's fill, so the inset cannot show a seam.」——终端的背景就是卡片色，不是主题自带底色。
+- " + BT + "terminalOptions()" + BT + " 不再改写主题的 " + BT + "Background" + BT + "，终端按主题自己的底色画
+- 新增 " + BT + "terminalGround()" + BT + "：按当前外观取所选主题的背景色（未选则用内置 light/dark 调色板的底色）
+- 中栏卡片、空态 composer、悬浮窗根背景都改用 " + BT + "terminalGround()" + BT + "，于是「卡片 == 终端网格」始终成立
+- 其他卡片（右栏、阅读布局）仍用 " + BT + "palette.Surface" + BT + "，主题只影响终端那一列
 
-GO 之前直接用了所选终端主题的 `background`（暗色主题是纯黑），于是终端区域比卡片更黑。
+采点验证（2 倍图）：
 
-改法：新增 `groundTheme(theme, ground)`，把主题复制一份、只把 `Background` 换成 `palette.Surface`，前景与 ANSI 调色板保持不变；`terminalOptions()` 里亮/暗两套主题都这样处理。悬浮窗在 `floatingView` 的暗色调色板作用域内取选项，所以它拿到的也是暗色卡片底。
+| 外观 | 中栏卡片 | 终端/composer | 右栏卡片 | 窗口底色 |
+|---|---|---|---|---|
+| 亮 | " + BT + "(253,253,254)" + BT + " | 同左 | " + BT + "(255,255,255)" + BT + " | " + BT + "(241,241,242)" + BT + " |
+| 暗 | " + BT + "(15,15,17)" + BT + " | 同左 | " + BT + "(28,28,30)" + BT + " | " + BT + "(38,38,40)" + BT + " |
 
-验证：`TestTerminalGroundIsTheCard`（亮/暗两种外观下 `Theme.Background` 与 `DarkTheme.Background` 都等于 `palette.Surface`）。
+测试：" + BT + "TestTerminalGroundFollowsTheTheme" + BT + " —— 亮/暗下 " + BT + "terminalGround()" + BT + " 都等于所选主题的 " + BT + "Background" + BT + "；把暗色主题换成 " + BT + "acrylic-dark" + BT + " 后，底色随之变成 " + BT + "202020" + BT + "。
+
+> 与 Swift 的差异：Swift 让卡片决定终端底色，这里让终端主题决定卡片底色。二者都保证「没有接缝」，但谁做主不同——按用户要求取后者。

@@ -388,7 +388,7 @@ func (a *App) emptyState(c *ui.Context) {
 				cardHeight = 220
 			}
 			card := ui.Column(c).MaxWidth(composerMaxWidth).FillWidth().Height(cardHeight).
-				Padding(16).Gap(8).Radius(composerRadius).Background(p.Surface).
+				Padding(16).Gap(8).Radius(composerRadius).Background(a.terminalGround()).
 				Border(1, p.Hairline).Shadow(0, 2, 10, 0, hexaAlpha(ui.RGB(0, 0, 0), 0.08))
 			if card.FileDragOver() {
 				card.Border(1, p.Brand)

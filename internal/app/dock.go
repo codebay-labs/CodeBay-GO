@@ -400,7 +400,7 @@ func (a *App) filesFace(c *ui.Context, project projects.Project, data *panelData
 	a.dockHeader(c, t("项目文件", "Project Files"), fmt.Sprintf("%d", len(data.files)))
 	a.fileSearchRow(c)
 	ui.Box(c).Height(1).Background(a.palette.Separator)
-	ui.Scroll(c).Grow(1).Gap(0).Children(func() {
+	ui.Scroll(c).Grow(1).Gap(0).Padding(4, dockGutter).Children(func() {
 		a.fileRows(c, project, data)
 	})
 }
@@ -411,7 +411,7 @@ func (a *App) gitFace(c *ui.Context, project projects.Project, data *panelData) 
 	// The commit box sits above the list, as the Swift panel puts it: what you are
 	// about to commit, then what changed.
 	a.commitBox(c, project)
-	ui.Scroll(c).Grow(1).Gap(0).Children(func() {
+	ui.Scroll(c).Grow(1).Gap(0).Padding(4, dockGutter).Children(func() {
 		if data.loading {
 			ui.Text(c, t("读取中…", "Loading…")).FontSize(11).TextColor(p.Faint).Padding(6)
 			return
@@ -690,7 +690,7 @@ func (a *App) readerList(c *ui.Context) {
 		a.fileSearchRow(c)
 		ui.Box(c).Height(1).Background(p.Separator)
 	}
-	ui.Scroll(c).Grow(1).Gap(0).Children(func() {
+	ui.Scroll(c).Grow(1).Gap(0).Padding(4, dockGutter).Children(func() {
 		if a.previewPath != "" {
 			a.fileRows(c, project, data)
 			return

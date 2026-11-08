@@ -573,14 +573,25 @@ func (a *App) floatingCapsuleContent(c *ui.Context, look floatingLook, m floatin
 		return false
 	})
 	card.Cursor(ui.CursorPointer)
-	card.Label(name + " " + status)
+	// The latest line is what the bar shows under the pointer, as the design's
+	// "悬停预览最新一条" asks: the label names it for anything reading the window.
+	preview := previewLine(m.currentTab(), 40)
+	label := name + " " + status
+	if preview != "" {
+		label += " · " + preview
+	}
+	card.Label(label)
 	card.Children(func() {
 		dot := ui.Box(c).Width(9).Height(9).Radius(4.5).Background(look.tint)
 		if style == reminderPulse || style == reminderTint {
 			dot.Background(reminderColor(look, style))
 		}
 		ui.Text(c, name).FontSize(13).Bold().TextColor(look.ink).MaxLines(1)
-		if status != "" {
+		if hovered := card.Hovered(); hovered && preview != "" {
+			// Under the pointer the bar previews the newest line instead of the
+			// status, as the design's third frame says it does.
+			ui.Text(c, preview).FontSize(12.5).TextColor(look.dim).MaxLines(1).Ellipsis("…")
+		} else if status != "" {
 			statusColor := look.dim
 			if style == reminderPulse {
 				statusColor = look.danger

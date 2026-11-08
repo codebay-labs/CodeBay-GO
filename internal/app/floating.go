@@ -30,6 +30,9 @@ type floating struct {
 	// ignoreMove suppresses the OnMove the panel's own SetBounds causes, so a
 	// programmatic move is never read as the user dragging.
 	ignoreMove bool
+	// err is what the panel's own start of a session failed with, shown in its
+	// empty state.
+	err string
 	// palette is the palette the current frame is drawn with: the panel follows
 	// the appearance it draws in, which can differ from the main window's.
 	palette Palette
@@ -312,13 +315,13 @@ func (a *App) applyFloatingCorner() {
 	if f.win == nil {
 		return
 	}
-	// The window clips its content to its own corners, so the bar cannot draw a
-	// square side over a rounded one: a capsule goes square while it is snapped,
-	// which lets the view round the side the user sees and leave the side past
-	// the screen edge straight.
+	// The window clips its content to its own corners, so the bar's corners must
+	// not exceed what the window allows: the capsule takes the bar's own radius,
+	// which keeps both of its ends round -- a smaller window radius would clip
+	// the rounded end into a point, as an olive.
 	radius := int(floatingCorner)
 	if f.phase != phaseExpanded {
-		radius = 0
+		radius = int(floatingCapsuleCorner)
 	}
 	if radius == f.cornerRadius {
 		return

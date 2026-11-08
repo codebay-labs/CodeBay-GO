@@ -158,7 +158,7 @@ func (a *App) terminalFooter(c *ui.Context, tab *Tab) {
 
 func (a *App) tabStrip(c *ui.Context) {
 	tabs := make([]*Tab, 0, len(a.runs.List()))
-	for _, tab := range a.runs.List() {
+	for _, tab := range a.mainTabs() {
 		if a.stripCurrentProject && tab.ProjectID != a.activeProject {
 			continue
 		}

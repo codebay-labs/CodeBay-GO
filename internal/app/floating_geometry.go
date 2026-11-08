@@ -127,16 +127,9 @@ func clamp(v, lo, hi int) int {
 // as one piece with that edge.
 func floatingCapsuleCorners(edge floatingEdge) [4]float32 {
 	r := floatingCapsuleCorner
-	switch edge {
-	case edgeLeft:
-		return [4]float32{0, r, r, 0}
-	case edgeRight:
-		return [4]float32{r, 0, 0, r}
-	case edgeTop:
-		return [4]float32{0, 0, r, r}
-	case edgeBottom:
-		return [4]float32{r, r, 0, 0}
-	}
+	// Both ends are round, on every edge: a capsule is a capsule. The side that
+	// is past the screen edge is simply not seen, and squaring it there made the
+	// bar an olive with a point.
 	return [4]float32{r, r, r, r}
 }
 

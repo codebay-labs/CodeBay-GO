@@ -558,7 +558,7 @@ func (a *App) ensureBlankTab() {
 	if !ok {
 		return
 	}
-	for _, tab := range a.runs.List() {
+	for _, tab := range a.mainTabs() {
 		if tab.Term() == nil {
 			return
 		}
@@ -570,7 +570,7 @@ func (a *App) ensureBlankTab() {
 
 // dropBlankTabs removes the blank page once a session takes its place.
 func (a *App) dropBlankTabs() {
-	for _, tab := range a.runs.List() {
+	for _, tab := range a.mainTabs() {
 		if tab.Term() == nil {
 			a.runs.Close(tab.ID)
 		}
@@ -667,7 +667,7 @@ func (a *App) enableAgents(kinds []string) {
 // persistTabsIfChanged writes the open tabs when they differ from what was
 // last written, so a switch is remembered without a write every second.
 func (a *App) persistTabsIfChanged() {
-	list := a.runs.List()
+	list := a.mainTabs()
 	var b strings.Builder
 	for _, tab := range list {
 		fmt.Fprintf(&b, "%s|%s|%s|%s;", tab.ID, tab.ProjectID, tab.WorkspacePath, tab.SessionID)
@@ -686,7 +686,7 @@ func (a *App) persistTabs() {
 	}
 	want := map[string][]tabs.Tab{}
 	order := 0
-	for _, tab := range a.runs.List() {
+	for _, tab := range a.mainTabs() {
 		workspace := tab.WorkspacePath
 		if workspace == "" {
 			if project, ok := a.project(tab.ProjectID); ok {
@@ -1289,7 +1289,7 @@ func splitLineAndColumn(link string) (string, int) {
 
 // tabShortcuts selects a tab by number, as every tabbed app does.
 func (a *App) tabShortcuts(c *ui.Context) {
-	tabs := append([]*Tab{}, a.runs.List()...)
+	tabs := a.mainTabs()
 	keys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8}
 	for i, key := range keys {
 		if i >= len(tabs) {

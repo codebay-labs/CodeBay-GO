@@ -120,7 +120,7 @@ func (a *App) floatingView(c *ui.Context) {
 	f := &a.floating
 	// The panel follows the sessions its window owns; the host below draws
 	// them, and answers the panel's keys before any child sees one.
-	if m := buildFloatingModel(a.runs.List(), f.model.currentAgentKind(), f.model.tabID); len(m.agents) > 0 || f.model.empty() {
+	if m := buildFloatingModel(a.floatingTabs(), f.model.currentAgentKind(), f.model.tabID); len(m.agents) > 0 || f.model.empty() {
 		f.model = m
 	}
 	a.floatingCardHost(c)
@@ -182,6 +182,12 @@ func (a *App) floatingCardBody(c *ui.Context, look floatingLook, m floatingModel
 	dragBar.Label(t("拖动悬浮窗", "Drag the floating window"))
 
 	agent, tab, hasAgent := m.current()
+	if !hasAgent && tab == nil {
+		// No session at all: the empty state carries everything, and a strip of
+		// an agent that is not there would only be a dot and a plus.
+		a.floatingEmptyCard(c, look)
+		return
+	}
 	// The header: project and branch on the left, the window's buttons right.
 	header := ui.Row(c).FillWidth().Padding(0, 10, 10, 16).Gap(8).AlignItems(ui.Center)
 	header.Children(func() {
@@ -220,6 +226,20 @@ func (a *App) floatingCardBody(c *ui.Context, look floatingLook, m floatingModel
 			}
 			ui.Box(c).Width(8).Height(8).Radius(4).Background(look.tint).Shrink(0)
 			ui.Text(c, agent.Name).FontSize(13.5).Bold().TextColor(nameColor).MaxLines(1).Ellipsis("…").Shrink(1)
+			if !hasAgent {
+				// No session yet: the panel starts one itself, on its own surface.
+				add := ui.Row(c).Width(22).Height(22).Radius(11).Background(look.chip).
+					Center().Shrink(0).Label(t("新建 Agent 会话", "New agent session"))
+				add.Cursor(ui.CursorPointer)
+				add.Children(func() {
+					if svg := Chrome("plus"); svg != nil {
+						ui.Icon(c, svg).Size(11, 11).TextColor(look.dim)
+					}
+				})
+				if add.Clicked() {
+					a.startFloatingSession(a.draftAgentKind())
+				}
+			}
 		})
 		if m.agent < len(m.agents)-1 {
 			if ui.Row(c).Width(30).Height(30).Radius(15).Background(arrowColor).Center().Label(t("下一个 Agent", "Next agent")).Children(func() {
@@ -240,6 +260,26 @@ func (a *App) floatingCardBody(c *ui.Context, look floatingLook, m floatingModel
 	a.floatingTranscript(c, look, tab)
 	a.floatingComposer(c, look, m, tab)
 	a.floatingStatusRow(c, look, tab)
+	a.floatingKeyHints(c, look)
+}
+
+// floatingEmptyCard is the open panel with no session: the card's own face is
+// drawn by floatingCard, so this adds the project it would start in and the way
+// to start one. The drag bar it draws is the card's, not a second one.
+func (a *App) floatingEmptyCard(c *ui.Context, look floatingLook) {
+	header := ui.Row(c).FillWidth().Padding(0, 10, 10, 16).Gap(8).AlignItems(ui.Center)
+	header.Children(func() {
+		a.floatingProjectChip(c, look, nil)
+		ui.Spacer(c)
+		a.floatingTopButton(c, look, "pin", t("置顶", "Pin"), a.floating.alwaysOnTop, func() {
+			a.toggleFloatingOnTop()
+		})
+		a.floatingTopButton(c, look, "collapse", t("折叠", "Collapse"), false, a.collapseFloating)
+		a.floatingTopButton(c, look, "close", t("关闭", "Close"), false, a.hideFloating)
+	})
+	ui.Column(c).Grow(1).FillWidth().Children(func() {
+		a.floatingEmptyState(c, look)
+	})
 	a.floatingKeyHints(c, look)
 }
 
@@ -348,11 +388,7 @@ func (a *App) floatingTranscript(c *ui.Context, look floatingLook, tab *Tab) {
 	body := ui.Column(c).Grow(1).MinHeight(0).FillWidth().Padding(0, 12, 4, 12)
 	body.Children(func() {
 		if tab == nil || tab.Term() == nil {
-			ui.Column(c).Fill().Center().Children(func() {
-				ui.Text(c, t("还没有会话", "No session yet")).FontSize(13).TextColor(look.dim)
-				ui.Text(c, t("在主窗口里启动一个 Agent 会话，它会出现在这里。", "Start an agent session in the main window and it shows up here.")).
-					FontSize(11.5).TextColor(look.dim).MaxLines(3).TextAlign(ui.Center)
-			})
+			a.floatingEmptyState(c, look)
 			return
 		}
 		if exited, code := tab.Exited(); exited {
@@ -415,6 +451,9 @@ func (a *App) floatingComposer(c *ui.Context, look floatingLook, m floatingModel
 // floatingStatusRow names the model, the effort and the permission mode the
 // session runs with, as the design's last line does.
 func (a *App) floatingStatusRow(c *ui.Context, look floatingLook, tab *Tab) {
+	if tab == nil {
+		return
+	}
 	model, effort, permission := a.floatingSessionMeta(tab)
 	ui.Row(c).FillWidth().Padding(0, 20, 4, 20).Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, model+" · "+effort).FontSize(10.5).TextColor(look.dim).MaxLines(1).Ellipsis("…")

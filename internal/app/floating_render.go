@@ -16,9 +16,9 @@ func (a *App) floatingViewForRender(phase floatingPhase, edge floatingEdge, tabs
 	a.stateMu.Lock()
 	a.floating.phase = phase
 	a.floating.edge = edge
-	if m := buildFloatingModel(tabs, a.floating.model.currentAgentKind(), a.floating.model.tabID); len(m.agents) > 0 {
-		a.floating.model = m
-	}
+	// The given tabs are the whole model, empty included: asking for a card of
+	// no sessions must draw the empty card, not the sessions of the last render.
+	a.floating.model = buildFloatingModel(tabs, a.floating.model.currentAgentKind(), a.floating.model.tabID)
 	a.stateMu.Unlock()
 	return func(c *ui.Context) {
 		// No stateMu here: the terminal's view draws inside this frame and its
@@ -78,6 +78,14 @@ func (a *App) FloatingForRender(phase string, tabs []*Tab) func(c *ui.Context) {
 		return a.floatingViewForRender(phaseDragging, edgeLeft, tabs)
 	}
 	return a.floatingViewForRender(phaseExpanded, edgeRight, tabs)
+}
+
+// winHiddenForTest models what closing the main window does: it hides it and
+// ends nothing, which is the promise the panel's sessions rest on.
+func (a *App) winHiddenForTest() {
+	if a.win != nil {
+		a.win.Hide()
+	}
 }
 
 // SetFloatingDraftForRender puts text in the composer.

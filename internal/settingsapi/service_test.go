@@ -43,7 +43,7 @@ func TestGetReturnsTheWholeTree(t *testing.T) {
 		t.Fatalf("missing %v", missing)
 	}
 	values := result["settings"].(map[string]any)
-	for _, key := range []string{"appearance", "terminal", "floating", "notifications", "ai", "agents"} {
+	for _, key := range []string{"appearance", "terminal", "notifications", "ai", "agents"} {
 		if _, ok := values[key]; !ok {
 			t.Fatalf("settings lacks %s", key)
 		}

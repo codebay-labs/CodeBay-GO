@@ -12,9 +12,9 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/settings"
 )
 
-func TestSettingsPagesAreEightDistinctPages(t *testing.T) {
-	if len(settingsPages) != 8 {
-		t.Fatalf("pages = %d, want 8", len(settingsPages))
+func TestSettingsPagesAreDistinctPages(t *testing.T) {
+	if len(settingsPages) != 7 {
+		t.Fatalf("pages = %d, want 7", len(settingsPages))
 	}
 	keys := map[string]bool{}
 	titles := map[string]bool{}

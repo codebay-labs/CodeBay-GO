@@ -35,8 +35,8 @@ type Tab struct {
 	// attention is what the last quiet tick decided: the session stopped and
 	// is waiting on the user.
 	attention bool
-	// Surface is the window that opened the tab: "main" or "floating". A
-	// strip draws its own surface's tabs only.
+	// Surface is the window that opened the tab; every strip draws the tabs
+	// of its own surface.
 	Surface string
 	// daemon and daemonID are the session's life in codebayd, when a daemon
 	// owns it: closing the tab kills through them, quitting just detaches.

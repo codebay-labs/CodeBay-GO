@@ -38,6 +38,8 @@ var (
 	ErrNotADirectory = errors.New("files: not a directory")
 	// ErrOutsideRoot rejects a path that escapes the tree it was asked about.
 	ErrOutsideRoot = errors.New("files: path escapes the root")
+	// ErrNotAFile means the path names a directory, which has no text to write.
+	ErrNotAFile = errors.New("files: not a file")
 )
 
 // Tree is one directory's files, relative and "/"-separated.
@@ -223,6 +225,49 @@ func (s *Service) Search(ctx context.Context, directory, query string, paths []s
 		}
 	}
 	return matches, nil
+}
+
+// Write replaces one file's text, inside the tree it was asked about. The file
+// keeps its mode when it exists, and a new one is created with the directory's
+// own: an editor saving a note must not leave it unreadable.
+func (s *Service) Write(ctx context.Context, directory, path, text string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	root, err := directoryRoot(directory)
+	if err != nil {
+		return err
+	}
+	full, err := resolveInside(root, path)
+	if err != nil {
+		return err
+	}
+	mode := os.FileMode(0o644)
+	if info, err := os.Stat(full); err == nil {
+		if info.IsDir() {
+			return fmt.Errorf("%w: %s", ErrNotAFile, path)
+		}
+		mode = info.Mode().Perm()
+	}
+	// One write, through a temporary file beside it: a crash midway leaves the
+	// old text rather than half of the new one.
+	temp, err := os.CreateTemp(filepath.Dir(full), "."+filepath.Base(full)+".*")
+	if err != nil {
+		return err
+	}
+	name := temp.Name()
+	defer func() { _ = os.Remove(name) }()
+	if _, err := temp.WriteString(text); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(name, mode); err != nil {
+		return err
+	}
+	return os.Rename(name, full)
 }
 
 // Read returns one file's head as text. A NUL in the head is the binary signal

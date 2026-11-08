@@ -114,10 +114,14 @@ func (a *App) settingsThemeCard(c *ui.Context, id string, selected bool, path []
 // background, so a theme brings its ground with it, and the card's otherwise.
 func (a *App) terminalGround() ui.Color {
 	id := "light"
+	dark := false
 	if a.appearance == "dark" || (a.appearance != "light" && a.systemDark) {
-		id = "dark"
+		id, dark = "dark", true
 	}
-	theme := terminalThemeFor(settingsString(a.settingsValues, "terminal", "themes", id), a.palette.Dark)
+	// The fallback follows the theme being read, not the palette: the palette
+	// can still be the light one when a dark window asks for its ground, and
+	// a light ground under dark chrome made every hover fill wrong.
+	theme := terminalThemeFor(settingsString(a.settingsValues, "terminal", "themes", id), dark)
 	if theme == nil {
 		return a.palette.Surface
 	}
@@ -133,21 +137,13 @@ func (a *App) applyTerminalTheme() {
 			term.SetTheme(options.Theme, options.DarkTheme)
 		}
 	}
-	if floating.view != nil {
-		floating.view.Term().SetTheme(options.Theme, options.DarkTheme)
-	}
 }
 
 // windowGround is the desk under the cards, derived from the column's ground:
 // a light card sits on a slightly darker desk and a dark one on a slightly
 // lighter desk, so the two never land on the same colour whatever theme is on.
 func (a *App) windowGround() ui.Color {
-	ground := a.terminalGround()
-	luminance := 0.2126*float32(ground.R) + 0.7152*float32(ground.G) + 0.0722*float32(ground.B)
-	if luminance > 128 {
-		return mixColor(ground, ui.RGB(0x00, 0x00, 0x00), 0.05)
-	}
-	return mixColor(ground, ui.RGB(0xFF, 0xFF, 0xFF), 0.10)
+	return deskFor(a.terminalGround())
 }
 
 // mixColor blends other into base by amount, 0 for base and 1 for other.

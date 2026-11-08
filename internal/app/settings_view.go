@@ -44,6 +44,10 @@ func (a *App) setupSettings() {
 		MaxWidth:      settingsWindowWidth,
 		MaxHeight:     settingsWindowHeight,
 		Content:       ui.View(a.settingsWindowView),
+		// The window shows this until its content paints, and while a frame of
+		// another appearance is still up: without it the system's own colour
+		// flashes through a theme switch for a frame.
+		BackgroundColor: a.settingsBackground(),
 	})
 	win.OnClose(func(e *mygo.CloseEvent) {
 		if platform.quitting {
@@ -56,11 +60,56 @@ func (a *App) setupSettings() {
 	a.settingsWin = win
 }
 
+// settingsBackground is the colour the settings window paints before its first
+// frame and between frames of a theme change.
+func (a *App) settingsBackground() string {
+	return colorCSS(a.palette.SettingsGround)
+}
+
+// WindowBackground is the main window's colour before its first frame and
+// between frames of a theme change: the desk behind its cards.
+func (a *App) windowBackground() string {
+	return colorCSS(a.palette.Canvas)
+}
+
+// colorCSS writes a colour in the syntax a window background takes.
+func colorCSS(c ui.Color) string {
+	return fmt.Sprintf("#%02X%02X%02X", c.R, c.G, c.B)
+}
+
+// applySettingsBackground gives the window the colour it shows before its first
+// frame, and between frames of a theme change: without one the system's own
+// colour flashes through a switch. Main thread only.
+func (a *App) applySettingsBackground() {
+	if a.settingsWin == nil {
+		return
+	}
+	if color := a.settingsBackground(); color != a.settingsBackgroundSet {
+		a.settingsBackgroundSet = color
+		_ = a.settingsWin.SetBackgroundColor(color)
+	}
+}
+
+// applyWindowBackground gives the main window the colour it shows before a
+// frame of the current appearance: a switch that left the previous one there
+// would flash at the window's edges. Main thread only.
+func (a *App) applyWindowBackground() {
+	if a.win == nil {
+		return
+	}
+	if color := a.windowBackground(); color != a.windowPainted {
+		a.windowPainted = color
+		_ = a.win.SetBackgroundColor(color)
+	}
+}
+
 // openSettings brings the settings window up, raising it when it is already
 // open: a second press must not leave it behind the main window.
 func (a *App) openSettings() {
 	a.settingsOpen = true
+	a.applySettingsBackground()
 	if a.settingsWin != nil && a.settingsShown {
+		a.settingsWin.Invalidate()
 		a.settingsWin.Show()
 		a.settingsWin.Focus()
 		return
@@ -74,6 +123,11 @@ func (a *App) syncSettingsWindow() {
 		return
 	}
 	if a.settingsOpen {
+		// AppKit paints hidden windows too, so the frame this window shows on
+		// appearing is the one it drew while it was hidden — with the palette of
+		// then. A theme switched in the meantime would flash for one frame;
+		// drawing it now with the current colours is what removes that.
+		a.settingsWin.Invalidate()
 		a.settingsWin.Show()
 		a.settingsWin.Focus()
 	} else {
@@ -97,6 +151,19 @@ func (a *App) settingsWindowView(c *ui.Context) {
 	if a.settingsPage < 0 || a.settingsPage >= len(settingsPages) {
 		a.settingsPage = 0
 	}
+	// The window keeps the frame it last drew, and a hidden window is not asked
+	// to draw again: a theme switched while this one was closed would show the
+	// old colours until something else redrew it. Comparing what it painted
+	// with the palette now addresses that wherever the theme was changed.
+	if skin := a.settingsSkin(); skin != a.settingsPainted {
+		a.settingsPainted = skin
+		// Drawing is asked for, never done here: a frame may be built off the
+		// main thread, where touching the window would wait on a loop that is
+		// not running.
+		if a.settingsShown && a.settingsWin != nil {
+			a.settingsWin.Invalidate()
+		}
+	}
 	p := a.palette
 	// The window's controls — fields, buttons, steppers — take their colours from
 	// this theme; without it they keep mygo's light defaults in a dark window.
@@ -114,6 +181,13 @@ func (a *App) settingsWindowView(c *ui.Context) {
 			ui.Text(c, *writeErr).FontSize(11).TextColor(p.Red).PaddingStart(settingsPagePadding).PaddingY(8).SingleLine()
 		}
 	})
+}
+
+// settingsSkin is what a rendered frame depends on besides the page: when it
+// changes, the last frame on screen is stale.
+func (a *App) settingsSkin() string {
+	p := a.palette
+	return fmt.Sprintf("%v|%v|%v|%d|%t", p.Dark, p.SettingsGround, p.Ink, a.settingsPage, a.settingsOpen)
 }
 
 // settingsLoadOnce reads settings.json the first time the window opens. The
@@ -146,9 +220,23 @@ func (a *App) settingsWrite(c *ui.Context, patch map[string]any, writeErr *strin
 		a.appearance = appearance
 	}
 	a.palette = PaletteFor(a.appearance, a.systemDark).onGround(a.terminalGround())
+	a.applyWindowBackground()
+	a.applySettingsBackground()
 	a.applyTerminalTheme()
 	*writeErr = ""
 	c.Invalidate()
+	// The settings window has its own surface: the main window holds the theme,
+	// the palette and the terminal colours just changed, so it is redrawn here
+	// rather than at the next tick — the user sees the choice apply at once.
+	a.invalidateMainWindow()
+}
+
+// invalidateMainWindow asks the main window for one frame after a change made
+// outside it, such as a settings write.
+func (a *App) invalidateMainWindow() {
+	if a.win != nil {
+		a.win.Invalidate()
+	}
 }
 
 func (a *App) settingsNav(c *ui.Context) {
@@ -187,8 +275,6 @@ func settingsPageIcon(key string) string {
 		return "cpu"
 	case "terminal":
 		return "terminal"
-	case "floating":
-		return "macwindow"
 	case "notifications":
 		return "bell"
 	case "ai":
@@ -246,8 +332,6 @@ func (a *App) settingsPageBody(c *ui.Context, writeErr *string) {
 		a.settingsAIPage(c, writeErr)
 	case "agents":
 		a.settingsAgentsPage(c, writeErr)
-	case "floating":
-		a.settingsFloatingPage(c, writeErr)
 	case "projects":
 		a.settingsProjectsPage(c, writeErr)
 	case "advanced":

@@ -86,7 +86,6 @@ func (a *App) SetupPlatform() {
 			return
 		}
 		platform.quitting = true
-		a.teardownFloating()
 		if a.keepSessions {
 			a.runs.DetachAll()
 			if a.daemon != nil {
@@ -113,7 +112,6 @@ func (a *App) SetupPlatform() {
 	// registers; this call covers the run-from-source case.
 	_ = mygo.App.RegisterURLScheme("codebay-go")
 	a.initDaemon()
-	a.setupFloating()
 	a.setupSettings()
 	a.installTray()
 	go a.restoreTabs()
@@ -140,6 +138,8 @@ func (a *App) toggleAppearance() {
 	}
 	a.palette = PaletteFor(a.appearance, false).onGround(a.terminalGround())
 	a.applyTerminalTheme()
+	a.applyWindowBackground()
+	a.applySettingsBackground()
 	if err := a.saveSetting([]string{"appearance"}, a.appearance); err != nil {
 		a.err = t("保存外观失败：", "Could not save appearance: ") + err.Error()
 	}
@@ -278,7 +278,7 @@ func (a *App) installTray() {
 		return
 	}
 	platform.tray = tray
-	platform.menuSig = traySignature(tabs, a.activeTab) + "|" + a.floatingSignature()
+	platform.menuSig = traySignature(tabs, a.activeTab)
 	tray.OnClick(a.showWindow)
 }
 
@@ -440,11 +440,11 @@ func (a *App) syncPlatform() {
 	if platform.quitting {
 		return
 	}
-	// The panel follows the active tab; this poll is when it hears a switch.
-	a.applyFloatingPlan(followPlan(floating.plan, a.activeTab))
 	// The tick is where a session that stopped is noticed; it runs once a
 	// second because the terminal reports titles, not output.
 	a.tickAttention()
+	a.autosavePreview()
+	a.applyWindowBackground()
 	a.persistActiveProject()
 	a.persistTabsIfChanged()
 	tabs := a.runs.List()
@@ -464,7 +464,7 @@ func (a *App) syncPlatform() {
 				fmt.Sprintf(t("%s 退出码 %d", "%s exited with code %d"), trayLabel(tab), code), tab.ID)
 		}
 	}
-	sig := traySignature(tabs, a.activeTab) + "|" + a.floatingSignature()
+	sig := traySignature(tabs, a.activeTab)
 	if sig == platform.menuSig {
 		return
 	}

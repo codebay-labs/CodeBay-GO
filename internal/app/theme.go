@@ -126,12 +126,71 @@ func Dark() Palette {
 // row — from the ground they sit on: a fixed grey reads as a bright box once a
 // theme paints the card nearly black, and as a smudge on a light one.
 func (p Palette) onGround(ground ui.Color) Palette {
-	towards := p.Ink
-	p.Chip = mixColor(ground, towards, 0.10)
-	p.ChipHover = mixColor(ground, towards, 0.16)
-	p.Hover = mixColor(ground, towards, 0.06)
-	p.Selection = mixColor(ground, towards, 0.09)
+	p.Chip = mixColor(ground, p.Ink, 0.10)
+	p.ChipHover = mixColor(ground, p.Ink, 0.16)
+	// The pointer states sit on the desk, the fill the window paints around
+	// its cards — not on the card's own ground: derived from the card they
+	// landed one level off the rail, which read as no hover at all. Each is a
+	// fixed lightness step off that desk, away from it: a light surface
+	// darkens, a dark one lightens.
+	desk := deskFor(ground)
+	lighter := luminance(desk) < 128
+	p.Hover = stepBit(desk, hoverStep, lighter)
+	p.Selection = stepBit(desk, selectionStep, lighter)
+	p.SidebarHoverFill = bitAlpha(desk, hoverStep)
+	p.SidebarPressedFill = bitAlpha(desk, selectionStep)
 	return p
+}
+
+// The pointer states, as a lightness step off the surface they sit on.
+const (
+	hoverStep     = 14
+	selectionStep = 23
+)
+
+// deskFor is the window's ground under a card: a light card sits on a
+// slightly darker desk and a dark one on a slightly lighter desk.
+func deskFor(ground ui.Color) ui.Color {
+	if luminance(ground) > 128 {
+		return mixColor(ground, ui.RGB(0x00, 0x00, 0x00), 0.05)
+	}
+	return mixColor(ground, ui.RGB(0xFF, 0xFF, 0xFF), 0.10)
+}
+
+// luminance is a colour's perceived brightness: 0 for black, 255 for white.
+func luminance(c ui.Color) float32 {
+	return 0.2126*float32(c.R) + 0.7152*float32(c.G) + 0.0722*float32(c.B)
+}
+
+// stepBit is base moved step lighter or darker, by mixing towards white or
+// black rather than scaling: scaling a near-black desk to a lighter one
+// overflows every channel and the hue is lost.
+func stepBit(base ui.Color, step float32, lighter bool) ui.Color {
+	// A plain mix towards white or black by the step's share of the full
+	// range: enough to read, never the whole way to the extreme.
+	towards := ui.RGB(0xFF, 0xFF, 0xFF)
+	if !lighter {
+		towards = ui.RGB(0x00, 0x00, 0x00)
+	}
+	return mixColor(base, towards, step/255)
+}
+
+// bitAlpha is the translucent overlay that moves a desk by step: white over a
+// dark desk, black over a light one.
+func bitAlpha(base ui.Color, step float32) ui.Color {
+	alpha := step / 255
+	if luminance(base) < 128 {
+		return hexaAlpha(ui.RGB(0xFF, 0xFF, 0xFF), alpha*4)
+	}
+	return hexaAlpha(ui.RGB(0x00, 0x00, 0x00), alpha*4)
+}
+
+// absF is |f|.
+func absF(f float32) float32 {
+	if f < 0 {
+		return -f
+	}
+	return f
 }
 
 // popoverPalette is the palette for content drawn on a popover: mygo fills the

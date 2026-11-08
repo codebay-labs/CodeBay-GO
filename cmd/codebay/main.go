@@ -50,6 +50,10 @@ func main() {
 			TitleBarHeight:       40,
 			StateKey:             "main",
 			Content:              ui.View(state.View),
+			// Until the first frame paints, and while a frame of the other
+			// appearance is still up, the window shows the desk of each theme
+			// rather than the system's colour flashing through.
+
 		})
 		state.AttachWindow(win)
 		state.Attach(win)

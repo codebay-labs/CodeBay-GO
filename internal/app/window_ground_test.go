@@ -2,8 +2,6 @@ package app
 
 import (
 	"testing"
-
-	"github.com/egoist/mygo/ui"
 )
 
 // TestWindowGroundStepsAwayFromTheCard proves the desk under the cards is never
@@ -42,9 +40,4 @@ func TestWindowGroundStepsAwayFromTheCard(t *testing.T) {
 	if luminance(acrylic.windowGround()) <= luminance(acrylic.terminalGround()) {
 		t.Fatalf("acrylic desk %v is not lighter than the card %v", acrylic.windowGround(), acrylic.terminalGround())
 	}
-}
-
-// luminance is the perceived brightness the desk step is chosen by.
-func luminance(c ui.Color) float32 {
-	return 0.2126*float32(c.R) + 0.7152*float32(c.G) + 0.0722*float32(c.B)
 }

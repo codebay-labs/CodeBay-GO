@@ -34,7 +34,7 @@ func TestSettingsSheetSmoke(t *testing.T) {
 	st := ui.NewTester(state.settingsWindowView, 720, 640)
 	st.Frame()
 	texts := st.Texts()
-	for _, want := range []string{"通用", "外观", "终端", "通知", "AI", "Agents", "悬浮窗", "项目", "高级"} {
+	for _, want := range []string{"通用", "外观", "终端", "通知", "AI", "Agents", "项目", "高级"} {
 		found := false
 		for _, text := range texts {
 			if text == want {

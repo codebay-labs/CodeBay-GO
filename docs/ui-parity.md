@@ -1593,3 +1593,19 @@ if c, r := src.Size(); c != cols || r != rows {
 - `floatingFitFont` 与 `OnResize` 里的字号重算**全部删除**，字体始终是设置里的字号。
 
 > 代价：主窗口的网格变了，面板窗口会跟着跳尺寸。这是「不缩放字号」与「镜像不能重排」两个约束下唯一自洽的做法。
+## 64. 悬浮窗整体移除
+
+悬浮窗（floating panel）在多次调整后仍达不到可用标准：镜像视图的网格受主窗口约束、面板尺寸与网格互相反推导致输入框被裁切、拖动窗口后内容不重排。经确认后**彻底移除该功能**，而不是继续打补丁。
+
+删除内容：
+
+- 源码：`internal/app/floating.go`、`floating_model.go` 及其测试；镜像视图 `mirror.go`、`mirror_options.go`、`mirror_test.go`（此前仅为面板服务）。
+- 设置：`settingsPages` 去掉「悬浮窗」页（8 页 → 7 页）、`schema.go` 的 `floating` 分组与 `hotkeyFields`、`settingsFloatingPage` 与 `settingsPageBody` 的分支。
+- 运行时：全局热键注册、`setupFloating`/`teardownFloating`、`syncPlatform` 里的面板跟随、托盘签名里的面板状态。
+- 标签系统：`Tab.Surface == "floating"` 的所有过滤分支恢复为单一主窗口语义；`startFloatingSessionTab` 与渲染钩子 `OpenFloatingForRender` / `FloatingViewForRender` 一并删除。
+- 测试：`TestFloating*` 删除；页数与冒烟测试的期望值改为 7 页；`cmd/render` 不再渲染面板截图。
+
+保留：`floating-card` 只是终端配色主题名，与悬浮窗功能无关，继续保留。
+
+> 旧的 `settings.json` 里残留的 `floating` 键会被设置加载器忽略——schema 里没有这个分组，不再写入也不再读取。
+

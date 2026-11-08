@@ -409,61 +409,6 @@ func settingsAgentInstalls(values map[string]any) map[string]string {
 	return installs
 }
 
-func (a *App) settingsFloatingPage(c *ui.Context, writeErr *string) {
-	p := a.palette
-	keyCode := settingsInt(a.settingsValues, floatingDefaultKeyCode, "floating", "hotkey", "keyCode")
-	modifiers := settingsInt(a.settingsValues, floatingDefaultModifiers, "floating", "hotkey", "modifiers")
-	hotkey := t("未设置", "Not Set")
-	if keyCode > 0 {
-		hotkey = floatingHotkeyLabel(keyCode, modifiers)
-	}
-	statusColor := p.Faint
-	if floating.hotkey.problem != "" {
-		statusColor = p.Red
-	}
-	a.settingsGroup(c, func() {
-		enabled := settingsBool(a.settingsValues, true, "floating", "isEnabled")
-		a.settingsRow(c, t("启用悬浮窗", "Enable Floating Window"), "", func() {
-			if ui.Switch(c, &enabled).Changed() {
-				a.settingsWrite(c, settingsPatch([]string{"floating", "isEnabled"}, enabled), writeErr)
-				a.reregisterFloatingHotkey()
-			}
-		})
-		a.settingsRow(c, t("快捷键", "Hotkey"), "", func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, hotkey).FontSize(12).TextColor(p.Ink).Selectable()
-				ui.Text(c, a.floatingStatusText()).FontSize(10).TextColor(statusColor).Selectable()
-				if ui.Button(c, t("恢复默认 ", "Reset to ")+floatingHotkeyLabel(floatingDefaultKeyCode, floatingDefaultModifiers)).FontSize(11).Clicked() {
-					a.settingsWrite(c, settingsPatch([]string{"floating", "hotkey"}, map[string]any{
-						"keyCode":   floatingDefaultKeyCode,
-						"modifiers": floatingDefaultModifiers,
-					}), writeErr)
-					a.reregisterFloatingHotkey()
-				}
-			})
-		})
-		a.settingsFooter(c, t("热键只读；要换组合改 settings.json 的 floating.hotkey（Carbon 键码与修饰位），重启后生效",
-			"The hotkey is read-only; edit floating.hotkey (Carbon key code and modifiers) in settings.json and restart"))
-		a.settingsSelectField(c, t("出现在", "Appears On"), []string{"floating", "appearsOn"}, []settingsChoice{
-			{t("鼠标所在屏幕", "The Screen with the Pointer"), "mouseScreen"},
-			{t("主屏幕", "The Main Screen"), "mainScreen"},
-		}, settingsString(a.settingsValues, "floating", "appearsOn"), settingsKeepValue, writeErr)
-		a.settingsToggle(c, t("会话抽屉", "Session Drawer"),
-			t("面板唤出时总是收起；这里记住的是上次的开关状态", "A summoned panel always starts folded; this remembers the last state"),
-			[]string{"floating", "isDrawerOpen"}, false, writeErr)
-		a.settingsRow(c, t("退出方式", "Dismiss"), t("按 Esc，或再按一次热键；其它操作都不会关闭悬浮窗。", "Esc, or the chord again; nothing else closes the panel."), func() {})
-		a.settingsToggle(c, t("毛玻璃", "Glass"), t("需重建窗口，下次呼出生效", "Needs a window rebuild; applies on the next summon"), []string{"floating", "usesGlass"}, true, writeErr)
-		a.settingsStepper(c, t("窗口暗度", "Window Dim"), "", []string{"floating", "sheetOpacity"},
-			floatingDefaultSheetOpacity, floatingMinSheetOpacity, floatingMaxSheetOpacity, 0.05, 100, "%.0f%%", writeErr)
-		a.settingsStepper(c, t("终端不透明度", "Terminal Opacity"), "", []string{"floating", "glassOpacity"},
-			floatingDefaultGlassOpacity, floatingMinGlassOpacity, floatingMaxGlassOpacity, 0.05, 100, "%.0f%%", writeErr)
-	})
-	a.settingsFooter(c, t("悬浮窗是一张玻璃：背后景物被模糊，再叠上一层暗度。终端自身的底色以半透明画在它之上，程序自己画的内容保持原色——文字、选中内容和光标不透明。",
-		"The panel is a sheet of glass: what is behind it is blurred, then dimmed. The terminal's own ground is drawn over it at partial opacity; what a program paints keeps its colour — text, selections and the cursor stay opaque."))
-	// Writes above land during this render, so the panel picks them up now.
-	a.applyFloatingAppearance()
-}
-
 func (a *App) settingsProjectsPage(c *ui.Context, writeErr *string) {
 	a.settingsGroup(c, func() {
 		a.settingsToggle(c, t("自动扫描会话", "Scan Sessions Automatically"), "", []string{"autoScan"}, true, writeErr)

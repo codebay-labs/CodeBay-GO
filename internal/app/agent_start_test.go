@@ -83,16 +83,3 @@ func TestComposerSkipsDisabledAgents(t *testing.T) {
 		t.Fatalf("composer starts %q, want the enabled agent", got)
 	}
 }
-
-// TestFloatingLaunchRefusesDisabledAgent keeps the panel to the same rule as the
-// main composer.
-func TestFloatingLaunchRefusesDisabledAgent(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	state := New()
-	state.reload()
-
-	project := projects.Project{ID: "p1", Name: "demo", Path: t.TempDir()}
-	if _, err := state.startFloatingSessionTab(string(launch.Claude), project, "", ""); err == nil {
-		t.Fatal("a disabled agent was launched from the floating panel")
-	}
-}

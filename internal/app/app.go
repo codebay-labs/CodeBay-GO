@@ -103,8 +103,17 @@ type App struct {
 	settingsOpen   bool
 	settingsWin    *mygo.Window
 	settingsShown  bool
-	blankSeq       int
-	settingsRows   int
+	// settingsPainted is what the settings window last drew, so a theme
+	// switched while it was closed cannot leave the old colours on screen.
+	settingsPainted string
+	// settingsBackgroundSet is the colour already given to the window, so a
+	// theme switch sets it once.
+	settingsBackgroundSet string
+	// windowPainted is the main window's own background colour, so a theme
+	// switch updates it once.
+	windowPainted string
+	blankSeq      int
+	settingsRows  int
 
 	// Palette workstream.
 	paletteOpen  bool
@@ -152,10 +161,20 @@ type App struct {
 	previewLine  int
 	readerWrap   bool
 	readerFocus  bool
-	diffState    *editor.DiffState
-	diffLayout   int
-	diffWrap     bool
-	diffFocus    bool
+	// readerSaved is the buffer version last written to disk, and readerDirtyAt
+	// the tick that first saw a newer one: the editor saves itself a moment
+	// after typing stops, as the Swift reader's autosave does.
+	readerSaved   uint64
+	readerDirtyAt time.Time
+	// previewMarkdownPreview switches a Markdown file between its rendered page
+	// and its source text.
+	previewMarkdownPreview bool
+	// previewSaveErr is the last failed autosave, shown in the reader's header.
+	previewSaveErr string
+	diffState      *editor.DiffState
+	diffLayout     int
+	diffWrap       bool
+	diffFocus      bool
 
 	// Diff reader.
 	diff      *gitdiff.Patch
@@ -177,11 +196,6 @@ type App struct {
 	// daemon is the link to codebayd, nil when sessions run as children of
 	// this process.
 	daemon *daemonTransport
-
-	// Floating workstream: the panel's own model of what it shows.
-	floatingOpen  bool
-	floatingWin   *mygo.Window
-	floatingState any
 
 	windowTitle string
 
@@ -542,7 +556,7 @@ func (a *App) ensureBlankTab() {
 		return
 	}
 	for _, tab := range a.runs.List() {
-		if tab.Surface != "floating" && tab.Term() == nil {
+		if tab.Term() == nil {
 			return
 		}
 	}
@@ -554,7 +568,7 @@ func (a *App) ensureBlankTab() {
 // dropBlankTabs removes the blank page once a session takes its place.
 func (a *App) dropBlankTabs() {
 	for _, tab := range a.runs.List() {
-		if tab.Term() == nil && tab.Surface != "floating" {
+		if tab.Term() == nil {
 			a.runs.Close(tab.ID)
 		}
 	}
@@ -653,9 +667,6 @@ func (a *App) persistTabsIfChanged() {
 	list := a.runs.List()
 	var b strings.Builder
 	for _, tab := range list {
-		if tab.Surface == "floating" {
-			continue
-		}
 		fmt.Fprintf(&b, "%s|%s|%s|%s;", tab.ID, tab.ProjectID, tab.WorkspacePath, tab.SessionID)
 	}
 	if sig := b.String(); sig != a.tabsSig {
@@ -673,9 +684,6 @@ func (a *App) persistTabs() {
 	want := map[string][]tabs.Tab{}
 	order := 0
 	for _, tab := range a.runs.List() {
-		if tab.Surface == "floating" {
-			continue
-		}
 		workspace := tab.WorkspacePath
 		if workspace == "" {
 			if project, ok := a.project(tab.ProjectID); ok {
@@ -827,7 +835,7 @@ func (a *App) restoreTabs() {
 			a.dropBlankTabs()
 			if tab := a.runs.Get(a.activeTab); tab == nil || tab.Term() == nil {
 				for _, candidate := range a.runs.List() {
-					if candidate.Surface != "floating" && candidate.Term() != nil {
+					if candidate.Term() != nil {
 						a.activeTab = candidate.ID
 						break
 					}
@@ -1031,8 +1039,7 @@ func (a *App) startTab(p projects.Project, spec launch.Spec, kind, agentName, se
 	a.startTabOnSurface("main", p, spec, kind, agentName, sessionID, prompt)
 }
 
-// startTabOnSurface starts a tab on the window that asked for it: "main" or
-// "floating". A strip draws only its own surface's tabs.
+// startTabOnSurface starts a tab for the window that asked for it.
 func (a *App) startTabOnSurface(surface string, p projects.Project, spec launch.Spec,
 	kind, agentName, sessionID, prompt string) *Tab {
 	tab, err := a.runs.Open(spec, p.ID, agentName, sessionID, prompt)
@@ -1047,27 +1054,6 @@ func (a *App) startTabOnSurface(surface string, p projects.Project, spec launch.
 	a.activeProject = p.ID
 	a.err = ""
 	return tab
-}
-
-// startFloatingSessionTab opens a session for the floating panel, whose tab
-// list is its own.
-func (a *App) startFloatingSessionTab(kind string, p projects.Project, directory, prompt string) (string, error) {
-	agent, err := a.launchAgent(kind)
-	if err != nil {
-		return "", err
-	}
-	if !a.agentEnabled(string(agent.Kind)) {
-		return "", fmt.Errorf("%s%s", agent.Name, t(" 没有启用，去设置里打开它。", " is not enabled; turn it on in Settings."))
-	}
-	spec, err := launch.New(a.launchRequest(agent, p, directory), prompt)
-	if err != nil {
-		return "", err
-	}
-	tab := a.startTabOnSurface("floating", p, spec, string(agent.Kind), agent.Name, "", prompt)
-	if tab == nil {
-		return "", fmt.Errorf("%s", t("无法打开会话", "Could not open the session"))
-	}
-	return tab.ID, nil
 }
 
 func fallback(sessionID, prompt, agentName string) string {
@@ -1300,12 +1286,7 @@ func splitLineAndColumn(link string) (string, int) {
 
 // tabShortcuts selects a tab by number, as every tabbed app does.
 func (a *App) tabShortcuts(c *ui.Context) {
-	tabs := make([]*Tab, 0, 4)
-	for _, tab := range a.runs.List() {
-		if tab.Surface != "floating" {
-			tabs = append(tabs, tab)
-		}
-	}
+	tabs := append([]*Tab{}, a.runs.List()...)
 	keys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8}
 	for i, key := range keys {
 		if i >= len(tabs) {
@@ -1362,6 +1343,10 @@ func (a *App) View(c *ui.Context) {
 		if !a.findOpen {
 			a.closeFind(a.runs.Get(a.activeTab))
 		}
+	}
+	// The reader autosaves on a pause; ⌘S saves now, as an editor does.
+	if a.previewPath != "" && c.Shortcut(ui.Cmd, ui.KeyS) {
+		a.savePreview()
 	}
 	if a.findOpen && c.Shortcut(ui.Cmd, ui.KeyEscape) {
 		a.closeFind(a.runs.Get(a.activeTab))
@@ -1491,8 +1476,7 @@ func (a *App) launchRequest(agent launch.Agent, p projects.Project, directory st
 	}
 }
 
-// startSessionTab starts one session and returns the tab it opened, which is
-// how the floating panel keeps a list of its own tabs.
+// startSessionTab starts one session and returns the tab it opened.
 func (a *App) startSessionTab(kind string, p projects.Project, directory, prompt string) (string, error) {
 	agent, err := a.launchAgent(kind)
 	if err != nil {

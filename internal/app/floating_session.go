@@ -31,6 +31,27 @@ func (a *App) mainTabs() []*Tab {
 	return out
 }
 
+// ensureFloatingSession gives the panel a session of its own the first time it
+// comes up: the panel is its own place to work, not a mirror of the main
+// window, so it starts one rather than showing an empty card every time it is
+// summoned. A start that failed is remembered, so a missing agent does not
+// spawn an attempt on every summon.
+func (a *App) ensureFloatingSession() {
+	f := &a.floating
+	if f.startFailed || f.starting {
+		return
+	}
+	if len(a.floatingTabs()) > 0 || a.activeProject == "" {
+		return
+	}
+	f.starting = true
+	defer func() { f.starting = false }()
+	a.startFloatingSession(a.draftAgentKind())
+	if a.floating.err != "" {
+		f.startFailed = true
+	}
+}
+
 // startFloatingSession starts an agent session for the panel, on the panel's
 // own surface: it shows in the panel's strip, and the main window neither lists
 // it nor closes it with its own.

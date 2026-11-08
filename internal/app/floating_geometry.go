@@ -18,7 +18,10 @@ const (
 	floatingCapsuleCorner   float32 = 22
 	// capsuleIconRoom is the space the snackbar's glyph and the expand chevron
 	// take on the bar's far side.
-	capsuleIconRoom          float32 = 40
+	capsuleIconRoom float32 = 40
+	// floatingDragSlop is how far the pointer must move before a press on the
+	// bar counts as a drag rather than a click that opens the card.
+	floatingDragSlop         float32 = 4
 	floatingSnapThreshold    int     = 48
 	floatingDragBarHeight    float32 = 14
 	floatingComposerHeight   float32 = 92

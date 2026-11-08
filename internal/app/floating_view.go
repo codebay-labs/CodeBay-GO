@@ -507,14 +507,6 @@ func (a *App) floatingCapsule(c *ui.Context, look floatingLook, m floatingModel,
 	}
 	card, _, _ := a.floatingCapsuleContent(c, look, m, now)
 	card.FillWidth().FillHeight()
-	if card.Clicked() {
-		if f.win == nil {
-			f.clickExpand = true
-			f.phase = phaseExpanded
-		} else {
-			a.expandFloating()
-		}
-	}
 }
 
 // floatingCapsuleContent draws the bar itself and returns it, so a drag can
@@ -532,27 +524,46 @@ func (a *App) floatingCapsuleContent(c *ui.Context, look floatingLook, m floatin
 	// The bar is the handle: a press starts a drag, and the moves and the
 	// release go to the same element wherever the pointer is, which is what
 	// HandleInput's contract promises once the press is taken.
+	// The bar is a handle and a button at once, so the press is held until the
+	// pointer says which: a move past the threshold drags the bar, and a press
+	// and release that never moved is a click that opens the card.
 	card.HandleInput(func(ev ui.InputEvent) bool {
+		f := &a.floating
 		switch ev.Kind {
 		case ui.InputPointerDown:
 			if ev.Button != 0 {
 				return false
 			}
-			a.beginFloatingDrag()
+			f.pressX, f.pressY = ev.X, ev.Y
+			f.pressing = true
+			f.dragging = false
 			return true
 		case ui.InputPointerMove:
-			if a.floating.phase != phaseDragging {
+			if !f.pressing {
 				return false
 			}
-			// X and Y are local to the bar, which is where the press started: the
-			// drag frame was recorded then, and this offsets the pointer in it.
+			if !f.dragging {
+				dx, dy := ev.X-f.pressX, ev.Y-f.pressY
+				if dx*dx+dy*dy < floatingDragSlop*floatingDragSlop {
+					return true // still a click, not yet a drag
+				}
+				f.dragging = true
+				a.beginFloatingDrag()
+			}
 			a.dragFloatingBy(ev.X, ev.Y)
 			return true
 		case ui.InputPointerUp:
-			if a.floating.phase != phaseDragging {
+			if !f.pressing {
 				return false
 			}
-			a.finishFloatingDrag()
+			f.pressing = false
+			if f.dragging {
+				f.dragging = false
+				a.finishFloatingDrag()
+				return true
+			}
+			// Never moved: a click opens the card.
+			a.expandFloating()
 			return true
 		}
 		return false

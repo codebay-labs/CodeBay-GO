@@ -50,6 +50,13 @@ type floating struct {
 	// clickExpand marks an expand the view asked for, which a headless test
 	// reads where a window's own phase would change.
 	clickExpand bool
+	// starting marks a session being started for the panel, and startFailed an
+	// attempt that failed, which keeps it from trying again on every summon.
+	starting, startFailed bool
+	// pressing, dragging, pressX and pressY tell a click on the bar from a drag
+	// of it: the press is held until the pointer moves past floatingDragSlop.
+	pressing, dragging bool
+	pressX, pressY     float32
 	// cornerRadius is the radius the window carries, so it is set once per
 	// change rather than every frame.
 	cornerRadius int
@@ -135,8 +142,13 @@ func (a *App) setupFloating() {
 		return
 	}
 	a.registerFloatingHotkey(settings.hotkey)
-	if !settings.collapsed {
-		// The user left it open: show it where it was, once the window exists.
+	// The panel comes back the way it was left. The phase decides the window's
+	// shape, so a card reopening as a bar -- or a bar as a card -- drew a small
+	// shape inside a large transparent window, which read as a blank bar.
+	if settings.collapsed {
+		a.floating.phase = phaseSnapped
+	} else {
+		a.floating.phase = phaseExpanded
 		a.showFloating()
 	}
 }
@@ -185,6 +197,9 @@ func (a *App) showFloating() {
 		return
 	}
 	a.placeFloating()
+	// A panel with nothing to show starts a session of its own, which is what
+	// makes it a second place to work rather than a viewer of the main window.
+	a.ensureFloatingSession()
 	// Show, not ShowInactive: a panel takes the keyboard without activating the
 	// app, and the panel needs it — ⌘←→, ⌘↑↓ and typing in the composer all
 	// arrive only while this window is the key one. ShowInactive leaves the key
@@ -292,20 +307,22 @@ func (a *App) floatingTargetRect(settings floatingSettings) (mygo.Rectangle, boo
 	work := display.Work
 	name, status, _ := capsuleText(f.model, time.Now())
 	width := capsuleWidth(name, status)
-	switch f.phase {
-	case phaseExpanded:
+	if f.phase == phaseExpanded {
 		return clampToDisplay(seed, work), true
-	default:
-		targetX := seed.X + w/2
-		targetY := seed.Y + h/2
-		if f.edge == edgeNone {
-			f.edge = settings.edge
-		}
-		if f.edge == edgeNone {
-			return clampToDisplay(seed, work), true
-		}
-		return capsuleRect(f.edge, work, width, targetX, targetY), true
 	}
+	// A bar is a bar: the window is the capsule's own size, wherever it sits.
+	// Sized as the card instead, the bar drew at the top of a large transparent
+	// window -- a blank strip, whose empty half took the clicks meant for it.
+	targetX := seed.X + w/2
+	targetY := seed.Y + h/2
+	if f.edge == edgeNone {
+		f.edge = settings.edge
+	}
+	if f.edge == edgeNone {
+		// Free, not attached: the bar stays where it was left.
+		return capsuleRect(edgeNone, work, width, targetX, targetY), true
+	}
+	return capsuleRect(f.edge, work, width, targetX, targetY), true
 }
 
 // applyFloatingCorner rounds the window for its state: the card's 30 while it
@@ -436,14 +453,13 @@ func (a *App) dragFloatingBy(localX, localY float32) {
 	if f.win == nil {
 		return
 	}
-	barWidth := float32(f.dragBarWidth)
-	if barWidth <= 0 {
-		name, status, _ := capsuleText(f.model, time.Now())
-		barWidth = float32(capsuleWidth(name, status))
-	}
-	x := float32(f.dragOriginX) + localX - barWidth/2
-	y := float32(f.dragOriginY) + localY - float32(floatingCapsuleHeight)/2
-	a.dragFloatingTo(int(x), int(y))
+	// The event's X and Y are relative to the bar, and the bar fills the window,
+	// so the pointer's place on the screen is the window's own origin plus them.
+	// Reading the origin each time is what makes this hold after the window has
+	// grown to the work area: the offsets from the press no longer describe
+	// where the pointer is.
+	bounds := f.win.Bounds()
+	a.dragFloatingTo(bounds.X+int(localX), bounds.Y+int(localY))
 }
 
 // dragFloatingTo moves the bar with the pointer, tracking the edge it would snap

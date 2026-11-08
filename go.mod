@@ -42,3 +42,7 @@ require (
 )
 
 tool github.com/egoist/mygo/cmd/mygo
+
+// CodeBay keeps a local copy of MyGo: the terminal plugin is patched there to
+// show one session's terminal in two windows at once. See docs/mygo-fork.md.
+replace github.com/egoist/mygo => ./third_party/mygo

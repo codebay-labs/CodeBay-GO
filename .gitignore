@@ -6,3 +6,6 @@ dist/
 /codebay
 /codebayd
 /codebayctl
+
+# The local MyGo copy's own caches
+third_party/mygo/.build/

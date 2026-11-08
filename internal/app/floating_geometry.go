@@ -14,7 +14,7 @@ const (
 	floatingHeight           int     = 720
 	floatingCorner           float32 = 30
 	floatingCapsuleHeight    int     = 44
-	floatingCapsuleMaxWidth  int     = 240
+	floatingCapsuleMaxWidth  int     = 320
 	floatingCapsuleCorner    float32 = 22
 	floatingSnapThreshold    int     = 48
 	floatingDragBarHeight    float32 = 14
@@ -75,6 +75,9 @@ const (
 	phaseExpanded
 	// phaseDragging is the capsule under the pointer, not yet released.
 	phaseDragging
+	// phaseSnapped is the capsule after a drag settled: attached to an edge, or
+	// free where it was let go. It behaves as the collapsed one does.
+	phaseSnapped
 )
 
 // floatingState is everything the panel remembers: the machine, the edge it is
@@ -119,9 +122,11 @@ func clamp(v, lo, hi int) int {
 // capsuleWidth is how wide the capsule is for a name and a status: the bar
 // grows with its text up to a cap, so "运行中 12s" is never cut off.
 func capsuleWidth(name, status string) int {
-	// Rough DIP widths: 13pt text is about 7 DIPs a glyph, the status 11pt
-	// about 6; the dot, gaps and paddings are a fixed 48.
-	width := 48 + len([]rune(name))*7 + len([]rune(status))*6
+	// A CJK glyph is two of the Latin ones it sits beside, so the estimate
+	// counts those twice: 9 DIPs a Latin glyph at 13pt bold, 7 for the 12.5pt
+	// status, which is the measure the rendered capsules use. The dot, the
+	// gaps, the row's padding and the expand button take a fixed 76.
+	width := 96 + textEstimate(name, 12) + textEstimate(status, 10)
 	if width < 96 {
 		width = 96
 	}
@@ -129,6 +134,46 @@ func capsuleWidth(name, status string) int {
 		width = floatingCapsuleMaxWidth
 	}
 	return width
+}
+
+// textEstimate is the rough width of s drawn at perGlyph DIPs a Latin glyph,
+// with the wide glyphs of CJK counted twice, which is how they are laid out.
+func textEstimate(s string, perGlyph int) int {
+	width := 0
+	for _, r := range s {
+		if r == ' ' {
+			width += perGlyph / 2
+			continue
+		}
+		if isWide(r) {
+			width += perGlyph * 2
+			continue
+		}
+		width += perGlyph
+	}
+	return width
+}
+
+// isWide reports whether r takes two cells: the CJK blocks and the fullwidth
+// forms, which is every wide glyph the panel's text can hold.
+func isWide(r rune) bool {
+	switch {
+	case r >= 0x1100 && r <= 0x115F, // Hangul Jamo
+		r >= 0x2E80 && r <= 0x303E, // CJK radicals, Kangxi, CJK symbols
+		r >= 0x3041 && r <= 0x33FF, // Hiragana, Katakana, CJK compatibility
+		r >= 0x3400 && r <= 0x4DBF, // CJK extension A
+		r >= 0x4E00 && r <= 0x9FFF, // CJK unified ideographs
+		r >= 0xA000 && r <= 0xA4CF, // Yi
+		r >= 0xAC00 && r <= 0xD7A3, // Hangul syllables
+		r >= 0xF900 && r <= 0xFAFF, // CJK compatibility ideographs
+		r >= 0xFE30 && r <= 0xFE6F, // CJK compatibility forms
+		r >= 0xFF00 && r <= 0xFF60, // fullwidth forms
+		r >= 0xFFE0 && r <= 0xFFE6,
+		r >= 0x1F300 && r <= 0x1F64F, // emoji
+		r >= 0x1F900 && r <= 0x1F9FF:
+		return true
+	}
+	return false
 }
 
 // expandedSize is the panel's size.

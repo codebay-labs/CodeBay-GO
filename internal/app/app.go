@@ -103,6 +103,9 @@ type App struct {
 	settingsOpen   bool
 	settingsWin    *mygo.Window
 	settingsShown  bool
+	// floating is the Agent panel: a phone-shaped card that floats over every
+	// app, and the capsule it shrinks to.
+	floating floating
 	// settingsPainted is what the settings window last drew, so a theme
 	// switched while it was closed cannot leave the old colours on screen.
 	settingsPainted string

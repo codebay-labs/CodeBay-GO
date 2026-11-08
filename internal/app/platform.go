@@ -113,6 +113,7 @@ func (a *App) SetupPlatform() {
 	_ = mygo.App.RegisterURLScheme("codebay-go")
 	a.initDaemon()
 	a.setupSettings()
+	a.setupFloating()
 	a.installTray()
 	go a.restoreTabs()
 	go a.watchSessions()

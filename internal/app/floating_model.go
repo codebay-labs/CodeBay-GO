@@ -399,13 +399,18 @@ func capsuleText(m floatingModel, now time.Time) (name, status string, style rem
 		elapsed = now.Sub(tab.StartedAt)
 	}
 	status = statusLabel(state, elapsed)
-	waiting := state == statusWaiting
-	running := state == statusRunning
-	if state == statusFinished || state == statusIdle {
-		// Nothing outstanding: a settled capsule.
-		return name, status, reminderNone
+	switch state {
+	case statusWaiting:
+		// The agent stopped for an answer: this is what the capsule pulses for.
+		return name, status, reminderFor(true, false)
+	case statusRunning:
+		return name, status, reminderFor(false, true)
+	case statusFinished:
+		// A turn ended and printed nothing since: the tint that says so.
+		return name, status, reminderFor(false, false)
 	}
-	return name, status, reminderFor(waiting, running)
+	// An idle session or one that exited has nothing to announce.
+	return name, status, reminderNone
 }
 
 // floatingAgentColor is an agent's brand hue as an ARGB word, from the same

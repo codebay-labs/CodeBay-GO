@@ -57,6 +57,7 @@ var known = map[string]*field{
 	"customAgents":                           {kind: kindArray, elem: &field{kind: kindObject, fields: customAgentFields}, def: []any{}},
 	"pluginInstalls":                         {kind: kindObject, elem: &field{kind: kindObject, fields: pluginInstallFields}, def: map[string]any{}},
 	"terminal":                               {kind: kindObject, fields: terminalFields, def: groupDefaults(terminalFields)},
+	"floating":                               {kind: kindObject, fields: floatingFields, def: groupDefaults(floatingFields)},
 	"notifications":                          {kind: kindObject, fields: notificationFields, def: groupDefaults(notificationFields)},
 	"ai":                                     {kind: kindObject, fields: aiFields, def: groupDefaults(aiFields)},
 	"externalEditorCommand":                  {kind: kindString},
@@ -87,6 +88,21 @@ var terminalFields = map[string]*field{
 var themeFields = map[string]*field{
 	"light": {kind: kindString, def: "light"},
 	"dark":  {kind: kindString, def: "dark"},
+}
+
+// floatingFields is the Agent panel: whether its summon chord works, where it
+// sits, and what it was showing. The window's own position is remembered as the
+// card it expands to, not as the capsule half off the screen.
+var floatingFields = map[string]*field{
+	"isEnabled":      {kind: kindBool, def: true},
+	"summonShortcut": {kind: kindString, def: "Alt+Space"},
+	"edge":           {kind: kindString, def: "right"},
+	"x":              {kind: kindNumber, def: 0.0},
+	"y":              {kind: kindNumber, def: 0.0},
+	"isCollapsed":    {kind: kindBool, def: true},
+	"isPinned":       {kind: kindBool, def: true},
+	"currentAgent":   {kind: kindString, def: ""},
+	"currentTab":     {kind: kindString, def: ""},
 }
 
 var notificationFields = map[string]*field{

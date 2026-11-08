@@ -336,9 +336,12 @@ func (a *App) floatingSessionStrip(c *ui.Context, look floatingLook, m floatingM
 			} else if row.Hovered() {
 				row.Background(look.p.Hover)
 			}
-			title := tab.Title
+			title := strings.TrimSpace(tab.Title)
 			if title == "" {
-				title = tab.Prompt
+				title = strings.TrimSpace(tab.Prompt)
+			}
+			if title == "" {
+				title = tab.AgentName
 			}
 			if title == "" {
 				title = tab.ID

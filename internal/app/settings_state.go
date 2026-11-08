@@ -30,6 +30,7 @@ var settingsPages = []settingsPageSpec{
 	{"general", "通用", "General"},
 	{"agents", "Agents", "Agents"},
 	{"terminal", "终端", "Terminal"},
+	{"floating", "悬浮窗", "Agent Window"},
 	{"notifications", "通知", "Notifications"},
 	{"ai", "AI", "AI"},
 	{"projects", "项目", "Projects"},

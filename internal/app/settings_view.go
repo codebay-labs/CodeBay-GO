@@ -223,6 +223,11 @@ func (a *App) settingsWrite(c *ui.Context, patch map[string]any, writeErr *strin
 	a.applyWindowBackground()
 	a.applySettingsBackground()
 	a.applyTerminalTheme()
+	// The Agent window's chord and its on switch live in these values: a change
+	// has to claim or give back the shortcut now, not at the next launch.
+	if _, touched := patch["floating"]; touched {
+		a.setupFloating()
+	}
 	*writeErr = ""
 	c.Invalidate()
 	// The settings window has its own surface: the main window holds the theme,
@@ -326,6 +331,8 @@ func (a *App) settingsPageBody(c *ui.Context, writeErr *string) {
 		a.settingsGeneralPage(c, writeErr)
 	case "terminal":
 		a.settingsTerminalPage(c, writeErr)
+	case "floating":
+		a.settingsFloatingPage(c, writeErr)
 	case "notifications":
 		a.settingsNotificationsPage(c, writeErr)
 	case "ai":

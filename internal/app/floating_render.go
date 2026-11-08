@@ -21,8 +21,9 @@ func (a *App) floatingViewForRender(phase floatingPhase, edge floatingEdge, tabs
 	}
 	a.stateMu.Unlock()
 	return func(c *ui.Context) {
-		a.stateMu.Lock()
-		defer a.stateMu.Unlock()
+		// No stateMu here: the terminal's view draws inside this frame and its
+		// callbacks reach a.post, which takes the same lock for the headless
+		// harness — holding it across the frame deadlocks the two.
 		a.floatingCardHost(c)
 	}
 }
@@ -77,3 +78,45 @@ func (a *App) FloatingForRender(phase string, tabs []*Tab) func(c *ui.Context) {
 
 // SetFloatingDraftForRender puts text in the composer.
 func (a *App) SetFloatingDraftForRender(text string) { a.floating.draft = text }
+
+// FloatingTabsForRender are the sessions the renderer shows in the panel: the
+// window's own, so the frames look like the real thing.
+func (a *App) FloatingTabsForRender() []*Tab {
+	var tabs []*Tab
+	for _, tab := range a.runs.List() {
+		if tab.Term() == nil {
+			continue
+		}
+		tabs = append(tabs, tab)
+	}
+	return tabs
+}
+
+// FloatingSizeForRender is the card's size, and the capsule's height.
+func FloatingSizeForRender() (int, int) { return expandedSize() }
+
+// FloatingCapsuleHeightForRender is the bar's height.
+func FloatingCapsuleHeightForRender() int { return floatingCapsuleHeight }
+
+// FloatingCapsuleWidthForRender is the bar's width for a session.
+func FloatingCapsuleWidthForRender(tab *Tab) int {
+	name, status := "Agent", ""
+	if tab != nil {
+		if tab.AgentName != "" {
+			name = tab.AgentName
+		}
+		_, status, _ = capsuleText(buildFloatingModel([]*Tab{tab}, "", tab.ID), time.Now())
+	}
+	if width := capsuleWidth(name, status); width > 0 {
+		return width
+	}
+	return floatingCapsuleMaxWidth
+}
+
+// FloatingDarkForRender wraps a panel view so it draws in the dark appearance.
+func (a *App) FloatingDarkForRender(view func(c *ui.Context)) func(c *ui.Context) {
+	return func(c *ui.Context) {
+		c.SetTheme(ui.DarkTheme())
+		view(c)
+	}
+}

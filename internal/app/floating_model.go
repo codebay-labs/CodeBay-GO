@@ -114,8 +114,7 @@ func buildFloatingModel(tabs []*Tab, wantAgent, wantTab string) floatingModel {
 		kind := tab.AgentKind
 		if kind == "" {
 			// A shell with no agent still belongs somewhere: the unnamed group.
-			kind = ""
-			names[kind] = t("Shell", "Shell")
+			names[kind] = t("终端", "Terminal")
 		} else if _, ok := names[kind]; !ok {
 			names[kind] = tab.AgentName
 			if names[kind] == "" {

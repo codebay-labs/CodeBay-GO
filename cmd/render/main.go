@@ -87,6 +87,7 @@ func main() {
 	state.OpenSettingsForRender()
 	time.Sleep(700 * time.Millisecond)
 	write("/tmp/codebay-go-settings.png", ui.Render(state.View, 1280, 820, 2))
+	floatingFrames(state)
 	// The same screens in English, which is how the translation is checked.
 	state.CloseSettingsForRender()
 	state.ForceLanguageForRender("en")
@@ -95,6 +96,25 @@ func main() {
 	state.OpenSettingsForRender()
 	time.Sleep(500 * time.Millisecond)
 	write("/tmp/codebay-go-en-settings.png", ui.Render(state.View, 1280, 820, 2))
+}
+
+// floatingFrames writes the Agent window's three states, in both appearances:
+// the card as it opens, the capsule as it snaps, and the capsule as it waits
+// for an answer.
+func floatingFrames(state *app.App) {
+	tabs := state.FloatingTabsForRender()
+	if len(tabs) == 0 {
+		log.Println("render: no sessions to show in the agent window")
+		return
+	}
+	width, height := app.FloatingSizeForRender()
+	write("/tmp/codebay-go-floating.png", ui.Render(state.FloatingForRender("expanded", tabs), width, height, 2))
+	write("/tmp/codebay-go-floating-dark.png", ui.Render(state.FloatingDarkForRender(state.FloatingForRender("expanded", tabs)), width, height, 2))
+
+	capsuleWidth := app.FloatingCapsuleWidthForRender(tabs[0])
+	capsuleHeight := app.FloatingCapsuleHeightForRender()
+	write("/tmp/codebay-go-floating-capsule.png", ui.Render(state.FloatingForRender("collapsed", tabs), capsuleWidth, capsuleHeight, 2))
+	write("/tmp/codebay-go-floating-capsule-dark.png", ui.Render(state.FloatingDarkForRender(state.FloatingForRender("collapsed", tabs)), capsuleWidth, capsuleHeight, 2))
 }
 
 func write(path string, img interface{ Bounds() image.Rectangle }) {

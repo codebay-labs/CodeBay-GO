@@ -55,6 +55,7 @@ type menuActions struct {
 	openSettings func()
 	showWindow   func()
 	showDataDir  func()
+	showFloating func()
 	quit         func()
 }
 
@@ -175,6 +176,7 @@ func (a *App) menuBar() []*mygo.MenuItem {
 		openSettings: func() { a.openSettings() },
 		showWindow:   a.showWindow,
 		showDataDir:  func() { mygo.Shell.ShowItemInFolder(dataDir()) },
+		showFloating: a.requestFloatingFromUser,
 		quit:         a.Quit,
 	})
 }
@@ -212,6 +214,11 @@ func appMenuTemplate(act menuActions) []*mygo.MenuItem {
 			{Label: t("终端面", "Terminal"), Accelerator: "Alt+Cmd+T", Click: click(act.terminalFace)},
 			mygo.Separator(),
 			{Label: t("切换外观", "Toggle Appearance"), Accelerator: "Shift+Cmd+D", Click: click(act.toggleLook)},
+			mygo.Separator(),
+			// The menu is the panel's way back in for someone whose chord is
+			// taken by another app: a global shortcut that fails to register
+			// cannot be pressed from the panel it would open.
+			{Label: t("Agent 悬浮窗", "Agent Window"), Click: click(act.showFloating)},
 			{Label: t("进入全屏", "Enter Full Screen"), Role: mygo.RoleToggleFullScreen},
 		}},
 		{Label: t("终端", "Terminal"), Submenu: []*mygo.MenuItem{

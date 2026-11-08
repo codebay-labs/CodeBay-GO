@@ -85,12 +85,10 @@ func floatingSettingsFrom(values map[string]any) floatingSettings {
 	if s.hotkey == "" {
 		s.hotkey = floatingDefaultHotkey
 	}
-	if value, ok := settingsValue(values, "floating", "x").(float64); ok {
-		s.x = int(value)
-	}
-	if value, ok := settingsValue(values, "floating", "y").(float64); ok {
-		s.y = int(value)
-	}
+	// Numbers come back as json.Number from the store, which keeps them as
+	// written: settingsFloat reads both spellings.
+	s.x = int(settingsFloat(values, 0, "floating", "x"))
+	s.y = int(settingsFloat(values, 0, "floating", "y"))
 	return s
 }
 
@@ -219,6 +217,9 @@ func (a *App) ensureFloatingWindow() *mygo.Window {
 		Content:         ui.View(a.floatingView),
 	})
 	f.win = win
+	// The pin is what the options left on; a stored "off" turns it down before
+	// the window is ever seen.
+	win.SetAlwaysOnTop(f.alwaysOnTop)
 	win.OnClose(func(e *mygo.CloseEvent) {
 		// Closing the card only puts it away, as it does for a launcher: the
 		// sessions behind it keep running.
@@ -472,6 +473,28 @@ func (a *App) finishFloatingDrag() {
 	}
 	f.snap = snapCandidate{Edge: edgeNone}
 	a.persistFloating()
+}
+
+// floatingAvailability reports why the panel cannot be summoned, "" when it can.
+// A chord another app owns is the usual reason, and the settings page shows it.
+func (a *App) floatingAvailability() string {
+	if !floatingSettingsFrom(a.settingsValues).enabled {
+		return t("悬浮窗已关闭", "The Agent window is off")
+	}
+	if problem := a.floating.hotkey.problem; problem != "" {
+		return problem
+	}
+	return ""
+}
+
+// requestFloatingFromUser is the menu item's action: it shows the panel, or
+// says why it cannot.
+func (a *App) requestFloatingFromUser() {
+	if problem := a.floatingAvailability(); problem != "" {
+		a.err = problem
+		return
+	}
+	a.showFloating()
 }
 
 // toggleFloatingOnTop flips the pin.

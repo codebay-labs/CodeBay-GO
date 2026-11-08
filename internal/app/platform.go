@@ -87,13 +87,27 @@ func (a *App) SetupPlatform() {
 			return
 		}
 		platform.quitting = true
-		if a.keepSessions {
-			a.runs.DetachAll()
-			if a.daemon != nil {
-				a.daemon.closeAll()
+		// Ending sessions talks to the daemon, two seconds a session at worst.
+		// Quitting must not look like a hang when one of them does not answer:
+		// the work gets a bounded time and the quit goes on either way.
+		done := make(chan struct{})
+		go func() {
+			if a.keepSessions {
+				a.runs.DetachAll()
+				if a.daemon != nil {
+					a.daemon.closeAll()
+				}
+			} else {
+				a.runs.CloseAll()
 			}
-		} else {
-			a.runs.CloseAll()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			// The daemon did not answer: leave the sessions to it, as the
+			// keep-them path does, and quit. The goroutine above may still run;
+			// it only talks to the daemon's socket, which quitting closes.
 		}
 	})
 	a.win.OnClose(func(e *mygo.CloseEvent) {

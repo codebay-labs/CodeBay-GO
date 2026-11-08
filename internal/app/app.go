@@ -290,42 +290,59 @@ func (a *App) requestQuit() {
 	}
 	a.quitAsking = true
 	keep := a.daemonKeepsSessions()
-	var buttons []string
-	if keep {
-		buttons = []string{
-			t("保留会话并退出", "Keep Sessions and Quit"),
-			t("全部结束并退出", "End Everything and Quit"),
-			t("取消", "Cancel"),
-		}
-	} else {
-		buttons = []string{
-			t("全部结束并退出", "End Everything and Quit"),
-			t("取消", "Cancel"),
-		}
-	}
-	cancel := len(buttons) - 1
+	buttons, cancel := quitAlertButtons(keep)
 	result, _ := mygo.Dialog.Message(mygo.MessageOptions{
-		Type:               mygo.MessageWarning,
-		Title:              t("还有会话在运行", "Sessions are still running"),
-		Message:            fmt.Sprintf(t("%d 个会话正在运行。退出会结束它们。", "%d session(s) are running. Quitting ends them."), live),
-		Buttons:            buttons,
-		DefaultButton:      cancel,
+		// The main window is the alert's parent, never the settings window: a
+		// sheet shows over its parent, so parenting it to a settings window the
+		// user has pushed behind would draw the alert behind it too -- a quit
+		// that looks like it did nothing. The main window is always the one the
+		// user was in when they quit.
+		Parent:  a.win,
+		Type:    mygo.MessageWarning,
+		Title:   t("还有会话在运行", "Sessions are still running"),
+		Message: fmt.Sprintf(t("%d 个会话正在运行。退出会结束它们。", "%d session(s) are running. Quitting ends them."), live),
+		Buttons: buttons,
+		// The user asked to quit: the alert confirms which way to end, and its
+		// first button is what Enter presses. A Cancel as the default made a
+		// stray Return look like a quit that never happened.
+		DefaultButton:      0,
 		CancelButton:       cancel,
 		DestructiveButtons: []int{len(buttons) - 2},
 	})
 	a.quitAsking = false
-	switch {
-	case result.Button < 0 || result.Button == cancel:
+	keepSessions, quits := quitAlertChoice(keep, result.Button)
+	if !quits {
 		return
-	case keep && result.Button == 0:
-		a.keepSessions = true
-	case !keep:
-		a.keepSessions = false
-	default:
-		a.keepSessions = false
 	}
+	a.keepSessions = keepSessions
 	a.readyToQuit = true
 	mygo.App.Quit()
+}
+
+// quitAlertButtons is the quit alert's buttons for a quit that has live
+// sessions, and the index of the one that answers "do not quit". A daemon can
+// keep them running, so that case offers to keep them.
+func quitAlertButtons(keep bool) ([]string, int) {
+	buttons := []string{t("全部结束并退出", "End Everything and Quit")}
+	if keep {
+		buttons = append(buttons, t("保留会话并退出", "Keep Sessions and Quit"))
+	}
+	buttons = append(buttons, t("取消", "Cancel"))
+	return buttons, len(buttons) - 1
+}
+
+// quitAlertChoice reads the alert's answer: whether the sessions are kept, and
+// whether the quit goes on. A dismissed alert is a cancel.
+func quitAlertChoice(keep bool, button int) (keepSessions, quits bool) {
+	_, cancel := quitAlertButtons(keep)
+	if button < 0 || button == cancel {
+		return false, false
+	}
+	// The first button ends everything; with a daemon the second keeps them.
+	if keep && button == 1 {
+		return true, true
+	}
+	return false, true
 }
 
 // daemonKeepsSessions reports whether a daemon is holding this app's sessions.

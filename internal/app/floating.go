@@ -36,17 +36,9 @@ type floating struct {
 	// palette is the palette the current frame is drawn with: the panel follows
 	// the appearance it draws in, which can differ from the main window's.
 	palette Palette
-	// While a drag runs the window covers a display's work area, so the view can
-	// paint the snap zone around the bar: these are that frame, the pointer and
-	// the bar's width, all in screen DIPs.
-	dragFrame    mygo.Rectangle
-	dragPointerX int
-	dragPointerY int
+	// dragBarWidth is the bar's width while a drag runs, which is the size the
+	// window keeps as it follows the pointer.
 	dragBarWidth int
-	// dragOriginX and dragOriginY are where the press took the bar, in screen
-	// DIPs, so a move's local offset becomes a screen position.
-	dragOriginX int
-	dragOriginY int
 	// clickExpand marks an expand the view asked for, which a headless test
 	// reads where a window's own phase would change.
 	clickExpand bool
@@ -435,13 +427,8 @@ func (a *App) beginFloatingDrag() {
 		f.win.SetBounds(body)
 		f.ignoreMove = false
 	}
-	// The press took the bar where it was: a move's local offset is measured
-	// from there.
-	taken := f.win.Bounds()
 	name, status, _ := capsuleText(f.model, time.Now())
 	f.dragBarWidth = capsuleWidth(name, status)
-	f.dragOriginX = taken.X
-	f.dragOriginY = taken.Y
 	f.phase = phaseDragging
 	f.snap = snapCandidate{Edge: edgeNone}
 }
@@ -476,13 +463,14 @@ func (a *App) dragFloatingTo(pointerX, pointerY int) {
 	}
 	name, status, _ := capsuleText(f.model, time.Now())
 	width := capsuleWidth(name, status)
+	// The window stays the bar's own size and follows the pointer, which is what
+	// a drag is. Growing it to the work area to paint a snap zone drew a
+	// full-screen panel over everything, and took the clicks of the screen.
 	body := dragBody(pointerX, pointerY, width, display.Work)
 	f.snap = snapEdgeFor(pointerX, pointerY, body, display.Work, floatingSnapThreshold)
-	f.dragFrame = display.Work
-	f.dragPointerX, f.dragPointerY = pointerX, pointerY
 	f.dragBarWidth = width
 	f.ignoreMove = true
-	f.win.SetBounds(display.Work)
+	f.win.SetBounds(body)
 	f.ignoreMove = false
 }
 

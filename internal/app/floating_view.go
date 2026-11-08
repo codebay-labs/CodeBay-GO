@@ -5,8 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo"
-
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 )
@@ -498,15 +496,14 @@ func (a *App) floatingMonoFamily() string {
 // floatingCapsule draws the collapsed window: the agent's dot, its name and the
 // session's state, with the expand button the design puts on the card's side.
 func (a *App) floatingCapsule(c *ui.Context, look floatingLook, m floatingModel, now time.Time, dragging bool, snap snapCandidate) {
-	f := &a.floating
-	if dragging && f.dragFrame.Width > 0 {
-		// The window is the whole work area for the drag: paint the zone and
-		// the bar where it would land.
-		a.floatingSnapZone(c, look, m, now, snap, f.dragFrame, f.dragFrame, f.dragPointerX, f.dragPointerY)
-		return
-	}
 	card, _, _ := a.floatingCapsuleContent(c, look, m, now)
 	card.FillWidth().FillHeight()
+	if dragging && snap.Edge != edgeNone {
+		// The bar is the window, so it cannot paint a zone around itself: it
+		// says where a release would attach by wearing that edge's accent, which
+		// is the feedback a drag needs without a full-screen panel.
+		card.Border(1.5, look.tint)
+	}
 }
 
 // floatingCapsuleContent draws the bar itself and returns it, so a drag can
@@ -638,84 +635,6 @@ func (a *App) floatingCapsuleContent(c *ui.Context, look floatingLook, m floatin
 		}
 	})
 	return card, name, status
-}
-
-// floatingCapsuleAtPos draws the bar, positioned inside a frame that may be
-// larger than it: while a drag shows its snap zone the window covers the zone,
-// and the bar is placed in it at the landing point.
-func (a *App) floatingCapsuleAtPos(c *ui.Context, look floatingLook, m floatingModel, now time.Time, left, top, width float32) {
-	ui.Box(c).Absolute().Left(left).Top(top).Width(width).Height(float32(floatingCapsuleHeight)).Children(func() {
-		a.floatingCapsuleContent(c, look, m, now)
-	})
-}
-
-// floatingSnapZone paints what a release at the pointer would do: the strip
-// along the edge it would reach lights up, and a dashed slot marks where the
-// bar will land, as the design's second frame shows.
-func (a *App) floatingSnapZone(c *ui.Context, look floatingLook, m floatingModel, now time.Time, snap snapCandidate, frame mygo.Rectangle, work mygo.Rectangle, pointerX, pointerY int) {
-	if snap.Edge == edgeNone {
-		// Free placement: the bar follows the pointer, clamped inside the screen.
-		name, status, _ := capsuleText(m, now)
-		width := capsuleWidth(name, status)
-		body := dragBody(pointerX, pointerY, width, work)
-		a.floatingCapsuleAtPos(c, look, m, now,
-			float32(body.X-frame.X), float32(body.Y-frame.Y), float32(width))
-		return
-	}
-	name, status, _ := capsuleText(m, now)
-	width := capsuleWidth(name, status)
-	landing := snapTarget(snap.Edge, work, width, pointerX, pointerY)
-	// The strip: a band along the whole edge the bar would attach to.
-	strip, ok := snapHighlight(snap.Edge, mygo.Rectangle{X: frame.X, Y: frame.Y, Width: frame.Width, Height: frame.Height}, floatingCapsuleHeight*2)
-	if ok {
-		bandColor := look.tint
-		band := ui.Box(c).Absolute().Left(float32(strip.X)).Top(float32(strip.Y)).
-			Width(float32(strip.Width)).Height(float32(strip.Height)).Background(bandColor).Opacity(0.14)
-		band.IgnoreInput(true)
-		edgeRule := ui.Box(c)
-		switch snap.Edge {
-		case edgeLeft:
-			edgeRule.Absolute().Left(float32(strip.X)).Top(float32(strip.Y)).Width(2).Height(float32(strip.Height))
-		case edgeRight:
-			edgeRule.Absolute().Left(float32(strip.X + strip.Width - 2)).Top(float32(strip.Y)).Width(2).Height(float32(strip.Height))
-		case edgeTop:
-			edgeRule.Absolute().Left(float32(strip.X)).Top(float32(strip.Y)).Width(float32(strip.Width)).Height(2)
-		case edgeBottom:
-			edgeRule.Absolute().Left(float32(strip.X)).Top(float32(strip.Y + strip.Height - 2)).Width(float32(strip.Width)).Height(2)
-		}
-		edgeRule.Background(look.tint)
-		edgeRule.IgnoreInput(true)
-	}
-	// The landing slot: the bar's own shape where it will sit after the release,
-	// drawn as the design's dashed outline with the name inside it.
-	// The half of the bar that sits off the screen is not drawn, so its label
-	// is pushed clear of that side and the part that shows carries it.
-	labelInset := float32(4)
-	if snap.Edge == edgeLeft {
-		labelInset = float32(width / 2)
-	}
-	slot := ui.Row(c).Absolute().Left(float32(landing.X-frame.X)).Top(float32(landing.Y-frame.Y)).
-		Width(float32(width)).Height(float32(floatingCapsuleHeight)).Radius(floatingCapsuleCorner).
-		Border(2, look.tint).IgnoreInput(true).AlignItems(ui.Center).Padding(0, 12, 0, labelInset)
-	slot.Children(func() {
-		ui.Text(c, name).FontSize(13).Bold().TextColor(look.tintInk).MaxLines(1).Shrink(1)
-		if snap.Edge == edgeRight {
-			ui.Spacer(c)
-		}
-	})
-	// The bar itself follows the pointer, faintly, so the drag reads as live.
-	body := dragBody(pointerX, pointerY, width, work)
-	if body != landing {
-		dragged := ui.Row(c).Absolute().Left(float32(body.X-frame.X)).Top(float32(body.Y-frame.Y)).
-			Width(float32(width)).Height(float32(floatingCapsuleHeight)).Radius(floatingCapsuleCorner).
-			Background(look.glass).Border(1, look.hairline).Opacity(0.95).IgnoreInput(true).AlignItems(ui.Center).
-			Padding(0, 8, 0, 16).Gap(10)
-		dragged.Children(func() {
-			ui.Box(c).Width(9).Height(9).Radius(4.5).Background(look.tint)
-			ui.Text(c, name).FontSize(13).Bold().TextColor(look.ink).MaxLines(1)
-			ui.Spacer(c)
-		})
-	}
 }
 
 // reminderColor is the tint a capsule wears when its session wants the user.

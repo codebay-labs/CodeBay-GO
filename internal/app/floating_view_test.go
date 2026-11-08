@@ -150,34 +150,29 @@ func TestFloatingCapsuleShowsAgentAndStatus(t *testing.T) {
 	renderPanel(t, "/tmp/codebay-go-floating-capsule.png", state.FloatingForRender("collapsed", tabs), width, floatingCapsuleHeight)
 }
 
-// Under the pointer the window covers the work area and paints the snap strip
-// and the landing slot, as the design's second frame shows.
-func TestFloatingDragShowsSnapZone(t *testing.T) {
-	state, tabs := floatingTestState(t)
+// A drag moves the bar with the pointer and knows which edge a release would
+// attach it to. The window keeps the bar's own size as it moves: growing it to
+// the work area painted a full-screen panel over everything.
+func TestFloatingDragKeepsTheBarSmall(t *testing.T) {
 	work := mygo.Rectangle{X: 0, Y: 25, Width: 1440, Height: 855}
-	state.floating.phase = phaseDragging
-	state.floating.dragFrame = work
-	state.floating.dragPointerX = 30
-	state.floating.dragPointerY = 400
-	state.floating.snap = snapEdgeFor(30, 400, mygo.Rectangle{X: 0, Y: 378, Width: 240, Height: 44}, work, floatingSnapThreshold)
-	if state.floating.snap.Edge != edgeLeft {
-		t.Fatalf("drag at the left did not reach the left edge: %+v", state.floating.snap)
+	const width = 240
+	// Near the left edge the bar both moves with the pointer and reaches the side.
+	body := dragBody(10, 400, width, work)
+	if body.Width != width || body.Height != floatingCapsuleHeight {
+		t.Fatalf("the dragged body is %dx%d, want the bar's own size", body.Width, body.Height)
 	}
-	view := func(c *ui.Context) {
-		state.stateMu.Lock()
-		defer state.stateMu.Unlock()
-		a := state
-		look := floatingLookFor(a.floating.palette, false, floatingAgentColor(a.floating.model.currentAgentKind()))
-		a.floatingSnapZone(c, look, a.floating.model, time.Now(), a.floating.snap, a.floating.dragFrame, a.floating.dragFrame, a.floating.dragPointerX, a.floating.dragPointerY)
+	if body.X != work.X || body.Y != 400-floatingCapsuleHeight/2 {
+		t.Fatalf("the body is at %+v, want it under the pointer at the left", body)
 	}
-	tt := ui.NewTester(view, work.Width, work.Height)
-	tt.Frame()
-	tt.Frame()
-	if !tt.HasText("Claude Code") {
-		t.Errorf("the landing slot does not name the agent; texts: %v", tt.Texts())
+	snap := snapEdgeFor(10, 400, body, work, floatingSnapThreshold)
+	if snap.Edge != edgeLeft {
+		t.Fatalf("a drag at the left reaches %v, want the left edge", snap.Edge)
 	}
-	renderPanel(t, "/tmp/codebay-go-floating-drag.png", view, work.Width, work.Height)
-	_ = tabs
+	// In the middle it stays free, so a release there leaves it where it is.
+	middle := dragBody(700, 400, width, work)
+	if got := snapEdgeFor(700, 400, middle, work, floatingSnapThreshold); got.Edge != edgeNone {
+		t.Fatalf("a drag in the middle reaches %v, want no edge", got.Edge)
+	}
 }
 
 // A session waiting on the user wears the reminder colour, which is what tells

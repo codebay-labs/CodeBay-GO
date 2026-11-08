@@ -78,35 +78,40 @@ func TestFloatingNextArrowSwitchesAgent(t *testing.T) {
 	if got := state.floating.model.currentAgentKind(); got != "codex" {
 		t.Fatalf("after the arrow the agent is %q, want codex", got)
 	}
-	// A page dot selects its agent directly.
-	if err := tt.Click("Agent 3"); err != nil {
-		t.Fatalf("click agent dot 3: %v", err)
+	// The name follows the switch, which is what the header is for.
+	if !tt.HasText("Codex") {
+		t.Errorf("the header still names the old agent: %v", tt.Texts())
+	}
+	// And the arrow the other way walks back.
+	if err := tt.Click("上一个 Agent"); err != nil {
+		t.Fatalf("click the previous arrow: %v", err)
 	}
 	tt.Frame()
-	if got := state.floating.model.currentAgentKind(); got != "deepseek" {
-		t.Fatalf("after the third dot the agent is %q, want deepseek", got)
+	if got := state.floating.model.currentAgentKind(); got != "claudecode" {
+		t.Fatalf("after the back arrow the agent is %q, want claudecode", got)
 	}
 }
 
-// The card lists no sessions of its own: the header names the one it shows and
-// the pager under it walks the rest, so the conversation keeps the card.
-func TestFloatingShowsNoSessionList(t *testing.T) {
+// The card shows no list of sessions and no page dots: the header names the
+// session it shows, and ⌘↑↓ walks the rest, so the conversation keeps the card.
+func TestFloatingShowsNoSessionChrome(t *testing.T) {
 	state, tabs := floatingTestState(t)
 	tt := panelTester(state, tabs, floatingWidth, floatingHeight)
 	// The other session's title would be a row of its own in a list.
 	if tt.HasText("补吸附测试") {
 		t.Errorf("the card lists sessions again: %v", tt.Texts())
 	}
-	if !tt.HasText("会话 2") {
-		t.Errorf("the session pager is missing: %v", tt.Texts())
+	for _, gone := range []string{"会话 2", "Agent 2", "1/3", "2/2"} {
+		if tt.HasText(gone) {
+			t.Errorf("the card still draws %q: %v", gone, tt.Texts())
+		}
 	}
-	// The pager is a click away from the other session.
-	if err := tt.Click("会话 2"); err != nil {
-		t.Fatalf("click the session pager: %v", err)
-	}
+	// The session still changes, by the chord.
+	before := state.floating.model.currentTab().ID
+	tt.Key(ui.Cmd, ui.KeyDown)
 	tt.Frame()
-	if got := state.floating.model.currentTab().ID; got == "c1" {
-		t.Fatalf("the pager did not change the session, still %q", got)
+	if got := state.floating.model.currentTab().ID; got == before {
+		t.Fatalf("⌘↓ did not change the session, still %q", got)
 	}
 }
 

@@ -38,7 +38,11 @@ func (a *App) floatingCardHost(c *ui.Context) {
 	// inside it: they run before any child of the card sees the key. A window
 	// that has the keyboard runs them; a headless view with no window does too,
 	// which is how the tests drive them.
-	if f.phase == phaseExpanded && (f.win == nil || a.floatingFocused()) {
+	// The chords are answered whenever the panel draws, which is what the
+	// window's own frames are: a key only reaches this window while it has the
+	// keyboard, so asking IsFocused again here would drop the very press that
+	// gave it the keyboard.
+	if f.phase == phaseExpanded {
 		a.floatingShortcuts(c)
 	}
 

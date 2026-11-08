@@ -105,7 +105,7 @@ func TestFloatingCardDrawsItsParts(t *testing.T) {
 		tt.Frame()
 	}
 	for _, want := range []string{
-		"Claude Code", "1/3", "修复 Swift 版与 GO 版 UI 一致性", "切换 Agent", "切换会话",
+		"Claude Code", "修复 Swift 版与 GO 版 UI 一致性", "切换 Agent", "切换会话",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("the card does not show %q; texts: %v", want, tt.Texts())

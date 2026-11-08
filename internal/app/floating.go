@@ -182,7 +182,15 @@ func (a *App) showFloating() {
 		return
 	}
 	a.placeFloating()
-	win.ShowInactive()
+	// Show, not ShowInactive: a panel takes the keyboard without activating the
+	// app, and the panel needs it — ⌘←→, ⌘↑↓ and typing in the composer all
+	// arrive only while this window is the key one. ShowInactive leaves the key
+	// window with whatever the user was typing in, which is why the chords did
+	// nothing.
+	win.Show()
+	if f.phase == phaseExpanded {
+		win.Focus()
+	}
 }
 
 // hideFloating takes the panel away. A session keeps running: the panel is a
@@ -379,7 +387,8 @@ func (a *App) expandFloating() {
 	f.ignoreMove = true
 	win.SetBounds(card)
 	f.ignoreMove = false
-	win.ShowInactive()
+	win.Show()
+	win.Focus()
 	a.persistFloating()
 }
 

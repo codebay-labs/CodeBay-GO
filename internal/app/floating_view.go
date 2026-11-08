@@ -209,39 +209,17 @@ func (a *App) floatingCardBody(c *ui.Context, look floatingLook, m floatingModel
 		} else {
 			ui.Spacer(c).Width(30)
 		}
-		ui.Column(c).Grow(1).AlignItems(ui.Center).Gap(5).Children(func() {
-			// The name, its place in the strip, and the session's place in it,
-			// on one line: the name never wraps, and the counts keep their
-			// slashes.
-			row := ui.Row(c).Gap(7).AlignItems(ui.Center).Justify(ui.Center)
-			row.Children(func() {
-				nameColor := look.ink
-				if hasAgent {
-					nameColor = look.tintInk
-				}
-				ui.Box(c).Width(8).Height(8).Radius(4).Background(look.tint).Shrink(0)
-				ui.Text(c, agent.Name).FontSize(13.5).Bold().TextColor(nameColor).MaxLines(1).Ellipsis("…").Shrink(1)
-				if got, total := m.agentPosition(); total > 0 {
-					ui.Text(c, fmt.Sprintf("%d/%d", got, total)).FontSize(11.5).TextColor(look.dim).Shrink(0)
-				}
-			})
-			// Two pagers: the agents on the strip, the sessions of the one in
-			// front. The session pager is the one the arrows walk.
-			ui.Row(c).Gap(4).MinHeight(4).AlignItems(ui.Center).Children(func() {
-				a.floatingPager(c, look, len(m.agents), m.agent, func(i int) {
-					f := &a.floating
-					f.model = f.model.selectAgent(i)
-					a.floatingRemember()
-				}, t("Agent %d", "Agent %d"))
-				if total := len(m.agents[m.agent].Tabs); total > 1 {
-					ui.Box(c).Width(10)
-					a.floatingPager(c, look, total, m.session, func(i int) {
-						f := &a.floating
-						f.model = f.model.selectSession(i)
-						a.floatingRemember()
-					}, t("会话 %d", "Session %d"))
-				}
-			})
+		// The name alone: no page dots and no "1/3" counter. The arrows on either
+		// side are what the strip shows, and the session is named by the bubble
+		// under it, so a row of chrome there was noise over the conversation.
+		row := ui.Row(c).Grow(1).Gap(7).AlignItems(ui.Center).Justify(ui.Center)
+		row.Children(func() {
+			nameColor := look.ink
+			if hasAgent {
+				nameColor = look.tintInk
+			}
+			ui.Box(c).Width(8).Height(8).Radius(4).Background(look.tint).Shrink(0)
+			ui.Text(c, agent.Name).FontSize(13.5).Bold().TextColor(nameColor).MaxLines(1).Ellipsis("…").Shrink(1)
 		})
 		if m.agent < len(m.agents)-1 {
 			if ui.Row(c).Width(30).Height(30).Radius(15).Background(arrowColor).Center().Label(t("下一个 Agent", "Next agent")).Children(func() {
@@ -263,27 +241,6 @@ func (a *App) floatingCardBody(c *ui.Context, look floatingLook, m floatingModel
 	a.floatingComposer(c, look, m, tab)
 	a.floatingStatusRow(c, look, tab)
 	a.floatingKeyHints(c, look)
-}
-
-// floatingPager draws one row of dots: the selected one a short bar, the rest
-// dots, each a click away from its page.
-func (a *App) floatingPager(c *ui.Context, look floatingLook, total, selected int, choose func(int), label string) {
-	for i := range total {
-		width := float32(4)
-		if i == selected {
-			width = 14
-		}
-		color := look.p.Separator
-		if i == selected {
-			color = look.tint
-		}
-		dot := ui.Box(c).Width(width).Height(4).Radius(2).Background(color).
-			Label(fmt.Sprintf(label, i+1)).Shrink(0)
-		dot.Cursor(ui.CursorPointer)
-		if dot.Clicked() && choose != nil {
-			choose(i)
-		}
-	}
 }
 
 // floatingProjectChip is the project and branch pill under the drag bar.

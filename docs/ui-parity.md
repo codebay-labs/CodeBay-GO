@@ -1609,3 +1609,53 @@ if c, r := src.Size(); c != cols || r != rows {
 
 > 旧的 `settings.json` 里残留的 `floating` 键会被设置加载器忽略——schema 里没有这个分组，不再写入也不再读取。
 
+
+## 65. Agent 悬浮窗（按要求重做）
+
+上一轮的悬浮窗被移除后，这一轮按「手机比例的 Agent 悬浮窗」需求从零重做：不再是主窗口的镜像视图，而是**一个独立面板**，直接复用现有会话的终端。
+
+### 65.1 框架能力调研（MyGo v0.7.4）
+
+| 需求 | API |
+|---|---|
+| 多窗口、无边框、透明圆角 | `WindowOptions{Frameless, Transparent, CornerRadius}` |
+| 毛玻璃 | `Vibrancy`（macOS 走 NSVisualEffectView），窗口透明时内容画在材质之上 |
+| 浮在所有 App / Space / 全屏之上 | `WindowOptions{Panel: true}`：macOS 上是非激活 NSPanel，`CanJoinAllSpaces + FullScreenAuxiliary`，并停在 floating window level |
+| 位置与大小 | `Bounds / Position / SetBounds`，`OnMove` 只在移动后触发（无原因，用 `ignoreMove` 标志忽略自身写入） |
+| 拖拽 | `ui.Element.HandleInput` 的 `InputPointerDown/Move/Up`（本地坐标），或 `DragWindow()` 交给系统 |
+| 多显示器 | `mygo.Screen.Displays()/DisplayMatching`，每个 display 有 `Bounds`（含菜单栏）与 `WorkArea` |
+| 全局快捷键 | `mygo.GlobalShortcut.Register("Alt+Space", fn)`，失败返回错误 |
+| 窗口内快捷键 | `ui.Context.Shortcut(ui.Cmd, ui.KeyLeft)`，终端对 `ui.Super` 组合键**不消费**，交回应用 |
+
+**缺失**：没有「只有一侧无圆角」的窗口级裁切，`CornerRadius` 四角同时裁。与用户确认后取方案 A：胶囊保持对称 22 圆角。
+
+### 65.2 状态机与纯函数
+
+```
+Collapsed ──click──▶ Expanded ──drag bar──▶ Dragging ──release──▶ Snapped(edge)
+   ▲                    │                      │                     │
+   └────collapse────────┴──────────────────────┴──click──▶ Expanded ─┘
+```
+
+- `floating_geometry.go`：全部是纯函数——`snapEdgeFor`（四边判定，指针与窗体各测一次、并列时垂直边优先）、`capsuleRect`（半嵌入、沿边夹取）、`expandedRect`（原地放大并夹在工作区内）、`displayForRect`、`clampToDisplay`、`collapseTo`、`expandFrom`。
+- 尺寸常量集中在一处：卡片 380×720、圆角 30、胶囊高 44、吸附阈值 48。
+
+### 65.3 视图与数据
+
+- 卡片：拖拽条 → 项目·分支胶囊 + 置顶/折叠/关闭 → `‹ Agent名 1/3 ›` 与分页点 → 会话行 → 提示气泡 → **终端视图**（`terminal.View`，与主窗口同一终端，不另起 PTY）→ 输入框（`Send` 写 stdin）→ 模型·effort·权限 → ⌘ 快捷键提示。
+- 胶囊：Agent 色点 + 名称 + 状态（运行中 12s / 已完成 / 待确认 / 已退出），完成或待确认时变色；悬停时把状态换成最新一条输出（`previewLine`，去 ANSI）。
+- 提醒样式抽成 `reminderStyle` 枚举：`none / tint / pulse / bubble`，`bubble` 预留给后续气泡实现。
+- 深色版自行推导：glass `#1C1C1E`、选区底取强调色 22% 混色、次级文字 `#8E8E93`（对比度 ≥4.5:1）。
+
+### 65.4 快捷键
+
+- 面板内（仅面板持有键盘时）：⌘← / ⌘→ 切 Agent，⌘↑ / ⌘↓ 切会话，⌘Esc 收起。终端拿到 `⌘` 组合键会直接交回应用，所以不会和终端快捷键冲突。
+- 全局唤起：`Alt+Space`（⌥Space），注册失败在设置页与菜单处给出原因；菜单「视图 → Agent 悬浮窗」是快捷键被占用时的兜底。
+
+### 65.5 持久化
+
+`settings.json` 的 `floating` 分组：`isEnabled / summonShortcut / edge / x / y / isCollapsed / isPinned / currentAgent / currentTab`。
+
+- 位置按卡片矩形记忆（展开后的位置），胶囊半嵌屏幕时回溯到对应卡片再写入，因此下次展开落在同一处。
+- 旧版残留的 `floating.hotkey`（对象）与 schema 冲突会让加载器判定文件损坏，所以新键改为字符串 `summonShortcut`，旧键原样保留不动。
+

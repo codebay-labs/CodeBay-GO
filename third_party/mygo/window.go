@@ -1106,6 +1106,13 @@ func (w *Window) Opacity() float64 { return get(w, platform.Window.Opacity) }
 // keeps the shadow it was created with (DisableShadow).
 func (w *Window) SetHasShadow(v bool) { w.do(func(n platform.Window) { n.SetHasShadow(v) }) }
 
+// SetCornerRadius rounds a frameless window's corners, at run time: a panel
+// that shrinks to a capsule keeps the shape its content draws as it changes.
+// A radius of zero is square corners, and leaves the window unclipped.
+func (w *Window) SetCornerRadius(radius int) {
+	w.do(func(n platform.Window) { n.SetCornerRadius(max(radius, 0)) })
+}
+
 // HasShadow reports whether the window has a shadow.
 func (w *Window) HasShadow() bool { return get(w, platform.Window.HasShadow) }
 

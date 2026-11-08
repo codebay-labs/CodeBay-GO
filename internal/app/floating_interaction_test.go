@@ -88,17 +88,25 @@ func TestFloatingNextArrowSwitchesAgent(t *testing.T) {
 	}
 }
 
-// The session rows in the strip are clickable too.
-func TestFloatingSessionRowSwitchesSession(t *testing.T) {
+// The card lists no sessions of its own: the header names the one it shows and
+// the pager under it walks the rest, so the conversation keeps the card.
+func TestFloatingShowsNoSessionList(t *testing.T) {
 	state, tabs := floatingTestState(t)
 	tt := panelTester(state, tabs, floatingWidth, floatingHeight)
-	before := state.floating.model.currentTab().ID
-	if err := tt.Click("补吸附测试"); err != nil {
-		t.Fatalf("click the other session: %v", err)
+	// The other session's title would be a row of its own in a list.
+	if tt.HasText("补吸附测试") {
+		t.Errorf("the card lists sessions again: %v", tt.Texts())
+	}
+	if !tt.HasText("会话 2") {
+		t.Errorf("the session pager is missing: %v", tt.Texts())
+	}
+	// The pager is a click away from the other session.
+	if err := tt.Click("会话 2"); err != nil {
+		t.Fatalf("click the session pager: %v", err)
 	}
 	tt.Frame()
-	if got := state.floating.model.currentTab().ID; got == before {
-		t.Fatalf("the session did not change from %q", before)
+	if got := state.floating.model.currentTab().ID; got == "c1" {
+		t.Fatalf("the pager did not change the session, still %q", got)
 	}
 }
 

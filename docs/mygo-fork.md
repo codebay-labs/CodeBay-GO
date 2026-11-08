@@ -6,13 +6,12 @@
 replace github.com/egoist/mygo => ./third_party/mygo
 ```
 
-副本基于 **MyGo v0.7.4**，只为一件事打补丁：**让同一个终端会话在两个窗口里同时渲染**
-（主窗口的标签 + Agent 悬浮窗）。上游把视图状态挂在终端上，是单视图模型，两个窗口
-同时画会有三处互相踩踏。
+副本基于 **MyGo v0.7.4**，打了两类补丁：一是**让同一个终端会话在两个窗口里同时渲染**
+（主窗口的标签 + Agent 悬浮窗）；二是**窗口圆角支持运行时修改**，让贴边的胶囊能做到
+「朝外一侧直角、朝屏幕内一侧圆角」。上游把视图状态挂在终端上（单视图模型），窗口圆角
+又是创建期选项，这两个都做不到。
 
-## 打了什么补丁
-
-全部在 `plugins/terminal`：
+## 补丁一：终端多视图（`plugins/terminal`）
 
 | 位置 | 上游 | 这里 |
 |---|---|---|
@@ -22,6 +21,19 @@ replace github.com/egoist/mygo => ./third_party/mygo
 | `HoveredLink` | 读单视图 | 遍历各视图，取指针下真正悬停链接的那个 |
 
 另外 `*_test.go` 里的 `term.v` 改为经 `t.testView()` 读取（测试辅助函数）。
+
+## 补丁二：运行时窗口圆角（`window.go`、`internal/platform`、各后端）
+
+| 位置 | 上游 | 这里 |
+|---|---|---|
+| `platform.Window` | 只有创建期的 `WindowOptions.CornerRadius` | 新增 `SetCornerRadius(radius int)` |
+| `mygo.Window` | — | `SetCornerRadius` 公开方法，任意 goroutine 安全 |
+| darwin | — | 复用 `roundContent`；半径为 0 时去掉 `masksToBounds`，保住阴影形状 |
+| linux / windows / web | — | 空实现（GTK 与 DWM 自己处理圆角，页面无窗口边框） |
+| `internal/fake` | — | 记在 `Window.CornerRadius` 上，供测试断言 |
+
+为什么需要它：macOS 上视图层的 `layer.masksToBounds` 会把内容裁到窗口圆角，视图自己画
+的直角会被窗口裁回圆角。所以悬浮窗在胶囊态把窗口圆角设为 0，由视图按边画圆角。
 
 ### 为什么必须改在这层
 

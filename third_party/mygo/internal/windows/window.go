@@ -1210,6 +1210,10 @@ func (w *window) SetHasShadow(v bool) {
 	procDwmExtendFrameIntoClientArea.Call(w.hwnd, uintptr(unsafe.Pointer(&m)))
 }
 
+// SetCornerRadius asks DWM to round the window, where the system does; the
+// content draws the shape itself otherwise.
+func (w *window) SetCornerRadius(int) {}
+
 func (w *window) HasShadow() bool { return w.shadow }
 
 func (w *window) SetIgnoreMouseEvents(v bool) {

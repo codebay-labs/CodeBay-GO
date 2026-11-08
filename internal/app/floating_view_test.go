@@ -92,6 +92,9 @@ func floatingTestTranscript(i int) string {
 // renderPanel saves one frame of the panel so a person can look at it by eye.
 func renderPanel(t *testing.T, path string, view func(c *ui.Context), w, h int) {
 	t.Helper()
+	// The window clips a frameless panel to its own corners, so the capsule is
+	// round in its window: the renderer only sees the view, and the shape the
+	// window would give it is drawn by the edges themselves.
 	writePNG(t, path, ui.Render(view, w, h, 2))
 }
 
@@ -102,7 +105,7 @@ func TestFloatingCardDrawsItsParts(t *testing.T) {
 		tt.Frame()
 	}
 	for _, want := range []string{
-		"Claude Code", "1 / 3", "修复 Swift 版与 GO 版 UI 一致性", "切换 Agent", "切换会话",
+		"Claude Code", "1/3", "修复 Swift 版与 GO 版 UI 一致性", "切换 Agent", "切换会话",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("the card does not show %q; texts: %v", want, tt.Texts())

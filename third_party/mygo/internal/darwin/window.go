@@ -1161,6 +1161,24 @@ func (w *window) SetVisibleOnAllWorkspaces(v bool) {
 func (w *window) SetIcon([]byte) error        { return nil }
 func (w *window) Opacity() float64            { return msgFloat(w.win, sel("alphaValue")) }
 func (w *window) SetHasShadow(v bool)         { send(w.win, "setHasShadow:", boolArg(v)) }
+
+// SetCornerRadius rounds the window's content at run time. A square window is
+// left unclipped: setting a radius of zero would keep masksToBounds, which
+// clips at the bounds and loses the shadow's shape.
+func (w *window) SetCornerRadius(radius int) {
+	if radius <= 0 {
+		if w.radius == 0 {
+			return
+		}
+		w.radius = 0
+		layer := send(w.view, "layer")
+		msgSetFloat(layer, sel("setCornerRadius:"), 0)
+		send(layer, "setMasksToBounds:", 0)
+		send(w.win, "invalidateShadow")
+		return
+	}
+	w.roundContent(radius)
+}
 func (w *window) HasShadow() bool             { return sendBool(w.win, "hasShadow") }
 func (w *window) SetIgnoreMouseEvents(v bool) { send(w.win, "setIgnoresMouseEvents:", boolArg(v)) }
 

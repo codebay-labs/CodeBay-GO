@@ -209,36 +209,37 @@ func (a *App) floatingCardBody(c *ui.Context, look floatingLook, m floatingModel
 		} else {
 			ui.Spacer(c).Width(30)
 		}
-		ui.Column(c).Grow(1).AlignItems(ui.Center).Gap(6).Children(func() {
-			row := ui.Row(c).Gap(7).AlignItems(ui.Center)
+		ui.Column(c).Grow(1).AlignItems(ui.Center).Gap(5).Children(func() {
+			// The name, its place in the strip, and the session's place in it,
+			// on one line: the name never wraps, and the counts keep their
+			// slashes.
+			row := ui.Row(c).Gap(7).AlignItems(ui.Center).Justify(ui.Center)
 			row.Children(func() {
 				nameColor := look.ink
 				if hasAgent {
 					nameColor = look.tintInk
 				}
-				ui.Box(c).Width(8).Height(8).Radius(4).Background(look.tint)
-				ui.Text(c, agent.Name).FontSize(13.5).Bold().TextColor(nameColor)
+				ui.Box(c).Width(8).Height(8).Radius(4).Background(look.tint).Shrink(0)
+				ui.Text(c, agent.Name).FontSize(13.5).Bold().TextColor(nameColor).MaxLines(1).Ellipsis("…").Shrink(1)
 				if got, total := m.agentPosition(); total > 0 {
-					ui.Text(c, fmt.Sprintf("%d / %d", got, total)).FontSize(12).TextColor(look.dim)
+					ui.Text(c, fmt.Sprintf("%d/%d", got, total)).FontSize(11.5).TextColor(look.dim).Shrink(0)
 				}
 			})
-			dots := ui.Row(c).Gap(5).MinHeight(4).AlignItems(ui.Center)
-			dots.Children(func() {
-				for i := range m.agents {
-					width := float32(4)
-					if i == m.agent {
-						width = 16
-					}
-					color := look.p.Separator
-					if i == m.agent {
-						color = look.tint
-					}
-					dot := ui.Box(c).Width(width).Height(4).Radius(2).Background(color).Label(fmt.Sprintf(t("Agent %d", "Agent %d"), i+1))
-					if dot.Clicked() {
+			// Two pagers: the agents on the strip, the sessions of the one in
+			// front. The session pager is the one the arrows walk.
+			ui.Row(c).Gap(4).MinHeight(4).AlignItems(ui.Center).Children(func() {
+				a.floatingPager(c, look, len(m.agents), m.agent, func(i int) {
+					f := &a.floating
+					f.model = f.model.selectAgent(i)
+					a.floatingRemember()
+				}, t("Agent %d", "Agent %d"))
+				if total := len(m.agents[m.agent].Tabs); total > 1 {
+					ui.Box(c).Width(10)
+					a.floatingPager(c, look, total, m.session, func(i int) {
 						f := &a.floating
-						f.model = f.model.selectAgent(i)
+						f.model = f.model.selectSession(i)
 						a.floatingRemember()
-					}
+					}, t("会话 %d", "Session %d"))
 				}
 			})
 		})
@@ -257,12 +258,32 @@ func (a *App) floatingCardBody(c *ui.Context, look floatingLook, m floatingModel
 
 	// Session tabs, one column of them: the design lists sessions above the
 	// conversation, and ⌘↑/⌘↓ walk the same list.
-	a.floatingSessionStrip(c, look, m)
 	a.floatingPrompts(c, look, m)
 	a.floatingTranscript(c, look, tab)
 	a.floatingComposer(c, look, m, tab)
 	a.floatingStatusRow(c, look, tab)
 	a.floatingKeyHints(c, look)
+}
+
+// floatingPager draws one row of dots: the selected one a short bar, the rest
+// dots, each a click away from its page.
+func (a *App) floatingPager(c *ui.Context, look floatingLook, total, selected int, choose func(int), label string) {
+	for i := range total {
+		width := float32(4)
+		if i == selected {
+			width = 14
+		}
+		color := look.p.Separator
+		if i == selected {
+			color = look.tint
+		}
+		dot := ui.Box(c).Width(width).Height(4).Radius(2).Background(color).
+			Label(fmt.Sprintf(label, i+1)).Shrink(0)
+		dot.Cursor(ui.CursorPointer)
+		if dot.Clicked() && choose != nil {
+			choose(i)
+		}
+	}
 }
 
 // floatingProjectChip is the project and branch pill under the drag bar.
@@ -317,56 +338,9 @@ func (a *App) floatingTopButton(c *ui.Context, look floatingLook, icon, label st
 	}
 }
 
-// floatingSessionStrip lists the sessions of the agent in front, each a row
-// that switches to it. It is set aside when the agent has only one session:
-// a strip of one row is noise.
-func (a *App) floatingSessionStrip(c *ui.Context, look floatingLook, m floatingModel) {
-	_, _, ok := m.current()
-	if !ok || len(m.agents[m.agent].Tabs) < 1 {
-		return
-	}
-	agent := m.agents[m.agent]
-	rows := ui.Column(c).FillWidth().Padding(0, 16, 2, 16).Gap(2)
-	rows.Children(func() {
-		for i, tab := range agent.Tabs {
-			selected := i == m.session
-			row := ui.Row(c).FillWidth().Height(26).Padding(0, 8, 0, 8).Radius(7).Gap(6).AlignItems(ui.Center)
-			if selected {
-				row.Background(look.chip)
-			} else if row.Hovered() {
-				row.Background(look.p.Hover)
-			}
-			title := strings.TrimSpace(tab.Title)
-			if title == "" {
-				title = strings.TrimSpace(tab.Prompt)
-			}
-			if title == "" {
-				title = tab.AgentName
-			}
-			if title == "" {
-				title = tab.ID
-			}
-			row.Label(title)
-			color := look.dim
-			if selected {
-				color = look.ink
-			}
-			row.Children(func() {
-				ui.Box(c).Width(5).Height(5).Radius(2.5).Background(statusColor(look, statusOf(tab, time.Now())))
-				ui.Text(c, title).FontSize(12).TextColor(color).MaxLines(1).Ellipsis("…")
-				ui.Spacer(c)
-				if got, total := m.sessionPosition(); total > 1 && selected {
-					ui.Text(c, fmt.Sprintf("%d/%d", got, total)).FontSize(10.5).TextColor(look.dim)
-				}
-			})
-			if row.Clicked() {
-				f := &a.floating
-				f.model = f.model.selectSession(i)
-				a.floatingRemember()
-			}
-		}
-	})
-}
+// floatingSessionStrip is the pager under the agent's name: the sessions of the
+// agent in front, as dots. The list itself is not drawn — the header already
+// names the session, and a column of rows pushed the conversation off the card.
 
 // statusColor is the dot a session's state wears.
 func statusColor(look floatingLook, status sessionStatus) ui.Color {
@@ -493,22 +467,36 @@ func (a *App) floatingStatusRow(c *ui.Context, look floatingLook, tab *Tab) {
 }
 
 // floatingKeyHints is the footer that teaches the panel's two shortcut pairs.
+//
+// It is one quiet line rather than a row of boxed keys: the keys are the same
+// for both pairs, so the arrows carry them, and a card this narrow reads a line
+// of text better than four tiles of chrome.
 func (a *App) floatingKeyHints(c *ui.Context, look floatingLook) {
-	ui.Row(c).FillWidth().Padding(0, 14, 12, 14).Justify(ui.Center).Gap(14).Children(func() {
-		for _, pair := range []struct{ keys, label string }{
-			{"⌘← ⌘→", t("切换 Agent", "Switch agent")},
-			{"⌘↑ ⌘↓", t("切换会话", "Switch session")},
-		} {
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-				for _, key := range strings.Fields(pair.keys) {
-					ui.Row(c).Height(16).Padding(0, 5, 0, 5).Radius(5).Background(look.kbd).Border(1, look.kbdLine).Center().Children(func() {
-						ui.Text(c, key).FontSize(10.5).TextColor(look.ink)
-					})
-				}
-				ui.Text(c, pair.label).FontSize(11).TextColor(look.dim)
-			})
-		}
+	ui.Row(c).FillWidth().Padding(0, 14, 12, 14).Justify(ui.Center).Gap(16).AlignItems(ui.Center).Children(func() {
+		a.floatingKeyHint(c, look, "⌘←→", t("切换 Agent", "Switch agent"))
+		a.floatingKeyHint(c, look, "⌘↑↓", t("切换会话", "Switch session"))
 	})
+}
+
+// floatingKeyHint is one pair: its chord in the monospace of the terminal, then
+// what it does in the quiet grey of secondary text.
+func (a *App) floatingKeyHint(c *ui.Context, look floatingLook, chord, label string) {
+	ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, chord).FontSize(10.5).Font(monoFamilyChain(a.floatingMonoFamily())).
+			TextColor(mixColor(look.dim, look.ink, 0.35)).MaxLines(1)
+		ui.Text(c, label).FontSize(10.5).TextColor(look.dim).MaxLines(1)
+	})
+}
+
+// floatingMonoFamily is the terminal's font family, which the panel's chords
+// are drawn in: they are keycaps, and the terminal's font is the one the user
+// reads them in.
+func (a *App) floatingMonoFamily() string {
+	family := settingsString(a.settingsValues, "terminal", "fontName")
+	if family == "" {
+		family = defaultMonoFamily()
+	}
+	return family
 }
 
 // floatingCapsule draws the collapsed window: the agent's dot, its name and the
@@ -537,13 +525,14 @@ func (a *App) floatingCapsule(c *ui.Context, look floatingLook, m floatingModel,
 // place it anywhere inside a larger frame.
 func (a *App) floatingCapsuleContent(c *ui.Context, look floatingLook, m floatingModel, now time.Time) (ui.Element, string, string) {
 	name, status, style := capsuleText(m, now)
-	card := ui.Row(c).Padding(0, 8, 0, 16).Gap(10).AlignItems(ui.Center)
-	card.Radius(floatingCapsuleCorner)
+	// The bar's corners: the design rounds only the side the user sees, so a
+	// capsule half of which is past the screen edge reads as one piece with the
+	// edge rather than a sausage with both ends round.
+	corners := floatingCapsuleCorners(a.floating.edge)
+	card := ui.Row(c).Padding(0, capsuleIconRoom, 0, 16).Gap(10).AlignItems(ui.Center)
+	card.Radius(corners[0], corners[1], corners[2], corners[3])
 	// The bar paints its own face over the window's material, as the card does.
 	card.Background(look.glass).Border(1, look.hairline)
-	if style == reminderPulse || style == reminderTint {
-		card.Border(1, look.tint)
-	}
 	// The bar is the handle: a press starts a drag, and the moves and the
 	// release go to the same element wherever the pointer is, which is what
 	// HandleInput's contract promises once the press is taken.
@@ -573,6 +562,10 @@ func (a *App) floatingCapsuleContent(c *ui.Context, look floatingLook, m floatin
 		return false
 	})
 	card.Cursor(ui.CursorPointer)
+	// Taking input would otherwise draw the toolkit's focus ring around the
+	// bar, which reads as a blue outline on a card that has no chrome: the bar
+	// is a handle, not a control.
+	card.FocusRing(false)
 	// The latest line is what the bar shows under the pointer, as the design's
 	// "悬停预览最新一条" asks: the label names it for anything reading the window.
 	preview := previewLine(m.currentTab(), 40)
@@ -582,29 +575,49 @@ func (a *App) floatingCapsuleContent(c *ui.Context, look floatingLook, m floatin
 	}
 	card.Label(label)
 	card.Children(func() {
-		dot := ui.Box(c).Width(9).Height(9).Radius(4.5).Background(look.tint)
+		// The mark: the agent's dot, ringed while the session asks for the user
+		// so the bar reads at a glance without relying on colour alone.
+		dotColor := look.tint
 		if style == reminderPulse || style == reminderTint {
-			dot.Background(reminderColor(look, style))
+			dotColor = reminderColor(look, style)
 		}
-		ui.Text(c, name).FontSize(13).Bold().TextColor(look.ink).MaxLines(1)
+		mark := ui.Row(c).Width(14).Height(14).Center().Shrink(0)
+		mark.Children(func() {
+			ui.Box(c).Width(9).Height(9).Radius(4.5).Background(dotColor)
+		})
+		if style == reminderPulse || style == reminderTint {
+			// A ring in the reminder colour, which the pulse animation breathes:
+			// the bar then reads as asking for the user without depending on the
+			// colour alone.
+			mark.Border(1.5, reminderColor(look, style)).Radius(7).FocusRing(false)
+		}
+		ui.Text(c, name).FontSize(13).Bold().TextColor(look.ink).MaxLines(1).Shrink(1)
 		if hovered := card.Hovered(); hovered && preview != "" {
 			// Under the pointer the bar previews the newest line instead of the
 			// status, as the design's third frame says it does.
 			ui.Text(c, preview).FontSize(12.5).TextColor(look.dim).MaxLines(1).Ellipsis("…")
 		} else if status != "" {
 			statusColor := look.dim
-			if style == reminderPulse {
+			switch style {
+			case reminderPulse:
 				statusColor = look.danger
+			case reminderTint:
+				statusColor = mixColor(look.tint, look.ink, 0.3)
 			}
-			ui.Text(c, status).FontSize(12.5).TextColor(statusColor).MaxLines(1)
+			ui.Text(c, status).FontSize(12).TextColor(statusColor).MaxLines(1)
 		}
 		ui.Spacer(c)
-		expand := ui.Row(c).Width(30).Height(30).Radius(15).Center().Label(t("展开悬浮窗", "Expand the floating window"))
+		expand := ui.Row(c).Width(28).Height(28).Radius(14).Center().Shrink(0).
+			Label(t("展开悬浮窗", "Expand the floating window")).Cursor(ui.CursorPointer)
 		if expand.Hovered() {
 			expand.Background(look.p.Hover)
 		}
 		expand.Children(func() {
-			if svg := Chrome("chevrons-up-down"); svg != nil {
+			icon := "chevron-left"
+			if a.floating.edge == edgeLeft {
+				icon = "chevron-right"
+			}
+			if svg := Chrome(icon); svg != nil {
 				ui.Icon(c, svg).Size(13, 13).TextColor(look.dim)
 			}
 		})
@@ -699,12 +712,21 @@ func (a *App) floatingSnapZone(c *ui.Context, look floatingLook, m floatingModel
 }
 
 // reminderColor is the tint a capsule wears when its session wants the user.
+// reminderOutline is the bar's edge while it asks for the user: the shared
+// reminder colour, so a waiting session and a finished turn differ in weight
+// rather than in hue.
+func reminderOutline(look floatingLook, style reminderStyle) (ui.Color, bool) {
+	switch style {
+	case reminderPulse, reminderTint:
+		return look.danger, true
+	}
+	return ui.Color{}, false
+}
+
 func reminderColor(look floatingLook, style reminderStyle) ui.Color {
 	switch style {
-	case reminderPulse:
+	case reminderPulse, reminderTint:
 		return look.danger
-	case reminderTint:
-		return look.tint
 	}
 	return look.tint
 }

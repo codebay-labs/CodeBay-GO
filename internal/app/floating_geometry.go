@@ -10,12 +10,15 @@ import (
 // inside a fixed height whatever the screen: the constants are the whole
 // geometry, and the only place to change it.
 const (
-	floatingWidth            int     = 380
-	floatingHeight           int     = 720
-	floatingCorner           float32 = 30
-	floatingCapsuleHeight    int     = 44
-	floatingCapsuleMaxWidth  int     = 320
-	floatingCapsuleCorner    float32 = 22
+	floatingWidth           int     = 380
+	floatingHeight          int     = 720
+	floatingCorner          float32 = 30
+	floatingCapsuleHeight   int     = 44
+	floatingCapsuleMaxWidth int     = 320
+	floatingCapsuleCorner   float32 = 22
+	// capsuleIconRoom is the space the snackbar's glyph and the expand chevron
+	// take on the bar's far side.
+	capsuleIconRoom          float32 = 40
 	floatingSnapThreshold    int     = 48
 	floatingDragBarHeight    float32 = 14
 	floatingComposerHeight   float32 = 92
@@ -117,6 +120,24 @@ func clamp(v, lo, hi int) int {
 		return hi
 	}
 	return v
+}
+
+// floatingCapsuleCorners gives the bar its four corner radii, clockwise from
+// the top-left: the side past the screen edge is square, so the capsule reads
+// as one piece with that edge.
+func floatingCapsuleCorners(edge floatingEdge) [4]float32 {
+	r := floatingCapsuleCorner
+	switch edge {
+	case edgeLeft:
+		return [4]float32{0, r, r, 0}
+	case edgeRight:
+		return [4]float32{r, 0, 0, r}
+	case edgeTop:
+		return [4]float32{0, 0, r, r}
+	case edgeBottom:
+		return [4]float32{r, r, 0, 0}
+	}
+	return [4]float32{r, r, r, r}
 }
 
 // capsuleWidth is how wide the capsule is for a name and a status: the bar

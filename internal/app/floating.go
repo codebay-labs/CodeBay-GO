@@ -47,6 +47,9 @@ type floating struct {
 	// clickExpand marks an expand the view asked for, which a headless test
 	// reads where a window's own phase would change.
 	clickExpand bool
+	// cornerRadius is the radius the window carries, so it is set once per
+	// change rather than every frame.
+	cornerRadius int
 }
 
 // floatingHotkey is the registered chord and why it did not register.
@@ -301,10 +304,19 @@ func (a *App) applyFloatingCorner() {
 	if f.win == nil {
 		return
 	}
-	// A window keeps the corner it was created with on purpose: CornerRadius is
-	// a creation option. The view draws its own radius; the window keeps the
-	// card's, which covers both while the card is open and leaves the capsule's
-	// rounded ends to it.
+	// The window clips its content to its own corners, so the bar cannot draw a
+	// square side over a rounded one: a capsule goes square while it is snapped,
+	// which lets the view round the side the user sees and leave the side past
+	// the screen edge straight.
+	radius := int(floatingCorner)
+	if f.phase != phaseExpanded {
+		radius = 0
+	}
+	if radius == f.cornerRadius {
+		return
+	}
+	f.cornerRadius = radius
+	f.win.SetCornerRadius(radius)
 }
 
 // collapseFloating turns the card into the capsule of the edge it is nearest.

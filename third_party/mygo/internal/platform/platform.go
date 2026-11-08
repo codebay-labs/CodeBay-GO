@@ -545,6 +545,10 @@ type Window interface {
 	SetOpacity(v float64)
 	Opacity() float64
 	SetHasShadow(v bool)
+	// SetCornerRadius rounds a frameless window's corners at run time, so a
+	// window that changes shape -- a panel that becomes a capsule -- keeps the
+	// radius its content draws.
+	SetCornerRadius(radius int)
 	HasShadow() bool
 	SetIgnoreMouseEvents(v bool)
 	SetContentProtection(v bool)

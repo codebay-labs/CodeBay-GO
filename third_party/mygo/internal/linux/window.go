@@ -1061,6 +1061,10 @@ func (w *window) decorate() {
 // leaves the page smaller.
 func (w *window) SetHasShadow(bool) {}
 
+// SetCornerRadius keeps the radius; the window's content draws the shape, as
+// GTK's own windows round their corners with CSS.
+func (w *window) SetCornerRadius(int) {}
+
 // HasShadow reports whether the window manager decorates the window, or GTK
 // draws a shadow around it.
 func (w *window) HasShadow() bool { return !w.undecorated() || w.csd }

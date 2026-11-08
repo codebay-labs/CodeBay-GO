@@ -545,6 +545,8 @@ type Window struct {
 	Flashing        bool
 	SkipsTaskbar    bool
 	OnAllWorkspaces bool
+	// CornerRadius is the radius SetCornerRadius last gave the window.
+	CornerRadius int
 	AutoHidesMenu   bool
 	Icon            []byte
 	// RepresentedFile and DocumentEdited are what SetRepresentedFile and
@@ -609,6 +611,7 @@ func (w *Window) SetProgressBar(state string, value float64) {
 }
 func (w *Window) FlashFrame(v bool)                { w.mu.Lock(); w.Flashing = v; w.mu.Unlock() }
 func (w *Window) SetSkipTaskbar(v bool)            { w.mu.Lock(); w.SkipsTaskbar = v; w.mu.Unlock() }
+func (w *Window) SetCornerRadius(r int)            { w.mu.Lock(); w.CornerRadius = r; w.mu.Unlock() }
 func (w *Window) SetVisibleOnAllWorkspaces(v bool) { w.mu.Lock(); w.OnAllWorkspaces = v; w.mu.Unlock() }
 func (w *Window) SetAutoHideMenu(v bool)           { w.mu.Lock(); w.AutoHidesMenu = v; w.mu.Unlock() }
 func (w *Window) SetRepresentedFile(p string)      { w.mu.Lock(); w.RepresentedFile = p; w.mu.Unlock() }

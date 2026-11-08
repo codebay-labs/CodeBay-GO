@@ -118,6 +118,7 @@ func (w *window) Center()                                    {}
 func (w *window) SetOpacity(float64)                         {}
 func (w *window) Opacity() float64                           { return 1 }
 func (w *window) SetHasShadow(bool)                          {}
+func (w *window) SetCornerRadius(int)                        {}
 func (w *window) HasShadow() bool                            { return false }
 func (w *window) SetIgnoreMouseEvents(bool)                  {}
 func (w *window) SetContentProtection(bool)                  {}

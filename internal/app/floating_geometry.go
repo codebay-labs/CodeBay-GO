@@ -1,0 +1,341 @@
+package app
+
+import (
+	"math"
+
+	"github.com/egoist/mygo"
+)
+
+// The panel's sizes, in DIPs. The window is a phone's, so the view reflows
+// inside a fixed height whatever the screen: the constants are the whole
+// geometry, and the only place to change it.
+const (
+	floatingWidth            int     = 380
+	floatingHeight           int     = 720
+	floatingCorner           float32 = 30
+	floatingCapsuleHeight    int     = 44
+	floatingCapsuleMaxWidth  int     = 240
+	floatingCapsuleCorner    float32 = 22
+	floatingSnapThreshold    int     = 48
+	floatingDragBarHeight    float32 = 14
+	floatingComposerHeight   float32 = 92
+	floatingStatusHeight     float32 = 24
+	floatingMinExpandedWidth int     = floatingWidth
+	floatingMinExpandedH     int     = floatingHeight
+)
+
+// floatingEdge names the screen side a capsule is attached to.
+type floatingEdge uint8
+
+const (
+	edgeNone floatingEdge = iota
+	edgeLeft
+	edgeRight
+	edgeTop
+	edgeBottom
+)
+
+func (e floatingEdge) String() string {
+	switch e {
+	case edgeLeft:
+		return "left"
+	case edgeRight:
+		return "right"
+	case edgeTop:
+		return "top"
+	case edgeBottom:
+		return "bottom"
+	}
+	return "none"
+}
+
+// floatingEdgeFromString parses a stored edge, edgeNone for anything else.
+func floatingEdgeFromString(s string) floatingEdge {
+	switch s {
+	case "left":
+		return edgeLeft
+	case "right":
+		return edgeRight
+	case "top":
+		return edgeTop
+	case "bottom":
+		return edgeBottom
+	}
+	return edgeNone
+}
+
+// floatingPhase is the window's state machine — the one thing that decides
+// what the view draws and what a drag means.
+type floatingPhase uint8
+
+const (
+	// phaseCollapsed is the capsule: a short bar pinned to an edge.
+	phaseCollapsed floatingPhase = iota
+	// phaseExpanded is the panel, full height.
+	phaseExpanded
+	// phaseDragging is the capsule under the pointer, not yet released.
+	phaseDragging
+)
+
+// floatingState is everything the panel remembers: the machine, the edge it is
+// attached to while collapsed, and where it was last dragged.
+type floatingState struct {
+	phase floatingPhase
+	edge  floatingEdge
+	// x, y are the anchor the view uses: a top-left corner while expanded, and
+	// the capsule's top-left while collapsed. Both live in screen DIPs.
+	x, y int
+}
+
+// rectangle is a display's bounds or work area, in mygo's screen space.
+func rectangle(r mygo.Rectangle) (x, y, w, h int) {
+	return r.X, r.Y, r.Width, r.Height
+}
+
+// floatingDisplay is one screen the panel can live on.
+type floatingDisplay struct {
+	// Frame is the whole screen; Work is what the Dock and menu bar leave.
+	Frame mygo.Rectangle
+	Work  mygo.Rectangle
+	// Scale is the backing scale, kept for hit tests in pixels if needed.
+	Scale float64
+}
+
+// clamp returns v held between lo and hi, with lo winning an empty range so a
+// screen smaller than the window still yields a usable origin.
+func clamp(v, lo, hi int) int {
+	if hi < lo {
+		return lo
+	}
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// capsuleWidth is how wide the capsule is for a name and a status: the bar
+// grows with its text up to a cap, so "运行中 12s" is never cut off.
+func capsuleWidth(name, status string) int {
+	// Rough DIP widths: 13pt text is about 7 DIPs a glyph, the status 11pt
+	// about 6; the dot, gaps and paddings are a fixed 48.
+	width := 48 + len([]rune(name))*7 + len([]rune(status))*6
+	if width < 96 {
+		width = 96
+	}
+	if width > floatingCapsuleMaxWidth {
+		width = floatingCapsuleMaxWidth
+	}
+	return width
+}
+
+// expandedSize is the panel's size.
+func expandedSize() (w, h int) { return floatingWidth, floatingHeight }
+
+// expandedRect centers the panel over anchor — the capsule feeding it — and
+// keeps every edge inside the display's work area, so expanding next to a
+// screen corner never puts half the panel off-screen.
+func expandedRect(anchor mygo.Rectangle, display mygo.Rectangle) mygo.Rectangle {
+	w, h := expandedSize()
+	x := anchor.X + (anchor.Width-w)/2
+	y := anchor.Y + (anchor.Height-h)/2
+	maxX := display.X + display.Width - w
+	maxY := display.Y + display.Height - h
+	return mygo.Rectangle{X: clamp(x, display.X, maxX), Y: clamp(y, display.Y, maxY), Width: w, Height: h}
+}
+
+// capsuleRect is where the capsule sits for an edge: half off the screen, its
+// long side along the edge and centered on target along that edge. target is
+// the point (in screen coordinates) the capsule should center on.
+func capsuleRect(edge floatingEdge, display mygo.Rectangle, width int, targetX, targetY int) mygo.Rectangle {
+	h := floatingCapsuleHeight
+	embedded := width / 2
+	switch edge {
+	case edgeLeft:
+		x := display.X - embedded
+		y := clamp(targetY-h/2, display.Y, display.Y+display.Height-h)
+		return mygo.Rectangle{X: x, Y: y, Width: width, Height: h}
+	case edgeRight:
+		x := display.X + display.Width - embedded
+		y := clamp(targetY-h/2, display.Y, display.Y+display.Height-h)
+		return mygo.Rectangle{X: x, Y: y, Width: width, Height: h}
+	case edgeTop:
+		y := display.Y - h/2
+		x := clamp(targetX-width/2, display.X, display.X+display.Width-width)
+		return mygo.Rectangle{X: x, Y: y, Width: width, Height: h}
+	case edgeBottom:
+		y := display.Y + display.Height - h/2
+		x := clamp(targetX-width/2, display.X, display.X+display.Width-width)
+		return mygo.Rectangle{X: x, Y: y, Width: width, Height: h}
+	}
+	// No edge: a free-floating capsule at the pointer.
+	x := clamp(targetX-width/2, display.X, display.X+display.Width-width)
+	y := clamp(targetY-h/2, display.Y, display.Y+display.Height-h)
+	return mygo.Rectangle{X: x, Y: y, Width: width, Height: h}
+}
+
+// snapCandidate is the nearest edge within reach of a drag.
+type snapCandidate struct {
+	Edge floatingEdge
+	// Dist is how far the pointer rests from that side, never negative.
+	Dist int
+	// Inside reports that the pointer itself went past the side, which is what
+	// dragging a window half off the screen looks like.
+	Inside bool
+}
+
+// snapEdgeFor reports which screen edge a dragged capsule would snap to.
+//
+// Each side is measured twice: from the pointer, and from the capsule body —
+// a window dragged by its header is flush against an edge while the pointer
+// rests well inside it. The nearer of the two counts, so a body laid against
+// a side always reaches it. The nearest side within threshold wins, and none
+// when every side is further.
+func snapEdgeFor(pointerX, pointerY int, body mygo.Rectangle, work mygo.Rectangle, threshold int) snapCandidate {
+	if threshold <= 0 {
+		threshold = floatingSnapThreshold
+	}
+	// distance measures how far in from a side an edge sits: from the pointer
+	// and from the body, the nearer of the two. inside says the pointer itself
+	// went past the side.
+	distance := func(pointerEdge, bodyEdge int) (dist int, inside bool) {
+		inside = pointerEdge < 0
+		dist = pointerEdge
+		if bodyEdge < dist {
+			dist = bodyEdge
+		}
+		if dist < 0 {
+			dist = 0
+		}
+		return dist, inside
+	}
+	left, leftInside := distance(pointerX-work.X, body.X-work.X)
+	right, rightInside := distance(work.X+work.Width-pointerX, work.X+work.Width-(body.X+body.Width))
+	top, topInside := distance(pointerY-work.Y, body.Y-work.Y)
+	bottom, bottomInside := distance(work.Y+work.Height-pointerY, work.Y+work.Height-(body.Y+body.Height))
+
+	sides := []struct {
+		edge   floatingEdge
+		dist   int
+		inside bool
+	}{
+		{edgeLeft, left, leftInside},
+		{edgeRight, right, rightInside},
+		{edgeTop, top, topInside},
+		{edgeBottom, bottom, bottomInside},
+	}
+	best := snapCandidate{Edge: edgeNone, Dist: math.MaxInt32}
+	for _, s := range sides {
+		if s.dist > threshold {
+			continue
+		}
+		// Ties go to the vertical sides: a corner drag reads as left or right,
+		// which keeps the capsule's full width on the screen.
+		vertical := s.edge == edgeLeft || s.edge == edgeRight
+		bestVertical := best.Edge == edgeLeft || best.Edge == edgeRight
+		if s.dist < best.Dist || (s.dist == best.Dist && vertical && !bestVertical) {
+			best = snapCandidate{Edge: s.edge, Dist: s.dist, Inside: s.inside}
+		}
+	}
+	return best
+}
+
+// snapTarget is where a capsule released at body would land for an edge, given
+// the display it belongs to.
+func snapTarget(edge floatingEdge, work mygo.Rectangle, width, pointerX, pointerY int) mygo.Rectangle {
+	return capsuleRect(edge, work, width, pointerX, pointerY)
+}
+
+// displayForRect picks the display a window belongs to: the one its center
+// falls in, else the one it overlaps most, else the first.
+func displayForRect(rect mygo.Rectangle, displays []floatingDisplay) (floatingDisplay, bool) {
+	if len(displays) == 0 {
+		return floatingDisplay{}, false
+	}
+	cx := rect.X + rect.Width/2
+	cy := rect.Y + rect.Height/2
+	for _, d := range displays {
+		if cx >= d.Frame.X && cx < d.Frame.X+d.Frame.Width && cy >= d.Frame.Y && cy < d.Frame.Y+d.Frame.Height {
+			return d, true
+		}
+	}
+	best, bestArea := displays[0], 0
+	for _, d := range displays {
+		if area := overlapArea(rect, d.Frame); area > bestArea {
+			best, bestArea = d, area
+		}
+	}
+	return best, true
+}
+
+// overlapArea is the area two rectangles share; zero when they do not meet.
+func overlapArea(a, b mygo.Rectangle) int {
+	x := minInt(a.X+a.Width, b.X+b.Width) - maxInt(a.X, b.X)
+	y := minInt(a.Y+a.Height, b.Y+b.Height) - maxInt(a.Y, b.Y)
+	if x <= 0 || y <= 0 {
+		return 0
+	}
+	return x * y
+}
+
+// clampToDisplay moves rect inside display if it fits, and otherwise pins its
+// top-left corner to the display's, so a window captured on a screen that is
+// gone comes back where the user can see it.
+func clampToDisplay(rect, display mygo.Rectangle) mygo.Rectangle {
+	maxX := display.X + display.Width - rect.Width
+	maxY := display.Y + display.Height - rect.Height
+	rect.X = clamp(rect.X, display.X, maxX)
+	rect.Y = clamp(rect.Y, display.Y, maxY)
+	return rect
+}
+
+// collapseTo turns an expanded panel into the capsule of an edge, keeping it
+// centered where the panel was: the capsule appears to shrink into the edge.
+func collapseTo(expanded mygo.Rectangle, edge floatingEdge, work mygo.Rectangle, width int) mygo.Rectangle {
+	centerX := expanded.X + expanded.Width/2
+	centerY := expanded.Y + expanded.Height/2
+	return capsuleRect(edge, work, width, centerX, centerY)
+}
+
+// expandFrom turns a capsule into the panel, over the display it belongs to.
+func expandFrom(capsule mygo.Rectangle, work mygo.Rectangle) mygo.Rectangle {
+	return expandedRect(capsule, work)
+}
+
+// dragBody is the window rectangle a drag shows: the capsule centered under
+// the pointer, clamped to the display so it never leaves the screen mid-drag.
+func dragBody(pointerX, pointerY int, width int, work mygo.Rectangle) mygo.Rectangle {
+	return capsuleRect(edgeNone, work, width, pointerX, pointerY)
+}
+
+// snapHighlight is the strip the view paints along the edge a release would
+// snap to: the full edge, a few DIPs deep.
+func snapHighlight(edge floatingEdge, work mygo.Rectangle, depth int) (mygo.Rectangle, bool) {
+	switch edge {
+	case edgeLeft:
+		return mygo.Rectangle{X: work.X, Y: work.Y, Width: depth, Height: work.Height}, true
+	case edgeRight:
+		return mygo.Rectangle{X: work.X + work.Width - depth, Y: work.Y, Width: depth, Height: work.Height}, true
+	case edgeTop:
+		return mygo.Rectangle{X: work.X, Y: work.Y, Width: work.Width, Height: depth}, true
+	case edgeBottom:
+		return mygo.Rectangle{X: work.X, Y: work.Y + work.Height - depth, Width: work.Width, Height: depth}, true
+	}
+	return mygo.Rectangle{}, false
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}

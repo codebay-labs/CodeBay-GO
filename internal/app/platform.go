@@ -110,13 +110,7 @@ func (a *App) SetupPlatform() {
 			// it only talks to the daemon's socket, which quitting closes.
 		}
 	})
-	a.win.OnClose(func(e *mygo.CloseEvent) {
-		if platform.quitting {
-			return
-		}
-		e.PreventDefault()
-		a.win.Hide()
-	})
+	closeToHide(a.win, a.win.Hide)
 	mygo.App.OnActivate(func(hasVisible bool) {
 		if !hasVisible {
 			a.showWindow()
@@ -132,6 +126,30 @@ func (a *App) SetupPlatform() {
 	a.installTray()
 	go a.restoreTabs()
 	go a.watchSessions()
+}
+
+// windowCloser is the part of a window that close-to-hide installs itself on,
+// so its rule is tested without a native window.
+type windowCloser interface {
+	OnClose(fn func(e *mygo.CloseEvent)) (off func())
+}
+
+// closeToHide installs close-to-hide on a window: a close while the app runs
+// only puts the window away, but a close during a quit goes through.
+//
+// The second half is not optional. mygo's quit asks every window to close and
+// cancels itself when one vetoes the close, after it has closed the windows
+// before it: the panel that always vetoed left the app alive with its main
+// window gone, and every later quit was canceled the same way, so only Force
+// Quit ended it.
+func closeToHide(win windowCloser, hide func()) {
+	win.OnClose(func(e *mygo.CloseEvent) {
+		if platform.quitting {
+			return
+		}
+		e.PreventDefault()
+		hide()
+	})
 }
 
 // showWindow brings the window back from the tray.

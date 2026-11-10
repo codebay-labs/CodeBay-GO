@@ -107,6 +107,11 @@ func TestEnvironmentDefaultsAndPatch(t *testing.T) {
 	if resumed.Env["FORCE_HYPERLINK"] != "1" || resumed.Env["PI_FORCE_HYPERLINKS"] != "1" {
 		t.Errorf("hyperlink opt-in missing: %v", resumed.Env)
 	}
+	// pi paints its own cursor unless it is told to show the terminal's: the
+	// opt-in is what makes the cursor blink with the shape the settings name.
+	if resumed.Env["PI_HARDWARE_CURSOR"] != "1" {
+		t.Errorf("hardware cursor opt-in missing: %v", resumed.Env)
+	}
 	if resumed.Env["CODEBAY_PROJECT"] != req.Project.Path {
 		t.Errorf("project env %q", resumed.Env["CODEBAY_PROJECT"])
 	}

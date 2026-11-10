@@ -49,11 +49,7 @@ func (a *App) setupSettings() {
 		// flashes through a theme switch for a frame.
 		BackgroundColor: a.settingsBackground(),
 	})
-	win.OnClose(func(e *mygo.CloseEvent) {
-		if platform.quitting {
-			return
-		}
-		e.PreventDefault()
+	closeToHide(win, func() {
 		a.settingsOpen = false
 		a.syncSettingsWindow()
 	})
@@ -223,6 +219,7 @@ func (a *App) settingsWrite(c *ui.Context, patch map[string]any, writeErr *strin
 	a.applyWindowBackground()
 	a.applySettingsBackground()
 	a.applyTerminalTheme()
+	a.applyTerminalCursor()
 	// The Agent window's chord and its on switch live in these values: a change
 	// has to claim or give back the shortcut now, not at the next launch.
 	if _, touched := patch["floating"]; touched {
@@ -280,6 +277,8 @@ func settingsPageIcon(key string) string {
 		return "cpu"
 	case "terminal":
 		return "terminal"
+	case "editor":
+		return "pencil"
 	case "notifications":
 		return "bell"
 	case "ai":
@@ -331,6 +330,8 @@ func (a *App) settingsPageBody(c *ui.Context, writeErr *string) {
 		a.settingsGeneralPage(c, writeErr)
 	case "terminal":
 		a.settingsTerminalPage(c, writeErr)
+	case "editor":
+		a.settingsEditorPage(c, writeErr)
 	case "floating":
 		a.settingsFloatingPage(c, writeErr)
 	case "notifications":

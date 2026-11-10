@@ -45,11 +45,11 @@ func usage() {
   kill <id>                                            SIGTERM, then SIGKILL the group
   rpc <method> [json]                                  send one control-plane request
 
-Common flag: --socket PATH (default: codebayd's socket).
+Common flag: --socket PATH (default: the daemon's socket).
 `)
 }
 
-// spawnSpec is the spawn body codebayd decodes; the client sends what it knows.
+// spawnSpec is the spawn body the daemon decodes; the client sends what it knows.
 type spawnSpec struct {
 	Argv []string `json:"argv"`
 	Env  []string `json:"env"`
@@ -67,7 +67,7 @@ func cmdSpawn(args []string) {
 	rows := fs.Int("rows", 24, "initial rows")
 	cols := fs.Int("cols", 80, "initial cols")
 	agent := fs.String("agent", "", "agent name (default: a plain shell)")
-	sock := fs.String("socket", "", "socket path (default: codebayd's)")
+	sock := fs.String("socket", "", "socket path (default: the daemon's)")
 	_ = fs.Parse(args)
 	if *sh == "" {
 		fail("spawn: --sh is required")
@@ -110,7 +110,7 @@ func cmdSpawn(args []string) {
 
 func cmdList(args []string) {
 	fs := flag.NewFlagSet("list", flag.ExitOnError)
-	sock := fs.String("socket", "", "socket path (default: codebayd's)")
+	sock := fs.String("socket", "", "socket path (default: the daemon's)")
 	_ = fs.Parse(args)
 	c := dial(endpoint(*sock))
 	defer c.Close()
@@ -149,7 +149,7 @@ func cmdList(args []string) {
 
 func cmdAttach(args []string) {
 	fs := flag.NewFlagSet("attach", flag.ExitOnError)
-	sock := fs.String("socket", "", "socket path (default: codebayd's)")
+	sock := fs.String("socket", "", "socket path (default: the daemon's)")
 	cols := fs.Int("cols", 100, "columns to attach at")
 	rows := fs.Int("rows", 30, "rows to attach at")
 	reader := fs.Bool("reader", false, "subscribe to events without a screen")
@@ -162,7 +162,7 @@ func cmdAttach(args []string) {
 
 func cmdKill(args []string) {
 	fs := flag.NewFlagSet("kill", flag.ExitOnError)
-	sock := fs.String("socket", "", "socket path (default: codebayd's)")
+	sock := fs.String("socket", "", "socket path (default: the daemon's)")
 	_ = fs.Parse(args)
 	if fs.NArg() != 1 {
 		fail("kill: need one session id")
@@ -183,7 +183,7 @@ func cmdKill(args []string) {
 // cmdRPC sends one control-plane request and prints the daemon's response.
 func cmdRPC(args []string) {
 	fs := flag.NewFlagSet("rpc", flag.ExitOnError)
-	sock := fs.String("socket", "", "socket path (default: codebayd's)")
+	sock := fs.String("socket", "", "socket path (default: the daemon's)")
 	_ = fs.Parse(args)
 	if fs.NArg() < 1 {
 		fail("rpc: need a method")
@@ -293,7 +293,7 @@ func doneOn(types ...ipc.Type) func(ipc.Type) bool {
 func dial(sock string) *ipc.Client {
 	c, err := ipc.Dial(sock)
 	if err != nil {
-		fail("cannot reach codebayd at %s: %v", sock, err)
+		fail("cannot reach the daemon at %s: %v", sock, err)
 	}
 	return c
 }

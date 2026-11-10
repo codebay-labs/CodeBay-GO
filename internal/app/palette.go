@@ -400,6 +400,9 @@ func (a *App) closePalette() {
 	a.paletteOpen = false
 	a.paletteQuery = ""
 	a.paletteIndex = 0
+	// The palette's field held the keyboard: the terminal takes it back, so
+	// typing keeps going to the session once the palette is away.
+	a.focusedTerm = nil
 
 	st := a.uiSt()
 	st.mu.Lock()

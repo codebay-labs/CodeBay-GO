@@ -24,7 +24,7 @@
 | 阅读布局 | 左 300pt 列表 + 右内容、dock 让位、退出回会话、文件/补丁共用 | §17，`3c5293d` |
 | 文件列表 | 搜索框（填充 pill）、目录折叠、当前文件选中、内容搜索 + 命中放大镜 + 定位到行 | §18 §23 §24，`797b6d9` `70e6326` `8c8a410`，`TestFileSearchMatchesContent` `TestFirstMatchLine` |
 | 命令面板 | 宽 680 / 搜索行 52 / 结果区 424 / 行 34 / 分组 30 / 圆角 12、无页脚 | §15，`cb66df3` |
-| 设置窗口 | 独立窗口 720×640、侧栏 160、8 页顺序、卡片与行、分隔线、值控件、`SettingsGround`/`SettingsSide` 深色 | §2 §9 §22，`75328bb` `37642e9` `1d8f3f1` |
+| 设置窗口 | 独立窗口 720×640、侧栏 160、9 页顺序（含 Go 独有「编辑器」页）、卡片与行、分隔线、值控件、`SettingsGround`/`SettingsSide` 深色 | §2 §9 §22，`75328bb` `37642e9` `1d8f3f1` |
 | 设置 · AI 页 | 服务器/模型/密钥/温度/上限、测试连接 + 发一次、「用于」区块、三段页脚 | §22 |
 | 设置 · Agents 页 | 页头 + 搜索 + 状态筛选 + 添加 Agent、单卡分行、行内显示 `vX.Y.Z · 路径` | §19 §25，`6554ed8` `44321ba`，`TestParseVersion` |
 | 设置 · 悬浮窗页 | 行顺序（启用/快捷键/退出方式/毛玻璃/窗口暗度/终端不透明度）、用词、页脚 | §22 |
@@ -84,7 +84,7 @@
 |---|---|---|
 | 独立窗口 | 由 `ui.Modal` 弹层改为独立窗口，固定 720×640，隐藏标题栏文字；`settingsOpen` 驱动显示/隐藏；关闭按钮只隐藏窗口 | `settings_view.go` `setupSettings` / `syncSettingsWindow` |
 | 窗口内快捷键 | ⌘, 与 Escape 关闭设置窗口 | `settings_view.go` `settingsWindowView` |
-| 页面顺序 | 通用、Agents、终端、悬浮窗、通知、AI、项目、高级（与 Swift 一致） | `settings_state.go` `settingsPages` |
+| 页面顺序 | 通用、Agents、终端、悬浮窗、通知、AI、项目、高级（与 Swift 一致）；Go 在「终端」后另加一页 Go 独有「编辑器」，用于文件阅读器排版（Swift 无此页） | `settings_state.go` `settingsPages` |
 | 外观并入通用 | 「外观」成为通用页第一行，原独立「外观」页已删除 | `settings_pages.go` |
 | 自动扫描移位 | 「自动扫描会话」从通用移到「项目」页，并新增「自动索引新项目」「默认项目目录」「忽略规则」 | `settings_pages.go` `settingsProjectsPage` |
 | 高级页 | 取代原「关于」页：日志级别、数据目录覆盖、重建索引，以及版本/数据目录/设置文件三项信息 | `settings_pages.go` `settingsAdvancedPage` |
@@ -1659,3 +1659,183 @@ Collapsed ──click──▶ Expanded ──drag bar──▶ Dragging ──r
 - 位置按卡片矩形记忆（展开后的位置），胶囊半嵌屏幕时回溯到对应卡片再写入，因此下次展开落在同一处。
 - 旧版残留的 `floating.hotkey`（对象）与 schema 冲突会让加载器判定文件损坏，所以新键改为字符串 `summonShortcut`，旧键原样保留不动。
 
+
+## 66. 悬浮窗胶囊只留 Agent 图标（本轮，用户反馈）
+
+用户贴出旧胶囊的截图（「● Clau… ⏵⏵ bypass… ‹」）说：不要显示那么多内容，只显示一个
+Agent 对应的图标，小胶囊形态。折叠态据此重做：
+
+- **内容**：胶囊上只画当前 Agent 的品牌图标（`AgentMark`，与标签栏、最近会话、Agent 选择器
+  同一套 SVG），不再画名称、状态文字和展开箭头，也不再在悬停时把状态换成最新一条输出。
+  名称与状态仍写进可访问性 `Label` 和原生 Tooltip：读屏与悬停提示还能拿到，但不占胶囊的版面。
+- **尺寸**：由原来按文字伸长的宽条（上限 320×44）改成固定的小胶囊 60×36，圆角 18（高度一半）。
+  常量集中在 `floating_geometry.go`：`floatingCapsuleWidth / Height / Corner / Mark`；
+  `capsuleWidth(name, status)` 连同按字宽估算的 `textEstimate`、`isWide` 一并删除，宽度不再随文字变化。
+- **状态**：改由胶囊底板表达。待确认（`reminderPulse`）= 红色描边 + 极淡红底；已完成
+  （`reminderTint`）= Agent 自己的浅色底板；其余是玻璃底 + 细描边，指针悬停时底色略深。
+  原来的色点、状态文字、红色文字等绘制代码与 `statusColor` / `reminderColor` / `reminderOutline` 删除。
+- **吸附位置**：胶囊不再半嵌在屏幕外。半嵌时 60 宽的胶囊只剩 30 宽，图标会被切掉一半；
+  现在完整落在工作区内、贴住吸附边（`capsuleRect`）。`capsuleRect`、收起/展开、拖拽落点的
+  单测期望值同步更新（原先断言「半嵌」的 `capsule_shape`、`geometry`、`expand` 测试改为断言贴边且在屏内）。
+- **交互不变**：整颗胶囊仍是拖拽把手，按下不移动即展开卡片；光标与悬停底色仍是可点的提示。
+- **删除**：`floating_preview.go` 与其单测（`previewLine` / `stripANSI`）——胶囊不再预览输出行，
+  这段代码没有别的调用方。`floating.dragBarWidth` 这个只写不读的字段一并删掉。
+
+截图：`/tmp/codebay-go-floating-capsule-claude.png`（Claude，常规态，测试产出）、
+`/tmp/codebay-go-floating-capsule-waiting.png`（DeepSeek，待确认，测试产出）、
+`/tmp/codebay-go-floating-capsule.png` 与 `-dark.png`（`make render` 产出；渲染器里的悬浮窗
+只有纯终端会话，所以胶囊上画的是终端图标）。
+
+## 67. 退出确认：按钮顺序与文案（本轮，用户反馈）
+
+用户贴出退出确认框的截图，说「按钮顺序很奇怪，而且内容太长」，并给出想要的顺序：
+
+1. 取消　2. 后台运行　3. 退出
+
+- **顺序**：`quitAlert.buttons` 现在是「取消 / 后台运行（有 daemon 时）/ 退出」。原来的顺序是
+  「全部结束并退出 / 保留会话并退出 / 取消」，把最危险的一项放在最上面、取消放在最后。
+- **文案**：原来标题「还有会话在运行」+ 正文「N 个会话正在运行。退出会结束它们。」都在说同一件事。
+  现在只剩一行「N 个会话正在运行」，标题改成「退出 CodeBay」（macOS 上正文即粗体那一行，标题不进弹窗）。
+  具体后果交给按钮本身表达：「后台运行」保留会话、「退出」结束会话。
+- **默认按钮（回车）**：取第一个「离开」的按钮——有 daemon 时是「后台运行」，没有时是「退出」。
+  取消永远是第 1 个但不是默认：历史反馈里「默认取消 + 回车」让用户觉得「点了退出没反应」，所以回车必须
+  真的退出；同时把回车放在「后台运行」上，误按回车也不会结束正在跑的会话。
+- **破坏性按钮**：只有「退出」标为 destructive（macOS 上标红），且只在有 daemon 时可选；无 daemon 时
+  只有「取消 / 退出」两项。macOS 可能让回车不触发破坏性按钮，所以默认从不指向「退出」。
+- **可测**：布局抽成 `quitAlert` 结构与 `quitAlertFor(keep, live)`，`TestQuitAlertLayout`、
+  `TestQuitAlertChoice`、`TestQuitAlertTextIsShort` 覆盖按钮顺序、默认、破坏性、选择结果与文案长度。
+
+## 68. 悬浮窗去掉吸附（本轮，用户反馈）
+
+用户说「吸附的效果去掉，不喜欢吸附的这个效果」。折叠胶囊不再贴屏幕边、拖拽也不在四边附近自动
+吸附，改成完全自由浮动：
+
+- **拖拽**：胶囊跟着指针走，松开就停在原地（只夹在工作区内，不会拖出屏幕）；不再判断最近边、
+  不再吸附。拖拽时的边缘高亮/描边反馈一并删除——它提示的正是「松开后会吸附到哪」。
+- **收起/展开**：卡片收起成胶囊时在原地缩小（胶囊居中于卡片），展开再把卡片放回胶囊的位置；
+  胶囊不再跳到最近的屏幕边。
+- **删除的代码**：`floatingEdge` 类型与四边常量、`snapCandidate`、`snapEdgeFor`、`snapTarget`、
+  `nearestEdge`、`snapHighlight`、`floatingSnapThreshold`、`floatingCapsuleCorners`；
+  `capsuleRect` 化简为「以给定点居中 + 夹在工作区内」；`floatingState.edge`、`floatingSettings.edge`
+  字段与 `persistFloating` 里的 `edge` 键删除；设置页「当前状态」不再显示「贴在屏幕边缘 · 右侧」，
+  「重置位置」只忘掉屏幕位置。`phaseSnapped` 更名为 `phaseSettled`（现在只表示「拖拽落下后」）。
+- **兼容**：settings.json 里遗留的 `floating.edge` 不再读取，schema 里也已移除——加载器对未知键
+  「原样保留、不报错」，所以带旧键的文件照常启动，只是那个键不再有用。
+- **单测**：吸附判定、贴边落点、胶囊四角形状等测试随代码删除（`floating_snap_test.go`、
+  `floating_capsule_shape_test.go`）；几何测试改为断言「居中 + 夹在工作区内」与「收起/展开互为逆操作」。
+
+## 69. 退出确认改成自绘卡片（本轮，用户设计稿）
+
+用户给了完整的 macOS 风格设计稿（宽 440pt、圆角 22、左侧 48pt 圆形心跳图标、标题 17pt 半粗、
+说明 13pt 次级灰、复选框、44pt 按钮行），要求按稿重做退出弹窗。原来的 `mygo.Dialog.Message`
+（系统 NSAlert）无法满足，改成用 `ui` 自绘的独立小窗口：
+
+- **窗口**：frameless + transparent + 固定尺寸（卡片 440×236 加四周 48pt 的阴影留白，窗口
+  536×332），系统阴影关掉、由卡片自己 `Shadow` 绘制；打开时居中在主窗口上（主窗口隐藏时
+  居中在屏幕工作区），`mygo.App.Focus()` + `win.Focus()` 取键盘。
+- **卡片内容**（`quit_dialog.go`）：左侧 48pt 圆（浅蓝底 #E8F1FF + 蓝色心跳折线，深色改用
+  #12305C / #6FB0FF）；右侧标题「N 个会话仍在运行」17pt 半粗，说明 13pt（单复数、有无 daemon
+  各一版文案）；复选框「记住我的选择，下次不再询问」；按钮行：最左「退出」红字红描边透明底
+  （不加粗）、右侧「取消」白底灰描边带 `esc` 键帽、最右「后台运行」实心 #0061E0 白字带 `⏎`
+  键帽，为默认按钮。没有 daemon 时不给「后台运行」，只剩「退出 / 取消」。
+- **键盘**：Return = 默认按钮（有 daemon 时后台运行，没有时退出）；Esc = 取消；Tab / ⇧Tab 在
+  复选框与三个按钮间移动焦点，Space 触发聚焦控件。聚焦环用 `FocusVisible()` 判断，只在键盘
+  导航时画，鼠标点击不出现。
+- **对比度**：正文、标题、破坏性文字、主按钮文字在两种外观下都 ≥ 4.5:1，由
+  `TestQuitDialogContrast` 用 WCAG 公式守住；破坏性按钮的描边单独断言「看得见」，
+  避免看起来像禁用态。
+- **英文**：标题按单复数分「%d session still running / %d sessions still running」，按钮用短词
+  （Quit / Cancel / Leave Running）：卡片宽度固定 440，长标签会把按钮行顶出卡片（第一版
+  「Keep in Background」就是这样溢出的）。
+- **透明背景**：native UI 的根节点默认画主题背景色，而窗口比卡片大一圈（阴影留白），于是卡片外
+  会露出一块矩形底色（用户截图里深色那片）。视图把主题的 `Background` 换成 `ui.Transparent`，
+  根节点不再填充，窗口只显示卡片和它自己的阴影；`quit_test` 断言窗口四角像素 alpha 为 0。
+  `make render` 的截图由 `quitFrame` 自己铺一块桌面灰，否则 PNG 只有透明底、看不出弹窗样子。
+- **记住选择**：勾选后按下的答案写进 settings.json 的 `quit` 组（`asks: false` +
+  `choice: "background"|"end"`），下次退出直接按记住的方式走、不再弹窗；设置页「通用」里
+  新增「退出前确认」开关可重新打开询问。旧文件没有 `quit` 组时默认「询问」。
+- **删除**：`quitAlert` / `quitAlertFor` / `quitAlertChoice` 与原生 `Dialog.Message` 调用，
+  以及只测按钮索引的旧测试；新的 `quit_test.go` 覆盖渲染、Return/Esc、Tab+Space、无 daemon
+  分支、记住选择的持久化、对比度。
+- **截图**：`make render` 现在输出 `/tmp/codebay-go-quit-dialog.png` 与
+  `/tmp/codebay-go-quit-dialog-dark.png`（`cmd/render` 的 `quitFrames`）。
+
+## 70. 终端光标不会闪动（本轮，用户反馈）
+
+用户说「发现了一个问题，终端渲染的光标不会闪动」。查下来是三件事叠在一起，都不是插件业务问题，
+而是「谁给终端焦点、光标样式从哪来」：
+
+- **终端从来没有焦点，光标按设计不闪**：插件的 `view.build` 只在 `v.focused` 时每 600ms 安排一帧
+  闪烁（`c.After`），没聚焦就画成非聚焦光标（方块为空心、竖线不闪）。Swift 版每个终端面都会主动
+  「抢」焦点：`TerminalHostView.makeNSView`（会话开始或切换标签时重建）调 `viewModel.focus()`，
+  `TerminalAreaView` / `FloatingTerminalPane` 在 `isLive` 时 `terminal.focus()`，注释写得很直白：
+  「a terminal needing a click before it accepts typing is the one thing a terminal panel must not do」。
+  GO 版一直是「点一下才聚焦」，于是主窗口、悬浮窗里的光标都停着，改之前打字也必须先点一下终端。
+- **pi 自己画假光标**：pi 的 TUI 默认把光标位置写成一个反色空格（`\x1b[7m` 包住），再用
+  `\x1b[?25l` 把真光标藏起来（`resolveFakeCursors`），反色格子当然不会闪；它有一个文档化开关
+  `PI_HARDWARE_CURSOR=1`（也写进它自己的 settings：`showHardwareCursor`），打开后就用真光标。
+  它不是终端能画的，所以必须由启动环境告诉它。
+- **设置不热应用，而且映射错一半**：`terminalOptions()` 只在 `terminal.New` 时读，设置页把「光标」
+  从方块改到闪烁竖线，已开的终端不变（要新开标签或重启）；另外 `bar` / `underline`（应当不闪）也
+  落到了会闪的分支，和设置页文案正好相反。
+
+改动：
+
+- **焦点跟随会话**：`App.focusedTerm` 与 `floating.focusedTerm` 记住「已把键盘交给哪个终端」。
+  主窗口在会话出现/切换标签/从阅读器返回时对终端调用 `Focus()`，悬浮窗卡片展开或切换会话时同样；
+  之后不再每帧抢焦点（用户点去别处、点悬浮窗输入框都不会被拽回来）。等价于 Swift 版
+  「makeNSView 时 focus、updateNSView 不 focus」的规则。命令面板与终端搜索栏关闭时把「已交付
+  的终端」清空，下一帧焦点回到终端——否则键盘停在一个已经消失的输入框上，打字没有反应。
+- **热应用光标设置**：插件新增 `Terminal.SetCursor(style, blink)`（改 options 里的默认光标并重绘，
+  程序自己用 DECSCUSR 选的光标仍归程序）；app 新增 `applyTerminalCursor()`，在 `settingsWrite`
+  里和主题一起发给所有已开终端。
+- **映射修正**：`terminalCursorStyle(name)` 统一表：`block/bar/underline` 不闪，`blinkBlock/
+  blinkBar/blinkUnderline` 闪，缺省/未知按 `blinkBlock`。
+- **pi 用真光标**：`buildEnvironment` 增加 `PI_HARDWARE_CURSOR=1`，和既有的 `FORCE_HYPERLINK`、
+  `PI_FORCE_HYPERLINKS` 一样是「终端支持的文档化开关」，不冒充别的终端。已由 daemon 启动的
+  pi 会话沿用启动时的环境，重启会话后生效。
+
+验证：
+
+- `internal/app`: `TestSessionTakesTheKeyboard`（主窗口）、`TestFloatingCardTakesTheKeyboard`
+  （悬浮窗）用一个记录写出的管道终端断言「不点终端，按键也真的到达程序」；
+  `TestTerminalCursorStyle`、`TestApplyTerminalCursor`（改设置后光标由方块变细竖线）。
+- `third_party/mygo/plugins/terminal`: `TestFocusedCursorBlinkBuildsFrames`（聚焦闪、不聚焦/不闪的
+  光标不排帧）、`TestSetCursorChangesTheOpenTerminal`（运行中换形状/闪烁立刻生效）。
+- 实机探针：用隔离 HOME 起 pi 并加 `PI_HARDWARE_CURSOR=1`，插件画出的光标是一块 2×17px 的竖线，
+  两帧相差的像素正好落在这块上（会闪），pi 界面本身没有出现标记字符。
+- `make render`：`/tmp/codebay-go-tab.png` 里 shell 标签的终端光标画出来了（渲染器里终端现在也有焦点）。
+
+## 71. 侧边栏同一会话出现两条（本轮，用户反馈）
+
+用户恢复一条历史会话后，侧栏同时出现「π - 你好问候　运行中」（绿点）和「你好问候　39分钟前」两条，
+并问：为什么不在原记录上显示？一个会话不该被恢复多次。
+
+- **根因一：运行和历史的列表互不相识。** 侧栏先画「正在运行的 tab」再画「索引里的历史会话」，同一
+  条对话自然各出现一次；tab 的标题来自终端标题、历史行来自索引，看起来还像两条不同的记录。
+- **根因二：恢复不看是否已经在跑。** 点历史行直接 `launch.Resume` + 新开 tab，没有先看这条对话是不是
+  已经 live 在某个 tab 里——同一条对话会起第二个 agent。Swift 版在这里有明确规则（`resume` 里先
+  `tabRunning(session)`，注释是「one transcript never has two agents」），GO 版漏了。
+- **根因三（顺带）：** 侧栏的运行列表把 Agent 悬浮窗的会话也算了进来，点它会把主窗口切到一个它自己的
+  tab 条并不持有、且属于面板的 tab。
+
+改动：
+
+- **一行一个会话**：新增 `planRailSessions`，把运行中的 tab 并进历史行——会话在历史里显示时只有一行，
+  行尾是绿点 +「运行中」，点击回到那个 tab；历史还没扫到的新会话（`SessionID` 为空）、或被折叠挡住
+  的历史（超过 12 条）仍保留独立的运行行，运行中的东西不会从侧栏消失。
+- **不重复恢复**：`openSession` 先查 `runningTabForSession`（同项目、主窗口、未退出），命中就切过去，
+  不再 `launch.Resume`；命令面板、最近会话、侧栏都走这一个入口。
+- **只算主窗口**：`liveTabs` 过滤 `tabOnSurface(tab, "main")`，面板的会话由面板自己显示（它们本来就是
+  面板里新开的会话，不落 `terminal-tabs.json`）。
+- **选中态**：正在跑的那一行（合并后的历史行或独立的运行行）用项目行同款选中底色。
+- **删掉死代码**：`projectRow` / `sessionRows` 没有任何调用方（`groupRow` / `groupSessions` 早就是唯一
+  的绘制路径），合并逻辑只留在 `groupSessions` 一处；运行行的「归档会话」菜单项不再对运行中的行提供。
+
+验证：
+
+- `TestPlanRailSessionsMergesRunningIntoHistory`：合并、折叠（被 limit 挡住的运行会话仍单独成行）、
+  新会话（无 SessionID）单独成行。
+- `TestResumeRunningSessionActivatesItsTab`：恢复一条已在跑的对话只切 tab，不新开、不二次启动。
+- `TestRailDrawsRunningSessionOnce`：直接渲染侧栏——历史标题只出现一次、没有多余的独立运行行、
+  「运行中」只出现一次；另有一条无索引记录的新会话仍画出自己的运行行。

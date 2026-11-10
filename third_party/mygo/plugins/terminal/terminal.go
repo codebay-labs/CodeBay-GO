@@ -1010,6 +1010,22 @@ func (t *Terminal) SetTheme(theme, dark *Theme) {
 	t.redraw()
 }
 
+// SetCursor changes the shape of the cursor and whether it blinks, as
+// Options.Cursor and NoBlink set them when the terminal was made: a setting
+// the user changes applies to the terminals already open, not only to the ones
+// opened after it. A program that chose a cursor of its own (DECSCUSR) keeps
+// it, as it does over the options.
+func (t *Terminal) SetCursor(style CursorStyle, blink bool) {
+	t.mu.Lock()
+	t.opts.Cursor, t.opts.NoBlink = style, !blink
+	term := t.term
+	if term != nil {
+		term.SetDefaultCursor(vtCursor(style), blink)
+	}
+	t.mu.Unlock()
+	t.redraw()
+}
+
 // Size returns the size of the screen in cells.
 func (t *Terminal) Size() (cols, rows int) {
 	t.mu.Lock()

@@ -36,12 +36,25 @@ func (a *App) terminalView(c *ui.Context) {
 	ui.Column(c).Fill().Children(func() {
 		a.closeConfirm(c)
 		if a.readingActive() {
+			// The terminal is away while the reader shows: back from the
+			// reader, the focus lands in it again, as it does in a window that
+			// rebuilds its terminal surface.
+			a.focusedTerm = nil
 			return
 		}
 		a.tabStrip(c)
 		// The strip and the surface are one card: the Swift column draws no rule between them.
 		tab := a.runs.Get(a.activeTab)
+		if tab != nil && tab.IsWeb() {
+			// An embedded DSH session draws its own view; the strip above
+			// is the app's, so the tab still closes and switches here.
+			a.focusedTerm = nil
+			a.webTabView(c, tab)
+			a.terminalFooter(c, tab)
+			return
+		}
 		if tab == nil || tab.Term() == nil {
+			a.focusedTerm = nil
 			a.emptyState(c)
 			a.terminalFooter(c, nil)
 			return
@@ -51,7 +64,18 @@ func (a *App) terminalView(c *ui.Context) {
 			a.findBar(c, tab)
 		}
 		ui.Column(c).Grow(1).MinHeight(0).Padding(6, 14, 8, 14).Children(func() {
-			terminal.View(c, tab.Term()).Fill()
+			view := terminal.View(c, tab.Term()).Fill()
+			// Focus follows the session, as the Swift client's terminal does: a
+			// terminal that needs a click before it takes a keystroke is the one
+			// thing a terminal must not do, and the cursor of one without the
+			// focus holds still. A new or restored session and a tab switch
+			// bring a different terminal, which takes the keyboard; the user's
+			// clicks elsewhere are left alone, as a later frame finds the same
+			// terminal here.
+			if a.focusedTerm != tab.Term() {
+				view.Focus()
+				a.focusedTerm = tab.Term()
+			}
 		})
 		if exited && !ignoredFailures[tab.ID] {
 			message := t("进程已退出", "Process exited")
@@ -115,6 +139,9 @@ func (a *App) closeFind(tab *Tab) {
 	a.findOpen = false
 	a.findQuery = ""
 	a.findStatus = ""
+	// The bar's field held the keyboard; the terminal takes it back, as it does
+	// when a new session arrives.
+	a.focusedTerm = nil
 }
 
 // terminalFooter is the card's status line: where the session runs, and on the
@@ -200,6 +227,16 @@ func (a *App) tabStrip(c *ui.Context) {
 	})
 }
 
+// tabMarkKind is the agent whose mark a tab wears: a session, embedded or not,
+// wears the agent it runs, while a blank page wears the agent its composer
+// would start.
+func (a *App) tabMarkKind(tab *Tab) string {
+	if tab.IsWeb() || tab.Term() != nil {
+		return tab.AgentKind
+	}
+	return a.draftAgentKind()
+}
+
 func (a *App) tabItem(c *ui.Context, tab *Tab) {
 	p := a.palette
 	active := tab.ID == a.activeTab
@@ -216,16 +253,15 @@ func (a *App) tabItem(c *ui.Context, tab *Tab) {
 		row.Background(p.Hover)
 	}
 	row.Children(func() {
-		switch {
-		case tab.NeedsAttention():
+		if tab.NeedsAttention() {
 			ui.Box(c).Width(6).Height(6).Radius(3).Background(p.Amber)
-		case tab.Term() == nil:
-			kind := a.draftAgentKind()
+		} else {
+			kind := a.tabMarkKind(tab)
 			AgentMark(c, kind, 12, agentColor(p, agentsession.AgentKind(kind)))
-		default:
-			AgentMark(c, tab.AgentKind, 12, agentColor(p, agentsession.AgentKind(tab.AgentKind)))
 		}
-		ui.Text(c, title).FontSize(12).TextColor(p.Ink).Grow(1).Ellipsis("…")
+		// A tab is one row tall, so a long title is cut, not wrapped; hovering
+		// shows the whole of it.
+		ui.Text(c, title).FontSize(12).TextColor(p.Ink).Grow(1).SingleLine().Ellipsis("…").Tooltip(title)
 		if active || row.Hovered() {
 			close := ui.Row(c).Width(16).Height(16).Radius(4).Shrink(0).Label(t("关闭标签", "Close tab"))
 			if close.Hovered() {

@@ -8,11 +8,23 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
 
 	"github.com/codebay-labs/codebay-go/internal/attention"
 
 	"github.com/codebay-labs/codebay-go/internal/launch"
+)
+
+// TabKind tells what a tab shows: a program running in a terminal, or an
+// embedded DSH session in a web view.
+type TabKind int
+
+const (
+	// tabKindTerminal is a program in the terminal, the app's default tab.
+	tabKindTerminal TabKind = iota
+	// tabKindWeb is a DSH session shown by an embedded web view.
+	tabKindWeb
 )
 
 // Tab is one running terminal session shown in the strip.
@@ -27,6 +39,14 @@ type Tab struct {
 	Prompt        string
 	StartedAt     time.Time
 
+	// kind is what the tab shows; URL and the web fields belong to an
+	// embedded session, which has no terminal and no daemon.
+	kind       TabKind
+	URL        string
+	webView    *mygo.WebView
+	webLoading bool
+	webErr     string
+
 	term     *terminal.Terminal
 	exited   bool
 	exitCode int
@@ -38,8 +58,8 @@ type Tab struct {
 	// Surface is the window that opened the tab; every strip draws the tabs
 	// of its own surface.
 	Surface string
-	// daemon and daemonID are the session's life in codebayd, when a daemon
-	// owns it: closing the tab kills through them, quitting just detaches.
+	// daemon and daemonID are the session's life in the daemon that owns it:
+	// closing the tab kills through them, quitting just detaches.
 	daemon   *daemonConn
 	daemonID string
 	// spec, shell and lastTitleAt are what Restart relaunches with, and how
@@ -62,6 +82,10 @@ func (t *Tab) Exited() (bool, int) { return t.exited, t.exitCode }
 
 // Term is the terminal a view shows.
 func (t *Tab) Term() *terminal.Terminal { return t.term }
+
+// IsWeb reports whether the tab shows an embedded web view instead of a
+// program in the terminal.
+func (t *Tab) IsWeb() bool { return t.kind == tabKindWeb }
 
 // Sessions owns the running terminals. Every mutation reaches the app through
 // update, which runs on the main thread.
@@ -87,7 +111,7 @@ func (s *Sessions) daemonFor() *daemonTransport {
 	return s.daemon
 }
 
-// DaemonID is the tab's session in codebayd, empty when the program is local.
+// DaemonID is the tab's session in the daemon, empty when the program is local.
 func (t *Tab) DaemonID() string { return t.daemonID }
 
 // NewSessions builds the registry. update schedules work on the main thread;
@@ -197,6 +221,29 @@ func (s *Sessions) AddBlank(projectID, workspacePath, title string) *Tab {
 		WorkspacePath: workspacePath,
 		Title:         title,
 		StartedAt:     time.Now(),
+		Surface:       "main",
+	}
+	s.tabs = append(s.tabs, tab)
+	return tab
+}
+
+// OpenWeb opens a tab that shows an embedded DSH session in a web view. The
+// view itself is made by the app once the embed host is ready, so the tab
+// mounts with a loading state first.
+func (s *Sessions) OpenWeb(projectID, workspacePath, sessionID, title string) *Tab {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.next++
+	tab := &Tab{
+		ID:            fmt.Sprintf("tab-%d", s.next),
+		ProjectID:     projectID,
+		WorkspacePath: workspacePath,
+		AgentKind:     string(launch.DeepSeek),
+		AgentName:     "DeepSeek",
+		SessionID:     sessionID,
+		Title:         title,
+		StartedAt:     time.Now(),
+		kind:          tabKindWeb,
 		Surface:       "main",
 	}
 	s.tabs = append(s.tabs, tab)
@@ -318,6 +365,9 @@ func (s *Sessions) Close(id string) {
 	}
 	if tab.term != nil {
 		tab.term.Close()
+	}
+	if tab.webView != nil {
+		tab.webView.Destroy()
 	}
 	s.remove(id)
 }

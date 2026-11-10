@@ -1,0 +1,3 @@
+- insert:
+    - id: codebay-embed
+      name: "@codebay/dsh-embed"

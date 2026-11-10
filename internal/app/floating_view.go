@@ -7,6 +7,8 @@ import (
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
+
+	"github.com/codebay-labs/codebay-go/internal/agentsession"
 )
 
 // floatingLook is the panel's own colours: the main window's palette supplies
@@ -31,8 +33,6 @@ type floatingLook struct {
 	ink      ui.Color
 	danger   ui.Color
 	folder   *ui.SVG
-	// message is the bubble a session's prompt wears.
-	message ui.Color
 }
 
 // floatingLookFor builds the panel's look from an agent's accent.
@@ -58,14 +58,12 @@ func floatingLookFor(p Palette, dark bool, accent int) floatingLook {
 		look.shadow = hexa(0x000000, 0.55)
 		look.tintFill = mixColor(look.glass, accentColor, 0.22)
 		look.tintInk = mixColor(accentColor, ui.RGB(0xFF, 0xFF, 0xFF), 0.45)
-		look.message = hex(0x2C2C2E)
 	} else {
 		look.glass = hexa(0xFFFFFF, 0.88)
 		look.hairline = hexa(0xFFFFFF, 0.95)
 		look.shadow = hexa(0x14141E, 0.22)
 		look.tintFill = tintFillForAccent(accent)
 		look.tintInk = tintInkForAccent(accent)
-		look.message = hex(0xF0F0F2)
 	}
 	look.folder = Chrome("folder")
 	return look
@@ -121,6 +119,9 @@ func (a *App) floatingView(c *ui.Context) {
 	if m := buildFloatingModel(a.floatingTabs(), f.model.currentAgentKind(), f.model.tabID); len(m.agents) > 0 || f.model.empty() {
 		f.model = m
 	}
+	// The model can gain its session after the bar was placed: the width
+	// follows the text from here, so the name and the status are never cut.
+	a.fitFloatingCapsule()
 	a.floatingCardHost(c)
 }
 
@@ -179,7 +180,7 @@ func (a *App) floatingCardBody(c *ui.Context, look floatingLook, m floatingModel
 	dragBar.Cursor(ui.CursorPointer)
 	dragBar.Label(t("拖动悬浮窗", "Drag the floating window"))
 
-	agent, tab, hasAgent := m.current()
+	_, tab, hasAgent := m.current()
 	if !hasAgent && tab == nil {
 		// No session at all: the empty state carries everything, and a strip of
 		// an agent that is not there would only be a dot and a plus.
@@ -198,67 +199,13 @@ func (a *App) floatingCardBody(c *ui.Context, look floatingLook, m floatingModel
 		a.floatingTopButton(c, look, "close", t("关闭", "Close"), false, a.hideFloating)
 	})
 
-	// The agent strip: arrows either side of the name and its page dots.
-	strip := ui.Row(c).FillWidth().Padding(0, 16, 4, 16).Gap(6).AlignItems(ui.Center)
-	strip.Children(func() {
-		arrowColor := p.Chip
-		if m.agent > 0 {
-			if ui.Row(c).Width(30).Height(30).Radius(15).Background(arrowColor).Center().Label(t("上一个 Agent", "Previous agent")).Children(func() {
-				if svg := Chrome("chevron-left"); svg != nil {
-					ui.Icon(c, svg).Size(14, 14).TextColor(look.dim)
-				}
-			}).Clicked() {
-				a.selectPrevAgent()
-			}
-		} else {
-			ui.Spacer(c).Width(30)
-		}
-		// The name alone: no page dots and no "1/3" counter. The arrows on either
-		// side are what the strip shows, and the session is named by the bubble
-		// under it, so a row of chrome there was noise over the conversation.
-		row := ui.Row(c).Grow(1).Gap(7).AlignItems(ui.Center).Justify(ui.Center)
-		row.Children(func() {
-			nameColor := look.ink
-			if hasAgent {
-				nameColor = look.tintInk
-			}
-			ui.Box(c).Width(8).Height(8).Radius(4).Background(look.tint).Shrink(0)
-			ui.Text(c, agent.Name).FontSize(13.5).Bold().TextColor(nameColor).MaxLines(1).Ellipsis("…").Shrink(1)
-			if !hasAgent {
-				// No session yet: the panel starts one itself, on its own surface.
-				add := ui.Row(c).Width(22).Height(22).Radius(11).Background(look.chip).
-					Center().Shrink(0).Label(t("新建 Agent 会话", "New agent session"))
-				add.Cursor(ui.CursorPointer)
-				add.Children(func() {
-					if svg := Chrome("plus"); svg != nil {
-						ui.Icon(c, svg).Size(11, 11).TextColor(look.dim)
-					}
-				})
-				if add.Clicked() {
-					a.startFloatingSession(a.draftAgentKind())
-				}
-			}
-		})
-		if m.agent < len(m.agents)-1 {
-			if ui.Row(c).Width(30).Height(30).Radius(15).Background(arrowColor).Center().Label(t("下一个 Agent", "Next agent")).Children(func() {
-				if svg := Chrome("chevron-right"); svg != nil {
-					ui.Icon(c, svg).Size(14, 14).TextColor(look.dim)
-				}
-			}).Clicked() {
-				a.selectNextAgent()
-			}
-		} else {
-			ui.Spacer(c).Width(30)
-		}
-	})
-
-	// Session tabs, one column of them: the design lists sessions above the
-	// conversation, and ⌘↑/⌘↓ walk the same list.
-	a.floatingPrompts(c, look, m)
+	// The conversation takes the rest of the card. The session and the agent
+	// name themselves in the terminal and in the composer's placeholder, so the
+	// card carries no strip of titles above the conversation and no footer of
+	// chords under it.
 	a.floatingTranscript(c, look, tab)
 	a.floatingComposer(c, look, m, tab)
 	a.floatingStatusRow(c, look, tab)
-	a.floatingKeyHints(c, look)
 }
 
 // floatingEmptyCard is the open panel with no session: the card's own face is
@@ -278,7 +225,6 @@ func (a *App) floatingEmptyCard(c *ui.Context, look floatingLook) {
 	ui.Column(c).Grow(1).FillWidth().Children(func() {
 		a.floatingEmptyState(c, look)
 	})
-	a.floatingKeyHints(c, look)
 }
 
 // floatingProjectChip is the project and branch pill under the drag bar.
@@ -337,49 +283,6 @@ func (a *App) floatingTopButton(c *ui.Context, look floatingLook, icon, label st
 // agent in front, as dots. The list itself is not drawn — the header already
 // names the session, and a column of rows pushed the conversation off the card.
 
-// statusColor is the dot a session's state wears.
-func statusColor(look floatingLook, status sessionStatus) ui.Color {
-	switch status {
-	case statusRunning:
-		return look.tint
-	case statusWaiting:
-		return look.danger
-	case statusFinished:
-		return look.p.Green
-	case statusExited:
-		return look.dim
-	}
-	return mixColor(look.dim, look.glass, 0.45)
-}
-
-// floatingPrompts shows the prompt the session started with, as the design's
-// grey bubble above the conversation.
-func (a *App) floatingPrompts(c *ui.Context, look floatingLook, m floatingModel) {
-	tab := m.currentTab()
-	if tab == nil {
-		return
-	}
-	// A tab remembers what it was opened with; the terminal itself is the
-	// conversation below.
-	prompt := strings.TrimSpace(tab.Prompt)
-	if prompt == "" {
-		prompt = strings.TrimSpace(tab.Title)
-	}
-	if prompt == "" {
-		return
-	}
-	if i := strings.IndexByte(prompt, '\n'); i >= 0 {
-		prompt = prompt[:i]
-	}
-	ui.Row(c).FillWidth().Padding(0, 16, 6, 16).Children(func() {
-		bubble := ui.Row(c).FillWidth().Padding(6, 12).Radius(10).Background(look.message).Gap(6).AlignItems(ui.Center)
-		bubble.Children(func() {
-			ui.Text(c, "›").FontSize(12.5).TextColor(look.dim)
-			ui.Text(c, prompt).FontSize(12.5).TextColor(look.ink).MaxLines(1).Ellipsis("…")
-		})
-	})
-}
-
 // floatingTranscript shows the session's terminal, which is the conversation:
 // the bytes the agent wrote, laid out by the same terminal the window uses.
 func (a *App) floatingTranscript(c *ui.Context, look floatingLook, tab *Tab) {
@@ -396,7 +299,16 @@ func (a *App) floatingTranscript(c *ui.Context, look floatingLook, tab *Tab) {
 		}
 		viewport := ui.Column(c).Grow(1).MinHeight(0).FillWidth().Clip()
 		viewport.Children(func() {
-			terminal.View(c, tab.Term()).Fill()
+			view := terminal.View(c, tab.Term()).Fill()
+			// The card is a second place to work, not a viewer: typing goes to
+			// the session without a preliminary click, and the cursor blinks
+			// because the terminal has the focus. The composer takes the
+			// keyboard when the user clicks there and keeps it; this claims only
+			// a terminal the card has not focused, as a switched session brings.
+			if a.floating.focusedTerm != tab.Term() {
+				view.Focus()
+				a.floating.focusedTerm = tab.Term()
+			}
 		})
 	})
 }
@@ -460,64 +372,43 @@ func (a *App) floatingStatusRow(c *ui.Context, look floatingLook, tab *Tab) {
 	})
 }
 
-// floatingKeyHints is the footer that teaches the panel's two shortcut pairs.
-//
-// It is one quiet line rather than a row of boxed keys: the keys are the same
-// for both pairs, so the arrows carry them, and a card this narrow reads a line
-// of text better than four tiles of chrome.
-func (a *App) floatingKeyHints(c *ui.Context, look floatingLook) {
-	ui.Row(c).FillWidth().Padding(0, 14, 12, 14).Justify(ui.Center).Gap(16).AlignItems(ui.Center).Children(func() {
-		a.floatingKeyHint(c, look, "⌘←→", t("切换 Agent", "Switch agent"))
-		a.floatingKeyHint(c, look, "⌘↑↓", t("切换会话", "Switch session"))
-	})
-}
-
-// floatingKeyHint is one pair: its chord in the monospace of the terminal, then
-// what it does in the quiet grey of secondary text.
-func (a *App) floatingKeyHint(c *ui.Context, look floatingLook, chord, label string) {
-	ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, chord).FontSize(10.5).Font(monoFamilyChain(a.floatingMonoFamily())).
-			TextColor(mixColor(look.dim, look.ink, 0.35)).MaxLines(1)
-		ui.Text(c, label).FontSize(10.5).TextColor(look.dim).MaxLines(1)
-	})
-}
-
-// floatingMonoFamily is the terminal's font family, which the panel's chords
-// are drawn in: they are keycaps, and the terminal's font is the one the user
-// reads them in.
-func (a *App) floatingMonoFamily() string {
-	family := settingsString(a.settingsValues, "terminal", "fontName")
-	if family == "" {
-		family = defaultMonoFamily()
-	}
-	return family
-}
-
-// floatingCapsule draws the collapsed window: the agent's dot, its name and the
-// session's state, with the expand button the design puts on the card's side.
-func (a *App) floatingCapsule(c *ui.Context, look floatingLook, m floatingModel, now time.Time, dragging bool, snap snapCandidate) {
-	card, _, _ := a.floatingCapsuleContent(c, look, m, now)
+// floatingCapsule draws the collapsed window: one agent's mark on a small pill.
+// The bar is the handle and the button at once — a drag moves it, a press that
+// never moves opens the card.
+func (a *App) floatingCapsule(c *ui.Context, look floatingLook, m floatingModel, now time.Time) {
+	card := a.floatingCapsuleContent(c, look, m, now)
 	card.FillWidth().FillHeight()
-	if dragging && snap.Edge != edgeNone {
-		// The bar is the window, so it cannot paint a zone around itself: it
-		// says where a release would attach by wearing that edge's accent, which
-		// is the feedback a drag needs without a full-screen panel.
-		card.Border(1.5, look.tint)
-	}
 }
 
-// floatingCapsuleContent draws the bar itself and returns it, so a drag can
-// place it anywhere inside a larger frame.
-func (a *App) floatingCapsuleContent(c *ui.Context, look floatingLook, m floatingModel, now time.Time) (ui.Element, string, string) {
+// floatingCapsuleContent draws the pill itself and returns it, so a drag can
+// place it anywhere inside a larger frame. The pill carries the agent's mark and
+// nothing else: a name, a status and a chevron put more text over the app the
+// panel floats above than the user wanted to read.
+func (a *App) floatingCapsuleContent(c *ui.Context, look floatingLook, m floatingModel, now time.Time) ui.Element {
+	agent, _, hasAgent := m.current()
 	name, status, style := capsuleText(m, now)
-	// The bar's corners: the design rounds only the side the user sees, so a
-	// capsule half of which is past the screen edge reads as one piece with the
-	// edge rather than a sausage with both ends round.
-	corners := floatingCapsuleCorners(a.floating.edge)
-	card := ui.Row(c).Padding(0, capsuleIconRoom, 0, 16).Gap(10).AlignItems(ui.Center)
-	card.Radius(corners[0], corners[1], corners[2], corners[3])
+	// The bar's corners: a capsule is round at both ends, wherever it floats.
+	card := ui.Row(c).FillWidth().FillHeight().Center()
+	card.Radius(floatingCapsuleCorner)
 	// The bar paints its own face over the window's material, as the card does.
 	card.Background(look.glass).Border(1, look.hairline)
+	// The plate is the state, now that the pill has no room for words: a session
+	// waiting on the user wears the reminder colour on its edge, the loudest the
+	// pill gets; a finished turn warms the plate to the agent's own tint.
+	switch style {
+	case reminderPulse:
+		card.Border(1.5, look.danger)
+		card.Background(mixColor(look.glass, look.danger, 0.06))
+	case reminderTint:
+		// A finished turn keeps the glass face, so the agent's mark stays legible,
+		// and wears a muted ring of the agent's own accent: quieter than the
+		// waiting state, still visible at a glance.
+		card.Border(1.5, mixColor(look.tint, look.glass, 0.35))
+	case reminderNone:
+		if card.Hovered() {
+			card.Background(mixColor(look.glass, look.ink, 0.06))
+		}
+	}
 	// The bar is the handle: a press starts a drag, and the moves and the
 	// release go to the same element wherever the pointer is, which is what
 	// HandleInput's contract promises once the press is taken.
@@ -570,105 +461,24 @@ func (a *App) floatingCapsuleContent(c *ui.Context, look floatingLook, m floatin
 	// bar, which reads as a blue outline on a card that has no chrome: the bar
 	// is a handle, not a control.
 	card.FocusRing(false)
-	// The latest line is what the bar shows under the pointer, as the design's
-	// "悬停预览最新一条" asks: the label names it for anything reading the window.
-	preview := previewLine(m.currentTab(), 40)
-	label := name + " " + status
-	if preview != "" {
-		label += " · " + preview
+	// The words the pill no longer draws are still its label and its tooltip,
+	// for anything that reads the window rather than looks at it: which agent it
+	// is, and what that agent's session is doing.
+	label := name
+	if status != "" {
+		label += " · " + status
 	}
-	card.Label(label)
+	card.Label(label).Tooltip(label)
 	card.Children(func() {
-		// The mark: the agent's dot, ringed while the session asks for the user
-		// so the bar reads at a glance without relying on colour alone.
-		dotColor := look.tint
-		if style == reminderPulse || style == reminderTint {
-			dotColor = reminderColor(look, style)
+		kind := ""
+		if hasAgent {
+			kind = agent.Kind
 		}
-		mark := ui.Row(c).Width(14).Height(14).Center().Shrink(0)
-		mark.Children(func() {
-			ui.Box(c).Width(9).Height(9).Radius(4.5).Background(dotColor)
-		})
-		if style == reminderPulse || style == reminderTint {
-			// A ring in the reminder colour, which the pulse animation breathes:
-			// the bar then reads as asking for the user without depending on the
-			// colour alone.
-			mark.Border(1.5, reminderColor(look, style)).Radius(7).FocusRing(false)
-		}
-		ui.Text(c, name).FontSize(13).Bold().TextColor(look.ink).MaxLines(1).Shrink(1)
-		if hovered := card.Hovered(); hovered && preview != "" {
-			// Under the pointer the bar previews the newest line instead of the
-			// status, as the design's third frame says it does.
-			ui.Text(c, preview).FontSize(12.5).TextColor(look.dim).MaxLines(1).Ellipsis("…")
-		} else if status != "" {
-			statusColor := look.dim
-			switch style {
-			case reminderPulse:
-				statusColor = look.danger
-			case reminderTint:
-				statusColor = mixColor(look.tint, look.ink, 0.3)
-			}
-			ui.Text(c, status).FontSize(12).TextColor(statusColor).MaxLines(1)
-		}
-		ui.Spacer(c)
-		expand := ui.Row(c).Width(28).Height(28).Radius(14).Center().Shrink(0).
-			Label(t("展开悬浮窗", "Expand the floating window")).Cursor(ui.CursorPointer)
-		if expand.Hovered() {
-			expand.Background(look.p.Hover)
-		}
-		expand.Children(func() {
-			icon := "chevron-left"
-			if a.floating.edge == edgeLeft {
-				icon = "chevron-right"
-			}
-			if svg := Chrome(icon); svg != nil {
-				ui.Icon(c, svg).Size(13, 13).TextColor(look.dim)
-			}
-		})
-		if expand.Clicked() {
-			if a.floating.win == nil {
-				a.floating.clickExpand = true
-				a.floating.phase = phaseExpanded
-				return
-			}
-			a.expandFloating()
-		}
+		// A panel with no session yet wears the terminal's glyph, as a shell tab
+		// does: it is still the place a session starts.
+		AgentMark(c, kind, floatingCapsuleMark, agentColor(look.p, agentsession.AgentKind(kind)))
 	})
-	return card, name, status
-}
-
-// reminderColor is the tint a capsule wears when its session wants the user.
-// reminderOutline is the bar's edge while it asks for the user: the shared
-// reminder colour, so a waiting session and a finished turn differ in weight
-// rather than in hue.
-func reminderOutline(look floatingLook, style reminderStyle) (ui.Color, bool) {
-	switch style {
-	case reminderPulse, reminderTint:
-		return look.danger, true
-	}
-	return ui.Color{}, false
-}
-
-func reminderColor(look floatingLook, style reminderStyle) ui.Color {
-	switch style {
-	case reminderPulse, reminderTint:
-		return look.danger
-	}
-	return look.tint
-}
-
-// selectPrevAgent and selectNextAgent move the strip, reusing the model's
-// wrapping step.
-func (a *App) selectPrevAgent() {
-	f := &a.floating
-	f.model = f.model.stepAgent(-1)
-	a.floatingRemember()
-}
-
-func (a *App) selectNextAgent() {
-	f := &a.floating
-	f.model = f.model.stepAgent(1)
-	a.floatingRemember()
+	return card
 }
 
 // floatingSend writes the draft into the session as if typed, then clears it.

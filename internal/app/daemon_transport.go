@@ -10,11 +10,11 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/launch"
 )
 
-// daemonDialer opens one connection to codebayd. Tests hand in a client over
+// daemonDialer opens one connection to the daemon. Tests hand in a client over
 // a net.Pipe; the app dials the socket.
 type daemonDialer func(ctx context.Context) (*daemonClient, error)
 
-// daemonTransport is the app's link to codebayd. A connection carries one
+// daemonTransport is the app's link to the daemon. A connection carries one
 // attachment, so every session opened through it gets a connection of its own.
 type daemonTransport struct {
 	dial daemonDialer

@@ -2,17 +2,32 @@ package main
 
 import (
 	"log"
+	"os"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/app"
+	"github.com/codebay-labs/codebay-go/internal/daemoncmd"
 	"github.com/codebay-labs/codebay-go/internal/lock"
 	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/shellenv"
 )
 
+// daemonRequested honours the flag only in first position, so a file name or an
+// argument the OS injects can never turn a window into the daemon.
+func daemonRequested(args []string) bool {
+	return len(args) > 0 && args[0] == "--daemon"
+}
+
 func main() {
+	// The daemon is this binary in a process of its own: branch before any
+	// window lock, state or platform setup exists.
+	if daemonRequested(os.Args[1:]) {
+		daemoncmd.Run()
+		return
+	}
+
 	// One instance per user: two would write the same JSON and index files.
 	instance, err := lock.AcquireNamed(paths.RuntimeDir(), "codebay-go")
 	if err != nil {

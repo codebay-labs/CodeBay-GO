@@ -175,121 +175,95 @@ func (a *App) railSectionHeader(c *ui.Context) {
 	ui.Box(c).Height(railSectionBottom)
 }
 
-func (a *App) projectRow(c *ui.Context, project projects.Project) {
-	p := a.palette
-	open := a.expanded[project.ID]
-	row := ui.Row(c.Key("p:"+project.ID)).Height(projectRowHeight).Padding(0, 10).Gap(10).
-		AlignItems(ui.Center).Radius(itemRadius)
-	switch {
-	case project.ID == a.activeProject:
-		row.Background(p.SelectedRow).Border(1, p.Edge)
-	case row.Hovered():
-		row.Background(p.Hover)
-	}
-	row.Children(func() {
-		folder := "folder"
-		if open {
-			folder = "folder-open"
-		}
-		if svg := Chrome(folder); svg != nil {
-			ui.Icon(c, svg).Size(18, 18).TextColor(p.Muted)
-		}
-		ui.Text(c, project.Name).FontSize(14).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
-		if branch := a.branchOfProject(project); branch != "" {
-			if svg := Chrome("git-branch"); svg != nil {
-				ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
-			}
-			ui.Text(c, branch).FontSize(11).TextColor(p.Faint).MaxLines(1)
-		}
-		if len(a.liveTabs([]projects.Project{project})) > 0 {
-			runningDot(c, p.Green)
-		}
-	})
-	a.projectRowMenu(row, project)
-	if row.Clicked() {
-		a.toggleProject(project.ID)
-	}
-	if open {
-		a.sessionRows(c, project)
-	}
-
+// railSessionPlan is how a project's sessions are laid out: the live tabs that
+// are rows of their own, the history rows, and the tab each history row is
+// running in.
+type railSessionPlan struct {
+	running []*Tab
+	history []agentsession.AgentSession
+	runners map[string]*Tab
 }
 
-func (a *App) sessionRows(c *ui.Context, project projects.Project) {
-	p := a.palette
-	query := a.railQuery()
-	if query == "" {
-		for _, tab := range a.liveTabs([]projects.Project{project}) {
-			a.runningSessionRow(c, tab)
+// railRunners maps each conversation running now to its tab.
+func railRunners(running []*Tab) map[string]*Tab {
+	runners := make(map[string]*Tab, len(running))
+	for _, tab := range running {
+		if tab.SessionID != "" {
+			runners[tab.SessionID] = tab
 		}
 	}
-	list := a.sessionsOf(project.ID)
-	if query != "" {
-		for _, session := range list {
-			if sessionTitleMatches(session, query) {
-				a.sessionRow(c, project, session)
-			}
-		}
-		return
-	}
-	if a.loading[project.ID] && list == nil {
-		ui.Row(c).Height(sessionRowHeight).PaddingStart(sessionIndent + 22).Children(func() {
-			ui.Text(c, t("读取会话…", "Loading sessions…")).FontSize(11).TextColor(p.Faint)
-		})
-		return
-	}
-	if len(list) == 0 {
-		ui.Row(c).Height(sessionRowHeight).PaddingStart(sessionIndent + 22).Children(func() {
-			ui.Text(c, t("还没有会话记录", "No sessions yet")).FontSize(11).TextColor(p.Faint)
-		})
-		return
-	}
-	total := len(list)
-	limit := sessionsShown + a.railShown[project.ID]
-	if total > limit {
-		list = list[:limit]
-	}
-	for _, session := range list {
-		a.sessionRow(c, project, session)
-	}
-	if total > limit {
-		a.showMoreRow(c, project.ID, total-limit)
-	}
+	return runners
 }
 
-func (a *App) sessionRow(c *ui.Context, project projects.Project, session agentsession.AgentSession) {
+// planRailSessions merges the tabs running now with the indexed history. A
+// conversation that is both is one row -- the history row, wearing the running
+// dot -- not a row of its own above it. A live tab with no history row on
+// screen (its transcript not indexed yet, or the session below the fold) keeps
+// a running row of its own, so nothing running ever disappears from the rail.
+func planRailSessions(running []*Tab, history []agentsession.AgentSession, limit int) railSessionPlan {
+	plan := railSessionPlan{runners: railRunners(running)}
+	plan.history = history
+	if limit > 0 && len(plan.history) > limit {
+		plan.history = plan.history[:limit]
+	}
+	shown := make(map[string]struct{}, len(plan.history))
+	for _, session := range plan.history {
+		shown[session.ID] = struct{}{}
+	}
+	for _, tab := range running {
+		if _, ok := shown[tab.SessionID]; ok && tab.SessionID != "" {
+			continue
+		}
+		plan.running = append(plan.running, tab)
+	}
+	return plan
+}
+
+func (a *App) sessionRow(c *ui.Context, project projects.Project, session agentsession.AgentSession, running *Tab) {
 	p := a.palette
 	title := strings.TrimSpace(session.Title)
 	if title == "" {
 		title = t("（无标题会话）", "(untitled session)")
 	}
-	gone := sessionRecordGone(session)
+	// A conversation running in a tab is live whatever its record says: the tab
+	// is the conversation, and the row is the way back to it.
+	gone := running == nil && sessionRecordGone(session)
 	ink, mark := p.Ink, agentColor(p, session.Agent)
 	if gone {
 		ink, mark = p.Faint, p.Faint
 	}
-	trailing := relative(session.LastActiveAt)
-	if gone {
-		if trailing == "" {
-			trailing = t("记录已删除", "record deleted")
-		} else {
-			trailing += t(" · 记录已删除", " · record deleted")
-		}
-	}
 	row := ui.Row(c.Key("s:" + session.StableIdentity())).Height(sessionRowHeight).
 		PaddingStart(sessionIndent + 22).PaddingEnd(10).Gap(8).AlignItems(ui.Center).Radius(itemRadius)
-	if row.Hovered() {
+	switch {
+	case running != nil && running.ID == a.activeTab:
+		row.Background(p.SelectedRow)
+	case row.Hovered():
 		row.Background(p.Hover)
 	}
 	row.Children(func() {
 		AgentMark(c, string(session.Agent), 13, mark)
 		ui.Text(c, title).FontSize(12).TextColor(ink).Grow(1).MaxLines(1).Ellipsis("…")
+		if running != nil {
+			runningDot(c, p.Green)
+			ui.Text(c, t("运行中", "Running")).FontSize(10).TextColor(p.Faint).MaxLines(1)
+			return
+		}
+		trailing := relative(session.LastActiveAt)
+		if gone {
+			if trailing == "" {
+				trailing = t("记录已删除", "record deleted")
+			} else {
+				trailing += t(" · 记录已删除", " · record deleted")
+			}
+		}
 		if trailing != "" {
 			ui.Text(c, trailing).FontSize(10).TextColor(p.Faint).MaxLines(1)
 		}
 	})
 	row.ContextMenu(func(m *ui.Menu) {
-		if m.Item(t("归档会话", "Archive session")).Chosen() {
+		// Archiving a conversation that is running would leave the tab with no
+		// record; the running row offers no menu either.
+		if running == nil && m.Item(t("归档会话", "Archive session")).Chosen() {
 			a.archiveSession(project, session)
 		}
 		if m.Item(t("打开所在目录", "Open its folder")).Chosen() {
@@ -323,7 +297,10 @@ func (a *App) runningSessionRow(c *ui.Context, tab *Tab) {
 	}
 	row := ui.Row(c.Key("r:" + tab.ID)).Height(sessionRowHeight).
 		PaddingStart(sessionIndent + 22).PaddingEnd(10).Gap(8).AlignItems(ui.Center).Radius(itemRadius)
-	if row.Hovered() {
+	switch {
+	case tab.ID == a.activeTab:
+		row.Background(p.SelectedRow)
+	case row.Hovered():
 		row.Background(p.SidebarHoverFill)
 	}
 	row.Children(func() {
@@ -347,6 +324,12 @@ func (a *App) liveTabs(projects []projects.Project) []*Tab {
 	var out []*Tab
 	for _, tab := range a.runs.List() {
 		if _, ok := ids[tab.ProjectID]; !ok || tab.AgentKind == "shell" {
+			continue
+		}
+		// The rail is the main window's: the Agent panel's sessions are shown
+		// by the panel, and a row here would switch the window to a tab its
+		// strip does not hold.
+		if !tabOnSurface(tab, "main") {
 			continue
 		}
 		// A blank tab is the window's empty page, not something the rail counts.
@@ -589,57 +572,52 @@ func (a *App) groupRow(c *ui.Context, group railGroup) {
 	}
 }
 
-// groupSessions lists what is running, then the group's sessions, newest first.
+// groupSessions lists the group's sessions, newest first, with what is running
+// merged into the history row it belongs to: one conversation is one row, never
+// a running row over the row of the same conversation.
 func (a *App) groupSessions(c *ui.Context, group railGroup) {
 	p := a.palette
 	query := a.railQuery()
-	var running []*Tab
-	if query == "" {
-		running = a.liveTabs(group.projects)
-		for _, tab := range running {
-			a.runningSessionRow(c, tab)
-		}
-	}
-	type entry struct {
-		project projects.Project
-		session agentsession.AgentSession
-	}
-	var all []entry
+	running := a.liveTabs(group.projects)
+	var history []agentsession.AgentSession
 	for _, project := range group.projects {
 		for _, session := range a.sessionsOf(project.ID) {
 			if query != "" && !sessionTitleMatches(session, query) {
 				continue
 			}
-			all = append(all, entry{project: project, session: session})
+			history = append(history, session)
 		}
 	}
-	sort.Slice(all, func(i, j int) bool {
-		return all[i].session.LastActiveAt.After(all[j].session.LastActiveAt)
+	sort.Slice(history, func(i, j int) bool {
+		return history[i].LastActiveAt.After(history[j].LastActiveAt)
 	})
-	if query != "" {
-		for _, item := range all {
-			a.sessionRow(c, item.project, item.session)
+	limit := sessionsShown + a.shownOf(group)
+	// A query draws the matches alone, with the running state of each: no rows
+	// of their own for what runs and no fold.
+	plan := planRailSessions(running, history, 0)
+	if query == "" {
+		plan = planRailSessions(running, history, limit)
+		for _, tab := range plan.running {
+			a.runningSessionRow(c, tab)
 		}
-		return
 	}
-	if len(all) == 0 {
-		if len(running) == 0 {
+	if len(history) == 0 {
+		if query == "" && len(running) == 0 {
 			ui.Row(c).Height(emptySessionRowHeight).PaddingStart(sessionIndent + 22).Children(func() {
 				ui.Text(c, t("还没有会话记录", "No sessions yet")).FontSize(11).TextColor(p.Faint)
 			})
 		}
 		return
 	}
-	total := len(all)
-	limit := sessionsShown + a.shownOf(group)
-	if total > limit {
-		all = all[:limit]
+	for _, session := range plan.history {
+		project, ok := a.project(session.ProjectID)
+		if !ok {
+			continue
+		}
+		a.sessionRow(c, project, session, plan.runners[session.ID])
 	}
-	for _, item := range all {
-		a.sessionRow(c, item.project, item.session)
-	}
-	if total > limit {
-		a.showMoreRow(c, a.shownKey(group), total-limit)
+	if query == "" && len(history) > limit {
+		a.showMoreRow(c, a.shownKey(group), len(history)-limit)
 	}
 }
 

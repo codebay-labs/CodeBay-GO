@@ -588,7 +588,7 @@ func (h *windowHost) makeGPU() {
 	retry := h.gpuTried
 	h.gpuTried, h.retryAt = true, time.Time{}
 	n := h.conn.Surface.Native()
-	if os.Getenv("MYGO_GPU") == "0" || n == (platform.SurfaceNative{}) {
+	if h.conn.Software || os.Getenv("MYGO_GPU") == "0" || n == (platform.SurfaceNative{}) {
 		return
 	}
 	r, err := newGPU(n)

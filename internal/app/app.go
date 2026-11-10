@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -58,6 +57,11 @@ type App struct {
 
 	runs      *Sessions
 	activeTab string
+	// focusedTerm is the terminal the main window gave the keyboard to, so the
+	// focus follows a new or restored session or a tab switch -- and not the
+	// user's clicks elsewhere. A terminal without the focus draws a steady
+	// cursor, so a terminal nobody focused looks broken.
+	focusedTerm *terminal.Terminal
 
 	dockFace       int
 	railCollapsed  bool
@@ -98,6 +102,15 @@ type App struct {
 	commitBusy   bool
 
 	// Settings workstream.
+	// dshEmbed is the DSH host this app starts for embedded views, and
+	// dshEmbedMu guards its lazy creation.
+	dshEmbed   dshEmbedHost
+	dshEmbedMu sync.Mutex
+	// webThemeDark and webThemeKnown remember the palette last pushed into the
+	// embedded pages, so only a real change reaches the pages.
+	webThemeDark  bool
+	webThemeKnown bool
+
 	settingsValues map[string]any
 	settingsPage   int
 	settingsOpen   bool
@@ -163,7 +176,13 @@ type App struct {
 	readerPath   string
 	previewLine  int
 	readerWrap   bool
-	readerFocus  bool
+	// readerWrapSetting is the soft-wrap choice last adopted from settings.json,
+	// and readerWrapSeeded says whether the reader has read it yet: the setting
+	// seeds the header toggle when the first file opens, and later changes to it
+	// are followed unless the header wrote the setting itself.
+	readerWrapSetting bool
+	readerWrapSeeded  bool
+	readerFocus       bool
 	// readerSaved is the buffer version last written to disk, and readerDirtyAt
 	// the tick that first saw a newer one: the editor saves itself a moment
 	// after typing stops, as the Swift reader's autosave does.
@@ -196,7 +215,7 @@ type App struct {
 	stripCurrentProject bool
 	pendingCloseTab     string
 
-	// daemon is the link to codebayd, nil when sessions run as children of
+	// daemon is the link to the daemon, nil when sessions run as children of
 	// this process.
 	daemon *daemonTransport
 
@@ -212,10 +231,14 @@ type App struct {
 	started bool
 
 	// Quit flow: readyToQuit lets the second pass through, and keepSessions
-	// decides whether the sessions are ended or left to a daemon.
+	// decides whether the sessions are ended or left to a daemon. quit is the
+	// confirmation window, and quitApp the request it makes, which a test takes
+	// to watch the request without an application loop.
 	readyToQuit  bool
 	keepSessions bool
 	quitAsking   bool
+	quit         quitDialog
+	quitApp      func()
 
 	// tabsSig is the open tabs as last written, so a second of no change
 	// writes nothing.
@@ -267,89 +290,22 @@ func (a *App) Attach(win *mygo.Window) {
 
 // Quit asks the app to leave; the before-quit listener asks about sessions.
 func (a *App) Quit() {
+	a.stopDSHEmbed()
 	mygo.App.Quit()
 }
 
 // QuitEnding ends every session and leaves without asking.
 func (a *App) QuitEnding() {
 	a.readyToQuit = true
-	mygo.App.Quit()
-}
-
-// requestQuit is the before-quit listener's question. A session a daemon keeps
-// can be left running; without one, leaving ends them, and the dialog says so.
-func (a *App) requestQuit() {
-	if a.readyToQuit || a.quitAsking {
-		return
-	}
-	live := a.runs.LiveCount()
-	if live == 0 {
-		a.readyToQuit = true
-		mygo.App.Quit()
-		return
-	}
-	a.quitAsking = true
-	keep := a.daemonKeepsSessions()
-	buttons, cancel := quitAlertButtons(keep)
-	result, _ := mygo.Dialog.Message(mygo.MessageOptions{
-		// The main window is the alert's parent, never the settings window: a
-		// sheet shows over its parent, so parenting it to a settings window the
-		// user has pushed behind would draw the alert behind it too -- a quit
-		// that looks like it did nothing. The main window is always the one the
-		// user was in when they quit.
-		Parent:  a.win,
-		Type:    mygo.MessageWarning,
-		Title:   t("还有会话在运行", "Sessions are still running"),
-		Message: fmt.Sprintf(t("%d 个会话正在运行。退出会结束它们。", "%d session(s) are running. Quitting ends them."), live),
-		Buttons: buttons,
-		// The user asked to quit: the alert confirms which way to end, and its
-		// first button is what Enter presses. A Cancel as the default made a
-		// stray Return look like a quit that never happened.
-		DefaultButton:      0,
-		CancelButton:       cancel,
-		DestructiveButtons: []int{len(buttons) - 2},
-	})
-	a.quitAsking = false
-	keepSessions, quits := quitAlertChoice(keep, result.Button)
-	if !quits {
-		return
-	}
-	a.keepSessions = keepSessions
-	a.readyToQuit = true
-	mygo.App.Quit()
-}
-
-// quitAlertButtons is the quit alert's buttons for a quit that has live
-// sessions, and the index of the one that answers "do not quit". A daemon can
-// keep them running, so that case offers to keep them.
-func quitAlertButtons(keep bool) ([]string, int) {
-	buttons := []string{t("全部结束并退出", "End Everything and Quit")}
-	if keep {
-		buttons = append(buttons, t("保留会话并退出", "Keep Sessions and Quit"))
-	}
-	buttons = append(buttons, t("取消", "Cancel"))
-	return buttons, len(buttons) - 1
-}
-
-// quitAlertChoice reads the alert's answer: whether the sessions are kept, and
-// whether the quit goes on. A dismissed alert is a cancel.
-func quitAlertChoice(keep bool, button int) (keepSessions, quits bool) {
-	_, cancel := quitAlertButtons(keep)
-	if button < 0 || button == cancel {
-		return false, false
-	}
-	// The first button ends everything; with a daemon the second keeps them.
-	if keep && button == 1 {
-		return true, true
-	}
-	return false, true
+	a.stopDSHEmbed()
+	a.requestAppQuit()
 }
 
 // daemonKeepsSessions reports whether a daemon is holding this app's sessions.
 func (a *App) daemonKeepsSessions() bool { return a.daemon != nil }
 
-// initDaemon connects to codebayd, or starts one beside the app, so sessions can
-// outlive the window. Without one, every session is a child of this process.
+// initDaemon connects to the daemon, or starts this binary as one, so sessions
+// can outlive the window. Without one, every session is a child of this process.
 func (a *App) initDaemon() {
 	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
 	client, err := dialDaemon(ctx, paths.DaemonSocket())
@@ -371,14 +327,14 @@ func (a *App) useDaemon() {
 	a.runs.UseDaemon(transport)
 }
 
-// launchDaemon starts codebayd when it is not already running, and waits for its
-// socket before adopting it.
+// launchDaemon starts this binary with --daemon when no daemon is running yet,
+// and waits for its socket before adopting it.
 func (a *App) launchDaemon() {
-	binary := daemonBinary()
+	binary, args := daemonCommand()
 	if binary == "" {
 		return
 	}
-	command := exec.Command(binary)
+	command := exec.Command(binary, args...)
 	command.Env = os.Environ()
 	if logFile := daemonLogFile(); logFile != nil {
 		command.Stdout, command.Stderr = logFile, logFile
@@ -418,51 +374,14 @@ func daemonLogFile() *os.File {
 	return file
 }
 
-// daemonBinary finds codebayd: the app's resources first (where the package
-// ships it), then beside the executable, then on PATH.
-func daemonBinary() string {
-	resources, _ := mygo.App.Path(mygo.PathResources)
-	executable, _ := os.Executable()
-	if path := daemonBinaryIn(resources, executable); path != "" {
-		return path
+// daemonCommand is this executable started as the daemon: one binary carries
+// both halves, so there is nothing to look for beside it or on PATH.
+func daemonCommand() (string, []string) {
+	path, err := os.Executable()
+	if err != nil {
+		return "", nil
 	}
-	if path, err := exec.LookPath("codebayd"); err == nil {
-		return path
-	}
-	return ""
-}
-
-// daemonBinaryIn is the layout half of daemonBinary, split out so the search
-// order is testable without a bundle.
-func daemonBinaryIn(resources, executable string) string {
-	var candidates []string
-	if resources != "" {
-		candidates = append(candidates, filepath.Join(resources, "codebayd"))
-	}
-	if executable != "" {
-		directory := filepath.Dir(executable)
-		candidates = append(candidates,
-			filepath.Join(directory, "codebayd"),
-			filepath.Join(directory, "..", "Resources", "codebayd"))
-	}
-	for _, candidate := range candidates {
-		if daemonExecutable(candidate) {
-			return candidate
-		}
-	}
-	return ""
-}
-
-// daemonExecutable reports whether path is a file this platform can run.
-func daemonExecutable(path string) bool {
-	info, err := os.Stat(path)
-	if err != nil || info.IsDir() {
-		return false
-	}
-	if runtime.GOOS == "windows" {
-		return true
-	}
-	return info.Mode().Perm()&0o111 != 0
+	return path, []string{"--daemon"}
 }
 
 func (a *App) terminalOptions() terminal.Options {
@@ -492,18 +411,9 @@ func (a *App) terminalOptions() terminal.Options {
 	// scrollbackLines is a line count in settings.json; the plugin takes bytes.
 	// 1 KiB a line keeps the 10,000-line default at the plugin's own 10 MB.
 	opts.Scrollback = settingsInt(v, 10000, "terminal", "scrollbackLines") * 1024
-	switch settingsString(v, "terminal", "cursorStyle") {
-	case "block":
-		opts.Cursor, opts.NoBlink = terminal.CursorBlock, true
-	case "bar", "blinkBar":
-		opts.Cursor = terminal.CursorBar
-	case "underline", "blinkUnderline":
-		opts.Cursor = terminal.CursorUnderline
-	default:
-		opts.Cursor = terminal.CursorBlock
-	}
-	light := terminalThemeFor(settingsString(v, "terminal", "themes", "light"), false)
-	dark := terminalThemeFor(settingsString(v, "terminal", "themes", "dark"), true)
+	cursor, blink := terminalCursorStyle(settingsString(v, "terminal", "cursorStyle"))
+	opts.Cursor, opts.NoBlink = cursor, !blink
+	light, dark := a.terminalThemePair()
 	if a.palette.Dark {
 		opts.Theme, opts.DarkTheme = dark, dark
 	} else {
@@ -576,7 +486,7 @@ func (a *App) ensureBlankTab() {
 		return
 	}
 	for _, tab := range a.mainTabs() {
-		if tab.Term() == nil {
+		if tab.Term() == nil && !tab.IsWeb() {
 			return
 		}
 	}
@@ -588,7 +498,7 @@ func (a *App) ensureBlankTab() {
 // dropBlankTabs removes the blank page once a session takes its place.
 func (a *App) dropBlankTabs() {
 	for _, tab := range a.mainTabs() {
-		if tab.Term() == nil {
+		if tab.Term() == nil && !tab.IsWeb() {
 			a.runs.Close(tab.ID)
 		}
 	}
@@ -704,6 +614,11 @@ func (a *App) persistTabs() {
 	want := map[string][]tabs.Tab{}
 	order := 0
 	for _, tab := range a.mainTabs() {
+		if tab.IsWeb() {
+			// An embedded session resumes from the rail, not from the
+			// terminal-tabs file, which the Swift app reads too.
+			continue
+		}
 		workspace := tab.WorkspacePath
 		if workspace == "" {
 			if project, ok := a.project(tab.ProjectID); ok {
@@ -1002,7 +917,49 @@ func (a *App) archiveSession(project projects.Project, session agentsession.Agen
 }
 
 // openSession resumes an indexed conversation in a new tab.
+// runningTabForSession is the main window's live tab showing conversation id,
+// if any: a transcript resumed twice would run two agents over one history.
+func (a *App) runningTabForSession(projectID, sessionID string) *Tab {
+	if sessionID == "" {
+		return nil
+	}
+	for _, tab := range a.runs.List() {
+		if tab.SessionID != sessionID || !tabOnSurface(tab, "main") {
+			continue
+		}
+		if projectID != "" && tab.ProjectID != projectID {
+			continue
+		}
+		if exited, _ := tab.Exited(); exited {
+			continue
+		}
+		return tab
+	}
+	return nil
+}
+
 func (a *App) openSession(p projects.Project, s agentsession.AgentSession) {
+	// One transcript never runs twice: a conversation already live in a tab is
+	// that tab, so asking for it again focuses it instead of starting a second
+	// agent over the same history. The rail draws the row it belongs to.
+	if tab := a.runningTabForSession(p.ID, s.ID); tab != nil {
+		a.activeTab = tab.ID
+		a.activeProject = tab.ProjectID
+		return
+	}
+	// DeepSeek sessions can open in the embedded view instead of the
+	// terminal, as the DSH setting asks; every other agent stays in the
+	// terminal. The rail row and the tab are the same either way.
+	if a.dshEmbedded() && launch.Kind(s.Agent) == launch.DeepSeek {
+		a.openWebSession(p, s)
+		return
+	}
+	a.startTerminalSession(p, s)
+}
+
+// startTerminalSession resumes a conversation in a terminal tab, the way the
+// app has always opened one.
+func (a *App) startTerminalSession(p projects.Project, s agentsession.AgentSession) {
 	agent, err := launch.Builtin(launch.Kind(s.Agent))
 	if err != nil {
 		a.err = err.Error()
@@ -1035,8 +992,26 @@ func (a *App) newSession(p projects.Project, prompt string) {
 	a.newSessionWith(p, kind, a.draftWorkspace, prompt)
 }
 
+// embedsNewSession reports whether a launch should start in the embedded view
+// instead of a terminal. Only DSH has the view, and only a composer launch has
+// text to send: a bare new session opens the terminal as it always did.
+func (a *App) embedsNewSession(kind launch.Kind, prompt string) bool {
+	if kind != launch.DeepSeek || strings.TrimSpace(prompt) == "" {
+		return false
+	}
+	return a.dshEmbedded()
+}
+
 // newSessionWith starts an agent in one project, optionally in a worktree.
 func (a *App) newSessionWith(p projects.Project, kind launch.Kind, directory, prompt string) {
+	if a.embedsNewSession(kind, prompt) {
+		if !a.agentEnabled(string(launch.DeepSeek)) {
+			a.err = "DeepSeek" + t(" 没有启用，去设置里打开它。", " is not enabled; turn it on in Settings.")
+			return
+		}
+		a.openNewWebSession(p, directory, prompt)
+		return
+	}
 	agent, err := a.launchAgent(string(kind))
 	if err != nil {
 		a.err = err.Error()
@@ -1069,6 +1044,12 @@ func (a *App) startTabOnSurface(surface string, p projects.Project, spec launch.
 	}
 	a.dropBlankTabs()
 	tab.Surface = surface
+	if term := tab.Term(); term != nil {
+		// The panel draws in the system appearance, not the app's palette: its
+		// session keeps both themes so the terminal matches the panel it is
+		// drawn in. A main-window session keeps the theme it was opened with.
+		term.SetTheme(a.terminalThemesForSurface(surface))
+	}
 	tab.Title = fallback(sessionID, prompt, agentName)
 	a.activeTab = tab.ID
 	a.activeProject = p.ID
@@ -1208,6 +1189,35 @@ func (a *App) CloseSettingsForRender() { a.settingsOpen = false }
 func (a *App) OpenSettingsPageForRender(page int) {
 	a.settingsOpen = true
 	a.settingsPage = page
+}
+
+// OpenSettingsPageByKeyForRender opens the page with key, for the headless
+// harness: the page's index is an implementation detail the script should not
+// repeat.
+func (a *App) OpenSettingsPageByKeyForRender(key string) {
+	a.OpenSettingsPageForRender(settingsPageIndex(key))
+}
+
+// ShowReaderSourceForRender shows a Markdown note's source rather than its
+// page, for the headless harness: the editor screenshots need the editor.
+func (a *App) ShowReaderSourceForRender() { a.previewMarkdownPreview = false }
+
+// SetEditorSettingsForRender overrides keys of the editor group, for the
+// headless harness: the reader screenshots then show what the settings page
+// changes. Like the page, it writes nothing to disk.
+func (a *App) SetEditorSettingsForRender(values map[string]any) {
+	if a.settingsValues == nil {
+		a.settingsValues = map[string]any{}
+	}
+	group, _ := a.settingsValues["editor"].(map[string]any)
+	merged := make(map[string]any, len(group)+len(values))
+	for key, value := range group {
+		merged[key] = value
+	}
+	for key, value := range values {
+		merged[key] = value
+	}
+	a.settingsValues["editor"] = merged
 }
 
 // OpenPaletteForRender opens the command palette, for the headless harness.
@@ -1352,6 +1362,9 @@ func (a *App) View(c *ui.Context) {
 		}
 	}
 	c.SetTheme(a.palette.Theme())
+	// An embedded DSH page carries its own theme; the app is the authority while
+	// it is embedded, so keep it on the palette this frame uses.
+	a.syncWebTheme()
 	a.tabShortcuts(c)
 	// With the menu bar installed these chords belong to its items: answering
 	// them here too would toggle twice for one press.
@@ -1514,6 +1527,18 @@ func (a *App) startSessionTab(kind string, p projects.Project, directory, prompt
 func (a *App) startSessions(p projects.Project, kinds []string, directory, prompt string) {
 	if len(kinds) == 0 {
 		kinds = []string{a.draftAgentKind()}
+	}
+	// A blank page with DSH picked starts in the embedded view when the app owns
+	// that view: the host it already runs creates the Session, so the composer
+	// never spawns a terminal. A mix of agents stays in terminals, because one
+	// DSH tab cannot stand for the others.
+	if len(kinds) == 1 && a.embedsNewSession(launch.Kind(kinds[0]), prompt) {
+		if !a.agentEnabled(string(launch.DeepSeek)) {
+			a.err = "DeepSeek" + t(" 没有启用，去设置里打开它。", " is not enabled; turn it on in Settings.")
+			return
+		}
+		a.openNewWebSession(p, directory, prompt)
+		return
 	}
 	for _, kind := range kinds {
 		agent, err := a.launchAgent(kind)

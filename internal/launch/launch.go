@@ -222,6 +222,11 @@ func buildEnvironment(m Machine, project Project, patch EnvPatch) Env {
 	// list CodeBay is not on; these two are the documented opt-in.
 	env["FORCE_HYPERLINK"] = "1"
 	env["PI_FORCE_HYPERLINKS"] = "1"
+	// pi draws its own cursor -- one inverse cell that holds still -- unless it
+	// is told to place the terminal's cursor and show it: PI_HARDWARE_CURSOR is
+	// pi's documented opt-in, and the terminal blinks that cursor with the shape
+	// the settings name, which a painted cell never does.
+	env["PI_HARDWARE_CURSOR"] = "1"
 	if project.Path != "" {
 		env["CODEBAY_PROJECT"] = project.Path
 	}

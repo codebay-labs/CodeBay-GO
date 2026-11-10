@@ -6,48 +6,43 @@ import (
 	"github.com/egoist/mygo"
 )
 
-// Expanding a capsule of every edge lands the card inside the work area, and
-// collapsing it again keeps its center along the edge: the two moves the
-// buttons make, checked on a display rather than on a window.
+// Expanding a capsule lands the card inside the work area, and collapsing it
+// again shrinks it back in place: the two moves the buttons make, checked on a
+// display rather than on a window. A capsule near a screen corner must not push
+// the card off the screen, and the pill appears over the card's center.
 func TestFloatingExpandCollapseOnADisplay(t *testing.T) {
-	work := mygo.Rectangle{X: 0, Y: 25, Width: 1440, Height: 855}
+	work := floatingWork()
 	displays := []floatingDisplay{{Frame: mygo.Rectangle{X: 0, Y: 0, Width: 1440, Height: 900}, Work: work}}
-	for _, edge := range []floatingEdge{edgeLeft, edgeRight, edgeTop, edgeBottom} {
-		capsule := capsuleRect(edge, work, 240, work.X+work.Width/2, work.Y+work.Height/2)
+	points := []struct {
+		name string
+		x, y int
+	}{
+		{"top-left corner", work.X + 20, work.Y + 20},
+		{"bottom-right corner", work.X + work.Width - 20, work.Y + work.Height - 20},
+		{"middle", work.X + work.Width/2, work.Y + work.Height/2},
+	}
+	for _, p := range points {
+		capsule := capsuleRect(work, 240, p.x, p.y)
 		card := expandFrom(capsule, work)
 		if card.X < work.X || card.Y < work.Y {
-			t.Errorf("%v: card %+v starts outside the work area", edge, card)
+			t.Errorf("%s: card %+v starts outside the work area", p.name, card)
 		}
 		if card.X+card.Width > work.X+work.Width || card.Y+card.Height > work.Y+work.Height {
-			t.Errorf("%v: card %+v ends outside the work area", edge, card)
+			t.Errorf("%s: card %+v ends outside the work area", p.name, card)
 		}
-		// Back to the capsule: on a vertical edge it slides along it to the
-		// card's center, and on a horizontal one it stays pinned to the edge and
-		// tracks the card along it instead.
-		back := collapseTo(card, edge, work, 240)
-		switch edge {
-		case edgeLeft, edgeRight:
-			if got, want := back.Y+back.Height/2, card.Y+card.Height/2; absInt(got-want) > floatingCapsuleHeight {
-				t.Errorf("%v: collapsed center %d, want near %d", edge, got, want)
-			}
-		case edgeTop:
-			if back.Y != work.Y-floatingCapsuleHeight/2 {
-				t.Errorf("top: capsule y = %d, want pinned to the edge", back.Y)
-			}
-			if got, want := back.X+back.Width/2, card.X+card.Width/2; absInt(got-want) > 1 {
-				t.Errorf("top: capsule center x = %d, want %d", got, want)
-			}
-		case edgeBottom:
-			if want := work.Y + work.Height - floatingCapsuleHeight/2; back.Y != want {
-				t.Errorf("bottom: capsule y = %d, want %d", back.Y, want)
-			}
-			if got, want := back.X+back.Width/2, card.X+card.Width/2; absInt(got-want) > 1 {
-				t.Errorf("bottom: capsule center x = %d, want %d", got, want)
-			}
+		// Back to the capsule: it sits over the card's center, since nothing
+		// pulls it to a side any more.
+		back := collapseTo(card, work, 240)
+		if got, want := back.X+back.Width/2, card.X+card.Width/2; absInt(got-want) > 1 {
+			t.Errorf("%s: collapsed center x = %d, want %d", p.name, got, want)
+		}
+		if got, want := back.Y+back.Height/2, card.Y+card.Height/2; absInt(got-want) > 1 {
+			t.Errorf("%s: collapsed center y = %d, want %d", p.name, got, want)
 		}
 	}
 	// The display the card lands on is the one it was expanded over.
-	if display, ok := displayForRect(expandFrom(capsuleRect(edgeLeft, work, 240, 300, 400), work), displays); !ok || display.Work != work {
+	capsule := capsuleRect(work, 240, 300, 400)
+	if display, ok := displayForRect(expandFrom(capsule, work), displays); !ok || display.Work != work {
 		t.Fatalf("card landed on %+v, want the only display", display)
 	}
 }

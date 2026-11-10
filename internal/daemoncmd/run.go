@@ -1,9 +1,7 @@
-// codebayd
-// CodeBay
-//
-// The session daemon: it owns the client protocol, the PTYs, and the temporary
-// grids.
-package main
+// Package daemoncmd is the --daemon half of the codebay binary: the session
+// daemon owns the client protocol, the PTYs, and the temporary grids. It runs
+// in its own process so sessions outlive the window.
+package daemoncmd
 
 import (
 	"context"
@@ -41,10 +39,11 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/tabsapi"
 )
 
-func main() {
+// Run serves the daemon until SIGINT/SIGTERM and never returns normally.
+func Run() {
 	h, err := lock.AcquireNamed(paths.RuntimeDir(), "daemon.lock")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "codebayd:", err)
+		fmt.Fprintln(os.Stderr, "daemon:", err)
 		os.Exit(1)
 	}
 	defer h.Release()
@@ -58,7 +57,7 @@ func main() {
 	// here is a configuration problem worth refusing to serve over.
 	index, err := indexdb.Open(paths.SessionIndex())
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "codebayd: session index:", err)
+		fmt.Fprintln(os.Stderr, "daemon: session index:", err)
 		os.Exit(1)
 	}
 	defer index.Close()
@@ -81,17 +80,17 @@ func main() {
 	}
 	srv, err := ipc.Listen(paths.DaemonSocket(), daemonHandler)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "codebayd:", err)
+		fmt.Fprintln(os.Stderr, "daemon:", err)
 		os.Exit(1)
 	}
-	fmt.Fprintln(os.Stderr, "codebayd: listening on", paths.DaemonSocket())
+	fmt.Fprintln(os.Stderr, "daemon: listening on", paths.DaemonSocket())
 
 	// The loopback listener is opt-in: binding a port is a decision the user makes,
 	// not one the daemon makes for them. CODEBAY_RPC_ADDR="127.0.0.1:7100" turns it
 	// on, and the token file is created on first use.
 	loopback, err := loopbackListener(daemonHandler)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "codebayd:", err)
+		fmt.Fprintln(os.Stderr, "daemon:", err)
 		os.Exit(1)
 	}
 	if loopback != nil {
@@ -101,7 +100,7 @@ func main() {
 	// carries the same binary frames over a WebSocket on the same port range.
 	webSocket, err := webSocketListener(daemonHandler)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "codebayd:", err)
+		fmt.Fprintln(os.Stderr, "daemon:", err)
 		os.Exit(1)
 	}
 	if webSocket != nil {
@@ -243,7 +242,7 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		h.rpc.Register(protocol.MethodWorkspacesPrune, writes.PruneWorktrees)
 		h.rpc.Register("branches.fastForward", writes.MergeFastForward)
 	} else {
-		fmt.Fprintln(os.Stderr, "codebayd: git writes disabled:", err)
+		fmt.Fprintln(os.Stderr, "daemon: git writes disabled:", err)
 	}
 
 	// Git is optional: a machine without git still serves sessions, and only
@@ -254,7 +253,7 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		h.rpc.Register(protocol.MethodBranchesList, git.Branches)
 		h.rpc.Register(protocol.MethodWorkspacesList, git.Worktrees)
 	} else {
-		fmt.Fprintln(os.Stderr, "codebayd: git reads disabled:", err)
+		fmt.Fprintln(os.Stderr, "daemon: git reads disabled:", err)
 	}
 	return h
 }
@@ -358,7 +357,7 @@ func (h *handler) Handle(from string, f ipc.Frame) ([]ipc.Frame, error) {
 		}
 		return []ipc.Frame{{Type: ipc.TypeRPC, Payload: h.rpc.Handle(context.Background(), f.Payload)}}, nil
 	}
-	return nil, fmt.Errorf("codebayd: unsupported frame type %d", f.Type)
+	return nil, fmt.Errorf("daemon: unsupported frame type %d", f.Type)
 }
 
 func (h *handler) hello(f ipc.Frame) ([]ipc.Frame, error) {
@@ -561,7 +560,7 @@ func webSocketListener(h ipc.Handler) (*http.Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	fmt.Fprintln(os.Stderr, "codebayd: websocket on", addr, "(token in", ipc.TokenFileName+")")
+	fmt.Fprintln(os.Stderr, "daemon: websocket on", addr, "(token in", ipc.TokenFileName+")")
 	return srv, nil
 }
 
@@ -580,6 +579,6 @@ func loopbackListener(h ipc.Handler) (*ipc.Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	fmt.Fprintln(os.Stderr, "codebayd: listening on", addr, "(token in", ipc.TokenFileName+")")
+	fmt.Fprintln(os.Stderr, "daemon: listening on", addr, "(token in", ipc.TokenFileName+")")
 	return srv, nil
 }

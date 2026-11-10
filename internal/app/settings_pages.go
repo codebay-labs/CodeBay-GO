@@ -59,6 +59,9 @@ func (a *App) settingsGeneralPage(c *ui.Context, writeErr *string) {
 		a.settingsSelectField(c, t("默认 Agent", "Default Agent"), []string{"defaultSessionAgent"}, agents,
 			settingsString(a.settingsValues, "defaultSessionAgent"), settingsKeepValue, writeErr)
 
+		a.settingsToggle(c, t("退出前确认", "Confirm Before Quitting"),
+			t("有会话在运行时，退出前说明会怎样并询问一次", "While sessions are running, say what quitting does before leaving"),
+			[]string{"quit", "asks"}, true, writeErr)
 	})
 	ui.Text(c, t("亮 / 暗色会同时切换窗口、三栏与终端配色。任何时候都能用 ⇧⌘D 一键切换。", "Light and dark switch the window, the three columns and the terminal palette together. ⇧⌘D switches at any time.")).FontSize(11).TextColor(p.Faint).MaxLines(2)
 }
@@ -87,7 +90,7 @@ func (a *App) settingsTerminalPage(c *ui.Context, writeErr *string) {
 	})
 	a.settingsFooter(c, t("终端默认跟随窗口外观，因此亮色窗口里不会出现黑底终端。", "The terminal follows the window's appearance by default, so a light window never opens a black terminal."))
 	a.settingsGroup(c, func() {
-		a.settingsFontRow(c, writeErr)
+		a.settingsFontRow(c, []string{"terminal", "fontName"}, writeErr)
 		a.settingsStepper(c, t("字号", "Font Size"), "", []string{"terminal", "fontSize"},
 			13, 9, 24, 1, 1, "%g px", writeErr)
 		cursors := []settingsChoice{
@@ -633,6 +636,20 @@ func (a *App) settingsAgentDetailPage(c *ui.Context, writeErr *string) {
 					}, writeErr)
 				}
 			})
+			// Only the DSH agent has a web UI to embed; the other agents are
+			// terminal programs and the switch would mean nothing.
+			if kind == launch.DeepSeek {
+				embedded := settingsBool(settingsAgentEntry(a.settingsValues, string(kind)), false, "embeddedView")
+				a.settingsRow(c, t("会话嵌入视图", "Embedded Session View"),
+					t("在 CodeBay 内嵌窗口里打开这个 Agent 的会话，而不是终端界面", "Opens this agent's sessions in an embedded view inside CodeBay instead of the terminal"),
+					func() {
+						if ui.Switch(c, &embedded).Changed() {
+							a.settingsWrite(c, map[string]any{
+								"agents": settingsWithAgentField(a.settingsValues, string(kind), "embeddedView", embedded),
+							}, writeErr)
+						}
+					})
+			}
 		})
 		a.settingsFooter(c, t("这些覆盖项只影响这台机器上的这个 Agent；留空即恢复默认。",
 			"These overrides apply to this agent on this machine; empty restores the default."))
@@ -641,11 +658,11 @@ func (a *App) settingsAgentDetailPage(c *ui.Context, writeErr *string) {
 	})
 }
 
-// settingsFontRow picks the terminal's font family: the field filters the
+// settingsFontRow picks the font family stored at path: the field filters the
 // installed monospaced families, and a chip picks one. Empty is the design
 // stack, so a machine with JetBrains Mono installed opens on it.
-func (a *App) settingsFontRow(c *ui.Context, writeErr *string) {
-	current := settingsString(a.settingsValues, "terminal", "fontName")
+func (a *App) settingsFontRow(c *ui.Context, path []string, writeErr *string) {
+	current := settingsString(a.settingsValues, path...)
 	fallback := defaultMonoFamily()
 	a.settingsRow(c, t("字体族", "Font Family"),
 		t("留空用 ", "Empty uses ")+fallback+t("；输入可筛选，点一下即选中", "; type to filter, click to pick"), func() {
@@ -655,7 +672,7 @@ func (a *App) settingsFontRow(c *ui.Context, writeErr *string) {
 				if strings.TrimSpace(value) == "" {
 					stored = nil
 				}
-				a.settingsWrite(c, settingsPatch([]string{"terminal", "fontName"}, stored), writeErr)
+				a.settingsWrite(c, settingsPatch(path, stored), writeErr)
 			}
 		})
 	choices := append([]string{""}, matchingMonoFamilies(current)...)
@@ -664,7 +681,7 @@ func (a *App) settingsFontRow(c *ui.Context, writeErr *string) {
 	for start := 0; start < len(choices); start += 3 {
 		ui.Row(c).Gap(6).Padding(0, 14).Children(func() {
 			for i := start; i < start+3 && i < len(choices); i++ {
-				a.settingsFontChip(c, current, fallback, choices[i], writeErr)
+				a.settingsFontChip(c, path, current, fallback, choices[i], writeErr)
 			}
 		})
 	}
@@ -673,7 +690,7 @@ func (a *App) settingsFontRow(c *ui.Context, writeErr *string) {
 
 // settingsFontChip is one family in that list: the design stack when name is
 // empty, and checked when it is the one in use.
-func (a *App) settingsFontChip(c *ui.Context, current, fallback, name string, writeErr *string) {
+func (a *App) settingsFontChip(c *ui.Context, path []string, current, fallback, name string, writeErr *string) {
 	p := a.palette
 	label := name
 	if label == "" {
@@ -697,7 +714,7 @@ func (a *App) settingsFontChip(c *ui.Context, current, fallback, name string, wr
 		if name == "" {
 			stored = nil
 		}
-		a.settingsWrite(c, settingsPatch([]string{"terminal", "fontName"}, stored), writeErr)
+		a.settingsWrite(c, settingsPatch(path, stored), writeErr)
 	}
 }
 

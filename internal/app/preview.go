@@ -141,19 +141,23 @@ func csvTable(c *ui.Context, path, text string) {
 // soft wrap, find and go-to-line come from the editor, and typing edits the
 // file, which autosaves a moment after the last keystroke.
 func (a *App) previewEditor() *editor.State {
+	// The stored choice seeds the header toggle, and follows it when the
+	// settings page changes it while a file is open.
+	a.syncReaderWrap()
 	if a.reader != nil && a.readerPath == a.previewPath {
 		a.reader.SoftWrap = a.readerWrap
+		a.applyEditorOptions(a.reader)
 		a.applyReaderTheme(a.reader)
 		return a.reader
 	}
 	state := &editor.State{
-		Buffer:      editor.NewBuffer(a.preview.Text),
-		SoftWrap:    a.readerWrap,
-		LineNumbers: editor.LineNumbersOn,
+		Buffer:   editor.NewBuffer(a.preview.Text),
+		SoftWrap: a.readerWrap,
 		// ⌘S saves the file; the editor must let the key through rather than
 		// keeping it to itself, which is what a focused editor does by default.
 		Bindings: []editor.Binding{{Mods: ui.Super, Key: ui.KeyS, Command: editor.NoCommand}},
 	}
+	a.applyEditorOptions(state)
 	if language := editor.LanguageFor(filepath.Base(a.previewPath)); language != nil {
 		state.Buffer.SetLanguage(language)
 	}
@@ -207,7 +211,7 @@ func (a *App) savePreview() {
 // save hook of its own, so the tick compares buffer versions, and holds the
 // write for a timer to keep a fast typist from writing on every keystroke.
 func (a *App) autosavePreview() {
-	if a.reader == nil || a.previewPath == "" || a.preview.Binary {
+	if !a.editorAutosave() || a.reader == nil || a.previewPath == "" || a.preview.Binary {
 		return
 	}
 	if a.reader.Buffer.Version() == a.readerSaved {
@@ -333,7 +337,7 @@ func (a *App) previewView(c *ui.Context) {
 					// is both, in the order the two are used.
 					a.markdownModeToggle(c)
 				}
-				a.chromeButton(c, "list", toolButtonSize, t("换行", "Wrap"), a.readerWrap, func() { a.readerWrap = !a.readerWrap })
+				a.chromeButton(c, "list", toolButtonSize, t("换行", "Wrap"), a.readerWrap, a.toggleReaderWrap)
 				a.iconButton(c, "search", t("在文件里搜索（⌘F）", "Find in file (⌘F)"), func() {
 					a.previewEditor().Run(editor.Find)
 				})

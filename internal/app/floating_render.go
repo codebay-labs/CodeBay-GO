@@ -7,15 +7,14 @@ import (
 )
 
 // floatingViewForRender draws the panel without a window, which is how
-// cmd/render and the view tests see it: the state machine is set to phase and
-// edge, the model to what the given tabs hold.
-func (a *App) floatingViewForRender(phase floatingPhase, edge floatingEdge, tabs []*Tab) func(c *ui.Context) {
+// cmd/render and the view tests see it: the state machine is set to phase, the
+// model to what the given tabs hold.
+func (a *App) floatingViewForRender(phase floatingPhase, tabs []*Tab) func(c *ui.Context) {
 	// The tabs and the phase are fixed for the whole view, as a window's would
 	// be: the model is built once, so a key that changes it is not undone by
 	// the next frame.
 	a.stateMu.Lock()
 	a.floating.phase = phase
-	a.floating.edge = edge
 	// The given tabs are the whole model, empty included: asking for a card of
 	// no sessions must draw the empty card, not the sessions of the last render.
 	a.floating.model = buildFloatingModel(tabs, a.floating.model.currentAgentKind(), a.floating.model.tabID)
@@ -44,27 +43,34 @@ func (a *App) floatingCardHost(c *ui.Context) {
 	// gave it the keyboard.
 	if f.phase == phaseExpanded {
 		a.floatingShortcuts(c)
+	} else {
+		// The capsule has no terminal to hold the focus; a card summoned again
+		// starts with the keyboard in its session, as the Swift panel does.
+		f.focusedTerm = nil
 	}
 
 	m := f.model
-	dark := c.Theme().Dark
-	// The panel follows the appearance it is drawn in, which is the system's in
-	// the app and whatever a test or the renderer asks for: the main window's
-	// palette can be light while the appearance is dark.
-	palette := a.palette
-	if palette.Dark != dark {
-		palette = PaletteFor("system", dark)
+	// The panel follows the appearance chosen in the app, not the window's: a
+	// dark app on a light system keeps a dark card. Following the window's own
+	// appearance left the panel light beside a dark main window, which read as
+	// a different app. "system" still follows the system, read from the frame as
+	// the main window reads it.
+	if a.appearance == "system" {
+		if dark := c.Theme().Dark; dark != a.systemDark {
+			a.systemDark = dark
+			a.palette = PaletteFor("system", dark).onGround(a.terminalGround())
+		}
 	}
+	palette := a.palette
+	dark := palette.Dark
 	c.SetTheme(palette.Theme())
 	look := floatingLookFor(palette, dark, floatingAgentColor(m.currentAgentKind()))
 	f.palette = palette
 	switch f.phase {
 	case phaseExpanded:
 		a.floatingCard(c, look, m, now)
-	case phaseDragging:
-		a.floatingCapsule(c, look, m, now, true, f.snap)
 	default:
-		a.floatingCapsule(c, look, m, now, false, f.snap)
+		a.floatingCapsule(c, look, m, now)
 	}
 }
 
@@ -73,11 +79,11 @@ func (a *App) floatingCardHost(c *ui.Context) {
 func (a *App) FloatingForRender(phase string, tabs []*Tab) func(c *ui.Context) {
 	switch phase {
 	case "collapsed":
-		return a.floatingViewForRender(phaseSnapped, edgeRight, tabs)
+		return a.floatingViewForRender(phaseSettled, tabs)
 	case "dragging":
-		return a.floatingViewForRender(phaseDragging, edgeLeft, tabs)
+		return a.floatingViewForRender(phaseDragging, tabs)
 	}
-	return a.floatingViewForRender(phaseExpanded, edgeRight, tabs)
+	return a.floatingViewForRender(phaseExpanded, tabs)
 }
 
 // winHiddenForTest models what closing the main window does: it hides it and
@@ -110,25 +116,18 @@ func FloatingSizeForRender() (int, int) { return expandedSize() }
 // FloatingCapsuleHeightForRender is the bar's height.
 func FloatingCapsuleHeightForRender() int { return floatingCapsuleHeight }
 
-// FloatingCapsuleWidthForRender is the bar's width for a session.
-func FloatingCapsuleWidthForRender(tab *Tab) int {
-	name, status := "Agent", ""
-	if tab != nil {
-		if tab.AgentName != "" {
-			name = tab.AgentName
-		}
-		_, status, _ = capsuleText(buildFloatingModel([]*Tab{tab}, "", tab.ID), time.Now())
-	}
-	if width := capsuleWidth(name, status); width > 0 {
-		return width
-	}
-	return floatingCapsuleMaxWidth
-}
+// FloatingCapsuleWidthForRender is the bar's width.
+func FloatingCapsuleWidthForRender() int { return floatingCapsuleWidth }
 
-// FloatingDarkForRender wraps a panel view so it draws in the dark appearance.
+// FloatingDarkForRender wraps a panel view so it draws in the dark appearance,
+// for the renderer: the panel follows the app's appearance now, so the frame
+// asks for the app's dark one and puts back what the app had after it.
 func (a *App) FloatingDarkForRender(view func(c *ui.Context)) func(c *ui.Context) {
 	return func(c *ui.Context) {
-		c.SetTheme(ui.DarkTheme())
+		appearance, palette := a.appearance, a.palette
+		a.appearance = "dark"
+		a.palette = PaletteFor("dark", true).onGround(a.terminalGround())
 		view(c)
+		a.appearance, a.palette = appearance, palette
 	}
 }

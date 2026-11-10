@@ -44,8 +44,6 @@ func (a *App) settingsFloatingPage(c *ui.Context, writeErr *string) {
 				label := t("已收起", "Collapsed")
 				if a.floating.visible && a.floating.phase == phaseExpanded {
 					label = t("已展开", "Expanded")
-				} else if a.floating.visible {
-					label = t("贴在屏幕边缘", "Snapped to an edge") + " · " + a.floatingEdgeLabel()
 				}
 				ui.Text(c, label).FontSize(12).TextColor(a.palette.Muted)
 			})
@@ -54,18 +52,16 @@ func (a *App) settingsFloatingPage(c *ui.Context, writeErr *string) {
 					a.requestFloatingFromUser()
 				}
 			})
-			a.settingsRow(c, t("重置位置", "Reset Position"), t("忘掉记住的屏幕位置与吸附边", "Forget the remembered position and edge"), func() {
+			a.settingsRow(c, t("重置位置", "Reset Position"), t("忘掉记住的屏幕位置", "Forget the remembered position"), func() {
 				if ui.Button(c, t("重置", "Reset")).FontSize(12).Clicked() {
 					if _, err := a.settingsStore.Patch(map[string]any{"floating": map[string]any{
-						"x":    float64(0),
-						"y":    float64(0),
-						"edge": "right",
+						"x": float64(0),
+						"y": float64(0),
 					}}); err != nil {
 						*writeErr = err.Error()
 						return
 					}
 					a.reload()
-					a.floating.edge = edgeRight
 					if a.floating.win != nil {
 						a.placeFloating()
 					}
@@ -87,21 +83,6 @@ func (a *App) settingsFloatingPage(c *ui.Context, writeErr *string) {
 	})
 	a.settingsFooter(c, t("⌘ 方向键只在悬浮窗拿到键盘时生效，不会和终端里的快捷键冲突。",
 		"The arrow chords work only while the panel has the keyboard, so they never fight the terminal's own shortcuts."))
-}
-
-// floatingEdgeLabel names the edge the panel is attached to.
-func (a *App) floatingEdgeLabel() string {
-	switch a.floating.edge {
-	case edgeLeft:
-		return t("左侧", "left")
-	case edgeRight:
-		return t("右侧", "right")
-	case edgeTop:
-		return t("顶部", "top")
-	case edgeBottom:
-		return t("底部", "bottom")
-	}
-	return t("自由位置", "free")
 }
 
 // floatingHotkeyLabel renders a stored accelerator the way the page names it:

@@ -21,12 +21,11 @@ func settingsState(t *testing.T) (*App, string) {
 	return state, path
 }
 
-// The panel's state survives a restart: the edge, the position, whether it was
-// collapsed, which agent and which session.
+// The panel's state survives a restart: the position, whether it was collapsed,
+// which agent and which session.
 func TestFloatingPersistsItsState(t *testing.T) {
 	state, path := settingsState(t)
-	state.floating.edge = edgeLeft
-	state.floating.phase = phaseSnapped
+	state.floating.phase = phaseSettled
 	state.floating.alwaysOnTop = false
 	state.floating.model = buildFloatingModel([]*Tab{
 		{ID: "c1", AgentKind: "claudecode", AgentName: "Claude Code", StartedAt: nowPlus(0), term: &terminal.Terminal{}},
@@ -41,9 +40,6 @@ func TestFloatingPersistsItsState(t *testing.T) {
 	group, _ := values.Values["floating"].(map[string]any)
 	if group == nil {
 		t.Fatalf("no floating group in %v", values.Values)
-	}
-	if group["edge"] != "left" {
-		t.Errorf("edge = %v, want left", group["edge"])
 	}
 	if group["isCollapsed"] != true {
 		t.Errorf("isCollapsed = %v, want true", group["isCollapsed"])
@@ -61,7 +57,6 @@ func TestFloatingStateComesBack(t *testing.T) {
 	_, path := settingsState(t)
 	store := settings.Open(path)
 	if _, err := store.Patch(map[string]any{"floating": map[string]any{
-		"edge":         "top",
 		"isCollapsed":  false,
 		"isPinned":     true,
 		"currentAgent": "codex",
@@ -79,9 +74,6 @@ func TestFloatingStateComesBack(t *testing.T) {
 	}
 	state.settingsValues = doc.Values
 	s := floatingSettingsFrom(state.settingsValues)
-	if s.edge != edgeTop {
-		t.Errorf("edge = %v, want top", s.edge)
-	}
 	if s.collapsed {
 		t.Error("collapsed = true, want false")
 	}
@@ -96,13 +88,13 @@ func TestFloatingStateComesBack(t *testing.T) {
 	}
 }
 
-// A capsule half off the screen remembers the card it expands to, so the next
-// expansion lands where this one did.
+// A capsule remembers the card it expands to, so the next expansion lands where
+// this one did.
 func TestFloatingRemembersTheCardNotTheCapsule(t *testing.T) {
 	state, path := settingsState(t)
 	work := mygo.Rectangle{X: 0, Y: 25, Width: 1440, Height: 855}
 	card := mygo.Rectangle{X: 530, Y: 92, Width: floatingWidth, Height: floatingHeight}
-	capsule := collapseTo(card, edgeRight, work, 240)
+	capsule := collapseTo(card, work, 240)
 	if capsule.X == card.X {
 		t.Fatal("the capsule is where the card is, so this test proves nothing")
 	}
@@ -157,9 +149,6 @@ func TestFloatingDefaultsForAnOldFile(t *testing.T) {
 	}
 	if s.hotkey != "Alt+Space" {
 		t.Errorf("hotkey = %q, want Alt+Space", s.hotkey)
-	}
-	if s.edge != edgeRight {
-		t.Errorf("edge = %v, want right", s.edge)
 	}
 	if !s.collapsed {
 		t.Error("a fresh panel should start collapsed")

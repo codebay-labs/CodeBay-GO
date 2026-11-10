@@ -11,7 +11,7 @@
 - 只改文档、注释、测试也要跑一遍，确认能编译通过，不能以「只改了文案」为由跳过。
 - 编译失败必须在回复里写明失败原因与报错，不得声称已改好。
 - 用户会直接打开 app 验收，所以交付前的包必须包含最近一次改动。
-- `make build` 已经包含 `make helper`（先编 `codebayd`）；单跑 `go tool mygo build` 会因资源缺失报错。
+- `make build` 就是 `go tool mygo build`：窗口与 daemon 已合并成同一个二进制（`--daemon` 分流），不再有 `make helper` 或随包资源。
 
 ## 验证
 

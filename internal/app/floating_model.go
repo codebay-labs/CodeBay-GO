@@ -384,8 +384,9 @@ func shortDuration(d time.Duration) string {
 	return fmt.Sprintf("%dh%02dm", seconds/3600, seconds/60%60)
 }
 
-// capsuleText is what the collapsed capsule shows: the agent's name and the
-// status of the session it stands for.
+// capsuleText is what the collapsed capsule stands for: the agent's name and
+// the status of its session, which the pill wears as its label and its tooltip
+// because it has no room to draw them.
 func capsuleText(m floatingModel, now time.Time) (name, status string, style reminderStyle) {
 	agent, tab, ok := m.current()
 	if !ok {

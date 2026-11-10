@@ -85,7 +85,7 @@ func TestDaemonTransportListsLiveSessions(t *testing.T) {
 	}
 }
 
-// TestLiveDaemonSpawns runs against a real codebayd when one is up: it proves
+// TestLiveDaemonSpawns runs against a real daemon when one is up: it proves
 // the spawn-and-attach path end to end, which no fake can.
 func TestLiveDaemonSpawns(t *testing.T) {
 	socket := paths.DaemonSocket()

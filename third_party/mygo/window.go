@@ -137,6 +137,12 @@ type WindowOptions struct {
 	Maximized bool
 	// SkipTaskbar hides the window from the taskbar (Linux, Windows).
 	SkipTaskbar bool
+	// SoftwareRendering draws the window's Content in memory instead of on
+	// the GPU, as MYGO_GPU=0 does for every window. A window that changes
+	// its size between shapes (an expanding bar, say) draws its next frame
+	// right this way; the GPU layer shows the last one stretched into the
+	// new size until the frame reaches it.
+	SoftwareRendering bool
 	// AutoHideMenuBar keeps the window's menu bar out of sight until the
 	// user presses Alt or F10, and hides it again once they leave it
 	// (Linux, Windows). Its keyboard shortcuts work all along.
@@ -273,6 +279,8 @@ type Window struct {
 	content      Content
 	conn         *surface.Conn
 	devTools     bool
+	// software is WindowOptions.SoftwareRendering, kept for attachContent.
+	software bool
 	invalidating atomic.Bool
 	// userScripts are the scripts the window's pages run at document
 	// start: the bridge, the preferences and the preload script. Main
@@ -501,7 +509,7 @@ func newWindow(opts WindowOptions, bg *background, native uintptr, flyout *flyou
 	id := windows.nextID
 	windows.Unlock()
 
-	w := &Window{id: id, parent: opts.Parent, trustedOrigins: opts.Page.TrustedOrigins, untrusted: opts.Page.Untrusted, secret: randomText(), stateKey: opts.StateKey, background: bg, content: opts.Content, panel: opts.Panel && flyout == nil}
+	w := &Window{id: id, parent: opts.Parent, trustedOrigins: opts.Page.TrustedOrigins, untrusted: opts.Page.Untrusted, secret: randomText(), stateKey: opts.StateKey, background: bg, content: opts.Content, panel: opts.Panel && flyout == nil, software: opts.SoftwareRendering}
 	w.pg = &Page{w}
 	if opts.Content == nil {
 		if flyout != nil {

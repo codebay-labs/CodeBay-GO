@@ -96,7 +96,7 @@ type daemonAck struct {
 	Bytes int    `json:"bytes"`
 }
 
-// daemonClient is one socket to codebayd. Requests are serialized because the
+// daemonClient is one socket to the daemon. Requests are serialized because the
 // wire replies carry no request id; frames that name no session belong to the
 // one attachment, which is why a connection carries at most one.
 type daemonClient struct {

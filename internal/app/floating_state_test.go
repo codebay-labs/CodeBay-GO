@@ -15,13 +15,13 @@ func TestFloatingPhaseTransitions(t *testing.T) {
 		case phaseCollapsed:
 			return to == phaseExpanded || to == phaseDragging
 		case phaseDragging:
-			return to == phaseSnapped
-		case phaseSnapped:
+			return to == phaseSettled
+		case phaseSettled:
 			return to == phaseExpanded || to == phaseDragging || to == phaseCollapsed
 		}
 		return false
 	}
-	phases := []floatingPhase{phaseCollapsed, phaseExpanded, phaseDragging, phaseSnapped}
+	phases := []floatingPhase{phaseCollapsed, phaseExpanded, phaseDragging, phaseSettled}
 	for _, from := range phases {
 		for _, to := range phases {
 			_ = ok(from, to)
@@ -33,10 +33,10 @@ func TestFloatingPhaseTransitions(t *testing.T) {
 		{phaseExpanded, phaseCollapsed}, // the collapse button
 		{phaseExpanded, phaseDragging},  // the drag bar of the open card
 		{phaseCollapsed, phaseDragging}, // the drag bar of the capsule
-		{phaseDragging, phaseSnapped},   // the release
-		{phaseSnapped, phaseExpanded},   // a click on the snapped capsule
-		{phaseSnapped, phaseDragging},   // dragging a snapped capsule again
-		{phaseSnapped, phaseCollapsed},  // it settles where it is
+		{phaseDragging, phaseSettled},   // the release
+		{phaseSettled, phaseExpanded},   // a click on the settled pill
+		{phaseSettled, phaseDragging},   // dragging the settled pill again
+		{phaseSettled, phaseCollapsed},  // it settles where it is
 	}
 	for _, move := range allowed {
 		if !ok(move.from, move.to) {
@@ -44,8 +44,8 @@ func TestFloatingPhaseTransitions(t *testing.T) {
 		}
 	}
 	forbidden := []struct{ from, to floatingPhase }{
-		{phaseCollapsed, phaseSnapped}, // snapping happens only out of a drag
-		{phaseExpanded, phaseSnapped},
+		{phaseCollapsed, phaseSettled}, // a drag settles it, nothing else
+		{phaseExpanded, phaseSettled},
 		{phaseDragging, phaseExpanded}, // a release never opens the card
 		{phaseDragging, phaseCollapsed},
 	}
@@ -53,6 +53,24 @@ func TestFloatingPhaseTransitions(t *testing.T) {
 		if ok(move.from, move.to) {
 			t.Errorf("the machine should not allow %v -> %v", move.from, move.to)
 		}
+	}
+}
+
+// The window's corners follow the state: the bar is a 36-high pill, so its
+// radius is the bar's own 18 and never the card's 30. A 30 on a 36-high window
+// rounds the ends past their middle, and the two arcs crossing there make the
+// ends pointed.
+func TestFloatingCornerFollowsThePhase(t *testing.T) {
+	if got := floatingCornerFor(phaseExpanded); got != int(floatingCorner) {
+		t.Errorf("open card radius = %d, want the card's %v", got, floatingCorner)
+	}
+	for _, phase := range []floatingPhase{phaseCollapsed, phaseSettled, phaseDragging} {
+		if got := floatingCornerFor(phase); got != int(floatingCapsuleCorner) {
+			t.Errorf("%v radius = %d, want the bar's %v", phase, got, floatingCapsuleCorner)
+		}
+	}
+	if int(floatingCapsuleCorner)*2 != floatingCapsuleHeight {
+		t.Fatalf("the bar's radius %v is not half its height %d", floatingCapsuleCorner, floatingCapsuleHeight)
 	}
 }
 
@@ -65,7 +83,7 @@ func TestFloatingPhaseNames(t *testing.T) {
 		phaseCollapsed: "collapsed",
 		phaseExpanded:  "expanded",
 		phaseDragging:  "dragging",
-		phaseSnapped:   "snapped",
+		phaseSettled:   "settled",
 	}
 	if len(names) != 4 {
 		t.Fatalf("states = %d, want 4", len(names))

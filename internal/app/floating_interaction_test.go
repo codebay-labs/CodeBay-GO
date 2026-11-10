@@ -19,7 +19,7 @@ func panelTester(state *App, tabs []*Tab, w, h int) *ui.Tester {
 	return tt
 }
 
-// ⌘→ and ⌘← walk the agent strip, and the caption follows.
+// ⌘→ and ⌘← walk the agents in the panel, and the card follows.
 func TestFloatingCmdArrowsSwitchAgents(t *testing.T) {
 	state, tabs := floatingTestState(t)
 	tt := panelTester(state, tabs, floatingWidth, floatingHeight)
@@ -67,33 +67,8 @@ func TestFloatingCmdVerticalsSwitchSessions(t *testing.T) {
 	}
 }
 
-// Pushing the next-agent arrow moves the strip, and the dots follow it.
-func TestFloatingNextArrowSwitchesAgent(t *testing.T) {
-	state, tabs := floatingTestState(t)
-	tt := panelTester(state, tabs, floatingWidth, floatingHeight)
-	if err := tt.Click("下一个 Agent"); err != nil {
-		t.Fatalf("click the next arrow: %v", err)
-	}
-	tt.Frame()
-	if got := state.floating.model.currentAgentKind(); got != "codex" {
-		t.Fatalf("after the arrow the agent is %q, want codex", got)
-	}
-	// The name follows the switch, which is what the header is for.
-	if !tt.HasText("Codex") {
-		t.Errorf("the header still names the old agent: %v", tt.Texts())
-	}
-	// And the arrow the other way walks back.
-	if err := tt.Click("上一个 Agent"); err != nil {
-		t.Fatalf("click the previous arrow: %v", err)
-	}
-	tt.Frame()
-	if got := state.floating.model.currentAgentKind(); got != "claudecode" {
-		t.Fatalf("after the back arrow the agent is %q, want claudecode", got)
-	}
-}
-
-// The card shows no list of sessions and no page dots: the header names the
-// session it shows, and ⌘↑↓ walks the rest, so the conversation keeps the card.
+// The card shows no list of sessions and no page dots: ⌘↑↓ walks them, so the
+// conversation keeps the card.
 func TestFloatingShowsNoSessionChrome(t *testing.T) {
 	state, tabs := floatingTestState(t)
 	tt := panelTester(state, tabs, floatingWidth, floatingHeight)
@@ -139,9 +114,9 @@ func TestFloatingComposerSendsToTheSession(t *testing.T) {
 	}
 }
 
-// The collapsed capsule has the expand button the design puts on its side, and
-// the bar itself is a handle that expands it.
-func TestFloatingCapsuleOffersExpand(t *testing.T) {
+// The pill is a button as well as a handle: a press and release that never
+// moves opens the card, and there is no separate chevron to press any more.
+func TestFloatingCapsuleOpensTheCardOnAClick(t *testing.T) {
 	state, _ := floatingTestState(t)
 	// The render view sets the phase from its argument on every frame, so this
 	// test asks for the capsule by a fixed view and reads the click's effect
@@ -149,22 +124,16 @@ func TestFloatingCapsuleOffersExpand(t *testing.T) {
 	collapsed := func(c *ui.Context) {
 		state.stateMu.Lock()
 		defer state.stateMu.Unlock()
-		state.floating.phase = phaseSnapped
-		state.floating.edge = edgeRight
+		state.floating.phase = phaseSettled
 		state.floatingCardHost(c)
 	}
-	tt := ui.NewTester(collapsed, 360, floatingCapsuleHeight)
+	tt := ui.NewTester(collapsed, floatingCapsuleWidth, floatingCapsuleHeight)
 	for range 2 {
 		tt.Frame()
 	}
-	if !tt.HasText("展开悬浮窗") {
-		t.Fatalf("the capsule has no expand button; texts: %v", tt.Texts())
-	}
-	if err := tt.Click("展开悬浮窗"); err != nil {
-		t.Fatalf("click expand: %v", err)
-	}
+	tt.ClickAt(float32(floatingCapsuleWidth)/2, float32(floatingCapsuleHeight)/2)
 	if !state.floating.clickExpand {
-		t.Fatal("the expand button did not ask for an expand")
+		t.Fatal("a click on the pill did not ask for an expand")
 	}
 }
 

@@ -6,57 +6,58 @@ import (
 	"github.com/egoist/mygo"
 )
 
-func TestCapsuleRectEmbedsHalfOnEachEdge(t *testing.T) {
-	work := snapWork()
+// floatingWork is the work area the geometry tests measure against: a 1440×900
+// laptop screen whose work area loses the menu bar.
+func floatingWork() mygo.Rectangle {
+	return mygo.Rectangle{X: 0, Y: 25, Width: 1440, Height: 855}
+}
+
+// oneDisplay is that screen as the panel sees it: one display, whose work area
+// is floatingWork.
+func oneDisplay() []floatingDisplay {
+	return []floatingDisplay{{
+		Frame: mygo.Rectangle{X: 0, Y: 0, Width: 1440, Height: 900},
+		Work:  mygo.Rectangle{X: 0, Y: 25, Width: 1440, Height: 855},
+		Scale: 2,
+	}}
+}
+
+// The capsule floats free: it is centered on the point given, and only the
+// screen's own bounds move it, so nothing snaps it to an edge.
+func TestCapsuleRectCentersOnThePoint(t *testing.T) {
+	work := floatingWork()
 	const width = 200
 	cases := []struct {
-		edge       floatingEdge
+		name       string
 		tx, ty     int
 		wantX      int
 		wantY      int
 		wantWidth  int
 		wantHeight int
 	}{
-		// Half of the capsule's width hides past the edge.
-		{edgeLeft, 300, 400, -100, 378, width, floatingCapsuleHeight},
-		{edgeRight, 1200, 400, 1440 - 100, 378, width, floatingCapsuleHeight},
-		{edgeTop, 700, 40, 600, 25 - floatingCapsuleHeight/2, width, floatingCapsuleHeight},
-		{edgeBottom, 700, 860, 600, 25 + 855 - floatingCapsuleHeight/2, width, floatingCapsuleHeight},
+		{"middle", 700, 400, 700 - width/2, 400 - floatingCapsuleHeight/2, width, floatingCapsuleHeight},
+		{"near the left", 20, 400, 0, 400 - floatingCapsuleHeight/2, width, floatingCapsuleHeight},
+		{"near the right", 1430, 400, work.X + work.Width - width, 400 - floatingCapsuleHeight/2, width, floatingCapsuleHeight},
+		{"above the work area", 700, 0, 700 - width/2, work.Y, width, floatingCapsuleHeight},
+		{"below the work area", 700, 900, 700 - width/2, work.Y + work.Height - floatingCapsuleHeight, width, floatingCapsuleHeight},
 	}
 	for _, tc := range cases {
-		got := capsuleRect(tc.edge, work, width, tc.tx, tc.ty)
+		got := capsuleRect(work, width, tc.tx, tc.ty)
 		if got.X != tc.wantX || got.Y != tc.wantY || got.Width != tc.wantWidth || got.Height != tc.wantHeight {
-			t.Errorf("%v: got %+v, want x=%d y=%d %dx%d", tc.edge, got, tc.wantX, tc.wantY, tc.wantWidth, tc.wantHeight)
+			t.Errorf("%s: got %+v, want x=%d y=%d %dx%d", tc.name, got, tc.wantX, tc.wantY, tc.wantWidth, tc.wantHeight)
 		}
-	}
-}
-
-// A capsule on a vertical edge slides along it but never past its ends.
-func TestCapsuleRectClampsAlongEdge(t *testing.T) {
-	work := snapWork()
-	high := capsuleRect(edgeLeft, work, 200, 0, -500)
-	if high.Y != work.Y {
-		t.Errorf("top clamp: y = %d, want %d", high.Y, work.Y)
-	}
-	low := capsuleRect(edgeLeft, work, 200, 0, 5000)
-	if want := work.Y + work.Height - floatingCapsuleHeight; low.Y != want {
-		t.Errorf("bottom clamp: y = %d, want %d", low.Y, want)
-	}
-	wide := capsuleRect(edgeTop, work, 200, -900, 0)
-	if wide.X != work.X {
-		t.Errorf("left clamp: x = %d, want %d", wide.X, work.X)
 	}
 }
 
 // Expanding over a corner keeps every edge of the panel inside the work area.
 func TestExpandedRectStaysInsideWorkArea(t *testing.T) {
-	work := snapWork()
+	work := floatingWork()
 	capsules := []mygo.Rectangle{
-		{X: -100, Y: 25, Width: 200, Height: 44},  // the top-left corner
-		{X: 1340, Y: 836, Width: 200, Height: 44}, // the bottom-right corner
-		{X: -100, Y: -22, Width: 200, Height: 44}, // the left, above the work area
-		{X: 620, Y: 400, Width: 200, Height: 44},  // the middle
-		{X: 1240, Y: 300, Width: 200, Height: 44}, // the right
+		{X: work.X, Y: work.Y, Width: 200, Height: floatingCapsuleHeight},                                                          // the top-left corner
+		{X: work.X + work.Width - 200, Y: work.Y + work.Height - floatingCapsuleHeight, Width: 200, Height: floatingCapsuleHeight}, // the bottom-right corner
+		{X: work.X, Y: work.Y - floatingCapsuleHeight, Width: 200, Height: floatingCapsuleHeight},                                  // the left, above the work area
+		{X: 620, Y: 400, Width: 200, Height: floatingCapsuleHeight},                                                                // the middle
+		{X: 1240, Y: 300, Width: 200, Height: floatingCapsuleHeight},                                                               // the right
 	}
 	for _, capsule := range capsules {
 		got := expandedRect(capsule, work)
@@ -73,40 +74,39 @@ func TestExpandedRectStaysInsideWorkArea(t *testing.T) {
 // is drawn from that corner and clipped, rather than half off-screen.
 func TestExpandedRectOnSmallDisplay(t *testing.T) {
 	work := mygo.Rectangle{X: 0, Y: 25, Width: 300, Height: 500}
-	got := expandedRect(mygo.Rectangle{X: 100, Y: 200, Width: 200, Height: 44}, work)
+	got := expandedRect(mygo.Rectangle{X: 100, Y: 200, Width: 200, Height: floatingCapsuleHeight}, work)
 	if got.X != work.X || got.Y != work.Y {
 		t.Fatalf("got %+v, want the work area's corner", got)
 	}
 }
 
+// Collapsing shrinks the card to the capsule in place: the pill sits over the
+// card's center instead of sliding to a screen edge.
 func TestCollapseToKeepsThePanelCentered(t *testing.T) {
-	work := snapWork()
+	work := floatingWork()
 	expanded := mygo.Rectangle{X: 530, Y: 92, Width: floatingWidth, Height: floatingHeight}
-	got := collapseTo(expanded, edgeLeft, work, 200)
-	centerY := expanded.Y + expanded.Height/2
-	if want := centerY - floatingCapsuleHeight/2; got.Y != want {
-		t.Errorf("capsule y = %d, want %d", got.Y, want)
+	got := collapseTo(expanded, work, 200)
+	if want := expanded.X + expanded.Width/2 - 200/2; got.X != want {
+		t.Errorf("capsule x = %d, want %d", got.X, want)
 	}
-	if got.X != work.X-200/2 {
-		t.Errorf("capsule x = %d, want %d", got.X, work.X-100)
+	if want := expanded.Y + expanded.Height/2 - floatingCapsuleHeight/2; got.Y != want {
+		t.Errorf("capsule y = %d, want %d", got.Y, want)
 	}
 }
 
-// Collapsing and expanding again puts the panel back on screen, whichever edge
-// it went to.
+// Collapsing and expanding again puts the panel back where it was: the two
+// moves are each other's inverse, so the card does not walk across the screen.
 func TestCollapseThenExpandRoundTrips(t *testing.T) {
-	work := snapWork()
+	work := floatingWork()
 	start := mygo.Rectangle{X: 530, Y: 92, Width: floatingWidth, Height: floatingHeight}
-	for _, edge := range []floatingEdge{edgeLeft, edgeRight, edgeTop, edgeBottom} {
-		capsule := collapseTo(start, edge, work, 200)
-		back := expandFrom(capsule, work)
-		if back.Width != start.Width || back.Height != start.Height {
-			t.Fatalf("%v: size %+v, want %+v", edge, back, start)
-		}
-		if back.X < work.X || back.Y < work.Y ||
-			back.X+back.Width > work.X+work.Width || back.Y+back.Height > work.Y+work.Height {
-			t.Errorf("%v: expanded %+v leaves the work area", edge, back)
-		}
+	capsule := collapseTo(start, work, 200)
+	back := expandFrom(capsule, work)
+	if back != start {
+		t.Fatalf("expanded back to %+v, want %+v", back, start)
+	}
+	if capsule.X < work.X || capsule.Y < work.Y ||
+		capsule.X+capsule.Width > work.X+work.Width || capsule.Y+capsule.Height > work.Y+work.Height {
+		t.Errorf("capsule %+v leaves the work area", capsule)
 	}
 }
 
@@ -146,47 +146,18 @@ func TestClampToDisplayBringsLostWindowBack(t *testing.T) {
 	}
 }
 
-func TestSnapHighlightCoversTheEdge(t *testing.T) {
-	work := snapWork()
-	for _, edge := range []floatingEdge{edgeLeft, edgeRight, edgeTop, edgeBottom} {
-		rect, ok := snapHighlight(edge, work, 4)
-		if !ok {
-			t.Fatalf("%v: no highlight", edge)
-		}
-		if rect.Width <= 0 || rect.Height <= 0 {
-			t.Fatalf("%v: empty highlight %+v", edge, rect)
-		}
+// The capsule is a small pill that holds one mark: its size is fixed, so a long
+// agent name or a status line can no longer grow it.
+func TestCapsuleIsASmallPill(t *testing.T) {
+	if int(floatingCapsuleCorner)*2 != floatingCapsuleHeight {
+		t.Errorf("the pill's corner %v is not half its height %d", floatingCapsuleCorner, floatingCapsuleHeight)
 	}
-	if _, ok := snapHighlight(edgeNone, work, 4); ok {
-		t.Fatal("no edge drew a highlight")
+	if floatingCapsuleWidth <= floatingCapsuleHeight {
+		t.Errorf("the pill is %dx%d, want a capsule wider than it is tall", floatingCapsuleWidth, floatingCapsuleHeight)
 	}
-}
-
-func TestFloatingEdgeFromStringRoundTrips(t *testing.T) {
-	for _, edge := range []floatingEdge{edgeLeft, edgeRight, edgeTop, edgeBottom, edgeNone} {
-		if got := floatingEdgeFromString(edge.String()); got != edge {
-			t.Errorf("%v round-tripped to %v", edge, got)
-		}
-	}
-	if got := floatingEdgeFromString("diagonal"); got != edgeNone {
-		t.Errorf("unknown edge = %v, want none", got)
-	}
-}
-
-func TestCapsuleWidthGrowsWithItsText(t *testing.T) {
-	short := capsuleWidth("Codex", "已完成")
-	long := capsuleWidth("Claude Code", "运行中 125s")
-	if short < 96 || short > floatingCapsuleMaxWidth {
-		t.Errorf("short width = %d, out of range", short)
-	}
-	if long <= short {
-		t.Errorf("long = %d, want more than short = %d", long, short)
-	}
-	if long > floatingCapsuleMaxWidth {
-		t.Errorf("long = %d, past the cap", long)
-	}
-	if huge := capsuleWidth("A very long agent name indeed", "待确认"); huge != floatingCapsuleMaxWidth {
-		t.Errorf("huge = %d, want %d", huge, floatingCapsuleMaxWidth)
+	rect := capsuleRect(floatingWork(), floatingCapsuleWidth, 700, 400)
+	if rect.Width != floatingCapsuleWidth || rect.Height != floatingCapsuleHeight {
+		t.Errorf("capsule is %dx%d, want %dx%d", rect.Width, rect.Height, floatingCapsuleWidth, floatingCapsuleHeight)
 	}
 }
 

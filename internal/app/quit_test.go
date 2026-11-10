@@ -1,55 +1,271 @@
 package app
 
 import (
-	"strings"
+	"math"
 	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/codebay-labs/codebay-go/internal/settings"
 )
 
-// The quit alert decides how a quit ends the sessions. The rules the dialog
-// answers with are here, away from the dialog itself, so the choice is tested:
-// a stray Return used to press Cancel and look like a quit that did nothing.
-func TestQuitAlertChoice(t *testing.T) {
+// quitDialogTest seeds the confirmation and returns it with the tester that
+// draws it, at the window's own size.
+func quitDialogTest(t *testing.T, live int, keep bool) (*App, *ui.Tester) {
+	t.Helper()
+	state := New()
+	state.appearance = "light"
+	state.palette = Light()
+	w, h := quitDialogSize()
+	tt := ui.NewTester(state.QuitDialogForRender(live, keep, false), w, h)
+	for range 2 {
+		tt.Frame()
+	}
+	return state, tt
+}
+
+// The card says what is running, what leaving costs, and the three answers,
+// with the key hints the design puts on the two that have them.
+func TestQuitDialogRendersItsParts(t *testing.T) {
+	state, tt := quitDialogTest(t, 1, true)
+	for _, want := range []string{
+		"1 个会话仍在运行",
+		"直接退出会终止该会话",
+		"记住我的选择，下次不再询问",
+		"退出",
+		"取消",
+		"后台运行",
+		"esc",
+		"⏎",
+	} {
+		if !tt.HasText(want) {
+			t.Errorf("the card does not show %q; texts: %v", want, tt.Texts())
+		}
+	}
+	w, h := quitDialogSize()
+	// The window has no backdrop of its own: the card and its shadow are all it
+	// paints, so the corners of the frame stay transparent.
+	frame := ui.Render(state.QuitDialogForRender(1, true, false), w, h, 1)
+	if px := frame.RGBAAt(2, 2); px.A != 0 {
+		t.Errorf("the window paints a backdrop: corner = %v, want transparent", px)
+	}
+	renderPanel(t, "/tmp/codebay-go-quit-dialog-test.png", state.QuitDialogForRender(1, true, false), w, h)
+	dark := state.QuitDialogDarkForRender(state.QuitDialogForRender(1, true, false))
+	renderPanel(t, "/tmp/codebay-go-quit-dialog-test-dark.png", dark, w, h)
+}
+
+// Return leaves the sessions in the background, Escape cancels, and the
+// checkbox remembers the answer for the next quit.
+func TestQuitDialogKeys(t *testing.T) {
 	cases := []struct {
-		name      string
-		keep      bool // whether a daemon holds the sessions
-		button    int  // the answer, cancel as the last index
-		wantKeep  bool
-		wantQuits bool
+		name     string
+		key      ui.Key
+		wantQuit bool
+		wantKeep bool
 	}{
-		// With a daemon: button 0 ends everything, button 1 keeps the sessions,
-		// and the last cancels.
-		{"keep, end everything", true, 0, false, true},
-		{"keep, keep sessions", true, 1, true, true},
-		{"keep, cancel", true, 2, false, false},
-		{"no daemon, end everything", false, 0, false, true},
-		{"no daemon, cancel", false, 1, false, false},
-		{"dismissed", true, -1, false, false},
+		{"escape cancels", ui.KeyEscape, false, false},
+		{"return keeps them in the background", ui.KeyEnter, true, true},
 	}
 	for _, tc := range cases {
-		keep, quits := quitAlertChoice(tc.keep, tc.button)
-		if quits != tc.wantQuits {
-			t.Errorf("%s: quits = %v, want %v", tc.name, quits, tc.wantQuits)
+		state := New()
+		state.appearance = "light"
+		state.palette = Light()
+		quits := 0
+		state.quitApp = func() { quits++ }
+		state.quitAsking = true
+		w, h := quitDialogSize()
+		tt := ui.NewTester(state.QuitDialogForRender(1, true, false), w, h)
+		tt.Frame()
+		tt.Key(0, tc.key)
+		tt.Frame()
+		if got := quits > 0; got != tc.wantQuit {
+			t.Errorf("%s: quit asked = %v, want %v", tc.name, got, tc.wantQuit)
 		}
-		if quits && keep != tc.wantKeep {
-			t.Errorf("%s: keep = %v, want %v", tc.name, keep, tc.wantKeep)
+		if got := state.readyToQuit; got != tc.wantQuit {
+			t.Errorf("%s: readyToQuit = %v, want %v", tc.name, got, tc.wantQuit)
+		}
+		if tc.wantQuit && state.keepSessions != tc.wantKeep {
+			t.Errorf("%s: keepSessions = %v, want %v", tc.name, state.keepSessions, tc.wantKeep)
+		}
+		if state.quit.open {
+			t.Errorf("%s: the dialog stayed open", tc.name)
 		}
 	}
 }
 
-// The alert's buttons and their default follow the same rule: the first button
-// is what Return presses, and only a cancel answers "do not quit".
-func TestQuitAlertButtons(t *testing.T) {
-	for _, keep := range []bool{true, false} {
-		buttons, cancel := quitAlertButtons(keep)
-		if cancel != len(buttons)-1 {
-			t.Errorf("keep=%v: cancel = %d of %d buttons, want the last", keep, cancel, len(buttons))
-		}
-		if !strings.Contains(strings.ToLower(buttons[cancel]), "cancel") &&
-			!strings.Contains(buttons[cancel], "取消") {
-			t.Errorf("keep=%v: the last button %q is not a cancel", keep, buttons[cancel])
-		}
-		if len(buttons) != 2+map[bool]int{true: 1}[keep] {
-			t.Errorf("keep=%v: %d buttons, want %d", keep, len(buttons), 2+map[bool]int{true: 1}[keep])
+// Tab walks the card's controls and Space answers the one that has the focus:
+// the checkbox remembers, and the destructive button ends the sessions. The
+// default button is focused when the card opens, so the first Tab leaves it.
+func TestQuitDialogTabAndSpace(t *testing.T) {
+	state, _ := settingsState(t)
+	state.appearance = "light"
+	state.palette = Light()
+	state.quitApp = func() {}
+	state.quitAsking = true
+	w, h := quitDialogSize()
+	tt := ui.NewTester(state.QuitDialogForRender(1, true, false), w, h)
+	tt.Frame()
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	tt.Key(0, ui.KeySpace)
+	tt.Frame()
+	if !state.quit.remember {
+		t.Fatal("Space did not tick the checkbox")
+	}
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	tt.Key(0, ui.KeySpace)
+	tt.Frame()
+	if !state.readyToQuit || state.keepSessions {
+		t.Fatalf("the destructive answer was not taken: ready=%v keep=%v", state.readyToQuit, state.keepSessions)
+	}
+}
+
+// With no daemon to keep them, the confirmation only offers ending the sessions
+// or cancelling, and Return ends them: leaving is the only way out, and Return
+// has to do what the user asked for.
+func TestQuitDialogWithoutADaemon(t *testing.T) {
+	state, tt := quitDialogTest(t, 2, false)
+	if tt.HasText("后台运行") {
+		t.Errorf("the card offers the background with no daemon: %v", tt.Texts())
+	}
+	if !tt.HasText("2 个会话仍在运行") {
+		t.Errorf("the card does not count the sessions: %v", tt.Texts())
+	}
+	if !tt.HasText("直接退出会终止这些会话，未完成的任务和输出将丢失。") {
+		t.Errorf("the card does not say the sessions end: %v", tt.Texts())
+	}
+	state.quitApp = func() {}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if !state.readyToQuit {
+		t.Error("Return did not quit")
+	}
+	if state.keepSessions {
+		t.Error("the sessions were kept with no daemon to keep them")
+	}
+}
+
+// A checkbox ticked answers the quit and stops the confirmation from asking
+// again: the answer is written to settings.json.
+func TestQuitDialogRemembersTheAnswer(t *testing.T) {
+	state, path := settingsState(t)
+	state.appearance = "light"
+	state.palette = Light()
+	state.quitApp = func() {}
+	state.quitAsking = true
+	w, h := quitDialogSize()
+	tt := ui.NewTester(state.QuitDialogForRender(1, true, false), w, h)
+	tt.Frame()
+	if err := tt.Click(tr("记住我的选择，下次不再询问", "Remember my choice, and don't ask again")); err != nil {
+		t.Fatalf("click the checkbox: %v", err)
+	}
+	tt.Frame()
+	if !state.quit.remember {
+		t.Fatal("the checkbox did not tick")
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if !state.readyToQuit || !state.keepSessions {
+		t.Fatalf("the answer was not taken: ready=%v keep=%v", state.readyToQuit, state.keepSessions)
+	}
+	doc, err := settings.Open(path).Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefs := quitPrefsFrom(doc.Values)
+	if prefs.asks {
+		t.Error("the confirmation still asks")
+	}
+	if prefs.choice != quitChoiceBackground {
+		t.Errorf("remembered %v, want the background answer", prefs.choice)
+	}
+}
+
+// Settings parse what the confirmation remembers: asking by default, and the
+// answer to take when it does not.
+func TestQuitPrefs(t *testing.T) {
+	p := quitPrefsFrom(map[string]any{})
+	if !p.asks || p.choice != quitChoiceNone {
+		t.Errorf("defaults = %+v, want asking with no answer", p)
+	}
+	p = quitPrefsFrom(map[string]any{"quit": map[string]any{"asks": false, "choice": "end"}})
+	if p.asks || p.choice != quitChoiceEnd {
+		t.Errorf("stored = %+v, want no asking and ending", p)
+	}
+	for _, choice := range []quitChoice{quitChoiceCancel, quitChoiceBackground, quitChoiceEnd} {
+		if got := quitChoiceFromString(choice.String()); got != choice {
+			t.Errorf("%v round-tripped to %v", choice, got)
 		}
 	}
+	if got := quitChoiceFromString("nonsense"); got != quitChoiceNone {
+		t.Errorf("unknown choice = %v, want none", got)
+	}
+	if got := quitDefaultChoice(true); got != quitChoiceBackground {
+		t.Errorf("default with a daemon = %v, want the background", got)
+	}
+	if got := quitDefaultChoice(false); got != quitChoiceEnd {
+		t.Errorf("default without a daemon = %v, want ending", got)
+	}
+}
+
+// The card's inks reach 4.5:1 on the face they are drawn on, in both
+// appearances, and the destructive edge is strong enough to read as a button
+// rather than a disabled one.
+func TestQuitDialogContrast(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		look := quitLookFor(dark)
+		pairs := []struct {
+			name string
+			fg   ui.Color
+			bg   ui.Color
+		}{
+			{"title", look.title, look.card},
+			{"body", look.body, look.card},
+			{"destructive", look.dangerText, look.card},
+			{"primary", look.onAccent, look.accent},
+			{"cancel", look.cancelText, look.cancelBg},
+		}
+		for _, pair := range pairs {
+			if got := contrastRatio(pair.fg, pair.bg); got < 4.5 {
+				t.Errorf("dark=%v: %s contrast %.2f, want at least 4.5", dark, pair.name, got)
+			}
+		}
+		edge := compositeOver(look.dangerBorder, look.card)
+		if got := contrastRatio(edge, look.card); got < 1.6 {
+			t.Errorf("dark=%v: the destructive edge is invisible (contrast %.2f)", dark, got)
+		}
+	}
+}
+
+// contrastRatio is WCAG's ratio of two opaque colours.
+func contrastRatio(a, b ui.Color) float64 {
+	la, lb := quitLuminance(a), quitLuminance(b)
+	if la < lb {
+		la, lb = lb, la
+	}
+	return (la + 0.05) / (lb + 0.05)
+}
+
+// quitLuminance is WCAG's relative luminance of an opaque colour, 0 for black
+// and 1 for white: the palette's own luminance is a perceived brightness, not
+// this ratio's base.
+func quitLuminance(c ui.Color) float64 {
+	channel := func(v uint8) float64 {
+		x := float64(v) / 255
+		if x <= 0.03928 {
+			return x / 12.92
+		}
+		return math.Pow((x+0.055)/1.055, 2.4)
+	}
+	return 0.2126*channel(c.R) + 0.7152*channel(c.G) + 0.0722*channel(c.B)
+}
+
+// compositeOver paints a translucent colour over an opaque one.
+func compositeOver(fg, bg ui.Color) ui.Color {
+	a := float32(fg.A) / 255
+	mix := func(f, b uint8) uint8 {
+		return uint8(float32(f)*a + float32(b)*(1-a) + 0.5)
+	}
+	return ui.RGB(mix(fg.R, bg.R), mix(fg.G, bg.G), mix(fg.B, bg.B))
 }

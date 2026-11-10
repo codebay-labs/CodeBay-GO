@@ -1,0 +1,133 @@
+package app
+
+import (
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/codebay-labs/codebay-go/internal/agentsession"
+	"github.com/codebay-labs/codebay-go/internal/projects"
+)
+
+// TestPlanRailSessionsMergesRunningIntoHistory checks the rail's one row per
+// conversation: a running tab whose history row shows is that row (with its
+// green dot), not a row above it; a fresh tab or one folded out of the history
+// keeps a row of its own, so nothing running disappears.
+func TestPlanRailSessionsMergesRunningIntoHistory(t *testing.T) {
+	merged := &Tab{ID: "tab-a", SessionID: "s-1"}
+	fresh := &Tab{ID: "tab-b"}
+	folded := &Tab{ID: "tab-c", SessionID: "s-2"}
+	history := []agentsession.AgentSession{{ID: "s-1"}, {ID: "s-2"}}
+
+	plan := planRailSessions([]*Tab{merged, fresh, folded}, history, 1)
+	if len(plan.history) != 1 || plan.history[0].ID != "s-1" {
+		t.Fatalf("history = %v, want the one row under the fold", plan.history)
+	}
+	if len(plan.running) != 2 || plan.running[0] != fresh || plan.running[1] != folded {
+		t.Errorf("running rows = %v, want the fresh and the folded tabs", plan.running)
+	}
+	if plan.runners["s-1"] != merged {
+		t.Errorf("the s-1 row runs in %v, want the merged tab", plan.runners["s-1"])
+	}
+
+	// Everything under the fold is shown: only the fresh tab is left running.
+	all := planRailSessions([]*Tab{merged, fresh, folded}, history, 0)
+	if len(all.history) != 2 {
+		t.Fatalf("history = %v, want both rows", all.history)
+	}
+	if len(all.running) != 1 || all.running[0] != fresh {
+		t.Errorf("running rows = %v, want the fresh tab alone", all.running)
+	}
+}
+
+// TestResumeRunningSessionActivatesItsTab checks that restoring a conversation
+// that is already live focuses its tab: one transcript never runs twice.
+func TestResumeRunningSessionActivatesItsTab(t *testing.T) {
+	state := New()
+	project := projects.Project{ID: "p1", Name: "P", Path: t.TempDir()}
+	tab := &Tab{ID: "tab-1", ProjectID: project.ID, Surface: "main", SessionID: "s-1"}
+	state.runs.tabs = append(state.runs.tabs, tab)
+	state.activeTab = ""
+	session := agentsession.AgentSession{ID: "s-1", Agent: agentsession.Pi, ProjectID: project.ID, Title: "hi"}
+
+	state.openSession(project, session)
+	if state.activeTab != tab.ID {
+		t.Errorf("active tab = %q, want the tab already running the conversation", state.activeTab)
+	}
+	if got := len(state.runs.List()); got != 1 {
+		t.Errorf("tabs = %d, want the one tab: no second agent over the same history", got)
+	}
+}
+
+// railTestState is a rail with one project, one history row and the given tabs.
+func railTestState(t *testing.T, session agentsession.AgentSession, tabs ...*Tab) (*App, *ui.Tester) {
+	t.Helper()
+	state := New()
+	state.palette = Light()
+	state.railWidth = railWidth
+	state.expanded = map[string]bool{"p:p1": true}
+	state.projectList = []projects.Project{{ID: "p1", Name: "Proj", Path: t.TempDir()}}
+	state.activeProject = "p1"
+	state.sessions = map[string][]agentsession.AgentSession{"p1": {session}}
+	state.runs.tabs = append(state.runs.tabs, tabs...)
+	tt := ui.NewTester(func(c *ui.Context) { state.railCard(c) }, int(railWidth), 800)
+	return state, tt
+}
+
+func countText(tt *ui.Tester, text string) int {
+	n := 0
+	for _, got := range tt.Texts() {
+		if got == text {
+			n++
+		}
+	}
+	return n
+}
+
+// TestRailDrawsRunningSessionOnce draws the rail itself: a conversation that
+// is running is its history row wearing the running state, and not also a
+// running row of its own above it.
+func TestRailDrawsRunningSessionOnce(t *testing.T) {
+	if err := terminal.Load(); err != nil {
+		t.Skipf("terminal library: %v", err)
+	}
+	conn := newTestConn()
+	defer conn.Close()
+	term, err := terminal.New(terminal.Options{Conn: conn})
+	if err != nil {
+		t.Skipf("terminal: %v", err)
+	}
+	defer term.Close()
+
+	session := agentsession.AgentSession{
+		ID: "s-1", Agent: agentsession.Pi, ProjectID: "p1",
+		Title: "会话标题", LastActiveAt: time.Now(),
+	}
+	tab := &Tab{ID: "tab-1", ProjectID: "p1", Surface: "main", AgentKind: "pi", SessionID: "s-1", Title: "π - 会话标题", term: term}
+	_, tt := railTestState(t, session, tab)
+	tt.Frame()
+
+	if n := countText(tt, "会话标题"); n != 1 {
+		t.Errorf("the history title appears %d times, want once: one row per conversation", n)
+	}
+	if n := countText(tt, "π - 会话标题"); n != 0 {
+		t.Errorf("a running row of its own was drawn %d times for a session with a history row", n)
+	}
+	if n := countText(tt, tr("运行中", "Running")); n != 1 {
+		t.Errorf("the running state appears %d times on the history row, want once", n)
+	}
+
+	// A session the index has not caught up with yet keeps a running row, or it
+	// would be invisible until the transcript is scanned.
+	fresh := &Tab{ID: "tab-2", ProjectID: "p1", Surface: "main", AgentKind: "pi", Title: "新会话", term: term}
+	_, tt2 := railTestState(t, session, tab, fresh)
+	tt2.Frame()
+	if n := countText(tt2, "新会话"); n != 1 {
+		t.Errorf("the fresh session's running row appears %d times, want once", n)
+	}
+	if n := countText(tt2, "会话标题"); n != 1 {
+		t.Errorf("the history row appears %d times with a second tab running, want once", n)
+	}
+}

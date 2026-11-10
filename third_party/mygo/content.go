@@ -76,6 +76,7 @@ func (w *Window) attachContent() {
 			}()
 		},
 		DevTools:   w.devTools,
+		Software:   w.software,
 		Invalidate: w.Invalidate,
 		Ready:      w.readyToShow,
 		Post: func(fn func()) {

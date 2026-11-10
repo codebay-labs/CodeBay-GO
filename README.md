@@ -9,13 +9,15 @@ URL scheme（`codebay-go://`）、数据目录与 daemon socket，互不读写�
 ## 跑起来
 
 ```sh
-make run        # 起应用（先编 codebayd，并放进 PATH）
+make run        # 起应用（先编到 .build-helpers/codebay，再运行它）
 make test       # 全部测试
-make build      # 打包当前平台到 build/<os>-<arch>/，codebayd 随包
+make build      # 打包当前平台到 build/<os>-<arch>/，窗口与 daemon 同一个二进制
 make render     # 无窗口渲染截图到 /tmp/codebay-go-*.png
 ```
 
-没有 make 时等价于：`export GOTOOLCHAIN=auto; MYGO_GHOSTTY_VT=/path/libghostty-vt.dylib go run ./cmd/codebay`。
+没有 make 时等价于：`export GOTOOLCHAIN=auto; MYGO_GHOSTTY_VT=/path/libghostty-vt.dylib go build -o .build-helpers/codebay ./cmd/codebay && .build-helpers/codebay`。
+要编到一个**稳定路径**再跑：daemon 是同一个二进制加 `--daemon` 起的独立进程，`go run`
+的临时可执行文件会随窗口退出一起消失，会话就跟着没了。
 
 没设置 `MYGO_GHOSTTY_VT` 时，插件会去 user cache（`~/Library/Caches/mygo/natives/<sha256>/`）
 找库，找不到会从 GitHub releases 下载。国内网络请先手动放好（见 `docs/ghostty.md`）。
@@ -23,31 +25,30 @@ make render     # 无窗口渲染截图到 /tmp/codebay-go-*.png
 打包：
 
 ```sh
-make build              # = make helper + go tool mygo build
+make build              # = go tool mygo build
 ```
 
-`codebayd` 由 `make helper` 编到 `.build-helpers/`，`mygo.json` 的 `resources`
-把它放进应用包：macOS 在 `Contents/Resources/codebayd`，其它平台在可执行文件旁。
-应用启动时先找这个随包的 daemon，再找可执行文件旁、最后 PATH，所以安装后不需要
-另装后台服务。直接跑 `go tool mygo build` 的话要先 `make helper`，否则 mygo 会报
-资源缺失。当前只按本机架构构建；macOS universal 包需要两种架构各放一个 `codebayd`。
+窗口和 daemon 是同一个可执行文件：`mygo.json` 不再列 `resources`，包里只有主程序
+（macOS 在 `Contents/MacOS/CodeBay Go`）。应用启动时连不上 socket，就用自身路径加
+`--daemon` detach 起一个独立进程，所以安装后不需要另装后台服务，也没有第二份产物
+要签名。当前只按本机架构构建；macOS universal 包需要两种架构各编一个主程序。
 
 ## 架构
 
 ```
-cmd/codebay        应用入口（mygo.App、窗口、Attach）
-cmd/codebayd       后台服务（PTY 与会话存活跨应用退出）
+cmd/codebay        应用入口（mygo.App、窗口、Attach；--daemon 分流到 daemoncmd）
+internal/daemoncmd 后台服务（PTY 与会话存活跨应用退出）
 internal/app       状态 + 视图 + 会话注册（单包，按文件分面）
 internal/{launch,agents*,git*,projects,tabs,settings,indexdb,files,ai,attention,...}
                    复用 Go 核心
 ```
 
 - **终端**：每个标签一个 `terminal.Terminal`。本地模式由插件创建 PTY（Windows 走 ConPTY）；
-  有 `codebayd` 时程序在 daemon 里跑，界面用同一套 `terminal.Terminal` 做显示端
+  有 daemon 时程序在 daemon 里跑，界面用同一套 `terminal.Terminal` 做显示端
   （`Options.Conn` 喂 daemon 的字节流、输入与尺寸转回去），所以标题解析、搜索、选区都不变。
 - **会话**：socket 是本应用自己的（macOS `~/Library/Caches/com.codebay.go/daemon.sock`），
-  不会连旧版 app 的 daemon；启动时连它，没有就启动随包的 `codebayd`（再试可执行文件旁、PATH），
-  都没有就退回本地进程。daemon 在时，退出可以「保留会话」，下次启动按
+  不会连旧版 app 的 daemon；启动时连它，没有就用自身二进制加 `--daemon` 起一个独立进程，
+  起不来就退回本地进程。daemon 在时，退出可以「保留会话」，下次启动按
   `terminal-tabs.json` 里的 daemon 会话 id 直接 attach 回原屏。旧版 daemon 只做存在性检测与
   提示（共享数据文件时提醒你），不参与任何连接。
 - **数据**：文件格式与旧版一致（`settings.json` / `projects.json` / `session-index.sqlite` /
@@ -67,12 +68,12 @@ internal/{launch,agents*,git*,projects,tabs,settings,indexdb,files,ai,attention,
 | `preview.go` / `diff.go` | 阅读列：文件预览、Git 补丁 |
 | `scan.go` | Agent 会话扫描（写索引） |
 | `commit.go` | 暂存/提交/AI 生成提交信息 |
-| `settings_*.go` | 8 页设置面板 |
+| `settings_*.go` | 9 页设置面板（含 Go 独有的「编辑器」页） |
 | `palette.go` / `projects_ui.go` | ⌘K 命令面板、项目右键菜单与添加 |
 | `platform.go` | 菜单、托盘、通知、深链、退出语义 |
 | `floating.go` / `floating_model.go` | ⌥Space 悬浮窗：自己的项目/标签/抽屉/composer + 全局热键 |
 | `mirror.go` | 同一会话的第二视图（悬浮窗用） |
-| `daemon_client.go` / `daemon_transport.go` | codebayd 客户端与显示端适配（spawn/attach/input/resize/ACK） |
+| `daemon_client.go` / `daemon_transport.go` | daemon 客户端与显示端适配（spawn/attach/input/resize/ACK） |
 | `i18n.go` | 中英文案（`t(中, 英)`）与语言解析 |
 | `plugins.go` | `.codebayagent` 解析、7 项校验、粘贴/文件/https 导入 |
 | `worktrees.go` / `branches.go` | 工作树与工作树组增删清理、分支面板与两阶段确认 |
@@ -96,7 +97,8 @@ go run ./cmd/render                           # 渲染 /tmp/codebay-go-*.png 自
 - 标签：去序号、只显示当前项目过滤、关闭确认、重启/停止、失败横幅、自动滚到选中、
   `terminal-tabs.json` 持久化与恢复（daemon 在时 attach 回原屏）
 - composer：多 Agent 一次启动、新建工作树开关、附件（拖入 / ⌘V 粘贴 / 选择，路径拼进首条消息）
-- 阅读列：编辑器预览（语法高亮、行号、软换行、⌘F、:line 跳转）、图片、CSV/TSV；diff 用编辑器 diff：
+- 阅读列：编辑器预览（语法高亮、行号、软换行、⌘F、:line 跳转；字体/字号/行高/制表符/行号样式/光标形状/
+  空白字符/缩进参考线/括号自动闭合/自动保存均可在设置「编辑器」页调）、图片、CSV/TSV；diff 用编辑器 diff：
   并排/统一、行内高亮、hunk 导航、换行、**行批注**（持久化到 `diff-notes.json`）
 - Git：四区分组（冲突/已暂存/未暂存/未跟踪）+ 区头批量暂存/取消暂存、行菜单（预览/揭示）、
   提交框（已暂存计数、⌘↩、✨）；工作树与**工作树组**（多仓一条分支，全有或全无 + 回滚）；
@@ -104,7 +106,8 @@ go run ./cmd/render                           # 渲染 /tmp/codebay-go-*.png 自
 - 右栏宽度可拖并持久化；⌘K 面板（按项目最近会话 + 文件搜索）；左栏搜索与分页、运行中会话行
 - AI：✨ 生成提交信息、composer 的 ✨ 改写首条提示、设置里的「测试连接」（温度/上限真正进请求）
 - 自定义 Agent：JSON 粘贴 + **插件校验流水线**（7 项检查、粘贴/文件/https、安装即扫描）；字段保真
-- 设置 8 页（写回同一份 settings.json），关闭的 Agent 不进 composer，可执行文件覆盖真正生效
+- 设置 9 页（写回同一份 settings.json），关闭的 Agent 不进 composer，可执行文件覆盖真正生效；
+  「编辑器」页的排版设置同时作用于文件阅读器与 diff 视图
 - 会话存活：daemon 在时 ⌘Q 可「保留会话并退出」，下次启动 attach 回来；工作树会话也进索引
 - 悬浮窗（⌥Space）：独立的项目/标签/会话抽屉/composer，不再镜像主窗口
 - 托盘、菜单（含 ⌘\ ⌥⌘R/G/T ⇧⌘D ⌘R ⌘. ⇧⌘K）、通知（可点击直达标签）、深链、关窗进托盘
@@ -117,5 +120,5 @@ go run ./cmd/render                           # 渲染 /tmp/codebay-go-*.png 自
 ## 还没做
 
 - Windows/Linux 真机冒烟（CI 文件已写好，本机只验证了 macOS）。
-- macOS universal 包的 `codebayd` 仍是单架构（按构建机），需要时补第二架构产物。
+- macOS universal 包仍是单架构（按构建机），需要时补第二架构的主程序。
 - 远端/浏览器客户端（旧的 ipc/websocket 代码仍在仓库里，未接）。

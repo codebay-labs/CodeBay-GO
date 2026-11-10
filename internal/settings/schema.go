@@ -57,7 +57,9 @@ var known = map[string]*field{
 	"customAgents":                           {kind: kindArray, elem: &field{kind: kindObject, fields: customAgentFields}, def: []any{}},
 	"pluginInstalls":                         {kind: kindObject, elem: &field{kind: kindObject, fields: pluginInstallFields}, def: map[string]any{}},
 	"terminal":                               {kind: kindObject, fields: terminalFields, def: groupDefaults(terminalFields)},
+	"editor":                                 {kind: kindObject, fields: editorFields, def: groupDefaults(editorFields)},
 	"floating":                               {kind: kindObject, fields: floatingFields, def: groupDefaults(floatingFields)},
+	"quit":                                   {kind: kindObject, fields: quitFields, def: groupDefaults(quitFields)},
 	"notifications":                          {kind: kindObject, fields: notificationFields, def: groupDefaults(notificationFields)},
 	"ai":                                     {kind: kindObject, fields: aiFields, def: groupDefaults(aiFields)},
 	"externalEditorCommand":                  {kind: kindString},
@@ -85,6 +87,24 @@ var terminalFields = map[string]*field{
 	"useMetalRenderer":   {kind: kindBool, def: true},
 }
 
+// editorFields is the file reader's own typography and editing aids. An absent
+// fontName means the system's monospaced family, so it has no default to fill:
+// other clients read empty and absent the same way.
+var editorFields = map[string]*field{
+	"fontName":            {kind: kindString},
+	"fontSize":            {kind: kindNumber, def: 13.0},
+	"lineHeight":          {kind: kindNumber, def: 1.5},
+	"tabSize":             {kind: kindInteger, def: 0}, // 0 follows the language's default
+	"softWrap":            {kind: kindBool, def: false},
+	"lineNumbers":         {kind: kindString, def: "on"},  // on, relative, off
+	"cursorStyle":         {kind: kindString, def: "bar"}, // bar, block, underline
+	"highlightActiveLine": {kind: kindBool, def: true},
+	"showWhitespace":      {kind: kindString, def: "selection"}, // none, selection, all
+	"indentGuides":        {kind: kindBool, def: true},
+	"autoCloseBrackets":   {kind: kindBool, def: true},
+	"autosave":            {kind: kindBool, def: true},
+}
+
 var themeFields = map[string]*field{
 	"light": {kind: kindString, def: "light"},
 	"dark":  {kind: kindString, def: "dark"},
@@ -92,17 +112,23 @@ var themeFields = map[string]*field{
 
 // floatingFields is the Agent panel: whether its summon chord works, where it
 // sits, and what it was showing. The window's own position is remembered as the
-// card it expands to, not as the capsule half off the screen.
+// card it expands to, not as the capsule it collapses to.
 var floatingFields = map[string]*field{
 	"isEnabled":      {kind: kindBool, def: true},
 	"summonShortcut": {kind: kindString, def: "Alt+Space"},
-	"edge":           {kind: kindString, def: "right"},
 	"x":              {kind: kindNumber, def: 0.0},
 	"y":              {kind: kindNumber, def: 0.0},
 	"isCollapsed":    {kind: kindBool, def: true},
 	"isPinned":       {kind: kindBool, def: true},
 	"currentAgent":   {kind: kindString, def: ""},
 	"currentTab":     {kind: kindString, def: ""},
+}
+
+// quitFields is the quit confirmation: whether it asks at all, and the answer
+// it stopped asking for ("background" or "end").
+var quitFields = map[string]*field{
+	"asks":   {kind: kindBool, def: true},
+	"choice": {kind: kindString, def: ""},
 }
 
 var notificationFields = map[string]*field{
@@ -127,6 +153,7 @@ var agentFields = map[string]*field{
 	"executablePath":            {kind: kindString},
 	"extraArguments":            stringList(),
 	"sessionsDirectoryOverride": {kind: kindString},
+	"embeddedView":              {kind: kindBool, def: false},
 	"accentHex":                 {kind: kindString},
 }
 

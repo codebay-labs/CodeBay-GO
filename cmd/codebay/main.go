@@ -3,12 +3,14 @@ package main
 import (
 	"log"
 	"os"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/app"
 	"github.com/codebay-labs/codebay-go/internal/daemoncmd"
+	"github.com/codebay-labs/codebay-go/internal/giteditor"
 	"github.com/codebay-labs/codebay-go/internal/lock"
 	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/shellenv"
@@ -21,6 +23,12 @@ func daemonRequested(args []string) bool {
 }
 
 func main() {
+	// git runs this binary as its editor during an interactive rebase. That is
+	// a short-lived helper with no window, so it branches before the lock.
+	if len(os.Args) > 1 && strings.HasPrefix(os.Args[1], "--git-") {
+		os.Exit(giteditor.Run(os.Args[1:], os.Environ()))
+	}
+
 	// The daemon is this binary in a process of its own: branch before any
 	// window lock, state or platform setup exists.
 	if daemonRequested(os.Args[1:]) {

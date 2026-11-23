@@ -29,6 +29,32 @@ const (
 	ActionBranchDelete Action = "branch.delete"
 	// ActionMergeFastForward moves a checkout forward, without a merge commit.
 	ActionMergeFastForward Action = "branch.mergeFastForward"
+	// ActionPush publishes a branch to a remote.
+	ActionPush Action = "network.push"
+	// ActionPull brings a remote branch in.
+	ActionPull Action = "network.pull"
+	// ActionOperationContinue resumes a stopped merge, rebase, cherry-pick or revert.
+	ActionOperationContinue Action = "operation.continue"
+	// ActionOperationAbort abandons one and returns the worktree to where it started.
+	ActionOperationAbort Action = "operation.abort"
+	// ActionOperationSkip drops the commit the operation stopped on and resumes.
+	ActionOperationSkip Action = "operation.skip"
+	// ActionCherryPick applies one commit onto the current branch.
+	ActionCherryPick Action = "history.cherryPick"
+	// ActionRevert reverses one commit with a new commit.
+	ActionRevert Action = "history.revert"
+	// ActionReset moves the branch to another commit, keeping what the mode keeps.
+	ActionReset Action = "history.reset"
+	// ActionUncommit undoes the newest commit and keeps its changes staged.
+	ActionUncommit Action = "history.uncommit"
+	// ActionStashPush stashes the tracked changes.
+	ActionStashPush Action = "stash.push"
+	// ActionStashPop restores the newest stash.
+	ActionStashPop Action = "stash.pop"
+	// ActionTagCreate creates a tag, lightweight or annotated.
+	ActionTagCreate Action = "tag.create"
+	// ActionTagDelete deletes a tag locally.
+	ActionTagDelete Action = "tag.delete"
 )
 
 // Impact is what a plan says the action would touch.
@@ -49,6 +75,10 @@ type Impact struct {
 	// RunningSessions belongs to the caller: a session holding files open in the
 	// worktree is a reason to hesitate, and only the caller can count them.
 	RunningSessions int
+	// Moves are the refs the action would move, spelled "ref -> target".
+	Moves []string
+	// LostCommits counts the commits the action would leave unreachable.
+	LostCommits int
 }
 
 // Total is every changed path the impact counted.

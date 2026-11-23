@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/codebay-labs/codebay-go/internal/gitdiff"
@@ -18,11 +19,11 @@ func TestEditorPatch(t *testing.T) {
 			NewStart: &newStart,
 			Section:  "func main()",
 			Lines: []gitdiff.Line{
-				{Kind: gitdiff.Context, Text: "one"},
-				{Kind: gitdiff.Removed, Text: "two"},
-				{Kind: gitdiff.Added, Text: "TWO"},
-				{Kind: gitdiff.NoNewline, Text: " No newline at end of file"},
-				{Kind: gitdiff.Context, Text: "three"},
+				{Kind: gitdiff.Context, Text: " one"},
+				{Kind: gitdiff.Removed, Text: "-two"},
+				{Kind: gitdiff.Added, Text: "+TWO"},
+				{Kind: gitdiff.NoNewline, Text: "\\ No newline at end of file"},
+				{Kind: gitdiff.Context, Text: " three"},
 			},
 		}},
 	}
@@ -51,11 +52,57 @@ func TestEditorPatch(t *testing.T) {
 	}
 }
 
+// TestWBHunkPatch pins the standalone patch a stage button writes: one file,
+// one hunk, and the ranges git recomputes from the lines.
+func TestWBHunkPatch(t *testing.T) {
+	oldStart, newStart := 10, 10
+	patch := &gitdiff.Patch{Path: "a.go", Hunks: []gitdiff.Hunk{{
+		OldStart: &oldStart,
+		NewStart: &newStart,
+		Section:  "func main()",
+		Lines: []gitdiff.Line{
+			{Kind: gitdiff.Context, Text: " one"},
+			{Kind: gitdiff.Removed, Text: "-two"},
+			{Kind: gitdiff.Added, Text: "+TWO"},
+			{Kind: gitdiff.Context, Text: " three"},
+		},
+	}}}
+	got, err := wbHunkPatch(patch, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n" +
+		"@@ -10,3 +10,3 @@ func main()\n one\n-two\n+TWO\n three\n"
+	if string(got) != want {
+		t.Errorf("patch = %q, want %q", got, want)
+	}
+	if _, err := wbHunkPatch(patch, 1); err == nil {
+		t.Error("an out-of-range hunk was accepted")
+	}
+}
+
+// TestWBHunkPatchQuotesPaths covers the header a path with a space needs.
+func TestWBHunkPatchQuotesPaths(t *testing.T) {
+	oldStart, newStart := 1, 1
+	patch := &gitdiff.Patch{Path: "a b.go", Hunks: []gitdiff.Hunk{{
+		OldStart: &oldStart,
+		NewStart: &newStart,
+		Lines:    []gitdiff.Line{{Kind: gitdiff.Context, Text: " x"}},
+	}}}
+	got, err := wbHunkPatch(patch, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "diff --git \"a/a b.go\" \"b/a b.go\"\n") {
+		t.Errorf("unquoted header: %q", got)
+	}
+}
+
 // TestEditorPatchWithoutStarts covers a hunk with no ranges: the viewer needs
 // a start of at least 1 to number from.
 func TestEditorPatchWithoutStarts(t *testing.T) {
 	patch := &gitdiff.Patch{Path: "new.go", Hunks: []gitdiff.Hunk{{Lines: []gitdiff.Line{
-		{Kind: gitdiff.Added, Text: "x"},
+		{Kind: gitdiff.Added, Text: "+x"},
 	}}}}
 	got := editorPatch(patch)
 	if got.Hunks[0].OldStart != 1 || got.Hunks[0].NewStart != 1 {

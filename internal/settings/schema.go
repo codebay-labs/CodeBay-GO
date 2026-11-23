@@ -58,6 +58,7 @@ var known = map[string]*field{
 	"pluginInstalls":                         {kind: kindObject, elem: &field{kind: kindObject, fields: pluginInstallFields}, def: map[string]any{}},
 	"terminal":                               {kind: kindObject, fields: terminalFields, def: groupDefaults(terminalFields)},
 	"editor":                                 {kind: kindObject, fields: editorFields, def: groupDefaults(editorFields)},
+	"git":                                    {kind: kindObject, fields: gitFields, def: groupDefaults(gitFields)},
 	"floating":                               {kind: kindObject, fields: floatingFields, def: groupDefaults(floatingFields)},
 	"quit":                                   {kind: kindObject, fields: quitFields, def: groupDefaults(quitFields)},
 	"notifications":                          {kind: kindObject, fields: notificationFields, def: groupDefaults(notificationFields)},
@@ -103,6 +104,19 @@ var editorFields = map[string]*field{
 	"indentGuides":        {kind: kindBool, def: true},
 	"autoCloseBrackets":   {kind: kindBool, def: true},
 	"autosave":            {kind: kindBool, def: true},
+	"lsp":                 {kind: kindBool, def: true},
+}
+
+// gitFields is the Git workbench: the two column widths, the history page
+// size, and the choices a commit and a network command make by default.
+var gitFields = map[string]*field{
+	"commitWidth":           {kind: kindNumber, def: 300.0},
+	"detailsWidth":          {kind: kindNumber, def: 360.0},
+	"logPageSize":           {kind: kindInteger, def: 200},
+	"ignoreWhitespace":      {kind: kindBool, def: false},
+	"pullMode":              {kind: kindString, def: "merge"}, // merge, rebase
+	"signOff":               {kind: kindBool, def: false},
+	"networkTimeoutSeconds": {kind: kindInteger, def: 300},
 }
 
 var themeFields = map[string]*field{

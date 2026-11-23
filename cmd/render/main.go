@@ -102,6 +102,14 @@ func main() {
 	write("/tmp/codebay-go-dark.png", ui.Render(state.View, 1280, 820, 2))
 	state.ClosePaletteForRender()
 	state.ForceLightForRender()
+	// The workbench frame comes last: the headless View holds the state lock
+	// for the whole frame, and the terminal's callbacks post into that lock.
+	// Drawing the workbench after every other main-window frame keeps the
+	// harness from deadlocking on the first terminal frame after a search.
+	state.CloseReadingForRender()
+	state.OpenWorkbenchForRender()
+	time.Sleep(2500 * time.Millisecond)
+	write("/tmp/codebay-go-workbench.png", ui.Render(state.View, 1280, 820, 2))
 	// The settings window is its own surface, so its pages are rendered from its
 	// own content rather than from the main window: the window is never shown in
 	// the headless harness.

@@ -140,9 +140,7 @@ func (a *App) activateReaderTab(tab *readerTab) {
 	a.readerDirtyAt = tab.dirtyAt
 	a.readerFocus = tab.focus
 	tab.focus = false
-	if tab.lspHint != "" {
-		a.lspHint = tab.lspHint
-	}
+	a.lspHint = tab.lspHint
 }
 
 // stashActiveReader copies the live preview fields back into the active tab:

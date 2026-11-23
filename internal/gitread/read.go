@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -171,9 +172,20 @@ func UntrackedLines(path string) (lines *int, binary bool) {
 	return &count, false
 }
 
-// FilePatch is one row's patch. Staged is index-against-HEAD and unstaged
-// worktree-against-index, so a partially staged file has two different patches
-// and each row shows its own.
+// FilePatchOptions tunes a patch read. The zero value is exactly what FilePatch
+// asks for, so a caller with no opinion passes it as it is.
+type FilePatchOptions struct {
+	// IgnoreWhitespace compares lines with all their whitespace removed, so a
+	// re-indent is not a change.
+	IgnoreWhitespace bool
+	// ContextLines is how many unchanged lines each hunk keeps around a change.
+	// Zero means git's default of three.
+	ContextLines int
+}
+
+// FilePatch is one row's patch, with git's default context and whitespace.
+// Staged is index-against-HEAD and unstaged worktree-against-index, so a
+// partially staged file has two different patches and each row shows its own.
 //
 // The working directory is the repository root, not the directory the row was
 // read from: git resolves a pathspec against its working directory, and a change's
@@ -181,11 +193,30 @@ func UntrackedLines(path string) (lines *int, binary bool) {
 func (r Reader) FilePatch(
 	ctx context.Context, directory string, change FileChange,
 ) (gitdiff.Patch, error) {
+	return r.FilePatchWith(ctx, directory, change, FilePatchOptions{})
+}
+
+// FilePatchWith is FilePatch with the diff flags a reader can ask for. A context
+// count below one is the default rather than a request for a patch with no
+// context at all, which git would accept and the hunks would then read as
+// unrelated.
+func (r Reader) FilePatchWith(
+	ctx context.Context, directory string, change FileChange, opt FilePatchOptions,
+) (gitdiff.Patch, error) {
 	root, err := r.RepositoryRoot(ctx, directory)
 	if err != nil {
 		return gitdiff.Patch{}, err
 	}
-	args := []string{"diff", "--no-color", "--no-ext-diff", "-U3"}
+	contextLines := opt.ContextLines
+	if contextLines <= 0 {
+		contextLines = 3
+	}
+	args := []string{
+		"diff", "--no-color", "--no-ext-diff", "-U" + strconv.Itoa(contextLines),
+	}
+	if opt.IgnoreWhitespace {
+		args = append(args, "--ignore-all-space")
+	}
 	switch change.Area {
 	case Staged:
 		args = append(args, "--cached")

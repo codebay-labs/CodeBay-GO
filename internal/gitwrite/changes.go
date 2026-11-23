@@ -126,10 +126,27 @@ type Commit struct {
 	Summary string
 }
 
+// CommitOptions is one commit's message and the flags git offers around it.
+type CommitOptions struct {
+	Message    string
+	Amend      bool
+	SignOff    bool
+	AllowEmpty bool
+}
+
 // Commit commits the index and nothing else. git's refusal arrives as *Error, so
 // "nothing to commit" and a failing hook reach the caller in git's own words.
 func (w *Writer) Commit(ctx context.Context, directory, message string) (Commit, error) {
-	if strings.TrimSpace(message) == "" {
+	return w.CommitWith(ctx, directory, CommitOptions{Message: message})
+}
+
+// CommitWith commits the index with the caller's flags. A nothing-to-commit
+// refusal keeps both the sentinel and git's text: a caller can branch on
+// ErrNothingToCommit, and IsNothingStaged still reads the *Error.
+func (w *Writer) CommitWith(
+	ctx context.Context, directory string, opt CommitOptions,
+) (Commit, error) {
+	if strings.TrimSpace(opt.Message) == "" {
 		return Commit{}, ErrEmptyMessage
 	}
 	var commit Commit
@@ -137,8 +154,23 @@ func (w *Writer) Commit(ctx context.Context, directory, message string) (Commit,
 		if err := w.checkIdentity(ctx, repo.root); err != nil {
 			return err
 		}
-		output, err := w.write(ctx, repo.root, "commit", "-m", message, "--")
+		args := []string{"commit", "-m", opt.Message}
+		if opt.Amend {
+			args = append(args, "--amend")
+		}
+		if opt.SignOff {
+			args = append(args, "--signoff")
+		}
+		if opt.AllowEmpty {
+			args = append(args, "--allow-empty")
+		}
+		output, err := w.write(ctx, repo.root, append(args, "--")...)
 		if err != nil {
+			if IsNothingStaged(err) {
+				// Two wrapped errors: the sentinel for branching, the *Error for
+				// git's own words and for IsNothingStaged.
+				return fmt.Errorf("%w: %w", ErrNothingToCommit, err)
+			}
 			return err
 		}
 		commit.Summary = firstLine(output.Stdout)

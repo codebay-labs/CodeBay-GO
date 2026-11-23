@@ -96,10 +96,11 @@ func (a *App) previewEditor() *editor.State {
 		a.reader.SoftWrap = a.readerWrap
 		a.applyEditorOptions(a.reader)
 		if tab != nil && tab.external {
-			a.applyReadOnlyReaderTheme(a.reader)
+			a.reader.Theme = a.readOnlyEditorTheme()
 		} else {
 			a.applyReaderTheme(a.reader)
 		}
+		a.bindLSP(a.reader, tab)
 		return a.reader
 	}
 	state := &editor.State{
@@ -117,7 +118,7 @@ func (a *App) previewEditor() *editor.State {
 		state.Buffer.SetLanguage(language)
 	}
 	if tab != nil && tab.external {
-		a.applyReadOnlyReaderTheme(state)
+		state.Theme = a.readOnlyEditorTheme()
 	} else {
 		a.applyReaderTheme(state)
 	}
@@ -131,6 +132,7 @@ func (a *App) previewEditor() *editor.State {
 		tab.dirtyAt = time.Time{}
 		tab.saveErr = ""
 	}
+	a.bindLSP(state, tab)
 	a.ensureReaderLSP(tab)
 	return state
 }
@@ -305,9 +307,6 @@ func (a *App) previewView(c *ui.Context) {
 				ui.Text(c, t("只读", "Read-only")).FontSize(10).TextColor(p.Faint)
 			}
 			if a.preview.Binary {
-				ui.Text(c, t("二进制", "Binary")).FontSize(10).TextColor(p.Faint)
-			}
-			if a.preview.Text != "" && a.preview.Binary {
 				ui.Text(c, t("二进制", "Binary")).FontSize(10).TextColor(p.Faint)
 			}
 			if a.preview.Text != "" && !a.preview.Binary {

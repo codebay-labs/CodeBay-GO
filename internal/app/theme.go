@@ -23,8 +23,9 @@ type Palette struct {
 	CardShadow                      ui.Color
 	Ink, Muted, Label, Faint        ui.Color
 	Hairline, Separator, Edge, Ring ui.Color
-	// CardEdge is the 0.5pt rule around a column card, at rest.
-	CardEdge                              ui.Color
+	// CardEdge is the rule around a column card, at rest; ProjectBorder the
+	// plate a selected rail project wears, FooterRule the column's status rule.
+	CardEdge, ProjectBorder, FooterRule   ui.Color
 	Hover, Selection                      ui.Color
 	Accent, Brand                         ui.Color
 	Red, Amber, Green, Purple, Cyan, Gold ui.Color
@@ -41,14 +42,14 @@ func hexa(v uint32, alpha float32) ui.Color {
 // Light is the light palette.
 func Light() Palette {
 	return Palette{
-		Canvas:         hex(0xF1F1F2),
+		Canvas:         hex(0xEFEFEF),
 		SettingsGround: hex(0xEFEFF0),
 		SettingsSide:   hex(0xF5F5F7),
 		Surface:        hex(0xFFFFFF),
 		Raised:         hex(0xF5F5F7),
 		Rail:           hex(0xF5F5F7),
 		SideFill:       hex(0xF4F4F5),
-		Chip:           hex(0xF5F5F7),
+		Chip:           hex(0xF2F2F2),
 		ChipHover:      hex(0xEDEDEF),
 
 		SidebarHoverFill:   hexa(0x000000, 0.06),
@@ -57,14 +58,16 @@ func Light() Palette {
 		Tile:               hex(0xFFFFFF),
 		OnInk:              hex(0xFFFFFF),
 		CardShadow:         hexa(0x000000, 0.04),
-		Ink:                hex(0x1D1D1F),
-		Muted:              hex(0x86868B),
+		Ink:                hex(0x1A1A1A),
+		Muted:              hex(0x6B6B6B),
 		Label:              hex(0x8E8E93),
 		Faint:              hex(0x9A9AA0),
 		Hairline:           hexa(0x000000, 0.08),
-		Separator:          hex(0xE8E8ED),
+		Separator:          hex(0xE6E6E6),
 		Edge:               hexa(0x000000, 0.14),
-		CardEdge:           hexa(0x000000, 0.10),
+		CardEdge:           hexa(0x000000, 0.04),
+		ProjectBorder:      hex(0xE2E2E2),
+		FooterRule:         hex(0xF0F0F0),
 		Ring:               hexa(0x3A3A40, 0.55),
 		Hover:              hexa(0x000000, 0.05),
 		Selection:          hexa(0x000000, 0.07),
@@ -83,30 +86,32 @@ func Light() Palette {
 func Dark() Palette {
 	return Palette{
 		Dark:           true,
-		Canvas:         hex(0x262628),
+		Canvas:         hex(0x0F0F0F),
 		SettingsGround: hex(0x0D0D0F),
 		SettingsSide:   hex(0x1C1C1E),
-		Surface:        hex(0x1C1C1E),
-		Raised:         hex(0x232326),
-		Rail:           hex(0x1C1C1E),
-		SideFill:       hex(0x1C1C1E),
-		Chip:           hex(0x2C2C2E),
-		ChipHover:      hex(0x38383A),
+		Surface:        hex(0x161616),
+		Raised:         hex(0x1E1E1E),
+		Rail:           hex(0x161616),
+		SideFill:       hex(0x161616),
+		Chip:           hex(0x232323),
+		ChipHover:      hex(0x2C2C2E),
 
 		SidebarHoverFill:   hexa(0xFFFFFF, 0.07),
 		SidebarPressedFill: hexa(0xFFFFFF, 0.10),
-		SelectedRow:        hex(0x3A3A3D),
+		SelectedRow:        hex(0x1E1E1E),
 		Tile:               hex(0x48484B),
 		OnInk:              hex(0x0D0D0F),
 		CardShadow:         hexa(0x000000, 0),
-		Ink:                hex(0xF2F2F3),
-		Muted:              hex(0x8E8E93),
+		Ink:                hex(0xECECEC),
+		Muted:              hex(0x9A9A9A),
 		Label:              hex(0x8E8E93),
 		Faint:              hex(0x6C6C74),
 		Hairline:           hexa(0xFFFFFF, 0.10),
-		Separator:          hex(0x38383A),
+		Separator:          hex(0x2A2A2A),
 		Edge:               hexa(0xFFFFFF, 0.16),
-		CardEdge:           hexa(0xFFFFFF, 0.10),
+		CardEdge:           hexa(0xFFFFFF, 0.06),
+		ProjectBorder:      hexa(0xFFFFFF, 0.08),
+		FooterRule:         hex(0x232323),
 		Ring:               hexa(0xD8D8DE, 0.55),
 		Hover:              hexa(0xFFFFFF, 0.06),
 		Selection:          hexa(0xFFFFFF, 0.09),
@@ -252,7 +257,7 @@ func (p Palette) Theme() *ui.Theme {
 
 // Layout tokens, in DIPs. Sizes live here and nowhere else.
 const (
-	railWidth        float32 = 244
+	railWidth        float32 = 224
 	railMinWidth     float32 = 200
 	railMaxWidth     float32 = 360
 	lightsRowHeight  float32 = 50
@@ -274,12 +279,12 @@ const (
 	tabHeight             float32 = 28
 	tabMinWidth           float32 = 110
 	tabMaxWidth           float32 = 190
-	dockWidth             float32 = 252
+	dockWidth             float32 = 264
 	readerListWidth       float32 = 300
 	dockRowHeight         float32 = 32
 	panelRadius           float32 = 10
 	rowRadius             float32 = 8
-	cardInset             float32 = 7.5
+	cardInset             float32 = 8
 	railToggleLeading     float32 = 85
 	cardGap               float32 = 8
 	projectRowHeight      float32 = 36
@@ -289,14 +294,10 @@ const (
 	navTopInset           float32 = 1
 	railSectionBottom     float32 = 0
 	cardRadius            float32 = 14
-	composerRadius        float32 = 20
-	composerMaxWidth      float32 = 720
-	homeMarkSize          float32 = 40
-	sendButtonSize        float32 = 32
 	toolButtonSize        float32 = 28
 	topBarHeight          float32 = 40
 	itemRadius            float32 = 10
-	statusBarHeight       float32 = 28
+	statusBarHeight       float32 = 32
 	controlSize           float32 = 24
 	// A project's "show more" row, and the rail's search field, which is one
 	// of the rail's rows.

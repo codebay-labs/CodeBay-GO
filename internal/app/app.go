@@ -110,6 +110,14 @@ type App struct {
 	// embedded pages, so only a real change reaches the pages.
 	webThemeDark  bool
 	webThemeKnown bool
+	// sessionLeases is the lease sweep's answer for the rail: conversations a
+	// DSH write lease held by another process keeps shut. Keyed by stable
+	// identity, so two projects never share a row.
+	sessionLeases map[string]bool
+	// sessionLeaseProbe reads one session's lease; nil reads the kernel.
+	sessionLeaseProbe leaseProbe
+	leaseSweeping     bool
+	leaseSweptAt      time.Time
 
 	settingsValues map[string]any
 	settingsPage   int
@@ -175,7 +183,17 @@ type App struct {
 	reader       *editor.State
 	readerPath   string
 	previewLine  int
-	readerWrap   bool
+	// readerTabs are the files open in the reading column; the fields above
+	// mirror the active one, which keeps the rest of the reader unaware of tabs.
+	readerTabs   []*readerTab
+	readerActive *readerTab
+	// lspSpaces are the language servers shared by every open file, keyed by
+	// server id and workspace root; lspHint is the reader header's last LSP
+	// message (a missing server, a failed start, ...).
+	lspSpaces map[string]*lspWorkspace
+	lspMu     sync.Mutex
+	lspHint   string
+	readerWrap bool
 	// readerWrapSetting is the soft-wrap choice last adopted from settings.json,
 	// and readerWrapSeeded says whether the reader has read it yet: the setting
 	// seeds the header toggle when the first file opens, and later changes to it
@@ -255,6 +273,7 @@ func New() *App {
 		palette:       Light(),
 		appearance:    "system",
 		sessions:      map[string][]agentsession.AgentSession{},
+		sessionLeases: map[string]bool{},
 		expanded:      map[string]bool{},
 		loading:       map[string]bool{},
 		railShown:     map[string]int{},
@@ -947,6 +966,13 @@ func (a *App) openSession(p projects.Project, s agentsession.AgentSession) {
 		a.activeProject = tab.ProjectID
 		return
 	}
+	// A DSH conversation another process is writing cannot be resumed here:
+	// the first write would fail on its lease. Refuse the click with the reason
+	// instead of opening a tab that cannot work.
+	if a.sessionLeaseHeldNow(s) {
+		a.err = leaseRefusal()
+		return
+	}
 	// DeepSeek sessions can open in the embedded view instead of the
 	// terminal, as the DSH setting asks; every other agent stays in the
 	// terminal. The rail row and the tab are the same either way.
@@ -1392,8 +1418,6 @@ func (a *App) View(c *ui.Context) {
 		// The rail is the window ground, not a card: it runs edge to edge and is
 		// closed by a hairline, as the Swift app draws it.
 		if !a.railCollapsed {
-			// No divider between the rail and the card: the card's own hairline is
-			// the edge, and it starts where the card does, not at the window top.
 			a.railCard(c)
 		}
 		ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Stretch).
@@ -1416,17 +1440,31 @@ func (a *App) View(c *ui.Context) {
 				})
 				return
 			}
-			a.card(ui.Column(c), a.terminalGround()).Grow(1).MinWidth(0).Children(func() {
-				// The card's stroke is its own edge; where it meets the rail it would
-				// read as a border on the rail. This child paints the window's ground
-				// over that seam — inside the card, so a modal's scrim still dims it.
-				ui.Box(c).Absolute().Left(-0.5).Top(0).Bottom(0).Width(0.5).
-					Background(a.windowGround())
-				a.terminalView(c)
+			// One card holds the workspace and the dock; the gutter between them is
+			// a single rule now, so the two columns read as one surface.
+			card := a.card(ui.Row(c), a.terminalGround()).Grow(1).MinWidth(0).AlignItems(ui.Stretch)
+			card.Children(func() {
+				// The workspace takes whatever the dock leaves, as the second
+				// pane of the split below, or the whole card when the dock is
+				// closed.
+				workspace := func() {
+					main := ui.Column(c).Direction(ui.LeftToRight).Fill().MinWidth(0)
+					if a.homeShowsInk() {
+						// The wash lives on the page itself, under everything the page
+						// draws: the card has already filled the ground behind it.
+						fade := main.Animate("home:ink", a.homeInkTarget(), homeInkFadeDuration)
+						main.Draw(func(p *ui.Painter, r ui.Rect) { a.drawHomeInk(p, r, fade) })
+					}
+					main.Children(func() {
+						a.terminalView(c)
+					})
+				}
+				if a.dockCollapsed {
+					workspace()
+					return
+				}
+				a.dockSplit(c, workspace)
 			})
-			if !a.dockCollapsed {
-				a.dockView(c)
-			}
 		})
 	})
 	a.settingsOverlay(c)
@@ -1684,11 +1722,11 @@ func (a *App) clearActive() {
 // toggleRail hides or shows the project rail.
 func (a *App) toggleRail() { a.railCollapsed = !a.railCollapsed }
 
-// cardLeadingInset is the window's own air on the cards' leading edge: none while
-// the rail is there (the rail is that edge), the card inset once it is away.
+// cardLeadingInset is the air before the middle card: the column gap beside the
+// rail, and the window's inset once it is away.
 func (a *App) cardLeadingInset() float32 {
 	if a.railCollapsed {
 		return cardInset
 	}
-	return 0
+	return homeColumnGap
 }

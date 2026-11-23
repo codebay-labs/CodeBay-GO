@@ -1,0 +1,198 @@
+// Package lsp speaks the Language Server Protocol over a server's stdio.
+// It carries only what the editor uses: completions, hovers, definitions,
+// formatting and diagnostics. A server is the user's own executable; this
+// package starts it in the workspace and speaks JSON-RPC with it.
+package lsp
+
+import (
+	"encoding/json"
+	"fmt"
+)
+
+// Position is a place in a text as LSP counts it: a zero-based line and a
+// character offset in UTF-16 code units.
+type Position struct {
+	Line      int `json:"line"`
+	Character int `json:"character"`
+}
+
+// Range is a run of text between two positions, the end exclusive.
+type Range struct {
+	Start Position `json:"start"`
+	End   Position `json:"end"`
+}
+
+// Location is a range in a document identified by URI.
+type Location struct {
+	URI   string `json:"uri"`
+	Range Range  `json:"range"`
+}
+
+// LocationLink is a definition a server can send instead of a Location: the
+// target's whole range and the name worth selecting in it.
+type LocationLink struct {
+	TargetURI            string `json:"targetUri"`
+	TargetRange          Range  `json:"targetRange"`
+	TargetSelectionRange Range  `json:"targetSelectionRange"`
+}
+
+// TextEdit replaces a range with new text.
+type TextEdit struct {
+	Range   Range  `json:"range"`
+	NewText string `json:"newText"`
+}
+
+// FormattingOptions are how a document is formatted: the tab width and
+// whether indentation is spaces.
+type FormattingOptions struct {
+	TabSize      int  `json:"tabSize"`
+	InsertSpaces bool `json:"insertSpaces"`
+}
+
+// MarkupContent is text a server sends with a kind, usually "markdown".
+type MarkupContent struct {
+	Kind  string `json:"kind"`
+	Value string `json:"value"`
+}
+
+// MarkedString is a deprecated way a hover carries a value: either a plain
+// string or a language-tagged code block.
+type MarkedString struct {
+	Language string
+	Value    string
+}
+
+// CompletionItem is one completion a server offers. The fields the editor
+// does not use (commands, commit characters, tags) are left to JSON.
+type CompletionItem struct {
+	Label               string          `json:"label"`
+	Kind                int             `json:"kind,omitempty"`
+	Tags                []int           `json:"tags,omitempty"`
+	Detail              string          `json:"detail,omitempty"`
+	Documentation       json.RawMessage `json:"documentation,omitempty"`
+	Deprecated          bool            `json:"deprecated,omitempty"`
+	Preselect           bool            `json:"preselect,omitempty"`
+	SortText            string          `json:"sortText,omitempty"`
+	FilterText          string          `json:"filterText,omitempty"`
+	InsertText          string          `json:"insertText,omitempty"`
+	InsertTextFormat    int             `json:"insertTextFormat,omitempty"`
+	TextEdit            json.RawMessage `json:"textEdit,omitempty"`
+	AdditionalTextEdits []TextEdit      `json:"additionalTextEdits,omitempty"`
+	LabelDetails        struct {
+		Detail      string `json:"detail,omitempty"`
+		Description string `json:"description,omitempty"`
+	} `json:"labelDetails,omitempty"`
+}
+
+// CompletionList is a completion answer with its items.
+type CompletionList struct {
+	IsIncomplete bool             `json:"isIncomplete"`
+	Items        []CompletionItem `json:"items"`
+}
+
+// InsertReplaceEdit is a completion's text edit in the newer shape.
+type InsertReplaceEdit struct {
+	NewText string `json:"newText"`
+	Insert  Range  `json:"insert"`
+	Replace Range  `json:"replace"`
+}
+
+// Hover is what a server knows about a place in the text.
+type Hover struct {
+	Contents json.RawMessage `json:"contents"`
+	Range    *Range          `json:"range,omitempty"`
+}
+
+// Diagnostic is one problem a server reports.
+type Diagnostic struct {
+	Range    Range           `json:"range"`
+	Severity int             `json:"severity,omitempty"`
+	Code     json.RawMessage `json:"code,omitempty"`
+	Source   string          `json:"source,omitempty"`
+	Message  string          `json:"message"`
+	Tags     []int           `json:"tags,omitempty"`
+}
+
+// PublishDiagnosticsParams is the notification a server sends after it has
+// checked a document.
+type PublishDiagnosticsParams struct {
+	URI         string       `json:"uri"`
+	Version     *int         `json:"version,omitempty"`
+	Diagnostics []Diagnostic `json:"diagnostics"`
+}
+
+// InitializeParams is what the client tells a server when it starts.
+type InitializeParams struct {
+	ProcessID          int                `json:"processId"`
+	ClientInfo         ClientInfo         `json:"clientInfo"`
+	RootPath           string             `json:"rootPath,omitempty"`
+	RootURI            string             `json:"rootUri"`
+	Capabilities       ClientCapabilities `json:"capabilities"`
+	InitializationOpts map[string]any     `json:"initializationOptions,omitempty"`
+	WorkspaceFolders   []WorkspaceFolder  `json:"workspaceFolders,omitempty"`
+}
+
+// ClientInfo names this client to the server.
+type ClientInfo struct {
+	Name    string `json:"name"`
+	Version string `json:"version,omitempty"`
+}
+
+// WorkspaceFolder is a root a server indexes.
+type WorkspaceFolder struct {
+	URI  string `json:"uri"`
+	Name string `json:"name"`
+}
+
+// ClientCapabilities says what this client understands. The map shape keeps
+// optional capability fields that this package does not model out of the way.
+type ClientCapabilities map[string]any
+
+// InitializeResult is the part of a server's answer the client uses.
+type InitializeResult struct {
+	Capabilities ServerCapabilities `json:"capabilities"`
+	ServerInfo   struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	} `json:"serverInfo"`
+}
+
+// ServerCapabilities is what a server can do, as far as the editor checks.
+type ServerCapabilities struct {
+	PositionEncoding string `json:"positionEncoding,omitempty"`
+	// OffsetEncoding is clangd's older spelling, sent as an array.
+	OffsetEncoding     []string `json:"offsetEncoding,omitempty"`
+	CompletionProvider *struct {
+		TriggerCharacters []string `json:"triggerCharacters"`
+	} `json:"completionProvider,omitempty"`
+	HoverProvider              json.RawMessage `json:"hoverProvider,omitempty"`
+	DefinitionProvider         json.RawMessage `json:"definitionProvider,omitempty"`
+	DocumentFormattingProvider json.RawMessage `json:"documentFormattingProvider,omitempty"`
+}
+
+// wireMessage is one JSON-RPC message in either direction.
+type wireMessage struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Params  json.RawMessage `json:"params,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *wireError      `json:"error,omitempty"`
+}
+
+type wireError struct {
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
+}
+
+func (e *wireError) Error() string {
+	return fmt.Sprintf("lsp: %s (code %d)", e.Message, e.Code)
+}
+
+// DocumentURI turns an absolute path into the file URI LSP uses. It is
+// deliberately simple: paths with characters outside the URI set are escaped
+// by url.URL.
+func DocumentURI(path string) string {
+	return fileURI(path)
+}

@@ -1839,3 +1839,109 @@ Agent 对应的图标，小胶囊形态。折叠态据此重做：
 - `TestResumeRunningSessionActivatesItsTab`：恢复一条已在跑的对话只切 tab，不新开、不二次启动。
 - `TestRailDrawsRunningSessionOnce`：直接渲染侧栏——历史标题只出现一次、没有多余的独立运行行、
   「运行中」只出现一次；另有一条无索引记录的新会话仍画出自己的运行行。
+
+## 72. 卡片底色统一回终端主题（含封面页）；水墨改成透明纸（本轮，用户反馈）
+
+用户发来会话页截图：「原来的卡片颜色是和终端的背景色是一致的，改了之后就不一样了」；随后又强调
+「之前统一了主页面的卡片都是使用终端的背景色啊，你看看，别搞错了」。
+
+- **根因**：重做首页时把中栏主卡从 `terminalGround()` 换成了 `palette.Surface`（规格里的白面板），
+  但终端仍按终端主题画自己的底色，于是卡片与终端之间露出一圈白边（solarized-light 下尤其明显）。
+- **改法**：中栏主卡、阅读态两张卡全部恢复 `a.card(ui.Column(c), a.terminalGround())`；封面页也一
+  样跟随终端主题，首页不再有自己的一套面板底色，`homeTokens.Panel` 一并删除。
+- **右栏**：用户随后指出「右侧的卡片没有跟着变色」——工作树卡片仍在用 `palette.Surface`，改为
+  `terminalGround()` 后三栏卡片与终端同色。
+- **水墨适配**：`ink-light.jpg` 自带白纸、`ink-dark.jpg` 自带近黑纸，直接贴在米黄或主题色卡上会
+  留下一块矩形。改为加载时把画作转成「透明纸」：每个像素保留画出来的墨色，alpha 取它与纸底的距离
+  （`homeInkArt` / `homeInkAlpha`，深色纸底 `homeInkPaperDark = 0x15`），于是同一张画能落在白面板、
+  solarized-light 的米黄或任意深色主题上；雾化与淡出也改为填充 `terminalGround()` 而不是面板色。
+
+验证：
+
+- `TestMiddleCardKeepsTheTerminalThemesGround`：把亮色终端主题设为 `solarized-light` 后渲染封面，
+  取中栏状态栏空白处与右栏空白处的像素——都等于 `#FDF6E3`，且不等于 `palette.Surface`。
+- `TestHomeInkOnlyOnTheBlankPageAndFadesWithTheDraft`：浅色下墨迹存在、输入后淡出为卡片底色；深色
+  下白墨存在、同样淡出为深色卡片底色。
+- `make render`：`/tmp/codebay-go-empty.png`、`/tmp/codebay-go-tab.png` 里卡片与终端内容同色，
+  水墨贴在主题底色上，无白边/黑边。
+
+## 73. 中栏与右栏合并成一张卡（本轮，用户反馈）
+
+用户看过三栏同色的截图后提出：
+
+> 中间和右侧的卡片，中间如果不要边距，合在一起，然后只保留一个分割线，对应侧的圆角也去掉。
+
+- **布局**：`app.go` 的 `View` 里，原先「中栏一张卡 + 8 宽间隔 + 右栏一张卡」改成一张 `ui.Row` 卡：左半边是工作区（`Grow(1)`，放置 `terminalView`），右半边是 dock，两者之间只有 8 宽的分割条（命中区），条中间画 1px 规则线，颜色 `palette.Separator`（悬停/拖拽时换成 `palette.Faint`，保留原来的拖拽调宽手势）。由于是同一张卡，接缝两侧没有圆角，只有整卡四角是 `cardRadius = 14`。
+- **dock 拆分**：`dockView` 拆成 `dockSeam`（规则线 + 拖拽、保存宽度）和 `dockBody`（face 切换 + 内容，`Width(resolvedDockWidth())`，不再自建卡片、不再有 `Surface` 底色）；dock 折叠时只剩左半边，仍是四角圆润的单卡。
+- **水墨**：画作从卡片层挪到工作区列的 `Draw` 层（`main.Draw`），因此只铺在左半边、不进入 dock；它的裁切半径仍与卡片一致，贴左上角。
+- **未改动**：打开文件/差异的阅读态仍是「列表卡 + 8 间隔 + 内容卡」两张卡（那个布局没有 dock，用户本轮未提）；如果要同样合并再说一声。
+
+验证：
+
+- `TestWorkspaceAndDockShareOneCard`：渲染 1280×820——接缝条在 y=120/400/700 三处都不再露出窗口底色（证明是一张卡），且条内最暗像素等于 `palette.Separator`（证明是一条规则线）。
+- `TestMiddleCardKeepsTheTerminalThemesGround`：右半边仍取到终端主题底色 `#FDF6E3`。
+- `make render`：`/tmp/codebay-go-empty.png`、`/tmp/codebay-go-tab.png` 中栏与右栏连成一张卡，中间一条分割线。
+## 74. 分割线不再被拖走（本轮，用户反馈）
+
+用户拖右侧栏的分割线后报：
+
+> 右侧的侧边栏拖动的线，可以拖到其他地方去，我记得mygo有自己的Split view吧
+
+- **根因**：第 73 节用的是 `ui.Draggable`。它的语义是「元素本身跟着指针走」——`Rigid` 只把位移限制在 `Bounds` 里，没给 `Bounds` 时就自由移动。于是分割条同时被两件事移动：dock 宽度变化让它在布局里左移、`DragOffset` 又让它再跟指针左移一遍（双重位移）；更糟的是 dock 宽度到 `dockMaxWidth = 560` 后被 clamp，元素却继续跟指针走，线就脱离 dock 边缘、停在指针处（截图里那条 ~#9A9AA0 的杂线就是悬停高亮状态的它）。
+- **为什么没有直接用 `ui.Split`**：`ui.Split(c, &size, first, second)` 的语义是「first 固定 `*size`、second 占满剩余空间」，而我们需要的是「右侧 dock 固定宽度、左侧工作区占满」，直接用会把尺寸语义反过来（dock 随窗口伸缩）。所以只复用了它的分割线机制、没有用它的布局：`Dragged()` 读的是**每帧指针位移**（元素本身不动），把它累加到 dock 宽度上；并照它补了 `Focusable().Role(ui.RoleSplitter).Label(...)`、←/→ 每步 8 调整宽度、悬停/拖拽/键盘聚焦时线变 `palette.Faint`。
+- **改法**：`internal/app/dock.go` 的 `dockSeam` 删掉 `ui.Draggable` / `ui.Local` 的双位移逻辑，改为 `dx, _, held := seam.Dragged()`（按住时 `seam.Focus()`，`a.dockWidth = dockWidthClamp(a.resolvedDockWidth() - dx)`），松手或键盘步进后由新助手 `saveDockWidth()` 落盘；规则线改由 `seam.Draw` 直接画在 8 宽命中条的中间（原来是一个 1px 子 Box，现在整条都能按下）；新增 `dockResizeStep = 8` 与 `dockUI.resizing` / `dockUI.resized`。
+- **回归测试**：`TestDockSeamStaysOnTheDockEdge`——按住分割条向左拖 400（超过最宽限制）：dock 宽度停在 `dockMaxWidth`、规则线仍在新的 dock 边缘 `x = 704..712`、指针所在的 `x ≈ 307` 没有线；松手后按 →，宽度按 8 步进。把规则线故意改成「跟指针一起位移」时该测试会失败（已实测），确认它能挡住这个回归。
+
+验证：`make test`、`make build`、`make render`（见本轮回复）。
+
+
+## 75. footer 收紧凑；水墨裁掉画作自带的白边（本轮，用户反馈）
+
+用户看过宽屏截图后说：
+
+> 1、这个中间区域的footer，我感觉还有有点高，可以紧凑一点 2、还有中间区域的图片背景有一圈白色空白区域，特别是左右，没有填满，现在这样应该可以铺满。
+
+- **footer**：`internal/app/theme.go` 的 `statusBarHeight` 40 → 32，`homeFooterFont` 12 → 11，左右内边距与间隔保持 16 / 8。中栏与右栏共用同一个状态栏，会话页也一起变紧凑。
+- **白边的根因**：不是绘制位置错了——水墨本来就铺满卡片宽度，但 `ink-light.jpg` / `ink-dark.jpg` 的构图本身就是「四周渐隐到纸白」的暗角：实测浅色图左右各 240px 的 alpha p90 只有 35–61、上下边缘 mean ≈ 1–5，贴到卡片上看起来就是一圈白。
+- **改法**：加载时先裁掉画作四周的空白纸边再缩放（`homeInkCropSide = 0.16`、`homeInkCropTop = 0.10`、`homeInkCropBottom = 0.22`；2400×1200 → 1632×816 仍是 2:1，不变形），墨就落到了卡片左右边缘；裁切后底部是硬边，再在绘制端做 `homeInkFeather = 0.34` 的羽毛——把最后 34% 的高度分 24 条递增 alpha 的底色带盖上去，让画作自己化进卡片底色。
+- **踩到的坑**：羽毛一开始用 `ui.Painter.FillGradient(LinearGradient{From: veilOf(0), To: veilOf(1), Angle: 90})`，渲染出来是一条硬横线——该引擎的渐变把 alpha 为 0 的 `From` 当不透明色处理，从渐变起点整块盖住了画面。改成 24 条 `p.Fill` 色带（alpha 按平方递增）后过渡平滑；`ui.Color` 本身支持 alpha，不可靠的是这条渐变路径。
+- 裁切把山体放大约 1.47 倍（2400 / 1632），所以宽屏下水墨看起来比之前更近、更满；窄卡片仍由原有的雾化（`homeInkVeil`，卡片宽 < 900 起效）压回去。
+
+验证：
+
+- 渲染 1643×963 与 1280×820 的浅色/深色四张：水墨都从卡片左边缘铺到右边缘，底部渐隐为卡片底色；沿竖直方向逐像素采样（深色 x=300、y=460..596，浅色 x=250、y=230..318）每 4px 的颜色变化不超过 6，没有硬边。
+- 标题、路径与 composer 卡仍在水墨之上，浅深两色都可读；footer 由 40/12 收到 32/11。
+- `make test`、`make build`、`make render`。
+
+
+## 76. 分割线改用 ui.Split；水墨裁切加深（本轮，用户反馈）
+
+用户两条反馈：
+
+> 右侧的侧边栏拖动的线，可以拖到其他地方去，我记得mygo有自己的Split view吧
+
+> 我指的是这个地方，有点空白，你看看是不是理解错了（红箭头指向中栏右侧、水墨带的右下）
+
+### 分割线：自绘 seam → 框架 ui.Split
+
+- **做法**：`internal/app/dock.go` 删掉 `dockSeam`，新增 `dockSplit(c, workspace)`：
+
+  ```go
+  ui.Row(c).Direction(ui.RightToLeft).Grow(1).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
+      ui.Split(c, &a.dockWidth, func() { a.dockBody(c) }, workspace).Grow(1).MinWidth(0)
+  })
+  ```
+
+  用 `RightToLeft` 让 dock 当 split 的第一个 pane，`*size` 于是仍是 dock 自己的宽度，持久化的 `ui.dockWidth` 语义不变（220–560）。水墨仍挂在工作区列的 `Draw` 上；`app.go` 里把「main 列 + seam + dock」换成闭包 `workspace` 后交给 split。
+- **踩到的两个坑**（都跟 `ui.Split` 的构建顺序有关）：
+  1. split 根元素没有 `Grow`/`Fill` 时会按内容尺寸收缩，卡片右侧空出一大块——目录里唯一的例子 `ui.Split(...).Fill()` 才是对的；这里显式写的 `.Grow(1).MinWidth(0)`。
+  2. `Direction` 必须在 split **构建之前**给：split 在构建期就 `div.arrows()`、`handle.rtl()` 读方向，之后再 `.Direction()` 只改布局，读过的方向不会更新（框架文档原话「what read the old direction keeps it」）。所以方向给在外层 Row 上，先建 Row 再建 split；否则线在右边、拖拽方向却是反的（往左拖 dock 变窄）。
+- **行为差异**（有意保留框架语义）：线宽 8 → 1；悬停或拖拽时线是 `palette.Accent`（蓝），静止时是 `palette.Separator`；←/→ 每步 10（`theme.Space(2.5)` × `Spacing = 4`，原来是自绘的 8）；宽度在拖停 150ms 后落盘一次（`dockSaveDelay`），不再每帧写设置；两侧最小 40 DIP 由框架保证，用户可拖的上下限仍是 220/560（视图每帧 clamp）。
+- **回归测试**：`TestWorkspaceAndDockShareOneCard`（分割线是 1 DIP 的 `palette.Separator`，两侧都是卡片底色而非窗口底色，旧接缝的 8 DIP 窗口底色条已不存在）、`TestDockSeamStaysOnTheDockEdge`（按住线向左拖 400：dock 宽度停在 560、线在新的 dock 边缘 x≈710、指针落点 x≈606 没有线；松手后按 →，宽度减 10）。测试里必须**先松手再比颜色**——拖拽中框架把线画成 Accent，拿 Separator 去比会一直失败。
+
+### 水墨：继续裁深一点
+
+- 第 75 节的裁切参数被替换：`homeInkCropSide` 0.16 → **0.22**、`homeInkCropBottom` 0.22 → **0.34**、`homeInkFeather` 0.34 → **0.22**（`homeInkCropTop` 仍 0.10）。2400×1200 裁成 1344×672，仍精确 2:1，绘制端 `H = (r.W - 2*border) / 2` 不用改。
+- 原因：原画内容只到 y≈62%（底下 38% 是白纸），旧参数保留行里还有约 16% 是纯白，再被 34% 的羽毛盖住——用户看到的「右下那块空白」就是它。加深裁切 + 缩短羽毛后，墨带向下多铺了约 60 DIP，右下不再有大片留白。
+
+验证：`make test`（含上面两条回归）、`make build`、`make render`；`/tmp/codebay-go-empty.png`、`/tmp/codebay-go-dark.png`、`/tmp/codebay-go-tab.png` 中栏与右栏之间只有一条 1 DIP 分割线，水墨左右到边。

@@ -52,8 +52,13 @@ type dockUI struct {
 
 	branches map[string]*branchPanel
 
-	// widthRestored marks the saved dock width as read.
+	// widthRestored marks the saved dock width as read. widthKnown marks the
+	// width the split laid out as saved, widthShown the one the last frame
+	// showed: a width that stops changing is written once.
 	widthRestored bool
+	widthKnown    bool
+	widthSaved    float32
+	widthShown    float32
 }
 
 // dockConfirm is a plan waiting for its second yes: what it would do, the
@@ -108,51 +113,102 @@ func (a *App) dockSt() *dockUI {
 	return st
 }
 
-// dockView is the right column: a resize strip, a face switcher and the face it shows.
-func (a *App) dockView(c *ui.Context) {
+// dockSplit lays the workspace and the dock out with the ui package's own
+// split: the line between them belongs to the layout, so it stays on the dock's
+// edge however far the pointer drags, the arrows move it once it has the focus,
+// and it can be dragged or stepped like any other split in the app. The dock is
+// the split's first pane laid right to left, so the width it keeps is the dock's
+// own, the one the settings hold.
+func (a *App) dockSplit(c *ui.Context, workspace func()) {
+	a.restoreDockWidth()
+	a.dockWidth = dockWidthClamp(a.resolvedDockWidth())
+	// The direction goes on the row the split is built in, before the split builds
+	// itself: the split reads it as it goes, and the dock, its first pane, lands
+	// on the right. The split fills the row: with no width of its own it would
+	// size to its content and leave the card's right hand empty.
+	ui.Row(c).Direction(ui.RightToLeft).Grow(1).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
+		ui.Split(c, &a.dockWidth, func() {
+			a.dockBody(c)
+		}, workspace).Grow(1).MinWidth(0)
+	})
+	a.saveSettledDockWidth(c)
+}
+
+// saveSettledDockWidth stores the dock's width once a drag has stopped moving
+// it: the split writes every step of the drag into the width, and one write of
+// the settings per drag is enough.
+func (a *App) saveSettledDockWidth(c *ui.Context) {
+	st := a.dockSt()
+	if !st.widthKnown {
+		st.widthKnown = true
+		st.widthSaved = a.dockWidth
+		st.widthShown = a.dockWidth
+		return
+	}
+	if a.dockWidth == st.widthSaved {
+		st.widthShown = a.dockWidth
+		return
+	}
+	if a.dockWidth != st.widthShown {
+		// Still moving: ask for another frame to look at it again.
+		st.widthShown = a.dockWidth
+		c.After(dockSaveDelay)
+		return
+	}
+	st.widthSaved = a.dockWidth
+	st.widthShown = a.dockWidth
+	a.saveDockWidth()
+}
+
+// saveDockWidth stores the width the user dragged or stepped to.
+func (a *App) saveDockWidth() {
+	// ui.* stays outside the settings schema, so Patch keeps it as is.
+	if err := a.saveSetting([]string{"ui", "dockWidth"}, float64(a.dockWidth)); err != nil {
+		a.status = t("保存侧栏宽度失败：", "Could not save the sidebar width: ") + err.Error()
+	}
+}
+
+// dockBody is the dock's content inside the shared card: its face picker and
+// the face it shows, with no card of its own.
+func (a *App) dockBody(c *ui.Context) {
 	p := a.palette
 	a.restoreDockWidth()
-	shell := ui.Row(c).Width(a.resolvedDockWidth() + dockResizeWidth).Shrink(0)
-	offset := ui.Local(shell, "dock-resize-offset", func() ui.Point { return ui.Point{} })
-	startWidth := ui.Local(shell, "dock-resize-start", func() float32 { return 0 })
-	shell.Children(func() {
-		a.dockResizeBar(c, offset, startWidth)
-		a.card(ui.Column(c), a.terminalGround()).Width(a.resolvedDockWidth()).Shrink(0).
-			Padding(0, 10, 10, 10).Gap(8).Children(func() {
-			ui.Row(c).Height(topBarHeight).AlignItems(ui.Center).Children(func() {
-				ui.Spacer(c)
-				a.dockFaceButton(c)
-			})
-			project, ok := a.project(a.activeProject)
-			if !ok {
-				ui.Text(c, t("先添加一个项目。", "Add a project first.")).FontSize(12).TextColor(p.Muted).Padding(8)
-				a.dockDialogs(c)
-				return
-			}
-			a.ensurePanels(project)
-			data := a.panelsFor(project.ID)
-			ui.Column(c).Grow(1).MinHeight(0).FillWidth().Gap(6).Children(func() {
-				switch a.dockFace {
-				case 0:
-					a.worktreesFace(c, project, data)
-				case 1:
-					a.filesFace(c, project, data)
-				case 2:
-					a.gitFace(c, project, data)
-				default:
-					a.shellFace(c, project)
-				}
-			})
-			a.dockDialogs(c)
+	ui.Column(c).Direction(ui.LeftToRight).Fill().
+		Padding(0, 10, 10, 10).Gap(8).Children(func() {
+		ui.Row(c).Height(topBarHeight).AlignItems(ui.Center).Children(func() {
+			ui.Spacer(c)
+			a.dockFaceButton(c)
 		})
+		project, ok := a.project(a.activeProject)
+		if !ok {
+			ui.Text(c, t("先添加一个项目。", "Add a project first.")).FontSize(12).TextColor(p.Muted).Padding(8)
+			a.dockDialogs(c)
+			return
+		}
+		a.ensurePanels(project)
+		data := a.panelsFor(project.ID)
+		ui.Column(c).Grow(1).MinHeight(0).FillWidth().Gap(6).Children(func() {
+			switch a.dockFace {
+			case 0:
+				a.worktreesFace(c, project, data)
+			case 1:
+				a.filesFace(c, project, data)
+			case 2:
+				a.gitFace(c, project, data)
+			default:
+				a.shellFace(c, project)
+			}
+		})
+		a.dockDialogs(c)
 	})
 }
 
-// The strip's width and the range the card stays usable in.
+// The range the dock stays usable in, and the pause after which a drag counts
+// as done and its width is saved.
 const (
-	dockResizeWidth float32 = 6
-	dockMinWidth    float32 = 220
-	dockMaxWidth    float32 = 560
+	dockMinWidth  float32 = 220
+	dockMaxWidth  float32 = 560
+	dockSaveDelay         = 150 * time.Millisecond
 )
 
 // restoreDockWidth applies the saved width once, when settings are first read.
@@ -163,36 +219,6 @@ func (a *App) restoreDockWidth() {
 	}
 	st.widthRestored = true
 	a.dockWidth = dockWidthClamp(float32(settingsFloat(a.settingsValues, float64(dockWidth), "ui", "dockWidth")))
-}
-
-// dockResizeBar is the strip left of the card. Dragging it left widens the
-// card; the width is saved once the drag ends.
-func (a *App) dockResizeBar(c *ui.Context, offset *ui.Point, startWidth *float32) {
-	p := a.palette
-	bar := ui.Box(c).Width(dockResizeWidth).FillHeight().Cursor(ui.CursorResizeColumn)
-	bar.Draggable(offset, ui.DraggableOptions{Axis: ui.Horizontal, Rigid: true})
-	live := bar.DragOffset().X
-	dragging := bar.Dragging()
-	if dragging && *startWidth == 0 {
-		*startWidth = a.resolvedDockWidth()
-	}
-	if *startWidth != 0 {
-		a.dockWidth = dockWidthClamp(*startWidth - live)
-	}
-	if !dragging && *startWidth != 0 {
-		from := *startWidth
-		*startWidth = 0
-		*offset = ui.Point{}
-		if a.dockWidth != from {
-			// ui.* stays outside the settings schema, so Patch keeps it as is.
-			if err := a.saveSetting([]string{"ui", "dockWidth"}, float64(a.dockWidth)); err != nil {
-				a.status = t("保存侧栏宽度失败：", "Could not save the sidebar width: ") + err.Error()
-			}
-		}
-	}
-	if bar.Hovered() && !dragging {
-		bar.Background(p.Hover)
-	}
 }
 
 // resolvedDockWidth is the card's width; an App built without New still gets the default.

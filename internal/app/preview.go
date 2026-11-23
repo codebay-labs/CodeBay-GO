@@ -19,55 +19,21 @@ import (
 // openPreviewAt opens a file and asks the reader to show a line, which is what
 // a path click in the terminal carries.
 func (a *App) openPreviewAt(projectID, path string, line int) {
+	tab := a.openReaderTab(projectID, path, false)
+	tab.line = line
 	a.previewLine = line
-	a.loadPreview(projectID, path)
 	a.readerFocus = true
 }
 
 // openPreview reads a project file into the reader column from its start.
 func (a *App) openPreview(projectID, path string) {
-	a.previewLine = 0
-	a.loadPreview(projectID, path)
-	a.readerFocus = true
+	a.openPreviewAt(projectID, path, 0)
 }
 
+// loadPreview opens a project file in the reader's tabs, keeping one that is
+// already open (and its unsaved text).
 func (a *App) loadPreview(projectID, path string) {
-	a.previewPath = path
-	// No content match yet: -1, because a zero line would highlight the first one.
-	a.previewMatchLine = -1
-	a.previewErr = ""
-	a.preview = files.Text{}
-	a.previewImage = nil
-	a.reader, a.readerPath = nil, ""
-	a.readerSaved = 0
-	a.readerDirtyAt = time.Time{}
-	a.previewSaveErr = ""
-	// A note opens as its page, the way a Markdown reader anywhere does.
-	a.previewMarkdownPreview = isMarkdownPath(path)
-	project, ok := a.project(projectID)
-	if !ok {
-		return
-	}
-	dir := project.Path
-	if isImagePath(path) {
-		go a.loadPreviewImage(dir, path)
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		text, err := files.New().Read(ctx, dir, path)
-		a.post(func() {
-			if a.previewPath != path {
-				return
-			}
-			if err != nil {
-				a.previewErr = err.Error()
-				return
-			}
-			a.preview = text
-		})
-	}()
+	a.openReaderTab(projectID, path, false)
 }
 
 // isImagePath reports whether the reader can draw the file instead of reading
@@ -78,28 +44,6 @@ func isImagePath(path string) bool {
 		return true
 	}
 	return false
-}
-
-// loadPreviewImage decodes a picture for the reader.
-// ponytail: reads the whole file into memory; stream or thumbnail it if a
-// user ever opens a multi-hundred-megabyte image.
-func (a *App) loadPreviewImage(dir, path string) {
-	data, err := os.ReadFile(filepath.Join(dir, path))
-	if err != nil {
-		a.post(func() { a.previewErr = err.Error() })
-		return
-	}
-	source, err := ui.DecodeImage(data)
-	a.post(func() {
-		if a.previewPath != path {
-			return
-		}
-		if err != nil {
-			a.previewErr = t("无法解码图片：", "Could not decode image: ") + err.Error()
-			return
-		}
-		a.previewImage = source
-	})
 }
 
 // isCSVPath reports whether the reader shows the file as a table.
@@ -144,15 +88,26 @@ func (a *App) previewEditor() *editor.State {
 	// The stored choice seeds the header toggle, and follows it when the
 	// settings page changes it while a file is open.
 	a.syncReaderWrap()
+	tab := a.currentReaderTab()
 	if a.reader != nil && a.readerPath == a.previewPath {
+		if tab != nil {
+			tab.state = a.reader
+		}
 		a.reader.SoftWrap = a.readerWrap
 		a.applyEditorOptions(a.reader)
-		a.applyReaderTheme(a.reader)
+		if tab != nil && tab.external {
+			a.applyReadOnlyReaderTheme(a.reader)
+		} else {
+			a.applyReaderTheme(a.reader)
+		}
 		return a.reader
 	}
 	state := &editor.State{
 		Buffer:   editor.NewBuffer(a.preview.Text),
 		SoftWrap: a.readerWrap,
+		// A file outside the project is a definition's target, not something
+		// this reader can write back.
+		ReadOnly: tab != nil && tab.external,
 		// ⌘S saves the file; the editor must let the key through rather than
 		// keeping it to itself, which is what a focused editor does by default.
 		Bindings: []editor.Binding{{Mods: ui.Super, Key: ui.KeyS, Command: editor.NoCommand}},
@@ -161,32 +116,49 @@ func (a *App) previewEditor() *editor.State {
 	if language := editor.LanguageFor(filepath.Base(a.previewPath)); language != nil {
 		state.Buffer.SetLanguage(language)
 	}
-	a.applyReaderTheme(state)
+	if tab != nil && tab.external {
+		a.applyReadOnlyReaderTheme(state)
+	} else {
+		a.applyReaderTheme(state)
+	}
 	a.reader, a.readerPath = state, a.previewPath
 	a.readerSaved = state.Buffer.Version()
 	a.readerDirtyAt = time.Time{}
 	a.previewSaveErr = ""
+	if tab != nil {
+		tab.state = state
+		tab.saved = a.readerSaved
+		tab.dirtyAt = time.Time{}
+		tab.saveErr = ""
+	}
+	a.ensureReaderLSP(tab)
 	return state
 }
 
-// savePreview writes the reader's buffer back to its file. It runs on the
-// autosave tick and on ⌘S, and keeps the error on the header rather than
-// failing silently: a path outside the project is refused here too.
+// savePreview writes the active reader tab back to its file. It runs on the
+// autosave tick, on ⌘S and before a tab closes.
 func (a *App) savePreview() {
-	if a.reader == nil || a.readerPath == "" || a.previewPath == "" {
+	a.saveReaderTab(a.currentReaderTab())
+}
+
+// saveReaderTab writes one tab's buffer to disk, keeping a failed write on the
+// header rather than losing the reason. External and binary files are never
+// written, and an unchanged buffer starts no goroutine.
+func (a *App) saveReaderTab(tab *readerTab) {
+	if tab == nil || tab.external || tab.state == nil || tab.text.Binary {
 		return
 	}
-	if a.preview.Binary || a.reader.Buffer.Version() == a.readerSaved {
+	buffer := tab.state.Buffer
+	version := buffer.Version()
+	if version == tab.saved {
 		return
 	}
-	text := a.reader.Buffer.String()
-	path := a.previewPath
-	project := a.activeProject
-	version := a.reader.Buffer.Version()
-	buffer := a.reader.Buffer
+	text := buffer.String()
+	path := tab.path
+	projectID := tab.projectID
 	go func() {
 		dir := ""
-		if p, ok := a.project(project); ok {
+		if p, ok := a.project(projectID); ok {
 			dir = p.Path
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -194,14 +166,27 @@ func (a *App) savePreview() {
 		err := files.New().Write(ctx, dir, path, text)
 		a.post(func() {
 			if err != nil {
-				a.previewSaveErr = t("保存失败：", "Could not save: ") + err.Error()
+				tab.saveErr = t("保存失败：", "Could not save: ") + err.Error()
+				if a.readerActive == tab {
+					a.previewSaveErr = tab.saveErr
+				}
 				return
 			}
-			a.previewSaveErr = ""
-			if a.reader != nil && a.reader.Buffer == buffer && a.previewPath == path {
+			tab.saveErr = ""
+			tab.saved = version
+			// MarkSaved pins the version this write carried; a newer buffer is
+			// left dirty so the next autosave tick picks it up.
+			if buffer.Version() == version {
 				buffer.MarkSaved()
+			}
+			if a.readerActive == tab {
+				a.previewSaveErr = ""
 				a.readerSaved = version
 				a.readerDirtyAt = time.Time{}
+			}
+			if tab.lspOpen && tab.lspWorkspace != nil {
+				client, uri := tab.lspWorkspace.client, tab.lspURI
+				go func() { _ = client.DidSave(uri) }()
 			}
 		})
 	}()
@@ -212,6 +197,9 @@ func (a *App) savePreview() {
 // write for a timer to keep a fast typist from writing on every keystroke.
 func (a *App) autosavePreview() {
 	if !a.editorAutosave() || a.reader == nil || a.previewPath == "" || a.preview.Binary {
+		return
+	}
+	if a.readerActive != nil && a.readerActive.external {
 		return
 	}
 	if a.reader.Buffer.Version() == a.readerSaved {
@@ -308,8 +296,14 @@ const previewAutosaveDelay = 800 * time.Millisecond
 func (a *App) previewView(c *ui.Context) {
 	p := a.palette
 	ui.Column(c).Fill().Children(func() {
+		if len(a.readerTabs) > 1 {
+			a.readerTabStrip(c)
+		}
 		ui.Row(c).Height(tabStripHeight).Padding(0, 10).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, filepath.Base(a.previewPath)).FontSize(13).Bold().TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+			if tab := a.readerActive; tab != nil && tab.external {
+				ui.Text(c, t("只读", "Read-only")).FontSize(10).TextColor(p.Faint)
+			}
 			if a.preview.Binary {
 				ui.Text(c, t("二进制", "Binary")).FontSize(10).TextColor(p.Faint)
 			}
@@ -332,6 +326,9 @@ func (a *App) previewView(c *ui.Context) {
 				} else if a.reader != nil && a.readerPath == a.previewPath && a.reader.Buffer.Version() != a.readerSaved {
 					ui.Text(c, t("保存中…", "Saving…")).FontSize(10).TextColor(p.Faint)
 				}
+				if a.lspHint != "" {
+					ui.Text(c, a.lspHint).FontSize(10).TextColor(p.Amber).MaxWidth(360).MaxLines(1).Ellipsis("…")
+				}
 				if isMarkdownPath(a.previewPath) {
 					// A note is read as a page, and edited as its source: the toggle
 					// is both, in the order the two are used.
@@ -342,7 +339,13 @@ func (a *App) previewView(c *ui.Context) {
 					a.previewEditor().Run(editor.Find)
 				})
 			}
-			a.iconButton(c, "x", t("关闭", "Close"), func() { a.previewPath = "" })
+			a.iconButton(c, "x", t("关闭", "Close"), func() {
+				if a.readerActive != nil {
+					a.closeReaderTab(a.readerActive)
+					return
+				}
+				a.previewPath = ""
+			})
 		})
 		ui.Box(c).Height(1).Background(p.Separator)
 		switch {
@@ -362,6 +365,7 @@ func (a *App) previewView(c *ui.Context) {
 				return
 			}
 			state := a.previewEditor()
+			a.syncReaderLSP()
 			if a.previewLine == 0 && a.previewFind != "" {
 				if line, ok := firstMatchLine(a.preview.Text, a.previewFind); ok {
 					state.GoTo(editor.Pos{Line: line})
@@ -388,6 +392,67 @@ func (a *App) previewView(c *ui.Context) {
 			}
 		}
 	})
+}
+
+// readerTabStrip is the row of open files above the reader's header. It only
+// appears once a second file is open, so a single file keeps the old look.
+func (a *App) readerTabStrip(c *ui.Context) {
+	p := a.palette
+	ui.Row(c).Height(32).Padding(4, 6).AlignItems(ui.Center).Children(func() {
+		ui.ScrollHorizontal(c).Grow(1).Height(28).Children(func() {
+			ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
+				for _, tab := range a.readerTabs {
+					a.readerTabChip(c, tab)
+				}
+			})
+		})
+	})
+	ui.Box(c).Height(1).Background(p.Separator)
+}
+
+// readerTabChip draws one open file: its name, a dot while it is dirty, and a
+// close cross. The active tab is the card's surface; the rest sit on the card.
+func (a *App) readerTabChip(c *ui.Context, tab *readerTab) {
+	p := a.palette
+	active := a.readerActive == tab
+	chip := ui.Row(c).Height(26).Padding(2, 6).Gap(4).Radius(6).MinWidth(80).MaxWidth(190).AlignItems(ui.Center)
+	if active {
+		chip.Background(p.Surface)
+	} else if chip.Hovered() {
+		chip.Background(p.Hover)
+	}
+	closed := false
+	chip.Children(func() {
+		ink := p.Muted
+		if active {
+			ink = p.Ink
+		}
+		ui.Text(c, filepath.Base(tab.path)).FontSize(11).TextColor(ink).Grow(1).MaxLines(1).Ellipsis("…")
+		if tab.external {
+			ui.Text(c, t("只读", "RO")).FontSize(9).TextColor(p.Faint)
+		}
+		if a.readerTabDirty(tab) {
+			ui.Box(c).Size(6, 6).Radius(3).Background(p.Amber)
+		}
+		closeBox := ui.Row(c).Size(16, 16).Radius(4).AlignItems(ui.Center).Justify(ui.Center)
+		if closeBox.Hovered() {
+			closeBox.Background(p.Hover)
+		}
+		closeBox.Children(func() {
+			ui.Text(c, "×").FontSize(12).TextColor(p.Faint)
+		})
+		if closeBox.Clicked() {
+			closed = true
+		}
+	})
+	if closed {
+		a.closeReaderTab(tab)
+		return
+	}
+	if chip.Clicked() && !active {
+		a.activateReaderTab(tab)
+		a.readerFocus = true
+	}
 }
 
 // markdownModeToggle is the reader's 预览 / 源码 switch for a Markdown file: a

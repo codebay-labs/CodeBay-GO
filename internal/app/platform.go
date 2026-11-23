@@ -487,6 +487,9 @@ func (a *App) syncPlatform() {
 	a.applyWindowBackground()
 	a.persistActiveProject()
 	a.persistTabsIfChanged()
+	// The rail says which conversations another DSH process is writing before
+	// a click reaches them; the sweep throttles itself.
+	a.refreshSessionLeases()
 	tabs := a.runs.List()
 	enabled, _, _ := a.notifications()
 	for _, tab := range tabs {

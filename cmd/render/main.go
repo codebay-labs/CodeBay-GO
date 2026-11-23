@@ -17,13 +17,20 @@ func main() {
 	state.Reload()
 
 	// Give the dock's async reads a moment so the first frame is not "读取中".
-	if !state.ExpandForRender("CodeBay") {
-		log.Println("render: no project named CodeBay here; the window will be empty")
+	if !state.ExpandForRender("CodeBay-GO") && !state.ExpandForRender("CopyGlass") {
+		log.Println("render: no CodeBay-GO or CopyGlass project here; the window will be empty")
 	}
 	time.Sleep(4 * time.Second)
 	state.Reload()
 
 	write("/tmp/codebay-go-empty.png", ui.Render(state.View, 1280, 820, 2))
+	// The rail's lease hint: two conversations marked as written by another DSH
+	// process, which is what the sweep publishes in the running app.
+	if state.MarkLeasesForRender(2) > 0 {
+		time.Sleep(300 * time.Millisecond)
+		write("/tmp/codebay-go-rail-inuse.png", ui.Render(state.View, 1280, 820, 2))
+	}
+	state.ClearLeasesForRender()
 	state.SeedAttachmentsForRender("/Users/wu/VibeCodeProjects/CodeBay/README.md", "/tmp/libghostty-vt.dylib")
 	time.Sleep(200 * time.Millisecond)
 	write("/tmp/codebay-go-attachments.png", ui.Render(state.View, 1280, 820, 2))

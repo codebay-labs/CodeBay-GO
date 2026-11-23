@@ -308,6 +308,59 @@ func TestCommandName(t *testing.T) {
 	}
 }
 
+func TestRunEnvLayersCallerLast(t *testing.T) {
+	// The call site's environment wins over the runner's, and the forced prompt
+	// setting still wins over both: an inherited GIT_TERMINAL_PROMPT=1 cannot turn
+	// a background command into a question nobody can answer.
+	runner := Runner{
+		Executable: fakeGit(t,
+			`printf '%s|%s|%s' "$CODEBAY_LAYER" "$CODEBAY_KEPT" "$GIT_TERMINAL_PROMPT"`),
+		Env: []string{
+			"PATH=" + os.Getenv("PATH"),
+			"CODEBAY_LAYER=runner",
+			"CODEBAY_KEPT=runner",
+			"GIT_TERMINAL_PROMPT=1",
+		},
+	}
+	output, err := runner.Run(context.Background(), Options{
+		Env: []string{"CODEBAY_LAYER=caller", "GIT_TERMINAL_PROMPT=1"},
+	})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if output.Stdout != "caller|runner|0" {
+		t.Errorf("env = %q, want the caller's value, the runner's kept value, prompt off",
+			output.Stdout)
+	}
+}
+
+func TestGitEnvMergesLayersByKey(t *testing.T) {
+	env := gitEnv(
+		[]string{"PATH=/bin", "SHARED=runner", "GIT_TERMINAL_PROMPT=1"},
+		[]string{"SHARED=caller", "ONLY_CALLER=1"},
+	)
+	seen := make(map[string]string, len(env))
+	counts := make(map[string]int, len(env))
+	for _, entry := range env {
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok {
+			t.Fatalf("entry without '=': %q", entry)
+		}
+		seen[key] = value
+		counts[key]++
+	}
+	if counts["SHARED"] != 1 || seen["SHARED"] != "caller" {
+		t.Errorf("SHARED = %q (x%d), want one caller value", seen["SHARED"], counts["SHARED"])
+	}
+	if seen["PATH"] != "/bin" || seen["ONLY_CALLER"] != "1" {
+		t.Errorf("other layers were not merged: %v", env)
+	}
+	if seen["GIT_TERMINAL_PROMPT"] != "0" || counts["GIT_TERMINAL_PROMPT"] != 1 {
+		t.Errorf("prompt entry = %q (x%d), want exactly 0", seen["GIT_TERMINAL_PROMPT"],
+			counts["GIT_TERMINAL_PROMPT"])
+	}
+}
+
 // fakeLook reports the given paths as executable files.
 func fakeLook(present ...string) func(string) bool {
 	set := make(map[string]bool, len(present))

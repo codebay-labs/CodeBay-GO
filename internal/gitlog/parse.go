@@ -8,8 +8,8 @@ import (
 const (
 	// fieldSeparator and recordSeparator are the bytes LogFormat prints between
 	// fields and records.
-	fieldSeparator  = ""
-	recordSeparator = ""
+	fieldSeparator  = "\x1f"
+	recordSeparator = "\x1e"
 	// commitFields is how many fields LogFormat prints before the body.
 	commitFields = 11
 )
@@ -24,8 +24,7 @@ func ParseLog(text string) []Commit {
 	for index, record := range records {
 		// git ends each record with a newline, which lands at the start of the
 		// next chunk after the split.
-		record = strings.TrimLeft(record, "
-")
+		record = strings.TrimLeft(record, "\n")
 		if record == "" {
 			continue
 		}
@@ -64,8 +63,7 @@ func parseCommit(record string) (Commit, bool) {
 		Subject:        fields[9],
 		// A body holding a unit separator would arrive as extra fields; joining
 		// them back is the only way to keep it whole.
-		Body: strings.TrimRight(strings.Join(fields[10:], fieldSeparator), "
-"),
+		Body: strings.TrimRight(strings.Join(fields[10:], fieldSeparator), "\n"),
 	}, true
 }
 
@@ -88,9 +86,9 @@ func ParseRefs(decoration string) []string {
 	for _, part := range strings.Split(decoration, ",") {
 		ref := strings.TrimSpace(part)
 		if arrow := strings.LastIndex(ref, " -> "); arrow >= 0 {
-			ref = ref[arrow+len(" -> "):]
+			ref = strings.TrimSpace(ref[arrow+len(" -> "):])
 		}
-		ref = strings.TrimSpace(strings.TrimPrefix(ref, "tag: "))
+		ref = strings.TrimPrefix(ref, "tag: ")
 		if ref == "" {
 			continue
 		}

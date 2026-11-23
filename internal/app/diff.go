@@ -15,9 +15,17 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/gitdiff"
 	"github.com/codebay-labs/codebay-go/internal/gitread"
+	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 )
+
+// diffStageContext is what a hunk's stage button writes: the project the
+// patch came from and the change whose area decides stage or unstage.
+type diffStageContext struct {
+	project projects.Project
+	change  gitread.FileChange
+}
 
 // openDiff loads one change's patch into the reader column.
 func (a *App) openDiff(project projects.Project, change gitread.FileChange) {
@@ -27,6 +35,51 @@ func (a *App) openDiff(project projects.Project, change gitread.FileChange) {
 	a.diff = nil
 	a.diffState = nil
 	a.diffTitle = change.Path
+	a.diffErr = ""
+	a.diffLayout = 0
+	a.diffFocus = true
+	a.diffPending = true
+	a.diffStage = &diffStageContext{project: project, change: change}
+	a.diffNotice = ""
+	a.diffBusy = false
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		reader, err := gitread.New()
+		if err != nil {
+			a.post(func() {
+				a.diffPending = false
+				a.diffErr = err.Error()
+			})
+			return
+		}
+		patch, err := reader.FilePatchWith(ctx, project.Path, change, gitread.FilePatchOptions{
+			IgnoreWhitespace: a.wbIgnoreWhitespace(),
+		})
+		a.post(func() {
+			if a.diffTitle != change.Path {
+				return
+			}
+			a.diffPending = false
+			if err != nil {
+				a.diffErr = err.Error()
+				return
+			}
+			a.diff = &patch
+			a.diffState = nil
+		})
+	}()
+}
+
+// openCommitDiff loads one file of a past commit into the reader column, the
+// way a double-click in the log's file list does in JetBrains' Git tool.
+func (a *App) openCommitDiff(project projects.Project, hash, path string) {
+	a.deactivateReader()
+	a.diff = nil
+	a.diffState = nil
+	a.diffStage = nil
+	a.diffNotice = ""
+	a.diffTitle = path
 	a.diffErr = ""
 	a.diffLayout = 0
 	a.diffFocus = true
@@ -42,9 +95,9 @@ func (a *App) openDiff(project projects.Project, change gitread.FileChange) {
 			})
 			return
 		}
-		patch, err := reader.FilePatch(ctx, project.Path, change)
+		patch, err := reader.CommitPatch(ctx, project.Path, hash, path)
 		a.post(func() {
-			if a.diffTitle != change.Path {
+			if a.diffTitle != path {
 				return
 			}
 			a.diffPending = false
@@ -77,17 +130,19 @@ func editorPatch(patch *gitdiff.Patch) editor.FilePatch {
 		}
 		ph := editor.PatchHunk{OldStart: oldStart, NewStart: newStart, Section: hunk.Section}
 		for _, line := range hunk.Lines {
+			// gitdiff keeps the marker on the line, which is what the editor's
+			// PatchHunk wants too; adding one here would print it twice.
 			switch line.Kind {
 			case gitdiff.Added:
-				ph.Lines = append(ph.Lines, "+"+line.Text)
+				ph.Lines = append(ph.Lines, line.Text)
 				ph.NewLines++
 			case gitdiff.Removed:
-				ph.Lines = append(ph.Lines, "-"+line.Text)
+				ph.Lines = append(ph.Lines, line.Text)
 				ph.OldLines++
 			case gitdiff.NoNewline:
 				// The viewer prints its own end-of-file marker.
 			default:
-				ph.Lines = append(ph.Lines, " "+line.Text)
+				ph.Lines = append(ph.Lines, line.Text)
 				ph.OldLines++
 				ph.NewLines++
 			}
@@ -127,6 +182,12 @@ func (a *App) diffViewer() *editor.DiffState {
 		a.diffState.Layout = editor.DiffUnified
 	}
 	a.diffState.Wrap = a.diffWrap
+	a.diffState.HunkActions = a.diffStageable()
+	if a.diffState.HunkActions {
+		a.diffState.RenderHunkActions = a.wbHunkActions
+	} else {
+		a.diffState.RenderHunkActions = nil
+	}
 	// The patch reads in the reader's font, so a file shows the same way whether
 	// it is read or compared. LineHeight stays diffLineHeight: a patch needs the
 	// extra air for its +/- markers, whatever the editor's setting says.
@@ -134,6 +195,182 @@ func (a *App) diffViewer() *editor.DiffState {
 	a.diffState.TabSize = a.editorTabSize()
 	a.syncDiffNotes()
 	return a.diffState
+}
+
+// diffStageable reports whether the open patch belongs to a working-tree
+// change whose hunks git can apply to the index. A rename, a binary, or a
+// historical commit's file has no such hunk.
+func (a *App) diffStageable() bool {
+	info := a.diffStage
+	if info == nil || a.diff == nil || a.diff.Binary || len(a.diff.Hunks) == 0 {
+		return false
+	}
+	if info.change.Kind != gitread.Modified {
+		return false
+	}
+	return info.change.Area == gitread.Unstaged || info.change.Area == gitread.Staged
+}
+
+// wbHunkActions is the button bar on the hunk under the pointer: stage it, or
+// take it back out of the index when the patch is the staged side.
+func (a *App) wbHunkActions(c *ui.Context, bar ui.Element, actions *editor.DiffHunkActions) {
+	info := a.diffStage
+	if info == nil {
+		return
+	}
+	label := t("暂存此块", "Stage Hunk")
+	if info.change.Area == gitread.Staged {
+		label = t("取消暂存此块", "Unstage Hunk")
+	}
+	bar.Row().Gap(4).AlignItems(ui.Center)
+	bar.Children(func() {
+		button := ui.Button(c, label).FontSize(10).Height(20).Disabled(a.diffBusy)
+		if button.Clicked() {
+			a.stageDiffHunk(actions.Index)
+		}
+	})
+}
+
+// stageDiffHunk applies one hunk to the index, or reverses it out of the index
+// when the patch shows the staged side.
+func (a *App) stageDiffHunk(index int) {
+	info := a.diffStage
+	if info == nil || a.diff == nil || a.diffBusy {
+		return
+	}
+	patch, err := wbHunkPatch(a.diff, index)
+	if err != nil {
+		a.diffNotice = t("无法暂存此块：", "Could not stage this hunk: ") + err.Error()
+		return
+	}
+	reverse := info.change.Area == gitread.Staged
+	a.diffBusy = true
+	a.diffNotice = t("正在暂存…", "Staging…")
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		writer, err := gitwrite.New()
+		if err == nil {
+			err = writer.StagePatch(ctx, info.project.Path, patch, reverse)
+		}
+		a.post(func() {
+			if a.diffStage != info {
+				return
+			}
+			a.diffBusy = false
+			if err != nil {
+				a.diffNotice = t("暂存失败：", "Staging failed: ") + err.Error()
+				return
+			}
+			if reverse {
+				a.diffNotice = t("已取消暂存这一块", "Hunk unstaged")
+			} else {
+				a.diffNotice = t("已暂存这一块", "Hunk staged")
+			}
+			a.refreshWorkbench()
+			a.reloadDiff()
+		})
+	}()
+}
+
+// reloadDiff rereads the open patch after a hunk moved, keeping the layout and
+// the title so the viewer does not jump back to its defaults.
+func (a *App) reloadDiff() {
+	info := a.diffStage
+	if info == nil {
+		return
+	}
+	title := a.diffTitle
+	a.diffPending = true
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		reader, err := gitread.New()
+		if err != nil {
+			a.post(func() {
+				if a.diffStage != info || a.diffTitle != title {
+					return
+				}
+				a.diffPending = false
+				a.diffErr = err.Error()
+			})
+			return
+		}
+		patch, err := reader.FilePatchWith(ctx, info.project.Path, info.change, gitread.FilePatchOptions{
+			IgnoreWhitespace: a.wbIgnoreWhitespace(),
+		})
+		a.post(func() {
+			if a.diffStage != info || a.diffTitle != title {
+				return
+			}
+			a.diffPending = false
+			if err != nil {
+				a.diffErr = err.Error()
+				return
+			}
+			a.diffErr = ""
+			a.diff = &patch
+			a.diffState = nil
+		})
+	}()
+}
+
+// wbHunkPatch rebuilds one hunk as a standalone patch: the file's headers, the
+// hunk's own range, and its lines with the markers gitdiff kept on them.
+func wbHunkPatch(patch *gitdiff.Patch, index int) ([]byte, error) {
+	if patch == nil || index < 0 || index >= len(patch.Hunks) {
+		return nil, fmt.Errorf("hunk %d out of range", index)
+	}
+	hunk := patch.Hunks[index]
+	if hunk.OldStart == nil || hunk.NewStart == nil || strings.TrimSpace(patch.Path) == "" {
+		return nil, fmt.Errorf("hunk has no file range")
+	}
+	oldCount, newCount := 0, 0
+	var body strings.Builder
+	for _, line := range hunk.Lines {
+		switch line.Kind {
+		case gitdiff.Added:
+			newCount++
+		case gitdiff.Removed:
+			oldCount++
+		case gitdiff.NoNewline:
+		default:
+			oldCount++
+			newCount++
+		}
+		body.WriteString(line.Text)
+		body.WriteByte('\n')
+	}
+	var out strings.Builder
+	fmt.Fprintf(&out, "diff --git %s %s\n", wbPatchPath("a/"+patch.Path), wbPatchPath("b/"+patch.Path))
+	fmt.Fprintf(&out, "--- %s\n", wbPatchPath("a/"+patch.Path))
+	fmt.Fprintf(&out, "+++ %s\n", wbPatchPath("b/"+patch.Path))
+	fmt.Fprintf(&out, "@@ -%d,%d +%d,%d @@", *hunk.OldStart, oldCount, *hunk.NewStart, newCount)
+	if hunk.Section != "" {
+		out.WriteByte(' ')
+		out.WriteString(hunk.Section)
+	}
+	out.WriteByte('\n')
+	out.WriteString(body.String())
+	return []byte(out.String()), nil
+}
+
+// wbPatchPath quotes a path the way git's patch headers do when it contains a
+// character that would otherwise split the header.
+func wbPatchPath(path string) string {
+	if !strings.ContainsAny(path, " \t\"\\") {
+		return path
+	}
+	var out strings.Builder
+	out.WriteByte('"')
+	for _, r := range path {
+		if r == '"' || r == '\\' {
+			out.WriteByte('\\')
+		}
+		out.WriteRune(r)
+	}
+	out.WriteByte('"')
+	return out.String()
 }
 
 // diffView draws the patch with the editor's diff viewer: side by side or
@@ -197,12 +434,19 @@ func (a *App) diffView(c *ui.Context) {
 				a.diffPending = false
 				a.diff = nil
 				a.diffState = nil
+				a.diffStage = nil
+				a.diffNotice = ""
 				a.diffTitle = ""
 				a.diffErr = ""
 				diffNoteEditor.open = false
 			})
 		})
 		ui.Box(c).Height(1).Background(p.Separator)
+		if a.diffNotice != "" {
+			ui.Row(c).Height(22).Padding(0, 10).AlignItems(ui.Center).Background(p.Raised).Children(func() {
+				ui.Text(c, a.diffNotice).FontSize(10).TextColor(p.Amber).MaxLines(1).Ellipsis("…")
+			})
+		}
 		switch {
 		case a.diffErr != "":
 			ui.Text(c, a.diffErr).FontSize(12).TextColor(p.Red).Padding(16)

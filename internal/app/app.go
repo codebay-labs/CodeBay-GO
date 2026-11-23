@@ -102,6 +102,10 @@ type App struct {
 	commitStatus string
 	commitBusy   bool
 
+	// Git workbench: the three-pane Git client that takes the middle column,
+	// nil while it is closed.
+	workbench *workbench
+
 	// Settings workstream.
 	// dshEmbed is the DSH host this app starts for embedded views, and
 	// dshEmbedMu guards its lazy creation.
@@ -231,6 +235,11 @@ type App struct {
 	diff      *gitdiff.Patch
 	diffTitle string
 	diffErr   string
+	// diffStage is the working-tree change the open patch belongs to, nil for
+	// a commit's file or a patch with nothing to stage.
+	diffStage  *diffStageContext
+	diffNotice string
+	diffBusy   bool
 
 	// Platform workstream.
 	platformReady bool
@@ -1404,6 +1413,9 @@ func (a *App) View(c *ui.Context) {
 	// it is embedded, so keep it on the palette this frame uses.
 	a.syncWebTheme()
 	a.tabShortcuts(c)
+	if a.workbench != nil && c.Shortcut(ui.Cmd, ui.KeyR) {
+		a.refreshWorkbench()
+	}
 	// With the menu bar installed these chords belong to its items: answering
 	// them here too would toggle twice for one press.
 	if !a.platformReady && c.Shortcut(ui.Cmd, ui.KeyBackslash) {
@@ -1430,6 +1442,9 @@ func (a *App) View(c *ui.Context) {
 		a.paletteOpen = !a.paletteOpen
 		a.paletteIndex = 0
 	}
+	if c.Shortcut(ui.Shift|ui.Cmd, ui.KeyG) {
+		a.openWorkbench()
+	}
 	ui.Row(c).Fill().Background(a.windowGround()).AlignItems(ui.Stretch).Children(func() {
 		// The rail is the window ground, not a card: it runs edge to edge and is
 		// closed by a hairline, as the Swift app draws it.
@@ -1453,6 +1468,14 @@ func (a *App) View(c *ui.Context) {
 					} else {
 						a.diffView(c)
 					}
+				})
+				return
+			}
+			// The Git workbench takes the whole middle column: the rail still
+			// chooses the project, and the dock is away while it is open.
+			if a.workbench != nil {
+				a.card(ui.Column(c), a.terminalGround()).Grow(1).MinWidth(0).Children(func() {
+					a.workbenchView(c)
 				})
 				return
 			}

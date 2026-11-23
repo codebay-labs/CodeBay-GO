@@ -237,6 +237,15 @@ func dockWidthClamp(width float32) float32 {
 // OpenBranchesForRender opens the branch sheet, for the headless renderer.
 func (a *App) OpenBranchesForRender() { a.dockSt().branchesOpen = true }
 
+// CloseReadingForRender leaves a file or patch for the headless renderer.
+func (a *App) CloseReadingForRender() { a.closeReading() }
+
+// OpenWorkbenchForRender opens the Git workbench in the headless renderer.
+func (a *App) OpenWorkbenchForRender() { a.openWorkbench() }
+
+// CloseWorkbenchForRender closes the Git workbench in the headless renderer.
+func (a *App) CloseWorkbenchForRender() { a.closeWorkbench() }
+
 // CloseBranchesForRender closes the branch sheet again.
 func (a *App) CloseBranchesForRender() { a.dockSt().branchesOpen = false }
 
@@ -484,6 +493,7 @@ func (a *App) gitSummaryRow(c *ui.Context, project projects.Project, data *panel
 			ui.Text(c, fmt.Sprintf("· +%d −%d", added, removed)).FontSize(10).TextColor(p.Faint)
 		}
 		ui.Spacer(c)
+		a.iconButton(c, "panels", t("打开 Git 工作台", "Open Git Workbench"), a.openWorkbench)
 		a.iconButton(c, "refresh", t("刷新", "Refresh"), func() { a.refreshPanels(project) })
 	})
 }
@@ -682,6 +692,8 @@ func (a *App) closeReading() {
 	a.diffPending = false
 	a.diff = nil
 	a.diffErr = ""
+	a.diffStage = nil
+	a.diffNotice = ""
 }
 
 // readerList is the reading layout's left pane: the files while a file is open,

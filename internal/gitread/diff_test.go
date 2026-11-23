@@ -234,6 +234,74 @@ func TestFilePatchTruncatesAtTheLimit(t *testing.T) {
 	}
 }
 
+func TestFilePatchWithIgnoresWhitespace(t *testing.T) {
+	repo := newRepository(t)
+	// The same words, re-indented: a whitespace-only change is a change until the
+	// reader asks to ignore it.
+	repo.write("README.md", "one\n\t two   \nthree\n")
+	change := repo.find("README.md", Unstaged)
+	if change == nil {
+		t.Fatal("no unstaged row")
+	}
+
+	reader := gitOrSkip(t)
+	plain, err := reader.FilePatch(context.Background(), repo.root, *change)
+	if err != nil {
+		t.Fatalf("plain patch: %v", err)
+	}
+	if plain.AddedLines() != 1 || plain.RemovedLines() != 1 {
+		t.Errorf("plain counts = %d/%d, want the whitespace change",
+			plain.AddedLines(), plain.RemovedLines())
+	}
+
+	ignored, err := reader.FilePatchWith(context.Background(), repo.root, *change,
+		FilePatchOptions{IgnoreWhitespace: true})
+	if err != nil {
+		t.Fatalf("ignoring patch: %v", err)
+	}
+	if len(ignored.Hunks) != 0 || !ignored.HasNoTextualChanges() {
+		t.Errorf("hunks = %d, want the change ignored", len(ignored.Hunks))
+	}
+}
+
+func TestFilePatchWithContextLines(t *testing.T) {
+	repo := newRepository(t)
+	repo.write("ctx.txt", strings.Repeat("line\n", 10))
+	repo.git("add", "ctx.txt")
+	repo.git("commit", "-q", "-m", "add the context file")
+	// One changed line in the middle, so the hunk's size is the context alone.
+	var edited strings.Builder
+	edited.WriteString(strings.Repeat("line\n", 4))
+	edited.WriteString("LINE\n")
+	edited.WriteString(strings.Repeat("line\n", 5))
+	repo.write("ctx.txt", edited.String())
+	change := repo.find("ctx.txt", Unstaged)
+	if change == nil {
+		t.Fatal("no unstaged row")
+	}
+
+	reader := gitOrSkip(t)
+	tight, err := reader.FilePatchWith(context.Background(), repo.root, *change,
+		FilePatchOptions{ContextLines: 1})
+	if err != nil {
+		t.Fatalf("tight patch: %v", err)
+	}
+	// One changed line draws as a removal and an addition, with one unchanged line
+	// either side of it.
+	if len(tight.Hunks) != 1 || len(tight.Hunks[0].Lines) != 4 {
+		t.Errorf("tight hunks = %+v, want one changed line and one either side", tight.Hunks)
+	}
+
+	// The zero value is what FilePatch asks for: three lines either side.
+	wide, err := reader.FilePatchWith(context.Background(), repo.root, *change, FilePatchOptions{})
+	if err != nil {
+		t.Fatalf("wide patch: %v", err)
+	}
+	if len(wide.Hunks) != 1 || len(wide.Hunks[0].Lines) != 8 {
+		t.Errorf("wide hunks = %+v, want three lines either side", wide.Hunks)
+	}
+}
+
 func TestWorktreesListsMainAndLinked(t *testing.T) {
 	repo := newRepository(t)
 	reader := gitOrSkip(t)

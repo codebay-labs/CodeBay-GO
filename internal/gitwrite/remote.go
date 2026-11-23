@@ -1,0 +1,178 @@
+package gitwrite
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/codebay-labs/codebay-go/internal/gitread"
+)
+
+// PushOptions is one push. An empty Remote and Branch pushes the current branch
+// to its configured upstream, which is the case git answers with "no configured
+// push destination".
+type PushOptions struct {
+	Remote, Branch string
+	SetUpstream    bool
+	// ForceWithLease is the only force offered: a bare --force can overwrite work
+	// on the remote that this repository never saw.
+	ForceWithLease bool
+	Tags           bool
+}
+
+// PullOptions is one pull. Rebase picks --rebase over --no-rebase; Autostash
+// stashes a dirty worktree around the operation instead of refusing it.
+type PullOptions struct {
+	Remote, Branch string
+	Rebase         bool
+	Autostash      bool
+}
+
+// networkGate is the gate a network command holds. It is separate from the
+// repository's own gate, so a push waiting on a remote does not park every stage
+// and commit behind it.
+func networkGate(repo repository) string { return repo.key + "\x00network" }
+
+// inNetwork runs body with the network gate, plus the repository gate when the
+// command also rewrites the worktree. Keys are taken in sorted order, so a pull
+// and a push on one repository cannot deadlock.
+func (w *Writer) inNetwork(
+	ctx context.Context, directory string, worktree bool, body func(repository) error,
+) error {
+	repo, err := w.repository(ctx, directory)
+	if err != nil {
+		return err
+	}
+	keys := []string{networkGate(repo)}
+	if worktree {
+		keys = append(keys, repo.key)
+	}
+	release, err := w.gates.hold(ctx, keys...)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return body(repo)
+}
+
+// Push publishes a branch, optionally with tags. It never passes a bare --force:
+// ForceWithLease is the one rewrite offered, because it refuses when the remote
+// moved since this repository last looked.
+func (w *Writer) Push(ctx context.Context, directory string, opt PushOptions) (Result, error) {
+	result := Result{Action: ActionPush}
+	args, err := pushArgs(opt)
+	if err != nil {
+		return result, err
+	}
+	err = w.inNetwork(ctx, directory, false, func(repo repository) error {
+		if opt.Branch != "" {
+			if err := w.checkBranchName(ctx, repo.root, opt.Branch); err != nil {
+				return err
+			}
+		}
+		output, err := w.run(ctx, repo.root, networkTimeout, args...)
+		if err != nil {
+			return classifyNetwork(err)
+		}
+		result.Detail = summaryLine(output)
+		return nil
+	})
+	return result, err
+}
+
+// Pull brings a remote branch in, rebasing or merging the local commits.
+func (w *Writer) Pull(ctx context.Context, directory string, opt PullOptions) (Result, error) {
+	result := Result{Action: ActionPull}
+	args, err := pullArgs(opt)
+	if err != nil {
+		return result, err
+	}
+	err = w.inNetwork(ctx, directory, true, func(repo repository) error {
+		if !opt.Autostash {
+			status, err := w.Reader().ReadStatus(ctx, repo.root)
+			if err != nil {
+				return err
+			}
+			// Untracked files do not stop a pull; a tracked edit has to be stashed
+			// or the pull would carry it or refuse it halfway through.
+			if worktreeHasEdits(status) {
+				return ErrDirtyWorktree
+			}
+		}
+		if opt.Branch != "" {
+			if err := w.checkBranchName(ctx, repo.root, opt.Branch); err != nil {
+				return err
+			}
+		}
+		output, err := w.run(ctx, repo.root, networkTimeout, args...)
+		if err != nil {
+			return classifyPull(err, opt.Rebase)
+		}
+		result.Detail = summaryLine(output)
+		return nil
+	})
+	return result, err
+}
+
+func pushArgs(opt PushOptions) ([]string, error) {
+	if opt.Branch != "" && opt.Remote == "" {
+		return nil, fmt.Errorf("%w: a branch needs a remote", ErrInvalidOption)
+	}
+	if opt.Remote != "" {
+		if err := checkRemote(opt.Remote); err != nil {
+			return nil, err
+		}
+	}
+	args := []string{"push"}
+	if opt.SetUpstream {
+		args = append(args, "--set-upstream")
+	}
+	if opt.ForceWithLease {
+		args = append(args, "--force-with-lease")
+	}
+	if opt.Tags {
+		args = append(args, "--tags")
+	}
+	if opt.Remote != "" {
+		args = append(args, opt.Remote)
+	}
+	if opt.Branch != "" {
+		args = append(args, opt.Branch)
+	}
+	return args, nil
+}
+
+func pullArgs(opt PullOptions) ([]string, error) {
+	if opt.Branch != "" && opt.Remote == "" {
+		return nil, fmt.Errorf("%w: a branch needs a remote", ErrInvalidOption)
+	}
+	if opt.Remote != "" {
+		if err := checkRemote(opt.Remote); err != nil {
+			return nil, err
+		}
+	}
+	args := []string{"pull", "--no-rebase"}
+	if opt.Rebase {
+		args[1] = "--rebase"
+	}
+	if opt.Autostash {
+		args = append(args, "--autostash")
+	}
+	if opt.Remote != "" {
+		args = append(args, opt.Remote)
+	}
+	if opt.Branch != "" {
+		args = append(args, opt.Branch)
+	}
+	return args, nil
+}
+
+// worktreeHasEdits reports tracked changes a pull would have to reconcile; an
+// untracked file is the user's to keep and does not stop a pull.
+func worktreeHasEdits(status gitread.Status) bool {
+	for _, change := range status.Changes {
+		if change.Area != gitread.UntrackedArea {
+			return true
+		}
+	}
+	return false
+}

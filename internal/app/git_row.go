@@ -70,6 +70,7 @@ func (a *App) discardOne(project projects.Project, change gitread.FileChange) {
 			project: project,
 			done:    fmt.Sprintf(t("已丢弃 %s", "Discarded %s"), path),
 			failure: t("丢弃失败", "Discard failed"),
+			after:   a.afterGitChange,
 		}
 		a.post(func() {
 			st := a.dockSt()
@@ -80,8 +81,13 @@ func (a *App) discardOne(project projects.Project, change gitread.FileChange) {
 	}()
 }
 
-// afterGitChange clears a stale commit message once the index changed.
-func (a *App) afterGitChange() {}
+// afterGitChange keeps the workbench honest when the dock writes: both views
+// read the same index, and the one that is open should not show a stale one.
+func (a *App) afterGitChange() {
+	if a.workbench != nil {
+		a.refreshWorkbench()
+	}
+}
 
 // gitRowMenu is the row's secondary click: preview, reveal, then the writes a
 // non-conflicted path allows.

@@ -93,6 +93,9 @@ type Options struct {
 	// ReadOnly adds --no-optional-locks, so a read never holds the index lock while
 	// the user's own git is running.
 	ReadOnly bool
+	// Env entries for this invocation. They are merged over the runner's own by
+	// key, so the caller's value wins; GIT_TERMINAL_PROMPT=0 is still forced.
+	Env []string
 }
 
 // Runner binds one executable and the environment every command shares.
@@ -142,7 +145,7 @@ func (r Runner) Run(ctx context.Context, opts Options) (Output, error) {
 	defer cancel()
 
 	cmd := exec.Command(r.Executable, arguments(opts)...)
-	cmd.Env = gitEnv(r.Env)
+	cmd.Env = gitEnv(r.Env, opts.Env)
 	setProcessGroup(cmd)
 	cmd.Stdin = nil // Closed stdin: no pager, no credential prompt waiting on us.
 
@@ -215,20 +218,39 @@ func commandName(args []string) string {
 	return args[0]
 }
 
-// gitEnv forces terminal prompting off: this runs from background work, where a
-// git that decided to ask for a password would park on an answer nobody can give.
-func gitEnv(env []string) []string {
-	if env == nil {
-		env = os.Environ()
-	}
-	out := make([]string, 0, len(env)+1)
-	for _, entry := range env {
-		if strings.HasPrefix(entry, "GIT_TERMINAL_PROMPT=") {
-			continue
+// gitEnv merges the layers left to right — a later entry wins on a repeated key
+// and keeps its position — and forces terminal prompting off: this runs from
+// background work, where a git that decided to ask for a password would park on
+// an answer nobody can give. A nil first layer is this process's environment.
+func gitEnv(layers ...[]string) []string {
+	env := make([]string, 0, 64)
+	position := make(map[string]int, 64)
+	add := func(entries []string) {
+		for _, entry := range entries {
+			key, _, ok := strings.Cut(entry, "=")
+			// Forced below, so an inherited or caller-supplied "=1" cannot win.
+			if ok && key == "GIT_TERMINAL_PROMPT" {
+				continue
+			}
+			if ok {
+				if index, seen := position[key]; seen {
+					env[index] = entry
+					continue
+				}
+				position[key] = len(env)
+			}
+			env = append(env, entry)
 		}
-		out = append(out, entry)
 	}
-	return append(out, "GIT_TERMINAL_PROMPT=0")
+	if len(layers) == 0 || layers[0] == nil {
+		add(os.Environ())
+	} else {
+		add(layers[0])
+	}
+	for _, layer := range layers[1:] {
+		add(layer)
+	}
+	return append(env, "GIT_TERMINAL_PROMPT=0")
 }
 
 type readResult struct {

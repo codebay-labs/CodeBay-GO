@@ -1152,3 +1152,17 @@ internal/settings/schema.go 新增 git 组（未知键透传，兼容 Swift 客�
 - 冲突先做「接受一侧 + 编辑 + 标记」，三栏查看后置。
 - 无 GPG 签名 UI、无 submodule/LFS UI。
 - 保留 AI 提交信息、worktree 组、现有右栏 Git 面。
+
+## 实施状态（2026-11-23）
+
+M0–M5 已落地，M6 完成设置与打磨，协议部分未做。
+
+- 入口：⌘⇧G、命令面板「打开 Git 工作台」、右栏 Git 面顶部按钮；Esc 外的返回按钮关闭。
+- M0/M1：三栏工作台、当前/分组/全部范围、多仓变更分组、checkbox 即暂存区、共享提交信息逐仓串行提交、部分失败不回滚。
+- M2：gitlog 分页、gitgraph 单仓 lane 图谱、文本过滤、提交详情文件树、提交文件 diff、分支选择器（HEAD 或本地分支）。
+- M3：抓取/拉取/推送，网络错误映射，拉取 merge/rebase 由设置决定。
+- M4：冲突行保留我方/对方、hunk 级暂存与取消暂存、操作横幅继续/跳过/中止（中止二次确认）。
+- M5：交互式变基对话框（pick/reword/edit/squash/fixup/drop）、拣选、还原、soft/mixed/hard 重置、撤销最近提交；隐藏子命令 --git-sequence-editor / --git-message-editor 已接入 main。
+- M6：设置组 git（commitWidth、detailsWidth、logPageSize、ignoreWhitespace、pullMode、signOff、networkTimeoutSeconds）、可拖动分栏并回写宽度、Amend/Sign-off、⌘R 刷新、diff 忽略空白。autoFetchMinutes 未实现，已从 schema 移除；RPC 协议方法未新增。
+- 验证：go build ./...、go vet、go test ./internal/app/ ./internal/settings/ 通过；cmd/render 生成工作台截图核对三栏与分栏方向。
+- 已知限制：Log 只显示单仓历史（多仓按 Root 列的设计未实现）；分支操作仍在右栏 Git 面，工作台内只有选择器。

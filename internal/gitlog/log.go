@@ -37,11 +37,11 @@ type Commit struct {
 	AuthorEmail string
 	// AuthoredAt is when the change was written, CommittedAt when it landed:
 	// rebase and cherry-pick keep the former and rewrite the latter.
-	AuthoredAt    time.Time
-	CommitterName string
+	AuthoredAt     time.Time
+	CommitterName  string
 	CommitterEmail string
-	CommittedAt   time.Time
-	Subject       string
+	CommittedAt    time.Time
+	Subject        string
 	// Body is everything after the subject, without the newline git prints as
 	// part of %b. Empty for a subject-only commit.
 	Body string

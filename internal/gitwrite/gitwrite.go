@@ -20,8 +20,13 @@ import (
 const (
 	// DefaultTimeout bounds one write; a slower one is killed and reported.
 	DefaultTimeout = 60 * time.Second
-	// networkTimeout is for fetch, the one write that can sit on a network.
-	networkTimeout = 2 * time.Minute
+	// networkTimeout bounds a command that waits on a remote. It is separate and
+	// longer than the local write budget: a slow remote should not be killed as if
+	// it were a slow disk.
+	networkTimeout = 300 * time.Second
+	// rebaseTimeout bounds a history rewrite: it replays commits one at a time, and
+	// killing it halfway leaves the repository inside an operation.
+	rebaseTimeout = 2 * time.Minute
 )
 
 // Errors a caller decides on rather than reports verbatim.
@@ -46,6 +51,21 @@ var (
 	ErrFetchFailed     = errors.New("gitwrite: the fetch failed")
 	ErrTokenUnknown    = errors.New("gitwrite: unknown or already used plan token")
 	ErrTokenExpired    = errors.New("gitwrite: the plan token has expired")
+
+	// ErrNoUpstream reports that git has no destination to push to.
+	ErrNoUpstream = errors.New("gitwrite: the branch has no upstream")
+	// ErrNonFastForward reports a push the remote refused because its branch moved.
+	ErrNonFastForward = errors.New("gitwrite: the remote branch has moved on")
+	// ErrAuthFailed reports a remote that refused the credentials git has.
+	ErrAuthFailed = errors.New("gitwrite: authentication failed")
+	// ErrNetwork reports a remote that could not be reached.
+	ErrNetwork = errors.New("gitwrite: the network operation failed")
+	// ErrRebaseConflict reports a rebase that stopped on a conflict.
+	ErrRebaseConflict = errors.New("gitwrite: the rebase stopped on a conflict")
+	// ErrMergeConflict reports a merge that stopped on a conflict.
+	ErrMergeConflict = errors.New("gitwrite: the merge stopped on a conflict")
+	// ErrNothingToCommit reports git's own "nothing to commit" refusal.
+	ErrNothingToCommit = errors.New("gitwrite: there is nothing to commit")
 )
 
 // Error is git refusing, with its own words kept: "nothing to commit" and
@@ -109,13 +129,24 @@ func (w *Writer) Reader() gitread.Reader { return gitread.Reader{Runner: w.Runne
 func (w *Writer) run(
 	ctx context.Context, dir string, timeout time.Duration, args ...string,
 ) (gitx.Output, error) {
+	return w.runWithEnv(ctx, dir, timeout, nil, args...)
+}
+
+// runWithEnv is run with extra environment entries; they override the runner's
+// own by key, which is how a one-shot GIT_EDITOR reaches git without changing the
+// writer. The timeout rules are run's.
+func (w *Writer) runWithEnv(
+	ctx context.Context, dir string, timeout time.Duration, env []string, args ...string,
+) (gitx.Output, error) {
 	if timeout <= 0 {
 		timeout = w.Timeout
 	}
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	output, err := w.Runner.Run(ctx, gitx.Options{Dir: dir, Args: args, Timeout: timeout})
+	output, err := w.Runner.Run(ctx, gitx.Options{
+		Dir: dir, Args: args, Timeout: timeout, Env: env,
+	})
 	if err != nil {
 		return output, err
 	}
@@ -365,4 +396,13 @@ func firstLine(text string) string {
 		}
 	}
 	return ""
+}
+
+// summaryLine is git's own one-line answer; some commands report on stderr, so a
+// silent stdout falls back to it.
+func summaryLine(output gitx.Output) string {
+	if line := firstLine(output.Stdout); line != "" {
+		return line
+	}
+	return firstLine(output.Stderr)
 }

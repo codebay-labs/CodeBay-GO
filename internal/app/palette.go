@@ -123,6 +123,13 @@ var paletteCommands = []paletteCommand{
 	{id: "new-session", zh: "新建会话", en: "New session", run: (*App).paletteNewSession},
 	{id: "appearance", zh: "切换外观", en: "Switch appearance", run: (*App).paletteToggleAppearance},
 	{id: "settings", zh: "打开设置", en: "Open settings", run: func(a *App) { a.openSettings() }},
+	{id: "format", zh: "格式化当前文件", en: "Format current file", run: func(a *App) {
+		if a.readerActive == nil {
+			a.status = t("先打开一个文件", "Open a file first")
+			return
+		}
+		a.formatPreview()
+	}},
 }
 
 func paletteCommandByID(id string) (paletteCommand, bool) {

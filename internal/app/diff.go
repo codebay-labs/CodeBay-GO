@@ -21,7 +21,9 @@ import (
 
 // openDiff loads one change's patch into the reader column.
 func (a *App) openDiff(project projects.Project, change gitread.FileChange) {
-	a.previewPath = ""
+	// The reader's tabs stay open while a patch shows; come back to them with
+	// their unsaved text intact.
+	a.deactivateReader()
 	a.diff = nil
 	a.diffState = nil
 	a.diffTitle = change.Path

@@ -103,6 +103,7 @@ var editorFields = map[string]*field{
 	"indentGuides":        {kind: kindBool, def: true},
 	"autoCloseBrackets":   {kind: kindBool, def: true},
 	"autosave":            {kind: kindBool, def: true},
+	"lsp":                 {kind: kindBool, def: true},
 }
 
 var themeFields = map[string]*field{

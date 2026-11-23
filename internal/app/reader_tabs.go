@@ -1,0 +1,454 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+
+	"github.com/codebay-labs/codebay-go/internal/files"
+)
+
+// readerTab is one file open in the reading column. The App's preview fields
+// mirror the active tab, so the reader's drawing code stays single-file: a
+// switch stashes those fields here and restores the next tab's.
+type readerTab struct {
+	projectID string
+	path      string
+	// external is a file outside the project, opened from a definition and
+	// read only: the file browser cannot write it.
+	external bool
+
+	text    files.Text
+	errText string
+	image   ui.ImageSource
+	state   *editor.State
+	saved   uint64
+	dirtyAt time.Time
+
+	line            int
+	find            string
+	matchLine       int
+	markdownPreview bool
+	saveErr         string
+	focus           bool
+
+	loading bool
+	loaded  bool
+
+	// LSP state: the workspace this file was opened in, the document URI the
+	// server knows it by, and the buffer version of the last full-text change.
+	lspWorkspace *lspWorkspace
+	lspURI       string
+	lspLanguage  string
+	lspStarting  bool
+	lspOpen      bool
+	lspVersion   uint64
+	lspText      string
+	lspHint      string
+	// lspMissing says the server is not installed, so the header can offer the
+	// one-click installer instead of only showing a command to type.
+	lspMissing bool
+}
+
+// currentReaderTab returns the tab the preview fields belong to, adopting the
+// manually set fields as a tab when a caller (or a test) started one directly.
+func (a *App) currentReaderTab() *readerTab {
+	if a.readerActive != nil {
+		return a.readerActive
+	}
+	if a.previewPath == "" {
+		return nil
+	}
+	tab := &readerTab{
+		projectID:       a.activeProject,
+		path:            a.previewPath,
+		text:            a.preview,
+		errText:         a.previewErr,
+		image:           a.previewImage,
+		state:           a.reader,
+		saved:           a.readerSaved,
+		dirtyAt:         a.readerDirtyAt,
+		matchLine:       a.previewMatchLine,
+		markdownPreview: a.previewMarkdownPreview,
+		saveErr:         a.previewSaveErr,
+		focus:           a.readerFocus,
+		loaded:          true,
+	}
+	a.readerTabs = append(a.readerTabs, tab)
+	a.readerActive = tab
+	return tab
+}
+
+// findReaderTab returns the open tab for a file, or nil.
+func (a *App) findReaderTab(projectID, path string, external bool) *readerTab {
+	for _, tab := range a.readerTabs {
+		if tab.path == path && tab.external == external && (external || tab.projectID == projectID) {
+			return tab
+		}
+	}
+	return nil
+}
+
+// openReaderTab makes a file the active tab, reusing the tab that already has
+// it (and its unsaved edits), and starts reading it the first time.
+func (a *App) openReaderTab(projectID, path string, external bool) *readerTab {
+	tab := a.findReaderTab(projectID, path, external)
+	if tab == nil {
+		tab = &readerTab{
+			projectID:       projectID,
+			path:            path,
+			external:        external,
+			markdownPreview: isMarkdownPath(path),
+		}
+		a.readerTabs = append(a.readerTabs, tab)
+	}
+	a.activateReaderTab(tab)
+	if !tab.loaded && !tab.loading {
+		a.loadReaderTab(tab)
+	}
+	return tab
+}
+
+// activateReaderTab restores a tab into the preview fields, after saving the
+// fields of the tab that was showing.
+func (a *App) activateReaderTab(tab *readerTab) {
+	if tab == nil || a.readerActive == tab {
+		return
+	}
+	a.stashActiveReader()
+	a.readerActive = tab
+	a.previewPath = tab.path
+	a.preview = tab.text
+	a.previewErr = tab.errText
+	a.previewImage = tab.image
+	a.reader = tab.state
+	if tab.state != nil {
+		a.readerPath = tab.path
+	} else {
+		a.readerPath = ""
+	}
+	a.previewLine = 0
+	a.previewFind = ""
+	a.previewMatchLine = tab.matchLine
+	a.previewMarkdownPreview = tab.markdownPreview
+	a.previewSaveErr = tab.saveErr
+	a.readerSaved = tab.saved
+	a.readerDirtyAt = tab.dirtyAt
+	a.readerFocus = tab.focus
+	tab.focus = false
+	a.lspHint = tab.lspHint
+	if spec := a.lspInstallSpecFor(tab); spec != nil {
+		a.maybePromptLSPInstall(tab, spec)
+	}
+}
+
+// stashActiveReader copies the live preview fields back into the active tab:
+// switching tabs, opening a diff or leaving the reader must not lose edits.
+func (a *App) stashActiveReader() {
+	tab := a.readerActive
+	if tab == nil {
+		return
+	}
+	if tab.path == a.previewPath {
+		tab.text = a.preview
+		tab.errText = a.previewErr
+		tab.image = a.previewImage
+	}
+	tab.state = a.reader
+	tab.saved = a.readerSaved
+	tab.dirtyAt = a.readerDirtyAt
+	tab.matchLine = a.previewMatchLine
+	tab.markdownPreview = a.previewMarkdownPreview
+	tab.saveErr = a.previewSaveErr
+	tab.focus = a.readerFocus
+	tab.lspHint = a.lspHint
+}
+
+// deactivateReader hides the reading column but keeps its tabs, so opening a
+// diff, or coming back to a file, does not forget them.
+func (a *App) deactivateReader() {
+	a.stashActiveReader()
+	a.readerActive = nil
+	a.clearReaderMirror()
+}
+
+// clearReaderMirror forgets the active file without touching the tabs.
+func (a *App) clearReaderMirror() {
+	a.previewPath = ""
+	a.preview = files.Text{}
+	a.previewErr = ""
+	a.previewImage = nil
+	a.reader = nil
+	a.readerPath = ""
+	a.previewLine = 0
+	a.previewFind = ""
+	a.previewMatchLine = -1
+	a.previewMarkdownPreview = false
+	a.previewSaveErr = ""
+	a.readerSaved = 0
+	a.readerDirtyAt = time.Time{}
+	a.readerFocus = false
+}
+
+// closeReaderTab closes one tab, saving a dirty buffer first. Closing the
+// active tab shows its neighbour, or leaves the reading column when it was the
+// last one.
+func (a *App) closeReaderTab(tab *readerTab) {
+	if tab == nil {
+		return
+	}
+	a.saveReaderTab(tab)
+	a.closeLSPDocument(tab)
+	index := -1
+	for i, candidate := range a.readerTabs {
+		if candidate == tab {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return
+	}
+	a.readerTabs = append(a.readerTabs[:index], a.readerTabs[index+1:]...)
+	if a.readerActive != tab {
+		return
+	}
+	a.readerActive = nil
+	a.clearReaderMirror()
+	if len(a.readerTabs) == 0 {
+		return
+	}
+	if index >= len(a.readerTabs) {
+		index = len(a.readerTabs) - 1
+	}
+	a.activateReaderTab(a.readerTabs[index])
+	a.readerFocus = true
+}
+
+// closeAllReaderTabs closes every open file, as leaving the reader does.
+func (a *App) closeAllReaderTabs() {
+	tabs := append([]*readerTab(nil), a.readerTabs...)
+	for _, tab := range tabs {
+		a.closeReaderTab(tab)
+	}
+	a.readerTabs = nil
+	a.readerActive = nil
+	a.clearReaderMirror()
+}
+
+// loadReaderTab reads one tab's text, image or error in the background, and
+// applies it only if the tab is still open.
+func (a *App) loadReaderTab(tab *readerTab) {
+	if tab == nil || tab.loading {
+		return
+	}
+	tab.loading = true
+	if tab.external {
+		go a.loadExternalReader(tab)
+		return
+	}
+	project, ok := a.project(tab.projectID)
+	if !ok {
+		tab.loading = false
+		tab.loaded = true
+		return
+	}
+	dir := project.Path
+	if isImagePath(tab.path) {
+		go a.loadReaderImage(tab, dir)
+		return
+	}
+	path := tab.path
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		text, err := files.New().Read(ctx, dir, path)
+		a.post(func() {
+			tab.loading = false
+			tab.loaded = true
+			if !a.readerTabOpen(tab) {
+				return
+			}
+			if err != nil {
+				tab.errText = err.Error()
+			} else {
+				tab.text = text
+				tab.errText = ""
+			}
+			if a.readerActive == tab {
+				a.preview = tab.text
+				a.previewErr = tab.errText
+				a.previewImage = nil
+				a.ensureReaderLSP(tab)
+			}
+		})
+	}()
+}
+
+// loadExternalReader reads a file outside the project. It is never written:
+// the reader shows it with ReadOnly set.
+func (a *App) loadExternalReader(tab *readerTab) {
+	path := tab.path
+	if isImagePath(path) {
+		go a.loadReaderImage(tab, "")
+		return
+	}
+	go func() {
+		data, err := os.ReadFile(path)
+		a.post(func() {
+			tab.loading = false
+			tab.loaded = true
+			if !a.readerTabOpen(tab) {
+				return
+			}
+			if err != nil {
+				tab.errText = err.Error()
+			} else {
+				tab.text = externalText(path, data)
+				tab.errText = ""
+			}
+			if a.readerActive == tab {
+				a.preview = tab.text
+				a.previewErr = tab.errText
+				a.previewImage = nil
+			}
+		})
+	}()
+}
+
+// externalText turns a file read from outside the project into the reader's
+// text, with the same ceilings the project reader applies.
+// ponytail: reads the whole file before trimming; stream it if a GOROOT file
+// ever proves too large.
+func externalText(path string, data []byte) files.Text {
+	full := len(data)
+	truncated := false
+	if len(data) > files.MaxTextBytes {
+		data = data[:files.MaxTextBytes]
+		truncated = true
+	}
+	binary := bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data)
+	return files.Text{
+		Path:      path,
+		Text:      string(data),
+		Binary:    binary,
+		Truncated: truncated,
+		Bytes:     full,
+		Lines:     1 + strings.Count(string(data), "\n"),
+	}
+}
+
+// loadReaderImage decodes a tab's picture; dir is the project root, empty for
+// an external file whose path is already absolute.
+func (a *App) loadReaderImage(tab *readerTab, dir string) {
+	path := tab.path
+	if dir != "" {
+		path = filepath.Join(dir, path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		a.post(func() {
+			tab.loading = false
+			tab.loaded = true
+			tab.errText = err.Error()
+			if a.readerActive == tab {
+				a.previewErr = tab.errText
+			}
+		})
+		return
+	}
+	source, err := ui.DecodeImage(data)
+	a.post(func() {
+		tab.loading = false
+		tab.loaded = true
+		if !a.readerTabOpen(tab) {
+			return
+		}
+		if err != nil {
+			tab.errText = t("无法解码图片：", "Could not decode image: ") + err.Error()
+		} else {
+			tab.image = source
+		}
+		if a.readerActive == tab {
+			a.previewImage = tab.image
+			a.previewErr = tab.errText
+		}
+	})
+}
+
+// readerTabOpen reports whether tab is still in the strip.
+func (a *App) readerTabOpen(tab *readerTab) bool {
+	for _, candidate := range a.readerTabs {
+		if candidate == tab {
+			return true
+		}
+	}
+	return false
+}
+
+// readerTabDirty reports whether a tab holds edits not written to disk.
+func (a *App) readerTabDirty(tab *readerTab) bool {
+	return tab != nil && !tab.external && tab.state != nil && tab.state.Buffer.Version() != tab.saved
+}
+
+// readerTabAbsPath is the absolute path of a tab's file.
+func (a *App) readerTabAbsPath(tab *readerTab) string {
+	if tab == nil {
+		return ""
+	}
+	if tab.external || filepath.IsAbs(tab.path) {
+		return filepath.Clean(tab.path)
+	}
+	if project, ok := a.project(tab.projectID); ok {
+		return filepath.Join(project.Path, filepath.FromSlash(tab.path))
+	}
+	return ""
+}
+
+// openLocation opens a definition's target: a project file reuses the reader's
+// project path and editing, while a file outside the project opens read only.
+func (a *App) openLocation(path string, line int) {
+	if path == "" {
+		return
+	}
+	abs := path
+	if !filepath.IsAbs(abs) {
+		if project, ok := a.project(a.activeProject); ok {
+			abs = filepath.Join(project.Path, filepath.FromSlash(path))
+		}
+	}
+	if project, ok := a.project(a.activeProject); ok {
+		if rel, err := filepath.Rel(project.Path, abs); err == nil && rel != ".." &&
+			!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			a.openPreviewAt(a.activeProject, filepath.ToSlash(rel), line)
+			return
+		}
+	}
+	a.openExternalPreview(abs, line)
+}
+
+// openExternalPreview shows a file outside the project, read only.
+func (a *App) openExternalPreview(path string, line int) {
+	tab := a.openReaderTab(a.activeProject, path, true)
+	tab.line = line
+	a.previewLine = line
+	a.readerFocus = true
+}
+
+// closeLSPDocument tells the tab's server the document is gone; the server
+// itself stays up for the workspace's other files.
+func (a *App) closeLSPDocument(tab *readerTab) {
+	if tab == nil || !tab.lspOpen || tab.lspWorkspace == nil {
+		return
+	}
+	client, uri := tab.lspWorkspace.client, tab.lspURI
+	tab.lspOpen = false
+	go func() { _ = client.DidClose(uri) }()
+}

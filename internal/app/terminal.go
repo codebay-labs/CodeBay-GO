@@ -15,7 +15,6 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/launch"
-	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -55,7 +54,7 @@ func (a *App) terminalView(c *ui.Context) {
 		}
 		if tab == nil || tab.Term() == nil {
 			a.focusedTerm = nil
-			a.emptyState(c)
+			a.homeEmpty(c)
 			a.terminalFooter(c, nil)
 			return
 		}
@@ -150,35 +149,23 @@ func (a *App) terminalFooter(c *ui.Context, tab *Tab) {
 	p := a.palette
 	project, _ := a.project(a.activeProject)
 	path := project.Path
-	cols, rows := 0, 0
 	if tab != nil && tab.Term() != nil {
 		path = tab.WorkspacePath
-		cols, rows = tab.Term().Size()
 	}
 	branch := ""
 	if path != "" {
 		branch, _ = gitread.CurrentBranch(path)
 	}
-	ui.Box(c).Height(1).Background(p.Hairline)
-	ui.Row(c).Height(statusBarHeight).Padding(0, 14).Gap(8).AlignItems(ui.Center).Children(func() {
-		if tab != nil {
-			ui.Box(c).Width(6).Height(6).Radius(3).Background(tabStatusColor(p, tab))
+	ui.Box(c).Height(homeFooterRule).Background(p.FooterRule)
+	ui.Row(c).Height(statusBarHeight).Padding(0, homeFooterPadX).Gap(homeFooterGap).AlignItems(ui.Center).Children(func() {
+		if project.Name != "" {
+			ui.Text(c, project.Name).FontSize(homeFooterFont).TextColor(p.Muted)
+			ui.Text(c, "·").FontSize(homeFooterFont).TextColor(p.Faint)
 		}
-		if svg := Chrome("folder"); svg != nil {
-			ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
-		}
-		ui.Text(c, project.Name).FontSize(11).TextColor(p.Muted)
-		ui.Text(c, "·").FontSize(11).TextColor(p.Faint)
-		ui.Text(c, shorten(path)).FontSize(11).TextColor(p.Faint).MaxLines(1).Ellipsis("…")
+		ui.Text(c, shorten(path)).FontSize(homeFooterFont).TextColor(p.Muted).MaxLines(1).Ellipsis("…")
 		ui.Spacer(c)
-		if cols > 0 {
-			ui.Text(c, fmt.Sprintf("%d×%d", cols, rows)).FontSize(10).TextColor(p.Faint)
-		}
 		if branch != "" {
-			if svg := Chrome("git-branch"); svg != nil {
-				ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
-			}
-			ui.Text(c, branch).FontSize(10).TextColor(p.Faint)
+			ui.Text(c, branch).FontSize(homeFooterFont).TextColor(p.Muted)
 		}
 	})
 }
@@ -393,177 +380,25 @@ func (a *App) closeConfirm(c *ui.Context) {
 	}
 }
 
-// emptyState is what the middle column shows when no tab is open: the composer.
-func (a *App) emptyState(c *ui.Context) {
-	p := a.palette
-	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).FillWidth().Padding(48, 32).Gap(8).Center().Children(func() {
-			ui.Box(c).Width(44).Height(44).Radius(11).Background(p.Ink).
-				Center().Children(func() {
-				ui.Text(c, "</>").Font("SF Mono").FontSize(15).Bold().TextColor(p.Surface)
-			})
-			ui.Text(c, t("一张白纸，从哪儿下笔？", "A clean slate. Where do we start?")).FontSize(26).Bold().TextColor(p.Ink).PaddingY(6)
-			switcher := ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(2, 6).Radius(6)
-			if switcher.Hovered() {
-				switcher.Background(p.Hover)
-			}
-			switcher.Children(func() {
-				ui.Text(c, a.activeProjectName()).FontSize(17).TextColor(p.Muted)
-				if svg := Chrome("chevron-down"); svg != nil {
-					ui.Icon(c, svg).Size(13, 13).TextColor(p.Faint)
-				}
-			})
-			switcher.PopoverMenuButton(func(m *ui.Menu) {
-				for _, group := range a.railGroups() {
-					if m.Item(group.name).Checked(a.activeProject == group.projects[0].ID).Chosen() {
-						a.activeProject = group.projects[0].ID
-						a.loadSessions(group.projects[0].ID)
-					}
-				}
-			})
-			ui.Text(c, a.activeProjectPath()).FontSize(11).TextColor(p.Faint).PaddingY(2)
-
-			cardHeight := float32(196)
-			if len(a.draftAttachments) > 0 {
-				cardHeight = 220
-			}
-			card := ui.Column(c).MaxWidth(composerMaxWidth).FillWidth().Height(cardHeight).
-				Padding(16).Gap(8).Radius(composerRadius).Background(a.terminalGround()).
-				Border(1, p.Hairline).Shadow(0, 2, 10, 0, hexaAlpha(ui.RGB(0, 0, 0), 0.08))
-			if card.FileDragOver() {
-				card.Border(1, p.Brand)
-			}
-			if dropped := card.DroppedFiles(); len(dropped) > 0 {
-				a.addDraftAttachments(dropped)
-			}
-			card.Children(func() {
-				a.workspacePicker(c)
-				a.draftAttachmentsRow(c)
-				// The field is the card: it carries the card's fill rather than the
-				// theme's surface, which would sit a shade off the composer.
-				ground := a.terminalGround()
-				input := ui.TextArea(c, &a.draft).
-					Placeholder(fmt.Sprintf(t("%s 做点什么…", "%s — what should we build?"), a.draftAgentName())).
-					FontSize(14).Height(76).FillWidth().
-					Background(ground).Border(1, ground)
-				input.OnPaste(func(text string) bool { return a.pasteClipboardAttachments(c, text) })
-				ui.Spacer(c)
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					a.iconButton(c, "plus", t("添加附件", "Add attachments"), a.pickAttachments)
-					a.composerAgentButton(c)
-					note := a.status
-					if a.rewriteNote != "" {
-						note = a.rewriteNote
-					}
-					if note != "" {
-						ui.Text(c, note).FontSize(11).TextColor(p.Faint).Grow(1).MaxLines(1).Ellipsis("…")
-					} else {
-						ui.Spacer(c)
-					}
-					a.chromeButton(c, "sparkles", toolButtonSize,
-						t("让 AI 把这段话改写成给 Agent 的提示", "Have AI rewrite this into an agent prompt"), false, func() {
-							if !a.rewriteBusy {
-								a.rewriteDraft()
-							}
-						})
-					a.newWorktreeChip(c)
-					empty := strings.TrimSpace(a.draft) == "" && len(a.draftAttachments) == 0
-					send := ui.Row(c).Width(sendButtonSize).Height(sendButtonSize).
-						Radius(sendButtonSize / 2).Shrink(0).Label(t("开始会话", "Start session"))
-					if empty {
-						send.Background(p.Chip)
-					} else {
-						send.Background(p.Ink)
-					}
-					send.Children(func() {
-						ui.Box(c).Width(sendButtonSize).Height(sendButtonSize).Center().Children(func() {
-							if svg := Chrome("arrow-up"); svg != nil {
-								color := p.Surface
-								if empty {
-									color = p.Muted
-								}
-								ui.Icon(c, svg).Size(14, 14).TextColor(color)
-							}
-						})
-					})
-					if !empty && send.Clicked() {
-						a.startDraft()
-					}
-				})
-			})
-			if c.Shortcut(ui.Cmd, ui.KeyV) {
-				a.pasteClipboardAttachments(c, "")
-			}
-
-			project, ok := a.project(a.activeProject)
-			if !ok {
-				return
-			}
-			ui.Row(c).MaxWidth(composerMaxWidth).FillWidth().Gap(6).AlignItems(ui.Center).
-				Padding(4, 2).Children(func() {
-				if svg := Chrome("folder"); svg != nil {
-					ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
-				}
-				ui.Text(c, t("本地", "Local")).FontSize(11).TextColor(p.Muted)
-			})
-			recent := a.sessionsOf(project.ID)
-			if len(recent) == 0 {
-				return
-			}
-			shown := firstN(recent, 6)
-			ui.Column(c).MaxWidth(composerMaxWidth).FillWidth().Gap(2).PaddingY(18).Children(func() {
-				ui.Text(c, t("继续上次", "Continue")).FontSize(11).TextColor(p.Faint).Padding(4, 2)
-				for _, session := range shown {
-					a.recentRow(c, project, session)
-				}
-			})
-		})
-	})
-}
-
-// recentRow is one line of the blank page's "继续上次" list: the agent's mark,
-// the title, and how long ago it ran.
-func (a *App) recentRow(c *ui.Context, project projects.Project, session agentsession.AgentSession) {
-	p := a.palette
-	title := strings.TrimSpace(session.Title)
-	if title == "" {
-		title = t("（无标题会话）", "(Untitled session)")
-	}
-	row := ui.Row(c).Key("recent:"+session.StableIdentity()).Height(navRowHeight).
-		Padding(0, 6).Gap(10).Radius(itemRadius).AlignItems(ui.Center)
-	if row.Hovered() {
-		row.Background(p.Hover)
-	}
-	row.Children(func() {
-		AgentMark(c, string(session.Agent), 16, agentColor(p, session.Agent))
-		ui.Text(c, title).FontSize(13).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
-		ui.Text(c, relative(session.LastActiveAt)).FontSize(11).TextColor(p.Faint)
-	})
-	if row.Clicked() {
-		a.openSession(project, session)
-	}
-}
-
 // composerAgentButton is the agents the composer will start, with a menu of the
 // built-in ones and the user's own definitions.
 func (a *App) composerAgentButton(c *ui.Context) {
-	p := a.palette
+	tk := homeTokensFor(c.Theme().Dark)
 	label := a.draftAgentName()
 	if len(a.draftAgents) > 1 {
 		label = fmt.Sprintf(t("%d 个 Agent", "%d agents"), len(a.draftAgents))
 	}
-	button := ui.Row(c).Padding(2, 6).Height(toolButtonSize).Radius(8).Shrink(0)
+	button := ui.ButtonBase(c).Height(homeChipHeight).Padding(0, homeChipPadCompact).Gap(homeChipGap).
+		Radius(homeChipRadius).Shrink(0).Label(label)
 	if button.Hovered() {
-		button.Background(p.Hover)
+		button.Background(tk.Hover)
 	}
 	button.Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			AgentMark(c, a.draftAgentKind(), 14, agentColor(p, agentsession.AgentKind(a.draftAgentKind())))
-			ui.Text(c, label).FontSize(12).TextColor(p.Muted)
-			if svg := Chrome("chevron-down"); svg != nil {
-				ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
-			}
-		})
+		AgentMark(c, a.draftAgentKind(), homeAgentMarkSize, agentColor(a.palette, agentsession.AgentKind(a.draftAgentKind())))
+		ui.Text(c, label).FontSize(homeChipFont).TextColor(tk.Muted)
+		if svg := Chrome("chevron-down"); svg != nil {
+			ui.Icon(c, svg).Size(homeChipChevron, homeChipChevron).TextColor(tk.Muted)
+		}
 	})
 	if button.Clicked() {
 		a.agentPickerOpen = !a.agentPickerOpen
@@ -700,7 +535,7 @@ func (a *App) draftAgentName() string {
 // workspacePicker is the composer's top row: the directory the session will
 // start in, and how many repositories the workspace holds.
 func (a *App) workspacePicker(c *ui.Context) {
-	p := a.palette
+	tk := homeTokensFor(c.Theme().Dark)
 	project, ok := a.project(a.activeProject)
 	if !ok {
 		return
@@ -717,19 +552,16 @@ func (a *App) workspacePicker(c *ui.Context) {
 			}
 		}
 	}
-	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-		button := ui.Row(c).Height(toolButtonSize).Padding(0, 8).Gap(6).Radius(8).
-			AlignItems(ui.Center).Background(p.Chip)
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+		button := ui.ButtonBase(c).Height(homeChipHeight).Padding(0, homeChipPadX).Gap(homeChipGap).
+			Radius(homeChipRadius).Background(tk.Chip).Label(label)
 		if button.Hovered() {
-			button.Background(p.Hover)
+			button.Background(tk.Hover)
 		}
 		button.Children(func() {
-			if svg := Chrome("panels"); svg != nil {
-				ui.Icon(c, svg).Size(13, 13).TextColor(p.Muted)
-			}
-			ui.Text(c, label).FontSize(12).TextColor(p.Muted)
+			ui.Text(c, label).FontSize(homeChipFont).TextColor(tk.Muted)
 			if svg := Chrome("chevron-down"); svg != nil {
-				ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
+				ui.Icon(c, svg).Size(homeChipChevron, homeChipChevron).TextColor(tk.Muted)
 			}
 		})
 		button.PopoverMenuButton(func(m *ui.Menu) {
@@ -995,20 +827,20 @@ func tabStatusColor(p Palette, tab *Tab) ui.Color {
 // newWorktreeChip is the composer's switch into a fresh worktree: an icon and a
 // word, as the Swift composer carries it beside the send button.
 func (a *App) newWorktreeChip(c *ui.Context) {
-	p := a.palette
-	chip := ui.Row(c).Height(toolButtonSize).Padding(0, 8).Gap(6).Radius(8).
-		AlignItems(ui.Center).Label(t("新建工作树", "New worktree"))
+	tk := homeTokensFor(c.Theme().Dark)
+	chip := ui.ButtonBase(c).Height(homeChipHeight).Padding(0, homeChipPadCompact).Gap(homeChipGap).
+		Radius(homeChipRadius).Shrink(0).Label(t("新建工作树", "New worktree"))
 	switch {
 	case a.draftNewWorktree:
-		chip.Background(p.Chip)
+		chip.Background(tk.Chip)
 	case chip.Hovered():
-		chip.Background(p.Hover)
+		chip.Background(tk.Hover)
 	}
 	chip.Children(func() {
-		if svg := Chrome("folder-plus"); svg != nil {
-			ui.Icon(c, svg).Size(13, 13).TextColor(p.Muted)
+		if svg := Chrome("plus"); svg != nil {
+			ui.Icon(c, svg).Size(homeChipIcon, homeChipIcon).TextColor(tk.Muted)
 		}
-		ui.Text(c, t("新建工作树", "New worktree")).FontSize(12).TextColor(p.Muted)
+		ui.Text(c, t("新建工作树", "New worktree")).FontSize(homeChipFont).TextColor(tk.Muted)
 	})
 	if chip.Clicked() {
 		a.draftNewWorktree = !a.draftNewWorktree

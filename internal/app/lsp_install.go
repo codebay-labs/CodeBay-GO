@@ -1,0 +1,234 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/codebay-labs/codebay-go/internal/lsp"
+)
+
+// lspInstallTimeout is one install command's whole budget. npm and pip are
+// allowed to be slow; a stuck registry should not pin the app forever.
+const lspInstallTimeout = 10 * time.Minute
+
+// maybePromptLSPInstall opens the install dialog the first time a language
+// server is found missing. The prompt is once per spec per run: a refused
+// install must not come back every time the file is focused.
+func (a *App) maybePromptLSPInstall(tab *readerTab, spec *lsp.ServerSpec) {
+	if tab == nil || spec == nil || tab != a.readerActive || a.lspInstallBusy || a.lspInstallOpen {
+		return
+	}
+	if _, ok := lsp.InstallPlan(spec); !ok {
+		return
+	}
+	if a.lspInstallPrompted == nil {
+		a.lspInstallPrompted = map[string]bool{}
+	}
+	if a.lspInstallPrompted[spec.ID] {
+		return
+	}
+	a.lspInstallPrompted[spec.ID] = true
+	a.openLSPInstall(tab, spec)
+}
+
+// openLSPInstall prepares the dialog for a tab whose server is missing. It
+// does not start anything: the user still has to agree.
+func (a *App) openLSPInstall(tab *readerTab, spec *lsp.ServerSpec) {
+	if tab == nil || spec == nil || a.lspInstallBusy {
+		return
+	}
+	argv, ok := lsp.InstallPlan(spec)
+	if !ok {
+		return
+	}
+	a.lspInstallSpec = spec
+	a.lspInstallTab = tab
+	a.lspInstallCommand = argv
+	a.lspInstallOpen = true
+	a.lspInstallStatus = ""
+	a.lspInstallFailed = false
+}
+
+// lspInstallSpecFor is the spec the active tab's header can install right now,
+// or nil when the tab is fine or its installer is not available.
+func (a *App) lspInstallSpecFor(tab *readerTab) *lsp.ServerSpec {
+	if tab == nil || !tab.lspMissing {
+		return nil
+	}
+	abs := a.readerTabAbsPath(tab)
+	if abs == "" {
+		return nil
+	}
+	spec := lsp.SpecForPath(abs)
+	if spec == nil {
+		return nil
+	}
+	if _, ok := lsp.InstallPlan(spec); !ok {
+		return nil
+	}
+	return spec
+}
+
+// openActiveLSPInstall opens the dialog from the header button.
+func (a *App) openActiveLSPInstall() {
+	tab := a.readerActive
+	spec := a.lspInstallSpecFor(tab)
+	if spec == nil {
+		return
+	}
+	a.openLSPInstall(tab, spec)
+}
+
+// installLSP runs the agreed command off the UI thread. The OS process is the
+// only thing that can download and write the tool; the app just waits.
+func (a *App) installLSP() {
+	if a.lspInstallBusy || a.lspInstallSpec == nil || len(a.lspInstallCommand) == 0 {
+		return
+	}
+	spec, tab := a.lspInstallSpec, a.lspInstallTab
+	argv := append([]string(nil), a.lspInstallCommand...)
+	a.lspInstallBusy = true
+	a.lspInstallFailed = false
+	a.lspInstallStatus = t("正在安装，请稍候…", "Installing, please wait…")
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), lspInstallTimeout)
+		defer cancel()
+		err := lsp.Install(ctx, argv)
+		a.post(func() { a.finishLSPInstall(tab, spec, err) })
+	}()
+}
+
+// finishLSPInstall reports the command's result and, on success, lets the
+// normal discovery start the server again without reopening the file.
+func (a *App) finishLSPInstall(tab *readerTab, spec *lsp.ServerSpec, err error) {
+	a.lspInstallBusy = false
+	if err != nil {
+		a.lspInstallFailed = true
+		a.lspInstallStatus = t("安装失败：", "Install failed: ") + err.Error()
+		a.lspInstallOpen = true
+		if tab != nil && a.readerTabOpen(tab) {
+			tab.lspHint = a.lspInstallStatus
+			tab.lspMissing = true
+			if a.readerActive == tab {
+				a.lspHint = tab.lspHint
+			}
+		}
+		a.status = a.lspInstallStatus
+		return
+	}
+	if tab == nil || !a.readerTabOpen(tab) {
+		a.lspInstallOpen = false
+		a.lspInstallSpec = nil
+		a.lspInstallCommand = nil
+		a.lspInstallTab = nil
+		a.lspInstallStatus = ""
+		a.lspInstallFailed = false
+		a.status = t("安装完成，重新打开文件即可使用。", "Installed. Reopen the file to use it.")
+		return
+	}
+	if _, ok := lsp.Find(spec); !ok {
+		a.lspInstallFailed = true
+		a.lspInstallStatus = t("安装完成，但找不到命令；请检查 PATH 后重开文件。",
+			"Installed, but the command is not on PATH. Check PATH and reopen the file.")
+		a.lspInstallOpen = true
+		tab.lspHint = a.lspInstallStatus
+		tab.lspMissing = true
+		if a.readerActive == tab {
+			a.lspHint = a.lspInstallStatus
+		}
+		a.status = a.lspInstallStatus
+		return
+	}
+	a.lspInstallOpen = false
+	a.lspInstallFailed = false
+	a.lspInstallStatus = ""
+	tab.lspHint = ""
+	tab.lspMissing = false
+	if a.readerActive == tab {
+		a.lspHint = ""
+	}
+	a.status = t("语言服务已安装。", "Language server installed.")
+	a.ensureReaderLSP(tab)
+}
+
+// OpenLSPInstallForRender shows the consent window in the headless renderer.
+func (a *App) OpenLSPInstallForRender() {
+	a.lspInstallSpec = &lsp.ServerSpec{ID: "gopls", Name: "gopls"}
+	a.lspInstallCommand = []string{"go", "install", "golang.org/x/tools/gopls@latest"}
+	a.lspInstallOpen = true
+	a.lspInstallBusy = false
+	a.lspInstallStatus = ""
+	a.lspInstallFailed = false
+}
+
+// CloseLSPInstallForRender clears the window the renderer opened.
+func (a *App) CloseLSPInstallForRender() {
+	a.lspInstallOpen = false
+	a.lspInstallSpec = nil
+	a.lspInstallCommand = nil
+	a.lspInstallTab = nil
+	a.lspInstallStatus = ""
+	a.lspInstallFailed = false
+}
+
+// lspInstallDialog is the consent and progress window for one install.
+func (a *App) lspInstallDialog(c *ui.Context) {
+	if !a.lspInstallOpen {
+		return
+	}
+	p := a.palette
+	spec := a.lspInstallSpec
+	ui.Modal(c, &a.lspInstallOpen, func() {
+		ui.Column(c).Width(480).Gap(10).Children(func() {
+			title := t("安装语言服务", "Install language server")
+			if spec != nil {
+				title = fmt.Sprintf(t("安装 %s", "Install %s"), spec.Name)
+			}
+			ui.Text(c, title).FontSize(15).Bold().TextColor(p.Ink)
+			if spec != nil {
+				ui.Text(c, fmt.Sprintf(t("当前文件需要 %s，但它还没有安装。", "This file needs %s, but it is not installed."),
+					spec.Name)).FontSize(12).TextColor(p.Muted).MaxLines(2)
+			}
+			if len(a.lspInstallCommand) > 0 {
+				ui.Text(c, t("将运行以下命令：", "This will run:")).FontSize(10).TextColor(p.Faint)
+				ui.Text(c, strings.Join(a.lspInstallCommand, " ")).FontSize(10).TextColor(p.Muted).
+					MaxLines(2).Ellipsis("…")
+			}
+			if a.lspInstallStatus != "" {
+				color := p.Muted
+				if a.lspInstallFailed {
+					color = p.Red
+				}
+				ui.Text(c, a.lspInstallStatus).FontSize(11).TextColor(color).MaxLines(4)
+			}
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if a.lspInstallBusy {
+					ui.Text(c, t("安装期间请保持网络连接。", "Keep the network connected while it installs.")).
+						FontSize(10).TextColor(p.Faint)
+					return
+				}
+				if ui.Button(c, t("稍后", "Later")).Clicked() {
+					a.lspInstallOpen = false
+				}
+				label := t("安装", "Install")
+				if a.lspInstallFailed {
+					label = t("重试", "Retry")
+				}
+				if ui.PrimaryButton(c, label).Clicked() {
+					a.installLSP()
+				}
+			})
+		})
+	})
+	if !a.lspInstallOpen && !a.lspInstallBusy {
+		a.lspInstallSpec = nil
+		a.lspInstallCommand = nil
+		a.lspInstallTab = nil
+		a.lspInstallStatus = ""
+		a.lspInstallFailed = false
+	}
+}

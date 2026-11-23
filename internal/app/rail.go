@@ -17,19 +17,17 @@ import (
 
 const sessionsShown = 12
 
-// card is the shell every column wears: a raised rounded panel on the canvas.
+// card is the shell every column wears: a rounded panel on the canvas, edged by
+// a rule faint enough to read as air rather than a border.
 func (a *App) card(e ui.Element, fill ui.Color) ui.Element {
-	// 0.5pt, as the Swift card's hairline: one pixel at 2x, so the edge reads as
-	// a rule rather than a border.
 	return e.FillHeight().Radius(cardRadius).Background(fill).
-		Border(0.5, a.palette.CardEdge).
-		Shadow(0, 1, 4, 0, hexaAlpha(ui.RGB(0, 0, 0), 0.06))
+		Border(1, a.palette.CardEdge)
 }
 
 // railCard is the left card: the project rail with its actions and footer.
 func (a *App) railCard(c *ui.Context) {
 	p := a.palette
-	ui.Column(c).Width(a.railWidth).Shrink(0).Background(a.windowGround()).Children(func() {
+	ui.Column(c).Width(a.railWidth).Shrink(0).Children(func() {
 		ui.Box(c).Height(railTopInset)
 		a.railLightsRow(c)
 		a.railNavigation(c)
@@ -228,12 +226,18 @@ func (a *App) sessionRow(c *ui.Context, project projects.Project, session agents
 	// A conversation running in a tab is live whatever its record says: the tab
 	// is the conversation, and the row is the way back to it.
 	gone := running == nil && sessionRecordGone(session)
+	// A lease another process holds shuts the row: openSession refuses it, so
+	// the row says why before the click.
+	held := running == nil && !gone && a.sessionLeaseHeld(session)
 	ink, mark := p.Ink, agentColor(p, session.Agent)
-	if gone {
+	if gone || held {
 		ink, mark = p.Faint, p.Faint
 	}
 	row := ui.Row(c.Key("s:" + session.StableIdentity())).Height(sessionRowHeight).
 		PaddingStart(sessionIndent + 22).PaddingEnd(10).Gap(8).AlignItems(ui.Center).Radius(itemRadius)
+	if held {
+		row.Tooltip(leaseHint())
+	}
 	switch {
 	case running != nil && running.ID == a.activeTab:
 		row.Background(p.SelectedRow)
@@ -246,6 +250,13 @@ func (a *App) sessionRow(c *ui.Context, project projects.Project, session agents
 		if running != nil {
 			runningDot(c, p.Green)
 			ui.Text(c, t("运行中", "Running")).FontSize(10).TextColor(p.Faint).MaxLines(1)
+			return
+		}
+		if held {
+			if svg := Chrome("lock"); svg != nil {
+				ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
+			}
+			ui.Text(c, t("占用中", "In use")).FontSize(10).TextColor(p.Faint).MaxLines(1)
 			return
 		}
 		trailing := relative(session.LastActiveAt)
@@ -523,7 +534,7 @@ func (a *App) groupRow(c *ui.Context, group railGroup) {
 		AlignItems(ui.Center).Radius(itemRadius)
 	switch {
 	case active:
-		row.Background(p.SelectedRow).Border(1, p.Edge)
+		row.Background(p.SelectedRow).Border(1, p.ProjectBorder)
 	case row.Hovered():
 		row.Background(p.Hover)
 	}
@@ -538,9 +549,9 @@ func (a *App) groupRow(c *ui.Context, group railGroup) {
 		ui.Text(c, group.name).FontSize(14).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
 		if branch := a.branchOfProject(group.projects[0]); branch != "" {
 			if svg := Chrome("git-branch"); svg != nil {
-				ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
+				ui.Icon(c, svg).Size(12, 12).TextColor(p.Muted)
 			}
-			ui.Text(c, branch).FontSize(11).TextColor(p.Faint).MaxLines(1).
+			ui.Text(c, branch).FontSize(12).TextColor(p.Muted).MaxLines(1).
 				MaxWidth(96).Ellipsis("…")
 		}
 		if len(a.liveTabs(group.projects)) > 0 {

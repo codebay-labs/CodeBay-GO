@@ -4,29 +4,32 @@ import (
 	"testing"
 )
 
-// TestWindowGroundStepsAwayFromTheCard proves the desk under the cards is never
-// the cards' own colour: a light card sits on a darker desk and a dark one on a
-// lighter desk, whatever theme supplies the ground.
-func TestWindowGroundStepsAwayFromTheCard(t *testing.T) {
+// TestWindowGroundIsThePalettesDesk proves the desk under the cards comes from
+// the palette's Canvas: #EFEFEF in light, #0F0F0F in dark, a step away from the
+// cards' own Surface, and unmoved by whatever ground the terminal theme asks for.
+func TestWindowGroundIsThePalettesDesk(t *testing.T) {
 	light := New()
 	light.appearance = "light"
 	light.palette = PaletteFor("light", false)
-	if light.windowGround() == light.terminalGround() {
-		t.Fatal("the light desk matches the card")
+	if got := light.windowGround(); got != hex(0xEFEFEF) {
+		t.Fatalf("light desk = %v, want #EFEFEF", got)
 	}
-	if luminance(light.windowGround()) >= luminance(light.terminalGround()) {
-		t.Fatalf("light desk %v is not darker than the card %v", light.windowGround(), light.terminalGround())
+	if luminance(light.windowGround()) >= luminance(light.palette.Surface) {
+		t.Fatalf("light desk %v is not darker than the cards %v", light.windowGround(), light.palette.Surface)
 	}
 
 	dark := New()
 	dark.appearance = "dark"
 	dark.systemDark = true
 	dark.palette = PaletteFor("dark", true)
-	if luminance(dark.windowGround()) <= luminance(dark.terminalGround()) {
-		t.Fatalf("dark desk %v is not lighter than the card %v", dark.windowGround(), dark.terminalGround())
+	if got := dark.windowGround(); got != hex(0x0F0F0F) {
+		t.Fatalf("dark desk = %v, want #0F0F0F", got)
+	}
+	if luminance(dark.windowGround()) >= luminance(dark.palette.Surface) {
+		t.Fatalf("dark desk %v is not darker than the cards %v", dark.windowGround(), dark.palette.Surface)
 	}
 
-	// Another theme moves both together, and the step stays.
+	// A terminal theme moves the terminal's ground, never the desk's.
 	acrylic := New()
 	acrylic.appearance = "dark"
 	acrylic.systemDark = true
@@ -37,7 +40,7 @@ func TestWindowGroundStepsAwayFromTheCard(t *testing.T) {
 	if acrylic.terminalGround() != hex(0x202020) {
 		t.Fatalf("acrylic ground = %v", acrylic.terminalGround())
 	}
-	if luminance(acrylic.windowGround()) <= luminance(acrylic.terminalGround()) {
-		t.Fatalf("acrylic desk %v is not lighter than the card %v", acrylic.windowGround(), acrylic.terminalGround())
+	if got := acrylic.windowGround(); got != hex(0x0F0F0F) {
+		t.Fatalf("the terminal theme moved the desk to %v", got)
 	}
 }

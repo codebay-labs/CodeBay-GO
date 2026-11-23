@@ -169,11 +169,12 @@ func (a *App) applyTerminalTheme() {
 	}
 }
 
-// windowGround is the desk under the cards, derived from the column's ground:
-// a light card sits on a slightly darker desk and a dark one on a slightly
-// lighter desk, so the two never land on the same colour whatever theme is on.
+// windowGround is the desk the panels float on. It comes from the palette, not
+// from the terminal theme, so the chrome keeps its own colour while a terminal
+// theme paints the sessions: the cards are always lighter than the desk in the
+// light appearance and darker than it in the dark one.
 func (a *App) windowGround() ui.Color {
-	return deskFor(a.terminalGround())
+	return a.palette.Canvas
 }
 
 // mixColor blends other into base by amount, 0 for base and 1 for other.

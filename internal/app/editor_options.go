@@ -92,6 +92,12 @@ func (a *App) editorAutosave() bool {
 	return settingsBool(a.settingsValues, true, "editor", "autosave")
 }
 
+// editorLSP reports whether the reader may start language servers for the
+// files it opens.
+func (a *App) editorLSP() bool {
+	return settingsBool(a.settingsValues, true, "editor", "lsp")
+}
+
 // syncReaderWrap copies the stored soft-wrap choice into the reader when it
 // first opens a file, and again whenever the settings page changes it. A toggle
 // made in the reader's header writes the setting itself, so the two do not

@@ -718,3 +718,54 @@ DSH 0.2.2-rc.1 里「预览版」只出现在两处，分别用两种手段处�
   - 注意：带 token 的 URL 会 303 到 `./` 并**丢弃 query**，验证 embed 参数时必须先导航 token URL 取 cookie，再导航 `/?embed=1…`。
 - `make build` 7.3s（`build/darwin-arm64/CodeBay Go.app` 41.9 MB、DMG 16.3 MB）；`make test` exit 0；`make render` exit 0。
 - 清理：kill 手起 host 与 headless Chrome、删 `/tmp/chrome-preview-probe`；profile 已按 `0.4.1` 重新物化（marker 与插件文件一致）。
+
+## 12.9 侧边栏预探查「会话被其他 DSH 进程占用」（11:10）
+
+用户需求（原话）：「我们侧边栏的会话，能不能提前探查出来，他已经被其他进程锁位？如果可以的话最好提示一下，直接不允许打开」。
+
+### 原理：会话写租约是一个文件锁
+
+DSH 的写租约落在 `<会话目录>/session.lock` 上（`dsh-session-persistence-jsonl`：POSIX `flock(2)` 非阻塞独占，Windows 命名内核信号量）。CodeBay 不需要问 DSH，直接对同一个文件试锁即可判断：
+
+- 打开 `session.lock`（只读，文件不存在 = 会话还没落盘 = 未占用）；
+- `flock(LOCK_EX|LOCK_NB)`：`EWOULDBLOCK` ⇒ 别的进程持有；成功 ⇒ 立刻 `LOCK_UN` 还回去，说明空闲；
+- 探测窗口是微秒级，且只在自己抢到锁的瞬间持有，不会影响正在运行的 DSH。
+
+实测（2026-11-11 10:08，本机 404 个 `session.lock`）：Python `flock` 扫一遍得到 **held=2 / free=402**，两个 held 正是当时 DSH 桌面端打开着的会话（含本会话 `session-59bff9ce-…`）⇒ 与宿主进程实际持有状态一致。
+
+### 改动
+
+- 新包 `internal/sessionlock/`：
+  - `Locked(dir string) (bool, error)`：`os.Open` 只读打开 `<dir>/session.lock`，交给平台实现；`fs.ErrNotExist` 视为未占用。
+  - `lock_unix.go`（`//go:build unix`）：`syscall.Flock(LOCK_EX|LOCK_NB)`，`EWOULDBLOCK`/`EAGAIN` → true，成功 → `LOCK_UN` → false。
+  - `lock_windows.go`（`//go:build windows`）：恒返回 false —— Windows 上 DSH 用命名内核信号量，文件锁探测不到；此时不显示提示，写失败仍由 DSH 自己的 `session/writer-held` 兜底。
+  - `DirForTranscript(path string) string`：由 transcript 路径取会话目录。
+- `internal/app/session_lease.go`：
+  - `leaseDir(session)`：只对 `agentsession.DeepSeek`、有 `FileURL`、且不是 shared store 的会话探测（别的 agent 与共享库没有 DSH 租约）。
+  - `refreshSessionLeases()`：`syncPlatform` 每秒调用，自身节流到 **4s**；在主线程快照当前已加载的 DSH 会话（`leaseTargets()`），后台 goroutine 逐个 `flock` 探测（`sweepLeases()`），`a.post` 回主线程，只在结果集合变化时 `invalidateMainWindow()`。
+  - `sessionLeaseHeldNow(session)`：**点击时实时再探一次**。缓存只负责画提示，真正拒绝由实时探测决定，避免「租约刚释放但缓存还显示占用」。
+- `internal/app/rail.go`：`sessionRow` 在 `held`（未在跑、未删除、缓存显示占用）时把行变 faint、加 `leaseHint()` tooltip、尾部用 `lock` 图标 +「占用中 / In use」（新图标 `internal/app/assets/uiicons/lock.svg`）。
+- `internal/app/app.go`：`openSession` 在「同会话已有 tab」去重之后、嵌入/终端分流之前拒绝：
+
+  ```go
+  if a.sessionLeaseHeldNow(s) {
+      a.err = leaseRefusal()
+      return
+  }
+  ```
+
+  ⇒ 不建 tab（也不会起终端/嵌入页），右下角错误卡说明原因。
+- `cmd/render/main.go`：新增 `MarkLeasesForRender(2)` 场景，截图 `/tmp/codebay-go-rail-inuse.png`；顺手把写死的项目名 `CodeBay` 改成 `CodeBay-GO`（旧名已不存在，之前 render 一直是空窗口）。
+
+### 边界
+
+- 误报：探测瞬间自己抢到锁的微秒窗口内，另一个 DSH 恰好想写会看到忙——概率极低，且 DSH 会重试一次。
+- 漏报：Windows 探测不到（见上）；Linux/macOS 只要 DSH 按文档用 `flock` 就准确。跨机器共享目录（NFS）不保证。
+- 只读渲染本来不需要锁，但 CodeBay 打开的 tab 是要能发消息的，所以按「能不能写」判断，宁可直接拒绝。
+
+### 验收
+
+- `internal/sessionlock/sessionlock_unix_test.go`：无锁文件、他人持锁、空闲锁、目录推导 4 例通过；`internal/app/session_lease_test.go`：只探 DSH、去重、sweep 结果、缓存比较、点击拒绝且不开 tab、rail 渲染出「占用中」6 组用例通过。
+- `go vet` / `gofmt -l` 干净；`go test ./internal/app/ ./internal/sessionlock/` ok。
+- `make render` 截图 `/tmp/codebay-go-rail-inuse.png`：CodeBay-GO 的前两行会话 faint + 锁图标 +「占用中」，其余行正常。
+- `make build` 通过（`build/darwin-arm64/CodeBay Go.app`），`make test` 全绿。

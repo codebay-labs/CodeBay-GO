@@ -41,6 +41,9 @@ func (a *App) settingsEditorPage(c *ui.Context, writeErr *string) {
 			[]string{"editor", "autoCloseBrackets"}, true, writeErr)
 		a.settingsToggle(c, t("自动保存", "Autosave"), t("停止输入后把改动写回文件", "Writes changes back once typing stops"),
 			[]string{"editor", "autosave"}, true, writeErr)
+		a.settingsToggle(c, t("语言服务", "Language Server"),
+			t("补全、跳转、诊断与格式化；需自行安装语言服务器", "Completion, go-to-definition, diagnostics and formatting; install the language server yourself"),
+			[]string{"editor", "lsp"}, true, writeErr)
 	})
 	a.settingsFooter(c, t("这些设置只影响文件阅读器。", "These settings only affect the file reader."))
 }

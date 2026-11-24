@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/internal/l10n"
 	"github.com/egoist/mygo/ui"
@@ -51,6 +52,7 @@ type options struct {
 	onCompletion  func(CompletionRequest)
 	onHover       func(HoverRequest)
 	onDefinition  func(int)
+	onSignature   func(SignatureRequest)
 	onGutterClick func(int)
 	contextMenu   func(m *ui.Menu)
 	onInput       func(ui.InputEvent) bool
@@ -163,6 +165,12 @@ type editor struct {
 	chord      *Binding
 	pointer    ui.Point
 	pointerIn  bool
+	// linkFrom and linkTo are the name under the pointer while Cmd is held,
+	// which paint draws as a link, as IntelliJ shows what a Cmd+click opens:
+	// the two are equal when there is none. linkRender stands in for the
+	// pointer for the headless harness, and the pointer wins over it.
+	linkFrom, linkTo int
+	linkRender       [2]int
 	hoverLine  int
 	// region is the part of the editor under the pointer, which its
 	// cursor and the scroll bars' highlight show.
@@ -181,13 +189,14 @@ type editor struct {
 	toggledNumbers bool
 	suggestion     string
 
-	find     finder
-	goTo     goToLine
-	complete completions
-	hover    hover
-	diags    []Diagnostic
-	gitDiff  *gitDiff
-	brackets bracketCache
+	find      finder
+	goTo      goToLine
+	complete  completions
+	hover     hover
+	signature signature
+	diags     []Diagnostic
+	gitDiff   *gitDiff
+	brackets  bracketCache
 }
 
 // lastClip is what an editor last copied, which pasting its text in any
@@ -369,6 +378,7 @@ func (ed *editor) resetForBuffer() {
 	ed.view.inlays, ed.suggestion = nil, ""
 	ed.complete.close()
 	ed.hover.close()
+	ed.signature.close()
 	ed.find.scope, ed.find.stale, ed.find.lowerVer, ed.find.lower = nil, true, 0, ""
 	ed.goTo.open = false
 	ed.gesture.active = false
@@ -444,6 +454,36 @@ func (ed *editor) caretRect(off int) (ui.Rect, bool) {
 	x := v.xOf(l, r, d)
 	y := ed.rowTop(line) + float64(ri)*float64(v.lineHeight)
 	return ui.Rect{X: x, Y: float32(y), W: 2, H: v.lineHeight}, true
+}
+
+// cmdName returns the name at off that holding Cmd marks, as the offsets of
+// its first byte and of the one past its last, and whether off is on one:
+// punctuation is a word of its own to wordAt, and only a name takes the mark.
+func (ed *editor) cmdName(off int) (int, int, bool) {
+	extra := ed.wordChars()
+	start, end := wordAt(ed.view.text, off, extra)
+	if end <= start {
+		return 0, 0, false
+	}
+	c, _ := utf8.DecodeRuneInString(ed.view.text.Slice(start, end))
+	if classOf(c, extra) != classWord {
+		return 0, 0, false
+	}
+	return start, end, true
+}
+
+// cmdUnderline returns the hairline bar under the name from start to end that
+// holding Cmd draws, and whether the two ends are on one row.
+func (ed *editor) cmdUnderline(start, end int) (ui.Rect, bool) {
+	cr, ok := ed.caretRect(start)
+	if !ok {
+		return ui.Rect{}, false
+	}
+	cz, ok := ed.caretRect(end)
+	if !ok || cz.Y != cr.Y {
+		return ui.Rect{}, false
+	}
+	return ui.Rect{X: cr.X, Y: cr.Y + cr.H - 1, W: cz.X - cr.X, H: 1}, true
 }
 
 // offsetAt returns the offset nearest to x, y in the content.

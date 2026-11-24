@@ -71,8 +71,11 @@ func (ed *editor) build(c *ui.Context, buf *Buffer, o options) ui.Element {
 		}
 	}
 	e.HandleInput(ed.input)
-	switch ed.region {
-	case regionText:
+	switch {
+	case ed.region == regionText && c.Modifiers()&ui.Cmd != 0 && ed.o.onDefinition != nil:
+		// Cmd clicks a name to its definition, shown as a link.
+		e.Cursor(ui.CursorPointer)
+	case ed.region == regionText:
 		e.Cursor(ui.CursorText)
 	default:
 		e.Cursor(ui.CursorDefault)
@@ -126,13 +129,16 @@ func (ed *editor) build(c *ui.Context, buf *Buffer, o options) ui.Element {
 			}
 			return ui.Box(c).Key(key).Absolute().Left(ed.textX+cr.X-ed.scrollX).Top(float32(float64(cr.Y)-ed.scrollY)).Size(1, cr.H).PassThrough(), true
 		}
-		var caretAnchor, hoverAnchor ui.Element
-		var hasCaret, hasHover bool
+		var caretAnchor, hoverAnchor, signatureAnchor ui.Element
+		var hasCaret, hasHover, hasSignature bool
 		if ed.complete.open() {
 			caretAnchor, hasCaret = anchor("code caret", ed.complete.at)
 		}
 		if h.shown {
 			hoverAnchor, hasHover = anchor("code hover anchor", h.start)
+		}
+		if ed.signature.shown {
+			signatureAnchor, hasSignature = anchor("code signature anchor", ed.primary().head)
 		}
 		if ds, ok := ed.o.decor.(*diffSide); ok {
 			ds.buildBlocks(c, ed)
@@ -143,8 +149,27 @@ func (ed *editor) build(c *ui.Context, buf *Buffer, o options) ui.Element {
 		if ed.goTo.open {
 			ed.buildGoToLine(c)
 		}
+		// Holding Cmd marks the name under the pointer as IntelliJ marks what
+		// a Cmd+click would open: its text in the link color, under a hairline.
+		ed.linkFrom, ed.linkTo = ed.linkRender[0], ed.linkRender[1]
+		if ed.pointerIn && c.Modifiers()&ui.Cmd != 0 && ed.o.onDefinition != nil {
+			off := ed.offsetAt(ed.toContent(ed.pointer.X, ed.pointer.Y))
+			if start, end, ok := ed.cmdName(off); ok {
+				ed.linkFrom, ed.linkTo = start, end
+				if u, ok := ed.cmdUnderline(start, end); ok {
+					ui.Box(c).Key("code cmd underline").Absolute().
+						Left(ed.textX+u.X-ed.scrollX).
+						Top(float32(float64(u.Y) - ed.scrollY)).
+						Width(u.W).Height(u.H).
+						Background(ed.theme.Link).PassThrough()
+				}
+			}
+		}
 		if hasCaret {
 			ed.buildCompletions(c, caretAnchor)
+		}
+		if hasSignature {
+			ed.buildSignature(c, signatureAnchor)
 		}
 		if hasHover {
 			ed.buildHover(c, hoverAnchor)

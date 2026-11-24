@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,6 +13,8 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
+
+	"github.com/codebay-labs/codebay-go/internal/lsp"
 
 	"github.com/codebay-labs/codebay-go/internal/files"
 )
@@ -81,6 +84,23 @@ func csvTable(c *ui.Context, path, text string) {
 	}).Grow(1)
 }
 
+// readerFindState is the editor a Cmd+F searches while reading a file: the
+// file's own editor, or nil when the reader shows a page, a table, or an image
+// instead, where the chord belongs to the session's find.
+func (a *App) readerFindState() *editor.State {
+	if a.previewPath == "" || !a.readingActive() || a.preview.Binary || a.previewImage != nil {
+		return nil
+	}
+	if isCSVPath(a.previewPath) || (isMarkdownPath(a.previewPath) && a.previewMarkdownPreview) {
+		return nil
+	}
+	tab := a.readerActive
+	if tab == nil || tab.state == nil {
+		return nil
+	}
+	return tab.state
+}
+
 // previewEditor is the editor the reader shows: syntax colors, line numbers,
 // soft wrap, find and go-to-line come from the editor, and typing edits the
 // file, which autosaves a moment after the last keystroke.
@@ -101,6 +121,12 @@ func (a *App) previewEditor() *editor.State {
 			a.applyReaderTheme(a.reader)
 		}
 		a.bindLSP(a.reader, tab)
+		a.bindCompletion(a.reader, tab)
+		if tab != nil {
+			// A tab restored after the server stopped, or a read-only tab that
+			// can share the project's server, attaches on the next frame.
+			a.ensureReaderLSP(tab)
+		}
 		return a.reader
 	}
 	state := &editor.State{
@@ -109,9 +135,8 @@ func (a *App) previewEditor() *editor.State {
 		// A file outside the project is a definition's target, not something
 		// this reader can write back.
 		ReadOnly: tab != nil && tab.external,
-		// ⌘S saves the file; the editor must let the key through rather than
-		// keeping it to itself, which is what a focused editor does by default.
-		Bindings: []editor.Binding{{Mods: ui.Super, Key: ui.KeyS, Command: editor.NoCommand}},
+		// IDEA's editing chords, and ⌘S let through to the app's save.
+		Bindings: ideaEditorBindings(),
 	}
 	a.applyEditorOptions(state)
 	if language := editor.LanguageFor(filepath.Base(a.previewPath)); language != nil {
@@ -133,6 +158,7 @@ func (a *App) previewEditor() *editor.State {
 		tab.saveErr = ""
 	}
 	a.bindLSP(state, tab)
+	a.bindCompletion(state, tab)
 	a.ensureReaderLSP(tab)
 	return state
 }
@@ -189,6 +215,11 @@ func (a *App) saveReaderTab(tab *readerTab) {
 			if tab.lspOpen && tab.lspWorkspace != nil {
 				client, uri := tab.lspWorkspace.client, tab.lspURI
 				go func() { _ = client.DidSave(uri) }()
+			}
+			if a.blame != nil && a.blame.tab == tab {
+				// The annotate view of a file just written is out of date: read
+				// it again from the new working tree.
+				a.startBlame(tab)
 			}
 		})
 	}()
@@ -298,7 +329,7 @@ const previewAutosaveDelay = 800 * time.Millisecond
 func (a *App) previewView(c *ui.Context) {
 	p := a.palette
 	ui.Column(c).Fill().Children(func() {
-		if len(a.readerTabs) > 1 {
+		if len(a.readerTabs) > 0 {
 			a.readerTabStrip(c)
 		}
 		ui.Row(c).Height(tabStripHeight).Padding(0, 10).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -325,16 +356,6 @@ func (a *App) previewView(c *ui.Context) {
 				} else if a.reader != nil && a.readerPath == a.previewPath && a.reader.Buffer.Version() != a.readerSaved {
 					ui.Text(c, t("保存中…", "Saving…")).FontSize(10).TextColor(p.Faint)
 				}
-				if a.lspInstallSpecFor(a.readerActive) != nil {
-					// The missing server still has a working installer: offer it
-					// here after the automatic prompt was dismissed.
-					if ui.Button(c, t("安装", "Install")).FontSize(10).Padding(2, 6).
-						TextColor(p.Amber).Clicked() {
-						a.openActiveLSPInstall()
-					}
-				} else if a.lspHint != "" {
-					ui.Text(c, a.lspHint).FontSize(10).TextColor(p.Amber).MaxWidth(360).MaxLines(1).Ellipsis("…")
-				}
 				if isMarkdownPath(a.previewPath) {
 					// A note is read as a page, and edited as its source: the toggle
 					// is both, in the order the two are used.
@@ -345,15 +366,32 @@ func (a *App) previewView(c *ui.Context) {
 					a.previewEditor().Run(editor.Find)
 				})
 			}
-			a.iconButton(c, "x", t("关闭", "Close"), func() {
-				if a.readerActive != nil {
-					a.closeReaderTab(a.readerActive)
-					return
-				}
-				a.previewPath = ""
-			})
 		})
 		ui.Box(c).Height(1).Background(p.Separator)
+		// The usage popup opens below the caret's line, as IntelliJ's does.
+		// This strip sits where the code starts and is zero high: it takes no
+		// room and carries only the anchor, so the anchor's offset from the top
+		// of the code is the caret line's.
+		ui.Row(c).Height(0).Children(func() {
+			top := float32(0)
+			gutterTop := float32(0)
+			if tab := a.readerActive; tab != nil && tab.state != nil {
+				top = float32(tab.state.LineTop(tab.state.CursorPos().Line+1)) - float32(tab.state.ScrollY())
+				if top < 0 {
+					top = 0
+				}
+				if a.gutterMenuOpen && a.gutterMenuTab == tab {
+					gutterTop = float32(tab.state.LineTop(a.gutterMenuLine)) - float32(tab.state.ScrollY())
+					if gutterTop < 0 {
+						gutterTop = 0
+					}
+				}
+			}
+			a.usagesAnchor = ui.Box(c).Size(0, 0).Absolute().Top(top)
+			// The line number's menu opens at the line it was pressed on, so the
+			// card reads as that line's.
+			a.gutterAnchor = ui.Box(c).Size(0, 0).Absolute().Top(gutterTop)
+		})
 		switch {
 		case a.previewErr != "":
 			ui.Text(c, a.previewErr).FontSize(12).TextColor(p.Red).Padding(16)
@@ -391,64 +429,315 @@ func (a *App) previewView(c *ui.Context) {
 				a.previewLine = 0
 			}
 			a.applyReaderHighlight(state)
-			view := editor.View(c, state).Grow(1)
-			if a.readerFocus {
-				a.readerFocus = false
-				view = view.AutoFocus()
-			}
+			a.completionFrame(state)
+			// The annotate gutter sits left of the line numbers, as IntelliJ
+			// draws it, and the editor keeps the rest of the column.
+			ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
+				if tab := a.readerActive; tab != nil {
+					a.blameColumn(c, tab)
+				}
+				view := editor.View(c, state).Grow(1).FillHeight()
+				if a.readerFocus {
+					a.readerFocus = false
+					view.AutoFocus()
+				}
+			})
 		}
+		a.readerStatusBar(c)
 	})
 }
 
-// readerTabStrip is the row of open files above the reader's header. It only
-// appears once a second file is open, so a single file keeps the old look.
-func (a *App) readerTabStrip(c *ui.Context) {
+// readerStatusHeight is the strip under the editor: the path on the left,
+// and what the language server knows on the right.
+const readerStatusHeight float32 = 24
+
+// readerStatusBar draws the footer: where the file sits, then its language,
+// whether its server is up, and the server's problems. Language state belongs
+// together at the bottom, so a Cmd+click that does nothing points there.
+func (a *App) readerStatusBar(c *ui.Context) {
+	tab := a.readerActive
+	if tab == nil {
+		return
+	}
 	p := a.palette
-	ui.Row(c).Height(32).Padding(4, 6).AlignItems(ui.Center).Children(func() {
-		ui.ScrollHorizontal(c).Grow(1).Height(28).Children(func() {
-			ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
+	ui.Box(c).Height(1).Background(p.Separator)
+	ui.Row(c).Height(readerStatusHeight).Padding(0, 10).Gap(10).AlignItems(ui.Center).Children(func() {
+		path := ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0)
+		path.Children(func() {
+			a.readerBreadcrumb(c, tab)
+		})
+		// The card may browse into a folder the file's own path never reaches,
+		// so no piece hangs there; the path stands in for a piece that is gone,
+		// and the card stays on screen instead of vanishing mid-browse.
+		if a.folderOpen && !a.folderAnchor.Valid() {
+			a.folderAnchor = path
+		}
+		ui.Box(c).Grow(1)
+		if hint, warn := a.completionHint(tab); hint != "" {
+			color := p.Muted
+			if warn {
+				color = p.Amber
+			}
+			ui.Text(c, hint).FontSize(10).TextColor(color).MaxWidth(420).MaxLines(1).Ellipsis("…")
+		}
+		a.readerLanguageStatus(c, tab)
+	})
+}
+
+// readerCrumb is one piece of the footer's path: a folder that opens its
+// files in place, or a name that only reads.
+type readerCrumb struct {
+	name string
+	// dir is the folder's absolute path, empty for a piece with nothing to open.
+	dir string
+}
+
+// readerCrumbLimit is how many pieces the footer shows before the folders in
+// the middle fold away, as IntelliJ's breadcrumb does.
+const readerCrumbLimit = 6
+
+// readerCrumbs splits the open file into footer pieces: the project's name,
+// its folders, and the file. A file outside the project shows its own path,
+// shortened, with nothing to open.
+func (a *App) readerCrumbs(tab *readerTab) []readerCrumb {
+	abs := a.readerTabAbsPath(tab)
+	if abs == "" {
+		return nil
+	}
+	project, hasProject := a.project(tab.projectID)
+	inside := false
+	rel := ""
+	if hasProject && project.Path != "" && !tab.external {
+		if r, err := filepath.Rel(project.Path, abs); err == nil &&
+			r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) && !filepath.IsAbs(r) {
+			rel = filepath.ToSlash(r)
+			inside = true
+		}
+	}
+	var crumbs []readerCrumb
+	var segments []string
+	dir := ""
+	if inside {
+		crumb := readerCrumb{name: project.Name}
+		if tab.projectID == a.activeProject {
+			crumb.dir = project.Path
+		}
+		crumbs = append(crumbs, crumb)
+		segments = strings.Split(rel, "/")
+		dir = project.Path
+	} else {
+		segments = strings.Split(strings.TrimPrefix(filepath.ToSlash(shorten(abs)), "/"), "/")
+	}
+	for i, name := range segments {
+		if i < len(segments)-1 {
+			dir = filepath.Join(dir, name)
+		}
+		crumb := readerCrumb{name: name}
+		// A folder opens under itself, so its card may go below it but not
+		// above the project. Only the open project's files can be browsed: the
+		// tabs a card opens come from there.
+		if inside && i < len(segments)-1 && tab.projectID == a.activeProject {
+			crumb.dir = dir
+		}
+		crumbs = append(crumbs, crumb)
+	}
+	if len(crumbs) > readerCrumbLimit {
+		head := append([]readerCrumb(nil), crumbs[:2]...)
+		tail := append([]readerCrumb{{name: "…"}}, crumbs[len(crumbs)-3:]...)
+		crumbs = append(head, tail...)
+	}
+	return crumbs
+}
+
+// readerBreadcrumb draws the footer's path, where each folder opens a card of
+// the files under it, as IntelliJ's breadcrumb does.
+func (a *App) readerBreadcrumb(c *ui.Context, tab *readerTab) {
+	crumbs := a.readerCrumbs(tab)
+	if len(crumbs) == 0 {
+		return
+	}
+	p := a.palette
+	for i, crumb := range crumbs {
+		if i > 0 {
+			ui.Text(c, "›").FontSize(10).TextColor(p.Faint)
+		}
+		if crumb.dir != "" {
+			button := ui.ButtonBase(c).Padding(1, 3).Radius(4).Cursor(ui.CursorPointer).
+				Label(crumb.name).Tooltip(t("浏览 "+crumb.name, "Browse "+crumb.name))
+			if button.Hovered() {
+				button.Background(p.Hover)
+			}
+			button.Children(func() {
+				ui.Text(c, crumb.name).FontSize(10).TextColor(p.Muted)
+			})
+			if button.Clicked() {
+				root := crumb.dir
+				if project, ok := a.project(tab.projectID); ok && project.Path != "" {
+					root = project.Path
+				}
+				a.openFolderPanel(crumb.dir, root)
+			}
+			// The card hangs under this piece, so the piece a frame builds is
+			// the card's anchor: the one pressed is a frame older.
+			if a.folderOpen && a.folderDir == crumb.dir {
+				a.folderAnchor = button
+			}
+			continue
+		}
+		ink := p.Faint
+		if i == len(crumbs)-1 {
+			ink = p.Muted
+		}
+		ui.Text(c, crumb.name).FontSize(10).TextColor(ink).MaxWidth(240).MaxLines(1).Ellipsis("…")
+	}
+}
+
+// readerLanguageStatus draws what the language server knows: its language and
+// name, whether it is up, its problems, and how to install or configure it.
+func (a *App) readerLanguageStatus(c *ui.Context, tab *readerTab) {
+	if tab.state == nil || !a.editorLSP() {
+		return
+	}
+	abs := a.readerTabAbsPath(tab)
+	spec := lsp.SpecForPath(abs)
+	hint := a.lspHint
+	if spec == nil && hint == "" {
+		return
+	}
+	errors, warnings := 0, 0
+	for _, diagnostic := range tab.state.Diagnostics() {
+		switch diagnostic.Severity {
+		case editor.SeverityError:
+			errors++
+		case editor.SeverityWarning:
+			warnings++
+		}
+	}
+	p := a.palette
+	if spec != nil {
+		if language := languageDisplayName(lsp.LanguageIDForPath(abs)); language != "" {
+			ui.Text(c, language).FontSize(10).TextColor(p.Muted)
+		}
+		if name := a.lspServerName(tab); name != "" && (tab.lspOpen || tab.lspStarting) {
+			a.lspStatusChip(c, tab, name)
+		}
+	}
+	if errors > 0 {
+		ui.Text(c, "✕ "+strconv.Itoa(errors)).FontSize(10).TextColor(p.Red)
+	}
+	if warnings > 0 {
+		ui.Text(c, "⚠ "+strconv.Itoa(warnings)).FontSize(10).TextColor(p.Amber)
+	}
+	if a.lspInstallSpecFor(tab) != nil {
+		// The missing server still has a working installer: offer it here
+		// after the automatic prompt was dismissed.
+		if ui.Button(c, t("安装", "Install")).FontSize(10).Padding(2, 6).
+			TextColor(p.Amber).Clicked() {
+			a.openActiveLSPInstall()
+		}
+		return
+	}
+	if hint == "" {
+		return
+	}
+	ui.Text(c, hint).FontSize(10).TextColor(p.Amber).MaxWidth(320).MaxLines(1).Ellipsis("…")
+	if spec == nil && ui.Button(c, t("配置", "Configure")).FontSize(10).Padding(2, 6).Clicked() {
+		a.openLSPSettings()
+	}
+}
+
+// languageDisplayName turns a language id into the name people know.
+func languageDisplayName(id string) string {
+	switch id {
+	case "go":
+		return "Go"
+	case "typescript", "typescriptreact":
+		return "TypeScript"
+	case "javascript", "javascriptreact":
+		return "JavaScript"
+	case "python":
+		return "Python"
+	case "rust":
+		return "Rust"
+	case "c":
+		return "C"
+	case "cpp":
+		return "C++"
+	case "objective-c":
+		return "Objective-C"
+	case "objective-cpp":
+		return "Objective-C++"
+	}
+	return id
+}
+
+// readerTabStrip is the row of open files above the reader's header: a file
+// reads as a tab whether it is alone or one of many, wearing the same pill the
+// session tabs wear, over the page itself.
+func (a *App) readerTabStrip(c *ui.Context) {
+	ui.Row(c).Height(32).PaddingStart(8).PaddingEnd(10).AlignItems(ui.Center).Children(func() {
+		ui.ScrollHorizontal(c).Grow(1).Shrink(0).Scrollbars(false).Children(func() {
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 				for _, tab := range a.readerTabs {
 					a.readerTabChip(c, tab)
 				}
 			})
 		})
 	})
-	ui.Box(c).Height(1).Background(p.Separator)
 }
 
-// readerTabChip draws one open file: its name, a dot while it is dirty, and a
-// close cross. The active tab is the card's surface; the rest sit on the card.
+// readerTabChip draws one open file as a session tab: its type mark and name,
+// a dot while it is dirty, and a close cross on the tab in use and the one
+// under the pointer.
 func (a *App) readerTabChip(c *ui.Context, tab *readerTab) {
 	p := a.palette
 	active := a.readerActive == tab
-	chip := ui.Row(c).Height(26).Padding(2, 6).Gap(4).Radius(6).MinWidth(80).MaxWidth(190).AlignItems(ui.Center)
-	if active {
-		chip.Background(p.Surface)
-	} else if chip.Hovered() {
+	name := filepath.Base(tab.path)
+	chip := ui.Row(c).Height(26).Padding(0, 10).Gap(6).Radius(itemRadius).MinWidth(96).MaxWidth(tabMaxWidth).AlignItems(ui.Center)
+	if a.readerTabReveal == tab {
+		// Keep the file just chosen on screen: the strip scrolls to show it.
+		chip.ScrollIntoView()
+		a.readerTabReveal = nil
+	}
+	switch {
+	case active:
+		chip.Background(p.Hover)
+	case chip.Hovered():
 		chip.Background(p.Hover)
 	}
 	closed := false
 	chip.Children(func() {
+		ui.Icon(c, FileIcon(tab.path, false, false, p.Dark)).Size(12, 12)
 		ink := p.Muted
 		if active {
 			ink = p.Ink
 		}
-		ui.Text(c, filepath.Base(tab.path)).FontSize(11).TextColor(ink).Grow(1).MaxLines(1).Ellipsis("…")
+		ui.Text(c, name).FontSize(12).TextColor(ink).Grow(1).SingleLine().Ellipsis("…").Tooltip(name)
 		if tab.external {
 			ui.Text(c, t("只读", "RO")).FontSize(9).TextColor(p.Faint)
 		}
 		if a.readerTabDirty(tab) {
 			ui.Box(c).Size(6, 6).Radius(3).Background(p.Amber)
 		}
-		closeBox := ui.Row(c).Size(16, 16).Radius(4).AlignItems(ui.Center).Justify(ui.Center)
-		if closeBox.Hovered() {
-			closeBox.Background(p.Hover)
-		}
-		closeBox.Children(func() {
-			ui.Text(c, "×").FontSize(12).TextColor(p.Faint)
-		})
-		if closeBox.Clicked() {
-			closed = true
+		if active || chip.Hovered() {
+			close := ui.Row(c).Width(16).Height(16).Radius(4).Shrink(0).Label(t("关闭文件", "Close file"))
+			if close.Hovered() {
+				close.Background(p.Hover)
+			}
+			close.Children(func() {
+				ui.Box(c).Width(16).Height(16).Center().Children(func() {
+					if svg := Chrome("x"); svg != nil {
+						ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
+					}
+				})
+			})
+			if close.Clicked() {
+				closed = true
+			}
+		} else {
+			// Same as the session tabs: the cross keeps its room while hidden,
+			// so hovering never widens a tab under the pointer.
+			ui.Box(c).Width(16).Height(16).Shrink(0)
 		}
 	})
 	if closed {
@@ -533,6 +822,7 @@ func (a *App) cardEditorTheme() *editor.Theme {
 	ground := a.terminalGround()
 	theme := editor.DefaultTheme(a.palette.Theme())
 	theme.Background = ground
+	theme.Link = a.palette.Brand
 	theme.ActiveLine = ground
 	if theme.Cursor == ground {
 		// A theme whose caret is the ground would hide it on a card.

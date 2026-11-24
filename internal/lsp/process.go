@@ -3,6 +3,7 @@ package lsp
 import (
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 )
 
@@ -11,6 +12,12 @@ import (
 func Start(command string, args []string, dir string) (*Client, error) {
 	cmd := exec.Command(command, args...)
 	cmd.Dir = dir
+	if os.Getenv("GOTOOLCHAIN") == "" {
+		// A go.mod that asks for a newer Go than the one on PATH is unreadable
+		// to `go list` unless the toolchain may switch, and gopls asks it for
+		// the package metadata every definition and hover needs.
+		cmd.Env = append(os.Environ(), "GOTOOLCHAIN=auto")
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("lsp: %s stdin: %w", command, err)

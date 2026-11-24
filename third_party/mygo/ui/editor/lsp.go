@@ -63,6 +63,13 @@ type HoverRequest struct {
 	Version uint64
 }
 
+// SignatureRequest asks for the signature help at Offset: the call the
+// caret is in, as a language server shows its parameters while typing.
+type SignatureRequest struct {
+	Offset  int
+	Version uint64
+}
+
 // Diagnostic is a problem with a range of the text, Start to End,
 // which shows underlined, in the hover and the scroll bar.
 type Diagnostic struct {
@@ -87,6 +94,17 @@ const (
 type Inlay struct {
 	Offset int
 	Text   string
+}
+
+// signature is the parameter hint the editor shows while the caret is
+// in a call.
+type signature struct {
+	shown bool
+	text  string
+}
+
+func (s *signature) close() {
+	s.shown, s.text = false, ""
 }
 
 // completions is the list of completions the editor shows.

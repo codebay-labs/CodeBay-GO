@@ -103,6 +103,53 @@ type Hover struct {
 	Range    *Range          `json:"range,omitempty"`
 }
 
+// SignatureHelp is a server's answer for the call the caret is in: its
+// signatures, which one applies, and which parameter is being typed.
+type SignatureHelp struct {
+	Signatures      []SignatureInformation `json:"signatures"`
+	ActiveSignature int                    `json:"activeSignature,omitempty"`
+	ActiveParameter *int                   `json:"activeParameter,omitempty"`
+}
+
+// SignatureInformation is one signature a server offers.
+type SignatureInformation struct {
+	Label           string                 `json:"label"`
+	Documentation   json.RawMessage        `json:"documentation,omitempty"`
+	Parameters      []ParameterInformation `json:"parameters,omitempty"`
+	ActiveParameter *int                   `json:"activeParameter,omitempty"`
+}
+
+// ParameterInformation is one parameter of a signature. Its label is either
+// a string or the [start, end] offsets of it in the signature's label.
+type ParameterInformation struct {
+	Label         json.RawMessage `json:"label"`
+	Documentation json.RawMessage `json:"documentation,omitempty"`
+}
+
+// Signature is the parameter hint the editor shows: the signature, the
+// parameter being typed, and the signature's documentation.
+type Signature struct {
+	Label         string
+	Parameter     string
+	Documentation string
+}
+
+// WorkspaceEdit is the edits a rename applies, by document URI or grouped
+// in documentChanges. File operations are skipped by the caller.
+type WorkspaceEdit struct {
+	Changes         map[string][]TextEdit `json:"changes,omitempty"`
+	DocumentChanges []TextDocumentEdit    `json:"documentChanges,omitempty"`
+}
+
+// TextDocumentEdit is one document's edits in a WorkspaceEdit.
+type TextDocumentEdit struct {
+	TextDocument struct {
+		URI     string `json:"uri"`
+		Version *int   `json:"version,omitempty"`
+	} `json:"textDocument"`
+	Edits []TextEdit `json:"edits"`
+}
+
 // Diagnostic is one problem a server reports.
 type Diagnostic struct {
 	Range    Range           `json:"range"`
@@ -168,6 +215,9 @@ type ServerCapabilities struct {
 	HoverProvider              json.RawMessage `json:"hoverProvider,omitempty"`
 	DefinitionProvider         json.RawMessage `json:"definitionProvider,omitempty"`
 	DocumentFormattingProvider json.RawMessage `json:"documentFormattingProvider,omitempty"`
+	SignatureHelpProvider      json.RawMessage `json:"signatureHelpProvider,omitempty"`
+	ReferencesProvider         json.RawMessage `json:"referencesProvider,omitempty"`
+	RenameProvider             json.RawMessage `json:"renameProvider,omitempty"`
 }
 
 // wireMessage is one JSON-RPC message in either direction.

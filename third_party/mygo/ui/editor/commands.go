@@ -168,6 +168,8 @@ func (ed *editor) run(cmd Command) bool {
 			ed.complete.close()
 		case ed.hover.open():
 			ed.hover.close()
+		case ed.signature.shown:
+			ed.signature.close()
 		case ed.goTo.open:
 			ed.goTo.close(ed)
 		case ed.find.open:
@@ -364,6 +366,12 @@ func (ed *editor) run(cmd Command) bool {
 	case ShowHover:
 		ed.hover.byPointer = false
 		return ed.requestHover(ed.primary().head)
+	case ShowParameterInfo:
+		if ed.o.onSignature != nil {
+			ed.o.onSignature(SignatureRequest{Offset: ed.primary().head, Version: ed.view.version})
+			return true
+		}
+		return false
 	case NextHunk, PreviousHunk:
 		return ed.gotoHunk(direction(cmd == PreviousHunk))
 	case RevertHunk:

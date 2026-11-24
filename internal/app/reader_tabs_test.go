@@ -7,11 +7,14 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/codebay-labs/codebay-go/internal/files"
+	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/lsp"
+	"github.com/codebay-labs/codebay-go/internal/projects"
 )
 
 // TestReaderTabsKeepTheirEdits proves switching tabs restores each editor,
@@ -55,7 +58,7 @@ func TestLSPInstallPromptOncePerServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := &lsp.ServerSpec{ID: "prompt-test", InstallCommand: []string{exe}}
+	spec := &lsp.ServerSpec{ID: "prompt-test", Install: "install it", InstallCommand: []string{exe}}
 	tab := &readerTab{}
 	a := &App{readerActive: tab}
 
@@ -71,9 +74,25 @@ func TestLSPInstallPromptOncePerServer(t *testing.T) {
 
 	active := &readerTab{}
 	a.readerActive = active
-	a.maybePromptLSPInstall(tab, &lsp.ServerSpec{ID: "inactive", InstallCommand: []string{exe}})
+	a.maybePromptLSPInstall(tab, &lsp.ServerSpec{ID: "inactive", Install: "install it", InstallCommand: []string{exe}})
 	if a.lspInstallOpen {
 		t.Fatal("a background tab opened the install prompt")
+	}
+}
+
+// TestLSPInstallPromptWithoutCommand proves a server that only documents a
+// manual install still tells the user once, instead of failing silently.
+func TestLSPInstallPromptWithoutCommand(t *testing.T) {
+	spec := &lsp.ServerSpec{ID: "manual-only", Install: "install it by hand"}
+	tab := &readerTab{}
+	a := &App{readerActive: tab}
+
+	a.maybePromptLSPInstall(tab, spec)
+	if !a.lspInstallOpen || a.lspInstallSpec != spec {
+		t.Fatalf("the manual-only prompt did not open")
+	}
+	if len(a.lspInstallCommand) != 0 {
+		t.Fatalf("argv = %v, want none for a manual install", a.lspInstallCommand)
 	}
 }
 
@@ -100,6 +119,76 @@ func TestReaderTabsKeepTheirEdits(t *testing.T) {
 	}
 	if got := a.reader.Buffer.String(); got != "package a // edited" {
 		t.Fatalf("returning to a tab lost its text: %q", got)
+	}
+}
+
+// TestCloseFrontTabClosesWhatIsInFront proves ⌘W closes the file or the patch
+// the window is showing, never the session tab hidden behind the reader.
+func TestCloseFrontTabClosesWhatIsInFront(t *testing.T) {
+	first := &readerTab{path: "a.txt", loaded: true}
+	second := &readerTab{path: "b.txt", loaded: true}
+	a := &App{readerTabs: []*readerTab{first, second}, activeTab: "session"}
+
+	a.activateReaderTab(first)
+	a.closeFrontTab()
+	if len(a.readerTabs) != 1 || a.readerTabs[0] != second || a.readerActive != second {
+		t.Fatalf("after ⌘W: tabs=%d active=%v", len(a.readerTabs), a.readerActive)
+	}
+	if a.previewPath != "b.txt" {
+		t.Fatalf("previewPath = %q", a.previewPath)
+	}
+
+	a.closeFrontTab()
+	if len(a.readerTabs) != 0 || a.readerActive != nil || a.previewPath != "" {
+		t.Fatalf("last file left tabs=%d active=%v path=%q", len(a.readerTabs), a.readerActive, a.previewPath)
+	}
+	if !a.readingActive() || !a.readerEmpty {
+		t.Fatal("closing the last file left the reading column instead of a blank page")
+	}
+	if a.activeTab != "session" {
+		t.Fatal("⌘W closed the session tab behind the reader")
+	}
+
+	// The blank page stays; there is nothing left for the chord to close.
+	a.closeFrontTab()
+	if !a.readingActive() || a.activeTab != "session" {
+		t.Fatal("⌘W left the blank page")
+	}
+
+	// A patch has no file tabs; ⌘W leaves the patch instead of the session.
+	a.readerEmpty = false
+	a.diffErr = "boom"
+	a.closeFrontTab()
+	if a.readingActive() {
+		t.Fatal("⌘W did not close the patch")
+	}
+	if a.activeTab != "session" {
+		t.Fatal("⌘W closed the session tab behind the patch")
+	}
+
+	// Opening a file from the blank page fills it again.
+	third := &readerTab{path: "c.txt", loaded: true}
+	a.readerTabs = append(a.readerTabs, third)
+	a.activateReaderTab(third)
+	if a.readerEmpty || a.previewPath != "c.txt" {
+		t.Fatalf("opening a file left the blank page: empty=%v path=%q", a.readerEmpty, a.previewPath)
+	}
+}
+
+// TestActivateReaderTabAsksForItsChip proves a file chosen in the strip is
+// scrolled into view: a strip of many files keeps the one in use on screen.
+func TestActivateReaderTabAsksForItsChip(t *testing.T) {
+	first := &readerTab{path: "a.txt", loaded: true}
+	second := &readerTab{path: "b.txt", loaded: true}
+	a := &App{readerTabs: []*readerTab{first, second}}
+
+	a.activateReaderTab(second)
+	if a.readerTabReveal != second {
+		t.Fatal("the chosen tab was not scrolled into view")
+	}
+	a.activateReaderTab(first)
+	if a.readerTabReveal != first {
+		t.Fatal("the tab chosen after it was not scrolled into view")
 	}
 }
 
@@ -169,5 +258,143 @@ func TestDiagnosticsFollowTheirVersion(t *testing.T) {
 	})
 	if len(state.Diagnostics()) != 1 {
 		t.Fatal("a publish for an older document version was applied")
+	}
+}
+
+// TestReaderCrumbsSplitThePath proves the footer shows the file where it sits:
+// the project's name, its folders with the folder each browses, and the file,
+// while a file outside the project only reads.
+func TestReaderCrumbsSplitThePath(t *testing.T) {
+	a := &App{
+		projectList:   []projects.Project{{ID: "p", Name: "CodeBay", Path: "/tmp/work"}},
+		activeProject: "p",
+	}
+	tab := &readerTab{projectID: "p", path: "internal/app/preview.go"}
+	crumbs := a.readerCrumbs(tab)
+	want := []readerCrumb{
+		{name: "CodeBay", dir: "/tmp/work"},
+		{name: "internal", dir: filepath.Join("/tmp/work", "internal")},
+		{name: "app", dir: filepath.Join("/tmp/work", "internal", "app")},
+		{name: "preview.go"},
+	}
+	if len(crumbs) != len(want) {
+		t.Fatalf("crumbs = %+v, want %+v", crumbs, want)
+	}
+	for i := range want {
+		if crumbs[i] != want[i] {
+			t.Fatalf("crumb %d = %+v, want %+v", i, crumbs[i], want[i])
+		}
+	}
+
+	// A deep path folds its middle, as IntelliJ's breadcrumb does.
+	deep := &readerTab{projectID: "p", path: "a/b/c/d/e/f.go"}
+	names := make([]string, 0, readerCrumbLimit)
+	for _, crumb := range a.readerCrumbs(deep) {
+		names = append(names, crumb.name)
+	}
+	if got := strings.Join(names, "/"); got != "CodeBay/a/…/d/e/f.go" {
+		t.Fatalf("folded crumbs = %q", got)
+	}
+
+	// A file outside the open project shows its path but opens nothing.
+	a.activeProject = "other"
+	for _, crumb := range a.readerCrumbs(tab) {
+		if crumb.dir != "" {
+			t.Fatalf("an external crumb opens the palette: %+v", crumb)
+		}
+	}
+}
+
+// TestFolderPanelListsFoldersThenFiles proves a footer folder opens a card of
+// its own contents, folders first, and that the card keeps its parent inside
+// the project.
+func TestFolderPanelListsFoldersThenFiles(t *testing.T) {
+	root := t.TempDir()
+	inner := filepath.Join(root, "internal")
+	if err := os.MkdirAll(filepath.Join(inner, "app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"internal/app/preview.go": "package app\n",
+		"internal/zebra.go":       "package internal\n",
+		"README.md":               "# notes\n",
+	} {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &App{}
+	a.openFolderPanel(inner, root)
+	if !a.folderOpen || a.folderDir != inner {
+		t.Fatalf("folder card = open:%v dir:%q", a.folderOpen, a.folderDir)
+	}
+	if len(a.folderEntries) != 2 || !a.folderEntries[0].dir ||
+		a.folderEntries[0].name != "app" || a.folderEntries[1].name != "zebra.go" {
+		t.Fatalf("entries = %+v", a.folderEntries)
+	}
+	// The parent row goes up, but the card cannot leave the project root.
+	a.folderDir = root
+	if folderWithin(root, filepath.Dir(root)) {
+		t.Fatal("the project root reported a parent inside itself")
+	}
+	a.closeFolderPanel()
+	if a.folderOpen || a.folderEntries != nil {
+		t.Fatal("the folder card stayed open")
+	}
+}
+
+// TestBlameReadsTheLineUnderThePointer proves the annotate view finds the line
+// of a hover and describes its commit, and that an untracked line has no diff.
+func TestBlameReadsTheLineUnderThePointer(t *testing.T) {
+	state := &editor.State{Buffer: editor.NewBuffer("one\ntwo\nthree\n")}
+	text := state.Buffer.String()
+	tab := &readerTab{projectID: "p", path: "a.go", state: state}
+	when := time.Date(2024, 12, 10, 9, 30, 0, 0, time.UTC)
+	a := &App{
+		projectList: []projects.Project{{ID: "p", Name: "CodeBay", Path: "/tmp/work"}},
+		blame: &blameState{tab: tab, rel: "a.go", byLine: map[int]gitread.BlameLine{
+			2: {Line: 2, Hash: "0123456789abcdef0123456789abcdef01234567",
+				Author: "guoxiaozhi", Time: when, Summary: "change the second line"},
+		}},
+	}
+	offset := strings.Index(text, "two") + 1
+	if !a.blameHover(tab, state, editor.HoverRequest{Offset: offset}) {
+		t.Fatal("a hover on an annotated line did not take the hover")
+	}
+	if !strings.Contains(blameMarkdown(a.blame.byLine[2]), "change the second line") {
+		t.Fatalf("hover text = %q", blameMarkdown(a.blame.byLine[2]))
+	}
+	if uncommittedBlame(a.blame.byLine[2].Hash) {
+		t.Fatal("a committed line was read as uncommitted")
+	}
+	if !uncommittedBlame(strings.Repeat("0", 40)) {
+		t.Fatal("an all-zero hash was not read as uncommitted")
+	}
+	if a.blameHover(tab, state, editor.HoverRequest{Offset: strings.Index(text, "one") + 1}) {
+		t.Fatal("a hover on a line with no entry took the hover")
+	}
+}
+
+// TestReaderFindStateOnlyForTheEditor proves Cmd+F in the reader reaches the
+// file's editor, and is not taken from a page or an image.
+func TestReaderFindStateOnlyForTheEditor(t *testing.T) {
+	tab := &readerTab{path: "a.go", state: &editor.State{}}
+	a := &App{previewPath: "a.go", readerActive: tab}
+	if a.readerFindState() != tab.state {
+		t.Fatal("Cmd+F in a code file did not reach its editor")
+	}
+	a.previewMarkdownPreview = true
+	a.previewPath = "README.md"
+	a.readerActive.path = "README.md"
+	if a.readerFindState() != nil {
+		t.Fatal("Cmd+F was taken from a rendered page")
+	}
+	a.previewMarkdownPreview = false
+	a.previewPath = "blob.bin"
+	a.readerActive.path = "blob.bin"
+	a.preview.Binary = true
+	if a.readerFindState() != nil {
+		t.Fatal("Cmd+F was taken from a binary file")
 	}
 }

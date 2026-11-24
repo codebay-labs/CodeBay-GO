@@ -3,6 +3,7 @@ package lsp
 import (
 	"encoding/json"
 	"strings"
+	"unicode/utf16"
 )
 
 // ParseCompletions reads either a CompletionList or a bare array of items.
@@ -117,14 +118,39 @@ func matchingBrace(text string, open int) int {
 // strings keep their code's language as a fence so a later Markdown hover
 // still reads; the editor shows it plainly.
 func ParseHover(raw json.RawMessage) string {
+	return hoverText(ParseHoverMarkdown(raw))
+}
+
+// ParseHoverMarkdown is the hover's Markdown as the server wrote it, fences
+// kept: a view that renders Markdown wants the source, not its plain text.
+func ParseHoverMarkdown(raw json.RawMessage) string {
 	if len(raw) == 0 || string(raw) == "null" {
 		return ""
 	}
+	// Callers pass either the hover itself or the contents it carries, as a
+	// decoded Hover already holds them apart.
 	var hover Hover
-	if err := json.Unmarshal(raw, &hover); err != nil {
-		return ""
+	if err := json.Unmarshal(raw, &hover); err == nil && len(hover.Contents) > 0 {
+		return strings.TrimSpace(markupText(hover.Contents))
 	}
-	return markupText(hover.Contents)
+	return strings.TrimSpace(markupText(raw))
+}
+
+// hoverText is the contents as the editor shows them plainly: fences and
+// rules are Markdown machinery its tooltip does not draw.
+func hoverText(text string) string {
+	var out []string
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") || trimmed == "---" || trimmed == "***" {
+			continue
+		}
+		if trimmed == "" && len(out) > 0 && out[len(out)-1] == "" {
+			continue
+		}
+		out = append(out, line)
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
 }
 
 // markupText reads a MarkupContent, a MarkedString, an array of either, or a
@@ -185,6 +211,69 @@ func ParseDefinition(raw json.RawMessage) []Location {
 		}
 	}
 	return out
+}
+
+// ParseSignature reads a signature help answer into the one signature the
+// caret is in and the parameter being typed.
+func ParseSignature(raw json.RawMessage) Signature {
+	if len(raw) == 0 || string(raw) == "null" {
+		return Signature{}
+	}
+	var help SignatureHelp
+	if err := json.Unmarshal(raw, &help); err != nil || len(help.Signatures) == 0 {
+		return Signature{}
+	}
+	idx := help.ActiveSignature
+	if idx < 0 || idx >= len(help.Signatures) {
+		idx = 0
+	}
+	info := help.Signatures[idx]
+	out := Signature{Label: info.Label, Documentation: markupText(info.Documentation)}
+	param := -1
+	if info.ActiveParameter != nil {
+		param = *info.ActiveParameter
+	} else if help.ActiveParameter != nil {
+		param = *help.ActiveParameter
+	}
+	if param >= 0 && param < len(info.Parameters) {
+		out.Parameter = signatureParameterLabel(info.Parameters[param].Label, info.Label)
+	}
+	return out
+}
+
+// signatureParameterLabel reads a parameter's label: a string, or the
+// UTF-16 offsets of it in the signature's label.
+func signatureParameterLabel(raw json.RawMessage, signature string) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err == nil {
+		return text
+	}
+	var span []int
+	if err := json.Unmarshal(raw, &span); err != nil || len(span) != 2 {
+		return ""
+	}
+	units := utf16.Encode([]rune(signature))
+	start, end := span[0], span[1]
+	if start < 0 || end < start || start > len(units) {
+		return ""
+	}
+	end = min(end, len(units))
+	return string(utf16.Decode(units[start:end]))
+}
+
+// ParseWorkspaceEdit reads a rename's edits.
+func ParseWorkspaceEdit(raw json.RawMessage) WorkspaceEdit {
+	if len(raw) == 0 || string(raw) == "null" {
+		return WorkspaceEdit{}
+	}
+	var edit WorkspaceEdit
+	if err := json.Unmarshal(raw, &edit); err != nil {
+		return WorkspaceEdit{}
+	}
+	return edit
 }
 
 // ParseFormatting reads the edits of a formatting answer.

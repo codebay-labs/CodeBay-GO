@@ -189,7 +189,7 @@ func (a *App) menuBar() []*mygo.MenuItem {
 			}
 		},
 		addProject: a.pickProject,
-		closeTab:   func() { a.closeTab(a.activeTab) },
+		closeTab:   a.closeFrontTab,
 		closeWindow: func() {
 			if a.win != nil {
 				a.win.Close()

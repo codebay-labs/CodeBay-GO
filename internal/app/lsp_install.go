@@ -22,7 +22,7 @@ func (a *App) maybePromptLSPInstall(tab *readerTab, spec *lsp.ServerSpec) {
 	if tab == nil || spec == nil || tab != a.readerActive || a.lspInstallBusy || a.lspInstallOpen {
 		return
 	}
-	if _, ok := lsp.InstallPlan(spec); !ok {
+	if lsp.InstallHint(spec) == "" {
 		return
 	}
 	if a.lspInstallPrompted == nil {
@@ -38,16 +38,15 @@ func (a *App) maybePromptLSPInstall(tab *readerTab, spec *lsp.ServerSpec) {
 // openLSPInstall prepares the dialog for a tab whose server is missing. It
 // does not start anything: the user still has to agree.
 func (a *App) openLSPInstall(tab *readerTab, spec *lsp.ServerSpec) {
-	if tab == nil || spec == nil || a.lspInstallBusy {
-		return
-	}
-	argv, ok := lsp.InstallPlan(spec)
-	if !ok {
+	if spec == nil || a.lspInstallBusy || lsp.InstallHint(spec) == "" {
 		return
 	}
 	a.lspInstallSpec = spec
 	a.lspInstallTab = tab
-	a.lspInstallCommand = argv
+	a.lspInstallCommand = nil
+	if argv, ok := lsp.InstallPlan(spec); ok {
+		a.lspInstallCommand = argv
+	}
 	a.lspInstallOpen = true
 	a.lspInstallStatus = ""
 	a.lspInstallFailed = false
@@ -67,7 +66,7 @@ func (a *App) lspInstallSpecFor(tab *readerTab) *lsp.ServerSpec {
 	if spec == nil {
 		return nil
 	}
-	if _, ok := lsp.InstallPlan(spec); !ok {
+	if lsp.InstallHint(spec) == "" {
 		return nil
 	}
 	return spec
@@ -109,7 +108,9 @@ func (a *App) finishLSPInstall(tab *readerTab, spec *lsp.ServerSpec, err error) 
 	if err != nil {
 		a.lspInstallFailed = true
 		a.lspInstallStatus = t("安装失败：", "Install failed: ") + err.Error()
-		a.lspInstallOpen = true
+		// A reader install keeps its dialog open; one started from Settings
+		// reports inline on its row instead.
+		a.lspInstallOpen = tab != nil
 		if tab != nil && a.readerTabOpen(tab) {
 			tab.lspHint = a.lspInstallStatus
 			tab.lspMissing = true
@@ -127,7 +128,11 @@ func (a *App) finishLSPInstall(tab *readerTab, spec *lsp.ServerSpec, err error) 
 		a.lspInstallTab = nil
 		a.lspInstallStatus = ""
 		a.lspInstallFailed = false
-		a.status = t("安装完成，重新打开文件即可使用。", "Installed. Reopen the file to use it.")
+		a.status = t("语言服务已安装。", "Language server installed.")
+		a.retryReaderLSP()
+		if a.settingsShown && a.settingsWin != nil {
+			a.settingsWin.Invalidate()
+		}
 		return
 	}
 	if _, ok := lsp.Find(spec); !ok {
@@ -159,6 +164,22 @@ func (a *App) finishLSPInstall(tab *readerTab, spec *lsp.ServerSpec, err error) 
 func (a *App) OpenLSPInstallForRender() {
 	a.lspInstallSpec = &lsp.ServerSpec{ID: "gopls", Name: "gopls"}
 	a.lspInstallCommand = []string{"go", "install", "golang.org/x/tools/gopls@latest"}
+	a.lspInstallOpen = true
+	a.lspInstallBusy = false
+	a.lspInstallStatus = ""
+	a.lspInstallFailed = false
+}
+
+// OpenLSPManualInstallForRender shows the hint-only dialog in the renderer:
+// Dart ships no single package-manager command, so it is the manual case.
+func (a *App) OpenLSPManualInstallForRender() {
+	spec := lsp.SpecForPath("main.dart")
+	if spec == nil {
+		return
+	}
+	a.lspInstallSpec = spec
+	a.lspInstallTab = nil
+	a.lspInstallCommand = nil
 	a.lspInstallOpen = true
 	a.lspInstallBusy = false
 	a.lspInstallStatus = ""
@@ -205,6 +226,12 @@ func (a *App) lspInstallDialog(c *ui.Context) {
 				}
 				ui.Text(c, a.lspInstallStatus).FontSize(11).TextColor(color).MaxLines(4)
 			}
+			if len(a.lspInstallCommand) == 0 && spec != nil {
+				// No unattended installer: the dialog explains the manual step
+				// and the button below copies it out.
+				ui.Text(c, t("安装方法：", "Install with: ")+lsp.InstallHint(spec)).
+					FontSize(11).TextColor(p.Muted).MaxLines(3)
+			}
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 				if a.lspInstallBusy {
 					ui.Text(c, t("安装期间请保持网络连接。", "Keep the network connected while it installs.")).
@@ -213,6 +240,14 @@ func (a *App) lspInstallDialog(c *ui.Context) {
 				}
 				if ui.Button(c, t("稍后", "Later")).Clicked() {
 					a.lspInstallOpen = false
+				}
+				if len(a.lspInstallCommand) == 0 {
+					if ui.PrimaryButton(c, t("复制安装方法", "Copy Instructions")).Clicked() {
+						c.WriteClipboard(lsp.InstallHint(spec))
+						a.status = t("安装方法已复制。", "The install instructions are on the clipboard.")
+						a.lspInstallOpen = false
+					}
+					return
 				}
 				label := t("安装", "Install")
 				if a.lspInstallFailed {

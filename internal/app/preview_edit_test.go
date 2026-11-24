@@ -1,12 +1,60 @@
 package app
 
 import (
+	"runtime"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
+
+// TestIdeaEditorBindings keeps the editor's chords on IDEA's defaults: the
+// app's bindings must win over the editor's own, or Cmd+D would select the next
+// occurrence instead of duplicating the line.
+func TestIdeaEditorBindings(t *testing.T) {
+	bindings := ideaEditorBindings()
+	find := func(mods ui.Modifiers, key ui.Key) (editor.Command, bool) {
+		for _, binding := range bindings {
+			if binding.Mods == mods && binding.Key == key && binding.ThenKey == 0 {
+				return binding.Command, true
+			}
+		}
+		return editor.NoCommand, false
+	}
+	for _, want := range []struct {
+		mods ui.Modifiers
+		key  ui.Key
+		cmd  editor.Command
+	}{
+		{ui.Cmd, ui.KeyB, editor.GoToDefinition},
+		{ui.Cmd, ui.KeyD, editor.DuplicateSelection},
+		{ui.Cmd | ui.Shift, ui.KeyUp, editor.MoveLinesUp},
+		{ui.Cmd | ui.Shift, ui.KeyDown, editor.MoveLinesDown},
+		{0, ui.KeyF1, editor.ShowHover},
+		{ui.Cmd, ui.KeyS, editor.NoCommand},
+		{ui.Cmd, ui.KeyP, editor.ShowParameterInfo},
+	} {
+		got, ok := find(want.mods, want.key)
+		if !ok || got != want.cmd {
+			t.Errorf("binding for %v+%v = %v, want %v", want.mods, want.key, got, want.cmd)
+		}
+	}
+	deleteMods, deleteKey := ui.Ctrl, ui.KeyY
+	if runtime.GOOS == "darwin" {
+		deleteMods, deleteKey = ui.Cmd, ui.KeyBackspace
+	}
+	if got, ok := find(deleteMods, deleteKey); !ok || got != editor.DeleteLine {
+		t.Errorf("delete-line binding = %v, want DeleteLine", got)
+	}
+	if runtime.GOOS != "darwin" {
+		for _, key := range []ui.Key{ui.KeyLeft, ui.KeyRight} {
+			if got, ok := find(ui.Ctrl|ui.Alt, key); !ok || got != editor.NoCommand {
+				t.Errorf("navigation binding for Ctrl+Alt+%v = %v, want NoCommand", key, got)
+			}
+		}
+	}
+}
 
 // TestAutosaveWaitsForAPause keeps the reader from writing on every keystroke:
 // a change is saved once typing has stopped, not as it arrives.

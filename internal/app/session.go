@@ -355,13 +355,19 @@ func (s *Sessions) Close(id string) {
 	if tab == nil {
 		return
 	}
-	if tab.daemon != nil {
-		// The daemon is told before the connection goes: a close is not a
-		// detach, and the session must not outlive its tab.
-		tab.daemon.kill()
-		if daemon := s.daemonFor(); daemon != nil {
-			daemon.forget(tab.daemon.client)
-		}
+	if conn := tab.daemon; conn != nil {
+		// Ending a session is the daemon's work, and it answers when it gets to
+		// it: the tab goes now and the kill finishes in the background, so a
+		// busy daemon cannot freeze the window on a close.
+		daemon := s.daemonFor()
+		go func() {
+			conn.kill()
+			// The daemon is told before the connection goes: a close is not a
+			// detach, and the session must not outlive its tab.
+			if daemon != nil {
+				daemon.forget(conn.client)
+			}
+		}()
 	}
 	if tab.term != nil {
 		tab.term.Close()

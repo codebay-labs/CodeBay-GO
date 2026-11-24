@@ -296,8 +296,12 @@ func (ed *editor) tokenAt(off int) TokenKind {
 	return kindAt(l.toks, max(off-l.start-1, 0))
 }
 
-// afterTyping asks for completions as a word is typed.
+// afterTyping asks for completions as a word is typed, and for the
+// signature while the caret is in a call.
 func (ed *editor) afterTyping(t string) {
+	if ed.o.onSignature != nil && (ed.signature.shown || strings.ContainsAny(t, "(,")) {
+		ed.o.onSignature(SignatureRequest{Offset: ed.primary().head, Version: ed.view.version})
+	}
 	if ed.o.onCompletion == nil {
 		return
 	}

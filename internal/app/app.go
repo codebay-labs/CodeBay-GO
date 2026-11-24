@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -42,6 +43,11 @@ type App struct {
 	palette    Palette
 	appearance string
 	systemDark bool
+
+	// fimUnavailable records that the AI server answered a completions request
+	// with 404 -- the opencode gateway among them -- so continuation moves to
+	// the chat endpoint for the rest of the run, where requests run in parallel.
+	fimUnavailable atomic.Bool
 
 	settingsStore *settings.Store
 	projectsStore *projects.Store
@@ -192,6 +198,12 @@ type App struct {
 	// mirror the active one, which keeps the rest of the reader unaware of tabs.
 	readerTabs   []*readerTab
 	readerActive *readerTab
+	// readerTabReveal is the tab the strip must scroll into view, set when a
+	// file is chosen and cleared as the strip draws it.
+	readerTabReveal *readerTab
+	// readerEmpty keeps the reading column up with no file open: the blank
+	// page an editor leaves behind when its last tab closes.
+	readerEmpty bool
 	// lspSpaces are the language servers shared by every open file, keyed by
 	// server id and workspace root; lspHint is the reader header's last LSP
 	// message (a missing server, a failed start, ...).
@@ -208,7 +220,51 @@ type App struct {
 	lspInstallStatus   string
 	lspInstallFailed   bool
 	lspInstallPrompted map[string]bool
-	readerWrap         bool
+	// lspEdit is the custom server the editor page is changing; lspNew marks a
+	// row that is not saved yet.
+	lspEdit *lspServerSetting
+	lspNew  bool
+	// usagesOpen shows what the active file's server found for a name;
+	// renameOpen edits a name through its server.
+	usagesOpen  bool
+	usages      []readerUsage
+	usagesName  string
+	usagesIndex int
+	usagesError string
+	// usagesAnchor is where the usage popup opens from: the caret's line in the
+	// code it lists usages of, built with the reader every frame.
+	usagesAnchor ui.Element
+	// blame is the annotate view of the active file; gutterMenu is the small
+	// card a press on a line number opens, at gutterAnchor's line.
+	blame          *blameState
+	gutterMenuOpen bool
+	gutterMenuLine int
+	gutterMenuTab  *readerTab
+	gutterAnchor   ui.Element
+	// folderPanel browses one folder under the footer's breadcrumb.
+	folderOpen    bool
+	folderDir     string
+	folderRoot    string
+	folderAnchor  ui.Element
+	folderEntries []folderEntry
+	folderErr     string
+	// lspCardOpen is the language servers card, anchored under the footer chip
+	// the status bar builds every frame.
+	lspCardOpen   bool
+	lspCardAnchor ui.Element
+	renameOpen    bool
+	renameDraft   string
+	renameTab     *readerTab
+	renameState   *editor.State
+	renameOffset  int
+	renameBusy    bool
+	renameStatus  string
+	renameFailed  bool
+	// navBack and navForward are the places the reader jumped from and to,
+	// newest last, as IntelliJ's back and forward arrows.
+	navBack    []readerLocation
+	navForward []readerLocation
+	readerWrap bool
 	// readerWrapSetting is the soft-wrap choice last adopted from settings.json,
 	// and readerWrapSeeded says whether the reader has read it yet: the setting
 	// seeds the header toggle when the first file opens, and later changes to it
@@ -483,6 +539,7 @@ func (a *App) reload() {
 		if v, ok := doc.Values["appearance"].(string); ok {
 			a.appearance = v
 		}
+		a.applyCustomLSP()
 	}
 	a.palette = PaletteFor(a.appearance, false).onGround(a.terminalGround())
 	a.applyLanguage()
@@ -1305,6 +1362,33 @@ func (a *App) OpenFirstFileForRender() bool {
 	return false
 }
 
+// MarkReaderLinkForRender marks the first needle in the open file as a link, as
+// the pointer holding Cmd would, for the headless render harness.
+func (a *App) MarkReaderLinkForRender(needle string) bool {
+	tab := a.readerActive
+	if tab == nil || tab.state == nil || needle == "" {
+		return false
+	}
+	i := strings.Index(a.preview.Text, needle)
+	if i < 0 {
+		return false
+	}
+	tab.state.MarkLinkForRender(i, i+len(needle))
+	return true
+}
+
+// CloseReaderTabsForRender empties the reader's tabs, for the headless render
+// harness: a frame of open files leaves none for the frames after it.
+func (a *App) CloseReaderTabsForRender() { a.closeAllReaderTabs() }
+
+// CloseLastReaderTabForRender closes every file the way ⌘W does, so the
+// harness can show the blank page that stays after the last tab.
+func (a *App) CloseLastReaderTabForRender() {
+	for a.readerActive != nil {
+		a.closeReaderTab(a.readerActive)
+	}
+}
+
 // OpenShellForRender opens a shell tab, for the headless render harness.
 func (a *App) OpenShellForRender(dir string) { a.openShell(dir) }
 
@@ -1416,15 +1500,23 @@ func (a *App) View(c *ui.Context) {
 	if a.workbench != nil && c.Shortcut(ui.Cmd, ui.KeyR) {
 		a.refreshWorkbench()
 	}
+	if !a.platformReady && c.Shortcut(ui.Cmd, ui.KeyW) {
+		a.closeFrontTab()
+	}
 	// With the menu bar installed these chords belong to its items: answering
 	// them here too would toggle twice for one press.
 	if !a.platformReady && c.Shortcut(ui.Cmd, ui.KeyBackslash) {
 		a.toggleRail()
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyF) {
-		a.findOpen = !a.findOpen
-		if !a.findOpen {
-			a.closeFind(a.runs.Get(a.activeTab))
+		if state := a.readerFindState(); state != nil {
+			// While a file is open, Cmd+F searches it, as in any editor.
+			state.Run(editor.Find)
+		} else {
+			a.findOpen = !a.findOpen
+			if !a.findOpen {
+				a.closeFind(a.runs.Get(a.activeTab))
+			}
 		}
 	}
 	// The reader autosaves on a pause; ⌘S saves now, as an editor does.
@@ -1434,6 +1526,18 @@ func (a *App) View(c *ui.Context) {
 	// ⌥⌘L formats the file through its language server, as JetBrains does.
 	if a.previewPath != "" && c.Shortcut(ui.Cmd|ui.Alt, ui.KeyL) {
 		a.formatPreview()
+	}
+	if a.previewPath != "" && c.Shortcut(ui.Shift, ui.KeyF6) {
+		a.beginSymbolRename()
+	}
+	if a.previewPath != "" && c.Shortcut(ui.Alt, ui.KeyF7) {
+		a.findUsages()
+	}
+	if a.previewPath != "" && c.Shortcut(ui.Cmd|ui.Alt, ui.KeyLeft) {
+		a.navigateBack()
+	}
+	if a.previewPath != "" && c.Shortcut(ui.Cmd|ui.Alt, ui.KeyRight) {
+		a.navigateForward()
 	}
 	if a.findOpen && c.Shortcut(ui.Cmd, ui.KeyEscape) {
 		a.closeFind(a.runs.Get(a.activeTab))
@@ -1463,9 +1567,12 @@ func (a *App) View(c *ui.Context) {
 				})
 				ui.Box(c).Width(cardInset).Shrink(0)
 				a.card(ui.Column(c), a.terminalGround()).Grow(1).MinWidth(0).Children(func() {
-					if a.previewPath != "" {
+					switch {
+					case a.previewPath != "":
 						a.previewView(c)
-					} else {
+					case a.readerEmpty:
+						// The blank page: the card itself is all it shows.
+					default:
 						a.diffView(c)
 					}
 				})
@@ -1509,6 +1616,11 @@ func (a *App) View(c *ui.Context) {
 	a.settingsOverlay(c)
 	a.paletteOverlay(c)
 	a.lspInstallDialog(c)
+	a.usagesDialog(c)
+	a.renameSymbolDialog(c)
+	a.gutterMenu(c)
+	a.folderPanel(c)
+	a.lspServersPanel(c)
 	a.syncWindowTitle()
 
 	if a.err != "" {

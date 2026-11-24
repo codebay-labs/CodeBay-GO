@@ -252,6 +252,15 @@ func (a *App) CloseBranchesForRender() { a.dockSt().branchesOpen = false }
 // ShowDockFaceForRender selects a dock face, for the headless render harness.
 func (a *App) ShowDockFaceForRender(face int) { a.dockFace = face }
 
+// ExpandTreeFolderForRender opens a folder in the project tree, for the
+// headless renderer. dir is the project relative folder, slash separated.
+func (a *App) ExpandTreeFolderForRender(dir string) {
+	if a.openDirs == nil {
+		a.openDirs = map[string]bool{}
+	}
+	a.openDirs[dir] = true
+}
+
 // dockDialogs draws the forms the dock can ask for; Modal puts them above the
 // window whichever column built them.
 func (a *App) dockDialogs(c *ui.Context) {
@@ -680,15 +689,17 @@ func counts(change gitread.FileChange) string {
 	return fmt.Sprintf("+%d −%d", added, removed)
 }
 
-// readingActive reports whether the window is showing a file or a patch.
+// readingActive reports whether the window is showing the reading column: a
+// file, a patch, or the blank page left after its last tab closed.
 func (a *App) readingActive() bool {
-	return a.previewPath != "" || a.diff != nil || a.diffErr != "" || a.diffPending
+	return a.readerEmpty || a.previewPath != "" || a.diff != nil || a.diffErr != "" || a.diffPending
 }
 
 // closeReading leaves the reading layout for the session column, saving and
 // closing every file tab first.
 func (a *App) closeReading() {
 	a.closeAllReaderTabs()
+	a.readerEmpty = false
 	a.diffPending = false
 	a.diff = nil
 	a.diffErr = ""
@@ -696,8 +707,8 @@ func (a *App) closeReading() {
 	a.diffNotice = ""
 }
 
-// readerList is the reading layout's left pane: the files while a file is open,
-// what changed while a patch is.
+// readerList is the reading layout's left pane: the files while a file is open
+// (or the blank page stands), what changed while a patch is.
 func (a *App) readerList(c *ui.Context) {
 	p := a.palette
 	project, ok := a.project(a.activeProject)
@@ -705,8 +716,9 @@ func (a *App) readerList(c *ui.Context) {
 		return
 	}
 	data := a.panelsFor(project.ID)
+	files := a.readerEmpty || a.previewPath != ""
 	title, detail := t("项目文件", "Project Files"), ""
-	if a.previewPath != "" {
+	if files {
 		detail = fmt.Sprintf(t("%s · %d 个文件", "%s · %d files"), project.Name, len(data.files))
 	} else {
 		title = t("Git 变更", "Git Changes")
@@ -725,12 +737,12 @@ func (a *App) readerList(c *ui.Context) {
 		a.iconButton(c, "chevron-left", t("退出阅读", "Close reading"), func() { a.closeReading() })
 	})
 	ui.Box(c).Height(1).Background(p.Separator)
-	if a.previewPath != "" {
+	if files {
 		a.fileSearchRow(c)
 		ui.Box(c).Height(1).Background(p.Separator)
 	}
 	ui.Scroll(c).Grow(1).Gap(0).Padding(4, dockGutter).Children(func() {
-		if a.previewPath != "" {
+		if files {
 			a.fileRows(c, project, data)
 			return
 		}
@@ -780,43 +792,77 @@ func (a *App) fileSearchRow(c *ui.Context) {
 	ui.Box(c).Height(7)
 }
 
-// fileRows is the project's file list, shared by the dock's face and the reader:
-// folders fold, and the query keeps only the names that match.
+// fileRows is the project's file tree, shared by the dock's face and the
+// reader: folders fold to their own level, and the query keeps only the names
+// that match.
 func (a *App) fileRows(c *ui.Context, project projects.Project, data *panelData) {
 	p := a.palette
 	if data.loading {
 		ui.Text(c, t("读取中…", "Loading…")).FontSize(11).TextColor(p.Faint).Padding(6)
 		return
 	}
-	query := strings.TrimSpace(a.fileQuery)
 	listed := data.files
-	if query != "" {
+	if strings.TrimSpace(a.fileQuery) != "" {
 		listed = a.fileHits
 	}
-	inFolders := map[string][]string{}
-	var rootFiles []string
-	for _, path := range listed {
-		if dir := filepath.Dir(path); dir != "." {
-			top := strings.SplitN(filepath.ToSlash(dir), "/", 2)[0]
-			inFolders[top] = append(inFolders[top], path)
+	a.fileTreeRows(c, project, listed, "", 0)
+}
+
+// fileTreeRowIndent is how far one level of the file tree sits from the last.
+const fileTreeRowIndent = 12
+
+// fileTreeChevronRoom is the room a folder row spends on its chevron and gap,
+// so a file's icon starts under the folder icon above it instead of left of it.
+const fileTreeChevronRoom float32 = 16
+
+// fileTreeRows draws one level of the tree: its folders, then its files. Each
+// folder opens into the level below it, so a tree keeps the project's shape
+// instead of flattening a folder's whole subtree. prefix is the folder this
+// level belongs to, slash separated, empty at the project root.
+func (a *App) fileTreeRows(c *ui.Context, project projects.Project, paths []string, prefix string, depth int) {
+	p := a.palette
+	query := strings.TrimSpace(a.fileQuery)
+	type folder struct {
+		name  string
+		dir   string
+		paths []string
+	}
+	var folders []folder
+	index := map[string]int{}
+	var files []string
+	for _, path := range paths {
+		rel := path
+		if prefix != "" {
+			rel = strings.TrimPrefix(strings.TrimPrefix(path, prefix), "/")
+		}
+		name, _, nested := strings.Cut(rel, "/")
+		if !nested {
+			files = append(files, path)
 			continue
 		}
-		rootFiles = append(rootFiles, path)
+		dir := name
+		if prefix != "" {
+			dir = prefix + "/" + name
+		}
+		if at, ok := index[dir]; ok {
+			folders[at].paths = append(folders[at].paths, path)
+			continue
+		}
+		index[dir] = len(folders)
+		folders = append(folders, folder{name: name, dir: dir, paths: []string{path}})
 	}
-	dirs := make([]string, 0, len(inFolders))
-	for dir := range inFolders {
-		dirs = append(dirs, dir)
-	}
-	sort.Strings(dirs)
-	for _, dir := range dirs {
+	sort.Slice(folders, func(i, j int) bool { return folders[i].name < folders[j].name })
+	sort.Strings(files)
+	left := float32(6 + fileTreeRowIndent*depth)
+	for _, entry := range folders {
 		// Folders start folded, as the Swift file panel shows them; a search
 		// opens the folder that holds a hit.
-		opened := a.openDirs[dir]
+		opened := a.openDirs[entry.dir]
 		if query != "" {
 			opened = true
 		}
-		row := ui.Row(c).Key("d:"+dir).Height(dockRowHeight-4).Padding(0, 6).Gap(6).
-			Radius(rowRadius).AlignItems(ui.Center)
+		row := ui.Row(c).Key("d:" + entry.dir).Height(dockRowHeight - 4).
+			PaddingStart(left).PaddingEnd(6).Gap(6).Radius(rowRadius).AlignItems(ui.Center)
 		if row.Hovered() {
 			row.Background(p.Hover)
 		}
@@ -831,35 +877,29 @@ func (a *App) fileRows(c *ui.Context, project projects.Project, data *panelData)
 			if svg := Chrome("folder"); svg != nil {
 				ui.Icon(c, svg).Size(14, 14).TextColor(p.Muted)
 			}
-			ui.Text(c, dir).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
-			ui.Text(c, fmt.Sprintf("%d", len(inFolders[dir]))).FontSize(10).TextColor(p.Faint)
+			ui.Text(c, entry.name).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+			ui.Text(c, fmt.Sprintf("%d", len(entry.paths))).FontSize(10).TextColor(p.Faint)
 		})
 		if row.Clicked() {
 			if a.openDirs == nil {
 				a.openDirs = map[string]bool{}
 			}
-			a.openDirs[dir] = !opened
+			a.openDirs[entry.dir] = !opened
 		}
 		if opened {
-			for _, path := range inFolders[dir] {
-				a.fileRow(c, project, path, true)
-			}
+			a.fileTreeRows(c, project, entry.paths, entry.dir, depth+1)
 		}
 	}
-	for _, path := range rootFiles {
-		a.fileRow(c, project, path, false)
+	for _, path := range files {
+		a.fileRow(c, project, path, left)
 	}
 }
 
-// fileRow is one file: its icon, its name, and the folder it sits in when the
-// row is outside that folder.
-func (a *App) fileRow(c *ui.Context, project projects.Project, path string, nested bool) {
+// fileRow is one file: its icon and its name, indented to its folder.
+func (a *App) fileRow(c *ui.Context, project projects.Project, path string, left float32) {
 	p := a.palette
 	row := ui.Row(c).Key("f:"+path).Height(dockRowHeight-4).Padding(0, 6).Gap(6).
-		Radius(rowRadius).AlignItems(ui.Center)
-	if nested {
-		row.PaddingStart(18)
-	}
+		Radius(rowRadius).AlignItems(ui.Center).PaddingStart(left + fileTreeChevronRoom)
 	switch {
 	case path == a.previewPath:
 		row.Background(p.Selection)
@@ -874,11 +914,6 @@ func (a *App) fileRow(c *ui.Context, project projects.Project, path string, nest
 		if a.fileHitBody[path] {
 			if svg := Chrome("search"); svg != nil {
 				ui.Icon(c, svg).Size(9, 9).TextColor(p.Faint)
-			}
-		}
-		if !nested {
-			if dir := filepath.Dir(path); dir != "." {
-				ui.Text(c, dir).FontSize(10).TextColor(p.Faint).MaxWidth(96).Ellipsis("…")
 			}
 		}
 	})

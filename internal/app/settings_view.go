@@ -199,6 +199,7 @@ func (a *App) settingsLoadOnce() {
 		return
 	}
 	a.settingsValues = doc.Values
+	a.applyCustomLSP()
 }
 
 // settingsWrite patches settings.json and shows a refused write under the page.
@@ -211,6 +212,15 @@ func (a *App) settingsWrite(c *ui.Context, patch map[string]any, writeErr *strin
 		return
 	}
 	a.settingsValues = doc.Values
+	// The language servers are part of these values: a page that edits the
+	// list has to reach the resolver and the open files before the next frame.
+	if _, touched := patch["lsp"]; touched {
+		a.applyCustomLSP()
+		a.retryReaderLSP()
+	}
+	if _, touched := patch["editor"]; touched {
+		a.retryReaderLSP()
+	}
 	a.applyLanguage()
 	if appearance, ok := doc.Values["appearance"].(string); ok {
 		a.appearance = appearance
@@ -279,6 +289,8 @@ func settingsPageIcon(key string) string {
 		return "terminal"
 	case "editor":
 		return "pencil"
+	case "lsp":
+		return "stack"
 	case "notifications":
 		return "bell"
 	case "ai":
@@ -332,6 +344,8 @@ func (a *App) settingsPageBody(c *ui.Context, writeErr *string) {
 		a.settingsTerminalPage(c, writeErr)
 	case "editor":
 		a.settingsEditorPage(c, writeErr)
+	case "lsp":
+		a.settingsLSPPage(c, writeErr)
 	case "floating":
 		a.settingsFloatingPage(c, writeErr)
 	case "notifications":
@@ -359,7 +373,7 @@ func (a *App) settingsRow(c *ui.Context, label, detail string, control func()) u
 	row := ui.Row(c).PaddingY(9).PaddingStart(14).PaddingEnd(14).MinHeight(36).Gap(12).AlignItems(ui.Center)
 	row.Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, label).FontSize(13).TextColor(p.Ink)
+			ui.Text(c, label).FontSize(13).TextColor(p.Ink).SingleLine().Ellipsis("…").Tooltip(label)
 			if detail != "" {
 				ui.Text(c, detail).FontSize(11).TextColor(p.Faint).MaxLines(1).Ellipsis("…")
 			}

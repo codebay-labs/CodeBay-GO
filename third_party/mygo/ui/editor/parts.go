@@ -407,49 +407,83 @@ func (k CompletionKind) Token() TokenKind {
 	return TokenText
 }
 
-// maxCompletionRows is how many completions the default list shows.
+// maxCompletionRows is how many completions the default list shows, and
+// maxDocumentationRows how many lines of the documentation of the one
+// chosen, shown beside the rows.
 const maxCompletionRows = 200
+
+const maxDocumentationRows = 9
 
 // DefaultCompletions builds the editor's own list of completions into
 // panel, as Zed's: each with its kind, label and detail, nine rows high,
-// and the documentation of the one chosen below them.
+// and the documentation of the one chosen beside them, in a column of its
+// own, so that neither takes the other's room.
 func DefaultCompletions(c *ui.Context, panel ui.Element, m *CompletionMenu) {
 	t := c.Theme()
 	ct := m.Theme()
 	font := m.Font()
 	lh := m.LineHeight()
+	row := lh + 2
 	panel.Background(t.Surface).Border(1, t.Border).Radius(t.Radius).Shadow(0, 4, 16, 0, ui.RGBA(0, 0, 0, 0.2)).
-		Padding(t.Space(1)).MaxHeight(lh*9 + t.Space(2)).MinWidth(t.Space(60)).MaxWidth(t.Space(150))
+		Padding(t.Space(1)).MaxHeight(row*9 + t.Space(4)).MaxWidth(t.Space(250))
 	items := m.Items()
 	panel.Children(func() {
-		ui.Scroll(c).Key("rows").MaxHeight(lh * 9).Children(func() {
-			for i, it := range items {
-				if i >= maxCompletionRows {
-					break
-				}
-				row := m.Item(i).Row().Justify(ui.Start).Gap(t.Space(2)).AlignItems(ui.Center).Padding(t.Space(0.5), t.Space(1.5)).
-					Radius(t.Radius - 2).Height(lh + 2)
-				if i == m.Selected() {
-					row.Background(t.Accent.Alpha(0.18))
-				}
-				row.Children(func() {
-					ui.Text(c, it.Kind.Icon()).Font("monospace").FontSize(font.Size - 1).TextColor(ct.TokenColor(it.Kind.Token())).Width(t.Space(3))
-					ui.Text(c, it.Label).Font(font.Family).FontSize(font.Size).TextColor(ct.Text).SingleLine().Shrink(1)
-					if it.Detail != "" {
-						ui.Text(c, it.Detail).FontSize(font.Size - 1).TextColor(t.TextMuted).SingleLine().Shrink(1).Grow(1).TextAlign(ui.End)
+		ui.Row(c).AlignItems(ui.Stretch).Gap(t.Space(2)).Children(func() {
+			ui.Scroll(c).Key("rows").MaxHeight(row * 9).MinWidth(t.Space(40)).MaxWidth(t.Space(150)).Shrink(1).Children(func() {
+				for i, it := range items {
+					if i >= maxCompletionRows {
+						break
 					}
+					row := m.Item(i).Row().Justify(ui.Start).Gap(t.Space(2)).AlignItems(ui.Center).Padding(t.Space(0.5), t.Space(1.5)).
+						Radius(t.Radius - 2).Height(lh + 2)
+					if i == m.Selected() {
+						row.Background(t.Accent.Alpha(0.18))
+					}
+					row.Children(func() {
+						ui.Text(c, it.Kind.Icon()).Font("monospace").FontSize(font.Size - 1).TextColor(ct.TokenColor(it.Kind.Token())).Width(t.Space(3))
+						ui.Text(c, it.Label).Font(font.Family).FontSize(font.Size).TextColor(ct.Text).SingleLine().Shrink(1)
+						if it.Detail != "" {
+							ui.Text(c, it.Detail).FontSize(font.Size - 1).TextColor(t.TextMuted).SingleLine().Shrink(1).Grow(1).TextAlign(ui.End)
+						}
+					})
+				}
+			})
+			if s := m.Selected(); s < len(items) && items[s].Documentation != "" {
+				ui.Box(c).Width(1).Background(t.Border)
+				ui.Box(c).Width(t.Space(90)).Children(func() {
+					ui.Text(c, items[s].Documentation).FontSize(t.FontSize-1).TextColor(t.TextMuted).MaxLines(maxDocumentationRows).Padding(t.Space(0.5), t.Space(2))
 				})
 			}
 		})
-		if s := m.Selected(); s < len(items) && items[s].Documentation != "" {
-			ui.Box(c).Height(1).Background(t.Border).Margin(t.Space(1), 0)
-			ui.Text(c, items[s].Documentation).FontSize(t.FontSize-1).TextColor(t.TextMuted).MaxWidth(t.Space(140)).Padding(t.Space(0.5), t.Space(1.5))
-		}
 	})
 }
 
-// buildCompletions places the list of completions below the word being
-// completed, above the window's content, and builds it.
+// buildSignature places the parameter hint above the call the caret is
+// in, above the window's content, and builds it.
+func (ed *editor) buildSignature(c *ui.Context, anchor ui.Element) {
+	s := &ed.signature
+	if !s.shown || s.text == "" {
+		return
+	}
+	ui.Overlay(c, func() {
+		panel := ui.Box(c).Key("code signature").AttachTo(anchor, ui.AnchorTopLeft, ui.AnchorBottomLeft).
+			Role(ui.RoleTooltip).KeepFocus().HandleInput(shield)
+		if panel.Shortcut(0, ui.KeyEscape) {
+			s.close()
+			ed.needsBuild = true
+		}
+		t := c.Theme()
+		ct := ed.theme
+		panel.Background(t.Surface).Border(1, t.Border).Radius(t.Radius).Shadow(0, 4, 16, 0, ui.RGBA(0, 0, 0, 0.2)).
+			Padding(t.Space(1.5)).MaxWidth(t.Space(120)).Children(func() {
+			ui.Text(c, s.text).Font(ed.view.font.Family).FontSize(ed.view.font.Size).TextColor(ct.Text)
+		})
+	})
+}
+
+// buildCompletions places the list of completions below the line being
+// completed, where it stays until the window's edge pushes it above, and
+// builds it.
 func (ed *editor) buildCompletions(c *ui.Context, anchor ui.Element) {
 	cc := &ed.complete
 	ui.Overlay(c, func() {
@@ -536,9 +570,12 @@ func (ed *editor) buildHover(c *ui.Context, anchor ui.Element) {
 	}
 	ui.Overlay(c, func() {
 		// The hover takes the keyboard as it is pressed, for its text to
-		// be selected and copied; Escape gives it back to the editor.
+		// be selected and copied; Escape gives it back to the editor. As
+		// a scroll container it is no taller than the room the window has
+		// for it, and a long hover scrolls instead of running off the
+		// window.
 		panel := ui.Box(c).Key("code hover").AttachTo(anchor, ui.AnchorTopLeft, ui.AnchorBottomLeft).
-			Role(ui.RoleTooltip).HandleInput(shield)
+			Role(ui.RoleTooltip).HandleInput(shield).ScrollY()
 		h.over, h.focused = panel.Hovered(), panel.FocusWithin()
 		if panel.Shortcut(0, ui.KeyEscape) {
 			ed.closeHover()

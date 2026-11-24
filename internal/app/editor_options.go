@@ -84,6 +84,9 @@ func (a *App) applyEditorOptions(state *editor.State) {
 	state.NoActiveLine = !settingsBool(a.settingsValues, true, "editor", "highlightActiveLine")
 	state.NoAutoClose = !settingsBool(a.settingsValues, true, "editor", "autoCloseBrackets")
 	state.NoIndentGuides = !settingsBool(a.settingsValues, true, "editor", "indentGuides")
+	// Language servers answer in Markdown; the card sets it as IDEA's
+	// Quick Documentation does.
+	state.RenderHover = a.ideaHover
 }
 
 // editorAutosave reports whether the reader saves its edits once typing stops;

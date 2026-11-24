@@ -92,6 +92,36 @@ func TestCodeEditorParts(t *testing.T) {
 	if !ct.tt.HasText("x is an int") {
 		t.Fatalf("hover not built: %q", ct.tt.Texts())
 	}
+
+	// A hover longer than the window is no taller than it, and scrolls.
+	lines := make([]string, 200)
+	for i := range lines {
+		lines[i] = "hover line " + strconv.Itoa(i)
+	}
+	long := strings.Join(lines, "\n")
+	ct = newEditorTest(t, "go", "|x := 1")
+	ct.st.ShowHover(0, 1, long, nil)
+	ct.tt.Frame()
+	r, ok := ct.tt.Find(long)
+	if !ok || r.Y < 0 || r.Y+r.H > 400 {
+		t.Fatalf("the long hover is at %v, outside its 400 tall window", r)
+	}
+	// The wheel scrolls it, rather than running it off the window.
+	before := ct.tt.Image()
+	ct.tt.Scroll(r.X+r.W/2, r.Y+r.H/2, 0, 500)
+	ct.tt.Frame()
+	after := ct.tt.Image()
+	diff := 0
+	for y := int(r.Y); y < int(r.Y+r.H); y++ {
+		for x := int(r.X) - 8; x < int(r.X+r.W)+8; x++ {
+			if before.RGBAAt(x, y) != after.RGBAAt(x, y) {
+				diff++
+			}
+		}
+	}
+	if diff < 500 {
+		t.Fatalf("the wheel changed %d pixels of the long hover", diff)
+	}
 }
 
 // TestCodeDiffParts builds the separators, the actions on changes and
@@ -170,6 +200,36 @@ func TestCodeDiffParts(t *testing.T) {
 	}
 	if len(commented) != 1 || commented[0] != (DiffLineRange{Side: DiffOld, Start: 28, End: 28}) {
 		t.Fatalf("gutter button reported %+v", commented)
+	}
+}
+
+// Holding Cmd over a name asks for its hover at once, as IntelliJ's quick
+// definition, rather than waiting for the pointer to rest.
+func TestCodeEditorCmdHoverAsksAtOnce(t *testing.T) {
+	st := &State{Buffer: NewBuffer("func main() {}\n")}
+	var asked []int
+	st.OnHover = func(r HoverRequest) {
+		asked = append(asked, r.Offset)
+		st.ShowHover(r.Offset, r.Offset+1, "hover", nil)
+	}
+	tt := ui.NewTester(func(c *ui.Context) { View(c, st).Fill().AutoFocus() }, 600, 300)
+	tt.Frame()
+	ed := &st.ed
+	x := ed.textX + ed.view.charWidth*3
+	y := float32(ed.view.heights.geometry(0).rows-ed.scrollY) + ed.view.lineHeight/2
+	tt.MoveWith(ui.Cmd, x, y)
+	if len(asked) != 1 || !ed.hover.shown {
+		t.Fatalf("Cmd over a name asked %v hovers, shown %v", asked, ed.hover.shown)
+	}
+	// Without Cmd the pointer rests before asking, as before.
+	ed.hover.close()
+	tt.Move(x+ed.view.charWidth*4, y)
+	if len(asked) != 1 {
+		t.Fatalf("a moving pointer asked %v hovers", asked)
+	}
+	tt.Advance(time.Hour)
+	if len(asked) != 2 {
+		t.Fatalf("a resting pointer asked %v hovers", asked)
 	}
 }
 

@@ -67,6 +67,19 @@ func TestParseHoverAndDefinition(t *testing.T) {
 	if hover != "func main()" {
 		t.Fatalf("hover = %q", hover)
 	}
+	// The app decodes the hover first and passes only its contents.
+	if inner := ParseHover(json.RawMessage(`{"kind":"markdown","value":"func main()"}`)); inner != "func main()" {
+		t.Fatalf("contents = %q", inner)
+	}
+	// Markdown hovers keep their fences for the Markdown view, while the
+	// plain text form drops them.
+	fenced := json.RawMessage("{\"kind\":\"markdown\",\"value\":\"\\n```go\\ntype Kind string\\n```\\n\\nThe kind.\\n\\n---\\n\\n[more](https://example.com)\\n\"}")
+	if got := ParseHoverMarkdown(fenced); !strings.Contains(got, "```go") || !strings.Contains(got, "---") {
+		t.Fatalf("markdown hover = %q", got)
+	}
+	if got := ParseHover(fenced); strings.Contains(got, "```") || strings.Contains(got, "---") {
+		t.Fatalf("plain hover = %q", got)
+	}
 	raw := json.RawMessage(`[
 		{"uri":"file:///a.go","range":{"start":{"line":1,"character":2},"end":{"line":1,"character":5}}},
 		{"targetUri":"file:///b.go","targetRange":{"start":{"line":0,"character":0},"end":{"line":9,"character":0}},
@@ -75,6 +88,42 @@ func TestParseHoverAndDefinition(t *testing.T) {
 	locs := ParseDefinition(raw)
 	if len(locs) != 2 || locs[0].URI != "file:///a.go" || locs[1].Range.Start.Line != 3 {
 		t.Fatalf("definitions = %+v", locs)
+	}
+}
+
+func TestParseSignatureAndWorkspaceEdit(t *testing.T) {
+	raw := json.RawMessage(`{
+		"activeSignature": 1,
+		"activeParameter": 2,
+		"signatures": [
+			{"label": "first(int)"},
+			{"label": "format(😀 string, b int, c bool)",
+			 "documentation": {"kind": "markdown", "value": "formats values"},
+			 "parameters": [
+				{"label": [7, 15]},
+				{"label": "b int"},
+				{"label": "c bool"}
+			 ]}
+		]
+	}`)
+	sig := ParseSignature(raw)
+	if sig.Label != "format(😀 string, b int, c bool)" || sig.Parameter != "c bool" || sig.Documentation != "formats values" {
+		t.Fatalf("signature = %+v", sig)
+	}
+	sig = ParseSignature(json.RawMessage(`{"signatures":[{"label":"f(a int)","parameters":[{"label":[2,7]}]}],"activeParameter":0}`))
+	if sig.Parameter != "a int" {
+		t.Fatalf("offset label = %+v", sig)
+	}
+	if sig := ParseSignature(json.RawMessage(`{"signatures":[]}`)); sig.Label != "" || sig.Parameter != "" {
+		t.Fatalf("empty signature = %+v", sig)
+	}
+
+	edit := ParseWorkspaceEdit(json.RawMessage(`{
+		"changes": {"file:///a.go": [{"range": {"start": {"line": 0, "character": 1}, "end": {"line": 0, "character": 2}}, "newText": "x"}]},
+		"documentChanges": [{"textDocument": {"uri": "file:///b.go"}, "edits": [{"range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 1}}, "newText": "y"}]}]
+	}`))
+	if len(edit.Changes["file:///a.go"]) != 1 || len(edit.DocumentChanges) != 1 || edit.DocumentChanges[0].TextDocument.URI != "file:///b.go" {
+		t.Fatalf("workspace edit = %+v", edit)
 	}
 }
 
@@ -130,6 +179,23 @@ func TestSpecsAndRoot(t *testing.T) {
 	spec := SpecForPath(file)
 	if got := RootFor(spec, file, root); got != root {
 		t.Fatalf("root = %q, want %q", got, root)
+	}
+
+	// A directory that only holds projects is not a project: each file roots at
+	// its own module, which is what gives every project its own server.
+	container := t.TempDir()
+	for _, name := range []string{"base", "zhike"} {
+		dir := filepath.Join(container, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module "+name+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		own := filepath.Join(dir, "main.go")
+		if got := RootFor(spec, own, container); got != dir {
+			t.Fatalf("%s root = %q, want %q", name, got, dir)
+		}
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -130,6 +131,21 @@ func (c *Client) CompleteMessages(
 	if key == "" {
 		return "", &Error{Kind: ErrorMissingKey}
 	}
+	data, err := c.post(ctx, endpoint, key, chatRequest{
+		Model:       model,
+		Messages:    messages,
+		Temperature: settings.ResolvedTemperature(),
+		MaxTokens:   settings.ResolvedMaxTokens(),
+	})
+	if err != nil {
+		return "", err
+	}
+	return parseReply(data)
+}
+
+// post sends one JSON payload and returns the answer's bytes, after mapping
+// every failure to an Error the caller can tell apart.
+func (c *Client) post(ctx context.Context, endpoint, key string, payload any) ([]byte, error) {
 	// The deadline is on the context rather than the client, so it holds while the
 	// body is read; an earlier deadline the caller set still wins.
 	timeout := c.Timeout
@@ -139,34 +155,34 @@ func (c *Client) CompleteMessages(
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	body, err := json.Marshal(chatRequest{
-		Model:       model,
-		Messages:    messages,
-		Temperature: settings.ResolvedTemperature(),
-		MaxTokens:   settings.ResolvedMaxTokens(),
-	})
+	body, err := json.Marshal(payload)
 	if err != nil {
-		return "", &Error{Kind: ErrorMalformed, Err: err}
+		return nil, &Error{Kind: ErrorMalformed, Err: err}
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return "", &Error{Kind: ErrorInvalidURL, Err: err}
+		return nil, &Error{Kind: ErrorInvalidURL, Err: err}
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+key)
+	if opencodeEndpoint(endpoint) {
+		// The opencode gateway routes a request by session and refuses one that
+		// carries none, so every request this run sends names the same session.
+		request.Header.Set("x-opencode-session", opencodeSession)
+	}
 
 	response, err := httpClient.Do(request)
 	if err != nil {
-		return "", transportError(err)
+		return nil, transportError(err)
 	}
 	defer response.Body.Close()
 
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		data, err := io.ReadAll(io.LimitReader(response.Body, errorBodyLimit))
 		if err != nil {
-			return "", transportError(err)
+			return nil, transportError(err)
 		}
-		return "", &Error{
+		return nil, &Error{
 			Kind:   ErrorHTTPStatus,
 			Status: response.StatusCode,
 			Body:   strings.TrimSpace(string(data)),
@@ -174,9 +190,19 @@ func (c *Client) CompleteMessages(
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes))
 	if err != nil {
-		return "", transportError(err)
+		return nil, transportError(err)
 	}
-	return parseReply(data)
+	return data, nil
+}
+
+// opencodeSession names this run to the opencode gateway: it keeps a run's
+// requests routed alike, and is what the gateway asks for by that name.
+var opencodeSession = "codebay-go-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+
+// opencodeEndpoint reports whether a request goes to the opencode gateway, which
+// wants a session header and takes the field that turns thinking off.
+func opencodeEndpoint(endpoint string) bool {
+	return strings.Contains(strings.ToLower(endpoint), "opencode")
 }
 
 const (

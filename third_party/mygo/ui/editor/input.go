@@ -168,6 +168,7 @@ func (ed *editor) pointerDown(ev ui.InputEvent) bool {
 	ed.pointer, ed.pointerIn = ui.Point{X: ev.X, Y: ev.Y}, true
 	ed.region = ed.regionAt(ev.X, ev.Y)
 	ed.hover.close()
+	ed.signature.close()
 	if ev.Button != 0 {
 		// The secondary button keeps a selection under it for the menu.
 		if ev.Button == 1 {
@@ -213,7 +214,7 @@ func (ed *editor) pointerDown(ev ui.InputEvent) bool {
 		ed.gesture.colStart = ui.Point{X: cx, Y: float32(cy)}
 		ed.columnSelect(cx, cy)
 		return true
-	case mods == ui.Cmd && ed.o.onDefinition != nil && ev.Clicks == 1:
+	case mods&ui.Cmd != 0 && ed.o.onDefinition != nil && ev.Clicks == 1:
 		ed.gesture.active = false
 		ed.setSels([]sel{ed.newSel(off, off)}, revealNone)
 		ed.o.onDefinition(off)
@@ -387,6 +388,13 @@ func (ed *editor) pointerMove(ev ui.InputEvent) bool {
 	if off >= 0 && (ed.o.onHover != nil || len(ed.diags) > 0) && off != h.restOff {
 		h.restOff, h.restAt, h.pending = off, ed.frameNow, true
 		changed = true
+	}
+	// Cmd over a name previews it at once, as IntelliJ's quick
+	// definition, rather than waiting for the pointer to rest.
+	if off >= 0 && ev.Mods&ui.Cmd != 0 && !h.shown && off != h.asked && ed.o.onHover != nil {
+		h.pending = false
+		changed = true
+		ed.requestHover(off)
 	}
 	return changed
 }

@@ -5583,6 +5583,20 @@ func (_handle Element) ScrollWith(scroller Element) Element {
 	return wrapElement(_node.ScrollWith(scroller.nodeFor(_ctx.rt)))
 }
 
+// ScrollY makes the element a scroll container along y, as Scroll does:
+// what the children draw below it is clipped, and the wheel, the keys and
+// a scrollbar scroll it. Attached to another element, as a hover card or a
+// popover is, it is also no taller than the room the window has for it.
+func (_handle Element) ScrollY() Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.ScrollY())
+}
+
 // ScrollbarInsets moves a scroll container's scroll bars in from its
 // edges, CSS style as Padding: the vertical bar runs from top DIPs below
 // its top to bottom DIPs above its bottom, right DIPs in from its right,

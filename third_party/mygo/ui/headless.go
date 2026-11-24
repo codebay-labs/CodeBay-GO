@@ -665,6 +665,12 @@ func (t *Tester) Move(x, y float32) {
 	t.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(x), Y: float64(y)})
 }
 
+// MoveWith moves the pointer with modifiers held, as Cmd moving over a
+// name does, to preview it.
+func (t *Tester) MoveWith(mods Modifiers, x, y float32) {
+	t.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(x), Y: float64(y), Mods: platform.Modifiers(mods)})
+}
+
 // Scroll scrolls by dx, dy DIPs with the pointer at (x, y), as a touchpad
 // does: at once.
 func (t *Tester) Scroll(x, y, dx, dy float32) {

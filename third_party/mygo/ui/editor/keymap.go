@@ -135,6 +135,7 @@ const (
 	GoToDefinition
 	ShowCompletions
 	ShowHover
+	ShowParameterInfo
 	// Changes against the DiffBase, or the hunks of a diff.
 	NextHunk
 	PreviousHunk
@@ -160,7 +161,7 @@ var commandNames = [...]string{
 	"fold", "unfold", "toggleFold", "foldAll", "unfoldAll", "foldRecursive", "unfoldRecursive", "foldSelection",
 	"foldLevel1", "foldLevel2", "foldLevel3", "foldLevel4", "foldLevel5", "foldLevel6", "foldLevel7", "foldLevel8", "foldLevel9",
 	"find", "findReplace", "findNext", "findPrevious", "useSelectionForFind", "findInSelection",
-	"goToLine", "scrollCursorCenter", "scrollLineUp", "scrollLineDown", "goToDefinition", "showCompletions", "showHover",
+	"goToLine", "scrollCursorCenter", "scrollLineUp", "scrollLineDown", "goToDefinition", "showCompletions", "showHover", "showParameterInfo",
 	"nextHunk", "previousHunk", "revertHunk", "toggleSoftWrap", "toggleLineNumbers",
 }
 

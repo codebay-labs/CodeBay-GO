@@ -63,6 +63,7 @@ var known = map[string]*field{
 	"quit":                                   {kind: kindObject, fields: quitFields, def: groupDefaults(quitFields)},
 	"notifications":                          {kind: kindObject, fields: notificationFields, def: groupDefaults(notificationFields)},
 	"ai":                                     {kind: kindObject, fields: aiFields, def: groupDefaults(aiFields)},
+	"completion":                             {kind: kindObject, fields: completionFields, def: groupDefaults(completionFields)},
 	"externalEditorCommand":                  {kind: kindString},
 	"agentSetupOffered":                      {kind: kindBool, def: false},
 	"sidePanelWidth":                         {kind: kindNumber, def: 300.0},
@@ -159,6 +160,59 @@ var aiFields = map[string]*field{
 	"model":       {kind: kindString, def: ""},
 	"temperature": {kind: kindNumber, def: 0.3},
 	"maxTokens":   {kind: kindInteger, def: 1024},
+}
+
+// completionFields is the code-completion feature: the two predictors, how
+// often they run, and what never leaves the machine. The defaults are the
+// design document's, and every one of them can be overridden here.
+var completionFields = map[string]*field{
+	"enabled":     {kind: kindBool, def: true},
+	"mode":        {kind: kindString, def: "auto"}, // auto, fim, nes
+	"model":       {kind: kindString, def: ""},     // empty follows the ai group's model
+	"chatURL":     {kind: kindString, def: ""},     // empty follows the ai group's server
+	"fimURL":      {kind: kindString, def: ""},     // empty is the ai server's completion endpoint
+	"temperature": {kind: kindNumber, def: 0.0},
+	"fim":         {kind: kindObject, fields: completionFIMFields, def: groupDefaults(completionFIMFields)},
+	"nes":         {kind: kindObject, fields: completionNESFields, def: groupDefaults(completionNESFields)},
+	"sched":       {kind: kindObject, fields: completionSchedFields, def: groupDefaults(completionSchedFields)},
+	"privacy":     {kind: kindObject, fields: completionPrivacyFields, def: groupDefaults(completionPrivacyFields)},
+}
+
+var completionFIMFields = map[string]*field{
+	"debounceMs":      {kind: kindInteger, def: 75},
+	"timeoutMs":       {kind: kindInteger, def: 4000},
+	"prefixLines":     {kind: kindInteger, def: 120},
+	"prefixChars":     {kind: kindInteger, def: 3000},
+	"suffixLines":     {kind: kindInteger, def: 40},
+	"suffixChars":     {kind: kindInteger, def: 1000},
+	"maxTokensSingle": {kind: kindInteger, def: 64},
+	"maxTokensMulti":  {kind: kindInteger, def: 256},
+}
+
+var completionNESFields = map[string]*field{
+	"debounceMs":        {kind: kindInteger, def: 120},
+	"timeoutMs":         {kind: kindInteger, def: 6000},
+	"regionUp":          {kind: kindInteger, def: 10},
+	"regionDown":        {kind: kindInteger, def: 12},
+	"contextBefore":     {kind: kindInteger, def: 60},
+	"contextAfter":      {kind: kindInteger, def: 30},
+	"historyMaxEdits":   {kind: kindInteger, def: 6},
+	"historyMaxChars":   {kind: kindInteger, def: 2400},
+	"inputBudgetTokens": {kind: kindInteger, def: 4000},
+	"maxChangedLines":   {kind: kindInteger, def: 15},
+}
+
+var completionSchedFields = map[string]*field{
+	"maxConcurrent":       {kind: kindInteger, def: 4},
+	"cacheSize":           {kind: kindInteger, def: 256},
+	"breakerFailures":     {kind: kindInteger, def: 3},
+	"breakerPauseSeconds": {kind: kindInteger, def: 10},
+}
+
+var completionPrivacyFields = map[string]*field{
+	"maxFileBytes": {kind: kindInteger, def: 400000},
+	"excludeGlobs": stringList("**/.env*", "**/*.pem", "**/*secret*", "**/id_rsa*"),
+	"logSource":    {kind: kindBool, def: false},
 }
 
 var agentFields = map[string]*field{

@@ -264,6 +264,10 @@ func (a *App) tabItem(c *ui.Context, tab *Tab) {
 			if close.Clicked() {
 				a.requestClose(tab)
 			}
+		} else {
+			// The cross keeps its room while it is hidden: a tab that widened
+			// under the pointer would move the target being aimed at.
+			ui.Box(c).Width(16).Height(16).Shrink(0)
 		}
 	})
 	if row.Clicked() {

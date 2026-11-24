@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 )
 
 // ServerSpec describes a language server this editor knows how to start.
@@ -117,11 +118,292 @@ var serverSpecs = []*ServerSpec{
 		RootMarkers: []string{"compile_commands.json", "compile_flags.txt", "CMakeLists.txt", "Makefile", "meson.build", ".git"},
 		Install:     "install clangd (Xcode Command Line Tools on macOS) and put it on PATH",
 	},
+	{
+		ID:          "sourcekit-lsp",
+		Name:        "sourcekit-lsp",
+		Command:     "sourcekit-lsp",
+		Extensions:  []string{".swift"},
+		LanguageID:  "swift",
+		RootMarkers: []string{"Package.swift", ".git"},
+		Install:     "sourcekit-lsp ships with Xcode: xcode-select --install",
+	},
+	{
+		ID:          "jdtls",
+		Name:        "jdtls",
+		Command:     "jdtls",
+		Extensions:  []string{".java"},
+		LanguageID:  "java",
+		RootMarkers: []string{"pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", ".git"},
+		Install:     "brew install jdtls",
+		InstallCommand: []string{
+			"brew", "install", "jdtls",
+		},
+	},
+	{
+		ID:          "csharp-ls",
+		Name:        "csharp-ls",
+		Command:     "csharp-ls",
+		Extensions:  []string{".cs", ".csx"},
+		LanguageID:  "csharp",
+		RootMarkers: []string{".sln", ".csproj", ".git"},
+		Install:     "dotnet tool install --global csharp-ls",
+		InstallCommand: []string{
+			"dotnet", "tool", "install", "--global", "csharp-ls",
+		},
+	},
+	{
+		ID:          "ruby-lsp",
+		Name:        "ruby-lsp",
+		Command:     "ruby-lsp",
+		Extensions:  []string{".rb", ".rake", ".gemspec"},
+		LanguageID:  "ruby",
+		RootMarkers: []string{"Gemfile", ".ruby-version", ".git"},
+		Install:     "gem install --user-install ruby-lsp",
+		InstallCommand: []string{
+			"gem", "install", "--user-install", "ruby-lsp",
+		},
+	},
+	{
+		ID:          "intelephense",
+		Name:        "intelephense",
+		Command:     "intelephense",
+		Args:        []string{"--stdio"},
+		Extensions:  []string{".php", ".phtml"},
+		LanguageID:  "php",
+		RootMarkers: []string{"composer.json", ".git"},
+		Install:     "npm install -g intelephense",
+		InstallCommand: []string{
+			"npm", "install", "-g", "intelephense",
+		},
+	},
+	{
+		ID:          "kotlin-language-server",
+		Name:        "kotlin-language-server",
+		Command:     "kotlin-language-server",
+		Extensions:  []string{".kt", ".kts"},
+		LanguageID:  "kotlin",
+		RootMarkers: []string{"settings.gradle.kts", "settings.gradle", "pom.xml", ".git"},
+		Install:     "brew install kotlin-language-server",
+		InstallCommand: []string{
+			"brew", "install", "kotlin-language-server",
+		},
+	},
+	{
+		ID:          "lua-language-server",
+		Name:        "lua-language-server",
+		Command:     "lua-language-server",
+		Extensions:  []string{".lua"},
+		LanguageID:  "lua",
+		RootMarkers: []string{".luarc.json", ".git"},
+		Install:     "brew install lua-language-server",
+		InstallCommand: []string{
+			"brew", "install", "lua-language-server",
+		},
+	},
+	{
+		ID:          "zls",
+		Name:        "zls",
+		Command:     "zls",
+		Extensions:  []string{".zig"},
+		LanguageID:  "zig",
+		RootMarkers: []string{"build.zig", "build.zig.zon", ".git"},
+		Install:     "brew install zls",
+		InstallCommand: []string{
+			"brew", "install", "zls",
+		},
+	},
+	{
+		ID:          "haskell-language-server",
+		Name:        "haskell-language-server",
+		Command:     "haskell-language-server-wrapper",
+		Extensions:  []string{".hs", ".lhs"},
+		LanguageID:  "haskell",
+		RootMarkers: []string{"stack.yaml", "cabal.project", "dist-newstyle", ".git"},
+		Install:     "brew install haskell-language-server",
+		InstallCommand: []string{
+			"brew", "install", "haskell-language-server",
+		},
+	},
+	{
+		ID:          "dart",
+		Name:        "dart",
+		Command:     "dart",
+		Args:        []string{"language-server"},
+		Extensions:  []string{".dart"},
+		LanguageID:  "dart",
+		RootMarkers: []string{"pubspec.yaml", ".git"},
+		Install:     "install the Dart SDK (brew tap dart-lang/dart && brew install dart), or use the one shipped with Flutter",
+	},
+	{
+		ID:          "bash-language-server",
+		Name:        "bash-language-server",
+		Command:     "bash-language-server",
+		Args:        []string{"start"},
+		Extensions:  []string{".sh", ".bash", ".zsh", ".ksh"},
+		LanguageID:  "shellscript",
+		RootMarkers: []string{".git"},
+		Install:     "npm install -g bash-language-server",
+		InstallCommand: []string{
+			"npm", "install", "-g", "bash-language-server",
+		},
+	},
+	{
+		ID:          "yaml-language-server",
+		Name:        "yaml-language-server",
+		Command:     "yaml-language-server",
+		Args:        []string{"--stdio"},
+		Extensions:  []string{".yaml", ".yml"},
+		LanguageID:  "yaml",
+		RootMarkers: []string{".git"},
+		Install:     "npm install -g yaml-language-server",
+		InstallCommand: []string{
+			"npm", "install", "-g", "yaml-language-server",
+		},
+	},
+	{
+		ID:          "json-language-server",
+		Name:        "vscode-json-language-server",
+		Command:     "vscode-json-language-server",
+		Args:        []string{"--stdio"},
+		Extensions:  []string{".json", ".jsonc"},
+		LanguageID:  "json",
+		LanguageIDs: map[string]string{".json": "json", ".jsonc": "jsonc"},
+		RootMarkers: []string{".git"},
+		Install:     "npm install -g vscode-langservers-extracted",
+		InstallCommand: []string{
+			"npm", "install", "-g", "vscode-langservers-extracted",
+		},
+	},
+	{
+		ID:          "html-language-server",
+		Name:        "vscode-html-language-server",
+		Command:     "vscode-html-language-server",
+		Args:        []string{"--stdio"},
+		Extensions:  []string{".html", ".htm"},
+		LanguageID:  "html",
+		RootMarkers: []string{".git"},
+		Install:     "npm install -g vscode-langservers-extracted",
+		InstallCommand: []string{
+			"npm", "install", "-g", "vscode-langservers-extracted",
+		},
+	},
+	{
+		ID:          "css-language-server",
+		Name:        "vscode-css-language-server",
+		Command:     "vscode-css-language-server",
+		Args:        []string{"--stdio"},
+		Extensions:  []string{".css", ".scss", ".less"},
+		LanguageID:  "css",
+		LanguageIDs: map[string]string{".css": "css", ".scss": "scss", ".less": "less"},
+		RootMarkers: []string{".git"},
+		Install:     "npm install -g vscode-langservers-extracted",
+		InstallCommand: []string{
+			"npm", "install", "-g", "vscode-langservers-extracted",
+		},
+	},
+	{
+		ID:          "marksman",
+		Name:        "marksman",
+		Command:     "marksman",
+		Args:        []string{"server"},
+		Extensions:  []string{".md", ".markdown"},
+		LanguageID:  "markdown",
+		RootMarkers: []string{".git"},
+		Install:     "brew install marksman",
+		InstallCommand: []string{
+			"brew", "install", "marksman",
+		},
+	},
+	{
+		ID:          "vue-language-server",
+		Name:        "vue-language-server",
+		Command:     "vue-language-server",
+		Args:        []string{"--stdio"},
+		Extensions:  []string{".vue"},
+		LanguageID:  "vue",
+		RootMarkers: []string{"package.json", ".git"},
+		Install:     "npm install -g @vue/language-server",
+		InstallCommand: []string{
+			"npm", "install", "-g", "@vue/language-server",
+		},
+	},
+	{
+		ID:          "svelte-language-server",
+		Name:        "svelte-language-server",
+		Command:     "svelteserver",
+		Args:        []string{"--stdio"},
+		Extensions:  []string{".svelte"},
+		LanguageID:  "svelte",
+		RootMarkers: []string{"package.json", ".git"},
+		Install:     "npm install -g svelte-language-server",
+		InstallCommand: []string{
+			"npm", "install", "-g", "svelte-language-server",
+		},
+	},
+	{
+		ID:          "terraform-ls",
+		Name:        "terraform-ls",
+		Command:     "terraform-ls",
+		Args:        []string{"serve"},
+		Extensions:  []string{".tf", ".tfvars"},
+		LanguageID:  "terraform",
+		RootMarkers: []string{".terraform", ".git"},
+		Install:     "brew install terraform-ls",
+		InstallCommand: []string{
+			"brew", "install", "terraform-ls",
+		},
+	},
+	{
+		ID:          "taplo",
+		Name:        "taplo",
+		Command:     "taplo",
+		Args:        []string{"lsp", "stdio"},
+		Extensions:  []string{".toml"},
+		LanguageID:  "toml",
+		RootMarkers: []string{".git"},
+		Install:     "brew install taplo",
+		InstallCommand: []string{
+			"brew", "install", "taplo",
+		},
+	},
+}
+
+// Specs lists the built-in servers, in the order the settings page shows them.
+func Specs() []*ServerSpec { return serverSpecs }
+
+var (
+	customMu    sync.RWMutex
+	customSpecs []*ServerSpec
+)
+
+// SetCustom replaces the servers the user added by hand. They are matched
+// before the built-ins, so a custom entry can take over an extension.
+func SetCustom(specs []*ServerSpec) {
+	customMu.Lock()
+	defer customMu.Unlock()
+	customSpecs = specs
+}
+
+// customSpecFor is the user's server for ext, if one matches.
+func customSpecFor(ext string) *ServerSpec {
+	customMu.RLock()
+	defer customMu.RUnlock()
+	for _, spec := range customSpecs {
+		for _, candidate := range spec.Extensions {
+			if strings.EqualFold(candidate, ext) {
+				return spec
+			}
+		}
+	}
+	return nil
 }
 
 // SpecForPath returns the server that handles path, if any.
 func SpecForPath(path string) *ServerSpec {
 	ext := strings.ToLower(filepath.Ext(path))
+	if spec := customSpecFor(ext); spec != nil {
+		return spec
+	}
 	for _, spec := range serverSpecs {
 		for _, candidate := range spec.Extensions {
 			if candidate == ext {
@@ -326,6 +608,8 @@ func executableDirs() []string {
 			filepath.Join(home, ".nvm", "versions", "node", "*", "bin"),
 			// pip --user on macOS puts pylsp here, not in ~/.local/bin.
 			filepath.Join(home, "Library", "Python", "*", "bin"),
+			// gem --user-install puts ruby-lsp here.
+			filepath.Join(home, ".gem", "ruby", "*", "bin"),
 		} {
 			if matches, err := filepath.Glob(pattern); err == nil {
 				dirs = append(dirs, matches...)

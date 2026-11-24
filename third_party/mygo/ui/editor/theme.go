@@ -29,6 +29,9 @@ type Theme struct {
 	Match        ui.Color
 	CurrentMatch ui.Color
 	Occurrence   ui.Color
+	// Link colors the name the pointer marks while Cmd is held, which a
+	// Cmd+click would open, and the bar under it.
+	Link ui.Color
 	// IndentGuide draws the indent guides, ActiveIndentGuide the one
 	// around the caret; WrapGuide the guides at the columns the editor
 	// marks; Whitespace the dots and arrows of spaces and tabs shown.
@@ -61,6 +64,7 @@ func DefaultTheme(t *ui.Theme) *Theme {
 		LineNumber:  t.TextMuted.Alpha(0.75),
 		Selection:   t.Selection,
 		Cursor:      t.Accent,
+		Link:        t.Accent,
 		WrapGuide:   t.Border.Alpha(0.6),
 		IndentGuide: t.Border.Alpha(0.55),
 		Whitespace:  t.TextMuted.Alpha(0.45),

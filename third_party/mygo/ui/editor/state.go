@@ -83,6 +83,9 @@ type State struct {
 	// OnDefinition is called for Cmd+click (Ctrl+click elsewhere) and F12
 	// on a word, as to go to its definition.
 	OnDefinition func(offset int)
+	// OnSignature asks the app for the signature of the call the caret is
+	// in, as typing "(" or ",", or Cmd+P: answer with ShowSignature.
+	OnSignature func(SignatureRequest)
 	// OnGutterClick is called for a click on a line's number, as to set a
 	// breakpoint.
 	OnGutterClick func(line int)
@@ -212,7 +215,7 @@ func (st *State) options() options {
 		wrapGuides: st.WrapGuides, indentGuides: !st.NoIndentGuides, scrollPastEnd: !st.NoScrollPastEnd && !st.FitContent,
 		autoClose: !st.NoAutoClose, folding: !st.NoFolding, activeLine: !st.NoActiveLine, cursorShape: st.CursorShape, fitContent: st.FitContent,
 		placeholder: st.Placeholder, label: st.Label, theme: st.Theme, bindings: st.Bindings, gutterMarks: st.GutterMarks,
-		backgrounds: st.LineBackgrounds, textBgs: st.TextBackgrounds, diffBase: st.DiffBase, onCompletion: st.OnCompletion, onHover: st.OnHover, onDefinition: st.OnDefinition,
+		backgrounds: st.LineBackgrounds, textBgs: st.TextBackgrounds, diffBase: st.DiffBase, onCompletion: st.OnCompletion, onHover: st.OnHover, onDefinition: st.OnDefinition, onSignature: st.OnSignature,
 		onGutterClick: st.OnGutterClick, contextMenu: st.ContextMenu, onInput: st.OnInput, noInputMethod: st.NoInputMethod, minDigits: 3,
 		renderFindBar: st.RenderFindBar, renderGoToLine: st.RenderGoToLine,
 		renderCompletions: st.RenderCompletions, renderHover: st.RenderHover,
@@ -431,6 +434,23 @@ func (st *State) ShowCompletions(start int, items []Completion) {
 	st.ed.showCompletions(start, items)
 }
 
+// ShowSignature shows the signature of the call the caret is in, above
+// it, as a language server's parameter hint.
+func (st *State) ShowSignature(text string) {
+	st.ensure()
+	st.ed.signature.shown, st.ed.signature.text = text != "", text
+	st.ed.needsBuild = true
+}
+
+// CloseSignature hides the parameter hint.
+func (st *State) CloseSignature() {
+	st.ensure()
+	if st.ed.signature.shown {
+		st.ed.signature.close()
+		st.ed.needsBuild = true
+	}
+}
+
 // ShowHover shows what the text from start to end is: text in the
 // editor's font, and what build adds, as a hover of a language server.
 func (st *State) ShowHover(start, end int, text string, build func(c *ui.Context)) {
@@ -440,6 +460,24 @@ func (st *State) ShowHover(start, end int, text string, build func(c *ui.Context
 	if h.diags == nil {
 		h.diags = st.ed.diagnosticsAt(start)
 	}
+}
+
+// CloseHover hides the card ShowHover showed.
+func (st *State) CloseHover() {
+	st.ensure()
+	if st.ed.hover.shown {
+		st.ed.closeHover()
+		st.ed.needsBuild = true
+	}
+}
+
+// MarkLinkForRender paints the bytes from to to as a link, for the headless
+// harness: it stands in for the pointer marking a name with Cmd held.
+func (st *State) MarkLinkForRender(from, to int) {
+	st.ensure()
+	st.ed.linkRender = [2]int{from, to}
+	st.ed.linkFrom, st.ed.linkTo = from, to
+	st.ed.needsBuild = true
 }
 
 // SetInlays shows inlay hints in the lines, as types and parameter
@@ -456,6 +494,10 @@ func (st *State) SetSuggestion(offset int, text string) {
 	st.ensure()
 	st.ed.setSuggestion(offset, text)
 }
+
+// CompletionMenuOpen reports whether the completion list is up: it takes the
+// keys a list uses, Tab among them, ahead of an inline suggestion.
+func (st *State) CompletionMenuOpen() bool { return st.ed.complete.open() }
 
 // Focused reports whether the editor had the keyboard focus in the last
 // frame.

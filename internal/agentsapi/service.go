@@ -126,6 +126,7 @@ func (s *Service) Kinds(context.Context, json.RawMessage) (any, error) {
 	for _, kind := range agentadapters.NewRegistry().Builtins() {
 		kinds = append(kinds, string(kind.Kind()))
 	}
+
 	return map[string]any{"kinds": kinds, "count": len(kinds)}, nil
 }
 

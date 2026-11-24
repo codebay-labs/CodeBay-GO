@@ -1038,6 +1038,12 @@ func (e *node) Clip() *node { e.flags |= flagClip; return e }
 func (e *node) ClipX() *node { e.flags |= flagClipX; return e }
 func (e *node) ClipY() *node { e.flags |= flagClipY; return e }
 
+// ScrollY makes the element a scroll container along y, as Scroll does:
+// what the children draw below it is clipped, and the wheel, the keys and
+// a scrollbar scroll it. Attached to another element, as a hover card or a
+// popover is, it is also no taller than the room the window has for it.
+func (e *node) ScrollY() *node { e.flags |= flagScrollY; return e }
+
 // Invisible hides the element and its children, which keep their room in
 // the layout but draw nothing and take neither the pointer nor the focus,
 // as CSS's visibility: hidden does. Hidden takes the room away too.

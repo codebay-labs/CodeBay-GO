@@ -55,6 +55,13 @@ type readerTab struct {
 	// lspMissing says the server is not installed, so the header can offer the
 	// one-click installer instead of only showing a command to type.
 	lspMissing bool
+	// pendingDef is offset+1 of a Cmd-click made before the server was ready;
+	// it is retried once the document opens so that click still jumps.
+	pendingDef int
+
+	// completion is this tab's code-completion state: the request in flight,
+	// the edit history and the suggestion waiting for Tab.
+	completion *completionTab
 }
 
 // currentReaderTab returns the tab the preview fields belong to, adopting the
@@ -124,6 +131,8 @@ func (a *App) activateReaderTab(tab *readerTab) {
 	}
 	a.stashActiveReader()
 	a.readerActive = tab
+	a.readerTabReveal = tab
+	a.readerEmpty = false
 	a.previewPath = tab.path
 	a.preview = tab.text
 	a.previewErr = tab.errText
@@ -176,6 +185,7 @@ func (a *App) stashActiveReader() {
 func (a *App) deactivateReader() {
 	a.stashActiveReader()
 	a.readerActive = nil
+	a.readerEmpty = false
 	a.clearReaderMirror()
 }
 
@@ -217,12 +227,21 @@ func (a *App) closeReaderTab(tab *readerTab) {
 		return
 	}
 	a.readerTabs = append(a.readerTabs[:index], a.readerTabs[index+1:]...)
+	// A closed file's annotate view and its gutter card go with it.
+	if a.blame != nil && a.blame.tab == tab {
+		a.blame = nil
+	}
+	if a.gutterMenuTab == tab {
+		a.gutterMenuOpen = false
+		a.gutterMenuTab = nil
+	}
 	if a.readerActive != tab {
 		return
 	}
 	a.readerActive = nil
 	a.clearReaderMirror()
 	if len(a.readerTabs) == 0 {
+		a.readerEmpty = true
 		return
 	}
 	if index >= len(a.readerTabs) {
@@ -230,6 +249,29 @@ func (a *App) closeReaderTab(tab *readerTab) {
 	}
 	a.activateReaderTab(a.readerTabs[index])
 	a.readerFocus = true
+}
+
+// closeFrontTab closes the tab in front: the floating panel while it has the
+// keyboard, the file while one is open, the patch while a patch is, and
+// otherwise the session. ⌘W lands here so one chord closes what is showing.
+func (a *App) closeFrontTab() {
+	if a.floatingFocused() {
+		a.hideFloating()
+		return
+	}
+	if a.readingActive() {
+		if tab := a.readerActive; tab != nil {
+			a.closeReaderTab(tab)
+			return
+		}
+		if a.readerEmpty {
+			// The blank page stays, as an editor with no tabs does.
+			return
+		}
+		a.closeReading()
+		return
+	}
+	a.closeTab(a.activeTab)
 }
 
 // closeAllReaderTabs closes every open file, as leaving the reader does.
@@ -240,6 +282,7 @@ func (a *App) closeAllReaderTabs() {
 	}
 	a.readerTabs = nil
 	a.readerActive = nil
+	a.readerEmpty = false
 	a.clearReaderMirror()
 }
 

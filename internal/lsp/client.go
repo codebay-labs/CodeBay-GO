@@ -497,6 +497,44 @@ func (c *Client) Definition(ctx context.Context, uri string, pos Position) ([]Lo
 	return ParseDefinition(raw), nil
 }
 
+// SignatureHelp asks for the signature of the call at position.
+func (c *Client) SignatureHelp(ctx context.Context, uri string, pos Position) (Signature, error) {
+	raw, err := c.Call(ctx, "textDocument/signatureHelp", map[string]any{
+		"textDocument": map[string]any{"uri": uri},
+		"position":     pos,
+	})
+	if err != nil {
+		return Signature{}, err
+	}
+	return ParseSignature(raw), nil
+}
+
+// References asks where the name at position is used.
+func (c *Client) References(ctx context.Context, uri string, pos Position, includeDeclaration bool) ([]Location, error) {
+	raw, err := c.Call(ctx, "textDocument/references", map[string]any{
+		"textDocument": map[string]any{"uri": uri},
+		"position":     pos,
+		"context":      map[string]any{"includeDeclaration": includeDeclaration},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ParseDefinition(raw), nil
+}
+
+// Rename asks for the edits that rename the name at position.
+func (c *Client) Rename(ctx context.Context, uri string, pos Position, newName string) (WorkspaceEdit, error) {
+	raw, err := c.Call(ctx, "textDocument/rename", map[string]any{
+		"textDocument": map[string]any{"uri": uri},
+		"position":     pos,
+		"newName":      newName,
+	})
+	if err != nil {
+		return WorkspaceEdit{}, err
+	}
+	return ParseWorkspaceEdit(raw), nil
+}
+
 // Formatting asks for edits that format the whole document.
 func (c *Client) Formatting(ctx context.Context, uri string, options FormattingOptions) ([]TextEdit, error) {
 	raw, err := c.Call(ctx, "textDocument/formatting", map[string]any{

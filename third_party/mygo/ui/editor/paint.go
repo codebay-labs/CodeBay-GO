@@ -425,7 +425,20 @@ func (ed *editor) paintLine(p *ui.Painter, r ui.Rect, f *frame, line int, g line
 				ds.paintSign(p, ed, style.sign, r.X+ed.textX-v.charWidth*1.5, y, style.number)
 			}
 		}
-		v.paintRow(p, l, row, ox, y, &f.colors, nil)
+		// The name holding Cmd would open paints in the link color.
+		var link func(int, ui.Color) ui.Color
+		if ed.linkTo > ed.linkFrom && ed.linkTo > l.start && ed.linkFrom < l.start+len(l.text) {
+			a, b := max(ed.linkFrom-l.start, 0), min(ed.linkTo-l.start, len(l.text))
+			da, db := l.toDisp(a, false), l.toDisp(b, false)
+			ink := ct.Link
+			link = func(d int, c ui.Color) ui.Color {
+				if d >= da && d < db {
+					return ink
+				}
+				return c
+			}
+		}
+		v.paintRow(p, l, row, ox, y, &f.colors, link)
 		ed.paintWhitespace(p, f, l, row, ox, y)
 		// Diagnostics under the text.
 		for _, d := range ed.diags {

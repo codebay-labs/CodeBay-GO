@@ -13,6 +13,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/ai"
+	"github.com/codebay-labs/codebay-go/internal/completion"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 )
 
@@ -162,6 +163,23 @@ func (a *App) settingsAIPage(c *ui.Context, writeErr *string) {
 		})
 		a.settingsFooter(c, t("兼容 OpenAI 的服务端。CodeBay 向它发 chat completions：模型厂商、本地推理程序和中间的网关说的都是这一套。这里填的是 base URL——https://api.openai.com/v1、http://localhost:11434/v1——请求路径会拼在它后面。",
 			"An OpenAI-compatible server. CodeBay sends chat completions to it: model vendors, local runners and the gateways in between all speak it. The address is a base URL — https://api.openai.com/v1, http://localhost:11434/v1 — and the request path is appended to it."))
+		modes := []settingsChoice{
+			{t("自动", "Auto"), string(completion.ModeAuto)},
+			{t("FIM 单行/多行补全", "Fill in the Middle"), string(completion.ModeFIM)},
+			{t("Next-Edit 改写当前区域", "Next Edit"), string(completion.ModeNES)},
+		}
+		a.settingsGroup(c, func() {
+			a.settingsToggle(c, t("代码补全", "Code Completion"),
+				t("停顿后在光标处给建议：Tab 接受，Esc 忽略；Ctrl+反斜杠随时请求",
+					"Suggests at the cursor once typing rests: Tab accepts, Esc dismisses; Ctrl+backslash asks any time"),
+				[]string{"completion", "enabled"}, true, writeErr)
+			a.settingsSelectField(c, t("补全方式", "Completion Mode"), []string{"completion", "mode"}, modes,
+				settingsString(a.settingsValues, "completion", "mode"), settingsKeepValue, writeErr)
+			a.settingsTextField(c, t("补全模型", "Completion Model"), t("留空就用上面的模型；只用某个 FIM 模型时填这里", "Empty follows the model above; name a FIM-only model here"),
+				"", []string{"completion", "model"}, true, writeErr)
+		})
+		a.settingsFooter(c, t("补全与 Next-Edit 都用这台服务器和这个密钥：FIM 先发服务器的补全端点，它没有就改走 chat 接口，Next-Edit 一直走 chat。防抖、上下文行数、隐私排除等细节在 settings.json 的 completion 组里。",
+			"Completion and next-edit both use this server and key: FIM posts to the completion endpoint and, when the server has none, continues over chat; next-edit always uses chat. Debounce, context sizes and privacy excludes live in the completion group of settings.json."))
 		a.settingsGroup(c, func() {
 			a.settingsRow(c, t("测试连接", "Test Connection"), "", func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {

@@ -276,6 +276,18 @@ func ParseWorkspaceEdit(raw json.RawMessage) WorkspaceEdit {
 	return edit
 }
 
+// ParseCodeActions reads the fixes a server offers.
+func ParseCodeActions(raw json.RawMessage) []CodeAction {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var actions []CodeAction
+	if err := json.Unmarshal(raw, &actions); err != nil {
+		return nil
+	}
+	return actions
+}
+
 // ParseFormatting reads the edits of a formatting answer.
 func ParseFormatting(raw json.RawMessage) []TextEdit {
 	if len(raw) == 0 || string(raw) == "null" {

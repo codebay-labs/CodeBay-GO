@@ -38,6 +38,11 @@ type Completion struct {
 	Documentation string
 	// FilterText is matched instead of Label when set.
 	FilterText string
+	// Additional edits the completion makes besides the word it inserts, as
+	// the import a language server adds for a package the file lacks. The
+	// offsets are in the document as it was when the items arrived; they go
+	// in the same undo step as the word.
+	Additional []Edit
 }
 
 // CompletionKind is what a completion is, which its icon shows.
@@ -138,6 +143,15 @@ func (cc *completions) step(d int) {
 
 func (cc *completions) moved(cs []change) {
 	cc.at = mapOffset(cc.at, cs, biasLeft)
+	// The import an item adds moves with the text typed above it, as the
+	// word it completes does.
+	for i := range cc.items {
+		adds := cc.items[i].Additional
+		for j := range adds {
+			adds[j].Start = mapOffset(adds[j].Start, cs, biasRight)
+			adds[j].End = mapOffset(adds[j].End, cs, biasRight)
+		}
+	}
 }
 
 // wordStartBefore returns where the word before off starts.
@@ -301,6 +315,9 @@ func (ed *editor) acceptCompletion() bool {
 	// The word typed goes where the other carets have it before them too,
 	// as Zed's; elsewhere the completion goes in at the caret.
 	var edits []Edit
+	// An item that also imports a package writes the import in the same
+	// step, so one undo takes both back.
+	edits = append(edits, it.Additional...)
 	for _, s := range ed.sels {
 		a := s.start()
 		if s.head-n >= 0 && ed.slice(s.head-n, s.head) == typed {

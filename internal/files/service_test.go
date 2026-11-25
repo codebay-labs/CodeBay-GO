@@ -137,6 +137,22 @@ func TestReadFlagsBinary(t *testing.T) {
 	}
 }
 
+// TestReadReadsAnEmptyFile keeps a file created but not yet written readable:
+// zero bytes read is its text, not an EOF the reader shows in red.
+func TestReadReadsAnEmptyFile(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "test.go"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	text, err := (&Service{}).Read(context.Background(), root, "test.go")
+	if err != nil {
+		t.Fatalf("a new empty file read as an error: %v", err)
+	}
+	if text.Binary || text.Text != "" || text.Bytes != 0 {
+		t.Fatalf("empty file read as %+v", text)
+	}
+}
+
 func TestReadRefusesEscapingPaths(t *testing.T) {
 	root := project(t, false)
 	for _, path := range []string{"../outside.txt", "/etc/passwd", "src/../../outside"} {

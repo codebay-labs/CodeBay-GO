@@ -969,9 +969,18 @@ func (a Anchor) fractions() (fx, fy float32) { return float32(a%3) / 2, float32(
 
 // attachment is where Attach puts an element: 1 + at*15 + self, 0 for
 // nowhere.
-type attachment uint8
+type attachment uint16
 
-func (a attachment) anchors() (at, self Anchor) { return Anchor((a - 1) / 15), Anchor((a - 1) % 15) }
+// attachmentPinned marks a popover that stays on the side it was attached
+// to, moving along its target rather than to the other side.
+const attachmentPinned attachment = 1 << 8
+
+func (a attachment) anchors() (at, self Anchor) {
+	b := a & (attachmentPinned - 1)
+	return Anchor((b - 1) / 15), Anchor((b - 1) % 15)
+}
+
+func (a attachment) pinned() bool { return a&attachmentPinned != 0 }
 
 // Attach takes the element out of its parent's layout, as Absolute does,
 // and puts its point self on the point at of the parent's padding box:
@@ -982,7 +991,7 @@ func (a attachment) anchors() (at, self Anchor) { return Anchor((a - 1) / 15), A
 // own size.
 func (e *node) Attach(at, self Anchor) *node {
 	e.flags |= flagAbsolute
-	e.attach = attachment(1 + min(at, AnchorBottomEnd)*15 + min(self, AnchorBottomEnd))
+	e.attach = e.attach&attachmentPinned | attachment(1+min(at, AnchorBottomEnd)*15+min(self, AnchorBottomEnd))
 	return e
 }
 
@@ -1005,7 +1014,7 @@ func (e *node) AttachTo(target *node, at, self Anchor) *node {
 		return e
 	}
 	e.flags |= flagAbsolute
-	e.attach = attachment(1 + min(at, AnchorBottomEnd)*15 + min(self, AnchorBottomEnd))
+	e.attach = e.attach&attachmentPinned | attachment(1+min(at, AnchorBottomEnd)*15+min(self, AnchorBottomEnd))
 	e.popover = target
 	if e.dir&dirSet == 0 {
 		// Built in an Overlay, it reads as what it is attached to.
@@ -1019,6 +1028,12 @@ func (e *node) AttachTo(target *node, at, self Anchor) *node {
 // keeps typing while the user picks in them, as a combobox's options or a
 // code editor's completions and find buttons.
 func (e *node) KeepFocus() *node { e.flags |= flagKeepFocus; return e }
+
+// Pinned keeps the element on the side of its target that AttachTo gave
+// it: where it overflows the window, it moves along the target into it,
+// never to the other side or the other way, so a popup stays below its
+// caret and never jumps above it.
+func (e *node) Pinned() *node { e.attach |= attachmentPinned; return e }
 
 // Access has fn describe the element further to assistive technology,
 // as it builds the element's node, only while assistive technology reads

@@ -1277,8 +1277,9 @@ func attachTo(c, e *node, pw, ph float32) {
 	if c.flags&flagScrollY != 0 {
 		h = min(h, roomAlong(t.Y, t.H, beside(ay, sy), c.m(0)+c.m(2), c.c.h))
 	}
-	x := alongTarget(t.X, t.W, ax, sx, w, c.m(3)-c.m(1), c.c.w)
-	y := alongTarget(t.Y, t.H, ay, sy, h, c.m(0)-c.m(2), c.c.h)
+	pinned := c.attach.pinned()
+	x := alongTarget(t.X, t.W, ax, sx, w, c.m(3)-c.m(1), c.c.w, pinned)
+	y := alongTarget(t.Y, t.H, ay, sy, h, c.m(0)-c.m(2), c.c.h, pinned)
 	dx, dy := c.relative(pw, ph)
 	ox, oy := laidOutOrigin(e)
 	c.x, c.y = x+dx-ox, y+dy-oy
@@ -1308,19 +1309,19 @@ func beside(at, self float32) bool { return at == 1 && self == 0 || at == 0 && s
 // window, limit long, with its point at fraction self on target's point at
 // fraction at, moved by off: on the other side of target, or the other way
 // along it, where that overflows the window less, then moved into the
-// window along target.
-func alongTarget(t0, tsize, at, self, size, off, limit float32) float32 {
+// window along target. Pinned, it never goes to the other side.
+func alongTarget(t0, tsize, at, self, size, off, limit float32, pinned bool) float32 {
 	pos := func(at, self, off float32) float32 { return t0 + at*tsize - self*size + off }
 	over := func(p float32) float32 {
 		return max(0, windowMargin-p) + max(0, p+size-(limit-windowMargin))
 	}
 	p := pos(at, self, off)
-	if over(p) > 0 {
+	if over(p) > 0 && !pinned {
 		if q := pos(1-at, 1-self, -off); over(q) < over(p) {
 			p = q
 		}
 	}
-	if !beside(at, self) && over(p) > 0 {
+	if (pinned || !beside(at, self)) && over(p) > 0 {
 		p = max(windowMargin, min(p, limit-windowMargin-size))
 	}
 	return p

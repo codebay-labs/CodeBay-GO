@@ -134,6 +134,14 @@ type Signature struct {
 	Documentation string
 }
 
+// CodeAction is one fix a server offers: a workspace edit the editor applies
+// itself, or a command it would have to run (which this client skips).
+type CodeAction struct {
+	Title string         `json:"title"`
+	Kind  string         `json:"kind,omitempty"`
+	Edit  *WorkspaceEdit `json:"edit,omitempty"`
+}
+
 // WorkspaceEdit is the edits a rename applies, by document URI or grouped
 // in documentChanges. File operations are skipped by the caller.
 type WorkspaceEdit struct {

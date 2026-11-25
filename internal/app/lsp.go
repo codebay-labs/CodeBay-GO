@@ -254,7 +254,7 @@ func (a *App) lspWorkspaceFor(spec *lsp.ServerSpec, root string) (*lspWorkspace,
 	if !ok {
 		return nil, lspServerMissing{spec: spec}
 	}
-	client, err := lsp.Start(executable.Command, executable.Args, root)
+	client, err := lsp.Start(executable.Command, executable.Args, root, executable.Env...)
 	if err != nil {
 		return nil, err
 	}
@@ -292,6 +292,16 @@ func (a *App) lspWorkspaceFor(spec *lsp.ServerSpec, root string) (*lspWorkspace,
 						"documentationFormat":    []string{"markdown", "plaintext"},
 						"parameterInformation":   map[string]any{"labelOffsetSupport": true},
 						"activeParameterSupport": true,
+					},
+				},
+				// gopls answers Command objects (which carry no edit) unless a
+				// code action literal is announced; organize imports rides on it.
+				"codeAction": map[string]any{
+					"dynamicRegistration": false,
+					"codeActionLiteralSupport": map[string]any{
+						"codeActionKind": map[string]any{
+							"valueSet": []string{"quickfix", "source.organizeImports"},
+						},
 					},
 				},
 				"references":         map[string]any{"dynamicRegistration": false},
@@ -557,6 +567,10 @@ func (a *App) readerCompletion(tab *readerTab, state *editor.State, request edit
 				Insert:        lsp.CompletionText(item),
 				Documentation: lsp.CompletionDocumentation(item),
 				FilterText:    item.FilterText,
+				// A package the file does not import yet comes with the
+				// import to write, as gopls offers fmt's functions in a file
+				// without its import.
+				Additional: completionEdits(text, item.AdditionalTextEdits),
 			})
 			if len(completions) >= 2000 {
 				break
@@ -569,6 +583,28 @@ func (a *App) readerCompletion(tab *readerTab, state *editor.State, request edit
 			state.ShowCompletions(start, completions)
 		})
 	}()
+}
+
+// completionEdits turns the edits a completion makes besides inserting its
+// word, as the import it needs, into offsets in the text the list was asked
+// for: the same text the server answered about.
+func completionEdits(text string, edits []lsp.TextEdit) []editor.Edit {
+	out := make([]editor.Edit, 0, len(edits))
+	for _, edit := range edits {
+		start := clampOffset(lsp.OffsetAt(text, edit.Range.Start), len(text))
+		end := clampOffset(lsp.OffsetAt(text, edit.Range.End), len(text))
+		if end < start {
+			end = start
+		}
+		out = append(out, editor.Edit{Start: start, End: end, Text: edit.NewText})
+	}
+	return out
+}
+
+// clampOffset keeps an offset the server sent inside the text, as a document
+// that changed under it could leave it past the end.
+func clampOffset(off, size int) int {
+	return min(max(off, 0), size)
 }
 
 // completionKind maps the protocol's completion kinds to the editor's icons.
@@ -811,7 +847,19 @@ func (a *App) readerSignature(tab *readerTab, state *editor.State, request edito
 // edits as one undoable change.
 func (a *App) formatPreview() {
 	tab := a.readerActive
-	if tab == nil || tab.external || tab.state == nil || !a.editorLSP() {
+	if tab == nil || tab.external || tab.state == nil {
+		return
+	}
+	plan := a.formatPlanFor(tab)
+	if !plan.usable() {
+		a.status = t("这个语言没有配置格式化器", "No formatter is configured for this language")
+		return
+	}
+	if !plan.server() {
+		a.formatPreviewThroughCommand(tab, plan.command)
+		return
+	}
+	if !a.editorLSP() {
 		return
 	}
 	if tab.lspWorkspace == nil || !tab.lspOpen {
@@ -852,6 +900,35 @@ func (a *App) formatPreview() {
 					buffer.Edit(editor.Edit{Start: start, End: end, Text: edit.NewText})
 				}
 			})
+		})
+	}()
+}
+
+// formatPreviewThroughCommand formats the active file with the outside command
+// its language names, and replaces the buffer in one undoable change.
+func (a *App) formatPreviewThroughCommand(tab *readerTab, command string) {
+	state := tab.state
+	text := state.Buffer.String()
+	version := state.Buffer.Version()
+	abs := a.readerTabAbsPath(tab)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		next, err := formatThroughCommand(ctx, command, abs, text)
+		a.post(func() {
+			if state != tab.state || state.Buffer.Version() != version {
+				return
+			}
+			if err != nil {
+				a.status = t("格式化失败：", "Formatting failed: ") + err.Error()
+				return
+			}
+			if next == text {
+				a.status = t("文件已经是格式化好的", "The file is already formatted")
+				return
+			}
+			replaceBufferText(state, text, next)
+			a.status = t("已格式化", "Formatted")
 		})
 	}()
 }

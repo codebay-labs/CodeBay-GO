@@ -429,7 +429,9 @@ func DefaultCompletions(c *ui.Context, panel ui.Element, m *CompletionMenu) {
 	items := m.Items()
 	panel.Children(func() {
 		ui.Row(c).AlignItems(ui.Stretch).Gap(t.Space(2)).Children(func() {
-			ui.Scroll(c).Key("rows").MaxHeight(row * 9).MinWidth(t.Space(40)).MaxWidth(t.Space(150)).Shrink(1).Children(func() {
+			// The list keeps the width of a popup, not of the longest
+			// detail it holds, so choosing a line never moves it.
+			ui.Scroll(c).Key("rows").MaxHeight(row * 9).MinWidth(t.Space(70)).MaxWidth(t.Space(70)).Shrink(1).Children(func() {
 				for i, it := range items {
 					if i >= maxCompletionRows {
 						break
@@ -450,7 +452,7 @@ func DefaultCompletions(c *ui.Context, panel ui.Element, m *CompletionMenu) {
 			})
 			if s := m.Selected(); s < len(items) && items[s].Documentation != "" {
 				ui.Box(c).Width(1).Background(t.Border)
-				ui.Box(c).Width(t.Space(90)).Children(func() {
+				ui.Box(c).Width(t.Space(70)).Children(func() {
 					ui.Text(c, items[s].Documentation).FontSize(t.FontSize-1).TextColor(t.TextMuted).MaxLines(maxDocumentationRows).Padding(t.Space(0.5), t.Space(2))
 				})
 			}
@@ -482,12 +484,17 @@ func (ed *editor) buildSignature(c *ui.Context, anchor ui.Element) {
 }
 
 // buildCompletions places the list of completions below the line being
-// completed, where it stays until the window's edge pushes it above, and
-// builds it.
+// completed and keeps it there: a pinned panel slides to stay inside the
+// window rather than flipping above the caret, which used to jump the list
+// from one side of the line to the other as its contents changed.
+//
+// The signature and hover panels are not pinned: they show what the caret or
+// the pointer is on, so a tooltip that flips to the other side to stay visible
+// reads as normal, while one covering the line it describes reads as broken.
 func (ed *editor) buildCompletions(c *ui.Context, anchor ui.Element) {
 	cc := &ed.complete
 	ui.Overlay(c, func() {
-		panel := ui.Box(c).Key("code completions").AttachTo(anchor, ui.AnchorBottomLeft, ui.AnchorTopLeft).
+		panel := ui.Box(c).Key("code completions").Pinned().AttachTo(anchor, ui.AnchorBottomLeft, ui.AnchorTopLeft).
 			Role(ui.RoleList).Label(l10n.In(c.Locale()).Completions()).Cursor(ui.CursorDefault).KeepFocus().HandleInput(shield)
 		render := ed.o.renderCompletions
 		if render == nil {

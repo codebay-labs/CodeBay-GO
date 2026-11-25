@@ -24,6 +24,7 @@ func TestSettingsEditorPageShowsTheReaderSettings(t *testing.T) {
 	for _, want := range []string{
 		"字体族", "字号", "行高", "制表符宽度", "自动换行", "行号", "光标形状",
 		"高亮当前行", "空白字符", "缩进参考线", "自动闭合括号与引号", "自动保存",
+		"保存时格式化", "保存时整理导入",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("the editor page lacks %q; texts = %v", want, tt.Texts())

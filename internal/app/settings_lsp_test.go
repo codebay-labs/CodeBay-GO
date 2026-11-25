@@ -68,7 +68,7 @@ func TestApplyCustomLSPResolvesBeforeBuiltins(t *testing.T) {
 		"id": "swift", "name": "sourcekit-lsp", "command": "sourcekit-lsp",
 		"extensions": []any{".swift"}, "languageId": "swift",
 	}}}}
-	state.applyCustomLSP()
+	state.applyLSP()
 
 	spec := lsp.SpecForPath("/tmp/App.swift")
 	if spec == nil || spec.ID != "swift" {

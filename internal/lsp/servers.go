@@ -35,6 +35,9 @@ type Executable struct {
 	Spec    *ServerSpec
 	Command string
 	Args    []string
+	// Env is the environment the user configured for the language on top of
+	// the process's own.
+	Env []string
 }
 
 var serverSpecs = []*ServerSpec{
@@ -398,20 +401,31 @@ func customSpecFor(ext string) *ServerSpec {
 	return nil
 }
 
-// SpecForPath returns the server that handles path, if any.
+// SpecForPath returns the server that handles path, if any. A language the
+// user configured answers with the server they chose, or with nothing when
+// they chose none.
 func SpecForPath(path string) *ServerSpec {
 	ext := strings.ToLower(filepath.Ext(path))
 	if spec := customSpecFor(ext); spec != nil {
 		return spec
 	}
-	for _, spec := range serverSpecs {
-		for _, candidate := range spec.Extensions {
-			if candidate == ext {
-				return spec
+	spec := builtinSpecFor(ext)
+	if spec == nil {
+		return nil
+	}
+	switch settings := SettingsForLanguage(spec.LanguageID); settings.Server {
+	case "none":
+		return nil
+	case "", "auto":
+		return spec
+	default:
+		if group, ok := GroupByKey(spec.LanguageID); ok {
+			if chosen := group.Server(settings.Server); chosen != nil {
+				return chosen
 			}
 		}
 	}
-	return nil
+	return spec
 }
 
 // LanguageIDForPath is the LSP languageId for path, or "" when no server
@@ -457,14 +471,58 @@ func RootFor(spec *ServerSpec, abs, projectRoot string) string {
 }
 
 // Find resolves a runnable server for spec, trying its fallback when the
-// primary command is missing.
+// primary command is missing. The language settings come first: they name the
+// server, replace its command, and add arguments and environment.
 func Find(spec *ServerSpec) (Executable, bool) {
+	if spec == nil {
+		return Executable{}, false
+	}
+	settings := SettingsForLanguage(spec.LanguageID)
+	switch named := settings.Server; named {
+	case "none":
+		return Executable{}, false
+	case "", "auto":
+		for current := spec; current != nil; current = current.Fallback {
+			if executable, ok := executableFor(current, settings); ok {
+				return executable, true
+			}
+		}
+		return Executable{}, false
+	default:
+		// An explicit choice does not fall back: the other server is a second
+		// language server, not an installer for this one.
+		chosen := specInChain(spec, named)
+		if chosen == nil {
+			return Executable{}, false
+		}
+		return executableFor(chosen, settings)
+	}
+}
+
+// specInChain is the server called id on spec's fallback chain.
+func specInChain(spec *ServerSpec, id string) *ServerSpec {
 	for current := spec; current != nil; current = current.Fallback {
-		if path, ok := findExecutable(current.Command); ok {
-			return Executable{Spec: current, Command: path, Args: current.Args}, true
+		if current.ID == id {
+			return current
 		}
 	}
-	return Executable{}, false
+	return nil
+}
+
+// executableFor builds the command line from a spec and the language settings.
+// A configured command is taken as given: it is the user naming a file only
+// they know about, and a typo there should say so when it starts.
+func executableFor(spec *ServerSpec, settings LanguageSettings) (Executable, bool) {
+	command := strings.TrimSpace(settings.Command)
+	if command == "" {
+		path, ok := findExecutable(spec.Command)
+		if !ok {
+			return Executable{}, false
+		}
+		command = path
+	}
+	args := append(append([]string(nil), spec.Args...), settings.Args...)
+	return Executable{Spec: spec, Command: command, Args: args, Env: settings.Env}, true
 }
 
 // InstallHint is the command or action that installs spec.

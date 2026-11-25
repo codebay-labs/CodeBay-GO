@@ -126,6 +126,8 @@ func (a *App) previewEditor() *editor.State {
 			// A tab restored after the server stopped, or a read-only tab that
 			// can share the project's server, attaches on the next frame.
 			a.ensureReaderLSP(tab)
+			a.ensureDiffBase(tab)
+			a.reader.ContextMenu = func(m *ui.Menu) { a.editorMenu(m, tab) }
 		}
 		return a.reader
 	}
@@ -156,6 +158,10 @@ func (a *App) previewEditor() *editor.State {
 		tab.saved = a.readerSaved
 		tab.dirtyAt = time.Time{}
 		tab.saveErr = ""
+		// The baseline may have been read before this state existed.
+		state.DiffBase = tab.diffBase
+		state.ContextMenu = func(m *ui.Menu) { a.editorMenu(m, tab) }
+		a.ensureDiffBase(tab)
 	}
 	a.bindLSP(state, tab)
 	a.bindCompletion(state, tab)
@@ -163,16 +169,23 @@ func (a *App) previewEditor() *editor.State {
 	return state
 }
 
-// savePreview writes the active reader tab back to its file. It runs on the
-// autosave tick, on ⌘S and before a tab closes.
+// savePreview writes the active reader tab back to its file. It runs on ⌘S and
+// before a tab closes.
 func (a *App) savePreview() {
 	a.saveReaderTab(a.currentReaderTab())
 }
 
-// saveReaderTab writes one tab's buffer to disk, keeping a failed write on the
-// header rather than losing the reason. External and binary files are never
-// written, and an unchanged buffer starts no goroutine.
+// saveReaderTab writes one tab's buffer to disk and may format it first.
 func (a *App) saveReaderTab(tab *readerTab) {
+	a.saveTab(tab, true)
+}
+
+// saveTab writes one tab's buffer to disk, keeping a failed write on the header
+// rather than losing the reason. External and binary files are never written,
+// and an unchanged buffer starts no goroutine. fixes asks the language server
+// to organize the imports and format the text first; the autosave tick leaves
+// them alone, so a pause in typing does not move code under the caret.
+func (a *App) saveTab(tab *readerTab, fixes bool) {
 	if tab == nil || tab.external || tab.state == nil || tab.text.Binary {
 		return
 	}
@@ -182,6 +195,19 @@ func (a *App) saveReaderTab(tab *readerTab) {
 		return
 	}
 	text := buffer.String()
+	if fixes && a.saveFixesText(tab) {
+		// The server answers ranges in the text it holds: hand it this one
+		// before asking, so its edits land on the text about to be written.
+		tab.syncDocument(text, version)
+		a.fixThenSave(tab, text, version)
+		return
+	}
+	a.writeTab(tab, text, version)
+}
+
+// writeTab writes text to the tab's file and records the version it carried.
+func (a *App) writeTab(tab *readerTab, text string, version uint64) {
+	buffer := tab.state.Buffer
 	path := tab.path
 	projectID := tab.projectID
 	go func() {
@@ -247,7 +273,7 @@ func (a *App) autosavePreview() {
 	if now.Sub(a.readerDirtyAt) < previewAutosaveDelay {
 		return
 	}
-	a.savePreview()
+	a.saveTab(a.currentReaderTab(), false)
 }
 
 // isMarkdownPath reports whether the reader can render the file as a page.
@@ -401,7 +427,9 @@ func (a *App) previewView(c *ui.Context) {
 			csvTable(c, a.previewPath, a.preview.Text)
 		case isMarkdownPath(a.previewPath) && a.previewMarkdownPreview && a.preview.Text != "":
 			a.previewMarkdownBody(c)
-		case a.preview.Text == "":
+		// A new file is empty and read: the editor is where its first line
+		// goes, so only a tab still waiting for its text says loading.
+		case a.preview.Text == "" && (a.readerActive == nil || !a.readerActive.loaded):
 			ui.Text(c, t("读取中…", "Loading…")).FontSize(12).TextColor(p.Faint).Padding(16)
 		default:
 			if a.preview.Binary {

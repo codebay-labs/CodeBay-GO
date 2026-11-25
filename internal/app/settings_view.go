@@ -199,7 +199,7 @@ func (a *App) settingsLoadOnce() {
 		return
 	}
 	a.settingsValues = doc.Values
-	a.applyCustomLSP()
+	a.applyLSP()
 }
 
 // settingsWrite patches settings.json and shows a refused write under the page.
@@ -214,8 +214,11 @@ func (a *App) settingsWrite(c *ui.Context, patch map[string]any, writeErr *strin
 	a.settingsValues = doc.Values
 	// The language servers are part of these values: a page that edits the
 	// list has to reach the resolver and the open files before the next frame.
+	// A running server holds the executable, arguments and environment it was
+	// started with, so the open files ask again rather than keep a stale one.
 	if _, touched := patch["lsp"]; touched {
-		a.applyCustomLSP()
+		a.applyLSP()
+		a.stopReaderLSP()
 		a.retryReaderLSP()
 	}
 	if _, touched := patch["editor"]; touched {

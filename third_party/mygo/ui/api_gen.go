@@ -5138,6 +5138,20 @@ func (_handle Element) Perspective(distance float32) Element {
 	return wrapElement(_node.Perspective(distance))
 }
 
+// Pinned keeps the element on the side of its target that AttachTo gave
+// it: where it overflows the window, it moves along the target into it,
+// never to the other side or the other way, so a popup stays below its
+// caret and never jumps above it.
+func (_handle Element) Pinned() Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.Pinned())
+}
+
 // Placeholder shows s in an empty text input. On a field around an input,
 // as SearchField, TokenField and Combobox, it shows in the field's input,
 // in place of the field's own: SearchField shows Search without one.

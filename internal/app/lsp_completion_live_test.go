@@ -101,3 +101,86 @@ func TestReaderCompletionSendsTheTypedTextLive(t *testing.T) {
 	}
 	t.Fatalf("the list never opened: the server still holds the text before the dot")
 }
+
+
+// TestUnimportedPackageComesWithItsImportLive pins what gopls answers for a
+// member of a package the file does not import: an additional edit that writes
+// the import, which the editor applies with the word.
+func TestUnimportedPackageComesWithItsImportLive(t *testing.T) {
+	if os.Getenv("CODEBAY_LIVE_LSP") == "" {
+		t.Skip("set CODEBAY_LIVE_LSP=1")
+	}
+	gopls, err := exec.LookPath("gopls")
+	if err != nil {
+		t.Skipf("no gopls: %v", err)
+	}
+	nl := string([]byte{10})
+	quote := string([]byte{34})
+	source := "package main" + nl + nl + "func main() {" + nl + "	fmt." + nl + "}" + nl
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module probe"+nl+nl+"go 1.22"+nl), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "main.go")
+	if err := os.WriteFile(path, []byte(source), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	client, err := lsp.Start(gopls, nil, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+	root := lsp.DocumentURI(dir)
+	uri := lsp.DocumentURI(path)
+	client.SetRootURI(root)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	if _, err := client.Initialize(ctx, lsp.InitializeParams{
+		ProcessID:        os.Getpid(),
+		ClientInfo:       lsp.ClientInfo{Name: "CodeBay", Version: "test"},
+		RootPath:         dir,
+		RootURI:          root,
+		WorkspaceFolders: []lsp.WorkspaceFolder{{URI: root, Name: filepath.Base(dir)}},
+		Capabilities: lsp.ClientCapabilities{"textDocument": map[string]any{
+			"completion": map[string]any{
+				"dynamicRegistration": false,
+				"snippetSupport":      false,
+				"documentationFormat": []string{"markdown", "plaintext"},
+			},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Initialized(); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.DidOpen(uri, "go", 1, source); err != nil {
+		t.Fatal(err)
+	}
+	at := lsp.PositionAt(source, strings.Index(source, "fmt.")+len("fmt."))
+	items, err := client.Completion(ctx, uri, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		if len(item.AdditionalTextEdits) == 0 {
+			continue
+		}
+		edits := completionEdits(source, item.AdditionalTextEdits)
+		if len(edits) == 0 {
+			t.Fatalf("%s: no edit after mapping", item.Label)
+		}
+		imported := false
+		for _, edit := range edits {
+			if strings.Contains(edit.Text, quote+"fmt"+quote) {
+				imported = true
+			}
+		}
+		if !imported {
+			t.Fatalf("%s is offered with edits that import nothing: %+v", item.Label, edits)
+		}
+		return
+	}
+	t.Fatalf("%d items, none with the import fmt needs", len(items))
+}
+

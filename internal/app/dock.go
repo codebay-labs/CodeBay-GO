@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -44,6 +45,19 @@ type dockUI struct {
 	renameOpen       bool
 	renameFrom       string
 	renameDraft      string
+
+	createOpen bool
+	createDir  bool
+	createIn   string
+	createName string
+
+	// fileForm is the tree entry form fileOpDialog draws: fileFormRename,
+	// fileFormMove or fileFormDelete on the entry at filePath.
+	fileOpen  bool
+	fileForm  int
+	filePath  string
+	fileDir   bool
+	fileDraft string
 
 	confirm dockConfirm
 	status  string
@@ -269,6 +283,8 @@ func (a *App) dockDialogs(c *ui.Context) {
 	a.newBranchDialog(c)
 	a.renameBranchDialog(c)
 	a.branchesDialog(c)
+	a.fileCreateDialog(c)
+	a.fileOpDialog(c)
 }
 
 // confirmDialog is the reusable second stage of every destructive action: what
@@ -805,7 +821,11 @@ func (a *App) fileRows(c *ui.Context, project projects.Project, data *panelData)
 	if strings.TrimSpace(a.fileQuery) != "" {
 		listed = a.fileHits
 	}
-	a.fileTreeRows(c, project, listed, "", 0)
+	tree := ui.Column(c).Grow(1).FillWidth().Gap(0)
+	tree.ContextMenu(func(m *ui.Menu) { a.fileTreeMenu(c, m, project, "", false) })
+	tree.Children(func() {
+		a.fileTreeRows(c, project, listed, "", 0)
+	})
 }
 
 // fileTreeRowIndent is how far one level of the file tree sits from the last.
@@ -880,6 +900,7 @@ func (a *App) fileTreeRows(c *ui.Context, project projects.Project, paths []stri
 			ui.Text(c, entry.name).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
 			ui.Text(c, fmt.Sprintf("%d", len(entry.paths))).FontSize(10).TextColor(p.Faint)
 		})
+		row.ContextMenu(func(m *ui.Menu) { a.fileTreeMenu(c, m, project, entry.dir, true) })
 		if row.Clicked() {
 			if a.openDirs == nil {
 				a.openDirs = map[string]bool{}
@@ -906,6 +927,7 @@ func (a *App) fileRow(c *ui.Context, project projects.Project, path string, left
 	case row.Hovered():
 		row.Background(p.Hover)
 	}
+	row.ContextMenu(func(m *ui.Menu) { a.fileTreeMenu(c, m, project, path, false) })
 	row.Children(func() {
 		if icon := FileIcon(path, false, false, p.Dark); icon != nil {
 			ui.Icon(c, icon).Size(14, 14).TextColor(p.Muted)
@@ -925,6 +947,97 @@ func (a *App) fileRow(c *ui.Context, project projects.Project, path string, left
 			a.previewFind = strings.TrimSpace(a.fileQuery)
 		}
 		a.openPreview(project.ID, path)
+	}
+}
+
+// openFileCreate asks for the name of a file or a folder to make in dir.
+func (a *App) openFileCreate(dir string, folder bool) {
+	st := a.dockSt()
+	st.createOpen, st.createDir, st.createIn, st.createName = true, folder, dir, ""
+}
+
+// fileCreateDialog asks for that name: the tree makes the entry when it closes.
+func (a *App) fileCreateDialog(c *ui.Context) {
+	st := a.dockSt()
+	if !st.createOpen {
+		return
+	}
+	project, ok := a.project(a.activeProject)
+	if !ok {
+		st.createOpen = false
+		return
+	}
+	p := a.palette
+	title := t("新建文件", "New File")
+	where := t("项目根目录下", "in the project root")
+	if st.createDir {
+		title = t("新建文件夹", "New Folder")
+	}
+	if st.createIn != "" {
+		where = st.createIn + "/"
+	}
+	ui.Modal(c, &st.createOpen, func() {
+		ui.Column(c).Width(360).Gap(10).Children(func() {
+			ui.Text(c, title).FontSize(15).Bold().TextColor(p.Ink)
+			ui.Text(c, where).FontSize(10).TextColor(p.Faint).Ellipsis("…")
+			ui.TextInput(c, &st.createName).AutoFocus().Placeholder(t("名称", "Name")).FillWidth()
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+					st.createOpen = false
+				}
+				name := strings.TrimSpace(st.createName)
+				create := ui.PrimaryButton(c, t("创建", "Create")).Disabled(name == "")
+				if create.Clicked() && name != "" {
+					st.createOpen = false
+					a.createEntry(project, st.createIn, name, st.createDir)
+				}
+			})
+		})
+	})
+}
+
+// createEntry makes an empty file or a folder in the project, then shows it:
+// its folder opens in the tree and a new file opens in the reader.
+func (a *App) createEntry(project projects.Project, dir, name string, folder bool) {
+	if project.Path == "" {
+		a.dockFinish(t("新建失败：项目没有目录。", "Could not create it: the project has no folder."), true)
+		return
+	}
+	// A name belongs in the folder it was asked in: it may not walk out of it,
+	// and it may not land on an entry already there.
+	if strings.Contains(name, "/") || name == "." || name == ".." {
+		a.dockFinish(t("新建失败：名字里不能有路径。", "Could not create it: a name cannot hold a path."), true)
+		return
+	}
+	rel := name
+	if dir != "" {
+		rel = dir + "/" + name
+	}
+	target := filepath.Join(project.Path, filepath.FromSlash(rel))
+	if _, err := os.Stat(target); err == nil {
+		a.dockFinish(t("已存在：", "Already there: ")+rel, true)
+		return
+	}
+	var err error
+	if folder {
+		err = os.MkdirAll(target, 0o755)
+	} else if err = os.MkdirAll(filepath.Dir(target), 0o755); err == nil {
+		err = os.WriteFile(target, nil, 0o644)
+	}
+	if err != nil {
+		a.dockFinish(t("新建失败：", "Could not create it: ")+err.Error(), true)
+		return
+	}
+	if a.openDirs == nil {
+		a.openDirs = map[string]bool{}
+	}
+	if dir != "" {
+		a.openDirs[dir] = true
+	}
+	a.refreshPanels(project)
+	a.dockFinish(t("已新建 ", "Created ")+rel, false)
+	if !folder {
+		a.openPreview(project.ID, rel)
 	}
 }
 

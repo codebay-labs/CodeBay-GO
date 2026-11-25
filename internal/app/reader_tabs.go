@@ -32,6 +32,11 @@ type readerTab struct {
 	saved   uint64
 	dirtyAt time.Time
 
+	// diffBase is the file as HEAD has it, which the editor marks its changes
+	// against; diffBaseAsked keeps one read per tab until a git write clears it.
+	diffBase      *editor.Buffer
+	diffBaseAsked bool
+
 	line            int
 	find            string
 	matchLine       int

@@ -221,9 +221,11 @@ type App struct {
 	lspInstallFailed   bool
 	lspInstallPrompted map[string]bool
 	// lspEdit is the custom server the editor page is changing; lspNew marks a
-	// row that is not saved yet.
-	lspEdit *lspServerSetting
-	lspNew  bool
+	// row that is not saved yet. lspLanguage is the language whose page is
+	// open, nil while the list is.
+	lspEdit     *lspServerSetting
+	lspNew      bool
+	lspLanguage *lspLanguageDraft
 	// usagesOpen shows what the active file's server found for a name;
 	// renameOpen edits a name through its server.
 	usagesOpen  bool
@@ -539,7 +541,7 @@ func (a *App) reload() {
 		if v, ok := doc.Values["appearance"].(string); ok {
 			a.appearance = v
 		}
-		a.applyCustomLSP()
+		a.applyLSP()
 	}
 	a.palette = PaletteFor(a.appearance, false).onGround(a.terminalGround())
 	a.applyLanguage()
@@ -1527,6 +1529,10 @@ func (a *App) View(c *ui.Context) {
 	if a.previewPath != "" && c.Shortcut(ui.Cmd|ui.Alt, ui.KeyL) {
 		a.formatPreview()
 	}
+	// ⌥⌘O tidies the imports the same way: the missing ones in, the unused out.
+	if a.previewPath != "" && c.Shortcut(ui.Cmd|ui.Alt, ui.KeyO) {
+		a.organizeImportsPreview()
+	}
 	if a.previewPath != "" && c.Shortcut(ui.Shift, ui.KeyF6) {
 		a.beginSymbolRename()
 	}
@@ -1565,6 +1571,9 @@ func (a *App) View(c *ui.Context) {
 				a.card(ui.Column(c), a.terminalGround()).Width(readerListWidth).Shrink(0).Children(func() {
 					a.readerList(c)
 				})
+				// The list is the file tree, with the tree's own menus: their
+				// forms belong to this layout too, not only to the dock's body.
+				a.dockDialogs(c)
 				ui.Box(c).Width(cardInset).Shrink(0)
 				a.card(ui.Column(c), a.terminalGround()).Grow(1).MinWidth(0).Children(func() {
 					switch {

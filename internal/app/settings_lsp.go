@@ -117,12 +117,14 @@ func lspServersValue(servers []lspServerSetting) []any {
 	return out
 }
 
-// applyCustomLSP hands the servers Settings holds to the resolver, which matches
-// them before the built-ins from then on.
-func (a *App) applyCustomLSP() {
+// applyLSP hands what Settings holds to the resolver: the servers added by
+// hand, which match before the built-ins, and the per-language choices of
+// server, executable, environment and formatter.
+func (a *App) applyLSP() {
 	if a.settingsValues == nil {
 		return
 	}
+	lsp.SetLanguages(lspLanguageSettings(a.settingsValues))
 	configured := lspSettingsServers(a.settingsValues)
 	specs := make([]*lsp.ServerSpec, 0, len(configured))
 	for _, server := range configured {
@@ -146,6 +148,129 @@ func (a *App) applyCustomLSP() {
 		specs = append(specs, spec)
 	}
 	lsp.SetCustom(specs)
+}
+
+// lspLanguageSettings reads the per-language blocks out of the settings tree.
+// An empty block is the shipped behaviour, so only what differs is written.
+func lspLanguageSettings(values map[string]any) map[string]lsp.LanguageSettings {
+	raw, _ := settingsValue(values, "lsp", "languages").(map[string]any)
+	out := make(map[string]lsp.LanguageSettings, len(raw))
+	for key, item := range raw {
+		object, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		out[key] = lsp.LanguageSettings{
+			Server:        settingsString(object, "server"),
+			Command:       settingsString(object, "command"),
+			Args:          settingsStringList(object, "args"),
+			Env:           settingsStringList(object, "env"),
+			Formatter:     settingsString(object, "formatter"),
+			FormatCommand: settingsString(object, "formatCommand"),
+		}
+	}
+	return out
+}
+
+// lspLanguageDraft is one language as the page edits it: text stays text until
+// Save, so typing an environment variable does not restart a server per key.
+type lspLanguageDraft struct {
+	key           string
+	server        string
+	command       string
+	args          string
+	env           string
+	formatter     string
+	formatCommand string
+}
+
+// openLSPLanguageEditor starts configuring one language from what is applied
+// now.
+func (a *App) openLSPLanguageEditor(key string) {
+	settings := lsp.SettingsForLanguage(key)
+	server := settings.Server
+	if server == "" {
+		server = "auto"
+	}
+	formatter := settings.Formatter
+	if formatter == "" {
+		formatter = "lsp"
+	}
+	a.lspLanguage = &lspLanguageDraft{
+		key:           key,
+		server:        server,
+		command:       settings.Command,
+		args:          strings.Join(settings.Args, " "),
+		env:           strings.Join(settings.Env, string([]byte{10})),
+		formatter:     formatter,
+		formatCommand: settings.FormatCommand,
+	}
+}
+
+// saveLSPLanguage writes the draft back and closes the page. A language left
+// at the defaults keeps an object with just the two choices in it, which is
+// what the resolver reads.
+func (a *App) saveLSPLanguage(c *ui.Context, draft *lspLanguageDraft, writeErr *string) {
+	object := map[string]any{
+		"server":        draft.server,
+		"formatter":     draft.formatter,
+		"command":       nil,
+		"args":          nil,
+		"env":           nil,
+		"formatCommand": nil,
+	}
+	if command := strings.TrimSpace(draft.command); command != "" {
+		object["command"] = command
+	}
+	if args := splitArguments(draft.args); len(args) > 0 {
+		object["args"] = stringListValue(args)
+	}
+	if env := lspEnvList(draft.env); len(env) > 0 {
+		object["env"] = stringListValue(env)
+	}
+	if command := strings.TrimSpace(draft.formatCommand); command != "" && draft.formatter == "command" {
+		object["formatCommand"] = command
+	}
+	a.settingsWrite(c, settingsPatch([]string{"lsp", "languages", draft.key}, object), writeErr)
+	if *writeErr != "" {
+		return
+	}
+	a.lspLanguage = nil
+}
+
+// lspEnvList reads one NAME=VALUE per line; commas work too, for a value typed
+// on one line. Entries without an equals sign are dropped, not started.
+func lspEnvList(text string) []string {
+	lines := strings.Split(text, string([]byte{10}))
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		for _, part := range strings.Split(line, ",") {
+			entry := strings.TrimSpace(part)
+			if entry == "" || !strings.Contains(entry, "=") {
+				continue
+			}
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+// languageServerChoices are a language's menu: auto, its servers, none.
+func languageServerChoices(group lsp.LanguageGroup) []settingsChoice {
+	choices := []settingsChoice{{label: t("自动", "Auto"), value: "auto"}}
+	for _, spec := range group.Candidates {
+		choices = append(choices, settingsChoice{label: spec.Name, value: spec.ID})
+	}
+	return append(choices, settingsChoice{label: t("无", "None"), value: "none"})
+}
+
+// formatterChoices are the three ways a file may be formatted.
+func formatterChoices() []settingsChoice {
+	return []settingsChoice{
+		{label: t("语言服务器", "Language server"), value: "lsp"},
+		{label: t("外部命令", "External command"), value: "command"},
+		{label: t("关闭", "Off"), value: "off"},
+	}
 }
 
 // retryReaderLSP asks the open files for a server again: adding, installing or
@@ -206,6 +331,10 @@ func (a *App) openLSPSettings() {
 // has, and the servers the user adds by hand.
 func (a *App) settingsLSPPage(c *ui.Context, writeErr *string) {
 	p := a.palette
+	if a.lspLanguage != nil {
+		a.settingsLSPLanguageEditor(c, writeErr)
+		return
+	}
 	if a.lspEdit != nil {
 		a.settingsLSPEditor(c, writeErr)
 		return
@@ -223,6 +352,14 @@ func (a *App) settingsLSPPage(c *ui.Context, writeErr *string) {
 				t("关掉后文件按纯文本编辑，不再启动任何服务器", "Off edits files as plain text and starts no server"),
 				[]string{"editor", "lsp"}, true, writeErr)
 		})
+		a.settingsSectionTitle(c, t("语言", "Languages"))
+		a.settingsGroup(c, func() {
+			for _, group := range lsp.Groups() {
+				a.settingsLSPLanguageRow(c, group, writeErr)
+			}
+		})
+		a.settingsFooter(c, t("每种语言一个服务器，也可指定可执行文件、启动参数、环境变量（GOROOT、GOPATH 这类 SDK 路径就写在这里）和格式化器。",
+			"One server per language, and optionally its executable, arguments, environment (an SDK's GOROOT or GOPATH goes here) and formatter."))
 		a.settingsSectionTitle(c, t("常见语言", "Common Languages"))
 		a.settingsGroup(c, func() {
 			for _, spec := range lsp.Specs() {
@@ -259,6 +396,117 @@ func (a *App) settingsLSPPage(c *ui.Context, writeErr *string) {
 				})
 		})
 		a.settingsFooter(c, lspInstallGuide())
+	})
+}
+
+// settingsLSPLanguageRow is one language's choice: which of its servers runs,
+// where it is, and the way into its setup.
+func (a *App) settingsLSPLanguageRow(c *ui.Context, group lsp.LanguageGroup, writeErr *string) {
+	settings := lsp.SettingsForLanguage(group.Key)
+	current := settings.Server
+	if current == "" {
+		current = "auto"
+	}
+	detail := strings.Join(group.Extensions, "  ") + "  ·  " + lspLanguageState(group, settings)
+	a.settingsRow(c, group.Name, detail, func() {
+		a.settingsValueMenu(c, current, languageServerChoices(group), func(value string) {
+			a.settingsWrite(c, settingsPatch([]string{"lsp", "languages", group.Key, "server"}, value), writeErr)
+		})
+		if ui.Button(c, t("配置", "Configure")).FontSize(10.5).Clicked() {
+			a.openLSPLanguageEditor(group.Key)
+		}
+	})
+}
+
+// lspLanguageState says what a language would start right now: the chosen
+// server's executable, that it is missing, or that none should run.
+func lspLanguageState(group lsp.LanguageGroup, settings lsp.LanguageSettings) string {
+	spec := group.Server(settings.Server)
+	if spec == nil {
+		return t("不使用语言服务器", "No language server")
+	}
+	if executable, ok := lsp.Find(spec); ok {
+		return shorten(executable.Command)
+	}
+	return t("未安装 ", "Not installed ") + spec.Name
+}
+
+// settingsLSPLanguageEditor configures one language: its server, the
+// executable and environment it starts with, and how its files are formatted.
+func (a *App) settingsLSPLanguageEditor(c *ui.Context, writeErr *string) {
+	p := a.palette
+	draft := a.lspLanguage
+	group, _ := lsp.GroupByKey(draft.key)
+	root := ui.Column(c)
+	dirty := ui.Local(root, "lsp-language-draft", func() lspLanguageDraft { return *draft })
+	form := *dirty
+	root.Gap(10).Children(func() {
+		ui.Row(c).Height(30).Gap(8).AlignItems(ui.Center).Children(func() {
+			a.settingsBackButton(c, t("语言服务", "Language Servers"), func() {
+				a.lspLanguage = nil
+			})
+			ui.Spacer(c)
+		})
+		ui.Column(c).Gap(2).Children(func() {
+			ui.Text(c, group.Name).FontSize(22).Bold().TextColor(p.Ink)
+			ui.Text(c, strings.Join(group.Extensions, "  ")).FontSize(12.5).TextColor(p.Muted).MaxLines(1)
+		})
+		a.settingsSectionTitle(c, t("语言服务器", "Language Server"))
+		a.settingsGroup(c, func() {
+			a.settingsRow(c, t("服务器", "Server"), t("自动按顺序挑第一个装好的", "Auto takes the first one installed"), func() {
+				a.settingsValueMenu(c, dirty.server, languageServerChoices(group), func(value string) {
+					dirty.server = value
+				})
+			})
+			a.settingsRow(c, t("可执行文件", "Executable"),
+				t("留空自动查找；SDK 自带的可写绝对路径", "Empty finds it for you; an SDK's own binary can be a path"), func() {
+					command := form.command
+					if ui.TextInput(c, &command).Placeholder(t("自动检测", "Auto")).Width(220).Changed() {
+						dirty.command = command
+					}
+				})
+			a.settingsRow(c, t("启动参数", "Arguments"), t("按空格切分，可留空", "Split on spaces. Optional."), func() {
+				args := form.args
+				if ui.TextInput(c, &args).Placeholder("--stdio").Width(220).Changed() {
+					dirty.args = args
+				}
+			})
+			a.settingsRow(c, t("环境变量", "Environment"),
+				t("每行一个 NAME=VALUE，GOROOT、GOPATH 这类 SDK 路径写在这里", "One NAME=VALUE per line; an SDK's GOROOT or GOPATH goes here"), func() {
+					env := form.env
+					if ui.TextArea(c, &env).Height(76).Width(220).Placeholder("GOROOT=/usr/local/go").Changed() {
+						dirty.env = env
+					}
+				})
+		})
+		a.settingsSectionTitle(c, t("格式化", "Formatting"))
+		a.settingsGroup(c, func() {
+			a.settingsRow(c, t("格式化器", "Formatter"), t("保存和「格式化文件」都用它", "Used by save and Format File alike"), func() {
+				a.settingsValueMenu(c, dirty.formatter, formatterChoices(), func(value string) {
+					dirty.formatter = value
+				})
+			})
+			if dirty.formatter == "command" {
+				a.settingsRow(c, t("格式化命令", "Format Command"),
+					t("从标准输入读、写到标准输出；{file} 换成文件路径", "Reads stdin, writes stdout; {file} becomes the path"), func() {
+						command := form.formatCommand
+						if ui.TextInput(c, &command).Placeholder("gofumpt").Width(220).Changed() {
+							dirty.formatCommand = command
+						}
+					})
+			}
+		})
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Spacer(c)
+			if ui.Button(c, t("取消", "Cancel")).FontSize(11).Clicked() {
+				a.lspLanguage = nil
+			}
+			if ui.Button(c, t("保存", "Save")).FontSize(11).Clicked() {
+				a.saveLSPLanguage(c, dirty, writeErr)
+			}
+		})
+		a.settingsFooter(c, t("保存后正在运行的服务器会重启；环境变量只在启动时读一次。",
+			"A running server restarts when this is saved; the environment is read once, at start."))
 	})
 }
 
@@ -476,6 +724,14 @@ func (a *App) OpenLSPServerEditorForRender() {
 	draft := lspServerSetting{Name: "sourcekit-lsp", Command: "/usr/bin/sourcekit-lsp", Extensions: []string{".swift"}, LanguageID: "swift"}
 	a.lspEdit = &draft
 	a.lspNew = true
+}
+
+// OpenLSPLanguageEditorForRender opens one language's form, for the renderer.
+func (a *App) OpenLSPLanguageEditorForRender(key string) {
+	a.settingsPage = settingsPageIndex("lsp")
+	a.lspEdit = nil
+	a.lspNew = false
+	a.openLSPLanguageEditor(key)
 }
 
 // lspInstallGuide is the paragraph that answers how to install one of these,

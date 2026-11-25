@@ -131,6 +131,13 @@ var paletteCommands = []paletteCommand{
 		}
 		a.formatPreview()
 	}},
+	{id: "organize-imports", zh: "整理导入包", en: "Organize imports", run: func(a *App) {
+		if a.readerActive == nil {
+			a.status = t("先打开一个文件", "Open a file first")
+			return
+		}
+		a.organizeImportsPreview()
+	}},
 }
 
 func paletteCommandByID(id string) (paletteCommand, bool) {

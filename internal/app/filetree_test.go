@@ -126,3 +126,374 @@ func TestFolderCardBrowsesAwayFromTheFilePath(t *testing.T) {
 		t.Fatalf("the root listing is not shown: %v", tester.Texts())
 	}
 }
+
+// TestFileTreeMakesFilesAndFolders proves the tree's own menu makes an empty
+// file and a folder inside the row it opened on. t is the translator, so the
+// test's own handle is called tst.
+func TestFileTreeMakesFilesAndFolders(tst *testing.T) {
+	root, project := dockTestRepo(tst)
+	if err := os.MkdirAll(filepath.Join(root, "internal", "app"), 0o755); err != nil {
+		tst.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "internal", "app", "notes.txt"), []byte("notes"+string([]byte{10})), 0o644); err != nil {
+		tst.Fatal(err)
+	}
+	state := dockTestApp(tst, project, root)
+	paths := []string{"README.md", "internal/app/notes.txt"}
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).FillWidth().Children(func() {
+			state.fileRows(c, project, &panelData{loaded: true, files: paths, root: root})
+		})
+		state.dockDialogs(c)
+	}, 560, 500)
+	tester.Frame()
+
+	newFile, newFolder, create := t("新建文件…", "New File…"), t("新建文件夹…", "New Folder…"), t("创建", "Create")
+	if err := tester.RightClick("internal"); err != nil {
+		tst.Fatal(err)
+	}
+	if menu := tester.Menu(); len(menu) < 2 || menu[0] != newFile || menu[1] != newFolder {
+		tst.Fatalf("the folder's menu shows %q", menu)
+	}
+	if err := tester.ChooseMenuItem(newFile); err != nil {
+		tst.Fatal(err)
+	}
+	tester.Frame()
+	if !state.dockSt().createOpen || state.dockSt().createIn != "internal" {
+		tst.Fatalf("the name dialog: open %v in %q", state.dockSt().createOpen, state.dockSt().createIn)
+	}
+	tester.Type("draft.txt")
+	tester.Frame()
+	if err := tester.Click(create); err != nil {
+		tst.Fatal(err)
+	}
+	tester.Frame()
+	body, err := os.ReadFile(filepath.Join(root, "internal", "draft.txt"))
+	if err != nil || len(body) != 0 {
+		tst.Fatalf("the file the tree made: %q err %v", body, err)
+	}
+	if state.dockSt().status != t("已新建 ", "Created ")+"internal/draft.txt" {
+		tst.Fatalf("the dock said %q", state.dockSt().status)
+	}
+
+	// A name that would walk out of the folder is refused, not made elsewhere.
+	if err := tester.RightClick("internal"); err != nil {
+		tst.Fatal(err)
+	}
+	if err := tester.ChooseMenuItem(newFolder); err != nil {
+		tst.Fatal(err)
+	}
+	tester.Frame()
+	tester.Type("../escape")
+	tester.Frame()
+	if err := tester.Click(create); err != nil {
+		tst.Fatal(err)
+	}
+	tester.Frame()
+	if _, err := os.Stat(filepath.Join(root, "escape")); err == nil {
+		tst.Fatal("a name with a path made a folder outside the one clicked")
+	}
+
+	// And a folder of its own.
+	if err := tester.RightClick("internal"); err != nil {
+		tst.Fatal(err)
+	}
+	if err := tester.ChooseMenuItem(newFolder); err != nil {
+		tst.Fatal(err)
+	}
+	tester.Frame()
+	tester.Type("drafts")
+	tester.Frame()
+	if err := tester.Click(create); err != nil {
+		tst.Fatal(err)
+	}
+	tester.Frame()
+	if info, err := os.Stat(filepath.Join(root, "internal", "drafts")); err != nil || !info.IsDir() {
+		tst.Fatalf("the folder the tree made: %v", err)
+	}
+}
+
+// TestFileTreeMakesFilesInTheReadingLayout proves the tree's forms show where
+// the tree itself does: the reading layout draws its own list, beside a file,
+// and a dialog drawn only by the dock's body never reached it.
+func TestFileTreeMakesFilesInTheReadingLayout(tst *testing.T) {
+	root, project := dockTestRepo(tst)
+	if err := os.MkdirAll(filepath.Join(root, "internal", "app"), 0o755); err != nil {
+		tst.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "internal", "app", "notes.txt"), []byte("notes"), 0o644); err != nil {
+		tst.Fatal(err)
+	}
+	state := dockTestApp(tst, project, root)
+	state.panels[project.ID].files = []string{"README.md", "internal/app/notes.txt"}
+	tab := &readerTab{projectID: project.ID, path: "internal/app/notes.txt", loaded: true, text: files.Text{Text: "notes"}}
+	state.readerTabs = []*readerTab{tab}
+	state.activateReaderTab(tab)
+	tester := ui.NewTester(state.View, 1280, 820)
+	tester.Frame()
+
+	newFile := t("新建文件…", "New File…")
+	if err := tester.RightClick("internal"); err != nil {
+		tst.Fatal(err)
+	}
+	if err := tester.ChooseMenuItem(newFile); err != nil {
+		tst.Fatal(err)
+	}
+	tester.Frame()
+	if !tester.HasText(t("新建文件", "New File")) {
+		tst.Fatalf("the reading layout showed no form: %v", tester.Texts())
+	}
+	tester.Type("draft.txt")
+	tester.Frame()
+	if err := tester.Click(t("创建", "Create")); err != nil {
+		tst.Fatal(err)
+	}
+	tester.Frame()
+	if body, err := os.ReadFile(filepath.Join(root, "internal", "draft.txt")); err != nil || len(body) != 0 {
+		tst.Fatalf("the file the reading layout made: %q err %v", body, err)
+	}
+}
+
+// TestFileTreeRenamesDuplicatesAndDeletes drives the tree's entry menu: the
+// paths it copies, the form it opens and the files it moves on disk. A rename
+// also carries the open tab, so its buffer saves to the new file. t is the
+// translator, so the test is called tst.
+func TestFileTreeRenamesDuplicatesAndDeletes(tst *testing.T) {
+	root, project := dockTestRepo(tst)
+	notes := filepath.Join(root, "internal", "app", "notes.txt")
+	if err := os.MkdirAll(filepath.Dir(notes), 0o755); err != nil {
+		tst.Fatal(err)
+	}
+	if err := os.WriteFile(notes, []byte("notes"+string([]byte{10})), 0o644); err != nil {
+		tst.Fatal(err)
+	}
+	state := dockTestApp(tst, project, root)
+	tab := &readerTab{projectID: project.ID, path: "internal/app/notes.txt", loaded: true, text: files.Text{Text: "notes"}}
+	state.readerTabs = []*readerTab{tab}
+	state.activateReaderTab(tab)
+	paths := []string{"README.md", "internal/app/notes.txt"}
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).FillWidth().Children(func() {
+			state.fileRows(c, project, &panelData{loaded: true, files: paths, root: root})
+		})
+		state.dockDialogs(c)
+	}, 560, 500)
+	tester.Frame()
+	for _, folder := range []string{"internal", "app"} {
+		if err := tester.Click(folder); err != nil {
+			tst.Fatal(err)
+		}
+		tester.Frame()
+	}
+	if !tester.HasText("notes.txt") {
+		tst.Fatalf("the file row never showed: %v", tester.Texts())
+	}
+
+	// The menu offers the entry actions beside the create ones.
+	if err := tester.RightClick("notes.txt"); err != nil {
+		tst.Fatal(err)
+	}
+	menu := tester.Menu()
+	for _, want := range []string{
+		t("新建文件…", "New File…"), t("重命名…", "Rename…"), t("移动…", "Move…"),
+		t("复制一份", "Duplicate"), t("复制路径", "Copy Path"), t("删除…", "Delete…"),
+	} {
+		found := false
+		for _, label := range menu {
+			if label == want {
+				found = true
+			}
+		}
+		if !found {
+			tst.Fatalf("the file menu has no %q: %q", want, menu)
+		}
+	}
+
+	// Both the absolute and the project relative path go to the clipboard.
+	if err := tester.ChooseMenuItem(t("复制路径", "Copy Path")); err != nil {
+		tst.Fatal(err)
+	}
+	tester.Frame()
+	if got, want := tester.Clipboard(), notes; got != want {
+		tst.Fatalf("copy path put %q on the clipboard, want %q", got, want)
+	}
+	if err := tester.RightClick("notes.txt"); err != nil {
+		tst.Fatal(err)
+	}
+	if err := tester.ChooseMenuItem(t("复制相对路径", "Copy Relative Path")); err != nil {
+		tst.Fatal(err)
+	}
+	tester.Frame()
+	if got, want := tester.Clipboard(), "internal/app/notes.txt"; got != want {
+		tst.Fatalf("copy relative path put %q on the clipboard, want %q", got, want)
+	}
+
+	// Rename opens the form with the name to change already in it.
+	if err := tester.RightClick("notes.txt"); err != nil {
+		tst.Fatal(err)
+	}
+	if err := tester.ChooseMenuItem(t("重命名…", "Rename…")); err != nil {
+		tst.Fatal(err)
+	}
+	tester.Frame()
+	if st := state.dockSt(); !st.fileOpen || st.fileDraft != "notes.txt" || st.filePath != "internal/app/notes.txt" {
+		tst.Fatalf("the rename form: open %v draft %q path %q", st.fileOpen, st.fileDraft, st.filePath)
+	}
+	if !tester.HasText(t("重命名文件", "Rename File")) {
+		tst.Fatalf("the form never drew: %v", tester.Texts())
+	}
+	state.dockSt().fileDraft = "renamed.txt"
+	tester.Frame()
+	if err := tester.Click(t("重命名", "Rename")); err != nil {
+		tst.Fatal(err)
+	}
+	tester.Frame()
+	renamed := filepath.Join(root, "internal", "app", "renamed.txt")
+	if body, err := os.ReadFile(renamed); err != nil || string(body) != "notes"+string([]byte{10}) {
+		tst.Fatalf("the renamed file: %q err %v", body, err)
+	}
+	if _, err := os.Stat(notes); err == nil {
+		tst.Fatal("the old name still exists")
+	}
+	// The open tab followed the file instead of pointing at nothing.
+	dockWait(tst, "the tab to follow the rename", func() bool {
+		for _, candidate := range state.readerTabs {
+			if candidate.path == "internal/app/renamed.txt" {
+				return true
+			}
+		}
+		return false
+	})
+
+	// The tree reads the panels again after a move on disk; the test's list
+	// is its own, so it takes the new path too.
+	paths = []string{"README.md", "internal/app/renamed.txt"}
+	tester.Frame()
+
+	// Move asks for a folder, makes it, and takes the file there.
+	if err := tester.RightClick("renamed.txt"); err != nil {
+		tst.Fatal(err)
+	}
+	if err := tester.ChooseMenuItem(t("移动…", "Move…")); err != nil {
+		tst.Fatal(err)
+	}
+	tester.Frame()
+	if st := state.dockSt(); !st.fileOpen || st.fileForm != fileFormMove {
+		tst.Fatalf("the move form: open %v form %d", st.fileOpen, st.fileForm)
+	}
+	if !tester.HasText(t("移动文件", "Move File")) {
+		tst.Fatalf("the move form never drew: %v", tester.Texts())
+	}
+	tester.Type("internal")
+	tester.Frame()
+	if err := tester.Click(t("移动", "Move")); err != nil {
+		tst.Fatal(err)
+	}
+	tester.Frame()
+	moved := filepath.Join(root, "internal", "renamed.txt")
+	if _, err := os.Stat(moved); err != nil {
+		tst.Fatalf("the file did not move: %v", err)
+	}
+	if _, err := os.Stat(renamed); err == nil {
+		tst.Fatal("the file is in both folders after a move")
+	}
+	dockWait(tst, "the tab to follow the move", func() bool {
+		for _, candidate := range state.readerTabs {
+			if candidate.path == "internal/renamed.txt" {
+				return true
+			}
+		}
+		return false
+	})
+
+	// A duplicate lands beside the file under a numbered name.
+	paths = []string{"README.md", "internal/renamed.txt"}
+	tester.Frame()
+	if err := tester.RightClick("renamed.txt"); err != nil {
+		tst.Fatal(err)
+	}
+	if err := tester.ChooseMenuItem(t("复制一份", "Duplicate")); err != nil {
+		tst.Fatal(err)
+	}
+	tester.Frame()
+	if body, err := os.ReadFile(filepath.Join(root, "internal", "renamed copy.txt")); err != nil || len(body) == 0 {
+		tst.Fatalf("the copy: %q err %v", body, err)
+	}
+
+	// Delete asks first, then removes the entry for good.
+	if err := tester.RightClick("renamed.txt"); err != nil {
+		tst.Fatal(err)
+	}
+	if err := tester.ChooseMenuItem(t("删除…", "Delete…")); err != nil {
+		tst.Fatal(err)
+	}
+	tester.Frame()
+	if !tester.HasText(t("删除文件", "Delete File")) {
+		tst.Fatalf("delete asked nothing: %v", tester.Texts())
+	}
+	if err := tester.Click(t("删除", "Delete")); err != nil {
+		tst.Fatal(err)
+	}
+	tester.Frame()
+	if _, err := os.Stat(moved); err == nil {
+		st := state.dockSt()
+		tst.Fatalf("the deleted file is still there: open %v path %q status %q failed %v", st.fileOpen, st.filePath, st.status, st.failed)
+	}
+}
+
+// TestFileTreeMovesIntoAFolder proves a move makes its destination, refuses to
+// leave the project or to tuck a folder into itself, and that the copies are
+// numbered without losing the extension.
+func TestFileTreeMovesIntoAFolder(tst *testing.T) {
+	root, project := dockTestRepo(tst)
+	if err := os.MkdirAll(filepath.Join(root, "internal", "app"), 0o755); err != nil {
+		tst.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "internal", "app", "notes.txt"), []byte("notes"), 0o644); err != nil {
+		tst.Fatal(err)
+	}
+	state := dockTestApp(tst, project, root)
+
+	state.moveEntry(project, "internal/app/notes.txt", false, "internal/docs")
+	moved := filepath.Join(root, "internal", "docs", "notes.txt")
+	if _, err := os.Stat(moved); err != nil {
+		tst.Fatalf("the file did not move: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "internal", "app", "notes.txt")); err == nil {
+		tst.Fatal("the file is in both places")
+	}
+
+	state.moveEntry(project, "internal/docs/notes.txt", false, "../outside")
+	if _, err := os.Stat(moved); err != nil {
+		tst.Fatalf("a move out of the project took the file: %v", err)
+	}
+	if st := state.dockSt(); !st.failed {
+		tst.Fatalf("the refusal said %q", st.status)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(root), "outside")); err == nil {
+		tst.Fatal("a move out of the project made that folder")
+	}
+
+	if err := os.MkdirAll(filepath.Join(root, "internal", "app"), 0o755); err != nil {
+		tst.Fatal(err)
+	}
+	state.moveEntry(project, "internal", true, "internal/app")
+	if _, err := os.Stat(filepath.Join(root, "internal", "app", "internal")); err == nil {
+		tst.Fatal("a folder moved into itself")
+	}
+	if _, err := os.Stat(filepath.Join(root, "internal", "docs")); err != nil {
+		tst.Fatalf("the refused move took the folder: %v", err)
+	}
+
+	// A second duplicate takes the next number, before the extension.
+	if err := os.WriteFile(filepath.Join(root, "internal", "docs", "one.txt"), []byte("x"), 0o644); err != nil {
+		tst.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "internal", "docs", "one copy.txt"), []byte("x"), 0o644); err != nil {
+		tst.Fatal(err)
+	}
+	state.duplicateEntry(project, "internal/docs/one.txt", false)
+	if _, err := os.Stat(filepath.Join(root, "internal", "docs", "one copy 2.txt")); err != nil {
+		tst.Fatalf("the second copy: %v", err)
+	}
+}

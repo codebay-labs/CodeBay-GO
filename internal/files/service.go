@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -286,7 +287,7 @@ func (s *Service) Read(ctx context.Context, directory, path string) (Text, error
 		return Text{}, err
 	}
 	text := Text{Path: path, Bytes: len(data)}
-	if len(data) == 0 || bytes.IndexByte(data[:min(len(data), 8*1024)], 0) >= 0 {
+	if bytes.IndexByte(data[:min(len(data), 8*1024)], 0) >= 0 {
 		text.Binary = true
 		return text, nil
 	}
@@ -333,7 +334,9 @@ func readHead(path string, limit int) ([]byte, error) {
 	defer func() { _ = file.Close() }()
 	buffer := make([]byte, limit)
 	n, err := file.Read(buffer)
-	if err != nil && n == 0 {
+	// An empty file answers EOF with nothing read: that is its text, not a
+	// failure a reader should show in red.
+	if err != nil && n == 0 && !errors.Is(err, io.EOF) {
 		return nil, err
 	}
 	return buffer[:n], nil

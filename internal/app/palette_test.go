@@ -82,7 +82,7 @@ func TestAssemblePalette(t *testing.T) {
 				"命令/打开 Git 工作台",
 				"命令/切换外观",
 				"命令/打开设置",
-				"命令/格式化当前文件",
+				"命令/格式化当前文件", "命令/整理导入包",
 			},
 		},
 		{
@@ -118,7 +118,7 @@ func TestAssemblePalette(t *testing.T) {
 				"命令/打开 Git 工作台",
 				"命令/切换外观",
 				"命令/打开设置",
-				"命令/格式化当前文件",
+				"命令/格式化当前文件", "命令/整理导入包",
 			},
 		},
 		{
@@ -138,7 +138,7 @@ func TestAssemblePalette(t *testing.T) {
 			name:     "the project group stops at its limit",
 			projects: manyProjects,
 			want: append(projectRows(manyProjects[:paletteProjectLimit]),
-				"命令/新建会话", "命令/打开 Git 工作台", "命令/切换外观", "命令/打开设置", "命令/格式化当前文件"),
+				"命令/新建会话", "命令/打开 Git 工作台", "命令/切换外观", "命令/打开设置", "命令/格式化当前文件", "命令/整理导入包"),
 		},
 		{
 			// "session" also matches the New Session command by its English

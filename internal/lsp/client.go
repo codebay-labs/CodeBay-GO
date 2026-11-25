@@ -547,5 +547,24 @@ func (c *Client) Formatting(ctx context.Context, uri string, options FormattingO
 	return ParseFormatting(raw), nil
 }
 
+// CodeActions asks for the fixes the server offers over a range. only limits
+// the answer to these kinds, as the protocol allows: organize imports is asked
+// for as source.organizeImports rather than by reading every quick fix.
+func (c *Client) CodeActions(ctx context.Context, uri string, at Range, only []string) ([]CodeAction, error) {
+	context := map[string]any{"diagnostics": []any{}}
+	if len(only) > 0 {
+		context["only"] = only
+	}
+	raw, err := c.Call(ctx, "textDocument/codeAction", map[string]any{
+		"textDocument": map[string]any{"uri": uri},
+		"range":        at,
+		"context":      context,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ParseCodeActions(raw), nil
+}
+
 // DefaultTimeout is how long a request may take before the editor gives up.
 const DefaultTimeout = 8 * time.Second

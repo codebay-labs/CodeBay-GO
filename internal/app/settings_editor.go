@@ -41,6 +41,12 @@ func (a *App) settingsEditorPage(c *ui.Context, writeErr *string) {
 			[]string{"editor", "autoCloseBrackets"}, true, writeErr)
 		a.settingsToggle(c, t("自动保存", "Autosave"), t("停止输入后把改动写回文件", "Writes changes back once typing stops"),
 			[]string{"editor", "autosave"}, true, writeErr)
+		a.settingsToggle(c, t("保存时格式化", "Format on Save"),
+			t("写回文件前让语言服务把文件格式化", "Has the language server format the file before writing it"),
+			[]string{"editor", "formatOnSave"}, true, writeErr)
+		a.settingsToggle(c, t("保存时整理导入", "Organize Imports on Save"),
+			t("补上缺的导入、去掉没用的导入", "Adds missing imports and drops the unused ones"),
+			[]string{"editor", "organizeImports"}, true, writeErr)
 	})
 	a.settingsFooter(c, t("这些设置只影响文件阅读器。", "These settings only affect the file reader."))
 }

@@ -79,7 +79,11 @@ func (a *App) writerDo(failure string, run func(context.Context, *gitwrite.Write
 			a.post(func() { a.commitStatus = failure + t("：", ": ") + err.Error() })
 			return
 		}
-		a.post(func() { a.refreshPanels(project) })
+		a.post(func() {
+			// A commit moved HEAD: every open file's change bars are stale.
+			a.forgetDiffBases()
+			a.refreshPanels(project)
+		})
 	}()
 }
 

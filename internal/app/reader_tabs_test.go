@@ -43,13 +43,34 @@ func TestFinishLSPInstallRetriesOnceInstalled(t *testing.T) {
 	}
 
 	a.finishLSPInstall(tab, spec, errors.New("boom"))
-	if !a.lspInstallOpen || !tab.lspMissing || !strings.Contains(tab.lspHint, "boom") {
+	if a.lspInstallOpen || !tab.lspMissing || !strings.Contains(tab.lspHint, "boom") {
 		t.Fatalf("failure state = open:%v missing:%v hint:%q", a.lspInstallOpen, tab.lspMissing, tab.lspHint)
 	}
 
 	a.finishLSPInstall(tab, spec, nil)
 	if a.lspInstallOpen || tab.lspMissing || tab.lspHint != "" {
 		t.Fatalf("success state = open:%v missing:%v hint:%q", a.lspInstallOpen, tab.lspMissing, tab.lspHint)
+	}
+}
+
+// TestInstallLSPRunsInTheBackground proves the consent dialog closes as soon as
+// the install starts: downloading a server must not hold the window hostage.
+func TestInstallLSPRunsInTheBackground(t *testing.T) {
+	spec := &lsp.ServerSpec{ID: "background", Name: "background-server"}
+	a := &App{
+		lspInstallOpen:    true,
+		lspInstallSpec:    spec,
+		lspInstallCommand: []string{"/usr/bin/true"},
+	}
+	a.installLSP()
+	if a.lspInstallOpen {
+		t.Fatal("the dialog stayed up while the install ran")
+	}
+	if !a.lspInstallBusy {
+		t.Fatal("the install is not marked as running")
+	}
+	if !strings.Contains(a.status, "后台") || !strings.Contains(a.status, spec.Name) {
+		t.Fatalf("status = %q, want the background install notice", a.status)
 	}
 }
 

@@ -656,7 +656,13 @@ func (a *App) readerLanguageStatus(c *ui.Context, tab *readerTab) {
 	if warnings > 0 {
 		ui.Text(c, "⚠ "+strconv.Itoa(warnings)).FontSize(10).TextColor(p.Amber)
 	}
-	if a.lspInstallSpecFor(tab) != nil {
+	if missing := a.lspInstallSpecFor(tab); missing != nil {
+		// The installer runs in the background, so a busy one reports itself
+		// here instead of offering a second click that would do nothing.
+		if a.lspInstallBusy && a.lspInstallSpec != nil && a.lspInstallSpec.ID == missing.ID {
+			ui.Text(c, t("正在后台安装…", "Installing in the background…")).FontSize(10).TextColor(p.Amber)
+			return
+		}
 		// The missing server still has a working installer: offer it here
 		// after the automatic prompt was dismissed.
 		if ui.Button(c, t("安装", "Install")).FontSize(10).Padding(2, 6).

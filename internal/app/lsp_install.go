@@ -38,7 +38,13 @@ func (a *App) maybePromptLSPInstall(tab *readerTab, spec *lsp.ServerSpec) {
 // openLSPInstall prepares the dialog for a tab whose server is missing. It
 // does not start anything: the user still has to agree.
 func (a *App) openLSPInstall(tab *readerTab, spec *lsp.ServerSpec) {
-	if spec == nil || a.lspInstallBusy || lsp.InstallHint(spec) == "" {
+	if spec == nil || lsp.InstallHint(spec) == "" {
+		return
+	}
+	if a.lspInstallBusy {
+		// One install at a time. The dialog is gone by now, so the header
+		// button answers with the running job instead of doing nothing.
+		a.status = a.lspInstallStatus
 		return
 	}
 	a.lspInstallSpec = spec
@@ -92,7 +98,12 @@ func (a *App) installLSP() {
 	argv := append([]string(nil), a.lspInstallCommand...)
 	a.lspInstallBusy = true
 	a.lspInstallFailed = false
-	a.lspInstallStatus = t("正在安装，请稍候…", "Installing, please wait…")
+	// The download is a background job: the dialog closes at once and the
+	// status bar reports the outcome, so the editor stays usable while npm or
+	// brew spends minutes on the network.
+	a.lspInstallOpen = false
+	a.lspInstallStatus = t("正在后台安装 ", "Installing in the background: ") + spec.Name
+	a.status = a.lspInstallStatus
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), lspInstallTimeout)
 		defer cancel()
@@ -108,9 +119,10 @@ func (a *App) finishLSPInstall(tab *readerTab, spec *lsp.ServerSpec, err error) 
 	if err != nil {
 		a.lspInstallFailed = true
 		a.lspInstallStatus = t("安装失败：", "Install failed: ") + err.Error()
-		// A reader install keeps its dialog open; one started from Settings
-		// reports inline on its row instead.
-		a.lspInstallOpen = tab != nil
+		// The dialog is gone by now, so the file header keeps the reason and
+		// the status bar (plus a notification) says the install failed.
+		a.lspInstallOpen = false
+		a.notify(t("语言服务安装失败", "Language server install failed"), a.lspInstallStatus, "")
 		if tab != nil && a.readerTabOpen(tab) {
 			tab.lspHint = a.lspInstallStatus
 			tab.lspMissing = true
@@ -129,6 +141,7 @@ func (a *App) finishLSPInstall(tab *readerTab, spec *lsp.ServerSpec, err error) 
 		a.lspInstallStatus = ""
 		a.lspInstallFailed = false
 		a.status = t("语言服务已安装。", "Language server installed.")
+		a.notify(t("语言服务已安装", "Language server installed"), spec.Name, "")
 		a.retryReaderLSP()
 		if a.settingsShown && a.settingsWin != nil {
 			a.settingsWin.Invalidate()
@@ -157,6 +170,7 @@ func (a *App) finishLSPInstall(tab *readerTab, spec *lsp.ServerSpec, err error) 
 		a.lspHint = ""
 	}
 	a.status = t("语言服务已安装。", "Language server installed.")
+	a.notify(t("语言服务已安装", "Language server installed"), spec.Name, "")
 	a.ensureReaderLSP(tab)
 }
 
@@ -233,11 +247,6 @@ func (a *App) lspInstallDialog(c *ui.Context) {
 					FontSize(11).TextColor(p.Muted).MaxLines(3)
 			}
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if a.lspInstallBusy {
-					ui.Text(c, t("安装期间请保持网络连接。", "Keep the network connected while it installs.")).
-						FontSize(10).TextColor(p.Faint)
-					return
-				}
 				if ui.Button(c, t("稍后", "Later")).Clicked() {
 					a.lspInstallOpen = false
 				}

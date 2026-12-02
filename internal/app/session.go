@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
@@ -107,6 +108,10 @@ type Tab struct {
 	daemonID string
 	// remote is the SSH destination whose daemon owns this tab; empty = local.
 	remote string
+	// agentScroll anchors the conversation: follow while pinned to the bottom,
+	// stop and count unread once the reader scrolls up.
+	agentScroll *ui.ScrollState
+	agentUnread int
 	// spec, shell and lastTitleAt are what Restart relaunches with, and how
 	// long the title has been still, which is how a finished turn is told
 	// from a working one.

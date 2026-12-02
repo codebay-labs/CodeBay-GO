@@ -27,9 +27,13 @@ test:
 build: resources/codebay-linux.gz
 	$(GO) tool mygo build
 
-resources/codebay-linux.gz:
+# The remote package is the daemon half alone (cmd/codebayd): no window, no
+# editor, no language servers — half the size of the full binary gzipped.
+# Rebuild whenever any source is newer than the packed gzip.
+LINUX_GZ_STALE := $(shell find cmd internal -name '*.go' -newer resources/codebay-linux.gz 2>/dev/null)
+resources/codebay-linux.gz: $(LINUX_GZ_STALE)
 	@mkdir -p resources .build-helpers
-	GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags '-s -w' -o .build-helpers/codebay-linux ./cmd/codebay
+	GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags '-s -w' -o .build-helpers/codebay-linux ./cmd/codebayd
 	gzip -9 -c .build-helpers/codebay-linux > $@
 
 # render writes the headless screenshots to /tmp/codebay-go-*.png.

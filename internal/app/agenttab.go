@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/base64"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/egoist/mygo/ui"
 )
 
 // agentAttachment is one file or image the composer will send with a message.
@@ -558,6 +560,17 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 		}
 	default:
 		return
+	}
+	// Scroll anchoring: follow while the reader is pinned to the bottom; once
+	// they scroll up, stop and count what arrived for the back-to-latest pill.
+	if ev.Type == protocol.EventAgentEntry || ev.Type == protocol.EventAgentAppend {
+		if tab := a.runs.Get(id); tab != nil && tab.agentScroll != nil {
+			if tab.agentScroll.MaxY-tab.agentScroll.Y < 80 {
+				tab.agentScroll.ScrollTo(0, math.MaxFloat32, ui.Smooth)
+			} else {
+				tab.agentUnread++
+			}
+		}
 	}
 	if tab := a.runs.Get(id); tab != nil {
 		tab.attention = tab.agentStatus == acpservice.StatusNeedsInput

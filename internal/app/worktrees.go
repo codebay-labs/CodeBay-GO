@@ -297,6 +297,15 @@ func (a *App) gitWorkspaceHeader(c *ui.Context, project projects.Project, data *
 			}
 		})
 	})
+	// Workspace first, then the checkout under it: the repo picker sits right
+	// below the workspace capsule, in the same capsule language.
+	if a.workbench != nil && len(a.workbench.repos) > 0 {
+		onlySelf := len(a.workbench.repos) == 1 &&
+			filepath.Clean(a.workbench.repos[0].project.Path) == filepath.Clean(project.Path)
+		if !onlySelf {
+			a.wbRepoPicker(c)
+		}
+	}
 	if len(data.worktrees) > 1 {
 		ui.Scroll(c).MaxHeight(88).Shrink(0).Padding(2, 4).Children(func() {
 			a.worktreeRows(c, project, data)

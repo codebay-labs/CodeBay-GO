@@ -15,6 +15,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/launch"
+	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
@@ -309,7 +310,14 @@ type fileService interface {
 }
 
 func (a *App) filesFor(projectID string) fileService {
-	if p, ok := a.project(projectID); ok && p.Remote != "" {
+	if p, ok := a.project(projectID); ok {
+		return a.filesForProject(p)
+	}
+	return files.New()
+}
+
+func (a *App) filesForProject(p projects.Project) fileService {
+	if p.Remote != "" {
 		if b := a.remoteBackendFor(p.Remote); b != nil {
 			return remoteFiles{b.transport}
 		}

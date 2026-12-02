@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 	"time"
@@ -76,10 +77,18 @@ func (t *Tab) toolOpen(i int) *bool {
 // the timeline, the turn's change summary, the composer and a status bar.
 func (a *App) agentTabView(c *ui.Context, tab *Tab) {
 	a.focusedTerm = nil
-	// No outer mask: each message card carries its own reading surface, laid
-	// directly over the desktop background.
+	if tab.agentScroll == nil {
+		tab.agentScroll = &ui.ScrollState{}
+	}
+	scroll := tab.agentScroll
+	// The empty page's language carries into the conversation: the wash stays,
+	// messages and composer sit flat on it, no boxes.
+	running := tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusStarting
+	if running {
+		c.After(120 * time.Millisecond)
+	}
 	ui.Column(c).Grow(1).MinHeight(0).Children(func() {
-		ui.Scroll(c).Grow(1).MinHeight(0).Padding(18, 18, 12, 18).Children(func() {
+		ui.Scroll(c).Grow(1).MinHeight(0).Padding(18, 18, 12, 18).TrackScroll(scroll).Children(func() {
 			// A centred reading column: equal air on both sides.
 			ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
 				ui.Column(c).FillWidth().MaxWidth(agentColumnWidth).Gap(agentGap).Children(func() {
@@ -91,6 +100,14 @@ func (a *App) agentTabView(c *ui.Context, tab *Tab) {
 				})
 			})
 		})
+		if scroll.MaxY-scroll.Y >= 80 && tab.agentUnread > 0 {
+			ui.Row(c).Justify(ui.End).Padding(0, 18, 4, 18).Children(func() {
+				if ui.Button(c, fmt.Sprintf(t("↓ 回最新 (%d)", "↓ Latest (%d)"), tab.agentUnread)).FontSize(11).Clicked() {
+					scroll.ScrollTo(0, math.MaxFloat32, ui.Smooth)
+					tab.agentUnread = 0
+				}
+			})
+		}
 		a.agentChangesBar(c, tab)
 		a.agentComposerView(c, tab)
 	})
@@ -161,6 +178,12 @@ func (a *App) agentEmptyState(c *ui.Context, tab *Tab) {
 			FontSize(12.5).TextColor(p.Muted)
 		if tab.agentStatus == acpservice.StatusStarting {
 			ui.Text(c, agentStatusText(tab.agentStatus)).FontSize(12).TextColor(p.Faint)
+			// Skeleton bars while the handshake runs, not a blank hole.
+			ui.Column(c).Gap(8).Padding(12, 0).Children(func() {
+				for _, w := range []float32{220, 320, 180} {
+					ui.Box(c).Width(w).Height(10).Radius(5).Background(p.Hover)
+				}
+			})
 		}
 	})
 }
@@ -253,7 +276,7 @@ func (a *App) agentEntryView(c *ui.Context, tab *Tab, index int, entry acp.Entry
 	case acp.EntryUser:
 		a.agentUserCard(c, entry)
 	case acp.EntryAgent:
-		a.agentMessageView(c, entry)
+		a.agentMessageView(c, tab, index, entry)
 	case acp.EntryThought:
 		a.agentThoughtCard(c, tab, index, entry)
 	case acp.EntryTool:
@@ -267,9 +290,9 @@ func (a *App) agentEntryView(c *ui.Context, tab *Tab, index int, entry acp.Entry
 
 func (a *App) agentUserCard(c *ui.Context, entry acp.Entry) {
 	p := a.palette
-	// The user's turn is a right-aligned bubble, as in a chat app.
-	ui.Column(c).AlignSelf(ui.End).MaxWidth(560).Padding(10, 12).Radius(12).Gap(6).
-		Background(mixColor(p.Surface, p.Brand, 0.14)).Children(func() {
+	// The user's turn is right-aligned plain text on the wash, as the empty
+	// page writes: no bubble, the alignment alone says whose turn it is.
+	ui.Column(c).AlignSelf(ui.End).MaxWidth(560).Gap(6).Children(func() {
 		if entry.Text != "" {
 			ui.Text(c, entry.Text).FontSize(agentBodyFont).TextColor(p.Ink).Selectable()
 		}
@@ -284,18 +307,34 @@ func (a *App) agentUserCard(c *ui.Context, entry acp.Entry) {
 	})
 }
 
-func (a *App) agentMessageView(c *ui.Context, entry acp.Entry) {
+func (a *App) agentMessageView(c *ui.Context, tab *Tab, index int, entry acp.Entry) {
 	p := a.palette
 	theme := markdown.DefaultTheme(p.Theme())
 	theme.Link = p.Brand
 	theme.FontSize = agentBodyFont
-	// The agent's turn is a left-aligned bubble spanning the reading column.
-	ui.Column(c).AlignSelf(ui.Start).FillWidth().Padding(10, 12).Radius(12).
-		Background(p.Raised).Border(1, p.Hairline).Children(func() {
+	// The agent's turn is flat markdown on the wash, spanning the reading
+	// column; a reserved hover row carries copy without shifting the text.
+	col := ui.Column(c).AlignSelf(ui.Start).FillWidth().Gap(4)
+	col.Children(func() {
 		markdown.View(c, entry.Text, &markdown.Options{
 			Theme: theme, OnLink: a.openPreviewLink, WrapCode: true, ShareSelection: true,
 		})
 		a.agentImageRow(c, entry.Images)
+		running := tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusStarting
+		if running && index == len(tab.agentEntries)-1 {
+			// A breathing caret says the turn is still writing.
+			if (time.Now().UnixMilli()/500)%2 == 0 {
+				ui.Box(c).Width(7).Height(agentBodyFont + 2).Radius(1).Background(p.Brand)
+			}
+		}
+		ui.Row(c).Height(14).Gap(4).AlignItems(ui.Center).Children(func() {
+			if col.Hovered() {
+				if ui.Button(c, t("复制", "Copy")).FontSize(9.5).Clicked() {
+					c.WriteClipboard(entry.Text)
+					a.status = t("已复制回复", "Reply copied")
+				}
+			}
+		})
 	})
 }
 
@@ -383,7 +422,13 @@ func (a *App) agentToolStatus(c *ui.Context, tool *acp.Tool) {
 	color := toolColor(p, tool.Status)
 	label := toolStatusLabel(tool.Status)
 	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-		ui.Box(c).Width(5).Height(5).Radius(2.5).Background(color)
+		if tool.Status == "pending" || tool.Status == "in_progress" {
+			// A turning glyph instead of a static dot: the call is alive.
+			frames := []string{"◐", "", "◑", "◒"}
+			ui.Text(c, frames[(time.Now().UnixMilli()/120)%4]).FontSize(9.5).TextColor(color)
+		} else {
+			ui.Box(c).Width(5).Height(5).Radius(2.5).Background(color)
+		}
 		ui.Text(c, label).FontSize(9.5).TextColor(p.Faint)
 		if tool.EndedMs > tool.StartedMs && tool.StartedMs > 0 {
 			ui.Text(c, agentDuration(tool.EndedMs-tool.StartedMs)).FontSize(9.5).TextColor(p.Faint)
@@ -478,8 +523,8 @@ func (a *App) agentPlanCard(c *ui.Context, entry acp.Entry) {
 			done++
 		}
 	}
-	ui.Column(c).FillWidth().Padding(10, 12).Radius(agentCardRadius).Gap(7).
-		Background(p.Raised).Border(1, p.Hairline).Children(func() {
+	// Flat like the rest of the page: a plan is a list, not a card.
+	ui.Column(c).FillWidth().Padding(4, 0).Gap(7).Children(func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			if svg := Chrome("list"); svg != nil {
 				ui.Icon(c, svg).Size(13, 13).TextColor(p.Brand)
@@ -524,8 +569,10 @@ func (a *App) agentRequestCard(c *ui.Context, tab *Tab) {
 	}
 	p := a.palette
 	request := tab.agentRequest.Request
+	// A tinted flat row, not a filled card: attention without breaking the
+	// empty page's language.
 	ui.Column(c).FillWidth().Padding(11, 13).Radius(agentCardRadius).Gap(8).
-		Background(p.Raised).Border(1, p.Amber).Children(func() {
+		Background(mixColor(p.Surface, p.Amber, 0.08)).Border(1, p.Amber).Children(func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			if svg := Chrome("lock"); svg != nil {
 				ui.Icon(c, svg).Size(13, 13).TextColor(p.Amber)

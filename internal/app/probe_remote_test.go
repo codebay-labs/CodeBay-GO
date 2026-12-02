@@ -58,6 +58,23 @@ func TestProbeRemoteServer(t *testing.T) {
 		}
 		t.Logf("remote repo %s branch %s changes %d", repos[0].Name, status.Branch, len(status.Changes))
 	}
+	var scanOut any
+	if err := b.transport.rpc(ctx, protocol.MethodAgentsScan, map[string]any{"project_id": "probe", "project_path": "/home/wujianhua/xiaoduo"}, &scanOut); err != nil {
+		t.Fatalf("remote agents.scan: %v", err)
+	}
+	var sess struct {
+		Sessions []struct {
+			ID    string `json:"id"`
+			Title string `json:"title"`
+		} `json:"sessions"`
+	}
+	if err := b.transport.rpc(ctx, protocol.MethodSessionsList, map[string]any{"project_id": "probe", "limit": 10}, &sess); err != nil {
+		t.Fatalf("remote sessions.list: %v", err)
+	}
+	t.Logf("remote history: %d sessions", len(sess.Sessions))
+	if len(sess.Sessions) == 0 {
+		t.Fatal("remote history empty after scan")
+	}
 	conn, id, err := b.transport.spawn(ctx, launch.Spec{Argv: []string{"sh", "-c", "echo hello-from-server; pwd; uname -s; sleep 3"}, WorkspacePath: "/home/wujianhua"})
 	if err != nil {
 		t.Fatalf("remote spawn: %v", err)

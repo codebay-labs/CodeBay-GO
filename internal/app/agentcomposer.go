@@ -29,8 +29,9 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 				ui.Text(c, message).FontSize(11).TextColor(p.Red).Grow(1).MaxLines(2).Tooltip(message)
 			})
 		}
+		// Flat like the empty page: a hairline edge, no filled card.
 		card := ui.Column(c).FillWidth().MaxWidth(agentColumnWidth).Padding(10, 12).Radius(12).Gap(8).
-			Background(p.Surface).Border(1, p.Hairline)
+			Border(1, p.Hairline)
 		if card.FileDragOver() {
 			card.Border(1, p.Brand)
 		}

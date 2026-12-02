@@ -570,27 +570,39 @@ func (a *App) wbActiveRepo() *wbRepo {
 // the project directory, one in front, the rest a click away in the popover.
 // Below it only the chosen repository's files are listed.
 func (a *App) wbRepoPicker(c *ui.Context) {
-	p := a.palette
-	st := a.workbench
 	repo := a.wbActiveRepo()
 	name, branch := t("没有仓库", "No repository"), ""
 	if repo != nil {
 		name, branch = repo.displayName(), repo.branch
 	}
-	button := ui.Row(c).Height(30).Padding(0, 8).Gap(6).Radius(6).AlignItems(ui.Center).Label(name)
+	ui.Row(c).Padding(2, railGutter).Children(func() {
+		a.wbRepoPickerRow(c, name, branch)
+	})
+}
+
+func (a *App) wbRepoPickerRow(c *ui.Context, name, branch string) {
+	p := a.palette
+	st := a.workbench
+	// Same capsule language as the workspace row above it: workspace first,
+	// then the checkout under it, then everything follows the checkout.
+	button := ui.Row(c).Height(24).FillWidth().MinWidth(0).Padding(0, 8).Gap(6).Radius(6).AlignItems(ui.Center).
+		Background(p.Chip).Label(name)
 	if button.Hovered() {
-		button.Background(p.Hover)
+		button.Background(p.ChipHover)
 	}
 	button.Children(func() {
 		if svg := Chrome("git-branch"); svg != nil {
-			ui.Icon(c, svg).Size(12, 12).TextColor(p.Muted)
+			ui.Icon(c, svg).Size(11, 11).TextColor(p.Muted)
 		}
-		ui.Text(c, name).FontSize(12).Bold().TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+		ui.Text(c, name).FontSize(11).TextColor(p.Muted).Shrink(0).MaxLines(1)
+		ui.Text(c, "·").FontSize(11).TextColor(p.Faint)
 		if branch != "" {
-			ui.Text(c, branch).FontSize(10).TextColor(p.Faint).MaxLines(1).Ellipsis("…")
+			ui.Text(c, branch).Font(homeMonoFont).FontSize(11).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+		} else {
+			ui.Text(c, t("无分支", "No branch")).FontSize(11).TextColor(p.Faint).Grow(1).MaxLines(1)
 		}
 		if svg := Chrome("chevron-down"); svg != nil {
-			ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
+			ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
 		}
 	})
 	if button.Clicked() {

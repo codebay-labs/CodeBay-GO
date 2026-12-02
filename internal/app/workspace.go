@@ -413,9 +413,8 @@ func (a *App) gitSidebar(c *ui.Context) {
 				case len(st.repos) == 0:
 					ui.Text(c, t("没有 Git 仓库。", "No Git repositories.")).FontSize(11).TextColor(p.Faint).Padding(6, 4)
 				default:
-					// The dropdown names the checkouts; only the chosen one's files
-					// are listed below it, not every repository at once.
-					a.wbRepoPicker(c)
+					// Only the chosen checkout's files are listed; the picker lives
+					// above, under the workspace capsule.
 					if repo := a.wbActiveRepo(); repo != nil {
 						ui.Column(c).Children(func() { a.wbRepoSection(c, repo) })
 					}

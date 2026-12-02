@@ -7,11 +7,39 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/agentsapi"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // scanProject re-reads every agent's session store for one project and writes
 // the index. The index is the only writer, so the scan is safe to repeat.
 func (a *App) scanProject(project projects.Project) {
+	if project.Remote != "" {
+		// The server owns its agent stores: scan there, then read the history
+		// back over the control plane. A local scan would read nothing.
+		go func() {
+			b, err := a.ensureRemoteBackend(project.Remote)
+			if err != nil {
+				a.post(func() { a.err = t("扫描会话失败：", "Session scan failed: ") + err.Error() })
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			params := agentsapi.ScanParams{
+				ProjectID:   project.ID,
+				ProjectPath: project.Path,
+				Worktrees:   a.scanWorktrees(project),
+				Agents:      a.scanAgentSettings(),
+				Custom:      a.scanDefinitions(),
+			}
+			var out any
+			if err := b.transport.rpc(ctx, protocol.MethodAgentsScan, params, &out); err != nil {
+				a.post(func() { a.err = t("扫描会话失败：", "Session scan failed: ") + err.Error() })
+				return
+			}
+			a.post(func() { a.loadSessions(project.ID) })
+		}()
+		return
+	}
 	if a.index == nil {
 		return
 	}

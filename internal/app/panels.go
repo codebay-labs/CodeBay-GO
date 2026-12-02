@@ -44,7 +44,6 @@ func (a *App) ensurePanels(project projects.Project) {
 		return
 	}
 	data.loading = true
-	filesService := a.filesFor(project.ID)
 	// Read on the main thread: the project list is only safe to touch here.
 	children := a.worktreeGroupChildren(project)
 	go func(children []projects.Project) {
@@ -57,6 +56,9 @@ func (a *App) ensurePanels(project projects.Project) {
 				return
 			}
 		}
+		// The backend must exist before the service is picked: asking first
+		// handed the reader an empty transport on the very first open.
+		filesService := a.filesForProject(project)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 

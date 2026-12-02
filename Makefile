@@ -22,9 +22,15 @@ test:
 	$(GO) test ./...
 
 # build packages the current platform into build/<os>-<arch>/: one binary carries
-# both the window and the daemon.
-build:
+# both the window and the daemon. The linux daemon rides along gzipped so a
+# remote project can install its server side over SSH on first connect.
+build: resources/codebay-linux.gz
 	$(GO) tool mygo build
+
+resources/codebay-linux.gz:
+	@mkdir -p resources .build-helpers
+	GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags '-s -w' -o .build-helpers/codebay-linux ./cmd/codebay
+	gzip -9 -c .build-helpers/codebay-linux > $@
 
 # render writes the headless screenshots to /tmp/codebay-go-*.png.
 render:

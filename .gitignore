@@ -10,3 +10,4 @@ dist/
 # The local MyGo copy's own caches
 third_party/mygo/.build/
 .DS_Store
+resources/codebay-linux.gz

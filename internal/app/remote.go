@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
@@ -86,8 +87,9 @@ func (a *App) bootstrapRemote(host string) (*remoteBackend, error) {
 	}
 	out, err := sshOutput(ctx, host, `test -x "$HOME/.codebay/codebay-go" && echo OK`)
 	if err != nil || strings.TrimSpace(out) != "OK" {
-		return nil, fmt.Errorf("%s", t("服务器上没有 remote 程序，先一次性安装：", "the remote program is missing on the server; install it once: ")+
-			"scp -P <port> build/linux-amd64/codebay-go <host>:~/.codebay/codebay-go")
+		if ierr := a.installRemoteDaemon(host); ierr != nil {
+			return nil, ierr
+		}
 	}
 	// An isolated XDG home keeps this daemon apart from one the user runs.
 	_, _ = sshOutput(ctx, host, `mkdir -p "$HOME/.codebay"; XDG_DATA_HOME="$HOME/.codebay/data" XDG_RUNTIME_DIR="$HOME/.codebay/run" nohup "$HOME/.codebay/codebay-go" --daemon >>"$HOME/.codebay/daemon.log" 2>&1 & echo STARTED`)
@@ -146,6 +148,62 @@ func (a *App) closeRemotes() {
 		_ = exec.Command("ssh", "-o", "ControlPath="+sshControlPath(host), "-O", "exit", host).Run()
 	}
 	a.remotes = map[string]*remoteBackend{}
+}
+
+
+// remoteDaemonGZ locates the bundled linux daemon gzip: inside the app bundle
+// first, then the repo tree for dev runs and probes.
+func remoteDaemonGZ() string {
+	if exe, err := os.Executable(); err == nil {
+		p := filepath.Join(filepath.Dir(exe), "..", "Resources", "codebay-linux.gz")
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	if _, err := os.Stat("resources/codebay-linux.gz"); err == nil {
+		return "resources/codebay-linux.gz"
+	}
+	return ""
+}
+
+// installRemoteDaemon ships the bundled linux daemon to the server on first
+// connect. The transfer rides exec argv chunks: some SSH bridges corrupt scp
+// and bulk stdin, but carry short exec commands reliably.
+func (a *App) installRemoteDaemon(host string) error {
+	gz := remoteDaemonGZ()
+	if gz == "" {
+		return fmt.Errorf("%s", t("安装包里缺少 linux 组件，请先 make build", "the bundle carries no linux component; run make build first"))
+	}
+	data, err := os.ReadFile(gz)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	const chunk = 90000
+	const tmp = "/tmp/codebay-install.gz"
+	for i := 0; i < len(data); i += chunk {
+		end := i + chunk
+		if end > len(data) {
+			end = len(data)
+		}
+		op := ">>"
+		if i == 0 {
+			op = ">"
+		}
+		script := "echo " + base64.StdEncoding.EncodeToString(data[i:end]) + " | base64 -d " + op + " " + tmp
+		if _, err := sshOutput(ctx, host, script); err != nil {
+			return fmt.Errorf("%s%v", t("传输远程组件失败：", "shipping the remote component failed: "), err)
+		}
+		pct := end * 100 / len(data)
+		a.post(func() { a.status = fmt.Sprintf(t("安装远程组件 %d%%", "Installing remote component %d%%"), pct) })
+	}
+	out, err := sshOutput(ctx, host, `mkdir -p "$HOME/.codebay"; gunzip -c /tmp/codebay-install.gz > "$HOME/.codebay/codebay-go" && chmod +x "$HOME/.codebay/codebay-go" && rm -f /tmp/codebay-install.gz && echo INSTALLED`)
+	if err != nil || strings.TrimSpace(out) != "INSTALLED" {
+		return fmt.Errorf("%s%v", t("服务器安装远程组件失败：", "the server failed to install the remote component: "), err)
+	}
+	a.post(func() { a.status = t("远程组件已安装", "Remote component installed") })
+	return nil
 }
 
 // sshArgs is the non-interactive ssh invocation for a destination that may

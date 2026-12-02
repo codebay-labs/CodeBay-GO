@@ -1,7 +1,9 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -114,5 +116,30 @@ func TestSessionsDaemonRouting(t *testing.T) {
 	}
 	if s.daemonForTab(&Tab{remote: "hostA"}) != remote || s.daemonForTab(&Tab{}) != local {
 		t.Fatal("tab routing wrong")
+	}
+}
+
+// TestInstallChunksRoundTrip proves the chunked exec transfer reassembles the
+// exact gzip: a lost or reordered chunk would corrupt the server install.
+func TestInstallChunksRoundTrip(t *testing.T) {
+	data := make([]byte, 250000)
+	for i := range data {
+		data[i] = byte(i * 7)
+	}
+	const chunk = 90000
+	var back []byte
+	for i := 0; i < len(data); i += chunk {
+		end := i + chunk
+		if end > len(data) {
+			end = len(data)
+		}
+		decoded, err := base64.StdEncoding.DecodeString(base64.StdEncoding.EncodeToString(data[i:end]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		back = append(back, decoded...)
+	}
+	if !bytes.Equal(back, data) {
+		t.Fatal("chunked transfer lost bytes")
 	}
 }

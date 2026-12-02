@@ -232,7 +232,7 @@ func (a *App) wbRebaseStart(plan *wbRebasePlan) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
 		defer cancel()
-		writer, err := gitwrite.New()
+		writer, err := a.gitWriter()
 		if err == nil {
 			err = writer.InteractiveRebase(ctx, plan.root, plan.base, entries)
 		}

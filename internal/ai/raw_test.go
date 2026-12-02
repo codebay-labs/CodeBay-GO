@@ -93,10 +93,10 @@ func TestCompleteRawSendsStopAndNoThinking(t *testing.T) {
 // not know the field.
 func TestThinkingOffIsDeepSeekOnly(t *testing.T) {
 	for endpoint, want := range map[string]bool{
-		"https://api.deepseek.com/v1/chat/completions":        true,
+		"https://api.deepseek.com/v1/chat/completions":         true,
 		"https://opencode.ai/inference/go/v1/chat/completions": true,
-		"https://api.openai.com/v1/chat/completions":          false,
-		"http://localhost:11434/v1/chat/completions":          false,
+		"https://api.openai.com/v1/chat/completions":           false,
+		"http://localhost:11434/v1/chat/completions":           false,
 	} {
 		if got := thinkingOffEndpoint(endpoint); got != want {
 			t.Errorf("thinkingOffEndpoint(%q) = %v, want %v", endpoint, got, want)

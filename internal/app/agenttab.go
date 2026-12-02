@@ -1,0 +1,597 @@
+package app
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/codebay-labs/codebay-go/internal/acp"
+	"github.com/codebay-labs/codebay-go/internal/acpservice"
+	"github.com/codebay-labs/codebay-go/internal/launch"
+	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
+)
+
+// agentAttachment is one file or image the composer will send with a message.
+type agentAttachment struct {
+	Path     string
+	Name     string
+	MimeType string
+	Data     string // base64 payload of an image
+	IsImage  bool
+}
+
+// agentPendingRequest is one approval the agent waits for.
+type agentPendingRequest struct {
+	ID      int64
+	Request acp.PermissionRequest
+}
+
+// acpEnabled reports whether this agent's sessions open as ACP conversations
+// instead of the CLI in a terminal. The switch lives on the agent's settings
+// page; an agent with no ACP server never has one.
+func (a *App) acpEnabled(kind string) bool {
+	if !launch.SupportsACP(launch.Kind(kind)) {
+		return false
+	}
+	return a.acpModeGlobal()
+}
+
+// acpModeGlobal is the single Agents-page switch: one toggle for every agent.
+// Before it was introduced the choice lived per agent, so an absent top-level
+// key falls back to "any agent had ACP on" to keep that setup working.
+func (a *App) acpModeGlobal() bool {
+	if _, ok := a.settingsValues["acpMode"]; ok {
+		return settingsBool(a.settingsValues, false, "acpMode")
+	}
+	list, _ := a.settingsValues["agents"].([]any)
+	for i := 0; i+1 < len(list); i += 2 {
+		if entry, ok := list[i+1].(map[string]any); ok && settingsBool(entry, false, "acpMode") {
+			return true
+		}
+	}
+	return false
+}
+
+// startACPSession opens a tab and asks the daemon to run the agent as an ACP
+// server. prompt may be empty, for a session that starts at its composer.
+func (a *App) startACPSession(p projects.Project, kind launch.Kind, directory, prompt, resume string) {
+	var client *agentClient
+	if p.Remote != "" {
+		b := a.remoteBackendFor(p.Remote)
+		if b == nil {
+			// First connect takes ssh round trips; bootstrap off the view and
+			// retry once the tunnel is up.
+			go func() {
+				if _, err := a.ensureRemoteBackend(p.Remote); err != nil {
+					a.post(func() { a.err = err.Error() })
+					return
+				}
+				a.post(func() { a.startACPSession(p, kind, directory, prompt, resume) })
+			}()
+			return
+		}
+		client = b.agent
+	} else {
+		client = a.agentRPC
+	}
+	if client == nil {
+		a.err = t("ACP 模式需要后台服务，当前没有连上。", "ACP mode needs the background service, which is not running.")
+		return
+	}
+	agent, err := a.launchAgent(string(kind))
+	if err != nil {
+		a.err = err.Error()
+		return
+	}
+	if !a.agentEnabled(string(kind)) {
+		a.err = agent.Name + t(" 没有启用，去设置里打开它。", " is not enabled; turn it on in Settings.")
+		return
+	}
+	settings := a.agentSettings(string(kind))
+	if p.Remote != "" {
+		// The daemon itself is on the server: the agent runs there natively,
+		// no ssh wrapper around its stdio.
+		settings.RemoteHost = ""
+		settings.RemoteCwd = ""
+	}
+	argv, err := agent.ACPCommand(settings)
+	if err != nil {
+		a.err = err.Error()
+		return
+	}
+	if directory == "" {
+		directory = p.Path
+	}
+	// The adapter opens the session in this cwd; for a remote agent it is a
+	// path on the server, not the local project directory.
+	adapterCwd := directory
+	if settings.RemoteHost != "" && settings.RemoteCwd != "" {
+		adapterCwd = settings.RemoteCwd
+	}
+	title := fallback(resume, prompt, agent.Name)
+	tab := a.runs.OpenAgent(p.ID, directory, string(kind), agent.Name, title)
+	tab.remote = p.Remote
+	tab.agentSession = resume
+	a.setActiveRun(tab.ID)
+	a.activeProject = p.ID
+	a.err = ""
+
+	id := tab.ID
+	go func() {
+		var out map[string]any
+		err := client.callRPC(protocol.MethodAgentStart, map[string]any{
+			"id":         id,
+			"project_id": p.ID,
+			"agent":      string(kind),
+			"cwd":        adapterCwd,
+			"argv":       argv,
+			"title":      title,
+			"prompt":     prompt,
+			"resume":     resume,
+			"version":    "1",
+		}, &out)
+		if err != nil {
+			a.post(func() {
+				tab.agentStatus = acpservice.StatusFailed
+				tab.agentError = err.Error()
+			})
+		}
+	}()
+}
+
+// agentSend sends the composer's text and attachments as one turn.
+func (a *App) agentSend(tab *Tab) {
+	if tab == nil || a.agentClientFor(tab) == nil {
+		return
+	}
+	text := strings.TrimSpace(tab.agentDraft)
+	if text == "" && len(tab.agentAttachments) == 0 {
+		return
+	}
+	if tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusNeedsInput {
+		a.status = t("Agent 正在工作，先停止或等这一轮结束。", "The agent is working; stop it or wait for the turn to end.")
+		return
+	}
+	attachments := make([]map[string]any, 0, len(tab.agentAttachments))
+	for _, att := range tab.agentAttachments {
+		m := map[string]any{"name": att.Name}
+		if att.IsImage {
+			m["mime_type"] = att.MimeType
+			m["data"] = att.Data
+		} else {
+			m["path"] = att.Path
+		}
+		attachments = append(attachments, m)
+	}
+	tab.agentDraft = ""
+	tab.agentAttachments = nil
+	client := a.agentClientFor(tab)
+	id := tab.ID
+	go func() {
+		var out map[string]any
+		if err := client.callRPC(protocol.MethodAgentPrompt, map[string]any{
+			"id": id, "text": text, "attachments": attachments,
+		}, &out); err != nil {
+			a.post(func() { a.err = err.Error() })
+		}
+	}()
+}
+
+// agentStop cancels the turn the agent is running.
+func (a *App) agentStop(tab *Tab) {
+	if tab == nil || a.agentClientFor(tab) == nil {
+		return
+	}
+	client := a.agentClientFor(tab)
+	go func() { _ = client.callRPC(protocol.MethodAgentCancel, map[string]any{"id": tab.ID}, nil) }()
+}
+
+// agentApprove answers the pending approval; an empty option cancels it.
+func (a *App) agentApprove(tab *Tab, option string) {
+	if tab == nil || tab.agentRequest == nil || a.agentClientFor(tab) == nil {
+		return
+	}
+	request := tab.agentRequest
+	tab.agentRequest = nil
+	client := a.agentClientFor(tab)
+	go func() {
+		_ = client.callRPC(protocol.MethodAgentApprove, map[string]any{
+			"id": tab.ID, "request_id": request.ID, "option_id": option,
+		}, nil)
+	}()
+}
+
+// agentSetConfig changes one session setting (model, effort, mode).
+func (a *App) agentSetConfig(tab *Tab, configID, value string) {
+	if tab == nil || a.agentClientFor(tab) == nil {
+		return
+	}
+	client := a.agentClientFor(tab)
+	go func() {
+		var out map[string]any
+		if err := client.callRPC(protocol.MethodAgentSetConfig, map[string]any{
+			"id": tab.ID, "config_id": configID, "value": value,
+		}, &out); err != nil {
+			a.post(func() { a.err = err.Error() })
+		}
+	}()
+}
+
+// agentSetAutoApprove turns client-side permission relaxation on or off.
+func (a *App) agentSetAutoApprove(tab *Tab, enabled bool) {
+	if tab == nil || a.agentClientFor(tab) == nil {
+		return
+	}
+	tab.agentAutoApprove = enabled
+	client := a.agentClientFor(tab)
+	go func() {
+		var out map[string]any
+		if err := client.callRPC(protocol.MethodAgentAutoApprove, map[string]any{
+			"id": tab.ID, "enabled": enabled,
+		}, &out); err != nil {
+			a.post(func() { a.err = err.Error() })
+		}
+	}()
+}
+
+// agentClose ends the session behind a tab.
+func (a *App) agentClose(tab *Tab) {
+	if tab == nil || a.agentClientFor(tab) == nil {
+		return
+	}
+	client := a.agentClientFor(tab)
+	go func() { _ = client.callRPC(protocol.MethodAgentClose, map[string]any{"id": tab.ID}, nil) }()
+}
+
+// agentAddFiles adds chosen files to the composer; an image is read into memory
+// so it can ride along as an image block, anything else as a file link.
+func (a *App) agentAddFiles(tab *Tab, paths []string) {
+	for _, path := range paths {
+		path = strings.TrimSpace(path)
+		if path == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
+		}
+		dup := false
+		for _, existing := range tab.agentAttachments {
+			if existing.Path == path {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			continue
+		}
+		att := agentAttachment{Path: path, Name: filepath.Base(path)}
+		if mime, ok := imageMime(path); ok {
+			if data, err := os.ReadFile(path); err == nil && len(data) <= 8<<20 {
+				att.IsImage = true
+				att.MimeType = mime
+				att.Data = base64.StdEncoding.EncodeToString(data)
+			}
+		}
+		tab.agentAttachments = append(tab.agentAttachments, att)
+	}
+}
+
+// agentAddImageBytes adds a pasted picture the clipboard carried.
+func (a *App) agentAddImageBytes(tab *Tab, data []byte) {
+	if len(data) == 0 || len(data) > 8<<20 {
+		return
+	}
+	tab.agentAttachments = append(tab.agentAttachments, agentAttachment{
+		Name: t("粘贴的图片", "Pasted image"), IsImage: true,
+		MimeType: "image/png", Data: base64.StdEncoding.EncodeToString(data),
+	})
+}
+
+// imageMime reports the MIME type of a picture by its extension.
+func imageMime(path string) (string, bool) {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png":
+		return "image/png", true
+	case ".jpg", ".jpeg":
+		return "image/jpeg", true
+	case ".gif":
+		return "image/gif", true
+	case ".webp":
+		return "image/webp", true
+	}
+	return "", false
+}
+
+// restoreAgentTabs reopens the ACP sessions the daemon kept while the window was
+// away: quitting with sessions kept leaves them running, and this is where
+// they come back to the same tabs.
+func (a *App) restoreAgentTabs() {
+	a.restoreAgentTabsFrom(a.agentRPC, "")
+	// Remote daemons keep their sessions too; bring each remote project's
+	// tunnel up and adopt what its daemon still holds.
+	var hosts []string
+	for _, p := range a.projectList {
+		if p.Remote != "" {
+			hosts = append(hosts, p.Remote)
+		}
+	}
+	go func() {
+		for _, host := range hosts {
+			b, err := a.ensureRemoteBackend(host)
+			if err != nil {
+				continue
+			}
+			a.restoreAgentTabsFrom(b.agent, host)
+		}
+	}()
+}
+
+func (a *App) restoreAgentTabsFrom(client *agentClient, host string) {
+	if client == nil {
+		return
+	}
+	var out struct {
+		Sessions []struct {
+			ID             string                 `json:"id"`
+			ProjectID      string                 `json:"project_id"`
+			Agent          string                 `json:"agent"`
+			Title          string                 `json:"title"`
+			Status         string                 `json:"status"`
+			Cwd            string                 `json:"cwd"`
+			SessionID      string                 `json:"session_id"`
+			Entries        []acp.Entry            `json:"entries"`
+			RequestID      int64                  `json:"request_id"`
+			Request        *acp.PermissionRequest `json:"request"`
+			Config         []acp.ConfigOption     `json:"config"`
+			Modes          []acp.ModeOption       `json:"modes"`
+			CurrentMode    string                 `json:"current_mode"`
+			Usage          *acp.Usage             `json:"usage"`
+			Commands       []acp.Command          `json:"commands"`
+			ImagePrompt    bool                   `json:"image_prompt"`
+			AutoApprove    bool                   `json:"auto_approve"`
+			Changes        []acpservice.FileStat  `json:"changes"`
+			ChangesAdded   int                    `json:"changes_added"`
+			ChangesRemoved int                    `json:"changes_removed"`
+		} `json:"sessions"`
+	}
+	if err := client.callRPC(protocol.MethodAgentList, map[string]any{}, &out); err != nil {
+		return
+	}
+	if len(out.Sessions) == 0 {
+		return
+	}
+	a.post(func() {
+		for _, s := range out.Sessions {
+			if s.Status == acpservice.StatusClosed || a.runs.Get(s.ID) != nil {
+				continue
+			}
+			project, ok := a.project(s.ProjectID)
+			if !ok {
+				project, ok = a.projectForDirectory(s.Cwd)
+			}
+			if !ok {
+				continue
+			}
+			name := s.Agent
+			if agent, err := launch.Builtin(launch.Kind(s.Agent)); err == nil {
+				name = agent.Name
+			}
+			tab := a.runs.AdoptAgent(s.ID, project.ID, s.Cwd, s.Agent, name, s.Title)
+			tab.remote = host
+			tab.agentStatus = s.Status
+			tab.agentSession = s.SessionID
+			tab.agentEntries = s.Entries
+			tab.agentConfig = s.Config
+			tab.agentModes = s.Modes
+			tab.agentCurrentMode = s.CurrentMode
+			tab.agentUsage = s.Usage
+			tab.agentCommands = s.Commands
+			tab.agentImagePrompt = s.ImagePrompt
+			tab.agentAutoApprove = s.AutoApprove
+			tab.agentChanges = s.Changes
+			tab.agentChangesAdded = s.ChangesAdded
+			tab.agentChangesRemoved = s.ChangesRemoved
+			if s.Request != nil {
+				tab.agentRequest = &agentPendingRequest{ID: s.RequestID, Request: *s.Request}
+			}
+			if a.activeTab == "" {
+				a.setActiveRun(tab.ID)
+				a.activeProject = project.ID
+			}
+		}
+	})
+}
+
+// projectForDirectory is the project holding dir, the innermost one when a
+// project sits inside another.
+func (a *App) projectForDirectory(dir string) (projects.Project, bool) {
+	clean := filepath.Clean(dir)
+	var best projects.Project
+	bestLen := -1
+	for _, project := range a.projectList {
+		root := filepath.Clean(project.Path)
+		if clean != root && !strings.HasPrefix(clean, root+string(filepath.Separator)) {
+			continue
+		}
+		if len(root) > bestLen {
+			best, bestLen = project, len(root)
+		}
+	}
+	return best, bestLen >= 0
+}
+
+// closeAllAgentSessions ends every ACP session when the user chooses not to
+// keep sessions on quit.
+func (a *App) closeAllAgentSessions() {
+	for _, tab := range a.runs.List() {
+		if !tab.IsAgent() {
+			continue
+		}
+		client := a.agentClientFor(tab)
+		if client == nil {
+			continue
+		}
+		var out map[string]any
+		_ = client.callRPC(protocol.MethodAgentClose, map[string]any{"id": tab.ID}, &out)
+	}
+}
+
+// applyAgentEvent folds one daemon event into the tab it names.
+func (a *App) applyAgentEvent(ev protocol.Event) {
+	var id string
+	switch ev.Type {
+	case protocol.EventAgentEntry:
+		var e acpservice.EntryEvent
+		if json.Unmarshal(ev.Payload, &e) != nil {
+			return
+		}
+		id = e.ID
+		tab := a.runs.Get(id)
+		if tab == nil {
+			return
+		}
+		for len(tab.agentEntries) <= e.Index {
+			tab.agentEntries = append(tab.agentEntries, acp.Entry{})
+		}
+		tab.agentEntries[e.Index] = e.Entry
+	case protocol.EventAgentAppend:
+		var e acpservice.AppendEvent
+		if json.Unmarshal(ev.Payload, &e) != nil {
+			return
+		}
+		id = e.ID
+		tab := a.runs.Get(id)
+		if tab == nil || e.Index < 0 || e.Index >= len(tab.agentEntries) {
+			return
+		}
+		tab.agentEntries[e.Index].Text += e.Text
+	case protocol.EventAgentStatus:
+		var e acpservice.StatusEvent
+		if json.Unmarshal(ev.Payload, &e) != nil {
+			return
+		}
+		id = e.ID
+		tab := a.runs.Get(id)
+		if tab == nil {
+			return
+		}
+		tab.agentStatus = e.Status
+		tab.agentError = e.Error
+		if e.Title != "" {
+			tab.Title = e.Title
+		}
+		if e.SessionID != "" {
+			tab.agentSession = e.SessionID
+		}
+		if e.Status != acpservice.StatusNeedsInput && e.Status != acpservice.StatusRunning {
+			tab.agentRequest = nil
+		}
+	case protocol.EventAgentRequest:
+		var e acpservice.RequestEvent
+		if json.Unmarshal(ev.Payload, &e) != nil {
+			return
+		}
+		id = e.ID
+		tab := a.runs.Get(id)
+		if tab == nil {
+			return
+		}
+		tab.agentRequest = &agentPendingRequest{ID: e.RequestID, Request: e.Request}
+	case protocol.EventAgentMeta:
+		var e acpservice.MetaEvent
+		if json.Unmarshal(ev.Payload, &e) != nil {
+			return
+		}
+		id = e.ID
+		tab := a.runs.Get(id)
+		if tab == nil {
+			return
+		}
+		if len(e.Config) > 0 {
+			tab.agentConfig = e.Config
+		}
+		if len(e.Modes) > 0 {
+			tab.agentModes = e.Modes
+		}
+		if e.CurrentMode != "" {
+			tab.agentCurrentMode = e.CurrentMode
+		}
+		if e.Usage != nil {
+			tab.agentUsage = e.Usage
+		}
+		if e.Commands != nil {
+			tab.agentCommands = e.Commands
+		}
+		tab.agentImagePrompt = e.ImagePrompt
+		tab.agentAutoApprove = e.AutoApprove
+	case protocol.EventAgentChanges:
+		var e acpservice.ChangesEvent
+		if json.Unmarshal(ev.Payload, &e) != nil {
+			return
+		}
+		id = e.ID
+		tab := a.runs.Get(id)
+		if tab == nil {
+			return
+		}
+		tab.agentChanges = e.Files
+		tab.agentChangesAdded = e.Added
+		tab.agentChangesRemoved = e.Removed
+	case protocol.EventAgentExit:
+		var e acpservice.ExitEvent
+		if json.Unmarshal(ev.Payload, &e) != nil {
+			return
+		}
+		id = e.ID
+		tab := a.runs.Get(id)
+		if tab == nil {
+			return
+		}
+		tab.agentExitCode = e.Code
+		tab.agentRequest = nil
+		if e.Error != "" {
+			tab.agentStatus = acpservice.StatusFailed
+			tab.agentError = e.Error
+		}
+	default:
+		return
+	}
+	if tab := a.runs.Get(id); tab != nil {
+		tab.attention = tab.agentStatus == acpservice.StatusNeedsInput
+	}
+}
+
+// agentStatusText is the status bar's label for a session.
+func agentStatusText(status string) string {
+	switch status {
+	case acpservice.StatusStarting:
+		return t("正在启动…", "Starting…")
+	case acpservice.StatusRunning:
+		return t("正在工作…", "Working…")
+	case acpservice.StatusNeedsInput:
+		return t("等待你的确认", "Waiting for your approval")
+	case acpservice.StatusReady:
+		return t("就绪", "Ready")
+	case acpservice.StatusFailed:
+		return t("失败", "Failed")
+	case acpservice.StatusClosed:
+		return t("已关闭", "Closed")
+	}
+	return status
+}
+
+// agentErrorText adds the sign-in command when the failure is an agent that
+// is not signed in, which is the one failure a user can fix on the spot.
+func (a *App) agentErrorText(tab *Tab) string {
+	message := tab.agentError
+	lower := strings.ToLower(message)
+	if strings.Contains(lower, "authentication required") || strings.Contains(lower, "(-32000)") {
+		if hint := launch.ACPLoginHint(launch.Kind(tab.AgentKind)); hint != "" {
+			message += " · " + t("先运行 ", "Run ") + hint + t(" 登录", " to sign in")
+		}
+	}
+	return message
+}

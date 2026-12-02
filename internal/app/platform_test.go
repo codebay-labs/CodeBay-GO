@@ -24,7 +24,6 @@ func TestAppMenuTemplate(t *testing.T) {
 		closeTab:    func() { calls = append(calls, "close") },
 		closeWindow: func() { calls = append(calls, "closeWindow") },
 		palette:     func() { calls = append(calls, "palette") },
-		toggleRail:  func() { calls = append(calls, "rail") },
 		toggleLook:  func() { calls = append(calls, "look") },
 		showWindow:  func() { calls = append(calls, "show") },
 		showDataDir: func() { calls = append(calls, "data") },
@@ -67,11 +66,6 @@ func TestAppMenuTemplate(t *testing.T) {
 	}
 	closeWindow.Click(closeWindow, nil)
 
-	rail := itemWithLabel(menu[3].Submenu, "显示/隐藏左栏")
-	if rail == nil || rail.Accelerator != "Cmd+\\" {
-		t.Fatalf("rail item = %#v, want Cmd+\\", rail)
-	}
-	rail.Click(rail, nil)
 	palette := itemWithLabel(menu[3].Submenu, "会话与文件")
 	if palette == nil || palette.Accelerator != "Cmd+K" {
 		t.Fatalf("palette item = %#v, want Cmd+K", palette)
@@ -105,7 +99,7 @@ func TestAppMenuTemplate(t *testing.T) {
 		t.Fatalf("settings item = %#v, want Cmd+,", settings)
 	}
 
-	wantCalls := []string{"quit", "new", "close", "closeWindow", "rail", "palette", "look", "data"}
+	wantCalls := []string{"quit", "new", "close", "closeWindow", "palette", "look", "data"}
 	if !slices.Equal(calls, wantCalls) {
 		t.Fatalf("actions = %q, want %q", calls, wantCalls)
 	}

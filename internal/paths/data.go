@@ -15,3 +15,7 @@ func ProjectsFile() string { return filepath.Join(DataDir(), "projects.json") }
 
 // TerminalTabsFile is the tab order shared by every client.
 func TerminalTabsFile() string { return filepath.Join(DataDir(), "terminal-tabs.json") }
+
+// WorkspaceFile is the per-project workspace state: the work mode, the open
+// files, the patch and the session tab each project was left on.
+func WorkspaceFile() string { return filepath.Join(DataDir(), "workspace-state.json") }

@@ -41,6 +41,7 @@ const (
 	MethodFilesList   = "files.list"
 	MethodFilesSearch = "files.search"
 	MethodFilesRead   = "files.read"
+	MethodFilesWrite  = "files.write"
 
 	MethodSettingsGet     = "settings.get"
 	MethodSettingsPatch   = "settings.patch"
@@ -48,6 +49,17 @@ const (
 
 	MethodAgentsList = "agents.list"
 	MethodAgentsScan = "agents.scan"
+
+	// ACP agent sessions: the conversation itself, not a terminal running the
+	// agent's CLI.
+	MethodAgentStart   = "agent.start"
+	MethodAgentPrompt  = "agent.prompt"
+	MethodAgentApprove = "agent.approve"
+	MethodAgentCancel    = "agent.cancel"
+	MethodAgentClose     = "agent.close"
+	MethodAgentList      = "agent.list"
+	MethodAgentSetConfig = "agent.setConfig"
+	MethodAgentAutoApprove = "agent.autoApprove"
 
 	MethodAIComplete = "ai.complete"
 

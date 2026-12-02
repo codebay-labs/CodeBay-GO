@@ -27,8 +27,10 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/lsp"
 	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/settings"
 	"github.com/codebay-labs/codebay-go/internal/tabs"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
 // Name is the product's own name: the old app is a separate application, with
@@ -70,11 +72,26 @@ type App struct {
 	// cursor, so a terminal nobody focused looks broken.
 	focusedTerm *terminal.Terminal
 
-	dockFace       int
-	railCollapsed  bool
-	dockCollapsed  bool
-	window         *mygo.Window
-	railWidth      float32
+	dockFace int
+	// gitPane is the Git workspace's front tab: changes, history or branches.
+	gitPane       int
+	dockCollapsed bool
+	railCollapsed bool
+	window        *mygo.Window
+	railWidth     float32
+
+	// Workspace workstream: the work mode the window shows, the state each
+	// project was left in, and the files each project has open in memory. The
+	// mode is a filter over the same window, never a second set of features:
+	// switching it leaves the terminals, the editor buffers and the language
+	// servers exactly as they were.
+	activeMode workspace.Mode
+	workspaces map[string]workspace.State
+	readerSets map[string]*readerSet
+	wsStore    *workspace.Store
+	// modeFace is the dock face each mode last showed, so a mode switch does
+	// not reset the dock under the user.
+	modeFace       [3]int
 	draft          string
 	draftAgent     string
 	draftWorkspace string
@@ -92,9 +109,8 @@ type App struct {
 
 	// Rail workstream: its search field and how much history each project
 	// shows. The rail's own view state, never written anywhere.
-	railSearch     string
-	railSearchOpen bool
-	railShown      map[string]int
+	railSearch string
+	railShown  map[string]int
 
 	// Composer workstream: the agents one launch starts, whether the launch
 	// makes a worktree for itself first, and the files attached to the first
@@ -102,11 +118,6 @@ type App struct {
 	draftAgents      []string
 	draftNewWorktree bool
 	draftAttachments []string
-
-	// Git commit box.
-	commitDraft  string
-	commitStatus string
-	commitBusy   bool
 
 	// Git workbench: the three-pane Git client that takes the middle column,
 	// nil while it is closed.
@@ -117,6 +128,29 @@ type App struct {
 	// dshEmbedMu guards its lazy creation.
 	dshEmbed   dshEmbedHost
 	dshEmbedMu sync.Mutex
+	// agentRPC is the control-plane link to the daemon's ACP sessions. Nil
+	// until a daemon is attached, which is why ACP mode refuses to start
+	// without one.
+	agentRPC *agentClient
+	// remotes are the server daemons this window talks to over SSH tunnels,
+	// keyed by the project's Remote destination.
+	remotes   map[string]*remoteBackend
+	remotesMu sync.Mutex
+	// remoteBoots are in-flight bootstraps, so a second caller waits on the
+	// first instead of starting a duplicate tunnel.
+	remoteBoots map[string]*remoteBoot
+	// front names which kind of tab the middle column shows: run, reader or
+	// diff. One strip carries all three kinds across every mode.
+	front      string
+	diffTabs   []*diffTab
+	diffActive *diffTab
+	diffSeq    int
+	// remoteRoots is the git queries' snapshot of which directories live on
+	// which server; rebuilt on reload, read on worker goroutines.
+	remoteRoots remoteRoots
+	// daemonSocket is the socket this window talks to, which is the build's
+	// own when a previous build's daemon is still holding the default one.
+	daemonSocket string
 	// webThemeDark and webThemeKnown remember the palette last pushed into the
 	// embedded pages, so only a real change reaches the pages.
 	webThemeDark  bool
@@ -165,9 +199,14 @@ type App struct {
 	previewMatchLine int
 	// diffPending keeps the reading layout up while a patch loads, so switching
 	// files does not flash the session column and back.
-	diffPending bool
-	fileQuery   string
-	openDirs    map[string]bool
+	diffPending    bool
+	fileQuery      string
+	fileSearchOpen bool
+	// gitSearch filters the workbench's change list from the unified header.
+	gitSearch string
+	// projectMenuOpen drives the switcher's custom project list popover.
+	projectMenuOpen bool
+	openDirs        map[string]bool
 	// fileHits is the current query's answer: the files that matched, and which
 	// of them matched on their content rather than their name.
 	fileHits    []string
@@ -179,8 +218,7 @@ type App struct {
 	agentDetail string
 	// agentPickerOpen drives the composer's own agent list, which carries the marks.
 	agentPickerOpen bool
-	// projectSort orders the rail: "name", "recent" or "active".
-	projectSort string
+
 	// customEdit is the custom agent whose editor page is open; newCustom marks
 	// a definition that is not saved yet.
 	customEdit *customAgent
@@ -295,9 +333,12 @@ type App struct {
 	diffErr   string
 	// diffStage is the working-tree change the open patch belongs to, nil for
 	// a commit's file or a patch with nothing to stage.
-	diffStage  *diffStageContext
-	diffNotice string
-	diffBusy   bool
+	diffStage *diffStageContext
+	// diffProject is the repository root the open patch was read from: an
+	// answer that arrives after a project switch must not fill it.
+	diffProject string
+	diffNotice  string
+	diffBusy    bool
 
 	// Platform workstream.
 	platformReady bool
@@ -355,16 +396,27 @@ func New() *App {
 		expanded:      map[string]bool{},
 		loading:       map[string]bool{},
 		railShown:     map[string]int{},
+		panels:        map[string]*panelData{},
 		railWidth:     railWidth,
 		dockWidth:     dockWidth,
 		dockFace:      0,
-		projectSort:   "name",
-		panels:        map[string]*panelData{},
+
 		settingsStore: settings.Open(settings.DefaultPath()),
 		projectsStore: projects.Open(paths.ProjectsFile()),
 		tabsStore:     tabs.Open(paths.TerminalTabsFile()),
+		activeMode:    workspace.Agent,
+		workspaces:    map[string]workspace.State{},
+		readerSets:    map[string]*readerSet{},
+		wsStore:       workspace.Open(paths.WorkspaceFile()),
+		modeFace:      [3]int{0, 6, 4},
 	}
 	a.runs = NewSessions(a.post, a.terminalOptions)
+	a.runs.remoteOf = func(pid string) string {
+		if p, ok := a.project(pid); ok {
+			return p.Remote
+		}
+		return ""
+	}
 	return a
 }
 
@@ -396,6 +448,7 @@ func (a *App) QuitEnding() {
 	a.readyToQuit = true
 	a.stopDSHEmbed()
 	a.stopLSP()
+	a.closeRemotes()
 	a.requestAppQuit()
 }
 
@@ -405,12 +458,22 @@ func (a *App) daemonKeepsSessions() bool { return a.daemon != nil }
 // initDaemon connects to the daemon, or starts this binary as one, so sessions
 // can outlive the window. Without one, every session is a child of this process.
 func (a *App) initDaemon() {
+	socket := paths.DaemonSocket()
+	probe := probeDaemon(socket)
+	if probe.running && !probe.acp {
+		// The default socket belongs to a daemon an earlier build left
+		// running. It cannot learn this build's methods, so this window gets
+		// a daemon of its own instead of ending sessions the user still has.
+		socket = paths.BuildDaemonSocket()
+	}
+	a.daemonSocket = socket
 	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
-	client, err := dialDaemon(ctx, paths.DaemonSocket())
+	client, err := dialDaemon(ctx, socket)
 	cancel()
 	if err == nil {
 		client.Close()
 		a.useDaemon()
+		go a.cleanupBuildDaemons()
 		return
 	}
 	go a.launchDaemon()
@@ -418,17 +481,34 @@ func (a *App) initDaemon() {
 
 // useDaemon routes every session opened from now on through the daemon.
 func (a *App) useDaemon() {
+	socket := a.socket()
 	transport := newDaemonTransport(func(ctx context.Context) (*daemonClient, error) {
-		return dialDaemon(ctx, paths.DaemonSocket())
+		return dialDaemon(ctx, socket)
 	})
 	a.daemon = transport
 	a.runs.UseDaemon(transport)
+	if a.agentRPC == nil {
+		client, err := dialAgentClient(socket, func(ev protocol.Event) {
+			a.post(func() { a.applyAgentEvent(ev) })
+		})
+		if err == nil {
+			a.agentRPC = client
+		}
+	}
+}
+
+// socket is the daemon this window talks to.
+func (a *App) socket() string {
+	if a.daemonSocket != "" {
+		return a.daemonSocket
+	}
+	return paths.DaemonSocket()
 }
 
 // launchDaemon starts this binary with --daemon when no daemon is running yet,
 // and waits for its socket before adopting it.
 func (a *App) launchDaemon() {
-	binary, args := daemonCommand()
+	binary, args := daemonCommand(a.socket())
 	if binary == "" {
 		return
 	}
@@ -445,7 +525,7 @@ func (a *App) launchDaemon() {
 	for range 20 {
 		time.Sleep(150 * time.Millisecond)
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		client, err := dialDaemon(ctx, paths.DaemonSocket())
+		client, err := dialDaemon(ctx, a.socket())
 		cancel()
 		if err != nil {
 			continue
@@ -454,6 +534,7 @@ func (a *App) launchDaemon() {
 		a.post(func() {
 			a.useDaemon()
 			a.restoreTabs()
+			go a.cleanupBuildDaemons()
 		})
 		return
 	}
@@ -474,12 +555,16 @@ func daemonLogFile() *os.File {
 
 // daemonCommand is this executable started as the daemon: one binary carries
 // both halves, so there is nothing to look for beside it or on PATH.
-func daemonCommand() (string, []string) {
+func daemonCommand(socket string) (string, []string) {
 	path, err := os.Executable()
 	if err != nil {
 		return "", nil
 	}
-	return path, []string{"--daemon"}
+	args := []string{"--daemon"}
+	if socket != "" {
+		args = append(args, "--socket", socket)
+	}
+	return path, args
 }
 
 func (a *App) terminalOptions() terminal.Options {
@@ -497,14 +582,18 @@ func (a *App) terminalOptions() terminal.Options {
 	}
 	opts := terminal.Options{Font: font}
 	opts.OpenLink = a.openTerminalLink
-	opts.OnSearch = func(status terminal.SearchStatus) {
-		a.post(func() {
-			if status.Text == "" {
-				a.findStatus = ""
-				return
-			}
-			a.findStatus = fmt.Sprintf("%d/%d", status.Selected, status.Total)
-		})
+	// With no window there is no find bar to feed, and posting the readout
+	// from inside a headless frame would take the render lock twice.
+	if a.win != nil {
+		opts.OnSearch = func(status terminal.SearchStatus) {
+			a.post(func() {
+				if status.Text == "" {
+					a.findStatus = ""
+					return
+				}
+				a.findStatus = fmt.Sprintf("%d/%d", status.Selected, status.Total)
+			})
+		}
 	}
 	// scrollbackLines is a line count in settings.json; the plugin takes bytes.
 	// 1 KiB a line keeps the 10,000-line default at the plugin's own 10 MB.
@@ -554,7 +643,7 @@ func (a *App) reload() {
 		return strings.ToLower(list[i].Name) < strings.ToLower(list[j].Name)
 	})
 	a.projectList = list
-	a.applyProjectSort()
+	a.remoteRoots.rebuild(list)
 
 	if a.index == nil {
 		store, err := indexdb.Open(paths.SessionIndex())
@@ -570,6 +659,9 @@ func (a *App) reload() {
 	if !a.started {
 		a.started = true
 		a.applyStartupSettings()
+		// The workspace a project was left in comes back only with a real
+		// window: a headless render and every test start from Agent mode.
+		a.restoreStartupWorkspace()
 	}
 	a.ensureBlankTab()
 }
@@ -591,7 +683,7 @@ func (a *App) ensureBlankTab() {
 	}
 	a.blankSeq++
 	title := fmt.Sprintf("%s %d", t("新会话", "New session"), a.blankSeq)
-	a.activeTab = a.runs.AddBlank(project.ID, project.Path, title).ID
+	a.setActiveRun(a.runs.AddBlank(project.ID, project.Path, title).ID)
 }
 
 // dropBlankTabs removes the blank page once a session takes its place.
@@ -713,9 +805,10 @@ func (a *App) persistTabs() {
 	want := map[string][]tabs.Tab{}
 	order := 0
 	for _, tab := range a.mainTabs() {
-		if tab.IsWeb() {
-			// An embedded session resumes from the rail, not from the
-			// terminal-tabs file, which the Swift app reads too.
+		if tab.IsWeb() || tab.IsAgent() || tab.remote != "" {
+			// An embedded or ACP session resumes from its daemon session, not
+			// from the terminal-tabs file, which the Swift app reads too. A
+			// remote terminal lives in the server daemon, not this one.
 			continue
 		}
 		workspace := tab.WorkspacePath
@@ -870,7 +963,7 @@ func (a *App) restoreTabs() {
 			if tab := a.runs.Get(a.activeTab); tab == nil || tab.Term() == nil {
 				for _, candidate := range a.runs.List() {
 					if candidate.Term() != nil {
-						a.activeTab = candidate.ID
+						a.setActiveRun(candidate.ID)
 						break
 					}
 				}
@@ -939,7 +1032,7 @@ func (a *App) sessionsOf(projectID string) []agentsession.AgentSession {
 
 // toggleProject expands or collapses a project and loads its sessions once.
 func (a *App) toggleProject(id string) {
-	a.activeProject = id
+	a.switchProject(id)
 	a.expanded[id] = !a.expanded[id]
 	if !a.expanded[id] {
 		return
@@ -961,6 +1054,34 @@ func (a *App) toggleProject(id string) {
 }
 
 func (a *App) loadSessions(projectID string) {
+	if p, ok := a.project(projectID); ok && p.Remote != "" {
+		a.loading[projectID] = true
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			var list []agentsession.AgentSession
+			b, err := a.ensureRemoteBackend(p.Remote)
+			if err == nil {
+				var out struct {
+					Sessions []agentsession.AgentSession `json:"sessions"`
+				}
+				if e := b.transport.rpc(ctx, protocol.MethodSessionsList, map[string]any{"project_id": projectID, "limit": 400}, &out); e == nil {
+					list = out.Sessions
+				} else {
+					err = e
+				}
+			}
+			a.post(func() {
+				a.loading[projectID] = false
+				if err != nil {
+					a.err = err.Error()
+					return
+				}
+				a.sessions[projectID] = list
+			})
+		}()
+		return
+	}
 	if a.index == nil {
 		return
 	}
@@ -1042,21 +1163,21 @@ func (a *App) openSession(p projects.Project, s agentsession.AgentSession) {
 	// that tab, so asking for it again focuses it instead of starting a second
 	// agent over the same history. The rail draws the row it belongs to.
 	if tab := a.runningTabForSession(p.ID, s.ID); tab != nil {
-		a.activeTab = tab.ID
+		a.setActiveRun(tab.ID)
 		a.activeProject = tab.ProjectID
 		return
 	}
 	// A DSH conversation another process is writing cannot be resumed here:
 	// the first write would fail on its lease. Refuse the click with the reason
 	// instead of opening a tab that cannot work.
-	if a.sessionLeaseHeldNow(s) {
+	if p.Remote == "" && a.sessionLeaseHeldNow(s) {
 		a.err = leaseRefusal()
 		return
 	}
 	// DeepSeek sessions can open in the embedded view instead of the
 	// terminal, as the DSH setting asks; every other agent stays in the
 	// terminal. The rail row and the tab are the same either way.
-	if a.dshEmbedded() && launch.Kind(s.Agent) == launch.DeepSeek {
+	if p.Remote == "" && a.dshEmbedded() && launch.Kind(s.Agent) == launch.DeepSeek {
 		a.openWebSession(p, s)
 		return
 	}
@@ -1066,6 +1187,10 @@ func (a *App) openSession(p projects.Project, s agentsession.AgentSession) {
 // startTerminalSession resumes a conversation in a terminal tab, the way the
 // app has always opened one.
 func (a *App) startTerminalSession(p projects.Project, s agentsession.AgentSession) {
+	if a.acpEnabled(string(s.Agent)) {
+		a.startACPSession(p, launch.Kind(s.Agent), p.Path, "", s.ID)
+		return
+	}
 	agent, err := launch.Builtin(launch.Kind(s.Agent))
 	if err != nil {
 		a.err = err.Error()
@@ -1110,6 +1235,10 @@ func (a *App) embedsNewSession(kind launch.Kind, prompt string) bool {
 
 // newSessionWith starts an agent in one project, optionally in a worktree.
 func (a *App) newSessionWith(p projects.Project, kind launch.Kind, directory, prompt string) {
+	if a.acpEnabled(string(kind)) {
+		a.startACPSession(p, kind, directory, prompt, "")
+		return
+	}
 	if a.embedsNewSession(kind, prompt) {
 		if !a.agentEnabled(string(launch.DeepSeek)) {
 			a.err = "DeepSeek" + t(" 没有启用，去设置里打开它。", " is not enabled; turn it on in Settings.")
@@ -1143,6 +1272,26 @@ func (a *App) startTab(p projects.Project, spec launch.Spec, kind, agentName, se
 // startTabOnSurface starts a tab for the window that asked for it.
 func (a *App) startTabOnSurface(surface string, p projects.Project, spec launch.Spec,
 	kind, agentName, sessionID, prompt string) *Tab {
+	if p.Remote != "" {
+		if a.remoteBackendFor(p.Remote) == nil {
+			// First connect takes ssh round trips; bootstrap off the view and
+			// retry once the tunnel is up.
+			go func() {
+				if _, err := a.ensureRemoteBackend(p.Remote); err != nil {
+					a.post(func() { a.err = err.Error() })
+					return
+				}
+				a.post(func() { a.startTabOnSurface(surface, p, spec, kind, agentName, sessionID, prompt) })
+			}()
+			return nil
+		}
+		// The server resolves the program on its own PATH; a local absolute
+		// path or the local environment would be wrong there.
+		if len(spec.Argv) > 0 {
+			spec.Argv[0] = filepath.Base(spec.Argv[0])
+		}
+		spec.Env = nil
+	}
 	tab, err := a.runs.Open(spec, p.ID, agentName, sessionID, prompt)
 	if err != nil {
 		a.err = fmt.Sprintf("%s：%v", agentName, err)
@@ -1157,7 +1306,7 @@ func (a *App) startTabOnSurface(surface string, p projects.Project, spec launch.
 		term.SetTheme(a.terminalThemesForSurface(surface))
 	}
 	tab.Title = fallback(sessionID, prompt, agentName)
-	a.activeTab = tab.ID
+	a.setActiveRun(tab.ID)
 	a.activeProject = p.ID
 	a.err = ""
 	return tab
@@ -1189,8 +1338,13 @@ func (a *App) openShell(dir string) {
 		a.err = err.Error()
 		return
 	}
-	a.activeTab = tab.ID
+	a.setActiveRun(tab.ID)
+	// A shell is a session: show it where sessions live.
+	a.switchMode(workspace.Agent)
 }
+
+// toggleRail folds or opens the drawer beside the activity rail.
+func (a *App) toggleRail() { a.railCollapsed = !a.railCollapsed }
 
 // ExpandForRender opens a project by name and waits for its scan, for the
 // headless render harness.
@@ -1210,17 +1364,23 @@ func (a *App) ExpandForRender(name string) bool {
 // SetDockFaceForRender picks a dock face, for the headless harness.
 func (a *App) SetDockFaceForRender(face int) { a.dockFace = face }
 
+// SetModeForRender switches the work mode without a window, for the headless
+// harness: the code and Git screenshots need their mode.
+func (a *App) SetModeForRender(mode int) {
+	a.activeMode = workspace.Mode(mode)
+	a.dockFace = a.modeFace[mode]
+	a.ensureModeState()
+}
+
+// SetGitPaneForRender picks the Git rail's sub-page, for the headless harness:
+// the history and branches screenshots need their pane.
+func (a *App) SetGitPaneForRender(pane int) { a.gitPane = pane }
+
 // ClosePaletteForRender closes the palette, for the headless harness.
 func (a *App) ClosePaletteForRender() { a.paletteOpen = false }
 
 // AttachWindow gives the view the window it draws into.
 func (a *App) AttachWindow(window *mygo.Window) { a.window = window }
-
-// CollapseRailForRender hides the rail, for the headless harness.
-func (a *App) CollapseRailForRender() { a.railCollapsed = true }
-
-// ExpandRailForRender shows the rail again, for the headless harness.
-func (a *App) ExpandRailForRender() { a.railCollapsed = false }
 
 // ForceLanguageForRender switches the interface language, for the headless
 // harness: the English screenshots are how the translation is checked.
@@ -1447,7 +1607,7 @@ func splitLineAndColumn(link string) (string, int) {
 	return strings.Join(parts, ":"), line
 }
 
-// tabShortcuts selects a tab by number, as every tabbed app does.
+// tabShortcuts selects a tab by ⌘⌥number: plain ⌘1..3 belongs to the modes.
 func (a *App) tabShortcuts(c *ui.Context) {
 	tabs := a.mainTabs()
 	keys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8}
@@ -1455,13 +1615,13 @@ func (a *App) tabShortcuts(c *ui.Context) {
 		if i >= len(tabs) {
 			return
 		}
-		if c.Shortcut(ui.Cmd, key) {
-			a.activeTab = tabs[i].ID
+		if c.Shortcut(ui.Cmd|ui.Alt, key) {
+			a.setActiveRun(tabs[i].ID)
 			return
 		}
 	}
-	if len(tabs) > 0 && c.Shortcut(ui.Cmd, ui.Key9) {
-		a.activeTab = tabs[len(tabs)-1].ID
+	if len(tabs) > 0 && c.Shortcut(ui.Cmd|ui.Alt, ui.Key9) {
+		a.setActiveRun(tabs[len(tabs)-1].ID)
 	}
 }
 
@@ -1499,16 +1659,29 @@ func (a *App) View(c *ui.Context) {
 	// it is embedded, so keep it on the palette this frame uses.
 	a.syncWebTheme()
 	a.tabShortcuts(c)
-	if a.workbench != nil && c.Shortcut(ui.Cmd, ui.KeyR) {
-		a.refreshWorkbench()
+	// ⌘1/2/3 switch modes; no menu item carries them, so answering here is
+	// the only answer. ⌘B folds the drawer -- while the editor has focus its
+	// own ⌘B binding (go to definition) consumes the chord first.
+	for i, key := range []ui.Key{ui.Key1, ui.Key2, ui.Key3} {
+		if c.Shortcut(ui.Cmd, key) {
+			a.switchMode(workspace.Mode(i))
+		}
+	}
+	if c.Shortcut(ui.Cmd, ui.KeyB) {
+		a.toggleRail()
+	}
+	switch a.mode() {
+	case workspace.Git:
+		if c.Shortcut(ui.Cmd, ui.KeyR) {
+			a.refreshWorkbench()
+		}
+	case workspace.Code:
+		if project, ok := a.project(a.activeProject); ok && c.Shortcut(ui.Cmd, ui.KeyR) {
+			a.refreshPanels(project)
+		}
 	}
 	if !a.platformReady && c.Shortcut(ui.Cmd, ui.KeyW) {
 		a.closeFrontTab()
-	}
-	// With the menu bar installed these chords belong to its items: answering
-	// them here too would toggle twice for one press.
-	if !a.platformReady && c.Shortcut(ui.Cmd, ui.KeyBackslash) {
-		a.toggleRail()
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyF) {
 		if state := a.readerFindState(); state != nil {
@@ -1520,6 +1693,11 @@ func (a *App) View(c *ui.Context) {
 				a.closeFind(a.runs.Get(a.activeTab))
 			}
 		}
+	}
+	// With the menu bar installed these chords belong to its items: answering
+	// them here too would toggle twice for one press.
+	if !a.platformReady && c.Shortcut(ui.Cmd, ui.KeyBackslash) {
+		a.toggleRail()
 	}
 	// The reader autosaves on a pause; ⌘S saves now, as an editor does.
 	if a.previewPath != "" && c.Shortcut(ui.Cmd, ui.KeyS) {
@@ -1553,74 +1731,13 @@ func (a *App) View(c *ui.Context) {
 		a.paletteIndex = 0
 	}
 	if c.Shortcut(ui.Shift|ui.Cmd, ui.KeyG) {
-		a.openWorkbench()
+		a.switchMode(workspace.Git)
 	}
+	// The window is one row: the activity rail runs edge to edge at full
+	// height, the drawer folds beside it, and the mode's middle column and
+	// the dock sit inset on the desk.
 	ui.Row(c).Fill().Background(a.windowGround()).AlignItems(ui.Stretch).Children(func() {
-		// The rail is the window ground, not a card: it runs edge to edge and is
-		// closed by a hairline, as the Swift app draws it.
-		if !a.railCollapsed {
-			a.railCard(c)
-		}
-		ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Stretch).
-			PaddingStart(a.cardLeadingInset()).PaddingY(cardInset).PaddingEnd(cardInset).Children(func() {
-			// Reading a file or a patch takes the whole middle: the list beside what
-			// is being read, and the dock's column away, as the Swift window does.
-			if a.readingActive() {
-				// Two cards with the window's ground between them, as the Swift reading
-				// layout composes its list and its content — no rule of their own.
-				a.card(ui.Column(c), a.terminalGround()).Width(readerListWidth).Shrink(0).Children(func() {
-					a.readerList(c)
-				})
-				// The list is the file tree, with the tree's own menus: their
-				// forms belong to this layout too, not only to the dock's body.
-				a.dockDialogs(c)
-				ui.Box(c).Width(cardInset).Shrink(0)
-				a.card(ui.Column(c), a.terminalGround()).Grow(1).MinWidth(0).Children(func() {
-					switch {
-					case a.previewPath != "":
-						a.previewView(c)
-					case a.readerEmpty:
-						// The blank page: the card itself is all it shows.
-					default:
-						a.diffView(c)
-					}
-				})
-				return
-			}
-			// The Git workbench takes the whole middle column: the rail still
-			// chooses the project, and the dock is away while it is open.
-			if a.workbench != nil {
-				a.card(ui.Column(c), a.terminalGround()).Grow(1).MinWidth(0).Children(func() {
-					a.workbenchView(c)
-				})
-				return
-			}
-			// One card holds the workspace and the dock; the gutter between them is
-			// a single rule now, so the two columns read as one surface.
-			card := a.card(ui.Row(c), a.terminalGround()).Grow(1).MinWidth(0).AlignItems(ui.Stretch)
-			card.Children(func() {
-				// The workspace takes whatever the dock leaves, as the second
-				// pane of the split below, or the whole card when the dock is
-				// closed.
-				workspace := func() {
-					main := ui.Column(c).Direction(ui.LeftToRight).Fill().MinWidth(0)
-					if a.homeShowsInk() {
-						// The wash lives on the page itself, under everything the page
-						// draws: the card has already filled the ground behind it.
-						fade := main.Animate("home:ink", a.homeInkTarget(), homeInkFadeDuration)
-						main.Draw(func(p *ui.Painter, r ui.Rect) { a.drawHomeInk(p, r, fade) })
-					}
-					main.Children(func() {
-						a.terminalView(c)
-					})
-				}
-				if a.dockCollapsed {
-					workspace()
-					return
-				}
-				a.dockSplit(c, workspace)
-			})
-		})
+		a.workspaceBody(c)
 	})
 	a.settingsOverlay(c)
 	a.paletteOverlay(c)
@@ -1630,6 +1747,7 @@ func (a *App) View(c *ui.Context) {
 	a.gutterMenu(c)
 	a.folderPanel(c)
 	a.lspServersPanel(c)
+	a.dockDialogs(c)
 	a.syncWindowTitle()
 
 	if a.err != "" {
@@ -1669,6 +1787,8 @@ func (a *App) agentSettings(kind string) launch.Settings {
 	out := launch.Settings{
 		ExecutablePath: settingsString(entry, "executablePath"),
 		SessionsRoot:   settingsString(entry, "sessionsDirectoryOverride"),
+		RemoteHost:     settingsString(entry, "remoteHost"),
+		RemoteCwd:      settingsString(entry, "remoteCwd"),
 	}
 	raw, _ := entry["extraArguments"].([]any)
 	for _, item := range raw {
@@ -1749,6 +1869,10 @@ func (a *App) startSessions(p projects.Project, kinds []string, directory, promp
 			a.err = agent.Name + t(" 没有启用，去设置里打开它。", " is not enabled; turn it on in Settings.")
 			return
 		}
+		if a.acpEnabled(string(agent.Kind)) {
+			a.startACPSession(p, agent.Kind, directory, prompt, "")
+			continue
+		}
 		spec, err := launch.New(a.launchRequest(agent, p, directory), prompt)
 		if err != nil {
 			a.err = err.Error()
@@ -1803,7 +1927,7 @@ func (a *App) worktreeForLaunch(p projects.Project, prompt string, then func(dir
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		writer, err := gitwrite.New()
+		writer, err := a.gitWriter()
 		if err == nil {
 			_, err = writer.AddWorktree(ctx, gitwrite.AddWorktreeOptions{
 				RepositoryRoot: root, Path: path, Branch: name,
@@ -1855,6 +1979,18 @@ func (a *App) restartActive() {
 	if a.activeTab == "" {
 		return
 	}
+	if tab := a.runs.Get(a.activeTab); tab != nil && tab.IsAgent() {
+		kind := launch.Kind(tab.AgentKind)
+		directory := tab.WorkspacePath
+		project, ok := a.project(tab.ProjectID)
+		if !ok {
+			a.err = t("找不到这个会话的项目", "The session's project is gone")
+			return
+		}
+		a.closeTab(tab.ID)
+		a.startACPSession(project, kind, directory, "", "")
+		return
+	}
 	// A tab restored by attaching has no launch line of its own: the session it
 	// points at is what restart resumes.
 	if tab := a.runs.Get(a.activeTab); tab != nil && len(tab.spec.Argv) == 0 && tab.SessionID != "" {
@@ -1867,7 +2003,7 @@ func (a *App) restartActive() {
 		a.err = err.Error()
 		return
 	}
-	a.activeTab = next.ID
+	a.setActiveRun(next.ID)
 }
 
 // stopActive ends the active tab's session without asking.
@@ -1878,16 +2014,4 @@ func (a *App) clearActive() {
 	if tab := a.runs.Get(a.activeTab); tab != nil && tab.Term() != nil {
 		tab.Term().ClearScrollback()
 	}
-}
-
-// toggleRail hides or shows the project rail.
-func (a *App) toggleRail() { a.railCollapsed = !a.railCollapsed }
-
-// cardLeadingInset is the air before the middle card: the column gap beside the
-// rail, and the window's inset once it is away.
-func (a *App) cardLeadingInset() float32 {
-	if a.railCollapsed {
-		return cardInset
-	}
-	return homeColumnGap
 }

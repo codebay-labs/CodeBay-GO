@@ -22,6 +22,17 @@ func daemonRequested(args []string) bool {
 	return len(args) > 0 && args[0] == "--daemon"
 }
 
+// daemonSocketArg reads --socket <path> after --daemon; empty serves the
+// default socket.
+func daemonSocketArg(args []string) string {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "--socket" {
+			return args[i+1]
+		}
+	}
+	return ""
+}
+
 func main() {
 	// git runs this binary as its editor during an interactive rebase. That is
 	// a short-lived helper with no window, so it branches before the lock.
@@ -29,10 +40,23 @@ func main() {
 		os.Exit(giteditor.Run(os.Args[1:], os.Environ()))
 	}
 
+	// stdio proxy: an SSH exec channel speaks the daemon's frames directly,
+	// for tunnels that forward exec but not ports.
+	if len(os.Args) > 1 && os.Args[1] == "--daemon-stdio" {
+		daemoncmd.RunStdio(daemonSocketArg(os.Args[1:]), os.Stdin, os.Stdout)
+		return
+	}
+	// exec exchange: request in argv, answer on stdout, for bridges that
+	// corrupt stdin.
+	if len(os.Args) > 3 && os.Args[1] == "--daemon-exec" {
+		daemoncmd.RunExec(daemonSocketArg(os.Args[1:]), os.Args[2], os.Args[3])
+		return
+	}
+
 	// The daemon is this binary in a process of its own: branch before any
 	// window lock, state or platform setup exists.
 	if daemonRequested(os.Args[1:]) {
-		daemoncmd.Run()
+		daemoncmd.Run(daemonSocketArg(os.Args[1:]))
 		return
 	}
 
@@ -69,7 +93,7 @@ func main() {
 			MinWidth:             900,
 			MinHeight:            600,
 			TitleBarStyle:        mygo.TitleBarHidden,
-			TrafficLightPosition: &mygo.Point{X: 21, Y: 21},
+			TrafficLightPosition: &mygo.Point{X: 4, Y: 14},
 			TitleBarHeight:       40,
 			StateKey:             "main",
 			Content:              ui.View(state.View),

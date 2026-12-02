@@ -9,12 +9,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/lsp"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
 // TestReaderTabsKeepTheirEdits proves switching tabs restores each editor,
@@ -148,7 +150,13 @@ func TestReaderTabsKeepTheirEdits(t *testing.T) {
 func TestCloseFrontTabClosesWhatIsInFront(t *testing.T) {
 	first := &readerTab{path: "a.txt", loaded: true}
 	second := &readerTab{path: "b.txt", loaded: true}
-	a := &App{readerTabs: []*readerTab{first, second}, activeTab: "session"}
+	a := &App{
+		runs:       NewSessions(func(f func()) { f() }, func() terminal.Options { return terminal.Options{} }),
+		readerTabs: []*readerTab{first, second},
+		activeMode: workspace.Code,
+	}
+	session := a.runs.AddBlank("p", "/tmp", "shell")
+	a.setActiveRun(session.ID)
 
 	a.activateReaderTab(first)
 	a.closeFrontTab()
@@ -163,36 +171,32 @@ func TestCloseFrontTabClosesWhatIsInFront(t *testing.T) {
 	if len(a.readerTabs) != 0 || a.readerActive != nil || a.previewPath != "" {
 		t.Fatalf("last file left tabs=%d active=%v path=%q", len(a.readerTabs), a.readerActive, a.previewPath)
 	}
-	if !a.readingActive() || !a.readerEmpty {
-		t.Fatal("closing the last file left the reading column instead of a blank page")
+	// One strip for every kind: with the files gone the session tab is in
+	// front again, and the chord closes it like any other tab.
+	if a.frontKind() != "run" {
+		t.Fatalf("front = %q, want run", a.frontKind())
 	}
-	if a.activeTab != "session" {
-		t.Fatal("⌘W closed the session tab behind the reader")
-	}
-
-	// The blank page stays; there is nothing left for the chord to close.
 	a.closeFrontTab()
-	if !a.readingActive() || a.activeTab != "session" {
-		t.Fatal("⌘W left the blank page")
+	if a.runs.Get(session.ID) != nil {
+		t.Fatal("⌘W did not close the session tab in front")
 	}
 
-	// A patch has no file tabs; ⌘W leaves the patch instead of the session.
-	a.readerEmpty = false
-	a.diffErr = "boom"
+	// A patch is a tab now: ⌘W closes it, not whatever sits behind it.
+	patch := &diffTab{id: "diff-1", projectID: "p", title: "x.txt"}
+	a.diffTabs = []*diffTab{patch}
+	a.diffActive = patch
+	a.front = "diff"
 	a.closeFrontTab()
-	if a.readingActive() {
-		t.Fatal("⌘W did not close the patch")
-	}
-	if a.activeTab != "session" {
-		t.Fatal("⌘W closed the session tab behind the patch")
+	if len(a.diffTabs) != 0 || a.diffActive != nil {
+		t.Fatal("⌘W did not close the patch tab")
 	}
 
-	// Opening a file from the blank page fills it again.
+	// Opening a file fills the middle again.
 	third := &readerTab{path: "c.txt", loaded: true}
 	a.readerTabs = append(a.readerTabs, third)
 	a.activateReaderTab(third)
-	if a.readerEmpty || a.previewPath != "c.txt" {
-		t.Fatalf("opening a file left the blank page: empty=%v path=%q", a.readerEmpty, a.previewPath)
+	if a.previewPath != "c.txt" || a.frontKind() != "reader" {
+		t.Fatalf("opening a file: path=%q front=%q", a.previewPath, a.frontKind())
 	}
 }
 
@@ -401,7 +405,7 @@ func TestBlameReadsTheLineUnderThePointer(t *testing.T) {
 // file's editor, and is not taken from a page or an image.
 func TestReaderFindStateOnlyForTheEditor(t *testing.T) {
 	tab := &readerTab{path: "a.go", state: &editor.State{}}
-	a := &App{previewPath: "a.go", readerActive: tab}
+	a := &App{previewPath: "a.go", readerActive: tab, activeMode: workspace.Code}
 	if a.readerFindState() != tab.state {
 		t.Fatal("Cmd+F in a code file did not reach its editor")
 	}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
 // TestFileTreeKeepsFoldersNested proves the project's files keep their folders
@@ -79,6 +80,9 @@ func TestFolderCardBrowsesAwayFromTheFilePath(t *testing.T) {
 		}
 	}
 	state := dockTestApp(t, project, root)
+	// The folder card hangs off the reader's breadcrumb: this test is about
+	// the code workspace's reading layout.
+	state.activeMode = workspace.Code
 	tab := &readerTab{projectID: project.ID, path: "internal/app/notes.txt", loaded: true, text: files.Text{Text: "notes\n"}}
 	state.readerTabs = []*readerTab{tab}
 	state.activateReaderTab(tab)
@@ -226,6 +230,7 @@ func TestFileTreeMakesFilesInTheReadingLayout(tst *testing.T) {
 	}
 	state := dockTestApp(tst, project, root)
 	state.panels[project.ID].files = []string{"README.md", "internal/app/notes.txt"}
+	state.activeMode = workspace.Code
 	tab := &readerTab{projectID: project.ID, path: "internal/app/notes.txt", loaded: true, text: files.Text{Text: "notes"}}
 	state.readerTabs = []*readerTab{tab}
 	state.activateReaderTab(tab)

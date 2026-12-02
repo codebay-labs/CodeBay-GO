@@ -1,0 +1,84 @@
+package app
+
+import (
+	"encoding/json"
+
+	"github.com/codebay-labs/codebay-go/internal/acp"
+	"github.com/codebay-labs/codebay-go/internal/acpservice"
+)
+
+// OpenAgentForRender opens a sample ACP conversation so a headless frame shows
+// the toolbar, the timeline cards, the approval and the change summary without
+// running an agent. It is the render command's hook, like OpenShellForRender.
+func (a *App) OpenAgentForRender(projectPath string) {
+	project, ok := a.project(a.activeProject)
+	if !ok {
+		return
+	}
+	tab := a.runs.OpenAgent(project.ID, projectPath, "deepSeek", "DeepSeek", "修复登录重试")
+	tab.agentStatus = acpservice.StatusNeedsInput
+	tab.agentSession = "session-59bff9ce-demo"
+	tab.agentImagePrompt = true
+	tab.agentConfig = []acp.ConfigOption{
+		{ID: "model", Name: t("模型", "Model"), Category: "model", Type: "select", CurrentValue: "deepseek-chat",
+			Options: []acp.ConfigValue{
+				{Value: "deepseek-chat", Name: "DeepSeek Chat"},
+				{Value: "deepseek-reasoner", Name: "DeepSeek Reasoner"},
+			}},
+		{ID: "effort", Name: t("思考强度", "Effort"), Category: "thought_level", Type: "select", CurrentValue: "high",
+			Options: []acp.ConfigValue{
+				{Value: "low", Name: t("低", "Low")},
+				{Value: "medium", Name: t("中", "Medium")},
+				{Value: "high", Name: t("高", "High")},
+			}},
+	}
+	tab.agentUsage = &acp.Usage{Used: 18432, Size: 131072, Cost: &acp.Cost{Amount: 0.0421, Currency: "USD"}}
+	tab.agentCommands = []acp.Command{
+		{Name: "compact", Description: t("压缩上下文", "Compact the context")},
+		{Name: "review", Description: t("审查改动", "Review the changes")},
+	}
+	tab.agentEntries = []acp.Entry{
+		{Kind: acp.EntryUser, Text: "登录失败时看一下重试逻辑，顺手把测试补上。", Attachments: []string{"login.go"}},
+		{Kind: acp.EntryThought, Text: "用户想要修复登录重试。我先读 login.go 的重试路径，确认退避策略，再补一个失败两次后成功的测试。",
+			StartedMs: 1000, EndedMs: 4200},
+		{Kind: acp.EntryTool, Tool: &acp.Tool{
+			ID: "t1", Title: "Read internal/login/login.go", Kind: "read", Status: "completed",
+			Locations: []string{"/tmp/internal/login/login.go"},
+			Output:    "func (c *Client) Login(...) { ... }", StartedMs: 1000, EndedMs: 1300,
+		}},
+		{Kind: acp.EntryTool, Tool: &acp.Tool{
+			ID: "t2", Title: "Edit internal/login/login.go", Kind: "edit", Status: "completed",
+			Diffs:     []acp.ToolDiff{{Path: "/tmp/internal/login/login.go", Added: 12, Removed: 3}},
+			Locations: []string{"/tmp/internal/login/login.go"}, StartedMs: 2000, EndedMs: 2600,
+		}},
+		{Kind: acp.EntryTool, Tool: &acp.Tool{
+			ID: "t3", Title: "Run go test ./internal/login", Kind: "execute", Status: "running",
+			Command: "go test ./internal/login", Output: "=== RUN   TestLoginRetries\n--- PASS", StartedMs: 3000,
+		}},
+		{Kind: acp.EntryAgent, Text: "重试逻辑已修复：退避改为指数退避，并补了**失败两次后成功**的测试，全部通过。改动见下方文件。"},
+		{Kind: acp.EntryPlan, Plan: []acp.PlanItem{
+			{Content: "读登录重试逻辑", Status: "completed"},
+			{Content: "补失败两次后成功的测试", Status: "in_progress"},
+			{Content: "跑全量测试", Status: "pending"},
+		}},
+	}
+	tab.agentChanges = []acpservice.FileStat{
+		{Path: "internal/login/login.go", Kind: "modified", Area: "unstaged", Added: 12, Removed: 3},
+		{Path: "internal/login/login_test.go", Kind: "added", Area: "untracked", Added: 48, Removed: 0},
+	}
+	tab.agentChangesAdded = 60
+	tab.agentChangesRemoved = 3
+	tab.agentRequest = &agentPendingRequest{
+		ID: 1,
+		Request: acp.PermissionRequest{
+			ToolCall: acp.ToolCall{Title: "Run go test ./...", Kind: "execute",
+				RawInput: json.RawMessage(`{"command":"go test ./..."}`)},
+			Options: []acp.PermissionOption{
+				{OptionID: "allow", Name: t("允许一次", "Allow once"), Kind: "allow_once"},
+				{OptionID: "always", Name: t("总是允许", "Always allow"), Kind: "allow_always"},
+			},
+		},
+	}
+	a.setActiveRun(tab.ID)
+	a.activeProject = project.ID
+}

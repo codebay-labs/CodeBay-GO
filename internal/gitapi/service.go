@@ -6,6 +6,8 @@ package gitapi
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/codebay-labs/codebay-go/internal/gitread"
@@ -106,6 +108,57 @@ func (s *Service) defaultTarget(ctx context.Context, root string) string {
 		}
 	}
 	return ""
+}
+
+// Run answers git.run: one git invocation for a remote client whose parsers
+// run on the window but whose repository lives on this machine.
+func (s *Service) Run(ctx context.Context, raw json.RawMessage) (any, error) {
+	var opts gitx.Options
+	if err := decode(raw, &opts); err != nil {
+		return nil, err
+	}
+	if opts.Dir == "" {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "directory is required")
+	}
+	return s.reader.Runner.Run(ctx, opts)
+}
+
+// Repos answers git.repos: the directory itself when it is a checkout, plus
+// its immediate children that are checkouts — one folder, many projects.
+func (s *Service) Repos(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p directoryParams
+	if err := decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if p.Directory == "" {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "directory is required")
+	}
+	isRepo := func(dir string) bool {
+		_, err := os.Stat(filepath.Join(dir, ".git"))
+		return err == nil
+	}
+	type repo struct {
+		Path string `json:"path"`
+		Name string `json:"name"`
+	}
+	repos := []repo{}
+	if isRepo(p.Directory) {
+		repos = append(repos, repo{Path: p.Directory, Name: filepath.Base(p.Directory)})
+	}
+	// ponytail: one level deep, like openidea's workspace folder; a recursive
+	// scan is the upgrade if nested groups ever matter.
+	if kids, err := os.ReadDir(p.Directory); err == nil {
+		for _, k := range kids {
+			if !k.IsDir() || strings.HasPrefix(k.Name(), ".") {
+				continue
+			}
+			child := filepath.Join(p.Directory, k.Name())
+			if isRepo(child) {
+				repos = append(repos, repo{Path: child, Name: k.Name()})
+			}
+		}
+	}
+	return map[string]any{"repos": repos}, nil
 }
 
 // Worktrees answers workspaces.list.

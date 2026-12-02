@@ -57,7 +57,7 @@ func TestCodexRolloutGoldenMatchesTheClient(t *testing.T) {
 	if session.MessageCount == nil || *session.MessageCount != 2 {
 		t.Fatalf("messageCount = %v", session.MessageCount)
 	}
-	
+
 	if session.RawMeta["format"] != "codex-jsonl" {
 		t.Fatalf("format = %q", session.RawMeta["format"])
 	}

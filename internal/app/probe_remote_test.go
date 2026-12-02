@@ -1,0 +1,80 @@
+package app
+
+import (
+	"context"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/plugins/terminal"
+
+	"github.com/codebay-labs/codebay-go/internal/files"
+	"github.com/codebay-labs/codebay-go/internal/launch"
+	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
+)
+
+// TestProbeRemoteServer drives the real bootstrap against the user's server:
+// tunnel, WebSocket, remote files and a remote terminal.
+func TestProbeRemoteServer(t *testing.T) {
+	host := os.Getenv("CODEBAY_REMOTE_PROBE")
+	if host == "" {
+		t.Skip("set CODEBAY_REMOTE_PROBE=user@host:port")
+	}
+	a := &App{runs: NewSessions(func(f func()) { f() }, func() terminal.Options { return terminal.Options{} })}
+	b, err := a.ensureRemoteBackend(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.closeRemotes()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	var tree files.Tree
+	if err := b.transport.rpc(ctx, protocol.MethodFilesList, map[string]any{"directory": "/home/wujianhua"}, &tree); err != nil {
+		t.Fatalf("remote files.list: %v", err)
+	}
+	t.Logf("remote files: %d paths", len(tree.Paths))
+	var text files.Text
+	if err := b.transport.rpc(ctx, protocol.MethodFilesRead, map[string]any{"directory": "/home/wujianhua", "path": ".bashrc"}, &text); err != nil {
+		t.Logf("remote files.read .bashrc: %v", err)
+	} else {
+		t.Logf("remote .bashrc: %d bytes", text.Bytes)
+	}
+	a.remoteRoots.rebuild([]projects.Project{{ID: "probe", Path: "/home/wujianhua/xiaoduo", Remote: host}})
+	repos, err := a.wbDiscoverRepos(ctx, projects.Project{ID: "probe", Path: "/home/wujianhua/xiaoduo", Remote: host})
+	if err != nil {
+		t.Fatalf("remote git.repos: %v", err)
+	}
+	t.Logf("remote repos under xiaoduo: %d", len(repos))
+	if len(repos) > 0 {
+		reader, rerr := a.gitReader()
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		status, serr := reader.ReadStatus(ctx, repos[0].Path)
+		if serr != nil {
+			t.Fatalf("remote git status on %s: %v", repos[0].Path, serr)
+		}
+		t.Logf("remote repo %s branch %s changes %d", repos[0].Name, status.Branch, len(status.Changes))
+	}
+	conn, id, err := b.transport.spawn(ctx, launch.Spec{Argv: []string{"sh", "-c", "echo hello-from-server; pwd; uname -s; sleep 3"}, WorkspacePath: "/home/wujianhua"})
+	if err != nil {
+		t.Fatalf("remote spawn: %v", err)
+	}
+	t.Logf("spawned %s", id)
+	conn.prepare(nil)
+	var out []byte
+	buf := make([]byte, 4096)
+	for {
+		n, err := conn.Read(buf)
+		out = append(out, buf[:n]...)
+		if err != nil {
+			break
+		}
+	}
+	t.Logf("remote output: %q", string(out))
+	if !strings.Contains(string(out), "hello-from-server") || !strings.Contains(string(out), "Linux") {
+		t.Fatal("the remote terminal did not run on the server")
+	}
+}

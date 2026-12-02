@@ -1,8 +1,8 @@
 package app
 
 import (
-	"context"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"path/filepath"
 	"sort"
@@ -13,6 +13,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
 const sessionsShown = 12
@@ -24,103 +25,365 @@ func (a *App) card(e ui.Element, fill ui.Color) ui.Element {
 		Border(1, a.palette.CardEdge)
 }
 
-// railCard is the left card: the project rail with its actions and footer.
-func (a *App) railCard(c *ui.Context) {
+// activityRail is the window's permanent left edge: the traffic lights, the
+// drawer toggle, the three modes with their live counts, and the window's own
+// controls at the foot. It stays when the drawer folds away, so the modes and
+// the way back are never more than one click off.
+func (a *App) activityRail(c *ui.Context) {
 	p := a.palette
-	ui.Column(c).Width(a.railWidth).Shrink(0).Children(func() {
-		ui.Box(c).Height(railTopInset)
-		a.railLightsRow(c)
-		a.railNavigation(c)
-		if a.railSearchOpen {
-			a.railSearchRow(c)
-		}
-		a.railSectionHeader(c)
-		ui.Scroll(c).Grow(1).Padding(5, 8).Gap(1).Children(func() {
-			query := a.railQuery()
-			shown := 0
-			for _, group := range a.railGroups() {
-				if query != "" && !a.groupMatchesQuery(group, query) {
-					continue
+	ui.Row(c).Shrink(0).AlignItems(ui.Stretch).Children(func() {
+		ui.Column(c).Width(activityRailWidth).FillHeight().Background(p.Activity).Children(func() {
+			// The native traffic lights overlay this band; dragging it moves
+			// the window, as the title bar it replaces did.
+			ui.Row(c).Height(lightsRowHeight).FillWidth().DragWindow()
+			ui.Row(c).Height(36).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+				label := t("折叠抽屉（⌘B）", "Collapse drawer (⌘B)")
+				if a.railCollapsed {
+					label = t("展开抽屉（⌘B）", "Show drawer (⌘B)")
 				}
-				a.groupRow(c, group)
-				shown++
-			}
-			switch {
-			case query != "" && shown == 0:
-				ui.Text(c, t("没有匹配的项目。", "No matching projects.")).FontSize(12).TextColor(p.Muted).Padding(10)
-			case len(a.projectList) == 0:
-				ui.Text(c, t("还没有项目。", "No projects yet.")).FontSize(12).TextColor(p.Muted).Padding(10)
-			}
+				a.chromeButton(c, "sidebar", 32, label, false, a.toggleRail)
+			})
+			ui.Row(c).Padding(4, 0).Justify(ui.Center).Children(func() {
+				ui.Box(c).Width(24).Height(1).Background(p.Separator)
+			})
+			a.modeButtons(c)
+			a.dragBand(c)
+			ui.Column(c).Padding(0, 0, 12, 0).Gap(8).AlignItems(ui.Center).Children(func() {
+				appearance := "moon"
+				if p.Dark {
+					appearance = "sun"
+				}
+				a.chromeButton(c, appearance, 36, t("切换外观", "Switch appearance"), false, a.toggleAppearance)
+				a.chromeButton(c, "gear", 36, t("设置", "Settings"), false, a.openSettings)
+			})
 		})
-		a.railFooter(c)
+		ui.Box(c).Width(1).FillHeight().Background(p.Separator)
 	})
+	a.projectDialogs(c)
 }
 
-// railLightsRow leaves the traffic lights their band and puts the rail's own
-// control at the trailing edge.
-func (a *App) railLightsRow(c *ui.Context) {
-	ui.Row(c).Height(lightsRowHeight).Padding(0, 12).AlignItems(ui.Center).Children(func() {
-		a.dragBand(c).Grow(1)
-		a.chromeButton(c, "sidebar", toolButtonSize, t("折叠左栏", "Collapse sidebar"), false, func() {
-			a.railCollapsed = true
-		})
-	})
-}
-
-// railNavigation is the two actions under the lights: new session and search.
-func (a *App) railNavigation(c *ui.Context) {
+// modeButtons is the rail's vertical mode switch: one plate per mode, the one
+// in front lit with an edge indicator, and a badge for what is alive in it --
+// running conversations for Agent, pending changes for Git.
+func (a *App) modeButtons(c *ui.Context) {
 	p := a.palette
-	// The rows sit in the list's own gutter, so a hover fill stops short of the
-	// rail's edges the way a project row's does.
-	ui.Column(c).Padding(0, railGutter).Children(func() {
-		navRow := func(icon, label, hint string, run func()) {
-			row := ui.Row(c).Height(navRowHeight).PaddingStart(railRowLeading - railGutter).PaddingEnd(12).Gap(iconTextGap).
-				Radius(itemRadius).AlignItems(ui.Center)
-			if row.Hovered() {
-				row.Background(p.Hover)
+	icons := []string{"sparkles", "code", "git-branch"}
+	labels := []string{"Agent", t("编辑器", "Editor"), "Git"}
+	tips := []string{t("Agent 智能体", "Agent"), t("代码编辑器", "Code editor"), t("Git 工作台", "Git workbench")}
+	badges := []int{a.agentRunningCount(), 0, a.wbChangeCount()}
+	for i, label := range labels {
+		mode := workspace.Mode(i)
+		on := a.mode() == mode
+		ui.Row(c).Height(48).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+			indicator := hexa(0x000000, 0)
+			if on {
+				indicator = p.Brand
 			}
-			row.Children(func() {
-				ui.Box(c).Width(18).Height(18).Center().Children(func() {
-					if svg := Chrome(icon); svg != nil {
-						ui.Icon(c, svg).Size(16, 16).TextColor(p.Muted)
+			ui.Box(c).Width(4).Height(20).Radius(2).Background(indicator)
+			ui.Box(c).Width(2)
+			button := ui.ButtonBase(c.Key(fmt.Sprintf("mode:%d", i))).Width(40).Height(40).
+				Radius(12).Justify(ui.Center).AlignItems(ui.Center).
+				Label(label).Tooltip(fmt.Sprintf("%s ⌘%d", tips[i], i+1))
+			switch {
+			case on:
+				// The lit plate is a step above the rail, ringed like the
+				// prototype's shadow-xs card rather than a hard border.
+				plate, ring := p.Surface, hexa(0x000000, 0.05)
+				if p.Dark {
+					plate, ring = hex(0x27272A), hexa(0xFFFFFF, 0.10)
+				}
+				button.Background(plate).Border(1, ring)
+			case button.Hovered():
+				button.Background(p.Hover)
+			}
+			colour := p.Muted
+			if on {
+				colour = p.Brand
+			}
+			button.Children(func() {
+				if svg := Chrome(icons[i]); svg != nil {
+					ui.Icon(c, svg).Size(19, 19).TextColor(colour)
+				}
+				if n := badges[i]; n > 0 {
+					fill, minw := p.Brand, float32(15)
+					if i == 2 {
+						fill, minw = p.Amber, 16
 					}
-				})
-				ui.Text(c, label).FontSize(13).TextColor(p.Ink).Grow(1)
-				if hint != "" {
-					ui.Text(c, hint).FontSize(11).TextColor(p.Faint)
+					ui.Row(c).Absolute().Top(-2).Right(-2).Height(15).MinWidth(minw).Padding(0, 4).
+						Radius(7.5).Background(fill).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, fmt.Sprint(n)).FontSize(9).Bold().TextColor(p.OnInk)
+					})
 				}
 			})
-			if row.Clicked() {
-				run()
+			if button.Clicked() {
+				a.switchMode(mode)
+				// A mode chosen while the drawer is folded opens it: the click
+				// asks for the mode's list, not just its middle column.
+				a.railCollapsed = false
+			}
+		})
+	}
+}
+
+// agentRunningCount is the Agent badge: the active project's conversations
+// running now, shells and blank pages aside.
+func (a *App) agentRunningCount() int {
+	project, ok := a.project(a.activeProject)
+	if !ok {
+		return 0
+	}
+	return len(a.liveTabs([]projects.Project{project}))
+}
+
+// wbChangeCount is the Git badge: every pending change the workbench holds.
+func (a *App) wbChangeCount() int {
+	n := 0
+	if a.workbench != nil {
+		for _, repo := range a.workbench.repos {
+			n += len(repo.changes)
+		}
+	}
+	return n
+}
+
+// drawer is the context column beside the activity rail: the project in front
+// and the mode's own list under it. It folds away; the rail stays.
+func (a *App) drawer(c *ui.Context) {
+	p := a.palette
+	ui.Column(c).Width(a.railWidth).Shrink(0).FillHeight().Background(p.Rail).Children(func() {
+		ui.Box(c).Height(railTopInset)
+		a.projectSwitchRow(c)
+		switch a.mode() {
+		case workspace.Code:
+			a.modeActions(c)
+			a.codeSidebar(c)
+		case workspace.Git:
+			a.gitSidebar(c)
+		default:
+			a.agentHeader(c)
+			ui.Box(c).Height(1).Background(p.Separator)
+			ui.Scroll(c).Grow(1).MinHeight(0).Padding(4, railGutter).Gap(1).Children(func() {
+				project, ok := a.project(a.activeProject)
+				if !ok {
+					ui.Text(c, t("还没有项目。", "No projects yet.")).FontSize(12).TextColor(p.Muted).Padding(10)
+					return
+				}
+				a.groupSessions(c, railGroup{key: "p:" + project.ID, name: project.Name + map[bool]string{true: t(" · 远程", " · remote"), false: ""}[project.Remote != ""],
+					path: project.Path, projects: []projects.Project{project}})
+			})
+		}
+	})
+}
+
+// railTitleRow is the unified Tier-1 header every mode wears: a caption and a
+// tinted count pill on the left, 22px icon buttons on the right, fixed 32px so
+// switching modes never moves the search row below it.
+func (a *App) railTitleRow(c *ui.Context, caption, pill string, tint ui.Color, icons func()) {
+	p := a.palette
+	ui.Row(c).Height(32).Padding(0, 12).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, caption).FontSize(11).Bold().TextColor(p.Faint).MaxLines(1)
+		if pill != "" {
+			ui.Row(c).Height(16).Padding(0, 6).Radius(8).Background(hexaAlpha(tint, 0.14)).
+				AlignItems(ui.Center).Shrink(0).Children(func() {
+				ui.Text(c, pill).FontSize(10).TextColor(tint).MaxLines(1)
+			})
+		}
+		ui.Spacer(c)
+		ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(icons)
+	})
+}
+
+// railSearchWell is the unified Tier-2 filter: a 28px well inside a fixed 32px
+// row. bound drives a live field; onClick makes the well a button that opens an
+// overlay instead; trailing rides the right edge (a shortcut chip or a toggle).
+func (a *App) railSearchWell(c *ui.Context, placeholder string, bound *string, onClick func(), trailing func()) {
+	p := a.palette
+	ui.Row(c).Height(32).Padding(0, 12).AlignItems(ui.Center).Children(func() {
+		well := ui.Row(c).Height(28).PaddingStart(9).PaddingEnd(6).Gap(6).
+			Radius(rowRadius).Background(p.Chip).FillWidth().AlignItems(ui.Center)
+		if onClick != nil {
+			well.Label(placeholder)
+			if well.Hovered() {
+				well.Background(p.ChipHover)
 			}
 		}
-		navRow("pencil", t("新建会话", "New session"), "", func() {
+		well.Children(func() {
+			if svg := Chrome("search"); svg != nil {
+				ui.Icon(c, svg).Size(14, 14).TextColor(p.Faint)
+			}
+			if bound != nil {
+				input := ui.TextInput(c, bound).Placeholder(placeholder).
+					FontSize(12).FillWidth().Background(p.Chip).Border(1, p.Chip)
+				input.OnTextKey(func(k ui.TextKey) bool {
+					if k.Key != ui.KeyEscape || k.Mods != 0 {
+						return false
+					}
+					*bound = ""
+					return true
+				})
+				if strings.TrimSpace(*bound) != "" {
+					a.iconButton(c, "x", t("清空搜索", "Clear search"), func() { *bound = "" })
+				}
+			} else {
+				ui.Text(c, placeholder).FontSize(12).TextColor(p.Muted).Grow(1).MaxLines(1)
+			}
+			if trailing != nil {
+				trailing()
+			}
+		})
+		if onClick != nil && well.Clicked() {
+			onClick()
+		}
+	})
+}
+
+// agentHeader is the Agent mode's unified two-tier header: the running count as
+// a blue pill, its tools as 22px glyphs, and the session filter below.
+func (a *App) agentHeader(c *ui.Context) {
+	p := a.palette
+	pill := ""
+	if n := a.agentRunningCount(); n > 0 {
+		pill = fmt.Sprintf(t("%d 运行中", "%d running"), n)
+	}
+	a.railTitleRow(c, t("Agent 会话", "Agent sessions"), pill, p.Brand, func() {
+		a.headerButton(c, "pencil", t("新建会话", "New session"), false, func() {
 			if pr, ok := a.project(a.activeProject); ok {
 				a.newSession(pr, "")
 			}
 		})
-		navRow("search", t("搜索", "Search"), "", func() {
-			a.railSearchOpen = !a.railSearchOpen
-			a.railSearch = ""
+	})
+	a.railSearchWell(c, t("搜索会话…", "Search sessions…"), &a.railSearch, nil, nil)
+}
+
+// projectSwitchRow is the rail's second row: the project in front, chosen
+// from the list, with the add button at its trailing edge.
+func (a *App) projectSwitchRow(c *ui.Context) {
+	p := a.palette
+	project, hasProject := a.project(a.activeProject)
+	name := t("没有项目", "No project")
+	if hasProject {
+		name = project.Name
+	}
+	ui.Row(c).Height(44).Padding(0, 12).Gap(6).AlignItems(ui.Center).Children(func() {
+		button := ui.Row(c).Height(32).Padding(0, 8).Gap(8).Radius(8).
+			Grow(1).MinWidth(0).AlignItems(ui.Center).Label(name)
+		if button.Hovered() {
+			button.Background(p.Hover)
+		}
+		button.Children(func() {
+			// IDEA-style mark: the project's initial on a stable colour, so a
+			// glance tells projects apart in the switcher and in the list.
+			if hasProject {
+				a.projectMark(c, project, 20)
+			} else if svg := Chrome("folder"); svg != nil {
+				ui.Icon(c, svg).Size(14, 14).TextColor(p.Faint)
+			}
+			ui.Text(c, name).FontSize(13).Bold().TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+			if hasProject && project.Remote != "" {
+				ui.Text(c, "SSH").FontSize(9).TextColor(p.Faint)
+			}
+			if svg := Chrome("chevron-down"); svg != nil {
+				ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
+			}
+		})
+		if button.Clicked() {
+			a.projectMenuOpen = !a.projectMenuOpen
+		}
+		ui.Popover(c, button, &a.projectMenuOpen, func() {
+			ui.Column(c).Padding(4).Gap(2).MinWidth(200).Children(func() {
+				for _, item := range a.projectList {
+					pr := item
+					row := ui.Row(c).Height(28).Padding(0, 6).Gap(8).Radius(6).AlignItems(ui.Center).Label(pr.Name)
+					switch {
+					case pr.ID == a.activeProject:
+						row.Background(p.SelectedRow)
+					case row.Hovered():
+						row.Background(p.Hover)
+					}
+					row.Children(func() {
+						a.projectMark(c, pr, 16)
+						ui.Text(c, pr.Name).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+						if pr.Remote != "" {
+							ui.Text(c, "SSH").FontSize(9).TextColor(p.Faint)
+						}
+					})
+					row.ContextMenu(func(m *ui.Menu) {
+						if m.Item(t("重命名…", "Rename…")).Chosen() {
+							a.projectMenuOpen = false
+							a.beginRename(pr)
+						}
+						if m.Item(t("移除项目…", "Remove project…")).Chosen() {
+							a.projectMenuOpen = false
+							st := a.uiSt()
+							st.removeID, st.removeName = pr.ID, pr.Name
+						}
+					})
+					if row.Clicked() {
+						a.projectMenuOpen = false
+						a.switchProject(pr.ID)
+					}
+				}
+			})
+		})
+		a.chromeButton(c, "plus", 28, t("添加项目（⌘O）", "Add Project (⌘O)"), false, func() {
+			a.uiSt().addChoiceOpen = true
+		})
+	})
+	ui.Box(c).Height(1).Background(p.Separator)
+}
+
+// ideaProjectAvatars are IntelliJ's RecentProject avatar gradients, read from
+// its theme tokens: the same nine pairs in the light and the dark theme, so a
+// project wears exactly the hue IDEA gives it.
+var ideaProjectAvatars = [][2]ui.Color{
+	{hex(0xE08855), hex(0xE9806F)},
+	{hex(0xB08B14), hex(0xBB7F19)},
+	{hex(0xA1A359), hex(0x87AA59)},
+	{hex(0x3B92B8), hex(0x6183EC)},
+	{hex(0x3574F0), hex(0x7A64F0)},
+	{hex(0xC84D8F), hex(0xA956CF)},
+	{hex(0x955AE0), hex(0xA84DE0)},
+	{hex(0x24A394), hex(0x279CCD)},
+	{hex(0x5FAD65), hex(0x3D968B)},
+}
+
+// projectMark is the project's IDEA-style avatar: its initial in white on the
+// diagonal gradient IDEA hashes the project onto, stable across launches.
+func (a *App) projectMark(c *ui.Context, project projects.Project, size float32) {
+	letter := strings.ToUpper(firstRune(project.Name))
+	hash := fnv.New32a()
+	_, _ = hash.Write([]byte(project.ID))
+	pair := ideaProjectAvatars[int(hash.Sum32())%len(ideaProjectAvatars)]
+	tile := ui.Box(c).Width(size).Height(size).Radius(size * 0.25).Center()
+	tile.LinearGradient(ui.LinearGradient{From: pair[0], To: pair[1], Angle: 135})
+	tile.Children(func() {
+		ui.Text(c, letter).FontSize(size * 0.55).Bold().TextColor(hex(0xFFFFFF))
+	})
+}
+
+// modeActions is the row under the mode switch: what the mode in front can
+// start, as light ghost buttons rather than full-width bordered targets. Git
+// keeps its actions in the workspace header, beside the checkout they act on.
+func (a *App) modeActions(c *ui.Context) {
+	project, ok := a.project(a.activeProject)
+	pill := ""
+	if ok {
+		if n := len(a.panelsFor(project.ID).files); n > 0 {
+			pill = fmt.Sprintf(t("%d 项", "%d items"), n)
+		}
+	}
+	a.railTitleRow(c, t("资源管理器", "Explorer"), pill, a.palette.Muted, func() {
+		a.headerButton(c, "file-plus", t("新建文件", "New File"), false, func() { a.openFileCreate("", false) })
+		a.headerButton(c, "folder-plus", t("新建文件夹", "New Folder"), false, func() { a.openFileCreate("", true) })
+		a.headerButton(c, "fold-all", t("折叠全部", "Collapse all"), false, func() {
+			a.openDirs = map[string]bool{}
 		})
 	})
 }
 
-// railSearchRow is the rail's own filter, drawn only while it is in use.
-func (a *App) railSearchRow(c *ui.Context) {
-	// No magnifier and no well behind it: the row itself is the field.
-	ui.Row(c).Height(searchRowHeight).Padding(0, 12).AlignItems(ui.Center).Children(func() {
-		input := ui.TextInput(c, &a.railSearch).Placeholder(t("搜索会话…", "Search sessions…")).
-			AutoFocus().FillWidth()
-		input.OnTextKey(func(k ui.TextKey) bool {
-			if k.Key != ui.KeyEscape || k.Mods != 0 {
-				return false
-			}
-			a.railSearch = ""
-			a.railSearchOpen = false
-			return true
-		})
-	})
+// gitQuery is the workbench change filter, trimmed and lowered once per frame.
+func (a *App) gitQuery() string {
+	return strings.ToLower(strings.TrimSpace(a.gitSearch))
 }
 
 // railQuery is the rail's filter, trimmed and lowered once per frame.
@@ -130,47 +393,6 @@ func (a *App) railQuery() string {
 
 func sessionTitleMatches(session agentsession.AgentSession, needle string) bool {
 	return strings.Contains(strings.ToLower(session.Title), needle)
-}
-
-// groupMatchesQuery keeps a row the query names, or one holding a matching session.
-func (a *App) groupMatchesQuery(group railGroup, query string) bool {
-	for _, project := range group.projects {
-		if strings.Contains(strings.ToLower(project.Name), query) ||
-			strings.Contains(strings.ToLower(project.Path), query) {
-			return true
-		}
-		for _, session := range a.sessionsOf(project.ID) {
-			if sessionTitleMatches(session, query) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// railSectionHeader names the list; the count is the only badge the rail has.
-func (a *App) railSectionHeader(c *ui.Context) {
-	p := a.palette
-	ui.Row(c).Height(navTopInset)
-	ui.Box(c).Height(railSectionTop)
-	ui.Row(c).Height(railSectionHeight).Padding(0, 12).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, t("项目", "Projects")).FontSize(10).LetterSpacing(0.6).TextColor(p.Faint).Grow(1)
-		ui.Row(c).Gap(2).Children(func() {
-			a.headerButton(c, "folder-plus", t("添加项目（⌘O）", "Add Project (⌘O)"), false, func() { a.pickProject() })
-			more := a.headerButton(c, "ellipsis", t("更多", "More"), false, nil)
-			more.PopoverMenuButton(func(m *ui.Menu) {
-				// The list, not the window: the menu says what the order is by ticking it.
-				m.Item(t("排序方式", "Sort by")).Disabled(true)
-				for _, option := range projectSortOptions {
-					if m.Item(option.label).Radio(a.projectSort == option.id).Chosen() {
-						a.projectSort = option.id
-						a.applyProjectSort()
-					}
-				}
-			})
-		})
-	})
-	ui.Box(c).Height(railSectionBottom)
 }
 
 // railSessionPlan is how a project's sessions are laid out: the live tabs that
@@ -220,7 +442,8 @@ func planRailSessions(running []*Tab, history []agentsession.AgentSession, limit
 func (a *App) sessionRow(c *ui.Context, project projects.Project, session agentsession.AgentSession, running *Tab) {
 	p := a.palette
 	title := strings.TrimSpace(session.Title)
-	if title == "" {
+	// A raw "session-<uuid>" placeholder is no title at all.
+	if title == "" || strings.HasPrefix(title, "session-") {
 		title = t("（无标题会话）", "(untitled session)")
 	}
 	// A conversation running in a tab is live whatever its record says: the tab
@@ -234,7 +457,7 @@ func (a *App) sessionRow(c *ui.Context, project projects.Project, session agents
 		ink, mark = p.Faint, p.Faint
 	}
 	row := ui.Row(c.Key("s:" + session.StableIdentity())).Height(sessionRowHeight).
-		PaddingStart(sessionIndent + 22).PaddingEnd(10).Gap(8).AlignItems(ui.Center).Radius(itemRadius)
+		PaddingStart(8).PaddingEnd(8).Gap(8).AlignItems(ui.Center).Radius(itemRadius)
 	if held {
 		row.Tooltip(leaseHint())
 	}
@@ -249,14 +472,14 @@ func (a *App) sessionRow(c *ui.Context, project projects.Project, session agents
 		ui.Text(c, title).FontSize(12).TextColor(ink).Grow(1).MaxLines(1).Ellipsis("…")
 		if running != nil {
 			runningDot(c, p.Green)
-			ui.Text(c, t("运行中", "Running")).FontSize(10).TextColor(p.Faint).MaxLines(1)
+			ui.Text(c, t("运行中", "Running")).FontSize(10.5).TextColor(p.Brand).MaxLines(1)
 			return
 		}
 		if held {
 			if svg := Chrome("lock"); svg != nil {
 				ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
 			}
-			ui.Text(c, t("占用中", "In use")).FontSize(10).TextColor(p.Faint).MaxLines(1)
+			ui.Text(c, t("占用中", "In use")).FontSize(10.5).TextColor(p.Brand).MaxLines(1)
 			return
 		}
 		trailing := relative(session.LastActiveAt)
@@ -307,7 +530,7 @@ func (a *App) runningSessionRow(c *ui.Context, tab *Tab) {
 		title = tab.AgentName
 	}
 	row := ui.Row(c.Key("r:" + tab.ID)).Height(sessionRowHeight).
-		PaddingStart(sessionIndent + 22).PaddingEnd(10).Gap(8).AlignItems(ui.Center).Radius(itemRadius)
+		PaddingStart(8).PaddingEnd(8).Gap(8).AlignItems(ui.Center).Radius(itemRadius)
 	switch {
 	case tab.ID == a.activeTab:
 		row.Background(p.SelectedRow)
@@ -319,10 +542,10 @@ func (a *App) runningSessionRow(c *ui.Context, tab *Tab) {
 			runningDot(c, p.Green)
 		})
 		ui.Text(c, title).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
-		ui.Text(c, t("运行中", "Running")).FontSize(10).TextColor(p.Faint)
+		ui.Text(c, t("运行中", "Running")).FontSize(10.5).TextColor(p.Brand)
 	})
 	if row.Clicked() {
-		a.activeTab = tab.ID
+		a.setActiveRun(tab.ID)
 	}
 }
 
@@ -363,7 +586,7 @@ func runningDot(c *ui.Context, color ui.Color) {
 func (a *App) showMoreRow(c *ui.Context, key string, left int) {
 	p := a.palette
 	button := ui.ButtonBase(c).Height(showMoreRowHeight).FillWidth().Justify(ui.Start).
-		PaddingStart(sessionIndent + 22).PaddingEnd(10).Radius(itemRadius)
+		PaddingStart(8).PaddingEnd(8).Radius(itemRadius)
 	if button.Pressed() {
 		button.Background(p.SidebarPressedFill)
 	} else if button.Hovered() {
@@ -378,38 +601,6 @@ func (a *App) showMoreRow(c *ui.Context, key string, left int) {
 		}
 		a.railShown[key] += 10
 	}
-}
-
-// railFooter is the rail's own bottom bar: settings on the left, appearance on
-// the right.
-func (a *App) railFooter(c *ui.Context) {
-	p := a.palette
-	ui.Row(c).Height(bottomBarHeight + 10).PaddingStart(16).PaddingEnd(12).Gap(4).AlignItems(ui.Center).Children(func() {
-		// One button: the glyph and the word are the same target, as the Swift
-		// footer's settings control is.
-		settings := ui.Row(c).Height(26).PaddingStart(6).PaddingEnd(8).Radius(6).Gap(6).AlignItems(ui.Center)
-		if settings.Hovered() {
-			settings.Background(p.Hover)
-		}
-		settings.Children(func() {
-			ui.Box(c).Width(18).Height(18).Center().Children(func() {
-				if svg := Chrome("gear"); svg != nil {
-					ui.Icon(c, svg).Size(15, 15).TextColor(p.Muted)
-				}
-			})
-			ui.Text(c, t("设置", "Settings")).FontSize(12).TextColor(p.Muted)
-		})
-		if settings.Clicked() {
-			a.openSettings()
-		}
-		ui.Spacer(c)
-		appearance := "moon"
-		if p.Dark {
-			appearance = "sun"
-		}
-		a.chromeButton(c, appearance, 26, t("切换外观", "Switch appearance"), false, func() { a.toggleAppearance() })
-	})
-	a.projectDialogs(c)
 }
 
 // agentColor is the colour an agent's mark wears, from the Swift app's AgentAccent
@@ -518,71 +709,6 @@ func (a *App) railGroups() []railGroup {
 	return groups
 }
 
-// groupRow draws one group: its folder, name, branch, and when open the
-// sessions its projects ran.
-func (a *App) groupRow(c *ui.Context, group railGroup) {
-	p := a.palette
-	open := a.expanded[group.key]
-	active := false
-	for _, project := range group.projects {
-		if project.ID == a.activeProject {
-			active = true
-			break
-		}
-	}
-	row := ui.Row(c.Key(group.key)).Height(projectRowHeight).Padding(0, 10).Gap(10).
-		AlignItems(ui.Center).Radius(itemRadius)
-	switch {
-	case active:
-		row.Background(p.SelectedRow).Border(1, p.ProjectBorder)
-	case row.Hovered():
-		row.Background(p.Hover)
-	}
-	row.Children(func() {
-		folder := "folder"
-		if open {
-			folder = "folder-open"
-		}
-		if svg := Chrome(folder); svg != nil {
-			ui.Icon(c, svg).Size(18, 18).TextColor(p.Muted)
-		}
-		ui.Text(c, group.name).FontSize(14).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
-		if branch := a.branchOfProject(group.projects[0]); branch != "" {
-			if svg := Chrome("git-branch"); svg != nil {
-				ui.Icon(c, svg).Size(12, 12).TextColor(p.Muted)
-			}
-			ui.Text(c, branch).FontSize(12).TextColor(p.Muted).MaxLines(1).
-				MaxWidth(96).Ellipsis("…")
-		}
-		if len(a.liveTabs(group.projects)) > 0 {
-			runningDot(c, p.Green)
-		}
-	})
-	if len(group.projects) == 1 {
-		a.projectRowMenu(row, group.projects[0])
-	} else {
-		row.PopoverMenu(func(m *ui.Menu) {
-			if m.Item(fmt.Sprintf(t("移出列表（%d 个项目）", "Remove from list (%d projects)"), len(group.projects))).Chosen() {
-				a.removeGroup(group)
-			}
-			if m.Item(t("在文件管理器中显示", "Show in file manager")).Chosen() {
-				for _, project := range group.projects {
-					a.revealProject(project)
-					break
-				}
-			}
-		})
-	}
-	if row.Clicked() {
-		a.expanded[group.key] = !open
-		a.activeProject = group.projects[0].ID
-		a.loadSessions(group.projects[0].ID)
-	}
-	if open {
-		a.groupSessions(c, group)
-	}
-}
-
 // groupSessions lists the group's sessions, newest first, with what is running
 // merged into the history row it belongs to: one conversation is one row, never
 // a running row over the row of the same conversation.
@@ -614,7 +740,7 @@ func (a *App) groupSessions(c *ui.Context, group railGroup) {
 	}
 	if len(history) == 0 {
 		if query == "" && len(running) == 0 {
-			ui.Row(c).Height(emptySessionRowHeight).PaddingStart(sessionIndent + 22).Children(func() {
+			ui.Row(c).Height(emptySessionRowHeight).PaddingStart(10).Children(func() {
 				ui.Text(c, t("还没有会话记录", "No sessions yet")).FontSize(11).TextColor(p.Faint)
 			})
 		}
@@ -644,34 +770,6 @@ func (a *App) shownOf(group railGroup) int {
 	return a.railShown[a.shownKey(group)]
 }
 
-// removeGroup removes every project the group holds, so a workspace row cannot
-// come back just because one of its members was left behind.
-func (a *App) removeGroup(group railGroup) {
-	a.post(func() {
-		for _, project := range group.projects {
-			if err := a.projectsStore.Remove(project.ID); err != nil {
-				a.err = err.Error()
-				return
-			}
-			if a.index != nil {
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				_ = a.index.DeleteProject(ctx, project.ID)
-				cancel()
-			}
-			delete(a.expanded, project.ID)
-			delete(a.sessions, project.ID)
-		}
-		delete(a.expanded, group.key)
-		a.reload()
-		if _, ok := a.project(a.activeProject); !ok {
-			a.activeProject = ""
-			if len(a.projectList) > 0 {
-				a.activeProject = a.projectList[0].ID
-			}
-		}
-	})
-}
-
 // dragBand is the window's handle: dragging it moves the window, a double click
 // zooms it, as the title bar it replaces does.
 // dragBand is the empty part of a top bar: pressing it moves the window, and a
@@ -681,9 +779,6 @@ func (a *App) removeGroup(group railGroup) {
 func (a *App) dragBand(c *ui.Context) ui.Element {
 	return ui.Row(c).Height(topBarHeight).Grow(1).DragWindow()
 }
-
-// OpenRailSearchForRender opens the rail's search row, for the headless renderer.
-func (a *App) OpenRailSearchForRender() { a.railSearchOpen = true }
 
 // agentSoft is the tint behind an agent's mark: the accent thinned over the card,
 // so it reads as a pastel in the light window and a deep tint in the dark one.
@@ -704,7 +799,7 @@ const headerIconSize float32 = 14
 // headerButton is a section header's control: a 24pt hit area with a 14pt glyph.
 func (a *App) headerButton(c *ui.Context, name, label string, on bool, run func()) ui.Element {
 	p := a.palette
-	button := ui.Row(c).Width(24).Height(24).Radius(7).Shrink(0).AlignItems(ui.Center).
+	button := ui.Row(c).Width(22).Height(22).Radius(6).Shrink(0).AlignItems(ui.Center).
 		Justify(ui.Center).Label(label)
 	switch {
 	case on:
@@ -725,42 +820,4 @@ func (a *App) headerButton(c *ui.Context, name, label string, on bool, run func(
 		run()
 	}
 	return button
-}
-
-// applyProjectSort orders the rail's projects by the chosen key.
-func (a *App) applyProjectSort() {
-	lastOpened := func(project projects.Project) time.Time {
-		if project.LastOpenedAt != nil {
-			return *project.LastOpenedAt
-		}
-		return project.CreatedAt
-	}
-	live := map[string]int{}
-	for _, tab := range a.runs.List() {
-		live[tab.ProjectID]++
-	}
-	sort.SliceStable(a.projectList, func(i, j int) bool {
-		left, right := a.projectList[i], a.projectList[j]
-		switch a.projectSort {
-		case "recent":
-			return lastOpened(left).After(lastOpened(right))
-		case "active":
-			if live[left.ID] != live[right.ID] {
-				return live[left.ID] > live[right.ID]
-			}
-			return strings.ToLower(left.Name) < strings.ToLower(right.Name)
-		default:
-			return strings.ToLower(left.Name) < strings.ToLower(right.Name)
-		}
-	})
-}
-
-// projectSortOptions are the rail's orders, as the Swift header's menu lists them.
-var projectSortOptions = []struct {
-	id    string
-	label string
-}{
-	{"name", t("按名称", "By name")},
-	{"recent", t("按最近使用", "By recency")},
-	{"active", t("按活跃度", "By activity")},
 }

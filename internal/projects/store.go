@@ -21,6 +21,9 @@ type Project struct {
 	ID           string     `json:"id"`
 	Name         string     `json:"name"`
 	Path         string     `json:"path"`
+	// Remote is the SSH destination whose daemon owns this project's files,
+	// git, terminals and agents; empty means the local machine.
+	Remote       string     `json:"remote,omitempty"`
 	BookmarkData []byte     `json:"bookmarkData,omitempty"`
 	CreatedAt    time.Time  `json:"createdAt"`
 	LastOpenedAt *time.Time `json:"lastOpenedAt,omitempty"`
@@ -176,6 +179,9 @@ func (s *Store) saveLocked(list []Project) error {
 		}
 		if p.GroupPath != nil {
 			row["groupPath"] = *p.GroupPath
+		}
+		if p.Remote != "" {
+			row["remote"] = p.Remote
 		}
 		rows = append(rows, row)
 	}

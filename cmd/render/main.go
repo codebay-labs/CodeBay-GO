@@ -37,14 +37,21 @@ func main() {
 	write("/tmp/codebay-go-attachments.png", ui.Render(state.View, 1280, 820, 2))
 	state.ClearAttachmentsForRender()
 
-	state.CollapseRailForRender()
-	time.Sleep(300 * time.Millisecond)
-	write("/tmp/codebay-go-collapsed.png", ui.Render(state.View, 1280, 820, 2))
-	state.ExpandRailForRender()
+	state.OpenAgentForRender("/tmp")
+	time.Sleep(400 * time.Millisecond)
+	write("/tmp/codebay-go-agent.png", ui.Render(state.View, 1280, 820, 2))
+	state.ForceDarkForRender()
+	time.Sleep(200 * time.Millisecond)
+	write("/tmp/codebay-go-agent-dark.png", ui.Render(state.View, 1280, 820, 2))
+	state.ForceLightForRender()
 
 	state.OpenShellForRender("/tmp")
 	time.Sleep(600 * time.Millisecond)
 	write("/tmp/codebay-go-tab.png", ui.Render(state.View, 1280, 820, 2))
+	state.ForceDarkForRender()
+	time.Sleep(200 * time.Millisecond)
+	write("/tmp/codebay-go-tab-dark.png", ui.Render(state.View, 1280, 820, 2))
+	state.ForceLightForRender()
 
 	state.OpenFileForRender("logo.png")
 	time.Sleep(700 * time.Millisecond)
@@ -210,13 +217,31 @@ func main() {
 	write("/tmp/codebay-go-link.png", ui.Render(state.View, 1280, 820, 2))
 	state.CloseReaderTabsForRender()
 	state.OpenFirstFileForRender()
+	// The code workspace: project files on the left, the file in the middle,
+	// the shell in the dock.
+	state.SetModeForRender(1)
+	time.Sleep(600 * time.Millisecond)
+	write("/tmp/codebay-go-mode-code.png", ui.Render(state.View, 1280, 820, 2))
 	if state.OpenFirstDiffForRender() {
 		time.Sleep(900 * time.Millisecond)
 		write("/tmp/codebay-go-diff.png", ui.Render(state.View, 1280, 820, 2))
 	}
-	state.SetDockFaceForRender(2)
-	time.Sleep(700 * time.Millisecond)
+	// The Git workspace: changes on the left with the commit form at its foot,
+	// the log beside them, the patch in the wide pane, branches in the dock.
+	state.SetModeForRender(2)
+	time.Sleep(1800 * time.Millisecond)
 	write("/tmp/codebay-go-git.png", ui.Render(state.View, 1280, 820, 2))
+	state.SetGitPaneForRender(1)
+	time.Sleep(1500 * time.Millisecond)
+	write("/tmp/codebay-go-git-history.png", ui.Render(state.View, 1280, 820, 2))
+	state.SetGitPaneForRender(2)
+	// The branch page starts its read on its first frame; draw one before the
+	// sleep so the screenshot shows the loaded graph.
+	_ = ui.Render(state.View, 1280, 820, 2)
+	time.Sleep(2500 * time.Millisecond)
+	write("/tmp/codebay-go-git-branches.png", ui.Render(state.View, 1280, 820, 2))
+	state.SetGitPaneForRender(0)
+	state.SetModeForRender(0)
 	state.SetDockFaceForRender(0)
 	state.OpenBranchesForRender()
 	time.Sleep(600 * time.Millisecond)
@@ -243,10 +268,8 @@ func main() {
 	write("/tmp/codebay-go-dark.png", ui.Render(state.View, 1280, 820, 2))
 	state.ClosePaletteForRender()
 	state.ForceLightForRender()
-	// The workbench frame comes last: the headless View holds the state lock
-	// for the whole frame, and the terminal's callbacks post into that lock.
-	// Drawing the workbench after every other main-window frame keeps the
-	// harness from deadlocking on the first terminal frame after a search.
+	// The workbench frame comes last: it switches to the Git workspace and
+	// leaves the harness there, so the frames above keep the mode they set.
 	state.CloseReadingForRender()
 	state.OpenWorkbenchForRender()
 	time.Sleep(2500 * time.Millisecond)

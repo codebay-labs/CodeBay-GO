@@ -131,7 +131,11 @@ func AgentMark(c *ui.Context, kind string, size float32, color ui.Color) ui.Elem
 // no chrome of its own: only hover and the on state paint a chip.
 func (a *App) chromeButton(c *ui.Context, name string, size float32, label string, on bool, run func()) ui.Element {
 	p := a.palette
-	row := ui.Row(c).Width(size).Height(size).Radius(8).Shrink(0).Label(label)
+	radius := float32(8)
+	if size >= 36 {
+		radius = 12
+	}
+	row := ui.Row(c).Width(size).Height(size).Radius(radius).Shrink(0).Label(label)
 	switch {
 	case on:
 		row.Background(p.Chip)
@@ -186,6 +190,29 @@ func (a *App) addButton(c *ui.Context, label string, height float32, fill bool, 
 	if button.Clicked() {
 		run()
 	}
+}
+
+// tintButton is a soft-tinted action button: one line icon plus its label, both
+// in the operation's colour, so fetch / pull / push read apart at a glance.
+func (a *App) tintButton(c *ui.Context, icon, label string, color ui.Color, disabled bool, run func()) ui.Element {
+	p := a.palette
+	row := ui.Row(c).Height(22).Padding(0, 8).Gap(5).Radius(6).AlignItems(ui.Center).
+		Label(label).Disabled(disabled).Border(1, p.Separator)
+	if disabled {
+		color = p.Faint
+	} else if row.Hovered() {
+		row.Background(p.Hover)
+	}
+	row.Children(func() {
+		if svg := Chrome(icon); svg != nil {
+			ui.Icon(c, svg).Size(11, 11).TextColor(color)
+		}
+		ui.Text(c, label).FontSize(10).TextColor(p.Ink).MaxLines(1)
+	})
+	if !disabled && row.Clicked() && run != nil {
+		run()
+	}
+	return row
 }
 
 // menuBarIconPNG is the template image the status item shows.

@@ -14,34 +14,6 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/projects"
 )
 
-// projectRowMenu gives a rail row its right-click menu: the actions that
-// change the project itself rather than open one of its sessions.
-func (a *App) projectRowMenu(row ui.Element, project projects.Project) {
-	row.PopoverMenu(func(m *ui.Menu) {
-		if m.Item(t("重命名…", "Rename…")).Chosen() {
-			a.beginRename(project)
-		}
-		if m.Item(t("在文件管理器中显示", "Show in file manager")).Chosen() {
-			a.revealProject(project)
-		}
-		if m.Item(t("重建索引", "Rebuild index")).Chosen() {
-			a.scanProject(project)
-			a.loadSessions(project.ID)
-		}
-		m.Separator()
-		if m.Item(t("移出列表", "Remove from list")).Chosen() {
-			a.removeProject(project.ID)
-		}
-	})
-}
-
-// railFooterActions draws the add-project button and the sheets the project
-// menu opens.
-func (a *App) railFooterActions(c *ui.Context) {
-	a.addButton(c, t("添加项目", "Add project"), bottomButtonSize, false, func() { a.pickProject() })
-	a.projectDialogs(c)
-}
-
 func (a *App) beginRename(project projects.Project) {
 	st := a.uiSt()
 	st.renameID = project.ID
@@ -68,35 +40,143 @@ func (a *App) commitRename() {
 
 func (a *App) projectDialogs(c *ui.Context) {
 	st := a.uiSt()
-	if st.renameID == "" {
+	p := a.palette
+	if st.renameID != "" {
+		open := true
+		ui.Modal(c, &open, func() {
+			ui.Text(c, t("重命名项目", "Rename project")).FontSize(15).Bold().TextColor(p.Ink)
+			input := ui.TextInput(c, &st.renameDraft).AutoFocus().FillWidth()
+			submitted := input.Submitted()
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+					st.renameID = ""
+					open = false
+				}
+				if ui.PrimaryButton(c, t("重命名", "Rename")).Clicked() || submitted {
+					a.commitRename()
+					open = false
+				}
+			})
+		})
+		if !open {
+			st.renameID = ""
+		}
+	}
+	if st.remoteOpen {
+		remoteOpen := true
+		ui.Modal(c, &remoteOpen, func() {
+			ui.Text(c, t("添加远程项目", "Add remote project")).FontSize(15).Bold().TextColor(p.Ink)
+			ui.Text(c, t("SSH 目标（user@host，可带 :端口）", "SSH destination (user@host, optional :port)")).FontSize(12)
+			ui.TextInput(c, &st.remoteHost).AutoFocus().FillWidth()
+			ui.Text(c, t("服务器上的项目绝对路径", "Absolute project path on the server")).FontSize(12)
+			pathInput := ui.TextInput(c, &st.remotePath).FillWidth()
+			submitted := pathInput.Submitted()
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+					st.remoteOpen = false
+					remoteOpen = false
+				}
+				if ui.PrimaryButton(c, t("添加", "Add")).Clicked() || submitted {
+					a.commitRemoteProject()
+					remoteOpen = false
+				}
+			})
+		})
+		if !remoteOpen {
+			st.remoteOpen = false
+		}
+	}
+	if st.addChoiceOpen {
+		choiceOpen := true
+		ui.Modal(c, &choiceOpen, func() {
+			ui.Text(c, t("添加项目", "Add project")).FontSize(15).Bold().TextColor(p.Ink)
+			ui.Text(c, t("项目在哪里？", "Where does the project live?")).FontSize(12)
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+					st.addChoiceOpen = false
+					choiceOpen = false
+				}
+				if ui.Button(c, t("本地项目…", "Local project…")).Clicked() {
+					st.addChoiceOpen = false
+					choiceOpen = false
+					a.pickProject()
+				}
+				if ui.PrimaryButton(c, t("远程项目（SSH）…", "Remote project (SSH)…")).Clicked() {
+					st.addChoiceOpen = false
+					choiceOpen = false
+					st.remoteOpen = true
+				}
+			})
+		})
+		if !choiceOpen {
+			st.addChoiceOpen = false
+		}
+	}
+	if st.removeID != "" {
+		removeOpen := true
+		ui.Modal(c, &removeOpen, func() {
+			ui.Text(c, t("移除项目", "Remove project")).FontSize(15).Bold().TextColor(p.Ink)
+			ui.Text(c, fmt.Sprintf(t("移除「%s」？会关闭它的标签页并清掉本地会话索引；磁盘文件不动，远程项目也只是断开，服务器 daemon 不受影响。", "Remove \"%s\"? Its tabs close and the local session index is cleared; files on disk stay, and a remote project only disconnects — the server daemon is untouched."), st.removeName)).FontSize(12)
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+					st.removeID = ""
+					removeOpen = false
+				}
+				if ui.Button(c, t("移除", "Remove")).Clicked() {
+					id := st.removeID
+					st.removeID = ""
+					removeOpen = false
+					a.removeProject(id)
+				}
+			})
+		})
+		if !removeOpen {
+			st.removeID = ""
+		}
+	}
+}
+
+// commitRemoteProject adds a project whose files, git, terminals and agents
+// live on the SSH destination's daemon.
+func (a *App) commitRemoteProject() {
+	st := a.uiSt()
+	host := strings.TrimSpace(st.remoteHost)
+	path := strings.TrimSpace(st.remotePath)
+	st.remoteOpen = false
+	if host == "" || path == "" || !filepath.IsAbs(path) {
+		a.err = t("远程项目需要 SSH 目标和服务器上的绝对路径", "A remote project needs an SSH destination and an absolute server path")
 		return
 	}
-	p := a.palette
-	open := true
-	ui.Modal(c, &open, func() {
-		ui.Text(c, t("重命名项目", "Rename project")).FontSize(15).Bold().TextColor(p.Ink)
-		input := ui.TextInput(c, &st.renameDraft).AutoFocus().FillWidth()
-		submitted := input.Submitted()
-		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-			if ui.Button(c, t("取消", "Cancel")).Clicked() {
-				st.renameID = ""
-				open = false
-			}
-			if ui.PrimaryButton(c, t("重命名", "Rename")).Clicked() || submitted {
-				a.commitRename()
-				open = false
-			}
-		})
-	})
-	if !open {
-		st.renameID = ""
+	for _, existing := range a.projectList {
+		if existing.Remote == host && filepath.Clean(existing.Path) == filepath.Clean(path) {
+			a.focusProjectLine(existing.ID)
+			return
+		}
 	}
+	project := projects.Project{
+		ID:        newProjectID(),
+		Name:      filepath.Base(path),
+		Path:      path,
+		Remote:    host,
+		CreatedAt: time.Now().UTC(),
+	}
+	if err := a.projectsStore.Add(project); err != nil {
+		a.err = err.Error()
+		return
+	}
+	a.reload()
+	a.focusProjectLine(project.ID)
 }
 
 // removeProject takes a project off the list and drops the rows its history
 // left in the index, as projects.remove does.
 func (a *App) removeProject(id string) {
 	a.post(func() {
+		for _, tab := range a.runs.List() {
+			if tab.ProjectID == id {
+				a.closeTab(tab.ID)
+			}
+		}
 		if err := a.projectsStore.Remove(id); err != nil {
 			a.err = err.Error()
 			return
@@ -180,7 +260,7 @@ func (a *App) addProjectPath(path string) {
 // focusProjectLine selects a project and opens it, loading its sessions the
 // first time.
 func (a *App) focusProjectLine(id string) {
-	a.activeProject = id
+	a.switchProject(id)
 	if !a.expanded[id] {
 		a.toggleProject(id)
 	}

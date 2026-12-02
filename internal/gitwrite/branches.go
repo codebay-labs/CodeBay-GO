@@ -184,7 +184,7 @@ func (w *Writer) MergeFastForward(
 	err := w.inRepository(ctx, directory, func(repo repository) error {
 		// Fetch first: a merge against a stale tracking ref answers "already up to
 		// date" for a branch the remote has moved on, which reads as success.
-		if remote := remoteOfRevision(revision); remote != "" {
+		if remote := w.remoteForRevision(ctx, repo.root, revision); remote != "" {
 			if _, err := w.run(ctx, repo.root, networkTimeout, "fetch", "--", remote); err != nil {
 				return fmt.Errorf("%w: %s", ErrFetchFailed, refusalText(err))
 			}
@@ -195,6 +195,32 @@ func (w *Writer) MergeFastForward(
 		output, err := w.write(ctx, repo.root, "merge", "--ff-only", "--", revision)
 		if err != nil {
 			return fmt.Errorf("%w: %s", ErrNotFastForward, refusalText(err))
+		}
+		result.Detail = firstLine(output.Stdout)
+		return nil
+	})
+	return result, err
+}
+
+// Merge brings revision into the checkout at directory. Unlike MergeFastForward
+// it keeps a real merge commit when the histories diverged; a conflict stops the
+// merge and is classified so the panel can say what happened.
+func (w *Writer) Merge(
+	ctx context.Context, directory, revision string,
+) (Result, error) {
+	result := Result{Action: ActionMerge}
+	err := w.inRepository(ctx, directory, func(repo repository) error {
+		if remote := w.remoteForRevision(ctx, repo.root, revision); remote != "" {
+			if _, err := w.run(ctx, repo.root, networkTimeout, "fetch", "--", remote); err != nil {
+				return fmt.Errorf("%w: %s", ErrFetchFailed, refusalText(err))
+			}
+		}
+		if !w.revisionExists(ctx, repo.root, revision) {
+			return fmt.Errorf("%w: %q", ErrUnknownRevision, revision)
+		}
+		output, err := w.write(ctx, repo.root, "merge", "--no-edit", "--", revision)
+		if err != nil {
+			return classifyHistory(err, "merge")
 		}
 		result.Detail = firstLine(output.Stdout)
 		return nil
@@ -219,6 +245,26 @@ func checkRefspec(refspec string) error {
 		return fmt.Errorf("%w: refspec %q", ErrInvalidOption, refspec)
 	}
 	return nil
+}
+
+// remoteForRevision is remoteOfRevision restricted to a configured remote: a
+// local branch called feat/x must not read as remote "feat" and start a fetch
+// for it.
+func (w *Writer) remoteForRevision(ctx context.Context, root, revision string) string {
+	remote := remoteOfRevision(revision)
+	if remote == "" {
+		return ""
+	}
+	output, err := w.query(ctx, root, "remote")
+	if err != nil || output.Status != 0 {
+		return ""
+	}
+	for _, name := range strings.Fields(output.Stdout) {
+		if name == remote {
+			return remote
+		}
+	}
+	return ""
 }
 
 // remoteOfRevision names the remote a tracking revision belongs to: origin/main

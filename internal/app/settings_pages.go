@@ -254,6 +254,7 @@ func (a *App) settingsAgentsPage(c *ui.Context, writeErr *string) {
 	})
 	root.Children(func() {
 		a.settingsAgentsHeader(c, *installs)
+		a.settingsAgentModeSwitch(c, writeErr)
 		a.settingsGroup(c, func() {
 			for _, kind := range launch.BuiltinKinds() {
 				a.settingsAgentRow(c, kind, *installs, writeErr)
@@ -264,6 +265,22 @@ func (a *App) settingsAgentsPage(c *ui.Context, writeErr *string) {
 		})
 		a.settingsCustomAgentSection(c)
 		a.settingsPluginSection(c)
+	})
+}
+
+// settingsAgentModeSwitch is the single top-level ACP/terminal toggle: one
+// switch on the Agents page that every agent follows.
+func (a *App) settingsAgentModeSwitch(c *ui.Context, writeErr *string) {
+	on := a.acpModeGlobal()
+	a.settingsGroup(c, func() {
+		a.settingsRow(c, t("ACP 对话视图", "ACP Conversation View"),
+			t("对所有 Agent 生效：开启后在 CodeBay 对话时间线里运行（回答、工具、审批）；关闭则用终端模式",
+				"Applies to every agent: on runs them in CodeBay's conversation timeline (replies, tools, approvals); off uses the terminal"),
+			func() {
+				if ui.Switch(c, &on).Changed() {
+					a.settingsWrite(c, map[string]any{"acpMode": on}, writeErr)
+				}
+			})
 	})
 }
 
@@ -654,6 +671,40 @@ func (a *App) settingsAgentDetailPage(c *ui.Context, writeErr *string) {
 					}, writeErr)
 				}
 			})
+			// ACP mode is offered only for agents that ship an ACP server:
+			// the switch means nothing where there is nothing to speak to.
+			if launch.SupportsACP(kind) {
+
+				remoteHost := settingsString(settingsAgentEntry(a.settingsValues, string(kind)), "remoteHost")
+				a.settingsRow(c, t("远程 SSH", "Remote SSH"),
+					t("填 user@host 后，这个 Agent 改在服务器上运行（需 SSH 免密登录，服务器装好该 Agent）",
+						"user@host runs this agent on a server instead (needs key-based SSH and the agent installed there)"),
+					func() {
+						if ui.TextInput(c, &remoteHost).Placeholder("user@host").Width(220).Changed() {
+							var stored any = remoteHost
+							if remoteHost == "" {
+								stored = nil
+							}
+							a.settingsWrite(c, map[string]any{
+								"agents": settingsWithAgentField(a.settingsValues, string(kind), "remoteHost", stored),
+							}, writeErr)
+						}
+					})
+				remoteCwd := settingsString(settingsAgentEntry(a.settingsValues, string(kind)), "remoteCwd")
+				a.settingsRow(c, t("远程工作目录", "Remote Directory"),
+					t("服务器上的项目路径；留空用本地项目路径", "Project path on the server; empty uses the local project path"),
+					func() {
+						if ui.TextInput(c, &remoteCwd).Placeholder("/path/on/server").Width(220).Changed() {
+							var stored any = remoteCwd
+							if remoteCwd == "" {
+								stored = nil
+							}
+							a.settingsWrite(c, map[string]any{
+								"agents": settingsWithAgentField(a.settingsValues, string(kind), "remoteCwd", stored),
+							}, writeErr)
+						}
+					})
+			}
 			// Only the DSH agent has a web UI to embed; the other agents are
 			// terminal programs and the switch would mean nothing.
 			if kind == launch.DeepSeek {

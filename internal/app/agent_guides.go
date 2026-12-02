@@ -74,7 +74,7 @@ var agentGuides = map[string]agentInstallGuide{
 		DocsURL: "https://opencode.ai/v2/docs/",
 	},
 	"deepseek": {
-		Summary:     "DeepSeek Harness（dsh），这里通过 dsh tui profile 启动。",
+		Summary:     "DeepSeek Harness（dsh）：终端走 dsh-tui，ACP 对话视图走 dsh acp profile。",
 		Minimum:     "0.2.0-rc.2",
 		Verified:    "0.2.0-rc.2",
 		Commands:    []agentInstallCommand{{"node", "npm install -g @deepseek-ai/dsh @deepseek-harness-tui/dsh-tui", "Needs Node.js and pnpm."}},

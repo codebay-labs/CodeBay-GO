@@ -1,0 +1,965 @@
+// Package acpservice owns the ACP agent sessions of the daemon: one child
+// process per tab, its timeline, its approval requests and its status.
+//
+// The daemon runs them rather than the window so a session survives closing the
+// window, exactly as a terminal session does. The window talks to it over the
+// control plane (agent.* methods) and follows agent.* events.
+package acpservice
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/codebay-labs/codebay-go/internal/acp"
+	"github.com/codebay-labs/codebay-go/internal/gitread"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
+)
+
+// Status values a session reports.
+const (
+	StatusStarting   = "starting"
+	StatusRunning    = "running"
+	StatusNeedsInput = "needs_input"
+	StatusReady      = "ready"
+	StatusFailed     = "failed"
+	StatusClosed     = "closed"
+)
+
+// StartParams is the body of agent.start.
+type StartParams struct {
+	// ID is the tab the session belongs to.
+	ID        string   `json:"id"`
+	ProjectID string   `json:"project_id,omitempty"`
+	Agent     string   `json:"agent"`
+	Cwd       string   `json:"cwd"`
+	Argv      []string `json:"argv"`
+	Env       []string `json:"env,omitempty"`
+	Title     string   `json:"title,omitempty"`
+	Prompt    string   `json:"prompt,omitempty"`
+	// Resume is a provider session id to reopen (session/load).
+	Resume  string `json:"resume,omitempty"`
+	Version string `json:"version,omitempty"`
+}
+
+// Attachment is one file or image the composer sends with a message.
+type Attachment struct {
+	Path     string `json:"path,omitempty"`
+	Name     string `json:"name,omitempty"`
+	MimeType string `json:"mime_type,omitempty"`
+	Data     string `json:"data,omitempty"`
+}
+
+// PromptParams is the body of agent.prompt.
+type PromptParams struct {
+	ID          string       `json:"id"`
+	Text        string       `json:"text"`
+	Attachments []Attachment `json:"attachments,omitempty"`
+}
+
+// ApproveParams answers one approval request.
+type ApproveParams struct {
+	ID        string `json:"id"`
+	RequestID int64  `json:"request_id"`
+	OptionID  string `json:"option_id"`
+}
+
+// SetConfigParams changes one session setting.
+type SetConfigParams struct {
+	ID       string `json:"id"`
+	ConfigID string `json:"config_id"`
+	Value    string `json:"value"`
+}
+
+// AutoApproveParams turns client-side auto-approval on or off: when on, the
+// service answers an agent's permission request with allow_once itself instead
+// of waiting for the user. This is the permission relaxation for agents that
+// offer no native mode of their own.
+type AutoApproveParams struct {
+	ID      string `json:"id"`
+	Enabled bool   `json:"enabled"`
+}
+
+// IDParams names one session.
+type IDParams struct {
+	ID string `json:"id"`
+}
+
+type EntryEvent struct {
+	ID    string    `json:"id"`
+	Index int       `json:"index"`
+	Entry acp.Entry `json:"entry"`
+}
+
+type AppendEvent struct {
+	ID    string `json:"id"`
+	Index int    `json:"index"`
+	Text  string `json:"text"`
+}
+
+type StatusEvent struct {
+	ID        string `json:"id"`
+	Status    string `json:"status"`
+	Error     string `json:"error,omitempty"`
+	Title     string `json:"title,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+	Agent     string `json:"agent,omitempty"`
+}
+
+type RequestEvent struct {
+	ID        string                `json:"id"`
+	RequestID int64                 `json:"request_id"`
+	Request   acp.PermissionRequest `json:"request"`
+}
+
+type ExitEvent struct {
+	ID    string `json:"id"`
+	Code  int    `json:"code"`
+	Error string `json:"error,omitempty"`
+}
+
+// MetaEvent carries the session's settings, modes, usage and commands: the
+// state the toolbar draws, apart from the conversation itself.
+type MetaEvent struct {
+	ID          string             `json:"id"`
+	Config      []acp.ConfigOption `json:"config,omitempty"`
+	Modes       []acp.ModeOption   `json:"modes,omitempty"`
+	CurrentMode string             `json:"current_mode,omitempty"`
+	Usage       *acp.Usage         `json:"usage,omitempty"`
+	Commands    []acp.Command      `json:"commands,omitempty"`
+	ImagePrompt bool               `json:"image_prompt"`
+	AutoApprove bool               `json:"auto_approve"`
+}
+
+// FileStat is one file the turn changed, with git's line counts.
+type FileStat struct {
+	Path    string `json:"path"`
+	Kind    string `json:"kind"`
+	Area    string `json:"area"`
+	Added   int    `json:"added"`
+	Removed int    `json:"removed"`
+}
+
+// ChangesEvent reports the files a turn left changed in the worktree.
+type ChangesEvent struct {
+	ID      string     `json:"id"`
+	Files   []FileStat `json:"files"`
+	Added   int        `json:"added"`
+	Removed int        `json:"removed"`
+}
+
+// Session is one running ACP conversation.
+type Session struct {
+	mu        sync.Mutex
+	id        string
+	project   string
+	agent     string
+	cwd       string
+	title     string
+	status    string
+	err       string
+	provider  string
+	timeline  *acp.Timeline
+	client    *acp.Client
+	cancel    context.CancelFunc
+	request   *acp.PermissionRequest
+	requestID int64
+	answer    chan string
+	closed    bool
+
+	autoApprove bool
+	replaying   bool
+	caps        acp.AgentCapabilities
+	config      []acp.ConfigOption
+	modes       []acp.ModeOption
+	currentMode string
+	usage       *acp.Usage
+	commands    []acp.Command
+
+	turnBase    map[string]string
+	turnChanges []FileStat
+	turnAdded   int
+	turnRemoved int
+}
+
+// Service owns every ACP session in the daemon.
+type Service struct {
+	emit func(kind string, payload any)
+
+	mu       sync.Mutex
+	sessions map[string]*Session
+	nextReq  atomic.Int64
+	gitOnce  sync.Once
+	git      *gitread.Reader
+	gitErr   error
+}
+
+// New returns a service publishing through emit.
+func New(emit func(kind string, payload any)) *Service {
+	return &Service{emit: emit, sessions: map[string]*Session{}}
+}
+
+// reader lazily finds git; a machine without git still runs agents, it just
+// reports no change statistics.
+func (s *Service) reader() (*gitread.Reader, error) {
+	s.gitOnce.Do(func() { s.git, s.gitErr = gitread.New() })
+	return s.git, s.gitErr
+}
+
+// Start begins one agent process and answers at once; the handshake and the
+// first prompt report through status and entry events.
+func (s *Service) Start(_ context.Context, raw json.RawMessage) (any, error) {
+	var p StartParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
+	}
+	if p.ID == "" || p.Cwd == "" || len(p.Argv) == 0 {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "id, cwd and argv are required")
+	}
+	s.mu.Lock()
+	if _, exists := s.sessions[p.ID]; exists {
+		s.mu.Unlock()
+		return nil, protocol.Errorf(protocol.CodeBusy, "session %q is already running", p.ID)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	sess := &Session{
+		id: p.ID, project: p.ProjectID, agent: p.Agent, cwd: p.Cwd, title: p.Title,
+		status: StatusStarting, timeline: acp.NewTimeline(), cancel: cancel,
+	}
+	s.sessions[p.ID] = sess
+	s.mu.Unlock()
+
+	// Say starting before the handshake can finish: the goroutine may reach
+	// ready first, and the late starting status would stick.
+	s.emitStatus(sess, "")
+	go s.run(ctx, sess, p)
+	return map[string]any{"id": p.ID, "status": StatusStarting}, nil
+}
+
+func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
+	// The child's local working directory must exist; a remote agent's cwd is
+	// a path on the server, so fall back to home for the local SSH process.
+	procDir := p.Cwd
+	if info, err := os.Stat(p.Cwd); err != nil || !info.IsDir() {
+		if home, err := os.UserHomeDir(); err == nil {
+			procDir = home
+		} else {
+			procDir = "."
+		}
+	}
+	client, err := acp.Start(ctx, acp.Config{
+		Argv: p.Argv, Env: p.Env, Dir: procDir,
+		OnUpdate:     func(u acp.Update) { s.onUpdate(sess, u) },
+		OnPermission: func(req acp.PermissionRequest) (string, bool) { return s.onPermission(ctx, sess, req) },
+		OnExit:       func(code int, err error) { s.onExit(sess, code, err) },
+		OnStderr:     func(string) {},
+	})
+	if err != nil {
+		s.fail(sess, fmt.Sprintf("cannot start the agent: %v", err))
+		return
+	}
+	sess.mu.Lock()
+	sess.client = client
+	sess.mu.Unlock()
+
+	version := p.Version
+	if version == "" {
+		version = "0"
+	}
+	initCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	init, err := client.Initialize(initCtx, version)
+	if err != nil {
+		message := "the agent did not answer initialize: " + err.Error()
+		if stderr := client.Stderr(); stderr != "" {
+			message += ": " + stderr
+		}
+		client.Close()
+		s.fail(sess, message)
+		return
+	}
+	var info acp.SessionInfo
+	if p.Resume != "" && init.AgentCapabilities.CanLoadSession() {
+		// Reopening replays the transcript as session/update chunks; the user's
+		// own messages arrive as user_message_chunk only during this replay.
+		sess.mu.Lock()
+		sess.replaying = true
+		sess.mu.Unlock()
+		info, err = client.LoadSession(initCtx, p.Resume, p.Cwd, nil, init.AgentCapabilities)
+		if err != nil {
+			message := "cannot reopen the session: " + err.Error()
+			if stderr := client.Stderr(); stderr != "" {
+				message += ": " + stderr
+			}
+			client.Close()
+			s.fail(sess, message)
+			return
+		}
+		if init.AgentCapabilities.ResumeInsteadOfLoad() {
+			// A resume-only agent (DSH) never replays; fold its on-disk
+			// transcript so the reopened tab shows the conversation.
+			home, _ := os.UserHomeDir()
+			for _, u := range dshHistoryUpdates(home, p.Resume) {
+				s.onUpdate(sess, u)
+			}
+		}
+		// Late replay chunks can trail the load answer by a beat.
+		time.Sleep(300 * time.Millisecond)
+		sess.mu.Lock()
+		sess.replaying = false
+		sess.mu.Unlock()
+	} else {
+		info, err = client.NewSession(initCtx, p.Cwd, nil)
+		if err != nil {
+			message := "the agent did not open a session: " + err.Error()
+			if stderr := client.Stderr(); stderr != "" {
+				message += ": " + stderr
+			}
+			client.Close()
+			s.fail(sess, message)
+			return
+		}
+	}
+	sess.mu.Lock()
+	sess.provider = info.SessionID
+	sess.caps = init.AgentCapabilities
+	sess.config = info.Config
+	sess.modes = info.Modes
+	sess.currentMode = info.CurrentMode
+	sess.status = StatusReady
+	sess.mu.Unlock()
+	s.emitStatus(sess, "")
+	s.emitMeta(sess)
+
+	if p.Prompt != "" {
+		if err := s.prompt(sess, PromptParams{ID: sess.id, Text: p.Prompt}); err != nil {
+			s.fail(sess, err.Error())
+		}
+	}
+}
+
+func (s *Service) onUpdate(sess *Session, u acp.Update) {
+	sess.mu.Lock()
+	if sess.closed {
+		sess.mu.Unlock()
+		return
+	}
+	// A live turn's user message is pushed by prompt(); only a load replay
+	// echoes it back as a chunk, so skip it outside replay to avoid a double.
+	if u.SessionUpdate == "user_message_chunk" && !sess.replaying {
+		sess.mu.Unlock()
+		return
+	}
+	metaChanged := false
+	switch u.SessionUpdate {
+	case "session_info_update":
+		if u.Title != "" {
+			sess.title = u.Title
+		}
+	case "config_option_update":
+		if fresh := acp.ParseConfigOptions(u.ConfigOptions); len(fresh) > 0 {
+			sess.config = acp.MergeConfigOptions(sess.config, fresh)
+			metaChanged = true
+		}
+	case "current_mode_update":
+		if u.CurrentModeID != "" {
+			sess.currentMode = u.CurrentModeID
+			metaChanged = true
+		}
+	case "usage_update":
+		sess.usage = &acp.Usage{Used: u.Used, Size: u.Size, Cost: u.Cost}
+		metaChanged = true
+	case "available_commands_update":
+		sess.commands = u.Commands
+		metaChanged = true
+	}
+	changes := sess.timeline.Apply(u)
+	type out struct {
+		index   int
+		entry   acp.Entry
+		append  string
+		created bool
+	}
+	events := make([]out, 0, len(changes))
+	for _, c := range changes {
+		if c.Index < 0 || c.Index >= len(sess.timeline.Entries) {
+			continue
+		}
+		events = append(events, out{
+			index: c.Index, entry: sess.timeline.Entries[c.Index],
+			append: c.Append, created: c.Created,
+		})
+	}
+	sess.mu.Unlock()
+	for _, e := range events {
+		// A client that has not seen the entry cannot append to it: the chunk
+		// that created it arrives whole, and only later chunks are deltas.
+		if e.append != "" && !e.created {
+			s.emit(protocol.EventAgentAppend, AppendEvent{ID: sess.id, Index: e.index, Text: e.append})
+			continue
+		}
+		s.emit(protocol.EventAgentEntry, EntryEvent{ID: sess.id, Index: e.index, Entry: e.entry})
+	}
+	if u.SessionUpdate == "session_info_update" && u.Title != "" {
+		s.emitStatus(sess, "")
+	}
+	if metaChanged {
+		s.emitMeta(sess)
+	}
+}
+
+func (s *Service) onPermission(ctx context.Context, sess *Session, req acp.PermissionRequest) (string, bool) {
+	sess.mu.Lock()
+	auto := sess.autoApprove
+	closed := sess.closed
+	sess.mu.Unlock()
+	if closed {
+		return "", false
+	}
+	if auto {
+		// Permission relaxation: answer allow_once without asking. A request
+		// with no allow option is cancelled rather than guessed at.
+		for _, o := range req.Options {
+			if o.Kind == "allow_once" || o.Kind == "allow_always" {
+				return o.OptionID, true
+			}
+		}
+		return "", false
+	}
+	requestID := s.nextReq.Add(1)
+	answer := make(chan string, 1)
+	sess.mu.Lock()
+	if sess.closed {
+		sess.mu.Unlock()
+		return "", false
+	}
+	sess.request = &req
+	sess.requestID = requestID
+	sess.answer = answer
+	sess.status = StatusNeedsInput
+	sess.mu.Unlock()
+
+	s.emit(protocol.EventAgentRequest, RequestEvent{ID: sess.id, RequestID: requestID, Request: req})
+	s.emitStatus(sess, "")
+
+	select {
+	case option := <-answer:
+		sess.mu.Lock()
+		if sess.requestID == requestID {
+			sess.request = nil
+			sess.answer = nil
+			if sess.status == StatusNeedsInput {
+				sess.status = StatusRunning
+			}
+		}
+		sess.mu.Unlock()
+		s.emitStatus(sess, "")
+		return option, option != ""
+	case <-ctx.Done():
+		return "", false
+	case <-time.After(30 * time.Minute):
+		// An agent must not hang forever on a prompt the user walked away
+		// from; a dropped answer cancels the request instead.
+		return "", false
+	}
+}
+
+func (s *Service) onExit(sess *Session, code int, err error) {
+	sess.mu.Lock()
+	if sess.closed {
+		sess.mu.Unlock()
+		return
+	}
+	sess.closed = true
+	sess.status = StatusFailed
+	message := ""
+	if err != nil {
+		message = err.Error()
+	} else if code != 0 {
+		message = fmt.Sprintf("the agent exited with code %d", code)
+	}
+	sess.err = message
+	sess.mu.Unlock()
+	s.emit(protocol.EventAgentExit, ExitEvent{ID: sess.id, Code: code, Error: message})
+	if message != "" {
+		s.emitStatus(sess, message)
+	}
+}
+
+func (s *Service) fail(sess *Session, message string) {
+	sess.mu.Lock()
+	if sess.closed {
+		sess.mu.Unlock()
+		return
+	}
+	sess.closed = true
+	sess.status = StatusFailed
+	sess.err = message
+	entryIndex := sess.timeline.PushError(message)
+	entry := sess.timeline.Entries[entryIndex]
+	cancel, client := sess.cancel, sess.client
+	sess.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if client != nil {
+		client.Close()
+	}
+	s.emit(protocol.EventAgentEntry, EntryEvent{ID: sess.id, Index: entryIndex, Entry: entry})
+	s.emitStatus(sess, message)
+	s.emit(protocol.EventAgentExit, ExitEvent{ID: sess.id, Code: -1, Error: message})
+}
+
+// Prompt sends one message and returns at once; the turn reports through events.
+func (s *Service) Prompt(_ context.Context, raw json.RawMessage) (any, error) {
+	var p PromptParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
+	}
+	sess := s.session(p.ID)
+	if sess == nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "no agent session %q", p.ID)
+	}
+	if err := s.prompt(sess, p); err != nil {
+		return nil, err
+	}
+	return map[string]any{"id": p.ID}, nil
+}
+
+func (s *Service) prompt(sess *Session, p PromptParams) error {
+	text := strings.TrimSpace(p.Text)
+	if text == "" && len(p.Attachments) == 0 {
+		return errors.New("the message is empty")
+	}
+	sess.mu.Lock()
+	if sess.closed || sess.client == nil || sess.provider == "" {
+		sess.mu.Unlock()
+		return errors.New("the agent is not ready")
+	}
+	if sess.status == StatusRunning || sess.status == StatusNeedsInput {
+		sess.mu.Unlock()
+		return protocol.Errorf(protocol.CodeBusy, "the agent is working")
+	}
+	client := sess.client
+	sessionID := sess.provider
+	imageOK := sess.caps.PromptCapabilities.Image
+	sess.status = StatusRunning
+	sess.turnBase = s.captureBase(sess.cwd)
+	sess.turnChanges = nil
+	sess.turnAdded, sess.turnRemoved = 0, 0
+
+	var names []string
+	var images []acp.Image
+	var blocks []acp.ContentBlock
+	if text != "" {
+		blocks = append(blocks, acp.ContentBlock{Type: "text", Text: text})
+	}
+	for _, att := range p.Attachments {
+		if att.Data != "" && imageOK {
+			blocks = append(blocks, acp.ContentBlock{Type: "image", MimeType: att.MimeType, Data: att.Data})
+			images = append(images, acp.Image{MimeType: att.MimeType, Data: att.Data})
+			continue
+		}
+		if att.Path != "" {
+			name := att.Name
+			if name == "" {
+				name = att.Path
+			}
+			blocks = append(blocks, acp.ContentBlock{Type: "resource_link", URI: fileURI(att.Path), Name: name})
+			names = append(names, name)
+		}
+	}
+	index := sess.timeline.PushUserMessage(text, names, images)
+	entry := sess.timeline.Entries[index]
+	sess.mu.Unlock()
+	s.emit(protocol.EventAgentEntry, EntryEvent{ID: sess.id, Index: index, Entry: entry})
+	s.emitStatus(sess, "")
+
+	go func() {
+		result, err := client.Prompt(context.Background(), sessionID, blocks)
+		sess.mu.Lock()
+		closed := sess.closed
+		if !closed {
+			sess.status = StatusReady
+			if err != nil {
+				sess.err = err.Error()
+			}
+		}
+		sess.mu.Unlock()
+		if closed {
+			return
+		}
+		if err != nil {
+			message := err.Error()
+			if stderr := client.Stderr(); stderr != "" {
+				message += ": " + stderr
+			}
+			sess.mu.Lock()
+			i := sess.timeline.PushError(message)
+			e := sess.timeline.Entries[i]
+			sess.status = StatusFailed
+			sess.mu.Unlock()
+			s.emit(protocol.EventAgentEntry, EntryEvent{ID: sess.id, Index: i, Entry: e})
+			s.emitStatus(sess, message)
+			return
+		}
+		_ = result
+		s.reportChanges(sess)
+		s.emitStatus(sess, "")
+	}()
+	return nil
+}
+
+// captureBase fingerprints the worktree's changed files before a turn, so the
+// turn's own edits can be told from what was already there.
+func (s *Service) captureBase(dir string) map[string]string {
+	reader, err := s.reader()
+	if err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	status, err := reader.ReadStatus(ctx, dir)
+	if err != nil {
+		return nil
+	}
+	base := make(map[string]string, len(status.Changes))
+	for _, c := range status.Changes {
+		base[c.Path] = fingerprint(c)
+	}
+	return base
+}
+
+func fingerprint(c gitread.FileChange) string {
+	added, removed := -1, -1
+	if c.Added != nil {
+		added = *c.Added
+	}
+	if c.Removed != nil {
+		removed = *c.Removed
+	}
+	return fmt.Sprintf("%s|%d|%d|%d", c.Kind, c.Area, added, removed)
+}
+
+// reportChanges reads the worktree after a turn and reports the files whose
+// state the turn changed.
+func (s *Service) reportChanges(sess *Session) {
+	reader, err := s.reader()
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	status, err := reader.ReadStatus(ctx, sess.cwd)
+	if err != nil {
+		return
+	}
+	sess.mu.Lock()
+	base := sess.turnBase
+	sess.mu.Unlock()
+	var files []FileStat
+	added, removed := 0, 0
+	for _, c := range status.Changes {
+		if base != nil && base[c.Path] == fingerprint(c) {
+			continue
+		}
+		stat := FileStat{Path: c.Path, Kind: string(c.Kind), Area: areaName(c.Area)}
+		if c.Added != nil {
+			stat.Added = *c.Added
+			added += *c.Added
+		}
+		if c.Removed != nil {
+			stat.Removed = *c.Removed
+			removed += *c.Removed
+		}
+		files = append(files, stat)
+	}
+	sess.mu.Lock()
+	sess.turnChanges = files
+	sess.turnAdded, sess.turnRemoved = added, removed
+	sess.mu.Unlock()
+	s.emit(protocol.EventAgentChanges, ChangesEvent{ID: sess.id, Files: files, Added: added, Removed: removed})
+}
+
+func areaName(a gitread.Area) string {
+	switch a {
+	case gitread.Staged:
+		return "staged"
+	case gitread.UntrackedArea:
+		return "untracked"
+	case gitread.Conflicted:
+		return "conflicted"
+	}
+	return "unstaged"
+}
+
+// fileURI is the file:// URL an ACP resource_link carries.
+func fileURI(path string) string {
+	if strings.HasPrefix(path, "file://") {
+		return path
+	}
+	return "file://" + path
+}
+
+// SetConfig changes one session setting and reports the new state.
+func (s *Service) SetConfig(_ context.Context, raw json.RawMessage) (any, error) {
+	var p SetConfigParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
+	}
+	sess := s.session(p.ID)
+	if sess == nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "no agent session %q", p.ID)
+	}
+	sess.mu.Lock()
+	client, sessionID := sess.client, sess.provider
+	boolean, isConfig := false, false
+	for _, o := range sess.config {
+		if o.ID == p.ConfigID {
+			boolean = o.Type == "boolean"
+			isConfig = true
+			break
+		}
+	}
+	useMode := !isConfig && p.ConfigID == "mode" && len(sess.modes) > 0
+	sess.mu.Unlock()
+	if client == nil || sessionID == "" {
+		return nil, protocol.Errorf(protocol.CodeBusy, "the agent is not ready")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if useMode {
+		if err := client.SetMode(ctx, sessionID, p.Value); err != nil {
+			return nil, err
+		}
+		sess.mu.Lock()
+		sess.currentMode = p.Value
+		sess.mu.Unlock()
+		s.emitMeta(sess)
+		return map[string]any{"id": p.ID}, nil
+	}
+	if err := client.SetConfigOption(ctx, sessionID, p.ConfigID, p.Value, boolean); err != nil {
+		return nil, err
+	}
+	// The agent answers with a config_option_update; reflect the choice at once
+	// so the picker does not wait on the notification.
+	sess.mu.Lock()
+	for i, o := range sess.config {
+		if o.ID == p.ConfigID {
+			sess.config[i].CurrentValue = p.Value
+		}
+	}
+	sess.mu.Unlock()
+	s.emitMeta(sess)
+	return map[string]any{"id": p.ID}, nil
+}
+
+// SetAutoApprove turns client-side auto-approval on or off for one session.
+func (s *Service) SetAutoApprove(_ context.Context, raw json.RawMessage) (any, error) {
+	var p AutoApproveParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
+	}
+	sess := s.session(p.ID)
+	if sess == nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "no agent session %q", p.ID)
+	}
+	sess.mu.Lock()
+	sess.autoApprove = p.Enabled
+	// Turning auto-approval on answers whatever is waiting right now.
+	request, requestID, answer := sess.request, sess.requestID, sess.answer
+	if p.Enabled && request != nil {
+		sess.request = nil
+		sess.answer = nil
+		if sess.status == StatusNeedsInput {
+			sess.status = StatusRunning
+		}
+	}
+	sess.mu.Unlock()
+	if p.Enabled && request != nil && answer != nil {
+		option := ""
+		for _, o := range request.Options {
+			if o.Kind == "allow_once" || o.Kind == "allow_always" {
+				option = o.OptionID
+				break
+			}
+		}
+		select {
+		case answer <- option:
+		default:
+		}
+		_ = requestID
+		s.emitStatus(sess, "")
+	}
+	s.emitMeta(sess)
+	return map[string]any{"id": p.ID, "enabled": p.Enabled}, nil
+}
+
+// Approve answers the pending request of one session.
+func (s *Service) Approve(_ context.Context, raw json.RawMessage) (any, error) {
+	var p ApproveParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
+	}
+	sess := s.session(p.ID)
+	if sess == nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "no agent session %q", p.ID)
+	}
+	sess.mu.Lock()
+	if sess.requestID != p.RequestID || sess.answer == nil {
+		sess.mu.Unlock()
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "no approval request %d", p.RequestID)
+	}
+	answer := sess.answer
+	sess.mu.Unlock()
+	select {
+	case answer <- p.OptionID:
+	default:
+	}
+	return map[string]any{"id": p.ID}, nil
+}
+
+// Cancel stops the turn the agent is running.
+func (s *Service) Cancel(_ context.Context, raw json.RawMessage) (any, error) {
+	var p IDParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
+	}
+	sess := s.session(p.ID)
+	if sess == nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "no agent session %q", p.ID)
+	}
+	sess.mu.Lock()
+	client, sessionID := sess.client, sess.provider
+	sess.mu.Unlock()
+	if client != nil && sessionID != "" {
+		_ = client.Cancel(sessionID)
+	}
+	return map[string]any{"id": p.ID}, nil
+}
+
+// Close ends the session and its process.
+func (s *Service) Close(_ context.Context, raw json.RawMessage) (any, error) {
+	var p IDParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
+	}
+	s.mu.Lock()
+	sess, ok := s.sessions[p.ID]
+	if ok {
+		delete(s.sessions, p.ID)
+	}
+	s.mu.Unlock()
+	if !ok {
+		return map[string]any{"id": p.ID}, nil
+	}
+	sess.mu.Lock()
+	sess.closed = true
+	sess.status = StatusClosed
+	cancel := sess.cancel
+	client := sess.client
+	answer := sess.answer
+	sess.answer = nil
+	sess.mu.Unlock()
+	if answer != nil {
+		select {
+		case answer <- "":
+		default:
+		}
+	}
+	if cancel != nil {
+		cancel()
+	}
+	if client != nil {
+		client.Close()
+	}
+	s.emit(protocol.EventAgentExit, ExitEvent{ID: p.ID, Code: 0})
+	return map[string]any{"id": p.ID}, nil
+}
+
+// List reports the live sessions, for a client that reconnects.
+func (s *Service) List(context.Context, json.RawMessage) (any, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]map[string]any, 0, len(s.sessions))
+	for _, sess := range s.sessions {
+		sess.mu.Lock()
+		entry := map[string]any{
+			"id": sess.id, "project_id": sess.project, "agent": sess.agent, "title": sess.title,
+			"status": sess.status, "error": sess.err, "cwd": sess.cwd, "session_id": sess.provider,
+			"entries": sess.timeline.Entries,
+			"config":  sess.config, "modes": sess.modes, "current_mode": sess.currentMode,
+			"usage": sess.usage, "commands": sess.commands,
+			"image_prompt":  sess.caps.PromptCapabilities.Image,
+			"auto_approve":  sess.autoApprove,
+			"changes":       sess.turnChanges,
+			"changes_added": sess.turnAdded, "changes_removed": sess.turnRemoved,
+		}
+		if sess.request != nil {
+			entry["request_id"] = sess.requestID
+			entry["request"] = sess.request
+		}
+		out = append(out, entry)
+		sess.mu.Unlock()
+	}
+	return map[string]any{"sessions": out}, nil
+}
+
+// CloseAll ends every session; the daemon calls it while shutting down.
+func (s *Service) CloseAll() {
+	s.mu.Lock()
+	sessions := make([]*Session, 0, len(s.sessions))
+	for _, sess := range s.sessions {
+		sessions = append(sessions, sess)
+	}
+	s.sessions = map[string]*Session{}
+	s.mu.Unlock()
+	for _, sess := range sessions {
+		sess.mu.Lock()
+		sess.closed = true
+		cancel, client := sess.cancel, sess.client
+		sess.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		if client != nil {
+			client.Close()
+		}
+	}
+}
+
+func (s *Service) session(id string) *Session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sessions[id]
+}
+
+func (s *Service) emitStatus(sess *Session, message string) {
+	sess.mu.Lock()
+	status := StatusEvent{
+		ID: sess.id, Status: sess.status, Error: sess.err,
+		Title: sess.title, SessionID: sess.provider, Agent: sess.agent,
+	}
+	sess.mu.Unlock()
+	if message != "" {
+		status.Error = message
+	}
+	s.emit(protocol.EventAgentStatus, status)
+}
+
+func (s *Service) emitMeta(sess *Session) {
+	sess.mu.Lock()
+	meta := MetaEvent{
+		ID: sess.id, Config: sess.config, Modes: sess.modes, CurrentMode: sess.currentMode,
+		Usage: sess.usage, Commands: sess.commands, ImagePrompt: sess.caps.PromptCapabilities.Image,
+		AutoApprove: sess.autoApprove,
+	}
+	sess.mu.Unlock()
+	s.emit(protocol.EventAgentMeta, meta)
+}

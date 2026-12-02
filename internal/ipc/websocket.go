@@ -2,6 +2,7 @@ package ipc
 
 import (
 	"bufio"
+	"crypto/rand"
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/binary"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -149,6 +151,47 @@ type webSocketConn struct {
 	reader *bufio.Reader
 	rest   []byte
 	mu     sync.Mutex
+	// mask marks a client connection: RFC 6455 requires every client frame
+	// masked, while a server never masks.
+	mask bool
+}
+
+// DialWebSocket opens a client connection to a daemon's /ws endpoint: the same
+// frames the unix socket carries, for a daemon reached over a tunnel or a
+// network. The token rides the query string, where the upgrade check reads it.
+func DialWebSocket(addr, token string) (net.Conn, error) {
+	raw, err := net.DialTimeout("tcp", addr, 10*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	// A stalled tunnel must not hang the handshake forever.
+	_ = raw.SetDeadline(time.Now().Add(10 * time.Second))
+	defer raw.SetDeadline(time.Time{})
+	key := make([]byte, 16)
+	if _, err := rand.Read(key); err != nil {
+		raw.Close()
+		return nil, err
+	}
+	req := "GET /ws?token=" + url.QueryEscape(token) + " HTTP/1.1\r\nHost: " + addr +
+		"\r\nUpgrade: websocket\r\nConnection: Upgrade" +
+		"\r\nSec-WebSocket-Key: " + base64.StdEncoding.EncodeToString(key) +
+		"\r\nSec-WebSocket-Version: 13\r\n\r\n"
+	if _, err := raw.Write([]byte(req)); err != nil {
+		raw.Close()
+		return nil, err
+	}
+	reader := bufio.NewReader(raw)
+	resp, err := http.ReadResponse(reader, nil)
+	if err != nil {
+		raw.Close()
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		_ = resp.Body.Close()
+		raw.Close()
+		return nil, errWSRefused
+	}
+	return &webSocketConn{conn: raw, reader: reader, mask: true}, nil
 }
 
 func newWebSocketConn(conn net.Conn, reader *bufio.Reader) *webSocketConn {
@@ -277,6 +320,19 @@ func (c *webSocketConn) writeFrame(opcode byte, payload []byte) error {
 		for shift := 56; shift >= 0; shift -= 8 {
 			header = append(header, byte(size>>shift))
 		}
+	}
+	if c.mask {
+		header[1] |= 0x80
+		mask := make([]byte, 4)
+		if _, err := rand.Read(mask); err != nil {
+			return err
+		}
+		header = append(header, mask...)
+		masked := make([]byte, len(payload))
+		for i, b := range payload {
+			masked[i] = b ^ mask[i%4]
+		}
+		payload = masked
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

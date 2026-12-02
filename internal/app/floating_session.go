@@ -88,7 +88,7 @@ func (a *App) startFloatingSession(kind string) {
 	// Starting a session in the panel must not move the main window's own tab:
 	// the panel is a second place to work, not a remote control for the first.
 	if previous != "" {
-		a.activeTab = previous
+		a.setActiveRun(previous)
 	}
 	a.floating.err = ""
 	a.floating.model = a.floating.model.selectTab(tab.ID)

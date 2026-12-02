@@ -20,7 +20,7 @@ func (a *App) StartClaudeForProbe(dir string) error {
 	if err != nil {
 		return err
 	}
-	a.activeTab = tab.ID
+	a.setActiveRun(tab.ID)
 	return nil
 }
 

@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 )
@@ -45,10 +44,19 @@ func (a *App) ensurePanels(project projects.Project) {
 		return
 	}
 	data.loading = true
-	filesService := files.New()
+	filesService := a.filesFor(project.ID)
 	// Read on the main thread: the project list is only safe to touch here.
 	children := a.worktreeGroupChildren(project)
 	go func(children []projects.Project) {
+		if project.Remote != "" {
+			if _, err := a.ensureRemoteBackend(project.Remote); err != nil {
+				a.post(func() {
+					data.loading = false
+					data.err = err.Error()
+				})
+				return
+			}
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 
@@ -58,7 +66,7 @@ func (a *App) ensurePanels(project projects.Project) {
 		} else {
 			result.err = err.Error()
 		}
-		if reader, err := gitread.New(); err == nil {
+		if reader, err := a.gitReader(); err == nil {
 			if status, err := reader.ReadStatus(ctx, project.Path); err == nil {
 				result.branch = status.Branch
 				result.root = status.RepositoryRoot

@@ -27,7 +27,7 @@ func TestDescribeListsMethodsAndEvents(t *testing.T) {
 	if len(result.Methods) != 1 || result.Methods[0] != "ping" {
 		t.Fatalf("methods %v", result.Methods)
 	}
-	if len(result.Events) != 4 {
+	if len(result.Events) != 11 {
 		t.Fatalf("events %v", result.Events)
 	}
 }
@@ -37,7 +37,7 @@ func TestSubscribeDefaultsToEveryEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.(protocol.SubscribeResult).Kinds) != 4 {
+	if len(got.(protocol.SubscribeResult).Kinds) != 11 {
 		t.Fatalf("kinds %+v", got)
 	}
 }

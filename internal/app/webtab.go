@@ -66,8 +66,8 @@ func (a *App) stopDSHEmbed() {
 // at once with a loading card, and the web view joins it once the host answers.
 func (a *App) openWebSession(p projects.Project, s agentsession.AgentSession) {
 	if tab := a.runningWebTabForSession(p.ID, s.ID); tab != nil {
-		a.activeTab = tab.ID
-		a.activeProject = tab.ProjectID
+		a.switchProject(tab.ProjectID)
+		a.setActiveRun(tab.ID)
 		a.ensureWebView(tab)
 		return
 	}
@@ -77,8 +77,8 @@ func (a *App) openWebSession(p projects.Project, s agentsession.AgentSession) {
 	}
 	tab := a.runs.OpenWeb(p.ID, p.Path, s.ID, title)
 	a.dropBlankTabs()
-	a.activeTab = tab.ID
-	a.activeProject = p.ID
+	a.switchProject(p.ID)
+	a.setActiveRun(tab.ID)
 	a.err = ""
 	a.ensureWebView(tab)
 }
@@ -90,8 +90,8 @@ func (a *App) openWebSession(p projects.Project, s agentsession.AgentSession) {
 func (a *App) openNewWebSession(p projects.Project, directory, prompt string) {
 	tab := a.runs.OpenWeb(p.ID, p.Path, "", fallback("", prompt, "DeepSeek"))
 	a.dropBlankTabs()
-	a.activeTab = tab.ID
-	a.activeProject = p.ID
+	a.switchProject(p.ID)
+	a.setActiveRun(tab.ID)
 	a.err = ""
 	tab.webLoading = true
 	// The prompt is kept on the tab: a failed host call retries from the error

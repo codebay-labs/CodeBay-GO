@@ -27,6 +27,13 @@ var Events = []string{
 	protocol.EventSessionTitle,
 	protocol.EventSessionAttention,
 	protocol.EventSessionExit,
+	protocol.EventAgentEntry,
+	protocol.EventAgentAppend,
+	protocol.EventAgentStatus,
+	protocol.EventAgentRequest,
+	protocol.EventAgentExit,
+	protocol.EventAgentMeta,
+	protocol.EventAgentChanges,
 }
 
 // Describe answers describe: the terminal protocol version, coarse caps, every
@@ -34,7 +41,7 @@ var Events = []string{
 func (s *Service) Describe(context.Context, json.RawMessage) (any, error) {
 	return protocol.DescribeResult{
 		Protocol:     s.version,
-		Capabilities: []string{"rpc", "events", "terminal.data", "files", "git", "agents", "ai"},
+		Capabilities: []string{"rpc", "events", "terminal.data", "files", "git", "agents", "agent.acp", "ai"},
 		Methods:      s.registry.Methods(),
 		Events:       append([]string(nil), Events...),
 	}, nil

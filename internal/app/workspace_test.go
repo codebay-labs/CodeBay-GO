@@ -1,0 +1,96 @@
+package app
+
+import (
+	"testing"
+
+	"github.com/codebay-labs/codebay-go/internal/gitread"
+	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
+)
+
+// TestSwitchModeKeepsRunningWork proves a mode switch only changes what is
+// drawn: the open files are the same tabs afterwards, not reopened buffers.
+func TestSwitchModeKeepsRunningWork(t *testing.T) {
+	tab := &readerTab{path: "a.go"}
+	a := &App{
+		activeMode: workspace.Agent,
+		modeFace:   [3]int{0, 3, 4},
+		readerTabs: []*readerTab{tab},
+	}
+	a.switchMode(workspace.Code)
+	if a.mode() != workspace.Code {
+		t.Fatalf("mode = %v, want Code", a.mode())
+	}
+	if a.dockFace != 3 {
+		t.Fatalf("dock face = %d, want the code face 3", a.dockFace)
+	}
+	if len(a.readerTabs) != 1 || a.readerTabs[0] != tab {
+		t.Fatalf("the open file did not survive the switch: %v", a.readerTabs)
+	}
+	a.switchMode(workspace.Agent)
+	if a.dockFace != 0 {
+		t.Fatalf("dock face = %d, want the agent face back", a.dockFace)
+	}
+	if len(a.readerTabs) != 1 || a.readerTabs[0] != tab {
+		t.Fatal("the open file did not survive the way back")
+	}
+}
+
+// TestSwitchProjectRestoresItsOwnWorkspace proves each project keeps its mode
+// and its open files, and that neither is rebuilt from disk on the way back.
+func TestSwitchProjectRestoresItsOwnWorkspace(t *testing.T) {
+	tab := &readerTab{path: "a.go"}
+	a := &App{
+		activeProject: "p",
+		activeMode:    workspace.Agent,
+		modeFace:      [3]int{0, 3, 4},
+		workspaces:    map[string]workspace.State{},
+		readerSets:    map[string]*readerSet{},
+		readerTabs:    []*readerTab{tab},
+		readerActive:  tab,
+	}
+	a.switchProject("q")
+	if a.activeProject != "q" {
+		t.Fatalf("active project = %q, want q", a.activeProject)
+	}
+	if len(a.readerTabs) != 0 {
+		t.Fatalf("the other project still shows these files: %v", a.readerTabs)
+	}
+	if got := a.workspaces["p"]; got.File != "a.go" || got.Mode != workspace.Agent {
+		t.Fatalf("saved workspace = %+v, want a.go in agent mode", got)
+	}
+	a.switchProject("p")
+	if len(a.readerTabs) != 1 || a.readerTabs[0] != tab {
+		t.Fatal("switching back did not restore the parked file")
+	}
+}
+
+// TestProjectSwitchDropsAnotherProjectsPatch covers the all-repositories Git
+// scope: a patch read from another repository is transient for the project in
+// front, and the project it belongs to is the only one that saves it.
+func TestProjectSwitchDropsAnotherProjectsPatch(t *testing.T) {
+	a := &App{
+		workspaces: map[string]workspace.State{},
+		projectList: []projects.Project{
+			{ID: "p", Name: "P", Path: "/repo/p"},
+			{ID: "q", Name: "Q", Path: "/repo/q"},
+		},
+		diffTitle:   "x.go",
+		diffPending: true,
+		diffStage: &diffStageContext{project: projects.Project{ID: "q", Path: "/repo/q"},
+			change: gitread.FileChange{Path: "x.go"}},
+	}
+	a.captureWorkspace("p")
+	if got := a.workspaces["p"].Diff; got != "" {
+		t.Fatalf("p saved q's patch: %q", got)
+	}
+	a.captureWorkspace("q")
+	if got := a.workspaces["q"].Diff; got != "x.go" {
+		t.Fatalf("q did not save its own patch: %q", got)
+	}
+	// Restoring a project with no patch drops the one still in front.
+	a.restoreWorkspace("p")
+	if a.diffTitle != "" || a.diffPending || a.diffStage != nil {
+		t.Fatalf("the patch survived the switch: %q pending=%v", a.diffTitle, a.diffPending)
+	}
+}

@@ -98,7 +98,7 @@ func (a *App) loadWorkbenchLog(keepSelection bool) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		reader, err := gitlog.New()
+		reader, err := a.gitLog()
 		var page gitlog.Page
 		var branches []gitread.Branch
 		if err == nil {
@@ -109,7 +109,7 @@ func (a *App) loadWorkbenchLog(keepSelection bool) {
 			})
 		}
 		if err == nil {
-			if read, readErr := gitread.New(); readErr == nil {
+			if read, readErr := a.gitReader(); readErr == nil {
 				branches, _ = read.Branches(ctx, root, "HEAD")
 			}
 		}
@@ -167,7 +167,7 @@ func (a *App) loadWorkbenchCommit(log *wbLog, hash string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		reader, err := gitread.New()
+		reader, err := a.gitReader()
 		var files []gitread.CommitFile
 		if err == nil {
 			files, err = reader.CommitFiles(ctx, root, hash)
@@ -227,25 +227,26 @@ func (a *App) wbLaneColor(key string) ui.Color {
 func (a *App) wbLogPane(c *ui.Context) {
 	st := a.workbench
 	p := a.palette
-	ui.Column(c).Fill().Children(func() {
-		ui.Row(c).Height(34).Padding(0, 8).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, t("提交历史", "Log")).FontSize(12).Bold().TextColor(p.Ink).MaxLines(1).Shrink(0)
-			if log := st.log; log != nil && !log.loading && len(log.commits) > 0 {
-				ui.Text(c, fmt.Sprintf("%d", len(log.commits))).FontSize(9).TextColor(p.Faint)
-			}
-			ui.Spacer(c)
+	ui.Column(c).Grow(1).MinHeight(0).Children(func() {
+		ui.Row(c).Height(32).Padding(0, railGutter).Gap(6).AlignItems(ui.Center).Children(func() {
 			if log := st.log; log != nil {
 				a.wbBranchPicker(c, log)
-				input := ui.TextInput(c, &log.filter).
-					Placeholder(t("搜索提交信息", "Search messages")).
-					FontSize(11).Height(22).Width(180).Border(1, p.Surface)
-				if input.Submitted() {
-					a.reloadWorkbenchLog()
-				}
-				if input.Changed() && strings.TrimSpace(log.filter) == "" {
-					a.reloadWorkbenchLog()
-				}
-				a.chromeButton(c, "refresh", 22, t("刷新日志", "Refresh log"), false, a.reloadWorkbenchLog)
+				// The same 28px well the drawer's other filters wear, so the picker,
+				// the field and the refresh button all stand one height.
+				well := ui.Row(c).Height(28).PaddingStart(9).PaddingEnd(6).Gap(6).
+					Radius(rowRadius).Background(p.Chip).Grow(1).MinWidth(0).AlignItems(ui.Center)
+				well.Children(func() {
+					input := ui.TextInput(c, &log.filter).
+						Placeholder(t("搜索提交信息", "Search messages")).
+						FontSize(12).FillWidth().Background(p.Chip).Border(1, p.Chip)
+					if input.Submitted() {
+						a.reloadWorkbenchLog()
+					}
+					if input.Changed() && strings.TrimSpace(log.filter) == "" {
+						a.reloadWorkbenchLog()
+					}
+				})
+				a.chromeButton(c, "refresh", 28, t("刷新日志", "Refresh log"), false, a.reloadWorkbenchLog)
 			}
 		})
 		ui.Box(c).Height(1).Background(p.Separator)
@@ -261,7 +262,7 @@ func (a *App) wbBranchPicker(c *ui.Context, log *wbLog) {
 	if label == "" {
 		label = t("HEAD", "HEAD")
 	}
-	button := ui.Button(c, "").Padding(2, 8).Height(22).Radius(6)
+	button := ui.Button(c, "").Padding(2, 8).Height(28).Radius(6)
 	button.Children(func() {
 		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 			if svg := Chrome("git-branch"); svg != nil {
@@ -328,24 +329,25 @@ func (a *App) wbLogBody(c *ui.Context) {
 		return
 	}
 	ui.Column(c).Grow(1).Children(func() {
-		// The header row lines up with the list's columns: graph, subject,
-		// author, date.
-		ui.Row(c).Height(22).Padding(0, 8).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Width(log.graphWidth)
-			ui.Text(c, t("提交", "Commit")).FontSize(9).LetterSpacing(0.3).TextColor(p.Muted).Grow(1)
-			ui.Text(c, t("作者", "Author")).FontSize(9).LetterSpacing(0.3).TextColor(p.Muted).Width(110)
-			ui.Text(c, t("时间", "Date")).FontSize(9).LetterSpacing(0.3).TextColor(p.Muted).Width(84)
+		// A list fills the chosen row with the theme accent; build it under a
+		// copy that puts the quiet selection plate there and keeps text in ink,
+		// so the chosen commit reads light, not a dark slab over the graph.
+		listTheme := *c.Theme()
+		listTheme.Background = ui.Transparent
+		listTheme.Accent, listTheme.AccentText = p.SelectedRow, p.Ink
+		listTheme.SurfaceHover = p.Hover
+		listTheme.Radius = 6
+		ui.Themed(c, &listTheme).Grow(1).Children(func() {
+			list := ui.List(c, &ui.ListState{
+				Selected: &log.selected,
+				Key:      func(i int) any { return log.commits[i].Hash },
+			}, len(log.commits), func(i int) {
+				a.wbLogRow(c, log, i)
+			}).Grow(1)
+			if list.Changed() && log.selected >= 0 && log.selected < len(log.commits) {
+				a.loadWorkbenchCommit(log, log.commits[log.selected].Hash)
+			}
 		})
-		ui.Box(c).Height(1).Background(p.Separator)
-		list := ui.List(c, &ui.ListState{
-			Selected: &log.selected,
-			Key:      func(i int) any { return log.commits[i].Hash },
-		}, len(log.commits), func(i int) {
-			a.wbLogRow(c, log, i)
-		}).Grow(1)
-		if list.Changed() && log.selected >= 0 && log.selected < len(log.commits) {
-			a.loadWorkbenchCommit(log, log.commits[log.selected].Hash)
-		}
 		ui.Box(c).Height(1).Background(p.Separator)
 		ui.Row(c).Height(30).Padding(0, 10).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, fmt.Sprintf(t("已加载 %d", "%d loaded"), len(log.commits))).FontSize(9).TextColor(p.Faint)
@@ -363,24 +365,31 @@ func (a *App) wbLogBody(c *ui.Context) {
 	})
 }
 
-// wbLogRow is one commit: its lane graph, subject, author, and date.
+// wbLogRow is one commit: its lane graph beside a two-line cell -- the subject
+// leads, author and date ride below as one quiet line. The narrow rail never
+// squeezes the message against fixed author/date columns.
 func (a *App) wbLogRow(c *ui.Context, log *wbLog, i int) {
 	p := a.palette
 	commit := log.commits[i]
-	row := ui.Row(c).Key(commit.Hash).Height(wbRowHeight).Padding(0, 8).Gap(6).AlignItems(ui.Center)
+	const rowHeight = 40
+	row := ui.Row(c).Key(commit.Hash).Height(rowHeight).Padding(0, 8).Gap(6).AlignItems(ui.Center)
 	row.ContextMenu(func(m *ui.Menu) { a.wbCommitMenu(m, log, i) })
 	row.Children(func() {
 		if i < len(log.rows) {
 			graphRow := log.rows[i]
-			ui.Box(c).Width(log.graphWidth).Height(wbRowHeight).Draw(func(painter *ui.Painter, r ui.Rect) {
+			ui.Box(c).Width(log.graphWidth).Height(rowHeight).Draw(func(painter *ui.Painter, r ui.Rect) {
 				a.drawWBGraphRow(painter, r, graphRow)
 			})
 		} else {
 			ui.Box(c).Width(log.graphWidth)
 		}
-		ui.Text(c, commit.Subject).FontSize(11).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
-		ui.Text(c, commit.AuthorName).FontSize(10).TextColor(p.Muted).Width(110).MaxLines(1).Ellipsis("…")
-		ui.Text(c, wbCommitDate(commit)).FontSize(9).TextColor(p.Faint).Width(84)
+		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+			ui.Text(c, commit.Subject).FontSize(11).TextColor(p.Ink).MaxLines(1).Ellipsis("…")
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, commit.AuthorName).FontSize(9).TextColor(p.Muted).Grow(1).MinWidth(0).MaxLines(1).Ellipsis("…")
+				ui.Text(c, wbCommitDate(commit)).FontSize(9).TextColor(p.Faint).Shrink(0)
+			})
+		})
 	})
 }
 

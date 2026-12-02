@@ -6,7 +6,6 @@ import (
 
 	"github.com/egoist/mygo/ui/editor"
 
-	"github.com/codebay-labs/codebay-go/internal/gitread"
 )
 
 // ensureDiffBase reads the file as HEAD has it and hands it to the editor, which
@@ -26,7 +25,7 @@ func (a *App) ensureDiffBase(tab *readerTab) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
-		reader, err := gitread.New()
+		reader, err := a.gitReader()
 		if err != nil {
 			return
 		}

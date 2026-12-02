@@ -1,0 +1,297 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/codebay-labs/codebay-go/internal/files"
+	"github.com/codebay-labs/codebay-go/internal/ipc"
+	"github.com/codebay-labs/codebay-go/internal/launch"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
+)
+
+// remoteBackend is one server's daemon reached through an SSH tunnel: the same
+// binary as the local daemon, so every workspace RPC (files, git, terminals,
+// agents, history) works on the server unchanged.
+type remoteBackend struct {
+	host      string
+	transport *daemonTransport
+	agent     *agentClient
+}
+
+func (a *App) remoteBackendFor(host string) *remoteBackend {
+	a.remotesMu.Lock()
+	defer a.remotesMu.Unlock()
+	return a.remotes[host]
+}
+
+// ensureRemoteBackend starts the server daemon if needed, forwards its
+// WebSocket over SSH and dials the two clients. The server binary must already
+// be installed; the error carries the one-time command.
+func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
+	a.remotesMu.Lock()
+	if b := a.remotes[host]; b != nil {
+		a.remotesMu.Unlock()
+		return b, nil
+	}
+	if boot, ok := a.remoteBoots[host]; ok {
+		a.remotesMu.Unlock()
+		<-boot.done
+		return boot.b, boot.err
+	}
+	boot := &remoteBoot{done: make(chan struct{})}
+	if a.remoteBoots == nil {
+		a.remoteBoots = map[string]*remoteBoot{}
+	}
+	a.remoteBoots[host] = boot
+	a.remotesMu.Unlock()
+	// The ssh round trips run without the lock: a render asking for the
+	// backend mid-boot gets nil instead of freezing behind the handshake.
+	boot.b, boot.err = a.bootstrapRemote(host)
+	a.remotesMu.Lock()
+	delete(a.remoteBoots, host)
+	if boot.err == nil {
+		if a.remotes == nil {
+			a.remotes = map[string]*remoteBackend{}
+		}
+		a.remotes[host] = boot.b
+	}
+	close(boot.done)
+	a.remotesMu.Unlock()
+	if boot.err == nil {
+		a.runs.UseRemoteDaemon(host, boot.b.transport)
+	}
+	return boot.b, boot.err
+}
+
+// remoteBoot is one in-flight bootstrap; waiters read its result after done.
+type remoteBoot struct {
+	done chan struct{}
+	b    *remoteBackend
+	err  error
+}
+
+func (a *App) bootstrapRemote(host string) (*remoteBackend, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if err := ensureSSHMaster(ctx, host); err != nil {
+		return nil, err
+	}
+	out, err := sshOutput(ctx, host, `test -x "$HOME/.codebay/codebay-go" && echo OK`)
+	if err != nil || strings.TrimSpace(out) != "OK" {
+		return nil, fmt.Errorf("%s", t("服务器上没有 remote 程序，先一次性安装：", "the remote program is missing on the server; install it once: ")+
+			"scp -P <port> build/linux-amd64/codebay-go <host>:~/.codebay/codebay-go")
+	}
+	// An isolated XDG home keeps this daemon apart from one the user runs.
+	_, _ = sshOutput(ctx, host, `mkdir -p "$HOME/.codebay"; XDG_DATA_HOME="$HOME/.codebay/data" XDG_RUNTIME_DIR="$HOME/.codebay/run" nohup "$HOME/.codebay/codebay-go" --daemon >>"$HOME/.codebay/daemon.log" 2>&1 & echo STARTED`)
+	// Some SSH bridges forward exec channels but not ports: speak the daemon's
+	// frames over an exec stdio proxy instead of a forwarded socket.
+	probe, err := sshDaemonConn(host)
+	if err != nil {
+		return nil, err
+	}
+	pc, err := newDaemonClient(ctx, probe)
+	if err != nil {
+		probe.Close()
+		return nil, fmt.Errorf("%s%v", t("SSH 通道连不上服务器的 daemon：", "the SSH channel cannot reach the server daemon: "), err)
+	}
+	pc.Close()
+	transport := newDaemonTransport(func(ctx context.Context) (*daemonClient, error) {
+		conn, err := sshDaemonConn(host)
+		if err != nil {
+			return nil, err
+		}
+		return newDaemonClient(ctx, conn)
+	})
+	agent, err := dialAgentClientWith(func() (*ipc.Client, error) {
+		return ipc.NewClient(newExecConn(host, "call")), nil
+	}, func(ev protocol.Event) {
+		a.post(func() { a.applyAgentEvent(ev) })
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &remoteBackend{host: host, transport: transport, agent: agent}, nil
+}
+
+// remoteEnvPrefix isolates the remote daemon's state from any daemon the user
+// runs on the same machine.
+const remoteEnvPrefix = `XDG_DATA_HOME="$HOME/.codebay/data" XDG_RUNTIME_DIR="$HOME/.codebay/run" `
+
+// sshDaemonConn is one exec-channel connection to the remote daemon.
+func sshDaemonConn(host string) (net.Conn, error) {
+	return newExecConn(host, "auto"), nil
+}
+
+type sshAddr struct{}
+
+func (sshAddr) Network() string { return "ssh" }
+func (sshAddr) String() string  { return "ssh" }
+
+// closeRemotes ends the tunnels when the window quits; the server daemons keep
+// their sessions, exactly like the local one.
+func (a *App) closeRemotes() {
+	a.remotesMu.Lock()
+	defer a.remotesMu.Unlock()
+	for host, b := range a.remotes {
+		b.agent.Close()
+		b.transport.closeAll()
+		_ = exec.Command("ssh", "-o", "ControlPath="+sshControlPath(host), "-O", "exit", host).Run()
+	}
+	a.remotes = map[string]*remoteBackend{}
+}
+
+// sshArgs is the non-interactive ssh invocation for a destination that may
+// carry a :port suffix. All execs multiplex over one ControlMaster connection:
+// some bridges stall for tens of seconds per new connection, but carry a
+// established one reliably.
+func sshArgs(host string) []string {
+	args := []string{
+		"-o", "BatchMode=yes",
+		"-o", "StrictHostKeyChecking=accept-new",
+		"-o", "ServerAliveInterval=30",
+		// Client-only: the master is started separately with its stdio on
+		// /dev/null, so it can never hold a call's output pipe.
+		"-o", "ControlMaster=no",
+		"-o", "ControlPath=" + sshControlPath(host),
+	}
+	h, port := launch.SplitSSHPort(host)
+	if port != "" {
+		args = append(args, "-p", port)
+	}
+	return append(args, h)
+}
+
+// sshControlPath is a short local socket name for the master connection.
+func sshControlPath(host string) string {
+	safe := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return '-'
+	}, host)
+	return filepath.Join(os.TempDir(), "cb-ssh-"+safe)
+}
+
+// ensureSSHMaster brings up the multiplexing master once; every later exec
+// rides it instead of paying the bridge's per-connection setup.
+func ensureSSHMaster(ctx context.Context, host string) error {
+	path := sshControlPath(host)
+	h, port := launch.SplitSSHPort(host)
+	args := []string{
+		"-o", "BatchMode=yes",
+		"-o", "StrictHostKeyChecking=accept-new",
+		"-o", "ControlMaster=yes",
+		"-o", "ControlPath=" + path,
+		"-o", "ControlPersist=600",
+		"-N", "-f",
+	}
+	if port != "" {
+		args = append(args, "-p", port)
+	}
+	args = append(args, h)
+	cmd := exec.Command("ssh", args...)
+	devnull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer devnull.Close()
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = devnull, devnull, devnull
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	_ = cmd.Wait()
+	deadline := time.Now().Add(25 * time.Second)
+	for {
+		check := exec.CommandContext(ctx, "ssh", "-o", "ControlPath="+path, "-O", "check", h)
+		check.Stdout, check.Stderr = nil, nil
+		if err := check.Run(); err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s", t("SSH 主连接建立失败", "the SSH master connection did not come up"))
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+func sshOutput(ctx context.Context, host, script string) (string, error) {
+	f, err := os.CreateTemp("", "cb-ssh-out-")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	cmd := exec.CommandContext(ctx, "ssh", append(sshArgs(host), script)...)
+	cmd.Stdout = f
+	if err := cmd.Run(); err != nil {
+		return "", err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+	out, err := io.ReadAll(f)
+	return string(out), err
+}
+
+// fileService is the project browser's surface: the local implementation reads
+// this machine, the remote one asks the server daemon over RPC.
+type fileService interface {
+	List(ctx context.Context, directory string) (files.Tree, error)
+	Search(ctx context.Context, directory, query string, paths []string) (files.Matches, error)
+	Read(ctx context.Context, directory, path string) (files.Text, error)
+	Write(ctx context.Context, directory, path, text string) error
+}
+
+func (a *App) filesFor(projectID string) fileService {
+	if p, ok := a.project(projectID); ok && p.Remote != "" {
+		if b := a.remoteBackendFor(p.Remote); b != nil {
+			return remoteFiles{b.transport}
+		}
+		// No tunnel yet: fail loud instead of reading the wrong machine.
+		return remoteFiles{}
+	}
+	return files.New()
+}
+
+type remoteFiles struct{ d *daemonTransport }
+
+func (r remoteFiles) List(ctx context.Context, dir string) (files.Tree, error) {
+	var out files.Tree
+	err := r.d.rpc(ctx, protocol.MethodFilesList, map[string]any{"directory": dir}, &out)
+	return out, err
+}
+
+func (r remoteFiles) Search(ctx context.Context, dir, query string, paths []string) (files.Matches, error) {
+	var out files.Matches
+	err := r.d.rpc(ctx, protocol.MethodFilesSearch, map[string]any{"directory": dir, "query": query, "paths": paths}, &out)
+	return out, err
+}
+
+func (r remoteFiles) Read(ctx context.Context, dir, path string) (files.Text, error) {
+	var out files.Text
+	err := r.d.rpc(ctx, protocol.MethodFilesRead, map[string]any{"directory": dir, "path": path}, &out)
+	return out, err
+}
+
+func (r remoteFiles) Write(ctx context.Context, dir, path, text string) error {
+	return r.d.rpc(ctx, protocol.MethodFilesWrite, map[string]any{"directory": dir, "path": path, "text": text}, nil)
+}
+
+// agentClientFor picks the control plane that owns the tab's session.
+func (a *App) agentClientFor(tab *Tab) *agentClient {
+	if tab != nil && tab.remote != "" {
+		if b := a.remoteBackendFor(tab.remote); b != nil {
+			return b.agent
+		}
+		return nil
+	}
+	return a.agentRPC
+}

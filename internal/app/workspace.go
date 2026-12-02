@@ -1,0 +1,641 @@
+package app
+
+import (
+	"fmt"
+	"path/filepath"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/codebay-labs/codebay-go/internal/gitread"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
+)
+
+// readerSet is one project's open files while another project is in front.
+// The tabs themselves move here: a buffer with unsaved edits must survive a
+// project switch, so it is parked, never rebuilt from disk.
+type readerSet struct {
+	tabs   []*readerTab
+	active *readerTab
+	empty  bool
+}
+
+// mode reads the work mode, treating an App built without New as agent mode.
+func (a *App) mode() workspace.Mode {
+	if !a.activeMode.Valid() {
+		return workspace.Agent
+	}
+	return a.activeMode
+}
+
+// modeFaces are the dock faces each mode offers. The dock follows the mode:
+// the helpers of what that mode is doing, never the navigation the header
+// already carries.
+func (a *App) modeFaces() []int {
+	switch a.mode() {
+	case workspace.Code:
+		// The editor's helpers: a terminal, the places a name is used, and
+		// the Git summary to jump across when a change needs committing.
+		return []int{3, 6, 2}
+	case workspace.Git:
+		return []int{7, 3}
+	default:
+		// The session's helpers: its worktrees, the shell, and Git's state.
+		return []int{0, 3, 2}
+	}
+}
+
+// currentDockFace is the face the dock shows, falling back to the mode's first
+// face when the stored one belongs to another mode.
+func (a *App) currentDockFace() int {
+	faces := a.modeFaces()
+	for _, face := range faces {
+		if face == a.dockFace {
+			return face
+		}
+	}
+	return faces[0]
+}
+
+// switchMode changes the window's work mode. It only changes what is drawn:
+// terminals keep running, editor buffers keep their edits, a language server
+// stays attached, and the Git workbench keeps its repositories and log.
+func (a *App) switchMode(mode workspace.Mode) {
+	if !mode.Valid() || mode == a.mode() {
+		return
+	}
+	a.captureWorkspace(a.activeProject)
+	a.modeFace[int(a.mode())] = a.dockFace
+	a.activeMode = mode
+	a.dockFace = a.modeFace[int(mode)]
+	a.ensureModeState()
+	a.saveWorkspaces()
+}
+
+// ensureModeState prepares what a mode needs the first time it is shown,
+// without ever restarting what another mode left running.
+func (a *App) ensureModeState() {
+	switch a.mode() {
+	case workspace.Git:
+		if a.workbench == nil {
+			a.openWorkbench()
+		}
+		a.ensureWorkbench()
+	case workspace.Code:
+		a.ensureCodeFiles()
+	}
+}
+
+// ensureCodeFiles reopens the project's saved files when the code mode has
+// nothing on screen yet.
+func (a *App) ensureCodeFiles() {
+	if a.previewPath != "" || a.diffTitle != "" || len(a.readerTabs) > 0 {
+		return
+	}
+	if a.activeProject == "" {
+		return
+	}
+	state := a.workspaces[a.activeProject]
+	paths := make([]string, 0, len(state.Open)+1)
+	if state.File != "" {
+		paths = append(paths, state.File)
+	}
+	for _, path := range state.Open {
+		if path != state.File {
+			paths = append(paths, path)
+		}
+	}
+	if len(paths) > 8 {
+		paths = paths[:8]
+	}
+	for _, path := range paths {
+		a.openReaderTab(a.activeProject, path, false)
+	}
+}
+
+// switchProject brings another project's workspace forward: its work mode,
+// its open files, the patch it had open and the session tab it was on. Every
+// project keeps its own state, so switching back is where it left off.
+func (a *App) switchProject(id string) {
+	if id == "" || id == a.activeProject {
+		return
+	}
+	old := a.activeProject
+	a.captureWorkspace(old)
+	a.stashReaders(old)
+	a.activeProject = id
+	a.restoreWorkspace(id)
+	// The workbench follows the project in front: its repositories, its log and
+	// the patch it had open are the new project's, not the last one's.
+	if st := a.workbench; st != nil {
+		if project, ok := a.project(id); ok {
+			next := filepath.Clean(project.Path)
+			if st.active != next {
+				st.active = next
+				st.log = nil
+				st.logGeneration++
+				a.resetDiff()
+			}
+		}
+		a.refreshWorkbench()
+	}
+	// The Agent sidebar lists the new project's conversations, so they are read
+	// the first time it comes forward (the boot rescan usually has them).
+	if a.sessions[id] == nil && !a.loading[id] {
+		a.loadSessions(id)
+	}
+	a.saveWorkspaces()
+}
+
+// restoreWorkspace applies a project's saved workspace, creating the state on
+// first use.
+func (a *App) restoreWorkspace(id string) {
+	if id == "" {
+		return
+	}
+	if a.workspaces == nil {
+		a.workspaces = map[string]workspace.State{}
+	}
+	state, ok := a.workspaces[id]
+	if ok && state.Mode.Valid() {
+		a.activeMode = state.Mode
+	}
+	if state.Tab != "" && a.runs != nil && a.runs.Get(state.Tab) != nil {
+		a.setActiveRun(state.Tab)
+	}
+	// The layout travels with the project, so switching back restores the
+	// window's own proportions with it.
+	a.dockCollapsed = state.DockCollapsed
+	if state.GitPane >= 0 && state.GitPane <= 2 {
+		a.gitPane = state.GitPane
+	}
+	if state.DockWidth > 0 {
+		a.dockWidth = dockWidthClamp(state.DockWidth)
+	}
+	a.restoreReaders(id)
+	if state.Diff != "" {
+		if project, ok := a.project(id); ok {
+			a.openDiff(project, gitread.FileChange{Path: state.Diff, Area: gitread.Area(state.DiffArea)})
+		}
+	} else {
+		// This project had no patch open: the one from the project being
+		// left must not stay in the middle column.
+		a.resetDiff()
+	}
+	a.ensureModeState()
+}
+
+// captureWorkspace records what the window is showing for one project.
+func (a *App) captureWorkspace(id string) {
+	if id == "" {
+		return
+	}
+	if a.workspaces == nil {
+		a.workspaces = map[string]workspace.State{}
+	}
+	state := a.workspaces[id]
+	state.Mode = a.mode()
+	state.Tab = a.activeTab
+	state.DockCollapsed = a.dockCollapsed
+	state.DockWidth = a.dockWidth
+	state.GitPane = a.gitPane
+	state.File = ""
+	state.Diff = ""
+	state.DiffArea = 0
+	state.Open = state.Open[:0]
+	for _, tab := range a.readerTabs {
+		state.Open = append(state.Open, tab.path)
+	}
+	if tab := a.currentReaderTab(); tab != nil {
+		state.File = tab.path
+	}
+	if a.diffTitle != "" && a.diffStage != nil {
+		// A worktree patch is reopened by path and area; a commit patch is
+		// not, because it belongs to a commit the log can show again. A patch
+		// opened from another repository under the all-repositories scope is
+		// transient here: only its own project saves it.
+		owner, ok := a.project(id)
+		if ok && filepath.Clean(a.diffStage.project.Path) == filepath.Clean(owner.Path) {
+			state.File = ""
+			state.Diff = a.diffTitle
+			state.DiffArea = int(a.diffStage.change.Area)
+		}
+	}
+	if len(state.Open) == 0 && state.File == "" && state.Diff == "" {
+		state.Open = nil
+	}
+	a.workspaces[id] = state
+}
+
+// stashReaders parks the open files of the project being left, so their
+// buffers travel with it instead of being closed.
+func (a *App) stashReaders(id string) {
+	if id == "" {
+		return
+	}
+	if a.readerSets == nil {
+		a.readerSets = map[string]*readerSet{}
+	}
+	if len(a.readerTabs) == 0 {
+		delete(a.readerSets, id)
+		a.readerActive = nil
+		a.readerEmpty = false
+		a.clearReaderMirror()
+		return
+	}
+	if tab := a.currentReaderTab(); tab != nil {
+		a.readerActive = tab
+	}
+	a.readerSets[id] = &readerSet{tabs: a.readerTabs, active: a.readerActive, empty: a.readerEmpty}
+	a.readerTabs = nil
+	a.readerActive = nil
+	a.readerEmpty = false
+	a.clearReaderMirror()
+}
+
+// restoreReaders brings back the parked files, or opens the ones the project
+// left saved when this run never had them.
+func (a *App) restoreReaders(id string) {
+	a.readerTabs = nil
+	a.readerActive = nil
+	a.readerEmpty = false
+	a.clearReaderMirror()
+	if set, ok := a.readerSets[id]; ok {
+		a.readerTabs = set.tabs
+		a.readerEmpty = set.empty
+		if set.active != nil {
+			a.activateReaderTab(set.active)
+		}
+		delete(a.readerSets, id)
+	}
+}
+
+// saveWorkspaces writes the whole set: identifiers only, so the next launch
+// reopens files by path and never from a serialised buffer.
+func (a *App) saveWorkspaces() {
+	if a.wsStore == nil || a.workspaces == nil {
+		return
+	}
+	// The headless harness and the tests have no window: they write nothing.
+	if a.win == nil {
+		return
+	}
+	if err := a.wsStore.Save(a.workspaces); err != nil {
+		a.err = t("保存工作区失败：", "Could not save the workspace: ") + err.Error()
+	}
+}
+
+// restoreStartupWorkspace loads the saved workspaces and applies the active
+// project's one, once the window exists.
+func (a *App) restoreStartupWorkspace() {
+	if a.win == nil || a.wsStore == nil {
+		return
+	}
+	states, err := a.wsStore.Load()
+	if err != nil {
+		a.err = t("读取工作区失败：", "Could not read the workspace: ") + err.Error()
+		return
+	}
+	if a.workspaces == nil {
+		a.workspaces = map[string]workspace.State{}
+	}
+	for id, state := range states {
+		a.workspaces[id] = state
+	}
+	a.restoreWorkspace(a.activeProject)
+}
+
+// Sidebar chrome: the section captions divide what the column holds.
+const sideSectionHeight float32 = 28
+
+// codeSidebar is the code mode's rail body under the project block: the
+// project's file tree. The search field opens on a click, so the tree keeps
+// the room when it is idle.
+func (a *App) codeSidebar(c *ui.Context) {
+	p := a.palette
+	project, ok := a.project(a.activeProject)
+	if a.fileSearchOpen {
+		a.fileSearchRow(c)
+	} else if ok {
+		a.railSearchWell(c, t("搜索文件", "Search files"), nil, func() { a.fileSearchOpen = true }, func() {
+			ui.Text(c, "⌘P").Font(homeMonoFont).FontSize(10).TextColor(p.Faint)
+		})
+	}
+	ui.Box(c).Height(1).Background(p.Separator)
+	ui.Scroll(c).Grow(1).MinHeight(0).Padding(4, railGutter).Children(func() {
+		if !ok {
+			ui.Text(c, t("先添加一个项目。", "Add a project first.")).FontSize(11).TextColor(p.Faint).Padding(6)
+			return
+		}
+		a.ensurePanels(project)
+		a.fileRows(c, project, a.panelsFor(project.ID))
+	})
+}
+
+// gitSidebar is the Git mode's rail: the checkout switcher under the action
+// that creates one, then the three lists the workbench reads -- changes grouped
+// by project, the log, and the branches -- with the commit form pinned under
+// them. The middle column only shows what the chosen row opens.
+func (a *App) gitSidebar(c *ui.Context) {
+	p := a.palette
+	project, ok := a.project(a.activeProject)
+	if !ok {
+		ui.Text(c, t("先添加一个项目。", "Add a project first.")).FontSize(11).TextColor(p.Faint).Padding(6, 12)
+		return
+	}
+	a.ensureWorkbench()
+	st := a.workbench
+	a.ensurePanels(project)
+	data := a.panelsFor(project.ID)
+	a.gitWorkspaceHeader(c, project, data)
+	a.gitFaceTabs(c)
+	// Each pane owns its scroll: the header, the tabs and the commit form stay
+	// put while only the list below them moves.
+	ui.Column(c).Grow(1).MinHeight(0).Padding(4, 0).Children(func() {
+		switch a.gitPane {
+		case 1:
+			ui.Column(c).Padding(0, 4).Grow(1).MinHeight(0).Children(func() { a.wbLogPane(c) })
+		case 2:
+			// Branches follow the repository the dropdown puts in front, not
+			// the project directory's own checkout.
+			branchProject, branchRoot, branchCurrent := project, data.root, data.branch
+			if repo := a.wbActiveRepo(); repo != nil {
+				branchProject, branchRoot, branchCurrent = repo.project, repo.root, repo.branch
+			}
+			branchData := &panelData{branch: branchCurrent}
+			panel := a.ensureBranches(branchProject, branchRoot)
+			locals := localBranches(panel.branches)
+			remotes := remoteBranches(panel.branches)
+			ui.Row(c).Height(22).Padding(0, railGutter).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, t("分支", "Branches")).FontSize(11).TextColor(p.Muted)
+				ui.Text(c, fmt.Sprintf(t("%d 本地 · %d 远程", "%d local · %d remote"), len(locals), len(remotes))).FontSize(10).TextColor(p.Faint).PaddingStart(5)
+			})
+			ui.Row(c).Padding(2, railGutter).Gap(4).Children(func() {
+				disabled := branchRoot == ""
+				a.tintButton(c, "git-branch", t("新建分支", "New Branch"), p.Brand, disabled, func() {
+					a.dockSt().branchName = ""
+					a.dockSt().branchOpen = true
+				})
+				a.tintButton(c, "chevron-right", t("快进 main", "Fast-forward main"), p.Green, disabled, func() {
+					a.fastForwardMain(branchProject)
+				})
+				a.tintButton(c, "refresh", "Fetch", p.Cyan, disabled, func() {
+					a.fetchBranches(branchProject)
+				})
+			})
+			ui.Scroll(c).Grow(1).MinHeight(0).Padding(2, 6).Children(func() {
+				switch {
+				case data.loading || (branchRoot != "" && panel.loading):
+					ui.Text(c, t("读取中…", "Loading…")).FontSize(11).TextColor(p.Faint).Padding(6)
+				case branchRoot == "":
+					ui.Text(c, t("不是 git 仓库。", "Not a git repository.")).FontSize(11).TextColor(p.Faint).Padding(6)
+				case len(panel.branches) == 0:
+					ui.Text(c, t("还没有分支。", "No branches yet.")).FontSize(11).TextColor(p.Faint).Padding(6)
+				default:
+					if len(locals) > 0 {
+						a.branchGroupLabel(c, t("本地", "Local"), len(locals))
+						for _, branch := range locals {
+							a.branchRow(c, branchProject, branch, branchData)
+						}
+					}
+					if len(remotes) > 0 {
+						a.branchGroupLabel(c, t("远程", "Remote"), len(remotes))
+						for _, branch := range remotes {
+							a.branchRow(c, branchProject, branch, branchData)
+						}
+					}
+				}
+			})
+		default:
+			ui.Scroll(c).Grow(1).MinHeight(0).Padding(4, railGutter).Children(func() {
+				switch {
+				case st.loading && len(st.repos) == 0:
+					ui.Text(c, t("读取仓库…", "Reading repositories…")).FontSize(11).TextColor(p.Faint).Padding(6, 4)
+				case len(st.repos) == 0:
+					ui.Text(c, t("没有 Git 仓库。", "No Git repositories.")).FontSize(11).TextColor(p.Faint).Padding(6, 4)
+				default:
+					// The dropdown names the checkouts; only the chosen one's files
+					// are listed below it, not every repository at once.
+					a.wbRepoPicker(c)
+					if repo := a.wbActiveRepo(); repo != nil {
+						ui.Column(c).Children(func() { a.wbRepoSection(c, repo) })
+					}
+				}
+			})
+		}
+	})
+	if a.gitPane == 0 {
+		ui.Box(c).Height(1).Background(p.Separator)
+		a.wbCommitForm(c)
+	}
+}
+
+// gitFaceTabs is the Git list's own three-way switch under the workspace
+// header: a segmented well, one segment raised in front, not three lists
+// stacked. It only swaps the content below it.
+func (a *App) gitFaceTabs(c *ui.Context) {
+	p := a.palette
+	labels := []string{t("变更", "Changes"), t("提交", "Commits"), t("分支", "Branches")}
+	tips := []string{t("工作区更改", "Working tree changes"), t("提交历史", "Commit history"), t("分支管理", "Branch management")}
+	count := a.wbChangeCount()
+	ui.Row(c).Height(32).Padding(2, railGutter).FillWidth().Children(func() {
+		ui.Row(c).Grow(1).Padding(2).Gap(2).Radius(8).Background(p.Chip).Children(func() {
+			for i, label := range labels {
+				on := a.gitPane == i
+				button := ui.ButtonBase(c).Height(24).Grow(1).Justify(ui.Center).Radius(6).Label(tips[i]).Tooltip(tips[i])
+				switch {
+				case on:
+					button.Background(p.Tile)
+				case button.Hovered():
+					button.Background(p.Hover)
+				}
+				text := p.Muted
+				if on {
+					text = p.Ink
+				}
+				button.Children(func() {
+					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, label).FontSize(11).TextColor(text).MaxLines(1)
+						if i == 0 && count > 0 {
+							ui.Text(c, fmt.Sprint(count)).FontSize(10).TextColor(p.Faint)
+						}
+					})
+				})
+				if button.Clicked() {
+					a.gitPane = i
+					a.saveWorkspaces()
+				}
+			}
+		})
+	})
+}
+
+// workspaceMain draws the middle column for the current mode.
+func (a *App) workspaceMain(c *ui.Context) {
+	// One strip for every kind of tab, in every mode: switching modes changes
+	// the sidebar, never what the middle column shows.
+	a.globalTabStrip(c)
+	switch a.frontKind() {
+	case "reader":
+		a.previewView(c)
+	case "diff":
+		a.diffView(c)
+	case "run":
+		a.agentMain(c)
+	default:
+		switch a.mode() {
+		case workspace.Code:
+			a.codeEmpty(c)
+		case workspace.Git:
+			a.gitMain(c)
+		default:
+			a.agentMain(c)
+		}
+	}
+}
+
+// agentMain is the session column: the terminal, with the wash under it while
+// no session is up.
+func (a *App) agentMain(c *ui.Context) {
+	main := ui.Column(c).Direction(ui.LeftToRight).Fill().MinWidth(0)
+	if a.homeShowsInk() {
+		fade := main.Animate("home:ink", a.homeInkTarget(), homeInkFadeDuration)
+		main.Draw(func(p *ui.Painter, r ui.Rect) { a.drawHomeInk(p, r, fade) })
+	}
+	main.Children(func() { a.terminalView(c) })
+}
+
+// codeEmpty is the code mode's blank page: it explains the one way in rather
+// than offering a button that does nothing.
+func (a *App) codeEmpty(c *ui.Context) {
+	p := a.palette
+	ui.Column(c).Fill().Center().Gap(8).Children(func() {
+		if icon := Chrome("folder"); icon != nil {
+			ui.Icon(c, icon).Size(26, 26).TextColor(p.Faint)
+		}
+		ui.Text(c, t("还没有打开的文件", "No file open")).FontSize(13).Bold().TextColor(p.Muted)
+		ui.Text(c, t("在左侧项目文件里选一个文件。", "Pick a file in the project files on the left.")).
+			FontSize(11).TextColor(p.Faint).TextAlign(ui.Center).MaxWidth(320)
+	})
+}
+
+// gitMain draws the Git mode. The bar names the workbench, the tabs pick what
+// the mode is doing -- changes, history or branches -- and the wide pane beside
+// the list shows the patch or the chosen commit.
+func (a *App) gitMain(c *ui.Context) {
+	a.ensureWorkbench()
+	st := a.workbench
+	if st == nil {
+		return
+	}
+	p := a.palette
+	if st.commitWidth <= 0 {
+		st.commitWidth = wbCommitWidthDefault
+	}
+	if st.detailsWidth <= 0 {
+		st.detailsWidth = wbDetailsWidthDefault
+	}
+	a.ensureWorkbenchLog()
+	st.commitWidth = wbClamp(st.commitWidth, wbCommitMinWidth, wbCommitMaxWidth)
+	st.detailsWidth = wbClamp(st.detailsWidth, wbDetailsMinWidth, wbDetailsMaxWidth)
+	ui.Column(c).Fill().Children(func() {
+		a.gitTopBar(c)
+		ui.Box(c).Height(1).Background(p.Separator)
+		// The lists live in the rail; the middle only shows the open content,
+		// and follows the face the rail's switch is on.
+		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+			switch a.gitPane {
+			case 1:
+				a.wbDetailsPane(c)
+			case 2:
+				if project, ok := a.project(a.activeProject); ok {
+					a.ensurePanels(project)
+					a.gitBranchesMain(c, project)
+				}
+			default:
+				a.gitWidePane(c)
+			}
+		})
+		a.wbSaveWidths(c)
+	})
+	a.wbRebaseModal(c)
+	a.wbConfirmModal(c)
+}
+
+// gitWidePane is the one wide pane beside the list: the patch while a change
+// is open, the repository and commit details otherwise.
+func (a *App) gitWidePane(c *ui.Context) {
+	ui.Column(c).Direction(ui.LeftToRight).Grow(1).MinWidth(0).Children(func() {
+		switch {
+		case a.diffPending || a.diff != nil || a.diffErr != "":
+			a.diffView(c)
+		default:
+			a.wbDetailsPane(c)
+		}
+	})
+}
+
+// gitTopBar is the Git mode's bar: what the column is, the branch the active
+// repository is on, and the network actions.
+func (a *App) gitTopBar(c *ui.Context) {
+	st := a.workbench
+	p := a.palette
+	ui.Row(c).Height(wbTopBarHeight).Padding(0, 12).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, t("Git 工作台", "Git workbench")).FontSize(12).Bold().TextColor(p.Ink).MaxLines(1)
+		if repo := a.wbActiveRepo(); repo != nil {
+			pill := ui.Row(c).Height(20).Padding(0, 8).Gap(4).Radius(5).Background(p.Chip).AlignItems(ui.Center)
+			pill.Children(func() {
+				if svg := Chrome("git-branch"); svg != nil {
+					ui.Icon(c, svg).Size(10, 10).TextColor(p.Muted)
+				}
+				ui.Text(c, repo.branch).FontSize(10).TextColor(p.Muted).MaxLines(1).Ellipsis("…")
+			})
+		}
+		ui.Spacer(c)
+		if st.loading {
+			ui.Text(c, t("读取中…", "Loading…")).FontSize(10).TextColor(p.Faint)
+		}
+		if a.wbActiveRepo() != nil {
+			for _, action := range []struct {
+				kind, label, icon string
+				color             ui.Color
+			}{
+				{"fetch", t("抓取", "Fetch"), "refresh", p.Cyan},
+				{"pull", t("拉取", "Pull"), "arrow-down", p.Green},
+				{"push", t("推送", "Push"), "arrow-up", p.Brand},
+			} {
+				kind := action.kind
+				a.tintButton(c, action.icon, action.label, action.color, st.busy, func() {
+					a.wbNetwork(kind)
+				})
+			}
+		}
+		a.iconButton(c, "refresh", t("刷新", "Refresh"), a.refreshWorkbench)
+	})
+}
+
+// workspaceBody lays the activity rail, the drawer, the mode's middle column
+// and the dock out. The dock is offered by every mode; its faces follow it.
+func (a *App) workspaceBody(c *ui.Context) {
+	ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
+		a.activityRail(c)
+		if !a.railCollapsed {
+			a.drawer(c)
+		}
+		ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Stretch).
+			PaddingStart(homeColumnGap).PaddingY(cardInset).PaddingEnd(cardInset).Children(func() {
+			card := a.card(ui.Row(c), a.terminalGround()).Grow(1).MinWidth(0).AlignItems(ui.Stretch)
+			card.Children(func() {
+				main := func() {
+					ui.Column(c).Direction(ui.LeftToRight).Fill().MinWidth(0).Children(func() {
+						a.workspaceMain(c)
+					})
+				}
+				if a.dockCollapsed {
+					main()
+					return
+				}
+				a.dockSplit(c, main)
+			})
+		})
+	})
+}

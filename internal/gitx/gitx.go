@@ -102,6 +102,9 @@ type Options struct {
 type Runner struct {
 	Executable string
 	Env        []string
+	// Remote, when set, answers Run over a transport instead of execing git:
+	// every parser above it stays identical for local and remote repositories.
+	Remote func(ctx context.Context, opts Options) (Output, error)
 }
 
 // NewRunner locates git and binds it.
@@ -131,6 +134,9 @@ func (r Runner) QueryLimited(
 
 // Run executes with the caller's options as given.
 func (r Runner) Run(ctx context.Context, opts Options) (Output, error) {
+	if r.Remote != nil {
+		return r.Remote(ctx, opts)
+	}
 	if r.Executable == "" {
 		return Output{}, ErrNotFound
 	}

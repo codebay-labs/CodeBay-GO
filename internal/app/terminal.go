@@ -34,14 +34,6 @@ func (a *App) terminalView(c *ui.Context) {
 	p := a.palette
 	ui.Column(c).Fill().Children(func() {
 		a.closeConfirm(c)
-		if a.readingActive() {
-			// The terminal is away while the reader shows: back from the
-			// reader, the focus lands in it again, as it does in a window that
-			// rebuilds its terminal surface.
-			a.focusedTerm = nil
-			return
-		}
-		a.tabStrip(c)
 		// The strip and the surface are one card: the Swift column draws no rule between them.
 		tab := a.runs.Get(a.activeTab)
 		if tab != nil && tab.IsWeb() {
@@ -49,6 +41,13 @@ func (a *App) terminalView(c *ui.Context) {
 			// is the app's, so the tab still closes and switches here.
 			a.focusedTerm = nil
 			a.webTabView(c, tab)
+			a.terminalFooter(c, tab)
+			return
+		}
+		if tab != nil && tab.IsAgent() {
+			// An ACP conversation draws its own timeline and composer; the
+			// strip above stays the app's, as it is for embedded sessions.
+			a.agentTabView(c, tab)
 			a.terminalFooter(c, tab)
 			return
 		}
@@ -178,17 +177,8 @@ func (a *App) tabStrip(c *ui.Context) {
 		}
 		tabs = append(tabs, tab)
 	}
-	leading := float32(12)
-	if a.railCollapsed {
-		leading = railToggleLeading - cardInset
-	}
-	ui.Row(c).Height(topBarHeight).PaddingStart(leading).PaddingEnd(12).Gap(6).
+	ui.Row(c).Height(topBarHeight).PaddingStart(12).PaddingEnd(12).Gap(6).
 		AlignItems(ui.Center).Children(func() {
-		if a.railCollapsed {
-			a.chromeButton(c, "sidebar", toolButtonSize, t("展开左栏", "Show sidebar"), false, func() {
-				a.railCollapsed = false
-			})
-		}
 		ui.ScrollHorizontal(c).Shrink(0).Children(func() {
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 				for _, tab := range tabs {
@@ -207,7 +197,7 @@ func (a *App) tabStrip(c *ui.Context) {
 		})
 		// A blank page has no session to restart: the button would start an
 		// empty terminal instead.
-		if active := a.runs.Get(a.activeTab); active != nil && active.Term() != nil {
+		if active := a.runs.Get(a.activeTab); active != nil && (active.Term() != nil || active.IsAgent()) {
 			a.iconButton(c, "refresh", t("重启当前会话", "Restart the current session"), a.restartActive)
 		}
 		a.toggleButton(c, "panels", t("切换右栏", "Toggle sidebar"), !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
@@ -218,7 +208,7 @@ func (a *App) tabStrip(c *ui.Context) {
 // wears the agent it runs, while a blank page wears the agent its composer
 // would start.
 func (a *App) tabMarkKind(tab *Tab) string {
-	if tab.IsWeb() || tab.Term() != nil {
+	if tab.IsWeb() || tab.IsAgent() || tab.Term() != nil {
 		return tab.AgentKind
 	}
 	return a.draftAgentKind()
@@ -226,7 +216,7 @@ func (a *App) tabMarkKind(tab *Tab) string {
 
 func (a *App) tabItem(c *ui.Context, tab *Tab) {
 	p := a.palette
-	active := tab.ID == a.activeTab
+	active := tab.ID == a.activeTab && a.frontKind() == "run"
 	title := strings.TrimSpace(tab.Title)
 	if title == "" {
 		title = tab.AgentName
@@ -235,7 +225,7 @@ func (a *App) tabItem(c *ui.Context, tab *Tab) {
 		Padding(0, 10).Gap(6).AlignItems(ui.Center).Radius(itemRadius)
 	switch {
 	case active:
-		row.Background(p.Hover)
+		row.Background(p.SelectedRow)
 	case row.Hovered():
 		row.Background(p.Hover)
 	}
@@ -271,7 +261,7 @@ func (a *App) tabItem(c *ui.Context, tab *Tab) {
 		}
 	})
 	if row.Clicked() {
-		a.activeTab = tab.ID
+		a.setActiveRun(tab.ID)
 	}
 	row.ContextMenu(func(m *ui.Menu) {
 		if m.Item(t("关闭", "Close")).Chosen() {
@@ -287,14 +277,27 @@ func (a *App) tabItem(c *ui.Context, tab *Tab) {
 	}
 }
 
+// setActiveRun activates a session tab and claims the middle column for it.
+func (a *App) setActiveRun(id string) {
+	a.activeTab = id
+	if id != "" {
+		a.front = "run"
+	} else if a.front == "run" {
+		a.front = ""
+	}
+}
+
 func (a *App) closeTab(id string) {
 	delete(ignoredFailures, id)
+	if tab := a.runs.Get(id); tab != nil && tab.IsAgent() {
+		a.agentClose(tab)
+	}
 	a.runs.Close(id)
 	tabs := a.runs.List()
 	if a.activeTab == id {
-		a.activeTab = ""
+		a.setActiveRun("")
 		if len(tabs) > 0 {
-			a.activeTab = tabs[len(tabs)-1].ID
+			a.setActiveRun(tabs[len(tabs)-1].ID)
 		}
 	}
 }
@@ -336,7 +339,7 @@ func (a *App) closeOthers(id string) {
 		}
 	}
 	if a.runs.Get(id) != nil {
-		a.activeTab = id
+		a.setActiveRun(id)
 	}
 }
 

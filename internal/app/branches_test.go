@@ -27,7 +27,8 @@ func TestBranchMeta(t *testing.T) {
 		{"upstream gone", gitread.Branch{Name: "feat/x", UpstreamGone: true}, false, "上游已删除"},
 		{"checked out elsewhere", gitread.Branch{Name: "feat/x", CheckedOutAt: "/tmp/wt"}, false, "已检出"},
 		{"merged", gitread.Branch{Name: "feat/x", MergedIntoTarget: true}, false, "已合并"},
-		{"nothing to say", gitread.Branch{Name: "feat/x"}, false, ""},
+		{"remote stays quiet", gitread.Branch{Name: "origin/feat/x", Remote: true}, false, ""},
+		{"still unmerged", gitread.Branch{Name: "feat/x"}, false, "未合并"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -93,6 +94,24 @@ func TestDockBranchFlows(t *testing.T) {
 	dockWait(t, "the branch to go", func() bool {
 		return !dockGitOK(root, "show-ref", "--verify", "refs/heads/feat/x")
 	})
+}
+
+// A remote row checks out as a local branch that tracks it, not as a detached
+// HEAD at the remote tip.
+func TestRemoteBranchChecksOutLocalTrackingBranch(t *testing.T) {
+	root, project := dockTestRepo(t)
+	dockGit(t, root, "remote", "add", "origin", root)
+	dockGit(t, root, "update-ref", "refs/remotes/origin/feat/x", "HEAD")
+	state := dockTestApp(t, project, root)
+
+	state.checkoutBranch(project, gitread.Branch{Name: "origin/feat/x", Remote: true})
+	dockWait(t, "the tracking checkout", func() bool {
+		branch, ok := gitread.CurrentBranch(root)
+		return ok && branch == "feat/x"
+	})
+	if upstream := strings.TrimSpace(dockGit(t, root, "rev-parse", "--abbrev-ref", "feat/x@{upstream}")); upstream != "origin/feat/x" {
+		t.Fatalf("upstream = %q, want origin/feat/x", upstream)
+	}
 }
 
 func TestDockConfirmTokenExpiry(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
 // TestPlanRailSessionsMergesRunningIntoHistory checks the rail's one row per
@@ -72,7 +73,7 @@ func railTestState(t *testing.T, session agentsession.AgentSession, tabs ...*Tab
 	state.activeProject = "p1"
 	state.sessions = map[string][]agentsession.AgentSession{"p1": {session}}
 	state.runs.tabs = append(state.runs.tabs, tabs...)
-	tt := ui.NewTester(func(c *ui.Context) { state.railCard(c) }, int(railWidth), 800)
+	tt := ui.NewTester(func(c *ui.Context) { state.drawer(c) }, int(railWidth), 800)
 	return state, tt
 }
 
@@ -129,5 +130,29 @@ func TestRailDrawsRunningSessionOnce(t *testing.T) {
 	}
 	if n := countText(tt2, "会话标题"); n != 1 {
 		t.Errorf("the history row appears %d times with a second tab running, want once", n)
+	}
+}
+
+// TestActivityRailModeButtons checks the permanent rail: clicking a mode
+// switches to it and opens a folded drawer, since the click asks for the
+// mode's list, not just its middle column.
+func TestActivityRailModeButtons(t *testing.T) {
+	state := New()
+	state.palette = Light()
+	state.railWidth = railWidth
+	state.projectList = []projects.Project{{ID: "p1", Name: "Proj", Path: t.TempDir()}}
+	state.activeProject = "p1"
+	state.railCollapsed = true
+	tt := ui.NewTester(func(c *ui.Context) { state.activityRail(c) }, int(activityRailWidth)+1, 800)
+	tt.Frame()
+	if err := tt.Click("Git"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if state.mode() != workspace.Git {
+		t.Fatalf("mode = %v, want Git after its rail button", state.mode())
+	}
+	if state.railCollapsed {
+		t.Fatal("a mode click left the drawer folded")
 	}
 }

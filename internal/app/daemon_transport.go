@@ -50,6 +50,20 @@ func (d *daemonTransport) live(ctx context.Context) ([]daemonSession, error) {
 	return client.List(ctx)
 }
 
+// rpc sends one control-plane request over a connection that is closed before
+// it returns: a call must not hold an attachment.
+func (d *daemonTransport) rpc(ctx context.Context, method string, params any, out any) error {
+	if d == nil {
+		return errors.New(t("远程项目还没有连接", "the remote project is not connected yet"))
+	}
+	client, err := d.dial(ctx)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	return client.rpc(ctx, method, params, out)
+}
+
 // spawn starts a program in the daemon and attaches to it.
 func (d *daemonTransport) spawn(ctx context.Context, spec launch.Spec) (*daemonConn, string, error) {
 	client, err := d.dial(ctx)

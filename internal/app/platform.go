@@ -18,6 +18,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/attention"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
 // platform is the state that lives outside the window: the tray, the quit
@@ -46,7 +47,7 @@ type menuActions struct {
 	palette      func()
 	toggleRail   func()
 	toggleDock   func()
-	gitFace      func()
+	gitMode      func()
 	terminalFace func()
 	toggleLook   func()
 	restartTab   func()
@@ -87,6 +88,10 @@ func (a *App) SetupPlatform() {
 			return
 		}
 		platform.quitting = true
+		// What was in front is saved per project, as identifiers only: the
+		// next launch reopens it without ever touching a buffer.
+		a.captureWorkspace(a.activeProject)
+		a.saveWorkspaces()
 		// Ending sessions talks to the daemon, two seconds a session at worst.
 		// Quitting must not look like a hang when one of them does not answer:
 		// the work gets a bounded time and the quit goes on either way.
@@ -98,7 +103,11 @@ func (a *App) SetupPlatform() {
 					a.daemon.closeAll()
 				}
 			} else {
+				a.closeAllAgentSessions()
 				a.runs.CloseAll()
+			}
+			if a.agentRPC != nil {
+				a.agentRPC.Close()
 			}
 			close(done)
 		}()
@@ -125,6 +134,7 @@ func (a *App) SetupPlatform() {
 	a.setupFloating()
 	a.installTray()
 	go a.restoreTabs()
+	go a.restoreAgentTabs()
 	go a.watchSessions()
 }
 
@@ -199,7 +209,7 @@ func (a *App) menuBar() []*mygo.MenuItem {
 
 		toggleRail:   a.toggleRail,
 		toggleDock:   func() { a.dockCollapsed = !a.dockCollapsed },
-		gitFace:      func() { a.dockCollapsed = false; a.dockFace = 2 },
+		gitMode:      func() { a.switchMode(workspace.Git); a.dockCollapsed = false },
 		terminalFace: func() { a.dockCollapsed = false; a.dockFace = 3 },
 		toggleLook:   a.toggleAppearance,
 		restartTab:   a.restartActive,
@@ -238,11 +248,11 @@ func appMenuTemplate(act menuActions) []*mygo.MenuItem {
 			{Label: t("全选", "Select All"), Role: mygo.RoleSelectAll},
 		}},
 		{Label: t("视图", "View"), Submenu: []*mygo.MenuItem{
-			{Label: t("显示/隐藏左栏", "Show/Hide Sidebar"), Accelerator: "Cmd+\\", Click: click(act.toggleRail)},
 			{Label: t("会话与文件", "Sessions and Files"), Accelerator: "Cmd+K", Click: click(act.palette)},
+			{Label: t("显示/隐藏抽屉", "Show/Hide Drawer"), Accelerator: "Cmd+\\", Click: click(act.toggleRail)},
 			{Label: t("显示/隐藏右栏", "Show/Hide Dock"), Accelerator: "Alt+Cmd+R", Click: click(act.toggleDock)},
 			mygo.Separator(),
-			{Label: t("Git 变更面", "Git Changes"), Accelerator: "Alt+Cmd+G", Click: click(act.gitFace)},
+			{Label: t("Git 模式", "Git Mode"), Accelerator: "Alt+Cmd+G", Click: click(act.gitMode)},
 			{Label: t("终端面", "Terminal"), Accelerator: "Alt+Cmd+T", Click: click(act.terminalFace)},
 			mygo.Separator(),
 			{Label: t("切换外观", "Toggle Appearance"), Accelerator: "Shift+Cmd+D", Click: click(act.toggleLook)},
@@ -326,7 +336,7 @@ func (a *App) trayMenu(tabs []*Tab) []*mygo.MenuItem {
 	return trayMenuTemplate(trayTabs(tabs, a.activeTab), trayActions{
 		showWindow: a.showWindow,
 		selectTab: func(id string) {
-			a.activeTab = id
+			a.setActiveRun(id)
 			a.showWindow()
 		},
 		stopTab: a.stopTab,
@@ -535,7 +545,7 @@ func (a *App) notify(title, body, tabID string) {
 	n.OnClick(func() {
 		mygo.RunOnMain(func() {
 			if tabID != "" && a.runs.Get(tabID) != nil {
-				a.activeTab = tabID
+				a.setActiveRun(tabID)
 			}
 			a.showWindow()
 		})
@@ -599,7 +609,7 @@ func (a *App) openLink(raw string) {
 	a.showWindow()
 	for _, tab := range a.runs.List() {
 		if tab.SessionID == id {
-			a.activeTab = tab.ID
+			a.setActiveRun(tab.ID)
 			return
 		}
 	}

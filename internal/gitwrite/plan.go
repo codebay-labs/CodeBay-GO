@@ -29,6 +29,9 @@ const (
 	ActionBranchDelete Action = "branch.delete"
 	// ActionMergeFastForward moves a checkout forward, without a merge commit.
 	ActionMergeFastForward Action = "branch.mergeFastForward"
+	// ActionMerge brings a branch into the current checkout, with a merge commit
+	// when the histories diverged.
+	ActionMerge Action = "branch.merge"
 	// ActionPush publishes a branch to a remote.
 	ActionPush Action = "network.push"
 	// ActionPull brings a remote branch in.

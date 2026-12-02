@@ -24,6 +24,10 @@ func Dial(sock string) (*Client, error) {
 	return &Client{conn: conn}, nil
 }
 
+// NewClient wraps an already-open connection, for transports other than the
+// unix socket (a WebSocket reached over an SSH tunnel).
+func NewClient(conn net.Conn) *Client { return &Client{conn: conn} }
+
 func (c *Client) Send(f Frame) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()

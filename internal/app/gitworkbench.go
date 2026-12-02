@@ -30,13 +30,6 @@ const (
 	wbSectionHeight       float32 = 26
 )
 
-// The three scopes the workbench can show.
-const (
-	wbScopeCurrent = iota
-	wbScopeGroup
-	wbScopeAll
-)
-
 // wbRepo is one checkout in the workbench: a project, its repository facts, and
 // the changes the commit column lists.
 type wbRepo struct {
@@ -64,12 +57,14 @@ func (r *wbRepo) displayName() string {
 // workbench is the whole-window Git client: the scopes it shows, the
 // repositories it read, and the commit draft shared by all of them.
 type workbench struct {
-	scope   int
-	repos   []*wbRepo
-	active  string
-	draft   string
-	status  string
-	busy    bool
+	repos  []*wbRepo
+	active string
+	// repoMenuOpen is the repository dropdown's popover, the project
+	// switcher's shape: one checkout in front, the rest a click away.
+	repoMenuOpen bool
+	draft        string
+	status       string
+	busy         bool
 	// abortAt is the repository whose abort was clicked once; a destructive
 	// operation gets its second yes from the same button.
 	abortAt string
@@ -77,7 +72,7 @@ type workbench struct {
 	loaded  bool
 	// generation drops a refresh that finished after a newer one started or
 	// after the workbench closed.
-	generation int
+	generation   int
 	commitWidth  float32
 	detailsWidth float32
 	// widthKnown guards the settle check below, which writes a width to
@@ -206,58 +201,17 @@ func (a *App) wbPullRebases() bool {
 	return settingsString(a.settingsValues, "git", "pullMode") == "rebase"
 }
 
-// wbRepoProjects lists the checkouts the current scope covers. A workspace
-// folder is not itself a repository: its members are what the group scope
-// shows, and the all scope walks every project and expands the folders.
+// wbRepoProjects lists the checkouts of the project in front: a group folder
+// is not itself a repository, its members are what the list shows.
 func (a *App) wbRepoProjects() []projects.Project {
 	project, ok := a.project(a.activeProject)
 	if !ok {
 		return nil
 	}
-	switch a.workbench.scope {
-	case wbScopeCurrent:
-		return []projects.Project{project}
-	case wbScopeGroup:
-		if project.GroupPath != nil && strings.TrimSpace(*project.GroupPath) != "" {
-			folder := filepath.Clean(*project.GroupPath)
-			var members []projects.Project
-			for _, candidate := range a.projectList {
-				if candidate.GroupPath == nil || strings.TrimSpace(*candidate.GroupPath) == "" {
-					continue
-				}
-				if filepath.Clean(*candidate.GroupPath) == folder {
-					members = append(members, candidate)
-				}
-			}
-			return members
-		}
-		if children := a.worktreeGroupChildren(project); len(children) > 0 {
-			return children
-		}
-		return []projects.Project{project}
-	default:
-		var all []projects.Project
-		seen := map[string]bool{}
-		add := func(candidate projects.Project) {
-			key := filepath.Clean(candidate.Path)
-			if seen[key] {
-				return
-			}
-			seen[key] = true
-			all = append(all, candidate)
-		}
-		for _, candidate := range a.projectList {
-			children := a.worktreeGroupChildren(candidate)
-			if len(children) > 0 {
-				for _, child := range children {
-					add(child)
-				}
-				continue
-			}
-			add(candidate)
-		}
-		return all
+	if children := a.worktreeGroupChildren(project); len(children) > 0 {
+		return children
 	}
+	return []projects.Project{project}
 }
 
 // refreshWorkbench rereads every repository the scope covers, off the main
@@ -279,10 +233,17 @@ func (a *App) refreshWorkbench() {
 	if st.active == "" && len(list) > 0 {
 		st.active = filepath.Clean(list[0].Path)
 	}
-	go func(list []projects.Project, scope int) {
+	go func(list []projects.Project) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		reader, readErr := gitread.New()
+		// One folder can hold many checkouts: discover them on the machine
+		// that owns the directory, not from the local project list alone.
+		if project, ok := a.project(a.activeProject); ok {
+			if discovered, derr := a.wbDiscoverRepos(ctx, project); derr == nil && len(discovered) > 0 {
+				list = discovered
+			}
+		}
+		reader, readErr := a.gitReader()
 		out := make([]*wbRepo, 0, len(list))
 		for _, project := range list {
 			repo := &wbRepo{project: project, loaded: true}
@@ -294,12 +255,7 @@ func (a *App) refreshWorkbench() {
 			status, err := reader.ReadStatus(ctx, project.Path)
 			if err != nil {
 				repo.err = err.Error()
-				// A workspace folder is not a repository: outside the current
-				// scope it is simply not a row.
-				if scope != wbScopeCurrent {
-					continue
-				}
-				out = append(out, repo)
+				// A workspace folder is not a repository: it is simply not a row.
 				continue
 			}
 			repo.root = status.RepositoryRoot
@@ -333,55 +289,7 @@ func (a *App) refreshWorkbench() {
 			}
 			a.ensureWorkbenchLog()
 		})
-	}(list, st.scope)
-}
-
-// workbenchView draws the workbench: its bar, then the commit column, the log,
-// and the details column.
-func (a *App) workbenchView(c *ui.Context) {
-	st := a.workbench
-	if st == nil {
-		return
-	}
-	p := a.palette
-	if st.commitWidth <= 0 {
-		st.commitWidth = wbCommitWidthDefault
-	}
-	if st.detailsWidth <= 0 {
-		st.detailsWidth = wbDetailsWidthDefault
-	}
-	a.ensureWorkbench()
-	a.ensureWorkbenchLog()
-	ui.Column(c).Fill().Children(func() {
-		a.wbTopBar(c)
-		ui.Box(c).Height(1).Background(p.Separator)
-		st.commitWidth = wbClamp(st.commitWidth, wbCommitMinWidth, wbCommitMaxWidth)
-		st.detailsWidth = wbClamp(st.detailsWidth, wbDetailsMinWidth, wbDetailsMaxWidth)
-		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-			ui.Split(c, &st.commitWidth, func() {
-				a.wbCommitPane(c)
-			}, func() {
-				// The details column is the split's first pane, laid right to
-				// left so it stays on the right edge.
-				ui.Row(c).Direction(ui.RightToLeft).Grow(1).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
-					ui.Split(c, &st.detailsWidth, func() {
-						// Each pane restores left-to-right: direction is inherited,
-						// and the details split is laid out right to left.
-						ui.Column(c).Direction(ui.LeftToRight).Grow(1).MinWidth(0).Children(func() {
-							a.wbDetailsPane(c)
-						})
-					}, func() {
-						ui.Column(c).Direction(ui.LeftToRight).Grow(1).MinWidth(0).Children(func() {
-							a.wbLogPane(c)
-						})
-					}).Grow(1).MinWidth(0)
-				})
-			}).Grow(1).MinWidth(0)
-		})
-		a.wbSaveWidths(c)
-		a.wbRebaseModal(c)
-		a.wbConfirmModal(c)
-	})
+	}(list)
 }
 
 // ensureWorkbench reads the repositories the first time the workbench shows,
@@ -394,114 +302,42 @@ func (a *App) ensureWorkbench() {
 	a.refreshWorkbench()
 }
 
-// wbTopBar is the workbench's title row: back, the scope picker, and refresh.
-func (a *App) wbTopBar(c *ui.Context) {
+// wbCommitForm is the Git mode's commit form: the shared message, the amend
+// and sign-off switches, and the commit button. The changes it commits are
+// listed in the sidebar, so the form only has to say how many are staged.
+func (a *App) wbCommitForm(c *ui.Context) {
 	st := a.workbench
+	if st == nil {
+		return
+	}
 	p := a.palette
-	ui.Row(c).Height(wbTopBarHeight).Padding(0, 10).Gap(8).AlignItems(ui.Center).Children(func() {
-		a.iconButton(c, "chevron-left", t("返回会话", "Back to sessions"), a.closeWorkbench)
-		ui.Text(c, "Git").FontSize(13).Bold().TextColor(p.Ink)
-		ui.Box(c).Width(1).Height(18).Background(p.Separator)
-		a.wbScopePicker(c)
-		ui.Spacer(c)
-		if st.loading {
-			ui.Text(c, t("读取中…", "Loading…")).FontSize(10).TextColor(p.Faint)
-		}
-		if repo := a.wbActiveRepo(); repo != nil {
-			for _, action := range []struct{ kind, label string }{
-				{"fetch", t("抓取", "Fetch")},
-				{"pull", t("拉取", "Pull")},
-				{"push", t("推送", "Push")},
-			} {
-				button := ui.Button(c, action.label).FontSize(10).Height(22).Disabled(st.busy)
-				if button.Clicked() {
-					a.wbNetwork(action.kind)
-				}
+	staged := 0
+	if repo := a.wbActiveRepo(); repo != nil {
+		staged = wbStagedCount([]*wbRepo{repo})
+	}
+	ui.Column(c).FillWidth().Padding(6, 12).Gap(4).Children(func() {
+		ui.TextArea(c, &st.draft).Placeholder(t("提交信息（当前仓库）", "Commit message (current repository)")).Height(56).FontSize(12)
+		if st.status != "" {
+			color := p.Muted
+			if st.busy {
+				color = p.Faint
 			}
+			ui.Text(c, st.status).FontSize(10).TextColor(color).MaxLines(2).Ellipsis("…")
 		}
-		a.iconButton(c, "refresh", t("刷新", "Refresh"), a.refreshWorkbench)
-		a.iconButton(c, "x", t("关闭 Git 工作台", "Close Git Workbench"), a.closeWorkbench)
-	})
-}
-
-// wbScopePicker is the current / group / all switch.
-func (a *App) wbScopePicker(c *ui.Context) {
-	st := a.workbench
-	p := a.palette
-	labels := []string{t("当前", "Current"), t("分组", "Group"), t("全部", "All")}
-	ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
-		for i, label := range labels {
-			button := ui.Button(c, label).FontSize(10).Height(22)
-			if st.scope == i {
-				button.Background(p.Chip).TextColor(p.Ink)
-			}
-			if button.Clicked() && st.scope != i {
-				st.scope = i
-				st.loaded = false
-				st.repos = nil
-				st.status = ""
-				a.refreshWorkbench()
-			}
-		}
-	})
-}
-
-// wbCommitPane is the commit column: the repositories and their files above,
-// the shared message and the commit button below.
-func (a *App) wbCommitPane(c *ui.Context) {
-	st := a.workbench
-	p := a.palette
-	staged := wbStagedCount(st.repos)
-	ui.Column(c).Fill().Children(func() {
-		ui.Row(c).Height(34).Padding(0, 10).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, t("提交", "Commit")).FontSize(12).Bold().TextColor(p.Ink)
-			if staged > 0 {
-				ui.Text(c, fmt.Sprintf("%d", staged)).FontSize(10).TextColor(p.Green)
+		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Checkbox(c, &st.amend, t("修补上次提交", "Amend last commit")).FontSize(10)
+			if ui.Checkbox(c, &st.signOff, t("签名", "Sign-off")).FontSize(10).Changed() {
+				a.persistGitSettings(map[string]any{"signOff": st.signOff})
 			}
 			ui.Spacer(c)
-			if st.busy {
-				ui.Text(c, t("处理中…", "Working…")).FontSize(10).TextColor(p.Faint)
+			label := t("提交", "Commit")
+			if staged > 0 {
+				label = fmt.Sprintf("%s %d", label, staged)
 			}
-		})
-		ui.Box(c).Height(1).Background(p.Separator)
-		ui.Scroll(c).Grow(1).Padding(4, 8).Children(func() {
-			if st.loading && len(st.repos) == 0 {
-				ui.Text(c, t("读取仓库…", "Reading repositories…")).FontSize(11).TextColor(p.Faint).Padding(6)
-				return
+			blocked := (staged == 0 && !st.amend) || st.busy || strings.TrimSpace(st.draft) == ""
+			if ui.Button(c, label).FontSize(11).Disabled(blocked).Clicked() {
+				a.wbCommitAll()
 			}
-			if len(st.repos) == 0 {
-				ui.Text(c, t("这个范围内没有 Git 仓库。", "No Git repositories in this scope.")).FontSize(11).TextColor(p.Faint).Padding(6).MaxLines(3)
-				return
-			}
-			for _, repo := range st.repos {
-				a.wbRepoSection(c, repo)
-			}
-		})
-		ui.Box(c).Height(1).Background(p.Separator)
-		ui.Column(c).Padding(8, 10).Gap(6).Children(func() {
-			ui.TextArea(c, &st.draft).Placeholder(t("提交信息（所有仓库共用）", "Commit message (shared by every repository)")).Height(84).FontSize(12)
-			if st.status != "" {
-				color := p.Muted
-				if st.busy {
-					color = p.Faint
-				}
-				ui.Text(c, st.status).FontSize(10).TextColor(color).MaxLines(3).Ellipsis("…")
-			}
-			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Checkbox(c, &st.amend, t("修补上次提交", "Amend last commit")).FontSize(10)
-				if ui.Checkbox(c, &st.signOff, t("签名", "Sign-off")).FontSize(10).Changed() {
-					a.persistGitSettings(map[string]any{"signOff": st.signOff})
-				}
-				ui.Spacer(c)
-				label := t("提交", "Commit")
-				if staged > 0 {
-					label = fmt.Sprintf("%s %d", label, staged)
-				}
-				blocked := (staged == 0 && !st.amend) || st.busy || strings.TrimSpace(st.draft) == ""
-				if ui.Button(c, label).FontSize(11).Disabled(blocked).Clicked() {
-					a.wbCommitAll()
-				}
-			})
 		})
 	})
 }
@@ -510,30 +346,31 @@ func (a *App) wbCommitPane(c *ui.Context) {
 // area in the order the dock uses.
 func (a *App) wbRepoSection(c *ui.Context, repo *wbRepo) {
 	p := a.palette
-	active := filepath.Clean(repo.project.Path) == a.workbench.active
-	header := ui.Row(c).Height(wbSectionHeight).Padding(0, 4).Gap(5).Radius(5).AlignItems(ui.Center)
-	switch {
-	case active:
-		header.Background(p.Selection)
-	case header.Hovered():
-		header.Background(p.Hover)
-	}
-	header.Children(func() {
-		ui.Text(c, repo.displayName()).FontSize(11).Bold().TextColor(p.Ink).MaxLines(1).Ellipsis("…")
-		if repo.branch != "" {
-			ui.Text(c, "⎇ "+repo.branch).FontSize(9).TextColor(p.Faint).MaxLines(1).Ellipsis("…")
+	// A lone checkout is already named by the workspace header above, so it
+	// gets no second header. Only a list spanning repos names its groups, as a
+	// plain label rather than a filled plate.
+	if len(a.workbench.repos) > 1 || repo.project.ID != a.activeProject {
+		header := ui.Row(c).Height(wbSectionHeight).Padding(0, 4).Gap(5).Radius(5).AlignItems(ui.Center)
+		if header.Hovered() {
+			header.Background(p.Hover)
 		}
-		ui.Spacer(c)
-		if len(repo.changes) > 0 {
-			ui.Text(c, fmt.Sprintf("%d", len(repo.changes))).FontSize(9).TextColor(p.Faint)
-		}
-	})
-	if header.Clicked() {
-		next := filepath.Clean(repo.project.Path)
-		if a.workbench.active != next {
-			a.workbench.active = next
-			a.workbench.log = nil
-			a.workbench.logGeneration++
+		header.Children(func() {
+			ui.Text(c, repo.displayName()).FontSize(11).Bold().TextColor(p.Ink).MaxLines(1).Ellipsis("…")
+			if repo.branch != "" {
+				ui.Text(c, "⎇ "+repo.branch).FontSize(9).TextColor(p.Faint).MaxLines(1).Ellipsis("…")
+			}
+			ui.Spacer(c)
+			if len(repo.changes) > 0 {
+				ui.Text(c, fmt.Sprintf("%d", len(repo.changes))).FontSize(9).TextColor(p.Faint)
+			}
+		})
+		if header.Clicked() {
+			next := filepath.Clean(repo.project.Path)
+			if a.workbench.active != next {
+				a.workbench.active = next
+				a.workbench.log = nil
+				a.workbench.logGeneration++
+			}
 		}
 	}
 	if repo.op.InProgress {
@@ -547,16 +384,43 @@ func (a *App) wbRepoSection(c *ui.Context, repo *wbRepo) {
 		ui.Text(c, repo.err).FontSize(10).TextColor(p.Red).Padding(0, 8).MaxLines(3).Ellipsis("…")
 		return
 	}
-	if len(repo.changes) == 0 {
-		ui.Text(c, t("工作区干净。", "Working tree clean.")).FontSize(10).TextColor(p.Faint).Padding(0, 8)
+	all := repo.changes
+	if q := a.gitQuery(); q != "" {
+		all = nil
+		for _, change := range repo.changes {
+			if strings.Contains(strings.ToLower(change.Path), q) {
+				all = append(all, change)
+			}
+		}
+	}
+	if len(all) == 0 {
+		msg := t("工作区干净。", "Working tree clean.")
+		if a.gitQuery() != "" {
+			msg = t("没有匹配的文件。", "No matching files.")
+		}
+		ui.Text(c, msg).FontSize(10).TextColor(p.Faint).Padding(0, 8)
 		return
 	}
 	for _, area := range gitAreaOrder {
-		changes := changesInArea(repo.changes, area)
+		changes := changesInArea(all, area)
 		if len(changes) == 0 {
 			continue
 		}
-		ui.Row(c).Height(20).Padding(0, 4).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Height(20).Padding(0, 4).Gap(5).AlignItems(ui.Center).Children(func() {
+			// The group checkbox is the select-all: checking an unstaged group
+			// stages every file below it, unchecking the staged group takes
+			// them all back out.
+			if area != gitread.Conflicted {
+				checked := area == gitread.Staged
+				box := ui.Checkbox(c, &checked, "")
+				if box.Changed() {
+					if checked {
+						a.wbStageAll(repo, area)
+					} else {
+						a.wbUnstageAll(repo)
+					}
+				}
+			}
 			ui.Text(c, gitAreaTitle(area)).FontSize(9).LetterSpacing(0.3).TextColor(p.Muted)
 			ui.Text(c, fmt.Sprintf("%d", len(changes))).FontSize(9).TextColor(p.Faint).PaddingStart(4)
 			ui.Spacer(c)
@@ -700,6 +564,68 @@ func (a *App) wbActiveRepo() *wbRepo {
 		return st.repos[0]
 	}
 	return nil
+}
+
+// wbRepoPicker is the workbench's repository dropdown: the checkouts under
+// the project directory, one in front, the rest a click away in the popover.
+// Below it only the chosen repository's files are listed.
+func (a *App) wbRepoPicker(c *ui.Context) {
+	p := a.palette
+	st := a.workbench
+	repo := a.wbActiveRepo()
+	name, branch := t("没有仓库", "No repository"), ""
+	if repo != nil {
+		name, branch = repo.displayName(), repo.branch
+	}
+	button := ui.Row(c).Height(30).Padding(0, 8).Gap(6).Radius(6).AlignItems(ui.Center).Label(name)
+	if button.Hovered() {
+		button.Background(p.Hover)
+	}
+	button.Children(func() {
+		if svg := Chrome("git-branch"); svg != nil {
+			ui.Icon(c, svg).Size(12, 12).TextColor(p.Muted)
+		}
+		ui.Text(c, name).FontSize(12).Bold().TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+		if branch != "" {
+			ui.Text(c, branch).FontSize(10).TextColor(p.Faint).MaxLines(1).Ellipsis("…")
+		}
+		if svg := Chrome("chevron-down"); svg != nil {
+			ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
+		}
+	})
+	if button.Clicked() {
+		st.repoMenuOpen = !st.repoMenuOpen
+	}
+	ui.Popover(c, button, &st.repoMenuOpen, func() {
+		ui.Scroll(c).MaxHeight(320).Children(func() {
+			ui.Column(c).Padding(4).Gap(2).MinWidth(220).Children(func() {
+				for _, item := range st.repos {
+					r := item
+					row := ui.Row(c).Height(28).Padding(0, 6).Gap(6).Radius(6).AlignItems(ui.Center).Label(r.displayName())
+					switch {
+					case filepath.Clean(r.project.Path) == st.active:
+						row.Background(p.SelectedRow)
+					case row.Hovered():
+						row.Background(p.Hover)
+					}
+					row.Children(func() {
+						ui.Text(c, r.displayName()).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+						if r.branch != "" {
+							ui.Text(c, r.branch).FontSize(10).TextColor(p.Faint).MaxLines(1).Ellipsis("…")
+						}
+						if n := len(r.changes); n > 0 {
+							ui.Text(c, fmt.Sprintf("%d", n)).FontSize(10).TextColor(p.Muted)
+						}
+					})
+					if row.Clicked() {
+						st.repoMenuOpen = false
+						st.active = filepath.Clean(r.project.Path)
+						a.ensureWorkbenchLog()
+					}
+				}
+			})
+		})
+	})
 }
 
 // wbAreaCounts splits one repository's changes into the three counts the
@@ -927,7 +853,7 @@ func (a *App) wbNetwork(kind string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		writer, err := gitwrite.New()
+		writer, err := a.gitWriter()
 		if err == nil {
 			switch kind {
 			case "fetch":
@@ -994,7 +920,7 @@ func (a *App) wbWrite(repo *wbRepo, failure string, run func(context.Context, *g
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		writer, err := gitwrite.New()
+		writer, err := a.gitWriter()
 		if err == nil {
 			err = run(ctx, writer)
 		}
@@ -1034,10 +960,10 @@ func (a *App) wbCommitAll() {
 			targets = append(targets, repo)
 		}
 	} else {
-		for _, repo := range st.repos {
-			if wbPathsInArea(repo.changes, gitread.Staged) != nil {
-				targets = append(targets, repo)
-			}
+		// The dropdown puts one repository in front: the commit belongs to it,
+		// not to every checkout that happens to have staged files.
+		if repo := a.wbActiveRepo(); repo != nil && wbPathsInArea(repo.changes, gitread.Staged) != nil {
+			targets = append(targets, repo)
 		}
 	}
 	if len(targets) == 0 && !st.amend {
@@ -1050,7 +976,7 @@ func (a *App) wbCommitAll() {
 	go func(targets []*wbRepo) {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		writer, err := gitwrite.New()
+		writer, err := a.gitWriter()
 		var committed []string
 		var failed []string
 		var firstErr error

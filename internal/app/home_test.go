@@ -155,18 +155,26 @@ func TestHomeBlankPageShowsTheCover(t *testing.T) {
 			t.Fatalf("light page is missing %q; texts = %v", text, tt.Texts())
 		}
 	}
-	// The unnamed session and the sixth named one are not listed.
-	for _, text := range []string{"本地", "未命名会话", "旧五"} {
+	// The unnamed session is left out of both lists. The rail lists every
+	// conversation of the project in front, so 旧五 shows there once -- a second
+	// time would mean the home list overran its five.
+	for _, text := range []string{"本地", "未命名会话"} {
 		if tt.HasText(text) {
 			t.Fatalf("light page shows %q, which it should leave out; texts = %v", text, tt.Texts())
 		}
+	}
+	if got := countText(tt, "旧五"); got != 1 {
+		t.Fatalf("旧五 appears %d times, want once (the rail only); texts = %v", got, tt.Texts())
 	}
 	for _, label := range []string{"发送", "添加附件", "让 AI 把这段话改写成给 Agent 的提示"} {
 		if _, ok := tt.Find(label); !ok {
 			t.Fatalf("control %q has no accessible name", label)
 		}
 	}
-	if got := homePixel(tt.Image(), 2, 2); !homeNear(got, hex(0xEFEFEF)) {
+	// The desk shows in the gap between the drawer and the middle card; the
+	// window's own corner now belongs to the activity rail.
+	deskX := int(activityRailWidth + 1 + railWidth + homeColumnGap/2)
+	if got := homePixel(tt.Image(), deskX, 400); !homeNear(got, hex(0xEFEFEF)) {
 		t.Fatalf("light desk = %v, want #EFEFEF", got)
 	}
 
@@ -192,7 +200,7 @@ func TestHomeBlankPageShowsTheCover(t *testing.T) {
 			t.Fatalf("dark page is missing %q; texts = %v", text, tt.Texts())
 		}
 	}
-	if got := homePixel(tt.Image(), 2, 2); !homeNear(got, hex(0x0F0F0F)) {
+	if got := homePixel(tt.Image(), deskX, 400); !homeNear(got, hex(0x0F0F0F)) {
 		t.Fatalf("dark desk = %v, want #0F0F0F", got)
 	}
 }
@@ -251,7 +259,7 @@ func TestHomeInkOnlyOnTheBlankPageAndFadesWithTheDraft(t *testing.T) {
 
 	// A patch of art clear of every control: the card's left margin, below the
 	// top bar and left of the column the controls sit in.
-	x0 := int(cardInset+railWidth+homeColumnGap) + 30
+	x0 := int(activityRailWidth+1+cardInset+railWidth+homeColumnGap) + 30
 	y0 := int(cardInset) + 192
 	ground := state.terminalGround()
 	if min := homeMinIn(tt.Image(), x0, y0, x0+120, y0+120); min+20 >= ground.R {
@@ -307,7 +315,7 @@ func TestMiddleCardKeepsTheTerminalThemesGround(t *testing.T) {
 	tt.Frame()
 
 	// A patch of the card's status bar, clear of its texts.
-	x := int(cardInset+railWidth+homeColumnGap) + 8
+	x := int(activityRailWidth+1+cardInset+railWidth+homeColumnGap) + 8
 	y := 820 - int(cardInset) - int(statusBarHeight)/2
 	if got := homePixel(tt.Image(), x, y); !homeNear(got, hex(0xFDF6E3)) {
 		t.Fatalf("card ground = %v, want the terminal theme's #FDF6E3", got)

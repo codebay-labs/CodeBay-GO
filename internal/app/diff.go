@@ -15,7 +15,6 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/gitdiff"
 	"github.com/codebay-labs/codebay-go/internal/gitread"
-	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 )
@@ -27,8 +26,74 @@ type diffStageContext struct {
 	change  gitread.FileChange
 }
 
+// diffTab is one open patch in the global strip: a working change or a file
+// of a past commit, kept so the cross and ⌘W close it like any other tab.
+type diffTab struct {
+	id        string
+	projectID string
+	project   projects.Project
+	change    gitread.FileChange
+	commit    string
+	title     string
+}
+
+func (a *App) diffTabFor(project projects.Project, change gitread.FileChange, commit string) *diffTab {
+	for _, t := range a.diffTabs {
+		if t.projectID == project.ID && t.commit == commit && t.change.Path == change.Path && t.change.Area == change.Area {
+			return t
+		}
+	}
+	a.diffSeq++
+	t := &diffTab{
+		id:        fmt.Sprintf("diff-%d", a.diffSeq),
+		projectID: project.ID,
+		project:   project,
+		change:    change,
+		commit:    commit,
+		title:     filepath.Base(change.Path),
+	}
+	a.diffTabs = append(a.diffTabs, t)
+	return t
+}
+
+func (a *App) activateDiffTab(t *diffTab) {
+	a.diffActive = t
+	a.front = "diff"
+	if t.commit == "" {
+		a.openDiff(t.project, t.change)
+	} else {
+		a.openCommitDiff(t.project, t.commit, t.change.Path)
+	}
+}
+
+func (a *App) closeDiffTab(t *diffTab) {
+	if t == nil {
+		return
+	}
+	for i, cand := range a.diffTabs {
+		if cand == t {
+			a.diffTabs = append(a.diffTabs[:i], a.diffTabs[i+1:]...)
+			break
+		}
+	}
+	if a.diffActive != t {
+		return
+	}
+	a.diffActive = nil
+	if a.front == "diff" {
+		a.front = ""
+	}
+	a.resetDiff()
+	if len(a.diffTabs) > 0 {
+		a.activateDiffTab(a.diffTabs[len(a.diffTabs)-1])
+	}
+}
+
 // openDiff loads one change's patch into the reader column.
 func (a *App) openDiff(project projects.Project, change gitread.FileChange) {
+	tab := a.diffTabFor(project, change, "")
+	a.diffActive = tab
+	a.front = "diff"
 	// The reader's tabs stay open while a patch shows; come back to them with
 	// their unsaved text intact.
 	a.deactivateReader()
@@ -39,13 +104,14 @@ func (a *App) openDiff(project projects.Project, change gitread.FileChange) {
 	a.diffLayout = 0
 	a.diffFocus = true
 	a.diffPending = true
+	a.diffProject = filepath.Clean(project.Path)
 	a.diffStage = &diffStageContext{project: project, change: change}
 	a.diffNotice = ""
 	a.diffBusy = false
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		reader, err := gitread.New()
+		reader, err := a.gitReader()
 		if err != nil {
 			a.post(func() {
 				a.diffPending = false
@@ -57,7 +123,7 @@ func (a *App) openDiff(project projects.Project, change gitread.FileChange) {
 			IgnoreWhitespace: a.wbIgnoreWhitespace(),
 		})
 		a.post(func() {
-			if a.diffTitle != change.Path {
+			if a.diffTitle != change.Path || a.diffProject != filepath.Clean(project.Path) {
 				return
 			}
 			a.diffPending = false
@@ -74,6 +140,9 @@ func (a *App) openDiff(project projects.Project, change gitread.FileChange) {
 // openCommitDiff loads one file of a past commit into the reader column, the
 // way a double-click in the log's file list does in JetBrains' Git tool.
 func (a *App) openCommitDiff(project projects.Project, hash, path string) {
+	tab := a.diffTabFor(project, gitread.FileChange{Path: path}, hash)
+	a.diffActive = tab
+	a.front = "diff"
 	a.deactivateReader()
 	a.diff = nil
 	a.diffState = nil
@@ -84,10 +153,11 @@ func (a *App) openCommitDiff(project projects.Project, hash, path string) {
 	a.diffLayout = 0
 	a.diffFocus = true
 	a.diffPending = true
+	a.diffProject = filepath.Clean(project.Path)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		reader, err := gitread.New()
+		reader, err := a.gitReader()
 		if err != nil {
 			a.post(func() {
 				a.diffPending = false
@@ -97,7 +167,7 @@ func (a *App) openCommitDiff(project projects.Project, hash, path string) {
 		}
 		patch, err := reader.CommitPatch(ctx, project.Path, hash, path)
 		a.post(func() {
-			if a.diffTitle != path {
+			if a.diffTitle != path || a.diffProject != filepath.Clean(project.Path) {
 				return
 			}
 			a.diffPending = false
@@ -109,6 +179,24 @@ func (a *App) openCommitDiff(project projects.Project, hash, path string) {
 			a.diffState = nil
 		})
 	}()
+}
+
+// resetDiff drops the open patch without touching the reader's tabs: a patch
+// belongs to the project it was read from, so another project's workspace
+// starts without one.
+func (a *App) resetDiff() {
+	a.diffActive = nil
+	if a.front == "diff" {
+		a.front = ""
+	}
+	a.diffPending = false
+	a.diff = nil
+	a.diffState = nil
+	a.diffStage = nil
+	a.diffNotice = ""
+	a.diffTitle = ""
+	a.diffErr = ""
+	a.diffProject = ""
 }
 
 // editorPatch converts a parsed patch into the editor's diff input: the
@@ -249,7 +337,7 @@ func (a *App) stageDiffHunk(index int) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		writer, err := gitwrite.New()
+		writer, err := a.gitWriter()
 		if err == nil {
 			err = writer.StagePatch(ctx, info.project.Path, patch, reverse)
 		}
@@ -285,7 +373,7 @@ func (a *App) reloadDiff() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		reader, err := gitread.New()
+		reader, err := a.gitReader()
 		if err != nil {
 			a.post(func() {
 				if a.diffStage != info || a.diffTitle != title {
@@ -431,14 +519,8 @@ func (a *App) diffView(c *ui.Context) {
 				}
 			}
 			a.chromeButton(c, "x", toolButtonSize, t("关闭", "Close"), false, func() {
-				a.diffPending = false
-				a.diff = nil
-				a.diffState = nil
-				a.diffStage = nil
-				a.diffNotice = ""
-				a.diffTitle = ""
-				a.diffErr = ""
 				diffNoteEditor.open = false
+				a.closeDiffTab(a.diffActive)
 			})
 		})
 		ui.Box(c).Height(1).Background(p.Separator)

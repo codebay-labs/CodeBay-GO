@@ -10,7 +10,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
-	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 )
 
@@ -51,10 +50,16 @@ type uiState struct {
 	fileCancel    context.CancelFunc
 
 	// Main thread only.
-	open        bool
-	reveal      bool
-	renameID    string
-	renameDraft string
+	open          bool
+	reveal        bool
+	renameID      string
+	renameDraft   string
+	remoteOpen    bool
+	remoteHost    string
+	remotePath    string
+	removeID      string
+	removeName    string
+	addChoiceOpen bool
 }
 
 // uiSt returns the shared overlay state, creating it on first use.
@@ -378,7 +383,12 @@ func (a *App) runPaletteSearch() {
 	st.mu.Unlock()
 	go func() {
 		defer cancel()
-		matches, err := files.New().Search(ctx, project.Path, query, nil)
+		if project.Remote != "" {
+			if _, err := a.ensureRemoteBackend(project.Remote); err != nil {
+				return
+			}
+		}
+		matches, err := a.filesFor(project.ID).Search(ctx, project.Path, query, nil)
 		paths := make([]string, 0, paletteFileLimit)
 		if err == nil {
 			all := append(append([]string(nil), matches.Name...), matches.Content...)

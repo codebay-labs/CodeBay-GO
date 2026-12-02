@@ -131,10 +131,15 @@ func (a *App) openReaderTab(projectID, path string, external bool) *readerTab {
 // activateReaderTab restores a tab into the preview fields, after saving the
 // fields of the tab that was showing.
 func (a *App) activateReaderTab(tab *readerTab) {
-	if tab == nil || a.readerActive == tab {
+	if tab == nil {
+		return
+	}
+	if a.readerActive == tab {
+		a.front = "reader"
 		return
 	}
 	a.stashActiveReader()
+	a.front = "reader"
 	a.readerActive = tab
 	a.readerTabReveal = tab
 	a.readerEmpty = false
@@ -264,17 +269,17 @@ func (a *App) closeFrontTab() {
 		a.hideFloating()
 		return
 	}
-	if a.readingActive() {
+	switch a.frontKind() {
+	case "reader":
 		if tab := a.readerActive; tab != nil {
 			a.closeReaderTab(tab)
 			return
 		}
-		if a.readerEmpty {
-			// The blank page stays, as an editor with no tabs does.
+	case "diff":
+		if a.diffActive != nil {
+			a.closeDiffTab(a.diffActive)
 			return
 		}
-		a.closeReading()
-		return
 	}
 	a.closeTab(a.activeTab)
 }
@@ -317,7 +322,17 @@ func (a *App) loadReaderTab(tab *readerTab) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		text, err := files.New().Read(ctx, dir, path)
+		if project.Remote != "" {
+			if _, err := a.ensureRemoteBackend(project.Remote); err != nil {
+				a.post(func() {
+					tab.loading = false
+					tab.loaded = true
+					tab.errText = err.Error()
+				})
+				return
+			}
+		}
+		text, err := a.filesFor(project.ID).Read(ctx, dir, path)
 		a.post(func() {
 			tab.loading = false
 			tab.loaded = true

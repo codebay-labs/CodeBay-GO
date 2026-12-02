@@ -81,12 +81,12 @@ func TestReaderCompletionSendsTheTypedTextLive(t *testing.T) {
 		t.Fatalf("buffer = %q, want %q", got, cur)
 	}
 	tab := &readerTab{
-		state:   state,
-		path:    path,
-		lspURI:  uri,
-		lspOpen: true,
-		lspVersion: state.Buffer.Version() - 1,
-		lspText:    old,
+		state:        state,
+		path:         path,
+		lspURI:       uri,
+		lspOpen:      true,
+		lspVersion:   state.Buffer.Version() - 1,
+		lspText:      old,
 		lspWorkspace: &lspWorkspace{root: dir, client: client},
 	}
 	a := &App{settingsValues: map[string]any{"editor": map[string]any{"lsp": true}}}
@@ -101,7 +101,6 @@ func TestReaderCompletionSendsTheTypedTextLive(t *testing.T) {
 	}
 	t.Fatalf("the list never opened: the server still holds the text before the dot")
 }
-
 
 // TestUnimportedPackageComesWithItsImportLive pins what gopls answers for a
 // member of a package the file does not import: an additional edit that writes
@@ -183,4 +182,3 @@ func TestUnimportedPackageComesWithItsImportLive(t *testing.T) {
 	}
 	t.Fatalf("%d items, none with the import fmt needs", len(items))
 }
-

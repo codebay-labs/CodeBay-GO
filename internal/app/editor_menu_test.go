@@ -31,8 +31,9 @@ func TestReaderContextMenuOffersTheLanguageService(tst *testing.T) {
 		tt.Frame()
 		return state.readerActive != nil && state.readerActive.state != nil
 	})
-	// Inside the editor's text area, right of the line numbers.
-	tt.RightClickAt(820, 320)
+	// Inside the editor's text area, right of the line numbers. The x stays
+	// left of the dock, which took more of the window than it used to.
+	tt.RightClickAt(620, 320)
 	labels := tt.Menu()
 	want := []string{t("格式化文件", "Format File"), t("整理导入", "Organize Imports")}
 	for _, label := range want {

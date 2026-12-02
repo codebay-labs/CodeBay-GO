@@ -9,6 +9,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/codebay-labs/codebay-go/internal/gitgraph"
+	"github.com/codebay-labs/codebay-go/internal/gitlog"
 	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/projects"
@@ -21,7 +23,18 @@ type branchPanel struct {
 	loaded   bool
 	branches []gitread.Branch
 	err      string
+
+	// history is the whole-repository graph the branch page draws: recent
+	// commits from every ref, laid out once so the rows keep their lanes.
+	history    []gitlog.Commit
+	graphRows  []gitgraph.Row
+	graphWidth float32
+	historyErr string
 }
+
+// branchHistoryLimit is how much of every ref the branch graph draws. It is
+// enough to see where branches forked without reading a whole large history.
+const branchHistoryLimit = 120
 
 // ensureBranches returns the cached table, starting its one read when cold.
 func (a *App) ensureBranches(project projects.Project, root string) *branchPanel {
@@ -42,7 +55,7 @@ func (a *App) ensureBranches(project projects.Project, root string) *branchPanel
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		result := &branchPanel{loaded: true}
-		reader, err := gitread.New()
+		reader, err := a.gitReader()
 		if err != nil {
 			result.err = err.Error()
 		} else if list, err := reader.Branches(ctx, root, "HEAD"); err == nil {
@@ -52,6 +65,9 @@ func (a *App) ensureBranches(project projects.Project, root string) *branchPanel
 			result.branches = list
 		} else {
 			result.err = err.Error()
+		}
+		if result.err == "" {
+			a.readBranchHistory(ctx, root, result)
 		}
 		a.post(func() {
 			// A write may have dropped this entry while the read ran; its answer
@@ -64,43 +80,194 @@ func (a *App) ensureBranches(project projects.Project, root string) *branchPanel
 	return panel
 }
 
-// branchesFace is dock face 4: every local branch, with the one checked out
-// here marked.
-func (a *App) branchesFace(c *ui.Context, project projects.Project, data *panelData) {
+// readBranchHistory loads the recent history of every ref and lays it out once.
+// The branch page draws these rows as the relationship graph, so this is a
+// bonus: when it fails the list still works and the page says why the graph is
+// missing.
+func (a *App) readBranchHistory(ctx context.Context, root string, result *branchPanel) {
+	reader, err := a.gitLog()
+	if err != nil {
+		result.historyErr = err.Error()
+		return
+	}
+	page, err := reader.Log(ctx, root, gitlog.Options{
+		Limit:    branchHistoryLimit,
+		Revision: "--all",
+		Topo:     true,
+	})
+	if err != nil {
+		result.historyErr = err.Error()
+		return
+	}
+	result.history = page.Commits
+	result.graphRows = gitgraph.Lanes(page.Commits)
+	result.graphWidth = wbGraphWidth(result.graphRows)
+}
+
+// gitBranchesMain is the branch page: the whole repository's recent history
+// drawn as one graph, with the branch chips each commit carries. The rail keeps
+// the branch list and its actions; this page is where the relationships live.
+func (a *App) gitBranchesMain(c *ui.Context, project projects.Project) {
 	p := a.palette
+	data := a.panelsFor(project.ID)
 	panel := a.ensureBranches(project, data.root)
 	locals := localBranches(panel.branches)
-	a.dockHeader(c, t("分支", "Branches"), fmt.Sprintf(t("%d 个", "%d"), len(locals)))
-	ui.Scroll(c).Grow(1).Gap(1).Children(func() {
+	remotes := remoteBranches(panel.branches)
+	unmerged := 0
+	for _, branch := range locals {
+		if !branch.MergedIntoTarget {
+			unmerged++
+		}
+	}
+	byName := make(map[string]gitread.Branch, len(panel.branches))
+	for _, branch := range panel.branches {
+		byName[branch.Name] = branch
+	}
+	ui.Column(c).Fill().Children(func() {
+		ui.Row(c).Height(wbTopBarHeight).Padding(0, 12).Gap(8).AlignItems(ui.Center).Children(func() {
+			if svg := Chrome("git-branch"); svg != nil {
+				ui.Icon(c, svg).Size(14, 14).TextColor(p.Muted)
+			}
+			ui.Text(c, t("分支关系", "Branch relationships")).FontSize(12).Bold().TextColor(p.Ink).MaxLines(1)
+			ui.Text(c, fmt.Sprintf(t("%d 个本地 · %d 个远程 · %d 个未合并", "%d local · %d remote · %d unmerged"), len(locals), len(remotes), unmerged)).
+				FontSize(10).TextColor(p.Faint).MaxLines(1)
+			ui.Spacer(c)
+			a.chromeButton(c, "refresh", 22, t("刷新分支", "Refresh branches"), false, func() {
+				delete(a.dockSt().branches, project.ID)
+				a.ensureBranches(project, data.root)
+			})
+		})
+		ui.Box(c).Height(1).Background(p.Separator)
 		switch {
 		case data.loading || (data.root != "" && panel.loading):
-			ui.Text(c, t("读取中…", "Loading…")).FontSize(11).TextColor(p.Faint).Padding(6)
+			ui.Column(c).Grow(1).Center().Children(func() {
+				ui.Text(c, t("读取分支关系…", "Reading branch relationships…")).FontSize(11).TextColor(p.Faint)
+			})
 		case data.root == "":
-			a.dockEmpty(c, t("不是 git 仓库。", "Not a git repository."), t("分支和检出需要这个目录在 git 仓库里。", "Branches and checkouts need this directory to be a git repository."))
+			ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
+				ui.Text(c, t("不是 git 仓库。", "Not a git repository.")).FontSize(11).TextColor(p.Faint)
+			})
 		case panel.err != "":
-			ui.Text(c, t("读取分支失败。", "Could not read the branches.")).FontSize(11).TextColor(p.Red).Padding(6)
-			ui.Text(c, panel.err).FontSize(9).TextColor(p.Faint).MaxLines(3).Padding(0, 6)
-		case len(locals) == 0:
-			a.dockEmpty(c, t("还没有分支。", "No branches yet."), t("新建分支会从当前 HEAD 开始。", "A new branch starts at the current HEAD."))
+			ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
+				ui.Text(c, t("读取分支失败：", "Could not read the branches: ")+panel.err).FontSize(11).TextColor(p.Red).MaxLines(4).MaxWidth(460).TextAlign(ui.Center)
+				if ui.Button(c, t("重试", "Retry")).FontSize(11).Clicked() {
+					delete(a.dockSt().branches, project.ID)
+					a.ensureBranches(project, data.root)
+				}
+			})
+		case panel.historyErr != "":
+			ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
+				ui.Text(c, t("读取分支关系失败：", "Could not read the branch graph: ")+panel.historyErr).FontSize(11).TextColor(p.Red).MaxLines(4).MaxWidth(460).TextAlign(ui.Center)
+				if ui.Button(c, t("重试", "Retry")).FontSize(11).Clicked() {
+					delete(a.dockSt().branches, project.ID)
+					a.ensureBranches(project, data.root)
+				}
+			})
+		case len(panel.history) == 0:
+			ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
+				ui.Text(c, t("还没有提交，先从一次提交开始。", "No commits yet; start with one commit.")).FontSize(11).TextColor(p.Faint)
+			})
 		default:
-			for _, branch := range locals {
-				a.branchRow(c, project, branch, data)
-			}
+			ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
+				for i, commit := range panel.history {
+					a.gitBranchGraphRow(c, panel, data, commit, i, byName)
+				}
+			})
+			ui.Box(c).Height(1).Background(p.Separator)
+			ui.Row(c).Height(30).Padding(0, 12).Gap(14).AlignItems(ui.Center).Children(func() {
+				a.branchLegendItem(c, p.Green, t("当前", "Current"))
+				a.branchLegendItem(c, p.Amber, t("未合并", "Unmerged"))
+				a.branchLegendItem(c, p.Faint, t("已合并", "Merged"))
+				a.branchLegendItem(c, p.Cyan, t("远程", "Remote"))
+				ui.Spacer(c)
+				ui.Text(c, fmt.Sprintf(t("共 %d 个分支", "%d branches"), len(panel.branches))).FontSize(9).TextColor(p.Faint)
+			})
 		}
 	})
-	a.dockStatusLine(c)
-	ui.Row(c).Gap(4).Children(func() {
-		disabled := data.root == ""
-		if ui.Button(c, t("新建分支", "New Branch")).FontSize(10).Grow(1).MinWidth(0).Disabled(disabled).Clicked() {
-			a.dockSt().branchName = ""
-			a.dockSt().branchOpen = true
+}
+
+// gitBranchGraphRow is one commit in the relationship graph: lanes on the left,
+// subject and branch chips leading, then the quiet hash/author/date line.
+func (a *App) gitBranchGraphRow(c *ui.Context, panel *branchPanel, data *panelData, commit gitlog.Commit, i int, byName map[string]gitread.Branch) {
+	p := a.palette
+	const rowHeight = 36
+	row := ui.Row(c).Key(commit.Hash).Height(rowHeight).Padding(0, 8).Gap(8).AlignItems(ui.Center)
+	row.Children(func() {
+		width := panel.graphWidth
+		if width < 36 {
+			width = 36
 		}
-		if ui.Button(c, t("快进 main", "Fast-forward main")).FontSize(10).Grow(1).MinWidth(0).Disabled(disabled).Clicked() {
-			a.fastForwardMain(project)
+		if i < len(panel.graphRows) {
+			graphRow := panel.graphRows[i]
+			ui.Box(c).Width(width).Height(rowHeight).Draw(func(painter *ui.Painter, r ui.Rect) {
+				a.drawWBGraphRow(painter, r, graphRow)
+			})
+		} else {
+			ui.Box(c).Width(width)
 		}
-		if ui.Button(c, "Fetch").FontSize(10).Grow(1).MinWidth(0).Disabled(disabled).Clicked() {
-			a.fetchBranches(project)
-		}
+		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, commit.Subject).FontSize(11).TextColor(p.Ink).Grow(1).MinWidth(0).MaxLines(1).Ellipsis("…")
+				refs := commit.Refs
+				shown := 0
+				for _, ref := range refs {
+					if shown == 3 {
+						ui.Text(c, fmt.Sprintf("+%d", len(refs)-shown)).FontSize(9).TextColor(p.Faint)
+						break
+					}
+					branch, known := byName[ref]
+					a.branchRefChip(c, ref, branch, known && ref == data.branch)
+					shown++
+				}
+			})
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, wbShortHash(commit.Hash)).Font("SF Mono").FontSize(9).TextColor(p.Faint)
+				ui.Text(c, "·").FontSize(9).TextColor(p.Faint)
+				ui.Text(c, commit.AuthorName).FontSize(9).TextColor(p.Muted).MaxLines(1).Ellipsis("…")
+				ui.Text(c, "·").FontSize(9).TextColor(p.Faint)
+				ui.Text(c, wbCommitDate(commit)).FontSize(9).TextColor(p.Faint).Shrink(0)
+			})
+		})
+	})
+}
+
+// branchRefChip is one branch or tag a commit carries. A remote branch reads
+// cyan, the current branch green, merged work quiet; tags fall back to gold.
+func (a *App) branchRefChip(c *ui.Context, ref string, branch gitread.Branch, current bool) {
+	p := a.palette
+	background, ink := p.Raised, p.Gold
+	switch {
+	case current:
+		background, ink = p.Chip, p.Green
+	case branch.Remote:
+		background, ink = p.Chip, p.Cyan
+	case branch.Name != "" && branch.MergedIntoTarget:
+		background, ink = p.Raised, p.Faint
+	case branch.Name != "":
+		background, ink = p.SelectedRow, p.Brand
+	}
+	chip := ui.Row(c).Height(16).Padding(0, 5).Radius(4).Background(background).AlignItems(ui.Center)
+	chip.Children(func() {
+		ui.Text(c, ref).FontSize(9).TextColor(ink).MaxWidth(120).MaxLines(1).Ellipsis("…")
+	})
+}
+
+// branchLegendItem is one dot and word in the graph's footer.
+func (a *App) branchLegendItem(c *ui.Context, color ui.Color, label string) {
+	p := a.palette
+	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+		ui.Box(c).Width(6).Height(6).Radius(3).Background(color)
+		ui.Text(c, label).FontSize(9).TextColor(p.Faint)
+	})
+}
+
+// branchGroupLabel is a quiet heading between the local and remote halves of
+// the rail's branch list.
+func (a *App) branchGroupLabel(c *ui.Context, label string, count int) {
+	p := a.palette
+	ui.Row(c).Height(22).Padding(4, 6, 2, 6).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, label).FontSize(10).LetterSpacing(0.3).TextColor(p.Faint)
+		ui.Text(c, fmt.Sprintf("%d", count)).FontSize(9).TextColor(p.Faint).PaddingStart(4)
 	})
 }
 
@@ -111,15 +278,12 @@ func (a *App) branchRow(c *ui.Context, project projects.Project, branch gitread.
 		Padding(0, 6).Gap(6).Radius(rowRadius).AlignItems(ui.Center)
 	switch {
 	case current:
-		row.Background(p.Selection)
+		row.Background(p.SelectedRow)
 	case row.Hovered():
 		row.Background(p.Hover)
 	}
 	row.Children(func() {
-		dot := ui.Box(c).Width(6).Height(6).Radius(3).Background(p.Faint)
-		if current {
-			dot.Background(p.Green)
-		}
+		ui.Box(c).Width(6).Height(6).Radius(3).Background(branchDotColor(p, branch, current))
 		ui.Text(c, branch.Name).FontSize(12).TextColor(p.Ink).Grow(1).Ellipsis("…")
 		if !current && (branch.Ahead > 0 || branch.Behind > 0) {
 			a.branchDrift(c, branch)
@@ -131,6 +295,15 @@ func (a *App) branchRow(c *ui.Context, project projects.Project, branch gitread.
 		a.checkoutBranch(project, branch)
 	}
 	row.PopoverMenu(func(m *ui.Menu) {
+		if !current && m.Item(t("检出", "Check out")).Chosen() {
+			a.checkoutBranch(project, branch)
+		}
+		if !current && m.Item(t("合并到当前分支…", "Merge into current branch…")).Chosen() {
+			a.mergeBranch(project, branch)
+		}
+		if branch.Remote {
+			return
+		}
 		if m.Item(t("重命名…", "Rename…")).Chosen() {
 			st := a.dockSt()
 			st.renameFrom, st.renameDraft, st.renameOpen = branch.Name, branch.Name, true
@@ -145,8 +318,7 @@ func (a *App) branchRow(c *ui.Context, project projects.Project, branch gitread.
 	})
 }
 
-// localBranches drops the remote-tracking rows: only a local branch can be
-// checked out here.
+// localBranches keeps the branches this checkout can switch to directly.
 func localBranches(list []gitread.Branch) []gitread.Branch {
 	locals := make([]gitread.Branch, 0, len(list))
 	for _, branch := range list {
@@ -157,30 +329,67 @@ func localBranches(list []gitread.Branch) []gitread.Branch {
 	return locals
 }
 
+// remoteBranches keeps the remote-tracking rows, which can be merged or checked
+// out as a local branch that tracks them.
+func remoteBranches(list []gitread.Branch) []gitread.Branch {
+	remotes := make([]gitread.Branch, 0, len(list))
+	for _, branch := range list {
+		if branch.Remote {
+			remotes = append(remotes, branch)
+		}
+	}
+	return remotes
+}
+
+// branchDotColor is the row's state at a glance: current, remote-tracking,
+// already landed, or still carrying work that has not merged.
+func branchDotColor(p Palette, branch gitread.Branch, current bool) ui.Color {
+	switch {
+	case current:
+		return p.Green
+	case branch.Remote:
+		return p.Cyan
+	case branch.UpstreamGone:
+		return p.Amber
+	case branch.MergedIntoTarget:
+		return p.Faint
+	}
+	return p.Amber
+}
+
 // branchMeta is a row's trailing fact, one thing at a time: where it is checked
 // out, how far it drifted, or whether its work already landed.
 func branchMeta(branch gitread.Branch, current bool) string {
 	switch {
 	case current:
 		return t("当前", "Current")
+	case branch.Ahead > 0 || branch.Behind > 0:
+		// Drift is drawn as arrows beside the name, not repeated as a word.
+		return ""
 	case branch.UpstreamGone:
 		return t("上游已删除", "Upstream gone")
 	case branch.CheckedOutAt != "":
 		return t("已检出", "Checked out")
 	case branch.MergedIntoTarget:
 		return t("已合并", "Merged")
+	case branch.Remote:
+		return ""
 	}
-	return ""
+	return t("未合并", "Unmerged")
 }
 
 func branchMetaColor(p Palette, branch gitread.Branch, current bool) ui.Color {
 	switch {
 	case current:
 		return p.Green
+	case branch.Remote:
+		return p.Cyan
 	case branch.UpstreamGone:
 		return p.Amber
+	case branch.MergedIntoTarget:
+		return p.Faint
 	}
-	return p.Faint
+	return p.Amber
 }
 
 // checkoutBranch switches the project's checkout to branch.
@@ -199,9 +408,44 @@ func (a *App) checkoutBranch(project projects.Project, branch gitread.Branch) {
 		a.dockFinish(t("检出失败：不是 git 仓库。", "Checkout failed: not a git repository."), true)
 		return
 	}
-	a.dockWrite(t("检出失败", "Checkout failed"), t("已检出 ", "Checked out ")+branch.Name+t("。", "."), project,
+	name := branch.Name
+	var start *string
+	done := t("已检出 ", "Checked out ") + name + t("。", ".")
+	if branch.Remote {
+		// origin/feat becomes the local feat, tracking the remote. Checking out
+		// origin/feat itself would detach HEAD, which is almost never what a
+		// click on a branch in a list means.
+		if cut := strings.Index(name, "/"); cut > 0 && cut < len(name)-1 {
+			local := name[cut+1:]
+			start = &branch.Name
+			name = local
+			done = fmt.Sprintf(t("已检出 %s（跟踪 %s）。", "Checked out %s, tracking %s."), name, branch.Name)
+		}
+	}
+	a.dockWrite(t("检出失败", "Checkout failed"), done, project,
 		func(ctx context.Context, writer *gitwrite.Writer) error {
-			return writer.Checkout(ctx, root, branch.Name, nil)
+			err := writer.Checkout(ctx, root, name, start)
+			// The local branch may already exist with the same name; use it
+			// rather than refusing the click.
+			if start != nil && errors.Is(err, gitwrite.ErrInvalidOption) {
+				return writer.Checkout(ctx, root, name, nil)
+			}
+			return err
+		}, nil)
+}
+
+// mergeBranch brings a branch into the current checkout, adding a merge commit
+// when the histories diverged.
+func (a *App) mergeBranch(project projects.Project, branch gitread.Branch) {
+	root := a.panelsFor(project.ID).root
+	if root == "" {
+		a.dockFinish(t("合并失败：不是 git 仓库。", "Merge failed: not a git repository."), true)
+		return
+	}
+	a.dockWrite(t("合并失败", "Merge failed"), t("已合并 ", "Merged ")+branch.Name+t("。", "."), project,
+		func(ctx context.Context, writer *gitwrite.Writer) error {
+			_, err := writer.Merge(ctx, root, branch.Name)
+			return err
 		}, nil)
 }
 
@@ -317,7 +561,7 @@ func (a *App) askDeleteBranch(project projects.Project, branch gitread.Branch) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		writer, err := gitwrite.New()
+		writer, err := a.gitWriter()
 		var plan gitwrite.Plan
 		forced := false
 		if err == nil {
@@ -442,16 +686,16 @@ func (a *App) branchesDialog(c *ui.Context) {
 			})
 			ui.Row(c).Gap(4).Children(func() {
 				disabled := data.root == ""
-				if ui.Button(c, t("新建分支", "New Branch")).FontSize(10).Grow(1).MinWidth(0).Disabled(disabled).Clicked() {
+				a.tintButton(c, "git-branch", t("新建分支", "New Branch"), p.Brand, disabled, func() {
 					st.branchName = ""
 					st.branchOpen = true
-				}
-				if ui.Button(c, t("快进 main", "Fast-forward main")).FontSize(10).Grow(1).MinWidth(0).Disabled(disabled).Clicked() {
+				}).Grow(1)
+				a.tintButton(c, "chevron-right", t("快进 main", "Fast-forward main"), p.Green, disabled, func() {
 					a.fastForwardMain(project)
-				}
-				if ui.Button(c, "Fetch").FontSize(10).Grow(1).MinWidth(0).Disabled(disabled).Clicked() {
+				}).Grow(1)
+				a.tintButton(c, "refresh", "Fetch", p.Cyan, disabled, func() {
 					a.fetchBranches(project)
-				}
+				}).Grow(1)
 				if ui.Button(c, t("关闭", "Close")).FontSize(10).Clicked() {
 					st.branchesOpen = false
 				}

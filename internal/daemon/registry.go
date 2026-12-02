@@ -21,6 +21,7 @@ const clientQueue = 256
 type Registry struct {
 	mu        sync.RWMutex
 	sessions  map[string]*Session
+	exits     map[string]exitRec
 	host      Guardian
 	epoch     uint32
 	clientSeq atomic.Uint64
@@ -255,12 +256,76 @@ func (r *Registry) Kill(id string) {
 	r.mu.Unlock()
 }
 
+// exitRec keeps a reaped session's fate for polling clients, which ask after
+// the registry has already forgotten the session.
+type exitRec struct {
+	code   int32
+	signal int
+}
+
+// Poll serves one output range for a polling client: a negative from builds
+// the writer grid and returns the screen, then the banked bytes up to now.
+func (r *Registry) Poll(id string, from int64, cols, rows int) (PollResult, error) {
+	s := r.Session(id)
+	if s == nil {
+		r.mu.Lock()
+		rec, ok := r.exits[id]
+		r.mu.Unlock()
+		if !ok {
+			return PollResult{}, fmt.Errorf("no session %q", id)
+		}
+		return PollResult{From: from, Offset: from, Exited: true, Code: rec.code, Signal: rec.signal}, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res := PollResult{Epoch: s.Epoch, Cols: s.Cols, Rows: s.Rows, Title: s.Title}
+	if from < 0 {
+		s.ensureGridLocked(cols, rows)
+		s.Cols, s.Rows = cols, rows
+		snap := s.snapshotLocked()
+		res.VT = snap.VT
+		res.Cols, res.Rows = snap.Cols, snap.Rows
+		from = snap.Offset
+	}
+	res.From = from
+	res.Offset = s.Offset
+	res.Data = s.host.Range(id, from, s.Offset)
+	return res, nil
+}
+
+// PollResult is one poll answer: the screen on the first call, banked output
+// after it, and the exit fate once the child is gone.
+type PollResult struct {
+	Epoch  uint32 `json:"epoch"`
+	From   int64  `json:"from"`
+	Offset int64  `json:"offset"`
+	Cols   int    `json:"cols"`
+	Rows   int    `json:"rows"`
+	VT     string `json:"vt,omitempty"`
+	Data   []byte `json:"data,omitempty"`
+	Exited bool   `json:"exited"`
+	Code   int32  `json:"code"`
+	Signal int    `json:"signal"`
+	Title  string `json:"title,omitempty"`
+}
+
 // Exit reports that the child is gone: the host reaps it before anyone asks.
 func (r *Registry) Exit(id string, code int32, signal int) {
 	s := r.Session(id)
 	if s == nil {
 		return
 	}
+	r.mu.Lock()
+	if r.exits == nil {
+		r.exits = map[string]exitRec{}
+	}
+	// ponytail: cache trimmed wholesale at 256; a per-session LRU is the
+	// upgrade if long-lived daemons ever hold enough exits to matter.
+	if len(r.exits) > 256 {
+		r.exits = map[string]exitRec{}
+	}
+	r.exits[id] = exitRec{code: code, signal: signal}
+	r.mu.Unlock()
 	exitInfo := s.Info()
 	if r.OnExit != nil {
 		r.OnExit(exitInfo, code, signal)

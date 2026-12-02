@@ -1,0 +1,788 @@
+package app
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
+
+	"github.com/codebay-labs/codebay-go/internal/acp"
+	"github.com/codebay-labs/codebay-go/internal/acpservice"
+	"github.com/codebay-labs/codebay-go/internal/gitread"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
+)
+
+// decodeBase64 reads the base64 payload an image block carries.
+func decodeBase64(s string) ([]byte, error) { return base64.StdEncoding.DecodeString(s) }
+
+// The agent conversation's own measure: a reading column centred in the card,
+// cards a touch tighter than the home cover, and a composer that reads as one
+// input rather than a row of loose controls.
+const (
+	agentColumnWidth float32 = 860
+	agentCardRadius  float32 = 10
+	agentGap         float32 = 14
+	agentChipH       float32 = 24
+	agentChipRadius  float32 = 7
+	agentChipFont    float32 = 11.5
+	agentBodyFont    float32 = 13
+	agentSmallFont   float32 = 11.5
+)
+
+// thoughtOpen and toolOpen return the stable disclosure state of one entry.
+func (t *Tab) thoughtOpen(i int) *bool {
+	if t.agentThoughtOpen == nil {
+		t.agentThoughtOpen = map[int]*bool{}
+	}
+	if t.agentThoughtOpen[i] == nil {
+		t.agentThoughtOpen[i] = new(bool)
+	}
+	return t.agentThoughtOpen[i]
+}
+
+func (t *Tab) processOpen(i int) *bool {
+	if t.agentProcessOpen == nil {
+		t.agentProcessOpen = map[int]*bool{}
+	}
+	if t.agentProcessCollapsed == nil {
+		t.agentProcessCollapsed = map[int]bool{}
+	}
+	if t.agentProcessOpen[i] == nil {
+		// Open by default so a running turn can be watched; the conclusion
+		// auto-collapses it once.
+		t.agentProcessOpen[i] = new(bool)
+		*t.agentProcessOpen[i] = true
+	}
+	return t.agentProcessOpen[i]
+}
+
+func (t *Tab) toolOpen(i int) *bool {
+	if t.agentToolOpen == nil {
+		t.agentToolOpen = map[int]*bool{}
+	}
+	if t.agentToolOpen[i] == nil {
+		t.agentToolOpen[i] = new(bool)
+	}
+	return t.agentToolOpen[i]
+}
+
+// agentTabView is the middle column for an ACP conversation: a session toolbar,
+// the timeline, the turn's change summary, the composer and a status bar.
+func (a *App) agentTabView(c *ui.Context, tab *Tab) {
+	a.focusedTerm = nil
+	// No outer mask: each message card carries its own reading surface, laid
+	// directly over the desktop background.
+	ui.Column(c).Grow(1).MinHeight(0).Children(func() {
+		ui.Scroll(c).Grow(1).MinHeight(0).Padding(18, 18, 12, 18).Children(func() {
+			// A centred reading column: equal air on both sides.
+			ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
+				ui.Column(c).FillWidth().MaxWidth(agentColumnWidth).Gap(agentGap).Children(func() {
+					a.agentTimeline(c, tab)
+					if len(tab.agentEntries) == 0 {
+						a.agentEmptyState(c, tab)
+					}
+					a.agentRequestCard(c, tab)
+				})
+			})
+		})
+		a.agentChangesBar(c, tab)
+		a.agentComposerView(c, tab)
+	})
+}
+
+// agentTimeline draws the entries, folding each run of thinking + tool calls
+// into one collapsible process block. It stays open while the turn runs and
+// auto-collapses once a conclusion follows, leaving the answer, files and diff.
+func (a *App) agentTimeline(c *ui.Context, tab *Tab) {
+	entries := tab.agentEntries
+	for i := 0; i < len(entries); {
+		kind := entries[i].Kind
+		if kind == acp.EntryThought || kind == acp.EntryTool {
+			j := i
+			for j < len(entries) && (entries[j].Kind == acp.EntryThought || entries[j].Kind == acp.EntryTool) {
+				j++
+			}
+			a.agentProcessGroup(c, tab, i, entries[i:j], agentHasConclusionAfter(entries, j))
+			i = j
+			continue
+		}
+		a.agentEntryView(c, tab, i, entries[i])
+		i++
+	}
+}
+
+// agentHasConclusionAfter reports whether an agent answer follows the process
+// block, i.e. the turn has produced its conclusion.
+func agentHasConclusionAfter(entries []acp.Entry, from int) bool {
+	for _, e := range entries[from:] {
+		if e.Kind == acp.EntryAgent {
+			return true
+		}
+	}
+	return false
+}
+
+// agentProcessGroup is the collapsible "thinking + tools" region of one turn.
+func (a *App) agentProcessGroup(c *ui.Context, tab *Tab, start int, group []acp.Entry, concluded bool) {
+	open := tab.processOpen(start)
+	// Auto-collapse once when the conclusion lands; the user may reopen after.
+	if concluded && !tab.agentProcessCollapsed[start] {
+		*open = false
+		tab.agentProcessCollapsed[start] = true
+	}
+	running := tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusStarting
+	label := fmt.Sprintf(t("思考与工具 · %d 步", "Thinking & tools · %d steps"), len(group))
+	if running && !concluded {
+		label = fmt.Sprintf(t("正在思考与执行 · %d 步", "Thinking & running · %d steps"), len(group))
+	}
+	ui.Column(c).FillWidth().Children(func() {
+		ui.Collapsible(c, label, open, func() {
+			ui.Column(c).FillWidth().Gap(agentGap).Padding(6, 0, 2, 0).Children(func() {
+				for k, e := range group {
+					a.agentEntryView(c, tab, start+k, e)
+				}
+			})
+		})
+	})
+}
+
+func (a *App) agentEmptyState(c *ui.Context, tab *Tab) {
+	p := a.palette
+	ui.Column(c).FillWidth().Gap(6).Padding(24, 0).Children(func() {
+		ui.Text(c, tab.AgentName).FontSize(16).Bold().TextColor(p.Ink)
+		ui.Text(c, t("描述一个任务开始对话。输入 / 选择命令，附上文件或图片，随时切换模型与思考强度。",
+			"Describe a task to begin. Type / for commands, attach files or images, and switch model or effort any time.")).
+			FontSize(12.5).TextColor(p.Muted)
+		if tab.agentStatus == acpservice.StatusStarting {
+			ui.Text(c, agentStatusText(tab.agentStatus)).FontSize(12).TextColor(p.Faint)
+		}
+	})
+}
+
+func (a *App) agentStatusChip(c *ui.Context, tab *Tab) {
+	p := a.palette
+	color := p.Faint
+	switch tab.agentStatus {
+	case acpservice.StatusRunning, acpservice.StatusStarting:
+		color = p.Brand
+	case acpservice.StatusNeedsInput:
+		color = p.Amber
+	case acpservice.StatusReady:
+		color = p.Green
+	case acpservice.StatusFailed:
+		color = p.Red
+	}
+	ui.Row(c).Height(agentChipH).Padding(0, 8).Gap(5).Radius(agentChipRadius).
+		Background(p.Chip).AlignItems(ui.Center).Children(func() {
+		ui.Box(c).Width(6).Height(6).Radius(3).Background(color)
+		ui.Text(c, agentStatusText(tab.agentStatus)).FontSize(10.5).TextColor(p.Muted)
+	})
+}
+
+// agentConfigButton draws one session setting as a menu button: the current
+// value's name, and a check beside it in the list of the agent's options.
+func (a *App) agentConfigButton(c *ui.Context, tab *Tab, category, icon string) {
+	opt, ok := acp.FindConfig(tab.agentConfig, category)
+	if !ok || len(opt.Options) == 0 {
+		return
+	}
+	p := a.palette
+	label := configValueName(opt, opt.CurrentValue)
+	button := ui.ButtonBase(c).Height(agentChipH).Padding(0, 8).Gap(5).Radius(agentChipRadius).
+		Background(p.Chip).Label(opt.Name)
+	if button.Hovered() {
+		button.Background(p.ChipHover)
+	}
+	button.Children(func() {
+		if svg := Chrome(icon); svg != nil {
+			ui.Icon(c, svg).Size(12, 12).TextColor(p.Muted)
+		}
+		ui.Text(c, label).FontSize(agentChipFont).TextColor(p.Ink).MaxWidth(150).SingleLine().Ellipsis("…")
+		if svg := Chrome("chevron-down"); svg != nil {
+			ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
+		}
+	})
+	button.PopoverMenuButton(func(m *ui.Menu) {
+		for _, v := range opt.Options {
+			name := v.Name
+			if name == "" {
+				name = acp.HumanValue(v.Value)
+			}
+			if m.Item(name).Checked(v.Value == opt.CurrentValue).Chosen() {
+				a.agentSetConfig(tab, opt.ID, v.Value)
+			}
+		}
+	})
+}
+
+func configValueName(opt acp.ConfigOption, value string) string {
+	for _, v := range opt.Options {
+		if v.Value == value {
+			if v.Name != "" {
+				return v.Name
+			}
+			return acp.HumanValue(v.Value)
+		}
+	}
+	if value == "" {
+		return opt.Name
+	}
+	return acp.HumanValue(value)
+}
+
+func agentTokens(u *acp.Usage) string {
+	return fmt.Sprintf("%s / %s", kTokens(u.Used), kTokens(u.Size))
+}
+
+func kTokens(n uint64) string {
+	if n >= 1000 {
+		return fmt.Sprintf("%.1fk", float64(n)/1000)
+	}
+	return fmt.Sprintf("%d", n)
+}
+
+// agentEntryView draws one timeline entry by its kind.
+func (a *App) agentEntryView(c *ui.Context, tab *Tab, index int, entry acp.Entry) {
+	switch entry.Kind {
+	case acp.EntryUser:
+		a.agentUserCard(c, entry)
+	case acp.EntryAgent:
+		a.agentMessageView(c, entry)
+	case acp.EntryThought:
+		a.agentThoughtCard(c, tab, index, entry)
+	case acp.EntryTool:
+		a.agentToolCard(c, tab, index, entry.Tool)
+	case acp.EntryPlan:
+		a.agentPlanCard(c, entry)
+	case acp.EntryError:
+		a.agentErrorCard(c, entry)
+	}
+}
+
+func (a *App) agentUserCard(c *ui.Context, entry acp.Entry) {
+	p := a.palette
+	// The user's turn is a right-aligned bubble, as in a chat app.
+	ui.Column(c).AlignSelf(ui.End).MaxWidth(560).Padding(10, 12).Radius(12).Gap(6).
+		Background(mixColor(p.Surface, p.Brand, 0.14)).Children(func() {
+		if entry.Text != "" {
+			ui.Text(c, entry.Text).FontSize(agentBodyFont).TextColor(p.Ink).Selectable()
+		}
+		a.agentImageRow(c, entry.Images)
+		if len(entry.Attachments) > 0 {
+			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+				for _, name := range entry.Attachments {
+					a.agentFileChip(c, nil, name, "", false)
+				}
+			})
+		}
+	})
+}
+
+func (a *App) agentMessageView(c *ui.Context, entry acp.Entry) {
+	p := a.palette
+	theme := markdown.DefaultTheme(p.Theme())
+	theme.Link = p.Brand
+	theme.FontSize = agentBodyFont
+	// The agent's turn is a left-aligned bubble spanning the reading column.
+	ui.Column(c).AlignSelf(ui.Start).FillWidth().Padding(10, 12).Radius(12).
+		Background(p.Raised).Border(1, p.Hairline).Children(func() {
+		markdown.View(c, entry.Text, &markdown.Options{
+			Theme: theme, OnLink: a.openPreviewLink, WrapCode: true, ShareSelection: true,
+		})
+		a.agentImageRow(c, entry.Images)
+	})
+}
+
+func (a *App) agentImageRow(c *ui.Context, images []acp.Image) {
+	if len(images) == 0 {
+		return
+	}
+	ui.Row(c).Gap(8).Children(func() {
+		for _, img := range images {
+			data, err := decodeBase64(img.Data)
+			if err != nil {
+				continue
+			}
+			src, err := ui.DecodeImage(data)
+			if err != nil {
+				continue
+			}
+			ui.Image(c, src).Height(120).Fit(ui.Contain).Radius(6)
+		}
+	})
+}
+
+func (a *App) agentThoughtCard(c *ui.Context, tab *Tab, index int, entry acp.Entry) {
+	p := a.palette
+	label := t("深度思考", "Reasoning")
+	if entry.EndedMs > entry.StartedMs && entry.StartedMs > 0 {
+		label += " · " + agentDuration(entry.EndedMs-entry.StartedMs)
+	} else if tab.agentStatus == acpservice.StatusRunning && index == len(tab.agentEntries)-1 {
+		label += " · " + t("思考中…", "thinking…")
+	}
+	open := tab.thoughtOpen(index)
+	ui.Column(c).FillWidth().Children(func() {
+		ui.Collapsible(c, label, open, func() {
+			ui.Text(c, entry.Text).FontSize(12).TextColor(p.Faint).Selectable()
+		})
+	})
+}
+
+func (a *App) agentToolCard(c *ui.Context, tab *Tab, index int, tool *acp.Tool) {
+	if tool == nil {
+		return
+	}
+	p := a.palette
+	// A tool call is a quiet line under the answer, not a card competing with
+	// it: no box, muted type, the command a single faint line, detail on demand.
+	ui.Column(c).FillWidth().Gap(2).Padding(1, 2).Children(func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			if svg := Chrome(toolIcon(tool.Kind)); svg != nil {
+				ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
+			}
+			ui.Text(c, tool.Title).FontSize(11.5).TextColor(p.Muted).Grow(1).MaxLines(1).Ellipsis("…").Tooltip(tool.Title)
+			a.agentToolStatus(c, tool)
+		})
+		if tool.Command != "" {
+			ui.Text(c, "$ "+tool.Command).Font(homeMonoFont).FontSize(10.5).TextColor(p.Faint).
+				MaxLines(1).Ellipsis("…").Tooltip(tool.Command)
+		}
+		if len(tool.Diffs) > 0 {
+			ui.Row(c).Gap(4).Children(func() {
+				for _, d := range tool.Diffs {
+					a.agentDiffChip(c, tab, d)
+				}
+			})
+		}
+		if len(tool.Locations) > 0 {
+			ui.Row(c).Gap(4).Children(func() {
+				for _, loc := range tool.Locations {
+					a.agentFileChip(c, tab, shortPath(loc), loc, true)
+				}
+			})
+		}
+		a.agentImageRow(c, tool.Images)
+		if tool.Output != "" {
+			open := tab.toolOpen(index)
+			ui.Collapsible(c, t("输出", "Output"), open, func() {
+				ui.Text(c, strings.TrimRight(tool.Output, "\n")).Font(homeMonoFont).
+					FontSize(10.5).TextColor(p.Faint).MaxLines(40).Selectable()
+			})
+		}
+	})
+}
+
+func (a *App) agentToolStatus(c *ui.Context, tool *acp.Tool) {
+	p := a.palette
+	color := toolColor(p, tool.Status)
+	label := toolStatusLabel(tool.Status)
+	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+		ui.Box(c).Width(5).Height(5).Radius(2.5).Background(color)
+		ui.Text(c, label).FontSize(9.5).TextColor(p.Faint)
+		if tool.EndedMs > tool.StartedMs && tool.StartedMs > 0 {
+			ui.Text(c, agentDuration(tool.EndedMs-tool.StartedMs)).FontSize(9.5).TextColor(p.Faint)
+		}
+	})
+}
+
+// agentDiffChip is one edited file with its line counts; a click opens its diff.
+func (a *App) agentDiffChip(c *ui.Context, tab *Tab, d acp.ToolDiff) {
+	p := a.palette
+	chip := ui.Row(c).Height(20).Padding(0, 6).Gap(4).Radius(6).
+		AlignItems(ui.Center).Label(t("查看改动", "View change")).Tooltip(d.Path)
+	if chip.Hovered() {
+		chip.Background(p.ChipHover)
+	}
+	chip.Children(func() {
+		ui.Text(c, shortPath(d.Path)).FontSize(10).TextColor(p.Muted).MaxWidth(180).SingleLine().Ellipsis("…")
+		ui.Text(c, fmt.Sprintf("+%d", d.Added)).FontSize(10).TextColor(p.Green)
+		ui.Text(c, fmt.Sprintf("−%d", d.Removed)).FontSize(10).TextColor(p.Red)
+	})
+	if chip.Clicked() {
+		a.agentOpenChange(tab, d.Path, "unstaged")
+	}
+}
+
+// agentFileChip is a clickable file name; with a path it opens the file.
+func (a *App) agentFileChip(c *ui.Context, tab *Tab, name, path string, open bool) {
+	p := a.palette
+	chip := ui.Row(c).Height(agentChipH).Padding(0, 7).Gap(5).Radius(agentChipRadius).
+		Background(p.Chip).AlignItems(ui.Center).Label(name)
+	if open {
+		chip.Tooltip(path)
+	}
+	if chip.Hovered() {
+		chip.Background(p.ChipHover)
+	}
+	chip.Children(func() {
+		if svg := Chrome("note"); svg != nil {
+			ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
+		}
+		ui.Text(c, name).FontSize(10.5).TextColor(p.Muted).MaxWidth(200).SingleLine().Ellipsis("…")
+	})
+	if open && chip.Clicked() {
+		a.agentOpenFile(tab, path)
+	}
+}
+
+// agentOpenFile opens a file an agent touched. Agents report absolute paths,
+// but the reader reads project-relative ones, so a path inside the project is
+// relativized; one outside opens read-only as an external file.
+func (a *App) agentOpenFile(tab *Tab, path string) {
+	project, ok := a.project(tab.ProjectID)
+	if !ok {
+		return
+	}
+	path = strings.TrimPrefix(path, "file://")
+	rel, external := agentRelPath(project.Path, path)
+	if external {
+		if a.mode() != workspace.Code {
+			a.switchMode(workspace.Code)
+		}
+		a.readerFocus = true
+		a.openReaderTab(tab.ProjectID, path, true)
+		return
+	}
+	a.openPreview(tab.ProjectID, rel)
+}
+
+// agentRelPath turns an agent's path into a project-relative one the reader can
+// read. An absolute path inside the project is relativized; one outside (or a
+// relative path that climbs out) is flagged external for a read-only view.
+func agentRelPath(root, path string) (string, bool) {
+	if !filepath.IsAbs(path) {
+		clean := filepath.ToSlash(filepath.Clean(path))
+		if clean == ".." || strings.HasPrefix(clean, "../") {
+			return path, true
+		}
+		return clean, false
+	}
+	rel, err := filepath.Rel(filepath.Clean(root), path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return path, true
+	}
+	return filepath.ToSlash(rel), false
+}
+
+func (a *App) agentPlanCard(c *ui.Context, entry acp.Entry) {
+	p := a.palette
+	done := 0
+	for _, item := range entry.Plan {
+		if item.Status == "completed" {
+			done++
+		}
+	}
+	ui.Column(c).FillWidth().Padding(10, 12).Radius(agentCardRadius).Gap(7).
+		Background(p.Raised).Border(1, p.Hairline).Children(func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			if svg := Chrome("list"); svg != nil {
+				ui.Icon(c, svg).Size(13, 13).TextColor(p.Brand)
+			}
+			ui.Text(c, t("任务计划", "Plan")).FontSize(12).Bold().TextColor(p.Ink).Grow(1)
+			ui.Text(c, fmt.Sprintf("%d/%d", done, len(entry.Plan))).FontSize(10.5).TextColor(p.Faint)
+		})
+		ui.Column(c).Gap(5).Children(func() {
+			for _, item := range entry.Plan {
+				ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, planMark(item.Status)).FontSize(12).TextColor(planColor(p, item.Status))
+					color := p.Muted
+					if item.Status == "in_progress" {
+						color = p.Ink
+					}
+					ui.Text(c, item.Content).FontSize(12).TextColor(color).Grow(1)
+				})
+			}
+		})
+	})
+}
+
+func (a *App) agentErrorCard(c *ui.Context, entry acp.Entry) {
+	p := a.palette
+	ui.Column(c).FillWidth().Padding(9, 11).Radius(agentCardRadius).Gap(4).
+		Background(p.Raised).Border(1, p.Red).Children(func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			if svg := Chrome("alert"); svg != nil {
+				ui.Icon(c, svg).Size(13, 13).TextColor(p.Red)
+			}
+			ui.Text(c, t("出错", "Error")).FontSize(11.5).Bold().TextColor(p.Red)
+		})
+		ui.Text(c, entry.Text).FontSize(12).TextColor(p.Muted).Selectable()
+	})
+}
+
+// agentRequestCard is the approval the agent waits for: what it wants to do,
+// a preview of the command or edit, and the answers it offered.
+func (a *App) agentRequestCard(c *ui.Context, tab *Tab) {
+	if tab.agentRequest == nil {
+		return
+	}
+	p := a.palette
+	request := tab.agentRequest.Request
+	ui.Column(c).FillWidth().Padding(11, 13).Radius(agentCardRadius).Gap(8).
+		Background(p.Raised).Border(1, p.Amber).Children(func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			if svg := Chrome("lock"); svg != nil {
+				ui.Icon(c, svg).Size(13, 13).TextColor(p.Amber)
+			}
+			ui.Text(c, t("需要你的确认", "Approval needed")).FontSize(11.5).Bold().TextColor(p.Amber).Grow(1)
+			if request.ToolCall.Kind != "" {
+				ui.Text(c, toolKindLabel(request.ToolCall.Kind)).FontSize(10).TextColor(p.Faint)
+			}
+		})
+		ui.Text(c, request.ToolCall.Title).FontSize(13).TextColor(p.Ink)
+		if cmd := requestCommand(request); cmd != "" {
+			ui.Text(c, "$ "+cmd).Font(homeMonoFont).FontSize(11.5).TextColor(p.Muted).
+				MaxLines(6).Selectable()
+		}
+		ui.Row(c).Gap(8).Children(func() {
+			for _, option := range request.Options {
+				primary := strings.HasPrefix(option.Kind, "allow")
+				button := ui.Button(c, option.Name).FontSize(11)
+				if primary {
+					button.Background(p.Brand).TextColor(ui.RGB(255, 255, 255))
+				}
+				if button.Clicked() {
+					a.agentApprove(tab, option.OptionID)
+				}
+			}
+			if ui.Button(c, t("拒绝", "Reject")).FontSize(11).Clicked() {
+				a.agentApprove(tab, "")
+			}
+		})
+	})
+}
+
+// agentChangesBar summarises what the turn left changed, and lists the files.
+func (a *App) agentChangesBar(c *ui.Context, tab *Tab) {
+	if len(tab.agentChanges) == 0 {
+		return
+	}
+	p := a.palette
+	ui.Column(c).FillWidth().Padding(0, 16).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).FillWidth().MaxWidth(agentColumnWidth).Padding(6, 10).Gap(8).AlignItems(ui.Center).
+			Background(p.Raised).Border(1, p.Hairline).Radius(agentCardRadius).Children(func() {
+			if svg := Chrome("git-branch"); svg != nil {
+				ui.Icon(c, svg).Size(13, 13).TextColor(p.Muted)
+			}
+			ui.Text(c, fmt.Sprintf(t("本轮改动 %d 个文件", "%d files changed"), len(tab.agentChanges))).
+				FontSize(11.5).TextColor(p.Muted)
+			ui.Text(c, fmt.Sprintf("+%d", tab.agentChangesAdded)).FontSize(11.5).TextColor(p.Green)
+			ui.Text(c, fmt.Sprintf("−%d", tab.agentChangesRemoved)).FontSize(11.5).TextColor(p.Red)
+			ui.Spacer(c)
+			button := ui.ButtonBase(c).Height(agentChipH).Padding(0, 8).Radius(agentChipRadius).
+				Background(p.Chip).Label(t("查看", "Review"))
+			if button.Hovered() {
+				button.Background(p.ChipHover)
+			}
+			button.Children(func() {
+				ui.Text(c, t("查看改动", "Review changes")).FontSize(agentChipFont).TextColor(p.Ink)
+			})
+			button.PopoverMenuButton(func(m *ui.Menu) {
+				for _, f := range tab.agentChanges {
+					label := fmt.Sprintf("%s  +%d −%d", f.Path, f.Added, f.Removed)
+					if m.Item(label).Chosen() {
+						a.agentOpenChange(tab, f.Path, f.Area)
+					}
+				}
+			})
+		})
+	})
+}
+
+// agentOpenChange opens one changed file's diff in the reader column. A tool
+// reports an absolute path; git wants a repository-relative one, so the path is
+// relativized and matched against the live status to pick the right area/kind.
+func (a *App) agentOpenChange(tab *Tab, path, area string) {
+	project, ok := a.project(tab.ProjectID)
+	if !ok {
+		return
+	}
+	path = strings.TrimPrefix(path, "file://")
+	fallback := gitread.FileChange{Path: path, Kind: gitread.Modified, Area: gitread.Unstaged}
+	switch area {
+	case "staged":
+		fallback.Area = gitread.Staged
+	case "untracked":
+		fallback.Area = gitread.UntrackedArea
+		fallback.Kind = gitread.Added
+	case "conflicted":
+		fallback.Area = gitread.Conflicted
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		reader, err := a.gitReader()
+		if err != nil {
+			a.post(func() { a.openDiff(project, fallback) })
+			return
+		}
+		root, err := reader.RepositoryRoot(ctx, project.Path)
+		if err != nil {
+			root = project.Path
+		}
+		rel := path
+		if filepath.IsAbs(path) {
+			if r, e := filepath.Rel(root, path); e == nil && !strings.HasPrefix(r, "..") {
+				rel = filepath.ToSlash(r)
+			}
+		}
+		change := gitread.FileChange{Path: rel, Kind: fallback.Kind, Area: fallback.Area}
+		if status, e := reader.ReadStatus(ctx, project.Path); e == nil {
+			for _, c := range status.Changes {
+				if c.Path == rel {
+					change = c
+					break
+				}
+			}
+		}
+		a.post(func() { a.openDiff(project, change) })
+	}()
+}
+
+func planMark(status string) string {
+	switch status {
+	case "completed":
+		return "✓"
+	case "in_progress":
+		return "▸"
+	}
+	return "○"
+}
+
+func planColor(p Palette, status string) ui.Color {
+	switch status {
+	case "completed":
+		return p.Green
+	case "in_progress":
+		return p.Brand
+	}
+	return p.Faint
+}
+
+func toolColor(p Palette, status string) ui.Color {
+	switch status {
+	case "completed":
+		return p.Green
+	case "failed":
+		return p.Red
+	case "pending", "running", "in_progress":
+		return p.Amber
+	}
+	return p.Faint
+}
+
+func toolStatusLabel(status string) string {
+	switch status {
+	case "completed":
+		return t("完成", "done")
+	case "failed":
+		return t("失败", "failed")
+	case "running", "in_progress":
+		return t("运行中", "running")
+	case "pending":
+		return t("等待", "pending")
+	}
+	return status
+}
+
+func toolIcon(kind string) string {
+	switch kind {
+	case "read":
+		return "note"
+	case "edit":
+		return "pencil"
+	case "delete":
+		return "trash"
+	case "move":
+		return "folder"
+	case "execute":
+		return "terminal"
+	case "search":
+		return "search"
+	case "fetch":
+		return "code"
+	case "think":
+		return "sparkles"
+	case "switch_mode":
+		return "gear"
+	}
+	return "wrench"
+}
+
+func toolKindColor(p Palette, kind string) ui.Color {
+	switch kind {
+	case "edit":
+		return p.Amber
+	case "execute":
+		return p.Brand
+	case "read", "search":
+		return p.Cyan
+	case "delete":
+		return p.Red
+	case "think":
+		return p.Purple
+	}
+	return p.Muted
+}
+
+func toolKindLabel(kind string) string {
+	switch kind {
+	case "read":
+		return t("读取", "read")
+	case "edit":
+		return t("编辑", "edit")
+	case "delete":
+		return t("删除", "delete")
+	case "move":
+		return t("移动", "move")
+	case "execute":
+		return t("执行", "execute")
+	case "search":
+		return t("搜索", "search")
+	case "fetch":
+		return t("抓取", "fetch")
+	case "think":
+		return t("思考", "think")
+	}
+	return kind
+}
+
+func agentDuration(ms int64) string {
+	if ms < 1000 {
+		return fmt.Sprintf("%dms", ms)
+	}
+	return fmt.Sprintf("%.1fs", float64(ms)/1000)
+}
+
+func shortPath(path string) string {
+	path = strings.TrimPrefix(path, "file://")
+	parts := strings.Split(path, "/")
+	if len(parts) <= 2 {
+		return path
+	}
+	return strings.Join(parts[len(parts)-2:], "/")
+}
+
+func requestCommand(req acp.PermissionRequest) string {
+	var input struct {
+		Command string `json:"command"`
+		Cmd     string `json:"cmd"`
+	}
+	if len(req.ToolCall.RawInput) > 0 {
+		if json.Unmarshal(req.ToolCall.RawInput, &input) == nil {
+			if input.Command != "" {
+				return input.Command
+			}
+			if input.Cmd != "" {
+				return input.Cmd
+			}
+		}
+	}
+	return ""
+}

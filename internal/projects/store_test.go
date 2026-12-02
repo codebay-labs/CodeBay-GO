@@ -143,3 +143,22 @@ func TestNonUUIDIDPassesThrough(t *testing.T) {
 		t.Fatalf("got %+v", list)
 	}
 }
+
+// TestRemoteSurvivesSave guards the Swift-shape writer: the remote destination
+// must round-trip, or a remote project reloads as a local one and reads nothing.
+func TestRemoteSurvivesSave(t *testing.T) {
+	s := openStore(t)
+	p := makeProject("33333333-3333-3333-3333-333333333333", "srv")
+	p.Path = "/home/wujianhua/xiaoduo"
+	p.Remote = "127.0.0.1:2200"
+	if err := s.Add(p); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Remote != p.Remote {
+		t.Fatalf("remote lost on save: %+v", got)
+	}
+}

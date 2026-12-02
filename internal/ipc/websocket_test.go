@@ -130,3 +130,33 @@ func writeMaskedFrame(conn net.Conn, frameType Type, payload []byte) error {
 	_, err := conn.Write(masked)
 	return err
 }
+
+// TestDialWebSocketCarriesFrames proves the client dial speaks the same frames
+// as the socket path: a HELLO goes out masked and the echo comes back whole.
+func TestDialWebSocketCarriesFrames(t *testing.T) {
+	srv, err := ListenWebSocket("127.0.0.1:0", "tok", echoHandler{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	conn, err := DialWebSocket(listenAddr(srv), "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	payload, _ := json.Marshal(map[string]any{"min": 1, "max": 2})
+	if err := WriteFrame(conn, Frame{Type: TypeHello, Payload: payload}); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	f, err := ReadFrame(conn)
+	if err != nil {
+		t.Fatalf("reading the echo: %v", err)
+	}
+	if f.Type != TypeHello || string(f.Payload) != string(payload) {
+		t.Fatalf("echo = %d %s, want %d %s", f.Type, f.Payload, TypeHello, payload)
+	}
+	if _, err := DialWebSocket(listenAddr(srv), "nope"); err == nil {
+		t.Fatal("a wrong token was accepted")
+	}
+}

@@ -16,12 +16,17 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/lsp"
 
-	"github.com/codebay-labs/codebay-go/internal/files"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
 // openPreviewAt opens a file and asks the reader to show a line, which is what
 // a path click in the terminal carries.
 func (a *App) openPreviewAt(projectID, path string, line int) {
+	// Choosing a file is a move to the code workspace; the terminal and the
+	// patch keep their state in the other modes.
+	if a.mode() != workspace.Code {
+		a.switchMode(workspace.Code)
+	}
 	tab := a.openReaderTab(projectID, path, false)
 	tab.line = line
 	a.previewLine = line
@@ -36,6 +41,9 @@ func (a *App) openPreview(projectID, path string) {
 // loadPreview opens a project file in the reader's tabs, keeping one that is
 // already open (and its unsaved text).
 func (a *App) loadPreview(projectID, path string) {
+	if a.mode() != workspace.Code {
+		a.switchMode(workspace.Code)
+	}
 	a.openReaderTab(projectID, path, false)
 }
 
@@ -88,7 +96,7 @@ func csvTable(c *ui.Context, path, text string) {
 // file's own editor, or nil when the reader shows a page, a table, or an image
 // instead, where the chord belongs to the session's find.
 func (a *App) readerFindState() *editor.State {
-	if a.previewPath == "" || !a.readingActive() || a.preview.Binary || a.previewImage != nil {
+	if a.previewPath == "" || a.mode() != workspace.Code || a.preview.Binary || a.previewImage != nil {
 		return nil
 	}
 	if isCSVPath(a.previewPath) || (isMarkdownPath(a.previewPath) && a.previewMarkdownPreview) {
@@ -215,9 +223,15 @@ func (a *App) writeTab(tab *readerTab, text string, version uint64) {
 		if p, ok := a.project(projectID); ok {
 			dir = p.Path
 		}
+		if p, ok := a.project(projectID); ok && p.Remote != "" {
+			if _, err := a.ensureRemoteBackend(p.Remote); err != nil {
+				a.post(func() { tab.saveErr = err.Error() })
+				return
+			}
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		err := files.New().Write(ctx, dir, path, text)
+		err := a.filesFor(projectID).Write(ctx, dir, path, text)
 		a.post(func() {
 			if err != nil {
 				tab.saveErr = t("保存失败：", "Could not save: ") + err.Error()
@@ -355,9 +369,6 @@ const previewAutosaveDelay = 800 * time.Millisecond
 func (a *App) previewView(c *ui.Context) {
 	p := a.palette
 	ui.Column(c).Fill().Children(func() {
-		if len(a.readerTabs) > 0 {
-			a.readerTabStrip(c)
-		}
 		ui.Row(c).Height(tabStripHeight).Padding(0, 10).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, filepath.Base(a.previewPath)).FontSize(13).Bold().TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
 			if tab := a.readerActive; tab != nil && tab.external {
@@ -705,27 +716,12 @@ func languageDisplayName(id string) string {
 	return id
 }
 
-// readerTabStrip is the row of open files above the reader's header: a file
-// reads as a tab whether it is alone or one of many, wearing the same pill the
-// session tabs wear, over the page itself.
-func (a *App) readerTabStrip(c *ui.Context) {
-	ui.Row(c).Height(32).PaddingStart(8).PaddingEnd(10).AlignItems(ui.Center).Children(func() {
-		ui.ScrollHorizontal(c).Grow(1).Shrink(0).Scrollbars(false).Children(func() {
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-				for _, tab := range a.readerTabs {
-					a.readerTabChip(c, tab)
-				}
-			})
-		})
-	})
-}
-
 // readerTabChip draws one open file as a session tab: its type mark and name,
 // a dot while it is dirty, and a close cross on the tab in use and the one
 // under the pointer.
 func (a *App) readerTabChip(c *ui.Context, tab *readerTab) {
 	p := a.palette
-	active := a.readerActive == tab
+	active := a.readerActive == tab && a.frontKind() == "reader"
 	name := filepath.Base(tab.path)
 	chip := ui.Row(c).Height(26).Padding(0, 10).Gap(6).Radius(itemRadius).MinWidth(96).MaxWidth(tabMaxWidth).AlignItems(ui.Center)
 	if a.readerTabReveal == tab {

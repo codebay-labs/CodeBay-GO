@@ -50,6 +50,7 @@ var known = map[string]*field{
 	"autoScan":                               {kind: kindBool, def: true},
 	"autoScanDefaultDirectoryForNewProjects": {kind: kindBool, def: true},
 	"defaultSessionAgent":                    {kind: kindString, def: "claudeCode"},
+	"acpMode":                                {kind: kindBool},
 	"ignoreRules":                            stringList(".git", "node_modules", ".DS_Store"),
 	"logLevel":                               {kind: kindString, def: "info"},
 	"dataDirectoryOverride":                  {kind: kindString},
@@ -224,6 +225,9 @@ var agentFields = map[string]*field{
 	"extraArguments":            stringList(),
 	"sessionsDirectoryOverride": {kind: kindString},
 	"embeddedView":              {kind: kindBool, def: false},
+	"acpMode":                   {kind: kindBool},
+	"remoteHost":                {kind: kindString},
+	"remoteCwd":                 {kind: kindString},
 	"accentHex":                 {kind: kindString},
 }
 

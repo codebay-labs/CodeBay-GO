@@ -97,6 +97,9 @@ go run ./cmd/render                           # 渲染 /tmp/codebay-go-*.png 自
 - 标签：去序号、只显示当前项目过滤、关闭确认、重启/停止、失败横幅、自动滚到选中、
   `terminal-tabs.json` 持久化与恢复（daemon 在时 attach 回原屏）
 - composer：多 Agent 一次启动、新建工作树开关、附件（拖入 / ⌘V 粘贴 / 选择，路径拼进首条消息）
+- **ACP 对话模式**：DeepSeek（`dsh --profile acp`）、OpenCode、OMP 等官方 ACP 入口在 CodeBay 自己的
+  时间线里运行——流式回答、工具调用卡、计划、审批请求，重启后 `session/load` / `session/resume` 接回；
+  在设置 → Agents → 详情页开启，默认仍走终端，两种模式随 Agent 切换
 - 阅读列：编辑器预览（语法高亮、行号、软换行、⌘F、:line 跳转；字体/字号/行高/制表符/行号样式/光标形状/
   空白字符/缩进参考线/括号自动闭合/自动保存均可在设置「编辑器」页调）、图片、CSV/TSV；diff 用编辑器 diff：
   并排/统一、行内高亮、hunk 导航、换行、**行批注**（持久化到 `diff-notes.json`）

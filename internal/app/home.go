@@ -7,6 +7,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
 // The new-session page is the app's cover: it exists only while the middle card
@@ -14,9 +15,9 @@ import (
 // wash is painted by the card itself, under everything the page draws.
 
 // homeShowsInk reports whether the wash belongs under the middle card's
-// contents: only the blank page, never a session or the reader.
+// contents: only the agent mode's blank page, never a session or another mode.
 func (a *App) homeShowsInk() bool {
-	if a.readingActive() {
+	if a.mode() != workspace.Agent {
 		return false
 	}
 	tab := a.runs.Get(a.activeTab)
@@ -140,7 +141,7 @@ func (a *App) homeProjectPicker(c *ui.Context, tk homeTokens) {
 	switcher.PopoverMenuButton(func(m *ui.Menu) {
 		for _, group := range a.railGroups() {
 			if m.Item(group.name).Checked(a.activeProject == group.projects[0].ID).Chosen() {
-				a.activeProject = group.projects[0].ID
+				a.switchProject(group.projects[0].ID)
 				a.loadSessions(group.projects[0].ID)
 			}
 		}

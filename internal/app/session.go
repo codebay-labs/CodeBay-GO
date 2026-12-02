@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -11,6 +12,8 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
 
+	"github.com/codebay-labs/codebay-go/internal/acp"
+	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/attention"
 
 	"github.com/codebay-labs/codebay-go/internal/launch"
@@ -25,6 +28,9 @@ const (
 	tabKindTerminal TabKind = iota
 	// tabKindWeb is a DSH session shown by an embedded web view.
 	tabKindWeb
+	// tabKindAgent is an ACP conversation drawn by CodeBay itself: the agent
+	// runs in the daemon, the timeline and the approvals are the app's.
+	tabKindAgent
 )
 
 // Tab is one running terminal session shown in the strip.
@@ -47,6 +53,43 @@ type Tab struct {
 	webLoading bool
 	webErr     string
 
+	// agent is the ACP conversation of a tabKindAgent tab. The process lives
+	// in the daemon; these fields are the view of it this window draws.
+	agentEntries  []acp.Entry
+	agentStatus   string
+	agentError    string
+	agentSession  string
+	agentRequest  *agentPendingRequest
+	agentDraft    string
+	agentExitCode int
+
+	// agentMeta is the session state the toolbar draws: settings, modes,
+	// context usage and the slash commands the agent advertises.
+	agentConfig      []acp.ConfigOption
+	agentModes       []acp.ModeOption
+	agentCurrentMode string
+	agentUsage       *acp.Usage
+	agentCommands    []acp.Command
+	agentImagePrompt bool
+	agentAutoApprove bool
+
+	// agentChanges is what the last turn left changed in the worktree.
+	agentChanges        []acpservice.FileStat
+	agentChangesAdded   int
+	agentChangesRemoved int
+
+	// agentAttachments are the files and images the composer will send.
+	agentAttachments []agentAttachment
+	// agentThoughtOpen and agentToolOpen remember which collapsible cards the
+	// user expanded, keyed by entry index. The pointers stay stable across
+	// frames so a disclosure's binding keeps its state.
+	agentThoughtOpen map[int]*bool
+	agentToolOpen    map[int]*bool
+	// agentProcessOpen holds each collapsible thinking+tools block's state;
+	// agentProcessCollapsed marks blocks already auto-closed at their conclusion.
+	agentProcessOpen      map[int]*bool
+	agentProcessCollapsed map[int]bool
+
 	term     *terminal.Terminal
 	exited   bool
 	exitCode int
@@ -62,6 +105,8 @@ type Tab struct {
 	// closing the tab kills through them, quitting just detaches.
 	daemon   *daemonConn
 	daemonID string
+	// remote is the SSH destination whose daemon owns this tab; empty = local.
+	remote string
 	// spec, shell and lastTitleAt are what Restart relaunches with, and how
 	// long the title has been still, which is how a finished turn is told
 	// from a working one.
@@ -87,6 +132,9 @@ func (t *Tab) Term() *terminal.Terminal { return t.term }
 // program in the terminal.
 func (t *Tab) IsWeb() bool { return t.kind == tabKindWeb }
 
+// IsAgent reports whether the tab shows an ACP conversation CodeBay draws.
+func (t *Tab) IsAgent() bool { return t.kind == tabKindAgent }
+
 // Sessions owns the running terminals. Every mutation reaches the app through
 // update, which runs on the main thread.
 type Sessions struct {
@@ -96,6 +144,45 @@ type Sessions struct {
 	update  func(func())
 	options func() terminal.Options
 	daemon  *daemonTransport
+	// remotes are the server daemons, keyed by SSH destination; remoteOf maps
+	// a project to its destination (empty = local).
+	remotes  map[string]*daemonTransport
+	remoteOf func(projectID string) string
+}
+
+// UseRemoteDaemon routes one destination's sessions to its server daemon.
+func (s *Sessions) UseRemoteDaemon(host string, daemon *daemonTransport) {
+	s.mu.Lock()
+	if s.remotes == nil {
+		s.remotes = map[string]*daemonTransport{}
+	}
+	s.remotes[host] = daemon
+	s.mu.Unlock()
+}
+
+func (s *Sessions) remoteFor(projectID string) string {
+	if s.remoteOf == nil {
+		return ""
+	}
+	return s.remoteOf(projectID)
+}
+
+func (s *Sessions) daemonForProject(projectID string) *daemonTransport {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if host := s.remoteFor(projectID); host != "" {
+		return s.remotes[host]
+	}
+	return s.daemon
+}
+
+func (s *Sessions) daemonForTab(t *Tab) *daemonTransport {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if t.remote != "" {
+		return s.remotes[t.remote]
+	}
+	return s.daemon
 }
 
 // UseDaemon makes the daemon own every session opened from now on.
@@ -147,7 +234,7 @@ func (s *Sessions) Open(spec launch.Spec, projectID, agentName, sessionID, promp
 	opts.Dir = spec.WorkspacePath
 	var conn *daemonConn
 	var daemonID string
-	if daemon := s.daemonFor(); daemon != nil {
+	if daemon := s.daemonForProject(projectID); daemon != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		spawned, id, err := daemon.spawn(ctx, spec)
 		cancel()
@@ -180,6 +267,7 @@ func (s *Sessions) Open(spec launch.Spec, projectID, agentName, sessionID, promp
 		lastTitleAt:   time.Now(),
 		daemon:        conn,
 		daemonID:      daemonID,
+		remote:        s.remoteFor(projectID),
 	}
 	s.tabs = append(s.tabs, tab)
 	s.mu.Unlock()
@@ -244,6 +332,59 @@ func (s *Sessions) OpenWeb(projectID, workspacePath, sessionID, title string) *T
 		Title:         title,
 		StartedAt:     time.Now(),
 		kind:          tabKindWeb,
+		Surface:       "main",
+	}
+	s.tabs = append(s.tabs, tab)
+	return tab
+}
+
+// OpenAgent opens a tab for an ACP conversation. The process itself is started
+// by the daemon once the tab exists, so the view has somewhere to show the
+// starting state.
+func (s *Sessions) OpenAgent(projectID, workspacePath, agentKind, agentName, title string) *Tab {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.next++
+	tab := &Tab{
+		// ACP ids are not tab-N: the daemon may still hold sessions whose tabs
+		// a previous window had, and adopting one must not collide with a new
+		// session started before the adopt.
+		ID:            fmt.Sprintf("agent-%d-%d", time.Now().UnixNano(), s.next),
+		ProjectID:     projectID,
+		WorkspacePath: workspacePath,
+		AgentKind:     agentKind,
+		AgentName:     agentName,
+		Title:         title,
+		StartedAt:     time.Now(),
+		kind:          tabKindAgent,
+		agentStatus:   "starting",
+		Surface:       "main",
+	}
+	s.tabs = append(s.tabs, tab)
+	return tab
+}
+
+// AdoptAgent reopens a tab on a session the daemon still holds, with the id
+// the daemon knows it by, so a window that quit keeping sessions comes back to
+// the same conversation.
+func (s *Sessions) AdoptAgent(id, projectID, workspacePath, agentKind, agentName, title string) *Tab {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Keep new tabs from reusing an id the daemon still holds: counters
+	// restart with the window, adopted ids do not.
+	if n, err := strconv.Atoi(strings.TrimPrefix(id, "tab-")); err == nil && n > s.next {
+		s.next = n
+	}
+	tab := &Tab{
+		ID:            id,
+		ProjectID:     projectID,
+		WorkspacePath: workspacePath,
+		AgentKind:     agentKind,
+		AgentName:     agentName,
+		Title:         title,
+		StartedAt:     time.Now(),
+		kind:          tabKindAgent,
+		agentStatus:   "starting",
 		Surface:       "main",
 	}
 	s.tabs = append(s.tabs, tab)
@@ -359,7 +500,7 @@ func (s *Sessions) Close(id string) {
 		// Ending a session is the daemon's work, and it answers when it gets to
 		// it: the tab goes now and the kill finishes in the background, so a
 		// busy daemon cannot freeze the window on a close.
-		daemon := s.daemonFor()
+		daemon := s.daemonForTab(tab)
 		go func() {
 			conn.kill()
 			// The daemon is told before the connection goes: a close is not a
@@ -489,6 +630,10 @@ func (t *Tab) observe(quiet, threshold time.Duration) attention.Signal {
 func (a *App) tickAttention() {
 	enabled, threshold, _ := a.notifications()
 	for _, tab := range a.runs.List() {
+		if tab.IsAgent() {
+			tab.attention = tab.agentStatus == "needs_input"
+			continue
+		}
 		if tab.exited || tab.AgentKind == "shell" {
 			tab.detector.Reset()
 			tab.attention = false

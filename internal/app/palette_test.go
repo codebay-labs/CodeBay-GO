@@ -266,17 +266,18 @@ func TestPaletteKeyboardAndProjectMenu(t *testing.T) {
 		t.Fatal("a press on the backdrop did not close the palette")
 	}
 
-	tt.RightClick("notes")
-	if !tt.HasText("重命名…") || !tt.HasText("移出列表") {
-		t.Fatalf("right-click menu shows %q", tt.Texts())
-	}
-	if err := tt.Click("重命名…"); err != nil {
+	// The rail's second row names the project in front; its dropdown is the
+	// switcher.
+	if err := tt.Click("Harbor"); err != nil {
 		t.Fatal(err)
 	}
-	if got := state.uiSt().renameID; got != notes.ID {
-		t.Fatalf("rename target = %q, want %q", got, notes.ID)
+	if !tt.HasText("notes") {
+		t.Fatalf("project dropdown shows %q", tt.Texts())
 	}
-	if !tt.HasText("重命名项目") {
-		t.Fatal("the rename sheet did not open")
+	if err := tt.Click("notes"); err != nil {
+		t.Fatal(err)
+	}
+	if state.activeProject != notes.ID {
+		t.Fatalf("active project = %q, want notes", state.activeProject)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/codebay-labs/codebay-go/internal/ipc"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // daemonSession is one row of a LIST reply.
@@ -211,7 +212,7 @@ func (c *daemonClient) readLoop() {
 			case c.welcome <- welcome:
 			default:
 			}
-		case ipc.TypeList, ipc.TypeSpawn, ipc.TypeKill:
+		case ipc.TypeList, ipc.TypeSpawn, ipc.TypeKill, ipc.TypeRPC:
 			c.deliver(frame)
 		case ipc.TypeSnapshot:
 			if a := c.attachment(); a != nil {
@@ -357,6 +358,32 @@ func (c *daemonClient) call(ctx context.Context, frame ipc.Frame, want ipc.Type)
 	case <-c.done:
 		return ipc.Frame{}, c.readFailure()
 	}
+}
+
+// rpc sends one control-plane request and decodes its result.
+func (c *daemonClient) rpc(ctx context.Context, method string, params any, out any) error {
+	body, err := json.Marshal(map[string]any{"id": "probe", "method": method, "params": params})
+	if err != nil {
+		return err
+	}
+	frame, err := c.call(ctx, ipc.Frame{Type: ipc.TypeRPC, Payload: body}, ipc.TypeRPC)
+	if err != nil {
+		return err
+	}
+	var response struct {
+		Result json.RawMessage `json:"result"`
+		Error  *protocol.Error `json:"error"`
+	}
+	if err := json.Unmarshal(frame.Payload, &response); err != nil {
+		return err
+	}
+	if response.Error != nil {
+		return response.Error
+	}
+	if out != nil && len(response.Result) > 0 {
+		return json.Unmarshal(response.Result, out)
+	}
+	return nil
 }
 
 // List asks for every session the daemon owns.

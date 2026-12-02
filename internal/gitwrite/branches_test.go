@@ -73,6 +73,31 @@ func TestCheckoutRefusesAnUncommittedCollision(t *testing.T) {
 	}
 }
 
+func TestMergeBringsBranchIntoCheckout(t *testing.T) {
+	writer := newWriter(t)
+	repo := newRepo(t)
+	// A branch name with a slash must not read as remote "feat" and fetch it.
+	repo.git("checkout", "-q", "-b", "feat/x")
+	repo.write("feature.txt", "feature\n")
+	repo.git("add", "-A")
+	repo.git("commit", "-qm", "feature work")
+	repo.git("checkout", "-q", "main")
+
+	result, err := writer.Merge(context.Background(), repo.root, "feat/x")
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	if result.Action != ActionMerge {
+		t.Errorf("action = %q, want %q", result.Action, ActionMerge)
+	}
+	if !repo.exists("feature.txt") {
+		t.Error("the merge did not bring the branch's file")
+	}
+	if _, err := writer.Merge(context.Background(), repo.root, "no-such-ref"); !errors.Is(err, ErrUnknownRevision) {
+		t.Errorf("err = %v, want ErrUnknownRevision", err)
+	}
+}
+
 func TestRenameBranch(t *testing.T) {
 	writer := newWriter(t)
 	repo := newRepo(t)

@@ -189,7 +189,7 @@ func (a *App) worktreeRow(c *ui.Context, project projects.Project, path, branch,
 		Radius(rowRadius).AlignItems(ui.Center)
 	switch {
 	case current:
-		row.Background(p.Selection)
+		row.Background(p.SelectedRow)
 	case row.Hovered():
 		row.Background(p.Hover)
 	}
@@ -222,6 +222,84 @@ func (a *App) worktreeRow(c *ui.Context, project projects.Project, path, branch,
 			if m.Item(t("分支…", "Branches…")).Chosen() {
 				a.dockSt().branchesOpen = true
 			}
+		})
+	}
+}
+
+// gitWorkspaceHeader is the Git rail's workspace block: the checkout in front
+// as a plain title (folder, name, more actions), its two actions as light
+// buttons, and the branch it is on with its change count. No plate behind the
+// title -- it is a heading, not a selected row. Other checkouts list below only
+// when there is more than one, so a lone main workspace stays quiet.
+func (a *App) gitWorkspaceHeader(c *ui.Context, project projects.Project, data *panelData) {
+	p := a.palette
+	st := a.dockSt()
+	selected := filepath.Clean(a.activeWorkspace)
+	if selected == "" || selected == "." {
+		selected = filepath.Clean(project.Path)
+	}
+	isMain := selected == filepath.Clean(project.Path)
+	branch := data.branch
+	for _, worktree := range data.worktrees {
+		if worktree.Path != "" && filepath.Clean(worktree.Path) == selected {
+			branch = worktree.Branch
+		}
+	}
+	name := t("主工作区", "Main Workspace")
+	if !isMain {
+		name = filepath.Base(selected)
+	}
+	changes := 0
+	if a.workbench != nil {
+		for _, repo := range a.workbench.repos {
+			if filepath.Clean(repo.project.Path) == selected {
+				changes = len(repo.changes)
+			}
+		}
+	}
+	pill := ""
+	if changes > 0 {
+		pill = fmt.Sprintf(t("%d 变更", "%d changes"), changes)
+	}
+	a.railTitleRow(c, t("Git 工作台", "Git workbench"), pill, p.Amber, func() {
+		a.headerButton(c, "folder-plus", t("新建工作树", "New Worktree"), false, func() {
+			st.worktreeName, st.worktreeBranch = "", ""
+			st.worktreeOpen = true
+		})
+		a.headerButton(c, "refresh", t("刷新", "Refresh"), false, a.refreshWorkbench)
+		if !isMain {
+			more := a.headerButton(c, "ellipsis", t("工作区操作", "Workspace actions"), false, nil)
+			more.PopoverMenu(func(m *ui.Menu) {
+				if m.Item(t("删除工作树…", "Delete Worktree…")).Chosen() {
+					a.askRemoveWorktree(project, selected)
+				}
+				if m.Item(t("分支…", "Branches…")).Chosen() {
+					st.branchesOpen = true
+				}
+			})
+		}
+	})
+	a.railSearchWell(c, t("搜索变更文件…", "Search changed files…"), &a.gitSearch, nil, func() {
+		ui.Text(c, "HEAD").Font(homeMonoFont).FontSize(10).TextColor(p.Green)
+	})
+	ui.Row(c).Padding(2, railGutter).Children(func() {
+		// Tier 3: the checkout in front as a neutral capsule -- workspace name,
+		// then the branch in mono -- the change count already rides the pill above.
+		ui.Row(c).Height(24).FillWidth().MinWidth(0).Padding(0, 8).Gap(6).Radius(6).AlignItems(ui.Center).
+			Background(p.Chip).Children(func() {
+			ui.Box(c).Width(6).Height(6).Radius(3).Background(p.Green)
+			ui.Text(c, name).FontSize(11).TextColor(p.Muted).Shrink(0).MaxLines(1)
+			ui.Text(c, "·").FontSize(11).TextColor(p.Faint)
+			if branch != "" {
+				ui.Text(c, branch).Font(homeMonoFont).FontSize(11).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+			} else {
+				ui.Text(c, t("无分支", "No branch")).FontSize(11).TextColor(p.Faint).Grow(1).MaxLines(1)
+			}
+		})
+	})
+	if len(data.worktrees) > 1 {
+		ui.Scroll(c).MaxHeight(88).Shrink(0).Padding(2, 4).Children(func() {
+			a.worktreeRows(c, project, data)
 		})
 	}
 }
@@ -325,7 +403,7 @@ func (a *App) askRemoveWorktree(project projects.Project, path string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		writer, err := gitwrite.New()
+		writer, err := a.gitWriter()
 		var plan gitwrite.Plan
 		forced := false
 		if err == nil {
@@ -561,7 +639,7 @@ func (a *App) createWorktreeGroup(project projects.Project, name, startPoint str
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		writer, err := gitwrite.New()
+		writer, err := a.gitWriter()
 		var plan gitwrite.Plan
 		if err == nil {
 			plan, err = writer.PlanWorktreeGroup(ctx, options)
@@ -647,7 +725,7 @@ func (a *App) askRemoveWorktreeGroup(project projects.Project, groupRoot string,
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		writer, err := gitwrite.New()
+		writer, err := a.gitWriter()
 		plans := make([]gitwrite.Plan, 0, len(paths))
 		dirty := 0
 		if err == nil {

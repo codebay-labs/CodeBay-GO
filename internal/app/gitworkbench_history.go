@@ -113,7 +113,7 @@ func (a *App) wbPlanReset(repo *wbRepo, hash string, mode gitwrite.ResetMode) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		writer, err := gitwrite.New()
+		writer, err := a.gitWriter()
 		var plan gitwrite.Plan
 		if err == nil {
 			plan, err = writer.PlanReset(ctx, repo.project.Path, hash, mode)
@@ -165,7 +165,7 @@ func (a *App) wbPlanRevert(repo *wbRepo, hash string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		writer, err := gitwrite.New()
+		writer, err := a.gitWriter()
 		var plan gitwrite.Plan
 		if err == nil {
 			plan, err = writer.PlanRevert(ctx, repo.project.Path, hash)
@@ -206,7 +206,7 @@ func (a *App) wbPlanUncommit(repo *wbRepo) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		writer, err := gitwrite.New()
+		writer, err := a.gitWriter()
 		var plan gitwrite.Plan
 		if err == nil {
 			plan, err = writer.PlanUncommit(ctx, repo.project.Path)
@@ -248,7 +248,7 @@ func (a *App) wbCherryPick(repo *wbRepo, hash string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		writer, err := gitwrite.New()
+		writer, err := a.gitWriter()
 		if err == nil {
 			_, err = writer.CherryPick(ctx, repo.project.Path, hash)
 		}

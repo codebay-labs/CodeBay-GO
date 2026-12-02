@@ -13,7 +13,10 @@ type Palette struct {
 	SettingsGround, SettingsSide ui.Color
 
 	Canvas, Surface, Raised, Rail, SideFill ui.Color
-	Chip, ChipHover                         ui.Color
+	// Activity is the permanent activity rail's ground, a step under the
+	// drawer's Rail so the three columns read rail < drawer < main.
+	Activity        ui.Color
+	Chip, ChipHover ui.Color
 	// SidebarHoverFill and SidebarPressedFill are the rail's pointer states,
 	// a step under the selected row's plate.
 	SidebarHoverFill, SidebarPressedFill ui.Color
@@ -47,23 +50,24 @@ func Light() Palette {
 		SettingsSide:   hex(0xF5F5F7),
 		Surface:        hex(0xFFFFFF),
 		Raised:         hex(0xF5F5F7),
-		Rail:           hex(0xF5F5F7),
+		Rail:           hex(0xF7F7F8),
+		Activity:       hex(0xEFEFF1),
 		SideFill:       hex(0xF4F4F5),
 		Chip:           hex(0xF2F2F2),
 		ChipHover:      hex(0xEDEDEF),
 
 		SidebarHoverFill:   hexa(0x000000, 0.06),
 		SidebarPressedFill: hexa(0x000000, 0.09),
-		SelectedRow:        hex(0xFFFFFF),
+		SelectedRow:        hex(0xE8EFF6),
 		Tile:               hex(0xFFFFFF),
 		OnInk:              hex(0xFFFFFF),
 		CardShadow:         hexa(0x000000, 0.04),
-		Ink:                hex(0x1A1A1A),
-		Muted:              hex(0x6B6B6B),
+		Ink:                hex(0x242424),
+		Muted:              hex(0x777777),
 		Label:              hex(0x8E8E93),
-		Faint:              hex(0x9A9AA0),
+		Faint:              hex(0xA0A0A0),
 		Hairline:           hexa(0x000000, 0.08),
-		Separator:          hex(0xE6E6E6),
+		Separator:          hex(0xEAEAEA),
 		Edge:               hexa(0x000000, 0.14),
 		CardEdge:           hexa(0x000000, 0.04),
 		ProjectBorder:      hex(0xE2E2E2),
@@ -72,7 +76,7 @@ func Light() Palette {
 		Hover:              hexa(0x000000, 0.05),
 		Selection:          hexa(0x000000, 0.07),
 		Accent:             hex(0x3A3A40),
-		Brand:              hex(0x0066CC),
+		Brand:              hex(0x2878C8),
 		Red:                hex(0xFF3B30),
 		Amber:              hex(0xD97757),
 		Green:              hex(0x2F9E44),
@@ -91,21 +95,22 @@ func Dark() Palette {
 		SettingsSide:   hex(0x1C1C1E),
 		Surface:        hex(0x161616),
 		Raised:         hex(0x1E1E1E),
-		Rail:           hex(0x161616),
+		Rail:           hex(0x1C1C1F),
+		Activity:       hex(0x141416),
 		SideFill:       hex(0x161616),
 		Chip:           hex(0x232323),
 		ChipHover:      hex(0x2C2C2E),
 
 		SidebarHoverFill:   hexa(0xFFFFFF, 0.07),
 		SidebarPressedFill: hexa(0xFFFFFF, 0.10),
-		SelectedRow:        hex(0x1E1E1E),
+		SelectedRow:        hexa(0x0071E3, 0.25),
 		Tile:               hex(0x48484B),
 		OnInk:              hex(0x0D0D0F),
 		CardShadow:         hexa(0x000000, 0),
 		Ink:                hex(0xECECEC),
 		Muted:              hex(0x9A9A9A),
 		Label:              hex(0x8E8E93),
-		Faint:              hex(0x6C6C74),
+		Faint:              hex(0x8A8A90),
 		Hairline:           hexa(0xFFFFFF, 0.10),
 		Separator:          hex(0x2A2A2A),
 		Edge:               hexa(0xFFFFFF, 0.16),
@@ -257,15 +262,17 @@ func (p Palette) Theme() *ui.Theme {
 
 // Layout tokens, in DIPs. Sizes live here and nowhere else.
 const (
-	railWidth        float32 = 224
-	railMinWidth     float32 = 200
-	railMaxWidth     float32 = 360
-	lightsRowHeight  float32 = 50
-	railRowLeading   float32 = 22
-	railGutter       float32 = 8
-	dockGutter       float32 = 8
-	navRowHeight     float32 = 36
-	sessionRowHeight float32 = 34
+	railWidth float32 = 264
+	// activityRailWidth holds the native traffic lights: they span x=4..~56,
+	// so the rail leaves ~12pt of air past the green light — clear of the
+	// drawer edge without a wide empty gap.
+	activityRailWidth float32 = 68
+	lightsRowHeight   float32 = 40
+	railRowLeading    float32 = 22
+	railGutter        float32 = 12
+	dockGutter        float32 = 8
+	navRowHeight      float32 = 36
+	sessionRowHeight  float32 = 34
 	// emptySessionRowHeight matches the Swift rail's empty line, shorter than a session row.
 	emptySessionRowHeight float32 = 22
 	sessionIndent         float32 = 12
@@ -279,13 +286,12 @@ const (
 	tabHeight             float32 = 28
 	tabMinWidth           float32 = 110
 	tabMaxWidth           float32 = 190
-	dockWidth             float32 = 264
+	dockWidth             float32 = 304
 	readerListWidth       float32 = 300
 	dockRowHeight         float32 = 32
 	panelRadius           float32 = 10
 	rowRadius             float32 = 8
 	cardInset             float32 = 8
-	railToggleLeading     float32 = 85
 	cardGap               float32 = 8
 	projectRowHeight      float32 = 36
 	railSectionHeight     float32 = 28
@@ -301,9 +307,8 @@ const (
 	controlSize           float32 = 24
 	// A project's "show more" row, and the rail's search field, which is one
 	// of the rail's rows.
-	showMoreRowHeight  float32 = 30
-	searchRowHeight    float32 = 32
-	commitBoxMinHeight float32 = 84
+	showMoreRowHeight float32 = 30
+	searchRowHeight   float32 = 32
 	// The plate a session row's mark sits on.
 	sessionTileSize float32 = 22
 )

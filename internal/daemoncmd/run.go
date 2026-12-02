@@ -11,10 +11,12 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/agentsapi"
 	"github.com/codebay-labs/codebay-go/internal/aiapi"
 	"github.com/codebay-labs/codebay-go/internal/attention"
@@ -39,9 +41,19 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/tabsapi"
 )
 
-// Run serves the daemon until SIGINT/SIGTERM and never returns normally.
-func Run() {
-	h, err := lock.AcquireNamed(paths.RuntimeDir(), "daemon.lock")
+// Run serves the daemon on socket until SIGINT/SIGTERM and never returns
+// normally. An empty socket serves the default one.
+func Run(socket string) {
+	if socket == "" {
+		socket = paths.DaemonSocket()
+	}
+	// A daemon per socket: two builds may run at once while the previous
+	// build's sessions are still alive, and one lock would refuse the second.
+	lockName := "daemon.lock"
+	if socket != paths.DaemonSocket() {
+		lockName = strings.TrimSuffix(filepath.Base(socket), ".sock") + ".lock"
+	}
+	h, err := lock.AcquireNamed(paths.RuntimeDir(), lockName)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "daemon:", err)
 		os.Exit(1)
@@ -78,12 +90,12 @@ func Run() {
 			"session": info, "code": code, "signal": signal,
 		})
 	}
-	srv, err := ipc.Listen(paths.DaemonSocket(), daemonHandler)
+	srv, err := ipc.Listen(socket, daemonHandler)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "daemon:", err)
 		os.Exit(1)
 	}
-	fmt.Fprintln(os.Stderr, "daemon: listening on", paths.DaemonSocket())
+	fmt.Fprintln(os.Stderr, "daemon: listening on", socket)
 
 	// The loopback listener is opt-in: binding a port is a decision the user makes,
 	// not one the daemon makes for them. CODEBAY_RPC_ADDR="127.0.0.1:7100" turns it
@@ -110,8 +122,17 @@ func Run() {
 	stop := make(chan struct{})
 	go tickLoop(reg, stop)
 
-	<-shutdownSignal()
+	var stopOnce sync.Once
+	stopDaemon := make(chan struct{})
+	daemonHandler.stop = func() { stopOnce.Do(func() { close(stopDaemon) }) }
+	select {
+	case <-shutdownSignal():
+	case <-stopDaemon:
+	}
 	close(stop)
+	// Ending the agents before the socket lets clients still read the last
+	// status and exit events.
+	daemonHandler.agents.CloseAll()
 	// Hanging up the PTYs before the socket lets clients still read the EXIT frame.
 	host.CloseAll()
 	srv.Close()
@@ -133,13 +154,26 @@ func tickLoop(reg *daemon.Registry, stop <-chan struct{}) {
 // handler speaks the daemon's protocol: JSON for control, raw bytes for the
 // data plane.
 type handler struct {
-	reg  *daemon.Registry
-	host *daemon.Host
-	rpc  *rpc.Registry
-	hub  *rpc.Hub
+	reg    *daemon.Registry
+	host   *daemon.Host
+	rpc    *rpc.Registry
+	hub    *rpc.Hub
+	agents *acpservice.Service
+	stop   func()
 
 	mu    sync.Mutex
 	conns map[string]*connState
+
+	// evRing keeps recent broadcasts for polling clients: an exec-per-call
+	// transport cannot hold a subscription open, so it asks for what it missed.
+	evMu   sync.Mutex
+	evSeq  int64
+	evRing []ringEvent
+}
+
+type ringEvent struct {
+	seq  int64
+	body []byte
 }
 
 type connState struct {
@@ -160,6 +194,17 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	})
 	h.rpc.Register(protocol.MethodVersion, func(context.Context, json.RawMessage) (any, error) {
 		return map[string]any{"protocol": ipc.ProtocolVersion, "epoch": reg.Epoch()}, nil
+	})
+	// daemon.shutdown lets a newer build retire this one once it is idle: a
+	// daemon has no owner to outlive, so nothing else would ever stop it.
+	h.rpc.Register("daemon.shutdown", func(context.Context, json.RawMessage) (any, error) {
+		if h.stop != nil {
+			go func() {
+				time.Sleep(50 * time.Millisecond)
+				h.stop()
+			}()
+		}
+		return map[string]bool{"ok": true}, nil
 	})
 	sessions := sessionapi.New(index)
 	h.rpc.Register(protocol.MethodSessionsList, sessions.List)
@@ -186,10 +231,23 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	h.rpc.Register(protocol.MethodAgentsList, agents.Kinds)
 	h.rpc.Register(protocol.MethodAgentsScan, agents.Scan)
 
+	// ACP sessions: the agent runs in this daemon so closing the window does
+	// not end a conversation, the same promise a terminal session makes.
+	h.agents = acpservice.New(func(kind string, payload any) { h.broadcast(kind, payload) })
+	h.rpc.Register(protocol.MethodAgentStart, h.agents.Start)
+	h.rpc.Register(protocol.MethodAgentPrompt, h.agents.Prompt)
+	h.rpc.Register(protocol.MethodAgentApprove, h.agents.Approve)
+	h.rpc.Register(protocol.MethodAgentCancel, h.agents.Cancel)
+	h.rpc.Register(protocol.MethodAgentClose, h.agents.Close)
+	h.rpc.Register(protocol.MethodAgentList, h.agents.List)
+	h.rpc.Register(protocol.MethodAgentSetConfig, h.agents.SetConfig)
+	h.rpc.Register(protocol.MethodAgentAutoApprove, h.agents.SetAutoApprove)
+
 	filesAPI := filesapi.New(files.New())
 	h.rpc.Register(protocol.MethodFilesList, filesAPI.List)
 	h.rpc.Register(protocol.MethodFilesSearch, filesAPI.Search)
 	h.rpc.Register(protocol.MethodFilesRead, filesAPI.Read)
+	h.rpc.Register(protocol.MethodFilesWrite, filesAPI.Write)
 
 	settingsAPI := settingsapi.New(settingsStore)
 	h.rpc.Register(protocol.MethodSettingsGet, settingsAPI.Get)
@@ -200,6 +258,38 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	aiService := aiapi.New()
 	h.rpc.Register(protocol.MethodAIComplete, aiService.Complete)
 
+	// Polling transport: one exec per call cannot hold a stream, so terminals
+	// pull output ranges and event subscribers pull what they missed.
+	h.rpc.Register("session.poll", func(_ context.Context, params json.RawMessage) (any, error) {
+		var p struct {
+			ID     string `json:"id"`
+			Offset int64  `json:"offset"`
+			Cols   int    `json:"cols"`
+			Rows   int    `json:"rows"`
+		}
+		if err := json.Unmarshal(params, &p); err != nil || p.ID == "" {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "id is required")
+		}
+		return h.reg.Poll(p.ID, p.Offset, p.Cols, p.Rows)
+	})
+	h.rpc.Register("events.poll", func(_ context.Context, params json.RawMessage) (any, error) {
+		var p struct {
+			Since int64 `json:"since"`
+		}
+		_ = json.Unmarshal(params, &p)
+		h.evMu.Lock()
+		defer h.evMu.Unlock()
+		out := struct {
+			Seq    int64             `json:"seq"`
+			Events []json.RawMessage `json:"events"`
+		}{Seq: h.evSeq}
+		for _, e := range h.evRing {
+			if e.seq > p.Since {
+				out.Events = append(out.Events, e.body)
+			}
+		}
+		return out, nil
+	})
 	h.rpc.Register(protocol.MethodAttentionAck, func(_ context.Context, params json.RawMessage) (any, error) {
 		var body struct {
 			ID string `json:"id"`
@@ -248,6 +338,8 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	// Git is optional: a machine without git still serves sessions, and only
 	// these methods report the missing executable.
 	if git, err := gitapi.New(); err == nil {
+		h.rpc.Register("git.run", git.Run)
+		h.rpc.Register("git.repos", git.Repos)
 		h.rpc.Register(protocol.MethodGitStatus, git.Status)
 		h.rpc.Register(protocol.MethodGitDiff, git.Diff)
 		h.rpc.Register(protocol.MethodBranchesList, git.Branches)
@@ -302,6 +394,13 @@ func (h *handler) broadcast(kind string, payload any) {
 	if err != nil {
 		return
 	}
+	h.evMu.Lock()
+	h.evSeq++
+	h.evRing = append(h.evRing, ringEvent{seq: h.evSeq, body: body})
+	if len(h.evRing) > 512 {
+		h.evRing = h.evRing[len(h.evRing)-512:]
+	}
+	h.evMu.Unlock()
 	for _, connID := range targets {
 		cs := h.conn(connID)
 		if cs == nil {

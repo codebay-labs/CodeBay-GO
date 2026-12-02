@@ -78,6 +78,27 @@ func (s *Service) Read(ctx context.Context, raw json.RawMessage) (any, error) {
 	return text, nil
 }
 
+type writeParams struct {
+	Directory string `json:"directory"`
+	Path      string `json:"path"`
+	Text      string `json:"text"`
+}
+
+// Write answers files.write.
+func (s *Service) Write(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p writeParams
+	if err := decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if p.Directory == "" || p.Path == "" {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "directory and path are required")
+	}
+	if err := s.files.Write(ctx, p.Directory, p.Path, p.Text); err != nil {
+		return nil, fileError(err)
+	}
+	return map[string]bool{"ok": true}, nil
+}
+
 func decode(raw json.RawMessage, into any) error {
 	if len(raw) == 0 || string(raw) == "null" {
 		return protocol.Errorf(protocol.CodeInvalidParams, "params are required")

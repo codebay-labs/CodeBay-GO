@@ -40,7 +40,7 @@ func (a *App) discardOne(project projects.Project, change gitread.FileChange) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		writer, err := gitwrite.New()
+		writer, err := a.gitWriter()
 		var plan gitwrite.Plan
 		if err == nil {
 			plan, err = writer.PlanDiscard(ctx, project.Path, []string{path})

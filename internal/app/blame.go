@@ -44,7 +44,7 @@ func (a *App) startBlame(tab *readerTab) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		reader, err := gitread.New()
+		reader, err := a.gitReader()
 		var lines []gitread.BlameLine
 		var rel string
 		if err == nil {

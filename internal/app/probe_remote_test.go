@@ -58,6 +58,7 @@ func TestProbeRemoteServer(t *testing.T) {
 		}
 		t.Logf("remote repo %s branch %s changes %d", repos[0].Name, status.Branch, len(status.Changes))
 	}
+	a.restartRemoteIfIdle(host)
 	var scanOut any
 	if err := b.transport.rpc(ctx, protocol.MethodAgentsScan, map[string]any{"project_id": "probe", "project_path": "/home/wujianhua/xiaoduo"}, &scanOut); err != nil {
 		t.Fatalf("remote agents.scan: %v", err)

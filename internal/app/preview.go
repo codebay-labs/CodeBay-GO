@@ -242,6 +242,9 @@ func (a *App) writeTab(tab *readerTab, text string, version uint64) {
 			}
 			tab.saveErr = ""
 			tab.saved = version
+			if p, ok := a.project(projectID); ok && p.Remote != "" {
+				a.remoteCache.Put("file", projectID+":"+path, text)
+			}
 			// MarkSaved pins the version this write carried; a newer buffer is
 			// left dirty so the next autosave tick picks it up.
 			if buffer.Version() == version {

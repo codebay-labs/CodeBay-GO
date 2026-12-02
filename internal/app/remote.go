@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -91,9 +92,20 @@ func (a *App) bootstrapRemote(host string) (*remoteBackend, error) {
 		if ierr := a.installRemoteDaemon(host); ierr != nil {
 			return nil, ierr
 		}
+	} else if local := remoteDaemonSHA(); local != "" {
+		// The bundle carries a newer daemon than the server runs: ship it and
+		// restart once idle, so a session is never killed mid-turn.
+		remote, _ := sshOutput(ctx, host, `sha256sum "$HOME/.codebay/codebay-go" 2>/dev/null | cut -d' ' -f1`)
+		if strings.TrimSpace(remote) != local {
+			if ierr := a.installRemoteDaemon(host); ierr != nil {
+				return nil, ierr
+			}
+			a.post(func() { a.status = t("远程组件已更新，空闲时重启 daemon", "Remote component updated; daemon restarts when idle") })
+			a.restartRemoteIfIdle(host)
+		}
 	}
 	// An isolated XDG home keeps this daemon apart from one the user runs.
-	_, _ = sshOutput(ctx, host, `mkdir -p "$HOME/.codebay"; XDG_DATA_HOME="$HOME/.codebay/data" XDG_RUNTIME_DIR="$HOME/.codebay/run" nohup "$HOME/.codebay/codebay-go" --daemon >>"$HOME/.codebay/daemon.log" 2>&1 & echo STARTED`)
+	_, _ = sshOutput(ctx, host, remoteStartScript)
 	// Some SSH bridges forward exec channels but not ports: speak the daemon's
 	// frames over an exec stdio proxy instead of a forwarded socket.
 	probe, err := sshDaemonConn(host)
@@ -152,6 +164,53 @@ func (a *App) closeRemotes() {
 }
 
 
+// remoteStartScript starts the isolated daemon; a second start loses the lock
+// and exits, so calling it on every bootstrap is safe.
+const remoteStartScript = `mkdir -p "$HOME/.codebay"; XDG_DATA_HOME="$HOME/.codebay/data" XDG_RUNTIME_DIR="$HOME/.codebay/run" nohup "$HOME/.codebay/codebay-go" --daemon >>"$HOME/.codebay/daemon.log" 2>&1 & echo STARTED`
+
+// remoteDaemonSHA is the build stamp of the bundled daemon, for deciding
+// whether the server runs an older one.
+func remoteDaemonSHA() string {
+	if exe, err := os.Executable(); err == nil {
+		if raw, err := os.ReadFile(filepath.Join(filepath.Dir(exe), "..", "Resources", "codebay-linux.sha256")); err == nil {
+			return strings.TrimSpace(string(raw))
+		}
+	}
+	for _, rel := range []string{"resources/codebay-linux.sha256", "../../resources/codebay-linux.sha256"} {
+		if raw, err := os.ReadFile(rel); err == nil {
+			return strings.TrimSpace(string(raw))
+		}
+	}
+	return ""
+}
+
+// restartRemoteIfIdle replaces a running old daemon with the new binary only
+// when no terminal or agent session lives in it; otherwise the new binary
+// waits on disk for the next idle bootstrap.
+func (a *App) restartRemoteIfIdle(host string) {
+	b := a.remoteBackendFor(host)
+	if b == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	if live, err := b.transport.live(ctx); err != nil || len(live) > 0 {
+		return
+	}
+	var agents struct {
+		Sessions []json.RawMessage `json:"sessions"`
+	}
+	if err := b.transport.rpc(ctx, protocol.MethodAgentList, map[string]any{}, &agents); err != nil || len(agents.Sessions) > 0 {
+		return
+	}
+	_ = b.transport.rpc(ctx, "daemon.shutdown", map[string]any{}, nil)
+	_, _ = sshOutput(ctx, host, remoteStartScript)
+	a.remotesMu.Lock()
+	delete(a.remotes, host)
+	a.remotesMu.Unlock()
+	a.post(func() { a.status = t("远程 daemon 已重启到新版本", "Remote daemon restarted on the new version") })
+}
+
 // remoteDaemonGZ locates the bundled linux daemon gzip: inside the app bundle
 // first, then the repo tree for dev runs and probes.
 func remoteDaemonGZ() string {
@@ -161,8 +220,10 @@ func remoteDaemonGZ() string {
 			return p
 		}
 	}
-	if _, err := os.Stat("resources/codebay-linux.gz"); err == nil {
-		return "resources/codebay-linux.gz"
+	for _, rel := range []string{"resources/codebay-linux.gz", "../../resources/codebay-linux.gz"} {
+		if _, err := os.Stat(rel); err == nil {
+			return rel
+		}
 	}
 	return ""
 }
@@ -199,9 +260,13 @@ func (a *App) installRemoteDaemon(host string) error {
 		pct := end * 100 / len(data)
 		a.post(func() { a.status = fmt.Sprintf(t("安装远程组件 %d%%", "Installing remote component %d%%"), pct) })
 	}
-	out, err := sshOutput(ctx, host, `mkdir -p "$HOME/.codebay"; gunzip -c /tmp/codebay-install.gz > "$HOME/.codebay/codebay-go" && chmod +x "$HOME/.codebay/codebay-go" && rm -f /tmp/codebay-install.gz && echo INSTALLED`)
-	if err != nil || strings.TrimSpace(out) != "INSTALLED" {
-		return fmt.Errorf("%s%v", t("服务器安装远程组件失败：", "the server failed to install the remote component: "), err)
+	// Write beside then rename: a running daemon holds its inode, and rename
+	// replaces the directory entry without touching the live process.
+	out, err := sshOutput(ctx, host, `mkdir -p "$HOME/.codebay"; gunzip -c /tmp/codebay-install.gz > "$HOME/.codebay/codebay-go.new" && chmod +x "$HOME/.codebay/codebay-go.new" && mv -f "$HOME/.codebay/codebay-go.new" "$HOME/.codebay/codebay-go" && rm -f /tmp/codebay-install.gz && echo INSTALLED`)
+	// Some servers wrap mv/rm with verbose wrappers: look for the marker line
+	// instead of comparing the whole output.
+	if err != nil || !strings.Contains(out, "INSTALLED") {
+		return fmt.Errorf("%s%v (out=%q)", t("服务器安装远程组件失败：", "the server failed to install the remote component: "), err, out)
 	}
 	a.post(func() { a.status = t("远程组件已安装", "Remote component installed") })
 	return nil
@@ -216,6 +281,10 @@ func sshArgs(host string) []string {
 		"-o", "BatchMode=yes",
 		"-o", "StrictHostKeyChecking=accept-new",
 		"-o", "ServerAliveInterval=30",
+		// Thin pipes: compress the whole channel in both directions — RPC
+		// answers, terminal streams and install chunks alike — instead of
+		// inventing a binary protocol beside the JSON one.
+		"-o", "Compression=yes",
 		// Client-only: the master is started separately with its stdio on
 		// /dev/null, so it can never hold a call's output pipe.
 		"-o", "ControlMaster=no",

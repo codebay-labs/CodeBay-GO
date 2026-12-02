@@ -35,6 +35,7 @@ resources/codebay-linux.gz: $(LINUX_GZ_STALE)
 	@mkdir -p resources .build-helpers
 	GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags '-s -w' -o .build-helpers/codebay-linux ./cmd/codebayd
 	gzip -9 -c .build-helpers/codebay-linux > $@
+	sha256sum .build-helpers/codebay-linux | cut -d' ' -f1 > resources/codebay-linux.sha256
 
 # render writes the headless screenshots to /tmp/codebay-go-*.png.
 render:

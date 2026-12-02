@@ -319,6 +319,14 @@ func (a *App) loadReaderTab(tab *readerTab) {
 		return
 	}
 	path := tab.path
+	// Stale-while-revalidate: the cached text shows at once, the read below
+	// replaces it with the server's current content.
+	if project.Remote != "" && !tab.loaded {
+		if raw, ok := a.remoteCache.Get("file", project.ID+":"+path); ok {
+			tab.text = files.Text{Path: path, Text: raw, Bytes: len(raw), Lines: strings.Count(raw, "\n") + 1}
+			tab.loaded = true
+		}
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -342,6 +350,9 @@ func (a *App) loadReaderTab(tab *readerTab) {
 			if err != nil {
 				tab.errText = err.Error()
 			} else {
+				if project.Remote != "" && !text.Binary {
+					a.remoteCache.Put("file", project.ID+":"+path, text.Text)
+				}
 				tab.text = text
 				tab.errText = ""
 			}

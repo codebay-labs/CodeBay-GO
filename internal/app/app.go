@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -28,6 +29,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/codebay-labs/codebay-go/internal/remotecache"
 	"github.com/codebay-labs/codebay-go/internal/settings"
 	"github.com/codebay-labs/codebay-go/internal/tabs"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
@@ -139,6 +141,9 @@ type App struct {
 	// remoteBoots are in-flight bootstraps, so a second caller waits on the
 	// first instead of starting a duplicate tunnel.
 	remoteBoots map[string]*remoteBoot
+	// remoteCache is the local stale-while-revalidate copy of remote reads:
+	// panels, history and file text open from it at once, then refresh.
+	remoteCache *remotecache.Store
 	// front names which kind of tab the middle column shows: run, reader or
 	// diff. One strip carries all three kinds across every mode.
 	front      string
@@ -410,6 +415,7 @@ func New() *App {
 		wsStore:       workspace.Open(paths.WorkspaceFile()),
 		modeFace:      [3]int{0, 6, 4},
 	}
+	a.remoteCache, _ = remotecache.Open(filepath.Join(paths.DataDir(), "remote-cache.sqlite"))
 	a.runs = NewSessions(a.post, a.terminalOptions)
 	a.runs.remoteOf = func(pid string) string {
 		if p, ok := a.project(pid); ok {
@@ -449,6 +455,7 @@ func (a *App) QuitEnding() {
 	a.stopDSHEmbed()
 	a.stopLSP()
 	a.closeRemotes()
+	_ = a.remoteCache.Close()
 	a.requestAppQuit()
 }
 
@@ -1055,6 +1062,13 @@ func (a *App) toggleProject(id string) {
 
 func (a *App) loadSessions(projectID string) {
 	if p, ok := a.project(projectID); ok && p.Remote != "" {
+		// The cached history shows at once; the scan below refreshes it.
+		if raw, ok := a.remoteCache.Get("sessions", projectID); ok {
+			var cached []agentsession.AgentSession
+			if json.Unmarshal([]byte(raw), &cached) == nil && a.sessions[projectID] == nil {
+				a.sessions[projectID] = cached
+			}
+		}
 		a.loading[projectID] = true
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -1069,6 +1083,11 @@ func (a *App) loadSessions(projectID string) {
 					list = out.Sessions
 				} else {
 					err = e
+				}
+			}
+			if err == nil {
+				if raw, merr := json.Marshal(list); merr == nil {
+					a.remoteCache.Put("sessions", projectID, string(raw))
 				}
 			}
 			a.post(func() {

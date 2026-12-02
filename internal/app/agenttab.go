@@ -542,6 +542,20 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 		tab.agentChanges = e.Files
 		tab.agentChangesAdded = e.Added
 		tab.agentChangesRemoved = e.Removed
+		// The agent just wrote on the server: drop the cached tree and file
+		// text of that project and reload what is open, so the cache cannot
+		// serve content the agent already changed.
+		if p, ok := a.project(tab.ProjectID); ok && p.Remote != "" {
+			a.remoteCache.DeletePrefix("file", p.ID+":")
+			a.remoteCache.DeletePrefix("panels", p.ID)
+			a.refreshPanels(p)
+			for _, rt := range a.readerTabs {
+				if rt.projectID == p.ID {
+					rt.loaded = false
+					a.loadReaderTab(rt)
+				}
+			}
+		}
 	case protocol.EventAgentExit:
 		var e acpservice.ExitEvent
 		if json.Unmarshal(ev.Payload, &e) != nil {

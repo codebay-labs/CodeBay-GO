@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -234,7 +235,7 @@ func (a *App) refreshWorkbench() {
 		st.active = filepath.Clean(list[0].Path)
 	}
 	go func(list []projects.Project) {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		// One folder can hold many checkouts: discover them on the machine
 		// that owns the directory, not from the local project list alone.
@@ -244,30 +245,50 @@ func (a *App) refreshWorkbench() {
 			}
 		}
 		reader, readErr := a.gitReader()
-		out := make([]*wbRepo, 0, len(list))
-		for _, project := range list {
-			repo := &wbRepo{project: project, loaded: true}
-			if readErr != nil {
-				repo.err = readErr.Error()
-				out = append(out, repo)
-				continue
-			}
-			status, err := reader.ReadStatus(ctx, project.Path)
-			if err != nil {
-				repo.err = err.Error()
-				// A workspace folder is not a repository: it is simply not a row.
-				continue
-			}
-			repo.root = status.RepositoryRoot
-			repo.branch = status.Branch
-			repo.changes = status.Changes
-			// The marker files are small, so the banner's state rides along with
-			// the status instead of needing a second round trip.
-			if op, opErr := reader.Operation(ctx, project.Path); opErr == nil {
-				repo.op = op
-			}
-			out = append(out, repo)
+		// Status reads run in parallel: a serial loop over a slow link let the
+		// deadline drop every checkout after the first few.
+		out := make([]*wbRepo, len(list))
+		var wg sync.WaitGroup
+		for i, project := range list {
+			wg.Add(1)
+			go func(i int, project projects.Project) {
+				defer wg.Done()
+				repo := &wbRepo{project: project, loaded: true}
+				defer func() { out[i] = repo }()
+				if readErr != nil {
+					repo.err = readErr.Error()
+					return
+				}
+				status, err := reader.ReadStatus(ctx, project.Path)
+				if err != nil {
+					// A folder that is not a checkout is not a row; a checkout
+					// whose read failed still lists with its error, so the
+					// picker matches the file browser's directories.
+					if strings.Contains(err.Error(), "not a repository") {
+						repo = nil
+					} else {
+						repo.err = err.Error()
+					}
+					return
+				}
+				repo.root = status.RepositoryRoot
+				repo.branch = status.Branch
+				repo.changes = status.Changes
+				// The marker files are small, so the banner's state rides along with
+				// the status instead of needing a second round trip.
+				if op, opErr := reader.Operation(ctx, project.Path); opErr == nil {
+					repo.op = op
+				}
+			}(i, project)
 		}
+		wg.Wait()
+		kept := out[:0]
+		for _, repo := range out {
+			if repo != nil {
+				kept = append(kept, repo)
+			}
+		}
+		out = kept
 		a.post(func() {
 			if a.workbench != st || st.generation != generation {
 				return

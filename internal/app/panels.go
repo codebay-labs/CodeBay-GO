@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/gitread"
@@ -12,8 +14,11 @@ import (
 // panelData is what the right dock shows of one project, loaded off the main
 // thread and cached until the project changes.
 type panelData struct {
-	loading   bool
-	loaded    bool
+	loading bool
+	loaded  bool
+	// cached marks a stale-while-revalidate fill: shown at once, refreshed
+	// in the background even though loaded is already true.
+	cached    bool
 	root      string
 	branch    string
 	changes   []gitread.FileChange
@@ -22,7 +27,10 @@ type panelData struct {
 	// members, whose checkouts the face lists beside the folder's own.
 	repos []string
 	files []string
-	err   string
+	// repoBranches maps each top-level checkout to its branch, so the
+	// explorer wears branches instead of file counts.
+	repoBranches map[string]string
+	err          string
 }
 
 func (a *App) panelsFor(projectID string) *panelData {
@@ -38,10 +46,37 @@ func (a *App) panelsFor(projectID string) *panelData {
 }
 
 // ensurePanels loads a project's git facts and file tree once.
+// cachePanel is the exported mirror of panelData the local cache stores.
+type cachePanel struct {
+	Root         string               `json:"root"`
+	Branch       string               `json:"branch"`
+	Changes      []gitread.FileChange `json:"changes"`
+	Worktrees    []gitread.Worktree   `json:"worktrees"`
+	Repos        []string             `json:"repos"`
+	Files        []string             `json:"files"`
+	RepoBranches map[string]string    `json:"repoBranches"`
+}
+
 func (a *App) ensurePanels(project projects.Project) {
 	data := a.panelsFor(project.ID)
-	if data.loading || data.loaded {
+	if data.loading || (data.loaded && !data.cached) {
 		return
+	}
+	// Stale-while-revalidate: the cached tree and git facts show at once,
+	// the goroutine below replaces them with the server's current answer.
+	if !data.loaded && project.Remote != "" {
+		if raw, ok := a.remoteCache.Get("panels", project.ID); ok {
+			var cp cachePanel
+			if json.Unmarshal([]byte(raw), &cp) == nil {
+				data = &panelData{
+					loading: true, loaded: true, cached: true,
+					root: cp.Root, branch: cp.Branch, changes: cp.Changes,
+					worktrees: cp.Worktrees, repos: cp.Repos, files: cp.Files,
+					repoBranches: cp.RepoBranches,
+				}
+				a.panels[project.ID] = data
+			}
+		}
 	}
 	data.loading = true
 	// Read on the main thread: the project list is only safe to touch here.
@@ -91,6 +126,35 @@ func (a *App) ensurePanels(project projects.Project) {
 					}
 					result.worktrees = append(result.worktrees, worktree)
 				}
+			}
+			// Branches for the explorer: each top-level checkout wears its
+			// branch instead of a file count. Parallel, like the workbench.
+			if repos, derr := a.wbDiscoverRepos(ctx, project); derr == nil {
+				var mu sync.Mutex
+				var wg sync.WaitGroup
+				branches := map[string]string{}
+				for _, rp := range repos {
+					wg.Add(1)
+					go func(rp projects.Project) {
+						defer wg.Done()
+						if st, serr := reader.ReadStatus(ctx, rp.Path); serr == nil {
+							mu.Lock()
+							branches[filepath.Clean(rp.Path)] = st.Branch
+							mu.Unlock()
+						}
+					}(rp)
+				}
+				wg.Wait()
+				result.repoBranches = branches
+			}
+		}
+		if project.Remote != "" && result.err == "" {
+			if raw, err := json.Marshal(cachePanel{
+				Root: result.root, Branch: result.branch, Changes: result.changes,
+				Worktrees: result.worktrees, Repos: result.repos, Files: result.files,
+				RepoBranches: result.repoBranches,
+			}); err == nil {
+				a.remoteCache.Put("panels", project.ID, string(raw))
 			}
 		}
 		a.post(func() {

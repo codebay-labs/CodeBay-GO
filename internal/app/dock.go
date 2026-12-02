@@ -817,7 +817,13 @@ func (a *App) fileTreeRows(c *ui.Context, project projects.Project, paths []stri
 				ui.Icon(c, svg).Size(14, 14).TextColor(p.Muted)
 			}
 			ui.Text(c, entry.name).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
-			ui.Text(c, fmt.Sprintf("%d", len(entry.paths))).FontSize(10).TextColor(p.Faint)
+			// A top-level checkout wears its branch; counts are gone entirely,
+			// so a checkout whose branch read failed shows air, not a number.
+			if depth == 0 {
+				if branch := a.panelsFor(project.ID).repoBranches[filepath.Clean(filepath.Join(project.Path, entry.dir))]; branch != "" {
+					ui.Text(c, branch).Font(homeMonoFont).FontSize(10).TextColor(p.Faint).MaxWidth(140).SingleLine().Ellipsis("…")
+				}
+			}
 		})
 		row.ContextMenu(func(m *ui.Menu) { a.fileTreeMenu(c, m, project, entry.dir, true) })
 		if row.Clicked() {

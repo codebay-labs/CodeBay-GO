@@ -9,6 +9,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/agentscan"
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
+	"github.com/codebay-labs/codebay-go/internal/agentsqlite"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 )
 
@@ -34,7 +35,10 @@ func (*OMP) Kind() agentsession.AgentKind { return agentsession.OMP }
 // Scan lists transcripts two levels down: a store root, or a root that already
 // is one project's directory.
 func (o *OMP) Scan(ctx context.Context, project Project, settings Settings) ([]agentsession.AgentSession, error) {
-	return scanPerCWDStore(ctx, settings.root(ompDefaultRoot(settings)), project, settings, agentsession.OMP, ompSessionHeader)
+	root := settings.root(ompDefaultRoot(settings))
+	titles := ompDBTitles(ctx, root)
+	probe := func(path string) (sessionHeader, bool) { return ompSessionHeader(path, titles) }
+	return scanPerCWDStore(ctx, root, project, settings, agentsession.OMP, probe)
 }
 
 // WatchPaths is the store root, whose slugs change as projects come and go.
@@ -60,16 +64,51 @@ type sessionHeader struct {
 	title string
 }
 
-func ompSessionHeader(path string) (sessionHeader, bool) {
-	return probeSessionTranscript(path, func(header *sessionHeader, object map[string]any) {
-		if stringValue(object, "type") != "title" {
-			return
-		}
-		// OMP rewrites its title record in place, so the last one read wins.
-		if title := stringValue(object, "title"); title != "" {
-			header.title = title
+func ompSessionHeader(path string, titles map[string]string) (sessionHeader, bool) {
+	var firstUser string
+	header, ok := probeSessionTranscript(path, func(header *sessionHeader, object map[string]any) {
+		switch stringValue(object, "type") {
+		case "title":
+			// OMP rewrites its title record in place, so the last one read wins.
+			if title := stringValue(object, "title"); title != "" {
+				header.title = title
+			}
+		case "message":
+			if firstUser == "" {
+				firstUser = piUserText(object)
+			}
 		}
 	})
+	if ok && header.title == "" {
+		// OMP 19.4+ leaves the transcript title empty and keeps the generated
+		// title in history.db; the first user turn stands in when even that is
+		// missing, so a session is never named by its raw timestamp stem.
+		header.title = firstNonEmpty(titles[header.id], firstUser)
+	}
+	return header, ok
+}
+
+// ompDBTitles reads OMP 19.4+'s session_titles from history.db beside the store.
+// Older OMP wrote the title into the transcript itself; when the DB is absent or
+// unreadable the transcript and first-user fallbacks still name the session.
+func ompDBTitles(ctx context.Context, root string) map[string]string {
+	db, err := agentsqlite.OpenReadOnly(ctx, filepath.Join(filepath.Dir(root), "history.db"))
+	if err != nil {
+		return nil
+	}
+	defer db.Close()
+	rows, err := db.Query(ctx, "SELECT session_id, title FROM session_titles")
+	if err != nil {
+		return nil
+	}
+	titles := make(map[string]string, len(rows))
+	for _, row := range rows {
+		id, title := agentsqlite.Text(row, "session_id"), agentsqlite.Text(row, "title")
+		if id != "" && title != "" {
+			titles[id] = title
+		}
+	}
+	return titles
 }
 
 // piSessionHeader reads pi's header, its own session_info name, and its first

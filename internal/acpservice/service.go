@@ -186,6 +186,8 @@ type Session struct {
 
 	autoApprove    bool
 	replaying      bool
+	titled         bool
+	titleSeeded    bool
 	caps           acp.AgentCapabilities
 	config         []acp.ConfigOption
 	modes          []acp.ModeOption
@@ -401,6 +403,7 @@ func (s *Service) onUpdate(sess *Session, u acp.Update) {
 	case "session_info_update":
 		if u.Title != "" {
 			sess.title = u.Title
+			sess.titled = true
 		}
 	case "config_option_update":
 		if fresh := acp.ParseConfigOptions(u.ConfigOptions); len(fresh) > 0 {
@@ -420,6 +423,15 @@ func (s *Service) onUpdate(sess *Session, u acp.Update) {
 		metaChanged = true
 	}
 	changes := sess.timeline.Apply(u)
+	titleChanged := u.SessionUpdate == "session_info_update" && u.Title != ""
+	if u.SessionUpdate == "user_message_chunk" {
+		for _, c := range changes {
+			if e := sess.timeline.Entries[c.Index]; e.Kind == acp.EntryUser && sess.seedTitle(e.Text) {
+				titleChanged = true
+				break
+			}
+		}
+	}
 	if u.SessionUpdate == "tool_call" || u.SessionUpdate == "tool_call_update" {
 		for _, c := range changes {
 			if e := sess.timeline.Entries[c.Index]; e.Kind == acp.EntryTool && e.Tool != nil {
@@ -454,12 +466,34 @@ func (s *Service) onUpdate(sess *Session, u acp.Update) {
 		}
 		s.emit(protocol.EventAgentEntry, EntryEvent{ID: sess.id, Index: e.index, Entry: e.entry})
 	}
-	if u.SessionUpdate == "session_info_update" && u.Title != "" {
+	if titleChanged {
 		s.emitStatus(sess, "")
 	}
 	if metaChanged {
 		s.emitMeta(sess)
 	}
+}
+
+// seedTitle names the session after its first user message until the agent
+// reports a title of its own: DSH never sends session_info_update, so the tab
+// would otherwise keep the window's fallback ("Agent · id") forever.
+func (sess *Session) seedTitle(text string) bool {
+	if sess.titled || sess.titleSeeded {
+		return false
+	}
+	line := strings.TrimSpace(text)
+	if i := strings.IndexAny(line, "\r\n"); i >= 0 {
+		line = strings.TrimSpace(line[:i])
+	}
+	if line == "" {
+		return false
+	}
+	if r := []rune(line); len(r) > 48 {
+		line = string(r[:48]) + "…"
+	}
+	sess.title = line
+	sess.titleSeeded = true
+	return true
 }
 
 // ownModes reports whether the agent governs permissions through its own
@@ -637,6 +671,7 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 	}
 	index := sess.timeline.PushUserMessage(text, names, images)
 	entry := sess.timeline.Entries[index]
+	sess.seedTitle(text)
 	sess.mu.Unlock()
 	s.emit(protocol.EventAgentEntry, EntryEvent{ID: sess.id, Index: index, Entry: entry})
 	s.emitStatus(sess, "")

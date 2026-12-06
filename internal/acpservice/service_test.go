@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -28,6 +29,7 @@ func fakeAgent() {
 		var msg struct {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
 		}
 		if err := in.Decode(&msg); err != nil {
 			return
@@ -37,7 +39,25 @@ func fakeAgent() {
 			send(map[string]any{"jsonrpc": "2.0", "id": msg.ID,
 				"result": map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": true}}})
 		case "session/new":
-			send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"sessionId": "s1"}})
+			result := map[string]any{"sessionId": "s1"}
+			if os.Getenv("CODEBAY_FAKE_ACP_MODES") == "1" {
+				result["modes"] = map[string]any{
+					"currentModeId":  "ask",
+					"availableModes": []map[string]any{{"id": "ask", "name": "Ask"}, {"id": "auto", "name": "Auto"}},
+				}
+			}
+			send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": result})
+		case "session/load":
+			var p struct {
+				SessionID string `json:"sessionId"`
+			}
+			_ = json.Unmarshal(msg.Params, &p)
+			if os.Getenv("CODEBAY_FAKE_ACP_LOAD_MISSING") == "1" {
+				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID,
+					"error": map[string]any{"code": -32602, "message": "session not found: " + p.SessionID}})
+			} else {
+				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"sessionId": p.SessionID}})
+			}
 		case "session/prompt":
 			send(map[string]any{"jsonrpc": "2.0", "method": "session/update",
 				"params": map[string]any{"sessionId": "s1", "update": map[string]any{
@@ -63,6 +83,11 @@ func fakeAgent() {
 				"params": map[string]any{"sessionId": "s1", "update": map[string]any{
 					"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run tests",
 					"kind": "execute", "status": "completed",
+				}}})
+			send(map[string]any{"jsonrpc": "2.0", "method": "session/update",
+				"params": map[string]any{"sessionId": "s1", "update": map[string]any{
+					"sessionUpdate": "usage_update", "used": 600, "size": 131072,
+					"cost": map[string]any{"amount": 0.01, "currency": "USD"},
 				}}})
 			send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
 		}
@@ -141,6 +166,162 @@ func TestSessionRunsTurnAndApproves(t *testing.T) {
 		e := p.(EntryEvent)
 		return e.Entry.Kind == acp.EntryTool && e.Entry.Tool != nil && e.Entry.Tool.Status == "completed"
 	})
+	// The turn's footer data: CloseTurn republishes the last entry with the end
+	// stamp and the answer with the turn's consumption.
+	waitFor(t, events, protocol.EventAgentEntry, func(p any) bool {
+		e := p.(EntryEvent)
+		return e.Entry.Kind == acp.EntryTool && e.Entry.EndedMs > 0
+	})
+	footer := waitFor(t, events, protocol.EventAgentEntry, func(p any) bool {
+		e := p.(EntryEvent)
+		return e.Entry.Kind == acp.EntryAgent && e.Entry.Tokens == 600
+	}).(EntryEvent)
+	if footer.Entry.Cost == nil || footer.Entry.Cost.Amount != 0.01 {
+		t.Fatalf("footer cost %+v", footer.Entry.Cost)
+	}
+	waitFor(t, events, protocol.EventAgentStatus, func(p any) bool {
+		return p.(StatusEvent).Status == StatusReady
+	})
+}
+
+// TestReopenFallsBackWhenSessionMissing checks a stale provider id (the agent
+// process or its storage was replaced) degrades to a new provider session
+// instead of failing the tab: the local transcript still belongs to the tab.
+func TestReopenFallsBackWhenSessionMissing(t *testing.T) {
+	events := make(chan emitted, 256)
+	service := newFakeService(events)
+	defer service.CloseAll()
+	params, _ := json.Marshal(map[string]any{
+		"id": "tab-gone", "agent": "deepSeek", "cwd": os.TempDir(),
+		"argv": []string{os.Args[0]},
+		"env":  append(os.Environ(), "CODEBAY_FAKE_ACP=1", "CODEBAY_FAKE_ACP_LOAD_MISSING=1"),
+		"resume": "ses_gone",
+	})
+	if _, err := service.Start(context.Background(), params); err != nil {
+		t.Fatal(err)
+	}
+	ready := waitFor(t, events, protocol.EventAgentStatus, func(p any) bool {
+		return p.(StatusEvent).Status == StatusReady
+	}).(StatusEvent)
+	if ready.SessionID == "ses_gone" || ready.SessionID == "" {
+		t.Fatalf("reopen must fall back to a fresh provider session, got %q", ready.SessionID)
+	}
+}
+
+// startFake opens a session on the fake agent and waits until it is ready.
+func startFake(t *testing.T, service *Service, events <-chan emitted, id string, modes bool) {
+	t.Helper()
+	env := append(os.Environ(), "CODEBAY_FAKE_ACP=1")
+	if modes {
+		env = append(env, "CODEBAY_FAKE_ACP_MODES=1")
+	}
+	params, _ := json.Marshal(map[string]any{
+		"id": id, "agent": "deepSeek", "cwd": os.TempDir(),
+		"argv": []string{os.Args[0]}, "env": env,
+	})
+	if _, err := service.Start(context.Background(), params); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, events, protocol.EventAgentStatus, func(p any) bool {
+		return p.(StatusEvent).Status == StatusReady
+	})
+}
+
+func newFakeService(events chan emitted) *Service {
+	return New(func(kind string, payload any) {
+		select {
+		case events <- emitted{kind: kind, payload: payload}:
+		default:
+		}
+	})
+}
+
+// TestAutoApproveDefersToAgentModes checks that an agent with its own permission
+// modes keeps control: client-side auto-approval must not answer its requests.
+func TestAutoApproveDefersToAgentModes(t *testing.T) {
+	events := make(chan emitted, 256)
+	service := newFakeService(events)
+	defer service.CloseAll()
+	startFake(t, service, events, "tab-modes", true)
+	if _, err := service.SetAutoApprove(context.Background(), mustJSON(t, map[string]any{
+		"id": "tab-modes", "enabled": true,
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Prompt(context.Background(), mustJSON(t, map[string]any{
+		"id": "tab-modes", "text": "run the tests",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	// The request must reach the client despite auto-approval being on.
+	request := waitFor(t, events, protocol.EventAgentRequest, func(any) bool { return true }).(RequestEvent)
+	if _, err := service.Approve(context.Background(), mustJSON(t, map[string]any{
+		"id": "tab-modes", "request_id": request.RequestID, "option_id": "allow",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, events, protocol.EventAgentStatus, func(p any) bool {
+		return p.(StatusEvent).Status == StatusReady
+	})
+}
+
+// TestAutoApproveAnswersWithoutModes checks the client-side switch still answers
+// requests itself for agents that advertise no permission modes of their own.
+func TestAutoApproveAnswersWithoutModes(t *testing.T) {
+	events := make(chan emitted, 256)
+	service := newFakeService(events)
+	defer service.CloseAll()
+	startFake(t, service, events, "tab-auto", false)
+	if _, err := service.SetAutoApprove(context.Background(), mustJSON(t, map[string]any{
+		"id": "tab-auto", "enabled": true,
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Prompt(context.Background(), mustJSON(t, map[string]any{
+		"id": "tab-auto", "text": "run the tests",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	// No Approve call: auto-approval must answer the request itself.
+	waitFor(t, events, protocol.EventAgentEntry, func(p any) bool {
+		e := p.(EntryEvent)
+		return e.Entry.Kind == acp.EntryTool && e.Entry.Tool != nil && e.Entry.Tool.Status == "completed"
+	})
+	waitFor(t, events, protocol.EventAgentStatus, func(p any) bool {
+		return p.(StatusEvent).Status == StatusReady
+	})
+}
+
+// TestStartResolvesBareExecutableBeyondPATH checks that a bare program name is
+// found in the install directories even when the daemon's PATH lacks them: a
+// GUI launch or an SSH bootstrap never loads the user's shell profile.
+func TestStartResolvesBareExecutableBeyondPATH(t *testing.T) {
+	home := t.TempDir()
+	bin := filepath.Join(home, ".opencode", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "codebay-fake-agent"), self, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", "/usr/bin:/bin")
+
+	events := make(chan emitted, 256)
+	service := newFakeService(events)
+	defer service.CloseAll()
+	params, _ := json.Marshal(map[string]any{
+		"id": "tab-bare", "agent": "openCode", "cwd": os.TempDir(),
+		"argv": []string{"codebay-fake-agent"},
+		"env":  append(os.Environ(), "CODEBAY_FAKE_ACP=1"),
+	})
+	if _, err := service.Start(context.Background(), params); err != nil {
+		t.Fatal(err)
+	}
 	waitFor(t, events, protocol.EventAgentStatus, func(p any) bool {
 		return p.(StatusEvent).Status == StatusReady
 	})

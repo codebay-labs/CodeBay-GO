@@ -12,3 +12,4 @@ third_party/mygo/.build/
 .DS_Store
 resources/codebay-linux.gz
 resources/codebay-linux.sha256
+resources/codebay-linux.xz

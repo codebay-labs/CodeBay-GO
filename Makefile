@@ -22,19 +22,19 @@ test:
 	$(GO) test ./...
 
 # build packages the current platform into build/<os>-<arch>/: one binary carries
-# both the window and the daemon. The linux daemon rides along gzipped so a
-# remote project can install its server side over SSH on first connect.
-build: resources/codebay-linux.gz
+# both the window and the daemon. The linux daemon rides along xz-compressed so
+# a remote project can install its server side over SSH on first connect.
+build: resources/codebay-linux.xz
 	$(GO) tool mygo build
 
 # The remote package is the daemon half alone (cmd/codebayd): no window, no
-# editor, no language servers — half the size of the full binary gzipped.
-# Rebuild whenever any source is newer than the packed gzip.
-LINUX_GZ_STALE := $(shell find cmd internal -name '*.go' -newer resources/codebay-linux.gz 2>/dev/null)
-resources/codebay-linux.gz: $(LINUX_GZ_STALE)
+# editor, no language servers. xz -6 beats gzip -9 by ~21% on this binary and
+# decompresses with an 8 MiB dictionary. Rebuild when any source is newer.
+LINUX_XZ_STALE := $(shell find cmd internal -name '*.go' -newer resources/codebay-linux.xz 2>/dev/null)
+resources/codebay-linux.xz: $(LINUX_XZ_STALE)
 	@mkdir -p resources .build-helpers
 	GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags '-s -w' -o .build-helpers/codebay-linux ./cmd/codebayd
-	gzip -9 -c .build-helpers/codebay-linux > $@
+	xz -6 -c .build-helpers/codebay-linux > $@
 	sha256sum .build-helpers/codebay-linux | cut -d' ' -f1 > resources/codebay-linux.sha256
 
 # render writes the headless screenshots to /tmp/codebay-go-*.png.

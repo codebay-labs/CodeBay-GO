@@ -151,4 +151,3 @@ func TestSplitSSHPort(t *testing.T) {
 		t.Fatalf("port not split: %v", argv)
 	}
 }
-

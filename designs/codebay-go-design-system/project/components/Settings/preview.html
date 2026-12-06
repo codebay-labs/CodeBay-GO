@@ -1,0 +1,91 @@
+<!-- @dsCard group="面板" height=580 subtitle="设置窗口 720×640（缩放 82% 展示）：160px 导航 + 通用页分组行，valueMenu 与 Switch" -->
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:var(--font-sans);background:var(--canvas);color:var(--ink);line-height:1.35;padding:24px;font-size:13px}
+svg{display:block;flex:none}
+.tag{font-size:10px;color:var(--faint);line-height:1.3;margin:0 0 6px}
+.row{display:flex;align-items:center}
+.spacer{flex:1}
+html[data-theme="light"]{--switch-off:#cccccc}
+html[data-theme="dark"]{--switch-off:#474747}
+.wrap{display:flex;gap:24px;align-items:flex-start}
+.winwrap{width:591px;height:525px;overflow:hidden;flex:none}
+.win{width:720px;height:640px;transform:scale(.82);transform-origin:top left;background:var(--settings-ground);border:1px solid var(--edge);border-radius:10px;display:flex;overflow:hidden}
+.nav{width:160px;flex:none;background:var(--settings-side);padding:40px 10px;display:flex;flex-direction:column;gap:2px}
+.navrow{display:flex;align-items:center;height:30px;padding:0 10px 0 9px;gap:7px;border-radius:8px;cursor:pointer}
+.navrow:hover{background:var(--hover)}
+.navrow.sel,.navrow.sel:hover{background:var(--selection)}
+.content{flex:1;min-width:0;padding:52px 20px;display:flex;flex-direction:column;gap:16px}
+.group{background:var(--surface);border-radius:10px}
+.srow{display:flex;align-items:center;padding:9px 14px;min-height:36px;gap:12px}
+.slabel{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.hair{height:.5px;background:var(--separator)}
+.vmenu{display:inline-flex;align-items:center;padding:3px 6px;gap:6px;border-radius:8px;cursor:pointer}
+.vmenu:hover{background:var(--hover)}
+.switch{position:relative;display:inline-block;width:36px;height:20px;border-radius:10px;background:var(--switch-off);flex:none;cursor:pointer;transition:background .14s}
+.switch.on{background:var(--accent)}
+.knob{position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:8px;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:left .14s}
+.switch.on .knob{left:18px}
+.note{font-size:11px;color:var(--faint);line-height:1.35}
+.specs{display:flex;flex-direction:column;gap:16px;width:220px}
+.spec{display:flex;flex-direction:column;gap:6px}
+.spec .row{gap:12px}
+
+</style>
+</head>
+<body>
+
+<div class="wrap">
+<div>
+<p class="tag">设置窗口 · 通用页（720×640，缩放 82% 展示；导航行可悬停）</p>
+<div class="winwrap"><div class="win">
+  <div class="nav"><div class="navrow sel"><svg width="16" height="16" viewBox="0.00 0.00 24.00 24.00" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="color:var(--ink)" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.9 2.9l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.9-2.9l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.9-2.9l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.9 2.9l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span style="font-size:13px;color:var(--ink);flex:1">通用</span></div>
+<div class="navrow"><svg width="16" height="16" viewBox="1.80 1.80 20.40 20.40" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted)" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></svg><span style="font-size:13px;color:var(--muted);flex:1">Agents</span></div>
+<div class="navrow"><svg width="16" height="16" viewBox="2.85 3.35 18.30 18.30" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted)" aria-hidden="true"><path d="M4 7l4.5 5L4 17"/><path d="M12 18h8"/></svg><span style="font-size:13px;color:var(--muted);flex:1">终端</span></div>
+<div class="navrow"><svg width="16" height="16" viewBox="2.85 0.70 20.45 20.45" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted)" aria-hidden="true"><path d="M11 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/><path d="M18.5 2.5a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4z"/></svg><span style="font-size:13px;color:var(--muted);flex:1">编辑器</span></div>
+<div class="navrow"><svg width="16" height="16" viewBox="1.65 1.85 20.70 20.70" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" style="color:var(--muted)" aria-hidden="true"><path d="M12 3l9 4.6-9 4.6-9-4.6z"/><path d="M3 12.4l9 4.6 9-4.6"/><path d="M3 16.8l9 4.6 9-4.6"/></svg><span style="font-size:13px;color:var(--muted);flex:1">语言服务</span></div>
+<div class="navrow"><svg width="16" height="16" viewBox="0.00 0.00 24.00 24.00" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted)" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.9 2.9l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.9-2.9l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.9-2.9l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.9 2.9l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span style="font-size:13px;color:var(--muted);flex:1">悬浮窗</span></div>
+<div class="navrow"><svg width="16" height="16" viewBox="2.05 3.80 19.90 19.90" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted)" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg><span style="font-size:13px;color:var(--muted);flex:1">通知</span></div>
+<div class="navrow"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" style="color:var(--muted)" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18 16l.9 2.1L21 19l-2.1.9L18 22l-.9-2.1L15 19l2.1-.9z"/></svg><span style="font-size:13px;color:var(--muted);flex:1">AI</span></div>
+<div class="navrow"><svg width="16" height="16" viewBox="1.85 2.35 20.30 20.30" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" style="color:var(--muted)" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span style="font-size:13px;color:var(--muted);flex:1">项目</span></div>
+<div class="navrow"><svg width="16" height="16" viewBox="6.65 5.30 16.55 16.55" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted)" aria-hidden="true"><path d="M14.5 6.5a4 4 0 0 0 4.8 5.2L20 13.5l-6.5 6.5a2.1 2.1 0 0 1-3-3L17 10.5l-1.5-1.5A4 4 0 0 0 14.5 6.5z"/></svg><span style="font-size:13px;color:var(--muted);flex:1">高级</span></div></div>
+  <div class="content">
+    <div class="group">
+      <div class="srow"><span class="slabel"><span style="font-size:13px">外观</span></span><span class="vmenu"><span style="font-size:12.5px">跟随系统</span><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted)" aria-hidden="true"><path d="M7 9l5-5 5 5M7 15l5 5 5-5"/></svg></span></div>
+      <div class="hair"></div>
+      <div class="srow"><span class="slabel"><span style="font-size:13px">语言</span></span><span class="vmenu"><span style="font-size:12.5px">跟随系统</span><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted)" aria-hidden="true"><path d="M7 9l5-5 5 5M7 15l5 5 5-5"/></svg></span></div>
+      <div class="hair"></div>
+      <div class="srow"><span class="slabel"><span style="font-size:13px">启动行为</span></span><span class="vmenu"><span style="font-size:12.5px">恢复上次项目</span><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted)" aria-hidden="true"><path d="M7 9l5-5 5 5M7 15l5 5 5-5"/></svg></span></div>
+      <div class="hair"></div>
+      <div class="srow"><span class="slabel"><span style="font-size:13px">默认 Agent</span></span><span class="vmenu"><span style="font-size:12.5px">DeepSeek Chat</span><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted)" aria-hidden="true"><path d="M7 9l5-5 5 5M7 15l5 5 5-5"/></svg></span></div>
+      <div class="hair"></div>
+      <div class="srow"><span class="slabel"><span style="font-size:13px">退出前确认</span><span style="font-size:11px;color:var(--faint)">有会话在运行时，退出前说明会怎样并询问一次</span></span><span class="switch on"><span class="knob"></span></span></div>
+    </div>
+    <p class="note">亮 / 暗色会同时切换窗口、三栏与终端配色。任何时候都能用 ⇧⌘D 一键切换。</p>
+  </div>
+</div></div>
+</div>
+<div class="specs">
+  <div class="spec"><p class="tag">Switch · 关 / 开（点击行文字也能切换）</p><div class="row"><span class="switch"><span class="knob"></span></span><span class="switch on"><span class="knob"></span></span></div></div>
+  <div class="spec"><p class="tag">valueMenu · 默认 / 悬停</p><div class="row"><span class="vmenu"><span style="font-size:12.5px">跟随系统</span><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted)" aria-hidden="true"><path d="M7 9l5-5 5 5M7 15l5 5 5-5"/></svg></span><span class="vmenu"><span style="font-size:12.5px">浅色</span><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted)" aria-hidden="true"><path d="M7 9l5-5 5 5M7 15l5 5 5-5"/></svg></span></div></div>
+  <div class="spec"><p class="tag">导航行 · 选中 / 默认</p>
+    <div style="background:var(--settings-side);padding:6px;border-radius:8px;display:flex;flex-direction:column;gap:2px">
+      <div class="navrow sel"><svg width="16" height="16" viewBox="0.00 0.00 24.00 24.00" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="color:var(--ink)" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.9 2.9l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.9-2.9l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.9-2.9l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.9 2.9l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span style="font-size:13px;flex:1">通用</span></div>
+      <div class="navrow"><svg width="16" height="16" viewBox="1.80 1.80 20.40 20.40" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted)" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></svg><span style="font-size:13px;color:var(--muted);flex:1">Agents</span></div>
+    </div>
+  </div>
+</div>
+</div>
+<script>
+document.querySelectorAll(".switch").forEach(function (s) {
+  s.addEventListener("click", function () { s.classList.toggle("on"); });
+});
+</script>
+</body>
+</html>

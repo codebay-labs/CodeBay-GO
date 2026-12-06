@@ -737,11 +737,13 @@ func (a *App) fileRows(c *ui.Context, project projects.Project, data *panelData)
 		return
 	}
 	listed := data.files
-	if strings.TrimSpace(a.fileQuery) != "" {
+	if strings.TrimSpace(a.fileQuery) != "" && !a.pickSt().open {
 		listed = a.fileHits
 	}
 	tree := ui.Column(c).Grow(1).FillWidth().Gap(0)
-	tree.ContextMenu(func(m *ui.Menu) { a.fileTreeMenu(c, m, project, "", false) })
+	if !a.pickSt().open {
+		tree.ContextMenu(func(m *ui.Menu) { a.fileTreeMenu(c, m, project, "", false) })
+	}
 	tree.Children(func() {
 		a.fileTreeRows(c, project, listed, "", 0)
 	})
@@ -761,6 +763,10 @@ const fileTreeChevronRoom float32 = 16
 func (a *App) fileTreeRows(c *ui.Context, project projects.Project, paths []string, prefix string, depth int) {
 	p := a.palette
 	query := strings.TrimSpace(a.fileQuery)
+	if a.pickSt().open {
+		// The picker browses the whole tree, not the explorer's last query.
+		query = ""
+	}
 	type folder struct {
 		name  string
 		dir   string
@@ -825,7 +831,9 @@ func (a *App) fileTreeRows(c *ui.Context, project projects.Project, paths []stri
 				}
 			}
 		})
-		row.ContextMenu(func(m *ui.Menu) { a.fileTreeMenu(c, m, project, entry.dir, true) })
+		if !a.pickSt().open {
+			row.ContextMenu(func(m *ui.Menu) { a.fileTreeMenu(c, m, project, entry.dir, true) })
+		}
 		if row.Clicked() {
 			if a.openDirs == nil {
 				a.openDirs = map[string]bool{}
@@ -847,12 +855,16 @@ func (a *App) fileRow(c *ui.Context, project projects.Project, path string, left
 	row := ui.Row(c).Key("f:"+path).Height(dockRowHeight-4).Padding(0, 6).Gap(6).
 		Radius(rowRadius).AlignItems(ui.Center).PaddingStart(left + fileTreeChevronRoom)
 	switch {
+	case a.pickSt().open && a.pickSt().chosen[path]:
+		row.Background(p.SelectedRow)
 	case path == a.previewPath:
 		row.Background(p.SelectedRow)
 	case row.Hovered():
 		row.Background(p.Hover)
 	}
-	row.ContextMenu(func(m *ui.Menu) { a.fileTreeMenu(c, m, project, path, false) })
+	if !a.pickSt().open {
+		row.ContextMenu(func(m *ui.Menu) { a.fileTreeMenu(c, m, project, path, false) })
+	}
 	row.Children(func() {
 		if icon := FileIcon(path, false, false, p.Dark); icon != nil {
 			ui.Icon(c, icon).Size(14, 14).TextColor(p.Muted)
@@ -863,8 +875,21 @@ func (a *App) fileRow(c *ui.Context, project projects.Project, path string, left
 				ui.Icon(c, svg).Size(9, 9).TextColor(p.Faint)
 			}
 		}
+		if a.pickSt().open && a.pickSt().chosen[path] {
+			if svg := Chrome("check"); svg != nil {
+				ui.Icon(c, svg).Size(12, 12).TextColor(p.Brand)
+			}
+		}
 	})
 	if row.Clicked() {
+		if st := a.pickSt(); st.open {
+			// Picking checks the row; the confirm under the tree sends the set.
+			if st.chosen == nil {
+				st.chosen = map[string]bool{}
+			}
+			st.chosen[path] = !st.chosen[path]
+			return
+		}
 		// Opening a content match lands on the line the query is on.
 		a.previewFind = ""
 		a.previewMatchLine = -1

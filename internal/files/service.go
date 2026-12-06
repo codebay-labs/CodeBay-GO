@@ -6,6 +6,7 @@ package files
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -32,6 +33,9 @@ const (
 	// MaxTextBytes bounds a preview read; past it the client shows the head and
 	// says so.
 	MaxTextBytes = 4 * 1024 * 1024
+	// MaxAttachmentBytes bounds a whole-file read a client carries as payload,
+	// such as an ACP image block; past it the file rides as a link instead.
+	MaxAttachmentBytes = 8 << 20
 )
 
 var (
@@ -67,6 +71,8 @@ type Text struct {
 	Bytes     int    `json:"bytes"`
 	// Lines is the number of lines kept, so a client can show "20,000 of …".
 	Lines int `json:"lines"`
+	// Data is the whole file base64-encoded, answered only to a base64 read.
+	Data string `json:"data,omitempty"`
 }
 
 // Service answers files.* methods. It is stateless: every call reads the disk,
@@ -297,6 +303,27 @@ func (s *Service) Read(ctx context.Context, directory, path string) (Text, error
 	text.Text = string(data)
 	text.Lines = strings.Count(text.Text, "\n") + 1
 	return text, nil
+}
+
+// ReadBase64 returns one whole file base64-encoded: a payload the client must
+// carry itself (an ACP image block) cannot ride on the preview's text head.
+func (s *Service) ReadBase64(ctx context.Context, directory, path string) (string, error) {
+	root, err := directoryRoot(directory)
+	if err != nil {
+		return "", err
+	}
+	full, err := resolveInside(root, path)
+	if err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(full)
+	if err != nil {
+		return "", err
+	}
+	if len(data) > MaxAttachmentBytes {
+		return "", fmt.Errorf("files: %s is over %d bytes", path, MaxAttachmentBytes)
+	}
+	return base64.StdEncoding.EncodeToString(data), nil
 }
 
 func directoryRoot(directory string) (string, error) {

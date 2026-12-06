@@ -1,0 +1,37 @@
+<!-- @dsCard group="导航" height=120 subtitle="32px 状态栏：项目名 · 路径（左）与分支（右），顶部 footer-rule 细线" -->
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>StatusBar · 导航</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--canvas);color:var(--ink);font-family:var(--font-sans);line-height:1.35;padding:20px 24px}
+.lab{font-size:10px;color:var(--faint);line-height:1.3}
+.ic{display:inline-flex;flex:none}.ic svg{width:100%;height:100%;display:block}
+button{font-family:inherit;cursor:pointer}
+:root{--cb-ground:#fdfdfe}
+html[data-theme="dark"]{--cb-ground:#0f0f11}
+.ground{background:var(--cb-ground);border:1px solid var(--card-edge);border-radius:var(--radius-14);overflow:hidden}
+.chrome{display:grid;place-items:center;background:transparent;border:none;border-radius:var(--radius-8);color:var(--muted);flex:none}
+.chrome:hover{background:var(--hover)}.chrome.on{background:var(--chip);color:var(--ink)}
+
+body{min-height:120px;display:flex;flex-direction:column;gap:10px}
+.rule{height:1px;background:var(--footer-rule)}
+.bar{height:32px;display:flex;align-items:center;gap:8px;padding:0 16px;font-size:11px;color:var(--muted)}
+.bar .sep{color:var(--faint)}
+.grow{flex:1}
+</style>
+</head>
+<body>
+<div class="ground">
+  <div class="rule"></div>
+  <div class="bar">
+    <span>CodeBay-GO</span><span class="sep">·</span><span>~/VibeCodeProjects/CodeBay-GO</span>
+    <span class="grow"></span>
+    <span>feature/workspace-modes</span>
+  </div>
+</div>
+<div class="lab">顶线 1px FooterRule · 行 h32 Padding(0,16) Gap8 · 全部 11px：项目名 Muted、「·」Faint、路径 Muted（源码未设 mono，随 sans）、分支 Muted。路径经 shorten() 将 home 前缀替换为 ~。</div>
+</body>
+</html>

@@ -1,0 +1,45 @@
+<!-- @dsCard group="反馈" height=140 subtitle="错误 toast：max-w 520、r8、Raised 底 Edge 边、Red 12px 错误文本 + 关闭按钮（右下角 overlay）" -->
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Toast · 反馈</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--canvas);color:var(--ink);font-family:var(--font-sans);line-height:1.35;padding:20px 24px}
+.lab{font-size:10px;color:var(--faint);line-height:1.3}
+.ic{display:inline-flex;flex:none}.ic svg{width:100%;height:100%;display:block}
+button{font-family:inherit;cursor:pointer}
+:root{--cb-ground:#fdfdfe}
+html[data-theme="dark"]{--cb-ground:#0f0f11}
+.ground{background:var(--cb-ground);border:1px solid var(--card-edge);border-radius:var(--radius-14);overflow:hidden}
+.chrome{display:grid;place-items:center;background:transparent;border:none;border-radius:var(--radius-8);color:var(--muted);flex:none}
+.chrome:hover{background:var(--hover)}.chrome.on{background:var(--chip);color:var(--ink)}
+
+body{min-height:140px;display:flex;flex-direction:column;gap:8px}
+.stage{position:relative;height:80px;background:var(--canvas);border:1px solid var(--card-edge);border-radius:var(--radius-14)}
+.toast{position:absolute;right:16px;bottom:16px;max-width:520px;display:flex;align-items:center;gap:8px;padding:10px 14px;border-radius:var(--radius-8);background:var(--raised);border:1px solid var(--edge)}
+.toast .msg{font-size:12px;color:var(--red);flex:1;line-height:1.35}
+.btn{padding:6px 14px;border-radius:var(--radius-8);background:var(--surface);border:1px solid var(--separator);font-size:13px;color:var(--ink);line-height:1.35;flex:none}
+.btn:hover{background:var(--chip-hover)}.btn:active{background:var(--chip)}
+.reset{background:none;border:none;font-size:10px;color:var(--brand);padding:0}
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="toast" id="toast">
+    <span class="msg">attempt to write a readonly database (8)</span>
+    <button class="btn" id="close">关闭</button>
+  </div>
+</div>
+<div class="lab">Overlay 全屏 JustifyEnd AlignItemsEnd Padding16（右下对齐）· 行 MaxWidth520 Padding(10,14) r8 Raised 底 1px Edge 边 Gap8 · 错误字 12 Red Grow · 「关闭」为默认 ui.Button（13px）。<button class="reset" id="reset">重新显示</button></div>
+<script>
+document.getElementById("close").addEventListener("click", function () {
+  document.getElementById("toast").style.display = "none";
+});
+document.getElementById("reset").addEventListener("click", function () {
+  document.getElementById("toast").style.display = "";
+});
+</script>
+</body>
+</html>

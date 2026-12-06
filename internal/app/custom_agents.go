@@ -35,27 +35,19 @@ type customAgent struct {
 // customAgentKind is the AgentKind raw value a definition gets.
 func customAgentKind(id string) string { return "custom:" + id }
 
-// customAgents reads the definitions out of the settings tree.
+// customAgents reads the definitions out of the active project's scope.
 func (a *App) customAgents() []customAgent {
-	raw, _ := a.settingsValues["customAgents"].([]any)
-	out := make([]customAgent, 0, len(raw))
-	for _, item := range raw {
-		encoded, err := json.Marshal(item)
-		if err != nil {
-			continue
-		}
-		var definition customAgent
-		if err := json.Unmarshal(encoded, &definition); err != nil || definition.ID == "" {
-			continue
-		}
-		out = append(out, definition)
-	}
-	return out
+	return customAgentDefs(a.agentSettingsValues())
 }
 
-// customAgentFor finds a definition by id.
+// customAgentFor finds a definition by id in the active scope.
 func (a *App) customAgentFor(id string) (customAgent, bool) {
-	for _, definition := range a.customAgents() {
+	return customAgentForHost(a.agentSettingsValues(), id)
+}
+
+// customAgentForHost finds a definition by id inside one settings tree.
+func customAgentForHost(values map[string]any, id string) (customAgent, bool) {
+	for _, definition := range customAgentDefs(values) {
 		if definition.ID == id {
 			return definition, true
 		}
@@ -64,8 +56,8 @@ func (a *App) customAgentFor(id string) (customAgent, bool) {
 }
 
 // scanDefinitions hands the scanner the definitions it cannot know by itself.
-func (a *App) scanDefinitions() []agentadapters.CustomAgentDefinition {
-	definitions := a.customAgents()
+func scanDefinitions(values map[string]any) []agentadapters.CustomAgentDefinition {
+	definitions := customAgentDefs(values)
 	out := make([]agentadapters.CustomAgentDefinition, 0, len(definitions))
 	for _, definition := range definitions {
 		out = append(out, agentadapters.CustomAgentDefinition{
@@ -82,10 +74,17 @@ func (a *App) scanDefinitions() []agentadapters.CustomAgentDefinition {
 	return out
 }
 
-// launchAgent resolves a kind to a built-in agent or a custom definition.
+// launchAgent resolves a kind in the active project's scope.
 func (a *App) launchAgent(kind string) (launch.Agent, error) {
+	return a.launchAgentFor(a.activeRemoteHost(), kind)
+}
+
+// launchAgentFor resolves a kind to a built-in agent or a custom definition in
+// one project's scope.
+func (a *App) launchAgentFor(host string, kind string) (launch.Agent, error) {
+	values := a.settingsValuesForHost(host)
 	if id, ok := strings.CutPrefix(kind, "custom:"); ok {
-		definition, found := a.customAgentFor(id)
+		definition, found := customAgentForHost(values, id)
 		if !found {
 			return launch.Agent{}, fmt.Errorf(t("自定义 Agent %q 不存在", "Custom agent %q does not exist"), id)
 		}
@@ -113,7 +112,7 @@ func (a *App) saveCustomAgent(definition customAgent) error {
 	if err := json.Unmarshal(encoded, &object); err != nil {
 		return err
 	}
-	current, _ := a.settingsValues["customAgents"].([]any)
+	current, _ := a.agentSettingsValues()["customAgents"].([]any)
 	list := make([]any, 0, len(current)+1)
 	replaced := false
 	for _, item := range current {
@@ -132,7 +131,7 @@ func (a *App) saveCustomAgent(definition customAgent) error {
 	if !replaced {
 		list = append(list, object)
 	}
-	return a.saveSetting([]string{"customAgents"}, list)
+	return a.saveAgentSetting([]string{"customAgents"}, list)
 }
 
 // accentOf reads a definition's hex accent, falling back to the brand blue the

@@ -2,6 +2,7 @@ package filesapi
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -58,6 +59,33 @@ func TestReadRejectsEscapingPath(t *testing.T) {
 	var coded *protocol.Error
 	if !asError(err, &coded) || coded.Code != protocol.CodeInvalidParams {
 		t.Fatalf("err %v", err)
+	}
+}
+
+// TestReadBase64CarriesWholeBinaryFile proves the payload read answers bytes a
+// text head would refuse, and refuses a file past the attachment ceiling.
+func TestReadBase64CarriesWholeBinaryFile(t *testing.T) {
+	service, root := newService(t)
+	raw := []byte{0x89, 'P', 'N', 'G', 0, 1, 2, 3}
+	if err := os.WriteFile(filepath.Join(root, "pic.png"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]any{"directory": root, "path": "pic.png", "base64": true})
+	got, err := service.Read(context.Background(), body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := base64.StdEncoding.EncodeToString(raw)
+	if got.(files.Text).Data != want {
+		t.Fatalf("data = %q, want the whole file base64", got.(files.Text).Data)
+	}
+	big := make([]byte, files.MaxAttachmentBytes+1)
+	if err := os.WriteFile(filepath.Join(root, "big.png"), big, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body, _ = json.Marshal(map[string]any{"directory": root, "path": "big.png", "base64": true})
+	if _, err := service.Read(context.Background(), body); err == nil {
+		t.Fatal("a file past the attachment ceiling must refuse the payload read")
 	}
 }
 

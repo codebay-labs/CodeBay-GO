@@ -38,6 +38,11 @@ func (a *App) OpenAgentForRender(projectPath string) {
 		{Name: "review", Description: t("审查改动", "Review the changes")},
 	}
 	tab.agentEntries = []acp.Entry{
+		// A finished first turn, so the frame shows the turn footer: its rule,
+		// copy button, duration and consumption.
+		{Kind: acp.EntryUser, Text: "先看看登录模块的结构。", StartedMs: 100},
+		{Kind: acp.EntryAgent, Text: "登录模块在 internal/login，重试逻辑在 client.go 的 Login 里。",
+			StartedMs: 200, EndedMs: 900, Tokens: 2300, Cost: &acp.Cost{Amount: 0.0031, Currency: "USD"}},
 		{Kind: acp.EntryUser, Text: "登录失败时看一下重试逻辑，顺手把测试补上。", Attachments: []string{"login.go"}},
 		{Kind: acp.EntryThought, Text: "用户想要修复登录重试。我先读 login.go 的重试路径，确认退避策略，再补一个失败两次后成功的测试。",
 			StartedMs: 1000, EndedMs: 4200},

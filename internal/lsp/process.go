@@ -23,19 +23,30 @@ func Start(command string, args []string, dir string, extraEnv ...string) (*Clie
 		env = append(env, "GOTOOLCHAIN=auto")
 	}
 	cmd.Env = mergeEnv(env, extraEnv)
+	return StartCommand(cmd)
+}
+
+// StartCommand starts a fully configured command and connects a Client to its
+// stdio. It is how a remote language server runs: the command is ssh, and the
+// server's stdin/stdout travel over that channel.
+func StartCommand(cmd *exec.Cmd) (*Client, error) {
+	label := "language server"
+	if len(cmd.Args) > 0 {
+		label = cmd.Args[0]
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, fmt.Errorf("lsp: %s stdin: %w", command, err)
+		return nil, fmt.Errorf("lsp: %s stdin: %w", label, err)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, fmt.Errorf("lsp: %s stdout: %w", command, err)
+		return nil, fmt.Errorf("lsp: %s stdout: %w", label, err)
 	}
 	stderr := &stderrBuffer{}
 	cmd.Stderr = stderr
 	setupProcess(cmd)
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("lsp: start %s: %w", command, err)
+		return nil, fmt.Errorf("lsp: start %s: %w", label, err)
 	}
 	client := New(&procConn{out: stdout, in: stdin})
 	client.cmd = cmd

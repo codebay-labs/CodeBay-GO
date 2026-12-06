@@ -164,3 +164,53 @@ func TestTimelineFoldsChunksToolsAndPlan(t *testing.T) {
 		t.Fatalf("plan %+v", timeline.Entries)
 	}
 }
+
+func TestCloseTurnStampsFooter(t *testing.T) {
+	timeline := NewTimeline()
+	timeline.PushUserMessage("first", nil, nil)
+	timeline.Apply(Update{SessionUpdate: "agent_message_chunk",
+		Content: json.RawMessage(`{"type":"text","text":"one"}`)})
+	timeline.PushUserMessage("second", nil, nil)
+	timeline.Apply(Update{SessionUpdate: "agent_message_chunk",
+		Content: json.RawMessage(`{"type":"text","text":"two"}`)})
+	timeline.Apply(Update{SessionUpdate: "plan", Plan: []PlanItem{{Content: "step", Status: "pending"}}})
+	cost := &Cost{Amount: 0.01, Currency: "USD"}
+	changes := timeline.CloseTurn(600, cost)
+	if len(changes) != 2 || changes[0].Index != 4 || changes[1].Index != 3 {
+		t.Fatalf("changes %+v", changes)
+	}
+	if timeline.Entries[4].EndedMs == 0 {
+		t.Fatal("last entry has no end stamp")
+	}
+	answer := timeline.Entries[3]
+	if answer.Tokens != 600 || answer.Cost != cost {
+		t.Fatalf("answer %+v", answer)
+	}
+	// The previous turn's answer keeps its own stamps.
+	if timeline.Entries[1].Tokens != 0 || timeline.Entries[1].EndedMs != 0 {
+		t.Fatalf("previous answer %+v", timeline.Entries[1])
+	}
+	if NewTimeline().CloseTurn(1, nil) != nil {
+		t.Fatal("empty timeline stamped")
+	}
+}
+
+func TestUsageSince(t *testing.T) {
+	now := &Usage{Used: 900, Size: 1000, Cost: &Cost{Amount: 0.5, Currency: "USD"}}
+	if tokens, cost := now.Since(nil); tokens != 900 || cost == nil || cost.Amount != 0.5 {
+		t.Fatalf("nil base: %d %+v", tokens, cost)
+	}
+	base := &Usage{Used: 400, Cost: &Cost{Amount: 0.25, Currency: "USD"}}
+	if tokens, cost := now.Since(base); tokens != 500 || cost == nil || cost.Amount != 0.25 {
+		t.Fatalf("delta: %d %+v", tokens, cost)
+	}
+	// Compaction shrinks the context: the turn counts no tokens, not a negative.
+	shrunk := &Usage{Used: 100}
+	if tokens, cost := shrunk.Since(base); tokens != 0 || cost != nil {
+		t.Fatalf("shrunk: %d %+v", tokens, cost)
+	}
+	var none *Usage
+	if tokens, cost := none.Since(base); tokens != 0 || cost != nil {
+		t.Fatalf("nil usage: %d %+v", tokens, cost)
+	}
+}

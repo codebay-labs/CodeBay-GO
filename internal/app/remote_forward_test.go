@@ -1,0 +1,218 @@
+package app
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestRemoteStartScriptCarriesWebSocketPort(t *testing.T) {
+	script := remoteStartScript(34567)
+	if !strings.Contains(script, "CODEBAY_WS_ADDR=127.0.0.1:34567") {
+		t.Fatalf("script does not set the websocket address: %s", script)
+	}
+	if !strings.Contains(script, "--daemon") {
+		t.Fatalf("script does not start the daemon: %s", script)
+	}
+	if !strings.Contains(script, "tmux new-session") || !strings.Contains(script, "setsid nohup") {
+		t.Fatalf("script needs the tmux host and the setsid fallback: %s", script)
+	}
+	if len(script) > 600 {
+		t.Fatalf("start script over the SSH bridge exec ceiling: %d bytes", len(script))
+	}
+}
+
+func TestSSHForwardArgsPutsForwardBeforeDestination(t *testing.T) {
+	args := sshForwardArgs("probe@example.com:2222", 45678, 34567)
+	last := len(args) - 1
+	if strings.HasPrefix(args[last], "-") || !strings.Contains(args[last], "example.com") {
+		t.Fatalf("destination is not last: %q", args)
+	}
+	for i, arg := range args {
+		switch arg {
+		case "-N":
+			if i > last {
+				t.Fatalf("-N after destination: %q", args)
+			}
+		case "-L":
+			if i+1 > last {
+				t.Fatalf("-L has no value: %q", args)
+			}
+			want := "127.0.0.1:45678:127.0.0.1:34567"
+			if args[i+1] != want {
+				t.Fatalf("-L = %q, want %q", args[i+1], want)
+			}
+		}
+	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "ExitOnForwardFailure=yes") {
+		t.Fatalf("missing ExitOnForwardFailure: %q", args)
+	}
+	paths := 0
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "ControlPath=") {
+			paths++
+			if arg != "ControlPath=none" {
+				t.Fatalf("forward must not share the master connection: %q", args)
+			}
+		}
+	}
+	if paths != 1 {
+		t.Fatalf("forward has %d ControlPath options, want only none: %q", paths, args)
+	}
+}
+
+func TestRemoteWSPortIsStableAndInRange(t *testing.T) {
+	for _, uid := range []int{0, 1, 1000, 65534} {
+		port := remoteWSPort(uid)
+		if want := 30000 + uid%20000; port != want {
+			t.Fatalf("remoteWSPort(%d) = %d, want %d", uid, port, want)
+		}
+		if port < 30000 || port >= 50000 {
+			t.Fatalf("port %d is outside the derived range", port)
+		}
+	}
+}
+
+func TestDaemonRestartScriptTargetsOnlyForeignPorts(t *testing.T) {
+	script := remoteDaemonRestartScript(34567)
+	for _, want := range []string{
+		"pgrep -u",
+		"CODEBAY_WS_ADDR=127.0.0.1:34567",
+		"RESTARTED:",
+	} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("script is missing %q: %s", want, script)
+		}
+	}
+	// The SSH bridge stalls exec payloads above ~700 bytes; keep headroom.
+	if len(script) > 600 {
+		t.Fatalf("restart script grew past the bridge exec ceiling: %d bytes", len(script))
+	}
+}
+
+func TestSSHOutputDoesNotWaitForChannelClose(t *testing.T) {
+	dir := t.TempDir()
+	script := "#!/bin/sh\necho HELLO\necho CODEBAY_SSH_DONE\nexec sleep 30\n"
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := sshOutput(ctx, "codebay-test-close", "ignored")
+	if err != nil || out != "HELLO\n" {
+		t.Fatalf("sshOutput = %q, %v; want HELLO without waiting for channel close", out, err)
+	}
+}
+
+const remoteChunkMarker = "CODEBAY_CHUNK_OK"
+
+func TestSSHOutputUntilStopsAtMarker(t *testing.T) {
+	dir := t.TempDir()
+	script := `#!/bin/sh
+echo CODEBAY_CHUNK_OK
+exec sleep 30
+`
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	out, err := sshOutputUntil(ctx, "codebay-test-marker", "ignored", remoteChunkMarker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, remoteChunkMarker) {
+		t.Fatalf("marker missing from output: %q", out)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("sshOutputUntil waited for ssh to exit: %s", elapsed)
+	}
+}
+
+func TestEnsureSSHMasterReusesLiveMaster(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "ssh.log")
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> '` + logPath + `'
+case " $* " in *" -O check "*) exit 0;; esac
+exit 1
+`
+	sshPath := filepath.Join(dir, "ssh")
+	if err := os.WriteFile(sshPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	if err := ensureSSHMaster(context.Background(), "codebay-test-master-reuse", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 1 || !strings.Contains(lines[0], "-O check") {
+		t.Fatalf("ensureSSHMaster did not reuse the live master: %q", lines)
+	}
+	if strings.Contains(string(raw), "-N") {
+		t.Fatalf("ensureSSHMaster started a second master: %s", raw)
+	}
+}
+
+func TestEnsureSSHMasterClearsStaleSocket(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "ssh.log")
+	started := filepath.Join(dir, "started")
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> '` + logPath + `'
+case " $* " in
+*" -O check "*) [ -f '` + started + `' ] && exit 0; exit 1;;
+*" -N "*) touch '` + started + `'; exit 0;;
+esac
+exit 1
+`
+	sshPath := filepath.Join(dir, "ssh")
+	if err := os.WriteFile(sshPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	host := "codebay-test-master-stale"
+	socket := sshControlPath(host)
+	if err := os.WriteFile(socket, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(socket) })
+
+	if err := ensureSSHMaster(context.Background(), host, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "-N -f") {
+		t.Fatalf("ensureSSHMaster did not start a master after a stale socket: %s", raw)
+	}
+}
+
+func TestSCPArgsCarryPortAndOwnConnection(t *testing.T) {
+	args := scpArgs("user@example.com:2222", "/tmp/local.gz", "/tmp/codebay-install.gz")
+	if got := strings.Join(args, " "); !strings.Contains(got, "-P 2222") {
+		t.Fatalf("scp args lost the port: %s", got)
+	}
+	if !strings.Contains(strings.Join(args, " "), "ControlPath=none") {
+		t.Fatalf("scp must not ride the shared master: %s", strings.Join(args, " "))
+	}
+	if last := args[len(args)-1]; last != "user@example.com:/tmp/codebay-install.gz" {
+		t.Fatalf("destination is not last: %q", last)
+	}
+}

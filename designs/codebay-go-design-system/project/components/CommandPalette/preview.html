@@ -1,0 +1,54 @@
+<!-- @dsCard group="面板" height=500 subtitle="命令面板：680px 浮层，搜索行 + 项目/命令分组列表，选中与悬停态" -->
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CommandPalette</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:var(--font-sans);background:var(--canvas);color:var(--ink);line-height:1.35;padding:24px;font-size:13px}
+svg{display:block;flex:none}
+.tag{font-size:10px;color:var(--faint);line-height:1.3;margin:0 0 6px}
+.row{display:flex;align-items:center}
+.spacer{flex:1}
+.backdrop{max-width:920px;height:420px;border-radius:10px;background:linear-gradient(rgba(0,0,0,.26),rgba(0,0,0,.26)),var(--canvas);display:flex;align-items:center;justify-content:center}
+.panel{width:680px;border-radius:12px;background:var(--surface);border:1px solid var(--edge);box-shadow:0 18px 48px rgba(0,0,0,.28);overflow:hidden}
+.field{display:flex;align-items:center;height:52px;padding:0 16px;gap:10px}
+.fieldinput{flex:1;font-size:13px;color:var(--faint);background:var(--surface);border:1px solid var(--surface);border-radius:8px;padding:6px 10px;line-height:1.35}
+.sep{height:1px;background:var(--separator)}
+.list{height:344px;padding:6px;display:flex;flex-direction:column;gap:1px;overflow:hidden}
+.ghead{height:30px;padding:0 10px 0 14px;display:flex;align-items:flex-end;font-size:12px;color:var(--faint)}
+.gpad{height:4px}
+.prow{display:flex;align-items:center;height:34px;padding:0 10px;gap:8px;border-radius:8px;flex:none;cursor:pointer}
+.prow:hover{background:var(--hover)}
+.prow.sel,.prow.sel:hover{background:var(--selection)}
+.ptitle{font-size:13px;color:var(--ink);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pdetail{font-size:10px;color:var(--faint);max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.note{font-size:10px;color:var(--faint);margin-top:10px;line-height:1.3}
+
+</style>
+</head>
+<body>
+
+<p class="tag">命令面板 · 空查询（项目无最近会话时：项目节 + 命令节；首行选中，其余可悬停）</p>
+<div class="backdrop">
+  <div class="panel">
+    <div class="field"><svg width="15" height="15" viewBox="2.85 2.85 18.30 18.30" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" style="color:var(--faint)" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4.5-4.5"/></svg><span class="fieldinput">搜索会话、项目或命令</span></div>
+    <div class="sep"></div>
+    <div class="list">
+      <div class="ghead">项目</div><div class="gpad"></div>
+      <div class="prow sel"><span class="ptitle">CodeBay-GO</span><span class="pdetail">~/VibeCodeProjects/CodeBay-GO</span></div>
+      <div class="ghead">命令</div><div class="gpad"></div>
+      <div class="prow"><span class="ptitle">新建会话</span></div>
+      <div class="prow"><span class="ptitle">打开 Git 工作台</span></div>
+      <div class="prow"><span class="ptitle">切换外观</span></div>
+      <div class="prow"><span class="ptitle">打开设置</span></div>
+      <div class="prow"><span class="ptitle">格式化当前文件</span></div>
+      <div class="prow"><span class="ptitle">整理导入包</span></div>
+    </div>
+  </div>
+</div>
+<p class="note">遮罩 rgba(0,0,0,.26)；面板阴影 0 18px 48px rgba(0,0,0,.28)。有关键词时搜索行右侧出现 22px 清空按钮（chromeButton）。Esc 关闭，↑↓ 移动选中。</p>
+</body>
+</html>

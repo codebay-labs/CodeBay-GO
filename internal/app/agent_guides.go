@@ -304,7 +304,7 @@ func (a *App) settingsAgentActions(c *ui.Context, kind string, writeErr *string)
 
 // resetAgentSettings drops a built-in agent's overrides, leaving it as shipped.
 func (a *App) resetAgentSettings(c *ui.Context, kind string, writeErr *string) {
-	values := a.settingsValues
+	values := a.agentSettingsValues()
 	for _, field := range []string{"executablePath", "extraArguments", "sessionsDirectoryOverride"} {
 		values = map[string]any{"agents": settingsWithAgentField(values, kind, field, nil)}
 	}
@@ -325,7 +325,7 @@ func (a *App) chooseAgentDirectory(c *ui.Context, kind string, writeErr *string)
 		return
 	}
 	a.settingsWrite(c, map[string]any{
-		"agents": settingsWithAgentField(a.settingsValues, kind, "sessionsDirectoryOverride", paths[0]),
+		"agents": settingsWithAgentField(a.agentSettingsValues(), kind, "sessionsDirectoryOverride", paths[0]),
 	}, writeErr)
 }
 

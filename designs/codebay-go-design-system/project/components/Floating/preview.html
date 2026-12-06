@@ -1,0 +1,86 @@
+<!-- @dsCard group="面板" height=580 subtitle="悬浮窗：380×720 glass 展开卡（缩放 65%）与 60×36 胶囊的常规/等待/完成态" -->
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Floating</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:var(--font-sans);background:var(--canvas);color:var(--ink);line-height:1.35;padding:24px;font-size:13px}
+svg{display:block;flex:none}
+.tag{font-size:10px;color:var(--faint);line-height:1.3;margin:0 0 6px}
+.row{display:flex;align-items:center}
+.spacer{flex:1}
+html[data-theme="light"]{--glass:rgba(255,255,255,.88);--glass-line:rgba(255,255,255,.95);--glass-shadow:rgba(20,20,30,.22);--handle:#cfcfcf;--tint-fill:#eaeeff;--tint-ink:#2740b8;--pulse-bg:#fff3f3;--tint-line:#8b9ffe;--cap-hover:#f2f2f2}
+html[data-theme="dark"]{--glass:rgba(28,28,30,.86);--glass-line:rgba(255,255,255,.10);--glass-shadow:rgba(0,0,0,.55);--handle:#4a4a4c;--tint-fill:#272d4f;--tint-ink:#9daefe;--pulse-bg:#2a1e20;--tint-line:#3c4fb0;--cap-hover:#28282a}
+.wrap{display:flex;gap:32px;align-items:flex-start}
+.cardwrap{width:247px;height:468px;overflow:hidden;flex:none}
+.fcard{width:380px;height:720px;transform:scale(.65);transform-origin:top left;background:var(--glass);border-radius:30px;border:1px solid var(--glass-line);box-shadow:0 18px 40px var(--glass-shadow);display:flex;flex-direction:column}
+html[data-theme="dark"] .fcard{border:none}
+.dragbar{padding:8px 0 2px;display:flex;justify-content:center}
+.handle{width:36px;height:4px;border-radius:2px;background:var(--handle)}
+.fheader{display:flex;align-items:center;padding:0 10px 10px 16px;gap:8px}
+.projchip{display:inline-flex;align-items:center;height:28px;padding:0 12px 0 10px;gap:6px;border-radius:14px;background:var(--chip);cursor:pointer}
+.topbtn{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:15px;flex:none;cursor:pointer;color:var(--muted)}
+.topbtn:hover{background:var(--hover)}
+.topbtn.on,.topbtn.on:hover{background:var(--tint-fill);color:var(--tint-ink)}
+.transcript{flex:1;min-height:0;padding:0 12px 4px}
+.termground{height:100%;padding:6px 14px 8px;font-family:var(--font-mono);font-size:13px;line-height:1.2;overflow:hidden}
+html[data-theme="light"] .termground{background:#FDFDFE;color:#0A0A0A}
+html[data-theme="dark"] .termground{background:#0F0F11;color:#ECECEF}
+.fcomposer{padding:0 14px 6px}
+.field{display:flex;align-items:center;height:40px;border-radius:20px;background:var(--surface);border:1px solid var(--separator);padding:0 5px 0 16px;gap:8px}
+.fsend{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:15px;background:var(--chip);flex:none}
+.fstatus{display:flex;align-items:center;height:24px;padding:0 20px 4px;gap:8px}
+.caps{display:flex;flex-direction:column;gap:18px}
+.cap{display:inline-flex;align-items:center;justify-content:center;width:60px;height:36px;border-radius:18px;background:var(--glass);border:1px solid var(--glass-line);cursor:pointer}
+.cap.none:hover{background:var(--cap-hover)}
+.cap.pulse{border:1.5px solid var(--red);background:var(--pulse-bg)}
+.cap.tint{border:1.5px solid var(--tint-line)}
+.note{font-size:10px;color:var(--faint);line-height:1.4;max-width:260px}
+
+</style>
+</head>
+<body>
+
+<div class="wrap">
+<div>
+<p class="tag">展开卡 · 380×720（缩放 65% 展示；置顶开启，头部按钮可悬停）</p>
+<div class="cardwrap"><div class="fcard">
+  <div class="dragbar"><span class="handle"></span></div>
+  <div class="fheader">
+    <span class="projchip"><svg width="13" height="13" viewBox="1.85 2.35 20.30 20.30" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" style="color:var(--ink)" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span style="font-size:13px;font-weight:700">CodeBay-GO</span><svg width="12" height="12" viewBox="1.45 1.45 21.10 21.10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted)" aria-hidden="true"><circle cx="6" cy="5" r="2.4"/><circle cx="6" cy="19" r="2.4"/><circle cx="18" cy="7" r="2.4"/><path d="M6 7.4v9.2M18 9.4c0 4-3 5.6-6 5.6"/></svg><span style="font-size:12px;color:var(--muted)">main</span></span>
+    <span class="spacer"></span>
+    <span class="topbtn on"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="color:currentColor" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg></span>
+    <span class="topbtn"><span style="width:14px;height:1.6px;border-radius:1px;background:currentColor"></span></span>
+    <span class="topbtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" style="color:currentColor" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></span>
+  </div>
+  <div class="transcript"><div class="termground">
+    <div>修复登录重试</div>
+    <div class="t8">Read internal/login/login.go</div>
+    <div class="t2">✓ Edit login.go +12 −3</div>
+    <div>重试逻辑已修复：退避改为指数退避。</div>
+  </div></div>
+  <div class="fcomposer"><div class="field">
+    <span style="flex:1;font-size:13.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">给 DeepSeek 发消息…</span>
+    <span class="fsend"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted)" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span>
+  </div></div>
+  <div class="fstatus"><span style="font-size:10.5px;color:var(--muted);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">DeepSeek Chat · high</span><span style="font-size:10.5px;color:var(--red)">默认权限</span></div>
+</div></div>
+</div>
+<div class="caps">
+  <div><p class="tag">胶囊 · 常规（悬停试试）</p><span class="cap none"><svg style="flex:none" viewBox="0 -0.17 24 24" width="20" height="20"><title>DeepSeek</title><path d="M23.748 4.482c-.254-.124-.364.113-.512.234-.051.039-.094.09-.137.136-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548-.352-.156-.708-.311-.955-.65-.172-.241-.219-.51-.305-.774-.055-.16-.11-.323-.293-.35-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.84.027 1.436.633 2.58 1.838 3.393.137.093.172.187.129.323-.082.28-.18.552-.266.833-.055.179-.137.217-.329.14a5.526 5.526 0 01-1.736-1.18c-.857-.828-1.631-1.742-2.597-2.458a11.365 11.365 0 00-.689-.471c-.985-.957.13-1.743.388-1.836.27-.098.093-.432-.779-.428-.872.004-1.67.295-2.687.684a3.055 3.055 0 01-.465.137 9.597 9.597 0 00-2.883-.102c-1.885.21-3.39 1.102-4.497 2.623C.082 8.606-.231 10.684.152 12.85c.403 2.284 1.569 4.175 3.36 5.653 1.858 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.133-.284 4.994-1.86.47.234.962.327 1.78.397.63.059 1.236-.03 1.705-.128.735-.156.684-.837.419-.961-2.155-1.004-1.682-.595-2.113-.926 1.096-1.296 2.746-2.642 3.392-7.003.05-.347.007-.565 0-.845-.004-.17.035-.237.23-.256a4.173 4.173 0 001.545-.475c1.396-.763 1.96-2.015 2.093-3.517.02-.23-.004-.467-.247-.588zM11.581 18c-2.089-1.642-3.102-2.183-3.52-2.16-.392.024-.321.471-.235.763.09.288.207.486.371.739.114.167.192.416-.113.603-.673.416-1.842-.14-1.897-.167-1.361-.802-2.5-1.86-3.301-3.307-.774-1.393-1.224-2.887-1.298-4.482-.02-.386.093-.522.477-.592a4.696 4.696 0 011.529-.039c2.132.312 3.946 1.265 5.468 2.774.868.86 1.525 1.887 2.202 2.891.72 1.066 1.494 2.082 2.48 2.914.348.292.625.514.891.677-.802.09-2.14.11-3.054-.614zm1-6.44a.306.306 0 01.415-.287.302.302 0 01.2.288.306.306 0 01-.31.307.303.303 0 01-.304-.308zm3.11 1.596c-.2.081-.399.151-.59.16a1.245 1.245 0 01-.798-.254c-.274-.23-.47-.358-.552-.758a1.73 1.73 0 01.016-.588c.07-.327-.008-.537-.239-.727-.187-.156-.426-.199-.688-.199a.559.559 0 01-.254-.078c-.11-.054-.2-.19-.114-.358.028-.054.16-.186.192-.21.356-.202.767-.136 1.146.016.352.144.618.408 1.001.782.391.451.462.576.685.914.176.265.336.537.445.848.067.195-.019.354-.25.452z" fill="#4D6BFE"></path></svg></span></div>
+  <div><p class="tag">胶囊 · 等待确认 reminderPulse</p><span class="cap pulse"><svg style="flex:none" viewBox="0 -0.17 24 24" width="20" height="20"><title>DeepSeek</title><path d="M23.748 4.482c-.254-.124-.364.113-.512.234-.051.039-.094.09-.137.136-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548-.352-.156-.708-.311-.955-.65-.172-.241-.219-.51-.305-.774-.055-.16-.11-.323-.293-.35-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.84.027 1.436.633 2.58 1.838 3.393.137.093.172.187.129.323-.082.28-.18.552-.266.833-.055.179-.137.217-.329.14a5.526 5.526 0 01-1.736-1.18c-.857-.828-1.631-1.742-2.597-2.458a11.365 11.365 0 00-.689-.471c-.985-.957.13-1.743.388-1.836.27-.098.093-.432-.779-.428-.872.004-1.67.295-2.687.684a3.055 3.055 0 01-.465.137 9.597 9.597 0 00-2.883-.102c-1.885.21-3.39 1.102-4.497 2.623C.082 8.606-.231 10.684.152 12.85c.403 2.284 1.569 4.175 3.36 5.653 1.858 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.133-.284 4.994-1.86.47.234.962.327 1.78.397.63.059 1.236-.03 1.705-.128.735-.156.684-.837.419-.961-2.155-1.004-1.682-.595-2.113-.926 1.096-1.296 2.746-2.642 3.392-7.003.05-.347.007-.565 0-.845-.004-.17.035-.237.23-.256a4.173 4.173 0 001.545-.475c1.396-.763 1.96-2.015 2.093-3.517.02-.23-.004-.467-.247-.588zM11.581 18c-2.089-1.642-3.102-2.183-3.52-2.16-.392.024-.321.471-.235.763.09.288.207.486.371.739.114.167.192.416-.113.603-.673.416-1.842-.14-1.897-.167-1.361-.802-2.5-1.86-3.301-3.307-.774-1.393-1.224-2.887-1.298-4.482-.02-.386.093-.522.477-.592a4.696 4.696 0 011.529-.039c2.132.312 3.946 1.265 5.468 2.774.868.86 1.525 1.887 2.202 2.891.72 1.066 1.494 2.082 2.48 2.914.348.292.625.514.891.677-.802.09-2.14.11-3.054-.614zm1-6.44a.306.306 0 01.415-.287.302.302 0 01.2.288.306.306 0 01-.31.307.303.303 0 01-.304-.308zm3.11 1.596c-.2.081-.399.151-.59.16a1.245 1.245 0 01-.798-.254c-.274-.23-.47-.358-.552-.758a1.73 1.73 0 01.016-.588c.07-.327-.008-.537-.239-.727-.187-.156-.426-.199-.688-.199a.559.559 0 01-.254-.078c-.11-.054-.2-.19-.114-.358.028-.054.16-.186.192-.21.356-.202.767-.136 1.146.016.352.144.618.408 1.001.782.391.451.462.576.685.914.176.265.336.537.445.848.067.195-.019.354-.25.452z" fill="#4D6BFE"></path></svg></span></div>
+  <div><p class="tag">胶囊 · 完成一轮 reminderTint</p><span class="cap tint"><svg style="flex:none" viewBox="0 -0.17 24 24" width="20" height="20"><title>DeepSeek</title><path d="M23.748 4.482c-.254-.124-.364.113-.512.234-.051.039-.094.09-.137.136-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548-.352-.156-.708-.311-.955-.65-.172-.241-.219-.51-.305-.774-.055-.16-.11-.323-.293-.35-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.84.027 1.436.633 2.58 1.838 3.393.137.093.172.187.129.323-.082.28-.18.552-.266.833-.055.179-.137.217-.329.14a5.526 5.526 0 01-1.736-1.18c-.857-.828-1.631-1.742-2.597-2.458a11.365 11.365 0 00-.689-.471c-.985-.957.13-1.743.388-1.836.27-.098.093-.432-.779-.428-.872.004-1.67.295-2.687.684a3.055 3.055 0 01-.465.137 9.597 9.597 0 00-2.883-.102c-1.885.21-3.39 1.102-4.497 2.623C.082 8.606-.231 10.684.152 12.85c.403 2.284 1.569 4.175 3.36 5.653 1.858 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.133-.284 4.994-1.86.47.234.962.327 1.78.397.63.059 1.236-.03 1.705-.128.735-.156.684-.837.419-.961-2.155-1.004-1.682-.595-2.113-.926 1.096-1.296 2.746-2.642 3.392-7.003.05-.347.007-.565 0-.845-.004-.17.035-.237.23-.256a4.173 4.173 0 001.545-.475c1.396-.763 1.96-2.015 2.093-3.517.02-.23-.004-.467-.247-.588zM11.581 18c-2.089-1.642-3.102-2.183-3.52-2.16-.392.024-.321.471-.235.763.09.288.207.486.371.739.114.167.192.416-.113.603-.673.416-1.842-.14-1.897-.167-1.361-.802-2.5-1.86-3.301-3.307-.774-1.393-1.224-2.887-1.298-4.482-.02-.386.093-.522.477-.592a4.696 4.696 0 011.529-.039c2.132.312 3.946 1.265 5.468 2.774.868.86 1.525 1.887 2.202 2.891.72 1.066 1.494 2.082 2.48 2.914.348.292.625.514.891.677-.802.09-2.14.11-3.054-.614zm1-6.44a.306.306 0 01.415-.287.302.302 0 01.2.288.306.306 0 01-.31.307.303.303 0 01-.304-.308zm3.11 1.596c-.2.081-.399.151-.59.16a1.245 1.245 0 01-.798-.254c-.274-.23-.47-.358-.552-.758a1.73 1.73 0 01.016-.588c.07-.327-.008-.537-.239-.727-.187-.156-.426-.199-.688-.199a.559.559 0 01-.254-.078c-.11-.054-.2-.19-.114-.358.028-.054.16-.186.192-.21.356-.202.767-.136 1.146.016.352.144.618.408 1.001.782.391.451.462.576.685.914.176.265.336.537.445.848.067.195-.019.354-.25.452z" fill="#4D6BFE"></path></svg></span></div>
+  <p class="note">胶囊 60×36 r18，内容仅 AgentMark 20。glass：浅 rgba(255,255,255,.88) / 深 rgba(28,28,30,.86)；浅色卡有 1px 白 hairline，深色卡无边框。阴影为窗口材质近似（0 18px 40px）。无会话时胶囊文案「没有会话」。</p>
+</div>
+</div>
+<style>
+html[data-theme="light"] .t8{color:#8A8A94}
+html[data-theme="light"] .t2{color:#1E8449}
+html[data-theme="dark"] .t8{color:#515967}
+html[data-theme="dark"] .t2{color:#57D364}
+</style>
+</body>
+</html>

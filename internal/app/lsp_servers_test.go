@@ -39,21 +39,21 @@ func TestLSPServersFollowTheirProject(t *testing.T) {
 	}
 
 	file := filepath.Join(zhike, "cmd", "main.go")
-	if got := a.runningWorkspaceFor(spec, file); got == nil || got.root != zhike {
+	if got := a.runningWorkspaceFor(spec, file, ""); got == nil || got.root != zhike {
 		t.Fatalf("zhike file used %v, want its own server", got)
 	}
-	if got := a.runningWorkspaceFor(spec, filepath.Join(base, "main.go")); got == nil || got.root != base {
+	if got := a.runningWorkspaceFor(spec, filepath.Join(base, "main.go"), ""); got == nil || got.root != base {
 		t.Fatalf("base file used %v, want its own server", got)
 	}
 	// A file outside every project has no own server: the deepest root answers,
 	// always the same one.
 	outside := filepath.Join(t.TempDir(), "grep.go")
-	first := a.runningWorkspaceFor(spec, outside)
+	first := a.runningWorkspaceFor(spec, outside, "")
 	if first == nil {
 		t.Fatal("outside file got no server")
 	}
 	for i := 0; i < 20; i++ {
-		if got := a.runningWorkspaceFor(spec, outside); got != first {
+		if got := a.runningWorkspaceFor(spec, outside, ""); got != first {
 			t.Fatalf("outside file chose %q then %q", first.root, got.root)
 		}
 	}

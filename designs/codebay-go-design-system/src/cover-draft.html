@@ -1,0 +1,38 @@
+<!-- @dsCard height=288 -->
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>CodeBay-GO</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{height:288px;background:var(--canvas);font-family:var(--font-sans);color:var(--ink);overflow:hidden;position:relative}
+.dots{position:absolute;inset:0;background-image:radial-gradient(rgba(127,127,127,.18) 1px,transparent 1px);background-size:8px 8px}
+.slab{position:absolute;left:0;top:0;bottom:0;width:38%;background:#1a1a1a;display:grid;place-items:center;overflow:hidden}
+.slab .glyph{font-family:var(--font-home-mono);font-size:120px;font-weight:700;color:#fff;letter-spacing:-6px;transform:translateY(-6px)}
+.stack{position:absolute;left:calc(38% + 24px);right:24px;top:24px;bottom:24px;display:flex;flex-direction:column;gap:8px}
+.card{background:var(--surface);border:1px solid var(--card-edge);border-radius:var(--radius-14);padding:20px 24px;flex:1;display:flex;flex-direction:column;justify-content:center;gap:6px}
+.card h1{font-size:30px;font-weight:700;line-height:1.2;letter-spacing:-.4px}
+.card p{font-size:12px;color:var(--muted)}
+.row{display:flex;gap:8px;height:64px}
+.brand{background:var(--brand);border-radius:var(--radius-10);flex:2;display:flex;align-items:center;padding:0 16px;color:#fff;font-size:11px;font-weight:700}
+.chip{background:var(--chip);border-radius:var(--radius-8);flex:1;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:10.5px}
+.badge{background:var(--amber);border-radius:7.5px;min-width:44px;display:flex;align-items:center;justify-content:center;color:var(--on-ink);font-size:9px;font-weight:700;padding:0 8px}
+</style>
+</head>
+<body>
+<div class="dots"></div>
+<div class="slab"><span class="glyph">&lt;/&gt;</span></div>
+<div class="stack">
+  <div class="card">
+    <h1>CodeBay-GO</h1>
+    <p>AI 编程工作台 · 水墨纸面与克制 chrome · 1:1 提取自 Go 源码</p>
+  </div>
+  <div class="row">
+    <div class="brand">brand</div>
+    <div class="chip">surface</div>
+    <div class="badge">12</div>
+  </div>
+</div>
+</body>
+</html>

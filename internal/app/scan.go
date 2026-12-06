@@ -24,12 +24,13 @@ func (a *App) scanProject(project projects.Project) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
+			values := a.settingsValuesForHost(project.Remote)
 			params := agentsapi.ScanParams{
 				ProjectID:   project.ID,
 				ProjectPath: project.Path,
 				Worktrees:   a.scanWorktrees(project),
-				Agents:      a.scanAgentSettings(),
-				Custom:      a.scanDefinitions(),
+				Agents:      scanAgentSettings(values),
+				Custom:      scanDefinitions(values),
 			}
 			var out any
 			if err := b.transport.rpc(ctx, protocol.MethodAgentsScan, params, &out); err != nil {
@@ -48,8 +49,8 @@ func (a *App) scanProject(project projects.Project) {
 		ProjectID:   project.ID,
 		ProjectPath: project.Path,
 		Worktrees:   a.scanWorktrees(project),
-		Agents:      a.scanAgentSettings(),
-		Custom:      a.scanDefinitions(),
+		Agents:      scanAgentSettings(a.settingsValues),
+		Custom:      scanDefinitions(a.settingsValues),
 	}
 	service := agentsapi.New(a.index)
 	go func() {
@@ -89,9 +90,9 @@ func (a *App) scanWorktrees(project projects.Project) []string {
 	return out
 }
 
-// scanAgentSettings maps the settings tree onto the scan's per-agent overrides.
-func (a *App) scanAgentSettings() map[string]agentsapi.AgentSettings {
-	list, _ := a.settingsValues["agents"].([]any)
+// scanAgentSettings maps one settings tree onto the scan's per-agent overrides.
+func scanAgentSettings(values map[string]any) map[string]agentsapi.AgentSettings {
+	list, _ := values["agents"].([]any)
 	out := make(map[string]agentsapi.AgentSettings, len(list)/2)
 	for i := 0; i+1 < len(list); i += 2 {
 		kind, _ := list[i].(string)
@@ -99,7 +100,7 @@ func (a *App) scanAgentSettings() map[string]agentsapi.AgentSettings {
 			continue
 		}
 		entry, _ := list[i+1].(map[string]any)
-		enabled := a.agentEnabled(kind)
+		enabled := agentEnabledIn(values, kind)
 		settings := agentsapi.AgentSettings{Enabled: &enabled}
 		if path := settingsString(entry, "executablePath"); path != "" {
 			settings.ExecutablePath = &path

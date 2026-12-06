@@ -12,6 +12,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/agentadapters"
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/indexdb"
+	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
@@ -117,6 +118,55 @@ func (s *Service) Scan(ctx context.Context, raw json.RawMessage) (any, error) {
 		out.Errors = append(out.Errors, scanErr.Error())
 	}
 	return out, nil
+}
+
+// ResolveParams is the request body of agents.resolve: the same request a
+// local launch would run, resolved against this server's PATH and directories.
+type ResolveParams struct {
+	Request launch.Request  `json:"request"`
+	Prompt  string          `json:"prompt,omitempty"`
+	Session *launch.Session `json:"session,omitempty"`
+	ACP     bool            `json:"acp,omitempty"`
+}
+
+// Resolve answers agents.resolve. The daemon is the only place that can see the
+// server's executables and project directories, so both terminal launches and
+// ACP commands are assembled here, never on the client.
+func (s *Service) Resolve(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p ResolveParams
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "params are required")
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
+	}
+	if p.Request.Agent.Kind == "" {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "request.agent is required")
+	}
+	// This daemon is already the server: a remoteHost left in the settings
+	// would wrap the command in another ssh and run it on the wrong machine.
+	p.Request.Settings.RemoteHost = ""
+	p.Request.Settings.RemoteCwd = ""
+	if p.ACP {
+		argv, err := p.Request.Agent.ACPCommand(p.Request.Settings)
+		if err != nil {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "%v", err)
+		}
+		return map[string]any{"argv": argv}, nil
+	}
+	var (
+		spec launch.Spec
+		err  error
+	)
+	if p.Session != nil {
+		spec, err = launch.Resume(p.Request, *p.Session)
+	} else {
+		spec, err = launch.New(p.Request, p.Prompt)
+	}
+	if err != nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "%v", err)
+	}
+	return map[string]any{"spec": spec}, nil
 }
 
 // Kinds is the built-in order every client shows, for a picker that must not

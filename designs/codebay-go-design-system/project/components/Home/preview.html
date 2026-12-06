@@ -1,0 +1,99 @@
+<!-- @dsCard group="首页" height=680 subtitle="完整首页英雄区：水墨背景、56px mark、30px 标题、项目选择、半透明 composer 卡与继续上次" -->
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Home · 首页</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--canvas);color:var(--ink);font-family:var(--font-sans);line-height:1.35;padding:20px 24px;min-height:680px;display:flex;flex-direction:column;gap:10px}
+.lab{font-size:10px;color:var(--faint);line-height:1.3}
+.ic{display:inline-flex;flex:none}.ic svg{width:100%;height:100%;display:block}
+button{font-family:inherit;cursor:pointer}
+:root{--cb-ground:#fdfdfe;--cb-ground-rgb:253,253,254}
+html[data-theme="dark"]{--cb-ground:#0f0f11;--cb-ground-rgb:15,15,17}
+.card{position:relative;background:var(--cb-ground);border:1px solid var(--card-edge);border-radius:var(--radius-14);overflow:hidden}
+.ink{position:absolute;top:0;left:0;width:100%;aspect-ratio:2/1;overflow:hidden;pointer-events:none}
+.ink img{position:absolute;width:178.5714%;max-width:none;left:-39.2857%;top:-17.8571%}
+html[data-theme="dark"] .ink .light{display:none}
+html:not([data-theme="dark"]) .ink .dark{display:none}
+.feather{position:absolute;left:0;bottom:0;width:100%;height:22%;background:linear-gradient(to bottom,rgba(var(--cb-ground-rgb),0) 0%,rgba(var(--cb-ground-rgb),.0625) 25%,rgba(var(--cb-ground-rgb),.25) 50%,rgba(var(--cb-ground-rgb),.5625) 75%,rgba(var(--cb-ground-rgb),1) 100%)}
+.content{position:relative;padding:56px 32px 32px}
+.col{max-width:680px;margin:0 auto;display:flex;flex-direction:column;align-items:center}
+.mark{width:56px;height:56px;border-radius:var(--radius-16);background:var(--home-mark);color:var(--home-mark-glyph);font-family:var(--font-home-mono);font-size:16px;font-weight:700;display:grid;place-items:center;line-height:1}
+h1{margin-top:18px;font-size:30px;font-weight:700;letter-spacing:-0.4px;color:var(--home-text);line-height:1.35;text-align:center}
+.picker{margin-top:6px;display:inline-flex;align-items:center;gap:4px;padding:2px 6px;border-radius:var(--radius-6);background:transparent;border:none;font-size:16px;color:var(--home-muted)}
+.picker:hover{background:var(--home-hover)}
+.path{font-family:var(--font-home-mono);font-size:12px;color:var(--home-path);padding:2px 0}
+.composer{margin-top:28px;width:100%;display:flex;flex-direction:column;gap:8px;padding:14px 14px 12px 16px;border-radius:var(--radius-18);background:var(--home-card);border:1px solid var(--home-card-border);box-shadow:var(--home-card-shadow)}
+.wschip{align-self:flex-start;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:var(--radius-8);background:var(--home-chip);border:none;font-size:13px;color:var(--home-muted)}
+.wschip:hover{background:var(--home-hover)}
+.composer textarea{width:100%;min-height:72px;border:none;background:transparent;resize:none;outline:none;font-family:inherit;font-size:15px;line-height:1.6;color:var(--home-text)}
+.composer textarea::placeholder{color:var(--home-placeholder)}
+.brow{display:flex;align-items:center;gap:6px}
+.sq{width:28px;height:28px;border-radius:var(--radius-6);display:grid;place-items:center;background:transparent;border:none;color:var(--home-muted);flex:none}
+.sq:hover{background:var(--home-hover)}
+.agentchip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 8px;border-radius:var(--radius-8);background:transparent;border:none;font-size:13px;color:var(--home-muted)}
+.agentchip:hover{background:var(--home-hover)}
+.grow{flex:1}
+.wtchip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 8px;border-radius:var(--radius-8);background:transparent;border:none;font-size:13px;color:var(--home-muted)}
+.wtchip:hover{background:var(--home-hover)}
+.send{width:36px;height:36px;border-radius:18px;display:grid;place-items:center;border:none;background:var(--home-send-idle-fill);color:var(--home-send-idle-glyph);flex:none}
+.send.filled{background:var(--home-send-fill);color:var(--home-send-glyph)}
+.recent{margin-top:28px;width:100%}
+.recent .cap{font-size:12px;color:var(--home-muted);padding:0 2px}
+.rrow{display:flex;align-items:center;gap:10px;height:44px;padding:0 10px;border-radius:var(--radius-10);background:transparent;border:none;width:100%;text-align:left}
+.rrow:hover{background:var(--home-hover)}
+.rdot{width:8px;height:8px;border-radius:4px;background:var(--home-session-dot);flex:none}
+.rrow .t{font-size:14px;color:var(--home-text);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rrow .w{font-size:12px;color:var(--home-muted);flex:none}
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="ink">
+    <img class="light" src="/_blob/0ac0c525d7236ef99327b48b46b9085e" alt="">
+    <img class="dark" src="/_blob/3c73b81a8b52399db56b07b2162bf157" alt="">
+    <div class="feather"></div>
+  </div>
+  <div class="content">
+    <div class="col">
+      <div class="mark">&lt;/&gt;</div>
+      <h1>一张白纸，从哪儿下笔？</h1>
+      <button class="picker">CodeBay-GO<span class="ic" style="width:13px;height:13px;color:var(--home-muted);"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+</span></button>
+      <div class="path">~/VibeCodeProjects/CodeBay-GO</div>
+      <div class="composer">
+        <button class="wschip">主工作区<span class="ic" style="width:11px;height:11px;color:var(--home-muted);"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+</span></button>
+        <textarea id="ta" placeholder="描述任务，/ 调用命令，@ 引用文件"></textarea>
+        <div class="brow">
+          <button class="sq" aria-label="添加附件"><span class="ic" style="width:14px;height:14px;"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+</span></button>
+          <button class="agentchip"><span class="ic" style="width:14px;height:14px"><svg style="flex:none;line-height:1" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><title>Claude</title><path d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z" fill="#D97757" fill-rule="nonzero"></path></svg></span>Claude Code<span class="ic" style="width:11px;height:11px;color:var(--home-muted);"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+</span></button>
+          <button class="sq" aria-label="润色"><span class="ic" style="width:14px;height:14px;"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18 16l.9 2.1L21 19l-2.1.9L18 22l-.9-2.1L15 19l2.1-.9z"/></svg>
+</span></button>
+          <span class="grow"></span>
+          <button class="wtchip"><span class="ic" style="width:13px;height:13px;color:var(--home-muted);"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+</span>新建工作树</button>
+          <button class="send" id="send" aria-label="发送"><span class="ic" style="width:16px;height:16px;"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+</span></button>
+        </div>
+      </div>
+      <div class="recent">
+        <div class="cap">继续上次</div>
+        <button class="rrow"><span class="rdot"></span><span class="t">重构会话抽屉</span><span class="w">3 小时前</span></button>
+        <button class="rrow"><span class="rdot"></span><span class="t">核对水墨背景裁切</span><span class="w">12月1日</span></button>
+      </div>
+    </div>
+  </div>
+</div>
+<div class="lab">水墨：源图 2400×1200，裁切 side 22% / top 10% / bottom 34%（保留区仍 2:1），贴卡顶、宽=卡宽、高=宽/2；底部 22% 高度以 alpha=t² 渐隐到地面色（CSS 用 5 段渐变近似源码 24 步）；卡宽 ≥900 无 veil。输入文字后 send 变为实心态。</div>
+<script>
+document.getElementById("ta").addEventListener("input", function () {
+  document.getElementById("send").classList.toggle("filled", this.value.trim().length > 0);
+});
+</script>
+</body>
+</html>

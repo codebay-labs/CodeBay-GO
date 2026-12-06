@@ -94,7 +94,7 @@ func (a *App) installCustomAgent() {
 
 // removeCustomAgent drops a definition; the sessions on disk stay where they are.
 func (a *App) removeCustomAgent(id string) {
-	current, _ := a.settingsValues["customAgents"].([]any)
+	current, _ := a.agentSettingsValues()["customAgents"].([]any)
 	keep := make([]any, 0, len(current))
 	for _, item := range current {
 		if object, ok := item.(map[string]any); ok {
@@ -104,7 +104,7 @@ func (a *App) removeCustomAgent(id string) {
 		}
 		keep = append(keep, item)
 	}
-	if err := a.saveSetting([]string{"customAgents"}, keep); err != nil {
+	if err := a.saveAgentSetting([]string{"customAgents"}, keep); err != nil {
 		a.customInfo = t("移除失败：", "Could not remove: ") + err.Error()
 		return
 	}
@@ -787,7 +787,7 @@ func (a *App) settingsAddAgentPage(c *ui.Context, writeErr *string) {
 // settingsAgentInstallStatus lists the built-in agents and what this machine has.
 func (a *App) settingsAgentInstallStatus(c *ui.Context) {
 	p := a.palette
-	installs := settingsAgentInstalls(a.settingsValues)
+	installs := settingsAgentInstalls(a.agentSettingsValues())
 	a.settingsGroup(c, func() {
 		for _, kind := range launch.BuiltinKinds() {
 			agent, err := launch.Builtin(kind)

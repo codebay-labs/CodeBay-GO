@@ -1,0 +1,51 @@
+{
+  "v": 4,
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-12-04T06:11:23Z"
+  },
+  "lists": "css",
+  "title": "儿童安全小课堂",
+  "order": [
+    "cover",
+    "principles",
+    "home",
+    "kitchen-bath",
+    "traffic",
+    "water",
+    "strangers",
+    "online",
+    "emergency",
+    "pledge"
+  ],
+  "cover": "cover",
+  "sections": {
+    "s1": {
+      "description": "开场：安全三件事",
+      "start": "cover"
+    },
+    "s2": {
+      "description": "家里和路上的危险",
+      "start": "home"
+    },
+    "s3": {
+      "description": "陌生人与网络",
+      "start": "strangers"
+    },
+    "s4": {
+      "description": "求助与约定",
+      "start": "emergency"
+    }
+  },
+  "faces": {
+    "zcool-kuaile": {
+      "family": "ZCOOL KuaiLe",
+      "href": "https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&display=swap"
+    },
+    "noto-sans-sc": {
+      "family": "Noto Sans SC",
+      "href": "https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;900&display=swap"
+    }
+  },
+  "designSystems": []
+}

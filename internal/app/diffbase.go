@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui/editor"
-
 )
 
 // ensureDiffBase reads the file as HEAD has it and hands it to the editor, which

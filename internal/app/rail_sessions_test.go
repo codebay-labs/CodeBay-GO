@@ -156,3 +156,19 @@ func TestActivityRailModeButtons(t *testing.T) {
 		t.Fatal("a mode click left the drawer folded")
 	}
 }
+
+// TestSessionRecordGoneSkipsRemoteStat proves a remote transcript is not stat'ed
+// on this host: its file lives over the bridge, so a local miss is not a deletion.
+func TestSessionRecordGoneSkipsRemoteStat(t *testing.T) {
+	missing := agentsession.FileURLForPath(t.TempDir() + "/gone.jsonl")
+	s := agentsession.AgentSession{ID: "s", FileURL: &missing}
+	if !sessionRecordGone(projects.Project{ID: "p"}, s) {
+		t.Fatal("a local transcript that is gone must read as gone")
+	}
+	if sessionRecordGone(projects.Project{ID: "p", Remote: "cc"}, s) {
+		t.Fatal("a remote transcript must not be stat'ed on this host")
+	}
+	if !sessionRecordGone(projects.Project{ID: "p", Remote: "cc"}, agentsession.AgentSession{ID: "s"}) {
+		t.Fatal("a row without a transcript is gone wherever it lives")
+	}
+}

@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"math"
 	"path/filepath"
 
 	"github.com/egoist/mygo/ui"
@@ -143,7 +144,24 @@ func (a *App) switchProject(id string) {
 	if a.sessions[id] == nil && !a.loading[id] {
 		a.loadSessions(id)
 	}
+	a.scanOnce(id)
 	a.saveWorkspaces()
+}
+
+// scanOnce scans a project the first time it comes forward. The boot rescan can
+// miss a remote project (one failed bridge round trip and nothing retries), so
+// every selection path is also the recovery path.
+func (a *App) scanOnce(id string) {
+	if a.scanned == nil {
+		a.scanned = map[string]bool{}
+	}
+	if a.scanned[id] {
+		return
+	}
+	a.scanned[id] = true
+	if project, ok := a.project(id); ok {
+		a.scanProject(project)
+	}
 }
 
 // restoreWorkspace applies a project's saved workspace, creating the state on
@@ -612,9 +630,80 @@ func (a *App) gitTopBar(c *ui.Context) {
 	})
 }
 
+// remoteConnectionView is the whole body while a remote project has no
+// daemon: no rail, drawer, tabs or stale panels behind it.
+func (a *App) remoteConnectionView(c *ui.Context, host, root string) {
+	p := a.palette
+	connecting, failure := a.remoteConnection(host)
+	if failure == "" {
+		a.kickRemoteConnect(host)
+	}
+	ui.Column(c).Fill().Center().Gap(10).Padding(0, 24, 0, 24).Children(func() {
+		ui.Text(c, t("远程项目", "Remote project")).FontSize(11).TextColor(p.Faint)
+		ui.Text(c, host).FontSize(20).Bold().TextColor(p.Ink)
+		ui.Text(c, root).FontSize(11).TextColor(p.Muted).MaxWidth(620).MaxLines(1).Ellipsis("…")
+		if failure == "" || connecting {
+			ui.Text(c, fmt.Sprintf(t("正在连接 %s…", "Connecting to %s…"), host)).
+				FontSize(13).TextColor(p.Muted).Padding(0, 8, 0, 0)
+			ui.Text(c, t("首次连接会自动安装远程服务，可能需要一分钟。", "The first connect installs the remote service and can take a minute.")).
+				FontSize(11).TextColor(p.Faint).TextAlign(ui.Center).MaxWidth(520)
+		} else {
+			ui.Text(c, t("连接失败", "Connection failed")).FontSize(16).Bold().TextColor(p.Ink).Padding(0, 8, 0, 0)
+			ui.Text(c, t("远程内容已隐藏，请检查网络或 SSH 配置后重试。", "Remote content is hidden; check the network or SSH config, then retry.")).
+				FontSize(11).TextColor(p.Muted).TextAlign(ui.Center).MaxWidth(520)
+			ui.Text(c, failure).FontSize(10.5).TextColor(p.Faint).TextAlign(ui.Center).
+				MaxWidth(680).MaxLines(10)
+			ui.Row(c).Gap(8).Padding(0, 8, 0, 0).Children(func() {
+				if ui.Button(c, t("重试", "Retry")).FontSize(11).Clicked() {
+					a.retryRemoteConnect(host)
+				}
+			})
+		}
+		a.remoteLogPanel(c, host)
+	})
+}
+
+// remoteLogPanel shows the live bootstrap log the way VS Code's Remote SSH
+// output does: one line per step, the failure at the end, scrollable.
+func (a *App) remoteLogPanel(c *ui.Context, host string) {
+	p := a.palette
+	logText := remoteLogTail(host)
+	ui.Column(c).FillWidth().MaxWidth(760).Height(280).Padding(10, 12).Gap(6).
+		Radius(10).Background(p.Surface).Border(1, p.Separator).Clip().Children(func() {
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, t("连接日志", "Connection log")).FontSize(11).Bold().TextColor(p.Ink)
+			ui.Spacer(c)
+			if ui.Button(c, t("打开日志", "Open log")).FontSize(10).Clicked() {
+				_ = openRemoteLog()
+			}
+		})
+		if logText == "" {
+			ui.Text(c, t("等待连接日志…", "Waiting for the connection log…")).
+				FontSize(10.5).TextColor(p.Faint).Padding(2, 0)
+			return
+		}
+		if a.remoteLogHost != host {
+			a.remoteLogHost = host
+			a.remoteLogSeen = 0
+		}
+		if a.remoteLogSeen != len(logText) {
+			a.remoteLogSeen = len(logText)
+			a.remoteLogScroll.Y = math.MaxFloat32
+		}
+		ui.Scroll(c).Grow(1).MinHeight(0).TrackScroll(&a.remoteLogScroll).Children(func() {
+			ui.Text(c, logText).Font("SF Mono, Menlo, monospace").FontSize(10.5).
+				TextColor(p.Muted).Selectable().FillWidth()
+		})
+	})
+}
+
 // workspaceBody lays the activity rail, the drawer, the mode's middle column
 // and the dock out. The dock is offered by every mode; its faces follow it.
 func (a *App) workspaceBody(c *ui.Context) {
+	if project, ok := a.project(a.activeProject); ok && project.Remote != "" && a.remoteBackendFor(project.Remote) == nil {
+		a.remoteConnectionView(c, project.Remote, project.Path)
+		return
+	}
 	ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
 		a.activityRail(c)
 		if !a.railCollapsed {

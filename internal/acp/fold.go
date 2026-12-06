@@ -96,6 +96,10 @@ type Entry struct {
 	Attachments []string   `json:"attachments,omitempty"`
 	StartedMs   int64      `json:"startedMs,omitempty"`
 	EndedMs     int64      `json:"endedMs,omitempty"`
+	// Tokens and Cost are what the turn consumed, stamped by CloseTurn on its
+	// concluding agent message for the turn's footer.
+	Tokens uint64 `json:"tokens,omitempty"`
+	Cost   *Cost  `json:"cost,omitempty"`
 }
 
 // Change says what one update did to the timeline: Index names the entry, and
@@ -426,6 +430,30 @@ func (t *Timeline) closeThought() {
 	if last.Kind == EntryThought && last.EndedMs == 0 {
 		last.EndedMs = nowMs()
 	}
+}
+
+// CloseTurn stamps the turn's end on its last entry and what the turn consumed
+// on its concluding agent message, so the timeline can draw a turn footer. It
+// returns the entries to republish.
+func (t *Timeline) CloseTurn(tokens uint64, cost *Cost) []Change {
+	n := len(t.Entries)
+	if n == 0 {
+		return nil
+	}
+	t.Entries[n-1].EndedMs = nowMs()
+	changes := []Change{{Index: n - 1}}
+	for i := n - 1; i >= 0 && t.Entries[i].Kind != EntryUser; i-- {
+		if t.Entries[i].Kind == EntryAgent {
+			if tokens > 0 || cost != nil {
+				t.Entries[i].Tokens, t.Entries[i].Cost = tokens, cost
+			}
+			if i != n-1 {
+				changes = append(changes, Change{Index: i})
+			}
+			break
+		}
+	}
+	return changes
 }
 
 // PushUserMessage appends the user's message with its attachments and images.

@@ -18,9 +18,9 @@ import (
 // Project mirrors CodeBayCore.Project's JSON. Bookmark data stays opaque: it is
 // a macOS security-scoped bookmark the Go side must preserve, not interpret.
 type Project struct {
-	ID           string     `json:"id"`
-	Name         string     `json:"name"`
-	Path         string     `json:"path"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Path string `json:"path"`
 	// Remote is the SSH destination whose daemon owns this project's files,
 	// git, terminals and agents; empty means the local machine.
 	Remote       string     `json:"remote,omitempty"`

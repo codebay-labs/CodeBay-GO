@@ -44,4 +44,7 @@ type DescribeResult struct {
 	Methods []string `json:"methods"`
 	// Events are every event type a client may subscribe to.
 	Events []string `json:"events"`
+	// Build is the sha256 of the daemon's own binary, so a client can spot a
+	// running daemon older than the binary installed on disk.
+	Build string `json:"build,omitempty"`
 }

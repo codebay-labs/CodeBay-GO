@@ -1,15 +1,18 @@
 package app
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
+	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
@@ -41,14 +44,20 @@ func (a *App) acpEnabled(kind string) bool {
 	return a.acpModeGlobal()
 }
 
-// acpModeGlobal is the single Agents-page switch: one toggle for every agent.
-// Before it was introduced the choice lived per agent, so an absent top-level
-// key falls back to "any agent had ACP on" to keep that setup working.
-func (a *App) acpModeGlobal() bool {
-	if _, ok := a.settingsValues["acpMode"]; ok {
-		return settingsBool(a.settingsValues, false, "acpMode")
+// acpEnabledFor reports the ACP choice in one project's settings scope.
+func (a *App) acpEnabledFor(p projects.Project, kind string) bool {
+	if !launch.SupportsACP(launch.Kind(kind)) {
+		return false
 	}
-	list, _ := a.settingsValues["agents"].([]any)
+	return acpModeIn(a.settingsValuesForHost(p.Remote))
+}
+
+// acpModeIn reads the single Agents-page switch from a settings tree.
+func acpModeIn(values map[string]any) bool {
+	if _, ok := values["acpMode"]; ok {
+		return settingsBool(values, false, "acpMode")
+	}
+	list, _ := values["agents"].([]any)
 	for i := 0; i+1 < len(list); i += 2 {
 		if entry, ok := list[i+1].(map[string]any); ok && settingsBool(entry, false, "acpMode") {
 			return true
@@ -57,10 +66,18 @@ func (a *App) acpModeGlobal() bool {
 	return false
 }
 
+// acpModeGlobal is the single Agents-page switch: one toggle for every agent.
+// Before it was introduced the choice lived per agent, so an absent top-level
+// key falls back to "any agent had ACP on" to keep that setup working.
+func (a *App) acpModeGlobal() bool {
+	return acpModeIn(a.agentSettingsValues())
+}
+
 // startACPSession opens a tab and asks the daemon to run the agent as an ACP
 // server. prompt may be empty, for a session that starts at its composer.
 func (a *App) startACPSession(p projects.Project, kind launch.Kind, directory, prompt, resume string) {
 	var client *agentClient
+	var backend *remoteBackend
 	if p.Remote != "" {
 		b := a.remoteBackendFor(p.Remote)
 		if b == nil {
@@ -76,6 +93,7 @@ func (a *App) startACPSession(p projects.Project, kind launch.Kind, directory, p
 			return
 		}
 		client = b.agent
+		backend = b
 	} else {
 		client = a.agentRPC
 	}
@@ -83,34 +101,33 @@ func (a *App) startACPSession(p projects.Project, kind launch.Kind, directory, p
 		a.err = t("ACP 模式需要后台服务，当前没有连上。", "ACP mode needs the background service, which is not running.")
 		return
 	}
-	agent, err := a.launchAgent(string(kind))
+	agent, err := a.launchAgentFor(p.Remote, string(kind))
 	if err != nil {
 		a.err = err.Error()
 		return
 	}
-	if !a.agentEnabled(string(kind)) {
+	if !a.agentEnabledFor(p, string(kind)) {
 		a.err = agent.Name + t(" 没有启用，去设置里打开它。", " is not enabled; turn it on in Settings.")
 		return
 	}
-	settings := a.agentSettings(string(kind))
-	if p.Remote != "" {
-		// The daemon itself is on the server: the agent runs there natively,
-		// no ssh wrapper around its stdio.
-		settings.RemoteHost = ""
-		settings.RemoteCwd = ""
-	}
-	argv, err := agent.ACPCommand(settings)
-	if err != nil {
-		a.err = err.Error()
-		return
-	}
+	settings := a.agentSettingsFor(p, string(kind))
 	if directory == "" {
 		directory = p.Path
+	}
+	req := a.launchRequest(agent, p, directory)
+	// A remote ACP command is assembled by the server, on its own PATH.
+	var argv []string
+	if p.Remote == "" {
+		argv, err = agent.ACPCommand(settings)
+		if err != nil {
+			a.err = err.Error()
+			return
+		}
 	}
 	// The adapter opens the session in this cwd; for a remote agent it is a
 	// path on the server, not the local project directory.
 	adapterCwd := directory
-	if settings.RemoteHost != "" && settings.RemoteCwd != "" {
+	if p.Remote == "" && settings.RemoteHost != "" && settings.RemoteCwd != "" {
 		adapterCwd = settings.RemoteCwd
 	}
 	title := fallback(resume, prompt, agent.Name)
@@ -123,6 +140,17 @@ func (a *App) startACPSession(p projects.Project, kind launch.Kind, directory, p
 
 	id := tab.ID
 	go func() {
+		if p.Remote != "" {
+			resolved, err := a.resolveRemoteACP(backend, req)
+			if err != nil {
+				a.post(func() {
+					tab.agentStatus = acpservice.StatusFailed
+					tab.agentError = err.Error()
+				})
+				return
+			}
+			argv = resolved
+		}
 		var out map[string]any
 		err := client.callRPC(protocol.MethodAgentStart, map[string]any{
 			"id":         id,
@@ -259,26 +287,57 @@ func (a *App) agentAddFiles(tab *Tab, paths []string) {
 		if abs, err := filepath.Abs(path); err == nil {
 			path = abs
 		}
-		dup := false
-		for _, existing := range tab.agentAttachments {
-			if existing.Path == path {
-				dup = true
-				break
-			}
-		}
-		if dup {
-			continue
-		}
 		att := agentAttachment{Path: path, Name: filepath.Base(path)}
 		if mime, ok := imageMime(path); ok {
-			if data, err := os.ReadFile(path); err == nil && len(data) <= 8<<20 {
+			if project, ok := a.project(tab.ProjectID); ok && project.Remote != "" {
+				// The picture lives on the remote host: fetch its bytes over the
+				// daemon so it rides as an ACP image block, not a bare link.
+				a.fetchRemoteImage(tab, project, path, mime)
+				continue
+			}
+			if data, err := os.ReadFile(path); err == nil && len(data) <= files.MaxAttachmentBytes {
 				att.IsImage = true
 				att.MimeType = mime
 				att.Data = base64.StdEncoding.EncodeToString(data)
 			}
 		}
-		tab.agentAttachments = append(tab.agentAttachments, att)
+		a.agentAttach(tab, att)
 	}
+}
+
+// agentAttach appends one attachment unless the composer already carries that
+// path; pasted pictures have no path and always append.
+func (a *App) agentAttach(tab *Tab, att agentAttachment) {
+	if att.Path != "" {
+		for _, existing := range tab.agentAttachments {
+			if existing.Path == att.Path {
+				return
+			}
+		}
+	}
+	tab.agentAttachments = append(tab.agentAttachments, att)
+}
+
+// fetchRemoteImage reads a picture on its own host and posts it back as an
+// image attachment; any failure leaves it a file link the agent can still open.
+func (a *App) fetchRemoteImage(tab *Tab, project projects.Project, path, mime string) {
+	go func() {
+		att := agentAttachment{Path: path, Name: filepath.Base(path)}
+		if b, err := a.ensureRemoteBackend(project.Remote); err == nil {
+			var out struct {
+				Data string `json:"data"`
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			rel := strings.TrimPrefix(path, project.Path+"/")
+			if err := b.transport.rpc(ctx, protocol.MethodFilesRead, map[string]any{
+				"directory": project.Path, "path": rel, "base64": true,
+			}, &out); err == nil && out.Data != "" {
+				att.IsImage, att.MimeType, att.Data = true, mime, out.Data
+			}
+		}
+		a.post(func() { a.agentAttach(tab, att) })
+	}()
 }
 
 // agentAddImageBytes adds a pasted picture the clipboard carried.

@@ -9,11 +9,27 @@ import (
 
 	"github.com/egoist/mygo/plugins/terminal"
 
+	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
+
+// TestAgentSessionHoldsProcess checks which listed sessions may block an idle
+// daemon restart: corpses must not, or a failed tab freezes upgrades forever.
+func TestAgentSessionHoldsProcess(t *testing.T) {
+	for _, status := range []string{acpservice.StatusStarting, acpservice.StatusRunning, acpservice.StatusNeedsInput, acpservice.StatusReady} {
+		if !agentSessionHoldsProcess(status) {
+			t.Fatalf("%s must block a restart", status)
+		}
+	}
+	for _, status := range []string{acpservice.StatusFailed, acpservice.StatusClosed} {
+		if agentSessionHoldsProcess(status) {
+			t.Fatalf("%s must not block a restart", status)
+		}
+	}
+}
 
 // TestProbeRemoteServer drives the real bootstrap against the user's server:
 // tunnel, WebSocket, remote files and a remote terminal.
@@ -30,6 +46,27 @@ func TestProbeRemoteServer(t *testing.T) {
 	defer a.closeRemotes()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
+	values, err := b.cachedSettings()
+	if err != nil || values == nil {
+		t.Fatalf("remote settings: err=%v values=%v", err, values != nil)
+	}
+	t.Logf("remote settings keys: %d", len(values))
+	req := launch.Request{
+		Agent: launch.CustomAgent("custom:probe", "Probe", launch.Template{
+			Executable:   "sh",
+			NewArguments: []string{"-c", "echo {prompt}"},
+		}),
+		Project:   launch.Project{Name: "probe", Path: "/home/wujianhua"},
+		Directory: "/home/wujianhua",
+	}
+	spec, err := a.resolveRemoteLaunch(b, req, nil, "resolved-on-server")
+	if err != nil {
+		t.Fatalf("remote launch resolve: %v", err)
+	}
+	t.Logf("resolved argv: %q cwd: %s", spec.Argv, spec.Cwd)
+	if spec.Cwd != "/home/wujianhua" || !strings.HasPrefix(spec.Executable(), "/") {
+		t.Fatalf("remote launch did not resolve on the server: %#v", spec)
+	}
 	var tree files.Tree
 	if err := b.transport.rpc(ctx, protocol.MethodFilesList, map[string]any{"directory": "/home/wujianhua"}, &tree); err != nil {
 		t.Fatalf("remote files.list: %v", err)
@@ -59,6 +96,12 @@ func TestProbeRemoteServer(t *testing.T) {
 		t.Logf("remote repo %s branch %s changes %d", repos[0].Name, status.Branch, len(status.Changes))
 	}
 	a.restartRemoteIfIdle(host)
+	// The restart retires the backend that was just exercised; reconnect to
+	// prove the replacement daemon and tunnel come up on the same port.
+	b, err = a.ensureRemoteBackend(host)
+	if err != nil {
+		t.Fatalf("reconnect after restart: %v", err)
+	}
 	var scanOut any
 	if err := b.transport.rpc(ctx, protocol.MethodAgentsScan, map[string]any{"project_id": "probe", "project_path": "/home/wujianhua/xiaoduo"}, &scanOut); err != nil {
 		t.Fatalf("remote agents.scan: %v", err)

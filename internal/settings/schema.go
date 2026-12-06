@@ -65,15 +65,28 @@ var known = map[string]*field{
 	"notifications":                          {kind: kindObject, fields: notificationFields, def: groupDefaults(notificationFields)},
 	"ai":                                     {kind: kindObject, fields: aiFields, def: groupDefaults(aiFields)},
 	"completion":                             {kind: kindObject, fields: completionFields, def: groupDefaults(completionFields)},
-	"externalEditorCommand":                  {kind: kindString},
-	"agentSetupOffered":                      {kind: kindBool, def: false},
-	"sidePanelWidth":                         {kind: kindNumber, def: 300.0},
-	"sidePanelWidths":                        {kind: kindObject, elem: &field{kind: kindNumber}, def: map[string]any{}},
+	// Remote SSH: how long one bootstrap may take, and what ssh does with a
+	// host key it has never seen.
+	"remote":                {kind: kindObject, fields: remoteFields, def: groupDefaults(remoteFields)},
+	"externalEditorCommand": {kind: kindString},
+	"agentSetupOffered":     {kind: kindBool, def: false},
+	"sidePanelWidth":        {kind: kindNumber, def: 300.0},
+	"sidePanelWidths":       {kind: kindObject, elem: &field{kind: kindNumber}, def: map[string]any{}},
 	// The three markers carry no default: only the client knows whether its
 	// migration ran, so an absent marker stays absent and reaches the client.
 	"agentOptInMigrated":         {kind: kindBool},
 	"sidePanelWidthMigrated":     {kind: kindBool},
 	"terminalLineHeightMigrated": {kind: kindBool},
+}
+
+var remoteFields = map[string]*field{
+	// The budget for bringing the server's daemon up: the ssh handshake, the
+	// component install and the first daemon dial together.
+	"connectTimeoutSeconds": {kind: kindInteger, def: 60},
+	// accept-new trusts a host named here on first connect but refuses a
+	// changed key; yes trusts anything; ask hands the decision to ssh, which a
+	// windowed app has no terminal for.
+	"hostKeyPolicy": {kind: kindString, def: "accept-new"},
 }
 
 var terminalFields = map[string]*field{

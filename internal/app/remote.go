@@ -2,17 +2,18 @@ package app
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
+	"crypto/sha256"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/launch"
@@ -27,12 +28,72 @@ type remoteBackend struct {
 	host      string
 	transport *daemonTransport
 	agent     *agentClient
+	forward   *sshForward
+	wsPort    int
+
+	// settings is the server's own settings.json, the Agent scope for every
+	// project on this host.
+	settingsMu  sync.RWMutex
+	settings    map[string]any
+	settingsErr error
+}
+
+// remoteConnState is what the full-page connection view shows for a host that
+// has no backend yet: connecting, or the last bootstrap error.
+type remoteConnState struct {
+	connecting bool
+	err        string
 }
 
 func (a *App) remoteBackendFor(host string) *remoteBackend {
 	a.remotesMu.Lock()
 	defer a.remotesMu.Unlock()
 	return a.remotes[host]
+}
+
+// remoteConnection reports the bootstrap state for the full-page view.
+func (a *App) remoteConnection(host string) (bool, string) {
+	a.remotesMu.Lock()
+	defer a.remotesMu.Unlock()
+	if a.remotes[host] != nil {
+		return false, ""
+	}
+	if st := a.remoteStates[host]; st != nil {
+		return st.connecting, st.err
+	}
+	return false, ""
+}
+
+// kickRemoteConnect starts one bootstrap off the render thread.
+func (a *App) kickRemoteConnect(host string) {
+	a.remotesMu.Lock()
+	if a.remotes[host] != nil || a.remoteBoots[host] != nil {
+		a.remotesMu.Unlock()
+		return
+	}
+	st := a.remoteStates[host]
+	if st == nil {
+		st = &remoteConnState{}
+		a.remoteStates[host] = st
+	}
+	if st.connecting {
+		a.remotesMu.Unlock()
+		return
+	}
+	st.connecting = true
+	a.remotesMu.Unlock()
+	go func() { _, _ = a.ensureRemoteBackend(host) }()
+}
+
+// retryRemoteConnect clears the last failure and tries the host again.
+func (a *App) retryRemoteConnect(host string) {
+	a.remotesMu.Lock()
+	if st := a.remoteStates[host]; st != nil {
+		st.err = ""
+		st.connecting = false
+	}
+	a.remotesMu.Unlock()
+	a.kickRemoteConnect(host)
 }
 
 // ensureRemoteBackend starts the server daemon if needed, forwards its
@@ -49,29 +110,66 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 		<-boot.done
 		return boot.b, boot.err
 	}
-	boot := &remoteBoot{done: make(chan struct{})}
+	if a.remotes == nil {
+		a.remotes = map[string]*remoteBackend{}
+	}
 	if a.remoteBoots == nil {
 		a.remoteBoots = map[string]*remoteBoot{}
 	}
+	if a.remoteStates == nil {
+		a.remoteStates = map[string]*remoteConnState{}
+	}
+	boot := &remoteBoot{done: make(chan struct{})}
 	a.remoteBoots[host] = boot
+	st := a.remoteStates[host]
+	if st == nil {
+		st = &remoteConnState{}
+		a.remoteStates[host] = st
+	}
+	st.connecting = true
+	st.err = ""
 	a.remotesMu.Unlock()
+
 	// The ssh round trips run without the lock: a render asking for the
 	// backend mid-boot gets nil instead of freezing behind the handshake.
-	boot.b, boot.err = a.bootstrapRemote(host)
+	a.logRemote(host, "bootstrap start")
+	b, err := a.bootstrapRemote(host)
+	if err != nil {
+		tail := a.remoteDaemonLogTail(host)
+		if tail != "" {
+			a.logRemote(host, "bootstrap failed: %v\ndaemon.log tail:\n%s", err, tail)
+			err = fmt.Errorf("%w\n%s", err, truncateTail(tail, 900))
+		} else {
+			a.logRemote(host, "bootstrap failed: %v", err)
+		}
+	} else {
+		a.logRemote(host, "bootstrap ok")
+		a.loadRemoteSettings(host, b)
+	}
+
 	a.remotesMu.Lock()
 	delete(a.remoteBoots, host)
-	if boot.err == nil {
+	st.connecting = false
+	boot.b = b
+	boot.err = err
+	if err != nil {
+		st.err = err.Error()
+	} else {
+		st.err = ""
 		if a.remotes == nil {
 			a.remotes = map[string]*remoteBackend{}
 		}
-		a.remotes[host] = boot.b
+		a.remotes[host] = b
 	}
 	close(boot.done)
 	a.remotesMu.Unlock()
-	if boot.err == nil {
-		a.runs.UseRemoteDaemon(host, boot.b.transport)
+	if err == nil {
+		a.runs.UseRemoteDaemon(host, b.transport)
+		if a.retireStaleRemote(host, b) {
+			return a.ensureRemoteBackend(host)
+		}
 	}
-	return boot.b, boot.err
+	return b, err
 }
 
 // remoteBoot is one in-flight bootstrap; waiters read its result after done.
@@ -82,67 +180,198 @@ type remoteBoot struct {
 }
 
 func (a *App) bootstrapRemote(host string) (*remoteBackend, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	budget := a.remoteConnectTimeout()
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
-	if err := ensureSSHMaster(ctx, host); err != nil {
+	// sshArgs resolves the name itself; the backend keeps what the user typed
+	// so projects, hosts and the picker stay stable across a config edit.
+	target := host
+	step := time.Now()
+	if err := ensureSSHMaster(ctx, target, budget); err != nil {
 		return nil, err
 	}
-	out, err := sshOutput(ctx, host, `test -x "$HOME/.codebay/codebay-go" && echo OK`)
+	a.logRemote(host, "ssh master ready in %s", time.Since(step).Round(time.Millisecond))
+	installed := false
+	out, err := sshOutputRetry(ctx, target, `test -x "$HOME/.codebay/codebay-go" && echo OK`)
 	if err != nil || strings.TrimSpace(out) != "OK" {
-		if ierr := a.installRemoteDaemon(host); ierr != nil {
+		if ierr := a.installRemoteDaemon(target); ierr != nil {
 			return nil, ierr
 		}
+		installed = true
 	} else if local := remoteDaemonSHA(); local != "" {
 		// The bundle carries a newer daemon than the server runs: ship it and
 		// restart once idle, so a session is never killed mid-turn.
-		remote, _ := sshOutput(ctx, host, `sha256sum "$HOME/.codebay/codebay-go" 2>/dev/null | cut -d' ' -f1`)
+		remote, _ := sshOutputRetry(ctx, target, `sha256sum "$HOME/.codebay/codebay-go" 2>/dev/null | cut -d' ' -f1`)
 		if strings.TrimSpace(remote) != local {
-			if ierr := a.installRemoteDaemon(host); ierr != nil {
+			if ierr := a.installRemoteDaemon(target); ierr != nil {
 				return nil, ierr
 			}
-			a.post(func() { a.status = t("远程组件已更新，空闲时重启 daemon", "Remote component updated; daemon restarts when idle") })
-			a.restartRemoteIfIdle(host)
+			installed = true
+			a.post(func() {
+				a.status = t("远程组件已更新，空闲时重启 daemon", "Remote component updated; daemon restarts when idle")
+			})
 		}
 	}
+	// Shipping the daemon can take most of the connect budget; the steps that
+	// start and reach it deserve a full window of their own.
+	if installed {
+		cancel()
+		ctx, cancel = context.WithTimeout(context.Background(), budget)
+		defer cancel()
+	}
+
+	a.logRemote(host, "daemon check finished in %s (installed=%t)", time.Since(step).Round(time.Millisecond), installed)
+	step = time.Now()
+	// The main transport is an SSH port forward to the daemon's loopback
+	// WebSocket listener: unlike an exec channel, ssh forwards bytes without
+	// the bridge interpreting stdin as a script or piping stdout through a pty.
+	uid, uerr := remoteUserID(ctx, target)
+	if uerr != nil {
+		a.logRemote(host, "cannot read the server uid: %v; falling back to persistent stdio", uerr)
+		return a.remoteBackendOverStdio(host, 0)
+	}
+	wsPort := remoteWSPort(uid)
+	a.logRemote(host, "server uid %d, websocket port %d in %s", uid, wsPort, time.Since(step).Round(time.Millisecond))
+	step = time.Now()
+	if out, rerr := stopLegacyRemoteDaemon(ctx, target, wsPort); rerr != nil {
+		a.logRemote(host, "legacy daemon check: %v", rerr)
+	} else if restarted := strings.TrimPrefix(out, "RESTARTED:"); restarted != out {
+		a.logRemote(host, "stopped a daemon without the websocket listener:%s", restarted)
+	}
+	a.logRemote(host, "legacy daemon check finished in %s", time.Since(step).Round(time.Millisecond))
+	step = time.Now()
 	// An isolated XDG home keeps this daemon apart from one the user runs.
-	_, _ = sshOutput(ctx, host, remoteStartScript)
-	// Some SSH bridges forward exec channels but not ports: speak the daemon's
-	// frames over an exec stdio proxy instead of a forwarded socket.
-	probe, err := sshDaemonConn(host)
-	if err != nil {
-		return nil, err
+	if _, err := sshOutputRetry(ctx, target, remoteStartScript(wsPort)); err != nil {
+		a.logRemote(host, "start daemon: %v", err)
 	}
-	pc, err := newDaemonClient(ctx, probe)
-	if err != nil {
-		probe.Close()
-		return nil, fmt.Errorf("%s%v", t("SSH 通道连不上服务器的 daemon：", "the SSH channel cannot reach the server daemon: "), err)
+	a.logRemote(host, "daemon start finished in %s", time.Since(step).Round(time.Millisecond))
+	step = time.Now()
+	token, terr := remoteRPCToken(ctx, target)
+	if terr != nil {
+		a.logRemote(host, "websocket token unavailable: %v; falling back to persistent stdio", terr)
+		return a.remoteBackendOverStdio(host, wsPort)
 	}
-	pc.Close()
+	a.logRemote(host, "token read in %s", time.Since(step).Round(time.Millisecond))
+	step = time.Now()
+	fwd, ferr := startRemoteForward(ctx, target, wsPort, token)
+	if ferr == nil {
+		a.logRemote(host, "forward ready in %s", time.Since(step).Round(time.Millisecond))
+		b, berr := a.remoteBackendOverForward(ctx, host, fwd)
+		if berr == nil {
+			a.logRemote(host, "using websocket tunnel %s -> 127.0.0.1:%d", fwd.addr, wsPort)
+			return b, nil
+		}
+		_ = fwd.Close()
+		ferr = berr
+	}
+	a.logRemote(host, "websocket tunnel failed: %v; falling back to persistent stdio", ferr)
+	b, serr := a.remoteBackendOverStdio(host, wsPort)
+	if serr != nil {
+		return nil, fmt.Errorf("%s%v\n%s%v",
+			t("WebSocket 隧道不可用：", "the WebSocket tunnel failed: "), ferr,
+			t("stdio 通道也不可用：", "the persistent stdio channel also failed: "), serr)
+	}
+	return b, nil
+}
+
+// remoteBackendOverForward dials the daemon through the SSH port forward.
+func (a *App) remoteBackendOverForward(ctx context.Context, host string, fwd *sshForward) (*remoteBackend, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, remoteLongProbeTimeout)
+	probe, err := fwd.dial()
+	if err == nil {
+		pc, cerr := newDaemonClient(probeCtx, probe)
+		cancel()
+		if cerr == nil {
+			pc.Close()
+		} else {
+			probe.Close()
+			err = cerr
+		}
+	} else {
+		cancel()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s%v", t("SSH 隧道连不上服务器的 daemon：", "the SSH tunnel cannot reach the server daemon: "), err)
+	}
 	transport := newDaemonTransport(func(ctx context.Context) (*daemonClient, error) {
-		conn, err := sshDaemonConn(host)
+		conn, err := fwd.dial()
 		if err != nil {
 			return nil, err
 		}
 		return newDaemonClient(ctx, conn)
 	})
 	agent, err := dialAgentClientWith(func() (*ipc.Client, error) {
-		return ipc.NewClient(newExecConn(host, "call")), nil
+		conn, err := fwd.dial()
+		if err != nil {
+			return nil, err
+		}
+		return ipc.NewClient(conn), nil
 	}, func(ev protocol.Event) {
 		a.post(func() { a.applyAgentEvent(ev) })
 	})
 	if err != nil {
+		transport.closeAll()
 		return nil, err
 	}
-	return &remoteBackend{host: host, transport: transport, agent: agent}, nil
+	return &remoteBackend{host: host, transport: transport, agent: agent, forward: fwd, wsPort: fwd.wsPort}, nil
+}
+
+// remoteBackendOverStdio keeps the old persistent exec channel as a fallback
+// for bridges that forward exec but not ports.
+func (a *App) remoteBackendOverStdio(host string, wsPort int) (*remoteBackend, error) {
+	probe, err := newRemoteStdioConn(host)
+	if err != nil {
+		return nil, err
+	}
+	probeCtx, cancel := context.WithTimeout(context.Background(), remoteLongProbeTimeout)
+	pc, cerr := newDaemonClient(probeCtx, probe)
+	cancel()
+	if cerr != nil {
+		_ = probe.Close()
+		return nil, fmt.Errorf("%s%v", t("SSH 通道连不上服务器的 daemon：", "the SSH channel cannot reach the server daemon: "), connFailure(probe, cerr))
+	}
+	pc.Close()
+	transport := newDaemonTransport(func(ctx context.Context) (*daemonClient, error) {
+		conn, err := newRemoteStdioConn(host)
+		if err != nil {
+			return nil, err
+		}
+		return newDaemonClient(ctx, conn)
+	})
+	agent, err := dialAgentClientWith(func() (*ipc.Client, error) {
+		conn, err := newRemoteStdioConn(host)
+		if err != nil {
+			return nil, err
+		}
+		return ipc.NewClient(conn), nil
+	}, func(ev protocol.Event) {
+		a.post(func() { a.applyAgentEvent(ev) })
+	})
+	if err != nil {
+		transport.closeAll()
+		return nil, err
+	}
+	a.logRemote(host, "using persistent stdio channel")
+	return &remoteBackend{host: host, transport: transport, agent: agent, wsPort: wsPort}, nil
+}
+
+// connFailure adds a stdio channel's ssh stderr to the dial error.
+func connFailure(conn net.Conn, err error) error {
+	if c, ok := conn.(*stdioConn); ok {
+		if detail := c.Diagnose(); detail != "" {
+			return fmt.Errorf("%w: %s", err, detail)
+		}
+	}
+	return err
 }
 
 // remoteEnvPrefix isolates the remote daemon's state from any daemon the user
 // runs on the same machine.
 const remoteEnvPrefix = `XDG_DATA_HOME="$HOME/.codebay/data" XDG_RUNTIME_DIR="$HOME/.codebay/run" `
 
-// sshDaemonConn is one exec-channel connection to the remote daemon.
+// sshDaemonConn is one persistent exec-channel connection to the remote daemon.
 func sshDaemonConn(host string) (net.Conn, error) {
-	return newExecConn(host, "auto"), nil
+	return newRemoteStdioConn(host)
 }
 
 type sshAddr struct{}
@@ -156,17 +385,31 @@ func (a *App) closeRemotes() {
 	a.remotesMu.Lock()
 	defer a.remotesMu.Unlock()
 	for host, b := range a.remotes {
-		b.agent.Close()
-		b.transport.closeAll()
-		_ = exec.Command("ssh", "-o", "ControlPath="+sshControlPath(host), "-O", "exit", host).Run()
+		if b.agent != nil {
+			b.agent.Close()
+		}
+		if b.transport != nil {
+			b.transport.closeAll()
+		}
+		if b.forward != nil {
+			_ = b.forward.Close()
+		}
+		_ = exec.Command("ssh", "-o", "ControlPath="+sshControlPath(host), "-O", "exit", sshResolve(host)).Run()
 	}
 	a.remotes = map[string]*remoteBackend{}
+	a.remoteStates = map[string]*remoteConnState{}
 }
-
 
 // remoteStartScript starts the isolated daemon; a second start loses the lock
 // and exits, so calling it on every bootstrap is safe.
-const remoteStartScript = `mkdir -p "$HOME/.codebay"; XDG_DATA_HOME="$HOME/.codebay/data" XDG_RUNTIME_DIR="$HOME/.codebay/run" nohup "$HOME/.codebay/codebay-go" --daemon >>"$HOME/.codebay/daemon.log" 2>&1 & echo STARTED`
+func remoteStartScript(wsPort int) string {
+	cmd := fmt.Sprintf(`CODEBAY_WS_ADDR=127.0.0.1:%d XDG_DATA_HOME="$HOME/.codebay/data" XDG_RUNTIME_DIR="$HOME/.codebay/run" "$HOME/.codebay/codebay-go" --daemon >>"$HOME/.codebay/daemon.log" 2>&1`, wsPort)
+	// Some servers kill detached children when the exec session ends, so
+	// setsid+nohup dies with the bootstrap call that started it. A live tmux
+	// server hosts the daemon in its own session instead; without a server
+	// (starting one here would die the same way) fall back to setsid.
+	return fmt.Sprintf(`mkdir -p "$HOME/.codebay"; if tmux ls >/dev/null 2>&1; then tmux new-session -d -s codebay-daemon '%s' 2>/dev/null; else setsid nohup sh -c '%s' < /dev/null & fi; echo STARTED`, cmd, cmd)
+}
 
 // remoteDaemonSHA is the build stamp of the bundled daemon, for deciding
 // whether the server runs an older one.
@@ -189,7 +432,7 @@ func remoteDaemonSHA() string {
 // waits on disk for the next idle bootstrap.
 func (a *App) restartRemoteIfIdle(host string) {
 	b := a.remoteBackendFor(host)
-	if b == nil {
+	if b == nil || b.wsPort <= 0 {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -198,29 +441,105 @@ func (a *App) restartRemoteIfIdle(host string) {
 		return
 	}
 	var agents struct {
-		Sessions []json.RawMessage `json:"sessions"`
+		Sessions []struct {
+			Status string `json:"status"`
+		} `json:"sessions"`
 	}
-	if err := b.transport.rpc(ctx, protocol.MethodAgentList, map[string]any{}, &agents); err != nil || len(agents.Sessions) > 0 {
+	if err := b.transport.rpc(ctx, protocol.MethodAgentList, map[string]any{}, &agents); err != nil {
 		return
 	}
-	_ = b.transport.rpc(ctx, "daemon.shutdown", map[string]any{}, nil)
-	_, _ = sshOutput(ctx, host, remoteStartScript)
+	for _, sess := range agents.Sessions {
+		if agentSessionHoldsProcess(sess.Status) {
+			return
+		}
+	}
+	restartCtx, restartCancel := context.WithTimeout(context.Background(), a.remoteConnectTimeout())
+	defer restartCancel()
+	out, _ := sshOutputRetry(restartCtx, host, remoteDaemonStopScript())
+	if !strings.HasPrefix(out, "RESTARTED:") {
+		// Nothing was retired: keep the live backend instead of reconnecting
+		// into the same old daemon (which would loop the stale gate).
+		return
+	}
+	// Close only after the stop landed: a CURRENT answer must leave the
+	// registered backend usable, not a closed one every later ensure returns.
+	if b.agent != nil {
+		b.agent.Close()
+	}
+	b.transport.closeAll()
+	if b.forward != nil {
+		_ = b.forward.Close()
+	}
+	_, _ = sshOutputRetry(restartCtx, host, remoteStartScript(b.wsPort))
 	a.remotesMu.Lock()
 	delete(a.remotes, host)
+	if st := a.remoteStates[host]; st != nil {
+		st.connecting = false
+		st.err = ""
+	}
 	a.remotesMu.Unlock()
-	a.post(func() { a.status = t("远程 daemon 已重启到新版本", "Remote daemon restarted on the new version") })
+	a.post(func() {
+		a.status = t("远程 daemon 已重启到新版本", "Remote daemon restarted on the new version")
+	})
 }
 
-// remoteDaemonGZ locates the bundled linux daemon gzip: inside the app bundle
-// first, then the repo tree for dev runs and probes.
-func remoteDaemonGZ() string {
+// agentSessionHoldsProcess reports whether a listed agent session still runs a
+// child. A failed or closed one is a corpse: waiting for it would block daemon
+// upgrades forever, and the failure is often what the upgrade fixes.
+func agentSessionHoldsProcess(status string) bool {
+	return status != acpservice.StatusFailed && status != acpservice.StatusClosed
+}
+
+// remoteRequiredMethods are the daemon methods this window build calls on a
+// remote host. A running daemon missing one is an older binary that outlived
+// its replacement on disk: the on-disk checksum alone cannot see it.
+var remoteRequiredMethods = []string{protocol.MethodAgentStart, protocol.MethodAgentsResolve}
+
+// remoteDescribeStale reports whether a daemon must retire: its method list
+// lacks a method this build needs, or its own binary is older than the bundled
+// one — an upload replaces the file on disk but never the running process.
+func remoteDescribeStale(methods []string, build string) bool {
+	have := make(map[string]bool, len(methods))
+	for _, m := range methods {
+		have[m] = true
+	}
+	for _, m := range remoteRequiredMethods {
+		if !have[m] {
+			return true
+		}
+	}
+	if local := remoteDaemonSHA(); local != "" && build != local {
+		return true
+	}
+	return false
+}
+
+// retireStaleRemote retires a running daemon that cannot speak this build's
+// methods, once idle, and reports whether the caller must reconnect.
+func (a *App) retireStaleRemote(host string, b *remoteBackend) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var d protocol.DescribeResult
+	if err := b.transport.rpc(ctx, "describe", nil, &d); err != nil {
+		return false
+	}
+	if !remoteDescribeStale(d.Methods, d.Build) {
+		return false
+	}
+	a.restartRemoteIfIdle(host)
+	return a.remoteBackendFor(host) == nil
+}
+
+// remoteDaemonXZ locates the bundled linux daemon xz package: inside the app
+// bundle first, then the repo tree for dev runs and probes.
+func remoteDaemonXZ() string {
 	if exe, err := os.Executable(); err == nil {
-		p := filepath.Join(filepath.Dir(exe), "..", "Resources", "codebay-linux.gz")
+		p := filepath.Join(filepath.Dir(exe), "..", "Resources", "codebay-linux.xz")
 		if _, err := os.Stat(p); err == nil {
 			return p
 		}
 	}
-	for _, rel := range []string{"resources/codebay-linux.gz", "../../resources/codebay-linux.gz"} {
+	for _, rel := range []string{"resources/codebay-linux.xz", "../../resources/codebay-linux.xz"} {
 		if _, err := os.Stat(rel); err == nil {
 			return rel
 		}
@@ -229,40 +548,64 @@ func remoteDaemonGZ() string {
 }
 
 // installRemoteDaemon ships the bundled linux daemon to the server on first
-// connect. The transfer rides exec argv chunks: some SSH bridges corrupt scp
-// and bulk stdin, but carry short exec commands reliably.
+// connect. The binary goes as one scp file: the bridge keeps the channel open
+// after the transfer and returns a non-zero status, so the remote checksum, not
+// scp's exit code, decides whether the upload landed.
 func (a *App) installRemoteDaemon(host string) error {
-	gz := remoteDaemonGZ()
-	if gz == "" {
+	target := sshResolve(host)
+	pkg := remoteDaemonXZ()
+	if pkg == "" {
 		return fmt.Errorf("%s", t("安装包里缺少 linux 组件，请先 make build", "the bundle carries no linux component; run make build first"))
 	}
-	data, err := os.ReadFile(gz)
+	data, err := os.ReadFile(pkg)
 	if err != nil {
 		return err
 	}
+	sum := fmt.Sprintf("%x", sha256.Sum256(data))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	const chunk = 90000
-	const tmp = "/tmp/codebay-install.gz"
-	for i := 0; i < len(data); i += chunk {
-		end := i + chunk
-		if end > len(data) {
-			end = len(data)
+	const tmp = "/tmp/codebay-install.xz"
+
+	if remote, err := remoteFileSHA(ctx, target, tmp); err == nil && remote == sum {
+		a.logRemote(host, "remote component already uploaded")
+	} else {
+		a.post(func() {
+			a.status = fmt.Sprintf(t("上传远程组件 %d KB", "Uploading remote component %d KB"), len(data)/1024)
+		})
+		a.logRemote(host, "uploading remote component: %d bytes", len(data))
+		var lastErr error
+		for attempt := 0; attempt < 2; attempt++ {
+			uploadCtx, uploadCancel := context.WithTimeout(ctx, 5*time.Minute)
+			scpErr := scpRemoteFile(uploadCtx, target, pkg, tmp)
+			uploadCancel()
+			// A zero scp status is the strongest signal this bridge gives:
+			// its ssh child may stay open and the checksum command may stall.
+			// The xz -dc below still validates the whole payload byte for byte.
+			if scpErr == nil {
+				lastErr = nil
+				break
+			}
+			if remote, hashErr := remoteFileSHA(ctx, target, tmp); hashErr == nil && remote == sum {
+				lastErr = nil
+				break
+			}
+			lastErr = scpErr
+			a.logRemote(host, "remote component upload attempt %d failed: %v", attempt+1, lastErr)
+			time.Sleep(time.Second)
 		}
-		op := ">>"
-		if i == 0 {
-			op = ">"
+		if lastErr != nil {
+			return fmt.Errorf("%s%v", t("传输远程组件失败：", "shipping the remote component failed: "), lastErr)
 		}
-		script := "echo " + base64.StdEncoding.EncodeToString(data[i:end]) + " | base64 -d " + op + " " + tmp
-		if _, err := sshOutput(ctx, host, script); err != nil {
-			return fmt.Errorf("%s%v", t("传输远程组件失败：", "shipping the remote component failed: "), err)
-		}
-		pct := end * 100 / len(data)
-		a.post(func() { a.status = fmt.Sprintf(t("安装远程组件 %d%%", "Installing remote component %d%%"), pct) })
+		a.logRemote(host, "remote component uploaded in %d bytes", len(data))
 	}
+	a.post(func() { a.status = t("安装远程组件…", "Installing remote component...") })
 	// Write beside then rename: a running daemon holds its inode, and rename
-	// replaces the directory entry without touching the live process.
-	out, err := sshOutput(ctx, host, `mkdir -p "$HOME/.codebay"; gunzip -c /tmp/codebay-install.gz > "$HOME/.codebay/codebay-go.new" && chmod +x "$HOME/.codebay/codebay-go.new" && mv -f "$HOME/.codebay/codebay-go.new" "$HOME/.codebay/codebay-go" && rm -f /tmp/codebay-install.gz && echo INSTALLED`)
+	// replaces the directory entry without touching the live process. The
+	// bridge often keeps the ssh channel open after the command ends, so wait
+	// for its marker instead of for ssh to exit.
+	installCtx, installCancel := context.WithTimeout(ctx, 2*time.Minute)
+	out, err := sshOutputUntil(installCtx, target, `mkdir -p "$HOME/.codebay"; xz -dc /tmp/codebay-install.xz > "$HOME/.codebay/codebay-go.new" && chmod +x "$HOME/.codebay/codebay-go.new" && mv -f "$HOME/.codebay/codebay-go.new" "$HOME/.codebay/codebay-go" && rm -f /tmp/codebay-install.xz && echo INSTALLED`, "INSTALLED")
+	installCancel()
 	// Some servers wrap mv/rm with verbose wrappers: look for the marker line
 	// instead of comparing the whole output.
 	if err != nil || !strings.Contains(out, "INSTALLED") {
@@ -272,14 +615,80 @@ func (a *App) installRemoteDaemon(host string) error {
 	return nil
 }
 
+// remoteFileSHA returns the remote sha256 of path, or "" when it is absent.
+func remoteFileSHA(ctx context.Context, target, path string) (string, error) {
+	checkCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	script := fmt.Sprintf("if [ -f %s ]; then sha256sum %s | cut -d' ' -f1; else echo MISSING; fi; echo CODEBAY_SHA_DONE", path, path)
+	out, err := sshOutputUntil(checkCtx, target, script, "CODEBAY_SHA_DONE")
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if len(line) == 64 && strings.Trim(line, "0123456789abcdef") == "" {
+			return line, nil
+		}
+	}
+	return "", nil
+}
+
+// scpArgs copies one file to target. ControlPath=none gives the transfer its
+// own connection: a multiplexed scp hands the copy to the master and exits,
+// which looks like a failure while the file is still in flight.
+func scpArgs(target, local, remote string) []string {
+	host, port := launch.SplitSSHPort(target)
+	args := []string{
+		"-O", "-q",
+		"-o", "BatchMode=yes",
+		"-o", "StrictHostKeyChecking=" + sshHostKeyPolicy(),
+		"-o", "ConnectTimeout=" + sshConnectTimeoutSeconds(),
+		"-o", "ControlPath=none",
+	}
+	if port != "" {
+		args = append(args, "-P", port)
+	}
+	return append(args, local, host+":"+remote)
+}
+
+func scpRemoteFile(ctx context.Context, target, local, remote string) error {
+	// Stderr goes to a file, not a pipe: the bridge can orphan scp's ssh child,
+	// and a pipe held by that orphan would keep Run waiting after scp exited.
+	f, err := os.CreateTemp("", "cb-scp-err-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	cmd := exec.CommandContext(ctx, "scp", scpArgs(target, local, remote)...)
+	setProcessGroup(cmd)
+	cmd.Stderr = f
+	runErr := cmd.Run()
+	// A killed scp leaves its ssh child holding the bridge session open, and
+	// that one stuck session stalls every other channel through the bridge;
+	// kill the whole group so the next attempt starts on a healthy bridge.
+	killProcessGroup(cmd)
+	if runErr != nil {
+		if raw, _ := os.ReadFile(f.Name()); len(raw) > 0 {
+			return fmt.Errorf("scp: %w: %s", runErr, truncateTail(string(raw), 300))
+		}
+		return fmt.Errorf("scp: %w", runErr)
+	}
+	return nil
+}
+
 // sshArgs is the non-interactive ssh invocation for a destination that may
 // carry a :port suffix. All execs multiplex over one ControlMaster connection:
 // some bridges stall for tens of seconds per new connection, but carry a
 // established one reliably.
-func sshArgs(host string) []string {
+func sshArgs(dest string) []string {
+	// A ~/.ssh/config name becomes its HostName here, once, so every exec
+	// spells the address the same way the master did.
+	host := sshResolve(dest)
 	args := []string{
 		"-o", "BatchMode=yes",
-		"-o", "StrictHostKeyChecking=accept-new",
+		"-o", "StrictHostKeyChecking=" + sshHostKeyPolicy(),
+		"-o", "ConnectTimeout=" + sshConnectTimeoutSeconds(),
 		"-o", "ServerAliveInterval=30",
 		// Thin pipes: compress the whole channel in both directions — RPC
 		// answers, terminal streams and install chunks alike — instead of
@@ -288,7 +697,7 @@ func sshArgs(host string) []string {
 		// Client-only: the master is started separately with its stdio on
 		// /dev/null, so it can never hold a call's output pipe.
 		"-o", "ControlMaster=no",
-		"-o", "ControlPath=" + sshControlPath(host),
+		"-o", "ControlPath=" + sshControlPath(dest),
 	}
 	h, port := launch.SplitSSHPort(host)
 	if port != "" {
@@ -296,6 +705,47 @@ func sshArgs(host string) []string {
 	}
 	return append(args, h)
 }
+
+// remoteConnectTimeout is how long one bootstrap gets before it gives up: the
+// settings' remote.connectTimeoutSeconds, floored so a bridge's slow first
+// connection is not cut off mid-handshake.
+func (a *App) remoteConnectTimeout() time.Duration {
+	seconds := settingsInt(a.settingsValues, defaultRemoteConnectSeconds, "remote", "connectTimeoutSeconds")
+	return time.Duration(settingsClamp(float64(seconds), remoteConnectMin, remoteConnectMax)) * time.Second
+}
+
+const (
+	defaultRemoteConnectSeconds = 60
+	remoteConnectMin            = 5
+	remoteConnectMax            = 600
+	// The handshake probe is short: a bridge that cannot carry the channel
+	// answers nothing, so waiting the full connect budget only delays the
+	// fallback that works.
+	remoteLongProbeTimeout = 4 * time.Second
+)
+
+// sshConnectTimeoutSeconds is the same budget for ssh's own TCP handshake.
+func sshConnectTimeoutSeconds() string {
+	return strconv.Itoa(defaultRemoteConnectSeconds)
+}
+
+// sshHostKeyPolicy is what ssh does with an unknown or changed host key.
+// accept-new trusts a host the user just named but still refuses a changed
+// key; yes never asks; ask leaves the whole decision to ssh and its
+// /dev/tty, which a windowed app does not have — so it degrades to accept-new.
+func sshHostKeyPolicy() string {
+	switch settingsString(currentRemoteSettings, "hostKeyPolicy") {
+	case "yes":
+		return "yes"
+	case "ask":
+		return "ask"
+	}
+	return "accept-new"
+}
+
+// currentRemoteSettings is the live settings document the ssh argv builders
+// read; the builders run deep inside goroutines without an App in reach.
+var currentRemoteSettings map[string]any
 
 // sshControlPath is a short local socket name for the master connection.
 func sshControlPath(host string) string {
@@ -308,17 +758,45 @@ func sshControlPath(host string) string {
 	return filepath.Join(os.TempDir(), "cb-ssh-"+safe)
 }
 
+// sshMasterMu serialises master setup: two windows opening at once must not
+// race to bind the same control socket.
+var sshMasterMu sync.Mutex
+
+// sshMasterAlive probes an existing master without waiting on a dead one.
+func sshMasterAlive(ctx context.Context, path, host string) bool {
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	check := exec.CommandContext(probeCtx, "ssh", "-o", "ControlPath="+path, "-O", "check", host)
+	check.Stdout, check.Stderr = nil, nil
+	return check.Run() == nil
+}
+
 // ensureSSHMaster brings up the multiplexing master once; every later exec
-// rides it instead of paying the bridge's per-connection setup.
-func ensureSSHMaster(ctx context.Context, host string) error {
+// rides it instead of paying the bridge's per-connection setup. The master's
+// stderr goes to a file so a refused or changed host key reaches the banner
+// instead of vanishing into /dev/null.
+func ensureSSHMaster(ctx context.Context, host string, budget time.Duration) error {
+	sshMasterMu.Lock()
+	defer sshMasterMu.Unlock()
+
 	path := sshControlPath(host)
-	h, port := launch.SplitSSHPort(host)
+	h, port := launch.SplitSSHPort(sshResolve(host))
+	// ssh -N -f does not replace an existing socket: it prints "disabling
+	// multiplexing" and leaves an extra, unused master behind. Reuse the live
+	// one, and clear a stale socket before starting a fresh master.
+	if sshMasterAlive(ctx, path, h) {
+		return nil
+	}
+	_ = os.Remove(path)
 	args := []string{
 		"-o", "BatchMode=yes",
-		"-o", "StrictHostKeyChecking=accept-new",
+		"-o", "StrictHostKeyChecking=" + sshHostKeyPolicy(),
+		"-o", "ConnectTimeout=" + sshConnectTimeoutSeconds(),
 		"-o", "ControlMaster=yes",
 		"-o", "ControlPath=" + path,
 		"-o", "ControlPersist=600",
+		"-o", "ServerAliveInterval=15",
+		"-o", "ServerAliveCountMax=3",
 		"-N", "-f",
 	}
 	if port != "" {
@@ -331,26 +809,95 @@ func ensureSSHMaster(ctx context.Context, host string) error {
 		return err
 	}
 	defer devnull.Close()
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = devnull, devnull, devnull
-	if err := cmd.Start(); err != nil {
-		return err
-	}
+	diag, diagPath := sshDiagnostics()
+	defer diag.Close()
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = devnull, devnull, diag
+	_ = cmd.Start()
 	_ = cmd.Wait()
-	deadline := time.Now().Add(25 * time.Second)
+	wait := budget
+	if wait <= 0 {
+		wait = 25 * time.Second
+	}
+	deadline := time.Now().Add(wait)
 	for {
-		check := exec.CommandContext(ctx, "ssh", "-o", "ControlPath="+path, "-O", "check", h)
-		check.Stdout, check.Stderr = nil, nil
-		if err := check.Run(); err == nil {
+		if sshMasterAlive(ctx, path, h) {
 			return nil
 		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("%s", t("SSH 主连接建立失败", "the SSH master connection did not come up"))
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return fmt.Errorf("%s%s", t("SSH 主连接建立失败", "the SSH master connection did not come up"), sshDiagnosticsHint(diagPath))
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
 }
 
+// sshDiagnostics opens the file ssh's own words go to, so a failed master can
+// quote them: a changed host key says so there and nowhere else.
+func sshDiagnostics() (*os.File, string) {
+	f, err := os.CreateTemp("", "cb-ssh-diag-")
+	if err != nil {
+		devnull, _ := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+		return devnull, ""
+	}
+	return f, f.Name()
+}
+
+// sshDiagnosticsHint is the tail of what ssh said, for a failure banner.
+func sshDiagnosticsHint(path string) string {
+	if path == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(path)
+	_ = os.Remove(path)
+	if err != nil {
+		return ""
+	}
+	text := strings.TrimSpace(string(raw))
+	if text == "" {
+		return ""
+	}
+	if i := strings.IndexByte(text, '\n'); i >= 0 {
+		text = text[:i]
+	}
+	return "：" + text
+}
+
+// sshOutputRetry bounds each exec attempt. Some bridges accept a command and
+// then never close the channel; a single shared deadline would let one stalled
+// command consume the whole bootstrap budget.
+func sshOutputRetry(ctx context.Context, host, script string) (string, error) {
+	var out string
+	var err error
+	for attempt := 0; attempt < 4; attempt++ {
+		attemptCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		out, err = sshOutput(attemptCtx, host, script)
+		cancel()
+		if err == nil {
+			return out, nil
+		}
+		if ctx.Err() != nil {
+			return out, err
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	return out, err
+}
+
+// sshDoneMarker ends every exec script: the bridge delivers output but often
+// never closes the channel, so completion must not wait for ssh to exit.
+const sshDoneMarker = "CODEBAY_SSH_DONE"
+
 func sshOutput(ctx context.Context, host, script string) (string, error) {
+	out, err := sshOutputUntil(ctx, host, script+"\necho "+sshDoneMarker, sshDoneMarker)
+	if i := strings.Index(out, sshDoneMarker); i >= 0 {
+		out = out[:i]
+	}
+	return out, err
+}
+
+// sshOutputUntil returns as soon as marker appears in the command's stdout.
+// Some SSH bridges keep the channel open after the remote shell has finished,
+// so waiting for ssh to exit stalls every chunk of a large upload.
+func sshOutputUntil(ctx context.Context, host, script, marker string) (string, error) {
 	f, err := os.CreateTemp("", "cb-ssh-out-")
 	if err != nil {
 		return "", err
@@ -359,14 +906,48 @@ func sshOutput(ctx context.Context, host, script string) (string, error) {
 	defer f.Close()
 	cmd := exec.CommandContext(ctx, "ssh", append(sshArgs(host), script)...)
 	cmd.Stdout = f
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Start(); err != nil {
 		return "", err
 	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return "", err
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	read := func() (string, bool) {
+		raw, readErr := os.ReadFile(f.Name())
+		if readErr != nil {
+			return "", false
+		}
+		out := string(raw)
+		return out, strings.Contains(out, marker)
 	}
-	out, err := io.ReadAll(f)
-	return string(out), err
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case waitErr := <-done:
+			out, found := read()
+			if found {
+				return out, nil
+			}
+			if waitErr != nil {
+				return out, waitErr
+			}
+			return out, fmt.Errorf("ssh: marker %q missing", marker)
+		case <-ticker.C:
+			if out, found := read(); found {
+				_ = cmd.Process.Kill()
+				<-done
+				return out, nil
+			}
+		case <-ctx.Done():
+			_ = cmd.Process.Kill()
+			<-done
+			out, found := read()
+			if found {
+				return out, nil
+			}
+			return out, ctx.Err()
+		}
+	}
 }
 
 // fileService is the project browser's surface: the local implementation reads

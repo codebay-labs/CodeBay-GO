@@ -247,7 +247,9 @@ func TestLivePermissionModes(t *testing.T) {
 // TestLiveDSHModes dumps everything DSH advertises (modes + all config) at
 // session start and during a turn, to see how its presets are exposed.
 func TestLiveDSHModes(t *testing.T) {
-	if os.Getenv("CODEBAY_ACP_LIVE") != "dsh" { t.Skip("set CODEBAY_ACP_LIVE=dsh") }
+	if os.Getenv("CODEBAY_ACP_LIVE") != "dsh" {
+		t.Skip("set CODEBAY_ACP_LIVE=dsh")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	client, err := Start(ctx, Config{Argv: []string{"dsh", "--profile", "acp"}, Dir: os.TempDir(),
@@ -258,19 +260,30 @@ func TestLiveDSHModes(t *testing.T) {
 			case "config_option_update":
 				for _, o := range ParseConfigOptions(u.ConfigOptions) {
 					t.Logf("CONFIG UPDATE id=%s cat=%s cur=%s opts=%d", o.ID, o.Category, o.CurrentValue, len(o.Options))
-					for _, v := range o.Options { t.Logf("    %s = %s", v.Value, v.Name) }
+					for _, v := range o.Options {
+						t.Logf("    %s = %s", v.Value, v.Name)
+					}
 				}
 			}
 		},
 		OnPermission: func(PermissionRequest) (string, bool) { return "", false }})
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer client.Close()
-	if _, err := client.Initialize(ctx, "t"); err != nil { t.Fatal(err) }
+	if _, err := client.Initialize(ctx, "t"); err != nil {
+		t.Fatal(err)
+	}
 	info, err := client.NewSession(ctx, os.TempDir(), nil)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Logf("AT START modes=%d current=%q", len(info.Modes), info.CurrentMode)
-	for _, m := range info.Modes { t.Logf("  mode %s = %s", m.ID, m.Name) }
-	for _, o := range info.Config { t.Logf("  config id=%s cat=%s opts=%d", o.ID, o.Category, len(o.Options)) }
+	for _, m := range info.Modes {
+		t.Logf("  mode %s = %s", m.ID, m.Name)
+	}
+	for _, o := range info.Config {
+		t.Logf("  config id=%s cat=%s opts=%d", o.ID, o.Category, len(o.Options))
+	}
 	_, _ = client.Prompt(ctx, info.SessionID, []ContentBlock{{Type: "text", Text: "reply ok"}})
 }
-

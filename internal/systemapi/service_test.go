@@ -30,6 +30,9 @@ func TestDescribeListsMethodsAndEvents(t *testing.T) {
 	if len(result.Events) != 11 {
 		t.Fatalf("events %v", result.Events)
 	}
+	if len(result.Build) != 64 {
+		t.Fatalf("build stamp = %q, want the sha256 of this binary", result.Build)
+	}
 }
 
 func TestSubscribeDefaultsToEveryEvent(t *testing.T) {

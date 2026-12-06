@@ -206,12 +206,25 @@ func (a *App) settingsLoadOnce() {
 // Patch keeps unknown keys and refuses the migration markers, which stay the
 // client migration's business, never a form's.
 func (a *App) settingsWrite(c *ui.Context, patch map[string]any, writeErr *string) {
+	// The Agents page edits the scope that runs the agent: the server's own
+	// settings for a remote project, the local file otherwise.
+	if host := a.activeRemoteHost(); host != "" && settingsPages[a.settingsPage].key == "agents" {
+		if _, err := a.patchRemoteSettings(host, patch); err != nil {
+			*writeErr = t("保存到远端失败：", "Remote save failed: ") + err.Error()
+			return
+		}
+		*writeErr = ""
+		c.Invalidate()
+		a.invalidateMainWindow()
+		return
+	}
 	doc, err := a.settingsStore.Patch(patch)
 	if err != nil {
 		*writeErr = t("保存失败：", "Save failed: ") + err.Error()
 		return
 	}
 	a.settingsValues = doc.Values
+	currentRemoteSettings = doc.Values
 	// The language servers are part of these values: a page that edits the
 	// list has to reach the resolver and the open files before the next frame.
 	// A running server holds the executable, arguments and environment it was

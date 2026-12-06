@@ -1,0 +1,74 @@
+<!-- @dsCard group="面板" height=460 subtitle="辅助面板 Dock：304px，faceTabs、项目行、工作区列表与新建工作树，选中/悬停态" -->
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dock</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:var(--font-sans);background:var(--canvas);color:var(--ink);line-height:1.35;padding:24px;font-size:13px}
+svg{display:block;flex:none}
+.tag{font-size:10px;color:var(--faint);line-height:1.3;margin:0 0 6px}
+.row{display:flex;align-items:center}
+.spacer{flex:1}
+.wrap{display:flex;gap:28px;align-items:flex-start}
+.dock{width:304px;flex:none;background:var(--surface);border:1px solid var(--hairline);border-radius:10px;padding:0 10px 10px;display:flex;flex-direction:column;gap:8px}
+.dockhead{display:flex;align-items:center;height:40px;gap:6px}
+.facetabs{display:flex;align-items:center;gap:2px}
+.facetab{display:inline-flex;align-items:center;gap:4px;height:24px;padding:2px 7px;border-radius:6px;background:var(--surface);border:1px solid var(--separator);cursor:pointer}
+.facetab:hover{background:var(--chip-hover)}
+.facetab.on,.facetab.on:hover{background:var(--chip)}
+.iconbtn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:8px;cursor:pointer}
+.iconbtn:hover{background:var(--hover)}
+.projrow{display:flex;align-items:center;height:32px;gap:6px}
+.wslabel{font-size:10px;letter-spacing:.4px;color:var(--faint);padding:8px 6px 4px}
+.wtlist{display:flex;flex-direction:column;gap:1px}
+.wtrow{display:flex;align-items:center;height:32px;padding:0 6px;gap:6px;border-radius:8px;cursor:pointer}
+.wtrow:hover{background:var(--hover)}
+.wtrow.sel,.wtrow.sel:hover{background:var(--selected-row)}
+.addbtn{display:flex;align-items:center;height:24px;padding:0 12px 0 10px;gap:5px;border-radius:6px;background:var(--surface);border:1px solid var(--separator);cursor:pointer}
+.addbtn:hover{background:var(--hover)}
+.foot{display:flex;align-items:center;height:28px}
+.specs{display:flex;flex-direction:column;gap:16px}
+.spec{display:flex;flex-direction:column;gap:6px}
+.spec .row{gap:10px}
+
+</style>
+</head>
+<body>
+
+<div class="wrap">
+<div>
+<p class="tag">辅助面板 · 工作树 face（主工作区选中；其余行可悬停）</p>
+<div class="dock">
+  <div class="dockhead">
+    <span style="font-size:10px;font-weight:700;color:var(--faint)">辅助面板</span>
+    <span class="facetabs"><span class="facetab on"><svg width="12" height="12" viewBox="1.65 1.85 20.70 20.70" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" style="color:var(--ink)" aria-hidden="true"><path d="M12 3l9 4.6-9 4.6-9-4.6z"/><path d="M3 12.4l9 4.6 9-4.6"/><path d="M3 16.8l9 4.6 9-4.6"/></svg><span style="font-size:11px;color:var(--ink)">工作树</span></span><span class="facetab"><svg width="12" height="12" viewBox="2.85 3.35 18.30 18.30" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted)" aria-hidden="true"><path d="M4 7l4.5 5L4 17"/><path d="M12 18h8"/></svg><span style="font-size:11px;color:var(--muted)">终端</span></span><span class="facetab"><svg width="12" height="12" viewBox="1.45 1.45 21.10 21.10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted)" aria-hidden="true"><circle cx="6" cy="5" r="2.4"/><circle cx="6" cy="19" r="2.4"/><circle cx="18" cy="7" r="2.4"/><path d="M6 7.4v9.2M18 9.4c0 4-3 5.6-6 5.6"/></svg><span style="font-size:11px;color:var(--muted)">Git</span></span></span>
+    <span class="spacer"></span><span class="iconbtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" style="color:var(--muted)" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></span>
+  </div>
+  <div class="projrow"><span style="font-size:13px;color:var(--muted);flex:1">CodeBay-GO</span><span class="iconbtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" style="color:var(--muted)" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></span></div>
+  <div class="wslabel">工作区</div>
+  <div class="wtlist">
+    <div class="wtrow sel"><svg width="14" height="14" viewBox="1.85 2.35 20.30 20.30" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" style="color:var(--muted)" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span style="font-size:12px;flex:1">主工作区</span></div>
+    <div class="wtrow"><svg width="11" height="11" viewBox="1.45 1.45 21.10 21.10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted)" aria-hidden="true"><circle cx="6" cy="5" r="2.4"/><circle cx="6" cy="19" r="2.4"/><circle cx="18" cy="7" r="2.4"/><path d="M6 7.4v9.2M18 9.4c0 4-3 5.6-6 5.6"/></svg><span style="font-size:12px">fix-login</span><span style="font-size:12px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">fix-login</span></div>
+  </div>
+  <div class="spacer"></div>
+  <div class="addbtn"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" style="color:var(--muted)" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span style="font-size:11px">新建工作树</span></div>
+  <div style="height:1px;background:var(--separator)"></div>
+  <div class="foot"><span style="font-size:10px;color:var(--faint)">辅助信息 · 不替代主导航</span></div>
+</div>
+</div>
+<div class="specs">
+  <div class="spec"><p class="tag">faceTab · 选中 / 默认（悬停试试）</p><div class="row"><span class="facetab on"><svg width="12" height="12" viewBox="1.65 1.85 20.70 20.70" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" style="color:var(--ink)" aria-hidden="true"><path d="M12 3l9 4.6-9 4.6-9-4.6z"/><path d="M3 12.4l9 4.6 9-4.6"/><path d="M3 16.8l9 4.6 9-4.6"/></svg><span style="font-size:11px;color:var(--ink)">工作树</span></span><span class="facetab"><svg width="12" height="12" viewBox="2.85 3.35 18.30 18.30" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted)" aria-hidden="true"><path d="M4 7l4.5 5L4 17"/><path d="M12 18h8"/></svg><span style="font-size:11px;color:var(--muted)">终端</span></span></div></div>
+  <div class="spec"><p class="tag">工作区行 · 选中（SelectedRow）/ 默认</p>
+    <div style="width:260px;display:flex;flex-direction:column;gap:1px">
+      <div class="wtrow sel"><svg width="14" height="14" viewBox="1.85 2.35 20.30 20.30" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" style="color:var(--muted)" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span style="font-size:12px;flex:1">主工作区</span></div>
+      <div class="wtrow"><svg width="11" height="11" viewBox="1.45 1.45 21.10 21.10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted)" aria-hidden="true"><circle cx="6" cy="5" r="2.4"/><circle cx="6" cy="19" r="2.4"/><circle cx="18" cy="7" r="2.4"/><path d="M6 7.4v9.2M18 9.4c0 4-3 5.6-6 5.6"/></svg><span style="font-size:12px">fix-login</span><span style="font-size:12px;flex:1">fix-login</span></div>
+    </div>
+  </div>
+  <div class="spec"><p class="tag">iconButton 28 / addButton · 悬停变色</p><div class="row"><span class="iconbtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" style="color:var(--muted)" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></span><span class="addbtn"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" style="color:var(--muted)" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span style="font-size:11px">新建工作树</span></span></div></div>
+</div>
+</div>
+</body>
+</html>

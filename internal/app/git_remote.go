@@ -2,10 +2,12 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/gitlog"
 	"github.com/codebay-labs/codebay-go/internal/gitread"
@@ -18,7 +20,7 @@ import (
 // the main thread whenever the project list reloads; git queries arrive on
 // worker goroutines and only read this snapshot.
 type remoteRoots struct {
-	mu   sync.Mutex
+	mu     sync.Mutex
 	byPath map[string]string
 }
 
@@ -98,6 +100,16 @@ func (a *App) gitLog() (*gitlog.Reader, error) {
 // each with its own git. Locally by stat, remotely by the server's git.repos.
 func (a *App) wbDiscoverRepos(ctx context.Context, project projects.Project) ([]projects.Project, error) {
 	if host := a.remoteRoots.hostFor(project.Path); host != "" {
+		// The cached list answers at once, so a reopened folder does not wait
+		// on a round trip; the live query below replaces it either way.
+		key := host + ":" + project.Path
+		if raw, ok := a.remoteCache.Get("repos", key); ok {
+			var cached []projects.Project
+			if json.Unmarshal([]byte(raw), &cached) == nil && len(cached) > 0 {
+				go a.refreshRemoteRepos(host, project, key)
+				return cached, nil
+			}
+		}
 		b, err := a.ensureRemoteBackend(host)
 		if err != nil {
 			return nil, err
@@ -115,6 +127,7 @@ func (a *App) wbDiscoverRepos(ctx context.Context, project projects.Project) ([]
 		for _, r := range out.Repos {
 			list = append(list, projects.Project{ID: project.ID, Name: r.Name, Path: r.Path, Remote: host})
 		}
+		a.putRemoteRepos(host+":"+project.Path, list)
 		return list, nil
 	}
 	isRepo := func(dir string) bool {
@@ -142,4 +155,40 @@ func (a *App) wbDiscoverRepos(ctx context.Context, project projects.Project) ([]
 		return []projects.Project{project}, nil
 	}
 	return list, nil
+}
+
+// putRemoteRepos remembers one directory's remote checkouts; an empty list is
+// not worth storing — it probably means the server was mid-boot.
+func (a *App) putRemoteRepos(key string, list []projects.Project) {
+	if len(list) == 0 {
+		return
+	}
+	if raw, err := json.Marshal(list); err == nil {
+		a.remoteCache.Put("repos", key, string(raw))
+	}
+}
+
+// refreshRemoteRepos rewrites the cache in the background after a cached
+// answer was used, so the next open is current.
+func (a *App) refreshRemoteRepos(host string, project projects.Project, key string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	b, err := a.ensureRemoteBackend(host)
+	if err != nil {
+		return
+	}
+	var out struct {
+		Repos []struct {
+			Path string `json:"path"`
+			Name string `json:"name"`
+		} `json:"repos"`
+	}
+	if err := b.transport.rpc(ctx, "git.repos", map[string]any{"directory": project.Path}, &out); err != nil {
+		return
+	}
+	list := make([]projects.Project, 0, len(out.Repos))
+	for _, r := range out.Repos {
+		list = append(list, projects.Project{ID: project.ID, Name: r.Name, Path: r.Path, Remote: host})
+	}
+	a.putRemoteRepos(key, list)
 }

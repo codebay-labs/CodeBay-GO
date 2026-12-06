@@ -47,18 +47,19 @@ const (
 	MethodSettingsPatch   = "settings.patch"
 	MethodSettingsReplace = "settings.replace"
 
-	MethodAgentsList = "agents.list"
-	MethodAgentsScan = "agents.scan"
+	MethodAgentsList    = "agents.list"
+	MethodAgentsScan    = "agents.scan"
+	MethodAgentsResolve = "agents.resolve"
 
 	// ACP agent sessions: the conversation itself, not a terminal running the
 	// agent's CLI.
-	MethodAgentStart   = "agent.start"
-	MethodAgentPrompt  = "agent.prompt"
-	MethodAgentApprove = "agent.approve"
-	MethodAgentCancel    = "agent.cancel"
-	MethodAgentClose     = "agent.close"
-	MethodAgentList      = "agent.list"
-	MethodAgentSetConfig = "agent.setConfig"
+	MethodAgentStart       = "agent.start"
+	MethodAgentPrompt      = "agent.prompt"
+	MethodAgentApprove     = "agent.approve"
+	MethodAgentCancel      = "agent.cancel"
+	MethodAgentClose       = "agent.close"
+	MethodAgentList        = "agent.list"
+	MethodAgentSetConfig   = "agent.setConfig"
 	MethodAgentAutoApprove = "agent.autoApprove"
 
 	MethodAIComplete = "ai.complete"

@@ -338,17 +338,12 @@ func (a *App) fallbackToTerminal(tab *Tab) {
 	if tab.SessionID == "" && strings.TrimSpace(tab.Prompt) != "" {
 		prompt := tab.Prompt
 		a.runs.Close(tab.ID)
-		agent, err := a.launchAgent(string(launch.DeepSeek))
+		agent, err := a.launchAgentFor(project.Remote, string(launch.DeepSeek))
 		if err != nil {
 			a.err = err.Error()
 			return
 		}
-		spec, err := launch.New(a.launchRequest(agent, project, tab.WorkspacePath), prompt)
-		if err != nil {
-			a.err = err.Error()
-			return
-		}
-		a.startTab(project, spec, string(agent.Kind), agent.Name, "", prompt)
+		a.startTab(project, a.launchRequest(agent, project, tab.WorkspacePath), nil, prompt)
 		return
 	}
 	session := agentsession.AgentSession{

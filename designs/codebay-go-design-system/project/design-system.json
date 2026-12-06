@@ -1,0 +1,1075 @@
+{
+ "v": 3,
+ "layout": "files",
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-12-04T06:34:14.238Z"
+ },
+ "title": "CodeBay-GO",
+ "namespace": "CodeBayGo",
+ "libraries": [],
+ "sections": {},
+ "groups": [
+  "Logos",
+  "Brand",
+  "UI Icons",
+  "Agent Marks",
+  "File Icons",
+  "Screenshots"
+ ],
+ "assetGroups": {
+  "Logos": {
+   "name": "Logos",
+   "tile": "l",
+   "order": [
+    "icon.png",
+    "menubaricon@2x.png"
+   ],
+   "files": {
+    "icon.png": {
+     "name": "icon.png",
+     "blob": "26431059f78a75ad0e05f8fdbca40ca1",
+     "size": 150749,
+     "type": "image/png"
+    },
+    "menubaricon~402x.png": {
+     "name": "menubaricon@2x.png",
+     "blob": "f06d1302f406c3f3a91172b05e241d66",
+     "size": 6761,
+     "type": "image/png"
+    }
+   }
+  },
+  "Brand": {
+   "name": "Brand",
+   "tile": "l",
+   "order": [
+    "ink-light.jpg",
+    "ink-dark.jpg"
+   ],
+   "files": {
+    "ink-light.jpg": {
+     "name": "ink-light.jpg",
+     "blob": "0ac0c525d7236ef99327b48b46b9085e",
+     "size": 204059,
+     "type": "image/jpeg"
+    },
+    "ink-dark.jpg": {
+     "name": "ink-dark.jpg",
+     "blob": "3c73b81a8b52399db56b07b2162bf157",
+     "size": 179480,
+     "type": "image/jpeg"
+    }
+   }
+  },
+  "UI Icons": {
+   "name": "UI Icons",
+   "tile": "s",
+   "order": [
+    "alert.svg",
+    "arrow-down.svg",
+    "arrow-up-send.svg",
+    "arrow-up.svg",
+    "bell.svg",
+    "check.svg",
+    "chevron-down.svg",
+    "chevron-left.svg",
+    "chevron-right.svg",
+    "chevron-up.svg",
+    "chevrons-up-down.svg",
+    "code.svg",
+    "columns.svg",
+    "cpu.svg",
+    "ellipsis.svg",
+    "file-plus.svg",
+    "fold-all.svg",
+    "folder-open.svg",
+    "folder-plus.svg",
+    "folder.svg",
+    "gear.svg",
+    "git-branch.svg",
+    "list.svg",
+    "lock.svg",
+    "macwindow.svg",
+    "moon.svg",
+    "note.svg",
+    "panels.svg",
+    "pencil.svg",
+    "pin.svg",
+    "plus.svg",
+    "refresh.svg",
+    "rows.svg",
+    "search.svg",
+    "sidebar.svg",
+    "sparkles.svg",
+    "stack.svg",
+    "sun.svg",
+    "terminal.svg",
+    "trash.svg",
+    "wrap.svg",
+    "wrench.svg",
+    "x.svg"
+   ],
+   "files": {
+    "alert.svg": {
+     "name": "alert.svg",
+     "blob": "c1e4d6a29ba34d18682083bd53f26593",
+     "size": 226,
+     "type": "image/svg+xml"
+    },
+    "arrow-down.svg": {
+     "name": "arrow-down.svg",
+     "blob": "eeec2a1a00cee16093a6e097099c42bc",
+     "size": 190,
+     "type": "image/svg+xml"
+    },
+    "arrow-up-send.svg": {
+     "name": "arrow-up-send.svg",
+     "blob": "622f67cdcd2d68e1f0054242bcf6d5f3",
+     "size": 190,
+     "type": "image/svg+xml"
+    },
+    "arrow-up.svg": {
+     "name": "arrow-up.svg",
+     "blob": "622f67cdcd2d68e1f0054242bcf6d5f3",
+     "size": 190,
+     "type": "image/svg+xml"
+    },
+    "bell.svg": {
+     "name": "bell.svg",
+     "blob": "940154cb217ea96309531c26a9fea443",
+     "size": 253,
+     "type": "image/svg+xml"
+    },
+    "check.svg": {
+     "name": "check.svg",
+     "blob": "04009bcfc1c51d353cba684ec51171cb",
+     "size": 191,
+     "type": "image/svg+xml"
+    },
+    "chevron-down.svg": {
+     "name": "chevron-down.svg",
+     "blob": "945a77a8588406f92ae560052fb1358a",
+     "size": 183,
+     "type": "image/svg+xml"
+    },
+    "chevron-left.svg": {
+     "name": "chevron-left.svg",
+     "blob": "44dcf8dbe3cdddc595fc161c6ee76ac6",
+     "size": 183,
+     "type": "image/svg+xml"
+    },
+    "chevron-right.svg": {
+     "name": "chevron-right.svg",
+     "blob": "4f75ad1834e43db41dcdaa120e6f9568",
+     "size": 181,
+     "type": "image/svg+xml"
+    },
+    "chevron-up.svg": {
+     "name": "chevron-up.svg",
+     "blob": "02d7df87069017c658cd1d1f8e4d1efd",
+     "size": 182,
+     "type": "image/svg+xml"
+    },
+    "chevrons-up-down.svg": {
+     "name": "chevrons-up-down.svg",
+     "blob": "d1ed553a6ae7268bcb6f9ecd4888a123",
+     "size": 194,
+     "type": "image/svg+xml"
+    },
+    "code.svg": {
+     "name": "code.svg",
+     "blob": "11c24f875ab887207bf813a22ba5cde8",
+     "size": 196,
+     "type": "image/svg+xml"
+    },
+    "columns.svg": {
+     "name": "columns.svg",
+     "blob": "2757168cf22148a1f73f98999d6a1806",
+     "size": 232,
+     "type": "image/svg+xml"
+    },
+    "cpu.svg": {
+     "name": "cpu.svg",
+     "blob": "51d93f29d81617230b6ad5277bc503fc",
+     "size": 332,
+     "type": "image/svg+xml"
+    },
+    "ellipsis.svg": {
+     "name": "ellipsis.svg",
+     "blob": "8be6faa96e33c07666fca0ffa99d252f",
+     "size": 181,
+     "type": "image/svg+xml"
+    },
+    "file-plus.svg": {
+     "name": "file-plus.svg",
+     "blob": "985c0d79fbaa3eccb6da6cdfeca0524e",
+     "size": 438,
+     "type": "image/svg+xml"
+    },
+    "fold-all.svg": {
+     "name": "fold-all.svg",
+     "blob": "5ffedb659fd7e0667a468ebd5b992cef",
+     "size": 304,
+     "type": "image/svg+xml"
+    },
+    "folder-open.svg": {
+     "name": "folder-open.svg",
+     "blob": "c672592cf6569c8990e300e94a5b2847",
+     "size": 290,
+     "type": "image/svg+xml"
+    },
+    "folder-plus.svg": {
+     "name": "folder-plus.svg",
+     "blob": "a4f8f4636e9039d2ec9d56305052de29",
+     "size": 366,
+     "type": "image/svg+xml"
+    },
+    "folder.svg": {
+     "name": "folder.svg",
+     "blob": "81a02b95a8bd22af6b453a93022c41c6",
+     "size": 233,
+     "type": "image/svg+xml"
+    },
+    "gear.svg": {
+     "name": "gear.svg",
+     "blob": "422205f08b9dec3008132fa80679275f",
+     "size": 759,
+     "type": "image/svg+xml"
+    },
+    "git-branch.svg": {
+     "name": "git-branch.svg",
+     "blob": "bb31e7a0a481e91967514be4f4bae499",
+     "size": 311,
+     "type": "image/svg+xml"
+    },
+    "list.svg": {
+     "name": "list.svg",
+     "blob": "aaf7da89d2d677563c8de7fc44fb1a19",
+     "size": 192,
+     "type": "image/svg+xml"
+    },
+    "lock.svg": {
+     "name": "lock.svg",
+     "blob": "3ebb78f0abc87eef7d8b07a3d7783d07",
+     "size": 278,
+     "type": "image/svg+xml"
+    },
+    "macwindow.svg": {
+     "name": "macwindow.svg",
+     "blob": "387122ed8b3a3c3c97c00ef52d8fc7ee",
+     "size": 245,
+     "type": "image/svg+xml"
+    },
+    "moon.svg": {
+     "name": "moon.svg",
+     "blob": "6a694138c9eef8a2cfe62b05e7c742c1",
+     "size": 204,
+     "type": "image/svg+xml"
+    },
+    "note.svg": {
+     "name": "note.svg",
+     "blob": "ce993d11201cedf407a69e6c74f6a60f",
+     "size": 198,
+     "type": "image/svg+xml"
+    },
+    "panels.svg": {
+     "name": "panels.svg",
+     "blob": "bc5105ce7315bcee169b7b79963b34ff",
+     "size": 217,
+     "type": "image/svg+xml"
+    },
+    "pencil.svg": {
+     "name": "pencil.svg",
+     "blob": "98088164ca746d63e466748832eab364",
+     "size": 296,
+     "type": "image/svg+xml"
+    },
+    "pin.svg": {
+     "name": "pin.svg",
+     "blob": "f36306197e3f66b29662e44763e3c6a0",
+     "size": 393,
+     "type": "image/svg+xml"
+    },
+    "plus.svg": {
+     "name": "plus.svg",
+     "blob": "37c4d3704b085f04dc5c499470aedd70",
+     "size": 163,
+     "type": "image/svg+xml"
+    },
+    "refresh.svg": {
+     "name": "refresh.svg",
+     "blob": "6cc4e7b4337508a1e17837bf47441dde",
+     "size": 229,
+     "type": "image/svg+xml"
+    },
+    "rows.svg": {
+     "name": "rows.svg",
+     "blob": "dc68cf12c182dba1ce8f301186701157",
+     "size": 234,
+     "type": "image/svg+xml"
+    },
+    "search.svg": {
+     "name": "search.svg",
+     "blob": "5643fb288e65858d72b2cd3ac6cd5ffb",
+     "size": 205,
+     "type": "image/svg+xml"
+    },
+    "sidebar.svg": {
+     "name": "sidebar.svg",
+     "blob": "a2a0e780c78452a9f5b0e473e7a3dc1c",
+     "size": 216,
+     "type": "image/svg+xml"
+    },
+    "sparkles.svg": {
+     "name": "sparkles.svg",
+     "blob": "4408ce7938703036440a36f150746a2d",
+     "size": 271,
+     "type": "image/svg+xml"
+    },
+    "stack.svg": {
+     "name": "stack.svg",
+     "blob": "1d5b5c3c04f6db7bb772c0af9860dc47",
+     "size": 246,
+     "type": "image/svg+xml"
+    },
+    "sun.svg": {
+     "name": "sun.svg",
+     "blob": "55c5d5b108e89b1a680f0585795fc04f",
+     "size": 288,
+     "type": "image/svg+xml"
+    },
+    "terminal.svg": {
+     "name": "terminal.svg",
+     "blob": "323259b63b21e23bdf3c7057ea91e6d3",
+     "size": 218,
+     "type": "image/svg+xml"
+    },
+    "trash.svg": {
+     "name": "trash.svg",
+     "blob": "eb12b0fe790b2a518c43785de49b9390",
+     "size": 249,
+     "type": "image/svg+xml"
+    },
+    "wrap.svg": {
+     "name": "wrap.svg",
+     "blob": "875ec2bcc9ec27fd94d48ddf6218f898",
+     "size": 241,
+     "type": "image/svg+xml"
+    },
+    "wrench.svg": {
+     "name": "wrench.svg",
+     "blob": "89f5019701b690a6d1df217942aedcb7",
+     "size": 282,
+     "type": "image/svg+xml"
+    },
+    "x.svg": {
+     "name": "x.svg",
+     "blob": "efcb7a3bb261f62221669dba3736b05b",
+     "size": 167,
+     "type": "image/svg+xml"
+    }
+   }
+  },
+  "Agent Marks": {
+   "name": "Agent Marks",
+   "tile": "s",
+   "order": [
+    "claudecode.svg",
+    "codex.svg",
+    "deepseek.svg",
+    "omp.svg",
+    "opencode.svg",
+    "pi.svg"
+   ],
+   "files": {
+    "claudecode.svg": {
+     "name": "claudecode.svg",
+     "blob": "1fb30c523b804df52bb8c185dacff88d",
+     "size": 1694,
+     "type": "image/svg+xml"
+    },
+    "codex.svg": {
+     "name": "codex.svg",
+     "blob": "b2061b03232b10afcb8d7200102a4cef",
+     "size": 1601,
+     "type": "image/svg+xml"
+    },
+    "deepseek.svg": {
+     "name": "deepseek.svg",
+     "blob": "69b24c26752089963bea6e5e4256573e",
+     "size": 2166,
+     "type": "image/svg+xml"
+    },
+    "omp.svg": {
+     "name": "omp.svg",
+     "blob": "689cb1d4e3847cd9a188da9828132e69",
+     "size": 457,
+     "type": "image/svg+xml"
+    },
+    "opencode.svg": {
+     "name": "opencode.svg",
+     "blob": "1a91bfe64db4787734b3e7bf3ac3f28b",
+     "size": 233,
+     "type": "image/svg+xml"
+    },
+    "pi.svg": {
+     "name": "pi.svg",
+     "blob": "4bbab68fa1770b2f6f0988bd455fb724",
+     "size": 381,
+     "type": "image/svg+xml"
+    }
+   }
+  },
+  "File Icons": {
+   "name": "File Icons",
+   "tile": "s",
+   "order": [
+    "default_folder.svg",
+    "default_folder_opened.svg",
+    "file_type_go.svg",
+    "file_type_json.svg",
+    "file_type_js.svg",
+    "file_type_python.svg",
+    "file_type_rust.svg",
+    "file_type_css.svg",
+    "file_type_yaml.svg",
+    "file_type_toml.svg",
+    "file_type_shell.svg",
+    "file_type_docker.svg",
+    "file_type_markdown.svg",
+    "file_type_text.svg",
+    "file_type_image.svg",
+    "file_type_zip.svg",
+    "folder_type_git.svg",
+    "folder_type_src.svg"
+   ],
+   "files": {
+    "default_folder.svg": {
+     "name": "default_folder.svg",
+     "blob": "2769a1a98b586599268d6464892ecbcf",
+     "size": 194,
+     "type": "image/svg+xml"
+    },
+    "default_folder_opened.svg": {
+     "name": "default_folder_opened.svg",
+     "blob": "28d02bc12111a848a333594b6e314761",
+     "size": 314,
+     "type": "image/svg+xml"
+    },
+    "file_type_go.svg": {
+     "name": "file_type_go.svg",
+     "blob": "e57833fdb01c3d907a0f0fe1562145c3",
+     "size": 2092,
+     "type": "image/svg+xml"
+    },
+    "file_type_json.svg": {
+     "name": "file_type_json.svg",
+     "blob": "89efce449a8e2d6224cd0984263ab7c5",
+     "size": 1616,
+     "type": "image/svg+xml"
+    },
+    "file_type_js.svg": {
+     "name": "file_type_js.svg",
+     "blob": "d68f37e152eda0ce5350de6bd21ce7e4",
+     "size": 685,
+     "type": "image/svg+xml"
+    },
+    "file_type_python.svg": {
+     "name": "file_type_python.svg",
+     "blob": "6ff4984f20c2edb883042275c9316cfc",
+     "size": 1318,
+     "type": "image/svg+xml"
+    },
+    "file_type_rust.svg": {
+     "name": "file_type_rust.svg",
+     "blob": "e3b757d00621b208470a24894170f279",
+     "size": 4236,
+     "type": "image/svg+xml"
+    },
+    "file_type_css.svg": {
+     "name": "file_type_css.svg",
+     "blob": "60770fec4356ea426c1757d2563f0558",
+     "size": 1365,
+     "type": "image/svg+xml"
+    },
+    "file_type_yaml.svg": {
+     "name": "file_type_yaml.svg",
+     "blob": "312b2f1c58eeaf8615db76c6d84e5dc7",
+     "size": 1054,
+     "type": "image/svg+xml"
+    },
+    "file_type_toml.svg": {
+     "name": "file_type_toml.svg",
+     "blob": "54af3f2d60a54a8a9d121c727a948277",
+     "size": 311,
+     "type": "image/svg+xml"
+    },
+    "file_type_shell.svg": {
+     "name": "file_type_shell.svg",
+     "blob": "d163b782ad9a6e8a1ce59a1768cf8660",
+     "size": 446,
+     "type": "image/svg+xml"
+    },
+    "file_type_docker.svg": {
+     "name": "file_type_docker.svg",
+     "blob": "8d19e1a20124f9ace8b8055aa00144de",
+     "size": 5198,
+     "type": "image/svg+xml"
+    },
+    "file_type_markdown.svg": {
+     "name": "file_type_markdown.svg",
+     "blob": "fa10b34b3c72cc10ac1c6f7013c366e7",
+     "size": 552,
+     "type": "image/svg+xml"
+    },
+    "file_type_text.svg": {
+     "name": "file_type_text.svg",
+     "blob": "2d4d4b3039b6b85ab7ea34580cb4bd86",
+     "size": 626,
+     "type": "image/svg+xml"
+    },
+    "file_type_image.svg": {
+     "name": "file_type_image.svg",
+     "blob": "5c893f16ace217a90a646fe8c590a933",
+     "size": 506,
+     "type": "image/svg+xml"
+    },
+    "file_type_zip.svg": {
+     "name": "file_type_zip.svg",
+     "blob": "9f172503d7d7e9d3f08b0045e446af3d",
+     "size": 4727,
+     "type": "image/svg+xml"
+    },
+    "folder_type_git.svg": {
+     "name": "folder_type_git.svg",
+     "blob": "28a9944d6c36038f53c2b6645e7fa50e",
+     "size": 793,
+     "type": "image/svg+xml"
+    },
+    "folder_type_src.svg": {
+     "name": "folder_type_src.svg",
+     "blob": "efc5996f692df3f87076e3875007c490",
+     "size": 1030,
+     "type": "image/svg+xml"
+    }
+   }
+  },
+  "Screenshots": {
+   "name": "Screenshots",
+   "tile": "l",
+   "order": [
+    "codebay-go-agent-dark.png",
+    "codebay-go-agent-deepseek.png",
+    "codebay-go-agent.png",
+    "codebay-go-agents.png",
+    "codebay-go-ai-settings.png",
+    "codebay-go-attachments.png",
+    "codebay-go-blame-dark.png",
+    "codebay-go-blame.png",
+    "codebay-go-branches.png",
+    "codebay-go-dark.png",
+    "codebay-go-diff.png",
+    "codebay-go-editor-settings.png",
+    "codebay-go-editor-status.png",
+    "codebay-go-empty.png",
+    "codebay-go-en-ai-settings.png",
+    "codebay-go-en-editor-settings.png",
+    "codebay-go-en-lsp-settings.png",
+    "codebay-go-en-quit-dialog.png",
+    "codebay-go-en-settings.png",
+    "codebay-go-en.png",
+    "codebay-go-file-tree.png",
+    "codebay-go-find.png",
+    "codebay-go-floating-capsule-claude.png",
+    "codebay-go-floating-capsule-dark.png",
+    "codebay-go-floating-capsule-waiting.png",
+    "codebay-go-floating-capsule.png",
+    "codebay-go-floating-dark.png",
+    "codebay-go-floating-empty-state.png",
+    "codebay-go-floating-expanded-dark.png",
+    "codebay-go-floating-expanded.png",
+    "codebay-go-floating.png",
+    "codebay-go-folder-card-away.png",
+    "codebay-go-folder-card.png",
+    "codebay-go-git-branches.png",
+    "codebay-go-git-history.png",
+    "codebay-go-git.png",
+    "codebay-go-gutter-menu.png",
+    "codebay-go-hover-dark.png",
+    "codebay-go-hover-long.png",
+    "codebay-go-hover.png",
+    "codebay-go-image.png",
+    "codebay-go-link.png",
+    "codebay-go-lsp-custom.png",
+    "codebay-go-lsp-install.png",
+    "codebay-go-lsp-language.png",
+    "codebay-go-lsp-manual.png",
+    "codebay-go-lsp-servers-dark.png",
+    "codebay-go-lsp-servers.png",
+    "codebay-go-lsp-settings.png",
+    "codebay-go-mode-code.png",
+    "codebay-go-palette.png",
+    "codebay-go-preview-large.png",
+    "codebay-go-preview-source.png",
+    "codebay-go-preview.png",
+    "codebay-go-projects-settings.png",
+    "codebay-go-quit-dialog-dark.png",
+    "codebay-go-quit-dialog-test-dark.png",
+    "codebay-go-quit-dialog-test.png",
+    "codebay-go-quit-dialog.png",
+    "codebay-go-rail-inuse.png",
+    "codebay-go-reader-empty.png",
+    "codebay-go-reader-tab-scroll.png",
+    "codebay-go-reader-tabs-dark.png",
+    "codebay-go-reader-tabs.png",
+    "codebay-go-settings.png",
+    "codebay-go-tab-dark.png",
+    "codebay-go-tab.png",
+    "codebay-go-terminal-settings.png",
+    "codebay-go-usages-dark.png",
+    "codebay-go-usages.png",
+    "codebay-go-workbench.png"
+   ],
+   "files": {
+    "codebay-go-agent-dark.png": {
+     "name": "codebay-go-agent-dark.png",
+     "blob": "d728d353ab85601498f04bf6d8dc26dc",
+     "size": 393682,
+     "type": "image/png"
+    },
+    "codebay-go-agent-deepseek.png": {
+     "name": "codebay-go-agent-deepseek.png",
+     "blob": "ed986ad432861566822511c6c8453896",
+     "size": 222505,
+     "type": "image/png"
+    },
+    "codebay-go-agent.png": {
+     "name": "codebay-go-agent.png",
+     "blob": "bfd0204e7e4293f3929e9a6ab804d584",
+     "size": 424941,
+     "type": "image/png"
+    },
+    "codebay-go-agents.png": {
+     "name": "codebay-go-agents.png",
+     "blob": "baba2c28a44d18531edaef445f0ab15a",
+     "size": 212655,
+     "type": "image/png"
+    },
+    "codebay-go-ai-settings.png": {
+     "name": "codebay-go-ai-settings.png",
+     "blob": "b3eb48e8a45572a72c766fed56b96a58",
+     "size": 241330,
+     "type": "image/png"
+    },
+    "codebay-go-attachments.png": {
+     "name": "codebay-go-attachments.png",
+     "blob": "c7d65e63f1ad22c9fe92c7d5077bb006",
+     "size": 216327,
+     "type": "image/png"
+    },
+    "codebay-go-blame-dark.png": {
+     "name": "codebay-go-blame-dark.png",
+     "blob": "ef89ef8e0c44d7de2501e93bb9b1e99c",
+     "size": 554266,
+     "type": "image/png"
+    },
+    "codebay-go-blame.png": {
+     "name": "codebay-go-blame.png",
+     "blob": "c77c9a3972d1af0cd5bfee30a820a042",
+     "size": 549565,
+     "type": "image/png"
+    },
+    "codebay-go-branches.png": {
+     "name": "codebay-go-branches.png",
+     "blob": "095db08a17bd33a4acaf1fe94f3d9c82",
+     "size": 195383,
+     "type": "image/png"
+    },
+    "codebay-go-dark.png": {
+     "name": "codebay-go-dark.png",
+     "blob": "6bf5c0c41b893e7fde47ccb437153914",
+     "size": 232021,
+     "type": "image/png"
+    },
+    "codebay-go-diff.png": {
+     "name": "codebay-go-diff.png",
+     "blob": "fbb0c7c8667a70aa299c0000a7273e8c",
+     "size": 269898,
+     "type": "image/png"
+    },
+    "codebay-go-editor-settings.png": {
+     "name": "codebay-go-editor-settings.png",
+     "blob": "e2cbf57a4212cdadf30052b77e6f0b81",
+     "size": 163990,
+     "type": "image/png"
+    },
+    "codebay-go-editor-status.png": {
+     "name": "codebay-go-editor-status.png",
+     "blob": "747e8ab963ee31c4a640dbc6978be393",
+     "size": 388770,
+     "type": "image/png"
+    },
+    "codebay-go-empty.png": {
+     "name": "codebay-go-empty.png",
+     "blob": "cc373705e212e6662e5c0f5af2fe356e",
+     "size": 341758,
+     "type": "image/png"
+    },
+    "codebay-go-en-ai-settings.png": {
+     "name": "codebay-go-en-ai-settings.png",
+     "blob": "2ff09cc7c6a44ac1a553c8c681e8e4d7",
+     "size": 205676,
+     "type": "image/png"
+    },
+    "codebay-go-en-editor-settings.png": {
+     "name": "codebay-go-en-editor-settings.png",
+     "blob": "d167572dbebd61a1f5a9df738b4124da",
+     "size": 173870,
+     "type": "image/png"
+    },
+    "codebay-go-en-lsp-settings.png": {
+     "name": "codebay-go-en-lsp-settings.png",
+     "blob": "2fc3871630fc186338e07d862e462f7c",
+     "size": 155057,
+     "type": "image/png"
+    },
+    "codebay-go-en-quit-dialog.png": {
+     "name": "codebay-go-en-quit-dialog.png",
+     "blob": "6e45949ef36ec0aa5aeb4b9382f92788",
+     "size": 78772,
+     "type": "image/png"
+    },
+    "codebay-go-en-settings.png": {
+     "name": "codebay-go-en-settings.png",
+     "blob": "cb82ae8b159d68fdd510d2ffe9b304a6",
+     "size": 121811,
+     "type": "image/png"
+    },
+    "codebay-go-en.png": {
+     "name": "codebay-go-en.png",
+     "blob": "b64c1b3e1a75e0b98bc4b00025159f42",
+     "size": 266933,
+     "type": "image/png"
+    },
+    "codebay-go-file-tree.png": {
+     "name": "codebay-go-file-tree.png",
+     "blob": "4aab49e808494b67945110ddbb0c582c",
+     "size": 477528,
+     "type": "image/png"
+    },
+    "codebay-go-find.png": {
+     "name": "codebay-go-find.png",
+     "blob": "b04c4dc6b0daad9d3e76b7b3870e3c34",
+     "size": 210150,
+     "type": "image/png"
+    },
+    "codebay-go-floating-capsule-claude.png": {
+     "name": "codebay-go-floating-capsule-claude.png",
+     "blob": "146f0df475030f3f1e86ec9547e842fb",
+     "size": 3245,
+     "type": "image/png"
+    },
+    "codebay-go-floating-capsule-dark.png": {
+     "name": "codebay-go-floating-capsule-dark.png",
+     "blob": "b226ae5ba36cd0bcca10c70bd846342c",
+     "size": 2541,
+     "type": "image/png"
+    },
+    "codebay-go-floating-capsule-waiting.png": {
+     "name": "codebay-go-floating-capsule-waiting.png",
+     "blob": "9a514409dce040db6797d5b583b3b5b3",
+     "size": 3746,
+     "type": "image/png"
+    },
+    "codebay-go-floating-capsule.png": {
+     "name": "codebay-go-floating-capsule.png",
+     "blob": "97b57ef90ea766ddb14389cb55560eac",
+     "size": 1781,
+     "type": "image/png"
+    },
+    "codebay-go-floating-dark.png": {
+     "name": "codebay-go-floating-dark.png",
+     "blob": "2ad47ce70f12aed1b7ffc79a6d263bb9",
+     "size": 46160,
+     "type": "image/png"
+    },
+    "codebay-go-floating-empty-state.png": {
+     "name": "codebay-go-floating-empty-state.png",
+     "blob": "5b7ca81eea756de26067785287b0e424",
+     "size": 51029,
+     "type": "image/png"
+    },
+    "codebay-go-floating-expanded-dark.png": {
+     "name": "codebay-go-floating-expanded-dark.png",
+     "blob": "3823a79b60a0f01f81a5c8d84034b830",
+     "size": 107348,
+     "type": "image/png"
+    },
+    "codebay-go-floating-expanded.png": {
+     "name": "codebay-go-floating-expanded.png",
+     "blob": "c363e99bafbabb614c03a89d6fc1e5a0",
+     "size": 105865,
+     "type": "image/png"
+    },
+    "codebay-go-floating.png": {
+     "name": "codebay-go-floating.png",
+     "blob": "40a2c5a8d6860448b1584501a8636a7b",
+     "size": 45533,
+     "type": "image/png"
+    },
+    "codebay-go-folder-card-away.png": {
+     "name": "codebay-go-folder-card-away.png",
+     "blob": "41598c4cdf92287878508fa6968b064a",
+     "size": 461424,
+     "type": "image/png"
+    },
+    "codebay-go-folder-card.png": {
+     "name": "codebay-go-folder-card.png",
+     "blob": "c6c4244f482a7ead110ea45ad4b947c0",
+     "size": 442495,
+     "type": "image/png"
+    },
+    "codebay-go-git-branches.png": {
+     "name": "codebay-go-git-branches.png",
+     "blob": "513ce4fbd7d5fa4c0387766fe89ac632",
+     "size": 231729,
+     "type": "image/png"
+    },
+    "codebay-go-git-history.png": {
+     "name": "codebay-go-git-history.png",
+     "blob": "d72159bc427498ecd62595516c16d7fd",
+     "size": 374730,
+     "type": "image/png"
+    },
+    "codebay-go-git.png": {
+     "name": "codebay-go-git.png",
+     "blob": "51fc439226da383c342a409cd3c3b9d2",
+     "size": 265860,
+     "type": "image/png"
+    },
+    "codebay-go-gutter-menu.png": {
+     "name": "codebay-go-gutter-menu.png",
+     "blob": "87467028e4b2076d504eefe74f41ca8f",
+     "size": 548850,
+     "type": "image/png"
+    },
+    "codebay-go-hover-dark.png": {
+     "name": "codebay-go-hover-dark.png",
+     "blob": "34ede1d4693e70e8dc8489ebedcbde48",
+     "size": 415022,
+     "type": "image/png"
+    },
+    "codebay-go-hover-long.png": {
+     "name": "codebay-go-hover-long.png",
+     "blob": "49726bc25f3fca01779f84963a8bb264",
+     "size": 499327,
+     "type": "image/png"
+    },
+    "codebay-go-hover.png": {
+     "name": "codebay-go-hover.png",
+     "blob": "8a94faeecfc9bbc67d949f7b71cb4dbd",
+     "size": 414970,
+     "type": "image/png"
+    },
+    "codebay-go-image.png": {
+     "name": "codebay-go-image.png",
+     "blob": "b04c4dc6b0daad9d3e76b7b3870e3c34",
+     "size": 210150,
+     "type": "image/png"
+    },
+    "codebay-go-link.png": {
+     "name": "codebay-go-link.png",
+     "blob": "e148ea65f1bbff79c33c69d6f179b47d",
+     "size": 486402,
+     "type": "image/png"
+    },
+    "codebay-go-lsp-custom.png": {
+     "name": "codebay-go-lsp-custom.png",
+     "blob": "82de41ce5fde250500eddb1bb374f9d3",
+     "size": 177876,
+     "type": "image/png"
+    },
+    "codebay-go-lsp-install.png": {
+     "name": "codebay-go-lsp-install.png",
+     "blob": "8daec00e088a2890de428b37e37261e9",
+     "size": 332607,
+     "type": "image/png"
+    },
+    "codebay-go-lsp-language.png": {
+     "name": "codebay-go-lsp-language.png",
+     "blob": "59dda006722e366f3ab92e6fb8e6d7b6",
+     "size": 163912,
+     "type": "image/png"
+    },
+    "codebay-go-lsp-manual.png": {
+     "name": "codebay-go-lsp-manual.png",
+     "blob": "027f8804e7ce4738cf42290b8e755aa1",
+     "size": 345607,
+     "type": "image/png"
+    },
+    "codebay-go-lsp-servers-dark.png": {
+     "name": "codebay-go-lsp-servers-dark.png",
+     "blob": "405d8f64b5368e9539655efbe7942906",
+     "size": 528160,
+     "type": "image/png"
+    },
+    "codebay-go-lsp-servers.png": {
+     "name": "codebay-go-lsp-servers.png",
+     "blob": "ffeb44a49bae3047ba5166a6a684ee3a",
+     "size": 527338,
+     "type": "image/png"
+    },
+    "codebay-go-lsp-settings.png": {
+     "name": "codebay-go-lsp-settings.png",
+     "blob": "40ec414018d138b7d6b6f439c4b8c60b",
+     "size": 197142,
+     "type": "image/png"
+    },
+    "codebay-go-mode-code.png": {
+     "name": "codebay-go-mode-code.png",
+     "blob": "af055b1661084c38237912eaf796c70f",
+     "size": 433583,
+     "type": "image/png"
+    },
+    "codebay-go-palette.png": {
+     "name": "codebay-go-palette.png",
+     "blob": "d34c9a7e3079ed6f9f66b3403b0bc67b",
+     "size": 233394,
+     "type": "image/png"
+    },
+    "codebay-go-preview-large.png": {
+     "name": "codebay-go-preview-large.png",
+     "blob": "11126953459d9e195933ccd4724939dc",
+     "size": 386587,
+     "type": "image/png"
+    },
+    "codebay-go-preview-source.png": {
+     "name": "codebay-go-preview-source.png",
+     "blob": "be41922bbec0a1c7369bf6d2d659c435",
+     "size": 373078,
+     "type": "image/png"
+    },
+    "codebay-go-preview.png": {
+     "name": "codebay-go-preview.png",
+     "blob": "e2fda3ff2d67a700e701d287dfdf0998",
+     "size": 370026,
+     "type": "image/png"
+    },
+    "codebay-go-projects-settings.png": {
+     "name": "codebay-go-projects-settings.png",
+     "blob": "dcd5d285b4b0013c13753d4560f21000",
+     "size": 120874,
+     "type": "image/png"
+    },
+    "codebay-go-quit-dialog-dark.png": {
+     "name": "codebay-go-quit-dialog-dark.png",
+     "blob": "69688c759c5f7d48da6d8961b8d5d8e5",
+     "size": 78479,
+     "type": "image/png"
+    },
+    "codebay-go-quit-dialog-test-dark.png": {
+     "name": "codebay-go-quit-dialog-test-dark.png",
+     "blob": "c85c01dd6f43509fc0c1d8554a3b7afc",
+     "size": 86122,
+     "type": "image/png"
+    },
+    "codebay-go-quit-dialog-test.png": {
+     "name": "codebay-go-quit-dialog-test.png",
+     "blob": "b7562705d3a9527111a17a495c46cc34",
+     "size": 80406,
+     "type": "image/png"
+    },
+    "codebay-go-quit-dialog.png": {
+     "name": "codebay-go-quit-dialog.png",
+     "blob": "03534f183886c50c9b249adaaf4cb9d0",
+     "size": 84773,
+     "type": "image/png"
+    },
+    "codebay-go-rail-inuse.png": {
+     "name": "codebay-go-rail-inuse.png",
+     "blob": "5ceab42a50c607312626f633454fc703",
+     "size": 477837,
+     "type": "image/png"
+    },
+    "codebay-go-reader-empty.png": {
+     "name": "codebay-go-reader-empty.png",
+     "blob": "3efe641112f8c466ecc71bcd2ddce877",
+     "size": 285527,
+     "type": "image/png"
+    },
+    "codebay-go-reader-tab-scroll.png": {
+     "name": "codebay-go-reader-tab-scroll.png",
+     "blob": "2e7fc3628525ee28868c64456aa9df47",
+     "size": 465294,
+     "type": "image/png"
+    },
+    "codebay-go-reader-tabs-dark.png": {
+     "name": "codebay-go-reader-tabs-dark.png",
+     "blob": "b6b171bf7ac7cdddd2a2e3ce3e2f0e14",
+     "size": 444380,
+     "type": "image/png"
+    },
+    "codebay-go-reader-tabs.png": {
+     "name": "codebay-go-reader-tabs.png",
+     "blob": "59dfea5b771c21a33d1b6bcfa05f4d75",
+     "size": 436787,
+     "type": "image/png"
+    },
+    "codebay-go-settings.png": {
+     "name": "codebay-go-settings.png",
+     "blob": "63881e67035588eac01ab4b3353783fe",
+     "size": 115734,
+     "type": "image/png"
+    },
+    "codebay-go-tab-dark.png": {
+     "name": "codebay-go-tab-dark.png",
+     "blob": "7190915b28cc0a812395dbc4700911bf",
+     "size": 178719,
+     "type": "image/png"
+    },
+    "codebay-go-tab.png": {
+     "name": "codebay-go-tab.png",
+     "blob": "894a76fee5952631b58a52e29dd483d8",
+     "size": 177607,
+     "type": "image/png"
+    },
+    "codebay-go-terminal-settings.png": {
+     "name": "codebay-go-terminal-settings.png",
+     "blob": "ad38e5925d5a52d659d3cf690ceb730b",
+     "size": 184919,
+     "type": "image/png"
+    },
+    "codebay-go-usages-dark.png": {
+     "name": "codebay-go-usages-dark.png",
+     "blob": "13b11a7841de8ca74aad7fb1485be85f",
+     "size": 469743,
+     "type": "image/png"
+    },
+    "codebay-go-usages.png": {
+     "name": "codebay-go-usages.png",
+     "blob": "d73e25b49552c605153cd7354376d0c1",
+     "size": 466215,
+     "type": "image/png"
+    },
+    "codebay-go-workbench.png": {
+     "name": "codebay-go-workbench.png",
+     "blob": "733764c4a3c00cb2a07a355a781f8cf5",
+     "size": 260086,
+     "type": "image/png"
+    }
+   }
+  }
+ },
+ "blobs": {},
+ "docs": {
+  "readme": "project/README.md",
+  "sections": []
+ },
+ "lastChange": {
+  "by": "wu",
+  "at": "2026-12-04T06:34:14.238Z",
+  "via": "DeepSeek Harness",
+  "note": "1:1 提取自 CodeBay-GO @9b8ce7d：59 色 token、16 张手写组件卡、27 终端主题、142 资产"
+ }
+}

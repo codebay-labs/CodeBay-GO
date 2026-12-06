@@ -19,8 +19,17 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/gitread"
+	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
+
+// missingSession reports a load/resume answer meaning the provider no longer
+// knows the session id, as opposed to a failure worth surfacing to the tab.
+func missingSession(err error) bool {
+	var rpc *acp.RPCError
+	return errors.As(err, &rpc) && rpc.Code == -32602 &&
+		strings.Contains(strings.ToLower(rpc.Message), "not found")
+}
 
 // Status values a session reports.
 const (
@@ -186,6 +195,9 @@ type Session struct {
 	turnChanges []FileStat
 	turnAdded   int
 	turnRemoved int
+	// turnUsage is the usage snapshot at the turn's start; the turn's own
+	// consumption is what grew past it.
+	turnUsage *acp.Usage
 }
 
 // Service owns every ACP session in the daemon.
@@ -253,8 +265,20 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			procDir = "."
 		}
 	}
+	// A bare program name dies on the daemon's inherited PATH: neither a GUI
+	// launch nor an SSH bootstrap loads the user's shell profile. Resolve it
+	// the way terminal launches do — PATH first, then the install directories.
+	argv := p.Argv
+	if len(argv) > 0 && !strings.ContainsAny(argv[0], "/\\") {
+		path, err := (launch.Machine{}).Resolver().Resolve(argv[0])
+		if err != nil {
+			s.fail(sess, fmt.Sprintf("cannot start the agent: %v", err))
+			return
+		}
+		argv = append([]string{path}, argv[1:]...)
+	}
 	client, err := acp.Start(ctx, acp.Config{
-		Argv: p.Argv, Env: p.Env, Dir: procDir,
+		Argv: argv, Env: p.Env, Dir: procDir,
 		OnUpdate:     func(u acp.Update) { s.onUpdate(sess, u) },
 		OnPermission: func(req acp.PermissionRequest) (string, bool) { return s.onPermission(ctx, sess, req) },
 		OnExit:       func(code int, err error) { s.onExit(sess, code, err) },
@@ -285,6 +309,7 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 		return
 	}
 	var info acp.SessionInfo
+	loaded := false
 	if p.Resume != "" && init.AgentCapabilities.CanLoadSession() {
 		// Reopening replays the transcript as session/update chunks; the user's
 		// own messages arrive as user_message_chunk only during this replay.
@@ -292,7 +317,24 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 		sess.replaying = true
 		sess.mu.Unlock()
 		info, err = client.LoadSession(initCtx, p.Resume, p.Cwd, nil, init.AgentCapabilities)
-		if err != nil {
+		switch {
+		case err == nil:
+			loaded = true
+			if init.AgentCapabilities.ResumeInsteadOfLoad() {
+				// A resume-only agent (DSH) never replays; fold its on-disk
+				// transcript so the reopened tab shows the conversation.
+				home, _ := os.UserHomeDir()
+				for _, u := range dshHistoryUpdates(home, p.Resume) {
+					s.onUpdate(sess, u)
+				}
+			}
+			// Late replay chunks can trail the load answer by a beat.
+			time.Sleep(300 * time.Millisecond)
+		case missingSession(err):
+			// The provider no longer knows this id (its process or storage was
+			// replaced). The tab keeps its local transcript; a new provider
+			// session beats failing the whole tab over a stale id.
+		default:
 			message := "cannot reopen the session: " + err.Error()
 			if stderr := client.Stderr(); stderr != "" {
 				message += ": " + stderr
@@ -301,20 +343,11 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			s.fail(sess, message)
 			return
 		}
-		if init.AgentCapabilities.ResumeInsteadOfLoad() {
-			// A resume-only agent (DSH) never replays; fold its on-disk
-			// transcript so the reopened tab shows the conversation.
-			home, _ := os.UserHomeDir()
-			for _, u := range dshHistoryUpdates(home, p.Resume) {
-				s.onUpdate(sess, u)
-			}
-		}
-		// Late replay chunks can trail the load answer by a beat.
-		time.Sleep(300 * time.Millisecond)
 		sess.mu.Lock()
 		sess.replaying = false
 		sess.mu.Unlock()
-	} else {
+	}
+	if !loaded {
 		info, err = client.NewSession(initCtx, p.Cwd, nil)
 		if err != nil {
 			message := "the agent did not open a session: " + err.Error()
@@ -414,9 +447,20 @@ func (s *Service) onUpdate(sess *Session, u acp.Update) {
 	}
 }
 
+// ownModes reports whether the agent governs permissions through its own
+// session modes or a "mode" config option; client-side auto-approval then
+// stays out of the way.
+func (sess *Session) ownModes() bool {
+	if len(sess.modes) > 0 {
+		return true
+	}
+	mode, ok := acp.FindConfig(sess.config, "mode")
+	return ok && len(mode.Options) > 0
+}
+
 func (s *Service) onPermission(ctx context.Context, sess *Session, req acp.PermissionRequest) (string, bool) {
 	sess.mu.Lock()
-	auto := sess.autoApprove
+	auto := sess.autoApprove && !sess.ownModes()
 	closed := sess.closed
 	sess.mu.Unlock()
 	if closed {
@@ -553,6 +597,7 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 	sess.turnBase = s.captureBase(sess.cwd)
 	sess.turnChanges = nil
 	sess.turnAdded, sess.turnRemoved = 0, 0
+	sess.turnUsage = sess.usage
 
 	var names []string
 	var images []acp.Image
@@ -610,6 +655,19 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 			return
 		}
 		_ = result
+		// Stamp the turn's end and consumption so the timeline can draw its
+		// footer: the last entry gets the end time, the answer the tokens.
+		sess.mu.Lock()
+		tokens, cost := sess.usage.Since(sess.turnUsage)
+		changes := sess.timeline.CloseTurn(tokens, cost)
+		entries := make([]acp.Entry, len(changes))
+		for k, ch := range changes {
+			entries[k] = sess.timeline.Entries[ch.Index]
+		}
+		sess.mu.Unlock()
+		for k, ch := range changes {
+			s.emit(protocol.EventAgentEntry, EntryEvent{ID: sess.id, Index: ch.Index, Entry: entries[k]})
+		}
 		s.reportChanges(sess)
 		s.emitStatus(sess, "")
 	}()

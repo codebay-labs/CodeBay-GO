@@ -1,0 +1,139 @@
+{"file":"internal/app/assets/uiicons/alert.svg","group":"UI Icons","record":{"name":"alert.svg","blob":"c1e4d6a29ba34d18682083bd53f26593","size":226,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/arrow-down.svg","group":"UI Icons","record":{"name":"arrow-down.svg","blob":"eeec2a1a00cee16093a6e097099c42bc","size":190,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/arrow-up-send.svg","group":"UI Icons","record":{"name":"arrow-up-send.svg","blob":"622f67cdcd2d68e1f0054242bcf6d5f3","size":190,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/arrow-up.svg","group":"UI Icons","record":{"name":"arrow-up.svg","blob":"622f67cdcd2d68e1f0054242bcf6d5f3","size":190,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/bell.svg","group":"UI Icons","record":{"name":"bell.svg","blob":"940154cb217ea96309531c26a9fea443","size":253,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/check.svg","group":"UI Icons","record":{"name":"check.svg","blob":"04009bcfc1c51d353cba684ec51171cb","size":191,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/chevron-down.svg","group":"UI Icons","record":{"name":"chevron-down.svg","blob":"945a77a8588406f92ae560052fb1358a","size":183,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/chevron-left.svg","group":"UI Icons","record":{"name":"chevron-left.svg","blob":"44dcf8dbe3cdddc595fc161c6ee76ac6","size":183,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/chevron-right.svg","group":"UI Icons","record":{"name":"chevron-right.svg","blob":"4f75ad1834e43db41dcdaa120e6f9568","size":181,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/chevron-up.svg","group":"UI Icons","record":{"name":"chevron-up.svg","blob":"02d7df87069017c658cd1d1f8e4d1efd","size":182,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/chevrons-up-down.svg","group":"UI Icons","record":{"name":"chevrons-up-down.svg","blob":"d1ed553a6ae7268bcb6f9ecd4888a123","size":194,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/code.svg","group":"UI Icons","record":{"name":"code.svg","blob":"11c24f875ab887207bf813a22ba5cde8","size":196,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/columns.svg","group":"UI Icons","record":{"name":"columns.svg","blob":"2757168cf22148a1f73f98999d6a1806","size":232,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/cpu.svg","group":"UI Icons","record":{"name":"cpu.svg","blob":"51d93f29d81617230b6ad5277bc503fc","size":332,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/ellipsis.svg","group":"UI Icons","record":{"name":"ellipsis.svg","blob":"8be6faa96e33c07666fca0ffa99d252f","size":181,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/file-plus.svg","group":"UI Icons","record":{"name":"file-plus.svg","blob":"985c0d79fbaa3eccb6da6cdfeca0524e","size":438,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/fold-all.svg","group":"UI Icons","record":{"name":"fold-all.svg","blob":"5ffedb659fd7e0667a468ebd5b992cef","size":304,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/folder-open.svg","group":"UI Icons","record":{"name":"folder-open.svg","blob":"c672592cf6569c8990e300e94a5b2847","size":290,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/folder-plus.svg","group":"UI Icons","record":{"name":"folder-plus.svg","blob":"a4f8f4636e9039d2ec9d56305052de29","size":366,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/folder.svg","group":"UI Icons","record":{"name":"folder.svg","blob":"81a02b95a8bd22af6b453a93022c41c6","size":233,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/gear.svg","group":"UI Icons","record":{"name":"gear.svg","blob":"422205f08b9dec3008132fa80679275f","size":759,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/git-branch.svg","group":"UI Icons","record":{"name":"git-branch.svg","blob":"bb31e7a0a481e91967514be4f4bae499","size":311,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/list.svg","group":"UI Icons","record":{"name":"list.svg","blob":"aaf7da89d2d677563c8de7fc44fb1a19","size":192,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/lock.svg","group":"UI Icons","record":{"name":"lock.svg","blob":"3ebb78f0abc87eef7d8b07a3d7783d07","size":278,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/macwindow.svg","group":"UI Icons","record":{"name":"macwindow.svg","blob":"387122ed8b3a3c3c97c00ef52d8fc7ee","size":245,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/moon.svg","group":"UI Icons","record":{"name":"moon.svg","blob":"6a694138c9eef8a2cfe62b05e7c742c1","size":204,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/note.svg","group":"UI Icons","record":{"name":"note.svg","blob":"ce993d11201cedf407a69e6c74f6a60f","size":198,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/panels.svg","group":"UI Icons","record":{"name":"panels.svg","blob":"bc5105ce7315bcee169b7b79963b34ff","size":217,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/pencil.svg","group":"UI Icons","record":{"name":"pencil.svg","blob":"98088164ca746d63e466748832eab364","size":296,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/pin.svg","group":"UI Icons","record":{"name":"pin.svg","blob":"f36306197e3f66b29662e44763e3c6a0","size":393,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/plus.svg","group":"UI Icons","record":{"name":"plus.svg","blob":"37c4d3704b085f04dc5c499470aedd70","size":163,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/refresh.svg","group":"UI Icons","record":{"name":"refresh.svg","blob":"6cc4e7b4337508a1e17837bf47441dde","size":229,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/rows.svg","group":"UI Icons","record":{"name":"rows.svg","blob":"dc68cf12c182dba1ce8f301186701157","size":234,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/search.svg","group":"UI Icons","record":{"name":"search.svg","blob":"5643fb288e65858d72b2cd3ac6cd5ffb","size":205,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/sidebar.svg","group":"UI Icons","record":{"name":"sidebar.svg","blob":"a2a0e780c78452a9f5b0e473e7a3dc1c","size":216,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/sparkles.svg","group":"UI Icons","record":{"name":"sparkles.svg","blob":"4408ce7938703036440a36f150746a2d","size":271,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/stack.svg","group":"UI Icons","record":{"name":"stack.svg","blob":"1d5b5c3c04f6db7bb772c0af9860dc47","size":246,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/sun.svg","group":"UI Icons","record":{"name":"sun.svg","blob":"55c5d5b108e89b1a680f0585795fc04f","size":288,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/terminal.svg","group":"UI Icons","record":{"name":"terminal.svg","blob":"323259b63b21e23bdf3c7057ea91e6d3","size":218,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/trash.svg","group":"UI Icons","record":{"name":"trash.svg","blob":"eb12b0fe790b2a518c43785de49b9390","size":249,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/wrap.svg","group":"UI Icons","record":{"name":"wrap.svg","blob":"875ec2bcc9ec27fd94d48ddf6218f898","size":241,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/wrench.svg","group":"UI Icons","record":{"name":"wrench.svg","blob":"89f5019701b690a6d1df217942aedcb7","size":282,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/uiicons/x.svg","group":"UI Icons","record":{"name":"x.svg","blob":"efcb7a3bb261f62221669dba3736b05b","size":167,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/agents/claudecode.svg","group":"Agent Marks","record":{"name":"claudecode.svg","blob":"1fb30c523b804df52bb8c185dacff88d","size":1694,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/agents/codex.svg","group":"Agent Marks","record":{"name":"codex.svg","blob":"b2061b03232b10afcb8d7200102a4cef","size":1601,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/agents/deepseek.svg","group":"Agent Marks","record":{"name":"deepseek.svg","blob":"69b24c26752089963bea6e5e4256573e","size":2166,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/agents/omp.svg","group":"Agent Marks","record":{"name":"omp.svg","blob":"689cb1d4e3847cd9a188da9828132e69","size":457,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/agents/opencode.svg","group":"Agent Marks","record":{"name":"opencode.svg","blob":"1a91bfe64db4787734b3e7bf3ac3f28b","size":233,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/agents/pi.svg","group":"Agent Marks","record":{"name":"pi.svg","blob":"4bbab68fa1770b2f6f0988bd455fb724","size":381,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/menubaricon@2x.png","group":"Logos","record":{"name":"menubaricon@2x.png","blob":"f06d1302f406c3f3a91172b05e241d66","size":6761,"type":"image/png"}}
+{"file":"internal/app/assets/fileicons/default_folder.svg","group":"File Icons","record":{"name":"default_folder.svg","blob":"2769a1a98b586599268d6464892ecbcf","size":194,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/fileicons/default_folder_opened.svg","group":"File Icons","record":{"name":"default_folder_opened.svg","blob":"28d02bc12111a848a333594b6e314761","size":314,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/fileicons/file_type_go.svg","group":"File Icons","record":{"name":"file_type_go.svg","blob":"e57833fdb01c3d907a0f0fe1562145c3","size":2092,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/fileicons/file_type_json.svg","group":"File Icons","record":{"name":"file_type_json.svg","blob":"89efce449a8e2d6224cd0984263ab7c5","size":1616,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/fileicons/file_type_js.svg","group":"File Icons","record":{"name":"file_type_js.svg","blob":"d68f37e152eda0ce5350de6bd21ce7e4","size":685,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/fileicons/file_type_python.svg","group":"File Icons","record":{"name":"file_type_python.svg","blob":"6ff4984f20c2edb883042275c9316cfc","size":1318,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/fileicons/file_type_rust.svg","group":"File Icons","record":{"name":"file_type_rust.svg","blob":"e3b757d00621b208470a24894170f279","size":4236,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/fileicons/file_type_css.svg","group":"File Icons","record":{"name":"file_type_css.svg","blob":"60770fec4356ea426c1757d2563f0558","size":1365,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/fileicons/file_type_yaml.svg","group":"File Icons","record":{"name":"file_type_yaml.svg","blob":"312b2f1c58eeaf8615db76c6d84e5dc7","size":1054,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/fileicons/file_type_toml.svg","group":"File Icons","record":{"name":"file_type_toml.svg","blob":"54af3f2d60a54a8a9d121c727a948277","size":311,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/fileicons/file_type_shell.svg","group":"File Icons","record":{"name":"file_type_shell.svg","blob":"d163b782ad9a6e8a1ce59a1768cf8660","size":446,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/fileicons/file_type_docker.svg","group":"File Icons","record":{"name":"file_type_docker.svg","blob":"8d19e1a20124f9ace8b8055aa00144de","size":5198,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/fileicons/file_type_markdown.svg","group":"File Icons","record":{"name":"file_type_markdown.svg","blob":"fa10b34b3c72cc10ac1c6f7013c366e7","size":552,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/fileicons/file_type_text.svg","group":"File Icons","record":{"name":"file_type_text.svg","blob":"2d4d4b3039b6b85ab7ea34580cb4bd86","size":626,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/fileicons/file_type_image.svg","group":"File Icons","record":{"name":"file_type_image.svg","blob":"5c893f16ace217a90a646fe8c590a933","size":506,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/fileicons/file_type_zip.svg","group":"File Icons","record":{"name":"file_type_zip.svg","blob":"9f172503d7d7e9d3f08b0045e446af3d","size":4727,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/fileicons/folder_type_git.svg","group":"File Icons","record":{"name":"folder_type_git.svg","blob":"28a9944d6c36038f53c2b6645e7fa50e","size":793,"type":"image/svg+xml"}}
+{"file":"internal/app/assets/fileicons/folder_type_src.svg","group":"File Icons","record":{"name":"folder_type_src.svg","blob":"efc5996f692df3f87076e3875007c490","size":1030,"type":"image/svg+xml"}}
+{"file":"/tmp/codebay-go-agent-dark.png","group":"Screenshots","record":{"name":"codebay-go-agent-dark.png","blob":"d728d353ab85601498f04bf6d8dc26dc","size":393682,"type":"image/png"}}
+{"file":"/tmp/codebay-go-agent-deepseek.png","group":"Screenshots","record":{"name":"codebay-go-agent-deepseek.png","blob":"ed986ad432861566822511c6c8453896","size":222505,"type":"image/png"}}
+{"file":"/tmp/codebay-go-agent.png","group":"Screenshots","record":{"name":"codebay-go-agent.png","blob":"bfd0204e7e4293f3929e9a6ab804d584","size":424941,"type":"image/png"}}
+{"file":"/tmp/codebay-go-agents.png","group":"Screenshots","record":{"name":"codebay-go-agents.png","blob":"baba2c28a44d18531edaef445f0ab15a","size":212655,"type":"image/png"}}
+{"file":"/tmp/codebay-go-ai-settings.png","group":"Screenshots","record":{"name":"codebay-go-ai-settings.png","blob":"b3eb48e8a45572a72c766fed56b96a58","size":241330,"type":"image/png"}}
+{"file":"/tmp/codebay-go-attachments.png","group":"Screenshots","record":{"name":"codebay-go-attachments.png","blob":"c7d65e63f1ad22c9fe92c7d5077bb006","size":216327,"type":"image/png"}}
+{"file":"/tmp/codebay-go-blame-dark.png","group":"Screenshots","record":{"name":"codebay-go-blame-dark.png","blob":"ef89ef8e0c44d7de2501e93bb9b1e99c","size":554266,"type":"image/png"}}
+{"file":"/tmp/codebay-go-blame.png","group":"Screenshots","record":{"name":"codebay-go-blame.png","blob":"c77c9a3972d1af0cd5bfee30a820a042","size":549565,"type":"image/png"}}
+{"file":"/tmp/codebay-go-branches.png","group":"Screenshots","record":{"name":"codebay-go-branches.png","blob":"095db08a17bd33a4acaf1fe94f3d9c82","size":195383,"type":"image/png"}}
+{"file":"/tmp/codebay-go-dark.png","group":"Screenshots","record":{"name":"codebay-go-dark.png","blob":"6bf5c0c41b893e7fde47ccb437153914","size":232021,"type":"image/png"}}
+{"file":"/tmp/codebay-go-diff.png","group":"Screenshots","record":{"name":"codebay-go-diff.png","blob":"fbb0c7c8667a70aa299c0000a7273e8c","size":269898,"type":"image/png"}}
+{"file":"/tmp/codebay-go-editor-settings.png","group":"Screenshots","record":{"name":"codebay-go-editor-settings.png","blob":"e2cbf57a4212cdadf30052b77e6f0b81","size":163990,"type":"image/png"}}
+{"file":"/tmp/codebay-go-editor-status.png","group":"Screenshots","record":{"name":"codebay-go-editor-status.png","blob":"747e8ab963ee31c4a640dbc6978be393","size":388770,"type":"image/png"}}
+{"file":"/tmp/codebay-go-empty.png","group":"Screenshots","record":{"name":"codebay-go-empty.png","blob":"cc373705e212e6662e5c0f5af2fe356e","size":341758,"type":"image/png"}}
+{"file":"/tmp/codebay-go-en-ai-settings.png","group":"Screenshots","record":{"name":"codebay-go-en-ai-settings.png","blob":"2ff09cc7c6a44ac1a553c8c681e8e4d7","size":205676,"type":"image/png"}}
+{"file":"/tmp/codebay-go-en-editor-settings.png","group":"Screenshots","record":{"name":"codebay-go-en-editor-settings.png","blob":"d167572dbebd61a1f5a9df738b4124da","size":173870,"type":"image/png"}}
+{"file":"/tmp/codebay-go-en-lsp-settings.png","group":"Screenshots","record":{"name":"codebay-go-en-lsp-settings.png","blob":"2fc3871630fc186338e07d862e462f7c","size":155057,"type":"image/png"}}
+{"file":"/tmp/codebay-go-en-quit-dialog.png","group":"Screenshots","record":{"name":"codebay-go-en-quit-dialog.png","blob":"6e45949ef36ec0aa5aeb4b9382f92788","size":78772,"type":"image/png"}}
+{"file":"/tmp/codebay-go-en-settings.png","group":"Screenshots","record":{"name":"codebay-go-en-settings.png","blob":"cb82ae8b159d68fdd510d2ffe9b304a6","size":121811,"type":"image/png"}}
+{"file":"/tmp/codebay-go-en.png","group":"Screenshots","record":{"name":"codebay-go-en.png","blob":"b64c1b3e1a75e0b98bc4b00025159f42","size":266933,"type":"image/png"}}
+{"file":"/tmp/codebay-go-file-tree.png","group":"Screenshots","record":{"name":"codebay-go-file-tree.png","blob":"4aab49e808494b67945110ddbb0c582c","size":477528,"type":"image/png"}}
+{"file":"/tmp/codebay-go-find.png","group":"Screenshots","record":{"name":"codebay-go-find.png","blob":"b04c4dc6b0daad9d3e76b7b3870e3c34","size":210150,"type":"image/png"}}
+{"file":"/tmp/codebay-go-floating-capsule-claude.png","group":"Screenshots","record":{"name":"codebay-go-floating-capsule-claude.png","blob":"146f0df475030f3f1e86ec9547e842fb","size":3245,"type":"image/png"}}
+{"file":"/tmp/codebay-go-floating-capsule-dark.png","group":"Screenshots","record":{"name":"codebay-go-floating-capsule-dark.png","blob":"b226ae5ba36cd0bcca10c70bd846342c","size":2541,"type":"image/png"}}
+{"file":"/tmp/codebay-go-floating-capsule-waiting.png","group":"Screenshots","record":{"name":"codebay-go-floating-capsule-waiting.png","blob":"9a514409dce040db6797d5b583b3b5b3","size":3746,"type":"image/png"}}
+{"file":"/tmp/codebay-go-floating-capsule.png","group":"Screenshots","record":{"name":"codebay-go-floating-capsule.png","blob":"97b57ef90ea766ddb14389cb55560eac","size":1781,"type":"image/png"}}
+{"file":"/tmp/codebay-go-floating-dark.png","group":"Screenshots","record":{"name":"codebay-go-floating-dark.png","blob":"2ad47ce70f12aed1b7ffc79a6d263bb9","size":46160,"type":"image/png"}}
+{"file":"/tmp/codebay-go-floating-empty-state.png","group":"Screenshots","record":{"name":"codebay-go-floating-empty-state.png","blob":"5b7ca81eea756de26067785287b0e424","size":51029,"type":"image/png"}}
+{"file":"/tmp/codebay-go-floating-expanded-dark.png","group":"Screenshots","record":{"name":"codebay-go-floating-expanded-dark.png","blob":"3823a79b60a0f01f81a5c8d84034b830","size":107348,"type":"image/png"}}
+{"file":"/tmp/codebay-go-floating-expanded.png","group":"Screenshots","record":{"name":"codebay-go-floating-expanded.png","blob":"c363e99bafbabb614c03a89d6fc1e5a0","size":105865,"type":"image/png"}}
+{"file":"/tmp/codebay-go-floating.png","group":"Screenshots","record":{"name":"codebay-go-floating.png","blob":"40a2c5a8d6860448b1584501a8636a7b","size":45533,"type":"image/png"}}
+{"file":"/tmp/codebay-go-folder-card-away.png","group":"Screenshots","record":{"name":"codebay-go-folder-card-away.png","blob":"41598c4cdf92287878508fa6968b064a","size":461424,"type":"image/png"}}
+{"file":"/tmp/codebay-go-folder-card.png","group":"Screenshots","record":{"name":"codebay-go-folder-card.png","blob":"c6c4244f482a7ead110ea45ad4b947c0","size":442495,"type":"image/png"}}
+{"file":"/tmp/codebay-go-git-branches.png","group":"Screenshots","record":{"name":"codebay-go-git-branches.png","blob":"513ce4fbd7d5fa4c0387766fe89ac632","size":231729,"type":"image/png"}}
+{"file":"/tmp/codebay-go-git-history.png","group":"Screenshots","record":{"name":"codebay-go-git-history.png","blob":"d72159bc427498ecd62595516c16d7fd","size":374730,"type":"image/png"}}
+{"file":"/tmp/codebay-go-git.png","group":"Screenshots","record":{"name":"codebay-go-git.png","blob":"51fc439226da383c342a409cd3c3b9d2","size":265860,"type":"image/png"}}
+{"file":"/tmp/codebay-go-gutter-menu.png","group":"Screenshots","record":{"name":"codebay-go-gutter-menu.png","blob":"87467028e4b2076d504eefe74f41ca8f","size":548850,"type":"image/png"}}
+{"file":"/tmp/codebay-go-hover-dark.png","group":"Screenshots","record":{"name":"codebay-go-hover-dark.png","blob":"34ede1d4693e70e8dc8489ebedcbde48","size":415022,"type":"image/png"}}
+{"file":"/tmp/codebay-go-hover-long.png","group":"Screenshots","record":{"name":"codebay-go-hover-long.png","blob":"49726bc25f3fca01779f84963a8bb264","size":499327,"type":"image/png"}}
+{"file":"/tmp/codebay-go-hover.png","group":"Screenshots","record":{"name":"codebay-go-hover.png","blob":"8a94faeecfc9bbc67d949f7b71cb4dbd","size":414970,"type":"image/png"}}
+{"file":"/tmp/codebay-go-image.png","group":"Screenshots","record":{"name":"codebay-go-image.png","blob":"b04c4dc6b0daad9d3e76b7b3870e3c34","size":210150,"type":"image/png"}}
+{"file":"/tmp/codebay-go-link.png","group":"Screenshots","record":{"name":"codebay-go-link.png","blob":"e148ea65f1bbff79c33c69d6f179b47d","size":486402,"type":"image/png"}}
+{"file":"/tmp/codebay-go-lsp-custom.png","group":"Screenshots","record":{"name":"codebay-go-lsp-custom.png","blob":"82de41ce5fde250500eddb1bb374f9d3","size":177876,"type":"image/png"}}
+{"file":"/tmp/codebay-go-lsp-install.png","group":"Screenshots","record":{"name":"codebay-go-lsp-install.png","blob":"8daec00e088a2890de428b37e37261e9","size":332607,"type":"image/png"}}
+{"file":"/tmp/codebay-go-lsp-language.png","group":"Screenshots","record":{"name":"codebay-go-lsp-language.png","blob":"59dda006722e366f3ab92e6fb8e6d7b6","size":163912,"type":"image/png"}}
+{"file":"/tmp/codebay-go-lsp-manual.png","group":"Screenshots","record":{"name":"codebay-go-lsp-manual.png","blob":"027f8804e7ce4738cf42290b8e755aa1","size":345607,"type":"image/png"}}
+{"file":"/tmp/codebay-go-lsp-servers-dark.png","group":"Screenshots","record":{"name":"codebay-go-lsp-servers-dark.png","blob":"405d8f64b5368e9539655efbe7942906","size":528160,"type":"image/png"}}
+{"file":"/tmp/codebay-go-lsp-servers.png","group":"Screenshots","record":{"name":"codebay-go-lsp-servers.png","blob":"ffeb44a49bae3047ba5166a6a684ee3a","size":527338,"type":"image/png"}}
+{"file":"/tmp/codebay-go-lsp-settings.png","group":"Screenshots","record":{"name":"codebay-go-lsp-settings.png","blob":"40ec414018d138b7d6b6f439c4b8c60b","size":197142,"type":"image/png"}}
+{"file":"/tmp/codebay-go-mode-code.png","group":"Screenshots","record":{"name":"codebay-go-mode-code.png","blob":"af055b1661084c38237912eaf796c70f","size":433583,"type":"image/png"}}
+{"file":"/tmp/codebay-go-palette.png","group":"Screenshots","record":{"name":"codebay-go-palette.png","blob":"d34c9a7e3079ed6f9f66b3403b0bc67b","size":233394,"type":"image/png"}}
+{"file":"/tmp/codebay-go-preview-large.png","group":"Screenshots","record":{"name":"codebay-go-preview-large.png","blob":"11126953459d9e195933ccd4724939dc","size":386587,"type":"image/png"}}
+{"file":"/tmp/codebay-go-preview-source.png","group":"Screenshots","record":{"name":"codebay-go-preview-source.png","blob":"be41922bbec0a1c7369bf6d2d659c435","size":373078,"type":"image/png"}}
+{"file":"/tmp/codebay-go-preview.png","group":"Screenshots","record":{"name":"codebay-go-preview.png","blob":"e2fda3ff2d67a700e701d287dfdf0998","size":370026,"type":"image/png"}}
+{"file":"/tmp/codebay-go-projects-settings.png","group":"Screenshots","record":{"name":"codebay-go-projects-settings.png","blob":"dcd5d285b4b0013c13753d4560f21000","size":120874,"type":"image/png"}}
+{"file":"/tmp/codebay-go-quit-dialog-dark.png","group":"Screenshots","record":{"name":"codebay-go-quit-dialog-dark.png","blob":"69688c759c5f7d48da6d8961b8d5d8e5","size":78479,"type":"image/png"}}
+{"file":"/tmp/codebay-go-quit-dialog-test-dark.png","group":"Screenshots","record":{"name":"codebay-go-quit-dialog-test-dark.png","blob":"c85c01dd6f43509fc0c1d8554a3b7afc","size":86122,"type":"image/png"}}
+{"file":"/tmp/codebay-go-quit-dialog-test.png","group":"Screenshots","record":{"name":"codebay-go-quit-dialog-test.png","blob":"b7562705d3a9527111a17a495c46cc34","size":80406,"type":"image/png"}}
+{"file":"/tmp/codebay-go-quit-dialog.png","group":"Screenshots","record":{"name":"codebay-go-quit-dialog.png","blob":"03534f183886c50c9b249adaaf4cb9d0","size":84773,"type":"image/png"}}
+{"file":"/tmp/codebay-go-rail-inuse.png","group":"Screenshots","record":{"name":"codebay-go-rail-inuse.png","blob":"5ceab42a50c607312626f633454fc703","size":477837,"type":"image/png"}}
+{"file":"/tmp/codebay-go-reader-empty.png","group":"Screenshots","record":{"name":"codebay-go-reader-empty.png","blob":"3efe641112f8c466ecc71bcd2ddce877","size":285527,"type":"image/png"}}
+{"file":"/tmp/codebay-go-reader-tab-scroll.png","group":"Screenshots","record":{"name":"codebay-go-reader-tab-scroll.png","blob":"2e7fc3628525ee28868c64456aa9df47","size":465294,"type":"image/png"}}
+{"file":"/tmp/codebay-go-reader-tabs-dark.png","group":"Screenshots","record":{"name":"codebay-go-reader-tabs-dark.png","blob":"b6b171bf7ac7cdddd2a2e3ce3e2f0e14","size":444380,"type":"image/png"}}
+{"file":"/tmp/codebay-go-reader-tabs.png","group":"Screenshots","record":{"name":"codebay-go-reader-tabs.png","blob":"59dfea5b771c21a33d1b6bcfa05f4d75","size":436787,"type":"image/png"}}
+{"file":"/tmp/codebay-go-settings.png","group":"Screenshots","record":{"name":"codebay-go-settings.png","blob":"63881e67035588eac01ab4b3353783fe","size":115734,"type":"image/png"}}
+{"file":"/tmp/codebay-go-tab-dark.png","group":"Screenshots","record":{"name":"codebay-go-tab-dark.png","blob":"7190915b28cc0a812395dbc4700911bf","size":178719,"type":"image/png"}}
+{"file":"/tmp/codebay-go-tab.png","group":"Screenshots","record":{"name":"codebay-go-tab.png","blob":"894a76fee5952631b58a52e29dd483d8","size":177607,"type":"image/png"}}
+{"file":"/tmp/codebay-go-terminal-settings.png","group":"Screenshots","record":{"name":"codebay-go-terminal-settings.png","blob":"ad38e5925d5a52d659d3cf690ceb730b","size":184919,"type":"image/png"}}
+{"file":"/tmp/codebay-go-usages-dark.png","group":"Screenshots","record":{"name":"codebay-go-usages-dark.png","blob":"13b11a7841de8ca74aad7fb1485be85f","size":469743,"type":"image/png"}}
+{"file":"/tmp/codebay-go-usages.png","group":"Screenshots","record":{"name":"codebay-go-usages.png","blob":"d73e25b49552c605153cd7354376d0c1","size":466215,"type":"image/png"}}
+{"file":"/tmp/codebay-go-workbench.png","group":"Screenshots","record":{"name":"codebay-go-workbench.png","blob":"733764c4a3c00cb2a07a355a781f8cf5","size":260086,"type":"image/png"}}

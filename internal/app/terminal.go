@@ -665,8 +665,13 @@ func (a *App) startDraft() {
 }
 
 // pickAttachments appends the chosen files to the composer; the system
-// dialog blocks until answered, so it runs off the view.
+// dialog blocks until answered, so it runs off the view. A remote project
+// picks over the palette: local paths mean nothing to the remote agent.
 func (a *App) pickAttachments() {
+	if project, ok := a.project(a.activeProject); ok && project.Remote != "" {
+		a.openFilePick(project, func(paths []string) { a.addDraftAttachments(paths) })
+		return
+	}
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:      a.win,

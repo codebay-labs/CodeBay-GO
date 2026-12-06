@@ -307,6 +307,9 @@ func main() {
 	state.OpenSettingsPageByKeyForRender("general")
 	time.Sleep(300 * time.Millisecond)
 	write("/tmp/codebay-go-settings.png", settingsFrame(state))
+	state.OpenSettingsPageByKeyForRender("projects")
+	time.Sleep(300 * time.Millisecond)
+	write("/tmp/codebay-go-projects-settings.png", settingsFrame(state))
 	// A directory that holds several projects has one server each: the card the
 	// footer chip opens lists them with the project they serve.
 	state.CloseSettingsForRender()

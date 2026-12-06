@@ -141,6 +141,12 @@ func dialDaemon(ctx context.Context, socketPath string) (*daemonClient, error) {
 // newDaemonClient owns conn and performs the handshake over it; tests hand it a
 // net.Pipe instead of a socket.
 func newDaemonClient(ctx context.Context, conn net.Conn) (*daemonClient, error) {
+	return newDaemonClientWithToken(ctx, conn, "")
+}
+
+// newDaemonClientWithToken is newDaemonClient for a loopback listener, whose
+// HELLO must carry the token file's value.
+func newDaemonClientWithToken(ctx context.Context, conn net.Conn, token string) (*daemonClient, error) {
 	c := &daemonClient{
 		conn:    conn,
 		done:    make(chan struct{}),
@@ -148,10 +154,14 @@ func newDaemonClient(ctx context.Context, conn net.Conn) (*daemonClient, error) 
 		helloEr: make(chan error, 1),
 	}
 	go c.readLoop()
-	hello, err := json.Marshal(map[string]uint8{
+	body := map[string]any{
 		"min": ipc.ProtocolVersion,
 		"max": ipc.ProtocolVersion,
-	})
+	}
+	if token != "" {
+		body["token"] = token
+	}
+	hello, err := json.Marshal(body)
 	if err != nil {
 		c.Close()
 		return nil, err

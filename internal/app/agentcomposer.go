@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -41,10 +42,13 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 		card.Children(func() {
 			a.agentAttachmentRow(c, tab)
 			a.agentSlashMenu(c, tab)
+			a.agentMentionMenu(c, tab)
+			tab.agentMenuReveal = false
 			input := ui.TextAreaBase(c, &tab.agentDraft).Lines(1, 8).Grow(1).FontSize(agentBodyFont).
-				Placeholder(t("给 Agent 发消息，/ 调用命令…", "Message the agent, / for commands…")).
+				Placeholder(t("给 Agent 发消息，/ 命令，@ 文件…", "Message the agent, / commands, @ files…")).
 				PlaceholderColor(p.Faint)
 			input.OnPaste(func(text string) bool { return a.agentPaste(c, tab, text) })
+			input.OnTextKey(func(k ui.TextKey) bool { return a.agentMenuKey(tab, k) })
 			// The model, effort and permission pickers live here, at the foot of
 			// the input, where the eye lands before sending.
 			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
@@ -102,8 +106,8 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 }
 
 // agentPermissionButton is the permission control: the agent's own modes when
-// it offers them, plus a client-side auto-approve that relaxes permissions for
-// any agent (DeepSeek Harness offers no native mode, so this is its switch).
+// it offers them, otherwise a client-side auto-approve switch (DeepSeek Harness
+// offers no native mode). An agent with its own modes needs no client switch.
 func (a *App) agentPermissionButton(c *ui.Context, tab *Tab) {
 	p := a.palette
 	// Permission presets are agent-specific: some agents advertise them as a
@@ -112,9 +116,7 @@ func (a *App) agentPermissionButton(c *ui.Context, tab *Tab) {
 	hasNative = hasNative && len(native.Options) > 0
 	hasModes := len(tab.agentModes) > 0
 	label := t("逐次确认", "Ask each time")
-	if tab.agentAutoApprove {
-		label = t("自动允许", "Auto-approve")
-	} else if hasNative {
+	if hasNative {
 		label = configValueName(native, native.CurrentValue)
 	} else if hasModes {
 		label = tab.agentCurrentMode
@@ -123,6 +125,8 @@ func (a *App) agentPermissionButton(c *ui.Context, tab *Tab) {
 				label = m.Name
 			}
 		}
+	} else if tab.agentAutoApprove {
+		label = t("自动允许", "Auto-approve")
 	}
 	button := ui.ButtonBase(c).Height(agentChipH).Padding(0, 8).Gap(5).Radius(agentChipRadius).
 		Background(p.Chip).Label(t("权限", "Permissions"))
@@ -145,28 +149,23 @@ func (a *App) agentPermissionButton(c *ui.Context, tab *Tab) {
 				if name == "" {
 					name = acp.HumanValue(v.Value)
 				}
-				on := !tab.agentAutoApprove && v.Value == native.CurrentValue
-				if m.Item(name).Checked(on).Chosen() {
-					a.agentSetAutoApprove(tab, false)
+				if m.Item(name).Checked(v.Value == native.CurrentValue).Chosen() {
 					a.agentSetConfig(tab, native.ID, v.Value)
 				}
 			}
-			m.Separator()
 		} else if hasModes {
 			for _, mode := range tab.agentModes {
-				on := !tab.agentAutoApprove && mode.ID == tab.agentCurrentMode
-				if m.Item(mode.Name).Checked(on).Chosen() {
-					a.agentSetAutoApprove(tab, false)
+				if m.Item(mode.Name).Checked(mode.ID == tab.agentCurrentMode).Chosen() {
 					a.agentSetConfig(tab, "mode", mode.ID)
 				}
 			}
-			m.Separator()
-		}
-		if m.Item(t("逐次确认", "Ask each time")).Checked(!tab.agentAutoApprove && !hasNative && !hasModes).Chosen() {
-			a.agentSetAutoApprove(tab, false)
-		}
-		if m.Item(t("自动允许", "Auto-approve")).Checked(tab.agentAutoApprove).Chosen() {
-			a.agentSetAutoApprove(tab, true)
+		} else {
+			if m.Item(t("逐次确认", "Ask each time")).Checked(!tab.agentAutoApprove).Chosen() {
+				a.agentSetAutoApprove(tab, false)
+			}
+			if m.Item(t("自动允许", "Auto-approve")).Checked(tab.agentAutoApprove).Chosen() {
+				a.agentSetAutoApprove(tab, true)
+			}
 		}
 	})
 }
@@ -216,45 +215,215 @@ func (a *App) agentAttachmentRow(c *ui.Context, tab *Tab) {
 	}
 }
 
-// agentSlashMenu lists the commands matching a draft that begins with "/".
-func (a *App) agentSlashMenu(c *ui.Context, tab *Tab) {
+// slashMatches is the command menu's answer for the draft's leading "/word".
+func (a *App) slashMatches(tab *Tab) ([]acp.Command, string) {
 	if len(tab.agentCommands) == 0 || !strings.HasPrefix(tab.agentDraft, "/") {
-		return
+		return nil, ""
 	}
 	query := strings.TrimPrefix(tab.agentDraft, "/")
 	if i := strings.IndexAny(query, " \n"); i >= 0 {
 		query = query[:i]
 	}
 	query = strings.ToLower(query)
-	p := a.palette
 	var matches []acp.Command
 	for _, cmd := range tab.agentCommands {
 		if query == "" || strings.Contains(strings.ToLower(cmd.Name), query) {
 			matches = append(matches, cmd)
 		}
 	}
-	if len(matches) == 0 {
+	return matches, query
+}
+
+// agentSlashMenu lists the commands matching a draft that begins with "/":
+// every match, wheel-scrollable, with the arrow-key highlight revealed.
+func (a *App) agentSlashMenu(c *ui.Context, tab *Tab) {
+	matches, query := a.slashMatches(tab)
+	if len(matches) == 0 || tab.agentMenuEsc == tab.agentDraft {
 		return
 	}
-	if len(matches) > 8 {
-		matches = matches[:8]
+	if tab.agentSlashQuery != query {
+		tab.agentSlashQuery, tab.agentSlashSel = query, 0
 	}
-	ui.Column(c).FillWidth().Gap(2).Padding(4, 4).Radius(8).Background(p.Raised).
+	tab.agentSlashSel = clampMenuSel(tab.agentSlashSel, len(matches))
+	p := a.palette
+	ui.Scroll(c).MaxHeight(264).FillWidth().Padding(4).Gap(2).Radius(8).Background(p.Raised).
 		Border(1, p.Hairline).Children(func() {
-		for _, cmd := range matches {
+		for i, cmd := range matches {
 			row := ui.Row(c).FillWidth().Gap(8).Padding(4, 6).Radius(6).AlignItems(ui.Center).Label(cmd.Name)
-			if row.Hovered() {
+			switch {
+			case i == tab.agentSlashSel:
+				row.Background(p.Selection)
+			case row.Hovered():
 				row.Background(p.Hover)
 			}
 			row.Children(func() {
 				ui.Text(c, "/"+cmd.Name).FontSize(12).TextColor(p.Ink).Shrink(0)
 				ui.Text(c, cmd.Description).FontSize(11).TextColor(p.Faint).Grow(1).MaxLines(1).Ellipsis("…")
 			})
+			if i == tab.agentSlashSel && tab.agentMenuReveal {
+				row.ScrollIntoView()
+			}
 			if row.Clicked() {
-				tab.agentDraft = "/" + cmd.Name + " "
+				a.agentPickSlash(tab, cmd)
 			}
 		}
 	})
+}
+
+func (a *App) agentPickSlash(tab *Tab, cmd acp.Command) {
+	tab.agentDraft = "/" + cmd.Name + " "
+}
+
+// clampMenuSel keeps a highlight inside a menu that shrinks under it.
+func clampMenuSel(i, n int) int {
+	if i < 0 {
+		return 0
+	}
+	if i >= n {
+		return n - 1
+	}
+	return i
+}
+
+// agentMenuKey drives both composer menus from the field: arrows move the
+// highlight, Enter takes it, Escape dismisses until the draft changes again.
+func (a *App) agentMenuKey(tab *Tab, k ui.TextKey) bool {
+	if k.Mods != 0 {
+		return false
+	}
+	escaped := tab.agentMenuEsc == tab.agentDraft
+	slash, _ := a.slashMatches(tab)
+	slashOpen := len(slash) > 0 && !escaped
+	mention, at := a.mentionMatches(tab)
+	mentionOpen := len(mention) > 0
+	switch k.Key {
+	case ui.KeyDown, ui.KeyUp:
+		step := 1
+		if k.Key == ui.KeyUp {
+			step = -1
+		}
+		switch {
+		case slashOpen:
+			tab.agentSlashSel = clampMenuSel(tab.agentSlashSel+step, len(slash))
+			tab.agentMenuReveal = true
+			return true
+		case mentionOpen:
+			tab.agentMentionSel = clampMenuSel(tab.agentMentionSel+step, len(mention))
+			tab.agentMenuReveal = true
+			return true
+		}
+	case ui.KeyEnter:
+		if slashOpen {
+			a.agentPickSlash(tab, slash[clampMenuSel(tab.agentSlashSel, len(slash))])
+			return true
+		}
+		if mentionOpen {
+			rel := mention[clampMenuSel(tab.agentMentionSel, len(mention))]
+			tab.agentDraft = tab.agentDraft[:at] + "@" + rel + " "
+			a.agentAddFiles(tab, []string{a.attachmentPath(tab.ProjectID, rel)})
+			return true
+		}
+	case ui.KeyEscape:
+		if slashOpen || mentionOpen {
+			tab.agentMenuEsc = tab.agentDraft
+			return true
+		}
+	}
+	return false
+}
+
+// agentMentionMenu lists project files matching a trailing "@query"; choosing
+// one keeps the mention in the text and rides the same attachment chain as the
+// picker, so remote files reach the agent as resource_link / image blocks.
+// mentionMatches is the file menu's answer for the draft's trailing "@word".
+func (a *App) mentionMatches(tab *Tab) ([]string, int) {
+	query, at, ok := mentionQuery(tab.agentDraft)
+	if !ok || tab.agentMenuEsc == tab.agentDraft {
+		return nil, 0
+	}
+	project, ok := a.project(tab.ProjectID)
+	if !ok {
+		return nil, 0
+	}
+	data := a.panelsFor(project.ID)
+	a.ensurePanels(project)
+	if !data.loaded {
+		return nil, 0
+	}
+	return mentionFiles(data.files, query), at
+}
+
+func (a *App) agentMentionMenu(c *ui.Context, tab *Tab) {
+	matches, at := a.mentionMatches(tab)
+	if len(matches) == 0 {
+		return
+	}
+	if query := tab.agentDraft[at+1:]; tab.agentMentionQuery != query {
+		tab.agentMentionQuery, tab.agentMentionSel = query, 0
+	}
+	tab.agentMentionSel = clampMenuSel(tab.agentMentionSel, len(matches))
+	p := a.palette
+	ui.Scroll(c).MaxHeight(264).FillWidth().Padding(4).Gap(2).Radius(8).Background(p.Raised).
+		Border(1, p.Hairline).Children(func() {
+		for i, rel := range matches {
+			row := ui.Row(c).FillWidth().Padding(4, 6).Radius(6).AlignItems(ui.Center).Label(rel)
+			switch {
+			case i == tab.agentMentionSel:
+				row.Background(p.Selection)
+			case row.Hovered():
+				row.Background(p.Hover)
+			}
+			row.Children(func() {
+				ui.Text(c, "@"+rel).FontSize(12).TextColor(p.Ink).Grow(1).SingleLine().Ellipsis("…")
+			})
+			if i == tab.agentMentionSel && tab.agentMenuReveal {
+				row.ScrollIntoView()
+			}
+			if row.Clicked() {
+				tab.agentDraft = tab.agentDraft[:at] + "@" + rel + " "
+				a.agentAddFiles(tab, []string{a.attachmentPath(tab.ProjectID, rel)})
+			}
+		}
+	})
+}
+
+// mentionQuery finds the "@word" still being typed: an "@" glued to a word (an
+// email) is not a mention, and a space ends the token, closing the menu.
+func mentionQuery(draft string) (query string, at int, ok bool) {
+	at = strings.LastIndex(draft, "@")
+	if at < 0 {
+		return "", 0, false
+	}
+	if at > 0 && !strings.ContainsRune(" \n\t(\"'", rune(draft[at-1])) {
+		return "", 0, false
+	}
+	query = draft[at+1:]
+	if strings.ContainsAny(query, " \n\t") {
+		return "", 0, false
+	}
+	return query, at, true
+}
+
+// mentionFiles keeps tree paths containing the query, basename hits first,
+// capped like the slash menu so a big tree stays a menu, not a wall.
+func mentionFiles(files []string, query string) []string {
+	q := strings.ToLower(query)
+	var base, rest []string
+	for _, f := range files {
+		if q != "" && !strings.Contains(strings.ToLower(f), q) {
+			continue
+		}
+		if strings.Contains(strings.ToLower(filepath.Base(f)), q) {
+			base = append(base, f)
+		} else {
+			rest = append(rest, f)
+		}
+	}
+	matches := append(base, rest...)
+	if len(matches) > 8 {
+		matches = matches[:8]
+	}
+	return matches
 }
 
 func (a *App) agentAttachButton(c *ui.Context, tab *Tab) {
@@ -275,7 +444,13 @@ func (a *App) agentAttachButton(c *ui.Context, tab *Tab) {
 }
 
 // agentPickFiles opens the file dialog and adds the choice to the composer.
+// A remote project picks over the palette instead: the dialog only sees this
+// Mac, whose files the remote agent cannot read.
 func (a *App) agentPickFiles(tab *Tab) {
+	if project, ok := a.project(tab.ProjectID); ok && project.Remote != "" {
+		a.openFilePick(project, func(paths []string) { a.agentAddFiles(tab, paths) })
+		return
+	}
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:      a.win,

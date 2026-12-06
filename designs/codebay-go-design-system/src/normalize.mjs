@@ -1,0 +1,1 @@
+let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{const j=JSON.parse(d);console.log(JSON.stringify({file:process.argv[2],group:process.argv[3],record:j.record}))}catch(e){console.log(JSON.stringify({file:process.argv[2],group:process.argv[3],error:d.slice(0,200)}))}});

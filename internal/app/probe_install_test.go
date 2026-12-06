@@ -3,15 +3,17 @@ package app
 import (
 	"os"
 	"testing"
+	"time"
 )
 
-func TestProbeInstallOnly(t *testing.T) {
+func TestProbeInstallRemoteDaemon(t *testing.T) {
 	host := os.Getenv("CODEBAY_REMOTE_PROBE")
 	if host == "" {
-		t.Skip("set CODEBAY_REMOTE_PROBE")
+		t.Skip("CODEBAY_REMOTE_PROBE not set")
 	}
-	a := &App{}
-	if err := a.installRemoteDaemon(host); err != nil {
+	start := time.Now()
+	if err := (&App{}).installRemoteDaemon(host); err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("installed in %s", time.Since(start).Round(time.Millisecond))
 }

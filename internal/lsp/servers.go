@@ -499,6 +499,25 @@ func Find(spec *ServerSpec) (Executable, bool) {
 	}
 }
 
+// ResolveSpec builds a server's command line without checking this machine.
+// Remote servers live on the SSH host, so their executable is found there;
+// language settings still name the command, arguments and environment.
+func ResolveSpec(spec *ServerSpec) (Executable, bool) {
+	if spec == nil {
+		return Executable{}, false
+	}
+	settings := SettingsForLanguage(spec.LanguageID)
+	if settings.Server == "none" {
+		return Executable{}, false
+	}
+	command := strings.TrimSpace(settings.Command)
+	if command == "" {
+		command = spec.Command
+	}
+	args := append(append([]string(nil), spec.Args...), settings.Args...)
+	return Executable{Spec: spec, Command: command, Args: args, Env: settings.Env}, true
+}
+
 // specInChain is the server called id on spec's fallback chain.
 func specInChain(spec *ServerSpec, id string) *ServerSpec {
 	for current := spec; current != nil; current = current.Fallback {

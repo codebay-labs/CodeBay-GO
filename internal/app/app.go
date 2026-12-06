@@ -141,6 +141,14 @@ type App struct {
 	// remoteBoots are in-flight bootstraps, so a second caller waits on the
 	// first instead of starting a duplicate tunnel.
 	remoteBoots map[string]*remoteBoot
+	// remoteStates drive the full-page connection view: a host without a
+	// backend shows connecting, then the failure, instead of stale content.
+	remoteStates map[string]*remoteConnState
+	// remoteLogScroll follows the connection log while it grows; remoteLogSeen
+	// notices a new tail without rebuilding the scroll on every frame.
+	remoteLogScroll ui.ScrollState
+	remoteLogHost   string
+	remoteLogSeen   int
 	// remoteCache is the local stale-while-revalidate copy of remote reads:
 	// panels, history and file text open from it at once, then refresh.
 	remoteCache *remotecache.Store
@@ -188,6 +196,9 @@ type App struct {
 	windowPainted string
 	blankSeq      int
 	settingsRows  int
+
+	// pick is the remote file picker dialog; nil until first asked for.
+	pick *filePickState
 
 	// Palette workstream.
 	paletteOpen  bool
@@ -634,6 +645,7 @@ func (a *App) reload() {
 		a.err = err.Error()
 	} else {
 		a.settingsValues = doc.Values
+		currentRemoteSettings = doc.Values
 		if v, ok := doc.Values["appearance"].(string); ok {
 			a.appearance = v
 		}
@@ -898,7 +910,7 @@ func (a *App) restoreTabs() {
 				}
 				spec := launch.Spec{WorkspacePath: entry.WorkspacePath}
 				name := ""
-				if agent, err := a.launchAgent(session.Agent); err == nil {
+				if agent, err := a.launchAgentFor(project.Remote, session.Agent); err == nil {
 					spec.Agent = agent
 					name = agent.Name
 				}
@@ -944,7 +956,7 @@ func (a *App) restoreTabs() {
 		if !ok {
 			continue
 		}
-		agent, err := a.launchAgent(string(session.Agent))
+		agent, err := a.launchAgentFor(project.Remote, string(session.Agent))
 		if err != nil {
 			continue
 		}
@@ -952,13 +964,10 @@ func (a *App) restoreTabs() {
 		if session.FileURL != nil {
 			filePath = session.FileURL.Path()
 		}
-		spec, err := launch.Resume(a.launchRequest(agent, project, entry.WorkspacePath),
-			launch.Session{ID: session.ID, Title: session.Title, FilePath: filePath})
-		if err != nil {
-			continue
-		}
+		req := a.launchRequest(agent, project, entry.WorkspacePath)
+		sess := launch.Session{ID: session.ID, Title: session.Title, FilePath: filePath}
 		a.post(func() {
-			a.startTabOnSurface("main", project, spec, string(agent.Kind), agent.Name, session.ID, "")
+			a.startTabOnSurface("main", project, req, &sess, "")
 		})
 		restored++
 	}
@@ -987,7 +996,7 @@ func (a *App) resumeSpec(tab *Tab) (launch.Spec, bool) {
 	if !ok {
 		return launch.Spec{}, false
 	}
-	agent, err := a.launchAgent(tab.AgentKind)
+	agent, err := a.launchAgentFor(project.Remote, tab.AgentKind)
 	if err != nil {
 		return launch.Spec{}, false
 	}
@@ -999,8 +1008,20 @@ func (a *App) resumeSpec(tab *Tab) (launch.Spec, bool) {
 	if session.FileURL != nil {
 		filePath = session.FileURL.Path()
 	}
-	spec, err := launch.Resume(a.launchRequest(agent, project, tab.WorkspacePath),
-		launch.Session{ID: session.ID, Title: session.Title, FilePath: filePath})
+	req := a.launchRequest(agent, project, tab.WorkspacePath)
+	sess := launch.Session{ID: session.ID, Title: session.Title, FilePath: filePath}
+	if project.Remote != "" {
+		b := a.remoteBackendFor(project.Remote)
+		if b == nil {
+			return launch.Spec{}, false
+		}
+		spec, err := a.resolveRemoteLaunch(b, req, &sess, "")
+		if err != nil {
+			return launch.Spec{}, false
+		}
+		return spec, true
+	}
+	spec, err := launch.Resume(req, sess)
 	if err != nil {
 		return launch.Spec{}, false
 	}
@@ -1047,17 +1068,7 @@ func (a *App) toggleProject(id string) {
 	if a.sessions[id] == nil && !a.loading[id] {
 		a.loadSessions(id)
 	}
-	project, ok := a.project(id)
-	if !ok {
-		return
-	}
-	if a.scanned == nil {
-		a.scanned = map[string]bool{}
-	}
-	if !a.scanned[id] {
-		a.scanned[id] = true
-		a.scanProject(project)
-	}
+	a.scanOnce(id)
 }
 
 func (a *App) loadSessions(projectID string) {
@@ -1206,29 +1217,21 @@ func (a *App) openSession(p projects.Project, s agentsession.AgentSession) {
 // startTerminalSession resumes a conversation in a terminal tab, the way the
 // app has always opened one.
 func (a *App) startTerminalSession(p projects.Project, s agentsession.AgentSession) {
-	if a.acpEnabled(string(s.Agent)) {
+	if a.acpEnabledFor(p, string(s.Agent)) {
 		a.startACPSession(p, launch.Kind(s.Agent), p.Path, "", s.ID)
 		return
 	}
-	agent, err := launch.Builtin(launch.Kind(s.Agent))
+	agent, err := a.launchAgentFor(p.Remote, string(s.Agent))
 	if err != nil {
 		a.err = err.Error()
 		return
 	}
-	req := launch.Request{
-		Agent:   agent,
-		Project: launch.Project{Name: p.Name, Path: p.Path},
-	}
+	req := a.launchRequest(agent, p, p.Path)
 	session := launch.Session{ID: s.ID, Title: s.Title}
 	if s.FileURL != nil {
 		session.FilePath = s.FileURL.Path()
 	}
-	spec, err := launch.Resume(req, session)
-	if err != nil {
-		a.err = err.Error()
-		return
-	}
-	a.startTab(p, spec, string(s.Agent), agent.Name, s.ID, "")
+	a.startTab(p, req, &session, "")
 }
 
 // newSession starts a fresh conversation for a project; an empty prompt opens
@@ -1254,45 +1257,39 @@ func (a *App) embedsNewSession(kind launch.Kind, prompt string) bool {
 
 // newSessionWith starts an agent in one project, optionally in a worktree.
 func (a *App) newSessionWith(p projects.Project, kind launch.Kind, directory, prompt string) {
-	if a.acpEnabled(string(kind)) {
+	if a.acpEnabledFor(p, string(kind)) {
 		a.startACPSession(p, kind, directory, prompt, "")
 		return
 	}
 	if a.embedsNewSession(kind, prompt) {
-		if !a.agentEnabled(string(launch.DeepSeek)) {
+		if !a.agentEnabledFor(p, string(launch.DeepSeek)) {
 			a.err = "DeepSeek" + t(" 没有启用，去设置里打开它。", " is not enabled; turn it on in Settings.")
 			return
 		}
 		a.openNewWebSession(p, directory, prompt)
 		return
 	}
-	agent, err := a.launchAgent(string(kind))
+	agent, err := a.launchAgentFor(p.Remote, string(kind))
 	if err != nil {
 		a.err = err.Error()
 		return
 	}
-	req := launch.Request{
-		Agent:     agent,
-		Project:   launch.Project{Name: p.Name, Path: p.Path},
-		Directory: directory,
-	}
-	spec, err := launch.New(req, prompt)
-	if err != nil {
-		a.err = err.Error()
-		return
-	}
-	a.startTab(p, spec, string(agent.Kind), agent.Name, "", prompt)
+	req := a.launchRequest(agent, p, directory)
+	a.startTab(p, req, nil, prompt)
 }
 
-func (a *App) startTab(p projects.Project, spec launch.Spec, kind, agentName, sessionID, prompt string) {
-	a.startTabOnSurface("main", p, spec, kind, agentName, sessionID, prompt)
+func (a *App) startTab(p projects.Project, req launch.Request, session *launch.Session, prompt string) {
+	a.startTabOnSurface("main", p, req, session, prompt)
 }
 
-// startTabOnSurface starts a tab for the window that asked for it.
-func (a *App) startTabOnSurface(surface string, p projects.Project, spec launch.Spec,
-	kind, agentName, sessionID, prompt string) *Tab {
+// startTabOnSurface starts a tab for the window that asked for it. A remote
+// project's command line is resolved by its daemon, not by this client.
+func (a *App) startTabOnSurface(surface string, p projects.Project, req launch.Request,
+	session *launch.Session, prompt string) *Tab {
+	var spec launch.Spec
 	if p.Remote != "" {
-		if a.remoteBackendFor(p.Remote) == nil {
+		b := a.remoteBackendFor(p.Remote)
+		if b == nil {
 			// First connect takes ssh round trips; bootstrap off the view and
 			// retry once the tunnel is up.
 			go func() {
@@ -1300,17 +1297,33 @@ func (a *App) startTabOnSurface(surface string, p projects.Project, spec launch.
 					a.post(func() { a.err = err.Error() })
 					return
 				}
-				a.post(func() { a.startTabOnSurface(surface, p, spec, kind, agentName, sessionID, prompt) })
+				a.post(func() { a.startTabOnSurface(surface, p, req, session, prompt) })
 			}()
 			return nil
 		}
-		// The server resolves the program on its own PATH; a local absolute
-		// path or the local environment would be wrong there.
-		if len(spec.Argv) > 0 {
-			spec.Argv[0] = filepath.Base(spec.Argv[0])
+		var err error
+		spec, err = a.resolveRemoteLaunch(b, req, session, prompt)
+		if err != nil {
+			a.err = fmt.Sprintf("%s：%v", req.Agent.Name, err)
+			return nil
 		}
-		spec.Env = nil
+	} else {
+		var err error
+		if session != nil {
+			spec, err = launch.Resume(req, *session)
+		} else {
+			spec, err = launch.New(req, prompt)
+		}
+		if err != nil {
+			a.err = err.Error()
+			return nil
+		}
 	}
+	sessionID := ""
+	if session != nil {
+		sessionID = session.ID
+	}
+	agentName := req.Agent.Name
 	tab, err := a.runs.Open(spec, p.ID, agentName, sessionID, prompt)
 	if err != nil {
 		a.err = fmt.Sprintf("%s：%v", agentName, err)
@@ -1760,6 +1773,7 @@ func (a *App) View(c *ui.Context) {
 	})
 	a.settingsOverlay(c)
 	a.paletteOverlay(c)
+	a.filePickDialog(c)
 	a.lspInstallDialog(c)
 	a.usagesDialog(c)
 	a.renameSymbolDialog(c)
@@ -1800,40 +1814,26 @@ func (a *App) openAgentSettings() {
 	a.openSettings()
 }
 
-// agentSettings is one agent's launch overrides from settings.json.
+// agentSettings is one agent's launch overrides in the active project scope.
 func (a *App) agentSettings(kind string) launch.Settings {
-	entry := settingsAgentEntry(a.settingsValues, kind)
-	out := launch.Settings{
-		ExecutablePath: settingsString(entry, "executablePath"),
-		SessionsRoot:   settingsString(entry, "sessionsDirectoryOverride"),
-		RemoteHost:     settingsString(entry, "remoteHost"),
-		RemoteCwd:      settingsString(entry, "remoteCwd"),
-	}
-	raw, _ := entry["extraArguments"].([]any)
-	for _, item := range raw {
-		if s, ok := item.(string); ok && s != "" {
-			out.ExtraArguments = append(out.ExtraArguments, s)
-		}
-	}
-	return out
+	return agentSettingsFrom(a.agentSettingsValues(), kind)
 }
 
-// agentEnabled reports whether the user left an agent on. An agent with no
-// entry counts as on: a settings file written before the toggle existed never
-// disabled one.
+// agentSettingsFor is one agent's launch overrides in a project's scope.
+func (a *App) agentSettingsFor(p projects.Project, kind string) launch.Settings {
+	return agentSettingsFrom(a.settingsValuesForHost(p.Remote), kind)
+}
+
 // agentEnabled reports whether the user follows an agent. A fresh entry is off,
 // as the Swift app's is; one the user configured by hand stays on, which is the
 // same line its opt-in migration draws.
 func (a *App) agentEnabled(kind string) bool {
-	entry := settingsAgentEntry(a.settingsValues, kind)
-	if _, set := entry["isEnabled"]; set {
-		return settingsBool(entry, false, "isEnabled")
-	}
-	if settingsString(entry, "executablePath") != "" || settingsString(entry, "sessionsDirectoryOverride") != "" {
-		return true
-	}
-	extra, _ := entry["extraArguments"].([]any)
-	return len(extra) > 0
+	return agentEnabledIn(a.agentSettingsValues(), kind)
+}
+
+// agentEnabledFor reports whether an agent is enabled in a project's scope.
+func (a *App) agentEnabledFor(p projects.Project, kind string) bool {
+	return agentEnabledIn(a.settingsValuesForHost(p.Remote), kind)
 }
 
 // launchRequest is what one launch needs: the agent, the project, the
@@ -1842,22 +1842,18 @@ func (a *App) launchRequest(agent launch.Agent, p projects.Project, directory st
 	return launch.Request{
 		Agent:     agent,
 		Project:   launch.Project{Name: p.Name, Path: p.Path},
-		Settings:  a.agentSettings(string(agent.Kind)),
+		Settings:  a.agentSettingsFor(p, string(agent.Kind)),
 		Directory: directory,
 	}
 }
 
 // startSessionTab starts one session and returns the tab it opened.
 func (a *App) startSessionTab(kind string, p projects.Project, directory, prompt string) (string, error) {
-	agent, err := a.launchAgent(kind)
+	agent, err := a.launchAgentFor(p.Remote, kind)
 	if err != nil {
 		return "", err
 	}
-	spec, err := launch.New(a.launchRequest(agent, p, directory), prompt)
-	if err != nil {
-		return "", err
-	}
-	a.startTab(p, spec, string(agent.Kind), agent.Name, "", prompt)
+	a.startTab(p, a.launchRequest(agent, p, directory), nil, prompt)
 	return a.activeTab, nil
 }
 
@@ -1871,7 +1867,7 @@ func (a *App) startSessions(p projects.Project, kinds []string, directory, promp
 	// never spawns a terminal. A mix of agents stays in terminals, because one
 	// DSH tab cannot stand for the others.
 	if len(kinds) == 1 && a.embedsNewSession(launch.Kind(kinds[0]), prompt) {
-		if !a.agentEnabled(string(launch.DeepSeek)) {
+		if !a.agentEnabledFor(p, string(launch.DeepSeek)) {
 			a.err = "DeepSeek" + t(" 没有启用，去设置里打开它。", " is not enabled; turn it on in Settings.")
 			return
 		}
@@ -1879,25 +1875,20 @@ func (a *App) startSessions(p projects.Project, kinds []string, directory, promp
 		return
 	}
 	for _, kind := range kinds {
-		agent, err := a.launchAgent(kind)
+		agent, err := a.launchAgentFor(p.Remote, kind)
 		if err != nil {
 			a.err = err.Error()
 			return
 		}
-		if !a.agentEnabled(string(agent.Kind)) {
+		if !a.agentEnabledFor(p, string(agent.Kind)) {
 			a.err = agent.Name + t(" 没有启用，去设置里打开它。", " is not enabled; turn it on in Settings.")
 			return
 		}
-		if a.acpEnabled(string(agent.Kind)) {
+		if a.acpEnabledFor(p, string(agent.Kind)) {
 			a.startACPSession(p, agent.Kind, directory, prompt, "")
 			continue
 		}
-		spec, err := launch.New(a.launchRequest(agent, p, directory), prompt)
-		if err != nil {
-			a.err = err.Error()
-			return
-		}
-		a.startTab(p, spec, string(agent.Kind), agent.Name, "", prompt)
+		a.startTab(p, a.launchRequest(agent, p, directory), nil, prompt)
 	}
 }
 
@@ -1924,6 +1915,7 @@ func (a *App) saveSetting(path []string, value any) error {
 		return err
 	}
 	a.settingsValues = doc.Values
+	currentRemoteSettings = doc.Values
 	if v, ok := doc.Values["appearance"].(string); ok && v != a.appearance {
 		a.appearance = v
 		a.palette = PaletteFor(v, a.systemDark).onGround(a.terminalGround())

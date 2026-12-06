@@ -61,23 +61,18 @@ func (a *App) startFloatingSession(kind string) {
 		a.floating.err = t("先在主窗口里打开一个项目", "Open a project in the main window first")
 		return
 	}
-	agent, err := a.launchAgent(kind)
+	agent, err := a.launchAgentFor(project.Remote, kind)
 	if err != nil {
 		a.floating.err = err.Error()
 		return
 	}
-	if !a.agentEnabled(string(agent.Kind)) {
+	if !a.agentEnabledFor(project, string(agent.Kind)) {
 		a.floating.err = agent.Name + t(" 没有启用，去设置里打开它。", " is not enabled; turn it on in Settings.")
 		return
 	}
 	directory := project.Path
-	spec, err := launch.New(a.launchRequest(agent, project, directory), "")
-	if err != nil {
-		a.floating.err = err.Error()
-		return
-	}
 	previous := a.activeTab
-	tab := a.startTabOnSurface("floating", project, spec, string(agent.Kind), agent.Name, "", "")
+	tab := a.startTabOnSurface("floating", project, a.launchRequest(agent, project, directory), nil, "")
 	if tab == nil {
 		if a.err != "" {
 			a.floating.err = a.err

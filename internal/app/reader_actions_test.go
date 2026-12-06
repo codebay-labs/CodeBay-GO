@@ -45,22 +45,22 @@ func TestRunningWorkspaceFor(t *testing.T) {
 	tsSpace := &lspWorkspace{spec: tsSpec, root: "/p"}
 	a := &App{lspSpaces: map[string]*lspWorkspace{"p|gopls": goSpace, "p|tsserver": tsSpace}}
 
-	if got := a.runningWorkspaceFor(goSpec, "/usr/local/go/src/fmt/print.go"); got != goSpace {
+	if got := a.runningWorkspaceFor(goSpec, "/usr/local/go/src/fmt/print.go", ""); got != goSpace {
 		t.Fatalf("go file matched %v", got)
 	}
-	if got := a.runningWorkspaceFor(tsSpec, "/p/a.TSX"); got != tsSpace {
+	if got := a.runningWorkspaceFor(tsSpec, "/p/a.TSX", ""); got != tsSpace {
 		t.Fatalf("uppercase extension matched %v", got)
 	}
-	if got := a.runningWorkspaceFor(goSpec, "/p/a.py"); got != nil {
+	if got := a.runningWorkspaceFor(goSpec, "/p/a.py", ""); got != nil {
 		t.Fatalf("python file matched %v", got)
 	}
-	if got := a.runningWorkspaceFor(goSpec, "/p/notes"); got != nil {
+	if got := a.runningWorkspaceFor(goSpec, "/p/notes", ""); got != nil {
 		t.Fatalf("extensionless file matched %v", got)
 	}
 
 	// A workspace still starting has no spec yet; it must not match or panic.
 	a.lspSpaces["p|starting"] = &lspWorkspace{}
-	if got := a.runningWorkspaceFor(goSpec, "/p/a.go"); got != goSpace {
+	if got := a.runningWorkspaceFor(goSpec, "/p/a.go", ""); got != goSpace {
 		t.Fatalf("empty workspace broke matching: %v", got)
 	}
 }

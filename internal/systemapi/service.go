@@ -4,11 +4,30 @@ package systemapi
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"os"
+	"sync"
 
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/rpc"
 )
+
+// buildStamp hashes this daemon's own binary once: an upgrade replaces the file
+// under the running process, so later reads could see the new bytes or a deleted
+// inode. An empty stamp reads as "older than any bundle" and retires the daemon.
+var buildStamp = sync.OnceValue(func() string {
+	path, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+})
 
 // Service answers ping, version, describe and events.subscribe.
 type Service struct {
@@ -44,6 +63,7 @@ func (s *Service) Describe(context.Context, json.RawMessage) (any, error) {
 		Capabilities: []string{"rpc", "events", "terminal.data", "files", "git", "agents", "agent.acp", "ai"},
 		Methods:      s.registry.Methods(),
 		Events:       append([]string(nil), Events...),
+		Build:        buildStamp(),
 	}, nil
 }
 

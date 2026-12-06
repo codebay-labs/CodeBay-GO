@@ -290,11 +290,14 @@ func (a *App) agentEntryView(c *ui.Context, tab *Tab, index int, entry acp.Entry
 
 func (a *App) agentUserCard(c *ui.Context, entry acp.Entry) {
 	p := a.palette
-	// The user's turn is right-aligned plain text on the wash, as the empty
-	// page writes: no bubble, the alignment alone says whose turn it is.
+	// The user's turn is a right-aligned card: a raised bubble with a hairline
+	// edge tells it from the agent's flat markdown at a glance.
 	ui.Column(c).AlignSelf(ui.End).MaxWidth(560).Gap(6).Children(func() {
 		if entry.Text != "" {
-			ui.Text(c, entry.Text).FontSize(agentBodyFont).TextColor(p.Ink).Selectable()
+			ui.Column(c).Padding(9, 12).Radius(agentCardRadius).
+				Background(p.Raised).Border(1, p.Hairline).Children(func() {
+				ui.Text(c, entry.Text).FontSize(agentBodyFont).TextColor(p.Ink).Selectable()
+			})
 		}
 		a.agentImageRow(c, entry.Images)
 		if len(entry.Attachments) > 0 {
@@ -313,11 +316,11 @@ func (a *App) agentMessageView(c *ui.Context, tab *Tab, index int, entry acp.Ent
 	theme.Link = p.Brand
 	theme.FontSize = agentBodyFont
 	// The agent's turn is flat markdown on the wash, spanning the reading
-	// column; a reserved hover row carries copy without shifting the text.
-	col := ui.Column(c).AlignSelf(ui.Start).FillWidth().Gap(4)
-	col.Children(func() {
+	// column. Its own Selectable scope (no ShareSelection without a container)
+	// is what lets the reader drag-select and copy any passage.
+	ui.Column(c).AlignSelf(ui.Start).FillWidth().Gap(4).Children(func() {
 		markdown.View(c, entry.Text, &markdown.Options{
-			Theme: theme, OnLink: a.openPreviewLink, WrapCode: true, ShareSelection: true,
+			Theme: theme, OnLink: a.openPreviewLink, WrapCode: true,
 		})
 		a.agentImageRow(c, entry.Images)
 		running := tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusStarting
@@ -327,12 +330,80 @@ func (a *App) agentMessageView(c *ui.Context, tab *Tab, index int, entry acp.Ent
 				ui.Box(c).Width(7).Height(agentBodyFont + 2).Radius(1).Background(p.Brand)
 			}
 		}
-		ui.Row(c).Height(14).Gap(4).AlignItems(ui.Center).Children(func() {
-			if col.Hovered() {
-				if ui.Button(c, t("复制", "Copy")).FontSize(9.5).Clicked() {
-					c.WriteClipboard(entry.Text)
-					a.status = t("已复制回复", "Reply copied")
+		if agentTurnConclusion(tab, index) {
+			a.agentTurnFooter(c, tab, index, entry)
+		}
+	})
+}
+
+// agentTurnConclusion reports whether index is the last agent message of a
+// turn that has finished: a later user message closed it, or the session is
+// no longer working on it.
+func agentTurnConclusion(tab *Tab, index int) bool {
+	entries := tab.agentEntries
+	for j := index + 1; j < len(entries); j++ {
+		switch entries[j].Kind {
+		case acp.EntryUser:
+			return true
+		case acp.EntryAgent:
+			return false
+		}
+	}
+	switch tab.agentStatus {
+	case acpservice.StatusStarting, acpservice.StatusRunning, acpservice.StatusNeedsInput:
+		return false
+	}
+	return true
+}
+
+// agentTurnSpan returns the turn's start and end stamps: the user message's
+// start and the last end stamp before the next user message.
+func agentTurnSpan(entries []acp.Entry, index int) (start, end int64) {
+	for i := index; i >= 0; i-- {
+		if entries[i].Kind == acp.EntryUser {
+			start = entries[i].StartedMs
+			break
+		}
+	}
+	for j := index; j < len(entries) && entries[j].Kind != acp.EntryUser; j++ {
+		if entries[j].EndedMs > end {
+			end = entries[j].EndedMs
+		}
+	}
+	return start, end
+}
+
+// agentTurnFooter closes a finished turn: a rule under the answer, then the
+// copy button and what the turn cost in time, tokens and money.
+func (a *App) agentTurnFooter(c *ui.Context, tab *Tab, index int, entry acp.Entry) {
+	p := a.palette
+	ui.Column(c).FillWidth().Gap(6).Padding(4, 0, 0, 0).Children(func() {
+		ui.Divider(c)
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			button := ui.ButtonBase(c).Height(20).Padding(0, 6).Radius(6).
+				Label(t("复制回复", "Copy reply")).Tooltip(t("复制回复", "Copy reply"))
+			if button.Hovered() {
+				button.Background(p.ChipHover)
+			}
+			button.Children(func() {
+				if svg := Chrome("copy"); svg != nil {
+					ui.Icon(c, svg).Size(12, 12).TextColor(p.Muted)
 				}
+			})
+			if button.Clicked() {
+				c.WriteClipboard(entry.Text)
+				a.status = t("已复制回复", "Reply copied")
+			}
+			start, end := agentTurnSpan(tab.agentEntries, index)
+			if start > 0 && end > start {
+				ui.Text(c, agentDuration(end-start)).FontSize(10.5).TextColor(p.Faint)
+			}
+			if entry.Tokens > 0 {
+				ui.Text(c, fmt.Sprintf(t("消耗 %s tokens", "%s tokens"), kTokens(entry.Tokens))).
+					FontSize(10.5).TextColor(p.Faint)
+			}
+			if entry.Cost != nil {
+				ui.Text(c, formatCost(entry.Cost)).FontSize(10.5).TextColor(p.Faint)
 			}
 		})
 	})

@@ -115,6 +115,9 @@ func (a *App) modeButtons(c *ui.Context) {
 					})
 				}
 			})
+			// Balance the 4+2 indicator strip so the plate's centre sits on the
+			// rail's axis, in line with the toggle above and the chrome below.
+			ui.Box(c).Width(6)
 			if button.Clicked() {
 				a.switchMode(mode)
 				// A mode chosen while the drawer is folded opens it: the click
@@ -448,7 +451,7 @@ func (a *App) sessionRow(c *ui.Context, project projects.Project, session agents
 	}
 	// A conversation running in a tab is live whatever its record says: the tab
 	// is the conversation, and the row is the way back to it.
-	gone := running == nil && sessionRecordGone(session)
+	gone := running == nil && sessionRecordGone(project, session)
 	// A lease another process holds shuts the row: openSession refuses it, so
 	// the row says why before the click.
 	held := running == nil && !gone && a.sessionLeaseHeld(session)
@@ -514,9 +517,14 @@ func (a *App) sessionRow(c *ui.Context, project projects.Project, session agents
 }
 
 // sessionRecordGone reports whether the transcript a history row names is gone.
-func sessionRecordGone(session agentsession.AgentSession) bool {
+func sessionRecordGone(project projects.Project, session agentsession.AgentSession) bool {
 	if session.FileURL == nil {
 		return true
+	}
+	if project.Remote != "" {
+		// The transcript lives on the remote host, so a local stat always misses
+		// it. The daemon's scan only lists files that exist over there.
+		return false
 	}
 	_, err := os.Stat(session.FileURL.Path())
 	return err != nil

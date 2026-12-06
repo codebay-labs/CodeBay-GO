@@ -66,7 +66,7 @@ func (a *App) projectDialogs(c *ui.Context) {
 		remoteOpen := true
 		ui.Modal(c, &remoteOpen, func() {
 			ui.Text(c, t("添加远程项目", "Add remote project")).FontSize(15).Bold().TextColor(p.Ink)
-			ui.Text(c, t("SSH 目标（user@host，可带 :端口）", "SSH destination (user@host, optional :port)")).FontSize(12)
+			ui.Text(c, t("SSH 目标（user@host，可带 :端口，或用 ~/.ssh/config 的 Host 别名）", "SSH destination (user@host, optional :port, or a ~/.ssh/config alias)")).FontSize(12)
 			ui.TextInput(c, &st.remoteHost).AutoFocus().FillWidth()
 			ui.Text(c, t("服务器上的项目绝对路径", "Absolute project path on the server")).FontSize(12)
 			pathInput := ui.TextInput(c, &st.remotePath).FillWidth()

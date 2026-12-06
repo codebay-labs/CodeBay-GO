@@ -46,6 +46,33 @@ type Usage struct {
 	Cost *Cost  `json:"cost,omitempty"`
 }
 
+// Since reports what the session consumed between base and u: the growth of
+// its context in tokens and the money spent. A nil base counts everything; a
+// context that shrank (compaction) counts no tokens.
+func (u *Usage) Since(base *Usage) (uint64, *Cost) {
+	if u == nil {
+		return 0, nil
+	}
+	tokens := u.Used
+	if base != nil {
+		tokens = 0
+		if u.Used > base.Used {
+			tokens = u.Used - base.Used
+		}
+	}
+	var cost *Cost
+	if u.Cost != nil {
+		amount := u.Cost.Amount
+		if base != nil && base.Cost != nil {
+			amount -= base.Cost.Amount
+		}
+		if amount > 0 {
+			cost = &Cost{Amount: amount, Currency: u.Cost.Currency}
+		}
+	}
+	return tokens, cost
+}
+
 // SessionInfo is what session/new and session/load answer besides the id: the
 // settings and modes the session starts with.
 type SessionInfo struct {

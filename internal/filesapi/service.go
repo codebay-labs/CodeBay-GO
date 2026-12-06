@@ -60,6 +60,8 @@ func (s *Service) Search(ctx context.Context, raw json.RawMessage) (any, error) 
 type readParams struct {
 	Directory string `json:"directory"`
 	Path      string `json:"path"`
+	// Base64 asks for the whole file as payload instead of the text head.
+	Base64 bool `json:"base64,omitempty"`
 }
 
 // Read answers files.read.
@@ -70,6 +72,13 @@ func (s *Service) Read(ctx context.Context, raw json.RawMessage) (any, error) {
 	}
 	if p.Directory == "" || p.Path == "" {
 		return nil, protocol.Errorf(protocol.CodeInvalidParams, "directory and path are required")
+	}
+	if p.Base64 {
+		data, err := s.files.ReadBase64(ctx, p.Directory, p.Path)
+		if err != nil {
+			return nil, fileError(err)
+		}
+		return files.Text{Path: p.Path, Binary: true, Data: data}, nil
 	}
 	text, err := s.files.Read(ctx, p.Directory, p.Path)
 	if err != nil {

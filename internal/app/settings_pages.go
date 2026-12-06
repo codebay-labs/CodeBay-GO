@@ -248,9 +248,16 @@ func (a *App) settingsAgentsPage(c *ui.Context, writeErr *string) {
 		a.settingsAgentDetailPage(c, writeErr)
 		return
 	}
+	host, _, scopeErr, scopeReady, scopePending := a.agentSettingsScope()
+	if host != "" {
+		a.settingsAgentScopeBanner(c, host, scopeErr, scopeReady, scopePending)
+		if !scopeReady {
+			return
+		}
+	}
 	root := ui.Column(c).Gap(10)
 	installs := ui.Local(root, "settings-agent-installs", func() map[string]string {
-		return settingsAgentInstalls(a.settingsValues)
+		return settingsAgentInstalls(a.agentSettingsValues())
 	})
 	root.Children(func() {
 		a.settingsAgentsHeader(c, *installs)
@@ -265,6 +272,37 @@ func (a *App) settingsAgentsPage(c *ui.Context, writeErr *string) {
 		})
 		a.settingsCustomAgentSection(c)
 		a.settingsPluginSection(c)
+	})
+}
+
+// settingsAgentScopeBanner names the scope the Agent page is editing. A remote
+// project edits the server's settings.json, not this Mac's.
+func (a *App) settingsAgentScopeBanner(c *ui.Context, host, errText string, ready, pending bool) {
+	p := a.palette
+	ui.Column(c).Gap(4).Children(func() {
+		ui.Row(c).Height(30).PaddingStart(10).PaddingEnd(6).Gap(7).Radius(rowRadius).
+			Background(p.Chip).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, t("远端作用域", "Remote scope")).FontSize(11).Bold().TextColor(p.Ink)
+			ui.Text(c, host).FontSize(11.5).TextColor(p.Muted)
+			ui.Spacer(c)
+			if !ready {
+				a.settingsChipButton2(c, t("重试", "Retry"), func() { a.reloadRemoteSettings(host) })
+			}
+		})
+		if pending {
+			ui.Text(c, t("正在连接远端，连上后读取这台服务器的 Agent 设置。",
+				"Connecting; the server's agent settings load once the connection is ready.")).
+				FontSize(11.5).TextColor(p.Muted)
+			return
+		}
+		if errText != "" {
+			ui.Text(c, t("读取远端设置失败：", "Could not read remote settings: ")+errText).
+				FontSize(11.5).TextColor(p.Red)
+			return
+		}
+		ui.Text(c, t("启用状态、可执行路径和参数保存在远端服务器。",
+			"Enablement, executable paths and arguments live on the server.")).
+			FontSize(11.5).TextColor(p.Muted)
 	})
 }
 
@@ -406,7 +444,7 @@ func (a *App) settingsAgentRow(c *ui.Context, kind launch.Kind, installs map[str
 			}
 			if ui.Switch(c, &on).Label(name).Changed() {
 				a.settingsWrite(c, map[string]any{
-					"agents": settingsWithAgentField(a.settingsValues, string(kind), "isEnabled", on),
+					"agents": settingsWithAgentField(a.agentSettingsValues(), string(kind), "isEnabled", on),
 				}, writeErr)
 			}
 			a.rowChevron(c, t("打开 Agent 设置", "Open agent settings"), func() {
@@ -454,6 +492,20 @@ func (a *App) settingsProjectsPage(c *ui.Context, writeErr *string) {
 		a.settingsTextField(c, t("默认项目目录", "Default Project Directory"), "", "", []string{"defaultProjectDirectory"}, true, writeErr)
 		a.settingsIgnoreRulesField(c, writeErr)
 	})
+	a.settingsSectionTitle(c, t("远程", "Remote"))
+	a.settingsGroup(c, func() {
+		a.settingsIntStepper(c, t("连接超时", "Connect Timeout"), "",
+			[]string{"remote", "connectTimeoutSeconds"}, defaultRemoteConnectSeconds,
+			remoteConnectMin, remoteConnectMax, 15, t(" 秒", "s"), writeErr)
+		hostKeys := []settingsChoice{
+			{label: t("新主机自动信任，变更则拒绝", "Trust new hosts, refuse changed keys"), value: "accept-new"},
+			{label: t("信任任何主机密钥", "Trust any host key"), value: "yes"},
+			{label: t("交由 ssh 决定", "Leave it to ssh"), value: "ask"},
+		}
+		a.settingsSelectField(c, t("主机密钥", "Host Key"), []string{"remote", "hostKeyPolicy"}, hostKeys,
+			sshHostKeyPolicy(), settingsKeepValue, writeErr)
+	})
+	a.settingsFooter(c, t("主机名可用 ~/.ssh/config 里的 Host 别名。", "Host names may be aliases from ~/.ssh/config."))
 }
 
 // settingsIgnoreRulesField edits the ignore list as one comma-separated line.
@@ -599,7 +651,7 @@ func (a *App) settingsAgentDetailPage(c *ui.Context, writeErr *string) {
 	if agent, err := launch.Builtin(kind); err == nil {
 		name, executable = agent.Name, agent.Executable
 	}
-	installs := settingsAgentInstalls(a.settingsValues)
+	installs := settingsAgentInstalls(a.agentSettingsValues())
 	path, installed := installs[string(kind)]
 	ui.Column(c).Gap(10).Children(func() {
 		ui.Row(c).Height(30).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -627,7 +679,7 @@ func (a *App) settingsAgentDetailPage(c *ui.Context, writeErr *string) {
 			a.settingsRow(c, t("启用", "Enabled"), t("关闭的 Agent 不进入 composer", "A disabled agent stays out of the composer"), func() {
 				if ui.Switch(c, &enabled).Changed() {
 					a.settingsWrite(c, map[string]any{
-						"agents": settingsWithAgentField(a.settingsValues, string(kind), "isEnabled", enabled),
+						"agents": settingsWithAgentField(a.agentSettingsValues(), string(kind), "isEnabled", enabled),
 					}, writeErr)
 				}
 			})
@@ -639,7 +691,7 @@ func (a *App) settingsAgentDetailPage(c *ui.Context, writeErr *string) {
 						stored = nil
 					}
 					a.settingsWrite(c, map[string]any{
-						"agents": settingsWithAgentField(a.settingsValues, string(kind), "executablePath", stored),
+						"agents": settingsWithAgentField(a.agentSettingsValues(), string(kind), "executablePath", stored),
 					}, writeErr)
 				}
 			})
@@ -652,7 +704,7 @@ func (a *App) settingsAgentDetailPage(c *ui.Context, writeErr *string) {
 						stored = append(stored, field)
 					}
 					a.settingsWrite(c, map[string]any{
-						"agents": settingsWithAgentField(a.settingsValues, string(kind), "extraArguments", stored),
+						"agents": settingsWithAgentField(a.agentSettingsValues(), string(kind), "extraArguments", stored),
 					}, writeErr)
 				}
 			})
@@ -667,7 +719,7 @@ func (a *App) settingsAgentDetailPage(c *ui.Context, writeErr *string) {
 						stored = nil
 					}
 					a.settingsWrite(c, map[string]any{
-						"agents": settingsWithAgentField(a.settingsValues, string(kind), "sessionsDirectoryOverride", stored),
+						"agents": settingsWithAgentField(a.agentSettingsValues(), string(kind), "sessionsDirectoryOverride", stored),
 					}, writeErr)
 				}
 			})
@@ -675,7 +727,7 @@ func (a *App) settingsAgentDetailPage(c *ui.Context, writeErr *string) {
 			// the switch means nothing where there is nothing to speak to.
 			if launch.SupportsACP(kind) {
 
-				remoteHost := settingsString(settingsAgentEntry(a.settingsValues, string(kind)), "remoteHost")
+				remoteHost := settingsString(settingsAgentEntry(a.agentSettingsValues(), string(kind)), "remoteHost")
 				a.settingsRow(c, t("远程 SSH", "Remote SSH"),
 					t("填 user@host 后，这个 Agent 改在服务器上运行（需 SSH 免密登录，服务器装好该 Agent）",
 						"user@host runs this agent on a server instead (needs key-based SSH and the agent installed there)"),
@@ -686,11 +738,11 @@ func (a *App) settingsAgentDetailPage(c *ui.Context, writeErr *string) {
 								stored = nil
 							}
 							a.settingsWrite(c, map[string]any{
-								"agents": settingsWithAgentField(a.settingsValues, string(kind), "remoteHost", stored),
+								"agents": settingsWithAgentField(a.agentSettingsValues(), string(kind), "remoteHost", stored),
 							}, writeErr)
 						}
 					})
-				remoteCwd := settingsString(settingsAgentEntry(a.settingsValues, string(kind)), "remoteCwd")
+				remoteCwd := settingsString(settingsAgentEntry(a.agentSettingsValues(), string(kind)), "remoteCwd")
 				a.settingsRow(c, t("远程工作目录", "Remote Directory"),
 					t("服务器上的项目路径；留空用本地项目路径", "Project path on the server; empty uses the local project path"),
 					func() {
@@ -700,7 +752,7 @@ func (a *App) settingsAgentDetailPage(c *ui.Context, writeErr *string) {
 								stored = nil
 							}
 							a.settingsWrite(c, map[string]any{
-								"agents": settingsWithAgentField(a.settingsValues, string(kind), "remoteCwd", stored),
+								"agents": settingsWithAgentField(a.agentSettingsValues(), string(kind), "remoteCwd", stored),
 							}, writeErr)
 						}
 					})
@@ -708,22 +760,22 @@ func (a *App) settingsAgentDetailPage(c *ui.Context, writeErr *string) {
 			// Only the DSH agent has a web UI to embed; the other agents are
 			// terminal programs and the switch would mean nothing.
 			if kind == launch.DeepSeek {
-				embedded := settingsBool(settingsAgentEntry(a.settingsValues, string(kind)), false, "embeddedView")
+				embedded := settingsBool(settingsAgentEntry(a.agentSettingsValues(), string(kind)), false, "embeddedView")
 				a.settingsRow(c, t("会话嵌入视图", "Embedded Session View"),
 					t("在 CodeBay 内嵌窗口里打开这个 Agent 的会话，而不是终端界面", "Opens this agent's sessions in an embedded view inside CodeBay instead of the terminal"),
 					func() {
 						if ui.Switch(c, &embedded).Changed() {
 							a.settingsWrite(c, map[string]any{
-								"agents": settingsWithAgentField(a.settingsValues, string(kind), "embeddedView", embedded),
+								"agents": settingsWithAgentField(a.agentSettingsValues(), string(kind), "embeddedView", embedded),
 							}, writeErr)
 						}
 					})
 			}
 		})
-		a.settingsFooter(c, t("这些覆盖项只影响这台机器上的这个 Agent；留空即恢复默认。",
-			"These overrides apply to this agent on this machine; empty restores the default."))
+		a.settingsFooter(c, t("这些覆盖项只影响当前作用域里的这个 Agent；留空即恢复默认。",
+			"These overrides apply to this agent in the current scope; empty restores the default."))
 		a.settingsAgentActions(c, string(kind), writeErr)
-		a.settingsAgentInstallPanel(c, string(kind), settingsAgentInstalls(a.settingsValues)[string(kind)])
+		a.settingsAgentInstallPanel(c, string(kind), settingsAgentInstalls(a.agentSettingsValues())[string(kind)])
 	})
 }
 
@@ -877,7 +929,7 @@ func (a *App) settingsCustomAgentRow(c *ui.Context, definition customAgent, inst
 			}
 			if ui.Switch(c, &on).Label(definition.Name).Changed() {
 				a.settingsWrite(c, map[string]any{
-					"agents": settingsWithAgentField(a.settingsValues, kind, "isEnabled", on),
+					"agents": settingsWithAgentField(a.agentSettingsValues(), kind, "isEnabled", on),
 				}, writeErr)
 			}
 			a.rowChevron(c, t("编辑自定义 Agent", "Edit custom agent"), func() {

@@ -71,8 +71,16 @@ type Tab struct {
 	agentCurrentMode string
 	agentUsage       *acp.Usage
 	agentCommands    []acp.Command
-	agentImagePrompt bool
-	agentAutoApprove bool
+	// The composer menus keep their highlight, the query it belongs to, the
+	// draft Escape dismissed, and a one-frame scroll-into-view request.
+	agentSlashSel     int
+	agentSlashQuery   string
+	agentMentionSel   int
+	agentMentionQuery string
+	agentMenuEsc      string
+	agentMenuReveal   bool
+	agentImagePrompt  bool
+	agentAutoApprove  bool
 
 	// agentChanges is what the last turn left changed in the worktree.
 	agentChanges        []acpservice.FileStat

@@ -19,6 +19,7 @@ import (
 // same root share it, so opening a second Go file does not start gopls again.
 type lspWorkspace struct {
 	key    string
+	host   string
 	spec   *lsp.ServerSpec
 	root   string
 	client *lsp.Client
@@ -54,21 +55,31 @@ func (a *App) ensureReaderLSP(tab *readerTab) {
 	if spec == nil {
 		return
 	}
+	host := ""
+	root := filepath.Dir(abs)
+	if project, ok := a.project(tab.projectID); ok {
+		host = project.Remote
+		if project.Path != "" {
+			if host != "" {
+				// Marker probing runs on the server; the project root is the
+				// workspace until a file needs a narrower server.
+				root = project.Path
+			} else {
+				root = lsp.RootFor(spec, abs, project.Path)
+			}
+		}
+	}
 	if tab.external {
 		// The read-only tab a jump opened reuses the server the project is
 		// already running: one process per library directory would be absurd,
 		// and a stdlib file has no module of its own to start on.
-		a.attachExternalLSP(tab, spec, abs)
+		a.attachExternalLSP(tab, spec, abs, host)
 		return
-	}
-	root := filepath.Dir(abs)
-	if project, ok := a.project(tab.projectID); ok && project.Path != "" {
-		root = lsp.RootFor(spec, abs, project.Path)
 	}
 	tab.lspStarting = true
 	tab.lspHint = ""
 	go func() {
-		workspace, err := a.lspWorkspaceFor(spec, root)
+		workspace, err := a.lspWorkspaceFor(host, spec, root)
 		a.post(func() {
 			tab.lspStarting = false
 			if !a.readerTabOpen(tab) {
@@ -127,8 +138,8 @@ func (a *App) lspServerName(tab *readerTab) string {
 // attachExternalLSP gives a read-only tab the server already indexing its
 // language. A jump into the standard library or a dependency then keeps
 // navigating instead of going dead.
-func (a *App) attachExternalLSP(tab *readerTab, spec *lsp.ServerSpec, abs string) bool {
-	workspace := a.runningWorkspaceFor(spec, abs)
+func (a *App) attachExternalLSP(tab *readerTab, spec *lsp.ServerSpec, abs, host string) bool {
+	workspace := a.runningWorkspaceFor(spec, abs, host)
 	if workspace == nil {
 		return false
 	}
@@ -150,14 +161,14 @@ func (a *App) attachExternalLSP(tab *readerTab, spec *lsp.ServerSpec, abs string
 // one server each, and a file from another project should not borrow this
 // project's index. Files outside every project (the standard library, a
 // dependency) go to the deepest root, the same one every time.
-func (a *App) runningWorkspaceFor(spec *lsp.ServerSpec, abs string) *lspWorkspace {
+func (a *App) runningWorkspaceFor(spec *lsp.ServerSpec, abs, host string) *lspWorkspace {
 	ext := strings.ToLower(filepath.Ext(abs))
 	a.lspMu.Lock()
 	defer a.lspMu.Unlock()
 	var best *lspWorkspace
 	bestInside := false
 	for _, workspace := range a.lspSpaces {
-		if workspace == nil || workspace.spec == nil {
+		if workspace == nil || workspace.spec == nil || workspace.host != host {
 			continue
 		}
 		handles := false
@@ -241,8 +252,8 @@ func (a *App) openLSPDocument(tab *readerTab) {
 // lspWorkspaceFor returns the running workspace for a spec and root, starting
 // it the first time. The handshake runs outside lspMu so a slow server does not
 // block another file's completions.
-func (a *App) lspWorkspaceFor(spec *lsp.ServerSpec, root string) (*lspWorkspace, error) {
-	key := spec.ID + "\x00" + root
+func (a *App) lspWorkspaceFor(host string, spec *lsp.ServerSpec, root string) (*lspWorkspace, error) {
+	key := host + "\x00" + spec.ID + "\x00" + root
 	a.lspMu.Lock()
 	if workspace := a.lspSpaces[key]; workspace != nil {
 		a.lspMu.Unlock()
@@ -250,11 +261,26 @@ func (a *App) lspWorkspaceFor(spec *lsp.ServerSpec, root string) (*lspWorkspace,
 	}
 	a.lspMu.Unlock()
 
-	executable, ok := lsp.Find(spec)
-	if !ok {
-		return nil, lspServerMissing{spec: spec}
+	startedSpec := spec
+	var client *lsp.Client
+	var err error
+	if host != "" {
+		// The server runs on the SSH host; the local PATH says nothing about
+		// what is installed there, so a failed start must come from the server.
+		executable, ok := lsp.ResolveSpec(spec)
+		if !ok {
+			return nil, errors.New("language server is disabled")
+		}
+		startedSpec = executable.Spec
+		client, err = lsp.StartCommand(remoteLSPCommand(host, executable, root))
+	} else {
+		executable, ok := lsp.Find(spec)
+		if !ok {
+			return nil, lspServerMissing{spec: spec}
+		}
+		startedSpec = executable.Spec
+		client, err = lsp.Start(executable.Command, executable.Args, root, executable.Env...)
 	}
-	client, err := lsp.Start(executable.Command, executable.Args, root, executable.Env...)
 	if err != nil {
 		return nil, err
 	}
@@ -263,8 +289,14 @@ func (a *App) lspWorkspaceFor(spec *lsp.ServerSpec, root string) (*lspWorkspace,
 	defer cancel()
 	uri := lsp.DocumentURI(root)
 	client.SetRootURI(uri)
+	processID := os.Getpid()
+	if host != "" {
+		// The client's PID is meaningless on the server and must not be
+		// watched there for parent-death.
+		processID = 0
+	}
 	_, err = client.Initialize(ctx, lsp.InitializeParams{
-		ProcessID:  os.Getpid(),
+		ProcessID:  processID,
 		ClientInfo: lsp.ClientInfo{Name: "CodeBay", Version: Name},
 		RootPath:   root,
 		RootURI:    uri,
@@ -323,7 +355,7 @@ func (a *App) lspWorkspaceFor(spec *lsp.ServerSpec, root string) (*lspWorkspace,
 		return nil, err
 	}
 
-	workspace := &lspWorkspace{key: key, spec: executable.Spec, root: root, client: client}
+	workspace := &lspWorkspace{key: key, host: host, spec: startedSpec, root: root, client: client}
 	a.lspMu.Lock()
 	if a.lspClosed {
 		a.lspMu.Unlock()

@@ -1,0 +1,139 @@
+<!-- @dsCard group="基础控件" height=460 subtitle="按钮、chromeButton、addButton、tintButton、开关、输入框与折叠面板的真实状态" -->
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Controls · 基础控件</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--canvas);color:var(--ink);font-family:var(--font-sans);line-height:1.35;padding:20px 24px}
+.lab{font-size:10px;color:var(--faint);line-height:1.3;margin-bottom:6px}
+.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px 28px}
+.ic{display:inline-flex;flex:none}.ic svg{width:100%;height:100%;display:block}
+button{font-family:inherit;cursor:pointer}
+
+:root{--cb-accent-hover:#49494e;--cb-accent-pressed:#555559;--cb-switch-off:#cccccc;--cb-input-hover:#b9b9b9}
+html[data-theme="dark"]{--cb-accent-hover:#c9c9cd;--cb-accent-pressed:#bcbcbf;--cb-switch-off:#474747;--cb-input-hover:#5b5b5b}
+body{min-height:460px}
+.btn{padding:6px 14px;border-radius:var(--radius-8);background:var(--surface);border:1px solid var(--separator);font-size:13px;color:var(--ink);line-height:1.35}
+.btn:hover{background:var(--chip-hover)}.btn:active{background:var(--chip)}
+.btn.primary{background:var(--accent);color:var(--on-ink);border:none}
+.btn.primary:hover{background:var(--cb-accent-hover)}.btn.primary:active{background:var(--cb-accent-pressed)}
+.btn:disabled{opacity:.5;cursor:default}
+.chrome{display:grid;place-items:center;background:transparent;border:none;border-radius:var(--radius-8);color:var(--muted)}
+.chrome:hover{background:var(--hover)}.chrome.on{background:var(--chip);color:var(--ink)}
+.chrome.r12{border-radius:var(--radius-12)}
+.add{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 12px 0 10px;border-radius:var(--radius-6);background:var(--surface);border:1px solid var(--separator);font-size:11px;color:var(--ink)}
+.add:hover{background:var(--hover)}
+.tint{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;border-radius:var(--radius-6);background:transparent;border:1px solid var(--separator);font-size:10px;color:var(--ink)}
+.tint:hover{background:var(--hover)}
+.tint:disabled{opacity:.5;cursor:default}
+.switch{position:relative;width:36px;height:20px;border-radius:10px;border:none;background:var(--cb-switch-off);transition:background .14s}
+.switch.on{background:var(--accent)}
+.switch .knob{position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:8px;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:left .14s}
+.switch.on .knob{left:18px}
+.tinput{padding:6px 10px;border-radius:var(--radius-8);background:var(--surface);border:1px solid var(--separator);font-size:13px;font-family:inherit;color:var(--ink);width:220px;line-height:1.35}
+.tinput::placeholder{color:var(--muted)}
+.tinput:hover{border-color:var(--cb-input-hover)}.tinput:focus{border-color:var(--accent);outline:none}
+textarea.tinput{min-height:80px;width:260px;resize:none}
+textarea.tinput::placeholder{color:var(--faint)}
+.coll .trig{display:flex;align-items:center;gap:4px;padding:4px 8px 4px 2px;border-radius:var(--radius-8);background:transparent;border:none;font-size:13px;color:var(--ink);line-height:1.35}
+.coll .trig:hover{background:var(--chip-hover)}
+.coll .arrow{transition:transform .14s;color:var(--muted)}
+.coll.open .arrow{transform:rotate(90deg)}
+.coll .panel{display:none;flex-direction:column;gap:8px;padding:4px 0 4px 22px}
+.coll.open .panel{display:flex}
+.toolrow{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted)}
+.toolrow .st{font-size:9.5px;color:var(--faint)}
+.dot5{width:5px;height:5px;border-radius:3px;background:var(--green);flex:none}
+</style>
+</head>
+<body>
+<div class="grid">
+  <div>
+    <div class="lab">ui.Button · 默认 / 悬停 / Primary / 禁用</div>
+    <div class="row">
+      <button class="btn">取消</button>
+      <button class="btn primary">创建</button>
+      <button class="btn primary" disabled>创建</button>
+    </div>
+  </div>
+  <div>
+    <div class="lab">chromeButton · 未选中 / 选中 / 32 / 36（r12）</div>
+    <div class="row">
+      <button class="chrome" style="width:28px;height:28px"><span class="ic" style="width:14.56px;height:14.56px;"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+</span></button>
+      <button class="chrome on" style="width:28px;height:28px"><span class="ic" style="width:14.56px;height:14.56px;"><svg xmlns="http://www.w3.org/2000/svg" viewBox="1.70 1.70 20.60 20.60" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M15.5 5v14"/></svg>
+</span></button>
+      <button class="chrome" style="width:32px;height:32px"><span class="ic" style="width:16.64px;height:16.64px;"><svg xmlns="http://www.w3.org/2000/svg" viewBox="1.70 1.70 20.60 20.60" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M8.5 5v14"/></svg>
+</span></button>
+      <button class="chrome r12" style="width:36px;height:36px"><span class="ic" style="width:18.72px;height:18.72px;"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0.00 0.00 24.00 24.00" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.9 2.9l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.9-2.9l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.9-2.9l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.9 2.9l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+</span></button>
+    </div>
+  </div>
+  <div>
+    <div class="lab">addButton · h24</div>
+    <div class="row">
+      <button class="add"><span class="ic" style="width:10px;height:10px;color:var(--muted);"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+</span>新建工作树</button>
+    </div>
+  </div>
+  <div>
+    <div class="lab">tintButton · 抓取 / 拉取 / 推送 / 禁用（busy）</div>
+    <div class="row">
+      <button class="tint"><span class="ic" style="width:11px;height:11px;color:var(--cyan);"><svg xmlns="http://www.w3.org/2000/svg" viewBox="1.82 1.75 20.35 20.35" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>
+</span>抓取</button>
+      <button class="tint"><span class="ic" style="width:11px;height:11px;color:var(--green);"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16M6 14l6 6 6-6"/></svg>
+</span>拉取</button>
+      <button class="tint"><span class="ic" style="width:11px;height:11px;color:var(--brand);"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+</span>推送</button>
+      <button class="tint" disabled><span class="ic" style="width:11px;height:11px;color:var(--faint);"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+</span>推送</button>
+    </div>
+  </div>
+  <div>
+    <div class="lab">Switch · off / on（点击切换，140ms）</div>
+    <div class="row">
+      <button class="switch" aria-label="开关"><span class="knob"></span></button>
+      <button class="switch on" aria-label="开关"><span class="knob"></span></button>
+    </div>
+  </div>
+  <div>
+    <div class="lab">TextInput · 默认 / 聚焦（边框 Accent）</div>
+    <div class="row">
+      <input class="tinput" value="重构会话抽屉">
+      <input class="tinput" placeholder="搜索会话…">
+    </div>
+  </div>
+  <div>
+    <div class="lab">TextArea · MinHeight 80，占位 Faint</div>
+    <textarea class="tinput" placeholder="给 Agent 发消息，/ 调用命令…"></textarea>
+  </div>
+  <div>
+    <div class="lab">Collapsible · 收起 / 展开（点击切换）</div>
+    <div class="row" style="align-items:flex-start;gap:20px">
+      <div class="coll">
+        <button class="trig"><span class="ic arrow" style="width:16px;height:16px"><svg viewBox="0 0 16 16" fill="none"><path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>思考与工具 · 4 步</button>
+        <div class="panel"></div>
+      </div>
+      <div class="coll open">
+        <button class="trig"><span class="ic arrow" style="width:16px;height:16px"><svg viewBox="0 0 16 16" fill="none"><path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>思考与工具 · 4 步</button>
+        <div class="panel">
+          <div class="toolrow"><span class="ic" style="width:12px;height:12px;color:var(--faint);"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 4.5H3v11.5h6l3 3 3-3h6z"/></svg>
+</span>读取 rail.go<span class="dot5"></span><span class="st">完成</span><span class="st">12ms</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+document.querySelectorAll(".switch").forEach(function (s) {
+  s.addEventListener("click", function () { s.classList.toggle("on"); });
+});
+document.querySelectorAll(".coll .trig").forEach(function (t) {
+  t.addEventListener("click", function () { t.parentElement.classList.toggle("open"); });
+});
+</script>
+</body>
+</html>

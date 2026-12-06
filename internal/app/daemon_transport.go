@@ -8,23 +8,38 @@ import (
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/launch"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // daemonDialer opens one connection to the daemon. Tests hand in a client over
 // a net.Pipe; the app dials the socket.
 type daemonDialer func(ctx context.Context) (*daemonClient, error)
 
+// daemonPoolSize bounds persistent connections used for control-plane calls.
+// Attachments bypass the pool: one connection carries one attachment.
+const daemonPoolSize = 4
+
 // daemonTransport is the app's link to the daemon. A connection carries one
-// attachment, so every session opened through it gets a connection of its own.
+// attachment, so every session opened through it gets a connection of its own;
+// short RPCs share a small pool of long-lived connections instead of opening a
+// fresh SSH channel per request.
 type daemonTransport struct {
 	dial daemonDialer
 
 	mu      sync.Mutex
+	closed  bool
 	clients map[*daemonClient]struct{}
+	idle    []*daemonClient
+	opened  int
+	wake    chan struct{}
 }
 
 func newDaemonTransport(dial daemonDialer) *daemonTransport {
-	return &daemonTransport{dial: dial, clients: map[*daemonClient]struct{}{}}
+	return &daemonTransport{
+		dial:    dial,
+		clients: map[*daemonClient]struct{}{},
+		wake:    make(chan struct{}, 1),
+	}
 }
 
 func (d *daemonTransport) track(client *daemonClient) {
@@ -39,29 +54,122 @@ func (d *daemonTransport) forget(client *daemonClient) {
 	d.mu.Unlock()
 }
 
-// live lists the sessions the daemon holds, over a connection that is closed
-// before it returns: listing must not hold an attachment.
+// live lists the sessions the daemon holds over a pooled connection.
 func (d *daemonTransport) live(ctx context.Context) ([]daemonSession, error) {
-	client, err := d.dial(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer client.Close()
-	return client.List(ctx)
+	var sessions []daemonSession
+	err := d.withClient(ctx, func(client *daemonClient) error {
+		var err error
+		sessions, err = client.List(ctx)
+		return err
+	})
+	return sessions, err
 }
 
-// rpc sends one control-plane request over a connection that is closed before
-// it returns: a call must not hold an attachment.
+// rpc sends one control-plane request over a pooled connection. A coded error
+// means the daemon answered and the connection is healthy; any other error
+// drops it so the next call redials.
 func (d *daemonTransport) rpc(ctx context.Context, method string, params any, out any) error {
+	return d.withClient(ctx, func(client *daemonClient) error {
+		return client.rpc(ctx, method, params, out)
+	})
+}
+
+func (d *daemonTransport) withClient(ctx context.Context, fn func(*daemonClient) error) error {
 	if d == nil {
 		return errors.New(t("远程项目还没有连接", "the remote project is not connected yet"))
 	}
-	client, err := d.dial(ctx)
+	client, err := d.acquire(ctx)
 	if err != nil {
 		return err
 	}
-	defer client.Close()
-	return client.rpc(ctx, method, params, out)
+	err = fn(client)
+	if err == nil {
+		d.release(client)
+		return nil
+	}
+	var coded *protocol.Error
+	if errors.As(err, &coded) {
+		d.release(client)
+	} else {
+		d.drop(client)
+	}
+	return err
+}
+
+func (d *daemonTransport) acquire(ctx context.Context) (*daemonClient, error) {
+	for {
+		d.mu.Lock()
+		if d.closed {
+			d.mu.Unlock()
+			return nil, errors.New(t("远程项目还没有连接", "the remote project is not connected yet"))
+		}
+		if n := len(d.idle); n > 0 {
+			client := d.idle[n-1]
+			d.idle = d.idle[:n-1]
+			d.mu.Unlock()
+			return client, nil
+		}
+		if d.opened < daemonPoolSize {
+			d.opened++
+			d.mu.Unlock()
+			client, err := d.dial(ctx)
+			if err != nil {
+				d.mu.Lock()
+				if d.opened > 0 {
+					d.opened--
+				}
+				d.mu.Unlock()
+				d.signal()
+				return nil, err
+			}
+			d.mu.Lock()
+			if d.closed {
+				if d.opened > 0 {
+					d.opened--
+				}
+				d.mu.Unlock()
+				client.Close()
+				return nil, errors.New(t("远程项目还没有连接", "the remote project is not connected yet"))
+			}
+			d.mu.Unlock()
+			return client, nil
+		}
+		d.mu.Unlock()
+		select {
+		case <-d.wake:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+func (d *daemonTransport) release(client *daemonClient) {
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		client.Close()
+		return
+	}
+	d.idle = append(d.idle, client)
+	d.mu.Unlock()
+	d.signal()
+}
+
+func (d *daemonTransport) drop(client *daemonClient) {
+	client.Close()
+	d.mu.Lock()
+	if d.opened > 0 {
+		d.opened--
+	}
+	d.mu.Unlock()
+	d.signal()
+}
+
+func (d *daemonTransport) signal() {
+	select {
+	case d.wake <- struct{}{}:
+	default:
+	}
 }
 
 // spawn starts a program in the daemon and attaches to it.
@@ -109,19 +217,28 @@ func (d *daemonTransport) attachWith(ctx context.Context, client *daemonClient, 
 	return conn, nil
 }
 
-// closeAll ends the connections; the daemon takes that as detaching, so the
+// closeAll ends every connection; the daemon takes that as detaching, so the
 // sessions stay alive for the next attach.
 func (d *daemonTransport) closeAll() {
 	d.mu.Lock()
-	clients := make([]*daemonClient, 0, len(d.clients))
+	d.closed = true
+	all := make([]*daemonClient, 0, len(d.clients)+len(d.idle))
 	for client := range d.clients {
-		clients = append(clients, client)
+		all = append(all, client)
+	}
+	for _, client := range d.idle {
+		if _, ok := d.clients[client]; !ok {
+			all = append(all, client)
+		}
 	}
 	d.clients = map[*daemonClient]struct{}{}
+	d.idle = nil
+	d.opened = 0
 	d.mu.Unlock()
-	for _, client := range clients {
+	for _, client := range all {
 		client.Close()
 	}
+	d.signal()
 }
 
 // screenSizer is the screen that displays a connection; a terminal is one.

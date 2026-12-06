@@ -230,6 +230,7 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	agents := agentsapi.New(index)
 	h.rpc.Register(protocol.MethodAgentsList, agents.Kinds)
 	h.rpc.Register(protocol.MethodAgentsScan, agents.Scan)
+	h.rpc.Register(protocol.MethodAgentsResolve, agents.Resolve)
 
 	// ACP sessions: the agent runs in this daemon so closing the window does
 	// not end a conversation, the same promise a terminal session makes.

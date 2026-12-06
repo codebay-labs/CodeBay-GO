@@ -65,6 +65,25 @@ func TestSwitchProjectRestoresItsOwnWorkspace(t *testing.T) {
 	}
 }
 
+// TestSwitchProjectScansOnce proves a selection schedules the project's scan:
+// the boot rescan can miss a remote project, and switching to it must recover.
+func TestSwitchProjectScansOnce(t *testing.T) {
+	a := &App{
+		workspaces:  map[string]workspace.State{},
+		expanded:    map[string]bool{},
+		loading:     map[string]bool{},
+		projectList: []projects.Project{{ID: "p1", Name: "P", Path: t.TempDir()}},
+	}
+	a.switchProject("p1")
+	if !a.scanned["p1"] {
+		t.Fatal("selecting a project did not schedule its scan")
+	}
+	a.toggleProject("p1")
+	if !a.expanded["p1"] || !a.scanned["p1"] {
+		t.Fatal("the rail toggle lost the expand or the scan gate")
+	}
+}
+
 // TestProjectSwitchDropsAnotherProjectsPatch covers the all-repositories Git
 // scope: a patch read from another repository is transient for the project in
 // front, and the project it belongs to is the only one that saves it.

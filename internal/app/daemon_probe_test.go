@@ -95,3 +95,35 @@ func TestStopIdleDaemonStopsOnlyACleanOne(t *testing.T) {
 		t.Fatal("an idle daemon was not told to stop")
 	}
 }
+
+func TestRemoteDescribeStale(t *testing.T) {
+	all := []string{"ping", protocol.MethodAgentStart, protocol.MethodAgentsResolve}
+	build := remoteDaemonSHA()
+	if build == "" {
+		t.Skip("no bundled linux daemon stamp in this tree")
+	}
+	if remoteDescribeStale(all, build) {
+		t.Fatal("a daemon speaking every required method on the bundled build was flagged stale")
+	}
+	// An upload replaces the file on disk, never the running process: a daemon
+	// reporting an older (or no) build must retire even with every method.
+	for _, old := range []string{"", "0000000000000000000000000000000000000000000000000000000000000000"} {
+		if !remoteDescribeStale(all, old) {
+			t.Fatalf("a daemon on build %q was not flagged stale", old)
+		}
+	}
+	for _, missing := range remoteRequiredMethods {
+		var methods []string
+		for _, m := range all {
+			if m != missing {
+				methods = append(methods, m)
+			}
+		}
+		if !remoteDescribeStale(methods, build) {
+			t.Fatalf("a daemon without %s was not flagged stale", missing)
+		}
+	}
+	if !remoteDescribeStale(nil, build) {
+		t.Fatal("an empty method list was not flagged stale")
+	}
+}

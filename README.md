@@ -152,9 +152,12 @@ go run ./cmd/render                           # 渲染 /tmp/codebay-go-*.png 自
 - 首次启动自动启用已安装的 Agent（`agentSetupOffered` 记录后不再改），主窗口与悬浮窗的 composer 都只列已启用的
 - Agent 解析会搜 fnm/nvm 的 node-versions 安装目录，pi 这类装在版本管理器里的命令不依赖某个 shell 的临时 PATH
 - 单实例锁；GitHub Actions 三平台构建 + app 测试
+- SSH 远程项目：本地窗口连服务器 daemon，经 SSH 端口转发走 WebSocket，首次连接自动安装 linux 组件；
+  终端、文件、git、Agent 都在服务器执行，Agent 的启用状态、路径、参数、自定义定义与启动命令解析也以服务器设置
+  为准（设置页显示「远端作用域」）；连接页实时显示进度与失败原因，完整记录写到 remote.log
 
 ## 还没做
 
 - Windows/Linux 真机冒烟（CI 文件已写好，本机只验证了 macOS）。
 - macOS universal 包仍是单架构（按构建机），需要时补第二架构的主程序。
-- 远端/浏览器客户端（旧的 ipc/websocket 代码仍在仓库里，未接）。
+- 浏览器客户端（WebSocket 传输已用于 SSH 远程，浏览器前端未接）。

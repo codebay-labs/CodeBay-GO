@@ -336,6 +336,19 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 				for _, u := range dshHistoryUpdates(home, p.Resume) {
 					s.onUpdate(sess, u)
 				}
+			} else {
+				// OpenCode 2.x loads config but replays nothing; fold its store
+				// only when the load left the timeline empty, so an agent that
+				// does replay is never doubled.
+				sess.mu.Lock()
+				empty := len(sess.timeline.Entries) == 0
+				sess.mu.Unlock()
+				if name, _ := init.AgentInfo["name"].(string); empty && strings.EqualFold(name, "OpenCode") {
+					home, _ := os.UserHomeDir()
+					for _, u := range opencodeHistoryUpdates(home, p.Resume) {
+						s.onUpdate(sess, u)
+					}
+				}
 			}
 			// Late replay chunks can trail the load answer by a beat.
 			time.Sleep(300 * time.Millisecond)

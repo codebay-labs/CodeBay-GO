@@ -134,7 +134,6 @@ func (a *App) SetupPlatform() {
 	a.setupFloating()
 	a.installTray()
 	go a.restoreTabs()
-	go a.restoreAgentTabs()
 	go a.watchSessions()
 }
 

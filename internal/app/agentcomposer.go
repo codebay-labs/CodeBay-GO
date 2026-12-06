@@ -225,13 +225,37 @@ func (a *App) slashMatches(tab *Tab) ([]acp.Command, string) {
 		query = query[:i]
 	}
 	query = strings.ToLower(query)
+	search := strings.ToLower(strings.TrimSpace(tab.slashSearch))
 	var matches []acp.Command
 	for _, cmd := range tab.agentCommands {
-		if query == "" || strings.Contains(strings.ToLower(cmd.Name), query) {
-			matches = append(matches, cmd)
+		name := strings.ToLower(cmd.Name)
+		if query != "" && !strings.Contains(name, query) {
+			continue
 		}
+		if search != "" && !strings.Contains(name, search) &&
+			!strings.Contains(strings.ToLower(cmd.Description), search) {
+			continue
+		}
+		matches = append(matches, cmd)
 	}
 	return matches, query
+}
+
+// slashGroup is the header a command row falls under: its namespace prefix,
+// or one shared bucket for flat names, mirroring the model picker's groups.
+func slashGroup(name string) string {
+	if i := strings.IndexAny(name, "/:"); i > 0 {
+		return name[:i]
+	}
+	return t("命令", "Commands")
+}
+
+// mentionGroup buckets a file under its top directory, root files together.
+func mentionGroup(rel string) string {
+	if i := strings.IndexByte(rel, '/'); i > 0 {
+		return rel[:i]
+	}
+	return t("根目录", "Root")
 }
 
 // agentSlashMenu lists the commands matching a draft that begins with "/":
@@ -241,32 +265,41 @@ func (a *App) agentSlashMenu(c *ui.Context, tab *Tab) {
 	if len(matches) == 0 || tab.agentMenuEsc == tab.agentDraft {
 		return
 	}
-	if tab.agentSlashQuery != query {
-		tab.agentSlashQuery, tab.agentSlashSel = query, 0
+	if key := query + "\x00" + tab.slashSearch; tab.agentSlashQuery != key {
+		tab.agentSlashQuery, tab.agentSlashSel = key, 0
 	}
 	tab.agentSlashSel = clampMenuSel(tab.agentSlashSel, len(matches))
 	p := a.palette
-	ui.Scroll(c).MaxHeight(264).FillWidth().Padding(4).Gap(2).Radius(8).Background(p.Raised).
+	ui.Column(c).FillWidth().Padding(4).Gap(2).Radius(8).Background(p.Raised).
 		Border(1, p.Hairline).Children(func() {
-		for i, cmd := range matches {
-			row := ui.Row(c).FillWidth().Gap(8).Padding(4, 6).Radius(6).AlignItems(ui.Center).Label(cmd.Name)
-			switch {
-			case i == tab.agentSlashSel:
-				row.Background(p.Selection)
-			case row.Hovered():
-				row.Background(p.Hover)
+		ui.SearchField(c, &tab.slashSearch).Label(t("搜索命令", "Search commands")).
+			Placeholder(t("搜索命令…", "Search commands…"))
+		ui.Scroll(c).MaxHeight(264).FillWidth().Padding(4).Gap(2).Children(func() {
+			group := ""
+			for i, cmd := range matches {
+				if g := slashGroup(cmd.Name); g != group {
+					group = g
+					ui.Text(c, g).FontSize(10.5).TextColor(p.Faint).Padding(6, 8, 2, 8)
+				}
+				row := ui.Row(c).FillWidth().Gap(8).Padding(4, 6).Radius(6).AlignItems(ui.Center).Label(cmd.Name)
+				switch {
+				case i == tab.agentSlashSel:
+					row.Background(p.Selection)
+				case row.Hovered():
+					row.Background(p.Hover)
+				}
+				row.Children(func() {
+					ui.Text(c, "/"+cmd.Name).FontSize(12).TextColor(p.Ink).Shrink(0)
+					ui.Text(c, cmd.Description).FontSize(11).TextColor(p.Faint).Grow(1).MaxLines(1).Ellipsis("…")
+				})
+				if i == tab.agentSlashSel && tab.agentMenuReveal {
+					row.ScrollIntoView()
+				}
+				if row.Clicked() {
+					a.agentPickSlash(tab, cmd)
+				}
 			}
-			row.Children(func() {
-				ui.Text(c, "/"+cmd.Name).FontSize(12).TextColor(p.Ink).Shrink(0)
-				ui.Text(c, cmd.Description).FontSize(11).TextColor(p.Faint).Grow(1).MaxLines(1).Ellipsis("…")
-			})
-			if i == tab.agentSlashSel && tab.agentMenuReveal {
-				row.ScrollIntoView()
-			}
-			if row.Clicked() {
-				a.agentPickSlash(tab, cmd)
-			}
-		}
+		})
 	})
 }
 
@@ -350,7 +383,7 @@ func (a *App) mentionMatches(tab *Tab) ([]string, int) {
 	if !data.loaded {
 		return nil, 0
 	}
-	return mentionFiles(data.files, query), at
+	return mentionFiles(data.files, query, tab.mentionSearch), at
 }
 
 func (a *App) agentMentionMenu(c *ui.Context, tab *Tab) {
@@ -358,32 +391,41 @@ func (a *App) agentMentionMenu(c *ui.Context, tab *Tab) {
 	if len(matches) == 0 {
 		return
 	}
-	if query := tab.agentDraft[at+1:]; tab.agentMentionQuery != query {
-		tab.agentMentionQuery, tab.agentMentionSel = query, 0
+	if key := tab.agentDraft[at+1:] + "\x00" + tab.mentionSearch; tab.agentMentionQuery != key {
+		tab.agentMentionQuery, tab.agentMentionSel = key, 0
 	}
 	tab.agentMentionSel = clampMenuSel(tab.agentMentionSel, len(matches))
 	p := a.palette
-	ui.Scroll(c).MaxHeight(264).FillWidth().Padding(4).Gap(2).Radius(8).Background(p.Raised).
+	ui.Column(c).FillWidth().Padding(4).Gap(2).Radius(8).Background(p.Raised).
 		Border(1, p.Hairline).Children(func() {
-		for i, rel := range matches {
-			row := ui.Row(c).FillWidth().Padding(4, 6).Radius(6).AlignItems(ui.Center).Label(rel)
-			switch {
-			case i == tab.agentMentionSel:
-				row.Background(p.Selection)
-			case row.Hovered():
-				row.Background(p.Hover)
+		ui.SearchField(c, &tab.mentionSearch).Label(t("搜索文件", "Search files")).
+			Placeholder(t("搜索文件…", "Search files…"))
+		ui.Scroll(c).MaxHeight(264).FillWidth().Padding(4).Gap(2).Children(func() {
+			group := ""
+			for i, rel := range matches {
+				if g := mentionGroup(rel); g != group {
+					group = g
+					ui.Text(c, g).FontSize(10.5).TextColor(p.Faint).Padding(6, 8, 2, 8)
+				}
+				row := ui.Row(c).FillWidth().Padding(4, 6).Radius(6).AlignItems(ui.Center).Label(rel)
+				switch {
+				case i == tab.agentMentionSel:
+					row.Background(p.Selection)
+				case row.Hovered():
+					row.Background(p.Hover)
+				}
+				row.Children(func() {
+					ui.Text(c, "@"+rel).FontSize(12).TextColor(p.Ink).Grow(1).SingleLine().Ellipsis("…")
+				})
+				if i == tab.agentMentionSel && tab.agentMenuReveal {
+					row.ScrollIntoView()
+				}
+				if row.Clicked() {
+					tab.agentDraft = tab.agentDraft[:at] + "@" + rel + " "
+					a.agentAddFiles(tab, []string{a.attachmentPath(tab.ProjectID, rel)})
+				}
 			}
-			row.Children(func() {
-				ui.Text(c, "@"+rel).FontSize(12).TextColor(p.Ink).Grow(1).SingleLine().Ellipsis("…")
-			})
-			if i == tab.agentMentionSel && tab.agentMenuReveal {
-				row.ScrollIntoView()
-			}
-			if row.Clicked() {
-				tab.agentDraft = tab.agentDraft[:at] + "@" + rel + " "
-				a.agentAddFiles(tab, []string{a.attachmentPath(tab.ProjectID, rel)})
-			}
-		}
+		})
 	})
 }
 
@@ -406,11 +448,16 @@ func mentionQuery(draft string) (query string, at int, ok bool) {
 
 // mentionFiles keeps tree paths containing the query, basename hits first,
 // capped like the slash menu so a big tree stays a menu, not a wall.
-func mentionFiles(files []string, query string) []string {
+func mentionFiles(files []string, query, search string) []string {
 	q := strings.ToLower(query)
+	s := strings.ToLower(strings.TrimSpace(search))
 	var base, rest []string
 	for _, f := range files {
-		if q != "" && !strings.Contains(strings.ToLower(f), q) {
+		low := strings.ToLower(f)
+		if q != "" && !strings.Contains(low, q) {
+			continue
+		}
+		if s != "" && !strings.Contains(low, s) {
 			continue
 		}
 		if strings.Contains(strings.ToLower(filepath.Base(f)), q) {

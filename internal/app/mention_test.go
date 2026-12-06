@@ -70,7 +70,7 @@ func TestMentionQueryOnlyWhileTyping(t *testing.T) {
 
 func TestMentionFilesBasenameFirstAndCapped(t *testing.T) {
 	files := []string{"docs/main.md", "main.go", "util.go", "a/main_test.go"}
-	got := mentionFiles(files, "main")
+	got := mentionFiles(files, "main", "")
 	want := []string{"docs/main.md", "main.go", "a/main_test.go"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v want %v", got, want)
@@ -79,7 +79,76 @@ func TestMentionFilesBasenameFirstAndCapped(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		many = append(many, "f.go")
 	}
-	if len(mentionFiles(many, "")) != 8 {
+	if len(mentionFiles(many, "", "")) != 8 {
 		t.Fatal("the menu must stay capped at eight rows")
+	}
+}
+
+// TestComposerMenusSearchAndGroup proves both popovers mirror the model picker:
+// a search box on top and group headers over the rows they filter.
+func TestComposerMenusSearchAndGroup(t *testing.T) {
+	state := homeTestApp(t)
+	tab := state.runs.OpenAgent("p1", "/Users/wu/Harbor", "openCode", "OpenCode", "OpenCode")
+	state.setActiveRun(tab.ID)
+	tab.agentSession = "s1"
+	tab.agentCommands = []acp.Command{
+		{Name: "compact", Description: "压缩上下文"},
+		{Name: "review", Description: "审查改动"},
+		{Name: "git:commit", Description: "提交改动"},
+	}
+	state.panels = map[string]*panelData{"p1": {loaded: true, files: []string{"docs/a.md", "main.go", "docs/b.md"}}}
+	tab.agentDraft = "/"
+	tt := ui.NewTester(state.View, 1280, 820)
+	tt.Frame()
+	for _, text := range []string{"命令", "git", "搜索命令"} {
+		if !tt.HasText(text) {
+			t.Fatalf("slash menu missing %q; texts = %v", text, tt.Texts())
+		}
+	}
+	field, ok := tt.Find("搜索命令")
+	if !ok {
+		t.Fatal("no slash search field")
+	}
+	tt.ClickAt(field.X+field.W/2, field.Y+field.H/2)
+	tt.Type("rev")
+	tt.Frame()
+	if tt.HasText("/compact") || tt.HasText("/git:commit") || !tt.HasText("/review") {
+		t.Fatalf("slash search did not filter; texts = %v", tt.Texts())
+	}
+	tab.agentDraft = "看 @"
+	tt.Frame()
+	for _, text := range []string{"docs", "根目录", "搜索文件"} {
+		if !tt.HasText(text) {
+			t.Fatalf("mention menu missing %q; texts = %v", text, tt.Texts())
+		}
+	}
+	field, ok = tt.Find("搜索文件")
+	if !ok {
+		t.Fatal("no mention search field")
+	}
+	tt.ClickAt(field.X+field.W/2, field.Y+field.H/2)
+	tt.Type("main")
+	tt.Frame()
+	if tt.HasText("@docs/a.md") || !tt.HasText("@main.go") {
+		t.Fatalf("mention search did not filter; texts = %v", tt.Texts())
+	}
+}
+
+// TestAgentTabRecordsKeepResumableLocalTabs proves the restart file carries only
+// local conversations with a provider session, and the dedup lookup agrees.
+func TestAgentTabRecordsKeepResumableLocalTabs(t *testing.T) {
+	state := homeTestApp(t)
+	live := state.runs.OpenAgent("p1", "/Users/wu/Harbor", "openCode", "OpenCode", "你好")
+	live.agentSession = "ses_1"
+	state.runs.OpenAgent("p1", "/Users/wu/Harbor", "openCode", "OpenCode", "新会话")
+	remote := state.runs.OpenAgent("p1", "/Users/wu/Harbor", "openCode", "OpenCode", "远程")
+	remote.agentSession = "ses_2"
+	remote.remote = "cc"
+	recs := agentTabRecords(state.mainTabs())
+	if len(recs) != 1 || recs[0].Resume != "ses_1" || recs[0].Title != "你好" {
+		t.Fatalf("records = %+v", recs)
+	}
+	if state.agentTabForResume("ses_1") != live || state.agentTabForResume("ses_2") != nil {
+		t.Fatal("resume lookup must see local tabs only")
 	}
 }

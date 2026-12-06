@@ -77,12 +77,19 @@ type Tab struct {
 	agentSlashQuery   string
 	agentMentionSel   int
 	agentMentionQuery string
-	agentMenuEsc      string
-	agentMenuReveal   bool
-	agentImagePrompt  bool
-	agentAutoApprove  bool
-	agentJobs         []acpservice.Activity
-	agentAgents       []acpservice.Activity
+	// The composer popovers carry their own search box, like the model picker.
+	slashSearch   string
+	mentionSearch string
+	// The model picker is a searchable popover, not a menu: providers offer
+	// dozens of models, grouped by the provider prefix of their value.
+	modelPickerOpen  bool
+	modelQuery       string
+	agentMenuEsc     string
+	agentMenuReveal  bool
+	agentImagePrompt bool
+	agentAutoApprove bool
+	agentJobs        []acpservice.Activity
+	agentAgents      []acpservice.Activity
 
 	// agentChanges is what the last turn left changed in the worktree.
 	agentChanges        []acpservice.FileStat

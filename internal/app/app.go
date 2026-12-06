@@ -511,6 +511,7 @@ func (a *App) useDaemon() {
 		})
 		if err == nil {
 			a.agentRPC = client
+			a.post(a.restoreAgentTabs)
 		}
 	}
 }
@@ -807,11 +808,12 @@ func (a *App) persistTabsIfChanged() {
 	list := a.mainTabs()
 	var b strings.Builder
 	for _, tab := range list {
-		fmt.Fprintf(&b, "%s|%s|%s|%s;", tab.ID, tab.ProjectID, tab.WorkspacePath, tab.SessionID)
+		fmt.Fprintf(&b, "%s|%s|%s|%s|%t|%s;", tab.ID, tab.ProjectID, tab.WorkspacePath, tab.SessionID, tab.IsAgent(), tab.agentSession)
 	}
 	if sig := b.String(); sig != a.tabsSig {
 		a.tabsSig = sig
 		a.persistTabs()
+		a.persistAgentTabs()
 	}
 }
 

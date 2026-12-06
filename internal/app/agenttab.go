@@ -14,6 +14,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/launch"
+	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/egoist/mygo/ui"
@@ -375,6 +376,9 @@ func imageMime(path string) (string, bool) {
 // they come back to the same tabs.
 func (a *App) restoreAgentTabs() {
 	a.restoreAgentTabsFrom(a.agentRPC, "")
+	// Queued behind the adoption above: a fresh daemon adopts nothing, and the
+	// file is what brings last run's conversations back.
+	a.post(a.restorePersistedAgentTabs)
 	// Remote daemons keep their sessions too; bring each remote project's
 	// tunnel up and adopt what its daemon still holds.
 	var hosts []string
@@ -472,6 +476,81 @@ func (a *App) restoreAgentTabsFrom(client *agentClient, host string) {
 			}
 		}
 	})
+}
+
+// agentTabRecord is what survives an app restart: enough to reopen the same
+// provider conversation instead of a blank new one.
+type agentTabRecord struct {
+	ProjectID     string `json:"project_id"`
+	AgentKind     string `json:"agent_kind"`
+	WorkspacePath string `json:"workspace_path"`
+	Resume        string `json:"resume"`
+	Title         string `json:"title"`
+}
+
+func agentTabsFile() string { return filepath.Join(paths.DataDir(), "agent-tabs.json") }
+
+// agentTabRecords keeps only local ACP tabs with a provider session to resume;
+// remote ones come back through their own daemon's live list.
+func agentTabRecords(list []*Tab) []agentTabRecord {
+	var out []agentTabRecord
+	for _, tab := range list {
+		if !tab.IsAgent() || tab.agentSession == "" || tab.remote != "" {
+			continue
+		}
+		out = append(out, agentTabRecord{
+			ProjectID: tab.ProjectID, AgentKind: tab.AgentKind,
+			WorkspacePath: tab.WorkspacePath, Resume: tab.agentSession, Title: tab.Title,
+		})
+	}
+	return out
+}
+
+// persistAgentTabs writes the resumable conversations beside terminal-tabs.json,
+// which the Swift app reads and must not carry agent sessions.
+func (a *App) persistAgentTabs() {
+	data, err := json.Marshal(agentTabRecords(a.mainTabs()))
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(paths.DataDir(), 0o755)
+	_ = os.WriteFile(agentTabsFile(), data, 0o644)
+}
+
+// restorePersistedAgentTabs reopens what the last run left on screen when the
+// daemon restarted and holds nothing to adopt. It runs after the live adoption
+// so a session already back on screen is not opened twice.
+func (a *App) restorePersistedAgentTabs() {
+	data, err := os.ReadFile(agentTabsFile())
+	if err != nil {
+		return
+	}
+	var list []agentTabRecord
+	if json.Unmarshal(data, &list) != nil {
+		return
+	}
+	for _, rec := range list {
+		if rec.Resume == "" || a.agentTabForResume(rec.Resume) != nil {
+			continue
+		}
+		project, ok := a.project(rec.ProjectID)
+		if !ok {
+			continue
+		}
+		a.startACPSession(project, launch.Kind(rec.AgentKind), rec.WorkspacePath, "", rec.Resume)
+		if tab := a.agentTabForResume(rec.Resume); tab != nil && rec.Title != "" {
+			tab.Title = rec.Title
+		}
+	}
+}
+
+func (a *App) agentTabForResume(resume string) *Tab {
+	for _, tab := range a.mainTabs() {
+		if tab.IsAgent() && tab.remote == "" && tab.agentSession == resume {
+			return tab
+		}
+	}
+	return nil
 }
 
 // projectForDirectory is the project holding dir, the innermost one when a

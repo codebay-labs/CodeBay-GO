@@ -1337,11 +1337,36 @@ func (a *App) startTabOnSurface(surface string, p projects.Project, req launch.R
 		// drawn in. A main-window session keeps the theme it was opened with.
 		term.SetTheme(a.terminalThemesForSurface(surface))
 	}
-	tab.Title = fallback(sessionID, prompt, agentName)
+	tab.Title = openedTitle(session, sessionID, prompt, agentName)
 	a.setActiveRun(tab.ID)
 	a.activeProject = p.ID
 	a.err = ""
 	return tab
+}
+
+// openedTitle names a tab from the conversation it opens. A reopened session
+// carries the title the rail already computed, so the tab matches the row the
+// user clicked instead of an agent·id placeholder; a fresh one falls back to the
+// prompt, then the agent and id.
+func openedTitle(session *launch.Session, sessionID, prompt, agentName string) string {
+	if session != nil && strings.TrimSpace(session.Title) != "" {
+		return session.Title
+	}
+	return fallback(sessionID, prompt, agentName)
+}
+
+// scannedTitle is the name the rail computed for a session id, empty when the
+// scan has no titled record for it (a fresh or not-yet-scanned session).
+func scannedTitle(sessions []agentsession.AgentSession, id string) string {
+	if id == "" {
+		return ""
+	}
+	for _, s := range sessions {
+		if s.ID == id {
+			return strings.TrimSpace(s.Title)
+		}
+	}
+	return ""
 }
 
 func fallback(sessionID, prompt, agentName string) string {

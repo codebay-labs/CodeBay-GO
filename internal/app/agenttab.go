@@ -131,6 +131,10 @@ func (a *App) startACPSession(p projects.Project, kind launch.Kind, directory, p
 		adapterCwd = settings.RemoteCwd
 	}
 	title := fallback(resume, prompt, agent.Name)
+	// A reopened session matches the rail row the user clicked, not agent·id.
+	if name := scannedTitle(a.sessionsOf(p.ID), resume); name != "" {
+		title = name
+	}
 	tab := a.runs.OpenAgent(p.ID, directory, string(kind), agent.Name, title)
 	tab.remote = p.Remote
 	tab.agentSession = resume

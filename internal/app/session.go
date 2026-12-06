@@ -81,6 +81,8 @@ type Tab struct {
 	agentMenuReveal   bool
 	agentImagePrompt  bool
 	agentAutoApprove  bool
+	agentJobs         []acpservice.Activity
+	agentAgents       []acpservice.Activity
 
 	// agentChanges is what the last turn left changed in the worktree.
 	agentChanges        []acpservice.FileStat

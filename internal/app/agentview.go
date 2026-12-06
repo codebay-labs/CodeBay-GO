@@ -84,7 +84,7 @@ func (a *App) agentTabView(c *ui.Context, tab *Tab) {
 	// The empty page's language carries into the conversation: the wash stays,
 	// messages and composer sit flat on it, no boxes.
 	running := tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusStarting
-	if running {
+	if running || agentActivityActive(tab) {
 		c.After(120 * time.Millisecond)
 	}
 	ui.Column(c).Grow(1).MinHeight(0).Children(func() {
@@ -108,6 +108,7 @@ func (a *App) agentTabView(c *ui.Context, tab *Tab) {
 				}
 			})
 		}
+		a.agentActivityBar(c, tab)
 		a.agentChangesBar(c, tab)
 		a.agentComposerView(c, tab)
 	})
@@ -711,6 +712,94 @@ func (a *App) agentChangesBar(c *ui.Context, tab *Tab) {
 			})
 		})
 	})
+}
+
+// agentActivityBar lists the background jobs and subagents the session
+// started, with their lifecycle status, so long work stays visible even when
+// its tool line is folded into a collapsed process block.
+func (a *App) agentActivityBar(c *ui.Context, tab *Tab) {
+	if len(tab.agentJobs) == 0 && len(tab.agentAgents) == 0 {
+		return
+	}
+	p := a.palette
+	ui.Column(c).FillWidth().Padding(0, 16).AlignItems(ui.Center).Children(func() {
+		ui.Column(c).FillWidth().MaxWidth(agentColumnWidth).Padding(6, 10).Gap(5).
+			Background(p.Raised).Border(1, p.Hairline).Radius(agentCardRadius).Children(func() {
+			for _, job := range tab.agentJobs {
+				agentActivityRow(c, p, "terminal", job)
+			}
+			for _, agent := range tab.agentAgents {
+				agentActivityRow(c, p, "sparkles", agent)
+			}
+		})
+	})
+}
+
+func agentActivityRow(c *ui.Context, p Palette, icon string, act acpservice.Activity) {
+	ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
+		if svg := Chrome(icon); svg != nil {
+			ui.Icon(c, svg).Size(12, 12).TextColor(p.Muted)
+		}
+		label := act.Label
+		if label == "" {
+			label = act.ID
+		}
+		ui.Text(c, label).FontSize(11.5).TextColor(p.Muted).Grow(1).MaxLines(1).Ellipsis("…").Tooltip(label)
+		color := activityColor(p, act.Status)
+		if act.Status == "running" || act.Status == "stopping" {
+			frames := []string{"◐", "◓", "◑", "◒"}
+			ui.Text(c, frames[(time.Now().UnixMilli()/120)%4]).FontSize(9.5).TextColor(color)
+		} else {
+			ui.Box(c).Width(5).Height(5).Radius(2.5).Background(color)
+		}
+		ui.Text(c, activityStatusLabel(act.Status)).FontSize(10.5).TextColor(p.Faint)
+	})
+}
+
+// agentActivityActive reports whether any job or subagent is still alive, so
+// the view keeps redrawing its spinners after the turn itself ended.
+func agentActivityActive(tab *Tab) bool {
+	for _, act := range tab.agentJobs {
+		if act.Status == "running" || act.Status == "stopping" {
+			return true
+		}
+	}
+	for _, act := range tab.agentAgents {
+		if act.Status == "running" {
+			return true
+		}
+	}
+	return false
+}
+
+func activityColor(p Palette, status string) ui.Color {
+	switch status {
+	case "stopping":
+		return p.Amber
+	case "killed":
+		return p.Red
+	case "inactive":
+		return p.Faint
+	}
+	return toolColor(p, status)
+}
+
+func activityStatusLabel(status string) string {
+	switch status {
+	case "running":
+		return t("运行中", "running")
+	case "stopping":
+		return t("正在停止", "stopping")
+	case "completed":
+		return t("完成", "done")
+	case "killed":
+		return t("已终止", "killed")
+	case "failed":
+		return t("失败", "failed")
+	case "inactive":
+		return t("空闲", "idle")
+	}
+	return status
 }
 
 // agentOpenChange opens one changed file's diff in the reader column. A tool

@@ -142,6 +142,8 @@ type MetaEvent struct {
 	CurrentMode string             `json:"current_mode,omitempty"`
 	Usage       *acp.Usage         `json:"usage,omitempty"`
 	Commands    []acp.Command      `json:"commands,omitempty"`
+	Jobs        []Activity         `json:"jobs,omitempty"`
+	Agents      []Activity         `json:"agents,omitempty"`
 	ImagePrompt bool               `json:"image_prompt"`
 	AutoApprove bool               `json:"auto_approve"`
 }
@@ -182,14 +184,19 @@ type Session struct {
 	answer    chan string
 	closed    bool
 
-	autoApprove bool
-	replaying   bool
-	caps        acp.AgentCapabilities
-	config      []acp.ConfigOption
-	modes       []acp.ModeOption
-	currentMode string
-	usage       *acp.Usage
-	commands    []acp.Command
+	autoApprove    bool
+	replaying      bool
+	caps           acp.AgentCapabilities
+	config         []acp.ConfigOption
+	modes          []acp.ModeOption
+	currentMode    string
+	usage          *acp.Usage
+	commands       []acp.Command
+	jobs           []Activity
+	agents         []Activity
+	jobIx          map[string]int
+	agentIx        map[string]int
+	activityInputs map[string]activityInput
 
 	turnBase    map[string]string
 	turnChanges []FileStat
@@ -413,6 +420,14 @@ func (s *Service) onUpdate(sess *Session, u acp.Update) {
 		metaChanged = true
 	}
 	changes := sess.timeline.Apply(u)
+	if u.SessionUpdate == "tool_call" || u.SessionUpdate == "tool_call_update" {
+		for _, c := range changes {
+			if e := sess.timeline.Entries[c.Index]; e.Kind == acp.EntryTool && e.Tool != nil {
+				metaChanged = foldActivity(sess, u, e.Tool) || metaChanged
+				break
+			}
+		}
+	}
 	type out struct {
 		index   int
 		entry   acp.Entry
@@ -954,6 +969,7 @@ func (s *Service) List(context.Context, json.RawMessage) (any, error) {
 			"entries": sess.timeline.Entries,
 			"config":  sess.config, "modes": sess.modes, "current_mode": sess.currentMode,
 			"usage": sess.usage, "commands": sess.commands,
+			"jobs": sess.jobs, "agents": sess.agents,
 			"image_prompt":  sess.caps.PromptCapabilities.Image,
 			"auto_approve":  sess.autoApprove,
 			"changes":       sess.turnChanges,
@@ -1016,7 +1032,7 @@ func (s *Service) emitMeta(sess *Session) {
 	meta := MetaEvent{
 		ID: sess.id, Config: sess.config, Modes: sess.modes, CurrentMode: sess.currentMode,
 		Usage: sess.usage, Commands: sess.commands, ImagePrompt: sess.caps.PromptCapabilities.Image,
-		AutoApprove: sess.autoApprove,
+		AutoApprove: sess.autoApprove, Jobs: sess.jobs, Agents: sess.agents,
 	}
 	sess.mu.Unlock()
 	s.emit(protocol.EventAgentMeta, meta)

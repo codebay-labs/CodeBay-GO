@@ -238,30 +238,62 @@ func (t *Timeline) Apply(u Update) []Change {
 		}
 		if exists {
 			t.Entries[i] = Entry{Kind: EntryTool, Tool: tool}
-			return []Change{{Index: i}}
+		} else {
+			t.Entries = append(t.Entries, Entry{Kind: EntryTool, Tool: tool})
+			i = len(t.Entries) - 1
+			if t.tools == nil {
+				t.tools = map[string]int{}
+			}
+			t.tools[u.ToolCallID] = i
 		}
-		t.Entries = append(t.Entries, Entry{Kind: EntryTool, Tool: tool})
-		i = len(t.Entries) - 1
-		if t.tools == nil {
-			t.tools = map[string]int{}
+		changes := []Change{{Index: i}}
+		// DSH reports its todo list as a todo_write call, never a plan update;
+		// fold the call's input into the same plan card a native plan uses.
+		if tool.Title == "todo_write" {
+			if items := todosOf(u.RawInput); len(items) > 0 {
+				changes = append(changes, t.applyPlan(items)...)
+			}
 		}
-		t.tools[u.ToolCallID] = i
-		return []Change{{Index: i}}
+		return changes
 
 	case "plan":
 		if len(u.Plan) == 0 {
 			return nil
 		}
-		entry := Entry{Kind: EntryPlan, Plan: append([]PlanItem(nil), u.Plan...)}
-		if t.plan >= 0 && t.plan < len(t.Entries) {
-			t.Entries[t.plan] = entry
-			return []Change{{Index: t.plan}}
-		}
-		t.Entries = append(t.Entries, entry)
-		t.plan = len(t.Entries) - 1
-		return []Change{{Index: t.plan}}
+		return t.applyPlan(u.Plan)
 	}
 	return nil
+}
+
+// applyPlan replaces the session's single plan entry with items.
+func (t *Timeline) applyPlan(items []PlanItem) []Change {
+	entry := Entry{Kind: EntryPlan, Plan: append([]PlanItem(nil), items...)}
+	if t.plan >= 0 && t.plan < len(t.Entries) {
+		t.Entries[t.plan] = entry
+		return []Change{{Index: t.plan}}
+	}
+	t.Entries = append(t.Entries, entry)
+	t.plan = len(t.Entries) - 1
+	return []Change{{Index: t.plan}}
+}
+
+// todosOf reads the todo list a todo_write call carries in its input.
+func todosOf(raw json.RawMessage) []PlanItem {
+	if len(raw) == 0 {
+		return nil
+	}
+	var input struct {
+		Todos []PlanItem `json:"todos"`
+	}
+	if json.Unmarshal(raw, &input) != nil {
+		return nil
+	}
+	for _, item := range input.Todos {
+		if item.Content == "" {
+			return nil
+		}
+	}
+	return input.Todos
 }
 
 // contentText reads the text of a prompt or update content block. Agents send

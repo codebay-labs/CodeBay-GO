@@ -73,6 +73,13 @@ func (a *App) OpenAgentForRender(projectPath string) {
 	}
 	tab.agentChangesAdded = 60
 	tab.agentChangesRemoved = 3
+	tab.agentJobs = []acpservice.Activity{
+		{ID: "job-1", Label: t("跑全量测试", "Run the full test suite"), Status: "running"},
+		{ID: "job-2", Label: t("构建 Windows 包", "Build the Windows package"), Status: "completed"},
+	}
+	tab.agentAgents = []acpservice.Activity{
+		{ID: "reviewer", Label: t("审查登录改动", "Review the login changes"), Status: "running"},
+	}
 	tab.agentRequest = &agentPendingRequest{
 		ID: 1,
 		Request: acp.PermissionRequest{

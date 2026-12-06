@@ -416,6 +416,8 @@ func (a *App) restoreAgentTabsFrom(client *agentClient, host string) {
 			Changes        []acpservice.FileStat  `json:"changes"`
 			ChangesAdded   int                    `json:"changes_added"`
 			ChangesRemoved int                    `json:"changes_removed"`
+			Jobs           []acpservice.Activity  `json:"jobs"`
+			Agents         []acpservice.Activity  `json:"agents"`
 		} `json:"sessions"`
 	}
 	if err := client.callRPC(protocol.MethodAgentList, map[string]any{}, &out); err != nil {
@@ -455,6 +457,8 @@ func (a *App) restoreAgentTabsFrom(client *agentClient, host string) {
 			tab.agentChanges = s.Changes
 			tab.agentChangesAdded = s.ChangesAdded
 			tab.agentChangesRemoved = s.ChangesRemoved
+			tab.agentJobs = s.Jobs
+			tab.agentAgents = s.Agents
 			if s.Request != nil {
 				tab.agentRequest = &agentPendingRequest{ID: s.RequestID, Request: *s.Request}
 			}
@@ -588,6 +592,8 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 		}
 		tab.agentImagePrompt = e.ImagePrompt
 		tab.agentAutoApprove = e.AutoApprove
+		tab.agentJobs = e.Jobs
+		tab.agentAgents = e.Agents
 	case protocol.EventAgentChanges:
 		var e acpservice.ChangesEvent
 		if json.Unmarshal(ev.Payload, &e) != nil {

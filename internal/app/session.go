@@ -80,6 +80,11 @@ type Tab struct {
 	// The composer popovers carry their own search box, like the model picker.
 	slashSearch   string
 	mentionSearch string
+	// A picked command rides as a chip, not draft text: protected from edits,
+	// removed whole by one Backspace on an empty draft. agentRefocus asks the
+	// composer to hand the keyboard back after a pick closed a popover.
+	agentSlashCmd string
+	agentRefocus  bool
 	// The model picker is a searchable popover, not a menu: providers offer
 	// dozens of models, grouped by the provider prefix of their value.
 	modelPickerOpen  bool

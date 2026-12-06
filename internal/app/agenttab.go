@@ -183,6 +183,9 @@ func (a *App) agentSend(tab *Tab) {
 		return
 	}
 	text := strings.TrimSpace(tab.agentDraft)
+	if tab.agentSlashCmd != "" {
+		text = strings.TrimSpace("/" + tab.agentSlashCmd + " " + text)
+	}
 	if text == "" && len(tab.agentAttachments) == 0 {
 		return
 	}
@@ -203,6 +206,7 @@ func (a *App) agentSend(tab *Tab) {
 	}
 	tab.agentDraft = ""
 	tab.agentAttachments = nil
+	tab.agentSlashCmd = ""
 	client := a.agentClientFor(tab)
 	id := tab.ID
 	go func() {

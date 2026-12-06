@@ -44,11 +44,17 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 			a.agentSlashMenu(c, tab)
 			a.agentMentionMenu(c, tab)
 			tab.agentMenuReveal = false
-			input := ui.TextAreaBase(c, &tab.agentDraft).Lines(1, 8).Grow(1).FontSize(agentBodyFont).
+			// Keyed so the menus mounting above never renumber the field and drop
+			// its focus: an unkeyed sibling shift steals the keyboard mid-type.
+			input := ui.TextAreaBase(c.Key("agent-draft"), &tab.agentDraft).Lines(1, 8).Grow(1).FontSize(agentBodyFont).
 				Placeholder(t("给 Agent 发消息，/ 命令，@ 文件…", "Message the agent, / commands, @ files…")).
 				PlaceholderColor(p.Faint)
 			input.OnPaste(func(text string) bool { return a.agentPaste(c, tab, text) })
 			input.OnTextKey(func(k ui.TextKey) bool { return a.agentMenuKey(tab, k) })
+			if tab.agentRefocus {
+				input.Focus()
+				tab.agentRefocus = false
+			}
 			// The model, effort and permission pickers live here, at the foot of
 			// the input, where the eye lands before sending.
 			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
@@ -78,7 +84,7 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 					}
 					return
 				}
-				empty := strings.TrimSpace(tab.agentDraft) == "" && len(tab.agentAttachments) == 0
+				empty := strings.TrimSpace(tab.agentDraft) == "" && len(tab.agentAttachments) == 0 && tab.agentSlashCmd == ""
 				fill := p.Brand
 				if empty {
 					fill = p.Chip
@@ -172,12 +178,37 @@ func (a *App) agentPermissionButton(c *ui.Context, tab *Tab) {
 
 // agentAttachmentRow shows what the message will carry, each removable.
 func (a *App) agentAttachmentRow(c *ui.Context, tab *Tab) {
-	if len(tab.agentAttachments) == 0 {
+	if len(tab.agentAttachments) == 0 && tab.agentSlashCmd == "" {
 		return
 	}
 	p := a.palette
 	remove := -1
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		if tab.agentSlashCmd != "" {
+			chip := ui.Row(c).Key("agent-slashcmd").Gap(5).Height(26).Padding(0, 7).
+				Radius(7).AlignItems(ui.Center).Background(p.Chip).Tooltip("/" + tab.agentSlashCmd)
+			if chip.Hovered() {
+				chip.Background(p.ChipHover)
+			}
+			chip.Children(func() {
+				if svg := Chrome("terminal"); svg != nil {
+					ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
+				}
+				ui.Text(c, "/"+tab.agentSlashCmd).FontSize(10.5).TextColor(p.Muted).MaxWidth(150).SingleLine().Ellipsis("…")
+				close := ui.Row(c).Width(14).Height(14).Radius(7).Shrink(0).Label(t("移除", "Remove"))
+				if close.Hovered() {
+					close.Background(p.Hover)
+				}
+				close.Children(func() {
+					if svg := Chrome("x"); svg != nil {
+						ui.Icon(c, svg).Size(9, 9).TextColor(p.Faint)
+					}
+				})
+				if close.Clicked() {
+					tab.agentSlashCmd = ""
+				}
+			})
+		}
 		for i, att := range tab.agentAttachments {
 			chip := ui.Row(c).Key("agent-att:"+att.Name).Gap(5).Height(26).Padding(0, 7).
 				Radius(7).AlignItems(ui.Center).Background(p.Chip).Tooltip(att.Name)
@@ -272,8 +303,17 @@ func (a *App) agentSlashMenu(c *ui.Context, tab *Tab) {
 	p := a.palette
 	ui.Column(c).FillWidth().Padding(4).Gap(2).Radius(8).Background(p.Raised).
 		Border(1, p.Hairline).Children(func() {
-		ui.SearchField(c, &tab.slashSearch).Label(t("搜索命令", "Search commands")).
-			Placeholder(t("搜索命令…", "Search commands…"))
+		// A plain input, not SearchField: the field box swallows OnTextKey, and
+		// the menu must answer arrows and Enter from its search box too.
+		ui.Row(c).FillWidth().Gap(6).Padding(4, 6).Radius(6).Background(p.Chip).AlignItems(ui.Center).Children(func() {
+			if svg := Chrome("search"); svg != nil {
+				ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
+			}
+			in := ui.TextInputBase(c, &tab.slashSearch).Grow(1).FontSize(12).
+				Placeholder(t("搜索命令…", "Search commands…")).PlaceholderColor(p.Faint).
+				Label(t("搜索命令", "Search commands"))
+			in.OnTextKey(func(k ui.TextKey) bool { return a.agentMenuKey(tab, k) })
+		})
 		ui.Scroll(c).MaxHeight(264).FillWidth().Padding(4).Gap(2).Children(func() {
 			group := ""
 			for i, cmd := range matches {
@@ -304,7 +344,15 @@ func (a *App) agentSlashMenu(c *ui.Context, tab *Tab) {
 }
 
 func (a *App) agentPickSlash(tab *Tab, cmd acp.Command) {
-	tab.agentDraft = "/" + cmd.Name + " "
+	tab.agentSlashCmd, tab.agentDraft, tab.agentRefocus = cmd.Name, "", true
+}
+
+// agentPickMention takes a file out of the draft and into the attachment
+// chips: the reference rides protected, not as editable "@path" text.
+func (a *App) agentPickMention(tab *Tab, rel string, at int) {
+	tab.agentDraft = tab.agentDraft[:at]
+	tab.agentRefocus = true
+	a.agentAddFiles(tab, []string{a.attachmentPath(tab.ProjectID, rel)})
 }
 
 // clampMenuSel keeps a highlight inside a menu that shrinks under it.
@@ -352,9 +400,20 @@ func (a *App) agentMenuKey(tab *Tab, k ui.TextKey) bool {
 		}
 		if mentionOpen {
 			rel := mention[clampMenuSel(tab.agentMentionSel, len(mention))]
-			tab.agentDraft = tab.agentDraft[:at] + "@" + rel + " "
-			a.agentAddFiles(tab, []string{a.attachmentPath(tab.ProjectID, rel)})
+			a.agentPickMention(tab, rel, at)
 			return true
+		}
+	case ui.KeyBackspace:
+		// An empty draft has one caret position, so the last chip goes whole.
+		if k.Text() == "" {
+			if tab.agentSlashCmd != "" {
+				tab.agentSlashCmd = ""
+				return true
+			}
+			if n := len(tab.agentAttachments); n > 0 {
+				tab.agentAttachments = tab.agentAttachments[:n-1]
+				return true
+			}
 		}
 	case ui.KeyEscape:
 		if slashOpen || mentionOpen {
@@ -398,8 +457,15 @@ func (a *App) agentMentionMenu(c *ui.Context, tab *Tab) {
 	p := a.palette
 	ui.Column(c).FillWidth().Padding(4).Gap(2).Radius(8).Background(p.Raised).
 		Border(1, p.Hairline).Children(func() {
-		ui.SearchField(c, &tab.mentionSearch).Label(t("搜索文件", "Search files")).
-			Placeholder(t("搜索文件…", "Search files…"))
+		ui.Row(c).FillWidth().Gap(6).Padding(4, 6).Radius(6).Background(p.Chip).AlignItems(ui.Center).Children(func() {
+			if svg := Chrome("search"); svg != nil {
+				ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
+			}
+			in := ui.TextInputBase(c, &tab.mentionSearch).Grow(1).FontSize(12).
+				Placeholder(t("搜索文件…", "Search files…")).PlaceholderColor(p.Faint).
+				Label(t("搜索文件", "Search files"))
+			in.OnTextKey(func(k ui.TextKey) bool { return a.agentMenuKey(tab, k) })
+		})
 		ui.Scroll(c).MaxHeight(264).FillWidth().Padding(4).Gap(2).Children(func() {
 			group := ""
 			for i, rel := range matches {
@@ -421,8 +487,7 @@ func (a *App) agentMentionMenu(c *ui.Context, tab *Tab) {
 					row.ScrollIntoView()
 				}
 				if row.Clicked() {
-					tab.agentDraft = tab.agentDraft[:at] + "@" + rel + " "
-					a.agentAddFiles(tab, []string{a.attachmentPath(tab.ProjectID, rel)})
+					a.agentPickMention(tab, rel, at)
 				}
 			}
 		})

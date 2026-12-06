@@ -22,8 +22,11 @@ func TestAgentMenuKeyArrowsEnterEscape(t *testing.T) {
 	if !a.agentMenuKey(tab, ui.TextKey{Key: ui.KeyDown}) || tab.agentSlashSel != 1 {
 		t.Fatalf("down did not move the slash highlight: %d", tab.agentSlashSel)
 	}
-	if !a.agentMenuKey(tab, ui.TextKey{Key: ui.KeyEnter}) || tab.agentDraft != "/review " {
-		t.Fatalf("enter did not take the highlight: %q", tab.agentDraft)
+	if !a.agentMenuKey(tab, ui.TextKey{Key: ui.KeyEnter}) || tab.agentSlashCmd != "review" || tab.agentDraft != "" {
+		t.Fatalf("enter did not take the highlight into a chip: %q %q", tab.agentSlashCmd, tab.agentDraft)
+	}
+	if matches, _ := a.slashMatches(tab); len(matches) != 0 {
+		t.Fatal("the menu must close once the command is picked")
 	}
 	tab.agentDraft = "/"
 	if !a.agentMenuKey(tab, ui.TextKey{Key: ui.KeyEscape}) {
@@ -36,8 +39,8 @@ func TestAgentMenuKeyArrowsEnterEscape(t *testing.T) {
 	if !a.agentMenuKey(tab, ui.TextKey{Key: ui.KeyDown}) || tab.agentMentionSel != 1 {
 		t.Fatalf("down did not move the mention highlight: %d", tab.agentMentionSel)
 	}
-	if !a.agentMenuKey(tab, ui.TextKey{Key: ui.KeyEnter}) || tab.agentDraft != "看 @util.go " {
-		t.Fatalf("enter did not take the file: %q", tab.agentDraft)
+	if !a.agentMenuKey(tab, ui.TextKey{Key: ui.KeyEnter}) || tab.agentDraft != "看 " {
+		t.Fatalf("enter did not take the file out of the draft: %q", tab.agentDraft)
 	}
 	if len(tab.agentAttachments) != 1 || tab.agentAttachments[0].Path != "/srv/util.go" {
 		t.Fatalf("the mention must ride the attachment chain: %+v", tab.agentAttachments)
@@ -150,5 +153,94 @@ func TestAgentTabRecordsKeepResumableLocalTabs(t *testing.T) {
 	}
 	if state.agentTabForResume("ses_1") != live || state.agentTabForResume("ses_2") != nil {
 		t.Fatal("resume lookup must see local tabs only")
+	}
+}
+
+// TestComposerMenuKeepsKeyboardFocus proves the popovers never steal the
+// keyboard: the field stays focused while they mount, arrows and Enter drive
+// them from either the field or their search box, and a pick closes the menu
+// and leaves a chip one Backspace removes whole.
+func TestComposerMenuKeepsKeyboardFocus(t *testing.T) {
+	state := homeTestApp(t)
+	tab := state.runs.OpenAgent("p1", "/Users/wu/Harbor", "openCode", "OpenCode", "OpenCode")
+	state.setActiveRun(tab.ID)
+	tab.agentSession = "s1"
+	tab.agentCommands = []acp.Command{{Name: "compact", Description: "压缩上下文"}, {Name: "review", Description: "审查改动"}}
+	state.panels = map[string]*panelData{"p1": {loaded: true, files: []string{"main.go", "util.go"}}}
+	tt := ui.NewTester(state.View, 1280, 820)
+	tt.Frame()
+	perm, ok := tt.Find("逐次确认")
+	if !ok {
+		t.Fatal("no composer footer")
+	}
+	tt.ClickAt(perm.X+5, perm.Y-20)
+	tt.Frame()
+	if active, _ := tt.TextInputActive(); !active {
+		t.Fatal("the draft field did not take the click")
+	}
+	tt.Type("/")
+	tt.Frame()
+	if active, _ := tt.TextInputActive(); !active {
+		t.Fatal("opening the slash menu dropped the field's focus")
+	}
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if tab.agentSlashSel != 1 {
+		t.Fatalf("down did not move the highlight: %d", tab.agentSlashSel)
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if tab.agentSlashCmd != "review" || tt.HasText("审查改动") {
+		t.Fatalf("enter did not pick into a chip and close the menu: %q", tab.agentSlashCmd)
+	}
+	if !tt.HasText("/review") {
+		t.Fatal("the picked command must show as a chip")
+	}
+	tt.Key(0, ui.KeyBackspace)
+	tt.Frame()
+	if tab.agentSlashCmd != "" || tt.HasText("/review") {
+		t.Fatal("one backspace must remove the command chip whole")
+	}
+	// The search box drives the same keys while it holds the focus.
+	tab.agentDraft = "/"
+	tt.Frame()
+	field, ok := tt.Find("搜索命令")
+	if !ok {
+		t.Fatal("no slash search field")
+	}
+	tt.ClickAt(field.X+field.W/2, field.Y+field.H/2)
+	tt.Frame()
+	t.Logf("search focused=%v draftFocused=%v", tt.Focused("搜索命令"), func() bool { a, _ := tt.TextInputActive(); return a }())
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	t.Logf("sel after down from search=%d", tab.agentSlashSel)
+	if tab.agentSlashSel != 1 {
+		t.Fatalf("down from the search box did not move the highlight: %d", tab.agentSlashSel)
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	m, _ := state.slashMatches(tab)
+	t.Logf("after search enter: cmd=%q draft=%q esc=%q matches=%d sel=%d searchFocused=%v", tab.agentSlashCmd, tab.agentDraft, tab.agentMenuEsc, len(m), tab.agentSlashSel, tt.Focused("搜索命令"))
+	if tab.agentSlashCmd != "review" {
+		t.Fatalf("enter from the search box did not pick: %q", tab.agentSlashCmd)
+	}
+	if active, _ := tt.TextInputActive(); !active {
+		t.Fatal("a pick from the search box must hand the keyboard back to the field")
+	}
+	// A picked file rides as a chip too, and one Backspace removes it whole.
+	tab.agentSlashCmd = ""
+	tab.agentDraft = "看 @"
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if tab.agentDraft != "看 " || len(tab.agentAttachments) != 1 || !tt.HasText("main.go") {
+		t.Fatalf("the mention must ride as a chip: %q %+v", tab.agentDraft, tab.agentAttachments)
+	}
+	tab.agentDraft = ""
+	tt.Frame()
+	tt.Key(0, ui.KeyBackspace)
+	tt.Frame()
+	if len(tab.agentAttachments) != 0 || tt.HasText("main.go") {
+		t.Fatal("one backspace must remove the file chip whole")
 	}
 }

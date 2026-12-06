@@ -14,6 +14,14 @@ import (
 // the index. The index is the only writer, so the scan is safe to repeat.
 func (a *App) scanProject(project projects.Project) {
 	if project.Remote != "" {
+		// A background rescan must not cold-boot a remote server for a project
+		// the user is not on: the bootstrap ships the component over scp and
+		// raises a global error when the host is unreachable, all while they
+		// work in a local project. Only the project being opened, or a host
+		// whose backend is already live, may scan here.
+		if !mayScanRemote(project.ID, a.activeProject, a.remoteBackendFor(project.Remote) != nil) {
+			return
+		}
 		// The server owns its agent stores: scan there, then read the history
 		// back over the control plane. A local scan would read nothing.
 		go func() {
@@ -111,6 +119,14 @@ func scanAgentSettings(values map[string]any) map[string]agentsapi.AgentSettings
 		out[kind] = settings
 	}
 	return out
+}
+
+// mayScanRemote reports whether a scan may contact a remote project's server:
+// the project the user is opening, or a host whose backend is already live.
+// Any other remote would be cold-booted by a background rescan, shipping the
+// component over scp and failing noisily while the user works in a local one.
+func mayScanRemote(projectID, activeID string, connected bool) bool {
+	return projectID == activeID || connected
 }
 
 // rescan refreshes every project in the background.

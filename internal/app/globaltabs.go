@@ -16,9 +16,21 @@ func (a *App) frontKind() string {
 		if a.diffActive != nil {
 			return "diff"
 		}
+	case "commit":
+		if a.commitActive != nil {
+			return "commit"
+		}
+	case "branch":
+		if a.branchActive != nil {
+			return "branch"
+		}
 	case "run":
 		if a.activeTab != "" {
 			return "run"
+		}
+	case "workbench":
+		if a.workbenchOpen {
+			return "workbench"
 		}
 	}
 	if a.readerActive != nil {
@@ -27,8 +39,18 @@ func (a *App) frontKind() string {
 	if a.diffActive != nil {
 		return "diff"
 	}
+	if a.commitActive != nil {
+		return "commit"
+	}
+	if a.branchActive != nil {
+		return "branch"
+	}
 	if a.activeTab != "" {
 		return "run"
+	}
+	// The workbench tab, while open, is what the middle falls back to.
+	if a.workbenchOpen {
+		return "workbench"
 	}
 	return ""
 }
@@ -40,6 +62,9 @@ func (a *App) globalTabStrip(c *ui.Context) {
 		AlignItems(ui.Center).Children(func() {
 		ui.ScrollHorizontal(c).Shrink(0).Children(func() {
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+				if a.workbenchOpen {
+					a.workbenchTabChip(c)
+				}
 				for _, tab := range a.mainTabs() {
 					if a.stripCurrentProject && tab.ProjectID != a.activeProject {
 						continue
@@ -54,6 +79,18 @@ func (a *App) globalTabStrip(c *ui.Context) {
 						continue
 					}
 					a.diffTabChip(c, tab)
+				}
+				for _, tab := range a.commitTabs {
+					if a.stripCurrentProject && tab.projectID != a.activeProject {
+						continue
+					}
+					a.commitTabChip(c, tab)
+				}
+				for _, tab := range a.branchTabs {
+					if a.stripCurrentProject && tab.projectID != a.activeProject {
+						continue
+					}
+					a.branchTabChip(c, tab)
 				}
 			})
 		})

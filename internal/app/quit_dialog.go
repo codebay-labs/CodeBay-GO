@@ -225,6 +225,13 @@ func (a *App) requestQuit() {
 // requestAppQuit asks the application to quit. A test can watch the request
 // without an application loop by taking the hook.
 func (a *App) requestAppQuit() {
+	// A close prompt left unanswered is still a close the user asked for.
+	if a.pendingCloseTab != "" {
+		a.confirmClose()
+	}
+	// The tick writes the tabs once a second; a quit right after a close or
+	// an open must not leave the previous set behind for the next launch.
+	a.persistTabsIfChanged()
 	if a.quitApp != nil {
 		a.quitApp()
 		return
@@ -280,20 +287,24 @@ func (a *App) placeQuitDialog() {
 		return
 	}
 	w, h := quitDialogSize()
+	displays := mygo.Screen.Displays()
 	anchor := mygo.Rectangle{}
 	if a.win != nil && a.win.IsVisible() {
 		anchor = a.win.Bounds()
-	} else if displays := displayedDisplays(); len(displays) > 0 {
-		anchor = displays[0].Work
+	} else if len(displays) > 0 {
+		anchor = displays[0].WorkArea
 	}
 	work := anchor
-	if display, ok := floatingWorkArea(anchor); ok {
-		work = display.Work
+	if display, ok := quitDisplayForRect(anchor, displays); ok {
+		work = display.WorkArea
+		if work.Width <= 0 || work.Height <= 0 {
+			work = display.Bounds
+		}
 	}
 	x := anchor.X + (anchor.Width-w)/2
 	y := anchor.Y + (anchor.Height-h)/2
-	x = clamp(x, work.X, work.X+maxInt(work.Width-w, 0))
-	y = clamp(y, work.Y, work.Y+maxInt(work.Height-h, 0))
+	x = max(work.X, min(x, work.X+max(work.Width-w, 0)))
+	y = max(work.Y, min(y, work.Y+max(work.Height-h, 0)))
 	q.win.SetBounds(mygo.Rectangle{X: x, Y: y, Width: w, Height: h})
 }
 
@@ -335,8 +346,8 @@ func (a *App) rememberQuitChoice(choice quitChoice) {
 // quitDialogView draws the confirmation: a small macOS card with the running
 // session's warning, the remember checkbox and the three answers.
 func (a *App) quitDialogView(c *ui.Context) {
-	// The dialog follows the app's appearance, as the floating panel does: a
-	// dark app keeps a dark dialog on a light system.
+	// The dialog follows the app's appearance: a dark app keeps a dark dialog
+	// on a light system.
 	if a.appearance == "system" {
 		if dark := c.Theme().Dark; dark != a.systemDark {
 			a.systemDark = dark
@@ -586,4 +597,28 @@ func (a *App) QuitDialogDarkForRender(view func(c *ui.Context)) func(c *ui.Conte
 		view(c)
 		a.appearance, a.palette = appearance, palette
 	}
+}
+
+// quitDisplayForRect picks the display a window belongs to: the one its center
+// falls in, else the one it overlaps most, else the first.
+func quitDisplayForRect(rect mygo.Rectangle, displays []mygo.Display) (mygo.Display, bool) {
+	if len(displays) == 0 {
+		return mygo.Display{}, false
+	}
+	cx := rect.X + rect.Width/2
+	cy := rect.Y + rect.Height/2
+	for _, d := range displays {
+		if cx >= d.Bounds.X && cx < d.Bounds.X+d.Bounds.Width && cy >= d.Bounds.Y && cy < d.Bounds.Y+d.Bounds.Height {
+			return d, true
+		}
+	}
+	best, bestArea := displays[0], 0
+	for _, d := range displays {
+		x := min(rect.X+rect.Width, d.Bounds.X+d.Bounds.Width) - max(rect.X, d.Bounds.X)
+		y := min(rect.Y+rect.Height, d.Bounds.Y+d.Bounds.Height) - max(rect.Y, d.Bounds.Y)
+		if area := x * y; x > 0 && y > 0 && area > bestArea {
+			best, bestArea = d, area
+		}
+	}
+	return best, true
 }

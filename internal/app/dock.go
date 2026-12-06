@@ -12,50 +12,12 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/codebay-labs/codebay-go/internal/gitlog"
 	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
-
-// dockFaceName is one face's label, read per render so a language switch
-// reaches the picker.
-func dockFaceName(face int) string {
-	switch face {
-	case 0:
-		return t("工作树", "Worktrees")
-	case 1:
-		return t("项目文件", "Project files")
-	case 2:
-		return t("Git", "Git")
-	case 3:
-		return t("终端", "Terminal")
-	case 6:
-		return t("引用", "References")
-	case 7:
-		return t("提交", "Commit")
-	}
-	return ""
-}
-
-// dockFaceIcon is the chrome icon one face wears.
-func dockFaceIcon(face int) string {
-	switch face {
-	case 0:
-		return "stack"
-	case 1:
-		return "folder"
-	case 2:
-		return "git-branch"
-	case 3:
-		return "terminal"
-	case 6:
-		return "search"
-	case 7:
-		return "note"
-	}
-	return "stack"
-}
 
 // dockUI is the dock's own state: its forms, its last message and the branch
 // table the fifth face lists.
@@ -99,6 +61,24 @@ type dockUI struct {
 	widthKnown    bool
 	widthSaved    float32
 	widthShown    float32
+
+	// agentSplit is the worktree pane's height above the session's Git pane in
+	// Agent mode; codeSplit the references pane's height above the working
+	// tree's grouped changes in Code mode, codeGitOpen the expanded groups.
+	agentSplit  float32
+	codeSplit   float32
+	codeGitOpen map[string]bool
+
+	// headClose is consumed by the first header row of the frame: the close
+	// button rides that row, never the panes below it.
+	headClose bool
+
+	// hist* is the file history the dock shows while a patch is in front.
+	histPath    string
+	histQuery   string
+	histCommits []gitlog.Commit
+	histErr     string
+	histBusy    bool
 }
 
 // dockConfirm is a plan waiting for its second yes: what it would do, the
@@ -117,44 +97,13 @@ type dockConfirm struct {
 	after   func()
 }
 
-// dockFaceTabs is the dock's own strip: the faces this mode offers, the face in
-// front filled. A mode with a single face gets its name instead of a switch
-// that would offer one choice.
-func (a *App) dockFaceTabs(c *ui.Context) {
-	p := a.palette
-	faces := a.modeFaces()
-	current := a.currentDockFace()
-	ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
-		for _, face := range faces {
-			on := face == current
-			button := ui.Button(c, "").Padding(2, 7).Height(controlSize).Radius(6)
-			colour := p.Muted
-			if on {
-				button.Background(p.Chip)
-				colour = p.Ink
-			}
-			button.Children(func() {
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					if icon := Chrome(dockFaceIcon(face)); icon != nil {
-						ui.Icon(c, icon).Size(12, 12).TextColor(colour)
-					}
-					ui.Text(c, dockFaceName(face)).FontSize(11).TextColor(colour)
-				})
-			})
-			if button.Clicked() {
-				a.dockFace = face
-				a.modeFace[int(a.mode())] = face
-			}
-		}
-	})
-}
-
 // dockSt returns the dock state, creating it on first use.
 func (a *App) dockSt() *dockUI {
 	if st, ok := a.dockState.(*dockUI); ok {
 		return st
 	}
-	st := &dockUI{branches: map[string]*branchPanel{}, worktreeTreeOpen: true}
+	st := &dockUI{branches: map[string]*branchPanel{}, worktreeTreeOpen: true,
+		agentSplit: 220, codeSplit: 240, codeGitOpen: map[string]bool{}}
 	a.dockState = st
 	return st
 }
@@ -221,67 +170,305 @@ func (a *App) dockBody(c *ui.Context) {
 	a.restoreDockWidth()
 	ui.Column(c).Direction(ui.LeftToRight).Fill().
 		Padding(0, 10, 10, 10).Gap(8).Children(func() {
-		ui.Row(c).Height(topBarHeight).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, t("辅助面板", "Helpers")).FontSize(10).Bold().TextColor(p.Faint).MaxLines(1)
-			a.dockFaceTabs(c)
-			ui.Spacer(c)
-			a.iconButton(c, "x", t("收起右栏", "Collapse the dock"), func() { a.dockCollapsed = true })
-		})
 		project, ok := a.project(a.activeProject)
 		if !ok {
-			ui.Text(c, t("先添加一个项目。", "Add a project first.")).FontSize(12).TextColor(p.Muted).Padding(8)
+			ui.Row(c).Height(dockRowHeight).AlignItems(ui.Center).Gap(6).Children(func() {
+				ui.Text(c, t("先添加一个项目。", "Add a project first.")).FontSize(12).TextColor(p.Muted).Grow(1)
+				a.dockCloseButton(c)
+			})
 			return
 		}
 		a.ensurePanels(project)
 		data := a.panelsFor(project.ID)
-		ui.Column(c).Grow(1).MinHeight(0).FillWidth().Gap(6).Children(func() {
-			switch a.currentDockFace() {
-			case 0:
-				a.worktreesFace(c, project, data)
-			case 1:
-				a.fileRows(c, project, data)
-			case 2:
-				a.gitSummaryFace(c, project, data)
-			case 6:
-				a.referencesFace(c)
-			case 7:
-				a.commitAssistFace(c, project, data)
-			default:
-				a.shellFace(c, project)
+		// The first header row carries the close button, so the pane's title
+		// and the close share one line instead of stacking two bars.
+		a.dockSt().headClose = true
+		// The dock serves the tab in front, not the activity bar: the middle
+		// strip mixes sessions, shells, files and patches, and each keeps its
+		// own helpers. With nothing in front the mode's own stack shows.
+		tab := a.runs.Get(a.activeTab)
+		// frontKind, not the raw front flag: the fallbacks decide what the
+		// middle shows after a tab closes, and the dock must agree with it.
+		switch a.frontKind() {
+		case "commit":
+			a.commitBranchFace(c, a.commitActive)
+		case "branch":
+			a.branchLogFace(c, a.branchActive)
+		case "diff":
+			a.fileHistoryFace(c, project)
+		case "reader":
+			a.codeStack(c, data)
+		case "run":
+			if tab != nil && tab.Term() != nil {
+				ui.Column(c).Grow(1).MinHeight(0).FillWidth().Gap(6).Children(func() {
+					a.shellFace(c, project)
+				})
+			} else {
+				a.agentStack(c, project, data, tab)
 			}
+		default:
+			switch a.mode() {
+			case workspace.Code:
+				a.codeStack(c, data)
+			case workspace.Git:
+				ui.Column(c).Grow(1).MinHeight(0).FillWidth().Gap(6).Children(func() {
+					a.codeGitFace(c, data)
+				})
+			default:
+				a.agentStack(c, project, data, tab)
+			}
+		}
+	})
+}
+
+// agentStack is the session tab's dock: worktrees above, the session's own
+// changes below, with a draggable line between them.
+func (a *App) agentStack(c *ui.Context, project projects.Project, data *panelData, tab *Tab) {
+	st := a.dockSt()
+	ui.SplitVertical(c, &st.agentSplit, func() {
+		ui.Column(c).Grow(1).MinHeight(0).FillWidth().Gap(6).Children(func() {
+			a.worktreesFace(c, project, data)
 		})
-		// The foot says what the column is, so the dock never reads as a second
-		// navigation beside the header and the sidebar.
-		ui.Box(c).Height(1).Background(p.Separator)
-		ui.Row(c).Height(28).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, t("辅助信息 · 不替代主导航", "Helpers · not navigation")).FontSize(10).TextColor(p.Faint).MaxLines(1)
+	}, func() {
+		a.agentGitFace(c, tab, project, data)
+	}).Grow(1).MinHeight(0)
+}
+
+// codeStack is the file tab's dock: references above, the working tree's
+// changes grouped per repository below, with a draggable line between them.
+func (a *App) codeStack(c *ui.Context, data *panelData) {
+	st := a.dockSt()
+	ui.SplitVertical(c, &st.codeSplit, func() {
+		ui.Column(c).Grow(1).MinHeight(0).FillWidth().Gap(6).Children(func() {
+			a.referencesFace(c)
+		})
+	}, func() {
+		a.codeGitFace(c, data)
+	}).Grow(1).MinHeight(0)
+}
+
+// fileHistoryFace is the dock while a patch is in front: the commits that
+// touched that file, newest first. A row opens the commit's own patch for the
+// file -- the same click the workbench's commit file list uses.
+func (a *App) fileHistoryFace(c *ui.Context, project projects.Project) {
+	p := a.palette
+	st := a.dockSt()
+	path := strings.TrimPrefix(a.diffActive.change.Path, "file://")
+	if path != st.histPath || (len(st.histCommits) == 0 && st.histErr == "" && !st.histBusy) {
+		a.loadFileHistory(project, path)
+	}
+	a.dockHeader(c, t("文件历史", "File history"), filepath.Base(path))
+	ui.Column(c).Grow(1).MinHeight(0).FillWidth().Gap(6).Children(func() {
+		ui.SearchField(c, &st.histQuery).Label(t("搜索提交", "Search commits")).
+			Placeholder(t("标题或内容…", "Subject or body…"))
+		q := strings.ToLower(strings.TrimSpace(st.histQuery))
+		commits := st.histCommits
+		if q != "" {
+			commits = nil
+			for _, commit := range st.histCommits {
+				if strings.Contains(strings.ToLower(commit.Subject), q) ||
+					strings.Contains(strings.ToLower(commit.Body), q) {
+					commits = append(commits, commit)
+				}
+			}
+		}
+		switch {
+		case st.histBusy:
+			ui.Text(c, t("读取中…", "Loading…")).FontSize(11).TextColor(p.Faint).Padding(8)
+		case st.histErr != "":
+			ui.Text(c, st.histErr).FontSize(11).TextColor(p.Red).MaxLines(3).Padding(8)
+		case len(st.histCommits) == 0:
+			ui.Text(c, t("这个文件还没有提交记录。", "No commits touch this file yet.")).
+				FontSize(11).TextColor(p.Faint).Padding(8)
+		case len(commits) == 0:
+			ui.Text(c, t("没有匹配的提交。", "No matching commits.")).
+				FontSize(11).TextColor(p.Faint).Padding(8)
+		default:
+			ui.Scroll(c).Grow(1).Gap(1).Children(func() {
+				for _, commit := range commits {
+					row := ui.Row(c).FillWidth().Height(30).Padding(0, 6).Gap(6).AlignItems(ui.Center).Radius(6)
+					if row.Hovered() {
+						row.Background(p.Hover)
+					}
+					row.Children(func() {
+						short := commit.Hash
+						if len(short) > 7 {
+							short = short[:7]
+						}
+						ui.Text(c, short).FontSize(10).TextColor(p.Faint).Width(52)
+						ui.Text(c, commit.Subject).FontSize(11).TextColor(p.Ink).
+							Grow(1).MaxLines(1).Ellipsis("…")
+						ui.Text(c, commit.AuthoredAt.Format("01-02 15:04")).FontSize(9.5).TextColor(p.Faint)
+					})
+					if row.Clicked() {
+						a.openCommitDiff(project, commit.Hash, path)
+					}
+				}
+			})
+		}
+	})
+}
+
+// loadFileHistory reads one file's log into the dock, off the main thread.
+func (a *App) loadFileHistory(project projects.Project, path string) {
+	st := a.dockSt()
+	st.histPath, st.histCommits, st.histErr, st.histBusy = path, nil, "", true
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		reader, err := a.gitLog()
+		if err != nil {
+			a.post(func() { st.histBusy = false; st.histErr = err.Error() })
+			return
+		}
+		abs := path
+		if !filepath.IsAbs(abs) {
+			abs = filepath.Join(project.Path, abs)
+		}
+		root := project.Path
+		if git, e := a.gitReader(); e == nil {
+			if r, e := git.RepositoryRoot(ctx, filepath.Dir(abs)); e == nil {
+				root = r
+			}
+		}
+		rel, err := filepath.Rel(root, abs)
+		if err != nil {
+			rel = path
+		}
+		commits, err := reader.FileHistory(ctx, root, filepath.ToSlash(rel), 100)
+		a.post(func() {
+			if st.histPath != path {
+				return
+			}
+			st.histBusy = false
+			if err != nil {
+				st.histErr = err.Error()
+				return
+			}
+			st.histCommits = commits
+		})
+	}()
+}
+
+// agentGitFace is the dock's lower pane in Agent mode: the files the active
+// session's turns changed, each opening the middle diff tab -- not the whole
+// working tree the Git face summarises.
+func (a *App) agentGitFace(c *ui.Context, tab *Tab, project projects.Project, data *panelData) {
+	p := a.palette
+	ui.Column(c).Grow(1).MinHeight(0).FillWidth().Gap(6).Children(func() {
+		if tab == nil || len(tab.agentChanges) == 0 {
+			a.dockHeader(c, t("Git", "Git"), data.branch)
+			ui.Text(c, t("本轮会话还没有改动。", "No changes from this session yet.")).
+				FontSize(11).TextColor(p.Faint).Padding(8)
+			return
+		}
+		a.dockHeader(c, t("Git", "Git"), fmt.Sprintf(t("本轮 %d 个文件", "%d files this turn"), len(tab.agentChanges)))
+		ui.Scroll(c).Grow(1).Gap(1).Children(func() {
+			for _, f := range tab.agentChanges {
+				row := ui.Row(c).FillWidth().Height(26).Padding(0, 6).Gap(6).AlignItems(ui.Center).Radius(6)
+				if row.Hovered() {
+					row.Background(p.Hover)
+				}
+				row.Children(func() {
+					ui.Text(c, filepath.Base(f.Path)).FontSize(11).TextColor(p.Ink).
+						Grow(1).MaxLines(1).Ellipsis("…").Tooltip(f.Path)
+					ui.Text(c, fmt.Sprintf("+%d", f.Added)).FontSize(9.5).TextColor(p.Green)
+					ui.Text(c, fmt.Sprintf("−%d", f.Removed)).FontSize(9.5).TextColor(p.Red)
+				})
+				if row.Clicked() {
+					a.agentOpenChange(tab, f.Path, f.Area)
+				}
+			}
 		})
 	})
 }
 
-// gitSummaryFace is the dock's Git face in Agent and Code: the active
-// repository's branch and what its working tree holds, with the way across to
-// the workbench that commits it.
-func (a *App) gitSummaryFace(c *ui.Context, project projects.Project, data *panelData) {
+// codeGitFace is the dock's lower pane in Code mode: the working tree of every
+// repository under the project, one collapsed group per checkout, each file
+// opening the middle diff tab.
+func (a *App) codeGitFace(c *ui.Context, data *panelData) {
 	p := a.palette
+	st := a.dockSt()
 	a.ensureWorkbench()
-	a.dockHeader(c, t("Git", "Git"), data.branch)
-	ui.Column(c).Gap(6).Children(func() {
-		repo := a.wbActiveRepo()
-		if repo == nil {
+	ui.Column(c).Grow(1).MinHeight(0).FillWidth().Gap(6).Children(func() {
+		a.dockHeader(c, t("Git", "Git"), data.branch)
+		wb := a.workbench
+		if wb == nil || wb.loading {
+			ui.Text(c, t("读取中…", "Loading…")).FontSize(11).TextColor(p.Faint).Padding(8)
+			return
+		}
+		if len(wb.repos) == 0 {
 			ui.Text(c, t("这个范围内没有 Git 仓库。", "No Git repositories in this scope.")).
-				FontSize(11).TextColor(p.Faint).MaxLines(3)
-		} else {
-			ui.Text(c, repo.displayName()).FontSize(11).Bold().TextColor(p.Ink).MaxLines(1).Ellipsis("…")
-			staged, changed, untracked := wbAreaCounts(repo.changes)
-			a.wbCountRow(c, t("已暂存", "Staged"), staged, p.Green)
-			a.wbCountRow(c, t("未暂存", "Changed"), changed, p.Amber)
-			a.wbCountRow(c, t("未跟踪", "Untracked"), untracked, p.Faint)
+				FontSize(11).TextColor(p.Faint).Padding(8)
+			return
 		}
-		if ui.Button(c, t("打开 Git 工作台", "Open the Git workbench")).FontSize(11).Clicked() {
-			a.gitPane = 0
-			a.switchMode(workspace.Git)
-		}
+		ui.Scroll(c).Grow(1).Gap(2).Children(func() {
+			for _, repo := range wb.repos {
+				key := filepath.Clean(repo.project.Path)
+				open := st.codeGitOpen[key]
+				header := ui.Row(c).FillWidth().Height(26).Padding(0, 6).Gap(6).AlignItems(ui.Center).Radius(6)
+				if header.Hovered() {
+					header.Background(p.Hover)
+				}
+				header.Children(func() {
+					chevron := "chevron-right"
+					if open {
+						chevron = "chevron-down"
+					}
+					if svg := Chrome(chevron); svg != nil {
+						ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
+					}
+					ui.Text(c, repo.displayName()).FontSize(11).Bold().TextColor(p.Ink).
+						Grow(1).MaxLines(1).Ellipsis("…")
+					if repo.branch != "" {
+						ui.Text(c, "⎇ "+repo.branch).FontSize(9).TextColor(p.Faint).MaxLines(1)
+					}
+					ui.Text(c, fmt.Sprintf("%d", len(repo.changes))).FontSize(9).TextColor(p.Faint)
+				})
+				if header.Clicked() {
+					st.codeGitOpen[key] = !open
+				}
+				if !open {
+					continue
+				}
+				switch {
+				case repo.loading:
+					ui.Text(c, t("读取中…", "Loading…")).FontSize(10).TextColor(p.Faint).Padding(0, 8)
+				case repo.err != "":
+					ui.Text(c, repo.err).FontSize(10).TextColor(p.Red).Padding(0, 8).MaxLines(3)
+				case len(repo.changes) == 0:
+					ui.Text(c, t("工作区干净。", "Working tree clean.")).FontSize(10).TextColor(p.Faint).Padding(0, 8)
+				default:
+					for _, area := range gitAreaOrder {
+						changes := changesInArea(repo.changes, area)
+						if len(changes) == 0 {
+							continue
+						}
+						ui.Text(c, gitAreaTitle(area)).FontSize(9).LetterSpacing(0.3).
+							TextColor(p.Muted).Padding(2, 8, 0, 8)
+						for _, change := range changes {
+							// Read-only here: no index checkbox, no staging --
+							// the row's one job is opening the middle patch.
+							row := ui.Row(c).FillWidth().Height(26).Padding(0, 6).Gap(6).AlignItems(ui.Center).Radius(6)
+							if row.Hovered() {
+								row.Background(p.Hover)
+							}
+							row.Children(func() {
+								ui.Text(c, markOf(change)).FontSize(9).Bold().TextColor(colorOf(p, change)).Width(11).TextAlign(ui.Center)
+								ui.Text(c, filepath.Base(change.Path)).FontSize(11).TextColor(p.Ink).
+									Grow(1).MaxLines(1).Ellipsis("…").Tooltip(change.Path)
+								if change.Added != nil || change.Removed != nil {
+									ui.Text(c, counts(change)).FontSize(9).TextColor(p.Faint)
+								}
+							})
+							if row.Clicked() {
+								a.openDiff(repo.project, change)
+							}
+						}
+					}
+				}
+			}
+		})
 	})
 }
 
@@ -300,7 +487,7 @@ func (a *App) referencesFace(c *ui.Context) {
 			ui.Text(c, a.usagesError).FontSize(10).TextColor(p.Red).MaxLines(4)
 		case len(a.usages) == 0:
 			a.dockEmpty(c, t("还没有查询引用。", "No references yet."),
-				t("把光标放在名字上，按下面的按钮或 Alt+F7。", "Put the caret on a name, then use the button below or Alt+F7."))
+				t("把光标放在名字上，按 Alt+F7。", "Put the caret on a name, then press Alt+F7."))
 		default:
 			for _, usage := range a.usages {
 				row := ui.Row(c).Height(dockRowHeight-4).Padding(0, 6).Gap(6).Radius(rowRadius).AlignItems(ui.Center)
@@ -315,32 +502,6 @@ func (a *App) referencesFace(c *ui.Context) {
 					a.openUsage(usage)
 				}
 			}
-		}
-	})
-	button := ui.Button(c, t("查找引用", "Find references")).FontSize(10).Disabled(a.readerActive == nil)
-	if button.Clicked() {
-		a.findUsages()
-	}
-}
-
-// commitAssistFace is the dock's Git face in Git mode: the counts the commit
-// form commits, and a way back to that form. It never commits on its own.
-func (a *App) commitAssistFace(c *ui.Context, project projects.Project, data *panelData) {
-	p := a.palette
-	a.ensureWorkbench()
-	a.dockHeader(c, t("提交辅助", "Commit helper"), "")
-	ui.Column(c).Gap(6).Children(func() {
-		if repo := a.wbActiveRepo(); repo != nil {
-			staged, changed, untracked := wbAreaCounts(repo.changes)
-			a.wbCountRow(c, t("已暂存", "Staged"), staged, p.Green)
-			a.wbCountRow(c, t("未暂存", "Changed"), changed, p.Amber)
-			a.wbCountRow(c, t("未跟踪", "Untracked"), untracked, p.Faint)
-		}
-		ui.Text(c, t("提交按钮在工作区更改的底部，和它实际提交的文件在一起。",
-			"The commit form sits at the foot of the changes list, beside the files it commits.")).
-			FontSize(10).TextColor(p.Faint).MaxLines(4)
-		if ui.Button(c, t("回到工作区更改", "Back to the changes")).FontSize(11).Clicked() {
-			a.gitPane = 0
 		}
 	})
 }
@@ -581,7 +742,16 @@ func (a *App) dockHeader(c *ui.Context, title, detail string) {
 		if detail != "" {
 			ui.Text(c, detail).FontSize(10).TextColor(p.Faint).Ellipsis("…")
 		}
+		if st := a.dockSt(); st.headClose {
+			st.headClose = false
+			a.dockCloseButton(c)
+		}
 	})
+}
+
+// dockCloseButton collapses the dock; it rides the first header row.
+func (a *App) dockCloseButton(c *ui.Context) {
+	a.iconButton(c, "x", t("收起右栏", "Collapse the dock"), func() { a.dockCollapsed = true }).MinWidth(0)
 }
 
 // gitAreaOrder is the order a list draws: conflicts first, untracked last.
@@ -819,8 +989,8 @@ func (a *App) fileTreeRows(c *ui.Context, project projects.Project, paths []stri
 			if svg := Chrome(arrow); svg != nil {
 				ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
 			}
-			if svg := Chrome("folder"); svg != nil {
-				ui.Icon(c, svg).Size(14, 14).TextColor(p.Muted)
+			if svg := FileIcon(entry.name, true, opened, p.Dark); svg != nil {
+				ui.Image(c, svg).Size(14, 14)
 			}
 			ui.Text(c, entry.name).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
 			// A top-level checkout wears its branch; counts are gone entirely,
@@ -867,7 +1037,7 @@ func (a *App) fileRow(c *ui.Context, project projects.Project, path string, left
 	}
 	row.Children(func() {
 		if icon := FileIcon(path, false, false, p.Dark); icon != nil {
-			ui.Icon(c, icon).Size(14, 14).TextColor(p.Muted)
+			ui.Image(c, icon).Size(14, 14)
 		}
 		ui.Text(c, filepath.Base(path)).FontSize(12).TextColor(p.Ink).Grow(1).Ellipsis("…")
 		if a.fileHitBody[path] {

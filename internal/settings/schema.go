@@ -60,7 +60,6 @@ var known = map[string]*field{
 	"terminal":                               {kind: kindObject, fields: terminalFields, def: groupDefaults(terminalFields)},
 	"editor":                                 {kind: kindObject, fields: editorFields, def: groupDefaults(editorFields)},
 	"git":                                    {kind: kindObject, fields: gitFields, def: groupDefaults(gitFields)},
-	"floating":                               {kind: kindObject, fields: floatingFields, def: groupDefaults(floatingFields)},
 	"quit":                                   {kind: kindObject, fields: quitFields, def: groupDefaults(quitFields)},
 	"notifications":                          {kind: kindObject, fields: notificationFields, def: groupDefaults(notificationFields)},
 	"ai":                                     {kind: kindObject, fields: aiFields, def: groupDefaults(aiFields)},
@@ -139,20 +138,6 @@ var gitFields = map[string]*field{
 var themeFields = map[string]*field{
 	"light": {kind: kindString, def: "light"},
 	"dark":  {kind: kindString, def: "dark"},
-}
-
-// floatingFields is the Agent panel: whether its summon chord works, where it
-// sits, and what it was showing. The window's own position is remembered as the
-// card it expands to, not as the capsule it collapses to.
-var floatingFields = map[string]*field{
-	"isEnabled":      {kind: kindBool, def: true},
-	"summonShortcut": {kind: kindString, def: "Alt+Space"},
-	"x":              {kind: kindNumber, def: 0.0},
-	"y":              {kind: kindNumber, def: 0.0},
-	"isCollapsed":    {kind: kindBool, def: true},
-	"isPinned":       {kind: kindBool, def: true},
-	"currentAgent":   {kind: kindString, def: ""},
-	"currentTab":     {kind: kindString, def: ""},
 }
 
 // quitFields is the quit confirmation: whether it asks at all, and the answer
@@ -239,8 +224,6 @@ var agentFields = map[string]*field{
 	"sessionsDirectoryOverride": {kind: kindString},
 	"embeddedView":              {kind: kindBool, def: false},
 	"acpMode":                   {kind: kindBool},
-	"remoteHost":                {kind: kindString},
-	"remoteCwd":                 {kind: kindString},
 	"accentHex":                 {kind: kindString},
 }
 

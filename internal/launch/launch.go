@@ -107,11 +107,6 @@ type Settings struct {
 	// SessionsRoot is the store the indexer scans. OMP and pi pin a new session
 	// into it; empty leaves their own default alone.
 	SessionsRoot string
-	// RemoteHost, when set, runs the ACP server on another machine over SSH
-	// (user@host); the agent's files and tools live there, not locally.
-	RemoteHost string
-	// RemoteCwd is the working directory on the remote machine.
-	RemoteCwd string
 }
 
 // Session is the conversation a resume reopens.

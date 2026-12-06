@@ -28,35 +28,6 @@ func (a *App) mode() workspace.Mode {
 	return a.activeMode
 }
 
-// modeFaces are the dock faces each mode offers. The dock follows the mode:
-// the helpers of what that mode is doing, never the navigation the header
-// already carries.
-func (a *App) modeFaces() []int {
-	switch a.mode() {
-	case workspace.Code:
-		// The editor's helpers: a terminal, the places a name is used, and
-		// the Git summary to jump across when a change needs committing.
-		return []int{3, 6, 2}
-	case workspace.Git:
-		return []int{7, 3}
-	default:
-		// The session's helpers: its worktrees, the shell, and Git's state.
-		return []int{0, 3, 2}
-	}
-}
-
-// currentDockFace is the face the dock shows, falling back to the mode's first
-// face when the stored one belongs to another mode.
-func (a *App) currentDockFace() int {
-	faces := a.modeFaces()
-	for _, face := range faces {
-		if face == a.dockFace {
-			return face
-		}
-	}
-	return faces[0]
-}
-
 // switchMode changes the window's work mode. It only changes what is drawn:
 // terminals keep running, editor buffers keep their edits, a language server
 // stays attached, and the Git workbench keeps its repositories and log.
@@ -77,10 +48,7 @@ func (a *App) switchMode(mode workspace.Mode) {
 func (a *App) ensureModeState() {
 	switch a.mode() {
 	case workspace.Git:
-		if a.workbench == nil {
-			a.openWorkbench()
-		}
-		a.ensureWorkbench()
+		a.openWorkbenchTab()
 	case workspace.Code:
 		a.ensureCodeFiles()
 	}
@@ -176,6 +144,9 @@ func (a *App) restoreWorkspace(id string) {
 	state, ok := a.workspaces[id]
 	if ok && state.Mode.Valid() {
 		a.activeMode = state.Mode
+		if state.Mode == workspace.Git {
+			a.workbenchOpen = true
+		}
 	}
 	if state.Tab != "" && a.runs != nil && a.runs.Get(state.Tab) != nil {
 		a.setActiveRun(state.Tab)
@@ -496,6 +467,12 @@ func (a *App) workspaceMain(c *ui.Context) {
 		a.previewView(c)
 	case "diff":
 		a.diffView(c)
+	case "commit":
+		a.commitTabView(c)
+	case "branch":
+		a.branchTabView(c)
+	case "workbench":
+		a.gitMain(c)
 	case "run":
 		a.agentMain(c)
 	default:
@@ -503,7 +480,7 @@ func (a *App) workspaceMain(c *ui.Context) {
 		case workspace.Code:
 			a.codeEmpty(c)
 		case workspace.Git:
-			a.gitMain(c)
+			a.gitEmpty(c)
 		default:
 			a.agentMain(c)
 		}
@@ -532,6 +509,21 @@ func (a *App) codeEmpty(c *ui.Context) {
 		ui.Text(c, t("还没有打开的文件", "No file open")).FontSize(13).Bold().TextColor(p.Muted)
 		ui.Text(c, t("在左侧项目文件里选一个文件。", "Pick a file in the project files on the left.")).
 			FontSize(11).TextColor(p.Faint).TextAlign(ui.Center).MaxWidth(320)
+	})
+}
+
+// gitEmpty is the Git mode's blank page once its tab is closed: one button
+// brings the workbench back.
+func (a *App) gitEmpty(c *ui.Context) {
+	p := a.palette
+	ui.Column(c).Fill().Center().Gap(8).Children(func() {
+		if icon := Chrome("git-branch"); icon != nil {
+			ui.Icon(c, icon).Size(26, 26).TextColor(p.Faint)
+		}
+		ui.Text(c, t("Git 工作台已关闭", "Git workbench closed")).FontSize(13).Bold().TextColor(p.Muted)
+		if ui.Button(c, t("打开 Git 工作台", "Open Git workbench")).FontSize(12).Clicked() {
+			a.openWorkbenchTab()
+		}
 	})
 }
 
@@ -701,8 +693,15 @@ func (a *App) remoteLogPanel(c *ui.Context, host string) {
 // and the dock out. The dock is offered by every mode; its faces follow it.
 func (a *App) workspaceBody(c *ui.Context) {
 	if project, ok := a.project(a.activeProject); ok && project.Remote != "" && a.remoteBackendFor(project.Remote) == nil {
-		a.remoteConnectionView(c, project.Remote, project.Path)
-		return
+		a.kickRemoteConnect(project.Remote)
+		_, failure := a.remoteConnection(project.Remote)
+		// A host the daemon was already shipped to reconnects behind the
+		// normal workspace (footer progress bar); only a first connect or a
+		// failure takes the whole page.
+		if !a.remoteInstalled(project.Remote) || failure != "" {
+			a.remoteConnectionView(c, project.Remote, project.Path)
+			return
+		}
 	}
 	ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
 		a.activityRail(c)

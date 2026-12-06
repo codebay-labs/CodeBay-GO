@@ -17,9 +17,9 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/completion"
 )
 
-// TestTabPrefersTheCompletionList keeps the app from taking Tab from the
-// editor's own list: while the list is up, Tab picks from it.
-func TestTabPrefersTheCompletionList(t *testing.T) {
+// TestCompletionListDropsThePrediction keeps the two offers from fighting:
+// the explicit list takes Tab, so showing it puts the prediction away.
+func TestCompletionListDropsThePrediction(t *testing.T) {
 	app := &App{}
 	state := &editor.State{Buffer: editor.NewBuffer("abc")}
 	tab := &readerTab{state: state, path: "main.go", external: true}
@@ -28,21 +28,20 @@ func TestTabPrefersTheCompletionList(t *testing.T) {
 	c := app.completionState(tab)
 	c.pending = &pendingEdit{start: 0, end: 0, text: "Z", version: state.Buffer.Version()}
 
+	app.dropCompletion(tab, state)
 	state.ShowCompletions(-1, []editor.Completion{{Label: "abc"}})
-	if !state.CompletionMenuOpen() {
-		t.Fatal("the list did not open")
+	if c.pending != nil {
+		t.Fatal("the prediction outlived the list offer")
 	}
 	if state.OnInput(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyTab}) {
-		t.Fatal("Tab went to the prediction while the list was up")
+		t.Fatal("Tab went to the app while the list was up")
 	}
-	if state.Buffer.String() != "abc" || c.pending == nil {
-		t.Fatalf("document = %q, pending = %+v", state.Buffer.String(), c.pending)
+	if state.Buffer.String() != "abc" {
+		t.Fatalf("document = %q, want abc", state.Buffer.String())
 	}
 
 	state.ShowCompletions(-1, nil)
-	if state.CompletionMenuOpen() {
-		t.Fatal("the list stayed open")
-	}
+	c.pending = &pendingEdit{start: 0, end: 0, text: "Z", version: state.Buffer.Version()}
 	if !state.OnInput(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyTab}) {
 		t.Fatal("Tab did not apply the prediction")
 	}

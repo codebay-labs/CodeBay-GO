@@ -60,6 +60,10 @@ type Tab struct {
 	agentStatus   string
 	agentError    string
 	agentSession  string
+	restore       bool
+	// cover marks the blank page's tab while it carries a pre-started ACP
+	// session the user has not sent into yet: the strip keeps one chip.
+	cover bool
 	agentRequest  *agentPendingRequest
 	agentDraft    string
 	agentExitCode int
@@ -80,6 +84,8 @@ type Tab struct {
 	// The composer popovers carry their own search box, like the model picker.
 	slashSearch   string
 	mentionSearch string
+	// mentionDirs expands folder rows of the file tree.
+	mentionDirs map[string]bool
 	// A picked command rides as a chip, not draft text: protected from edits,
 	// removed whole by one Backspace on an empty draft. agentRefocus asks the
 	// composer to hand the keyboard back after a pick closed a popover.
@@ -363,6 +369,34 @@ func (s *Sessions) OpenWeb(projectID, workspacePath, sessionID, title string) *T
 	}
 	s.tabs = append(s.tabs, tab)
 	return tab
+}
+
+// AttachCover turns the blank page's tab into the cover's pre-started ACP
+// session in place: no second chip appears until the first send.
+func (s *Sessions) AttachCover(tab *Tab, agentKind, agentName string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tab.kind = tabKindAgent
+	tab.AgentKind = agentKind
+	tab.AgentName = agentName
+	tab.agentStatus = "starting"
+	tab.cover = true
+}
+
+// RevertBlank returns a cover tab to the empty page: a refused pre-start or
+// an agent switch must not leave an error card or a stale session behind.
+func (s *Sessions) RevertBlank(tab *Tab) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tab.kind = tabKindTerminal
+	tab.AgentKind = ""
+	tab.AgentName = ""
+	tab.agentStatus = ""
+	tab.agentError = ""
+	tab.agentSession = ""
+	tab.agentEntries = nil
+	tab.agentCommands = nil
+	tab.cover = false
 }
 
 // OpenAgent opens a tab for an ACP conversation. The process itself is started
@@ -686,4 +720,28 @@ func (s *Sessions) remove(id string) {
 			return
 		}
 	}
+}
+
+// tabOnSurface reports whether a session belongs to a window surface: an
+// unset surface is the main window's, as sessions saved before surfaces were.
+func tabOnSurface(tab *Tab, surface string) bool {
+	if tab == nil {
+		return false
+	}
+	if tab.Surface == "" {
+		return surface == "main"
+	}
+	return tab.Surface == surface
+}
+
+// mainTabs are the sessions the main window owns. Its strip, its number chords
+// and its saved list all read this.
+func (a *App) mainTabs() []*Tab {
+	var out []*Tab
+	for _, tab := range a.runs.List() {
+		if tabOnSurface(tab, "main") {
+			out = append(out, tab)
+		}
+	}
+	return out
 }

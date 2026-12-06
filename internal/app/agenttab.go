@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -76,7 +77,14 @@ func (a *App) acpModeGlobal() bool {
 
 // startACPSession opens a tab and asks the daemon to run the agent as an ACP
 // server. prompt may be empty, for a session that starts at its composer.
-func (a *App) startACPSession(p projects.Project, kind launch.Kind, directory, prompt, resume string) {
+func (a *App) startACPSession(p projects.Project, kind launch.Kind, directory, prompt, resume string, restore bool) {
+	a.startACPSessionOn(nil, p, kind, directory, prompt, resume, restore)
+}
+
+// startACPSessionOn starts a session into tab, or into a new tab when nil:
+// the cover pre-starts into the blank page's own tab so sending turns that
+// tab into the conversation instead of opening a second one.
+func (a *App) startACPSessionOn(tab *Tab, p projects.Project, kind launch.Kind, directory, prompt, resume string, restore bool) {
 	var client *agentClient
 	var backend *remoteBackend
 	if p.Remote != "" {
@@ -89,7 +97,7 @@ func (a *App) startACPSession(p projects.Project, kind launch.Kind, directory, p
 					a.post(func() { a.err = err.Error() })
 					return
 				}
-				a.post(func() { a.startACPSession(p, kind, directory, prompt, resume) })
+				a.post(func() { a.startACPSessionOn(tab, p, kind, directory, prompt, resume, restore) })
 			}()
 			return
 		}
@@ -125,22 +133,26 @@ func (a *App) startACPSession(p projects.Project, kind launch.Kind, directory, p
 			return
 		}
 	}
-	// The adapter opens the session in this cwd; for a remote agent it is a
-	// path on the server, not the local project directory.
 	adapterCwd := directory
-	if p.Remote == "" && settings.RemoteHost != "" && settings.RemoteCwd != "" {
-		adapterCwd = settings.RemoteCwd
-	}
 	title := fallback(resume, prompt, agent.Name)
 	// A reopened session matches the rail row the user clicked, not agent·id.
 	if name := scannedTitle(a.sessionsOf(p.ID), resume); name != "" {
 		title = name
 	}
-	tab := a.runs.OpenAgent(p.ID, directory, string(kind), agent.Name, title)
+	if resume != "" && !restore {
+		a.forgetClosedResume(resume)
+	}
+	if tab == nil {
+		tab = a.runs.OpenAgent(p.ID, directory, string(kind), agent.Name, title)
+		a.setActiveRun(tab.ID)
+		a.activeProject = p.ID
+	} else {
+		a.runs.AttachCover(tab, string(kind), agent.Name)
+		tab.WorkspacePath = directory
+	}
 	tab.remote = p.Remote
 	tab.agentSession = resume
-	a.setActiveRun(tab.ID)
-	a.activeProject = p.ID
+	tab.restore = restore
 	a.err = ""
 
 	id := tab.ID
@@ -148,10 +160,7 @@ func (a *App) startACPSession(p projects.Project, kind launch.Kind, directory, p
 		if p.Remote != "" {
 			resolved, err := a.resolveRemoteACP(backend, req)
 			if err != nil {
-				a.post(func() {
-					tab.agentStatus = acpservice.StatusFailed
-					tab.agentError = err.Error()
-				})
+				a.post(func() { a.failAgentTab(tab, err.Error()) })
 				return
 			}
 			argv = resolved
@@ -166,15 +175,50 @@ func (a *App) startACPSession(p projects.Project, kind launch.Kind, directory, p
 			"title":      title,
 			"prompt":     prompt,
 			"resume":     resume,
+			"restore":    restore,
 			"version":    "1",
 		}, &out)
 		if err != nil {
-			a.post(func() {
-				tab.agentStatus = acpservice.StatusFailed
-				tab.agentError = err.Error()
-			})
+			a.post(func() { a.failAgentTab(tab, err.Error()) })
 		}
 	}()
+}
+
+// failAgentTab marks a session failed; a launch-time restore that cannot
+// reopen closes its tab instead of leaving an empty shell behind.
+func (a *App) failAgentTab(tab *Tab, message string) {
+	if tab.cover && !tab.restore {
+		// A refused pre-start leaves the blank page blank, not an error card.
+		a.runs.RevertBlank(tab)
+		return
+	}
+	tab.agentStatus = acpservice.StatusFailed
+	tab.agentError = message
+	if tab.restore {
+		a.closeTab(tab.ID)
+	}
+}
+
+// rememberClosedResume keeps a tombstone for a conversation the user closed, so
+// a restore (here or in a later launch) cannot bring it back unasked. Opening
+// it again from the rail forgets the tombstone.
+func (a *App) rememberClosedResume(id string) {
+	if id == "" || slices.Contains(a.closedResumes, id) {
+		return
+	}
+	a.closedResumes = append(a.closedResumes, id)
+	if len(a.closedResumes) > 200 {
+		a.closedResumes = a.closedResumes[len(a.closedResumes)-200:]
+	}
+}
+
+func (a *App) forgetClosedResume(id string) {
+	for i, old := range a.closedResumes {
+		if old == id {
+			a.closedResumes = append(a.closedResumes[:i], a.closedResumes[i+1:]...)
+			return
+		}
+	}
 }
 
 // agentSend sends the composer's text and attachments as one turn.
@@ -440,8 +484,11 @@ func (a *App) restoreAgentTabsFrom(client *agentClient, host string) {
 	}
 	a.post(func() {
 		for _, s := range out.Sessions {
-			if s.Status == acpservice.StatusClosed || a.runs.Get(s.ID) != nil {
+			if s.Status == acpservice.StatusClosed || s.Status == acpservice.StatusFailed || a.runs.Get(s.ID) != nil {
 				continue
+			}
+			if len(s.Entries) == 0 && s.Status != acpservice.StatusRunning && s.Status != acpservice.StatusNeedsInput {
+				continue // an unsent pre-start is not a conversation to adopt
 			}
 			project, ok := a.project(s.ProjectID)
 			if !ok {
@@ -490,16 +537,19 @@ type agentTabRecord struct {
 	WorkspacePath string `json:"workspace_path"`
 	Resume        string `json:"resume"`
 	Title         string `json:"title"`
+	// Closed marks a tombstone: the user closed this conversation, and no
+	// later launch may bring it back until they open it themselves.
+	Closed bool `json:"closed,omitempty"`
 }
 
-func agentTabsFile() string { return filepath.Join(paths.DataDir(), "agent-tabs.json") }
+var agentTabsFile = func() string { return filepath.Join(paths.DataDir(), "agent-tabs.json") }
 
 // agentTabRecords keeps only local ACP tabs with a provider session to resume;
 // remote ones come back through their own daemon's live list.
 func agentTabRecords(list []*Tab) []agentTabRecord {
 	var out []agentTabRecord
 	for _, tab := range list {
-		if !tab.IsAgent() || tab.agentSession == "" || tab.remote != "" {
+		if !tab.IsAgent() || tab.cover || tab.agentSession == "" || tab.remote != "" {
 			continue
 		}
 		out = append(out, agentTabRecord{
@@ -513,7 +563,11 @@ func agentTabRecords(list []*Tab) []agentTabRecord {
 // persistAgentTabs writes the resumable conversations beside terminal-tabs.json,
 // which the Swift app reads and must not carry agent sessions.
 func (a *App) persistAgentTabs() {
-	data, err := json.Marshal(agentTabRecords(a.mainTabs()))
+	records := agentTabRecords(a.mainTabs())
+	for _, id := range a.closedResumes {
+		records = append(records, agentTabRecord{Resume: id, Closed: true})
+	}
+	data, err := json.Marshal(records)
 	if err != nil {
 		return
 	}
@@ -533,15 +587,22 @@ func (a *App) restorePersistedAgentTabs() {
 	if json.Unmarshal(data, &list) != nil {
 		return
 	}
+	// Carry the tombstones into this run, or the first persist would drop
+	// them and the next launch would restore what the user closed.
 	for _, rec := range list {
-		if rec.Resume == "" || a.agentTabForResume(rec.Resume) != nil {
+		if rec.Closed {
+			a.rememberClosedResume(rec.Resume)
+		}
+	}
+	for _, rec := range list {
+		if rec.Resume == "" || rec.Closed || slices.Contains(a.closedResumes, rec.Resume) || a.agentTabForResume(rec.Resume) != nil {
 			continue
 		}
 		project, ok := a.project(rec.ProjectID)
 		if !ok {
 			continue
 		}
-		a.startACPSession(project, launch.Kind(rec.AgentKind), rec.WorkspacePath, "", rec.Resume)
+		a.startACPSession(project, launch.Kind(rec.AgentKind), rec.WorkspacePath, "", rec.Resume, true)
 		if tab := a.agentTabForResume(rec.Resume); tab != nil && rec.Title != "" {
 			tab.Title = rec.Title
 		}
@@ -609,6 +670,7 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 			tab.agentEntries = append(tab.agentEntries, acp.Entry{})
 		}
 		tab.agentEntries[e.Index] = e.Entry
+		tab.cover = false // the conversation began: the tab draws its timeline
 	case protocol.EventAgentAppend:
 		var e acpservice.AppendEvent
 		if json.Unmarshal(ev.Payload, &e) != nil {
@@ -632,7 +694,7 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 		}
 		tab.agentStatus = e.Status
 		tab.agentError = e.Error
-		if e.Title != "" {
+		if e.Title != "" && !tab.cover {
 			tab.Title = e.Title
 		}
 		if e.SessionID != "" {
@@ -740,6 +802,9 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 	}
 	if tab := a.runs.Get(id); tab != nil {
 		tab.attention = tab.agentStatus == acpservice.StatusNeedsInput
+		if tab.restore && tab.agentStatus == acpservice.StatusFailed {
+			a.closeTab(tab.ID)
+		}
 	}
 }
 

@@ -97,6 +97,9 @@ type App struct {
 	draft          string
 	draftAgent     string
 	draftWorkspace string
+	// coverStartKey remembers the last cover pre-start attempt, so a refused
+	// start is not retried on every frame of the empty page.
+	coverStartKey string
 
 	// Custom agent install dialog.
 	customOpen      bool
@@ -122,8 +125,10 @@ type App struct {
 	draftAttachments []string
 
 	// Git workbench: the three-pane Git client that takes the middle column,
-	// nil while it is closed.
-	workbench *workbench
+	// nil while it is closed. workbenchOpen is its tab in the strip: the data
+	// outlives the tab, the dock's Git panes read it either way.
+	workbench     *workbench
+	workbenchOpen bool
 
 	// Settings workstream.
 	// dshEmbed is the DSH host this app starts for embedded views, and
@@ -158,6 +163,13 @@ type App struct {
 	diffTabs   []*diffTab
 	diffActive *diffTab
 	diffSeq    int
+
+	commitTabs   []*commitTab
+	commitActive *commitTab
+	commitSeq    int
+	branchTabs   []*branchTab
+	branchActive *branchTab
+	branchSeq    int
 	// remoteRoots is the git queries' snapshot of which directories live on
 	// which server; rebuilt on reload, read on worker goroutines.
 	remoteRoots remoteRoots
@@ -182,9 +194,6 @@ type App struct {
 	settingsOpen   bool
 	settingsWin    *mygo.Window
 	settingsShown  bool
-	// floating is the Agent panel: a phone-shaped card that floats over every
-	// app, and the capsule it shrinks to.
-	floating floating
 	// settingsPainted is what the settings window last drew, so a theme
 	// switched while it was closed cannot leave the old colours on screen.
 	settingsPainted string
@@ -396,6 +405,9 @@ type App struct {
 	// tabsSig is the open tabs as last written, so a second of no change
 	// writes nothing.
 	tabsSig string
+	// closedResumes are tombstones: conversations the user closed, persisted
+	// so no later launch restores them unasked.
+	closedResumes []string
 
 	// stateMu serialises a headless render with the goroutines that post into
 	// it: without a window there is no main-thread queue to do it for us.
@@ -1220,7 +1232,13 @@ func (a *App) openSession(p projects.Project, s agentsession.AgentSession) {
 // app has always opened one.
 func (a *App) startTerminalSession(p projects.Project, s agentsession.AgentSession) {
 	if a.acpEnabledFor(p, string(s.Agent)) {
-		a.startACPSession(p, launch.Kind(s.Agent), p.Path, "", s.ID)
+		// Reopen in the directory the session actually ran in (a worktree or a
+		// subdirectory): providers refuse a load from any other cwd.
+		dir := p.Path
+		if cwd := s.RawMeta["cwd"]; cwd != "" {
+			dir = cwd
+		}
+		a.startACPSession(p, launch.Kind(s.Agent), dir, "", s.ID, false)
 		return
 	}
 	agent, err := a.launchAgentFor(p.Remote, string(s.Agent))
@@ -1244,7 +1262,27 @@ func (a *App) newSession(p projects.Project, prompt string) {
 	if kind == "" {
 		kind = launch.Claude
 	}
+	if strings.TrimSpace(prompt) == "" && a.acpEnabledFor(p, a.draftAgentKind()) {
+		a.openBlankPage(p)
+		return
+	}
 	a.newSessionWith(p, kind, a.draftWorkspace, prompt)
+}
+
+// openBlankPage focuses the window's blank page: the new-session buttons land
+// on the cover, which pre-starts the chosen agent behind it instead of
+// opening a conversation straight away.
+func (a *App) openBlankPage(p projects.Project) {
+	a.activeProject = p.ID
+	for _, tab := range a.mainTabs() {
+		if tab.Term() == nil && !tab.IsWeb() && (!tab.IsAgent() || tab.cover) {
+			a.setActiveRun(tab.ID)
+			return
+		}
+	}
+	a.blankSeq++
+	title := fmt.Sprintf("%s %d", t("新会话", "New session"), a.blankSeq)
+	a.setActiveRun(a.runs.AddBlank(p.ID, p.Path, title).ID)
 }
 
 // embedsNewSession reports whether a launch should start in the embedded view
@@ -1260,7 +1298,7 @@ func (a *App) embedsNewSession(kind launch.Kind, prompt string) bool {
 // newSessionWith starts an agent in one project, optionally in a worktree.
 func (a *App) newSessionWith(p projects.Project, kind launch.Kind, directory, prompt string) {
 	if a.acpEnabledFor(p, string(kind)) {
-		a.startACPSession(p, kind, directory, prompt, "")
+		a.startACPSession(p, kind, directory, prompt, "", false)
 		return
 	}
 	if a.embedsNewSession(kind, prompt) {
@@ -1334,10 +1372,8 @@ func (a *App) startTabOnSurface(surface string, p projects.Project, req launch.R
 	a.dropBlankTabs()
 	tab.Surface = surface
 	if term := tab.Term(); term != nil {
-		// The panel draws in the system appearance, not the app's palette: its
-		// session keeps both themes so the terminal matches the panel it is
-		// drawn in. A main-window session keeps the theme it was opened with.
-		term.SetTheme(a.terminalThemesForSurface(surface))
+		options := a.terminalOptions()
+		term.SetTheme(options.Theme, options.DarkTheme)
 	}
 	tab.Title = openedTitle(session, sessionID, prompt, agentName)
 	a.setActiveRun(tab.ID)
@@ -1581,21 +1617,6 @@ func (a *App) OpenFirstFileForRender() bool {
 		return true
 	}
 	return false
-}
-
-// MarkReaderLinkForRender marks the first needle in the open file as a link, as
-// the pointer holding Cmd would, for the headless render harness.
-func (a *App) MarkReaderLinkForRender(needle string) bool {
-	tab := a.readerActive
-	if tab == nil || tab.state == nil || needle == "" {
-		return false
-	}
-	i := strings.Index(a.preview.Text, needle)
-	if i < 0 {
-		return false
-	}
-	tab.state.MarkLinkForRender(i, i+len(needle))
-	return true
 }
 
 // CloseReaderTabsForRender empties the reader's tabs, for the headless render
@@ -1912,7 +1933,7 @@ func (a *App) startSessions(p projects.Project, kinds []string, directory, promp
 			return
 		}
 		if a.acpEnabledFor(p, string(agent.Kind)) {
-			a.startACPSession(p, agent.Kind, directory, prompt, "")
+			a.startACPSession(p, agent.Kind, directory, prompt, "", false)
 			continue
 		}
 		a.startTab(p, a.launchRequest(agent, p, directory), nil, prompt)
@@ -2026,7 +2047,7 @@ func (a *App) restartActive() {
 			return
 		}
 		a.closeTab(tab.ID)
-		a.startACPSession(project, kind, directory, "", "")
+		a.startACPSession(project, kind, directory, "", "", false)
 		return
 	}
 	// A tab restored by attaching has no launch line of its own: the session it

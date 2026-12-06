@@ -116,6 +116,24 @@ func (a *App) openWorkbench() {
 // closeWorkbench returns the middle column to the sessions and the dock.
 func (a *App) closeWorkbench() {
 	a.workbench = nil
+	a.workbenchOpen = false
+}
+
+// openWorkbenchTab opens the workbench's tab and brings it to the front; the
+// rail's Git mode and the empty page's button both land here.
+func (a *App) openWorkbenchTab() {
+	a.workbenchOpen = true
+	a.ensureWorkbench()
+	a.front = "workbench"
+}
+
+// closeWorkbenchTab closes the tab but keeps the repositories and log: the
+// dock's Git panes and the sidebar still read them.
+func (a *App) closeWorkbenchTab() {
+	a.workbenchOpen = false
+	if a.front == "workbench" {
+		a.front = ""
+	}
 }
 
 // wbClamp keeps a column width between its bounds.
@@ -316,11 +334,11 @@ func (a *App) refreshWorkbench() {
 // ensureWorkbench reads the repositories the first time the workbench shows,
 // or after a scope change cleared them.
 func (a *App) ensureWorkbench() {
-	st := a.workbench
-	if st == nil || st.loading || st.loaded {
-		return
+	// A nil workbench is created here too: the dock's Git panes read it in
+	// modes that never opened the workbench itself.
+	if st := a.workbench; st == nil || (!st.loading && !st.loaded) {
+		a.openWorkbench()
 	}
-	a.refreshWorkbench()
 }
 
 // wbCommitForm is the Git mode's commit form: the shared message, the amend

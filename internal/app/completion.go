@@ -170,11 +170,6 @@ func (a *App) bindCompletion(state *editor.State, tab *readerTab) {
 			a.dropCompletion(tab, state)
 			return false
 		case ev.Key == ui.KeyTab && ev.Mods == 0:
-			// The editor's own list is the more explicit offer: while it is
-			// up, Tab picks from it, as it does without a prediction.
-			if state.CompletionMenuOpen() {
-				return false
-			}
 			return a.acceptCompletion(tab, state)
 		}
 		return false

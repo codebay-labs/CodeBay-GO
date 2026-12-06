@@ -13,6 +13,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/gitgraph"
 	"github.com/codebay-labs/codebay-go/internal/gitlog"
 	"github.com/codebay-labs/codebay-go/internal/gitread"
+	"github.com/codebay-labs/codebay-go/internal/projects"
 )
 
 // wbLog is one repository's commit history as the middle column shows it.
@@ -345,7 +346,13 @@ func (a *App) wbLogBody(c *ui.Context) {
 				a.wbLogRow(c, log, i)
 			}).Grow(1)
 			if list.Changed() && log.selected >= 0 && log.selected < len(log.commits) {
-				a.loadWorkbenchCommit(log, log.commits[log.selected].Hash)
+				commit := log.commits[log.selected]
+				a.loadWorkbenchCommit(log, commit.Hash)
+				// The commit also opens its own tab in the middle strip: the
+				// workbench's detail pane alone left the session in front.
+				if repo := a.wbActiveRepo(); repo != nil {
+					a.openCommitTab(repo.project, commit.Hash)
+				}
 			}
 		})
 		ui.Box(c).Height(1).Background(p.Separator)
@@ -475,8 +482,10 @@ func (a *App) wbCommitDetails(c *ui.Context, log *wbLog) bool {
 				return
 			}
 			ui.Text(c, fmt.Sprintf(t("文件 %d", "%d files"), len(detail.files))).FontSize(10).LetterSpacing(0.3).TextColor(p.Muted)
-			for _, file := range detail.files {
-				a.wbCommitFileRow(c, log, commit, file)
+			if repo := a.wbActiveRepo(); repo != nil {
+				for _, file := range detail.files {
+					a.wbCommitFileRow(c, repo.project, commit, file)
+				}
 			}
 			if len(detail.files) == 0 {
 				ui.Text(c, t("这个提交没有文件变更。", "This commit changed no files.")).FontSize(10).TextColor(p.Faint)
@@ -487,12 +496,8 @@ func (a *App) wbCommitDetails(c *ui.Context, log *wbLog) bool {
 }
 
 // wbCommitFileRow is one file a commit touched: its status, path, and counts.
-func (a *App) wbCommitFileRow(c *ui.Context, log *wbLog, commit gitlog.Commit, file gitread.CommitFile) {
+func (a *App) wbCommitFileRow(c *ui.Context, project projects.Project, commit gitlog.Commit, file gitread.CommitFile) {
 	p := a.palette
-	repo := a.wbActiveRepo()
-	if repo == nil {
-		return
-	}
 	row := ui.Row(c).Height(22).Padding(0, 2).Gap(5).Radius(4).AlignItems(ui.Center)
 	if row.Hovered() {
 		row.Background(p.Hover)
@@ -518,7 +523,7 @@ func (a *App) wbCommitFileRow(c *ui.Context, log *wbLog, commit gitlog.Commit, f
 		}
 	})
 	if row.Clicked() {
-		a.openCommitDiff(repo.project, commit.Hash, file.Path)
+		a.openCommitDiff(project, commit.Hash, file.Path)
 	}
 }
 

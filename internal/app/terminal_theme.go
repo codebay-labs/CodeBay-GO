@@ -137,32 +137,13 @@ func (a *App) terminalThemePair() (light, dark *terminal.Theme) {
 		terminalThemeFor(settingsString(v, "terminal", "themes", "dark"), true)
 }
 
-// terminalThemesForSurface is the pair a session's terminal carries. The main
-// window pins the app's palette, so its sessions keep that theme in both slots;
-// the Agent panel draws in the system appearance, which can be light while the
-// app is dark, so its sessions get both and the panel's view picks the one the
-// panel is drawn in. A dark-only pair painted a dark terminal inside the light
-// panel.
-func (a *App) terminalThemesForSurface(surface string) (theme, dark *terminal.Theme) {
-	if surface == "floating" {
-		return a.terminalThemePair()
-	}
-	options := a.terminalOptions()
-	return options.Theme, options.DarkTheme
-}
-
 // applyTerminalTheme repaints every open terminal with the themes the settings
 // name: a terminal keeps the colours it started with until it is told otherwise.
 func (a *App) applyTerminalTheme() {
-	light, dark := a.terminalThemePair()
 	options := a.terminalOptions()
 	for _, tab := range a.runs.List() {
 		term := tab.Term()
 		if term == nil {
-			continue
-		}
-		if tabOnSurface(tab, "floating") {
-			term.SetTheme(light, dark)
 			continue
 		}
 		term.SetTheme(options.Theme, options.DarkTheme)

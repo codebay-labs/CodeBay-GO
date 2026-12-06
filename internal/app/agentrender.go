@@ -7,6 +7,25 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 )
 
+// ShowMentionForRender seeds (on) or clears (off) the empty page's cover draft
+// so a headless frame shows the file menu floating over the composer.
+func (a *App) ShowMentionForRender(on bool) {
+	tab := a.coverTab()
+	if tab == nil {
+		a.ensureBlankTab()
+		tab = a.runs.Get(a.activeTab)
+	}
+	if tab == nil {
+		return
+	}
+	if on {
+		a.runs.AttachCover(tab, "openCode", "OpenCode")
+		tab.agentDraft = "@"
+	} else {
+		tab.agentDraft = ""
+	}
+}
+
 // OpenAgentForRender opens a sample ACP conversation so a headless frame shows
 // the toolbar, the timeline cards, the approval and the change summary without
 // running an agent. It is the render command's hook, like OpenShellForRender.
@@ -93,4 +112,30 @@ func (a *App) OpenAgentForRender(projectPath string) {
 	}
 	a.setActiveRun(tab.ID)
 	a.activeProject = project.ID
+}
+
+// OpenModelPickerForRender shows the model popover over a provider-sized list:
+// the frame its capped height, search field and provider groups are checked
+// against.
+func (a *App) OpenModelPickerForRender(open bool) {
+	tab := a.runs.Get(a.activeTab)
+	if tab == nil || !tab.IsAgent() {
+		return
+	}
+	if open {
+		opt := acp.ConfigOption{ID: "model", Name: t("模型", "Model"), Category: "model",
+			Type: "select", CurrentValue: "opencode-go/GLM-5.4"}
+		for _, v := range []string{
+			"opencode/Big Pickle", "opencode/DeepSeek V4.1 Flash Free", "opencode/Flint 40B Free",
+			"opencode/Hy4 flash Free", "opencode/Iceman Free", "opencode/MiMo-V2.6-Flash Free",
+			"opencode/Nemotron 3.5 Lightning Free", "opencode/Seaglass Alpha Free",
+			"opencode-go/Beam Contributor", "opencode-go/Claude Haiku 5.5", "opencode-go/DeepSeek V4 Pro",
+			"opencode-go/GLM-5.3", "opencode-go/GLM-5.4", "opencode-go/GPT-5.6 Luna",
+			"opencode-go/Grok 4.7", "opencode-go/Hy3", "opencode-go/Hy4",
+		} {
+			opt.Options = append(opt.Options, acp.ConfigValue{Value: v})
+		}
+		tab.agentConfig = []acp.ConfigOption{opt}
+	}
+	tab.modelPickerOpen = open
 }

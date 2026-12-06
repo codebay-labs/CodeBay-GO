@@ -56,7 +56,6 @@ type menuActions struct {
 	openSettings func()
 	showWindow   func()
 	showDataDir  func()
-	showFloating func()
 	quit         func()
 }
 
@@ -131,7 +130,6 @@ func (a *App) SetupPlatform() {
 	_ = mygo.App.RegisterURLScheme("codebay-go")
 	a.initDaemon()
 	a.setupSettings()
-	a.setupFloating()
 	a.installTray()
 	go a.restoreTabs()
 	go a.watchSessions()
@@ -206,10 +204,15 @@ func (a *App) menuBar() []*mygo.MenuItem {
 		},
 		palette: func() { a.paletteOpen = !a.paletteOpen },
 
-		toggleRail:   a.toggleRail,
-		toggleDock:   func() { a.dockCollapsed = !a.dockCollapsed },
-		gitMode:      func() { a.switchMode(workspace.Git); a.dockCollapsed = false },
-		terminalFace: func() { a.dockCollapsed = false; a.dockFace = 3 },
+		toggleRail: a.toggleRail,
+		toggleDock: func() { a.dockCollapsed = !a.dockCollapsed },
+		gitMode:    func() { a.switchMode(workspace.Git); a.dockCollapsed = false },
+		terminalFace: func() {
+			a.dockCollapsed = false
+			if p, ok := a.project(a.activeProject); ok {
+				a.openShell(p.Path)
+			}
+		},
 		toggleLook:   a.toggleAppearance,
 		restartTab:   a.restartActive,
 		stopTab:      a.stopActive,
@@ -217,7 +220,6 @@ func (a *App) menuBar() []*mygo.MenuItem {
 		openSettings: func() { a.openSettings() },
 		showWindow:   a.showWindow,
 		showDataDir:  func() { mygo.Shell.ShowItemInFolder(dataDir()) },
-		showFloating: a.requestFloatingFromUser,
 		quit:         a.Quit,
 	})
 }
@@ -256,10 +258,6 @@ func appMenuTemplate(act menuActions) []*mygo.MenuItem {
 			mygo.Separator(),
 			{Label: t("切换外观", "Toggle Appearance"), Accelerator: "Shift+Cmd+D", Click: click(act.toggleLook)},
 			mygo.Separator(),
-			// The menu is the panel's way back in for someone whose chord is
-			// taken by another app: a global shortcut that fails to register
-			// cannot be pressed from the panel it would open.
-			{Label: t("Agent 悬浮窗", "Agent Window"), Click: click(act.showFloating)},
 			{Label: t("进入全屏", "Enter Full Screen"), Role: mygo.RoleToggleFullScreen},
 		}},
 		{Label: t("终端", "Terminal"), Submenu: []*mygo.MenuItem{

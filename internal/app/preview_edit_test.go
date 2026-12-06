@@ -33,7 +33,6 @@ func TestIdeaEditorBindings(t *testing.T) {
 		{ui.Cmd | ui.Shift, ui.KeyDown, editor.MoveLinesDown},
 		{0, ui.KeyF1, editor.ShowHover},
 		{ui.Cmd, ui.KeyS, editor.NoCommand},
-		{ui.Cmd, ui.KeyP, editor.ShowParameterInfo},
 	} {
 		got, ok := find(want.mods, want.key)
 		if !ok || got != want.cmd {

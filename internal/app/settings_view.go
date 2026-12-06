@@ -214,6 +214,7 @@ func (a *App) settingsWrite(c *ui.Context, patch map[string]any, writeErr *strin
 			return
 		}
 		*writeErr = ""
+		a.coverStartKey = ""
 		c.Invalidate()
 		a.invalidateMainWindow()
 		return
@@ -225,6 +226,9 @@ func (a *App) settingsWrite(c *ui.Context, patch map[string]any, writeErr *strin
 	}
 	a.settingsValues = doc.Values
 	currentRemoteSettings = doc.Values
+	// An agent enabled here must re-arm the empty page's pre-start, whose key
+	// may still hold an earlier refusal.
+	a.coverStartKey = ""
 	// The language servers are part of these values: a page that edits the
 	// list has to reach the resolver and the open files before the next frame.
 	// A running server holds the executable, arguments and environment it was
@@ -245,12 +249,6 @@ func (a *App) settingsWrite(c *ui.Context, patch map[string]any, writeErr *strin
 	a.applyWindowBackground()
 	a.applySettingsBackground()
 	a.applyTerminalTheme()
-	a.applyTerminalCursor()
-	// The Agent window's chord and its on switch live in these values: a change
-	// has to claim or give back the shortcut now, not at the next launch.
-	if _, touched := patch["floating"]; touched {
-		a.setupFloating()
-	}
 	*writeErr = ""
 	c.Invalidate()
 	// The settings window has its own surface: the main window holds the theme,
@@ -362,8 +360,6 @@ func (a *App) settingsPageBody(c *ui.Context, writeErr *string) {
 		a.settingsEditorPage(c, writeErr)
 	case "lsp":
 		a.settingsLSPPage(c, writeErr)
-	case "floating":
-		a.settingsFloatingPage(c, writeErr)
 	case "notifications":
 		a.settingsNotificationsPage(c, writeErr)
 	case "ai":

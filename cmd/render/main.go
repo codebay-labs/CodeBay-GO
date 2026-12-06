@@ -37,6 +37,11 @@ func main() {
 	write("/tmp/codebay-go-attachments.png", ui.Render(state.View, 1280, 820, 2))
 	state.ClearAttachmentsForRender()
 
+	state.ShowMentionForRender(true)
+	time.Sleep(600 * time.Millisecond)
+	write("/tmp/codebay-go-mention.png", ui.Render(state.View, 1280, 820, 2))
+	state.ShowMentionForRender(false)
+
 	state.OpenAgentForRender("/tmp")
 	time.Sleep(400 * time.Millisecond)
 	write("/tmp/codebay-go-agent.png", ui.Render(state.View, 1280, 820, 2))
@@ -44,6 +49,11 @@ func main() {
 	time.Sleep(200 * time.Millisecond)
 	write("/tmp/codebay-go-agent-dark.png", ui.Render(state.View, 1280, 820, 2))
 	state.ForceLightForRender()
+
+	state.OpenModelPickerForRender(true)
+	time.Sleep(200 * time.Millisecond)
+	write("/tmp/codebay-go-models.png", ui.Render(state.View, 1280, 820, 2))
+	state.OpenModelPickerForRender(false)
 
 	state.OpenShellForRender("/tmp")
 	time.Sleep(600 * time.Millisecond)
@@ -77,6 +87,15 @@ func main() {
 		state.OpenFirstFileForRender()
 		time.Sleep(200 * time.Millisecond)
 	}
+	state.OpenDiffForRender("internal/app/dock.go")
+	time.Sleep(1200 * time.Millisecond)
+	write("/tmp/codebay-go-history.png", ui.Render(state.View, 1280, 820, 2))
+	state.OpenCommitForRender()
+	time.Sleep(1200 * time.Millisecond)
+	write("/tmp/codebay-go-commit.png", ui.Render(state.View, 1280, 820, 2))
+	state.OpenBranchForRender("main")
+	time.Sleep(1200 * time.Millisecond)
+	write("/tmp/codebay-go-branch.png", ui.Render(state.View, 1280, 820, 2))
 	// The missing-server consent card, over the file it would fix.
 	state.OpenLSPInstallForRender()
 	time.Sleep(200 * time.Millisecond)
@@ -212,9 +231,6 @@ func main() {
 	// A name marked with Cmd, as the pointer would: link color and a hairline.
 	state.OpenFileForRender("internal/agentadapters/adapter.go")
 	_ = ui.Render(state.View, 1280, 820, 2)
-	state.MarkReaderLinkForRender("agentadapters")
-	time.Sleep(300 * time.Millisecond)
-	write("/tmp/codebay-go-link.png", ui.Render(state.View, 1280, 820, 2))
 	state.CloseReaderTabsForRender()
 	state.OpenFirstFileForRender()
 	// The code workspace: project files on the left, the file in the middle,
@@ -332,7 +348,6 @@ func main() {
 		state.CloseLSPServersForRender()
 	}
 	state.CloseReaderTabsForRender()
-	floatingFrames(state)
 	quitFrames(state)
 	// The same screens in English, which is how the translation is checked.
 	state.CloseSettingsForRender()
@@ -409,24 +424,6 @@ func settingsFrame(state *app.App) *image.RGBA {
 	return ui.Render(state.SettingsViewForRender(), 720, 640, 2)
 }
 
-// floatingFrames writes the Agent window's three states, in both appearances:
-// the card as it opens, the capsule as it snaps, and the capsule as it waits
-// for an answer.
-func floatingFrames(state *app.App) {
-	tabs := state.FloatingTabsForRender()
-	if len(tabs) == 0 {
-		log.Println("render: no sessions to show in the agent window")
-		return
-	}
-	width, height := app.FloatingSizeForRender()
-	write("/tmp/codebay-go-floating.png", ui.Render(state.FloatingForRender("expanded", tabs), width, height, 2))
-	write("/tmp/codebay-go-floating-dark.png", ui.Render(state.FloatingDarkForRender(state.FloatingForRender("expanded", tabs)), width, height, 2))
-
-	capsuleWidth := app.FloatingCapsuleWidthForRender()
-	capsuleHeight := app.FloatingCapsuleHeightForRender()
-	write("/tmp/codebay-go-floating-capsule.png", ui.Render(state.FloatingForRender("collapsed", tabs), capsuleWidth, capsuleHeight, 2))
-	write("/tmp/codebay-go-floating-capsule-dark.png", ui.Render(state.FloatingDarkForRender(state.FloatingForRender("collapsed", tabs)), capsuleWidth, capsuleHeight, 2))
-}
 
 func write(path string, img interface{ Bounds() image.Rectangle }) {
 	f, err := os.Create(path)

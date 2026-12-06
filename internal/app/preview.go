@@ -740,7 +740,7 @@ func (a *App) readerTabChip(c *ui.Context, tab *readerTab) {
 	}
 	closed := false
 	chip.Children(func() {
-		ui.Icon(c, FileIcon(tab.path, false, false, p.Dark)).Size(12, 12)
+		ui.Image(c, FileIcon(tab.path, false, false, p.Dark)).Size(12, 12)
 		ink := p.Muted
 		if active {
 			ink = p.Ink
@@ -855,7 +855,6 @@ func (a *App) cardEditorTheme() *editor.Theme {
 	ground := a.terminalGround()
 	theme := editor.DefaultTheme(a.palette.Theme())
 	theme.Background = ground
-	theme.Link = a.palette.Brand
 	theme.ActiveLine = ground
 	if theme.Cursor == ground {
 		// A theme whose caret is the ground would hide it on a card.

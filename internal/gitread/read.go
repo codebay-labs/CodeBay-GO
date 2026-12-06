@@ -322,6 +322,29 @@ func (r Reader) MergedBranches(
 	return ParseMerged(output.Stdout), nil
 }
 
+// BranchesContaining is one commit's branch relation: every local and
+// remote-tracking branch whose history includes it.
+func (r Reader) BranchesContaining(
+	ctx context.Context, repositoryRoot, hash string,
+) ([]string, error) {
+	output, err := r.Runner.Query(ctx, repositoryRoot, gitx.TierRead,
+		"branch", "-a", "--contains", hash, "--format=%(refname:short)")
+	if err != nil {
+		return nil, err
+	}
+	if output.Status != 0 {
+		return nil, gitError("branch --contains", output)
+	}
+	var names []string
+	for _, name := range ParseMerged(output.Stdout) {
+		// A detached HEAD prints as "(HEAD detached at …)", not a branch.
+		if !strings.HasPrefix(name, "(") {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
 // gitError keeps git's own words, which beat any paraphrase: "fatal: 'x' is
 // already checked out at 'y'" is the one line that says what to do.
 func gitError(command string, output gitx.Output) error {

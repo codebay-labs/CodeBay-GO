@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -41,9 +42,6 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 		}
 		card.Children(func() {
 			a.agentAttachmentRow(c, tab)
-			a.agentSlashMenu(c, tab)
-			a.agentMentionMenu(c, tab)
-			tab.agentMenuReveal = false
 			// Keyed so the menus mounting above never renumber the field and drop
 			// its focus: an unkeyed sibling shift steals the keyboard mid-type.
 			input := ui.TextAreaBase(c.Key("agent-draft"), &tab.agentDraft).Lines(1, 8).Grow(1).FontSize(agentBodyFont).
@@ -55,6 +53,9 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 				input.Focus()
 				tab.agentRefocus = false
 			}
+			a.agentSlashMenu(c, tab, input)
+			a.agentMentionMenu(c, tab, input)
+			tab.agentMenuReveal = false
 			// The model, effort and permission pickers live here, at the foot of
 			// the input, where the eye lands before sending.
 			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
@@ -281,17 +282,14 @@ func slashGroup(name string) string {
 	return t("命令", "Commands")
 }
 
-// mentionGroup buckets a file under its top directory, root files together.
-func mentionGroup(rel string) string {
-	if i := strings.IndexByte(rel, '/'); i > 0 {
-		return rel[:i]
-	}
-	return t("根目录", "Root")
-}
-
 // agentSlashMenu lists the commands matching a draft that begins with "/":
 // every match, wheel-scrollable, with the arrow-key highlight revealed.
-func (a *App) agentSlashMenu(c *ui.Context, tab *Tab) {
+func (a *App) agentSlashMenu(c *ui.Context, tab *Tab, anchor ui.Element) {
+	// Any edit lifts an Escape dismissal: deleting the trigger and retyping it
+	// lands on the same draft string, which must reopen the menu.
+	if tab.agentMenuEsc != "" && tab.agentDraft != tab.agentMenuEsc {
+		tab.agentMenuEsc = ""
+	}
 	matches, query := a.slashMatches(tab)
 	if len(matches) == 0 || tab.agentMenuEsc == tab.agentDraft {
 		return
@@ -301,46 +299,54 @@ func (a *App) agentSlashMenu(c *ui.Context, tab *Tab) {
 	}
 	tab.agentSlashSel = clampMenuSel(tab.agentSlashSel, len(matches))
 	p := a.palette
-	ui.Column(c).FillWidth().Padding(4).Gap(2).Radius(8).Background(p.Raised).
-		Border(1, p.Hairline).Children(func() {
-		// A plain input, not SearchField: the field box swallows OnTextKey, and
-		// the menu must answer arrows and Enter from its search box too.
-		ui.Row(c).FillWidth().Gap(6).Padding(4, 6).Radius(6).Background(p.Chip).AlignItems(ui.Center).Children(func() {
-			if svg := Chrome("search"); svg != nil {
-				ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
-			}
-			in := ui.TextInputBase(c, &tab.slashSearch).Grow(1).FontSize(12).
-				Placeholder(t("搜索命令…", "Search commands…")).PlaceholderColor(p.Faint).
-				Label(t("搜索命令", "Search commands"))
-			in.OnTextKey(func(k ui.TextKey) bool { return a.agentMenuKey(tab, k) })
-		})
-		ui.Scroll(c).MaxHeight(264).FillWidth().Padding(4).Gap(2).Children(func() {
-			group := ""
-			for i, cmd := range matches {
-				if g := slashGroup(cmd.Name); g != group {
-					group = g
-					ui.Text(c, g).FontSize(10.5).TextColor(p.Faint).Padding(6, 8, 2, 8)
+	// A floating panel over the field: an inline list stretched the input card.
+	open := true
+	ui.PopoverBase(c, anchor, &open, func(panel ui.Element) {
+		panel.Width(480).Padding(4).Radius(8).Background(p.Surface).Border(1, p.Edge).Shadow(0, 18, 48, 0, ui.RGBA(0, 0, 0, 0.28)).Clip()
+		panel.AttachTo(anchor, ui.AnchorTopStart, ui.AnchorBottomStart).Margin(6, 0, 0, 0)
+		ui.Column(c).FillWidth().Gap(2).Children(func() {
+			// A plain input, not SearchField: the field box swallows OnTextKey, and
+			// the menu must answer arrows and Enter from its search box too.
+			ui.Row(c).FillWidth().Gap(6).Padding(4, 6).Radius(6).Background(p.Chip).AlignItems(ui.Center).Children(func() {
+				if svg := Chrome("search"); svg != nil {
+					ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
 				}
-				row := ui.Row(c).FillWidth().Gap(8).Padding(4, 6).Radius(6).AlignItems(ui.Center).Label(cmd.Name)
-				switch {
-				case i == tab.agentSlashSel:
-					row.Background(p.Selection)
-				case row.Hovered():
-					row.Background(p.Hover)
+				in := ui.TextInputBase(c, &tab.slashSearch).Grow(1).FontSize(12).
+					Placeholder(t("搜索命令…", "Search commands…")).PlaceholderColor(p.Faint).
+					Label(t("搜索命令", "Search commands"))
+				in.OnTextKey(func(k ui.TextKey) bool { return a.agentMenuKey(tab, k) })
+			})
+			ui.Scroll(c).MaxHeight(264).FillWidth().Padding(4).Gap(2).Children(func() {
+				group := ""
+				for i, cmd := range matches {
+					if g := slashGroup(cmd.Name); g != group {
+						group = g
+						ui.Text(c, g).FontSize(10.5).TextColor(p.Faint).Padding(6, 8, 2, 8)
+					}
+					row := ui.Row(c).FillWidth().Gap(8).Padding(4, 6).Radius(6).AlignItems(ui.Center).Label(cmd.Name)
+					switch {
+					case i == tab.agentSlashSel:
+						row.Background(p.Selection)
+					case row.Hovered():
+						row.Background(p.Hover)
+					}
+					row.Children(func() {
+						ui.Text(c, "/"+cmd.Name).FontSize(12).TextColor(p.Ink).Shrink(0)
+						ui.Text(c, cmd.Description).FontSize(11).TextColor(p.Faint).Grow(1).MaxLines(1).Ellipsis("…")
+					})
+					if i == tab.agentSlashSel && tab.agentMenuReveal {
+						row.ScrollIntoView()
+					}
+					if row.Clicked() {
+						a.agentPickSlash(tab, cmd)
+					}
 				}
-				row.Children(func() {
-					ui.Text(c, "/"+cmd.Name).FontSize(12).TextColor(p.Ink).Shrink(0)
-					ui.Text(c, cmd.Description).FontSize(11).TextColor(p.Faint).Grow(1).MaxLines(1).Ellipsis("…")
-				})
-				if i == tab.agentSlashSel && tab.agentMenuReveal {
-					row.ScrollIntoView()
-				}
-				if row.Clicked() {
-					a.agentPickSlash(tab, cmd)
-				}
-			}
+			})
 		})
 	})
+	if !open {
+		tab.agentMenuEsc = tab.agentDraft
+	}
 }
 
 func (a *App) agentPickSlash(tab *Tab, cmd acp.Command) {
@@ -445,53 +451,96 @@ func (a *App) mentionMatches(tab *Tab) ([]string, int) {
 	return mentionFiles(data.files, query, tab.mentionSearch), at
 }
 
-func (a *App) agentMentionMenu(c *ui.Context, tab *Tab) {
+func (a *App) agentMentionMenu(c *ui.Context, tab *Tab, anchor ui.Element) {
 	matches, at := a.mentionMatches(tab)
 	if len(matches) == 0 {
 		return
 	}
 	if key := tab.agentDraft[at+1:] + "\x00" + tab.mentionSearch; tab.agentMentionQuery != key {
 		tab.agentMentionQuery, tab.agentMentionSel = key, 0
+		tab.mentionDirs = nil
 	}
 	tab.agentMentionSel = clampMenuSel(tab.agentMentionSel, len(matches))
+	// A query or search flattens the tree open so every hit stays visible.
+	filtering := tab.mentionSearch != "" || tab.agentDraft[at+1:] != ""
 	p := a.palette
-	ui.Column(c).FillWidth().Padding(4).Gap(2).Radius(8).Background(p.Raised).
-		Border(1, p.Hairline).Children(func() {
-		ui.Row(c).FillWidth().Gap(6).Padding(4, 6).Radius(6).Background(p.Chip).AlignItems(ui.Center).Children(func() {
-			if svg := Chrome("search"); svg != nil {
-				ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
-			}
-			in := ui.TextInputBase(c, &tab.mentionSearch).Grow(1).FontSize(12).
-				Placeholder(t("搜索文件…", "Search files…")).PlaceholderColor(p.Faint).
-				Label(t("搜索文件", "Search files"))
-			in.OnTextKey(func(k ui.TextKey) bool { return a.agentMenuKey(tab, k) })
-		})
-		ui.Scroll(c).MaxHeight(264).FillWidth().Padding(4).Gap(2).Children(func() {
-			group := ""
-			for i, rel := range matches {
-				if g := mentionGroup(rel); g != group {
-					group = g
-					ui.Text(c, g).FontSize(10.5).TextColor(p.Faint).Padding(6, 8, 2, 8)
+	open := true
+	ui.PopoverBase(c, anchor, &open, func(panel ui.Element) {
+		panel.Width(480).Padding(4).Radius(8).Background(p.Surface).Border(1, p.Edge).Shadow(0, 18, 48, 0, ui.RGBA(0, 0, 0, 0.28)).Clip()
+		panel.AttachTo(anchor, ui.AnchorTopStart, ui.AnchorBottomStart).Margin(6, 0, 0, 0)
+		ui.Column(c).FillWidth().Gap(2).Children(func() {
+			ui.Row(c).FillWidth().Gap(6).Padding(4, 6).Radius(6).Background(p.Chip).AlignItems(ui.Center).Children(func() {
+				if svg := Chrome("search"); svg != nil {
+					ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
 				}
-				row := ui.Row(c).FillWidth().Padding(4, 6).Radius(6).AlignItems(ui.Center).Label(rel)
-				switch {
-				case i == tab.agentMentionSel:
-					row.Background(p.Selection)
-				case row.Hovered():
-					row.Background(p.Hover)
+				in := ui.TextInputBase(c, &tab.mentionSearch).Grow(1).FontSize(12).
+					Placeholder(t("搜索文件…", "Search files…")).PlaceholderColor(p.Faint).
+					Label(t("搜索文件", "Search files"))
+				in.OnTextKey(func(k ui.TextKey) bool { return a.agentMenuKey(tab, k) })
+			})
+			ui.Scroll(c).MaxHeight(264).FillWidth().Padding(4).Gap(2).Children(func() {
+				var draw func(nodes []*mentionNode, depth int)
+				draw = func(nodes []*mentionNode, depth int) {
+					for _, n := range nodes {
+						indent := 6 + float32(depth)*14
+						if n.dir {
+							openDir := filtering || tab.mentionDirs[n.rel]
+							row := ui.Row(c).FillWidth().Gap(6).Padding(4, 6).PaddingStart(indent).Radius(6).AlignItems(ui.Center).Label(n.name)
+							if row.Hovered() {
+								row.Background(p.Hover)
+							}
+							row.Children(func() {
+								chev := "chevron-right"
+								if openDir {
+									chev = "chevron-down"
+								}
+								if svg := Chrome(chev); svg != nil {
+									ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
+								}
+								if svg := FileIcon(n.name, true, openDir, p.Dark); svg != nil {
+									ui.Image(c, svg).Size(14, 14)
+								}
+								ui.Text(c, n.name).FontSize(12).TextColor(p.Ink).Grow(1).SingleLine().Ellipsis("…")
+							})
+							if row.Clicked() {
+								if tab.mentionDirs == nil {
+									tab.mentionDirs = map[string]bool{}
+								}
+								tab.mentionDirs[n.rel] = !openDir
+							}
+							if openDir {
+								draw(n.kids, depth+1)
+							}
+							continue
+						}
+						row := ui.Row(c).FillWidth().Gap(6).Padding(4, 6).PaddingStart(indent).Radius(6).AlignItems(ui.Center).Label(n.rel)
+						switch {
+						case matches[tab.agentMentionSel] == n.rel:
+							row.Background(p.Selection)
+						case row.Hovered():
+							row.Background(p.Hover)
+						}
+						row.Children(func() {
+							if svg := FileIcon(n.name, false, false, p.Dark); svg != nil {
+								ui.Image(c, svg).Size(14, 14)
+							}
+							ui.Text(c, n.name).FontSize(12).TextColor(p.Ink).Grow(1).SingleLine().Ellipsis("…")
+						})
+						if matches[tab.agentMentionSel] == n.rel && tab.agentMenuReveal {
+							row.ScrollIntoView()
+						}
+						if row.Clicked() {
+							a.agentPickMention(tab, n.rel, at)
+						}
+					}
 				}
-				row.Children(func() {
-					ui.Text(c, "@"+rel).FontSize(12).TextColor(p.Ink).Grow(1).SingleLine().Ellipsis("…")
-				})
-				if i == tab.agentMentionSel && tab.agentMenuReveal {
-					row.ScrollIntoView()
-				}
-				if row.Clicked() {
-					a.agentPickMention(tab, rel, at)
-				}
-			}
+				draw(mentionTree(matches), 0)
+			})
 		})
 	})
+	if !open {
+		tab.agentMenuEsc = tab.agentDraft
+	}
 }
 
 // mentionQuery finds the "@word" still being typed: an "@" glued to a word (an
@@ -532,10 +581,57 @@ func mentionFiles(files []string, query, search string) []string {
 		}
 	}
 	matches := append(base, rest...)
-	if len(matches) > 8 {
-		matches = matches[:8]
+	// ponytail: 200-row ceiling; the tree scrolls, a virtual list is the upgrade
+	// if a monorepo ever makes even the filtered tree slow.
+	if len(matches) > 200 {
+		matches = matches[:200]
 	}
 	return matches
+}
+
+// mentionNode is one folder or file of the file tree.
+type mentionNode struct {
+	name string
+	rel  string
+	dir  bool
+	kids []*mentionNode
+}
+
+// mentionTree nests the flat matches into folders, directories first.
+func mentionTree(rels []string) []*mentionNode {
+	root := &mentionNode{dir: true}
+	for _, rel := range rels {
+		n := root
+		parts := strings.Split(rel, "/")
+		for i, part := range parts {
+			var kid *mentionNode
+			for _, k := range n.kids {
+				if k.name == part {
+					kid = k
+					break
+				}
+			}
+			if kid == nil {
+				kid = &mentionNode{name: part, rel: strings.Join(parts[:i+1], "/"), dir: i < len(parts)-1}
+				n.kids = append(n.kids, kid)
+			}
+			n = kid
+		}
+	}
+	var sortKids func(n *mentionNode)
+	sortKids = func(n *mentionNode) {
+		sort.Slice(n.kids, func(i, j int) bool {
+			if n.kids[i].dir != n.kids[j].dir {
+				return n.kids[i].dir
+			}
+			return n.kids[i].name < n.kids[j].name
+		})
+		for _, k := range n.kids {
+			sortKids(k)
+		}
+	}
+	sortKids(root)
+	return root.kids
 }
 
 func (a *App) agentAttachButton(c *ui.Context, tab *Tab) {

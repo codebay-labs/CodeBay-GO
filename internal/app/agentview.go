@@ -232,6 +232,17 @@ func (a *App) agentConfigButton(c *ui.Context, tab *Tab, category, icon string) 
 			ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
 		}
 	})
+	if category == "model" {
+		// Dozens of models would span the window as a menu: a capped popover
+		// with a search field and provider groups instead.
+		if button.Clicked() {
+			tab.modelPickerOpen = !tab.modelPickerOpen
+		}
+		ui.Popover(c, button, &tab.modelPickerOpen, func() {
+			a.agentModelPicker(c, tab, opt)
+		})
+		return
+	}
 	button.PopoverMenuButton(func(m *ui.Menu) {
 		for _, v := range opt.Options {
 			name := v.Name
@@ -242,6 +253,81 @@ func (a *App) agentConfigButton(c *ui.Context, tab *Tab, category, icon string) 
 				a.agentSetConfig(tab, opt.ID, v.Value)
 			}
 		}
+	})
+}
+
+// agentModelPicker lists the agent's models in a scroll of capped height,
+// grouped by the provider prefix of their value and filtered by the search
+// field: a provider's dozens of models must not span the window.
+func (a *App) agentModelPicker(c *ui.Context, tab *Tab, opt acp.ConfigOption) {
+	p := a.popoverPalette()
+	query := strings.ToLower(strings.TrimSpace(tab.modelQuery))
+	type modelGroup struct {
+		name  string
+		items []acp.ConfigValue
+	}
+	var groups []modelGroup
+	groupAt := map[string]int{}
+	for _, v := range opt.Options {
+		name := v.Name
+		if name == "" {
+			name = acp.HumanValue(v.Value)
+		}
+		if query != "" && !strings.Contains(strings.ToLower(name), query) &&
+			!strings.Contains(strings.ToLower(v.Value), query) {
+			continue
+		}
+		provider := v.Value
+		if i := strings.IndexByte(provider, '/'); i >= 0 {
+			provider = provider[:i]
+		} else {
+			provider = t("其他", "Other")
+		}
+		gi, ok := groupAt[provider]
+		if !ok {
+			gi = len(groups)
+			groupAt[provider] = gi
+			groups = append(groups, modelGroup{name: provider})
+		}
+		groups[gi].items = append(groups[gi].items, v)
+	}
+	ui.Column(c).Width(300).Padding(4).Gap(4).Children(func() {
+		ui.SearchField(c, &tab.modelQuery).Label(t("搜索模型", "Search models")).
+			Placeholder(t("搜索模型…", "Search models…"))
+		ui.Scroll(c).MaxHeight(320).Children(func() {
+			ui.Column(c).Gap(1).Children(func() {
+				if len(groups) == 0 {
+					ui.Text(c, t("没有匹配的模型", "No matching models")).FontSize(12).
+						TextColor(p.Muted).Padding(6, 8)
+					return
+				}
+				for _, g := range groups {
+					ui.Text(c, g.name).FontSize(10.5).TextColor(p.Faint).Padding(6, 8, 2, 8)
+					for _, v := range g.items {
+						name := v.Name
+						if name == "" {
+							name = acp.HumanValue(v.Value)
+						}
+						row := ui.Row(c).Height(26).Padding(0, 8).Gap(6).Radius(rowRadius).AlignItems(ui.Center)
+						if row.Hovered() {
+							row.Background(p.Hover)
+						}
+						row.Children(func() {
+							ui.Text(c, name).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+							if v.Value == opt.CurrentValue {
+								if svg := Chrome("check"); svg != nil {
+									ui.Icon(c, svg).Size(11, 11).TextColor(p.Ink)
+								}
+							}
+						})
+						if row.Clicked() {
+							a.agentSetConfig(tab, opt.ID, v.Value)
+							tab.modelPickerOpen = false
+						}
+					}
+				}
+			})
+		})
 	})
 }
 

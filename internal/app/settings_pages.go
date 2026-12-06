@@ -49,13 +49,18 @@ func (a *App) settingsGeneralPage(c *ui.Context, writeErr *string) {
 		a.settingsSelectField(c, t("启动行为", "Launch Behavior"), []string{"launchBehavior"}, behaviors,
 			settingsString(a.settingsValues, "launchBehavior"), settingsKeepValue, writeErr)
 
+		// Only the agents the Agents page enables can be the default; a stored
+		// choice that was since disabled stays visible via settingsKeepValue.
 		var agents []settingsChoice
-		for _, kind := range launch.BuiltinKinds() {
-			name := string(kind)
-			if agent, err := launch.Builtin(kind); err == nil {
+		for _, kind := range a.enabledBuiltinKinds() {
+			name := kind
+			if agent, err := launch.Builtin(launch.Kind(kind)); err == nil {
 				name = agent.Name
 			}
-			agents = append(agents, settingsChoice{name, string(kind)})
+			agents = append(agents, settingsChoice{name, kind})
+		}
+		for _, definition := range a.customAgents() {
+			agents = append(agents, settingsChoice{definition.Name, customAgentKind(definition.ID)})
 		}
 		a.settingsSelectField(c, t("默认 Agent", "Default Agent"), []string{"defaultSessionAgent"}, agents,
 			settingsString(a.settingsValues, "defaultSessionAgent"), settingsKeepValue, writeErr)
@@ -723,40 +728,6 @@ func (a *App) settingsAgentDetailPage(c *ui.Context, writeErr *string) {
 					}, writeErr)
 				}
 			})
-			// ACP mode is offered only for agents that ship an ACP server:
-			// the switch means nothing where there is nothing to speak to.
-			if launch.SupportsACP(kind) {
-
-				remoteHost := settingsString(settingsAgentEntry(a.agentSettingsValues(), string(kind)), "remoteHost")
-				a.settingsRow(c, t("远程 SSH", "Remote SSH"),
-					t("填 user@host 后，这个 Agent 改在服务器上运行（需 SSH 免密登录，服务器装好该 Agent）",
-						"user@host runs this agent on a server instead (needs key-based SSH and the agent installed there)"),
-					func() {
-						if ui.TextInput(c, &remoteHost).Placeholder("user@host").Width(220).Changed() {
-							var stored any = remoteHost
-							if remoteHost == "" {
-								stored = nil
-							}
-							a.settingsWrite(c, map[string]any{
-								"agents": settingsWithAgentField(a.agentSettingsValues(), string(kind), "remoteHost", stored),
-							}, writeErr)
-						}
-					})
-				remoteCwd := settingsString(settingsAgentEntry(a.agentSettingsValues(), string(kind)), "remoteCwd")
-				a.settingsRow(c, t("远程工作目录", "Remote Directory"),
-					t("服务器上的项目路径；留空用本地项目路径", "Project path on the server; empty uses the local project path"),
-					func() {
-						if ui.TextInput(c, &remoteCwd).Placeholder("/path/on/server").Width(220).Changed() {
-							var stored any = remoteCwd
-							if remoteCwd == "" {
-								stored = nil
-							}
-							a.settingsWrite(c, map[string]any{
-								"agents": settingsWithAgentField(a.agentSettingsValues(), string(kind), "remoteCwd", stored),
-							}, writeErr)
-						}
-					})
-			}
 			// Only the DSH agent has a web UI to embed; the other agents are
 			// terminal programs and the switch would mean nothing.
 			if kind == launch.DeepSeek {

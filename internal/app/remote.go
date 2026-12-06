@@ -43,6 +43,41 @@ type remoteBackend struct {
 type remoteConnState struct {
 	connecting bool
 	err        string
+	// step and frac drive the footer's connect progress bar while an
+	// installed host reconnects behind the normal workspace.
+	step string
+	frac float64
+}
+
+// remoteProgress records one bootstrap step for the footer bar.
+func (a *App) remoteProgress(host string, frac float64, step string) {
+	a.remotesMu.Lock()
+	st := a.remoteStates[host]
+	if st == nil {
+		st = &remoteConnState{}
+		a.remoteStates[host] = st
+	}
+	st.frac = frac
+	st.step = step
+	a.remotesMu.Unlock()
+}
+
+// remoteProgressFor reports the live step of a reconnecting host.
+func (a *App) remoteProgressFor(host string) (float64, string, bool) {
+	a.remotesMu.Lock()
+	defer a.remotesMu.Unlock()
+	st := a.remoteStates[host]
+	if host == "" || st == nil || !st.connecting || a.remotes[host] != nil {
+		return 0, "", false
+	}
+	return st.frac, st.step, true
+}
+
+// remoteInstalled reports whether a bootstrap ever shipped the daemon to this
+// host: such hosts reconnect behind the workspace instead of a loading page.
+func (a *App) remoteInstalled(host string) bool {
+	_, ok := a.remoteCache.Get("boot", host)
+	return ok
 }
 
 func (a *App) remoteBackendFor(host string) *remoteBackend {
@@ -164,6 +199,7 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 	close(boot.done)
 	a.remotesMu.Unlock()
 	if err == nil {
+		a.remoteCache.Put("boot", host, "1")
 		a.runs.UseRemoteDaemon(host, b.transport)
 		if a.retireStaleRemote(host, b) {
 			return a.ensureRemoteBackend(host)
@@ -191,6 +227,8 @@ func (a *App) bootstrapRemote(host string) (*remoteBackend, error) {
 		return nil, err
 	}
 	a.logRemote(host, "ssh master ready in %s", time.Since(step).Round(time.Millisecond))
+	a.remoteProgress(host, 0.15, t("SSH 通道已建立", "SSH channel ready"))
+	a.remoteProgress(host, 0.3, t("检查远程组件", "Checking remote component"))
 	installed := false
 	out, err := sshOutputRetry(ctx, target, `test -x "$HOME/.codebay/codebay-go" && echo OK`)
 	if err != nil || strings.TrimSpace(out) != "OK" {
@@ -221,6 +259,7 @@ func (a *App) bootstrapRemote(host string) (*remoteBackend, error) {
 	}
 
 	a.logRemote(host, "daemon check finished in %s (installed=%t)", time.Since(step).Round(time.Millisecond), installed)
+	a.remoteProgress(host, 0.7, t("启动远程服务", "Starting remote service"))
 	step = time.Now()
 	// The main transport is an SSH port forward to the daemon's loopback
 	// WebSocket listener: unlike an exec channel, ssh forwards bytes without
@@ -245,6 +284,7 @@ func (a *App) bootstrapRemote(host string) (*remoteBackend, error) {
 		a.logRemote(host, "start daemon: %v", err)
 	}
 	a.logRemote(host, "daemon start finished in %s", time.Since(step).Round(time.Millisecond))
+	a.remoteProgress(host, 0.85, t("建立隧道", "Opening tunnel"))
 	step = time.Now()
 	token, terr := remoteRPCToken(ctx, target)
 	if terr != nil {
@@ -572,6 +612,7 @@ func (a *App) installRemoteDaemon(host string) error {
 		a.post(func() {
 			a.status = fmt.Sprintf(t("上传远程组件 %d KB", "Uploading remote component %d KB"), len(data)/1024)
 		})
+		a.remoteProgress(host, 0.45, t("上传远程组件", "Uploading remote component"))
 		a.logRemote(host, "uploading remote component: %d bytes", len(data))
 		var lastErr error
 		for attempt := 0; attempt < 2; attempt++ {
@@ -599,6 +640,7 @@ func (a *App) installRemoteDaemon(host string) error {
 		a.logRemote(host, "remote component uploaded in %d bytes", len(data))
 	}
 	a.post(func() { a.status = t("安装远程组件…", "Installing remote component...") })
+	a.remoteProgress(host, 0.6, t("安装远程组件", "Installing remote component"))
 	// Write beside then rename: a running daemon holds its inode, and rename
 	// replaces the directory entry without touching the live process. The
 	// bridge often keeps the ssh channel open after the command ends, so wait
@@ -612,6 +654,7 @@ func (a *App) installRemoteDaemon(host string) error {
 		return fmt.Errorf("%s%v (out=%q)", t("服务器安装远程组件失败：", "the server failed to install the remote component: "), err, out)
 	}
 	a.post(func() { a.status = t("远程组件已安装", "Remote component installed") })
+	a.remoteCache.Put("boot", host, "1")
 	return nil
 }
 

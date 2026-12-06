@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,6 +56,9 @@ func fakeAgent() {
 			if os.Getenv("CODEBAY_FAKE_ACP_LOAD_MISSING") == "1" {
 				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID,
 					"error": map[string]any{"code": -32602, "message": "session not found: " + p.SessionID}})
+			} else if os.Getenv("CODEBAY_FAKE_ACP_LOAD_REFUSED") == "1" {
+				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID,
+					"error": map[string]any{"code": -32603, "message": "Could not restore model xiaoduo/glm-5.2-kingsoft"}})
 			} else {
 				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"sessionId": p.SessionID}})
 			}
@@ -205,6 +209,58 @@ func TestReopenFallsBackWhenSessionMissing(t *testing.T) {
 	}).(StatusEvent)
 	if ready.SessionID == "ses_gone" || ready.SessionID == "" {
 		t.Fatalf("reopen must fall back to a fresh provider session, got %q", ready.SessionID)
+	}
+}
+
+// TestReopenSurvivesLoadRefusal checks a load refusal that is not "not found"
+// (a changed model, a cwd the provider rejects) still leaves a working tab: a
+// new provider session plus one non-fatal warning, never a failed page.
+func TestReopenSurvivesLoadRefusal(t *testing.T) {
+	events := make(chan emitted, 256)
+	service := newFakeService(events)
+	defer service.CloseAll()
+	params, _ := json.Marshal(map[string]any{
+		"id": "tab-refused", "agent": "deepSeek", "cwd": os.TempDir(),
+		"argv": []string{os.Args[0]},
+		"env":  append(os.Environ(), "CODEBAY_FAKE_ACP=1", "CODEBAY_FAKE_ACP_LOAD_REFUSED=1"),
+		"resume": "ses_refused",
+	})
+	if _, err := service.Start(context.Background(), params); err != nil {
+		t.Fatal(err)
+	}
+	warning := waitFor(t, events, protocol.EventAgentStatus, func(p any) bool {
+		e := p.(StatusEvent)
+		return e.Status == StatusReady && e.Error != ""
+	}).(StatusEvent)
+	if warning.SessionID != "s1" {
+		t.Fatalf("refused load must fall back to a fresh session, got %q", warning.SessionID)
+	}
+	if !strings.Contains(warning.Error, "cannot reopen the session") || !strings.Contains(warning.Error, "started a new session") {
+		t.Fatalf("warning = %q", warning.Error)
+	}
+}
+
+// TestRestoreRefusalFailsWithoutNewSession checks a launch-time restore whose
+// load is refused fails instead of fabricating a fresh empty session: those
+// orphans piled up in the rail on every launch.
+func TestRestoreRefusalFailsWithoutNewSession(t *testing.T) {
+	events := make(chan emitted, 256)
+	service := newFakeService(events)
+	defer service.CloseAll()
+	params, _ := json.Marshal(map[string]any{
+		"id": "tab-restore", "agent": "deepSeek", "cwd": os.TempDir(),
+		"argv": []string{os.Args[0]},
+		"env":  append(os.Environ(), "CODEBAY_FAKE_ACP=1", "CODEBAY_FAKE_ACP_LOAD_REFUSED=1"),
+		"resume": "ses_refused", "restore": true,
+	})
+	if _, err := service.Start(context.Background(), params); err != nil {
+		t.Fatal(err)
+	}
+	failed := waitFor(t, events, protocol.EventAgentStatus, func(p any) bool {
+		return p.(StatusEvent).Status == StatusFailed
+	}).(StatusEvent)
+	if !strings.Contains(failed.Error, "cannot reopen the session") {
+		t.Fatalf("error = %q", failed.Error)
 	}
 }
 

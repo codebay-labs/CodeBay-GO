@@ -143,10 +143,6 @@ func (s *Service) Resolve(ctx context.Context, raw json.RawMessage) (any, error)
 	if p.Request.Agent.Kind == "" {
 		return nil, protocol.Errorf(protocol.CodeInvalidParams, "request.agent is required")
 	}
-	// This daemon is already the server: a remoteHost left in the settings
-	// would wrap the command in another ssh and run it on the wrong machine.
-	p.Request.Settings.RemoteHost = ""
-	p.Request.Settings.RemoteCwd = ""
 	if p.ACP {
 		argv, err := p.Request.Agent.ACPCommand(p.Request.Settings)
 		if err != nil {

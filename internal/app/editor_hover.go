@@ -81,7 +81,7 @@ func (a *App) ShowHoverForRender(text string) {
 // CloseHoverForRender hides the card again.
 func (a *App) CloseHoverForRender() {
 	if tab := a.currentReaderTab(); tab != nil && tab.state != nil {
-		tab.state.CloseHover()
+		tab.state.Run(editor.Cancel)
 	}
 }
 

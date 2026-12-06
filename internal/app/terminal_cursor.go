@@ -21,15 +21,3 @@ func terminalCursorStyle(name string) (style terminal.CursorStyle, blink bool) {
 	}
 	return terminal.CursorBlock, true
 }
-
-// applyTerminalCursor hands the cursor choice to every open terminal, so the
-// settings page changes what the user sees at once: a terminal keeps the
-// cursor it started with until it is told otherwise.
-func (a *App) applyTerminalCursor() {
-	style, blink := terminalCursorStyle(settingsString(a.settingsValues, "terminal", "cursorStyle"))
-	for _, tab := range a.runs.List() {
-		if term := tab.Term(); term != nil {
-			term.SetCursor(style, blink)
-		}
-	}
-}

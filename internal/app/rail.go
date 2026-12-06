@@ -507,7 +507,7 @@ func (a *App) sessionRow(c *ui.Context, project projects.Project, session agents
 			a.status = shorten(project.Path)
 		}
 	})
-	if row.Clicked() {
+	if row.DoubleClicked() {
 		if gone {
 			a.status = t("会话记录已被清理，无法恢复。", "The session record was cleaned up and cannot be restored.")
 			return

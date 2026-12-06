@@ -21,10 +21,8 @@ func ideaEditorBindings() []editor.Binding {
 		{Mods: ui.Cmd | ui.Shift, Key: ui.KeyDown, Command: editor.MoveLinesDown},
 		// Quick documentation, as F1 in IDEA.
 		{Mods: 0, Key: ui.KeyF1, Command: editor.ShowHover},
-		// Keep Cmd+S for the app's save, and Cmd+P for parameter info, as
-		// the editor's defaults would eat them.
+		// Keep Cmd+S for the app's save, as the editor's defaults would eat it.
 		{Mods: ui.Cmd, Key: ui.KeyS, Command: editor.NoCommand},
-		{Mods: ui.Cmd, Key: ui.KeyP, Command: editor.ShowParameterInfo},
 	}
 	if runtime.GOOS == "darwin" {
 		return append(bindings, editor.Binding{Mods: ui.Cmd, Key: ui.KeyBackspace, Command: editor.DeleteLine})

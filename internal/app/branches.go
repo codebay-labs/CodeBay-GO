@@ -292,7 +292,9 @@ func (a *App) branchRow(c *ui.Context, project projects.Project, branch gitread.
 		}
 	})
 	if row.Clicked() {
-		a.checkoutBranch(project, branch)
+		// A click reads the branch; checking it out stays in the menu, where
+		// a stray click cannot move the working tree.
+		a.openBranchTab(project, branch)
 	}
 	row.PopoverMenu(func(m *ui.Menu) {
 		if !current && m.Item(t("检出", "Check out")).Chosen() {

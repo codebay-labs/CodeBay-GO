@@ -13,8 +13,8 @@ import (
 )
 
 func TestSettingsPagesAreDistinctPages(t *testing.T) {
-	if len(settingsPages) != 10 {
-		t.Fatalf("pages = %d, want 10", len(settingsPages))
+	if len(settingsPages) != 9 {
+		t.Fatalf("pages = %d, want 9", len(settingsPages))
 	}
 	keys := map[string]bool{}
 	titles := map[string]bool{}

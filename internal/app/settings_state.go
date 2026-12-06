@@ -32,7 +32,6 @@ var settingsPages = []settingsPageSpec{
 	{"terminal", "终端", "Terminal"},
 	{"editor", "编辑器", "Editor"},
 	{"lsp", "语言服务", "Language Servers"},
-	{"floating", "悬浮窗", "Agent Window"},
 	{"notifications", "通知", "Notifications"},
 	{"ai", "AI", "AI"},
 	{"projects", "项目", "Projects"},

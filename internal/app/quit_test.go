@@ -1,12 +1,16 @@
 package app
 
 import (
+	"encoding/json"
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/settings"
+	"github.com/codebay-labs/codebay-go/internal/tabs"
 )
 
 // quitDialogTest seeds the confirmation and returns it with the tester that
@@ -22,6 +26,38 @@ func quitDialogTest(t *testing.T, live int, keep bool) (*App, *ui.Tester) {
 		tt.Frame()
 	}
 	return state, tt
+}
+
+// Closing a tab and quitting before the next tick must not leave the closed
+// tab in the files the next launch restores: the quit writes the set once.
+func TestQuitPersistsClosedTabs(t *testing.T) {
+	dir := t.TempDir()
+	oldFile := agentTabsFile
+	agentTabsFile = func() string { return filepath.Join(dir, "agent-tabs.json") }
+	defer func() { agentTabsFile = oldFile }()
+	root, project := dockTestRepo(t)
+	state := dockTestApp(t, project, root)
+	state.tabsStore = tabs.Open(filepath.Join(dir, "terminal-tabs.json"))
+	tab := state.runs.AdoptAgent("tab-9", project.ID, root, "openCode", "OpenCode", "")
+	tab.agentSession = "ses_quit_test"
+	state.persistTabsIfChanged() // the last tick while the tab was still open
+	state.closeTab(tab.ID)
+	state.quitApp = func() {}
+	state.requestAppQuit()
+	data, err := os.ReadFile(agentTabsFile())
+	var recs []agentTabRecord
+	if err != nil || json.Unmarshal(data, &recs) != nil || len(recs) != 1 || !recs[0].Closed || recs[0].Resume != "ses_quit_test" {
+		t.Fatalf("agent-tabs.json after quit = %q, %v; want one closed tombstone", data, err)
+	}
+	if strips, err := state.tabsStore.Load(); err != nil || len(strips) != 0 {
+		t.Fatalf("terminal-tabs after quit = %v, %v; want empty", strips, err)
+	}
+	// A later launch reads the tombstone and leaves the conversation closed.
+	next := dockTestApp(t, project, root)
+	next.restorePersistedAgentTabs()
+	if next.err != "" || len(next.runs.List()) != 0 {
+		t.Fatalf("restore reopened a closed conversation: err=%q tabs=%d", next.err, len(next.runs.List()))
+	}
 }
 
 // The card says what is running, what leaving costs, and the three answers,
@@ -268,4 +304,22 @@ func compositeOver(fg, bg ui.Color) ui.Color {
 		return uint8(float32(f)*a + float32(b)*(1-a) + 0.5)
 	}
 	return ui.RGB(mix(fg.R, bg.R), mix(fg.G, bg.G), mix(fg.B, bg.B))
+}
+
+// tr names a interface string in either language, as the tests click by text.
+func tr(zh, en string) string { return t(zh, en) }
+
+// settingsState is an App whose settings.json is a temp file.
+func settingsState(t *testing.T) (*App, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "settings.json")
+	state := New()
+	state.settingsStore = settings.Open(path)
+	return state, path
+}
+
+// renderPanel saves one frame of a card so a person can look at it by eye.
+func renderPanel(t *testing.T, path string, view func(c *ui.Context), w, h int) {
+	t.Helper()
+	writePNG(t, path, ui.Render(view, w, h, 2))
 }

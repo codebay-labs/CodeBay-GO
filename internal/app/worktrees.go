@@ -29,6 +29,10 @@ func (a *App) worktreesFace(c *ui.Context, project projects.Project, data *panel
 			st.worktreeName, st.worktreeBranch = "", ""
 			st.worktreeOpen = true
 		}).MinWidth(0)
+		if st.headClose {
+			st.headClose = false
+			a.dockCloseButton(c)
+		}
 	})
 	ui.Text(c, t("工作区", "Workspace")).FontSize(10).LetterSpacing(0.4).TextColor(p.Faint).Padding(8, 6, 4, 6)
 	ui.Scroll(c).Grow(1).Gap(1).Children(func() {
@@ -44,12 +48,6 @@ func (a *App) worktreesFace(c *ui.Context, project projects.Project, data *panel
 		}
 	})
 	a.dockStatusLine(c)
-	if data.root != "" {
-		a.addButton(c, t("新建工作树", "New Worktree"), 24, true, func() {
-			st.worktreeName, st.worktreeBranch = "", ""
-			st.worktreeOpen = true
-		})
-	}
 	// A group needs sub-projects, not a repository of its own: the folder is a
 	// scope, and every member is checked out inside it.
 	if len(a.worktreeGroupChildren(project)) > 0 {
@@ -196,8 +194,8 @@ func (a *App) worktreeRow(c *ui.Context, project projects.Project, path, branch,
 	name := filepath.Base(path)
 	row.Children(func() {
 		if isMain {
-			if svg := Chrome("folder"); svg != nil {
-				ui.Icon(c, svg).Size(14, 14).TextColor(p.Muted)
+			if svg := FileIcon(name, true, false, p.Dark); svg != nil {
+				ui.Image(c, svg).Size(14, 14)
 			}
 			ui.Text(c, t("主工作区", "Main Workspace")).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1)
 			return

@@ -79,11 +79,11 @@ func TestMentionFilesBasenameFirstAndCapped(t *testing.T) {
 		t.Fatalf("got %v want %v", got, want)
 	}
 	var many []string
-	for i := 0; i < 20; i++ {
+	for i := 0; i < 300; i++ {
 		many = append(many, "f.go")
 	}
-	if len(mentionFiles(many, "", "")) != 8 {
-		t.Fatal("the menu must stay capped at eight rows")
+	if len(mentionFiles(many, "", "")) != 200 {
+		t.Fatal("the tree must stay capped at two hundred rows")
 	}
 }
 
@@ -100,8 +100,13 @@ func TestComposerMenusSearchAndGroup(t *testing.T) {
 		{Name: "git:commit", Description: "提交改动"},
 	}
 	state.panels = map[string]*panelData{"p1": {loaded: true, files: []string{"docs/a.md", "main.go", "docs/b.md"}}}
-	tab.agentDraft = "/"
 	tt := ui.NewTester(state.View, 1280, 820)
+	tt.Frame()
+	send, ok := tt.Find("发送")
+	if !ok {
+		t.Fatal("no send button to measure the card against")
+	}
+	tab.agentDraft = "/"
 	tt.Frame()
 	for _, text := range []string{"命令", "git", "搜索命令"} {
 		if !tt.HasText(text) {
@@ -112,6 +117,13 @@ func TestComposerMenusSearchAndGroup(t *testing.T) {
 	if !ok {
 		t.Fatal("no slash search field")
 	}
+	// The menu floats over the card: the send row must not move or stretch.
+	if moved, _ := tt.Find("发送"); moved.Y != send.Y || moved.H != send.H {
+		t.Fatalf("opening the menu stretched the card: send %v -> %v", send, moved)
+	}
+	if field.Y+field.H > send.Y {
+		t.Fatal("the slash menu must float above the input, not inline in the card")
+	}
 	tt.ClickAt(field.X+field.W/2, field.Y+field.H/2)
 	tt.Type("rev")
 	tt.Frame()
@@ -120,10 +132,13 @@ func TestComposerMenusSearchAndGroup(t *testing.T) {
 	}
 	tab.agentDraft = "看 @"
 	tt.Frame()
-	for _, text := range []string{"docs", "根目录", "搜索文件"} {
+	for _, text := range []string{"docs", "搜索文件"} {
 		if !tt.HasText(text) {
 			t.Fatalf("mention menu missing %q; texts = %v", text, tt.Texts())
 		}
+	}
+	if tt.HasText("根目录") {
+		t.Fatal("the file tree must not group rows under headers")
 	}
 	field, ok = tt.Find("搜索文件")
 	if !ok {
@@ -132,8 +147,77 @@ func TestComposerMenusSearchAndGroup(t *testing.T) {
 	tt.ClickAt(field.X+field.W/2, field.Y+field.H/2)
 	tt.Type("main")
 	tt.Frame()
-	if tt.HasText("@docs/a.md") || !tt.HasText("@main.go") {
+	if tt.HasText("a.md") || !tt.HasText("main.go") {
 		t.Fatalf("mention search did not filter; texts = %v", tt.Texts())
+	}
+}
+
+// TestEscapeThenRetypeReopensMenu pins the dismissal lifetime: Escape closes
+// the menu for the current draft only; editing away and retyping the same
+// trigger must bring it back.
+func TestEscapeThenRetypeReopensMenu(t *testing.T) {
+	state := homeTestApp(t)
+	tab := state.runs.OpenAgent("p1", "/Users/wu/Harbor", "openCode", "OpenCode", "OpenCode")
+	state.setActiveRun(tab.ID)
+	tab.agentSession = "s1"
+	tab.agentCommands = []acp.Command{{Name: "commit", Description: "write a commit message"}}
+	tab.agentDraft = "/"
+	tt := ui.NewTester(state.View, 1280, 820)
+	tt.Frame()
+	if !tt.HasText("搜索命令") {
+		t.Fatal("the slash menu must open on the trigger")
+	}
+	if !state.agentMenuKey(tab, ui.TextKey{Key: ui.KeyEscape}) {
+		t.Fatal("escape did not dismiss the menu")
+	}
+	tt.Frame()
+	if tt.HasText("搜索命令") {
+		t.Fatal("escape must close the menu")
+	}
+	tab.agentDraft = ""
+	tt.Frame()
+	tab.agentDraft = "/"
+	tt.Frame()
+	if !tt.HasText("搜索命令") {
+		t.Fatalf("retyping the trigger after escape stayed dismissed; esc=%q", tab.agentMenuEsc)
+	}
+}
+
+// TestMentionTreeFoldersExpandAndPick proves the file menu is a folder tree:
+// folders expand on click and a file row attaches on a single click.
+func TestMentionTreeFoldersExpandAndPick(t *testing.T) {
+	state := homeTestApp(t)
+	tab := state.runs.OpenAgent("p1", "/Users/wu/Harbor", "openCode", "OpenCode", "OpenCode")
+	state.setActiveRun(tab.ID)
+	tab.agentSession = "s1"
+	state.panels = map[string]*panelData{"p1": {loaded: true, files: []string{"docs/a.md", "main.go"}}}
+	tab.agentDraft = "@"
+	tt := ui.NewTester(state.View, 1280, 820)
+	tt.Frame()
+	if tt.HasText("a.md") {
+		t.Fatal("a collapsed folder must hide its files")
+	}
+	docs, ok := tt.Find("docs")
+	if !ok {
+		t.Fatal("no folder row for docs")
+	}
+	tt.ClickAt(docs.X+docs.W/2, docs.Y+docs.H/2)
+	tt.Frame()
+	if !tt.HasText("a.md") {
+		t.Fatalf("clicking the folder did not expand it; texts = %v", tt.Texts())
+	}
+	if tt.HasText("已选") {
+		t.Fatal("the file menu must not offer a multi-select footer")
+	}
+	// A single click on the file row attaches it and closes the menu.
+	row, ok := tt.Find("main.go")
+	if !ok {
+		t.Fatal("no file row for main.go")
+	}
+	tt.ClickAt(row.X+row.W/2, row.Y+row.H/2)
+	tt.Frame()
+	if len(tab.agentAttachments) != 1 || tab.agentAttachments[0].Path != "/Users/wu/Harbor/main.go" || tab.agentDraft != "" {
+		t.Fatalf("clicking the file row did not attach it: %+v %q", tab.agentAttachments, tab.agentDraft)
 	}
 }
 

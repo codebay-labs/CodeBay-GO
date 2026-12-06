@@ -1,14 +1,23 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"image"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
+	"github.com/codebay-labs/codebay-go/internal/dshembed"
+	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/codebay-labs/codebay-go/internal/remotecache"
 )
 
 // homeTestApp is the window on a blank page: one project with a session that
@@ -433,5 +442,241 @@ func TestDockSeamStaysOnTheDockEdge(t *testing.T) {
 	tt.Frame()
 	if got := state.dockWidth; got != dockMaxWidth-homeDockArrowStep {
 		t.Fatalf("right arrow set the dock to %v, want %v", got, dockMaxWidth-homeDockArrowStep)
+	}
+}
+
+// TestCoverComposesIntoOnePreStartedAgent checks the empty page's agent choice
+// is single, and the cover binds only a fresh living ACP tab: a resumed or
+// failed tab must draw its own view so its history or error stays visible.
+func TestCoverComposesIntoOnePreStartedAgent(t *testing.T) {
+	state := homeTestApp(t)
+	state.toggleAgent("claudeCode")
+	state.toggleAgent("openCode")
+	if len(state.draftAgents) != 1 || state.draftAgents[0] != "openCode" {
+		t.Fatalf("picker accumulated %v, want exactly one agent", state.draftAgents)
+	}
+	tab := state.runs.AddBlank("p1", "/Users/wu/Harbor", "新会话 1")
+	state.setActiveRun(tab.ID)
+	state.runs.AttachCover(tab, "openCode", "OpenCode")
+	if state.coverTab() != tab {
+		t.Fatal("the blank tab carrying a pre-start is not the cover's session")
+	}
+	if state.homeDraft() != &tab.agentDraft {
+		t.Fatal("the cover must edit the live session's draft")
+	}
+	tab.agentDraft = "重做首页"
+	if state.homeInkTarget() != 1 {
+		t.Fatal("the cover's draft must fade the wash")
+	}
+	tab.agentSession = "ses_live"
+	if state.coverTab() != tab {
+		t.Fatal("the pre-started session id must keep the cover until send")
+	}
+	tab.agentStatus = acpservice.StatusFailed
+	if state.coverTab() != nil {
+		t.Fatal("a failed tab must show its error, not the cover")
+	}
+	resumed := state.runs.OpenAgent("p1", "/Users/wu/Harbor", "openCode", "OpenCode", "OpenCode")
+	state.setActiveRun(resumed.ID)
+	if state.coverTab() != nil {
+		t.Fatal("a resumed tab must draw its own view, not the cover")
+	}
+}
+
+// TestCoverPreStartsInPlaceWithoutNewTab pins the cover contract: the blank
+// page pre-starts its agent into its own tab, typing adds no chip, and send
+// turns that same tab into the conversation.
+func TestCoverPreStartsInPlaceWithoutNewTab(t *testing.T) {
+	state := homeTestApp(t)
+	state.toggleAgent("openCode")
+	state.settingsValues = map[string]any{"agents": []any{
+		"openCode", map[string]any{"kind": "openCode", "isEnabled": true, "acpMode": true},
+	}}
+	dir, err := os.MkdirTemp("/tmp", "codebay-cover-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	server := &startServer{started: make(chan map[string]any, 1)}
+	listener, err := ipc.Listen(filepath.Join(dir, "daemon.sock"), server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	client, err := dialAgentClient(filepath.Join(dir, "daemon.sock"), func(protocol.Event) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	state.agentRPC = client
+	state.ensureCoverSession()
+	tabs := state.runs.List()
+	if len(tabs) != 1 {
+		t.Fatalf("blank page holds %d tabs, want its one blank tab", len(tabs))
+	}
+	tab := tabs[0]
+	if !tab.cover || !tab.IsAgent() {
+		t.Fatal("the blank tab must carry the pre-started session in place")
+	}
+	if state.coverTab() != tab {
+		t.Fatal("the pre-started blank tab is not the cover")
+	}
+	state.ensureCoverSession()
+	*state.homeDraft() = "/"
+	state.ensureCoverSession()
+	if got := len(state.runs.List()); got != 1 {
+		t.Fatalf("typing on the cover made %d tabs, want the same one", got)
+	}
+	tab.agentStatus = acpservice.StatusReady
+	tab.agentSession = "ses_cover_test"
+	state.sendCover(tab)
+	if tab.cover {
+		t.Fatal("send must turn the cover into the conversation")
+	}
+	if got := len(state.runs.List()); got != 1 {
+		t.Fatalf("send opened %d tabs, want the same one", got)
+	}
+	<-server.started
+}
+
+// TestNewSessionButtonsOpenTheBlankPage pins the strip plus and the rail
+// pencil: a bare new session lands on the cover, not a conversation.
+func TestNewSessionButtonsOpenTheBlankPage(t *testing.T) {
+	state := homeTestApp(t)
+	state.toggleAgent("openCode")
+	state.settingsValues = map[string]any{"agents": []any{
+		"openCode", map[string]any{"kind": "openCode", "isEnabled": true, "acpMode": true},
+	}}
+	state.newSession(state.projectList[0], "")
+	tab := state.runs.Get(state.activeTab)
+	if tab == nil || tab.IsAgent() || tab.Term() != nil {
+		t.Fatal("a bare new session must land on the blank page")
+	}
+	if got := len(state.runs.List()); got != 1 {
+		t.Fatalf("new session made %d tabs, want one blank", got)
+	}
+}
+
+// TestRemoteInstalledReconnectsBehindWorkspace pins the remote loading rule:
+// a host the daemon was shipped to keeps the workspace (footer progress bar)
+// while reconnecting; a first connect or a failure takes the whole page.
+func TestRemoteInstalledReconnectsBehindWorkspace(t *testing.T) {
+	state := homeTestApp(t)
+	state.projectList[0].Remote = "testhost"
+	cache, err := remotecache.Open(filepath.Join(t.TempDir(), "cache.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cache.Close()
+	state.remoteCache = cache
+	state.remoteStates = map[string]*remoteConnState{"testhost": {connecting: true, step: "建立隧道", frac: 0.85}}
+	// A boot in flight keeps kickRemoteConnect from dialing a real ssh.
+	state.remoteBoots = map[string]*remoteBoot{"testhost": {done: make(chan struct{})}}
+	tt := ui.NewTester(state.View, 1280, 820)
+	tt.Frame()
+	if _, ok := tt.Find("远程项目"); !ok {
+		t.Fatal("a first connect must show the connection page")
+	}
+	cache.Put("boot", "testhost", "1")
+	tt.Frame()
+	if _, ok := tt.Find("远程项目"); ok {
+		t.Fatal("an installed host must keep the workspace while connecting")
+	}
+	if _, ok := tt.Find("建立隧道"); !ok {
+		t.Fatal("the footer must show the connect progress")
+	}
+	state.remoteStates["testhost"].err = "boom"
+	state.remoteStates["testhost"].connecting = false
+	tt.Frame()
+	if _, ok := tt.Find("连接失败"); !ok {
+		t.Fatal("a failure must bring the connection page back")
+	}
+}
+
+// doubleClickEmbed keeps the tester's web tabs from spawning a real DSH host.
+type doubleClickEmbed struct{}
+
+func (doubleClickEmbed) Ensure(context.Context) (dshembed.Endpoint, error) {
+	return dshembed.Endpoint{}, errors.New("no embed host in tests")
+}
+func (doubleClickEmbed) StartSession(context.Context, string, string) (string, error) {
+	return "", errors.New("no embed host in tests")
+}
+func (doubleClickEmbed) SessionURL(string) string { return "" }
+func (doubleClickEmbed) Stop() error              { return nil }
+func (doubleClickEmbed) Available() bool          { return false }
+
+// TestSessionListsOpenOnDoubleClick checks both conversation lists -- the rail
+// and the home's "继续上次" -- stay inert on a single click and open on the
+// second: a stray click must not resume a conversation.
+func TestSessionListsOpenOnDoubleClick(t *testing.T) {
+	state := homeTestApp(t)
+	if state.settingsValues == nil {
+		state.settingsValues = map[string]any{}
+	}
+	state.settingsValues["dshEmbeddedView"] = true
+	state.dshEmbed = doubleClickEmbed{}
+	const webID = "66666666-aaaa-bbbb-cccc-012345678906"
+	record := filepath.Join(t.TempDir(), "old-six.jsonl")
+	if err := os.WriteFile(record, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fileURL := agentsession.FileURLForPath(record)
+	// Newest first in the rail, and inside the home's five-row cap: prepend.
+	state.sessions["p1"] = append([]agentsession.AgentSession{{
+		ID: webID, ProjectID: "p1", Agent: agentsession.DeepSeek,
+		Title: "旧六", LastActiveAt: time.Now(), FileURL: &fileURL,
+	}}, state.sessions["p1"]...)
+	tt := ui.NewTester(state.View, 1280, 820)
+	tt.Frame()
+	// The cover pre-starts into the blank tab, so "nothing opened" means the
+	// active tab is still that blank one, not that no tab exists.
+	base := state.activeTab
+	webTabs := func() int {
+		n := 0
+		for _, tab := range state.runs.List() {
+			if tab.SessionID == webID {
+				n++
+			}
+		}
+		return n
+	}
+	rail, ok := tt.Find("旧六")
+	if !ok {
+		t.Fatalf("no rail row; texts = %v", tt.Texts())
+	}
+	head, ok := tt.Find("继续上次")
+	if !ok {
+		t.Fatalf("no recent header; texts = %v", tt.Texts())
+	}
+	homeX := head.X + 60
+	homeY := head.Y + head.H + homeRecentHeadPad + homeRecentListGap + homeRecentRow/2
+	// The rail row first: nothing runs it yet, so opening it starts a tab.
+	tt.ClickAt(rail.X+rail.W/2, rail.Y+rail.H/2)
+	tt.Frame()
+	if state.activeTab != base || webTabs() != 0 {
+		t.Fatalf("single click opened the rail session (active=%q tabs=%d)", state.activeTab, webTabs())
+	}
+	tt.ClickAt(rail.X+rail.W/2, rail.Y+rail.H/2)
+	tt.Frame()
+	if state.activeTab == base || webTabs() != 1 {
+		t.Fatalf("double click did not open the rail session (active=%q tabs=%d)", state.activeTab, webTabs())
+	}
+	// The home row opens the same conversation once its tab is closed: still
+	// double-click only.
+	for _, tab := range state.runs.List() {
+		state.closeTab(tab.ID)
+	}
+	tt.Frame()
+	base = state.activeTab
+	tt.ClickAt(homeX, homeY)
+	tt.Frame()
+	if state.activeTab != base {
+		t.Fatalf("single click opened the home session (active=%q)", state.activeTab)
+	}
+	tt.ClickAt(homeX, homeY)
+	tt.Frame()
+	if state.activeTab == base || webTabs() != 1 {
+		t.Fatalf("double click did not focus the home session (active=%q tabs=%d)", state.activeTab, webTabs())
 	}
 }

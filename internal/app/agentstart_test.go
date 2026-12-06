@@ -10,11 +10,26 @@ import (
 
 	"github.com/egoist/mygo/plugins/terminal"
 
+	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
+
+// TestRestoreTabClosesOnFailedReopen checks a launch-time restore that cannot
+// reopen closes its tab: no empty shell, no orphan session left on screen.
+func TestRestoreTabClosesOnFailedReopen(t *testing.T) {
+	root, project := dockTestRepo(t)
+	state := dockTestApp(t, project, root)
+	tab := state.runs.OpenAgent(project.ID, root, "openCode", "OpenCode", "old")
+	tab.restore = true
+	payload, _ := json.Marshal(acpservice.StatusEvent{ID: tab.ID, Status: acpservice.StatusFailed, Error: "cannot reopen the session: refused"})
+	state.applyAgentEvent(protocol.Event{Type: protocol.EventAgentStatus, Payload: payload})
+	if state.runs.Get(tab.ID) != nil {
+		t.Fatal("a failed restore left its empty tab behind")
+	}
+}
 
 // startServer answers just enough of the daemon's control plane for a start:
 // the event subscription and agent.start.
@@ -79,7 +94,7 @@ func TestStartACPSessionSendsTheOfficialCommand(t *testing.T) {
 		projectList: []projects.Project{{ID: "p1", Name: "demo", Path: "/tmp"}},
 	}
 	project := projects.Project{ID: "p1", Name: "demo", Path: "/tmp"}
-	a.startACPSession(project, launch.DeepSeek, "/tmp", "hello", "")
+	a.startACPSession(project, launch.DeepSeek, "/tmp", "hello", "", false)
 
 	select {
 	case params := <-server.started:

@@ -54,6 +54,9 @@ type StartParams struct {
 	Prompt    string   `json:"prompt,omitempty"`
 	// Resume is a provider session id to reopen (session/load).
 	Resume  string `json:"resume,omitempty"`
+	// Restore marks a launch-time reopen: a provider that refuses the id
+	// fails the start instead of fabricating a replacement session.
+	Restore bool `json:"restore,omitempty"`
 	Version string `json:"version,omitempty"`
 }
 
@@ -319,6 +322,7 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	}
 	var info acp.SessionInfo
 	loaded := false
+	loadWarning := ""
 	if p.Resume != "" && init.AgentCapabilities.CanLoadSession() {
 		// Reopening replays the transcript as session/update chunks; the user's
 		// own messages arrive as user_message_chunk only during this replay.
@@ -357,19 +361,31 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			// replaced). The tab keeps its local transcript; a new provider
 			// session beats failing the whole tab over a stale id.
 		default:
-			message := "cannot reopen the session: " + err.Error()
+			// A load refusal (a cwd the provider no longer accepts, a model it
+			// no longer has, a torn store) must not kill the tab: fall through
+			// to a new provider session and report it once, non-fatally.
+			loadWarning = "cannot reopen the session: " + err.Error()
 			if stderr := client.Stderr(); stderr != "" {
-				message += ": " + stderr
+				loadWarning += ": " + stderr
 			}
-			client.Close()
-			s.fail(sess, message)
-			return
+			loadWarning += "; started a new session"
 		}
 		sess.mu.Lock()
 		sess.replaying = false
 		sess.mu.Unlock()
 	}
 	if !loaded {
+		if p.Restore {
+			// Restoring last run's tabs must not litter the provider with fresh
+			// empty sessions when the stored id cannot be reopened.
+			message := loadWarning
+			if message == "" {
+				message = "the provider no longer knows session " + p.Resume
+			}
+			client.Close()
+			s.fail(sess, message)
+			return
+		}
 		info, err = client.NewSession(initCtx, p.Cwd, nil)
 		if err != nil {
 			message := "the agent did not open a session: " + err.Error()
@@ -390,6 +406,11 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	sess.status = StatusReady
 	sess.mu.Unlock()
 	s.emitStatus(sess, "")
+	if loadWarning != "" {
+		// The tab lives on a new provider session; say why the history is gone
+		// without failing the page. The next prompt clears the line.
+		s.emitStatus(sess, loadWarning)
+	}
 	s.emitMeta(sess)
 
 	if p.Prompt != "" {

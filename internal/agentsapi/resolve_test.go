@@ -45,29 +45,3 @@ func TestResolveTerminalUsesServerDirectory(t *testing.T) {
 	}
 }
 
-func TestResolveACPStripsRemoteSSH(t *testing.T) {
-	agent, err := launch.Builtin(launch.Claude)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := launch.Request{
-		Agent:    agent,
-		Settings: launch.Settings{RemoteHost: "cc", RemoteCwd: "/srv/app"},
-	}
-	raw, err := json.Marshal(ResolveParams{Request: req, ACP: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	out, err := (&Service{}).Resolve(context.Background(), raw)
-	if err != nil {
-		t.Fatalf("resolve: %v", err)
-	}
-	argv, ok := out.(map[string]any)["argv"].([]string)
-	if !ok || len(argv) == 0 {
-		t.Fatalf("resolve returned %T, want argv", out)
-	}
-	if argv[0] == "ssh" {
-		t.Errorf("argv = %q, want no ssh wrapper", argv)
-	}
-}

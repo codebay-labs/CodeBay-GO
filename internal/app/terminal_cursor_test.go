@@ -93,44 +93,6 @@ func cursorPixels(img *image.RGBA, cursor ui.Color) int {
 	return n
 }
 
-// TestApplyTerminalCursor checks the settings page's live cursor: the choice
-// is handed to a terminal already open, whose cursor changes shape at once.
-func TestApplyTerminalCursor(t *testing.T) {
-	if err := terminal.Load(); err != nil {
-		t.Skipf("terminal library: %v", err)
-	}
-	conn := newTestConn()
-	defer conn.Close()
-	theme := terminal.LightTheme()
-	term, err := terminal.New(terminal.Options{
-		Conn: conn, Theme: theme, Cursor: terminal.CursorBlock, NoBlink: true,
-		Font: terminal.Font{Size: 20},
-	})
-	if err != nil {
-		t.Skipf("terminal: %v", err)
-	}
-	defer term.Close()
-	term.Feed([]byte("hi"))
-
-	state := New()
-	state.settingsValues = map[string]any{"terminal": map[string]any{"cursorStyle": "bar"}}
-	state.runs.tabs = append(state.runs.tabs, &Tab{ID: "tab-1", Surface: "main", term: term})
-	state.applyTerminalCursor()
-
-	tt := ui.NewTester(func(c *ui.Context) {
-		terminal.View(c, term).Fill()
-	}, 400, 160)
-	tt.ClickAt(200, 80)
-	tt.Frame()
-	img := tt.Image()
-
-	// A block fills a whole cell, which is dozens of pixels at this size; the
-	// bar the settings asked for is a sliver of one.
-	if n := cursorPixels(img, theme.Cursor); n > 80 {
-		t.Errorf("the cursor painted %d pixels; want a thin bar, not a filled block", n)
-	}
-}
-
 // TestSessionTakesTheKeyboard checks that the focus follows the session, as the
 // Swift client's terminal does: the terminal the window shows has the keyboard
 // without a click, so a keystroke reaches the program and the cursor blinks.
@@ -156,35 +118,6 @@ func TestSessionTakesTheKeyboard(t *testing.T) {
 	tt.TypeKey(0, ui.KeyA, "a")
 	if sent := conn.written(2 * time.Second); sent != "a" {
 		t.Errorf("typing went to the program as %q; want a, from a terminal that took the keyboard by itself", sent)
-	}
-}
-
-// TestFloatingCardTakesTheKeyboard checks the Agent card focuses its session
-// too: the card is a second place to work, and a terminal there that needs a
-// click first is the one thing it must not be (the Swift panel focuses its
-// terminal when the session is live).
-func TestFloatingCardTakesTheKeyboard(t *testing.T) {
-	if err := terminal.Load(); err != nil {
-		t.Skipf("terminal library: %v", err)
-	}
-	conn := newTestConn()
-	defer conn.Close()
-	term, err := terminal.New(terminal.Options{Conn: conn, Cursor: terminal.CursorBar})
-	if err != nil {
-		t.Skipf("terminal: %v", err)
-	}
-	defer term.Close()
-
-	state := New()
-	state.settingsValues = map[string]any{"terminal": map[string]any{"cursorStyle": "blinkBar"}}
-	tab := &Tab{ID: "tab-1", Surface: "floating", AgentKind: "pi", term: term}
-	state.runs.tabs = append(state.runs.tabs, tab)
-	width, height := FloatingSizeForRender()
-	tt := ui.NewTester(state.FloatingForRender("expanded", []*Tab{tab}), width, height)
-	tt.Frame()
-	tt.TypeKey(0, ui.KeyA, "a")
-	if sent := conn.written(2 * time.Second); sent != "a" {
-		t.Errorf("typing in the card went to the program as %q; want a, from a transcript that took the keyboard by itself", sent)
 	}
 }
 

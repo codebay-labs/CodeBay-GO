@@ -146,8 +146,6 @@ func agentSettingsFrom(values map[string]any, kind string) launch.Settings {
 	out := launch.Settings{
 		ExecutablePath: settingsString(entry, "executablePath"),
 		SessionsRoot:   settingsString(entry, "sessionsDirectoryOverride"),
-		RemoteHost:     settingsString(entry, "remoteHost"),
-		RemoteCwd:      settingsString(entry, "remoteCwd"),
 	}
 	raw, _ := entry["extraArguments"].([]any)
 	for _, item := range raw {

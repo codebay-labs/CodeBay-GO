@@ -5,7 +5,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
+	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
@@ -31,7 +33,7 @@ func (a *App) homeShowsInk() bool {
 // something to say. An empty draft keeps it, so the page opens with the wash and
 // the first keystroke starts the fade.
 func (a *App) homeInkTarget() float32 {
-	if strings.TrimSpace(a.draft) != "" || len(a.draftAttachments) > 0 {
+	if strings.TrimSpace(*a.homeDraft()) != "" || len(a.draftAttachments) > 0 {
 		return 1
 	}
 	return 0
@@ -165,15 +167,31 @@ func (a *App) homeComposer(c *ui.Context, tk homeTokens) {
 	card.Children(func() {
 		a.workspacePicker(c)
 		a.draftAttachmentsRow(c)
-		input := ui.TextAreaBase(c, &a.draft).Lines(homeInputMinLines, homeInputMaxLines).
+		// With a pre-started session the cover edits its draft and borrows its
+		// slash and file menus, so the empty page behaves like the conversation.
+		tab := a.coverTab()
+		draft := &a.draft
+		if tab != nil {
+			draft = &tab.agentDraft
+		}
+		input := ui.TextAreaBase(c, draft).Lines(homeInputMinLines, homeInputMaxLines).
 			FontSize(homeInputFont).LineHeight(homeInputLineHeight).FillWidth().
 			Placeholder(t("描述任务，/ 调用命令，@ 引用文件", "Describe a task, / for commands, @ for files")).
 			PlaceholderColor(tk.Placeholder)
 		input.OnPaste(func(text string) bool { return a.pasteClipboardAttachments(c, text) })
+		if tab != nil {
+			input.OnTextKey(func(k ui.TextKey) bool { return a.agentMenuKey(tab, k) })
+			a.agentSlashMenu(c, tab, input)
+			a.agentMentionMenu(c, tab, input)
+			tab.agentMenuReveal = false
+		}
 		ui.Row(c).FillWidth().Gap(homeChipGap).AlignItems(ui.Center).Children(func() {
 			a.homeAttachButton(c, tk)
 			a.composerAgentButton(c)
 			a.homeRewriteButton(c, tk)
+			if tab != nil && tab.agentStatus != acpservice.StatusReady && tab.agentStatus != acpservice.StatusClosed {
+				a.agentStatusChip(c, tab)
+			}
 			note := a.status
 			if a.rewriteNote != "" {
 				note = a.rewriteNote
@@ -189,6 +207,9 @@ func (a *App) homeComposer(c *ui.Context, tk homeTokens) {
 	})
 	if c.Shortcut(ui.Cmd, ui.KeyV) {
 		a.pasteClipboardAttachments(c, "")
+	}
+	if tab := a.coverTab(); tab != nil && c.Shortcut(ui.Cmd, ui.KeyEnter) {
+		a.sendCover(tab)
 	}
 }
 
@@ -228,7 +249,7 @@ func (a *App) homeRewriteButton(c *ui.Context, tk homeTokens) {
 
 // homeSendButton starts the session. It is quiet until the draft says something.
 func (a *App) homeSendButton(c *ui.Context, tk homeTokens) {
-	empty := strings.TrimSpace(a.draft) == "" && len(a.draftAttachments) == 0
+	empty := strings.TrimSpace(*a.homeDraft()) == "" && len(a.draftAttachments) == 0
 	fill, glyph := tk.SendFill, tk.SendGlyph
 	if empty {
 		fill, glyph = tk.SendIdleFill, tk.SendIdleGlyph
@@ -241,7 +262,11 @@ func (a *App) homeSendButton(c *ui.Context, tk homeTokens) {
 		}
 	})
 	if !empty && send.Clicked() {
-		a.startDraft()
+		if tab := a.coverTab(); tab != nil {
+			a.sendCover(tab)
+		} else {
+			a.startDraft()
+		}
 	}
 }
 
@@ -277,8 +302,9 @@ func (a *App) homeRecent(c *ui.Context, project projects.Project, tk homeTokens)
 	})
 }
 
-// homeRecentRow is one line of "继续上次": a dot, the title, and how long ago
-// the session ran.
+// homeRecentRow is one line of "继续上次": the agent's mark, the title, and how
+// long ago the session ran. Only a double click opens it: a stray single click
+// must not resume a conversation.
 func (a *App) homeRecentRow(c *ui.Context, project projects.Project, session agentsession.AgentSession, tk homeTokens) {
 	title := homeSessionTitle(session)
 	if title == "" {
@@ -290,13 +316,124 @@ func (a *App) homeRecentRow(c *ui.Context, project projects.Project, session age
 		row.Background(tk.Hover)
 	}
 	row.Children(func() {
-		ui.Box(c).Width(homeRecentDot).Height(homeRecentDot).
-			Radius(homeRecentDot / 2).Background(tk.SessionDot)
+		AgentMark(c, string(session.Agent), homeAgentMarkSize, agentColor(a.palette, session.Agent))
 		ui.Text(c, title).FontSize(homeRecentTitle).TextColor(tk.Text).
 			Grow(1).MaxLines(1).Ellipsis("…")
 		ui.Text(c, relative(session.LastActiveAt)).FontSize(homeRecentTime).TextColor(tk.Muted)
 	})
-	if row.Clicked() {
+	if row.DoubleClicked() {
 		a.openSession(project, session)
 	}
+}
+
+// coverTab is the blank page's tab while it carries a pre-started ACP
+// session nothing was sent into yet. Resumed and failed tabs draw their own
+// view instead, so a refusal never hides behind the cover.
+func (a *App) coverTab() *Tab {
+	tab := a.runs.Get(a.activeTab)
+	if tab == nil || !tab.cover || len(tab.agentEntries) > 0 {
+		return nil
+	}
+	if tab.agentStatus == acpservice.StatusFailed || tab.agentStatus == acpservice.StatusClosed {
+		return nil
+	}
+	return tab
+}
+
+// homeDraft is the text the cover's field edits: the live session's draft when
+// one is pre-started, the launch draft otherwise.
+func (a *App) homeDraft() *string {
+	if tab := a.coverTab(); tab != nil {
+		return &tab.agentDraft
+	}
+	return &a.draft
+}
+
+// ensureCoverSession pre-starts the ACP session the cover composes into, so
+// slash commands and the agent's menus work before the first message.
+func (a *App) ensureCoverSession() {
+	if a.coverTab() != nil {
+		return
+	}
+	tab := a.runs.Get(a.activeTab)
+	if tab == nil {
+		a.ensureBlankTab()
+		tab = a.runs.Get(a.activeTab)
+	}
+	if tab == nil || tab.IsWeb() || tab.Term() != nil || tab.IsAgent() {
+		return // a conversation or a terminal draws itself, not the cover
+	}
+	project, ok := a.project(a.activeProject)
+	if !ok {
+		return
+	}
+	kind := a.draftAgentKind()
+	if kind == "" || !a.acpEnabledFor(project, kind) {
+		return
+	}
+	// ponytail: remote covers skip pre-init (menus arrive with the launch);
+	// wire startACPSessionOn through the tunnel bootstrap if that ever matters.
+	if project.Remote != "" || a.agentRPC == nil {
+		return // no daemon yet (headless render): nothing to pre-start
+	}
+	key := project.ID + "|" + kind + "|" + a.draftWorkspace
+	if a.coverStartKey == key {
+		return // a refused start must not retry on every frame
+	}
+	a.coverStartKey = key
+	dir := a.draftWorkspace
+	if dir == "" {
+		dir = project.Path
+	}
+	a.startACPSessionOn(tab, project, launch.Kind(kind), dir, "", "", false)
+}
+
+// syncCoverSession restarts the pre-started session when the cover's agent or
+// workspace changes: slash commands and cwd belong to the running agent.
+func (a *App) syncCoverSession() {
+	tab := a.coverTab()
+	if tab == nil {
+		return
+	}
+	project, ok := a.project(tab.ProjectID)
+	if !ok {
+		return
+	}
+	dir := a.draftWorkspace
+	if dir == "" {
+		dir = project.Path
+	}
+	kind := a.draftAgentKind()
+	if kind == "" || (kind == tab.AgentKind && dir == tab.WorkspacePath) {
+		return
+	}
+	a.coverStartKey = ""
+	a.agentClose(tab)
+	a.runs.RevertBlank(tab)
+	a.startACPSessionOn(tab, project, launch.Kind(kind), dir, "", "", false)
+}
+
+// sendCover hands the cover's draft to its pre-started session; the first
+// timeline entry turns the cover into the conversation view.
+func (a *App) sendCover(tab *Tab) {
+	if tab.agentStatus == acpservice.StatusStarting {
+		a.status = t("Agent 正在启动，稍候再发送。", "The agent is still starting; send in a moment.")
+		return
+	}
+	if a.draftNewWorktree {
+		// The worktree only exists once a launch creates it: hand the draft
+		// back to the launch path, which makes it and starts there.
+		a.draft = tab.agentDraft
+		tab.agentDraft = ""
+		a.closeTab(tab.ID)
+		a.startDraft()
+		return
+	}
+	if len(a.draftAttachments) > 0 {
+		a.agentAddFiles(tab, a.draftAttachments)
+		a.draftAttachments = nil
+	}
+	tab.cover = false // the same tab becomes the conversation from here on
+	tab.Title = fallback(tab.agentSession, "", tab.AgentName)
+	a.agentSend(tab)
 }

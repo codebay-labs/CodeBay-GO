@@ -144,7 +144,8 @@ func (a *App) folderRow(c *ui.Context, name string, dir, parent bool) bool {
 		if parent {
 			ui.Text(c, "↰").FontSize(11).TextColor(p.Faint).Width(14)
 		} else if icon := FileIcon(name, dir, false, p.Dark); icon != nil {
-			ui.Icon(c, icon).Size(14, 14)
+			// The vendored set is multicolour: Icon would flatten it to one blob.
+			ui.Image(c, icon).Size(14, 14)
 		} else {
 			ui.Box(c).Width(14)
 		}

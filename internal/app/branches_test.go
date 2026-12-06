@@ -11,8 +11,11 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/codebay-labs/codebay-go/internal/gitlog"
 	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/gitwrite"
+	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
 func TestBranchMeta(t *testing.T) {
@@ -165,10 +168,15 @@ func TestDockFacesSmoke(t *testing.T) {
 
 	tt := ui.NewTester(state.View, 1280, 820)
 	tt.Frame()
-	for _, want := range []string{"工作树", "main", "feat/wt", "新建工作树"} {
+	for _, want := range []string{"工作树", "main", "feat/wt"} {
 		if !tt.HasText(want) {
 			t.Fatalf("worktree face lacks %q; texts = %v", want, tt.Texts())
 		}
+	}
+	// The header plus is the only new-worktree control now; its label is
+	// accessible rather than drawn.
+	if _, ok := tt.Find("新建工作树"); !ok {
+		t.Fatalf("header plus lost its label; texts = %v", tt.Texts())
 	}
 
 	// The face picker is a menu; the test picks the face directly and checks
@@ -280,5 +288,237 @@ func dockRenderPNG(t *testing.T, path string, state *App) {
 	defer file.Close()
 	if err := png.Encode(file, ui.Render(state.View, 1280, 820, 2)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestCodeDockStacksReferencesAndGroupedGit checks Code mode's dock: no helper
+// captions or find-references button, references above, and the working tree
+// below as one collapsed group per repository that expands to clickable files.
+func TestCodeDockStacksReferencesAndGroupedGit(t *testing.T) {
+	root, project := dockTestRepo(t)
+	state := dockTestApp(t, project, root)
+	state.activeMode = workspace.Code
+	second := projects.Project{ID: "second", Name: "second", Path: root + "-second"}
+	state.workbench = &workbench{loaded: true, repos: []*wbRepo{
+		{project: project, root: root, branch: "main", loaded: true,
+			changes: []gitread.FileChange{{Path: "a.go", Area: gitread.Unstaged, Kind: gitread.Modified}}},
+		{project: second, root: second.Path, branch: "dev", loaded: true,
+			changes: []gitread.FileChange{{Path: "b.go", Area: gitread.Staged, Kind: gitread.Modified}}},
+	}}
+	tt := ui.NewTester(state.View, 1280, 820)
+	tt.Frame()
+	for _, absent := range []string{"辅助面板", "辅助信息 · 不替代主导航", "查找引用"} {
+		if tt.HasText(absent) {
+			t.Fatalf("code dock shows %q; texts = %v", absent, tt.Texts())
+		}
+	}
+	for _, want := range []string{"引用", filepath.Base(root), "second"} {
+		if !tt.HasText(want) {
+			t.Fatalf("code dock lacks %q; texts = %v", want, tt.Texts())
+		}
+	}
+	if tt.HasText("a.go") {
+		t.Fatal("groups must start collapsed")
+	}
+	head, ok := tt.Find(filepath.Base(root))
+	if !ok {
+		t.Fatalf("no group header; texts = %v", tt.Texts())
+	}
+	tt.ClickAt(head.X+head.W/2, head.Y+head.H/2)
+	tt.Frame()
+	row, ok := tt.Find("a.go")
+	if !ok {
+		t.Fatalf("expanding the group hid its file; texts = %v", tt.Texts())
+	}
+	tt.ClickAt(row.X+row.W/2, row.Y+row.H/2)
+	dockWait(t, "the middle diff tab", func() bool {
+		return state.diffActive != nil && state.diffActive.change.Path == "a.go"
+	})
+}
+
+// TestDockFollowsFrontTab checks the dock serves the tab in front -- session,
+// patch, file -- rather than the activity bar's mode, and that a history row
+// opens the commit's own patch for the file.
+func TestDockFollowsFrontTab(t *testing.T) {
+	root, project := dockTestRepo(t)
+	state := dockTestApp(t, project, root)
+	state.activeMode = workspace.Git // the bar says Git; the dock must not care
+	tt := ui.NewTester(state.View, 1280, 820)
+	tt.Frame()
+
+	tab := state.runs.OpenAgent(project.ID, root, "openCode", "OpenCode", "OpenCode")
+	state.setActiveRun(tab.ID)
+	tt.Frame()
+	if !tt.HasText("本轮会话还没有改动。") {
+		t.Fatalf("agent tab in front did not get the session dock: %v", tt.Texts())
+	}
+	if tt.HasText("提交辅助") {
+		t.Fatalf("the commit assist face is still drawn: %v", tt.Texts())
+	}
+
+	state.openDiff(project, gitread.FileChange{Path: "README.md", Kind: gitread.Modified, Area: gitread.Unstaged})
+	dockWait(t, "the file history", func() bool {
+		tt.Frame()
+		return tt.HasText("init")
+	})
+	if !tt.HasText("文件历史") {
+		t.Fatalf("diff tab in front did not get the history dock: %v", tt.Texts())
+	}
+	row, ok := tt.Find("init")
+	if !ok {
+		t.Fatalf("no history row; texts = %v", tt.Texts())
+	}
+	tt.ClickAt(row.X+row.W/2, row.Y+row.H/2)
+	dockWait(t, "the commit patch", func() bool {
+		return state.diffActive != nil && state.diffActive.commit != ""
+	})
+	// The history search filters on subject and body alike.
+	box, ok := tt.Find("搜索提交")
+	if !ok {
+		t.Fatalf("no history search field; texts = %v", tt.Texts())
+	}
+	tt.ClickAt(box.X+box.W/2, box.Y+box.H/2)
+	tt.Type("zzz-no-such-commit")
+	tt.Frame()
+	if !tt.HasText("没有匹配的提交。") || tt.HasText("init") {
+		t.Fatalf("search did not filter the history: %v", tt.Texts())
+	}
+	state.dockSt().histQuery = ""
+	tt.Frame()
+	if !tt.HasText("init") {
+		t.Fatalf("clearing the search did not restore the history: %v", tt.Texts())
+	}
+
+	state.openPreview(project.ID, "README.md")
+	tt.Frame()
+	if !tt.HasText("引用") || tt.HasText("文件历史") {
+		t.Fatalf("reader tab in front did not get the code dock: %v", tt.Texts())
+	}
+	// The pane title and the close button share one row.
+	head, ok := tt.Find("引用")
+	shut, ok2 := tt.Find("收起右栏")
+	if !ok || !ok2 {
+		t.Fatalf("missing header or close; texts = %v", tt.Texts())
+	}
+	if d := (head.Y + head.H/2) - (shut.Y + shut.H/2); d > 2 || d < -2 {
+		t.Fatalf("title and close sit on different rows: %v vs %v", head.Y, shut.Y)
+	}
+}
+
+// TestCommitAndBranchTabs checks commits and branches open as middle tabs with
+// their own dock: a commit shows its branch relation, a branch its commit log,
+// and closing falls back like the other tab kinds.
+func TestCommitAndBranchTabs(t *testing.T) {
+	root, project := dockTestRepo(t)
+	state := dockTestApp(t, project, root)
+	state.activeMode = workspace.Git
+	state.openWorkbenchTab() // the rail's Git button opens the tab
+	tt := ui.NewTester(state.View, 1280, 820)
+	tt.Frame()
+
+	log, err := state.gitLog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := log.Log(context.Background(), root, gitlog.Options{Limit: 1})
+	if err != nil || len(page.Commits) == 0 {
+		t.Fatalf("no seed commit: %v", err)
+	}
+	hash := page.Commits[0].Hash
+
+	state.openCommitTab(project, hash)
+	dockWait(t, "the commit tab's branch relation", func() bool {
+		tt.Frame()
+		return tt.HasText("分支关系") && tt.HasText("包含此提交的分支")
+	})
+	if state.frontKind() != "commit" {
+		t.Fatalf("front = %q, want commit", state.frontKind())
+	}
+
+	state.openBranchTab(project, gitread.Branch{Name: "main"})
+	dockWait(t, "the branch tab's log", func() bool {
+		tt.Frame()
+		return tt.HasText("提交记录") && tt.HasText("init")
+	})
+	if state.frontKind() != "branch" {
+		t.Fatalf("front = %q, want branch", state.frontKind())
+	}
+	row, ok := tt.Find("init")
+	if !ok {
+		t.Fatalf("no commit row; texts = %v", tt.Texts())
+	}
+	tt.ClickAt(row.X+row.W/2, row.Y+row.H/2)
+	dockWait(t, "the commit tab from a log row", func() bool {
+		return state.frontKind() == "commit"
+	})
+
+	state.closeFrontTab() // ⌘W closes the commit tab, not the session behind it
+	tt.Frame()
+	if state.frontKind() != "branch" || !tt.HasText("提交记录") {
+		t.Fatalf("closing the commit tab did not fall back to the branch: %q", state.frontKind())
+	}
+	state.closeFrontTab()
+	tt.Frame()
+	if state.frontKind() != "workbench" {
+		t.Fatalf("closing every git tab did not fall back to the workbench: %q", state.frontKind())
+	}
+	state.closeFrontTab() // ⌘W closes the workbench tab like any other
+	tt.Frame()
+	if state.frontKind() != "" || !tt.HasText("打开 Git 工作台") {
+		t.Fatalf("⌘W on the workbench left front = %q without the empty page", state.frontKind())
+	}
+	state.openWorkbenchTab()
+	tt.Frame()
+	if state.frontKind() != "workbench" {
+		t.Fatalf("reopening the workbench left front = %q", state.frontKind())
+	}
+}
+
+// TestWorkbenchIsATab checks the Git workbench wears a tab like any other: the
+// chip brings it back, its cross closes it, and the empty page reopens it.
+func TestWorkbenchIsATab(t *testing.T) {
+	root, project := dockTestRepo(t)
+	state := dockTestApp(t, project, root)
+	state.activeMode = workspace.Git
+	state.openWorkbenchTab()
+	tt := ui.NewTester(state.View, 1280, 820)
+	tt.Frame()
+	if state.frontKind() != "workbench" {
+		t.Fatalf("Git mode without tabs: front = %q, want workbench", state.frontKind())
+	}
+	chip, ok := tt.Find("工作台标签页")
+	if !ok {
+		t.Fatalf("no workbench chip; texts = %v", tt.Texts())
+	}
+
+	log, err := state.gitLog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := log.Log(context.Background(), root, gitlog.Options{Limit: 1})
+	if err != nil || len(page.Commits) == 0 {
+		t.Fatalf("no seed commit: %v", err)
+	}
+	state.openCommitTab(project, page.Commits[0].Hash)
+	tt.Frame()
+	if state.frontKind() != "commit" {
+		t.Fatalf("front = %q, want commit", state.frontKind())
+	}
+	tt.ClickAt(chip.X+chip.W/2, chip.Y+chip.H/2)
+	tt.Frame()
+	if state.frontKind() != "workbench" {
+		t.Fatalf("clicking the workbench chip left front = %q", state.frontKind())
+	}
+	state.closeCommitTab(state.commitActive) // nothing left to fall back to
+	tt.Frame()
+	tt.Click("关闭工作台")
+	tt.Frame()
+	if state.frontKind() != "" || !tt.HasText("Git 工作台已关闭") {
+		t.Fatalf("the cross left front = %q without the empty page", state.frontKind())
+	}
+	tt.Click("打开 Git 工作台")
+	tt.Frame()
+	if state.frontKind() != "workbench" {
+		t.Fatalf("the empty page button left front = %q", state.frontKind())
 	}
 }

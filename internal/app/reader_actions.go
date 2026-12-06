@@ -265,7 +265,7 @@ func (a *App) usagesDialog(c *ui.Context) {
 				row := ui.Row(c).FillWidth().Height(26).Padding(0, 6).Gap(8).AlignItems(ui.Center)
 				row.Children(func() {
 					if icon := FileIcon(u.Path, false, false, p.Dark); icon != nil {
-						ui.Icon(c, icon).Size(14, 14)
+						ui.Image(c, icon).Size(14, 14)
 					}
 					ui.Text(c, u.File).Width(126).FontSize(12.5).TextColor(p.Ink).
 						MaxLines(1).Ellipsis("…")

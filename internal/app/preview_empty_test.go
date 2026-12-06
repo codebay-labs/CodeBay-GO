@@ -17,6 +17,9 @@ func TestNewFileOpensInTheEditor(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	state := dockTestApp(tst, project, root)
+	// The dock's Git pane reads the workbench in Code mode; a settled empty one
+	// keeps its own loading label out of this test's window-wide check.
+	state.workbench = &workbench{loaded: true}
 	// No language server: this test is about the file's text, not its server.
 	state.settingsValues = map[string]any{"editor": map[string]any{"lsp": false}}
 	state.panels[project.ID].files = []string{"README.md", "test.go"}

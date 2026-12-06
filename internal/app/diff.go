@@ -89,6 +89,13 @@ func (a *App) closeDiffTab(t *diffTab) {
 	}
 }
 
+// OpenDiffForRender opens a working change's patch, for the headless renderer.
+func (a *App) OpenDiffForRender(path string) {
+	if p, ok := a.project(a.activeProject); ok {
+		a.openDiff(p, gitread.FileChange{Path: path, Kind: gitread.Modified, Area: gitread.Unstaged})
+	}
+}
+
 // openDiff loads one change's patch into the reader column.
 func (a *App) openDiff(project projects.Project, change gitread.FileChange) {
 	tab := a.diffTabFor(project, change, "")

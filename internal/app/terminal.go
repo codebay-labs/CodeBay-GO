@@ -44,7 +44,7 @@ func (a *App) terminalView(c *ui.Context) {
 			a.terminalFooter(c, tab)
 			return
 		}
-		if tab != nil && tab.IsAgent() {
+		if tab != nil && tab.IsAgent() && a.coverTab() == nil {
 			// An ACP conversation draws its own timeline and composer; the
 			// strip above stays the app's, as it is for embedded sessions.
 			a.agentTabView(c, tab)
@@ -53,6 +53,9 @@ func (a *App) terminalView(c *ui.Context) {
 		}
 		if tab == nil || tab.Term() == nil {
 			a.focusedTerm = nil
+			// The cover composes into a pre-started ACP session, so slash
+			// commands and the agent's menus work before the first message.
+			a.ensureCoverSession()
 			a.homeEmpty(c)
 			a.terminalFooter(c, nil)
 			return
@@ -165,6 +168,10 @@ func (a *App) terminalFooter(c *ui.Context, tab *Tab) {
 		ui.Spacer(c)
 		if branch != "" {
 			ui.Text(c, branch).FontSize(homeFooterFont).TextColor(p.Muted)
+		}
+		if frac, step, on := a.remoteProgressFor(project.Remote); on {
+			ui.Text(c, step).FontSize(homeFooterFont).TextColor(p.Muted)
+			ui.Progress(c, frac).Width(96).Height(4)
 		}
 	})
 }
@@ -290,9 +297,12 @@ func (a *App) setActiveRun(id string) {
 func (a *App) closeTab(id string) {
 	delete(ignoredFailures, id)
 	if tab := a.runs.Get(id); tab != nil && tab.IsAgent() {
+		a.rememberClosedResume(tab.agentSession)
 		a.agentClose(tab)
 	}
 	a.runs.Close(id)
+	// A close must survive any quit, even one the tick never sees.
+	a.persistTabsIfChanged()
 	tabs := a.runs.List()
 	if a.activeTab == id {
 		a.setActiveRun("")
@@ -392,9 +402,6 @@ func (a *App) closeConfirm(c *ui.Context) {
 func (a *App) composerAgentButton(c *ui.Context) {
 	tk := homeTokensFor(c.Theme().Dark)
 	label := a.draftAgentName()
-	if len(a.draftAgents) > 1 {
-		label = fmt.Sprintf(t("%d 个 Agent", "%d agents"), len(a.draftAgents))
-	}
 	button := ui.ButtonBase(c).Height(homeChipHeight).Padding(0, homeChipPadCompact).Gap(homeChipGap).
 		Radius(homeChipRadius).Shrink(0).Label(label)
 	if button.Hovered() {
@@ -416,6 +423,7 @@ func (a *App) composerAgentButton(c *ui.Context) {
 		a.agentPickerList(c, func(kind string) {
 			a.toggleAgent(kind)
 			a.agentPickerOpen = false
+			a.syncCoverSession()
 		})
 	})
 }
@@ -484,23 +492,10 @@ func (a *App) composerAgents() []string {
 	return []string{a.draftAgentKind()}
 }
 
-// toggleAgent adds or removes one agent from the selection and keeps the last
-// one: a launch needs an agent.
+// toggleAgent selects the one agent the composer starts: a launch is a single
+// session, so picking replaces the choice rather than accumulating it.
 func (a *App) toggleAgent(kind string) {
-	selected := a.composerAgents()
-	next := make([]string, 0, len(selected)+1)
-	for _, k := range selected {
-		if k != kind {
-			next = append(next, k)
-		}
-	}
-	if !slices.Contains(selected, kind) {
-		next = append(next, kind)
-	}
-	if len(next) == 0 {
-		return
-	}
-	a.draftAgents = next
+	a.draftAgents = []string{kind}
 }
 
 // draftAgentKind is the composer's first agent: the stored default when it is
@@ -575,6 +570,7 @@ func (a *App) workspacePicker(c *ui.Context) {
 			if m.Item(t("主工作区", "Main workspace")).Checked(a.draftWorkspace == "").Chosen() {
 				a.draftWorkspace = ""
 				a.draftNewWorktree = false
+				a.syncCoverSession()
 			}
 			for _, wt := range data.worktrees {
 				if wt.Path == "" || wt.Path == project.Path {
@@ -587,6 +583,7 @@ func (a *App) workspacePicker(c *ui.Context) {
 				if m.Item(name).Checked(a.draftWorkspace == wt.Path).Chosen() {
 					a.draftWorkspace = wt.Path
 					a.draftNewWorktree = false
+					a.syncCoverSession()
 				}
 			}
 		})
@@ -596,7 +593,8 @@ func (a *App) workspacePicker(c *ui.Context) {
 
 // rewriteDraft asks the configured model to turn the draft into a prompt.
 func (a *App) rewriteDraft() {
-	if strings.TrimSpace(a.draft) == "" {
+	draft := a.homeDraft()
+	if strings.TrimSpace(*draft) == "" {
 		a.rewriteNote = t("先写点要改写的话", "Write something to rewrite first.")
 		return
 	}
@@ -607,12 +605,12 @@ func (a *App) rewriteDraft() {
 	}
 	a.rewriteBusy = true
 	a.rewriteNote = t("正在改写…", "Rewriting…")
-	draft := a.draft
+	text := *draft
 	go func() {
 		result, err := a.aiComplete(map[string]any{
 			"mode":      "rewrite",
 			"directory": directory,
-			"draft":     draft,
+			"draft":     text,
 			"settings":  a.aiSettings(),
 		}, 120*time.Second)
 		if err != nil {
@@ -621,7 +619,7 @@ func (a *App) rewriteDraft() {
 		}
 		a.post(func() {
 			a.rewriteBusy = false
-			a.draft = strings.TrimSpace(result.Text)
+			*draft = strings.TrimSpace(result.Text)
 			if result.Truncated {
 				a.rewriteNote = t("已改写（原稿过长，已截断）", "Rewritten (the draft was truncated)")
 			} else {

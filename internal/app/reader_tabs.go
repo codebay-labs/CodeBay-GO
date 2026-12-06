@@ -261,14 +261,10 @@ func (a *App) closeReaderTab(tab *readerTab) {
 	a.readerFocus = true
 }
 
-// closeFrontTab closes the tab in front: the floating panel while it has the
-// keyboard, the file while one is open, the patch while a patch is, and
-// otherwise the session. ⌘W lands here so one chord closes what is showing.
+// closeFrontTab closes the tab in front: the file while one is open, the patch,
+// commit, branch or workbench while one is, and otherwise the session. ⌘W lands
+// here so one chord closes what is showing.
 func (a *App) closeFrontTab() {
-	if a.floatingFocused() {
-		a.hideFloating()
-		return
-	}
 	switch a.frontKind() {
 	case "reader":
 		if tab := a.readerActive; tab != nil {
@@ -280,6 +276,19 @@ func (a *App) closeFrontTab() {
 			a.closeDiffTab(a.diffActive)
 			return
 		}
+	case "commit":
+		if a.commitActive != nil {
+			a.closeCommitTab(a.commitActive)
+			return
+		}
+	case "branch":
+		if a.branchActive != nil {
+			a.closeBranchTab(a.branchActive)
+			return
+		}
+	case "workbench":
+		a.closeWorkbenchTab()
+		return
 	}
 	a.closeTab(a.activeTab)
 }

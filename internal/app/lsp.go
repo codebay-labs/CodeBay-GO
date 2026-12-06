@@ -416,7 +416,6 @@ func (a *App) bindLSP(state *editor.State, tab *readerTab) {
 		state.OnCompletion = nil
 		state.OnHover = nil
 		state.OnDefinition = nil
-		state.OnSignature = nil
 		state.OnGutterClick = nil
 		return
 	}
@@ -436,7 +435,6 @@ func (a *App) bindLSP(state *editor.State, tab *readerTab) {
 	if !a.editorLSP() {
 		state.OnCompletion = nil
 		state.OnDefinition = nil
-		state.OnSignature = nil
 		return
 	}
 	state.OnDefinition = func(offset int) {
@@ -445,14 +443,10 @@ func (a *App) bindLSP(state *editor.State, tab *readerTab) {
 	}
 	if tab.external {
 		state.OnCompletion = nil
-		state.OnSignature = nil
 		return
 	}
 	state.OnCompletion = func(request editor.CompletionRequest) {
 		a.readerCompletion(tab, state, request)
-	}
-	state.OnSignature = func(request editor.SignatureRequest) {
-		a.readerSignature(tab, state, request)
 	}
 }
 
@@ -599,10 +593,6 @@ func (a *App) readerCompletion(tab *readerTab, state *editor.State, request edit
 				Insert:        lsp.CompletionText(item),
 				Documentation: lsp.CompletionDocumentation(item),
 				FilterText:    item.FilterText,
-				// A package the file does not import yet comes with the
-				// import to write, as gopls offers fmt's functions in a file
-				// without its import.
-				Additional: completionEdits(text, item.AdditionalTextEdits),
 			})
 			if len(completions) >= 2000 {
 				break
@@ -612,25 +602,11 @@ func (a *App) readerCompletion(tab *readerTab, state *editor.State, request edit
 			if tab.state != state || state.Buffer.Version() != version {
 				return
 			}
+			// The list is the more explicit offer: an inline prediction yields to it.
+			a.dropCompletion(tab, state)
 			state.ShowCompletions(start, completions)
 		})
 	}()
-}
-
-// completionEdits turns the edits a completion makes besides inserting its
-// word, as the import it needs, into offsets in the text the list was asked
-// for: the same text the server answered about.
-func completionEdits(text string, edits []lsp.TextEdit) []editor.Edit {
-	out := make([]editor.Edit, 0, len(edits))
-	for _, edit := range edits {
-		start := clampOffset(lsp.OffsetAt(text, edit.Range.Start), len(text))
-		end := clampOffset(lsp.OffsetAt(text, edit.Range.End), len(text))
-		if end < start {
-			end = start
-		}
-		out = append(out, editor.Edit{Start: start, End: end, Text: edit.NewText})
-	}
-	return out
 }
 
 // clampOffset keeps an offset the server sent inside the text, as a document
@@ -826,54 +802,6 @@ func (a *App) readerDefinition(tab *readerTab, state *editor.State, offset int) 
 	}()
 }
 
-// readerSignature asks the tab's server for the signature of the call at the
-// caret, and shows it above the call while the text is unchanged.
-func (a *App) readerSignature(tab *readerTab, state *editor.State, request editor.SignatureRequest) {
-	if tab == nil || state == nil || tab.external || !a.editorLSP() {
-		return
-	}
-	if tab.lspWorkspace == nil || !tab.lspOpen {
-		a.ensureReaderLSP(tab)
-		return
-	}
-	text := state.Buffer.String()
-	if request.Offset < 0 || request.Offset > len(text) {
-		return
-	}
-	position := lsp.PositionAt(text, request.Offset)
-	client, uri := tab.lspWorkspace.client, tab.lspURI
-	version := request.Version
-	// Same race as the completion list: the keystroke asks before the frame
-	// syncs, and a server holding the older line answers for the wrong place.
-	if !tab.syncDocument(text, version) {
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		defer cancel()
-		sig, err := client.SignatureHelp(ctx, uri, position)
-		if err != nil {
-			return
-		}
-		a.post(func() {
-			if tab.state != state || state.Buffer.Version() != version {
-				return
-			}
-			if strings.TrimSpace(sig.Label) == "" {
-				state.CloseSignature()
-				return
-			}
-			lines := []string{strings.TrimSpace(sig.Label)}
-			if sig.Parameter != "" {
-				lines = append(lines, "", t("当前参数：", "Parameter: ")+sig.Parameter)
-			}
-			if doc := strings.TrimSpace(sig.Documentation); doc != "" {
-				lines = append(lines, "", truncateRunes(doc, 500))
-			}
-			state.ShowSignature(strings.Join(lines, "\n"))
-		})
-	}()
-}
 
 // formatPreview asks the active file's server to format it, and applies the
 // edits as one undoable change.

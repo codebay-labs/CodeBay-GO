@@ -86,6 +86,11 @@ func (a *App) OpenAgentForRender(projectPath string) {
 			{Content: "跑全量测试", Status: "pending"},
 		}},
 	}
+	// Keep one process block and one tool drawer open so the frame checks the
+	// single-line steps and the light drawer, not just the collapsed master.
+	*tab.processOpen(3) = true
+	tab.agentProcessCollapsed[3] = true
+	*tab.toolOpen(6) = true
 	tab.agentChanges = []acpservice.FileStat{
 		{Path: "internal/login/login.go", Kind: "modified", Area: "unstaged", Added: 12, Removed: 3},
 		{Path: "internal/login/login_test.go", Kind: "added", Area: "untracked", Added: 48, Removed: 0},

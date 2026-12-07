@@ -136,9 +136,9 @@ type Tab struct {
 	daemonID string
 	// remote is the SSH destination whose daemon owns this tab; empty = local.
 	remote string
-	// agentScroll anchors the conversation: follow while pinned to the bottom,
-	// stop and count unread once the reader scrolls up.
-	agentScroll *ui.ScrollState
+	// agentList anchors the conversation: a virtual list following the tail
+	// while the reader sits at the bottom, counting unread once they scroll up.
+	agentList *ui.ListState
 	agentUnread int
 	// spec, shell and lastTitleAt are what Restart relaunches with, and how
 	// long the title has been still, which is how a finished turn is told

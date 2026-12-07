@@ -52,11 +52,30 @@ type remoteConnState struct {
 	// installed host reconnects behind the normal workspace.
 	step string
 	frac float64
+	// askPassword raises the connection view's password field: the server
+	// refused every method but password. pwDraft is what that field holds.
+	askPassword bool
+	pwDraft     string
+}
+
+// remoteMaps creates the host maps on first use: a restored remote project
+// kicks a connect on the first frame, before any bootstrap ran.
+func (a *App) remoteMaps() {
+	if a.remotes == nil {
+		a.remotes = map[string]*remoteBackend{}
+	}
+	if a.remoteBoots == nil {
+		a.remoteBoots = map[string]*remoteBoot{}
+	}
+	if a.remoteStates == nil {
+		a.remoteStates = map[string]*remoteConnState{}
+	}
 }
 
 // remoteProgress records one bootstrap step for the footer bar.
 func (a *App) remoteProgress(host string, frac float64, step string) {
 	a.remotesMu.Lock()
+	a.remoteMaps()
 	st := a.remoteStates[host]
 	if st == nil {
 		st = &remoteConnState{}
@@ -107,6 +126,7 @@ func (a *App) remoteConnection(host string) (bool, string) {
 // kickRemoteConnect starts one bootstrap off the render thread.
 func (a *App) kickRemoteConnect(host string) {
 	a.remotesMu.Lock()
+	a.remoteMaps()
 	if a.remotes[host] != nil || a.remoteBoots[host] != nil {
 		a.remotesMu.Unlock()
 		return
@@ -115,6 +135,10 @@ func (a *App) kickRemoteConnect(host string) {
 	if st == nil {
 		st = &remoteConnState{}
 		a.remoteStates[host] = st
+	}
+	if st.askPassword && sshPasswordFor(host) == "" {
+		a.remotesMu.Unlock()
+		return
 	}
 	if st.connecting {
 		a.remotesMu.Unlock()
@@ -155,15 +179,7 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 		<-boot.done
 		return boot.b, boot.err
 	}
-	if a.remotes == nil {
-		a.remotes = map[string]*remoteBackend{}
-	}
-	if a.remoteBoots == nil {
-		a.remoteBoots = map[string]*remoteBoot{}
-	}
-	if a.remoteStates == nil {
-		a.remoteStates = map[string]*remoteConnState{}
-	}
+	a.remoteMaps()
 	boot := &remoteBoot{done: make(chan struct{})}
 	a.remoteBoots[host] = boot
 	st := a.remoteStates[host]
@@ -171,9 +187,14 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 		st = &remoteConnState{}
 		a.remoteStates[host] = st
 	}
+	if st.askPassword && sshPasswordFor(host) == "" {
+		a.remotesMu.Unlock()
+		return nil, errSSHPasswordPending
+	}
 	st.connecting = true
 	st.err = ""
 	a.remotesMu.Unlock()
+	preloadSSHPassword(host)
 
 	// The ssh round trips run without the lock: a render asking for the
 	// backend mid-boot gets nil instead of freezing behind the handshake.
@@ -191,6 +212,7 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 		a.logRemote(host, "bootstrap ok")
 		a.loadRemoteSettings(host, b)
 	}
+	a.noteRemoteAuthFailure(host, err)
 
 	a.remotesMu.Lock()
 	delete(a.remoteBoots, host)
@@ -201,9 +223,7 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 		st.err = err.Error()
 	} else {
 		st.err = ""
-		if a.remotes == nil {
-			a.remotes = map[string]*remoteBackend{}
-		}
+		st.askPassword = false
 		a.remotes[host] = b
 	}
 	close(boot.done)
@@ -229,8 +249,8 @@ func (a *App) bootstrapRemote(host string) (*remoteBackend, error) {
 	budget := a.remoteConnectTimeout()
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
-	// sshArgs resolves the name itself; the backend keeps what the user typed
-	// so projects, hosts and the picker stay stable across a config edit.
+	// The typed name goes to ssh unchanged, and the backend keeps it too, so
+	// projects, hosts and the picker stay stable across a config edit.
 	target := host
 	step := time.Now()
 	if err := ensureSSHMaster(ctx, target, budget); err != nil {
@@ -407,8 +427,10 @@ func connFailure(conn net.Conn, err error) error {
 }
 
 // remoteEnvPrefix isolates the remote daemon's state from any daemon the user
-// runs on the same machine.
-const remoteEnvPrefix = `XDG_DATA_HOME="$HOME/.codebay/data" XDG_RUNTIME_DIR="$HOME/.codebay/run" `
+// runs on the same machine. It must not touch XDG_DATA_HOME: spawned agents
+// inherit the environment, and overriding it would point them at a private
+// provider store where the user's existing sessions do not exist.
+const remoteEnvPrefix = `CODEBAY_DATA_DIR="$HOME/.codebay/data" XDG_RUNTIME_DIR="$HOME/.codebay/run" `
 
 // sshDaemonConn is one persistent exec-channel connection to the remote daemon.
 func sshDaemonConn(host string) (net.Conn, error) {
@@ -435,7 +457,7 @@ func (a *App) closeRemotes() {
 		if b.forward != nil {
 			_ = b.forward.Close()
 		}
-		_ = exec.Command("ssh", "-o", "ControlPath="+sshControlPath(host), "-O", "exit", sshResolve(host)).Run()
+		_ = exec.Command("ssh", "-o", "ControlPath="+sshControlPath(host), "-O", "exit", host).Run()
 	}
 	a.remotes = map[string]*remoteBackend{}
 	a.remoteStates = map[string]*remoteConnState{}
@@ -444,12 +466,12 @@ func (a *App) closeRemotes() {
 // remoteStartScript starts the isolated daemon; a second start loses the lock
 // and exits, so calling it on every bootstrap is safe.
 func remoteStartScript(wsPort int) string {
-	cmd := fmt.Sprintf(`CODEBAY_WS_ADDR=127.0.0.1:%d XDG_DATA_HOME="$HOME/.codebay/data" XDG_RUNTIME_DIR="$HOME/.codebay/run" "$HOME/.codebay/codebay-go" --daemon >>"$HOME/.codebay/daemon.log" 2>&1`, wsPort)
+	cmd := fmt.Sprintf(`CODEBAY_WS_ADDR=127.0.0.1:%d CODEBAY_DATA_DIR="$HOME/.codebay/data" XDG_RUNTIME_DIR="$HOME/.codebay/run" "$HOME/.codebay/codebay-go" --daemon >>"$HOME/.codebay/daemon.log" 2>&1`, wsPort)
 	// Some servers kill detached children when the exec session ends, so
 	// setsid+nohup dies with the bootstrap call that started it. A live tmux
 	// server hosts the daemon in its own session instead; without a server
 	// (starting one here would die the same way) fall back to setsid.
-	return fmt.Sprintf(`mkdir -p "$HOME/.codebay"; if tmux ls >/dev/null 2>&1; then tmux new-session -d -s codebay-daemon '%s' 2>/dev/null; else setsid nohup sh -c '%s' < /dev/null & fi; echo STARTED`, cmd, cmd)
+	return fmt.Sprintf(`mkdir -p "$HOME/.codebay"; if tmux ls >/dev/null 2>&1; then tmux kill-session -t codebay-daemon 2>/dev/null; tmux new-session -d -s codebay-daemon '%s' 2>/dev/null; else setsid nohup sh -c '%s' < /dev/null & fi; echo STARTED`, cmd, cmd)
 }
 
 // remoteDaemonSHA is the build stamp of the bundled daemon, for deciding
@@ -615,7 +637,7 @@ func remoteDaemonXZ() string {
 // after the transfer and returns a non-zero status, so the remote checksum, not
 // scp's exit code, decides whether the upload landed.
 func (a *App) installRemoteDaemon(host string) error {
-	target := sshResolve(host)
+	target := host
 	pkg := remoteDaemonXZ()
 	if pkg == "" {
 		return fmt.Errorf("%s", t("安装包里缺少 linux 组件，请先 make build", "the bundle carries no linux component; run make build first"))
@@ -704,13 +726,12 @@ func remoteFileSHA(ctx context.Context, target, path string) (string, error) {
 // which looks like a failure while the file is still in flight.
 func scpArgs(target, local, remote string) []string {
 	host, port := launch.SplitSSHPort(target)
-	args := []string{
+	args := append(sshBatchMode(target),
 		"-O", "-q",
-		"-o", "BatchMode=yes",
 		"-o", "StrictHostKeyChecking=" + sshHostKeyPolicy(),
 		"-o", "ConnectTimeout=" + sshConnectTimeoutSeconds(),
 		"-o", "ControlPath=none",
-	}
+	)
 	if port != "" {
 		args = append(args, "-P", port)
 	}
@@ -727,6 +748,7 @@ func scpRemoteFile(ctx context.Context, target, local, remote string) error {
 	defer os.Remove(f.Name())
 	defer f.Close()
 	cmd := exec.CommandContext(ctx, "scp", scpArgs(target, local, remote)...)
+	sshAskpassEnv(cmd, target)
 	setProcessGroup(cmd)
 	cmd.Stderr = f
 	runErr := cmd.Run()
@@ -748,11 +770,11 @@ func scpRemoteFile(ctx context.Context, target, local, remote string) error {
 // some bridges stall for tens of seconds per new connection, but carry a
 // established one reliably.
 func sshArgs(dest string) []string {
-	// A ~/.ssh/config name becomes its HostName here, once, so every exec
-	// spells the address the same way the master did.
-	host := sshResolve(dest)
-	args := []string{
-		"-o", "BatchMode=yes",
+	// The destination stays as typed: ssh resolves ~/.ssh/config itself, so
+	// User, IdentityFile and ProxyJump apply. Expanding an alias to its
+	// HostName here would drop the Host block — ssh re-matches the bare
+	// address, finds nothing, and logs in as the local user.
+	args := append(sshBatchMode(dest),
 		"-o", "StrictHostKeyChecking=" + sshHostKeyPolicy(),
 		"-o", "ConnectTimeout=" + sshConnectTimeoutSeconds(),
 		"-o", "ServerAliveInterval=30",
@@ -764,8 +786,8 @@ func sshArgs(dest string) []string {
 		// /dev/null, so it can never hold a call's output pipe.
 		"-o", "ControlMaster=no",
 		"-o", "ControlPath=" + sshControlPath(dest),
-	}
-	h, port := launch.SplitSSHPort(host)
+	)
+	h, port := launch.SplitSSHPort(dest)
 	if port != "" {
 		args = append(args, "-p", port)
 	}
@@ -846,7 +868,7 @@ func ensureSSHMaster(ctx context.Context, host string, budget time.Duration) err
 	defer sshMasterMu.Unlock()
 
 	path := sshControlPath(host)
-	h, port := launch.SplitSSHPort(sshResolve(host))
+	h, port := launch.SplitSSHPort(host)
 	// ssh -N -f does not replace an existing socket: it prints "disabling
 	// multiplexing" and leaves an extra, unused master behind. Reuse the live
 	// one, and clear a stale socket before starting a fresh master.
@@ -854,8 +876,7 @@ func ensureSSHMaster(ctx context.Context, host string, budget time.Duration) err
 		return nil
 	}
 	_ = os.Remove(path)
-	args := []string{
-		"-o", "BatchMode=yes",
+	args := append(sshBatchMode(host),
 		"-o", "StrictHostKeyChecking=" + sshHostKeyPolicy(),
 		"-o", "ConnectTimeout=" + sshConnectTimeoutSeconds(),
 		"-o", "ControlMaster=yes",
@@ -864,12 +885,13 @@ func ensureSSHMaster(ctx context.Context, host string, budget time.Duration) err
 		"-o", "ServerAliveInterval=15",
 		"-o", "ServerAliveCountMax=3",
 		"-N", "-f",
-	}
+	)
 	if port != "" {
 		args = append(args, "-p", port)
 	}
 	args = append(args, h)
 	cmd := exec.Command("ssh", args...)
+	sshAskpassEnv(cmd, host)
 	devnull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
 		return err
@@ -971,6 +993,7 @@ func sshOutputUntil(ctx context.Context, host, script, marker string) (string, e
 	defer os.Remove(f.Name())
 	defer f.Close()
 	cmd := exec.CommandContext(ctx, "ssh", append(sshArgs(host), script)...)
+	sshAskpassEnv(cmd, host)
 	cmd.Stdout = f
 	if err := cmd.Start(); err != nil {
 		return "", err

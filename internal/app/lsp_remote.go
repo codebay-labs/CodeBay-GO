@@ -27,7 +27,9 @@ func remoteLSPCommand(host string, executable lsp.Executable, root string) *exec
 		script += name + "=" + shellQuote(value) + " "
 	}
 	script += "exec " + strings.Join(quoted, " ")
-	return exec.Command("ssh", append(sshArgs(host), script)...)
+	cmd := exec.Command("ssh", append(sshArgs(host), script)...)
+	sshAskpassEnv(cmd, host)
+	return cmd
 }
 
 // validEnvName keeps a settings entry from injecting shell syntax.

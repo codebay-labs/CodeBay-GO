@@ -34,6 +34,13 @@ func daemonSocketArg(args []string) string {
 }
 
 func main() {
+	// ssh askpass: ssh execs this binary with no tty to read one password.
+	// Branch before any window, lock or platform setup.
+	if sock := os.Getenv("CODEBAY_SSH_ASKPASS_SOCK"); sock != "" {
+		app.RunSSHAskpass(sock)
+		return
+	}
+
 	// git runs this binary as its editor during an interactive rebase. That is
 	// a short-lived helper with no window, so it branches before the lock.
 	if len(os.Args) > 1 && strings.HasPrefix(os.Args[1], "--git-") {

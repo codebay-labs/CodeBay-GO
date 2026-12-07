@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,7 +17,6 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
-	"github.com/egoist/mygo/ui"
 )
 
 // agentAttachment is one file or image the composer will send with a message.
@@ -77,14 +75,14 @@ func (a *App) acpModeGlobal() bool {
 
 // startACPSession opens a tab and asks the daemon to run the agent as an ACP
 // server. prompt may be empty, for a session that starts at its composer.
-func (a *App) startACPSession(p projects.Project, kind launch.Kind, directory, prompt, resume string, restore bool) {
-	a.startACPSessionOn(nil, p, kind, directory, prompt, resume, restore)
+func (a *App) startACPSession(p projects.Project, kind launch.Kind, directory, prompt, resume string, restore bool, atts ...agentAttachment) {
+	a.startACPSessionOn(nil, p, kind, directory, prompt, resume, restore, atts...)
 }
 
 // startACPSessionOn starts a session into tab, or into a new tab when nil:
 // the cover pre-starts into the blank page's own tab so sending turns that
 // tab into the conversation instead of opening a second one.
-func (a *App) startACPSessionOn(tab *Tab, p projects.Project, kind launch.Kind, directory, prompt, resume string, restore bool) {
+func (a *App) startACPSessionOn(tab *Tab, p projects.Project, kind launch.Kind, directory, prompt, resume string, restore bool, atts ...agentAttachment) {
 	var client *agentClient
 	var backend *remoteBackend
 	if p.Remote != "" {
@@ -97,7 +95,7 @@ func (a *App) startACPSessionOn(tab *Tab, p projects.Project, kind launch.Kind, 
 					a.post(func() { a.err = err.Error() })
 					return
 				}
-				a.post(func() { a.startACPSessionOn(tab, p, kind, directory, prompt, resume, restore) })
+				a.post(func() { a.startACPSessionOn(tab, p, kind, directory, prompt, resume, restore, atts...) })
 			}()
 			return
 		}
@@ -174,6 +172,7 @@ func (a *App) startACPSessionOn(tab *Tab, p projects.Project, kind launch.Kind, 
 			"argv":       argv,
 			"title":      title,
 			"prompt":     prompt,
+			"attachments": agentAttachmentMaps(atts),
 			"resume":     resume,
 			"restore":    restore,
 			"version":    "1",
@@ -222,6 +221,23 @@ func (a *App) forgetClosedResume(id string) {
 }
 
 // agentSend sends the composer's text and attachments as one turn.
+// agentAttachmentMaps is the wire form of composer attachments, shared by a
+// launch's first prompt and every later send.
+func agentAttachmentMaps(atts []agentAttachment) []map[string]any {
+	out := make([]map[string]any, 0, len(atts))
+	for _, att := range atts {
+		m := map[string]any{"name": att.Name}
+		if att.IsImage {
+			m["mime_type"] = att.MimeType
+			m["data"] = att.Data
+		} else {
+			m["path"] = att.Path
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
 func (a *App) agentSend(tab *Tab) {
 	if tab == nil || a.agentClientFor(tab) == nil {
 		return
@@ -237,17 +253,7 @@ func (a *App) agentSend(tab *Tab) {
 		a.status = t("Agent 正在工作，先停止或等这一轮结束。", "The agent is working; stop it or wait for the turn to end.")
 		return
 	}
-	attachments := make([]map[string]any, 0, len(tab.agentAttachments))
-	for _, att := range tab.agentAttachments {
-		m := map[string]any{"name": att.Name}
-		if att.IsImage {
-			m["mime_type"] = att.MimeType
-			m["data"] = att.Data
-		} else {
-			m["path"] = att.Path
-		}
-		attachments = append(attachments, m)
-	}
+	attachments := agentAttachmentMaps(tab.agentAttachments)
 	tab.agentDraft = ""
 	tab.agentAttachments = nil
 	tab.agentSlashCmd = ""
@@ -792,9 +798,9 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 	// Scroll anchoring: follow while the reader is pinned to the bottom; once
 	// they scroll up, stop and count what arrived for the back-to-latest pill.
 	if ev.Type == protocol.EventAgentEntry || ev.Type == protocol.EventAgentAppend {
-		if tab := a.runs.Get(id); tab != nil && tab.agentScroll != nil {
-			if tab.agentScroll.MaxY-tab.agentScroll.Y < 80 {
-				tab.agentScroll.ScrollTo(0, math.MaxFloat32, ui.Smooth)
+		if tab := a.runs.Get(id); tab != nil && tab.agentList != nil {
+			if tab.agentList.AtEnd() {
+				tab.agentUnread = 0
 			} else {
 				tab.agentUnread++
 			}

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/base64"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -14,40 +15,71 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 )
 
-// agentComposerView is the input card: attachments, the slash-command menu, the
-// message field, and the row that attaches files or sends the turn.
+// agentComposerView is the one input card, on the empty page and in the
+// conversation alike: the empty page's sheet, tall field and round send, with
+// the conversation's model, effort and permission pickers merged into its foot
+// row. tab is the cover session on the empty page, the live tab in the
+// conversation, and nil on a remote empty page that pre-starts nothing.
 func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 	p := a.palette
-	working := tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusNeedsInput
-	ui.Column(c).FillWidth().Padding(6, 16, 12, 16).Gap(6).AlignItems(ui.Center).Children(func() {
-		// A startup or sign-in failure has no timeline entry of its own; say it
-		// here, just above the input, rather than in a permanent status bar.
-		if tab.agentError != "" {
-			message := a.agentErrorText(tab)
-			ui.Row(c).FillWidth().MaxWidth(agentColumnWidth).Gap(6).AlignItems(ui.Center).Children(func() {
-				if svg := Chrome("alert"); svg != nil {
-					ui.Icon(c, svg).Size(12, 12).TextColor(p.Red)
-				}
-				ui.Text(c, message).FontSize(11).TextColor(p.Red).Grow(1).MaxLines(2).Tooltip(message)
-			})
-		}
-		// Flat like the empty page: a hairline edge, no filled card.
-		card := ui.Column(c).FillWidth().MaxWidth(agentColumnWidth).Padding(10, 12).Radius(12).Gap(8).
-			Border(1, p.Hairline)
-		if card.FileDragOver() {
-			card.Border(1, p.Brand)
-		}
-		if dropped := card.DroppedFiles(); len(dropped) > 0 {
+	tk := homeTokensFor(c.Theme().Dark)
+	home := tab == nil || tab.cover
+	working := tab != nil && (tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusNeedsInput)
+	// A startup or sign-in failure has no timeline entry of its own; say it
+	// here, just above the input, rather than in a permanent status bar.
+	if tab != nil && tab.agentError != "" {
+		message := a.agentErrorText(tab)
+		ui.Row(c).FillWidth().MaxWidth(agentColumnWidth).Gap(6).AlignItems(ui.Center).Children(func() {
+			if svg := Chrome("alert"); svg != nil {
+				ui.Icon(c, svg).Size(12, 12).TextColor(p.Red)
+			}
+			ui.Text(c, message).FontSize(11).TextColor(p.Red).Grow(1).MaxLines(2).Tooltip(message)
+		})
+	}
+	card := ui.Column(c).FillWidth().MaxWidth(agentColumnWidth).Radius(homeCardRadius).
+		Padding(homeCardPadY, homeCardPadR, homeCardPadB, homeCardPadL).Gap(homeInputGap).
+		Background(tk.Card).Border(homeCardBorder, tk.CardBorder).
+		Shadow(0, homeCardShadowNearY, homeCardShadowNearBlur, 0, tk.CardShadowNear).
+		Shadow(0, homeCardShadowFarY, homeCardShadowFarBlur, 0, tk.CardShadowFar)
+	if card.FileDragOver() {
+		card.Border(homeCardBorder, p.Brand)
+	}
+	if dropped := card.DroppedFiles(); len(dropped) > 0 {
+		if tab != nil {
 			a.agentAddFiles(tab, dropped)
+		} else {
+			a.addDraftAttachments(dropped)
 		}
-		card.Children(func() {
+	}
+	card.Children(func() {
+		if home {
+			a.workspacePicker(c)
+		}
+		if tab != nil {
 			a.agentAttachmentRow(c, tab)
-			// Keyed so the menus mounting above never renumber the field and drop
-			// its focus: an unkeyed sibling shift steals the keyboard mid-type.
-			input := ui.TextAreaBase(c.Key("agent-draft"), &tab.agentDraft).Lines(1, 8).Grow(1).FontSize(agentBodyFont).
-				Placeholder(t("给 Agent 发消息，/ 命令，@ 文件…", "Message the agent, / commands, @ files…")).
-				PlaceholderColor(p.Faint)
-			input.OnPaste(func(text string) bool { return a.agentPaste(c, tab, text) })
+		} else {
+			a.draftAttachmentsRow(c)
+		}
+		draft := &a.draft
+		if tab != nil {
+			draft = &tab.agentDraft
+		}
+		placeholder := t("给 Agent 发消息，/ 命令，@ 文件…", "Message the agent, / commands, @ files…")
+		if home {
+			placeholder = t("描述任务，/ 调用命令，@ 引用文件", "Describe a task, / for commands, @ for files")
+		}
+		// Keyed so the menus mounting above never renumber the field and drop
+		// its focus: an unkeyed sibling shift steals the keyboard mid-type.
+		input := ui.TextAreaBase(c.Key("agent-draft"), draft).Lines(homeInputMinLines, homeInputMaxLines).
+			FontSize(homeInputFont).LineHeight(homeInputLineHeight).FillWidth().
+			Placeholder(placeholder).PlaceholderColor(tk.Placeholder)
+		input.OnPaste(func(text string) bool {
+			if tab != nil {
+				return a.agentPaste(c, tab, text)
+			}
+			return a.homePaste(c, text)
+		})
+		if tab != nil {
 			input.OnTextKey(func(k ui.TextKey) bool { return a.agentMenuKey(tab, k) })
 			if tab.agentRefocus {
 				input.Focus()
@@ -56,59 +88,93 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 			a.agentSlashMenu(c, tab, input)
 			a.agentMentionMenu(c, tab, input)
 			tab.agentMenuReveal = false
-			// The model, effort and permission pickers live here, at the foot of
-			// the input, where the eye lands before sending.
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+		}
+		// The pickers live at the foot of the input, where the eye lands before
+		// sending: the agent and the rewrite on the empty page, the session's
+		// model, effort and permission in both.
+		ui.Row(c).FillWidth().Gap(homeChipGap).AlignItems(ui.Center).Children(func() {
+			if tab != nil {
 				a.agentAttachButton(c, tab)
+			} else {
+				a.homeAttachButton(c, tk)
+			}
+			if home {
+				a.composerAgentButton(c)
+			}
+			if tab != nil {
 				a.agentConfigButton(c, tab, "model", "cpu")
 				a.agentConfigButton(c, tab, "thought_level", "sparkles")
 				a.agentPermissionButton(c, tab)
+			}
+			if home {
+				a.homeRewriteButton(c, tk)
+			}
+			note := a.status
+			if a.rewriteNote != "" {
+				note = a.rewriteNote
+			}
+			if home && note != "" {
+				ui.Text(c, note).FontSize(homeNoteFont).TextColor(tk.Muted).Grow(1).MaxLines(1).Ellipsis("…")
+			} else {
 				ui.Spacer(c)
-				if tab.agentUsage != nil && tab.agentUsage.Size > 0 {
-					tip := t("上下文用量", "Context usage")
-					if tab.agentUsage.Cost != nil {
-						tip += " · " + formatCost(tab.agentUsage.Cost)
-					}
-					ui.Text(c, agentTokens(tab.agentUsage)).FontSize(10.5).TextColor(p.Faint).Tooltip(tip)
+			}
+			if home {
+				a.newWorktreeChip(c)
+			}
+			if tab != nil && tab.agentUsage != nil && tab.agentUsage.Size > 0 {
+				tip := t("上下文用量", "Context usage")
+				if tab.agentUsage.Cost != nil {
+					tip += " · " + formatCost(tab.agentUsage.Cost)
 				}
-				if tab.agentStatus != acpservice.StatusReady && tab.agentStatus != acpservice.StatusClosed {
-					a.agentStatusChip(c, tab)
-				}
-				if working {
-					stop := ui.ButtonBase(c).Width(30).Height(30).Radius(15).Shrink(0).
-						Background(p.Red).Label(t("停止", "Stop"))
-					stop.Children(func() {
-						ui.Box(c).Width(10).Height(10).Radius(2).Background(ui.RGB(255, 255, 255))
-					})
-					if stop.Clicked() {
-						a.agentStop(tab)
-					}
-					return
-				}
-				empty := strings.TrimSpace(tab.agentDraft) == "" && len(tab.agentAttachments) == 0 && tab.agentSlashCmd == ""
-				fill := p.Brand
-				if empty {
-					fill = p.Chip
-				}
-				send := ui.ButtonBase(c).Width(30).Height(30).Radius(15).Shrink(0).
-					Background(fill).Label(t("发送", "Send"))
-				send.Children(func() {
-					glyph := ui.RGB(255, 255, 255)
-					if empty {
-						glyph = p.Faint
-					}
-					if svg := Chrome("arrow-up"); svg != nil {
-						ui.Icon(c, svg).Size(15, 15).TextColor(glyph)
-					}
+				ui.Text(c, agentTokens(tab.agentUsage)).FontSize(10.5).TextColor(p.Faint).Tooltip(tip)
+			}
+			if working {
+				stop := ui.ButtonBase(c).Width(homeSendSize).Height(homeSendSize).Radius(homeSendSize/2).Shrink(0).
+					Background(p.Red).Label(t("停止", "Stop"))
+				stop.Children(func() {
+					ui.Box(c).Width(12).Height(12).Radius(2).Background(ui.RGB(255, 255, 255))
 				})
-				if !empty && send.Clicked() {
-					a.agentSend(tab)
+				if stop.Clicked() {
+					a.agentStop(tab)
+				}
+				return
+			}
+			empty := strings.TrimSpace(*a.homeDraft()) == "" && len(a.draftAttachments) == 0 && len(a.draftImages) == 0
+			if tab != nil {
+				empty = strings.TrimSpace(tab.agentDraft) == "" && len(tab.agentAttachments) == 0 && tab.agentSlashCmd == ""
+			}
+			fill, glyph := tk.SendFill, tk.SendGlyph
+			if empty {
+				fill, glyph = tk.SendIdleFill, tk.SendIdleGlyph
+			}
+			send := ui.ButtonBase(c).Width(homeSendSize).Height(homeSendSize).
+				Radius(homeSendSize / 2).Shrink(0).Background(fill).Label(t("发送", "Send"))
+			send.Children(func() {
+				if svg := Chrome("arrow-up"); svg != nil {
+					ui.Icon(c, svg).Size(homeSendGlyph, homeSendGlyph).TextColor(glyph)
 				}
 			})
+			if !empty && send.Clicked() {
+				switch {
+				case tab == nil:
+					a.startDraft()
+				case tab.cover:
+					a.sendCover(tab)
+				default:
+					a.agentSend(tab)
+				}
+			}
 		})
 	})
-	if c.Shortcut(ui.Cmd, ui.KeyEnter) {
-		a.agentSend(tab)
+	if home && c.Shortcut(ui.Cmd, ui.KeyV) {
+		a.homePaste(c, "")
+	}
+	if tab != nil && c.Shortcut(ui.Cmd, ui.KeyEnter) {
+		if tab.cover {
+			a.sendCover(tab)
+		} else {
+			a.agentSend(tab)
+		}
 	}
 }
 
@@ -177,6 +243,40 @@ func (a *App) agentPermissionButton(c *ui.Context, tab *Tab) {
 	})
 }
 
+// attachmentImageTile shows a pasted picture as a small rounded thumbnail:
+// the picture itself is the chip, no name bar. Hovering floats a remove badge
+// on its top-right corner.
+func (a *App) attachmentImageTile(c *ui.Context, key, name, data string, remove func()) {
+	p := a.palette
+	tile := ui.Column(c).Key(key).Label(name).Width(64).Height(64).Radius(10).Shrink(0).
+		Padding(4).Background(p.Raised).Border(1, p.Hairline).Tooltip(name)
+	tile.Children(func() {
+		ui.Row(c).FillWidth().Height(14).AlignItems(ui.Center).Children(func() {
+			ui.Spacer(c)
+			close := ui.Row(c).Width(14).Height(14).Radius(7).Shrink(0).
+				Label(t("移除图片", "Remove image")).AlignItems(ui.Center).Justify(ui.Center)
+			if close.Hovered() {
+				close.Background(p.Hover)
+			}
+			close.Children(func() {
+				if svg := Chrome("x"); svg != nil {
+					ui.Icon(c, svg).Size(8, 8).TextColor(p.Faint)
+				}
+			})
+			if close.Clicked() {
+				remove()
+			}
+		})
+		ui.Row(c).FillWidth().Grow(1).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+			if raw, err := decodeBase64(data); err == nil {
+				if src, err := ui.DecodeImage(raw); err == nil {
+					ui.Image(c, src).Width(52).Height(40).Fit(ui.Contain).Radius(4)
+				}
+			}
+		})
+	})
+}
+
 // agentAttachmentRow shows what the message will carry, each removable.
 func (a *App) agentAttachmentRow(c *ui.Context, tab *Tab) {
 	if len(tab.agentAttachments) == 0 && tab.agentSlashCmd == "" {
@@ -211,19 +311,17 @@ func (a *App) agentAttachmentRow(c *ui.Context, tab *Tab) {
 			})
 		}
 		for i, att := range tab.agentAttachments {
+			if att.IsImage {
+				a.attachmentImageTile(c, "agent-att:"+att.Name, att.Name, att.Data, func() { remove = i })
+				continue
+			}
 			chip := ui.Row(c).Key("agent-att:"+att.Name).Gap(5).Height(26).Padding(0, 7).
 				Radius(7).AlignItems(ui.Center).Background(p.Chip).Tooltip(att.Name)
 			if chip.Hovered() {
 				chip.Background(p.ChipHover)
 			}
 			chip.Children(func() {
-				if att.IsImage {
-					if data, err := decodeBase64(att.Data); err == nil {
-						if src, err := ui.DecodeImage(data); err == nil {
-							ui.Image(c, src).Height(18).Fit(ui.Contain).Radius(3)
-						}
-					}
-				} else if svg := Chrome("note"); svg != nil {
+				if svg := Chrome("note"); svg != nil {
 					ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
 				}
 				ui.Text(c, att.Name).FontSize(10.5).TextColor(p.Muted).MaxWidth(150).SingleLine().Ellipsis("…")
@@ -696,6 +794,20 @@ func (a *App) agentPaste(c *ui.Context, tab *Tab, text string) bool {
 		return true
 	}
 	return false
+}
+
+// homePaste takes a clipboard picture into the blank page's draft images: a
+// remote empty page has no cover tab to hold attachments, so the draft carries
+// them until a launch sends them with the first prompt.
+func (a *App) homePaste(c *ui.Context, text string) bool {
+	if png, err := c.Services().ReadClipboardData(transfer.PNG).Read(transfer.PNG); err == nil && len(png) > 0 && len(png) <= 8<<20 {
+		a.draftImages = append(a.draftImages, agentAttachment{
+			Name: t("粘贴的图片", "Pasted image"), IsImage: true,
+			MimeType: "image/png", Data: base64.StdEncoding.EncodeToString(png),
+		})
+		return true
+	}
+	return a.pasteClipboardAttachments(c, text)
 }
 
 func (a *App) projectPath(tab *Tab) string {

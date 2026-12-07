@@ -20,8 +20,31 @@ func TestRemoteStartScriptCarriesWebSocketPort(t *testing.T) {
 	if !strings.Contains(script, "tmux new-session") || !strings.Contains(script, "setsid nohup") {
 		t.Fatalf("script needs the tmux host and the setsid fallback: %s", script)
 	}
+	if strings.Index(script, "tmux kill-session") > strings.Index(script, "tmux new-session") {
+		t.Fatalf("a stale session must die before the new one starts: %s", script)
+	}
 	if len(script) > 600 {
 		t.Fatalf("start script over the SSH bridge exec ceiling: %d bytes", len(script))
+	}
+	// The private home must ride its own variable: an XDG_DATA_HOME override
+	// leaks into spawned agents and hides the user's real provider store.
+	if strings.Contains(script, "XDG_DATA_HOME=") {
+		t.Fatalf("start script overrides the agents' XDG data home: %s", script)
+	}
+	if !strings.Contains(script, `CODEBAY_DATA_DIR="$HOME/.codebay/data"`) {
+		t.Fatalf("start script does not isolate the daemon data home: %s", script)
+	}
+}
+
+func TestRemoteDaemonScriptMatchesOldAndNewDataHome(t *testing.T) {
+	script := remoteDaemonScript(34567, true)
+	for _, marker := range []string{"XDG_DATA_HOME", "CODEBAY_DATA_DIR"} {
+		if !strings.Contains(script, marker) {
+			t.Fatalf("restart detector misses daemons marked %s: %s", marker, script)
+		}
+	}
+	if len(script) > 700 {
+		t.Fatalf("restart script over the SSH bridge exec ceiling: %d bytes", len(script))
 	}
 }
 
@@ -214,5 +237,51 @@ func TestSCPArgsCarryPortAndOwnConnection(t *testing.T) {
 	}
 	if last := args[len(args)-1]; last != "user@example.com:/tmp/codebay-install.gz" {
 		t.Fatalf("destination is not last: %q", last)
+	}
+}
+
+// TestSSHArgvKeepsConfigAlias pins the destination spelling: ssh must receive
+// the alias as typed so its own ~/.ssh/config lookup applies User, IdentityFile
+// and ProxyJump. Expanding the alias to HostName here drops the Host block —
+// ssh then matches nothing and logs in as the local user.
+func TestSSHArgvKeepsConfigAlias(t *testing.T) {
+	dir := t.TempDir()
+	sshDir := filepath.Join(dir, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := "Host codebay-test-alias\n  HostName 10.0.0.9\n  User someone\n  Port 2222\n"
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", dir)
+
+	if args := sshArgs("codebay-test-alias"); args[len(args)-1] != "codebay-test-alias" {
+		t.Fatalf("sshArgs expanded the alias: %q", args)
+	}
+
+	logPath := filepath.Join(dir, "ssh.log")
+	started := filepath.Join(dir, "started")
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> '` + logPath + `'
+case " $* " in
+*" -O check "*) [ -f '` + started + `' ] && exit 0; exit 1;;
+*" -N "*) touch '` + started + `'; exit 0;;
+esac
+exit 1
+`
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := ensureSSHMaster(context.Background(), "codebay-test-alias", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "10.0.0.9") || !strings.Contains(string(raw), "-N -f codebay-test-alias") {
+		t.Fatalf("master argv must keep the alias for ssh's own config lookup: %s", raw)
 	}
 }

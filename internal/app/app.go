@@ -123,6 +123,7 @@ type App struct {
 	draftAgents      []string
 	draftNewWorktree bool
 	draftAttachments []string
+	draftImages      []agentAttachment
 
 	// Git workbench: the three-pane Git client that takes the middle column,
 	// nil while it is closed. workbenchOpen is its tab in the strip: the data
@@ -149,6 +150,11 @@ type App struct {
 	// remoteStates drive the full-page connection view: a host without a
 	// backend shows connecting, then the failure, instead of stale content.
 	remoteStates map[string]*remoteConnState
+	// pwModalHost is the host whose password modal is up, pwModalAsked the
+	// hosts already asked this run: a cancelled modal must not reopen every
+	// frame. Both are render-thread only.
+	pwModalHost  string
+	pwModalAsked map[string]bool
 	// remoteLogScroll follows the connection log while it grows; remoteLogSeen
 	// notices a new tail without rebuilding the scroll on every frame.
 	remoteLogScroll ui.ScrollState
@@ -1538,7 +1544,7 @@ func (a *App) SeedAttachmentsForRender(paths ...string) {
 }
 
 // ClearAttachmentsForRender empties the composer's attachments.
-func (a *App) ClearAttachmentsForRender() { a.draftAttachments = nil }
+func (a *App) ClearAttachmentsForRender() { a.draftAttachments = nil; a.draftImages = nil }
 
 // OpenSettingsForRender opens the settings sheet, for the headless harness.
 func (a *App) OpenSettingsForRender() { a.settingsOpen = true }
@@ -1906,7 +1912,7 @@ func (a *App) startSessionTab(kind string, p projects.Project, directory, prompt
 }
 
 // startSessions starts one tab per agent, the same first message in each.
-func (a *App) startSessions(p projects.Project, kinds []string, directory, prompt string) {
+func (a *App) startSessions(p projects.Project, kinds []string, directory, prompt string, atts ...agentAttachment) {
 	if len(kinds) == 0 {
 		kinds = []string{a.draftAgentKind()}
 	}
@@ -1919,6 +1925,8 @@ func (a *App) startSessions(p projects.Project, kinds []string, directory, promp
 			a.err = "DeepSeek" + t(" 没有启用，去设置里打开它。", " is not enabled; turn it on in Settings.")
 			return
 		}
+		// ponytail: the embedded DSH composer owns its own paste; staged draft
+		// images do not ride this launch. Thread them through if that matters.
 		a.openNewWebSession(p, directory, prompt)
 		return
 	}
@@ -1933,7 +1941,7 @@ func (a *App) startSessions(p projects.Project, kinds []string, directory, promp
 			return
 		}
 		if a.acpEnabledFor(p, string(agent.Kind)) {
-			a.startACPSession(p, agent.Kind, directory, prompt, "", false)
+			a.startACPSession(p, agent.Kind, directory, prompt, "", false, atts...)
 			continue
 		}
 		a.startTab(p, a.launchRequest(agent, p, directory), nil, prompt)

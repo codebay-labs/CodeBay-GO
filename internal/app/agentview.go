@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"math"
 	"path/filepath"
 	"strings"
 	"time"
@@ -77,10 +76,6 @@ func (t *Tab) toolOpen(i int) *bool {
 // the timeline, the turn's change summary, the composer and a status bar.
 func (a *App) agentTabView(c *ui.Context, tab *Tab) {
 	a.focusedTerm = nil
-	if tab.agentScroll == nil {
-		tab.agentScroll = &ui.ScrollState{}
-	}
-	scroll := tab.agentScroll
 	// The empty page's language carries into the conversation: the wash stays,
 	// messages and composer sit flat on it, no boxes.
 	running := tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusStarting
@@ -88,37 +83,32 @@ func (a *App) agentTabView(c *ui.Context, tab *Tab) {
 		c.After(120 * time.Millisecond)
 	}
 	ui.Column(c).Grow(1).MinHeight(0).Children(func() {
-		ui.Scroll(c).Grow(1).MinHeight(0).Padding(18, 18, 12, 18).TrackScroll(scroll).Children(func() {
-			// A centred reading column: equal air on both sides.
-			ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				ui.Column(c).FillWidth().MaxWidth(agentColumnWidth).Gap(agentGap).Children(func() {
-					a.agentTimeline(c, tab)
-					if len(tab.agentEntries) == 0 {
-						a.agentEmptyState(c, tab)
-					}
-					a.agentRequestCard(c, tab)
-				})
-			})
-		})
-		if scroll.MaxY-scroll.Y >= 80 && tab.agentUnread > 0 {
+		a.agentTranscript(c, tab)
+		if !tab.agentList.AtEnd() && tab.agentUnread > 0 {
 			ui.Row(c).Justify(ui.End).Padding(0, 18, 4, 18).Children(func() {
 				if ui.Button(c, fmt.Sprintf(t("↓ 回最新 (%d)", "↓ Latest (%d)"), tab.agentUnread)).FontSize(11).Clicked() {
-					scroll.ScrollTo(0, math.MaxFloat32, ui.Smooth)
+					tab.agentList.ScrollToEnd()
 					tab.agentUnread = 0
 				}
 			})
 		}
 		a.agentActivityBar(c, tab)
 		a.agentChangesBar(c, tab)
-		a.agentComposerView(c, tab)
+		ui.Column(c).FillWidth().Padding(6, 16, 12, 16).Gap(6).AlignItems(ui.Center).Children(func() {
+			a.agentComposerView(c, tab)
+		})
 	})
 }
 
-// agentTimeline draws the entries, folding each run of thinking + tool calls
-// into one collapsible process block. It stays open while the turn runs and
-// auto-collapses once a conclusion follows, leaving the answer, files and diff.
-func (a *App) agentTimeline(c *ui.Context, tab *Tab) {
-	entries := tab.agentEntries
+// agentTimelineItem is one row of the transcript: a single entry, or a run of
+// thinking + tool calls folded into one collapsible process block.
+type agentTimelineItem struct {
+	start, end int
+	grouped    bool
+}
+
+func agentTimelineItems(entries []acp.Entry) []agentTimelineItem {
+	var items []agentTimelineItem
 	for i := 0; i < len(entries); {
 		kind := entries[i].Kind
 		if kind == acp.EntryThought || kind == acp.EntryTool {
@@ -126,13 +116,53 @@ func (a *App) agentTimeline(c *ui.Context, tab *Tab) {
 			for j < len(entries) && (entries[j].Kind == acp.EntryThought || entries[j].Kind == acp.EntryTool) {
 				j++
 			}
-			a.agentProcessGroup(c, tab, i, entries[i:j], agentHasConclusionAfter(entries, j))
+			items = append(items, agentTimelineItem{i, j, true})
 			i = j
 			continue
 		}
-		a.agentEntryView(c, tab, i, entries[i])
+		items = append(items, agentTimelineItem{i, i + 1, false})
 		i++
 	}
+	return items
+}
+
+// agentTranscript draws the timeline as a virtual list: only the rows the
+// place shows are built each frame, so a thousand-message session scrolls
+// like a ten-message one. FollowEnd keeps the tail in view while the reader
+// sits at the bottom; the process block stays open while the turn runs and
+// auto-collapses once a conclusion follows.
+func (a *App) agentTranscript(c *ui.Context, tab *Tab) {
+	if tab.agentList == nil {
+		tab.agentList = &ui.ListState{FollowEnd: true, FollowAnimation: &ui.Smooth}
+	}
+	items := agentTimelineItems(tab.agentEntries)
+	n := len(items)
+	if tab.agentRequest != nil {
+		n++
+	}
+	if n == 0 {
+		n = 1 // the empty state
+	}
+	ui.List(c, tab.agentList, n, func(i int) {
+		// A centred reading column: equal air on both sides.
+		ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			ui.Column(c).FillWidth().MaxWidth(agentColumnWidth).Children(func() {
+				switch {
+				case i < len(items):
+					it := items[i]
+					if it.grouped {
+						a.agentProcessGroup(c, tab, it.start, tab.agentEntries[it.start:it.end], agentHasConclusionAfter(tab.agentEntries, it.end))
+					} else {
+						a.agentEntryView(c, tab, it.start, tab.agentEntries[it.start])
+					}
+				case i == len(items) && tab.agentRequest != nil:
+					a.agentRequestCard(c, tab)
+				default:
+					a.agentEmptyState(c, tab)
+				}
+			})
+		})
+	}).Grow(1).MinHeight(0).Padding(18, 18, 12, 18).Gap(agentGap)
 }
 
 // agentHasConclusionAfter reports whether an agent answer follows the process
@@ -146,8 +176,11 @@ func agentHasConclusionAfter(entries []acp.Entry, from int) bool {
 	return false
 }
 
-// agentProcessGroup is the collapsible "thinking + tools" region of one turn.
+// agentProcessGroup is the collapsible "thinking + tools" region of one turn:
+// a master line carrying the workspace once and the block's total span, then
+// one single-line step per entry, each opening a light drawer on demand.
 func (a *App) agentProcessGroup(c *ui.Context, tab *Tab, start int, group []acp.Entry, concluded bool) {
+	p := a.palette
 	open := tab.processOpen(start)
 	// Auto-collapse once when the conclusion lands; the user may reopen after.
 	if concluded && !tab.agentProcessCollapsed[start] {
@@ -160,14 +193,71 @@ func (a *App) agentProcessGroup(c *ui.Context, tab *Tab, start int, group []acp.
 		label = fmt.Sprintf(t("正在思考与执行 · %d 步", "Thinking & running · %d steps"), len(group))
 	}
 	ui.Column(c).FillWidth().Children(func() {
-		ui.Collapsible(c, label, open, func() {
-			ui.Column(c).FillWidth().Gap(agentGap).Padding(6, 0, 2, 0).Children(func() {
+		row := ui.Row(c).FillWidth().Height(26).Padding(0, 6).Gap(6).Radius(6).AlignItems(ui.Center)
+		if row.Hovered() {
+			row.Background(p.Hover)
+		}
+		row.Children(func() {
+			chevron := "chevron-right"
+			if *open {
+				chevron = "chevron-down"
+			}
+			if svg := Chrome(chevron); svg != nil {
+				ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
+			}
+			ui.Text(c, label).FontSize(12.5).TextColor(p.Ink)
+			// The workspace reads once here, not on every step below.
+			if project, ok := a.project(tab.ProjectID); ok {
+				ui.Row(c).Height(18).Padding(0, 6).Gap(4).Radius(5).Background(p.Chip).AlignItems(ui.Center).Children(func() {
+					if svg := Chrome("folder"); svg != nil {
+						ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
+					}
+					ui.Text(c, shortPath(project.Path)).Font(homeMonoFont).FontSize(10).TextColor(p.Muted)
+				})
+			}
+			ui.Spacer(c)
+			if span := agentGroupSpan(group); span > 0 {
+				dot := p.Green
+				if running && !concluded {
+					dot = p.Brand
+				}
+				ui.Box(c).Width(5).Height(5).Radius(2.5).Background(dot)
+				ui.Text(c, t("总耗时 ", "total ")+agentDuration(span)).Font(homeMonoFont).FontSize(10.5).TextColor(p.Faint)
+			}
+		})
+		if row.Clicked() {
+			*open = !*open
+		}
+		if *open {
+			ui.Column(c).FillWidth().Gap(1).Padding(2, 0, 4, 0).Children(func() {
 				for k, e := range group {
 					a.agentEntryView(c, tab, start+k, e)
 				}
 			})
-		})
+		}
 	})
+}
+
+// agentGroupSpan is the wall time a process block covers, first start to last
+// end; zero while nothing in it has finished yet.
+func agentGroupSpan(group []acp.Entry) int64 {
+	var start, end int64
+	for _, e := range group {
+		st, en := e.StartedMs, e.EndedMs
+		if e.Tool != nil {
+			st, en = e.Tool.StartedMs, e.Tool.EndedMs
+		}
+		if st > 0 && (start == 0 || st < start) {
+			start = st
+		}
+		if en > end {
+			end = en
+		}
+	}
+	if start == 0 || end <= start {
+		return 0
+	}
+	return end - start
 }
 
 func (a *App) agentEmptyState(c *ui.Context, tab *Tab) {
@@ -186,26 +276,6 @@ func (a *App) agentEmptyState(c *ui.Context, tab *Tab) {
 				}
 			})
 		}
-	})
-}
-
-func (a *App) agentStatusChip(c *ui.Context, tab *Tab) {
-	p := a.palette
-	color := p.Faint
-	switch tab.agentStatus {
-	case acpservice.StatusRunning, acpservice.StatusStarting:
-		color = p.Brand
-	case acpservice.StatusNeedsInput:
-		color = p.Amber
-	case acpservice.StatusReady:
-		color = p.Green
-	case acpservice.StatusFailed:
-		color = p.Red
-	}
-	ui.Row(c).Height(agentChipH).Padding(0, 8).Gap(5).Radius(agentChipRadius).
-		Background(p.Chip).AlignItems(ui.Center).Children(func() {
-		ui.Box(c).Width(6).Height(6).Radius(3).Background(color)
-		ui.Text(c, agentStatusText(tab.agentStatus)).FontSize(10.5).TextColor(p.Muted)
 	})
 }
 
@@ -517,18 +587,33 @@ func (a *App) agentImageRow(c *ui.Context, images []acp.Image) {
 
 func (a *App) agentThoughtCard(c *ui.Context, tab *Tab, index int, entry acp.Entry) {
 	p := a.palette
-	label := t("深度思考", "Reasoning")
-	if entry.EndedMs > entry.StartedMs && entry.StartedMs > 0 {
-		label += " · " + agentDuration(entry.EndedMs-entry.StartedMs)
-	} else if tab.agentStatus == acpservice.StatusRunning && index == len(tab.agentEntries)-1 {
-		label += " · " + t("思考中…", "thinking…")
-	}
 	open := tab.thoughtOpen(index)
-	ui.Column(c).FillWidth().Children(func() {
-		ui.Collapsible(c, label, open, func() {
-			ui.Text(c, entry.Text).FontSize(12).TextColor(p.Faint).Selectable()
-		})
+	dur := ""
+	if entry.EndedMs > entry.StartedMs && entry.StartedMs > 0 {
+		dur = agentDuration(entry.EndedMs - entry.StartedMs)
+	} else if tab.agentStatus == acpservice.StatusRunning && index == len(tab.agentEntries)-1 {
+		dur = t("思考中…", "thinking…")
+	}
+	brief := strings.TrimSpace(strings.SplitN(entry.Text, "\n", 2)[0])
+	a.agentStepRow(c, *open, func() { *open = !*open }, p.Faint, false, func() {
+		ink := p.Muted
+		if *open {
+			ink = p.Ink
+		}
+		ui.Text(c, t("深度思考", "Reasoning")).FontSize(12).TextColor(ink)
+		if brief != "" {
+			ui.Text(c, "· "+brief).FontSize(11).TextColor(p.Faint).Grow(1).MaxLines(1).Ellipsis("…")
+		}
+	}, func() {
+		if dur != "" {
+			ui.Text(c, dur).Font(homeMonoFont).FontSize(10.5).TextColor(p.Faint)
+		}
 	})
+	if *open {
+		a.agentStepDrawer(c, func() {
+			ui.Text(c, entry.Text).FontSize(12).TextColor(p.Muted).Selectable()
+		})
+	}
 }
 
 func (a *App) agentToolCard(c *ui.Context, tab *Tab, index int, tool *acp.Tool) {
@@ -536,19 +621,50 @@ func (a *App) agentToolCard(c *ui.Context, tab *Tab, index int, tool *acp.Tool) 
 		return
 	}
 	p := a.palette
-	// A tool call is a quiet line under the answer, not a card competing with
-	// it: no box, muted type, the command a single faint line, detail on demand.
-	ui.Column(c).FillWidth().Gap(2).Padding(1, 2).Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			if svg := Chrome(toolIcon(tool.Kind)); svg != nil {
-				ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
-			}
-			ui.Text(c, tool.Title).FontSize(11.5).TextColor(p.Muted).Grow(1).MaxLines(1).Ellipsis("…").Tooltip(tool.Title)
-			a.agentToolStatus(c, tool)
-		})
-		if tool.Command != "" {
-			ui.Text(c, "$ "+tool.Command).Font(homeMonoFont).FontSize(10.5).TextColor(p.Faint).
+	open := tab.toolOpen(index)
+	color := toolColor(p, tool.Status)
+	core := agentCoreCommand(tool.Command)
+	dur := ""
+	if tool.EndedMs > tool.StartedMs && tool.StartedMs > 0 {
+		dur = agentDuration(tool.EndedMs - tool.StartedMs)
+	}
+	// One quiet line at rest: the command that matters, its kind, and the
+	// status dot with the span. Everything else lives in the drawer.
+	a.agentStepRow(c, *open, func() { *open = !*open }, color, true, func() {
+		if core != "" {
+			ui.Text(c, core).Font(homeMonoFont).FontSize(11.5).TextColor(p.Ink).
 				MaxLines(1).Ellipsis("…").Tooltip(tool.Command)
+			ui.Text(c, "· "+toolKindLabel(tool.Kind)).FontSize(11).TextColor(p.Faint).MaxLines(1)
+		} else {
+			ui.Text(c, tool.Title).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…").Tooltip(tool.Title)
+		}
+	}, func() {
+		if tool.Status == "pending" || tool.Status == "in_progress" || tool.Status == "running" {
+			// A turning glyph instead of a static dot: the call is alive.
+			frames := []string{"◐", "", "◑", "◒"}
+			ui.Text(c, frames[(time.Now().UnixMilli()/120)%4]).FontSize(9.5).TextColor(color)
+		} else {
+			ui.Box(c).Width(5).Height(5).Radius(2.5).Background(color)
+		}
+		if dur != "" {
+			ui.Text(c, dur).Font(homeMonoFont).FontSize(10.5).TextColor(p.Faint)
+		}
+	})
+	if !*open {
+		return
+	}
+	a.agentStepDrawer(c, func() {
+		if tool.Command != "" {
+			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, t("完整执行命令", "Full command")).FontSize(10).TextColor(p.Faint).Grow(1)
+				a.agentCopyButton(c, t("复制命令", "Copy command"), tool.Command)
+			})
+			ui.Row(c).FillWidth().Padding(4, 8).Gap(6).Radius(6).
+				Background(p.Raised).Border(1, p.Hairline).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "$").Font(homeMonoFont).FontSize(10.5).TextColor(p.Faint)
+				ui.Text(c, tool.Command).Font(homeMonoFont).FontSize(10.5).TextColor(p.Muted).
+					Grow(1).MaxLines(2).Ellipsis("…").Tooltip(tool.Command)
+			})
 		}
 		if len(tool.Diffs) > 0 {
 			ui.Row(c).Gap(4).Children(func() {
@@ -566,32 +682,95 @@ func (a *App) agentToolCard(c *ui.Context, tab *Tab, index int, tool *acp.Tool) 
 		}
 		a.agentImageRow(c, tool.Images)
 		if tool.Output != "" {
-			open := tab.toolOpen(index)
-			ui.Collapsible(c, t("输出", "Output"), open, func() {
-				ui.Text(c, strings.TrimRight(tool.Output, "\n")).Font(homeMonoFont).
-					FontSize(10.5).TextColor(p.Faint).MaxLines(40).Selectable()
+			lines := strings.Split(strings.TrimRight(tool.Output, "\n"), "\n")
+			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, fmt.Sprintf(t("输出 (%d 行)", "Output (%d lines)"), len(lines))).FontSize(10).TextColor(p.Faint).Grow(1)
+				a.agentCopyButton(c, t("复制输出", "Copy output"), tool.Output)
+			})
+			ui.Scroll(c).MaxHeight(176).Children(func() {
+				ui.Column(c).FillWidth().Gap(1).Padding(2, 0).Children(func() {
+					for i, line := range lines {
+						ui.Row(c).FillWidth().Gap(8).Padding(0, 6).Children(func() {
+							ui.Text(c, fmt.Sprintf("%3d", i+1)).Font(homeMonoFont).FontSize(9.5).TextColor(p.Faint)
+							ui.Text(c, line).Font(homeMonoFont).FontSize(10.5).TextColor(p.Muted).Grow(1)
+						})
+					}
+				})
 			})
 		}
 	})
 }
 
-func (a *App) agentToolStatus(c *ui.Context, tool *acp.Tool) {
+// agentStepRow is one timeline step as a single quiet line: marker dot,
+// chevron, the title content, and the right-hand status. No card at rest;
+// hover only lights a faint wash. Clicking opens the step's drawer.
+func (a *App) agentStepRow(c *ui.Context, open bool, toggle func(), marker ui.Color, ring bool, content, right func()) {
 	p := a.palette
-	color := toolColor(p, tool.Status)
-	label := toolStatusLabel(tool.Status)
-	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-		if tool.Status == "pending" || tool.Status == "in_progress" {
-			// A turning glyph instead of a static dot: the call is alive.
-			frames := []string{"◐", "", "◑", "◒"}
-			ui.Text(c, frames[(time.Now().UnixMilli()/120)%4]).FontSize(9.5).TextColor(color)
+	row := ui.Row(c).FillWidth().Height(26).Padding(0, 6).Gap(6).Radius(6).AlignItems(ui.Center)
+	if row.Hovered() {
+		row.Background(p.Hover)
+	}
+	row.Children(func() {
+		if ring {
+			ui.Row(c).Width(8).Height(8).Radius(4).Border(1, marker).
+				AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+				ui.Box(c).Width(3).Height(3).Radius(1.5).Background(marker)
+			})
 		} else {
-			ui.Box(c).Width(5).Height(5).Radius(2.5).Background(color)
+			ui.Box(c).Width(6).Height(6).Radius(3).Background(marker)
 		}
-		ui.Text(c, label).FontSize(9.5).TextColor(p.Faint)
-		if tool.EndedMs > tool.StartedMs && tool.StartedMs > 0 {
-			ui.Text(c, agentDuration(tool.EndedMs-tool.StartedMs)).FontSize(9.5).TextColor(p.Faint)
+		chevron := "chevron-right"
+		if open {
+			chevron = "chevron-down"
 		}
+		if svg := Chrome(chevron); svg != nil {
+			ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
+		}
+		content()
+		ui.Spacer(c)
+		right()
 	})
+	if row.Clicked() {
+		toggle()
+	}
+}
+
+// agentStepDrawer is the light sheet a step opens into: a hairline edge and a
+// soft shadow on the page wash, indented under the step's title.
+func (a *App) agentStepDrawer(c *ui.Context, body func()) {
+	p := a.palette
+	ui.Column(c).FillWidth().Padding(2, 0, 6, 24).Children(func() {
+		ui.Column(c).FillWidth().Padding(8, 10).Gap(6).Radius(8).
+			Background(p.Surface).Border(1, p.Hairline).
+			Shadow(0, 2, 12, 0, p.CardShadow).Children(body)
+	})
+}
+
+// agentCopyButton copies text to the clipboard and says so in the status line.
+func (a *App) agentCopyButton(c *ui.Context, label, text string) {
+	p := a.palette
+	button := ui.ButtonBase(c).Height(18).Padding(0, 6).Radius(5).Label(label)
+	if button.Hovered() {
+		button.Background(p.ChipHover)
+	}
+	button.Children(func() {
+		ui.Text(c, label).FontSize(10).TextColor(p.Muted)
+	})
+	if button.Clicked() {
+		c.WriteClipboard(text)
+		a.status = t("已复制", "Copied")
+	}
+}
+
+// agentCoreCommand drops the leading `cd … && ` hop so the step line shows the
+// command that matters; the drawer keeps the full line.
+func agentCoreCommand(cmd string) string {
+	if rest, ok := strings.CutPrefix(cmd, "cd "); ok {
+		if i := strings.Index(rest, " && "); i >= 0 {
+			return rest[i+4:]
+		}
+	}
+	return cmd
 }
 
 // agentDiffChip is one edited file with its line counts; a click opens its diff.
@@ -968,60 +1147,6 @@ func toolColor(p Palette, status string) ui.Color {
 		return p.Amber
 	}
 	return p.Faint
-}
-
-func toolStatusLabel(status string) string {
-	switch status {
-	case "completed":
-		return t("完成", "done")
-	case "failed":
-		return t("失败", "failed")
-	case "running", "in_progress":
-		return t("运行中", "running")
-	case "pending":
-		return t("等待", "pending")
-	}
-	return status
-}
-
-func toolIcon(kind string) string {
-	switch kind {
-	case "read":
-		return "note"
-	case "edit":
-		return "pencil"
-	case "delete":
-		return "trash"
-	case "move":
-		return "folder"
-	case "execute":
-		return "terminal"
-	case "search":
-		return "search"
-	case "fetch":
-		return "code"
-	case "think":
-		return "sparkles"
-	case "switch_mode":
-		return "gear"
-	}
-	return "wrench"
-}
-
-func toolKindColor(p Palette, kind string) ui.Color {
-	switch kind {
-	case "edit":
-		return p.Amber
-	case "execute":
-		return p.Brand
-	case "read", "search":
-		return p.Cyan
-	case "delete":
-		return p.Red
-	case "think":
-		return p.Purple
-	}
-	return p.Muted
 }
 
 func toolKindLabel(kind string) string {

@@ -645,21 +645,23 @@ func (a *App) startDraft() {
 	if len(a.draftAttachments) > 0 {
 		prompt = strings.TrimSpace(prompt + " " + strings.Join(a.draftAttachments, " "))
 	}
+	images := a.draftImages
 	kinds := a.draftAgents
 	launched := func(start func()) {
 		before := len(a.runs.List())
 		start()
 		if len(a.runs.List()) > before {
 			a.draftAttachments = nil
+			a.draftImages = nil
 		}
 	}
 	if a.draftNewWorktree {
 		a.worktreeForLaunch(project, prompt, func(dir string) {
-			launched(func() { a.startSessions(project, kinds, dir, prompt) })
+			launched(func() { a.startSessions(project, kinds, dir, prompt, images...) })
 		})
 		return
 	}
-	launched(func() { a.startSessions(project, kinds, a.draftWorkspace, prompt) })
+	launched(func() { a.startSessions(project, kinds, a.draftWorkspace, prompt, images...) })
 }
 
 // pickAttachments appends the chosen files to the composer; the system
@@ -708,12 +710,15 @@ func (a *App) addDraftAttachments(paths []string) {
 
 // draftAttachmentsRow shows what the prompt will carry, above the input.
 func (a *App) draftAttachmentsRow(c *ui.Context) {
-	if len(a.draftAttachments) == 0 {
+	if len(a.draftAttachments) == 0 && len(a.draftImages) == 0 {
 		return
 	}
 	p := a.palette
-	remove := -1
+	remove, removeImage := -1, -1
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		for i, img := range a.draftImages {
+			a.attachmentImageTile(c, fmt.Sprintf("draft-image:%d", i), img.Name, img.Data, func() { removeImage = i })
+		}
 		for i, path := range a.draftAttachments {
 			chip := ui.Row(c).Key("draft-attachment:"+path).Gap(4).Height(20).
 				Padding(0, 6).Radius(6).AlignItems(ui.Center).Background(p.Chip).Tooltip(path)
@@ -738,6 +743,9 @@ func (a *App) draftAttachmentsRow(c *ui.Context) {
 			})
 		}
 	})
+	if removeImage >= 0 {
+		a.draftImages = slices.Delete(a.draftImages, removeImage, removeImage+1)
+	}
 	if remove >= 0 {
 		a.draftAttachments = slices.Delete(a.draftAttachments, remove, remove+1)
 	}

@@ -52,6 +52,7 @@ type StartParams struct {
 	Env       []string `json:"env,omitempty"`
 	Title     string   `json:"title,omitempty"`
 	Prompt    string   `json:"prompt,omitempty"`
+	Attachments []Attachment `json:"attachments,omitempty"`
 	// Resume is a provider session id to reopen (session/load).
 	Resume  string `json:"resume,omitempty"`
 	// Restore marks a launch-time reopen: a provider that refuses the id
@@ -413,8 +414,8 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	}
 	s.emitMeta(sess)
 
-	if p.Prompt != "" {
-		if err := s.prompt(sess, PromptParams{ID: sess.id, Text: p.Prompt}); err != nil {
+	if p.Prompt != "" || len(p.Attachments) > 0 {
+		if err := s.prompt(sess, PromptParams{ID: sess.id, Text: p.Prompt, Attachments: p.Attachments}); err != nil {
 			s.fail(sess, err.Error())
 		}
 	}

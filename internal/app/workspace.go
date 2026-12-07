@@ -649,10 +649,14 @@ func (a *App) remoteConnectionView(c *ui.Context, host, root string) {
 				if ui.Button(c, t("重试", "Retry")).FontSize(11).Clicked() {
 					a.retryRemoteConnect(host)
 				}
+				if a.remotePasswordPrompt(host) && ui.Button(c, t("输入密码…", "Password…")).FontSize(11).Clicked() {
+					a.pwModalHost = host
+				}
 			})
 		}
 		a.remoteLogPanel(c, host)
 	})
+	a.remotePasswordModal(c, host)
 }
 
 // remoteLogPanel shows the live bootstrap log the way VS Code's Remote SSH

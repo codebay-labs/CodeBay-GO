@@ -593,6 +593,17 @@ func TestRemoteInstalledReconnectsBehindWorkspace(t *testing.T) {
 	}
 }
 
+// TestRemoteProgressOnFreshApp pins the startup crash: a restored remote
+// project writes connect state on the first frame, before any bootstrap
+// created the host maps.
+func TestRemoteProgressOnFreshApp(t *testing.T) {
+	a := &App{}
+	a.remoteProgress("h", 0.5, "建立隧道")
+	if st := a.remoteStates["h"]; st == nil || st.frac != 0.5 || st.step != "建立隧道" {
+		t.Fatalf("state = %+v, want the step recorded", st)
+	}
+}
+
 // doubleClickEmbed keeps the tester's web tabs from spawning a real DSH host.
 type doubleClickEmbed struct{}
 

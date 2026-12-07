@@ -78,6 +78,7 @@ func startRemoteForward(ctx context.Context, host string, wsPort int, token stri
 		return nil, err
 	}
 	cmd := exec.Command("ssh", sshForwardArgs(host, localPort, wsPort)...)
+	sshAskpassEnv(cmd, host)
 	diag := &stderrTail{limit: 8 << 10}
 	cmd.Stderr = diag
 	devnull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
@@ -243,7 +244,7 @@ func remoteDaemonStopScript() string {
 	return remoteDaemonScript(0, false)
 }
 
-// remoteDaemonScript kills the daemons that share this app's isolated XDG
+// remoteDaemonScript kills the daemons that share this app's isolated data
 // home. keepCurrent leaves a daemon already serving wsPort alone, so a normal
 // connect does not disturb a working tunnel.
 func remoteDaemonScript(wsPort int, keepCurrent bool) string {
@@ -253,7 +254,7 @@ func remoteDaemonScript(wsPort int, keepCurrent bool) string {
 	}
 	// ponytail: one exec kept under ~600B — the SSH bridge stalls or drops exec
 	// payloads above ~700B; lift the ceiling once the bridge is fixed.
-	return fmt.Sprintf(`k=""; for p in $(pgrep -u "$(id -u)" -f '[c]odebay-go --daemon($| )'); do e=$(tr '\0' '\n' </proc/$p/environ); printf '%%s\n' "$e" | grep -qF "XDG_DATA_HOME=$HOME/.codebay/data" || continue; printf '%%s\n' "$e" | grep -qx '%s' && continue; k="$k $p"; kill $p 2>/dev/null; done; a=""; for i in $(seq 50); do a=""; for p in $k; do kill -0 $p 2>/dev/null && a="$a $p"; done; [ -z "$a" ] && break; sleep .1; done; [ -n "$a" ] && kill -9 $a 2>/dev/null; if [ -n "$k" ]; then echo "RESTARTED:$k"; else echo CURRENT; fi`, port)
+	return fmt.Sprintf(`k=""; for p in $(pgrep -u "$(id -u)" -f '[c]odebay-go --daemon($| )'); do e=$(tr '\0' '\n' </proc/$p/environ); printf '%%s\n' "$e" | grep -qE "(XDG_DATA_HOME|CODEBAY_DATA_DIR)=$HOME/.codebay/data" || continue; printf '%%s\n' "$e" | grep -qx '%s' && continue; k="$k $p"; kill $p 2>/dev/null; done; a=""; for i in $(seq 50); do a=""; for p in $k; do kill -0 $p 2>/dev/null && a="$a $p"; done; [ -z "$a" ] && break; sleep .1; done; [ -n "$a" ] && kill -9 $a 2>/dev/null; if [ -n "$k" ]; then echo "RESTARTED:$k"; else echo CURRENT; fi`, port)
 }
 
 // stopLegacyRemoteDaemon returns "RESTARTED:<pids>" when it had to stop one.

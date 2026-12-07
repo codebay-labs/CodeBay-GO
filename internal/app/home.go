@@ -33,7 +33,7 @@ func (a *App) homeShowsInk() bool {
 // something to say. An empty draft keeps it, so the page opens with the wash and
 // the first keystroke starts the fade.
 func (a *App) homeInkTarget() float32 {
-	if strings.TrimSpace(*a.homeDraft()) != "" || len(a.draftAttachments) > 0 {
+	if strings.TrimSpace(*a.homeDraft()) != "" || len(a.draftAttachments) > 0 || len(a.draftImages) > 0 {
 		return 1
 	}
 	return 0
@@ -116,7 +116,7 @@ func (a *App) homeEmpty(c *ui.Context) {
 				ui.Text(c, a.activeProjectPath()).Font(homeMonoFont).FontSize(homePathSize).
 					TextColor(tk.Path).PaddingY(homePathPadY)
 				ui.Box(c).Height(homeCardGap)
-				a.homeComposer(c, tk)
+				a.homeComposer(c)
 				project, ok := a.project(a.activeProject)
 				if !ok {
 					return
@@ -150,67 +150,9 @@ func (a *App) homeProjectPicker(c *ui.Context, tk homeTokens) {
 	})
 }
 
-// homeComposer is the input card: a sheet that holds the workspace, the prompt,
-// and the row of actions that starts the session.
-func (a *App) homeComposer(c *ui.Context, tk homeTokens) {
-	card := ui.Column(c).FillWidth().Radius(homeCardRadius).
-		Padding(homeCardPadY, homeCardPadR, homeCardPadB, homeCardPadL).Gap(homeInputGap).
-		Background(tk.Card).Border(homeCardBorder, tk.CardBorder).
-		Shadow(0, homeCardShadowNearY, homeCardShadowNearBlur, 0, tk.CardShadowNear).
-		Shadow(0, homeCardShadowFarY, homeCardShadowFarBlur, 0, tk.CardShadowFar)
-	if card.FileDragOver() {
-		card.Border(homeCardBorder, a.palette.Brand)
-	}
-	if dropped := card.DroppedFiles(); len(dropped) > 0 {
-		a.addDraftAttachments(dropped)
-	}
-	card.Children(func() {
-		a.workspacePicker(c)
-		a.draftAttachmentsRow(c)
-		// With a pre-started session the cover edits its draft and borrows its
-		// slash and file menus, so the empty page behaves like the conversation.
-		tab := a.coverTab()
-		draft := &a.draft
-		if tab != nil {
-			draft = &tab.agentDraft
-		}
-		input := ui.TextAreaBase(c, draft).Lines(homeInputMinLines, homeInputMaxLines).
-			FontSize(homeInputFont).LineHeight(homeInputLineHeight).FillWidth().
-			Placeholder(t("描述任务，/ 调用命令，@ 引用文件", "Describe a task, / for commands, @ for files")).
-			PlaceholderColor(tk.Placeholder)
-		input.OnPaste(func(text string) bool { return a.pasteClipboardAttachments(c, text) })
-		if tab != nil {
-			input.OnTextKey(func(k ui.TextKey) bool { return a.agentMenuKey(tab, k) })
-			a.agentSlashMenu(c, tab, input)
-			a.agentMentionMenu(c, tab, input)
-			tab.agentMenuReveal = false
-		}
-		ui.Row(c).FillWidth().Gap(homeChipGap).AlignItems(ui.Center).Children(func() {
-			a.homeAttachButton(c, tk)
-			a.composerAgentButton(c)
-			a.homeRewriteButton(c, tk)
-			if tab != nil && tab.agentStatus != acpservice.StatusReady && tab.agentStatus != acpservice.StatusClosed {
-				a.agentStatusChip(c, tab)
-			}
-			note := a.status
-			if a.rewriteNote != "" {
-				note = a.rewriteNote
-			}
-			if note != "" {
-				ui.Text(c, note).FontSize(homeNoteFont).TextColor(tk.Muted).Grow(1).MaxLines(1).Ellipsis("…")
-			} else {
-				ui.Spacer(c)
-			}
-			a.newWorktreeChip(c)
-			a.homeSendButton(c, tk)
-		})
-	})
-	if c.Shortcut(ui.Cmd, ui.KeyV) {
-		a.pasteClipboardAttachments(c, "")
-	}
-	if tab := a.coverTab(); tab != nil && c.Shortcut(ui.Cmd, ui.KeyEnter) {
-		a.sendCover(tab)
-	}
+// homeComposer is the shared input card, with the cover session as its tab.
+func (a *App) homeComposer(c *ui.Context) {
+	a.agentComposerView(c, a.coverTab())
 }
 
 // homeAttachButton picks the files the prompt will carry.
@@ -244,29 +186,6 @@ func (a *App) homeRewriteButton(c *ui.Context, tk homeTokens) {
 	})
 	if button.Clicked() && !a.rewriteBusy {
 		a.rewriteDraft()
-	}
-}
-
-// homeSendButton starts the session. It is quiet until the draft says something.
-func (a *App) homeSendButton(c *ui.Context, tk homeTokens) {
-	empty := strings.TrimSpace(*a.homeDraft()) == "" && len(a.draftAttachments) == 0
-	fill, glyph := tk.SendFill, tk.SendGlyph
-	if empty {
-		fill, glyph = tk.SendIdleFill, tk.SendIdleGlyph
-	}
-	send := ui.ButtonBase(c).Width(homeSendSize).Height(homeSendSize).
-		Radius(homeSendSize / 2).Shrink(0).Background(fill).Label(t("发送", "Send"))
-	send.Children(func() {
-		if svg := Chrome("arrow-up"); svg != nil {
-			ui.Icon(c, svg).Size(homeSendGlyph, homeSendGlyph).TextColor(glyph)
-		}
-	})
-	if !empty && send.Clicked() {
-		if tab := a.coverTab(); tab != nil {
-			a.sendCover(tab)
-		} else {
-			a.startDraft()
-		}
 	}
 }
 
@@ -425,6 +344,13 @@ func (a *App) sendCover(tab *Tab) {
 		// back to the launch path, which makes it and starts there.
 		a.draft = tab.agentDraft
 		tab.agentDraft = ""
+		for _, att := range tab.agentAttachments {
+			if att.IsImage {
+				a.draftImages = append(a.draftImages, att)
+			} else if att.Path != "" {
+				a.addDraftAttachments([]string{att.Path})
+			}
+		}
 		a.closeTab(tab.ID)
 		a.startDraft()
 		return

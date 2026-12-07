@@ -31,6 +31,7 @@ var _ net.Conn = (*stdioConn)(nil)
 // newRemoteStdioConn opens the persistent exec channel to the server daemon.
 func newRemoteStdioConn(host string) (net.Conn, error) {
 	cmd := exec.Command("ssh", append(sshArgs(host), remoteStdioScript)...)
+	sshAskpassEnv(cmd, host)
 	return startStdioConn(cmd)
 }
 

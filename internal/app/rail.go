@@ -245,13 +245,22 @@ func (a *App) railSearchWell(c *ui.Context, placeholder string, bound *string, o
 func (a *App) agentHeader(c *ui.Context) {
 	p := a.palette
 	pill := ""
-	if n := a.agentRunningCount(); n > 0 {
+	if a.loading[a.activeProject] {
+		pill = t("刷新中…", "Refreshing…")
+	} else if n := a.agentRunningCount(); n > 0 {
 		pill = fmt.Sprintf(t("%d 运行中", "%d running"), n)
 	}
 	a.railTitleRow(c, t("Agent 会话", "Agent sessions"), pill, p.Brand, func() {
 		a.headerButton(c, "pencil", t("新建会话", "New session"), false, func() {
 			if pr, ok := a.project(a.activeProject); ok {
 				a.newSession(pr, "")
+			}
+		})
+		// Manual refresh: scanOnce is once-per-project, so a repeat click must
+		// go straight to the scan, remote bootstrap included (user intent).
+		a.headerButton(c, "refresh", t("刷新会话", "Refresh sessions"), a.loading[a.activeProject], func() {
+			if pr, ok := a.project(a.activeProject); ok {
+				a.scanProject(pr)
 			}
 		})
 	})

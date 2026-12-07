@@ -22,12 +22,16 @@ func (a *App) scanProject(project projects.Project) {
 		if !mayScanRemote(project.ID, a.activeProject, a.remoteBackendFor(project.Remote) != nil) {
 			return
 		}
+		a.loading[project.ID] = true
 		// The server owns its agent stores: scan there, then read the history
 		// back over the control plane. A local scan would read nothing.
 		go func() {
 			b, err := a.ensureRemoteBackend(project.Remote)
 			if err != nil {
-				a.post(func() { a.err = t("扫描会话失败：", "Session scan failed: ") + err.Error() })
+				a.post(func() {
+					a.loading[project.ID] = false
+					a.err = t("扫描会话失败：", "Session scan failed: ") + err.Error()
+				})
 				return
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -42,7 +46,10 @@ func (a *App) scanProject(project projects.Project) {
 			}
 			var out any
 			if err := b.transport.rpc(ctx, protocol.MethodAgentsScan, params, &out); err != nil {
-				a.post(func() { a.err = t("扫描会话失败：", "Session scan failed: ") + err.Error() })
+				a.post(func() {
+					a.loading[project.ID] = false
+					a.err = t("扫描会话失败：", "Session scan failed: ") + err.Error()
+				})
 				return
 			}
 			a.post(func() { a.loadSessions(project.ID) })
@@ -61,7 +68,9 @@ func (a *App) scanProject(project projects.Project) {
 		Custom:      scanDefinitions(a.settingsValues),
 	}
 	service := agentsapi.New(a.index)
+	a.loading[project.ID] = true
 	go func() {
+		defer a.post(func() { a.loading[project.ID] = false })
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		raw, err := json.Marshal(params)
@@ -69,7 +78,10 @@ func (a *App) scanProject(project projects.Project) {
 			return
 		}
 		if _, err := service.Scan(ctx, raw); err != nil {
-			a.post(func() { a.err = t("扫描会话失败：", "Session scan failed: ") + err.Error() })
+			a.post(func() {
+				a.loading[project.ID] = false
+				a.err = t("扫描会话失败：", "Session scan failed: ") + err.Error()
+			})
 			return
 		}
 		if a.index == nil {

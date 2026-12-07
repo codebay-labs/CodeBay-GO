@@ -899,9 +899,17 @@ func (a *App) fileSearchRow(c *ui.Context) {
 
 // fileRows is the project's file tree, shared by the dock's face and the
 // reader: folders fold to their own level, and the query keeps only the names
-// that match.
+// that match. A remote browse transfers one level at a time; the picker and
+// the search still match across the whole tree.
 func (a *App) fileRows(c *ui.Context, project projects.Project, data *panelData) {
 	p := a.palette
+	if a.pickSt().open {
+		a.ensureFullFiles(project, data)
+		if data.files == nil && !data.loading {
+			ui.Text(c, t("读取中…", "Loading…")).FontSize(11).TextColor(p.Faint).Padding(6)
+			return
+		}
+	}
 	if data.loading {
 		ui.Text(c, t("读取中…", "Loading…")).FontSize(11).TextColor(p.Faint).Padding(6)
 		return
@@ -915,6 +923,10 @@ func (a *App) fileRows(c *ui.Context, project projects.Project, data *panelData)
 		tree.ContextMenu(func(m *ui.Menu) { a.fileTreeMenu(c, m, project, "", false) })
 	}
 	tree.Children(func() {
+		if project.Remote != "" && strings.TrimSpace(a.fileQuery) == "" && !a.pickSt().open {
+			a.fileLazyRows(c, project, data, "", 0)
+			return
+		}
 		a.fileTreeRows(c, project, listed, "", 0)
 	})
 }
@@ -926,23 +938,19 @@ const fileTreeRowIndent = 12
 // so a file's icon starts under the folder icon above it instead of left of it.
 const fileTreeChevronRoom float32 = 16
 
-// fileTreeRows draws one level of the tree: its folders, then its files. Each
-// folder opens into the level below it, so a tree keeps the project's shape
-// instead of flattening a folder's whole subtree. prefix is the folder this
-// level belongs to, slash separated, empty at the project root.
+// fileFolder is one directory row of a tree level: its name, its slash path,
+// and, in whole-tree mode, the paths that live below it.
+type fileFolder struct {
+	name  string
+	dir   string
+	paths []string
+}
+
+// fileTreeRows draws one level of a whole-tree list: its folders, then its
+// files. prefix is the folder this level belongs to, slash separated, empty at
+// the project root.
 func (a *App) fileTreeRows(c *ui.Context, project projects.Project, paths []string, prefix string, depth int) {
-	p := a.palette
-	query := strings.TrimSpace(a.fileQuery)
-	if a.pickSt().open {
-		// The picker browses the whole tree, not the explorer's last query.
-		query = ""
-	}
-	type folder struct {
-		name  string
-		dir   string
-		paths []string
-	}
-	var folders []folder
+	var folders []fileFolder
 	index := map[string]int{}
 	var files []string
 	for _, path := range paths {
@@ -964,10 +972,48 @@ func (a *App) fileTreeRows(c *ui.Context, project projects.Project, paths []stri
 			continue
 		}
 		index[dir] = len(folders)
-		folders = append(folders, folder{name: name, dir: dir, paths: []string{path}})
+		folders = append(folders, fileFolder{name: name, dir: dir, paths: []string{path}})
 	}
 	sort.Slice(folders, func(i, j int) bool { return folders[i].name < folders[j].name })
 	sort.Strings(files)
+	a.fileTreeLevel(c, project, folders, files, depth, nil)
+}
+
+// fileLazyRows draws one transferred level of a remote tree, fetching it on
+// first open: the same rows a whole-tree list draws, from one ReadDir answer.
+func (a *App) fileLazyRows(c *ui.Context, project projects.Project, data *panelData, prefix string, depth int) {
+	a.ensureLazyDir(project, data, prefix)
+	entries := data.lazy[prefix]
+	if entries == nil {
+		ui.Text(c, t("读取中…", "Loading…")).FontSize(11).TextColor(a.palette.Faint).Padding(6)
+		return
+	}
+	var folders []fileFolder
+	var files []string
+	for _, entry := range entries {
+		dir := entry.Name
+		if prefix != "" {
+			dir = prefix + "/" + entry.Name
+		}
+		if entry.Dir {
+			folders = append(folders, fileFolder{name: entry.Name, dir: dir})
+		} else {
+			files = append(files, dir)
+		}
+	}
+	a.fileTreeLevel(c, project, folders, files, depth, data)
+}
+
+// fileTreeLevel draws the rows of one level: folders fold to the level below,
+// files open. lazy non-nil means a remote browse, where children come from the
+// next transferred level instead of from a whole-tree path list.
+func (a *App) fileTreeLevel(c *ui.Context, project projects.Project, folders []fileFolder, files []string, depth int, lazy *panelData) {
+	p := a.palette
+	query := strings.TrimSpace(a.fileQuery)
+	if a.pickSt().open {
+		// The picker browses the whole tree, not the explorer's last query.
+		query = ""
+	}
 	left := float32(6 + fileTreeRowIndent*depth)
 	for _, entry := range folders {
 		// Folders start folded, as the Swift file panel shows them; a search
@@ -1009,9 +1055,16 @@ func (a *App) fileTreeRows(c *ui.Context, project projects.Project, paths []stri
 				a.openDirs = map[string]bool{}
 			}
 			a.openDirs[entry.dir] = !opened
+			if lazy != nil && !opened {
+				a.ensureLazyDir(project, lazy, entry.dir)
+			}
 		}
 		if opened {
-			a.fileTreeRows(c, project, entry.paths, entry.dir, depth+1)
+			if lazy != nil {
+				a.fileLazyRows(c, project, lazy, entry.dir, depth+1)
+			} else {
+				a.fileTreeRows(c, project, entry.paths, entry.dir, depth+1)
+			}
 		}
 	}
 	for _, path := range files {
@@ -1171,8 +1224,13 @@ func (a *App) runFileSearch(project projects.Project, data *panelData, query str
 	}
 	a.fileHitsID++
 	generation := a.fileHitsID
-	paths := make([]string, len(data.files))
-	copy(paths, data.files)
+	// A remote server searches its own disk: shipping the window's path list
+	// up would transfer the whole tree the lazy explorer never fetched.
+	var paths []string
+	if project.Remote == "" {
+		paths = make([]string, len(data.files))
+		copy(paths, data.files)
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()

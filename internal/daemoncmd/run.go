@@ -246,6 +246,7 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 
 	filesAPI := filesapi.New(files.New())
 	h.rpc.Register(protocol.MethodFilesList, filesAPI.List)
+	h.rpc.Register(protocol.MethodFilesListDir, filesAPI.ListDir)
 	h.rpc.Register(protocol.MethodFilesSearch, filesAPI.Search)
 	h.rpc.Register(protocol.MethodFilesRead, filesAPI.Read)
 	h.rpc.Register(protocol.MethodFilesWrite, filesAPI.Write)

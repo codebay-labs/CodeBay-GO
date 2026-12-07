@@ -200,3 +200,40 @@ func TestWalkCeilingCutsLeavesNotTopLevelDirs(t *testing.T) {
 		t.Fatalf("top-level sibling swallowed by the ceiling: %v", paths)
 	}
 }
+
+// TestListDirShipsOneLevel pins the lazy browser's unit: one ReadDir, hidden
+// names skipped, and a path that escapes the root refused.
+func TestListDirShipsOneLevel(t *testing.T) {
+	root := project(t, false)
+	service := New()
+	entries, err := service.ListDir(context.Background(), root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name)
+		if e.Name == "src" && !e.Dir {
+			t.Fatal("src not marked as a directory")
+		}
+		if e.Name == "README.md" && e.Dir {
+			t.Fatal("README.md marked as a directory")
+		}
+	}
+	want := []string{"README.md", "ignored.txt", "src"}
+	if len(names) != len(want) {
+		t.Fatalf("names = %v, want %v (hidden skipped, one level only)", names, want)
+	}
+	for i := range want {
+		if names[i] != want[i] {
+			t.Fatalf("names = %v, want %v", names, want)
+		}
+	}
+	inner, err := service.ListDir(context.Background(), root, "src")
+	if err != nil || len(inner) != 1 || inner[0].Name != "main.go" {
+		t.Fatalf("inner = %v, err = %v", inner, err)
+	}
+	if _, err := service.ListDir(context.Background(), root, "../"); err == nil {
+		t.Fatal("escaping path accepted")
+	}
+}

@@ -378,20 +378,12 @@ func (a *App) projectMark(c *ui.Context, project projects.Project, size float32)
 // keeps its actions in the workspace header, beside the checkout they act on.
 func (a *App) modeActions(c *ui.Context) {
 	project, ok := a.project(a.activeProject)
-	pill := ""
-	if ok {
-		data := a.panelsFor(project.ID)
-		if n := len(data.files); n > 0 {
-			format := t("%d 项", "%d items")
-			if data.truncated {
-				format = t("%d+ 项", "%d+ items")
-			}
-			pill = fmt.Sprintf(format, n)
-		}
-	}
-	a.railTitleRow(c, t("资源管理器", "Explorer"), pill, a.palette.Muted, func() {
+	a.railTitleRow(c, t("资源管理器", "Explorer"), "", a.palette.Muted, func() {
 		a.headerButton(c, "file-plus", t("新建文件", "New File"), false, func() { a.openFileCreate("", false) })
 		a.headerButton(c, "folder-plus", t("新建文件夹", "New Folder"), false, func() { a.openFileCreate("", true) })
+		if ok && project.Remote != "" {
+			a.headerButton(c, "refresh", t("刷新", "Refresh"), false, func() { a.refreshRemoteExplorer(project) })
+		}
 		a.headerButton(c, "fold-all", t("折叠全部", "Collapse all"), false, func() {
 			a.openDirs = map[string]bool{}
 		})

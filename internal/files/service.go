@@ -110,6 +110,39 @@ func (s *Service) List(ctx context.Context, directory string) (Tree, error) {
 	return Tree{Root: root, Paths: unique, Truncated: truncated}, nil
 }
 
+// Entry is one name inside a directory: the unit a lazy browser transfers, so
+// opening a folder ships that level only, never its whole subtree.
+type Entry struct {
+	Name string `json:"name"`
+	Dir  bool   `json:"dir"`
+}
+
+// ListDir returns one directory level, hidden entries skipped like walk. path
+// is relative to directory, empty for the root level.
+func (s *Service) ListDir(ctx context.Context, directory, path string) ([]Entry, error) {
+	root, err := directoryRoot(directory)
+	if err != nil {
+		return nil, err
+	}
+	if path != "" {
+		if root, err = resolveInside(root, path); err != nil {
+			return nil, err
+		}
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Entry, 0, len(entries))
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		out = append(out, Entry{Name: entry.Name(), Dir: entry.IsDir()})
+	}
+	return out, nil
+}
+
 // listWithGit returns nil when git cannot answer at all: no git, not a
 // repository, or a refusal. That is distinct from an empty list, which is a
 // repository whose every file is ignored.

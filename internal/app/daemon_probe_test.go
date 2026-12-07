@@ -97,7 +97,7 @@ func TestStopIdleDaemonStopsOnlyACleanOne(t *testing.T) {
 }
 
 func TestRemoteDescribeStale(t *testing.T) {
-	all := []string{"ping", protocol.MethodAgentStart, protocol.MethodAgentsResolve}
+	all := append([]string{"ping"}, remoteRequiredMethods...)
 	build := remoteDaemonSHA()
 	if build == "" {
 		t.Skip("no bundled linux daemon stamp in this tree")

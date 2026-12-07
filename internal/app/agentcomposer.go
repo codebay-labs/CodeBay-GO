@@ -448,6 +448,7 @@ func (a *App) mentionMatches(tab *Tab) ([]string, int) {
 	if !data.loaded {
 		return nil, 0
 	}
+	a.ensureFullFiles(project, data)
 	return mentionFiles(data.files, query, tab.mentionSearch), at
 }
 

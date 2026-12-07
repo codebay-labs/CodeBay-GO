@@ -31,6 +31,11 @@ type remoteBackend struct {
 	forward   *sshForward
 	wsPort    int
 
+	// staleChecked marks a describe answer that matched this build: a stale
+	// daemon whose restart is blocked by live sessions stays unchecked, so the
+	// next ensure retries the retirement once they close.
+	staleChecked bool
+
 	// settings is the server's own settings.json, the Agent scope for every
 	// project on this host.
 	settingsMu  sync.RWMutex
@@ -138,6 +143,11 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 	a.remotesMu.Lock()
 	if b := a.remotes[host]; b != nil {
 		a.remotesMu.Unlock()
+		// A daemon that outlived its replacement on disk keeps serving old
+		// code; retire it once idle, then bootstrap the new binary.
+		if !b.staleChecked && a.retireStaleRemote(host, b) {
+			return a.ensureRemoteBackend(host)
+		}
 		return b, nil
 	}
 	if boot, ok := a.remoteBoots[host]; ok {
@@ -236,19 +246,10 @@ func (a *App) bootstrapRemote(host string) (*remoteBackend, error) {
 			return nil, ierr
 		}
 		installed = true
-	} else if local := remoteDaemonSHA(); local != "" {
-		// The bundle carries a newer daemon than the server runs: ship it and
-		// restart once idle, so a session is never killed mid-turn.
-		remote, _ := sshOutputRetry(ctx, target, `sha256sum "$HOME/.codebay/codebay-go" 2>/dev/null | cut -d' ' -f1`)
-		if strings.TrimSpace(remote) != local {
-			if ierr := a.installRemoteDaemon(target); ierr != nil {
-				return nil, ierr
-			}
-			installed = true
-			a.post(func() {
-				a.status = t("远程组件已更新，空闲时重启 daemon", "Remote component updated; daemon restarts when idle")
-			})
-		}
+	} else if synced, serr := a.syncRemoteDaemon(ctx, target); serr != nil {
+		return nil, serr
+	} else {
+		installed = synced
 	}
 	// Shipping the daemon can take most of the connect budget; the steps that
 	// start and reach it deserve a full window of their own.
@@ -467,6 +468,27 @@ func remoteDaemonSHA() string {
 	return ""
 }
 
+// syncRemoteDaemon ships the bundled daemon when the server's on-disk binary
+// is older. Bootstrap calls it, and the explorer's refresh calls it again: an
+// upload replaces the file, never the running process, which retires separately.
+func (a *App) syncRemoteDaemon(ctx context.Context, host string) (bool, error) {
+	local := remoteDaemonSHA()
+	if local == "" {
+		return false, nil
+	}
+	remote, _ := sshOutputRetry(ctx, host, `sha256sum "$HOME/.codebay/codebay-go" 2>/dev/null | cut -d' ' -f1`)
+	if strings.TrimSpace(remote) == local {
+		return false, nil
+	}
+	if err := a.installRemoteDaemon(host); err != nil {
+		return false, err
+	}
+	a.post(func() {
+		a.status = t("远程组件已更新，空闲时重启 daemon", "Remote component updated; daemon restarts when idle")
+	})
+	return true, nil
+}
+
 // restartRemoteIfIdle replaces a running old daemon with the new binary only
 // when no terminal or agent session lives in it; otherwise the new binary
 // waits on disk for the next idle bootstrap.
@@ -533,7 +555,7 @@ func agentSessionHoldsProcess(status string) bool {
 // remoteRequiredMethods are the daemon methods this window build calls on a
 // remote host. A running daemon missing one is an older binary that outlived
 // its replacement on disk: the on-disk checksum alone cannot see it.
-var remoteRequiredMethods = []string{protocol.MethodAgentStart, protocol.MethodAgentsResolve}
+var remoteRequiredMethods = []string{protocol.MethodAgentStart, protocol.MethodAgentsResolve, protocol.MethodFilesListDir}
 
 // remoteDescribeStale reports whether a daemon must retire: its method list
 // lacks a method this build needs, or its own binary is older than the bundled
@@ -564,6 +586,7 @@ func (a *App) retireStaleRemote(host string, b *remoteBackend) bool {
 		return false
 	}
 	if !remoteDescribeStale(d.Methods, d.Build) {
+		b.staleChecked = true
 		return false
 	}
 	a.restartRemoteIfIdle(host)
@@ -997,6 +1020,7 @@ func sshOutputUntil(ctx context.Context, host, script, marker string) (string, e
 // this machine, the remote one asks the server daemon over RPC.
 type fileService interface {
 	List(ctx context.Context, directory string) (files.Tree, error)
+	ListDir(ctx context.Context, directory, path string) ([]files.Entry, error)
 	Search(ctx context.Context, directory, query string, paths []string) (files.Matches, error)
 	Read(ctx context.Context, directory, path string) (files.Text, error)
 	Write(ctx context.Context, directory, path, text string) error
@@ -1025,6 +1049,12 @@ type remoteFiles struct{ d *daemonTransport }
 func (r remoteFiles) List(ctx context.Context, dir string) (files.Tree, error) {
 	var out files.Tree
 	err := r.d.rpc(ctx, protocol.MethodFilesList, map[string]any{"directory": dir}, &out)
+	return out, err
+}
+
+func (r remoteFiles) ListDir(ctx context.Context, dir, path string) ([]files.Entry, error) {
+	var out []files.Entry
+	err := r.d.rpc(ctx, protocol.MethodFilesListDir, map[string]any{"directory": dir, "path": path}, &out)
 	return out, err
 }
 

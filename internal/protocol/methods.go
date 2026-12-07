@@ -39,6 +39,7 @@ const (
 	MethodGitCommit  = "git.commit"
 
 	MethodFilesList   = "files.list"
+	MethodFilesListDir = "files.listDir"
 	MethodFilesSearch = "files.search"
 	MethodFilesRead   = "files.read"
 	MethodFilesWrite  = "files.write"

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 )
@@ -30,10 +31,15 @@ type panelData struct {
 	// repoBranches maps each top-level checkout to its branch, so the
 	// explorer wears branches instead of file counts.
 	repoBranches map[string]string
-	// truncated marks a tree the entry ceiling cut, so the explorer can say
-	// "20000+" instead of pretending the list ended.
-	truncated bool
-	err       string
+	// lazy holds one transferred directory level per opened folder on a
+	// remote project: the explorer ships the level the user opens, never the
+	// whole tree. nil means "not fetched yet", empty means "read as empty".
+	lazy     map[string][]files.Entry
+	lazyBusy map[string]bool
+	// fullBusy guards the single whole-tree fetch the picker and @ mentions
+	// need, which match across every folder at once.
+	fullBusy bool
+	err      string
 }
 
 func (a *App) panelsFor(projectID string) *panelData {
@@ -56,9 +62,7 @@ type cachePanel struct {
 	Changes      []gitread.FileChange `json:"changes"`
 	Worktrees    []gitread.Worktree   `json:"worktrees"`
 	Repos        []string             `json:"repos"`
-	Files        []string             `json:"files"`
 	RepoBranches map[string]string    `json:"repoBranches"`
-	Truncated    bool                 `json:"truncated"`
 }
 
 func (a *App) ensurePanels(project projects.Project) {
@@ -75,8 +79,8 @@ func (a *App) ensurePanels(project projects.Project) {
 				data = &panelData{
 					loading: true, loaded: true, cached: true,
 					root: cp.Root, branch: cp.Branch, changes: cp.Changes,
-					worktrees: cp.Worktrees, repos: cp.Repos, files: cp.Files,
-					repoBranches: cp.RepoBranches, truncated: cp.Truncated,
+					worktrees: cp.Worktrees, repos: cp.Repos,
+					repoBranches: cp.RepoBranches,
 				}
 				a.panels[project.ID] = data
 			}
@@ -102,9 +106,16 @@ func (a *App) ensurePanels(project projects.Project) {
 		defer cancel()
 
 		result := &panelData{loaded: true}
-		if tree, err := filesService.List(ctx, project.Path); err == nil {
+		if project.Remote != "" {
+			// One level at a time: the root ships now, each folder ships when
+			// the user opens it, so a huge workspace costs one ReadDir.
+			if entries, err := filesService.ListDir(ctx, project.Path, ""); err == nil {
+				result.lazy = map[string][]files.Entry{"": entries}
+			} else {
+				result.err = err.Error()
+			}
+		} else if tree, err := filesService.List(ctx, project.Path); err == nil {
 			result.files = tree.Paths
-			result.truncated = tree.Truncated
 		} else {
 			result.err = err.Error()
 		}
@@ -156,8 +167,8 @@ func (a *App) ensurePanels(project projects.Project) {
 		if project.Remote != "" && result.err == "" {
 			if raw, err := json.Marshal(cachePanel{
 				Root: result.root, Branch: result.branch, Changes: result.changes,
-				Worktrees: result.worktrees, Repos: result.repos, Files: result.files,
-				RepoBranches: result.repoBranches, Truncated: result.truncated,
+				Worktrees: result.worktrees, Repos: result.repos,
+				RepoBranches: result.repoBranches,
 			}); err == nil {
 				a.remoteCache.Put("panels", project.ID, string(raw))
 			}
@@ -172,4 +183,70 @@ func (a *App) ensurePanels(project projects.Project) {
 func (a *App) refreshPanels(project projects.Project) {
 	a.panels[project.ID] = &panelData{}
 	a.ensurePanels(project)
+}
+
+// refreshRemoteExplorer re-ships an older server daemon, then reloads the
+// tree: the manual refresh for a browse that transfers one level at a time.
+func (a *App) refreshRemoteExplorer(project projects.Project) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		if _, err := a.syncRemoteDaemon(ctx, project.Remote); err != nil {
+			a.post(func() { a.status = err.Error() })
+		}
+		a.post(func() { a.refreshPanels(project) })
+	}()
+}
+
+// ensureLazyDir fetches one remote directory level once, when a folder opens.
+// An unreadable level reads as empty until a refresh asks again.
+func (a *App) ensureLazyDir(project projects.Project, data *panelData, dir string) {
+	if project.Remote == "" || data.lazy[dir] != nil || data.lazyBusy[dir] {
+		return
+	}
+	if data.lazyBusy == nil {
+		data.lazyBusy = map[string]bool{}
+	}
+	data.lazyBusy[dir] = true
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		var entries []files.Entry
+		if _, err := a.ensureRemoteBackend(project.Remote); err == nil {
+			entries, err = a.filesForProject(project).ListDir(ctx, project.Path, dir)
+			if err != nil {
+				entries = nil
+			}
+		}
+		a.post(func() {
+			data.lazyBusy[dir] = false
+			if data.lazy == nil {
+				data.lazy = map[string][]files.Entry{}
+			}
+			if entries == nil {
+				entries = []files.Entry{}
+			}
+			data.lazy[dir] = entries
+		})
+	}()
+}
+
+// ensureFullFiles fetches the whole tree once for the picker and @ mentions,
+// which match across every folder; the explorer itself stays level-by-level.
+func (a *App) ensureFullFiles(project projects.Project, data *panelData) {
+	if project.Remote == "" || data.files != nil || data.fullBusy || data.loading {
+		return
+	}
+	data.fullBusy = true
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		tree, err := a.filesForProject(project).List(ctx, project.Path)
+		a.post(func() {
+			data.fullBusy = false
+			if err == nil {
+				data.files = tree.Paths
+			}
+		})
+	}()
 }

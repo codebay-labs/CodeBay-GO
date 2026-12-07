@@ -35,6 +35,28 @@ func (s *Service) List(ctx context.Context, raw json.RawMessage) (any, error) {
 	return tree, nil
 }
 
+type listDirParams struct {
+	Directory string `json:"directory"`
+	Path      string `json:"path,omitempty"`
+}
+
+// ListDir answers files.listDir: one level, for a browser that opens folders
+// on demand instead of transferring the whole tree.
+func (s *Service) ListDir(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p listDirParams
+	if err := decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if p.Directory == "" {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "directory is required")
+	}
+	entries, err := s.files.ListDir(ctx, p.Directory, p.Path)
+	if err != nil {
+		return nil, fileError(err)
+	}
+	return entries, nil
+}
+
 type searchParams struct {
 	Directory string   `json:"directory"`
 	Query     string   `json:"query"`

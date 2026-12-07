@@ -62,14 +62,16 @@ func (a *App) globalTabStrip(c *ui.Context) {
 		AlignItems(ui.Center).Children(func() {
 		ui.ScrollHorizontal(c).Shrink(0).Children(func() {
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-				if a.workbenchOpen {
-					a.workbenchTabChip(c)
-				}
 				for _, tab := range a.mainTabs() {
 					if a.stripCurrentProject && tab.ProjectID != a.activeProject {
 						continue
 					}
 					a.tabItem(c, tab)
+				}
+				// The workbench joins the strip like any other tab: after the
+				// sessions already open, never forced in front of them.
+				if a.workbenchOpen {
+					a.workbenchTabChip(c)
 				}
 				for _, tab := range a.readerTabs {
 					a.readerTabChip(c, tab)

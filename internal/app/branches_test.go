@@ -522,3 +522,26 @@ func TestWorkbenchIsATab(t *testing.T) {
 		t.Fatalf("the empty page button left front = %q", state.frontKind())
 	}
 }
+
+// TestWorkbenchTabNeverJumpsAheadOfSessions pins the strip order: opening the
+// workbench (Git mode does it automatically) appends its chip after the tabs
+// already open instead of forcing itself in front of them.
+func TestWorkbenchTabNeverJumpsAheadOfSessions(t *testing.T) {
+	state := homeTestApp(t)
+	tab := state.runs.OpenAgent("p1", "/Users/wu/Harbor", "openCode", "OpenCode", "顺序探针会话")
+	state.setActiveRun(tab.ID)
+	state.openWorkbenchTab()
+	tt := ui.NewTester(state.View, 1280, 820)
+	tt.Frame()
+	session, ok := tt.Find("顺序探针会话")
+	if !ok {
+		t.Fatalf("session tab missing from the strip; texts = %v", tt.Texts())
+	}
+	wb, ok := tt.Find("工作台标签页")
+	if !ok {
+		t.Fatal("workbench chip missing from the strip")
+	}
+	if wb.X < session.X {
+		t.Fatalf("workbench forced in front of the sessions: wb.X=%v session.X=%v", wb.X, session.X)
+	}
+}

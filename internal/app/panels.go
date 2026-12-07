@@ -30,7 +30,10 @@ type panelData struct {
 	// repoBranches maps each top-level checkout to its branch, so the
 	// explorer wears branches instead of file counts.
 	repoBranches map[string]string
-	err          string
+	// truncated marks a tree the entry ceiling cut, so the explorer can say
+	// "20000+" instead of pretending the list ended.
+	truncated bool
+	err       string
 }
 
 func (a *App) panelsFor(projectID string) *panelData {
@@ -55,6 +58,7 @@ type cachePanel struct {
 	Repos        []string             `json:"repos"`
 	Files        []string             `json:"files"`
 	RepoBranches map[string]string    `json:"repoBranches"`
+	Truncated    bool                 `json:"truncated"`
 }
 
 func (a *App) ensurePanels(project projects.Project) {
@@ -72,7 +76,7 @@ func (a *App) ensurePanels(project projects.Project) {
 					loading: true, loaded: true, cached: true,
 					root: cp.Root, branch: cp.Branch, changes: cp.Changes,
 					worktrees: cp.Worktrees, repos: cp.Repos, files: cp.Files,
-					repoBranches: cp.RepoBranches,
+					repoBranches: cp.RepoBranches, truncated: cp.Truncated,
 				}
 				a.panels[project.ID] = data
 			}
@@ -100,6 +104,7 @@ func (a *App) ensurePanels(project projects.Project) {
 		result := &panelData{loaded: true}
 		if tree, err := filesService.List(ctx, project.Path); err == nil {
 			result.files = tree.Paths
+			result.truncated = tree.Truncated
 		} else {
 			result.err = err.Error()
 		}
@@ -152,7 +157,7 @@ func (a *App) ensurePanels(project projects.Project) {
 			if raw, err := json.Marshal(cachePanel{
 				Root: result.root, Branch: result.branch, Changes: result.changes,
 				Worktrees: result.worktrees, Repos: result.repos, Files: result.files,
-				RepoBranches: result.repoBranches,
+				RepoBranches: result.repoBranches, Truncated: result.truncated,
 			}); err == nil {
 				a.remoteCache.Put("panels", project.ID, string(raw))
 			}

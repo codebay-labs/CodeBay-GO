@@ -147,37 +147,41 @@ func (s *Service) listWithGit(ctx context.Context, root string) ([]string, bool)
 
 // walk is the filesystem fallback: hidden entries and their descendants are
 // skipped by name, so a build directory the machine happens to hide cannot
-// reappear depending on a per-machine flag.
+// reappear depending on a per-machine flag. Breadth-first, so the ceiling cuts
+// the deepest leaves: a depth-first walk let one huge early-alphabet repository
+// swallow every top-level sibling after it, and the sidebar drew only half the
+// workspace.
 func walk(root string, limit int) ([]string, bool) {
 	var paths []string
 	truncated := false
-	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+	queue := []string{root}
+	for len(queue) > 0 && !truncated {
+		dir := queue[0]
+		queue = queue[1:]
+		entries, err := os.ReadDir(dir)
 		if err != nil {
-			return nil
+			continue
 		}
-		if path == root {
-			return nil
-		}
-		if strings.HasPrefix(entry.Name(), ".") {
-			if entry.IsDir() {
-				return filepath.SkipDir
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), ".") {
+				continue
 			}
-			return nil
+			full := filepath.Join(dir, entry.Name())
+			if entry.IsDir() {
+				queue = append(queue, full)
+				continue
+			}
+			relative, relErr := filepath.Rel(root, full)
+			if relErr != nil {
+				continue
+			}
+			paths = append(paths, filepath.ToSlash(relative))
+			if len(paths) >= limit*2 {
+				truncated = true
+				break
+			}
 		}
-		if entry.IsDir() {
-			return nil
-		}
-		relative, relErr := filepath.Rel(root, path)
-		if relErr != nil {
-			return nil
-		}
-		paths = append(paths, filepath.ToSlash(relative))
-		if len(paths) >= limit*2 {
-			truncated = true
-			return filepath.SkipAll
-		}
-		return nil
-	})
+	}
 	return paths, truncated
 }
 

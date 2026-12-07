@@ -2,6 +2,7 @@ package files
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -176,5 +177,26 @@ func runGit(t *testing.T, dir string, args ...string) {
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git %v: %v (%s)", args, err, out)
+	}
+}
+
+// TestWalkCeilingCutsLeavesNotTopLevelDirs pins the breadth-first order: a huge
+// repository early in the alphabet must not swallow the siblings the sidebar
+// draws at the workspace root.
+func TestWalkCeilingCutsLeavesNotTopLevelDirs(t *testing.T) {
+	root := t.TempDir()
+	for i := 0; i < 4; i++ {
+		write(t, filepath.Join(root, "a", fmt.Sprintf("f%d.txt", i)), "x")
+	}
+	for i := 0; i < 40; i++ {
+		write(t, filepath.Join(root, "a", "deep", fmt.Sprintf("g%d.txt", i)), "x")
+	}
+	write(t, filepath.Join(root, "z", "keep.txt"), "x")
+	paths, truncated := walk(root, 5)
+	if !truncated {
+		t.Fatal("ceiling not reached")
+	}
+	if !contains(paths, "z/keep.txt") {
+		t.Fatalf("top-level sibling swallowed by the ceiling: %v", paths)
 	}
 }

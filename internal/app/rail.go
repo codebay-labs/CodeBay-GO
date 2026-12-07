@@ -380,8 +380,13 @@ func (a *App) modeActions(c *ui.Context) {
 	project, ok := a.project(a.activeProject)
 	pill := ""
 	if ok {
-		if n := len(a.panelsFor(project.ID).files); n > 0 {
-			pill = fmt.Sprintf(t("%d 项", "%d items"), n)
+		data := a.panelsFor(project.ID)
+		if n := len(data.files); n > 0 {
+			format := t("%d 项", "%d items")
+			if data.truncated {
+				format = t("%d+ 项", "%d+ items")
+			}
+			pill = fmt.Sprintf(format, n)
 		}
 	}
 	a.railTitleRow(c, t("资源管理器", "Explorer"), pill, a.palette.Muted, func() {

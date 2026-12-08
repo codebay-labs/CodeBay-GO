@@ -247,7 +247,7 @@ func (a *App) agentPermissionButton(c *ui.Context, tab *Tab) {
 // attachmentImageTile shows a pasted picture as a small rounded thumbnail:
 // the picture itself is the chip, no name bar. Hovering floats a remove badge
 // on its top-right corner.
-func (a *App) attachmentImageTile(c *ui.Context, key, name, data string, remove func()) {
+func (a *App) attachmentImageTile(c *ui.Context, key, name, data string, remove, preview func()) {
 	p := a.palette
 	tile := ui.Column(c).Key(key).Label(name).Width(64).Height(64).Radius(10).Shrink(0).
 		Padding(4).Background(p.Raised).Border(1, p.Hairline).Tooltip(name)
@@ -268,13 +268,16 @@ func (a *App) attachmentImageTile(c *ui.Context, key, name, data string, remove 
 				remove()
 			}
 		})
-		ui.Row(c).FillWidth().Grow(1).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+		thumb := ui.Row(c).FillWidth().Grow(1).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 			if raw, err := decodeBase64(data); err == nil {
 				if src, err := ui.DecodeImage(raw); err == nil {
 					ui.Image(c, src).Width(52).Height(40).Fit(ui.Contain).Radius(4)
 				}
 			}
 		})
+		if thumb.Clicked() {
+			preview()
+		}
 	})
 }
 
@@ -316,7 +319,7 @@ func (a *App) agentAttachmentRow(c *ui.Context, tab *Tab) {
 		}
 		for i, att := range tab.agentAttachments {
 			if att.IsImage {
-				a.attachmentImageTile(c, "agent-att:"+att.Name, att.Name, att.Data, func() { remove = i })
+				a.attachmentImageTile(c, "agent-att:"+att.Name, att.Name, att.Data, func() { remove = i }, func() { a.previewAttachmentData(att.Data, att.MimeType) })
 				continue
 			}
 			chip := ui.Row(c).Key("agent-att:"+att.Name).Gap(5).Height(26).Padding(0, 7).
@@ -907,10 +910,15 @@ func (a *App) homePaste(c *ui.Context, text string) bool {
 		return true
 	}
 	if png, err := c.Services().ReadClipboardData(transfer.PNG).Read(transfer.PNG); err == nil && len(png) > 0 && len(png) <= 8<<20 {
-		a.draftImages = append(a.draftImages, agentAttachment{
-			Name: t("粘贴的图片", "Pasted image"), IsImage: true,
-			MimeType: "image/png", Data: base64.StdEncoding.EncodeToString(png),
-		})
+		go func() {
+			data, mime := compressImage(png, "image/png")
+			a.post(func() {
+				a.draftImages = append(a.draftImages, agentAttachment{
+					Name: t("粘贴的图片", "Pasted image"), IsImage: true,
+					MimeType: mime, Data: base64.StdEncoding.EncodeToString(data),
+				})
+			})
+		}()
 		return true
 	}
 	return a.pasteClipboardAttachments(c, text)

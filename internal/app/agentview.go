@@ -450,13 +450,18 @@ func (a *App) agentUserCard(c *ui.Context, tab *Tab, index int, entry acp.Entry)
 	// The user's turn is a right-aligned card: a raised bubble with a hairline
 	// edge tells it from the agent's flat markdown at a glance.
 	ui.Column(c).AlignSelf(ui.End).MaxWidth(560).Gap(6).Children(func() {
+		if len(entry.Images) > 0 {
+			// Pictures lead the turn and hug the right edge, like the bubble.
+			ui.Row(c).Justify(ui.End).Children(func() {
+				a.agentImageRow(c, tab, index, 0, entry.Images)
+			})
+		}
 		if entry.Text != "" {
 			ui.Column(c).Padding(9, 12).Radius(agentCardRadius).
 				Background(p.Raised).Border(1, p.Hairline).Children(func() {
 				ui.Text(c, entry.Text).FontSize(agentBodyFont).TextColor(p.Ink).Selectable()
 			})
 		}
-		a.agentImageRow(c, tab, index, 0, entry.Images)
 		if len(entry.Attachments) > 0 {
 			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
 				for _, name := range entry.Attachments {
@@ -591,7 +596,9 @@ func (a *App) agentImageRow(c *ui.Context, tab *Tab, index, base int, images []a
 			// ponytail: first decode still runs on the main thread and the cache
 			// lives until the session resets; move decoding to entry ingest if a
 			// huge first picture ever janks a frame.
-			ui.Image(c, src).Height(120).Fit(ui.Contain).Radius(6)
+			if ui.Image(c, src).Height(120).Fit(ui.Contain).Radius(6).Clicked() {
+				a.previewAttachmentData(img.Data, img.MimeType)
+			}
 		}
 	})
 }

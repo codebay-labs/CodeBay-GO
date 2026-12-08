@@ -1,9 +1,13 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/jpeg"
+	_ "image/png"
 	"os"
 	"path/filepath"
 	"slices"
@@ -356,11 +360,20 @@ func (a *App) agentAddFiles(tab *Tab, paths []string) {
 				a.fetchRemoteImage(tab, project, path, mime)
 				continue
 			}
-			if data, err := os.ReadFile(path); err == nil && len(data) <= files.MaxAttachmentBytes {
-				att.IsImage = true
-				att.MimeType = mime
-				att.Data = base64.StdEncoding.EncodeToString(data)
-			}
+			// Reading and shrinking a screenshot costs hundreds of ms: off the
+			// main thread, or attaching a picture janks the whole window.
+			go func(path, mime string, att agentAttachment) {
+				if data, err := os.ReadFile(path); err == nil {
+					data, mime = compressImage(data, mime)
+					if len(data) <= files.MaxAttachmentBytes {
+						att.IsImage = true
+						att.MimeType = mime
+						att.Data = base64.StdEncoding.EncodeToString(data)
+					}
+				}
+				a.post(func() { a.agentAttach(tab, att) })
+			}(path, mime, att)
+			continue
 		}
 		a.agentAttach(tab, att)
 	}
@@ -394,7 +407,11 @@ func (a *App) fetchRemoteImage(tab *Tab, project projects.Project, path, mime st
 			if err := b.transport.rpc(ctx, protocol.MethodFilesRead, map[string]any{
 				"directory": project.Path, "path": rel, "base64": true,
 			}, &out); err == nil && out.Data != "" {
-				att.IsImage, att.MimeType, att.Data = true, mime, out.Data
+				if raw, derr := base64.StdEncoding.DecodeString(out.Data); derr == nil {
+				raw, mime = compressImage(raw, mime)
+				out.Data = base64.StdEncoding.EncodeToString(raw)
+			}
+			att.IsImage, att.MimeType, att.Data = true, mime, out.Data
 			}
 		}
 		a.post(func() { a.agentAttach(tab, att) })
@@ -406,10 +423,83 @@ func (a *App) agentAddImageBytes(tab *Tab, data []byte) {
 	if len(data) == 0 || len(data) > 8<<20 {
 		return
 	}
-	tab.agentAttachments = append(tab.agentAttachments, agentAttachment{
-		Name: t("粘贴的图片", "Pasted image"), IsImage: true,
-		MimeType: "image/png", Data: base64.StdEncoding.EncodeToString(data),
-	})
+	go func() {
+		data, mime := compressImage(data, "image/png")
+		a.post(func() {
+			a.agentAttach(tab, agentAttachment{
+				Name: t("粘贴的图片", "Pasted image"), IsImage: true,
+				MimeType: mime, Data: base64.StdEncoding.EncodeToString(data),
+			})
+		})
+	}()
+}
+
+// maxImageSide caps the longest side of a picture sent to the agent: enough
+// to read a code screenshot, a fraction of the bytes of a full retina grab.
+const maxImageSide = 1568
+
+// compressImage shrinks an oversized picture and re-encodes it as JPEG so the
+// wire carries hundreds of KB instead of megabytes. Animations and formats the
+// stdlib cannot decode ride untouched.
+// ponytail: nearest-neighbour shrink; switch to golang.org/x/image/draw
+// (CatmullRom) if downscaled text ever reads poorly.
+func compressImage(data []byte, mime string) ([]byte, string) {
+	if mime == "image/gif" {
+		return data, mime
+	}
+	src, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return data, mime
+	}
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	oversize := w > maxImageSide || h > maxImageSide
+	if !oversize && (mime != "image/png" || len(data) <= 256<<10) {
+		return data, mime
+	}
+	scale := 1.0
+	if side := max(w, h); side > maxImageSide {
+		scale = float64(maxImageSide) / float64(side)
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, max(1, int(float64(w)*scale)), max(1, int(float64(h)*scale))))
+	for y := 0; y < dst.Bounds().Dy(); y++ {
+		for x := 0; x < dst.Bounds().Dx(); x++ {
+			dst.Set(x, y, src.At(b.Min.X+int(float64(x)/scale), b.Min.Y+int(float64(y)/scale)))
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 85}); err != nil {
+		return data, mime
+	}
+	return buf.Bytes(), "image/jpeg"
+}
+
+// previewImageBytes shows an in-memory picture in the reader. The reader only
+// reads files, so the bytes land in a temp file it opens read-only; a preview
+// never touches the project path, which for a remote project is not local.
+// ponytail: temp files stay until the OS cleans the temp dir; unlink on reader
+// close if that ever matters.
+func (a *App) previewImageBytes(data []byte, mime string) {
+	ext := ".png"
+	if mime == "image/jpeg" {
+		ext = ".jpg"
+	}
+	f, err := os.CreateTemp("", "cb-preview-*"+ext)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if _, err := f.Write(data); err != nil {
+		return
+	}
+	a.openExternalPreview(f.Name(), 0)
+}
+
+// previewAttachmentData opens a composer or timeline picture from its bytes.
+func (a *App) previewAttachmentData(data, mime string) {
+	if raw, err := decodeBase64(data); err == nil {
+		a.previewImageBytes(raw, mime)
+	}
 }
 
 // imageMime reports the MIME type of a picture by its extension.

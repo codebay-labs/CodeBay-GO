@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -37,6 +38,11 @@ func TestHomePasteTakesClipboardPicture(t *testing.T) {
 		a.draftAttachmentsRow(c)
 	}, 800, 600)
 	tt.SetClipboardData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, buf.Bytes()))))
+	tt.Frame()
+	// The picture is shrunk off the main thread: wait for it to land.
+	for i := 0; i < 200 && len(a.draftImages) == 0; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
 	tt.Frame()
 	if len(a.draftImages) != 1 || !a.draftImages[0].IsImage || a.draftImages[0].MimeType != "image/png" {
 		t.Fatalf("draft images = %+v", a.draftImages)

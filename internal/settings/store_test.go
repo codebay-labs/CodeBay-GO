@@ -420,3 +420,26 @@ func TestRejectsBadInstalledAt(t *testing.T) {
 		t.Fatalf("patch err %v", err)
 	}
 }
+
+// TestRemoteSharedDirDefaults guards the shared-directory settings: a remote
+// object written before the feature existed must fill the new keys' defaults.
+func TestRemoteSharedDirDefaults(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(path, []byte(`{"remote":{"connectTimeoutSeconds":30}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := Open(path).Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote, ok := doc.Values["remote"].(map[string]any)
+	if !ok {
+		t.Fatalf("remote not an object: %v", doc.Values["remote"])
+	}
+	if remote["sharedDirEnabled"] != false {
+		t.Fatalf("sharedDirEnabled default %v", remote["sharedDirEnabled"])
+	}
+	if remote["mirrorRoot"] != "" || remote["syncIgnore"] != "" {
+		t.Fatalf("mirrorRoot/syncIgnore defaults %v %v", remote["mirrorRoot"], remote["syncIgnore"])
+	}
+}

@@ -57,6 +57,7 @@ type uiState struct {
 	remoteOpen    bool
 	remoteHost    string
 	remotePath    string
+	remoteEditID  string
 	removeID      string
 	removeName    string
 	addChoiceOpen bool

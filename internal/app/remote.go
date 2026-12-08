@@ -459,20 +459,36 @@ func (a *App) closeRemotes() {
 	for id := range a.vfs {
 		a.unmountProjectVFS(id)
 	}
-	for host, b := range a.remotes {
-		if b.agent != nil {
-			b.agent.Close()
-		}
-		if b.transport != nil {
-			b.transport.closeAll()
-		}
-		if b.forward != nil {
-			_ = b.forward.Close()
-		}
-		_ = exec.Command("ssh", "-o", "ControlPath="+sshControlPath(host), "-O", "exit", host).Run()
+	for host := range a.remotes {
+		a.closeRemote(host)
 	}
-	a.remotes = map[string]*remoteBackend{}
-	a.remoteStates = map[string]*remoteConnState{}
+}
+
+// closeRemote drops one host's tunnels and SSH master. A host another project
+// still lists keeps its backend: callers check before retiring it.
+func (a *App) closeRemote(host string) {
+	a.remotesMu.Lock()
+	b := a.remotes[host]
+	if b == nil {
+		a.remotesMu.Unlock()
+		return
+	}
+	delete(a.remotes, host)
+	delete(a.remoteStates, host)
+	// ponytail: a boot already in flight for this host re-inserts its backend
+	// when it finishes; nothing lists it, and closeRemotes reaps it at quit.
+	delete(a.remoteBoots, host)
+	a.remotesMu.Unlock()
+	if b.agent != nil {
+		b.agent.Close()
+	}
+	if b.transport != nil {
+		b.transport.closeAll()
+	}
+	if b.forward != nil {
+		_ = b.forward.Close()
+	}
+	_ = exec.Command("ssh", "-o", "ControlPath="+sshControlPath(host), "-O", "exit", host).Run()
 }
 
 // remoteStartScript starts the isolated daemon; a second start loses the lock

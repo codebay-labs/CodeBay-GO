@@ -117,27 +117,42 @@ func (a *App) projectDialogs(c *ui.Context) {
 	}
 	if st.remoteOpen {
 		remoteOpen := true
+		editing := st.remoteEditID != ""
 		ui.Modal(c, &remoteOpen, func() {
-			ui.Text(c, t("添加远程项目", "Add remote project")).FontSize(15).Bold().TextColor(p.Ink)
+			title, save := t("添加远程项目", "Add remote project"), t("添加", "Add")
+			if editing {
+				title, save = t("远程设置", "SSH Settings"), t("保存", "Save")
+			}
+			ui.Text(c, title).FontSize(15).Bold().TextColor(p.Ink)
 			ui.Text(c, t("SSH 目标（user@host，可带 :端口，或用 ~/.ssh/config 的 Host 别名）", "SSH destination (user@host, optional :port, or a ~/.ssh/config alias)")).FontSize(12)
 			ui.TextInput(c, &st.remoteHost).AutoFocus().FillWidth()
 			ui.Text(c, t("服务器上的项目绝对路径", "Absolute project path on the server")).FontSize(12)
 			pathInput := ui.TextInput(c, &st.remotePath).FillWidth()
 			submitted := pathInput.Submitted()
-			ui.Text(c, t("仅远程打开、不同步。要 Mac↔服务器双向同步，添加后右键项目→共享目录…。", "Remote-only, no sync. For Mac↔server two-way sync, right-click the project → Shared Directory… after adding.")).FontSize(11).TextColor(p.Faint)
+			if editing {
+				ui.Text(c, t("改 SSH 目标会断开旧服务器、关掉本项目标签页并重连；共享目录的 Mac 文件夹不变。", "Changing the SSH destination disconnects the old server, closes this project's tabs and reconnects; a shared directory's Mac folder is untouched.")).FontSize(11).TextColor(p.Faint)
+			} else {
+				ui.Text(c, t("仅远程打开、不同步。要 Mac↔服务器双向同步，添加后右键项目→共享目录…。", "Remote-only, no sync. For Mac↔server two-way sync, right-click the project → Shared Directory… after adding.")).FontSize(11).TextColor(p.Faint)
+			}
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 				if ui.Button(c, t("取消", "Cancel")).Clicked() {
 					st.remoteOpen = false
+					st.remoteEditID = ""
 					remoteOpen = false
 				}
-				if ui.PrimaryButton(c, t("添加", "Add")).Clicked() || submitted {
-					a.commitRemoteProject()
+				if ui.PrimaryButton(c, save).Clicked() || submitted {
+					if editing {
+						a.commitRemoteEdit()
+					} else {
+						a.commitRemoteProject()
+					}
 					remoteOpen = false
 				}
 			})
 		})
 		if !remoteOpen {
 			st.remoteOpen = false
+			st.remoteEditID = ""
 		}
 	}
 	if st.addChoiceOpen {
@@ -158,6 +173,7 @@ func (a *App) projectDialogs(c *ui.Context) {
 				if ui.PrimaryButton(c, t("远程项目（SSH）…", "Remote project (SSH)…")).Clicked() {
 					st.addChoiceOpen = false
 					choiceOpen = false
+					st.remoteEditID = ""
 					st.remoteOpen = true
 				}
 			})
@@ -262,6 +278,83 @@ func (a *App) commitRemoteProject() {
 	}
 	a.reload()
 	a.focusProjectLine(project.ID)
+}
+
+// beginRemoteEdit reopens the remote dialog prefilled, so an existing project
+// can move to another SSH destination or server path.
+func (a *App) beginRemoteEdit(p projects.Project) {
+	st := a.uiSt()
+	st.remoteEditID = p.ID
+	st.remoteHost = p.Remote
+	st.remotePath = p.Path
+	st.remoteOpen = true
+}
+
+// commitRemoteEdit repoints a remote project. A new host retires the old
+// tunnels and the project's tabs — their sessions live on the old server —
+// while a shared directory's Mac mirror stays put.
+func (a *App) commitRemoteEdit() {
+	st := a.uiSt()
+	id, host, path := st.remoteEditID, strings.TrimSpace(st.remoteHost), strings.TrimSpace(st.remotePath)
+	st.remoteEditID, st.remoteOpen = "", false
+	if id == "" || host == "" || !filepath.IsAbs(path) {
+		a.err = t("远程项目需要 SSH 目标和服务器上的绝对路径", "A remote project needs an SSH destination and an absolute server path")
+		return
+	}
+	a.post(func() {
+		p, ok := a.project(id)
+		if !ok {
+			return
+		}
+		hostChanged := p.Remote != host
+		pathChanged := filepath.Clean(p.Path) != filepath.Clean(path)
+		if !hostChanged && !pathChanged {
+			return
+		}
+		a.unmountProjectVFS(id)
+		if hostChanged {
+			if a.runs != nil {
+				for _, tab := range a.runs.List() {
+					if tab.ProjectID == id {
+						a.closeTab(tab.ID)
+					}
+				}
+			}
+			shared := false
+			for _, other := range a.projectList {
+				if other.ID != id && other.Remote == p.Remote {
+					shared = true
+				}
+			}
+			if !shared {
+				a.closeRemote(p.Remote)
+			}
+			if err := a.projectsStore.SetRemote(id, host); err != nil {
+				a.err = err.Error()
+				return
+			}
+			delete(a.sessions, id)
+			delete(a.scanned, id)
+		}
+		if pathChanged {
+			if err := a.projectsStore.Relocate(id, path); err != nil {
+				a.err = err.Error()
+				return
+			}
+		}
+		a.reload()
+		np, ok := a.project(id)
+		if !ok || np.Remote == "" {
+			return
+		}
+		if a.activeProject == id {
+			a.scanOnce(id)
+			if a.workbench != nil {
+				a.refreshWorkbench()
+			}
+		}
+		go a.mountProjectVFS(np)
+	})
 }
 
 // removeProject takes a project off the list and drops the rows its history

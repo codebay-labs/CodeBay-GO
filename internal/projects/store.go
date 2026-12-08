@@ -135,6 +135,12 @@ func (s *Store) SetSync(id, localMirror string) error {
 	return s.update(id, func(p *Project) { p.LocalMirror = localMirror })
 }
 
+// SetRemote repoints a project at another SSH destination; the old server's
+// daemon keeps its sessions, exactly like a removed project.
+func (s *Store) SetRemote(id, remote string) error {
+	return s.update(id, func(p *Project) { p.Remote = remote })
+}
+
 // ErrNotFound is returned by mutations that name a project that is not listed.
 var ErrNotFound = errors.New("projects: not found")
 

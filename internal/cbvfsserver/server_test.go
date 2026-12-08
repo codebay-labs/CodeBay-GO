@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/pkg/sftp"
 )
@@ -100,4 +101,34 @@ func TestSftpRoundTrip(t *testing.T) {
 	if _, err := cl.Open("/../escape"); err == nil {
 		t.Fatal("jail escape over sftp succeeded")
 	}
+}
+
+// TestManualE2E is the runnable end-to-end check of the whole mount path (Mac
+// server + ssh -R unix socket + remote FUSE agent). Skipped unless CBVFS_E2E=1;
+// the driver commands live in docs/superpowers/plans/2026-12-08-cbvfs-mount.md.
+func TestManualE2E(t *testing.T) {
+	if os.Getenv("CBVFS_E2E") == "" {
+		t.Skip("set CBVFS_E2E=1 and drive the remote side per the plan")
+	}
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "hello.txt"), []byte("hello from mac"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, f := range []struct{ name, val string }{{"/tmp/cbvfs-e2e.addr", s.Addr()}, {"/tmp/cbvfs-e2e.root", root}} {
+		if err := os.WriteFile(f.name, []byte(f.val), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 240; i++ {
+		if _, err := os.Stat("/tmp/cbvfs-e2e.done"); err == nil {
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	t.Fatal("e2e driver never signalled done")
 }

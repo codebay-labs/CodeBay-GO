@@ -312,9 +312,25 @@ exec 包装（create/flush/terminate）靠真机手动验收；纯函数 buildSy
 - 4c51531：共享目录对话框对「Mac 目录不存在或为空」加琥珀提示（空镜像→远端空是正确结果，不是故障）。
 - 延迟修复：Makefile darwin CLI 改 `CGO_ENABLED=1`。CGO0 时 `portable` 在 macOS 无 FSEvents 退化为轮询（秒级）；cgo 构建后 FSEvents 递归 watch 生效（10ms coalescing）。真机实测 Mac→远端 建文件 560ms、删除 644ms（含 ssh 探测往返）。`--watch-mode=portable` 不变，语义随构建能力升级。
 
+### 8.8 挂载模式落地（2026-12-08 晚，取代 8.7 的 Mutagen 路线）
+
+真机暴露同步路线的硬伤后（22GB module cache 首扫数十分钟、首传打满上行 bufferbloat、双副本冲突面），用户拍板改**挂载式**：远端按需读写 Mac 真实文件，零拷贝零首传。设计见 `docs/superpowers/specs/2026-12-08-cbvfs-mount-design.md`，计划见 `docs/superpowers/plans/2026-12-08-cbvfs-mount.md`。**Mutagen 已全删**（代码、资源、配置字段）。
+
+架构（方向反转：Mac 是服务端，服务器是客户端）：
+
+- Mac：`internal/cbvfsserver`（pkg/sftp Handlers 包一层 jail：Clean+EvalSymlinks+Rel 越界拒绝）监听 127.0.0.1 随机端口。
+- 隧道：`ssh -N -R <远端unix sock>:127.0.0.1:<port>`（复用 app 的 ssh master/askpass，服务器无需 sshd 反向可达 Mac）。
+- 远端：`cmd/cbvfsagent`（hanwen/go-fuse v2.7.2，CGO0 静态 linux amd64/arm64，Makefile 交叉编译入 resources/，sha256 校验部署到 `~/.codebay/cbvfsagent`，套路同 remote daemon）把 unix sock 上的 sftp 挂成 FUSE；Entry/Attr 超时置 0 = 不缓存，改完即见。
+- 生命周期 `internal/app/vfs.go`：mountProjectVFS / unmountProjectVFS / installVFSAgent / waitRemoteMarker；钩子=远程连接建立即挂载、退出/移除项目/改共享目录即卸载；无 flush 概念（常活）。
+- 配置收敛：settings 只留 `sharedDirEnabled`；projects 只留 `LocalMirror`（SyncSession/mirrorRoot/syncIgnore 删除）。
+
+真机 e2e（vm121，非 root uid1016）：读/写/改/删四向秒级可见，fusermount3 -u 后 agent 自退；可复跑命令在计划任务 5（TestManualE2E，CBVFS_E2E=1）。commit：68f9af3 / 15b9a53 / f36231d。包体 51→40.6MB（dmg 16MB）。
+
+**已知天花板（ponytail）**：每文件操作一个 RTT，远端 rg/git 全仓遍历慢——零拷贝的代价；升级路径=遍历型命令放远端真目录跑，或 agent 加 readdirplus/attr 缓存。断线=挂载点 IO 错误（不静默给旧数据）。
+
 ---
 
-## 附录 A：Mutagen 命令速查（本场景）
+## 附录 A：Mutagen 命令速查（历史路线，已删除，仅存档）
 
 ```bash
 # 安装（Mac 本地）

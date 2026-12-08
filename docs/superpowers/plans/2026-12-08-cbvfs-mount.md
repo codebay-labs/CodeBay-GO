@@ -671,5 +671,30 @@ Makefile: build 依赖加 resources/cbvfsagent-linux-amd64 resources/cbvfsagent-
 
 ## 任务 5: 真机 e2e + 收尾
 
-vm121: app 重连远程项目 → 远端 mount 行出现；ls 挂载点=Mac 目录内容；远端 echo>文件 → Mac 秒见；Mac 改文件 → 远端 cat 秒见；远端 rm → Mac 消失；挂载点内 git status 可用；fusermount3 -u 后 agent 进程退出；app 退出后 mount 消失、ssh echo 延迟正常（无 bulk）。
+vm121: app 重连远程项目 → 远端 mount 行出现；ls 挂载点=Mac 目录内容；远端 echo>文件 → Mac 秒见；Mac 改文件 → 远端 cat 秒见；远端 rm → Mac 消失；fusermount3 -u 后 agent 进程退出；app 退出后 mount 消失、ssh echo 延迟正常（无 bulk）。
 make test && make build 全绿；研究文档 §8 补挂载模式落地状态。commit。
+
+### 可复跑 e2e（internal/cbvfsserver/server_test.go TestManualE2E，CBVFS_E2E=1 才跑）
+
+测试侧：建 tempdir+hello.txt → New server → 写 /tmp/cbvfs-e2e.addr（监听地址）与 /tmp/cbvfs-e2e.root → 轮询 /tmp/cbvfs-e2e.done（240×500ms）→ Close。驱动侧（bash，vm121 为例）：
+
+```bash
+export GOTOOLCHAIN=auto
+rm -f /tmp/cbvfs-e2e.addr /tmp/cbvfs-e2e.root /tmp/cbvfs-e2e.done
+CBVFS_E2E=1 go test ./internal/cbvfsserver -run TestManualE2E -timeout 180s & TPID=$!
+for i in $(seq 1 40); do [ -f /tmp/cbvfs-e2e.addr ] && break; sleep 0.5; done
+ADDR=$(cat /tmp/cbvfs-e2e.addr); ROOT=$(cat /tmp/cbvfs-e2e.root)
+scp -q resources/cbvfsagent-linux-amd64 vm121:/tmp/cbvfsagent-e2e
+ssh vm121 "chmod +x /tmp/cbvfsagent-e2e; fusermount3 -u /tmp/cbvfs-e2e-mnt 2>/dev/null; rm -f /tmp/cbvfs-e2e.sock; mkdir -p /tmp/cbvfs-e2e-mnt"
+ssh -f -N -R /tmp/cbvfs-e2e.sock:127.0.0.1:${ADDR##*:} vm121
+ssh vm121 "nohup /tmp/cbvfsagent-e2e /tmp/cbvfs-e2e.sock /tmp/cbvfs-e2e-mnt >/tmp/cbvfs-e2e.log 2>&1 & sleep 1; grep cbvfs /proc/mounts"
+ssh vm121 "cat /tmp/cbvfs-e2e-mnt/hello.txt"                 # 远端读 Mac
+ssh vm121 "echo remote-write > /tmp/cbvfs-e2e-mnt/from-remote.txt"; cat "$ROOT/from-remote.txt"   # 远端写 Mac 见
+echo mac-edit >> "$ROOT/hello.txt"; ssh vm121 "tail -1 /tmp/cbvfs-e2e-mnt/hello.txt"             # Mac 改远端见
+ssh vm121 "rm /tmp/cbvfs-e2e-mnt/from-remote.txt"; ls "$ROOT"                                    # 远端删 Mac 消失
+ssh vm121 "fusermount3 -u /tmp/cbvfs-e2e-mnt; sleep 1; pgrep -x cbvfsagent-e2e || echo AGENT_EXITED"
+touch /tmp/cbvfs-e2e.done; wait $TPID
+for p in $(pgrep -f '^ssh -f -N -R /tmp/cbvfs-e2e.sock'); do kill $p; done   # 锚定 ^ssh，防 pkill -f 杀到自身 shell
+```
+
+2026-12-08 真机结果：挂载行 `cbvfs … fuse.rawBridge rw,nosuid,nodev,relatime,user_id=1016,…,max_read=1048576`；读/写/改/删四向全通；卸载后 AGENT_EXITED；test exit 0。

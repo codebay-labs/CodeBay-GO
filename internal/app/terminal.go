@@ -719,7 +719,7 @@ func (a *App) draftAttachmentsRow(c *ui.Context) {
 	remove, removeImage, removePasted := -1, -1, -1
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 		for i, img := range a.draftImages {
-			a.attachmentImageTile(c, fmt.Sprintf("draft-image:%d", i), img.Name, img.Data, func() { removeImage = i }, func() { a.previewAttachmentData(img.Data, img.MimeType) })
+			a.attachmentImageTile(c, fmt.Sprintf("draft-image:%d", i), img.Name, img.Data, func() { removeImage = i }, func() { a.previewAttachmentData(img.Name, img.Data, img.MimeType) })
 		}
 		for i, txt := range a.draftPasted {
 			a.pastedTextChip(c, fmt.Sprintf("draft-pasted:%d", i), txt, func() { removePasted = i })

@@ -1,11 +1,32 @@
 package app
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/jpeg"
+	"image/png"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 )
+
+// fixtureImages gives the sample user turn two pictures, one PNG and one JPEG,
+// so a headless frame shows the image row's alignment and both decoders.
+func fixtureImages() []acp.Image {
+	pic := image.NewRGBA(image.Rect(0, 0, 400, 300))
+	for i := 0; i < len(pic.Pix); i++ {
+		pic.Pix[i] = byte(i * 7)
+	}
+	var pngBuf, jpgBuf bytes.Buffer
+	_ = png.Encode(&pngBuf, pic)
+	_ = jpeg.Encode(&jpgBuf, pic, nil)
+	return []acp.Image{
+		{MimeType: "image/png", Data: base64.StdEncoding.EncodeToString(pngBuf.Bytes())},
+		{MimeType: "image/jpeg", Data: base64.StdEncoding.EncodeToString(jpgBuf.Bytes())},
+	}
+}
 
 // ShowMentionForRender seeds (on) or clears (off) the empty page's cover draft
 // so a headless frame shows the file menu floating over the composer.
@@ -85,6 +106,7 @@ func (a *App) OpenAgentForRender(projectPath string) {
 			{Content: "补失败两次后成功的测试", Status: "in_progress"},
 			{Content: "跑全量测试", Status: "pending"},
 		}},
+		{Kind: acp.EntryUser, Text: "两张截图都看一下。", Images: fixtureImages()},
 	}
 	// Keep one process block and one tool drawer open so the frame checks the
 	// single-line steps and the light drawer, not just the collapsed master.

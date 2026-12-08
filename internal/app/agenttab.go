@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/files"
@@ -474,31 +476,43 @@ func compressImage(data []byte, mime string) ([]byte, string) {
 	return buf.Bytes(), "image/jpeg"
 }
 
-// previewImageBytes shows an in-memory picture in the reader. The reader only
-// reads files, so the bytes land in a temp file it opens read-only; a preview
-// never touches the project path, which for a remote project is not local.
-// ponytail: temp files stay until the OS cleans the temp dir; unlink on reader
-// close if that ever matters.
-func (a *App) previewImageBytes(data []byte, mime string) {
-	ext := ".png"
-	if mime == "image/jpeg" {
-		ext = ".jpg"
-	}
-	f, err := os.CreateTemp("", "cb-preview-*"+ext)
+// previewAttachmentData opens a composer or timeline picture in the lightbox,
+// straight from its bytes: no temp file, and no touch of the project path,
+// which for a remote project is not local.
+func (a *App) previewAttachmentData(name, data, mime string) {
+	raw, err := decodeBase64(data)
 	if err != nil {
 		return
 	}
-	defer f.Close()
-	if _, err := f.Write(data); err != nil {
+	src, err := ui.DecodeImage(raw)
+	if err != nil {
 		return
 	}
-	a.openExternalPreview(f.Name(), 0)
+	a.imagePreviewName = name
+	a.imagePreviewSrc = src
+	a.imagePreviewOpen = true
 }
 
-// previewAttachmentData opens a composer or timeline picture from its bytes.
-func (a *App) previewAttachmentData(data, mime string) {
-	if raw, err := decodeBase64(data); err == nil {
-		a.previewImageBytes(raw, mime)
+// imagePreviewDialog shows the clicked picture near full size over a dimmed
+// window; clicking outside or Escape closes it (Modal's own dismissal).
+func (a *App) imagePreviewDialog(c *ui.Context) {
+	if a.imagePreviewSrc == nil {
+		return
+	}
+	p := a.palette
+	ui.Modal(c, &a.imagePreviewOpen, func() {
+		w, h := ui.ImageSize(a.imagePreviewSrc)
+		scale := min(1, 960/max(w, 1), 720/max(h, 1))
+		ui.Column(c).Padding(10).Radius(12).Background(p.Surface).Border(1, p.Edge).
+			Shadow(0, 18, 48, 0, ui.RGBA(0, 0, 0, 0.28)).Children(func() {
+			ui.Image(c, a.imagePreviewSrc).Width(w * scale).Height(h * scale).Fit(ui.Contain).Radius(6)
+			if a.imagePreviewName != "" {
+				ui.Text(c, a.imagePreviewName).FontSize(10.5).TextColor(p.Faint)
+			}
+		})
+	})
+	if !a.imagePreviewOpen {
+		a.imagePreviewSrc = nil
 	}
 }
 

@@ -596,8 +596,8 @@ func (a *App) agentImageRow(c *ui.Context, tab *Tab, index, base int, images []a
 			// ponytail: first decode still runs on the main thread and the cache
 			// lives until the session resets; move decoding to entry ingest if a
 			// huge first picture ever janks a frame.
-			if ui.Image(c, src).Height(120).Fit(ui.Contain).Radius(6).Clicked() {
-				a.previewAttachmentData(img.Data, img.MimeType)
+			if ui.Image(c, src).Width(160).Height(120).Fit(ui.Contain).Radius(6).Shrink(0).Clicked() {
+				a.previewAttachmentData(fmt.Sprintf("%s %d", t("图片", "Image"), i+1), img.Data, img.MimeType)
 			}
 		}
 	})

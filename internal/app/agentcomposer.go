@@ -319,7 +319,7 @@ func (a *App) agentAttachmentRow(c *ui.Context, tab *Tab) {
 		}
 		for i, att := range tab.agentAttachments {
 			if att.IsImage {
-				a.attachmentImageTile(c, "agent-att:"+att.Name, att.Name, att.Data, func() { remove = i }, func() { a.previewAttachmentData(att.Data, att.MimeType) })
+				a.attachmentImageTile(c, "agent-att:"+att.Name, att.Name, att.Data, func() { remove = i }, func() { a.previewAttachmentData(att.Name, att.Data, att.MimeType) })
 				continue
 			}
 			chip := ui.Row(c).Key("agent-att:"+att.Name).Gap(5).Height(26).Padding(0, 7).

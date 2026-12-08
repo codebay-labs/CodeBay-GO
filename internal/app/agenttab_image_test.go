@@ -6,6 +6,8 @@ import (
 	"image/jpeg"
 	"image/png"
 	"testing"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // noisePicture fills a picture with pseudo-random pixels so encode sizes are
@@ -53,5 +55,21 @@ func TestCompressImageShrinksBigPictures(t *testing.T) {
 	gif := []byte("GIF89a not really an animation")
 	if got, gm := compressImage(gif, "image/gif"); gm != "image/gif" || !bytes.Equal(got, gif) {
 		t.Fatal("an animation was re-encoded")
+	}
+}
+
+// TestPreviewAttachmentDataOpensLightbox pins the popup preview: clicking a
+// picture arms the modal with a decoded source, and the modal stays open
+// across frames until dismissed.
+func TestPreviewAttachmentDataOpensLightbox(t *testing.T) {
+	a := &App{palette: Light()}
+	a.previewAttachmentData("shot.png", png1x1, "image/png")
+	if !a.imagePreviewOpen || a.imagePreviewSrc == nil {
+		t.Fatal("clicking a picture did not arm the lightbox")
+	}
+	tt := ui.NewTester(func(c *ui.Context) { a.imagePreviewDialog(c) }, 800, 600)
+	tt.Frame()
+	if !a.imagePreviewOpen || a.imagePreviewSrc == nil {
+		t.Fatal("the lightbox dismissed itself on its first frame")
 	}
 }

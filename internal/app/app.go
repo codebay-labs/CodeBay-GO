@@ -124,6 +124,11 @@ type App struct {
 	draftNewWorktree bool
 	draftAttachments []string
 	draftImages      []agentAttachment
+	// imagePreview is the lightbox over the window: the picture a composer
+	// tile or timeline image was clicked on, dismissed outside or by Escape.
+	imagePreviewOpen bool
+	imagePreviewSrc  ui.ImageSource
+	imagePreviewName string
 	// draftPasted carries over-size pastes as send-time blocks, not editor text.
 	draftPasted []string
 
@@ -1832,6 +1837,7 @@ func (a *App) View(c *ui.Context) {
 	})
 	a.settingsOverlay(c)
 	a.paletteOverlay(c)
+	a.imagePreviewDialog(c)
 	a.filePickDialog(c)
 	a.lspInstallDialog(c)
 	a.usagesDialog(c)

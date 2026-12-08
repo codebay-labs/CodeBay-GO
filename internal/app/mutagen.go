@@ -22,6 +22,9 @@ var defaultSyncIgnore = []string{
 	// real machine); left in, the first scan alone stalls the session for tens
 	// of minutes before anything reaches the server.
 	"pkg/mod",
+	// mygo's helper/toolchain cache: 3.0GB on a real machine, pure local
+	// build state; uploading it saturates the uplink and starves interactive ssh.
+	".build-helpers",
 	".DS_Store", "._*", ".git/**/*.lock", ".git/index.lock",
 }
 
@@ -34,6 +37,12 @@ func syncSessionName(id string) string { return "cb-" + id }
 // ponytail: two-way-resolved + bidirectional .git means a concurrent commit on
 // both ends lets the Mac overwrite the server's commit (research doc §4.1). The
 // upgrade path is two-way-safe + a conflict UI if that ceiling is hit in practice.
+//
+// ponytail: mutagen's ssh inherits the ssh config ControlMaster, so bulk transfer
+// shares one TCP connection with the app's ssh commands (head-of-line blocking).
+// Sharing is deliberate: password-auth hosts can only authenticate through the
+// master the app already established. Upgrade path: key-auth hosts + a dedicated
+// mutagen connection (ControlMaster=no) if interactive latency ever hurts again.
 func buildSyncArgs(p projects.Project, ignore []string) []string {
 	args := []string{
 		"sync", "create",
@@ -46,6 +55,10 @@ func buildSyncArgs(p projects.Project, ignore []string) []string {
 		// portable = native recursive watch when available (FSEvents on macOS,
 		// which needs the cgo-built CLI from the Makefile), polling otherwise.
 		"--watch-mode=portable",
+		// Compress the wire: an uncompressed initial staging of a source tree
+		// saturates the uplink and starves interactive ssh (12s for a bare
+		// "ssh host echo ok" while staging). deflate cuts text bytes several-fold.
+		"--compression=deflate",
 	}
 	for _, g := range ignore {
 		if g = strings.TrimSpace(g); g != "" {

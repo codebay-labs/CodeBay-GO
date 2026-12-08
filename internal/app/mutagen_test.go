@@ -21,6 +21,7 @@ func TestBuildSyncArgs(t *testing.T) {
 		"--ignore-vcs=false",
 		"--symlink-mode=portable",
 		"--watch-mode=portable",
+		"--compression=deflate",
 		"--ignore=node_modules",
 		"--ignore=.git/**/*.lock",
 	} {
@@ -31,6 +32,17 @@ func TestBuildSyncArgs(t *testing.T) {
 	for _, a := range args {
 		if a == "--ignore=" {
 			t.Fatalf("blank ignore kept: %v", args)
+		}
+	}
+	for _, want := range []string{"pkg/mod", ".build-helpers"} {
+		found := false
+		for _, g := range defaultSyncIgnore {
+			if g == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("defaultSyncIgnore missing %q", want)
 		}
 	}
 	if args[len(args)-2] != p.LocalMirror {

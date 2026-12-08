@@ -41,6 +41,9 @@ resources/codebay-linux.xz: $(LINUX_XZ_STALE)
 # own CLI + linux agent bundle and needs no brew install. The guard rebuilds only
 # when the pinned version changes or an artifact is missing; cached otherwise.
 MUTAGEN_VERSION := v0.18.1
+# The darwin CLI must build with cgo: that enables FSEvents recursive watching
+# (event-driven, ~10ms coalescing). CGO0 falls back to polling, which costs
+# seconds of sync latency. Linux agents stay CGO0 (pure Go, cross-compiled).
 .PHONY: force
 resources/mutagen: force
 	@if [ -x resources/mutagen ] && [ -f resources/mutagen-agents.tar.gz ] && [ "$$(cat resources/mutagen.version 2>/dev/null)" = "$(MUTAGEN_VERSION)" ]; then \
@@ -49,7 +52,7 @@ resources/mutagen: force
 		set -e; mkdir -p resources .build-helpers/mutagen; \
 		$(GO) mod download github.com/mutagen-io/mutagen@$(MUTAGEN_VERSION); \
 		MC=$$($(GO) env GOMODCACHE)/github.com/mutagen-io/mutagen@$(MUTAGEN_VERSION); \
-		(cd $$MC && CGO_ENABLED=0 $(GO) build -tags mutagencli -trimpath -ldflags '-s -w' -o $(CURDIR)/resources/mutagen ./cmd/mutagen); \
+		(cd $$MC && CGO_ENABLED=1 $(GO) build -tags mutagencli -trimpath -ldflags '-s -w' -o $(CURDIR)/resources/mutagen ./cmd/mutagen); \
 		(cd $$MC && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 $(GO) build -tags mutagenagent -trimpath -ldflags '-s -w' -o $(CURDIR)/.build-helpers/mutagen/linux_amd64 ./cmd/mutagen-agent); \
 		(cd $$MC && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 $(GO) build -tags mutagenagent -trimpath -ldflags '-s -w' -o $(CURDIR)/.build-helpers/mutagen/linux_arm64 ./cmd/mutagen-agent); \
 		tar czf resources/mutagen-agents.tar.gz -C .build-helpers/mutagen linux_amd64 linux_arm64; \
@@ -58,8 +61,16 @@ resources/mutagen: force
 	fi
 
 # render writes the headless screenshots to /tmp/codebay-go-*.png.
+# One instance at a time: concurrent runs once saturated the machine and froze
+# the desktop (2026-12-07). A second instance exits instead of piling on.
 render:
-	$(GO) run ./cmd/render
+	@lock=/tmp/codebay-render.lock; \
+	if mkdir $$lock 2>/dev/null; then echo $$$$ > $$lock/pid; \
+	elif kill -0 $$(cat $$lock/pid 2>/dev/null) 2>/dev/null; then \
+		echo "render: another instance is running; not starting a second" >&2; exit 1; \
+	else echo $$$$ > $$lock/pid; fi; \
+	trap 'rm -rf $$lock' EXIT; \
+	$(GO) run ./cmd/render $(if $(ONLY),-only $(ONLY),)
 
 fmt:
 	gofmt -w cmd internal

@@ -301,7 +301,15 @@ exec 包装（create/flush/terminate）靠真机手动验收；纯函数 buildSy
 
 **app 内用法**：设置 → 项目 → 远程，开「共享目录（双向同步）」、设 Mac 镜像根目录（留空 ~/CodeBayMirrors）；远程项目右键「共享目录…」设 Mac 本地目录位置与服务器路径（远程叫什么），保存即建会话。打开远程项目自动建会话，启动 agent 前 flush，移除项目 terminate，退出 flush（会话保留，后台 Mutagen daemon 继续同步）。缺 mutagen 时报 `brew install mutagen-io/mutagen/mutagen` 引导。
 
-**未做（Phase 2/3，YAGNI）**：命令级 $SHELL wrapper 零窗口 flush、two-way-safe 冲突 UI、源码构建内置 Mutagen、同步状态进度条 UI（当前仅 a.err 报错 + reload）。手动验收（Mac↔远端实时、git init/commit/status、断线不挂死）需真实远端环境，留待用户实测。
+**未做（Phase 2/3，YAGNI）**：命令级 $SHELL wrapper 零窗口 flush、two-way-safe 冲突 UI、同步状态进度条 UI（当前仅 a.err 报错 + reload）。
+
+**后续真机修复（2026-12-08 下午）**：
+
+- 0675967 路线B：源码构建纯 MIT CLI + linux agent bundle 内置（Makefile `resources/mutagen`），daemon 隔离到 `~/.codebay/mutagen`，去 brew 依赖。
+- 42f79e6 / 444bf11：ssh master 对齐 ssh config 的 ControlPath（密码认证主机可复用 app 已建连接）；beta 端点用 scp 语法 `host:/path`（`ssh://` 被 Mutagen transport 误解析成字面主机 ssh）。
+- cabb2b4：默认 ignore 加 `pkg/mod`（真机 22GB / ~69 万文件，首扫数十分钟陷阱）；sync create 前 `ssh mkdir -p` 预建远端根目录。
+- 4c51531：共享目录对话框对「Mac 目录不存在或为空」加琥珀提示（空镜像→远端空是正确结果，不是故障）。
+- 延迟修复：Makefile darwin CLI 改 `CGO_ENABLED=1`。CGO0 时 `portable` 在 macOS 无 FSEvents 退化为轮询（秒级）；cgo 构建后 FSEvents 递归 watch 生效（10ms coalescing）。真机实测 Mac→远端 建文件 560ms、删除 644ms（含 ssh 探测往返）。`--watch-mode=portable` 不变，语义随构建能力升级。
 
 ---
 

@@ -43,6 +43,8 @@ func buildSyncArgs(p projects.Project, ignore []string) []string {
 		"--symlink-mode=portable",
 		"--default-file-mode=0644",
 		"--default-directory-mode=0755",
+		// portable = native recursive watch when available (FSEvents on macOS,
+		// which needs the cgo-built CLI from the Makefile), polling otherwise.
 		"--watch-mode=portable",
 	}
 	for _, g := range ignore {

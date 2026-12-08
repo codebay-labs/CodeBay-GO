@@ -36,7 +36,7 @@ func TestBuildSyncArgs(t *testing.T) {
 	if args[len(args)-2] != p.LocalMirror {
 		t.Fatalf("alpha not Mac mirror: %v", args)
 	}
-	if args[len(args)-1] != "ssh://user@host/srv/proj" {
+	if args[len(args)-1] != "user@host:/srv/proj" {
 		t.Fatalf("beta wrong: %v", args)
 	}
 }

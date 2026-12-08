@@ -46,7 +46,10 @@ func buildSyncArgs(p projects.Project, ignore []string) []string {
 			args = append(args, "--ignore="+g)
 		}
 	}
-	beta := "ssh://" + p.Remote + p.Path // Path is absolute and starts with /
+	// Mutagen's ssh endpoint is scp-like ("host:/path"). An "ssh://" URL is
+	// misparsed by its transport (it dials literal host "ssh" on port 22), which
+	// surfaced as "unable to handshake with agent: ... Connection refused".
+	beta := p.Remote + ":" + p.Path // Path is absolute and starts with /
 	return append(args, p.LocalMirror, beta)
 }
 

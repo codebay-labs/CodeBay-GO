@@ -231,6 +231,13 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 	if err == nil {
 		a.remoteCache.Put("boot", host, "1")
 		a.runs.UseRemoteDaemon(host, b.transport)
+		// Shared mirrors come up with the remote connection: master and daemon
+		// are proven live here, so Mutagen never races the SSH handshake.
+		for _, p := range a.projectList {
+			if p.Remote == host {
+				go a.createProjectSync(p)
+			}
+		}
 		if a.retireStaleRemote(host, b) {
 			return a.ensureRemoteBackend(host)
 		}

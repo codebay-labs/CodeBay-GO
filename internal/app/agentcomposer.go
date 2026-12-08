@@ -93,7 +93,9 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 		// The pickers live at the foot of the input, where the eye lands before
 		// sending: the agent and the rewrite on the empty page, the session's
 		// model, effort and permission in both.
-		ui.Row(c).FillWidth().Gap(homeChipGap).AlignItems(ui.Center).Children(func() {
+		// Wrap: on a narrow column the pickers flow to a second line instead of
+		// crushing the send button to zero width.
+		ui.Row(c).FillWidth().Wrap().Gap(homeChipGap).AlignItems(ui.Center).Children(func() {
 			if tab != nil {
 				a.agentAttachButton(c, tab)
 			} else {
@@ -102,11 +104,11 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 			if home {
 				a.composerAgentButton(c)
 			}
-			if tab != nil {
-				a.agentConfigButton(c, tab, "model", "cpu")
-				a.agentConfigButton(c, tab, "thought_level", "sparkles")
-				a.agentPermissionButton(c, tab)
-			}
+			// Always drawn: the pickers fall back to defaults until the agent's
+			// own options arrive, so the foot never shows a hole.
+			a.agentConfigButton(c, tab, "model", "cpu")
+			a.agentConfigButton(c, tab, "thought_level", "sparkles")
+			a.agentPermissionButton(c, tab)
 			if home {
 				a.homeRewriteButton(c, tk)
 			}
@@ -183,6 +185,9 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 // it offers them, otherwise a client-side auto-approve switch (DeepSeek Harness
 // offers no native mode). An agent with its own modes needs no client switch.
 func (a *App) agentPermissionButton(c *ui.Context, tab *Tab) {
+	if tab == nil {
+		tab = &Tab{} // no session yet: the client-side default still draws
+	}
 	p := a.palette
 	// Permission presets are agent-specific: some agents advertise them as a
 	// "mode" config option, others as session modes. Use whichever is populated.

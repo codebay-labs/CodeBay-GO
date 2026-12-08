@@ -750,3 +750,21 @@ func TestRemoteCoverPrestarts(t *testing.T) {
 		t.Fatal("the remote cover never sent agent.start")
 	}
 }
+
+// TestComposerPickersFallBackToDefaults pins the blank page's foot: with no
+// session (daemon down, host still connecting) the model, effort and permission
+// chips still draw their defaults instead of leaving a hole.
+func TestComposerPickersFallBackToDefaults(t *testing.T) {
+	state := homeTestApp(t)
+	state.toggleAgent("openCode")
+	tt := ui.NewTester(state.View, 1280, 820)
+	tt.Frame()
+	if state.coverTab() != nil {
+		t.Fatal("no daemon: the blank page must have no pre-started session")
+	}
+	for _, want := range []string{"默认", "逐次确认"} {
+		if _, ok := tt.Find(want); !ok {
+			t.Fatalf("picker default %q missing from the blank page foot", want)
+		}
+	}
+}

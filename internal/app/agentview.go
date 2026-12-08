@@ -282,12 +282,16 @@ func (a *App) agentEmptyState(c *ui.Context, tab *Tab) {
 // agentConfigButton draws one session setting as a menu button: the current
 // value's name, and a check beside it in the list of the agent's options.
 func (a *App) agentConfigButton(c *ui.Context, tab *Tab, category, icon string) {
-	opt, ok := acp.FindConfig(tab.agentConfig, category)
-	if !ok || len(opt.Options) == 0 {
-		return
+	if tab == nil {
+		tab = &Tab{} // no session yet: the chip still draws its default
 	}
+	opt, ok := acp.FindConfig(tab.agentConfig, category)
+	hasOptions := ok && len(opt.Options) > 0
 	p := a.palette
-	label := configValueName(opt, opt.CurrentValue)
+	label := t("默认", "Default")
+	if hasOptions {
+		label = configValueName(opt, opt.CurrentValue)
+	}
 	button := ui.ButtonBase(c).Height(agentChipH).Padding(0, 8).Gap(5).Radius(agentChipRadius).
 		Background(p.Chip).Label(opt.Name)
 	if button.Hovered() {
@@ -302,6 +306,13 @@ func (a *App) agentConfigButton(c *ui.Context, tab *Tab, category, icon string) 
 			ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
 		}
 	})
+	if !hasOptions {
+		// Nothing fetched (yet): one checked default, the agent decides.
+		button.PopoverMenuButton(func(m *ui.Menu) {
+			m.Item(t("默认（由 Agent 决定）", "Default (agent decides)")).Checked(true)
+		})
+		return
+	}
 	if category == "model" {
 		// Dozens of models would span the window as a menu: a capped popover
 		// with a search field and provider groups instead.

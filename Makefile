@@ -24,7 +24,7 @@ test:
 # build packages the current platform into build/<os>-<arch>/: one binary carries
 # both the window and the daemon. The linux daemon rides along xz-compressed so
 # a remote project can install its server side over SSH on first connect.
-build: resources/codebay-linux.xz resources/mutagen
+build: resources/codebay-linux.xz resources/cbvfsagent-linux-amd64 resources/cbvfsagent-linux-arm64
 	$(GO) tool mygo build
 
 # The remote package is the daemon half alone (cmd/codebayd): no window, no
@@ -37,28 +37,14 @@ resources/codebay-linux.xz: $(LINUX_XZ_STALE)
 	xz -6 -c .build-helpers/codebay-linux > $@
 	sha256sum .build-helpers/codebay-linux | cut -d' ' -f1 > resources/codebay-linux.sha256
 
-# Mutagen sync engine, built from source (MIT, no SSPL) so the app carries its
-# own CLI + linux agent bundle and needs no brew install. The guard rebuilds only
-# when the pinned version changes or an artifact is missing; cached otherwise.
-MUTAGEN_VERSION := v0.18.1
-# The darwin CLI must build with cgo: that enables FSEvents recursive watching
-# (event-driven, ~10ms coalescing). CGO0 falls back to polling, which costs
-# seconds of sync latency. Linux agents stay CGO0 (pure Go, cross-compiled).
-.PHONY: force
-resources/mutagen: force
-	@if [ -x resources/mutagen ] && [ -f resources/mutagen-agents.tar.gz ] && [ "$$(cat resources/mutagen.version 2>/dev/null)" = "$(MUTAGEN_VERSION)" ]; then \
-		echo "mutagen $(MUTAGEN_VERSION) up to date"; \
-	else \
-		set -e; mkdir -p resources .build-helpers/mutagen; \
-		$(GO) mod download github.com/mutagen-io/mutagen@$(MUTAGEN_VERSION); \
-		MC=$$($(GO) env GOMODCACHE)/github.com/mutagen-io/mutagen@$(MUTAGEN_VERSION); \
-		(cd $$MC && CGO_ENABLED=1 $(GO) build -tags mutagencli -trimpath -ldflags '-s -w' -o $(CURDIR)/resources/mutagen ./cmd/mutagen); \
-		(cd $$MC && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 $(GO) build -tags mutagenagent -trimpath -ldflags '-s -w' -o $(CURDIR)/.build-helpers/mutagen/linux_amd64 ./cmd/mutagen-agent); \
-		(cd $$MC && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 $(GO) build -tags mutagenagent -trimpath -ldflags '-s -w' -o $(CURDIR)/.build-helpers/mutagen/linux_arm64 ./cmd/mutagen-agent); \
-		tar czf resources/mutagen-agents.tar.gz -C .build-helpers/mutagen linux_amd64 linux_arm64; \
-		echo "$(MUTAGEN_VERSION)" > resources/mutagen.version; \
-		echo "built mutagen $(MUTAGEN_VERSION)"; \
-	fi
+# The remote FUSE agent: pure Go, CGO0, static; deployed over SSH on first mount
+# like the linux daemon. /dev/fuse is 0666 and fusermount3 setuid on mainstream
+# distros, so the mount needs no root and no package install on the server.
+CBVFS_STALE := $(shell find cmd/cbvfsagent -name '*.go' -newer resources/cbvfsagent-linux-amd64 2>/dev/null)
+resources/cbvfsagent-linux-amd64: $(CBVFS_STALE) go.mod
+	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags '-s -w' -o $@ ./cmd/cbvfsagent
+resources/cbvfsagent-linux-arm64: $(CBVFS_STALE) go.mod
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags '-s -w' -o $@ ./cmd/cbvfsagent
 
 # render writes the headless screenshots to /tmp/codebay-go-*.png.
 # One instance at a time: concurrent runs once saturated the machine and froze

@@ -28,6 +28,11 @@ type Project struct {
 	CreatedAt    time.Time  `json:"createdAt"`
 	LastOpenedAt *time.Time `json:"lastOpenedAt,omitempty"`
 	GroupPath    *string    `json:"groupPath,omitempty"`
+	// LocalMirror is the Mac-side directory synced with this remote project's
+	// server path (Mutagen alpha). Empty means no shared directory.
+	LocalMirror string `json:"localMirror,omitempty"`
+	// SyncSession is the Mutagen session name (cb-<id>) once sync is created.
+	SyncSession string `json:"syncSession,omitempty"`
 }
 
 // Store reads and writes one projects.json. Every mutation is a read-modify-write
@@ -126,6 +131,12 @@ func (s *Store) Touch(id string, at time.Time) error {
 	return s.update(id, func(p *Project) { p.LastOpenedAt = &at })
 }
 
+// SetSync records the Mac mirror directory and the Mutagen session name for a
+// remote project's shared directory. Empty values clear them.
+func (s *Store) SetSync(id, localMirror, session string) error {
+	return s.update(id, func(p *Project) { p.LocalMirror = localMirror; p.SyncSession = session })
+}
+
 // ErrNotFound is returned by mutations that name a project that is not listed.
 var ErrNotFound = errors.New("projects: not found")
 
@@ -182,6 +193,12 @@ func (s *Store) saveLocked(list []Project) error {
 		}
 		if p.Remote != "" {
 			row["remote"] = p.Remote
+		}
+		if p.LocalMirror != "" {
+			row["localMirror"] = p.LocalMirror
+		}
+		if p.SyncSession != "" {
+			row["syncSession"] = p.SyncSession
 		}
 		rows = append(rows, row)
 	}

@@ -162,3 +162,39 @@ func TestRemoteSurvivesSave(t *testing.T) {
 		t.Fatalf("remote lost on save: %+v", got)
 	}
 }
+
+// TestSetSync guards the shared-directory fields: the Mac mirror and the Mutagen
+// session name must round-trip through the Swift-shape writer, or a remote
+// project loses its sync on reload.
+func TestSetSync(t *testing.T) {
+	s := openStore(t)
+	p := makeProject("44444444-4444-4444-4444-444444444444", "srv")
+	p.Path = "/home/u/proj"
+	p.Remote = "user@host"
+	if err := s.Add(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetSync(p.ID, "/Users/u/CodeBayMirrors/srv", "cb-"+p.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].LocalMirror != "/Users/u/CodeBayMirrors/srv" || got[0].SyncSession != "cb-"+p.ID {
+		t.Fatalf("sync fields lost on save: %+v", got)
+	}
+	data, _ := os.ReadFile(s.Path())
+	for _, want := range []string{`"localMirror": "/Users/u/CodeBayMirrors/srv"`, `"syncSession": "cb-` + p.ID + `"`} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("missing %s in:\n%s", want, data)
+		}
+	}
+	if err := s.SetSync(p.ID, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.Load()
+	if got[0].LocalMirror != "" || got[0].SyncSession != "" {
+		t.Fatalf("clear failed: %+v", got[0])
+	}
+}

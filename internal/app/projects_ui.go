@@ -125,6 +125,7 @@ func (a *App) projectDialogs(c *ui.Context) {
 			ui.Text(c, t("服务器上的项目绝对路径", "Absolute project path on the server")).FontSize(12)
 			pathInput := ui.TextInput(c, &st.remotePath).FillWidth()
 			submitted := pathInput.Submitted()
+			ui.Text(c, t("仅远程打开、不同步。要 Mac↔服务器双向同步，添加后右键项目→共享目录…。", "Remote-only, no sync. For Mac↔server two-way sync, right-click the project → Shared Directory… after adding.")).FontSize(11).TextColor(p.Faint)
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 				if ui.Button(c, t("取消", "Cancel")).Clicked() {
 					st.remoteOpen = false
@@ -170,11 +171,15 @@ func (a *App) projectDialogs(c *ui.Context) {
 		sharedOpen := true
 		ui.Modal(c, &sharedOpen, func() {
 			ui.Text(c, t("共享目录", "Shared Directory")).FontSize(15).Bold().TextColor(p.Ink)
-			ui.Text(c, t("Mac 本地共享目录位置（双向同步的权威端）", "Mac shared directory (the authoritative end of the two-way sync)")).FontSize(12)
+			ui.Text(c, t("把下面两个文件夹双向实时同步：任一端改动，另一端立刻看到；两边名字可以不同。", "Two-way real-time sync between the two folders below: a change on either end shows up on the other at once; the names may differ.")).FontSize(12).TextColor(p.Muted)
+			ui.Text(c, t("Mac 本地文件夹（你平时编辑的地方）", "Mac folder (where you edit)")).FontSize(12)
 			ui.TextInput(c, &st.sharedDirMirror).AutoFocus().FillWidth()
-			ui.Text(c, t("服务器上的项目绝对路径（远程叫什么）", "Absolute project path on the server")).FontSize(12)
+			ui.Text(c, t("服务器文件夹（远程项目路径，保存后项目迁到这里）", "Server folder (remote project path; the project moves here on save)")).FontSize(12)
 			pathInput := ui.TextInput(c, &st.sharedDirRemotePath).FillWidth()
 			submitted := pathInput.Submitted()
+			if !settingsBool(a.settingsValues, false, "remote", "sharedDirEnabled") {
+				ui.Text(c, t("注意：设置→项目→远程 的「共享目录」开关还没打开，保存后不会同步。", "Note: the Shared Directory switch in Settings → Projects → Remote is off; saving will not sync.")).FontSize(11).TextColor(p.Amber)
+			}
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 				if ui.Button(c, t("取消", "Cancel")).Clicked() {
 					st.sharedDirID = ""

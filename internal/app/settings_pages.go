@@ -510,7 +510,7 @@ func (a *App) settingsProjectsPage(c *ui.Context, writeErr *string) {
 		a.settingsSelectField(c, t("主机密钥", "Host Key"), []string{"remote", "hostKeyPolicy"}, hostKeys,
 			sshHostKeyPolicy(), settingsKeepValue, writeErr)
 		a.settingsToggle(c, t("共享目录（双向同步）", "Shared Directory (two-way sync)"),
-			t("用 Mutagen 把远程项目镜像到 Mac，双向实时同步", "Mirror remote projects to the Mac with Mutagen, two-way real-time"),
+			t("总开关：用 Mutagen 把远程项目镜像到 Mac 双向实时同步。每个项目的 Mac/服务器目录在 项目右键→共享目录… 里设", "Master switch: mirror remote projects to the Mac with Mutagen, two-way real-time. Per-project Mac/server folders are set via right-click → Shared Directory…"),
 			[]string{"remote", "sharedDirEnabled"}, false, writeErr)
 		a.settingsTextField(c, t("Mac 镜像根目录", "Mac Mirror Root"),
 			t("留空用 ~/CodeBayMirrors", "Empty uses ~/CodeBayMirrors"), "~/CodeBayMirrors",

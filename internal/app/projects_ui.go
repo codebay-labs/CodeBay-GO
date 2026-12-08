@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -174,6 +175,20 @@ func (a *App) projectDialogs(c *ui.Context) {
 			ui.Text(c, t("把下面两个文件夹双向实时同步：任一端改动，另一端立刻看到；两边名字可以不同。", "Two-way real-time sync between the two folders below: a change on either end shows up on the other at once; the names may differ.")).FontSize(12).TextColor(p.Muted)
 			ui.Text(c, t("Mac 本地文件夹（你平时编辑的地方）", "Mac folder (where you edit)")).FontSize(12)
 			ui.TextInput(c, &st.sharedDirMirror).AutoFocus().FillWidth()
+			// An empty (or missing) Mac folder syncs to an empty server folder;
+			// say so here, because "saved but nothing on the server" reads as a
+			// broken sync when it is actually a correct mirror of nothing.
+			if m := strings.TrimSpace(st.sharedDirMirror); m != "" {
+				empty := true
+				if f, err := os.Open(m); err == nil {
+					names, _ := f.Readdirnames(1)
+					_ = f.Close()
+					empty = len(names) == 0
+				}
+				if empty {
+					ui.Text(c, t("该 Mac 目录不存在或为空：同步后服务器目录也会是空的。先放入项目文件，或改指已有内容的目录。", "This Mac folder is missing or empty: the server folder will sync empty too. Put project files in it, or point at a folder that has content.")).FontSize(11).TextColor(p.Amber)
+				}
+			}
 			ui.Text(c, t("服务器文件夹（远程项目路径，保存后项目迁到这里）", "Server folder (remote project path; the project moves here on save)")).FontSize(12)
 			pathInput := ui.TextInput(c, &st.sharedDirRemotePath).FillWidth()
 			submitted := pathInput.Submitted()

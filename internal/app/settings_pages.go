@@ -509,6 +509,15 @@ func (a *App) settingsProjectsPage(c *ui.Context, writeErr *string) {
 		}
 		a.settingsSelectField(c, t("主机密钥", "Host Key"), []string{"remote", "hostKeyPolicy"}, hostKeys,
 			sshHostKeyPolicy(), settingsKeepValue, writeErr)
+		a.settingsToggle(c, t("共享目录（双向同步）", "Shared Directory (two-way sync)"),
+			t("用 Mutagen 把远程项目镜像到 Mac，双向实时同步", "Mirror remote projects to the Mac with Mutagen, two-way real-time"),
+			[]string{"remote", "sharedDirEnabled"}, false, writeErr)
+		a.settingsTextField(c, t("Mac 镜像根目录", "Mac Mirror Root"),
+			t("留空用 ~/CodeBayMirrors", "Empty uses ~/CodeBayMirrors"), "~/CodeBayMirrors",
+			[]string{"remote", "mirrorRoot"}, true, writeErr)
+		a.settingsTextField(c, t("同步忽略（逗号分隔）", "Sync Ignore (comma-separated)"),
+			t("叠加在内置默认之上", "On top of the built-in defaults"), "node_modules, .venv, .git/**/*.lock",
+			[]string{"remote", "syncIgnore"}, true, writeErr)
 	})
 	a.settingsFooter(c, t("主机名可用 ~/.ssh/config 里的 Host 别名。", "Host names may be aliases from ~/.ssh/config."))
 }

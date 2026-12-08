@@ -18,6 +18,10 @@ import (
 // other side with "another git process seems to be running".
 var defaultSyncIgnore = []string{
 	"node_modules", ".venv", ".cache", "dist", "build",
+	// The Go module cache is regenerable and enormous (22GB / ~690k files on a
+	// real machine); left in, the first scan alone stalls the session for tens
+	// of minutes before anything reaches the server.
+	"pkg/mod",
 	".DS_Store", "._*", ".git/**/*.lock", ".git/index.lock",
 }
 
@@ -202,6 +206,13 @@ func (a *App) createProjectSync(p projects.Project) {
 	// password and the agent handshake dies with "Permission denied".
 	if err := ensureSSHMaster(ctx, p.Remote, a.remoteConnectTimeout()); err != nil {
 		a.post(func() { a.err = err.Error() })
+		return
+	}
+	// Mutagen only creates a missing beta root after the first scan+transition,
+	// so on a big alpha the directory stays absent for a long time. Create it up
+	// front: the server side is visible immediately even while scanning.
+	if _, err := sshOutput(ctx, p.Remote, "mkdir -p "+shellQuote(p.Path)); err != nil {
+		a.post(func() { a.err = fmt.Sprintf("create remote dir %s: %v", p.Path, err) })
 		return
 	}
 	args := buildSyncArgs(p, a.syncIgnoreList())

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"image"
 	"os"
@@ -689,5 +690,63 @@ func TestSessionListsOpenOnDoubleClick(t *testing.T) {
 	tt.Frame()
 	if state.activeTab == base || webTabs() != 1 {
 		t.Fatalf("double click did not focus the home session (active=%q tabs=%d)", state.activeTab, webTabs())
+	}
+}
+
+// coverRemoteFake answers the daemon handshake, then delegates RPCs to the
+// start recorder: the remote cover needs both a transport and an agent client.
+type coverRemoteFake struct{ inner *startServer }
+
+func (f coverRemoteFake) Handle(conn string, fr ipc.Frame) ([]ipc.Frame, error) {
+	if fr.Type == ipc.TypeHello {
+		welcome, _ := json.Marshal(map[string]any{"version": ipc.ProtocolVersion, "epoch": 1})
+		return []ipc.Frame{{Type: ipc.TypeWelcome, Payload: welcome}}, nil
+	}
+	return f.inner.Handle(conn, fr)
+}
+
+// TestRemoteCoverPrestarts pins the remote blank page to the local contract:
+// once the host backend is up, the cover pre-starts into the blank tab so the
+// model, effort and permission menus exist before the first message.
+func TestRemoteCoverPrestarts(t *testing.T) {
+	state := homeTestApp(t)
+	state.toggleAgent("openCode")
+	dir, err := os.MkdirTemp("/tmp", "codebay-rcov-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	server := &startServer{started: make(chan map[string]any, 1)}
+	listener, err := ipc.Listen(filepath.Join(dir, "d.sock"), coverRemoteFake{inner: server})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	client, err := dialAgentClient(filepath.Join(dir, "d.sock"), func(protocol.Event) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	backend := &remoteBackend{
+		host:  "cc",
+		agent: client,
+		transport: newDaemonTransport(func(ctx context.Context) (*daemonClient, error) {
+			return dialDaemon(ctx, filepath.Join(dir, "d.sock"))
+		}),
+	}
+	backend.cacheSettings(map[string]any{"agents": []any{
+		"openCode", map[string]any{"kind": "openCode", "isEnabled": true, "acpMode": true},
+	}}, nil)
+	state.remotes = map[string]*remoteBackend{"cc": backend}
+	state.projectList = []projects.Project{{ID: "p1", Name: "srv", Path: "/home/u/wk", Remote: "cc"}}
+	state.ensureCoverSession()
+	tab := state.coverTab()
+	if tab == nil || !tab.cover || tab.remote != "cc" {
+		t.Fatal("the remote blank page must pre-start its cover like the local one")
+	}
+	select {
+	case <-server.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the remote cover never sent agent.start")
 	}
 }

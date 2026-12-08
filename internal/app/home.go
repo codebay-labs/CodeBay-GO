@@ -290,9 +290,10 @@ func (a *App) ensureCoverSession() {
 	if kind == "" || !a.acpEnabledFor(project, kind) {
 		return
 	}
-	// ponytail: remote covers skip pre-init (menus arrive with the launch);
-	// wire startACPSessionOn through the tunnel bootstrap if that ever matters.
-	if project.Remote != "" || a.agentRPC == nil {
+	// Remote covers pre-start too, once the host backend is up (acpEnabledFor
+	// reads its cached settings): the blank page carries the agent's model,
+	// effort and permission menus before the first message, as local does.
+	if project.Remote == "" && a.agentRPC == nil {
 		return // no daemon yet (headless render): nothing to pre-start
 	}
 	key := project.ID + "|" + kind + "|" + a.draftWorkspace

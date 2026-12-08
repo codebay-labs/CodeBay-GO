@@ -20,7 +20,7 @@ import (
 // conversation alike: the empty page's sheet, tall field and round send, with
 // the conversation's model, effort and permission pickers merged into its foot
 // row. tab is the cover session on the empty page, the live tab in the
-// conversation, and nil on a remote empty page that pre-starts nothing.
+// conversation, and nil on an empty page whose daemon is not up yet.
 func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 	p := a.palette
 	tk := homeTokensFor(c.Theme().Dark)

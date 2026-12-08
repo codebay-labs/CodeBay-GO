@@ -509,9 +509,6 @@ func (a *App) settingsProjectsPage(c *ui.Context, writeErr *string) {
 		}
 		a.settingsSelectField(c, t("主机密钥", "Host Key"), []string{"remote", "hostKeyPolicy"}, hostKeys,
 			sshHostKeyPolicy(), settingsKeepValue, writeErr)
-		a.settingsToggle(c, t("共享目录（挂载）", "Shared Directory (mount)"),
-			t("总开关：把 Mac 目录挂载到服务器项目路径，按需读写、不复制、无首传。每个项目的 Mac 目录在 项目右键→共享目录… 里设", "Master switch: mount the Mac folder at the remote project path; on-demand reads/writes, no copy, no first transfer. Per-project Mac folder is set via right-click → Shared Directory…"),
-			[]string{"remote", "sharedDirEnabled"}, false, writeErr)
 	})
 	a.settingsFooter(c, t("主机名可用 ~/.ssh/config 里的 Host 别名。", "Host names may be aliases from ~/.ssh/config."))
 }

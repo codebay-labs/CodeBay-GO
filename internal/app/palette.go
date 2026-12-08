@@ -57,14 +57,16 @@ type uiState struct {
 	remoteOpen    bool
 	remoteHost    string
 	remotePath    string
-	remoteEditID  string
 	removeID      string
 	removeName    string
 	addChoiceOpen bool
-	// Shared-directory dialog: a remote project's Mac mirror and server path.
-	sharedDirID         string
-	sharedDirMirror     string
-	sharedDirRemotePath string
+	// Project settings dialog: name, SSH destination, path and sharing.
+	settingsID string
+	setName    string
+	setHost    string
+	setPath    string
+	setShared  bool
+	setMirror  string
 }
 
 // uiSt returns the shared overlay state, creating it on first use.

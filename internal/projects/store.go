@@ -28,9 +28,11 @@ type Project struct {
 	CreatedAt    time.Time  `json:"createdAt"`
 	LastOpenedAt *time.Time `json:"lastOpenedAt,omitempty"`
 	GroupPath    *string    `json:"groupPath,omitempty"`
-	// LocalMirror is the Mac-side directory synced with this remote project's
-	// server path (Mutagen alpha). Empty means no shared directory.
+	// LocalMirror is the Mac folder mounted at this remote project's server
+	// path; Shared says whether the mount is wanted. The folder survives
+	// switching sharing off, so turning it back on restores the choice.
 	LocalMirror string `json:"localMirror,omitempty"`
+	Shared      bool   `json:"shared,omitempty"`
 }
 
 // Store reads and writes one projects.json. Every mutation is a read-modify-write
@@ -129,10 +131,13 @@ func (s *Store) Touch(id string, at time.Time) error {
 	return s.update(id, func(p *Project) { p.LastOpenedAt = &at })
 }
 
-// SetSync records the Mac folder mounted into a remote project's path.
-// An empty value clears it.
-func (s *Store) SetSync(id, localMirror string) error {
-	return s.update(id, func(p *Project) { p.LocalMirror = localMirror })
+// SetSharing records whether the Mac folder is mounted into a remote
+// project's path, and which folder.
+func (s *Store) SetSharing(id string, shared bool, localMirror string) error {
+	return s.update(id, func(p *Project) {
+		p.Shared = shared
+		p.LocalMirror = localMirror
+	})
 }
 
 // SetRemote repoints a project at another SSH destination; the old server's
@@ -200,6 +205,9 @@ func (s *Store) saveLocked(list []Project) error {
 		}
 		if p.LocalMirror != "" {
 			row["localMirror"] = p.LocalMirror
+		}
+		if p.Shared {
+			row["shared"] = true
 		}
 		rows = append(rows, row)
 	}

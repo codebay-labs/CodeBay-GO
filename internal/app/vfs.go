@@ -87,21 +87,24 @@ func (a *App) installVFSAgent(ctx context.Context, host string) (string, error) 
 // mountProjectVFS brings up the shared-directory mount for a remote project.
 // Call off the main thread; UI errors go through a.post.
 func (a *App) mountProjectVFS(p projects.Project) {
-	if p.Remote == "" || p.LocalMirror == "" || !settingsBool(a.settingsValues, false, "remote", "sharedDirEnabled") {
+	if p.Remote == "" || !p.Shared || p.LocalMirror == "" {
 		return
 	}
 	a.unmountProjectVFS(p.ID)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	fail := func(err error) { a.post(func() { a.err = err.Error() }) }
-	// Password-auth hosts can only authenticate through the master the app
-	// establishes; the -R tunnel below rides the same ssh config.
-	if err := ensureSSHMaster(ctx, p.Remote, a.remoteConnectTimeout()); err != nil {
+	// The local server first: a missing Mac folder fails here, before any ssh
+	// handshake is spent on a mount that cannot exist.
+	srv, err := cbvfsserver.New(p.LocalMirror)
+	if err != nil {
 		fail(err)
 		return
 	}
-	srv, err := cbvfsserver.New(p.LocalMirror)
-	if err != nil {
+	// Password-auth hosts can only authenticate through the master the app
+	// establishes; the -R tunnel below rides the same ssh config.
+	if err := ensureSSHMaster(ctx, p.Remote, a.remoteConnectTimeout()); err != nil {
+		_ = srv.Close()
 		fail(err)
 		return
 	}

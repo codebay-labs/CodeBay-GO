@@ -421,9 +421,9 @@ func TestRejectsBadInstalledAt(t *testing.T) {
 	}
 }
 
-// TestRemoteSharedDirDefaults guards the shared-directory settings: a remote
-// object written before the feature existed must fill the new keys' defaults.
-func TestRemoteSharedDirDefaults(t *testing.T) {
+// TestRemoteDefaults guards the remote settings: an object written before a
+// key existed must fill that key's default on load.
+func TestRemoteDefaults(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	if err := os.WriteFile(path, []byte(`{"remote":{"connectTimeoutSeconds":30}}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -436,7 +436,7 @@ func TestRemoteSharedDirDefaults(t *testing.T) {
 	if !ok {
 		t.Fatalf("remote not an object: %v", doc.Values["remote"])
 	}
-	if remote["sharedDirEnabled"] != false {
-		t.Fatalf("sharedDirEnabled default %v", remote["sharedDirEnabled"])
+	if remote["hostKeyPolicy"] != "accept-new" {
+		t.Fatalf("hostKeyPolicy default %v", remote["hostKeyPolicy"])
 	}
 }

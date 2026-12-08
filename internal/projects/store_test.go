@@ -163,9 +163,10 @@ func TestRemoteSurvivesSave(t *testing.T) {
 	}
 }
 
-// TestSetSync guards the shared-directory field: the Mac folder must round-trip
-// through the Swift-shape writer, or a remote project loses its mount on reload.
-func TestSetSync(t *testing.T) {
+// TestSetSharing guards the shared-directory fields: the flag and Mac folder
+// must round-trip through the Swift-shape writer, or a remote project loses
+// its mount on reload.
+func TestSetSharing(t *testing.T) {
 	s := openStore(t)
 	p := makeProject("44444444-4444-4444-4444-444444444444", "srv")
 	p.Path = "/home/u/proj"
@@ -173,27 +174,27 @@ func TestSetSync(t *testing.T) {
 	if err := s.Add(p); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetSync(p.ID, "/Users/u/CodeBayMirrors/srv"); err != nil {
+	if err := s.SetSharing(p.ID, true, "/Users/u/CodeBayMirrors/srv"); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0].LocalMirror != "/Users/u/CodeBayMirrors/srv" {
-		t.Fatalf("sync fields lost on save: %+v", got)
+	if len(got) != 1 || !got[0].Shared || got[0].LocalMirror != "/Users/u/CodeBayMirrors/srv" {
+		t.Fatalf("sharing fields lost on save: %+v", got)
 	}
 	data, _ := os.ReadFile(s.Path())
-	for _, want := range []string{`"localMirror": "/Users/u/CodeBayMirrors/srv"`} {
+	for _, want := range []string{`"shared": true`, `"localMirror": "/Users/u/CodeBayMirrors/srv"`} {
 		if !strings.Contains(string(data), want) {
 			t.Fatalf("missing %s in:\n%s", want, data)
 		}
 	}
-	if err := s.SetSync(p.ID, ""); err != nil {
+	if err := s.SetSharing(p.ID, false, ""); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = s.Load()
-	if got[0].LocalMirror != "" {
+	if got[0].Shared || got[0].LocalMirror != "" {
 		t.Fatalf("clear failed: %+v", got[0])
 	}
 }

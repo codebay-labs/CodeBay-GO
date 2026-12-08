@@ -86,9 +86,6 @@ var remoteFields = map[string]*field{
 	// changed key; yes trusts anything; ask hands the decision to ssh, which a
 	// windowed app has no terminal for.
 	"hostKeyPolicy": {kind: kindString, def: "accept-new"},
-	// sharedDirEnabled mounts the Mac folder into the remote project path over
-	// ssh+FUSE: on-demand reads/writes, no copy, no first-transfer bulk.
-	"sharedDirEnabled": {kind: kindBool, def: false},
 }
 
 var terminalFields = map[string]*field{

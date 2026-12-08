@@ -325,13 +325,9 @@ func (a *App) projectSwitchRow(c *ui.Context) {
 							a.beginRename(pr)
 						}
 						if pr.Remote != "" {
-							if m.Item(t("远程设置…", "SSH Settings…")).Chosen() {
+							if m.Item(t("设置…", "Settings…")).Chosen() {
 								a.projectMenuOpen = false
-								a.beginRemoteEdit(pr)
-							}
-							if m.Item(t("共享目录…", "Shared Directory…")).Chosen() {
-								a.projectMenuOpen = false
-								a.beginSharedDir(pr)
+								a.beginProjectSettings(pr)
 							}
 						}
 						if m.Item(t("移除项目…", "Remove project…")).Chosen() {

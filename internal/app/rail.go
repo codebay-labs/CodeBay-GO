@@ -324,6 +324,12 @@ func (a *App) projectSwitchRow(c *ui.Context) {
 							a.projectMenuOpen = false
 							a.beginRename(pr)
 						}
+						if pr.Remote != "" {
+							if m.Item(t("共享目录…", "Shared Directory…")).Chosen() {
+								a.projectMenuOpen = false
+								a.beginSharedDir(pr)
+							}
+						}
 						if m.Item(t("移除项目…", "Remove project…")).Chosen() {
 							a.projectMenuOpen = false
 							st := a.uiSt()

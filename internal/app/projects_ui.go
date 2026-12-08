@@ -38,6 +38,60 @@ func (a *App) commitRename() {
 	})
 }
 
+// beginSharedDir opens the shared-directory dialog for a remote project,
+// prefilling the Mac mirror (default under the configured root) and server path.
+func (a *App) beginSharedDir(p projects.Project) {
+	st := a.uiSt()
+	st.sharedDirID = p.ID
+	st.sharedDirMirror = p.LocalMirror
+	if st.sharedDirMirror == "" {
+		st.sharedDirMirror = defaultLocalMirror(a.mirrorRoot(), p.Name)
+	}
+	st.sharedDirRemotePath = p.Path
+}
+
+// commitSharedDir saves the Mac mirror location and the server path, then
+// (re)establishes the Mutagen session. A changed path or mirror retires the old
+// session first so two sessions never sync the same project.
+func (a *App) commitSharedDir() {
+	st := a.uiSt()
+	id := st.sharedDirID
+	mirror := strings.TrimSpace(st.sharedDirMirror)
+	remotePath := strings.TrimSpace(st.sharedDirRemotePath)
+	st.sharedDirID = ""
+	if id == "" || !filepath.IsAbs(mirror) || !filepath.IsAbs(remotePath) {
+		a.err = t("共享目录需要 Mac 本地绝对目录和服务器上的绝对路径", "A shared directory needs an absolute Mac directory and an absolute server path")
+		return
+	}
+	a.post(func() {
+		p, ok := a.project(id)
+		if !ok {
+			return
+		}
+		pathChanged := filepath.Clean(p.Path) != filepath.Clean(remotePath)
+		mirrorChanged := p.LocalMirror != mirror
+		if p.SyncSession != "" && (pathChanged || mirrorChanged) {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			_ = terminateProjectSync(ctx, p.SyncSession)
+			cancel()
+		}
+		if pathChanged {
+			if err := a.projectsStore.Relocate(id, remotePath); err != nil {
+				a.err = err.Error()
+				return
+			}
+		}
+		if err := a.projectsStore.SetSync(id, mirror, ""); err != nil {
+			a.err = err.Error()
+			return
+		}
+		a.reload()
+		if np, ok := a.project(id); ok && np.Remote != "" {
+			go a.createProjectSync(np)
+		}
+	})
+}
+
 func (a *App) projectDialogs(c *ui.Context) {
 	st := a.uiSt()
 	p := a.palette
@@ -110,6 +164,30 @@ func (a *App) projectDialogs(c *ui.Context) {
 		})
 		if !choiceOpen {
 			st.addChoiceOpen = false
+		}
+	}
+	if st.sharedDirID != "" {
+		sharedOpen := true
+		ui.Modal(c, &sharedOpen, func() {
+			ui.Text(c, t("共享目录", "Shared Directory")).FontSize(15).Bold().TextColor(p.Ink)
+			ui.Text(c, t("Mac 本地共享目录位置（双向同步的权威端）", "Mac shared directory (the authoritative end of the two-way sync)")).FontSize(12)
+			ui.TextInput(c, &st.sharedDirMirror).AutoFocus().FillWidth()
+			ui.Text(c, t("服务器上的项目绝对路径（远程叫什么）", "Absolute project path on the server")).FontSize(12)
+			pathInput := ui.TextInput(c, &st.sharedDirRemotePath).FillWidth()
+			submitted := pathInput.Submitted()
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+					st.sharedDirID = ""
+					sharedOpen = false
+				}
+				if ui.PrimaryButton(c, t("保存", "Save")).Clicked() || submitted {
+					a.commitSharedDir()
+					sharedOpen = false
+				}
+			})
+		})
+		if !sharedOpen {
+			st.sharedDirID = ""
 		}
 	}
 	if st.removeID != "" {

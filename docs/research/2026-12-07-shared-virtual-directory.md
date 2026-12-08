@@ -262,6 +262,7 @@ func syncStatus(session string) (string, error)                // 解析 mutagen
 - 持续 portable watch（Mac FSEvents / 远端 inotify）→ 近实时双向，满足「mac 改远端即时见」。
 - Phase 1：连接 / launch 时 flush。Phase 2（可选）：远端 $SHELL wrapper 每命令前 flush（claude-remote 模式）压到零窗口；MVP 不做。
 - 远端大仓需调 fs.inotify.max_user_watches（默认 8192 可能不够），否则 watch 退化 poll。
+- **带宽口径（真机 2026-12-08）**：抢带宽只发生在**首传**——bulk staging 占满上行引起 bufferbloat，所有 ssh 交互饿死（实测 staging 期间裸 `ssh host echo ok` 12s、独立 TCP 握手 31s；首传完成后 0.216s）。两个叠加因素：上行饱和 + mutagen ssh 复用 ssh config ControlMaster（与 app ssh 命令同 TCP，队头阻塞；密码认证主机必需复用）。已落地缓解：默认 ignore `.build-helpers`（mygo 工具链缓存 3.0GB）+ `--compression=deflate`，本仓首传 3.2GB/13835 文件 → 84MB/2420 文件（commit 736991c）。首传期间需要 ssh 时：`MUTAGEN_DATA_DIRECTORY=~/.codebay/mutagen mutagen sync pause cb-<projectID>`，事后 `resume`。增量同步字节极小，稳态无争抢。
 
 ### 8.5 测试计划（Go 标准 testing，TDD）
 

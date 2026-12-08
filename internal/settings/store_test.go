@@ -439,7 +439,4 @@ func TestRemoteSharedDirDefaults(t *testing.T) {
 	if remote["sharedDirEnabled"] != false {
 		t.Fatalf("sharedDirEnabled default %v", remote["sharedDirEnabled"])
 	}
-	if remote["mirrorRoot"] != "" || remote["syncIgnore"] != "" {
-		t.Fatalf("mirrorRoot/syncIgnore defaults %v %v", remote["mirrorRoot"], remote["syncIgnore"])
-	}
 }

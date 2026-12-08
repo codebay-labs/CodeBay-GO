@@ -177,6 +177,7 @@ func (a *App) settingsWindowView(c *ui.Context) {
 			ui.Text(c, *writeErr).FontSize(11).TextColor(p.Red).PaddingStart(settingsPagePadding).PaddingY(8).SingleLine()
 		}
 	})
+	a.errorToasts(c)
 }
 
 // settingsSkin is what a rendered frame depends on besides the page: when it

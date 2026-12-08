@@ -86,15 +86,9 @@ var remoteFields = map[string]*field{
 	// changed key; yes trusts anything; ask hands the decision to ssh, which a
 	// windowed app has no terminal for.
 	"hostKeyPolicy": {kind: kindString, def: "accept-new"},
-	// sharedDirEnabled turns on the Mutagen bidirectional mirror that lets a
-	// remote project's files live on the Mac too (two-way-resolved, Mac alpha).
+	// sharedDirEnabled mounts the Mac folder into the remote project path over
+	// ssh+FUSE: on-demand reads/writes, no copy, no first-transfer bulk.
 	"sharedDirEnabled": {kind: kindBool, def: false},
-	// mirrorRoot is the Mac directory under which per-project mirrors live;
-	// empty means ~/CodeBayMirrors.
-	"mirrorRoot": {kind: kindString, def: ""},
-	// syncIgnore is extra comma-separated globs Mutagen skips, on top of the
-	// built-in defaults (large regenerable dirs and git's transient locks).
-	"syncIgnore": {kind: kindString, def: ""},
 }
 
 var terminalFields = map[string]*field{

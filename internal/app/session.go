@@ -109,6 +109,8 @@ type Tab struct {
 
 	// agentAttachments are the files and images the composer will send.
 	agentAttachments []agentAttachment
+	// agentPasted carries over-size pastes as send-time blocks, not editor text.
+	agentPasted []string
 	// agentThoughtOpen and agentToolOpen remember which collapsible cards the
 	// user expanded, keyed by entry index. The pointers stay stable across
 	// frames so a disclosure's binding keeps its state.

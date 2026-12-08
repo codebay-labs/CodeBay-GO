@@ -645,6 +645,7 @@ func (a *App) startDraft() {
 	if len(a.draftAttachments) > 0 {
 		prompt = strings.TrimSpace(prompt + " " + strings.Join(a.draftAttachments, " "))
 	}
+	prompt = pastedPrompt(prompt, a.draftPasted)
 	images := a.draftImages
 	kinds := a.draftAgents
 	launched := func(start func()) {
@@ -653,6 +654,7 @@ func (a *App) startDraft() {
 		if len(a.runs.List()) > before {
 			a.draftAttachments = nil
 			a.draftImages = nil
+			a.draftPasted = nil
 		}
 	}
 	if a.draftNewWorktree {
@@ -710,14 +712,17 @@ func (a *App) addDraftAttachments(paths []string) {
 
 // draftAttachmentsRow shows what the prompt will carry, above the input.
 func (a *App) draftAttachmentsRow(c *ui.Context) {
-	if len(a.draftAttachments) == 0 && len(a.draftImages) == 0 {
+	if len(a.draftAttachments) == 0 && len(a.draftImages) == 0 && len(a.draftPasted) == 0 {
 		return
 	}
 	p := a.palette
-	remove, removeImage := -1, -1
+	remove, removeImage, removePasted := -1, -1, -1
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 		for i, img := range a.draftImages {
 			a.attachmentImageTile(c, fmt.Sprintf("draft-image:%d", i), img.Name, img.Data, func() { removeImage = i })
+		}
+		for i, txt := range a.draftPasted {
+			a.pastedTextChip(c, fmt.Sprintf("draft-pasted:%d", i), txt, func() { removePasted = i })
 		}
 		for i, path := range a.draftAttachments {
 			chip := ui.Row(c).Key("draft-attachment:"+path).Gap(4).Height(20).
@@ -748,6 +753,9 @@ func (a *App) draftAttachmentsRow(c *ui.Context) {
 	}
 	if remove >= 0 {
 		a.draftAttachments = slices.Delete(a.draftAttachments, remove, remove+1)
+	}
+	if removePasted >= 0 {
+		a.draftPasted = slices.Delete(a.draftPasted, removePasted, removePasted+1)
 	}
 }
 

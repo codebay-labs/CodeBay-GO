@@ -124,6 +124,8 @@ type App struct {
 	draftNewWorktree bool
 	draftAttachments []string
 	draftImages      []agentAttachment
+	// draftPasted carries over-size pastes as send-time blocks, not editor text.
+	draftPasted []string
 
 	// Git workbench: the three-pane Git client that takes the middle column,
 	// nil while it is closed. workbenchOpen is its tab in the strip: the data
@@ -144,6 +146,9 @@ type App struct {
 	// keyed by the project's Remote destination.
 	remotes   map[string]*remoteBackend
 	remotesMu sync.Mutex
+
+	vfsMu sync.Mutex
+	vfs   map[string]*vfsMount
 	// remoteBoots are in-flight bootstraps, so a second caller waits on the
 	// first instead of starting a duplicate tunnel.
 	remoteBoots map[string]*remoteBoot
@@ -1837,19 +1842,54 @@ func (a *App) View(c *ui.Context) {
 	a.dockDialogs(c)
 	a.syncWindowTitle()
 
+	a.errorToasts(c)
+}
+
+// errorToasts turns the pending error line into a toast and draws the window's
+// toasts. The viewport lets the pointer through, so the page stays clickable
+// while an error shows, and the toast leaves on its own timer instead of
+// waiting for a close click.
+func (a *App) errorToasts(c *ui.Context) {
 	if a.err != "" {
-		ui.Overlay(c, func() {
-			ui.Row(c).Fill().Justify(ui.End).AlignItems(ui.End).Padding(16).Children(func() {
-				ui.Row(c).MaxWidth(520).Padding(10, 14).Radius(8).Background(a.palette.Raised).
-					Border(1, a.palette.Edge).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, a.err).TextColor(a.palette.Red).FontSize(12).Grow(1)
-					if ui.Button(c, t("关闭", "Close")).Clicked() {
-						a.err = ""
+		msg := a.err
+		a.err = ""
+		title, desc := t("出错了", "Something went wrong"), msg
+		if head, rest, ok := strings.Cut(msg, "："); ok && head != "" && len(head) <= 40 {
+			title, desc = head, strings.TrimSpace(rest)
+		} else if head, rest, ok := strings.Cut(msg, ": "); ok && head != "" && len(head) <= 40 {
+			title, desc = head, strings.TrimSpace(rest)
+		}
+		c.AddToast(ui.Toast{ID: "app-error", Title: title, Description: desc, Type: "error", Timeout: 8 * time.Second})
+	}
+	p := a.palette
+	ui.ToastViewportBase(c, func(viewport ui.Element, toasts []ui.Toast) {
+		viewport.Padding(16).AlignItems(ui.End).Gap(8)
+		for _, ts := range toasts {
+			tb := ui.ToastBase(c, ts)
+			ink, icon := p.Red, "alert"
+			if ts.Type == "success" {
+				ink, icon = p.Green, "check"
+			}
+			tb.Root.Row().Gap(10).Padding(10, 12).Radius(10).MaxWidth(420).
+				Background(p.Surface).Border(1, p.Hairline).Shadow(0, 6, 20, 0, p.CardShadow).
+				AlignItems(ui.Start).Children(func() {
+				if svg := Chrome(icon); svg != nil {
+					ui.Icon(c, svg).Size(15, 15).TextColor(ink)
+				}
+				ui.Column(c).Grow(1).Gap(2).Children(func() {
+					ui.Text(c, ts.Title).FontSize(12).FontWeight(600).TextColor(p.Ink)
+					if ts.Description != "" {
+						ui.Text(c, ts.Description).FontSize(11).TextColor(p.Muted).MaxLines(4)
+					}
+				})
+				tb.CloseButton().Label(t("关闭", "Close")).Width(18).Height(18).Radius(9).Shrink(0).Children(func() {
+					if svg := Chrome("x"); svg != nil {
+						ui.Icon(c, svg).Size(9, 9).TextColor(p.Faint)
 					}
 				})
 			})
-		})
-	}
+		}
+	})
 }
 
 // dataDir is where user data lives, for the settings and reveal actions.

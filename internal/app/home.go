@@ -351,6 +351,7 @@ func (a *App) sendCover(tab *Tab) {
 				a.addDraftAttachments([]string{att.Path})
 			}
 		}
+		a.draftPasted = append(a.draftPasted, tab.agentPasted...)
 		a.closeTab(tab.ID)
 		a.startDraft()
 		return
@@ -358,6 +359,10 @@ func (a *App) sendCover(tab *Tab) {
 	if len(a.draftAttachments) > 0 {
 		a.agentAddFiles(tab, a.draftAttachments)
 		a.draftAttachments = nil
+	}
+	if len(a.draftPasted) > 0 {
+		tab.agentPasted = append(tab.agentPasted, a.draftPasted...)
+		a.draftPasted = nil
 	}
 	tab.cover = false // the same tab becomes the conversation from here on
 	tab.Title = fallback(tab.agentSession, "", tab.AgentName)

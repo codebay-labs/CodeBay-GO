@@ -44,20 +44,20 @@ const (
 // StartParams is the body of agent.start.
 type StartParams struct {
 	// ID is the tab the session belongs to.
-	ID        string   `json:"id"`
-	ProjectID string   `json:"project_id,omitempty"`
-	Agent     string   `json:"agent"`
-	Cwd       string   `json:"cwd"`
-	Argv      []string `json:"argv"`
-	Env       []string `json:"env,omitempty"`
-	Title     string   `json:"title,omitempty"`
-	Prompt    string   `json:"prompt,omitempty"`
+	ID          string       `json:"id"`
+	ProjectID   string       `json:"project_id,omitempty"`
+	Agent       string       `json:"agent"`
+	Cwd         string       `json:"cwd"`
+	Argv        []string     `json:"argv"`
+	Env         []string     `json:"env,omitempty"`
+	Title       string       `json:"title,omitempty"`
+	Prompt      string       `json:"prompt,omitempty"`
 	Attachments []Attachment `json:"attachments,omitempty"`
 	// Resume is a provider session id to reopen (session/load).
-	Resume  string `json:"resume,omitempty"`
+	Resume string `json:"resume,omitempty"`
 	// Restore marks a launch-time reopen: a provider that refuses the id
 	// fails the start instead of fabricating a replacement session.
-	Restore bool `json:"restore,omitempty"`
+	Restore bool   `json:"restore,omitempty"`
 	Version string `json:"version,omitempty"`
 }
 

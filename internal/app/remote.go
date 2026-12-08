@@ -231,11 +231,11 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 	if err == nil {
 		a.remoteCache.Put("boot", host, "1")
 		a.runs.UseRemoteDaemon(host, b.transport)
-		// Shared mirrors come up with the remote connection: master and daemon
-		// are proven live here, so Mutagen never races the SSH handshake.
+		// Shared mounts come up with the remote connection: master and daemon
+		// are proven live here, so the mount never races the SSH handshake.
 		for _, p := range a.projectList {
 			if p.Remote == host {
-				go a.createProjectSync(p)
+				go a.mountProjectVFS(p)
 			}
 		}
 		if a.retireStaleRemote(host, b) {
@@ -454,15 +454,11 @@ func (sshAddr) String() string  { return "ssh" }
 func (a *App) closeRemotes() {
 	a.remotesMu.Lock()
 	defer a.remotesMu.Unlock()
-	// Flush mirrors before the tunnels drop so pending Mac edits reach the
-	// server; sessions stay alive (the Mutagen daemon keeps syncing).
-	fctx, fcancel := context.WithTimeout(context.Background(), 10*time.Second)
-	for _, p := range a.projectList {
-		if p.SyncSession != "" {
-			_ = flushProjectSync(fctx, p.SyncSession)
-		}
+	// Unmount shared directories before the tunnels drop: the remote agent
+	// exits on unmount, so nothing stays mounted against a dead socket.
+	for id := range a.vfs {
+		a.unmountProjectVFS(id)
 	}
-	fcancel()
 	for host, b := range a.remotes {
 		if b.agent != nil {
 			b.agent.Close()

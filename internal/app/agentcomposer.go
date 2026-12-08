@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -129,7 +130,7 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 				ui.Text(c, agentTokens(tab.agentUsage)).FontSize(10.5).TextColor(p.Faint).Tooltip(tip)
 			}
 			if working {
-				stop := ui.ButtonBase(c).Width(homeSendSize).Height(homeSendSize).Radius(homeSendSize/2).Shrink(0).
+				stop := ui.ButtonBase(c).Width(homeSendSize).Height(homeSendSize).Radius(homeSendSize / 2).Shrink(0).
 					Background(p.Red).Label(t("停止", "Stop"))
 				stop.Children(func() {
 					ui.Box(c).Width(12).Height(12).Radius(2).Background(ui.RGB(255, 255, 255))
@@ -139,9 +140,9 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 				}
 				return
 			}
-			empty := strings.TrimSpace(*a.homeDraft()) == "" && len(a.draftAttachments) == 0 && len(a.draftImages) == 0
+			empty := strings.TrimSpace(*a.homeDraft()) == "" && len(a.draftAttachments) == 0 && len(a.draftImages) == 0 && len(a.draftPasted) == 0
 			if tab != nil {
-				empty = strings.TrimSpace(tab.agentDraft) == "" && len(tab.agentAttachments) == 0 && tab.agentSlashCmd == ""
+				empty = strings.TrimSpace(tab.agentDraft) == "" && len(tab.agentAttachments) == 0 && tab.agentSlashCmd == "" && len(tab.agentPasted) == 0
 			}
 			fill, glyph := tk.SendFill, tk.SendGlyph
 			if empty {
@@ -279,11 +280,11 @@ func (a *App) attachmentImageTile(c *ui.Context, key, name, data string, remove 
 
 // agentAttachmentRow shows what the message will carry, each removable.
 func (a *App) agentAttachmentRow(c *ui.Context, tab *Tab) {
-	if len(tab.agentAttachments) == 0 && tab.agentSlashCmd == "" {
+	if len(tab.agentAttachments) == 0 && tab.agentSlashCmd == "" && len(tab.agentPasted) == 0 {
 		return
 	}
 	p := a.palette
-	remove := -1
+	remove, removePasted := -1, -1
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 		if tab.agentSlashCmd != "" {
 			chip := ui.Row(c).Key("agent-slashcmd").Gap(5).Height(26).Padding(0, 7).
@@ -309,6 +310,9 @@ func (a *App) agentAttachmentRow(c *ui.Context, tab *Tab) {
 					tab.agentSlashCmd = ""
 				}
 			})
+		}
+		for i, txt := range tab.agentPasted {
+			a.pastedTextChip(c, fmt.Sprintf("agent-pasted:%d", i), txt, func() { removePasted = i })
 		}
 		for i, att := range tab.agentAttachments {
 			if att.IsImage {
@@ -342,6 +346,9 @@ func (a *App) agentAttachmentRow(c *ui.Context, tab *Tab) {
 	})
 	if remove >= 0 && remove < len(tab.agentAttachments) {
 		tab.agentAttachments = append(tab.agentAttachments[:remove], tab.agentAttachments[remove+1:]...)
+	}
+	if removePasted >= 0 && removePasted < len(tab.agentPasted) {
+		tab.agentPasted = slices.Delete(tab.agentPasted, removePasted, removePasted+1)
 	}
 }
 
@@ -776,9 +783,105 @@ func (a *App) agentPickFiles(tab *Tab) {
 	}()
 }
 
+// pasteInlineMax caps what the editor buffer carries: mygo shapes a whole
+// paragraph in one CoreText pass, so a megabyte paste freezes the window for
+// seconds. Longer pastes ride as a chip and join the prompt at send.
+const pasteInlineMax = 32 << 10
+
+// pasteParaMax caps one paragraph: CoreText re-shapes the edited paragraph on
+// every keystroke at roughly a millisecond per KB (measured on darwin), so a
+// single 10KB line already stutters typing even under the total cap.
+const pasteParaMax = 4 << 10
+
+// longPaste reports whether a paste must ride as a chip: over the total cap,
+// or carrying one paragraph too long to re-shape per keystroke.
+func longPaste(text string) bool {
+	if len(text) > pasteInlineMax {
+		return true
+	}
+	for _, para := range strings.Split(text, "\n") {
+		if len(para) > pasteParaMax {
+			return true
+		}
+	}
+	return false
+}
+
+// takeLongPaste stores an over-size paste as a send-time block instead of
+// editor text, and reports whether it took it.
+func (a *App) takeLongPaste(tab *Tab, text string) bool {
+	if !longPaste(text) {
+		return false
+	}
+	if tab != nil {
+		tab.agentPasted = append(tab.agentPasted, text)
+	} else {
+		a.draftPasted = append(a.draftPasted, text)
+	}
+	return true
+}
+
+// pastedPrompt joins the send-time paste blocks after the typed draft.
+func pastedPrompt(draft string, pasted []string) string {
+	if len(pasted) == 0 {
+		return draft
+	}
+	return strings.TrimSpace(draft + "\n\n" + strings.Join(pasted, "\n\n"))
+}
+
+// pastedTextChip is the chip an over-size paste rides as: name, size and a
+// remove cross; the full text joins the prompt at send.
+func (a *App) pastedTextChip(c *ui.Context, key, text string, remove func()) {
+	p := a.palette
+	label := t("粘贴的文本", "Pasted text") + " · " + pastedSize(len(text))
+	chip := ui.Row(c).Key(key).Gap(5).Height(24).Padding(0, 7).Radius(7).
+		AlignItems(ui.Center).Background(p.Chip).Tooltip(pastedPreview(text))
+	if chip.Hovered() {
+		chip.Background(p.ChipHover)
+	}
+	chip.Children(func() {
+		if svg := Chrome("note"); svg != nil {
+			ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
+		}
+		ui.Text(c, label).FontSize(10.5).TextColor(p.Muted).MaxWidth(180).SingleLine().Ellipsis("…")
+		close := ui.Row(c).Width(14).Height(14).Radius(7).Shrink(0).Label(t("移除", "Remove"))
+		if close.Hovered() {
+			close.Background(p.Hover)
+		}
+		close.Children(func() {
+			if svg := Chrome("x"); svg != nil {
+				ui.Icon(c, svg).Size(9, 9).TextColor(p.Faint)
+			}
+		})
+		if close.Clicked() {
+			remove()
+		}
+	})
+}
+
+func pastedSize(n int) string {
+	if n >= 1<<20 {
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	}
+	return fmt.Sprintf("%.0f KB", float64(n)/1024)
+}
+
+// pastedPreview keeps the tooltip a snippet: a megabyte tooltip would shape
+// the very text the chip exists to keep out of the layout.
+func pastedPreview(text string) string {
+	r := []rune(text)
+	if len(r) > 200 {
+		return string(r[:200]) + "…"
+	}
+	return text
+}
+
 // agentPaste handles a paste into the composer: a picture or files become
 // attachments; plain text falls through to the field.
 func (a *App) agentPaste(c *ui.Context, tab *Tab, text string) bool {
+	if a.takeLongPaste(tab, text) {
+		return true
+	}
 	data := c.Services().ReadClipboardData(transfer.PNG)
 	if png, err := data.Read(transfer.PNG); err == nil && len(png) > 0 {
 		a.agentAddImageBytes(tab, png)
@@ -800,6 +903,9 @@ func (a *App) agentPaste(c *ui.Context, tab *Tab, text string) bool {
 // remote empty page has no cover tab to hold attachments, so the draft carries
 // them until a launch sends them with the first prompt.
 func (a *App) homePaste(c *ui.Context, text string) bool {
+	if a.takeLongPaste(nil, text) {
+		return true
+	}
 	if png, err := c.Services().ReadClipboardData(transfer.PNG).Read(transfer.PNG); err == nil && len(png) > 0 && len(png) <= 8<<20 {
 		a.draftImages = append(a.draftImages, agentAttachment{
 			Name: t("粘贴的图片", "Pasted image"), IsImage: true,

@@ -246,6 +246,7 @@ func (a *App) agentSend(tab *Tab) {
 	if tab.agentSlashCmd != "" {
 		text = strings.TrimSpace("/" + tab.agentSlashCmd + " " + text)
 	}
+	text = pastedPrompt(text, tab.agentPasted)
 	if text == "" && len(tab.agentAttachments) == 0 {
 		return
 	}
@@ -256,6 +257,7 @@ func (a *App) agentSend(tab *Tab) {
 	attachments := agentAttachmentMaps(tab.agentAttachments)
 	tab.agentDraft = ""
 	tab.agentAttachments = nil
+	tab.agentPasted = nil
 	tab.agentSlashCmd = ""
 	client := a.agentClientFor(tab)
 	id := tab.ID

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"image"
 	"image/png"
 	"log"
@@ -13,7 +14,36 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/app"
 )
 
+// only names the frames to write (the stem of /tmp/codebay-go-<name>.png);
+// empty writes all. Skipped frames cost no sleep, no raster, no disk: the
+// full suite is 50+ frames and saturating a laptop with concurrent runs once
+// froze the whole desktop (2026-12-07), so routine checks name a few frames.
+var only = flag.String("only", "", "comma-separated frame names to render (default: all)")
+
+var onlySet map[string]bool
+
+func want(name string) bool {
+	return len(onlySet) == 0 || onlySet[name]
+}
+
+// shot sleeps for the scene's async reads, rasters and writes one frame, or
+// nothing at all when the frame is not selected.
+func shot(name string, wait time.Duration, img func() *image.RGBA) {
+	if !want(name) {
+		return
+	}
+	time.Sleep(wait)
+	write("/tmp/codebay-go-"+name+".png", img())
+}
+
 func main() {
+	flag.Parse()
+	if *only != "" {
+		onlySet = map[string]bool{}
+		for _, name := range strings.Split(*only, ",") {
+			onlySet[strings.TrimSpace(name)] = true
+		}
+	}
 	state := app.New()
 	state.Reload()
 
@@ -28,59 +58,46 @@ func main() {
 	// The rail's lease hint: two conversations marked as written by another DSH
 	// process, which is what the sweep publishes in the running app.
 	if state.MarkLeasesForRender(2) > 0 {
-		time.Sleep(300 * time.Millisecond)
-		write("/tmp/codebay-go-rail-inuse.png", ui.Render(state.View, 1280, 820, 2))
+		shot("rail-inuse", 300*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	}
 	state.ClearLeasesForRender()
 	state.SeedAttachmentsForRender("/Users/wu/VibeCodeProjects/CodeBay/README.md", "/tmp/libghostty-vt.dylib")
-	time.Sleep(200 * time.Millisecond)
-	write("/tmp/codebay-go-attachments.png", ui.Render(state.View, 1280, 820, 2))
+	shot("attachments", 200*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.ClearAttachmentsForRender()
 
 	state.ShowMentionForRender(true)
-	time.Sleep(600 * time.Millisecond)
-	write("/tmp/codebay-go-mention.png", ui.Render(state.View, 1280, 820, 2))
+	shot("mention", 600*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.ShowMentionForRender(false)
 
 	state.OpenAgentForRender("/tmp")
-	time.Sleep(400 * time.Millisecond)
-	write("/tmp/codebay-go-agent.png", ui.Render(state.View, 1280, 820, 2))
+	shot("agent", 400*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.ForceDarkForRender()
-	time.Sleep(200 * time.Millisecond)
-	write("/tmp/codebay-go-agent-dark.png", ui.Render(state.View, 1280, 820, 2))
+	shot("agent-dark", 200*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.ForceLightForRender()
 
 	state.OpenModelPickerForRender(true)
-	time.Sleep(200 * time.Millisecond)
-	write("/tmp/codebay-go-models.png", ui.Render(state.View, 1280, 820, 2))
+	shot("models", 200*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.OpenModelPickerForRender(false)
 
 	state.OpenShellForRender("/tmp")
-	time.Sleep(600 * time.Millisecond)
-	write("/tmp/codebay-go-tab.png", ui.Render(state.View, 1280, 820, 2))
+	shot("tab", 600*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.ForceDarkForRender()
-	time.Sleep(200 * time.Millisecond)
-	write("/tmp/codebay-go-tab-dark.png", ui.Render(state.View, 1280, 820, 2))
+	shot("tab-dark", 200*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.ForceLightForRender()
 
 	state.OpenFileForRender("logo.png")
-	time.Sleep(700 * time.Millisecond)
-	write("/tmp/codebay-go-image.png", ui.Render(state.View, 1280, 820, 2))
+	shot("image", 700*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.OpenFindForRender("line")
-	time.Sleep(400 * time.Millisecond)
-	write("/tmp/codebay-go-find.png", ui.Render(state.View, 1280, 820, 2))
+	shot("find", 400*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	if state.OpenFirstFileForRender() {
-		time.Sleep(900 * time.Millisecond)
-		write("/tmp/codebay-go-preview.png", ui.Render(state.View, 1280, 820, 2))
+		shot("preview", 900*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 		// The same note as source, at the reader's default typography, then with
 		// the font size and line spacing turned up: the two frames are what the
 		// editor settings page changes.
 		state.ShowReaderSourceForRender()
-		time.Sleep(200 * time.Millisecond)
-		write("/tmp/codebay-go-preview-source.png", ui.Render(state.View, 1280, 820, 2))
+		shot("preview-source", 200*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 		state.SetEditorSettingsForRender(map[string]any{"fontSize": 16.0, "lineHeight": 1.8})
-		time.Sleep(300 * time.Millisecond)
-		write("/tmp/codebay-go-preview-large.png", ui.Render(state.View, 1280, 820, 2))
+		shot("preview-large", 300*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 		// Back to the settings.json defaults and the note's page for the frames
 		// that follow.
 		state.SetEditorSettingsForRender(map[string]any{"fontSize": 13.0, "lineHeight": 1.5})
@@ -88,44 +105,35 @@ func main() {
 		time.Sleep(200 * time.Millisecond)
 	}
 	state.OpenDiffForRender("internal/app/dock.go")
-	time.Sleep(1200 * time.Millisecond)
-	write("/tmp/codebay-go-history.png", ui.Render(state.View, 1280, 820, 2))
+	shot("history", 1200*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.OpenCommitForRender()
-	time.Sleep(1200 * time.Millisecond)
-	write("/tmp/codebay-go-commit.png", ui.Render(state.View, 1280, 820, 2))
+	shot("commit", 1200*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.OpenBranchForRender("main")
-	time.Sleep(1200 * time.Millisecond)
-	write("/tmp/codebay-go-branch.png", ui.Render(state.View, 1280, 820, 2))
+	shot("branch", 1200*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	// The missing-server consent card, over the file it would fix.
 	state.OpenLSPInstallForRender()
-	time.Sleep(200 * time.Millisecond)
-	write("/tmp/codebay-go-lsp-install.png", ui.Render(state.View, 1280, 820, 2))
+	shot("lsp-install", 200*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.CloseLSPInstallForRender()
 	// The dialog when the server has no unattended installer: it explains and
 	// copies the instructions instead of running anything.
 	state.OpenLSPManualInstallForRender()
-	time.Sleep(200 * time.Millisecond)
-	write("/tmp/codebay-go-lsp-manual.png", ui.Render(state.View, 1280, 820, 2))
+	shot("lsp-manual", 200*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.CloseLSPInstallForRender()
 	// A Go file in the editor: the strip under the text is where the language
 	// and the server's state now live.
 	state.OpenFileForRender("internal/lsp/position.go")
-	time.Sleep(900 * time.Millisecond)
-	write("/tmp/codebay-go-editor-status.png", ui.Render(state.View, 1280, 820, 2))
+	shot("editor-status", 900*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	// The Quick Documentation card: the server answers in Markdown, and the
 	// frame is what the card makes of it.
 	state.ShowHoverForRender(sampleHover)
-	time.Sleep(300 * time.Millisecond)
-	write("/tmp/codebay-go-hover.png", ui.Render(state.View, 1280, 820, 2))
+	shot("hover", 300*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.ForceDarkForRender()
-	time.Sleep(300 * time.Millisecond)
-	write("/tmp/codebay-go-hover-dark.png", ui.Render(state.View, 1280, 820, 2))
+	shot("hover-dark", 300*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.ForceLightForRender()
 	// A hover longer than the window scrolls in the card, with its scroll
 	// bar, rather than running off the window.
 	state.ShowHoverForRender(sampleLongHover)
-	time.Sleep(300 * time.Millisecond)
-	write("/tmp/codebay-go-hover-long.png", ui.Render(state.View, 1280, 820, 2))
+	shot("hover-long", 300*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.CloseHoverForRender()
 	// The usage popup: IntelliJ's Find Usages card, over the file it lists
 	// usages of, by the caret's line. The frame is what the card makes of a Go
@@ -146,11 +154,9 @@ func main() {
 	// The caret the popup opens by is revealed a frame later, so the frame
 	// that follows the move is spent before the one written.
 	_ = ui.Render(state.View, 1280, 820, 2)
-	time.Sleep(300 * time.Millisecond)
-	write("/tmp/codebay-go-usages.png", ui.Render(state.View, 1280, 820, 2))
+	shot("usages", 300*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.ForceDarkForRender()
-	time.Sleep(300 * time.Millisecond)
-	write("/tmp/codebay-go-usages-dark.png", ui.Render(state.View, 1280, 820, 2))
+	shot("usages-dark", 300*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.ForceLightForRender()
 	state.CloseUsagesForRender()
 	// Git blame: the last commit of every line, in a column left of the
@@ -158,17 +164,14 @@ func main() {
 	state.OpenFileForRender("internal/agentadapters/adapter.go")
 	_ = ui.Render(state.View, 1280, 820, 2)
 	if state.ShowBlameForRender() {
-		time.Sleep(300 * time.Millisecond)
-		write("/tmp/codebay-go-blame.png", ui.Render(state.View, 1280, 820, 2))
+		shot("blame", 300*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 		state.ForceDarkForRender()
-		time.Sleep(200 * time.Millisecond)
-		write("/tmp/codebay-go-blame-dark.png", ui.Render(state.View, 1280, 820, 2))
+		shot("blame-dark", 200*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 		state.ForceLightForRender()
 		if state.OpenGutterMenuForRender(130) {
 			// The card hangs off an anchor placed by the frame before it.
 			_ = ui.Render(state.View, 1280, 820, 2)
-			time.Sleep(200 * time.Millisecond)
-			write("/tmp/codebay-go-gutter-menu.png", ui.Render(state.View, 1280, 820, 2))
+			shot("gutter-menu", 200*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 			state.CloseGutterMenuForRender()
 		}
 		state.HideBlameForRender()
@@ -177,8 +180,7 @@ func main() {
 	// breadcrumb opens them.
 	if state.OpenFolderCardForRender("internal/agentadapters") {
 		_ = ui.Render(state.View, 1280, 820, 2)
-		time.Sleep(200 * time.Millisecond)
-		write("/tmp/codebay-go-folder-card.png", ui.Render(state.View, 1280, 820, 2))
+		shot("folder-card", 200*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 		state.CloseFolderPanelForRender()
 	}
 	// The project tree keeps a folder's folders as rows of their own, so
@@ -186,25 +188,21 @@ func main() {
 	// subtree as one flat list of files.
 	state.ExpandTreeFolderForRender("internal")
 	state.ExpandTreeFolderForRender("internal/app")
-	time.Sleep(300 * time.Millisecond)
-	write("/tmp/codebay-go-file-tree.png", ui.Render(state.View, 1280, 820, 2))
+	shot("file-tree", 300*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	// A footer card can walk into a folder the open file's own path never
 	// reaches; it keeps its place instead of vanishing.
 	if state.OpenFolderCardForRender("internal/lsp") {
 		_ = ui.Render(state.View, 1280, 820, 2)
-		time.Sleep(200 * time.Millisecond)
-		write("/tmp/codebay-go-folder-card-away.png", ui.Render(state.View, 1280, 820, 2))
+		shot("folder-card-away", 200*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 		state.CloseFolderPanelForRender()
 	}
 	// The reader's open files, which wear the session tab's pill over the page.
 	state.OpenFileForRender("internal/agentadapters/adapter.go")
 	state.OpenFileForRender("CLAUDE.md")
 	state.OpenFileForRender("AGENTS.md")
-	time.Sleep(400 * time.Millisecond)
-	write("/tmp/codebay-go-reader-tabs.png", ui.Render(state.View, 1280, 820, 2))
+	shot("reader-tabs", 400*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.ForceDarkForRender()
-	time.Sleep(200 * time.Millisecond)
-	write("/tmp/codebay-go-reader-tabs-dark.png", ui.Render(state.View, 1280, 820, 2))
+	shot("reader-tabs-dark", 200*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.ForceLightForRender()
 	// More files than the strip holds: the one just chosen stays on screen.
 	for _, f := range []string{
@@ -221,12 +219,10 @@ func main() {
 	} {
 		state.OpenFileForRender(f)
 	}
-	time.Sleep(500 * time.Millisecond)
-	write("/tmp/codebay-go-reader-tab-scroll.png", ui.Render(state.View, 1280, 820, 2))
+	shot("reader-tab-scroll", 500*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	// The blank page an editor keeps after its last tab closes.
 	state.CloseLastReaderTabForRender()
-	time.Sleep(300 * time.Millisecond)
-	write("/tmp/codebay-go-reader-empty.png", ui.Render(state.View, 1280, 820, 2))
+	shot("reader-empty", 300*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.CloseReaderTabsForRender()
 	// A name marked with Cmd, as the pointer would: link color and a hairline.
 	state.OpenFileForRender("internal/agentadapters/adapter.go")
@@ -236,96 +232,75 @@ func main() {
 	// The code workspace: project files on the left, the file in the middle,
 	// the shell in the dock.
 	state.SetModeForRender(1)
-	time.Sleep(600 * time.Millisecond)
-	write("/tmp/codebay-go-mode-code.png", ui.Render(state.View, 1280, 820, 2))
+	shot("mode-code", 600*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	if state.OpenFirstDiffForRender() {
-		time.Sleep(900 * time.Millisecond)
-		write("/tmp/codebay-go-diff.png", ui.Render(state.View, 1280, 820, 2))
+		shot("diff", 900*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	}
 	// The Git workspace: changes on the left with the commit form at its foot,
 	// the log beside them, the patch in the wide pane, branches in the dock.
 	state.SetModeForRender(2)
-	time.Sleep(1800 * time.Millisecond)
-	write("/tmp/codebay-go-git.png", ui.Render(state.View, 1280, 820, 2))
+	shot("git", 1800*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.SetGitPaneForRender(1)
-	time.Sleep(1500 * time.Millisecond)
-	write("/tmp/codebay-go-git-history.png", ui.Render(state.View, 1280, 820, 2))
+	shot("git-history", 1500*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.SetGitPaneForRender(2)
 	// The branch page starts its read on its first frame; draw one before the
 	// sleep so the screenshot shows the loaded graph.
 	_ = ui.Render(state.View, 1280, 820, 2)
-	time.Sleep(2500 * time.Millisecond)
-	write("/tmp/codebay-go-git-branches.png", ui.Render(state.View, 1280, 820, 2))
+	shot("git-branches", 2500*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.SetGitPaneForRender(0)
 	state.SetModeForRender(0)
 	state.SetDockFaceForRender(0)
 	state.OpenBranchesForRender()
-	time.Sleep(600 * time.Millisecond)
-	write("/tmp/codebay-go-branches.png", ui.Render(state.View, 1280, 820, 2))
+	shot("branches", 600*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.CloseBranchesForRender()
 	state.SetDockFaceForRender(0)
 	state.OpenPaletteForRender()
-	time.Sleep(700 * time.Millisecond)
-	write("/tmp/codebay-go-palette.png", ui.Render(state.View, 1280, 820, 2))
+	shot("palette", 700*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	// The dock's grouped worktrees, on a project that has a group.
 	if state.SelectProjectForRender("keban") {
 		state.ClosePaletteForRender()
 		state.SetDockFaceForRender(0)
-		time.Sleep(2500 * time.Millisecond)
-		write("/tmp/codebay-go-groups.png", ui.Render(state.View, 1280, 820, 2))
+		shot("groups", 2500*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 		if state.OpenWorktreeGroupForRender() {
-			time.Sleep(200 * time.Millisecond)
-			write("/tmp/codebay-go-worktree-group.png", ui.Render(state.View, 1280, 820, 2))
+			shot("worktree-group", 200*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 			state.CloseWorktreeGroupForRender()
 		}
 	}
 	state.ForceDarkForRender()
-	time.Sleep(400 * time.Millisecond)
-	write("/tmp/codebay-go-dark.png", ui.Render(state.View, 1280, 820, 2))
+	shot("dark", 400*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.ClosePaletteForRender()
 	state.ForceLightForRender()
 	// The workbench frame comes last: it switches to the Git workspace and
 	// leaves the harness there, so the frames above keep the mode they set.
 	state.CloseReadingForRender()
 	state.OpenWorkbenchForRender()
-	time.Sleep(2500 * time.Millisecond)
-	write("/tmp/codebay-go-workbench.png", ui.Render(state.View, 1280, 820, 2))
+	shot("workbench", 2500*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	// The settings window is its own surface, so its pages are rendered from its
 	// own content rather than from the main window: the window is never shown in
 	// the headless harness.
 	state.OpenSettingsPageByKeyForRender("agents")
-	time.Sleep(500 * time.Millisecond)
-	write("/tmp/codebay-go-agents.png", settingsFrame(state))
+	shot("agents", 500*time.Millisecond, func() *image.RGBA { return settingsFrame(state) })
 	// The DSH agent's own page: the only one whose sessions have an embedded
 	// view, so the only one that carries that switch.
 	state.OpenAgentDetailForRender("deepSeek")
-	time.Sleep(300 * time.Millisecond)
-	write("/tmp/codebay-go-agent-deepseek.png", settingsFrame(state))
+	shot("agent-deepseek", 300*time.Millisecond, func() *image.RGBA { return settingsFrame(state) })
 	state.CloseAgentDetailForRender()
 	state.OpenSettingsPageByKeyForRender("terminal")
-	time.Sleep(300 * time.Millisecond)
-	write("/tmp/codebay-go-terminal-settings.png", settingsFrame(state))
+	shot("terminal-settings", 300*time.Millisecond, func() *image.RGBA { return settingsFrame(state) })
 	state.OpenSettingsPageByKeyForRender("editor")
-	time.Sleep(300 * time.Millisecond)
-	write("/tmp/codebay-go-editor-settings.png", settingsFrame(state))
+	shot("editor-settings", 300*time.Millisecond, func() *image.RGBA { return settingsFrame(state) })
 	state.OpenSettingsPageByKeyForRender("lsp")
-	time.Sleep(300 * time.Millisecond)
-	write("/tmp/codebay-go-lsp-settings.png", settingsFrame(state))
+	shot("lsp-settings", 300*time.Millisecond, func() *image.RGBA { return settingsFrame(state) })
 	state.OpenLSPServerEditorForRender()
-	time.Sleep(300 * time.Millisecond)
-	write("/tmp/codebay-go-lsp-custom.png", settingsFrame(state))
+	shot("lsp-custom", 300*time.Millisecond, func() *image.RGBA { return settingsFrame(state) })
 	state.OpenLSPLanguageEditorForRender("typescript")
-	time.Sleep(300 * time.Millisecond)
-	write("/tmp/codebay-go-lsp-language.png", settingsFrame(state))
+	shot("lsp-language", 300*time.Millisecond, func() *image.RGBA { return settingsFrame(state) })
 	state.OpenSettingsPageByKeyForRender("ai")
-	time.Sleep(300 * time.Millisecond)
-	write("/tmp/codebay-go-ai-settings.png", settingsFrame(state))
+	shot("ai-settings", 300*time.Millisecond, func() *image.RGBA { return settingsFrame(state) })
 	state.OpenSettingsPageByKeyForRender("general")
-	time.Sleep(300 * time.Millisecond)
-	write("/tmp/codebay-go-settings.png", settingsFrame(state))
+	shot("settings", 300*time.Millisecond, func() *image.RGBA { return settingsFrame(state) })
 	state.OpenSettingsPageByKeyForRender("projects")
-	time.Sleep(300 * time.Millisecond)
-	write("/tmp/codebay-go-projects-settings.png", settingsFrame(state))
+	shot("projects-settings", 300*time.Millisecond, func() *image.RGBA { return settingsFrame(state) })
 	// A directory that holds several projects has one server each: the card the
 	// footer chip opens lists them with the project they serve.
 	state.CloseSettingsForRender()
@@ -339,11 +314,9 @@ func main() {
 	) {
 		// The chip that carries the card is built with the frame after it.
 		_ = ui.Render(state.View, 1280, 820, 2)
-		time.Sleep(300 * time.Millisecond)
-		write("/tmp/codebay-go-lsp-servers.png", ui.Render(state.View, 1280, 820, 2))
+		shot("lsp-servers", 300*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 		state.ForceDarkForRender()
-		time.Sleep(200 * time.Millisecond)
-		write("/tmp/codebay-go-lsp-servers-dark.png", ui.Render(state.View, 1280, 820, 2))
+		shot("lsp-servers-dark", 200*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 		state.ForceLightForRender()
 		state.CloseLSPServersForRender()
 	}
@@ -352,20 +325,15 @@ func main() {
 	// The same screens in English, which is how the translation is checked.
 	state.CloseSettingsForRender()
 	state.ForceLanguageForRender("en")
-	time.Sleep(300 * time.Millisecond)
-	write("/tmp/codebay-go-en.png", ui.Render(state.View, 1280, 820, 2))
+	shot("en", 300*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.OpenSettingsPageByKeyForRender("general")
-	time.Sleep(300 * time.Millisecond)
-	write("/tmp/codebay-go-en-settings.png", settingsFrame(state))
+	shot("en-settings", 300*time.Millisecond, func() *image.RGBA { return settingsFrame(state) })
 	state.OpenSettingsPageByKeyForRender("editor")
-	time.Sleep(300 * time.Millisecond)
-	write("/tmp/codebay-go-en-editor-settings.png", settingsFrame(state))
+	shot("en-editor-settings", 300*time.Millisecond, func() *image.RGBA { return settingsFrame(state) })
 	state.OpenSettingsPageByKeyForRender("lsp")
-	time.Sleep(300 * time.Millisecond)
-	write("/tmp/codebay-go-en-lsp-settings.png", settingsFrame(state))
+	shot("en-lsp-settings", 300*time.Millisecond, func() *image.RGBA { return settingsFrame(state) })
 	state.OpenSettingsPageByKeyForRender("ai")
-	time.Sleep(300 * time.Millisecond)
-	write("/tmp/codebay-go-en-ai-settings.png", settingsFrame(state))
+	shot("en-ai-settings", 300*time.Millisecond, func() *image.RGBA { return settingsFrame(state) })
 	// The quit confirmation in English, where its sentence is longer: the card
 	// has to hold it.
 	quitWidth, quitHeight := app.QuitDialogSizeForRender()
@@ -424,8 +392,11 @@ func settingsFrame(state *app.App) *image.RGBA {
 	return ui.Render(state.SettingsViewForRender(), 720, 640, 2)
 }
 
-
 func write(path string, img interface{ Bounds() image.Rectangle }) {
+	name := strings.TrimSuffix(strings.TrimPrefix(path, "/tmp/codebay-go-"), ".png")
+	if !want(name) {
+		return
+	}
 	f, err := os.Create(path)
 	if err != nil {
 		log.Fatal(err)

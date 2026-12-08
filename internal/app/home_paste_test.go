@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"image/png"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/transfer"
@@ -64,4 +65,47 @@ func pngBytes(img *image.RGBA) []byte {
 	var buf bytes.Buffer
 	_ = png.Encode(&buf, img)
 	return buf.Bytes()
+}
+
+// A megabyte paste must not enter the editor buffer: mygo shapes a whole
+// paragraph in one pass, so the block rides as a chip and joins the prompt.
+func TestLongPasteBecomesSendBlock(t *testing.T) {
+	a := &App{palette: Light()}
+	a.runs = NewSessions(a.post, a.terminalOptions)
+	long := strings.Repeat("x", 40<<10)
+	taken := false
+	tt := ui.NewTester(func(c *ui.Context) {
+		if !taken {
+			taken = a.homePaste(c, long)
+		}
+		a.draftAttachmentsRow(c)
+	}, 800, 600)
+	tt.Frame()
+	if !taken || a.draft != "" || len(a.draftPasted) != 1 {
+		t.Fatalf("taken=%v draft=%d pasted=%d", taken, len(a.draft), len(a.draftPasted))
+	}
+	if got := pastedPrompt("hi", a.draftPasted); got != "hi\n\n"+long {
+		t.Fatalf("prompt join lost the paste: %d bytes", len(got))
+	}
+	if err := tt.Click("移除"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(a.draftPasted) != 0 {
+		t.Fatalf("chip remove left %d blocks", len(a.draftPasted))
+	}
+}
+
+// Many short lines stay inline (each paragraph shapes small and caches); one
+// long line chips even under the total cap, because typing re-shapes it.
+func TestLongPasteParagraphRule(t *testing.T) {
+	if longPaste(strings.Repeat("short line\n", 2500)) {
+		t.Fatal("27KB of short lines should stay inline")
+	}
+	if !longPaste(strings.Repeat("x", 5<<10)) {
+		t.Fatal("one 5KB paragraph should chip")
+	}
+	if longPaste(strings.Repeat("x", 3<<10)) {
+		t.Fatal("one 3KB paragraph should stay inline")
+	}
 }

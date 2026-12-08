@@ -194,6 +194,13 @@ func (a *App) createProjectSync(p projects.Project) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
+	// Mutagen's own ssh reads ~/.ssh/config and rides the same ControlMaster the
+	// app authenticates via askpass; without a live master it cannot supply the
+	// password and the agent handshake dies with "Permission denied".
+	if err := ensureSSHMaster(ctx, p.Remote, a.remoteConnectTimeout()); err != nil {
+		a.post(func() { a.err = err.Error() })
+		return
+	}
 	args := buildSyncArgs(p, a.syncIgnoreList())
 	cmd, err := mutagenCommand(ctx, args...)
 	if err != nil {

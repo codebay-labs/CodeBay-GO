@@ -844,8 +844,42 @@ func sshHostKeyPolicy() string {
 // read; the builders run deep inside goroutines without an App in reach.
 var currentRemoteSettings map[string]any
 
-// sshControlPath is a short local socket name for the master connection.
+// sshControlPathCache memoises the resolved socket per host: ssh -G is a
+// subprocess we only want to pay once per host.
+var sshControlPathCache sync.Map
+
+// sshControlPath is the local socket for the master connection. Prefer the
+// ControlPath the user's ssh config declares, so every ssh consumer — the app's
+// execs and Mutagen, which reads the same config — rides one authenticated
+// master instead of Mutagen trying (and failing) to password-auth on its own.
+// Hosts with no configured ControlPath fall back to a short temp name.
 func sshControlPath(host string) string {
+	if v, ok := sshControlPathCache.Load(host); ok {
+		return v.(string)
+	}
+	path := tempSSHControlPath(host)
+	// Probe the real system ssh, not whatever "ssh" is first on PATH: tests stub
+	// ssh with scripts, and a stub must not answer (or stall) the config probe.
+	probe := "ssh"
+	if _, err := os.Stat("/usr/bin/ssh"); err == nil {
+		probe = "/usr/bin/ssh"
+	}
+	if out, err := exec.Command(probe, "-G", host).Output(); err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			if strings.HasPrefix(line, "controlpath ") {
+				if cp := strings.TrimSpace(strings.TrimPrefix(line, "controlpath ")); cp != "" && cp != "none" {
+					path = cp
+				}
+			}
+		}
+	}
+	sshControlPathCache.Store(host, path)
+	return path
+}
+
+// tempSSHControlPath is a short local socket name for hosts whose ssh config
+// declares no ControlPath.
+func tempSSHControlPath(host string) string {
 	safe := strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
 			return r

@@ -36,6 +36,14 @@ func TestRemoteStartScriptCarriesWebSocketPort(t *testing.T) {
 	}
 }
 
+func TestSSHControlPathFallback(t *testing.T) {
+	// A host with no ssh-config ControlPath must fall back to the temp socket.
+	got := sshControlPath("codebay-no-such-host-xyz")
+	if !strings.HasPrefix(got, filepath.Join(os.TempDir(), "cb-ssh-")) {
+		t.Fatalf("want temp fallback, got %q", got)
+	}
+}
+
 func TestRemoteDaemonScriptMatchesOldAndNewDataHome(t *testing.T) {
 	script := remoteDaemonScript(34567, true)
 	for _, marker := range []string{"XDG_DATA_HOME", "CODEBAY_DATA_DIR"} {

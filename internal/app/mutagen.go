@@ -53,13 +53,52 @@ func buildSyncArgs(p projects.Project, ignore []string) []string {
 // defaultLocalMirror places a project's Mac mirror under the configured root.
 func defaultLocalMirror(root, name string) string { return filepath.Join(root, name) }
 
-// ensureMutagen locates the mutagen CLI, or returns the brew install guidance.
-// The official binary carries SSPL components; the core is MIT (research doc §2).
-func ensureMutagen(ctx context.Context) (string, error) {
+// bundledMutagen locates the MIT mutagen CLI shipped in the app bundle: inside
+// Resources first, then the repo tree for dev runs. Built from source by
+// make build (see docs/research/2026-12-08-mutagen-embedding.md, Route B), so
+// there is no brew dependency and no SSPL component.
+func bundledMutagen() string {
+	if exe, err := os.Executable(); err == nil {
+		p := filepath.Join(filepath.Dir(exe), "..", "Resources", "mutagen")
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	for _, rel := range []string{"resources/mutagen", "../../resources/mutagen"} {
+		if _, err := os.Stat(rel); err == nil {
+			return rel
+		}
+	}
+	return ""
+}
+
+// mutagenDataDir isolates CodeBay's mutagen daemon (data, IPC socket, lock) from
+// any mutagen the user runs themselves. The CLI auto-starts a daemon here.
+func mutagenDataDir() string { return filepath.Join(homeDir(), ".codebay", "mutagen") }
+
+// mutagenBin prefers the bundled MIT binary, then one on PATH (dev convenience).
+func mutagenBin() (string, error) {
+	if p := bundledMutagen(); p != "" {
+		return p, nil
+	}
 	if bin, err := exec.LookPath("mutagen"); err == nil {
 		return bin, nil
 	}
-	return "", fmt.Errorf("mutagen not found; install it with: brew install mutagen-io/mutagen/mutagen")
+	return "", fmt.Errorf("mutagen not bundled; run make build")
+}
+
+// mutagenCommand is the single point every mutagen invocation routes through: it
+// resolves the binary and pins MUTAGEN_DATA_DIRECTORY so the auto-started daemon
+// is CodeBay's own, isolated from the user's ~/.mutagen. The agent bundle sits
+// next to the binary (Resources/mutagen-agents.tar.gz), where mutagen finds it.
+func mutagenCommand(ctx context.Context, args ...string) (*exec.Cmd, error) {
+	bin, err := mutagenBin()
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Env = append(os.Environ(), "MUTAGEN_DATA_DIRECTORY="+mutagenDataDir())
+	return cmd, nil
 }
 
 // mirrorRoot resolves the Mac mirror root: the configured directory with ~
@@ -92,11 +131,11 @@ func syncStatus(session string) (string, error) {
 	if session == "" {
 		return "", nil
 	}
-	bin, err := exec.LookPath("mutagen")
+	cmd, err := mutagenCommand(context.Background(), "sync", "list", session)
 	if err != nil {
 		return "", err
 	}
-	out, err := exec.Command(bin, "sync", "list", session).Output()
+	out, err := cmd.Output()
 	if err != nil {
 		return "", err
 	}
@@ -108,11 +147,11 @@ func flushProjectSync(ctx context.Context, session string) error {
 	if session == "" {
 		return nil
 	}
-	bin, err := exec.LookPath("mutagen")
+	cmd, err := mutagenCommand(ctx, "sync", "flush", session)
 	if err != nil {
 		return err
 	}
-	return exec.CommandContext(ctx, bin, "sync", "flush", session).Run()
+	return cmd.Run()
 }
 
 // terminateProjectSync flushes then removes a session, used when a project is
@@ -122,12 +161,14 @@ func terminateProjectSync(ctx context.Context, session string) error {
 	if session == "" {
 		return nil
 	}
-	bin, err := exec.LookPath("mutagen")
+	if cmd, err := mutagenCommand(ctx, "sync", "flush", session); err == nil {
+		_ = cmd.Run()
+	}
+	cmd, err := mutagenCommand(ctx, "sync", "terminate", session)
 	if err != nil {
 		return err
 	}
-	_ = exec.CommandContext(ctx, bin, "sync", "flush", session).Run()
-	return exec.CommandContext(ctx, bin, "sync", "terminate", session).Run()
+	return cmd.Run()
 }
 
 // createProjectSync establishes the Mac<->server mirror for a remote project.
@@ -135,11 +176,6 @@ func terminateProjectSync(ctx context.Context, session string) error {
 // UI state changes go through a.post.
 func (a *App) createProjectSync(p projects.Project) {
 	if p.Remote == "" || !settingsBool(a.settingsValues, false, "remote", "sharedDirEnabled") {
-		return
-	}
-	bin, err := ensureMutagen(context.Background())
-	if err != nil {
-		a.post(func() { a.err = err.Error() })
 		return
 	}
 	mirror := p.LocalMirror
@@ -159,7 +195,12 @@ func (a *App) createProjectSync(p projects.Project) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	args := buildSyncArgs(p, a.syncIgnoreList())
-	if out, cerr := exec.CommandContext(ctx, bin, args...).CombinedOutput(); cerr != nil {
+	cmd, err := mutagenCommand(ctx, args...)
+	if err != nil {
+		a.post(func() { a.err = err.Error() })
+		return
+	}
+	if out, cerr := cmd.CombinedOutput(); cerr != nil {
 		msg := fmt.Sprintf("mutagen sync create: %v: %s", cerr, strings.TrimSpace(string(out)))
 		a.post(func() { a.err = msg })
 		return

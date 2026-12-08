@@ -13,3 +13,6 @@ third_party/mygo/.build/
 resources/codebay-linux.gz
 resources/codebay-linux.sha256
 resources/codebay-linux.xz
+resources/mutagen
+resources/mutagen-agents.tar.gz
+resources/mutagen.version

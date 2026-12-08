@@ -130,3 +130,23 @@
 - 仓库源码（master）：`cmd/external/flags.go`、`cmd/mutagen/daemon/{main,run}.go`、`cmd/mutagen/tagcheck.go`、`cmd/mutagen-agent/tagcheck.go`、`pkg/agent/bundle.go`、`pkg/daemon/paths.go`、`pkg/service/synchronization/synchronization_grpc.pb.go`、`pkg/filesystem/watching/watch_recursive_darwin_cgo.go`、`pkg/mutagen/licenses_{sspl,nosspl}.go`、`sspl/README.md`、`LICENSE`、`scripts/build.go`、`go.mod`
 - 本仓 cgo 立场：`mygo@v0.11.1/cmd/mygo/proc.go:91-92`（默认 CGO_ENABLED=0）；Makefile `resources/codebay-linux.xz` 交叉编译套路。
 - 许可背景：mutagen.io blog 2023-02-21（Docker 收购、core MIT、官方二进制含 SSPL 增强）。
+
+## 8. 路线 B 实现状态（2026-12-08 已落地）
+
+按用户「按路线b吧」实现：保留现有 exec 同步代码，去掉 brew 依赖，内置源码构建的 MIT 二进制 + linux agent bundle，隔离 daemon。
+
+- **源码构建**（Makefile `resources/mutagen` 目标，pin `MUTAGEN_VERSION := v0.18.1`）：
+  - `go mod download github.com/mutagen-io/mutagen@v0.18.1`（经 goproxy.cn；实测不污染本仓 go.mod/go.sum）。
+  - 从模块缓存目录原地构建（mutagen 为主模块，replace 指令生效；`go install pkg@version` 因 go.mod 含 replace 被拒，故不用）：
+    - CLI：`CGO_ENABLED=0 go build -tags mutagencli -trimpath -ldflags '-s -w' -o resources/mutagen ./cmd/mutagen`（darwin，13.2 MB）。
+    - agents：`GOOS=linux GOARCH=amd64/arm64 CGO_ENABLED=0 go build -tags mutagenagent … ./cmd/mutagen-agent` → `tar czf resources/mutagen-agents.tar.gz linux_amd64 linux_arm64`（5.7 MB；条目名 `linux_amd64`/`linux_arm64` 与 `pkg/agent/bundle.go:124` 的 `fmt.Sprintf("%s_%s",goos,goarch)` 匹配）。
+  - 守卫：版本戳 `resources/mutagen.version` + 产物齐全则跳过重建，否则构建（phony `force` 前置让配方每次运行、内部判断）。产物 gitignore，不提交。
+  - **许可实测**：`./mutagen legal | grep -ci sspl` = 0 → 纯 MIT（默认 `!mutagensspl`）。
+- **入包**：mygo build 把 `resources/` 拷进 `Contents/Resources/` 并签名其中程序 → `Contents/Resources/mutagen` + `Contents/Resources/mutagen-agents.tar.gz`。app 32.9→51.0 MB，dmg 13.4→22.3 MB。
+- **二进制解析**（`internal/app/mutagen.go`，复用 `internal/app/remote.go:629 remoteDaemonXZ` 套路）：`bundledMutagen()` 先 `exe/../Resources/mutagen`，再相对 `resources/mutagen`、`../../resources/mutagen`；`mutagenBin()` 内置优先 → PATH 兜底（dev）→ 都无报「run make build」。
+- **隔离 daemon（懒实现）**：不写显式 daemon 子进程管理。单点 `mutagenCommand(ctx,args…)` 给每次 exec 设 `MUTAGEN_DATA_DIRECTORY=<homeDir>/.codebay/mutagen`，CLI autostart 自动在该目录起隔离 daemon（后台续跑，合 closeRemotes 只 flush 不 terminate 的现状）。`syncStatus/flushProjectSync/terminateProjectSync/createProjectSync` 统一走此 helper（root-cause 单点，删 `ensureMutagen`）。
+- **agent bundle 自动定位**：exec 内置 mutagen 时其 `os.Executable()` = 该路径，`pkg/agent/bundle.go` 默认 `BundleLocationDefault` 在可执行文件同目录找 `mutagen-agents.tar.gz` → app 无需显式管 agent 路径。
+- **冒烟实测**（隔离数据目录 /tmp/mgverify，本地↔本地 two-way-resolved）：内置二进制 version=0.18.1、autostart daemon、create+flush 后 beta 收到 alpha 文件内容、terminate + daemon stop 清理 → 引擎与 IPC 通。远端 ssh agent 部署路径由源码确认（bundle 命名 + exe 目录搜索）。
+- **测试**：`TestMutagenDataDir`、`TestMutagenCommandEnv`（fake mutagen 于 PATH，断言注入 `MUTAGEN_DATA_DIRECTORY`）；删旧 `TestEnsureMutagenMissing`。`make test` 全绿、`make build` exit 0。
+
+§6 开放问题落地裁决：agent 放置 = `Contents/Resources/`（exe 同目录，非 libexec）；daemon 退出 = detached 后台续跑（autostart，不随 app 停）；pin = v0.18.1；watching = portable（CGO_ENABLED=0，与现状一致，暂不开 cgo FSEvents）。

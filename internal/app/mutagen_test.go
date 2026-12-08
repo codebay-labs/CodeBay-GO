@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -46,11 +47,33 @@ func TestDefaultLocalMirror(t *testing.T) {
 	}
 }
 
-func TestEnsureMutagenMissing(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	if _, err := ensureMutagen(context.Background()); err == nil || !strings.Contains(err.Error(), "brew install mutagen-io/mutagen/mutagen") {
-		t.Fatalf("want brew guidance, got %v", err)
+func TestMutagenDataDir(t *testing.T) {
+	if got := mutagenDataDir(); got != filepath.Join(homeDir(), ".codebay", "mutagen") {
+		t.Fatalf("got %q", got)
 	}
+}
+
+// mutagenCommand must pin MUTAGEN_DATA_DIRECTORY so the auto-started daemon is
+// CodeBay's own. A fake mutagen on PATH guarantees resolution even before the
+// bundle is built.
+func TestMutagenCommandEnv(t *testing.T) {
+	tmp := t.TempDir()
+	fake := filepath.Join(tmp, "mutagen")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", tmp)
+	cmd, err := mutagenCommand(context.Background(), "version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "MUTAGEN_DATA_DIRECTORY=" + mutagenDataDir()
+	for _, e := range cmd.Env {
+		if e == want {
+			return
+		}
+	}
+	t.Fatalf("env missing %q", want)
 }
 
 func TestSyncIgnoreList(t *testing.T) {

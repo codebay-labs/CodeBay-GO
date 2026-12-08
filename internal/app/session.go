@@ -57,6 +57,9 @@ type Tab struct {
 	// agent is the ACP conversation of a tabKindAgent tab. The process lives
 	// in the daemon; these fields are the view of it this window draws.
 	agentEntries  []acp.Entry
+	// agentImages caches decoded chat pictures per (entry, image): decoding a
+	// screenshot on every frame saturates the main thread (2026-12-08 hang).
+	agentImages map[[2]int]ui.ImageSource
 	agentStatus   string
 	agentError    string
 	agentSession  string
@@ -397,6 +400,7 @@ func (s *Sessions) RevertBlank(tab *Tab) {
 	tab.agentError = ""
 	tab.agentSession = ""
 	tab.agentEntries = nil
+	tab.agentImages = nil
 	tab.agentCommands = nil
 	tab.cover = false
 }

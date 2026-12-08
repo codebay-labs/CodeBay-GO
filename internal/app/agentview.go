@@ -431,7 +431,7 @@ func kTokens(n uint64) string {
 func (a *App) agentEntryView(c *ui.Context, tab *Tab, index int, entry acp.Entry) {
 	switch entry.Kind {
 	case acp.EntryUser:
-		a.agentUserCard(c, entry)
+		a.agentUserCard(c, tab, index, entry)
 	case acp.EntryAgent:
 		a.agentMessageView(c, tab, index, entry)
 	case acp.EntryThought:
@@ -445,7 +445,7 @@ func (a *App) agentEntryView(c *ui.Context, tab *Tab, index int, entry acp.Entry
 	}
 }
 
-func (a *App) agentUserCard(c *ui.Context, entry acp.Entry) {
+func (a *App) agentUserCard(c *ui.Context, tab *Tab, index int, entry acp.Entry) {
 	p := a.palette
 	// The user's turn is a right-aligned card: a raised bubble with a hairline
 	// edge tells it from the agent's flat markdown at a glance.
@@ -456,7 +456,7 @@ func (a *App) agentUserCard(c *ui.Context, entry acp.Entry) {
 				ui.Text(c, entry.Text).FontSize(agentBodyFont).TextColor(p.Ink).Selectable()
 			})
 		}
-		a.agentImageRow(c, entry.Images)
+		a.agentImageRow(c, tab, index, 0, entry.Images)
 		if len(entry.Attachments) > 0 {
 			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
 				for _, name := range entry.Attachments {
@@ -479,7 +479,7 @@ func (a *App) agentMessageView(c *ui.Context, tab *Tab, index int, entry acp.Ent
 		markdown.View(c, entry.Text, &markdown.Options{
 			Theme: theme, OnLink: a.openPreviewLink, WrapCode: true,
 		})
-		a.agentImageRow(c, entry.Images)
+		a.agentImageRow(c, tab, index, 0, entry.Images)
 		running := tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusStarting
 		if running && index == len(tab.agentEntries)-1 {
 			// A breathing caret says the turn is still writing.
@@ -566,20 +566,31 @@ func (a *App) agentTurnFooter(c *ui.Context, tab *Tab, index int, entry acp.Entr
 	})
 }
 
-func (a *App) agentImageRow(c *ui.Context, images []acp.Image) {
+func (a *App) agentImageRow(c *ui.Context, tab *Tab, index, base int, images []acp.Image) {
 	if len(images) == 0 {
 		return
 	}
 	ui.Row(c).Gap(8).Children(func() {
-		for _, img := range images {
-			data, err := decodeBase64(img.Data)
-			if err != nil {
-				continue
+		for i, img := range images {
+			key := [2]int{index, base + i}
+			src, ok := tab.agentImages[key]
+			if !ok {
+				data, err := decodeBase64(img.Data)
+				if err != nil {
+					continue
+				}
+				src, err = ui.DecodeImage(data)
+				if err != nil {
+					continue
+				}
+				if tab.agentImages == nil {
+					tab.agentImages = map[[2]int]ui.ImageSource{}
+				}
+				tab.agentImages[key] = src
 			}
-			src, err := ui.DecodeImage(data)
-			if err != nil {
-				continue
-			}
+			// ponytail: first decode still runs on the main thread and the cache
+			// lives until the session resets; move decoding to entry ingest if a
+			// huge first picture ever janks a frame.
 			ui.Image(c, src).Height(120).Fit(ui.Contain).Radius(6)
 		}
 	})
@@ -680,7 +691,7 @@ func (a *App) agentToolCard(c *ui.Context, tab *Tab, index int, tool *acp.Tool) 
 				}
 			})
 		}
-		a.agentImageRow(c, tool.Images)
+		a.agentImageRow(c, tab, index, 1<<20, tool.Images)
 		if tool.Output != "" {
 			lines := strings.Split(strings.TrimRight(tool.Output, "\n"), "\n")
 			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {

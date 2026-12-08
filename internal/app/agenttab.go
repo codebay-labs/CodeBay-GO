@@ -514,6 +514,7 @@ func (a *App) restoreAgentTabsFrom(client *agentClient, host string) {
 			tab.agentStatus = s.Status
 			tab.agentSession = s.SessionID
 			tab.agentEntries = s.Entries
+			tab.agentImages = nil
 			tab.agentConfig = s.Config
 			tab.agentModes = s.Modes
 			tab.agentCurrentMode = s.CurrentMode

@@ -447,6 +447,15 @@ func (sshAddr) String() string  { return "ssh" }
 func (a *App) closeRemotes() {
 	a.remotesMu.Lock()
 	defer a.remotesMu.Unlock()
+	// Flush mirrors before the tunnels drop so pending Mac edits reach the
+	// server; sessions stay alive (the Mutagen daemon keeps syncing).
+	fctx, fcancel := context.WithTimeout(context.Background(), 10*time.Second)
+	for _, p := range a.projectList {
+		if p.SyncSession != "" {
+			_ = flushProjectSync(fctx, p.SyncSession)
+		}
+	}
+	fcancel()
 	for host, b := range a.remotes {
 		if b.agent != nil {
 			b.agent.Close()
@@ -728,8 +737,8 @@ func scpArgs(target, local, remote string) []string {
 	host, port := launch.SplitSSHPort(target)
 	args := append(sshBatchMode(target),
 		"-O", "-q",
-		"-o", "StrictHostKeyChecking=" + sshHostKeyPolicy(),
-		"-o", "ConnectTimeout=" + sshConnectTimeoutSeconds(),
+		"-o", "StrictHostKeyChecking="+sshHostKeyPolicy(),
+		"-o", "ConnectTimeout="+sshConnectTimeoutSeconds(),
 		"-o", "ControlPath=none",
 	)
 	if port != "" {
@@ -775,8 +784,8 @@ func sshArgs(dest string) []string {
 	// HostName here would drop the Host block — ssh re-matches the bare
 	// address, finds nothing, and logs in as the local user.
 	args := append(sshBatchMode(dest),
-		"-o", "StrictHostKeyChecking=" + sshHostKeyPolicy(),
-		"-o", "ConnectTimeout=" + sshConnectTimeoutSeconds(),
+		"-o", "StrictHostKeyChecking="+sshHostKeyPolicy(),
+		"-o", "ConnectTimeout="+sshConnectTimeoutSeconds(),
 		"-o", "ServerAliveInterval=30",
 		// Thin pipes: compress the whole channel in both directions — RPC
 		// answers, terminal streams and install chunks alike — instead of
@@ -785,7 +794,7 @@ func sshArgs(dest string) []string {
 		// Client-only: the master is started separately with its stdio on
 		// /dev/null, so it can never hold a call's output pipe.
 		"-o", "ControlMaster=no",
-		"-o", "ControlPath=" + sshControlPath(dest),
+		"-o", "ControlPath="+sshControlPath(dest),
 	)
 	h, port := launch.SplitSSHPort(dest)
 	if port != "" {
@@ -877,10 +886,10 @@ func ensureSSHMaster(ctx context.Context, host string, budget time.Duration) err
 	}
 	_ = os.Remove(path)
 	args := append(sshBatchMode(host),
-		"-o", "StrictHostKeyChecking=" + sshHostKeyPolicy(),
-		"-o", "ConnectTimeout=" + sshConnectTimeoutSeconds(),
+		"-o", "StrictHostKeyChecking="+sshHostKeyPolicy(),
+		"-o", "ConnectTimeout="+sshConnectTimeoutSeconds(),
 		"-o", "ControlMaster=yes",
-		"-o", "ControlPath=" + path,
+		"-o", "ControlPath="+path,
 		"-o", "ControlPersist=600",
 		"-o", "ServerAliveInterval=15",
 		"-o", "ServerAliveCountMax=3",

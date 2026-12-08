@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -49,5 +50,32 @@ func TestEnsureMutagenMissing(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	if _, err := ensureMutagen(context.Background()); err == nil || !strings.Contains(err.Error(), "brew install mutagen-io/mutagen/mutagen") {
 		t.Fatalf("want brew guidance, got %v", err)
+	}
+}
+
+func TestSyncIgnoreList(t *testing.T) {
+	a := &App{settingsValues: map[string]any{"remote": map[string]any{"syncIgnore": "foo, , bar"}}}
+	got := a.syncIgnoreList()
+	joined := strings.Join(got, ",")
+	for _, want := range []string{"node_modules", ".git/**/*.lock", "foo", "bar"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %s in %v", want, got)
+		}
+	}
+	for _, g := range got {
+		if g == "" {
+			t.Fatalf("blank kept: %v", got)
+		}
+	}
+}
+
+func TestMirrorRoot(t *testing.T) {
+	a := &App{settingsValues: map[string]any{}}
+	if got := a.mirrorRoot(); got != filepath.Join(homeDir(), "CodeBayMirrors") {
+		t.Fatalf("default got %q", got)
+	}
+	a.settingsValues = map[string]any{"remote": map[string]any{"mirrorRoot": "~/Mirrors"}}
+	if got := a.mirrorRoot(); got != filepath.Join(homeDir(), "Mirrors") {
+		t.Fatalf("tilde expansion got %q", got)
 	}
 }

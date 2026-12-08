@@ -172,6 +172,11 @@ func (a *App) commitRemoteProject() {
 // left in the index, as projects.remove does.
 func (a *App) removeProject(id string) {
 	a.post(func() {
+		if p, ok := a.project(id); ok && p.SyncSession != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			_ = terminateProjectSync(ctx, p.SyncSession)
+			cancel()
+		}
 		for _, tab := range a.runs.List() {
 			if tab.ProjectID == id {
 				a.closeTab(tab.ID)

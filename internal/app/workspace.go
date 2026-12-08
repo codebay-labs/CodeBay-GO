@@ -113,6 +113,10 @@ func (a *App) switchProject(id string) {
 		a.loadSessions(id)
 	}
 	a.scanOnce(id)
+	// A remote project's shared directory comes up when the project opens.
+	if p, ok := a.project(id); ok && p.Remote != "" {
+		go a.createProjectSync(p)
+	}
 	a.saveWorkspaces()
 }
 

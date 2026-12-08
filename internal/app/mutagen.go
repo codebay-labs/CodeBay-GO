@@ -3,9 +3,11 @@ package app
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/projects"
 )
@@ -58,4 +60,111 @@ func ensureMutagen(ctx context.Context) (string, error) {
 		return bin, nil
 	}
 	return "", fmt.Errorf("mutagen not found; install it with: brew install mutagen-io/mutagen/mutagen")
+}
+
+// mirrorRoot resolves the Mac mirror root: the configured directory with ~
+// expanded, or ~/CodeBayMirrors when unset.
+func (a *App) mirrorRoot() string {
+	root := strings.TrimSpace(settingsString(a.settingsValues, "remote", "mirrorRoot"))
+	if root == "" {
+		return filepath.Join(homeDir(), "CodeBayMirrors")
+	}
+	if root == "~" || strings.HasPrefix(root, "~/") {
+		root = filepath.Join(homeDir(), strings.TrimPrefix(root, "~"))
+	}
+	return root
+}
+
+// syncIgnoreList combines the built-in defaults with the user's extra globs.
+func (a *App) syncIgnoreList() []string {
+	out := append([]string(nil), defaultSyncIgnore...)
+	for _, g := range strings.Split(settingsString(a.settingsValues, "remote", "syncIgnore"), ",") {
+		if g = strings.TrimSpace(g); g != "" {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// syncStatus returns the raw "mutagen sync list <session>" text, or "" when the
+// session does not exist (mutagen exits non-zero). Used for idempotent create.
+func syncStatus(session string) (string, error) {
+	if session == "" {
+		return "", nil
+	}
+	bin, err := exec.LookPath("mutagen")
+	if err != nil {
+		return "", err
+	}
+	out, err := exec.Command(bin, "sync", "list", session).Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// flushProjectSync forces pending changes across before a remote command runs.
+func flushProjectSync(ctx context.Context, session string) error {
+	if session == "" {
+		return nil
+	}
+	bin, err := exec.LookPath("mutagen")
+	if err != nil {
+		return err
+	}
+	return exec.CommandContext(ctx, bin, "sync", "flush", session).Run()
+}
+
+// terminateProjectSync flushes then removes a session, used when a project is
+// removed. App quit only flushes: the background Mutagen daemon keeps the
+// mirror alive so Mac edits still reach the server while the app is closed.
+func terminateProjectSync(ctx context.Context, session string) error {
+	if session == "" {
+		return nil
+	}
+	bin, err := exec.LookPath("mutagen")
+	if err != nil {
+		return err
+	}
+	_ = exec.CommandContext(ctx, bin, "sync", "flush", session).Run()
+	return exec.CommandContext(ctx, bin, "sync", "terminate", session).Run()
+}
+
+// createProjectSync establishes the Mac<->server mirror for a remote project.
+// Idempotent: an existing session is left alone. Call it off the main thread;
+// UI state changes go through a.post.
+func (a *App) createProjectSync(p projects.Project) {
+	if p.Remote == "" || !settingsBool(a.settingsValues, false, "remote", "sharedDirEnabled") {
+		return
+	}
+	bin, err := ensureMutagen(context.Background())
+	if err != nil {
+		a.post(func() { a.err = err.Error() })
+		return
+	}
+	mirror := p.LocalMirror
+	if mirror == "" {
+		mirror = defaultLocalMirror(a.mirrorRoot(), p.Name)
+	}
+	if err := os.MkdirAll(mirror, 0o755); err != nil {
+		a.post(func() { a.err = err.Error() })
+		return
+	}
+	p.LocalMirror = mirror
+	session := syncSessionName(p.ID)
+	if existing, _ := syncStatus(session); existing != "" {
+		_ = a.projectsStore.SetSync(p.ID, mirror, session)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	args := buildSyncArgs(p, a.syncIgnoreList())
+	if out, cerr := exec.CommandContext(ctx, bin, args...).CombinedOutput(); cerr != nil {
+		msg := fmt.Sprintf("mutagen sync create: %v: %s", cerr, strings.TrimSpace(string(out)))
+		a.post(func() { a.err = msg })
+		return
+	}
+	_ = a.projectsStore.SetSync(p.ID, mirror, session)
+	_ = flushProjectSync(ctx, session)
+	a.post(func() { a.reload() })
 }

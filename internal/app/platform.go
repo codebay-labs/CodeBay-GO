@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/attention"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
@@ -133,6 +134,7 @@ func (a *App) SetupPlatform() {
 	a.installTray()
 	go a.restoreTabs()
 	go a.watchSessions()
+	go a.watchAgentPulse()
 }
 
 // windowCloser is the part of a window that close-to-hide installs itself on,
@@ -479,6 +481,27 @@ func (a *App) watchSessions() {
 		}
 		// RunOnMain, not App.post: a tray refresh alone needs no redraw.
 		mygo.RunOnMain(a.syncPlatform)
+	}
+}
+
+// watchAgentPulse redraws four times a second while any turn runs, so the
+// live row's spinner and elapsed seconds move even when the model is silent
+// between stream updates. Idle windows never pay for it.
+func (a *App) watchAgentPulse() {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for range ticker.C {
+		if a.win == nil {
+			continue
+		}
+		mygo.RunOnMain(func() {
+			for _, tab := range a.runs.List() {
+				if tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusStarting || agentActivityActive(tab) {
+					a.win.Invalidate()
+					return
+				}
+			}
+		})
 	}
 }
 

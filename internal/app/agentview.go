@@ -140,6 +140,10 @@ func (a *App) agentTranscript(c *ui.Context, tab *Tab) {
 	if tab.agentRequest != nil {
 		n++
 	}
+	live := tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusStarting
+	if live {
+		n++ // the DSH-style "still working" line pinned to the tail
+	}
 	if n == 0 {
 		n = 1 // the empty state
 	}
@@ -157,6 +161,8 @@ func (a *App) agentTranscript(c *ui.Context, tab *Tab) {
 					}
 				case i == len(items) && tab.agentRequest != nil:
 					a.agentRequestCard(c, tab)
+				case live && i == n-1:
+					a.agentLiveRow(c, tab)
 				default:
 					a.agentEmptyState(c, tab)
 				}
@@ -1030,6 +1036,56 @@ func (a *App) agentActivityBar(c *ui.Context, tab *Tab) {
 			}
 		})
 	})
+}
+
+// agentLiveRow is the "still working" line at the timeline tail: a spinning
+// frame, what the turn is doing now, and elapsed seconds — so a silent model
+// wait still looks alive instead of a frozen page.
+func (a *App) agentLiveRow(c *ui.Context, tab *Tab) {
+	p := a.palette
+	ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
+		frames := []string{"◐", "◓", "◑", "◒"}
+		ui.Text(c, frames[(time.Now().UnixMilli()/120)%4]).FontSize(11).TextColor(p.Brand)
+		ui.Text(c, agentLiveLabel(tab)).FontSize(11.5).TextColor(p.Brand).MaxLines(1).Ellipsis("…")
+		secs := int64(0)
+		if tab.agentTurnMs > 0 {
+			secs = (time.Now().UnixMilli() - tab.agentTurnMs) / 1000
+		}
+		ui.Text(c, fmt.Sprintf(t("用时 %d 秒", "%ds elapsed"), secs)).FontSize(10.5).TextColor(p.Faint)
+	})
+}
+
+// agentLiveLabel names the current phase from what the timeline already knows:
+// a live job/subagent, else the tail entry's kind.
+func agentLiveLabel(tab *Tab) string {
+	for _, act := range tab.agentJobs {
+		if act.Status == "running" && act.Label != "" {
+			return act.Label
+		}
+	}
+	for _, act := range tab.agentAgents {
+		if act.Status == "running" && act.Label != "" {
+			return act.Label
+		}
+	}
+	if n := len(tab.agentEntries); n > 0 {
+		e := tab.agentEntries[n-1]
+		switch e.Kind {
+		case acp.EntryAgent:
+			return t("正在输出", "Writing the answer")
+		case acp.EntryTool:
+			if e.Tool != nil && e.Tool.Status != "completed" && e.Tool.Status != "failed" {
+				if e.Tool.Title != "" {
+					return fmt.Sprintf(t("调用工具：%s", "Calling %s"), e.Tool.Title)
+				}
+				return t("调用工具", "Calling a tool")
+			}
+			return t("正在思考", "Thinking")
+		case acp.EntryThought:
+			return t("正在思考", "Thinking")
+		}
+	}
+	return t("等待模型响应", "Waiting for the model")
 }
 
 func agentActivityRow(c *ui.Context, p Palette, icon string, act acpservice.Activity) {

@@ -616,6 +616,7 @@ func (a *App) restoreAgentTabsFrom(client *agentClient, host string) {
 			tab := a.runs.AdoptAgent(s.ID, project.ID, s.Cwd, s.Agent, name, s.Title)
 			tab.remote = host
 			tab.agentStatus = s.Status
+			tab.stampTurn(s.Status)
 			tab.agentSession = s.SessionID
 			tab.agentEntries = s.Entries
 			tab.agentImages = nil
@@ -806,6 +807,7 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 			return
 		}
 		tab.agentStatus = e.Status
+		tab.stampTurn(e.Status)
 		tab.agentError = e.Error
 		if e.Title != "" && !tab.cover {
 			tab.Title = e.Title
@@ -919,6 +921,18 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 			a.closeTab(tab.ID)
 		}
 	}
+}
+
+// stampTurn remembers when the current turn began so the live row can count
+// seconds; leaving the running states clears it for the next turn.
+func (tab *Tab) stampTurn(status string) {
+	if status == acpservice.StatusRunning || status == acpservice.StatusStarting {
+		if tab.agentTurnMs == 0 {
+			tab.agentTurnMs = time.Now().UnixMilli()
+		}
+		return
+	}
+	tab.agentTurnMs = 0
 }
 
 // agentStatusText is the status bar's label for a session.

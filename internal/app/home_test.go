@@ -771,6 +771,29 @@ func TestComposerPickersFallBackToDefaults(t *testing.T) {
 	}
 }
 
+// TestAgentLiveRowShowsProgress pins the DSH-style working line: while a turn
+// runs the timeline tail names the phase and counts seconds; idle hides it.
+func TestAgentLiveRowShowsProgress(t *testing.T) {
+	state := homeTestApp(t)
+	tab := state.runs.OpenAgent("p1", "/Users/wu/Harbor", "openCode", "OpenCode", "live")
+	state.setActiveRun(tab.ID)
+	tab.agentStatus = acpservice.StatusRunning
+	tab.agentTurnMs = time.Now().UnixMilli() - 12000
+	tab.agentEntries = []acp.Entry{{Kind: acp.EntryUser, Text: "问"}, {Kind: acp.EntryThought, Text: "想"}}
+	tt := ui.NewTester(state.View, 1280, 820)
+	tt.Frame()
+	for _, want := range []string{"正在思考", "用时 12 秒"} {
+		if _, ok := tt.Find(want); !ok {
+			t.Fatalf("live row missing %q while running", want)
+		}
+	}
+	tab.agentStatus = ""
+	tt.Frame()
+	if _, ok := tt.Find("正在思考"); ok {
+		t.Fatal("live row still shown after the turn ended")
+	}
+}
+
 // TestRunningCaretBreathesWithoutMovingTheTimeline pins the jump fix: the
 // breathing caret stays mounted across both blink phases, so a bottom-following
 // timeline holds its scroll instead of hopping twice a second.

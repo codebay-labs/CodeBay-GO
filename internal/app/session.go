@@ -61,6 +61,8 @@ type Tab struct {
 	// screenshot on every frame saturates the main thread (2026-12-08 hang).
 	agentImages map[[2]int]ui.ImageSource
 	agentStatus   string
+	// agentTurnMs is when the current turn began, for the live row's seconds.
+	agentTurnMs   int64
 	agentError    string
 	agentSession  string
 	restore       bool

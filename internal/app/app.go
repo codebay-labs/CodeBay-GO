@@ -98,8 +98,10 @@ type App struct {
 	draftAgent     string
 	draftWorkspace string
 	// coverStartKey remembers the last cover pre-start attempt, so a refused
-	// start is not retried on every frame of the empty page.
+	// start is not retried on every frame of the empty page. coverFails caps
+	// the retries; an explicit agent or workspace choice clears it.
 	coverStartKey string
+	coverFails    int
 
 	// Custom agent install dialog.
 	customOpen      bool

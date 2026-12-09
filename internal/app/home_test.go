@@ -753,6 +753,72 @@ func TestRemoteCoverPrestarts(t *testing.T) {
 	}
 }
 
+// TestCoverFailureRetriesOnReselect pins the recovery path: a refused cover
+// pre-start says why, retries a bounded number of times, and an explicit agent
+// reselect always earns a fresh try instead of sticking at defaults forever.
+func TestCoverFailureRetriesOnReselect(t *testing.T) {
+	state := homeTestApp(t)
+	state.toggleAgent("openCode")
+	dir, err := os.MkdirTemp("/tmp", "codebay-rcovfail-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	server := &startServer{started: make(chan map[string]any, 8)}
+	server.failStarts.Store(3)
+	listener, err := ipc.Listen(filepath.Join(dir, "d.sock"), coverRemoteFake{inner: server})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	client, err := dialAgentClient(filepath.Join(dir, "d.sock"), func(protocol.Event) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	backend := &remoteBackend{
+		host:  "cc",
+		agent: client,
+		transport: newDaemonTransport(func(ctx context.Context) (*daemonClient, error) {
+			return dialDaemon(ctx, filepath.Join(dir, "d.sock"))
+		}),
+	}
+	backend.cacheSettings(map[string]any{"agents": []any{
+		"openCode", map[string]any{"kind": "openCode", "isEnabled": true, "acpMode": true},
+	}}, nil)
+	state.remotes = map[string]*remoteBackend{"cc": backend}
+	state.projectList = []projects.Project{{ID: "p1", Name: "srv", Path: "/home/u/wk", Remote: "cc"}}
+	waitFor := func(cond func() bool, msg string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for !cond() && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !cond() {
+			t.Fatal(msg)
+		}
+	}
+	state.ensureCoverSession()
+	waitFor(func() bool { return state.coverFails >= 1 }, "the refused pre-start must be counted")
+	if state.err == "" {
+		t.Fatal("a refused cover pre-start must say why")
+	}
+	state.ensureCoverSession()
+	waitFor(func() bool { return state.coverFails >= 2 }, "the second try must run")
+	state.ensureCoverSession()
+	waitFor(func() bool { return state.coverFails >= 3 }, "the third try must run")
+	state.ensureCoverSession()
+	time.Sleep(50 * time.Millisecond)
+	if state.coverTab() != nil {
+		t.Fatal("past the cap the cover must not respawn on every frame")
+	}
+	// Reselecting the same agent is an explicit choice: fresh try, cover back.
+	state.toggleAgent("openCode")
+	state.syncCoverSession()
+	state.ensureCoverSession()
+	waitFor(func() bool { return state.coverTab() != nil }, "an agent reselect must retry the cover")
+}
+
 // TestComposerPickersFallBackToDefaults pins the blank page's foot: with no
 // session (daemon down, host still connecting) the model, effort and permission
 // chips still draw their defaults instead of leaving a hole.

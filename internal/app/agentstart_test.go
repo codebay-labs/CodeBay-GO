@@ -2,9 +2,11 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,6 +37,8 @@ func TestRestoreTabClosesOnFailedReopen(t *testing.T) {
 // the event subscription and agent.start.
 type startServer struct {
 	started chan map[string]any
+	// failStarts makes the next N agent.start calls fail, for retry tests.
+	failStarts atomic.Int32
 }
 
 func (s *startServer) Handle(_ string, f ipc.Frame) ([]ipc.Frame, error) {
@@ -52,6 +56,10 @@ func (s *startServer) Handle(_ string, f ipc.Frame) ([]ipc.Frame, error) {
 	case protocol.MethodAgentStart:
 		var params map[string]any
 		_ = json.Unmarshal(req.Params, &params)
+		if n := s.failStarts.Load(); n > 0 {
+			s.failStarts.Add(-1)
+			return []ipc.Frame{{Type: ipc.TypeRPC, Payload: protocol.EncodeResponse(req.ID, nil, errors.New("fake start refusal"))}}, nil
+		}
 		select {
 		case s.started <- params:
 		default:

@@ -193,7 +193,10 @@ func (a *App) startACPSessionOn(tab *Tab, p projects.Project, kind launch.Kind, 
 // reopen closes its tab instead of leaving an empty shell behind.
 func (a *App) failAgentTab(tab *Tab, message string) {
 	if tab.cover && !tab.restore {
-		// A refused pre-start leaves the blank page blank, not an error card.
+		// A refused pre-start leaves the blank page blank, not an error card,
+		// but says why and leaves room for a retry instead of sticking forever.
+		a.coverFails++
+		a.err = message
 		a.runs.RevertBlank(tab)
 		return
 	}

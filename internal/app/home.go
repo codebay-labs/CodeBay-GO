@@ -297,10 +297,13 @@ func (a *App) ensureCoverSession() {
 		return // no daemon yet (headless render): nothing to pre-start
 	}
 	key := project.ID + "|" + kind + "|" + a.draftWorkspace
-	if a.coverStartKey == key {
-		return // a refused start must not retry on every frame
+	if a.coverStartKey != key {
+		a.coverStartKey = key
+		a.coverFails = 0
 	}
-	a.coverStartKey = key
+	if a.coverFails >= 3 {
+		return // a persistently refused start must not respawn every frame
+	}
 	dir := a.draftWorkspace
 	if dir == "" {
 		dir = project.Path
@@ -311,6 +314,9 @@ func (a *App) ensureCoverSession() {
 // syncCoverSession restarts the pre-started session when the cover's agent or
 // workspace changes: slash commands and cwd belong to the running agent.
 func (a *App) syncCoverSession() {
+	// An explicit agent or workspace choice deserves a fresh try even when a
+	// failed pre-start left no cover behind to restart.
+	a.coverFails = 0
 	tab := a.coverTab()
 	if tab == nil {
 		return

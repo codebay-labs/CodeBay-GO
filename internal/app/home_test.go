@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/dshembed"
@@ -766,5 +768,30 @@ func TestComposerPickersFallBackToDefaults(t *testing.T) {
 		if _, ok := tt.Find(want); !ok {
 			t.Fatalf("picker default %q missing from the blank page foot", want)
 		}
+	}
+}
+
+// TestRunningCaretBreathesWithoutMovingTheTimeline pins the jump fix: the
+// breathing caret stays mounted across both blink phases, so a bottom-following
+// timeline holds its scroll instead of hopping twice a second.
+func TestRunningCaretBreathesWithoutMovingTheTimeline(t *testing.T) {
+	state := homeTestApp(t)
+	tab := state.runs.OpenAgent("p1", "/Users/wu/Harbor", "openCode", "OpenCode", "jump")
+	state.setActiveRun(tab.ID)
+	tab.agentStatus = acpservice.StatusRunning
+	for i := 0; i < 12; i++ {
+		tab.agentEntries = append(tab.agentEntries,
+			acp.Entry{Kind: acp.EntryUser, Text: fmt.Sprintf("问题 %d", i)},
+			acp.Entry{Kind: acp.EntryAgent, Text: fmt.Sprintf("回答 %d：一段足够长的回答文本，把时间线撑过一屏。", i)})
+	}
+	tt := ui.NewTester(state.View, 1280, 820)
+	// The caret must stay mounted in BOTH blink phases: unmounting it shrinks
+	// the last row and the bottom-following timeline hops twice a second.
+	for phase := 0; phase < 2; phase++ {
+		tt.Frame()
+		if _, ok := tt.Find("正在写入"); !ok {
+			t.Fatalf("blink phase %d unmounted the caret; the timeline would hop", phase)
+		}
+		time.Sleep(500 * time.Millisecond)
 	}
 }

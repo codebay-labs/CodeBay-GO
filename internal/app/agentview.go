@@ -498,9 +498,12 @@ func (a *App) agentMessageView(c *ui.Context, tab *Tab, index int, entry acp.Ent
 		a.agentImageRow(c, tab, index, 0, entry.Images)
 		running := tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusStarting
 		if running && index == len(tab.agentEntries)-1 {
-			// A breathing caret says the turn is still writing.
+			// A breathing caret says the turn is still writing. The box stays
+			// mounted while it breathes: unmounting it shrinks the column and
+			// the bottom-pinned timeline jumps twice a second.
+			caret := ui.Box(c).Width(7).Height(agentBodyFont + 2).Radius(1).Label(t("正在写入", "Writing"))
 			if (time.Now().UnixMilli()/500)%2 == 0 {
-				ui.Box(c).Width(7).Height(agentBodyFont + 2).Radius(1).Background(p.Brand)
+				caret.Background(p.Brand)
 			}
 		}
 		if agentTurnConclusion(tab, index) {

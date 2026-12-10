@@ -992,14 +992,34 @@ func TestHomeStatusNoteOwnLine(t *testing.T) {
 	if !ok {
 		t.Fatal("send button missing")
 	}
-	// Plan 1: the worktree chip lives in the top context bar, above the foot.
-	work, ok := tt.Find("新建工作树")
-	if !ok {
-		t.Fatal("worktree chip missing")
+	// Plan 3: the worktree chip hides in the drawer behind the more switch.
+	countWorktree := func() int {
+		n := 0
+		for _, el := range tt.AccessAll() {
+			if el.Name == "新建工作树" && el.Bounds.H > 0 {
+				n++
+			}
+		}
+		return n
 	}
-	if work.Y >= send.Y {
-		t.Fatalf("worktree Y=%.0f not in the top bar above send Y=%.0f", work.Y, send.Y)
+	if n := countWorktree(); n != 1 {
+		t.Fatalf("worktree chip visible without the drawer: %d", n)
 	}
+	clickMore := func() {
+		more, ok := tt.AccessByRole(ui.RoleButton, "思考深度")
+		if !ok {
+			t.Fatal("more switch missing")
+		}
+		tt.ClickAt(more.Bounds.X+more.Bounds.W/2, more.Bounds.Y+more.Bounds.H/2)
+		tt.Frame()
+	}
+	clickMore()
+	if n := countWorktree(); n != 2 {
+		t.Fatalf("drawer did not reveal the worktree chip: %d", n)
+	}
+	// Close it again: the drawer's own "默认" segment would shadow the foot's
+	// model chip in Find order.
+	clickMore()
 	// AlignItems(Center) gives same-row children different Y but equal centers.
 	chip, ok := tt.Find("默认")
 	if !ok {

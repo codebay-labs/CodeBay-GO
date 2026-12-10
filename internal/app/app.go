@@ -139,6 +139,8 @@ type App struct {
 	// imagePreview is the lightbox over the window: the picture a composer
 	// tile or timeline image was clicked on, dismissed outside or by Escape.
 	imagePreviewOpen bool
+	// composerMoreOpen expands the plan-3 drawer (thought depth + worktree).
+	composerMoreOpen bool
 	imagePreviewSrc  ui.ImageSource
 	imagePreviewName string
 	// draftPasted carries over-size pastes as send-time blocks, not editor text.

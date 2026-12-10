@@ -236,7 +236,7 @@ func (a *App) agentPermissionButton(c *ui.Context, tab *Tab) {
 	} else if tab.agentAutoApprove {
 		label = t("自动允许", "Auto-approve")
 	}
-	button := ui.ButtonBase(c).Height(agentChipH).Padding(0, 8).Gap(5).Radius(agentChipRadius).
+	button := ui.ButtonBase(c).Height(32).Padding(0, 10).Gap(6).Radius(10).
 		Background(p.Chip).Label(t("权限", "Permissions"))
 	if button.Hovered() {
 		button.Background(p.ChipHover)

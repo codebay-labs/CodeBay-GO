@@ -173,7 +173,7 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 		note = a.rewriteNote
 	}
 	if home && note != "" {
-		ui.Row(c).FillWidth().MaxWidth(agentColumnWidth).Children(func() {
+		ui.Row(c).FillWidth().MaxWidth(agentColumnWidth).Margin(6, 0, 0, 0).Children(func() {
 			// A quiet pill rather than bare type: the platform spinner while
 			// the remote bootstrap runs, the note glyph otherwise.
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(4, 10, 4, 10).

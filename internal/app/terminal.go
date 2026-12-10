@@ -554,7 +554,7 @@ func (a *App) workspacePicker(c *ui.Context) {
 			}
 		}
 	}
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+	ui.Row(c).Shrink(0).AlignItems(ui.Center).Children(func() {
 		button := ui.ButtonBase(c).Height(homeChipHeight).Padding(0, homeChipPadX).Gap(homeChipGap).
 			Radius(homeChipRadius).Background(tk.Chip).Label(label)
 		if button.Hovered() {

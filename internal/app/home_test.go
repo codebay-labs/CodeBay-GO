@@ -992,20 +992,21 @@ func TestHomeStatusNoteOwnLine(t *testing.T) {
 	if !ok {
 		t.Fatal("send button missing")
 	}
-	// The header carries the same label; the foot chip is the lowest one.
-	var work ui.Rect
-	found := false
-	for _, el := range tt.AccessAll() {
-		if el.Name == "新建工作树" && el.Bounds.H > 0 && (!found || el.Bounds.Y > work.Y) {
-			work, found = el.Bounds, true
-		}
-	}
-	if !found {
+	// Plan 1: the worktree chip lives in the top context bar, above the foot.
+	work, ok := tt.Find("新建工作树")
+	if !ok {
 		t.Fatal("worktree chip missing")
 	}
+	if work.Y >= send.Y {
+		t.Fatalf("worktree Y=%.0f not in the top bar above send Y=%.0f", work.Y, send.Y)
+	}
 	// AlignItems(Center) gives same-row children different Y but equal centers.
-	if send.Y+send.H/2 != work.Y+work.H/2 {
-		t.Fatalf("send center=%.0f worktree center=%.0f: the foot wrapped", send.Y+send.H/2, work.Y+work.H/2)
+	chip, ok := tt.Find("默认")
+	if !ok {
+		t.Fatal("model picker missing from the foot")
+	}
+	if send.Y+send.H/2 != chip.Y+chip.H/2 {
+		t.Fatalf("send center=%.0f model center=%.0f: the foot wrapped", send.Y+send.H/2, chip.Y+chip.H/2)
 	}
 	if note.Y < send.Y+send.H {
 		t.Fatalf("note Y=%.0f not below the foot bottom=%.0f", note.Y, send.Y+send.H)

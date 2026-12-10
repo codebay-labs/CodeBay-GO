@@ -38,7 +38,6 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 		})
 	}
 	card := ui.Column(c).FillWidth().MaxWidth(agentColumnWidth).Radius(homeCardRadius).
-		Padding(homeCardPadY, homeCardPadR, homeCardPadB, homeCardPadL).Gap(homeInputGap).
 		Background(tk.Card).Border(homeCardBorder, tk.CardBorder).
 		Shadow(0, homeCardShadowNearY, homeCardShadowNearBlur, 0, tk.CardShadowNear).
 		Shadow(0, homeCardShadowFarY, homeCardShadowFarBlur, 0, tk.CardShadowFar)
@@ -54,115 +53,125 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 	}
 	card.Children(func() {
 		if home {
-			a.workspacePicker(c)
-		}
-		if tab != nil {
-			a.agentAttachmentRow(c, tab)
-		} else {
-			a.draftAttachmentsRow(c)
-		}
-		draft := &a.draft
-		if tab != nil {
-			draft = &tab.agentDraft
-		}
-		placeholder := t("给 Agent 发消息，/ 命令，@ 文件…", "Message the agent, / commands, @ files…")
-		if home {
-			placeholder = t("描述任务，/ 调用命令，@ 引用文件", "Describe a task, / for commands, @ for files")
-		}
-		// Keyed so the menus mounting above never renumber the field and drop
-		// its focus: an unkeyed sibling shift steals the keyboard mid-type.
-		input := ui.TextAreaBase(c.Key("agent-draft"), draft).Lines(homeInputMinLines, homeInputMaxLines).
-			FontSize(homeInputFont).LineHeight(homeInputLineHeight).FillWidth().
-			Placeholder(placeholder).PlaceholderColor(tk.Placeholder)
-		input.OnPaste(func(text string) bool {
-			if tab != nil {
-				return a.agentPaste(c, tab, text)
-			}
-			return a.homePaste(c, text)
-		})
-		if tab != nil {
-			input.OnTextKey(func(k ui.TextKey) bool { return a.agentMenuKey(tab, k) })
-			if tab.agentRefocus {
-				input.Focus()
-				tab.agentRefocus = false
-			}
-			a.agentSlashMenu(c, tab, input)
-			a.agentMentionMenu(c, tab, input)
-			tab.agentMenuReveal = false
-		}
-		// The pickers live at the foot of the input, where the eye lands before
-		// sending: the agent and the rewrite on the empty page, the session's
-		// model, effort and permission in both.
-		// Wrap: on a narrow column the pickers flow to a second line instead of
-		// crushing the send button to zero width.
-		ui.Row(c).FillWidth().Gap(homeChipGap).AlignItems(ui.Center).Children(func() {
-			// Chips wrap inside their own box: a narrow column flows them to a
-			// second line there instead of pushing the send button off the right
-			// edge or onto a left-packed second row.
-			ui.Row(c).Grow(1).Wrap().Gap(homeChipGap).AlignItems(ui.Center).Children(func() {
-				if tab != nil {
-					a.agentAttachButton(c, tab)
-				} else {
-					a.homeAttachButton(c, tk)
-				}
-				if home {
-					a.composerAgentButton(c)
-				}
-				// Always drawn: the pickers fall back to defaults until the agent's
-				// own options arrive, so the foot never shows a hole.
-				a.agentConfigButton(c, tab, "model", "cpu")
-				a.agentConfigButton(c, tab, "thought_level", "sparkles")
-				a.agentPermissionButton(c, tab)
-				if home {
-					a.homeRewriteButton(c, tk)
-				}
-			})
-			if home {
-				a.newWorktreeChip(c)
-			}
-			if tab != nil && tab.agentUsage != nil && tab.agentUsage.Size > 0 {
-				tip := t("上下文用量", "Context usage")
-				if tab.agentUsage.Cost != nil {
-					tip += " · " + formatCost(tab.agentUsage.Cost)
-				}
-				ui.Text(c, agentTokens(tab.agentUsage)).FontSize(10.5).TextColor(p.Faint).Tooltip(tip)
-			}
-			if working {
-				stop := ui.ButtonBase(c).Width(homeSendSize).Height(homeSendSize).Radius(homeSendSize / 2).Shrink(0).
-					Background(p.Red).Label(t("停止", "Stop"))
-				stop.Children(func() {
-					ui.Box(c).Width(12).Height(12).Radius(2).Background(ui.RGB(255, 255, 255))
+			// Plan 1 two-layer split: a top context bar (workspace + worktree left,
+			// permission right) over a single model row, so the foot never wraps.
+			ui.Row(c).FillWidth().Padding(6, homeCardPadR, 6, homeCardPadL).Gap(homeChipGap).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Grow(1).Gap(homeChipGap).AlignItems(ui.Center).Children(func() {
+					a.workspacePicker(c)
+					a.newWorktreeChip(c)
 				})
-				if stop.Clicked() {
-					a.agentStop(tab)
-				}
-				return
-			}
-			empty := strings.TrimSpace(*a.homeDraft()) == "" && len(a.draftAttachments) == 0 && len(a.draftImages) == 0 && len(a.draftPasted) == 0
+				a.agentPermissionButton(c, tab)
+			})
+			ui.Box(c).FillWidth().Height(1).Background(tk.CardBorder)
+		}
+		ui.Column(c).FillWidth().Padding(homeCardPadY, homeCardPadR, homeCardPadB, homeCardPadL).Gap(homeInputGap).Children(func() {
 			if tab != nil {
-				empty = strings.TrimSpace(tab.agentDraft) == "" && len(tab.agentAttachments) == 0 && tab.agentSlashCmd == "" && len(tab.agentPasted) == 0
+				a.agentAttachmentRow(c, tab)
+			} else {
+				a.draftAttachmentsRow(c)
 			}
-			fill, glyph := tk.SendFill, tk.SendGlyph
-			if empty {
-				fill, glyph = tk.SendIdleFill, tk.SendIdleGlyph
+			draft := &a.draft
+			if tab != nil {
+				draft = &tab.agentDraft
 			}
-			send := ui.ButtonBase(c).Width(homeSendSize).Height(homeSendSize).
-				Radius(homeSendSize / 2).Shrink(0).Background(fill).Label(t("发送", "Send"))
-			send.Children(func() {
-				if svg := Chrome("arrow-up"); svg != nil {
-					ui.Icon(c, svg).Size(homeSendGlyph, homeSendGlyph).TextColor(glyph)
+			placeholder := t("给 Agent 发消息，/ 命令，@ 文件…", "Message the agent, / commands, @ files…")
+			if home {
+				placeholder = t("描述任务，/ 调用命令，@ 引用文件", "Describe a task, / for commands, @ for files")
+			}
+			// Keyed so the menus mounting above never renumber the field and drop
+			// its focus: an unkeyed sibling shift steals the keyboard mid-type.
+			input := ui.TextAreaBase(c.Key("agent-draft"), draft).Lines(homeInputMinLines, homeInputMaxLines).
+				FontSize(homeInputFont).LineHeight(homeInputLineHeight).FillWidth().
+				Placeholder(placeholder).PlaceholderColor(tk.Placeholder)
+			input.OnPaste(func(text string) bool {
+				if tab != nil {
+					return a.agentPaste(c, tab, text)
+				}
+				return a.homePaste(c, text)
+			})
+			if tab != nil {
+				input.OnTextKey(func(k ui.TextKey) bool { return a.agentMenuKey(tab, k) })
+				if tab.agentRefocus {
+					input.Focus()
+					tab.agentRefocus = false
+				}
+				a.agentSlashMenu(c, tab, input)
+				a.agentMentionMenu(c, tab, input)
+				tab.agentMenuReveal = false
+			}
+			// The pickers live at the foot of the input, where the eye lands before
+			// sending: the agent and the rewrite on the empty page, the session's
+			// model, effort and permission in both.
+			// Wrap: on a narrow column the pickers flow to a second line instead of
+			// crushing the send button to zero width.
+			ui.Row(c).FillWidth().Gap(homeChipGap).AlignItems(ui.Center).Children(func() {
+				// Chips wrap inside their own box: a narrow column flows them to a
+				// second line there instead of pushing the send button off the right
+				// edge or onto a left-packed second row.
+				ui.Row(c).Grow(1).Wrap().Gap(homeChipGap).AlignItems(ui.Center).Children(func() {
+					if tab != nil {
+						a.agentAttachButton(c, tab)
+					} else {
+						a.homeAttachButton(c, tk)
+					}
+					if home {
+						a.composerAgentButton(c)
+					}
+					// Always drawn: the pickers fall back to defaults until the agent's
+					// own options arrive, so the foot never shows a hole.
+					a.agentConfigButton(c, tab, "model", "cpu")
+					a.agentConfigButton(c, tab, "thought_level", "sparkles")
+					if !home {
+						a.agentPermissionButton(c, tab)
+					}
+					if home {
+						a.homeRewriteButton(c, tk)
+					}
+				})
+				if tab != nil && tab.agentUsage != nil && tab.agentUsage.Size > 0 {
+					tip := t("上下文用量", "Context usage")
+					if tab.agentUsage.Cost != nil {
+						tip += " · " + formatCost(tab.agentUsage.Cost)
+					}
+					ui.Text(c, agentTokens(tab.agentUsage)).FontSize(10.5).TextColor(p.Faint).Tooltip(tip)
+				}
+				if working {
+					stop := ui.ButtonBase(c).Width(homeSendSize).Height(homeSendSize).Radius(homeSendSize / 2).Shrink(0).
+						Background(p.Red).Label(t("停止", "Stop"))
+					stop.Children(func() {
+						ui.Box(c).Width(12).Height(12).Radius(2).Background(ui.RGB(255, 255, 255))
+					})
+					if stop.Clicked() {
+						a.agentStop(tab)
+					}
+					return
+				}
+				empty := strings.TrimSpace(*a.homeDraft()) == "" && len(a.draftAttachments) == 0 && len(a.draftImages) == 0 && len(a.draftPasted) == 0
+				if tab != nil {
+					empty = strings.TrimSpace(tab.agentDraft) == "" && len(tab.agentAttachments) == 0 && tab.agentSlashCmd == "" && len(tab.agentPasted) == 0
+				}
+				fill, glyph := tk.SendFill, tk.SendGlyph
+				if empty {
+					fill, glyph = tk.SendIdleFill, tk.SendIdleGlyph
+				}
+				send := ui.ButtonBase(c).Width(homeSendSize).Height(homeSendSize).
+					Radius(homeSendSize / 2).Shrink(0).Background(fill).Label(t("发送", "Send"))
+				send.Children(func() {
+					if svg := Chrome("arrow-up"); svg != nil {
+						ui.Icon(c, svg).Size(homeSendGlyph, homeSendGlyph).TextColor(glyph)
+					}
+				})
+				if !empty && send.Clicked() {
+					switch {
+					case tab == nil:
+						a.startDraft()
+					case tab.cover:
+						a.sendCover(tab)
+					default:
+						a.agentSend(tab)
+					}
 				}
 			})
-			if !empty && send.Clicked() {
-				switch {
-				case tab == nil:
-					a.startDraft()
-				case tab.cover:
-					a.sendCover(tab)
-				default:
-					a.agentSend(tab)
-				}
-			}
 		})
 	})
 	// Status notes ("uploading remote component", "remote component updated")

@@ -42,7 +42,7 @@ func TestAgentPickerRowHoverPaints(t *testing.T) {
 	for _, appearance := range []string{"light", "dark"} {
 		state.appearance = appearance
 		state.palette = PaletteFor(appearance, false).onGround(state.terminalGround())
-		state.agentPickerOpen = true
+		state.cascaderOpen = true
 
 		tt := ui.NewTester(state.View, 1280, 820)
 		tt.Frame()
@@ -71,7 +71,7 @@ func TestAgentPickerRowHoverPaints(t *testing.T) {
 		if step < 8 {
 			t.Fatalf("%s: hovering the row moved it by %d levels, want a visible step", appearance, step)
 		}
-		state.agentPickerOpen = false
+		state.cascaderOpen = false
 	}
 }
 

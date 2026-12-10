@@ -969,10 +969,15 @@ func TestComposerPickersFallBackToDefaults(t *testing.T) {
 	if state.coverTab() != nil {
 		t.Fatal("no daemon: the blank page must have no pre-started session")
 	}
-	for _, want := range []string{"默认", "逐次确认"} {
+	// The capsule shows the chosen agent; permission keeps its own pill. No
+	// fake "default" segments before a session reports its options.
+	for _, want := range []string{"OpenCode", "逐次确认"} {
 		if _, ok := tt.Find(want); !ok {
-			t.Fatalf("picker default %q missing from the blank page foot", want)
+			t.Fatalf("foot missing %q", want)
 		}
+	}
+	if _, ok := tt.Find("默认"); ok {
+		t.Fatal("default segments shown before any agent session reports options")
 	}
 }
 
@@ -1005,15 +1010,45 @@ func TestHomeStatusNoteOwnLine(t *testing.T) {
 		t.Fatalf("worktree chip not in the top bar above the foot")
 	}
 	// AlignItems(Center) gives same-row children different Y but equal centers.
-	chip, ok := tt.Find("默认")
+	chip, ok := tt.Find("没有可用 Agent")
 	if !ok {
-		t.Fatal("model picker missing from the foot")
+		t.Fatal("identity capsule missing from the foot")
 	}
 	if send.Y+send.H/2 != chip.Y+chip.H/2 {
-		t.Fatalf("send center=%.0f model center=%.0f: the foot wrapped", send.Y+send.H/2, chip.Y+chip.H/2)
+		t.Fatalf("send center=%.0f capsule center=%.0f: the foot wrapped", send.Y+send.H/2, chip.Y+chip.H/2)
 	}
 	if note.Y < send.Y+send.H {
 		t.Fatalf("note Y=%.0f not below the foot bottom=%.0f", note.Y, send.Y+send.H)
+	}
+}
+
+// TestComposerCascaderOpensAgentFirst pins the cascade: the capsule popover
+// leads with the agent column; model/thought columns wait for a session's
+// options, and an outside click dismisses.
+func TestComposerCascaderOpensAgentFirst(t *testing.T) {
+	state := homeTestApp(t)
+	state.toggleAgent("openCode")
+	tt := ui.NewTester(state.View, 1280, 820)
+	tt.Frame()
+	cap, ok := tt.AccessByRole(ui.RoleButton, "OpenCode")
+	if !ok {
+		t.Fatal("identity capsule missing")
+	}
+	tt.ClickAt(cap.Bounds.X+cap.Bounds.W/2, cap.Bounds.Y+cap.Bounds.H/2)
+	tt.Frame()
+	if _, ok := tt.Find("1. Agent"); !ok {
+		t.Fatal("cascader agent column missing")
+	}
+	if _, ok := tt.Find("2. 模型"); !ok {
+		t.Fatal("model column placeholder missing")
+	}
+	if _, ok := tt.Find("3. 思考等级"); ok {
+		t.Fatal("thought column shown before any session reports options")
+	}
+	tt.ClickAt(640, 90)
+	tt.Frame()
+	if _, ok := tt.Find("1. Agent"); ok {
+		t.Fatal("cascader stayed open after an outside click")
 	}
 }
 

@@ -271,6 +271,8 @@ type App struct {
 	agentDetail string
 	// agentPickerOpen drives the composer's own agent list, which carries the marks.
 	agentPickerOpen bool
+	// cascaderOpen expands the identity capsule's agent→model→thought popover.
+	cascaderOpen bool
 
 	// customEdit is the custom agent whose editor page is open; newCustom marks
 	// a definition that is not saved yet.

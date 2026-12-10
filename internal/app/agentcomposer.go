@@ -14,6 +14,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
+	"github.com/codebay-labs/codebay-go/internal/agentsession"
 )
 
 // agentComposerView is the one input card, on the empty page and in the
@@ -276,17 +277,134 @@ func (a *App) agentPermissionButton(c *ui.Context, tab *Tab) {
 	})
 }
 
-// composerIdentityCapsule merges agent, model and thought level into a single
-// capsule: three click zones sharing one skin, each keeping its own menu.
+// composerIdentityCapsule shows the settled identity (agent · model · thought)
+// as one read-mostly capsule; clicking it opens the cascader: agent first, then
+// the model and thought columns the chosen agent reports. Before the agent
+// session reports its options the capsule shows the agent alone — no fake
+// "default" segments.
 func (a *App) composerIdentityCapsule(c *ui.Context, tk homeTokens, tab *Tab) {
-	ui.Row(c).Height(homeChipHeight).Radius(homeChipRadius).Background(tk.Chip).AlignItems(ui.Center).Children(func() {
-		a.composerAgentButton(c)
-		ui.Text(c, "·").FontSize(homeChipFont).TextColor(a.palette.Faint).Padding(0, 2)
-		mb := a.agentConfigButton(c, tab, "model", "cpu")
-		mb.Background(tk.Chip)
-		ui.Text(c, "·").FontSize(homeChipFont).TextColor(a.palette.Faint).Padding(0, 2)
-		tb := a.agentConfigButton(c, tab, "thought_level", "sparkles")
-		tb.Background(tk.Chip)
+	label := a.draftAgentName()
+	button := ui.ButtonBase(c).Height(homeChipHeight).Padding(0, homeChipPadX).Gap(homeChipGap).
+		Radius(homeChipRadius).Background(tk.Chip).Shrink(0).Label(label)
+	if button.Hovered() {
+		button.Background(tk.Hover)
+	}
+	button.Children(func() {
+		AgentMark(c, a.draftAgentKind(), homeAgentMarkSize, agentColor(a.palette, agentsession.AgentKind(a.draftAgentKind())))
+		ui.Text(c, label).FontSize(homeChipFont).TextColor(tk.Muted)
+		if tab != nil {
+			for _, cat := range []string{"model", "thought_level"} {
+				if opt, ok := acp.FindConfig(tab.agentConfig, cat); ok && len(opt.Options) > 0 {
+					sep := "·"
+					if cat == "model" {
+						sep = "/"
+					}
+					ui.Text(c, sep).FontSize(homeChipFont).TextColor(tk.Placeholder).Padding(0, 2)
+					ui.Text(c, configValueName(opt, opt.CurrentValue)).FontSize(homeChipFont).TextColor(tk.Text).
+						MaxWidth(140).SingleLine().Ellipsis("…")
+				}
+			}
+		}
+		if svg := Chrome("chevron-down"); svg != nil {
+			ui.Icon(c, svg).Size(homeChipChevron, homeChipChevron).TextColor(tk.Muted)
+		}
+	})
+	if button.Clicked() {
+		a.cascaderOpen = !a.cascaderOpen
+	}
+	ui.Popover(c, button, &a.cascaderOpen, func() {
+		a.composerCascader(c, tab)
+	})
+}
+
+func (a *App) composerCascader(c *ui.Context, tab *Tab) {
+	p := a.popoverPalette()
+	value := func(cat string) string {
+		if tab != nil {
+			if opt, ok := acp.FindConfig(tab.agentConfig, cat); ok && len(opt.Options) > 0 {
+				return configValueName(opt, opt.CurrentValue)
+			}
+		}
+		return t("未加载", "not loaded")
+	}
+	column := func(caption string, minW float32, body func()) {
+		ui.Column(c).MinWidth(minW).Children(func() {
+			ui.Row(c).FillWidth().Padding(4, 10).Background(p.Chip).Children(func() {
+				ui.Text(c, caption).FontSize(10).TextColor(p.Faint)
+			})
+			ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
+			body()
+		})
+	}
+	rule := func() { ui.Box(c).Width(1).Background(p.Hairline) }
+	// The if-init below would deref a nil tab before its guard runs.
+	lookup := func(cat string) (acp.ConfigOption, bool) {
+		if tab == nil {
+			return acp.ConfigOption{}, false
+		}
+		return acp.FindConfig(tab.agentConfig, cat)
+	}
+	ui.Column(c).Children(func() {
+		ui.Row(c).FillWidth().Padding(6, 12).Gap(6).AlignItems(ui.Center).Background(p.Chip).Children(func() {
+			ui.Text(c, a.draftAgentName()).FontSize(11).TextColor(p.Ink)
+			ui.Text(c, "›").FontSize(11).TextColor(p.Faint)
+			ui.Text(c, value("model")).FontSize(11).TextColor(p.Ink)
+			ui.Text(c, "›").FontSize(11).TextColor(p.Faint)
+			ui.Text(c, value("thought_level")).FontSize(11).TextColor(p.Muted)
+			ui.Spacer(c)
+			ui.Text(c, t("点选逐级确认", "pick to confirm")).FontSize(10).TextColor(p.Faint)
+		})
+		ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
+		ui.Row(c).AlignItems(ui.Stretch).Children(func() {
+			column("1. Agent", 160, func() {
+				a.agentPickerList(c, func(kind string) {
+					a.toggleAgent(kind)
+					a.syncCoverSession()
+				})
+			})
+			rule()
+			if opt, ok := lookup("model"); ok && len(opt.Options) > 0 {
+				column(t("2. 模型", "2. Model"), 220, func() {
+					a.agentModelPicker(c, tab, opt)
+				})
+			} else {
+				column(t("2. 模型", "2. Model"), 200, func() {
+					ui.Text(c, t("Agent 启动后加载模型列表", "Models load once the agent starts")).
+						FontSize(11).TextColor(p.Faint).Padding(8, 10)
+				})
+			}
+			if opt, ok := lookup("thought_level"); ok && len(opt.Options) > 0 {
+				rule()
+				column(t("3. 思考等级", "3. Thinking"), 140, func() {
+					ui.Scroll(c).MaxHeight(240).Children(func() {
+						ui.Column(c).Padding(4).Gap(1).Children(func() {
+							for _, v := range opt.Options {
+								name := v.Name
+								if name == "" {
+									name = acp.HumanValue(v.Value)
+								}
+								row := ui.Row(c).Height(26).Padding(0, 8).Radius(rowRadius).AlignItems(ui.Center)
+								if row.Hovered() {
+									row.Background(p.Hover)
+								}
+								row.Children(func() {
+									ui.Text(c, name).FontSize(12).TextColor(p.Ink).Grow(1).SingleLine()
+									if v.Value == opt.CurrentValue {
+										if svg := Chrome("check"); svg != nil {
+											ui.Icon(c, svg).Size(12, 12).TextColor(p.Muted)
+										}
+									}
+								})
+								if row.Clicked() {
+									a.agentSetConfig(tab, opt.ID, v.Value)
+									a.cascaderOpen = false
+								}
+							}
+						})
+					})
+				})
+			}
+		})
 	})
 }
 

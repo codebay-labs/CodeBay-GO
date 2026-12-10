@@ -334,16 +334,28 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 		}
 		return acp.FindConfig(tab.agentConfig, cat)
 	}
-	column := func(caption string, minW float32, body func()) {
-		ui.Column(c).MinWidth(minW).Children(func() {
-			ui.Row(c).FillWidth().Padding(5, 12).Background(p.Canvas).Children(func() {
-				ui.Text(c, caption).FontSize(10).TextColor(p.Faint)
+	// The reference's header band is a whisper of ink on the white panel, not
+	// a grey slab: 4% ink over the surface.
+	band := p.Surface
+	band.R = uint8((int(band.R)*96 + int(p.Ink.R)*4) / 100)
+	band.G = uint8((int(band.G)*96 + int(p.Ink.G)*4) / 100)
+	band.B = uint8((int(band.B)*96 + int(p.Ink.B)*4) / 100)
+	// Table grid: the vertical rule lives inside each column so it runs the
+	// full panel height, through the header band, like the reference.
+	column := func(caption string, minW float32, leftRule bool, body func()) {
+		ui.Row(c).AlignItems(ui.Stretch).Children(func() {
+			if leftRule {
+				ui.Box(c).Width(1).Background(p.Hairline)
+			}
+			ui.Column(c).MinWidth(minW).Children(func() {
+				ui.Row(c).FillWidth().Padding(8, 14).Background(band).Children(func() {
+					ui.Text(c, caption).FontSize(11).TextColor(p.Faint)
+				})
+				ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
+				body()
 			})
-			ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
-			body()
 		})
 	}
-	rule := func() { ui.Box(c).Width(1).Background(p.Hairline) }
 	chevron := func() {
 		if svg := Chrome("chevron-right"); svg != nil {
 			ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
@@ -352,17 +364,17 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 	// optionRow is the reference's two-line row: name over its description,
 	// filled plate when confirmed, chevron or tick at the right.
 	optionRow := func(name, desc string, current, tick bool, pick func()) {
-		row := ui.Row(c).Height(46).Padding(0, 10).Gap(8).Radius(10).AlignItems(ui.Center)
+		row := ui.Row(c).Height(56).Padding(0, 12).Gap(8).Radius(12).AlignItems(ui.Center)
 		if current {
 			row.Background(p.Chip)
 		} else if row.Hovered() {
 			row.Background(p.Hover)
 		}
 		row.Children(func() {
-			ui.Column(c).Grow(1).Gap(2).Children(func() {
-				ui.Text(c, name).FontSize(12.5).TextColor(p.Ink).SingleLine()
+			ui.Column(c).Grow(1).Gap(3).Children(func() {
+				ui.Text(c, name).FontSize(13.5).TextColor(p.Ink).SingleLine()
 				if desc != "" {
-					ui.Text(c, desc).FontSize(10.5).TextColor(p.Faint).SingleLine()
+					ui.Text(c, desc).FontSize(11.5).TextColor(p.Faint).SingleLine()
 				}
 			})
 			if tick && current {
@@ -377,16 +389,16 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 			pick()
 		}
 	}
-	ui.Column(c).Background(p.Surface).Radius(12).Children(func() {
-		ui.Row(c).FillWidth().Padding(8, 12).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, a.draftAgentName()).FontSize(12).TextColor(p.Ink)
+	ui.Column(c).Background(p.Surface).Radius(16).Children(func() {
+		ui.Row(c).FillWidth().Padding(12, 16).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, a.draftAgentName()).FontSize(13.5).TextColor(p.Ink)
 			if v := value("model"); v != "" {
-				ui.Text(c, "›").FontSize(12).TextColor(p.Faint)
-				ui.Text(c, v).FontSize(12).TextColor(p.Ink)
+				ui.Text(c, "›").FontSize(13).TextColor(p.Faint)
+				ui.Text(c, v).FontSize(13).TextColor(p.Ink)
 			}
 			if v := value("thought_level"); v != "" {
-				ui.Text(c, "›").FontSize(12).TextColor(p.Faint)
-				ui.Text(c, v).FontSize(12).TextColor(p.Muted)
+				ui.Text(c, "›").FontSize(13).TextColor(p.Faint)
+				ui.Text(c, v).FontSize(13).TextColor(p.Muted)
 			}
 			ui.Spacer(c)
 			hint := t("点选逐级确认", "pick to confirm")
@@ -397,7 +409,7 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 		})
 		ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
 		ui.Row(c).AlignItems(ui.Stretch).Children(func() {
-			column("1. AGENT", 180, func() {
+			column("1. AGENT", 200, false, func() {
 				chosen := a.composerAgents()
 				enabled := a.enabledBuiltinKinds()
 				ui.Column(c).Padding(6).Gap(2).Children(func() {
@@ -417,15 +429,15 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 					}
 					agentRow := func(kind, name string) {
 						on := slices.Contains(chosen, kind)
-						row := ui.Row(c).Height(38).Padding(0, 8).Gap(8).Radius(10).AlignItems(ui.Center)
+						row := ui.Row(c).Height(44).Padding(0, 10).Gap(8).Radius(12).AlignItems(ui.Center)
 						if on {
 							row.Background(p.Chip).Border(1, p.Ring)
 						} else if row.Hovered() {
 							row.Background(p.Hover)
 						}
 						row.Children(func() {
-							AgentMark(c, kind, 16, agentColor(p, agentsession.AgentKind(kind)))
-							ui.Text(c, name).FontSize(12.5).TextColor(p.Ink).Grow(1).SingleLine()
+							AgentMark(c, kind, 18, agentColor(p, agentsession.AgentKind(kind)))
+							ui.Text(c, name).FontSize(13).TextColor(p.Ink).Grow(1).SingleLine()
 							dot := p.Green
 							if !on {
 								dot.A = 90
@@ -449,8 +461,7 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 				})
 			})
 			if opt, ok := lookup("model"); ok && len(opt.Options) > 0 {
-				rule()
-				column(t("2. 模型 (MODEL)", "2. MODEL"), 240, func() {
+				column(t("2. 模型 (MODEL)", "2. MODEL"), 260, true, func() {
 					ui.Scroll(c).MaxHeight(280).Children(func() {
 						ui.Column(c).Padding(6).Gap(2).Children(func() {
 							for _, v := range opt.Options {
@@ -467,8 +478,7 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 				})
 			}
 			if opt, ok := lookup("thought_level"); ok && len(opt.Options) > 0 {
-				rule()
-				column(t("3. 思考等级", "3. THINKING"), 200, func() {
+				column(t("3. 思考等级", "3. THINKING"), 220, true, func() {
 					ui.Scroll(c).MaxHeight(280).Children(func() {
 						ui.Column(c).Padding(6).Gap(2).Children(func() {
 							for _, v := range opt.Options {

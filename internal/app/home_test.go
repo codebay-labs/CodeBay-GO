@@ -1007,8 +1007,8 @@ func TestHomeStatusNoteOwnLine(t *testing.T) {
 	if send.Y+send.H/2 != work.Y+work.H/2 {
 		t.Fatalf("send center=%.0f worktree center=%.0f: the foot wrapped", send.Y+send.H/2, work.Y+work.H/2)
 	}
-	if note.Y+note.H > send.Y {
-		t.Fatalf("note bottom=%.0f overlaps the foot Y=%.0f", note.Y+note.H, send.Y)
+	if note.Y < send.Y+send.H {
+		t.Fatalf("note Y=%.0f not below the foot bottom=%.0f", note.Y, send.Y+send.H)
 	}
 }
 

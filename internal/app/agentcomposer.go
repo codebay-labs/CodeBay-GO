@@ -90,18 +90,6 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 			a.agentMentionMenu(c, tab, input)
 			tab.agentMenuReveal = false
 		}
-		// Status notes ("remote component updated", startup hints) get their own
-		// line above the foot: inside the foot row they stole width and wrapped
-		// the send button onto a second line.
-		note := a.status
-		if a.rewriteNote != "" {
-			note = a.rewriteNote
-		}
-		if home && note != "" {
-			ui.Row(c).FillWidth().Children(func() {
-				ui.Text(c, note).FontSize(homeNoteFont).TextColor(tk.Muted).Grow(1).MaxLines(1).Ellipsis("…").Tooltip(note)
-			})
-		}
 		// The pickers live at the foot of the input, where the eye lands before
 		// sending: the agent and the rewrite on the empty page, the session's
 		// model, effort and permission in both.
@@ -177,6 +165,18 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 			}
 		})
 	})
+	// Status notes ("uploading remote component", "remote component updated")
+	// sit below the whole card: inside it they stole foot width and wrapped
+	// the send button onto a second line.
+	note := a.status
+	if a.rewriteNote != "" {
+		note = a.rewriteNote
+	}
+	if home && note != "" {
+		ui.Row(c).FillWidth().MaxWidth(agentColumnWidth).Children(func() {
+			ui.Text(c, note).FontSize(homeNoteFont).TextColor(tk.Muted).Grow(1).MaxLines(1).Ellipsis("…").Tooltip(note)
+		})
+	}
 	if home && c.Shortcut(ui.Cmd, ui.KeyV) {
 		a.homePaste(c, "")
 	}

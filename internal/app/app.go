@@ -105,6 +105,9 @@ type App struct {
 	// coverClosing holds the retry until the daemon acked the close of the
 	// reverted cover's session, so the retry cannot race it into a busy.
 	coverClosing bool
+	// coverPreClosed remembers the key whose stale daemon session was already
+	// closed, so the pre-close runs once per choice, not on every frame.
+	coverPreClosed string
 
 	// Custom agent install dialog.
 	customOpen      bool

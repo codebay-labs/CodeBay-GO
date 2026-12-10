@@ -513,6 +513,11 @@ func TestCoverPreStartsInPlaceWithoutNewTab(t *testing.T) {
 	defer client.Close()
 	state.agentRPC = client
 	state.ensureCoverSession()
+	waitDeadline := time.Now().Add(3 * time.Second)
+	for state.coverTab() == nil && time.Now().Before(waitDeadline) {
+		state.ensureCoverSession()
+		time.Sleep(10 * time.Millisecond)
+	}
 	tabs := state.runs.List()
 	if len(tabs) != 1 {
 		t.Fatalf("blank page holds %d tabs, want its one blank tab", len(tabs))
@@ -742,6 +747,11 @@ func TestRemoteCoverPrestarts(t *testing.T) {
 	state.remotes = map[string]*remoteBackend{"cc": backend}
 	state.projectList = []projects.Project{{ID: "p1", Name: "srv", Path: "/home/u/wk", Remote: "cc"}}
 	state.ensureCoverSession()
+	waitDeadline := time.Now().Add(3 * time.Second)
+	for state.coverTab() == nil && time.Now().Before(waitDeadline) {
+		state.ensureCoverSession()
+		time.Sleep(10 * time.Millisecond)
+	}
 	tab := state.coverTab()
 	if tab == nil || !tab.cover || tab.remote != "cc" {
 		t.Fatal("the remote blank page must pre-start its cover like the local one")
@@ -799,14 +809,15 @@ func TestCoverFailureRetriesOnReselect(t *testing.T) {
 		}
 	}
 	state.ensureCoverSession()
-	waitFor(func() bool { return state.coverFails >= 1 }, "the refused pre-start must be counted")
-	if state.err == "" {
-		t.Fatal("a refused cover pre-start must say why")
+	waitFor(func() bool { state.ensureCoverSession(); return state.coverFails >= 1 }, "the refused pre-start must be counted")
+	if state.err != "" {
+		t.Fatal("a transient refusal must stay silent while retries remain")
 	}
-	state.ensureCoverSession()
-	waitFor(func() bool { return state.coverFails >= 2 }, "the second try must run")
-	state.ensureCoverSession()
-	waitFor(func() bool { return state.coverFails >= 3 }, "the third try must run")
+	waitFor(func() bool { state.ensureCoverSession(); return state.coverFails >= 2 }, "the second try must run")
+	waitFor(func() bool { state.ensureCoverSession(); return state.coverFails >= 3 }, "the third try must run")
+	if state.err == "" {
+		t.Fatal("a stuck cover must say why once the retries are exhausted")
+	}
 	state.ensureCoverSession()
 	time.Sleep(50 * time.Millisecond)
 	if state.coverTab() != nil {
@@ -815,8 +826,7 @@ func TestCoverFailureRetriesOnReselect(t *testing.T) {
 	// Reselecting the same agent is an explicit choice: fresh try, cover back.
 	state.toggleAgent("openCode")
 	state.syncCoverSession()
-	state.ensureCoverSession()
-	waitFor(func() bool { return state.coverTab() != nil }, "an agent reselect must retry the cover")
+	waitFor(func() bool { state.ensureCoverSession(); return state.coverTab() != nil }, "an agent reselect must retry the cover")
 }
 
 
@@ -855,6 +865,11 @@ func TestCoverRetryClosesDaemonSession(t *testing.T) {
 	state.remotes = map[string]*remoteBackend{"cc": backend}
 	state.projectList = []projects.Project{{ID: "p1", Name: "srv", Path: "/home/u/wk", Remote: "cc"}}
 	state.ensureCoverSession()
+	waitDeadline := time.Now().Add(3 * time.Second)
+	for state.coverTab() == nil && time.Now().Before(waitDeadline) {
+		state.ensureCoverSession()
+		time.Sleep(10 * time.Millisecond)
+	}
 	tab := state.coverTab()
 	if tab == nil {
 		t.Fatal("the cover must pre-start")
@@ -882,6 +897,64 @@ func TestCoverRetryClosesDaemonSession(t *testing.T) {
 	}
 	if state.coverTab() == nil {
 		t.Fatalf("the retry must start clean, not busy: %s", state.err)
+	}
+}
+
+
+// TestCoverStartClearsStaleDaemonSession pins the startup collision: the daemon
+// outlives app runs, so last run's cover session sits under the same tab id.
+// The first pre-start must close it and heal silently, not toast busy.
+func TestCoverStartClearsStaleDaemonSession(t *testing.T) {
+	state := homeTestApp(t)
+	state.toggleAgent("openCode")
+	dir, err := os.MkdirTemp("/tmp", "codebay-rcovstale-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	server := &startServer{started: make(chan map[string]any, 4), closed: make(chan string, 4)}
+	server.running = map[string]bool{"tab-1": true}
+	listener, err := ipc.Listen(filepath.Join(dir, "d.sock"), coverRemoteFake{inner: server})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	client, err := dialAgentClient(filepath.Join(dir, "d.sock"), func(protocol.Event) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	backend := &remoteBackend{
+		host:  "cc",
+		agent: client,
+		transport: newDaemonTransport(func(ctx context.Context) (*daemonClient, error) {
+			return dialDaemon(ctx, filepath.Join(dir, "d.sock"))
+		}),
+	}
+	backend.cacheSettings(map[string]any{"agents": []any{
+		"openCode", map[string]any{"kind": "openCode", "isEnabled": true, "acpMode": true},
+	}}, nil)
+	state.remotes = map[string]*remoteBackend{"cc": backend}
+	state.projectList = []projects.Project{{ID: "p1", Name: "srv", Path: "/home/u/wk", Remote: "cc"}}
+	state.ensureCoverSession()
+	select {
+	case id := <-server.closed:
+		if id != "tab-1" {
+			t.Fatalf("closed %q, want the stale cover session tab-1", id)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("startup must close the stale cover session before starting")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for state.coverTab() == nil && time.Now().Before(deadline) {
+		state.ensureCoverSession()
+		time.Sleep(10 * time.Millisecond)
+	}
+	if state.coverTab() == nil {
+		t.Fatal("the cover must start after the stale session is closed")
+	}
+	if state.err != "" {
+		t.Fatalf("startup must heal silently, got: %s", state.err)
 	}
 }
 

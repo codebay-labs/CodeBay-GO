@@ -307,6 +307,16 @@ func (a *App) ensureCoverSession() {
 	if a.coverClosing {
 		return // the previous session's close must land before the retry
 	}
+	// The daemon outlives app runs: a stale session under this tab id (last
+	// run's cover) would answer busy. Close it once per choice; the gate orders
+	// the start behind the ack.
+	if a.coverPreClosed != key {
+		a.coverPreClosed = key
+		a.closeCoverSession(tab)
+		if a.coverClosing {
+			return
+		}
+	}
 	dir := a.draftWorkspace
 	if dir == "" {
 		dir = project.Path

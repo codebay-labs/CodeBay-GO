@@ -198,15 +198,11 @@ func (a *App) failAgentTab(tab *Tab, message string) {
 		// The daemon may still hold the session (a pipe died mid-handshake, or
 		// sleep killed the tunnel): close it or the retry answers busy. The
 		// retry waits for the ack, not just the send.
-		if client := a.agentClientFor(tab); client != nil {
-			a.coverClosing = true
-			go func() {
-				_ = client.callRPC(protocol.MethodAgentClose, map[string]any{"id": tab.ID}, nil)
-				a.post(func() { a.coverClosing = false })
-			}()
-		}
+		a.closeCoverSession(tab)
 		a.coverFails++
-		a.err = message
+		if a.coverFails >= 3 {
+			a.err = message // transient refusals heal silently; say why only when stuck
+		}
 		a.runs.RevertBlank(tab)
 		return
 	}
@@ -354,6 +350,20 @@ func (a *App) agentClose(tab *Tab) {
 	}
 	client := a.agentClientFor(tab)
 	go func() { _ = client.callRPC(protocol.MethodAgentClose, map[string]any{"id": tab.ID}, nil) }()
+}
+
+// closeCoverSession ends the daemon session behind a cover tab and holds the
+// next start until the ack lands, so a retry cannot race the close into busy.
+func (a *App) closeCoverSession(tab *Tab) {
+	client := a.agentClientFor(tab)
+	if client == nil {
+		return
+	}
+	a.coverClosing = true
+	go func() {
+		_ = client.callRPC(protocol.MethodAgentClose, map[string]any{"id": tab.ID}, nil)
+		a.post(func() { a.coverClosing = false })
+	}()
 }
 
 // agentAddFiles adds chosen files to the composer; an image is read into memory

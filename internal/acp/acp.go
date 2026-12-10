@@ -529,6 +529,13 @@ func (c *Client) LoadSession(ctx context.Context, id, dir string, mcp []map[stri
 	return info, nil
 }
 
+// DeleteSession removes a conversation the client created and never used, so
+// abandoned cover sessions do not pile up in the agent's own history list.
+// Agents without session/delete answer method-not-found; callers ignore it.
+func (c *Client) DeleteSession(ctx context.Context, id string) error {
+	return c.Call(ctx, "session/delete", map[string]any{"sessionId": id}, nil)
+}
+
 // SetMode switches a session mode (plan, code…) for an agent that advertises
 // modes through session/set_mode rather than a config option.
 func (c *Client) SetMode(ctx context.Context, sessionID, modeID string) error {

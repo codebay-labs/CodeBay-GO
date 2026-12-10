@@ -194,6 +194,7 @@ type Session struct {
 	requestID int64
 	answer    chan string
 	closed    bool
+	created   bool
 	started   time.Time
 
 	autoApprove    bool
@@ -410,6 +411,7 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	}
 	sess.mu.Lock()
 	sess.provider = info.SessionID
+	sess.created = !loaded
 	sess.caps = init.AgentCapabilities
 	sess.config = info.Config
 	sess.modes = info.Modes
@@ -1041,12 +1043,22 @@ func (s *Service) Close(_ context.Context, raw json.RawMessage) (any, error) {
 	client := sess.client
 	answer := sess.answer
 	sess.answer = nil
+	abandoned := sess.created && sess.provider != "" && len(sess.timeline.Entries) == 0
+	provider := sess.provider
 	sess.mu.Unlock()
 	if answer != nil {
 		select {
 		case answer <- "":
 		default:
 		}
+	}
+	// A session we created and never used is litter in the agent's own history
+	// list (the rail reads that store): delete it before the process dies.
+	// Agents without session/delete just answer method-not-found.
+	if abandoned && client != nil {
+		dctx, done := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = client.DeleteSession(dctx, provider)
+		done()
 	}
 	if cancel != nil {
 		cancel()
@@ -1101,7 +1113,14 @@ func (s *Service) CloseAll() {
 		sess.mu.Lock()
 		sess.closed = true
 		cancel, client := sess.cancel, sess.client
+		abandoned := sess.created && sess.provider != "" && len(sess.timeline.Entries) == 0
+		provider := sess.provider
 		sess.mu.Unlock()
+		if abandoned && client != nil {
+			dctx, done := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = client.DeleteSession(dctx, provider)
+			done()
+		}
 		if cancel != nil {
 			cancel()
 		}

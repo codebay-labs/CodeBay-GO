@@ -74,6 +74,14 @@ func fakeAgent() {
 				}
 				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"sessionId": p.SessionID}})
 			}
+		case "session/delete":
+			if log := os.Getenv("CODEBAY_FAKE_ACP_LOG"); log != "" {
+				if f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+					_, _ = f.WriteString("session/delete\n")
+					_ = f.Close()
+				}
+			}
+			send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
 		case "session/prompt":
 			send(map[string]any{"jsonrpc": "2.0", "method": "session/update",
 				"params": map[string]any{"sessionId": "s1", "update": map[string]any{
@@ -435,5 +443,48 @@ func TestReplayShipsOneSnapshot(t *testing.T) {
 		case <-deadline:
 			return
 		}
+	}
+}
+
+// TestCloseDeletesAbandonedSession pins the rail-litter fix: a session the
+// daemon created and never used is deleted from the agent store on close,
+// while a reopened conversation is left alone.
+func TestCloseDeletesAbandonedSession(t *testing.T) {
+	events := make(chan emitted, 256)
+	service := newFakeService(events)
+	defer service.CloseAll()
+	logNew := filepath.Join(t.TempDir(), "new.log")
+	logOld := filepath.Join(t.TempDir(), "old.log")
+	start := func(id, log, resume string, replay bool) {
+		t.Helper()
+		env := append(os.Environ(), "CODEBAY_FAKE_ACP=1", "CODEBAY_FAKE_ACP_LOG="+log)
+		if replay {
+			env = append(env, "CODEBAY_FAKE_ACP_REPLAY=1")
+		}
+		params, _ := json.Marshal(map[string]any{
+			"id": id, "agent": "deepSeek", "cwd": os.TempDir(),
+			"argv": []string{os.Args[0]}, "env": env, "resume": resume,
+		})
+		if _, err := service.Start(context.Background(), params); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, events, protocol.EventAgentStatus, func(p any) bool {
+			e := p.(StatusEvent)
+			return e.Status == StatusReady && e.ID == id
+		})
+	}
+	start("tab-new", logNew, "", false)
+	start("tab-old", logOld, "s1", true)
+	for _, id := range []string{"tab-new", "tab-old"} {
+		raw, _ := json.Marshal(map[string]any{"id": id})
+		if _, err := service.Close(context.Background(), raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if b, err := os.ReadFile(logNew); err != nil || !strings.Contains(string(b), "session/delete") {
+		t.Fatalf("abandoned session not deleted: %q %v", b, err)
+	}
+	if b, _ := os.ReadFile(logOld); strings.Contains(string(b), "session/delete") {
+		t.Fatalf("reopened session must not be deleted: %q", b)
 	}
 }

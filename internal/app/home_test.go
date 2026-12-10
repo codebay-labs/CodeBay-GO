@@ -1034,7 +1034,7 @@ func TestComposerCascaderOpensAgentFirst(t *testing.T) {
 	}
 	tt.ClickAt(cap.Bounds.X+cap.Bounds.W/2, cap.Bounds.Y+cap.Bounds.H/2)
 	tt.Frame()
-	if _, ok := tt.Find("1. Agent"); !ok {
+	if _, ok := tt.Find("1. AGENT"); !ok {
 		t.Fatal("cascader agent column missing")
 	}
 	if _, ok := tt.Find("2. 模型"); ok {
@@ -1048,7 +1048,7 @@ func TestComposerCascaderOpensAgentFirst(t *testing.T) {
 	}
 	tt.ClickAt(640, 90)
 	tt.Frame()
-	if _, ok := tt.Find("1. Agent"); ok {
+	if _, ok := tt.Find("1. AGENT"); ok {
 		t.Fatal("cascader stayed open after an outside click")
 	}
 }

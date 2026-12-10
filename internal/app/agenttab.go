@@ -195,6 +195,16 @@ func (a *App) failAgentTab(tab *Tab, message string) {
 	if tab.cover && !tab.restore {
 		// A refused pre-start leaves the blank page blank, not an error card,
 		// but says why and leaves room for a retry instead of sticking forever.
+		// The daemon may still hold the session (a pipe died mid-handshake, or
+		// sleep killed the tunnel): close it or the retry answers busy. The
+		// retry waits for the ack, not just the send.
+		if client := a.agentClientFor(tab); client != nil {
+			a.coverClosing = true
+			go func() {
+				_ = client.callRPC(protocol.MethodAgentClose, map[string]any{"id": tab.ID}, nil)
+				a.post(func() { a.coverClosing = false })
+			}()
+		}
 		a.coverFails++
 		a.err = message
 		a.runs.RevertBlank(tab)

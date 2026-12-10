@@ -819,6 +819,72 @@ func TestCoverFailureRetriesOnReselect(t *testing.T) {
 	waitFor(func() bool { return state.coverTab() != nil }, "an agent reselect must retry the cover")
 }
 
+
+// TestCoverRetryClosesDaemonSession pins the busy collision: a cover reverted
+// while the daemon still holds its session (pipe died mid-handshake, sleep)
+// must close that session, or the retry answers "already running" forever.
+func TestCoverRetryClosesDaemonSession(t *testing.T) {
+	state := homeTestApp(t)
+	state.toggleAgent("openCode")
+	dir, err := os.MkdirTemp("/tmp", "codebay-rcovbusy-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	server := &startServer{started: make(chan map[string]any, 4), closed: make(chan string, 4)}
+	listener, err := ipc.Listen(filepath.Join(dir, "d.sock"), coverRemoteFake{inner: server})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	client, err := dialAgentClient(filepath.Join(dir, "d.sock"), func(protocol.Event) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	backend := &remoteBackend{
+		host:  "cc",
+		agent: client,
+		transport: newDaemonTransport(func(ctx context.Context) (*daemonClient, error) {
+			return dialDaemon(ctx, filepath.Join(dir, "d.sock"))
+		}),
+	}
+	backend.cacheSettings(map[string]any{"agents": []any{
+		"openCode", map[string]any{"kind": "openCode", "isEnabled": true, "acpMode": true},
+	}}, nil)
+	state.remotes = map[string]*remoteBackend{"cc": backend}
+	state.projectList = []projects.Project{{ID: "p1", Name: "srv", Path: "/home/u/wk", Remote: "cc"}}
+	state.ensureCoverSession()
+	tab := state.coverTab()
+	if tab == nil {
+		t.Fatal("the cover must pre-start")
+	}
+	select {
+	case <-server.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the cover never sent agent.start")
+	}
+	// The pipe dies while the daemon keeps the session: local revert alone
+	// would leave the retry colliding with a live id.
+	state.failAgentTab(tab, "the daemon connection is closed")
+	select {
+	case id := <-server.closed:
+		if id != tab.ID {
+			t.Fatalf("closed %q, want the cover's session %q", id, tab.ID)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("reverting a cover must close its daemon session")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for state.coverTab() == nil && time.Now().Before(deadline) {
+		state.ensureCoverSession()
+		time.Sleep(10 * time.Millisecond)
+	}
+	if state.coverTab() == nil {
+		t.Fatalf("the retry must start clean, not busy: %s", state.err)
+	}
+}
+
 // TestComposerPickersFallBackToDefaults pins the blank page's foot: with no
 // session (daemon down, host still connecting) the model, effort and permission
 // chips still draw their defaults instead of leaving a hole.

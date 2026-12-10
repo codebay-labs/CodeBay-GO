@@ -102,6 +102,9 @@ type App struct {
 	// the retries; an explicit agent or workspace choice clears it.
 	coverStartKey string
 	coverFails    int
+	// coverClosing holds the retry until the daemon acked the close of the
+	// reverted cover's session, so the retry cannot race it into a busy.
+	coverClosing bool
 
 	// Custom agent install dialog.
 	customOpen      bool

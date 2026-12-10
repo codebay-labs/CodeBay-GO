@@ -304,6 +304,9 @@ func (a *App) ensureCoverSession() {
 	if a.coverFails >= 3 {
 		return // a persistently refused start must not respawn every frame
 	}
+	if a.coverClosing {
+		return // the previous session's close must land before the retry
+	}
 	dir := a.draftWorkspace
 	if dir == "" {
 		dir = project.Path

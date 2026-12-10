@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -39,6 +40,11 @@ type startServer struct {
 	started chan map[string]any
 	// failStarts makes the next N agent.start calls fail, for retry tests.
 	failStarts atomic.Int32
+	// running mirrors the daemon's session map: a start for a live id answers
+	// busy, a close removes it, so retry tests see the real collision.
+	mu      sync.Mutex
+	running map[string]bool
+	closed  chan string
 }
 
 func (s *startServer) Handle(_ string, f ipc.Frame) ([]ipc.Frame, error) {
@@ -60,11 +66,35 @@ func (s *startServer) Handle(_ string, f ipc.Frame) ([]ipc.Frame, error) {
 			s.failStarts.Add(-1)
 			return []ipc.Frame{{Type: ipc.TypeRPC, Payload: protocol.EncodeResponse(req.ID, nil, errors.New("fake start refusal"))}}, nil
 		}
+		id, _ := params["id"].(string)
+		s.mu.Lock()
+		if s.running == nil {
+			s.running = map[string]bool{}
+		}
+		if s.running[id] {
+			s.mu.Unlock()
+			return []ipc.Frame{{Type: ipc.TypeRPC, Payload: protocol.EncodeResponse(req.ID, nil, protocol.Errorf(protocol.CodeBusy, "session %q is already running", id))}}, nil
+		}
+		s.running[id] = true
+		s.mu.Unlock()
 		select {
 		case s.started <- params:
 		default:
 		}
-		result = map[string]any{"id": params["id"], "status": "starting"}
+		result = map[string]any{"id": id, "status": "starting"}
+	case protocol.MethodAgentClose:
+		var params map[string]any
+		_ = json.Unmarshal(req.Params, &params)
+		id, _ := params["id"].(string)
+		s.mu.Lock()
+		delete(s.running, id)
+		s.mu.Unlock()
+		if s.closed != nil {
+			select {
+			case s.closed <- id:
+			default:
+			}
+		}
 	}
 	return []ipc.Frame{{Type: ipc.TypeRPC, Payload: protocol.EncodeResponse(req.ID, result, nil)}}, nil
 }

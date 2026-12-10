@@ -48,6 +48,7 @@ var Events = []string{
 	protocol.EventSessionExit,
 	protocol.EventAgentEntry,
 	protocol.EventAgentAppend,
+	protocol.EventAgentSnapshot,
 	protocol.EventAgentStatus,
 	protocol.EventAgentRequest,
 	protocol.EventAgentExit,

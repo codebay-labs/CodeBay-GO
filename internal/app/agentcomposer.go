@@ -53,10 +53,11 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 	}
 	card.Children(func() {
 		if home {
-			// Plan 3 progressive disclosure: a bare context badge on top, the
-			// permission pill back in the foot, thought depth behind a drawer.
+			// Plan 3 progressive disclosure: workspace + worktree badges on top,
+			// one identity capsule and the permission pill in the foot.
 			ui.Row(c).FillWidth().Padding(8, homeCardPadR, 0, homeCardPadL).Gap(homeChipGap).AlignItems(ui.Center).Children(func() {
 				a.workspacePicker(c)
+				a.newWorktreeChip(c)
 				ui.Spacer(c)
 				ui.Text(c, t("⌘K 快捷指令", "⌘K commands")).FontSize(10.5).TextColor(p.Faint)
 			})
@@ -96,16 +97,6 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 				a.agentMentionMenu(c, tab, input)
 				tab.agentMenuReveal = false
 			}
-			if home && a.composerMoreOpen {
-				ui.Row(c).FillWidth().Padding(6, 10, 6, 10).Gap(homeChipGap).Radius(10).
-					Background(tk.Chip).Border(1, tk.CardBorder).AlignItems(ui.Center).Children(func() {
-					ui.Row(c).Grow(1).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, t("思考深度", "Thinking depth")).FontSize(homeNoteFont).TextColor(tk.Muted)
-						a.composerThoughtSegments(c, tab)
-					})
-					a.newWorktreeChip(c)
-				})
-			}
 			// The pickers live at the foot of the input, where the eye lands before
 			// sending: the agent and the rewrite on the empty page, the session's
 			// model, effort and permission in both.
@@ -122,19 +113,15 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 						a.homeAttachButton(c, tk)
 					}
 					if home {
-						a.composerAgentButton(c)
-					}
-					// Always drawn: the pickers fall back to defaults until the agent's
-					// own options arrive, so the foot never shows a hole.
-					a.agentConfigButton(c, tab, "model", "cpu")
-					if !home {
+						a.composerIdentityCapsule(c, tk, tab)
+						a.agentPermissionButton(c, tab)
+						a.homeRewriteButton(c, tk)
+					} else {
+						// Always drawn: the pickers fall back to defaults until the agent's
+						// own options arrive, so the foot never shows a hole.
+						a.agentConfigButton(c, tab, "model", "cpu")
 						a.agentConfigButton(c, tab, "thought_level", "sparkles")
 						a.agentPermissionButton(c, tab)
-					}
-					if home {
-						a.agentPermissionButton(c, tab)
-						a.composerMoreButton(c, tk, tab)
-						a.homeRewriteButton(c, tk)
 					}
 				})
 				if tab != nil && tab.agentUsage != nil && tab.agentUsage.Size > 0 {
@@ -289,74 +276,20 @@ func (a *App) agentPermissionButton(c *ui.Context, tab *Tab) {
 	})
 }
 
-// composerMoreButton toggles the plan-3 drawer (thought depth + worktree);
-// its label mirrors the current thought level like the mock's more switch.
-func (a *App) composerMoreButton(c *ui.Context, tk homeTokens, tab *Tab) {
-	if tab == nil {
-		tab = &Tab{}
-	}
-	label := t("默认", "Default")
-	if opt, ok := acp.FindConfig(tab.agentConfig, "thought_level"); ok && len(opt.Options) > 0 {
-		label = configValueName(opt, opt.CurrentValue)
-	}
-	b := ui.ButtonBase(c).Height(homeChipHeight).Padding(0, homeChipPadX).Gap(5).Radius(homeChipRadius).
-		Background(tk.Chip).Label(t("思考深度", "Thinking depth"))
-	if a.composerMoreOpen || b.Hovered() {
-		b.Background(tk.Hover)
-	}
-	b.Children(func() {
-		if svg := Chrome("gear"); svg != nil {
-			ui.Icon(c, svg).Size(12, 12).TextColor(tk.Muted)
-		}
-		ui.Text(c, label).FontSize(homeChipFont).TextColor(tk.Muted).MaxWidth(90).SingleLine().Ellipsis("…")
+// composerIdentityCapsule merges agent, model and thought level into a single
+// capsule: three click zones sharing one skin, each keeping its own menu.
+func (a *App) composerIdentityCapsule(c *ui.Context, tk homeTokens, tab *Tab) {
+	ui.Row(c).Height(homeChipHeight).Radius(homeChipRadius).Background(tk.Chip).AlignItems(ui.Center).Children(func() {
+		a.composerAgentButton(c)
+		ui.Text(c, "·").FontSize(homeChipFont).TextColor(a.palette.Faint).Padding(0, 2)
+		mb := a.agentConfigButton(c, tab, "model", "cpu")
+		mb.Background(tk.Chip)
+		ui.Text(c, "·").FontSize(homeChipFont).TextColor(a.palette.Faint).Padding(0, 2)
+		tb := a.agentConfigButton(c, tab, "thought_level", "sparkles")
+		tb.Background(tk.Chip)
 	})
-	if b.Clicked() {
-		a.composerMoreOpen = !a.composerMoreOpen
-	}
 }
 
-// composerThoughtSegments draws the thought-level options as a segmented
-// control inside the plan-3 drawer: the same config the foot chip menu sets.
-func (a *App) composerThoughtSegments(c *ui.Context, tab *Tab) {
-	if tab == nil {
-		tab = &Tab{}
-	}
-	p := a.palette
-	opt, ok := acp.FindConfig(tab.agentConfig, "thought_level")
-	if !ok || len(opt.Options) == 0 {
-		// Nothing fetched (yet): one checked default, the agent decides.
-		ui.ButtonBase(c).Height(22).Padding(0, 8).Radius(6).Background(p.Ink).Children(func() {
-			ui.Text(c, t("默认", "Default")).FontSize(10.5).TextColor(p.Surface)
-		})
-		return
-	}
-	for _, v := range opt.Options {
-		name := v.Name
-		if name == "" {
-			name = acp.HumanValue(v.Value)
-		}
-		selected := v.Value == opt.CurrentValue
-		value, id := v.Value, opt.ID
-		b := ui.ButtonBase(c).Height(22).Padding(0, 8).Radius(6).Label(name)
-		if selected {
-			b.Background(p.Ink)
-		} else if b.Hovered() {
-			b.Background(p.ChipHover)
-		}
-		b.Children(func() {
-			color := p.Ink
-			if selected {
-				color = p.Surface
-			}
-			ui.Text(c, name).FontSize(10.5).TextColor(color)
-		})
-		if b.Clicked() {
-			a.agentSetConfig(tab, id, value)
-		}
-	}
-}
-
-// attachmentImageTile shows a pasted picture as a small rounded thumbnail:
 // the picture itself is the chip, no name bar. Hovering floats a remove badge
 // on its top-right corner.
 func (a *App) attachmentImageTile(c *ui.Context, key, name, data string, remove, preview func()) {

@@ -287,7 +287,7 @@ func (a *App) agentEmptyState(c *ui.Context, tab *Tab) {
 
 // agentConfigButton draws one session setting as a menu button: the current
 // value's name, and a check beside it in the list of the agent's options.
-func (a *App) agentConfigButton(c *ui.Context, tab *Tab, category, icon string) {
+func (a *App) agentConfigButton(c *ui.Context, tab *Tab, category, icon string) ui.Element {
 	if tab == nil {
 		tab = &Tab{} // no session yet: the chip still draws its default
 	}
@@ -317,7 +317,7 @@ func (a *App) agentConfigButton(c *ui.Context, tab *Tab, category, icon string) 
 		button.PopoverMenuButton(func(m *ui.Menu) {
 			m.Item(t("默认（由 Agent 决定）", "Default (agent decides)")).Checked(true)
 		})
-		return
+		return button
 	}
 	if category == "model" {
 		// Dozens of models would span the window as a menu: a capped popover
@@ -328,7 +328,7 @@ func (a *App) agentConfigButton(c *ui.Context, tab *Tab, category, icon string) 
 		ui.Popover(c, button, &tab.modelPickerOpen, func() {
 			a.agentModelPicker(c, tab, opt)
 		})
-		return
+		return button
 	}
 	button.PopoverMenuButton(func(m *ui.Menu) {
 		for _, v := range opt.Options {
@@ -341,6 +341,7 @@ func (a *App) agentConfigButton(c *ui.Context, tab *Tab, category, icon string) 
 			}
 		}
 	})
+	return button
 }
 
 // agentModelPicker lists the agent's models in a scroll of capped height,

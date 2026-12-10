@@ -399,7 +399,7 @@ func (a *App) closeConfirm(c *ui.Context) {
 
 // composerAgentButton is the agents the composer will start, with a menu of the
 // built-in ones and the user's own definitions.
-func (a *App) composerAgentButton(c *ui.Context) {
+func (a *App) composerAgentButton(c *ui.Context) ui.Element {
 	tk := homeTokensFor(c.Theme().Dark)
 	label := a.draftAgentName()
 	button := ui.ButtonBase(c).Height(homeChipHeight).Padding(0, homeChipPadCompact).Gap(homeChipGap).
@@ -426,6 +426,7 @@ func (a *App) composerAgentButton(c *ui.Context) {
 			a.syncCoverSession()
 		})
 	})
+	return button
 }
 
 // agentPickerList draws one row per agent, mark first, the chosen one ticked.

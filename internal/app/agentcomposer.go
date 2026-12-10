@@ -413,7 +413,13 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 	// column is one grid track: head band over a scrolling body, hairline on
 	// its left edge running the full panel height like the reference table.
 	column := func(caption string, width float32, grow, leftRule bool, headRight func(), body func()) {
-		ui.Row(c).AlignItems(ui.Stretch).Children(func() {
+		// The track's wrapper row must carry the grow, not just the inner
+		// column: an auto-width wrapper leaves the panel's spare width blank.
+		wrap := ui.Row(c).AlignItems(ui.Stretch)
+		if grow {
+			wrap.Grow(1)
+		}
+		wrap.Children(func() {
 			if leftRule {
 				ui.Box(c).Width(1).Background(p.Hairline)
 			}
@@ -504,10 +510,10 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 			a.syncCoverSession()
 		}
 	}
-	ui.Column(c).Background(p.Surface).Radius(16).Clip().
+	ui.Column(c).FillWidth().Background(p.Surface).Radius(16).Clip().
 		Border(1, ui.RGBA(15, 23, 42, 0.08)).
 		Shadow(0, 20, 48, 0, ui.RGBA(15, 23, 42, 0.14)).Children(func() {
-		ui.Row(c).AlignItems(ui.Stretch).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Stretch).Children(func() {
 			if withAgent {
 				column("Agent", 156, false, false, nil, func() {
 					chosen := a.composerAgents()

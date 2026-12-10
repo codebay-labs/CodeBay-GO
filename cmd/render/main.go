@@ -75,9 +75,9 @@ func main() {
 	shot("agent-dark", 200*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.ForceLightForRender()
 
-	state.OpenModelPickerForRender(true)
+	state.OpenCascaderForRender(true)
 	shot("models", 200*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
-	state.OpenModelPickerForRender(false)
+	state.OpenCascaderForRender(false)
 
 	state.OpenShellForRender("/tmp")
 	shot("tab", 600*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })

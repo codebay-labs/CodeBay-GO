@@ -1148,3 +1148,31 @@ func TestAgentSetConfigSettlesWithoutMetaEvent(t *testing.T) {
 		t.Fatalf("capsule value stayed %q after a successful set", got)
 	}
 }
+
+// A live session's agent is fixed, so its cascader is the model+thinking pair
+// without the agent column the empty page needs.
+func TestSessionCascaderHasTwoColumns(t *testing.T) {
+	state := homeTestApp(t)
+	state.enableAgents([]string{"claude", "codex"})
+	tab := state.runs.OpenAgent("p1", "/Users/wu/Harbor", "openCode", "OpenCode", "OpenCode")
+	state.setActiveRun(tab.ID)
+	tab.agentSession = "s1"
+	tab.agentConfig = []acp.ConfigOption{
+		{ID: "model", Category: "model", CurrentValue: "b", Options: []acp.ConfigValue{{Value: "a"}, {Value: "b"}}},
+		{ID: "effort", Category: "thought_level", CurrentValue: "high", Options: []acp.ConfigValue{{Value: "high"}}},
+	}
+	state.cascaderOpen = true
+	tt := ui.NewTester(state.View, 1280, 900)
+	tt.Frame()
+	for _, head := range []string{"模型", "思考等级"} {
+		if _, ok := tt.Find(head); !ok {
+			t.Fatalf("session cascader missing column %q", head)
+		}
+	}
+	if tt.HasText("Claude Code") || tt.HasText("Codex") {
+		t.Fatal("session cascader grew an agent column")
+	}
+	if !tt.HasText("Routing: openCode") {
+		t.Fatal("footer routing must name the session's agent")
+	}
+}

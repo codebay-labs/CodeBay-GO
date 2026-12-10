@@ -141,10 +141,9 @@ func (a *App) OpenAgentForRender(projectPath string) {
 	a.activeProject = project.ID
 }
 
-// OpenModelPickerForRender shows the model popover over a provider-sized list:
-// the frame its capped height, search field and provider groups are checked
-// against.
-func (a *App) OpenModelPickerForRender(open bool) {
+// OpenCascaderForRender opens the session cascader over a provider-sized
+// list: the frame its two columns and scroll are checked against.
+func (a *App) OpenCascaderForRender(open bool) {
 	tab := a.runs.Get(a.activeTab)
 	if tab == nil || !tab.IsAgent() {
 		return
@@ -164,5 +163,5 @@ func (a *App) OpenModelPickerForRender(open bool) {
 		}
 		tab.agentConfig = []acp.ConfigOption{opt}
 	}
-	tab.modelPickerOpen = open
+	a.cascaderOpen = open
 }

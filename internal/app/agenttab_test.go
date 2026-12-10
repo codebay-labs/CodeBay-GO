@@ -58,51 +58,6 @@ func TestAgentEventsFoldIntoTheTab(t *testing.T) {
 	}
 }
 
-// TestModelPickerSearchesAndGroups checks the model popover groups by provider,
-// filters by its search field, and closes on a pick.
-func TestModelPickerSearchesAndGroups(t *testing.T) {
-	state := homeTestApp(t)
-	tab := state.runs.OpenAgent("p1", "/Users/wu/Harbor", "openCode", "OpenCode", "OpenCode")
-	state.setActiveRun(tab.ID)
-	// A resumed session, so the tab draws its own view instead of the cover.
-	tab.agentSession = "s1"
-	tab.agentConfig = []acp.ConfigOption{{
-		ID: "model", Name: "Model", Category: "model", CurrentValue: "opencode-go/GLM-5.4",
-		Options: []acp.ConfigValue{
-			{Value: "opencode/Big Pickle"},
-			{Value: "opencode-go/GLM-5.4"},
-			{Value: "opencode-go/Grok 4.7"},
-		},
-	}}
-	tab.modelPickerOpen = true
-	tt := ui.NewTester(state.View, 1280, 820)
-	tt.Frame()
-	for _, text := range []string{"opencode", "opencode-go", "opencode/Big Pickle", "opencode-go/Grok 4.7"} {
-		if !tt.HasText(text) {
-			t.Fatalf("picker missing %q; texts = %v", text, tt.Texts())
-		}
-	}
-	field, ok := tt.Find("搜索模型")
-	if !ok {
-		t.Fatalf("no search field; texts = %v", tt.Texts())
-	}
-	tt.ClickAt(field.X+field.W/2, field.Y+field.H/2)
-	tt.Type("glm")
-	tt.Frame()
-	if tt.HasText("opencode/Big Pickle") || tt.HasText("opencode-go/Grok 4.7") {
-		t.Fatalf("query did not filter; texts = %v", tt.Texts())
-	}
-	row, ok := tt.Find("opencode-go/GLM-5.4")
-	if !ok {
-		t.Fatalf("match lost; texts = %v", tt.Texts())
-	}
-	tt.ClickAt(row.X+row.W/2, row.Y+row.H/2)
-	tt.Frame()
-	if tab.modelPickerOpen {
-		t.Fatal("pick left the picker open")
-	}
-}
-
 // TestAgentDockStacksSessionGit checks the Agent dock drops the face strip and
 // both helper captions, keeps the worktrees above, and lists only the active
 // session's changes below, each opening the middle diff tab.

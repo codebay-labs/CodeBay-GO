@@ -56,19 +56,19 @@ type Tab struct {
 
 	// agent is the ACP conversation of a tabKindAgent tab. The process lives
 	// in the daemon; these fields are the view of it this window draws.
-	agentEntries  []acp.Entry
+	agentEntries []acp.Entry
 	// agentImages caches decoded chat pictures per (entry, image): decoding a
 	// screenshot on every frame saturates the main thread (2026-12-08 hang).
 	agentImages map[[2]int]ui.ImageSource
-	agentStatus   string
+	agentStatus string
 	// agentTurnMs is when the current turn began, for the live row's seconds.
-	agentTurnMs   int64
-	agentError    string
-	agentSession  string
-	restore       bool
+	agentTurnMs  int64
+	agentError   string
+	agentSession string
+	restore      bool
 	// cover marks the blank page's tab while it carries a pre-started ACP
 	// session the user has not sent into yet: the strip keeps one chip.
-	cover bool
+	cover         bool
 	agentRequest  *agentPendingRequest
 	agentDraft    string
 	agentExitCode int
@@ -94,12 +94,8 @@ type Tab struct {
 	// A picked command rides as a chip, not draft text: protected from edits,
 	// removed whole by one Backspace on an empty draft. agentRefocus asks the
 	// composer to hand the keyboard back after a pick closed a popover.
-	agentSlashCmd string
-	agentRefocus  bool
-	// The model picker is a searchable popover, not a menu: providers offer
-	// dozens of models, grouped by the provider prefix of their value.
-	modelPickerOpen  bool
-	modelQuery       string
+	agentSlashCmd    string
+	agentRefocus     bool
 	agentMenuEsc     string
 	agentMenuReveal  bool
 	agentImagePrompt bool
@@ -145,7 +141,7 @@ type Tab struct {
 	remote string
 	// agentList anchors the conversation: a virtual list following the tail
 	// while the reader sits at the bottom, counting unread once they scroll up.
-	agentList *ui.ListState
+	agentList   *ui.ListState
 	agentUnread int
 	// spec, shell and lastTitleAt are what Restart relaunches with, and how
 	// long the title has been still, which is how a finished turn is told

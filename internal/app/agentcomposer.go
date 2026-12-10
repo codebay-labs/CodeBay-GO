@@ -122,8 +122,7 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 					} else {
 						// Always drawn: the pickers fall back to defaults until the agent's
 						// own options arrive, so the foot never shows a hole.
-						a.agentConfigButton(c, tab, "model", "cpu")
-						a.agentConfigButton(c, tab, "thought_level", "sparkles")
+						a.composerIdentityCapsule(c, tk, tab, card)
 						a.agentPermissionButton(c, tab)
 					}
 				})
@@ -285,7 +284,10 @@ func (a *App) agentPermissionButton(c *ui.Context, tab *Tab) {
 // session reports its options the capsule shows the agent alone — no fake
 // "default" segments.
 func (a *App) composerIdentityCapsule(c *ui.Context, tk homeTokens, tab *Tab, card ui.Element) {
-	label := a.draftAgentName()
+	kind, label := a.draftAgentKind(), a.draftAgentName()
+	if tab != nil && !tab.cover {
+		kind, label = tab.AgentKind, tab.AgentName
+	}
 	button := ui.ButtonBase(c).Height(32).Padding(0, 10).Gap(6).Radius(10).Shrink(0).
 		Label(label).Border(1, ui.RGBA(24, 24, 27, 0))
 	if a.cascaderOpen {
@@ -298,7 +300,7 @@ func (a *App) composerIdentityCapsule(c *ui.Context, tk homeTokens, tab *Tab, ca
 		}
 	}
 	button.Children(func() {
-		AgentMark(c, a.draftAgentKind(), 16, agentColor(a.palette, agentsession.AgentKind(a.draftAgentKind())))
+		AgentMark(c, kind, 16, agentColor(a.palette, agentsession.AgentKind(kind)))
 		ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(tk.Text)
 		if tab != nil {
 			for _, cat := range []string{"model", "thought_level"} {
@@ -372,6 +374,12 @@ func thoughtDescription(v acp.ConfigValue) string {
 
 func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 	p := a.popoverPalette()
+	// The reference's selection is a 5% ink wash, not the theme chip plate;
+	// dark grounds take the same wash in white.
+	sel, hov := ui.RGBA(24, 24, 27, 0.05), ui.RGBA(24, 24, 27, 0.035)
+	if p.Dark {
+		sel, hov = ui.RGBA(255, 255, 255, 0.10), ui.RGBA(255, 255, 255, 0.06)
+	}
 	cfg := []acp.ConfigOption(nil)
 	if tab != nil {
 		cfg = tab.agentConfig
@@ -390,6 +398,8 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 	}
 	modelOpt, loaded := lookup("model")
 	loaded = loaded && len(modelOpt.Options) > 0
+	// A live session's agent is fixed: its cascader drops the agent column.
+	withAgent := tab == nil || tab.cover
 	// Short windows: shrink the column bodies so the footer stays on screen
 	// instead of hanging below the window edge (the design's 256px cap).
 	bodyH := float32(256)
@@ -440,9 +450,9 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 	optionRow := func(name, sub string, monoSub, current bool, pick func()) {
 		row := ui.Row(c).FillWidth().Padding(8, 10).Gap(8).Radius(10).AlignItems(ui.Center).Tooltip(name)
 		if current {
-			row.Background(p.Chip)
+			row.Background(sel)
 		} else if row.Hovered() {
-			row.Background(p.Hover)
+			row.Background(hov)
 		}
 		row.Children(func() {
 			ui.Column(c).Grow(1).Gap(2).Children(func() {
@@ -468,9 +478,9 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 	agentRow := func(kind, name string, on bool) {
 		row := ui.Row(c).FillWidth().Padding(8, 10).Radius(10).AlignItems(ui.Stretch).Tooltip(name)
 		if on {
-			row.Background(p.Chip)
+			row.Background(sel)
 		} else if row.Hovered() {
-			row.Background(p.Hover)
+			row.Background(hov)
 		}
 		row.Children(func() {
 			// The design's selected bar hugs the row's left edge: stretch it
@@ -503,43 +513,52 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 		Border(1, ui.RGBA(15, 23, 42, 0.08)).
 		Shadow(0, 20, 48, 0, ui.RGBA(15, 23, 42, 0.14)).Children(func() {
 		ui.Row(c).AlignItems(ui.Stretch).Children(func() {
-			column("Agent", 156, false, false, nil, func() {
-				chosen := a.composerAgents()
-				enabled := a.enabledBuiltinKinds()
-				ui.Scroll(c).Height(bodyH).Children(func() {
-					ui.Column(c).FillWidth().Padding(6).Gap(2).Children(func() {
-						if len(enabled) == 0 && len(a.customAgents()) == 0 {
-							row := ui.Row(c).Height(32).Padding(0, 8).Radius(10).AlignItems(ui.Center)
-							if row.Hovered() {
-								row.Background(p.Hover)
+			if withAgent {
+				column("Agent", 156, false, false, nil, func() {
+					chosen := a.composerAgents()
+					enabled := a.enabledBuiltinKinds()
+					ui.Scroll(c).Height(bodyH).Children(func() {
+						ui.Column(c).FillWidth().Padding(6).Gap(2).Children(func() {
+							if len(enabled) == 0 && len(a.customAgents()) == 0 {
+								row := ui.Row(c).Height(32).Padding(0, 8).Radius(10).AlignItems(ui.Center)
+								if row.Hovered() {
+									row.Background(hov)
+								}
+								row.Children(func() {
+									ui.Text(c, t("没有启用的 Agent，去设置…", "No agents enabled — open Settings…")).FontSize(12).TextColor(p.Muted)
+								})
+								if row.Clicked() {
+									a.cascaderOpen = false
+									a.openAgentSettings()
+								}
+								return
 							}
-							row.Children(func() {
-								ui.Text(c, t("没有启用的 Agent，去设置…", "No agents enabled — open Settings…")).FontSize(12).TextColor(p.Muted)
-							})
-							if row.Clicked() {
-								a.cascaderOpen = false
-								a.openAgentSettings()
+							for _, name := range enabled {
+								if agent, err := launch.Builtin(launch.Kind(name)); err == nil {
+									agentRow(name, agent.Name, slices.Contains(chosen, name))
+								}
 							}
-							return
-						}
-						for _, name := range enabled {
-							if agent, err := launch.Builtin(launch.Kind(name)); err == nil {
-								agentRow(name, agent.Name, slices.Contains(chosen, name))
+							for _, definition := range a.customAgents() {
+								agentRow(customAgentKind(definition.ID), definition.Name, slices.Contains(chosen, customAgentKind(definition.ID)))
 							}
-						}
-						for _, definition := range a.customAgents() {
-							agentRow(customAgentKind(definition.ID), definition.Name, slices.Contains(chosen, customAgentKind(definition.ID)))
-						}
+						})
 					})
 				})
-			})
-			if loaded {
-				column(t("模型", "Model"), 0, true, true, func() {
-					ui.Text(c, strconv.Itoa(len(modelOpt.Options))+t(" 个可用", " available")).
-						Font(homeMonoFont).FontSize(10).TextColor(p.Faint)
+			}
+			if loaded || !withAgent {
+				column(t("模型", "Model"), 0, true, withAgent, func() {
+					if loaded {
+						ui.Text(c, strconv.Itoa(len(modelOpt.Options))+t(" 个可用", " available")).
+							Font(homeMonoFont).FontSize(10).TextColor(p.Faint)
+					}
 				}, func() {
 					ui.Scroll(c).Height(bodyH).Children(func() {
 						ui.Column(c).FillWidth().Padding(6).Gap(2).Children(func() {
+							if !loaded {
+								ui.Text(c, t("等待 Agent 上报模型选项…", "Waiting for the agent to report models…")).
+									FontSize(12).TextColor(p.Faint).Padding(8, 10)
+								return
+							}
 							for _, v := range modelOpt.Options {
 								name := v.Name
 								if name == "" {
@@ -557,6 +576,11 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 				column(t("思考等级", "Thinking"), 152, false, true, nil, func() {
 					ui.Scroll(c).Height(bodyH).Children(func() {
 						ui.Column(c).FillWidth().Padding(6).Gap(2).Children(func() {
+							if !loaded {
+								ui.Text(c, t("等待 Agent 上报思考选项…", "Waiting for the agent to report thinking…")).
+									FontSize(12).TextColor(p.Faint).Padding(8, 10)
+								return
+							}
 							if opt, ok := lookup("thought_level"); ok && len(opt.Options) > 0 {
 								for _, v := range opt.Options {
 									name := v.Name
@@ -588,7 +612,11 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 		// Footer micro-status: the routing the capsule settles, copyable, plus
 		// the keyboard legend. Tab/Enter is what mygo buttons actually do.
 		ui.Row(c).FillWidth().Padding(8, 14).Gap(12).AlignItems(ui.Center).Background(p.Canvas).Children(func() {
-			routing := "Routing: " + a.draftAgentKind()
+			routingKind := a.draftAgentKind()
+			if !withAgent {
+				routingKind = tab.AgentKind
+			}
+			routing := "Routing: " + routingKind
 			if loaded {
 				thought := "standard"
 				if opt, ok := lookup("thought_level"); ok && len(opt.Options) > 0 {

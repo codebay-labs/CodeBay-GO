@@ -829,7 +829,6 @@ func TestCoverFailureRetriesOnReselect(t *testing.T) {
 	waitFor(func() bool { state.ensureCoverSession(); return state.coverTab() != nil }, "an agent reselect must retry the cover")
 }
 
-
 // TestCoverRetryClosesDaemonSession pins the busy collision: a cover reverted
 // while the daemon still holds its session (pipe died mid-handshake, sleep)
 // must close that session, or the retry answers "already running" forever.
@@ -899,7 +898,6 @@ func TestCoverRetryClosesDaemonSession(t *testing.T) {
 		t.Fatalf("the retry must start clean, not busy: %s", state.err)
 	}
 }
-
 
 // TestCoverStartClearsStaleDaemonSession pins the startup collision: the daemon
 // outlives app runs, so last run's cover session sits under the same tab id.
@@ -1039,8 +1037,11 @@ func TestComposerCascaderOpensAgentFirst(t *testing.T) {
 	if _, ok := tt.Find("1. Agent"); !ok {
 		t.Fatal("cascader agent column missing")
 	}
-	if _, ok := tt.Find("2. 模型"); !ok {
-		t.Fatal("model column placeholder missing")
+	if _, ok := tt.Find("2. 模型"); ok {
+		t.Fatal("model column shown before config arrives")
+	}
+	if _, ok := tt.Find("未加载"); ok {
+		t.Fatal("placeholder crumb shown before config arrives")
 	}
 	if _, ok := tt.Find("3. 思考等级"); ok {
 		t.Fatal("thought column shown before any session reports options")

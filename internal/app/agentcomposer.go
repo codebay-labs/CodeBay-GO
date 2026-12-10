@@ -325,7 +325,7 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 				return configValueName(opt, opt.CurrentValue)
 			}
 		}
-		return t("未加载", "not loaded")
+		return ""
 	}
 	column := func(caption string, minW float32, body func()) {
 		ui.Column(c).MinWidth(minW).Children(func() {
@@ -347,12 +347,20 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 	ui.Column(c).Children(func() {
 		ui.Row(c).FillWidth().Padding(6, 12).Gap(6).AlignItems(ui.Center).Background(p.Chip).Children(func() {
 			ui.Text(c, a.draftAgentName()).FontSize(11).TextColor(p.Ink)
-			ui.Text(c, "›").FontSize(11).TextColor(p.Faint)
-			ui.Text(c, value("model")).FontSize(11).TextColor(p.Ink)
-			ui.Text(c, "›").FontSize(11).TextColor(p.Faint)
-			ui.Text(c, value("thought_level")).FontSize(11).TextColor(p.Muted)
+			if v := value("model"); v != "" {
+				ui.Text(c, "›").FontSize(11).TextColor(p.Faint)
+				ui.Text(c, v).FontSize(11).TextColor(p.Ink)
+			}
+			if v := value("thought_level"); v != "" {
+				ui.Text(c, "›").FontSize(11).TextColor(p.Faint)
+				ui.Text(c, v).FontSize(11).TextColor(p.Muted)
+			}
 			ui.Spacer(c)
-			ui.Text(c, t("点选逐级确认", "pick to confirm")).FontSize(10).TextColor(p.Faint)
+			hint := t("点选逐级确认", "pick to confirm")
+			if value("model") == "" {
+				hint = t("先选 Agent，配置随后加载", "pick an agent; config loads next")
+			}
+			ui.Text(c, hint).FontSize(10).TextColor(p.Faint)
 		})
 		ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
 		ui.Row(c).AlignItems(ui.Stretch).Children(func() {
@@ -362,15 +370,10 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 					a.syncCoverSession()
 				})
 			})
-			rule()
 			if opt, ok := lookup("model"); ok && len(opt.Options) > 0 {
+				rule()
 				column(t("2. 模型", "2. Model"), 220, func() {
 					a.agentModelPicker(c, tab, opt)
-				})
-			} else {
-				column(t("2. 模型", "2. Model"), 200, func() {
-					ui.Text(c, t("Agent 启动后加载模型列表", "Models load once the agent starts")).
-						FontSize(11).TextColor(p.Faint).Padding(8, 10)
 				})
 			}
 			if opt, ok := lookup("thought_level"); ok && len(opt.Options) > 0 {

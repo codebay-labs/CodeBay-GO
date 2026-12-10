@@ -48,9 +48,18 @@ type startServer struct {
 	closed  chan string
 	// listSessions is the agent.list answer, for the stale-session sweep.
 	listSessions []map[string]any
+	// archived records sessions.archive params; sessionsList answers
+	// sessions.list and listed reports that a reload asked for it.
+	archived     chan map[string]any
+	sessionsList []map[string]any
+	listed       chan struct{}
 }
 
 func (s *startServer) Handle(_ string, f ipc.Frame) ([]ipc.Frame, error) {
+	if f.Type == ipc.TypeHello {
+		welcome, _ := json.Marshal(map[string]any{"version": ipc.ProtocolVersion, "epoch": 1})
+		return []ipc.Frame{{Type: ipc.TypeWelcome, Payload: welcome}}, nil
+	}
 	if f.Type != ipc.TypeRPC {
 		return nil, nil
 	}
@@ -85,6 +94,24 @@ func (s *startServer) Handle(_ string, f ipc.Frame) ([]ipc.Frame, error) {
 		default:
 		}
 		result = map[string]any{"id": id, "status": "starting"}
+	case protocol.MethodSessionsArchive:
+		var params map[string]any
+		_ = json.Unmarshal(req.Params, &params)
+		if s.archived != nil {
+			select {
+			case s.archived <- params:
+			default:
+			}
+		}
+		result = map[string]any{"archived": params["id"]}
+	case protocol.MethodSessionsList:
+		if s.listed != nil {
+			select {
+			case s.listed <- struct{}{}:
+			default:
+			}
+		}
+		result = map[string]any{"sessions": s.sessionsList, "count": len(s.sessionsList)}
 	case protocol.MethodAgentSetConfig:
 		result = map[string]any{}
 	case protocol.MethodAgentList:

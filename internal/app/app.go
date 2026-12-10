@@ -1194,24 +1194,36 @@ func (a *App) project(id string) (projects.Project, bool) {
 // archiveSession hides a conversation from the rail for good: the index keeps
 // the row out of the next scan too.
 func (a *App) archiveSession(project projects.Project, session agentsession.AgentSession) {
-	if a.index == nil {
+	if project.Remote == "" && a.index == nil {
 		return
 	}
-	index := a.index
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		err := index.Archive(ctx, session, time.Now())
-		list, loadErr := index.Load(ctx, project.ID, nil, 400)
+		var err error
+		if project.Remote != "" {
+			// The remote rail reads the daemon's index; archiving in the local
+			// one would hide nothing there and reload the rail from an empty
+			// local scan.
+			var b *remoteBackend
+			b, err = a.ensureRemoteBackend(project.Remote)
+			if err == nil {
+				var out map[string]any
+				err = b.transport.rpc(ctx, protocol.MethodSessionsArchive, map[string]any{
+					"project_id": project.ID, "id": session.ID,
+					"stable_identity": session.StableIdentity(),
+				}, &out)
+			}
+		} else {
+			err = a.index.Archive(ctx, session, time.Now())
+		}
 		a.post(func() {
 			if err != nil {
 				a.err = t("归档失败：", "Could not archive: ") + err.Error()
 				return
 			}
-			if loadErr == nil {
-				a.sessions[project.ID] = list
-			}
 			a.status = t("已归档", "Archived")
+			a.loadSessions(project.ID)
 		})
 	}()
 }

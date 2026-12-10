@@ -171,17 +171,17 @@ func (a *App) startACPSessionOn(tab *Tab, p projects.Project, kind launch.Kind, 
 		}
 		var out map[string]any
 		err := client.callRPC(protocol.MethodAgentStart, map[string]any{
-			"id":         id,
-			"project_id": p.ID,
-			"agent":      string(kind),
-			"cwd":        adapterCwd,
-			"argv":       argv,
-			"title":      title,
-			"prompt":     prompt,
+			"id":          id,
+			"project_id":  p.ID,
+			"agent":       string(kind),
+			"cwd":         adapterCwd,
+			"argv":        argv,
+			"title":       title,
+			"prompt":      prompt,
 			"attachments": agentAttachmentMaps(atts),
-			"resume":     resume,
-			"restore":    restore,
-			"version":    "1",
+			"resume":      resume,
+			"restore":     restore,
+			"version":     "1",
 		}, &out)
 		if err != nil {
 			a.post(func() { a.failAgentTab(tab, err.Error()) })
@@ -366,6 +366,31 @@ func (a *App) closeCoverSession(tab *Tab) {
 	}()
 }
 
+// sweepStaleAgentSessions closes daemon sessions started before this app
+// process. The daemon outlives the app, so a previous run's sessions (and
+// their agent processes) keep holding the provider session; reopening the
+// same conversation would resume it twice and stall the turn. Sessions of
+// this run are newer than processStart and stay untouched.
+func (a *App) sweepStaleAgentSessions(client *agentClient) {
+	if client == nil {
+		return
+	}
+	var out struct {
+		Sessions []struct {
+			ID        string `json:"id"`
+			StartedAt int64  `json:"started_at"`
+		} `json:"sessions"`
+	}
+	if client.callRPC(protocol.MethodAgentList, map[string]any{}, &out) != nil {
+		return
+	}
+	for _, sess := range out.Sessions {
+		if sess.StartedAt > 0 && sess.StartedAt < a.processStart.UnixMilli() {
+			_ = client.callRPC(protocol.MethodAgentClose, map[string]any{"id": sess.ID}, nil)
+		}
+	}
+}
+
 // agentAddFiles adds chosen files to the composer; an image is read into memory
 // so it can ride along as an image block, anything else as a file link.
 func (a *App) agentAddFiles(tab *Tab, paths []string) {
@@ -433,10 +458,10 @@ func (a *App) fetchRemoteImage(tab *Tab, project projects.Project, path, mime st
 				"directory": project.Path, "path": rel, "base64": true,
 			}, &out); err == nil && out.Data != "" {
 				if raw, derr := base64.StdEncoding.DecodeString(out.Data); derr == nil {
-				raw, mime = compressImage(raw, mime)
-				out.Data = base64.StdEncoding.EncodeToString(raw)
-			}
-			att.IsImage, att.MimeType, att.Data = true, mime, out.Data
+					raw, mime = compressImage(raw, mime)
+					out.Data = base64.StdEncoding.EncodeToString(raw)
+				}
+				att.IsImage, att.MimeType, att.Data = true, mime, out.Data
 			}
 		}
 		a.post(func() { a.agentAttach(tab, att) })

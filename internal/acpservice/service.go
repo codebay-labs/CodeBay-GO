@@ -187,6 +187,7 @@ type Session struct {
 	requestID int64
 	answer    chan string
 	closed    bool
+	started   time.Time
 
 	autoApprove    bool
 	replaying      bool
@@ -256,6 +257,7 @@ func (s *Service) Start(_ context.Context, raw json.RawMessage) (any, error) {
 	sess := &Session{
 		id: p.ID, project: p.ProjectID, agent: p.Agent, cwd: p.Cwd, title: p.Title,
 		status: StatusStarting, timeline: acp.NewTimeline(), cancel: cancel,
+		started: time.Now(),
 	}
 	s.sessions[p.ID] = sess
 	s.mu.Unlock()
@@ -1036,8 +1038,9 @@ func (s *Service) List(context.Context, json.RawMessage) (any, error) {
 		entry := map[string]any{
 			"id": sess.id, "project_id": sess.project, "agent": sess.agent, "title": sess.title,
 			"status": sess.status, "error": sess.err, "cwd": sess.cwd, "session_id": sess.provider,
-			"entries": sess.timeline.Entries,
-			"config":  sess.config, "modes": sess.modes, "current_mode": sess.currentMode,
+			"started_at": sess.started.UnixMilli(),
+			"entries":    sess.timeline.Entries,
+			"config":     sess.config, "modes": sess.modes, "current_mode": sess.currentMode,
 			"usage": sess.usage, "commands": sess.commands,
 			"jobs": sess.jobs, "agents": sess.agents,
 			"image_prompt":  sess.caps.PromptCapabilities.Image,

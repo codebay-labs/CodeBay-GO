@@ -97,6 +97,10 @@ type App struct {
 	draft          string
 	draftAgent     string
 	draftWorkspace string
+	// processStart is when this app process began; daemon sessions older than
+	// it belong to a dead run and get swept when a backend connects.
+	processStart time.Time
+
 	// coverStartKey remembers the last cover pre-start attempt, so a refused
 	// start is not retried on every frame of the empty page. coverFails caps
 	// the retries; an explicit agent or workspace choice clears it.
@@ -441,6 +445,7 @@ type App struct {
 // New builds the app state and reads what is on disk.
 func New() *App {
 	a := &App{
+		processStart:  time.Now(),
 		palette:       Light(),
 		appearance:    "system",
 		sessions:      map[string][]agentsession.AgentSession{},
@@ -547,6 +552,7 @@ func (a *App) useDaemon() {
 		})
 		if err == nil {
 			a.agentRPC = client
+			go a.sweepStaleAgentSessions(client)
 			a.post(a.restoreAgentTabs)
 		}
 	}

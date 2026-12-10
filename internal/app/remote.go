@@ -239,6 +239,7 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 		st.askPassword = false
 		b.lastAlive.Store(time.Now().UnixNano())
 		a.remotes[host] = b
+		go a.sweepStaleAgentSessions(b.agent)
 	}
 	close(boot.done)
 	a.remotesMu.Unlock()

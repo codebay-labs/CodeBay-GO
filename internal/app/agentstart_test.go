@@ -45,6 +45,8 @@ type startServer struct {
 	mu      sync.Mutex
 	running map[string]bool
 	closed  chan string
+	// listSessions is the agent.list answer, for the stale-session sweep.
+	listSessions []map[string]any
 }
 
 func (s *startServer) Handle(_ string, f ipc.Frame) ([]ipc.Frame, error) {
@@ -82,6 +84,8 @@ func (s *startServer) Handle(_ string, f ipc.Frame) ([]ipc.Frame, error) {
 		default:
 		}
 		result = map[string]any{"id": id, "status": "starting"}
+	case protocol.MethodAgentList:
+		result = map[string]any{"sessions": s.listSessions}
 	case protocol.MethodAgentClose:
 		var params map[string]any
 		_ = json.Unmarshal(req.Params, &params)
@@ -150,5 +154,49 @@ func TestStartACPSessionSendsTheOfficialCommand(t *testing.T) {
 	tabs := a.runs.List()
 	if len(tabs) != 1 || !tabs[0].IsAgent() {
 		t.Fatalf("tabs %+v", tabs)
+	}
+}
+
+// TestSweepClosesOnlyDeadRunSessions pins the orphan sweep: the daemon outlives
+// app runs, so last run's sessions still hold their provider session and would
+// stall a reopened conversation. Only sessions older than this process close.
+func TestSweepClosesOnlyDeadRunSessions(t *testing.T) {
+	state := homeTestApp(t)
+	dir, err := os.MkdirTemp("/tmp", "codebay-sweep-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	server := &startServer{
+		started: make(chan map[string]any, 1),
+		closed:  make(chan string, 4),
+		listSessions: []map[string]any{
+			{"id": "tab-old", "started_at": state.processStart.Add(-time.Hour).UnixMilli()},
+			{"id": "tab-new", "started_at": state.processStart.Add(time.Hour).UnixMilli()},
+		},
+	}
+	listener, err := ipc.Listen(filepath.Join(dir, "d.sock"), server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	client, err := dialAgentClient(filepath.Join(dir, "d.sock"), func(protocol.Event) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	state.sweepStaleAgentSessions(client)
+	select {
+	case id := <-server.closed:
+		if id != "tab-old" {
+			t.Fatalf("closed %q, want the dead run's tab-old", id)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the sweep must close the dead run's session")
+	}
+	select {
+	case id := <-server.closed:
+		t.Fatalf("the sweep closed this run's session %q", id)
+	case <-time.After(100 * time.Millisecond):
 	}
 }

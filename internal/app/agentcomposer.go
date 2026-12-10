@@ -476,7 +476,7 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 		}
 	}
 	agentRow := func(kind, name string, on bool) {
-		row := ui.Row(c).FillWidth().Padding(8, 10).Radius(10).AlignItems(ui.Stretch).Tooltip(name)
+		row := ui.Row(c).FillWidth().Padding(8, 10, 8, 14).Radius(10).AlignItems(ui.Stretch).Tooltip(name)
 		if on {
 			row.Background(sel)
 		} else if row.Hovered() {
@@ -497,11 +497,6 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 				} else {
 					nm.FontWeight(500).TextColor(p.Muted)
 				}
-				dot := p.Green
-				if !on {
-					dot.A = 89
-				}
-				ui.Box(c).Width(6).Height(6).Radius(3).Background(dot).Shrink(0)
 			})
 		})
 		if row.Clicked() {
@@ -517,7 +512,7 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 				column("Agent", 156, false, false, nil, func() {
 					chosen := a.composerAgents()
 					enabled := a.enabledBuiltinKinds()
-					ui.Scroll(c).Height(bodyH).Children(func() {
+					ui.Scroll(c).Height(bodyH).FillWidth().Children(func() {
 						ui.Column(c).FillWidth().Padding(6).Gap(2).Children(func() {
 							if len(enabled) == 0 && len(a.customAgents()) == 0 {
 								row := ui.Row(c).Height(32).Padding(0, 8).Radius(10).AlignItems(ui.Center)
@@ -552,7 +547,7 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 							Font(homeMonoFont).FontSize(10).TextColor(p.Faint)
 					}
 				}, func() {
-					ui.Scroll(c).Height(bodyH).Children(func() {
+					ui.Scroll(c).Height(bodyH).FillWidth().Children(func() {
 						ui.Column(c).FillWidth().Padding(6).Gap(2).Children(func() {
 							if !loaded {
 								ui.Text(c, t("等待 Agent 上报模型选项…", "Waiting for the agent to report models…")).
@@ -564,7 +559,7 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 								if name == "" {
 									name = acp.HumanValue(v.Value)
 								}
-								optionRow(modelDisplayName(name), v.Value, true, v.Value == modelOpt.CurrentValue, func() {
+								optionRow(modelDisplayName(name), strings.Trim(v.Value, "\""), true, v.Value == modelOpt.CurrentValue, func() {
 									if tab != nil {
 										a.agentSetConfig(tab, modelOpt.ID, v.Value)
 									}
@@ -574,7 +569,7 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 					})
 				})
 				column(t("思考等级", "Thinking"), 152, false, true, nil, func() {
-					ui.Scroll(c).Height(bodyH).Children(func() {
+					ui.Scroll(c).Height(bodyH).FillWidth().Children(func() {
 						ui.Column(c).FillWidth().Padding(6).Gap(2).Children(func() {
 							if !loaded {
 								ui.Text(c, t("等待 Agent 上报思考选项…", "Waiting for the agent to report thinking…")).
@@ -622,7 +617,7 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 				if opt, ok := lookup("thought_level"); ok && len(opt.Options) > 0 {
 					thought = strings.ToLower(opt.CurrentValue)
 				}
-				routing += " → " + modelOpt.CurrentValue + " · thinking=" + thought
+				routing += " → " + strings.Trim(modelOpt.CurrentValue, "\"") + " · thinking=" + thought
 			}
 			ui.Text(c, routing).Font(homeMonoFont).FontSize(11).TextColor(p.Muted).
 				Grow(1).SingleLine().Ellipsis("…").Tooltip(routing)

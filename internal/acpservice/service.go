@@ -116,6 +116,13 @@ type AppendEvent struct {
 	Text  string `json:"text"`
 }
 
+// SnapshotEvent ships a whole folded timeline at once: a load replay arrives
+// as a fine-grained stream, and clients replace their entries wholesale.
+type SnapshotEvent struct {
+	ID      string      `json:"id"`
+	Entries []acp.Entry `json:"entries"`
+}
+
 type StatusEvent struct {
 	ID        string `json:"id"`
 	Status    string `json:"status"`
@@ -376,6 +383,7 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 		sess.mu.Lock()
 		sess.replaying = false
 		sess.mu.Unlock()
+		s.emitSnapshot(sess)
 	}
 	if !loaded {
 		if p.Restore {
@@ -435,6 +443,7 @@ func (s *Service) onUpdate(sess *Session, u acp.Update) {
 		sess.mu.Unlock()
 		return
 	}
+	replaying := sess.replaying
 	metaChanged := false
 	switch u.SessionUpdate {
 	case "session_info_update":
@@ -494,14 +503,19 @@ func (s *Service) onUpdate(sess *Session, u acp.Update) {
 		})
 	}
 	sess.mu.Unlock()
-	for _, e := range events {
-		// A client that has not seen the entry cannot append to it: the chunk
-		// that created it arrives whole, and only later chunks are deltas.
-		if e.append != "" && !e.created {
-			s.emit(protocol.EventAgentAppend, AppendEvent{ID: sess.id, Index: e.index, Text: e.append})
-			continue
+	// A load replay folds silently: the adapter streams history in small slices,
+	// and forwarding each chunk would grow the tab round by round. One snapshot
+	// after the load carries the whole timeline instead.
+	if !replaying {
+		for _, e := range events {
+			// A client that has not seen the entry cannot append to it: the chunk
+			// that created it arrives whole, and only later chunks are deltas.
+			if e.append != "" && !e.created {
+				s.emit(protocol.EventAgentAppend, AppendEvent{ID: sess.id, Index: e.index, Text: e.append})
+				continue
+			}
+			s.emit(protocol.EventAgentEntry, EntryEvent{ID: sess.id, Index: e.index, Entry: e.entry})
 		}
-		s.emit(protocol.EventAgentEntry, EntryEvent{ID: sess.id, Index: e.index, Entry: e.entry})
 	}
 	if titleChanged {
 		s.emitStatus(sess, "")
@@ -509,6 +523,22 @@ func (s *Service) onUpdate(sess *Session, u acp.Update) {
 	if metaChanged {
 		s.emitMeta(sess)
 	}
+}
+
+// emitSnapshot ships the folded timeline in one event after a load replay, so
+// the tab shows the whole history at once instead of growing round by round.
+// An empty timeline ships nothing: a failed load leaves the client's adopted
+// transcript alone.
+func (s *Service) emitSnapshot(sess *Session) {
+	sess.mu.Lock()
+	entries := make([]acp.Entry, len(sess.timeline.Entries))
+	copy(entries, sess.timeline.Entries)
+	id := sess.id
+	sess.mu.Unlock()
+	if len(entries) == 0 {
+		return
+	}
+	s.emit(protocol.EventAgentSnapshot, SnapshotEvent{ID: id, Entries: entries})
 }
 
 // seedTitle names the session after its first user message until the agent

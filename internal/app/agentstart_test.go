@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo/plugins/terminal"
 
+	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/launch"
@@ -198,5 +199,23 @@ func TestSweepClosesOnlyDeadRunSessions(t *testing.T) {
 	case id := <-server.closed:
 		t.Fatalf("the sweep closed this run's session %q", id)
 	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// TestSnapshotReplacesEntries pins the client half of the replay coalescing:
+// one snapshot event swaps the whole timeline instead of per-chunk folding.
+func TestSnapshotReplacesEntries(t *testing.T) {
+	state := homeTestApp(t)
+	tab := state.runs.OpenAgent("p1", "/tmp", "openCode", "OpenCode", "")
+	payload, _ := json.Marshal(acpservice.SnapshotEvent{ID: tab.ID, Entries: []acp.Entry{
+		{Kind: acp.EntryUser, Text: "hello history"},
+		{Kind: acp.EntryAgent, Text: "old reply"},
+	}})
+	state.applyAgentEvent(protocol.Event{Type: protocol.EventAgentSnapshot, Payload: payload})
+	if len(tab.agentEntries) != 2 || tab.agentEntries[1].Text != "old reply" {
+		t.Fatalf("entries %+v", tab.agentEntries)
+	}
+	if tab.cover {
+		t.Fatal("a snapshot must leave the cover behind")
 	}
 }

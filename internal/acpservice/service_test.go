@@ -60,6 +60,18 @@ func fakeAgent() {
 				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID,
 					"error": map[string]any{"code": -32603, "message": "Could not restore model xiaoduo/glm-5.2-kingsoft"}})
 			} else {
+				if os.Getenv("CODEBAY_FAKE_ACP_REPLAY") == "1" {
+					send(map[string]any{"jsonrpc": "2.0", "method": "session/update",
+						"params": map[string]any{"sessionId": p.SessionID, "update": map[string]any{
+							"sessionUpdate": "user_message_chunk",
+							"content":       map[string]any{"type": "text", "text": "hello history"},
+						}}})
+					send(map[string]any{"jsonrpc": "2.0", "method": "session/update",
+						"params": map[string]any{"sessionId": p.SessionID, "update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"content":       map[string]any{"type": "text", "text": "old reply"},
+						}}})
+				}
 				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"sessionId": p.SessionID}})
 			}
 		case "session/prompt":
@@ -197,8 +209,8 @@ func TestReopenFallsBackWhenSessionMissing(t *testing.T) {
 	defer service.CloseAll()
 	params, _ := json.Marshal(map[string]any{
 		"id": "tab-gone", "agent": "deepSeek", "cwd": os.TempDir(),
-		"argv": []string{os.Args[0]},
-		"env":  append(os.Environ(), "CODEBAY_FAKE_ACP=1", "CODEBAY_FAKE_ACP_LOAD_MISSING=1"),
+		"argv":   []string{os.Args[0]},
+		"env":    append(os.Environ(), "CODEBAY_FAKE_ACP=1", "CODEBAY_FAKE_ACP_LOAD_MISSING=1"),
 		"resume": "ses_gone",
 	})
 	if _, err := service.Start(context.Background(), params); err != nil {
@@ -221,8 +233,8 @@ func TestReopenSurvivesLoadRefusal(t *testing.T) {
 	defer service.CloseAll()
 	params, _ := json.Marshal(map[string]any{
 		"id": "tab-refused", "agent": "deepSeek", "cwd": os.TempDir(),
-		"argv": []string{os.Args[0]},
-		"env":  append(os.Environ(), "CODEBAY_FAKE_ACP=1", "CODEBAY_FAKE_ACP_LOAD_REFUSED=1"),
+		"argv":   []string{os.Args[0]},
+		"env":    append(os.Environ(), "CODEBAY_FAKE_ACP=1", "CODEBAY_FAKE_ACP_LOAD_REFUSED=1"),
 		"resume": "ses_refused",
 	})
 	if _, err := service.Start(context.Background(), params); err != nil {
@@ -249,8 +261,8 @@ func TestRestoreRefusalFailsWithoutNewSession(t *testing.T) {
 	defer service.CloseAll()
 	params, _ := json.Marshal(map[string]any{
 		"id": "tab-restore", "agent": "deepSeek", "cwd": os.TempDir(),
-		"argv": []string{os.Args[0]},
-		"env":  append(os.Environ(), "CODEBAY_FAKE_ACP=1", "CODEBAY_FAKE_ACP_LOAD_REFUSED=1"),
+		"argv":   []string{os.Args[0]},
+		"env":    append(os.Environ(), "CODEBAY_FAKE_ACP=1", "CODEBAY_FAKE_ACP_LOAD_REFUSED=1"),
 		"resume": "ses_refused", "restore": true,
 	})
 	if _, err := service.Start(context.Background(), params); err != nil {
@@ -390,4 +402,38 @@ func mustJSON(t *testing.T, v any) json.RawMessage {
 		t.Fatal(err)
 	}
 	return body
+}
+
+// TestReplayShipsOneSnapshot pins the reopen pacing: the adapter streams the
+// transcript in small slices, so the daemon folds the replay silently and ships
+// one whole-timeline snapshot instead of per-chunk entry/append events.
+func TestReplayShipsOneSnapshot(t *testing.T) {
+	events := make(chan emitted, 256)
+	service := newFakeService(events)
+	defer service.CloseAll()
+	params, _ := json.Marshal(map[string]any{
+		"id": "tab-replay", "agent": "deepSeek", "cwd": os.TempDir(),
+		"argv":   []string{os.Args[0]},
+		"env":    append(os.Environ(), "CODEBAY_FAKE_ACP=1", "CODEBAY_FAKE_ACP_REPLAY=1"),
+		"resume": "ses_replay",
+	})
+	if _, err := service.Start(context.Background(), params); err != nil {
+		t.Fatal(err)
+	}
+	snap := waitFor(t, events, protocol.EventAgentSnapshot, func(any) bool { return true }).(SnapshotEvent)
+	if len(snap.Entries) != 2 || snap.Entries[0].Text != "hello history" || snap.Entries[1].Text != "old reply" {
+		t.Fatalf("snapshot %+v", snap.Entries)
+	}
+	// No per-chunk stream may accompany or trail the snapshot.
+	deadline := time.After(400 * time.Millisecond)
+	for {
+		select {
+		case ev := <-events:
+			if ev.kind == protocol.EventAgentEntry || ev.kind == protocol.EventAgentAppend {
+				t.Fatalf("replay leaked a per-chunk event: %s", ev.kind)
+			}
+		case <-deadline:
+			return
+		}
+	}
 }

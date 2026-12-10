@@ -818,6 +818,18 @@ func (a *App) closeAllAgentSessions() {
 func (a *App) applyAgentEvent(ev protocol.Event) {
 	var id string
 	switch ev.Type {
+	case protocol.EventAgentSnapshot:
+		var e acpservice.SnapshotEvent
+		if json.Unmarshal(ev.Payload, &e) != nil {
+			return
+		}
+		id = e.ID
+		tab := a.runs.Get(id)
+		if tab == nil {
+			return
+		}
+		tab.agentEntries = e.Entries
+		tab.cover = false // the conversation began: the tab draws its timeline
 	case protocol.EventAgentEntry:
 		var e acpservice.EntryEvent
 		if json.Unmarshal(ev.Payload, &e) != nil {
@@ -960,7 +972,7 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 	}
 	// Scroll anchoring: follow while the reader is pinned to the bottom; once
 	// they scroll up, stop and count what arrived for the back-to-latest pill.
-	if ev.Type == protocol.EventAgentEntry || ev.Type == protocol.EventAgentAppend {
+	if ev.Type == protocol.EventAgentEntry || ev.Type == protocol.EventAgentAppend || ev.Type == protocol.EventAgentSnapshot {
 		if tab := a.runs.Get(id); tab != nil && tab.agentList != nil {
 			if tab.agentList.AtEnd() {
 				tab.agentUnread = 0

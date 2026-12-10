@@ -11,13 +11,14 @@ const (
 
 	// One ACP agent session. Every one names the tab it belongs to, so a
 	// window showing another tab can ignore it without a subscription each.
-	EventAgentEntry   = "agent.entry"
-	EventAgentAppend  = "agent.append"
-	EventAgentStatus  = "agent.status"
-	EventAgentRequest = "agent.request"
-	EventAgentExit    = "agent.exit"
-	EventAgentMeta    = "agent.meta"
-	EventAgentChanges = "agent.changes"
+	EventAgentEntry    = "agent.entry"
+	EventAgentAppend   = "agent.append"
+	EventAgentSnapshot = "agent.snapshot"
+	EventAgentStatus   = "agent.status"
+	EventAgentRequest  = "agent.request"
+	EventAgentExit     = "agent.exit"
+	EventAgentMeta     = "agent.meta"
+	EventAgentChanges  = "agent.changes"
 )
 
 // SubscribeParams is the body of events.subscribe. An empty Kinds list means

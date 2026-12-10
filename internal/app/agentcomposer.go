@@ -318,7 +318,9 @@ func (a *App) composerIdentityCapsule(c *ui.Context, tk homeTokens, tab *Tab) {
 	if button.Clicked() {
 		a.cascaderOpen = !a.cascaderOpen
 	}
-	ui.Popover(c, button, &a.cascaderOpen, func() {
+	// PopoverBase: the theme look of Popover draws a grey rim the design
+	// does not want; the panel styles itself (surface + radius + soft shadow).
+	ui.PopoverBase(c, button, &a.cascaderOpen, func(ui.Element) {
 		a.composerCascader(c, tab)
 	})
 }
@@ -330,6 +332,29 @@ func modelDisplayName(s string) string {
 		return s[i+1:]
 	}
 	return s
+}
+
+// thoughtDescription fills the thinking column's second line: providers
+// rarely describe effort levels, so fall back to a plain-language gloss.
+func thoughtDescription(v acp.ConfigValue) string {
+	if v.Description != "" {
+		return v.Description
+	}
+	switch strings.ToLower(v.Value) {
+	case "default":
+		return t("跟随模型默认", "Follow the model default")
+	case "low":
+		return t("更快，浅层推理", "Faster, shallow reasoning")
+	case "medium":
+		return t("速度与深度平衡", "Balanced speed and depth")
+	case "high":
+		return t("更深入推理，更慢", "Deeper reasoning, slower")
+	case "xhigh":
+		return t("极深推理", "Extremely deep reasoning")
+	case "max":
+		return t("最深推理，最慢", "Deepest reasoning, slowest")
+	}
+	return ""
 }
 
 func (a *App) composerCascader(c *ui.Context, tab *Tab) {
@@ -356,12 +381,6 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 	lookup := func(cat string) (acp.ConfigOption, bool) {
 		return acp.FindConfig(cfg, cat)
 	}
-	// The reference's header band is a whisper of ink on the white panel, not
-	// a grey slab: 4% ink over the surface.
-	band := p.Surface
-	band.R = uint8((int(band.R)*96 + int(p.Ink.R)*4) / 100)
-	band.G = uint8((int(band.G)*96 + int(p.Ink.G)*4) / 100)
-	band.B = uint8((int(band.B)*96 + int(p.Ink.B)*4) / 100)
 	// Table grid: the vertical rule lives inside each column so it runs the
 	// full panel height, through the header band, like the reference.
 	column := func(caption string, minW float32, leftRule bool, body func()) {
@@ -370,7 +389,7 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 				ui.Box(c).Width(1).Background(p.Hairline)
 			}
 			ui.Column(c).MinWidth(minW).Children(func() {
-				ui.Row(c).FillWidth().Padding(6, 12).Background(band).Children(func() {
+				ui.Row(c).FillWidth().Padding(6, 12).Children(func() {
 					ui.Text(c, caption).FontSize(11).TextColor(p.Faint)
 				})
 				ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
@@ -378,13 +397,8 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 			})
 		})
 	}
-	chevron := func() {
-		if svg := Chrome("chevron-right"); svg != nil {
-			ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
-		}
-	}
 	// optionRow is the reference's two-line row: name over its description,
-	// filled plate when confirmed, chevron or tick at the right.
+	// filled plate plus tick when confirmed, nothing otherwise.
 	optionRow := func(name, desc, tip string, current, tick bool, pick func()) {
 		row := ui.Row(c).Height(40).Padding(0, 10).Gap(8).Radius(10).AlignItems(ui.Center).Tooltip(tip)
 		if current {
@@ -403,15 +417,14 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 				if svg := Chrome("check"); svg != nil {
 					ui.Icon(c, svg).Size(12, 12).TextColor(p.Ink)
 				}
-			} else {
-				chevron()
 			}
 		})
 		if row.Clicked() {
 			pick()
 		}
 	}
-	ui.Column(c).Background(p.Surface).Radius(16).Children(func() {
+	ui.Column(c).Background(p.Surface).Radius(16).
+		Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.18)).Children(func() {
 		ui.Row(c).FillWidth().Padding(8, 14).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, a.draftAgentName()).FontSize(13.5).TextColor(p.Ink)
 			if v := modelDisplayName(value("model")); v != "" {
@@ -466,7 +479,6 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 									dot.A = 90
 								}
 								ui.Box(c).Width(6).Height(6).Radius(3).Background(dot)
-								chevron()
 							})
 							if row.Clicked() {
 								a.toggleAgent(kind)
@@ -493,7 +505,7 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 								if name == "" {
 									name = acp.HumanValue(v.Value)
 								}
-								optionRow(modelDisplayName(name), v.Description, name, v.Value == opt.CurrentValue, false, func() {
+								optionRow(modelDisplayName(name), v.Description, name, v.Value == opt.CurrentValue, true, func() {
 									if tab != nil {
 										a.agentSetConfig(tab, opt.ID, v.Value)
 									}
@@ -512,7 +524,7 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 								if name == "" {
 									name = acp.HumanValue(v.Value)
 								}
-								optionRow(name, v.Description, name, v.Value == opt.CurrentValue, true, func() {
+								optionRow(name, thoughtDescription(v), name, v.Value == opt.CurrentValue, true, func() {
 									if tab != nil {
 										a.agentSetConfig(tab, opt.ID, v.Value)
 										a.cascaderOpen = false

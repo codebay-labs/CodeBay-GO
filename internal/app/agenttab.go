@@ -322,7 +322,17 @@ func (a *App) agentSetConfig(tab *Tab, configID, value string) {
 			"id": tab.ID, "config_id": configID, "value": value,
 		}, &out); err != nil {
 			a.post(func() { a.err = err.Error() })
+			return
 		}
+		// Adapters are not required to re-emit configOptions after a set, so
+		// settle the value here; a later meta event still wins.
+		a.post(func() {
+			for i := range tab.agentConfig {
+				if tab.agentConfig[i].ID == configID {
+					tab.agentConfig[i].CurrentValue = value
+				}
+			}
+		})
 	}()
 }
 

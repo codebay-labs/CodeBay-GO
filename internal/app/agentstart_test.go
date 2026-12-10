@@ -85,6 +85,8 @@ func (s *startServer) Handle(_ string, f ipc.Frame) ([]ipc.Frame, error) {
 		default:
 		}
 		result = map[string]any{"id": id, "status": "starting"}
+	case protocol.MethodAgentSetConfig:
+		result = map[string]any{}
 	case protocol.MethodAgentList:
 		result = map[string]any{"sessions": s.listSessions}
 	case protocol.MethodAgentClose:

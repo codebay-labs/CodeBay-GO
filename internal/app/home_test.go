@@ -1034,23 +1034,23 @@ func TestComposerCascaderOpensAgentFirst(t *testing.T) {
 	}
 	tt.ClickAt(cap.Bounds.X+cap.Bounds.W/2, cap.Bounds.Y+cap.Bounds.H/2)
 	tt.Frame()
-	if _, ok := tt.Find("1. AGENT"); !ok {
+	if _, ok := tt.Find("Routing: openCode"); !ok {
 		t.Fatal("cascader agent column missing")
 	}
-	if _, ok := tt.Find("2. 模型"); ok {
+	if _, ok := tt.Find("模型"); ok {
 		t.Fatal("model column shown before config arrives")
 	}
 	if _, ok := tt.Find("未加载"); ok {
 		t.Fatal("placeholder crumb shown before config arrives")
 	}
-	if _, ok := tt.Find("3. 思考等级"); ok {
+	if _, ok := tt.Find("思考等级"); ok {
 		t.Fatal("thought column shown before any session reports options")
 	}
-	// The panel flips above the capsule now that its height is fixed, so the
-	// old outside point lands inside it; click the empty right column instead.
+	// The panel hangs below the card at the card's width; the far right of
+	// the window stays outside it.
 	tt.ClickAt(1200, 750)
 	tt.Frame()
-	if _, ok := tt.Find("1. AGENT"); ok {
+	if _, ok := tt.Find("Routing: openCode"); ok {
 		t.Fatal("cascader stayed open after an outside click")
 	}
 }
@@ -1100,5 +1100,51 @@ func TestRunningCaretBreathesWithoutMovingTheTimeline(t *testing.T) {
 			t.Fatalf("blink phase %d unmounted the caret; the timeline would hop", phase)
 		}
 		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+// A set_configOption answer carries no configOptions of its own and adapters
+// may never re-emit them, so the capsule must settle on the RPC success alone.
+func TestAgentSetConfigSettlesWithoutMetaEvent(t *testing.T) {
+	state := homeTestApp(t)
+	state.settingsValues = map[string]any{"agents": []any{
+		"openCode", map[string]any{"kind": "openCode", "isEnabled": true, "acpMode": true},
+	}}
+	dir, err := os.MkdirTemp("/tmp", "codebay-setcfg-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	server := &startServer{started: make(chan map[string]any, 1)}
+	listener, err := ipc.Listen(filepath.Join(dir, "daemon.sock"), server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	client, err := dialAgentClient(filepath.Join(dir, "daemon.sock"), func(protocol.Event) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	state.agentRPC = client
+	deadline := time.Now().Add(3 * time.Second)
+	for state.coverTab() == nil && time.Now().Before(deadline) {
+		state.ensureCoverSession()
+		time.Sleep(10 * time.Millisecond)
+	}
+	tab := state.coverTab()
+	if tab == nil {
+		t.Fatal("cover session never came up")
+	}
+	tab.agentConfig = []acp.ConfigOption{{ID: "model", CurrentValue: "old", Options: []acp.ConfigValue{
+		{Value: "old", Name: "Old"}, {Value: "new", Name: "New"},
+	}}}
+	state.agentSetConfig(tab, "model", "new")
+	deadline = time.Now().Add(3 * time.Second)
+	for tab.agentConfig[0].CurrentValue != "new" && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := tab.agentConfig[0].CurrentValue; got != "new" {
+		t.Fatalf("capsule value stayed %q after a successful set", got)
 	}
 }

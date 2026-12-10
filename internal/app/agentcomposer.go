@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -115,7 +116,7 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 						a.homeAttachButton(c, tk)
 					}
 					if home {
-						a.composerIdentityCapsule(c, tk, tab)
+						a.composerIdentityCapsule(c, tk, tab, card)
 						a.agentPermissionButton(c, tab)
 						a.homeRewriteButton(c, tk)
 					} else {
@@ -283,16 +284,22 @@ func (a *App) agentPermissionButton(c *ui.Context, tab *Tab) {
 // the model and thought columns the chosen agent reports. Before the agent
 // session reports its options the capsule shows the agent alone — no fake
 // "default" segments.
-func (a *App) composerIdentityCapsule(c *ui.Context, tk homeTokens, tab *Tab) {
+func (a *App) composerIdentityCapsule(c *ui.Context, tk homeTokens, tab *Tab, card ui.Element) {
 	label := a.draftAgentName()
-	button := ui.ButtonBase(c).Height(homeChipHeight).Padding(0, homeChipPadX).Gap(homeChipGap).
-		Radius(homeChipRadius).Background(tk.Chip).Shrink(0).Label(label)
-	if button.Hovered() {
-		button.Background(tk.Hover)
+	button := ui.ButtonBase(c).Height(32).Padding(0, 10).Gap(6).Radius(10).Shrink(0).
+		Label(label).Border(1, ui.RGBA(24, 24, 27, 0))
+	if a.cascaderOpen {
+		button.Background(tk.Card).Border(1, ui.RGBA(24, 24, 27, 0.14)).
+			Shadow(0, 2, 6, 0, ui.RGBA(15, 23, 42, 0.05))
+	} else {
+		button.Background(tk.Chip)
+		if button.Hovered() {
+			button.Background(tk.Hover)
+		}
 	}
 	button.Children(func() {
-		AgentMark(c, a.draftAgentKind(), homeAgentMarkSize, agentColor(a.palette, agentsession.AgentKind(a.draftAgentKind())))
-		ui.Text(c, label).FontSize(homeChipFont).TextColor(tk.Muted)
+		AgentMark(c, a.draftAgentKind(), 16, agentColor(a.palette, agentsession.AgentKind(a.draftAgentKind())))
+		ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(tk.Text)
 		if tab != nil {
 			for _, cat := range []string{"model", "thought_level"} {
 				if opt, ok := acp.FindConfig(tab.agentConfig, cat); ok && len(opt.Options) > 0 {
@@ -300,31 +307,37 @@ func (a *App) composerIdentityCapsule(c *ui.Context, tk homeTokens, tab *Tab) {
 					if cat == "model" {
 						sep = "/"
 					}
-					ui.Text(c, sep).FontSize(homeChipFont).TextColor(tk.Placeholder).Padding(0, 2)
+					ui.Text(c, sep).FontSize(12).TextColor(tk.Placeholder)
 					full := configValueName(opt, opt.CurrentValue)
-					shown := full
+					shown, weight, color := full, 500, tk.Muted
 					if cat == "model" {
-						shown = modelDisplayName(full)
+						shown, weight, color = modelDisplayName(full), 600, tk.Text
 					}
-					ui.Text(c, shown).FontSize(homeChipFont).TextColor(tk.Text).
+					ui.Text(c, shown).FontSize(12).FontWeight(weight).TextColor(color).
 						MaxWidth(140).SingleLine().Ellipsis("…").Tooltip(full)
 				}
 			}
 		}
-		if svg := Chrome("chevron-down"); svg != nil {
-			ui.Icon(c, svg).Size(homeChipChevron, homeChipChevron).TextColor(tk.Muted)
+		chev := "chevron-down"
+		if a.cascaderOpen {
+			chev = "chevron-up"
+		}
+		if svg := Chrome(chev); svg != nil {
+			ui.Icon(c, svg).Size(14, 14).TextColor(tk.Muted)
 		}
 	})
 	if button.Clicked() {
 		a.cascaderOpen = !a.cascaderOpen
 	}
-	// PopoverBase: the theme look of Popover draws a grey rim the design
-	// does not want; the panel styles itself (surface + radius + soft shadow).
-	ui.PopoverBase(c, button, &a.cascaderOpen, func(panel ui.Element) {
-		// Open upward like the command menu: the capsule sits at the bottom
-		// of the window, so the panel belongs above it.
-		panel.AttachTo(button, ui.AnchorTopStart, ui.AnchorBottomStart).Margin(6, 0, 0, 0)
-		a.composerCascader(c, tab)
+	// The design anchors the panel to the whole card, not the capsule: same
+	// width, 10px below it (dir-down), so long model ids never truncate early.
+	ui.PopoverBase(c, card, &a.cascaderOpen, func(panel ui.Element) {
+		panel.AttachTo(card, ui.AnchorBottomStart, ui.AnchorTopStart).Margin(10, 0, 0, 0)
+		if a.composerCascader(c, tab, card) {
+			if w := card.Bounds().W; w > 0 {
+				panel.Width(w)
+			}
+		}
 	})
 }
 
@@ -337,30 +350,27 @@ func modelDisplayName(s string) string {
 	return s
 }
 
-// thoughtDescription fills the thinking column's second line: providers
-// rarely describe effort levels, so fall back to a plain-language gloss.
+// thoughtDescription is the thinking column's hint line, the design's token
+// budgets; providers that describe a level themselves win over the gloss.
 func thoughtDescription(v acp.ConfigValue) string {
-	if v.Description != "" {
-		return v.Description
-	}
 	switch strings.ToLower(v.Value) {
 	case "default":
-		return t("跟随模型默认", "Follow the model default")
+		return t("自动平衡", "Auto balance")
 	case "low":
-		return t("更快，浅层推理", "Faster, shallow reasoning")
+		return "~2k tokens"
 	case "medium":
-		return t("速度与深度平衡", "Balanced speed and depth")
+		return "~8k tokens"
 	case "high":
-		return t("更深入推理，更慢", "Deeper reasoning, slower")
+		return "~24k tokens"
 	case "xhigh":
-		return t("极深推理", "Extremely deep reasoning")
+		return "~48k tokens"
 	case "max":
-		return t("最深推理，最慢", "Deepest reasoning, slowest")
+		return t("无上限深度推理", "Unlimited deep reasoning")
 	}
-	return ""
+	return v.Description
 }
 
-func (a *App) composerCascader(c *ui.Context, tab *Tab) {
+func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 	p := a.popoverPalette()
 	cfg := []acp.ConfigOption(nil)
 	if tab != nil {
@@ -375,35 +385,60 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 		}
 		a.cascaderCfg[key] = cfg
 	}
-	value := func(cat string) string {
-		if opt, ok := acp.FindConfig(cfg, cat); ok && len(opt.Options) > 0 {
-			return configValueName(opt, opt.CurrentValue)
-		}
-		return ""
-	}
 	lookup := func(cat string) (acp.ConfigOption, bool) {
 		return acp.FindConfig(cfg, cat)
 	}
-	// Table grid: the vertical rule lives inside each column so it runs the
-	// full panel height, through the header band, like the reference.
-	column := func(caption string, minW float32, leftRule bool, body func()) {
+	modelOpt, loaded := lookup("model")
+	loaded = loaded && len(modelOpt.Options) > 0
+	// Short windows: shrink the column bodies so the footer stays on screen
+	// instead of hanging below the window edge (the design's 256px cap).
+	bodyH := float32(256)
+	if a.win != nil {
+		if cb := card.Bounds(); cb.H > 0 {
+			if avail := float32(a.win.Bounds().Height) - cb.Y - cb.H - 82; avail < bodyH {
+				bodyH = max(avail, 120)
+			}
+		}
+	}
+	// column is one grid track: head band over a scrolling body, hairline on
+	// its left edge running the full panel height like the reference table.
+	column := func(caption string, width float32, grow, leftRule bool, headRight func(), body func()) {
 		ui.Row(c).AlignItems(ui.Stretch).Children(func() {
 			if leftRule {
 				ui.Box(c).Width(1).Background(p.Hairline)
 			}
-			ui.Column(c).MinWidth(minW).Children(func() {
-				ui.Row(c).FillWidth().Padding(6, 12).Children(func() {
-					ui.Text(c, caption).FontSize(11).TextColor(p.Faint)
+			col := ui.Column(c)
+			if grow {
+				col.Grow(1)
+			} else {
+				col.Width(width)
+			}
+			col.Children(func() {
+				ui.Row(c).FillWidth().Padding(8, 14).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, caption).FontSize(11).FontWeight(500).TextColor(p.Faint)
+					if headRight != nil {
+						ui.Spacer(c)
+						headRight()
+					}
 				})
 				ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
 				body()
 			})
 		})
 	}
-	// optionRow is the reference's two-line row: name over its description,
-	// filled plate plus tick when confirmed, nothing otherwise.
-	optionRow := func(name, desc, tip string, current, tick bool, pick func()) {
-		row := ui.Row(c).Height(40).Padding(0, 10).Gap(8).Radius(10).AlignItems(ui.Center).Tooltip(tip)
+	// check reserves its 15px slot on every row so titles never shift when the
+	// selection moves; only the confirmed row draws the tick.
+	check := func(on bool) {
+		ui.Box(c).Width(15).Height(15).Shrink(0).Children(func() {
+			if on {
+				if svg := Chrome("check"); svg != nil {
+					ui.Icon(c, svg).Size(14, 14).TextColor(p.Ink)
+				}
+			}
+		})
+	}
+	optionRow := func(name, sub string, monoSub, current bool, pick func()) {
+		row := ui.Row(c).FillWidth().Padding(8, 10).Gap(8).Radius(10).AlignItems(ui.Center).Tooltip(name)
 		if current {
 			row.Background(p.Chip)
 		} else if row.Hovered() {
@@ -411,47 +446,68 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 		}
 		row.Children(func() {
 			ui.Column(c).Grow(1).Gap(2).Children(func() {
-				ui.Text(c, name).FontSize(12.5).TextColor(p.Ink).MaxWidth(190).SingleLine().Ellipsis("…")
-				if desc != "" {
-					ui.Text(c, desc).FontSize(10.5).TextColor(p.Faint).MaxWidth(190).SingleLine().Ellipsis("…")
+				title := ui.Text(c, name).FontSize(13).SingleLine().Ellipsis("…")
+				if current {
+					title.FontWeight(600).TextColor(p.Ink)
+				} else {
+					title.FontWeight(500).TextColor(p.Muted)
+				}
+				if sub != "" {
+					st := ui.Text(c, sub).FontSize(10.5).TextColor(p.Faint).SingleLine().Ellipsis("…")
+					if monoSub {
+						st.Font(homeMonoFont)
+					}
 				}
 			})
-			if tick && current {
-				if svg := Chrome("check"); svg != nil {
-					ui.Icon(c, svg).Size(12, 12).TextColor(p.Ink)
-				}
-			}
+			check(current)
 		})
 		if row.Clicked() {
 			pick()
 		}
 	}
-	ui.Column(c).Background(p.Surface).Radius(16).
-		Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.18)).Children(func() {
-		ui.Row(c).FillWidth().Padding(8, 14).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, a.draftAgentName()).FontSize(13.5).TextColor(p.Ink)
-			if v := modelDisplayName(value("model")); v != "" {
-				ui.Text(c, "›").FontSize(13).TextColor(p.Faint)
-				ui.Text(c, v).FontSize(13).TextColor(p.Ink).MaxWidth(240).SingleLine().Ellipsis("…")
+	agentRow := func(kind, name string, on bool) {
+		row := ui.Row(c).FillWidth().Padding(8, 10).Radius(10).AlignItems(ui.Stretch).Tooltip(name)
+		if on {
+			row.Background(p.Chip)
+		} else if row.Hovered() {
+			row.Background(p.Hover)
+		}
+		row.Children(func() {
+			// The design's selected bar hugs the row's left edge: stretch it
+			// minus 8px top/bottom and pull it out through the padding.
+			bar := ui.Box(c).Width(2.5).Radius(2).Margin(8, 0, 8, -10).Shrink(0)
+			if on {
+				bar.Background(p.Ink)
 			}
-			if v := value("thought_level"); v != "" {
-				ui.Text(c, "›").FontSize(13).TextColor(p.Faint)
-				ui.Text(c, v).FontSize(13).TextColor(p.Muted)
-			}
-			ui.Spacer(c)
-			hint := t("点选逐级确认", "pick to confirm")
-			if value("model") == "" {
-				hint = t("先选 Agent，配置随后加载", "pick an agent; config loads next")
-			}
-			ui.Text(c, hint).FontSize(10).TextColor(p.Faint)
+			ui.Row(c).Grow(1).Gap(9).AlignItems(ui.Center).Children(func() {
+				AgentMark(c, kind, 16, agentColor(p, agentsession.AgentKind(kind)))
+				nm := ui.Text(c, name).FontSize(13).Grow(1).SingleLine().Ellipsis("…")
+				if on {
+					nm.FontWeight(600).TextColor(p.Ink)
+				} else {
+					nm.FontWeight(500).TextColor(p.Muted)
+				}
+				dot := p.Green
+				if !on {
+					dot.A = 89
+				}
+				ui.Box(c).Width(6).Height(6).Radius(3).Background(dot).Shrink(0)
+			})
 		})
-		ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
+		if row.Clicked() {
+			a.toggleAgent(kind)
+			a.syncCoverSession()
+		}
+	}
+	ui.Column(c).Background(p.Surface).Radius(16).Clip().
+		Border(1, ui.RGBA(15, 23, 42, 0.08)).
+		Shadow(0, 20, 48, 0, ui.RGBA(15, 23, 42, 0.14)).Children(func() {
 		ui.Row(c).AlignItems(ui.Stretch).Children(func() {
-			column("1. AGENT", 200, false, func() {
+			column("Agent", 156, false, false, nil, func() {
 				chosen := a.composerAgents()
 				enabled := a.enabledBuiltinKinds()
-				ui.Scroll(c).Height(300).Children(func() {
-					ui.Column(c).Padding(6).Gap(2).Children(func() {
+				ui.Scroll(c).Height(bodyH).Children(func() {
+					ui.Column(c).FillWidth().Padding(6).Gap(2).Children(func() {
 						if len(enabled) == 0 && len(a.customAgents()) == 0 {
 							row := ui.Row(c).Height(32).Padding(0, 8).Radius(10).AlignItems(ui.Center)
 							if row.Hovered() {
@@ -466,80 +522,98 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 							}
 							return
 						}
-						agentRow := func(kind, name string) {
-							on := slices.Contains(chosen, kind)
-							row := ui.Row(c).Height(32).Padding(0, 10).Gap(8).Radius(10).AlignItems(ui.Center).Tooltip(name)
-							if on {
-								row.Background(p.Chip).Border(1, p.Ring)
-							} else if row.Hovered() {
-								row.Background(p.Hover)
-							}
-							row.Children(func() {
-								AgentMark(c, kind, 16, agentColor(p, agentsession.AgentKind(kind)))
-								ui.Text(c, name).FontSize(12.5).TextColor(p.Ink).Grow(1).MaxWidth(110).SingleLine().Ellipsis("…")
-								dot := p.Green
-								if !on {
-									dot.A = 90
-								}
-								ui.Box(c).Width(6).Height(6).Radius(3).Background(dot)
-							})
-							if row.Clicked() {
-								a.toggleAgent(kind)
-								a.syncCoverSession()
-							}
-						}
 						for _, name := range enabled {
 							if agent, err := launch.Builtin(launch.Kind(name)); err == nil {
-								agentRow(name, agent.Name)
+								agentRow(name, agent.Name, slices.Contains(chosen, name))
 							}
 						}
 						for _, definition := range a.customAgents() {
-							agentRow(customAgentKind(definition.ID), definition.Name)
+							agentRow(customAgentKind(definition.ID), definition.Name, slices.Contains(chosen, customAgentKind(definition.ID)))
 						}
 					})
 				})
 			})
-			if opt, ok := lookup("model"); ok && len(opt.Options) > 0 {
-				column(t("2. 模型 (MODEL)", "2. MODEL"), 260, true, func() {
-					ui.Scroll(c).Height(300).Children(func() {
-						ui.Column(c).Padding(6).Gap(2).Children(func() {
-							for _, v := range opt.Options {
+			if loaded {
+				column(t("模型", "Model"), 0, true, true, func() {
+					ui.Text(c, strconv.Itoa(len(modelOpt.Options))+t(" 个可用", " available")).
+						Font(homeMonoFont).FontSize(10).TextColor(p.Faint)
+				}, func() {
+					ui.Scroll(c).Height(bodyH).Children(func() {
+						ui.Column(c).FillWidth().Padding(6).Gap(2).Children(func() {
+							for _, v := range modelOpt.Options {
 								name := v.Name
 								if name == "" {
 									name = acp.HumanValue(v.Value)
 								}
-								optionRow(modelDisplayName(name), v.Description, name, v.Value == opt.CurrentValue, true, func() {
+								optionRow(modelDisplayName(name), v.Value, true, v.Value == modelOpt.CurrentValue, func() {
 									if tab != nil {
-										a.agentSetConfig(tab, opt.ID, v.Value)
+										a.agentSetConfig(tab, modelOpt.ID, v.Value)
 									}
 								})
 							}
 						})
 					})
 				})
-			}
-			if opt, ok := lookup("thought_level"); ok && len(opt.Options) > 0 {
-				column(t("3. 思考等级", "3. THINKING"), 220, true, func() {
-					ui.Scroll(c).Height(300).Children(func() {
-						ui.Column(c).Padding(6).Gap(2).Children(func() {
-							for _, v := range opt.Options {
-								name := v.Name
-								if name == "" {
-									name = acp.HumanValue(v.Value)
-								}
-								optionRow(name, thoughtDescription(v), name, v.Value == opt.CurrentValue, true, func() {
-									if tab != nil {
-										a.agentSetConfig(tab, opt.ID, v.Value)
-										a.cascaderOpen = false
+				column(t("思考等级", "Thinking"), 152, false, true, nil, func() {
+					ui.Scroll(c).Height(bodyH).Children(func() {
+						ui.Column(c).FillWidth().Padding(6).Gap(2).Children(func() {
+							if opt, ok := lookup("thought_level"); ok && len(opt.Options) > 0 {
+								for _, v := range opt.Options {
+									name := v.Name
+									if name == "" {
+										name = acp.HumanValue(v.Value)
 									}
-								})
+									optionRow(name, thoughtDescription(v), false, v.Value == opt.CurrentValue, func() {
+										if tab != nil {
+											a.agentSetConfig(tab, opt.ID, v.Value)
+											a.cascaderOpen = false
+										}
+									})
+								}
+								return
 							}
+							// Light models report no effort levels: the design shows a
+							// confirmed Standard row plus a one-line explanation.
+							optionRow("Standard", t("默认快速响应", "Default quick response"), false, true, func() {
+								a.cascaderOpen = false
+							})
+							ui.Text(c, t("当前轻量模型无需配置思考预算，点击即可确认。", "This light model needs no thinking budget; click to confirm.")).
+								FontSize(11).TextColor(p.Faint).Padding(8, 10).MaxLines(2)
 						})
 					})
 				})
 			}
 		})
+		ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
+		// Footer micro-status: the routing the capsule settles, copyable, plus
+		// the keyboard legend. Tab/Enter is what mygo buttons actually do.
+		ui.Row(c).FillWidth().Padding(8, 14).Gap(12).AlignItems(ui.Center).Background(p.Canvas).Children(func() {
+			routing := "Routing: " + a.draftAgentKind()
+			if loaded {
+				thought := "standard"
+				if opt, ok := lookup("thought_level"); ok && len(opt.Options) > 0 {
+					thought = strings.ToLower(opt.CurrentValue)
+				}
+				routing += " → " + modelOpt.CurrentValue + " · thinking=" + thought
+			}
+			ui.Text(c, routing).Font(homeMonoFont).FontSize(11).TextColor(p.Muted).
+				Grow(1).SingleLine().Ellipsis("…").Tooltip(routing)
+			copyBtn := ui.ButtonBase(c).Height(20).Padding(2, 7).Radius(6).Shrink(0).
+				Background(p.Surface).Border(1, p.Hairline).Label(t("复制 ID", "Copy ID"))
+			copyBtn.FontSize(10.5).TextColor(p.Muted).Children(func() {
+				ui.Text(c, t("复制 ID", "Copy ID")).FontSize(10.5).TextColor(p.Muted)
+			})
+			if copyBtn.Hovered() {
+				copyBtn.Background(p.Hover)
+			}
+			if copyBtn.Clicked() {
+				c.WriteClipboard(routing)
+			}
+			ui.Text(c, t("Tab 导航 · Enter 确认", "Tab moves · Enter picks")).
+				Font(homeMonoFont).FontSize(10).TextColor(p.Faint).Shrink(0)
+		})
 	})
+	return loaded
 }
 
 // the picture itself is the chip, no name bar. Hovering floats a remove badge

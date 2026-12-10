@@ -90,37 +90,45 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 			a.agentMentionMenu(c, tab, input)
 			tab.agentMenuReveal = false
 		}
+		// Status notes ("remote component updated", startup hints) get their own
+		// line above the foot: inside the foot row they stole width and wrapped
+		// the send button onto a second line.
+		note := a.status
+		if a.rewriteNote != "" {
+			note = a.rewriteNote
+		}
+		if home && note != "" {
+			ui.Row(c).FillWidth().Children(func() {
+				ui.Text(c, note).FontSize(homeNoteFont).TextColor(tk.Muted).Grow(1).MaxLines(1).Ellipsis("…").Tooltip(note)
+			})
+		}
 		// The pickers live at the foot of the input, where the eye lands before
 		// sending: the agent and the rewrite on the empty page, the session's
 		// model, effort and permission in both.
 		// Wrap: on a narrow column the pickers flow to a second line instead of
 		// crushing the send button to zero width.
-		ui.Row(c).FillWidth().Wrap().Gap(homeChipGap).AlignItems(ui.Center).Children(func() {
-			if tab != nil {
-				a.agentAttachButton(c, tab)
-			} else {
-				a.homeAttachButton(c, tk)
-			}
-			if home {
-				a.composerAgentButton(c)
-			}
-			// Always drawn: the pickers fall back to defaults until the agent's
-			// own options arrive, so the foot never shows a hole.
-			a.agentConfigButton(c, tab, "model", "cpu")
-			a.agentConfigButton(c, tab, "thought_level", "sparkles")
-			a.agentPermissionButton(c, tab)
-			if home {
-				a.homeRewriteButton(c, tk)
-			}
-			note := a.status
-			if a.rewriteNote != "" {
-				note = a.rewriteNote
-			}
-			if home && note != "" {
-				ui.Text(c, note).FontSize(homeNoteFont).TextColor(tk.Muted).Grow(1).MaxLines(1).Ellipsis("…")
-			} else {
-				ui.Spacer(c)
-			}
+		ui.Row(c).FillWidth().Gap(homeChipGap).AlignItems(ui.Center).Children(func() {
+			// Chips wrap inside their own box: a narrow column flows them to a
+			// second line there instead of pushing the send button off the right
+			// edge or onto a left-packed second row.
+			ui.Row(c).Grow(1).Wrap().Gap(homeChipGap).AlignItems(ui.Center).Children(func() {
+				if tab != nil {
+					a.agentAttachButton(c, tab)
+				} else {
+					a.homeAttachButton(c, tk)
+				}
+				if home {
+					a.composerAgentButton(c)
+				}
+				// Always drawn: the pickers fall back to defaults until the agent's
+				// own options arrive, so the foot never shows a hole.
+				a.agentConfigButton(c, tab, "model", "cpu")
+				a.agentConfigButton(c, tab, "thought_level", "sparkles")
+				a.agentPermissionButton(c, tab)
+				if home {
+					a.homeRewriteButton(c, tk)
+				}
+			})
 			if home {
 				a.newWorktreeChip(c)
 			}

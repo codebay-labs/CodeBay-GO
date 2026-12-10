@@ -976,6 +976,42 @@ func TestComposerPickersFallBackToDefaults(t *testing.T) {
 	}
 }
 
+// TestHomeStatusNoteOwnLine pins the foot fix: a status note ("remote component
+// updated") sits on its own line above the foot instead of stealing foot width
+// and wrapping the send button onto a second row.
+func TestHomeStatusNoteOwnLine(t *testing.T) {
+	state := homeTestApp(t)
+	state.status = "远程组件已更新，空闲时重启 daemon"
+	tt := ui.NewTester(state.View, 1280, 820)
+	tt.Frame()
+	note, ok := tt.Find("远程组件已更新，空闲时重启 daemon")
+	if !ok {
+		t.Fatalf("status note missing; texts = %v", tt.Texts())
+	}
+	send, ok := tt.Find("发送")
+	if !ok {
+		t.Fatal("send button missing")
+	}
+	// The header carries the same label; the foot chip is the lowest one.
+	var work ui.Rect
+	found := false
+	for _, el := range tt.AccessAll() {
+		if el.Name == "新建工作树" && el.Bounds.H > 0 && (!found || el.Bounds.Y > work.Y) {
+			work, found = el.Bounds, true
+		}
+	}
+	if !found {
+		t.Fatal("worktree chip missing")
+	}
+	// AlignItems(Center) gives same-row children different Y but equal centers.
+	if send.Y+send.H/2 != work.Y+work.H/2 {
+		t.Fatalf("send center=%.0f worktree center=%.0f: the foot wrapped", send.Y+send.H/2, work.Y+work.H/2)
+	}
+	if note.Y+note.H > send.Y {
+		t.Fatalf("note bottom=%.0f overlaps the foot Y=%.0f", note.Y+note.H, send.Y)
+	}
+}
+
 // TestAgentLiveRowShowsProgress pins the DSH-style working line: while a turn
 // runs the timeline tail names the phase and counts seconds; idle hides it.
 func TestAgentLiveRowShowsProgress(t *testing.T) {

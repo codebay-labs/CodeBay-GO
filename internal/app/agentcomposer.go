@@ -301,8 +301,13 @@ func (a *App) composerIdentityCapsule(c *ui.Context, tk homeTokens, tab *Tab) {
 						sep = "/"
 					}
 					ui.Text(c, sep).FontSize(homeChipFont).TextColor(tk.Placeholder).Padding(0, 2)
-					ui.Text(c, configValueName(opt, opt.CurrentValue)).FontSize(homeChipFont).TextColor(tk.Text).
-						MaxWidth(140).SingleLine().Ellipsis("…")
+					full := configValueName(opt, opt.CurrentValue)
+					shown := full
+					if cat == "model" {
+						shown = modelDisplayName(full)
+					}
+					ui.Text(c, shown).FontSize(homeChipFont).TextColor(tk.Text).
+						MaxWidth(140).SingleLine().Ellipsis("…").Tooltip(full)
 				}
 			}
 		}
@@ -318,21 +323,38 @@ func (a *App) composerIdentityCapsule(c *ui.Context, tk homeTokens, tab *Tab) {
 	})
 }
 
+// modelDisplayName drops the provider prefix ("xiaoduo/...") agents put in model
+// ids; the capsule and the columns show the model alone, tooltip carries all.
+func modelDisplayName(s string) string {
+	if i := strings.LastIndex(s, "/"); i >= 0 && i+1 < len(s) {
+		return s[i+1:]
+	}
+	return s
+}
+
 func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 	p := a.popoverPalette()
+	cfg := []acp.ConfigOption(nil)
+	if tab != nil {
+		cfg = tab.agentConfig
+	}
+	key := strings.Join(a.composerAgents(), ",")
+	if len(cfg) == 0 {
+		cfg = a.cascaderCfg[key]
+	} else {
+		if a.cascaderCfg == nil {
+			a.cascaderCfg = map[string][]acp.ConfigOption{}
+		}
+		a.cascaderCfg[key] = cfg
+	}
 	value := func(cat string) string {
-		if tab != nil {
-			if opt, ok := acp.FindConfig(tab.agentConfig, cat); ok && len(opt.Options) > 0 {
-				return configValueName(opt, opt.CurrentValue)
-			}
+		if opt, ok := acp.FindConfig(cfg, cat); ok && len(opt.Options) > 0 {
+			return configValueName(opt, opt.CurrentValue)
 		}
 		return ""
 	}
 	lookup := func(cat string) (acp.ConfigOption, bool) {
-		if tab == nil {
-			return acp.ConfigOption{}, false
-		}
-		return acp.FindConfig(tab.agentConfig, cat)
+		return acp.FindConfig(cfg, cat)
 	}
 	// The reference's header band is a whisper of ink on the white panel, not
 	// a grey slab: 4% ink over the surface.
@@ -348,7 +370,7 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 				ui.Box(c).Width(1).Background(p.Hairline)
 			}
 			ui.Column(c).MinWidth(minW).Children(func() {
-				ui.Row(c).FillWidth().Padding(8, 14).Background(band).Children(func() {
+				ui.Row(c).FillWidth().Padding(6, 12).Background(band).Children(func() {
 					ui.Text(c, caption).FontSize(11).TextColor(p.Faint)
 				})
 				ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
@@ -363,18 +385,18 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 	}
 	// optionRow is the reference's two-line row: name over its description,
 	// filled plate when confirmed, chevron or tick at the right.
-	optionRow := func(name, desc string, current, tick bool, pick func()) {
-		row := ui.Row(c).Height(56).Padding(0, 12).Gap(8).Radius(12).AlignItems(ui.Center)
+	optionRow := func(name, desc, tip string, current, tick bool, pick func()) {
+		row := ui.Row(c).Height(40).Padding(0, 10).Gap(8).Radius(10).AlignItems(ui.Center).Tooltip(tip)
 		if current {
 			row.Background(p.Chip)
 		} else if row.Hovered() {
 			row.Background(p.Hover)
 		}
 		row.Children(func() {
-			ui.Column(c).Grow(1).Gap(3).Children(func() {
-				ui.Text(c, name).FontSize(13.5).TextColor(p.Ink).SingleLine()
+			ui.Column(c).Grow(1).Gap(2).Children(func() {
+				ui.Text(c, name).FontSize(12.5).TextColor(p.Ink).MaxWidth(190).SingleLine().Ellipsis("…")
 				if desc != "" {
-					ui.Text(c, desc).FontSize(11.5).TextColor(p.Faint).SingleLine()
+					ui.Text(c, desc).FontSize(10.5).TextColor(p.Faint).MaxWidth(190).SingleLine().Ellipsis("…")
 				}
 			})
 			if tick && current {
@@ -390,11 +412,11 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 		}
 	}
 	ui.Column(c).Background(p.Surface).Radius(16).Children(func() {
-		ui.Row(c).FillWidth().Padding(12, 16).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).FillWidth().Padding(8, 14).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, a.draftAgentName()).FontSize(13.5).TextColor(p.Ink)
-			if v := value("model"); v != "" {
+			if v := modelDisplayName(value("model")); v != "" {
 				ui.Text(c, "›").FontSize(13).TextColor(p.Faint)
-				ui.Text(c, v).FontSize(13).TextColor(p.Ink)
+				ui.Text(c, v).FontSize(13).TextColor(p.Ink).MaxWidth(240).SingleLine().Ellipsis("…")
 			}
 			if v := value("thought_level"); v != "" {
 				ui.Text(c, "›").FontSize(13).TextColor(p.Faint)
@@ -412,65 +434,69 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 			column("1. AGENT", 200, false, func() {
 				chosen := a.composerAgents()
 				enabled := a.enabledBuiltinKinds()
-				ui.Column(c).Padding(6).Gap(2).Children(func() {
-					if len(enabled) == 0 && len(a.customAgents()) == 0 {
-						row := ui.Row(c).Height(32).Padding(0, 8).Radius(10).AlignItems(ui.Center)
-						if row.Hovered() {
-							row.Background(p.Hover)
-						}
-						row.Children(func() {
-							ui.Text(c, t("没有启用的 Agent，去设置…", "No agents enabled — open Settings…")).FontSize(12).TextColor(p.Muted)
-						})
-						if row.Clicked() {
-							a.cascaderOpen = false
-							a.openAgentSettings()
-						}
-						return
-					}
-					agentRow := func(kind, name string) {
-						on := slices.Contains(chosen, kind)
-						row := ui.Row(c).Height(44).Padding(0, 10).Gap(8).Radius(12).AlignItems(ui.Center)
-						if on {
-							row.Background(p.Chip).Border(1, p.Ring)
-						} else if row.Hovered() {
-							row.Background(p.Hover)
-						}
-						row.Children(func() {
-							AgentMark(c, kind, 18, agentColor(p, agentsession.AgentKind(kind)))
-							ui.Text(c, name).FontSize(13).TextColor(p.Ink).Grow(1).SingleLine()
-							dot := p.Green
-							if !on {
-								dot.A = 90
+				ui.Scroll(c).Height(300).Children(func() {
+					ui.Column(c).Padding(6).Gap(2).Children(func() {
+						if len(enabled) == 0 && len(a.customAgents()) == 0 {
+							row := ui.Row(c).Height(32).Padding(0, 8).Radius(10).AlignItems(ui.Center)
+							if row.Hovered() {
+								row.Background(p.Hover)
 							}
-							ui.Box(c).Width(6).Height(6).Radius(3).Background(dot)
-							chevron()
-						})
-						if row.Clicked() {
-							a.toggleAgent(kind)
-							a.syncCoverSession()
+							row.Children(func() {
+								ui.Text(c, t("没有启用的 Agent，去设置…", "No agents enabled — open Settings…")).FontSize(12).TextColor(p.Muted)
+							})
+							if row.Clicked() {
+								a.cascaderOpen = false
+								a.openAgentSettings()
+							}
+							return
 						}
-					}
-					for _, name := range enabled {
-						if agent, err := launch.Builtin(launch.Kind(name)); err == nil {
-							agentRow(name, agent.Name)
+						agentRow := func(kind, name string) {
+							on := slices.Contains(chosen, kind)
+							row := ui.Row(c).Height(32).Padding(0, 10).Gap(8).Radius(10).AlignItems(ui.Center).Tooltip(name)
+							if on {
+								row.Background(p.Chip).Border(1, p.Ring)
+							} else if row.Hovered() {
+								row.Background(p.Hover)
+							}
+							row.Children(func() {
+								AgentMark(c, kind, 16, agentColor(p, agentsession.AgentKind(kind)))
+								ui.Text(c, name).FontSize(12.5).TextColor(p.Ink).Grow(1).MaxWidth(110).SingleLine().Ellipsis("…")
+								dot := p.Green
+								if !on {
+									dot.A = 90
+								}
+								ui.Box(c).Width(6).Height(6).Radius(3).Background(dot)
+								chevron()
+							})
+							if row.Clicked() {
+								a.toggleAgent(kind)
+								a.syncCoverSession()
+							}
 						}
-					}
-					for _, definition := range a.customAgents() {
-						agentRow(customAgentKind(definition.ID), definition.Name)
-					}
+						for _, name := range enabled {
+							if agent, err := launch.Builtin(launch.Kind(name)); err == nil {
+								agentRow(name, agent.Name)
+							}
+						}
+						for _, definition := range a.customAgents() {
+							agentRow(customAgentKind(definition.ID), definition.Name)
+						}
+					})
 				})
 			})
 			if opt, ok := lookup("model"); ok && len(opt.Options) > 0 {
 				column(t("2. 模型 (MODEL)", "2. MODEL"), 260, true, func() {
-					ui.Scroll(c).MaxHeight(280).Children(func() {
+					ui.Scroll(c).Height(300).Children(func() {
 						ui.Column(c).Padding(6).Gap(2).Children(func() {
 							for _, v := range opt.Options {
 								name := v.Name
 								if name == "" {
 									name = acp.HumanValue(v.Value)
 								}
-								optionRow(name, v.Description, v.Value == opt.CurrentValue, false, func() {
-									a.agentSetConfig(tab, opt.ID, v.Value)
+								optionRow(modelDisplayName(name), v.Description, name, v.Value == opt.CurrentValue, false, func() {
+									if tab != nil {
+										a.agentSetConfig(tab, opt.ID, v.Value)
+									}
 								})
 							}
 						})
@@ -479,16 +505,18 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab) {
 			}
 			if opt, ok := lookup("thought_level"); ok && len(opt.Options) > 0 {
 				column(t("3. 思考等级", "3. THINKING"), 220, true, func() {
-					ui.Scroll(c).MaxHeight(280).Children(func() {
+					ui.Scroll(c).Height(300).Children(func() {
 						ui.Column(c).Padding(6).Gap(2).Children(func() {
 							for _, v := range opt.Options {
 								name := v.Name
 								if name == "" {
 									name = acp.HumanValue(v.Value)
 								}
-								optionRow(name, v.Description, v.Value == opt.CurrentValue, true, func() {
-									a.agentSetConfig(tab, opt.ID, v.Value)
-									a.cascaderOpen = false
+								optionRow(name, v.Description, name, v.Value == opt.CurrentValue, true, func() {
+									if tab != nil {
+										a.agentSetConfig(tab, opt.ID, v.Value)
+										a.cascaderOpen = false
+									}
 								})
 							}
 						})

@@ -19,6 +19,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/gitdiff"
@@ -273,6 +274,9 @@ type App struct {
 	agentPickerOpen bool
 	// cascaderOpen expands the identity capsule's agent→model→thought popover.
 	cascaderOpen bool
+	// cascaderCfg remembers the last options each agent selection reported, so
+	// switching agents does not collapse the panel while the new cover starts.
+	cascaderCfg map[string][]acp.ConfigOption
 
 	// customEdit is the custom agent whose editor page is open; newCustom marks
 	// a definition that is not saved yet.

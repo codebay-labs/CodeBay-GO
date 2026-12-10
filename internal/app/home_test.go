@@ -1046,7 +1046,9 @@ func TestComposerCascaderOpensAgentFirst(t *testing.T) {
 	if _, ok := tt.Find("3. 思考等级"); ok {
 		t.Fatal("thought column shown before any session reports options")
 	}
-	tt.ClickAt(640, 90)
+	// The panel flips above the capsule now that its height is fixed, so the
+	// old outside point lands inside it; click the empty right column instead.
+	tt.ClickAt(1200, 750)
 	tt.Frame()
 	if _, ok := tt.Find("1. AGENT"); ok {
 		t.Fatal("cascader stayed open after an outside click")

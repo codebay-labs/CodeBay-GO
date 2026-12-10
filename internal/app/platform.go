@@ -135,6 +135,7 @@ func (a *App) SetupPlatform() {
 	go a.restoreTabs()
 	go a.watchSessions()
 	go a.watchAgentPulse()
+	go a.watchRemotePulse()
 }
 
 // windowCloser is the part of a window that close-to-hide installs itself on,

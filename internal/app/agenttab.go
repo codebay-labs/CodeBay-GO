@@ -809,6 +809,12 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 		if tab == nil {
 			return
 		}
+		if e.Status == acpservice.StatusFailed && tab.cover && !tab.restore {
+			// A cover whose session died (sleep kills the tunnel) reverts to the
+			// blank page and retries, instead of sticking at default pickers.
+			a.failAgentTab(tab, e.Error)
+			return
+		}
 		tab.agentStatus = e.Status
 		tab.stampTurn(e.Status)
 		tab.agentError = e.Error

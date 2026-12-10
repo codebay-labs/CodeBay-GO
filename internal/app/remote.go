@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
@@ -35,6 +36,11 @@ type remoteBackend struct {
 	// daemon whose restart is blocked by live sessions stays unchecked, so the
 	// next ensure retries the retirement once they close.
 	staleChecked bool
+
+	// lastAlive is the unix nano of the last clean heartbeat probe: a fresh
+	// one vouches for the tunnel so callers skip the round trip.
+	lastAlive atomic.Int64
+	closeOnce sync.Once
 
 	// settings is the server's own settings.json, the Agent scope for every
 	// project on this host.
@@ -172,7 +178,14 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 		if !b.staleChecked && a.retireStaleRemote(host, b) {
 			return a.ensureRemoteBackend(host)
 		}
-		return b, nil
+		if b.alive() {
+			return b, nil
+		}
+		// A sleep-killed tunnel: drop the corpse and bootstrap a fresh one
+		// instead of handing every caller a closed pipe.
+		a.logRemote(host, "tunnel dead, reconnecting")
+		a.dropRemoteBackend(host, b)
+		return a.ensureRemoteBackend(host)
 	}
 	if boot, ok := a.remoteBoots[host]; ok {
 		a.remotesMu.Unlock()
@@ -224,6 +237,7 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 	} else {
 		st.err = ""
 		st.askPassword = false
+		b.lastAlive.Store(time.Now().UnixNano())
 		a.remotes[host] = b
 	}
 	close(boot.done)
@@ -479,16 +493,87 @@ func (a *App) closeRemote(host string) {
 	// when it finishes; nothing lists it, and closeRemotes reaps it at quit.
 	delete(a.remoteBoots, host)
 	a.remotesMu.Unlock()
-	if b.agent != nil {
-		b.agent.Close()
-	}
-	if b.transport != nil {
-		b.transport.closeAll()
-	}
-	if b.forward != nil {
-		_ = b.forward.Close()
-	}
+	b.closePipes()
 	_ = exec.Command("ssh", "-o", "ControlPath="+sshControlPath(host), "-O", "exit", host).Run()
+}
+
+// remoteHeartbeat is both the pulse period and how long a clean probe vouches
+// for a tunnel without another round trip.
+const remoteHeartbeat = 10 * time.Second
+
+// alive reports whether the tunnel still answers: a fresh heartbeat skips the
+// probe, an older one pays one ping so a sleep-killed pipe is noticed here
+// instead of surfacing as a closed-connection error in every later call.
+func (b *remoteBackend) alive() bool {
+	if time.Since(time.Unix(0, b.lastAlive.Load())) < remoteHeartbeat {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var out any
+	if err := b.transport.rpc(ctx, protocol.MethodPing, nil, &out); err != nil {
+		return false
+	}
+	b.lastAlive.Store(time.Now().UnixNano())
+	return true
+}
+
+// closePipes ends the backend's clients and tunnel, once: drop and retire can
+// race on the same corpse.
+func (b *remoteBackend) closePipes() {
+	b.closeOnce.Do(func() {
+		if b.agent != nil {
+			b.agent.Close()
+		}
+		if b.transport != nil {
+			b.transport.closeAll()
+		}
+		if b.forward != nil {
+			_ = b.forward.Close()
+		}
+	})
+}
+
+// dropRemoteBackend unregisters a dead backend and closes its pipes; the next
+// ensure bootstraps a replacement.
+func (a *App) dropRemoteBackend(host string, b *remoteBackend) {
+	a.remotesMu.Lock()
+	if a.remotes[host] == b {
+		delete(a.remotes, host)
+	}
+	a.remotesMu.Unlock()
+	b.closePipes()
+}
+
+// reconnectRemote drops one host's dead tunnel and bootstraps it again.
+func (a *App) reconnectRemote(host string) {
+	b := a.remoteBackendFor(host)
+	if b == nil {
+		return
+	}
+	a.logRemote(host, "heartbeat: tunnel dead, reconnecting")
+	a.dropRemoteBackend(host, b)
+	_, _ = a.ensureRemoteBackend(host)
+}
+
+// watchRemotePulse probes every tunnel each tick so waking from sleep
+// reconnects on its own, before the next click discovers the closed pipe.
+func (a *App) watchRemotePulse() {
+	tick := time.NewTicker(remoteHeartbeat)
+	defer tick.Stop()
+	for range tick.C {
+		a.remotesMu.Lock()
+		hosts := make([]string, 0, len(a.remotes))
+		for h := range a.remotes {
+			hosts = append(hosts, h)
+		}
+		a.remotesMu.Unlock()
+		for _, h := range hosts {
+			if b := a.remoteBackendFor(h); b != nil && !b.alive() {
+				go a.reconnectRemote(h)
+			}
+		}
+	}
 }
 
 // remoteStartScript starts the isolated daemon; a second start loses the lock
@@ -575,13 +660,7 @@ func (a *App) restartRemoteIfIdle(host string) {
 	}
 	// Close only after the stop landed: a CURRENT answer must leave the
 	// registered backend usable, not a closed one every later ensure returns.
-	if b.agent != nil {
-		b.agent.Close()
-	}
-	b.transport.closeAll()
-	if b.forward != nil {
-		_ = b.forward.Close()
-	}
+	b.closePipes()
 	_, _ = sshOutputRetry(restartCtx, host, remoteStartScript(b.wsPort))
 	a.remotesMu.Lock()
 	delete(a.remotes, host)

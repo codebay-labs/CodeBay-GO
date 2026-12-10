@@ -174,7 +174,21 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 	}
 	if home && note != "" {
 		ui.Row(c).FillWidth().MaxWidth(agentColumnWidth).Children(func() {
-			ui.Text(c, note).FontSize(homeNoteFont).TextColor(tk.Muted).Grow(1).MaxLines(1).Ellipsis("…").Tooltip(note)
+			// A quiet pill rather than bare type: the platform spinner while
+			// the remote bootstrap runs, the note glyph otherwise.
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(4, 10, 4, 10).
+				Radius(homeChipRadius).Background(tk.Chip).Children(func() {
+				host := ""
+				if pr, ok := a.project(a.activeProject); ok {
+					host = pr.Remote
+				}
+				if _, _, busy := a.remoteProgressFor(host); busy {
+					ui.Spinner(c).FontSize(12).Label(note)
+				} else if svg := Chrome("note"); svg != nil {
+					ui.Icon(c, svg).Size(12, 12).TextColor(tk.Muted)
+				}
+				ui.Text(c, note).FontSize(homeNoteFont).TextColor(tk.Muted).MaxLines(1).Ellipsis("…").Tooltip(note)
+			})
 		})
 	}
 	if home && c.Shortcut(ui.Cmd, ui.KeyV) {

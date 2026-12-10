@@ -502,6 +502,19 @@ func (a *App) watchAgentPulse() {
 					return
 				}
 			}
+			// The bootstrap pill's spinner needs frames between step posts.
+			a.remotesMu.Lock()
+			connecting := false
+			for _, st := range a.remoteStates {
+				if st.connecting {
+					connecting = true
+					break
+				}
+			}
+			a.remotesMu.Unlock()
+			if connecting {
+				a.win.Invalidate()
+			}
 		})
 	}
 }

@@ -611,7 +611,7 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 		ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
 		// Footer micro-status: the routing the capsule settles, copyable, plus
 		// the keyboard legend. Tab/Enter is what mygo buttons actually do.
-		ui.Row(c).FillWidth().Padding(8, 14).Gap(12).AlignItems(ui.Center).Background(p.Canvas).Children(func() {
+		ui.Row(c).FillWidth().Padding(8, 14).Gap(12).AlignItems(ui.Center).Background(p.Surface).Children(func() {
 			routingKind := a.draftAgentKind()
 			if !withAgent {
 				routingKind = tab.AgentKind

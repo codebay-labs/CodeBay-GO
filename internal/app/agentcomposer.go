@@ -320,7 +320,10 @@ func (a *App) composerIdentityCapsule(c *ui.Context, tk homeTokens, tab *Tab) {
 	}
 	// PopoverBase: the theme look of Popover draws a grey rim the design
 	// does not want; the panel styles itself (surface + radius + soft shadow).
-	ui.PopoverBase(c, button, &a.cascaderOpen, func(ui.Element) {
+	ui.PopoverBase(c, button, &a.cascaderOpen, func(panel ui.Element) {
+		// Open upward like the command menu: the capsule sits at the bottom
+		// of the window, so the panel belongs above it.
+		panel.AttachTo(button, ui.AnchorTopStart, ui.AnchorBottomStart).Margin(6, 0, 0, 0)
 		a.composerCascader(c, tab)
 	})
 }

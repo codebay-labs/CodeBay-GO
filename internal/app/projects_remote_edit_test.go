@@ -1,7 +1,9 @@
 package app
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,5 +90,64 @@ func TestProjectSettingsDialogRenders(t *testing.T) {
 	tt.Frame()
 	if !a.uiSt().setShared {
 		t.Fatal("sharing switch did not stay on")
+	}
+}
+
+// TestAddRemoteProjectUsesTheSettingsForm proves the add dialog commits the
+// same field set as the settings dialog: name falls back to the server folder,
+// sharing set at add time lands on the project, and a relative Mac folder is
+// refused exactly as the settings dialog refuses it.
+func TestAddRemoteProjectUsesTheSettingsForm(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CODEBAY_DATA_DIR", dir)
+	settingsTestHome(t)
+	a := New()
+	// Own ssh stub: focusing the new remote project boots scan/history/mount
+	// goroutines; they must finish inside this test, or their execs land in the
+	// next test's PATH stub and pollute its log.
+	logPath := filepath.Join(dir, "ssh.log")
+	script := "#!/bin/sh\nprintf '%s\n' \"$*\" >> '" + logPath + "'\necho CODEBAY_SSH_DONE\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	st := a.uiSt()
+	st.setHost, st.setPath = "addhost.invalid", "/home/u/proj"
+	st.setShared, st.setMirror = true, "/Users/u/mirror"
+	// post takes stateMu, serializing against the load goroutine's own post:
+	// without a window the two would write the loading map concurrently.
+	a.post(func() { a.commitRemoteProject() })
+	// Retries sleep 300ms between execs; two silent seconds mean every boot
+	// goroutine has finished and none can leak into the next test.
+	last, stable := -1, 0
+	for i := 0; i < 400 && stable < 100; i++ {
+		raw, _ := os.ReadFile(logPath)
+		n := 0
+		if len(raw) > 0 {
+			n = len(strings.Split(strings.TrimSpace(string(raw)), "\n"))
+		}
+		if n == last {
+			stable++
+		} else {
+			stable, last = 0, n
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if stable < 100 {
+		t.Fatal("remote boot goroutines still running; they would leak ssh into later tests")
+	}
+	if len(a.projectList) != 1 {
+		t.Fatalf("project not added: %+v", a.projectList)
+	}
+	got := a.projectList[0]
+	if got.Name != "proj" || got.Remote != "addhost.invalid" || !got.Shared || got.LocalMirror != "/Users/u/mirror" {
+		t.Fatalf("add did not carry the form: %+v", got)
+	}
+	// sharing with a relative Mac folder must refuse, as the settings dialog does
+	st.setHost, st.setPath = "addhost.invalid", "/home/u/other"
+	st.setShared, st.setMirror = true, "relative/mirror"
+	a.post(func() { a.commitRemoteProject() })
+	if a.err == "" || len(a.projectList) != 1 {
+		t.Fatalf("relative mirror accepted: err=%q n=%d", a.err, len(a.projectList))
 	}
 }

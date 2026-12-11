@@ -67,12 +67,8 @@ func (a *App) projectDialogs(c *ui.Context) {
 		remoteOpen := true
 		ui.Modal(c, &remoteOpen, func() {
 			ui.Text(c, t("添加远程项目", "Add remote project")).FontSize(15).Bold().TextColor(p.Ink)
-			ui.Text(c, t("SSH 目标（user@host，可带 :端口，或用 ~/.ssh/config 的 Host 别名）", "SSH destination (user@host, optional :port, or a ~/.ssh/config alias)")).FontSize(12)
-			ui.TextInput(c, &st.remoteHost).AutoFocus().FillWidth()
-			ui.Text(c, t("服务器上的项目绝对路径", "Absolute project path on the server")).FontSize(12)
-			pathInput := ui.TextInput(c, &st.remotePath).FillWidth()
-			submitted := pathInput.Submitted()
-			ui.Text(c, t("仅远程打开、不共享。要共享 Mac 目录，添加后右键项目→设置…里开启。", "Remote-only, no sharing. To share a Mac folder, right-click the project → Settings… after adding.")).FontSize(11).TextColor(p.Faint)
+			submitted := a.projectForm(c)
+			ui.Text(c, t("名称留空则用服务器目录名。", "Leave the name empty to use the server folder name.")).FontSize(11).TextColor(p.Faint)
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 				if ui.Button(c, t("取消", "Cancel")).Clicked() {
 					st.remoteOpen = false
@@ -106,6 +102,8 @@ func (a *App) projectDialogs(c *ui.Context) {
 				if ui.PrimaryButton(c, t("远程项目（SSH）…", "Remote project (SSH)…")).Clicked() {
 					st.addChoiceOpen = false
 					choiceOpen = false
+					st.setName, st.setHost, st.setPath, st.setMirror = "", "", "", ""
+					st.setShared = false
 					st.remoteOpen = true
 				}
 			})
@@ -118,35 +116,7 @@ func (a *App) projectDialogs(c *ui.Context) {
 		settingsOpen := true
 		ui.Modal(c, &settingsOpen, func() {
 			ui.Text(c, t("项目设置", "Project Settings")).FontSize(15).Bold().TextColor(p.Ink)
-			ui.Text(c, t("名称", "Name")).FontSize(12)
-			ui.TextInput(c, &st.setName).AutoFocus().FillWidth()
-			ui.Text(c, t("SSH 目标（user@host，可带 :端口，或用 ~/.ssh/config 的 Host 别名）", "SSH destination (user@host, optional :port, or a ~/.ssh/config alias)")).FontSize(12)
-			ui.TextInput(c, &st.setHost).FillWidth()
-			ui.Text(c, t("服务器上的项目绝对路径（开启共享时也是挂载点）", "Absolute project path on the server (also the mount point when sharing is on)")).FontSize(12)
-			pathInput := ui.TextInput(c, &st.setPath).FillWidth()
-			submitted := pathInput.Submitted()
-			ui.Row(c).Gap(8).Children(func() {
-				ui.Switch(c, &st.setShared)
-				ui.Text(c, t("共享目录：把 Mac 文件夹挂载到上面的服务器路径，按需读写、不复制、无首传", "Shared directory: mount a Mac folder at the server path above; on-demand reads/writes, no copy, no first transfer")).FontSize(12)
-			})
-			if st.setShared {
-				ui.Text(c, t("Mac 本地文件夹（你平时编辑的地方）", "Mac folder (where you edit)")).FontSize(12)
-				ui.TextInput(c, &st.setMirror).FillWidth()
-				// An empty (or missing) Mac folder mounts as an empty server
-				// folder; say so, because "saved but nothing on the server"
-				// reads as a broken mount when it mirrors nothing correctly.
-				if m := strings.TrimSpace(st.setMirror); m != "" {
-					empty := true
-					if f, err := os.Open(m); err == nil {
-						names, _ := f.Readdirnames(1)
-						_ = f.Close()
-						empty = len(names) == 0
-					}
-					if empty {
-						ui.Text(c, t("该 Mac 目录不存在或为空：挂载后服务器看到的就是空目录。", "This Mac folder is missing or empty: the mount shows an empty folder on the server.")).FontSize(11).TextColor(p.Amber)
-					}
-				}
-			}
+			submitted := a.projectForm(c)
 			ui.Text(c, t("改 SSH 目标会断开旧服务器、关掉本项目标签页并重连。", "Changing the SSH destination disconnects the old server, closes this project's tabs and reconnects.")).FontSize(11).TextColor(p.Faint)
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 				if ui.Button(c, t("取消", "Cancel")).Clicked() {
@@ -187,15 +157,58 @@ func (a *App) projectDialogs(c *ui.Context) {
 	}
 }
 
+// projectForm draws the one field set both project dialogs share: name, SSH
+// destination, server path and the sharing switch with its Mac folder. Adding
+// and editing describe a project the same way, so neither form can drift.
+func (a *App) projectForm(c *ui.Context) bool {
+	st := a.uiSt()
+	p := a.palette
+	ui.Text(c, t("名称", "Name")).FontSize(12)
+	ui.TextInput(c, &st.setName).AutoFocus().FillWidth()
+	ui.Text(c, t("SSH 目标（user@host，可带 :端口，或用 ~/.ssh/config 的 Host 别名）", "SSH destination (user@host, optional :port, or a ~/.ssh/config alias)")).FontSize(12)
+	ui.TextInput(c, &st.setHost).FillWidth()
+	ui.Text(c, t("服务器上的项目绝对路径（开启共享时也是挂载点）", "Absolute project path on the server (also the mount point when sharing is on)")).FontSize(12)
+	pathInput := ui.TextInput(c, &st.setPath).FillWidth()
+	ui.Row(c).Gap(8).Children(func() {
+		ui.Switch(c, &st.setShared)
+		ui.Text(c, t("共享目录：把 Mac 文件夹挂载到上面的服务器路径，按需读写、不复制、无首传", "Shared directory: mount a Mac folder at the server path above; on-demand reads/writes, no copy, no first transfer")).FontSize(12)
+	})
+	if st.setShared {
+		ui.Text(c, t("Mac 本地文件夹（你平时编辑的地方）", "Mac folder (where you edit)")).FontSize(12)
+		ui.TextInput(c, &st.setMirror).FillWidth()
+		// An empty (or missing) Mac folder mounts as an empty server
+		// folder; say so, because "saved but nothing on the server"
+		// reads as a broken mount when it mirrors nothing correctly.
+		if m := strings.TrimSpace(st.setMirror); m != "" {
+			empty := true
+			if f, err := os.Open(m); err == nil {
+				names, _ := f.Readdirnames(1)
+				_ = f.Close()
+				empty = len(names) == 0
+			}
+			if empty {
+				ui.Text(c, t("该 Mac 目录不存在或为空：挂载后服务器看到的就是空目录。", "This Mac folder is missing or empty: the mount shows an empty folder on the server.")).FontSize(11).TextColor(p.Amber)
+			}
+		}
+	}
+	return pathInput.Submitted()
+}
+
 // commitRemoteProject adds a project whose files, git, terminals and agents
 // live on the SSH destination's daemon.
 func (a *App) commitRemoteProject() {
 	st := a.uiSt()
-	host := strings.TrimSpace(st.remoteHost)
-	path := strings.TrimSpace(st.remotePath)
+	name, host, path := strings.TrimSpace(st.setName), strings.TrimSpace(st.setHost), strings.TrimSpace(st.setPath)
+	mirror, shared := strings.TrimSpace(st.setMirror), st.setShared
 	st.remoteOpen = false
-	if host == "" || path == "" || !filepath.IsAbs(path) {
-		a.err = t("远程项目需要 SSH 目标和服务器上的绝对路径", "A remote project needs an SSH destination and an absolute server path")
+	if name == "" && path != "" {
+		name = filepath.Base(path)
+	}
+	if shared && mirror == "" {
+		mirror = defaultLocalMirror(a.mirrorRoot(), name)
+	}
+	if name == "" || host == "" || !filepath.IsAbs(path) || (shared && !filepath.IsAbs(mirror)) {
+		a.err = t("远程项目需要 SSH 目标和服务器上的绝对路径；开启共享还要 Mac 绝对目录", "A remote project needs an SSH destination and an absolute server path; sharing also needs an absolute Mac folder")
 		return
 	}
 	for _, existing := range a.projectList {
@@ -205,11 +218,13 @@ func (a *App) commitRemoteProject() {
 		}
 	}
 	project := projects.Project{
-		ID:        newProjectID(),
-		Name:      filepath.Base(path),
-		Path:      path,
-		Remote:    host,
-		CreatedAt: time.Now().UTC(),
+		ID:          newProjectID(),
+		Name:        name,
+		Path:        path,
+		Remote:      host,
+		Shared:      shared,
+		LocalMirror: mirror,
+		CreatedAt:   time.Now().UTC(),
 	}
 	if err := a.projectsStore.Add(project); err != nil {
 		a.err = err.Error()
@@ -217,6 +232,9 @@ func (a *App) commitRemoteProject() {
 	}
 	a.reload()
 	a.focusProjectLine(project.ID)
+	if shared {
+		go a.mountProjectVFS(project)
+	}
 }
 
 // beginProjectSettings opens the one settings dialog for a remote project:

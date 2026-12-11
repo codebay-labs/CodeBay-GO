@@ -55,8 +55,6 @@ type uiState struct {
 	renameID      string
 	renameDraft   string
 	remoteOpen    bool
-	remoteHost    string
-	remotePath    string
 	removeID      string
 	removeName    string
 	addChoiceOpen bool

@@ -182,7 +182,9 @@ exit 1
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	if err := ensureSSHMaster(context.Background(), "codebay-test-master-reuse", time.Second); err != nil {
+	// 5s, not 1s: sshControlPath probes the real system ssh config, which can
+	// take seconds while the rest of the suite compiles in parallel.
+	if err := ensureSSHMaster(context.Background(), "codebay-test-master-reuse", 5*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(logPath)

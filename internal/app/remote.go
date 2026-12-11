@@ -944,7 +944,11 @@ func sshControlPath(host string) string {
 	if _, err := os.Stat("/usr/bin/ssh"); err == nil {
 		probe = "/usr/bin/ssh"
 	}
-	if out, err := exec.Command(probe, "-G", host).Output(); err == nil {
+	// Bound the probe: under load a slow ssh -G must not eat the caller's whole
+	// connect budget; on timeout the temp socket name is the fallback.
+	probeCtx, probeCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer probeCancel()
+	if out, err := exec.CommandContext(probeCtx, probe, "-G", host).Output(); err == nil {
 		for _, line := range strings.Split(string(out), "\n") {
 			if strings.HasPrefix(line, "controlpath ") {
 				if cp := strings.TrimSpace(strings.TrimPrefix(line, "controlpath ")); cp != "" && cp != "none" {

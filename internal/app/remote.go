@@ -14,7 +14,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/launch"
@@ -174,7 +173,7 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 	if b := a.remotes[host]; b != nil {
 		a.remotesMu.Unlock()
 		// A daemon that outlived its replacement on disk keeps serving old
-		// code; retire it once idle, then bootstrap the new binary.
+		// code; retire it now, then bootstrap the new binary.
 		if !b.staleChecked && a.retireStaleRemote(host, b) {
 			return a.ensureRemoteBackend(host)
 		}
@@ -619,37 +618,26 @@ func (a *App) syncRemoteDaemon(ctx context.Context, host string) (bool, error) {
 	if err := a.installRemoteDaemon(host); err != nil {
 		return false, err
 	}
+	// The upload replaced the file, not the process: retire the running one
+	// now so the new binary serves this connection instead of the next idle one.
+	if b := a.remoteBackendFor(host); b != nil {
+		b.staleChecked = false
+		a.restartRemoteDaemon(host)
+	}
 	a.post(func() {
-		a.status = t("远程组件已更新，空闲时重启 daemon", "Remote component updated; daemon restarts when idle")
+		a.status = t("远程组件已更新，正在重启 daemon", "Remote component updated; restarting daemon")
 	})
 	return true, nil
 }
 
-// restartRemoteIfIdle replaces a running old daemon with the new binary only
-// when no terminal or agent session lives in it; otherwise the new binary
-// waits on disk for the next idle bootstrap.
-func (a *App) restartRemoteIfIdle(host string) {
+// restartRemoteDaemon kills the running daemon and starts the bundled binary
+// right away. Waiting for idle let an old daemon outlive its replacement for
+// hours; live terminals and agent sessions die with it, and the window
+// reconnects while history reopens from the adapter store.
+func (a *App) restartRemoteDaemon(host string) {
 	b := a.remoteBackendFor(host)
 	if b == nil || b.wsPort <= 0 {
 		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	if live, err := b.transport.live(ctx); err != nil || len(live) > 0 {
-		return
-	}
-	var agents struct {
-		Sessions []struct {
-			Status string `json:"status"`
-		} `json:"sessions"`
-	}
-	if err := b.transport.rpc(ctx, protocol.MethodAgentList, map[string]any{}, &agents); err != nil {
-		return
-	}
-	for _, sess := range agents.Sessions {
-		if agentSessionHoldsProcess(sess.Status) {
-			return
-		}
 	}
 	restartCtx, restartCancel := context.WithTimeout(context.Background(), a.remoteConnectTimeout())
 	defer restartCancel()
@@ -673,13 +661,6 @@ func (a *App) restartRemoteIfIdle(host string) {
 	a.post(func() {
 		a.status = t("远程 daemon 已重启到新版本", "Remote daemon restarted on the new version")
 	})
-}
-
-// agentSessionHoldsProcess reports whether a listed agent session still runs a
-// child. A failed or closed one is a corpse: waiting for it would block daemon
-// upgrades forever, and the failure is often what the upgrade fixes.
-func agentSessionHoldsProcess(status string) bool {
-	return status != acpservice.StatusFailed && status != acpservice.StatusClosed
 }
 
 // remoteRequiredMethods are the daemon methods this window build calls on a
@@ -707,7 +688,7 @@ func remoteDescribeStale(methods []string, build string) bool {
 }
 
 // retireStaleRemote retires a running daemon that cannot speak this build's
-// methods, once idle, and reports whether the caller must reconnect.
+// methods, right away, and reports whether the caller must reconnect.
 func (a *App) retireStaleRemote(host string, b *remoteBackend) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -719,7 +700,7 @@ func (a *App) retireStaleRemote(host string, b *remoteBackend) bool {
 		b.staleChecked = true
 		return false
 	}
-	a.restartRemoteIfIdle(host)
+	a.restartRemoteDaemon(host)
 	return a.remoteBackendFor(host) == nil
 }
 

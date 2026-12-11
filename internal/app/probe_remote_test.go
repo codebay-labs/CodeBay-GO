@@ -9,27 +9,11 @@ import (
 
 	"github.com/egoist/mygo/plugins/terminal"
 
-	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
-
-// TestAgentSessionHoldsProcess checks which listed sessions may block an idle
-// daemon restart: corpses must not, or a failed tab freezes upgrades forever.
-func TestAgentSessionHoldsProcess(t *testing.T) {
-	for _, status := range []string{acpservice.StatusStarting, acpservice.StatusRunning, acpservice.StatusNeedsInput, acpservice.StatusReady} {
-		if !agentSessionHoldsProcess(status) {
-			t.Fatalf("%s must block a restart", status)
-		}
-	}
-	for _, status := range []string{acpservice.StatusFailed, acpservice.StatusClosed} {
-		if agentSessionHoldsProcess(status) {
-			t.Fatalf("%s must not block a restart", status)
-		}
-	}
-}
 
 // TestProbeRemoteServer drives the real bootstrap against the user's server:
 // tunnel, WebSocket, remote files and a remote terminal.
@@ -95,7 +79,7 @@ func TestProbeRemoteServer(t *testing.T) {
 		}
 		t.Logf("remote repo %s branch %s changes %d", repos[0].Name, status.Branch, len(status.Changes))
 	}
-	a.restartRemoteIfIdle(host)
+	a.restartRemoteDaemon(host)
 	// The restart retires the backend that was just exercised; reconnect to
 	// prove the replacement daemon and tunnel come up on the same port.
 	b, err = a.ensureRemoteBackend(host)

@@ -53,12 +53,19 @@ type startServer struct {
 	archived     chan map[string]any
 	sessionsList []map[string]any
 	listed       chan struct{}
+	// listTerminals answers the LIST frame, so a retire test can hold a live
+	// terminal in the fake daemon.
+	listTerminals []map[string]any
 }
 
 func (s *startServer) Handle(_ string, f ipc.Frame) ([]ipc.Frame, error) {
 	if f.Type == ipc.TypeHello {
 		welcome, _ := json.Marshal(map[string]any{"version": ipc.ProtocolVersion, "epoch": 1})
 		return []ipc.Frame{{Type: ipc.TypeWelcome, Payload: welcome}}, nil
+	}
+	if f.Type == ipc.TypeList {
+		rows, _ := json.Marshal(s.listTerminals)
+		return []ipc.Frame{{Type: ipc.TypeList, Payload: rows}}, nil
 	}
 	if f.Type != ipc.TypeRPC {
 		return nil, nil

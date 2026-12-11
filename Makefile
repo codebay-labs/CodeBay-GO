@@ -30,10 +30,12 @@ build: resources/codebay-linux.xz resources/cbvfsagent-linux-amd64 resources/cbv
 # The remote package is the daemon half alone (cmd/codebayd): no window, no
 # editor, no language servers. xz -6 beats gzip -9 by ~21% on this binary and
 # decompresses with an 8 MiB dictionary. Rebuild when any source is newer.
+# -buildvcs=false: the git stamp otherwise changes the binary on every commit,
+# so UI-only commits re-uploaded the whole daemon to every server.
 LINUX_XZ_STALE := $(shell find cmd internal -name '*.go' -newer resources/codebay-linux.xz 2>/dev/null)
 resources/codebay-linux.xz: $(LINUX_XZ_STALE)
 	@mkdir -p resources .build-helpers
-	GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags '-s -w' -o .build-helpers/codebay-linux ./cmd/codebayd
+	GOOS=linux GOARCH=amd64 $(GO) build -trimpath -buildvcs=false -ldflags '-s -w' -o .build-helpers/codebay-linux ./cmd/codebayd
 	xz -6 -c .build-helpers/codebay-linux > $@
 	sha256sum .build-helpers/codebay-linux | cut -d' ' -f1 > resources/codebay-linux.sha256
 
@@ -42,9 +44,9 @@ resources/codebay-linux.xz: $(LINUX_XZ_STALE)
 # distros, so the mount needs no root and no package install on the server.
 CBVFS_STALE := $(shell find cmd/cbvfsagent -name '*.go' -newer resources/cbvfsagent-linux-amd64 2>/dev/null)
 resources/cbvfsagent-linux-amd64: $(CBVFS_STALE) go.mod
-	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags '-s -w' -o $@ ./cmd/cbvfsagent
+	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false -ldflags '-s -w' -o $@ ./cmd/cbvfsagent
 resources/cbvfsagent-linux-arm64: $(CBVFS_STALE) go.mod
-	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags '-s -w' -o $@ ./cmd/cbvfsagent
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false -ldflags '-s -w' -o $@ ./cmd/cbvfsagent
 
 # render writes the headless screenshots to /tmp/codebay-go-*.png.
 # One instance at a time: concurrent runs once saturated the machine and froze

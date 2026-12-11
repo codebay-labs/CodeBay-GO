@@ -84,6 +84,12 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 			input := ui.TextAreaBase(c.Key("agent-draft"), draft).Lines(homeInputMinLines, homeInputMaxLines).
 				FontSize(homeInputFont).LineHeight(homeInputLineHeight).FillWidth().
 				Placeholder(placeholder).PlaceholderColor(tk.Placeholder)
+			// The panel hangs off the whole card, so mygo counts a press inside the
+			// card (the draft field included) as inside the popover and keeps it open.
+			// Typing is the intent to leave: a press on the field closes the menu.
+			if a.cascaderOpen && input.Pressed() {
+				a.cascaderOpen = false
+			}
 			input.OnPaste(func(text string) bool {
 				if tab != nil {
 					return a.agentPaste(c, tab, text)

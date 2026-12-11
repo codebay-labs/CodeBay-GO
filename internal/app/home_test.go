@@ -1177,6 +1177,40 @@ func TestSessionCascaderHasTwoColumns(t *testing.T) {
 	}
 }
 
+// The panel anchors to the whole card, so mygo treats a press on the draft
+// field as inside the popover; typing must still dismiss the menu.
+func TestCascaderClosesOnDraftPress(t *testing.T) {
+	state := homeTestApp(t)
+	state.enableAgents([]string{"openCode"})
+	tab := state.runs.OpenAgent("p1", "/Users/wu/Harbor", "openCode", "OpenCode", "OpenCode")
+	state.setActiveRun(tab.ID)
+	tab.agentSession = "s1"
+	tab.agentConfig = []acp.ConfigOption{
+		{ID: "model", Category: "model", CurrentValue: "b", Options: []acp.ConfigValue{{Value: "a"}, {Value: "b"}}},
+	}
+	state.cascaderOpen = true
+	tt := ui.NewTester(state.View, 1280, 900)
+	tt.Frame()
+	if !tt.HasText("Routing: openCode") {
+		t.Fatal("cascader did not open")
+	}
+	var field ui.Rect
+	found := false
+	for _, info := range tt.AccessAll() {
+		if info.Role == ui.RoleTextField && info.Placeholder == "给 Agent 发消息，/ 命令，@ 文件…" {
+			field, found = info.Bounds, true
+		}
+	}
+	if !found {
+		t.Fatal("draft field missing")
+	}
+	tt.ClickAt(field.X+field.W/2, field.Y+field.H/2)
+	tt.Frame()
+	if tt.HasText("Routing: openCode") {
+		t.Fatal("press on the draft field must close the cascader")
+	}
+}
+
 func TestCascaderBodyHFollowsTheFlip(t *testing.T) {
 	cases := []struct{ winH, y, h, want float32 }{
 		{1200, 300, 120, 256}, // roomy below: design cap

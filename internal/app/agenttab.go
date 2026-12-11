@@ -181,6 +181,7 @@ func (a *App) startACPSessionOn(tab *Tab, p projects.Project, kind launch.Kind, 
 			"attachments": agentAttachmentMaps(atts),
 			"resume":      resume,
 			"restore":     restore,
+			"auto_approve": tab.agentAutoApprove,
 			"version":     "1",
 		}, &out)
 		if err != nil {
@@ -315,6 +316,20 @@ func (a *App) agentSetConfig(tab *Tab, configID, value string) {
 	if tab == nil || a.agentClientFor(tab) == nil {
 		return
 	}
+	if tab.cover && tab.agentSession == "" {
+		// Catalog-only cover: no session to set yet; keep the pick local and
+		// flush it when the first send's session reports ready.
+		for i := range tab.agentConfig {
+			if tab.agentConfig[i].ID == configID {
+				tab.agentConfig[i].CurrentValue = value
+			}
+		}
+		if tab.pendingConfig == nil {
+			tab.pendingConfig = map[string]string{}
+		}
+		tab.pendingConfig[configID] = value
+		return
+	}
 	client := a.agentClientFor(tab)
 	go func() {
 		var out map[string]any
@@ -342,6 +357,9 @@ func (a *App) agentSetAutoApprove(tab *Tab, enabled bool) {
 		return
 	}
 	tab.agentAutoApprove = enabled
+	if tab.cover && tab.agentSession == "" {
+		return // the start params carry it; no session to tell yet
+	}
 	client := a.agentClientFor(tab)
 	go func() {
 		var out map[string]any
@@ -894,6 +912,13 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 		if e.Status != acpservice.StatusNeedsInput && e.Status != acpservice.StatusRunning {
 			tab.agentRequest = nil
 		}
+		if e.Status == acpservice.StatusReady && len(tab.pendingConfig) > 0 {
+			picks := tab.pendingConfig
+			tab.pendingConfig = nil
+			for id, value := range picks {
+				a.agentSetConfig(tab, id, value)
+			}
+		}
 	case protocol.EventAgentRequest:
 		var e acpservice.RequestEvent
 		if json.Unmarshal(ev.Payload, &e) != nil {
@@ -934,6 +959,9 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 		tab.agentAutoApprove = e.AutoApprove
 		tab.agentJobs = e.Jobs
 		tab.agentAgents = e.Agents
+		if tab.cover {
+			a.saveCatalog(tab, e)
+		}
 	case protocol.EventAgentChanges:
 		var e acpservice.ChangesEvent
 		if json.Unmarshal(ev.Payload, &e) != nil {

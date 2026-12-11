@@ -307,6 +307,15 @@ func (a *App) ensureCoverSession() {
 	if a.coverClosing {
 		return // the previous session's close must land before the retry
 	}
+	dir := a.draftWorkspace
+	if dir == "" {
+		dir = project.Path
+	}
+	// A fresh catalog answers the menus with no session at all; only a missing
+	// or stale one pays for a pre-start.
+	if a.coverFromCatalog(tab, project.Remote, kind, dir) {
+		return
+	}
 	// The daemon outlives app runs: a stale session under this tab id (last
 	// run's cover) would answer busy. Close it once per choice; the gate orders
 	// the start behind the ack.
@@ -316,10 +325,6 @@ func (a *App) ensureCoverSession() {
 		if a.coverClosing {
 			return
 		}
-	}
-	dir := a.draftWorkspace
-	if dir == "" {
-		dir = project.Path
 	}
 	a.startACPSessionOn(tab, project, launch.Kind(kind), dir, "", "", false)
 }
@@ -349,6 +354,13 @@ func (a *App) syncCoverSession() {
 	a.coverStartKey = ""
 	a.agentClose(tab)
 	a.runs.RevertBlank(tab)
+	tab.agentConfig = nil
+	tab.agentModes = nil
+	tab.agentCommands = nil
+	tab.agentCurrentMode = ""
+	if a.coverFromCatalog(tab, project.Remote, kind, dir) {
+		return
+	}
 	a.startACPSessionOn(tab, project, launch.Kind(kind), dir, "", "", false)
 }
 
@@ -383,6 +395,35 @@ func (a *App) sendCover(tab *Tab) {
 	if len(a.draftPasted) > 0 {
 		tab.agentPasted = append(tab.agentPasted, a.draftPasted...)
 		a.draftPasted = nil
+	}
+	if tab.agentSession == "" {
+		// Catalog-only cover: the first send pays for the session, carrying the
+		// draft as its first prompt and the menu picks as start params.
+		text := strings.TrimSpace(tab.agentDraft)
+		if tab.agentSlashCmd != "" {
+			text = strings.TrimSpace("/" + tab.agentSlashCmd + " " + text)
+		}
+		text = pastedPrompt(text, tab.agentPasted)
+		atts := tab.agentAttachments
+		if text == "" && len(atts) == 0 {
+			return
+		}
+		tab.agentDraft = ""
+		tab.agentAttachments = nil
+		tab.agentPasted = nil
+		tab.agentSlashCmd = ""
+		project, ok := a.project(tab.ProjectID)
+		if !ok {
+			return
+		}
+		dir := tab.WorkspacePath
+		if dir == "" {
+			dir = project.Path
+		}
+		a.startACPSessionOn(tab, project, launch.Kind(tab.AgentKind), dir, text, "", false, atts...)
+		tab.cover = false
+		tab.Title = fallback("", text, tab.AgentName)
+		return
 	}
 	tab.cover = false // the same tab becomes the conversation from here on
 	tab.Title = fallback(tab.agentSession, "", tab.AgentName)

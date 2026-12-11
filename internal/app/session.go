@@ -80,6 +80,9 @@ type Tab struct {
 	agentCurrentMode string
 	agentUsage       *acp.Usage
 	agentCommands    []acp.Command
+	// pendingConfig holds menu picks made on a catalog-only cover (no session
+	// yet); the start flushes them once the session reports ready.
+	pendingConfig map[string]string
 	// The composer menus keep their highlight, the query it belongs to, the
 	// draft Escape dismissed, and a one-frame scroll-into-view request.
 	agentSlashSel     int

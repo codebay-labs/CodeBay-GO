@@ -1176,3 +1176,17 @@ func TestSessionCascaderHasTwoColumns(t *testing.T) {
 		t.Fatal("footer routing must name the session's agent")
 	}
 }
+
+func TestCascaderBodyHFollowsTheFlip(t *testing.T) {
+	cases := []struct{ winH, y, h, want float32 }{
+		{1200, 300, 120, 256}, // roomy below: design cap
+		{900, 500, 120, 188},  // below fits partly: 270 - 82 chrome
+		{800, 650, 120, 256},  // below 20 -> panel flips above the card
+		{300, 150, 100, 120},  // tiny window either side: floor
+	}
+	for _, c := range cases {
+		if got := cascaderBodyH(c.winH, c.y, c.h); got != c.want {
+			t.Fatalf("cascaderBodyH(%v,%v,%v)=%v want %v", c.winH, c.y, c.h, got, c.want)
+		}
+	}
+}

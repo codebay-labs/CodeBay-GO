@@ -372,6 +372,17 @@ func thoughtDescription(v acp.ConfigValue) string {
 	return v.Description
 }
 
+// cascaderBodyH sizes the column bodies for the side AttachTo will land on:
+// below the card while it fits (120 body + 82 chrome), above it once flipped.
+func cascaderBodyH(winH, cardY, cardH float32) float32 {
+	below := winH - cardY - cardH - 10
+	avail := below
+	if below < 120+82 {
+		avail = cardY - 10
+	}
+	return min(max(avail-82, 120), 256)
+}
+
 func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 	p := a.popoverPalette()
 	// The reference's selection is a 5% ink wash, not the theme chip plate;
@@ -401,13 +412,12 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 	// A live session's agent is fixed: its cascader drops the agent column.
 	withAgent := tab == nil || tab.cover
 	// Short windows: shrink the column bodies so the footer stays on screen
-	// instead of hanging below the window edge (the design's 256px cap).
+	// (the design's 256px cap). AttachTo flips the panel above the card when
+	// it cannot fit below, so measure the side it will actually land on.
 	bodyH := float32(256)
 	if a.win != nil {
 		if cb := card.Bounds(); cb.H > 0 {
-			if avail := float32(a.win.Bounds().Height) - cb.Y - cb.H - 82; avail < bodyH {
-				bodyH = max(avail, 120)
-			}
+			bodyH = cascaderBodyH(float32(a.win.Bounds().Height), cb.Y, cb.H)
 		}
 	}
 	// column is one grid track: head band over a scrolling body, hairline on

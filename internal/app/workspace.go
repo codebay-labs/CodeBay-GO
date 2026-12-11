@@ -461,8 +461,22 @@ func (a *App) gitFaceTabs(c *ui.Context) {
 	})
 }
 
-// workspaceMain draws the middle column for the current mode.
+// workspaceMain draws the middle column for the current mode. In agent mode
+// the wash is painted here, under the tab strip included: the strip moved out
+// of the session column when it became global, and the wash must follow it.
 func (a *App) workspaceMain(c *ui.Context) {
+	if a.homeShowsInk() {
+		page := ui.Column(c).Fill().MinWidth(0)
+		fade := page.Animate("home:ink", a.homeInkTarget(), homeInkFadeDuration)
+		page.Draw(func(p *ui.Painter, r ui.Rect) { a.drawHomeInk(p, r, fade) })
+		page.Children(func() { a.workspacePage(c) })
+		return
+	}
+	a.workspacePage(c)
+}
+
+// workspacePage draws the one strip and the current mode's face under it.
+func (a *App) workspacePage(c *ui.Context) {
 	// One strip for every kind of tab, in every mode: switching modes changes
 	// the sidebar, never what the middle column shows.
 	a.globalTabStrip(c)
@@ -491,14 +505,10 @@ func (a *App) workspaceMain(c *ui.Context) {
 	}
 }
 
-// agentMain is the session column: the terminal, with the wash under it while
-// no session is up.
+// agentMain is the session column; the wash above it (strip included) is
+// painted by workspaceMain.
 func (a *App) agentMain(c *ui.Context) {
 	main := ui.Column(c).Direction(ui.LeftToRight).Fill().MinWidth(0)
-	if a.homeShowsInk() {
-		fade := main.Animate("home:ink", a.homeInkTarget(), homeInkFadeDuration)
-		main.Draw(func(p *ui.Painter, r ui.Rect) { a.drawHomeInk(p, r, fade) })
-	}
 	main.Children(func() { a.terminalView(c) })
 }
 

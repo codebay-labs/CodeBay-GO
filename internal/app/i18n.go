@@ -37,6 +37,15 @@ var (
 func systemLanguage() string {
 	systemLanguageOnce.Do(func() {
 		systemLanguageCode = "zh-Hans"
+		// CODEBAY_LANG pins the language where the machine's own cannot be
+		// chosen, as on a CI runner, whose tests are written against zh-Hans.
+		switch strings.ToLower(os.Getenv("CODEBAY_LANG")) {
+		case "en":
+			systemLanguageCode = "en"
+			return
+		case "zh", "zh-hans":
+			return
+		}
 		if runtime.GOOS == "darwin" {
 			out, err := exec.Command("defaults", "read", "-g", "AppleLanguages").Output()
 			if err != nil {

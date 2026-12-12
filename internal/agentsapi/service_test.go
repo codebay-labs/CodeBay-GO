@@ -120,7 +120,7 @@ func TestKindsListsBuiltins(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := got.(map[string]any)
-	if m["count"] != 6 {
+	if m["count"] != 7 {
 		t.Fatalf("kinds %+v", m)
 	}
 }

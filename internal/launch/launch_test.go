@@ -42,6 +42,7 @@ func TestBuiltinCommands(t *testing.T) {
 		{Codex, []string{"resume", "s-1", "--verbose"}, []string{"--verbose", "fix it"}},
 		{OpenCode, []string{"--session", "s-1", "--verbose"}, []string{"--prompt", "fix it", "--verbose"}},
 		{DeepSeek, []string{"--profile", "dsh-tui", "--verbose"}, []string{"--profile", "dsh-tui", "fix it", "--verbose"}},
+		{Antigravity, []string{"--conversation", "s-1", "--verbose"}, []string{"-i", "fix it", "--verbose"}},
 		{OMP, []string{"--resume", "s-1", "--verbose"}, []string{"--verbose", "fix it"}},
 		{Pi, []string{"--session", "s-1", "--verbose"}, []string{"--verbose", "fix it"}},
 	}
@@ -70,13 +71,24 @@ func TestBuiltinCommands(t *testing.T) {
 }
 
 func TestBuiltinKindsAreAllLaunchable(t *testing.T) {
-	if len(BuiltinKinds()) != 6 {
-		t.Fatalf("got %d built-ins, want 6", len(BuiltinKinds()))
+	if len(BuiltinKinds()) != 7 {
+		t.Fatalf("got %d built-ins, want 7", len(BuiltinKinds()))
 	}
 	for _, kind := range BuiltinKinds() {
 		if _, err := Builtin(kind); err != nil {
 			t.Errorf("%q: %v", kind, err)
 		}
+	}
+	if !SupportsACP(Antigravity) {
+		t.Fatal("expected Antigravity to support ACP")
+	}
+	if hint := ACPLoginHint(Antigravity); hint != "agy login" {
+		t.Fatalf("ACPLoginHint(Antigravity) = %q, want agy login", hint)
+	}
+	ag, _ := Builtin(Antigravity)
+	argv, err := ag.ACPCommand(Settings{})
+	if err != nil || !slices.Equal(argv, []string{"agy", "acp"}) {
+		t.Fatalf("Antigravity ACPCommand = %v, %v", argv, err)
 	}
 }
 

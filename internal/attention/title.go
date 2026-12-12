@@ -149,7 +149,7 @@ func isManagementTitle(title string) bool {
 // "no time to waste" as an activity.
 var knownAgentNames = []string{
 	"claude", "openclaude", "codex", "copilot", "cursor", "gemini",
-	"antigravity", "opencode", "dsh", "deepseek", "omp", "pi",
+	"antigravity", "agy", "opencode", "dsh", "deepseek", "omp", "pi",
 	"aider", "grok", "devin",
 }
 

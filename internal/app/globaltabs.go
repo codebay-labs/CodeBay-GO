@@ -2,111 +2,174 @@ package app
 
 import (
 	"github.com/egoist/mygo/ui"
+
+	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
-// frontKind is what the middle column shows: one strip carries session, file
-// and diff tabs together, so the mode switches the sidebar, never the tabs.
+// returnAnchor records a cross-mode jump (e.g. Agent Inspector -> Code editor
+// or Code dock -> Git Diff) so the destination tab strip offers a one-click
+// return pill and ⌘[ shortcut back to where the user came from.
+type returnAnchor struct {
+	active bool
+	mode   workspace.Mode
+	tabID  string
+	label  string
+}
+
+// frontKind reports the active tab kind inside the current Activity Rail group:
+// Agent owns run tabs exclusively, Code owns reader tabs exclusively, and Git
+// owns the workbench alongside expanded diff, commit, and branch tabs.
 func (a *App) frontKind() string {
-	switch a.front {
-	case "reader":
-		if a.readerActive != nil {
-			return "reader"
-		}
-	case "diff":
-		if a.diffActive != nil {
-			return "diff"
-		}
-	case "commit":
-		if a.commitActive != nil {
-			return "commit"
-		}
-	case "branch":
-		if a.branchActive != nil {
-			return "branch"
-		}
-	case "run":
+	switch a.mode() {
+	case workspace.Agent:
 		if a.activeTab != "" {
 			return "run"
 		}
-	case "workbench":
+		return ""
+	case workspace.Code:
+		if a.readerActive != nil {
+			return "reader"
+		}
+		return ""
+	case workspace.Git:
+		switch a.front {
+		case "diff":
+			if a.diffActive != nil {
+				return "diff"
+			}
+		case "commit":
+			if a.commitActive != nil {
+				return "commit"
+			}
+		case "branch":
+			if a.branchActive != nil {
+				return "branch"
+			}
+		case "workbench":
+			if a.workbenchOpen {
+				return "workbench"
+			}
+		}
+		if a.diffActive != nil {
+			return "diff"
+		}
+		if a.commitActive != nil {
+			return "commit"
+		}
+		if a.branchActive != nil {
+			return "branch"
+		}
 		if a.workbenchOpen {
 			return "workbench"
 		}
-	}
-	if a.readerActive != nil {
-		return "reader"
-	}
-	if a.diffActive != nil {
-		return "diff"
-	}
-	if a.commitActive != nil {
-		return "commit"
-	}
-	if a.branchActive != nil {
-		return "branch"
-	}
-	if a.activeTab != "" {
-		return "run"
-	}
-	// The workbench tab, while open, is what the middle falls back to.
-	if a.workbenchOpen {
-		return "workbench"
+		return ""
 	}
 	return ""
 }
 
-// globalTabStrip is the one tab row every mode wears: sessions, open files and
-// open patches side by side, each closing and activating like the others.
+// globalTabStrip draws the tab strip for the active Activity Rail group so
+// Agent sessions, Code files, and Git tabs never collide in one shared row.
 func (a *App) globalTabStrip(c *ui.Context) {
+	mode := a.mode()
 	ui.Row(c).Height(topBarHeight).PaddingStart(12).PaddingEnd(12).Gap(6).
 		AlignItems(ui.Center).Children(func() {
+		if a.returnTo.active && a.returnTo.mode != mode {
+			a.returnAnchorPill(c)
+		}
 		ui.ScrollHorizontal(c).Shrink(0).Children(func() {
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-				for _, tab := range a.mainTabs() {
-					if a.stripCurrentProject && tab.ProjectID != a.activeProject {
-						continue
+				switch mode {
+				case workspace.Agent:
+					for _, tab := range a.mainTabs() {
+						if a.stripCurrentProject && tab.ProjectID != a.activeProject {
+							continue
+						}
+						a.tabItem(c, tab)
 					}
-					a.tabItem(c, tab)
-				}
-				// The workbench joins the strip like any other tab: after the
-				// sessions already open, never forced in front of them.
-				if a.workbenchOpen {
-					a.workbenchTabChip(c)
-				}
-				for _, tab := range a.readerTabs {
-					a.readerTabChip(c, tab)
-				}
-				for _, tab := range a.diffTabs {
-					if a.stripCurrentProject && tab.projectID != a.activeProject {
-						continue
+				case workspace.Code:
+					for _, tab := range a.readerTabs {
+						a.readerTabChip(c, tab)
 					}
-					a.diffTabChip(c, tab)
-				}
-				for _, tab := range a.commitTabs {
-					if a.stripCurrentProject && tab.projectID != a.activeProject {
-						continue
+				case workspace.Git:
+					if a.workbenchOpen {
+						a.workbenchTabChip(c)
 					}
-					a.commitTabChip(c, tab)
-				}
-				for _, tab := range a.branchTabs {
-					if a.stripCurrentProject && tab.projectID != a.activeProject {
-						continue
+					for _, tab := range a.diffTabs {
+						if a.stripCurrentProject && tab.projectID != a.activeProject {
+							continue
+						}
+						a.diffTabChip(c, tab)
 					}
-					a.branchTabChip(c, tab)
+					for _, tab := range a.commitTabs {
+						if a.stripCurrentProject && tab.projectID != a.activeProject {
+							continue
+						}
+						a.commitTabChip(c, tab)
+					}
+					for _, tab := range a.branchTabs {
+						if a.stripCurrentProject && tab.projectID != a.activeProject {
+							continue
+						}
+						a.branchTabChip(c, tab)
+					}
 				}
 			})
 		})
 		a.dragBand(c)
-		a.toggleButton(c, "list", t("只显示当前项目", "Current project only"), a.stripCurrentProject, func() {
-			a.stripCurrentProject = !a.stripCurrentProject
-		})
-		a.iconButton(c, "plus", t("新建会话", "New session"), func() {
-			if pr, ok := a.project(a.activeProject); ok {
-				a.newSession(pr, "")
+		switch mode {
+		case workspace.Agent:
+			a.toggleButton(c, "list", t("只显示当前项目", "Current project only"), a.stripCurrentProject, func() {
+				a.stripCurrentProject = !a.stripCurrentProject
+			})
+			a.iconButton(c, "plus", t("新建会话", "New session"), func() {
+				if pr, ok := a.project(a.activeProject); ok {
+					a.newSession(pr, "")
+				}
+			})
+			a.toggleButton(c, "panels", t("切换右栏", "Toggle sidebar"), !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
+		case workspace.Code:
+			a.toggleButton(c, "panels", t("切换右栏", "Toggle sidebar"), !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
+		case workspace.Git:
+			a.toggleButton(c, "list", t("只显示当前项目", "Current project only"), a.stripCurrentProject, func() {
+				a.stripCurrentProject = !a.stripCurrentProject
+			})
+			if a.frontKind() != "workbench" {
+				a.toggleButton(c, "panels", t("切换右栏", "Toggle sidebar"), !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
 			}
-		})
-		a.toggleButton(c, "panels", t("切换右栏", "Toggle sidebar"), !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
+		}
 	})
+}
+
+// returnAnchorPill draws the compact back button shown after a cross-mode jump.
+func (a *App) returnAnchorPill(c *ui.Context) {
+	p := a.palette
+	label := a.returnTo.label
+	if label == "" {
+		switch a.returnTo.mode {
+		case workspace.Agent:
+			label = t("返回 Agent", "Back to Agent")
+		case workspace.Code:
+			label = t("返回 Code", "Back to Code")
+		case workspace.Git:
+			label = t("返回 Git", "Back to Git")
+		}
+	}
+	btn := ui.ButtonBase(c).Height(26).Padding(0, 8).Radius(6).Shrink(0).
+		Background(p.Chip).Label(label).Tooltip(label + " (⌘[)")
+	if btn.Hovered() {
+		btn.Background(p.ChipHover)
+	}
+	btn.Children(func() {
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+			if svg := Chrome("chevron-left"); svg != nil {
+				ui.Icon(c, svg).Size(11, 11).TextColor(p.Brand)
+			}
+			ui.Text(c, label).FontSize(11).FontWeight(500).TextColor(p.Brand).SingleLine()
+		})
+	})
+	if btn.Clicked() {
+		a.returnFromAnchor()
+	}
 }
 
 // diffTabChip draws one open patch as a tab: its file name, the commit it

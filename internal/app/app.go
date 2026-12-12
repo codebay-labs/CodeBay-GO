@@ -159,7 +159,9 @@ type App struct {
 	// agentRPC is the control-plane link to the daemon's ACP sessions. Nil
 	// until a daemon is attached, which is why ACP mode refuses to start
 	// without one.
-	agentRPC *agentClient
+	agentRPC           *agentClient
+	agentDisconnected  bool
+	homeComposerThumbs map[string]ui.ImageSource
 	// remotes are the server daemons this window talks to over SSH tunnels,
 	// keyed by the project's Remote destination.
 	remotes   map[string]*remoteBackend
@@ -186,9 +188,10 @@ type App struct {
 	// remoteCache is the local stale-while-revalidate copy of remote reads:
 	// panels, history and file text open from it at once, then refresh.
 	remoteCache *remotecache.Store
-	// front names which kind of tab the middle column shows: run, reader or
-	// diff. One strip carries all three kinds across every mode.
+	// front tracks the active tab kind inside the Git group (workbench, diff,
+	// commit, or branch). Agent and Code groups own their own tabs exclusively.
 	front      string
+	returnTo   returnAnchor
 	diffTabs   []*diffTab
 	diffActive *diffTab
 	diffSeq    int
@@ -395,9 +398,11 @@ type App struct {
 	diffStage *diffStageContext
 	// diffProject is the repository root the open patch was read from: an
 	// answer that arrives after a project switch must not fill it.
-	diffProject string
-	diffNotice  string
-	diffBusy    bool
+	diffProject  string
+	diffNotice   string
+	diffBusy     bool
+	diffChain    []diffChainItem
+	diffChainIdx int
 
 	// Platform workstream.
 	platformReady bool
@@ -557,6 +562,14 @@ func (a *App) useDaemon() {
 			a.post(func() { a.applyAgentEvent(ev) })
 		})
 		if err == nil {
+			client.SetOnState(func(connected bool) {
+				a.post(func() {
+					a.agentDisconnected = !connected
+					if connected {
+						go a.syncAgentTabsFrom(client, "")
+					}
+				})
+			})
 			a.agentRPC = client
 			go a.sweepStaleAgentSessions(client)
 			a.post(a.restoreAgentTabs)
@@ -1236,7 +1249,7 @@ func (a *App) runningTabForSession(projectID, sessionID string) *Tab {
 		return nil
 	}
 	for _, tab := range a.runs.List() {
-		if tab.SessionID != sessionID || !tabOnSurface(tab, "main") {
+		if !tab.matchesSession(sessionID) || !tabOnSurface(tab, "main") {
 			continue
 		}
 		if projectID != "" && tab.ProjectID != projectID {
@@ -1255,6 +1268,9 @@ func (a *App) openSession(p projects.Project, s agentsession.AgentSession) {
 	// that tab, so asking for it again focuses it instead of starting a second
 	// agent over the same history. The rail draws the row it belongs to.
 	if tab := a.runningTabForSession(p.ID, s.ID); tab != nil {
+		if a.mode() != workspace.Agent {
+			a.switchMode(workspace.Agent)
+		}
 		a.setActiveRun(tab.ID)
 		a.activeProject = tab.ProjectID
 		return
@@ -1517,7 +1533,17 @@ func (a *App) SetModeForRender(mode int) {
 
 // SetGitPaneForRender picks the Git rail's sub-page, for the headless harness:
 // the history and branches screenshots need their pane.
-func (a *App) SetGitPaneForRender(pane int) { a.gitPane = pane }
+func (a *App) SetGitPaneForRender(pane int) {
+	a.gitPane = pane
+	if a.workbench != nil {
+		switch pane {
+		case 2:
+			a.workbench.mainView = wbViewBranches
+		default:
+			a.workbench.mainView = wbViewLog
+		}
+	}
+}
 
 // ClosePaletteForRender closes the palette, for the headless harness.
 func (a *App) ClosePaletteForRender() { a.paletteOpen = false }
@@ -1803,19 +1829,58 @@ func (a *App) View(c *ui.Context) {
 		if c.Shortcut(ui.Cmd, ui.KeyR) {
 			a.refreshWorkbench()
 		}
+		if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyK) {
+			a.ensureWorkbench()
+			a.openWBPushModal(nil)
+		}
+		if c.Shortcut(ui.Cmd, ui.KeyT) {
+			a.ensureWorkbench()
+			a.openWBUpdateModal()
+		}
+		if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyEnter) {
+			a.ensureWorkbench()
+			a.wbCommit(true)
+		} else if c.Shortcut(ui.Cmd, ui.KeyEnter) {
+			a.ensureWorkbench()
+			a.wbCommit(false)
+		}
 	case workspace.Code:
 		if project, ok := a.project(a.activeProject); ok && c.Shortcut(ui.Cmd, ui.KeyR) {
 			a.refreshPanels(project)
 		}
 	}
+	// Diff file-chain navigation (⌘⌥← / ⌘⌥→) whenever a diff tab or preview diff is visible.
+	if a.diffChainActive() {
+		if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyLeft) {
+			a.stepDiffChain(-1)
+		}
+		if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyRight) {
+			a.stepDiffChain(1)
+		}
+	}
+	if a.returnTo.active && c.Shortcut(ui.Cmd, ui.KeyBracketLeft) {
+		a.returnFromAnchor()
+	}
+	if tab := a.activeExpandedInspectorTab(); tab != nil && c.Shortcut(0, ui.KeyEscape) {
+		tab.agentInspectorExpanded = false
+	}
 	if !a.platformReady && c.Shortcut(ui.Cmd, ui.KeyW) {
 		a.closeFrontTab()
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyF) {
-		if state := a.readerFindState(); state != nil {
-			// While a file is open, Cmd+F searches it, as in any editor.
-			state.Run(editor.Find)
-		} else {
+		if a.mode() == workspace.Code {
+			if state := a.readerFindState(); state != nil {
+				// While a file is open, Cmd+F searches it, as in any editor.
+				state.Run(editor.Find)
+			}
+		} else if tab := a.runs.Get(a.activeTab); tab != nil && tab.IsAgent() && !tab.cover && a.frontKind() == "run" {
+			tab.agentFindOpen = !tab.agentFindOpen
+			if !tab.agentFindOpen {
+				tab.agentFindQuery = ""
+				tab.agentFindMatches = nil
+				tab.agentFindIdx = 0
+			}
+		} else if a.mode() == workspace.Agent {
 			a.findOpen = !a.findOpen
 			if !a.findOpen {
 				a.closeFind(a.runs.Get(a.activeTab))
@@ -1827,29 +1892,30 @@ func (a *App) View(c *ui.Context) {
 	if !a.platformReady && c.Shortcut(ui.Cmd, ui.KeyBackslash) {
 		a.toggleRail()
 	}
-	// The reader autosaves on a pause; ⌘S saves now, as an editor does.
-	if a.previewPath != "" && c.Shortcut(ui.Cmd, ui.KeyS) {
-		a.savePreview()
-	}
-	// ⌥⌘L formats the file through its language server, as JetBrains does.
-	if a.previewPath != "" && c.Shortcut(ui.Cmd|ui.Alt, ui.KeyL) {
-		a.formatPreview()
-	}
-	// ⌥⌘O tidies the imports the same way: the missing ones in, the unused out.
-	if a.previewPath != "" && c.Shortcut(ui.Cmd|ui.Alt, ui.KeyO) {
-		a.organizeImportsPreview()
-	}
-	if a.previewPath != "" && c.Shortcut(ui.Shift, ui.KeyF6) {
-		a.beginSymbolRename()
-	}
-	if a.previewPath != "" && c.Shortcut(ui.Alt, ui.KeyF7) {
-		a.findUsages()
-	}
-	if a.previewPath != "" && c.Shortcut(ui.Cmd|ui.Alt, ui.KeyLeft) {
-		a.navigateBack()
-	}
-	if a.previewPath != "" && c.Shortcut(ui.Cmd|ui.Alt, ui.KeyRight) {
-		a.navigateForward()
+	// Code-group editor chords stay scoped to Code mode so they never fire
+	// against a background reader tab while working in Agent or Git.
+	if a.mode() == workspace.Code && a.previewPath != "" {
+		if c.Shortcut(ui.Cmd, ui.KeyS) {
+			a.savePreview()
+		}
+		if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyL) {
+			a.formatPreview()
+		}
+		if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyO) {
+			a.organizeImportsPreview()
+		}
+		if c.Shortcut(ui.Shift, ui.KeyF6) {
+			a.beginSymbolRename()
+		}
+		if c.Shortcut(ui.Alt, ui.KeyF7) {
+			a.findUsages()
+		}
+		if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyLeft) {
+			a.navigateBack()
+		}
+		if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyRight) {
+			a.navigateForward()
+		}
 	}
 	if a.findOpen && c.Shortcut(ui.Cmd, ui.KeyEscape) {
 		a.closeFind(a.runs.Get(a.activeTab))
@@ -1878,6 +1944,7 @@ func (a *App) View(c *ui.Context) {
 	a.folderPanel(c)
 	a.lspServersPanel(c)
 	a.dockDialogs(c)
+	a.wbAllModals(c)
 	a.syncWindowTitle()
 
 	a.errorToasts(c)

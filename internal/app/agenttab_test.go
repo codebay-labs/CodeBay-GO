@@ -3,7 +3,6 @@ package app
 import (
 	"encoding/json"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
@@ -11,6 +10,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
 func TestAgentEventsFoldIntoTheTab(t *testing.T) {
@@ -85,12 +85,13 @@ func TestAgentDockStacksSessionGit(t *testing.T) {
 		t.Fatalf("no session file row; texts = %v", tt.Texts())
 	}
 	tt.ClickAt(row.X+row.W/2, row.Y+row.H/2)
-	// agentOpenChange reads git off-thread; wait for the middle diff tab.
-	deadline := time.Now().Add(2 * time.Second)
-	for state.diffActive == nil && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
+	tt.Frame()
+	// Clicking a changed file inside Agent mode opens the right-side Inspector
+	// Diff view without leaving the conversation or polluting the tab strip.
+	if agentInspectorKind(tab) != agentInspectorDiff || tab.agentSplitDiffPath != "b.go" {
+		t.Fatalf("click did not open Agent Inspector Diff: kind=%q path=%q", agentInspectorKind(tab), tab.agentSplitDiffPath)
 	}
-	if state.diffActive == nil || state.diffActive.change.Path != "b.go" {
-		t.Fatalf("click did not open the middle diff tab: %+v", state.diffActive)
+	if state.mode() != workspace.Agent || state.diffActive != nil {
+		t.Fatalf("click left Agent mode or opened Git diff tab: mode=%v diff=%+v", state.mode(), state.diffActive)
 	}
 }

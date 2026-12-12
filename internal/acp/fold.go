@@ -2,6 +2,7 @@ package acp
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -56,11 +57,14 @@ const (
 	EntryError   = "error"
 )
 
-// ToolDiff is one file a tool call edited, with its line statistics.
+// ToolDiff is one file a tool call edited, with its line statistics and an
+// optional compact unified diff preview so the timeline and approval bar can
+// show what changed inline.
 type ToolDiff struct {
 	Path    string `json:"path"`
 	Added   int    `json:"added"`
 	Removed int    `json:"removed"`
+	Patch   string `json:"patch,omitempty"`
 }
 
 // Image is a picture a prompt or a tool carried, kept as base64 so the timeline
@@ -100,6 +104,9 @@ type Entry struct {
 	// concluding agent message for the turn's footer.
 	Tokens uint64 `json:"tokens,omitempty"`
 	Cost   *Cost  `json:"cost,omitempty"`
+	// Checkpoint is the git tree hash captured before this user turn began,
+	// enabling per-turn diff inspection and one-click rollback.
+	Checkpoint string `json:"checkpoint,omitempty"`
 }
 
 // Change says what one update did to the timeline: Index names the entry, and
@@ -364,10 +371,98 @@ func toolContent(raw json.RawMessage) (string, []ToolDiff, []Image) {
 				oldText = *item.OldText
 			}
 			added, removed := lineStats(oldText, item.NewText)
-			diffs = append(diffs, ToolDiff{Path: item.Path, Added: added, Removed: removed})
+			patch := buildInlineDiff(oldText, item.NewText)
+			diffs = append(diffs, ToolDiff{Path: item.Path, Added: added, Removed: removed, Patch: patch})
 		}
 	}
 	return out.String(), diffs, images
+}
+
+// ExtractDiffs pulls any inline file diffs out of a tool call's content payload,
+// used by approval surfaces to preview pending edits before the user allows them.
+func ExtractDiffs(raw json.RawMessage) []ToolDiff {
+	_, diffs, _ := toolContent(raw)
+	return diffs
+}
+
+const (
+	maxInlineDiffLines = 200
+	maxInlineDiffBytes = 16 << 10
+)
+
+// buildInlineDiff produces a compact unified-style diff excerpt between oldText
+// and newText, trimmed at prefix/suffix equality with up to 3 lines of context.
+func buildInlineDiff(oldText, newText string) string {
+	if oldText == newText {
+		return ""
+	}
+	split := func(s string) []string {
+		if s == "" {
+			return nil
+		}
+		s = strings.TrimSuffix(s, "\n")
+		return strings.Split(s, "\n")
+	}
+	a, b := split(oldText), split(newText)
+	// Strip common prefix and suffix to focus on the changed region.
+	pre := 0
+	for pre < len(a) && pre < len(b) && a[pre] == b[pre] {
+		pre++
+	}
+	suf := 0
+	for suf < len(a)-pre && suf < len(b)-pre && a[len(a)-1-suf] == b[len(b)-1-suf] {
+		suf++
+	}
+	ctxBefore := min(3, pre)
+	ctxAfter := min(3, suf)
+
+	var out strings.Builder
+	lines := 0
+	writeLine := func(prefix, text string) bool {
+		if lines >= maxInlineDiffLines || out.Len() >= maxInlineDiffBytes {
+			return false
+		}
+		if out.Len() > 0 {
+			out.WriteByte('\n')
+		}
+		out.WriteString(prefix)
+		out.WriteString(text)
+		lines++
+		return true
+	}
+
+	oldStart := pre - ctxBefore + 1
+	newStart := pre - ctxBefore + 1
+	oldCount := (len(a) - pre - suf) + ctxBefore + ctxAfter
+	newCount := (len(b) - pre - suf) + ctxBefore + ctxAfter
+	header := fmt.Sprintf("@@ -%d,%d +%d,%d @@", oldStart, oldCount, newStart, newCount)
+	writeLine("", header)
+
+	for i := pre - ctxBefore; i < pre; i++ {
+		if !writeLine(" ", a[i]) {
+			out.WriteString("\n… (diff truncated)")
+			return out.String()
+		}
+	}
+	for i := pre; i < len(a)-suf; i++ {
+		if !writeLine("-", a[i]) {
+			out.WriteString("\n… (diff truncated)")
+			return out.String()
+		}
+	}
+	for i := pre; i < len(b)-suf; i++ {
+		if !writeLine("+", b[i]) {
+			out.WriteString("\n… (diff truncated)")
+			return out.String()
+		}
+	}
+	for i := len(a) - suf; i < len(a)-suf+ctxAfter; i++ {
+		if !writeLine(" ", a[i]) {
+			out.WriteString("\n… (diff truncated)")
+			return out.String()
+		}
+	}
+	return out.String()
 }
 
 // contentImages reads the image blocks of a content value.

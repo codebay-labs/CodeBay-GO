@@ -20,12 +20,13 @@ type AgentKind string
 
 // Built-ins keep their raw values: settings, indexes and saved tabs store them.
 const (
-	ClaudeCode AgentKind = "claudeCode"
-	Codex      AgentKind = "codex"
-	OpenCode   AgentKind = "openCode"
-	DeepSeek   AgentKind = "deepSeek"
-	OMP        AgentKind = "omp"
-	Pi         AgentKind = "pi"
+	ClaudeCode  AgentKind = "claudeCode"
+	Codex       AgentKind = "codex"
+	OpenCode    AgentKind = "openCode"
+	DeepSeek    AgentKind = "deepSeek"
+	Antigravity AgentKind = "antigravity"
+	OMP         AgentKind = "omp"
+	Pi          AgentKind = "pi"
 )
 
 // CustomPrefix keeps a user's agent from colliding with a built-in name.

@@ -196,8 +196,8 @@ func (w *Writer) repository(ctx context.Context, directory string) (repository, 
 		common = filepath.Join(base, common)
 	}
 	return repository{
-		root: resolveExisting(strings.TrimSpace(lines[0])),
-		key:  resolveExisting(common),
+		root: resolveIfLocal(strings.TrimSpace(lines[0])),
+		key:  resolveIfLocal(common),
 	}, nil
 }
 
@@ -304,6 +304,18 @@ func commandName(args []string) string {
 		}
 	}
 	return "git"
+}
+
+// resolveIfLocal resolves symlinks only when path itself exists on this host.
+// A remote Linux path such as /home/user/repo does not exist locally on macOS,
+// where walking up to /home would rewrite it into /System/Volumes/Data/home/...
+// and break both remote host routing and remote git execution.
+func resolveIfLocal(path string) string {
+	clean := filepath.Clean(path)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return resolved
+	}
+	return clean
 }
 
 // resolveExisting resolves the symlinks of the nearest ancestor that exists, then

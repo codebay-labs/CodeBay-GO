@@ -74,6 +74,13 @@ type FileChange struct {
 type Status struct {
 	// Branch is empty when HEAD is detached.
 	Branch string
+	// DetachedOID is the commit hash reported by branch.oid (empty on unborn HEAD).
+	DetachedOID string
+	// Upstream is the configured upstream ref (e.g. "origin/main"), empty if unset.
+	Upstream string
+	// Ahead and Behind are how far HEAD drifted from Upstream.
+	Ahead  int
+	Behind int
 	// RepositoryRoot is git's answer, which differs when the project is a
 	// subdirectory of a monorepo.
 	RepositoryRoot string
@@ -110,8 +117,15 @@ func ParseStatus(text string) Status {
 
 		switch record[0] {
 		case '#':
-			if name, ok := headerValue(record, "# branch.head"); ok && name != "(detached)" {
+			if oid, ok := headerValue(record, "# branch.oid"); ok && oid != "(initial)" {
+				status.DetachedOID = oid
+			} else if name, ok := headerValue(record, "# branch.head"); ok && name != "(detached)" {
 				status.Branch = name
+			} else if up, ok := headerValue(record, "# branch.upstream"); ok {
+				status.Upstream = up
+			} else if ab, ok := headerValue(record, "# branch.ab"); ok {
+				ahead, behind := parseAheadBehind(ab)
+				status.Ahead, status.Behind = ahead, behind
 			}
 
 		case '1':
@@ -157,6 +171,21 @@ func ParseStatus(text string) Status {
 		// newer git, and skipping it beats failing the read.
 	}
 	return status
+}
+
+// parseAheadBehind reads porcelain v2's "+<ahead> -<behind>" header value.
+func parseAheadBehind(value string) (ahead, behind int) {
+	fields := strings.Fields(value)
+	if len(fields) < 2 {
+		return 0, 0
+	}
+	if a, ok := parseInt(strings.TrimPrefix(fields[0], "+")); ok && a != nil {
+		ahead = *a
+	}
+	if b, ok := parseInt(strings.TrimPrefix(fields[1], "-")); ok && b != nil {
+		behind = *b
+	}
+	return ahead, behind
 }
 
 // statusChanges is the two changes one XY pair can describe.

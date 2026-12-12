@@ -185,6 +185,51 @@ func (r Reader) FileHistory(
 	return ParseLog(output.Stdout), nil
 }
 
+// Unpushed lists commits reachable from HEAD that are not yet on upstream.
+// When upstream is empty (an unpublished local branch), it lists commits not
+// yet present on any remote tracking branch, capped at limit.
+func (r Reader) Unpushed(
+	ctx context.Context, repoRoot, upstream string, limit int,
+) ([]Commit, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	args := []string{
+		"log", "--no-color", "--date-order",
+		"--format=" + LogFormat,
+		fmt.Sprintf("--max-count=%d", limit),
+	}
+	if upstream != "" {
+		args = append(args, upstream+"..HEAD")
+	} else {
+		args = append(args, "HEAD", "--not", "--remotes")
+	}
+	output, err := r.Runner.QueryLimited(ctx, repoRoot, gitx.TierRead, LogLimit, args...)
+	if err != nil {
+		return nil, err
+	}
+	if output.Status != 0 {
+		if r.emptyRepository(ctx, repoRoot) {
+			return nil, nil
+		}
+		// If upstream ref no longer exists locally, fall back to listing commits not on any remote.
+		if upstream != "" {
+			fallback, ferr := r.Runner.QueryLimited(
+				ctx, repoRoot, gitx.TierRead, LogLimit,
+				"log", "--no-color", "--date-order",
+				"--format="+LogFormat,
+				fmt.Sprintf("--max-count=%d", limit),
+				"HEAD", "--not", "--remotes",
+			)
+			if ferr == nil && fallback.Status == 0 {
+				return ParseLog(fallback.Stdout), nil
+			}
+		}
+		return nil, gitError("log unpushed", output)
+	}
+	return ParseLog(output.Stdout), nil
+}
+
 // args is the whole command line for one log read.
 func (o Options) args() []string {
 	args := make([]string, 0, 24)

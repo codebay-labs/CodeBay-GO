@@ -40,7 +40,7 @@ func TestRegistryListsBuiltinsInDisplayOrder(t *testing.T) {
 	}
 	want := []agentsession.AgentKind{
 		agentsession.ClaudeCode, agentsession.Codex, agentsession.OpenCode,
-		agentsession.DeepSeek, agentsession.OMP, agentsession.Pi,
+		agentsession.DeepSeek, agentsession.Antigravity, agentsession.OMP, agentsession.Pi,
 	}
 	if len(kinds) != len(want) {
 		t.Fatalf("kinds = %v", kinds)

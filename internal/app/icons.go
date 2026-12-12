@@ -92,7 +92,7 @@ func FileIcon(path string, isDir, isOpen, isDark bool) *ui.SVG {
 
 }
 
-// AgentIcon is the mark of one of the six built-in agents; nil when unknown.
+// AgentIcon is the mark of one of the built-in agents; nil when unknown.
 func AgentIcon(kind string) *ui.SVG {
 	switch strings.ToLower(strings.TrimPrefix(kind, "custom:")) {
 	case "claudecode", "claude":
@@ -101,6 +101,8 @@ func AgentIcon(kind string) *ui.SVG {
 		return loadAgentIcon("codex")
 	case "deepseek":
 		return loadAgentIcon("deepseek")
+	case "antigravity", "agy":
+		return loadAgentIcon("antigravity")
 	case "omp":
 		return loadAgentIcon("omp")
 	case "opencode":

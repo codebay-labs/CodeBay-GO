@@ -29,10 +29,17 @@ func (a *App) homeShowsInk() bool {
 	return !tab.IsWeb() && tab.Term() == nil
 }
 
-// homeInkTarget is where the wash sits: 0 showing, 1 gone once the user has
-// something to say. An empty draft keeps it, so the page opens with the wash and
-// the first keystroke starts the fade.
+// homeInkTarget is where the wash sits: 0 showing on the empty cover, 1 gone
+// once the cover draft has text, and a soft translucent veil during an active
+// ACP conversation so the ink stays as quiet paper texture without competing
+// with message contrast.
 func (a *App) homeInkTarget() float32 {
+	if tab := a.runs.Get(a.activeTab); tab != nil && tab.IsAgent() && !tab.cover && a.frontKind() == "run" {
+		if a.palette.Dark {
+			return 0.66
+		}
+		return 0.72
+	}
 	if strings.TrimSpace(*a.homeDraft()) != "" || len(a.draftAttachments) > 0 || len(a.draftImages) > 0 {
 		return 1
 	}

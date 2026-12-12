@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/jpeg"
 	_ "image/png"
@@ -18,7 +19,10 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
+	"github.com/codebay-labs/codebay-go/internal/attention"
 	"github.com/codebay-labs/codebay-go/internal/files"
+	"github.com/codebay-labs/codebay-go/internal/gitdiff"
+	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/projects"
@@ -38,6 +42,12 @@ type agentAttachment struct {
 type agentPendingRequest struct {
 	ID      int64
 	Request acp.PermissionRequest
+}
+
+// agentPendingElicitation is one interactive question the agent waits for.
+type agentPendingElicitation struct {
+	ID      int64
+	Request acp.ElicitationRequest
 }
 
 // acpEnabled reports whether this agent's sessions open as ACP conversations
@@ -156,6 +166,9 @@ func (a *App) startACPSessionOn(tab *Tab, p projects.Project, kind launch.Kind, 
 	}
 	tab.remote = p.Remote
 	tab.agentSession = resume
+	if resume != "" {
+		tab.SessionID = resume
+	}
 	tab.restore = restore
 	a.err = ""
 
@@ -171,18 +184,18 @@ func (a *App) startACPSessionOn(tab *Tab, p projects.Project, kind launch.Kind, 
 		}
 		var out map[string]any
 		err := client.callRPC(protocol.MethodAgentStart, map[string]any{
-			"id":          id,
-			"project_id":  p.ID,
-			"agent":       string(kind),
-			"cwd":         adapterCwd,
-			"argv":        argv,
-			"title":       title,
-			"prompt":      prompt,
-			"attachments": agentAttachmentMaps(atts),
-			"resume":      resume,
-			"restore":     restore,
+			"id":           id,
+			"project_id":   p.ID,
+			"agent":        string(kind),
+			"cwd":          adapterCwd,
+			"argv":         argv,
+			"title":        title,
+			"prompt":       prompt,
+			"attachments":  agentAttachmentMaps(atts),
+			"resume":       resume,
+			"restore":      restore,
 			"auto_approve": tab.agentAutoApprove,
-			"version":     "1",
+			"version":      "1",
 		}, &out)
 		if err != nil {
 			a.post(func() { a.failAgentTab(tab, err.Error()) })
@@ -254,27 +267,63 @@ func agentAttachmentMaps(atts []agentAttachment) []map[string]any {
 	return out
 }
 
-func (a *App) agentSend(tab *Tab) {
-	if tab == nil || a.agentClientFor(tab) == nil {
-		return
+// agentSetNote flashes a short feedback pill under the active conversation's
+// composer so copy/queue/revert confirmations are always visible on screen.
+func (a *App) agentSetNote(tab *Tab, msg string) {
+	a.status = msg
+	if tab != nil {
+		tab.agentStatusNote = msg
+		tab.agentStatusNoteAt = time.Now()
 	}
+}
+
+func (a *App) takeComposerMessage(tab *Tab) (string, []agentAttachment, bool) {
 	text := strings.TrimSpace(tab.agentDraft)
 	if tab.agentSlashCmd != "" {
 		text = strings.TrimSpace("/" + tab.agentSlashCmd + " " + text)
 	}
 	text = pastedPrompt(text, tab.agentPasted)
 	if text == "" && len(tab.agentAttachments) == 0 {
-		return
+		return "", nil, false
 	}
-	if tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusNeedsInput {
-		a.status = t("Agent 正在工作，先停止或等这一轮结束。", "The agent is working; stop it or wait for the turn to end.")
-		return
+	if text != "" {
+		if n := len(tab.agentPromptHistory); n == 0 || tab.agentPromptHistory[n-1] != text {
+			tab.agentPromptHistory = append(tab.agentPromptHistory, text)
+			if len(tab.agentPromptHistory) > 50 {
+				tab.agentPromptHistory = tab.agentPromptHistory[len(tab.agentPromptHistory)-50:]
+			}
+		}
+		tab.agentHistoryIdx = len(tab.agentPromptHistory)
 	}
-	attachments := agentAttachmentMaps(tab.agentAttachments)
+	atts := append([]agentAttachment(nil), tab.agentAttachments...)
 	tab.agentDraft = ""
 	tab.agentAttachments = nil
 	tab.agentPasted = nil
 	tab.agentSlashCmd = ""
+	return text, atts, true
+}
+
+func (a *App) agentSend(tab *Tab) {
+	if tab == nil || a.agentClientFor(tab) == nil {
+		return
+	}
+	if tab.agentStatus == acpservice.StatusDormant {
+		text, atts, ok := a.takeComposerMessage(tab)
+		if !ok {
+			return
+		}
+		a.agentWakeDormant(tab, text, atts)
+		return
+	}
+	if tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusNeedsInput {
+		a.agentQueueAdd(tab)
+		return
+	}
+	text, atts, ok := a.takeComposerMessage(tab)
+	if !ok {
+		return
+	}
+	attachments := agentAttachmentMaps(atts)
 	client := a.agentClientFor(tab)
 	id := tab.ID
 	go func() {
@@ -285,6 +334,637 @@ func (a *App) agentSend(tab *Tab) {
 			a.post(func() { a.err = err.Error() })
 		}
 	}()
+}
+
+// agentQueueAdd appends the composer's message to the session's follow-up queue
+// so it runs automatically once the current turn finishes.
+func (a *App) agentQueueAdd(tab *Tab) {
+	if tab == nil || a.agentClientFor(tab) == nil {
+		return
+	}
+	text, atts, ok := a.takeComposerMessage(tab)
+	if !ok {
+		return
+	}
+	attachments := agentAttachmentMaps(atts)
+	client := a.agentClientFor(tab)
+	id := tab.ID
+	a.agentSetNote(tab, t("已加入跟进队列，本轮结束后自动发送", "Queued to send after this turn"))
+	go func() {
+		var out map[string]any
+		if err := client.callRPC(protocol.MethodAgentQueue, map[string]any{
+			"id": id, "action": "add", "text": text, "attachments": attachments,
+		}, &out); err != nil {
+			a.post(func() { a.err = err.Error() })
+		}
+	}()
+}
+
+// agentSteer interrupts the active turn and immediately sends the composer's
+// message, keeping whatever the agent already produced.
+func (a *App) agentSteer(tab *Tab) {
+	if tab == nil || a.agentClientFor(tab) == nil {
+		return
+	}
+	if tab.agentStatus != acpservice.StatusRunning && tab.agentStatus != acpservice.StatusNeedsInput {
+		a.agentSend(tab)
+		return
+	}
+	text, atts, ok := a.takeComposerMessage(tab)
+	if !ok {
+		return
+	}
+	attachments := agentAttachmentMaps(atts)
+	client := a.agentClientFor(tab)
+	id := tab.ID
+	a.agentSetNote(tab, t("正在打断当前轮次并发送…", "Interrupting current turn to steer…"))
+	go func() {
+		var out map[string]any
+		if err := client.callRPC(protocol.MethodAgentSteer, map[string]any{
+			"id": id, "text": text, "attachments": attachments,
+		}, &out); err != nil {
+			a.post(func() { a.err = err.Error() })
+		}
+	}()
+}
+
+func (a *App) agentQueueRemove(tab *Tab, itemID int64) {
+	if tab == nil || a.agentClientFor(tab) == nil {
+		return
+	}
+	client := a.agentClientFor(tab)
+	id := tab.ID
+	go func() {
+		_ = client.callRPC(protocol.MethodAgentQueue, map[string]any{
+			"id": id, "action": "remove", "item_id": itemID,
+		}, nil)
+	}()
+}
+
+func (a *App) agentQueuePromote(tab *Tab, itemID int64) {
+	if tab == nil || a.agentClientFor(tab) == nil {
+		return
+	}
+	client := a.agentClientFor(tab)
+	id := tab.ID
+	a.agentSetNote(tab, t("正在插队发送…", "Interrupting to run queued prompt…"))
+	go func() {
+		if err := client.callRPC(protocol.MethodAgentQueue, map[string]any{
+			"id": id, "action": "promote", "item_id": itemID,
+		}, nil); err != nil {
+			a.post(func() { a.err = err.Error() })
+		}
+	}()
+}
+
+// agentQueueEdit pulls a queued item back into the composer for editing.
+func (a *App) agentQueueEdit(tab *Tab, item acpservice.QueuedPrompt) {
+	if tab == nil {
+		return
+	}
+	if strings.TrimSpace(tab.agentDraft) != "" {
+		tab.agentDraft = item.Text + "\n" + tab.agentDraft
+	} else {
+		tab.agentDraft = item.Text
+	}
+	tab.agentRefocus = true
+	a.agentQueueRemove(tab, item.ID)
+}
+
+// agentElicitAnswer answers or declines the pending elicitation request.
+func (a *App) agentElicitAnswer(tab *Tab, action string, content map[string]any) {
+	if tab == nil || tab.agentElicit == nil || a.agentClientFor(tab) == nil {
+		return
+	}
+	elicit := tab.agentElicit
+	tab.agentElicit = nil
+	tab.agentElicitDraft = nil
+	client := a.agentClientFor(tab)
+	id := tab.ID
+	go func() {
+		_ = client.callRPC(protocol.MethodAgentElicit, map[string]any{
+			"id": id, "request_id": elicit.ID, "action": action, "content": content,
+		}, nil)
+	}()
+}
+
+// agentRetryPrompt resends a specific user prompt (or the last user turn).
+func (a *App) agentRetryPrompt(tab *Tab, prompt string) {
+	if tab == nil || strings.TrimSpace(prompt) == "" {
+		return
+	}
+	if tab.agentStatus == acpservice.StatusFailed || tab.agentStatus == acpservice.StatusClosed || tab.agentStatus == acpservice.StatusDormant {
+		a.agentRestartWithPrompt(tab, prompt)
+		return
+	}
+	tab.agentDraft = prompt
+	a.agentSend(tab)
+}
+
+// agentLastUserPrompt finds the most recent user prompt in the tab's timeline.
+func agentLastUserPrompt(tab *Tab) string {
+	if tab == nil {
+		return ""
+	}
+	for i := len(tab.agentEntries) - 1; i >= 0; i-- {
+		if tab.agentEntries[i].Kind == acp.EntryUser && strings.TrimSpace(tab.agentEntries[i].Text) != "" {
+			return tab.agentEntries[i].Text
+		}
+	}
+	return ""
+}
+
+// agentWakeDormant spawns the ACP child process on demand for a restored
+// snapshot tab, resuming its provider session and optionally sending a prompt.
+func (a *App) agentWakeDormant(tab *Tab, prompt string, atts []agentAttachment) {
+	if tab == nil {
+		return
+	}
+	project, ok := a.project(tab.ProjectID)
+	if !ok {
+		return
+	}
+	dir := tab.WorkspacePath
+	if dir == "" {
+		dir = project.Path
+	}
+	tab.agentStatus = acpservice.StatusStarting
+	tab.agentError = ""
+	a.startACPSessionOn(tab, project, launch.Kind(tab.AgentKind), dir, prompt, tab.agentSession, false, atts...)
+	tab.cover = false
+}
+
+// agentRestartSession restarts a failed or exited ACP session in place,
+// resuming its provider session id when available.
+func (a *App) agentRestartSession(tab *Tab) {
+	a.agentRestartWithPrompt(tab, "")
+}
+
+func (a *App) agentRestartWithPrompt(tab *Tab, prompt string) {
+	if tab == nil {
+		return
+	}
+	project, ok := a.project(tab.ProjectID)
+	if !ok {
+		return
+	}
+	dir := tab.WorkspacePath
+	if dir == "" {
+		dir = project.Path
+	}
+	client := a.agentClientFor(tab)
+	id := tab.ID
+	resume := tab.agentSession
+	tab.agentStatus = acpservice.StatusStarting
+	tab.agentError = ""
+	tab.agentRequest = nil
+	tab.agentElicit = nil
+	go func() {
+		if client != nil {
+			_ = client.callRPC(protocol.MethodAgentClose, map[string]any{"id": id}, nil)
+		}
+		a.post(func() {
+			a.startACPSessionOn(tab, project, launch.Kind(tab.AgentKind), dir, prompt, resume, false)
+			tab.cover = false
+		})
+	}()
+}
+
+// agentRevertCheckpoint rolls the workspace back to the snapshot taken before a
+// turn began.
+func (a *App) agentRevertCheckpoint(tab *Tab, checkpoint string) {
+	if tab == nil || checkpoint == "" || a.agentClientFor(tab) == nil {
+		return
+	}
+	client := a.agentClientFor(tab)
+	id := tab.ID
+	a.agentSetNote(tab, t("正在回滚到此轮之前…", "Reverting to checkpoint…"))
+	go func() {
+		var out map[string]any
+		err := client.callRPC(protocol.MethodAgentRevert, map[string]any{
+			"id": id, "checkpoint": checkpoint,
+		}, &out)
+		a.post(func() {
+			if err != nil {
+				a.err = err.Error()
+				return
+			}
+			a.agentSetNote(tab, t("工作区已回滚到此轮之前", "Worktree reverted to checkpoint"))
+			if p, ok := a.project(tab.ProjectID); ok {
+				a.refreshPanels(p)
+			}
+		})
+	}()
+}
+
+// agentOpenTurnDiff loads the unified diff since a turn's checkpoint into a
+// modal preview so the user can inspect any past turn's exact delta.
+func (a *App) agentOpenTurnDiff(tab *Tab, checkpoint, title string) {
+	if tab == nil || checkpoint == "" || a.agentClientFor(tab) == nil {
+		return
+	}
+	client := a.agentClientFor(tab)
+	id := tab.ID
+	tab.agentTurnDiffTitle = title
+	tab.agentTurnDiffPatch = t("正在计算本轮差异…", "Computing turn diff…")
+	tab.agentTurnDiffOpen = true
+	go func() {
+		var out struct {
+			Patch string `json:"patch"`
+		}
+		err := client.callRPC(protocol.MethodAgentTurnDiff, map[string]any{
+			"id": id, "checkpoint": checkpoint,
+		}, &out)
+		a.post(func() {
+			if err != nil {
+				tab.agentTurnDiffPatch = t("读取差异失败：", "Failed to compute diff: ") + err.Error()
+				return
+			}
+			if strings.TrimSpace(out.Patch) == "" {
+				tab.agentTurnDiffPatch = t("自此轮快照以来工作区无改动。", "No changes since this checkpoint.")
+				return
+			}
+			tab.agentTurnDiffPatch = out.Patch
+		})
+	}()
+}
+
+// agentOpenSplitDiff opens one changed file side-by-side beside the active ACP
+// conversation so the user can review code and steer the agent simultaneously.
+func (a *App) agentOpenSplitDiff(tab *Tab, path, area string) {
+	a.agentOpenSplitDiffWithPatch(tab, path, area, "")
+}
+
+// agentOpenSplitDiffWithPatch opens a file in the split diff dock face, falling
+// back to the ACP tool diff patch (from patchText or the tab's timeline) when
+// the file lives outside the Git repository or git diff has no patch for it.
+func (a *App) agentOpenSplitDiffWithPatch(tab *Tab, path, area, patchText string) {
+	if tab == nil {
+		return
+	}
+	project, ok := a.project(tab.ProjectID)
+	if !ok {
+		return
+	}
+	path = strings.TrimPrefix(path, "file://")
+	fallback := gitread.FileChange{Path: path, Kind: gitread.Modified, Area: gitread.Unstaged}
+	switch area {
+	case "staged":
+		fallback.Area = gitread.Staged
+	case "untracked":
+		fallback.Area = gitread.UntrackedArea
+		fallback.Kind = gitread.Added
+	case "conflicted":
+		fallback.Area = gitread.Conflicted
+	}
+	// The inspector renders inside the right dock; expand the dock if it was
+	// collapsed and remember to collapse it again when the inspector closes.
+	if agentInspectorKind(tab) == agentInspectorOverview && a.dockCollapsed {
+		tab.agentSplitHadDock = true
+		a.dockCollapsed = false
+	}
+	tab.agentInspectorMode = agentInspectorDiff
+	tab.agentSplitDiffPath = path
+	tab.agentSplitDiffArea = area
+	tab.agentSplitDiff = nil
+	tab.agentSplitDiffState = nil
+	tab.agentSplitDiffErr = ""
+	tab.agentSplitDiffBusy = true
+	if tab.agentSplitDiffWidth <= 0 {
+		tab.agentSplitDiffWidth = 460
+	}
+	toolPatch := parseToolDiffPatch(path, patchText)
+	if toolPatch == nil {
+		toolPatch = agentToolPatchFor(tab, path)
+	}
+	dir := tab.WorkspacePath
+	if dir == "" {
+		dir = project.Path
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		reader, err := a.gitReader()
+		if err != nil {
+			a.post(func() {
+				if tab.agentSplitDiffPath != path {
+					return
+				}
+				tab.agentSplitDiffBusy = false
+				if toolPatch != nil {
+					tab.agentSplitDiff = toolPatch
+					tab.agentSplitDiffState = nil
+					return
+				}
+				tab.agentSplitDiffErr = err.Error()
+			})
+			return
+		}
+		root, rootErr := reader.RepositoryRoot(ctx, dir)
+		repoOK := rootErr == nil && root != ""
+		if !repoOK {
+			root = dir
+		}
+		rel, external := agentRepoRelPath(root, path)
+		if !repoOK || external {
+			a.post(func() {
+				if tab.agentSplitDiffPath != path {
+					return
+				}
+				tab.agentSplitDiffBusy = false
+				if toolPatch != nil {
+					tab.agentSplitDiff = toolPatch
+					tab.agentSplitDiffState = nil
+					return
+				}
+				tab.agentSplitDiffErr = t("该文件位于当前 Git 仓库外，没有可用的仓库 Diff。", "This file is outside the current Git repository and has no Git diff.")
+			})
+			return
+		}
+		change := gitread.FileChange{Path: rel, Kind: fallback.Kind, Area: fallback.Area}
+		if status, e := reader.ReadStatus(ctx, dir); e == nil {
+			for _, c := range status.Changes {
+				if c.Path == rel {
+					change = c
+					break
+				}
+			}
+		}
+		patch, err := reader.FilePatchWith(ctx, dir, change, gitread.FilePatchOptions{
+			IgnoreWhitespace: a.wbIgnoreWhitespace(),
+		})
+		a.post(func() {
+			if tab.agentSplitDiffPath != path {
+				return
+			}
+			tab.agentSplitDiffBusy = false
+			if err != nil || patch.HasNoTextualChanges() {
+				if toolPatch != nil {
+					tab.agentSplitDiff = toolPatch
+					tab.agentSplitDiffState = nil
+					return
+				}
+				if err != nil {
+					tab.agentSplitDiffErr = err.Error()
+					return
+				}
+			}
+			tab.agentSplitDiffPath = rel
+			tab.agentSplitDiff = &patch
+			tab.agentSplitDiffState = nil
+		})
+	}()
+}
+
+// agentRepoRelPath checks whether path lies inside root, resolving symlinks
+// when needed (e.g. macOS /var -> /private/var).
+func agentRepoRelPath(root, path string) (string, bool) {
+	rel, external := agentRelPath(root, path)
+	if !external || !filepath.IsAbs(path) {
+		return rel, external
+	}
+	realRoot, err1 := filepath.EvalSymlinks(root)
+	realDir, err2 := filepath.EvalSymlinks(filepath.Dir(path))
+	if err1 == nil && err2 == nil {
+		return agentRelPath(realRoot, filepath.Join(realDir, filepath.Base(path)))
+	}
+	return rel, true
+}
+
+// agentToolPatchFor looks up the most recent ACP inline diff patch recorded on
+// tab for path.
+func agentToolPatchFor(tab *Tab, path string) *gitdiff.Patch {
+	if tab == nil || path == "" {
+		return nil
+	}
+	cleanTarget := filepath.Clean(strings.TrimPrefix(path, "file://"))
+	for i := len(tab.agentEntries) - 1; i >= 0; i-- {
+		t := tab.agentEntries[i].Tool
+		if t == nil {
+			continue
+		}
+		for j := len(t.Diffs) - 1; j >= 0; j-- {
+			d := t.Diffs[j]
+			if d.Patch == "" {
+				continue
+			}
+			dp := filepath.Clean(strings.TrimPrefix(d.Path, "file://"))
+			if dp == cleanTarget || strings.HasSuffix(dp, "/"+cleanTarget) || strings.HasSuffix(cleanTarget, "/"+dp) {
+				if p := parseToolDiffPatch(path, d.Patch); p != nil {
+					return p
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// parseToolDiffPatch turns a unified diff string emitted by ACP tool folding
+// into a gitdiff.Patch, repairing truncated hunk counts so 200+ line inline
+// diffs still render in the diff viewer.
+func parseToolDiffPatch(path, patchText string) *gitdiff.Patch {
+	patchText = strings.TrimSpace(patchText)
+	if patchText == "" {
+		return nil
+	}
+	p := gitdiff.ParseUnified(path, patchText)
+	if !p.HasNoTextualChanges() {
+		return &p
+	}
+	if !p.Truncated {
+		return nil
+	}
+	// Strip the truncation sentinel and recompute hunk line counts so
+	// ParseUnified accepts the partial hunk instead of dropping it.
+	rows := strings.Split(patchText, "\n")
+	var header string
+	var body []string
+	oldN, newN := 0, 0
+	for _, line := range rows {
+		if strings.HasPrefix(line, "@@") && header == "" {
+			header = line
+			continue
+		}
+		if header == "" || line == "" || strings.HasPrefix(line, "…") {
+			continue
+		}
+		switch line[0] {
+		case ' ':
+			oldN++
+			newN++
+			body = append(body, line)
+		case '-':
+			oldN++
+			body = append(body, line)
+		case '+':
+			newN++
+			body = append(body, line)
+		}
+	}
+	if len(body) == 0 {
+		return nil
+	}
+	oldStart, newStart := 1, 1
+	if _, err := fmt.Sscanf(header, "@@ -%d", &oldStart); err != nil {
+		oldStart = 1
+	}
+	if idx := strings.Index(header, "+"); idx >= 0 {
+		if _, err := fmt.Sscanf(header[idx:], "+%d", &newStart); err != nil {
+			newStart = oldStart
+		}
+	}
+	rebuilt := fmt.Sprintf("@@ -%d,%d +%d,%d @@\n%s", oldStart, oldN, newStart, newN, strings.Join(body, "\n"))
+	p = gitdiff.ParseUnified(path, rebuilt)
+	if p.HasNoTextualChanges() {
+		return nil
+	}
+	p.Truncated = true
+	return &p
+}
+
+func (a *App) agentCloseSplitDiff(tab *Tab) {
+	if tab == nil {
+		return
+	}
+	if tab.agentSplitHadDock {
+		a.dockCollapsed = true
+		tab.agentSplitHadDock = false
+	}
+	tab.agentInspectorMode = agentInspectorOverview
+	tab.agentInspectorExpanded = false
+	tab.agentSplitDiffPath = ""
+	tab.agentSplitDiffArea = ""
+	tab.agentSplitDiff = nil
+	tab.agentSplitDiffState = nil
+	tab.agentSplitDiffErr = ""
+	tab.agentSplitDiffBusy = false
+}
+
+// agentRefreshBranch reads the current git branch of tab's workspace once.
+func (a *App) agentRefreshBranch(tab *Tab) {
+	if tab == nil || tab.agentBranchLoaded || tab.WorkspacePath == "" {
+		return
+	}
+	tab.agentBranchLoaded = true
+	dir := tab.WorkspacePath
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		reader, err := a.gitReader()
+		if err != nil {
+			return
+		}
+		status, err := reader.ReadStatus(ctx, dir)
+		if err != nil || status.Branch == "" {
+			return
+		}
+		a.post(func() { tab.agentBranch = status.Branch })
+	}()
+}
+
+// activeAgentTabForProject returns the most relevant ACP tab for projectID
+// (preferring the currently active tab if it belongs to the project).
+func (a *App) activeAgentTabForProject(projectID string) *Tab {
+	if tab := a.runs.Get(a.activeTab); tab != nil && tab.IsAgent() && !tab.cover && (projectID == "" || tab.ProjectID == projectID) {
+		return tab
+	}
+	for _, tab := range a.mainTabs() {
+		if tab.IsAgent() && !tab.cover && (projectID == "" || tab.ProjectID == projectID) {
+			return tab
+		}
+	}
+	return nil
+}
+
+// agentSendReviewNotes formats line-level diff annotations into a structured
+// review prompt and dispatches (or queues) it straight to the project's ACP
+// agent, then clears the sent annotations.
+func (a *App) agentSendReviewNotes(projectID string, pathsFilter []string) bool {
+	tab := a.activeAgentTabForProject(projectID)
+	if tab == nil {
+		a.err = t("当前项目没有活跃的 ACP 会话，请先打开一个对话。", "No active ACP session in this project; open a conversation first.")
+		return false
+	}
+	notesByFile := diffNotesSnapshot(pathsFilter)
+	if len(notesByFile) == 0 {
+		return false
+	}
+	var b strings.Builder
+	b.WriteString(t("请根据以下 Diff 审阅批注修改代码：\n\n", "Please address the following diff review comments:\n\n"))
+	count := 0
+	var cleared []string
+	for path, notes := range notesByFile {
+		cleared = append(cleared, path)
+		for _, n := range notes {
+			sideLabel := t("新代码", "new")
+			if n.Side == 0 {
+				sideLabel = t("旧代码", "old")
+			}
+			b.WriteString("- `")
+			b.WriteString(path)
+			b.WriteString("` (")
+			b.WriteString(sideLabel)
+			b.WriteString(" L")
+			b.WriteString(itoa(n.Line + 1))
+			b.WriteString("): ")
+			b.WriteString(strings.TrimSpace(n.Text))
+			b.WriteByte('\n')
+			count++
+		}
+	}
+	prompt := strings.TrimSpace(b.String())
+	if prompt == "" {
+		return false
+	}
+	if strings.TrimSpace(tab.agentDraft) != "" {
+		tab.agentDraft = tab.agentDraft + "\n\n" + prompt
+	} else {
+		tab.agentDraft = prompt
+	}
+	a.agentSend(tab)
+	for _, p := range cleared {
+		_ = diffNoteClear(p)
+	}
+	a.setActiveRun(tab.ID)
+	a.agentSetNote(tab, t("已将 ", "Sent ")+itoa(count)+t(" 条批注发送给 Agent", " review notes to agent"))
+	return true
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	if neg {
+		i--
+		buf[i] = '-'
+	}
+	return string(buf[i:])
+}
+
+// agentPendingTabs returns other tabs (excluding excludeID) waiting for approval
+// or elicitation so the user can jump straight to them.
+func (a *App) agentPendingTabs(excludeID string) []*Tab {
+	var out []*Tab
+	for _, tab := range a.mainTabs() {
+		if tab.ID == excludeID || !tab.IsAgent() {
+			continue
+		}
+		if tab.agentRequest != nil || tab.agentElicit != nil || tab.agentStatus == acpservice.StatusNeedsInput {
+			out = append(out, tab)
+		}
+	}
+	return out
 }
 
 // agentStop cancels the turn the agent is running.
@@ -303,6 +983,9 @@ func (a *App) agentApprove(tab *Tab, option string) {
 	}
 	request := tab.agentRequest
 	tab.agentRequest = nil
+	if tab.agentRequestPending > 0 {
+		tab.agentRequestPending--
+	}
 	client := a.agentClientFor(tab)
 	go func() {
 		_ = client.callRPC(protocol.MethodAgentApprove, map[string]any{
@@ -635,33 +1318,46 @@ func (a *App) restoreAgentTabs() {
 }
 
 func (a *App) restoreAgentTabsFrom(client *agentClient, host string) {
+	a.syncAgentTabsFrom(client, host)
+}
+
+// syncAgentTabsFrom adopts live daemon sessions and reconciles existing tabs
+// after a daemon reconnect.
+func (a *App) syncAgentTabsFrom(client *agentClient, host string) {
 	if client == nil {
 		return
 	}
 	var out struct {
 		Sessions []struct {
-			ID             string                 `json:"id"`
-			ProjectID      string                 `json:"project_id"`
-			Agent          string                 `json:"agent"`
-			Title          string                 `json:"title"`
-			Status         string                 `json:"status"`
-			Cwd            string                 `json:"cwd"`
-			SessionID      string                 `json:"session_id"`
-			Entries        []acp.Entry            `json:"entries"`
-			RequestID      int64                  `json:"request_id"`
-			Request        *acp.PermissionRequest `json:"request"`
-			Config         []acp.ConfigOption     `json:"config"`
-			Modes          []acp.ModeOption       `json:"modes"`
-			CurrentMode    string                 `json:"current_mode"`
-			Usage          *acp.Usage             `json:"usage"`
-			Commands       []acp.Command          `json:"commands"`
-			ImagePrompt    bool                   `json:"image_prompt"`
-			AutoApprove    bool                   `json:"auto_approve"`
-			Changes        []acpservice.FileStat  `json:"changes"`
-			ChangesAdded   int                    `json:"changes_added"`
-			ChangesRemoved int                    `json:"changes_removed"`
-			Jobs           []acpservice.Activity  `json:"jobs"`
-			Agents         []acpservice.Activity  `json:"agents"`
+			ID              string                    `json:"id"`
+			ProjectID       string                    `json:"project_id"`
+			Agent           string                    `json:"agent"`
+			Title           string                    `json:"title"`
+			Status          string                    `json:"status"`
+			Error           string                    `json:"error"`
+			Cwd             string                    `json:"cwd"`
+			SessionID       string                    `json:"session_id"`
+			Entries         []acp.Entry               `json:"entries"`
+			RequestID       int64                     `json:"request_id"`
+			Request         *acp.PermissionRequest    `json:"request"`
+			PendingRequests int                       `json:"pending_requests"`
+			ElicitID        int64                     `json:"elicit_id"`
+			Elicit          *acp.ElicitationRequest   `json:"elicit"`
+			PendingElicits  int                       `json:"pending_elicits"`
+			Queue           []acpservice.QueuedPrompt `json:"queue"`
+			Stderr          []string                  `json:"stderr"`
+			Config          []acp.ConfigOption        `json:"config"`
+			Modes           []acp.ModeOption          `json:"modes"`
+			CurrentMode     string                    `json:"current_mode"`
+			Usage           *acp.Usage                `json:"usage"`
+			Commands        []acp.Command             `json:"commands"`
+			ImagePrompt     bool                      `json:"image_prompt"`
+			AutoApprove     bool                      `json:"auto_approve"`
+			Changes         []acpservice.FileStat     `json:"changes"`
+			ChangesAdded    int                       `json:"changes_added"`
+			ChangesRemoved  int                       `json:"changes_removed"`
+			Jobs            []acpservice.Activity     `json:"jobs"`
+			Agents          []acpservice.Activity     `json:"agents"`
 		} `json:"sessions"`
 	}
 	if err := client.callRPC(protocol.MethodAgentList, map[string]any{}, &out); err != nil {
@@ -672,30 +1368,43 @@ func (a *App) restoreAgentTabsFrom(client *agentClient, host string) {
 	}
 	a.post(func() {
 		for _, s := range out.Sessions {
-			if s.Status == acpservice.StatusClosed || s.Status == acpservice.StatusFailed || a.runs.Get(s.ID) != nil {
+			if s.Status == acpservice.StatusClosed {
 				continue
 			}
-			if len(s.Entries) == 0 && s.Status != acpservice.StatusRunning && s.Status != acpservice.StatusNeedsInput {
-				continue // an unsent pre-start is not a conversation to adopt
+			tab := a.runs.Get(s.ID)
+			if tab == nil {
+				if s.Status == acpservice.StatusFailed {
+					continue
+				}
+				if len(s.Entries) == 0 && s.Status != acpservice.StatusRunning && s.Status != acpservice.StatusNeedsInput {
+					continue // an unsent pre-start is not a conversation to adopt
+				}
+				project, ok := a.project(s.ProjectID)
+				if !ok {
+					project, ok = a.projectForDirectory(s.Cwd)
+				}
+				if !ok {
+					continue
+				}
+				name := s.Agent
+				if agent, err := launch.Builtin(launch.Kind(s.Agent)); err == nil {
+					name = agent.Name
+				}
+				tab = a.runs.AdoptAgent(s.ID, project.ID, s.Cwd, s.Agent, name, s.Title)
+				tab.remote = host
+				if a.activeTab == "" {
+					a.setActiveRun(tab.ID)
+					a.activeProject = project.ID
+				}
 			}
-			project, ok := a.project(s.ProjectID)
-			if !ok {
-				project, ok = a.projectForDirectory(s.Cwd)
-			}
-			if !ok {
-				continue
-			}
-			name := s.Agent
-			if agent, err := launch.Builtin(launch.Kind(s.Agent)); err == nil {
-				name = agent.Name
-			}
-			tab := a.runs.AdoptAgent(s.ID, project.ID, s.Cwd, s.Agent, name, s.Title)
-			tab.remote = host
 			tab.agentStatus = s.Status
+			tab.agentError = s.Error
 			tab.stampTurn(s.Status)
 			tab.agentSession = s.SessionID
-			tab.agentEntries = s.Entries
-			tab.agentImages = nil
+			if len(s.Entries) > 0 {
+				tab.agentEntries = s.Entries
+				tab.agentImages = nil
+			}
 			tab.agentConfig = s.Config
 			tab.agentModes = s.Modes
 			tab.agentCurrentMode = s.CurrentMode
@@ -708,31 +1417,70 @@ func (a *App) restoreAgentTabsFrom(client *agentClient, host string) {
 			tab.agentChangesRemoved = s.ChangesRemoved
 			tab.agentJobs = s.Jobs
 			tab.agentAgents = s.Agents
+			tab.agentQueue = s.Queue
+			if len(s.Stderr) > 0 {
+				tab.agentStderr = s.Stderr
+			}
 			if s.Request != nil {
 				tab.agentRequest = &agentPendingRequest{ID: s.RequestID, Request: *s.Request}
+				tab.agentRequestPending = max(1, s.PendingRequests)
+			} else {
+				tab.agentRequest = nil
+				tab.agentRequestPending = 0
 			}
-			if a.activeTab == "" {
-				a.setActiveRun(tab.ID)
-				a.activeProject = project.ID
+			if s.Elicit != nil {
+				tab.agentElicit = &agentPendingElicitation{ID: s.ElicitID, Request: *s.Elicit}
+				tab.agentElicitPending = max(1, s.PendingElicits)
+			} else {
+				tab.agentElicit = nil
+				tab.agentElicitPending = 0
 			}
 		}
 	})
 }
 
 // agentTabRecord is what survives an app restart: enough to reopen the same
-// provider conversation instead of a blank new one.
+// provider conversation immediately from its lightweight snapshot and lazily
+// spawn the ACP process on demand.
 type agentTabRecord struct {
-	ProjectID     string `json:"project_id"`
-	AgentKind     string `json:"agent_kind"`
-	WorkspacePath string `json:"workspace_path"`
-	Resume        string `json:"resume"`
-	Title         string `json:"title"`
+	ProjectID     string      `json:"project_id"`
+	AgentKind     string      `json:"agent_kind"`
+	WorkspacePath string      `json:"workspace_path"`
+	Resume        string      `json:"resume"`
+	Title         string      `json:"title"`
+	Entries       []acp.Entry `json:"entries,omitempty"`
 	// Closed marks a tombstone: the user closed this conversation, and no
 	// later launch may bring it back until they open it themselves.
 	Closed bool `json:"closed,omitempty"`
 }
 
 var agentTabsFile = func() string { return filepath.Join(paths.DataDir(), "agent-tabs.json") }
+
+// trimSnapshotEntries keeps the last 60 entries without large base64 images so
+// restored tabs render immediately without bloating agent-tabs.json.
+func trimSnapshotEntries(entries []acp.Entry) []acp.Entry {
+	if len(entries) == 0 {
+		return nil
+	}
+	if len(entries) > 60 {
+		entries = entries[len(entries)-60:]
+	}
+	out := make([]acp.Entry, 0, len(entries))
+	for _, e := range entries {
+		cp := e
+		cp.Images = nil
+		if cp.Tool != nil {
+			t := *cp.Tool
+			t.Images = nil
+			if len(t.Output) > 8<<10 {
+				t.Output = t.Output[len(t.Output)-(8<<10):]
+			}
+			cp.Tool = &t
+		}
+		out = append(out, cp)
+	}
+	return out
+}
 
 // agentTabRecords keeps only local ACP tabs with a provider session to resume;
 // remote ones come back through their own daemon's live list.
@@ -744,7 +1492,8 @@ func agentTabRecords(list []*Tab) []agentTabRecord {
 		}
 		out = append(out, agentTabRecord{
 			ProjectID: tab.ProjectID, AgentKind: tab.AgentKind,
-			WorkspacePath: tab.WorkspacePath, Resume: tab.agentSession, Title: tab.Title,
+			WorkspacePath: tab.WorkspacePath, Resume: tab.agentSession,
+			Title: tab.Title, Entries: trimSnapshotEntries(tab.agentEntries),
 		})
 	}
 	return out
@@ -766,8 +1515,9 @@ func (a *App) persistAgentTabs() {
 }
 
 // restorePersistedAgentTabs reopens what the last run left on screen when the
-// daemon restarted and holds nothing to adopt. It runs after the live adoption
-// so a session already back on screen is not opened twice.
+// daemon restarted and holds nothing to adopt. Tabs with saved snapshots open
+// immediately in dormant mode (lazy spawn) so startup does not launch a fleet
+// of background agent processes simultaneously.
 func (a *App) restorePersistedAgentTabs() {
 	data, err := os.ReadFile(agentTabsFile())
 	if err != nil {
@@ -790,6 +1540,30 @@ func (a *App) restorePersistedAgentTabs() {
 		}
 		project, ok := a.project(rec.ProjectID)
 		if !ok {
+			continue
+		}
+		if len(rec.Entries) > 0 {
+			name := rec.AgentKind
+			if agent, err := launch.Builtin(launch.Kind(rec.AgentKind)); err == nil {
+				name = agent.Name
+			}
+			title := rec.Title
+			if title == "" {
+				title = fallback(rec.Resume, "", name)
+			}
+			dir := rec.WorkspacePath
+			if dir == "" {
+				dir = project.Path
+			}
+			tab := a.runs.OpenAgent(project.ID, dir, rec.AgentKind, name, title)
+			tab.agentSession = rec.Resume
+			tab.agentStatus = acpservice.StatusDormant
+			tab.agentEntries = rec.Entries
+			tab.cover = false
+			if a.activeTab == "" {
+				a.setActiveRun(tab.ID)
+				a.activeProject = project.ID
+			}
 			continue
 		}
 		a.startACPSession(project, launch.Kind(rec.AgentKind), rec.WorkspacePath, "", rec.Resume, true)
@@ -900,6 +1674,7 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 			a.failAgentTab(tab, e.Error)
 			return
 		}
+		prevStatus := tab.agentStatus
 		tab.agentStatus = e.Status
 		tab.stampTurn(e.Status)
 		tab.agentError = e.Error
@@ -911,12 +1686,31 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 		}
 		if e.Status != acpservice.StatusNeedsInput && e.Status != acpservice.StatusRunning {
 			tab.agentRequest = nil
+			tab.agentRequestPending = 0
+			tab.agentElicit = nil
+			tab.agentElicitPending = 0
 		}
 		if e.Status == acpservice.StatusReady && len(tab.pendingConfig) > 0 {
 			picks := tab.pendingConfig
 			tab.pendingConfig = nil
 			for id, value := range picks {
 				a.agentSetConfig(tab, id, value)
+			}
+		}
+		// Fire system notifications for background ACP tabs just as terminal
+		// tabs do: approval/question needed or a running turn finished.
+		background := tab.ID != a.activeTab || a.frontKind() != "run"
+		if background && !tab.cover {
+			enabled, _, _ := a.notifications()
+			if e.Status == acpservice.StatusNeedsInput && prevStatus != acpservice.StatusNeedsInput {
+				if enabled {
+					a.notifyAttention(tab, attention.ReasonWaiting)
+				}
+			} else if e.Status == acpservice.StatusReady && (prevStatus == acpservice.StatusRunning || prevStatus == acpservice.StatusNeedsInput) {
+				tab.agentUnreadDone = true
+				if enabled {
+					a.notifyAttention(tab, attention.ReasonFinished)
+				}
 			}
 		}
 	case protocol.EventAgentRequest:
@@ -930,6 +1724,45 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 			return
 		}
 		tab.agentRequest = &agentPendingRequest{ID: e.RequestID, Request: e.Request}
+		tab.agentRequestPending = max(1, e.Pending)
+	case protocol.EventAgentElicit:
+		var e acpservice.ElicitEvent
+		if json.Unmarshal(ev.Payload, &e) != nil {
+			return
+		}
+		id = e.ID
+		tab := a.runs.Get(id)
+		if tab == nil {
+			return
+		}
+		tab.agentElicit = &agentPendingElicitation{ID: e.RequestID, Request: e.Request}
+		tab.agentElicitPending = max(1, e.Pending)
+		tab.agentElicitDraft = map[string]string{}
+	case protocol.EventAgentQueue:
+		var e acpservice.QueueEvent
+		if json.Unmarshal(ev.Payload, &e) != nil {
+			return
+		}
+		id = e.ID
+		tab := a.runs.Get(id)
+		if tab == nil {
+			return
+		}
+		tab.agentQueue = e.Items
+	case protocol.EventAgentStderr:
+		var e acpservice.StderrEvent
+		if json.Unmarshal(ev.Payload, &e) != nil {
+			return
+		}
+		id = e.ID
+		tab := a.runs.Get(id)
+		if tab == nil {
+			return
+		}
+		tab.agentStderr = append(tab.agentStderr, e.Line)
+		if len(tab.agentStderr) > 200 {
+			tab.agentStderr = tab.agentStderr[len(tab.agentStderr)-200:]
+		}
 	case protocol.EventAgentMeta:
 		var e acpservice.MetaEvent
 		if json.Unmarshal(ev.Payload, &e) != nil {
@@ -1001,6 +1834,9 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 		}
 		tab.agentExitCode = e.Code
 		tab.agentRequest = nil
+		tab.agentRequestPending = 0
+		tab.agentElicit = nil
+		tab.agentElicitPending = 0
 		if e.Error != "" {
 			tab.agentStatus = acpservice.StatusFailed
 			tab.agentError = e.Error
@@ -1054,6 +1890,8 @@ func agentStatusText(status string) string {
 		return t("失败", "Failed")
 	case acpservice.StatusClosed:
 		return t("已关闭", "Closed")
+	case acpservice.StatusDormant:
+		return t("历史快照（发消息自动继续）", "Snapshot (send to resume)")
 	}
 	return status
 }

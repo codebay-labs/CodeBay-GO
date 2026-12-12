@@ -27,6 +27,7 @@ func NewRegistry() *Registry {
 		NewCodex(),
 		NewOpenCode(),
 		NewDeepSeek(),
+		NewAntigravity(),
 		NewOMP(),
 		NewPi(),
 	}}

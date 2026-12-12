@@ -336,13 +336,13 @@ func TestCodeDockStacksReferencesAndGroupedGit(t *testing.T) {
 	})
 }
 
-// TestDockFollowsFrontTab checks the dock serves the tab in front -- session,
-// patch, file -- rather than the activity bar's mode, and that a history row
-// opens the commit's own patch for the file.
+// TestDockFollowsFrontTab checks the dock serves each Activity Rail group's
+// front tab -- Agent session dock in Agent mode, file history dock for a Git
+// diff tab in Git mode -- and that a history row opens the commit's own patch.
 func TestDockFollowsFrontTab(t *testing.T) {
 	root, project := dockTestRepo(t)
 	state := dockTestApp(t, project, root)
-	state.activeMode = workspace.Git // the bar says Git; the dock must not care
+	state.activeMode = workspace.Agent
 	tt := ui.NewTester(state.View, 1280, 820)
 	tt.Frame()
 
@@ -356,6 +356,7 @@ func TestDockFollowsFrontTab(t *testing.T) {
 		t.Fatalf("the commit assist face is still drawn: %v", tt.Texts())
 	}
 
+	state.switchMode(workspace.Git)
 	state.openDiff(project, gitread.FileChange{Path: "README.md", Kind: gitread.Modified, Area: gitread.Unstaged})
 	dockWait(t, "the file history", func() bool {
 		tt.Frame()
@@ -523,9 +524,10 @@ func TestWorkbenchIsATab(t *testing.T) {
 	}
 }
 
-// TestWorkbenchTabNeverJumpsAheadOfSessions pins the strip order: opening the
-// workbench (Git mode does it automatically) appends its chip after the tabs
-// already open instead of forcing itself in front of them.
+// TestWorkbenchTabNeverJumpsAheadOfSessions verifies Activity Rail group
+// isolation: Agent mode's strip shows only session tabs (never the Git
+// workbench chip), while Git mode's strip shows only Git tabs (never session
+// chips).
 func TestWorkbenchTabNeverJumpsAheadOfSessions(t *testing.T) {
 	state := homeTestApp(t)
 	tab := state.runs.OpenAgent("p1", "/Users/wu/Harbor", "openCode", "OpenCode", "顺序探针会话")
@@ -533,15 +535,19 @@ func TestWorkbenchTabNeverJumpsAheadOfSessions(t *testing.T) {
 	state.openWorkbenchTab()
 	tt := ui.NewTester(state.View, 1280, 820)
 	tt.Frame()
-	session, ok := tt.Find("顺序探针会话")
-	if !ok {
-		t.Fatalf("session tab missing from the strip; texts = %v", tt.Texts())
+	if _, ok := tt.Find("顺序探针会话"); !ok {
+		t.Fatalf("session tab missing from Agent strip; texts = %v", tt.Texts())
 	}
-	wb, ok := tt.Find("工作台标签页")
-	if !ok {
-		t.Fatal("workbench chip missing from the strip")
+	if _, ok := tt.Find("工作台标签页"); ok {
+		t.Fatal("Git workbench chip leaked into Agent strip")
 	}
-	if wb.X < session.X {
-		t.Fatalf("workbench forced in front of the sessions: wb.X=%v session.X=%v", wb.X, session.X)
+
+	state.switchMode(workspace.Git)
+	tt.Frame()
+	if _, ok := tt.Find("工作台标签页"); !ok {
+		t.Fatalf("workbench chip missing from Git strip; texts = %v", tt.Texts())
+	}
+	if _, ok := tt.Find("顺序探针会话"); ok {
+		t.Fatal("Agent session tab leaked into Git strip")
 	}
 }

@@ -10,8 +10,9 @@ func TestAgentMarkColours(t *testing.T) {
 		"claudeCode": 0xD97757,
 		"codex":      0x10A37F,
 		"openCode":   0x18181B,
-		"deepSeek":   0x4D6BFE,
-		"omp":        0xF59E0B,
+		"deepSeek":    0x4D6BFE,
+		"antigravity": 0x4285F4,
+		"omp":         0xF59E0B,
 		"pi":         0xF09082,
 	}
 	for kind, want := range cases {
@@ -24,5 +25,8 @@ func TestAgentMarkColours(t *testing.T) {
 	dark := Dark()
 	if got := agentColor(dark, agentKind("openCode")); got == hex(0x18181B) {
 		t.Fatal("the openCode mark stays near black in the dark window")
+	}
+	if AgentIcon("antigravity") == nil {
+		t.Fatal("expected embedded antigravity.svg icon to parse")
 	}
 }

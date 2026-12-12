@@ -423,8 +423,8 @@ type railSessionPlan struct {
 func railRunners(running []*Tab) map[string]*Tab {
 	runners := make(map[string]*Tab, len(running))
 	for _, tab := range running {
-		if tab.SessionID != "" {
-			runners[tab.SessionID] = tab
+		for _, id := range tab.sessionKeys() {
+			runners[id] = tab
 		}
 	}
 	return runners
@@ -446,7 +446,14 @@ func planRailSessions(running []*Tab, history []agentsession.AgentSession, limit
 		shown[session.ID] = struct{}{}
 	}
 	for _, tab := range running {
-		if _, ok := shown[tab.SessionID]; ok && tab.SessionID != "" {
+		matched := false
+		for _, id := range tab.sessionKeys() {
+			if _, ok := shown[id]; ok {
+				matched = true
+				break
+			}
+		}
+		if matched {
 			continue
 		}
 		plan.running = append(plan.running, tab)
@@ -486,8 +493,20 @@ func (a *App) sessionRow(c *ui.Context, project projects.Project, session agents
 		AgentMark(c, string(session.Agent), 13, mark)
 		ui.Text(c, title).FontSize(12).TextColor(ink).Grow(1).MaxLines(1).Ellipsis("…")
 		if running != nil {
-			runningDot(c, p.Green)
-			ui.Text(c, t("运行中", "Running")).FontSize(10.5).TextColor(p.Brand).MaxLines(1)
+			switch {
+			case running.NeedsAttention():
+				runningDot(c, p.Amber)
+				ui.Text(c, t("待确认", "Approval")).FontSize(10.5).TextColor(p.Amber).MaxLines(1)
+			case running.IsAgent() && (running.agentStatus == "running" || running.agentStatus == "starting"):
+				ui.Text(c, agentSpinnerFrame()).Font(homeMonoFont).FontSize(10.5).TextColor(p.Brand)
+				ui.Text(c, t("运行中", "Running")).FontSize(10.5).TextColor(p.Brand).MaxLines(1)
+			case running.IsAgent() && running.agentStatus == "ready":
+				runningDot(c, p.Green)
+				ui.Text(c, t("已打开", "Open")).FontSize(10.5).TextColor(p.Muted).MaxLines(1)
+			default:
+				runningDot(c, p.Green)
+				ui.Text(c, t("运行中", "Running")).FontSize(10.5).TextColor(p.Brand).MaxLines(1)
+			}
 			return
 		}
 		if held {
@@ -519,6 +538,14 @@ func (a *App) sessionRow(c *ui.Context, project projects.Project, session agents
 			a.status = shorten(project.Path)
 		}
 	})
+	if running != nil && row.Clicked() {
+		if a.mode() != workspace.Agent {
+			a.switchMode(workspace.Agent)
+		}
+		a.setActiveRun(running.ID)
+		a.activeProject = running.ProjectID
+		return
+	}
 	if row.DoubleClicked() {
 		if gone {
 			a.status = t("会话记录已被清理，无法恢复。", "The session record was cleaned up and cannot be restored.")
@@ -639,6 +666,8 @@ func agentColor(p Palette, kind agentsession.AgentKind) ui.Color {
 		return hex(0x18181B)
 	case "deepseek":
 		return hex(0x4D6BFE)
+	case "antigravity", "agy":
+		return hex(0x4285F4)
 	case "omp":
 		return hex(0xF59E0B)
 	case "pi":

@@ -172,3 +172,43 @@ func TestSessionRecordGoneSkipsRemoteStat(t *testing.T) {
 		t.Fatal("a row without a transcript is gone wherever it lives")
 	}
 }
+
+// TestResumeRunningACPSessionActivatesExistingTab proves an already-open ACP
+// conversation (whose session ID lives in agentSession) is recognized by both
+// the rail and openSession, focusing the existing tab instead of opening a
+// duplicate tab.
+func TestResumeRunningACPSessionActivatesExistingTab(t *testing.T) {
+	state := New()
+	project := projects.Project{ID: "p1", Name: "base", Path: "/home/dev/base", Remote: "ssh-host"}
+	tab := state.runs.OpenAgent(project.ID, project.Path, "antigravity", "Antigravity", "Casual Greeting")
+	tab.agentSession = "conv-123"
+	tab.agentStatus = "ready"
+	state.activeTab = ""
+	state.activeMode = workspace.Code
+
+	session := agentsession.AgentSession{
+		ID:        "conv-123",
+		Agent:     agentsession.Pi,
+		ProjectID: project.ID,
+		Title:     "Casual Greeting",
+	}
+
+	plan := planRailSessions([]*Tab{tab}, []agentsession.AgentSession{session}, 10)
+	if plan.runners["conv-123"] != tab {
+		t.Fatalf("railRunners did not match ACP tab: %v", plan.runners)
+	}
+	if len(plan.running) != 0 {
+		t.Fatalf("ACP tab with matching history row should merge into history row, got %d extra running rows", len(plan.running))
+	}
+
+	state.openSession(project, session)
+	if state.mode() != workspace.Agent {
+		t.Fatalf("mode = %v, want Agent", state.mode())
+	}
+	if state.activeTab != tab.ID {
+		t.Fatalf("activeTab = %q, want %q", state.activeTab, tab.ID)
+	}
+	if got := len(state.runs.List()); got != 1 {
+		t.Fatalf("tabs = %d, want 1 (no duplicate ACP tab)", got)
+	}
+}

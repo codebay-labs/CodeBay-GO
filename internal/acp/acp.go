@@ -205,6 +205,21 @@ type PermissionRequest struct {
 	Options   []PermissionOption `json:"options"`
 }
 
+// ElicitationRequest is one session/request_elicitation or elicitation/create
+// request where the agent asks the user to answer structured questions.
+type ElicitationRequest struct {
+	SessionID       string          `json:"sessionId,omitempty"`
+	Message         string          `json:"message"`
+	RequestedSchema json.RawMessage `json:"requestedSchema,omitempty"`
+}
+
+// ElicitationAnswer is the user's reply to an ElicitationRequest. Action is
+// "accept", "decline", or "cancel".
+type ElicitationAnswer struct {
+	Action  string         `json:"action"`
+	Content map[string]any `json:"content,omitempty"`
+}
+
 type updateNotification struct {
 	SessionID string          `json:"sessionId"`
 	Update    json.RawMessage `json:"update"`
@@ -220,6 +235,9 @@ type Config struct {
 	// OnPermission answers an approval request with an option id, or false to
 	// cancel it. It may block: the agent waits for the answer.
 	OnPermission func(PermissionRequest) (string, bool)
+	// OnElicitation answers an interactive user question request. When nil, the
+	// client replies method-not-found as before.
+	OnElicitation func(ElicitationRequest) ElicitationAnswer
 	// OnExit runs once the process is gone.
 	OnExit func(code int, err error)
 	// OnStderr receives the agent's diagnostics, one line at a time.
@@ -228,18 +246,19 @@ type Config struct {
 
 // Client is one agent process speaking ACP.
 type Client struct {
-	cmd          *exec.Cmd
-	stdin        io.WriteCloser
-	mu           sync.Mutex
-	nextID       atomic.Int64
-	pending      map[int64]chan response
-	closed       chan struct{}
-	closeOnce    sync.Once
-	err          error
-	onExit       func(code int, err error)
-	onUpdate     func(Update)
-	onPermission func(PermissionRequest) (string, bool)
-	onStderr     func(line string)
+	cmd           *exec.Cmd
+	stdin         io.WriteCloser
+	mu            sync.Mutex
+	nextID        atomic.Int64
+	pending       map[int64]chan response
+	closed        chan struct{}
+	closeOnce     sync.Once
+	err           error
+	onExit        func(code int, err error)
+	onUpdate      func(Update)
+	onPermission  func(PermissionRequest) (string, bool)
+	onElicitation func(ElicitationRequest) ElicitationAnswer
+	onStderr      func(line string)
 
 	stderrMu   sync.Mutex
 	stderrLast []string
@@ -282,7 +301,8 @@ func Start(ctx context.Context, cfg Config) (*Client, error) {
 	c := &Client{
 		cmd: cmd, stdin: stdin, pending: map[int64]chan response{},
 		closed: make(chan struct{}), onExit: cfg.OnExit,
-		onUpdate: cfg.OnUpdate, onPermission: cfg.OnPermission, onStderr: cfg.OnStderr,
+		onUpdate: cfg.OnUpdate, onPermission: cfg.OnPermission,
+		onElicitation: cfg.OnElicitation, onStderr: cfg.OnStderr,
 	}
 	go c.readLoop(bufio.NewReaderSize(stdout, 1<<20))
 	go c.stderrLoop(stderr)
@@ -400,9 +420,24 @@ func (c *Client) handleRequest(msg message) {
 		}
 		c.respond(msg.ID, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": option}})
 	case "session/request_elicitation", "elicitation/create":
-		// CodeBay does not fill forms for an agent; declining is the one
-		// answer every agent understands.
-		c.respondError(msg.ID, -32601, "elicitation is not supported")
+		if c.onElicitation == nil {
+			c.respondError(msg.ID, -32601, "elicitation is not supported")
+			return
+		}
+		var req ElicitationRequest
+		if err := json.Unmarshal(msg.Params, &req); err != nil {
+			c.respondError(msg.ID, -32602, "malformed elicitation request")
+			return
+		}
+		ans := c.onElicitation(req)
+		if ans.Action == "" {
+			ans.Action = "decline"
+		}
+		res := map[string]any{"action": ans.Action}
+		if ans.Action == "accept" && ans.Content != nil {
+			res["content"] = ans.Content
+		}
+		c.respond(msg.ID, res)
 	default:
 		c.respondError(msg.ID, -32601, "method not found: "+msg.Method)
 	}
@@ -543,18 +578,26 @@ func (c *Client) SetMode(ctx context.Context, sessionID, modeID string) error {
 }
 
 // SetConfigOption changes one session setting (model, effort, mode…). A
-// boolean option takes a boolean value; everything else a value id.
-func (c *Client) SetConfigOption(ctx context.Context, sessionID, configID, value string, boolean bool) error {
+// boolean option takes a boolean value; everything else a value id. Agents that
+// return updated configOptions in the RPC result (e.g. Antigravity when model
+// changes alter available thinking levels) have them parsed and returned.
+func (c *Client) SetConfigOption(ctx context.Context, sessionID, configID, value string, boolean bool) ([]ConfigOption, error) {
 	params := map[string]any{"sessionId": sessionID, "configId": configID}
 	if boolean {
 		params["type"] = "boolean"
 		params["value"] = value == "true"
 	} else {
-		// value is canonical JSON: a string for OMP, an array for DeepSeek
-		// Harness. Sending it raw keeps the shape the agent advertised.
+		// value is canonical JSON: a string for OMP/Antigravity, an array for
+		// DeepSeek Harness. Sending it raw keeps the shape the agent advertised.
 		params["value"] = json.RawMessage(value)
 	}
-	return c.Call(ctx, "session/set_config_option", params, nil)
+	var out struct {
+		ConfigOptions json.RawMessage `json:"configOptions"`
+	}
+	if err := c.Call(ctx, "session/set_config_option", params, &out); err != nil {
+		return nil, err
+	}
+	return ParseConfigOptions(out.ConfigOptions), nil
 }
 
 // Prompt sends one message and waits for the turn to end.
@@ -579,8 +622,8 @@ func (c *Client) Stderr() string {
 func (c *Client) noteStderr(line string) {
 	c.stderrMu.Lock()
 	c.stderrLast = append(c.stderrLast, line)
-	if len(c.stderrLast) > 20 {
-		c.stderrLast = c.stderrLast[len(c.stderrLast)-20:]
+	if len(c.stderrLast) > 100 {
+		c.stderrLast = c.stderrLast[len(c.stderrLast)-100:]
 	}
 	c.stderrMu.Unlock()
 }

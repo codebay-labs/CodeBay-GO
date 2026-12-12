@@ -28,13 +28,15 @@ func (a *App) mode() workspace.Mode {
 	return a.activeMode
 }
 
-// switchMode changes the window's work mode. It only changes what is drawn:
-// terminals keep running, editor buffers keep their edits, a language server
-// stays attached, and the Git workbench keeps its repositories and log.
+// switchMode changes the window's work mode. It only changes which Activity
+// Rail group is drawn: terminals keep running, editor buffers keep their edits,
+// a language server stays attached, and the Git workbench keeps its repositories
+// and log.
 func (a *App) switchMode(mode workspace.Mode) {
 	if !mode.Valid() || mode == a.mode() {
 		return
 	}
+	a.returnTo = returnAnchor{}
 	a.captureWorkspace(a.activeProject)
 	a.modeFace[int(a.mode())] = a.dockFace
 	a.activeMode = mode
@@ -43,12 +45,53 @@ func (a *App) switchMode(mode workspace.Mode) {
 	a.saveWorkspaces()
 }
 
-// ensureModeState prepares what a mode needs the first time it is shown,
-// without ever restarting what another mode left running.
+// jumpToMode switches to target while remembering the origin mode (and active
+// Agent session) so the destination tab strip offers a one-click return pill.
+func (a *App) jumpToMode(target workspace.Mode, label string) {
+	if !target.Valid() {
+		return
+	}
+	origin := a.mode()
+	if origin == target {
+		return
+	}
+	anchor := returnAnchor{
+		active: true,
+		mode:   origin,
+		label:  label,
+	}
+	if origin == workspace.Agent {
+		anchor.tabID = a.activeTab
+	}
+	a.switchMode(target)
+	a.returnTo = anchor
+}
+
+// returnFromAnchor restores the mode (and Agent tab) recorded by jumpToMode.
+func (a *App) returnFromAnchor() {
+	if !a.returnTo.active {
+		return
+	}
+	anchor := a.returnTo
+	a.returnTo = returnAnchor{}
+	if anchor.mode != a.mode() {
+		a.switchMode(anchor.mode)
+	}
+	if anchor.mode == workspace.Agent && anchor.tabID != "" && a.runs != nil && a.runs.Get(anchor.tabID) != nil {
+		a.setActiveRun(anchor.tabID)
+	}
+}
+
+// ensureModeState prepares what the active Activity Rail group needs when
+// activated. Each mode owns its own tab group, so background tabs stay intact.
 func (a *App) ensureModeState() {
 	switch a.mode() {
 	case workspace.Git:
-		a.openWorkbenchTab()
+		if !a.workbenchOpen && a.frontKind() == "" {
+			a.openWorkbenchTab()
+		} else if !a.workbenchOpen {
+			a.workbenchOpen = true
+		}
 	case workspace.Code:
 		a.ensureCodeFiles()
 	}
@@ -324,10 +367,9 @@ func (a *App) codeSidebar(c *ui.Context) {
 	})
 }
 
-// gitSidebar is the Git mode's rail: the checkout switcher under the action
-// that creates one, then the three lists the workbench reads -- changes grouped
-// by project, the log, and the branches -- with the commit form pinned under
-// them. The middle column only shows what the chosen row opens.
+// gitSidebar is the IDEA-style Commit tool window: scope switcher, multi-repo
+// Staging Area tree (Conflicts / Staged / Unstaged / Untracked), and pinned
+// commit form (with AI generation, history, amend, Commit & Commit-and-Push).
 func (a *App) gitSidebar(c *ui.Context) {
 	p := a.palette
 	project, ok := a.project(a.activeProject)
@@ -336,89 +378,14 @@ func (a *App) gitSidebar(c *ui.Context) {
 		return
 	}
 	a.ensureWorkbench()
-	st := a.workbench
 	a.ensurePanels(project)
-	data := a.panelsFor(project.ID)
-	a.gitWorkspaceHeader(c, project, data)
-	a.gitFaceTabs(c)
-	// Each pane owns its scroll: the header, the tabs and the commit form stay
-	// put while only the list below them moves.
-	ui.Column(c).Grow(1).MinHeight(0).Padding(4, 0).Children(func() {
-		switch a.gitPane {
-		case 1:
-			ui.Column(c).Padding(0, 4).Grow(1).MinHeight(0).Children(func() { a.wbLogPane(c) })
-		case 2:
-			// Branches follow the repository the dropdown puts in front, not
-			// the project directory's own checkout.
-			branchProject, branchRoot, branchCurrent := project, data.root, data.branch
-			if repo := a.wbActiveRepo(); repo != nil {
-				branchProject, branchRoot, branchCurrent = repo.project, repo.root, repo.branch
-			}
-			branchData := &panelData{branch: branchCurrent}
-			panel := a.ensureBranches(branchProject, branchRoot)
-			locals := localBranches(panel.branches)
-			remotes := remoteBranches(panel.branches)
-			ui.Row(c).Height(22).Padding(0, railGutter).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, t("分支", "Branches")).FontSize(11).TextColor(p.Muted)
-				ui.Text(c, fmt.Sprintf(t("%d 本地 · %d 远程", "%d local · %d remote"), len(locals), len(remotes))).FontSize(10).TextColor(p.Faint).PaddingStart(5)
-			})
-			ui.Row(c).Padding(2, railGutter).Gap(4).Children(func() {
-				disabled := branchRoot == ""
-				a.tintButton(c, "git-branch", t("新建分支", "New Branch"), p.Brand, disabled, func() {
-					a.dockSt().branchName = ""
-					a.dockSt().branchOpen = true
-				})
-				a.tintButton(c, "chevron-right", t("快进 main", "Fast-forward main"), p.Green, disabled, func() {
-					a.fastForwardMain(branchProject)
-				})
-				a.tintButton(c, "refresh", "Fetch", p.Cyan, disabled, func() {
-					a.fetchBranches(branchProject)
-				})
-			})
-			ui.Scroll(c).Grow(1).MinHeight(0).Padding(2, 6).Children(func() {
-				switch {
-				case data.loading || (branchRoot != "" && panel.loading):
-					ui.Text(c, t("读取中…", "Loading…")).FontSize(11).TextColor(p.Faint).Padding(6)
-				case branchRoot == "":
-					ui.Text(c, t("不是 git 仓库。", "Not a git repository.")).FontSize(11).TextColor(p.Faint).Padding(6)
-				case len(panel.branches) == 0:
-					ui.Text(c, t("还没有分支。", "No branches yet.")).FontSize(11).TextColor(p.Faint).Padding(6)
-				default:
-					if len(locals) > 0 {
-						a.branchGroupLabel(c, t("本地", "Local"), len(locals))
-						for _, branch := range locals {
-							a.branchRow(c, branchProject, branch, branchData)
-						}
-					}
-					if len(remotes) > 0 {
-						a.branchGroupLabel(c, t("远程", "Remote"), len(remotes))
-						for _, branch := range remotes {
-							a.branchRow(c, branchProject, branch, branchData)
-						}
-					}
-				}
-			})
-		default:
-			ui.Scroll(c).Grow(1).MinHeight(0).Padding(4, railGutter).Children(func() {
-				switch {
-				case st.loading && len(st.repos) == 0:
-					ui.Text(c, t("读取仓库…", "Reading repositories…")).FontSize(11).TextColor(p.Faint).Padding(6, 4)
-				case len(st.repos) == 0:
-					ui.Text(c, t("没有 Git 仓库。", "No Git repositories.")).FontSize(11).TextColor(p.Faint).Padding(6, 4)
-				default:
-					// Only the chosen checkout's files are listed; the picker lives
-					// above, under the workspace capsule.
-					if repo := a.wbActiveRepo(); repo != nil {
-						ui.Column(c).Children(func() { a.wbRepoSection(c, repo) })
-					}
-				}
-			})
-		}
+	a.wbScopeHeader(c)
+	ui.Box(c).Height(1).Background(p.Separator)
+	ui.Scroll(c).Grow(1).MinHeight(0).Padding(6, 6).Children(func() {
+		a.wbCommitTree(c)
 	})
-	if a.gitPane == 0 {
-		ui.Box(c).Height(1).Background(p.Separator)
-		a.wbCommitForm(c)
-	}
+	ui.Box(c).Height(1).Background(p.Separator)
+	a.wbCommitForm(c)
 }
 
 // gitFaceTabs is the Git list's own three-way switch under the workspace
@@ -506,10 +473,18 @@ func (a *App) workspacePage(c *ui.Context) {
 }
 
 // agentMain is the session column; the wash above it (strip included) is
-// painted by workspaceMain.
+// painted by workspaceMain. When the active Agent tab expands its Inspector to
+// full width, the inspector temporarily occupies this column with a clear
+// return bar back to the conversation.
 func (a *App) agentMain(c *ui.Context) {
-	main := ui.Column(c).Direction(ui.LeftToRight).Fill().MinWidth(0)
-	main.Children(func() { a.terminalView(c) })
+	main := ui.Column(c).Direction(ui.LeftToRight).FillWidth().Grow(1).MinWidth(0).MinHeight(0)
+	main.Children(func() {
+		if tab := a.activeExpandedInspectorTab(); tab != nil {
+			a.agentExpandedInspectorView(c, tab)
+			return
+		}
+		a.terminalView(c)
+	})
 }
 
 // codeEmpty is the code mode's blank page: it explains the one way in rather
@@ -541,9 +516,9 @@ func (a *App) gitEmpty(c *ui.Context) {
 	})
 }
 
-// gitMain draws the Git mode. The bar names the workbench, the tabs pick what
-// the mode is doing -- changes, history or branches -- and the wide pane beside
-// the list shows the patch or the chosen commit.
+// gitMain draws the wide IDEA Git Workbench: top VCS bar (Branches popup, view
+// switcher, Fetch All, Update Project, Push Commits), followed by the active
+// main view (3-column Git Log, live Preview Diff, Stash Manager, or Branch Graph).
 func (a *App) gitMain(c *ui.Context) {
 	a.ensureWorkbench()
 	st := a.workbench
@@ -557,82 +532,127 @@ func (a *App) gitMain(c *ui.Context) {
 	if st.detailsWidth <= 0 {
 		st.detailsWidth = wbDetailsWidthDefault
 	}
-	a.ensureWorkbenchLog()
 	st.commitWidth = wbClamp(st.commitWidth, wbCommitMinWidth, wbCommitMaxWidth)
 	st.detailsWidth = wbClamp(st.detailsWidth, wbDetailsMinWidth, wbDetailsMaxWidth)
-	ui.Column(c).Fill().Children(func() {
+	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
 		a.gitTopBar(c)
 		ui.Box(c).Height(1).Background(p.Separator)
-		// The lists live in the rail; the middle only shows the open content,
-		// and follows the face the rail's switch is on.
-		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-			switch a.gitPane {
-			case 1:
-				a.wbDetailsPane(c)
-			case 2:
+		ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
+			switch st.mainView {
+			case wbViewPreviewDiff:
+				a.wbPreviewDiffView(c)
+			case wbViewStash:
+				a.wbStashView(c)
+			case wbViewBranches:
 				if project, ok := a.project(a.activeProject); ok {
 					a.ensurePanels(project)
 					a.gitBranchesMain(c, project)
 				}
 			default:
-				a.gitWidePane(c)
+				a.wbLogWorkbench(c)
 			}
 		})
 		a.wbSaveWidths(c)
 	})
+}
+
+// wbAllModals renders all active Git workbench modals on top of the window.
+func (a *App) wbAllModals(c *ui.Context) {
+	if a.workbench == nil {
+		return
+	}
+	a.wbPushModal(c)
+	a.wbUpdateModal(c)
+	a.wbRollbackModal(c)
+	a.wbStashModal(c)
+	a.wbConflictModalView(c)
+	a.wbNewBranchModal(c)
+	a.wbNewTagModal(c)
 	a.wbRebaseModal(c)
 	a.wbConfirmModal(c)
 }
 
-// gitWidePane is the one wide pane beside the list: the patch while a change
-// is open, the repository and commit details otherwise.
-func (a *App) gitWidePane(c *ui.Context) {
-	ui.Column(c).Direction(ui.LeftToRight).Grow(1).MinWidth(0).Children(func() {
-		switch {
-		case a.diffPending || a.diff != nil || a.diffErr != "":
-			a.diffView(c)
-		default:
-			a.wbDetailsPane(c)
-		}
-	})
-}
-
-// gitTopBar is the Git mode's bar: what the column is, the branch the active
-// repository is on, and the network actions.
+// gitTopBar is the IDEA Git workbench bar: Branches aggregate popup, sub-view
+// switcher (Git Log / Preview Diff / Stash / Branch Graph), and multi-repo
+// Fetch All, Update Project (⌘T), and Push Commits (⌘⇧K) buttons.
 func (a *App) gitTopBar(c *ui.Context) {
 	st := a.workbench
 	p := a.palette
+	ahead, behind := a.wbTotalDrift()
+	stashes := a.wbTotalStashes()
+
 	ui.Row(c).Height(wbTopBarHeight).Padding(0, 12).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, t("Git 工作台", "Git workbench")).FontSize(12).Bold().TextColor(p.Ink).MaxLines(1)
-		if repo := a.wbActiveRepo(); repo != nil {
-			pill := ui.Row(c).Height(20).Padding(0, 8).Gap(4).Radius(5).Background(p.Chip).AlignItems(ui.Center)
-			pill.Children(func() {
-				if svg := Chrome("git-branch"); svg != nil {
-					ui.Icon(c, svg).Size(10, 10).TextColor(p.Muted)
+		a.wbBranchesCapsule(c)
+
+		ui.Box(c).Width(1).Height(18).Background(p.Separator)
+
+		// Segmented view switcher
+		views := []struct {
+			id    int
+			label string
+		}{
+			{wbViewLog, t("日志", "Log")},
+			{wbViewPreviewDiff, t("差异", "Diff")},
+			{wbViewStash, fmt.Sprintf("Stash (%d)", stashes)},
+			{wbViewBranches, t("分支", "Branches")},
+		}
+		ui.Row(c).Padding(2).Gap(2).Radius(7).Background(p.Chip).AlignItems(ui.Center).Shrink(0).Children(func() {
+			for _, v := range views {
+				v := v
+				on := st.mainView == v.id
+				btn := ui.ButtonBase(c).Height(22).Padding(0, 8).Radius(5).Justify(ui.Center).AlignItems(ui.Center).Shrink(0).Label(v.label)
+				switch {
+				case on:
+					btn.Background(p.Tile)
+				case btn.Hovered():
+					btn.Background(p.Hover)
 				}
-				ui.Text(c, repo.branch).FontSize(10).TextColor(p.Muted).MaxLines(1).Ellipsis("…")
-			})
-		}
-		ui.Spacer(c)
-		if st.loading {
-			ui.Text(c, t("读取中…", "Loading…")).FontSize(10).TextColor(p.Faint)
-		}
-		if a.wbActiveRepo() != nil {
-			for _, action := range []struct {
-				kind, label, icon string
-				color             ui.Color
-			}{
-				{"fetch", t("抓取", "Fetch"), "refresh", p.Cyan},
-				{"pull", t("拉取", "Pull"), "arrow-down", p.Green},
-				{"push", t("推送", "Push"), "arrow-up", p.Brand},
-			} {
-				kind := action.kind
-				a.tintButton(c, action.icon, action.label, action.color, st.busy, func() {
-					a.wbNetwork(kind)
+				ink := p.Muted
+				if on {
+					ink = p.Ink
+				}
+				btn.Children(func() {
+					txt := ui.Text(c, v.label).FontSize(10.5).TextColor(ink).SingleLine()
+					if on {
+						txt.Bold()
+					}
 				})
+				if btn.Clicked() {
+					st.mainView = v.id
+					if v.id == wbViewPreviewDiff && a.diff == nil && !a.diffPending {
+						if chain := a.wbWorkingDiffChain(); len(chain) > 0 {
+							a.openWBPreviewDiff(chain[0].project, chain[0].change)
+						}
+					}
+				}
 			}
+		})
+
+		ui.Spacer(c)
+
+		if st.loading || st.busy {
+			ui.Text(c, t("处理中…", "Working…")).FontSize(10).TextColor(p.Faint).Shrink(0)
 		}
-		a.iconButton(c, "refresh", t("刷新", "Refresh"), a.refreshWorkbench)
+
+		if len(st.repos) > 0 {
+			a.tintButton(c, "refresh", t("抓取", "Fetch"), p.Cyan, st.busy, a.wbFetchAllRepos).Shrink(0)
+
+			pullLabel := t("更新", "Update")
+			if behind > 0 {
+				pullLabel = fmt.Sprintf("%s ↓%d", pullLabel, behind)
+			}
+			a.tintButton(c, "arrow-down", pullLabel, p.Green, st.busy, a.openWBUpdateModal).Shrink(0)
+
+			pushLabel := t("推送", "Push")
+			if ahead > 0 {
+				pushLabel = fmt.Sprintf("%s ↑%d", pushLabel, ahead)
+			}
+			a.tintButton(c, "arrow-up", pushLabel, p.Brand, st.busy, func() {
+				a.openWBPushModal(nil)
+			}).Shrink(0)
+		}
+
+		a.iconButton(c, "refresh", t("刷新全部仓库 (⌘R)", "Refresh all repositories (⌘R)"), a.refreshWorkbench)
 	})
 }
 
@@ -735,7 +755,7 @@ func (a *App) workspaceBody(c *ui.Context) {
 						a.workspaceMain(c)
 					})
 				}
-				if a.dockCollapsed {
+				if a.dockCollapsed || a.frontKind() == "workbench" || a.activeExpandedInspectorTab() != nil {
 					main()
 					return
 				}

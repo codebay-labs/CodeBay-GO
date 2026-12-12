@@ -171,27 +171,39 @@ func TestCloseFrontTabClosesWhatIsInFront(t *testing.T) {
 	if len(a.readerTabs) != 0 || a.readerActive != nil || a.previewPath != "" {
 		t.Fatalf("last file left tabs=%d active=%v path=%q", len(a.readerTabs), a.readerActive, a.previewPath)
 	}
-	// One strip for every kind: with the files gone the session tab is in
-	// front again, and the chord closes it like any other tab.
+	// Closing the last file in Code mode shows Code's empty page and never
+	// kills a background Agent session in the Agent group.
+	if a.frontKind() != "" {
+		t.Fatalf("Code mode with no files: front = %q, want empty", a.frontKind())
+	}
+	a.closeFrontTab()
+	if a.runs.Get(session.ID) == nil {
+		t.Fatal("⌘W in Code mode closed a background Agent session")
+	}
+
+	// Switching to Agent mode brings the session tab forward and ⌘W closes it.
+	a.activeMode = workspace.Agent
 	if a.frontKind() != "run" {
-		t.Fatalf("front = %q, want run", a.frontKind())
+		t.Fatalf("Agent mode: front = %q, want run", a.frontKind())
 	}
 	a.closeFrontTab()
 	if a.runs.Get(session.ID) != nil {
-		t.Fatal("⌘W did not close the session tab in front")
+		t.Fatal("⌘W in Agent mode did not close the active session tab")
 	}
 
-	// A patch is a tab now: ⌘W closes it, not whatever sits behind it.
+	// Switching to Git mode closes a diff tab with ⌘W.
+	a.activeMode = workspace.Git
 	patch := &diffTab{id: "diff-1", projectID: "p", title: "x.txt"}
 	a.diffTabs = []*diffTab{patch}
 	a.diffActive = patch
 	a.front = "diff"
 	a.closeFrontTab()
 	if len(a.diffTabs) != 0 || a.diffActive != nil {
-		t.Fatal("⌘W did not close the patch tab")
+		t.Fatal("⌘W in Git mode did not close the patch tab")
 	}
 
-	// Opening a file fills the middle again.
+	// Back in Code mode, opening a file fills the middle again.
+	a.activeMode = workspace.Code
 	third := &readerTab{path: "c.txt", loaded: true}
 	a.readerTabs = append(a.readerTabs, third)
 	a.activateReaderTab(third)

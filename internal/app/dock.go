@@ -114,8 +114,26 @@ func (a *App) dockSt() *dockUI {
 // and it can be dragged or stepped like any other split in the app. The dock is
 // the split's first pane laid right to left, so the width it keeps is the dock's
 // own, the one the settings hold.
+// activeSplitDiffTab returns the active ACP tab when its side-by-side Inspector
+// (Diff or File preview) is open in the dock.
+func (a *App) activeSplitDiffTab() *Tab {
+	return a.activeInspectorTab()
+}
+
 func (a *App) dockSplit(c *ui.Context, workspace func()) {
 	a.restoreDockWidth()
+	if splitTab := a.activeSplitDiffTab(); splitTab != nil {
+		if splitTab.agentSplitDiffWidth <= 0 {
+			splitTab.agentSplitDiffWidth = 440
+		}
+		splitTab.agentSplitDiffWidth = float32(settingsClamp(float64(splitTab.agentSplitDiffWidth), 300, 720))
+		ui.Row(c).Direction(ui.RightToLeft).Grow(1).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
+			ui.Split(c, &splitTab.agentSplitDiffWidth, func() {
+				a.dockBody(c)
+			}, workspace).Grow(1).MinWidth(0)
+		})
+		return
+	}
 	a.dockWidth = dockWidthClamp(a.resolvedDockWidth())
 	// The direction goes on the row the split is built in, before the split builds
 	// itself: the split reads it as it goes, and the dock, its first pane, lands
@@ -203,6 +221,16 @@ func (a *App) dockBody(c *ui.Context) {
 				ui.Column(c).Grow(1).MinHeight(0).FillWidth().Gap(6).Children(func() {
 					a.shellFace(c, project)
 				})
+			} else if tab != nil && tab.IsAgent() {
+				a.agentInspectorSwitcher(c, tab)
+				switch agentInspectorKind(tab) {
+				case agentInspectorDiff:
+					a.agentSplitDiffFace(c, tab)
+				case agentInspectorFile:
+					a.agentInspectorFileFace(c, tab, false)
+				default:
+					a.agentStack(c, project, data, tab)
+				}
 			} else {
 				a.agentStack(c, project, data, tab)
 			}
@@ -366,16 +394,34 @@ func (a *App) agentGitFace(c *ui.Context, tab *Tab, project projects.Project, da
 		ui.Scroll(c).Grow(1).Gap(1).Children(func() {
 			for _, f := range tab.agentChanges {
 				row := ui.Row(c).FillWidth().Height(26).Padding(0, 6).Gap(6).AlignItems(ui.Center).Radius(6)
-				if row.Hovered() {
+				hovered := row.Hovered()
+				if hovered {
 					row.Background(p.Hover)
 				}
+				splitClicked := false
 				row.Children(func() {
 					ui.Text(c, filepath.Base(f.Path)).FontSize(11).TextColor(p.Ink).
 						Grow(1).MaxLines(1).Ellipsis("…").Tooltip(f.Path)
 					ui.Text(c, fmt.Sprintf("+%d", f.Added)).FontSize(9.5).TextColor(p.Green)
 					ui.Text(c, fmt.Sprintf("−%d", f.Removed)).FontSize(9.5).TextColor(p.Red)
+					if hovered && tab.IsAgent() {
+						sp := ui.ButtonBase(c).Width(18).Height(18).Radius(4).
+							Label(t("分屏审阅", "Split diff")).Tooltip(t("在对话右侧分屏查看 Diff", "Open side-by-side next to chat"))
+						if sp.Hovered() {
+							sp.Background(p.ChipHover)
+						}
+						sp.Children(func() {
+							if svg := Chrome("columns"); svg != nil {
+								ui.Icon(c, svg).Size(11, 11).TextColor(p.Muted)
+							}
+						})
+						if sp.Clicked() {
+							splitClicked = true
+							a.agentOpenSplitDiff(tab, f.Path, f.Area)
+						}
+					}
 				})
-				if row.Clicked() {
+				if !splitClicked && row.Clicked() {
 					a.agentOpenChange(tab, f.Path, f.Area)
 				}
 			}
@@ -462,6 +508,7 @@ func (a *App) codeGitFace(c *ui.Context, data *panelData) {
 								}
 							})
 							if row.Clicked() {
+								a.jumpToMode(workspace.Git, t("返回 Code", "Back to Code"))
 								a.openDiff(repo.project, change)
 							}
 						}
@@ -716,9 +763,13 @@ func dockPlanError(err error) string {
 
 // refreshDock re-reads the git facts and drops the branch cache after a write.
 func (a *App) refreshDock(project projects.Project) {
+	root := a.branchRepoRoot(project)
 	a.refreshPanels(project)
 	if st, ok := a.dockState.(*dockUI); ok {
 		delete(st.branches, project.ID)
+		if root != "" {
+			delete(st.branches, branchCacheKey(project.ID, root))
+		}
 	}
 }
 

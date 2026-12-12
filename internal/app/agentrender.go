@@ -10,6 +10,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
+	"github.com/codebay-labs/codebay-go/internal/gitdiff"
 )
 
 // fixtureImages gives the sample user turn two pictures, one PNG and one JPEG,
@@ -58,6 +59,8 @@ func (a *App) OpenAgentForRender(projectPath string) {
 	tab := a.runs.OpenAgent(project.ID, projectPath, "deepSeek", "DeepSeek", "修复登录重试")
 	tab.agentStatus = acpservice.StatusNeedsInput
 	tab.agentSession = "session-59bff9ce-demo"
+	tab.agentBranch = "feat/login-retry"
+	tab.agentBranchLoaded = true
 	tab.agentImagePrompt = true
 	tab.agentConfig = []acp.ConfigOption{
 		{ID: "model", Name: t("模型", "Model"), Category: "model", Type: "select", CurrentValue: "deepseek-chat",
@@ -77,13 +80,14 @@ func (a *App) OpenAgentForRender(projectPath string) {
 		{Name: "compact", Description: t("压缩上下文", "Compact the context")},
 		{Name: "review", Description: t("审查改动", "Review the changes")},
 	}
+	samplePatch := "@@ -42,6 +42,9 @@\n func (c *Client) Login(ctx context.Context) error {\n-\treturn c.doLogin(ctx)\n+\tfor attempt := 0; attempt < 3; attempt++ {\n+\t\tif err := c.doLogin(ctx); err == nil {\n+\t\t\treturn nil\n+\t\t}\n+\t\ttime.Sleep(time.Duration(1<<attempt) * 200 * time.Millisecond)\n+\t}\n+\treturn ErrLoginFailed\n }"
 	tab.agentEntries = []acp.Entry{
 		// A finished first turn, so the frame shows the turn footer: its rule,
-		// copy button, duration and consumption.
-		{Kind: acp.EntryUser, Text: "先看看登录模块的结构。", StartedMs: 100},
-		{Kind: acp.EntryAgent, Text: "登录模块在 internal/login，重试逻辑在 client.go 的 Login 里。",
+		// copy/quote/retry/diff/revert actions, duration and consumption.
+		{Kind: acp.EntryUser, Text: "先看看登录模块的结构。", StartedMs: 100, Checkpoint: "abc1234"},
+		{Kind: acp.EntryAgent, Text: "登录模块在 `internal/login/login.go`，重试逻辑在 `internal/login/client.go:42` 的 `Login` 里。",
 			StartedMs: 200, EndedMs: 900, Tokens: 2300, Cost: &acp.Cost{Amount: 0.0031, Currency: "USD"}},
-		{Kind: acp.EntryUser, Text: "登录失败时看一下重试逻辑，顺手把测试补上。", Attachments: []string{"login.go"}},
+		{Kind: acp.EntryUser, Text: "登录失败时看一下重试逻辑，顺手把测试补上。", Attachments: []string{"login.go"}, StartedMs: 1000, Checkpoint: "def5678"},
 		{Kind: acp.EntryThought, Text: "用户想要修复登录重试。我先读 login.go 的重试路径，确认退避策略，再补一个失败两次后成功的测试。",
 			StartedMs: 1000, EndedMs: 4200},
 		{Kind: acp.EntryTool, Tool: &acp.Tool{
@@ -93,26 +97,26 @@ func (a *App) OpenAgentForRender(projectPath string) {
 		}},
 		{Kind: acp.EntryTool, Tool: &acp.Tool{
 			ID: "t2", Title: "Edit internal/login/login.go", Kind: "edit", Status: "completed",
-			Diffs:     []acp.ToolDiff{{Path: "/tmp/internal/login/login.go", Added: 12, Removed: 3}},
+			Diffs:     []acp.ToolDiff{{Path: "/tmp/internal/login/login.go", Added: 7, Removed: 1, Patch: samplePatch}},
 			Locations: []string{"/tmp/internal/login/login.go"}, StartedMs: 2000, EndedMs: 2600,
 		}},
 		{Kind: acp.EntryTool, Tool: &acp.Tool{
-			ID: "t3", Title: "Run go test ./internal/login", Kind: "execute", Status: "running",
-			Command: "go test ./internal/login", Output: "=== RUN   TestLoginRetries\n--- PASS", StartedMs: 3000,
+			ID: "t3", Title: "Run go test ./internal/login", Kind: "execute", Status: "completed",
+			Command: "go test ./internal/login", Output: "=== RUN   TestLoginRetries\n--- PASS: TestLoginRetries (0.01s)\nPASS", StartedMs: 3000, EndedMs: 3420,
 		}},
-		{Kind: acp.EntryAgent, Text: "重试逻辑已修复：退避改为指数退避，并补了**失败两次后成功**的测试，全部通过。改动见下方文件。"},
+		{Kind: acp.EntryAgent, Text: "重试逻辑已修复：退避改为指数退避，并在 `internal/login/login_test.go:18` 补了**失败两次后成功**的测试，全部通过。\n\n```go\nbackoff := time.Duration(1<<attempt) * 200 * time.Millisecond\n```",
+			StartedMs: 3500, EndedMs: 4900, Tokens: 4100, Cost: &acp.Cost{Amount: 0.0082, Currency: "USD"}},
 		{Kind: acp.EntryPlan, Plan: []acp.PlanItem{
 			{Content: "读登录重试逻辑", Status: "completed"},
 			{Content: "补失败两次后成功的测试", Status: "in_progress"},
 			{Content: "跑全量测试", Status: "pending"},
 		}},
-		{Kind: acp.EntryUser, Text: "两张截图都看一下。", Images: fixtureImages()},
 	}
-	// Keep one process block and one tool drawer open so the frame checks the
-	// single-line steps and the light drawer, not just the collapsed master.
+	// Keep the process block and the Edit tool drawer open so the frame checks
+	// the vertical guide line and inline colour diff.
 	*tab.processOpen(3) = true
 	tab.agentProcessCollapsed[3] = true
-	*tab.toolOpen(6) = true
+	*tab.toolOpen(5) = true
 	tab.agentChanges = []acpservice.FileStat{
 		{Path: "internal/login/login.go", Kind: "modified", Area: "unstaged", Added: 12, Removed: 3},
 		{Path: "internal/login/login_test.go", Kind: "added", Area: "untracked", Added: 48, Removed: 0},
@@ -126,6 +130,7 @@ func (a *App) OpenAgentForRender(projectPath string) {
 	tab.agentAgents = []acpservice.Activity{
 		{ID: "reviewer", Label: t("审查登录改动", "Review the login changes"), Status: "running"},
 	}
+	tab.agentRequestPending = 2
 	tab.agentRequest = &agentPendingRequest{
 		ID: 1,
 		Request: acp.PermissionRequest{
@@ -139,6 +144,78 @@ func (a *App) OpenAgentForRender(projectPath string) {
 	}
 	a.setActiveRun(tab.ID)
 	a.activeProject = project.ID
+}
+
+// ConfigureAgentQueueForRender switches the sample ACP tab into a running
+// state with queued follow-ups, a steer draft, and the expanded Plan tray.
+func (a *App) ConfigureAgentQueueForRender() {
+	tab := a.runs.Get(a.activeTab)
+	if tab == nil || !tab.IsAgent() {
+		return
+	}
+	tab.agentStatus = acpservice.StatusRunning
+	tab.agentRequest = nil
+	tab.agentRequestPending = 0
+	tab.agentDraft = "把超时改成可配置参数"
+	tab.agentQueue = []acpservice.QueuedPrompt{
+		{ID: 1, Text: "顺便检查下 token 刷新是不是也有重试"},
+		{ID: 2, Text: "跑一遍全量测试然后总结改动"},
+	}
+	tab.agentTrayOpen = "plan"
+	tab.agentUsage = &acp.Usage{Used: 108000, Size: 131072, Cost: &acp.Cost{Amount: 0.142, Currency: "USD"}}
+}
+
+// ConfigureAgentSplitForRender opens the Orca-style side-by-side split diff
+// with a sample line annotation beside the active ACP conversation.
+func (a *App) ConfigureAgentSplitForRender() {
+	tab := a.runs.Get(a.activeTab)
+	if tab == nil || !tab.IsAgent() {
+		return
+	}
+	tab.agentStatus = acpservice.StatusReady
+	tab.agentRequest = nil
+	tab.agentRequestPending = 0
+	tab.agentQueue = nil
+	tab.agentDraft = ""
+	tab.agentTrayOpen = ""
+	tab.agentSplitDiffPath = "internal/login/login.go"
+	tab.agentSplitDiffArea = "unstaged"
+	tab.agentSplitDiffWidth = 440
+	tab.agentSplitDiffBusy = false
+	tab.agentSplitDiffErr = ""
+	a.dockCollapsed = false
+	oldStart, newStart := 40, 40
+	tab.agentSplitDiff = &gitdiff.Patch{
+		Path:         "internal/login/login.go",
+		OriginalPath: "internal/login/login.go",
+		Hunks: []gitdiff.Hunk{{
+			OldStart: &oldStart,
+			NewStart: &newStart,
+			Section:  "func (c *Client) Login(ctx context.Context) error",
+			Lines: []gitdiff.Line{
+				{Kind: gitdiff.Context, Text: " func (c *Client) Login(ctx context.Context) error {"},
+				{Kind: gitdiff.Removed, Text: "-\treturn c.doLogin(ctx)"},
+				{Kind: gitdiff.Added, Text: "+\tfor attempt := 0; attempt < 3; attempt++ {"},
+				{Kind: gitdiff.Added, Text: "+\t\tif err := c.doLogin(ctx); err == nil {"},
+				{Kind: gitdiff.Added, Text: "+\t\t\treturn nil"},
+				{Kind: gitdiff.Added, Text: "+\t\t}"},
+				{Kind: gitdiff.Added, Text: "+\t\ttime.Sleep(time.Duration(1<<attempt) * 200 * time.Millisecond)"},
+				{Kind: gitdiff.Added, Text: "+\t}"},
+				{Kind: gitdiff.Added, Text: "+\treturn ErrLoginFailed"},
+				{Kind: gitdiff.Context, Text: " }"},
+			},
+		}},
+	}
+	tab.agentSplitDiffState = nil
+	diffNotesMu.Lock()
+	diffNotesLoaded = true
+	diffNotesByPath["internal/login/login.go"] = []diffNote{{
+		Path: "internal/login/login.go",
+		Side: 1,
+		Line: 5,
+		Text: "这里建议用 select 监听 ctx.Done()，不要直接 time.Sleep 阻塞取消",
+	}}
+	diffNotesMu.Unlock()
 }
 
 // OpenCascaderForRender opens the session cascader over a provider-sized

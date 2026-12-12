@@ -78,7 +78,7 @@ func TestNilOptionalsAreOmitted(t *testing.T) {
 }
 
 func TestKindJSON(t *testing.T) {
-	for _, kind := range []AgentKind{ClaudeCode, Codex, OpenCode, DeepSeek, OMP, Pi} {
+	for _, kind := range []AgentKind{ClaudeCode, Codex, OpenCode, DeepSeek, Antigravity, OMP, Pi} {
 		encoded, err := json.Marshal(kind)
 		if err != nil || string(encoded) != `"`+string(kind)+`"` {
 			t.Fatalf("%s encoded as %s (%v)", kind, encoded, err)

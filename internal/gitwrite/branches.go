@@ -228,6 +228,26 @@ func (w *Writer) Merge(
 	return result, err
 }
 
+// Rebase replays the current branch onto revision. Conflicts pause the rebase
+// and surface ErrRebaseConflict so the operation banner can guide resolution.
+func (w *Writer) Rebase(
+	ctx context.Context, directory, revision string,
+) (Result, error) {
+	result := Result{Action: ActionRebase}
+	err := w.inRepository(ctx, directory, func(repo repository) error {
+		if !w.revisionExists(ctx, repo.root, revision) {
+			return fmt.Errorf("%w: %q", ErrUnknownRevision, revision)
+		}
+		output, err := w.run(ctx, repo.root, rebaseTimeout, "rebase", "--", revision)
+		if err != nil {
+			return classifyHistory(err, "rebase")
+		}
+		result.Detail = firstLine(output.Stdout)
+		return nil
+	})
+	return result, err
+}
+
 // checkRemote rejects a remote that would be read as an option or as a URL path.
 func checkRemote(remote string) error {
 	if remote == "" || strings.HasPrefix(remote, "-") ||

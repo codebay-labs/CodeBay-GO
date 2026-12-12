@@ -12,9 +12,11 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/transfer"
 
+	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/launch"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -146,16 +148,18 @@ func (a *App) closeFind(tab *Tab) {
 }
 
 // terminalFooter is the card's status line: where the session runs, and on the
-// right the branch the workspace is on.
+// right the workspace branch plus on-demand ACP diagnostic log chip.
 func (a *App) terminalFooter(c *ui.Context, tab *Tab) {
 	p := a.palette
 	project, _ := a.project(a.activeProject)
 	path := project.Path
-	if tab != nil && tab.Term() != nil {
+	if tab != nil && (tab.Term() != nil || tab.IsAgent()) && tab.WorkspacePath != "" {
 		path = tab.WorkspacePath
 	}
 	branch := ""
-	if path != "" {
+	if tab != nil && tab.IsAgent() && tab.agentBranch != "" {
+		branch = tab.agentBranch
+	} else if path != "" {
 		branch, _ = gitread.CurrentBranch(path)
 	}
 	ui.Box(c).Height(homeFooterRule).Background(p.FooterRule)
@@ -166,6 +170,32 @@ func (a *App) terminalFooter(c *ui.Context, tab *Tab) {
 		}
 		ui.Text(c, shorten(path)).FontSize(homeFooterFont).TextColor(p.Muted).MaxLines(1).Ellipsis("…")
 		ui.Spacer(c)
+		if tab != nil && tab.IsAgent() && !tab.cover && (len(tab.agentStderr) > 0 || tab.agentStderrOpen) {
+			stderrBtn := ui.ButtonBase(c).Height(20).Padding(0, 7).Gap(4).Radius(6).Shrink(0).
+				Label(t("诊断日志 stderr", "Stderr diagnostic log")).
+				Tooltip(t("切换查看 Agent 诊断日志 stderr", "Toggle Agent stderr diagnostic log"))
+			switch {
+			case tab.agentStderrOpen:
+				stderrBtn.Background(p.SelectedRow)
+			case stderrBtn.Hovered():
+				stderrBtn.Background(p.Hover)
+			}
+			stderrBtn.Children(func() {
+				dot := p.Amber
+				if len(tab.agentStderr) == 0 {
+					dot = p.Faint
+				}
+				ui.Box(c).Width(5).Height(5).Radius(2.5).Background(dot)
+				lbl := "stderr"
+				if len(tab.agentStderr) > 0 {
+					lbl = fmt.Sprintf("stderr · %d", len(tab.agentStderr))
+				}
+				ui.Text(c, lbl).Font(homeMonoFont).FontSize(10).TextColor(p.Muted)
+			})
+			if stderrBtn.Clicked() {
+				tab.agentStderrOpen = !tab.agentStderrOpen
+			}
+		}
 		if branch != "" {
 			ui.Text(c, branch).FontSize(homeFooterFont).TextColor(p.Muted)
 		}
@@ -237,9 +267,16 @@ func (a *App) tabItem(c *ui.Context, tab *Tab) {
 		row.Background(p.Hover)
 	}
 	row.Children(func() {
-		if tab.NeedsAttention() {
+		switch {
+		case tab.NeedsAttention():
 			ui.Box(c).Width(6).Height(6).Radius(3).Background(p.Amber)
-		} else {
+		case tab.IsAgent() && !tab.cover && (tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusStarting):
+			ui.Text(c, agentSpinnerFrame()).Font(homeMonoFont).FontSize(10.5).TextColor(p.Brand)
+		case tab.IsAgent() && !tab.cover && tab.agentStatus == acpservice.StatusFailed:
+			ui.Box(c).Width(6).Height(6).Radius(3).Background(p.Red)
+		case tab.IsAgent() && tab.agentUnreadDone:
+			ui.Box(c).Width(6).Height(6).Radius(3).Background(p.Green)
+		default:
 			kind := a.tabMarkKind(tab)
 			AgentMark(c, kind, 12, agentColor(p, agentsession.AgentKind(kind)))
 		}
@@ -271,6 +308,40 @@ func (a *App) tabItem(c *ui.Context, tab *Tab) {
 		a.setActiveRun(tab.ID)
 	}
 	row.ContextMenu(func(m *ui.Menu) {
+		if tab.IsAgent() && !tab.cover {
+			if m.Item(t("线程内搜索 (⌘F)", "Find in conversation (⌘F)")).Chosen() {
+				a.setActiveRun(tab.ID)
+				tab.agentFindOpen = !tab.agentFindOpen
+				if !tab.agentFindOpen {
+					tab.agentFindQuery = ""
+					tab.agentFindMatches = nil
+					tab.agentFindIdx = 0
+				}
+			}
+			stderrTitle := t("诊断日志 stderr", "Diagnostic log (stderr)")
+			if len(tab.agentStderr) > 0 {
+				stderrTitle = fmt.Sprintf(t("诊断日志 stderr (%d)", "Diagnostic log stderr (%d)"), len(tab.agentStderr))
+			}
+			if m.Item(stderrTitle).Checked(tab.agentStderrOpen).Chosen() {
+				a.setActiveRun(tab.ID)
+				tab.agentStderrOpen = !tab.agentStderrOpen
+			}
+			if len(tab.agentEntries) > 0 && m.Item(t("复制对话为 Markdown", "Copy thread as Markdown")).Chosen() {
+				c.WriteClipboard(exportThreadMarkdown(tab))
+				a.agentSetNote(tab, t("已复制对话 Markdown", "Conversation copied as Markdown"))
+			}
+			if tab.agentSession != "" && m.Item(t("复制会话 ID", "Copy session ID")).Chosen() {
+				c.WriteClipboard(tab.agentSession)
+				a.agentSetNote(tab, t("已复制会话 ID", "Session ID copied"))
+			}
+			if tab.WorkspacePath != "" && m.Item(t("在此目录打开 Shell", "Open Shell here")).Chosen() {
+				a.openShell(tab.WorkspacePath)
+			}
+			if m.Item(t("打开 Git 工作台", "Open Git workbench")).Chosen() {
+				a.switchMode(workspace.Git)
+			}
+			m.Separator()
+		}
 		if m.Item(t("关闭", "Close")).Chosen() {
 			a.requestClose(tab)
 		}
@@ -284,13 +355,13 @@ func (a *App) tabItem(c *ui.Context, tab *Tab) {
 	}
 }
 
-// setActiveRun activates a session tab and claims the middle column for it.
+// setActiveRun activates a session tab inside the Agent group.
 func (a *App) setActiveRun(id string) {
 	a.activeTab = id
 	if id != "" {
-		a.front = "run"
-	} else if a.front == "run" {
-		a.front = ""
+		if tab := a.runs.Get(id); tab != nil {
+			tab.agentUnreadDone = false
+		}
 	}
 }
 

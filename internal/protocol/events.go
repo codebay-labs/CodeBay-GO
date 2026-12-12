@@ -19,6 +19,9 @@ const (
 	EventAgentExit     = "agent.exit"
 	EventAgentMeta     = "agent.meta"
 	EventAgentChanges  = "agent.changes"
+	EventAgentQueue    = "agent.queue"
+	EventAgentElicit   = "agent.elicit"
+	EventAgentStderr   = "agent.stderr"
 )
 
 // SubscribeParams is the body of events.subscribe. An empty Kinds list means

@@ -74,6 +74,14 @@ func main() {
 	state.ForceDarkForRender()
 	shot("agent-dark", 200*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.ForceLightForRender()
+	if want("agent-queue") {
+		state.ConfigureAgentQueueForRender()
+		shot("agent-queue", 200*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
+	}
+	if want("agent-split") {
+		state.ConfigureAgentSplitForRender()
+		shot("agent-split", 200*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
+	}
 
 	state.OpenCascaderForRender(true)
 	shot("models", 200*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })

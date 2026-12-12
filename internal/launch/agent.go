@@ -7,12 +7,13 @@ import "fmt"
 type Kind string
 
 const (
-	Claude   Kind = "claudeCode"
-	Codex    Kind = "codex"
-	OpenCode Kind = "openCode"
-	DeepSeek Kind = "deepSeek"
-	OMP      Kind = "omp"
-	Pi       Kind = "pi"
+	Claude      Kind = "claudeCode"
+	Codex       Kind = "codex"
+	OpenCode    Kind = "openCode"
+	DeepSeek    Kind = "deepSeek"
+	Antigravity Kind = "antigravity"
+	OMP         Kind = "omp"
+	Pi          Kind = "pi"
 )
 
 // Agent is a launchable CLI: one of the built-ins, or a user-defined template.
@@ -44,12 +45,13 @@ type builtin struct {
 }
 
 var builtins = map[Kind]builtin{
-	Claude:   {"Claude Code", "claude"},
-	Codex:    {"Codex", "codex"},
-	OpenCode: {"OpenCode", "opencode"},
-	DeepSeek: {"DeepSeek", "dsh"},
-	OMP:      {"OMP", "omp"},
-	Pi:       {"Pi", "pi"},
+	Claude:      {"Claude Code", "claude"},
+	Codex:       {"Codex", "codex"},
+	OpenCode:    {"OpenCode", "opencode"},
+	DeepSeek:    {"DeepSeek", "dsh"},
+	Antigravity: {"Antigravity", "agy"},
+	OMP:         {"OMP", "omp"},
+	Pi:          {"Pi", "pi"},
 }
 
 // Builtin returns a known agent, and an error for anything else: an unrecognized
@@ -64,7 +66,7 @@ func Builtin(kind Kind) (Agent, error) {
 
 // BuiltinKinds lists the built-ins in the order every menu shows them.
 func BuiltinKinds() []Kind {
-	return []Kind{Claude, Codex, OpenCode, DeepSeek, OMP, Pi}
+	return []Kind{Claude, Codex, OpenCode, DeepSeek, Antigravity, OMP, Pi}
 }
 
 // CustomAgent is a user-defined agent resolved from the settings file. An empty
@@ -130,6 +132,15 @@ func (a Agent) command(
 		}
 		// The prompt rides as a positional before the user's own arguments.
 		return concat(withPrompt(base, prompt), extra), EnvPatch{deepSeekResumeVar: nil}, nil
+	case Antigravity:
+		if session != nil {
+			return concat([]string{"--conversation", session.ID}, extra), nil, nil
+		}
+		var args []string
+		if prompt != "" {
+			args = append(args, "-i", prompt)
+		}
+		return concat(args, extra), nil, nil
 	case OMP:
 		if session != nil {
 			return concat([]string{"--resume", resumeTarget(session)}, extra), nil, nil

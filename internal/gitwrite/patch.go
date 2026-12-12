@@ -42,6 +42,33 @@ func (w *Writer) StagePatch(
 	})
 }
 
+// RevertWorktreePatch reverses a single-file hunk patch directly against the
+// working tree (without touching the index), matching IDEA's "Revert Hunk".
+func (w *Writer) RevertWorktreePatch(
+	ctx context.Context, directory string, patch []byte,
+) error {
+	if err := checkStagePatch(patch); err != nil {
+		return err
+	}
+	file, err := os.CreateTemp("", "codebay-revert-*.patch")
+	if err != nil {
+		return fmt.Errorf("gitwrite: revert patch: %w", err)
+	}
+	name := file.Name()
+	defer os.Remove(name)
+	if _, err := file.Write(patch); err != nil {
+		file.Close()
+		return fmt.Errorf("gitwrite: revert patch: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("gitwrite: revert patch: %w", err)
+	}
+	return w.inRepository(ctx, directory, func(repo repository) error {
+		_, err := w.write(ctx, repo.root, "apply", "--reverse", "--whitespace=nowarn", "--", name)
+		return err
+	})
+}
+
 // checkStagePatch keeps the input to what hunk staging can honestly promise: one
 // text file, no binary blob, no rename or copy. A multi-file or binary patch has
 // no single hunk the user picked, and a rename would stage something other than

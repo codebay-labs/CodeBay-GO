@@ -271,26 +271,29 @@ func (a *App) wbCherryPick(repo *wbRepo, hash string) {
 
 // wbCommitMenuExtra adds the history writes to a log row's menu.
 func (a *App) wbCommitMenuExtra(m *ui.Menu, log *wbLog, index int) {
-	repo := a.wbRepoByRoot(log.repo)
-	if repo == nil || index < 0 || index >= len(log.commits) {
+	if log == nil || index < 0 || index >= len(log.entries) {
 		return
 	}
-	commit := log.commits[index]
-	m.Separator()
-	if m.Item(t("拣选到当前分支", "Cherry-Pick onto Current Branch")).Chosen() {
+	entry := log.entries[index]
+	repo := entry.repo
+	if repo == nil {
+		return
+	}
+	commit := entry.commit
+	if m.Item(t("拣选到当前分支 (Cherry-Pick)", "Cherry-Pick onto Current Branch")).Chosen() {
 		a.wbCherryPick(repo, commit.Hash)
 	}
-	if m.Item(t("还原此提交…", "Revert Commit…")).Chosen() {
+	if m.Item(t("还原此提交 (Revert)…", "Revert Commit…")).Chosen() {
 		a.wbPlanRevert(repo, commit.Hash)
 	}
-	m.Submenu(t("重置当前分支到此处", "Reset Current Branch to Here"), func(sub *ui.Menu) {
+	m.Submenu(t("重置当前分支到此处 (Reset)", "Reset Current Branch to Here"), func(sub *ui.Menu) {
 		modes := []struct {
 			label string
 			mode  gitwrite.ResetMode
 		}{
-			{t("保留暂存区与工作区（soft）", "Keep Index and Worktree (soft)"), gitwrite.ResetSoft},
-			{t("保留工作区（mixed）", "Keep Worktree (mixed)"), gitwrite.ResetMixed},
-			{t("丢弃全部改动（hard）", "Discard Everything (hard)"), gitwrite.ResetHard},
+			{t("保留暂存区与工作区 (soft)", "Keep Index and Worktree (soft)"), gitwrite.ResetSoft},
+			{t("保留工作区 (mixed)", "Keep Worktree (mixed)"), gitwrite.ResetMixed},
+			{t("丢弃全部改动 (hard)", "Discard Everything (hard)"), gitwrite.ResetHard},
 		}
 		for _, entry := range modes {
 			if sub.Item(entry.label).Chosen() {
@@ -298,7 +301,7 @@ func (a *App) wbCommitMenuExtra(m *ui.Menu, log *wbLog, index int) {
 			}
 		}
 	})
-	if index == 0 && m.Item(t("撤销最近一次提交…", "Uncommit Last Commit…")).Chosen() {
+	if index == 0 && !log.multi && m.Item(t("撤销最近一次提交 (Undo Commit)…", "Undo Last Commit…")).Chosen() {
 		a.wbPlanUncommit(repo)
 	}
 }

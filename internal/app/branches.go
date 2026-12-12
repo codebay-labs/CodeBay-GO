@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -36,16 +37,54 @@ type branchPanel struct {
 // enough to see where branches forked without reading a whole large history.
 const branchHistoryLimit = 120
 
+// branchCacheKey keys a branch table by repository root when known so multiple
+// checkouts under one workspace folder never overwrite each other's branches.
+func branchCacheKey(projectID, root string) string {
+	if clean := filepath.Clean(root); clean != "" && clean != "." {
+		return "root:" + clean
+	}
+	return projectID
+}
+
+// branchRepoRoot resolves the checkout root for branch writes: the workbench's
+// discovered repository wins for sub-checkouts sharing a workspace project ID.
+func (a *App) branchRepoRoot(project projects.Project) string {
+	if clean := filepath.Clean(project.Path); clean != "" && clean != "." {
+		if a.workbench != nil {
+			for _, repo := range a.workbench.repos {
+				if filepath.Clean(repo.project.Path) == clean && repo.root != "" {
+					return repo.root
+				}
+			}
+		}
+		if data := a.panelsFor(project.ID); data != nil && data.root != "" {
+			if clean == filepath.Clean(data.root) || strings.HasPrefix(clean, filepath.Clean(data.root)+string(filepath.Separator)) {
+				return data.root
+			}
+		}
+		return project.Path
+	}
+	return a.panelsFor(project.ID).root
+}
+
 // ensureBranches returns the cached table, starting its one read when cold.
 func (a *App) ensureBranches(project projects.Project, root string) *branchPanel {
 	st := a.dockSt()
 	if st.branches == nil {
 		st.branches = map[string]*branchPanel{}
 	}
-	panel, ok := st.branches[project.ID]
+	key := branchCacheKey(project.ID, root)
+	panel, ok := st.branches[key]
+	if !ok && project.ID != "" {
+		if legacy, found := st.branches[project.ID]; found {
+			if data := a.panels[project.ID]; data != nil && filepath.Clean(data.root) == filepath.Clean(root) {
+				panel, ok = legacy, true
+			}
+		}
+	}
 	if !ok {
 		panel = &branchPanel{}
-		st.branches[project.ID] = panel
+		st.branches[key] = panel
 	}
 	if panel.loading || panel.loaded || root == "" {
 		return panel
@@ -72,8 +111,8 @@ func (a *App) ensureBranches(project projects.Project, root string) *branchPanel
 		a.post(func() {
 			// A write may have dropped this entry while the read ran; its answer
 			// is for a table that no longer exists.
-			if current, ok := a.dockSt().branches[project.ID]; ok && current == panel {
-				a.dockSt().branches[project.ID] = result
+			if current, ok := a.dockSt().branches[key]; ok && current == panel {
+				a.dockSt().branches[key] = result
 			}
 		})
 	}()
@@ -110,7 +149,12 @@ func (a *App) readBranchHistory(ctx context.Context, root string, result *branch
 func (a *App) gitBranchesMain(c *ui.Context, project projects.Project) {
 	p := a.palette
 	data := a.panelsFor(project.ID)
-	panel := a.ensureBranches(project, data.root)
+	branchProject, branchRoot, branchCurrent := project, data.root, data.branch
+	if repo := a.wbActiveRepo(); repo != nil && repo.root != "" {
+		branchProject, branchRoot, branchCurrent = repo.project, repo.root, repo.branch
+	}
+	branchData := &panelData{root: branchRoot, branch: branchCurrent}
+	panel := a.ensureBranches(branchProject, branchRoot)
 	locals := localBranches(panel.branches)
 	remotes := remoteBranches(panel.branches)
 	unmerged := 0
@@ -133,17 +177,17 @@ func (a *App) gitBranchesMain(c *ui.Context, project projects.Project) {
 				FontSize(10).TextColor(p.Faint).MaxLines(1)
 			ui.Spacer(c)
 			a.chromeButton(c, "refresh", 22, t("刷新分支", "Refresh branches"), false, func() {
-				delete(a.dockSt().branches, project.ID)
-				a.ensureBranches(project, data.root)
+				delete(a.dockSt().branches, branchCacheKey(branchProject.ID, branchRoot))
+				a.ensureBranches(branchProject, branchRoot)
 			})
 		})
 		ui.Box(c).Height(1).Background(p.Separator)
 		switch {
-		case data.loading || (data.root != "" && panel.loading):
+		case data.loading || (branchRoot != "" && panel.loading):
 			ui.Column(c).Grow(1).Center().Children(func() {
 				ui.Text(c, t("读取分支关系…", "Reading branch relationships…")).FontSize(11).TextColor(p.Faint)
 			})
-		case data.root == "":
+		case branchRoot == "":
 			ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
 				ui.Text(c, t("不是 git 仓库。", "Not a git repository.")).FontSize(11).TextColor(p.Faint)
 			})
@@ -151,16 +195,16 @@ func (a *App) gitBranchesMain(c *ui.Context, project projects.Project) {
 			ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
 				ui.Text(c, t("读取分支失败：", "Could not read the branches: ")+panel.err).FontSize(11).TextColor(p.Red).MaxLines(4).MaxWidth(460).TextAlign(ui.Center)
 				if ui.Button(c, t("重试", "Retry")).FontSize(11).Clicked() {
-					delete(a.dockSt().branches, project.ID)
-					a.ensureBranches(project, data.root)
+					delete(a.dockSt().branches, branchCacheKey(branchProject.ID, branchRoot))
+					a.ensureBranches(branchProject, branchRoot)
 				}
 			})
 		case panel.historyErr != "":
 			ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
 				ui.Text(c, t("读取分支关系失败：", "Could not read the branch graph: ")+panel.historyErr).FontSize(11).TextColor(p.Red).MaxLines(4).MaxWidth(460).TextAlign(ui.Center)
 				if ui.Button(c, t("重试", "Retry")).FontSize(11).Clicked() {
-					delete(a.dockSt().branches, project.ID)
-					a.ensureBranches(project, data.root)
+					delete(a.dockSt().branches, branchCacheKey(branchProject.ID, branchRoot))
+					a.ensureBranches(branchProject, branchRoot)
 				}
 			})
 		case len(panel.history) == 0:
@@ -170,7 +214,7 @@ func (a *App) gitBranchesMain(c *ui.Context, project projects.Project) {
 		default:
 			ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
 				for i, commit := range panel.history {
-					a.gitBranchGraphRow(c, panel, data, commit, i, byName)
+					a.gitBranchGraphRow(c, panel, branchData, commit, i, byName)
 				}
 			})
 			ui.Box(c).Height(1).Background(p.Separator)
@@ -303,6 +347,9 @@ func (a *App) branchRow(c *ui.Context, project projects.Project, branch gitread.
 		if !current && m.Item(t("合并到当前分支…", "Merge into current branch…")).Chosen() {
 			a.mergeBranch(project, branch)
 		}
+		if !current && m.Item(t("变基当前分支到此分支…", "Rebase current onto this…")).Chosen() {
+			a.rebaseBranch(project, branch)
+		}
 		if branch.Remote {
 			return
 		}
@@ -396,8 +443,17 @@ func branchMetaColor(p Palette, branch gitread.Branch, current bool) ui.Color {
 
 // checkoutBranch switches the project's checkout to branch.
 func (a *App) checkoutBranch(project projects.Project, branch gitread.Branch) {
-	data := a.panelsFor(project.ID)
-	if branch.Name == data.branch {
+	root := a.branchRepoRoot(project)
+	currentBranch := a.panelsFor(project.ID).branch
+	if a.workbench != nil {
+		for _, repo := range a.workbench.repos {
+			if filepath.Clean(repo.project.Path) == filepath.Clean(project.Path) {
+				currentBranch = repo.branch
+				break
+			}
+		}
+	}
+	if branch.Name == currentBranch {
 		a.dockFinish(t("已经在这个分支上。", "Already on this branch."), false)
 		return
 	}
@@ -405,7 +461,6 @@ func (a *App) checkoutBranch(project projects.Project, branch gitread.Branch) {
 		a.dockFinish(fmt.Sprintf(t("「%s」已在 %s 检出。", "“%s” is already checked out at %s."), branch.Name, shorten(branch.CheckedOutAt)), true)
 		return
 	}
-	root := data.root
 	if root == "" {
 		a.dockFinish(t("检出失败：不是 git 仓库。", "Checkout failed: not a git repository."), true)
 		return
@@ -433,13 +488,13 @@ func (a *App) checkoutBranch(project projects.Project, branch gitread.Branch) {
 				return writer.Checkout(ctx, root, name, nil)
 			}
 			return err
-		}, nil)
+		}, a.afterGitChange)
 }
 
 // mergeBranch brings a branch into the current checkout, adding a merge commit
 // when the histories diverged.
 func (a *App) mergeBranch(project projects.Project, branch gitread.Branch) {
-	root := a.panelsFor(project.ID).root
+	root := a.branchRepoRoot(project)
 	if root == "" {
 		a.dockFinish(t("合并失败：不是 git 仓库。", "Merge failed: not a git repository."), true)
 		return
@@ -448,7 +503,21 @@ func (a *App) mergeBranch(project projects.Project, branch gitread.Branch) {
 		func(ctx context.Context, writer *gitwrite.Writer) error {
 			_, err := writer.Merge(ctx, root, branch.Name)
 			return err
-		}, nil)
+		}, a.afterGitChange)
+}
+
+// rebaseBranch replays the current branch onto branch.
+func (a *App) rebaseBranch(project projects.Project, branch gitread.Branch) {
+	root := a.branchRepoRoot(project)
+	if root == "" {
+		a.dockFinish(t("变基失败：不是 git 仓库。", "Rebase failed: not a git repository."), true)
+		return
+	}
+	a.dockWrite(t("变基失败", "Rebase failed"), t("已变基到 ", "Rebased onto ")+branch.Name+t("。", "."), project,
+		func(ctx context.Context, writer *gitwrite.Writer) error {
+			_, err := writer.Rebase(ctx, root, branch.Name)
+			return err
+		}, a.afterGitChange)
 }
 
 // newBranchDialog asks for a branch name; git creates it at HEAD, not checked out.
@@ -462,7 +531,10 @@ func (a *App) newBranchDialog(c *ui.Context) {
 		st.branchOpen = false
 		return
 	}
-	root := a.panelsFor(project.ID).root
+	if repo := a.wbActiveRepo(); repo != nil && repo.root != "" {
+		project = repo.project
+	}
+	root := a.branchRepoRoot(project)
 	p := a.palette
 	ui.Modal(c, &st.branchOpen, func() {
 		ui.Column(c).Width(360).Gap(10).Children(func() {
@@ -485,7 +557,7 @@ func (a *App) newBranchDialog(c *ui.Context) {
 }
 
 func (a *App) createBranch(project projects.Project, name string) {
-	root := a.panelsFor(project.ID).root
+	root := a.branchRepoRoot(project)
 	if root == "" {
 		a.dockFinish(t("新建分支失败：不是 git 仓库。", "Could not create the branch: not a git repository."), true)
 		return
@@ -493,7 +565,7 @@ func (a *App) createBranch(project projects.Project, name string) {
 	a.dockWrite(t("新建分支失败", "Could not create the branch"), t("已新建分支 ", "Created ")+name+t("（未检出）。", " (not checked out)."), project,
 		func(ctx context.Context, writer *gitwrite.Writer) error {
 			return writer.CreateBranch(ctx, root, name, "")
-		}, nil)
+		}, a.afterGitChange)
 }
 
 // renameBranchDialog asks for a new name; git moves whichever checkout holds
@@ -508,7 +580,10 @@ func (a *App) renameBranchDialog(c *ui.Context) {
 		st.renameOpen = false
 		return
 	}
-	root := a.panelsFor(project.ID).root
+	if repo := a.wbActiveRepo(); repo != nil && repo.root != "" {
+		project = repo.project
+	}
+	root := a.branchRepoRoot(project)
 	p := a.palette
 	ui.Modal(c, &st.renameOpen, func() {
 		ui.Column(c).Width(380).Gap(10).Children(func() {
@@ -534,7 +609,7 @@ func (a *App) renameBranchDialog(c *ui.Context) {
 }
 
 func (a *App) renameBranch(project projects.Project, from, to string) {
-	root := a.panelsFor(project.ID).root
+	root := a.branchRepoRoot(project)
 	if root == "" {
 		a.dockFinish(t("重命名失败：不是 git 仓库。", "Rename failed: not a git repository."), true)
 		return
@@ -542,13 +617,13 @@ func (a *App) renameBranch(project projects.Project, from, to string) {
 	a.dockWrite(t("重命名失败", "Rename failed"), t("已重命名为 ", "Renamed to ")+to+t("。", "."), project,
 		func(ctx context.Context, writer *gitwrite.Writer) error {
 			return writer.RenameBranch(ctx, root, from, to)
-		}, nil)
+		}, a.afterGitChange)
 }
 
 // askDeleteBranch plans the deletion and asks for confirmation. An unmerged
 // branch is planned again with force, and the confirmation says so.
 func (a *App) askDeleteBranch(project projects.Project, branch gitread.Branch) {
-	root := a.panelsFor(project.ID).root
+	root := a.branchRepoRoot(project)
 	if root == "" {
 		a.dockFinish(t("删除分支失败：不是 git 仓库。", "Could not delete the branch: not a git repository."), true)
 		return
@@ -590,6 +665,7 @@ func (a *App) askDeleteBranch(project projects.Project, branch gitread.Branch) {
 			project: project,
 			done:    t("已删除分支。", "Branch deleted."),
 			failure: t("删除分支失败", "Could not delete the branch"),
+			after:   a.afterGitChange,
 		}
 		if forced {
 			confirm.warning = t("这个分支的提交还没有全部进入当前分支；强制删除后分支名不再指向它们。", "This branch has commits that are not in the current branch; once force-deleted, the branch name no longer points at them.")
@@ -620,7 +696,7 @@ func branchImpactLines(branch gitread.Branch, forced bool) []string {
 // fastForwardMain merges origin/main into the current checkout, refusing
 // anything that would need a merge commit.
 func (a *App) fastForwardMain(project projects.Project) {
-	root := a.panelsFor(project.ID).root
+	root := a.branchRepoRoot(project)
 	if root == "" {
 		a.dockFinish(t("快进失败：不是 git 仓库。", "Fast-forward failed: not a git repository."), true)
 		return
@@ -629,11 +705,11 @@ func (a *App) fastForwardMain(project projects.Project) {
 		func(ctx context.Context, writer *gitwrite.Writer) error {
 			_, err := writer.MergeFastForward(ctx, root, "origin/main")
 			return err
-		}, nil)
+		}, a.afterGitChange)
 }
 
 func (a *App) fetchBranches(project projects.Project) {
-	root := a.panelsFor(project.ID).root
+	root := a.branchRepoRoot(project)
 	if root == "" {
 		a.dockFinish(t("Fetch 失败：不是 git 仓库。", "Fetch failed: not a git repository."), true)
 		return
@@ -641,7 +717,7 @@ func (a *App) fetchBranches(project projects.Project) {
 	a.dockWrite(t("Fetch 失败", "Fetch failed"), t("Fetch 完成。", "Fetched."), project,
 		func(ctx context.Context, writer *gitwrite.Writer) error {
 			return writer.FetchAll(ctx, root)
-		}, nil)
+		}, a.afterGitChange)
 }
 
 // branchesDialog is the branch panel as a sheet, opened from a checkout's menu,

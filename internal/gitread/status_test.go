@@ -38,6 +38,15 @@ func TestParseStatus(t *testing.T) {
 	if status.Branch != "main" {
 		t.Errorf("branch = %q, want main", status.Branch)
 	}
+	if status.Upstream != "origin/main" {
+		t.Errorf("upstream = %q, want origin/main", status.Upstream)
+	}
+	if status.Ahead != 1 || status.Behind != 2 {
+		t.Errorf("ahead/behind = %d/%d, want 1/2", status.Ahead, status.Behind)
+	}
+	if status.DetachedOID != "6addb9b7c753aa12cdc6c0f22d7c7fe4b43ec8eb" {
+		t.Errorf("oid = %q", status.DetachedOID)
+	}
 	// a.txt contributes two rows, so six records are seven changes.
 	if len(status.Changes) != 7 {
 		t.Fatalf("changes = %d, want 7", len(status.Changes))

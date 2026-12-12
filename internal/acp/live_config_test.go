@@ -13,9 +13,9 @@ import (
 func TestLiveConfigDump(t *testing.T) {
 	name := os.Getenv("CODEBAY_ACP_LIVE")
 	if name == "" {
-		t.Skip("set CODEBAY_ACP_LIVE=dsh|omp")
+		t.Skip("set CODEBAY_ACP_LIVE=dsh|omp|agy")
 	}
-	argv := map[string][]string{"dsh": {"dsh", "--profile", "acp"}, "omp": {"omp", "acp"}}[name]
+	argv := map[string][]string{"dsh": {"dsh", "--profile", "acp"}, "omp": {"omp", "acp"}, "agy": {"agy", "acp"}}[name]
 	if argv == nil {
 		t.Fatalf("unknown %q", name)
 	}
@@ -93,10 +93,65 @@ func TestLiveModelSwitch(t *testing.T) {
 		next = model.Options[1].Value
 	}
 	t.Logf("switching model %s -> %s", model.CurrentValue, next)
-	if err := client.SetConfigOption(ctx, info.SessionID, model.ID, next, false); err != nil {
+	if _, err := client.SetConfigOption(ctx, info.SessionID, model.ID, next, false); err != nil {
 		t.Fatalf("set model: %v", err)
 	}
 	t.Log("model switch accepted")
+}
+
+// TestLiveAntigravity verifies CodeBay's ACP client against the local agy CLI:
+// initialize, session/new, configOptions (model/thought_level/mode), and
+// session/set_config_option returning updated configOptions.
+func TestLiveAntigravity(t *testing.T) {
+	if os.Getenv("CODEBAY_ACP_LIVE") != "agy" {
+		t.Skip("set CODEBAY_ACP_LIVE=agy")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	client, err := Start(ctx, Config{
+		Argv:         []string{"agy", "acp"},
+		Dir:          os.TempDir(),
+		OnUpdate:     func(Update) {},
+		OnPermission: func(PermissionRequest) (string, bool) { return "", false },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	initRes, err := client.Initialize(ctx, "test")
+	if err != nil {
+		t.Fatalf("initialize: %v", err)
+	}
+	t.Logf("agent=%v version=%v loadSession=%v image=%v",
+		initRes.AgentInfo["name"], initRes.AgentInfo["version"],
+		initRes.AgentCapabilities.LoadSession, initRes.AgentCapabilities.PromptCapabilities.Image)
+	info, err := client.NewSession(ctx, os.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("session/new: %v", err)
+	}
+	if _, ok := FindConfig(info.Config, "model"); !ok {
+		t.Fatalf("expected model configOption, got %+v", info.Config)
+	}
+	tl, ok := FindConfig(info.Config, "thought_level")
+	if !ok || len(tl.Options) == 0 {
+		t.Fatalf("expected thought_level configOption, got %+v", info.Config)
+	}
+	next := tl.Options[0].Value
+	if next == tl.CurrentValue && len(tl.Options) > 1 {
+		next = tl.Options[1].Value
+	}
+	updated, err := client.SetConfigOption(ctx, info.SessionID, tl.ID, next, false)
+	if err != nil {
+		t.Fatalf("SetConfigOption: %v", err)
+	}
+	if len(updated) == 0 {
+		t.Fatalf("expected updated configOptions from SetConfigOption")
+	}
+	after, ok := FindConfig(updated, "thought_level")
+	if !ok || after.CurrentValue != next {
+		t.Fatalf("thought_level after SetConfigOption = %+v, want %s", after, next)
+	}
+	t.Logf("agy ACP verified: %d configOptions, thought_level %s -> %s", len(updated), tl.CurrentValue, after.CurrentValue)
 }
 
 // TestLiveClaude starts the Claude ACP adapter through the same command the app

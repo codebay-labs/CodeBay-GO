@@ -12,11 +12,13 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/attention"
-
+	"github.com/codebay-labs/codebay-go/internal/files"
+	"github.com/codebay-labs/codebay-go/internal/gitdiff"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 )
 
@@ -68,10 +70,60 @@ type Tab struct {
 	restore      bool
 	// cover marks the blank page's tab while it carries a pre-started ACP
 	// session the user has not sent into yet: the strip keeps one chip.
-	cover         bool
-	agentRequest  *agentPendingRequest
-	agentDraft    string
-	agentExitCode int
+	cover               bool
+	agentRequest        *agentPendingRequest
+	agentRequestPending int
+	agentElicit         *agentPendingElicitation
+	agentElicitPending  int
+	agentElicitDraft    map[string]string
+	agentQueue          []acpservice.QueuedPrompt
+	agentStderr         []string
+	agentStderrOpen     bool
+	agentPlanOpen       bool
+	agentTrayOpen       string
+	agentUnreadDone     bool
+	agentPromptHistory  []string
+	agentHistoryIdx     int
+	agentComposerThumbs map[string]ui.ImageSource
+	agentToolOutputFull map[int]bool
+	agentFindOpen       bool
+	agentFindQuery      string
+	agentFindIdx        int
+	agentFindMatches    []int
+	agentBranch         string
+	agentBranchLoaded   bool
+	agentStatusNote     string
+	agentStatusNoteAt   time.Time
+	// Unified Agent Inspector: per-session side panel (overview / diff / file)
+	// with optional full-width overlay expansion.
+	agentInspectorMode     string
+	agentInspectorExpanded bool
+	agentSplitDiffPath     string
+	agentSplitDiffArea     string
+	agentSplitDiff         *gitdiff.Patch
+	agentSplitDiffState    *editor.DiffState
+	agentSplitDiffErr      string
+	agentSplitDiffBusy     bool
+	agentSplitDiffWidth    float32
+	agentSplitHadDock      bool
+	agentSplitDiffSideBy   bool
+	agentPreviewPath       string
+	agentPreviewRel        string
+	agentPreviewExternal   bool
+	agentPreviewLine       int
+	agentPreviewText       files.Text
+	agentPreviewImage      ui.ImageSource
+	agentPreviewErr        string
+	agentPreviewBusy       bool
+	agentPreviewMD         bool
+	agentPreviewEditor     *editor.State
+	agentPreviewEditorKey  string
+	agentPreviewRecent     []string
+	agentTurnDiffOpen      bool
+	agentTurnDiffTitle     string
+	agentTurnDiffPatch     string
+	agentDraft             string
+	agentExitCode          int
 
 	// agentMeta is the session state the toolbar draws: settings, modes,
 	// context usage and the slash commands the agent advertises.
@@ -173,6 +225,36 @@ func (t *Tab) IsWeb() bool { return t.kind == tabKindWeb }
 
 // IsAgent reports whether the tab shows an ACP conversation CodeBay draws.
 func (t *Tab) IsAgent() bool { return t.kind == tabKindAgent }
+
+// matchesSession reports whether the tab is running the given conversation
+// session ID, checking both terminal/web SessionID and ACP agentSession
+// (excluding uncommitted blank cover tabs).
+func (t *Tab) matchesSession(sessionID string) bool {
+	if t == nil || sessionID == "" {
+		return false
+	}
+	if t.SessionID == sessionID {
+		return true
+	}
+	return t.IsAgent() && !t.cover && t.agentSession == sessionID
+}
+
+// sessionKeys returns the non-empty conversation session IDs associated with
+// this tab so rail matching and deduplication cover both terminal/web tabs and
+// ACP agent tabs.
+func (t *Tab) sessionKeys() []string {
+	if t == nil {
+		return nil
+	}
+	var keys []string
+	if t.SessionID != "" {
+		keys = append(keys, t.SessionID)
+	}
+	if t.IsAgent() && !t.cover && t.agentSession != "" && t.agentSession != t.SessionID {
+		keys = append(keys, t.agentSession)
+	}
+	return keys
+}
 
 // Sessions owns the running terminals. Every mutation reaches the app through
 // update, which runs on the main thread.
@@ -521,6 +603,8 @@ func agentShortName(kind string) string {
 		return "opencode"
 	case "deepSeek":
 		return "deepseek"
+	case "antigravity":
+		return "antigravity"
 	case "omp":
 		return "omp"
 	case "pi":

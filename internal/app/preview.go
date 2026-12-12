@@ -25,7 +25,7 @@ func (a *App) openPreviewAt(projectID, path string, line int) {
 	// Choosing a file is a move to the code workspace; the terminal and the
 	// patch keep their state in the other modes.
 	if a.mode() != workspace.Code {
-		a.switchMode(workspace.Code)
+		a.jumpToMode(workspace.Code, "")
 	}
 	tab := a.openReaderTab(projectID, path, false)
 	tab.line = line
@@ -42,7 +42,7 @@ func (a *App) openPreview(projectID, path string) {
 // already open (and its unsaved text).
 func (a *App) loadPreview(projectID, path string) {
 	if a.mode() != workspace.Code {
-		a.switchMode(workspace.Code)
+		a.jumpToMode(workspace.Code, "")
 	}
 	a.openReaderTab(projectID, path, false)
 }
@@ -371,7 +371,7 @@ const previewAutosaveDelay = 800 * time.Millisecond
 // previewView is the reader: a file's head, with line numbers.
 func (a *App) previewView(c *ui.Context) {
 	p := a.palette
-	ui.Column(c).Fill().Children(func() {
+	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
 		ui.Row(c).Height(tabStripHeight).Padding(0, 10).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, filepath.Base(a.previewPath)).FontSize(13).Bold().TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
 			if tab := a.readerActive; tab != nil && tab.external {

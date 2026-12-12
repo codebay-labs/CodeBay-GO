@@ -83,6 +83,17 @@ var agentGuides = map[string]agentInstallGuide{
 		DocsURL:     "https://github.com/ccch1mneyyy/dsh-TUI#readme",
 		Requirement: "dsh plugin --profile dsh-tui add @deepseek-harness-tui/dsh-tui",
 	},
+	"antigravity": {
+		Summary:  "Google Antigravity（agy）：原生支持 ACP 对话视图、模型/思考强度/权限模式切换与历史会话索引。",
+		Minimum:  "1.5.0",
+		Verified: "1.5.29",
+		Commands: []agentInstallCommand{
+			{"official", "agy install", "Install Antigravity CLI from antigravity.google/docs and run agy login."},
+		},
+		Upgrade: "agy update",
+		Note:    "Adapted to agy 1.5.29: agy acp stdio server, --conversation resume, and ~/.gemini/antigravity-cli/conversation_summaries.db.",
+		DocsURL: "https://antigravity.google/docs/cli/reference",
+	},
 	"omp": {
 		Summary:  "Oh My Pi，轻量终端 harness，支持会话恢复。",
 		Minimum:  "18.1.20",
@@ -280,8 +291,9 @@ var agentHomepages = map[string]string{
 	"claudecode": "https://www.anthropic.com/claude-code",
 	"codex":      "https://openai.com/codex/",
 	"opencode":   "https://opencode.ai/",
-	"deepseek":   "https://github.com/ccch1mneyyy/dsh-TUI#readme",
-	"omp":        "https://github.com/can1357/oh-my-pi#install",
+	"deepseek":    "https://github.com/ccch1mneyyy/dsh-TUI#readme",
+	"antigravity": "https://antigravity.google/docs",
+	"omp":         "https://github.com/can1357/oh-my-pi#install",
 	"pi":         "https://pi.dev/docs/latest",
 }
 

@@ -1,0 +1,172 @@
+package app
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/codebay-labs/codebay-go/internal/acpservice"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
+)
+
+// TestActivityRailTabGroupsAreIsolated proves Agent, Code, and Git each render
+// only their own tab strip group and keep background groups intact across mode
+// switches.
+func TestActivityRailTabGroupsAreIsolated(t *testing.T) {
+	root, project := dockTestRepo(t)
+	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state := dockTestApp(t, project, root)
+
+	tab := state.runs.OpenAgent(project.ID, root, "openCode", "OpenCode", "会话 Alpha")
+	state.setActiveRun(tab.ID)
+	state.openReaderTab(project.ID, "main.go", false)
+	state.openWorkbenchTab()
+
+	tt := ui.NewTester(state.View, 1280, 820)
+
+	// 1. Agent mode: only Agent session tab, no Code file or Git workbench chip.
+	state.switchMode(workspace.Agent)
+	tt.Frame()
+	if !tt.HasText("会话 Alpha") {
+		t.Fatalf("Agent strip missing session tab; texts = %v", tt.Texts())
+	}
+	if tt.HasText("main.go") || tt.HasText("工作台标签页") {
+		t.Fatalf("Agent strip leaked Code/Git tabs; texts = %v", tt.Texts())
+	}
+
+	// 2. Code mode: only Code file tab, no Agent session or Git workbench chip, no "+ 新建会话".
+	state.switchMode(workspace.Code)
+	tt.Frame()
+	if !tt.HasText("main.go") {
+		t.Fatalf("Code strip missing file tab; texts = %v", tt.Texts())
+	}
+	if tt.HasText("会话 Alpha") || tt.HasText("工作台标签页") || tt.HasText("新建会话") {
+		t.Fatalf("Code strip leaked Agent/Git controls; texts = %v", tt.Texts())
+	}
+
+	// 3. Git mode: only Git workbench tab, no Agent session or Code file tab.
+	state.switchMode(workspace.Git)
+	tt.Frame()
+	if !tt.HasText("工作台标签页") {
+		t.Fatalf("Git strip missing workbench chip; texts = %v", tt.Texts())
+	}
+	if tt.HasText("会话 Alpha") || tt.HasText("新建会话") {
+		t.Fatalf("Git strip leaked Agent controls; texts = %v", tt.Texts())
+	}
+}
+
+// TestAgentInspectorFilePreviewExpandAndPromote verifies the full Agent
+// Inspector flow: read-only file preview with line jump -> full-width expand &
+// Esc collapse -> promote to Code mode with return anchor -> click back to
+// restore the original Agent session.
+func TestAgentInspectorFilePreviewExpandAndPromote(t *testing.T) {
+	root, project := dockTestRepo(t)
+	filePath := filepath.Join(root, "demo.go")
+	if err := os.WriteFile(filePath, []byte("package demo\n\nfunc Hello() string {\n\treturn \"hi\"\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state := dockTestApp(t, project, root)
+	state.activeMode = workspace.Agent
+	tab := state.runs.OpenAgent(project.ID, root, "openCode", "OpenCode", "会话 Beta")
+	tab.agentSession = "s-beta"
+	tab.agentChanges = []acpservice.FileStat{{Path: "README.md", Kind: "modified", Area: "unstaged", Added: 1}}
+	state.setActiveRun(tab.ID)
+
+	// Triggering a file link from Agent opens the right-side read-only Inspector
+	// without leaving Agent mode.
+	state.openAgentCodeLink(tab, "demo.go:3")
+	tt := ui.NewTester(state.View, 1280, 820)
+	dockWait(t, "inspector file preview loaded", func() bool {
+		tt.Frame()
+		return !tab.agentPreviewBusy && tab.agentPreviewText.Text != ""
+	})
+	if state.mode() != workspace.Agent {
+		t.Fatalf("opening file link left Agent mode: %v", state.mode())
+	}
+	if agentInspectorKind(tab) != agentInspectorFile || tab.agentPreviewLine != 3 {
+		t.Fatalf("inspector state: kind=%q line=%d", agentInspectorKind(tab), tab.agentPreviewLine)
+	}
+	if !tt.HasText("只读") || !tt.HasText("在 Code 中编辑 ↗") {
+		t.Fatalf("inspector file face missing read-only/promote UI; texts = %v", tt.Texts())
+	}
+
+	// Expand to full width overlay and verify Esc collapses back without closing
+	// the Agent session.
+	tab.agentInspectorExpanded = true
+	tt.Frame()
+	if !tt.HasText("收起回侧栏") || !tt.HasText("返回「会话 Beta」") {
+		t.Fatalf("expanded inspector overlay missing return bar; texts = %v", tt.Texts())
+	}
+	state.closeFrontTab() // ⌘W collapses expanded overlay first, does not close tab
+	tt.Frame()
+	if tab.agentInspectorExpanded || state.runs.Get(tab.ID) == nil {
+		t.Fatalf("⌘W did not collapse expanded overlay safely: expanded=%v tab=%v", tab.agentInspectorExpanded, state.runs.Get(tab.ID))
+	}
+
+	// Promote to Code mode and verify return anchor pill returns straight back
+	// to the Agent session.
+	state.agentPromoteToCode(tab, tab.agentPreviewPath, tab.agentPreviewLine)
+	tt.Frame()
+	if state.mode() != workspace.Code || state.frontKind() != "reader" || state.previewPath != "demo.go" {
+		t.Fatalf("promote to Code failed: mode=%v front=%q path=%q", state.mode(), state.frontKind(), state.previewPath)
+	}
+	if !state.returnTo.active || state.returnTo.mode != workspace.Agent || state.returnTo.tabID != tab.ID {
+		t.Fatalf("missing Agent return anchor: %+v", state.returnTo)
+	}
+	if !tt.HasText("返回 Agent") {
+		t.Fatalf("Code tab strip missing return pill; texts = %v", tt.Texts())
+	}
+
+	state.returnFromAnchor()
+	tt.Frame()
+	if state.mode() != workspace.Agent || state.activeTab != tab.ID || state.returnTo.active {
+		t.Fatalf("returnFromAnchor failed: mode=%v activeTab=%q anchor=%+v", state.mode(), state.activeTab, state.returnTo)
+	}
+}
+
+// TestCodeDockChangeJumpsToGitWithReturnAnchor verifies clicking a changed file
+// in Code mode's right dock switches to the Git group with a "返回 Code" pill.
+func TestCodeDockChangeJumpsToGitWithReturnAnchor(t *testing.T) {
+	root, project := dockTestRepo(t)
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("updated\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state := dockTestApp(t, project, root)
+	state.switchMode(workspace.Code)
+	state.ensureWorkbench()
+
+	tt := ui.NewTester(state.View, 1280, 820)
+	dockWait(t, "workbench loaded", func() bool {
+		tt.Frame()
+		return state.workbench != nil && state.workbench.loaded && len(state.workbench.repos) > 0 && len(state.workbench.repos[0].changes) > 0
+	})
+	state.dockSt().codeGitOpen[filepath.Clean(root)] = true
+	tt.Frame()
+
+	row, ok := tt.Find("README.md")
+	if !ok {
+		t.Fatalf("changed file README.md missing in Code dock; texts = %v", tt.Texts())
+	}
+	tt.ClickAt(row.X+row.W/2, row.Y+row.H/2)
+	deadline := time.Now().Add(2 * time.Second)
+	for state.diffActive == nil && time.Now().Before(deadline) {
+		tt.Frame()
+		time.Sleep(5 * time.Millisecond)
+	}
+	tt.Frame()
+	if state.mode() != workspace.Git || state.frontKind() != "diff" {
+		t.Fatalf("Code dock click did not jump to Git diff: mode=%v front=%q", state.mode(), state.frontKind())
+	}
+	if !state.returnTo.active || state.returnTo.mode != workspace.Code || !tt.HasText("返回 Code") {
+		t.Fatalf("Git strip missing return pill to Code: anchor=%+v texts=%v", state.returnTo, tt.Texts())
+	}
+	state.returnFromAnchor()
+	if state.mode() != workspace.Code {
+		t.Fatalf("return pill did not restore Code mode: %v", state.mode())
+	}
+}

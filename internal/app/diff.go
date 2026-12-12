@@ -26,15 +26,163 @@ type diffStageContext struct {
 	change  gitread.FileChange
 }
 
+// diffChainItem is one entry in an ordered multi-file diff navigation sequence.
+type diffChainItem struct {
+	project projects.Project
+	change  gitread.FileChange
+	commit  string
+}
+
+func (a *App) wbWorkingDiffChain() []diffChainItem {
+	if a.workbench == nil {
+		return nil
+	}
+	var chain []diffChainItem
+	for _, repo := range a.workbench.repos {
+		for _, area := range gitAreaOrder {
+			for _, ch := range changesInArea(repo.changes, area) {
+				chain = append(chain, diffChainItem{project: repo.project, change: ch})
+			}
+		}
+	}
+	return chain
+}
+
+func (a *App) diffChainActive() bool {
+	if len(a.diffChain) <= 1 {
+		return false
+	}
+	if a.frontKind() == "diff" {
+		return true
+	}
+	return a.frontKind() == "workbench" && a.workbench != nil && a.workbench.mainView == wbViewPreviewDiff
+}
+
+// openWBPreviewDiff loads one working change into the workbench's live Preview
+// Diff view (IDEA Preview Diff mode) without spawning a new global tab.
+func (a *App) openWBPreviewDiff(project projects.Project, change gitread.FileChange) {
+	if a.workbench == nil {
+		a.openDiffWithChain(project, change)
+		return
+	}
+	a.workbench.mainView = wbViewPreviewDiff
+	a.front = "workbench"
+	a.setWorkingDiffChain(project, change)
+	a.loadWorkingPatch(project, change)
+}
+
+// openDiffWithChain opens a full-screen Diff tab in the global strip with the
+// multi-repo working file chain attached for prev/next file stepping.
+func (a *App) openDiffWithChain(project projects.Project, change gitread.FileChange) {
+	a.setWorkingDiffChain(project, change)
+	a.openDiff(project, change)
+}
+
+func (a *App) setWorkingDiffChain(project projects.Project, change gitread.FileChange) {
+	chain := a.wbWorkingDiffChain()
+	idx := -1
+	clean := filepath.Clean(project.Path)
+	for i, item := range chain {
+		if filepath.Clean(item.project.Path) == clean && item.change.Path == change.Path && item.change.Area == change.Area {
+			idx = i
+			break
+		}
+	}
+	if idx >= 0 {
+		a.diffChain = chain
+		a.diffChainIdx = idx
+	} else {
+		a.diffChain = []diffChainItem{{project: project, change: change}}
+		a.diffChainIdx = 0
+	}
+}
+
+// openCommitDiffWithChain opens a commit file diff tab with all files of that commit chained.
+func (a *App) openCommitDiffWithChain(project projects.Project, hash string, files []gitread.CommitFile, idx int) {
+	if idx < 0 || idx >= len(files) {
+		return
+	}
+	chain := make([]diffChainItem, 0, len(files))
+	for _, f := range files {
+		chain = append(chain, diffChainItem{
+			project: project,
+			change:  gitread.FileChange{Path: f.Path},
+			commit:  hash,
+		})
+	}
+	a.diffChain = chain
+	a.diffChainIdx = idx
+	a.openCommitDiff(project, hash, files[idx].Path)
+}
+
+func (a *App) stepDiffChain(delta int) {
+	if len(a.diffChain) == 0 {
+		return
+	}
+	next := (a.diffChainIdx + delta + len(a.diffChain)) % len(a.diffChain)
+	a.diffChainIdx = next
+	item := a.diffChain[next]
+	if item.commit != "" {
+		a.openCommitDiff(item.project, item.commit, item.change.Path)
+		return
+	}
+	if a.frontKind() == "workbench" && a.workbench != nil && a.workbench.mainView == wbViewPreviewDiff {
+		a.loadWorkingPatch(item.project, item.change)
+		return
+	}
+	a.openDiff(item.project, item.change)
+}
+
+// loadWorkingPatch reads one working-tree change into the shared diff viewer state.
+func (a *App) loadWorkingPatch(project projects.Project, change gitread.FileChange) {
+	a.diff = nil
+	a.diffState = nil
+	a.diffTitle = change.Path
+	a.diffErr = ""
+	a.diffPending = true
+	a.diffProject = filepath.Clean(project.Path)
+	a.diffStage = &diffStageContext{project: project, change: change}
+	a.diffNotice = ""
+	a.diffBusy = false
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		reader, err := a.gitReader()
+		if err != nil {
+			a.post(func() {
+				a.diffPending = false
+				a.diffErr = err.Error()
+			})
+			return
+		}
+		patch, err := reader.FilePatchWith(ctx, project.Path, change, gitread.FilePatchOptions{
+			IgnoreWhitespace: a.wbIgnoreWhitespace(),
+		})
+		a.post(func() {
+			if a.diffTitle != change.Path || a.diffProject != filepath.Clean(project.Path) {
+				return
+			}
+			a.diffPending = false
+			if err != nil {
+				a.diffErr = err.Error()
+				return
+			}
+			a.diff = &patch
+			a.diffState = nil
+		})
+	}()
+}
+
 // diffTab is one open patch in the global strip: a working change or a file
 // of a past commit, kept so the cross and ⌘W close it like any other tab.
 type diffTab struct {
-	id        string
-	projectID string
-	project   projects.Project
-	change    gitread.FileChange
-	commit    string
-	title     string
+	id          string
+	projectID   string
+	project     projects.Project
+	change      gitread.FileChange
+	commit      string
+	inlinePatch *gitdiff.Patch
+	title       string
 }
 
 func (a *App) diffTabFor(project projects.Project, change gitread.FileChange, commit string) *diffTab {
@@ -59,6 +207,10 @@ func (a *App) diffTabFor(project projects.Project, change gitread.FileChange, co
 func (a *App) activateDiffTab(t *diffTab) {
 	a.diffActive = t
 	a.front = "diff"
+	if t.inlinePatch != nil {
+		a.openInlineDiff(t.project, t.change.Path, t.inlinePatch)
+		return
+	}
 	if t.commit == "" {
 		a.openDiff(t.project, t.change)
 	} else {
@@ -142,6 +294,32 @@ func (a *App) openDiff(project projects.Project, change gitread.FileChange) {
 			a.diffState = nil
 		})
 	}()
+}
+
+// openInlineDiff opens an in-memory unified patch (e.g. from an ACP tool diff
+// touching a file outside the Git repository) in a full diff tab.
+func (a *App) openInlineDiff(project projects.Project, path string, patch *gitdiff.Patch) {
+	if patch == nil {
+		return
+	}
+	change := gitread.FileChange{Path: path, Kind: gitread.Modified, Area: gitread.Unstaged}
+	tab := a.diffTabFor(project, change, "inline")
+	copied := *patch
+	tab.inlinePatch = &copied
+	a.diffActive = tab
+	a.front = "diff"
+	a.deactivateReader()
+	a.diff = &copied
+	a.diffState = nil
+	a.diffTitle = path
+	a.diffErr = ""
+	a.diffLayout = 0
+	a.diffFocus = true
+	a.diffPending = false
+	a.diffProject = filepath.Clean(project.Path)
+	a.diffStage = nil
+	a.diffNotice = ""
+	a.diffBusy = false
 }
 
 // openCommitDiff loads one file of a past commit into the reader column, the
@@ -306,8 +484,8 @@ func (a *App) diffStageable() bool {
 	return info.change.Area == gitread.Unstaged || info.change.Area == gitread.Staged
 }
 
-// wbHunkActions is the button bar on the hunk under the pointer: stage it, or
-// take it back out of the index when the patch is the staged side.
+// wbHunkActions is the button bar on the hunk under the pointer: stage it (or
+// unstage when on the staged side), plus Revert Hunk on unstaged working hunks.
 func (a *App) wbHunkActions(c *ui.Context, bar ui.Element, actions *editor.DiffHunkActions) {
 	info := a.diffStage
 	if info == nil {
@@ -323,7 +501,49 @@ func (a *App) wbHunkActions(c *ui.Context, bar ui.Element, actions *editor.DiffH
 		if button.Clicked() {
 			a.stageDiffHunk(actions.Index)
 		}
+		if info.change.Area == gitread.Unstaged {
+			revBtn := ui.Button(c, t("撤销此块", "Revert Hunk")).FontSize(10).Height(20).Disabled(a.diffBusy)
+			if revBtn.Clicked() {
+				a.revertDiffHunk(actions.Index)
+			}
+		}
 	})
+}
+
+// revertDiffHunk reverses one unstaged hunk directly in the working tree.
+func (a *App) revertDiffHunk(index int) {
+	info := a.diffStage
+	if info == nil || a.diff == nil || a.diffBusy || info.change.Area != gitread.Unstaged {
+		return
+	}
+	patch, err := wbHunkPatch(a.diff, index)
+	if err != nil {
+		a.diffNotice = t("无法撤销此块：", "Could not revert this hunk: ") + err.Error()
+		return
+	}
+	a.diffBusy = true
+	a.diffNotice = t("正在撤销此块…", "Reverting hunk…")
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		writer, err := a.gitWriter()
+		if err == nil {
+			err = writer.RevertWorktreePatch(ctx, info.project.Path, patch)
+		}
+		a.post(func() {
+			if a.diffStage != info {
+				return
+			}
+			a.diffBusy = false
+			if err != nil {
+				a.diffNotice = t("撤销失败：", "Revert failed: ") + err.Error()
+				return
+			}
+			a.diffNotice = t("已撤销这一块改动。", "Hunk reverted.")
+			a.refreshWorkbench()
+			a.reloadDiff()
+		})
+	}()
 }
 
 // stageDiffHunk applies one hunk to the index, or reverses it out of the index
@@ -468,18 +688,43 @@ func wbPatchPath(path string) string {
 	return out.String()
 }
 
+// wbPreviewDiffView renders the live Preview Diff pane inside the workbench.
+func (a *App) wbPreviewDiffView(c *ui.Context) {
+	a.diffViewCore(c, true)
+}
+
 // diffView draws the patch with the editor's diff viewer: side by side or
 // unified, changed words highlighted, unchanged lines folded, and the hunk the
 // caret is in counted in the header.
 func (a *App) diffView(c *ui.Context) {
+	a.diffViewCore(c, false)
+}
+
+func (a *App) diffViewCore(c *ui.Context, previewMode bool) {
 	p := a.palette
-	ui.Column(c).Fill().Children(func() {
-		ui.Row(c).Height(tabStripHeight).Padding(0, 10).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, a.diffTitle).FontSize(13).Bold().TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
+		ui.Row(c).Height(tabStripHeight).Padding(0, 10).Gap(6).AlignItems(ui.Center).Children(func() {
+			title := a.diffTitle
+			if title == "" {
+				title = t("差异预览", "Diff Preview")
+			}
+			ui.Text(c, title).FontSize(12.5).Bold().TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…").Tooltip(title)
 			showBody := a.diff != nil && !a.diff.Binary && !a.diff.HasNoTextualChanges()
 			if a.diff != nil {
 				ui.Text(c, fmt.Sprintf("+%d −%d", a.diff.AddedLines(), a.diff.RemovedLines())).
 					FontSize(10).TextColor(p.Faint)
+			}
+			// File chain navigation (◀ 2/6 ▶)
+			if len(a.diffChain) > 1 {
+				ui.Row(c).Gap(2).Padding(0, 4).Height(22).Radius(5).Background(p.Chip).AlignItems(ui.Center).Children(func() {
+					a.iconButton(c, "chevron-left", t("上一个文件 (⌘⌥←)", "Previous file (⌘⌥←)"), func() {
+						a.stepDiffChain(-1)
+					})
+					ui.Text(c, fmt.Sprintf("%d/%d", a.diffChainIdx+1, len(a.diffChain))).Font(homeMonoFont).FontSize(9.5).TextColor(p.Muted)
+					a.iconButton(c, "chevron-right", t("下一个文件 (⌘⌥→)", "Next file (⌘⌥→)"), func() {
+						a.stepDiffChain(1)
+					})
+				})
 			}
 			if showBody {
 				state := a.diffViewer()
@@ -514,10 +759,34 @@ func (a *App) diffView(c *ui.Context) {
 					a.diffLayout = (a.diffLayout + 1) % 2
 				})
 				a.toggleButton(c, "wrap", t("换行", "Wrap lines"), a.diffWrap, func() { a.diffWrap = !a.diffWrap })
+				ignoreWS := a.wbIgnoreWhitespace()
+				a.diffToggle(c, t("忽略空白", "Ignore WS"), ignoreWS, func() {
+					a.persistGitSettings(map[string]any{"ignoreWhitespace": !ignoreWS})
+					a.reloadDiff()
+				})
+				if a.diffStage != nil {
+					a.chromeButton(c, "code", toolButtonSize, t("跳转源文件", "Jump to source"), false, func() {
+						a.openPreviewAt(a.diffStage.project.ID, a.diffStage.change.Path, 0)
+					})
+				}
 				notes := diffNotesFor(a.diffTitle)
 				a.toggleButton(c, "note", t("批注", "Notes"), diffNotesShown, func() { diffNotesShown = !diffNotesShown })
 				if len(notes) > 0 {
 					ui.Text(c, fmt.Sprintf("%d", len(notes))).FontSize(10).TextColor(p.Faint)
+					sendNotes := ui.ButtonBase(c).Height(toolButtonSize).Padding(0, 8).Radius(6).
+						Background(p.Brand).Label(t("发给 Agent", "Send to Agent")).
+						Tooltip(t("将批注打包发送给当前 ACP 会话修改", "Send review notes to the active ACP session"))
+					sendNotes.Children(func() {
+						ui.Text(c, fmt.Sprintf(t("发给 Agent (%d)", "Send (%d)"), len(notes))).
+							FontSize(10.5).FontWeight(500).TextColor(ui.RGB(255, 255, 255))
+					})
+					if sendNotes.Clicked() {
+						projectID := a.activeProject
+						if a.diffActive != nil && a.diffActive.projectID != "" {
+							projectID = a.diffActive.projectID
+						}
+						a.agentSendReviewNotes(projectID, []string{a.diffTitle})
+					}
 					a.chromeButton(c, "trash", toolButtonSize, t("清空批注", "Clear notes"), false, func() {
 						if err := diffNoteClear(a.diffTitle); err != nil {
 							a.err = err.Error()
@@ -525,10 +794,23 @@ func (a *App) diffView(c *ui.Context) {
 					})
 				}
 			}
-			a.chromeButton(c, "x", toolButtonSize, t("关闭", "Close"), false, func() {
-				diffNoteEditor.open = false
-				a.closeDiffTab(a.diffActive)
-			})
+			if previewMode {
+				if a.diffStage != nil {
+					if ui.Button(c, t("全屏标签 ↗", "Full Tab ↗")).FontSize(10).Height(22).Clicked() {
+						a.openDiffWithChain(a.diffStage.project, a.diffStage.change)
+					}
+				}
+				if ui.Button(c, t("返回 Log", "Back to Log")).FontSize(10).Height(22).Clicked() {
+					if a.workbench != nil {
+						a.workbench.mainView = wbViewLog
+					}
+				}
+			} else {
+				a.chromeButton(c, "x", toolButtonSize, t("关闭", "Close"), false, func() {
+					diffNoteEditor.open = false
+					a.closeDiffTab(a.diffActive)
+				})
+			}
 		})
 		ui.Box(c).Height(1).Background(p.Separator)
 		if a.diffNotice != "" {
@@ -539,8 +821,12 @@ func (a *App) diffView(c *ui.Context) {
 		switch {
 		case a.diffErr != "":
 			ui.Text(c, a.diffErr).FontSize(12).TextColor(p.Red).Padding(16)
-		case a.diff == nil:
+		case a.diff == nil && a.diffPending:
 			ui.Text(c, t("读取补丁…", "Reading the patch…")).FontSize(12).TextColor(p.Faint).Padding(16)
+		case a.diff == nil:
+			ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
+				ui.Text(c, t("在左侧选择一个变更文件查看实时差异。", "Select a changed file on the left to preview its diff.")).FontSize(12).TextColor(p.Faint)
+			})
 		case a.diff.Binary:
 			ui.Text(c, t("二进制文件，无文本差异。", "Binary file, no textual changes.")).FontSize(12).TextColor(p.Muted).Padding(16)
 		case a.diff.HasNoTextualChanges():
@@ -649,6 +935,45 @@ func diffNotesFor(path string) []diffNote {
 	return append([]diffNote(nil), diffNotesByPath[path]...)
 }
 
+// diffNotesSnapshot returns a copy of all notes matching pathsFilter (or every
+// file when pathsFilter is empty).
+func diffNotesSnapshot(pathsFilter []string) map[string][]diffNote {
+	diffNotesMu.Lock()
+	defer diffNotesMu.Unlock()
+	if !diffNotesLoaded {
+		loadDiffNotesLocked()
+	}
+	allow := map[string]bool{}
+	for _, p := range pathsFilter {
+		allow[p] = true
+	}
+	out := map[string][]diffNote{}
+	for path, list := range diffNotesByPath {
+		if len(list) == 0 {
+			continue
+		}
+		if len(allow) > 0 && !allow[path] {
+			continue
+		}
+		out[path] = append([]diffNote(nil), list...)
+	}
+	return out
+}
+
+// diffNotesCount returns the total number of stored diff review annotations.
+func diffNotesCount() int {
+	diffNotesMu.Lock()
+	defer diffNotesMu.Unlock()
+	if !diffNotesLoaded {
+		loadDiffNotesLocked()
+	}
+	total := 0
+	for _, list := range diffNotesByPath {
+		total += len(list)
+	}
+	return total
+}
+
 func diffNoteAdd(path string, note diffNote) error {
 	diffNotesMu.Lock()
 	defer diffNotesMu.Unlock()
@@ -702,10 +1027,15 @@ func diffNoteClear(path string) error {
 	return nil
 }
 
-// diffNoteHeight is 22 DIPs a line of note plus 8, never under 34.
+// diffNoteHeight reserves comfortable vertical space for inline review notes,
+// accounting for wrapped lines in narrow side-by-side diff panes.
 func diffNoteHeight(text string) float32 {
-	height := float32(22*(strings.Count(strings.TrimSpace(text), "\n")+1) + 8)
-	return max(height, 34)
+	lines := strings.Count(strings.TrimSpace(text), "\n") + 1
+	if len([]rune(strings.TrimSpace(text))) > 28 && lines == 1 {
+		lines = 2
+	}
+	height := float32(20*lines + 20)
+	return max(height, 44)
 }
 
 // syncDiffNotes places this patch's notes under their lines while the toggle is
@@ -728,23 +1058,25 @@ func (a *App) syncDiffNotes() {
 	a.diffState.Annotations = annotations
 }
 
-// diffNoteCard draws one note under its line: the text in a small card and the
-// button that deletes it.
+// diffNoteCard draws one note under its line: the text in a quiet card with a
+// subtle brand bar and an inline delete icon, matching the sidebar diff face.
 func (a *App) diffNoteCard(c *ui.Context, annotation editor.DiffAnnotation) {
 	p := a.palette
 	key, ok := annotation.Key.(diffNoteKey)
 	if !ok {
 		return
 	}
-	ui.Row(c).FillWidth().Padding(0, 10, 4, 10).Gap(8).Children(func() {
-		ui.Column(c).Grow(1).Padding(4, 8).Radius(6).Background(p.Chip).Border(1, p.Hairline).Children(func() {
-			ui.Text(c, key.text).Font("SF Mono").FontSize(10).TextColor(p.Ink)
+	ui.Row(c).FillWidth().Padding(4, 6).Children(func() {
+		ui.Row(c).Grow(1).Padding(6, 8).Gap(8).Radius(6).AlignItems(ui.Center).
+			Background(p.Raised).Border(1, p.Hairline).Children(func() {
+			ui.Box(c).Width(2.5).Height(16).Radius(1.5).Background(p.Brand).Shrink(0)
+			ui.Text(c, key.text).FontSize(11).TextColor(p.Ink).Grow(1).MaxLines(3).Ellipsis("…")
+			a.chromeButton(c, "x", 18, t("删除批注", "Delete note"), false, func() {
+				if err := diffNoteDelete(a.diffTitle, key.index); err != nil {
+					a.err = err.Error()
+				}
+			})
 		})
-		if ui.Button(c, t("删除", "Delete")).FontSize(10).Clicked() {
-			if err := diffNoteDelete(a.diffTitle, key.index); err != nil {
-				a.err = err.Error()
-			}
-		}
 	})
 }
 

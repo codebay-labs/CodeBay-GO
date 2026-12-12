@@ -512,6 +512,32 @@ func TestFileHistoryUsesLiteralPath(t *testing.T) {
 	}
 }
 
+func TestUnpushedCommits(t *testing.T) {
+	repo := newRepository(t)
+	repo.write("a.txt", "1\n")
+	first := repo.commit(testStart, nil, "first")
+	repo.write("a.txt", "2\n")
+	second := repo.commit(testStart.Add(time.Hour), nil, "second")
+
+	// With no upstream/remote, Unpushed lists local commits not on any remote.
+	list, err := repo.reader.Unpushed(context.Background(), repo.root, "", 50)
+	if err != nil {
+		t.Fatalf("unpushed (no upstream): %v", err)
+	}
+	if got := commitHashes(list); !equalStrings(got, []string{second, first}) {
+		t.Errorf("unpushed (no upstream) = %v, want [%s %s]", got, second, first)
+	}
+
+	// With an explicit upstream ref pointing at first, only second is unpushed.
+	list, err = repo.reader.Unpushed(context.Background(), repo.root, first, 50)
+	if err != nil {
+		t.Fatalf("unpushed (upstream): %v", err)
+	}
+	if got := commitHashes(list); !equalStrings(got, []string{second}) {
+		t.Errorf("unpushed (upstream) = %v, want [%s]", got, second)
+	}
+}
+
 // equalSet reports whether two sets hold the same members.
 func equalSet(got, want map[string]bool) bool {
 	if len(got) != len(want) {

@@ -92,3 +92,44 @@ func TestCreateAndDeleteTag(t *testing.T) {
 		t.Errorf("tags = %q", got)
 	}
 }
+
+func TestStashPushWithApplyDropAndFiles(t *testing.T) {
+	repo := newRepo(t)
+	writer := newWriter(t)
+	ctx := context.Background()
+	repo.write("keep.txt", "one\nMOD\nthree\n")
+	repo.write("extra.txt", "brand new\n")
+
+	if _, err := writer.StashPushWith(ctx, repo.root, StashPushOptions{
+		Message:          "with untracked",
+		IncludeUntracked: true,
+	}); err != nil {
+		t.Fatalf("stash push with untracked: %v", err)
+	}
+	if repo.exists("extra.txt") {
+		t.Fatal("untracked file was not stashed")
+	}
+	files, err := writer.StashFiles(ctx, repo.root, "stash@{0}")
+	if err != nil {
+		t.Fatalf("stash files: %v", err)
+	}
+	if len(files) == 0 {
+		t.Fatal("stash files returned empty")
+	}
+	if _, err := writer.StashApply(ctx, repo.root, "stash@{0}"); err != nil {
+		t.Fatalf("stash apply: %v", err)
+	}
+	if got := repo.read("keep.txt"); got != "one\nMOD\nthree\n" {
+		t.Errorf("after apply keep.txt = %q", got)
+	}
+	// Apply keeps the stash entry; Drop removes it.
+	if stashes, err := writer.StashList(ctx, repo.root); err != nil || len(stashes) != 1 {
+		t.Fatalf("after apply stashes = %v, %v", stashes, err)
+	}
+	if _, err := writer.StashDrop(ctx, repo.root, "stash@{0}"); err != nil {
+		t.Fatalf("stash drop: %v", err)
+	}
+	if stashes, err := writer.StashList(ctx, repo.root); err != nil || len(stashes) != 0 {
+		t.Fatalf("after drop stashes = %v, %v", stashes, err)
+	}
+}

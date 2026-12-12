@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/codebay-labs/codebay-go/internal/files"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
 // readerTab is one file open in the reading column. The App's preview fields
@@ -135,11 +136,9 @@ func (a *App) activateReaderTab(tab *readerTab) {
 		return
 	}
 	if a.readerActive == tab {
-		a.front = "reader"
 		return
 	}
 	a.stashActiveReader()
-	a.front = "reader"
 	a.readerActive = tab
 	a.readerTabReveal = tab
 	a.readerEmpty = false
@@ -261,36 +260,40 @@ func (a *App) closeReaderTab(tab *readerTab) {
 	a.readerFocus = true
 }
 
-// closeFrontTab closes the tab in front: the file while one is open, the patch,
-// commit, branch or workbench while one is, and otherwise the session. ⌘W lands
-// here so one chord closes what is showing.
+// closeFrontTab closes the active tab inside the current Activity Rail group.
+// In Agent mode, an expanded Inspector collapses back to the side dock first.
 func (a *App) closeFrontTab() {
-	switch a.frontKind() {
-	case "reader":
+	switch a.mode() {
+	case workspace.Agent:
+		if tab := a.activeExpandedInspectorTab(); tab != nil {
+			tab.agentInspectorExpanded = false
+			return
+		}
+		if a.activeTab != "" {
+			a.closeTab(a.activeTab)
+		}
+	case workspace.Code:
 		if tab := a.readerActive; tab != nil {
 			a.closeReaderTab(tab)
-			return
 		}
-	case "diff":
-		if a.diffActive != nil {
-			a.closeDiffTab(a.diffActive)
-			return
+	case workspace.Git:
+		switch a.frontKind() {
+		case "diff":
+			if a.diffActive != nil {
+				a.closeDiffTab(a.diffActive)
+			}
+		case "commit":
+			if a.commitActive != nil {
+				a.closeCommitTab(a.commitActive)
+			}
+		case "branch":
+			if a.branchActive != nil {
+				a.closeBranchTab(a.branchActive)
+			}
+		case "workbench":
+			a.closeWorkbenchTab()
 		}
-	case "commit":
-		if a.commitActive != nil {
-			a.closeCommitTab(a.commitActive)
-			return
-		}
-	case "branch":
-		if a.branchActive != nil {
-			a.closeBranchTab(a.branchActive)
-			return
-		}
-	case "workbench":
-		a.closeWorkbenchTab()
-		return
 	}
-	a.closeTab(a.activeTab)
 }
 
 // closeAllReaderTabs closes every open file, as leaving the reader does.

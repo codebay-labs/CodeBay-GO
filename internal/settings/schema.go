@@ -287,7 +287,7 @@ func groupDefaults(fields map[string]*field) map[string]any {
 }
 
 // builtinAgents is AgentKind.builtInCases: the order every menu lists them in.
-var builtinAgents = []string{"claudeCode", "codex", "openCode", "deepSeek", "omp", "pi"}
+var builtinAgents = []string{"claudeCode", "codex", "openCode", "deepSeek", "antigravity", "omp", "pi"}
 
 // agentDefaults is AgentSettings.defaults(): every built-in, off, in menu order.
 func agentDefaults() []any {

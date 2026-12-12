@@ -39,6 +39,7 @@ const (
 	StatusReady      = "ready"
 	StatusFailed     = "failed"
 	StatusClosed     = "closed"
+	StatusDormant    = "dormant"
 )
 
 // StartParams is the body of agent.start.
@@ -57,8 +58,9 @@ type StartParams struct {
 	Resume string `json:"resume,omitempty"`
 	// Restore marks a launch-time reopen: a provider that refuses the id
 	// fails the start instead of fabricating a replacement session.
-	Restore bool   `json:"restore,omitempty"`
-	Version string `json:"version,omitempty"`
+	Restore     bool   `json:"restore,omitempty"`
+	AutoApprove bool   `json:"auto_approve,omitempty"`
+	Version     string `json:"version,omitempty"`
 }
 
 // Attachment is one file or image the composer sends with a message.
@@ -136,6 +138,71 @@ type RequestEvent struct {
 	ID        string                `json:"id"`
 	RequestID int64                 `json:"request_id"`
 	Request   acp.PermissionRequest `json:"request"`
+	Pending   int                   `json:"pending,omitempty"`
+}
+
+// ElicitParams answers a pending elicitation request.
+type ElicitParams struct {
+	ID        string         `json:"id"`
+	RequestID int64          `json:"request_id"`
+	Action    string         `json:"action"`
+	Content   map[string]any `json:"content,omitempty"`
+}
+
+// ElicitEvent delivers the head of a session's pending elicitation queue.
+type ElicitEvent struct {
+	ID        string                 `json:"id"`
+	RequestID int64                  `json:"request_id"`
+	Request   acp.ElicitationRequest `json:"request"`
+	Pending   int                    `json:"pending,omitempty"`
+}
+
+// QueuedPrompt is one follow-up message waiting to run after the current turn.
+type QueuedPrompt struct {
+	ID          int64        `json:"id"`
+	Text        string       `json:"text"`
+	Attachments []Attachment `json:"attachments,omitempty"`
+}
+
+// QueueParams manages the session's follow-up prompt queue. Action is "add",
+// "remove", "update", "clear", or "promote" (cancel current turn and run item).
+type QueueParams struct {
+	ID          string       `json:"id"`
+	Action      string       `json:"action"`
+	ItemID      int64        `json:"item_id,omitempty"`
+	Text        string       `json:"text,omitempty"`
+	Attachments []Attachment `json:"attachments,omitempty"`
+}
+
+// QueueEvent publishes the updated follow-up queue of a session.
+type QueueEvent struct {
+	ID    string         `json:"id"`
+	Items []QueuedPrompt `json:"items"`
+}
+
+// SteerParams interrupts the current turn and immediately runs a new prompt.
+type SteerParams struct {
+	ID          string       `json:"id"`
+	Text        string       `json:"text"`
+	Attachments []Attachment `json:"attachments,omitempty"`
+}
+
+// StderrEvent streams one diagnostic stderr line from the agent process.
+type StderrEvent struct {
+	ID   string `json:"id"`
+	Line string `json:"line"`
+}
+
+// RevertParams rolls the worktree back to a turn's captured checkpoint tree.
+type RevertParams struct {
+	ID         string `json:"id"`
+	Checkpoint string `json:"checkpoint"`
+}
+
+// TurnDiffParams requests the unified diff since a turn's checkpoint tree.
+type TurnDiffParams struct {
+	ID         string `json:"id"`
+	Checkpoint string `json:"checkpoint"`
 }
 
 type ExitEvent struct {
@@ -176,26 +243,44 @@ type ChangesEvent struct {
 	Removed int        `json:"removed"`
 }
 
+type pendingPermission struct {
+	id      int64
+	request acp.PermissionRequest
+	answer  chan string
+}
+
+type pendingElicitation struct {
+	id      int64
+	request acp.ElicitationRequest
+	answer  chan acp.ElicitationAnswer
+}
+
+const maxStderrLines = 200
+
 // Session is one running ACP conversation.
 type Session struct {
-	mu        sync.Mutex
-	id        string
-	project   string
-	agent     string
-	cwd       string
-	title     string
-	status    string
-	err       string
-	provider  string
-	timeline  *acp.Timeline
-	client    *acp.Client
-	cancel    context.CancelFunc
-	request   *acp.PermissionRequest
-	requestID int64
-	answer    chan string
-	closed    bool
-	created   bool
-	started   time.Time
+	mu       sync.Mutex
+	id       string
+	project  string
+	agent    string
+	cwd      string
+	title    string
+	status   string
+	err      string
+	provider string
+	timeline *acp.Timeline
+	client   *acp.Client
+	cancel   context.CancelFunc
+	// requests and elicitations are FIFO queues so concurrent tool approvals or
+	// interactive prompts never clobber each other.
+	requests     []*pendingPermission
+	elicitations []*pendingElicitation
+	queue        []QueuedPrompt
+	stderr       []string
+	cancelling   bool
+	closed       bool
+	created      bool
+	started      time.Time
 
 	autoApprove    bool
 	replaying      bool
@@ -265,7 +350,7 @@ func (s *Service) Start(_ context.Context, raw json.RawMessage) (any, error) {
 	sess := &Session{
 		id: p.ID, project: p.ProjectID, agent: p.Agent, cwd: p.Cwd, title: p.Title,
 		status: StatusStarting, timeline: acp.NewTimeline(), cancel: cancel,
-		started: time.Now(),
+		started: time.Now(), autoApprove: p.AutoApprove,
 	}
 	s.sessions[p.ID] = sess
 	s.mu.Unlock()
@@ -302,10 +387,11 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	}
 	client, err := acp.Start(ctx, acp.Config{
 		Argv: argv, Env: p.Env, Dir: procDir,
-		OnUpdate:     func(u acp.Update) { s.onUpdate(sess, u) },
-		OnPermission: func(req acp.PermissionRequest) (string, bool) { return s.onPermission(ctx, sess, req) },
-		OnExit:       func(code int, err error) { s.onExit(sess, code, err) },
-		OnStderr:     func(string) {},
+		OnUpdate:      func(u acp.Update) { s.onUpdate(sess, u) },
+		OnPermission:  func(req acp.PermissionRequest) (string, bool) { return s.onPermission(ctx, sess, req) },
+		OnElicitation: func(req acp.ElicitationRequest) acp.ElicitationAnswer { return s.onElicitation(ctx, sess, req) },
+		OnExit:        func(code int, err error) { s.onExit(sess, code, err) },
+		OnStderr:      func(line string) { s.onStderr(sess, line) },
 	})
 	if err != nil {
 		s.fail(sess, fmt.Sprintf("cannot start the agent: %v", err))
@@ -576,6 +662,21 @@ func (sess *Session) ownModes() bool {
 	return ok && len(mode.Options) > 0
 }
 
+func (s *Service) onStderr(sess *Session, line string) {
+	sess.mu.Lock()
+	if sess.closed {
+		sess.mu.Unlock()
+		return
+	}
+	sess.stderr = append(sess.stderr, line)
+	if len(sess.stderr) > maxStderrLines {
+		sess.stderr = sess.stderr[len(sess.stderr)-maxStderrLines:]
+	}
+	id := sess.id
+	sess.mu.Unlock()
+	s.emit(protocol.EventAgentStderr, StderrEvent{ID: id, Line: line})
+}
+
 func (s *Service) onPermission(ctx context.Context, sess *Session, req acp.PermissionRequest) (string, bool) {
 	sess.mu.Lock()
 	auto := sess.autoApprove && !sess.ownModes()
@@ -595,41 +696,111 @@ func (s *Service) onPermission(ctx context.Context, sess *Session, req acp.Permi
 		return "", false
 	}
 	requestID := s.nextReq.Add(1)
-	answer := make(chan string, 1)
+	pending := &pendingPermission{id: requestID, request: req, answer: make(chan string, 1)}
 	sess.mu.Lock()
 	if sess.closed {
 		sess.mu.Unlock()
 		return "", false
 	}
-	sess.request = &req
-	sess.requestID = requestID
-	sess.answer = answer
+	sess.requests = append(sess.requests, pending)
+	head := sess.requests[0]
+	pendingCount := len(sess.requests)
 	sess.status = StatusNeedsInput
 	sess.mu.Unlock()
 
-	s.emit(protocol.EventAgentRequest, RequestEvent{ID: sess.id, RequestID: requestID, Request: req})
+	s.emit(protocol.EventAgentRequest, RequestEvent{
+		ID: sess.id, RequestID: head.id, Request: head.request, Pending: pendingCount,
+	})
 	s.emitStatus(sess, "")
 
+	var option string
+	var ok bool
 	select {
-	case option := <-answer:
-		sess.mu.Lock()
-		if sess.requestID == requestID {
-			sess.request = nil
-			sess.answer = nil
-			if sess.status == StatusNeedsInput {
-				sess.status = StatusRunning
-			}
-		}
-		sess.mu.Unlock()
-		s.emitStatus(sess, "")
-		return option, option != ""
+	case option = <-pending.answer:
+		ok = option != ""
 	case <-ctx.Done():
-		return "", false
 	case <-time.After(30 * time.Minute):
 		// An agent must not hang forever on a prompt the user walked away
 		// from; a dropped answer cancels the request instead.
-		return "", false
 	}
+
+	sess.mu.Lock()
+	for i, item := range sess.requests {
+		if item.id == requestID {
+			sess.requests = append(sess.requests[:i], sess.requests[i+1:]...)
+			break
+		}
+	}
+	var nextHead *pendingPermission
+	nextCount := len(sess.requests)
+	if nextCount > 0 {
+		nextHead = sess.requests[0]
+	} else if len(sess.elicitations) == 0 && sess.status == StatusNeedsInput {
+		sess.status = StatusRunning
+	}
+	sess.mu.Unlock()
+
+	if nextHead != nil {
+		s.emit(protocol.EventAgentRequest, RequestEvent{
+			ID: sess.id, RequestID: nextHead.id, Request: nextHead.request, Pending: nextCount,
+		})
+	}
+	s.emitStatus(sess, "")
+	return option, ok
+}
+
+func (s *Service) onElicitation(ctx context.Context, sess *Session, req acp.ElicitationRequest) acp.ElicitationAnswer {
+	requestID := s.nextReq.Add(1)
+	pending := &pendingElicitation{id: requestID, request: req, answer: make(chan acp.ElicitationAnswer, 1)}
+	sess.mu.Lock()
+	if sess.closed {
+		sess.mu.Unlock()
+		return acp.ElicitationAnswer{Action: "cancel"}
+	}
+	sess.elicitations = append(sess.elicitations, pending)
+	head := sess.elicitations[0]
+	pendingCount := len(sess.elicitations)
+	sess.status = StatusNeedsInput
+	sess.mu.Unlock()
+
+	s.emit(protocol.EventAgentElicit, ElicitEvent{
+		ID: sess.id, RequestID: head.id, Request: head.request, Pending: pendingCount,
+	})
+	s.emitStatus(sess, "")
+
+	ans := acp.ElicitationAnswer{Action: "decline"}
+	select {
+	case a := <-pending.answer:
+		ans = a
+	case <-ctx.Done():
+		ans = acp.ElicitationAnswer{Action: "cancel"}
+	case <-time.After(30 * time.Minute):
+		ans = acp.ElicitationAnswer{Action: "cancel"}
+	}
+
+	sess.mu.Lock()
+	for i, item := range sess.elicitations {
+		if item.id == requestID {
+			sess.elicitations = append(sess.elicitations[:i], sess.elicitations[i+1:]...)
+			break
+		}
+	}
+	var nextHead *pendingElicitation
+	nextCount := len(sess.elicitations)
+	if nextCount > 0 {
+		nextHead = sess.elicitations[0]
+	} else if len(sess.requests) == 0 && sess.status == StatusNeedsInput {
+		sess.status = StatusRunning
+	}
+	sess.mu.Unlock()
+
+	if nextHead != nil {
+		s.emit(protocol.EventAgentElicit, ElicitEvent{
+			ID: sess.id, RequestID: nextHead.id, Request: nextHead.request, Pending: nextCount,
+		})
+	}
+	s.emitStatus(sess, "")
+	return ans
 }
 
 func (s *Service) onExit(sess *Session, code int, err error) {
@@ -640,6 +811,10 @@ func (s *Service) onExit(sess *Session, code int, err error) {
 	}
 	sess.closed = true
 	sess.status = StatusFailed
+	reqs := sess.requests
+	sess.requests = nil
+	elicits := sess.elicitations
+	sess.elicitations = nil
 	message := ""
 	if err != nil {
 		message = err.Error()
@@ -648,6 +823,18 @@ func (s *Service) onExit(sess *Session, code int, err error) {
 	}
 	sess.err = message
 	sess.mu.Unlock()
+	for _, r := range reqs {
+		select {
+		case r.answer <- "":
+		default:
+		}
+	}
+	for _, e := range elicits {
+		select {
+		case e.answer <- acp.ElicitationAnswer{Action: "cancel"}:
+		default:
+		}
+	}
 	s.emit(protocol.EventAgentExit, ExitEvent{ID: sess.id, Code: code, Error: message})
 	if message != "" {
 		s.emitStatus(sess, message)
@@ -710,9 +897,12 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 	}
 	client := sess.client
 	sessionID := sess.provider
+	cwd := sess.cwd
 	imageOK := sess.caps.PromptCapabilities.Image
 	sess.status = StatusRunning
-	sess.turnBase = s.captureBase(sess.cwd)
+	sess.cancelling = false
+	sess.err = ""
+	sess.turnBase = s.captureBase(cwd)
 	sess.turnChanges = nil
 	sess.turnAdded, sess.turnRemoved = 0, 0
 	sess.turnUsage = sess.usage
@@ -739,8 +929,20 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 		}
 	}
 	index := sess.timeline.PushUserMessage(text, names, images)
-	entry := sess.timeline.Entries[index]
 	sess.seedTitle(text)
+	sess.mu.Unlock()
+
+	// Capture a lightweight git tree checkpoint outside the lock so the turn
+	// can be inspected or reverted later without slowing lock holders.
+	if cp := captureCheckpoint(context.Background(), cwd); cp != "" {
+		sess.mu.Lock()
+		if index < len(sess.timeline.Entries) {
+			sess.timeline.Entries[index].Checkpoint = cp
+		}
+		sess.mu.Unlock()
+	}
+	sess.mu.Lock()
+	entry := sess.timeline.Entries[index]
 	sess.mu.Unlock()
 	s.emit(protocol.EventAgentEntry, EntryEvent{ID: sess.id, Index: index, Entry: entry})
 	s.emitStatus(sess, "")
@@ -749,9 +951,11 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 		result, err := client.Prompt(context.Background(), sessionID, blocks)
 		sess.mu.Lock()
 		closed := sess.closed
+		wasCancelling := sess.cancelling
+		sess.cancelling = false
 		if !closed {
 			sess.status = StatusReady
-			if err != nil {
+			if err != nil && !wasCancelling {
 				sess.err = err.Error()
 			}
 		}
@@ -759,7 +963,7 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 		if closed {
 			return
 		}
-		if err != nil {
+		if err != nil && !wasCancelling {
 			message := err.Error()
 			if stderr := client.Stderr(); stderr != "" {
 				message += ": " + stderr
@@ -767,10 +971,14 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 			sess.mu.Lock()
 			i := sess.timeline.PushError(message)
 			e := sess.timeline.Entries[i]
-			sess.status = StatusFailed
+			// Keep StatusReady while the child process is still alive so the
+			// user can retry or send the next prompt without restarting.
+			sess.status = StatusReady
+			sess.err = message
 			sess.mu.Unlock()
 			s.emit(protocol.EventAgentEntry, EntryEvent{ID: sess.id, Index: i, Entry: e})
 			s.emitStatus(sess, message)
+			s.drainQueue(sess)
 			return
 		}
 		_ = result
@@ -789,8 +997,25 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 		}
 		s.reportChanges(sess)
 		s.emitStatus(sess, "")
+		s.drainQueue(sess)
 	}()
 	return nil
+}
+
+// drainQueue pops the next queued follow-up prompt (if any) once a turn finishes.
+func (s *Service) drainQueue(sess *Session) {
+	sess.mu.Lock()
+	if sess.closed || len(sess.queue) == 0 || sess.status != StatusReady {
+		sess.mu.Unlock()
+		return
+	}
+	next := sess.queue[0]
+	sess.queue = append([]QueuedPrompt(nil), sess.queue[1:]...)
+	remaining := append([]QueuedPrompt(nil), sess.queue...)
+	id := sess.id
+	sess.mu.Unlock()
+	s.emit(protocol.EventAgentQueue, QueueEvent{ID: id, Items: remaining})
+	_ = s.prompt(sess, PromptParams{ID: id, Text: next.Text, Attachments: next.Attachments})
 }
 
 // captureBase fingerprints the worktree's changed files before a turn, so the
@@ -921,15 +1146,21 @@ func (s *Service) SetConfig(_ context.Context, raw json.RawMessage) (any, error)
 		s.emitMeta(sess)
 		return map[string]any{"id": p.ID}, nil
 	}
-	if err := client.SetConfigOption(ctx, sessionID, p.ConfigID, p.Value, boolean); err != nil {
+	updated, err := client.SetConfigOption(ctx, sessionID, p.ConfigID, p.Value, boolean)
+	if err != nil {
 		return nil, err
 	}
-	// The agent answers with a config_option_update; reflect the choice at once
-	// so the picker does not wait on the notification.
+	// Apply returned configOptions when the agent sends them in the RPC result
+	// (e.g. Antigravity updating thought_level choices after a model switch);
+	// otherwise reflect the choice optimistically until config_option_update arrives.
 	sess.mu.Lock()
-	for i, o := range sess.config {
-		if o.ID == p.ConfigID {
-			sess.config[i].CurrentValue = p.Value
+	if len(updated) > 0 {
+		sess.config = updated
+	} else {
+		for i, o := range sess.config {
+			if o.ID == p.ConfigID {
+				sess.config[i].CurrentValue = p.Value
+			}
 		}
 	}
 	sess.mu.Unlock()
@@ -949,36 +1180,37 @@ func (s *Service) SetAutoApprove(_ context.Context, raw json.RawMessage) (any, e
 	}
 	sess.mu.Lock()
 	sess.autoApprove = p.Enabled
-	// Turning auto-approval on answers whatever is waiting right now.
-	request, requestID, answer := sess.request, sess.requestID, sess.answer
-	if p.Enabled && request != nil {
-		sess.request = nil
-		sess.answer = nil
-		if sess.status == StatusNeedsInput {
+	// Turning auto-approval on answers every pending permission in the queue.
+	var pending []*pendingPermission
+	if p.Enabled && len(sess.requests) > 0 {
+		pending = append(pending, sess.requests...)
+		sess.requests = nil
+		if len(sess.elicitations) == 0 && sess.status == StatusNeedsInput {
 			sess.status = StatusRunning
 		}
 	}
 	sess.mu.Unlock()
-	if p.Enabled && request != nil && answer != nil {
-		option := ""
-		for _, o := range request.Options {
-			if o.Kind == "allow_once" || o.Kind == "allow_always" {
-				option = o.OptionID
-				break
+	if len(pending) > 0 {
+		for _, item := range pending {
+			option := ""
+			for _, o := range item.request.Options {
+				if o.Kind == "allow_once" || o.Kind == "allow_always" {
+					option = o.OptionID
+					break
+				}
+			}
+			select {
+			case item.answer <- option:
+			default:
 			}
 		}
-		select {
-		case answer <- option:
-		default:
-		}
-		_ = requestID
 		s.emitStatus(sess, "")
 	}
 	s.emitMeta(sess)
 	return map[string]any{"id": p.ID, "enabled": p.Enabled}, nil
 }
 
-// Approve answers the pending request of one session.
+// Approve answers one pending permission request of a session.
 func (s *Service) Approve(_ context.Context, raw json.RawMessage) (any, error) {
 	var p ApproveParams
 	if err := json.Unmarshal(raw, &p); err != nil {
@@ -989,17 +1221,249 @@ func (s *Service) Approve(_ context.Context, raw json.RawMessage) (any, error) {
 		return nil, protocol.Errorf(protocol.CodeInvalidParams, "no agent session %q", p.ID)
 	}
 	sess.mu.Lock()
-	if sess.requestID != p.RequestID || sess.answer == nil {
-		sess.mu.Unlock()
+	var answer chan string
+	for _, item := range sess.requests {
+		if item.id == p.RequestID {
+			answer = item.answer
+			break
+		}
+	}
+	sess.mu.Unlock()
+	if answer == nil {
 		return nil, protocol.Errorf(protocol.CodeInvalidParams, "no approval request %d", p.RequestID)
 	}
-	answer := sess.answer
-	sess.mu.Unlock()
 	select {
 	case answer <- p.OptionID:
 	default:
 	}
 	return map[string]any{"id": p.ID}, nil
+}
+
+// Elicit answers a pending elicitation request of a session.
+func (s *Service) Elicit(_ context.Context, raw json.RawMessage) (any, error) {
+	var p ElicitParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
+	}
+	sess := s.session(p.ID)
+	if sess == nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "no agent session %q", p.ID)
+	}
+	sess.mu.Lock()
+	var answer chan acp.ElicitationAnswer
+	for _, item := range sess.elicitations {
+		if item.id == p.RequestID {
+			answer = item.answer
+			break
+		}
+	}
+	sess.mu.Unlock()
+	if answer == nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "no elicitation request %d", p.RequestID)
+	}
+	action := p.Action
+	if action == "" {
+		action = "decline"
+	}
+	select {
+	case answer <- acp.ElicitationAnswer{Action: action, Content: p.Content}:
+	default:
+	}
+	return map[string]any{"id": p.ID}, nil
+}
+
+// Queue manages follow-up messages queued to run after the active turn.
+func (s *Service) Queue(_ context.Context, raw json.RawMessage) (any, error) {
+	var p QueueParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
+	}
+	sess := s.session(p.ID)
+	if sess == nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "no agent session %q", p.ID)
+	}
+	var promote *QueuedPrompt
+	sess.mu.Lock()
+	if sess.closed {
+		sess.mu.Unlock()
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "session %q is closed", p.ID)
+	}
+	switch p.Action {
+	case "add", "":
+		text := strings.TrimSpace(p.Text)
+		if text == "" && len(p.Attachments) == 0 {
+			sess.mu.Unlock()
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "the message is empty")
+		}
+		if sess.status == StatusReady && len(sess.queue) == 0 {
+			sess.mu.Unlock()
+			if err := s.prompt(sess, PromptParams{ID: p.ID, Text: text, Attachments: p.Attachments}); err != nil {
+				return nil, err
+			}
+			return map[string]any{"id": p.ID, "started": true}, nil
+		}
+		item := QueuedPrompt{ID: s.nextReq.Add(1), Text: text, Attachments: p.Attachments}
+		sess.queue = append(sess.queue, item)
+	case "remove":
+		for i, item := range sess.queue {
+			if item.ID == p.ItemID {
+				sess.queue = append(sess.queue[:i], sess.queue[i+1:]...)
+				break
+			}
+		}
+	case "update":
+		text := strings.TrimSpace(p.Text)
+		for i, item := range sess.queue {
+			if item.ID == p.ItemID {
+				if text == "" && len(item.Attachments) == 0 {
+					sess.queue = append(sess.queue[:i], sess.queue[i+1:]...)
+				} else {
+					sess.queue[i].Text = text
+				}
+				break
+			}
+		}
+	case "clear":
+		sess.queue = nil
+	case "promote":
+		for i, item := range sess.queue {
+			if item.ID == p.ItemID {
+				cp := item
+				promote = &cp
+				sess.queue = append(sess.queue[:i], sess.queue[i+1:]...)
+				break
+			}
+		}
+	default:
+		sess.mu.Unlock()
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "unknown queue action %q", p.Action)
+	}
+	items := append([]QueuedPrompt(nil), sess.queue...)
+	sess.mu.Unlock()
+	if promote != nil {
+		return s.steer(sess, promote.Text, promote.Attachments)
+	}
+	s.emit(protocol.EventAgentQueue, QueueEvent{ID: p.ID, Items: items})
+	return map[string]any{"id": p.ID, "items": items}, nil
+}
+
+// Steer interrupts the active turn and immediately sends a replacement prompt.
+func (s *Service) Steer(_ context.Context, raw json.RawMessage) (any, error) {
+	var p SteerParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
+	}
+	sess := s.session(p.ID)
+	if sess == nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "no agent session %q", p.ID)
+	}
+	return s.steer(sess, p.Text, p.Attachments)
+}
+
+func (s *Service) steer(sess *Session, text string, attachments []Attachment) (any, error) {
+	text = strings.TrimSpace(text)
+	if text == "" && len(attachments) == 0 {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "the message is empty")
+	}
+	sess.mu.Lock()
+	if sess.closed || sess.client == nil || sess.provider == "" {
+		sess.mu.Unlock()
+		return nil, errors.New("the agent is not ready")
+	}
+	if sess.status == StatusReady {
+		sess.mu.Unlock()
+		if err := s.prompt(sess, PromptParams{ID: sess.id, Text: text, Attachments: attachments}); err != nil {
+			return nil, err
+		}
+		return map[string]any{"id": sess.id}, nil
+	}
+	// Prepend so drainQueue picks it up as soon as the cancelled turn unwinds.
+	item := QueuedPrompt{ID: s.nextReq.Add(1), Text: text, Attachments: attachments}
+	sess.queue = append([]QueuedPrompt{item}, sess.queue...)
+	sess.cancelling = true
+	client, sessionID := sess.client, sess.provider
+	reqs := sess.requests
+	sess.requests = nil
+	elicits := sess.elicitations
+	sess.elicitations = nil
+	items := append([]QueuedPrompt(nil), sess.queue...)
+	sess.mu.Unlock()
+
+	for _, r := range reqs {
+		select {
+		case r.answer <- "":
+		default:
+		}
+	}
+	for _, e := range elicits {
+		select {
+		case e.answer <- acp.ElicitationAnswer{Action: "cancel"}:
+		default:
+		}
+	}
+	s.emit(protocol.EventAgentQueue, QueueEvent{ID: sess.id, Items: items})
+	_ = client.Cancel(sessionID)
+	return map[string]any{"id": sess.id, "items": items}, nil
+}
+
+// Stderr returns the buffered stderr diagnostic lines of a session.
+func (s *Service) Stderr(_ context.Context, raw json.RawMessage) (any, error) {
+	var p IDParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
+	}
+	sess := s.session(p.ID)
+	if sess == nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "no agent session %q", p.ID)
+	}
+	sess.mu.Lock()
+	lines := append([]string(nil), sess.stderr...)
+	sess.mu.Unlock()
+	return map[string]any{"id": p.ID, "lines": lines}, nil
+}
+
+// Revert restores the session's worktree to a previously captured turn checkpoint.
+func (s *Service) Revert(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p RevertParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
+	}
+	sess := s.session(p.ID)
+	if sess == nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "no agent session %q", p.ID)
+	}
+	sess.mu.Lock()
+	cwd := sess.cwd
+	running := sess.status == StatusRunning || sess.status == StatusNeedsInput
+	sess.mu.Unlock()
+	if running {
+		return nil, protocol.Errorf(protocol.CodeBusy, "stop the agent before reverting")
+	}
+	if err := revertToCheckpoint(ctx, cwd, p.Checkpoint); err != nil {
+		return nil, err
+	}
+	s.reportChanges(sess)
+	return map[string]any{"id": p.ID, "checkpoint": p.Checkpoint}, nil
+}
+
+// TurnDiff returns the unified diff between a turn's checkpoint and the current worktree.
+func (s *Service) TurnDiff(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p TurnDiffParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
+	}
+	sess := s.session(p.ID)
+	if sess == nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "no agent session %q", p.ID)
+	}
+	sess.mu.Lock()
+	cwd := sess.cwd
+	sess.mu.Unlock()
+	patch, err := turnDiffPatch(ctx, cwd, p.Checkpoint)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"id": p.ID, "patch": patch}, nil
 }
 
 // Cancel stops the turn the agent is running.
@@ -1013,8 +1477,25 @@ func (s *Service) Cancel(_ context.Context, raw json.RawMessage) (any, error) {
 		return nil, protocol.Errorf(protocol.CodeInvalidParams, "no agent session %q", p.ID)
 	}
 	sess.mu.Lock()
+	sess.cancelling = true
 	client, sessionID := sess.client, sess.provider
+	reqs := sess.requests
+	sess.requests = nil
+	elicits := sess.elicitations
+	sess.elicitations = nil
 	sess.mu.Unlock()
+	for _, r := range reqs {
+		select {
+		case r.answer <- "":
+		default:
+		}
+	}
+	for _, e := range elicits {
+		select {
+		case e.answer <- acp.ElicitationAnswer{Action: "cancel"}:
+		default:
+		}
+	}
 	if client != nil && sessionID != "" {
 		_ = client.Cancel(sessionID)
 	}
@@ -1041,14 +1522,22 @@ func (s *Service) Close(_ context.Context, raw json.RawMessage) (any, error) {
 	sess.status = StatusClosed
 	cancel := sess.cancel
 	client := sess.client
-	answer := sess.answer
-	sess.answer = nil
+	reqs := sess.requests
+	sess.requests = nil
+	elicits := sess.elicitations
+	sess.elicitations = nil
 	abandoned := sess.created && sess.provider != "" && len(sess.timeline.Entries) == 0
 	provider := sess.provider
 	sess.mu.Unlock()
-	if answer != nil {
+	for _, r := range reqs {
 		select {
-		case answer <- "":
+		case r.answer <- "":
+		default:
+		}
+	}
+	for _, e := range elicits {
+		select {
+		case e.answer <- acp.ElicitationAnswer{Action: "cancel"}:
 		default:
 		}
 	}
@@ -1089,10 +1578,18 @@ func (s *Service) List(context.Context, json.RawMessage) (any, error) {
 			"auto_approve":  sess.autoApprove,
 			"changes":       sess.turnChanges,
 			"changes_added": sess.turnAdded, "changes_removed": sess.turnRemoved,
+			"queue":  sess.queue,
+			"stderr": sess.stderr,
 		}
-		if sess.request != nil {
-			entry["request_id"] = sess.requestID
-			entry["request"] = sess.request
+		if len(sess.requests) > 0 {
+			entry["request_id"] = sess.requests[0].id
+			entry["request"] = &sess.requests[0].request
+			entry["pending_requests"] = len(sess.requests)
+		}
+		if len(sess.elicitations) > 0 {
+			entry["elicit_id"] = sess.elicitations[0].id
+			entry["elicit"] = &sess.elicitations[0].request
+			entry["pending_elicits"] = len(sess.elicitations)
 		}
 		out = append(out, entry)
 		sess.mu.Unlock()

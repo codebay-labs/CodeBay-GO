@@ -32,6 +32,8 @@ const (
 	// ActionMerge brings a branch into the current checkout, with a merge commit
 	// when the histories diverged.
 	ActionMerge Action = "branch.merge"
+	// ActionRebase replays the current branch onto another revision.
+	ActionRebase Action = "branch.rebase"
 	// ActionPush publishes a branch to a remote.
 	ActionPush Action = "network.push"
 	// ActionPull brings a remote branch in.
@@ -54,6 +56,10 @@ const (
 	ActionStashPush Action = "stash.push"
 	// ActionStashPop restores the newest stash.
 	ActionStashPop Action = "stash.pop"
+	// ActionStashApply applies a stash entry without dropping it.
+	ActionStashApply Action = "stash.apply"
+	// ActionStashDrop deletes a stash entry.
+	ActionStashDrop Action = "stash.drop"
 	// ActionTagCreate creates a tag, lightweight or annotated.
 	ActionTagCreate Action = "tag.create"
 	// ActionTagDelete deletes a tag locally.

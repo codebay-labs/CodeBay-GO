@@ -221,3 +221,33 @@ func TestGateHonoursCancellation(t *testing.T) {
 		t.Errorf("err = %v, want a deadline", err)
 	}
 }
+
+// TestRepositoryDoesNotRewriteRemotePathViaLocalSymlink guards against macOS
+// rewriting non-existent remote Linux paths under /home/... into
+// /System/Volumes/Data/home/... via ancestor symlink traversal.
+func TestRepositoryDoesNotRewriteRemotePathViaLocalSymlink(t *testing.T) {
+	const remoteRoot = "/home/nonexistent-codebay-remote-user/workspace/repo"
+	var seenDirs []string
+	writer := &Writer{
+		Runner: gitx.Runner{
+			Remote: func(ctx context.Context, opts gitx.Options) (gitx.Output, error) {
+				seenDirs = append(seenDirs, opts.Dir)
+				if len(opts.Args) > 0 && opts.Args[0] == "rev-parse" {
+					return gitx.Output{Status: 0, Stdout: remoteRoot + "\n.git\n"}, nil
+				}
+				return gitx.Output{Status: 0}, nil
+			},
+		},
+	}
+	if err := writer.Stage(context.Background(), remoteRoot, []string{"file.txt"}); err != nil {
+		t.Fatalf("remote stage failed: %v", err)
+	}
+	if len(seenDirs) < 2 {
+		t.Fatalf("expected rev-parse + add calls, got %v", seenDirs)
+	}
+	for i, dir := range seenDirs {
+		if dir != remoteRoot {
+			t.Fatalf("call %d dir = %q, want %q (rewritten by local symlink?)", i, dir, remoteRoot)
+		}
+	}
+}

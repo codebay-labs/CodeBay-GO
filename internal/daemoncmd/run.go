@@ -243,6 +243,12 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	h.rpc.Register(protocol.MethodAgentList, h.agents.List)
 	h.rpc.Register(protocol.MethodAgentSetConfig, h.agents.SetConfig)
 	h.rpc.Register(protocol.MethodAgentAutoApprove, h.agents.SetAutoApprove)
+	h.rpc.Register(protocol.MethodAgentQueue, h.agents.Queue)
+	h.rpc.Register(protocol.MethodAgentSteer, h.agents.Steer)
+	h.rpc.Register(protocol.MethodAgentElicit, h.agents.Elicit)
+	h.rpc.Register(protocol.MethodAgentStderr, h.agents.Stderr)
+	h.rpc.Register(protocol.MethodAgentRevert, h.agents.Revert)
+	h.rpc.Register(protocol.MethodAgentTurnDiff, h.agents.TurnDiff)
 
 	filesAPI := filesapi.New(files.New())
 	h.rpc.Register(protocol.MethodFilesList, filesAPI.List)

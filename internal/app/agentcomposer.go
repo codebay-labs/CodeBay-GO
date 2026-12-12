@@ -2,12 +2,14 @@ package app
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
@@ -40,7 +42,29 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 			ui.Text(c, message).FontSize(11).TextColor(p.Red).Grow(1).MaxLines(2).Tooltip(message)
 		})
 	}
-	card := ui.Column(c).FillWidth().MaxWidth(agentColumnWidth).Radius(homeCardRadius).
+	// Dual-surface approval bar, interactive elicitation prompt, and queued
+	// follow-up chips sit directly above the composer so the user never has to
+	// hunt through scrollback.
+	if !home && tab != nil {
+		a.agentComposerApprovalBar(c, tab)
+		a.agentComposerElicitBar(c, tab)
+		a.agentComposerQueueBar(c, tab)
+	}
+	cardRadius := homeCardRadius
+	padT, padR, padB, padL := homeCardPadY, homeCardPadR, homeCardPadB, homeCardPadL
+	minLines, maxLines := homeInputMinLines, homeInputMaxLines
+	inputFont, inputLineH := homeInputFont, homeInputLineHeight
+	sendSize := homeSendSize
+	if !home {
+		// In an active conversation give the composer a comfortable 2–8 line
+		// resting height so writing prompts feels natural without squeezing the transcript.
+		cardRadius = 14
+		padT, padR, padB, padL = 12, 14, 10, 14
+		minLines, maxLines = 2, 8
+		inputFont, inputLineH = 13.5, 1.5
+		sendSize = 30
+	}
+	card := ui.Column(c).FillWidth().MaxWidth(agentColumnWidth).Radius(cardRadius).
 		Background(tk.Card).Border(homeCardBorder, tk.CardBorder).
 		Shadow(0, homeCardShadowNearY, homeCardShadowNearBlur, 0, tk.CardShadowNear).
 		Shadow(0, homeCardShadowFarY, homeCardShadowFarBlur, 0, tk.CardShadowFar)
@@ -65,7 +89,7 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 				ui.Text(c, t("⌘K 快捷指令", "⌘K commands")).FontSize(10.5).TextColor(p.Faint)
 			})
 		}
-		ui.Column(c).FillWidth().Padding(homeCardPadY, homeCardPadR, homeCardPadB, homeCardPadL).Gap(homeInputGap).Children(func() {
+		ui.Column(c).FillWidth().Padding(padT, padR, padB, padL).Gap(homeInputGap).Children(func() {
 			if tab != nil {
 				a.agentAttachmentRow(c, tab)
 			} else {
@@ -76,13 +100,20 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 				draft = &tab.agentDraft
 			}
 			placeholder := t("给 Agent 发消息，/ 命令，@ 文件…", "Message the agent, / commands, @ files…")
-			if home {
+			switch {
+			case home:
 				placeholder = t("描述任务，/ 调用命令，@ 引用文件", "Describe a task, / for commands, @ for files")
+			case tab != nil && tab.agentRequest != nil:
+				placeholder = t("上方有待处理审批（⌘↵ 允许 · ⌘⌫ 拒绝），也可继续输入排队…", "Approval pending above (⌘↵ allow · ⌘⌫ reject), or type to queue…")
+			case tab != nil && tab.agentStatus == acpservice.StatusDormant:
+				placeholder = t("输入消息自动恢复会话继续对话…", "Type a message to wake and resume this session…")
+			case working:
+				placeholder = t("运行中：Enter 加入跟进队列 · ⌘↵ 立即打断纠正…", "Running: Enter to queue · ⌘↵ to interrupt & steer…")
 			}
 			// Keyed so the menus mounting above never renumber the field and drop
 			// its focus: an unkeyed sibling shift steals the keyboard mid-type.
-			input := ui.TextAreaBase(c.Key("agent-draft"), draft).Lines(homeInputMinLines, homeInputMaxLines).
-				FontSize(homeInputFont).LineHeight(homeInputLineHeight).FillWidth().
+			input := ui.TextAreaBase(c.Key("agent-draft"), draft).Lines(minLines, maxLines).
+				FontSize(inputFont).LineHeight(inputLineH).FillWidth().
 				Placeholder(placeholder).PlaceholderColor(tk.Placeholder)
 			// The panel hangs off the whole card, so mygo counts a press inside the
 			// card (the draft field included) as inside the popover and keeps it open.
@@ -97,7 +128,12 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 				return a.homePaste(c, text)
 			})
 			if tab != nil {
-				input.OnTextKey(func(k ui.TextKey) bool { return a.agentMenuKey(tab, k) })
+				input.OnTextKey(func(k ui.TextKey) bool {
+					if a.agentMenuKey(tab, k) {
+						return true
+					}
+					return a.agentComposerKey(tab, k)
+				})
 				if tab.agentRefocus {
 					input.Focus()
 					tab.agentRefocus = false
@@ -105,17 +141,23 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 				a.agentSlashMenu(c, tab, input)
 				a.agentMentionMenu(c, tab, input)
 				tab.agentMenuReveal = false
+			} else {
+				input.OnTextKey(func(k ui.TextKey) bool {
+					if k.Mods == 0 && k.Key == ui.KeyEnter && strings.TrimSpace(a.draft) != "" {
+						a.startDraft()
+						return true
+					}
+					return false
+				})
 			}
-			// The pickers live at the foot of the input, where the eye lands before
-			// sending: the agent and the rewrite on the empty page, the session's
-			// model, effort and permission in both.
-			// Wrap: on a narrow column the pickers flow to a second line instead of
-			// crushing the send button to zero width.
-			ui.Row(c).FillWidth().Gap(homeChipGap).AlignItems(ui.Center).Children(func() {
-				// Chips wrap inside their own box: a narrow column flows them to a
-				// second line there instead of pushing the send button off the right
-				// edge or onto a left-packed second row.
-				ui.Row(c).Grow(1).Wrap().Gap(homeChipGap).AlignItems(ui.Center).Children(func() {
+			// The pickers live at the foot of the input, kept strictly on one
+			// clean row in active conversations (even in side-by-side split view).
+			footGap := homeChipGap
+			if !home {
+				footGap = 4
+			}
+			ui.Row(c).FillWidth().Gap(footGap).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Grow(1).MinWidth(0).Gap(footGap).AlignItems(ui.Center).Children(func() {
 					if tab != nil {
 						a.agentAttachButton(c, tab)
 					} else {
@@ -126,43 +168,72 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 						a.agentPermissionButton(c, tab)
 						a.homeRewriteButton(c, tk)
 					} else {
-						// Always drawn: the pickers fall back to defaults until the agent's
-						// own options arrive, so the foot never shows a hole.
 						a.composerIdentityCapsule(c, tk, tab, card)
 						a.agentPermissionButton(c, tab)
+						if agentInspectorKind(tab) == agentInspectorOverview || a.dockCollapsed {
+							a.agentRewriteButton(c, tk, tab)
+						}
 					}
 				})
-				if tab != nil && tab.agentUsage != nil && tab.agentUsage.Size > 0 {
-					tip := t("上下文用量", "Context usage")
-					if tab.agentUsage.Cost != nil {
-						tip += " · " + formatCost(tab.agentUsage.Cost)
-					}
-					ui.Text(c, agentTokens(tab.agentUsage)).FontSize(10.5).TextColor(p.Faint).Tooltip(tip)
+				empty := strings.TrimSpace(*a.homeDraft()) == "" && len(a.draftAttachments) == 0 && len(a.draftImages) == 0 && len(a.draftPasted) == 0
+				if tab != nil {
+					empty = strings.TrimSpace(tab.agentDraft) == "" && len(tab.agentAttachments) == 0 && tab.agentSlashCmd == "" && len(tab.agentPasted) == 0
 				}
 				if working {
-					stop := ui.ButtonBase(c).Width(homeSendSize).Height(homeSendSize).Radius(homeSendSize / 2).Shrink(0).
-						Background(p.Red).Label(t("停止", "Stop"))
+					if !empty {
+						// Single clean split-action pill while running: click queues
+						// (Enter), chevron offers immediate interrupt-and-steer (⌘↵).
+						ui.Row(c).Height(sendSize).Radius(sendSize / 2).Background(p.Brand).Clip().Shrink(0).AlignItems(ui.Center).Children(func() {
+							queueBtn := ui.ButtonBase(c).Height(sendSize).Padding(0, 6, 0, 10).Shrink(0).
+								Label(t("加入队列", "Queue")).
+								Tooltip(t("加入跟进队列 (Enter) · ⌘↵ 立即打断纠正", "Queue follow-up (Enter) · ⌘↵ interrupt & steer"))
+							queueBtn.Children(func() {
+								ui.Text(c, t("排队", "Queue")).FontSize(11).FontWeight(600).TextColor(ui.RGB(255, 255, 255))
+							})
+							if queueBtn.Clicked() {
+								a.agentQueueAdd(tab)
+							}
+							ui.Box(c).Width(1).Height(14).Background(ui.RGBA(255, 255, 255, 0.28))
+							more := ui.ButtonBase(c).Height(sendSize).Padding(0, 7, 0, 5).Shrink(0).
+								Label(t("发送方式", "Send mode")).Tooltip(t("选择排队或打断发送", "Queue or interrupt & steer"))
+							more.Children(func() {
+								if svg := Chrome("chevron-down"); svg != nil {
+									ui.Icon(c, svg).Size(10, 10).TextColor(ui.RGBA(255, 255, 255, 0.9))
+								}
+							})
+							more.PopoverMenuButton(func(m *ui.Menu) {
+								if m.Item(t("加入跟进队列 (Enter)", "Queue after turn (Enter)")).Chosen() {
+									a.agentQueueAdd(tab)
+								}
+								if m.Item(t("立即打断并发送 (⌘⏎)", "Interrupt & steer now (⌘⏎)")).Chosen() {
+									a.agentSteer(tab)
+								}
+							})
+						})
+					}
+					stop := ui.ButtonBase(c).Width(sendSize).Height(sendSize).Radius(sendSize / 2).Shrink(0).
+						Background(p.Red).Label(t("停止", "Stop")).Tooltip(t("停止当前轮次", "Stop current turn"))
 					stop.Children(func() {
-						ui.Box(c).Width(12).Height(12).Radius(2).Background(ui.RGB(255, 255, 255))
+						ui.Box(c).Width(10).Height(10).Radius(2).Background(ui.RGB(255, 255, 255))
 					})
 					if stop.Clicked() {
 						a.agentStop(tab)
 					}
 					return
 				}
-				empty := strings.TrimSpace(*a.homeDraft()) == "" && len(a.draftAttachments) == 0 && len(a.draftImages) == 0 && len(a.draftPasted) == 0
-				if tab != nil {
-					empty = strings.TrimSpace(tab.agentDraft) == "" && len(tab.agentAttachments) == 0 && tab.agentSlashCmd == "" && len(tab.agentPasted) == 0
-				}
 				fill, glyph := tk.SendFill, tk.SendGlyph
 				if empty {
 					fill, glyph = tk.SendIdleFill, tk.SendIdleGlyph
 				}
-				send := ui.ButtonBase(c).Width(homeSendSize).Height(homeSendSize).
-					Radius(homeSendSize / 2).Shrink(0).Background(fill).Label(t("发送", "Send"))
+				send := ui.ButtonBase(c).Width(sendSize).Height(sendSize).
+					Radius(sendSize / 2).Shrink(0).Background(fill).Label(t("发送", "Send"))
 				send.Children(func() {
+					glyphSize := homeSendGlyph
+					if !home {
+						glyphSize = 14
+					}
 					if svg := Chrome("arrow-up"); svg != nil {
-						ui.Icon(c, svg).Size(homeSendGlyph, homeSendGlyph).TextColor(glyph)
+						ui.Icon(c, svg).Size(glyphSize, glyphSize).TextColor(glyph)
 					}
 				})
 				if !empty && send.Clicked() {
@@ -178,14 +249,24 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 			})
 		})
 	})
-	// Status notes ("uploading remote component", "remote component updated")
-	// sit below the whole card: inside it they stole foot width and wrapped
-	// the send button onto a second line.
-	note := a.status
-	if a.rewriteNote != "" {
-		note = a.rewriteNote
+	// Status notes ("uploading remote component", "Reply copied", "Queued...")
+	// sit below the whole card so both the cover page and active conversations
+	// surface clear feedback without stealing foot width.
+	note := ""
+	if home {
+		note = a.status
+		if a.rewriteNote != "" {
+			note = a.rewriteNote
+		}
+	} else if tab != nil {
+		if a.rewriteNote != "" {
+			note = a.rewriteNote
+		} else if tab.agentStatusNote != "" && time.Since(tab.agentStatusNoteAt) < 4*time.Second {
+			note = tab.agentStatusNote
+			c.After(500 * time.Millisecond)
+		}
 	}
-	if home && note != "" {
+	if note != "" {
 		ui.Row(c).FillWidth().MaxWidth(agentColumnWidth).Margin(6, 0, 0, 0).Children(func() {
 			// A quiet pill rather than bare type: the platform spinner while
 			// the remote bootstrap runs, the note glyph otherwise.
@@ -195,10 +276,14 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 				if pr, ok := a.project(a.activeProject); ok {
 					host = pr.Remote
 				}
-				if _, _, busy := a.remoteProgressFor(host); busy {
-					ui.Spinner(c).FontSize(12).Label(note)
-				} else if svg := Chrome("note"); svg != nil {
-					ui.Icon(c, svg).Size(12, 12).TextColor(tk.Muted)
+				if home {
+					if _, _, busy := a.remoteProgressFor(host); busy {
+						ui.Spinner(c).FontSize(12).Label(note)
+					} else if svg := Chrome("note"); svg != nil {
+						ui.Icon(c, svg).Size(12, 12).TextColor(tk.Muted)
+					}
+				} else if svg := Chrome("check"); svg != nil {
+					ui.Icon(c, svg).Size(12, 12).TextColor(p.Green)
 				}
 				ui.Text(c, note).FontSize(homeNoteFont).TextColor(tk.Muted).MaxLines(1).Ellipsis("…").Tooltip(note)
 			})
@@ -207,10 +292,23 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 	if home && c.Shortcut(ui.Cmd, ui.KeyV) {
 		a.homePaste(c, "")
 	}
+	if !home && tab != nil && tab.agentRequest != nil {
+		if c.Shortcut(ui.Cmd, ui.KeyEnter) {
+			a.agentApprovePrimary(tab)
+			return
+		}
+		if c.Shortcut(ui.Cmd, ui.KeyBackspace) {
+			a.agentApprove(tab, "")
+			return
+		}
+	}
 	if tab != nil && c.Shortcut(ui.Cmd, ui.KeyEnter) {
-		if tab.cover {
+		switch {
+		case tab.cover:
 			a.sendCover(tab)
-		} else {
+		case working:
+			a.agentSteer(tab)
+		default:
 			a.agentSend(tab)
 		}
 	}
@@ -242,16 +340,21 @@ func (a *App) agentPermissionButton(c *ui.Context, tab *Tab) {
 	} else if tab.agentAutoApprove {
 		label = t("自动允许", "Auto-approve")
 	}
-	button := ui.ButtonBase(c).Height(32).Padding(0, 10).Gap(6).Radius(10).
+	compact := tab != nil && !tab.cover && tab.ID != ""
+	h, padX, rad, maxW := float32(32), float32(10), float32(10), float32(140)
+	if compact {
+		h, padX, rad, maxW = 28, 8, 8, 96
+	}
+	button := ui.ButtonBase(c).Height(h).Padding(0, padX).Gap(5).Radius(rad).
 		Background(p.Chip).Label(t("权限", "Permissions"))
 	if button.Hovered() {
 		button.Background(p.ChipHover)
 	}
 	button.Children(func() {
 		if svg := Chrome("lock"); svg != nil {
-			ui.Icon(c, svg).Size(12, 12).TextColor(p.Muted)
+			ui.Icon(c, svg).Size(11, 11).TextColor(p.Muted)
 		}
-		ui.Text(c, label).FontSize(agentChipFont).TextColor(p.Ink).MaxWidth(140).SingleLine().Ellipsis("…")
+		ui.Text(c, label).FontSize(agentChipFont).TextColor(p.Ink).MaxWidth(maxW).SingleLine().Ellipsis("…")
 		if svg := Chrome("chevron-down"); svg != nil {
 			ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
 		}
@@ -294,7 +397,12 @@ func (a *App) composerIdentityCapsule(c *ui.Context, tk homeTokens, tab *Tab, ca
 	if tab != nil && !tab.cover {
 		kind, label = tab.AgentKind, tab.AgentName
 	}
-	button := ui.ButtonBase(c).Height(32).Padding(0, 10).Gap(6).Radius(10).Shrink(0).
+	compact := tab != nil && !tab.cover
+	h, padX, rad, modelMaxW := float32(32), float32(10), float32(10), float32(140)
+	if compact {
+		h, padX, rad, modelMaxW = 28, 8, 8, 116
+	}
+	button := ui.ButtonBase(c).Height(h).Padding(0, padX).Gap(5).Radius(rad).Shrink(0).
 		Label(label).Border(1, ui.RGBA(24, 24, 27, 0))
 	if a.cascaderOpen {
 		button.Background(tk.Card).Border(1, ui.RGBA(24, 24, 27, 0.14)).
@@ -306,23 +414,40 @@ func (a *App) composerIdentityCapsule(c *ui.Context, tk homeTokens, tab *Tab, ca
 		}
 	}
 	button.Children(func() {
-		AgentMark(c, kind, 16, agentColor(a.palette, agentsession.AgentKind(kind)))
-		ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(tk.Text)
+		markSize := float32(16)
+		if compact {
+			markSize = 14
+		}
+		hasModel := false
+		if tab != nil {
+			if opt, ok := acp.FindConfig(tab.agentConfig, "model"); ok && len(opt.Options) > 0 {
+				hasModel = true
+			}
+		}
+		AgentMark(c, kind, markSize, agentColor(a.palette, agentsession.AgentKind(kind)))
+		// In an active conversation with a reported model, the agent's icon
+		// already identifies the provider; omitting the redundant name saves
+		// ~65px so the composer foot stays cleanly on one line.
+		if !compact || !hasModel {
+			ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(tk.Text)
+		}
 		if tab != nil {
 			for _, cat := range []string{"model", "thought_level"} {
 				if opt, ok := acp.FindConfig(tab.agentConfig, cat); ok && len(opt.Options) > 0 {
-					sep := "·"
 					if cat == "model" {
-						sep = "/"
+						if !compact {
+							ui.Text(c, "/").FontSize(11.5).TextColor(tk.Placeholder)
+						}
+					} else {
+						ui.Text(c, "·").FontSize(11.5).TextColor(tk.Placeholder)
 					}
-					ui.Text(c, sep).FontSize(12).TextColor(tk.Placeholder)
 					full := configValueName(opt, opt.CurrentValue)
 					shown, weight, color := full, 500, tk.Muted
 					if cat == "model" {
 						shown, weight, color = modelDisplayName(full), 600, tk.Text
 					}
-					ui.Text(c, shown).FontSize(12).FontWeight(weight).TextColor(color).
-						MaxWidth(140).SingleLine().Ellipsis("…").Tooltip(full)
+					ui.Text(c, shown).FontSize(11.5).FontWeight(weight).TextColor(color).
+						MaxWidth(modelMaxW).SingleLine().Ellipsis("…").Tooltip(label + " / " + full)
 				}
 			}
 		}
@@ -661,6 +786,28 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 	return loaded
 }
 
+// composerThumb returns a cached decoded ImageSource for a base64 attachment
+// tile so typing and streaming frames never re-decode images on the main thread.
+func (a *App) composerThumb(cache *map[string]ui.ImageSource, key, data string) ui.ImageSource {
+	if *cache == nil {
+		*cache = map[string]ui.ImageSource{}
+	}
+	cacheKey := fmt.Sprintf("%s:%d", key, len(data))
+	if src, ok := (*cache)[cacheKey]; ok {
+		return src
+	}
+	raw, err := decodeBase64(data)
+	if err != nil {
+		return nil
+	}
+	src, err := ui.DecodeImage(raw)
+	if err != nil {
+		return nil
+	}
+	(*cache)[cacheKey] = src
+	return src
+}
+
 // the picture itself is the chip, no name bar. Hovering floats a remove badge
 // on its top-right corner.
 func (a *App) attachmentImageTile(c *ui.Context, key, name, data string, remove, preview func()) {
@@ -685,10 +832,14 @@ func (a *App) attachmentImageTile(c *ui.Context, key, name, data string, remove,
 			}
 		})
 		thumb := ui.Row(c).FillWidth().Grow(1).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-			if raw, err := decodeBase64(data); err == nil {
-				if src, err := ui.DecodeImage(raw); err == nil {
-					ui.Image(c, src).Width(52).Height(40).Fit(ui.Contain).Radius(4)
+			cache := &a.homeComposerThumbs
+			if a.runs != nil {
+				if tab := a.runs.Get(a.activeTab); tab != nil && tab.IsAgent() {
+					cache = &tab.agentComposerThumbs
 				}
+			}
+			if src := a.composerThumb(cache, key, data); src != nil {
+				ui.Image(c, src).Width(52).Height(40).Fit(ui.Contain).Radius(4)
 			}
 		})
 		if thumb.Clicked() {
@@ -704,7 +855,7 @@ func (a *App) agentAttachmentRow(c *ui.Context, tab *Tab) {
 	}
 	p := a.palette
 	remove, removePasted := -1, -1
-	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
 		if tab.agentSlashCmd != "" {
 			chip := ui.Row(c).Key("agent-slashcmd").Gap(5).Height(26).Padding(0, 7).
 				Radius(7).AlignItems(ui.Center).Background(p.Chip).Tooltip("/" + tab.agentSlashCmd)
@@ -1361,4 +1512,414 @@ func trimFloat(v float64) string {
 		return "0"
 	}
 	return s
+}
+
+// agentComposerKey handles bare Enter to send (Shift+Enter inserts a newline)
+// and Up/Down prompt history recall when the draft is empty or browsing history.
+func (a *App) agentComposerKey(tab *Tab, k ui.TextKey) bool {
+	if tab == nil {
+		return false
+	}
+	if k.Mods == 0 && k.Key == ui.KeyEnter {
+		hasContent := strings.TrimSpace(tab.agentDraft) != "" || len(tab.agentAttachments) > 0 || tab.agentSlashCmd != "" || len(tab.agentPasted) > 0
+		if !hasContent {
+			return false
+		}
+		if tab.cover {
+			a.sendCover(tab)
+		} else {
+			a.agentSend(tab)
+		}
+		return true
+	}
+	if k.Mods == 0 && (k.Key == ui.KeyUp || k.Key == ui.KeyDown) && len(tab.agentPromptHistory) > 0 {
+		// Only hijack arrows when the draft is empty or already recalling a
+		// previous history entry, so multi-line editing stays natural.
+		browsing := tab.agentDraft == "" || (tab.agentHistoryIdx >= 0 && tab.agentHistoryIdx < len(tab.agentPromptHistory) && tab.agentDraft == tab.agentPromptHistory[tab.agentHistoryIdx])
+		if !browsing {
+			return false
+		}
+		if k.Key == ui.KeyUp {
+			if tab.agentHistoryIdx <= 0 {
+				tab.agentHistoryIdx = 0
+			} else if tab.agentHistoryIdx > len(tab.agentPromptHistory) {
+				tab.agentHistoryIdx = len(tab.agentPromptHistory) - 1
+			} else {
+				tab.agentHistoryIdx--
+			}
+			tab.agentDraft = tab.agentPromptHistory[tab.agentHistoryIdx]
+			return true
+		}
+		if k.Key == ui.KeyDown && tab.agentHistoryIdx < len(tab.agentPromptHistory) {
+			tab.agentHistoryIdx++
+			if tab.agentHistoryIdx >= len(tab.agentPromptHistory) {
+				tab.agentDraft = ""
+			} else {
+				tab.agentDraft = tab.agentPromptHistory[tab.agentHistoryIdx]
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// agentApprovePrimary selects the primary allow option (preferring allow_once).
+func (a *App) agentApprovePrimary(tab *Tab) {
+	if tab == nil || tab.agentRequest == nil {
+		return
+	}
+	opts := tab.agentRequest.Request.Options
+	for _, o := range opts {
+		if o.Kind == "allow_once" {
+			a.agentApprove(tab, o.OptionID)
+			return
+		}
+	}
+	for _, o := range opts {
+		if strings.HasPrefix(o.Kind, "allow") {
+			a.agentApprove(tab, o.OptionID)
+			return
+		}
+	}
+	if len(opts) > 0 {
+		a.agentApprove(tab, opts[0].OptionID)
+	}
+}
+
+// agentComposerApprovalBar docks the pending approval right above the composer
+// with keyboard shortcuts (⌘↵ allow, ⌘⌫ reject), queue count (1/N), and an
+// inline preview of commands, touched locations, or pending file diffs.
+func (a *App) agentComposerApprovalBar(c *ui.Context, tab *Tab) {
+	if tab.agentRequest == nil {
+		return
+	}
+	p := a.palette
+	req := tab.agentRequest.Request
+	pending := max(1, tab.agentRequestPending)
+	diffs := acp.ExtractDiffs(req.ToolCall.Content)
+
+	ui.Column(c).FillWidth().MaxWidth(agentColumnWidth).Padding(8, 12).Radius(agentCardRadius).Gap(6).
+		Background(mixColor(p.Surface, p.Amber, 0.08)).Border(1, p.Amber).Children(func() {
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			if svg := Chrome("lock"); svg != nil {
+				ui.Icon(c, svg).Size(12, 12).TextColor(p.Amber)
+			}
+			heading := t("需要确认", "Approval needed")
+			if pending > 1 {
+				heading = fmt.Sprintf(t("需要确认 (1/%d)", "Approval needed (1/%d)"), pending)
+			}
+			ui.Text(c, heading).FontSize(11.5).Bold().TextColor(p.Amber).Shrink(0)
+			ui.Text(c, req.ToolCall.Title).FontSize(12).TextColor(p.Ink).Grow(1).SingleLine().Ellipsis("…").Tooltip(req.ToolCall.Title)
+			if req.ToolCall.Kind != "" {
+				ui.Text(c, toolKindLabel(req.ToolCall.Kind)).FontSize(10).TextColor(p.Faint).Shrink(0)
+			}
+		})
+		if cmd := requestCommand(req); cmd != "" {
+			ui.Text(c, "$ "+cmd).Font(homeMonoFont).FontSize(11).TextColor(p.Muted).
+				MaxLines(3).Ellipsis("…").Tooltip(cmd)
+		}
+		if len(req.ToolCall.Locations) > 0 && len(diffs) == 0 {
+			ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
+				for _, loc := range req.ToolCall.Locations {
+					if loc.Path != "" {
+						a.agentFileChip(c, tab, shortPath(loc.Path), loc.Path, true)
+					}
+				}
+			})
+		}
+		if len(diffs) > 0 {
+			for _, d := range diffs {
+				a.agentInlineDiffPreview(c, tab, d, 6)
+			}
+		}
+		ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
+			primaryShown := false
+			alwaysShown := false
+			for _, option := range req.Options {
+				primary := strings.HasPrefix(option.Kind, "allow") && !primaryShown
+				if option.Kind == "allow_always" {
+					alwaysShown = true
+				}
+				if primary {
+					primaryShown = true
+					a.agentApprovalActionButton(c, option.Name, "⌘⏎", true, func() {
+						a.agentApprove(tab, option.OptionID)
+					})
+				} else {
+					a.agentApprovalActionButton(c, option.Name, "", false, func() {
+						a.agentApprove(tab, option.OptionID)
+					})
+				}
+			}
+			if !alwaysShown && len(tab.agentModes) == 0 {
+				if _, hasMode := acp.FindConfig(tab.agentConfig, "mode"); !hasMode {
+					a.agentApprovalActionButton(c, t("始终允许", "Always allow"), "", false, func() {
+						a.agentSetAutoApprove(tab, true)
+					})
+				}
+			}
+			a.agentApprovalActionButton(c, t("拒绝", "Reject"), "⌘⌫", false, func() {
+				a.agentApprove(tab, "")
+			})
+		})
+	})
+}
+
+func (a *App) agentApprovalActionButton(c *ui.Context, label, shortcut string, primary bool, onClick func()) {
+	p := a.palette
+	btn := ui.ButtonBase(c).Height(26).Padding(0, 10).Gap(6).Radius(7).Label(label)
+	if primary {
+		btn.Background(p.Brand)
+	} else {
+		btn.Background(p.Surface).Border(1, p.Hairline)
+		if btn.Hovered() {
+			btn.Background(p.ChipHover)
+		}
+	}
+	btn.Children(func() {
+		ink := p.Ink
+		keyInk := p.Faint
+		if primary {
+			ink = ui.RGB(255, 255, 255)
+			keyInk = ui.RGBA(255, 255, 255, 0.72)
+		}
+		ui.Text(c, label).FontSize(11).FontWeight(500).TextColor(ink)
+		if shortcut != "" {
+			ui.Text(c, shortcut).FontSize(10).TextColor(keyInk)
+		}
+	})
+	if btn.Clicked() {
+		onClick()
+	}
+}
+
+// agentComposerElicitBar draws an interactive question card above the composer
+// when an ACP agent sends session/request_elicitation.
+func (a *App) agentComposerElicitBar(c *ui.Context, tab *Tab) {
+	if tab.agentElicit == nil {
+		return
+	}
+	p := a.palette
+	req := tab.agentElicit.Request
+	if tab.agentElicitDraft == nil {
+		tab.agentElicitDraft = map[string]string{}
+	}
+	fields := parseElicitFields(req.RequestedSchema)
+
+	ui.Column(c).FillWidth().MaxWidth(agentColumnWidth).Padding(10, 12).Radius(agentCardRadius).Gap(8).
+		Background(mixColor(p.Surface, p.Brand, 0.07)).Border(1, p.Brand).Children(func() {
+		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+			if svg := Chrome("sparkles"); svg != nil {
+				ui.Icon(c, svg).Size(12, 12).TextColor(p.Brand)
+			}
+			title := t("Agent 需要你补充信息", "Agent needs your input")
+			if tab.agentElicitPending > 1 {
+				title = fmt.Sprintf(t("Agent 需要你补充信息 (1/%d)", "Agent needs your input (1/%d)"), tab.agentElicitPending)
+			}
+			ui.Text(c, title).FontSize(11.5).Bold().TextColor(p.Brand)
+		})
+		if req.Message != "" {
+			ui.Text(c, req.Message).FontSize(12.5).TextColor(p.Ink)
+		}
+		if len(fields) == 0 {
+			val := tab.agentElicitDraft["answer"]
+			ui.TextInputBase(c.Key("elicit-free"), &val).FillWidth().FontSize(12).
+				Padding(6, 8).Radius(6).Background(p.Surface).Border(1, p.Hairline).
+				Placeholder(t("输入你的回复…", "Type your answer…")).PlaceholderColor(p.Faint)
+			tab.agentElicitDraft["answer"] = val
+		} else {
+			for _, f := range fields {
+				cur := tab.agentElicitDraft[f.Key]
+				ui.Column(c).FillWidth().Gap(4).Children(func() {
+					label := f.Title
+					if label == "" {
+						label = f.Key
+					}
+					ui.Text(c, label).FontSize(11).FontWeight(500).TextColor(p.Muted)
+					if len(f.Enum) > 0 {
+						ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
+							for _, opt := range f.Enum {
+								selected := cur == opt
+								chip := ui.ButtonBase(c).Height(26).Padding(0, 10).Radius(7).Label(opt)
+								if selected {
+									chip.Background(p.Brand)
+								} else if chip.Hovered() {
+									chip.Background(p.ChipHover)
+								} else {
+									chip.Background(p.Chip)
+								}
+								chip.Children(func() {
+									ink := p.Ink
+									if selected {
+										ink = ui.RGB(255, 255, 255)
+									}
+									ui.Text(c, opt).FontSize(11.5).TextColor(ink)
+								})
+								if chip.Clicked() {
+									cur = opt
+								}
+							}
+						})
+					} else {
+						ui.TextInputBase(c.Key("elicit-"+f.Key), &cur).FillWidth().FontSize(12).
+							Padding(6, 8).Radius(6).Background(p.Surface).Border(1, p.Hairline).
+							Placeholder(f.Description).PlaceholderColor(p.Faint)
+					}
+				})
+				tab.agentElicitDraft[f.Key] = cur
+			}
+		}
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			submit := ui.Button(c, t("提交回复", "Submit")).FontSize(11).
+				Background(p.Brand).TextColor(ui.RGB(255, 255, 255))
+			if submit.Clicked() {
+				content := map[string]any{}
+				for k, v := range tab.agentElicitDraft {
+					content[k] = v
+				}
+				a.agentElicitAnswer(tab, "accept", content)
+			}
+			if ui.Button(c, t("跳过", "Decline")).FontSize(11).Clicked() {
+				a.agentElicitAnswer(tab, "decline", nil)
+			}
+		})
+	})
+}
+
+type elicitField struct {
+	Key         string
+	Title       string
+	Description string
+	Enum        []string
+}
+
+func parseElicitFields(raw json.RawMessage) []elicitField {
+	if len(raw) == 0 {
+		return nil
+	}
+	var schema struct {
+		Properties map[string]struct {
+			Title       string   `json:"title"`
+			Description string   `json:"description"`
+			Enum        []string `json:"enum"`
+		} `json:"properties"`
+	}
+	if json.Unmarshal(raw, &schema) != nil || len(schema.Properties) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(schema.Properties))
+	for k := range schema.Properties {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]elicitField, 0, len(keys))
+	for _, k := range keys {
+		prop := schema.Properties[k]
+		out = append(out, elicitField{Key: k, Title: prop.Title, Description: prop.Description, Enum: prop.Enum})
+	}
+	return out
+}
+
+// agentComposerQueueBar lists follow-up prompts waiting for the current turn to
+// finish, with one-click promote (steer now), edit, and remove controls.
+func (a *App) agentComposerQueueBar(c *ui.Context, tab *Tab) {
+	if len(tab.agentQueue) == 0 {
+		return
+	}
+	p := a.palette
+	ui.Column(c).FillWidth().MaxWidth(agentColumnWidth).Padding(6, 10).Radius(agentCardRadius).Gap(4).
+		Background(p.Raised).Border(1, p.Hairline).Children(func() {
+		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, fmt.Sprintf(t("跟进队列 · %d 条待发送", "Queued follow-ups · %d"), len(tab.agentQueue))).
+				FontSize(10.5).Bold().TextColor(p.Muted).Grow(1)
+		})
+		for idx, item := range tab.agentQueue {
+			preview := strings.ReplaceAll(strings.TrimSpace(item.Text), "\n", " ")
+			if preview == "" && len(item.Attachments) > 0 {
+				preview = fmt.Sprintf(t("[%d 个附件]", "[%d attachments]"), len(item.Attachments))
+			}
+			ui.Row(c).FillWidth().Gap(6).Padding(2, 4).Radius(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, fmt.Sprintf("#%d", idx+1)).Font(homeMonoFont).FontSize(10).TextColor(p.Faint).Shrink(0)
+				ui.Text(c, preview).FontSize(11.5).TextColor(p.Ink).Grow(1).SingleLine().Ellipsis("…").Tooltip(item.Text)
+				nowBtn := ui.ButtonBase(c).Height(20).Padding(0, 6).Radius(5).Background(p.Chip).
+					Label(t("立即插队", "Send now")).Tooltip(t("打断当前轮次并立即发送这条", "Interrupt current turn and send now"))
+				if nowBtn.Hovered() {
+					nowBtn.Background(p.ChipHover)
+				}
+				nowBtn.Children(func() {
+					ui.Text(c, t("立即发", "Steer")).FontSize(10).TextColor(p.Brand)
+				})
+				if nowBtn.Clicked() {
+					a.agentQueuePromote(tab, item.ID)
+				}
+				editBtn := ui.ButtonBase(c).Height(20).Padding(0, 6).Radius(5).Label(t("编辑", "Edit"))
+				if editBtn.Hovered() {
+					editBtn.Background(p.Hover)
+				}
+				editBtn.Children(func() {
+					ui.Text(c, t("编辑", "Edit")).FontSize(10).TextColor(p.Muted)
+				})
+				if editBtn.Clicked() {
+					a.agentQueueEdit(tab, item)
+				}
+				delBtn := ui.ButtonBase(c).Width(20).Height(20).Radius(5).Label(t("删除", "Remove"))
+				if delBtn.Hovered() {
+					delBtn.Background(p.Hover)
+				}
+				delBtn.Children(func() {
+					if svg := Chrome("x"); svg != nil {
+						ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
+					}
+				})
+				if delBtn.Clicked() {
+					a.agentQueueRemove(tab, item.ID)
+				}
+			})
+		}
+	})
+}
+
+// agentRewriteButton exposes AI prompt rewriting inside active ACP conversations.
+func (a *App) agentRewriteButton(c *ui.Context, tk homeTokens, tab *Tab) {
+	button := ui.ButtonBase(c).Width(28).Height(28).Radius(8).Shrink(0).
+		Label(t("让 AI 改写提示词", "Rewrite prompt with AI")).
+		Tooltip(t("让 AI 润色输入框里的提示词", "Have AI polish the prompt in the composer"))
+	if button.Hovered() {
+		button.Background(tk.Hover)
+	}
+	button.Children(func() {
+		if svg := Chrome("sparkles"); svg != nil {
+			ui.Icon(c, svg).Size(14, 14).TextColor(tk.Muted)
+		}
+	})
+	if button.Clicked() && !a.rewriteBusy && tab != nil && strings.TrimSpace(tab.agentDraft) != "" {
+		a.rewriteAgentDraft(tab)
+	}
+}
+
+func (a *App) rewriteAgentDraft(tab *Tab) {
+	// Reuse the existing AI rewrite pipeline by routing through tab.agentDraft.
+	orig := a.draft
+	a.draft = tab.agentDraft
+	a.rewriteDraft()
+	// If rewrite completed synchronously or asynchronously, sync back when done.
+	go func() {
+		deadline := time.Now().Add(30 * time.Second)
+		for time.Now().Before(deadline) {
+			time.Sleep(150 * time.Millisecond)
+			done := false
+			a.post(func() {
+				if !a.rewriteBusy {
+					if strings.TrimSpace(a.draft) != "" && a.draft != orig {
+						tab.agentDraft = a.draft
+					}
+					a.draft = orig
+					done = true
+				}
+			})
+			if done {
+				return
+			}
+		}
+	}()
 }

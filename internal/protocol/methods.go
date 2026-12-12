@@ -62,6 +62,12 @@ const (
 	MethodAgentList        = "agent.list"
 	MethodAgentSetConfig   = "agent.setConfig"
 	MethodAgentAutoApprove = "agent.autoApprove"
+	MethodAgentQueue       = "agent.queue"
+	MethodAgentSteer       = "agent.steer"
+	MethodAgentElicit      = "agent.elicit"
+	MethodAgentStderr      = "agent.stderr"
+	MethodAgentRevert      = "agent.revert"
+	MethodAgentTurnDiff    = "agent.turnDiff"
 
 	MethodAIComplete = "ai.complete"
 

@@ -18,6 +18,7 @@ func TestBuiltinKindsMatchSessionContract(t *testing.T) {
 		{Codex, agentsession.Codex},
 		{OpenCode, agentsession.OpenCode},
 		{DeepSeek, agentsession.DeepSeek},
+		{Antigravity, agentsession.Antigravity},
 		{OMP, agentsession.OMP},
 		{Pi, agentsession.Pi},
 	}

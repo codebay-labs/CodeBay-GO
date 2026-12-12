@@ -24,11 +24,12 @@ const (
 // acpCommands is the argument list each built-in uses for ACP mode. A kind
 // missing here has no ACP server and keeps the terminal.
 var acpCommands = map[Kind][]string{
-	Claude:   {"npx", "-y", claudeACP},
-	Codex:    {"npx", "-y", codexACP},
-	OpenCode: {"opencode", "acp"},
-	DeepSeek: {"dsh", "--profile", "acp"},
-	OMP:      {"omp", "acp"},
+	Claude:      {"npx", "-y", claudeACP},
+	Codex:       {"npx", "-y", codexACP},
+	OpenCode:    {"opencode", "acp"},
+	DeepSeek:    {"dsh", "--profile", "acp"},
+	Antigravity: {"agy", "acp"},
+	OMP:         {"omp", "acp"},
 }
 
 // ACPLoginHint is the command that signs the agent in when its ACP server
@@ -43,6 +44,8 @@ func ACPLoginHint(kind Kind) string {
 		return "opencode auth login"
 	case DeepSeek:
 		return "dsh"
+	case Antigravity:
+		return "agy login"
 	case OMP:
 		return "omp"
 	}

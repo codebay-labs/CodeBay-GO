@@ -101,8 +101,8 @@ func (a *App) mountProjectVFS(p projects.Project) {
 		fail(err)
 		return
 	}
-	// Password-auth hosts can only authenticate through the master the app
-	// establishes; the -R tunnel below rides the same ssh config.
+	// Password-auth hosts authenticate through the askpass helper, exactly like
+	// the -L websocket tunnel; the master only carries execs.
 	if err := ensureSSHMaster(ctx, p.Remote, a.remoteConnectTimeout()); err != nil {
 		_ = srv.Close()
 		fail(err)
@@ -123,7 +123,14 @@ func (a *App) mountProjectVFS(p projects.Project) {
 		rollback(err)
 		return
 	}
-	fwd := exec.Command("ssh", append(sshForwardArgsBase(p.Remote), "-N", "-R", sock+":127.0.0.1:"+port)...)
+	// Own connection, like the -L websocket tunnel: a mux client hands -R to the
+	// master, so killing fwd would leave the master forwarding the socket to a
+	// dead Mac port — every later mount then dies on the sftp version packet.
+	fwdArgs := sshForwardArgsBase(p.Remote)
+	dest := fwdArgs[len(fwdArgs)-1]
+	fwdArgs = append([]string{}, fwdArgs[:len(fwdArgs)-1]...)
+	fwdArgs = append(fwdArgs, "-o", "ExitOnForwardFailure=yes", "-o", "ControlPath=none", "-N", "-R", sock+":127.0.0.1:"+port)
+	fwd := exec.Command("ssh", append(fwdArgs, dest)...)
 	sshAskpassEnv(fwd, p.Remote)
 	var fwdErr bytes.Buffer
 	fwd.Stderr = &fwdErr

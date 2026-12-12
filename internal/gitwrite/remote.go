@@ -9,9 +9,11 @@ import (
 
 // PushOptions is one push. An empty Remote and Branch pushes the current branch
 // to its configured upstream, which is the case git answers with "no configured
-// push destination".
+// push destination". TargetBranch, when set alongside Branch (or HEAD), pushes
+// using the explicit refspec "<source>:<target>".
 type PushOptions struct {
 	Remote, Branch string
+	TargetBranch   string
 	SetUpstream    bool
 	// ForceWithLease is the only force offered: a bare --force can overwrite work
 	// on the remote that this repository never saw.
@@ -69,6 +71,11 @@ func (w *Writer) Push(ctx context.Context, directory string, opt PushOptions) (R
 				return err
 			}
 		}
+		if opt.TargetBranch != "" {
+			if err := w.checkBranchName(ctx, repo.root, opt.TargetBranch); err != nil {
+				return err
+			}
+		}
 		output, err := w.run(ctx, repo.root, networkTimeout, args...)
 		if err != nil {
 			return classifyNetwork(err)
@@ -114,7 +121,7 @@ func (w *Writer) Pull(ctx context.Context, directory string, opt PullOptions) (R
 }
 
 func pushArgs(opt PushOptions) ([]string, error) {
-	if opt.Branch != "" && opt.Remote == "" {
+	if (opt.Branch != "" || opt.TargetBranch != "") && opt.Remote == "" {
 		return nil, fmt.Errorf("%w: a branch needs a remote", ErrInvalidOption)
 	}
 	if opt.Remote != "" {
@@ -135,8 +142,13 @@ func pushArgs(opt PushOptions) ([]string, error) {
 	if opt.Remote != "" {
 		args = append(args, opt.Remote)
 	}
-	if opt.Branch != "" {
+	switch {
+	case opt.Branch != "" && opt.TargetBranch != "" && opt.Branch != opt.TargetBranch:
+		args = append(args, opt.Branch+":"+opt.TargetBranch)
+	case opt.Branch != "":
 		args = append(args, opt.Branch)
+	case opt.TargetBranch != "":
+		args = append(args, "HEAD:"+opt.TargetBranch)
 	}
 	return args, nil
 }

@@ -159,3 +159,17 @@ func TestResolveConflictRejectsBadArguments(t *testing.T) {
 		t.Errorf("bad path err = %v, want ErrInvalidPath", err)
 	}
 }
+
+func TestRevertWorktreePatch(t *testing.T) {
+	repo := newRepo(t)
+	writer := newWriter(t)
+	ctx := context.Background()
+	repo.write("keep.txt", "one\nTWO\nthree\n")
+	diff := repo.gitOut("diff", "keep.txt") + "\n"
+	if err := writer.RevertWorktreePatch(ctx, repo.root, []byte(diff)); err != nil {
+		t.Fatalf("revert worktree patch: %v", err)
+	}
+	if got := repo.read("keep.txt"); got != "one\ntwo\nthree\n" {
+		t.Errorf("after revert keep.txt = %q", got)
+	}
+}

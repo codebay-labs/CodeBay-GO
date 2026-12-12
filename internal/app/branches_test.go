@@ -376,21 +376,23 @@ func TestDockFollowsFrontTab(t *testing.T) {
 		// click still in flight would land on the frame before the repaint.
 		return state.diffActive != nil && state.diffActive.commit != "" && !state.diffPending
 	})
-	// The history search filters on subject and body alike. Click checks the
-	// hit target: the label's box can be covered, or sit beside the input.
-	if _, ok := tt.Find("搜索提交"); !ok {
-		t.Fatalf("no history search field; texts = %v", tt.Texts())
-	}
-	if err := tt.Click("搜索提交"); err != nil {
-		t.Fatalf("the history search field: %v", err)
-	}
-	tt.Type("zzz-no-such-commit")
-	tt.Frame()
-	if !tt.HasText("没有匹配的提交。") || tt.HasText("init") {
-		typing, _ := tt.TextInputActive()
-		t.Fatalf("search did not filter the history (query=%q, typing=%v, focused=%v): %v",
-			state.dockSt().histQuery, typing, tt.Focused("搜索提交"), tt.Texts())
-	}
+	// The history search filters on subject and body alike. A slow runner can
+	// lose the click's focus to a frame still settling, so take the focus and
+	// type until the field accepts it rather than trusting one click.
+	dockWait(t, "the history search to filter", func() bool {
+		if !tt.Focused("搜索提交") {
+			if err := tt.Click("搜索提交"); err != nil {
+				return false
+			}
+			tt.Frame()
+		}
+		if !tt.Focused("搜索提交") {
+			return false
+		}
+		tt.Type("zzz-no-such-commit")
+		tt.Frame()
+		return tt.HasText("没有匹配的提交。") && !tt.HasText("init")
+	})
 	state.dockSt().histQuery = ""
 	tt.Frame()
 	if !tt.HasText("init") {

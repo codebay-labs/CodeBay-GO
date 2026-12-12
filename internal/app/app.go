@@ -33,6 +33,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/remotecache"
 	"github.com/codebay-labs/codebay-go/internal/settings"
 	"github.com/codebay-labs/codebay-go/internal/tabs"
+	"github.com/codebay-labs/codebay-go/internal/updateproxy"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
@@ -221,11 +222,13 @@ type App struct {
 	leaseSweeping     bool
 	leaseSweptAt      time.Time
 
-	settingsValues map[string]any
-	settingsPage   int
-	settingsOpen   bool
-	settingsWin    *mygo.Window
-	settingsShown  bool
+	settingsValues  map[string]any
+	settingsPage    int
+	settingsOpen    bool
+	settingsWin     *mygo.Window
+	settingsShown   bool
+	updateProxySet  bool
+	updateProxyLast updateproxy.Config
 	// settingsPainted is what the settings window last drew, so a theme
 	// switched while it was closed cannot leave the old colours on screen.
 	settingsPainted string
@@ -719,6 +722,7 @@ func (a *App) reload() {
 	}
 	a.palette = PaletteFor(a.appearance, false).onGround(a.terminalGround())
 	a.applyLanguage()
+	a.applyUpdateProxy()
 
 	list, err := a.projectsStore.Load()
 	if err != nil {

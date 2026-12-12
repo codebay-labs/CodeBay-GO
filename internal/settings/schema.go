@@ -58,6 +58,7 @@ var known = map[string]*field{
 	"editor":                                 {kind: kindObject, fields: editorFields, def: groupDefaults(editorFields)},
 	"git":                                    {kind: kindObject, fields: gitFields, def: groupDefaults(gitFields)},
 	"quit":                                   {kind: kindObject, fields: quitFields, def: groupDefaults(quitFields)},
+	"updates":                                {kind: kindObject, fields: updatesFields, def: groupDefaults(updatesFields)},
 	"notifications":                          {kind: kindObject, fields: notificationFields, def: groupDefaults(notificationFields)},
 	"ai":                                     {kind: kindObject, fields: aiFields, def: groupDefaults(aiFields)},
 	"completion":                             {kind: kindObject, fields: completionFields, def: groupDefaults(completionFields)},
@@ -142,6 +143,14 @@ var themeFields = map[string]*field{
 var quitFields = map[string]*field{
 	"asks":   {kind: kindBool, def: true},
 	"choice": {kind: kindString, def: ""},
+}
+
+// updatesFields configures how self-updates reach GitHub releases: "auto"
+// rotates China mirrors with direct fallback, "direct" skips mirrors, a mirror
+// id pins one mirror, and "custom" uses customProxy.
+var updatesFields = map[string]*field{
+	"source":      {kind: kindString, def: "auto"},
+	"customProxy": {kind: kindString, def: ""},
 }
 
 var notificationFields = map[string]*field{

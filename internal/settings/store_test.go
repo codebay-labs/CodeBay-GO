@@ -440,3 +440,34 @@ func TestRemoteDefaults(t *testing.T) {
 		t.Fatalf("hostKeyPolicy default %v", remote["hostKeyPolicy"])
 	}
 }
+
+func TestUpdatesDefaultsAndPatch(t *testing.T) {
+	store := openStore(t)
+	doc, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates, ok := doc.Values["updates"].(map[string]any)
+	if !ok {
+		t.Fatalf("updates not an object: %v", doc.Values["updates"])
+	}
+	if updates["source"] != "auto" || updates["customProxy"] != "" {
+		t.Fatalf("unexpected updates defaults: %v", updates)
+	}
+	if _, err := store.Patch(map[string]any{
+		"updates": map[string]any{
+			"source":      "custom",
+			"customProxy": "https://ghfast.top/",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	again, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates = again.Values["updates"].(map[string]any)
+	if updates["source"] != "custom" || updates["customProxy"] != "https://ghfast.top/" {
+		t.Fatalf("updates patch not persisted: %v", updates)
+	}
+}

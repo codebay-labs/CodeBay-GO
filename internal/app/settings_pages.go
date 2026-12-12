@@ -15,6 +15,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/ai"
 	"github.com/codebay-labs/codebay-go/internal/completion"
 	"github.com/codebay-labs/codebay-go/internal/launch"
+	"github.com/codebay-labs/codebay-go/internal/updateproxy"
 )
 
 func (a *App) settingsGeneralPage(c *ui.Context, writeErr *string) {
@@ -67,6 +68,41 @@ func (a *App) settingsGeneralPage(c *ui.Context, writeErr *string) {
 			[]string{"quit", "asks"}, true, writeErr)
 	})
 	ui.Text(c, t("亮 / 暗色会同时切换窗口、三栏与终端配色。任何时候都能用 ⇧⌘D 一键切换。", "Light and dark switch the window, the three columns and the terminal palette together. ⇧⌘D switches at any time.")).FontSize(11).TextColor(p.Faint).MaxLines(2)
+
+	a.settingsSectionTitle(c, t("软件更新", "Software Updates"))
+	a.settingsGroup(c, func() {
+		source := settingsString(a.settingsValues, "updates", "source")
+		if source == "" {
+			source = updateproxy.SourceAuto
+		}
+		a.settingsRow(c, t("更新源", "Update Source"),
+			t("国内访问 GitHub 受限时自动轮询镜像并兜底直连", "Rotates China mirrors with direct fallback when GitHub is slow"),
+			func() {
+				a.settingsValueMenu(c, source, updateSourceChoices(), func(value string) {
+					a.settingsWrite(c, settingsPatch([]string{"updates", "source"}, value), writeErr)
+				})
+			})
+		if source == updateproxy.SourceCustom {
+			customURL := settingsString(a.settingsValues, "updates", "customProxy")
+			a.settingsTextField(c, t("代理地址", "Proxy URL"),
+				t("填写 HTTPS 代理前缀，更新链接会拼接在后面", "HTTPS proxy prefix prepended to GitHub release URLs"),
+				"https://ghfast.top/", []string{"updates", "customProxy"}, false, writeErr)
+			if customURL != "" {
+				if _, err := updateproxy.NormalizeProxyURL(customURL); err != nil {
+					ui.Text(c, t("请输入有效的 https:// 代理地址（例如 https://ghfast.top/）",
+						"Enter a valid https:// proxy URL (e.g. https://ghfast.top/)")).
+						FontSize(11).TextColor(p.Red).Padding(0, 14, 8, 14)
+				}
+			}
+		}
+		a.settingsRow(c, t("检查更新", "Check for Updates"),
+			t("所有更新包均经过 Ed25519 签名校验", "All updates are verified with an Ed25519 signature"),
+			func() {
+				if a.settingsChipButton(c, t("立即检查", "Check Now")) {
+					a.checkForUpdates()
+				}
+			})
+	})
 }
 
 func (a *App) settingsTerminalPage(c *ui.Context, writeErr *string) {

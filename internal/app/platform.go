@@ -249,7 +249,7 @@ func (a *App) menuBar() []*mygo.MenuItem {
 		showWindow:   a.showWindow,
 		showDataDir:  func() { mygo.Shell.ShowItemInFolder(dataDir()) },
 		quit:         a.Quit,
-		checkUpdates: updater.CheckForUpdates,
+		checkUpdates: a.checkForUpdates,
 	})
 }
 

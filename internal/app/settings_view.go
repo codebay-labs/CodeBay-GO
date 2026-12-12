@@ -201,6 +201,7 @@ func (a *App) settingsLoadOnce() {
 	}
 	a.settingsValues = doc.Values
 	a.applyLSP()
+	a.applyUpdateProxy()
 }
 
 // settingsWrite patches settings.json and shows a refused write under the page.
@@ -243,6 +244,7 @@ func (a *App) settingsWrite(c *ui.Context, patch map[string]any, writeErr *strin
 		a.retryReaderLSP()
 	}
 	a.applyLanguage()
+	a.applyUpdateProxy()
 	if appearance, ok := doc.Values["appearance"].(string); ok {
 		a.appearance = appearance
 	}

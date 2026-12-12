@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/egoist/mygo"
 )
 
 // uiLang is the language the window draws in: "en" or "zh-Hans". The views
@@ -93,6 +95,26 @@ func uiLanguage() string {
 		return *language
 	}
 	return "zh-Hans"
+}
+
+// platformLocale is the language last handed to MyGo, so a reload that keeps
+// the language does not write the locale file again.
+var platformLocale string
+
+// syncPlatformLocale makes MyGo's own windows — the update window above all —
+// show the language the app shows, instead of the OS locale the updater would
+// otherwise follow. Only the live app has a locale to set: tests and the
+// headless render run no event loop, so they keep the language to themselves.
+func syncPlatformLocale() {
+	if !mygo.App.IsReady() {
+		return
+	}
+	lang := uiLanguage()
+	if lang == platformLocale {
+		return
+	}
+	platformLocale = lang
+	mygo.App.SetLocale(lang)
 }
 
 // t is one interface string in both languages it is written in. The two texts

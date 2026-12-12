@@ -77,9 +77,9 @@ type App struct {
 
 	dockFace int
 	// gitPane is the Git workspace's front tab: changes, history or branches.
-	gitPane       int
-	dockCollapsed bool
-	railCollapsed bool
+	gitPane           int
+	dockCollapsed     bool
+	railCollapsed     bool
 	window            *mygo.Window
 	railWidth         float32
 	railWidthRestored bool
@@ -701,6 +701,7 @@ func (a *App) Reload() {
 // repaint the window without a restart.
 func (a *App) applyLanguage() {
 	setLanguageFromSetting(settingsString(a.settingsValues, "language"))
+	syncPlatformLocale()
 }
 
 // reload reads settings, projects and the index.

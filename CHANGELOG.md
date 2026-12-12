@@ -1,5 +1,9 @@
 # 更新日志
 
+## 2.0.1
+
+- 「检查更新…」窗口跟随应用语言：界面设为中文时不再显示英文，切换语言即时生效。
+
 ## 2.0.0
 
 - 收敛为纯 ACP 架构：Claude Code、OpenCode、DeepSeek、Antigravity 等 Agent 统一接入。

@@ -371,7 +371,10 @@ func TestDockFollowsFrontTab(t *testing.T) {
 	}
 	tt.ClickAt(row.X+row.W/2, row.Y+row.H/2)
 	dockWait(t, "the commit patch", func() bool {
-		return state.diffActive != nil && state.diffActive.commit != ""
+		tt.Frame()
+		// Wait for the patch's own load: its post repaints the tab, and a
+		// click still in flight would land on the frame before the repaint.
+		return state.diffActive != nil && state.diffActive.commit != "" && !state.diffPending
 	})
 	// The history search filters on subject and body alike. Click checks the
 	// hit target: the label's box can be covered, or sit beside the input.

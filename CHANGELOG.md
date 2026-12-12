@@ -1,5 +1,10 @@
 # 更新日志
 
+## 2.0.4
+
+- 修复 `ghfast.top` 等返回相对 `Location` 重定向的 GitHub 镜像在检查更新时报 404 的问题：在代理层先基于镜像域名解析相对跳转路径再交给 `http.Client`。
+- 更新内置国内 GitHub 镜像列表：移除已超时失效的 `ghproxy.net`，调整为实测可用的 `gh-proxy.org`、`hk.gh-proxy.org`、`edgeone.gh-proxy.org` 与 `ghfast.top`。
+
 ## 2.0.3
 
 - 新增软件更新国内 GitHub 镜像代理：在「设置 → 通用 → 软件更新」可选择更新源，默认「自动（国内镜像优先）」，按序轮询 `ghfast.top`、`gh-proxy.org`、`ghproxy.net` 并自动兜底直连 GitHub，也可固定单个镜像、直连或填写自定义 HTTPS 代理前缀。

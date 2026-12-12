@@ -257,3 +257,39 @@ func TestShouldFallbackOnInsecureRedirect(t *testing.T) {
 		t.Fatalf("rewriteURL = (%v, %v)", rewritten, err)
 	}
 }
+
+func TestTransportResolvesRelativeMirrorRedirect(t *testing.T) {
+	const (
+		latestURL  = "https://github.com/codebay-labs/CodeBay-GO/releases/latest/download/update-darwin-arm64.json"
+		versionURL = "https://github.com/codebay-labs/CodeBay-GO/releases/download/v2.0.4/update-darwin-arm64.json"
+	)
+	var seen []string
+	base := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		seen = append(seen, req.URL.String())
+		switch req.URL.String() {
+		case "https://ghfast.top/" + latestURL:
+			resp := textResponse(req, http.StatusFound, "text/html; charset=utf-8", "")
+			resp.Header.Set("Location", "/"+versionURL)
+			return resp, nil
+		case "https://ghfast.top/" + versionURL:
+			return textResponse(req, http.StatusOK, "application/octet-stream", `{"version":"2.0.4"}`), nil
+		default:
+			return textResponse(req, http.StatusNotFound, "text/plain", "not found"), nil
+		}
+	})
+
+	client := &http.Client{Transport: NewTransport(base, []string{"https://ghfast.top/"})}
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, latestURL, nil)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("client.Do: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != `{"version":"2.0.4"}` {
+		t.Fatalf("got status=%d body=%q; seen=%q", resp.StatusCode, body, seen)
+	}
+	if len(seen) != 2 || seen[1] != "https://ghfast.top/"+versionURL {
+		t.Fatalf("redirect hops = %q, want second hop to %q", seen, "https://ghfast.top/"+versionURL)
+	}
+}

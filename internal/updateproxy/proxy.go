@@ -40,9 +40,10 @@ type Mirror struct {
 // BuiltinMirrors lists the China GitHub release proxies offered in Settings
 // and rotated by SourceAuto. Every download is still Ed25519-verified by mygo.
 var BuiltinMirrors = []Mirror{
-	{ID: "ghfast", Label: "ghfast.top", Base: "https://ghfast.top/"},
 	{ID: "gh-proxy", Label: "gh-proxy.org", Base: "https://gh-proxy.org/"},
-	{ID: "ghproxy-net", Label: "ghproxy.net", Base: "https://ghproxy.net/"},
+	{ID: "hk-gh-proxy", Label: "hk.gh-proxy.org", Base: "https://hk.gh-proxy.org/"},
+	{ID: "edgeone-gh-proxy", Label: "edgeone.gh-proxy.org", Base: "https://edgeone.gh-proxy.org/"},
+	{ID: "ghfast", Label: "ghfast.top", Base: "https://ghfast.top/"},
 }
 
 // Config selects how updater requests reach GitHub releases.
@@ -191,6 +192,9 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 			continue
 		}
+		if candidate != "" {
+			resolveRedirectLocation(resp, attemptReq.URL)
+		}
 		if !lastAttempt && shouldFallback(resp) {
 			drainAndClose(resp.Body)
 			continue
@@ -265,6 +269,27 @@ func cloneForCandidate(req *http.Request, candidate string) (*http.Request, erro
 	// github.com to the mirror server.
 	cloned.Host = ""
 	return cloned, nil
+}
+
+// resolveRedirectLocation turns a relative Location header on a mirror's 3xx
+// response into an absolute URL against the mirror URL that served it. Go's
+// http.Client otherwise resolves relative Location headers against the
+// caller's original request URL (github.com), turning "/https://github.com/..."
+// from proxies like ghfast.top into "https://github.com/https://github.com/...".
+func resolveRedirectLocation(resp *http.Response, base *url.URL) {
+	if resp == nil || base == nil || resp.StatusCode < 300 || resp.StatusCode >= 400 {
+		return
+	}
+	loc := strings.TrimSpace(resp.Header.Get("Location"))
+	if loc == "" {
+		return
+	}
+	parsed, err := url.Parse(loc)
+	if err != nil || parsed.IsAbs() {
+		return
+	}
+	resolved := base.ResolveReference(parsed)
+	resp.Header.Set("Location", resolved.String())
 }
 
 // shouldFallback flags mirror responses that clearly did not serve the update

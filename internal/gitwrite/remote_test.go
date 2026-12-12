@@ -13,7 +13,10 @@ import (
 func bareRemote(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	gitIn(t, dir, "init", "--bare", "-q")
+	// Name HEAD main: the runner's older git still defaults to master there,
+	// and a clone of a bare repo whose HEAD names no branch gets an unborn
+	// checkout instead of the commits below.
+	gitIn(t, dir, "init", "--bare", "-q", "-b", "main")
 	return dir
 }
 

@@ -373,12 +373,14 @@ func TestDockFollowsFrontTab(t *testing.T) {
 	dockWait(t, "the commit patch", func() bool {
 		return state.diffActive != nil && state.diffActive.commit != ""
 	})
-	// The history search filters on subject and body alike.
-	box, ok := tt.Find("搜索提交")
-	if !ok {
+	// The history search filters on subject and body alike. Click checks the
+	// hit target: the label's box can be covered, or sit beside the input.
+	if _, ok := tt.Find("搜索提交"); !ok {
 		t.Fatalf("no history search field; texts = %v", tt.Texts())
 	}
-	tt.ClickAt(box.X+box.W/2, box.Y+box.H/2)
+	if err := tt.Click("搜索提交"); err != nil {
+		t.Fatalf("the history search field: %v", err)
+	}
 	tt.Type("zzz-no-such-commit")
 	tt.Frame()
 	if !tt.HasText("没有匹配的提交。") || tt.HasText("init") {

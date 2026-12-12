@@ -80,7 +80,10 @@ func TestMultiRepoCommitAndPushDialog(t *testing.T) {
 	tt := ui.NewTester(state.View, 1360, 860)
 	dockWait(t, "multi-repo workbench discovery", func() bool {
 		tt.Frame()
-		return state.workbench != nil && state.workbench.loaded && len(state.workbench.repos) == 2
+		// The repo headers come from the merged log, which loads after the
+		// repos themselves; the tree is empty until it has a commit to show.
+		return state.workbench != nil && state.workbench.loaded && len(state.workbench.repos) == 2 &&
+			state.workbench.log != nil && len(state.workbench.log.entries) > 0
 	})
 
 	if !tt.HasText("svc-a") || !tt.HasText("svc-b") {

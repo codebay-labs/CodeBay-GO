@@ -15,6 +15,9 @@ func TestReaderContextMenuOffersTheLanguageService(tst *testing.T) {
 	root, project := dockTestRepo(tst)
 	state := dockTestApp(tst, project, root)
 	state.settingsValues = map[string]any{"editor": map[string]any{"lsp": true}}
+	// The install prompt is a dialog over the editor on a machine without
+	// gopls, as CI: this test pins the menu, not the prompt.
+	state.lspInstallPrompted = map[string]bool{"gopls": true}
 	const name = "notes.go"
 	nl := string([]byte{10})
 	if err := os.WriteFile(filepath.Join(root, name), []byte("package notes"+nl), 0o644); err != nil {

@@ -1037,14 +1037,17 @@ func TestComposerCascaderOpensAgentFirst(t *testing.T) {
 	if _, ok := tt.Find("Routing: openCode"); !ok {
 		t.Fatal("cascader agent column missing")
 	}
-	if _, ok := tt.Find("模型"); ok {
-		t.Fatal("model column shown before config arrives")
+	if _, ok := tt.Find("模型"); !ok {
+		t.Fatal("model column must show a loading state before config arrives")
+	}
+	if !tt.HasText("正在加载 OpenCode 的模型…") {
+		t.Fatal("loading hint missing while the agent reports models")
 	}
 	if _, ok := tt.Find("未加载"); ok {
 		t.Fatal("placeholder crumb shown before config arrives")
 	}
-	if _, ok := tt.Find("思考等级"); ok {
-		t.Fatal("thought column shown before any session reports options")
+	if tt.HasText("模型加载后可选") == false {
+		t.Fatal("thinking column must wait on the models")
 	}
 	// The panel hangs below the card at the card's width; the far right of
 	// the window stays outside it.

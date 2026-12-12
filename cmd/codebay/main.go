@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/updater/native"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/app"
@@ -89,6 +90,10 @@ func main() {
 	// A window started from the Dock gets launchd's minimal PATH; sessions must
 	// see the commands the user's terminal does.
 	shellenv.Apply()
+
+	// Signed self-updates from GitHub releases (see mygo.json "updates"): it
+	// checks in the background and draws its window in native UI, no webview.
+	mygo.Use(native.Plugin)
 
 	state := app.New()
 	mygo.App.SetName(app.Name)

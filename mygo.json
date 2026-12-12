@@ -7,5 +7,9 @@
   "main": "./cmd/codebay",
   "out": "build",
   "urlSchemes": ["codebay-go"],
-  "macos": { "minimumSystemVersion": "13.0" }
+  "macos": { "minimumSystemVersion": "13.0" },
+  "updates": {
+    "publicKey": "vE1hcKlJqx24VeuHoGUb72DQhg/1/iQK7G0NjzrcRHU=",
+    "github": "codebay-labs/CodeBay-GO"
+  }
 }

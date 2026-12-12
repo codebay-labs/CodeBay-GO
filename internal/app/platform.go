@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/updater"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
@@ -58,6 +59,8 @@ type menuActions struct {
 	showWindow   func()
 	showDataDir  func()
 	quit         func()
+	// checkUpdates opens the update window as the user asked for it.
+	checkUpdates func()
 }
 
 // trayActions are the handlers of the tray menu.
@@ -238,6 +241,7 @@ func (a *App) menuBar() []*mygo.MenuItem {
 		showWindow:   a.showWindow,
 		showDataDir:  func() { mygo.Shell.ShowItemInFolder(dataDir()) },
 		quit:         a.Quit,
+		checkUpdates: updater.CheckForUpdates,
 	})
 }
 
@@ -300,6 +304,7 @@ func appMenuTemplate(act menuActions) []*mygo.MenuItem {
 func appSubmenu(act menuActions) []*mygo.MenuItem {
 	return []*mygo.MenuItem{
 		{Label: t("关于 CodeBay", "About CodeBay"), Role: mygo.RoleAbout},
+		{Label: t("检查更新…", "Check for Updates…"), Click: click(act.checkUpdates)},
 		{Label: t("设置…", "Settings…"), Accelerator: "Cmd+,", Click: click(act.openSettings)},
 		mygo.Separator(),
 		{Role: mygo.RoleServices},

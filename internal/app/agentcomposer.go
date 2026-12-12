@@ -576,10 +576,11 @@ func (a *App) composerIdentityCapsule(c *ui.Context, tk homeTokens, tab *Tab, ca
 	// width, 10px below it (dir-down), so long model ids never truncate early.
 	ui.PopoverBase(c, card, &a.cascaderOpen, func(panel ui.Element) {
 		panel.AttachTo(card, ui.AnchorBottomStart, ui.AnchorTopStart).Margin(10, 0, 0, 0)
-		if a.composerCascader(c, tab, card) {
-			if w := card.Bounds().W; w > 0 {
-				panel.Width(w)
-			}
+		a.composerCascader(c, tab, card)
+		// Same width as the card whether or not the options arrived, so the
+		// panel never collapses to the agent column while loading.
+		if w := card.Bounds().W; w > 0 {
+			panel.Width(w)
 		}
 	})
 }
@@ -693,6 +694,26 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 			})
 		})
 	}
+	// loadState is the model column's body while no options are reported: a
+	// turning spinner with the agent's name while the start is in flight, or a
+	// plain failure line once pre-starts gave up.
+	loadState := func() {
+		failed := tab != nil && tab.cover && a.coverFails >= 3
+		name := a.draftAgentName()
+		if tab != nil && !tab.cover {
+			name = tab.AgentName
+		}
+		ui.Row(c).FillWidth().Padding(14, 12).Gap(8).AlignItems(ui.Center).Children(func() {
+			if failed {
+				ui.Text(c, t("模型列表加载失败，重新选择 Agent 可重试", "Could not load models; reselect the agent to retry")).
+					FontSize(12).TextColor(p.Muted).MaxLines(2)
+				return
+			}
+			ui.Spinner(c).FontSize(14).Label(t("正在加载模型", "Loading models"))
+			ui.Text(c, t("正在加载 ", "Loading ")+name+t(" 的模型…", " models…")).
+				FontSize(12).TextColor(p.Muted).SingleLine().Ellipsis("…")
+		})
+	}
 	// check reserves its 15px slot on every row so titles never shift when the
 	// selection moves; only the confirmed row draws the tick.
 	check := func(on bool) {
@@ -794,7 +815,7 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 					})
 				})
 			}
-			if loaded || !withAgent {
+			{
 				column(t("模型", "Model"), 0, true, withAgent, func() {
 					if loaded {
 						ui.Text(c, strconv.Itoa(len(modelOpt.Options))+t(" 个可用", " available")).
@@ -804,8 +825,7 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 					ui.Scroll(c).Height(bodyH).FillWidth().Children(func() {
 						ui.Column(c).FillWidth().Padding(6).Gap(2).Children(func() {
 							if !loaded {
-								ui.Text(c, t("等待 Agent 上报模型选项…", "Waiting for the agent to report models…")).
-									FontSize(12).TextColor(p.Faint).Padding(8, 10)
+								loadState()
 								return
 							}
 							for _, v := range modelOpt.Options {
@@ -826,8 +846,8 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 					ui.Scroll(c).Height(bodyH).FillWidth().Children(func() {
 						ui.Column(c).FillWidth().Padding(6).Gap(2).Children(func() {
 							if !loaded {
-								ui.Text(c, t("等待 Agent 上报思考选项…", "Waiting for the agent to report thinking…")).
-									FontSize(12).TextColor(p.Faint).Padding(8, 10)
+								ui.Text(c, t("模型加载后可选", "Available once models load")).
+									FontSize(12).TextColor(p.Faint).Padding(14, 10)
 								return
 							}
 							if opt, ok := lookup("thought_level"); ok && len(opt.Options) > 0 {

@@ -384,7 +384,9 @@ func TestDockFollowsFrontTab(t *testing.T) {
 	tt.Type("zzz-no-such-commit")
 	tt.Frame()
 	if !tt.HasText("没有匹配的提交。") || tt.HasText("init") {
-		t.Fatalf("search did not filter the history: %v", tt.Texts())
+		typing, _ := tt.TextInputActive()
+		t.Fatalf("search did not filter the history (query=%q, typing=%v, focused=%v): %v",
+			state.dockSt().histQuery, typing, tt.Focused("搜索提交"), tt.Texts())
 	}
 	state.dockSt().histQuery = ""
 	tt.Frame()

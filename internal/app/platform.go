@@ -133,6 +133,14 @@ func (a *App) SetupPlatform() {
 			// it only talks to the daemon's socket, which quitting closes.
 		}
 	})
+	// An installed update relaunches the app: the before-quit question above
+	// would otherwise PreventDefault that relaunch into a plain quit, so the
+	// app never restarts into the new version. Mark the quit ready and keep the
+	// sessions in the daemon, so the restart neither nags nor ends the user's work.
+	updater.OnInstalled(func() {
+		a.readyToQuit = true
+		a.keepSessions = true
+	})
 	closeToHide(a.win, a.win.Hide)
 	mygo.App.OnActivate(func(hasVisible bool) {
 		if !hasVisible {

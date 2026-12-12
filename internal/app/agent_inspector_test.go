@@ -170,3 +170,40 @@ func TestCodeDockChangeJumpsToGitWithReturnAnchor(t *testing.T) {
 		t.Fatalf("return pill did not restore Code mode: %v", state.mode())
 	}
 }
+
+// TestAgentInspectorReopensDockAfterManualCollapse proves clicking a changed
+// file or file link re-expands the right dock even after the user manually
+// collapsed the dock while the inspector was already on a diff or file face.
+func TestAgentInspectorReopensDockAfterManualCollapse(t *testing.T) {
+	root, project := dockTestRepo(t)
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("updated\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state := dockTestApp(t, project, root)
+	state.activeMode = workspace.Agent
+	state.dockCollapsed = true
+	tab := state.runs.OpenAgent(project.ID, root, "openCode", "OpenCode", "会话 Gamma")
+	state.setActiveRun(tab.ID)
+
+	// First diff click expands the collapsed dock.
+	state.agentOpenSplitDiff(tab, "README.md", "unstaged")
+	if state.dockCollapsed {
+		t.Fatal("first diff click did not expand the collapsed dock")
+	}
+
+	// User manually collapses the right dock while inspector stays in diff mode.
+	state.dockCollapsed = true
+
+	// Clicking a diff file again must expand the dock back open.
+	state.agentOpenSplitDiff(tab, "README.md", "unstaged")
+	if state.dockCollapsed {
+		t.Fatal("diff click after manual dock collapse did not reopen the dock")
+	}
+
+	// Same contract for opening a file preview in the inspector.
+	state.dockCollapsed = true
+	state.agentOpenInspectorFile(tab, "README.md", 1)
+	if state.dockCollapsed {
+		t.Fatal("file click after manual dock collapse did not reopen the dock")
+	}
+}

@@ -100,7 +100,7 @@ func (a *App) agentOpenInspectorFile(tab *Tab, path string, line int) {
 	}
 	rel, external := agentRepoRelPath(dir, path)
 
-	if agentInspectorKind(tab) == agentInspectorOverview && a.dockCollapsed {
+	if a.dockCollapsed {
 		tab.agentSplitHadDock = true
 		a.dockCollapsed = false
 	}

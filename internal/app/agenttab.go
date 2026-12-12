@@ -700,9 +700,10 @@ func (a *App) agentOpenSplitDiffWithPatch(tab *Tab, path, area, patchText string
 	case "conflicted":
 		fallback.Area = gitread.Conflicted
 	}
-	// The inspector renders inside the right dock; expand the dock if it was
-	// collapsed and remember to collapse it again when the inspector closes.
-	if agentInspectorKind(tab) == agentInspectorOverview && a.dockCollapsed {
+	// The inspector renders inside the right dock; expand the dock whenever it
+	// is collapsed (including after the user manually collapsed it while a diff
+	// or file was already selected) and remember to collapse it on close.
+	if a.dockCollapsed {
 		tab.agentSplitHadDock = true
 		a.dockCollapsed = false
 	}

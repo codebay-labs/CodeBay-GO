@@ -1,3 +1,5 @@
+//go:build linux
+
 // cbvfsagent mounts a Mac share (reached over an ssh -R unix socket speaking
 // sftp) as a local FUSE directory. No root, no install: /dev/fuse is 0666 and
 // fusermount3 is setuid on mainstream distros. Exits when the mount goes away.

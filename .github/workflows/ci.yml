@@ -1,7 +1,9 @@
 name: ci
 
-# CodeBay Go is a macOS app (darwin-only syscalls, the system language and
-# Homebrew paths in its code and tests), so CI runs on macOS only.
+# Each release target builds on its own OS: an arm64 Mac, an Intel Mac, Windows
+# and Linux. The window tests drive macOS API and are written for macOS, so they
+# run on both Macs; Windows and Linux prove that their release targets compile.
+# The remote side is a Linux server, so the FUSE agent stays Linux-only.
 on:
   push:
   pull_request:
@@ -12,8 +14,17 @@ env:
   CODEBAY_LANG: zh-Hans
 
 jobs:
-  build:
-    runs-on: macos-latest
+  test-macos:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            name: Test macOS arm64
+          - runner: macos-26-intel
+            name: Test macOS amd64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -26,3 +37,29 @@ jobs:
         run: go vet ./...
       - name: Test core
         run: go test ./internal/...
+
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            name: Build Windows amd64
+          - runner: ubuntu-22.04
+            name: Build Linux amd64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build
+        run: go build ./...
+        env:
+          CGO_ENABLED: "0"
+      - name: Vet
+        run: go vet ./...
+        env:
+          CGO_ENABLED: "0"

@@ -125,6 +125,12 @@ func (s *Service) Relocate(_ context.Context, raw json.RawMessage) (any, error) 
 	if err := s.store.Relocate(p.ID, p.Path); err != nil {
 		return nil, storeError(err)
 	}
+	// Conversations belong to the project's current directory, not the old one.
+	if s.index != nil {
+		if err := s.index.DeleteProject(context.Background(), p.ID); err != nil {
+			return nil, storeError(err)
+		}
+	}
 	return map[string]any{"relocated": p.ID}, nil
 }
 

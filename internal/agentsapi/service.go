@@ -5,6 +5,7 @@ package agentsapi
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -45,6 +46,9 @@ type ScanParams struct {
 	Worktrees   []string                 `json:"worktrees,omitempty"`
 	Agents      map[string]AgentSettings `json:"agents,omitempty"`
 	Since       *time.Time               `json:"since,omitempty"`
+	// Replace drops any rows previously indexed under ProjectID before writing
+	// this scan's sessions, used when the project points at a new directory.
+	Replace bool `json:"replace,omitempty"`
 }
 
 // ScanResult is what one scan found and what failed. A failed agent is listed
@@ -87,22 +91,36 @@ func (s *Service) Scan(ctx context.Context, raw json.RawMessage) (any, error) {
 	}
 
 	scannedAt := s.now()
-	byAgent := map[agentsession.AgentKind][]agentsession.AgentSession{}
+	cleanPath := filepath.Clean(p.ProjectPath)
+	prevPath, pathErr := s.store.ProjectPath(ctx, p.ProjectID)
+	pathChanged := pathErr == nil && prevPath != "" && prevPath != cleanPath
+
+	byAgent := map[string][]agentsession.AgentSession{}
 	for _, session := range result.Sessions {
-		byAgent[session.Agent] = append(byAgent[session.Agent], session)
+		key := string(session.Agent)
+		byAgent[key] = append(byAgent[key], session)
 	}
-	kinds := make([]string, 0, len(byAgent))
-	for kind := range byAgent {
-		kinds = append(kinds, string(kind))
-	}
-	sort.Strings(kinds)
 	written := 0
-	for _, rawKind := range kinds {
-		kind := agentsession.AgentKind(rawKind)
-		if err := s.store.Upsert(ctx, byAgent[kind], rawKind, scannedAt); err != nil {
-			return nil, protocol.Errorf(protocol.CodeInternal, "index %s: %v", rawKind, err)
+	if p.Replace || pathChanged {
+		if err := s.store.ReplaceProject(ctx, p.ProjectID, cleanPath, byAgent, scannedAt); err != nil {
+			return nil, protocol.Errorf(protocol.CodeInternal, "replace project index: %v", err)
 		}
-		written += len(byAgent[kind])
+		written = len(result.Sessions)
+	} else {
+		kinds := make([]string, 0, len(byAgent))
+		for kind := range byAgent {
+			kinds = append(kinds, kind)
+		}
+		sort.Strings(kinds)
+		for _, rawKind := range kinds {
+			if err := s.store.Upsert(ctx, byAgent[rawKind], rawKind, scannedAt); err != nil {
+				return nil, protocol.Errorf(protocol.CodeInternal, "index %s: %v", rawKind, err)
+			}
+			written += len(byAgent[rawKind])
+		}
+		if err := s.store.SetProjectPath(ctx, p.ProjectID, cleanPath); err != nil {
+			return nil, protocol.Errorf(protocol.CodeInternal, "record project path: %v", err)
+		}
 	}
 
 	out := ScanResult{

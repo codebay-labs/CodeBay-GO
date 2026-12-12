@@ -146,3 +146,61 @@ func TestArchivedSessionIsNotResurrectedByScan(t *testing.T) {
 		t.Fatalf("archived session came back: %+v", rows)
 	}
 }
+
+func TestScanReplacesSessionsWhenProjectPathChanges(t *testing.T) {
+	home, oldProject := claudeFixture(t)
+	svc := newService(t)
+	ctx := context.Background()
+
+	// Initial scan indexes the old directory's session.
+	if _, err := svc.Scan(ctx, scanParams(t, home, oldProject)); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := svc.store.Load(ctx, projectID, nil, 10)
+	if len(rows) != 1 || rows[0].ID != "sess-1" {
+		t.Fatalf("initial scan rows = %+v", rows)
+	}
+
+	// Scanning the same project ID at a different, empty directory must clear
+	// the old directory's sessions automatically without keeping stale rows.
+	emptyProject := filepath.Join(home, "work", "empty")
+	if err := os.MkdirAll(emptyProject, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Scan(ctx, scanParams(t, home, emptyProject)); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ = svc.store.Load(ctx, projectID, nil, 10)
+	if len(rows) != 0 {
+		t.Fatalf("old directory sessions leaked into empty directory: %+v", rows)
+	}
+
+	// Scanning another directory with its own session lists only that session.
+	newProject := filepath.Join(home, "work", "other")
+	if err := os.MkdirAll(newProject, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	flattened := "-" + strings.ReplaceAll(strings.TrimPrefix(filepath.ToSlash(newProject), "/"), "/", "-")
+	encoded := filepath.Join(home, ".claude", "projects", flattened)
+	if err := os.MkdirAll(encoded, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	index := map[string]any{"entries": []map[string]any{{
+		"sessionId":   "sess-2",
+		"fullPath":    filepath.Join(encoded, "sess-2.jsonl"),
+		"firstPrompt": "build the other app",
+		"projectPath": newProject,
+		"modified":    "2026-10-21T10:00:00Z",
+	}}}
+	data, _ := json.Marshal(index)
+	if err := os.WriteFile(filepath.Join(encoded, "sessions-index.json"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Scan(ctx, scanParams(t, home, newProject)); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ = svc.store.Load(ctx, projectID, nil, 10)
+	if len(rows) != 1 || rows[0].ID != "sess-2" {
+		t.Fatalf("relocated scan rows = %+v, want [sess-2]", rows)
+	}
+}

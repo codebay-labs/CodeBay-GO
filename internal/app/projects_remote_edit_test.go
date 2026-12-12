@@ -11,6 +11,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/remotecache"
 	"github.com/codebay-labs/codebay-go/internal/settings"
 )
 
@@ -149,5 +150,78 @@ func TestAddRemoteProjectUsesTheSettingsForm(t *testing.T) {
 	a.post(func() { a.commitRemoteProject() })
 	if a.err == "" || len(a.projectList) != 1 {
 		t.Fatalf("relative mirror accepted: err=%q n=%d", a.err, len(a.projectList))
+	}
+}
+
+// TestProjectSettingsPathChangeResetsSessionsAndCaches proves changing only a
+// remote project's directory (same SSH host) clears cached sessions, scan
+// state, panels, remote cache and schedules a replacement scan for the new path.
+func TestProjectSettingsPathChangeResetsSessionsAndCaches(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CODEBAY_DATA_DIR", dir)
+	cache, err := remotecache.Open(filepath.Join(dir, "remote-cache.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cache.Close() })
+	cache.Put("sessions", "p1", `[{"id":"old-sess"}]`)
+	cache.Put("panels", "p1", `{"root":"/home/u/old"}`)
+	cache.Put("file", "p1:README.md", "old readme")
+	cache.Put("sessions", "p10", `[{"id":"other-project"}]`)
+
+	a := &App{
+		projectsStore: projects.Open(filepath.Join(dir, "projects.json")),
+		settingsStore: settings.Open(filepath.Join(dir, "settings.json")),
+		remoteCache:   cache,
+		sessions: map[string][]agentsession.AgentSession{
+			"p1": {{ID: "old-sess", ProjectID: "p1", Title: "old"}},
+		},
+		scanned:       map[string]bool{"p1": true},
+		panels:        map[string]*panelData{"p1": {loaded: true, root: "/home/u/old"}},
+		coverStartKey: "p1|claudeCode",
+		started:       true,
+		activeProject: "p2", // keep ssh/mount out of this unit test
+	}
+	p := projects.Project{ID: "p1", Name: "srv", Path: "/home/u/old", Remote: "host.invalid"}
+	if err := a.projectsStore.Add(p); err != nil {
+		t.Fatal(err)
+	}
+	a.projectList = []projects.Project{p}
+
+	a.beginProjectSettings(p)
+	a.uiSt().setPath = "/home/u/new"
+	a.commitProjectSettings()
+
+	got, ok := a.project("p1")
+	if !ok || got.Path != "/home/u/new" {
+		t.Fatalf("path not updated: %+v", got)
+	}
+	if _, exists := a.sessions["p1"]; exists {
+		t.Fatalf("old sessions were not cleared: %+v", a.sessions["p1"])
+	}
+	if a.scanned["p1"] {
+		t.Fatal("scanned flag was not cleared on path change")
+	}
+	if !a.replaceScan["p1"] {
+		t.Fatal("replaceScan flag was not set on path change")
+	}
+	if _, exists := a.panels["p1"]; exists {
+		t.Fatal("cached panels were not cleared on path change")
+	}
+	if a.coverStartKey != "" {
+		t.Fatalf("coverStartKey = %q, want cleared", a.coverStartKey)
+	}
+	if _, ok := cache.Get("sessions", "p1"); ok {
+		t.Fatal("remoteCache sessions for p1 not cleared")
+	}
+	if _, ok := cache.Get("panels", "p1"); ok {
+		t.Fatal("remoteCache panels for p1 not cleared")
+	}
+	if _, ok := cache.Get("file", "p1:README.md"); ok {
+		t.Fatal("remoteCache file for p1 not cleared")
+	}
+	// Exact-key Delete must not clobber another project with a shared prefix.
+	if _, ok := cache.Get("sessions", "p10"); !ok {
+		t.Fatal("remoteCache sessions for unrelated project p10 was clobbered")
 	}
 }

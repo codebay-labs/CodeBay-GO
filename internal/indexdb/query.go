@@ -186,14 +186,18 @@ func (s *Store) DeleteProject(ctx context.Context, projectID string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	key := projectKey(projectID)
 	for _, statement := range []string{
 		"DELETE FROM sessions WHERE project_id = ?",
 		"DELETE FROM archived_sessions WHERE project_id = ?",
 		"DELETE FROM sync_state WHERE project_id = ?",
 	} {
-		if _, err := tx.ExecContext(ctx, statement, projectID); err != nil {
+		if _, err := tx.ExecContext(ctx, statement, key); err != nil {
 			return err
 		}
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM meta WHERE key = ?", projectPathMetaKey(projectID)); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

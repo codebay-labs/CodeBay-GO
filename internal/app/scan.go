@@ -14,6 +14,7 @@ import (
 // scanProject re-reads every agent's session store for one project and writes
 // the index. The index is the only writer, so the scan is safe to repeat.
 func (a *App) scanProject(project projects.Project) {
+	replace := a.replaceScan[project.ID]
 	if project.Remote != "" {
 		// A background rescan must not cold-boot a remote server for a project
 		// the user is not on: the bootstrap ships the component over scp and
@@ -23,6 +24,7 @@ func (a *App) scanProject(project projects.Project) {
 		if !mayScanRemote(project.ID, a.activeProject, a.remoteBackendFor(project.Remote) != nil) {
 			return
 		}
+		delete(a.replaceScan, project.ID)
 		a.loading[project.ID] = true
 		// The server owns its agent stores: scan there, then read the history
 		// back over the control plane. A local scan would read nothing.
@@ -31,6 +33,13 @@ func (a *App) scanProject(project projects.Project) {
 			if err != nil {
 				a.post(func() {
 					a.loading[project.ID] = false
+					if replace {
+						if a.replaceScan == nil {
+							a.replaceScan = map[string]bool{}
+						}
+						a.replaceScan[project.ID] = true
+						delete(a.scanned, project.ID)
+					}
 					a.err = t("扫描会话失败：", "Session scan failed: ") + err.Error()
 				})
 				return
@@ -43,11 +52,19 @@ func (a *App) scanProject(project projects.Project) {
 				ProjectPath: project.Path,
 				Worktrees:   a.scanWorktrees(project),
 				Agents:      scanAgentSettings(values),
+				Replace:     replace,
 			}
 			var out any
 			if err := b.transport.rpc(ctx, protocol.MethodAgentsScan, params, &out); err != nil {
 				a.post(func() {
 					a.loading[project.ID] = false
+					if replace {
+						if a.replaceScan == nil {
+							a.replaceScan = map[string]bool{}
+						}
+						a.replaceScan[project.ID] = true
+						delete(a.scanned, project.ID)
+					}
 					a.err = t("扫描会话失败：", "Session scan failed: ") + err.Error()
 				})
 				return
@@ -59,12 +76,14 @@ func (a *App) scanProject(project projects.Project) {
 	if a.index == nil {
 		return
 	}
+	delete(a.replaceScan, project.ID)
 	a.ensurePanels(project)
 	params := agentsapi.ScanParams{
 		ProjectID:   project.ID,
 		ProjectPath: project.Path,
 		Worktrees:   a.scanWorktrees(project),
 		Agents:      scanAgentSettings(a.settingsValues),
+		Replace:     replace,
 	}
 	service := agentsapi.New(a.index)
 	a.loading[project.ID] = true

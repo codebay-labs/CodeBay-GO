@@ -200,3 +200,58 @@ func TestCheckpointRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestReplaceProjectDropsOldSessionsAndTracksPath(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	now := time.Unix(1700000000, 0).UTC()
+	const pid = "11111111-2222-3333-4444-555555555555"
+
+	if err := s.Upsert(ctx, []agentsession.AgentSession{session("old-1", "from old dir", now)}, "claudeCode", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetProjectPath(ctx, pid, "/srv/old"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.ProjectPath(ctx, pid); err != nil || got != "/srv/old" {
+		t.Fatalf("ProjectPath = (%q, %v), want /srv/old", got, err)
+	}
+
+	// Relocating to an empty directory must drop the old directory's rows.
+	if err := s.ReplaceProject(ctx, pid, "/srv/empty", nil, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.Load(ctx, pid, nil, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("old sessions survived ReplaceProject: %+v", rows)
+	}
+	if got, err := s.ProjectPath(ctx, pid); err != nil || got != "/srv/empty" {
+		t.Fatalf("ProjectPath after replace = (%q, %v), want /srv/empty", got, err)
+	}
+
+	// Relocating to a directory with sessions indexes only the new ones.
+	next := map[string][]agentsession.AgentSession{
+		"claudeCode": {session("new-1", "from new dir", now.Add(2*time.Minute))},
+	}
+	if err := s.ReplaceProject(ctx, pid, "/srv/new", next, now.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = s.Load(ctx, pid, nil, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].ID != "new-1" {
+		t.Fatalf("loaded after replace = %+v, want [new-1]", rows)
+	}
+
+	// DeleteProject canonicalizes UUID case and drops stored project path.
+	if err := s.DeleteProject(ctx, "11111111-2222-3333-4444-555555555555"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.ProjectPath(ctx, pid); err != nil || got != "" {
+		t.Fatalf("ProjectPath after DeleteProject = (%q, %v), want empty", got, err)
+	}
+}

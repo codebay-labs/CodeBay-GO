@@ -53,6 +53,14 @@ func (s *Store) Put(tbl, k, v string) {
 		SELECT rowid FROM kv ORDER BY at LIMIT MAX(0, (SELECT COUNT(*) FROM kv) - 5000))`)
 }
 
+// Delete drops one exact key from tbl.
+func (s *Store) Delete(tbl, k string) {
+	if s == nil {
+		return
+	}
+	_, _ = s.db.Exec(`DELETE FROM kv WHERE tbl=? AND k=?`, tbl, k)
+}
+
 // DeletePrefix drops every key under a prefix, by range so paths with LIKE
 // wildcards cannot escape it.
 func (s *Store) DeletePrefix(tbl, prefix string) {

@@ -282,7 +282,9 @@ func (a *App) commitProjectSettings() {
 		if hostChanged || pathChanged || shareChanged {
 			a.unmountProjectVFS(id)
 		}
-		if hostChanged {
+		if hostChanged || pathChanged {
+			// Tabs, open files, cached panels and indexed conversations belong
+			// to the server directory, not the project slot itself.
 			if a.runs != nil {
 				for _, tab := range a.runs.List() {
 					if tab.ProjectID == id {
@@ -290,6 +292,26 @@ func (a *App) commitProjectSettings() {
 					}
 				}
 			}
+			a.closeProjectReaders(id)
+			delete(a.sessions, id)
+			delete(a.scanned, id)
+			delete(a.panels, id)
+			if a.workspaces != nil {
+				if ws, ok := a.workspaces[id]; ok {
+					ws.Tab, ws.File, ws.Diff = "", "", ""
+					a.workspaces[id] = ws
+				}
+			}
+			if a.replaceScan == nil {
+				a.replaceScan = map[string]bool{}
+			}
+			a.replaceScan[id] = true
+			a.coverStartKey = ""
+			a.remoteCache.Delete("sessions", id)
+			a.remoteCache.Delete("panels", id)
+			a.remoteCache.DeletePrefix("file", id+":")
+		}
+		if hostChanged {
 			sharedHost := false
 			for _, other := range a.projectList {
 				if other.ID != id && other.Remote == p.Remote {
@@ -303,8 +325,6 @@ func (a *App) commitProjectSettings() {
 				a.err = err.Error()
 				return
 			}
-			delete(a.sessions, id)
-			delete(a.scanned, id)
 		}
 		if pathChanged {
 			if err := a.projectsStore.Relocate(id, path); err != nil {
@@ -324,6 +344,15 @@ func (a *App) commitProjectSettings() {
 			return
 		}
 		if a.activeProject == id {
+			if hostChanged || pathChanged {
+				if st := a.workbench; st != nil {
+					st.active = filepath.Clean(np.Path)
+					st.log = nil
+					st.logGeneration++
+					a.resetDiff()
+				}
+				a.ensurePanels(np)
+			}
 			a.scanOnce(id)
 			if a.workbench != nil {
 				a.refreshWorkbench()
@@ -331,6 +360,19 @@ func (a *App) commitProjectSettings() {
 		}
 		go a.mountProjectVFS(np)
 	})
+}
+
+// closeProjectReaders closes every open file tab scoped to project id.
+func (a *App) closeProjectReaders(id string) {
+	if len(a.readerTabs) == 0 {
+		return
+	}
+	tabs := append([]*readerTab(nil), a.readerTabs...)
+	for _, tab := range tabs {
+		if !tab.external && tab.projectID == id {
+			a.closeReaderTab(tab)
+		}
+	}
 }
 
 // removeProject takes a project off the list and drops the rows its history

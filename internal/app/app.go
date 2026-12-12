@@ -129,6 +129,7 @@ type App struct {
 	activeWorkspace string
 	panels          map[string]*panelData
 	scanned         map[string]bool
+	replaceScan     map[string]bool
 
 	// Rail workstream: its search field and how much history each project
 	// shows. The rail's own view state, never written anywhere.

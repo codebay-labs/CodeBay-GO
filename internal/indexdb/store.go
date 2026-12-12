@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -174,6 +175,73 @@ func (s *Store) setMeta(key, value string) error {
 	return err
 }
 
+// projectPathMetaKey stores the cleaned directory last scanned for a project.
+func projectPathMetaKey(projectID string) string {
+	return "project_path:" + projectKey(projectID)
+}
+
+// ProjectPath reports the directory last scanned for projectID, or "" when
+// none has been recorded yet.
+func (s *Store) ProjectPath(ctx context.Context, projectID string) (string, error) {
+	var value string
+	err := s.db.QueryRowContext(ctx, "SELECT value FROM meta WHERE key=?", projectPathMetaKey(projectID)).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return value, err
+}
+
+// SetProjectPath records the cleaned directory scanned for projectID.
+func (s *Store) SetProjectPath(ctx context.Context, projectID, projectPath string) error {
+	clean := filepath.Clean(projectPath)
+	_, err := s.db.ExecContext(ctx,
+		"INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+		projectPathMetaKey(projectID), clean)
+	return err
+}
+
+// ReplaceProject atomically drops every previously indexed row for projectID
+// (live sessions, archived identities and sync timestamps) and writes the
+// fresh scan results for projectPath. Used when a project is relocated so
+// conversations always reflect the current directory rather than an old one.
+func (s *Store) ReplaceProject(ctx context.Context, projectID, projectPath string, byAgent map[string][]agentsession.AgentSession, scannedAt time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("indexdb: begin replace project: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	key := projectKey(projectID)
+	for _, statement := range []string{
+		"DELETE FROM sessions WHERE project_id = ?",
+		"DELETE FROM archived_sessions WHERE project_id = ?",
+		"DELETE FROM sync_state WHERE project_id = ?",
+	} {
+		if _, err := tx.ExecContext(ctx, statement, key); err != nil {
+			return fmt.Errorf("indexdb: clear project %s: %w", key, err)
+		}
+	}
+
+	kinds := make([]string, 0, len(byAgent))
+	for kind := range byAgent {
+		kinds = append(kinds, kind)
+	}
+	sort.Strings(kinds)
+	for _, kind := range kinds {
+		if err := upsertTx(ctx, tx, byAgent[kind], kind, scannedAt); err != nil {
+			return err
+		}
+	}
+	if projectPath != "" {
+		if _, err := tx.ExecContext(ctx,
+			"INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+			projectPathMetaKey(projectID), filepath.Clean(projectPath)); err != nil {
+			return fmt.Errorf("indexdb: save project path: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
 // Upsert writes one scan's sessions. Archived identities stay archived; a row
 // whose file already has a newer identity is dropped, except for shared stores
 // where every session names the same database file.
@@ -183,6 +251,13 @@ func (s *Store) Upsert(ctx context.Context, sessions []agentsession.AgentSession
 		return fmt.Errorf("indexdb: begin upsert: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := upsertTx(ctx, tx, sessions, source, scannedAt); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func upsertTx(ctx context.Context, tx *sql.Tx, sessions []agentsession.AgentSession, source string, scannedAt time.Time) error {
 
 	archived, err := archivedIDs(ctx, tx)
 	if err != nil {
@@ -240,7 +315,7 @@ func (s *Store) Upsert(ctx context.Context, sessions []agentsession.AgentSession
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // Archive moves one session out of the live table; the agent's own history is

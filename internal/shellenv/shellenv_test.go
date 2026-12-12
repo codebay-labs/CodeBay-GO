@@ -51,7 +51,11 @@ func TestApplyFallsBackToCommonDirs(t *testing.T) {
 	}
 	t.Setenv("SHELL", scriptedShell(t, "exit 1"))
 	t.Setenv("PATH", "/usr/bin:/bin")
-	apply(context.Background())
+	// loginPath also tries /bin/zsh and /bin/bash, which answer on a CI
+	// runner; a cancelled probe is what makes the shell unusable.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	apply(ctx)
 	got := os.Getenv("PATH")
 	for _, dir := range []string{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"} {
 		if !strings.Contains(got, dir) {

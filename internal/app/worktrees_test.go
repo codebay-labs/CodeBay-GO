@@ -84,12 +84,14 @@ func dockWait(t *testing.T, what string, cond func() bool) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
-// dockWaitPanels waits for the re-read a write starts.
+// dockWaitPanels waits for a write to finish and the re-read it starts.
 func dockWaitPanels(t *testing.T, state *App, project projects.Project, root, branch string) {
 	t.Helper()
 	dockWait(t, "the dock to re-read "+branch, func() bool {
 		data := state.panelsFor(project.ID)
-		return data.loaded && data.root == root && data.branch == branch
+		// dockBegin refuses the next write while one runs, so a caller that
+		// starts another action has to know this one ended first.
+		return !state.dockSt().busy && data.loaded && data.root == root && data.branch == branch
 	})
 }
 

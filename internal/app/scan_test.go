@@ -6,7 +6,10 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/indexdb"
+	"github.com/codebay-labs/codebay-go/internal/launch"
+	"github.com/codebay-labs/codebay-go/internal/projects"
 )
 
 // A background rescan stays off remote hosts the user is not on: only the
@@ -48,4 +51,34 @@ func TestRailRefreshRescansTheActiveProject(t *testing.T) {
 	}
 	waitFor(t, func() bool { return len(state.sessions["p1"]) == 0 && !state.loading["p1"] },
 		"manual refresh did not replace the session list with the scanned one")
+}
+
+func TestSessionsOfFiltersToEnabledAgentsAndScanSettings(t *testing.T) {
+	a := New()
+	a.projectList = []projects.Project{{ID: "p1", Name: "Local", Path: "/tmp/p1"}}
+	a.activeProject = "p1"
+	a.settingsValues = map[string]any{
+		"agents": []any{
+			string(launch.Claude), map[string]any{"isEnabled": true},
+			string(launch.OpenCode), map[string]any{"isEnabled": false},
+		},
+	}
+	a.sessions["p1"] = []agentsession.AgentSession{
+		{ID: "s1", ProjectID: "p1", Agent: agentsession.ClaudeCode, Title: "Claude chat"},
+		{ID: "s2", ProjectID: "p1", Agent: agentsession.OpenCode, Title: "Disabled OpenCode"},
+		{ID: "s3", ProjectID: "p1", Agent: agentsession.DeepSeek, Title: "Unconfigured DeepSeek"},
+	}
+
+	got := a.sessionsOf("p1")
+	if len(got) != 1 || got[0].ID != "s1" {
+		t.Fatalf("sessionsOf filtered = %+v, want only s1 (enabled Claude)", got)
+	}
+
+	scan := scanAgentSettings(a.settingsValues)
+	if scan[string(launch.Claude)].Enabled == nil || !*scan[string(launch.Claude)].Enabled {
+		t.Fatalf("expected Claude enabled in scanAgentSettings: %+v", scan[string(launch.Claude)])
+	}
+	if scan[string(launch.DeepSeek)].Enabled == nil || *scan[string(launch.DeepSeek)].Enabled {
+		t.Fatalf("expected unconfigured DeepSeek explicitly disabled in scanAgentSettings: %+v", scan[string(launch.DeepSeek)])
+	}
 }

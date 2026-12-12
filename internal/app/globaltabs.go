@@ -10,10 +10,11 @@ import (
 // or Code dock -> Git Diff) so the destination tab strip offers a one-click
 // return pill and ⌘[ shortcut back to where the user came from.
 type returnAnchor struct {
-	active bool
-	mode   workspace.Mode
-	tabID  string
-	label  string
+	active    bool
+	mode      workspace.Mode
+	projectID string
+	tabID     string
+	label     string
 }
 
 // frontKind reports the active tab kind inside the current Activity Rail group:

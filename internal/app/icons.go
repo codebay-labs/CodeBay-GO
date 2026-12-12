@@ -107,8 +107,6 @@ func AgentIcon(kind string) *ui.SVG {
 		return loadAgentIcon("omp")
 	case "opencode":
 		return loadAgentIcon("opencode")
-	case "pi":
-		return loadAgentIcon("pi")
 	}
 	return nil
 }

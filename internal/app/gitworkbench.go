@@ -598,10 +598,10 @@ func (a *App) wbScopeHeader(c *ui.Context) {
 	// Scope selector capsule (Current Workspace / Workspace Group / All Projects)
 	ui.Row(c).Padding(2, railGutter).Children(func() {
 		label := fmt.Sprintf("%s (%d)", wbScopeLabel(st.scope), len(st.repos))
-		btn := ui.Row(c).Height(26).FillWidth().MinWidth(0).Padding(0, 8).Gap(6).Radius(6).
-			AlignItems(ui.Center).Background(p.Chip).Label(label)
+		btn := ui.Row(c).Height(28).FillWidth().MinWidth(0).Padding(0, 8).Gap(6).Radius(rowRadius).
+			AlignItems(ui.Center).Background(p.DrawerWell).Border(1, p.DrawerWellEdge).Label(label)
 		if btn.Hovered() {
-			btn.Background(p.ChipHover)
+			btn.Background(p.DrawerWellHover)
 		}
 		btn.Children(func() {
 			if svg := Chrome("folder"); svg != nil {
@@ -617,7 +617,7 @@ func (a *App) wbScopeHeader(c *ui.Context) {
 				}
 			}
 			if svg := Chrome("chevron-down"); svg != nil {
-				ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
+				ui.Icon(c, svg).Size(10, 10).TextColor(p.DrawerFaint)
 			}
 		})
 		if btn.Clicked() {
@@ -794,11 +794,11 @@ func (a *App) wbTreeChevron(c *ui.Context, collapsed bool, label string, onToggl
 	btn := ui.Row(c).Width(wbTreeChevronWidth).Height(wbTreeChevronWidth).Radius(4).
 		Shrink(0).Justify(ui.Center).AlignItems(ui.Center).Label(label)
 	if btn.Hovered() {
-		btn.Background(p.Hover)
+		btn.Background(p.DrawerHover)
 	}
 	btn.Children(func() {
 		if svg := Chrome(chev); svg != nil {
-			ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
+			ui.Icon(c, svg).Size(10, 10).TextColor(p.DrawerFaint)
 		}
 	})
 	if btn.Clicked() {
@@ -857,7 +857,7 @@ func (a *App) wbStagingGroup(c *ui.Context, groupKey, title string, isStaged, mu
 			}
 		}
 		ui.Text(c, title).FontSize(10.5).Bold().TextColor(p.Ink).MaxLines(1)
-		ui.Text(c, fmt.Sprintf("%d", totalFiles)).FontSize(9.5).TextColor(p.Faint)
+		ui.Text(c, fmt.Sprintf("%d", totalFiles)).FontSize(9.5).TextColor(p.DrawerFaint)
 		ui.Spacer(c)
 		if totalFiles > 0 {
 			if isStaged {
@@ -884,7 +884,7 @@ func (a *App) wbStagingGroup(c *ui.Context, groupKey, title string, isStaged, mu
 				msg = t("工作区干净。", "Working tree clean.")
 			}
 		}
-		ui.Text(c, msg).FontSize(10).TextColor(p.Faint).PaddingStart(wbTreePad(0) + wbTreeChevronWidth + wbTreeGap).PaddingY(2)
+		ui.Text(c, msg).FontSize(10).TextColor(p.DrawerFaint).PaddingStart(wbTreePad(0) + wbTreeChevronWidth + wbTreeGap).PaddingY(2)
 		return
 	}
 
@@ -897,9 +897,9 @@ func (a *App) wbStagingGroup(c *ui.Context, groupKey, title string, isStaged, mu
 
 		if showRepoHeader {
 			// Depth 1: Repository header row
-			hdr := ui.Row(c).Key("wbrepo:" + rKey).Height(24).PaddingStart(wbTreePad(1)).PaddingEnd(4).Gap(wbTreeGap).Radius(5).AlignItems(ui.Center)
+			hdr := ui.Row(c).Key("wbrepo:" + rKey).Height(24).PaddingStart(wbTreePad(1)).PaddingEnd(4).Gap(wbTreeGap).Radius(6).AlignItems(ui.Center)
 			if hdr.Hovered() {
-				hdr.Background(p.Hover)
+				hdr.Background(p.DrawerHover)
 			}
 			toggled := false
 			hdr.Children(func() {
@@ -981,9 +981,9 @@ func (a *App) wbRenderFilesByDir(c *ui.Context, repo *wbRepo, rKey string, files
 		}
 		dKey := rKey + ":" + dir
 		dCollapsed := st.collapsedDirs[dKey]
-		dRow := ui.Row(c).Key("wbdir:" + dKey).Height(22).PaddingStart(wbTreePad(depth)).PaddingEnd(4).Gap(wbTreeGap).Radius(4).AlignItems(ui.Center)
+		dRow := ui.Row(c).Key("wbdir:" + dKey).Height(22).PaddingStart(wbTreePad(depth)).PaddingEnd(4).Gap(wbTreeGap).Radius(6).AlignItems(ui.Center)
 		if dRow.Hovered() {
-			dRow.Background(p.Hover)
+			dRow.Background(p.DrawerHover)
 		}
 		boxChanged := false
 		dRow.Children(func() {
@@ -1423,13 +1423,16 @@ func (a *App) wbChangeRowAt(c *ui.Context, repo *wbRepo, change gitread.FileChan
 		filepath.Clean(a.diffStage.project.Path) == filepath.Clean(repo.project.Path)
 
 	row := ui.Row(c).Key("wb:" + repo.key() + ":" + fmt.Sprintf("%d:%s", change.Area, change.Path)).
-		Height(wbRowHeight).PaddingStart(wbTreePad(depth)).PaddingEnd(4).Gap(wbTreeGap).Radius(4).AlignItems(ui.Center)
+		Height(wbRowHeight).PaddingStart(wbTreePad(depth)).PaddingEnd(4).Gap(wbTreeGap).Radius(6).AlignItems(ui.Center)
 	hovered := row.Hovered()
 	switch {
 	case selected:
-		row.Background(p.SelectedRow)
+		row.Background(p.DrawerSelected).Border(1, p.DrawerSelectedEdge).
+			Shadow(0, 1, 3, 0, p.DrawerSelectedShadow)
 	case hovered:
-		row.Background(p.Hover)
+		row.Background(p.DrawerHover).Border(1, hexa(0x000000, 0))
+	default:
+		row.Border(1, hexa(0x000000, 0))
 	}
 	actionClicked := false
 	row.Children(func() {

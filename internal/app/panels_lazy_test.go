@@ -6,6 +6,7 @@ import (
 	"os"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
@@ -90,4 +91,16 @@ func TestRemoteExplorerTransfersOpenedLevelsOnly(t *testing.T) {
 	if len(fake.asked) != 2 || fake.asked[0] != "" || fake.asked[1] != "keban" {
 		t.Fatalf("asked levels = %v, want [ keban]", fake.asked)
 	}
+}
+
+func waitFor(t *testing.T, cond func() bool, msg string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal(msg)
 }

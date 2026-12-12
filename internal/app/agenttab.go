@@ -19,7 +19,6 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
-	"github.com/codebay-labs/codebay-go/internal/attention"
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/gitdiff"
 	"github.com/codebay-labs/codebay-go/internal/gitread"
@@ -27,6 +26,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
 // agentAttachment is one file or image the composer will send with a message.
@@ -48,45 +48,6 @@ type agentPendingRequest struct {
 type agentPendingElicitation struct {
 	ID      int64
 	Request acp.ElicitationRequest
-}
-
-// acpEnabled reports whether this agent's sessions open as ACP conversations
-// instead of the CLI in a terminal. The switch lives on the agent's settings
-// page; an agent with no ACP server never has one.
-func (a *App) acpEnabled(kind string) bool {
-	if !launch.SupportsACP(launch.Kind(kind)) {
-		return false
-	}
-	return a.acpModeGlobal()
-}
-
-// acpEnabledFor reports the ACP choice in one project's settings scope.
-func (a *App) acpEnabledFor(p projects.Project, kind string) bool {
-	if !launch.SupportsACP(launch.Kind(kind)) {
-		return false
-	}
-	return acpModeIn(a.settingsValuesForHost(p.Remote))
-}
-
-// acpModeIn reads the single Agents-page switch from a settings tree.
-func acpModeIn(values map[string]any) bool {
-	if _, ok := values["acpMode"]; ok {
-		return settingsBool(values, false, "acpMode")
-	}
-	list, _ := values["agents"].([]any)
-	for i := 0; i+1 < len(list); i += 2 {
-		if entry, ok := list[i+1].(map[string]any); ok && settingsBool(entry, false, "acpMode") {
-			return true
-		}
-	}
-	return false
-}
-
-// acpModeGlobal is the single Agents-page switch: one toggle for every agent.
-// Before it was introduced the choice lived per agent, so an absent top-level
-// key falls back to "any agent had ACP on" to keep that setup working.
-func (a *App) acpModeGlobal() bool {
-	return acpModeIn(a.agentSettingsValues())
 }
 
 // startACPSession opens a tab and asks the daemon to run the agent as an ACP
@@ -124,7 +85,7 @@ func (a *App) startACPSessionOn(tab *Tab, p projects.Project, kind launch.Kind, 
 		a.err = t("ACP 模式需要后台服务，当前没有连上。", "ACP mode needs the background service, which is not running.")
 		return
 	}
-	agent, err := a.launchAgentFor(p.Remote, string(kind))
+	agent, err := launch.Builtin(kind)
 	if err != nil {
 		a.err = err.Error()
 		return
@@ -172,6 +133,13 @@ func (a *App) startACPSessionOn(tab *Tab, p projects.Project, kind launch.Kind, 
 	tab.restore = restore
 	a.err = ""
 
+	// Resolve the initial permission mode to apply before the first prompt:
+	// explicit cover picks take precedence over the persisted agent preference.
+	initialPerm := a.resolveInitialPermission(tab, p.Remote, string(kind))
+	if initialPerm != nil && initialPerm.Kind == "auto_approve" {
+		tab.agentAutoApprove = initialPerm.Enabled
+	}
+
 	id := tab.ID
 	go func() {
 		if p.Remote != "" {
@@ -183,7 +151,7 @@ func (a *App) startACPSessionOn(tab *Tab, p projects.Project, kind launch.Kind, 
 			argv = resolved
 		}
 		var out map[string]any
-		err := client.callRPC(protocol.MethodAgentStart, map[string]any{
+		params := map[string]any{
 			"id":           id,
 			"project_id":   p.ID,
 			"agent":        string(kind),
@@ -196,11 +164,53 @@ func (a *App) startACPSessionOn(tab *Tab, p projects.Project, kind launch.Kind, 
 			"restore":      restore,
 			"auto_approve": tab.agentAutoApprove,
 			"version":      "1",
-		}, &out)
+		}
+		if initialPerm != nil {
+			params["initial_permission"] = initialPerm
+		}
+		err := client.callRPC(protocol.MethodAgentStart, params, &out)
 		if err != nil {
 			a.post(func() { a.failAgentTab(tab, err.Error()) })
 		}
 	}()
+}
+
+// resolveInitialPermission extracts any cover-selected permission mode (clearing
+// it from pendingConfig so StatusReady will not re-send it), falling back to
+// the persisted permission preference for (remote, kind).
+func (a *App) resolveInitialPermission(tab *Tab, remote, kind string) *acpservice.PendingPermission {
+	if tab != nil && len(tab.pendingConfig) > 0 {
+		for id, val := range tab.pendingConfig {
+			if perm, ok := permissionFromConfig(tab, id, val); ok {
+				delete(tab.pendingConfig, id)
+				return &perm
+			}
+		}
+	}
+	if pref, ok := a.loadPermissionPref(remote, kind); ok {
+		return pref
+	}
+	return nil
+}
+
+func permissionFromConfig(tab *Tab, configID, value string) (acpservice.PendingPermission, bool) {
+	if tab != nil {
+		for _, opt := range tab.agentConfig {
+			if opt.ID == configID {
+				if opt.Category == "mode" || opt.ID == "mode" {
+					return acpservice.PendingPermission{Kind: "config", ConfigID: configID, Value: value}, true
+				}
+				return acpservice.PendingPermission{}, false
+			}
+		}
+		if configID == "mode" && len(tab.agentModes) > 0 {
+			return acpservice.PendingPermission{Kind: "mode", Value: value}, true
+		}
+	}
+	if configID == "mode" {
+		return acpservice.PendingPermission{Kind: "config", ConfigID: "mode", Value: value}, true
+	}
+	return acpservice.PendingPermission{}, false
 }
 
 // failAgentTab marks a session failed; a launch-time restore that cannot
@@ -336,6 +346,12 @@ func (a *App) agentSend(tab *Tab) {
 	}()
 }
 
+type agentQueueResult struct {
+	ID      string                    `json:"id"`
+	Started bool                      `json:"started"`
+	Items   []acpservice.QueuedPrompt `json:"items"`
+}
+
 // agentQueueAdd appends the composer's message to the session's follow-up queue
 // so it runs automatically once the current turn finishes.
 func (a *App) agentQueueAdd(tab *Tab) {
@@ -349,13 +365,21 @@ func (a *App) agentQueueAdd(tab *Tab) {
 	attachments := agentAttachmentMaps(atts)
 	client := a.agentClientFor(tab)
 	id := tab.ID
-	a.agentSetNote(tab, t("已加入跟进队列，本轮结束后自动发送", "Queued to send after this turn"))
 	go func() {
-		var out map[string]any
+		var out agentQueueResult
 		if err := client.callRPC(protocol.MethodAgentQueue, map[string]any{
 			"id": id, "action": "add", "text": text, "attachments": attachments,
 		}, &out); err != nil {
 			a.post(func() { a.err = err.Error() })
+			return
+		}
+		if !out.Started {
+			items := out.Items
+			a.post(func() {
+				if t := a.runs.Get(id); t != nil {
+					t.agentQueue = items
+				}
+			})
 		}
 	}()
 }
@@ -389,15 +413,59 @@ func (a *App) agentSteer(tab *Tab) {
 }
 
 func (a *App) agentQueueRemove(tab *Tab, itemID int64) {
-	if tab == nil || a.agentClientFor(tab) == nil {
+	if tab == nil {
 		return
 	}
+	// Optimistically drop the row so the queue tray responds immediately.
+	for i, it := range tab.agentQueue {
+		if it.ID == itemID {
+			tab.agentQueue = append(append([]acpservice.QueuedPrompt(nil), tab.agentQueue[:i]...), tab.agentQueue[i+1:]...)
+			break
+		}
+	}
 	client := a.agentClientFor(tab)
+	if client == nil {
+		return
+	}
 	id := tab.ID
 	go func() {
-		_ = client.callRPC(protocol.MethodAgentQueue, map[string]any{
+		var out agentQueueResult
+		if err := client.callRPC(protocol.MethodAgentQueue, map[string]any{
 			"id": id, "action": "remove", "item_id": itemID,
-		}, nil)
+		}, &out); err == nil {
+			items := out.Items
+			a.post(func() {
+				if t := a.runs.Get(id); t != nil {
+					t.agentQueue = items
+				}
+			})
+		}
+	}()
+}
+
+// agentQueueClear removes every pending follow-up from the session's queue.
+func (a *App) agentQueueClear(tab *Tab) {
+	if tab == nil {
+		return
+	}
+	tab.agentQueue = nil
+	client := a.agentClientFor(tab)
+	if client == nil {
+		return
+	}
+	id := tab.ID
+	go func() {
+		var out agentQueueResult
+		if err := client.callRPC(protocol.MethodAgentQueue, map[string]any{
+			"id": id, "action": "clear",
+		}, &out); err == nil {
+			items := out.Items
+			a.post(func() {
+				if t := a.runs.Get(id); t != nil {
+					t.agentQueue = items
+				}
+			})
+		}
 	}()
 }
 
@@ -405,9 +473,14 @@ func (a *App) agentQueuePromote(tab *Tab, itemID int64) {
 	if tab == nil || a.agentClientFor(tab) == nil {
 		return
 	}
+	for i, it := range tab.agentQueue {
+		if it.ID == itemID {
+			tab.agentQueue = append(append([]acpservice.QueuedPrompt(nil), tab.agentQueue[:i]...), tab.agentQueue[i+1:]...)
+			break
+		}
+	}
 	client := a.agentClientFor(tab)
 	id := tab.ID
-	a.agentSetNote(tab, t("正在插队发送…", "Interrupting to run queued prompt…"))
 	go func() {
 		if err := client.callRPC(protocol.MethodAgentQueue, map[string]any{
 			"id": id, "action": "promote", "item_id": itemID,
@@ -417,7 +490,8 @@ func (a *App) agentQueuePromote(tab *Tab, itemID int64) {
 	}()
 }
 
-// agentQueueEdit pulls a queued item back into the composer for editing.
+// agentQueueEdit pulls a queued item (text and attachments) back into the
+// composer for editing and removes it from the queue.
 func (a *App) agentQueueEdit(tab *Tab, item acpservice.QueuedPrompt) {
 	if tab == nil {
 		return
@@ -426,6 +500,15 @@ func (a *App) agentQueueEdit(tab *Tab, item acpservice.QueuedPrompt) {
 		tab.agentDraft = item.Text + "\n" + tab.agentDraft
 	} else {
 		tab.agentDraft = item.Text
+	}
+	for _, att := range item.Attachments {
+		tab.agentAttachments = append(tab.agentAttachments, agentAttachment{
+			Path:     att.Path,
+			Name:     att.Name,
+			MimeType: att.MimeType,
+			Data:     att.Data,
+			IsImage:  att.Data != "",
+		})
 	}
 	tab.agentRefocus = true
 	a.agentQueueRemove(tab, item.ID)
@@ -995,13 +1078,23 @@ func (a *App) agentApprove(tab *Tab, option string) {
 }
 
 // agentSetConfig changes one session setting (model, effort, mode).
+// Permission mode changes are persisted per (remote, agentKind) so future
+// sessions start with the same choice, and while a turn is running they queue
+// to take effect atomically at the next turn boundary (or on steer).
 func (a *App) agentSetConfig(tab *Tab, configID, value string) {
-	if tab == nil || a.agentClientFor(tab) == nil {
+	if tab == nil {
 		return
+	}
+	perm, isPerm := permissionFromConfig(tab, configID, value)
+	if isPerm {
+		a.savePermissionPref(tab.remote, tab.AgentKind, perm)
 	}
 	if tab.cover && tab.agentSession == "" {
 		// Catalog-only cover: no session to set yet; keep the pick local and
-		// flush it when the first send's session reports ready.
+		// apply it when the first send starts the session.
+		if configID == "mode" && len(tab.agentModes) > 0 {
+			tab.agentCurrentMode = value
+		}
 		for i := range tab.agentConfig {
 			if tab.agentConfig[i].ID == configID {
 				tab.agentConfig[i].CurrentValue = value
@@ -1014,6 +1107,18 @@ func (a *App) agentSetConfig(tab *Tab, configID, value string) {
 		return
 	}
 	client := a.agentClientFor(tab)
+	if client == nil {
+		return
+	}
+	running := tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusNeedsInput
+	if isPerm && running {
+		if isCurrentPermission(tab, perm) {
+			tab.agentPendingPerm = nil
+		} else {
+			cp := perm
+			tab.agentPendingPerm = &cp
+		}
+	}
 	go func() {
 		var out map[string]any
 		if err := client.callRPC(protocol.MethodAgentSetConfig, map[string]any{
@@ -1022,28 +1127,55 @@ func (a *App) agentSetConfig(tab *Tab, configID, value string) {
 			a.post(func() { a.err = err.Error() })
 			return
 		}
+		if queued, _ := out["queued"].(bool); queued {
+			return
+		}
 		// Adapters are not required to re-emit configOptions after a set, so
 		// settle the value here; a later meta event still wins.
 		a.post(func() {
+			if configID == "mode" && len(tab.agentModes) > 0 {
+				tab.agentCurrentMode = value
+			}
 			for i := range tab.agentConfig {
 				if tab.agentConfig[i].ID == configID {
 					tab.agentConfig[i].CurrentValue = value
 				}
+			}
+			if isPerm {
+				tab.agentPendingPerm = nil
 			}
 		})
 	}()
 }
 
 // agentSetAutoApprove turns client-side permission relaxation on or off.
+// Tightening while a turn is running queues the switch for the next turn boundary.
 func (a *App) agentSetAutoApprove(tab *Tab, enabled bool) {
-	if tab == nil || a.agentClientFor(tab) == nil {
+	if tab == nil {
 		return
 	}
-	tab.agentAutoApprove = enabled
+	a.savePermissionPref(tab.remote, tab.AgentKind, acpservice.PendingPermission{
+		Kind: "auto_approve", Enabled: enabled,
+	})
 	if tab.cover && tab.agentSession == "" {
+		tab.agentAutoApprove = enabled
 		return // the start params carry it; no session to tell yet
 	}
 	client := a.agentClientFor(tab)
+	if client == nil {
+		return
+	}
+	running := tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusNeedsInput
+	if running && !enabled {
+		if !tab.agentAutoApprove {
+			tab.agentPendingPerm = nil
+		} else {
+			tab.agentPendingPerm = &acpservice.PendingPermission{Kind: "auto_approve", Enabled: false}
+		}
+	} else {
+		tab.agentAutoApprove = enabled
+		tab.agentPendingPerm = nil
+	}
 	go func() {
 		var out map[string]any
 		if err := client.callRPC(protocol.MethodAgentAutoApprove, map[string]any{
@@ -1052,6 +1184,48 @@ func (a *App) agentSetAutoApprove(tab *Tab, enabled bool) {
 			a.post(func() { a.err = err.Error() })
 		}
 	}()
+}
+
+// agentPendingPermAction applies immediately ("apply_now") or cancels ("cancel")
+// a queued permission mode change on a running ACP session.
+func (a *App) agentPendingPermAction(tab *Tab, action string) {
+	if tab == nil {
+		return
+	}
+	if action == "cancel" {
+		tab.agentPendingPerm = nil
+	}
+	client := a.agentClientFor(tab)
+	if client == nil {
+		return
+	}
+	go func() {
+		var out map[string]any
+		if err := client.callRPC(protocol.MethodAgentPendingPerm, map[string]any{
+			"id": tab.ID, "action": action,
+		}, &out); err != nil {
+			a.post(func() { a.err = err.Error() })
+		}
+	}()
+}
+
+func isCurrentPermission(tab *Tab, perm acpservice.PendingPermission) bool {
+	if tab == nil {
+		return false
+	}
+	switch perm.Kind {
+	case "auto_approve":
+		return tab.agentAutoApprove == perm.Enabled
+	case "mode":
+		return tab.agentCurrentMode == perm.Value
+	case "config":
+		for _, opt := range tab.agentConfig {
+			if opt.ID == perm.ConfigID {
+				return opt.CurrentValue == perm.Value
+			}
+		}
+	}
+	return false
 }
 
 // agentClose ends the session behind a tab.
@@ -1351,9 +1525,10 @@ func (a *App) syncAgentTabsFrom(client *agentClient, host string) {
 			CurrentMode     string                    `json:"current_mode"`
 			Usage           *acp.Usage                `json:"usage"`
 			Commands        []acp.Command             `json:"commands"`
-			ImagePrompt     bool                      `json:"image_prompt"`
-			AutoApprove     bool                      `json:"auto_approve"`
-			Changes         []acpservice.FileStat     `json:"changes"`
+			ImagePrompt     bool                          `json:"image_prompt"`
+			AutoApprove     bool                          `json:"auto_approve"`
+			PendingPerm     *acpservice.PendingPermission `json:"pending_permission"`
+			Changes         []acpservice.FileStat         `json:"changes"`
 			ChangesAdded    int                       `json:"changes_added"`
 			ChangesRemoved  int                       `json:"changes_removed"`
 			Jobs            []acpservice.Activity     `json:"jobs"`
@@ -1412,6 +1587,7 @@ func (a *App) syncAgentTabsFrom(client *agentClient, host string) {
 			tab.agentCommands = s.Commands
 			tab.agentImagePrompt = s.ImagePrompt
 			tab.agentAutoApprove = s.AutoApprove
+			tab.agentPendingPerm = s.PendingPerm
 			tab.agentChanges = s.Changes
 			tab.agentChangesAdded = s.ChangesAdded
 			tab.agentChangesRemoved = s.ChangesRemoved
@@ -1697,19 +1873,18 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 				a.agentSetConfig(tab, id, value)
 			}
 		}
-		// Fire system notifications for background ACP tabs just as terminal
-		// tabs do: approval/question needed or a running turn finished.
-		background := tab.ID != a.activeTab || a.frontKind() != "run"
-		if background && !tab.cover {
+		// Fire system notifications when the user is not currently looking at
+		// this session (window blurred/hidden, another tab, or Code/Git mode).
+		if !tab.cover && !a.isTabVisibleToUser(tab) {
 			enabled, _, _ := a.notifications()
-			if e.Status == acpservice.StatusNeedsInput && prevStatus != acpservice.StatusNeedsInput {
-				if enabled {
-					a.notifyAttention(tab, attention.ReasonWaiting)
-				}
-			} else if e.Status == acpservice.StatusReady && (prevStatus == acpservice.StatusRunning || prevStatus == acpservice.StatusNeedsInput) {
+			if e.Status == acpservice.StatusReady && (prevStatus == acpservice.StatusRunning || prevStatus == acpservice.StatusNeedsInput) {
 				tab.agentUnreadDone = true
 				if enabled {
-					a.notifyAttention(tab, attention.ReasonFinished)
+					a.notifyAgentFinished(tab)
+				}
+			} else if e.Status == acpservice.StatusFailed && prevStatus != acpservice.StatusFailed && !tab.restore {
+				if enabled {
+					a.notifyAgentFailed(tab, e.Error)
 				}
 			}
 		}
@@ -1725,6 +1900,8 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 		}
 		tab.agentRequest = &agentPendingRequest{ID: e.RequestID, Request: e.Request}
 		tab.agentRequestPending = max(1, e.Pending)
+		tab.attention = true
+		a.notifyAgentApproval(tab, e.RequestID, e.Request)
 	case protocol.EventAgentElicit:
 		var e acpservice.ElicitEvent
 		if json.Unmarshal(ev.Payload, &e) != nil {
@@ -1738,6 +1915,8 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 		tab.agentElicit = &agentPendingElicitation{ID: e.RequestID, Request: e.Request}
 		tab.agentElicitPending = max(1, e.Pending)
 		tab.agentElicitDraft = map[string]string{}
+		tab.attention = true
+		a.notifyAgentElicit(tab, e.RequestID, e.Request)
 	case protocol.EventAgentQueue:
 		var e acpservice.QueueEvent
 		if json.Unmarshal(ev.Payload, &e) != nil {
@@ -1790,6 +1969,7 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 		}
 		tab.agentImagePrompt = e.ImagePrompt
 		tab.agentAutoApprove = e.AutoApprove
+		tab.agentPendingPerm = e.PendingPermission
 		tab.agentJobs = e.Jobs
 		tab.agentAgents = e.Agents
 		if tab.cover {
@@ -1838,8 +2018,14 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 		tab.agentElicit = nil
 		tab.agentElicitPending = 0
 		if e.Error != "" {
+			prevStatus := tab.agentStatus
 			tab.agentStatus = acpservice.StatusFailed
 			tab.agentError = e.Error
+			if prevStatus != acpservice.StatusFailed && !tab.cover && !a.isTabVisibleToUser(tab) {
+				if enabled, _, _ := a.notifications(); enabled {
+					a.notifyAgentFailed(tab, e.Error)
+				}
+			}
 		}
 	default:
 		return
@@ -1856,11 +2042,229 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 		}
 	}
 	if tab := a.runs.Get(id); tab != nil {
-		tab.attention = tab.agentStatus == acpservice.StatusNeedsInput
+		tab.attention = tab.agentRequest != nil || tab.agentElicit != nil || tab.agentStatus == acpservice.StatusNeedsInput
 		if tab.restore && tab.agentStatus == acpservice.StatusFailed {
 			a.closeTab(tab.ID)
 		}
 	}
+	a.syncAttentionIndicators()
+}
+
+// agentNotifySubtitle returns "Agent · Project" for a notification subtitle.
+func (a *App) agentNotifySubtitle(tab *Tab) string {
+	if tab == nil {
+		return ""
+	}
+	agent := strings.TrimSpace(tab.AgentName)
+	proj := ""
+	if p, ok := a.project(tab.ProjectID); ok {
+		proj = strings.TrimSpace(p.Name)
+	}
+	if agent != "" && proj != "" {
+		return agent + " · " + proj
+	}
+	if agent != "" {
+		return agent
+	}
+	return proj
+}
+
+func agentSessionDisplayTitle(tab *Tab) string {
+	if tab == nil {
+		return ""
+	}
+	if s := strings.TrimSpace(tab.Title); s != "" {
+		return truncateRunes(s, 36)
+	}
+	if s := strings.TrimSpace(tab.AgentName); s != "" {
+		return s
+	}
+	return t("新会话", "New Session")
+}
+
+// agentApprovalSummary formats a concise description of what tool/command needs
+// approval for desktop notifications and the global approval bar.
+func agentApprovalSummary(req acp.PermissionRequest) string {
+	if cmd := strings.TrimSpace(requestCommand(req)); cmd != "" {
+		return truncateRunes("$ "+cmd, 110)
+	}
+	title := strings.TrimSpace(req.ToolCall.Title)
+	if len(req.ToolCall.Locations) > 0 && req.ToolCall.Locations[0].Path != "" {
+		loc := shortPath(req.ToolCall.Locations[0].Path)
+		if title != "" && !strings.Contains(title, loc) {
+			return truncateRunes(title+" · "+loc, 110)
+		}
+		if title == "" {
+			return truncateRunes(loc, 110)
+		}
+	}
+	if title != "" {
+		return truncateRunes(title, 110)
+	}
+	if req.ToolCall.Kind != "" {
+		return toolKindLabel(req.ToolCall.Kind)
+	}
+	return t("等待你的操作确认", "Waiting for your approval")
+}
+
+func agentElicitSummary(req acp.ElicitationRequest) string {
+	if msg := strings.TrimSpace(req.Message); msg != "" {
+		return truncateRunes(strings.ReplaceAll(msg, "\n", " "), 110)
+	}
+	return t("需要你补充信息", "Agent needs your input")
+}
+
+func (a *App) markNotifiedOnce(key string) bool {
+	if a.notifiedKeys == nil {
+		a.notifiedKeys = map[string]bool{}
+	}
+	if a.notifiedKeys[key] {
+		return false
+	}
+	if len(a.notifiedKeys) > 512 {
+		a.notifiedKeys = map[string]bool{}
+	}
+	a.notifiedKeys[key] = true
+	return true
+}
+
+func (a *App) notifyAgentApproval(tab *Tab, reqID int64, req acp.PermissionRequest) {
+	if tab == nil || tab.cover || a.isTabVisibleToUser(tab) {
+		return
+	}
+	if enabled, _, _ := a.notifications(); !enabled {
+		return
+	}
+	if reqID > 0 && !a.markNotifiedOnce(fmt.Sprintf("req:%s:%d", tab.ID, reqID)) {
+		return
+	}
+	title := t("需要审批：", "Approval needed: ") + agentSessionDisplayTitle(tab)
+	a.notifyDetailed(title, a.agentNotifySubtitle(tab), agentApprovalSummary(req), tab.ID, true)
+}
+
+func (a *App) notifyAgentElicit(tab *Tab, reqID int64, req acp.ElicitationRequest) {
+	if tab == nil || tab.cover || a.isTabVisibleToUser(tab) {
+		return
+	}
+	if enabled, _, _ := a.notifications(); !enabled {
+		return
+	}
+	if reqID > 0 && !a.markNotifiedOnce(fmt.Sprintf("elicit:%s:%d", tab.ID, reqID)) {
+		return
+	}
+	title := t("需要你回答：", "Input needed: ") + agentSessionDisplayTitle(tab)
+	a.notifyDetailed(title, a.agentNotifySubtitle(tab), agentElicitSummary(req), tab.ID, true)
+}
+
+func (a *App) notifyAgentFinished(tab *Tab) {
+	if tab == nil || tab.cover {
+		return
+	}
+	title := t("已完成：", "Finished: ") + agentSessionDisplayTitle(tab)
+	body := t("本轮任务已结束，点击查看结果", "Turn finished — click to review")
+	a.notifyDetailed(title, a.agentNotifySubtitle(tab), body, tab.ID, false)
+}
+
+func (a *App) notifyAgentFailed(tab *Tab, errMsg string) {
+	if tab == nil || tab.cover {
+		return
+	}
+	title := t("会话出错：", "Session error: ") + agentSessionDisplayTitle(tab)
+	body := strings.TrimSpace(errMsg)
+	if body == "" {
+		body = t("会话意外中止，请查看日志", "Session failed — check logs")
+	}
+	a.notifyDetailed(title, a.agentNotifySubtitle(tab), truncateRunes(body, 110), tab.ID, true)
+}
+
+// pendingApprovalSummary returns all ACP tabs currently waiting on user
+// approval or elicitation input, along with the total queued request count.
+func (a *App) pendingApprovalSummary() ([]*Tab, int) {
+	if a.runs == nil {
+		return nil, 0
+	}
+	var tabs []*Tab
+	total := 0
+	for _, tab := range a.runs.List() {
+		if !tab.IsAgent() || tab.cover {
+			continue
+		}
+		n := 0
+		if tab.agentRequest != nil {
+			n += max(1, tab.agentRequestPending)
+		}
+		if tab.agentElicit != nil {
+			n += max(1, tab.agentElicitPending)
+		}
+		if n == 0 && tab.agentStatus == acpservice.StatusNeedsInput {
+			n = 1
+		}
+		if n > 0 {
+			tabs = append(tabs, tab)
+			total += n
+		}
+	}
+	return tabs, total
+}
+
+// jumpToAgentTab switches project, mode, and active tab straight to tabID.
+func (a *App) jumpToAgentTab(tabID string) {
+	if a.runs == nil || tabID == "" {
+		return
+	}
+	tab := a.runs.Get(tabID)
+	if tab == nil {
+		return
+	}
+	if tab.ProjectID != "" && tab.ProjectID != a.activeProject {
+		a.switchProject(tab.ProjectID)
+	}
+	if a.mode() != workspace.Agent {
+		a.switchMode(workspace.Agent)
+	}
+	a.setActiveRun(tab.ID)
+	tab.agentUnreadDone = false
+	a.syncAttentionIndicators()
+}
+
+// jumpToPendingApproval cycles through all tabs awaiting approval/input,
+// setting a return anchor when jumping from Code or Git so ⌘[ returns cleanly.
+func (a *App) jumpToPendingApproval(delta int) {
+	tabs, _ := a.pendingApprovalSummary()
+	if len(tabs) == 0 {
+		return
+	}
+	prevMode := a.mode()
+	prevProject := a.activeProject
+	if prevMode != workspace.Agent {
+		a.jumpToAgentTab(tabs[0].ID)
+		a.recordReturnAnchor(prevMode, prevProject)
+		return
+	}
+	idx := -1
+	for i, tab := range tabs {
+		if tab.ID == a.activeTab {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		a.jumpToAgentTab(tabs[0].ID)
+		return
+	}
+	next := (idx + delta) % len(tabs)
+	if next < 0 {
+		next += len(tabs)
+	}
+	a.jumpToAgentTab(tabs[next].ID)
+}
+
+func (a *App) recordReturnAnchor(from workspace.Mode, fromProject string) {
+	label := t("返回代码", "Back to Code")
+	if from == workspace.Git {
+		label = t("返回 Git", "Back to Git")
+	}
+	a.returnTo = returnAnchor{active: true, mode: from, projectID: fromProject, label: label}
 }
 
 // stampTurn remembers when the current turn began so the live row can count

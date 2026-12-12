@@ -8,20 +8,21 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/launch"
 )
 
-// TestResolveTerminalUsesServerDirectory proves the daemon resolves the
-// executable and validates the working directory on the server, not the client.
-func TestResolveTerminalUsesServerDirectory(t *testing.T) {
+// TestResolveACPUsesServerAgentCommand proves the daemon resolves the ACP
+// command line on the server side.
+func TestResolveACPUsesServerAgentCommand(t *testing.T) {
 	dir := t.TempDir()
+	agent, err := launch.Builtin(launch.DeepSeek)
+	if err != nil {
+		t.Fatal(err)
+	}
 	req := launch.Request{
-		Agent: launch.CustomAgent("custom:probe", "Probe", launch.Template{
-			Executable:      "sh",
-			NewArguments:    []string{"-c", "echo {prompt}"},
-			ResumeArguments: []string{"-c", "true"},
-		}),
+		Agent:     agent,
 		Project:   launch.Project{Name: "probe", Path: dir},
 		Directory: dir,
+		Settings:  launch.Settings{ExecutablePath: "/bin/sh"},
 	}
-	raw, err := json.Marshal(ResolveParams{Request: req, Prompt: "hello"})
+	raw, err := json.Marshal(ResolveParams{Request: req, ACP: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,18 +31,9 @@ func TestResolveTerminalUsesServerDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	spec, ok := out.(map[string]any)["spec"].(launch.Spec)
-	if !ok {
-		t.Fatalf("resolve returned %T, want spec", out)
-	}
-	if spec.Cwd != dir {
-		t.Errorf("cwd = %q, want %q", spec.Cwd, dir)
-	}
-	if len(spec.Argv) == 0 || spec.Argv[0] == "sh" {
-		t.Errorf("argv = %q, want a resolved executable path", spec.Argv)
-	}
-	if spec.Prompt != "hello" {
-		t.Errorf("prompt = %q, want hello", spec.Prompt)
+	argv, ok := out.(map[string]any)["argv"].([]string)
+	if !ok || len(argv) < 2 || argv[0] != "/bin/sh" {
+		t.Fatalf("argv = %#v, want /bin/sh ...", out)
 	}
 }
 

@@ -38,14 +38,6 @@ func (a *App) terminalView(c *ui.Context) {
 		a.closeConfirm(c)
 		// The strip and the surface are one card: the Swift column draws no rule between them.
 		tab := a.runs.Get(a.activeTab)
-		if tab != nil && tab.IsWeb() {
-			// An embedded DSH session draws its own view; the strip above
-			// is the app's, so the tab still closes and switches here.
-			a.focusedTerm = nil
-			a.webTabView(c, tab)
-			a.terminalFooter(c, tab)
-			return
-		}
 		if tab != nil && tab.IsAgent() && a.coverTab() == nil {
 			// An ACP conversation draws its own timeline and composer; the
 			// strip above stays the app's, as it is for embedded sessions.
@@ -245,7 +237,7 @@ func (a *App) tabStrip(c *ui.Context) {
 // wears the agent it runs, while a blank page wears the agent its composer
 // would start.
 func (a *App) tabMarkKind(tab *Tab) string {
-	if tab.IsWeb() || tab.IsAgent() || tab.Term() != nil {
+	if tab.IsAgent() || tab.Term() != nil {
 		return tab.AgentKind
 	}
 	return a.draftAgentKind()
@@ -527,10 +519,6 @@ func (a *App) agentPickerList(c *ui.Context, pick func(kind string)) {
 			}
 			a.agentPickerRow(c, name, agent.Name, slices.Contains(chosen, name), pick)
 		}
-		for _, definition := range a.customAgents() {
-			kind := customAgentKind(definition.ID)
-			a.agentPickerRow(c, kind, definition.Name, slices.Contains(chosen, kind), pick)
-		}
 	})
 }
 
@@ -594,11 +582,6 @@ func (a *App) draftAgentName() string {
 	kind := a.draftAgentKind()
 	if kind == "" {
 		return t("没有可用 Agent", "No agent available")
-	}
-	if id, ok := strings.CutPrefix(kind, "custom:"); ok {
-		if definition, found := a.customAgentFor(id); found {
-			return definition.Name
-		}
 	}
 	if agent, err := launch.Builtin(launch.Kind(kind)); err == nil {
 		return agent.Name

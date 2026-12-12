@@ -107,19 +107,6 @@ var agentGuides = map[string]agentInstallGuide{
 		Note:    "Adapted to omp 18.1.20's session-directory slug rule.",
 		DocsURL: "https://github.com/can1357/oh-my-pi#install",
 	},
-	"pi": {
-		Summary:  "Pi 编程 Agent，按 1.x 的会话参数与 cwd-slug 布局适配。",
-		Minimum:  "1.0.0",
-		Verified: "1.3.0",
-		Commands: []agentInstallCommand{
-			{"homebrew", "brew install pi-coding-agent", ""},
-			{"node", "npm install -g @earendil-works/pi-coding-agent", ""},
-			{"official", "curl -fsSL https://pi.dev/install.sh | sh", ""},
-		},
-		Upgrade: "brew upgrade pi-coding-agent",
-		Note:    "Adapted to the Pi 1.x session flags and cwd-slug layout.",
-		DocsURL: "https://pi.dev/docs/latest",
-	},
 }
 
 // agentGuideFor reads the guide of a built-in kind, by its settings key.
@@ -294,7 +281,6 @@ var agentHomepages = map[string]string{
 	"deepseek":    "https://github.com/ccch1mneyyy/dsh-TUI#readme",
 	"antigravity": "https://antigravity.google/docs",
 	"omp":         "https://github.com/can1357/oh-my-pi#install",
-	"pi":         "https://pi.dev/docs/latest",
 }
 
 // settingsAgentActions is the line under an agent's overrides: where its site is,

@@ -51,7 +51,7 @@ func TestResumeRunningSessionActivatesItsTab(t *testing.T) {
 	tab := &Tab{ID: "tab-1", ProjectID: project.ID, Surface: "main", SessionID: "s-1"}
 	state.runs.tabs = append(state.runs.tabs, tab)
 	state.activeTab = ""
-	session := agentsession.AgentSession{ID: "s-1", Agent: agentsession.Pi, ProjectID: project.ID, Title: "hi"}
+	session := agentsession.AgentSession{ID: "s-1", Agent: agentsession.ClaudeCode, ProjectID: project.ID, Title: "hi"}
 
 	state.openSession(project, session)
 	if state.activeTab != tab.ID {
@@ -103,17 +103,17 @@ func TestRailDrawsRunningSessionOnce(t *testing.T) {
 	defer term.Close()
 
 	session := agentsession.AgentSession{
-		ID: "s-1", Agent: agentsession.Pi, ProjectID: "p1",
+		ID: "s-1", Agent: agentsession.ClaudeCode, ProjectID: "p1",
 		Title: "会话标题", LastActiveAt: time.Now(),
 	}
-	tab := &Tab{ID: "tab-1", ProjectID: "p1", Surface: "main", AgentKind: "pi", SessionID: "s-1", Title: "π - 会话标题", term: term}
+	tab := &Tab{ID: "tab-1", ProjectID: "p1", Surface: "main", AgentKind: "claudeCode", SessionID: "s-1", Title: "claude - 会话标题", term: term}
 	_, tt := railTestState(t, session, tab)
 	tt.Frame()
 
 	if n := countText(tt, "会话标题"); n != 1 {
 		t.Errorf("the history title appears %d times, want once: one row per conversation", n)
 	}
-	if n := countText(tt, "π - 会话标题"); n != 0 {
+	if n := countText(tt, "claude - 会话标题"); n != 0 {
 		t.Errorf("a running row of its own was drawn %d times for a session with a history row", n)
 	}
 	if n := countText(tt, tr("运行中", "Running")); n != 1 {
@@ -122,7 +122,7 @@ func TestRailDrawsRunningSessionOnce(t *testing.T) {
 
 	// A session the index has not caught up with yet keeps a running row, or it
 	// would be invisible until the transcript is scanned.
-	fresh := &Tab{ID: "tab-2", ProjectID: "p1", Surface: "main", AgentKind: "pi", Title: "新会话", term: term}
+	fresh := &Tab{ID: "tab-2", ProjectID: "p1", Surface: "main", AgentKind: "claudeCode", Title: "新会话", term: term}
 	_, tt2 := railTestState(t, session, tab, fresh)
 	tt2.Frame()
 	if n := countText(tt2, "新会话"); n != 1 {
@@ -188,7 +188,7 @@ func TestResumeRunningACPSessionActivatesExistingTab(t *testing.T) {
 
 	session := agentsession.AgentSession{
 		ID:        "conv-123",
-		Agent:     agentsession.Pi,
+		Agent:     agentsession.Antigravity,
 		ProjectID: project.ID,
 		Title:     "Casual Greeting",
 	}

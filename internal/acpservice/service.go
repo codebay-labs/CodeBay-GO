@@ -58,9 +58,19 @@ type StartParams struct {
 	Resume string `json:"resume,omitempty"`
 	// Restore marks a launch-time reopen: a provider that refuses the id
 	// fails the start instead of fabricating a replacement session.
-	Restore     bool   `json:"restore,omitempty"`
-	AutoApprove bool   `json:"auto_approve,omitempty"`
-	Version     string `json:"version,omitempty"`
+	Restore     bool               `json:"restore,omitempty"`
+	AutoApprove bool               `json:"auto_approve,omitempty"`
+	InitialPerm *PendingPermission `json:"initial_permission,omitempty"`
+	Version     string             `json:"version,omitempty"`
+}
+
+// PendingPermission is a permission change scheduled to take effect at the next
+// turn boundary (or immediately on steer/cancel), or passed at session start.
+type PendingPermission struct {
+	Kind     string `json:"kind"` // "config" | "mode" | "auto_approve"
+	ConfigID string `json:"config_id,omitempty"`
+	Value    string `json:"value,omitempty"`
+	Enabled  bool   `json:"enabled,omitempty"`
 }
 
 // Attachment is one file or image the composer sends with a message.
@@ -85,11 +95,14 @@ type ApproveParams struct {
 	OptionID  string `json:"option_id"`
 }
 
-// SetConfigParams changes one session setting.
+// SetConfigParams changes one session setting. When controls running-turn
+// permission changes: ""/"auto"/"queue" queues until the current turn ends;
+// "steer" interrupts the current turn so the change applies immediately.
 type SetConfigParams struct {
 	ID       string `json:"id"`
 	ConfigID string `json:"config_id"`
 	Value    string `json:"value"`
+	When     string `json:"when,omitempty"`
 }
 
 // AutoApproveParams turns client-side auto-approval on or off: when on, the
@@ -99,6 +112,14 @@ type SetConfigParams struct {
 type AutoApproveParams struct {
 	ID      string `json:"id"`
 	Enabled bool   `json:"enabled"`
+	When    string `json:"when,omitempty"`
+}
+
+// PendingPermParams applies immediately ("apply_now") or cancels ("cancel") a
+// queued permission change on a session.
+type PendingPermParams struct {
+	ID     string `json:"id"`
+	Action string `json:"action"` // "apply_now" | "cancel"
 }
 
 // IDParams names one session.
@@ -222,8 +243,9 @@ type MetaEvent struct {
 	Commands    []acp.Command      `json:"commands,omitempty"`
 	Jobs        []Activity         `json:"jobs,omitempty"`
 	Agents      []Activity         `json:"agents,omitempty"`
-	ImagePrompt bool               `json:"image_prompt"`
-	AutoApprove bool               `json:"auto_approve"`
+	ImagePrompt       bool               `json:"image_prompt"`
+	AutoApprove       bool               `json:"auto_approve"`
+	PendingPermission *PendingPermission `json:"pending_permission,omitempty"`
 }
 
 // FileStat is one file the turn changed, with git's line counts.
@@ -283,6 +305,7 @@ type Session struct {
 	started      time.Time
 
 	autoApprove    bool
+	pendingPerm    *PendingPermission
 	replaying      bool
 	titled         bool
 	titleSeeded    bool
@@ -504,6 +527,14 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	sess.currentMode = info.CurrentMode
 	sess.status = StatusReady
 	sess.mu.Unlock()
+	if p.InitialPerm != nil {
+		if err := s.applyPermissionNow(sess, *p.InitialPerm); err != nil {
+			// Best-effort at start: report non-fatally so the session remains usable.
+			if loadWarning == "" {
+				loadWarning = "permission preference not applied: " + err.Error()
+			}
+		}
+	}
 	s.emitStatus(sess, "")
 	if loadWarning != "" {
 		// The tab lives on a new provider session; say why the history is gone
@@ -978,6 +1009,7 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 			sess.mu.Unlock()
 			s.emit(protocol.EventAgentEntry, EntryEvent{ID: sess.id, Index: i, Entry: e})
 			s.emitStatus(sess, message)
+			s.applyPendingPermission(sess)
 			s.drainQueue(sess)
 			return
 		}
@@ -996,6 +1028,7 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 			s.emit(protocol.EventAgentEntry, EntryEvent{ID: sess.id, Index: ch.Index, Entry: entries[k]})
 		}
 		s.reportChanges(sess)
+		s.applyPendingPermission(sess)
 		s.emitStatus(sess, "")
 		s.drainQueue(sess)
 	}()
@@ -1110,6 +1143,8 @@ func fileURI(path string) string {
 }
 
 // SetConfig changes one session setting and reports the new state.
+// When changing a permission mode while a turn is running, it queues the change
+// to apply atomically before the next turn unless When == "steer" interrupts now.
 func (s *Service) SetConfig(_ context.Context, raw json.RawMessage) (any, error) {
 	var p SetConfigParams
 	if err := json.Unmarshal(raw, &p); err != nil {
@@ -1121,15 +1156,42 @@ func (s *Service) SetConfig(_ context.Context, raw json.RawMessage) (any, error)
 	}
 	sess.mu.Lock()
 	client, sessionID := sess.client, sess.provider
-	boolean, isConfig := false, false
+	running := sess.status == StatusRunning || sess.status == StatusNeedsInput
+	boolean, isConfig, isPermConfig := false, false, false
+	currentConfigValue := ""
 	for _, o := range sess.config {
 		if o.ID == p.ConfigID {
 			boolean = o.Type == "boolean"
 			isConfig = true
+			currentConfigValue = o.CurrentValue
+			isPermConfig = o.Category == "mode" || o.ID == "mode"
 			break
 		}
 	}
 	useMode := !isConfig && p.ConfigID == "mode" && len(sess.modes) > 0
+	isPerm := useMode || isPermConfig || p.ConfigID == "mode"
+	currentMode := sess.currentMode
+	if isPerm && running {
+		alreadyActive := (useMode && currentMode == p.Value) || (isConfig && currentConfigValue == p.Value)
+		if alreadyActive {
+			sess.pendingPerm = nil
+			sess.mu.Unlock()
+			s.emitMeta(sess)
+			return map[string]any{"id": p.ID, "queued": false}, nil
+		}
+		perm := &PendingPermission{Kind: "config", ConfigID: p.ConfigID, Value: p.Value}
+		if useMode {
+			perm.Kind = "mode"
+			perm.ConfigID = ""
+		}
+		sess.pendingPerm = perm
+		sess.mu.Unlock()
+		s.emitMeta(sess)
+		if p.When == "steer" {
+			s.cancelForSteer(sess)
+		}
+		return map[string]any{"id": p.ID, "queued": true}, nil
+	}
 	sess.mu.Unlock()
 	if client == nil || sessionID == "" {
 		return nil, protocol.Errorf(protocol.CodeBusy, "the agent is not ready")
@@ -1142,6 +1204,9 @@ func (s *Service) SetConfig(_ context.Context, raw json.RawMessage) (any, error)
 		}
 		sess.mu.Lock()
 		sess.currentMode = p.Value
+		if isPerm {
+			sess.pendingPerm = nil
+		}
 		sess.mu.Unlock()
 		s.emitMeta(sess)
 		return map[string]any{"id": p.ID}, nil
@@ -1163,12 +1228,18 @@ func (s *Service) SetConfig(_ context.Context, raw json.RawMessage) (any, error)
 			}
 		}
 	}
+	if isPerm {
+		sess.pendingPerm = nil
+	}
 	sess.mu.Unlock()
 	s.emitMeta(sess)
 	return map[string]any{"id": p.ID}, nil
 }
 
 // SetAutoApprove turns client-side auto-approval on or off for one session.
+// Tightening permissions (enabled=false) or explicitly requesting queue/steer
+// while a turn is running defers the switch to the turn boundary (or interrupts
+// immediately on steer), matching native permission modes.
 func (s *Service) SetAutoApprove(_ context.Context, raw json.RawMessage) (any, error) {
 	var p AutoApproveParams
 	if err := json.Unmarshal(raw, &p); err != nil {
@@ -1179,7 +1250,27 @@ func (s *Service) SetAutoApprove(_ context.Context, raw json.RawMessage) (any, e
 		return nil, protocol.Errorf(protocol.CodeInvalidParams, "no agent session %q", p.ID)
 	}
 	sess.mu.Lock()
+	running := sess.status == StatusRunning || sess.status == StatusNeedsInput
+	deferChange := running && (!p.Enabled || p.When == "queue" || p.When == "steer")
+	if deferChange {
+		if sess.autoApprove == p.Enabled {
+			sess.pendingPerm = nil
+			cur := sess.autoApprove
+			sess.mu.Unlock()
+			s.emitMeta(sess)
+			return map[string]any{"id": p.ID, "enabled": cur, "queued": false}, nil
+		}
+		sess.pendingPerm = &PendingPermission{Kind: "auto_approve", Enabled: p.Enabled}
+		cur := sess.autoApprove
+		sess.mu.Unlock()
+		s.emitMeta(sess)
+		if p.When == "steer" {
+			s.cancelForSteer(sess)
+		}
+		return map[string]any{"id": p.ID, "enabled": cur, "queued": true}, nil
+	}
 	sess.autoApprove = p.Enabled
+	sess.pendingPerm = nil
 	// Turning auto-approval on answers every pending permission in the queue.
 	var pending []*pendingPermission
 	if p.Enabled && len(sess.requests) > 0 {
@@ -1208,6 +1299,229 @@ func (s *Service) SetAutoApprove(_ context.Context, raw json.RawMessage) (any, e
 	}
 	s.emitMeta(sess)
 	return map[string]any{"id": p.ID, "enabled": p.Enabled}, nil
+}
+
+// PendingPerm handles agent.pendingPermission: "apply_now" interrupts the active
+// turn (or applies immediately if ready); "cancel" drops the queued change.
+func (s *Service) PendingPerm(_ context.Context, raw json.RawMessage) (any, error) {
+	var p PendingPermParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
+	}
+	sess := s.session(p.ID)
+	if sess == nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "no agent session %q", p.ID)
+	}
+	switch p.Action {
+	case "cancel":
+		sess.mu.Lock()
+		sess.pendingPerm = nil
+		sess.mu.Unlock()
+		s.emitMeta(sess)
+		return map[string]any{"id": p.ID}, nil
+	case "apply_now":
+		sess.mu.Lock()
+		hasPending := sess.pendingPerm != nil
+		running := sess.status == StatusRunning || sess.status == StatusNeedsInput
+		sess.mu.Unlock()
+		if !hasPending {
+			return map[string]any{"id": p.ID}, nil
+		}
+		if running {
+			s.cancelForSteer(sess)
+			return map[string]any{"id": p.ID, "steering": true}, nil
+		}
+		s.applyPendingPermission(sess)
+		return map[string]any{"id": p.ID, "applied": true}, nil
+	default:
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "unknown pendingPermission action %q", p.Action)
+	}
+}
+
+// cancelForSteer interrupts the current turn and releases any blocked approval
+// or elicitation so the turn goroutine unwinds into applyPendingPermission.
+func (s *Service) cancelForSteer(sess *Session) {
+	sess.mu.Lock()
+	if sess.closed || sess.client == nil || sess.provider == "" {
+		sess.mu.Unlock()
+		return
+	}
+	sess.cancelling = true
+	client, sessionID := sess.client, sess.provider
+	reqs := sess.requests
+	sess.requests = nil
+	elicits := sess.elicitations
+	sess.elicitations = nil
+	sess.mu.Unlock()
+	for _, r := range reqs {
+		select {
+		case r.answer <- "":
+		default:
+		}
+	}
+	for _, e := range elicits {
+		select {
+		case e.answer <- acp.ElicitationAnswer{Action: "cancel"}:
+		default:
+		}
+	}
+	_ = client.Cancel(sessionID)
+}
+
+// applyPendingPermission pops any queued permission change and applies it
+// atomically before the next turn starts. Errors are surfaced in the timeline.
+func (s *Service) applyPendingPermission(sess *Session) {
+	sess.mu.Lock()
+	if sess.closed || sess.pendingPerm == nil {
+		sess.mu.Unlock()
+		return
+	}
+	perm := *sess.pendingPerm
+	sess.pendingPerm = nil
+	sess.mu.Unlock()
+
+	if err := s.applyPermissionNow(sess, perm); err != nil {
+		message := "failed to switch permission mode: " + err.Error()
+		sess.mu.Lock()
+		i := sess.timeline.PushError(message)
+		e := sess.timeline.Entries[i]
+		sess.err = message
+		sess.mu.Unlock()
+		s.emit(protocol.EventAgentEntry, EntryEvent{ID: sess.id, Index: i, Entry: e})
+		s.emitStatus(sess, message)
+	}
+	s.emitMeta(sess)
+}
+
+// applyPermissionNow sends one permission choice to a ready session.
+func (s *Service) applyPermissionNow(sess *Session, perm PendingPermission) error {
+	sess.mu.Lock()
+	client, sessionID := sess.client, sess.provider
+	closed := sess.closed
+	ownModes := sess.ownModes()
+	config := append([]acp.ConfigOption(nil), sess.config...)
+	modes := append([]acp.ModeOption(nil), sess.modes...)
+	currentMode := sess.currentMode
+	sess.mu.Unlock()
+	if closed {
+		return nil
+	}
+	switch perm.Kind {
+	case "auto_approve":
+		sess.mu.Lock()
+		sess.autoApprove = perm.Enabled
+		sess.mu.Unlock()
+		return nil
+	case "mode":
+		if perm.Value == "" || client == nil || sessionID == "" {
+			return nil
+		}
+		if len(modes) == 0 {
+			// Agent switched to configOptions instead of legacy modes: fall back
+			// when a "mode" config option exists with that value.
+			if opt, ok := acp.FindConfig(config, "mode"); ok && hasConfigOptionValue(opt, perm.Value) {
+				perm.Kind = "config"
+				perm.ConfigID = opt.ID
+			} else {
+				return nil
+			}
+		} else {
+			if !hasModeID(modes, perm.Value) || currentMode == perm.Value {
+				return nil
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := client.SetMode(ctx, sessionID, perm.Value); err != nil {
+				return err
+			}
+			sess.mu.Lock()
+			sess.currentMode = perm.Value
+			sess.mu.Unlock()
+			return nil
+		}
+	case "config":
+		if perm.Value == "" || client == nil || sessionID == "" {
+			return nil
+		}
+	default:
+		return nil
+	}
+	// Kind == "config" (or fallback from "mode" above).
+	configID := perm.ConfigID
+	if configID == "" {
+		if opt, ok := acp.FindConfig(config, "mode"); ok {
+			configID = opt.ID
+		} else if len(modes) > 0 && hasModeID(modes, perm.Value) {
+			if currentMode == perm.Value {
+				return nil
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := client.SetMode(ctx, sessionID, perm.Value); err != nil {
+				return err
+			}
+			sess.mu.Lock()
+			sess.currentMode = perm.Value
+			sess.mu.Unlock()
+			return nil
+		} else if !ownModes {
+			return nil
+		}
+	}
+	boolean := false
+	found := false
+	for _, o := range config {
+		if o.ID == configID {
+			if !hasConfigOptionValue(o, perm.Value) || o.CurrentValue == perm.Value {
+				return nil
+			}
+			boolean = o.Type == "boolean"
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	updated, err := client.SetConfigOption(ctx, sessionID, configID, perm.Value, boolean)
+	if err != nil {
+		return err
+	}
+	sess.mu.Lock()
+	if len(updated) > 0 {
+		sess.config = updated
+	} else {
+		for i, o := range sess.config {
+			if o.ID == configID {
+				sess.config[i].CurrentValue = perm.Value
+			}
+		}
+	}
+	sess.mu.Unlock()
+	return nil
+}
+
+func hasModeID(modes []acp.ModeOption, id string) bool {
+	for _, m := range modes {
+		if m.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func hasConfigOptionValue(opt acp.ConfigOption, value string) bool {
+	if opt.Type == "boolean" {
+		return value == "true" || value == "false"
+	}
+	for _, v := range opt.Options {
+		if v.Value == value {
+			return true
+		}
+	}
+	return false
 }
 
 // Approve answers one pending permission request of a session.
@@ -1574,9 +1888,10 @@ func (s *Service) List(context.Context, json.RawMessage) (any, error) {
 			"config":     sess.config, "modes": sess.modes, "current_mode": sess.currentMode,
 			"usage": sess.usage, "commands": sess.commands,
 			"jobs": sess.jobs, "agents": sess.agents,
-			"image_prompt":  sess.caps.PromptCapabilities.Image,
-			"auto_approve":  sess.autoApprove,
-			"changes":       sess.turnChanges,
+			"image_prompt":       sess.caps.PromptCapabilities.Image,
+			"auto_approve":       sess.autoApprove,
+			"pending_permission": sess.pendingPerm,
+			"changes":            sess.turnChanges,
 			"changes_added": sess.turnAdded, "changes_removed": sess.turnRemoved,
 			"queue":  sess.queue,
 			"stderr": sess.stderr,
@@ -1651,8 +1966,17 @@ func (s *Service) emitMeta(sess *Session) {
 	meta := MetaEvent{
 		ID: sess.id, Config: sess.config, Modes: sess.modes, CurrentMode: sess.currentMode,
 		Usage: sess.usage, Commands: sess.commands, ImagePrompt: sess.caps.PromptCapabilities.Image,
-		AutoApprove: sess.autoApprove, Jobs: sess.jobs, Agents: sess.agents,
+		AutoApprove: sess.autoApprove, PendingPermission: clonePendingPerm(sess.pendingPerm),
+		Jobs: sess.jobs, Agents: sess.agents,
 	}
 	sess.mu.Unlock()
 	s.emit(protocol.EventAgentMeta, meta)
+}
+
+func clonePendingPerm(p *PendingPermission) *PendingPermission {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	return &cp
 }

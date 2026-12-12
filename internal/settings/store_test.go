@@ -407,17 +407,17 @@ func TestPluginInstallsAndCustomAgentsRoundTrip(t *testing.T) {
 	}
 }
 
-func TestRejectsBadInstalledAt(t *testing.T) {
+func TestLegacyKeysPassThrough(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
-	broken := `{"pluginInstalls":{"mine":{"installedAt":"yesterday"}}}`
-	if err := os.WriteFile(path, []byte(broken), 0o600); err != nil {
+	legacy := `{"acpMode":true,"dshEmbeddedView":true,"pluginInstalls":{"mine":{"installedAt":"yesterday"}}}`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(path).Load(); !errors.Is(err, ErrCorrupt) {
-		t.Fatalf("err %v", err)
+	if _, err := Open(path).Load(); err != nil {
+		t.Fatalf("legacy keys should pass through cleanly: %v", err)
 	}
-	if _, err := Open(path).Patch(map[string]any{"logLevel": "debug"}); !errors.Is(err, ErrCorrupt) {
-		t.Fatalf("patch err %v", err)
+	if _, err := Open(path).Patch(map[string]any{"logLevel": "debug"}); err != nil {
+		t.Fatalf("patch with legacy keys failed: %v", err)
 	}
 }
 

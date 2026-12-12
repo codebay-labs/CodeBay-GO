@@ -11,12 +11,25 @@ type Palette struct {
 	// SettingsGround and SettingsSide are the settings window's own ground and
 	// sidebar: the window is a different surface from the main one.
 	SettingsGround, SettingsSide ui.Color
+	// PopoverGround is the fill mygo uses for floating popovers and dialogs,
+	// kept neutral rather than taking the window's atmospheric backdrop.
+	PopoverGround ui.Color
 
 	Canvas, Surface, Raised, Rail, SideFill ui.Color
-	// Activity is the permanent activity rail's ground, a step under the
-	// drawer's Rail so the three columns read rail < drawer < main.
-	Activity        ui.Color
-	Chip, ChipHover ui.Color
+	// Activity is the permanent activity rail's fallback token; the rail itself
+	// sits transparently on the window's bottommost backdrop.
+	Activity ui.Color
+	// RailGlyph..RailActiveShadow style the activity rail controls drawn
+	// directly over the window's neutral canvas backdrop.
+	RailGlyph, RailGlyphActive, RailHover             ui.Color
+	RailActiveFill, RailActiveEdge, RailActiveShadow  ui.Color
+	// Drawer..DrawerFaint style the frosted floating sidebar card (Agent
+	// sessions, Code explorer, Git commit tree) hovering over the backdrop.
+	Drawer, DrawerEdge, DrawerShadow, DrawerDivider           ui.Color
+	DrawerWell, DrawerWellHover, DrawerWellEdge               ui.Color
+	DrawerSelected, DrawerSelectedEdge, DrawerSelectedShadow  ui.Color
+	DrawerHover, DrawerPressed, DrawerMuted, DrawerFaint      ui.Color
+	Chip, ChipHover                                           ui.Color
 	// SidebarHoverFill and SidebarPressedFill are the rail's pointer states,
 	// a step under the selected row's plate.
 	SidebarHoverFill, SidebarPressedFill ui.Color
@@ -45,33 +58,56 @@ func hexa(v uint32, alpha float32) ui.Color {
 // Light is the light palette.
 func Light() Palette {
 	return Palette{
-		Canvas:         hex(0xEFEFEF),
+		Canvas:         hex(0xEFEFF2),
 		SettingsGround: hex(0xEFEFF0),
 		SettingsSide:   hex(0xF5F5F7),
+		PopoverGround:  hex(0xF6F7FA),
 		Surface:        hex(0xFFFFFF),
 		Raised:         hex(0xF5F5F7),
-		Rail:           hex(0xF7F7F8),
-		Activity:       hex(0xEFEFF1),
+		Rail:           hex(0xF7F8FA),
+		Activity:       hex(0xEFEFF2),
 		SideFill:       hex(0xF4F4F5),
-		Chip:           hex(0xF2F2F2),
-		ChipHover:      hex(0xEDEDEF),
+		Chip:           hex(0xF2F3F6),
+		ChipHover:      hex(0xEAECEF),
+
+		RailGlyph:        hex(0x636976),
+		RailGlyphActive:  hex(0x1C1F26),
+		RailHover:        hexa(0x181B22, 0.06),
+		RailActiveFill:   hex(0xFFFFFF),
+		RailActiveEdge:   hexa(0x181B22, 0.08),
+		RailActiveShadow: hexa(0x181B22, 0.09),
+
+		Drawer:               hex(0xF7F8FA),
+		DrawerEdge:           hexa(0x181B22, 0.06),
+		DrawerShadow:         hexa(0x181B22, 0.05),
+		DrawerDivider:        hexa(0x181B22, 0.06),
+		DrawerWell:           hex(0xFFFFFF),
+		DrawerWellHover:      hex(0xF1F2F6),
+		DrawerWellEdge:       hexa(0x181B22, 0.08),
+		DrawerSelected:       hex(0xFFFFFF),
+		DrawerSelectedEdge:   hexa(0x181B22, 0.08),
+		DrawerSelectedShadow: hexa(0x181B22, 0.06),
+		DrawerHover:          hexa(0x181B22, 0.045),
+		DrawerPressed:        hexa(0x181B22, 0.08),
+		DrawerMuted:          hex(0x5C6270),
+		DrawerFaint:          hex(0x888E9B),
 
 		SidebarHoverFill:   hexa(0x000000, 0.06),
 		SidebarPressedFill: hexa(0x000000, 0.09),
-		SelectedRow:        hex(0xE8EFF6),
+		SelectedRow:        hex(0xEBF0FA),
 		Tile:               hex(0xFFFFFF),
 		OnInk:              hex(0xFFFFFF),
-		CardShadow:         hexa(0x000000, 0.04),
+		CardShadow:         hexa(0x181B22, 0.06),
 		Ink:                hex(0x242424),
 		Muted:              hex(0x777777),
 		Label:              hex(0x8E8E93),
 		Faint:              hex(0xA0A0A0),
 		Hairline:           hexa(0x000000, 0.08),
-		Separator:          hex(0xEAEAEA),
+		Separator:          hex(0xECEEF2),
 		Edge:               hexa(0x000000, 0.14),
-		CardEdge:           hexa(0x000000, 0.04),
+		CardEdge:           hexa(0x181B22, 0.07),
 		ProjectBorder:      hex(0xE2E2E2),
-		FooterRule:         hex(0xF0F0F0),
+		FooterRule:         hex(0xF1F2F6),
 		Ring:               hexa(0x3A3A40, 0.55),
 		Hover:              hexa(0x000000, 0.05),
 		Selection:          hexa(0x000000, 0.07),
@@ -90,38 +126,61 @@ func Light() Palette {
 func Dark() Palette {
 	return Palette{
 		Dark:           true,
-		Canvas:         hex(0x0F0F0F),
+		Canvas:         hex(0x090A0D),
 		SettingsGround: hex(0x0D0D0F),
 		SettingsSide:   hex(0x1C1C1E),
+		PopoverGround:  hex(0x1C1D22),
 		Surface:        hex(0x161616),
 		Raised:         hex(0x1E1E1E),
-		Rail:           hex(0x1C1C1F),
-		Activity:       hex(0x141416),
+		Rail:           hex(0x16171C),
+		Activity:       hex(0x090A0D),
 		SideFill:       hex(0x161616),
-		Chip:           hex(0x232323),
-		ChipHover:      hex(0x2C2C2E),
+		Chip:           hex(0x222328),
+		ChipHover:      hex(0x2B2D34),
+
+		RailGlyph:        hex(0x8A909E),
+		RailGlyphActive:  hex(0xF2F4F8),
+		RailHover:        hexa(0xFFFFFF, 0.07),
+		RailActiveFill:   hex(0x22242B),
+		RailActiveEdge:   hexa(0xFFFFFF, 0.11),
+		RailActiveShadow: hexa(0x000000, 0.38),
+
+		Drawer:               hex(0x16171C),
+		DrawerEdge:           hexa(0xFFFFFF, 0.08),
+		DrawerShadow:         hexa(0x000000, 0.36),
+		DrawerDivider:        hexa(0xFFFFFF, 0.06),
+		DrawerWell:           hex(0x1F2127),
+		DrawerWellHover:      hex(0x262931),
+		DrawerWellEdge:       hexa(0xFFFFFF, 0.07),
+		DrawerSelected:       hex(0x242730),
+		DrawerSelectedEdge:   hexa(0xFFFFFF, 0.10),
+		DrawerSelectedShadow: hexa(0x000000, 0.24),
+		DrawerHover:          hexa(0xFFFFFF, 0.05),
+		DrawerPressed:        hexa(0xFFFFFF, 0.09),
+		DrawerMuted:          hex(0x9FA5B2),
+		DrawerFaint:          hex(0x767C89),
 
 		SidebarHoverFill:   hexa(0xFFFFFF, 0.07),
 		SidebarPressedFill: hexa(0xFFFFFF, 0.10),
-		SelectedRow:        hexa(0x0071E3, 0.25),
-		Tile:               hex(0x48484B),
+		SelectedRow:        hexa(0x3B8BFF, 0.20),
+		Tile:               hex(0x2E313A),
 		OnInk:              hex(0x0D0D0F),
-		CardShadow:         hexa(0x000000, 0),
+		CardShadow:         hexa(0x000000, 0.40),
 		Ink:                hex(0xECECEC),
 		Muted:              hex(0x9A9A9A),
 		Label:              hex(0x8E8E93),
 		Faint:              hex(0x8A8A90),
 		Hairline:           hexa(0xFFFFFF, 0.10),
-		Separator:          hex(0x2A2A2A),
+		Separator:          hex(0x262830),
 		Edge:               hexa(0xFFFFFF, 0.16),
-		CardEdge:           hexa(0xFFFFFF, 0.06),
+		CardEdge:           hexa(0xFFFFFF, 0.08),
 		ProjectBorder:      hexa(0xFFFFFF, 0.08),
-		FooterRule:         hex(0x232323),
+		FooterRule:         hex(0x21232A),
 		Ring:               hexa(0xD8D8DE, 0.55),
 		Hover:              hexa(0xFFFFFF, 0.06),
 		Selection:          hexa(0xFFFFFF, 0.09),
 		Accent:             hex(0xD8D8DE),
-		Brand:              hex(0x0071E3),
+		Brand:              hex(0x3B8BFF),
 		Red:                hex(0xFF453A),
 		Amber:              hex(0xF0A25C),
 		Green:              hex(0x30D158),
@@ -204,12 +263,10 @@ func absF(f float32) float32 {
 }
 
 // popoverPalette is the palette for content drawn on a popover: mygo fills the
-// panel with the theme's Background — the canvas — not the page's ground, so the
-// hover has to be derived from the canvas too. Derived from a light page ground
-// it lands one level off the light canvas (#F0F0F1 on #F1F1F2), which reads as no
-// hover at all.
+// panel with the theme's Background (PopoverGround), not the page's ground, so
+// the hover has to be derived from that ground too.
 func (a *App) popoverPalette() Palette {
-	return a.palette.onGround(a.palette.Canvas)
+	return a.palette.onGround(a.palette.PopoverGround)
 }
 
 func PaletteFor(preference string, systemDark bool) Palette {
@@ -232,7 +289,7 @@ func (p Palette) Theme() *ui.Theme {
 		t = *ui.DarkTheme()
 	}
 	t.Dark = p.Dark
-	t.Background = p.Canvas
+	t.Background = p.PopoverGround
 	t.Surface = p.Surface
 	t.SurfaceHover = p.ChipHover
 	t.SurfacePressed = p.Chip
@@ -262,11 +319,13 @@ func (p Palette) Theme() *ui.Theme {
 
 // Layout tokens, in DIPs. Sizes live here and nowhere else.
 const (
-	railWidth float32 = 264
-	// activityRailWidth holds the native traffic lights: they span x=4..~56,
-	// so the rail leaves ~12pt of air past the green light — clear of the
-	// drawer edge without a wide empty gap.
-	activityRailWidth float32 = 68
+	railWidth    float32 = 264
+	railMinWidth float32 = 220
+	railMaxWidth float32 = 440
+	// activityRailWidth holds the native traffic lights (~10..63pt with X:7),
+	// leaving symmetrical ~10–11pt air on both sides and centering the rail
+	// controls directly beneath the yellow light.
+	activityRailWidth float32 = 74
 	lightsRowHeight   float32 = 40
 	railRowLeading    float32 = 22
 	railGutter        float32 = 12
@@ -312,3 +371,30 @@ const (
 	// The plate a session row's mark sits on.
 	sessionTileSize float32 = 22
 )
+
+// drawWindowBackdrop paints the window's unified bottommost neutral canvas:
+// understated and theme-agnostic so any light or dark workspace theme pairs
+// cleanly with the activity rail and floating rounded cards.
+func (a *App) drawWindowBackdrop(p *ui.Painter, r ui.Rect) {
+	if a.palette.Dark {
+		p.FillGradient(r, ui.LinearGradient{
+			Angle: 180,
+			Oklab: true,
+			Stops: []ui.GradientStop{
+				{Color: hex(0x0B0C0F), At: 0},
+				{Color: hex(0x090A0D), At: 0.55},
+				{Color: hex(0x07080A), At: 1},
+			},
+		}, 0)
+		return
+	}
+	p.FillGradient(r, ui.LinearGradient{
+		Angle: 180,
+		Oklab: true,
+		Stops: []ui.GradientStop{
+			{Color: hex(0xF1F2F5), At: 0},
+			{Color: hex(0xECEEF2), At: 0.55},
+			{Color: hex(0xE7E9EE), At: 1},
+		},
+	}, 0)
+}

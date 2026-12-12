@@ -26,7 +26,7 @@ func (a *App) homeShowsInk() bool {
 	if tab == nil {
 		return true
 	}
-	return !tab.IsWeb() && tab.Term() == nil
+	return tab.Term() == nil
 }
 
 // homeInkTarget is where the wash sits: 0 showing on the empty cover, 1 gone
@@ -286,15 +286,15 @@ func (a *App) ensureCoverSession() {
 		a.ensureBlankTab()
 		tab = a.runs.Get(a.activeTab)
 	}
-	if tab == nil || tab.IsWeb() || tab.Term() != nil || tab.IsAgent() {
-		return // a conversation or a terminal draws itself, not the cover
+	if tab == nil || tab.Term() != nil || tab.IsAgent() {
+		return // a conversation or a shell terminal draws itself, not the cover
 	}
 	project, ok := a.project(a.activeProject)
 	if !ok {
 		return
 	}
 	kind := a.draftAgentKind()
-	if kind == "" || !a.acpEnabledFor(project, kind) {
+	if kind == "" {
 		return
 	}
 	// Remote covers pre-start too, once the host backend is up (acpEnabledFor

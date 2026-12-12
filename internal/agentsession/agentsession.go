@@ -13,9 +13,7 @@ import (
 	"time"
 )
 
-// AgentKind is a coding agent's identity: a built-in raw value, or "custom:<id>"
-// for a user-defined agent. Identity is the raw value alone, so a kind with and
-// without its resolved definition compares equal.
+// AgentKind is a coding agent's identity.
 type AgentKind string
 
 // Built-ins keep their raw values: settings, indexes and saved tabs store them.
@@ -26,30 +24,10 @@ const (
 	DeepSeek    AgentKind = "deepSeek"
 	Antigravity AgentKind = "antigravity"
 	OMP         AgentKind = "omp"
-	Pi          AgentKind = "pi"
 )
-
-// CustomPrefix keeps a user's agent from colliding with a built-in name.
-const CustomPrefix = "custom:"
-
-// CustomKind is the kind of a user-defined agent.
-func CustomKind(id string) AgentKind { return AgentKind(CustomPrefix + id) }
 
 // Raw is the value stored on disk.
 func (k AgentKind) Raw() string { return string(k) }
-
-// IsCustom reports whether the kind is user-defined.
-func (k AgentKind) IsCustom() bool {
-	return strings.HasPrefix(string(k), CustomPrefix)
-}
-
-// CustomID is the identifier inside a custom raw value.
-func (k AgentKind) CustomID() (string, bool) {
-	if !k.IsCustom() {
-		return "", false
-	}
-	return strings.TrimPrefix(string(k), CustomPrefix), true
-}
 
 // Valid reports whether the kind carries a usable raw value.
 func (k AgentKind) Valid() bool { return k != "" }

@@ -592,9 +592,9 @@ func (a *App) settingsLSPEditor(c *ui.Context, writeErr *string) {
 		})
 		a.settingsSectionTitle(c, t("启动", "Launch"))
 		a.settingsGroup(c, func() {
-			a.customAgentField(c, writeErr, t("名称", "Name"), t("列表里显示的名字，留空用命令名", "Shown in the list; empty uses the command"),
+			a.lspTextField(c, t("名称", "Name"), t("列表里显示的名字，留空用命令名", "Shown in the list; empty uses the command"),
 				"sourcekit-lsp", &server.Name, &dirty.Name)
-			a.customAgentField(c, writeErr, t("命令", "Command"), t("命令名或绝对路径，和终端里能跑的一样", "A command on PATH or an absolute path, as it runs in your shell"),
+			a.lspTextField(c, t("命令", "Command"), t("命令名或绝对路径，和终端里能跑的一样", "A command on PATH or an absolute path, as it runs in your shell"),
 				"sourcekit-lsp, or /usr/local/bin/zls", &server.Command, &dirty.Command)
 			args := strings.Join(server.Args, " ")
 			a.settingsRow(c, t("参数", "Arguments"), t("按空格切分，可留空", "Split on spaces. Optional."), func() {
@@ -608,7 +608,7 @@ func (a *App) settingsLSPEditor(c *ui.Context, writeErr *string) {
 					dirty.Extensions = normalizeLSPExtensions(splitCommas(extensions))
 				}
 			})
-			a.customAgentField(c, writeErr, t("语言 ID", "Language Id"), t("发给服务器的语言标识，留空用第一个扩展名", "Language id sent to the server; empty uses the first extension"),
+			a.lspTextField(c, t("语言 ID", "Language Id"), t("发给服务器的语言标识，留空用第一个扩展名", "Language id sent to the server; empty uses the first extension"),
 				"swift", &server.LanguageID, &dirty.LanguageID)
 		})
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -739,4 +739,42 @@ func (a *App) OpenLSPLanguageEditorForRender(key string) {
 func lspInstallGuide() string {
 	return t("怎么装：npm install -g、pip install、go install、gem install、brew install 都行；终端里能跑，CodeBay 就能启动。",
 		"Install with npm install -g, pip install, go install, gem install or brew install; if it runs in your shell, CodeBay can start it.")
+}
+
+func (a *App) lspTextField(c *ui.Context, title, note, placeholder string, current, dirty *string) {
+	value := *current
+	a.settingsRow(c, title, note, func() {
+		if ui.TextInput(c, &value).Placeholder(placeholder).Width(220).Changed() {
+			*dirty = value
+		}
+	})
+}
+
+func splitCommas(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func splitArguments(raw string) []string {
+	return strings.Fields(raw)
+}
+
+func slugForAgent(name string) string {
+	var b strings.Builder
+	dash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			dash = false
+		} else if !dash && b.Len() > 0 {
+			b.WriteByte('-')
+			dash = true
+		}
+	}
+	return strings.TrimRight(b.String(), "-")
 }

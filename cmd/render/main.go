@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/app"
 )
 
@@ -347,6 +348,25 @@ func main() {
 	quitWidth, quitHeight := app.QuitDialogSizeForRender()
 	enQuit := quitFrame(state.QuitDialogForRender(1, true, false), ui.RGB(0xEC, 0xEC, 0xEE))
 	write("/tmp/codebay-go-en-quit-dialog.png", ui.Render(enQuit, quitWidth, quitHeight, 2))
+
+	// ACP session lifecycle states: one frame per status, so the live row, the
+	// approval bar, the failure banner and the dormant resume banner can be
+	// compared without running an agent.
+	state.CloseSettingsForRender()
+	state.ClosePaletteForRender()
+	for _, status := range []string{
+		acpservice.StatusStarting,
+		acpservice.StatusRunning,
+		acpservice.StatusNeedsInput,
+		acpservice.StatusReady,
+		acpservice.StatusFailed,
+		acpservice.StatusClosed,
+		acpservice.StatusDormant,
+	} {
+		state.ConfigureAgentStateForRender(status)
+		name := "acp-" + status
+		shot(name, 250*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
+	}
 }
 
 // sampleHover is what a Go language server answers for a type: the

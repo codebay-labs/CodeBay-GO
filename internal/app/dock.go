@@ -918,19 +918,21 @@ func (a *App) closeReading() {
 // fileSearchRow is the file list's filter, on top of the list itself.
 func (a *App) fileSearchRow(c *ui.Context) {
 	p := a.palette
-	// One surface, as the Swift panel's field is: the fill is what says it is a
-	// field, so it carries no border of its own. The air above and below it is the
-	// same 7pt, or the box reads as sitting low.
-	ui.Box(c).Height(7)
-	ui.Row(c).PaddingStart(12).PaddingEnd(12).Children(func() {
-		well := ui.Row(c).Height(32).PaddingStart(9).PaddingEnd(9).Gap(6).
-			Radius(rowRadius).Background(p.Chip).FillWidth().AlignItems(ui.Center)
+	clear := hexa(0x000000, 0)
+	inDrawer := !a.pickSt().open
+	wellFill, wellEdge, iconColor := p.Chip, p.Chip, p.Faint
+	if inDrawer {
+		wellFill, wellEdge, iconColor = p.DrawerWell, p.DrawerWellEdge, p.DrawerFaint
+	}
+	ui.Row(c).Height(36).Padding(2, 12).AlignItems(ui.Center).Children(func() {
+		well := ui.Row(c).Height(30).PaddingStart(9).PaddingEnd(7).Gap(6).
+			Radius(rowRadius).Background(wellFill).Border(1, wellEdge).FillWidth().AlignItems(ui.Center)
 		well.Children(func() {
 			if svg := Chrome("search"); svg != nil {
-				ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
+				ui.Icon(c, svg).Size(12, 12).TextColor(iconColor)
 			}
 			if ui.TextInput(c, &a.fileQuery).Placeholder(t("搜索文件", "Search files")).FontSize(12).
-				FillWidth().Background(p.Chip).Border(1, p.Chip).Changed() {
+				FillWidth().Background(clear).Border(0, clear).Changed() {
 				if project, ok := a.project(a.activeProject); ok {
 					a.runFileSearch(project, a.panelsFor(project.ID), a.fileQuery)
 				}
@@ -945,7 +947,6 @@ func (a *App) fileSearchRow(c *ui.Context) {
 			}
 		})
 	})
-	ui.Box(c).Height(7)
 }
 
 // fileRows is the project's file tree, shared by the dock's face and the
@@ -1065,6 +1066,11 @@ func (a *App) fileTreeLevel(c *ui.Context, project projects.Project, folders []f
 		// The picker browses the whole tree, not the explorer's last query.
 		query = ""
 	}
+	inDrawer := !a.pickSt().open
+	hoverFill, faintColor := p.Hover, p.Faint
+	if inDrawer {
+		hoverFill, faintColor = p.DrawerHover, p.DrawerFaint
+	}
 	left := float32(6 + fileTreeRowIndent*depth)
 	for _, entry := range folders {
 		// Folders start folded, as the Swift file panel shows them; a search
@@ -1076,7 +1082,7 @@ func (a *App) fileTreeLevel(c *ui.Context, project projects.Project, folders []f
 		row := ui.Row(c).Key("d:" + entry.dir).Height(dockRowHeight - 4).
 			PaddingStart(left).PaddingEnd(6).Gap(6).Radius(rowRadius).AlignItems(ui.Center)
 		if row.Hovered() {
-			row.Background(p.Hover)
+			row.Background(hoverFill)
 		}
 		row.Children(func() {
 			arrow := "chevron-right"
@@ -1084,7 +1090,7 @@ func (a *App) fileTreeLevel(c *ui.Context, project projects.Project, folders []f
 				arrow = "chevron-down"
 			}
 			if svg := Chrome(arrow); svg != nil {
-				ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
+				ui.Icon(c, svg).Size(10, 10).TextColor(faintColor)
 			}
 			if svg := FileIcon(entry.name, true, opened, p.Dark); svg != nil {
 				ui.Image(c, svg).Size(14, 14)
@@ -1094,7 +1100,7 @@ func (a *App) fileTreeLevel(c *ui.Context, project projects.Project, folders []f
 			// so a checkout whose branch read failed shows air, not a number.
 			if depth == 0 {
 				if branch := a.panelsFor(project.ID).repoBranches[filepath.Clean(filepath.Join(project.Path, entry.dir))]; branch != "" {
-					ui.Text(c, branch).Font(homeMonoFont).FontSize(10).TextColor(p.Faint).MaxWidth(140).SingleLine().Ellipsis("…")
+					ui.Text(c, branch).Font(homeMonoFont).FontSize(10).TextColor(faintColor).MaxWidth(140).SingleLine().Ellipsis("…")
 				}
 			}
 		})
@@ -1126,15 +1132,29 @@ func (a *App) fileTreeLevel(c *ui.Context, project projects.Project, folders []f
 // fileRow is one file: its icon and its name, indented to its folder.
 func (a *App) fileRow(c *ui.Context, project projects.Project, path string, left float32) {
 	p := a.palette
+	inDrawer := !a.pickSt().open
 	row := ui.Row(c).Key("f:"+path).Height(dockRowHeight-4).Padding(0, 6).Gap(6).
 		Radius(rowRadius).AlignItems(ui.Center).PaddingStart(left + fileTreeChevronRoom)
+	selected := false
 	switch {
 	case a.pickSt().open && a.pickSt().chosen[path]:
 		row.Background(p.SelectedRow)
-	case path == a.previewPath:
+	case inDrawer && path == a.previewPath:
+		selected = true
+		row.Background(p.DrawerSelected).Border(1, p.DrawerSelectedEdge).
+			Shadow(0, 1, 3, 0, p.DrawerSelectedShadow)
+	case !inDrawer && path == a.previewPath:
 		row.Background(p.SelectedRow)
 	case row.Hovered():
-		row.Background(p.Hover)
+		if inDrawer {
+			row.Background(p.DrawerHover).Border(1, hexa(0x000000, 0))
+		} else {
+			row.Background(p.Hover)
+		}
+	default:
+		if inDrawer {
+			row.Border(1, hexa(0x000000, 0))
+		}
 	}
 	if !a.pickSt().open {
 		row.ContextMenu(func(m *ui.Menu) { a.fileTreeMenu(c, m, project, path, false) })
@@ -1143,10 +1163,17 @@ func (a *App) fileRow(c *ui.Context, project projects.Project, path string, left
 		if icon := FileIcon(path, false, false, p.Dark); icon != nil {
 			ui.Image(c, icon).Size(14, 14)
 		}
-		ui.Text(c, filepath.Base(path)).FontSize(12).TextColor(p.Ink).Grow(1).Ellipsis("…")
+		nameTxt := ui.Text(c, filepath.Base(path)).FontSize(12).TextColor(p.Ink).Grow(1).Ellipsis("…")
+		if selected {
+			nameTxt.FontWeight(500)
+		}
 		if a.fileHitBody[path] {
 			if svg := Chrome("search"); svg != nil {
-				ui.Icon(c, svg).Size(9, 9).TextColor(p.Faint)
+				cFaint := p.Faint
+				if inDrawer {
+					cFaint = p.DrawerFaint
+				}
+				ui.Icon(c, svg).Size(9, 9).TextColor(cFaint)
 			}
 		}
 		if a.pickSt().open && a.pickSt().chosen[path] {

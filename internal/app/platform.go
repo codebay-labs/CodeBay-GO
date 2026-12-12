@@ -79,6 +79,17 @@ func (a *App) SetupPlatform() {
 	platform.win = a.win
 	platform.notified = map[string]bool{}
 	platform.notifyOK = mygo.NotificationsSupported()
+	a.windowFocused = a.win.IsFocused() && a.win.IsVisible() && !a.win.IsMinimized()
+	a.win.OnFocus(func() {
+		a.windowFocused = true
+		a.win.FlashFrame(false)
+		if tab := a.runs.Get(a.activeTab); tab != nil && a.mode() == workspace.Agent {
+			tab.agentUnreadDone = false
+		}
+	})
+	a.win.OnBlur(func() { a.windowFocused = false })
+	a.win.OnMinimize(func() { a.windowFocused = false })
+	a.win.OnHide(func() { a.windowFocused = false })
 
 	mygo.App.SetMenu(mygo.NewMenu(a.menuBar()))
 	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
@@ -184,6 +195,9 @@ func (a *App) toggleAppearance() {
 	a.applyTerminalTheme()
 	a.applyWindowBackground()
 	a.applySettingsBackground()
+	if a.settingsShown && a.settingsWin != nil {
+		a.settingsWin.Invalidate()
+	}
 	if err := a.saveSetting([]string{"appearance"}, a.appearance); err != nil {
 		a.err = t("保存外观失败：", "Could not save appearance: ") + err.Error()
 	}
@@ -336,7 +350,7 @@ func (a *App) trayMenu(tabs []*Tab) []*mygo.MenuItem {
 	return trayMenuTemplate(trayTabs(tabs, a.activeTab), trayActions{
 		showWindow: a.showWindow,
 		selectTab: func(id string) {
-			a.setActiveRun(id)
+			a.jumpToAgentTab(id)
 			a.showWindow()
 		},
 		stopTab: a.stopTab,
@@ -446,6 +460,9 @@ func trayLabel(tab *Tab) string {
 		label = t("新会话", "New Session")
 	}
 	label = truncateRunes(label, 32)
+	if tab.NeedsAttention() {
+		label = "● " + label
+	}
 	if exited, _ := tab.Exited(); exited {
 		label += t("（已退出）", " (exited)")
 	}
@@ -465,7 +482,8 @@ func traySignature(tabs []*Tab, activeID string) string {
 	b.WriteString(activeID)
 	for _, tab := range tabs {
 		exited, code := tab.Exited()
-		fmt.Fprintf(&b, "|%s:%s:%v:%d", tab.ID, trayLabel(tab), exited, code)
+		fmt.Fprintf(&b, "|%s:%s:%v:%d:%v:%d", tab.ID, trayLabel(tab), exited, code,
+			tab.NeedsAttention(), tab.agentRequestPending+tab.agentElicitPending)
 	}
 	return b.String()
 }
@@ -524,9 +542,9 @@ func (a *App) syncPlatform() {
 	if platform.quitting {
 		return
 	}
-	// The tick is where a session that stopped is noticed; it runs once a
-	// second because the terminal reports titles, not output.
+	// The tick keeps each ACP tab's attention mark and Dock/tray badges fresh.
 	a.tickAttention()
+	a.syncAttentionIndicators()
 	a.autosavePreview()
 	a.applyWindowBackground()
 	a.persistActiveProject()
@@ -561,25 +579,80 @@ func (a *App) syncPlatform() {
 	}
 }
 
+// isWindowForeground reports whether the user is currently looking at the app
+// window. Tests without a native window control this via windowFocused.
+func (a *App) isWindowForeground() bool {
+	if a.win == nil {
+		return a.windowFocused
+	}
+	return a.windowFocused && a.win.IsVisible() && !a.win.IsMinimized()
+}
+
+// isTabVisibleToUser reports whether tab is currently on screen in front of the
+// user (window focused, Agent mode active, and tab selected).
+func (a *App) isTabVisibleToUser(tab *Tab) bool {
+	if tab == nil || tab.cover {
+		return false
+	}
+	return a.isWindowForeground() && a.mode() == workspace.Agent && a.frontKind() == "run" && tab.ID == a.activeTab
+}
+
+// syncAttentionIndicators updates the macOS Dock badge with the number of
+// pending ACP approvals/questions across all sessions.
+func (a *App) syncAttentionIndicators() {
+	_, pending := a.pendingApprovalSummary()
+	badge := ""
+	if pending > 0 {
+		badge = fmt.Sprint(pending)
+	}
+	if badge == a.lastDockBadge {
+		return
+	}
+	a.lastDockBadge = badge
+	if a.win != nil {
+		mygo.App.Dock.SetBadge(badge)
+	}
+}
+
 // notify shows a desktop notification whose click brings the window back and
 // puts the session that asked for the user on screen.
 func (a *App) notify(title, body, tabID string) {
-	if _, systemNotification := a.notificationChannels(); !systemNotification {
+	a.notifyDetailed(title, "", body, tabID, false)
+}
+
+// notifyDetailed delivers a system notification, sound, and background Dock /
+// taskbar nudge respecting the user's notification settings.
+func (a *App) notifyDetailed(title, subtitle, body, tabID string, urgent bool) {
+	playSound, systemNotification := a.notificationChannels()
+	if a.notifyHook != nil {
+		a.notifyHook(title, subtitle, body, tabID, urgent)
 		return
 	}
-	if !platform.notifyOK {
+	if a.win == nil {
+		return
+	}
+	if playSound {
+		mygo.Shell.Beep()
+	}
+	if urgent && !a.isWindowForeground() {
+		mygo.App.Dock.Bounce(false)
+		a.win.FlashFrame(true)
+	}
+	if !systemNotification || !platform.notifyOK {
 		return
 	}
 	n := mygo.NewNotification(mygo.NotificationOptions{
-		ID:    fmt.Sprintf("codebay-go-%d", time.Now().UnixNano()),
-		Title: title,
-		Body:  body,
-		Group: "codebay-go",
+		ID:       fmt.Sprintf("codebay-go-%d", time.Now().UnixNano()),
+		Title:    title,
+		Subtitle: subtitle,
+		Body:     body,
+		Silent:   !playSound,
+		Group:    "codebay-go",
 	})
 	n.OnClick(func() {
 		mygo.RunOnMain(func() {
-			if tabID != "" && a.runs.Get(tabID) != nil {
-				a.setActiveRun(tabID)
+			if tabID != "" {
+				a.jumpToAgentTab(tabID)
 			}
 			a.showWindow()
 		})
@@ -589,21 +662,44 @@ func (a *App) notify(title, body, tabID string) {
 	}
 }
 
+// sendTestNotification lets the user verify OS notification permissions from Settings.
+func (a *App) sendTestNotification() string {
+	if !platform.notifyOK {
+		return t("当前构建不支持系统通知（请使用签名后的应用包）。",
+			"This build cannot post OS notifications (use the signed app bundle).")
+	}
+	playSound, _ := a.notificationChannels()
+	n := mygo.NewNotification(mygo.NotificationOptions{
+		ID:       fmt.Sprintf("codebay-go-test-%d", time.Now().UnixNano()),
+		Title:    t("CodeBay 通知测试", "CodeBay Notification Test"),
+		Subtitle: t("ACP 审批与完成提醒已就绪", "ACP approval & completion alerts are ready"),
+		Body:     t("当 Agent 在后台等待你的审批或完成任务时，会在这里提醒你。", "You'll see alerts here when an agent awaits approval or finishes in the background."),
+		Silent:   !playSound,
+		Group:    "codebay-go",
+	})
+	if playSound {
+		mygo.Shell.Beep()
+	}
+	if err := n.Show(); err != nil {
+		return t("发送失败：", "Failed to send: ") + err.Error()
+	}
+	return t("已发送测试通知。", "Test notification sent.")
+}
+
 // notifyAttention is the notice for a session that stopped: a finished turn
 // and a declared block read differently, because they ask different things.
 func (a *App) notifyAttention(tab *Tab, reason attention.Reason) {
 	title := t("需要你：", "Needs you: ") + trayLabel(tab)
+	urgent := true
 	if reason == attention.ReasonFinished {
 		title = t("跑完了：", "Finished: ") + trayLabel(tab)
+		urgent = false
 	}
 	body := strings.TrimSpace(tab.Title)
 	if body == "" {
 		body = trayLabel(tab)
 	}
-	if sound, _ := a.notificationChannels(); sound {
-		mygo.Shell.Beep()
-	}
-	a.notify(title, body, tab.ID)
+	a.notifyDetailed(title, a.agentNotifySubtitle(tab), body, tab.ID, urgent)
 }
 
 // persistActiveProject writes the project the next launch restores, when the

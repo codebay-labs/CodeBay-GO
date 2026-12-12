@@ -10,6 +10,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
 func exportThreadMarkdown(tab *Tab) string {
@@ -101,38 +102,73 @@ func (a *App) agentStatusBanners(c *ui.Context, tab *Tab) {
 		})
 		ui.Box(c).FillWidth().Height(1).Background(p.Red)
 	}
-	// Cross-tab approvals inbox: surface other background tabs waiting on the user.
-	if others := a.agentPendingTabs(tab.ID); len(others) > 0 {
-		ui.Row(c).FillWidth().Padding(5, 14).Gap(8).AlignItems(ui.Center).
-			Background(mixColor(p.Surface, p.Amber, 0.08)).Children(func() {
-			if svg := Chrome("lock"); svg != nil {
-				ui.Icon(c, svg).Size(12, 12).TextColor(p.Amber)
-			}
-			ui.Text(c, fmt.Sprintf(t("另有 %d 个会话正在等待审批：", "%d other session(s) waiting for approval:"), len(others))).
-				FontSize(11).TextColor(p.Muted)
-			for idx, ot := range others {
-				if idx >= 3 {
-					break
-				}
-				name := strings.TrimSpace(ot.Title)
-				if name == "" {
-					name = ot.AgentName
-				}
-				btn := ui.ButtonBase(c).Height(20).Padding(0, 7).Radius(5).Background(p.Chip).Label(name)
-				if btn.Hovered() {
-					btn.Background(p.ChipHover)
-				}
-				btn.Children(func() {
-					ui.Text(c, name).FontSize(10.5).TextColor(p.Amber).MaxWidth(150).SingleLine().Ellipsis("…")
-				})
-				if btn.Clicked() {
-					a.setActiveRun(ot.ID)
-					a.activeProject = ot.ProjectID
-				}
-			}
-		})
-		ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
+}
+
+// globalApprovalBanner surfaces background ACP tabs awaiting approval or
+// elicitation input across EVERY workspace mode (Agent, Code, and Git), so
+// working in the editor or Git workbench never hides a blocked agent.
+func (a *App) globalApprovalBanner(c *ui.Context) {
+	exclude := ""
+	if a.mode() == workspace.Agent && a.frontKind() == "run" {
+		exclude = a.activeTab
 	}
+	tabs, _ := a.pendingApprovalSummary()
+	var others []*Tab
+	for _, ot := range tabs {
+		if ot.ID == exclude {
+			continue
+		}
+		others = append(others, ot)
+	}
+	if len(others) == 0 {
+		return
+	}
+	p := a.palette
+	ui.Row(c).FillWidth().Padding(5, 14).Gap(8).AlignItems(ui.Center).
+		Background(mixColor(p.Surface, p.Amber, 0.10)).Children(func() {
+		if svg := Chrome("lock"); svg != nil {
+			ui.Icon(c, svg).Size(12, 12).TextColor(p.Amber).Shrink(0)
+		}
+		ui.Text(c, fmt.Sprintf(t("%d 个会话等待审批", "%d session(s) awaiting approval"), len(others))).
+			FontSize(11).Bold().TextColor(p.Amber).Shrink(0)
+		ui.Text(c, "⌥⌘]").Font(homeMonoFont).FontSize(10).TextColor(p.Faint).Shrink(0)
+		for idx, ot := range others {
+			if idx >= 3 {
+				break
+			}
+			name := agentSessionDisplayTitle(ot)
+			detail := ""
+			if ot.agentRequest != nil {
+				detail = agentApprovalSummary(ot.agentRequest.Request)
+			} else if ot.agentElicit != nil {
+				detail = agentElicitSummary(ot.agentElicit.Request)
+			}
+			chipText := name
+			if detail != "" {
+				chipText = name + " · " + detail
+			}
+			btn := ui.ButtonBase(c).Height(22).Padding(0, 8).Radius(6).Background(p.Chip).
+				Label(name).Tooltip(chipText)
+			if btn.Hovered() {
+				btn.Background(p.ChipHover)
+			}
+			btn.Children(func() {
+				ui.Text(c, chipText).FontSize(10.5).TextColor(p.Ink).MaxWidth(240).SingleLine().Ellipsis("…")
+			})
+			if btn.Clicked() {
+				prevMode := a.mode()
+				prevProject := a.activeProject
+				a.jumpToAgentTab(ot.ID)
+				if prevMode != workspace.Agent {
+					a.recordReturnAnchor(prevMode, prevProject)
+				}
+			}
+		}
+		if len(others) > 3 {
+			ui.Text(c, fmt.Sprintf("+%d", len(others)-3)).FontSize(10.5).TextColor(p.Muted).Shrink(0)
+		}
+	})
+	ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
 }
 
 // agentFindBar lets the user search across timeline entries (⌘F) and jump
@@ -781,6 +817,7 @@ func (a *App) agentSplitDiffViewer(tab *Tab) *editor.DiffState {
 		state.SetPatch(editorPatch(tab.agentSplitDiff))
 		tab.agentSplitDiffState = state
 	}
+	tab.agentSplitDiffState.Theme = a.readOnlyEditorTheme()
 	tab.agentSplitDiffState.Font = a.editorFont()
 	tab.agentSplitDiffState.TabSize = a.editorTabSize()
 	if tab.agentInspectorExpanded && tab.agentSplitDiffSideBy {

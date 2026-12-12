@@ -20,7 +20,6 @@ func TestBuiltinKindsMatchSessionContract(t *testing.T) {
 		{DeepSeek, agentsession.DeepSeek},
 		{Antigravity, agentsession.Antigravity},
 		{OMP, agentsession.OMP},
-		{Pi, agentsession.Pi},
 	}
 	for _, pair := range pairs {
 		if string(pair.launch) != pair.session.Raw() {

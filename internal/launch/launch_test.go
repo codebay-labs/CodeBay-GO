@@ -44,7 +44,6 @@ func TestBuiltinCommands(t *testing.T) {
 		{DeepSeek, []string{"--profile", "dsh-tui", "--verbose"}, []string{"--profile", "dsh-tui", "fix it", "--verbose"}},
 		{Antigravity, []string{"--conversation", "s-1", "--verbose"}, []string{"-i", "fix it", "--verbose"}},
 		{OMP, []string{"--resume", "s-1", "--verbose"}, []string{"--verbose", "fix it"}},
-		{Pi, []string{"--session", "s-1", "--verbose"}, []string{"--verbose", "fix it"}},
 	}
 	for _, tc := range tests {
 		t.Run(string(tc.kind), func(t *testing.T) {
@@ -71,12 +70,15 @@ func TestBuiltinCommands(t *testing.T) {
 }
 
 func TestBuiltinKindsAreAllLaunchable(t *testing.T) {
-	if len(BuiltinKinds()) != 7 {
-		t.Fatalf("got %d built-ins, want 7", len(BuiltinKinds()))
+	if len(BuiltinKinds()) != 6 {
+		t.Fatalf("got %d built-ins, want 6", len(BuiltinKinds()))
 	}
 	for _, kind := range BuiltinKinds() {
 		if _, err := Builtin(kind); err != nil {
 			t.Errorf("%q: %v", kind, err)
+		}
+		if !SupportsACP(kind) {
+			t.Errorf("%q must support ACP", kind)
 		}
 	}
 	if !SupportsACP(Antigravity) {
@@ -187,91 +189,33 @@ func TestExecutableOverrideAndMissingTool(t *testing.T) {
 	}
 }
 
-func TestSessionDirIsPinnedForOMPAndPi(t *testing.T) {
-	for _, tc := range []struct {
-		kind Kind
-		slug func(string, Machine) string
-	}{
-		{OMP, ompSessionSlug},
-		{Pi, piSessionSlug},
-	} {
-		req := request(t, tc.kind)
-		req.Settings.SessionsRoot = t.TempDir()
-		req.Project.Path = "/tmp/Demo App"
-		req.Directory = t.TempDir()
-		spec, err := New(req, "hi")
-		if err != nil {
-			t.Fatalf("%s: %v", tc.kind, err)
-		}
-		want := filepath.Join(req.Settings.SessionsRoot, tc.slug("/tmp/Demo App", req.Machine))
-		if len(spec.Argv) < 4 || spec.Argv[1] != "--session-dir" || spec.Argv[2] != want {
-			t.Fatalf("%s argv %q, want --session-dir %s", tc.kind, spec.Argv, want)
-		}
-		// The prompt still lands last, after the user's own arguments.
-		if got := spec.Argv[len(spec.Argv)-1]; got != "hi" {
-			t.Errorf("%s prompt position: %q", tc.kind, got)
-		}
+func TestSessionDirIsPinnedForOMP(t *testing.T) {
+	req := request(t, OMP)
+	req.Settings.SessionsRoot = t.TempDir()
+	req.Project.Path = "/tmp/Demo App"
+	req.Directory = t.TempDir()
+	spec, err := New(req, "hi")
+	if err != nil {
+		t.Fatalf("omp: %v", err)
+	}
+	want := filepath.Join(req.Settings.SessionsRoot, ompSessionSlug("/tmp/Demo App", req.Machine))
+	if len(spec.Argv) < 4 || spec.Argv[1] != "--session-dir" || spec.Argv[2] != want {
+		t.Fatalf("omp argv %q, want --session-dir %s", spec.Argv, want)
+	}
+	// The prompt still lands last, after the user's own arguments.
+	if got := spec.Argv[len(spec.Argv)-1]; got != "hi" {
+		t.Errorf("omp prompt position: %q", got)
 	}
 }
 
 func TestResumeByTranscriptPath(t *testing.T) {
-	req := request(t, Pi)
+	req := request(t, OMP)
 	spec, err := Resume(req, Session{ID: "s-1", FilePath: "/store/sessions/s-1.jsonl"})
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	if got := spec.Argv[1:]; !slices.Equal(got, []string{"--session", "/store/sessions/s-1.jsonl", "--verbose"}) {
+	if got := spec.Argv[1:]; !slices.Equal(got, []string{"--resume", "/store/sessions/s-1.jsonl", "--verbose"}) {
 		t.Errorf("argv %q", got)
-	}
-}
-
-func TestCustomAgentTemplates(t *testing.T) {
-	agent := CustomAgent("custom:aider", "Aider", Template{
-		Executable:      "/bin/sh",
-		NewArguments:    []string{"chat", "{project-slug}"},
-		ResumeArguments: []string{"resume", "{id}", "{project-slug}"},
-	})
-	req := Request{
-		Machine:   testMachine(),
-		Agent:     agent,
-		Project:   Project{Name: "Demo App", Path: "/tmp/Demo App"},
-		Directory: t.TempDir(),
-		Settings:  Settings{ExtraArguments: []string{"--verbose"}},
-	}
-	resumed, err := Resume(req, Session{ID: "s-1"})
-	if err != nil {
-		t.Fatalf("Resume: %v", err)
-	}
-	if got := resumed.Argv[1:]; !slices.Equal(got, []string{"resume", "s-1", "-tmp-Demo-App", "--verbose"}) {
-		t.Errorf("resume argv %q", got)
-	}
-	fresh, err := New(req, "fix it")
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	if got := fresh.Argv[1:]; !slices.Equal(got, []string{"chat", "-tmp-Demo-App", "fix it", "--verbose"}) {
-		t.Errorf("fresh argv %q", got)
-	}
-
-	// The default resume shape is --resume {id}.
-	req.Agent = CustomAgent("custom:plain", "Plain", Template{
-		Executable:   "/bin/sh",
-		NewArguments: []string{"{prompt}"},
-	})
-	plain, err := Resume(req, Session{ID: "s-2"})
-	if err != nil {
-		t.Fatalf("Resume: %v", err)
-	}
-	if got := plain.Argv[1:]; !slices.Equal(got, []string{"--resume", "s-2", "--verbose"}) {
-		t.Errorf("default resume argv %q", got)
-	}
-	// An explicit {prompt} token substitutes instead of appending.
-	withPrompt, err := New(req, "hello")
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	if got := withPrompt.Argv[1:]; !slices.Equal(got, []string{"hello", "--verbose"}) {
-		t.Errorf("prompt template argv %q", got)
 	}
 }
 

@@ -35,21 +35,23 @@ func TestProbeRemoteServer(t *testing.T) {
 		t.Fatalf("remote settings: err=%v values=%v", err, values != nil)
 	}
 	t.Logf("remote settings keys: %d", len(values))
+	agent, err := launch.Builtin(launch.DeepSeek)
+	if err != nil {
+		t.Fatal(err)
+	}
 	req := launch.Request{
-		Agent: launch.CustomAgent("custom:probe", "Probe", launch.Template{
-			Executable:   "sh",
-			NewArguments: []string{"-c", "echo {prompt}"},
-		}),
+		Agent:     agent,
 		Project:   launch.Project{Name: "probe", Path: "/home/wujianhua"},
 		Directory: "/home/wujianhua",
+		Settings:  launch.Settings{ExecutablePath: "/bin/sh"},
 	}
-	spec, err := a.resolveRemoteLaunch(b, req, nil, "resolved-on-server")
+	argv, err := a.resolveRemoteACP(b, req)
 	if err != nil {
-		t.Fatalf("remote launch resolve: %v", err)
+		t.Fatalf("remote ACP resolve: %v", err)
 	}
-	t.Logf("resolved argv: %q cwd: %s", spec.Argv, spec.Cwd)
-	if spec.Cwd != "/home/wujianhua" || !strings.HasPrefix(spec.Executable(), "/") {
-		t.Fatalf("remote launch did not resolve on the server: %#v", spec)
+	t.Logf("resolved argv: %q", argv)
+	if len(argv) == 0 || !strings.HasPrefix(argv[0], "/") {
+		t.Fatalf("remote ACP did not resolve on the server: %#v", argv)
 	}
 	var tree files.Tree
 	if err := b.transport.rpc(ctx, protocol.MethodFilesList, map[string]any{"directory": "/home/wujianhua"}, &tree); err != nil {

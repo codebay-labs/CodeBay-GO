@@ -35,8 +35,8 @@ func TestACPCommands(t *testing.T) {
 			t.Fatalf("%s: argv %v, want %v", c.kind, argv, c.want)
 		}
 	}
-	if SupportsACP(Pi) {
-		t.Fatal("pi has no ACP server and must not claim one")
+	if SupportsACP(Kind("unknown")) {
+		t.Fatal("unknown kind must not claim ACP support")
 	}
 }
 

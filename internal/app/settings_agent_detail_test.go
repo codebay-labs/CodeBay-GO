@@ -39,30 +39,33 @@ func TestAgentDetailPageShowsTheOverrides(t *testing.T) {
 	}
 }
 
-// The embedded-view switch has meaning only for the DSH agent, whose sessions
-// have a web UI: another agent's page carries no such row.
-func TestAgentDetailPageEmbedsOnlyTheDSHAgent(t *testing.T) {
+// Every agent runs in ACP mode now, so neither DSH nor other agents show the
+// legacy embedded-view or ACP-mode toggle rows.
+func TestAgentDetailPageOmitsLegacyModeSwitches(t *testing.T) {
 	settingsTestHome(t)
 	state := New()
 	state.OpenSettingsPageForRender(settingsPageIndex("agents"))
 
-	hasText := func(view func(*ui.Context)) bool {
+	hasText := func(view func(*ui.Context), needle string) bool {
 		tt := ui.NewTester(view, 720, 640)
 		tt.Frame()
 		for _, text := range tt.Texts() {
-			if text == "会话嵌入视图" {
+			if text == needle {
 				return true
 			}
 		}
 		return false
 	}
 
+	if hasText(state.SettingsViewForRender(), "ACP 对话视图") {
+		t.Error("Agents page still shows the removed ACP mode switch")
+	}
 	state.OpenAgentDetailForRender(string(launch.DeepSeek))
-	if !hasText(state.SettingsViewForRender()) {
-		t.Error("the DSH agent's page lacks the embedded-view row")
+	if hasText(state.SettingsViewForRender(), "会话嵌入视图") {
+		t.Error("the DSH agent's page still shows the removed embedded-view row")
 	}
 	state.OpenAgentDetailForRender("claudeCode")
-	if hasText(state.SettingsViewForRender()) {
-		t.Error("another agent's page shows the embedded-view row")
+	if hasText(state.SettingsViewForRender(), "会话嵌入视图") {
+		t.Error("another agent's page shows the removed embedded-view row")
 	}
 }

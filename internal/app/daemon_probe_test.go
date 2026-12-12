@@ -60,7 +60,7 @@ func testSocket(t *testing.T) string {
 
 func TestProbeDaemonReportsAnOldMethodSet(t *testing.T) {
 	socket := testSocket(t)
-	server := &probeServer{methods: []string{"ping", "describe"}, stopped: make(chan struct{}, 1)}
+	server := &probeServer{methods: []string{"ping", "describe", protocol.MethodAgentStart}, stopped: make(chan struct{}, 1)}
 	listener, err := ipc.Listen(socket, server)
 	if err != nil {
 		t.Fatal(err)
@@ -72,7 +72,13 @@ func TestProbeDaemonReportsAnOldMethodSet(t *testing.T) {
 		t.Fatal("a listening daemon must be reported running")
 	}
 	if probe.acp {
-		t.Fatal("a daemon without agent.start must not claim ACP")
+		t.Fatal("a daemon missing newer ACP methods (agent.queue / agent.pendingPermission) must not claim ACP")
+	}
+
+	server.methods = append([]string{"ping", "describe"}, localRequiredMethods...)
+	probe = probeDaemon(socket)
+	if !probe.running || !probe.acp {
+		t.Fatalf("a daemon with all required methods must report running+acp, got %+v", probe)
 	}
 }
 

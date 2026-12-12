@@ -306,18 +306,15 @@ func sessionFromHeader(
 	// The client names these the same way, so one transcript carries one set of
 	// values whichever side scanned it.
 	format, scanner := "omp-jsonl", "omp"
-	if kind == agentsession.Pi {
-		format, scanner = "pi-jsonl", "pi"
-	}
 	meta := map[string]string{
 		"format":  format,
 		"scanner": scanner,
 		"cwd":     header.cwd,
 	}
-	// Both CLIs resume by transcript path, and the path names one session
+	// OMP resumes by transcript path, and the path names one session
 	// whatever store the slug put it in.
 	meta["sessionPath"] = path
-	if directory := launch.SessionDirectory(launchKind(kind), root, project.Path, settings.machine()); directory != "" {
+	if directory := launch.SessionDirectory(launch.OMP, root, project.Path, settings.machine()); directory != "" {
 		meta["resumeDirectory"] = directory
 	}
 	return buildSession(
@@ -330,11 +327,4 @@ func sessionFromHeader(
 		path,
 		meta,
 	)
-}
-
-func launchKind(kind agentsession.AgentKind) launch.Kind {
-	if kind == agentsession.Pi {
-		return launch.Pi
-	}
-	return launch.OMP
 }

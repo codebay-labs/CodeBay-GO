@@ -42,10 +42,9 @@ type ScanParams struct {
 	// Home overrides the user directory a scan reads; empty uses this process's.
 	Home        string                                `json:"home,omitempty"`
 	ProjectPath string                                `json:"project_path"`
-	Worktrees   []string                              `json:"worktrees,omitempty"`
-	Agents      map[string]AgentSettings              `json:"agents,omitempty"`
-	Custom      []agentadapters.CustomAgentDefinition `json:"custom,omitempty"`
-	Since       *time.Time                            `json:"since,omitempty"`
+	Worktrees   []string                 `json:"worktrees,omitempty"`
+	Agents      map[string]AgentSettings `json:"agents,omitempty"`
+	Since       *time.Time               `json:"since,omitempty"`
 }
 
 // ScanResult is what one scan found and what failed. A failed agent is listed
@@ -71,9 +70,6 @@ func (s *Service) Scan(ctx context.Context, raw json.RawMessage) (any, error) {
 	}
 
 	registry := agentadapters.NewRegistry()
-	for _, definition := range p.Custom {
-		registry.AddCustom(definition)
-	}
 	registry.SettingsFor = func(kind agentsession.AgentKind) agentadapters.Settings {
 		override := p.Agents[string(kind)]
 		settings := agentadapters.Settings{Since: p.Since, Home: p.Home}

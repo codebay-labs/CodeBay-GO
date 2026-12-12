@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/agentsapi"
+	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
@@ -42,7 +43,6 @@ func (a *App) scanProject(project projects.Project) {
 				ProjectPath: project.Path,
 				Worktrees:   a.scanWorktrees(project),
 				Agents:      scanAgentSettings(values),
-				Custom:      scanDefinitions(values),
 			}
 			var out any
 			if err := b.transport.rpc(ctx, protocol.MethodAgentsScan, params, &out); err != nil {
@@ -65,7 +65,6 @@ func (a *App) scanProject(project projects.Project) {
 		ProjectPath: project.Path,
 		Worktrees:   a.scanWorktrees(project),
 		Agents:      scanAgentSettings(a.settingsValues),
-		Custom:      scanDefinitions(a.settingsValues),
 	}
 	service := agentsapi.New(a.index)
 	a.loading[project.ID] = true
@@ -111,9 +110,17 @@ func (a *App) scanWorktrees(project projects.Project) []string {
 }
 
 // scanAgentSettings maps one settings tree onto the scan's per-agent overrides.
+// Every built-in agent receives an explicit Enabled flag when settings are
+// loaded so disabled or un-enabled agents are skipped during scans.
 func scanAgentSettings(values map[string]any) map[string]agentsapi.AgentSettings {
+	out := make(map[string]agentsapi.AgentSettings)
+	if values != nil {
+		for _, kind := range launch.BuiltinKinds() {
+			enabled := agentEnabledIn(values, string(kind))
+			out[string(kind)] = agentsapi.AgentSettings{Enabled: &enabled}
+		}
+	}
 	list, _ := values["agents"].([]any)
-	out := make(map[string]agentsapi.AgentSettings, len(list)/2)
 	for i := 0; i+1 < len(list); i += 2 {
 		kind, _ := list[i].(string)
 		if kind == "" {

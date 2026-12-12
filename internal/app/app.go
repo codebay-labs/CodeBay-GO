@@ -80,8 +80,12 @@ type App struct {
 	gitPane       int
 	dockCollapsed bool
 	railCollapsed bool
-	window        *mygo.Window
-	railWidth     float32
+	window            *mygo.Window
+	railWidth         float32
+	railWidthRestored bool
+	railWidthKnown    bool
+	railWidthSaved    float32
+	railWidthShown    float32
 
 	// Workspace workstream: the work mode the window shows, the state each
 	// project was left in, and the files each project has open in memory. The
@@ -152,10 +156,6 @@ type App struct {
 	workbenchOpen bool
 
 	// Settings workstream.
-	// dshEmbed is the DSH host this app starts for embedded views, and
-	// dshEmbedMu guards its lazy creation.
-	dshEmbed   dshEmbedHost
-	dshEmbedMu sync.Mutex
 	// agentRPC is the control-plane link to the daemon's ACP sessions. Nil
 	// until a daemon is attached, which is why ACP mode refuses to start
 	// without one.
@@ -279,15 +279,7 @@ type App struct {
 	cascaderOpen bool
 	// cascaderCfg remembers the last options each agent selection reported, so
 	// switching agents does not collapse the panel while the new cover starts.
-	cascaderCfg map[string][]acp.ConfigOption
-
-	// customEdit is the custom agent whose editor page is open; newCustom marks
-	// a definition that is not saved yet.
-	customEdit *customAgent
-	newCustom  bool
-	// addAgentOpen shows the Add Agent page, and addAgentTab picks its section.
-	addAgentOpen bool
-	addAgentTab  int
+	cascaderCfg  map[string][]acp.ConfigOption
 	preview      files.Text
 	previewErr   string
 	previewImage ui.ImageSource
@@ -404,8 +396,15 @@ type App struct {
 	diffChain    []diffChainItem
 	diffChainIdx int
 
+	// Quota popover workstream.
+	quota *quotaUIState
+
 	// Platform workstream.
 	platformReady bool
+	windowFocused bool
+	notifiedKeys  map[string]bool
+	lastDockBadge string
+	notifyHook    func(title, subtitle, body, tabID string, urgent bool)
 
 	// Dock workstream (worktrees and branches).
 	dockState any
@@ -457,6 +456,8 @@ type App struct {
 func New() *App {
 	a := &App{
 		processStart:  time.Now(),
+		windowFocused: true,
+		notifiedKeys:  map[string]bool{},
 		palette:       Light(),
 		appearance:    "system",
 		sessions:      map[string][]agentsession.AgentSession{},
@@ -508,14 +509,12 @@ func (a *App) Attach(win *mygo.Window) {
 
 // Quit asks the app to leave; the before-quit listener asks about sessions.
 func (a *App) Quit() {
-	a.stopDSHEmbed()
 	mygo.App.Quit()
 }
 
 // QuitEnding ends every session and leaves without asking.
 func (a *App) QuitEnding() {
 	a.readyToQuit = true
-	a.stopDSHEmbed()
 	a.stopLSP()
 	a.closeRemotes()
 	_ = a.remoteCache.Close()
@@ -531,10 +530,14 @@ func (a *App) initDaemon() {
 	socket := paths.DaemonSocket()
 	probe := probeDaemon(socket)
 	if probe.running && !probe.acp {
-		// The default socket belongs to a daemon an earlier build left
-		// running. It cannot learn this build's methods, so this window gets
-		// a daemon of its own instead of ending sessions the user still has.
-		socket = paths.BuildDaemonSocket()
+		// The default socket belongs to an older daemon that lacks methods
+		// this build requires. Retire it if idle so this build can own the
+		// default socket; if it still holds active sessions, isolate onto a
+		// build-specific socket instead of interrupting them.
+		stopIdleDaemon(socket)
+		if probeDaemon(socket).running {
+			socket = paths.BuildDaemonSocket()
+		}
 	}
 	a.daemonSocket = socket
 	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
@@ -725,6 +728,7 @@ func (a *App) reload() {
 	})
 	a.projectList = list
 	a.remoteRoots.rebuild(list)
+	a.hydrateAllQuotaCaches()
 
 	if a.index == nil {
 		store, err := indexdb.Open(paths.SessionIndex())
@@ -743,6 +747,9 @@ func (a *App) reload() {
 		// The workspace a project was left in comes back only with a real
 		// window: a headless render and every test start from Agent mode.
 		a.restoreStartupWorkspace()
+		if a.win != nil {
+			a.refreshQuota("", false)
+		}
 	}
 	a.ensureBlankTab()
 }
@@ -758,7 +765,7 @@ func (a *App) ensureBlankTab() {
 		return
 	}
 	for _, tab := range a.mainTabs() {
-		if tab.Term() == nil && !tab.IsWeb() {
+		if tab.Term() == nil {
 			return
 		}
 	}
@@ -770,7 +777,7 @@ func (a *App) ensureBlankTab() {
 // dropBlankTabs removes the blank page once a session takes its place.
 func (a *App) dropBlankTabs() {
 	for _, tab := range a.mainTabs() {
-		if tab.Term() == nil && !tab.IsWeb() {
+		if tab.Term() == nil && (!tab.IsAgent() || tab.cover) {
 			a.runs.Close(tab.ID)
 		}
 	}
@@ -887,10 +894,9 @@ func (a *App) persistTabs() {
 	want := map[string][]tabs.Tab{}
 	order := 0
 	for _, tab := range a.mainTabs() {
-		if tab.IsWeb() || tab.IsAgent() || tab.remote != "" {
-			// An embedded or ACP session resumes from its daemon session, not
-			// from the terminal-tabs file, which the Swift app reads too. A
-			// remote terminal lives in the server daemon, not this one.
+		if tab.IsAgent() || tab.remote != "" || !tab.shell {
+			// ACP sessions resume through agent-tabs.json; only local shell
+			// terminals persist in terminal-tabs.json.
 			continue
 		}
 		workspace := tab.WorkspacePath
@@ -966,41 +972,17 @@ func (a *App) restoreTabs() {
 			break
 		}
 		if entry.DaemonSessionID != nil {
-			if session, ok := live[*entry.DaemonSessionID]; ok {
+			if session, ok := live[*entry.DaemonSessionID]; ok && (session.Agent == "" || session.Agent == "shell") {
 				project, found := a.project(entry.ProjectID)
 				if !found {
 					continue
 				}
 				spec := launch.Spec{WorkspacePath: entry.WorkspacePath}
-				name := ""
-				if agent, err := a.launchAgentFor(project.Remote, session.Agent); err == nil {
-					spec.Agent = agent
-					name = agent.Name
-				}
-				// The tab keeps a mark whichever way the session names its agent:
-				// the session's own, then what the file remembered.
-				if spec.Agent.Kind == "" {
-					if kind := string(session.Agent); kind != "" {
-						spec.Agent.Kind = launch.Kind(kind)
-					} else if entry.AgentKind != "" {
-						spec.Agent.Kind = launch.Kind(entry.AgentKind)
-					}
-				}
-				if name == "" {
-					if builtin, err := launch.Builtin(spec.Agent.Kind); err == nil {
-						name = builtin.Name
-					} else {
-						name = string(spec.Agent.Kind)
-					}
-				}
-				sessionID := ""
-				if entry.SessionID != nil {
-					sessionID = *entry.SessionID
-				}
+				spec.Agent.Kind = "shell"
 				attached := make(chan struct{})
 				a.post(func() {
 					_, _ = a.runs.Attach(*entry.DaemonSessionID, session.Title, spec,
-						project.ID, name, sessionID, "", "main")
+						project.ID, "shell", "", "", "main")
 					close(attached)
 				})
 				<-attached
@@ -1008,36 +990,9 @@ func (a *App) restoreTabs() {
 				continue
 			}
 		}
-		if entry.SessionID == nil || *entry.SessionID == "" {
-			continue
-		}
-		project, ok := a.project(entry.ProjectID)
-		if !ok {
-			continue
-		}
-		session, ok := a.sessionByID(project.ID, *entry.SessionID)
-		if !ok {
-			continue
-		}
-		agent, err := a.launchAgentFor(project.Remote, string(session.Agent))
-		if err != nil {
-			continue
-		}
-		filePath := ""
-		if session.FileURL != nil {
-			filePath = session.FileURL.Path()
-		}
-		req := a.launchRequest(agent, project, entry.WorkspacePath)
-		sess := launch.Session{ID: session.ID, Title: session.Title, FilePath: filePath}
-		a.post(func() {
-			a.startTabOnSurface("main", project, req, &sess, "")
-		})
-		restored++
 	}
 	if restored > 0 {
 		a.post(func() {
-			// The window opened on a blank page because the restore had not
-			// answered yet; with conversations back, the blank page goes.
 			a.dropBlankTabs()
 			if tab := a.runs.Get(a.activeTab); tab == nil || tab.Term() == nil {
 				for _, candidate := range a.runs.List() {
@@ -1050,45 +1005,6 @@ func (a *App) restoreTabs() {
 			a.persistTabs()
 		})
 	}
-}
-
-// resumeSpec rebuilds the launch line that reopens a tab's conversation, for a
-// tab that came back by attaching rather than by spawning.
-func (a *App) resumeSpec(tab *Tab) (launch.Spec, bool) {
-	project, ok := a.project(tab.ProjectID)
-	if !ok {
-		return launch.Spec{}, false
-	}
-	agent, err := a.launchAgentFor(project.Remote, tab.AgentKind)
-	if err != nil {
-		return launch.Spec{}, false
-	}
-	session, ok := a.sessionByID(tab.ProjectID, tab.SessionID)
-	if !ok {
-		return launch.Spec{}, false
-	}
-	filePath := ""
-	if session.FileURL != nil {
-		filePath = session.FileURL.Path()
-	}
-	req := a.launchRequest(agent, project, tab.WorkspacePath)
-	sess := launch.Session{ID: session.ID, Title: session.Title, FilePath: filePath}
-	if project.Remote != "" {
-		b := a.remoteBackendFor(project.Remote)
-		if b == nil {
-			return launch.Spec{}, false
-		}
-		spec, err := a.resolveRemoteLaunch(b, req, &sess, "")
-		if err != nil {
-			return launch.Spec{}, false
-		}
-		return spec, true
-	}
-	spec, err := launch.Resume(req, sess)
-	if err != nil {
-		return launch.Spec{}, false
-	}
-	return spec, true
 }
 
 // sessionByID finds an indexed conversation, from what the rail loaded or from
@@ -1116,9 +1032,28 @@ func (a *App) sessionByID(projectID, id string) (agentsession.AgentSession, bool
 	return agentsession.AgentSession{}, false
 }
 
-// sessionsOf returns the indexed sessions of a project, newest first.
+// sessionsOf returns the indexed sessions of a project, newest first, filtered
+// to agents enabled in that project's settings scope.
 func (a *App) sessionsOf(projectID string) []agentsession.AgentSession {
-	return a.sessions[projectID]
+	raw := a.sessions[projectID]
+	if len(raw) == 0 {
+		return raw
+	}
+	p, ok := a.project(projectID)
+	if !ok {
+		return raw
+	}
+	values := a.settingsValuesForHost(p.Remote)
+	if values == nil {
+		return raw
+	}
+	out := make([]agentsession.AgentSession, 0, len(raw))
+	for _, s := range raw {
+		if s.Agent == "" || agentEnabledIn(values, string(s.Agent)) {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // toggleProject expands or collapses a project and loads its sessions once.
@@ -1282,51 +1217,23 @@ func (a *App) openSession(p projects.Project, s agentsession.AgentSession) {
 		a.err = leaseRefusal()
 		return
 	}
-	// DeepSeek sessions can open in the embedded view instead of the
-	// terminal, as the DSH setting asks; every other agent stays in the
-	// terminal. The rail row and the tab are the same either way.
-	if p.Remote == "" && a.dshEmbedded() && launch.Kind(s.Agent) == launch.DeepSeek {
-		a.openWebSession(p, s)
-		return
+	// Reopen in the directory the session actually ran in (a worktree or a
+	// subdirectory): providers refuse a load from any other cwd.
+	dir := p.Path
+	if cwd := s.RawMeta["cwd"]; cwd != "" {
+		dir = cwd
 	}
-	a.startTerminalSession(p, s)
-}
-
-// startTerminalSession resumes a conversation in a terminal tab, the way the
-// app has always opened one.
-func (a *App) startTerminalSession(p projects.Project, s agentsession.AgentSession) {
-	if a.acpEnabledFor(p, string(s.Agent)) {
-		// Reopen in the directory the session actually ran in (a worktree or a
-		// subdirectory): providers refuse a load from any other cwd.
-		dir := p.Path
-		if cwd := s.RawMeta["cwd"]; cwd != "" {
-			dir = cwd
-		}
-		a.startACPSession(p, launch.Kind(s.Agent), dir, "", s.ID, false)
-		return
-	}
-	agent, err := a.launchAgentFor(p.Remote, string(s.Agent))
-	if err != nil {
-		a.err = err.Error()
-		return
-	}
-	req := a.launchRequest(agent, p, p.Path)
-	session := launch.Session{ID: s.ID, Title: s.Title}
-	if s.FileURL != nil {
-		session.FilePath = s.FileURL.Path()
-	}
-	a.startTab(p, req, &session, "")
+	a.startACPSession(p, launch.Kind(s.Agent), dir, "", s.ID, false)
 }
 
 // newSession starts a fresh conversation for a project; an empty prompt opens
-// the CLI's own first screen. The agent and the workspace come from the
-// composer.
+// the blank cover page so the user can pick agent, model and permissions.
 func (a *App) newSession(p projects.Project, prompt string) {
 	kind := launch.Kind(a.draftAgent)
 	if kind == "" {
 		kind = launch.Claude
 	}
-	if strings.TrimSpace(prompt) == "" && a.acpEnabledFor(p, a.draftAgentKind()) {
+	if strings.TrimSpace(prompt) == "" {
 		a.openBlankPage(p)
 		return
 	}
@@ -1339,7 +1246,7 @@ func (a *App) newSession(p projects.Project, prompt string) {
 func (a *App) openBlankPage(p projects.Project) {
 	a.activeProject = p.ID
 	for _, tab := range a.mainTabs() {
-		if tab.Term() == nil && !tab.IsWeb() && (!tab.IsAgent() || tab.cover) {
+		if tab.Term() == nil && (!tab.IsAgent() || tab.cover) {
 			a.setActiveRun(tab.ID)
 			return
 		}
@@ -1349,112 +1256,9 @@ func (a *App) openBlankPage(p projects.Project) {
 	a.setActiveRun(a.runs.AddBlank(p.ID, p.Path, title).ID)
 }
 
-// embedsNewSession reports whether a launch should start in the embedded view
-// instead of a terminal. Only DSH has the view, and only a composer launch has
-// text to send: a bare new session opens the terminal as it always did.
-func (a *App) embedsNewSession(kind launch.Kind, prompt string) bool {
-	if kind != launch.DeepSeek || strings.TrimSpace(prompt) == "" {
-		return false
-	}
-	return a.dshEmbedded()
-}
-
-// newSessionWith starts an agent in one project, optionally in a worktree.
+// newSessionWith starts an ACP agent in one project, optionally in a worktree.
 func (a *App) newSessionWith(p projects.Project, kind launch.Kind, directory, prompt string) {
-	if a.acpEnabledFor(p, string(kind)) {
-		a.startACPSession(p, kind, directory, prompt, "", false)
-		return
-	}
-	if a.embedsNewSession(kind, prompt) {
-		if !a.agentEnabledFor(p, string(launch.DeepSeek)) {
-			a.err = "DeepSeek" + t(" 没有启用，去设置里打开它。", " is not enabled; turn it on in Settings.")
-			return
-		}
-		a.openNewWebSession(p, directory, prompt)
-		return
-	}
-	agent, err := a.launchAgentFor(p.Remote, string(kind))
-	if err != nil {
-		a.err = err.Error()
-		return
-	}
-	req := a.launchRequest(agent, p, directory)
-	a.startTab(p, req, nil, prompt)
-}
-
-func (a *App) startTab(p projects.Project, req launch.Request, session *launch.Session, prompt string) {
-	a.startTabOnSurface("main", p, req, session, prompt)
-}
-
-// startTabOnSurface starts a tab for the window that asked for it. A remote
-// project's command line is resolved by its daemon, not by this client.
-func (a *App) startTabOnSurface(surface string, p projects.Project, req launch.Request,
-	session *launch.Session, prompt string) *Tab {
-	var spec launch.Spec
-	if p.Remote != "" {
-		b := a.remoteBackendFor(p.Remote)
-		if b == nil {
-			// First connect takes ssh round trips; bootstrap off the view and
-			// retry once the tunnel is up.
-			go func() {
-				if _, err := a.ensureRemoteBackend(p.Remote); err != nil {
-					a.post(func() { a.err = err.Error() })
-					return
-				}
-				a.post(func() { a.startTabOnSurface(surface, p, req, session, prompt) })
-			}()
-			return nil
-		}
-		var err error
-		spec, err = a.resolveRemoteLaunch(b, req, session, prompt)
-		if err != nil {
-			a.err = fmt.Sprintf("%s：%v", req.Agent.Name, err)
-			return nil
-		}
-	} else {
-		var err error
-		if session != nil {
-			spec, err = launch.Resume(req, *session)
-		} else {
-			spec, err = launch.New(req, prompt)
-		}
-		if err != nil {
-			a.err = err.Error()
-			return nil
-		}
-	}
-	sessionID := ""
-	if session != nil {
-		sessionID = session.ID
-	}
-	agentName := req.Agent.Name
-	tab, err := a.runs.Open(spec, p.ID, agentName, sessionID, prompt)
-	if err != nil {
-		a.err = fmt.Sprintf("%s：%v", agentName, err)
-		return nil
-	}
-	a.dropBlankTabs()
-	tab.Surface = surface
-	if term := tab.Term(); term != nil {
-		options := a.terminalOptions()
-		term.SetTheme(options.Theme, options.DarkTheme)
-	}
-	tab.Title = openedTitle(session, sessionID, prompt, agentName)
-	a.setActiveRun(tab.ID)
-	a.activeProject = p.ID
-	a.err = ""
-	return tab
-}
-
-// openedTitle names a tab from the conversation it opens. A reopened session
-// carries the title the rail already computed, so the tab matches the row the
-// user clicked instead of an agent·id placeholder; a fresh one falls back to the
-// prompt, then the agent and id.
-func openedTitle(session *launch.Session, sessionID, prompt, agentName string) string {
-	if session != nil && strings.TrimSpace(session.Title) != "" {
-		return session.Title
-	}
-	return fallback(sessionID, prompt, agentName)
+	a.startACPSession(p, kind, directory, prompt, "", false)
 }
 
 // scannedTitle is the name the rail computed for a session id, empty when the
@@ -1809,9 +1613,6 @@ func (a *App) View(c *ui.Context) {
 		}
 	}
 	c.SetTheme(a.palette.Theme())
-	// An embedded DSH page carries its own theme; the app is the authority while
-	// it is embedded, so keep it on the palette this frame uses.
-	a.syncWebTheme()
 	a.tabShortcuts(c)
 	// ⌘1/2/3 switch modes; no menu item carries them, so answering here is
 	// the only answer. ⌘B folds the drawer -- while the editor has focus its
@@ -1860,6 +1661,19 @@ func (a *App) View(c *ui.Context) {
 	}
 	if a.returnTo.active && c.Shortcut(ui.Cmd, ui.KeyBracketLeft) {
 		a.returnFromAnchor()
+	}
+	if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyBracketRight) {
+		a.jumpToPendingApproval(1)
+	}
+	if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyBracketLeft) {
+		a.jumpToPendingApproval(-1)
+	}
+	if a.quota != nil && a.quota.open && c.Shortcut(0, ui.KeyEscape) {
+		if a.quota.editing {
+			a.quota.editing = false
+		} else {
+			a.quota.open = false
+		}
 	}
 	if tab := a.activeExpandedInspectorTab(); tab != nil && c.Shortcut(0, ui.KeyEscape) {
 		tab.agentInspectorExpanded = false
@@ -1927,14 +1741,17 @@ func (a *App) View(c *ui.Context) {
 	if c.Shortcut(ui.Shift|ui.Cmd, ui.KeyG) {
 		a.switchMode(workspace.Git)
 	}
-	// The window is one row: the activity rail runs edge to edge at full
-	// height, the drawer folds beside it, and the mode's middle column and
-	// the dock sit inset on the desk.
-	ui.Row(c).Fill().Background(a.windowGround()).AlignItems(ui.Stretch).Children(func() {
+	// The window sits on one unified atmospheric backdrop: the activity rail
+	// rests directly on it, while the sidebar drawer and the workspace+dock
+	// card float above it with matching rounded corners.
+	ui.Row(c).Fill().Background(a.windowGround()).
+		Draw(func(p *ui.Painter, r ui.Rect) { a.drawWindowBackdrop(p, r) }).
+		AlignItems(ui.Stretch).Children(func() {
 		a.workspaceBody(c)
 	})
 	a.settingsOverlay(c)
 	a.paletteOverlay(c)
+	a.quotaPopover(c)
 	a.imagePreviewDialog(c)
 	a.filePickDialog(c)
 	a.lspInstallDialog(c)
@@ -2046,37 +1863,13 @@ func (a *App) launchRequest(agent launch.Agent, p projects.Project, directory st
 	}
 }
 
-// startSessionTab starts one session and returns the tab it opened.
-func (a *App) startSessionTab(kind string, p projects.Project, directory, prompt string) (string, error) {
-	agent, err := a.launchAgentFor(p.Remote, kind)
-	if err != nil {
-		return "", err
-	}
-	a.startTab(p, a.launchRequest(agent, p, directory), nil, prompt)
-	return a.activeTab, nil
-}
-
-// startSessions starts one tab per agent, the same first message in each.
+// startSessions starts one ACP tab per agent, the same first message in each.
 func (a *App) startSessions(p projects.Project, kinds []string, directory, prompt string, atts ...agentAttachment) {
 	if len(kinds) == 0 {
 		kinds = []string{a.draftAgentKind()}
 	}
-	// A blank page with DSH picked starts in the embedded view when the app owns
-	// that view: the host it already runs creates the Session, so the composer
-	// never spawns a terminal. A mix of agents stays in terminals, because one
-	// DSH tab cannot stand for the others.
-	if len(kinds) == 1 && a.embedsNewSession(launch.Kind(kinds[0]), prompt) {
-		if !a.agentEnabledFor(p, string(launch.DeepSeek)) {
-			a.err = "DeepSeek" + t(" 没有启用，去设置里打开它。", " is not enabled; turn it on in Settings.")
-			return
-		}
-		// ponytail: the embedded DSH composer owns its own paste; staged draft
-		// images do not ride this launch. Thread them through if that matters.
-		a.openNewWebSession(p, directory, prompt)
-		return
-	}
 	for _, kind := range kinds {
-		agent, err := a.launchAgentFor(p.Remote, kind)
+		agent, err := launch.Builtin(launch.Kind(kind))
 		if err != nil {
 			a.err = err.Error()
 			return
@@ -2085,11 +1878,7 @@ func (a *App) startSessions(p projects.Project, kinds []string, directory, promp
 			a.err = agent.Name + t(" 没有启用，去设置里打开它。", " is not enabled; turn it on in Settings.")
 			return
 		}
-		if a.acpEnabledFor(p, string(agent.Kind)) {
-			a.startACPSession(p, agent.Kind, directory, prompt, "", false, atts...)
-			continue
-		}
-		a.startTab(p, a.launchRequest(agent, p, directory), nil, prompt)
+		a.startACPSession(p, agent.Kind, directory, prompt, "", false, atts...)
 	}
 }
 
@@ -2186,7 +1975,7 @@ func launchWorktreeName(prompt string) string {
 	return "agent-" + name
 }
 
-// restartActive relaunches the active tab's session.
+// restartActive relaunches the active tab's session (ACP agent or shell).
 func (a *App) restartActive() {
 	if a.activeTab == "" {
 		return
@@ -2202,13 +1991,6 @@ func (a *App) restartActive() {
 		a.closeTab(tab.ID)
 		a.startACPSession(project, kind, directory, "", "", false)
 		return
-	}
-	// A tab restored by attaching has no launch line of its own: the session it
-	// points at is what restart resumes.
-	if tab := a.runs.Get(a.activeTab); tab != nil && len(tab.spec.Argv) == 0 && tab.SessionID != "" {
-		if spec, ok := a.resumeSpec(tab); ok {
-			tab.spec = spec
-		}
 	}
 	next, err := a.runs.Restart(a.activeTab)
 	if err != nil {

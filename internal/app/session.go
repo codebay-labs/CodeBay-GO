@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -22,15 +21,12 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/launch"
 )
 
-// TabKind tells what a tab shows: a program running in a terminal, or an
-// embedded DSH session in a web view.
+// TabKind tells what a tab shows: a shell terminal or an ACP conversation.
 type TabKind int
 
 const (
-	// tabKindTerminal is a program in the terminal, the app's default tab.
+	// tabKindTerminal is a shell terminal tab.
 	tabKindTerminal TabKind = iota
-	// tabKindWeb is a DSH session shown by an embedded web view.
-	tabKindWeb
 	// tabKindAgent is an ACP conversation drawn by CodeBay itself: the agent
 	// runs in the daemon, the timeline and the approvals are the app's.
 	tabKindAgent
@@ -48,13 +44,7 @@ type Tab struct {
 	Prompt        string
 	StartedAt     time.Time
 
-	// kind is what the tab shows; URL and the web fields belong to an
-	// embedded session, which has no terminal and no daemon.
-	kind       TabKind
-	URL        string
-	webView    *mygo.WebView
-	webLoading bool
-	webErr     string
+	kind TabKind
 
 	// agent is the ACP conversation of a tabKindAgent tab. The process lives
 	// in the daemon; these fields are the view of it this window draws.
@@ -77,6 +67,7 @@ type Tab struct {
 	agentElicitPending  int
 	agentElicitDraft    map[string]string
 	agentQueue          []acpservice.QueuedPrompt
+	agentPendingPerm    *acpservice.PendingPermission
 	agentStderr         []string
 	agentStderrOpen     bool
 	agentPlanOpen       bool
@@ -218,10 +209,6 @@ func (t *Tab) Exited() (bool, int) { return t.exited, t.exitCode }
 
 // Term is the terminal a view shows.
 func (t *Tab) Term() *terminal.Terminal { return t.term }
-
-// IsWeb reports whether the tab shows an embedded web view instead of a
-// program in the terminal.
-func (t *Tab) IsWeb() bool { return t.kind == tabKindWeb }
 
 // IsAgent reports whether the tab shows an ACP conversation CodeBay draws.
 func (t *Tab) IsAgent() bool { return t.kind == tabKindAgent }
@@ -436,29 +423,6 @@ func (s *Sessions) AddBlank(projectID, workspacePath, title string) *Tab {
 	return tab
 }
 
-// OpenWeb opens a tab that shows an embedded DSH session in a web view. The
-// view itself is made by the app once the embed host is ready, so the tab
-// mounts with a loading state first.
-func (s *Sessions) OpenWeb(projectID, workspacePath, sessionID, title string) *Tab {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.next++
-	tab := &Tab{
-		ID:            fmt.Sprintf("tab-%d", s.next),
-		ProjectID:     projectID,
-		WorkspacePath: workspacePath,
-		AgentKind:     string(launch.DeepSeek),
-		AgentName:     "DeepSeek",
-		SessionID:     sessionID,
-		Title:         title,
-		StartedAt:     time.Now(),
-		kind:          tabKindWeb,
-		Surface:       "main",
-	}
-	s.tabs = append(s.tabs, tab)
-	return tab
-}
-
 // AttachCover turns the blank page's tab into the cover's pre-started ACP
 // session in place: no second chip appears until the first send.
 func (s *Sessions) AttachCover(tab *Tab, agentKind, agentName string) {
@@ -607,8 +571,6 @@ func agentShortName(kind string) string {
 		return "antigravity"
 	case "omp":
 		return "omp"
-	case "pi":
-		return "pi"
 	}
 	return ""
 }
@@ -664,9 +626,6 @@ func (s *Sessions) Close(id string) {
 	}
 	if tab.term != nil {
 		tab.term.Close()
-	}
-	if tab.webView != nil {
-		tab.webView.Destroy()
 	}
 	s.remove(id)
 }
@@ -774,31 +733,16 @@ func (t *Tab) observe(quiet, threshold time.Duration) attention.Signal {
 	return signal
 }
 
-// tickAttention looks at every session once a second and decides which ones
-// stopped wanting nothing. A plain shell has no turns and is never announced.
-// ponytail: the clock is the title's, not the output's — the terminal plugin
-// exposes no output callback; add one there if a silent agent must be caught
-// mid-work.
+// tickAttention keeps each ACP tab's attention flag aligned with its status.
+// Plain shells have no turns and are never announced.
 func (a *App) tickAttention() {
-	enabled, threshold, _ := a.notifications()
 	for _, tab := range a.runs.List() {
 		if tab.IsAgent() {
-			tab.attention = tab.agentStatus == "needs_input"
+			tab.attention = tab.agentRequest != nil || tab.agentElicit != nil || tab.agentStatus == "needs_input"
 			continue
 		}
-		if tab.exited || tab.AgentKind == "shell" {
-			tab.detector.Reset()
-			tab.attention = false
-			continue
-		}
-		quiet := time.Since(tab.lastTitleAt)
-		if tab.lastTitleAt.IsZero() {
-			quiet = 0
-		}
-		signal := tab.observe(quiet, threshold)
-		if signal.Kind == attention.SignalNeedsAttention && enabled && tab.ID != a.activeTab {
-			a.notifyAttention(tab, signal.Reason)
-		}
+		tab.detector.Reset()
+		tab.attention = false
 	}
 }
 

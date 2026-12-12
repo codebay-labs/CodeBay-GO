@@ -179,7 +179,7 @@ func deepSeekSession(id, log string, modified time.Time, project Project, projca
 func deepSeekFingerprint(value string) string {
 	var b strings.Builder
 	for _, r := range strings.ToLower(value) {
-		if isLetterOrDigit(r) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
 			b.WriteRune(r)
 		}
 	}

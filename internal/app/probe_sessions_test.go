@@ -77,7 +77,6 @@ func TestProbeRemoteSessions(t *testing.T) {
 		ProjectID:   id,
 		ProjectPath: path,
 		Agents:      scanAgentSettings(values),
-		Custom:      scanDefinitions(values),
 	}
 	t.Logf("app-style agents params: %+v", params.Agents)
 	if err := b.transport.rpc(ctx, protocol.MethodAgentsScan, params, &out); err != nil {

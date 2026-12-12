@@ -67,13 +67,16 @@ func (a *App) jumpToMode(target workspace.Mode, label string) {
 	a.returnTo = anchor
 }
 
-// returnFromAnchor restores the mode (and Agent tab) recorded by jumpToMode.
+// returnFromAnchor restores the mode (and project / Agent tab) recorded by jumpToMode.
 func (a *App) returnFromAnchor() {
 	if !a.returnTo.active {
 		return
 	}
 	anchor := a.returnTo
 	a.returnTo = returnAnchor{}
+	if anchor.projectID != "" && anchor.projectID != a.activeProject {
+		a.switchProject(anchor.projectID)
+	}
 	if anchor.mode != a.mode() {
 		a.switchMode(anchor.mode)
 	}
@@ -353,13 +356,12 @@ func (a *App) codeSidebar(c *ui.Context) {
 		a.fileSearchRow(c)
 	} else if ok {
 		a.railSearchWell(c, t("搜索文件", "Search files"), nil, func() { a.fileSearchOpen = true }, func() {
-			ui.Text(c, "⌘P").Font(homeMonoFont).FontSize(10).TextColor(p.Faint)
+			ui.Text(c, "⌘P").Font(homeMonoFont).FontSize(10).TextColor(p.DrawerFaint)
 		})
 	}
-	ui.Box(c).Height(1).Background(p.Separator)
-	ui.Scroll(c).Grow(1).MinHeight(0).Padding(4, railGutter).Children(func() {
+	ui.Scroll(c).Grow(1).MinHeight(0).Padding(6, 10, 10, 10).Children(func() {
 		if !ok {
-			ui.Text(c, t("先添加一个项目。", "Add a project first.")).FontSize(11).TextColor(p.Faint).Padding(6)
+			ui.Text(c, t("先添加一个项目。", "Add a project first.")).FontSize(11).TextColor(p.DrawerFaint).Padding(6)
 			return
 		}
 		a.ensurePanels(project)
@@ -374,17 +376,16 @@ func (a *App) gitSidebar(c *ui.Context) {
 	p := a.palette
 	project, ok := a.project(a.activeProject)
 	if !ok {
-		ui.Text(c, t("先添加一个项目。", "Add a project first.")).FontSize(11).TextColor(p.Faint).Padding(6, 12)
+		ui.Text(c, t("先添加一个项目。", "Add a project first.")).FontSize(11).TextColor(p.DrawerFaint).Padding(6, 12)
 		return
 	}
 	a.ensureWorkbench()
 	a.ensurePanels(project)
 	a.wbScopeHeader(c)
-	ui.Box(c).Height(1).Background(p.Separator)
-	ui.Scroll(c).Grow(1).MinHeight(0).Padding(6, 6).Children(func() {
+	ui.Scroll(c).Grow(1).MinHeight(0).Padding(6, 8).Children(func() {
 		a.wbCommitTree(c)
 	})
-	ui.Box(c).Height(1).Background(p.Separator)
+	a.drawerDivider(c)
 	a.wbCommitForm(c)
 }
 
@@ -447,6 +448,7 @@ func (a *App) workspacePage(c *ui.Context) {
 	// One strip for every kind of tab, in every mode: switching modes changes
 	// the sidebar, never what the middle column shows.
 	a.globalTabStrip(c)
+	a.globalApprovalBanner(c)
 	switch a.frontKind() {
 	case "reader":
 		a.previewView(c)
@@ -743,24 +745,41 @@ func (a *App) workspaceBody(c *ui.Context) {
 	}
 	ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
 		a.activityRail(c)
-		if !a.railCollapsed {
-			a.drawer(c)
-		}
-		ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Stretch).
-			PaddingStart(homeColumnGap).PaddingY(cardInset).PaddingEnd(cardInset).Children(func() {
-			card := a.card(ui.Row(c), a.terminalGround()).Grow(1).MinWidth(0).AlignItems(ui.Stretch)
-			card.Children(func() {
-				main := func() {
-					ui.Column(c).Direction(ui.LeftToRight).Fill().MinWidth(0).Children(func() {
-						a.workspaceMain(c)
-					})
-				}
-				if a.dockCollapsed || a.frontKind() == "workbench" || a.activeExpandedInspectorTab() != nil {
-					main()
-					return
-				}
-				a.dockSplit(c, main)
+		mainCard := func() {
+			ui.Row(c).Grow(1).FillHeight().MinWidth(0).AlignItems(ui.Stretch).
+				PaddingY(cardInset).PaddingEnd(cardInset).Children(func() {
+				card := a.card(ui.Row(c), a.terminalGround()).Grow(1).MinWidth(0).AlignItems(ui.Stretch)
+				card.Children(func() {
+					main := func() {
+						ui.Column(c).Direction(ui.LeftToRight).Fill().MinWidth(0).Children(func() {
+							a.workspaceMain(c)
+						})
+					}
+					if a.dockCollapsed || a.frontKind() == "workbench" || a.activeExpandedInspectorTab() != nil {
+						main()
+						return
+					}
+					a.dockSplit(c, main)
+				})
 			})
-		})
+		}
+		if a.railCollapsed {
+			mainCard()
+			return
+		}
+		a.restoreRailWidth()
+		a.railWidth = railWidthClamp(a.resolvedRailWidth())
+		ui.Split(c, &a.railWidth, func() {
+			a.drawer(c)
+		}, mainCard).
+			SplitGap(homeColumnGap).
+			SplitLimits(ui.SplitLimits{
+				FirstMin:  railMinWidth,
+				FirstMax:  railMaxWidth,
+				SecondMin: 420,
+			}).
+			SplitReset(railWidth).
+			Grow(1).MinWidth(0).FillHeight()
+		a.saveSettledRailWidth(c)
 	})
 }

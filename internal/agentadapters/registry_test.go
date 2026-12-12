@@ -11,8 +11,6 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
 )
 
-func agentSessionKind(id string) agentsession.AgentKind { return agentsession.CustomKind(id) }
-
 func TestScanScopesKeepTheProjectIdentity(t *testing.T) {
 	project := Project{ID: testProjectID, Path: "/tmp/demo"}
 	scopes := ScanScopes(Project{ID: testProjectID, Path: "/tmp/demo", Worktrees: []string{"/tmp/demo-feature", "/tmp/demo-fix"}})
@@ -40,7 +38,7 @@ func TestRegistryListsBuiltinsInDisplayOrder(t *testing.T) {
 	}
 	want := []agentsession.AgentKind{
 		agentsession.ClaudeCode, agentsession.Codex, agentsession.OpenCode,
-		agentsession.DeepSeek, agentsession.Antigravity, agentsession.OMP, agentsession.Pi,
+		agentsession.DeepSeek, agentsession.Antigravity, agentsession.OMP,
 	}
 	if len(kinds) != len(want) {
 		t.Fatalf("kinds = %v", kinds)
@@ -150,23 +148,12 @@ func TestRegistryScansWorktreesUnderTheOwningProject(t *testing.T) {
 	}
 }
 
-func TestRegistryAddCustomSkipsADefinitionWithoutAnID(t *testing.T) {
+func TestRegistryAdapterForBuiltins(t *testing.T) {
 	registry := NewRegistry()
-	registry.AddCustom(CustomAgentDefinition{Name: ""})
-	if len(registry.custom) != 0 {
-		t.Fatalf("custom adapters = %d", len(registry.custom))
-	}
-	registry.AddCustom(CustomAgentDefinition{ID: "aider", Name: "Aider"})
-	if len(registry.custom) != 1 {
-		t.Fatalf("custom adapters = %d", len(registry.custom))
-	}
-	if _, ok := registry.AdapterFor(agentSessionKind("aider")); !ok {
-		t.Fatal("custom kind did not resolve")
-	}
 	if _, ok := registry.AdapterFor(agentsession.ClaudeCode); !ok {
 		t.Fatal("builtin kind did not resolve")
 	}
-	if _, ok := registry.AdapterFor(agentSessionKind("missing")); ok {
+	if _, ok := registry.AdapterFor(agentsession.AgentKind("missing")); ok {
 		t.Fatal("unknown kind resolved")
 	}
 }

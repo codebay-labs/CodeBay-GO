@@ -13,30 +13,15 @@ const (
 	DeepSeek    Kind = "deepSeek"
 	Antigravity Kind = "antigravity"
 	OMP         Kind = "omp"
-	Pi          Kind = "pi"
 )
 
-// Agent is a launchable CLI: one of the built-ins, or a user-defined template.
+// Agent is a built-in ACP agent.
 type Agent struct {
 	Kind Kind
 	// Name is display data, not a message.
 	Name string
 	// Executable is a bare command name resolved on PATH, or an absolute path.
 	Executable string
-	// Template is set only for a user-defined agent.
-	Template *Template
-}
-
-// Template is a user-defined agent's launch shape, so an agent CodeBay was never
-// compiled against still gets a finished command line.
-type Template struct {
-	// Executable is a bare name resolved on PATH, or an absolute path.
-	Executable string
-	// NewArguments may interpolate {prompt}; without that token a non-empty
-	// prompt is appended as the last argument.
-	NewArguments []string
-	// ResumeArguments defaults to --resume {id} when empty.
-	ResumeArguments []string
 }
 
 type builtin struct {
@@ -51,7 +36,6 @@ var builtins = map[Kind]builtin{
 	DeepSeek:    {"DeepSeek", "dsh"},
 	Antigravity: {"Antigravity", "agy"},
 	OMP:         {"OMP", "omp"},
-	Pi:          {"Pi", "pi"},
 }
 
 // Builtin returns a known agent, and an error for anything else: an unrecognized
@@ -66,13 +50,7 @@ func Builtin(kind Kind) (Agent, error) {
 
 // BuiltinKinds lists the built-ins in the order every menu shows them.
 func BuiltinKinds() []Kind {
-	return []Kind{Claude, Codex, OpenCode, DeepSeek, Antigravity, OMP, Pi}
-}
-
-// CustomAgent is a user-defined agent resolved from the settings file. An empty
-// template executable is the caller's error to report, not something to guess.
-func CustomAgent(kind Kind, name string, template Template) Agent {
-	return Agent{Kind: kind, Name: name, Executable: template.Executable, Template: &template}
+	return []Kind{Claude, Codex, OpenCode, DeepSeek, Antigravity, OMP}
 }
 
 const (
@@ -100,9 +78,6 @@ func (a Agent) command(
 	prompt string,
 ) ([]string, EnvPatch, error) {
 	extra := settings.ExtraArguments
-	if a.Template != nil {
-		return a.Template.command(project, machine, extra, session, prompt), nil, nil
-	}
 	switch a.Kind {
 	case Claude:
 		if session != nil {
@@ -147,44 +122,8 @@ func (a Agent) command(
 		}
 		args := concat(sessionDirArgs(settings, project, machine, OMP), extra)
 		return withPrompt(args, prompt), nil, nil
-	case Pi:
-		if session != nil {
-			return concat([]string{"--session", resumeTarget(session)}, extra), nil, nil
-		}
-		args := concat(sessionDirArgs(settings, project, machine, Pi), extra)
-		return withPrompt(args, prompt), nil, nil
 	}
 	return nil, nil, fmt.Errorf("%w: %q", ErrUnknownAgent, a.Kind)
-}
-
-// command applies a user-defined agent's templates, where the tokens decide what
-// the user's own command line meant.
-func (t Template) command(
-	project Project,
-	machine Machine,
-	extra []string,
-	session *Session,
-	prompt string,
-) []string {
-	values := launchValues(project, machine, prompt)
-	if session != nil {
-		values[TokenID] = session.ID
-		return concat(expandArguments(values, t.effectiveResumeArguments()), extra)
-	}
-	args := expandArguments(values, t.NewArguments)
-	if prompt != "" && !namesPrompt(t.NewArguments) {
-		args = append(args, prompt)
-	}
-	return concat(args, extra)
-}
-
-// effectiveResumeArguments is what the user wrote, or the shape almost every CLI
-// shares.
-func (t Template) effectiveResumeArguments() []string {
-	if len(t.ResumeArguments) == 0 {
-		return []string{"--resume", TokenID}
-	}
-	return t.ResumeArguments
 }
 
 // sessionDirArgs pins a new session into the store CodeBay indexes, since a CLI

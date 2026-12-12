@@ -62,6 +62,7 @@ const (
 	MethodAgentList        = "agent.list"
 	MethodAgentSetConfig   = "agent.setConfig"
 	MethodAgentAutoApprove = "agent.autoApprove"
+	MethodAgentPendingPerm = "agent.pendingPermission"
 	MethodAgentQueue       = "agent.queue"
 	MethodAgentSteer       = "agent.steer"
 	MethodAgentElicit      = "agent.elicit"
@@ -70,6 +71,9 @@ const (
 	MethodAgentTurnDiff    = "agent.turnDiff"
 
 	MethodAIComplete = "ai.complete"
+
+	MethodQuotaSnapshot = "quota.snapshot"
+	MethodQuotaTest     = "quota.test"
 
 	MethodAttentionAck = "attention.ack"
 )

@@ -100,7 +100,7 @@ func main() {
 			MinWidth:             900,
 			MinHeight:            600,
 			TitleBarStyle:        mygo.TitleBarHidden,
-			TrafficLightPosition: &mygo.Point{X: 4, Y: 14},
+			TrafficLightPosition: &mygo.Point{X: 7, Y: 14},
 			TitleBarHeight:       40,
 			StateKey:             "main",
 			Content:              ui.View(state.View),

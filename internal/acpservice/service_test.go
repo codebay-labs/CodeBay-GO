@@ -74,6 +74,31 @@ func fakeAgent() {
 				}
 				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"sessionId": p.SessionID}})
 			}
+		case "session/set_mode":
+			var p struct {
+				ModeID string `json:"modeId"`
+			}
+			_ = json.Unmarshal(msg.Params, &p)
+			if log := os.Getenv("CODEBAY_FAKE_ACP_LOG"); log != "" {
+				if f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+					_, _ = f.WriteString("session/set_mode:" + p.ModeID + "\n")
+					_ = f.Close()
+				}
+			}
+			send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
+		case "session/set_config_option":
+			var p struct {
+				ConfigID string `json:"configId"`
+				Value    any    `json:"value"`
+			}
+			_ = json.Unmarshal(msg.Params, &p)
+			if log := os.Getenv("CODEBAY_FAKE_ACP_LOG"); log != "" {
+				if f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+					_, _ = f.WriteString("session/set_config_option:" + p.ConfigID + "=" + toString(p.Value) + "\n")
+					_ = f.Close()
+				}
+			}
+			send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
 		case "session/delete":
 			if log := os.Getenv("CODEBAY_FAKE_ACP_LOG"); log != "" {
 				if f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
@@ -83,6 +108,12 @@ func fakeAgent() {
 			}
 			send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
 		case "session/prompt":
+			if log := os.Getenv("CODEBAY_FAKE_ACP_LOG"); log != "" {
+				if f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+					_, _ = f.WriteString("session/prompt\n")
+					_ = f.Close()
+				}
+			}
 			send(map[string]any{"jsonrpc": "2.0", "method": "session/update",
 				"params": map[string]any{"sessionId": "s1", "update": map[string]any{
 					"sessionUpdate": "agent_message_chunk",

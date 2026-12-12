@@ -464,6 +464,7 @@ func (a *App) diffViewer() *editor.DiffState {
 	// The patch reads in the reader's font, so a file shows the same way whether
 	// it is read or compared. LineHeight stays diffLineHeight: a patch needs the
 	// extra air for its +/- markers, whatever the editor's setting says.
+	a.diffState.Theme = a.readOnlyEditorTheme()
 	a.diffState.Font = a.editorFont()
 	a.diffState.TabSize = a.editorTabSize()
 	a.syncDiffNotes()

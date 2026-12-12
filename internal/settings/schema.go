@@ -50,13 +50,10 @@ var known = map[string]*field{
 	"autoScan":                               {kind: kindBool, def: true},
 	"autoScanDefaultDirectoryForNewProjects": {kind: kindBool, def: true},
 	"defaultSessionAgent":                    {kind: kindString, def: "claudeCode"},
-	"acpMode":                                {kind: kindBool},
 	"ignoreRules":                            stringList(".git", "node_modules", ".DS_Store"),
 	"logLevel":                               {kind: kindString, def: "info"},
 	"dataDirectoryOverride":                  {kind: kindString},
 	"agents":                                 {kind: kindArray, pairs: true, elem: &field{kind: kindObject, fields: agentFields}, def: agentDefaults()},
-	"customAgents":                           {kind: kindArray, elem: &field{kind: kindObject, fields: customAgentFields}, def: []any{}},
-	"pluginInstalls":                         {kind: kindObject, elem: &field{kind: kindObject, fields: pluginInstallFields}, def: map[string]any{}},
 	"terminal":                               {kind: kindObject, fields: terminalFields, def: groupDefaults(terminalFields)},
 	"editor":                                 {kind: kindObject, fields: editorFields, def: groupDefaults(editorFields)},
 	"git":                                    {kind: kindObject, fields: gitFields, def: groupDefaults(gitFields)},
@@ -222,44 +219,7 @@ var agentFields = map[string]*field{
 	"executablePath":            {kind: kindString},
 	"extraArguments":            stringList(),
 	"sessionsDirectoryOverride": {kind: kindString},
-	"embeddedView":              {kind: kindBool, def: false},
-	"acpMode":                   {kind: kindBool},
 	"accentHex":                 {kind: kindString},
-}
-
-var customAgentFields = map[string]*field{
-	"id":                  {kind: kindString},
-	"name":                {kind: kindString},
-	"symbolName":          {kind: kindString},
-	"accentIndex":         {kind: kindInteger},
-	"summary":             {kind: kindString},
-	"executableName":      {kind: kindString},
-	"newSessionArguments": stringList(),
-	"resumeArguments":     stringList(),
-	"sessionsDirectory":   {kind: kindString},
-	"scope":               {kind: kindString},
-	"watchDirectories":    stringList(),
-	"homepageURL":         {kind: kindString},
-	"fileExtensions":      stringList(),
-	"idFields":            stringList(),
-	"titleFields":         stringList(),
-	"sqlite":              {kind: kindObject, fields: sqliteFields},
-}
-
-var sqliteFields = map[string]*field{
-	"database":      {kind: kindString},
-	"table":         {kind: kindString},
-	"idColumn":      {kind: kindString},
-	"titleColumn":   {kind: kindString},
-	"timeColumn":    {kind: kindString},
-	"projectColumn": {kind: kindString},
-	"projectMatch":  {kind: kindString},
-}
-
-var pluginInstallFields = map[string]*field{
-	"origin":      {kind: kindString},
-	"version":     {kind: kindString},
-	"installedAt": {kind: kindDate},
 }
 
 func stringList(values ...string) *field {
@@ -287,7 +247,7 @@ func groupDefaults(fields map[string]*field) map[string]any {
 }
 
 // builtinAgents is AgentKind.builtInCases: the order every menu lists them in.
-var builtinAgents = []string{"claudeCode", "codex", "openCode", "deepSeek", "antigravity", "omp", "pi"}
+var builtinAgents = []string{"claudeCode", "codex", "openCode", "deepSeek", "antigravity", "omp"}
 
 // agentDefaults is AgentSettings.defaults(): every built-in, off, in menu order.
 func agentDefaults() []any {

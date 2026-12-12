@@ -59,9 +59,6 @@ func (a *App) settingsGeneralPage(c *ui.Context, writeErr *string) {
 			}
 			agents = append(agents, settingsChoice{name, kind})
 		}
-		for _, definition := range a.customAgents() {
-			agents = append(agents, settingsChoice{definition.Name, customAgentKind(definition.ID)})
-		}
 		a.settingsSelectField(c, t("默认 Agent", "Default Agent"), []string{"defaultSessionAgent"}, agents,
 			settingsString(a.settingsValues, "defaultSessionAgent"), settingsKeepValue, writeErr)
 
@@ -113,13 +110,32 @@ func (a *App) settingsTerminalPage(c *ui.Context, writeErr *string) {
 }
 
 func (a *App) settingsNotificationsPage(c *ui.Context, writeErr *string) {
-	a.settingsGroup(c, func() {
-		a.settingsToggle(c, t("启用通知", "Enable Notifications"), t("会话停下且不是当前标签时提醒", "Alerts when a session stops and is not the active tab"), []string{"notifications", "isEnabled"}, true, writeErr)
-		a.settingsStepper(c, t("安静阈值", "Quiet Threshold"), t("会话多久没有输出才算在等你", "How long a session must stay silent to count as waiting"), []string{"notifications", "quietThreshold"},
-			8, 3, 60, 1, 1, t("%.0f 秒", "%.0f s"), writeErr)
-		a.settingsToggle(c, t("等待标签着色", "Tint Waiting Tabs"), t("会话在等你时，标签上亮一个琥珀点", "Shows an amber dot on the tab when a session waits for you"), []string{"notifications", "showsBanner"}, true, writeErr)
-		a.settingsToggle(c, t("播放提示音", "Play a Sound"), t("另外两条是安静的，这一条不一定", "The other two are quiet; this one is not"), []string{"notifications", "playsSound"}, true, writeErr)
-		a.settingsToggle(c, t("系统通知", "System Notification"), a.notificationHint(), []string{"notifications", "usesNotificationCenter"}, true, writeErr)
+	p := a.palette
+	root := ui.Column(c).Gap(10)
+	testNote := ui.Local(root, "settings-notify-test", func() string { return "" })
+	root.Children(func() {
+		a.settingsGroup(c, func() {
+			a.settingsToggle(c, t("启用通知", "Enable Notifications"),
+				t("会话在后台需要审批、提问、完成或出错时提醒", "Alerts when a background session needs approval, asks a question, finishes, or fails"),
+				[]string{"notifications", "isEnabled"}, true, writeErr)
+			a.settingsToggle(c, t("等待标签着色", "Tint Waiting Tabs"),
+				t("会话在等你审批或回答时，标签与侧栏亮起琥珀提示", "Shows an amber badge on tabs and the rail while a session waits for you"),
+				[]string{"notifications", "showsBanner"}, true, writeErr)
+			a.settingsToggle(c, t("播放提示音", "Play a Sound"),
+				t("通知到达时播放系统提示音", "Plays a system alert sound when notifications fire"),
+				[]string{"notifications", "playsSound"}, true, writeErr)
+			a.settingsToggle(c, t("系统通知", "System Notification"), a.notificationHint(),
+				[]string{"notifications", "usesNotificationCenter"}, true, writeErr)
+			a.settingsRow(c, t("测试通知", "Test Notification"),
+				t("立即发送一条系统通知，确认系统权限是否生效", "Send a sample notification to verify OS permissions"), func() {
+					if a.settingsChipButton(c, t("发送测试通知", "Send Test")) {
+						*testNote = a.sendTestNotification()
+					}
+				})
+		})
+		if *testNote != "" {
+			ui.Text(c, *testNote).FontSize(11).TextColor(p.Muted)
+		}
 	})
 }
 
@@ -241,14 +257,6 @@ func (a *App) settingsAIPage(c *ui.Context, writeErr *string) {
 }
 
 func (a *App) settingsAgentsPage(c *ui.Context, writeErr *string) {
-	if a.customEdit != nil {
-		a.settingsCustomAgentEditor(c, writeErr)
-		return
-	}
-	if a.addAgentOpen {
-		a.settingsAddAgentPage(c, writeErr)
-		return
-	}
 	if a.agentDetail != "" {
 		a.settingsAgentDetailPage(c, writeErr)
 		return
@@ -266,17 +274,11 @@ func (a *App) settingsAgentsPage(c *ui.Context, writeErr *string) {
 	})
 	root.Children(func() {
 		a.settingsAgentsHeader(c, *installs)
-		a.settingsAgentModeSwitch(c, writeErr)
 		a.settingsGroup(c, func() {
 			for _, kind := range launch.BuiltinKinds() {
 				a.settingsAgentRow(c, kind, *installs, writeErr)
 			}
-			for _, definition := range a.customAgents() {
-				a.settingsCustomAgentRow(c, definition, *installs, writeErr)
-			}
 		})
-		a.settingsCustomAgentSection(c)
-		a.settingsPluginSection(c)
 	})
 }
 
@@ -311,22 +313,6 @@ func (a *App) settingsAgentScopeBanner(c *ui.Context, host, errText string, read
 	})
 }
 
-// settingsAgentModeSwitch is the single top-level ACP/terminal toggle: one
-// switch on the Agents page that every agent follows.
-func (a *App) settingsAgentModeSwitch(c *ui.Context, writeErr *string) {
-	on := a.acpModeGlobal()
-	a.settingsGroup(c, func() {
-		a.settingsRow(c, t("ACP 对话视图", "ACP Conversation View"),
-			t("对所有 Agent 生效：开启后在 CodeBay 对话时间线里运行（回答、工具、审批）；关闭则用终端模式",
-				"Applies to every agent: on runs them in CodeBay's conversation timeline (replies, tools, approvals); off uses the terminal"),
-			func() {
-				if ui.Switch(c, &on).Changed() {
-					a.settingsWrite(c, map[string]any{"acpMode": on}, writeErr)
-				}
-			})
-	})
-}
-
 // settingsAgentsHeader is the Agents page's own head: what the page is for,
 // then the controls over the list, as the Swift page draws them.
 func (a *App) settingsAgentsHeader(c *ui.Context, installs map[string]string) {
@@ -353,10 +339,6 @@ func (a *App) settingsAgentsHeader(c *ui.Context, installs map[string]string) {
 				{t("已安装", "Installed"), "installed"},
 				{t("未安装", "Missing"), "missing"},
 			}, func(value string) { a.agentFilter = value })
-			a.settingsChipButton2(c, t("添加 Agent", "Add Agent"), func() {
-				a.addAgentOpen = true
-				a.addAgentTab = 1
-			})
 		})
 	})
 }
@@ -451,6 +433,11 @@ func (a *App) settingsAgentRow(c *ui.Context, kind launch.Kind, installs map[str
 				a.settingsWrite(c, map[string]any{
 					"agents": settingsWithAgentField(a.agentSettingsValues(), string(kind), "isEnabled", on),
 				}, writeErr)
+				if on {
+					if pr, ok := a.project(a.activeProject); ok {
+						a.scanProject(pr)
+					}
+				}
 			}
 			a.rowChevron(c, t("打开 Agent 设置", "Open agent settings"), func() {
 				a.agentDetail = string(kind)
@@ -477,14 +464,6 @@ func settingsAgentInstalls(values map[string]any) map[string]string {
 		}
 		if path, err := resolver.Resolve(name); err == nil {
 			installs[string(kind)] = path
-		}
-	}
-	for _, definition := range customAgentDefs(values) {
-		if definition.ExecutableName == "" {
-			continue
-		}
-		if path, err := resolver.Resolve(definition.ExecutableName); err == nil {
-			installs[customAgentKind(definition.ID)] = path
 		}
 	}
 	return installs
@@ -728,20 +707,6 @@ func (a *App) settingsAgentDetailPage(c *ui.Context, writeErr *string) {
 					}, writeErr)
 				}
 			})
-			// Only the DSH agent has a web UI to embed; the other agents are
-			// terminal programs and the switch would mean nothing.
-			if kind == launch.DeepSeek {
-				embedded := settingsBool(settingsAgentEntry(a.agentSettingsValues(), string(kind)), false, "embeddedView")
-				a.settingsRow(c, t("会话嵌入视图", "Embedded Session View"),
-					t("在 CodeBay 内嵌窗口里打开这个 Agent 的会话，而不是终端界面", "Opens this agent's sessions in an embedded view inside CodeBay instead of the terminal"),
-					func() {
-						if ui.Switch(c, &embedded).Changed() {
-							a.settingsWrite(c, map[string]any{
-								"agents": settingsWithAgentField(a.agentSettingsValues(), string(kind), "embeddedView", embedded),
-							}, writeErr)
-						}
-					})
-			}
 		})
 		a.settingsFooter(c, t("这些覆盖项只影响当前作用域里的这个 Agent；留空即恢复默认。",
 			"These overrides apply to this agent in the current scope; empty restores the default."))
@@ -816,30 +781,8 @@ func (a *App) agentMarkChip(c *ui.Context, kind string, size float32) {
 	p := a.palette
 	ui.Box(c).Width(size).Height(size).Radius(size * 0.28).Shrink(0).
 		Background(a.agentSoft(kind)).Center().Children(func() {
-		if id, ok := strings.CutPrefix(kind, "custom:"); ok {
-			tint := agentColor(p, agentsession.AgentKind(kind))
-			if definition, found := a.customAgentFor(id); found {
-				tint = definition.accentOf()
-				// A definition wears the glyph its editor chose, and its initial
-				// otherwise.
-				if svg := Chrome(definition.SymbolName); svg != nil {
-					ui.Icon(c, svg).Size(size*0.58, size*0.58).TextColor(tint)
-					return
-				}
-			}
-			ui.Text(c, firstRuneName(kind, a, id)).FontSize(size * 0.46).Bold().TextColor(tint)
-			return
-		}
 		AgentMark(c, kind, size*0.62, agentColor(p, agentsession.AgentKind(kind)))
 	})
-}
-
-// firstRuneName is a definition's leading letter, or the agent's when it has none.
-func firstRuneName(kind string, a *App, id string) string {
-	if definition, ok := a.customAgentFor(id); ok && definition.Name != "" {
-		return firstRune(definition.Name)
-	}
-	return firstRune(kind)
 }
 
 // rowChevron is the disclosure arrow at a row's end: a hit area and a hover
@@ -859,65 +802,4 @@ func (a *App) rowChevron(c *ui.Context, label string, run func()) {
 	if arrow.Clicked() {
 		run()
 	}
-}
-
-// settingsCustomAgentRow lists a user-defined agent in the same card as the
-// built-in ones: same mark, same switch, same arrow.
-func (a *App) settingsCustomAgentRow(c *ui.Context, definition customAgent, installs map[string]string, writeErr *string) {
-	p := a.palette
-	if a.agentFilter == "installed" && !haveAgentCommand(definition) {
-		return
-	}
-	if a.agentFilter == "missing" && haveAgentCommand(definition) {
-		return
-	}
-	kind := customAgentKind(definition.ID)
-	if a.agentQuery != "" && !strings.Contains(strings.ToLower(definition.Name), strings.ToLower(a.agentQuery)) {
-		return
-	}
-	if a.settingsRows > 0 {
-		ui.Box(c).Height(0.5).Background(p.Separator)
-	}
-	a.settingsRows++
-	on := a.agentEnabled(kind)
-	ui.Column(c).Padding(10, 14).Children(func() {
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			a.agentMarkChip(c, kind, 26)
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, definition.Name).FontSize(12).Bold().TextColor(p.Ink)
-				if path, ok := installs[kind]; ok {
-					ui.Text(c, shorten(path)).FontSize(10).TextColor(p.Faint).MaxLines(1).Ellipsis("…")
-				} else if definition.ExecutableName != "" {
-					ui.Text(c, t("未找到该命令", "Command not found")).FontSize(10).TextColor(p.Amber)
-				} else {
-					ui.Text(c, t("未设置可执行文件", "No executable set")).FontSize(10).TextColor(p.Amber)
-				}
-			})
-			if a.agentFilter == "" && !haveAgentCommand(definition) && definition.ExecutableName != "" {
-				if svg := Chrome("alert"); svg != nil {
-					ui.Icon(c, svg).Size(12, 12).TextColor(p.Amber)
-				}
-			}
-			if ui.Switch(c, &on).Label(definition.Name).Changed() {
-				a.settingsWrite(c, map[string]any{
-					"agents": settingsWithAgentField(a.agentSettingsValues(), kind, "isEnabled", on),
-				}, writeErr)
-			}
-			a.rowChevron(c, t("编辑自定义 Agent", "Edit custom agent"), func() {
-				definition := definition
-				a.customEdit = &definition
-				a.newCustom = false
-			})
-		})
-	})
-}
-
-// haveAgentCommand reports whether a definition's executable resolves here.
-func haveAgentCommand(definition customAgent) bool {
-	name := definition.ExecutableName
-	if name == "" {
-		return false
-	}
-	_, err := launch.Machine{}.Resolver().Resolve(name)
-	return err == nil
 }

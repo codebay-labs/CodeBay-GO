@@ -255,6 +255,9 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 		if a.retireStaleRemote(host, b) {
 			return a.ensureRemoteBackend(host)
 		}
+		if a.win != nil {
+			a.post(func() { a.refreshQuota(host, false) })
+		}
 	}
 	return b, err
 }
@@ -666,7 +669,19 @@ func (a *App) restartRemoteDaemon(host string) {
 // remoteRequiredMethods are the daemon methods this window build calls on a
 // remote host. A running daemon missing one is an older binary that outlived
 // its replacement on disk: the on-disk checksum alone cannot see it.
-var remoteRequiredMethods = []string{protocol.MethodAgentStart, protocol.MethodAgentsResolve, protocol.MethodFilesListDir}
+var remoteRequiredMethods = []string{
+	protocol.MethodAgentStart,
+	protocol.MethodAgentQueue,
+	protocol.MethodAgentSteer,
+	protocol.MethodAgentElicit,
+	protocol.MethodAgentStderr,
+	protocol.MethodAgentRevert,
+	protocol.MethodAgentTurnDiff,
+	protocol.MethodAgentPendingPerm,
+	protocol.MethodAgentsResolve,
+	protocol.MethodFilesListDir,
+	protocol.MethodQuotaSnapshot,
+}
 
 // remoteDescribeStale reports whether a daemon must retire: its method list
 // lacks a method this build needs, or its own binary is older than the bundled

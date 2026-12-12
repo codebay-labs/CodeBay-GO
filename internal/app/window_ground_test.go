@@ -2,17 +2,24 @@ package app
 
 import (
 	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+
+	"github.com/codebay-labs/codebay-go/internal/gitdiff"
+	"github.com/codebay-labs/codebay-go/internal/gitlog"
 )
 
 // TestWindowGroundIsThePalettesDesk proves the desk under the cards comes from
-// the palette's Canvas: #EFEFEF in light, #0F0F0F in dark, a step away from the
-// cards' own Surface, and unmoved by whatever ground the terminal theme asks for.
+// the palette's Canvas: cool slate-lavender in light, deep indigo-slate in dark,
+// darker than the cards' own Surface, and unmoved by whatever ground the
+// terminal theme asks for.
 func TestWindowGroundIsThePalettesDesk(t *testing.T) {
 	light := New()
 	light.appearance = "light"
 	light.palette = PaletteFor("light", false)
-	if got := light.windowGround(); got != hex(0xEFEFEF) {
-		t.Fatalf("light desk = %v, want #EFEFEF", got)
+	if got := light.windowGround(); got != Light().Canvas {
+		t.Fatalf("light desk = %v, want %v", got, Light().Canvas)
 	}
 	if luminance(light.windowGround()) >= luminance(light.palette.Surface) {
 		t.Fatalf("light desk %v is not darker than the cards %v", light.windowGround(), light.palette.Surface)
@@ -22,8 +29,8 @@ func TestWindowGroundIsThePalettesDesk(t *testing.T) {
 	dark.appearance = "dark"
 	dark.systemDark = true
 	dark.palette = PaletteFor("dark", true)
-	if got := dark.windowGround(); got != hex(0x0F0F0F) {
-		t.Fatalf("dark desk = %v, want #0F0F0F", got)
+	if got := dark.windowGround(); got != Dark().Canvas {
+		t.Fatalf("dark desk = %v, want %v", got, Dark().Canvas)
 	}
 	if luminance(dark.windowGround()) >= luminance(dark.palette.Surface) {
 		t.Fatalf("dark desk %v is not darker than the cards %v", dark.windowGround(), dark.palette.Surface)
@@ -40,7 +47,176 @@ func TestWindowGroundIsThePalettesDesk(t *testing.T) {
 	if acrylic.terminalGround() != hex(0x202020) {
 		t.Fatalf("acrylic ground = %v", acrylic.terminalGround())
 	}
-	if got := acrylic.windowGround(); got != hex(0x0F0F0F) {
+	if got := acrylic.windowGround(); got != Dark().Canvas {
 		t.Fatalf("the terminal theme moved the desk to %v", got)
+	}
+}
+
+// TestFloatingSidebarAndBackdropArchitecture proves the activity rail sits on
+// the bottommost atmospheric backdrop while both the sidebar drawer and the
+// main workspace card float above it with top/bottom insets and a clean gap.
+func TestFloatingSidebarAndBackdropArchitecture(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dark bool
+	}{
+		{name: "light", dark: false},
+		{name: "dark", dark: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := homeTestApp(t)
+			if tc.dark {
+				state.appearance = "dark"
+				state.systemDark = true
+				state.palette = PaletteFor("dark", true).onGround(state.terminalGround())
+			} else {
+				state.appearance = "light"
+				state.palette = PaletteFor("light", false).onGround(state.terminalGround())
+			}
+			tt := ui.NewTester(state.View, 1280, 820)
+			if tc.dark {
+				tt.SetDark(true)
+			}
+			tt.Frame()
+			img := tt.Image()
+
+			drawerMidX := int(activityRailWidth + railWidth/2)
+			topMargin := homePixel(img, drawerMidX, 2)
+			botMargin := homePixel(img, drawerMidX, 817)
+			drawerBody := homePixel(img, drawerMidX, 600)
+			gapX := int(activityRailWidth + railWidth + homeColumnGap/2)
+			gapPx := homePixel(img, gapX, 600)
+			mainCard := homePixel(img, int(activityRailWidth+railWidth+homeColumnGap)+20, 600)
+
+			if homeNear(topMargin, drawerBody) {
+				t.Fatalf("drawer top margin %v matches drawer body %v; sidebar is not floating", topMargin, drawerBody)
+			}
+			if homeNear(botMargin, drawerBody) {
+				t.Fatalf("drawer bottom margin %v matches drawer body %v; sidebar is not floating", botMargin, drawerBody)
+			}
+			if homeNear(gapPx, mainCard) {
+				t.Fatalf("gap %v matches main card %v; backdrop is not visible between panels", gapPx, mainCard)
+			}
+			if !tc.dark && luminance(drawerBody) <= luminance(gapPx) {
+				t.Fatalf("light frosted drawer %v should lift brighter than backdrop %v", drawerBody, gapPx)
+			}
+			if !tc.dark && luminance(mainCard) <= luminance(drawerBody) {
+				t.Fatalf("light main card %v should read brighter than frosted drawer %v", mainCard, drawerBody)
+			}
+		})
+	}
+}
+
+// TestDrawerSplitResizesWithinBoundsAndResets verifies that dragging the gap
+// between the floating sidebar card and the main workspace card resizes the
+// sidebar smoothly, clamps to [railMinWidth, railMaxWidth], and keeps the
+// atmospheric backdrop visible without a divider line.
+func TestDrawerSplitResizesWithinBoundsAndResets(t *testing.T) {
+	state := homeTestApp(t)
+	state.appearance = "light"
+	state.palette = PaletteFor("light", false).onGround(state.terminalGround())
+	tt := ui.NewTester(state.View, 1280, 820)
+	tt.Frame()
+
+	gapX := activityRailWidth + railWidth + homeColumnGap/2
+	// Drag right past the maximum bound.
+	tt.Press(gapX, 400)
+	tt.Move(gapX+300, 400)
+	tt.Release(gapX+300, 400)
+	tt.Frame()
+	if state.railWidth != railMaxWidth {
+		t.Fatalf("drag right set railWidth = %v, want max %v", state.railWidth, railMaxWidth)
+	}
+
+	// Drag left past the minimum bound.
+	gapX = activityRailWidth + state.railWidth + homeColumnGap/2
+	tt.Press(gapX, 400)
+	tt.Move(gapX-400, 400)
+	tt.Release(gapX-400, 400)
+	tt.Frame()
+	if state.railWidth != railMinWidth {
+		t.Fatalf("drag left set railWidth = %v, want min %v", state.railWidth, railMinWidth)
+	}
+
+	// Drag to an intermediate width.
+	gapX = activityRailWidth + state.railWidth + homeColumnGap/2
+	tt.Press(gapX, 400)
+	tt.Move(gapX+80, 400)
+	tt.Release(gapX+80, 400)
+	tt.Frame()
+	if state.railWidth != railMinWidth+80 {
+		t.Fatalf("intermediate drag set railWidth = %v, want %v", state.railWidth, railMinWidth+80)
+	}
+
+	// Gap still shows the neutral desk cleanly with no solid border line.
+	newGapX := int(activityRailWidth + state.railWidth + homeColumnGap/2)
+	img := tt.Image()
+	gapPx := homePixel(img, newGapX, 600)
+	mainPx := homePixel(img, newGapX+20, 600)
+	if homeNear(gapPx, mainPx) {
+		t.Fatalf("gap %v after resize matches main card %v", gapPx, mainPx)
+	}
+}
+
+// TestDiffViewersFollowDarkAppearanceSwitch proves cached editor.DiffState
+// instances (main diff viewer, Agent split diff, and Git log inline diff)
+// update their theme immediately when toggling light -> dark -> light, instead
+// of staying stuck on a white light-mode surface in dark mode.
+func TestDiffViewersFollowDarkAppearanceSwitch(t *testing.T) {
+	state := New()
+	state.appearance = "light"
+	state.palette = PaletteFor("light", false).onGround(state.terminalGround())
+
+	parsed := gitdiff.ParseUnified("AGENTS.md", "@@ -1,1 +1,1 @@\n-old\n+new\n")
+	patch := &parsed
+
+	// Seed all three cached DiffStates while in light mode.
+	state.diff = patch
+	mainDiff := state.diffViewer()
+	if luminance(mainDiff.Theme.Background) < 200 {
+		t.Fatalf("initial light diff background = %v, want light", mainDiff.Theme.Background)
+	}
+
+	tab := &Tab{ID: "t1", agentSplitDiff: patch, agentSplitDiffPath: "AGENTS.md"}
+	splitDiff := state.agentSplitDiffViewer(tab)
+	if luminance(splitDiff.Theme.Background) < 200 {
+		t.Fatalf("initial light split diff background = %v, want light", splitDiff.Theme.Background)
+	}
+
+	inlineDiff := &editor.DiffState{Layout: editor.DiffUnified, Theme: state.readOnlyEditorTheme()}
+	inlineDiff.SetPatch(editorPatch(patch))
+	wb := &workbench{
+		log: &wbLog{
+			selected: 0,
+			entries:  []wbLogEntry{{repo: &wbRepo{}, commit: gitlog.Commit{Hash: "492e364", Subject: "test"}}},
+			detail: &wbCommitDetail{
+				hash:        "492e364",
+				inlinePath:  "AGENTS.md",
+				inlinePatch: patch,
+				inlineDiff:  inlineDiff,
+			},
+		},
+	}
+	state.workbench = wb
+
+	// Switch to dark mode and verify every cached viewer refreshes to dark ground.
+	state.appearance = "dark"
+	state.systemDark = true
+	state.palette = PaletteFor("dark", true).onGround(state.terminalGround())
+
+	if bg := state.diffViewer().Theme.Background; luminance(bg) > 50 {
+		t.Fatalf("main diff viewer stayed light after switching to dark: %v", bg)
+	}
+	if bg := state.agentSplitDiffViewer(tab).Theme.Background; luminance(bg) > 50 {
+		t.Fatalf("agent split diff viewer stayed light after switching to dark: %v", bg)
+	}
+	tt := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(state.palette.Theme())
+		state.wbLogDetailsColumn(c, wb.log)
+	}, 420, 600)
+	tt.SetDark(true)
+	tt.Frame()
+	if bg := inlineDiff.Theme.Background; luminance(bg) > 50 {
+		t.Fatalf("git log inline diff stayed light after switching to dark: %v", bg)
 	}
 }

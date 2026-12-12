@@ -13,7 +13,6 @@ func TestAgentMarkColours(t *testing.T) {
 		"deepSeek":    0x4D6BFE,
 		"antigravity": 0x4285F4,
 		"omp":         0xF59E0B,
-		"pi":         0xF09082,
 	}
 	for kind, want := range cases {
 		if got := agentColor(light, agentKind(kind)); got != hex(want) {

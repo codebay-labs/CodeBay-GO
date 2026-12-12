@@ -32,6 +32,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/projectsapi"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/codebay-labs/codebay-go/internal/quota"
 	"github.com/codebay-labs/codebay-go/internal/rpc"
 	"github.com/codebay-labs/codebay-go/internal/sessionapi"
 	"github.com/codebay-labs/codebay-go/internal/settings"
@@ -243,6 +244,7 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	h.rpc.Register(protocol.MethodAgentList, h.agents.List)
 	h.rpc.Register(protocol.MethodAgentSetConfig, h.agents.SetConfig)
 	h.rpc.Register(protocol.MethodAgentAutoApprove, h.agents.SetAutoApprove)
+	h.rpc.Register(protocol.MethodAgentPendingPerm, h.agents.PendingPerm)
 	h.rpc.Register(protocol.MethodAgentQueue, h.agents.Queue)
 	h.rpc.Register(protocol.MethodAgentSteer, h.agents.Steer)
 	h.rpc.Register(protocol.MethodAgentElicit, h.agents.Elicit)
@@ -265,6 +267,29 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 
 	aiService := aiapi.New()
 	h.rpc.Register(protocol.MethodAIComplete, aiService.Complete)
+
+	quotaSvc := quota.NewService()
+	h.rpc.Register(protocol.MethodQuotaSnapshot, func(ctx context.Context, params json.RawMessage) (any, error) {
+		var p struct {
+			Custom []quota.CustomSource `json:"custom,omitempty"`
+			Force  bool                 `json:"force,omitempty"`
+		}
+		if len(params) > 0 && string(params) != "null" {
+			if err := json.Unmarshal(params, &p); err != nil {
+				return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
+			}
+		}
+		return quotaSvc.Snapshot(ctx, p.Custom, p.Force), nil
+	})
+	h.rpc.Register(protocol.MethodQuotaTest, func(ctx context.Context, params json.RawMessage) (any, error) {
+		var p struct {
+			Source quota.CustomSource `json:"source"`
+		}
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
+		}
+		return quotaSvc.TestCustom(ctx, p.Source), nil
+	})
 
 	// Polling transport: one exec per call cannot hold a stream, so terminals
 	// pull output ranges and event subscribers pull what they missed.

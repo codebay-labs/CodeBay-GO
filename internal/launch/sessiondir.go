@@ -8,11 +8,8 @@ import (
 // SessionDirectory is the per-cwd store directory a CLI names its sessions after
 // and the indexer reads. Empty for an agent with no per-cwd store.
 func SessionDirectory(kind Kind, root, cwd string, machine Machine) string {
-	switch kind {
-	case OMP:
+	if kind == OMP {
 		return filepath.Join(root, ompSessionSlug(cwd, machine))
-	case Pi:
-		return filepath.Join(root, piSessionSlug(cwd, machine))
 	}
 	return ""
 }
@@ -29,12 +26,6 @@ func ompSessionSlug(cwd string, machine Machine) string {
 		return joinSlug("-tmp", rel)
 	}
 	return "--" + flatten(strings.TrimPrefix(resolved, "/")) + "--"
-}
-
-// piSessionSlug is pi's rule: always the absolute path between "--…--", with no
-// home- or temp-relative case.
-func piSessionSlug(cwd string, machine Machine) string {
-	return "--" + flatten(strings.TrimPrefix(canonical(cwd, machine.normalized().Home), "/")) + "--"
 }
 
 // canonical resolves symlinks the way the CLIs do; a directory that does not

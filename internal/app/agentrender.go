@@ -7,11 +7,28 @@ import (
 	"image"
 	"image/jpeg"
 	"image/png"
+	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/gitdiff"
 )
+
+// sampleAgentPermissionRequest is the approval the sample conversation shows so
+// every frame that needs "needs_input" draws the same bar.
+func sampleAgentPermissionRequest() *agentPendingRequest {
+	return &agentPendingRequest{
+		ID: 1,
+		Request: acp.PermissionRequest{
+			ToolCall: acp.ToolCall{Title: "Run go test ./...", Kind: "execute",
+				RawInput: json.RawMessage(`{"command":"go test ./..."}`)},
+			Options: []acp.PermissionOption{
+				{OptionID: "allow", Name: t("允许一次", "Allow once"), Kind: "allow_once"},
+				{OptionID: "always", Name: t("总是允许", "Always allow"), Kind: "allow_always"},
+			},
+		},
+	}
+}
 
 // fixtureImages gives the sample user turn two pictures, one PNG and one JPEG,
 // so a headless frame shows the image row's alignment and both decoders.
@@ -131,19 +148,66 @@ func (a *App) OpenAgentForRender(projectPath string) {
 		{ID: "reviewer", Label: t("审查登录改动", "Review the login changes"), Status: "running"},
 	}
 	tab.agentRequestPending = 2
-	tab.agentRequest = &agentPendingRequest{
-		ID: 1,
-		Request: acp.PermissionRequest{
-			ToolCall: acp.ToolCall{Title: "Run go test ./...", Kind: "execute",
-				RawInput: json.RawMessage(`{"command":"go test ./..."}`)},
-			Options: []acp.PermissionOption{
-				{OptionID: "allow", Name: t("允许一次", "Allow once"), Kind: "allow_once"},
-				{OptionID: "always", Name: t("总是允许", "Always allow"), Kind: "allow_always"},
-			},
-		},
-	}
+	tab.agentRequest = sampleAgentPermissionRequest()
 	a.setActiveRun(tab.ID)
 	a.activeProject = project.ID
+}
+
+// ConfigureAgentStateForRender puts the sample ACP conversation into one
+// lifecycle status so a headless frame shows what that status alone changes:
+// the live row, the approval bar, the failure banner or the dormant resume
+// banner. It is the render command's hook, like ConfigureAgentQueueForRender.
+func (a *App) ConfigureAgentStateForRender(status string) {
+	var tab *Tab
+	if active := a.runs.Get(a.activeTab); active != nil && active.IsAgent() {
+		tab = active
+	}
+	if tab == nil {
+		for _, candidate := range a.runs.List() {
+			if candidate.IsAgent() && !candidate.cover {
+				tab = candidate
+				break
+			}
+		}
+	}
+	if tab == nil {
+		return
+	}
+	a.SetModeForRender(0) // workspace.Agent
+	a.setActiveRun(tab.ID)
+	a.activeProject = tab.ProjectID
+	tab.agentStatus = status
+	tab.agentError = ""
+	tab.agentExitCode = 0
+	tab.agentRequest = nil
+	tab.agentRequestPending = 0
+	tab.agentElicit = nil
+	tab.agentElicitPending = 0
+	tab.agentQueue = nil
+	tab.agentDraft = ""
+	tab.agentTrayOpen = ""
+	tab.agentTurnMs = 0
+	switch status {
+	case acpservice.StatusStarting:
+		tab.agentTurnMs = time.Now().UnixMilli()
+	case acpservice.StatusRunning:
+		tab.agentTurnMs = time.Now().Add(-12 * time.Second).UnixMilli()
+		// A tool still running gives the live row its "calling a tool" phase
+		// instead of the generic fallback.
+		if len(tab.agentEntries) == 0 || tab.agentEntries[len(tab.agentEntries)-1].Tool == nil ||
+			tab.agentEntries[len(tab.agentEntries)-1].Tool.ID != "t-live" {
+			tab.agentEntries = append(tab.agentEntries, acp.Entry{Kind: acp.EntryTool, Tool: &acp.Tool{
+				ID: "t-live", Title: "Run go test ./...", Kind: "execute", Status: "in_progress",
+				Command: "go test ./...", StartedMs: time.Now().UnixMilli(),
+			}})
+		}
+	case acpservice.StatusNeedsInput:
+		tab.agentRequestPending = 2
+		tab.agentRequest = sampleAgentPermissionRequest()
+	case acpservice.StatusFailed:
+		tab.agentExitCode = 1
+		tab.agentError = "authentication required: run `agy login` to sign in"
+	}
 }
 
 // ConfigureAgentQueueForRender switches the sample ACP tab into a running

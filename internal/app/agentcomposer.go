@@ -48,6 +48,7 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 	if !home && tab != nil {
 		a.agentComposerApprovalBar(c, tab)
 		a.agentComposerElicitBar(c, tab)
+		a.agentPendingPermissionBar(c, tab)
 		a.agentComposerQueueBar(c, tab)
 	}
 	cardRadius := homeCardRadius
@@ -293,11 +294,15 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 		a.homePaste(c, "")
 	}
 	if !home && tab != nil && tab.agentRequest != nil {
+		if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyEnter) {
+			a.agentApproveAlways(tab)
+			return
+		}
 		if c.Shortcut(ui.Cmd, ui.KeyEnter) {
 			a.agentApprovePrimary(tab)
 			return
 		}
-		if c.Shortcut(ui.Cmd, ui.KeyBackspace) {
+		if strings.TrimSpace(tab.agentDraft) == "" && c.Shortcut(ui.Cmd, ui.KeyBackspace) {
 			a.agentApprove(tab, "")
 			return
 		}
@@ -345,16 +350,28 @@ func (a *App) agentPermissionButton(c *ui.Context, tab *Tab) {
 	if compact {
 		h, padX, rad, maxW = 28, 8, 8, 96
 	}
+	hasPending := tab.agentPendingPerm != nil
 	button := ui.ButtonBase(c).Height(h).Padding(0, padX).Gap(5).Radius(rad).
 		Background(p.Chip).Label(t("权限", "Permissions"))
+	if hasPending {
+		pendingName := agentPendingPermissionLabel(tab, tab.agentPendingPerm)
+		button.Tooltip(fmt.Sprintf(t("本轮结束后将切换为：%s", "Will switch to %s after current turn"), pendingName))
+	}
 	if button.Hovered() {
 		button.Background(p.ChipHover)
 	}
 	button.Children(func() {
 		if svg := Chrome("lock"); svg != nil {
-			ui.Icon(c, svg).Size(11, 11).TextColor(p.Muted)
+			iconCol := p.Muted
+			if hasPending {
+				iconCol = p.Amber
+			}
+			ui.Icon(c, svg).Size(11, 11).TextColor(iconCol)
 		}
 		ui.Text(c, label).FontSize(agentChipFont).TextColor(p.Ink).MaxWidth(maxW).SingleLine().Ellipsis("…")
+		if hasPending {
+			ui.Box(c).Width(5).Height(5).Radius(3).Background(p.Amber).Shrink(0)
+		}
 		if svg := Chrome("chevron-down"); svg != nil {
 			ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
 		}
@@ -366,23 +383,116 @@ func (a *App) agentPermissionButton(c *ui.Context, tab *Tab) {
 				if name == "" {
 					name = acp.HumanValue(v.Value)
 				}
+				if hasPending && tab.agentPendingPerm.Kind == "config" && tab.agentPendingPerm.Value == v.Value {
+					name += t(" · 下轮生效", " · next turn")
+				}
 				if m.Item(name).Checked(v.Value == native.CurrentValue).Chosen() {
 					a.agentSetConfig(tab, native.ID, v.Value)
 				}
 			}
 		} else if hasModes {
 			for _, mode := range tab.agentModes {
-				if m.Item(mode.Name).Checked(mode.ID == tab.agentCurrentMode).Chosen() {
+				name := mode.Name
+				if hasPending && tab.agentPendingPerm.Kind == "mode" && tab.agentPendingPerm.Value == mode.ID {
+					name += t(" · 下轮生效", " · next turn")
+				}
+				if m.Item(name).Checked(mode.ID == tab.agentCurrentMode).Chosen() {
 					a.agentSetConfig(tab, "mode", mode.ID)
 				}
 			}
 		} else {
-			if m.Item(t("逐次确认", "Ask each time")).Checked(!tab.agentAutoApprove).Chosen() {
+			askLabel := t("逐次确认", "Ask each time")
+			autoLabel := t("自动允许", "Auto-approve")
+			if hasPending && tab.agentPendingPerm.Kind == "auto_approve" {
+				if !tab.agentPendingPerm.Enabled {
+					askLabel += t(" · 下轮生效", " · next turn")
+				} else {
+					autoLabel += t(" · 下轮生效", " · next turn")
+				}
+			}
+			if m.Item(askLabel).Checked(!tab.agentAutoApprove).Chosen() {
 				a.agentSetAutoApprove(tab, false)
 			}
-			if m.Item(t("自动允许", "Auto-approve")).Checked(tab.agentAutoApprove).Chosen() {
+			if m.Item(autoLabel).Checked(tab.agentAutoApprove).Chosen() {
 				a.agentSetAutoApprove(tab, true)
 			}
+		}
+	})
+}
+
+// agentPendingPermissionLabel formats a PendingPermission into a user-facing name.
+func agentPendingPermissionLabel(tab *Tab, perm *acpservice.PendingPermission) string {
+	if perm == nil {
+		return ""
+	}
+	switch perm.Kind {
+	case "auto_approve":
+		if perm.Enabled {
+			return t("自动允许", "Auto-approve")
+		}
+		return t("逐次确认", "Ask each time")
+	case "mode":
+		if tab != nil {
+			for _, m := range tab.agentModes {
+				if m.ID == perm.Value && m.Name != "" {
+					return m.Name
+				}
+			}
+		}
+		return acp.HumanValue(perm.Value)
+	case "config":
+		if tab != nil {
+			for _, opt := range tab.agentConfig {
+				if opt.ID == perm.ConfigID || (perm.ConfigID == "" && (opt.Category == "mode" || opt.ID == "mode")) {
+					if name := configValueName(opt, perm.Value); name != "" {
+						return name
+					}
+				}
+			}
+		}
+		return acp.HumanValue(perm.Value)
+	}
+	return perm.Value
+}
+
+// agentPendingPermissionBar shows a queued permission mode switch right above
+// the composer, mirroring the follow-up queue bar: users can let it take effect
+// on the next turn, interrupt the current turn to apply immediately, or cancel.
+func (a *App) agentPendingPermissionBar(c *ui.Context, tab *Tab) {
+	if tab == nil || tab.agentPendingPerm == nil {
+		return
+	}
+	p := a.palette
+	target := agentPendingPermissionLabel(tab, tab.agentPendingPerm)
+	ui.Row(c).FillWidth().MaxWidth(agentColumnWidth).Padding(6, 10).Radius(agentCardRadius).Gap(8).
+		AlignItems(ui.Center).Background(mixColor(p.Raised, p.Amber, 0.08)).Border(1, mixColor(p.Hairline, p.Amber, 0.35)).Children(func() {
+		if svg := Chrome("lock"); svg != nil {
+			ui.Icon(c, svg).Size(12, 12).TextColor(p.Amber).Shrink(0)
+		}
+		ui.Text(c, fmt.Sprintf(t("权限将切换为 %s · 本轮结束后生效", "Permission switching to %s · applies next turn"), target)).
+			FontSize(11).TextColor(p.Ink).Grow(1).SingleLine().Ellipsis("…")
+		nowBtn := ui.ButtonBase(c).Height(22).Padding(0, 8).Radius(6).Background(p.Chip).
+			Label(t("立即生效", "Apply now")).Tooltip(t("打断当前轮次并立即切换权限", "Interrupt current turn and switch permissions now"))
+		if nowBtn.Hovered() {
+			nowBtn.Background(p.ChipHover)
+		}
+		nowBtn.Children(func() {
+			ui.Text(c, t("立即打断生效", "Interrupt & apply")).FontSize(10.5).Bold().TextColor(p.Brand)
+		})
+		if nowBtn.Clicked() {
+			a.agentPendingPermAction(tab, "apply_now")
+		}
+		cancelBtn := ui.ButtonBase(c).Width(20).Height(20).Radius(5).Label(t("取消权限切换", "Cancel permission switch"))
+		if cancelBtn.Hovered() {
+			cancelBtn.Background(p.Hover)
+		}
+		cancelBtn.Children(func() {
+			if svg := Chrome("x"); svg != nil {
+				ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
+			}
+		})
+		if cancelBtn.Clicked() {
+			a.agentPendingPermAction(tab, "cancel")
 		}
 	})
 }
@@ -661,7 +771,7 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 					enabled := a.enabledBuiltinKinds()
 					ui.Scroll(c).Height(bodyH).FillWidth().Children(func() {
 						ui.Column(c).FillWidth().Padding(6).Gap(2).Children(func() {
-							if len(enabled) == 0 && len(a.customAgents()) == 0 {
+							if len(enabled) == 0 {
 								row := ui.Row(c).Height(32).Padding(0, 8).Radius(10).AlignItems(ui.Center)
 								if row.Hovered() {
 									row.Background(hov)
@@ -679,9 +789,6 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 								if agent, err := launch.Builtin(launch.Kind(name)); err == nil {
 									agentRow(name, agent.Name, slices.Contains(chosen, name))
 								}
-							}
-							for _, definition := range a.customAgents() {
-								agentRow(customAgentKind(definition.ID), definition.Name, slices.Contains(chosen, customAgentKind(definition.ID)))
 							}
 						})
 					})
@@ -1586,6 +1693,27 @@ func (a *App) agentApprovePrimary(tab *Tab) {
 	}
 }
 
+// agentApproveAlways chooses allow_always when offered, or turns on client-side
+// auto-approve for agents without native permission modes.
+func (a *App) agentApproveAlways(tab *Tab) {
+	if tab == nil || tab.agentRequest == nil {
+		return
+	}
+	for _, o := range tab.agentRequest.Request.Options {
+		if o.Kind == "allow_always" {
+			a.agentApprove(tab, o.OptionID)
+			return
+		}
+	}
+	if len(tab.agentModes) == 0 {
+		if _, hasMode := acp.FindConfig(tab.agentConfig, "mode"); !hasMode {
+			a.agentSetAutoApprove(tab, true)
+			return
+		}
+	}
+	a.agentApprovePrimary(tab)
+}
+
 // agentComposerApprovalBar docks the pending approval right above the composer
 // with keyboard shortcuts (⌘↵ allow, ⌘⌫ reject), queue count (1/N), and an
 // inline preview of commands, touched locations, or pending file diffs.
@@ -1645,6 +1773,10 @@ func (a *App) agentComposerApprovalBar(c *ui.Context, tab *Tab) {
 					a.agentApprovalActionButton(c, option.Name, "⌘⏎", true, func() {
 						a.agentApprove(tab, option.OptionID)
 					})
+				} else if option.Kind == "allow_always" {
+					a.agentApprovalActionButton(c, option.Name, "⇧⌘⏎", false, func() {
+						a.agentApprove(tab, option.OptionID)
+					})
 				} else {
 					a.agentApprovalActionButton(c, option.Name, "", false, func() {
 						a.agentApprove(tab, option.OptionID)
@@ -1653,7 +1785,7 @@ func (a *App) agentComposerApprovalBar(c *ui.Context, tab *Tab) {
 			}
 			if !alwaysShown && len(tab.agentModes) == 0 {
 				if _, hasMode := acp.FindConfig(tab.agentConfig, "mode"); !hasMode {
-					a.agentApprovalActionButton(c, t("始终允许", "Always allow"), "", false, func() {
+					a.agentApprovalActionButton(c, t("始终允许", "Always allow"), "⇧⌘⏎", false, func() {
 						a.agentSetAutoApprove(tab, true)
 					})
 				}
@@ -1821,60 +1953,98 @@ func parseElicitFields(raw json.RawMessage) []elicitField {
 }
 
 // agentComposerQueueBar lists follow-up prompts waiting for the current turn to
-// finish, with one-click promote (steer now), edit, and remove controls.
+// finish right above the composer, with one-click immediate send (steer),
+// re-edit, cancel, and clear-all controls.
 func (a *App) agentComposerQueueBar(c *ui.Context, tab *Tab) {
 	if len(tab.agentQueue) == 0 {
 		return
 	}
 	p := a.palette
-	ui.Column(c).FillWidth().MaxWidth(agentColumnWidth).Padding(6, 10).Radius(agentCardRadius).Gap(4).
+	ui.Column(c).FillWidth().MaxWidth(agentColumnWidth).Padding(8, 10).Radius(12).Gap(6).
 		Background(p.Raised).Border(1, p.Hairline).Children(func() {
 		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, fmt.Sprintf(t("跟进队列 · %d 条待发送", "Queued follow-ups · %d"), len(tab.agentQueue))).
-				FontSize(10.5).Bold().TextColor(p.Muted).Grow(1)
-		})
-		for idx, item := range tab.agentQueue {
-			preview := strings.ReplaceAll(strings.TrimSpace(item.Text), "\n", " ")
-			if preview == "" && len(item.Attachments) > 0 {
-				preview = fmt.Sprintf(t("[%d 个附件]", "[%d attachments]"), len(item.Attachments))
+			if svg := Chrome("list"); svg != nil {
+				ui.Icon(c, svg).Size(12, 12).TextColor(p.Brand).Shrink(0)
 			}
-			ui.Row(c).FillWidth().Gap(6).Padding(2, 4).Radius(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, fmt.Sprintf("#%d", idx+1)).Font(homeMonoFont).FontSize(10).TextColor(p.Faint).Shrink(0)
-				ui.Text(c, preview).FontSize(11.5).TextColor(p.Ink).Grow(1).SingleLine().Ellipsis("…").Tooltip(item.Text)
-				nowBtn := ui.ButtonBase(c).Height(20).Padding(0, 6).Radius(5).Background(p.Chip).
-					Label(t("立即插队", "Send now")).Tooltip(t("打断当前轮次并立即发送这条", "Interrupt current turn and send now"))
-				if nowBtn.Hovered() {
-					nowBtn.Background(p.ChipHover)
+			ui.Text(c, fmt.Sprintf(t("跟进队列 · %d 条待发送", "Queued follow-ups · %d"), len(tab.agentQueue))).
+				FontSize(11).Bold().TextColor(p.Ink).Shrink(0)
+			ui.Text(c, t("本轮结束后依次发送", "Sends automatically in order")).
+				FontSize(10).TextColor(p.Faint).Grow(1).SingleLine().Ellipsis("…")
+			if len(tab.agentQueue) > 1 {
+				clearBtn := ui.ButtonBase(c).Height(20).Padding(0, 7).Radius(5).
+					Label(t("全部取消", "Clear all")).Tooltip(t("清空所有排队消息", "Remove all queued messages"))
+				if clearBtn.Hovered() {
+					clearBtn.Background(p.Hover)
 				}
-				nowBtn.Children(func() {
-					ui.Text(c, t("立即发", "Steer")).FontSize(10).TextColor(p.Brand)
+				clearBtn.Children(func() {
+					ui.Text(c, t("全部取消", "Clear all")).FontSize(10).TextColor(p.Muted)
 				})
-				if nowBtn.Clicked() {
-					a.agentQueuePromote(tab, item.ID)
+				if clearBtn.Clicked() {
+					a.agentQueueClear(tab)
 				}
-				editBtn := ui.ButtonBase(c).Height(20).Padding(0, 6).Radius(5).Label(t("编辑", "Edit"))
-				if editBtn.Hovered() {
-					editBtn.Background(p.Hover)
+			}
+		})
+		renderRows := func() {
+			for idx, item := range tab.agentQueue {
+				item := item
+				preview := strings.ReplaceAll(strings.TrimSpace(item.Text), "\n", " ")
+				if preview == "" && len(item.Attachments) > 0 {
+					preview = fmt.Sprintf(t("[%d 个附件]", "[%d attachments]"), len(item.Attachments))
 				}
-				editBtn.Children(func() {
-					ui.Text(c, t("编辑", "Edit")).FontSize(10).TextColor(p.Muted)
-				})
-				if editBtn.Clicked() {
-					a.agentQueueEdit(tab, item)
-				}
-				delBtn := ui.ButtonBase(c).Width(20).Height(20).Radius(5).Label(t("删除", "Remove"))
-				if delBtn.Hovered() {
-					delBtn.Background(p.Hover)
-				}
-				delBtn.Children(func() {
-					if svg := Chrome("x"); svg != nil {
-						ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
+				row := ui.Row(c.Key(fmt.Sprintf("q:%d", item.ID))).FillWidth().Gap(6).Padding(4, 6).Radius(8).
+					Background(p.Surface).Border(1, p.Hairline).AlignItems(ui.Center)
+				row.Children(func() {
+					ui.Box(c).Width(18).Height(18).Radius(5).Background(p.Chip).Center().Shrink(0).Children(func() {
+						ui.Text(c, fmt.Sprintf("%d", idx+1)).Font(homeMonoFont).FontSize(9.5).Bold().TextColor(p.Muted)
+					})
+					ui.Text(c, preview).FontSize(11.5).TextColor(p.Ink).Grow(1).SingleLine().Ellipsis("…").Tooltip(item.Text)
+					if len(item.Attachments) > 0 && strings.TrimSpace(item.Text) != "" {
+						ui.Row(c).Height(18).Padding(0, 5).Radius(4).Background(p.Chip).AlignItems(ui.Center).Shrink(0).Children(func() {
+							ui.Text(c, fmt.Sprintf(t("%d 附件", "%d files"), len(item.Attachments))).FontSize(9.5).TextColor(p.Muted)
+						})
+					}
+					nowBtn := ui.ButtonBase(c).Height(22).Padding(0, 7).Radius(6).Background(hexaAlpha(p.Brand, 0.12)).Shrink(0).
+						Label(t("立即发送", "Send now")).Tooltip(t("打断当前轮次并立即发送这条消息", "Interrupt current turn and send now"))
+					if nowBtn.Hovered() {
+						nowBtn.Background(hexaAlpha(p.Brand, 0.20))
+					}
+					nowBtn.Children(func() {
+						ui.Text(c, t("立即发送", "Send now")).FontSize(10).FontWeight(500).TextColor(p.Brand)
+					})
+					if nowBtn.Clicked() {
+						a.agentQueuePromote(tab, item.ID)
+					}
+					editBtn := ui.ButtonBase(c).Height(22).Padding(0, 7).Radius(6).Shrink(0).
+						Label(t("重新编辑", "Edit")).Tooltip(t("放回输入框重新编辑", "Move back to composer to edit"))
+					if editBtn.Hovered() {
+						editBtn.Background(p.Hover)
+					}
+					editBtn.Children(func() {
+						ui.Text(c, t("编辑", "Edit")).FontSize(10).TextColor(p.Muted)
+					})
+					if editBtn.Clicked() {
+						a.agentQueueEdit(tab, item)
+					}
+					delBtn := ui.ButtonBase(c).Height(22).Padding(0, 6).Radius(6).Shrink(0).
+						Label(t("取消", "Cancel")).Tooltip(t("取消这条排队消息", "Cancel queued message"))
+					delColor := p.Muted
+					if delBtn.Hovered() {
+						delBtn.Background(hexaAlpha(p.Red, 0.12))
+						delColor = p.Red
+					}
+					delBtn.Children(func() {
+						ui.Text(c, t("取消", "Cancel")).FontSize(10).TextColor(delColor)
+					})
+					if delBtn.Clicked() {
+						a.agentQueueRemove(tab, item.ID)
 					}
 				})
-				if delBtn.Clicked() {
-					a.agentQueueRemove(tab, item.ID)
-				}
-			})
+			}
+		}
+		if len(tab.agentQueue) > 4 {
+			ui.Scroll(c).FillWidth().MaxHeight(156).Gap(4).Children(renderRows)
+		} else {
+			ui.Column(c).FillWidth().Gap(4).Children(renderRows)
 		}
 	})
 }

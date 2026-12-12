@@ -114,7 +114,7 @@ func TestTitleAndMaxMessageCount(t *testing.T) {
 
 	sessions := NewGenericScanner().ScanRecursive(dir, ScanOptions{
 		ProjectID:          testProjectID,
-		Agent:              agentsession.Pi,
+		Agent:              agentsession.OMP,
 		IDFields:           []IDField{IDFileStem},
 		TitleFields:        []TitleField{TitleTitle},
 		TimestampFields:    []TimestampField{TimestampISO8601},

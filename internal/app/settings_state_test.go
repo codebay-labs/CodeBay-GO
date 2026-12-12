@@ -181,8 +181,8 @@ func TestSettingsWithAgentFieldTouchesOneAgent(t *testing.T) {
 		t.Error("nil value did not remove the field")
 	}
 
-	added := settingsWithAgentField(values, "pi", "executablePath", "/opt/bin/pi")
-	if entry := settingsAgentEntry(map[string]any{"agents": added}, "pi"); entry["executablePath"] != "/opt/bin/pi" {
+	added := settingsWithAgentField(values, "omp", "executablePath", "/opt/bin/omp")
+	if entry := settingsAgentEntry(map[string]any{"agents": added}, "omp"); entry["executablePath"] != "/opt/bin/omp" {
 		t.Errorf("missing agent was not appended: %v", entry)
 	}
 }

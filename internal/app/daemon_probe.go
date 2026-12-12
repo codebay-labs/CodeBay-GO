@@ -18,8 +18,35 @@ type daemonProbe struct {
 	sessions int
 }
 
+// localRequiredMethods are the ACP daemon methods this build relies on. A
+// running daemon missing any of them belongs to an older build and must not be
+// adopted blindly (otherwise calls fail with method_not_found).
+var localRequiredMethods = []string{
+	protocol.MethodAgentStart,
+	protocol.MethodAgentQueue,
+	protocol.MethodAgentSteer,
+	protocol.MethodAgentElicit,
+	protocol.MethodAgentStderr,
+	protocol.MethodAgentRevert,
+	protocol.MethodAgentTurnDiff,
+	protocol.MethodAgentPendingPerm,
+}
+
+func hasAllMethods(methods, required []string) bool {
+	have := make(map[string]bool, len(methods))
+	for _, m := range methods {
+		have[m] = true
+	}
+	for _, req := range required {
+		if !have[req] {
+			return false
+		}
+	}
+	return true
+}
+
 // probeDaemon asks whether a daemon holds this socket and whether it speaks
-// the ACP methods this build needs.
+// every ACP method this build needs.
 func probeDaemon(socket string) daemonProbe {
 	ctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
 	defer cancel()
@@ -32,10 +59,8 @@ func probeDaemon(socket string) daemonProbe {
 	if err := client.rpc(ctx, "describe", nil, &describe); err != nil {
 		return daemonProbe{running: true}
 	}
-	for _, method := range describe.Methods {
-		if method == protocol.MethodAgentStart {
-			return daemonProbe{running: true, acp: true}
-		}
+	if hasAllMethods(describe.Methods, localRequiredMethods) {
+		return daemonProbe{running: true, acp: true}
 	}
 	sessions, _ := client.List(ctx)
 	return daemonProbe{running: true, sessions: len(sessions)}

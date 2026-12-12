@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"image"
 	"os"
@@ -16,7 +15,6 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
-	"github.com/codebay-labs/codebay-go/internal/dshembed"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
@@ -183,11 +181,11 @@ func TestHomeBlankPageShowsTheCover(t *testing.T) {
 			t.Fatalf("control %q has no accessible name", label)
 		}
 	}
-	// The desk shows in the gap between the drawer and the middle card; the
-	// window's own corner now belongs to the activity rail.
-	deskX := int(activityRailWidth + 1 + railWidth + homeColumnGap/2)
-	if got := homePixel(tt.Image(), deskX, 400); !homeNear(got, hex(0xEFEFEF)) {
-		t.Fatalf("light desk = %v, want #EFEFEF", got)
+	// The unified neutral canvas shows in the gap between the floating
+	// drawer and the middle card, visibly darker than the white surface card.
+	deskX := int(activityRailWidth + railWidth + homeColumnGap/2)
+	if got := homePixel(tt.Image(), deskX, 400); luminance(got) >= luminance(state.palette.Surface)-10 {
+		t.Fatalf("light backdrop in gap = %v, expected neutral desk darker than card surface", got)
 	}
 
 	// The page has to hold together when the middle card is at its narrowest and
@@ -212,8 +210,8 @@ func TestHomeBlankPageShowsTheCover(t *testing.T) {
 			t.Fatalf("dark page is missing %q; texts = %v", text, tt.Texts())
 		}
 	}
-	if got := homePixel(tt.Image(), deskX, 400); !homeNear(got, hex(0x0F0F0F)) {
-		t.Fatalf("dark desk = %v, want #0F0F0F", got)
+	if got := homePixel(tt.Image(), deskX, 400); luminance(got) > 40 {
+		t.Fatalf("dark backdrop in gap = %v, expected dark atmospheric backdrop", got)
 	}
 }
 
@@ -271,7 +269,7 @@ func TestHomeInkOnlyOnTheBlankPageAndFadesWithTheDraft(t *testing.T) {
 
 	// A patch of art clear of every control: the card's left margin, below the
 	// top bar and left of the column the controls sit in.
-	x0 := int(activityRailWidth+1+cardInset+railWidth+homeColumnGap) + 30
+	x0 := int(activityRailWidth+railWidth+homeColumnGap) + 30
 	y0 := int(cardInset) + 192
 	ground := state.terminalGround()
 	if min := homeMinIn(tt.Image(), x0, y0, x0+120, y0+120); min+20 >= ground.R {
@@ -327,7 +325,7 @@ func TestMiddleCardKeepsTheTerminalThemesGround(t *testing.T) {
 	tt.Frame()
 
 	// A patch of the card's status bar, clear of its texts.
-	x := int(activityRailWidth+1+cardInset+railWidth+homeColumnGap) + 8
+	x := int(activityRailWidth+railWidth+homeColumnGap) + 8
 	y := 820 - int(cardInset) - int(statusBarHeight)/2
 	if got := homePixel(tt.Image(), x, y); !homeNear(got, hex(0xFDF6E3)) {
 		t.Fatalf("card ground = %v, want the terminal theme's #FDF6E3", got)
@@ -612,30 +610,32 @@ func TestRemoteProgressOnFreshApp(t *testing.T) {
 	}
 }
 
-// doubleClickEmbed keeps the tester's web tabs from spawning a real DSH host.
-type doubleClickEmbed struct{}
-
-func (doubleClickEmbed) Ensure(context.Context) (dshembed.Endpoint, error) {
-	return dshembed.Endpoint{}, errors.New("no embed host in tests")
-}
-func (doubleClickEmbed) StartSession(context.Context, string, string) (string, error) {
-	return "", errors.New("no embed host in tests")
-}
-func (doubleClickEmbed) SessionURL(string) string { return "" }
-func (doubleClickEmbed) Stop() error              { return nil }
-func (doubleClickEmbed) Available() bool          { return false }
-
 // TestSessionListsOpenOnDoubleClick checks both conversation lists -- the rail
 // and the home's "继续上次" -- stay inert on a single click and open on the
 // second: a stray click must not resume a conversation.
 func TestSessionListsOpenOnDoubleClick(t *testing.T) {
 	state := homeTestApp(t)
-	if state.settingsValues == nil {
-		state.settingsValues = map[string]any{}
+	state.settingsValues = map[string]any{"agents": []any{
+		"deepSeek", map[string]any{"kind": "deepSeek", "isEnabled": true},
+	}}
+	dir, err := os.MkdirTemp("/tmp", "codebay-dbl-")
+	if err != nil {
+		t.Fatal(err)
 	}
-	state.settingsValues["dshEmbeddedView"] = true
-	state.dshEmbed = doubleClickEmbed{}
-	const webID = "66666666-aaaa-bbbb-cccc-012345678906"
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	server := &startServer{started: make(chan map[string]any, 4)}
+	listener, err := ipc.Listen(filepath.Join(dir, "daemon.sock"), server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	client, err := dialAgentClient(filepath.Join(dir, "daemon.sock"), func(protocol.Event) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	state.agentRPC = client
+	const sesID = "66666666-aaaa-bbbb-cccc-012345678906"
 	record := filepath.Join(t.TempDir(), "old-six.jsonl")
 	if err := os.WriteFile(record, []byte("{}\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -643,7 +643,7 @@ func TestSessionListsOpenOnDoubleClick(t *testing.T) {
 	fileURL := agentsession.FileURLForPath(record)
 	// Newest first in the rail, and inside the home's five-row cap: prepend.
 	state.sessions["p1"] = append([]agentsession.AgentSession{{
-		ID: webID, ProjectID: "p1", Agent: agentsession.DeepSeek,
+		ID: sesID, ProjectID: "p1", Agent: agentsession.DeepSeek,
 		Title: "旧六", LastActiveAt: time.Now(), FileURL: &fileURL,
 	}}, state.sessions["p1"]...)
 	tt := ui.NewTester(state.View, 1280, 820)
@@ -651,10 +651,10 @@ func TestSessionListsOpenOnDoubleClick(t *testing.T) {
 	// The cover pre-starts into the blank tab, so "nothing opened" means the
 	// active tab is still that blank one, not that no tab exists.
 	base := state.activeTab
-	webTabs := func() int {
+	sesTabs := func() int {
 		n := 0
 		for _, tab := range state.runs.List() {
-			if tab.SessionID == webID {
+			if tab.SessionID == sesID {
 				n++
 			}
 		}
@@ -673,13 +673,13 @@ func TestSessionListsOpenOnDoubleClick(t *testing.T) {
 	// The rail row first: nothing runs it yet, so opening it starts a tab.
 	tt.ClickAt(rail.X+rail.W/2, rail.Y+rail.H/2)
 	tt.Frame()
-	if state.activeTab != base || webTabs() != 0 {
-		t.Fatalf("single click opened the rail session (active=%q tabs=%d)", state.activeTab, webTabs())
+	if state.activeTab != base || sesTabs() != 0 {
+		t.Fatalf("single click opened the rail session (active=%q tabs=%d)", state.activeTab, sesTabs())
 	}
 	tt.ClickAt(rail.X+rail.W/2, rail.Y+rail.H/2)
 	tt.Frame()
-	if state.activeTab == base || webTabs() != 1 {
-		t.Fatalf("double click did not open the rail session (active=%q tabs=%d)", state.activeTab, webTabs())
+	if state.activeTab == base || sesTabs() != 1 {
+		t.Fatalf("double click did not open the rail session (active=%q tabs=%d)", state.activeTab, sesTabs())
 	}
 	// The home row opens the same conversation once its tab is closed: still
 	// double-click only.
@@ -695,8 +695,8 @@ func TestSessionListsOpenOnDoubleClick(t *testing.T) {
 	}
 	tt.ClickAt(homeX, homeY)
 	tt.Frame()
-	if state.activeTab == base || webTabs() != 1 {
-		t.Fatalf("double click did not focus the home session (active=%q tabs=%d)", state.activeTab, webTabs())
+	if state.activeTab == base || sesTabs() != 1 {
+		t.Fatalf("double click did not focus the home session (active=%q tabs=%d)", state.activeTab, sesTabs())
 	}
 }
 

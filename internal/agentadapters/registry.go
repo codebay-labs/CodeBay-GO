@@ -12,15 +12,13 @@ import (
 // Registry is the adapter set a scan or a watch registration runs against.
 type Registry struct {
 	builtins []Adapter
-	custom   []Adapter
 	// SettingsFor resolves one agent's own settings; nil uses the scan-wide
 	// value. Per-agent settings are what carry each agent's Enabled flag and
 	// store override.
 	SettingsFor func(agentsession.AgentKind) Settings
 }
 
-// NewRegistry returns the built-ins in display order. Custom definitions are
-// added with AddCustom, which is what a settings file carries.
+// NewRegistry returns the built-ins in display order.
 func NewRegistry() *Registry {
 	return &Registry{builtins: []Adapter{
 		NewClaude(),
@@ -29,29 +27,18 @@ func NewRegistry() *Registry {
 		NewDeepSeek(),
 		NewAntigravity(),
 		NewOMP(),
-		NewPi(),
 	}}
 }
 
 // Builtins are the built-in adapters in agent display order.
 func (r *Registry) Builtins() []Adapter { return append([]Adapter(nil), r.builtins...) }
 
-// AddCustom registers one custom agent. A definition naming neither an id nor a
-// name is skipped: it would resolve to the same fallback kind as every other
-// incomplete one.
-func (r *Registry) AddCustom(definition CustomAgentDefinition) {
-	if definition.ID == "" && strings.TrimSpace(definition.Name) == "" {
-		return
-	}
-	r.custom = append(r.custom, NewCustom(definition))
-}
-
-// Adapters is every adapter the registry scans, built-ins first.
+// Adapters is every adapter the registry scans.
 func (r *Registry) Adapters() []Adapter {
-	return append(append([]Adapter(nil), r.builtins...), r.custom...)
+	return append([]Adapter(nil), r.builtins...)
 }
 
-// AdapterFor resolves one kind; a custom kind resolves through its definition.
+// AdapterFor resolves one kind.
 func (r *Registry) AdapterFor(kind agentsession.AgentKind) (Adapter, bool) {
 	for _, adapter := range r.Adapters() {
 		if adapter.Kind() == kind {

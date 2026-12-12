@@ -47,6 +47,7 @@ func (a *App) loadRemoteSettings(host string, b *remoteBackend) {
 		return
 	}
 	b.cacheSettings(doc.Settings, nil)
+	a.invalidateMainWindow()
 	a.logRemote(host, "settings loaded")
 }
 

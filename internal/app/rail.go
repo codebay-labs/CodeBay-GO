@@ -18,114 +18,141 @@ import (
 
 const sessionsShown = 12
 
-// card is the shell every column wears: a rounded panel on the canvas, edged by
-// a rule faint enough to read as air rather than a border.
+// card is the shell the main workspace+dock column wears: a floating rounded
+// panel over the neutral canvas, with a crisp edge and soft lift.
 func (a *App) card(e ui.Element, fill ui.Color) ui.Element {
 	return e.FillHeight().Radius(cardRadius).Background(fill).
-		Border(1, a.palette.CardEdge)
+		Border(1, a.palette.CardEdge).
+		Shadow(0, 2, 12, 0, a.palette.CardShadow).
+		Clip()
 }
 
-// activityRail is the window's permanent left edge: the traffic lights, the
-// drawer toggle, the three modes with their live counts, and the window's own
-// controls at the foot. It stays when the drawer folds away, so the modes and
-// the way back are never more than one click off.
+// drawerDivider is the converged inset hairline used sparingly inside the
+// floating frosted sidebar card.
+func (a *App) drawerDivider(c *ui.Context) {
+	ui.Row(c).Padding(0, 12).FillWidth().Children(func() {
+		ui.Box(c).Grow(1).Height(1).Background(a.palette.DrawerDivider)
+	})
+}
+
+// railBackdropButton is a control sitting directly on the bottommost window
+// backdrop in the activity rail: no resting plate, crisp light glyph, and a
+// soft translucent wash on hover.
+func (a *App) railBackdropButton(c *ui.Context, name string, size, glyph float32, label string, run func()) ui.Element {
+	p := a.palette
+	btn := ui.ButtonBase(c).Width(size).Height(size).Radius(10).Shrink(0).
+		Justify(ui.Center).AlignItems(ui.Center).Label(label).Tooltip(label)
+	colour := p.RailGlyph
+	if btn.Hovered() {
+		btn.Background(p.RailHover)
+		colour = p.RailGlyphActive
+	}
+	btn.Children(func() {
+		if svg := Chrome(name); svg != nil {
+			ui.Icon(c, svg).Size(glyph, glyph).TextColor(colour)
+		}
+	})
+	if btn.Clicked() && run != nil {
+		run()
+	}
+	return btn
+}
+
+// activityRail is the window's permanent left edge: sitting transparently on
+// the bottommost atmospheric backdrop with the traffic lights, the drawer
+// toggle, the three modes with their live counts, and the window's own
+// controls at the foot.
 func (a *App) activityRail(c *ui.Context) {
 	p := a.palette
-	ui.Row(c).Shrink(0).AlignItems(ui.Stretch).Children(func() {
-		ui.Column(c).Width(activityRailWidth).FillHeight().Background(p.Activity).Children(func() {
-			// The native traffic lights overlay this band; dragging it moves
-			// the window, as the title bar it replaces did.
-			ui.Row(c).Height(lightsRowHeight).FillWidth().DragWindow()
-			ui.Row(c).Height(36).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-				label := t("折叠抽屉（⌘B）", "Collapse drawer (⌘B)")
-				if a.railCollapsed {
-					label = t("展开抽屉（⌘B）", "Show drawer (⌘B)")
-				}
-				a.chromeButton(c, "sidebar", 32, label, false, a.toggleRail)
-			})
-			ui.Row(c).Padding(4, 0).Justify(ui.Center).Children(func() {
-				ui.Box(c).Width(24).Height(1).Background(p.Separator)
-			})
-			a.modeButtons(c)
-			a.dragBand(c)
-			ui.Column(c).Padding(0, 0, 12, 0).Gap(8).AlignItems(ui.Center).Children(func() {
-				appearance := "moon"
-				if p.Dark {
-					appearance = "sun"
-				}
-				a.chromeButton(c, appearance, 36, t("切换外观", "Switch appearance"), false, a.toggleAppearance)
-				a.chromeButton(c, "gear", 36, t("设置", "Settings"), false, a.openSettings)
-			})
+	ui.Column(c).Width(activityRailWidth).Shrink(0).FillHeight().AlignItems(ui.Center).Children(func() {
+		// The native traffic lights overlay this band; dragging it moves
+		// the window, as the title bar it replaces did.
+		ui.Row(c).Height(lightsRowHeight).FillWidth().DragWindow()
+		label := t("折叠抽屉（⌘B）", "Collapse drawer (⌘B)")
+		if a.railCollapsed {
+			label = t("展开抽屉（⌘B）", "Show drawer (⌘B)")
+		}
+		a.railBackdropButton(c, "sidebar", 36, 18, label, a.toggleRail)
+		ui.Box(c).Height(10)
+		a.modeButtons(c)
+		a.dragBand(c).FillWidth()
+		ui.Column(c).Padding(0, 0, 14, 0).Gap(8).AlignItems(ui.Center).Children(func() {
+			a.quotaRailButton(c)
+			appearance := "moon"
+			if p.Dark {
+				appearance = "sun"
+			}
+			a.railBackdropButton(c, appearance, 36, 18, t("切换外观", "Switch appearance"), a.toggleAppearance)
+			a.railBackdropButton(c, "gear", 36, 18, t("设置", "Settings"), a.openSettings)
 		})
-		ui.Box(c).Width(1).FillHeight().Background(p.Separator)
 	})
 	a.projectDialogs(c)
 }
 
-// modeButtons is the rail's vertical mode switch: one plate per mode, the one
-// in front lit with an edge indicator, and a badge for what is alive in it --
-// running conversations for Agent, pending changes for Git.
+// modeButtons is the rail's vertical mode switch: centered directly on the
+// window backdrop, the active mode glowing as a luminous gradient squircle
+// with a badge for what is alive in it.
 func (a *App) modeButtons(c *ui.Context) {
 	p := a.palette
 	icons := []string{"sparkles", "code", "git-branch"}
 	labels := []string{"Agent", t("编辑器", "Editor"), "Git"}
 	tips := []string{t("Agent 智能体", "Agent"), t("代码编辑器", "Code editor"), t("Git 工作台", "Git workbench")}
-	badges := []int{a.agentRunningCount(), 0, a.wbChangeCount()}
-	for i, label := range labels {
-		mode := workspace.Mode(i)
-		on := a.mode() == mode
-		ui.Row(c).Height(48).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-			indicator := hexa(0x000000, 0)
-			if on {
-				indicator = p.Brand
+	_, pendingApprovals := a.pendingApprovalSummary()
+	agentBadge := a.agentRunningCount()
+	if pendingApprovals > 0 {
+		agentBadge = pendingApprovals
+	}
+	badges := []int{agentBadge, 0, a.wbChangeCount()}
+	ui.Column(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		for i, label := range labels {
+			mode := workspace.Mode(i)
+			on := a.mode() == mode
+			tip := fmt.Sprintf("%s ⌘%d", tips[i], i+1)
+			if i == 0 && pendingApprovals > 0 {
+				tip += fmt.Sprintf(t("（%d 个等待审批）", " (%d awaiting approval)"), pendingApprovals)
 			}
-			ui.Box(c).Width(4).Height(20).Radius(2).Background(indicator)
-			ui.Box(c).Width(2)
-			button := ui.ButtonBase(c.Key(fmt.Sprintf("mode:%d", i))).Width(40).Height(40).
-				Radius(12).Justify(ui.Center).AlignItems(ui.Center).
-				Label(label).Tooltip(fmt.Sprintf("%s ⌘%d", tips[i], i+1))
+			button := ui.ButtonBase(c.Key(fmt.Sprintf("mode:%d", i))).Width(38).Height(38).
+				Radius(11).Justify(ui.Center).AlignItems(ui.Center).
+				Label(label).Tooltip(tip)
+			colour := p.RailGlyph
 			switch {
 			case on:
-				// The lit plate is a step above the rail, ringed like the
-				// prototype's shadow-xs card rather than a hard border.
-				plate, ring := p.Surface, hexa(0x000000, 0.05)
-				if p.Dark {
-					plate, ring = hex(0x27272A), hexa(0xFFFFFF, 0.10)
-				}
-				button.Background(plate).Border(1, ring)
+				button.Background(p.RailActiveFill).
+					Border(1, p.RailActiveEdge).
+					Shadow(0, 1, 5, 0, p.RailActiveShadow)
+				colour = p.RailGlyphActive
 			case button.Hovered():
-				button.Background(p.Hover)
+				button.Background(p.RailHover)
+				colour = p.RailGlyphActive
 			}
-			colour := p.Muted
+			glyphSize := float32(18)
 			if on {
-				colour = p.Brand
+				glyphSize = 19
 			}
 			button.Children(func() {
 				if svg := Chrome(icons[i]); svg != nil {
-					ui.Icon(c, svg).Size(19, 19).TextColor(colour)
+					ui.Icon(c, svg).Size(glyphSize, glyphSize).TextColor(colour)
 				}
 				if n := badges[i]; n > 0 {
 					fill, minw := p.Brand, float32(15)
-					if i == 2 {
+					if i == 2 || (i == 0 && pendingApprovals > 0) {
 						fill, minw = p.Amber, 16
 					}
-					ui.Row(c).Absolute().Top(-2).Right(-2).Height(15).MinWidth(minw).Padding(0, 4).
-						Radius(7.5).Background(fill).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, fmt.Sprint(n)).FontSize(9).Bold().TextColor(p.OnInk)
+					ui.Row(c).Absolute().Top(-4).Right(-4).Height(16).MinWidth(minw).Padding(0, 4).
+						Radius(8).Background(fill).Border(1.5, p.Canvas).
+						Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, fmt.Sprint(n)).FontSize(8.5).Bold().TextColor(hex(0xFFFFFF))
 					})
 				}
 			})
-			// Balance the 4+2 indicator strip so the plate's centre sits on the
-			// rail's axis, in line with the toggle above and the chrome below.
-			ui.Box(c).Width(6)
 			if button.Clicked() {
 				a.switchMode(mode)
 				// A mode chosen while the drawer is folded opens it: the click
 				// asks for the mode's list, not just its middle column.
 				a.railCollapsed = false
 			}
-		})
-	}
+		}
+	})
 }
 
 // agentRunningCount is the Agent badge: the active project's conversations
@@ -149,32 +176,90 @@ func (a *App) wbChangeCount() int {
 	return n
 }
 
-// drawer is the context column beside the activity rail: the project in front
-// and the mode's own list under it. It folds away; the rail stays.
+// restoreRailWidth applies the saved sidebar width once settings are read.
+func (a *App) restoreRailWidth() {
+	if a.railWidthRestored || a.settingsValues == nil {
+		return
+	}
+	a.railWidthRestored = true
+	a.railWidth = railWidthClamp(float32(settingsFloat(a.settingsValues, float64(railWidth), "ui", "railWidth")))
+}
+
+// resolvedRailWidth is the sidebar's width; an App built without New still gets the default.
+func (a *App) resolvedRailWidth() float32 {
+	if a.railWidth <= 0 {
+		return railWidth
+	}
+	return a.railWidth
+}
+
+// railWidthClamp keeps the floating sidebar between its comfortable min and max bounds.
+func railWidthClamp(width float32) float32 {
+	return float32(settingsClamp(float64(width), float64(railMinWidth), float64(railMaxWidth)))
+}
+
+// saveSettledRailWidth persists the sidebar width once a drag finishes moving.
+func (a *App) saveSettledRailWidth(c *ui.Context) {
+	if !a.railWidthKnown {
+		a.railWidthKnown = true
+		a.railWidthSaved = a.railWidth
+		a.railWidthShown = a.railWidth
+		return
+	}
+	if a.railWidth == a.railWidthSaved {
+		a.railWidthShown = a.railWidth
+		return
+	}
+	if a.railWidth != a.railWidthShown {
+		a.railWidthShown = a.railWidth
+		c.After(dockSaveDelay)
+		return
+	}
+	a.railWidthSaved = a.railWidth
+	a.railWidthShown = a.railWidth
+	a.saveRailWidth()
+}
+
+// saveRailWidth stores the sidebar width in settings.
+func (a *App) saveRailWidth() {
+	if err := a.saveSetting([]string{"ui", "railWidth"}, float64(a.railWidth)); err != nil {
+		a.status = t("保存侧栏宽度失败：", "Could not save the sidebar width: ") + err.Error()
+	}
+}
+
+// drawer is the floating frosted context card beside the activity rail: the
+// project in front and the mode's own list (Agent sessions, Code files, or Git
+// commit tree) under it. It floats over the window backdrop with the same
+// vertical inset and corner radius as the main workspace card, filling the width
+// assigned by the resizable split.
 func (a *App) drawer(c *ui.Context) {
 	p := a.palette
-	ui.Column(c).Width(a.railWidth).Shrink(0).FillHeight().Background(p.Rail).Children(func() {
-		ui.Box(c).Height(railTopInset)
-		a.projectSwitchRow(c)
-		switch a.mode() {
-		case workspace.Code:
-			a.modeActions(c)
-			a.codeSidebar(c)
-		case workspace.Git:
-			a.gitSidebar(c)
-		default:
-			a.agentHeader(c)
-			ui.Box(c).Height(1).Background(p.Separator)
-			ui.Scroll(c).Grow(1).MinHeight(0).Padding(4, railGutter).Gap(1).Children(func() {
-				project, ok := a.project(a.activeProject)
-				if !ok {
-					ui.Text(c, t("还没有项目。", "No projects yet.")).FontSize(12).TextColor(p.Muted).Padding(10)
-					return
-				}
-				a.groupSessions(c, railGroup{key: "p:" + project.ID, name: project.Name + map[bool]string{true: t(" · 远程", " · remote"), false: ""}[project.Remote != ""],
-					path: project.Path, projects: []projects.Project{project}})
-			})
-		}
+	ui.Row(c).Fill().PaddingY(cardInset).Children(func() {
+		ui.Column(c).Fill().Radius(cardRadius).
+			Background(p.Drawer).
+			Border(1, p.DrawerEdge).
+			Shadow(0, 2, 10, 0, p.DrawerShadow).
+			Clip().Children(func() {
+			a.projectSwitchRow(c)
+			switch a.mode() {
+			case workspace.Code:
+				a.modeActions(c)
+				a.codeSidebar(c)
+			case workspace.Git:
+				a.gitSidebar(c)
+			default:
+				a.agentHeader(c)
+				ui.Scroll(c).Grow(1).MinHeight(0).Padding(6, 10, 10, 10).Gap(2).Children(func() {
+					project, ok := a.project(a.activeProject)
+					if !ok {
+						ui.Text(c, t("还没有项目。", "No projects yet.")).FontSize(12).TextColor(p.DrawerMuted).Padding(10)
+						return
+					}
+					a.groupSessions(c, railGroup{key: "p:" + project.ID, name: project.Name + map[bool]string{true: t(" · 远程", " · remote"), false: ""}[project.Remote != ""],
+						path: project.Path, projects: []projects.Project{project}})
+				})
+			}
+		})
 	})
 }
 
@@ -183,8 +268,8 @@ func (a *App) drawer(c *ui.Context) {
 // switching modes never moves the search row below it.
 func (a *App) railTitleRow(c *ui.Context, caption, pill string, tint ui.Color, icons func()) {
 	p := a.palette
-	ui.Row(c).Height(32).Padding(0, 12).Gap(6).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, caption).FontSize(11).Bold().TextColor(p.Faint).MaxLines(1)
+	ui.Row(c).Height(34).Padding(4, 12, 0, 12).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, caption).FontSize(11).Bold().TextColor(p.DrawerMuted).MaxLines(1)
 		if pill != "" {
 			ui.Row(c).Height(16).Padding(0, 6).Radius(8).Background(hexaAlpha(tint, 0.14)).
 				AlignItems(ui.Center).Shrink(0).Children(func() {
@@ -196,27 +281,29 @@ func (a *App) railTitleRow(c *ui.Context, caption, pill string, tint ui.Color, i
 	})
 }
 
-// railSearchWell is the unified Tier-2 filter: a 28px well inside a fixed 32px
-// row. bound drives a live field; onClick makes the well a button that opens an
-// overlay instead; trailing rides the right edge (a shortcut chip or a toggle).
+// railSearchWell is the unified Tier-2 filter: a frosted 30px well inside a
+// fixed 36px row. bound drives a live field; onClick makes the well a button
+// that opens an overlay instead; trailing rides the right edge.
 func (a *App) railSearchWell(c *ui.Context, placeholder string, bound *string, onClick func(), trailing func()) {
 	p := a.palette
-	ui.Row(c).Height(32).Padding(0, 12).AlignItems(ui.Center).Children(func() {
-		well := ui.Row(c).Height(28).PaddingStart(9).PaddingEnd(6).Gap(6).
-			Radius(rowRadius).Background(p.Chip).FillWidth().AlignItems(ui.Center)
+	clear := hexa(0x000000, 0)
+	ui.Row(c).Height(36).Padding(2, 12).AlignItems(ui.Center).Children(func() {
+		well := ui.Row(c).Height(30).PaddingStart(9).PaddingEnd(7).Gap(6).
+			Radius(rowRadius).Background(p.DrawerWell).Border(1, p.DrawerWellEdge).
+			FillWidth().AlignItems(ui.Center)
 		if onClick != nil {
 			well.Label(placeholder)
 			if well.Hovered() {
-				well.Background(p.ChipHover)
+				well.Background(p.DrawerWellHover)
 			}
 		}
 		well.Children(func() {
 			if svg := Chrome("search"); svg != nil {
-				ui.Icon(c, svg).Size(14, 14).TextColor(p.Faint)
+				ui.Icon(c, svg).Size(14, 14).TextColor(p.DrawerFaint)
 			}
 			if bound != nil {
 				input := ui.TextInput(c, bound).Placeholder(placeholder).
-					FontSize(12).FillWidth().Background(p.Chip).Border(1, p.Chip)
+					FontSize(12).FillWidth().Background(clear).Border(0, clear)
 				input.OnTextKey(func(k ui.TextKey) bool {
 					if k.Key != ui.KeyEscape || k.Mods != 0 {
 						return false
@@ -228,7 +315,7 @@ func (a *App) railSearchWell(c *ui.Context, placeholder string, bound *string, o
 					a.iconButton(c, "x", t("清空搜索", "Clear search"), func() { *bound = "" })
 				}
 			} else {
-				ui.Text(c, placeholder).FontSize(12).TextColor(p.Muted).Grow(1).MaxLines(1)
+				ui.Text(c, placeholder).FontSize(12).TextColor(p.DrawerMuted).Grow(1).MaxLines(1)
 			}
 			if trailing != nil {
 				trailing()
@@ -267,8 +354,8 @@ func (a *App) agentHeader(c *ui.Context) {
 	a.railSearchWell(c, t("搜索会话…", "Search sessions…"), &a.railSearch, nil, nil)
 }
 
-// projectSwitchRow is the rail's second row: the project in front, chosen
-// from the list, with the add button at its trailing edge.
+// projectSwitchRow is the floating drawer's top row: the project in front,
+// chosen from the list, with a frosted add button at its trailing edge.
 func (a *App) projectSwitchRow(c *ui.Context) {
 	p := a.palette
 	project, hasProject := a.project(a.activeProject)
@@ -276,11 +363,11 @@ func (a *App) projectSwitchRow(c *ui.Context) {
 	if hasProject {
 		name = project.Name
 	}
-	ui.Row(c).Height(44).Padding(0, 12).Gap(6).AlignItems(ui.Center).Children(func() {
-		button := ui.Row(c).Height(32).Padding(0, 8).Gap(8).Radius(8).
+	ui.Row(c).Height(46).Padding(2, 12, 0, 12).Gap(6).AlignItems(ui.Center).Children(func() {
+		button := ui.Row(c).Height(32).Padding(0, 6).Gap(8).Radius(8).
 			Grow(1).MinWidth(0).AlignItems(ui.Center).Label(name)
 		if button.Hovered() {
-			button.Background(p.Hover)
+			button.Background(p.DrawerHover)
 		}
 		button.Children(func() {
 			// IDEA-style mark: the project's initial on a stable colour, so a
@@ -288,14 +375,14 @@ func (a *App) projectSwitchRow(c *ui.Context) {
 			if hasProject {
 				a.projectMark(c, project, 20)
 			} else if svg := Chrome("folder"); svg != nil {
-				ui.Icon(c, svg).Size(14, 14).TextColor(p.Faint)
+				ui.Icon(c, svg).Size(14, 14).TextColor(p.DrawerFaint)
 			}
 			ui.Text(c, name).FontSize(13).Bold().TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
 			if hasProject && project.Remote != "" {
-				ui.Text(c, "SSH").FontSize(9).TextColor(p.Faint)
+				ui.Text(c, "SSH").FontSize(9).TextColor(p.DrawerFaint)
 			}
 			if svg := Chrome("chevron-down"); svg != nil {
-				ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
+				ui.Icon(c, svg).Size(12, 12).TextColor(p.DrawerFaint)
 			}
 		})
 		if button.Clicked() {
@@ -343,11 +430,23 @@ func (a *App) projectSwitchRow(c *ui.Context) {
 				}
 			})
 		})
-		a.chromeButton(c, "plus", 28, t("添加项目（⌘O）", "Add Project (⌘O)"), false, func() {
-			a.uiSt().addChoiceOpen = true
+		addBtn := ui.ButtonBase(c).Width(28).Height(28).Radius(8).Shrink(0).
+			Justify(ui.Center).AlignItems(ui.Center).
+			Background(p.DrawerWell).Border(1, p.DrawerWellEdge).
+			Label(t("添加项目（⌘O）", "Add Project (⌘O)")).Tooltip(t("添加项目（⌘O）", "Add Project (⌘O)"))
+		if addBtn.Hovered() {
+			addBtn.Background(p.DrawerWellHover)
+		}
+		addBtn.Children(func() {
+			if svg := Chrome("plus"); svg != nil {
+				ui.Icon(c, svg).Size(14, 14).TextColor(p.DrawerMuted)
+			}
 		})
+		if addBtn.Clicked() {
+			a.uiSt().addChoiceOpen = true
+		}
 	})
-	ui.Box(c).Height(1).Background(p.Separator)
+	a.drawerDivider(c)
 }
 
 // ideaProjectAvatars are IntelliJ's RecentProject avatar gradients, read from
@@ -476,22 +575,29 @@ func (a *App) sessionRow(c *ui.Context, project projects.Project, session agents
 	held := running == nil && !gone && a.sessionLeaseHeld(session)
 	ink, mark := p.Ink, agentColor(p, session.Agent)
 	if gone || held {
-		ink, mark = p.Faint, p.Faint
+		ink, mark = p.DrawerFaint, p.DrawerFaint
 	}
+	selected := running != nil && running.ID == a.activeTab
 	row := ui.Row(c.Key("s:" + session.StableIdentity())).Height(sessionRowHeight).
 		PaddingStart(8).PaddingEnd(8).Gap(8).AlignItems(ui.Center).Radius(itemRadius)
 	if held {
 		row.Tooltip(leaseHint())
 	}
 	switch {
-	case running != nil && running.ID == a.activeTab:
-		row.Background(p.SelectedRow)
+	case selected:
+		row.Background(p.DrawerSelected).Border(1, p.DrawerSelectedEdge).
+			Shadow(0, 1, 3, 0, p.DrawerSelectedShadow)
 	case row.Hovered():
-		row.Background(p.Hover)
+		row.Background(p.DrawerHover).Border(1, hexa(0x000000, 0))
+	default:
+		row.Border(1, hexa(0x000000, 0))
 	}
 	row.Children(func() {
 		AgentMark(c, string(session.Agent), 13, mark)
-		ui.Text(c, title).FontSize(12).TextColor(ink).Grow(1).MaxLines(1).Ellipsis("…")
+		titleTxt := ui.Text(c, title).FontSize(12).TextColor(ink).Grow(1).MaxLines(1).Ellipsis("…")
+		if selected {
+			titleTxt.FontWeight(500)
+		}
 		if running != nil {
 			switch {
 			case running.NeedsAttention():
@@ -502,7 +608,7 @@ func (a *App) sessionRow(c *ui.Context, project projects.Project, session agents
 				ui.Text(c, t("运行中", "Running")).FontSize(10.5).TextColor(p.Brand).MaxLines(1)
 			case running.IsAgent() && running.agentStatus == "ready":
 				runningDot(c, p.Green)
-				ui.Text(c, t("已打开", "Open")).FontSize(10.5).TextColor(p.Muted).MaxLines(1)
+				ui.Text(c, t("已打开", "Open")).FontSize(10.5).TextColor(p.DrawerMuted).MaxLines(1)
 			default:
 				runningDot(c, p.Green)
 				ui.Text(c, t("运行中", "Running")).FontSize(10.5).TextColor(p.Brand).MaxLines(1)
@@ -511,7 +617,7 @@ func (a *App) sessionRow(c *ui.Context, project projects.Project, session agents
 		}
 		if held {
 			if svg := Chrome("lock"); svg != nil {
-				ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
+				ui.Icon(c, svg).Size(11, 11).TextColor(p.DrawerFaint)
 			}
 			ui.Text(c, t("占用中", "In use")).FontSize(10.5).TextColor(p.Brand).MaxLines(1)
 			return
@@ -525,7 +631,7 @@ func (a *App) sessionRow(c *ui.Context, project projects.Project, session agents
 			}
 		}
 		if trailing != "" {
-			ui.Text(c, trailing).FontSize(10).TextColor(p.Faint).MaxLines(1)
+			ui.Text(c, trailing).FontSize(10).TextColor(p.DrawerFaint).MaxLines(1)
 		}
 	})
 	row.ContextMenu(func(m *ui.Menu) {
@@ -576,19 +682,26 @@ func (a *App) runningSessionRow(c *ui.Context, tab *Tab) {
 	if title == "" {
 		title = tab.AgentName
 	}
+	selected := tab.ID == a.activeTab
 	row := ui.Row(c.Key("r:" + tab.ID)).Height(sessionRowHeight).
 		PaddingStart(8).PaddingEnd(8).Gap(8).AlignItems(ui.Center).Radius(itemRadius)
 	switch {
-	case tab.ID == a.activeTab:
-		row.Background(p.SelectedRow)
+	case selected:
+		row.Background(p.DrawerSelected).Border(1, p.DrawerSelectedEdge).
+			Shadow(0, 1, 3, 0, p.DrawerSelectedShadow)
 	case row.Hovered():
-		row.Background(p.SidebarHoverFill)
+		row.Background(p.DrawerHover).Border(1, hexa(0x000000, 0))
+	default:
+		row.Border(1, hexa(0x000000, 0))
 	}
 	row.Children(func() {
 		ui.Box(c).Width(13).Height(13).Center().Children(func() {
 			runningDot(c, p.Green)
 		})
-		ui.Text(c, title).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+		titleTxt := ui.Text(c, title).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+		if selected {
+			titleTxt.FontWeight(500)
+		}
 		ui.Text(c, t("运行中", "Running")).FontSize(10.5).TextColor(p.Brand)
 	})
 	if row.Clicked() {
@@ -632,15 +745,20 @@ func runningDot(c *ui.Context, color ui.Color) {
 // showMoreRow reveals one step of a project's history on each press.
 func (a *App) showMoreRow(c *ui.Context, key string, left int) {
 	p := a.palette
-	button := ui.ButtonBase(c).Height(showMoreRowHeight).FillWidth().Justify(ui.Start).
-		PaddingStart(8).PaddingEnd(8).Radius(itemRadius)
+	ui.Box(c).Height(4)
+	button := ui.ButtonBase(c).Height(showMoreRowHeight+2).FillWidth().Justify(ui.SpaceBetween).
+		AlignItems(ui.Center).PaddingStart(10).PaddingEnd(10).Radius(9).
+		Background(p.DrawerWell).Border(1, p.DrawerWellEdge)
 	if button.Pressed() {
-		button.Background(p.SidebarPressedFill)
+		button.Background(p.DrawerPressed)
 	} else if button.Hovered() {
-		button.Background(p.SidebarHoverFill)
+		button.Background(p.DrawerWellHover)
 	}
 	button.Children(func() {
-		ui.Text(c, fmt.Sprintf(t("显示更多（还剩 %d 条）", "Show %d more"), left)).FontSize(11).TextColor(p.Brand)
+		ui.Text(c, fmt.Sprintf(t("显示更多（还剩 %d 条）", "Show %d more"), left)).FontSize(11).TextColor(p.DrawerMuted)
+		if svg := Chrome("chevron-down"); svg != nil {
+			ui.Icon(c, svg).Size(12, 12).TextColor(p.DrawerFaint)
+		}
 	})
 	if button.Clicked() {
 		if a.railShown == nil {
@@ -670,8 +788,6 @@ func agentColor(p Palette, kind agentsession.AgentKind) ui.Color {
 		return hex(0x4285F4)
 	case "omp":
 		return hex(0xF59E0B)
-	case "pi":
-		return hex(0xF09082)
 	}
 	return p.Muted
 }
@@ -832,11 +948,6 @@ func (a *App) dragBand(c *ui.Context) ui.Element {
 // agentSoft is the tint behind an agent's mark: the accent thinned over the card,
 // so it reads as a pastel in the light window and a deep tint in the dark one.
 func (a *App) agentSoft(kind string) ui.Color {
-	if id, ok := strings.CutPrefix(kind, "custom:"); ok {
-		if definition, found := a.customAgentFor(id); found {
-			return hexaAlpha(definition.accentOf(), 0.16)
-		}
-	}
 	return hexaAlpha(agentColor(a.palette, agentsession.AgentKind(kind)), 0.14)
 }
 
@@ -848,15 +959,15 @@ const headerIconSize float32 = 14
 // headerButton is a section header's control: a 24pt hit area with a 14pt glyph.
 func (a *App) headerButton(c *ui.Context, name, label string, on bool, run func()) ui.Element {
 	p := a.palette
-	button := ui.Row(c).Width(22).Height(22).Radius(6).Shrink(0).AlignItems(ui.Center).
+	button := ui.Row(c).Width(24).Height(24).Radius(6).Shrink(0).AlignItems(ui.Center).
 		Justify(ui.Center).Label(label)
 	switch {
 	case on:
-		button.Background(p.Chip)
+		button.Background(p.DrawerWell)
 	case button.Hovered():
-		button.Background(p.Hover)
+		button.Background(p.DrawerHover)
 	}
-	colour := p.Label
+	colour := p.DrawerMuted
 	if on {
 		colour = p.Ink
 	}

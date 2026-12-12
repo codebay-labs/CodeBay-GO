@@ -43,6 +43,7 @@ func TestAgentComposerApprovalQueuePlanAndFindRender(t *testing.T) {
 	}
 	tab.agentQueue = []acpservice.QueuedPrompt{
 		{ID: 1, Text: "顺便补一下单测"},
+		{ID: 2, Text: "再核对一下暗色模式", Attachments: []acpservice.Attachment{{Path: "/tmp/a.go", Name: "a.go"}}},
 	}
 	tab.agentEntries = []acp.Entry{
 		{Kind: acp.EntryUser, Text: "帮我重构 ACP", Checkpoint: "deadbeef"},
@@ -62,8 +63,14 @@ func TestAgentComposerApprovalQueuePlanAndFindRender(t *testing.T) {
 	for _, want := range []string{
 		"feat/acp-ux",
 		"需要确认 (1/2)",
-		"跟进队列 · 1 条待发送",
+		"跟进队列 · 2 条待发送",
 		"顺便补一下单测",
+		"再核对一下暗色模式",
+		"1 附件",
+		"立即发送",
+		"编辑",
+		"取消",
+		"全部取消",
 		"任务计划 1/2",
 		"重试上一轮",
 		"查看日志 stderr",
@@ -72,6 +79,19 @@ func TestAgentComposerApprovalQueuePlanAndFindRender(t *testing.T) {
 		if !tt.HasText(want) {
 			t.Errorf("agent view missing %q; texts = %v", want, tt.Texts())
 		}
+	}
+
+	// Re-editing a queued prompt pulls both its text and attachments back into
+	// the composer and drops it from the queue immediately.
+	state.agentQueueEdit(tab, tab.agentQueue[1])
+	if tab.agentDraft != "再核对一下暗色模式" {
+		t.Fatalf("agentDraft = %q, want queued text", tab.agentDraft)
+	}
+	if len(tab.agentAttachments) != 1 || tab.agentAttachments[0].Path != "/tmp/a.go" {
+		t.Fatalf("agentAttachments = %+v, want restored attachment", tab.agentAttachments)
+	}
+	if len(tab.agentQueue) != 1 || tab.agentQueue[0].ID != 1 {
+		t.Fatalf("agentQueue = %+v, want only remaining item #1", tab.agentQueue)
 	}
 }
 

@@ -1078,6 +1078,9 @@ func (a *App) wbLogDetailsColumn(c *ui.Context, log *wbLog) {
 			case detail.inlinePatch != nil && detail.inlinePatch.Binary:
 				ui.Text(c, t("二进制文件，无文本差异。", "Binary file, no textual diff.")).FontSize(10.5).TextColor(p.Muted).Padding(10)
 			case detail.inlineDiff != nil:
+				detail.inlineDiff.Theme = a.readOnlyEditorTheme()
+				detail.inlineDiff.Font = a.editorFont()
+				detail.inlineDiff.TabSize = a.editorTabSize()
 				editor.DiffView(c, detail.inlineDiff).Grow(1)
 			}
 		})

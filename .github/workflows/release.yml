@@ -90,15 +90,14 @@ jobs:
           }
 
       # The app carries the linux daemon and FUSE agents for remote projects.
+      # upload-artifact stores the files relative to resources/, so download
+      # into resources/ to put them back where mygo copies them from.
       - uses: actions/download-artifact@v4
         with:
           name: linux-resources
-          path: .
+          path: resources
 
-      # mygo makes the NSIS setup with the host's installer.
-      - name: Install NSIS
-        run: choco install nsis -y --no-progress
-
+      # mygo downloads its pinned NSIS on Windows when none is installed.
       # The draft release was made by the macOS job.
       - name: Build and upload
         env:

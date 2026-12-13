@@ -50,6 +50,7 @@ type menuActions struct {
 	toggleRail   func()
 	toggleDock   func()
 	gitMode      func()
+	channelsMode func()
 	terminalFace func()
 	toggleLook   func()
 	restartTab   func()
@@ -234,7 +235,8 @@ func (a *App) menuBar() []*mygo.MenuItem {
 
 		toggleRail: a.toggleRail,
 		toggleDock: func() { a.dockCollapsed = !a.dockCollapsed },
-		gitMode:    func() { a.switchMode(workspace.Git); a.dockCollapsed = false },
+		gitMode:      func() { a.switchMode(workspace.Git); a.dockCollapsed = false },
+		channelsMode: func() { a.switchMode(workspace.Channels); a.railCollapsed = false },
 		terminalFace: func() {
 			a.dockCollapsed = false
 			if p, ok := a.project(a.activeProject); ok {
@@ -283,6 +285,7 @@ func appMenuTemplate(act menuActions) []*mygo.MenuItem {
 			{Label: t("显示/隐藏右栏", "Show/Hide Dock"), Accelerator: "Alt+Cmd+R", Click: click(act.toggleDock)},
 			mygo.Separator(),
 			{Label: t("Git 模式", "Git Mode"), Accelerator: "Alt+Cmd+G", Click: click(act.gitMode)},
+			{Label: t("频道协作", "Channels"), Accelerator: "Alt+Cmd+C", Click: click(act.channelsMode)},
 			{Label: t("终端面", "Terminal"), Accelerator: "Alt+Cmd+T", Click: click(act.terminalFace)},
 			mygo.Separator(),
 			{Label: t("切换外观", "Toggle Appearance"), Accelerator: "Shift+Cmd+D", Click: click(act.toggleLook)},
@@ -614,6 +617,7 @@ func (a *App) isTabVisibleToUser(tab *Tab) bool {
 // pending ACP approvals/questions across all sessions.
 func (a *App) syncAttentionIndicators() {
 	_, pending := a.pendingApprovalSummary()
+	pending += a.channelPendingApprovalCount()
 	badge := ""
 	if pending > 0 {
 		badge = fmt.Sprint(pending)

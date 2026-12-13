@@ -14,7 +14,7 @@ func TestSwitchModeKeepsRunningWork(t *testing.T) {
 	tab := &readerTab{path: "a.go"}
 	a := &App{
 		activeMode: workspace.Agent,
-		modeFace:   [3]int{0, 3, 4},
+		modeFace:   [4]int{0, 3, 4, 0},
 		readerTabs: []*readerTab{tab},
 	}
 	a.switchMode(workspace.Code)
@@ -43,7 +43,7 @@ func TestSwitchProjectRestoresItsOwnWorkspace(t *testing.T) {
 	a := &App{
 		activeProject: "p",
 		activeMode:    workspace.Agent,
-		modeFace:      [3]int{0, 3, 4},
+		modeFace:      [4]int{0, 3, 4, 0},
 		workspaces:    map[string]workspace.State{},
 		readerSets:    map[string]*readerSet{},
 		readerTabs:    []*readerTab{tab},

@@ -121,6 +121,7 @@ func (a *App) globalApprovalBanner(c *ui.Context) {
 		others = append(others, ot)
 	}
 	if len(others) == 0 {
+		a.globalChannelApprovalBanner(c)
 		return
 	}
 	p := a.palette

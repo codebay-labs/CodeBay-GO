@@ -1,0 +1,475 @@
+package channels
+
+import (
+	"context"
+	"database/sql"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func openTestStore(t *testing.T) *Store {
+	t.Helper()
+	st, err := Open(filepath.Join(t.TempDir(), "channels.sqlite"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
+func TestStoreChannelTopicsAndMemberCRUD(t *testing.T) {
+	st := openTestStore(t)
+
+	ch, err := st.CreateChannel(Channel{
+		ProjectKey:  "CodeBay-GO",
+		Name:        "主开发群",
+		Description: "远端写代码 + 本地编译验证",
+		MaxAutoHops: 4,
+	})
+	if err != nil {
+		t.Fatalf("CreateChannel: %v", err)
+	}
+	if ch.ID == "" || ch.MaxAutoHops != 4 || len(ch.Topics) != 1 {
+		t.Fatalf("unexpected channel: %+v", ch)
+	}
+	defaultTopic := ch.Topics[0]
+
+	remoteM, err := st.AddMember(Member{
+		ChannelID:   ch.ID,
+		Handle:      "@远端Claude",
+		DisplayName: "Dev",
+		AgentKind:   "claudeCode",
+		Remote:      "vm121",
+		WorkDir:     "/home/wu/CodeBay-GO",
+		Role:        "编写代码",
+		Persona:     "写完后 @本机验证",
+		Skills:      []string{"Go", "ACP", "go"},
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatalf("AddMember remote: %v", err)
+	}
+	if remoteM.Handle != "远端Claude" || remoteM.Label() != "Dev" {
+		t.Fatalf("Handle/Label = %q/%q, want 远端Claude/Dev", remoteM.Handle, remoteM.Label())
+	}
+	if len(remoteM.Skills) != 2 {
+		t.Fatalf("Skills dedup failed: %v", remoteM.Skills)
+	}
+
+	// Duplicate handle (case-insensitive) must be rejected.
+	if _, err := st.AddMember(Member{
+		ChannelID: ch.ID,
+		Handle:    "远端claude",
+		AgentKind: "antigravity",
+		WorkDir:   "/tmp",
+		Enabled:   true,
+	}); err == nil {
+		t.Fatal("expected duplicate handle error")
+	}
+
+	// Persist per-topic session ID, then edit persona only: session ID stays, config version bumps.
+	if err := st.UpdateTopicMemberSession(defaultTopic.ID, remoteM.ID, "sess-123"); err != nil {
+		t.Fatalf("UpdateTopicMemberSession: %v", err)
+	}
+	remoteM.Persona = "更新后的人设"
+	updated, epChanged, err := st.UpdateMember(remoteM)
+	if err != nil {
+		t.Fatalf("UpdateMember persona: %v", err)
+	}
+	if epChanged {
+		t.Fatal("persona edit should not mark endpointChanged")
+	}
+	sid, _, err := st.GetTopicMemberState(defaultTopic.ID, remoteM.ID)
+	if err != nil || sid != "sess-123" || updated.ConfigVersion != 2 {
+		t.Fatalf("unexpected state after persona edit: sid=%q ver=%d err=%v", sid, updated.ConfigVersion, err)
+	}
+
+	// Edit WorkDir: endpointChanged is true and per-topic session ID is cleared.
+	updated.WorkDir = "/home/wu/CodeBay-GO-v2"
+	_, epChanged, err = st.UpdateMember(updated)
+	if err != nil {
+		t.Fatalf("UpdateMember workdir: %v", err)
+	}
+	sid2, _, _ := st.GetTopicMemberState(defaultTopic.ID, remoteM.ID)
+	if !epChanged || sid2 != "" {
+		t.Fatalf("expected endpointChanged=true and cleared topic session_id, got %v %q", epChanged, sid2)
+	}
+
+	// Create a Bug topic and mark it resolved.
+	bugTopic, err := st.CreateTopic(Topic{
+		ChannelID:   ch.ID,
+		Title:       "登录超时修复",
+		Kind:        TopicBug,
+		Description: "排查并修复登录接口超时",
+	})
+	if err != nil {
+		t.Fatalf("CreateTopic: %v", err)
+	}
+	bugTopic.Status = TopicResolved
+	if _, err := st.UpdateTopic(bugTopic); err != nil {
+		t.Fatalf("UpdateTopic: %v", err)
+	}
+
+	// Reserved external binding round-trip.
+	if _, err := st.UpsertExternalBinding(ExternalBinding{
+		ChannelID:  ch.ID,
+		Provider:   "feishu",
+		ExternalID: "oc_12345",
+		Name:       "研发联调群",
+		Enabled:    false,
+	}); err != nil {
+		t.Fatalf("UpsertExternalBinding: %v", err)
+	}
+
+	loaded, err := st.GetChannel(ch.ID)
+	if err != nil {
+		t.Fatalf("GetChannel: %v", err)
+	}
+	if len(loaded.Members) != 1 || len(loaded.Topics) != 2 || len(loaded.ExternalBindings) != 1 {
+		t.Fatalf("unexpected loaded channel: members=%d topics=%d bindings=%d",
+			len(loaded.Members), len(loaded.Topics), len(loaded.ExternalBindings))
+	}
+	// Open topics sort ahead of resolved topics.
+	if loaded.Topics[0].Status != TopicOpen || loaded.Topics[1].Status != TopicResolved {
+		t.Fatalf("unexpected topic order: %+v", loaded.Topics)
+	}
+}
+
+func TestLegacyDBMigrationToTopics(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.sqlite")
+	rawDB, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Seed a pre-topic schema (no channel_topics table, no topic_id column on channel_messages).
+	legacySQL := []string{
+		`CREATE TABLE channels (
+			id TEXT PRIMARY KEY, project_key TEXT NOT NULL, name TEXT NOT NULL,
+			description TEXT NOT NULL DEFAULT '', lead_member_id TEXT NOT NULL DEFAULT '',
+			max_auto_hops INTEGER NOT NULL DEFAULT 6, roster_version INTEGER NOT NULL DEFAULT 1,
+			created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+		);`,
+		`CREATE TABLE channel_members (
+			id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, handle TEXT NOT NULL,
+			display_name TEXT NOT NULL DEFAULT '', agent_kind TEXT NOT NULL,
+			remote TEXT NOT NULL DEFAULT '', work_dir TEXT NOT NULL,
+			role TEXT NOT NULL DEFAULT '', persona TEXT NOT NULL DEFAULT '',
+			skills_json TEXT NOT NULL DEFAULT '[]', auto_approve INTEGER NOT NULL DEFAULT 0,
+			enabled INTEGER NOT NULL DEFAULT 1, session_id TEXT NOT NULL DEFAULT '',
+			config_version INTEGER NOT NULL DEFAULT 1, last_seen_msg_id INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+		);`,
+		`CREATE TABLE channel_messages (
+			id INTEGER PRIMARY KEY AUTOINCREMENT, channel_id TEXT NOT NULL,
+			sender_type TEXT NOT NULL, sender_id TEXT NOT NULL DEFAULT '',
+			sender_name TEXT NOT NULL DEFAULT '', sender_handle TEXT NOT NULL DEFAULT '',
+			sender_kind TEXT NOT NULL DEFAULT '', sender_remote TEXT NOT NULL DEFAULT '',
+			source TEXT NOT NULL DEFAULT 'codebay_ui', text TEXT NOT NULL DEFAULT '',
+			mentions_json TEXT NOT NULL DEFAULT '[]', tools_json TEXT NOT NULL DEFAULT '[]',
+			status TEXT NOT NULL DEFAULT 'done', error TEXT NOT NULL DEFAULT '',
+			hop INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
+		);`,
+		`INSERT INTO channels VALUES('ch-1','客伴','客伴开发','','',6,1,1000,2000);`,
+		`INSERT INTO channel_members VALUES('mem-1','ch-1','dev','Dev','claudeCode','vm121','/app','','','[]',0,1,'old-sess',1,1,1000,2000);`,
+		`INSERT INTO channel_messages(channel_id,sender_type,sender_name,text,created_at) VALUES('ch-1','user','你','老消息',1500);`,
+	}
+	for _, s := range legacySQL {
+		if _, err := rawDB.Exec(s); err != nil {
+			t.Fatalf("seed legacy: %v", err)
+		}
+	}
+	_ = rawDB.Close()
+
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open migrated db: %v", err)
+	}
+	defer st.Close()
+
+	ch, err := st.GetChannel("ch-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ch.Topics) != 1 {
+		t.Fatalf("expected 1 migrated default topic, got %d", len(ch.Topics))
+	}
+	msgs, err := st.ListTopicMessages(ch.Topics[0].ID, 20)
+	if err != nil || len(msgs) != 1 || msgs[0].Text != "老消息" {
+		t.Fatalf("migrated messages = %+v (err=%v)", msgs, err)
+	}
+	sid, lastSeen, err := st.GetTopicMemberState(ch.Topics[0].ID, "mem-1")
+	if err != nil || sid != "old-sess" || lastSeen != 1 {
+		t.Fatalf("migrated member state = (%q, %d, %v), want (old-sess, 1, nil)", sid, lastSeen, err)
+	}
+}
+
+func TestExtractMentions(t *testing.T) {
+	members := []Member{
+		{ID: "m1", Handle: "远端Claude", DisplayName: "Dev", Enabled: true},
+		{ID: "m2", Handle: "远端", Enabled: true},
+		{ID: "m3", Handle: "本机验证", DisplayName: "Mac机器", Enabled: true},
+		{ID: "m4", Handle: "local-db", Enabled: true},
+		{ID: "m5", Handle: "disabled", Enabled: false},
+	}
+
+	text := strings.Join([]string{
+		"已经改完代码，请 @Mac机器 跑一下 make test，顺便联系 @local-db 查一下表。",
+		"邮箱 test@local-db.com 不该匹配，行内 `@远端` 和代码块也不该匹配：",
+		"```go",
+		"// @远端 @disabled",
+		"```",
+		"再次提到 @本机验证 应该去重，且忽略自己 @远端Claude 和 @Dev。",
+	}, "\n")
+
+	got := ExtractMentions(text, members, "远端Claude")
+	if len(got) != 2 {
+		t.Fatalf("got %d mentions (%+v), want 2", len(got), got)
+	}
+	if got[0].ID != "m3" || got[1].ID != "m4" {
+		t.Fatalf("got IDs [%s, %s], want [m3, m4]", got[0].ID, got[1].ID)
+	}
+}
+
+func TestInferAndParseTopicMeta(t *testing.T) {
+	members := []Member{
+		{ID: "m1", Handle: "远端-keban", DisplayName: "Dev", Enabled: true},
+		{ID: "m2", Handle: "本机-keban", DisplayName: "Mac", Enabled: true},
+	}
+
+	cases := []struct {
+		text      string
+		wantKind  TopicKind
+		wantSub   string
+	}{
+		{"@Dev 请帮我新增订单导出 CSV 功能，完成后让 Mac 编译", TopicFeature, "新增订单导出"},
+		{"@Dev 登录接口报 504 超时 bug，修复一下", TopicBug, "登录接口报 504"},
+		{"@Mac 帮我排查一下测试库订单表里为什么缺数据", TopicInvestigate, "排查一下测试库"},
+		{"@Mac https://jira.xiaoduoai.com/browse/BUGONLINE-13195 排查一下这个工单", TopicBug, "BUGONLINE-13195"},
+		{"@Mac 你好，测试一下频道是否联通", TopicGeneral, "你好"},
+	}
+	for _, tc := range cases {
+		title, kind := InferTopicMeta(tc.text, members)
+		if kind != tc.wantKind {
+			t.Errorf("InferTopicMeta(%q) kind = %q, want %q (title=%q)", tc.text, kind, tc.wantKind, title)
+		}
+		if !strings.Contains(title, tc.wantSub) {
+			t.Errorf("InferTopicMeta(%q) title = %q, want substring %q", tc.text, title, tc.wantSub)
+		}
+	}
+
+	cleaned, title, kind, ok := ExtractTopicMetaTag("[[topic:feature|订单导出接口开发]]\n好的，我来帮你实现订单导出功能。")
+	if !ok || title != "订单导出接口开发" || kind != TopicFeature || cleaned != "好的，我来帮你实现订单导出功能。" {
+		t.Fatalf("ExtractTopicMetaTag = (%q, %q, %q, %v)", cleaned, title, kind, ok)
+	}
+	// Partial streaming tag should be withheld until ']]' arrives.
+	if c2, _, _, ok2 := ExtractTopicMetaTag("[[topic:bug|排查登录"); ok2 || c2 != "" {
+		t.Fatalf("partial tag leaked during streaming: (%q, %v)", c2, ok2)
+	}
+}
+
+type fakeDriver struct {
+	mu       sync.Mutex
+	requests []TurnRequest
+	closed   []string
+	canceled []string
+}
+
+func (f *fakeDriver) SendTurn(_ context.Context, req TurnRequest) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requests = append(f.requests, req)
+	return nil
+}
+
+func (f *fakeDriver) CancelMember(chID, topicID, memID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.canceled = append(f.canceled, SessionKey(chID, topicID, memID))
+}
+
+func (f *fakeDriver) CloseMember(chID, topicID, memID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closed = append(f.closed, SessionKey(chID, topicID, memID))
+}
+
+func (f *fakeDriver) pop() (TurnRequest, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.requests) == 0 {
+		return TurnRequest{}, false
+	}
+	r := f.requests[0]
+	f.requests = f.requests[1:]
+	return r, true
+}
+
+type fakeAdapter struct {
+	mu       sync.Mutex
+	inbound  func(InboundMessage)
+	outbound []OutboundEvent
+}
+
+func (a *fakeAdapter) Name() string { return "fake-im" }
+
+func (a *fakeAdapter) Start(_ context.Context, onInbound func(InboundMessage)) error {
+	a.mu.Lock()
+	a.inbound = onInbound
+	a.mu.Unlock()
+	return nil
+}
+
+func (a *fakeAdapter) Push(_ context.Context, ev OutboundEvent) error {
+	a.mu.Lock()
+	a.outbound = append(a.outbound, ev)
+	a.mu.Unlock()
+	return nil
+}
+
+func TestHubRelayLeadHopCapAndTopicIsolation(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	drv := &fakeDriver{}
+	hub := NewHub(st, drv, nil)
+
+	ch, err := st.CreateChannel(Channel{
+		ProjectKey:  "CodeBay-GO",
+		Name:        "联调频道",
+		Description: "打通远端写代码和本机验证",
+		MaxAutoHops: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	featTopic, err := st.CreateTopic(Topic{
+		ChannelID: ch.ID,
+		Title:     "新增导出报表",
+		Kind:      TopicFeature,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bugTopic, err := st.CreateTopic(Topic{
+		ChannelID: ch.ID,
+		Title:     "修复登录超时",
+		Kind:      TopicBug,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	remoteM, err := st.AddMember(Member{
+		ChannelID:   ch.ID,
+		Handle:      "远端Claude",
+		DisplayName: "Dev",
+		AgentKind:   "claudeCode",
+		Remote:      "vm121",
+		WorkDir:     "/home/wu/codebay",
+		Role:        "开发代码",
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	localM, err := st.AddMember(Member{
+		ChannelID:   ch.ID,
+		Handle:      "本机验证",
+		DisplayName: "Mac",
+		AgentKind:   "claudeCode",
+		Remote:      "",
+		WorkDir:     "/Users/wu/codebay",
+		Role:        "本地编译与查数",
+		Skills:      []string{"make test", "redash-dev"},
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch.LeadMemberID = remoteM.ID
+	if _, err := st.UpdateChannel(ch); err != nil {
+		t.Fatal(err)
+	}
+
+	adapter := &fakeAdapter{}
+	if err := hub.RegisterAdapter(ctx, adapter); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. User sends a message in featTopic -> routed to lead (remoteM) with featTopic context.
+	if _, err := hub.SendUserMessage(ctx, ch.ID, featTopic.ID, "实现导出报表并验证"); err != nil {
+		t.Fatal(err)
+	}
+	req1, ok := drv.pop()
+	if !ok || req1.Member.ID != remoteM.ID || req1.Topic.ID != featTopic.ID {
+		t.Fatalf("expected lead turn on featTopic, got ok=%v req=%+v", ok, req1)
+	}
+	if !strings.Contains(req1.Prompt, "[需求] 新增导出报表") || !strings.Contains(req1.Prompt, "redash-dev") {
+		t.Fatalf("first prompt missing topic/roster context: %s", req1.Prompt)
+	}
+
+	// 2. Simultaneously, user opens bugTopic -> SAME remoteM runs under a distinct SessionKey!
+	if _, err := hub.SendUserMessage(ctx, ch.ID, bugTopic.ID, "排查登录超时"); err != nil {
+		t.Fatal(err)
+	}
+	reqBug, ok := drv.pop()
+	if !ok || reqBug.Topic.ID != bugTopic.ID {
+		t.Fatalf("expected isolated bugTopic turn, got ok=%v req=%+v", ok, reqBug)
+	}
+	if reqBug.SessionKey == req1.SessionKey {
+		t.Fatalf("topics must use isolated ACP SessionKeys, both got %q", reqBug.SessionKey)
+	}
+	if !strings.Contains(reqBug.Prompt, "[Bug] 修复登录超时") || strings.Contains(reqBug.Prompt, "导出报表") {
+		t.Fatalf("bugTopic prompt leaked featTopic content or missed bug title: %s", reqBug.Prompt)
+	}
+
+	// 3. Remote finishes featTopic and mentions @Mac -> hop 1 triggers localM in featTopic.
+	hub.OnStreamText(ch.ID, featTopic.ID, remoteM.ID, "代码写好了，请 @Mac 跑 make test。", false)
+	hub.OnTurnDone(ctx, ch.ID, featTopic.ID, remoteM.ID, "")
+
+	req2, ok := drv.pop()
+	if !ok || req2.Member.ID != localM.ID || req2.Topic.ID != featTopic.ID {
+		t.Fatalf("expected hop 1 localM turn in featTopic, got ok=%v req=%+v", ok, req2)
+	}
+	if len(adapter.outbound) != 1 || adapter.outbound[0].TopicID != featTopic.ID {
+		t.Fatalf("expected 1 outbound event for featTopic, got %+v", adapter.outbound)
+	}
+
+	// 4. Local finishes and mentions @Dev -> hop 2 triggers remoteM.
+	hub.OnTurnDone(ctx, ch.ID, featTopic.ID, localM.ID, "测试报错：nil pointer，请 @Dev 修复。")
+	req3, ok := drv.pop()
+	if !ok || req3.Member.ID != remoteM.ID {
+		t.Fatalf("expected hop 2 remoteM turn, got ok=%v req=%+v", ok, req3)
+	}
+	if strings.Contains(req3.Prompt, "[CodeBay 频道协作上下文") {
+		t.Fatalf("expected incremental prompt without roster header on unchanged config: %s", req3.Prompt)
+	}
+
+	// 5. Remote finishes at hop 2 (= MaxAutoHops) and mentions @Mac -> must halt with system notice.
+	hub.OnTurnDone(ctx, ch.ID, featTopic.ID, remoteM.ID, "修完了，请 @Mac 再跑一次。")
+	if req4, ok := drv.pop(); ok {
+		t.Fatalf("expected hop cap to stop auto relay, but triggered %+v", req4.Member.Handle)
+	}
+	msgs, err := st.ListTopicMessages(featTopic.ID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := msgs[len(msgs)-1]
+	if last.SenderType != SenderSystem || !strings.Contains(last.Text, "最大自动接力轮次") {
+		t.Fatalf("expected hop-cap system notice, got %+v", last)
+	}
+
+	// 6. Updating shared member persona causes next turn in featTopic to re-inject updated persona.
+	remoteM.Persona = "新的严格审查人设"
+	if _, _, err := st.UpdateMember(remoteM); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hub.SendUserMessage(ctx, ch.ID, featTopic.ID, "@Dev 按新人设复查"); err != nil {
+		t.Fatal(err)
+	}
+	req5, ok := drv.pop()
+	if !ok || !strings.Contains(req5.Prompt, "新的严格审查人设") {
+		t.Fatalf("expected updated persona to be re-injected, got: %s", req5.Prompt)
+	}
+}

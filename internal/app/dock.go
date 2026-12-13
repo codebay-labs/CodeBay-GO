@@ -188,6 +188,10 @@ func (a *App) dockBody(c *ui.Context) {
 	a.restoreDockWidth()
 	ui.Column(c).Direction(ui.LeftToRight).Fill().
 		Padding(0, 10, 10, 10).Gap(8).Children(func() {
+		if a.mode() == workspace.Channels {
+			a.channelsDock(c)
+			return
+		}
 		project, ok := a.project(a.activeProject)
 		if !ok {
 			ui.Row(c).Height(dockRowHeight).AlignItems(ui.Center).Gap(6).Children(func() {

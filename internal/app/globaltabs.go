@@ -64,6 +64,11 @@ func (a *App) frontKind() string {
 			return "workbench"
 		}
 		return ""
+	case workspace.Channels:
+		if a.activeChannelID() != "" {
+			return "channels"
+		}
+		return ""
 	}
 	return ""
 }
@@ -77,7 +82,13 @@ func (a *App) globalTabStrip(c *ui.Context) {
 		if a.returnTo.active && a.returnTo.mode != mode {
 			a.returnAnchorPill(c)
 		}
-		ui.ScrollHorizontal(c).Shrink(0).Children(func() {
+		scroll := ui.ScrollHorizontal(c)
+		if mode == workspace.Channels {
+			scroll.Grow(1).MinWidth(0)
+		} else {
+			scroll.Shrink(0)
+		}
+		scroll.Children(func() {
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 				switch mode {
 				case workspace.Agent:
@@ -113,10 +124,14 @@ func (a *App) globalTabStrip(c *ui.Context) {
 						}
 						a.branchTabChip(c, tab)
 					}
+				case workspace.Channels:
+					a.channelsTabStripContent(c)
 				}
 			})
 		})
-		a.dragBand(c)
+		if mode != workspace.Channels {
+			a.dragBand(c)
+		}
 		switch mode {
 		case workspace.Agent:
 			a.toggleButton(c, "list", t("只显示当前项目", "Current project only"), a.stripCurrentProject, func() {
@@ -137,6 +152,9 @@ func (a *App) globalTabStrip(c *ui.Context) {
 			if a.frontKind() != "workbench" {
 				a.toggleButton(c, "panels", t("切换右栏", "Toggle sidebar"), !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
 			}
+		case workspace.Channels:
+			a.channelsTopBarActions(c)
+			a.toggleButton(c, "panels", t("切换成员与频道设置", "Toggle members & settings"), !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
 		}
 	})
 }
@@ -153,6 +171,8 @@ func (a *App) returnAnchorPill(c *ui.Context) {
 			label = t("返回 Code", "Back to Code")
 		case workspace.Git:
 			label = t("返回 Git", "Back to Git")
+		case workspace.Channels:
+			label = t("返回频道", "Back to Channels")
 		}
 	}
 	btn := ui.ButtonBase(c).Height(26).Padding(0, 8).Radius(6).Shrink(0).

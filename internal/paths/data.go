@@ -19,3 +19,7 @@ func TerminalTabsFile() string { return filepath.Join(DataDir(), "terminal-tabs.
 // WorkspaceFile is the per-project workspace state: the work mode, the open
 // files, the patch and the session tab each project was left on.
 func WorkspaceFile() string { return filepath.Join(DataDir(), "workspace-state.json") }
+
+// ChannelsDB stores project collaboration channels, member rosters, and group
+// message timelines.
+func ChannelsDB() string { return filepath.Join(DataDir(), "channels.sqlite") }

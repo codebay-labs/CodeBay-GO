@@ -94,15 +94,20 @@ func (a *App) activityRail(c *ui.Context) {
 // with a badge for what is alive in it.
 func (a *App) modeButtons(c *ui.Context) {
 	p := a.palette
-	icons := []string{"sparkles", "code", "git-branch"}
-	labels := []string{"Agent", t("编辑器", "Editor"), "Git"}
-	tips := []string{t("Agent 智能体", "Agent"), t("代码编辑器", "Code editor"), t("Git 工作台", "Git workbench")}
+	icons := []string{"sparkles", "code", "git-branch", "channels"}
+	labels := []string{"Agent", t("编辑器", "Editor"), "Git", t("频道", "Channels")}
+	tips := []string{t("Agent 智能体", "Agent"), t("代码编辑器", "Code editor"), t("Git 工作台", "Git workbench"), t("频道协作", "Channels")}
 	_, pendingApprovals := a.pendingApprovalSummary()
 	agentBadge := a.agentRunningCount()
 	if pendingApprovals > 0 {
 		agentBadge = pendingApprovals
 	}
-	badges := []int{agentBadge, 0, a.wbChangeCount()}
+	channelPending := a.channelPendingApprovalCount()
+	channelBadge := a.channelRunningCount()
+	if channelPending > 0 {
+		channelBadge = channelPending
+	}
+	badges := []int{agentBadge, 0, a.wbChangeCount(), channelBadge}
 	ui.Column(c).Gap(8).AlignItems(ui.Center).Children(func() {
 		for i, label := range labels {
 			mode := workspace.Mode(i)
@@ -110,6 +115,9 @@ func (a *App) modeButtons(c *ui.Context) {
 			tip := fmt.Sprintf("%s ⌘%d", tips[i], i+1)
 			if i == 0 && pendingApprovals > 0 {
 				tip += fmt.Sprintf(t("（%d 个等待审批）", " (%d awaiting approval)"), pendingApprovals)
+			}
+			if i == 3 && channelPending > 0 {
+				tip += fmt.Sprintf(t("（%d 个频道等待审批）", " (%d channel approvals pending)"), channelPending)
 			}
 			button := ui.ButtonBase(c.Key(fmt.Sprintf("mode:%d", i))).Width(38).Height(38).
 				Radius(11).Justify(ui.Center).AlignItems(ui.Center).
@@ -135,7 +143,7 @@ func (a *App) modeButtons(c *ui.Context) {
 				}
 				if n := badges[i]; n > 0 {
 					fill, minw := p.Brand, float32(15)
-					if i == 2 || (i == 0 && pendingApprovals > 0) {
+					if i == 2 || (i == 0 && pendingApprovals > 0) || (i == 3 && channelPending > 0) {
 						fill, minw = p.Amber, 16
 					}
 					ui.Row(c).Absolute().Top(-4).Right(-4).Height(16).MinWidth(minw).Padding(0, 4).
@@ -240,13 +248,17 @@ func (a *App) drawer(c *ui.Context) {
 			Border(1, p.DrawerEdge).
 			Shadow(0, 2, 10, 0, p.DrawerShadow).
 			Clip().Children(func() {
-			a.projectSwitchRow(c)
+			if a.mode() != workspace.Channels {
+				a.projectSwitchRow(c)
+			}
 			switch a.mode() {
 			case workspace.Code:
 				a.modeActions(c)
 				a.codeSidebar(c)
 			case workspace.Git:
 				a.gitSidebar(c)
+			case workspace.Channels:
+				a.channelsSidebar(c)
 			default:
 				a.agentHeader(c)
 				ui.Scroll(c).Grow(1).MinHeight(0).Padding(6, 10, 10, 10).Gap(2).Children(func() {

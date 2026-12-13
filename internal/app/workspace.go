@@ -97,6 +97,8 @@ func (a *App) ensureModeState() {
 		}
 	case workspace.Code:
 		a.ensureCodeFiles()
+	case workspace.Channels:
+		a.ensureChannelsLoaded()
 	}
 }
 
@@ -462,12 +464,16 @@ func (a *App) workspacePage(c *ui.Context) {
 		a.gitMain(c)
 	case "run":
 		a.agentMain(c)
+	case "channels":
+		a.channelsMain(c)
 	default:
 		switch a.mode() {
 		case workspace.Code:
 			a.codeEmpty(c)
 		case workspace.Git:
 			a.gitEmpty(c)
+		case workspace.Channels:
+			a.channelsEmpty(c)
 		default:
 			a.agentMain(c)
 		}
@@ -732,15 +738,17 @@ func (a *App) remoteLogPanel(c *ui.Context, host string) {
 // workspaceBody lays the activity rail, the drawer, the mode's middle column
 // and the dock out. The dock is offered by every mode; its faces follow it.
 func (a *App) workspaceBody(c *ui.Context) {
-	if project, ok := a.project(a.activeProject); ok && project.Remote != "" && a.remoteBackendFor(project.Remote) == nil {
-		a.kickRemoteConnect(project.Remote)
-		_, failure := a.remoteConnection(project.Remote)
-		// A host the daemon was already shipped to reconnects behind the
-		// normal workspace (footer progress bar); only a first connect or a
-		// failure takes the whole page.
-		if !a.remoteInstalled(project.Remote) || failure != "" {
-			a.remoteConnectionView(c, project.Remote, project.Path)
-			return
+	if a.mode() != workspace.Channels {
+		if project, ok := a.project(a.activeProject); ok && project.Remote != "" && a.remoteBackendFor(project.Remote) == nil {
+			a.kickRemoteConnect(project.Remote)
+			_, failure := a.remoteConnection(project.Remote)
+			// A host the daemon was already shipped to reconnects behind the
+			// normal workspace (footer progress bar); only a first connect or a
+			// failure takes the whole page.
+			if !a.remoteInstalled(project.Remote) || failure != "" {
+				a.remoteConnectionView(c, project.Remote, project.Path)
+				return
+			}
 		}
 	}
 	ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Stretch).Children(func() {

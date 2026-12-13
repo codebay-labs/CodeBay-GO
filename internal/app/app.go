@@ -99,7 +99,8 @@ type App struct {
 	wsStore    *workspace.Store
 	// modeFace is the dock face each mode last showed, so a mode switch does
 	// not reset the dock under the user.
-	modeFace       [3]int
+	modeFace       [4]int
+	channels       *channelsState
 	draft          string
 	draftAgent     string
 	draftWorkspace string
@@ -481,9 +482,10 @@ func New() *App {
 		workspaces:    map[string]workspace.State{},
 		readerSets:    map[string]*readerSet{},
 		wsStore:       workspace.Open(paths.WorkspaceFile()),
-		modeFace:      [3]int{0, 6, 4},
+		modeFace:      [4]int{0, 6, 4, 0},
 	}
 	a.remoteCache, _ = remotecache.Open(filepath.Join(paths.DataDir(), "remote-cache.sqlite"))
+	a.initChannels()
 	a.runs = NewSessions(a.post, a.terminalOptions)
 	a.runs.remoteOf = func(pid string) string {
 		if p, ok := a.project(pid); ok {
@@ -520,6 +522,7 @@ func (a *App) Quit() {
 func (a *App) QuitEnding() {
 	a.readyToQuit = true
 	a.stopLSP()
+	a.closeChannels()
 	a.closeRemotes()
 	_ = a.remoteCache.Close()
 	a.requestAppQuit()
@@ -1620,10 +1623,10 @@ func (a *App) View(c *ui.Context) {
 	}
 	c.SetTheme(a.palette.Theme())
 	a.tabShortcuts(c)
-	// ⌘1/2/3 switch modes; no menu item carries them, so answering here is
+	// ⌘1/2/3/4 switch modes; no menu item carries them, so answering here is
 	// the only answer. ⌘B folds the drawer -- while the editor has focus its
 	// own ⌘B binding (go to definition) consumes the chord first.
-	for i, key := range []ui.Key{ui.Key1, ui.Key2, ui.Key3} {
+	for i, key := range []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4} {
 		if c.Shortcut(ui.Cmd, key) {
 			a.switchMode(workspace.Mode(i))
 		}
@@ -1654,6 +1657,16 @@ func (a *App) View(c *ui.Context) {
 	case workspace.Code:
 		if project, ok := a.project(a.activeProject); ok && c.Shortcut(ui.Cmd, ui.KeyR) {
 			a.refreshPanels(project)
+		}
+	case workspace.Channels:
+		if _, top, ok := a.activeTopic(); ok && strings.TrimSpace(*a.channels.draftPtr(top.ID)) == "" {
+			if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyEnter) {
+				a.channelQuickApproveActive("allow_always")
+			} else if c.Shortcut(ui.Cmd, ui.KeyEnter) {
+				a.channelQuickApproveActive("allow_once")
+			} else if c.Shortcut(ui.Cmd, ui.KeyBackspace) {
+				a.channelQuickApproveActive("reject")
+			}
 		}
 	}
 	// Diff file-chain navigation (⌘⌥← / ⌘⌥→) whenever a diff tab or preview diff is visible.
@@ -1768,6 +1781,7 @@ func (a *App) View(c *ui.Context) {
 	a.lspServersPanel(c)
 	a.dockDialogs(c)
 	a.wbAllModals(c)
+	a.channelsModals(c)
 	a.syncWindowTitle()
 
 	a.errorToasts(c)

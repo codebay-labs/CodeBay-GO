@@ -173,8 +173,8 @@ func (a *App) toggleButton(c *ui.Context, name, label string, on bool, run func(
 // in the operation's colour, so fetch / pull / push read apart at a glance.
 func (a *App) tintButton(c *ui.Context, icon, label string, color ui.Color, disabled bool, run func()) ui.Element {
 	p := a.palette
-	row := ui.Row(c).Height(22).Padding(0, 8).Gap(5).Radius(6).AlignItems(ui.Center).
-		Label(label).Disabled(disabled).Border(1, p.Separator)
+	row := ui.Row(c).Height(22).Padding(0, 8).Gap(5).Radius(6).Shrink(0).AlignItems(ui.Center).
+		Label(label).Tooltip(label).Disabled(disabled).Border(1, p.Separator)
 	if disabled {
 		color = p.Faint
 	} else if row.Hovered() {
@@ -182,9 +182,9 @@ func (a *App) tintButton(c *ui.Context, icon, label string, color ui.Color, disa
 	}
 	row.Children(func() {
 		if svg := Chrome(icon); svg != nil {
-			ui.Icon(c, svg).Size(11, 11).TextColor(color)
+			ui.Icon(c, svg).Size(11, 11).TextColor(color).Shrink(0)
 		}
-		ui.Text(c, label).FontSize(10).TextColor(p.Ink).MaxLines(1)
+		ui.Text(c, label).FontSize(10).TextColor(p.Ink).SingleLine().Shrink(0)
 	})
 	if !disabled && row.Clicked() && run != nil {
 		run()

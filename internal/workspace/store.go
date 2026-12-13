@@ -14,7 +14,7 @@ import (
 	"sync"
 )
 
-// Mode is one of the window's three workspaces.
+// Mode is one of the window's four workspaces.
 type Mode int
 
 const (
@@ -24,10 +24,12 @@ const (
 	Code
 	// Git is the change workspace: change list, commit form, log, details.
 	Git
+	// Channels is the project-scoped multi-agent group chat workspace.
+	Channels
 )
 
 // Valid reports whether m is a mode this build knows.
-func (m Mode) Valid() bool { return m >= Agent && m <= Git }
+func (m Mode) Valid() bool { return m >= Agent && m <= Channels }
 
 // State is one project's saved workspace.
 type State struct {

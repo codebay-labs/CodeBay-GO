@@ -1,0 +1,540 @@
+package channels
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"unicode"
+)
+
+// ExtractMentions finds all distinct enabled members referenced as @handle or
+// @displayName in text, ignoring occurrences inside fenced code blocks and
+// inline code spans and skipping self so a member never triggers itself.
+func ExtractMentions(text string, members []Member, selfHandle string) []Member {
+	cleaned := stripCodeSegments(text)
+	if cleaned == "" || !strings.Contains(cleaned, "@") {
+		return nil
+	}
+	selfNorm := strings.ToLower(NormalizeHandle(selfHandle))
+	selfID := ""
+	if selfNorm != "" {
+		for _, m := range members {
+			if strings.EqualFold(NormalizeHandle(m.Handle), selfNorm) ||
+				strings.EqualFold(NormalizeHandle(m.DisplayName), selfNorm) {
+				selfID = m.ID
+				break
+			}
+		}
+	}
+
+	// Sort all candidate tokens (both Handle and DisplayName) longest-first so
+	// "@远端-keban-杂役" matches before "@远端-keban" and "@Dev" matches DisplayName.
+	type candidate struct {
+		member Member
+		lower  string
+	}
+	cands := make([]candidate, 0, len(members)*2)
+	for _, m := range members {
+		if !m.Enabled {
+			continue
+		}
+		if selfID != "" && m.ID == selfID {
+			continue
+		}
+		addToken := func(raw string) {
+			h := NormalizeHandle(raw)
+			if h == "" {
+				return
+			}
+			lh := strings.ToLower(h)
+			if lh == selfNorm {
+				return
+			}
+			cands = append(cands, candidate{member: m, lower: lh})
+		}
+		addToken(m.Handle)
+		if !strings.EqualFold(NormalizeHandle(m.DisplayName), NormalizeHandle(m.Handle)) {
+			addToken(m.DisplayName)
+		}
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		if len(cands[i].lower) != len(cands[j].lower) {
+			return len(cands[i].lower) > len(cands[j].lower)
+		}
+		return cands[i].member.ID < cands[j].member.ID
+	})
+
+	lowerText := strings.ToLower(cleaned)
+	var out []Member
+	seen := make(map[string]bool)
+
+	for i := 0; i < len(lowerText); i++ {
+		if lowerText[i] != '@' {
+			continue
+		}
+		// Require '@' to be at start or preceded by a non-word character so emails
+		// like "foo@bar" do not accidentally trigger a member named "bar".
+		if i > 0 {
+			prev := prevRune(lowerText[:i])
+			if isHandlePart(prev) {
+				continue
+			}
+		}
+		rest := lowerText[i+1:]
+		for _, cand := range cands {
+			if !strings.HasPrefix(rest, cand.lower) {
+				continue
+			}
+			afterIdx := len(cand.lower)
+			if afterIdx < len(rest) {
+				next := firstRune(rest[afterIdx:])
+				if isHandlePart(next) {
+					continue
+				}
+			}
+			if !seen[cand.member.ID] {
+				seen[cand.member.ID] = true
+				out = append(out, cand.member)
+			}
+			i += len(cand.lower) // skip past matched handle
+			break
+		}
+	}
+	return out
+}
+
+// stripCodeSegments replaces fenced code blocks (```...```) and inline code
+// spans (`...`) with spaces so @mentions inside code snippets are ignored.
+func stripCodeSegments(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	i := 0
+	for i < len(s) {
+		if strings.HasPrefix(s[i:], "```") {
+			end := strings.Index(s[i+3:], "```")
+			if end < 0 {
+				break
+			}
+			b.WriteByte(' ')
+			i = i + 3 + end + 3
+			continue
+		}
+		if s[i] == '`' {
+			end := strings.IndexByte(s[i+1:], '`')
+			if end < 0 {
+				b.WriteByte(s[i])
+				i++
+				continue
+			}
+			b.WriteByte(' ')
+			i = i + 1 + end + 1
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+func isHandlePart(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-'
+}
+
+func prevRune(s string) rune {
+	var last rune
+	for _, r := range s {
+		last = r
+	}
+	return last
+}
+
+func firstRune(s string) rune {
+	for _, r := range s {
+		return r
+	}
+	return 0
+}
+
+// BuildPrompt formats the prompt sent to one channel member inside a specific
+// topic. When includeRoster is true (first turn in this topic, session reset,
+// or after channel/member configuration changed), it prepends the channel &
+// topic context, the member's own persona/role/skills, and the full member
+// roster with @mention handoff rules. When requestTopicMeta is true, it also
+// asks the responding member to emit a hidden [[topic:kind|title]] line at the
+// start of its reply so the topic title and category auto-refine without any
+// separate AI service.
+func BuildPrompt(ch Channel, topic Topic, self Member, delta []Message, includeRoster, requestTopicMeta bool) string {
+	var b strings.Builder
+
+	if includeRoster {
+		b.WriteString("[CodeBay 频道协作上下文 / Channel Collaboration Context]\n")
+		fmt.Fprintf(&b, "频道: #%s (所属项目: %s)\n", ch.Name, ch.ProjectKey)
+		if desc := strings.TrimSpace(ch.Description); desc != "" {
+			fmt.Fprintf(&b, "频道说明: %s\n", desc)
+		}
+		if topic.Title != "" {
+			fmt.Fprintf(&b, "当前话题: [%s] %s\n", formatTopicKind(topic.Kind), topic.Title)
+		}
+		if tdesc := strings.TrimSpace(topic.Description); tdesc != "" {
+			fmt.Fprintf(&b, "话题背景: %s\n", tdesc)
+		}
+
+		b.WriteString("\n[你的身份与职责 / Your Identity]\n")
+		fmt.Fprintf(&b, "- 名称: %s (@%s)\n", self.Label(), NormalizeHandle(self.Handle))
+		fmt.Fprintf(&b, "- 运行环境: %s\n", formatEndpoint(self.Remote, self.WorkDir))
+		if role := strings.TrimSpace(self.Role); role != "" {
+			fmt.Fprintf(&b, "- 职责: %s\n", role)
+		}
+		if len(self.Skills) > 0 {
+			fmt.Fprintf(&b, "- 擅长/可用技能: %s\n", strings.Join(self.Skills, "、"))
+		}
+		if persona := strings.TrimSpace(self.Persona); persona != "" {
+			fmt.Fprintf(&b, "- 人设与指令: %s\n", persona)
+		}
+
+		b.WriteString("\n[群内其他成员 / Channel Roster]\n")
+		otherCount := 0
+		for _, m := range ch.Members {
+			if m.ID == self.ID || !m.Enabled {
+				continue
+			}
+			otherCount++
+			if !strings.EqualFold(m.Label(), m.Handle) {
+				fmt.Fprintf(&b, "- @%s (标识 @%s | %s | %s)", m.Label(), NormalizeHandle(m.Handle), m.AgentKind, formatEndpointShort(m.Remote, m.WorkDir))
+			} else {
+				fmt.Fprintf(&b, "- @%s (%s | %s)", NormalizeHandle(m.Handle), m.AgentKind, formatEndpointShort(m.Remote, m.WorkDir))
+			}
+			if role := strings.TrimSpace(m.Role); role != "" {
+				fmt.Fprintf(&b, " — 职责: %s", role)
+			}
+			if len(m.Skills) > 0 {
+				fmt.Fprintf(&b, " | 技能: %s", strings.Join(m.Skills, "、"))
+			}
+			b.WriteByte('\n')
+		}
+		if otherCount == 0 {
+			b.WriteString("- 暂无其他已启用成员。\n")
+		}
+
+		b.WriteString("\n[协作规则 / Handoff Rules]\n")
+		b.WriteString("1. 你正在一个跨端项目协作频道中工作，所有回复都会发到频道供用户和其他成员阅读。\n")
+		b.WriteString("2. 如果确实需要其他成员立刻接力执行任务（例如本机编译验证、查询内网数据，或交给远端改代码），请在回复中明确写上对方的 @名称（如 @本机验证）并说明具体要做什么。\n")
+		b.WriteString("3. 重要：只要回复中出现 @某成员，系统就会自动唤醒对方发言；如果只是顺口提到某位成员而不需要对方回复，请直接写名字、不要加 @ 符号。\n")
+		b.WriteString("4. 不要 @ 你自己。\n")
+		if requestTopicMeta {
+			b.WriteString("5. 这是本话题的首条消息，请在回复最开头单独输出一行标签供系统自动更新话题标题和分类（该行会自动隐藏，不会显示给用户）：\n")
+			b.WriteString("   [[topic:类型|6-14字精炼标题]]\n")
+			b.WriteString("   类型只能是 feature（需求）、bug（故障/修复）、investigate（排查/查数）、general（常规）之一，例如：[[topic:investigate|排查测试库订单超时]]\n")
+		}
+		b.WriteString("\n---\n\n")
+	} else if requestTopicMeta {
+		b.WriteString("[系统提示] 这是本话题的首条消息，请在回复最开头单独输出一行 [[topic:类型|6-14字精炼标题]]（类型：feature/bug/investigate/general），该行会自动隐藏。\n\n")
+	}
+
+	b.WriteString("[最新频道消息 / Recent Channel Messages]\n")
+	for _, msg := range delta {
+		who := formatSender(msg)
+		text := strings.TrimSpace(msg.Text)
+		if text == "" {
+			continue
+		}
+		if msg.SenderType == SenderUser && len(msg.Mentions) > 0 && !strings.Contains(text, "@") {
+			var tags []string
+			for _, h := range msg.Mentions {
+				if m, ok := ch.MemberByHandle(h); ok {
+					tags = append(tags, "@"+m.Label())
+				} else {
+					tags = append(tags, "@"+h)
+				}
+			}
+			text = strings.Join(tags, " ") + " " + text
+		}
+		fmt.Fprintf(&b, "%s:\n%s\n\n", who, text)
+	}
+	fmt.Fprintf(&b, "请以 %s 的身份响应以上消息。", self.Label())
+	return b.String()
+}
+
+func formatTopicKind(k TopicKind) string {
+	switch NormalizeTopicKind(k) {
+	case TopicFeature:
+		return "需求"
+	case TopicBug:
+		return "Bug"
+	case TopicInvestigate:
+		return "排查"
+	default:
+		return "常规"
+	}
+}
+
+// InferTopicMeta derives an immediate, clean topic title and TopicKind from a
+// user's first message so creating a topic needs zero manual form entry.
+func InferTopicMeta(text string, members []Member) (title string, kind TopicKind) {
+	cleaned := stripLeadingMentions(text, members)
+	lower := strings.ToLower(cleaned)
+
+	kind = classifyTopicKind(lower)
+	title = deriveTopicTitle(cleaned)
+	if title == "" {
+		title = "新话题"
+	}
+	return title, kind
+}
+
+// ExtractTopicMetaTag extracts and removes a leading [[topic:kind|title]] tag
+// emitted by a responding ACP member on the first turn of an auto-created topic.
+// While streaming, an incomplete leading "[[topic:..." prefix without its
+// closing "]]" is also withheld from cleaned so raw markup never flashes in UI.
+func ExtractTopicMetaTag(text string) (cleaned, title string, kind TopicKind, found bool) {
+	trimmed := strings.TrimLeft(text, " \t\r\n")
+	const prefix = "[[topic:"
+	// Check if text starts with (or is still streaming) the tag prefix.
+	lower := strings.ToLower(trimmed)
+	if len(lower) < len(prefix) && strings.HasPrefix(prefix, lower) && lower != "" {
+		return "", "", TopicGeneral, false
+	}
+	if !strings.HasPrefix(lower, prefix) {
+		return text, "", TopicGeneral, false
+	}
+	end := strings.Index(trimmed, "]]")
+	if end < 0 {
+		// Incomplete tag still streaming (cap guard so malformed output doesn't hide forever).
+		if len(trimmed) < 120 && !strings.Contains(trimmed, "\n") {
+			return "", "", TopicGeneral, false
+		}
+		return text, "", TopicGeneral, false
+	}
+	body := strings.TrimSpace(trimmed[len(prefix):end])
+	rest := strings.TrimLeft(trimmed[end+2:], " \t\r\n")
+
+	kindPart, titlePart, hasPipe := strings.Cut(body, "|")
+	if !hasPipe {
+		kindPart, titlePart, hasPipe = strings.Cut(body, "｜")
+	}
+	if !hasPipe {
+		return rest, "", TopicGeneral, false
+	}
+	title = strings.TrimSpace(titlePart)
+	title = strings.Trim(title, `"'“”‘’《》【】[]`)
+	title = truncateTitleRunes(title, 22)
+	if title == "" {
+		return rest, "", TopicGeneral, false
+	}
+	switch strings.ToLower(strings.TrimSpace(kindPart)) {
+	case "feature", "需求":
+		kind = TopicFeature
+	case "bug", "故障", "缺陷":
+		kind = TopicBug
+	case "investigate", "debug", "排查", "查询":
+		kind = TopicInvestigate
+	default:
+		kind = TopicGeneral
+	}
+	return rest, title, kind, true
+}
+
+func stripLeadingMentions(text string, members []Member) string {
+	s := strings.TrimSpace(text)
+	// Build sorted tokens (Handle + DisplayName) longest-first.
+	var tokens []string
+	for _, m := range members {
+		if h := NormalizeHandle(m.Handle); h != "" {
+			tokens = append(tokens, h)
+		}
+		if d := NormalizeHandle(m.DisplayName); d != "" {
+			tokens = append(tokens, d)
+		}
+	}
+	sort.Slice(tokens, func(i, j int) bool { return len(tokens[i]) > len(tokens[j]) })
+
+	for strings.HasPrefix(s, "@") {
+		rest := s[1:]
+		matched := false
+		for _, tok := range tokens {
+			if len(rest) >= len(tok) && strings.EqualFold(rest[:len(tok)], tok) {
+				s = strings.TrimLeft(rest[len(tok):], " \t,:：，")
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			// Generic fallback: skip first @word token.
+			if idx := strings.IndexAny(rest, " \t\n\r,，:："); idx > 0 {
+				s = strings.TrimLeft(rest[idx+1:], " \t,:：，")
+			} else {
+				break
+			}
+		}
+	}
+	return strings.TrimSpace(s)
+}
+
+func classifyTopicKind(lower string) TopicKind {
+	investigateKeys := []string{
+		"排查", "定位", "查一下", "查下", "查询", "为什么", "原因", "查日志", "看下日志", "看日志",
+		"核对", "查库", "查数据", "测试库", "doris", "mongo", "redash", "trace", "debug", "investigate",
+	}
+	bugKeys := []string{
+		"bug", "报错", "异常", "崩溃", "失败", "修复", "修一下", "修掉", "fix", "error", "panic", "crash",
+		"timeout", "超时", "不生效", "无法", "卡死", "死循环", "白屏", "500", "502", "504", "404", "不对",
+	}
+	featureKeys := []string{
+		"需求", "新增", "实现", "加一个", "加上", "添加", "开发", "支持", "优化", "重构", "改造", "升级",
+		"设计", "做一个", "接入", "导出", "导入", "feature", "implement", "refactor", "support",
+	}
+
+	// Prefer Bug if explicit fix/error terms appear alongside investigate,
+	// unless it's purely a query/investigation without fix/error wording.
+	hasBug := containsAny(lower, bugKeys)
+	hasInv := containsAny(lower, investigateKeys)
+	hasFeat := containsAny(lower, featureKeys)
+
+	if hasInv && !strings.Contains(lower, "修复") && !strings.Contains(lower, "fix") && !strings.Contains(lower, "bug") {
+		return TopicInvestigate
+	}
+	if hasBug {
+		return TopicBug
+	}
+	if hasInv {
+		return TopicInvestigate
+	}
+	if hasFeat {
+		return TopicFeature
+	}
+	return TopicGeneral
+}
+
+func containsAny(s string, keys []string) bool {
+	for _, k := range keys {
+		if strings.Contains(s, k) {
+			return true
+		}
+	}
+	return false
+}
+
+func deriveTopicTitle(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	// Take first non-empty line.
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			s = line
+			break
+		}
+	}
+	// Condense raw http(s) URLs to their meaningful trailing ID/slug (e.g.
+	// https://jira.example.com/browse/BUG-13195 -> BUG-13195) so titles don't
+	// truncate to useless "https://jira.examp…".
+	s = condenseURLsForTitle(s)
+	// Strip polite lead-in prefixes so the title starts with the action/topic.
+	prefixes := []string{
+		"请帮我", "麻烦帮我", "帮忙", "帮我", "麻烦", "请问", "请你", "请",
+		"我想要", "我想", "我们需要", "需要",
+	}
+	for _, p := range prefixes {
+		if strings.HasPrefix(s, p) {
+			rest := strings.TrimSpace(strings.TrimPrefix(s, p))
+			if len([]rune(rest)) >= 3 {
+				s = rest
+				break
+			}
+		}
+	}
+	// Cut at first major sentence terminator if the prefix is already descriptive.
+	for _, sep := range []string{"。", "？", "?", "！", "!", "；", ";"} {
+		if idx := strings.Index(s, sep); idx > 0 {
+			head := strings.TrimSpace(s[:idx])
+			if len([]rune(head)) >= 4 {
+				s = head
+				break
+			}
+		}
+	}
+	s = strings.Trim(s, " \t\r\n，,、:：;；.。")
+	return truncateTitleRunes(s, 20)
+}
+
+func condenseURLsForTitle(s string) string {
+	fields := strings.Fields(s)
+	changed := false
+	for i, f := range fields {
+		lower := strings.ToLower(f)
+		if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+			continue
+		}
+		trimmed := strings.TrimRight(f, ".,;:!?)]}，。；：！？")
+		if q := strings.IndexAny(trimmed, "?#"); q >= 0 {
+			trimmed = trimmed[:q]
+		}
+		trimmed = strings.TrimRight(trimmed, "/")
+		if slash := strings.LastIndexByte(trimmed, '/'); slash >= 0 && slash+1 < len(trimmed) {
+			seg := trimmed[slash+1:]
+			if len(seg) >= 2 {
+				fields[i] = seg
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return s
+	}
+	return strings.Join(fields, " ")
+}
+
+func truncateTitleRunes(s string, maxRunes int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) <= maxRunes {
+		return string(r)
+	}
+	return string(r[:maxRunes]) + "…"
+}
+
+func formatEndpoint(remote, workDir string) string {
+	if strings.TrimSpace(remote) == "" {
+		return fmt.Sprintf("本地 (Local) · %s", workDir)
+	}
+	return fmt.Sprintf("远端 SSH (%s) · %s", remote, workDir)
+}
+
+func formatEndpointShort(remote, workDir string) string {
+	if strings.TrimSpace(remote) == "" {
+		return "本地:" + workDir
+	}
+	return remote + ":" + workDir
+}
+
+func formatSender(msg Message) string {
+	switch msg.SenderType {
+	case SenderUser:
+		if msg.SenderName != "" {
+			return msg.SenderName + " (用户)"
+		}
+		return "用户"
+	case SenderExternal:
+		if msg.SenderName != "" {
+			return fmt.Sprintf("%s (外部:%s)", msg.SenderName, msg.Source)
+		}
+		return fmt.Sprintf("外部消息 (%s)", msg.Source)
+	case SenderSystem:
+		return "[系统]"
+	case SenderMember:
+		loc := "本地"
+		if strings.TrimSpace(msg.SenderRemote) != "" {
+			loc = "远端·" + msg.SenderRemote
+		}
+		if h := NormalizeHandle(msg.SenderHandle); h != "" {
+			return fmt.Sprintf("@%s (%s)", h, loc)
+		}
+		if msg.SenderName != "" {
+			return fmt.Sprintf("%s (%s)", msg.SenderName, loc)
+		}
+		return "成员"
+	default:
+		return "消息"
+	}
+}

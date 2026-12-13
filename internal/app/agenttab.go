@@ -1547,6 +1547,10 @@ func (a *App) syncAgentTabsFrom(client *agentClient, host string) {
 			if s.Status == acpservice.StatusClosed {
 				continue
 			}
+			// Channel member sessions live in the Channels hub, not as Agent tabs.
+			if strings.HasPrefix(s.ID, "chan:") {
+				continue
+			}
 			tab := a.runs.Get(s.ID)
 			if tab == nil {
 				if s.Status == acpservice.StatusFailed {
@@ -1795,6 +1799,9 @@ func (a *App) closeAllAgentSessions() {
 
 // applyAgentEvent folds one daemon event into the tab it names.
 func (a *App) applyAgentEvent(ev protocol.Event) {
+	if a.applyChannelAgentEvent(ev) {
+		return
+	}
 	var id string
 	switch ev.Type {
 	case protocol.EventAgentSnapshot:

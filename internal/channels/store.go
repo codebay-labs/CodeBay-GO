@@ -1,0 +1,1026 @@
+package channels
+
+import (
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+// ErrNotFound is returned when a channel, topic, or member ID does not exist.
+var ErrNotFound = errors.New("channels: not found")
+
+// Store persists channels, topics, shared members, per-topic message timelines,
+// per-topic member ACP session state, and reserved external bindings in SQLite.
+type Store struct {
+	db *sql.DB
+}
+
+// Open opens (or creates) the channels SQLite database at path and applies any
+// schema migrations idempotently.
+func Open(path string) (*Store, error) {
+	if path != ":memory:" && !strings.HasPrefix(path, "file:") {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return nil, fmt.Errorf("channels: mkdir: %w", err)
+		}
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, fmt.Errorf("channels: open: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	if err := initSchema(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := migrateTopics(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return &Store{db: db}, nil
+}
+
+// Close releases the underlying database handle.
+func (s *Store) Close() error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	return s.db.Close()
+}
+
+func initSchema(db *sql.DB) error {
+	stmts := []string{
+		`PRAGMA foreign_keys = ON;`,
+		`CREATE TABLE IF NOT EXISTS channels (
+			id TEXT PRIMARY KEY,
+			project_key TEXT NOT NULL,
+			name TEXT NOT NULL,
+			description TEXT NOT NULL DEFAULT '',
+			lead_member_id TEXT NOT NULL DEFAULT '',
+			max_auto_hops INTEGER NOT NULL DEFAULT 6,
+			roster_version INTEGER NOT NULL DEFAULT 1,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS channel_topics (
+			id TEXT PRIMARY KEY,
+			channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+			title TEXT NOT NULL,
+			kind TEXT NOT NULL DEFAULT 'general',
+			status TEXT NOT NULL DEFAULT 'open',
+			description TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_channel_topics_channel ON channel_topics(channel_id, status, updated_at);`,
+		`CREATE TABLE IF NOT EXISTS channel_members (
+			id TEXT PRIMARY KEY,
+			channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+			handle TEXT NOT NULL,
+			display_name TEXT NOT NULL DEFAULT '',
+			agent_kind TEXT NOT NULL,
+			remote TEXT NOT NULL DEFAULT '',
+			work_dir TEXT NOT NULL,
+			role TEXT NOT NULL DEFAULT '',
+			persona TEXT NOT NULL DEFAULT '',
+			skills_json TEXT NOT NULL DEFAULT '[]',
+			auto_approve INTEGER NOT NULL DEFAULT 0,
+			enabled INTEGER NOT NULL DEFAULT 1,
+			session_id TEXT NOT NULL DEFAULT '',
+			config_version INTEGER NOT NULL DEFAULT 1,
+			last_seen_msg_id INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_channel_members_channel ON channel_members(channel_id);`,
+		`CREATE TABLE IF NOT EXISTS channel_topic_member_state (
+			topic_id TEXT NOT NULL REFERENCES channel_topics(id) ON DELETE CASCADE,
+			member_id TEXT NOT NULL REFERENCES channel_members(id) ON DELETE CASCADE,
+			session_id TEXT NOT NULL DEFAULT '',
+			last_seen_msg_id INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL,
+			PRIMARY KEY (topic_id, member_id)
+		);`,
+		`CREATE TABLE IF NOT EXISTS channel_messages (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+			topic_id TEXT NOT NULL DEFAULT '',
+			sender_type TEXT NOT NULL,
+			sender_id TEXT NOT NULL DEFAULT '',
+			sender_name TEXT NOT NULL DEFAULT '',
+			sender_handle TEXT NOT NULL DEFAULT '',
+			sender_kind TEXT NOT NULL DEFAULT '',
+			sender_remote TEXT NOT NULL DEFAULT '',
+			source TEXT NOT NULL DEFAULT 'codebay_ui',
+			text TEXT NOT NULL DEFAULT '',
+			mentions_json TEXT NOT NULL DEFAULT '[]',
+			tools_json TEXT NOT NULL DEFAULT '[]',
+			status TEXT NOT NULL DEFAULT 'done',
+			error TEXT NOT NULL DEFAULT '',
+			hop INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_channel_messages_channel_id ON channel_messages(channel_id, id);`,
+		`CREATE TABLE IF NOT EXISTS channel_external_bindings (
+			id TEXT PRIMARY KEY,
+			channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+			provider TEXT NOT NULL,
+			external_id TEXT NOT NULL,
+			name TEXT NOT NULL DEFAULT '',
+			enabled INTEGER NOT NULL DEFAULT 0,
+			meta_json TEXT NOT NULL DEFAULT '{}',
+			created_at INTEGER NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_channel_ext_channel ON channel_external_bindings(channel_id);`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("channels: init schema: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateTopics upgrades pre-topic databases seamlessly: adds topic_id to
+// channel_messages if missing, ensures every channel has a default topic,
+// attaches orphan messages to it, and migrates per-member session cursors.
+func migrateTopics(db *sql.DB) error {
+	hasTopicCol, err := tableHasColumn(db, "channel_messages", "topic_id")
+	if err != nil {
+		return err
+	}
+	if !hasTopicCol {
+		if _, err := db.Exec(`ALTER TABLE channel_messages ADD COLUMN topic_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("channels: migrate add topic_id: %w", err)
+		}
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_channel_messages_topic_id ON channel_messages(topic_id, id)`); err != nil {
+		return fmt.Errorf("channels: migrate topic index: %w", err)
+	}
+
+	rows, err := db.Query(`SELECT id, created_at, updated_at FROM channels`)
+	if err != nil {
+		return fmt.Errorf("channels: migrate list channels: %w", err)
+	}
+	type chRow struct {
+		id               string
+		created, updated int64
+	}
+	var chs []chRow
+	for rows.Next() {
+		var r chRow
+		if err := rows.Scan(&r.id, &r.created, &r.updated); err != nil {
+			rows.Close()
+			return err
+		}
+		chs = append(chs, r)
+	}
+	rows.Close()
+
+	for _, ch := range chs {
+		var topicID string
+		err := db.QueryRow(`SELECT id FROM channel_topics WHERE channel_id=? ORDER BY created_at ASC LIMIT 1`, ch.id).Scan(&topicID)
+		if errors.Is(err, sql.ErrNoRows) {
+			topicID = newID("top")
+			if _, err := db.Exec(
+				`INSERT INTO channel_topics(id, channel_id, title, kind, status, description, created_at, updated_at)
+				 VALUES(?, ?, ?, ?, ?, '', ?, ?)`,
+				topicID, ch.id, "默认对话", string(TopicGeneral), string(TopicOpen), ch.created, ch.updated,
+			); err != nil {
+				return fmt.Errorf("channels: migrate default topic: %w", err)
+			}
+			// Migrate legacy per-member session_id / last_seen_msg_id to this default topic.
+			_, _ = db.Exec(
+				`INSERT OR IGNORE INTO channel_topic_member_state(topic_id, member_id, session_id, last_seen_msg_id, updated_at)
+				 SELECT ?, id, session_id, last_seen_msg_id, updated_at
+				 FROM channel_members WHERE channel_id=? AND (session_id<>'' OR last_seen_msg_id>0)`,
+				topicID, ch.id,
+			)
+		} else if err != nil {
+			return err
+		}
+		_, _ = db.Exec(`UPDATE channel_messages SET topic_id=? WHERE channel_id=? AND topic_id=''`, topicID, ch.id)
+	}
+	return nil
+}
+
+func tableHasColumn(db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if strings.EqualFold(name, column) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+func newID(prefix string) string {
+	var buf [6]byte
+	_, _ = rand.Read(buf[:])
+	return prefix + "-" + hex.EncodeToString(buf[:])
+}
+
+// CreateChannel inserts a new project-scoped channel, any initial members, and
+// a default topic if none were provided.
+func (s *Store) CreateChannel(ch Channel) (Channel, error) {
+	ch.ProjectKey = strings.TrimSpace(ch.ProjectKey)
+	ch.Name = strings.TrimSpace(ch.Name)
+	if ch.ProjectKey == "" {
+		return Channel{}, errors.New("channels: project_key is required")
+	}
+	if ch.Name == "" {
+		return Channel{}, errors.New("channels: name is required")
+	}
+	if ch.ID == "" {
+		ch.ID = newID("ch")
+	}
+	ch.MaxAutoHops = ch.EffectiveMaxAutoHops()
+	now := time.Now().UnixMilli()
+	ch.CreatedAt = time.UnixMilli(now)
+	ch.UpdatedAt = ch.CreatedAt
+
+	_, err := s.db.Exec(
+		`INSERT INTO channels(id, project_key, name, description, lead_member_id, max_auto_hops, roster_version, created_at, updated_at)
+		 VALUES(?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+		ch.ID, ch.ProjectKey, ch.Name, strings.TrimSpace(ch.Description), ch.LeadMemberID, ch.MaxAutoHops, now, now,
+	)
+	if err != nil {
+		return Channel{}, fmt.Errorf("channels: insert channel: %w", err)
+	}
+
+	for _, m := range ch.Members {
+		m.ChannelID = ch.ID
+		if _, err := s.AddMember(m); err != nil {
+			return Channel{}, err
+		}
+	}
+
+	if len(ch.Topics) == 0 {
+		if _, err := s.CreateTopic(Topic{
+			ChannelID: ch.ID,
+			Title:     "默认对话",
+			Kind:      TopicGeneral,
+			Status:    TopicOpen,
+		}); err != nil {
+			return Channel{}, err
+		}
+	} else {
+		for _, t := range ch.Topics {
+			t.ChannelID = ch.ID
+			if _, err := s.CreateTopic(t); err != nil {
+				return Channel{}, err
+			}
+		}
+	}
+	return s.GetChannel(ch.ID)
+}
+
+// UpdateChannel updates a channel's metadata and bumps roster_version so active
+// member sessions re-inject updated channel context on their next turn.
+func (s *Store) UpdateChannel(ch Channel) (Channel, error) {
+	ch.ProjectKey = strings.TrimSpace(ch.ProjectKey)
+	ch.Name = strings.TrimSpace(ch.Name)
+	if ch.ID == "" {
+		return Channel{}, errors.New("channels: id is required")
+	}
+	if ch.ProjectKey == "" || ch.Name == "" {
+		return Channel{}, errors.New("channels: project_key and name are required")
+	}
+	ch.MaxAutoHops = ch.EffectiveMaxAutoHops()
+	now := time.Now().UnixMilli()
+	res, err := s.db.Exec(
+		`UPDATE channels
+		 SET project_key=?, name=?, description=?, lead_member_id=?, max_auto_hops=?, roster_version=roster_version+1, updated_at=?
+		 WHERE id=?`,
+		ch.ProjectKey, ch.Name, strings.TrimSpace(ch.Description), ch.LeadMemberID, ch.MaxAutoHops, now, ch.ID,
+	)
+	if err != nil {
+		return Channel{}, fmt.Errorf("channels: update channel: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Channel{}, ErrNotFound
+	}
+	return s.GetChannel(ch.ID)
+}
+
+// DeleteChannel deletes a channel along with its topics, members, messages, and bindings.
+func (s *Store) DeleteChannel(id string) error {
+	res, err := s.db.Exec(`DELETE FROM channels WHERE id=?`, id)
+	if err != nil {
+		return fmt.Errorf("channels: delete channel: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// GetChannel returns one channel with its ordered members, topics, and bindings.
+func (s *Store) GetChannel(id string) (Channel, error) {
+	var ch Channel
+	var created, updated int64
+	var rosterVer int
+	err := s.db.QueryRow(
+		`SELECT id, project_key, name, description, lead_member_id, max_auto_hops, roster_version, created_at, updated_at
+		 FROM channels WHERE id=?`, id,
+	).Scan(&ch.ID, &ch.ProjectKey, &ch.Name, &ch.Description, &ch.LeadMemberID, &ch.MaxAutoHops, &rosterVer, &created, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Channel{}, ErrNotFound
+	}
+	if err != nil {
+		return Channel{}, fmt.Errorf("channels: get channel: %w", err)
+	}
+	ch.CreatedAt = time.UnixMilli(created)
+	ch.UpdatedAt = time.UnixMilli(updated)
+
+	members, err := s.listMembers(ch.ID)
+	if err != nil {
+		return Channel{}, err
+	}
+	ch.Members = members
+
+	topics, err := s.ListTopics(ch.ID)
+	if err != nil {
+		return Channel{}, err
+	}
+	ch.Topics = topics
+
+	bindings, err := s.ListExternalBindings(ch.ID)
+	if err != nil {
+		return Channel{}, err
+	}
+	ch.ExternalBindings = bindings
+	return ch, nil
+}
+
+// ChannelRosterVersion returns the monotonically increasing version bumped on
+// any channel or member roster edit.
+func (s *Store) ChannelRosterVersion(channelID string) int {
+	var ver int
+	_ = s.db.QueryRow(`SELECT roster_version FROM channels WHERE id=?`, channelID).Scan(&ver)
+	return ver
+}
+
+// ListChannels returns all channels ordered by project_key then name.
+func (s *Store) ListChannels() ([]Channel, error) {
+	rows, err := s.db.Query(
+		`SELECT id, project_key, name, description, lead_member_id, max_auto_hops, created_at, updated_at
+		 FROM channels ORDER BY LOWER(project_key) ASC, LOWER(name) ASC, created_at ASC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("channels: list channels: %w", err)
+	}
+	defer rows.Close()
+
+	var out []Channel
+	for rows.Next() {
+		var ch Channel
+		var created, updated int64
+		if err := rows.Scan(&ch.ID, &ch.ProjectKey, &ch.Name, &ch.Description, &ch.LeadMemberID, &ch.MaxAutoHops, &created, &updated); err != nil {
+			return nil, fmt.Errorf("channels: scan channel: %w", err)
+		}
+		ch.CreatedAt = time.UnixMilli(created)
+		ch.UpdatedAt = time.UnixMilli(updated)
+		out = append(out, ch)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		members, err := s.listMembers(out[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		out[i].Members = members
+		topics, err := s.ListTopics(out[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		out[i].Topics = topics
+		bindings, err := s.ListExternalBindings(out[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		out[i].ExternalBindings = bindings
+	}
+	return out, nil
+}
+
+// CreateTopic adds a new isolated topic under a channel.
+func (s *Store) CreateTopic(t Topic) (Topic, error) {
+	t.ChannelID = strings.TrimSpace(t.ChannelID)
+	t.Title = strings.TrimSpace(t.Title)
+	t.Description = strings.TrimSpace(t.Description)
+	if t.ChannelID == "" {
+		return Topic{}, errors.New("channels: topic channel_id is required")
+	}
+	if t.Title == "" {
+		return Topic{}, errors.New("channels: topic title is required")
+	}
+	if t.ID == "" {
+		t.ID = newID("top")
+	}
+	t.Kind = NormalizeTopicKind(t.Kind)
+	if t.Status != TopicResolved {
+		t.Status = TopicOpen
+	}
+	now := time.Now().UnixMilli()
+	t.CreatedAt = time.UnixMilli(now)
+	t.UpdatedAt = t.CreatedAt
+
+	_, err := s.db.Exec(
+		`INSERT INTO channel_topics(id, channel_id, title, kind, status, description, created_at, updated_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.ChannelID, t.Title, string(t.Kind), string(t.Status), t.Description, now, now,
+	)
+	if err != nil {
+		return Topic{}, fmt.Errorf("channels: insert topic: %w", err)
+	}
+	return t, nil
+}
+
+// UpdateTopic updates a topic's title, kind, status, and description.
+func (s *Store) UpdateTopic(t Topic) (Topic, error) {
+	t.Title = strings.TrimSpace(t.Title)
+	t.Description = strings.TrimSpace(t.Description)
+	if t.ID == "" || t.Title == "" {
+		return Topic{}, errors.New("channels: topic id and title are required")
+	}
+	t.Kind = NormalizeTopicKind(t.Kind)
+	if t.Status != TopicResolved {
+		t.Status = TopicOpen
+	}
+	now := time.Now().UnixMilli()
+	res, err := s.db.Exec(
+		`UPDATE channel_topics SET title=?, kind=?, status=?, description=?, updated_at=? WHERE id=?`,
+		t.Title, string(t.Kind), string(t.Status), t.Description, now, t.ID,
+	)
+	if err != nil {
+		return Topic{}, fmt.Errorf("channels: update topic: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Topic{}, ErrNotFound
+	}
+	return s.GetTopic(t.ID)
+}
+
+// DeleteTopic removes a topic along with its messages and per-topic member states.
+func (s *Store) DeleteTopic(topicID string) (channelID string, err error) {
+	t, err := s.GetTopic(topicID)
+	if err != nil {
+		return "", err
+	}
+	_, _ = s.db.Exec(`DELETE FROM channel_messages WHERE topic_id=?`, topicID)
+	if _, err := s.db.Exec(`DELETE FROM channel_topics WHERE id=?`, topicID); err != nil {
+		return "", fmt.Errorf("channels: delete topic: %w", err)
+	}
+	return t.ChannelID, nil
+}
+
+// GetTopic loads one topic by ID.
+func (s *Store) GetTopic(topicID string) (Topic, error) {
+	var t Topic
+	var kind, status string
+	var created, updated int64
+	err := s.db.QueryRow(
+		`SELECT id, channel_id, title, kind, status, description, created_at, updated_at
+		 FROM channel_topics WHERE id=?`, topicID,
+	).Scan(&t.ID, &t.ChannelID, &t.Title, &kind, &status, &t.Description, &created, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Topic{}, ErrNotFound
+	}
+	if err != nil {
+		return Topic{}, fmt.Errorf("channels: get topic: %w", err)
+	}
+	t.Kind = NormalizeTopicKind(TopicKind(kind))
+	t.Status = TopicStatus(status)
+	t.CreatedAt = time.UnixMilli(created)
+	t.UpdatedAt = time.UnixMilli(updated)
+	return t, nil
+}
+
+// ListTopics returns all topics in channelID: open topics first (most recently
+// active first), followed by resolved topics.
+func (s *Store) ListTopics(channelID string) ([]Topic, error) {
+	rows, err := s.db.Query(
+		`SELECT id, channel_id, title, kind, status, description, created_at, updated_at
+		 FROM channel_topics
+		 WHERE channel_id=?
+		 ORDER BY CASE WHEN status='open' THEN 0 ELSE 1 END ASC, updated_at DESC, created_at ASC`,
+		channelID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("channels: list topics: %w", err)
+	}
+	defer rows.Close()
+	var out []Topic
+	for rows.Next() {
+		var t Topic
+		var kind, status string
+		var created, updated int64
+		if err := rows.Scan(&t.ID, &t.ChannelID, &t.Title, &kind, &status, &t.Description, &created, &updated); err != nil {
+			return nil, fmt.Errorf("channels: scan topic: %w", err)
+		}
+		t.Kind = NormalizeTopicKind(TopicKind(kind))
+		t.Status = TopicStatus(status)
+		t.CreatedAt = time.UnixMilli(created)
+		t.UpdatedAt = time.UnixMilli(updated)
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// DefaultTopicID returns the first open topic (or any topic) in channelID,
+// creating a default topic if the channel currently has none.
+func (s *Store) DefaultTopicID(channelID string) (string, error) {
+	topics, err := s.ListTopics(channelID)
+	if err != nil {
+		return "", err
+	}
+	if len(topics) > 0 {
+		return topics[0].ID, nil
+	}
+	created, err := s.CreateTopic(Topic{
+		ChannelID: channelID,
+		Title:     "默认对话",
+		Kind:      TopicGeneral,
+		Status:    TopicOpen,
+	})
+	if err != nil {
+		return "", err
+	}
+	return created.ID, nil
+}
+
+// GetTopicMemberState returns the persisted ACP session_id and read cursor for
+// one member inside one specific topic.
+func (s *Store) GetTopicMemberState(topicID, memberID string) (sessionID string, lastSeen int64, err error) {
+	err = s.db.QueryRow(
+		`SELECT session_id, last_seen_msg_id FROM channel_topic_member_state WHERE topic_id=? AND member_id=?`,
+		topicID, memberID,
+	).Scan(&sessionID, &lastSeen)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, nil
+	}
+	return sessionID, lastSeen, err
+}
+
+// UpdateTopicMemberSession persists the ACP session_id bound to (topic, member).
+func (s *Store) UpdateTopicMemberSession(topicID, memberID, sessionID string) error {
+	now := time.Now().UnixMilli()
+	_, err := s.db.Exec(
+		`INSERT INTO channel_topic_member_state(topic_id, member_id, session_id, last_seen_msg_id, updated_at)
+		 VALUES(?, ?, ?, 0, ?)
+		 ON CONFLICT(topic_id, member_id) DO UPDATE SET session_id=excluded.session_id, updated_at=excluded.updated_at`,
+		topicID, memberID, sessionID, now,
+	)
+	return err
+}
+
+// UpdateTopicMemberLastSeen advances (topic, member)'s read cursor monotonically.
+func (s *Store) UpdateTopicMemberLastSeen(topicID, memberID string, msgID int64) error {
+	now := time.Now().UnixMilli()
+	_, err := s.db.Exec(
+		`INSERT INTO channel_topic_member_state(topic_id, member_id, session_id, last_seen_msg_id, updated_at)
+		 VALUES(?, ?, '', ?, ?)
+		 ON CONFLICT(topic_id, member_id) DO UPDATE SET last_seen_msg_id=MAX(last_seen_msg_id, excluded.last_seen_msg_id), updated_at=excluded.updated_at`,
+		topicID, memberID, msgID, now,
+	)
+	return err
+}
+
+// ResetTopicMemberSession clears the member's ACP session and cursor for one topic.
+func (s *Store) ResetTopicMemberSession(topicID, memberID string) error {
+	_, err := s.db.Exec(`DELETE FROM channel_topic_member_state WHERE topic_id=? AND member_id=?`, topicID, memberID)
+	return err
+}
+
+func (s *Store) listMembers(channelID string) ([]Member, error) {
+	rows, err := s.db.Query(
+		`SELECT id, channel_id, handle, display_name, agent_kind, remote, work_dir,
+		        role, persona, skills_json, auto_approve, enabled, session_id,
+		        config_version, last_seen_msg_id, created_at, updated_at
+		 FROM channel_members WHERE channel_id=? ORDER BY created_at ASC, id ASC`, channelID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("channels: list members: %w", err)
+	}
+	defer rows.Close()
+
+	var out []Member
+	for rows.Next() {
+		var m Member
+		var skillsJSON string
+		var autoApprove, enabled int
+		var created, updated int64
+		if err := rows.Scan(
+			&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.AgentKind, &m.Remote, &m.WorkDir,
+			&m.Role, &m.Persona, &skillsJSON, &autoApprove, &enabled, &m.SessionID,
+			&m.ConfigVersion, &m.LastSeenMsgID, &created, &updated,
+		); err != nil {
+			return nil, fmt.Errorf("channels: scan member: %w", err)
+		}
+		_ = json.Unmarshal([]byte(skillsJSON), &m.Skills)
+		m.AutoApprove = autoApprove != 0
+		m.Enabled = enabled != 0
+		m.CreatedAt = time.UnixMilli(created)
+		m.UpdatedAt = time.UnixMilli(updated)
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// AddMember adds one shared ACP member to a channel, enforcing unique handle
+// within the channel and bumping the channel roster version.
+func (s *Store) AddMember(m Member) (Member, error) {
+	m.ChannelID = strings.TrimSpace(m.ChannelID)
+	m.Handle = NormalizeHandle(m.Handle)
+	m.DisplayName = strings.TrimSpace(m.DisplayName)
+	m.AgentKind = strings.TrimSpace(m.AgentKind)
+	m.Remote = strings.TrimSpace(m.Remote)
+	m.WorkDir = strings.TrimSpace(m.WorkDir)
+	m.Role = strings.TrimSpace(m.Role)
+	m.Persona = strings.TrimSpace(m.Persona)
+	m.Skills = CleanSkills(m.Skills)
+
+	if m.ChannelID == "" {
+		return Member{}, errors.New("channels: channel_id is required")
+	}
+	if m.Handle == "" {
+		return Member{}, errors.New("channels: handle is required")
+	}
+	if m.AgentKind == "" {
+		return Member{}, errors.New("channels: agent_kind is required")
+	}
+	if m.WorkDir == "" {
+		return Member{}, errors.New("channels: work_dir is required")
+	}
+	if err := s.ensureHandleUnique(m.ChannelID, m.Handle, ""); err != nil {
+		return Member{}, err
+	}
+	if m.ID == "" {
+		m.ID = newID("mem")
+	}
+	if m.DisplayName == "" {
+		m.DisplayName = m.Handle
+	}
+	if m.ConfigVersion <= 0 {
+		m.ConfigVersion = 1
+	}
+	skillsJSON, _ := json.Marshal(m.Skills)
+	now := time.Now().UnixMilli()
+	m.CreatedAt = time.UnixMilli(now)
+	m.UpdatedAt = m.CreatedAt
+
+	_, err := s.db.Exec(
+		`INSERT INTO channel_members(
+			id, channel_id, handle, display_name, agent_kind, remote, work_dir,
+			role, persona, skills_json, auto_approve, enabled, session_id,
+			config_version, last_seen_msg_id, created_at, updated_at
+		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.ChannelID, m.Handle, m.DisplayName, m.AgentKind, m.Remote, m.WorkDir,
+		m.Role, m.Persona, string(skillsJSON), boolInt(m.AutoApprove), boolInt(m.Enabled),
+		m.SessionID, m.ConfigVersion, m.LastSeenMsgID, now, now,
+	)
+	if err != nil {
+		return Member{}, fmt.Errorf("channels: insert member: %w", err)
+	}
+	_, _ = s.db.Exec(`UPDATE channels SET roster_version=roster_version+1, updated_at=? WHERE id=?`, now, m.ChannelID)
+	return m, nil
+}
+
+// UpdateMember edits a member's persona, role, skills, handle, endpoint, or
+// flags. When endpoint (agent_kind/remote/work_dir) changes, all per-topic
+// session_id bindings for this member are cleared and endpointChanged is true.
+func (s *Store) UpdateMember(m Member) (updated Member, endpointChanged bool, err error) {
+	existing, err := s.GetMember(m.ID)
+	if err != nil {
+		return Member{}, false, err
+	}
+	m.ChannelID = existing.ChannelID
+	m.Handle = NormalizeHandle(m.Handle)
+	m.DisplayName = strings.TrimSpace(m.DisplayName)
+	m.AgentKind = strings.TrimSpace(m.AgentKind)
+	m.Remote = strings.TrimSpace(m.Remote)
+	m.WorkDir = strings.TrimSpace(m.WorkDir)
+	m.Role = strings.TrimSpace(m.Role)
+	m.Persona = strings.TrimSpace(m.Persona)
+	m.Skills = CleanSkills(m.Skills)
+
+	if m.Handle == "" || m.AgentKind == "" || m.WorkDir == "" {
+		return Member{}, false, errors.New("channels: handle, agent_kind and work_dir are required")
+	}
+	if err := s.ensureHandleUnique(m.ChannelID, m.Handle, m.ID); err != nil {
+		return Member{}, false, err
+	}
+	if m.DisplayName == "" {
+		m.DisplayName = m.Handle
+	}
+	endpointChanged = existing.EndpointChanged(m)
+	sessionID := existing.SessionID
+	if endpointChanged {
+		sessionID = ""
+		_, _ = s.db.Exec(`UPDATE channel_topic_member_state SET session_id='' WHERE member_id=?`, m.ID)
+	}
+	nextVer := existing.ConfigVersion + 1
+	skillsJSON, _ := json.Marshal(m.Skills)
+	now := time.Now().UnixMilli()
+
+	_, err = s.db.Exec(
+		`UPDATE channel_members
+		 SET handle=?, display_name=?, agent_kind=?, remote=?, work_dir=?,
+		     role=?, persona=?, skills_json=?, auto_approve=?, enabled=?,
+		     session_id=?, config_version=?, updated_at=?
+		 WHERE id=?`,
+		m.Handle, m.DisplayName, m.AgentKind, m.Remote, m.WorkDir,
+		m.Role, m.Persona, string(skillsJSON), boolInt(m.AutoApprove), boolInt(m.Enabled),
+		sessionID, nextVer, now, m.ID,
+	)
+	if err != nil {
+		return Member{}, false, fmt.Errorf("channels: update member: %w", err)
+	}
+	_, _ = s.db.Exec(`UPDATE channels SET roster_version=roster_version+1, updated_at=? WHERE id=?`, now, m.ChannelID)
+	fresh, err := s.GetMember(m.ID)
+	return fresh, endpointChanged, err
+}
+
+// GetMember loads one member by ID.
+func (s *Store) GetMember(memberID string) (Member, error) {
+	var m Member
+	var skillsJSON string
+	var autoApprove, enabled int
+	var created, updated int64
+	err := s.db.QueryRow(
+		`SELECT id, channel_id, handle, display_name, agent_kind, remote, work_dir,
+		        role, persona, skills_json, auto_approve, enabled, session_id,
+		        config_version, last_seen_msg_id, created_at, updated_at
+		 FROM channel_members WHERE id=?`, memberID,
+	).Scan(
+		&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.AgentKind, &m.Remote, &m.WorkDir,
+		&m.Role, &m.Persona, &skillsJSON, &autoApprove, &enabled, &m.SessionID,
+		&m.ConfigVersion, &m.LastSeenMsgID, &created, &updated,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Member{}, ErrNotFound
+	}
+	if err != nil {
+		return Member{}, fmt.Errorf("channels: get member: %w", err)
+	}
+	_ = json.Unmarshal([]byte(skillsJSON), &m.Skills)
+	m.AutoApprove = autoApprove != 0
+	m.Enabled = enabled != 0
+	m.CreatedAt = time.UnixMilli(created)
+	m.UpdatedAt = time.UnixMilli(updated)
+	return m, nil
+}
+
+// DeleteMember removes one member from its channel and clears lead_member_id if
+// that member was the channel lead.
+func (s *Store) DeleteMember(memberID string) (channelID string, err error) {
+	m, err := s.GetMember(memberID)
+	if err != nil {
+		return "", err
+	}
+	if _, err := s.db.Exec(`DELETE FROM channel_members WHERE id=?`, memberID); err != nil {
+		return "", fmt.Errorf("channels: delete member: %w", err)
+	}
+	now := time.Now().UnixMilli()
+	_, _ = s.db.Exec(
+		`UPDATE channels
+		 SET lead_member_id=CASE WHEN lead_member_id=? THEN '' ELSE lead_member_id END,
+		     roster_version=roster_version+1, updated_at=?
+		 WHERE id=?`,
+		memberID, now, m.ChannelID,
+	)
+	return m.ChannelID, nil
+}
+
+func (s *Store) ensureHandleUnique(channelID, handle, ignoreMemberID string) error {
+	var count int
+	err := s.db.QueryRow(
+		`SELECT COUNT(1) FROM channel_members WHERE channel_id=? AND LOWER(handle)=LOWER(?) AND id<>?`,
+		channelID, handle, ignoreMemberID,
+	).Scan(&count)
+	if err != nil {
+		return fmt.Errorf("channels: check handle: %w", err)
+	}
+	if count > 0 {
+		return fmt.Errorf("channels: handle @%s already exists in this channel", handle)
+	}
+	return nil
+}
+
+// AppendMessage inserts a new message into a topic timeline and returns it
+// populated with its assigned ID.
+func (s *Store) AppendMessage(msg Message) (Message, error) {
+	if msg.ChannelID == "" {
+		return Message{}, errors.New("channels: message channel_id is required")
+	}
+	if msg.TopicID == "" {
+		tid, err := s.DefaultTopicID(msg.ChannelID)
+		if err != nil {
+			return Message{}, err
+		}
+		msg.TopicID = tid
+	}
+	if msg.Source == "" {
+		msg.Source = SourceCodeBayUI
+	}
+	if msg.Status == "" {
+		msg.Status = MessageDone
+	}
+	if msg.CreatedAt.IsZero() {
+		msg.CreatedAt = time.Now()
+	}
+	mentionsJSON, _ := json.Marshal(msg.Mentions)
+	toolsJSON, _ := json.Marshal(msg.Tools)
+
+	res, err := s.db.Exec(
+		`INSERT INTO channel_messages(
+			channel_id, topic_id, sender_type, sender_id, sender_name, sender_handle,
+			sender_kind, sender_remote, source, text, mentions_json, tools_json,
+			status, error, hop, created_at
+		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		msg.ChannelID, msg.TopicID, string(msg.SenderType), msg.SenderID, msg.SenderName, msg.SenderHandle,
+		msg.SenderKind, msg.SenderRemote, msg.Source, msg.Text, string(mentionsJSON), string(toolsJSON),
+		string(msg.Status), msg.Error, msg.Hop, msg.CreatedAt.UnixMilli(),
+	)
+	if err != nil {
+		return Message{}, fmt.Errorf("channels: append message: %w", err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return Message{}, err
+	}
+	msg.ID = id
+	ts := msg.CreatedAt.UnixMilli()
+	_, _ = s.db.Exec(`UPDATE channel_topics SET updated_at=? WHERE id=?`, ts, msg.TopicID)
+	_, _ = s.db.Exec(`UPDATE channels SET updated_at=? WHERE id=?`, ts, msg.ChannelID)
+	return msg, nil
+}
+
+// UpdateMessage updates a streaming or finished message's text, mentions, tools,
+// status, and error.
+func (s *Store) UpdateMessage(msg Message) error {
+	mentionsJSON, _ := json.Marshal(msg.Mentions)
+	toolsJSON, _ := json.Marshal(msg.Tools)
+	_, err := s.db.Exec(
+		`UPDATE channel_messages
+		 SET text=?, mentions_json=?, tools_json=?, status=?, error=?
+		 WHERE id=?`,
+		msg.Text, string(mentionsJSON), string(toolsJSON), string(msg.Status), msg.Error, msg.ID,
+	)
+	return err
+}
+
+// ListTopicMessages returns messages in topicID in chronological order. If
+// limit > 0, the newest limit messages are returned (oldest-to-newest).
+func (s *Store) ListTopicMessages(topicID string, limit int) ([]Message, error) {
+	var rows *sql.Rows
+	var err error
+	if limit > 0 {
+		rows, err = s.db.Query(
+			`SELECT id, channel_id, topic_id, sender_type, sender_id, sender_name, sender_handle,
+			        sender_kind, sender_remote, source, text, mentions_json, tools_json,
+			        status, error, hop, created_at
+			 FROM (
+			   SELECT * FROM channel_messages WHERE topic_id=? ORDER BY id DESC LIMIT ?
+			 ) ORDER BY id ASC`, topicID, limit,
+		)
+	} else {
+		rows, err = s.db.Query(
+			`SELECT id, channel_id, topic_id, sender_type, sender_id, sender_name, sender_handle,
+			        sender_kind, sender_remote, source, text, mentions_json, tools_json,
+			        status, error, hop, created_at
+			 FROM channel_messages WHERE topic_id=? ORDER BY id ASC`, topicID,
+		)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("channels: list topic messages: %w", err)
+	}
+	defer rows.Close()
+	return scanMessages(rows)
+}
+
+// ListTopicMessagesAfter returns messages in topicID with id > afterID (chronological).
+func (s *Store) ListTopicMessagesAfter(topicID string, afterID int64) ([]Message, error) {
+	rows, err := s.db.Query(
+		`SELECT id, channel_id, topic_id, sender_type, sender_id, sender_name, sender_handle,
+		        sender_kind, sender_remote, source, text, mentions_json, tools_json,
+		        status, error, hop, created_at
+		 FROM channel_messages WHERE topic_id=? AND id>? ORDER BY id ASC`, topicID, afterID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("channels: list topic messages after: %w", err)
+	}
+	defer rows.Close()
+	return scanMessages(rows)
+}
+
+func scanMessages(rows *sql.Rows) ([]Message, error) {
+	var out []Message
+	for rows.Next() {
+		var msg Message
+		var senderType, mentionsJSON, toolsJSON, status string
+		var created int64
+		if err := rows.Scan(
+			&msg.ID, &msg.ChannelID, &msg.TopicID, &senderType, &msg.SenderID, &msg.SenderName, &msg.SenderHandle,
+			&msg.SenderKind, &msg.SenderRemote, &msg.Source, &msg.Text, &mentionsJSON, &toolsJSON,
+			&status, &msg.Error, &msg.Hop, &created,
+		); err != nil {
+			return nil, fmt.Errorf("channels: scan message: %w", err)
+		}
+		msg.SenderType = SenderType(senderType)
+		msg.Status = MessageStatus(status)
+		_ = json.Unmarshal([]byte(mentionsJSON), &msg.Mentions)
+		_ = json.Unmarshal([]byte(toolsJSON), &msg.Tools)
+		msg.CreatedAt = time.UnixMilli(created)
+		out = append(out, msg)
+	}
+	return out, rows.Err()
+}
+
+// ClearTopicMessages deletes all messages in topicID and resets every member's
+// session/cursor for that topic.
+func (s *Store) ClearTopicMessages(topicID string) error {
+	if _, err := s.db.Exec(`DELETE FROM channel_messages WHERE topic_id=?`, topicID); err != nil {
+		return fmt.Errorf("channels: clear topic messages: %w", err)
+	}
+	_, err := s.db.Exec(`DELETE FROM channel_topic_member_state WHERE topic_id=?`, topicID)
+	return err
+}
+
+// ListExternalBindings returns reserved external IM bindings for a channel.
+func (s *Store) ListExternalBindings(channelID string) ([]ExternalBinding, error) {
+	rows, err := s.db.Query(
+		`SELECT id, channel_id, provider, external_id, name, enabled, meta_json, created_at
+		 FROM channel_external_bindings WHERE channel_id=? ORDER BY created_at ASC`, channelID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("channels: list external bindings: %w", err)
+	}
+	defer rows.Close()
+	var out []ExternalBinding
+	for rows.Next() {
+		var b ExternalBinding
+		var enabled int
+		var created int64
+		if err := rows.Scan(&b.ID, &b.ChannelID, &b.Provider, &b.ExternalID, &b.Name, &enabled, &b.MetaJSON, &created); err != nil {
+			return nil, err
+		}
+		b.Enabled = enabled != 0
+		b.CreatedAt = time.UnixMilli(created)
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// UpsertExternalBinding stores a reserved external channel binding.
+func (s *Store) UpsertExternalBinding(b ExternalBinding) (ExternalBinding, error) {
+	if b.ChannelID == "" || b.Provider == "" || b.ExternalID == "" {
+		return ExternalBinding{}, errors.New("channels: binding channel_id, provider, and external_id are required")
+	}
+	if b.ID == "" {
+		b.ID = newID("ext")
+	}
+	if b.MetaJSON == "" {
+		b.MetaJSON = "{}"
+	}
+	now := time.Now().UnixMilli()
+	b.CreatedAt = time.UnixMilli(now)
+	_, err := s.db.Exec(
+		`INSERT INTO channel_external_bindings(id, channel_id, provider, external_id, name, enabled, meta_json, created_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(id) DO UPDATE SET provider=excluded.provider, external_id=excluded.external_id,
+		   name=excluded.name, enabled=excluded.enabled, meta_json=excluded.meta_json`,
+		b.ID, b.ChannelID, b.Provider, b.ExternalID, b.Name, boolInt(b.Enabled), b.MetaJSON, now,
+	)
+	return b, err
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}

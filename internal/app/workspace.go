@@ -140,6 +140,10 @@ func (a *App) switchProject(id string) {
 	a.captureWorkspace(old)
 	a.stashReaders(old)
 	a.activeProject = id
+	// The cover's workspace pick (a worktree) belongs to the project it was
+	// made in; carrying it over would start the new project in a foreign dir.
+	a.draftWorkspace = ""
+	a.draftNewWorktree = false
 	a.restoreWorkspace(id)
 	// The workbench follows the project in front: its repositories, its log and
 	// the patch it had open are the new project's, not the last one's.

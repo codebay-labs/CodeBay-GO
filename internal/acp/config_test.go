@@ -27,12 +27,15 @@ func TestParseConfigOptionsFlatAndGrouped(t *testing.T) {
 
 	grouped := json.RawMessage(`[
 		{"id":"model","name":"Model","category":"model","currentValue":"x",
-		 "options":[{"group":"G1","options":[{"value":"x","name":"X"}]},
-		           {"group":"G2","options":[{"value":"y","name":"Y"}]}]}
+		 "options":[{"group":"G1","name":"Provider One","options":[{"value":"x","name":"X"}]},
+		           {"group":"G2","name":"Provider Two","options":[{"value":"y","name":"Y"}]}]}
 	]`)
 	g := ParseConfigOptions(grouped)
 	if len(g) != 1 || len(g[0].Options) != 2 {
 		t.Fatalf("grouped %+v", g)
+	}
+	if g[0].Options[0].Group != "G1" || g[0].Options[0].GroupName != "Provider One" {
+		t.Fatalf("grouped value lost its provider bucket: %+v", g[0].Options[0])
 	}
 }
 

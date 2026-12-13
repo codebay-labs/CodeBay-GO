@@ -317,6 +317,19 @@ func (p Palette) Theme() *ui.Theme {
 	return &t
 }
 
+// switchControl is a Switch whose on track can be told from its knob. MyGo paints
+// the knob pure white whatever the theme, and the chrome's neutral Accent is
+// near-white in the dark theme, so the on state read as one blank white pill. The
+// brand colour is the app's live/active tone and separates the two in both themes.
+func (a *App) switchControl(c *ui.Context, on *bool) ui.Element {
+	th := *c.Theme()
+	th.Background = ui.Transparent
+	th.Accent = a.palette.Brand
+	var sw ui.Element
+	ui.Themed(c, &th).Shrink(0).Children(func() { sw = ui.Switch(c, on) })
+	return sw
+}
+
 // Layout tokens, in DIPs. Sizes live here and nowhere else.
 const (
 	railWidth    float32 = 264

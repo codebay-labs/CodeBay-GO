@@ -465,7 +465,7 @@ func (a *App) settingsAgentRow(c *ui.Context, kind launch.Kind, installs map[str
 					}
 				}
 			}
-			if ui.Switch(c, &on).Label(name).Changed() {
+			if a.switchControl(c, &on).Label(name).Changed() {
 				a.settingsWrite(c, map[string]any{
 					"agents": settingsWithAgentField(a.agentSettingsValues(), string(kind), "isEnabled", on),
 				}, writeErr)
@@ -697,7 +697,7 @@ func (a *App) settingsAgentDetailPage(c *ui.Context, writeErr *string) {
 		a.settingsGroup(c, func() {
 			enabled := a.agentEnabled(string(kind))
 			a.settingsRow(c, t("启用", "Enabled"), t("关闭的 Agent 不进入 composer", "A disabled agent stays out of the composer"), func() {
-				if ui.Switch(c, &enabled).Changed() {
+				if a.switchControl(c, &enabled).Changed() {
 					a.settingsWrite(c, map[string]any{
 						"agents": settingsWithAgentField(a.agentSettingsValues(), string(kind), "isEnabled", enabled),
 					}, writeErr)

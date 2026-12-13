@@ -148,10 +148,35 @@ func (a *App) homeProjectPicker(c *ui.Context, tk homeTokens) {
 		}
 	})
 	switcher.PopoverMenuButton(func(m *ui.Menu) {
-		for _, group := range a.railGroups() {
-			if m.Item(group.name).Checked(a.activeProject == group.projects[0].ID).Chosen() {
-				a.switchProject(group.projects[0].ID)
-				a.loadSessions(group.projects[0].ID)
+		// Same grouping as the rail's switcher: local first, then one section
+		// per SSH host, each headed by its name.
+		groups := a.railGroups()
+		remotes := make([]string, len(groups))
+		for i, group := range groups {
+			remotes[i] = group.projects[0].Remote
+		}
+		hosts := hostOrder(remotes)
+		for hi, host := range hosts {
+			if len(hosts) > 1 {
+				if hi > 0 {
+					m.Separator()
+				}
+				m.Item(hostLabel(host)).Disabled(true)
+			}
+			for _, group := range groups {
+				if group.projects[0].Remote != host {
+					continue
+				}
+				if m.Item(group.name).Checked(a.activeProject == group.projects[0].ID).Chosen() {
+					a.switchProject(group.projects[0].ID)
+					a.loadSessions(group.projects[0].ID)
+				}
+			}
+		}
+		if project, ok := a.project(a.activeProject); ok {
+			m.Separator()
+			if m.Item(t("重命名当前项目…", "Rename current project…")).Chosen() {
+				a.beginRename(project)
 			}
 		}
 	})
@@ -275,9 +300,42 @@ func (a *App) homeDraft() *string {
 	return &a.draft
 }
 
+// retargetCover moves the blank page onto the project in front. The strip is
+// global, so the cover tab outlives a project switch still bound to the old
+// project: its agent, model menus and first send would stay the old project's.
+// Rebinding drops the old pre-start and menus; ensureCoverSession then starts
+// (or loads the catalog of) the new project's agent.
+func (a *App) retargetCover() {
+	tab := a.runs.Get(a.activeTab)
+	if tab == nil || a.activeProject == "" || tab.ProjectID == a.activeProject || tab.Term() != nil {
+		return
+	}
+	if tab.IsAgent() && (!tab.cover || len(tab.agentEntries) > 0) {
+		return // a conversation keeps the project it started in
+	}
+	project, ok := a.project(a.activeProject)
+	if !ok {
+		return
+	}
+	if tab.cover {
+		a.agentClose(tab) // against the old project's host, before the rebind
+		a.runs.RevertBlank(tab)
+	}
+	tab.agentConfig = nil
+	tab.agentModes = nil
+	tab.agentCommands = nil
+	tab.agentCurrentMode = ""
+	tab.pendingConfig = nil
+	tab.remote = project.Remote
+	a.runs.Retarget(tab, project.ID, project.Path)
+	a.coverStartKey = ""
+	a.coverFails = 0
+}
+
 // ensureCoverSession pre-starts the ACP session the cover composes into, so
 // slash commands and the agent's menus work before the first message.
 func (a *App) ensureCoverSession() {
+	a.retargetCover()
 	if a.coverTab() != nil {
 		return
 	}
@@ -291,6 +349,12 @@ func (a *App) ensureCoverSession() {
 	}
 	project, ok := a.project(a.activeProject)
 	if !ok {
+		return
+	}
+	// A remote scope must answer before a cover picks an agent: until the
+	// backend's settings are cached every agent reads as disabled, and starting
+	// through that gap would report "not enabled" for one that is.
+	if !a.settingsScopeReady(project.Remote) {
 		return
 	}
 	kind := a.draftAgentKind()
@@ -348,6 +412,9 @@ func (a *App) syncCoverSession() {
 	}
 	project, ok := a.project(tab.ProjectID)
 	if !ok {
+		return
+	}
+	if !a.settingsScopeReady(project.Remote) {
 		return
 	}
 	dir := a.draftWorkspace

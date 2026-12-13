@@ -45,6 +45,38 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := migrateKnownSessions(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := migrateColumns(db, "channel_topics", map[string]string{
+		"done_means":     "TEXT NOT NULL DEFAULT ''",
+		"verify_command": "TEXT NOT NULL DEFAULT ''",
+		"verify_remote":  "TEXT NOT NULL DEFAULT ''",
+		"verify_workdir": "TEXT NOT NULL DEFAULT ''",
+		"verify_json":    "TEXT NOT NULL DEFAULT ''",
+	}); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := migrateColumns(db, "channel_members", map[string]string{
+		"kind":      "TEXT NOT NULL DEFAULT 'exec'",
+		"role_kind": "TEXT NOT NULL DEFAULT ''",
+	}); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	hasModel, err := tableHasColumn(db, "channel_members", "model")
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if !hasModel {
+		if _, err := db.Exec(`ALTER TABLE channel_members ADD COLUMN model TEXT NOT NULL DEFAULT ''`); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("channels: migrate add member model: %w", err)
+		}
+	}
 	return &Store{db: db}, nil
 }
 
@@ -87,6 +119,7 @@ func initSchema(db *sql.DB) error {
 			handle TEXT NOT NULL,
 			display_name TEXT NOT NULL DEFAULT '',
 			agent_kind TEXT NOT NULL,
+			model TEXT NOT NULL DEFAULT '',
 			remote TEXT NOT NULL DEFAULT '',
 			work_dir TEXT NOT NULL,
 			role TEXT NOT NULL DEFAULT '',
@@ -101,6 +134,17 @@ func initSchema(db *sql.DB) error {
 			updated_at INTEGER NOT NULL
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_channel_members_channel ON channel_members(channel_id);`,
+		`CREATE TABLE IF NOT EXISTS channel_policies (
+			id TEXT PRIMARY KEY,
+			channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+			remote TEXT NOT NULL DEFAULT '',
+			deny TEXT NOT NULL,
+			match_text TEXT NOT NULL DEFAULT '',
+			why TEXT NOT NULL DEFAULT '',
+			reroute TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_channel_policies_channel ON channel_policies(channel_id);`,
 		`CREATE TABLE IF NOT EXISTS channel_topic_member_state (
 			topic_id TEXT NOT NULL REFERENCES channel_topics(id) ON DELETE CASCADE,
 			member_id TEXT NOT NULL REFERENCES channel_members(id) ON DELETE CASCADE,
@@ -140,6 +184,10 @@ func initSchema(db *sql.DB) error {
 			created_at INTEGER NOT NULL
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_channel_ext_channel ON channel_external_bindings(channel_id);`,
+		`CREATE TABLE IF NOT EXISTS channel_known_sessions (
+			session_id TEXT PRIMARY KEY,
+			created_at INTEGER NOT NULL
+		);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := db.Exec(stmt); err != nil {
@@ -208,6 +256,25 @@ func migrateTopics(db *sql.DB) error {
 			return err
 		}
 		_, _ = db.Exec(`UPDATE channel_messages SET topic_id=? WHERE channel_id=? AND topic_id=''`, topicID, ch.id)
+	}
+	return nil
+}
+
+// migrateKnownSessions backfills channel_known_sessions from any existing
+// per-topic or legacy per-member provider session IDs so historical channel
+// conversations stay hidden from Agent session lists even after topics or
+// members are cleared or deleted.
+func migrateKnownSessions(db *sql.DB) error {
+	stmts := []string{
+		`INSERT OR IGNORE INTO channel_known_sessions(session_id, created_at)
+		 SELECT session_id, updated_at FROM channel_topic_member_state WHERE session_id <> ''`,
+		`INSERT OR IGNORE INTO channel_known_sessions(session_id, created_at)
+		 SELECT session_id, updated_at FROM channel_members WHERE session_id <> ''`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("channels: migrate known sessions: %w", err)
+		}
 	}
 	return nil
 }
@@ -359,6 +426,12 @@ func (s *Store) GetChannel(id string) (Channel, error) {
 	}
 	ch.Members = members
 
+	rules, err := s.ListPolicies(ch.ID)
+	if err != nil {
+		return Channel{}, err
+	}
+	ch.Policies = rules
+
 	topics, err := s.ListTopics(ch.ID)
 	if err != nil {
 		return Channel{}, err
@@ -412,6 +485,11 @@ func (s *Store) ListChannels() ([]Channel, error) {
 			return nil, err
 		}
 		out[i].Members = members
+		rules, err := s.ListPolicies(out[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		out[i].Policies = rules
 		topics, err := s.ListTopics(out[i].ID)
 		if err != nil {
 			return nil, err
@@ -449,9 +527,11 @@ func (s *Store) CreateTopic(t Topic) (Topic, error) {
 	t.UpdatedAt = t.CreatedAt
 
 	_, err := s.db.Exec(
-		`INSERT INTO channel_topics(id, channel_id, title, kind, status, description, created_at, updated_at)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.ChannelID, t.Title, string(t.Kind), string(t.Status), t.Description, now, now,
+		`INSERT INTO channel_topics(id, channel_id, title, kind, status, description,
+		 done_means, verify_command, verify_remote, verify_workdir, verify_json, created_at, updated_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.ChannelID, t.Title, string(t.Kind), string(t.Status), t.Description,
+		t.DoneMeans, t.VerifyCommand, t.VerifyRemote, t.VerifyWorkDir, encodeVerify(t.Verify), now, now,
 	)
 	if err != nil {
 		return Topic{}, fmt.Errorf("channels: insert topic: %w", err)
@@ -472,8 +552,10 @@ func (s *Store) UpdateTopic(t Topic) (Topic, error) {
 	}
 	now := time.Now().UnixMilli()
 	res, err := s.db.Exec(
-		`UPDATE channel_topics SET title=?, kind=?, status=?, description=?, updated_at=? WHERE id=?`,
-		t.Title, string(t.Kind), string(t.Status), t.Description, now, t.ID,
+		`UPDATE channel_topics SET title=?, kind=?, status=?, description=?,
+		 done_means=?, verify_command=?, verify_remote=?, verify_workdir=?, updated_at=? WHERE id=?`,
+		t.Title, string(t.Kind), string(t.Status), t.Description,
+		t.DoneMeans, t.VerifyCommand, t.VerifyRemote, t.VerifyWorkDir, now, t.ID,
 	)
 	if err != nil {
 		return Topic{}, fmt.Errorf("channels: update topic: %w", err)
@@ -501,11 +583,12 @@ func (s *Store) DeleteTopic(topicID string) (channelID string, err error) {
 func (s *Store) GetTopic(topicID string) (Topic, error) {
 	var t Topic
 	var kind, status string
+	var verifyJSON string
 	var created, updated int64
 	err := s.db.QueryRow(
-		`SELECT id, channel_id, title, kind, status, description, created_at, updated_at
+		`SELECT id, channel_id, title, kind, status, description, done_means, verify_command, verify_remote, verify_workdir, verify_json, created_at, updated_at
 		 FROM channel_topics WHERE id=?`, topicID,
-	).Scan(&t.ID, &t.ChannelID, &t.Title, &kind, &status, &t.Description, &created, &updated)
+	).Scan(&t.ID, &t.ChannelID, &t.Title, &kind, &status, &t.Description, &t.DoneMeans, &t.VerifyCommand, &t.VerifyRemote, &t.VerifyWorkDir, &verifyJSON, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Topic{}, ErrNotFound
 	}
@@ -514,6 +597,7 @@ func (s *Store) GetTopic(topicID string) (Topic, error) {
 	}
 	t.Kind = NormalizeTopicKind(TopicKind(kind))
 	t.Status = TopicStatus(status)
+	decodeVerify(&t, verifyJSON)
 	t.CreatedAt = time.UnixMilli(created)
 	t.UpdatedAt = time.UnixMilli(updated)
 	return t, nil
@@ -523,7 +607,7 @@ func (s *Store) GetTopic(topicID string) (Topic, error) {
 // active first), followed by resolved topics.
 func (s *Store) ListTopics(channelID string) ([]Topic, error) {
 	rows, err := s.db.Query(
-		`SELECT id, channel_id, title, kind, status, description, created_at, updated_at
+		`SELECT id, channel_id, title, kind, status, description, done_means, verify_command, verify_remote, verify_workdir, verify_json, created_at, updated_at
 		 FROM channel_topics
 		 WHERE channel_id=?
 		 ORDER BY CASE WHEN status='open' THEN 0 ELSE 1 END ASC, updated_at DESC, created_at ASC`,
@@ -537,12 +621,16 @@ func (s *Store) ListTopics(channelID string) ([]Topic, error) {
 	for rows.Next() {
 		var t Topic
 		var kind, status string
+		var verifyJSON string
 		var created, updated int64
-		if err := rows.Scan(&t.ID, &t.ChannelID, &t.Title, &kind, &status, &t.Description, &created, &updated); err != nil {
+		if err := rows.Scan(&t.ID, &t.ChannelID, &t.Title, &kind, &status, &t.Description,
+			&t.DoneMeans, &t.VerifyCommand, &t.VerifyRemote, &t.VerifyWorkDir, &verifyJSON,
+			&created, &updated); err != nil {
 			return nil, fmt.Errorf("channels: scan topic: %w", err)
 		}
 		t.Kind = NormalizeTopicKind(TopicKind(kind))
 		t.Status = TopicStatus(status)
+		decodeVerify(&t, verifyJSON)
 		t.CreatedAt = time.UnixMilli(created)
 		t.UpdatedAt = time.UnixMilli(updated)
 		out = append(out, t)
@@ -585,7 +673,9 @@ func (s *Store) GetTopicMemberState(topicID, memberID string) (sessionID string,
 	return sessionID, lastSeen, err
 }
 
-// UpdateTopicMemberSession persists the ACP session_id bound to (topic, member).
+// UpdateTopicMemberSession persists the ACP session_id bound to (topic, member)
+// and permanently records it in channel_known_sessions so the underlying agent
+// transcript is excluded from standalone Agent session lists.
 func (s *Store) UpdateTopicMemberSession(topicID, memberID, sessionID string) error {
 	now := time.Now().UnixMilli()
 	_, err := s.db.Exec(
@@ -594,7 +684,63 @@ func (s *Store) UpdateTopicMemberSession(topicID, memberID, sessionID string) er
 		 ON CONFLICT(topic_id, member_id) DO UPDATE SET session_id=excluded.session_id, updated_at=excluded.updated_at`,
 		topicID, memberID, sessionID, now,
 	)
+	if err != nil {
+		return err
+	}
+	if id := strings.TrimSpace(sessionID); id != "" {
+		_, _ = s.db.Exec(
+			`INSERT OR IGNORE INTO channel_known_sessions(session_id, created_at) VALUES(?, ?)`,
+			id, now,
+		)
+	}
+	return nil
+}
+
+// RecordKnownSessionID permanently marks a provider session ID as belonging to
+// a channel member so it never surfaces in standalone Agent session lists.
+func (s *Store) RecordKnownSessionID(sessionID string) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	id := strings.TrimSpace(sessionID)
+	if id == "" {
+		return nil
+	}
+	_, err := s.db.Exec(
+		`INSERT OR IGNORE INTO channel_known_sessions(session_id, created_at) VALUES(?, ?)`,
+		id, time.Now().UnixMilli(),
+	)
 	return err
+}
+
+// ListKnownSessionIDs returns all provider session IDs ever associated with any
+// channel topic or member.
+func (s *Store) ListKnownSessionIDs() (map[string]bool, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	rows, err := s.db.Query(
+		`SELECT session_id FROM channel_known_sessions WHERE session_id <> ''
+		 UNION
+		 SELECT session_id FROM channel_topic_member_state WHERE session_id <> ''
+		 UNION
+		 SELECT session_id FROM channel_members WHERE session_id <> ''`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("channels: list known sessions: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if id = strings.TrimSpace(id); id != "" {
+			out[id] = true
+		}
+	}
+	return out, rows.Err()
 }
 
 // UpdateTopicMemberLastSeen advances (topic, member)'s read cursor monotonically.
@@ -617,10 +763,10 @@ func (s *Store) ResetTopicMemberSession(topicID, memberID string) error {
 
 func (s *Store) listMembers(channelID string) ([]Member, error) {
 	rows, err := s.db.Query(
-		`SELECT id, channel_id, handle, display_name, agent_kind, remote, work_dir,
+		`SELECT id, channel_id, handle, display_name, agent_kind, model, kind, role_kind, remote, work_dir,
 		        role, persona, skills_json, auto_approve, enabled, session_id,
 		        config_version, last_seen_msg_id, created_at, updated_at
-		 FROM channel_members WHERE channel_id=? ORDER BY created_at ASC, id ASC`, channelID,
+		 FROM channel_members WHERE channel_id=? ORDER BY created_at ASC, rowid ASC`, channelID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("channels: list members: %w", err)
@@ -630,17 +776,20 @@ func (s *Store) listMembers(channelID string) ([]Member, error) {
 	var out []Member
 	for rows.Next() {
 		var m Member
+		var memberKind, roleKind string
 		var skillsJSON string
 		var autoApprove, enabled int
 		var created, updated int64
 		if err := rows.Scan(
-			&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.AgentKind, &m.Remote, &m.WorkDir,
+			&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.AgentKind, &m.Model, &memberKind, &roleKind, &m.Remote, &m.WorkDir,
 			&m.Role, &m.Persona, &skillsJSON, &autoApprove, &enabled, &m.SessionID,
 			&m.ConfigVersion, &m.LastSeenMsgID, &created, &updated,
 		); err != nil {
 			return nil, fmt.Errorf("channels: scan member: %w", err)
 		}
 		_ = json.Unmarshal([]byte(skillsJSON), &m.Skills)
+		m.Kind = NormalizeMemberKind(MemberKind(memberKind))
+		m.RoleKind = NormalizeRoleKind(RoleKind(roleKind))
 		m.AutoApprove = autoApprove != 0
 		m.Enabled = enabled != 0
 		m.CreatedAt = time.UnixMilli(created)
@@ -657,6 +806,7 @@ func (s *Store) AddMember(m Member) (Member, error) {
 	m.Handle = NormalizeHandle(m.Handle)
 	m.DisplayName = strings.TrimSpace(m.DisplayName)
 	m.AgentKind = strings.TrimSpace(m.AgentKind)
+	normalizeMemberClasses(&m)
 	m.Remote = strings.TrimSpace(m.Remote)
 	m.WorkDir = strings.TrimSpace(m.WorkDir)
 	m.Role = strings.TrimSpace(m.Role)
@@ -694,11 +844,12 @@ func (s *Store) AddMember(m Member) (Member, error) {
 
 	_, err := s.db.Exec(
 		`INSERT INTO channel_members(
-			id, channel_id, handle, display_name, agent_kind, remote, work_dir,
+			id, channel_id, handle, display_name, agent_kind, model, kind, role_kind, remote, work_dir,
 			role, persona, skills_json, auto_approve, enabled, session_id,
 			config_version, last_seen_msg_id, created_at, updated_at
-		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.ID, m.ChannelID, m.Handle, m.DisplayName, m.AgentKind, m.Remote, m.WorkDir,
+		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.ChannelID, m.Handle, m.DisplayName, m.AgentKind, m.Model,
+		string(m.Kind), string(m.RoleKind), m.Remote, m.WorkDir,
 		m.Role, m.Persona, string(skillsJSON), boolInt(m.AutoApprove), boolInt(m.Enabled),
 		m.SessionID, m.ConfigVersion, m.LastSeenMsgID, now, now,
 	)
@@ -721,6 +872,7 @@ func (s *Store) UpdateMember(m Member) (updated Member, endpointChanged bool, er
 	m.Handle = NormalizeHandle(m.Handle)
 	m.DisplayName = strings.TrimSpace(m.DisplayName)
 	m.AgentKind = strings.TrimSpace(m.AgentKind)
+	normalizeMemberClasses(&m)
 	m.Remote = strings.TrimSpace(m.Remote)
 	m.WorkDir = strings.TrimSpace(m.WorkDir)
 	m.Role = strings.TrimSpace(m.Role)
@@ -748,11 +900,11 @@ func (s *Store) UpdateMember(m Member) (updated Member, endpointChanged bool, er
 
 	_, err = s.db.Exec(
 		`UPDATE channel_members
-		 SET handle=?, display_name=?, agent_kind=?, remote=?, work_dir=?,
+		 SET handle=?, display_name=?, agent_kind=?, model=?, kind=?, role_kind=?, remote=?, work_dir=?,
 		     role=?, persona=?, skills_json=?, auto_approve=?, enabled=?,
 		     session_id=?, config_version=?, updated_at=?
 		 WHERE id=?`,
-		m.Handle, m.DisplayName, m.AgentKind, m.Remote, m.WorkDir,
+		m.Handle, m.DisplayName, m.AgentKind, m.Model, string(m.Kind), string(m.RoleKind), m.Remote, m.WorkDir,
 		m.Role, m.Persona, string(skillsJSON), boolInt(m.AutoApprove), boolInt(m.Enabled),
 		sessionID, nextVer, now, m.ID,
 	)
@@ -767,16 +919,17 @@ func (s *Store) UpdateMember(m Member) (updated Member, endpointChanged bool, er
 // GetMember loads one member by ID.
 func (s *Store) GetMember(memberID string) (Member, error) {
 	var m Member
+	var memberKind, roleKind string
 	var skillsJSON string
 	var autoApprove, enabled int
 	var created, updated int64
 	err := s.db.QueryRow(
-		`SELECT id, channel_id, handle, display_name, agent_kind, remote, work_dir,
+		`SELECT id, channel_id, handle, display_name, agent_kind, model, kind, role_kind, remote, work_dir,
 		        role, persona, skills_json, auto_approve, enabled, session_id,
 		        config_version, last_seen_msg_id, created_at, updated_at
 		 FROM channel_members WHERE id=?`, memberID,
 	).Scan(
-		&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.AgentKind, &m.Remote, &m.WorkDir,
+		&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.AgentKind, &m.Model, &memberKind, &roleKind, &m.Remote, &m.WorkDir,
 		&m.Role, &m.Persona, &skillsJSON, &autoApprove, &enabled, &m.SessionID,
 		&m.ConfigVersion, &m.LastSeenMsgID, &created, &updated,
 	)
@@ -787,6 +940,8 @@ func (s *Store) GetMember(memberID string) (Member, error) {
 		return Member{}, fmt.Errorf("channels: get member: %w", err)
 	}
 	_ = json.Unmarshal([]byte(skillsJSON), &m.Skills)
+	m.Kind = NormalizeMemberKind(MemberKind(memberKind))
+	m.RoleKind = NormalizeRoleKind(RoleKind(roleKind))
 	m.AutoApprove = autoApprove != 0
 	m.Enabled = enabled != 0
 	m.CreatedAt = time.UnixMilli(created)

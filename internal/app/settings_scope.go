@@ -96,6 +96,21 @@ func (a *App) settingsValuesForHost(host string) map[string]any {
 	return values
 }
 
+// settingsScopeReady reports whether a host's Agent scope is usable. A local
+// project is ready once settings loaded; a remote one waits for its backend's
+// cached settings, so a cover never guesses an agent before the server answers.
+func (a *App) settingsScopeReady(host string) bool {
+	if host == "" {
+		return a.settingsValues != nil
+	}
+	b := a.remoteBackendFor(host)
+	if b == nil {
+		return false
+	}
+	values, _ := b.cachedSettings()
+	return values != nil
+}
+
 // agentSettingsValues is the Agent settings scope of the active project.
 func (a *App) agentSettingsValues() map[string]any {
 	return a.settingsValuesForHost(a.activeRemoteHost())

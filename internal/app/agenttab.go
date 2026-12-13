@@ -19,6 +19,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
+	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/gitdiff"
 	"github.com/codebay-labs/codebay-go/internal/gitread"
@@ -1548,7 +1549,13 @@ func (a *App) syncAgentTabsFrom(client *agentClient, host string) {
 				continue
 			}
 			// Channel member sessions live in the Channels hub, not as Agent tabs.
-			if strings.HasPrefix(s.ID, "chan:") {
+			if strings.HasPrefix(s.ID, "chan:") || strings.HasPrefix(s.ProjectID, "ch:") {
+				if s.SessionID != "" {
+					a.recordChannelSessionID(s.SessionID)
+				}
+				continue
+			}
+			if a.isChannelSessionID(s.SessionID) {
 				continue
 			}
 			tab := a.runs.Get(s.ID)
@@ -1717,6 +1724,9 @@ func (a *App) restorePersistedAgentTabs() {
 	}
 	for _, rec := range list {
 		if rec.Resume == "" || rec.Closed || slices.Contains(a.closedResumes, rec.Resume) || a.agentTabForResume(rec.Resume) != nil {
+			continue
+		}
+		if a.isChannelSessionID(rec.Resume) || channels.IsChannelSessionTitle(rec.Title) {
 			continue
 		}
 		project, ok := a.project(rec.ProjectID)

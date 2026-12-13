@@ -256,7 +256,30 @@ func gitEnv(layers ...[]string) []string {
 	for _, layer := range layers[1:] {
 		add(layer)
 	}
-	return append(env, "GIT_TERMINAL_PROMPT=0")
+	env = append(env, "GIT_TERMINAL_PROMPT=0")
+	// git folds case for non-ASCII only in a UTF-8 locale, and a window launched
+	// from the desktop inherits none: without this, --regexp-ignore-case never
+	// matches "ünicode" against "ÜNICODE". An unknown locale falls back to C,
+	// which is what the child would have had anyway.
+	if !utf8Locale(env) {
+		env = append(env, "LC_ALL=C.UTF-8")
+	}
+	return env
+}
+
+// utf8Locale reports whether the effective character locale is UTF-8. LC_ALL
+// beats LC_CTYPE beats LANG, as setlocale does; an empty value is unset.
+func utf8Locale(env []string) bool {
+	value := ""
+	for _, key := range []string{"LANG", "LC_CTYPE", "LC_ALL"} {
+		for _, entry := range env {
+			if k, v, ok := strings.Cut(entry, "="); ok && k == key && v != "" {
+				value = v
+			}
+		}
+	}
+	lower := strings.ToLower(value)
+	return strings.Contains(lower, "utf-8") || strings.Contains(lower, "utf8")
 }
 
 type readResult struct {

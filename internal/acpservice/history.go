@@ -9,22 +9,33 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-// dshHistoryUpdates folds a DeepSeek Harness transcript into replay updates.
-// DSH's session/resume restores agent state but never replays past events, so
-// a reopened tab would stay empty without reading the on-disk log.
-func dshHistoryUpdates(home, id string) []acp.Update {
+// dshModel is the last model/selection a transcript recorded: the model the
+// conversation actually ran on, plus the thinking effort when it carried one.
+type dshModel struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	Effort   string `json:"reasoningEffort"`
+}
+
+// dshHistory folds a DeepSeek Harness transcript into replay updates and its
+// last model selection. DSH's session/resume restores agent state but never
+// replays past events, so a reopened tab would stay empty without reading the
+// on-disk log; the selection comes from the same pass because a resume starts
+// on the profile's default model rather than the conversation's own.
+func dshHistory(home, id string) ([]acp.Update, dshModel) {
+	var sel dshModel
 	matches, _ := filepath.Glob(filepath.Join(home, ".dsh", "sessions", "*", id, "session.v4.jsonl.zstd"))
 	if len(matches) == 0 {
-		return nil
+		return nil, sel
 	}
 	f, err := os.Open(matches[0])
 	if err != nil {
-		return nil
+		return nil, sel
 	}
 	defer f.Close()
 	zr, err := zstd.NewReader(f, zstd.WithDecoderConcurrency(1))
 	if err != nil {
-		return nil
+		return nil, sel
 	}
 	defer zr.Close()
 	var out []acp.Update
@@ -34,9 +45,16 @@ func dshHistoryUpdates(home, id string) []acp.Update {
 		if err := dec.Decode(&ev); err != nil {
 			break // EOF, or a torn tail line after a crash
 		}
+		if ev.Type == "model/selection" {
+			var next dshModel
+			if json.Unmarshal(ev.Data, &next) == nil && next.Provider != "" && next.Model != "" {
+				sel = next
+			}
+			continue
+		}
 		out = append(out, ev.updates()...)
 	}
-	return out
+	return out, sel
 }
 
 // dshEvent is one line of the session.v4.jsonl log; only the conversation

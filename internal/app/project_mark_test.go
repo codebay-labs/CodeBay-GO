@@ -28,3 +28,32 @@ func TestProjectMenuListsLetterMarks(t *testing.T) {
 		}
 	}
 }
+
+// TestLocalProjectCanBeRenamed pins that renaming is not a remote-only feature:
+// a local project wears the same visible pencil, and it opens the rename field.
+func TestLocalProjectCanBeRenamed(tst *testing.T) {
+	state := New()
+	state.palette = Light()
+	state.projectList = []projects.Project{{ID: "a", Name: "Alpha", Path: tst.TempDir()}}
+	state.activeProject = "b" // not the selected row: the pencil must show on any row
+	state.projectMenuOpen = true
+	tt := ui.NewTester(func(c *ui.Context) {
+		state.projectMenuRow(c, state.projectList[0], false)
+	}, 240, 32)
+	tt.Frame()
+	row, ok := tt.Find("Alpha")
+	if !ok {
+		tst.Fatalf("project row missing: %v", tt.Texts())
+	}
+	tt.Move(row.X+row.W/2, row.Y+row.H/2)
+	tt.Frame()
+	if err := tt.Click(t("重命名", "Rename")); err != nil {
+		tst.Fatalf("a local project has no rename affordance: %v; texts = %v", err, tt.Texts())
+	}
+	if got := state.uiSt().renameID; got != "a" {
+		tst.Fatalf("rename target = %q, want a", got)
+	}
+	if state.activeProject != "b" {
+		tst.Fatal("the pencil must rename, not switch project")
+	}
+}

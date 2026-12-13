@@ -56,6 +56,18 @@ type startServer struct {
 	// listTerminals answers the LIST frame, so a retire test can hold a live
 	// terminal in the fake daemon.
 	listTerminals []map[string]any
+	// verify answers verify.run: the exit code and output a topic's acceptance
+	// check reports. Nil answers a pass.
+	verify *verifyAnswer
+	// policySets counts agent.setPolicies calls, so a test can prove a rule edit
+	// reached a live session.
+	policySets atomic.Int32
+}
+
+// verifyAnswer is one canned acceptance verdict.
+type verifyAnswer struct {
+	ExitCode int
+	Output   string
 }
 
 func (s *startServer) Handle(_ string, f ipc.Frame) ([]ipc.Frame, error) {
@@ -119,6 +131,15 @@ func (s *startServer) Handle(_ string, f ipc.Frame) ([]ipc.Frame, error) {
 			}
 		}
 		result = map[string]any{"sessions": s.sessionsList, "count": len(s.sessionsList)}
+	case protocol.MethodAgentSetPolicies:
+		s.policySets.Add(1)
+		result = map[string]any{}
+	case protocol.MethodVerifyRun:
+		ans := verifyAnswer{Output: "ok"}
+		if s.verify != nil {
+			ans = *s.verify
+		}
+		result = map[string]any{"exit_code": ans.ExitCode, "output": ans.Output}
 	case protocol.MethodAgentSetConfig:
 		result = map[string]any{}
 	case protocol.MethodAgentList:
@@ -141,8 +162,9 @@ func (s *startServer) Handle(_ string, f ipc.Frame) ([]ipc.Frame, error) {
 }
 
 func TestStartACPSessionSendsTheOfficialCommand(t *testing.T) {
-	// Hermetic home: no desktop profile patch to overlay.
+	// Hermetic home: no profile patch to overlay.
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("DSH_HOME", "")
 	// A unix socket path is limited to ~104 bytes on macOS, which t.TempDir
 	// can exceed; /tmp keeps the test portable.
 	dir, err := os.MkdirTemp("/tmp", "codebay-agent-")

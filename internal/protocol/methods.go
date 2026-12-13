@@ -62,6 +62,9 @@ const (
 	MethodAgentList        = "agent.list"
 	MethodAgentSetConfig   = "agent.setConfig"
 	MethodAgentAutoApprove = "agent.autoApprove"
+	// MethodAgentSetPolicies swaps a live session's prohibitions: a rule change
+	// must reach the next turn without discarding the conversation.
+	MethodAgentSetPolicies = "agent.setPolicies"
 	MethodAgentPendingPerm = "agent.pendingPermission"
 	MethodAgentQueue       = "agent.queue"
 	MethodAgentSteer       = "agent.steer"
@@ -74,6 +77,9 @@ const (
 
 	MethodQuotaSnapshot = "quota.snapshot"
 	MethodQuotaTest     = "quota.test"
+
+	// MethodVerifyRun runs a topic's acceptance check on this machine.
+	MethodVerifyRun = "verify.run"
 
 	MethodAttentionAck = "attention.ack"
 )

@@ -4,14 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
+	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/paths"
+	"github.com/codebay-labs/codebay-go/internal/policy"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
@@ -86,10 +89,36 @@ type channelsState struct {
 	refocus              bool
 	expandedTools        map[int64]bool
 	expandedToolItems    map[string]bool
+	expandedMembers      map[string]bool // memberID -> details expanded (default collapsed)
 	loaded               bool
 
-	sessMu   sync.Mutex
-	sessions map[string]*channelMemberSession
+	actMu   sync.Mutex
+	actions map[string]pendingAction // topicID -> prepared hand-off awaiting one click
+
+	// Prohibition editor.
+	polModalOpen      bool
+	polModalChannelID string
+	polModalRemote    string
+	polModalDeny      policy.Capability
+	polModalMatch     string
+	polModalWhy       string
+	polModalReroute   string
+	polModalErr       string
+
+	// Acceptance editor.
+	verModalOpen    bool
+	verModalTopicID string
+	verModalDone    string
+	verModalCommand string
+	verModalRemote  string
+	verModalDir     string
+	verModalErr     string
+
+	expandedVerify map[string]bool // topicID -> verdict output expanded
+
+	sessMu        sync.Mutex
+	sessions      map[string]*channelMemberSession
+	knownSessions map[string]bool // provider session IDs owned by any channel topic/member
 
 	// Create / Edit channel modal.
 	chModalOpen    bool
@@ -117,6 +146,9 @@ type channelsState struct {
 	memModalHandle      string
 	memModalDisplay     string
 	memModalAgent       string
+	memModalModel       string
+	memModalRoleKind    channels.RoleKind
+	memModalKind        channels.MemberKind
 	memModalRemote      string
 	memModalWorkDir     string
 	memModalRole        string
@@ -154,10 +186,15 @@ func (a *App) initChannelsAt(dbPath string) {
 		mentionEsc:           map[string]string{},
 		expandedTools:        map[int64]bool{},
 		expandedToolItems:    map[string]bool{},
+		expandedMembers:      map[string]bool{},
 		sessions:             map[string]*channelMemberSession{},
+		knownSessions:        map[string]bool{},
 	}
 	if store, err := channels.Open(dbPath); err == nil {
 		st.store = store
+		if ids, err := store.ListKnownSessionIDs(); err == nil {
+			st.knownSessions = ids
+		}
 		st.hub = channels.NewHub(store, &appChannelDriver{app: a}, func(channelID, topicID string) {
 			a.post(func() {
 				a.refreshChannelsCache(channelID, topicID)
@@ -191,6 +228,93 @@ func (a *App) closeChannels() {
 	}
 }
 
+// recordChannelSessionID remembers a provider session ID owned by a channel
+// member both in memory and in channels.db so Agent views exclude it immediately.
+func (a *App) recordChannelSessionID(sessionID string) {
+	id := strings.TrimSpace(sessionID)
+	if id == "" || a.channels == nil {
+		return
+	}
+	st := a.channels
+	st.sessMu.Lock()
+	if st.knownSessions == nil {
+		st.knownSessions = map[string]bool{}
+	}
+	already := st.knownSessions[id]
+	st.knownSessions[id] = true
+	store := st.store
+	st.sessMu.Unlock()
+	if !already && store != nil {
+		_ = store.RecordKnownSessionID(id)
+	}
+}
+
+// isChannelSessionID reports whether a provider or daemon session ID belongs to
+// a Channels member rather than a standalone Agent session.
+func (a *App) isChannelSessionID(sessionID string) bool {
+	id := strings.TrimSpace(sessionID)
+	if id == "" {
+		return false
+	}
+	if strings.HasPrefix(id, "chan:") {
+		return true
+	}
+	if a.channels == nil {
+		return false
+	}
+	st := a.channels
+	st.sessMu.Lock()
+	ok := st.knownSessions[id]
+	st.sessMu.Unlock()
+	return ok
+}
+
+// isChannelSession reports whether an indexed AgentSession originated inside a
+// Channel and should be hidden from standalone Agent session lists and search.
+func (a *App) isChannelSession(s agentsession.AgentSession) bool {
+	return a.isChannelSessionID(s.ID) || channels.IsChannelSessionTitle(s.Title)
+}
+
+// filterNonChannelSessions returns a slice containing only standalone Agent
+// sessions, capped to limit when limit > 0.
+func (a *App) filterNonChannelSessions(list []agentsession.AgentSession, limit int) []agentsession.AgentSession {
+	if len(list) == 0 {
+		return list
+	}
+	out := make([]agentsession.AgentSession, 0, len(list))
+	for _, s := range list {
+		if a.isChannelSession(s) {
+			continue
+		}
+		out = append(out, s)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+// channelKnownSessionIDList snapshots all known channel provider session IDs
+// for passing to local and remote agent scans.
+func (a *App) channelKnownSessionIDList() []string {
+	if a.channels == nil {
+		return nil
+	}
+	st := a.channels
+	st.sessMu.Lock()
+	if len(st.knownSessions) == 0 {
+		st.sessMu.Unlock()
+		return nil
+	}
+	out := make([]string, 0, len(st.knownSessions))
+	for id := range st.knownSessions {
+		out = append(out, id)
+	}
+	st.sessMu.Unlock()
+	sort.Strings(out)
+	return out
+}
+
 func (a *App) ensureChannelsLoaded() {
 	if a.channels == nil {
 		a.initChannels()
@@ -212,6 +336,16 @@ func (a *App) refreshChannelsCache(channelID, topicID string) {
 		return
 	}
 	st.list = list
+	if ids, err := st.store.ListKnownSessionIDs(); err == nil {
+		st.sessMu.Lock()
+		if st.knownSessions == nil {
+			st.knownSessions = map[string]bool{}
+		}
+		for id := range ids {
+			st.knownSessions[id] = true
+		}
+		st.sessMu.Unlock()
+	}
 
 	// Ensure activeID points to an existing channel.
 	var activeCh *channels.Channel
@@ -484,7 +618,7 @@ func (a *App) channelClientForRemote(remote string) (*agentClient, *remoteBacken
 		}
 	}
 	if b == nil || b.agent == nil {
-		return nil, nil, fmt.Errorf(t("远端主机 %s 的 ACP 服务未就绪。", "ACP service on remote host %s is not ready."), remote)
+		return nil, nil, fmt.Errorf(t("远端主机 %s 的 Agent 服务未就绪。", "Agent service on remote host %s is not ready."), remote)
 	}
 	return b.agent, b, nil
 }
@@ -493,6 +627,9 @@ func (a *App) channelClientForRemote(remote string) (*agentClient, *remoteBacken
 // configured local or remote daemon and dispatches the formatted group prompt.
 func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest) error {
 	a := d.app
+	if req.ResumeSessionID != "" {
+		a.recordChannelSessionID(req.ResumeSessionID)
+	}
 	sess := a.channelSession(req.Channel.ID, req.Topic.ID, req.Member.ID, req.Member.Remote)
 
 	go func() {
@@ -595,6 +732,15 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 		}
 		if initialPerm != nil {
 			params["initial_permission"] = initialPerm
+		}
+		if req.Member.Model != "" {
+			params["model"] = req.Member.Model
+		}
+		// The daemon on the executing machine enforces the channel's rules; the
+		// window only sends the ones written for that machine.
+		if rules := memberPolicies(req.Channel, req.Member); len(rules) > 0 {
+			params["policies"] = rules
+			params["policy_host"] = req.Member.Remote
 		}
 		var out map[string]any
 		if err := client.callRPC(protocol.MethodAgentStart, params, &out); err != nil {
@@ -850,12 +996,21 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 			st.hub.OnStreamText(chID, topicID, memID, text, true)
 		}
 
+	case protocol.EventAgentPolicy:
+		e, ok := policyEventFrom(ev.Payload)
+		if !ok {
+			return true
+		}
+		a.applyPolicyEvent(chID, topicID, memID, e)
+		return true
+
 	case protocol.EventAgentStatus:
 		var e acpservice.StatusEvent
 		if json.Unmarshal(ev.Payload, &e) != nil {
 			return true
 		}
 		if e.SessionID != "" {
+			a.recordChannelSessionID(e.SessionID)
 			st.hub.OnSessionID(chID, topicID, memID, e.SessionID)
 		}
 		switch e.Status {
@@ -892,6 +1047,9 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 				st.hub.OnTurnError(chID, topicID, memID, turnErr)
 			} else {
 				st.hub.OnTurnDone(context.Background(), chID, topicID, memID, finalText)
+				// The claim is now testable: let the machine that owns the
+				// toolchain decide whether the topic is done.
+				a.maybeVerifyAfterTurn(chID, topicID, memID)
 			}
 		case acpservice.StatusFailed:
 			st.sessMu.Lock()
@@ -1088,6 +1246,31 @@ func (a *App) channelSetMemberAutoApprove(chID string, m channels.Member, enable
 	a.refreshChannelsCache(chID, st.activeTopicID)
 }
 
+// channelMemberModels lists the models one member can run on: its live session's
+// advertisement when it has one, else the cached menu catalog of that agent on
+// that host and directory. configID is empty when neither knows the models yet.
+func (a *App) channelMemberModels(remote, kind, dir, memID string) (configID string, choices []acp.ConfigValue) {
+	st := a.channels
+	if st != nil && memID != "" {
+		key := channels.SessionKey(st.activeID, st.activeTopicID, memID)
+		st.sessMu.Lock()
+		var config []acp.ConfigOption
+		if s := st.sessions[key]; s != nil {
+			config = s.config
+		}
+		st.sessMu.Unlock()
+		if opt, ok := acp.FindConfig(config, "model"); ok && len(opt.Options) > 0 {
+			return opt.ID, opt.Options
+		}
+	}
+	if c, ok := a.loadCatalog(remote, kind, dir); ok {
+		if opt, ok := acp.FindConfig(c.Config, "model"); ok && len(opt.Options) > 0 {
+			return opt.ID, opt.Options
+		}
+	}
+	return "", nil
+}
+
 // channelMemberModeOptions returns the live permission mode choices advertised
 // by the member's ACP session in topicID (either via configOptions or modes).
 func (a *App) channelMemberModeOptions(chID, topicID, memID string) (configID, current string, choices []channelModeChoice, pendingValue string) {
@@ -1132,9 +1315,9 @@ func (a *App) channelMemberModeOptions(chID, topicID, memID string) (configID, c
 	return "", "", nil, ""
 }
 
-// channelSetMemberMode switches a member's ACP permission mode live (idle
-// applies immediately; running queues automatically at the next turn boundary).
-func (a *App) channelSetMemberMode(chID, topicID, memID, configID, value string) {
+// channelSetMemberConfig switches one of a member's session settings live (idle
+// applies immediately; a permission change queues for the next turn boundary).
+func (a *App) channelSetMemberConfig(chID, topicID, memID, configID, value string) {
 	st := a.channels
 	if st == nil || configID == "" || value == "" {
 		return

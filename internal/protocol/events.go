@@ -22,6 +22,9 @@ const (
 	EventAgentQueue    = "agent.queue"
 	EventAgentElicit   = "agent.elicit"
 	EventAgentStderr   = "agent.stderr"
+	// EventAgentPolicy reports a tool call a channel prohibition refused, so the
+	// conversation can say why and name who should do the work instead.
+	EventAgentPolicy = "agent.policy"
 )
 
 // SubscribeParams is the body of events.subscribe. An empty Kinds list means

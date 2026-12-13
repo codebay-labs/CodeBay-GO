@@ -1478,14 +1478,17 @@ func (a *App) agentActivityBar(c *ui.Context, tab *Tab) {
 // wait still looks alive instead of a frozen page.
 func (a *App) agentLiveRow(c *ui.Context, tab *Tab) {
 	p := a.palette
-	ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, agentSpinnerFrame()).Font(homeMonoFont).FontSize(12).TextColor(p.Brand)
-		ui.Text(c, agentLiveLabel(tab)).FontSize(11.5).TextColor(p.Brand).MaxLines(1).Ellipsis("…")
+		// The phase names a whole command: let it take the room left over and
+		// cut it short, so the seconds beside it stay on one line.
+		ui.Text(c, agentLiveLabel(tab)).FontSize(11.5).TextColor(p.Brand).
+			Grow(1).MinWidth(0).MaxLines(1).Ellipsis("…")
 		secs := int64(0)
 		if tab.agentTurnMs > 0 {
 			secs = (time.Now().UnixMilli() - tab.agentTurnMs) / 1000
 		}
-		ui.Text(c, fmt.Sprintf(t("用时 %d 秒", "%ds elapsed"), secs)).FontSize(10.5).TextColor(p.Faint)
+		ui.Text(c, fmt.Sprintf(t("用时 %d 秒", "%ds elapsed"), secs)).FontSize(10.5).TextColor(p.Faint).Shrink(0)
 	})
 }
 

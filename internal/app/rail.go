@@ -402,42 +402,26 @@ func (a *App) projectSwitchRow(c *ui.Context) {
 		}
 		ui.Popover(c, button, &a.projectMenuOpen, func() {
 			ui.Column(c).Padding(4).Gap(2).MinWidth(200).Children(func() {
-				for _, item := range a.projectList {
-					pr := item
-					row := ui.Row(c).Height(28).Padding(0, 6).Gap(8).Radius(6).AlignItems(ui.Center).Label(pr.Name)
-					switch {
-					case pr.ID == a.activeProject:
-						row.Background(p.SelectedRow)
-					case row.Hovered():
-						row.Background(p.Hover)
+				// Local projects form one group and each SSH host another, so a
+				// long list reads by where the files live. A lone group needs
+				// no heading.
+				remotes := make([]string, len(a.projectList))
+				for i, item := range a.projectList {
+					remotes[i] = item.Remote
+				}
+				hosts := hostOrder(remotes)
+				for gi, host := range hosts {
+					if len(hosts) > 1 {
+						if gi > 0 {
+							ui.Box(c).Height(4)
+						}
+						ui.Text(c, hostLabel(host)).FontSize(10).Bold().TextColor(p.Faint).Padding(2, 6, 2, 6).MaxLines(1).Ellipsis("…")
 					}
-					row.Children(func() {
-						a.projectMark(c, pr, 16)
-						ui.Text(c, pr.Name).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
-						if pr.Remote != "" {
-							ui.Text(c, "SSH").FontSize(9).TextColor(p.Faint)
+					for _, item := range a.projectList {
+						if item.Remote != host {
+							continue
 						}
-					})
-					row.ContextMenu(func(m *ui.Menu) {
-						if m.Item(t("重命名…", "Rename…")).Chosen() {
-							a.projectMenuOpen = false
-							a.beginRename(pr)
-						}
-						if pr.Remote != "" {
-							if m.Item(t("设置…", "Settings…")).Chosen() {
-								a.projectMenuOpen = false
-								a.beginProjectSettings(pr)
-							}
-						}
-						if m.Item(t("移除项目…", "Remove project…")).Chosen() {
-							a.projectMenuOpen = false
-							st := a.uiSt()
-							st.removeID, st.removeName = pr.ID, pr.Name
-						}
-					})
-					if row.Clicked() {
-						a.projectMenuOpen = false
-						a.switchProject(pr.ID)
+						a.projectMenuRow(c, item, len(hosts) > 1)
 					}
 				}
 			})
@@ -459,6 +443,101 @@ func (a *App) projectSwitchRow(c *ui.Context) {
 		}
 	})
 	a.drawerDivider(c)
+}
+
+// hostOrder lists the distinct hosts of a project list: local ("") first, then
+// each SSH destination in alphabetical order. Projects keep their own order
+// inside a host.
+func hostOrder(remotes []string) []string {
+	seen := map[string]bool{}
+	var hosts []string
+	for _, remote := range remotes {
+		if !seen[remote] {
+			seen[remote] = true
+			hosts = append(hosts, remote)
+		}
+	}
+	sort.Slice(hosts, func(i, j int) bool {
+		if (hosts[i] == "") != (hosts[j] == "") {
+			return hosts[i] == ""
+		}
+		return strings.ToLower(hosts[i]) < strings.ToLower(hosts[j])
+	})
+	return hosts
+}
+
+// hostLabel names a host group: local, or the SSH destination itself.
+func hostLabel(host string) string {
+	if host == "" {
+		return t("本地", "Local")
+	}
+	return host
+}
+
+// projectMenuRow is one project of the switcher's popover. Inside a host group
+// the host is the heading, so the row drops its own SSH tag.
+func (a *App) projectMenuRow(c *ui.Context, pr projects.Project, grouped bool) {
+	p := a.palette
+	row := ui.Row(c).Height(28).Padding(0, 6).Gap(8).Radius(6).AlignItems(ui.Center).Label(pr.Name)
+	switch {
+	case pr.ID == a.activeProject:
+		row.Background(p.SelectedRow)
+	case row.Hovered():
+		row.Background(p.Hover)
+	}
+	renamed := false
+	row.Children(func() {
+		a.projectMark(c, pr, 16)
+		ui.Text(c, pr.Name).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+		if pr.Remote != "" && !grouped {
+			ui.Text(c, "SSH").FontSize(9).TextColor(p.Faint)
+		}
+		// A visible rename affordance for every project, local or SSH: the
+		// context menu alone is easy to miss.
+		if row.Hovered() {
+			edit := ui.Row(c.Key("proj-rename:" + pr.ID)).Width(18).Height(18).Radius(4).Shrink(0).
+				Label(t("重命名", "Rename")).Tooltip(t("重命名", "Rename"))
+			if edit.Hovered() {
+				edit.Background(p.ChipHover)
+			}
+			edit.Children(func() {
+				ui.Box(c).Width(18).Height(18).Center().Children(func() {
+					if svg := Chrome("pencil"); svg != nil {
+						ui.Icon(c, svg).Size(11, 11).TextColor(p.Muted)
+					}
+				})
+			})
+			if edit.Clicked() {
+				renamed = true
+			}
+		}
+	})
+	if renamed {
+		a.projectMenuOpen = false
+		a.beginRename(pr)
+		return
+	}
+	row.ContextMenu(func(m *ui.Menu) {
+		if m.Item(t("重命名…", "Rename…")).Chosen() {
+			a.projectMenuOpen = false
+			a.beginRename(pr)
+		}
+		if pr.Remote != "" {
+			if m.Item(t("设置…", "Settings…")).Chosen() {
+				a.projectMenuOpen = false
+				a.beginProjectSettings(pr)
+			}
+		}
+		if m.Item(t("移除项目…", "Remove project…")).Chosen() {
+			a.projectMenuOpen = false
+			st := a.uiSt()
+			st.removeID, st.removeName = pr.ID, pr.Name
+		}
+	})
+	if row.Clicked() {
+		a.projectMenuOpen = false
+		a.switchProject(pr.ID)
+	}
 }
 
 // ideaProjectAvatars are IntelliJ's RecentProject avatar gradients, read from

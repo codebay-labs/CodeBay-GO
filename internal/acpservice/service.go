@@ -20,6 +20,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/launch"
+	"github.com/codebay-labs/codebay-go/internal/policy"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
@@ -56,11 +57,20 @@ type StartParams struct {
 	Attachments []Attachment `json:"attachments,omitempty"`
 	// Resume is a provider session id to reopen (session/load).
 	Resume string `json:"resume,omitempty"`
+	// Model is the config value the session must run on, applied once the agent
+	// advertises its options. Empty leaves the agent's own choice.
+	Model string `json:"model,omitempty"`
 	// Restore marks a launch-time reopen: a provider that refuses the id
 	// fails the start instead of fabricating a replacement session.
 	Restore     bool               `json:"restore,omitempty"`
 	AutoApprove bool               `json:"auto_approve,omitempty"`
 	InitialPerm *PendingPermission `json:"initial_permission,omitempty"`
+	// Policies are the channel's hard prohibitions for this machine, and
+	// PolicyHost is the host they were written for. They outrank AutoApprove and
+	// the agent's own permission modes: a rule is a person's decision, not a
+	// permission prompt the user can wave through.
+	Policies   []policy.Rule `json:"policies,omitempty"`
+	PolicyHost string        `json:"policy_host,omitempty"`
 	Version     string             `json:"version,omitempty"`
 }
 
@@ -321,6 +331,12 @@ type Session struct {
 	agentIx        map[string]int
 	activityInputs map[string]activityInput
 
+	policies   []policy.Rule
+	policyHost string
+	// policyHits keeps one report per tool call: an agent retries a denied
+	// command, and the topic must not fill with the same refusal.
+	policyHits map[string]bool
+
 	turnBase    map[string]string
 	turnChanges []FileStat
 	turnAdded   int
@@ -374,6 +390,7 @@ func (s *Service) Start(_ context.Context, raw json.RawMessage) (any, error) {
 		id: p.ID, project: p.ProjectID, agent: p.Agent, cwd: p.Cwd, title: p.Title,
 		status: StatusStarting, timeline: acp.NewTimeline(), cancel: cancel,
 		started: time.Now(), autoApprove: p.AutoApprove,
+		policies: p.Policies, policyHost: p.PolicyHost, policyHits: map[string]bool{},
 	}
 	s.sessions[p.ID] = sess
 	s.mu.Unlock()
@@ -443,6 +460,7 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	var info acp.SessionInfo
 	loaded := false
 	loadWarning := ""
+	var resumed dshModel
 	if p.Resume != "" && init.AgentCapabilities.CanLoadSession() {
 		// Reopening replays the transcript as session/update chunks; the user's
 		// own messages arrive as user_message_chunk only during this replay.
@@ -457,7 +475,9 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 				// A resume-only agent (DSH) never replays; fold its on-disk
 				// transcript so the reopened tab shows the conversation.
 				home, _ := os.UserHomeDir()
-				for _, u := range dshHistoryUpdates(home, p.Resume) {
+				updates, sel := dshHistory(home, p.Resume)
+				resumed = sel
+				for _, u := range updates {
 					s.onUpdate(sess, u)
 				}
 			} else {
@@ -527,6 +547,9 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	sess.currentMode = info.CurrentMode
 	sess.status = StatusReady
 	sess.mu.Unlock()
+	if err := s.applyStartModel(sess, p.Model, resumed); err != nil && loadWarning == "" {
+		loadWarning = "model not restored: " + err.Error()
+	}
 	if p.InitialPerm != nil {
 		if err := s.applyPermissionNow(sess, *p.InitialPerm); err != nil {
 			// Best-effort at start: report non-fatally so the session remains usable.
@@ -605,6 +628,10 @@ func (s *Service) onUpdate(sess *Session, u acp.Update) {
 			}
 		}
 	}
+	// Watchdog: an agent that never asks for permission cannot be refused in
+	// advance, so a forbidden call already on its way is cut off here. Replay is
+	// history, not a call to stop.
+	watch := u.SessionUpdate == "tool_call" && !replaying
 	type out struct {
 		index   int
 		entry   acp.Entry
@@ -622,6 +649,16 @@ func (s *Service) onUpdate(sess *Session, u acp.Update) {
 		})
 	}
 	sess.mu.Unlock()
+	if watch {
+		tc := acp.ToolCall{
+			ToolCallID: u.ToolCallID, Title: u.Title, Kind: u.Kind, RawInput: u.RawInput,
+		}
+		if rule := s.policyRefusal(sess, tc); rule != nil {
+			s.reportPolicy(sess, tc, rule, true)
+			s.cancelForSteer(sess)
+			s.emitStatus(sess, rule.Denial()+"；已中止本轮。"+rule.Note())
+		}
+	}
 	// A load replay folds silently: the adapter streams history in small slices,
 	// and forwarding each chunk would grow the tab round by round. One snapshot
 	// after the load carries the whole timeline instead.
@@ -708,7 +745,70 @@ func (s *Service) onStderr(sess *Session, line string) {
 	s.emit(protocol.EventAgentStderr, StderrEvent{ID: id, Line: line})
 }
 
+// PolicyEvent reports one refused tool call: the rule that refused it, the call
+// it refused, and whether the turn was stopped because the agent never asked.
+type PolicyEvent struct {
+	ID         string      `json:"id"`
+	Rule       policy.Rule `json:"rule"`
+	ToolCallID string      `json:"tool_call_id,omitempty"`
+	Title      string      `json:"title,omitempty"`
+	Command    string      `json:"command,omitempty"`
+	// Stopped is true when the call was already running: an agent that never
+	// asks for permission cannot be refused in advance, only cut off.
+	Stopped bool `json:"stopped,omitempty"`
+}
+
+// policyRefusal answers a tool call the channel forbids, or nil when it is
+// allowed. It runs before auto-approve and before the agent's own modes, so no
+// permission setting can wave a prohibition through.
+func (s *Service) policyRefusal(sess *Session, tc acp.ToolCall) *policy.Rule {
+	sess.mu.Lock()
+	rules, host := sess.policies, sess.policyHost
+	sess.mu.Unlock()
+	if len(rules) == 0 {
+		return nil
+	}
+	caps, text := policy.Classify(tc.Title, tc.Kind, tc.RawInput)
+	return policy.Check(rules, host, caps, text)
+}
+
+// reportPolicy tells the window once per tool call. The reason and the reroute
+// ride in the rule itself: ACP's permission answer is only an option id, so this
+// event is how the conversation learns why it was refused.
+func (s *Service) reportPolicy(sess *Session, tc acp.ToolCall, rule *policy.Rule, stopped bool) {
+	sess.mu.Lock()
+	if sess.policyHits == nil {
+		sess.policyHits = map[string]bool{}
+	}
+	key := tc.ToolCallID
+	if key == "" {
+		key = tc.Title
+	}
+	if sess.policyHits[key] {
+		sess.mu.Unlock()
+		return
+	}
+	sess.policyHits[key] = true
+	sess.mu.Unlock()
+	_, text := policy.Classify(tc.Title, tc.Kind, tc.RawInput)
+	s.emit(protocol.EventAgentPolicy, PolicyEvent{
+		ID: sess.id, Rule: *rule, ToolCallID: tc.ToolCallID,
+		Title: tc.Title, Command: text, Stopped: stopped,
+	})
+}
+
 func (s *Service) onPermission(ctx context.Context, sess *Session, req acp.PermissionRequest) (string, bool) {
+	if rule := s.policyRefusal(sess, req.ToolCall); rule != nil {
+		s.reportPolicy(sess, req.ToolCall, rule, false)
+		// Prefer an explicit refusal so the agent reads a decision rather than a
+		// dropped request; a request with no reject option is cancelled.
+		for _, o := range req.Options {
+			if o.Kind == "reject_once" || o.Kind == "reject_always" {
+				return o.OptionID, true
+			}
+		}
+		return "", false
+	}
 	sess.mu.Lock()
 	auto := sess.autoApprove && !sess.ownModes()
 	closed := sess.closed
@@ -1391,6 +1491,69 @@ func (s *Service) applyPendingPermission(sess *Session) {
 		s.emitStatus(sess, message)
 	}
 	s.emitMeta(sess)
+}
+
+// SetPoliciesParams is the body of agent.setPolicies.
+type SetPoliciesParams struct {
+	ID         string        `json:"id"`
+	Policies   []policy.Rule `json:"policies"`
+	PolicyHost string        `json:"policy_host,omitempty"`
+}
+
+// SetPolicies replaces a live session's prohibitions. Editing a rule must not
+// cost the member its conversation, so the swap happens in place and the next
+// tool call is judged by the new rules.
+func (s *Service) SetPolicies(_ context.Context, raw json.RawMessage) (any, error) {
+	var p SetPoliciesParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
+	}
+	sess := s.session(p.ID)
+	if sess == nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "no agent session %q", p.ID)
+	}
+	sess.mu.Lock()
+	sess.policies = p.Policies
+	sess.policyHost = p.PolicyHost
+	// A rule that was lifted must not keep suppressing reports for a call the
+	// agent retries.
+	sess.policyHits = map[string]bool{}
+	sess.mu.Unlock()
+	return map[string]any{"id": p.ID}, nil
+}
+
+// applyStartModel puts a session on the model it should run on: the caller's
+// explicit pick, else the one the reopened conversation last used. A model the
+// agent no longer offers is left alone, so the session keeps its own default.
+func (s *Service) applyStartModel(sess *Session, explicit string, resumed dshModel) error {
+	sess.mu.Lock()
+	config := append([]acp.ConfigOption(nil), sess.config...)
+	sess.mu.Unlock()
+	opt, ok := acp.FindConfig(config, "model")
+	if !ok || len(opt.Options) == 0 {
+		return nil
+	}
+	value := explicit
+	if value == "" && resumed.Provider != "" && resumed.Model != "" {
+		// DSH's model value is a JSON string holding [provider, model].
+		pair, _ := json.Marshal([]string{resumed.Provider, resumed.Model})
+		quoted, _ := json.Marshal(string(pair))
+		value = string(quoted)
+	}
+	if value != "" {
+		if err := s.applyPermissionNow(sess, PendingPermission{Kind: "config", ConfigID: opt.ID, Value: value}); err != nil {
+			return err
+		}
+	}
+	// The transcript records the thinking effort alongside the model; an
+	// explicit pick says nothing about it, so leave the agent's own choice.
+	if explicit == "" && resumed.Effort != "" {
+		if effort, ok := acp.FindConfig(config, "thought_level"); ok {
+			quoted, _ := json.Marshal(resumed.Effort)
+			return s.applyPermissionNow(sess, PendingPermission{Kind: "config", ConfigID: effort.ID, Value: string(quoted)})
+		}
+	}
+	return nil
 }
 
 // applyPermissionNow sends one permission choice to a ready session.

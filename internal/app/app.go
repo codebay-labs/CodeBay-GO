@@ -1041,26 +1041,27 @@ func (a *App) sessionByID(projectID, id string) (agentsession.AgentSession, bool
 	return agentsession.AgentSession{}, false
 }
 
-// sessionsOf returns the indexed sessions of a project, newest first, filtered
-// to agents enabled in that project's settings scope.
+// sessionsOf returns the indexed sessions of a project, newest first, excluding
+// channel member conversations and filtered to agents enabled in that project's
+// settings scope.
 func (a *App) sessionsOf(projectID string) []agentsession.AgentSession {
 	raw := a.sessions[projectID]
 	if len(raw) == 0 {
 		return raw
 	}
-	p, ok := a.project(projectID)
-	if !ok {
-		return raw
-	}
-	values := a.settingsValuesForHost(p.Remote)
-	if values == nil {
-		return raw
+	var values map[string]any
+	if p, ok := a.project(projectID); ok {
+		values = a.settingsValuesForHost(p.Remote)
 	}
 	out := make([]agentsession.AgentSession, 0, len(raw))
 	for _, s := range raw {
-		if s.Agent == "" || agentEnabledIn(values, string(s.Agent)) {
-			out = append(out, s)
+		if a.isChannelSession(s) {
+			continue
 		}
+		if values != nil && s.Agent != "" && !agentEnabledIn(values, string(s.Agent)) {
+			continue
+		}
+		out = append(out, s)
 	}
 	return out
 }
@@ -1782,6 +1783,7 @@ func (a *App) View(c *ui.Context) {
 	a.dockDialogs(c)
 	a.wbAllModals(c)
 	a.channelsModals(c)
+	a.channelPolicyModals(c)
 	a.syncWindowTitle()
 
 	a.errorToasts(c)
@@ -1865,6 +1867,13 @@ func (a *App) agentSettingsFor(p projects.Project, kind string) launch.Settings 
 // same line its opt-in migration draws.
 func (a *App) agentEnabled(kind string) bool {
 	return agentEnabledIn(a.agentSettingsValues(), kind)
+}
+
+// agentScopeKnown reports whether the active project's settings have loaded. A
+// remote host answers nil until its bootstrap fetches settings.json; callers
+// must not read that gap as "every agent is disabled".
+func (a *App) agentScopeKnown() bool {
+	return a.agentSettingsValues() != nil
 }
 
 // agentEnabledFor reports whether an agent is enabled in a project's scope.

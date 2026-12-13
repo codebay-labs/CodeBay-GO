@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 )
@@ -73,6 +74,9 @@ func (a *App) openAddMemberModal(channelID string) {
 	st.memModalHandle = ""
 	st.memModalDisplay = ""
 	st.memModalAgent = string(launch.Claude)
+	st.memModalModel = ""
+	st.memModalRoleKind = channels.RoleNone
+	st.memModalKind = channels.MemberExec
 	st.memModalRemote = ""
 	st.memModalWorkDir = ""
 	st.memModalRole = ""
@@ -102,6 +106,9 @@ func (a *App) openEditMemberModal(m channels.Member) {
 	st.memModalHandle = m.Handle
 	st.memModalDisplay = m.DisplayName
 	st.memModalAgent = m.AgentKind
+	st.memModalModel = m.Model
+	st.memModalRoleKind = channels.NormalizeRoleKind(m.RoleKind)
+	st.memModalKind = channels.NormalizeMemberKind(m.Kind)
 	st.memModalRemote = m.Remote
 	st.memModalWorkDir = m.WorkDir
 	st.memModalRole = m.Role
@@ -211,7 +218,7 @@ func (a *App) channelsModals(c *ui.Context) {
 			}
 			ui.Column(c).Width(460).Gap(10).Children(func() {
 				ui.Text(c, title).FontSize(15).Bold().TextColor(p.Ink)
-				ui.Text(c, t("每个话题拥有独立的消息时间线和 Agent 会话上下文，同时复用本频道的全部共享成员。", "Each topic has its own isolated message timeline and ACP sessions while sharing this channel's member roster.")).
+				ui.Text(c, t("每个话题拥有独立的消息时间线和 Agent 会话上下文，同时复用本频道的全部共享成员。", "Each topic has its own isolated message timeline and agent sessions while sharing this channel's member roster.")).
 					FontSize(11).TextColor(p.Faint)
 
 				ui.Column(c).FillWidth().Gap(4).Children(func() {
@@ -285,9 +292,9 @@ func (a *App) channelsModals(c *ui.Context) {
 	if st.memModalOpen {
 		open := true
 		ui.Modal(c, &open, func() {
-			title := t("添加 ACP 成员", "Add ACP Member")
+			title := t("添加成员", "Add member")
 			if st.memModalEditID != "" {
-				title = t("编辑 ACP 成员", "Edit ACP Member")
+				title = t("编辑成员", "Edit member")
 			}
 			ui.Column(c).Width(520).Gap(9).Children(func() {
 				ui.Text(c, title).FontSize(15).Bold().TextColor(p.Ink)
@@ -339,7 +346,75 @@ func (a *App) channelsModals(c *ui.Context) {
 				})
 
 				ui.Column(c).FillWidth().Gap(4).Children(func() {
-					ui.Text(c, t("ACP Agent 类型", "ACP Agent")).FontSize(11).TextColor(p.Muted)
+					ui.Text(c, t("工种（决定默认模型与该派什么活）", "Trade (sets the default model and what work fits)")).
+						FontSize(11).TextColor(p.Muted)
+					ui.Row(c).FillWidth().Wrap().Gap(5).Children(func() {
+						for _, rk := range append([]channels.RoleKind{channels.RoleNone}, channels.RoleKinds...) {
+							role := rk
+							chip := ui.ButtonBase(c.Key("mem-role:"+string(role))).Height(23).Padding(0, 8).Radius(6).Label(role.Label())
+							if st.memModalRoleKind == role {
+								chip.Background(hexaAlpha(p.Brand, 0.16)).Border(1, p.Brand)
+							} else {
+								chip.Background(p.Chip)
+								if chip.Hovered() {
+									chip.Background(p.ChipHover)
+								}
+							}
+							chip.Children(func() {
+								col := p.Ink
+								if st.memModalRoleKind == role {
+									col = p.Brand
+								}
+								ui.Text(c, role.Label()).FontSize(10.5).TextColor(col)
+							})
+							if chip.Clicked() {
+								st.memModalRoleKind = role
+								// A trade suggests a kind; the owner can still override it below.
+								st.memModalKind = role.SuggestedKind()
+							}
+						}
+					})
+					if hint := st.memModalRoleKind.DefaultModelHint(); hint != "" {
+						ui.Text(c, t("这类活通常用：", "Usually wants: ")+hint).FontSize(10).TextColor(p.Faint)
+					}
+				})
+
+				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, t("成员类型", "Member type")).FontSize(11).TextColor(p.Muted).Shrink(0)
+					for _, mk := range []channels.MemberKind{channels.MemberExec, channels.MemberJudge} {
+						kind := mk
+						label := t("产能型（在机器上干活）", "Executes on a machine")
+						if kind == channels.MemberJudge {
+							label = t("判断型（只读与给意见）", "Judges only")
+						}
+						chip := ui.ButtonBase(c.Key("mem-kind:"+string(kind))).Height(23).Padding(0, 8).Radius(6).Label(label)
+						if st.memModalKind == kind {
+							chip.Background(hexaAlpha(p.Green, 0.16)).Border(1, p.Green)
+						} else {
+							chip.Background(p.Chip)
+							if chip.Hovered() {
+								chip.Background(p.ChipHover)
+							}
+						}
+						chip.Children(func() {
+							col := p.Ink
+							if st.memModalKind == kind {
+								col = p.Green
+							}
+							ui.Text(c, label).FontSize(10.5).TextColor(col)
+						})
+						if chip.Clicked() {
+							st.memModalKind = kind
+						}
+					}
+				})
+				if st.memModalKind == channels.MemberJudge {
+					ui.Text(c, t("判断型成员不执行命令、不改文件，也不会被派去做需要工具链的活。", "A judging member runs no commands, edits no files, and is never routed toolchain work.")).
+						FontSize(10).TextColor(p.Faint).MaxLines(2)
+				}
+
+				ui.Column(c).FillWidth().Gap(4).Children(func() {
+					ui.Text(c, t("Agent 类型", "Agent")).FontSize(11).TextColor(p.Muted)
 					ui.Row(c).FillWidth().Wrap().Gap(5).Children(func() {
 						for _, k := range launch.BuiltinKinds() {
 							ag, err := launch.Builtin(k)
@@ -364,6 +439,9 @@ func (a *App) channelsModals(c *ui.Context) {
 								})
 							})
 							if chip.Clicked() {
+								if st.memModalAgent != kind {
+									st.memModalModel = "" // another agent's models are its own
+								}
 								st.memModalAgent = kind
 							}
 						}
@@ -379,6 +457,11 @@ func (a *App) channelsModals(c *ui.Context) {
 						ui.Text(c, t("唯一项目地址（绝对路径）", "Project directory (absolute path)")).FontSize(11).TextColor(p.Muted)
 						ui.TextInput(c, &st.memModalWorkDir).Placeholder("/Users/... or /home/...").FillWidth()
 					})
+				})
+
+				ui.Column(c).FillWidth().Gap(3).Children(func() {
+					ui.Text(c, t("模型（默认跟随 Agent 自己的设置）", "Model (default follows the agent's own setting)")).FontSize(11).TextColor(p.Muted)
+					a.memberModelPicker(c, st)
 				})
 
 				ui.Column(c).FillWidth().Gap(3).Children(func() {
@@ -398,11 +481,11 @@ func (a *App) channelsModals(c *ui.Context) {
 
 				ui.Row(c).FillWidth().Gap(16).AlignItems(ui.Center).Children(func() {
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Switch(c, &st.memModalEnabled)
+						a.switchControl(c, &st.memModalEnabled)
 						ui.Text(c, t("启用成员", "Enabled")).FontSize(11.5).TextColor(p.Ink)
 					})
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Switch(c, &st.memModalAutoApprove)
+						a.switchControl(c, &st.memModalAutoApprove)
 						ui.Text(c, t("自动审批工具调用", "Auto-approve tool calls")).FontSize(11.5).TextColor(p.Ink)
 					})
 				})
@@ -587,6 +670,70 @@ func (a *App) commitTopicModal() bool {
 	return true
 }
 
+// memberModelPicker is the member's own model dropdown. The models come from the
+// agent, so a member whose agent has not advertised them yet says so rather than
+// offering a guess; provider buckets become submenus, as the agent grouped them.
+func (a *App) memberModelPicker(c *ui.Context, st *channelsState) {
+	p := a.palette
+	_, choices := a.channelMemberModels(strings.TrimSpace(st.memModalRemote), st.memModalAgent,
+		strings.TrimSpace(st.memModalWorkDir), st.memModalEditID)
+	if len(choices) == 0 {
+		ui.Text(c, t("尚未拿到该 Agent 的模型列表：先与该成员对话一次，或打开一次该 Agent 的新会话页。", "This agent's model list is not known yet: talk to the member once, or open its new-session page first.")).
+			FontSize(10.5).TextColor(p.Faint).MaxLines(2)
+		return
+	}
+	fallback := t("默认（跟随 Agent）", "Default (agent's choice)")
+	label := fallback
+	for _, v := range choices {
+		if v.Value == st.memModalModel {
+			label = memberModelLabel(v)
+			if v.GroupName != "" {
+				label = v.GroupName + " · " + label
+			}
+			break
+		}
+	}
+	ui.PopoverMenuButton(c, label, func(m *ui.Menu) {
+		if m.Item(fallback).Checked(st.memModalModel == "").Chosen() {
+			st.memModalModel = ""
+		}
+		groups := map[string][]acp.ConfigValue{}
+		var order []string
+		for _, v := range choices {
+			if _, seen := groups[v.GroupName]; !seen {
+				order = append(order, v.GroupName)
+			}
+			groups[v.GroupName] = append(groups[v.GroupName], v)
+		}
+		for _, name := range order {
+			items := groups[name]
+			add := func(menu *ui.Menu) {
+				for _, v := range items {
+					value := v.Value
+					if menu.Item(memberModelLabel(v)).Checked(value == st.memModalModel).Chosen() {
+						st.memModalModel = value
+					}
+				}
+			}
+			if name == "" {
+				add(m)
+				continue
+			}
+			m.Separator()
+			m.Submenu(name, add)
+		}
+	})
+}
+
+// memberModelLabel names one model choice: the agent's own label, else the value
+// as a person reads it.
+func memberModelLabel(v acp.ConfigValue) string {
+	if name := strings.TrimSpace(v.Name); name != "" {
+		return name
+	}
+	return modelDisplayName(acp.HumanValue(v.Value))
+}
+
 func (a *App) commitMemberModal() bool {
 	st := a.channels
 	if st == nil || st.store == nil {
@@ -615,6 +762,9 @@ func (a *App) commitMemberModal() bool {
 		Handle:      handle,
 		DisplayName: strings.TrimSpace(st.memModalDisplay),
 		AgentKind:   agentKind,
+		Model:       strings.TrimSpace(st.memModalModel),
+		RoleKind:    st.memModalRoleKind,
+		Kind:        st.memModalKind,
 		Remote:      strings.TrimSpace(st.memModalRemote),
 		WorkDir:     workDir,
 		Role:        strings.TrimSpace(st.memModalRole),
@@ -633,6 +783,7 @@ func (a *App) commitMemberModal() bool {
 		return true
 	}
 
+	old, _ := st.store.GetMember(mem.ID)
 	updated, endpointChanged, err := st.store.UpdateMember(mem)
 	if err != nil {
 		st.memModalErr = err.Error()
@@ -640,6 +791,13 @@ func (a *App) commitMemberModal() bool {
 	}
 	if endpointChanged && st.hub != nil {
 		st.hub.NotifyMemberEndpointChanged(updated.ChannelID, updated.ID)
+	}
+	// A model change must reach the session already running, not only the next
+	// one: the endpoint is unchanged, so nothing else restarts it.
+	if !endpointChanged && updated.Model != old.Model && updated.Model != "" {
+		if cfgID, _ := a.channelMemberModels(updated.Remote, updated.AgentKind, updated.WorkDir, updated.ID); cfgID != "" {
+			a.channelSetMemberConfig(updated.ChannelID, st.activeTopicID, updated.ID, cfgID, updated.Model)
+		}
 	}
 	a.refreshChannelsCache(updated.ChannelID, st.activeTopicID)
 	return true

@@ -2,6 +2,7 @@ package launch
 
 import (
 	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 )
@@ -9,6 +10,7 @@ import (
 func TestACPCommands(t *testing.T) {
 	// Hermetic home: no desktop profile patch to overlay.
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("DSH_HOME", "")
 	cases := []struct {
 		kind Kind
 		want []string
@@ -65,6 +67,7 @@ func TestACPCommandAppliesOverrides(t *testing.T) {
 func TestACPCommandOverlaysDesktopProviders(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("DSH_HOME", "")
 	agent, _ := Builtin(DeepSeek)
 	argv, err := agent.ACPCommand(Settings{})
 	if err != nil {
@@ -77,7 +80,7 @@ func TestACPCommandOverlaysDesktopProviders(t *testing.T) {
 	if err := os.MkdirAll(home+"/.dsh/profiles/desktop", 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(patch, []byte("[]"), 0o644); err != nil {
+	if err := os.WriteFile(patch, []byte("- id: llm-pi-ai\n  config:\n    providers: {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	argv, err = agent.ACPCommand(Settings{})
@@ -87,6 +90,64 @@ func TestACPCommandOverlaysDesktopProviders(t *testing.T) {
 	want := []string{"dsh", "--profile", "acp", "--patch", patch}
 	if !reflect.DeepEqual(argv, want) {
 		t.Fatalf("argv %v, want %v", argv, want)
+	}
+}
+
+// TestACPCommandFallsBackToTheWebProviders covers a headless server: it has no
+// desktop profile, but the web profile carries the user's model providers.
+func TestACPCommandFallsBackToTheWebProviders(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("DSH_HOME", "")
+	agent, _ := Builtin(DeepSeek)
+	desktop := home + "/.dsh/profiles/desktop/cordis.patch.yml"
+	web := home + "/.dsh/profiles/web/cordis.patch.yml"
+	for _, path := range []string{desktop, web} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An empty desktop layer carries no providers; the web one does.
+	if err := os.WriteFile(desktop, []byte("[]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(web, []byte("- id: llm-pi-ai\n  config:\n    providers: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	argv, err := agent.ACPCommand(Settings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"dsh", "--profile", "acp", "--patch", web}
+	if !reflect.DeepEqual(argv, want) {
+		t.Fatalf("argv %v, want the web providers %v", argv, want)
+	}
+}
+
+// TestACPCommandPrefersTheDesktopProviders keeps the GUI's layer authoritative
+// when both a desktop and a web profile would answer.
+func TestACPCommandPrefersTheDesktopProviders(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("DSH_HOME", "")
+	agent, _ := Builtin(DeepSeek)
+	desktop := home + "/.dsh/profiles/desktop/cordis.patch.yml"
+	web := home + "/.dsh/profiles/web/cordis.patch.yml"
+	for _, path := range []string{desktop, web} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("- id: llm-pi-ai\n  config:\n    providers: {}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	argv, err := agent.ACPCommand(Settings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"dsh", "--profile", "acp", "--patch", desktop}
+	if !reflect.DeepEqual(argv, want) {
+		t.Fatalf("argv %v, want the desktop providers %v", argv, want)
 	}
 }
 

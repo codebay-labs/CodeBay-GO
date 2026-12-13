@@ -12,6 +12,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/agentadapters"
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
+	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/indexdb"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
@@ -49,6 +50,9 @@ type ScanParams struct {
 	// Replace drops any rows previously indexed under ProjectID before writing
 	// this scan's sessions, used when the project points at a new directory.
 	Replace bool `json:"replace,omitempty"`
+	// ExcludeSessionIDs lists provider session IDs owned by Channels members so
+	// scans do not index them into standalone Agent session lists.
+	ExcludeSessionIDs []string `json:"exclude_session_ids,omitempty"`
 }
 
 // ScanResult is what one scan found and what failed. A failed agent is listed
@@ -95,17 +99,29 @@ func (s *Service) Scan(ctx context.Context, raw json.RawMessage) (any, error) {
 	prevPath, pathErr := s.store.ProjectPath(ctx, p.ProjectID)
 	pathChanged := pathErr == nil && prevPath != "" && prevPath != cleanPath
 
+	excluded := make(map[string]bool, len(p.ExcludeSessionIDs))
+	for _, id := range p.ExcludeSessionIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			excluded[id] = true
+		}
+	}
+
 	byAgent := map[string][]agentsession.AgentSession{}
+	kept := 0
 	for _, session := range result.Sessions {
+		if excluded[strings.TrimSpace(session.ID)] || channels.IsChannelSessionTitle(session.Title) {
+			continue
+		}
 		key := string(session.Agent)
 		byAgent[key] = append(byAgent[key], session)
+		kept++
 	}
 	written := 0
 	if p.Replace || pathChanged {
 		if err := s.store.ReplaceProject(ctx, p.ProjectID, cleanPath, byAgent, scannedAt); err != nil {
 			return nil, protocol.Errorf(protocol.CodeInternal, "replace project index: %v", err)
 		}
-		written = len(result.Sessions)
+		written = kept
 	} else {
 		kinds := make([]string, 0, len(byAgent))
 		for kind := range byAgent {
@@ -125,7 +141,7 @@ func (s *Service) Scan(ctx context.Context, raw json.RawMessage) (any, error) {
 
 	out := ScanResult{
 		Sessions: written,
-		Scanned:  len(result.Sessions),
+		Scanned:  kept,
 		SyncedAt: scannedAt.UTC().Format("2006-01-02T15:04:05Z"),
 	}
 	for _, scanErr := range result.Errors {

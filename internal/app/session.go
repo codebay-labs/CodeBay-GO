@@ -452,6 +452,15 @@ func (s *Sessions) RevertBlank(tab *Tab) {
 	tab.cover = false
 }
 
+// Retarget points a blank page at another project: the cover follows the
+// project in front, so its pre-start, menus and first send belong to it.
+func (s *Sessions) Retarget(tab *Tab, projectID, workspacePath string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tab.ProjectID = projectID
+	tab.WorkspacePath = workspacePath
+}
+
 // OpenAgent opens a tab for an ACP conversation. The process itself is started
 // by the daemon once the tab exists, so the view has somewhere to show the
 // starting state.

@@ -170,7 +170,7 @@ func (a *App) projectForm(c *ui.Context) bool {
 	ui.Text(c, t("服务器上的项目绝对路径（开启共享时也是挂载点）", "Absolute project path on the server (also the mount point when sharing is on)")).FontSize(12)
 	pathInput := ui.TextInput(c, &st.setPath).FillWidth()
 	ui.Row(c).Gap(8).Children(func() {
-		ui.Switch(c, &st.setShared)
+		a.switchControl(c, &st.setShared)
 		ui.Text(c, t("共享目录：把 Mac 文件夹挂载到上面的服务器路径，按需读写、不复制、无首传", "Shared directory: mount a Mac folder at the server path above; on-demand reads/writes, no copy, no first transfer")).FontSize(12)
 	})
 	if st.setShared {

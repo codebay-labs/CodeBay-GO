@@ -270,6 +270,7 @@ func (a *App) paletteModel() palettePlan {
 	if strings.TrimSpace(a.paletteQuery) == "" {
 		return a.paletteRecentPlan()
 	}
+	sessions = a.filterNonChannelSessions(sessions, 0)
 	plan := assemblePalette(a.paletteQuery, a.projectList, sessions)
 	files := paletteGroup{title: t("文件", "Files"), hits: make([]paletteHit, 0, len(paths))}
 	for _, path := range paths {
@@ -360,7 +361,10 @@ func (a *App) runPaletteSearch() {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			found, err := index.Search(ctx, query, nil, paletteSessionLimit*2)
+			found, err := index.Search(ctx, query, nil, paletteSessionLimit*4)
+			if err == nil {
+				found = a.filterNonChannelSessions(found, paletteSessionLimit*2)
+			}
 
 			st.mu.Lock()
 			stale := st.gen != gen

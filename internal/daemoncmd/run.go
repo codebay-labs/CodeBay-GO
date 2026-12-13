@@ -39,6 +39,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/settingsapi"
 	"github.com/codebay-labs/codebay-go/internal/systemapi"
 	"github.com/codebay-labs/codebay-go/internal/tabs"
+	"github.com/codebay-labs/codebay-go/internal/verifyapi"
 	"github.com/codebay-labs/codebay-go/internal/tabsapi"
 )
 
@@ -207,6 +208,9 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		}
 		return map[string]bool{"ok": true}, nil
 	})
+	verifyAPI := verifyapi.New()
+	h.rpc.Register(protocol.MethodVerifyRun, verifyAPI.Run)
+
 	sessions := sessionapi.New(index)
 	h.rpc.Register(protocol.MethodSessionsList, sessions.List)
 	h.rpc.Register(protocol.MethodSessionsSearch, sessions.Search)
@@ -243,6 +247,7 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	h.rpc.Register(protocol.MethodAgentClose, h.agents.Close)
 	h.rpc.Register(protocol.MethodAgentList, h.agents.List)
 	h.rpc.Register(protocol.MethodAgentSetConfig, h.agents.SetConfig)
+	h.rpc.Register(protocol.MethodAgentSetPolicies, h.agents.SetPolicies)
 	h.rpc.Register(protocol.MethodAgentAutoApprove, h.agents.SetAutoApprove)
 	h.rpc.Register(protocol.MethodAgentPendingPerm, h.agents.PendingPerm)
 	h.rpc.Register(protocol.MethodAgentQueue, h.agents.Queue)

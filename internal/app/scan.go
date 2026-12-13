@@ -48,11 +48,12 @@ func (a *App) scanProject(project projects.Project) {
 			defer cancel()
 			values := a.settingsValuesForHost(project.Remote)
 			params := agentsapi.ScanParams{
-				ProjectID:   project.ID,
-				ProjectPath: project.Path,
-				Worktrees:   a.scanWorktrees(project),
-				Agents:      scanAgentSettings(values),
-				Replace:     replace,
+				ProjectID:         project.ID,
+				ProjectPath:       project.Path,
+				Worktrees:         a.scanWorktrees(project),
+				Agents:            scanAgentSettings(values),
+				Replace:           replace,
+				ExcludeSessionIDs: a.channelKnownSessionIDList(),
 			}
 			var out any
 			if err := b.transport.rpc(ctx, protocol.MethodAgentsScan, params, &out); err != nil {
@@ -79,11 +80,12 @@ func (a *App) scanProject(project projects.Project) {
 	delete(a.replaceScan, project.ID)
 	a.ensurePanels(project)
 	params := agentsapi.ScanParams{
-		ProjectID:   project.ID,
-		ProjectPath: project.Path,
-		Worktrees:   a.scanWorktrees(project),
-		Agents:      scanAgentSettings(a.settingsValues),
-		Replace:     replace,
+		ProjectID:         project.ID,
+		ProjectPath:       project.Path,
+		Worktrees:         a.scanWorktrees(project),
+		Agents:            scanAgentSettings(a.settingsValues),
+		Replace:           replace,
+		ExcludeSessionIDs: a.channelKnownSessionIDList(),
 	}
 	service := agentsapi.New(a.index)
 	a.loading[project.ID] = true

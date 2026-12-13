@@ -299,6 +299,36 @@ func TestGitEnvForcesTerminalPromptOff(t *testing.T) {
 	}
 }
 
+// git only folds non-ASCII case in a UTF-8 locale, so a desktop launch with no
+// locale must still get one; a locale the user already set is left alone.
+func TestGitEnvForcesUTF8Locale(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		env  []string
+		want string
+	}{
+		{"no locale", []string{"PATH=/bin"}, "LC_ALL=C.UTF-8"},
+		{"C locale", []string{"LC_ALL=C"}, "LC_ALL=C.UTF-8"},
+		{"latin1", []string{"LANG=en_US.ISO8859-1"}, "LC_ALL=C.UTF-8"},
+		{"utf8 lang", []string{"LANG=zh_CN.UTF-8"}, ""},
+		{"utf8 ctype", []string{"LANG=C", "LC_CTYPE=en_US.UTF-8"}, ""},
+		{"LC_ALL beats ctype", []string{"LC_CTYPE=en_US.UTF-8", "LC_ALL=C"}, "LC_ALL=C.UTF-8"},
+		{"empty is unset", []string{"LC_CTYPE=en_US.UTF-8", "LC_ALL="}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ""
+			for _, entry := range gitEnv(tc.env) {
+				if entry == "LC_ALL=C.UTF-8" {
+					got = entry
+				}
+			}
+			if got != tc.want {
+				t.Fatalf("LC_ALL = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCommandName(t *testing.T) {
 	if got := commandName([]string{"status", "--porcelain=v2"}); got != "status" {
 		t.Errorf("name = %q", got)

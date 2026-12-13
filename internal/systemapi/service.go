@@ -57,6 +57,7 @@ var Events = []string{
 	protocol.EventAgentQueue,
 	protocol.EventAgentElicit,
 	protocol.EventAgentStderr,
+	protocol.EventAgentPolicy,
 }
 
 // Describe answers describe: the terminal protocol version, coarse caps, every

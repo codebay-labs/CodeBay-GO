@@ -410,7 +410,7 @@ func (a *App) settingsToggle(c *ui.Context, label, detail string, path []string,
 	value := settingsBool(a.settingsValues, def, path...)
 	changed := false
 	row := a.settingsRow(c, label, detail, func() {
-		if ui.Switch(c, &value).Changed() {
+		if a.switchControl(c, &value).Changed() {
 			changed = true
 			a.settingsWrite(c, settingsPatch(path, value), writeErr)
 		}

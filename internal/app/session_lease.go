@@ -80,6 +80,9 @@ func (a *App) leaseTargets() []leaseTarget {
 	seen := make(map[string]bool, len(a.sessions))
 	for _, list := range a.sessions {
 		for _, session := range list {
+			if a.isChannelSession(session) {
+				continue
+			}
 			dir, ok := a.leaseDir(session)
 			if !ok {
 				continue

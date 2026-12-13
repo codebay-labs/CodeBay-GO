@@ -204,3 +204,72 @@ func TestScanReplacesSessionsWhenProjectPathChanges(t *testing.T) {
 		t.Fatalf("relocated scan rows = %+v, want [sess-2]", rows)
 	}
 }
+
+func TestScanExcludesChannelSessionsByTitleAndID(t *testing.T) {
+	home := t.TempDir()
+	project := filepath.Join(home, "work", "app")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	flattened := "-" + strings.ReplaceAll(strings.TrimPrefix(filepath.ToSlash(project), "/"), "/", "-")
+	encoded := filepath.Join(home, ".claude", "projects", flattened)
+	if err := os.MkdirAll(encoded, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	index := map[string]any{"entries": []map[string]any{
+		{
+			"sessionId":   "standalone-1",
+			"fullPath":    filepath.Join(encoded, "standalone-1.jsonl"),
+			"firstPrompt": "fix the login flow",
+			"projectPath": project,
+			"modified":    "2026-10-20T10:00:00Z",
+		},
+		{
+			"sessionId":   "channel-by-title",
+			"fullPath":    filepath.Join(encoded, "channel-by-title.jsonl"),
+			"firstPrompt": "[CodeBay 频道协作上下文 / Channel Collaboration Context]\n频道: #dev",
+			"projectPath": project,
+			"modified":    "2026-10-20T10:01:00Z",
+		},
+		{
+			"sessionId":   "channel-by-id",
+			"fullPath":    filepath.Join(encoded, "channel-by-id.jsonl"),
+			"firstPrompt": "AI generated summary title",
+			"projectPath": project,
+			"modified":    "2026-10-20T10:02:00Z",
+		},
+	}}
+	data, _ := json.Marshal(index)
+	if err := os.WriteFile(filepath.Join(encoded, "sessions-index.json"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := newService(t)
+	enabled := true
+	raw, _ := json.Marshal(map[string]any{
+		"project_id":          projectID,
+		"project_path":        project,
+		"exclude_session_ids": []string{"channel-by-id"},
+		"agents": map[string]any{
+			"claudeCode": map[string]any{
+				"enabled":       enabled,
+				"sessions_root": filepath.Join(home, ".claude", "projects"),
+			},
+		},
+	})
+	got, err := svc.Scan(context.Background(), raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := got.(ScanResult)
+	if res.Sessions != 1 || res.Scanned != 1 {
+		t.Fatalf("scan result = %+v, want 1 kept session", res)
+	}
+	rows, err := svc.store.Load(context.Background(), projectID, nil, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].ID != "standalone-1" {
+		t.Fatalf("indexed rows = %+v, want only standalone-1", rows)
+	}
+}

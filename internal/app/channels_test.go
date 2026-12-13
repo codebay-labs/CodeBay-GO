@@ -3,16 +3,20 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
+	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/codebay-labs/codebay-go/internal/remotecache"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
@@ -221,6 +225,14 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 	state.switchMode(workspace.Channels)
 	state.dockCollapsed = false
 	tt := ui.NewTester(state.View, 1400, 860)
+	tt.Frame()
+
+	// Member cards start collapsed: logo + name + state only, details hidden.
+	if tt.HasText("/home/wu/project-a") || tt.HasText("职责：核心代码开发") {
+		t.Fatalf("member cards should start collapsed; texts = %v", tt.Texts())
+	}
+	state.channels.expandedMembers[remoteM.ID] = true
+	state.channels.expandedMembers[localM.ID] = true
 	tt.Frame()
 
 	joined := strings.Join(tt.Texts(), " | ")
@@ -442,5 +454,319 @@ func TestChannelsSmartNewTopicByAgent(t *testing.T) {
 	}
 	if strings.Contains(replyText, "[[topic:") || !strings.Contains(replyText, "连接池满") {
 		t.Fatalf("reply text did not strip tag cleanly: %q", replyText)
+	}
+}
+
+// TestChannelMemberCardCollapseToggle proves roster cards default to a compact
+// logo + name + state line, and clicking the header expands/collapses only that
+// member's details (workdir, role, switches, actions).
+func TestChannelMemberCardCollapseToggle(t *testing.T) {
+	root, project := dockTestRepo(t)
+	state := dockTestApp(t, project, root)
+	state.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
+	t.Cleanup(func() { state.closeChannels() })
+
+	ch, err := state.channels.store.CreateChannel(channels.Channel{
+		ProjectKey: project.Name,
+		Name:       "折叠测试群",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alpha, err := state.channels.store.AddMember(channels.Member{
+		ChannelID:   ch.ID,
+		Handle:      "alpha",
+		DisplayName: "Alpha",
+		AgentKind:   "claudeCode",
+		WorkDir:     root,
+		Role:        "核心开发",
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta, err := state.channels.store.AddMember(channels.Member{
+		ChannelID:   ch.ID,
+		Handle:      "beta",
+		DisplayName: "Beta",
+		AgentKind:   "antigravity",
+		WorkDir:     "/tmp/beta-workdir",
+		Role:        "本地验证",
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.selectTopic(ch.ID, ch.Topics[0].ID)
+	state.switchMode(workspace.Channels)
+	state.dockCollapsed = false
+
+	tt := ui.NewTester(state.View, 1400, 860)
+	tt.Frame()
+
+	// Default: both members show the compact header, no detail body.
+	for _, want := range []string{"Alpha", "Beta", "空闲"} {
+		if !tt.HasText(want) {
+			t.Fatalf("collapsed roster missing %q; texts = %v", want, tt.Texts())
+		}
+	}
+	for _, absent := range []string{"/tmp/beta-workdir", "职责：核心开发", "自动审批"} {
+		if tt.HasText(absent) {
+			t.Fatalf("collapsed roster must hide %q; texts = %v", absent, tt.Texts())
+		}
+	}
+
+	// Click the first member's state badge (inside the header) -> only it expands.
+	badge, ok := tt.Find("空闲")
+	if !ok {
+		t.Fatalf("no state badge to click; texts = %v", tt.Texts())
+	}
+	tt.ClickAt(badge.X+badge.W/2, badge.Y+badge.H/2)
+	tt.Frame()
+	if !state.channels.expandedMembers[alpha.ID] || state.channels.expandedMembers[beta.ID] {
+		t.Fatalf("click should expand only the clicked member: %v", state.channels.expandedMembers)
+	}
+	for _, want := range []string{"职责：核心开发", "自动审批", "重置"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expanded card missing %q; texts = %v", want, tt.Texts())
+		}
+	}
+	if tt.HasText("/tmp/beta-workdir") {
+		t.Fatalf("other member must stay collapsed; texts = %v", tt.Texts())
+	}
+
+	// Click the same header again -> collapses back to the compact line.
+	badge, ok = tt.Find("空闲")
+	if !ok {
+		t.Fatalf("no state badge after expand; texts = %v", tt.Texts())
+	}
+	tt.ClickAt(badge.X+badge.W/2, badge.Y+badge.H/2)
+	tt.Frame()
+	if state.channels.expandedMembers[alpha.ID] {
+		t.Fatalf("second click should collapse the member: %v", state.channels.expandedMembers)
+	}
+	if tt.HasText("职责：核心开发") {
+		t.Fatalf("collapsed card still shows details; texts = %v", tt.Texts())
+	}
+}
+
+// TestChannelSessionsExcludedFromAgentViews proves channel member conversations
+// (identified by persisted provider session ID, live ACP status event, or
+// channel prompt header) never appear in Agent rail lists, home recents,
+// command palette recents/search, or persisted Agent tab restoration.
+func TestChannelSessionsExcludedFromAgentViews(t *testing.T) {
+	root, project := dockTestRepo(t)
+	dbPath := filepath.Join(t.TempDir(), "channels.sqlite")
+
+	// Seed a persisted channel session ID in channels.db before app startup so
+	// we also verify exclusion works before the user ever opens Channels mode.
+	seedStore, err := channels.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := seedStore.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem, err := seedStore.AddMember(channels.Member{
+		ChannelID: ch.ID,
+		Handle:    "mac",
+		AgentKind: "claudeCode",
+		WorkDir:   root,
+		Enabled:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := seedStore.UpdateTopicMemberSession(ch.Topics[0].ID, mem.ID, "chan-persisted-id"); err != nil {
+		t.Fatal(err)
+	}
+	_ = seedStore.Close()
+
+	state := dockTestApp(t, project, root)
+	state.initChannelsAt(dbPath)
+	t.Cleanup(func() { state.closeChannels() })
+
+	now := time.Now()
+	liveChanSess := agentsession.AgentSession{
+		ID:           "chan-live-id",
+		Agent:        agentsession.Antigravity,
+		ProjectID:    project.ID,
+		Title:        "自动生成的排查标题",
+		LastActiveAt: now.Add(-1 * time.Minute),
+	}
+	persistedChanSess := agentsession.AgentSession{
+		ID:           "chan-persisted-id",
+		Agent:        agentsession.OpenCode,
+		ProjectID:    project.ID,
+		Title:        "AI summarized channel task",
+		LastActiveAt: now.Add(-2 * time.Minute),
+	}
+	headerChanSess := agentsession.AgentSession{
+		ID:           "chan-header-only",
+		Agent:        agentsession.ClaudeCode,
+		ProjectID:    project.ID,
+		Title:        "[CodeBay 频道协作上下文 / Channel Collaboration Context]",
+		LastActiveAt: now.Add(-3 * time.Minute),
+	}
+	normalSess := agentsession.AgentSession{
+		ID:           "normal-agent-sess",
+		Agent:        agentsession.ClaudeCode,
+		ProjectID:    project.ID,
+		Title:        "普通 Agent 独立会话",
+		LastActiveAt: now.Add(-4 * time.Minute),
+	}
+
+	state.sessions[project.ID] = []agentsession.AgentSession{
+		liveChanSess,
+		persistedChanSess,
+		headerChanSess,
+		normalSess,
+	}
+
+	// Simulate live channel ACP status reporting the provider session ID.
+	payload, _ := json.Marshal(acpservice.StatusEvent{
+		ID:        channels.SessionKey(ch.ID, ch.Topics[0].ID, mem.ID),
+		Status:    acpservice.StatusRunning,
+		SessionID: liveChanSess.ID,
+	})
+	if !state.applyChannelAgentEvent(protocol.Event{Type: protocol.EventAgentStatus, Payload: payload}) {
+		t.Fatal("applyChannelAgentEvent did not handle channel status event")
+	}
+
+	// 1. sessionsOf (used by Agent rail & Home recents) keeps only the standalone session.
+	got := state.sessionsOf(project.ID)
+	if len(got) != 1 || got[0].ID != normalSess.ID {
+		t.Fatalf("sessionsOf = %+v, want only %q", got, normalSess.ID)
+	}
+
+	// 2. Command palette recents and query search both exclude channel sessions.
+	recent := state.paletteRecentPlan()
+	for _, hit := range recent.hits {
+		if hit.kind == hitSession && hit.session.ID != normalSess.ID {
+			t.Fatalf("palette recent leaked channel session: %+v", hit.session)
+		}
+	}
+	st := state.uiSt()
+	st.mu.Lock()
+	st.sessions = []agentsession.AgentSession{liveChanSess, persistedChanSess, headerChanSess, normalSess}
+	st.mu.Unlock()
+	state.paletteQuery = "会话"
+	searchPlan := state.paletteModel()
+	for _, hit := range searchPlan.hits {
+		if hit.kind == hitSession && hit.session.ID != normalSess.ID {
+			t.Fatalf("palette search leaked channel session: %+v", hit.session)
+		}
+	}
+
+	// 3. restorePersistedAgentTabs skips any stale channel sessions saved in agent-tabs.json.
+	tabsPath := filepath.Join(t.TempDir(), "agent-tabs.json")
+	origTabsFile := agentTabsFile
+	agentTabsFile = func() string { return tabsPath }
+	t.Cleanup(func() { agentTabsFile = origTabsFile })
+
+	saved, _ := json.Marshal([]agentTabRecord{
+		{
+			ProjectID:     project.ID,
+			AgentKind:     "claudeCode",
+			WorkspacePath: root,
+			Resume:        persistedChanSess.ID,
+			Title:         persistedChanSess.Title,
+			Entries:       []acp.Entry{{Kind: acp.EntryUser, Text: "hi"}},
+		},
+		{
+			ProjectID:     project.ID,
+			AgentKind:     "claudeCode",
+			WorkspacePath: root,
+			Resume:        headerChanSess.ID,
+			Title:         headerChanSess.Title,
+			Entries:       []acp.Entry{{Kind: acp.EntryUser, Text: "hi"}},
+		},
+		{
+			ProjectID:     project.ID,
+			AgentKind:     "claudeCode",
+			WorkspacePath: root,
+			Resume:        normalSess.ID,
+			Title:         normalSess.Title,
+			Entries:       []acp.Entry{{Kind: acp.EntryUser, Text: "hello"}},
+		},
+	})
+	if err := os.WriteFile(tabsPath, saved, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state.restorePersistedAgentTabs()
+	var restoredIDs []string
+	for _, tab := range state.runs.List() {
+		if tab.IsAgent() {
+			restoredIDs = append(restoredIDs, tab.agentSession)
+		}
+	}
+	if len(restoredIDs) != 1 || restoredIDs[0] != normalSess.ID {
+		t.Fatalf("restored agent tabs = %v, want only [%s]", restoredIDs, normalSess.ID)
+	}
+}
+
+// TestMemberPicksItsOwnModel pins that a member runs on the model its own
+// configuration names, not the agent's default: the picker offers the agent's
+// models and the choice is stored on the member.
+func TestMemberPicksItsOwnModel(tst *testing.T) {
+	root, project := dockTestRepo(tst)
+	state := dockTestApp(tst, project, root)
+	cache, err := remotecache.Open(filepath.Join(tst.TempDir(), "cache.sqlite"))
+	if err != nil {
+		tst.Fatal(err)
+	}
+	defer cache.Close()
+	state.remoteCache = cache
+	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
+	tst.Cleanup(func() { state.closeChannels() })
+
+	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "联调群"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	m, err := state.channels.store.AddMember(channels.Member{
+		ChannelID: ch.ID, Handle: "mac", DisplayName: "Mac",
+		AgentKind: "deepSeek", WorkDir: root, Enabled: true,
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	state.selectTopic(ch.ID, ch.Topics[0].ID)
+
+	// The models this agent advertised for this host and directory.
+	const picked = `"[\"xiaoduo\",\"qwen4-max\"]"`
+	state.saveCatalog(&Tab{AgentKind: "deepSeek", WorkspacePath: root}, acpservice.MetaEvent{
+		Config: []acp.ConfigOption{{
+			ID: "model", Category: "model", CurrentValue: `"[\"magpie\",\"xiaoduo/qwen4-max\"]"`,
+			Options: []acp.ConfigValue{
+				{Value: `"[\"magpie\",\"xiaoduo/qwen4-max\"]"`, Name: "Magpie 路由", Group: "magpie", GroupName: "Magpie"},
+				{Value: picked, Name: "qwen4-max", Group: "xiaoduo", GroupName: "晓多"},
+			},
+		}},
+	})
+
+	state.openEditMemberModal(m)
+	tt := ui.NewTester(state.channelsModals, 620, 940)
+	tt.Frame()
+	fallback := t("默认（跟随 Agent）", "Default (agent's choice)")
+	if err := tt.Click(fallback); err != nil {
+		tst.Fatalf("model picker missing: %v; texts = %v", err, tt.Texts())
+	}
+	if err := tt.ChooseMenuItem("晓多", "qwen4-max"); err != nil {
+		tst.Fatalf("cannot choose the member's model: %v", err)
+	}
+	if state.channels.memModalModel != picked {
+		tst.Fatalf("pick = %q, want %q", state.channels.memModalModel, picked)
+	}
+	if !state.commitMemberModal() {
+		tst.Fatalf("commit refused: %s", state.channels.memModalErr)
+	}
+	fresh, err := state.channels.store.GetMember(m.ID)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	if fresh.Model != picked {
+		tst.Fatalf("stored model = %q, want %q", fresh.Model, picked)
 	}
 }

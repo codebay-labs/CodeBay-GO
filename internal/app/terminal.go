@@ -546,10 +546,10 @@ func (a *App) agentPickerRow(c *ui.Context, kind, name string, on bool, pick fun
 
 // composerAgents is the composer's selection, defaulting to its single agent.
 func (a *App) composerAgents() []string {
-	if len(a.draftAgents) > 0 {
-		return a.draftAgents
+	if kind := a.draftAgentKind(); kind != "" {
+		return []string{kind}
 	}
-	return []string{a.draftAgentKind()}
+	return nil
 }
 
 // toggleAgent selects the one agent the composer starts: a launch is a single
@@ -559,16 +559,26 @@ func (a *App) toggleAgent(kind string) {
 }
 
 // draftAgentKind is the composer's first agent: the stored default when it is
-// enabled, otherwise the first enabled one, and empty when none is.
+// enabled, otherwise the first enabled one, and empty when none is. A pick made
+// in another project's scope is dropped here: the Agent page enables agents per
+// server, so carrying the choice across would launch one that server disabled.
 func (a *App) draftAgentKind() string {
 	if len(a.draftAgents) > 0 {
-		return a.draftAgents[0]
+		// A scope that has not loaded yet cannot say the pick is disabled.
+		if !a.agentScopeKnown() {
+			return a.draftAgents[0]
+		}
+		for _, kind := range a.draftAgents {
+			if a.agentEnabled(kind) {
+				return kind
+			}
+		}
 	}
 	kind := a.draftAgent
 	if kind == "" {
 		kind = settingsString(a.settingsValues, "defaultSessionAgent")
 	}
-	if kind != "" && a.agentEnabled(kind) {
+	if kind != "" && (!a.agentScopeKnown() || a.agentEnabled(kind)) {
 		return kind
 	}
 	if enabled := a.enabledBuiltinKinds(); len(enabled) > 0 {
@@ -702,7 +712,7 @@ func (a *App) startDraft() {
 	}
 	prompt = pastedPrompt(prompt, a.draftPasted)
 	images := a.draftImages
-	kinds := a.draftAgents
+	kinds := a.composerAgents()
 	launched := func(start func()) {
 		before := len(a.runs.List())
 		start()

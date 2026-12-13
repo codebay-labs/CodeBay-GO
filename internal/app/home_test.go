@@ -484,6 +484,39 @@ func TestCoverComposesIntoOnePreStartedAgent(t *testing.T) {
 	}
 }
 
+// TestCoverFollowsProjectSwitch pins that the blank page does not keep the old
+// project's agent, model menus or workspace pick after the project changes.
+func TestCoverFollowsProjectSwitch(t *testing.T) {
+	state := homeTestApp(t)
+	state.projectList = append(state.projectList, projects.Project{ID: "p2", Name: "Dock", Path: "/Users/wu/Dock"})
+	tab := state.runs.AddBlank("p1", "/Users/wu/Harbor", "新会话 1")
+	state.setActiveRun(tab.ID)
+	state.runs.AttachCover(tab, "openCode", "OpenCode")
+	tab.agentConfig = []acp.ConfigOption{{ID: "model", Category: "model", CurrentValue: "old-model"}}
+	state.draftWorkspace = "/Users/wu/Harbor-wt"
+	state.draftNewWorktree = true
+
+	state.switchProject("p2")
+	if state.draftWorkspace != "" || state.draftNewWorktree {
+		t.Fatal("a worktree pick must not leak into another project")
+	}
+	state.retargetCover()
+	if tab.ProjectID != "p2" || tab.WorkspacePath != "/Users/wu/Dock" {
+		t.Fatalf("cover stayed on %s %s, want p2 /Users/wu/Dock", tab.ProjectID, tab.WorkspacePath)
+	}
+	if len(tab.agentConfig) != 0 || tab.cover {
+		t.Fatal("the old project's menus and pre-start must be dropped")
+	}
+
+	// A conversation keeps the project it started in.
+	conv := state.runs.OpenAgent("p1", "/Users/wu/Harbor", "openCode", "OpenCode", "x")
+	state.setActiveRun(conv.ID)
+	state.retargetCover()
+	if conv.ProjectID != "p1" {
+		t.Fatal("a conversation must not be retargeted")
+	}
+}
+
 // TestCoverPreStartsInPlaceWithoutNewTab pins the cover contract: the blank
 // page pre-starts its agent into its own tab, typing adds no chip, and send
 // turns that same tab into the conversation.
@@ -760,6 +793,54 @@ func TestRemoteCoverPrestarts(t *testing.T) {
 	case <-server.started:
 	case <-time.After(3 * time.Second):
 		t.Fatal("the remote cover never sent agent.start")
+	}
+}
+
+// TestRemoteCoverWaitsForSettings pins the project-switch false negative: a
+// remote cover must not choose an agent before the server's settings arrive,
+// because every scope is empty (and every agent "disabled") until then.
+func TestRemoteCoverWaitsForSettings(t *testing.T) {
+	state := homeTestApp(t)
+	state.toggleAgent("openCode")
+	dir, err := os.MkdirTemp("/tmp", "codebay-rcovwait-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	server := &startServer{started: make(chan map[string]any, 1)}
+	listener, err := ipc.Listen(filepath.Join(dir, "d.sock"), coverRemoteFake{inner: server})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	client, err := dialAgentClient(filepath.Join(dir, "d.sock"), func(protocol.Event) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	backend := &remoteBackend{
+		host:  "cc",
+		agent: client,
+		transport: newDaemonTransport(func(ctx context.Context) (*daemonClient, error) {
+			return dialDaemon(ctx, filepath.Join(dir, "d.sock"))
+		}),
+	}
+	state.remotes = map[string]*remoteBackend{"cc": backend}
+	state.projectList = []projects.Project{{ID: "p1", Name: "srv", Path: "/home/u/wk", Remote: "cc"}}
+	state.ensureCoverSession()
+	select {
+	case <-server.started:
+		t.Fatal("the cover chose an agent before the remote settings loaded")
+	case <-time.After(150 * time.Millisecond):
+	}
+	backend.cacheSettings(map[string]any{"agents": []any{
+		"openCode", map[string]any{"kind": "openCode", "isEnabled": true, "acpMode": true},
+	}}, nil)
+	state.ensureCoverSession()
+	select {
+	case <-server.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the cover never started after settings loaded")
 	}
 }
 
@@ -1180,6 +1261,36 @@ func TestSessionCascaderHasTwoColumns(t *testing.T) {
 	}
 }
 
+// DeepSeek Harness groups model values by provider and sends an array id. The
+// picker must show that provider bucket, not the raw JSON id, as the subtitle.
+func TestSessionCascaderShowsProviderBucketsNotRawIDs(t *testing.T) {
+	state := homeTestApp(t)
+	state.enableAgents([]string{"deepSeek"})
+	tab := state.runs.OpenAgent("p1", "/Users/wu/Harbor", "deepSeek", "DeepSeek", "DSH")
+	state.setActiveRun(tab.ID)
+	tab.agentSession = "s1"
+	tab.agentConfig = []acp.ConfigOption{
+		{ID: "model", Category: "model", CurrentValue: `["xiaoduo","qwen4-max"]`, Options: []acp.ConfigValue{
+			{Value: `["xiaoduo","qwen4-max"]`, Name: "qwen4-max", Group: "xiaoduo", GroupName: "晓多"},
+			{Value: `["magpie","xiaoduo/qwen4-max"]`, Name: "Qwen4 Max · 晓多国内", Group: "magpie", GroupName: "Magpie"},
+		}},
+		{ID: "effort", Category: "thought_level", CurrentValue: "high", Options: []acp.ConfigValue{
+			{Value: "high", Name: "High"},
+		}},
+	}
+	state.cascaderOpen = true
+	tt := ui.NewTester(state.View, 1280, 900)
+	tt.Frame()
+	for _, want := range []string{"晓多", "Magpie"} {
+		if !tt.HasText(want) {
+			t.Fatalf("model picker does not show the provider %q", want)
+		}
+	}
+	if tt.HasText(`["xiaoduo","qwen4-max"]`) {
+		t.Fatal("model picker shows the raw JSON value as a label")
+	}
+}
+
 // The panel anchors to the whole card, so mygo treats a press on the draft
 // field as inside the popover; typing must still dismiss the menu.
 func TestCascaderClosesOnDraftPress(t *testing.T) {
@@ -1225,5 +1336,18 @@ func TestCascaderBodyHFollowsTheFlip(t *testing.T) {
 		if got := cascaderBodyH(c.winH, c.y, c.h); got != c.want {
 			t.Fatalf("cascaderBodyH(%v,%v,%v)=%v want %v", c.winH, c.y, c.h, got, c.want)
 		}
+	}
+}
+
+// TestHostOrderGroupsLocalFirstThenHosts pins the project switcher's grouping:
+// local projects form one group, each SSH host another, listed alphabetically.
+func TestHostOrderGroupsLocalFirstThenHosts(t *testing.T) {
+	got := hostOrder([]string{"keban", "", "base", "keban", "", "DSH"})
+	want := []string{"", "base", "DSH", "keban"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("hostOrder = %q, want %q", got, want)
+	}
+	if hostOrder(nil) != nil {
+		t.Fatal("no projects must give no groups")
 	}
 }

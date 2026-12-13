@@ -14,7 +14,7 @@ import (
 // opencodeHistoryUpdates folds an OpenCode transcript into replay updates.
 // OpenCode 2.x answers session/load and session/resume with config only and
 // never replays past messages, so a reopened tab would stay empty without
-// reading the on-disk store — the same gap dshHistoryUpdates covers for DSH.
+// reading the on-disk store — the same gap dshHistory covers for DSH.
 // ponytail: v2 session_message only; a 1.x store replays over ACP itself, and
 // the caller skips this fold whenever the load already produced entries.
 func opencodeHistoryUpdates(home, id string) []acp.Update {

@@ -555,7 +555,7 @@ func (h *Hub) triggerMember(ctx context.Context, channelID, topicID, memberID st
 	h.notify(channelID, topicID)
 
 	if h.driver == nil {
-		h.OnTurnError(channelID, topicID, memberID, "no ACP driver attached")
+		h.OnTurnError(channelID, topicID, memberID, "no agent driver attached")
 		return
 	}
 	req := TurnRequest{
@@ -781,6 +781,26 @@ func (h *Hub) OnTurnDone(ctx context.Context, channelID, topicID, memberID, fina
 			}
 		}
 	}
+	h.notify(channelID, topicID)
+}
+
+// PostSystemNote records something the system decided — a prohibition that
+// refused a call, a machine's acceptance verdict — as a message in the topic. It
+// wakes nobody: a note is status, and status must not start a turn.
+func (h *Hub) PostSystemNote(channelID, topicID, text string) {
+	if h == nil || h.store == nil || strings.TrimSpace(text) == "" {
+		return
+	}
+	_, _ = h.store.AppendMessage(Message{
+		ChannelID:  channelID,
+		TopicID:    topicID,
+		SenderType: SenderSystem,
+		SenderName: "System",
+		Source:     SourceCodeBayUI,
+		Text:       text,
+		Status:     MessageDone,
+		CreatedAt:  time.Now(),
+	})
 	h.notify(channelID, topicID)
 }
 

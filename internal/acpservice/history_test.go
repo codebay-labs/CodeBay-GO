@@ -25,6 +25,8 @@ func TestDSHHistoryFoldsTranscript(t *testing.T) {
 		`{"type":"assistant/message","data":{"message":{"content":[{"type":"reasoning","text":"thinking"},{"type":"text","text":"hi there"}]}}}`,
 		`{"type":"tool/call","data":{"callId":"c1","name":"bash","arguments":"{\"command\":\"ls\"}"}}`,
 		`{"type":"tool/result","data":{"toolCallId":"c1","content":[{"type":"text","text":"file.go"}]}}`,
+		`{"type":"model/selection","data":{"provider":"magpie","model":"xiaoduo/old"}}`,
+		`{"type":"model/selection","data":{"provider":"xiaoduo","model":"qwen4-max","reasoningEffort":"high"}}`,
 	}
 	f, err := os.Create(filepath.Join(dir, "session.v4.jsonl.zstd"))
 	if err != nil {
@@ -45,8 +47,13 @@ func TestDSHHistoryFoldsTranscript(t *testing.T) {
 	f.Close()
 
 	tl := acp.NewTimeline()
-	for _, u := range dshHistoryUpdates(home, "s-1") {
+	updates, sel := dshHistory(home, "s-1")
+	for _, u := range updates {
 		tl.Apply(u)
+	}
+	// The last selection is the model the conversation ran on, not the first.
+	if sel.Provider != "xiaoduo" || sel.Model != "qwen4-max" || sel.Effort != "high" {
+		t.Fatalf("model selection = %+v, want xiaoduo/qwen4-max at high effort", sel)
 	}
 	if len(tl.Entries) != 4 {
 		t.Fatalf("entries = %d, want 4 (user, thought, agent, tool): %+v", len(tl.Entries), tl.Entries)

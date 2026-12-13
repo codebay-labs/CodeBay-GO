@@ -71,7 +71,7 @@ func (a *App) channelsSidebar(c *ui.Context) {
 		for _, grp := range groups {
 			projectKey := grp.projectKey
 			collapsed := st.collapsedProjects[projectKey]
-			header := ui.Row(c.Key("ch-grp:" + projectKey)).FillWidth().Height(26).Padding(0, 6).Gap(5).
+			header := ui.Row(c.Key("ch-grp:"+projectKey)).FillWidth().Height(26).Padding(0, 6).Gap(5).
 				Radius(6).AlignItems(ui.Center)
 			if header.Hovered() {
 				header.Background(p.SidebarHoverFill)
@@ -181,7 +181,7 @@ func (a *App) channelSidebarTree(c *ui.Context, ch channels.Channel, query strin
 		running = st.hub.ChannelRunningCount(ch.ID)
 	}
 
-	row := ui.Row(c.Key("ch-row:" + ch.ID)).FillWidth().Padding(5, 6, 5, 14).Gap(5).
+	row := ui.Row(c.Key("ch-row:"+ch.ID)).FillWidth().Padding(5, 6, 5, 14).Gap(5).
 		Radius(7).AlignItems(ui.Center)
 	if row.Hovered() {
 		row.Background(p.SidebarHoverFill)
@@ -260,7 +260,7 @@ func (a *App) channelSidebarTree(c *ui.Context, ch channels.Channel, query strin
 		}
 	}
 
-	ui.Column(c.Key("ch-topics:" + ch.ID)).FillWidth().Gap(2).Padding(2, 0, 4, 0).Children(func() {
+	ui.Column(c.Key("ch-topics:"+ch.ID)).FillWidth().Gap(2).Padding(2, 0, 4, 0).Children(func() {
 		if st.draftTopicChannelID == ch.ID {
 			row := ui.Row(c.Key("ch-top-draft:"+ch.ID)).FillWidth().Padding(5, 8, 5, 26).Gap(6).
 				Radius(7).AlignItems(ui.Center).
@@ -277,7 +277,7 @@ func (a *App) channelSidebarTree(c *ui.Context, ch channels.Channel, query strin
 		}
 		if len(resolvedTopics) > 0 {
 			showRes := st.showResolvedTopics[ch.ID] || query != ""
-			toggle := ui.Row(c.Key("ch-res-toggle:" + ch.ID)).FillWidth().Padding(3, 8, 3, 28).Gap(4).
+			toggle := ui.Row(c.Key("ch-res-toggle:"+ch.ID)).FillWidth().Padding(3, 8, 3, 28).Gap(4).
 				Radius(6).AlignItems(ui.Center)
 			if toggle.Hovered() {
 				toggle.Background(p.SidebarHoverFill)
@@ -316,7 +316,7 @@ func (a *App) channelTopicRow(c *ui.Context, ch channels.Channel, top channels.T
 	}
 	kindLabel, kindTint := topicKindMeta(top.Kind, p)
 
-	row := ui.Row(c.Key("ch-top-row:" + top.ID)).FillWidth().Padding(5, 8, 5, 26).Gap(6).
+	row := ui.Row(c.Key("ch-top-row:"+top.ID)).FillWidth().Padding(5, 8, 5, 26).Gap(6).
 		Radius(7).AlignItems(ui.Center).Tooltip(top.Title)
 	switch {
 	case active:
@@ -426,7 +426,7 @@ func (a *App) channelsTabStripContent(c *ui.Context) {
 			case channels.MemberError:
 				dotColor = p.Red
 			}
-			chip := ui.ButtonBase(c.Key("ch-top-mem:" + m.ID)).Height(22).Padding(0, 7).Radius(11).
+			chip := ui.ButtonBase(c.Key("ch-top-mem:"+m.ID)).Height(22).Padding(0, 7).Radius(11).
 				Background(p.Chip).Tooltip(fmt.Sprintf(t("点击选中 @%s（标识 @%s）", "Click to mention @%s (@%s)"), m.Label(), m.Handle))
 			if chip.Hovered() {
 				chip.Background(p.ChipHover)
@@ -507,8 +507,8 @@ func (a *App) channelsEmpty(c *ui.Context) {
 		}
 		ui.Text(c, t("项目协作频道", "Project Collaboration Channels")).FontSize(16).Bold().TextColor(p.Ink)
 		ui.Text(c, t(
-			"按项目创建频道维护共享的远端 + 本地 ACP 成员，每个需求、Bug 或排查单独开一个「话题」，聊天记录与 Agent 会话上下文完全隔离。",
-			"Create project channels with shared remote + local ACP members, and split each feature, bug, or debug task into its own isolated topic.",
+			"按项目创建频道维护共享的远端 + 本地成员，每个需求、Bug 或排查单独开一个「话题」，聊天记录与 Agent 会话上下文完全隔离。",
+			"Create project channels with shared remote + local members, and split each feature, bug, or debug task into its own isolated topic.",
 		)).FontSize(12).TextColor(p.Muted).TextAlign(ui.Center).MaxWidth(480)
 		ui.Row(c).Gap(8).Children(func() {
 			if ui.PrimaryButton(c, t("新建频道", "Create channel")).FontSize(12).Clicked() {
@@ -566,7 +566,7 @@ func (a *App) channelsMain(c *ui.Context) {
 		if p.Dark {
 			chatBg = p.Canvas
 		}
-		ui.Scroll(c.Key("ch-scroll:" + top.ID)).Grow(1).MinHeight(0).FillWidth().
+		ui.Scroll(c.Key("ch-scroll:"+top.ID)).Grow(1).MinHeight(0).FillWidth().
 			Background(chatBg).Padding(16, 20).Gap(12).Children(func() {
 			if len(msgs) == 0 {
 				draftMode := isDraftTopicID(top.ID)
@@ -587,7 +587,7 @@ func (a *App) channelsMain(c *ui.Context) {
 						}
 					})
 					if len(ch.Members) == 0 {
-						ui.Text(c, t("先在右侧添加本地和远端 ACP 成员，配置好各自的项目地址与职责，就可以开始 @协作 了。", "Add local and remote ACP members on the right with their project paths and roles to start collaborating.")).
+						ui.Text(c, t("先在右侧添加本地和远端成员，配置好各自的项目地址与职责，就可以开始 @协作 了。", "Add local and remote members on the right with their project paths and roles to start collaborating.")).
 							FontSize(11.5).TextColor(p.Muted).TextAlign(ui.Center).MaxWidth(420)
 						if ui.PrimaryButton(c, t("添加第一位成员", "Add first member")).FontSize(11.5).Clicked() {
 							a.dockCollapsed = false
@@ -597,7 +597,7 @@ func (a *App) channelsMain(c *ui.Context) {
 						ui.Text(c, t("直接 @成员 发第一条消息即可，系统会利用响应的成员自动提炼话题标题与分类（需求 / Bug / 排查 / 常规），无需手动填写表单。", "Just @mention a member and send your first message — the responding agent will automatically title and classify this topic (Feature / Bug / Debug / General).")).
 							FontSize(11.5).TextColor(p.Muted).TextAlign(ui.Center).MaxWidth(480)
 					} else {
-						ui.Text(c, t("本话题拥有独立的消息记录和 ACP 会话上下文，与其他需求/Bug 互不干扰。输入 @ 选择成员即可开始。", "This topic has its own isolated message timeline and ACP sessions. Type @ below to pick members and start.")).
+						ui.Text(c, t("本话题拥有独立的消息记录和 Agent 会话上下文，与其他需求/Bug 互不干扰。输入 @ 选择成员即可开始。", "This topic has its own isolated message timeline and agent sessions. Type @ below to pick members and start.")).
 							FontSize(11.5).TextColor(p.Muted).TextAlign(ui.Center).MaxWidth(460)
 					}
 				})
@@ -639,6 +639,13 @@ func (a *App) channelMessageCard(c *ui.Context, ch channels.Channel, top channel
 	p := a.palette
 	switch msg.SenderType {
 	case channels.SenderSystem:
+		// A one-line notice reads as a centred pill. Anything carrying evidence —
+		// a refusal's reason, a check's output — needs the width to be read, so it
+		// gets the same plate a member's message does.
+		if systemNoteIsEvidence(msg.Text) {
+			a.channelEvidenceCard(c, msg)
+			return
+		}
 		ui.Row(c.Key(fmt.Sprintf("ch-msg:%d", msg.ID))).FillWidth().Justify(ui.Center).Children(func() {
 			bg := hexaAlpha(p.Faint, 0.14)
 			ink := p.Muted
@@ -960,7 +967,7 @@ func (a *App) channelToolCard(c *ui.Context, msgID int64, idx int, tl channels.T
 			ui.Row(c).FillWidth().Padding(4, 8).Gap(6).Radius(6).
 				Background(p.Raised).Border(1, p.Hairline).AlignItems(ui.Start).Children(func() {
 				ui.Text(c, "$").Font(homeMonoFont).FontSize(10.5).TextColor(p.Faint).Shrink(0)
-				ui.Scroll(c.Key("ch-cmd:"+itemKey)).MaxHeight(100).Grow(1).MinWidth(0).Children(func() {
+				ui.Scroll(c.Key("ch-cmd:" + itemKey)).MaxHeight(100).Grow(1).MinWidth(0).Children(func() {
 					ui.Text(c, cmd).Font(homeMonoFont).FontSize(10.5).TextColor(p.Muted).Selectable()
 				})
 			})
@@ -973,7 +980,7 @@ func (a *App) channelToolCard(c *ui.Context, msgID int64, idx int, tl channels.T
 					c.WriteClipboard(out)
 				})
 			})
-			ui.Scroll(c.Key("ch-out:"+itemKey)).MaxHeight(160).FillWidth().Children(func() {
+			ui.Scroll(c.Key("ch-out:" + itemKey)).MaxHeight(160).FillWidth().Children(func() {
 				ui.Column(c).FillWidth().Padding(4, 8).Radius(6).Background(p.Raised).Children(func() {
 					ui.Text(c, out).Font(homeMonoFont).FontSize(10.5).TextColor(p.Muted).Selectable()
 				})
@@ -1285,8 +1292,9 @@ func (a *App) channelComposer(c *ui.Context, ch channels.Channel, top channels.T
 	}
 
 	ui.Column(c.Key("ch-composer-wrap:"+top.ID)).FillWidth().Padding(8, 16, 14, 16).Gap(6).Children(func() {
+		a.topicActionCard(c, ch, top)
 		if len(ch.Members) > 0 {
-			ui.Row(c.Key("ch-quick-strip:"+top.ID)).FillWidth().Gap(5).Wrap().AlignItems(ui.Center).Children(func() {
+			ui.Row(c.Key("ch-quick-strip:" + top.ID)).FillWidth().Gap(5).Wrap().AlignItems(ui.Center).Children(func() {
 				ui.Text(c, t("快捷 @：", "Mention:")).FontSize(10.5).TextColor(p.Faint)
 				for _, m := range ch.Members {
 					if !m.Enabled {
@@ -1329,7 +1337,7 @@ func (a *App) channelComposer(c *ui.Context, ch channels.Channel, top channels.T
 		ui.Column(c.Key("ch-composer-card:"+top.ID)).FillWidth().Padding(10, 12).Radius(12).Gap(8).
 			Background(p.Surface).Border(1, p.Edge).Children(func() {
 			if len(selectedIDs) > 0 {
-				ui.Row(c.Key("ch-sel-row:"+top.ID)).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Row(c.Key("ch-sel-row:" + top.ID)).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
 					for _, mid := range selectedIDs {
 						m, ok := ch.MemberByID(mid)
 						if !ok {
@@ -1347,7 +1355,7 @@ func (a *App) channelComposer(c *ui.Context, ch channels.Channel, top channels.T
 							AgentMark(c, m.AgentKind, 12, p.Brand)
 							ui.Text(c, "@"+m.Label()).FontSize(11).FontWeight(600).TextColor(p.Brand).SingleLine()
 							ui.Text(c, loc).FontSize(9.5).TextColor(p.Muted).SingleLine()
-							xBtn := ui.ButtonBase(c.Key("ch-sel-rm:"+m.ID)).Width(16).Height(16).Radius(8).
+							xBtn := ui.ButtonBase(c.Key("ch-sel-rm:" + m.ID)).Width(16).Height(16).Radius(8).
 								Justify(ui.Center).AlignItems(ui.Center).Label(t("移除", "Remove"))
 							if xBtn.Hovered() {
 								xBtn.Background(hexaAlpha(p.Brand, 0.18))
@@ -1500,7 +1508,7 @@ func (a *App) channelComposer(c *ui.Context, ch channels.Channel, top channels.T
 				}
 			}
 
-			ui.Row(c.Key("ch-composer-foot:"+top.ID)).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row(c.Key("ch-composer-foot:" + top.ID)).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 				hint := t("话题上下文独立 · 支持 @多成员 并行触发", "Isolated topic context · mention multiple @members")
 				if st.hub != nil && st.hub.IsTopicPaused(top.ID) {
 					hint = t("自动接力已暂停 · 发送新消息将自动恢复", "Auto-relay paused · sending resumes")
@@ -1782,12 +1790,13 @@ func (a *App) channelsDock(c *ui.Context) {
 				if top.Description != "" {
 					ui.Text(c, top.Description).FontSize(10.5).TextColor(p.Faint).MaxLines(3)
 				}
+				a.topicVerifyRow(c, ch, top)
 				// Quick kind switcher pills.
 				ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
 					for _, k := range []channels.TopicKind{channels.TopicFeature, channels.TopicBug, channels.TopicInvestigate, channels.TopicGeneral} {
 						label, tint := topicKindMeta(k, p)
 						active := top.Kind == k
-						btn := ui.ButtonBase(c.Key("top-kind:" + string(k))).Height(21).Padding(0, 7).Radius(5).Label(label)
+						btn := ui.ButtonBase(c.Key("top-kind:"+string(k))).Height(21).Padding(0, 7).Radius(5).Label(label)
 						if active {
 							btn.Background(hexaAlpha(tint, 0.16)).Border(1, tint)
 						} else {
@@ -1856,7 +1865,11 @@ func (a *App) channelsDock(c *ui.Context) {
 			})
 		})
 
-		// 3. Shared ACP Members roster section.
+		// 3. Hard prohibitions: what a machine must never do, above the roster
+		// it governs.
+		a.channelPoliciesSection(c, ch)
+
+		// 4. Shared members roster section.
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 			ui.Text(c, fmt.Sprintf(t("频道共享成员（%d）", "Shared Members (%d)"), len(ch.Members))).
 				FontSize(11.5).Bold().TextColor(p.Ink).Grow(1)
@@ -1896,7 +1909,7 @@ func (a *App) channelsDock(c *ui.Context) {
 func (a *App) channelLeadPill(c *ui.Context, ch channels.Channel, memberID, label string) {
 	p := a.palette
 	active := ch.LeadMemberID == memberID
-	btn := ui.ButtonBase(c.Key("ch-lead:" + memberID)).Height(22).Padding(0, 8).Radius(6).Label(label)
+	btn := ui.ButtonBase(c.Key("ch-lead:"+memberID)).Height(22).Padding(0, 8).Radius(6).Label(label)
 	if active {
 		btn.Background(hexaAlpha(p.Brand, 0.16)).Border(1, p.Brand)
 	} else {
@@ -1946,10 +1959,36 @@ func (a *App) channelMemberDockCard(c *ui.Context, ch channels.Channel, top chan
 	if a.channels != nil && a.channels.hub != nil {
 		rt = a.channels.hub.MemberStatus(ch.ID, top.ID, m.ID)
 	}
+	if a.channels.expandedMembers == nil {
+		a.channels.expandedMembers = map[string]bool{}
+	}
+	open := a.channels.expandedMembers[m.ID]
 
-	ui.Column(c.Key("ch-mem-card:" + m.ID)).FillWidth().Padding(10).Radius(10).Gap(6).
-		Background(p.Surface).Border(1, p.Hairline).Children(func() {
-		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+	// Collapsed by default: one compact line (logo + name -- spacer -- state)
+	// so a big roster still fits; clicking the header toggles the details.
+	card := ui.Column(c.Key("ch-mem-card:"+m.ID)).FillWidth().Radius(10).Gap(6).
+		Background(p.Surface).Border(1, p.Hairline)
+	// The whole card answers the pointer, not just the header line: a clear
+	// plate and a brand-tinted edge make the clickable target obvious.
+	if card.Hovered() {
+		card.Background(p.Hover).Border(1, hexaAlpha(p.Brand, 0.5))
+	}
+	if open {
+		card.Padding(8, 8)
+	} else {
+		card.Padding(4, 8)
+	}
+	card.Children(func() {
+		header := ui.Row(c.Key("ch-mem-head:" + m.ID)).FillWidth().Gap(6).Padding(4, 4).Radius(7).AlignItems(ui.Center)
+		if open {
+			header.Tooltip(t("点击收起成员详情", "Click to collapse member details"))
+		} else {
+			header.Tooltip(t("点击展开成员详情", "Click to expand member details"))
+		}
+		// No fill of its own: the card is the click target, and an inner band sat
+		// inside both paddings, so the hover read as a narrow strip with a dark
+		// gap above and below instead of lighting the whole row.
+		header.Children(func() {
 			AgentMark(c, m.AgentKind, 15, p.Ink)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
 				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
@@ -1957,19 +1996,42 @@ func (a *App) channelMemberDockCard(c *ui.Context, ch channels.Channel, top chan
 					if ch.LeadMemberID == m.ID {
 						ui.Text(c, t("主理", "Lead")).FontSize(9.5).Bold().TextColor(p.Brand)
 					}
+					// Only the exception is labelled: executing is the default,
+					// so a badge on every row would be noise.
+					if !m.Executes() {
+						ui.Row(c).Height(15).Padding(0, 4).Radius(4).Background(hexaAlpha(p.Purple, 0.16)).
+							AlignItems(ui.Center).Shrink(0).Children(func() {
+							ui.Text(c, t("判断", "Judge")).FontSize(8.5).FontWeight(600).TextColor(p.Purple)
+						})
+					}
 				})
-				sub := m.AgentKind
-				if !strings.EqualFold(m.Label(), m.Handle) {
-					sub = "@" + m.Handle + " · " + m.AgentKind
+				if open {
+					sub := m.AgentKind
+					if !strings.EqualFold(m.Label(), m.Handle) {
+						sub = "@" + m.Handle + " · " + m.AgentKind
+					}
+					ui.Text(c, sub).FontSize(10).TextColor(p.Faint).SingleLine().Ellipsis("…")
 				}
-				ui.Text(c, sub).FontSize(10).TextColor(p.Faint).SingleLine().Ellipsis("…")
 			})
 			stateLabel, stateColor := memberStateBadge(rt.State, p)
 			ui.Row(c).Height(18).Padding(0, 6).Radius(8).Background(hexaAlpha(stateColor, 0.14)).
 				AlignItems(ui.Center).Shrink(0).Children(func() {
 				ui.Text(c, stateLabel).FontSize(9.5).FontWeight(500).TextColor(stateColor)
 			})
+			chev := "chevron-right"
+			if open {
+				chev = "chevron-down"
+			}
+			if svg := Chrome(chev); svg != nil {
+				ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint).Shrink(0)
+			}
 		})
+		if header.Clicked() {
+			a.channels.expandedMembers[m.ID] = !open
+		}
+		if !open {
+			return
+		}
 
 		locTag := t("本地", "Local")
 		locTint := p.Green
@@ -2002,7 +2064,7 @@ func (a *App) channelMemberDockCard(c *ui.Context, ch channels.Channel, top chan
 			})
 		}
 
-		// Live ACP permission mode pills when the member's session advertises modes.
+		// Live permission mode pills when the member's session advertises modes.
 		if cfgID, curMode, choices, pendingMode := a.channelMemberModeOptions(ch.ID, top.ID, m.ID); len(choices) > 0 {
 			ui.Column(c).FillWidth().Gap(3).Children(func() {
 				label := t("权限模式", "Permission mode")
@@ -2036,7 +2098,7 @@ func (a *App) channelMemberDockCard(c *ui.Context, ch channels.Channel, top chan
 							ui.Text(c, opt.Name).FontSize(9.5).FontWeight(500).TextColor(col).SingleLine()
 						})
 						if btn.Clicked() && !active {
-							a.channelSetMemberMode(ch.ID, top.ID, m.ID, cfgID, opt.ID)
+							a.channelSetMemberConfig(ch.ID, top.ID, m.ID, cfgID, opt.ID)
 						}
 					}
 				})
@@ -2047,7 +2109,7 @@ func (a *App) channelMemberDockCard(c *ui.Context, ch channels.Channel, top chan
 		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
 				enabled := m.Enabled
-				if ui.Switch(c.Key("ch-mem-en:" + m.ID), &enabled).Changed() {
+				if a.switchControl(c.Key("ch-mem-en:"+m.ID), &enabled).Changed() {
 					m.Enabled = enabled
 					if _, _, err := a.channels.store.UpdateMember(m); err != nil {
 						a.err = err.Error()
@@ -2058,7 +2120,7 @@ func (a *App) channelMemberDockCard(c *ui.Context, ch channels.Channel, top chan
 			})
 			ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
 				autoAppr := m.AutoApprove
-				if ui.Switch(c.Key("ch-mem-auto:" + m.ID), &autoAppr).Changed() {
+				if a.switchControl(c.Key("ch-mem-auto:"+m.ID), &autoAppr).Changed() {
 					a.channelSetMemberAutoApprove(ch.ID, m, autoAppr)
 				}
 				ui.Text(c, t("自动审批", "Auto-approve")).FontSize(10).TextColor(p.Muted)
@@ -2069,7 +2131,7 @@ func (a *App) channelMemberDockCard(c *ui.Context, ch channels.Channel, top chan
 			if ui.Button(c, t("编辑", "Edit")).FontSize(10).Clicked() {
 				a.openEditMemberModal(m)
 			}
-			if ui.Button(c, t("重置", "Reset")).FontSize(10).Tooltip(t("重置此成员在当前话题的 ACP 会话", "Reset this member's ACP session in this topic")).Clicked() {
+			if ui.Button(c, t("重置", "Reset")).FontSize(10).Tooltip(t("重置此成员在当前话题的会话", "Reset this member's session in this topic")).Clicked() {
 				_ = a.channels.hub.ResetTopicMember(ch.ID, top.ID, m.ID)
 			}
 			if ui.Button(c, t("移除", "Remove")).FontSize(10).Clicked() {

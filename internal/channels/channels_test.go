@@ -473,3 +473,146 @@ func TestHubRelayLeadHopCapAndTopicIsolation(t *testing.T) {
 		t.Fatalf("expected updated persona to be re-injected, got: %s", req5.Prompt)
 	}
 }
+
+func TestIsChannelSessionTitle(t *testing.T) {
+	cases := []struct {
+		title string
+		want  bool
+	}{
+		{"[CodeBay 频道协作上下文 / Channel Collaboration Context]", true},
+		{"  [CodeBay 频道协作上下文 / Channel Collaboration Context]  ", true},
+		{"[CodeBay 频道协作上下文", true},
+		{"[最新频道消息 / Recent Channel Messages]", true},
+		{"[系统提示] 这是本话题的首条消息，请在回复最开头单独输出一行", true},
+		{"fix login flow", false},
+		{"帮我改一下 [CodeBay 频道协作上下文] 的文案", false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		if got := IsChannelSessionTitle(tc.title); got != tc.want {
+			t.Errorf("IsChannelSessionTitle(%q) = %v, want %v", tc.title, got, tc.want)
+		}
+	}
+}
+
+func TestKnownSessionIDsSurviveResetClearAndDelete(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "channels.sqlite")
+	store, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ch, err := store.CreateChannel(Channel{ProjectKey: "app", Name: "team"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := store.AddMember(Member{
+		ChannelID: ch.ID,
+		Handle:    "dev",
+		AgentKind: "claudeCode",
+		WorkDir:   "/tmp/app",
+		Enabled:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	top1 := ch.Topics[0]
+	top2, err := store.CreateTopic(Topic{ChannelID: ch.ID, Title: "Bug B", Kind: TopicBug})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.UpdateTopicMemberSession(top1.ID, m.ID, "prov-sess-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateTopicMemberSession(top2.ID, m.ID, "prov-sess-2"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Clearing topic 1, resetting member, and deleting channel must not drop
+	// historical provider session IDs from channel_known_sessions.
+	if err := store.ClearTopicMessages(top1.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ResetTopicMemberSession(top2.ID, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteChannel(ch.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	ids, err := store.ListKnownSessionIDs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ids["prov-sess-1"] || !ids["prov-sess-2"] {
+		t.Fatalf("known session IDs lost after clear/reset/delete: %+v", ids)
+	}
+	_ = store.Close()
+
+	// Reopening the database preserves the known session IDs.
+	reopened, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	ids, err = reopened.ListKnownSessionIDs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ids["prov-sess-1"] || !ids["prov-sess-2"] {
+		t.Fatalf("known session IDs not persisted across reopen: %+v", ids)
+	}
+}
+
+// A member's own model must survive a round trip and a later edit, and changing
+// it must not tear down the session the member is already talking through.
+func TestMemberModelPersistsWithoutResettingTheSession(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "channels.sqlite")
+	store, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := store.CreateChannel(Channel{ProjectKey: "app", Name: "team"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := store.AddMember(Member{
+		ChannelID: ch.ID, Handle: "dev", AgentKind: "deepSeek",
+		WorkDir: "/tmp/app", Model: `"[\"xiaoduo\",\"qwen4-max\"]"`, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Model != `"[\"xiaoduo\",\"qwen4-max\"]"` {
+		t.Fatalf("AddMember dropped the model: %q", m.Model)
+	}
+	if err := store.UpdateTopicMemberSession(ch.Topics[0].ID, m.ID, "prov-1"); err != nil {
+		t.Fatal(err)
+	}
+	m.Model = `"[\"magpie\",\"xiaoduo/qwen4-max\"]"`
+	updated, endpointChanged, err := store.UpdateMember(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if endpointChanged {
+		t.Fatal("a model change is not an endpoint change")
+	}
+	if sid, _, err := store.GetTopicMemberState(ch.Topics[0].ID, m.ID); err != nil || sid != "prov-1" {
+		t.Fatalf("session lost on a model change: (%q, %v)", sid, err)
+	}
+	_ = store.Close()
+
+	reopened, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	fresh, err := reopened.GetMember(updated.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh.Model != m.Model {
+		t.Fatalf("model after reopen = %q, want %q", fresh.Model, m.Model)
+	}
+}

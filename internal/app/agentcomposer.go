@@ -594,6 +594,16 @@ func modelDisplayName(s string) string {
 	return s
 }
 
+// modelOptionSub is the second line of a model row: the provider bucket when the
+// agent grouped its values (DeepSeek Harness), otherwise the value as a person
+// reads it. The raw JSON of a DSH value is an id, not a label.
+func modelOptionSub(v acp.ConfigValue) string {
+	if v.GroupName != "" {
+		return v.GroupName
+	}
+	return acp.HumanValue(v.Value)
+}
+
 // thoughtDescription is the thinking column's hint line, the design's token
 // budgets; providers that describe a level themselves win over the gloss.
 func thoughtDescription(v acp.ConfigValue) string {
@@ -637,7 +647,9 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 	if tab != nil {
 		cfg = tab.agentConfig
 	}
-	key := strings.Join(a.composerAgents(), ",")
+	// The fallback menus are per host: another server's models must not show
+	// while this project's own are still loading.
+	key := a.activeRemoteHost() + "|" + strings.Join(a.composerAgents(), ",")
 	if len(cfg) == 0 {
 		cfg = a.cascaderCfg[key]
 	} else {
@@ -833,7 +845,7 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 								if name == "" {
 									name = acp.HumanValue(v.Value)
 								}
-								optionRow(modelDisplayName(name), strings.Trim(v.Value, "\""), true, v.Value == modelOpt.CurrentValue, func() {
+								optionRow(modelDisplayName(name), modelOptionSub(v), v.GroupName == "", v.Value == modelOpt.CurrentValue, func() {
 									if tab != nil {
 										a.agentSetConfig(tab, modelOpt.ID, v.Value)
 									}
@@ -891,7 +903,7 @@ func (a *App) composerCascader(c *ui.Context, tab *Tab, card ui.Element) bool {
 				if opt, ok := lookup("thought_level"); ok && len(opt.Options) > 0 {
 					thought = strings.ToLower(opt.CurrentValue)
 				}
-				routing += " → " + strings.Trim(modelOpt.CurrentValue, "\"") + " · thinking=" + thought
+				routing += " → " + acp.HumanValue(modelOpt.CurrentValue) + " · thinking=" + thought
 			}
 			ui.Text(c, routing).Font(homeMonoFont).FontSize(11).TextColor(p.Muted).
 				Grow(1).SingleLine().Ellipsis("…").Tooltip(routing)

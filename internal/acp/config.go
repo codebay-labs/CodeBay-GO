@@ -10,6 +10,11 @@ type ConfigValue struct {
 	Value       string `json:"value"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
+	// Group and GroupName are the provider bucket the agent grouped this value
+	// under (DeepSeek Harness labels model values that way). Empty for agents
+	// that send a flat list.
+	Group     string `json:"group,omitempty"`
+	GroupName string `json:"groupName,omitempty"`
 }
 
 // ConfigOption is one session setting the agent offers: a model picker, a
@@ -199,13 +204,17 @@ func parseSelectValues(raw json.RawMessage) []ConfigValue {
 	}
 	var groups []struct {
 		Group   string        `json:"group"`
+		Name    string        `json:"name"`
 		Options []selectValue `json:"options"`
 	}
 	if json.Unmarshal(raw, &groups) == nil {
 		var out []ConfigValue
 		for _, g := range groups {
 			for _, v := range g.Options {
-				out = append(out, v.configValue())
+				value := v.configValue()
+				value.Group = g.Group
+				value.GroupName = g.Name
+				out = append(out, value)
 			}
 		}
 		return out

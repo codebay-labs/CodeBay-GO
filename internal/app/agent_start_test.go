@@ -83,3 +83,34 @@ func TestComposerSkipsDisabledAgents(t *testing.T) {
 		t.Fatalf("composer starts %q, want the enabled agent", got)
 	}
 }
+
+// TestComposerDropsAgentDisabledOnAnotherServer pins the project switch crash:
+// a pick made in one project's scope must not be carried into a server that
+// disabled that agent, or the cover pre-start reports "not enabled" for an
+// agent the user never chose there.
+func TestComposerDropsAgentDisabledOnAnotherServer(t *testing.T) {
+	local := map[string]any{"agents": []any{
+		"openCode", map[string]any{"kind": "openCode", "isEnabled": true},
+		"deepSeek", map[string]any{"kind": "deepSeek", "isEnabled": true},
+	}}
+	remote := map[string]any{"agents": []any{
+		"openCode", map[string]any{"kind": "openCode", "isEnabled": false},
+		"deepSeek", map[string]any{"kind": "deepSeek", "isEnabled": true},
+	}}
+	state := &App{
+		activeProject:  "orb",
+		settingsValues: local,
+		draftAgents:    []string{"openCode"},
+		projectList: []projects.Project{
+			{ID: "local", Name: "local"},
+			{ID: "orb", Name: "DSH", Remote: "orb"},
+		},
+		remotes: map[string]*remoteBackend{"orb": {settings: remote}},
+	}
+	if got := state.draftAgentKind(); got != string(launch.DeepSeek) {
+		t.Fatalf("composer starts %q, want the agent enabled on this server", got)
+	}
+	if got := state.composerAgents(); len(got) != 1 || got[0] != string(launch.DeepSeek) {
+		t.Fatalf("composer agents = %v, want only the server's enabled agent", got)
+	}
+}

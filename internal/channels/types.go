@@ -9,6 +9,8 @@ import (
 	"context"
 	"strings"
 	"time"
+
+	"github.com/codebay-labs/codebay-go/internal/policy"
 )
 
 // DefaultMaxAutoHops bounds autonomous member-to-member relay hops after one
@@ -79,6 +81,9 @@ type Channel struct {
 	LeadMemberID     string            `json:"lead_member_id,omitempty"`
 	MaxAutoHops      int               `json:"max_auto_hops"`
 	Members          []Member          `json:"members,omitempty"`
+	// Policies are the channel's hard prohibitions per machine. They outrank a
+	// member's persona, memory, auto-approve and model judgement.
+	Policies         []policy.Rule     `json:"policies,omitempty"`
 	Topics           []Topic           `json:"topics,omitempty"`
 	ExternalBindings []ExternalBinding `json:"external_bindings,omitempty"`
 	CreatedAt        time.Time         `json:"created_at"`
@@ -95,8 +100,44 @@ type Topic struct {
 	Kind        TopicKind   `json:"kind"`
 	Status      TopicStatus `json:"status"`
 	Description string      `json:"description,omitempty"`
-	CreatedAt   time.Time   `json:"created_at"`
-	UpdatedAt   time.Time   `json:"updated_at"`
+	// DoneMeans is what "finished" means, in the owner's words. A topic without
+	// it never ends, it is only forgotten.
+	DoneMeans string `json:"done_means,omitempty"`
+	// VerifyCommand is the check that decides it, run on VerifyRemote rather than
+	// reported by the member that did the work: a machine's verdict, not an
+	// agent's own account of itself.
+	VerifyCommand string `json:"verify_command,omitempty"`
+	VerifyRemote  string `json:"verify_remote,omitempty"`
+	VerifyWorkDir string `json:"verify_workdir,omitempty"`
+	Verify        Verify `json:"verify"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// VerifyState is the last machine verdict on a topic.
+type VerifyState string
+
+const (
+	VerifyNone    VerifyState = ""
+	VerifyRunning VerifyState = "running"
+	VerifyPass    VerifyState = "pass"
+	VerifyFail    VerifyState = "fail"
+	VerifyError   VerifyState = "error" // the check itself could not run
+)
+
+// Verify is one run of a topic's acceptance check.
+type Verify struct {
+	State    VerifyState `json:"state,omitempty"`
+	ExitCode int         `json:"exit_code,omitempty"`
+	Output   string      `json:"output,omitempty"`
+	Remote   string      `json:"remote,omitempty"`
+	Command  string      `json:"command,omitempty"`
+	At       time.Time   `json:"at,omitempty"`
+}
+
+// HasVerify reports whether the topic can be checked by a machine.
+func (t Topic) HasVerify() bool {
+	return strings.TrimSpace(t.VerifyCommand) != ""
 }
 
 // EffectiveMaxAutoHops returns the channel's hop cap with safe defaults.
@@ -147,11 +188,20 @@ func (c Channel) TopicByID(id string) (Topic, bool) {
 // Member is one configured ACP participant inside a channel. Each member has
 // exactly one project endpoint: either local (Remote == "") or remote (SSH host).
 type Member struct {
-	ID            string    `json:"id"`
-	ChannelID     string    `json:"channel_id"`
-	Handle        string    `json:"handle"`
-	DisplayName   string    `json:"display_name,omitempty"`
-	AgentKind     string    `json:"agent_kind"`
+	ID          string `json:"id"`
+	ChannelID   string `json:"channel_id"`
+	Handle      string `json:"handle"`
+	DisplayName string `json:"display_name,omitempty"`
+	AgentKind   string `json:"agent_kind"`
+	// Model is the agent's own config value for the model this member runs on.
+	// Empty leaves the agent's default.
+	Model         string    `json:"model,omitempty"`
+	// Kind separates a member that executes on a machine from one that only
+	// judges. "Which model for design?" is a question about judgement, not about
+	// a machine, so it needs a member that owns no toolchain at all.
+	Kind MemberKind `json:"kind,omitempty"`
+	// RoleKind is the trade this member practises; it supplies a default model.
+	RoleKind      RoleKind  `json:"role_kind,omitempty"`
 	Remote        string    `json:"remote,omitempty"`
 	WorkDir       string    `json:"work_dir"`
 	Role          string    `json:"role,omitempty"`

@@ -37,8 +37,12 @@ func fakeAgent() {
 		}
 		switch msg.Method {
 		case "initialize":
+			caps := map[string]any{"loadSession": true}
+			if os.Getenv("CODEBAY_FAKE_ACP_RESUME") == "1" {
+				caps = map[string]any{"sessionCapabilities": map[string]any{"resume": map[string]any{}}}
+			}
 			send(map[string]any{"jsonrpc": "2.0", "id": msg.ID,
-				"result": map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": true}}})
+				"result": map[string]any{"protocolVersion": 1, "agentCapabilities": caps}})
 		case "session/new":
 			result := map[string]any{"sessionId": "s1"}
 			if os.Getenv("CODEBAY_FAKE_ACP_MODES") == "1" {
@@ -47,8 +51,11 @@ func fakeAgent() {
 					"availableModes": []map[string]any{{"id": "ask", "name": "Ask"}, {"id": "auto", "name": "Auto"}},
 				}
 			}
+			if cfg := fakeModelConfig(); cfg != nil {
+				result["configOptions"] = cfg
+			}
 			send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": result})
-		case "session/load":
+		case "session/load", "session/resume":
 			var p struct {
 				SessionID string `json:"sessionId"`
 			}
@@ -72,7 +79,11 @@ func fakeAgent() {
 							"content":       map[string]any{"type": "text", "text": "old reply"},
 						}}})
 				}
-				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"sessionId": p.SessionID}})
+				result := map[string]any{"sessionId": p.SessionID}
+				if cfg := fakeModelConfig(); cfg != nil {
+					result["configOptions"] = cfg
+				}
+				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": result})
 			}
 		case "session/set_mode":
 			var p struct {
@@ -312,6 +323,33 @@ func TestRestoreRefusalFailsWithoutNewSession(t *testing.T) {
 	}).(StatusEvent)
 	if !strings.Contains(failed.Error, "cannot reopen the session") {
 		t.Fatalf("error = %q", failed.Error)
+	}
+}
+
+// fakeModelConfig advertises a DeepSeek Harness style model picker: each value
+// is a JSON string holding [provider, model], and the agent's own default is
+// the Magpie route. Nil unless the test asks for it.
+func fakeModelConfig() []map[string]any {
+	if os.Getenv("CODEBAY_FAKE_ACP_MODEL") != "1" {
+		return nil
+	}
+	return []map[string]any{
+		{
+			"id": "model", "name": "Model", "category": "model", "type": "select",
+			"currentValue": `["magpie","xiaoduo/qwen4-max"]`,
+			"options": []map[string]any{
+				{"value": `["magpie","xiaoduo/qwen4-max"]`, "name": "Magpie"},
+				{"value": `["xiaoduo","qwen4-max"]`, "name": "qwen4-max"},
+			},
+		},
+		{
+			"id": "reasoning_effort", "name": "Effort", "category": "thought_level", "type": "select",
+			"currentValue": "",
+			"options": []map[string]any{
+				{"value": "", "name": "Provider default"},
+				{"value": "high", "name": "High"},
+			},
+		},
 	}
 }
 

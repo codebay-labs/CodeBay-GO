@@ -44,6 +44,10 @@ type channelMemberSession struct {
 	currentMode    string
 	autoApprove    bool
 	pendingPerm    *acpservice.PendingPermission
+	// commands is what the agent itself says it can invoke. It is the
+	// authoritative capability list: only the agent knows which skills its
+	// plugins, project and settings actually resolve to.
+	commands []acp.Command
 }
 
 // channelModeChoice is one selectable permission mode option for a member.
@@ -118,6 +122,8 @@ type channelsState struct {
 
 	expandedVerify map[string]bool // topicID -> verdict output expanded
 
+	skills skillStore // what each member's machine can actually invoke
+
 	// scrolls holds each topic's chat scroll in the app: the element's own
 	// state goes when the mode changes, which left the reader at the top.
 	scrolls map[string]*ui.ScrollState // topicID -> chat scroll place
@@ -154,6 +160,7 @@ type channelsState struct {
 	memModalAgent       string
 	memModalModel       string
 	memModalRoleKind    channels.RoleKind
+	memModalRoleCustom  string
 	memModalKind        channels.MemberKind
 	memModalRemote      string
 	memModalWorkDir     string
@@ -206,6 +213,7 @@ func (a *App) initChannelsAt(dbPath string) {
 				a.refreshChannelsCache(channelID, topicID)
 			})
 		})
+		st.hub.SetSkillNotes(a.fillSkillNotes)
 	}
 	a.channels = st
 }
@@ -342,6 +350,15 @@ func (a *App) refreshChannelsCache(channelID, topicID string) {
 		return
 	}
 	st.list = list
+	// The agent's own command list is authoritative; the folder scan is only a
+	// fallback for a member that has not run yet.
+	for _, ch := range list {
+		for _, m := range ch.Members {
+			if len(a.memberCommands(m.ID)) == 0 {
+				a.scanMemberSkills(ch, m, false)
+			}
+		}
+	}
 	if ids, err := st.store.ListKnownSessionIDs(); err == nil {
 		st.sessMu.Lock()
 		if st.knownSessions == nil {
@@ -1088,6 +1105,9 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 		}
 		if e.CurrentMode != "" {
 			sess.currentMode = e.CurrentMode
+		}
+		if len(e.Commands) > 0 {
+			sess.commands = e.Commands
 		}
 		sess.autoApprove = e.AutoApprove
 		sess.pendingPerm = e.PendingPermission

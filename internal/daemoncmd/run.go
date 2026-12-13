@@ -36,6 +36,8 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/rpc"
 	"github.com/codebay-labs/codebay-go/internal/sessionapi"
 	"github.com/codebay-labs/codebay-go/internal/settings"
+	"github.com/codebay-labs/codebay-go/internal/shellenv"
+	"github.com/codebay-labs/codebay-go/internal/skillsapi"
 	"github.com/codebay-labs/codebay-go/internal/settingsapi"
 	"github.com/codebay-labs/codebay-go/internal/systemapi"
 	"github.com/codebay-labs/codebay-go/internal/tabs"
@@ -61,6 +63,12 @@ func Run(socket string) {
 		os.Exit(1)
 	}
 	defer h.Release()
+
+	// A daemon reached over SSH gets a non-interactive PATH, which lacks the
+	// toolchains a login shell adds. Without this, an acceptance check or a
+	// capability probe on a remote host reports "not installed" for a program
+	// that is there — a lie the router would then act on.
+	shellenv.Apply()
 
 	host := daemon.NewHost()
 	reg := daemon.NewRegistry(host)
@@ -208,6 +216,9 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		}
 		return map[string]bool{"ok": true}, nil
 	})
+	skillsAPI := skillsapi.New()
+	h.rpc.Register(protocol.MethodSkillsList, skillsAPI.List)
+
 	verifyAPI := verifyapi.New()
 	h.rpc.Register(protocol.MethodVerifyRun, verifyAPI.Run)
 

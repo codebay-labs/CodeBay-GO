@@ -180,6 +180,16 @@ func IsChannelSessionTitle(title string) bool {
 		strings.HasPrefix(trimmed, promptTopicMetaHintPrefix)
 }
 
+// oneLineNote keeps a skill's description to one readable line: it is a routing
+// hint in a roster, not the skill's manual.
+func oneLineNote(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > 160 {
+		return string(r[:160]) + "…"
+	}
+	return s
+}
+
 // BuildPrompt formats the prompt sent to one channel member inside a specific
 // topic. When includeRoster is true (first turn in this topic, session reset,
 // or after channel/member configuration changed), it prepends the channel &
@@ -212,6 +222,11 @@ func BuildPrompt(ch Channel, topic Topic, self Member, delta []Message, includeR
 		}
 		if len(self.Skills) > 0 {
 			fmt.Fprintf(&b, "- 擅长/可用技能: %s\n", strings.Join(self.Skills, "、"))
+			for _, name := range self.Skills {
+				if note := strings.TrimSpace(self.SkillNotes[name]); note != "" {
+					fmt.Fprintf(&b, "  · %s：%s\n", name, oneLineNote(note))
+				}
+			}
 		}
 		if role := self.RoleLabel(); role != "" {
 			fmt.Fprintf(&b, "- 工种: %s（%s型成员）\n", role, self.KindLabel())
@@ -255,6 +270,13 @@ func BuildPrompt(ch Channel, topic Topic, self Member, delta []Message, includeR
 				fmt.Fprintf(&b, " | 技能: %s", strings.Join(m.Skills, "、"))
 			}
 			b.WriteByte('\n')
+			// The "use when…" line is what lets a member decide to hand work here;
+			// a bare name does not say when.
+			for _, name := range m.Skills {
+				if note := strings.TrimSpace(m.SkillNotes[name]); note != "" {
+					fmt.Fprintf(&b, "    · %s：%s\n", name, oneLineNote(note))
+				}
+			}
 		}
 		if otherCount == 0 {
 			b.WriteString("- 暂无其他已启用成员。\n")

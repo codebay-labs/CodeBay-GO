@@ -191,12 +191,22 @@ exit 1
 	if err != nil {
 		t.Fatal(err)
 	}
-	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	// Only this host's calls count. A connect started by an earlier test runs on
+	// its own goroutine and can reach this fake ssh after that test ended, which
+	// is production behaviour, not a failure of the reuse being checked here.
+	var lines []string
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if strings.Contains(line, "codebay-test-master-reuse") {
+			lines = append(lines, line)
+		}
+	}
 	if len(lines) != 1 || !strings.Contains(lines[0], "-O check") {
 		t.Fatalf("ensureSSHMaster did not reuse the live master: %q", lines)
 	}
-	if strings.Contains(string(raw), "-N") {
-		t.Fatalf("ensureSSHMaster started a second master: %s", raw)
+	for _, line := range lines {
+		if strings.Contains(line, "-N") {
+			t.Fatalf("ensureSSHMaster started a second master: %s", line)
+		}
 	}
 }
 

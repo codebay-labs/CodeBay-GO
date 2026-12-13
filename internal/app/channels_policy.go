@@ -242,9 +242,10 @@ func (a *App) verifyExecutor(ch channels.Channel, top channels.Topic) (channels.
 	// say so rather than quietly checking somewhere else.
 	host := strings.TrimSpace(top.VerifyRemote)
 	for _, m := range ch.Members {
-		if m.Enabled && m.Executes() && strings.TrimSpace(m.Remote) == host {
-			return m, "验收设置里选定的机器", true
+		if !m.Enabled || !m.Executes() || strings.TrimSpace(m.Remote) != host {
+			continue
 		}
+		return m, "验收设置里选定的机器", true
 	}
 	if top.VerifyWorkDir != "" {
 		return channels.Member{}, "没有可执行成员在 " + policy.HostLabel(host) + " 上", false

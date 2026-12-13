@@ -35,14 +35,18 @@ const (
 	RoleDev    RoleKind = "dev"    // 写代码、改代码
 	RoleReview RoleKind = "review" // 评审、验收把关
 	RoleDesign RoleKind = "design" // 方案与交互设计
+	RoleBuild  RoleKind = "build"  // 编译、打包、跑测试
+	RoleDebug  RoleKind = "debug"  // BUG 排查、复现定位
 	RoleOps    RoleKind = "ops"    // 查数据、查日志、杂项
 	RoleNone   RoleKind = ""
 )
 
-// RoleKinds lists the trades in the order the UI offers them.
-var RoleKinds = []RoleKind{RoleDev, RoleReview, RoleDesign, RoleOps}
+// RoleKinds lists the built-in trades in the order the UI offers them. A trade
+// outside this list is one the owner typed, and is just as valid.
+var RoleKinds = []RoleKind{RoleDev, RoleReview, RoleDesign, RoleBuild, RoleDebug, RoleOps}
 
-// Label names a trade for a person.
+// Label names a trade for a person: a built-in gets its Chinese name, a custom
+// trade names itself.
 func (r RoleKind) Label() string {
 	switch r {
 	case RoleDev:
@@ -51,20 +55,22 @@ func (r RoleKind) Label() string {
 		return "评审"
 	case RoleDesign:
 		return "设计"
+	case RoleBuild:
+		return "编译"
+	case RoleDebug:
+		return "BUG 排查"
 	case RoleOps:
 		return "查数 / 杂役"
+	case RoleNone:
+		return "未指定"
 	}
-	return "未指定"
+	return strings.TrimSpace(string(r))
 }
 
-// NormalizeRoleKind coerces an unknown trade to none.
+// NormalizeRoleKind trims a trade but keeps a custom one: the built-in list is a
+// starting set, not the set of work a team can do.
 func NormalizeRoleKind(r RoleKind) RoleKind {
-	for _, known := range RoleKinds {
-		if r == known {
-			return r
-		}
-	}
-	return RoleNone
+	return RoleKind(strings.TrimSpace(string(r)))
 }
 
 // SuggestedKind is the member kind a trade usually wants: design and review are
@@ -88,6 +94,10 @@ func (r RoleKind) DefaultModelHint() string {
 		return "强推理模型，读得细"
 	case RoleDesign:
 		return "长于表达与权衡的模型"
+	case RoleBuild:
+		return "快而稳的模型，读得懂编译报错"
+	case RoleDebug:
+		return "强推理模型，能顺着日志追"
 	case RoleOps:
 		return "快而省的模型"
 	}

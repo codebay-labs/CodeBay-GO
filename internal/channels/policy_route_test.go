@@ -114,8 +114,11 @@ func TestJudgeMembersAreNotRoutedExecWork(t *testing.T) {
 	if !ok || route.Member.Handle != "mac" {
 		t.Fatalf("exec work went to a judge: %+v", route)
 	}
-	if NormalizeRoleKind("nonsense") != RoleNone {
-		t.Fatal("unknown trade must normalize")
+	if got := NormalizeRoleKind("  编译验证 "); got != RoleKind("编译验证") || got.Label() != "编译验证" {
+		t.Fatalf("a custom trade must survive and name itself: %q", got)
+	}
+	if NormalizeRoleKind("   ") != RoleNone {
+		t.Fatal("a blank trade is unset")
 	}
 	if RoleDesign.SuggestedKind() != MemberJudge || RoleDev.SuggestedKind() != MemberExec {
 		t.Fatal("trade defaults are wrong")

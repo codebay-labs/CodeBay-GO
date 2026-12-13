@@ -622,3 +622,74 @@ func (a *App) channelEvidenceCard(c *ui.Context, msg channels.Message) {
 		})
 	})
 }
+
+// memberSkillsBlock grades what the member claims against what its machine can
+// actually invoke. A claimed skill the machine does not have is the dangerous
+// case: the roster tells everyone to hand it work it cannot do.
+func (a *App) memberSkillsBlock(c *ui.Context, ch channels.Channel, m channels.Member) {
+	p := a.palette
+	claimed, unclaimed, source := a.memberSkillStatuses(m)
+	if len(claimed) == 0 && len(unclaimed) == 0 {
+		return
+	}
+	ui.Column(c.Key("ch-skills:"+m.ID)).FillWidth().Gap(4).Children(func() {
+		ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+			title := t("技能核实", "Skills check")
+			// Say where the answer came from: an agent's own list is authoritative,
+			// a folder scan is a stand-in until it speaks.
+			switch source {
+			case sourceAgent:
+				title += t(" · Agent 自述", " · from the agent")
+			case sourceFolder:
+				title += t(" · 目录兜底", " · folder fallback")
+			}
+			ui.Text(c, title).FontSize(9.5).TextColor(p.Faint).Grow(1)
+			if ui.Button(c, t("重新扫描", "Re-scan")).FontSize(9).
+				Tooltip(t("重新读取这台机器上该 Agent 的技能目录", "Read this machine's skill folders again")).Clicked() {
+				a.rescanMemberSkills(ch, m)
+			}
+		})
+		if len(claimed) > 0 {
+			ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
+				for _, st := range claimed {
+					label, tint, tip := st.Name, p.Faint, t("尚未核实", "Not checked yet")
+					switch {
+					case !st.Known:
+						label = st.Name + " …"
+					case st.Present:
+						label, tint = st.Name+" ✓", p.Green
+						tip = st.Description
+						if tip == "" {
+							tip = t("这台机器上有此技能", "Available on this machine")
+						}
+					default:
+						label, tint, tip = st.Name+" ✗", p.Red, t("这台机器上没有此技能，别把这类活派给它", "Not on this machine; do not hand it this work")
+					}
+					ui.Row(c).Height(18).Padding(0, 6).Radius(5).Background(hexaAlpha(tint, 0.14)).
+						AlignItems(ui.Center).Label(tip).Tooltip(tip).Children(func() {
+						ui.Text(c, label).FontSize(9.5).FontWeight(500).TextColor(tint)
+					})
+				}
+			})
+		}
+		// Found but unclaimed: the channel cannot know to route here until the
+		// owner adds it, so offer the ones worth adding.
+		if len(unclaimed) > 0 {
+			ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, t("机器上还有", "Also on this machine")).FontSize(9.5).TextColor(p.Faint).Shrink(0)
+				ui.PopoverMenuButton(c, fmt.Sprintf(t("%d 项未声明", "%d unclaimed"), len(unclaimed)), func(mn *ui.Menu) {
+					for _, sk := range unclaimed {
+						name := sk.Name
+						label := name
+						if sk.Scope == "project" {
+							label += t("（项目）", " (project)")
+						}
+						if mn.Item(label).Chosen() {
+							a.adoptSkill(ch.ID, m, name)
+						}
+					}
+				})
+			})
+		}
+	})
+}

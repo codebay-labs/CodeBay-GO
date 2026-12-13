@@ -337,6 +337,9 @@ func (a *App) channelTopicRow(c *ui.Context, ch channels.Channel, top channels.T
 			ink = p.DrawerFaint
 		}
 		ui.Text(c, top.Title).FontSize(11.5).TextColor(ink).Grow(1).SingleLine().Ellipsis("…").Tooltip(top.Title)
+		if ts := relative(top.UpdatedAt); ts != "" {
+			ui.Text(c, ts).FontSize(9).TextColor(p.DrawerFaint).SingleLine().Shrink(0)
+		}
 		if pending > 0 {
 			ui.Row(c).Height(15).MinWidth(15).Padding(0, 4).Radius(8).Background(p.Amber).
 				Justify(ui.Center).AlignItems(ui.Center).Shrink(0).Children(func() {
@@ -348,6 +351,18 @@ func (a *App) channelTopicRow(c *ui.Context, ch channels.Channel, top channels.T
 			if svg := Chrome("check"); svg != nil {
 				ui.Icon(c, svg).Size(10, 10).TextColor(p.Green).Shrink(0)
 			}
+		}
+	})
+	row.ContextMenu(func(m *ui.Menu) {
+		if m.Item(t("编辑话题", "Edit topic")).Chosen() {
+			a.openEditTopicModal(top)
+		}
+		if m.Item(t("清空消息记录", "Clear messages")).Chosen() && st.hub != nil {
+			_ = st.hub.ClearTopic(ch.ID, top.ID)
+		}
+		if m.Item(t("删除话题", "Delete topic")).Danger().Chosen() {
+			st.confirmDeleteTopicID = top.ID
+			st.confirmDeleteTopicTitle = top.Title
 		}
 	})
 	if row.Clicked() {
@@ -491,8 +506,9 @@ func (a *App) channelsTopBarActions(c *ui.Context) {
 			a.saveTopicQuickUpdate(top)
 		})
 	}
-	a.iconButton(c, "trash", t("清空当前话题消息", "Clear topic messages"), func() {
-		_ = a.channels.hub.ClearTopic(ch.ID, top.ID)
+	a.iconButton(c, "trash", t("删除当前话题", "Delete topic"), func() {
+		a.channels.confirmDeleteTopicID = top.ID
+		a.channels.confirmDeleteTopicTitle = top.Title
 	})
 	a.iconButton(c, "pencil", t("编辑当前话题", "Edit topic"), func() {
 		a.openEditTopicModal(top)
@@ -1798,11 +1814,9 @@ func (a *App) channelsDock(c *ui.Context) {
 					if ui.Button(c, t("编辑", "Edit")).FontSize(10).Clicked() {
 						a.openEditTopicModal(top)
 					}
-					if len(ch.Topics) > 1 {
-						if ui.Button(c, t("删除", "Delete")).FontSize(10).Clicked() {
-							a.channels.confirmDeleteTopicID = top.ID
-							a.channels.confirmDeleteTopicTitle = top.Title
-						}
+					if ui.Button(c, t("删除", "Delete")).FontSize(10).Clicked() {
+						a.channels.confirmDeleteTopicID = top.ID
+						a.channels.confirmDeleteTopicTitle = top.Title
 					}
 				})
 				ui.Text(c, top.Title).FontSize(12.5).Bold().TextColor(p.Ink).MaxLines(2).Tooltip(top.Title)
@@ -2067,21 +2081,16 @@ func (a *App) channelMemberDockCard(c *ui.Context, ch channels.Channel, top chan
 				Grow(1).SingleLine().Ellipsis("…").Tooltip(m.WorkDir)
 		})
 
+		if trade := m.RoleLabel(); trade != "" {
+			ui.Text(c, t("工种：", "Trade: ")+trade).FontSize(10.5).TextColor(p.Muted).SingleLine().Ellipsis("…")
+		}
 		if m.Role != "" {
 			ui.Text(c, t("职责：", "Role: ")+m.Role).FontSize(10.5).TextColor(p.Ink).MaxLines(2)
 		}
 		if m.Persona != "" {
 			ui.Text(c, m.Persona).FontSize(10.5).TextColor(p.Muted).MaxLines(2)
 		}
-		if len(m.Skills) > 0 {
-			ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
-				for _, sk := range m.Skills {
-					ui.Row(c).Height(18).Padding(0, 6).Radius(5).Background(p.Chip).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, sk).FontSize(9.5).TextColor(p.Muted)
-					})
-				}
-			})
-		}
+		a.memberSkillsBlock(c, ch, m)
 
 		// Live permission mode pills when the member's session advertises modes.
 		if cfgID, curMode, choices, pendingMode := a.channelMemberModeOptions(ch.ID, top.ID, m.ID); len(choices) > 0 {

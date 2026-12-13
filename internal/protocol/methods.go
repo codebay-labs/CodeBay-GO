@@ -51,6 +51,8 @@ const (
 	MethodAgentsList    = "agents.list"
 	MethodAgentsScan    = "agents.scan"
 	MethodAgentsResolve = "agents.resolve"
+	// MethodSkillsList discovers the skills an agent can invoke on this machine.
+	MethodSkillsList = "skills.list"
 
 	// ACP agent sessions: the conversation itself, not a terminal running the
 	// agent's CLI.

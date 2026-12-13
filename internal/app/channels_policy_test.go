@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
@@ -57,6 +58,13 @@ func policyTestApp(tst *testing.T, rules []policy.Rule) (*App, channels.Channel,
 	if err != nil {
 		tst.Fatal(err)
 	}
+	// The remote member's agent has "spoken": with a command list on its session
+	// mirror, no folder scan is started, so these tests never reach a real SSH
+	// host and leave a master socket behind for other tests to trip over.
+	remoteSess := state.channelSession(ch.ID, ch.Topics[0].ID, vm.ID, vm.Remote)
+	state.channels.sessMu.Lock()
+	remoteSess.commands = []acp.Command{{Name: "noop", Description: "test fixture"}}
+	state.channels.sessMu.Unlock()
 	state.selectTopic(ch.ID, ch.Topics[0].ID)
 	fresh, err := state.channels.store.GetChannel(ch.ID)
 	if err != nil {

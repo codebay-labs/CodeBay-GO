@@ -207,6 +207,10 @@ type Member struct {
 	Role          string    `json:"role,omitempty"`
 	Persona       string    `json:"persona,omitempty"`
 	Skills        []string  `json:"skills,omitempty"`
+	// SkillNotes carries each skill's own "use when…" line, filled by the app
+	// from what the member's machine reported. json:"-" keeps a runtime fact out
+	// of anything persisted or sent: the store writes named columns only.
+	SkillNotes map[string]string `json:"-"`
 	AutoApprove   bool      `json:"auto_approve,omitempty"`
 	Enabled       bool      `json:"enabled"`
 	SessionID     string    `json:"session_id,omitempty"`

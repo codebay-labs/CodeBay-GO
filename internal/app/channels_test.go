@@ -821,3 +821,111 @@ func TestChannelChatReturnsToItsNewestMessage(t *testing.T) {
 		t.Fatalf("returning to Channels left the chat at %v of %v, want the end", scroll.Y, scroll.MaxY)
 	}
 }
+
+// The built-in trades are a starting set: a trade the owner types is kept and
+// offered again. A topic row says when it was last active, and any topic — even
+// the channel's last one — can be deleted from the row menu or the top bar.
+func TestCustomTradeTopicRecencyAndDelete(tst *testing.T) {
+	root, project := dockTestRepo(tst)
+	state := dockTestApp(tst, project, root)
+	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
+	tst.Cleanup(func() { state.closeChannels() })
+
+	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "客伴开发"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	other, err := state.channels.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "排查订单超时", Kind: channels.TopicBug})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	state.selectTopic(ch.ID, ch.Topics[0].ID)
+
+	state.openAddMemberModal(ch.ID)
+	mt := ui.NewTester(state.channelsModals, 620, 940)
+	mt.Frame()
+	if err := mt.Click(t("自定义工种", "Custom trade")); err != nil {
+		tst.Fatalf("no custom trade input: %v; texts = %v", err, mt.Texts())
+	}
+	mt.Type("编译验证")
+	mt.Frame()
+	if err := mt.Click(t("添加", "Add")); err != nil {
+		tst.Fatal(err)
+	}
+	mt.Frame()
+	if got := state.channels.memModalRoleKind; got != channels.RoleKind("编译验证") {
+		tst.Fatalf("typed trade = %q, want 编译验证", got)
+	}
+	state.channels.memModalHandle = "build"
+	state.channels.memModalWorkDir = root
+	if !state.commitMemberModal() {
+		tst.Fatalf("member not saved: %s", state.channels.memModalErr)
+	}
+	state.channels.memModalOpen = false
+	saved, err := state.channels.store.GetChannel(ch.ID)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	if len(saved.Members) != 1 || saved.Members[0].RoleLabel() != "编译验证" {
+		tst.Fatalf("the custom trade did not persist: %+v", saved.Members)
+	}
+	offered := false
+	for _, r := range state.roleKindChoices() {
+		if r == channels.RoleKind("编译验证") {
+			offered = true
+		}
+	}
+	if !offered {
+		tst.Fatal("a saved custom trade is not offered to the next member")
+	}
+
+	state.switchMode(workspace.Channels)
+	tt := ui.NewTester(state.View, 1400, 860)
+	tt.Frame()
+	tt.Frame()
+	recency := false
+	for _, s := range tt.Texts() {
+		if s == t("刚刚", "just now") {
+			recency = true
+		}
+	}
+	if !recency {
+		tst.Fatalf("topic rows show no last-active time; texts = %v", tt.Texts())
+	}
+
+	if err := tt.RightClick("排查订单超时"); err != nil {
+		tst.Fatalf("topic row has no menu: %v", err)
+	}
+	if err := tt.ChooseMenuItem(t("删除话题", "Delete topic")); err != nil {
+		tst.Fatalf("menu %q: %v", tt.Menu(), err)
+	}
+	tt.Frame()
+	if state.channels.confirmDeleteTopicID != other.ID {
+		tst.Fatalf("delete asked for %q, want %q", state.channels.confirmDeleteTopicID, other.ID)
+	}
+	// What the confirm button runs, outside the frame: inside one the headless
+	// harness holds the state lock the hub's refresh posts back to.
+	state.channels.confirmDeleteTopicID = ""
+	state.deleteTopic(other.ID)
+	if _, err := state.channels.store.GetTopic(other.ID); err == nil {
+		tst.Fatal("the topic the row menu deleted is still stored")
+	}
+
+	tt.Frame()
+	if err := tt.Click(t("删除当前话题", "Delete topic")); err != nil {
+		tst.Fatalf("top bar delete: %v", err)
+	}
+	tt.Frame()
+	last := state.channels.confirmDeleteTopicID
+	if last == "" || last == other.ID {
+		tst.Fatalf("the top bar asked to delete %q, want the current topic", last)
+	}
+	state.channels.confirmDeleteTopicID = ""
+	state.deleteTopic(last)
+	if _, err := state.channels.store.GetTopic(last); err == nil {
+		tst.Fatal("the channel's last topic was not deleted")
+	}
+	if _, _, ok := state.activeTopic(); !ok {
+		tst.Fatal("deleting the last topic left the channel without a usable topic")
+	}
+}

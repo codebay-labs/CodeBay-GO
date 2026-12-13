@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -76,6 +77,7 @@ func (a *App) openAddMemberModal(channelID string) {
 	st.memModalAgent = string(launch.Claude)
 	st.memModalModel = ""
 	st.memModalRoleKind = channels.RoleNone
+	st.memModalRoleCustom = ""
 	st.memModalKind = channels.MemberExec
 	st.memModalRemote = ""
 	st.memModalWorkDir = ""
@@ -108,6 +110,7 @@ func (a *App) openEditMemberModal(m channels.Member) {
 	st.memModalAgent = m.AgentKind
 	st.memModalModel = m.Model
 	st.memModalRoleKind = channels.NormalizeRoleKind(m.RoleKind)
+	st.memModalRoleCustom = ""
 	st.memModalKind = channels.NormalizeMemberKind(m.Kind)
 	st.memModalRemote = m.Remote
 	st.memModalWorkDir = m.WorkDir
@@ -117,6 +120,33 @@ func (a *App) openEditMemberModal(m channels.Member) {
 	st.memModalAutoApprove = m.AutoApprove
 	st.memModalEnabled = m.Enabled
 	st.memModalErr = ""
+}
+
+// roleKindChoices offers the built-in trades plus every custom one already used
+// in this workspace, so a trade typed once stays pickable for the next member.
+func (a *App) roleKindChoices() []channels.RoleKind {
+	out := append([]channels.RoleKind{channels.RoleNone}, channels.RoleKinds...)
+	seen := make(map[channels.RoleKind]bool, len(out))
+	for _, r := range out {
+		seen[r] = true
+	}
+	custom := func(r channels.RoleKind) {
+		r = channels.NormalizeRoleKind(r)
+		if r == channels.RoleNone || seen[r] {
+			return
+		}
+		seen[r] = true
+		out = append(out, r)
+	}
+	if a.channels != nil {
+		custom(a.channels.memModalRoleKind)
+		for _, ch := range a.channels.list {
+			for _, m := range ch.Members {
+				custom(m.RoleKind)
+			}
+		}
+	}
+	return out
 }
 
 // channelsModals draws channel, topic, member, and delete confirmation modals.
@@ -346,12 +376,13 @@ func (a *App) channelsModals(c *ui.Context) {
 				})
 
 				ui.Column(c).FillWidth().Gap(4).Children(func() {
-					ui.Text(c, t("工种（决定默认模型与该派什么活）", "Trade (sets the default model and what work fits)")).
+					ui.Text(c, t("工种（决定默认模型与该派什么活，可自定义）", "Trade (sets the default model and what work fits; custom allowed)")).
 						FontSize(11).TextColor(p.Muted)
 					ui.Row(c).FillWidth().Wrap().Gap(5).Children(func() {
-						for _, rk := range append([]channels.RoleKind{channels.RoleNone}, channels.RoleKinds...) {
+						for _, rk := range a.roleKindChoices() {
 							role := rk
-							chip := ui.ButtonBase(c.Key("mem-role:"+string(role))).Height(23).Padding(0, 8).Radius(6).Label(role.Label())
+							label := role.Label()
+							chip := ui.ButtonBase(c.Key("mem-role:"+string(role))).Height(23).Padding(0, 8).Radius(6).Label(label)
 							if st.memModalRoleKind == role {
 								chip.Background(hexaAlpha(p.Brand, 0.16)).Border(1, p.Brand)
 							} else {
@@ -365,13 +396,32 @@ func (a *App) channelsModals(c *ui.Context) {
 								if st.memModalRoleKind == role {
 									col = p.Brand
 								}
-								ui.Text(c, role.Label()).FontSize(10.5).TextColor(col)
+								ui.Text(c, label).FontSize(10.5).TextColor(col).MaxWidth(120).SingleLine().Ellipsis("…")
 							})
 							if chip.Clicked() {
 								st.memModalRoleKind = role
-								// A trade suggests a kind; the owner can still override it below.
-								st.memModalKind = role.SuggestedKind()
+								// Only a built-in trade suggests a kind; a custom one
+								// says nothing about tools, so the owner's choice stands.
+								if slices.Contains(channels.RoleKinds, role) {
+									st.memModalKind = role.SuggestedKind()
+								}
 							}
+						}
+					})
+					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+						add := func() {
+							if r := channels.NormalizeRoleKind(channels.RoleKind(st.memModalRoleCustom)); r != channels.RoleNone {
+								st.memModalRoleKind = r
+								st.memModalRoleCustom = ""
+							}
+						}
+						if ui.TextInput(c, &st.memModalRoleCustom).Grow(1).
+							Label(t("自定义工种", "Custom trade")).
+							Placeholder(t("自定义工种，如 编译验证 / 数据核对 / 埋点", "Custom trade, e.g. build-verify")).Submitted() {
+							add()
+						}
+						if ui.Button(c, t("添加", "Add")).FontSize(10).Clicked() {
+							add()
 						}
 					})
 					if hint := st.memModalRoleKind.DefaultModelHint(); hint != "" {

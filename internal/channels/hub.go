@@ -69,6 +69,8 @@ type Hub struct {
 	store    *Store
 	driver   Driver
 	onChange func(channelID, topicID string)
+	// skillNotes fills the roster's skill descriptions; guarded by mu.
+	skillNotes func(Channel) Channel
 
 	mu         sync.Mutex
 	live       map[string]*memberLive // SessionKey(chID, topicID, memID) -> runtime
@@ -103,6 +105,14 @@ func (h *Hub) MarkTopicAutoTitle(topicID, provisionalTitle string) {
 
 // Store returns the underlying SQLite store.
 func (h *Hub) Store() *Store { return h.store }
+
+// SetSkillNotes supplies the roster's skill descriptions. The Hub owns routing,
+// not machine facts, so the app hands them in rather than the Hub scanning.
+func (h *Hub) SetSkillNotes(fn func(Channel) Channel) {
+	h.mu.Lock()
+	h.skillNotes = fn
+	h.mu.Unlock()
+}
 
 // RegisterAdapter registers a future external IM/bot adapter and starts
 // listening for inbound messages from it.
@@ -538,6 +548,14 @@ func (h *Hub) triggerMember(ctx context.Context, channelID, topicID, memberID st
 		return
 	}
 
+	// The roster's "use when…" lines come from what each member's machine
+	// reported, which only the app knows; without them a skill is just a name.
+	if h.skillNotes != nil {
+		ch = h.skillNotes(ch)
+		if fresh, ok := ch.MemberByID(member.ID); ok {
+			member = fresh
+		}
+	}
 	prompt := BuildPrompt(ch, topic, member, filtered, includeRoster, needTopicMeta)
 
 	h.mu.Lock()

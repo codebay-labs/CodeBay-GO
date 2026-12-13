@@ -770,3 +770,54 @@ func TestMemberPicksItsOwnModel(tst *testing.T) {
 		tst.Fatalf("stored model = %q, want %q", fresh.Model, picked)
 	}
 }
+
+// TestChannelChatReturnsToItsNewestMessage pins the chat's place across a mode
+// switch: leaving Channels and coming back must show the newest message, not
+// drop the reader at the top of the topic.
+func TestChannelChatReturnsToItsNewestMessage(t *testing.T) {
+	root, project := dockTestRepo(t)
+	state := dockTestApp(t, project, root)
+	state.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
+	t.Cleanup(func() { state.closeChannels() })
+
+	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "长话题群"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	top, err := state.channels.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "滚动位置", Kind: channels.TopicFeature})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 24; i++ {
+		_, err := state.channels.store.AppendMessage(channels.Message{
+			ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser,
+			Text:   strings.Repeat("这一行把话题撑高，用来验证滚动位置。\n", 4),
+			Status: channels.MessageDone, CreatedAt: time.Now(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	state.selectTopic(ch.ID, top.ID)
+	state.switchMode(workspace.Channels)
+	tt := ui.NewTester(state.View, 1400, 860)
+	tt.Frame()
+	tt.Frame()
+
+	scroll := state.channels.scrollPtr(top.ID)
+	if scroll.MaxY <= 0 {
+		t.Fatal("chat is not scrollable; the messages must overflow the view")
+	}
+	if scroll.Y < scroll.MaxY {
+		t.Fatalf("chat opened at %v of %v, want the end", scroll.Y, scroll.MaxY)
+	}
+
+	state.switchMode(workspace.Agent)
+	tt.Frame()
+	state.switchMode(workspace.Channels)
+	tt.Frame()
+	tt.Frame()
+	if scroll.Y < scroll.MaxY {
+		t.Fatalf("returning to Channels left the chat at %v of %v, want the end", scroll.Y, scroll.MaxY)
+	}
+}

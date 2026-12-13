@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/egoist/mygo/ui"
+
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
@@ -115,6 +117,10 @@ type channelsState struct {
 	verModalErr     string
 
 	expandedVerify map[string]bool // topicID -> verdict output expanded
+
+	// scrolls holds each topic's chat scroll in the app: the element's own
+	// state goes when the mode changes, which left the reader at the top.
+	scrolls map[string]*ui.ScrollState // topicID -> chat scroll place
 
 	sessMu        sync.Mutex
 	sessions      map[string]*channelMemberSession

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -566,7 +567,13 @@ func (a *App) channelsMain(c *ui.Context) {
 		if p.Dark {
 			chatBg = p.Canvas
 		}
-		ui.Scroll(c.Key("ch-scroll:"+top.ID)).Grow(1).MinHeight(0).FillWidth().
+		// The chat's place lives in the app, so switching modes and back returns
+		// to it instead of the top; at the end it follows the end, as a chat does.
+		scroll := a.channels.scrollPtr(top.ID)
+		if scroll.Y >= scroll.MaxY {
+			scroll.Y = math.MaxFloat32
+		}
+		ui.Scroll(c.Key("ch-scroll:"+top.ID)).TrackScroll(scroll).Grow(1).MinHeight(0).FillWidth().
 			Background(chatBg).Padding(16, 20).Gap(12).Children(func() {
 			if len(msgs) == 0 {
 				draftMode := isDraftTopicID(top.ID)
@@ -1251,6 +1258,18 @@ func (st *channelsState) draftPtr(topicID string) *string {
 	s := ""
 	st.drafts[topicID] = &s
 	return &s
+}
+
+func (st *channelsState) scrollPtr(topicID string) *ui.ScrollState {
+	if st.scrolls == nil {
+		st.scrolls = map[string]*ui.ScrollState{}
+	}
+	if s, ok := st.scrolls[topicID]; ok && s != nil {
+		return s
+	}
+	s := &ui.ScrollState{}
+	st.scrolls[topicID] = s
+	return s
 }
 
 func (a *App) channelComposer(c *ui.Context, ch channels.Channel, top channels.Topic) {

@@ -428,36 +428,6 @@ func (a *App) channelsTabStripContent(c *ui.Context) {
 				ui.Text(c, t("已完成", "Resolved")).FontSize(9.5).FontWeight(600).TextColor(p.Green).SingleLine()
 			})
 		}
-		for _, m := range ch.Members {
-			if !m.Enabled {
-				continue
-			}
-			rt := a.channels.hub.MemberStatus(ch.ID, top.ID, m.ID)
-			dotColor := p.Faint
-			switch rt.State {
-			case channels.MemberRunning:
-				dotColor = p.Brand
-			case channels.MemberNeedsInput:
-				dotColor = p.Amber
-			case channels.MemberError:
-				dotColor = p.Red
-			}
-			chip := ui.ButtonBase(c.Key("ch-top-mem:"+m.ID)).Height(22).Padding(0, 7).Radius(11).
-				Background(p.Chip).Tooltip(fmt.Sprintf(t("点击选中 @%s（标识 @%s）", "Click to mention @%s (@%s)"), m.Label(), m.Handle))
-			if chip.Hovered() {
-				chip.Background(p.ChipHover)
-			}
-			chip.Children(func() {
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Width(6).Height(6).Radius(3).Background(dotColor)
-					AgentMark(c, m.AgentKind, 11, p.Ink)
-					ui.Text(c, m.Label()).FontSize(10.5).TextColor(p.Ink).SingleLine()
-				})
-			})
-			if chip.Clicked() {
-				a.addChannelDraftMention(top.ID, m.ID)
-			}
-		}
 	})
 }
 
@@ -471,6 +441,7 @@ func (a *App) channelsTopBarActions(c *ui.Context) {
 		return
 	}
 	p := a.palette
+	a.channelLeadSwitcher(c, ch)
 	if isDraftTopicID(top.ID) {
 		return
 	}
@@ -512,6 +483,48 @@ func (a *App) channelsTopBarActions(c *ui.Context) {
 	})
 	a.iconButton(c, "pencil", t("编辑当前话题", "Edit topic"), func() {
 		a.openEditTopicModal(top)
+	})
+}
+
+// channelLeadSwitcher is the top bar's default-lead dropdown: the old banner
+// hint became a direct switcher, sharing the dock pills' save path.
+func (a *App) channelLeadSwitcher(c *ui.Context, ch channels.Channel) {
+	p := a.palette
+	label := t("主理: 无", "Lead: none")
+	if lead, ok := ch.MemberByID(ch.LeadMemberID); ok {
+		label = t("主理: ", "Lead: ") + "@" + lead.Label()
+	}
+	btn := ui.ButtonBase(c.Key("ch-lead-switch")).Height(22).Padding(0, 8).Radius(6).
+		Border(1, p.Separator).Label(label).
+		Tooltip(t("不 @ 时由谁响应，点击切换", "Who responds without an @mention; click to switch"))
+	if btn.Hovered() {
+		btn.Background(p.Hover)
+	}
+	btn.Children(func() {
+		ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+			ui.Box(c).Width(6).Height(6).Radius(3).Background(p.Brand).Shrink(0)
+			ui.Text(c, label).FontSize(10).TextColor(p.Ink).SingleLine()
+			if svg := Chrome("chevron-down"); svg != nil {
+				ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
+			}
+		})
+	})
+	btn.PopoverMenuButton(func(m *ui.Menu) {
+		none := t("无（仅 @ 触发）", "None (@ only)")
+		if m.Item(none).Checked(ch.LeadMemberID == "").Chosen() && ch.LeadMemberID != "" {
+			ch.LeadMemberID = ""
+			a.saveChannelQuickUpdate(ch)
+		}
+		for _, mb := range ch.Members {
+			if !mb.Enabled {
+				continue
+			}
+			id := mb.ID
+			if m.Item("@"+mb.Label()).Checked(ch.LeadMemberID == id).Chosen() && ch.LeadMemberID != id {
+				ch.LeadMemberID = id
+				a.saveChannelQuickUpdate(ch)
+			}
+		}
 	})
 }
 
@@ -559,20 +572,10 @@ func (a *App) channelsMain(c *ui.Context) {
 		if bannerText == "" {
 			bannerText = strings.TrimSpace(ch.Description)
 		}
-		if bannerText != "" || ch.LeadMemberID != "" {
+		if bannerText != "" {
 			ui.Row(c).FillWidth().Padding(6, 16).Gap(8).AlignItems(ui.Center).
 				Background(mixColor(p.Surface, p.Brand, 0.04)).Children(func() {
-				if bannerText != "" {
-					ui.Text(c, bannerText).FontSize(11).TextColor(p.Muted).Grow(1).MaxLines(2)
-				} else {
-					ui.Spacer(c)
-				}
-				if ch.LeadMemberID != "" {
-					if lead, ok := ch.MemberByID(ch.LeadMemberID); ok {
-						ui.Text(c, fmt.Sprintf(t("默认主理人：@%s", "Lead: @%s"), lead.Label())).
-							FontSize(10.5).TextColor(p.Brand).Shrink(0)
-					}
-				}
+				ui.Text(c, bannerText).FontSize(11).TextColor(p.Muted).Grow(1).MaxLines(2)
 			})
 			ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
 		}

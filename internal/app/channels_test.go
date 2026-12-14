@@ -929,3 +929,57 @@ func TestCustomTradeTopicRecencyAndDelete(tst *testing.T) {
 		tst.Fatal("deleting the last topic left the channel without a usable topic")
 	}
 }
+
+// TestToolbarLeadSwitcher pins the default lead as a top-bar dropdown: picking
+// a member (or none) from it persists on the channel, replacing the old banner.
+func TestToolbarLeadSwitcher(tst *testing.T) {
+	root, project := dockTestRepo(tst)
+	state := dockTestApp(tst, project, root)
+	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
+	tst.Cleanup(func() { state.closeChannels() })
+
+	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "联调群"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	m, err := state.channels.store.AddMember(channels.Member{
+		ChannelID: ch.ID, Handle: "mac", DisplayName: "Mac",
+		AgentKind: "deepSeek", WorkDir: root, Enabled: true,
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	state.selectTopic(ch.ID, ch.Topics[0].ID)
+	state.switchMode(workspace.Channels)
+
+	tt := ui.NewTester(state.View, 1400, 860)
+	tt.Frame()
+	if err := tt.Click(t("主理: 无", "Lead: none")); err != nil {
+		tst.Fatalf("lead switcher missing: %v; texts = %v", err, tt.Texts())
+	}
+	if err := tt.ChooseMenuItem("@Mac"); err != nil {
+		tst.Fatalf("cannot pick the lead: %v", err)
+	}
+	saved, err := state.channels.store.GetChannel(ch.ID)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	if saved.LeadMemberID != m.ID {
+		tst.Fatalf("lead = %q, want %q", saved.LeadMemberID, m.ID)
+	}
+
+	tt.Frame()
+	if err := tt.Click(t("主理: ", "Lead: ") + "@Mac"); err != nil {
+		tst.Fatalf("switcher does not show the pick: %v", err)
+	}
+	if err := tt.ChooseMenuItem(t("无（仅 @ 触发）", "None (@ only)")); err != nil {
+		tst.Fatalf("cannot clear the lead: %v", err)
+	}
+	saved, err = state.channels.store.GetChannel(ch.ID)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	if saved.LeadMemberID != "" {
+		tst.Fatalf("lead = %q, want none", saved.LeadMemberID)
+	}
+}

@@ -84,14 +84,16 @@ func dockWait(t *testing.T, what string, cond func() bool) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
-// dockWaitPanels waits for a write to finish and the re-read it starts.
+// dockWaitPanels waits for a write to finish and the re-read it starts. The
+// refresh is stale-while-revalidate, so the facts waited for must be the
+// post-write ones: the old panel keeps showing until the fresh load swaps.
 func dockWaitPanels(t *testing.T, state *App, project projects.Project, root, branch string) {
 	t.Helper()
 	dockWait(t, "the dock to re-read "+branch, func() bool {
 		data := state.panelsFor(project.ID)
 		// dockBegin refuses the next write while one runs, so a caller that
 		// starts another action has to know this one ended first.
-		return !state.dockSt().busy && data.loaded && data.root == root && data.branch == branch
+		return !state.dockSt().busy && !data.loading && data.loaded && data.root == root && data.branch == branch
 	})
 }
 
@@ -146,9 +148,11 @@ func TestDockWorktreeAddAndRemove(t *testing.T) {
 	if !dockGitOK(root, "show-ref", "--verify", "refs/heads/feat/feature") {
 		t.Fatal("the add did not create the branch")
 	}
-	if got := state.panelsFor(project.ID).worktrees; len(got) != 2 {
-		t.Fatalf("panels list %d worktrees: %+v", len(got), got)
-	}
+	// The re-read ships the worktree list; the old panel shows none until it
+	// swaps, so wait for the post-write fact itself.
+	dockWait(t, "the worktree list", func() bool {
+		return len(state.panelsFor(project.ID).worktrees) == 2
+	})
 
 	// A dirty worktree is planned again with force, and the confirmation says so.
 	dirty := filepath.Join(path, "dirty.txt")

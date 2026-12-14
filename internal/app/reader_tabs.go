@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/codebay-labs/codebay-go/internal/files"
+	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
@@ -47,6 +49,14 @@ type readerTab struct {
 
 	loading bool
 	loaded  bool
+
+	// modTime is the disk mtime the shown text was read at: a stat that differs
+	// means the file changed under the buffer. diskText/conflict hold a change
+	// that arrived while the buffer was dirty -- a banner offers it, never a
+	// silent overwrite of the edits.
+	modTime  int64
+	diskText files.Text
+	conflict bool
 
 	// LSP state: the workspace this file was opened in, the document URI the
 	// server knows it by, and the buffer version of the last full-text change.
@@ -165,6 +175,8 @@ func (a *App) activateReaderTab(tab *readerTab) {
 	if spec := a.lspInstallSpecFor(tab); spec != nil {
 		a.maybePromptLSPInstall(tab, spec)
 	}
+	// Coming back to a tab is the moment an external edit matters.
+	a.checkReaderDisk(tab, false)
 }
 
 // stashActiveReader copies the live preview fields back into the active tab:
@@ -365,8 +377,7 @@ func (a *App) loadReaderTab(tab *readerTab) {
 				if project.Remote != "" && !text.Binary {
 					a.remoteCache.Put("file", project.ID+":"+path, text.Text)
 				}
-				tab.text = text
-				tab.errText = ""
+				a.applyReaderText(tab, text)
 			}
 			if a.readerActive == tab {
 				a.preview = tab.text
@@ -438,7 +449,17 @@ func (a *App) loadReaderImage(tab *readerTab, dir string) {
 	if dir != "" {
 		path = filepath.Join(dir, path)
 	}
-	data, err := os.ReadFile(path)
+	var data []byte
+	var err error
+	if dir != "" && !tab.external {
+		if p, ok := a.project(tab.projectID); ok && p.Remote != "" {
+			data, err = a.readRemoteImage(p, tab.path)
+		} else {
+			data, err = os.ReadFile(path)
+		}
+	} else {
+		data, err = os.ReadFile(path)
+	}
 	if err != nil {
 		a.post(func() {
 			tab.loading = false
@@ -469,6 +490,21 @@ func (a *App) loadReaderImage(tab *readerTab, dir string) {
 	})
 }
 
+// readRemoteImage fetches a picture's bytes over the daemon: the base64 read
+// is the same payload an ACP image block rides.
+func (a *App) readRemoteImage(p projects.Project, rel string) ([]byte, error) {
+	if _, err := a.ensureRemoteBackend(p.Remote); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	b64, err := a.filesForProject(p).ReadBase64(ctx, p.Path, rel)
+	if err != nil {
+		return nil, err
+	}
+	return base64.StdEncoding.DecodeString(b64)
+}
+
 // readerTabOpen reports whether tab is still in the strip.
 func (a *App) readerTabOpen(tab *readerTab) bool {
 	for _, candidate := range a.readerTabs {
@@ -477,6 +513,95 @@ func (a *App) readerTabOpen(tab *readerTab) bool {
 		}
 	}
 	return false
+}
+
+// applyReaderText is the single place a fresh disk read reaches a tab: a clean
+// buffer takes it (Buffer.Reset keeps caret, scroll and folds, as VS Code
+// reloads), a dirty one only gets the conflict banner -- edits are never
+// overwritten by a reload.
+func (a *App) applyReaderText(tab *readerTab, text files.Text) {
+	if text.Text == tab.text.Text && text.ModTime == tab.modTime {
+		return
+	}
+	if tab.state != nil && tab.state.Buffer.Version() != tab.saved {
+		tab.diskText, tab.conflict = text, true
+		return
+	}
+	tab.text, tab.errText, tab.modTime, tab.conflict = text, "", text.ModTime, false
+	if tab.state != nil {
+		tab.state.Buffer.Reset(text.Text)
+		tab.saved = tab.state.Buffer.Version()
+		tab.syncDocument(text.Text, tab.saved)
+	}
+	if a.readerActive == tab {
+		a.preview = tab.text
+		a.previewErr = tab.errText
+		a.previewImage = nil
+		a.ensureReaderLSP(tab)
+	}
+}
+
+// discardToDisk is the banner's explicit "reload": the only path that drops
+// unsaved edits, and only because the user asked for the disk's text.
+func (a *App) discardToDisk(tab *readerTab) {
+	text := tab.diskText
+	tab.text, tab.errText, tab.modTime, tab.conflict = text, "", text.ModTime, false
+	if tab.state != nil {
+		tab.state.Buffer.Reset(text.Text)
+		tab.saved = tab.state.Buffer.Version()
+		tab.syncDocument(text.Text, tab.saved)
+	}
+	if a.readerActive == tab {
+		a.preview = tab.text
+		a.previewErr = tab.errText
+		a.previewImage = nil
+		a.ensureReaderLSP(tab)
+	}
+}
+
+// checkReaderDisk stats the tab's file and reloads only when it changed, so
+// the focus and activate triggers cost one stat, not a read per open file.
+// shortcut: no realtime watch -- focus, activate, agent.changes and the manual
+// refresh are the four triggers; add fsnotify if second-level notice is needed.
+func (a *App) checkReaderDisk(tab *readerTab, force bool) {
+	if tab == nil || tab.external || tab.loading || !tab.loaded || tab.text.Binary {
+		return
+	}
+	modTime := tab.modTime
+	if modTime == 0 && !force {
+		return // an older daemon reports no mtime: nothing to compare
+	}
+	project, ok := a.project(tab.projectID)
+	if !ok {
+		return
+	}
+	path := tab.path
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if project.Remote != "" {
+			if _, err := a.ensureRemoteBackend(project.Remote); err != nil {
+				return
+			}
+		}
+		svc := a.filesForProject(project)
+		info, err := svc.Stat(ctx, project.Path, path)
+		if err != nil {
+			return // gone or unreadable: the next open reports it
+		}
+		if !force && info.ModTime == modTime {
+			return
+		}
+		text, err := svc.Read(ctx, project.Path, path)
+		if err != nil {
+			return
+		}
+		a.post(func() {
+			if a.readerTabOpen(tab) {
+				a.applyReaderText(tab, text)
+			}
+		})
+	}()
 }
 
 // readerTabDirty reports whether a tab holds edits not written to disk.

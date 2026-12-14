@@ -130,6 +130,88 @@ func (s *Service) Write(ctx context.Context, raw json.RawMessage) (any, error) {
 	return map[string]bool{"ok": true}, nil
 }
 
+// Stat answers files.stat: one entry's facts, not_found when it is gone.
+func (s *Service) Stat(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p readParams
+	if err := decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if p.Directory == "" || p.Path == "" {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "directory and path are required")
+	}
+	info, err := s.files.Stat(ctx, p.Directory, p.Path)
+	if err != nil {
+		return nil, fileError(err)
+	}
+	return info, nil
+}
+
+// Remove answers files.remove.
+func (s *Service) Remove(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p readParams
+	if err := decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if p.Directory == "" || p.Path == "" {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "directory and path are required")
+	}
+	if err := s.files.Remove(ctx, p.Directory, p.Path); err != nil {
+		return nil, fileError(err)
+	}
+	return map[string]bool{"ok": true}, nil
+}
+
+type renameParams struct {
+	Directory string `json:"directory"`
+	From      string `json:"from"`
+	To        string `json:"to"`
+}
+
+// Rename answers files.rename: a move inside the tree, never an overwrite.
+func (s *Service) Rename(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p renameParams
+	if err := decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if p.Directory == "" || p.From == "" || p.To == "" {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "directory, from and to are required")
+	}
+	if err := s.files.Rename(ctx, p.Directory, p.From, p.To); err != nil {
+		return nil, fileError(err)
+	}
+	return map[string]bool{"ok": true}, nil
+}
+
+// Mkdir answers files.mkdir.
+func (s *Service) Mkdir(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p readParams
+	if err := decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if p.Directory == "" || p.Path == "" {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "directory and path are required")
+	}
+	if err := s.files.Mkdir(ctx, p.Directory, p.Path); err != nil {
+		return nil, fileError(err)
+	}
+	return map[string]bool{"ok": true}, nil
+}
+
+// Copy answers files.copy: a server-side duplicate, no bytes cross the wire.
+func (s *Service) Copy(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p renameParams
+	if err := decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if p.Directory == "" || p.From == "" || p.To == "" {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "directory, from and to are required")
+	}
+	if err := s.files.Copy(ctx, p.Directory, p.From, p.To); err != nil {
+		return nil, fileError(err)
+	}
+	return map[string]bool{"ok": true}, nil
+}
+
 func decode(raw json.RawMessage, into any) error {
 	if len(raw) == 0 || string(raw) == "null" {
 		return protocol.Errorf(protocol.CodeInvalidParams, "params are required")
@@ -142,8 +224,10 @@ func decode(raw json.RawMessage, into any) error {
 
 func fileError(err error) error {
 	switch {
-	case errors.Is(err, files.ErrNotADirectory), errors.Is(err, files.ErrOutsideRoot):
+	case errors.Is(err, files.ErrNotADirectory), errors.Is(err, files.ErrOutsideRoot), errors.Is(err, files.ErrExists):
 		return protocol.Errorf(protocol.CodeInvalidParams, "%v", err)
+	case errors.Is(err, files.ErrNotFound):
+		return protocol.Errorf(protocol.CodeNotFound, "%v", err)
 	}
 	return err
 }

@@ -19,7 +19,10 @@ type panelData struct {
 	loaded  bool
 	// cached marks a stale-while-revalidate fill: shown at once, refreshed
 	// in the background even though loaded is already true.
-	cached    bool
+	cached bool
+	// stale marks a refresh asked while a load ran: that load predates the
+	// change, so the swap owes one more reload.
+	stale     bool
 	root      string
 	branch    string
 	changes   []gitread.FileChange
@@ -174,27 +177,63 @@ func (a *App) ensurePanels(project projects.Project) {
 			}
 		}
 		a.post(func() {
+			// Open folders keep their old rows while the fresh levels ship: the
+			// swap carries them over, then re-fetches each in the background.
+			// openDirs is app-wide, so only levels this project already holds
+			// qualify.
+			old := a.panels[project.ID]
+			if old != nil && project.Remote != "" && result.lazy != nil {
+				for dir, entries := range old.lazy {
+					if dir != "" && entries != nil && a.openDirs[dir] {
+						result.lazy[dir] = entries
+					}
+				}
+			}
 			a.panels[project.ID] = result
+			for dir := range result.lazy {
+				if dir != "" {
+					a.fetchLazyDir(project, result, dir)
+				}
+			}
+			if old != nil && old.stale {
+				a.refreshPanels(project)
+			}
 		})
 	}(children)
 }
 
-// refreshPanels drops the cache for a project and loads it again.
+// refreshPanels reloads a project's facts without blanking what is shown: the
+// loaded tree stays on screen (stale-while-revalidate) until the fresh answer
+// swaps in, so a manual refresh or a file op never flashes the whole tree.
 func (a *App) refreshPanels(project projects.Project) {
-	a.panels[project.ID] = &panelData{}
+	data := a.panelsFor(project.ID)
+	if data.loading {
+		// The running load predates whatever just changed; ask for one more
+		// round after it swaps instead of dropping the refresh.
+		data.stale = true
+		return
+	}
+	if data.loaded {
+		data.cached = true
+	}
 	a.ensurePanels(project)
 }
 
-// refreshRemoteExplorer re-ships an older server daemon, then reloads the
-// tree: the manual refresh for a browse that transfers one level at a time.
+// refreshRemoteExplorer reloads the tree at once, then re-ships an older
+// server daemon in the background: the browse never waits on the transfer,
+// and a replaced daemon earns one more silent reload.
 func (a *App) refreshRemoteExplorer(project projects.Project) {
+	a.refreshPanels(project)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
-		if _, err := a.syncRemoteDaemon(ctx, project.Remote); err != nil {
+		replaced, err := a.syncRemoteDaemon(ctx, project.Remote)
+		if err != nil {
 			a.post(func() { a.status = err.Error() })
 		}
-		a.post(func() { a.refreshPanels(project) })
+		if replaced {
+			a.post(func() { a.refreshPanels(project) })
+		}
 	}()
 }
 
@@ -204,6 +243,12 @@ func (a *App) ensureLazyDir(project projects.Project, data *panelData, dir strin
 	if project.Remote == "" || data.lazy[dir] != nil || data.lazyBusy[dir] {
 		return
 	}
+	a.fetchLazyDir(project, data, dir)
+}
+
+// fetchLazyDir transfers one level regardless of what is cached, so a refresh
+// can re-ship a level the tree already shows.
+func (a *App) fetchLazyDir(project projects.Project, data *panelData, dir string) {
 	if data.lazyBusy == nil {
 		data.lazyBusy = map[string]bool{}
 	}
@@ -233,6 +278,8 @@ func (a *App) ensureLazyDir(project projects.Project, data *panelData, dir strin
 
 // ensureFullFiles fetches the whole tree once for the picker and @ mentions,
 // which match across every folder; the explorer itself stays level-by-level.
+// The loading guard lets a silent refresh finish first: the picker waits one
+// reload rather than racing it, and retries on the next frame.
 func (a *App) ensureFullFiles(project projects.Project, data *panelData) {
 	if project.Remote == "" || data.files != nil || data.fullBusy || data.loading {
 		return

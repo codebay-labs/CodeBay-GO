@@ -8,10 +8,14 @@ package acpservice
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"mime"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -71,7 +75,7 @@ type StartParams struct {
 	// permission prompt the user can wave through.
 	Policies   []policy.Rule `json:"policies,omitempty"`
 	PolicyHost string        `json:"policy_host,omitempty"`
-	Version     string             `json:"version,omitempty"`
+	Version    string        `json:"version,omitempty"`
 }
 
 // PendingPermission is a permission change scheduled to take effect at the next
@@ -245,14 +249,14 @@ type ExitEvent struct {
 // MetaEvent carries the session's settings, modes, usage and commands: the
 // state the toolbar draws, apart from the conversation itself.
 type MetaEvent struct {
-	ID          string             `json:"id"`
-	Config      []acp.ConfigOption `json:"config,omitempty"`
-	Modes       []acp.ModeOption   `json:"modes,omitempty"`
-	CurrentMode string             `json:"current_mode,omitempty"`
-	Usage       *acp.Usage         `json:"usage,omitempty"`
-	Commands    []acp.Command      `json:"commands,omitempty"`
-	Jobs        []Activity         `json:"jobs,omitempty"`
-	Agents      []Activity         `json:"agents,omitempty"`
+	ID                string             `json:"id"`
+	Config            []acp.ConfigOption `json:"config,omitempty"`
+	Modes             []acp.ModeOption   `json:"modes,omitempty"`
+	CurrentMode       string             `json:"current_mode,omitempty"`
+	Usage             *acp.Usage         `json:"usage,omitempty"`
+	Commands          []acp.Command      `json:"commands,omitempty"`
+	Jobs              []Activity         `json:"jobs,omitempty"`
+	Agents            []Activity         `json:"agents,omitempty"`
 	ImagePrompt       bool               `json:"image_prompt"`
 	AutoApprove       bool               `json:"auto_approve"`
 	PendingPermission *PendingPermission `json:"pending_permission,omitempty"`
@@ -360,7 +364,55 @@ type Service struct {
 
 // New returns a service publishing through emit.
 func New(emit func(kind string, payload any)) *Service {
+	go sweepAttachmentTemps()
 	return &Service{emit: emit, sessions: map[string]*Session{}}
+}
+
+// attachmentTempDir holds pictures landed for agents that cannot take image
+// blocks: a resource_link needs a real path on the agent's own machine.
+func attachmentTempDir() string {
+	return filepath.Join(os.TempDir(), "codebay-attachments")
+}
+
+// writeAttachmentTemp lands one inline payload beside the agent and returns
+// its path, so a pasted picture is never silently dropped.
+func writeAttachmentTemp(att Attachment) (string, error) {
+	data, err := base64.StdEncoding.DecodeString(att.Data)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(attachmentTempDir(), 0o755); err != nil {
+		return "", err
+	}
+	ext := ".png"
+	if exts, err := mime.ExtensionsByType(att.MimeType); err == nil && len(exts) > 0 {
+		ext = exts[0]
+	}
+	f, err := os.CreateTemp(attachmentTempDir(), "att-*"+ext)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if _, err := f.Write(data); err != nil {
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+// sweepAttachmentTemps drops landed pictures older than a day at daemon start.
+// shortcut: mtime-only sweep; a session still referencing an old file loses it
+// -- track per-session files if that ever bites.
+func sweepAttachmentTemps() {
+	cutoff := time.Now().Add(-24 * time.Hour)
+	_ = filepath.WalkDir(attachmentTempDir(), func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if info, serr := d.Info(); serr == nil && info.ModTime().Before(cutoff) {
+			_ = os.Remove(p)
+		}
+		return nil
+	})
 }
 
 // reader lazily finds git; a machine without git still runs agents, it just
@@ -1049,6 +1101,13 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 			blocks = append(blocks, acp.ContentBlock{Type: "image", MimeType: att.MimeType, Data: att.Data})
 			images = append(images, acp.Image{MimeType: att.MimeType, Data: att.Data})
 			continue
+		}
+		if att.Data != "" && !imageOK {
+			// No image capability: land the bytes on this machine and link
+			// them, instead of dropping the picture on the floor.
+			if path, err := writeAttachmentTemp(att); err == nil {
+				att.Path = path
+			}
 		}
 		if att.Path != "" {
 			name := att.Name
@@ -2055,7 +2114,7 @@ func (s *Service) List(context.Context, json.RawMessage) (any, error) {
 			"auto_approve":       sess.autoApprove,
 			"pending_permission": sess.pendingPerm,
 			"changes":            sess.turnChanges,
-			"changes_added": sess.turnAdded, "changes_removed": sess.turnRemoved,
+			"changes_added":      sess.turnAdded, "changes_removed": sess.turnRemoved,
 			"queue":  sess.queue,
 			"stderr": sess.stderr,
 		}

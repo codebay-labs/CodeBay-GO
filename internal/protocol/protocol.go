@@ -14,6 +14,7 @@ const (
 	CodeInvalidRequest = "invalid_request"
 	CodeMethodNotFound = "method_not_found"
 	CodeInvalidParams  = "invalid_params"
+	CodeNotFound       = "not_found"
 	CodeInternal       = "internal"
 	CodeBusy           = "busy"
 	CodeTimeout        = "timeout"

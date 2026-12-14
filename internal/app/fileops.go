@@ -1,18 +1,19 @@
 package app
 
 import (
+	"context"
 	"errors"
-	"io/fs"
-	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 )
 
@@ -41,6 +42,17 @@ func (a *App) fileTreeMenu(c *ui.Context, m *ui.Menu, project projects.Project, 
 	if m.Item(t("新建文件夹…", "New Folder…")).Chosen() {
 		a.openFileCreate(dir, true)
 	}
+	// Paste works on the blank root too: the target dir is already computed.
+	if a.fileClip != nil && a.fileClip.projectID == project.ID {
+		if m.Item(t("粘贴", "Paste")).Chosen() {
+			a.pasteEntry(project, dir)
+		}
+	}
+	if osFiles := clipboardFiles(c); len(osFiles) > 0 {
+		if m.Item(t("从系统剪贴板粘贴文件", "Paste Files from Clipboard")).Chosen() {
+			a.pasteOSFiles(project, dir, osFiles)
+		}
+	}
 	if rel == "" {
 		return
 	}
@@ -55,13 +67,38 @@ func (a *App) fileTreeMenu(c *ui.Context, m *ui.Menu, project projects.Project, 
 		a.duplicateEntry(project, rel, isDir)
 	}
 	m.Separator()
+	if m.Item(t("复制", "Copy")).Chosen() {
+		a.fileClip = &fileClipEntry{projectID: project.ID, rel: rel, isDir: isDir}
+		a.status = t("已复制，可在文件夹上粘贴。", "Copied; paste on a folder.")
+	}
+	if !isDir {
+		if m.Item(t("复制内容", "Copy Content")).Chosen() {
+			a.copyEntryContent(c, project, rel)
+		}
+	}
+	if !isDir || project.Remote == "" {
+		if m.Item(t("复制文件", "Copy File")).Chosen() {
+			a.copyEntryFile(project, rel)
+		}
+	}
+	m.Separator()
 	if m.Item(t("复制路径", "Copy Path")).Chosen() {
 		a.copyEntryPath(c, project, rel, false)
 	}
 	if m.Item(t("复制相对路径", "Copy Relative Path")).Chosen() {
 		a.copyEntryPath(c, project, rel, true)
 	}
-	if runtime.GOOS == "darwin" {
+	if !isDir {
+		if m.Item(t("下载/另存为…", "Download / Save As…")).Chosen() {
+			a.downloadEntry(project, rel)
+		}
+		if openExternalAvailable() {
+			if m.Item(t("用默认应用打开", "Open with Default App")).Chosen() {
+				a.openEntryExternal(project, rel)
+			}
+		}
+	}
+	if runtime.GOOS == "darwin" && project.Remote == "" {
 		if m.Item(t("在访达中显示", "Reveal in Finder")).Chosen() {
 			a.revealEntry(project, rel)
 		}
@@ -203,6 +240,42 @@ func (a *App) commitFileForm() {
 	}
 }
 
+// fileOp runs one file operation off the main thread on the project's own
+// file service -- this Mac's disk or the server daemon -- then reports and
+// refreshes. after runs on success before the refresh: the tab and folder
+// bookkeeping a move or delete owes. An empty success leaves the reporting to
+// after, for operations whose result names a path only the run could pick.
+func (a *App) fileOp(project projects.Project, failure, success string,
+	run func(ctx context.Context, fs fileService) error, after func()) {
+	if !a.dockBegin(t("正在执行…", "Working…")) {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if project.Remote != "" {
+			if _, err := a.ensureRemoteBackend(project.Remote); err != nil {
+				a.post(func() { a.dockFinish(failure+err.Error(), true) })
+				return
+			}
+		}
+		err := run(ctx, a.filesForProject(project))
+		a.post(func() {
+			if err != nil {
+				a.dockFinish(failure+err.Error(), true)
+				return
+			}
+			if after != nil {
+				after()
+			}
+			a.refreshPanels(project)
+			if success != "" {
+				a.dockFinish(success, false)
+			}
+		})
+	}()
+}
+
 // renameEntry renames one entry inside its own folder.
 func (a *App) renameEntry(project projects.Project, rel, name string) {
 	if name == "" || name == path.Base(rel) {
@@ -238,19 +311,19 @@ func (a *App) moveEntry(project projects.Project, rel string, isDir bool, dest s
 		a.dockFinish(t("移动失败：不能移进它自己。", "Could not move it: a folder cannot hold itself."), true)
 		return
 	}
-	if project.Path != "" {
-		if err := os.MkdirAll(filepath.Join(project.Path, filepath.FromSlash(dest)), 0o755); err != nil {
-			a.dockFinish(t("移动失败：", "Could not move it: ")+err.Error(), true)
-			return
-		}
-	}
-	a.relocateEntry(project, rel, path.Join(dest, path.Base(rel)), t("已移动 ", "Moved "))
+	a.relocateEntryIn(project, rel, path.Join(dest, path.Base(rel)), t("已移动 ", "Moved "), dest)
 }
 
 // relocateEntry moves an entry on disk and carries what the app shows of it:
 // expanded folders and open tabs take the new path, and the panels are read
 // again. done is the verb the footer reports.
 func (a *App) relocateEntry(project projects.Project, from, to, done string) {
+	a.relocateEntryIn(project, from, to, done, "")
+}
+
+// relocateEntryIn is relocateEntry with a folder to make first: a move into a
+// folder that does not exist yet creates it, as IDEA offers.
+func (a *App) relocateEntryIn(project projects.Project, from, to, done, mkdir string) {
 	if project.Path == "" {
 		a.dockFinish(t("操作失败：项目没有目录。", "Failed: the project has no folder."), true)
 		return
@@ -258,26 +331,26 @@ func (a *App) relocateEntry(project projects.Project, from, to, done string) {
 	if from == to {
 		return
 	}
-	toAbs := filepath.Join(project.Path, filepath.FromSlash(to))
-	if _, err := os.Stat(toAbs); err == nil {
-		a.dockFinish(t("已存在：", "Already there: ")+to, true)
-		return
-	}
-	fromAbs := filepath.Join(project.Path, filepath.FromSlash(from))
-	if err := os.Rename(fromAbs, toAbs); err != nil {
-		a.dockFinish(t("失败：", "Failed: ")+err.Error(), true)
-		return
-	}
-	a.rekeyOpenDirs(from, to)
-	a.forgetTabsUnder(project, from, to, false)
-	a.refreshPanels(project)
-	a.dockFinish(done+to, false)
-	if dir := parentDir(to); dir != "" {
-		if a.openDirs == nil {
-			a.openDirs = map[string]bool{}
+	a.fileOp(project, t("失败：", "Failed: "), done+to, func(ctx context.Context, svc fileService) error {
+		if mkdir != "" {
+			if err := svc.Mkdir(ctx, project.Path, mkdir); err != nil {
+				return err
+			}
 		}
-		a.openDirs[dir] = true
-	}
+		if _, err := svc.Stat(ctx, project.Path, to); err == nil {
+			return errors.New(t("已存在：", "Already there: ") + to)
+		}
+		return svc.Rename(ctx, project.Path, from, to)
+	}, func() {
+		a.rekeyOpenDirs(from, to)
+		a.forgetTabsUnder(project, from, to, false)
+		if dir := parentDir(to); dir != "" {
+			if a.openDirs == nil {
+				a.openDirs = map[string]bool{}
+			}
+			a.openDirs[dir] = true
+		}
+	})
 }
 
 // deleteEntry removes an entry and forgets it, open tabs included.
@@ -285,14 +358,13 @@ func (a *App) deleteEntry(project projects.Project, rel string) {
 	if project.Path == "" || rel == "" {
 		return
 	}
-	if err := os.RemoveAll(filepath.Join(project.Path, filepath.FromSlash(rel))); err != nil {
-		a.dockFinish(t("删除失败：", "Could not delete it: ")+err.Error(), true)
-		return
-	}
-	a.rekeyOpenDirs(rel, "")
-	a.forgetTabsUnder(project, rel, "", true)
-	a.refreshPanels(project)
-	a.dockFinish(t("已删除 ", "Deleted ")+rel, false)
+	a.fileOp(project, t("删除失败：", "Could not delete it: "), t("已删除 ", "Deleted ")+rel,
+		func(ctx context.Context, svc fileService) error {
+			return svc.Remove(ctx, project.Path, rel)
+		}, func() {
+			a.rekeyOpenDirs(rel, "")
+			a.forgetTabsUnder(project, rel, "", true)
+		})
 }
 
 // duplicateEntry copies an entry beside itself, adding copy to its name, and
@@ -302,48 +374,32 @@ func (a *App) duplicateEntry(project projects.Project, rel string, isDir bool) {
 		a.dockFinish(t("复制失败：项目没有目录。", "Could not duplicate it: the project has no folder."), true)
 		return
 	}
-	src := filepath.Join(project.Path, filepath.FromSlash(rel))
-	dir := parentDir(rel)
 	to := ""
-	for n := 1; n <= 100; n++ {
-		candidate := copyName(path.Base(rel), isDir, n)
-		if dir != "" {
-			candidate = dir + "/" + candidate
-		}
-		if _, err := os.Stat(filepath.Join(project.Path, filepath.FromSlash(candidate))); errors.Is(err, fs.ErrNotExist) {
-			to = candidate
-			break
-		}
-	}
-	if to == "" {
-		a.dockFinish(t("复制失败：名字已经被占用。", "Could not duplicate it: no free name."), true)
-		return
-	}
-	target := filepath.Join(project.Path, filepath.FromSlash(to))
-	var err error
-	if isDir {
-		err = os.CopyFS(target, os.DirFS(src))
-	} else {
-		var info fs.FileInfo
-		if info, err = os.Stat(src); err == nil {
-			var data []byte
-			if data, err = os.ReadFile(src); err == nil {
-				err = os.WriteFile(target, data, info.Mode().Perm())
+	a.fileOp(project, t("复制失败：", "Could not duplicate it: "), "", func(ctx context.Context, svc fileService) error {
+		dir := parentDir(rel)
+		for n := 1; n <= 100; n++ {
+			candidate := copyName(path.Base(rel), isDir, n)
+			if dir != "" {
+				candidate = dir + "/" + candidate
+			}
+			if _, err := svc.Stat(ctx, project.Path, candidate); errors.Is(err, files.ErrNotFound) {
+				to = candidate
+				break
 			}
 		}
-	}
-	if err != nil {
-		a.dockFinish(t("复制失败：", "Could not duplicate it: ")+err.Error(), true)
-		return
-	}
-	if dir != "" {
-		if a.openDirs == nil {
-			a.openDirs = map[string]bool{}
+		if to == "" {
+			return errors.New(t("名字已经被占用。", "no free name."))
 		}
-		a.openDirs[dir] = true
-	}
-	a.refreshPanels(project)
-	a.dockFinish(t("已复制为 ", "Duplicated as ")+to, false)
+		return svc.Copy(ctx, project.Path, rel, to)
+	}, func() {
+		if dir := parentDir(rel); dir != "" {
+			if a.openDirs == nil {
+				a.openDirs = map[string]bool{}
+			}
+			a.openDirs[dir] = true
+		}
+		a.dockFinish(t("已复制为 ", "Duplicated as ")+to, false)
+	})
 }
 
 // copyName is the name of the nth copy of an entry: name copy, name copy 2,

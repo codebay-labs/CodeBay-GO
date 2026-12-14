@@ -269,6 +269,13 @@ type App struct {
 	// projectMenuOpen drives the switcher's custom project list popover.
 	projectMenuOpen bool
 	openDirs        map[string]bool
+	// fileClip is the tree's in-app copy: one entry waiting to be pasted into
+	// a folder of the same project. The OS clipboard carries files separately.
+	fileClip *fileClipEntry
+	// mdImages caches remote pictures a markdown page asked for: the fetch
+	// runs off the frame, the next draw shows what landed.
+	mdImages    map[string]ui.ImageSource
+	mdImageBusy map[string]bool
 	// fileHits is the current query's answer: the files that matched, and which
 	// of them matched on their content rather than their name.
 	fileHits    []string

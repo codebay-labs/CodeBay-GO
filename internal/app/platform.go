@@ -90,6 +90,8 @@ func (a *App) SetupPlatform() {
 		if tab := a.runs.Get(a.activeTab); tab != nil && a.mode() == workspace.Agent {
 			tab.agentUnreadDone = false
 		}
+		// Returning to the window is when an edit made elsewhere matters.
+		a.checkReaderDisk(a.readerActive, false)
 	})
 	a.win.OnBlur(func() { a.windowFocused = false })
 	a.win.OnMinimize(func() { a.windowFocused = false })
@@ -233,8 +235,8 @@ func (a *App) menuBar() []*mygo.MenuItem {
 		},
 		palette: func() { a.paletteOpen = !a.paletteOpen },
 
-		toggleRail: a.toggleRail,
-		toggleDock: func() { a.dockCollapsed = !a.dockCollapsed },
+		toggleRail:   a.toggleRail,
+		toggleDock:   func() { a.dockCollapsed = !a.dockCollapsed },
 		gitMode:      func() { a.switchMode(workspace.Git); a.dockCollapsed = false },
 		channelsMode: func() { a.switchMode(workspace.Channels); a.railCollapsed = false },
 		terminalFace: func() {

@@ -3,7 +3,9 @@ package app
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -17,6 +19,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/launch"
+	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
@@ -680,6 +683,11 @@ var remoteRequiredMethods = []string{
 	protocol.MethodAgentPendingPerm,
 	protocol.MethodAgentsResolve,
 	protocol.MethodFilesListDir,
+	protocol.MethodFilesStat,
+	protocol.MethodFilesRemove,
+	protocol.MethodFilesRename,
+	protocol.MethodFilesMkdir,
+	protocol.MethodFilesCopy,
 	protocol.MethodQuotaSnapshot,
 }
 
@@ -825,11 +833,11 @@ func remoteFileSHA(ctx context.Context, target, path string) (string, error) {
 	return "", nil
 }
 
-// scpArgs copies one file to target. ControlPath=none gives the transfer its
-// own connection: a multiplexed scp hands the copy to the master and exits,
-// which looks like a failure while the file is still in flight.
-func scpArgs(target, local, remote string) []string {
-	host, port := launch.SplitSSHPort(target)
+// scpBaseArgs is one transfer's own connection. ControlPath=none: a
+// multiplexed scp hands the copy to the master and exits, which looks like a
+// failure while the file is still in flight.
+func scpBaseArgs(target string) []string {
+	_, port := launch.SplitSSHPort(target)
 	args := append(sshBatchMode(target),
 		"-O", "-q",
 		"-o", "StrictHostKeyChecking="+sshHostKeyPolicy(),
@@ -839,10 +847,33 @@ func scpArgs(target, local, remote string) []string {
 	if port != "" {
 		args = append(args, "-P", port)
 	}
-	return append(args, local, host+":"+remote)
+	return args
+}
+
+// scpArgs copies one file to target. The remote operand crosses a shell on
+// the far side, so it is quoted.
+func scpArgs(target, local, remote string) []string {
+	host, _ := launch.SplitSSHPort(target)
+	return append(scpBaseArgs(target), local, host+":"+shellQuote(remote))
+}
+
+// scpFetchArgs copies one file down from target: the same transfer with the
+// operands reversed.
+func scpFetchArgs(target, remote, local string) []string {
+	host, _ := launch.SplitSSHPort(target)
+	return append(scpBaseArgs(target), host+":"+shellQuote(remote), local)
 }
 
 func scpRemoteFile(ctx context.Context, target, local, remote string) error {
+	return scpTransfer(ctx, target, scpArgs(target, local, remote))
+}
+
+// scpFetchFile downloads one remote file to a local path.
+func scpFetchFile(ctx context.Context, target, remote, local string) error {
+	return scpTransfer(ctx, target, scpFetchArgs(target, remote, local))
+}
+
+func scpTransfer(ctx context.Context, target string, args []string) error {
 	// Stderr goes to a file, not a pipe: the bridge can orphan scp's ssh child,
 	// and a pipe held by that orphan would keep Run waiting after scp exited.
 	f, err := os.CreateTemp("", "cb-scp-err-")
@@ -851,7 +882,7 @@ func scpRemoteFile(ctx context.Context, target, local, remote string) error {
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	cmd := exec.CommandContext(ctx, "scp", scpArgs(target, local, remote)...)
+	cmd := exec.CommandContext(ctx, "scp", args...)
 	sshAskpassEnv(cmd, target)
 	setProcessGroup(cmd)
 	cmd.Stderr = f
@@ -867,6 +898,43 @@ func scpRemoteFile(ctx context.Context, target, local, remote string) error {
 		return fmt.Errorf("scp: %w", runErr)
 	}
 	return nil
+}
+
+// remoteStagingPath is where a downloaded remote file lands on this Mac: a
+// per-project mirror of the remote relative path, swept by age at startup.
+func (a *App) remoteStagingPath(p projects.Project, rel string) string {
+	return filepath.Join(paths.DataDir(), "remote-files", p.ID, filepath.FromSlash(rel))
+}
+
+// fetchRemoteToStaging copies one remote file down beside the app's data, so
+// the clipboard, an external app or a save dialog can hold a real local file.
+func (a *App) fetchRemoteToStaging(ctx context.Context, p projects.Project, rel string) (string, error) {
+	local := a.remoteStagingPath(p, rel)
+	if err := os.MkdirAll(filepath.Dir(local), 0o755); err != nil {
+		return "", err
+	}
+	if err := scpFetchFile(ctx, p.Remote, filepath.Join(p.Path, filepath.FromSlash(rel)), local); err != nil {
+		return "", err
+	}
+	return local, nil
+}
+
+// sweepRemoteStaging drops downloaded copies older than a day: they exist to
+// hand a file to the clipboard or an external app, not to archive it.
+// shortcut: mtime-only sweep; a copy still referenced can be swept -- add
+// reference counting if that ever bites.
+func sweepRemoteStaging() {
+	root := filepath.Join(paths.DataDir(), "remote-files")
+	cutoff := time.Now().Add(-24 * time.Hour)
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if info, serr := d.Info(); serr == nil && info.ModTime().Before(cutoff) {
+			_ = os.Remove(p)
+		}
+		return nil
+	})
 }
 
 // sshArgs is the non-interactive ssh invocation for a destination that may
@@ -1188,7 +1256,13 @@ type fileService interface {
 	ListDir(ctx context.Context, directory, path string) ([]files.Entry, error)
 	Search(ctx context.Context, directory, query string, paths []string) (files.Matches, error)
 	Read(ctx context.Context, directory, path string) (files.Text, error)
+	ReadBase64(ctx context.Context, directory, path string) (string, error)
 	Write(ctx context.Context, directory, path, text string) error
+	Stat(ctx context.Context, directory, path string) (files.Info, error)
+	Remove(ctx context.Context, directory, path string) error
+	Rename(ctx context.Context, directory, from, to string) error
+	Mkdir(ctx context.Context, directory, path string) error
+	Copy(ctx context.Context, directory, from, to string) error
 }
 
 func (a *App) filesFor(projectID string) fileService {
@@ -1237,6 +1311,38 @@ func (r remoteFiles) Read(ctx context.Context, dir, path string) (files.Text, er
 
 func (r remoteFiles) Write(ctx context.Context, dir, path, text string) error {
 	return r.d.rpc(ctx, protocol.MethodFilesWrite, map[string]any{"directory": dir, "path": path, "text": text}, nil)
+}
+
+func (r remoteFiles) ReadBase64(ctx context.Context, dir, path string) (string, error) {
+	var out files.Text
+	err := r.d.rpc(ctx, protocol.MethodFilesRead, map[string]any{"directory": dir, "path": path, "base64": true}, &out)
+	return out.Data, err
+}
+
+func (r remoteFiles) Stat(ctx context.Context, dir, path string) (files.Info, error) {
+	var out files.Info
+	err := r.d.rpc(ctx, protocol.MethodFilesStat, map[string]any{"directory": dir, "path": path}, &out)
+	var pe *protocol.Error
+	if errors.As(err, &pe) && pe.Code == protocol.CodeNotFound {
+		return files.Info{}, files.ErrNotFound
+	}
+	return out, err
+}
+
+func (r remoteFiles) Remove(ctx context.Context, dir, path string) error {
+	return r.d.rpc(ctx, protocol.MethodFilesRemove, map[string]any{"directory": dir, "path": path}, nil)
+}
+
+func (r remoteFiles) Rename(ctx context.Context, dir, from, to string) error {
+	return r.d.rpc(ctx, protocol.MethodFilesRename, map[string]any{"directory": dir, "from": from, "to": to}, nil)
+}
+
+func (r remoteFiles) Mkdir(ctx context.Context, dir, path string) error {
+	return r.d.rpc(ctx, protocol.MethodFilesMkdir, map[string]any{"directory": dir, "path": path}, nil)
+}
+
+func (r remoteFiles) Copy(ctx context.Context, dir, from, to string) error {
+	return r.d.rpc(ctx, protocol.MethodFilesCopy, map[string]any{"directory": dir, "from": from, "to": to}, nil)
 }
 
 // agentClientFor picks the control plane that owns the tab's session.

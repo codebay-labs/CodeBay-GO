@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -961,12 +960,12 @@ func (a *App) fileRows(c *ui.Context, project projects.Project, data *panelData)
 	p := a.palette
 	if a.pickSt().open {
 		a.ensureFullFiles(project, data)
-		if data.files == nil && !data.loading {
+		if data.files == nil {
 			ui.Text(c, t("读取中…", "Loading…")).FontSize(11).TextColor(p.Faint).Padding(6)
 			return
 		}
 	}
-	if data.loading {
+	if data.loading && !data.loaded {
 		ui.Text(c, t("读取中…", "Loading…")).FontSize(11).TextColor(p.Faint).Padding(6)
 		return
 	}
@@ -1268,32 +1267,29 @@ func (a *App) createEntry(project projects.Project, dir, name string, folder boo
 	if dir != "" {
 		rel = dir + "/" + name
 	}
-	target := filepath.Join(project.Path, filepath.FromSlash(rel))
-	if _, err := os.Stat(target); err == nil {
-		a.dockFinish(t("已存在：", "Already there: ")+rel, true)
-		return
-	}
-	var err error
-	if folder {
-		err = os.MkdirAll(target, 0o755)
-	} else if err = os.MkdirAll(filepath.Dir(target), 0o755); err == nil {
-		err = os.WriteFile(target, nil, 0o644)
-	}
-	if err != nil {
-		a.dockFinish(t("新建失败：", "Could not create it: ")+err.Error(), true)
-		return
-	}
-	if a.openDirs == nil {
-		a.openDirs = map[string]bool{}
-	}
-	if dir != "" {
-		a.openDirs[dir] = true
-	}
-	a.refreshPanels(project)
-	a.dockFinish(t("已新建 ", "Created ")+rel, false)
-	if !folder {
-		a.openPreview(project.ID, rel)
-	}
+	a.fileOp(project, t("新建失败：", "Could not create it: "), t("已新建 ", "Created ")+rel,
+		func(ctx context.Context, svc fileService) error {
+			if _, err := svc.Stat(ctx, project.Path, rel); err == nil {
+				return errors.New(t("已存在：", "Already there: ") + rel)
+			}
+			if folder {
+				return svc.Mkdir(ctx, project.Path, rel)
+			}
+			if err := svc.Mkdir(ctx, project.Path, dir); err != nil {
+				return err
+			}
+			return svc.Write(ctx, project.Path, rel, "")
+		}, func() {
+			if a.openDirs == nil {
+				a.openDirs = map[string]bool{}
+			}
+			if dir != "" {
+				a.openDirs[dir] = true
+			}
+			if !folder {
+				a.openPreview(project.ID, rel)
+			}
+		})
 }
 
 // runFileSearch asks the files service for the query's matches: names first,

@@ -239,9 +239,9 @@ func TestInferAndParseTopicMeta(t *testing.T) {
 	}
 
 	cases := []struct {
-		text      string
-		wantKind  TopicKind
-		wantSub   string
+		text     string
+		wantKind TopicKind
+		wantSub  string
 	}{
 		{"@Dev 请帮我新增订单导出 CSV 功能，完成后让 Mac 编译", TopicFeature, "新增订单导出"},
 		{"@Dev 登录接口报 504 超时 bug，修复一下", TopicBug, "登录接口报 504"},
@@ -614,5 +614,93 @@ func TestMemberModelPersistsWithoutResettingTheSession(t *testing.T) {
 	}
 	if fresh.Model != m.Model {
 		t.Fatalf("model after reopen = %q, want %q", fresh.Model, m.Model)
+	}
+}
+
+// TestHubCancelMemberIsolated pins single-member stop: only that member's turn
+// dies, its placeholder reads cancelled, the topic keeps auto-relay, and late
+// events from the stopped member neither revive it nor relay onward.
+func TestHubCancelMemberIsolated(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	drv := &fakeDriver{}
+	hub := NewHub(st, drv, nil)
+
+	ch, err := st.CreateChannel(Channel{ProjectKey: "p", Name: "单停频道"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	top, err := st.CreateTopic(Topic{ChannelID: ch.ID, Title: "单停", Kind: TopicFeature})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m1, err := st.AddMember(Member{ChannelID: ch.ID, Handle: "dev", DisplayName: "开发主力", AgentKind: "claudeCode", WorkDir: "/tmp/a", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2, err := st.AddMember(Member{ChannelID: ch.ID, Handle: "mac", DisplayName: "Mac", AgentKind: "claudeCode", WorkDir: "/tmp/b", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hub.SendUserMessageWithMentions(ctx, ch.ID, top.ID, "两边都跑", []string{m1.ID, m2.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var msg1, msg2 int64
+	msgs, _ := st.ListTopicMessages(top.ID, 10)
+	for _, m := range msgs {
+		if m.Status == MessageStreaming {
+			if m.SenderID == m1.ID {
+				msg1 = m.ID
+			} else {
+				msg2 = m.ID
+			}
+		}
+	}
+	if msg1 == 0 || msg2 == 0 {
+		t.Fatalf("both members should hold streaming placeholders, msgs = %+v", msgs)
+	}
+
+	hub.CancelMember(ch.ID, top.ID, m1.ID)
+
+	drv.mu.Lock()
+	canceled := append([]string(nil), drv.canceled...)
+	turns := len(drv.requests)
+	drv.mu.Unlock()
+	if len(canceled) != 1 || canceled[0] != SessionKey(ch.ID, top.ID, m1.ID) {
+		t.Fatalf("canceled = %v, want only m1's key", canceled)
+	}
+	if hub.IsTopicPaused(top.ID) {
+		t.Fatal("CancelMember must not pause the topic's auto-relay")
+	}
+	if rt := hub.MemberStatus(ch.ID, top.ID, m1.ID); rt.State != MemberIdle || rt.ActiveMsgID != 0 {
+		t.Fatalf("m1 runtime = %+v, want idle with no active message", rt)
+	}
+	if rt := hub.MemberStatus(ch.ID, top.ID, m2.ID); rt.State != MemberRunning {
+		t.Fatalf("m2 runtime = %+v, want still running", rt)
+	}
+	msgs, _ = st.ListTopicMessages(top.ID, 10)
+	for _, m := range msgs {
+		if m.ID == msg1 && m.Status != MessageCancelled {
+			t.Fatalf("m1 placeholder status = %q, want cancelled", m.Status)
+		}
+		if m.ID == msg2 && m.Status != MessageStreaming {
+			t.Fatalf("m2 placeholder status = %q, want still streaming", m.Status)
+		}
+	}
+
+	// Late stream/done events from the stopped member must not revive or relay.
+	hub.OnStreamText(ch.ID, top.ID, m1.ID, "迟到流块", false)
+	hub.OnTurnDone(ctx, ch.ID, top.ID, m1.ID, "@Mac 接力")
+	drv.mu.Lock()
+	after := len(drv.requests)
+	drv.mu.Unlock()
+	if after != turns {
+		t.Fatalf("late events from the cancelled member triggered %d new turns", after-turns)
+	}
+	msgs, _ = st.ListTopicMessages(top.ID, 10)
+	for _, m := range msgs {
+		if m.ID == msg1 && m.Status != MessageCancelled {
+			t.Fatalf("late events revived m1 placeholder to %q", m.Status)
+		}
 	}
 }

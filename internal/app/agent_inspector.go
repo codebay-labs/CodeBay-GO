@@ -212,7 +212,17 @@ func (a *App) loadAgentInspectorImage(tab *Tab, projectID, dir, path, rel string
 	if !external {
 		full = filepath.Join(dir, rel)
 	}
-	data, err := os.ReadFile(full)
+	var data []byte
+	var err error
+	if !external {
+		if p, ok := a.project(projectID); ok && p.Remote != "" {
+			data, err = a.readRemoteImage(p, rel)
+		} else {
+			data, err = os.ReadFile(full)
+		}
+	} else {
+		data, err = os.ReadFile(full)
+	}
 	if err != nil {
 		a.post(func() {
 			if tab.agentPreviewPath != path {

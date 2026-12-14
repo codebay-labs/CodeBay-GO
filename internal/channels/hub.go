@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/codebay-labs/codebay-go/internal/acp"
 )
 
 // MemberState reports live runtime status for one channel member in a topic.
@@ -37,6 +39,7 @@ type TurnRequest struct {
 	MessageID       int64
 	Prompt          string
 	ResetSession    bool
+	Images          []acp.Image
 }
 
 // Driver connects Hub to local and remote ACP daemons.
@@ -205,13 +208,14 @@ func (h *Hub) ChannelRunningCount(channelID string) int {
 // SendUserMessage records a user message in topicID, resumes auto-relay for
 // the new round, and routes to @mentioned members (or the channel LeadMemberID).
 func (h *Hub) SendUserMessage(ctx context.Context, channelID, topicID, text string) (Message, error) {
-	return h.sendHumanMessage(ctx, channelID, topicID, SenderUser, "", "你", SourceCodeBayUI, text, nil)
+	return h.sendHumanMessage(ctx, channelID, topicID, SenderUser, "", "你", SourceCodeBayUI, text, nil, nil)
 }
 
 // SendUserMessageWithMentions records a user message with explicit structured
 // member mentions (from UI @member chips) merged with any inline @mentions in text.
-func (h *Hub) SendUserMessageWithMentions(ctx context.Context, channelID, topicID, text string, explicitMemberIDs []string) (Message, error) {
-	return h.sendHumanMessage(ctx, channelID, topicID, SenderUser, "", "你", SourceCodeBayUI, text, explicitMemberIDs)
+// images ride along as inline base64 attachments for the responding members.
+func (h *Hub) SendUserMessageWithMentions(ctx context.Context, channelID, topicID, text string, explicitMemberIDs []string, images []acp.Image) (Message, error) {
+	return h.sendHumanMessage(ctx, channelID, topicID, SenderUser, "", "你", SourceCodeBayUI, text, explicitMemberIDs, images)
 }
 
 // SendExternalMessage handles an inbound message arriving from a ChannelAdapter.
@@ -228,12 +232,12 @@ func (h *Hub) SendExternalMessage(ctx context.Context, in InboundMessage) (Messa
 		}
 		topicID = tid
 	}
-	return h.sendHumanMessage(ctx, in.ChannelID, topicID, SenderExternal, in.SenderID, in.SenderName, source, in.Text, nil)
+	return h.sendHumanMessage(ctx, in.ChannelID, topicID, SenderExternal, in.SenderID, in.SenderName, source, in.Text, nil, nil)
 }
 
-func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, senderType SenderType, senderID, senderName, source, text string, explicitMemberIDs []string) (Message, error) {
+func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, senderType SenderType, senderID, senderName, source, text string, explicitMemberIDs []string, images []acp.Image) (Message, error) {
 	text = strings.TrimSpace(text)
-	if text == "" {
+	if text == "" && len(images) == 0 {
 		return Message{}, nil
 	}
 	ch, err := h.store.GetChannel(channelID)
@@ -276,6 +280,7 @@ func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, s
 		Source:     source,
 		Text:       text,
 		Mentions:   mentionHandles,
+		Images:     images,
 		Status:     MessageDone,
 		Hop:        0,
 		CreatedAt:  time.Now(),
@@ -330,16 +335,15 @@ func (h *Hub) CancelTopic(channelID, topicID string) {
 		if !strings.HasPrefix(key, prefix) {
 			continue
 		}
-		m.queue = nil
-		if m.state == MemberRunning || m.state == MemberNeedsInput {
-			if _, _, memID, ok := ParseSessionKey(key); ok {
-				toCancel = append(toCancel, memID)
-			}
-			if m.activeMsgID > 0 {
-				cancelledMsgs = append(cancelledMsgs, m.activeMsgID)
-			}
-			m.state = MemberIdle
-			m.activeMsgID = 0
+		msgID, running := cancelLiveLocked(m)
+		if !running {
+			continue
+		}
+		if _, _, memID, ok := ParseSessionKey(key); ok {
+			toCancel = append(toCancel, memID)
+		}
+		if msgID > 0 {
+			cancelledMsgs = append(cancelledMsgs, msgID)
 		}
 	}
 	h.mu.Unlock()
@@ -350,6 +354,40 @@ func (h *Hub) CancelTopic(channelID, topicID string) {
 		}
 	}
 	for _, msgID := range cancelledMsgs {
+		h.finalizeCancelledMessage(topicID, msgID)
+	}
+	h.notify(channelID, topicID)
+}
+
+// cancelLiveLocked clears m's queue and, if it is running or waiting for
+// input, resets it to Idle, returning the message to finalize. Caller holds h.mu.
+func cancelLiveLocked(m *memberLive) (msgID int64, running bool) {
+	m.queue = nil
+	if m.state == MemberRunning || m.state == MemberNeedsInput {
+		msgID, running = m.activeMsgID, true
+		m.state = MemberIdle
+		m.activeMsgID = 0
+	}
+	return msgID, running
+}
+
+// CancelMember stops one member's turn and queued relays in topicID, leaving
+// the other members and the topic's auto-relay untouched: the stopped member's
+// late events early-return on activeMsgID==0, so no relay continues from it.
+func (h *Hub) CancelMember(channelID, topicID, memberID string) {
+	key := SessionKey(channelID, topicID, memberID)
+	h.mu.Lock()
+	var msgID int64
+	var running bool
+	if m := h.live[key]; m != nil {
+		msgID, running = cancelLiveLocked(m)
+	}
+	h.mu.Unlock()
+
+	if running && h.driver != nil {
+		h.driver.CancelMember(channelID, topicID, memberID)
+	}
+	if msgID > 0 {
 		h.finalizeCancelledMessage(topicID, msgID)
 	}
 	h.notify(channelID, topicID)
@@ -528,6 +566,14 @@ func (h *Hub) triggerMember(ctx context.Context, channelID, topicID, memberID st
 			}
 		}
 	}
+	// Pictures ride the delta, so queued and relay turns pick them up from the
+	// store exactly like the prompt text does.
+	// shortcut: the recent-6 fallback re-attaches old pictures on self-queued
+	// turns; bandwidth only, cap the count if it ever bites.
+	var images []acp.Image
+	for _, m := range filtered {
+		images = append(images, m.Images...)
+	}
 
 	placeholder, err := h.store.AppendMessage(Message{
 		ChannelID:    channelID,
@@ -585,6 +631,7 @@ func (h *Hub) triggerMember(ctx context.Context, channelID, topicID, memberID st
 		MessageID:       placeholder.ID,
 		Prompt:          prompt,
 		ResetSession:    false,
+		Images:          images,
 	}
 	if err := h.driver.SendTurn(ctx, req); err != nil {
 		h.OnTurnError(channelID, topicID, memberID, err.Error())

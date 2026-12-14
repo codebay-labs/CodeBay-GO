@@ -21,7 +21,8 @@ import (
 )
 
 type stubChannelDriver struct {
-	turns []channels.TurnRequest
+	turns    []channels.TurnRequest
+	canceled []string
 }
 
 func (d *stubChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest) error {
@@ -29,8 +30,10 @@ func (d *stubChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest
 	return nil
 }
 
-func (d *stubChannelDriver) CancelMember(string, string, string) {}
-func (d *stubChannelDriver) CloseMember(string, string, string)  {}
+func (d *stubChannelDriver) CancelMember(channelID, topicID, memberID string) {
+	d.canceled = append(d.canceled, channels.SessionKey(channelID, topicID, memberID))
+}
+func (d *stubChannelDriver) CloseMember(string, string, string) {}
 
 // TestChannelsModeRenderAndIsolation verifies the 4th Activity Rail mode
 // renders its project -> channel -> topic hierarchy, isolates ACP sessions per
@@ -981,5 +984,102 @@ func TestToolbarLeadSwitcher(tst *testing.T) {
 	}
 	if saved.LeadMemberID != "" {
 		tst.Fatalf("lead = %q, want none", saved.LeadMemberID)
+	}
+}
+
+// TestChannelUserBubbleWrapsLongUnbrokenText pins the outgoing bubble to the
+// column width: a pasted URL has no spaces, and its min-content width must not
+// push the bubble past the chat area, at wide and narrow windows alike.
+func TestChannelUserBubbleWrapsLongUnbrokenText(t *testing.T) {
+	root, project := dockTestRepo(t)
+	state := dockTestApp(t, project, root)
+	state.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
+	t.Cleanup(func() { state.closeChannels() })
+
+	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "长链接群"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	top, err := state.channels.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "链接溢出", Kind: channels.TopicBug})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := "https://example.com/assistant/customer-groups/buyers?_start_time=1794672000&consult_end_time=1797263999&sub_nick_list=sundayinsumme5%3Adengrui&deal_status=0&page_num=1&page_size=20 看看日志到底是哪儿有问题"
+	if _, err := state.channels.store.AppendMessage(channels.Message{
+		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser,
+		Text: text, Status: channels.MessageDone, CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	state.selectTopic(ch.ID, top.ID)
+	state.switchMode(workspace.Channels)
+	tt := ui.NewTester(state.View, 1400, 860)
+	tt.Frame()
+	tt.Frame()
+
+	r, ok := tt.Find(text)
+	if !ok {
+		t.Fatalf("user message not rendered; texts = %v", tt.Texts())
+	}
+	// The bubble caps at 580 including its 14 padding + 1 border per side.
+	if r.W > 550 || r.H < 30 {
+		t.Fatalf("long URL text box = %v, want wrapped within 550 DIPs", r)
+	}
+	tt.SetSize(760, 860)
+	tt.Frame()
+	tt.Frame()
+	r, ok = tt.Find(text)
+	if !ok || r.X < 0 || r.X+r.W > 760 {
+		t.Fatalf("narrow window text box = %v (ok=%v), want inside the window", r, ok)
+	}
+}
+
+// TestChannelStopMemberButton proves the streaming card's stop button cancels
+// only that member: the driver sees exactly its session key and the topic's
+// auto-relay stays unpaused.
+func TestChannelStopMemberButton(t *testing.T) {
+	root, project := dockTestRepo(t)
+	state := dockTestApp(t, project, root)
+	state.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
+	t.Cleanup(func() { state.closeChannels() })
+
+	drv := &stubChannelDriver{}
+	state.channels.hub = channels.NewHub(state.channels.store, drv, func(chID, topicID string) {
+		state.refreshChannelsCache(chID, topicID)
+	})
+	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "单停群"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := state.channels.store.AddMember(channels.Member{ChannelID: ch.ID, Handle: "dev-lead", DisplayName: "开发主力", AgentKind: "claudeCode", WorkDir: root, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	top, err := state.channels.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "单停", Kind: channels.TopicFeature})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := state.channels.hub.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "跑起来", []string{m.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	state.selectTopic(ch.ID, top.ID)
+	state.switchMode(workspace.Channels)
+	tt := ui.NewTester(state.View, 1400, 860)
+	tt.Frame()
+	tt.Frame()
+
+	if err := tt.Click("停止 开发主力"); err != nil {
+		t.Fatalf("stop button not clickable: %v", err)
+	}
+	tt.Frame()
+	key := channels.SessionKey(ch.ID, top.ID, m.ID)
+	if len(drv.canceled) != 1 || drv.canceled[0] != key {
+		t.Fatalf("canceled = %v, want [%s]", drv.canceled, key)
+	}
+	if state.channels.hub.IsTopicPaused(top.ID) {
+		t.Fatal("stopping one member must not pause the topic")
+	}
+	if !tt.HasText("已中断") {
+		t.Fatalf("cancelled card should read 已中断; texts = %v", tt.Texts())
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
+	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
@@ -697,16 +698,18 @@ func (a *App) channelMessageCard(c *ui.Context, ch channels.Channel, top channel
 		}
 		ui.Row(c.Key(fmt.Sprintf("ch-msg:%d", msg.ID))).FillWidth().Justify(ui.End).
 			AlignItems(ui.Start).Gap(10).Children(func() {
-			ui.Column(c).MaxWidth(580).AlignItems(ui.End).Gap(4).Children(func() {
+			ui.Column(c).MaxWidth(580).MinWidth(0).AlignItems(ui.End).Gap(4).Children(func() {
 				// Subtle meta row above bubble.
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, msg.CreatedAt.Format("15:04")).FontSize(10).TextColor(p.Faint)
 					ui.Text(c, who).FontSize(11).FontWeight(500).TextColor(p.Muted)
 				})
-				// Soft brand-tinted outgoing bubble.
+				// Soft brand-tinted outgoing bubble. MaxWidthPercent caps the
+				// shrink-to-fit floor: an unbreakable word (a long URL) otherwise
+				// widens the bubble past the column via its min-content width.
 				bubbleBg := mixColor(p.Surface, p.Brand, 0.15)
 				bubbleBorder := hexaAlpha(p.Brand, 0.30)
-				ui.Column(c).Padding(10, 14).Radius(14).Gap(6).
+				ui.Column(c).MaxWidthPercent(100).Padding(10, 14).Radius(14).Gap(6).
 					Background(bubbleBg).Border(1, bubbleBorder).
 					Shadow(0, 1, 3, 0, hexa(0x000000, 0.04)).Children(func() {
 					if len(msg.Mentions) > 0 {
@@ -725,7 +728,11 @@ func (a *App) channelMessageCard(c *ui.Context, ch channels.Channel, top channel
 							}
 						})
 					}
-					ui.Text(c, msg.Text).FontSize(13.5).LineHeight(1.5).TextColor(p.Ink).Selectable()
+					ui.RichText(c, channelMentionSpans(ch, msg.Text,
+						ui.Span{Size: 13.5, Color: p.Ink},
+						ui.Span{Size: 13.5, Color: p.Brand, Weight: 600})...).
+						MaxWidthPercent(100).LineHeight(1.5).Selectable()
+					a.channelMessageImages(c, msg)
 				})
 			})
 			// Right user avatar squircle.
@@ -780,6 +787,18 @@ func (a *App) channelMessageCard(c *ui.Context, ch channels.Channel, top channel
 					}
 					if msg.Status == channels.MessageStreaming {
 						ui.Text(c, t("正在输入…", "Typing…")).FontSize(10.5).TextColor(p.Brand)
+						stop := ui.ButtonBase(c.Key(fmt.Sprintf("ch-stop:%d", msg.ID))).Height(17).Padding(0, 6).Radius(5).
+							Label(fmt.Sprintf(t("停止 %s", "Stop %s"), senderLabel)).
+							Tooltip(t("只停止该成员本轮运行，其他成员继续", "Stop only this member's turn; others keep running"))
+						if stop.Hovered() {
+							stop.Background(hexaAlpha(p.Red, 0.12))
+						}
+						stop.Children(func() {
+							ui.Text(c, t("停止", "Stop")).FontSize(9.5).TextColor(p.Red)
+						})
+						if stop.Clicked() && a.channels.hub != nil {
+							a.channels.hub.CancelMember(ch.ID, top.ID, msg.SenderID)
+						}
 					} else if msg.Status == channels.MessageCancelled {
 						ui.Text(c, t("已中断", "Cancelled")).FontSize(10.5).TextColor(p.Amber)
 					}
@@ -795,11 +814,12 @@ func (a *App) channelMessageCard(c *ui.Context, ch channels.Channel, top channel
 					}
 
 					if strings.TrimSpace(msg.Text) != "" {
-						opts := a.channelMarkdownOptions()
+						opts := a.channelMarkdownOptions(ch, top)
+						src := channelMentionMarkdown(ch, msg.Text)
 						if msg.Status == channels.MessageStreaming {
-							markdown.Stream(c, msg.Text, opts)
+							markdown.Stream(c, src, opts)
 						} else {
-							markdown.View(c, msg.Text, opts)
+							markdown.View(c, src, opts)
 						}
 					} else if msg.Status == channels.MessageStreaming {
 						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -1076,7 +1096,7 @@ func firstLineCompact(s string) string {
 	return ""
 }
 
-func (a *App) channelMarkdownOptions() *markdown.Options {
+func (a *App) channelMarkdownOptions(ch channels.Channel, top channels.Topic) *markdown.Options {
 	p := a.palette
 	theme := markdown.DefaultTheme(p.Theme())
 	theme.Link = p.Brand
@@ -1091,6 +1111,13 @@ func (a *App) channelMarkdownOptions() *markdown.Options {
 		Theme:    theme,
 		WrapCode: true,
 		OnLink: func(url string) {
+			if handle, ok := strings.CutPrefix(url, mentionScheme); ok {
+				// Clicking an @member answers them, as the footer's reply does.
+				if m, ok := ch.MemberByHandle(handle); ok {
+					a.addChannelDraftMention(top.ID, m.ID)
+				}
+				return
+			}
 			if strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://") || strings.HasPrefix(url, "mailto:") {
 				a.openPreviewLink(url)
 			}
@@ -1372,8 +1399,15 @@ func (a *App) channelComposer(c *ui.Context, ch channels.Channel, top channels.T
 			})
 		}
 
-		ui.Column(c.Key("ch-composer-card:"+top.ID)).FillWidth().Padding(10, 12).Radius(12).Gap(8).
-			Background(p.Surface).Border(1, p.Edge).Children(func() {
+		card := ui.Column(c.Key("ch-composer-card:"+top.ID)).FillWidth().Padding(10, 12).Radius(12).Gap(8).
+			Background(p.Surface).Border(1, p.Edge)
+		if card.FileDragOver() {
+			card.Border(1, p.Brand)
+		}
+		if dropped := card.DroppedFiles(); len(dropped) > 0 {
+			a.channelAddImageFiles(top.ID, dropped)
+		}
+		card.Children(func() {
 			if len(selectedIDs) > 0 {
 				ui.Row(c.Key("ch-sel-row:" + top.ID)).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
 					for _, mid := range selectedIDs {
@@ -1413,6 +1447,18 @@ func (a *App) channelComposer(c *ui.Context, ch channels.Channel, top channels.T
 					}
 				})
 			}
+			if imgs := st.draftImages[top.ID]; len(imgs) > 0 {
+				removeIdx := -1
+				ui.Row(c.Key("ch-img-row:" + top.ID)).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
+					for i, att := range imgs {
+						idx := i
+						a.channelImageChip(c, fmt.Sprintf("chimg:%s:%d", top.ID, i), att.Name, att.Data, att.MimeType, func() { removeIdx = idx })
+					}
+				})
+				if removeIdx >= 0 {
+					st.draftImages[top.ID] = append(imgs[:removeIdx], imgs[removeIdx+1:]...)
+				}
+			}
 
 			placeholder := fmt.Sprintf(
 				t("在「%s」发消息，输入 @ 选择成员（支持方向键，Enter 发送）…", "Message in \"%s\", type @ to pick members (Enter to send)…"),
@@ -1431,6 +1477,7 @@ func (a *App) channelComposer(c *ui.Context, ch channels.Channel, top channels.T
 			input := ui.TextAreaBase(c.Key("ch-draft:"+top.ID), draftPtr).Lines(2, 6).
 				FontSize(13.5).LineHeight(1.5).FillWidth().
 				Placeholder(placeholder).PlaceholderColor(p.Faint)
+			input.OnPaste(func(string) bool { return a.channelPaste(c, top.ID) })
 			if st.refocus {
 				input.Focus()
 				st.refocus = false
@@ -1552,7 +1599,19 @@ func (a *App) channelComposer(c *ui.Context, ch channels.Channel, top channels.T
 					hint = t("自动接力已暂停 · 发送新消息将自动恢复", "Auto-relay paused · sending resumes")
 				}
 				ui.Text(c, hint).FontSize(10.5).TextColor(p.Faint).Grow(1).SingleLine().Ellipsis("…")
-				canSend := strings.TrimSpace(*draftPtr) != ""
+				pick := ui.ButtonBase(c.Key("ch-pick-img:"+top.ID)).Height(22).Padding(0, 8).Radius(11).
+					Label(t("图片", "Image")).Tooltip(t("粘贴、拖入或选择图片", "Paste, drop or pick pictures"))
+				pick.Background(p.Chip)
+				if pick.Hovered() {
+					pick.Background(p.ChipHover)
+				}
+				pick.Children(func() {
+					ui.Text(c, t("图片", "Image")).FontSize(10.5).TextColor(p.Muted)
+				})
+				if pick.Clicked() {
+					a.channelPickImages(top.ID)
+				}
+				canSend := strings.TrimSpace(*draftPtr) != "" || len(st.draftImages[top.ID]) > 0
 				sendBtn := ui.PrimaryButton(c, t("发送", "Send")).FontSize(11.5).Disabled(!canSend)
 				if sendBtn.Clicked() && canSend {
 					a.sendChannelDraft(ch.ID, top.ID)
@@ -1724,13 +1783,21 @@ func (a *App) sendChannelDraft(channelID, topicID string) {
 	}
 	ptr := st.draftPtr(topicID)
 	text := strings.TrimSpace(*ptr)
-	if text == "" {
+	imgs := st.draftImages[topicID]
+	if text == "" && len(imgs) == 0 {
 		return
 	}
 	explicit := append([]string(nil), st.draftMentions[topicID]...)
 	*ptr = ""
 	st.draftMentions[topicID] = nil
+	st.draftImages[topicID] = nil
 	delete(st.mentionEsc, topicID)
+	images := make([]acp.Image, 0, len(imgs))
+	for _, att := range imgs {
+		if att.IsImage {
+			images = append(images, acp.Image{MimeType: att.MimeType, Data: att.Data})
+		}
+	}
 
 	ch, err := st.store.GetChannel(channelID)
 	if err != nil {
@@ -1771,7 +1838,7 @@ func (a *App) sendChannelDraft(channelID, topicID string) {
 		}
 	}
 
-	if _, err := st.hub.SendUserMessageWithMentions(context.Background(), channelID, actualTopicID, text, explicit); err != nil {
+	if _, err := st.hub.SendUserMessageWithMentions(context.Background(), channelID, actualTopicID, text, explicit, images); err != nil {
 		a.err = err.Error()
 		return
 	}
@@ -2015,7 +2082,7 @@ func (a *App) channelMemberDockCard(c *ui.Context, ch channels.Channel, top chan
 		card.Padding(4, 8)
 	}
 	card.Children(func() {
-		header := ui.Row(c.Key("ch-mem-head:" + m.ID)).FillWidth().Gap(6).Padding(4, 4).Radius(7).AlignItems(ui.Center)
+		header := ui.Row(c.Key("ch-mem-head:"+m.ID)).FillWidth().Gap(6).Padding(4, 4).Radius(7).AlignItems(ui.Center)
 		if open {
 			header.Tooltip(t("点击收起成员详情", "Click to collapse member details"))
 		} else {

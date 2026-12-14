@@ -255,7 +255,7 @@ func TestSCPArgsCarryPortAndOwnConnection(t *testing.T) {
 	if !strings.Contains(strings.Join(args, " "), "ControlPath=none") {
 		t.Fatalf("scp must not ride the shared master: %s", strings.Join(args, " "))
 	}
-	if last := args[len(args)-1]; last != "user@example.com:/tmp/codebay-install.gz" {
+	if last := args[len(args)-1]; last != "user@example.com:"+shellQuote("/tmp/codebay-install.gz") {
 		t.Fatalf("destination is not last: %q", last)
 	}
 }

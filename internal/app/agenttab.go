@@ -1290,15 +1290,20 @@ func (a *App) agentAddFiles(tab *Tab, paths []string) {
 			path = abs
 		}
 		att := agentAttachment{Path: path, Name: filepath.Base(path)}
+		_, statErr := os.Stat(path)
+		localExists := statErr == nil
+		project, hasProject := a.project(tab.ProjectID)
+		remote := hasProject && project.Remote != ""
 		if mime, ok := imageMime(path); ok {
-			if project, ok := a.project(tab.ProjectID); ok && project.Remote != "" {
+			if remote && !localExists {
 				// The picture lives on the remote host: fetch its bytes over the
 				// daemon so it rides as an ACP image block, not a bare link.
 				a.fetchRemoteImage(tab, project, path, mime)
 				continue
 			}
 			// Reading and shrinking a screenshot costs hundreds of ms: off the
-			// main thread, or attaching a picture janks the whole window.
+			// main thread, or attaching a picture janks the whole window. A Mac
+			// picture on a remote tab rides inline too -- base64 crosses SSH.
 			go func(path, mime string, att agentAttachment) {
 				if data, err := os.ReadFile(path); err == nil {
 					data, mime = compressImage(data, mime)
@@ -1310,6 +1315,24 @@ func (a *App) agentAddFiles(tab *Tab, paths []string) {
 				}
 				a.post(func() { a.agentAttach(tab, att) })
 			}(path, mime, att)
+			continue
+		}
+		if remote && localExists {
+			// A Mac file the remote agent must read: upload it and attach the
+			// server-side path, never a file:// link to this machine.
+			go func(path string, att agentAttachment) {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+				defer cancel()
+				remotePath, err := a.uploadAttachment(ctx, project, path)
+				a.post(func() {
+					if err != nil {
+						a.status = t("附件上传失败：", "Could not upload the attachment: ") + err.Error()
+						return
+					}
+					att.Path = remotePath
+					a.agentAttach(tab, att)
+				})
+			}(path, att)
 			continue
 		}
 		a.agentAttach(tab, att)
@@ -1505,36 +1528,36 @@ func (a *App) syncAgentTabsFrom(client *agentClient, host string) {
 	}
 	var out struct {
 		Sessions []struct {
-			ID              string                    `json:"id"`
-			ProjectID       string                    `json:"project_id"`
-			Agent           string                    `json:"agent"`
-			Title           string                    `json:"title"`
-			Status          string                    `json:"status"`
-			Error           string                    `json:"error"`
-			Cwd             string                    `json:"cwd"`
-			SessionID       string                    `json:"session_id"`
-			Entries         []acp.Entry               `json:"entries"`
-			RequestID       int64                     `json:"request_id"`
-			Request         *acp.PermissionRequest    `json:"request"`
-			PendingRequests int                       `json:"pending_requests"`
-			ElicitID        int64                     `json:"elicit_id"`
-			Elicit          *acp.ElicitationRequest   `json:"elicit"`
-			PendingElicits  int                       `json:"pending_elicits"`
-			Queue           []acpservice.QueuedPrompt `json:"queue"`
-			Stderr          []string                  `json:"stderr"`
-			Config          []acp.ConfigOption        `json:"config"`
-			Modes           []acp.ModeOption          `json:"modes"`
-			CurrentMode     string                    `json:"current_mode"`
-			Usage           *acp.Usage                `json:"usage"`
-			Commands        []acp.Command             `json:"commands"`
+			ID              string                        `json:"id"`
+			ProjectID       string                        `json:"project_id"`
+			Agent           string                        `json:"agent"`
+			Title           string                        `json:"title"`
+			Status          string                        `json:"status"`
+			Error           string                        `json:"error"`
+			Cwd             string                        `json:"cwd"`
+			SessionID       string                        `json:"session_id"`
+			Entries         []acp.Entry                   `json:"entries"`
+			RequestID       int64                         `json:"request_id"`
+			Request         *acp.PermissionRequest        `json:"request"`
+			PendingRequests int                           `json:"pending_requests"`
+			ElicitID        int64                         `json:"elicit_id"`
+			Elicit          *acp.ElicitationRequest       `json:"elicit"`
+			PendingElicits  int                           `json:"pending_elicits"`
+			Queue           []acpservice.QueuedPrompt     `json:"queue"`
+			Stderr          []string                      `json:"stderr"`
+			Config          []acp.ConfigOption            `json:"config"`
+			Modes           []acp.ModeOption              `json:"modes"`
+			CurrentMode     string                        `json:"current_mode"`
+			Usage           *acp.Usage                    `json:"usage"`
+			Commands        []acp.Command                 `json:"commands"`
 			ImagePrompt     bool                          `json:"image_prompt"`
 			AutoApprove     bool                          `json:"auto_approve"`
 			PendingPerm     *acpservice.PendingPermission `json:"pending_permission"`
 			Changes         []acpservice.FileStat         `json:"changes"`
-			ChangesAdded    int                       `json:"changes_added"`
-			ChangesRemoved  int                       `json:"changes_removed"`
-			Jobs            []acpservice.Activity     `json:"jobs"`
-			Agents          []acpservice.Activity     `json:"agents"`
+			ChangesAdded    int                           `json:"changes_added"`
+			ChangesRemoved  int                           `json:"changes_removed"`
+			Jobs            []acpservice.Activity         `json:"jobs"`
+			Agents          []acpservice.Activity         `json:"agents"`
 		} `json:"sessions"`
 	}
 	if err := client.callRPC(protocol.MethodAgentList, map[string]any{}, &out); err != nil {
@@ -2006,17 +2029,19 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 		tab.agentChanges = e.Files
 		tab.agentChangesAdded = e.Added
 		tab.agentChangesRemoved = e.Removed
-		// The agent just wrote on the server: drop the cached tree and file
-		// text of that project and reload what is open, so the cache cannot
-		// serve content the agent already changed.
-		if p, ok := a.project(tab.ProjectID); ok && p.Remote != "" {
-			a.remoteCache.DeletePrefix("file", p.ID+":")
-			a.remoteCache.DeletePrefix("panels", p.ID)
+		// The agent just wrote: drop the cached tree and file text of that
+		// project and re-read what is open, so the cache cannot serve content
+		// the agent already changed. Local turns count too. A dirty buffer is
+		// never clobbered: checkReaderDisk banners the change instead.
+		if p, ok := a.project(tab.ProjectID); ok {
+			if p.Remote != "" {
+				a.remoteCache.DeletePrefix("file", p.ID+":")
+				a.remoteCache.DeletePrefix("panels", p.ID)
+			}
 			a.refreshPanels(p)
 			for _, rt := range a.readerTabs {
 				if rt.projectID == p.ID {
-					rt.loaded = false
-					a.loadReaderTab(rt)
+					a.checkReaderDisk(rt, false)
 				}
 			}
 		}

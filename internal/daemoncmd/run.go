@@ -36,13 +36,13 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/rpc"
 	"github.com/codebay-labs/codebay-go/internal/sessionapi"
 	"github.com/codebay-labs/codebay-go/internal/settings"
+	"github.com/codebay-labs/codebay-go/internal/settingsapi"
 	"github.com/codebay-labs/codebay-go/internal/shellenv"
 	"github.com/codebay-labs/codebay-go/internal/skillsapi"
-	"github.com/codebay-labs/codebay-go/internal/settingsapi"
 	"github.com/codebay-labs/codebay-go/internal/systemapi"
 	"github.com/codebay-labs/codebay-go/internal/tabs"
-	"github.com/codebay-labs/codebay-go/internal/verifyapi"
 	"github.com/codebay-labs/codebay-go/internal/tabsapi"
+	"github.com/codebay-labs/codebay-go/internal/verifyapi"
 )
 
 // Run serves the daemon on socket until SIGINT/SIGTERM and never returns
@@ -274,6 +274,11 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	h.rpc.Register(protocol.MethodFilesSearch, filesAPI.Search)
 	h.rpc.Register(protocol.MethodFilesRead, filesAPI.Read)
 	h.rpc.Register(protocol.MethodFilesWrite, filesAPI.Write)
+	h.rpc.Register(protocol.MethodFilesStat, filesAPI.Stat)
+	h.rpc.Register(protocol.MethodFilesRemove, filesAPI.Remove)
+	h.rpc.Register(protocol.MethodFilesRename, filesAPI.Rename)
+	h.rpc.Register(protocol.MethodFilesMkdir, filesAPI.Mkdir)
+	h.rpc.Register(protocol.MethodFilesCopy, filesAPI.Copy)
 
 	settingsAPI := settingsapi.New(settingsStore)
 	h.rpc.Register(protocol.MethodSettingsGet, settingsAPI.Get)

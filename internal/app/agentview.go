@@ -461,16 +461,19 @@ func (a *App) agentUserCard(c *ui.Context, tab *Tab, index int, entry acp.Entry)
 				})
 			})
 		}
-		ui.Column(c).MaxWidth(580).AlignItems(ui.End).Gap(6).Children(func() {
+		ui.Column(c).MaxWidth(580).MinWidth(0).AlignItems(ui.End).Gap(6).Children(func() {
 			if len(entry.Images) > 0 {
 				ui.Row(c).Justify(ui.End).Children(func() {
 					a.agentImageRow(c, tab, index, 0, entry.Images)
 				})
 			}
 			if entry.Text != "" {
-				ui.Column(c).Padding(8, 12).Radius(agentCardRadius).
+				// MaxWidthPercent caps the shrink-to-fit floor: an unbreakable
+				// word (a long URL) otherwise widens the card past the column
+				// via its min-content width.
+				ui.Column(c).MaxWidthPercent(100).Padding(8, 12).Radius(agentCardRadius).
 					Background(p.Raised).Border(1, p.Hairline).Children(func() {
-					ui.Text(c, entry.Text).FontSize(agentBodyFont).TextColor(p.Ink).Selectable()
+					ui.Text(c, entry.Text).MaxWidthPercent(100).FontSize(agentBodyFont).TextColor(p.Ink).Selectable()
 				})
 			}
 			if len(entry.Attachments) > 0 {

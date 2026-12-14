@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -45,6 +46,10 @@ var (
 	ErrOutsideRoot = errors.New("files: path escapes the root")
 	// ErrNotAFile means the path names a directory, which has no text to write.
 	ErrNotAFile = errors.New("files: not a file")
+	// ErrNotFound means the path does not exist in the tree.
+	ErrNotFound = errors.New("files: not found")
+	// ErrExists means the destination is already taken.
+	ErrExists = errors.New("files: already exists")
 )
 
 // Tree is one directory's files, relative and "/"-separated.
@@ -73,6 +78,17 @@ type Text struct {
 	Lines int `json:"lines"`
 	// Data is the whole file base64-encoded, answered only to a base64 read.
 	Data string `json:"data,omitempty"`
+	// ModTime is the file's mtime in unix milliseconds: a reader compares it
+	// to spot a disk change under an open buffer. Zero means "not reported".
+	ModTime int64 `json:"modTime,omitempty"`
+}
+
+// Info is one entry's facts: what a client needs to name, place and date it.
+type Info struct {
+	Name    string `json:"name"`
+	Dir     bool   `json:"dir"`
+	Size    int64  `json:"size"`
+	ModTime int64  `json:"modTime"`
 }
 
 // Service answers files.* methods. It is stateless: every call reads the disk,
@@ -330,6 +346,9 @@ func (s *Service) Read(ctx context.Context, directory, path string) (Text, error
 		return Text{}, err
 	}
 	text := Text{Path: path, Bytes: len(data)}
+	if info, serr := os.Stat(full); serr == nil {
+		text.ModTime = info.ModTime().UnixMilli()
+	}
 	if bytes.IndexByte(data[:min(len(data), 8*1024)], 0) >= 0 {
 		text.Binary = true
 		return text, nil
@@ -361,6 +380,126 @@ func (s *Service) ReadBase64(ctx context.Context, directory, path string) (strin
 		return "", fmt.Errorf("files: %s is over %d bytes", path, MaxAttachmentBytes)
 	}
 	return base64.StdEncoding.EncodeToString(data), nil
+}
+
+// Stat answers one entry's facts; a missing path is ErrNotFound so a client
+// can tell "gone" from "unreadable" across the wire.
+func (s *Service) Stat(ctx context.Context, directory, path string) (Info, error) {
+	if err := ctx.Err(); err != nil {
+		return Info{}, err
+	}
+	root, err := directoryRoot(directory)
+	if err != nil {
+		return Info{}, err
+	}
+	full, err := resolveInside(root, path)
+	if err != nil {
+		return Info{}, err
+	}
+	info, err := os.Stat(full)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return Info{}, fmt.Errorf("%w: %s", ErrNotFound, path)
+		}
+		return Info{}, err
+	}
+	return Info{Name: info.Name(), Dir: info.IsDir(), Size: info.Size(), ModTime: info.ModTime().UnixMilli()}, nil
+}
+
+// Remove deletes one entry and everything under it.
+func (s *Service) Remove(ctx context.Context, directory, path string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	root, err := directoryRoot(directory)
+	if err != nil {
+		return err
+	}
+	full, err := resolveInside(root, path)
+	if err != nil {
+		return err
+	}
+	return os.RemoveAll(full)
+}
+
+// Rename moves one entry inside the tree; a taken destination is refused
+// because os.Rename would silently replace a file.
+func (s *Service) Rename(ctx context.Context, directory, from, to string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	root, err := directoryRoot(directory)
+	if err != nil {
+		return err
+	}
+	src, err := resolveInside(root, from)
+	if err != nil {
+		return err
+	}
+	dst, err := resolveInside(root, to)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(dst); err == nil {
+		return fmt.Errorf("%w: %s", ErrExists, to)
+	}
+	return os.Rename(src, dst)
+}
+
+// Mkdir makes a folder and any missing parents.
+func (s *Service) Mkdir(ctx context.Context, directory, path string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	root, err := directoryRoot(directory)
+	if err != nil {
+		return err
+	}
+	full, err := resolveInside(root, path)
+	if err != nil {
+		return err
+	}
+	return os.MkdirAll(full, 0o755)
+}
+
+// Copy duplicates one entry inside the tree: a file keeps its mode, a folder
+// copies whole.
+// shortcut: os.CopyFS has no entry ceiling; a huge folder copies slowly --
+// add a MaxEntries cut if that ever hurts.
+func (s *Service) Copy(ctx context.Context, directory, from, to string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	root, err := directoryRoot(directory)
+	if err != nil {
+		return err
+	}
+	src, err := resolveInside(root, from)
+	if err != nil {
+		return err
+	}
+	dst, err := resolveInside(root, to)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(dst); err == nil {
+		return fmt.Errorf("%w: %s", ErrExists, to)
+	}
+	info, err := os.Stat(src)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%w: %s", ErrNotFound, from)
+		}
+		return err
+	}
+	if info.IsDir() {
+		return os.CopyFS(dst, os.DirFS(src))
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(dst, data, info.Mode().Perm())
 }
 
 func directoryRoot(directory string) (string, error) {

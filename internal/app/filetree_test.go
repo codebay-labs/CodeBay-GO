@@ -172,6 +172,7 @@ func TestFileTreeMakesFilesAndFolders(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	tester.Frame()
+	dockWaitOp(tst, state)
 	body, err := os.ReadFile(filepath.Join(root, "internal", "draft.txt"))
 	if err != nil || len(body) != 0 {
 		tst.Fatalf("the file the tree made: %q err %v", body, err)
@@ -212,6 +213,7 @@ func TestFileTreeMakesFilesAndFolders(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	tester.Frame()
+	dockWaitOp(tst, state)
 	if info, err := os.Stat(filepath.Join(root, "internal", "drafts")); err != nil || !info.IsDir() {
 		tst.Fatalf("the folder the tree made: %v", err)
 	}
@@ -254,6 +256,7 @@ func TestFileTreeMakesFilesInTheReadingLayout(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	tester.Frame()
+	dockWaitOp(tst, state)
 	if body, err := os.ReadFile(filepath.Join(root, "internal", "draft.txt")); err != nil || len(body) != 0 {
 		tst.Fatalf("the file the reading layout made: %q err %v", body, err)
 	}
@@ -353,6 +356,7 @@ func TestFileTreeRenamesDuplicatesAndDeletes(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	tester.Frame()
+	dockWaitOp(tst, state)
 	renamed := filepath.Join(root, "internal", "app", "renamed.txt")
 	if body, err := os.ReadFile(renamed); err != nil || string(body) != "notes"+string([]byte{10}) {
 		tst.Fatalf("the renamed file: %q err %v", body, err)
@@ -421,6 +425,7 @@ func TestFileTreeRenamesDuplicatesAndDeletes(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	tester.Frame()
+	dockWaitOp(tst, state)
 	if body, err := os.ReadFile(filepath.Join(root, "internal", "renamed copy.txt")); err != nil || len(body) == 0 {
 		tst.Fatalf("the copy: %q err %v", body, err)
 	}
@@ -440,6 +445,7 @@ func TestFileTreeRenamesDuplicatesAndDeletes(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	tester.Frame()
+	dockWaitOp(tst, state)
 	if _, err := os.Stat(moved); err == nil {
 		st := state.dockSt()
 		tst.Fatalf("the deleted file is still there: open %v path %q status %q failed %v", st.fileOpen, st.filePath, st.status, st.failed)
@@ -460,6 +466,7 @@ func TestFileTreeMovesIntoAFolder(tst *testing.T) {
 	state := dockTestApp(tst, project, root)
 
 	state.moveEntry(project, "internal/app/notes.txt", false, "internal/docs")
+	dockWaitOp(tst, state)
 	moved := filepath.Join(root, "internal", "docs", "notes.txt")
 	if _, err := os.Stat(moved); err != nil {
 		tst.Fatalf("the file did not move: %v", err)
@@ -498,7 +505,15 @@ func TestFileTreeMovesIntoAFolder(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	state.duplicateEntry(project, "internal/docs/one.txt", false)
+	dockWaitOp(tst, state)
 	if _, err := os.Stat(filepath.Join(root, "internal", "docs", "one copy 2.txt")); err != nil {
 		tst.Fatalf("the second copy: %v", err)
 	}
+}
+
+// dockWaitOp waits for an async file op to settle: the tree's writes run off
+// the main thread, so a disk assertion must wait for the dock to finish.
+func dockWaitOp(tst *testing.T, state *App) {
+	tst.Helper()
+	dockWait(tst, "the file op to finish", func() bool { return !state.dockSt().busy })
 }

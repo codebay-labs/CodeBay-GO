@@ -88,9 +88,11 @@ type channelsState struct {
 	collapsedChannels    map[string]bool
 	showResolvedTopics   map[string]bool
 	search               string
-	drafts               map[string]*string  // topicID -> draft buffer
-	draftMentions        map[string][]string // topicID -> selected member IDs
-	mentionEsc           map[string]string   // topicID -> escaped draft
+	drafts               map[string]*string           // topicID -> draft buffer
+	draftMentions        map[string][]string          // topicID -> selected member IDs
+	draftImages          map[string][]agentAttachment // topicID -> pending pictures
+	channelThumbs        map[string]ui.ImageSource    // composer + card thumbnail decode cache
+	mentionEsc           map[string]string            // topicID -> escaped draft
 	mentionIdx           int
 	refocus              bool
 	expandedTools        map[int64]bool
@@ -196,6 +198,8 @@ func (a *App) initChannelsAt(dbPath string) {
 		showResolvedTopics:   map[string]bool{},
 		drafts:               map[string]*string{},
 		draftMentions:        map[string][]string{},
+		draftImages:          map[string][]agentAttachment{},
+		channelThumbs:        map[string]ui.ImageSource{},
 		mentionEsc:           map[string]string{},
 		expandedTools:        map[int64]bool{},
 		expandedToolItems:    map[string]bool{},
@@ -655,6 +659,13 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 	}
 	sess := a.channelSession(req.Channel.ID, req.Topic.ID, req.Member.ID, req.Member.Remote)
 
+	// Inline base64 rides the RPC to local and remote daemons alike; the daemon
+	// falls back to a temp resource_link when the agent lacks image capability.
+	atts := make([]map[string]any, 0, len(req.Images))
+	for _, img := range req.Images {
+		atts = append(atts, map[string]any{"mime_type": img.MimeType, "data": img.Data})
+	}
+
 	go func() {
 		client, backend, err := a.channelClientForRemote(req.Member.Remote)
 		if err != nil {
@@ -676,7 +687,7 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 			if err := client.callRPC(protocol.MethodAgentPrompt, map[string]any{
 				"id":          req.SessionKey,
 				"text":        req.Prompt,
-				"attachments": []map[string]any{},
+				"attachments": atts,
 			}, &out); err == nil {
 				a.channels.sessMu.Lock()
 				sess.started = true
@@ -747,7 +758,7 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 			"argv":         argv,
 			"title":        fmt.Sprintf("#%s / %s · %s", req.Channel.Name, req.Topic.Title, req.Member.Label()),
 			"prompt":       req.Prompt,
-			"attachments":  []map[string]any{},
+			"attachments":  atts,
 			"resume":       req.ResumeSessionID,
 			"restore":      false,
 			"auto_approve": req.Member.AutoApprove,

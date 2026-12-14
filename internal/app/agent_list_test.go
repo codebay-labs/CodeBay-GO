@@ -41,3 +41,31 @@ func TestAgentTranscriptVirtualizesLongSessions(t *testing.T) {
 		t.Fatal("appended entries should keep the tail in view")
 	}
 }
+
+// TestAgentUserCardWrapsLongUnbrokenText pins the outgoing card to the column
+// width: a pasted URL has no spaces, and its min-content width must not push
+// the card past the transcript, at wide and narrow windows alike.
+func TestAgentUserCardWrapsLongUnbrokenText(t *testing.T) {
+	a := &App{palette: Light()}
+	tab := &Tab{ID: "t", agentStatus: acpservice.StatusReady}
+	text := "https://example.com/assistant/customer-groups/buyers?_start_time=1794672000&consult_end_time=1797263999&sub_nick_list=sundayinsumme5%3Adengrui&deal_status=0&page_num=1&page_size=20 看看日志到底是哪儿有问题"
+	tab.agentEntries = append(tab.agentEntries, acp.Entry{Kind: acp.EntryUser, Text: text})
+	tt := ui.NewTester(func(c *ui.Context) { a.agentTranscript(c, tab) }, 900, 700)
+	tt.Frame()
+	tt.Frame()
+	r, ok := tt.Find(text)
+	if !ok {
+		t.Fatalf("user entry not rendered; texts = %v", tt.Texts())
+	}
+	// The card caps at 580 including its 12 padding + 1 border per side.
+	if r.W > 554 || r.H < 30 {
+		t.Fatalf("long URL text box = %v, want wrapped within 554 DIPs", r)
+	}
+	tt.SetSize(560, 700)
+	tt.Frame()
+	tt.Frame()
+	r, ok = tt.Find(text)
+	if !ok || r.X < 0 || r.X+r.W > 560 {
+		t.Fatalf("narrow window text box = %v (ok=%v), want inside the window", r, ok)
+	}
+}

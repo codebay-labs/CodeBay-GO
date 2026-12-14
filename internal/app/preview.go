@@ -197,6 +197,11 @@ func (a *App) saveTab(tab *readerTab, fixes bool) {
 	if tab == nil || tab.external || tab.state == nil || tab.text.Binary {
 		return
 	}
+	// A change waiting on the banner owns the next write: the user picks
+	// reload or overwrite there, autosave must not keep knocking.
+	if tab.conflict {
+		return
+	}
 	buffer := tab.state.Buffer
 	version := buffer.Version()
 	if version == tab.saved {
@@ -218,6 +223,7 @@ func (a *App) writeTab(tab *readerTab, text string, version uint64) {
 	buffer := tab.state.Buffer
 	path := tab.path
 	projectID := tab.projectID
+	modTime := tab.modTime
 	go func() {
 		dir := ""
 		if p, ok := a.project(projectID); ok {
@@ -231,7 +237,32 @@ func (a *App) writeTab(tab *readerTab, text string, version uint64) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		err := a.filesFor(projectID).Write(ctx, dir, path, text)
+		svc := a.filesFor(projectID)
+		// The disk moved since this buffer was read: writing would clobber
+		// whoever wrote it. Banner the change and keep the edits.
+		if modTime != 0 {
+			if info, serr := svc.Stat(ctx, dir, path); serr == nil && info.ModTime != modTime {
+				disk, rerr := svc.Read(ctx, dir, path)
+				a.post(func() {
+					if rerr == nil {
+						tab.diskText = disk
+					}
+					tab.conflict = true
+					tab.saveErr = t("磁盘上的文件已变更，未覆盖。", "The file changed on disk; not overwritten.")
+					if a.readerActive == tab {
+						a.previewSaveErr = tab.saveErr
+					}
+				})
+				return
+			}
+		}
+		err := svc.Write(ctx, dir, path, text)
+		newMod := int64(0)
+		if err == nil {
+			if info, serr := svc.Stat(ctx, dir, path); serr == nil {
+				newMod = info.ModTime
+			}
+		}
 		a.post(func() {
 			if err != nil {
 				tab.saveErr = t("保存失败：", "Could not save: ") + err.Error()
@@ -242,6 +273,9 @@ func (a *App) writeTab(tab *readerTab, text string, version uint64) {
 			}
 			tab.saveErr = ""
 			tab.saved = version
+			if newMod != 0 {
+				tab.modTime = newMod
+			}
 			if p, ok := a.project(projectID); ok && p.Remote != "" {
 				a.remoteCache.Put("file", projectID+":"+path, text)
 			}
@@ -358,6 +392,39 @@ func (a *App) loadPreviewImageForMarkdown(url string) (ui.ImageSource, error) {
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(project.Path, filepath.Dir(a.previewPath), url)
 	}
+	if project.Remote != "" && !filepath.IsAbs(url) {
+		// The picture lives on the server: fetch off the frame and show it
+		// when it lands; markdown asks again on the next draw.
+		// shortcut: the cache never invalidates -- a replaced remote picture
+		// shows until the tab closes; key it by mtime if that ever bites.
+		if src, ok := a.mdImages[url]; ok {
+			return src, nil
+		}
+		if !a.mdImageBusy[url] {
+			if a.mdImageBusy == nil {
+				a.mdImageBusy = map[string]bool{}
+			}
+			a.mdImageBusy[url] = true
+			rel := strings.TrimPrefix(path, project.Path+"/")
+			go func() {
+				data, err := a.readRemoteImage(project, rel)
+				var src ui.ImageSource
+				if err == nil {
+					src, err = ui.DecodeImage(data)
+				}
+				a.post(func() {
+					delete(a.mdImageBusy, url)
+					if err == nil && src != nil {
+						if a.mdImages == nil {
+							a.mdImages = map[string]ui.ImageSource{}
+						}
+						a.mdImages[url] = src
+					}
+				})
+			}()
+		}
+		return nil, nil
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -407,6 +474,49 @@ func (a *App) previewView(c *ui.Context) {
 				})
 			}
 		})
+		if a.preview.Text != "" && !a.preview.Binary {
+			// The file actions keep their own row: a narrow reader (usages panel
+			// open) must not clip them out of the title row.
+			ui.Row(c).Height(toolButtonSize).Padding(0, 10).Gap(8).AlignItems(ui.Center).Children(func() {
+				a.iconButton(c, "copy", t("复制内容", "Copy content"), func() {
+					text := a.preview.Text
+					if a.reader != nil && a.readerPath == a.previewPath {
+						text = a.reader.Buffer.String()
+					}
+					c.WriteClipboard(text)
+					a.status = t("内容已复制。", "The content is on the clipboard.")
+				})
+				a.iconButton(c, "refresh", t("刷新（重新读取磁盘）", "Reload from disk"), func() {
+					a.checkReaderDisk(a.readerActive, true)
+				})
+				if tab := a.currentReaderTab(); tab != nil && !tab.external {
+					if ui.Button(c, t("复制路径", "Copy Path")).FontSize(11).Clicked() {
+						if project, ok := a.project(tab.projectID); ok {
+							a.copyEntryPath(c, project, tab.path, false)
+						}
+					}
+					dirty := a.reader != nil && a.reader.Buffer.Version() != a.readerSaved
+					if ui.Button(c, t("保存", "Save")).FontSize(11).Disabled(!dirty).Clicked() {
+						a.savePreview()
+					}
+				}
+			})
+		}
+		if tab := a.readerActive; tab != nil && tab.conflict {
+			// A disk change under unsaved edits: the user picks which side
+			// wins; nothing is applied or written until then.
+			ui.Row(c).FillWidth().Padding(6, 10).Gap(8).AlignItems(ui.Center).Background(p.Chip).Children(func() {
+				ui.Text(c, t("文件已在磁盘上变更。", "The file changed on disk.")).FontSize(11).TextColor(p.Amber).Grow(1).MaxLines(1)
+				if ui.Button(c, t("重载", "Reload")).FontSize(11).Clicked() {
+					a.discardToDisk(tab)
+				}
+				if ui.Button(c, t("覆盖保存", "Overwrite")).FontSize(11).Clicked() {
+					tab.modTime = tab.diskText.ModTime
+					tab.conflict = false
+					a.saveTab(tab, true)
+				}
+			})
+		}
 		ui.Box(c).Height(1).Background(p.Separator)
 		// The usage popup opens below the caret's line, as IntelliJ's does.
 		// This strip sits where the code starts and is zero high: it takes no

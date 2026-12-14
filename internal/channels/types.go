@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/policy"
 )
 
@@ -74,13 +75,13 @@ const SourceCodeBayUI = "codebay_ui"
 // Channel is one project-scoped collaboration team. It owns the shared ACP
 // member roster and hosts multiple isolated Topics.
 type Channel struct {
-	ID               string            `json:"id"`
-	ProjectKey       string            `json:"project_key"`
-	Name             string            `json:"name"`
-	Description      string            `json:"description,omitempty"`
-	LeadMemberID     string            `json:"lead_member_id,omitempty"`
-	MaxAutoHops      int               `json:"max_auto_hops"`
-	Members          []Member          `json:"members,omitempty"`
+	ID           string   `json:"id"`
+	ProjectKey   string   `json:"project_key"`
+	Name         string   `json:"name"`
+	Description  string   `json:"description,omitempty"`
+	LeadMemberID string   `json:"lead_member_id,omitempty"`
+	MaxAutoHops  int      `json:"max_auto_hops"`
+	Members      []Member `json:"members,omitempty"`
 	// Policies are the channel's hard prohibitions per machine. They outrank a
 	// member's persona, memory, auto-approve and model judgement.
 	Policies         []policy.Rule     `json:"policies,omitempty"`
@@ -106,10 +107,10 @@ type Topic struct {
 	// VerifyCommand is the check that decides it, run on VerifyRemote rather than
 	// reported by the member that did the work: a machine's verdict, not an
 	// agent's own account of itself.
-	VerifyCommand string `json:"verify_command,omitempty"`
-	VerifyRemote  string `json:"verify_remote,omitempty"`
-	VerifyWorkDir string `json:"verify_workdir,omitempty"`
-	Verify        Verify `json:"verify"`
+	VerifyCommand string    `json:"verify_command,omitempty"`
+	VerifyRemote  string    `json:"verify_remote,omitempty"`
+	VerifyWorkDir string    `json:"verify_workdir,omitempty"`
+	Verify        Verify    `json:"verify"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
 }
@@ -195,29 +196,29 @@ type Member struct {
 	AgentKind   string `json:"agent_kind"`
 	// Model is the agent's own config value for the model this member runs on.
 	// Empty leaves the agent's default.
-	Model         string    `json:"model,omitempty"`
+	Model string `json:"model,omitempty"`
 	// Kind separates a member that executes on a machine from one that only
 	// judges. "Which model for design?" is a question about judgement, not about
 	// a machine, so it needs a member that owns no toolchain at all.
 	Kind MemberKind `json:"kind,omitempty"`
 	// RoleKind is the trade this member practises; it supplies a default model.
-	RoleKind      RoleKind  `json:"role_kind,omitempty"`
-	Remote        string    `json:"remote,omitempty"`
-	WorkDir       string    `json:"work_dir"`
-	Role          string    `json:"role,omitempty"`
-	Persona       string    `json:"persona,omitempty"`
-	Skills        []string  `json:"skills,omitempty"`
+	RoleKind RoleKind `json:"role_kind,omitempty"`
+	Remote   string   `json:"remote,omitempty"`
+	WorkDir  string   `json:"work_dir"`
+	Role     string   `json:"role,omitempty"`
+	Persona  string   `json:"persona,omitempty"`
+	Skills   []string `json:"skills,omitempty"`
 	// SkillNotes carries each skill's own "use when…" line, filled by the app
 	// from what the member's machine reported. json:"-" keeps a runtime fact out
 	// of anything persisted or sent: the store writes named columns only.
-	SkillNotes map[string]string `json:"-"`
-	AutoApprove   bool      `json:"auto_approve,omitempty"`
-	Enabled       bool      `json:"enabled"`
-	SessionID     string    `json:"session_id,omitempty"`
-	ConfigVersion int       `json:"config_version"`
-	LastSeenMsgID int64     `json:"last_seen_msg_id"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	SkillNotes    map[string]string `json:"-"`
+	AutoApprove   bool              `json:"auto_approve,omitempty"`
+	Enabled       bool              `json:"enabled"`
+	SessionID     string            `json:"session_id,omitempty"`
+	ConfigVersion int               `json:"config_version"`
+	LastSeenMsgID int64             `json:"last_seen_msg_id"`
+	CreatedAt     time.Time         `json:"created_at"`
+	UpdatedAt     time.Time         `json:"updated_at"`
 }
 
 // Label returns the human-facing name for UI headers and timeline chips.
@@ -265,6 +266,7 @@ type Message struct {
 	Text         string        `json:"text"`
 	Mentions     []string      `json:"mentions,omitempty"`
 	Tools        []ToolSummary `json:"tools,omitempty"`
+	Images       []acp.Image   `json:"images,omitempty"`
 	Status       MessageStatus `json:"status"`
 	Error        string        `json:"error,omitempty"`
 	Hop          int           `json:"hop,omitempty"`

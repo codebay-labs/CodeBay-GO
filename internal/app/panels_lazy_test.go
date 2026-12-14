@@ -104,3 +104,75 @@ func waitFor(t *testing.T, cond func() bool, msg string) {
 	}
 	t.Fatal(msg)
 }
+
+// lazyHarness wires a bare App to a lazyFake daemon over a loopback socket.
+func lazyHarness(t *testing.T) (*lazyFake, *App, projects.Project) {
+	t.Helper()
+	fake := &lazyFake{}
+	dir, err := os.MkdirTemp("", "cblazy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socket := dir + "/d.sock"
+	listener, err := ipc.Listen(socket, fake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	transport := newDaemonTransport(func(ctx context.Context) (*daemonClient, error) {
+		return dialDaemon(ctx, socket)
+	})
+	a := &App{}
+	a.remotes = map[string]*remoteBackend{"h": {host: "h", transport: transport, staleChecked: true}}
+	return fake, a, projects.Project{ID: "p1", Path: "/srv/xiaoduo", Remote: "h"}
+}
+
+// TestRefreshKeepsOldTreeWhileLoading: a refresh must not blank the loaded
+// tree -- the old rows stay until the fresh answer swaps in.
+func TestRefreshKeepsOldTreeWhileLoading(t *testing.T) {
+	_, a, project := lazyHarness(t)
+	old := a.panelsFor(project.ID)
+	old.loaded = true
+	old.lazy = map[string][]files.Entry{"": {{Name: "old.go"}}}
+	a.refreshPanels(project)
+	if got := a.panels[project.ID]; !got.loaded || got.lazy[""] == nil {
+		t.Fatalf("refresh blanked the tree: loaded=%v lazy=%v", got.loaded, got.lazy)
+	}
+	waitFor(t, func() bool {
+		d := a.panels[project.ID]
+		return d != old && !d.loading && len(d.lazy[""]) == 2
+	}, "fresh root never swapped in")
+}
+
+// TestRefreshRetainsOpenLazyLevels: open folders keep their rows across the
+// swap and re-ship in the background; unopened levels are dropped.
+func TestRefreshRetainsOpenLazyLevels(t *testing.T) {
+	fake, a, project := lazyHarness(t)
+	a.openDirs = map[string]bool{"keban": true}
+	old := a.panelsFor(project.ID)
+	old.loaded = true
+	old.lazy = map[string][]files.Entry{
+		"":       {{Name: "keban", Dir: true}},
+		"keban":  {{Name: "x.go"}},
+		"closed": {{Name: "gone.go"}},
+	}
+	a.refreshPanels(project)
+	waitFor(t, func() bool {
+		d := a.panels[project.ID]
+		return d != old && !d.loading && d.lazy["keban"] != nil
+	}, "open level was dropped by the refresh")
+	if d := a.panels[project.ID]; d.lazy["closed"] != nil {
+		t.Fatalf("unopened level survived: %v", d.lazy["closed"])
+	}
+	waitFor(t, func() bool {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		for _, p := range fake.asked {
+			if p == "keban" {
+				return true
+			}
+		}
+		return false
+	}, "open level never re-fetched")
+}

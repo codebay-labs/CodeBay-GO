@@ -66,6 +66,12 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := migrateColumns(db, "channel_messages", map[string]string{
+		"images_json": "TEXT NOT NULL DEFAULT '[]'",
+	}); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	hasModel, err := tableHasColumn(db, "channel_members", "model")
 	if err != nil {
 		_ = db.Close()
@@ -167,6 +173,7 @@ func initSchema(db *sql.DB) error {
 			text TEXT NOT NULL DEFAULT '',
 			mentions_json TEXT NOT NULL DEFAULT '[]',
 			tools_json TEXT NOT NULL DEFAULT '[]',
+			images_json TEXT NOT NULL DEFAULT '[]',
 			status TEXT NOT NULL DEFAULT 'done',
 			error TEXT NOT NULL DEFAULT '',
 			hop INTEGER NOT NULL DEFAULT 0,
@@ -1009,15 +1016,16 @@ func (s *Store) AppendMessage(msg Message) (Message, error) {
 	}
 	mentionsJSON, _ := json.Marshal(msg.Mentions)
 	toolsJSON, _ := json.Marshal(msg.Tools)
+	imagesJSON, _ := json.Marshal(msg.Images)
 
 	res, err := s.db.Exec(
 		`INSERT INTO channel_messages(
 			channel_id, topic_id, sender_type, sender_id, sender_name, sender_handle,
-			sender_kind, sender_remote, source, text, mentions_json, tools_json,
+			sender_kind, sender_remote, source, text, mentions_json, tools_json, images_json,
 			status, error, hop, created_at
-		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		msg.ChannelID, msg.TopicID, string(msg.SenderType), msg.SenderID, msg.SenderName, msg.SenderHandle,
-		msg.SenderKind, msg.SenderRemote, msg.Source, msg.Text, string(mentionsJSON), string(toolsJSON),
+		msg.SenderKind, msg.SenderRemote, msg.Source, msg.Text, string(mentionsJSON), string(toolsJSON), string(imagesJSON),
 		string(msg.Status), msg.Error, msg.Hop, msg.CreatedAt.UnixMilli(),
 	)
 	if err != nil {
@@ -1056,7 +1064,7 @@ func (s *Store) ListTopicMessages(topicID string, limit int) ([]Message, error) 
 	if limit > 0 {
 		rows, err = s.db.Query(
 			`SELECT id, channel_id, topic_id, sender_type, sender_id, sender_name, sender_handle,
-			        sender_kind, sender_remote, source, text, mentions_json, tools_json,
+			        sender_kind, sender_remote, source, text, mentions_json, tools_json, images_json,
 			        status, error, hop, created_at
 			 FROM (
 			   SELECT * FROM channel_messages WHERE topic_id=? ORDER BY id DESC LIMIT ?
@@ -1065,7 +1073,7 @@ func (s *Store) ListTopicMessages(topicID string, limit int) ([]Message, error) 
 	} else {
 		rows, err = s.db.Query(
 			`SELECT id, channel_id, topic_id, sender_type, sender_id, sender_name, sender_handle,
-			        sender_kind, sender_remote, source, text, mentions_json, tools_json,
+			        sender_kind, sender_remote, source, text, mentions_json, tools_json, images_json,
 			        status, error, hop, created_at
 			 FROM channel_messages WHERE topic_id=? ORDER BY id ASC`, topicID,
 		)
@@ -1081,7 +1089,7 @@ func (s *Store) ListTopicMessages(topicID string, limit int) ([]Message, error) 
 func (s *Store) ListTopicMessagesAfter(topicID string, afterID int64) ([]Message, error) {
 	rows, err := s.db.Query(
 		`SELECT id, channel_id, topic_id, sender_type, sender_id, sender_name, sender_handle,
-		        sender_kind, sender_remote, source, text, mentions_json, tools_json,
+		        sender_kind, sender_remote, source, text, mentions_json, tools_json, images_json,
 		        status, error, hop, created_at
 		 FROM channel_messages WHERE topic_id=? AND id>? ORDER BY id ASC`, topicID, afterID,
 	)
@@ -1096,11 +1104,11 @@ func scanMessages(rows *sql.Rows) ([]Message, error) {
 	var out []Message
 	for rows.Next() {
 		var msg Message
-		var senderType, mentionsJSON, toolsJSON, status string
+		var senderType, mentionsJSON, toolsJSON, imagesJSON, status string
 		var created int64
 		if err := rows.Scan(
 			&msg.ID, &msg.ChannelID, &msg.TopicID, &senderType, &msg.SenderID, &msg.SenderName, &msg.SenderHandle,
-			&msg.SenderKind, &msg.SenderRemote, &msg.Source, &msg.Text, &mentionsJSON, &toolsJSON,
+			&msg.SenderKind, &msg.SenderRemote, &msg.Source, &msg.Text, &mentionsJSON, &toolsJSON, &imagesJSON,
 			&status, &msg.Error, &msg.Hop, &created,
 		); err != nil {
 			return nil, fmt.Errorf("channels: scan message: %w", err)
@@ -1109,6 +1117,7 @@ func scanMessages(rows *sql.Rows) ([]Message, error) {
 		msg.Status = MessageStatus(status)
 		_ = json.Unmarshal([]byte(mentionsJSON), &msg.Mentions)
 		_ = json.Unmarshal([]byte(toolsJSON), &msg.Tools)
+		_ = json.Unmarshal([]byte(imagesJSON), &msg.Images)
 		msg.CreatedAt = time.UnixMilli(created)
 		out = append(out, msg)
 	}

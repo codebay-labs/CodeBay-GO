@@ -577,8 +577,16 @@ func (a *App) modeActions(c *ui.Context) {
 	a.railTitleRow(c, t("资源管理器", "Explorer"), "", a.palette.Muted, func() {
 		a.headerButton(c, "file-plus", t("新建文件", "New File"), false, func() { a.openFileCreate("", false) })
 		a.headerButton(c, "folder-plus", t("新建文件夹", "New Folder"), false, func() { a.openFileCreate("", true) })
-		if ok && project.Remote != "" {
-			a.headerButton(c, "refresh", t("刷新", "Refresh"), false, func() { a.refreshRemoteExplorer(project) })
+		if ok {
+			// The refresh stays quiet: the old tree keeps showing while the
+			// reload runs, the button's glow is the only progress signal.
+			a.headerButton(c, "refresh", t("刷新", "Refresh"), a.panelsFor(project.ID).loading, func() {
+				if project.Remote != "" {
+					a.refreshRemoteExplorer(project)
+				} else {
+					a.refreshPanels(project)
+				}
+			})
 		}
 		a.headerButton(c, "fold-all", t("折叠全部", "Collapse all"), false, func() {
 			a.openDirs = map[string]bool{}

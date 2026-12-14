@@ -304,6 +304,9 @@ func BuildPrompt(ch Channel, topic Topic, self Member, delta []Message, includeR
 	for _, msg := range delta {
 		who := formatSender(msg)
 		text := strings.TrimSpace(msg.Text)
+		if text == "" && len(msg.Images) > 0 {
+			text = fmt.Sprintf("[图片 x%d]", len(msg.Images))
+		}
 		if text == "" {
 			continue
 		}

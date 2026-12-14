@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -833,13 +834,33 @@ func (a *App) pasteClipboardAttachments(c *ui.Context, text string) bool {
 			text = c.ReadClipboard()
 		}
 		projectPath := ""
-		if project, ok := a.project(a.activeProject); ok {
+		if project, ok := a.project(a.activeProject); ok && project.Remote == "" {
 			projectPath = project.Path
 		}
 		paths = existingFilePaths(text, projectPath)
 	}
 	if len(paths) == 0 {
 		return false
+	}
+	if project, ok := a.project(a.activeProject); ok && project.Remote != "" {
+		// The clipboard carries Mac paths; a remote agent reads server paths.
+		// Upload each, then attach what the server holds.
+		for _, p := range paths {
+			p := p
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+				defer cancel()
+				remotePath, err := a.uploadAttachment(ctx, project, p)
+				a.post(func() {
+					if err != nil {
+						a.status = t("附件上传失败：", "Could not upload the attachment: ") + err.Error()
+						return
+					}
+					a.addDraftAttachments([]string{remotePath})
+				})
+			}()
+		}
+		return true
 	}
 	a.addDraftAttachments(paths)
 	return true

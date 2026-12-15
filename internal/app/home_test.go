@@ -1037,10 +1037,10 @@ func TestCoverStartClearsStaleDaemonSession(t *testing.T) {
 	}
 }
 
-// TestComposerPickersFallBackToDefaults pins the blank page's foot: with no
-// session (daemon down, host still connecting) the model, effort and permission
-// chips still draw their defaults instead of leaving a hole.
-func TestComposerPickersFallBackToDefaults(t *testing.T) {
+// TestComposerHidesPermissionWithoutNativeModes pins the blank page's foot:
+// before a session reports native permission options, no fake permission chip
+// is drawn; the selected agent still shows.
+func TestComposerHidesPermissionWithoutNativeModes(t *testing.T) {
 	state := homeTestApp(t)
 	state.toggleAgent("openCode")
 	tt := ui.NewTester(state.View, 1280, 820)
@@ -1048,11 +1048,14 @@ func TestComposerPickersFallBackToDefaults(t *testing.T) {
 	if state.coverTab() != nil {
 		t.Fatal("no daemon: the blank page must have no pre-started session")
 	}
-	// The capsule shows the chosen agent; permission keeps its own pill. No
-	// fake "default" segments before a session reports its options.
-	for _, want := range []string{"OpenCode", "逐次确认"} {
-		if _, ok := tt.Find(want); !ok {
-			t.Fatalf("foot missing %q", want)
+	// The capsule shows the chosen agent; no fake permission control or
+	// "default" segments appear before a session reports its options.
+	if _, ok := tt.Find("OpenCode"); !ok {
+		t.Fatalf("foot missing agent capsule; texts = %v", tt.Texts())
+	}
+	for _, unwanted := range []string{"逐次确认", "自动允许"} {
+		if _, ok := tt.Find(unwanted); ok {
+			t.Fatalf("permission control %q must not render without native modes", unwanted)
 		}
 	}
 	if _, ok := tt.Find("默认"); ok {

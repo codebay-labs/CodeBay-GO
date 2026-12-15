@@ -249,6 +249,8 @@ func TestComposerMenuKeepsKeyboardFocus(t *testing.T) {
 	tab := state.runs.OpenAgent("p1", "/Users/wu/Harbor", "openCode", "OpenCode", "OpenCode")
 	state.setActiveRun(tab.ID)
 	tab.agentSession = "s1"
+	tab.agentModes = []acp.ModeOption{{ID: "ask", Name: "Ask"}}
+	tab.agentCurrentMode = "ask"
 	tab.agentCommands = []acp.Command{{Name: "compact", Description: "压缩上下文"}, {Name: "review", Description: "审查改动"}}
 	state.panels = map[string]*panelData{"p1": {loaded: true, files: []string{"main.go", "util.go"}}}
 	tt := ui.NewTester(state.View, 1280, 820)

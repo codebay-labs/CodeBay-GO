@@ -454,7 +454,6 @@ func (a *App) workspacePage(c *ui.Context) {
 	// One strip for every kind of tab, in every mode: switching modes changes
 	// the sidebar, never what the middle column shows.
 	a.globalTabStrip(c)
-	a.globalApprovalBanner(c)
 	switch a.frontKind() {
 	case "reader":
 		a.previewView(c)

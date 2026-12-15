@@ -1379,9 +1379,14 @@ func (a *App) agentRequestCard(c *ui.Context, tab *Tab) {
 			a.agentInlineDiffPreview(c, tab, d, 16)
 		}
 		ui.Row(c).Wrap().Gap(8).Children(func() {
+			rejectShown := false
 			for _, option := range request.Options {
-				primary := strings.HasPrefix(option.Kind, "allow")
-				button := ui.Button(c, option.Name).FontSize(11)
+				kind := strings.ToLower(strings.TrimSpace(option.Kind))
+				primary := strings.HasPrefix(kind, "allow")
+				if isRejectPermissionKind(kind) {
+					rejectShown = true
+				}
+				button := ui.Button(c, permissionOptionLabel(option)).FontSize(11)
 				if primary {
 					button.Background(p.Brand).TextColor(ui.RGB(255, 255, 255))
 				}
@@ -1389,7 +1394,7 @@ func (a *App) agentRequestCard(c *ui.Context, tab *Tab) {
 					a.agentApprove(tab, option.OptionID)
 				}
 			}
-			if ui.Button(c, t("拒绝", "Reject")).FontSize(11).Clicked() {
+			if !rejectShown && ui.Button(c, t("拒绝", "Reject")).FontSize(11).Clicked() {
 				a.agentApprove(tab, "")
 			}
 		})

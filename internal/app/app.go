@@ -247,10 +247,11 @@ type App struct {
 	pick *filePickState
 
 	// Palette workstream.
-	paletteOpen  bool
-	paletteQuery string
-	paletteIndex int
-	paletteState any
+	paletteOpen    bool
+	paletteQuery   string
+	paletteIndex   int
+	paletteRefocus bool
+	paletteState   any
 
 	// Reader workstream: the file preview shown instead of the terminal.
 	previewPath string
@@ -1793,14 +1794,22 @@ func (a *App) View(c *ui.Context) {
 	a.channelPolicyModals(c)
 	a.syncWindowTitle()
 
-	a.errorToasts(c)
+	a.appNotifications(c)
 }
 
 // errorToasts turns the pending error line into a toast and draws the window's
-// toasts. The viewport lets the pointer through, so the page stays clickable
-// while an error shows, and the toast leaves on its own timer instead of
-// waiting for a close click.
-func (a *App) errorToasts(c *ui.Context) {
+// toasts (without approval snackbars, for the separate settings window).
+func (a *App) errorToasts(c *ui.Context) { a.windowNotifications(c, false) }
+
+// appNotifications draws the main window's unified notification layer:
+// ordinary alerts float top-right, pending approvals snackbar bottom-right.
+func (a *App) appNotifications(c *ui.Context) { a.windowNotifications(c, true) }
+
+// windowNotifications turns the pending error line into a toast and draws the
+// window's toasts. The viewport lets the pointer through, so the page stays
+// clickable while a notification shows, and ordinary toasts leave on their own
+// timer instead of waiting for a close click.
+func (a *App) windowNotifications(c *ui.Context, approvals bool) {
 	if a.err != "" {
 		msg := a.err
 		a.err = ""
@@ -1814,19 +1823,26 @@ func (a *App) errorToasts(c *ui.Context) {
 	}
 	p := a.palette
 	ui.ToastViewportBase(c, func(viewport ui.Element, toasts []ui.Toast) {
-		viewport.Padding(16).AlignItems(ui.End).Gap(8)
+		viewport.Padding(16).Justify(ui.Start).AlignItems(ui.End).Gap(8)
 		for _, ts := range toasts {
 			tb := ui.ToastBase(c, ts)
-			ink, icon := p.Red, "alert"
-			if ts.Type == "success" {
+			ink, icon := p.Brand, "note"
+			switch ts.Type {
+			case "success":
 				ink, icon = p.Green, "check"
+			case "error":
+				ink, icon = p.Red, "alert"
 			}
-			tb.Root.Row().Gap(10).Padding(10, 12).Radius(10).MaxWidth(420).
-				Background(p.Surface).Border(1, p.Hairline).Shadow(0, 6, 20, 0, p.CardShadow).
+			tb.Root.Row().Gap(10).Padding(10, 12).Radius(12).MinWidth(240).MaxWidth(380).
+				Background(p.Surface).Border(1, mixColor(p.Hairline, ink, 0.28)).
+				Shadow(0, 12, 32, 0, p.CardShadow).
 				AlignItems(ui.Start).Children(func() {
-				if svg := Chrome(icon); svg != nil {
-					ui.Icon(c, svg).Size(15, 15).TextColor(ink)
-				}
+				ui.Row(c).Size(24, 24).Radius(7).Justify(ui.Center).AlignItems(ui.Center).
+					Background(mixColor(p.Surface, ink, 0.14)).Children(func() {
+					if svg := Chrome(icon); svg != nil {
+						ui.Icon(c, svg).Size(12, 12).TextColor(ink)
+					}
+				})
 				ui.Column(c).Grow(1).Gap(2).Children(func() {
 					ui.Text(c, ts.Title).FontSize(12).FontWeight(600).TextColor(p.Ink)
 					if ts.Description != "" {
@@ -1839,6 +1855,9 @@ func (a *App) errorToasts(c *ui.Context) {
 					}
 				})
 			})
+		}
+		if approvals {
+			a.approvalSnackbars(c)
 		}
 	})
 }

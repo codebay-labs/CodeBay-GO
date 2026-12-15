@@ -1349,10 +1349,7 @@ func (a *App) channelMemberModeOptions(chID, topicID, memID string) (configID, c
 		if (opt.Category == "mode" || opt.ID == "mode") && len(opt.Options) > 0 {
 			out := make([]channelModeChoice, 0, len(opt.Options))
 			for _, v := range opt.Options {
-				name := v.Name
-				if name == "" {
-					name = v.Value
-				}
+				name := permissionModeLabel(v.Value, v.Name)
 				out = append(out, channelModeChoice{ID: v.Value, Name: name})
 			}
 			return opt.ID, opt.CurrentValue, out, pendingValue
@@ -1361,10 +1358,7 @@ func (a *App) channelMemberModeOptions(chID, topicID, memID string) (configID, c
 	if len(s.modes) > 0 {
 		out := make([]channelModeChoice, 0, len(s.modes))
 		for _, m := range s.modes {
-			name := m.Name
-			if name == "" {
-				name = m.ID
-			}
+			name := permissionModeLabel(m.ID, m.Name)
 			out = append(out, channelModeChoice{ID: m.ID, Name: name})
 		}
 		return "mode", s.currentMode, out, pendingValue

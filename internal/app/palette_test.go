@@ -208,6 +208,7 @@ func TestPaletteKeyboardAndProjectMenu(t *testing.T) {
 	state := &App{
 		palette:       Light(),
 		projectList:   []projects.Project{harbor, notes},
+		activeProject: harbor.ID,
 		sessions:      map[string][]agentsession.AgentSession{},
 		expanded:      map[string]bool{},
 		loading:       map[string]bool{},
@@ -279,5 +280,154 @@ func TestPaletteKeyboardAndProjectMenu(t *testing.T) {
 	}
 	if state.activeProject != notes.ID {
 		t.Fatalf("active project = %q, want notes", state.activeProject)
+	}
+}
+
+func TestPaletteCategoryFilterAndTabSwitch(t *testing.T) {
+	list := []projects.Project{harborProject, notesProject}
+	base := assemblePalette("", list, nil)
+	counts := paletteCategoryCounts(base)
+	if counts[paletteCategoryAll] != len(base.hits) {
+		t.Fatalf("all count = %d, want %d", counts[paletteCategoryAll], len(base.hits))
+	}
+	if counts[paletteCategoryProjects] != 2 || counts[paletteCategoryCommands] != len(paletteCommands) {
+		t.Fatalf("counts = %v, want 2 projects and %d commands", counts, len(paletteCommands))
+	}
+	if counts[paletteCategorySessions] != 0 || counts[paletteCategoryFiles] != 0 {
+		t.Fatalf("empty query session/file counts = %v, want 0", counts)
+	}
+	filtered := filterPalettePlan(base, paletteCategoryCommands)
+	if len(filtered.groups) != 1 || filtered.groups[0].title != "命令" {
+		t.Fatalf("filtered groups = %+v, want only commands", filtered.groups)
+	}
+	for _, hit := range filtered.hits {
+		if hit.kind != hitCommand {
+			t.Fatalf("filtered hit %q kind = %v, want command", hit.title, hit.kind)
+		}
+	}
+
+	harbor := projects.Project{ID: "11111111-1111-1111-1111-111111111111", Name: "Harbor", Path: "/Users/wu/Harbor"}
+	notes := projects.Project{ID: "22222222-2222-2222-2222-222222222222", Name: "notes", Path: "/Users/wu/notes"}
+	state := &App{
+		palette:       Light(),
+		projectList:   []projects.Project{harbor, notes},
+		sessions:      map[string][]agentsession.AgentSession{},
+		expanded:      map[string]bool{},
+		loading:       map[string]bool{},
+		panels:        map[string]*panelData{},
+		railWidth:     railWidth,
+		appearance:    "system",
+		projectsStore: projects.Open(filepath.Join(t.TempDir(), "projects.json")),
+	}
+	state.runs = NewSessions(state.post, state.terminalOptions)
+
+	tt := ui.NewTester(state.View, 1280, 820)
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.KeyK)
+	if !state.paletteOpen {
+		t.Fatal("cmd-k did not open the palette")
+	}
+	for _, want := range []string{"全部", "会话", "项目", "命令", "文件", "全部项目", "新建会话", "打开", "切换分类"} {
+		if !tt.HasText(want) {
+			t.Fatalf("palette is missing %q; texts=%q", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("切换检索范围"); err != nil {
+		t.Fatal(err)
+	}
+	if !state.uiSt().scopeCurrent {
+		t.Fatal("scope toggle did not switch to the current project")
+	}
+	if !tt.HasText("当前项目") {
+		t.Fatalf("current-project scope label missing; texts=%q", tt.Texts())
+	}
+	for _, hit := range state.paletteBasePlan().hits {
+		if hit.kind != hitCommand {
+			t.Fatalf("current-project scope kept %q (%v), want commands only", hit.title, hit.kind)
+		}
+	}
+	if err := tt.Click("切换检索范围"); err != nil {
+		t.Fatal(err)
+	}
+	if state.uiSt().scopeCurrent {
+		t.Fatal("scope toggle did not switch back to all projects")
+	}
+
+	tt.Key(0, ui.KeyTab)
+	if got := state.uiSt().category; got != paletteCategorySessions {
+		t.Fatalf("Tab category = %q, want sessions", got)
+	}
+	if plan := state.paletteModel(); len(plan.hits) != 0 {
+		t.Fatalf("session category hits = %d, want 0", len(plan.hits))
+	}
+	tt.Key(0, ui.KeyTab)
+	if got := state.uiSt().category; got != paletteCategoryProjects {
+		t.Fatalf("second Tab category = %q, want projects", got)
+	}
+	plan := state.paletteModel()
+	if len(plan.hits) != 2 {
+		t.Fatalf("project category hits = %d, want 2", len(plan.hits))
+	}
+	for _, hit := range plan.hits {
+		if hit.kind != hitProject {
+			t.Fatalf("project category hit %q kind = %v", hit.title, hit.kind)
+		}
+	}
+
+	tt.Key(ui.Shift, ui.KeyTab)
+	if got := state.uiSt().category; got != paletteCategorySessions {
+		t.Fatalf("Shift-Tab category = %q, want sessions", got)
+	}
+	tt.Key(ui.Shift, ui.KeyTab)
+	if got := state.uiSt().category; got != paletteCategoryAll {
+		t.Fatalf("second Shift-Tab category = %q, want all", got)
+	}
+	tt.Key(0, ui.KeyTab)
+	tt.Type("har")
+	if state.uiSt().category != paletteCategoryAll {
+		t.Fatalf("typing did not reset category to all, got %q", state.uiSt().category)
+	}
+}
+
+func TestPaletteScopeFilterAndHighlight(t *testing.T) {
+	harborID := "11111111-1111-1111-1111-111111111111"
+	notesID := "22222222-2222-2222-2222-222222222222"
+	plan := palettePlan{groups: []paletteGroup{{
+		title: "最近会话",
+		hits: []paletteHit{
+			{kind: hitSession, id: "s:harbor", title: "Harbor task", session: agentsession.AgentSession{ID: "s:harbor", ProjectID: harborID}},
+			{kind: hitSession, id: "s:notes", title: "Notes task", session: agentsession.AgentSession{ID: "s:notes", ProjectID: notesID}},
+			{kind: hitProject, id: "p:harbor", title: "Harbor", project: projects.Project{ID: harborID, Name: "Harbor"}},
+			{kind: hitProject, id: "p:notes", title: "notes", project: projects.Project{ID: notesID, Name: "notes"}},
+			{kind: hitFile, id: "f:harbor", title: "main.go", projectID: harborID},
+			{kind: hitFile, id: "f:notes", title: "todo.md", projectID: notesID},
+			{kind: hitCommand, id: "c:new", title: "新建会话"},
+		},
+	}}}
+	filtered := filterPaletteScope(plan, harborID)
+	want := map[string]bool{"s:harbor": true, "p:harbor": true, "f:harbor": true, "c:new": true}
+	if len(filtered.hits) != len(want) {
+		t.Fatalf("scoped hits = %d, want %d (%+v)", len(filtered.hits), len(want), filtered.hits)
+	}
+	for _, hit := range filtered.hits {
+		if !want[hit.id] {
+			t.Fatalf("scoped plan kept %q, want only the active project and commands", hit.id)
+		}
+	}
+
+	color := ui.RGBA(0, 0, 0, 1)
+	mark := ui.RGBA(25, 51, 255, 255)
+	bg := ui.RGBA(0, 0, 0, 25)
+	spans := paletteHighlightSpans("Harbor login", "LOG", color, mark, bg, 500)
+	var joined string
+	matched := false
+	for _, span := range spans {
+		joined += span.Text
+		if span.Text == "log" && span.Background == bg {
+			matched = true
+		}
+	}
+	if joined != "Harbor login" || !matched {
+		t.Fatalf("highlight spans = %+v, joined=%q, want the original text with a marked log", spans, joined)
 	}
 }

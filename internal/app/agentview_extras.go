@@ -104,72 +104,228 @@ func (a *App) agentStatusBanners(c *ui.Context, tab *Tab) {
 	}
 }
 
-// globalApprovalBanner surfaces background ACP tabs awaiting approval or
-// elicitation input across EVERY workspace mode (Agent, Code, and Git), so
-// working in the editor or Git workbench never hides a blocked agent.
-func (a *App) globalApprovalBanner(c *ui.Context) {
+// approvalSnackbar is one bottom-right pending-approval card. It surfaces
+// background ACP tabs and channel members waiting for input across every
+// workspace mode, with direct allow/reject actions instead of a top banner.
+type approvalSnackbar struct {
+	key, heading, title, meta, summary string
+	allowLabel, rejectLabel, viewLabel string
+	onAllow, onReject, onView          func()
+}
+
+type approvalChoice struct {
+	label, optionID string
+}
+
+func approvalAllowChoice(req acp.PermissionRequest) (approvalChoice, bool) {
+	if len(req.Options) == 0 {
+		return approvalChoice{label: t("允许", "Allow"), optionID: "allow_once"}, true
+	}
+	var fallback *acp.PermissionOption
+	for i := range req.Options {
+		opt := &req.Options[i]
+		label := permissionOptionLabel(*opt)
+		if label == "" {
+			label = t("允许", "Allow")
+		}
+		if strings.EqualFold(opt.Kind, "allow_once") {
+			return approvalChoice{label: label, optionID: opt.OptionID}, true
+		}
+		if fallback == nil && strings.HasPrefix(strings.ToLower(opt.Kind), "allow") {
+			fallback = opt
+		}
+	}
+	if fallback != nil {
+		label := permissionOptionLabel(*fallback)
+		if label == "" {
+			label = t("允许", "Allow")
+		}
+		return approvalChoice{label: label, optionID: fallback.OptionID}, true
+	}
+	return approvalChoice{}, false
+}
+
+func approvalRejectChoice(req acp.PermissionRequest) approvalChoice {
+	for _, opt := range req.Options {
+		if strings.Contains(strings.ToLower(opt.Kind), "reject") {
+			label := permissionOptionLabel(opt)
+			if label == "" {
+				label = t("拒绝", "Reject")
+			}
+			return approvalChoice{label: label, optionID: opt.OptionID}
+		}
+	}
+	return approvalChoice{label: t("拒绝", "Reject")}
+}
+
+// approvalSnackbars renders pending approvals bottom-right, excluding the
+// conversation/topic already showing its inline approval UI.
+func (a *App) approvalSnackbars(c *ui.Context) {
+	const maxShown = 3
 	exclude := ""
 	if a.mode() == workspace.Agent && a.frontKind() == "run" {
 		exclude = a.activeTab
 	}
+	var items []approvalSnackbar
 	tabs, _ := a.pendingApprovalSummary()
-	var others []*Tab
 	for _, ot := range tabs {
 		if ot.ID == exclude {
 			continue
 		}
-		others = append(others, ot)
+		item := approvalSnackbar{
+			key:   "agent:" + ot.ID,
+			title: agentSessionDisplayTitle(ot),
+			meta:  a.agentNotifySubtitle(ot),
+		}
+		viewTarget := ot
+		item.onView = func() {
+			fromMode, fromProject := a.mode(), a.activeProject
+			a.jumpToAgentTab(viewTarget.ID)
+			if fromMode != workspace.Agent {
+				a.recordReturnAnchor(fromMode, fromProject)
+			}
+		}
+		if req := ot.agentRequest; req != nil {
+			pending := max(1, ot.agentRequestPending)
+			if pending > 1 {
+				item.heading = fmt.Sprintf(t("需要你的审批 (1/%d)", "Approval needed (1/%d)"), pending)
+			} else {
+				item.heading = t("需要你的审批", "Approval needed")
+			}
+			item.summary = agentApprovalSummary(req.Request)
+			if allow, ok := approvalAllowChoice(req.Request); ok {
+				item.allowLabel = allow.label
+				optionID := allow.optionID
+				target := ot
+				item.onAllow = func() { a.agentApprove(target, optionID) }
+			}
+			reject := approvalRejectChoice(req.Request)
+			item.rejectLabel = reject.label
+			optionID := reject.optionID
+			target := ot
+			item.onReject = func() { a.agentApprove(target, optionID) }
+			item.viewLabel = t("查看", "View")
+		} else if elicit := ot.agentElicit; elicit != nil {
+			pending := max(1, ot.agentElicitPending)
+			if pending > 1 {
+				item.heading = fmt.Sprintf(t("等待你的回答 (%d)", "Response needed (%d)"), pending)
+			} else {
+				item.heading = t("等待你的回答", "Response needed")
+			}
+			item.summary = agentElicitSummary(elicit.Request)
+			item.viewLabel = t("查看并回答", "View & answer")
+		} else {
+			continue
+		}
+		items = append(items, item)
 	}
-	if len(others) == 0 {
-		a.globalChannelApprovalBanner(c)
+	for _, it := range a.channelPendingApprovals() {
+		if a.mode() == workspace.Channels && a.activeChannelID() == it.ChannelID && a.channels != nil && a.channels.activeTopicID == it.TopicID {
+			continue
+		}
+		memberName := it.MemberLabel
+		if memberName == "" {
+			memberName = it.Handle
+		}
+		item := approvalSnackbar{
+			key:   "channel:" + it.ChannelID + ":" + it.TopicID + ":" + it.MemberID,
+			title: memberName,
+			meta:  fmt.Sprintf("#%s / %s", it.ChannelName, it.TopicTitle),
+		}
+		channelID, topicID, memberID := it.ChannelID, it.TopicID, it.MemberID
+		item.onView = func() {
+			a.jumpToMode(workspace.Channels, "")
+			a.selectTopic(channelID, topicID)
+		}
+		if req := it.Request; req != nil {
+			pending := max(1, it.PendingCount)
+			if pending > 1 {
+				item.heading = fmt.Sprintf(t("频道成员需要审批 (%d)", "Channel member needs approval (%d)"), pending)
+			} else {
+				item.heading = t("频道成员需要审批", "Channel member needs approval")
+			}
+			item.summary = agentApprovalSummary(req.Request)
+			if allow, ok := approvalAllowChoice(req.Request); ok {
+				item.allowLabel = allow.label
+				optionID := allow.optionID
+				item.onAllow = func() { a.channelApprove(channelID, topicID, memberID, optionID) }
+			}
+			reject := approvalRejectChoice(req.Request)
+			item.rejectLabel = reject.label
+			optionID := reject.optionID
+			item.onReject = func() { a.channelApprove(channelID, topicID, memberID, optionID) }
+			item.viewLabel = t("查看", "View")
+		} else if elicit := it.Elicit; elicit != nil {
+			item.heading = t("频道成员等待回答", "Channel member needs response")
+			item.summary = agentElicitSummary(elicit.Request)
+			item.viewLabel = t("查看并回答", "View & answer")
+		} else {
+			continue
+		}
+		items = append(items, item)
+	}
+	if len(items) == 0 {
 		return
 	}
-	p := a.palette
-	ui.Row(c).FillWidth().Padding(5, 14).Gap(8).AlignItems(ui.Center).
-		Background(mixColor(p.Surface, p.Amber, 0.10)).Children(func() {
-		if svg := Chrome("lock"); svg != nil {
-			ui.Icon(c, svg).Size(12, 12).TextColor(p.Amber).Shrink(0)
+	more := 0
+	if len(items) > maxShown {
+		more = len(items) - maxShown
+		items = items[:maxShown]
+	}
+	ui.Column(c).Key("approval-snackbars").Absolute().Bottom(16).Right(16).Width(360).Gap(8).PassThrough().Children(func() {
+		for _, item := range items {
+			a.approvalSnackbarCard(c, item)
 		}
-		ui.Text(c, fmt.Sprintf(t("%d 个会话等待审批", "%d session(s) awaiting approval"), len(others))).
-			FontSize(11).Bold().TextColor(p.Amber).Shrink(0)
-		ui.Text(c, "⌥⌘]").Font(homeMonoFont).FontSize(10).TextColor(p.Faint).Shrink(0)
-		for idx, ot := range others {
-			if idx >= 3 {
-				break
-			}
-			name := agentSessionDisplayTitle(ot)
-			detail := ""
-			if ot.agentRequest != nil {
-				detail = agentApprovalSummary(ot.agentRequest.Request)
-			} else if ot.agentElicit != nil {
-				detail = agentElicitSummary(ot.agentElicit.Request)
-			}
-			chipText := name
-			if detail != "" {
-				chipText = name + " · " + detail
-			}
-			btn := ui.ButtonBase(c).Height(22).Padding(0, 8).Radius(6).Background(p.Chip).
-				Label(name).Tooltip(chipText)
-			if btn.Hovered() {
-				btn.Background(p.ChipHover)
-			}
-			btn.Children(func() {
-				ui.Text(c, chipText).FontSize(10.5).TextColor(p.Ink).MaxWidth(240).SingleLine().Ellipsis("…")
-			})
-			if btn.Clicked() {
-				prevMode := a.mode()
-				prevProject := a.activeProject
-				a.jumpToAgentTab(ot.ID)
-				if prevMode != workspace.Agent {
-					a.recordReturnAnchor(prevMode, prevProject)
-				}
-			}
-		}
-		if len(others) > 3 {
-			ui.Text(c, fmt.Sprintf("+%d", len(others)-3)).FontSize(10.5).TextColor(p.Muted).Shrink(0)
+		if more > 0 {
+			ui.Text(c, fmt.Sprintf(t("还有 %d 项待审批", "%d more pending"), more)).
+				FontSize(10).TextColor(a.palette.Muted).TextAlign(ui.End)
 		}
 	})
-	ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
+}
+
+func (a *App) approvalSnackbarCard(c *ui.Context, item approvalSnackbar) {
+	p := a.palette
+	ui.Column(c.Key("approval-snackbar:"+item.key)).Width(360).Padding(10, 12).Gap(7).Radius(12).
+		Background(p.Surface).Border(1, mixColor(p.Hairline, p.Amber, 0.50)).
+		Shadow(0, 14, 36, 0, p.CardShadow).Children(func() {
+		ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Size(22, 22).Radius(7).Justify(ui.Center).AlignItems(ui.Center).
+				Background(mixColor(p.Surface, p.Amber, 0.16)).Children(func() {
+				if svg := Chrome("lock"); svg != nil {
+					ui.Icon(c, svg).Size(11, 11).TextColor(p.Amber)
+				}
+			})
+			ui.Text(c, item.heading).FontSize(11).Bold().TextColor(p.Amber).Grow(1).
+				SingleLine().Ellipsis("…")
+		})
+		ui.Text(c, item.title).FontSize(12).FontWeight(600).TextColor(p.Ink).
+			SingleLine().Ellipsis("…").Tooltip(item.title)
+		if item.meta != "" {
+			ui.Text(c, item.meta).FontSize(10.5).TextColor(p.Faint).
+				SingleLine().Ellipsis("…").Tooltip(item.meta)
+		}
+		if item.summary != "" {
+			if strings.HasPrefix(item.summary, "$ ") {
+				ui.Text(c, item.summary).Font(homeMonoFont).FontSize(11).TextColor(p.Muted).
+					MaxLines(3).Ellipsis("…").Tooltip(item.summary)
+			} else {
+				ui.Text(c, item.summary).FontSize(11).TextColor(p.Muted).
+					MaxLines(3).Ellipsis("…").Tooltip(item.summary)
+			}
+		}
+		ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
+			if item.onAllow != nil && item.allowLabel != "" {
+				a.agentApprovalActionButton(c, item.allowLabel, "", true, item.onAllow)
+			}
+			if item.onReject != nil && item.rejectLabel != "" {
+				a.agentApprovalActionButton(c, item.rejectLabel, "", false, item.onReject)
+			}
+			ui.Spacer(c)
+			if item.onView != nil && item.viewLabel != "" {
+				a.agentApprovalActionButton(c, item.viewLabel, "", false, item.onView)
+			}
+		})
+	})
 }
 
 // agentFindBar lets the user search across timeline entries (⌘F) and jump

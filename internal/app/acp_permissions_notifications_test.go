@@ -10,6 +10,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
+	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/remotecache"
@@ -81,7 +82,7 @@ func TestPendingPermissionBarRenders(t *testing.T) {
 	tt.Frame()
 
 	joined := strings.Join(tt.Texts(), "\n")
-	if !strings.Contains(joined, "Auto") {
+	if !strings.Contains(joined, tr("自动模式", "Auto")) {
 		t.Fatalf("pending permission target not shown; texts = %q", joined)
 	}
 	if _, ok := tt.Find(tr("立即打断生效", "Interrupt & apply")); !ok {
@@ -184,9 +185,10 @@ func TestACPNotificationFiresWhenWindowUnfocused(t *testing.T) {
 	}
 }
 
-// TestGlobalApprovalBannerAndJumpFromCodeMode verifies that working in Code
-// mode surfaces a global approval banner and jumping records a return anchor.
-func TestGlobalApprovalBannerAndJumpFromCodeMode(t *testing.T) {
+// TestApprovalSnackbarAndJumpFromCodeMode verifies that working in Code mode
+// surfaces a bottom-right approval snackbar with direct actions, and viewing
+// the pending session records a return anchor.
+func TestApprovalSnackbarAndJumpFromCodeMode(t *testing.T) {
 	a := New()
 	a.palette = Light()
 	a.projectList = []projects.Project{
@@ -210,17 +212,19 @@ func TestGlobalApprovalBannerAndJumpFromCodeMode(t *testing.T) {
 	}
 	tab.agentRequestPending = 1
 
-	tt := ui.NewTester(func(c *ui.Context) { a.globalApprovalBanner(c) }, 980, 120)
+	tt := ui.NewTester(func(c *ui.Context) { a.appNotifications(c) }, 980, 600)
 	tt.Frame()
 	joined := strings.Join(tt.Texts(), "\n")
-	if !strings.Contains(joined, "Refactor API") || !strings.Contains(joined, "Edit router.go") {
-		t.Fatalf("global approval banner missing session/tool summary: %q", joined)
+	for _, want := range []string{"需要你的审批", "Refactor API", "Edit router.go", "允许一次", "拒绝", "查看"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("approval snackbar missing %q: %q", want, joined)
+		}
 	}
-
-	// Jump via shortcut helper from Code mode -> switches project + Agent mode + records return anchor.
-	a.jumpToPendingApproval(1)
+	if err := tt.Click("查看"); err != nil {
+		t.Fatalf("view button: %v", err)
+	}
 	if a.mode() != workspace.Agent || a.activeProject != "p2" || a.activeTab != tab.ID {
-		t.Fatalf("after jump: mode=%v project=%q tab=%q", a.mode(), a.activeProject, a.activeTab)
+		t.Fatalf("after view: mode=%v project=%q tab=%q", a.mode(), a.activeProject, a.activeTab)
 	}
 	if !a.returnTo.active || a.returnTo.mode != workspace.Code {
 		t.Fatalf("return anchor = %+v, want active Code anchor", a.returnTo)
@@ -228,5 +232,201 @@ func TestGlobalApprovalBannerAndJumpFromCodeMode(t *testing.T) {
 	a.returnFromAnchor()
 	if a.mode() != workspace.Code {
 		t.Fatalf("after returnFromAnchor: mode=%v, want Code", a.mode())
+	}
+
+	// The shortcut helper still jumps to the pending tab and records the anchor.
+	a.activeProject = "p1"
+	a.activeTab = ""
+	a.jumpToPendingApproval(1)
+	if a.mode() != workspace.Agent || a.activeProject != "p2" || a.activeTab != tab.ID {
+		t.Fatalf("after jump: mode=%v project=%q tab=%q", a.mode(), a.activeProject, a.activeTab)
+	}
+}
+
+// TestChannelApprovalSnackbarDirectApprove verifies channel member approvals
+// appear as a snackbar and allow/reject directly without navigating to the topic.
+func TestChannelApprovalSnackbarDirectApprove(t *testing.T) {
+	a := New()
+	a.palette = Light()
+	a.activeMode = workspace.Code
+	ch := channels.Channel{
+		ID:   "ch1",
+		Name: "研发频道",
+		Members: []channels.Member{
+			{ID: "m1", Handle: "dev", DisplayName: "开发", AgentKind: "claudeCode"},
+		},
+		Topics: []channels.Topic{{ID: "t1", Title: "新增报表导出"}},
+	}
+	key := channels.SessionKey(ch.ID, "t1", "m1")
+	a.channels = &channelsState{
+		list: []channels.Channel{ch},
+		sessions: map[string]*channelMemberSession{
+			key: {
+				channelID: ch.ID,
+				topicID:   "t1",
+				memberID:  "m1",
+				request: &agentPendingRequest{
+					ID: 7,
+					Request: acp.PermissionRequest{
+						ToolCall: acp.ToolCall{Title: "Run command", RawInput: json.RawMessage(`{"command":"make test"}`)},
+						Options: []acp.PermissionOption{
+							{OptionID: "allow_once", Name: "允许一次", Kind: "allow_once"},
+							{OptionID: "reject_once", Name: "拒绝", Kind: "reject_once"},
+						},
+					},
+				},
+				requestPending: 1,
+			},
+		},
+	}
+	tt := ui.NewTester(func(c *ui.Context) { a.appNotifications(c) }, 980, 600)
+	tt.Frame()
+	joined := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{"频道成员需要审批", "开发", "#研发频道 / 新增报表导出", "$ make test", "允许一次", "拒绝", "查看"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("channel approval snackbar missing %q: %q", want, joined)
+		}
+	}
+	if err := tt.Click("允许一次"); err != nil {
+		t.Fatalf("allow button: %v", err)
+	}
+	if n := len(a.channelApprovalsForTopic(ch.ID, "t1")); n != 0 {
+		t.Fatalf("pending approval not cleared after snackbar allow: %d", n)
+	}
+}
+
+// TestPermissionLabelsLocalizeEnglishAgentText verifies known English permission
+// options and modes from ACP agents render in the app language.
+func TestPermissionLabelsLocalizeEnglishAgentText(t *testing.T) {
+	optionCases := []struct {
+		opt  acp.PermissionOption
+		want string
+	}{
+		{acp.PermissionOption{Name: "Yes", Kind: "allow_once"}, tr("允许", "Yes")},
+		{acp.PermissionOption{Name: "Allow once", Kind: "allow_once"}, tr("允许一次", "Allow once")},
+		{acp.PermissionOption{Name: "Yes, and don't ask again for rtk ls * commands", Kind: "allow_always"},
+			tr("允许，且不再询问 rtk ls * 命令", "Yes, and don't ask again for rtk ls * commands")},
+		{acp.PermissionOption{Name: "No", Kind: "reject_once"}, tr("拒绝", "No")},
+		{acp.PermissionOption{Name: "Run custom", Kind: "allow_once"}, "Run custom"},
+		{acp.PermissionOption{Kind: "allow_once"}, tr("允许一次", "Allow once")},
+	}
+	for _, tc := range optionCases {
+		if got := permissionOptionLabel(tc.opt); got != tc.want {
+			t.Fatalf("permissionOptionLabel(%+v) = %q, want %q", tc.opt, got, tc.want)
+		}
+	}
+	modeCases := []struct {
+		id, name, want string
+	}{
+		{"manual", "Manual", tr("手动确认", "Manual")},
+		{"acceptEdits", "Accept edits", tr("接受编辑", "Accept edits")},
+		{"plan", "Plan", tr("计划模式", "Plan")},
+		{"auto", "Auto", tr("自动模式", "Auto")},
+		{"bypassPermissions", "Bypass permissions", tr("绕过权限", "Bypass permissions")},
+		{"custom", "自动改代码", "自动改代码"},
+	}
+	for _, tc := range modeCases {
+		if got := permissionModeLabel(tc.id, tc.name); got != tc.want {
+			t.Fatalf("permissionModeLabel(%q, %q) = %q, want %q", tc.id, tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestAgentApprovalBarLocalizesOptions verifies the inline approval bar uses
+// localized labels and does not append a duplicate reject button.
+func TestAgentApprovalBarLocalizesOptions(t *testing.T) {
+	a := New()
+	a.palette = Light()
+	tab := a.runs.OpenAgent("p1", "/tmp/work", "claudeCode", "Claude Code", "Approve")
+	tab.agentRequest = &agentPendingRequest{
+		ID: 1,
+		Request: acp.PermissionRequest{
+			ToolCall: acp.ToolCall{Title: "Run rtk ls", Kind: "execute"},
+			Options: []acp.PermissionOption{
+				{OptionID: "yes", Name: "Yes", Kind: "allow_once"},
+				{OptionID: "always", Name: "Yes, and don't ask again for rtk ls * commands", Kind: "allow_always"},
+				{OptionID: "no", Name: "No", Kind: "reject_once"},
+			},
+		},
+	}
+	tt := ui.NewTester(func(c *ui.Context) { a.agentComposerApprovalBar(c, tab) }, 900, 400)
+	tt.Frame()
+	joined := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{tr("允许", "Yes"), tr("允许，且不再询问 rtk ls * 命令", "Yes, and don't ask again for rtk ls * commands"), tr("拒绝", "No")} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("approval bar missing %q: %q", want, joined)
+		}
+	}
+	for _, unwanted := range []string{"Yes, and don't ask again", "\nYes\n", "\nNo\n"} {
+		if strings.Contains(joined, unwanted) {
+			t.Fatalf("approval bar kept English label %q: %q", unwanted, joined)
+		}
+	}
+}
+
+// TestAgentPermissionButtonOnlyRendersForNativeChoices verifies an ACP agent
+// without permission modes/config (DeepSeek Harness) gets no footer control,
+// while agents advertising config or session modes still show their picker.
+func TestAgentPermissionButtonOnlyRendersForNativeChoices(t *testing.T) {
+	a := New()
+	a.palette = Light()
+	tab := a.runs.OpenAgent("p1", "/tmp/work", "deepSeek", "DeepSeek", "DSH")
+	render := func() *ui.Tester {
+		tt := ui.NewTester(func(c *ui.Context) {
+			ui.Row(c).Children(func() { a.agentPermissionButton(c, tab) })
+		}, 420, 80)
+		tt.Frame()
+		return tt
+	}
+	if tt := render(); len(tt.Texts()) != 0 {
+		t.Fatalf("agent without permission options rendered controls: %v", tt.Texts())
+	}
+
+	tab.agentModes = []acp.ModeOption{{ID: "auto", Name: "Auto"}}
+	tab.agentCurrentMode = "auto"
+	if tt := render(); !strings.Contains(strings.Join(tt.Texts(), "\n"), tr("自动模式", "Auto")) {
+		t.Fatalf("native session mode control missing: %v", tt.Texts())
+	}
+
+	tab.agentModes = nil
+	tab.agentCurrentMode = ""
+	tab.agentConfig = []acp.ConfigOption{{
+		ID: "mode", Name: "Mode", Category: "mode", CurrentValue: "ask",
+		Options: []acp.ConfigValue{{Value: "ask", Name: "Ask"}, {Value: "plan", Name: "Plan"}},
+	}}
+	if tt := render(); !strings.Contains(strings.Join(tt.Texts(), "\n"), tr("逐次确认", "Ask each time")) {
+		t.Fatalf("native mode config control missing: %v", tt.Texts())
+	}
+}
+
+// TestAgentApprovalBarOmitsSyntheticAlwaysAllow verifies the approval bar only
+// shows options the agent actually offered, without a client-side Always allow
+// fallback for agents lacking native permission modes.
+func TestAgentApprovalBarOmitsSyntheticAlwaysAllow(t *testing.T) {
+	a := New()
+	a.palette = Light()
+	tab := a.runs.OpenAgent("p1", "/tmp/work", "deepSeek", "DeepSeek", "DSH")
+	tab.agentRequest = &agentPendingRequest{
+		ID: 1,
+		Request: acp.PermissionRequest{
+			ToolCall: acp.ToolCall{Title: "Run tests", Kind: "execute"},
+			Options: []acp.PermissionOption{
+				{OptionID: "yes", Name: "Yes", Kind: "allow_once"},
+				{OptionID: "no", Name: "No", Kind: "reject_once"},
+			},
+		},
+	}
+	tt := ui.NewTester(func(c *ui.Context) { a.agentComposerApprovalBar(c, tab) }, 900, 400)
+	tt.Frame()
+	joined := strings.Join(tt.Texts(), "\n")
+	for _, unwanted := range []string{tr("始终允许", "Always allow"), "Always allow"} {
+		if strings.Contains(joined, unwanted) {
+			t.Fatalf("approval bar synthesized %q for agent without allow_always: %q", unwanted, joined)
+		}
+	}
+	for _, want := range []string{tr("允许", "Yes"), tr("拒绝", "No")} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("approval bar missing offered option %q: %q", want, joined)
+		}
 	}
 }

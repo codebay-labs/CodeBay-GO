@@ -14,7 +14,6 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
-	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
 func topicKindMeta(kind channels.TopicKind, p Palette) (label string, tint ui.Color) {
@@ -1314,10 +1313,7 @@ func (a *App) channelApprovalCards(c *ui.Context, channelID, topicID string) {
 					ui.Row(c).FillWidth().Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
 						for _, opt := range item.Request.Request.Options {
 							optID := opt.OptionID
-							label := opt.Name
-							if label == "" {
-								label = opt.OptionID
-							}
+							label := permissionOptionLabel(opt)
 							if idx == 0 {
 								switch strings.ToLower(opt.Kind) {
 								case "allow_once":
@@ -1381,55 +1377,6 @@ func (a *App) channelApprovalCards(c *ui.Context, channelID, topicID string) {
 			})
 		}
 	})
-}
-
-// globalChannelApprovalBanner surfaces pending channel approvals when viewing other modes or topics.
-func (a *App) globalChannelApprovalBanner(c *ui.Context) {
-	items := a.channelPendingApprovals()
-	if len(items) == 0 {
-		return
-	}
-	var others []channelPendingApproval
-	for _, it := range items {
-		if a.mode() == workspace.Channels && a.activeChannelID() == it.ChannelID && a.channels != nil && a.channels.activeTopicID == it.TopicID {
-			continue
-		}
-		others = append(others, it)
-	}
-	if len(others) == 0 {
-		return
-	}
-	p := a.palette
-	ui.Row(c).FillWidth().Padding(5, 14).Gap(8).AlignItems(ui.Center).
-		Background(mixColor(p.Surface, p.Amber, 0.10)).Children(func() {
-		if svg := Chrome("channels"); svg != nil {
-			ui.Icon(c, svg).Size(12, 12).TextColor(p.Amber).Shrink(0)
-		}
-		ui.Text(c, fmt.Sprintf(t("%d 个频道成员等待审批", "%d channel member(s) awaiting approval"), len(others))).
-			FontSize(11).Bold().TextColor(p.Amber).Shrink(0)
-		for idx, it := range others {
-			if idx >= 3 {
-				break
-			}
-			memberName := it.MemberLabel
-			if memberName == "" {
-				memberName = it.Handle
-			}
-			label := fmt.Sprintf("#%s / %s · %s", it.ChannelName, it.TopicTitle, memberName)
-			btn := ui.ButtonBase(c).Height(22).Padding(0, 8).Radius(6).Background(p.Chip).Label(label)
-			if btn.Hovered() {
-				btn.Background(p.ChipHover)
-			}
-			btn.Children(func() {
-				ui.Text(c, label).FontSize(10.5).TextColor(p.Ink).SingleLine()
-			})
-			if btn.Clicked() {
-				a.jumpToMode(workspace.Channels, "")
-				a.selectTopic(it.ChannelID, it.TopicID)
-			}
-		}
-	})
-	ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
 }
 
 func (st *channelsState) draftPtr(topicID string) *string {
@@ -2349,7 +2296,14 @@ func (a *App) channelMemberDockCard(c *ui.Context, ch channels.Channel, top chan
 			ui.Column(c).FillWidth().Gap(3).Children(func() {
 				label := t("权限模式", "Permission mode")
 				if pendingMode != "" {
-					label += fmt.Sprintf(t("（下轮切换为 %s）", " (next: %s)"), pendingMode)
+					pendingLabel := permissionModeLabel(pendingMode, pendingMode)
+					for _, opt := range choices {
+						if opt.ID == pendingMode {
+							pendingLabel = opt.Name
+							break
+						}
+					}
+					label += fmt.Sprintf(t("（下轮切换为 %s）", " (next: %s)"), pendingLabel)
 				}
 				ui.Text(c, label).FontSize(9.5).TextColor(p.Faint)
 				ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {

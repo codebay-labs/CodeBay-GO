@@ -1150,44 +1150,6 @@ func (a *App) agentSetConfig(tab *Tab, configID, value string) {
 	}()
 }
 
-// agentSetAutoApprove turns client-side permission relaxation on or off.
-// Tightening while a turn is running queues the switch for the next turn boundary.
-func (a *App) agentSetAutoApprove(tab *Tab, enabled bool) {
-	if tab == nil {
-		return
-	}
-	a.savePermissionPref(tab.remote, tab.AgentKind, acpservice.PendingPermission{
-		Kind: "auto_approve", Enabled: enabled,
-	})
-	if tab.cover && tab.agentSession == "" {
-		tab.agentAutoApprove = enabled
-		return // the start params carry it; no session to tell yet
-	}
-	client := a.agentClientFor(tab)
-	if client == nil {
-		return
-	}
-	running := tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusNeedsInput
-	if running && !enabled {
-		if !tab.agentAutoApprove {
-			tab.agentPendingPerm = nil
-		} else {
-			tab.agentPendingPerm = &acpservice.PendingPermission{Kind: "auto_approve", Enabled: false}
-		}
-	} else {
-		tab.agentAutoApprove = enabled
-		tab.agentPendingPerm = nil
-	}
-	go func() {
-		var out map[string]any
-		if err := client.callRPC(protocol.MethodAgentAutoApprove, map[string]any{
-			"id": tab.ID, "enabled": enabled,
-		}, &out); err != nil {
-			a.post(func() { a.err = err.Error() })
-		}
-	}()
-}
-
 // agentPendingPermAction applies immediately ("apply_now") or cancels ("cancel")
 // a queued permission mode change on a running ACP session.
 func (a *App) agentPendingPermAction(tab *Tab, action string) {

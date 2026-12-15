@@ -319,12 +319,12 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 	}
 }
 
-// agentPermissionButton is the permission control: the agent's own modes when
-// it offers them, otherwise a client-side auto-approve switch (DeepSeek Harness
-// offers no native mode). An agent with its own modes needs no client switch.
+// agentPermissionButton is the permission control: it renders only when the
+// agent advertises its own modes or a mode config option. Agents whose ACP
+// session offers no permission selection (DeepSeek Harness) get no control.
 func (a *App) agentPermissionButton(c *ui.Context, tab *Tab) {
 	if tab == nil {
-		tab = &Tab{} // no session yet: the client-side default still draws
+		return
 	}
 	p := a.palette
 	// Permission presets are agent-specific: some agents advertise them as a
@@ -332,18 +332,20 @@ func (a *App) agentPermissionButton(c *ui.Context, tab *Tab) {
 	native, hasNative := acp.FindConfig(tab.agentConfig, "mode")
 	hasNative = hasNative && len(native.Options) > 0
 	hasModes := len(tab.agentModes) > 0
-	label := t("逐次确认", "Ask each time")
+	if !hasNative && !hasModes {
+		return
+	}
+	label := ""
 	if hasNative {
-		label = configValueName(native, native.CurrentValue)
-	} else if hasModes {
-		label = tab.agentCurrentMode
+		label = permissionModeLabel(native.CurrentValue, configValueName(native, native.CurrentValue))
+	} else {
+		modeName := tab.agentCurrentMode
 		for _, m := range tab.agentModes {
 			if m.ID == tab.agentCurrentMode {
-				label = m.Name
+				modeName = m.Name
 			}
 		}
-	} else if tab.agentAutoApprove {
-		label = t("自动允许", "Auto-approve")
+		label = permissionModeLabel(tab.agentCurrentMode, modeName)
 	}
 	compact := tab != nil && !tab.cover && tab.ID != ""
 	h, padX, rad, maxW := float32(32), float32(10), float32(10), float32(140)
@@ -379,10 +381,7 @@ func (a *App) agentPermissionButton(c *ui.Context, tab *Tab) {
 	button.PopoverMenuButton(func(m *ui.Menu) {
 		if hasNative {
 			for _, v := range native.Options {
-				name := v.Name
-				if name == "" {
-					name = acp.HumanValue(v.Value)
-				}
+				name := permissionModeLabel(v.Value, v.Name)
 				if hasPending && tab.agentPendingPerm.Kind == "config" && tab.agentPendingPerm.Value == v.Value {
 					name += t(" · 下轮生效", " · next turn")
 				}
@@ -390,31 +389,15 @@ func (a *App) agentPermissionButton(c *ui.Context, tab *Tab) {
 					a.agentSetConfig(tab, native.ID, v.Value)
 				}
 			}
-		} else if hasModes {
+		} else {
 			for _, mode := range tab.agentModes {
-				name := mode.Name
+				name := permissionModeLabel(mode.ID, mode.Name)
 				if hasPending && tab.agentPendingPerm.Kind == "mode" && tab.agentPendingPerm.Value == mode.ID {
 					name += t(" · 下轮生效", " · next turn")
 				}
 				if m.Item(name).Checked(mode.ID == tab.agentCurrentMode).Chosen() {
 					a.agentSetConfig(tab, "mode", mode.ID)
 				}
-			}
-		} else {
-			askLabel := t("逐次确认", "Ask each time")
-			autoLabel := t("自动允许", "Auto-approve")
-			if hasPending && tab.agentPendingPerm.Kind == "auto_approve" {
-				if !tab.agentPendingPerm.Enabled {
-					askLabel += t(" · 下轮生效", " · next turn")
-				} else {
-					autoLabel += t(" · 下轮生效", " · next turn")
-				}
-			}
-			if m.Item(askLabel).Checked(!tab.agentAutoApprove).Chosen() {
-				a.agentSetAutoApprove(tab, false)
-			}
-			if m.Item(autoLabel).Checked(tab.agentAutoApprove).Chosen() {
-				a.agentSetAutoApprove(tab, true)
 			}
 		}
 	})
@@ -435,16 +418,19 @@ func agentPendingPermissionLabel(tab *Tab, perm *acpservice.PendingPermission) s
 		if tab != nil {
 			for _, m := range tab.agentModes {
 				if m.ID == perm.Value && m.Name != "" {
-					return m.Name
+					return permissionModeLabel(m.ID, m.Name)
 				}
 			}
 		}
-		return acp.HumanValue(perm.Value)
+		return permissionModeLabel(perm.Value, "")
 	case "config":
 		if tab != nil {
 			for _, opt := range tab.agentConfig {
 				if opt.ID == perm.ConfigID || (perm.ConfigID == "" && (opt.Category == "mode" || opt.ID == "mode")) {
 					if name := configValueName(opt, perm.Value); name != "" {
+						if opt.Category == "mode" || opt.ID == "mode" {
+							return permissionModeLabel(perm.Value, name)
+						}
 						return name
 					}
 				}
@@ -1725,8 +1711,7 @@ func (a *App) agentApprovePrimary(tab *Tab) {
 	}
 }
 
-// agentApproveAlways chooses allow_always when offered, or turns on client-side
-// auto-approve for agents without native permission modes.
+// agentApproveAlways chooses the agent's allow_always option when offered.
 func (a *App) agentApproveAlways(tab *Tab) {
 	if tab == nil || tab.agentRequest == nil {
 		return
@@ -1737,13 +1722,6 @@ func (a *App) agentApproveAlways(tab *Tab) {
 			return
 		}
 	}
-	if len(tab.agentModes) == 0 {
-		if _, hasMode := acp.FindConfig(tab.agentConfig, "mode"); !hasMode {
-			a.agentSetAutoApprove(tab, true)
-			return
-		}
-	}
-	a.agentApprovePrimary(tab)
 }
 
 // agentComposerApprovalBar docks the pending approval right above the composer
@@ -1794,37 +1772,42 @@ func (a *App) agentComposerApprovalBar(c *ui.Context, tab *Tab) {
 		}
 		ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
 			primaryShown := false
-			alwaysShown := false
+			rejectShown := false
 			for _, option := range req.Options {
-				primary := strings.HasPrefix(option.Kind, "allow") && !primaryShown
-				if option.Kind == "allow_always" {
-					alwaysShown = true
-				}
+				kind := strings.ToLower(strings.TrimSpace(option.Kind))
+				primary := strings.HasPrefix(kind, "allow") && !primaryShown
+				always := kind == "allow_always"
+				reject := isRejectPermissionKind(kind)
+				label := permissionOptionLabel(option)
 				if primary {
 					primaryShown = true
-					a.agentApprovalActionButton(c, option.Name, "⌘⏎", true, func() {
+					a.agentApprovalActionButton(c, label, "⌘⏎", true, func() {
 						a.agentApprove(tab, option.OptionID)
 					})
-				} else if option.Kind == "allow_always" {
-					a.agentApprovalActionButton(c, option.Name, "⇧⌘⏎", false, func() {
+				} else if always {
+					a.agentApprovalActionButton(c, label, "⇧⌘⏎", false, func() {
+						a.agentApprove(tab, option.OptionID)
+					})
+				} else if reject {
+					shortcut := ""
+					if !rejectShown {
+						shortcut = "⌘⌫"
+					}
+					rejectShown = true
+					a.agentApprovalActionButton(c, label, shortcut, false, func() {
 						a.agentApprove(tab, option.OptionID)
 					})
 				} else {
-					a.agentApprovalActionButton(c, option.Name, "", false, func() {
+					a.agentApprovalActionButton(c, label, "", false, func() {
 						a.agentApprove(tab, option.OptionID)
 					})
 				}
 			}
-			if !alwaysShown && len(tab.agentModes) == 0 {
-				if _, hasMode := acp.FindConfig(tab.agentConfig, "mode"); !hasMode {
-					a.agentApprovalActionButton(c, t("始终允许", "Always allow"), "⇧⌘⏎", false, func() {
-						a.agentSetAutoApprove(tab, true)
-					})
-				}
+			if !rejectShown {
+				a.agentApprovalActionButton(c, t("拒绝", "Reject"), "⌘⌫", false, func() {
+					a.agentApprove(tab, "")
+				})
 			}
-			a.agentApprovalActionButton(c, t("拒绝", "Reject"), "⌘⌫", false, func() {
-				a.agentApprove(tab, "")
-			})
 		})
 	})
 }

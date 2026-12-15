@@ -1109,9 +1109,18 @@ func ensureSSHMaster(ctx context.Context, host string, budget time.Duration) err
 	defer devnull.Close()
 	diag, diagPath := sshDiagnostics()
 	defer diag.Close()
+	if diagPath != "" {
+		defer os.Remove(diagPath)
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = devnull, devnull, diag
-	_ = cmd.Start()
-	_ = cmd.Wait()
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("%s%s", t("SSH 主连接建立失败", "the SSH master connection did not come up"), sshDiagnosticsHint(diagPath))
+	}
+	// ssh -f exits only after authentication: a non-zero status means the
+	// master never started, so report it instead of polling until the budget.
+	if err := cmd.Wait(); err != nil {
+		return fmt.Errorf("%s%s", t("SSH 主连接建立失败", "the SSH master connection did not come up"), sshDiagnosticsHint(diagPath))
+	}
 	wait := budget
 	if wait <= 0 {
 		wait = 25 * time.Second
@@ -1139,7 +1148,9 @@ func sshDiagnostics() (*os.File, string) {
 	return f, f.Name()
 }
 
-// sshDiagnosticsHint is the tail of what ssh said, for a failure banner.
+// sshDiagnosticsHint is what ssh said, for a failure banner. Keep every line:
+// the last one ("Permission denied (publickey,password).") names the offered
+// auth methods, while the first is only the retry prompt.
 func sshDiagnosticsHint(path string) string {
 	if path == "" {
 		return ""
@@ -1149,14 +1160,16 @@ func sshDiagnosticsHint(path string) string {
 	if err != nil {
 		return ""
 	}
-	text := strings.TrimSpace(string(raw))
-	if text == "" {
+	var lines []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			lines = append(lines, trimmed)
+		}
+	}
+	if len(lines) == 0 {
 		return ""
 	}
-	if i := strings.IndexByte(text, '\n'); i >= 0 {
-		text = text[:i]
-	}
-	return "：" + text
+	return "：" + strings.Join(lines, " ")
 }
 
 // sshOutputRetry bounds each exec attempt. Some bridges accept a command and

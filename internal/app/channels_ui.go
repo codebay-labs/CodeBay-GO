@@ -1479,6 +1479,9 @@ func (a *App) channelComposer(c *ui.Context, ch channels.Channel, top channels.T
 					if isPicked {
 						badges = append(badges, t("已选择 @", "Mention selected"))
 					}
+					if rt.Queued > 0 {
+						badges = append(badges, fmt.Sprintf(t("待发送 %d 条", "%d queued"), rt.Queued))
+					}
 					tag := "@" + m.Label()
 					locHint := t("本地", "local")
 					if m.Remote != "" {
@@ -1518,6 +1521,12 @@ func (a *App) channelComposer(c *ui.Context, ch channels.Channel, top channels.T
 								ui.Row(c).Height(15).Padding(0, 4).Radius(4).Background(hexaAlpha(badgeColor, 0.14)).
 									AlignItems(ui.Center).Shrink(0).Children(func() {
 									ui.Text(c, badgeLabel).FontSize(8.5).FontWeight(600).TextColor(badgeColor).SingleLine()
+								})
+							}
+							if rt.Queued > 0 {
+								ui.Row(c).Height(15).Padding(0, 4).Radius(4).Background(hexaAlpha(p.Amber, 0.16)).
+									AlignItems(ui.Center).Shrink(0).Children(func() {
+									ui.Text(c, fmt.Sprintf(t("队列 %d", "Q %d"), rt.Queued)).FontSize(8.5).FontWeight(600).TextColor(p.Amber).SingleLine()
 								})
 							}
 						})
@@ -1589,6 +1598,7 @@ func (a *App) channelComposer(c *ui.Context, ch channels.Channel, top channels.T
 					st.draftImages[top.ID] = append(imgs[:removeIdx], imgs[removeIdx+1:]...)
 				}
 			}
+			a.channelComposerQueueTray(c, ch, top)
 
 			placeholder := fmt.Sprintf(
 				t("在「%s」发消息，输入 @ 选择成员（支持方向键，Enter 发送）…", "Message in \"%s\", type @ to pick members (Enter to send)…"),
@@ -1667,7 +1677,7 @@ func (a *App) channelComposer(c *ui.Context, ch channels.Channel, top channels.T
 					return true
 				}
 				if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Cmd) {
-					a.sendChannelDraft(ch.ID, top.ID)
+					a.sendChannelDraftWithMode(ch.ID, top.ID, k.Mods == ui.Cmd)
 					return true
 				}
 				return false
@@ -1724,8 +1734,23 @@ func (a *App) channelComposer(c *ui.Context, ch channels.Channel, top channels.T
 			}
 
 			ui.Row(c.Key("ch-composer-foot:" + top.ID)).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				canSend := strings.TrimSpace(*draftPtr) != "" || len(st.draftImages[top.ID]) > 0
+				busy := 0
+				if canSend {
+					for _, target := range a.channelDraftTargets(ch, *draftPtr, selectedIDs) {
+						if st.hub == nil {
+							break
+						}
+						rt := st.hub.MemberStatus(ch.ID, top.ID, target.ID)
+						if rt.State == channels.MemberRunning || rt.State == channels.MemberNeedsInput {
+							busy++
+						}
+					}
+				}
 				hint := t("话题上下文独立 · 支持 @多成员 并行触发", "Isolated topic context · mention multiple @members")
-				if st.hub != nil && st.hub.IsTopicPaused(top.ID) {
+				if busy > 0 {
+					hint = fmt.Sprintf(t("目标成员执行中（%d）：Enter 加入等待队列 · ⌘Enter 立即发送", "%d target(s) busy: Enter queues · ⌘Enter sends now"), busy)
+				} else if st.hub != nil && st.hub.IsTopicPaused(top.ID) {
 					hint = t("自动接力已暂停 · 发送新消息将自动恢复", "Auto-relay paused · sending resumes")
 				}
 				ui.Text(c, hint).FontSize(10.5).TextColor(p.Faint).Grow(1).SingleLine().Ellipsis("…")
@@ -1741,10 +1766,28 @@ func (a *App) channelComposer(c *ui.Context, ch channels.Channel, top channels.T
 				if pick.Clicked() {
 					a.channelPickImages(top.ID)
 				}
-				canSend := strings.TrimSpace(*draftPtr) != "" || len(st.draftImages[top.ID]) > 0
-				sendBtn := ui.PrimaryButton(c, t("发送", "Send")).FontSize(11.5).Disabled(!canSend)
+				if busy > 0 {
+					nowBtn := ui.ButtonBase(c.Key("ch-send-now:"+top.ID)).Height(24).Padding(0, 10).Radius(12).
+						Label(t("立即发送", "Send now")).Tooltip(t("打断目标成员当前轮并立即发送", "Interrupt the target member and send this now")).
+						Disabled(!canSend)
+					nowBtn.Background(hexaAlpha(p.Amber, 0.16)).Border(1, hexaAlpha(p.Amber, 0.45))
+					if nowBtn.Hovered() {
+						nowBtn.Background(hexaAlpha(p.Amber, 0.26))
+					}
+					nowBtn.Children(func() {
+						ui.Text(c, t("立即发送", "Send now")).FontSize(10.5).FontWeight(600).TextColor(p.Amber)
+					})
+					if nowBtn.Clicked() && canSend {
+						a.sendChannelDraftWithMode(ch.ID, top.ID, true)
+					}
+				}
+				sendLabel := t("发送", "Send")
+				if busy > 0 {
+					sendLabel = t("等待发送", "Wait")
+				}
+				sendBtn := ui.PrimaryButton(c, sendLabel).FontSize(11.5).Disabled(!canSend)
 				if sendBtn.Clicked() && canSend {
-					a.sendChannelDraft(ch.ID, top.ID)
+					a.sendChannelDraftWithMode(ch.ID, top.ID, false)
 				}
 			})
 		})
@@ -1906,7 +1949,114 @@ func matchChannelMembers(members []channels.Member, query string) []channels.Mem
 	return out
 }
 
+func (a *App) channelDraftTargets(ch channels.Channel, text string, explicit []string) []channels.Member {
+	var targets []channels.Member
+	seen := map[string]bool{}
+	add := func(m channels.Member) {
+		if !m.Enabled || seen[m.ID] {
+			return
+		}
+		seen[m.ID] = true
+		targets = append(targets, m)
+	}
+	for _, id := range explicit {
+		if m, ok := ch.MemberByID(id); ok {
+			add(m)
+		}
+	}
+	for _, m := range channels.ExtractMentions(text, ch.Members, "") {
+		add(m)
+	}
+	if len(targets) == 0 {
+		if lead, ok := ch.MemberByID(ch.LeadMemberID); ok {
+			add(lead)
+		}
+	}
+	return targets
+}
+
+func (a *App) channelComposerQueueTray(c *ui.Context, ch channels.Channel, top channels.Topic) {
+	st := a.channels
+	if st == nil || st.hub == nil {
+		return
+	}
+	type queueEntry struct {
+		member channels.Member
+		item   channels.QueuedMemberMessage
+	}
+	var entries []queueEntry
+	for _, m := range ch.Members {
+		if !m.Enabled {
+			continue
+		}
+		rt := st.hub.MemberStatus(ch.ID, top.ID, m.ID)
+		for _, item := range rt.Queue {
+			entries = append(entries, queueEntry{member: m, item: item})
+		}
+	}
+	if len(entries) == 0 {
+		return
+	}
+	p := a.palette
+	ui.Column(c.Key("ch-queue-tray:"+top.ID)).FillWidth().Padding(6, 8).Radius(9).Gap(3).
+		Background(p.Raised).Border(1, p.Hairline).Children(func() {
+		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, fmt.Sprintf(t("成员跟进队列 · %d 条待发送", "Member queue · %d waiting"), len(entries))).
+				FontSize(10.5).Bold().TextColor(p.Ink)
+			ui.Text(c, t("本轮结束后依次发送", "Runs after current turn")).
+				FontSize(9.5).TextColor(p.Faint).Grow(1).SingleLine().Ellipsis("…")
+		})
+		for _, entry := range entries {
+			textPreview := strings.Join(strings.Fields(entry.item.Text), " ")
+			if textPreview == "" {
+				textPreview = t("自动接力触发", "Auto relay")
+			}
+			ui.Row(c.Key("ch-qitem:" + entry.member.ID + ":" + entry.item.ID)).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+				AgentMark(c, entry.member.AgentKind, 11, p.Ink)
+				ui.Text(c, entry.member.Label()).FontSize(10.5).FontWeight(600).TextColor(p.Ink).SingleLine()
+				if entry.item.Images > 0 {
+					ui.Row(c).Height(15).Padding(0, 4).Radius(4).Background(hexaAlpha(p.Brand, 0.14)).
+						AlignItems(ui.Center).Shrink(0).Children(func() {
+						ui.Text(c, fmt.Sprintf(t("图 %d", "Img %d"), entry.item.Images)).FontSize(8.5).TextColor(p.Brand)
+					})
+				}
+				ui.Text(c, textPreview).FontSize(10.5).TextColor(p.Muted).Grow(1).SingleLine().Ellipsis("…").Tooltip(entry.item.Text)
+				promote := ui.ButtonBase(c.Key("ch-q-promote:"+entry.member.ID+":"+entry.item.ID)).
+					Height(20).Padding(0, 6).Radius(6).Label(t("立即发送", "Send now")).
+					Tooltip(t("打断当前轮并立即发送这条消息", "Interrupt current turn and send this now"))
+				if promote.Hovered() {
+					promote.Background(hexaAlpha(p.Amber, 0.14))
+				}
+				promote.Children(func() {
+					ui.Text(c, t("立即发送", "Send now")).FontSize(10).FontWeight(600).TextColor(p.Amber).SingleLine()
+				})
+				if promote.Clicked() {
+					st.hub.PromoteQueued(ch.ID, top.ID, entry.member.ID, entry.item.ID)
+					a.refreshChannelsCache(ch.ID, top.ID)
+				}
+				remove := ui.ButtonBase(c.Key("ch-q-remove:"+entry.member.ID+":"+entry.item.ID)).
+					Height(20).Padding(0, 6).Radius(6).Label(t("取消", "Cancel")).
+					Tooltip(t("从等待队列移除这条消息", "Remove this message from the queue"))
+				if remove.Hovered() {
+					remove.Background(p.Chip)
+				}
+				remove.Children(func() {
+					ui.Text(c, t("取消", "Cancel")).FontSize(10).TextColor(p.Muted).SingleLine()
+				})
+				if remove.Clicked() {
+					st.hub.RemoveQueued(ch.ID, top.ID, entry.member.ID, entry.item.ID)
+					a.refreshChannelsCache(ch.ID, top.ID)
+				}
+			})
+		}
+	})
+}
+
 func (a *App) sendChannelDraft(channelID, topicID string) {
+	a.sendChannelDraftWithMode(channelID, topicID, false)
+}
+
+func (a *App) sendChannelDraftWithMode(channelID, topicID string, immediate bool) {
 	st := a.channels
 	if st == nil || st.hub == nil || st.store == nil {
 		return
@@ -1968,7 +2118,7 @@ func (a *App) sendChannelDraft(channelID, topicID string) {
 		}
 	}
 
-	if _, err := st.hub.SendUserMessageWithMentions(context.Background(), channelID, actualTopicID, text, explicit, images); err != nil {
+	if _, err := st.hub.SendUserMessageWithOptions(context.Background(), channelID, actualTopicID, text, explicit, images, immediate); err != nil {
 		a.err = err.Error()
 		return
 	}
@@ -2244,6 +2394,10 @@ func (a *App) channelMemberDockCard(c *ui.Context, ch channels.Channel, top chan
 			}
 			ui.Text(c, sub).FontSize(10).TextColor(p.Faint).Grow(1).SingleLine().Ellipsis("…")
 			stateLabel, stateColor := memberStateBadge(rt.State, p)
+			if rt.Queued > 0 {
+				stateLabel = fmt.Sprintf(t("%s · 队列 %d", "%s · %d queued"), stateLabel, rt.Queued)
+				stateColor = p.Amber
+			}
 			ui.Row(c).Height(18).Padding(0, 6).Radius(8).Background(hexaAlpha(stateColor, 0.14)).
 				AlignItems(ui.Center).Shrink(0).Children(func() {
 				ui.Text(c, stateLabel).FontSize(9.5).FontWeight(500).TextColor(stateColor)
@@ -2272,6 +2426,18 @@ func (a *App) channelMemberDockCard(c *ui.Context, ch channels.Channel, top chan
 				Grow(1).SingleLine().Ellipsis("…").Tooltip(m.WorkDir)
 			if trade := m.RoleLabel(); trade != "" {
 				ui.Text(c, t("工种：", "Trade: ")+trade).FontSize(10).TextColor(p.Muted).SingleLine().Shrink(0)
+			}
+			msgBtn := ui.ButtonBase(c.Key("ch-mem-msg:"+m.ID)).Height(20).Padding(0, 6).Radius(6).
+				Label(t("发消息", "Message")).Tooltip(t("选中该成员并把焦点移到输入框", "Mention this member and focus the composer"))
+			if msgBtn.Hovered() {
+				msgBtn.Background(p.Chip)
+			}
+			msgBtn.Children(func() {
+				ui.Text(c, t("发消息", "Message")).FontSize(10).TextColor(p.Brand).SingleLine()
+			})
+			if msgBtn.Clicked() {
+				a.addChannelDraftMention(top.ID, m.ID)
+				a.channels.refocus = true
 			}
 			toggle := ui.ButtonBase(c.Key("ch-mem-toggle:"+m.ID)).Height(20).Padding(0, 6).Radius(6).Label(toggleLabel)
 			if toggle.Hovered() {

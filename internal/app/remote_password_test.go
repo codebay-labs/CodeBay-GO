@@ -91,6 +91,12 @@ func TestPasswordRefusalPromptsAndDropsStalePassword(t *testing.T) {
 	if a.noteRemoteAuthFailure(host, errors.New("connection timed out")) {
 		t.Fatal("a network failure is not a password prompt")
 	}
+	if !sshNeedsPassword("SSH master: Permission denied, please try again.") {
+		t.Fatal("truncated password retry prompt must be recognized as password auth")
+	}
+	if sshNeedsPassword("Permission denied (publickey).") {
+		t.Fatal("a publickey-only refusal must not ask for a password")
+	}
 }
 
 // While the view waits for a password, no caller may cold-boot the host again:

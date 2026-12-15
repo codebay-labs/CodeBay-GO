@@ -40,6 +40,14 @@ type MemberRuntime struct {
 	ActiveMsgID int64
 	Queued      int
 	LastError   string
+	Queue       []QueuedMemberMessage
+}
+
+// QueuedMemberMessage is one follow-up waiting behind a busy member.
+type QueuedMemberMessage struct {
+	ID     string
+	Text   string
+	Images int
 }
 
 // TurnRequest is handed to Driver to execute one member's turn over ACP inside
@@ -64,7 +72,9 @@ type Driver interface {
 }
 
 type queuedTrigger struct {
+	id  string
 	hop int
+	msg *Message
 }
 
 type memberLive struct {
@@ -78,6 +88,8 @@ type memberLive struct {
 	injectedRoster   int
 	injectedMember   int
 	hasActiveSession bool
+	interrupting     bool
+	skippedMsgIDs    map[int64]bool
 }
 
 // Hub coordinates channel persistence, per-topic member state machines,
@@ -94,6 +106,7 @@ type Hub struct {
 	paused     map[string]bool        // topicID -> auto-relay paused
 	autoTitles map[string]string      // topicID -> provisional title awaiting agent [[topic:...]] refinement
 	adapters   []ChannelAdapter
+	queueSeq   int
 }
 
 // NewHub constructs a Hub backed by store and driver. onChange is invoked
@@ -168,11 +181,21 @@ func (h *Hub) MemberStatus(channelID, topicID, memberID string) MemberRuntime {
 	if m == nil {
 		return MemberRuntime{State: MemberIdle}
 	}
+	queue := make([]QueuedMemberMessage, 0, len(m.queue))
+	for _, q := range m.queue {
+		item := QueuedMemberMessage{ID: q.id}
+		if q.msg != nil {
+			item.Text = q.msg.Text
+			item.Images = len(q.msg.Images)
+		}
+		queue = append(queue, item)
+	}
 	return MemberRuntime{
 		State:       m.state,
 		ActiveMsgID: m.activeMsgID,
 		Queued:      len(m.queue),
 		LastError:   m.lastError,
+		Queue:       queue,
 	}
 }
 
@@ -237,14 +260,21 @@ func (h *Hub) ChannelRunningCount(channelID string) int {
 // SendUserMessage records a user message in topicID, resumes auto-relay for
 // the new round, and routes to @mentioned members (or the channel LeadMemberID).
 func (h *Hub) SendUserMessage(ctx context.Context, channelID, topicID, text string) (Message, error) {
-	return h.sendHumanMessage(ctx, channelID, topicID, SenderUser, "", "你", SourceCodeBayUI, text, nil, nil)
+	return h.sendHumanMessage(ctx, channelID, topicID, SenderUser, "", "你", SourceCodeBayUI, text, nil, nil, false)
 }
 
 // SendUserMessageWithMentions records a user message with explicit structured
 // member mentions (from UI @member chips) merged with any inline @mentions in text.
 // images ride along as inline base64 attachments for the responding members.
 func (h *Hub) SendUserMessageWithMentions(ctx context.Context, channelID, topicID, text string, explicitMemberIDs []string, images []acp.Image) (Message, error) {
-	return h.sendHumanMessage(ctx, channelID, topicID, SenderUser, "", "你", SourceCodeBayUI, text, explicitMemberIDs, images)
+	return h.sendHumanMessage(ctx, channelID, topicID, SenderUser, "", "你", SourceCodeBayUI, text, explicitMemberIDs, images, false)
+}
+
+// SendUserMessageWithOptions records a user message and routes it. When
+// immediate is true, busy targets interrupt their current turn and run this
+// message next; otherwise the message waits in each target's queue.
+func (h *Hub) SendUserMessageWithOptions(ctx context.Context, channelID, topicID, text string, explicitMemberIDs []string, images []acp.Image, immediate bool) (Message, error) {
+	return h.sendHumanMessage(ctx, channelID, topicID, SenderUser, "", "你", SourceCodeBayUI, text, explicitMemberIDs, images, immediate)
 }
 
 // SendExternalMessage handles an inbound message arriving from a ChannelAdapter.
@@ -261,10 +291,10 @@ func (h *Hub) SendExternalMessage(ctx context.Context, in InboundMessage) (Messa
 		}
 		topicID = tid
 	}
-	return h.sendHumanMessage(ctx, in.ChannelID, topicID, SenderExternal, in.SenderID, in.SenderName, source, in.Text, nil, nil)
+	return h.sendHumanMessage(ctx, in.ChannelID, topicID, SenderExternal, in.SenderID, in.SenderName, source, in.Text, nil, nil, false)
 }
 
-func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, senderType SenderType, senderID, senderName, source, text string, explicitMemberIDs []string, images []acp.Image) (Message, error) {
+func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, senderType SenderType, senderID, senderName, source, text string, explicitMemberIDs []string, images []acp.Image, immediate bool) (Message, error) {
 	text = strings.TrimSpace(text)
 	if text == "" && len(images) == 0 {
 		return Message{}, nil
@@ -345,7 +375,7 @@ func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, s
 	}
 
 	for _, target := range targets {
-		h.triggerMember(ctx, channelID, topicID, target.ID, 0)
+		h.triggerMemberWith(ctx, channelID, topicID, target.ID, 0, &msg, immediate, true)
 	}
 	h.notify(channelID, topicID)
 	return msg, nil
@@ -391,6 +421,7 @@ func (h *Hub) CancelTopic(channelID, topicID string) {
 // cancelLiveLocked clears m's queue and, if it is running or waiting for
 // input, resets it to Idle, returning the message to finalize. Caller holds h.mu.
 func cancelLiveLocked(m *memberLive) (msgID int64, running bool) {
+	markQueuedSkippedLocked(m, m.queue)
 	m.queue = nil
 	if m.state == MemberRunning || m.state == MemberNeedsInput {
 		msgID, running = m.activeMsgID, true
@@ -398,6 +429,18 @@ func cancelLiveLocked(m *memberLive) (msgID int64, running bool) {
 		m.activeMsgID = 0
 	}
 	return msgID, running
+}
+
+func markQueuedSkippedLocked(m *memberLive, items []queuedTrigger) {
+	for _, q := range items {
+		if q.msg == nil || q.msg.ID == 0 {
+			continue
+		}
+		if m.skippedMsgIDs == nil {
+			m.skippedMsgIDs = map[int64]bool{}
+		}
+		m.skippedMsgIDs[q.msg.ID] = true
+	}
 }
 
 // CancelMember stops one member's turn and queued relays in topicID, leaving
@@ -527,6 +570,10 @@ func (h *Hub) NotifyMemberEndpointChanged(channelID, memberID string) {
 // triggerMember starts a turn for (topicID, memberID), or enqueues a follow-up
 // trigger if that member is already running inside this topic.
 func (h *Hub) triggerMember(ctx context.Context, channelID, topicID, memberID string, hop int) {
+	h.triggerMemberWith(ctx, channelID, topicID, memberID, hop, nil, false, false)
+}
+
+func (h *Hub) triggerMemberWith(ctx context.Context, channelID, topicID, memberID string, hop int, queuedMsg *Message, immediate, direct bool) {
 	ch, err := h.store.GetChannel(channelID)
 	if err != nil {
 		return
@@ -550,14 +597,30 @@ func (h *Hub) triggerMember(ctx context.Context, channelID, topicID, memberID st
 		h.live[key] = live
 	}
 	if live.state == MemberRunning || live.state == MemberNeedsInput {
-		live.queue = append(live.queue, queuedTrigger{hop: hop})
+		h.queueSeq++
+		item := queuedTrigger{id: fmt.Sprintf("q%d", h.queueSeq), hop: hop, msg: queuedMsg}
+		needInterrupt := false
+		if immediate {
+			live.queue = append([]queuedTrigger{item}, live.queue...)
+			live.interrupting = true
+			needInterrupt = true
+		} else {
+			live.queue = append(live.queue, item)
+		}
 		h.mu.Unlock()
+		if needInterrupt {
+			h.interruptMember(channelID, topicID, memberID)
+		}
 		h.notify(channelID, topicID)
 		return
 	}
 
 	includeRoster := !live.hasActiveSession || live.injectedRoster != rosterVer || live.injectedMember != member.ConfigVersion
 	_, needTopicMeta := h.autoTitles[topicID]
+	skipped := make(map[int64]bool, len(live.skippedMsgIDs))
+	for id := range live.skippedMsgIDs {
+		skipped[id] = true
+	}
 	live.state = MemberRunning
 	live.activeHop = hop
 	live.streamText.Reset()
@@ -571,27 +634,34 @@ func (h *Hub) triggerMember(ctx context.Context, channelID, topicID, memberID st
 		return
 	}
 
-	delta, err := h.store.ListTopicMessagesAfter(topicID, lastSeen)
-	if err != nil {
-		h.OnTurnError(channelID, topicID, memberID, err.Error())
-		return
-	}
-	filtered := make([]Message, 0, len(delta))
+	filtered := make([]Message, 0)
 	maxSeen := lastSeen
-	for _, m := range delta {
-		if m.Status == MessageStreaming {
-			continue
+	if queuedMsg != nil && !direct {
+		filtered = append(filtered, *queuedMsg)
+		if queuedMsg.ID > maxSeen {
+			maxSeen = queuedMsg.ID
 		}
-		if m.ID > maxSeen {
-			maxSeen = m.ID
+	} else {
+		delta, err := h.store.ListTopicMessagesAfter(topicID, lastSeen)
+		if err != nil {
+			h.OnTurnError(channelID, topicID, memberID, err.Error())
+			return
 		}
-		filtered = append(filtered, m)
-	}
-	if len(filtered) == 0 {
-		recent, _ := h.store.ListTopicMessages(topicID, 6)
-		for _, m := range recent {
-			if m.Status != MessageStreaming {
-				filtered = append(filtered, m)
+		for _, m := range delta {
+			if m.Status == MessageStreaming || skipped[m.ID] {
+				continue
+			}
+			if m.ID > maxSeen {
+				maxSeen = m.ID
+			}
+			filtered = append(filtered, m)
+		}
+		if len(filtered) == 0 {
+			recent, _ := h.store.ListTopicMessages(topicID, 6)
+			for _, m := range recent {
+				if m.Status != MessageStreaming && !skipped[m.ID] {
+					filtered = append(filtered, m)
+				}
 			}
 		}
 	}
@@ -664,6 +734,98 @@ func (h *Hub) triggerMember(ctx context.Context, channelID, topicID, memberID st
 	}
 	if err := h.driver.SendTurn(ctx, req); err != nil {
 		h.OnTurnError(channelID, topicID, memberID, err.Error())
+	}
+}
+
+func (h *Hub) interruptMember(channelID, topicID, memberID string) {
+	if h.driver == nil {
+		return
+	}
+	if d, ok := h.driver.(interface {
+		InterruptMember(channelID, topicID, memberID string)
+	}); ok {
+		d.InterruptMember(channelID, topicID, memberID)
+		return
+	}
+	h.driver.CancelMember(channelID, topicID, memberID)
+}
+
+// PromoteQueued moves one queued follow-up to the front and, if the member is
+// busy, interrupts the current turn so it runs next.
+func (h *Hub) PromoteQueued(channelID, topicID, memberID, itemID string) {
+	key := SessionKey(channelID, topicID, memberID)
+	var item queuedTrigger
+	var runNow bool
+	var interrupt bool
+
+	h.mu.Lock()
+	live := h.live[key]
+	if live != nil {
+		for i, q := range live.queue {
+			if q.id != itemID {
+				continue
+			}
+			item = q
+			live.queue = append(live.queue[:i], live.queue[i+1:]...)
+			if live.state == MemberRunning || live.state == MemberNeedsInput {
+				live.queue = append([]queuedTrigger{item}, live.queue...)
+				live.interrupting = true
+				interrupt = true
+			} else {
+				runNow = true
+			}
+			break
+		}
+	}
+	h.mu.Unlock()
+
+	if interrupt {
+		h.interruptMember(channelID, topicID, memberID)
+	}
+	if runNow {
+		h.triggerMemberWith(context.Background(), channelID, topicID, memberID, item.hop, item.msg, false, false)
+	}
+	if interrupt || runNow {
+		h.notify(channelID, topicID)
+	}
+}
+
+// RemoveQueued drops one queued follow-up and keeps its message from being
+// replayed as part of a later delta.
+func (h *Hub) RemoveQueued(channelID, topicID, memberID, itemID string) {
+	key := SessionKey(channelID, topicID, memberID)
+	h.mu.Lock()
+	removed := false
+	if live := h.live[key]; live != nil {
+		for i, q := range live.queue {
+			if q.id != itemID {
+				continue
+			}
+			markQueuedSkippedLocked(live, []queuedTrigger{q})
+			live.queue = append(live.queue[:i], live.queue[i+1:]...)
+			removed = true
+			break
+		}
+	}
+	h.mu.Unlock()
+	if removed {
+		h.notify(channelID, topicID)
+	}
+}
+
+// ClearQueued drops every queued follow-up for one member.
+func (h *Hub) ClearQueued(channelID, topicID, memberID string) {
+	key := SessionKey(channelID, topicID, memberID)
+	h.mu.Lock()
+	cleared := false
+	if live := h.live[key]; live != nil && len(live.queue) > 0 {
+		markQueuedSkippedLocked(live, live.queue)
+		live.queue = nil
+		cleared = true
+	}
+	h.mu.Unlock()
+	if cleared {
+		h.notify(channelID, topicID)
 	}
 }
 
@@ -780,6 +942,8 @@ func (h *Hub) OnTurnDone(ctx context.Context, channelID, topicID, memberID, fina
 	}
 	msgID := m.activeMsgID
 	hop := m.activeHop
+	interrupted := m.interrupting
+	m.interrupting = false
 	if strings.TrimSpace(finalText) == "" {
 		finalText = m.streamText.String()
 	}
@@ -792,11 +956,15 @@ func (h *Hub) OnTurnDone(ctx context.Context, channelID, topicID, memberID, fina
 	m.tools = nil
 	var nextQueued *queuedTrigger
 	if len(m.queue) > 0 {
-		q := m.queue[len(m.queue)-1]
-		m.queue = nil
+		q := m.queue[0]
+		m.queue = append([]queuedTrigger(nil), m.queue[1:]...)
 		nextQueued = &q
 	}
 	paused := h.paused[topicID]
+	if paused && nextQueued != nil {
+		markQueuedSkippedLocked(m, []queuedTrigger{*nextQueued})
+		nextQueued = nil
+	}
 	adapters := append([]ChannelAdapter(nil), h.adapters...)
 	h.mu.Unlock()
 
@@ -821,7 +989,10 @@ func (h *Hub) OnTurnDone(ctx context.Context, channelID, topicID, memberID, fina
 		return
 	}
 
-	targets := ExtractMentions(finalText, ch.Members, self.Handle)
+	var targets []Member
+	if !interrupted {
+		targets = ExtractMentions(finalText, ch.Members, self.Handle)
+	}
 	mentionHandles := make([]string, 0, len(targets))
 	for _, t := range targets {
 		mentionHandles = append(mentionHandles, t.Handle)
@@ -845,6 +1016,9 @@ func (h *Hub) OnTurnDone(ctx context.Context, channelID, topicID, memberID, fina
 		Hop:          hop,
 		CreatedAt:    time.Now(),
 	}
+	if interrupted {
+		doneMsg.Status = MessageCancelled
+	}
 	_ = h.store.UpdateMessage(doneMsg)
 	_ = h.store.UpdateTopicMemberLastSeen(topicID, self.ID, msgID)
 
@@ -853,7 +1027,7 @@ func (h *Hub) OnTurnDone(ctx context.Context, channelID, topicID, memberID, fina
 	}
 
 	if nextQueued != nil && !paused {
-		h.triggerMember(ctx, channelID, topicID, memberID, nextQueued.hop)
+		h.triggerMemberWith(ctx, channelID, topicID, memberID, nextQueued.hop, nextQueued.msg, false, false)
 	}
 
 	if !paused && len(targets) > 0 {
@@ -915,7 +1089,9 @@ func (h *Hub) OnTurnError(channelID, topicID, memberID, errMsg string) {
 		m.state = MemberError
 		m.lastError = errMsg
 		m.hasActiveSession = false
+		markQueuedSkippedLocked(m, m.queue)
 		m.queue = nil
+		m.interrupting = false
 	}
 	h.mu.Unlock()
 

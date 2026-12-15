@@ -247,6 +247,36 @@ exit 1
 	}
 }
 
+// A refused password makes ssh exit at once; ensureSSHMaster must surface the
+// full diagnostics immediately instead of polling the connect budget.
+func TestEnsureSSHMasterFailsFastWithFullDiagnostics(t *testing.T) {
+	dir := t.TempDir()
+	script := `#!/bin/sh
+case " $* " in
+*" -O check "*) exit 1;;
+*" -N "*) printf 'Permission denied, please try again.\\nuser@host: Permission denied (publickey,password).\\n' >&2; exit 255;;
+esac
+exit 1
+`
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	start := time.Now()
+	err := ensureSSHMaster(context.Background(), "codebay-test-master-failfast", 8*time.Second)
+	if err == nil {
+		t.Fatal("authentication refusal must fail")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("ensureSSHMaster waited for the connect budget after ssh exited: %s", elapsed)
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "Permission denied, please try again.") || !strings.Contains(msg, "Permission denied (publickey,password).") {
+		t.Fatalf("diagnostics lost a stderr line: %q", msg)
+	}
+}
+
 func TestSCPArgsCarryPortAndOwnConnection(t *testing.T) {
 	args := scpArgs("user@example.com:2222", "/tmp/local.gz", "/tmp/codebay-install.gz")
 	if got := strings.Join(args, " "); !strings.Contains(got, "-P 2222") {

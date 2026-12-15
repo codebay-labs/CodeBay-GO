@@ -811,6 +811,16 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 
 func (d *appChannelDriver) CancelMember(channelID, topicID, memberID string) {
 	a := d.app
+	go a.cancelChannelMemberRPC(channelID, topicID, memberID)
+}
+
+// InterruptMember cancels the member's turn synchronously so a promoted
+// follow-up cannot race ahead of the cancel request.
+func (d *appChannelDriver) InterruptMember(channelID, topicID, memberID string) {
+	d.app.cancelChannelMemberRPC(channelID, topicID, memberID)
+}
+
+func (a *App) cancelChannelMemberRPC(channelID, topicID, memberID string) {
 	if a.channels == nil {
 		return
 	}
@@ -825,13 +835,11 @@ func (d *appChannelDriver) CancelMember(channelID, topicID, memberID string) {
 	}
 	a.channels.sessMu.Unlock()
 
-	go func() {
-		client, _, err := a.channelClientForRemote(remote)
-		if err != nil || client == nil {
-			return
-		}
-		_ = client.callRPC(protocol.MethodAgentCancel, map[string]any{"id": key}, nil)
-	}()
+	client, _, err := a.channelClientForRemote(remote)
+	if err != nil || client == nil {
+		return
+	}
+	_ = client.callRPC(protocol.MethodAgentCancel, map[string]any{"id": key}, nil)
 }
 
 func (d *appChannelDriver) CloseMember(channelID, topicID, memberID string) {

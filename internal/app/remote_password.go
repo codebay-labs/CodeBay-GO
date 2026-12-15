@@ -161,9 +161,16 @@ func sshBatchMode(host string) []string {
 	return []string{"-o", "BatchMode=yes"}
 }
 
-// sshNeedsPassword reports a refusal whose offered methods include password.
+// sshNeedsPassword reports a refusal that calls for a password: either the
+// offered methods include password, or ssh asked for another password
+// ("Permission denied, please try again.") and kept the final method list out
+// of the truncated stderr line.
 func sshNeedsPassword(detail string) bool {
-	return strings.Contains(detail, "Permission denied") && strings.Contains(detail, "password")
+	if !strings.Contains(detail, "Permission denied") {
+		return false
+	}
+	lower := strings.ToLower(detail)
+	return strings.Contains(lower, "password") || strings.Contains(lower, "please try again")
 }
 
 // sshAskpassReply is the helper's whole job: one password from the broker to
@@ -286,4 +293,3 @@ func (a *App) remotePasswordModal(c *ui.Context, host string) {
 		a.pwModalHost = ""
 	}
 }
-

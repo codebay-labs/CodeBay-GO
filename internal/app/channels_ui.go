@@ -730,12 +730,13 @@ func (a *App) channelMessageCard(c *ui.Context, ch channels.Channel, top channel
 
 	case channels.SenderUser, channels.SenderExternal:
 		// Right-aligned Feishu / WeChat outgoing bubble with user avatar on the right.
-		who := msg.SenderName
-		if who == "" {
-			who = t("你", "Me")
-		}
+		who := ""
 		avatarText := t("我", "Me")
 		if msg.SenderType == channels.SenderExternal {
+			who = msg.SenderName
+			if who == "" {
+				who = t("你", "Me")
+			}
 			who += " · " + msg.Source
 			avatarText = "IM"
 		}
@@ -745,7 +746,9 @@ func (a *App) channelMessageCard(c *ui.Context, ch channels.Channel, top channel
 				// Subtle meta row above bubble.
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, msg.CreatedAt.Format("15:04")).FontSize(10).TextColor(p.Faint)
-					ui.Text(c, who).FontSize(11).FontWeight(500).TextColor(p.Muted)
+					if who != "" {
+						ui.Text(c, who).FontSize(11).FontWeight(500).TextColor(p.Muted)
+					}
 				})
 				// Soft brand-tinted outgoing bubble. MaxWidthPercent caps the
 				// shrink-to-fit floor: an unbreakable word (a long URL) otherwise

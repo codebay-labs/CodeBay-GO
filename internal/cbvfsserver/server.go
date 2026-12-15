@@ -135,6 +135,17 @@ func (s *Server) Filewrite(r *sftp.Request) (io.WriterAt, error) {
 }
 
 func (s *Server) Filecmd(r *sftp.Request) error {
+	// A symlink's target is literal text, not a path to resolve: preserving
+	// relative targets keeps the link valid on the server (and lets the jail
+	// check happen when the link is actually traversed). Only the link's own
+	// pathname must stay inside the share root.
+	if r.Method == "Symlink" {
+		link, err := s.resolve(r.Target)
+		if err != nil {
+			return err
+		}
+		return os.Symlink(r.Filepath, link)
+	}
 	p, err := s.resolve(r.Filepath)
 	if err != nil {
 		return err
@@ -156,7 +167,7 @@ func (s *Server) Filecmd(r *sftp.Request) error {
 			return os.Chtimes(p, time.Unix(int64(a.Atime), 0), time.Unix(int64(a.Mtime), 0))
 		}
 		return nil
-	case "Rename", "Link", "Symlink":
+	case "Rename", "Link":
 		t, err := s.resolve(r.Target)
 		if err != nil {
 			return err
@@ -166,8 +177,6 @@ func (s *Server) Filecmd(r *sftp.Request) error {
 			return os.Rename(p, t)
 		case "Link":
 			return os.Link(p, t)
-		default:
-			return os.Symlink(p, t)
 		}
 	case "Remove", "Rmdir":
 		return os.Remove(p) // fails on non-empty dir, which is what Rmdir wants
@@ -232,9 +241,9 @@ func (l listerAt) ListAt(dst []os.FileInfo, off int64) (int, error) {
 // linkInfo carries a symlink target as Name(), which is what sftp Readlink sends.
 type linkInfo string
 
-func (l linkInfo) Name() string      { return string(l) }
-func (l linkInfo) Size() int64       { return int64(len(l)) }
-func (l linkInfo) Mode() os.FileMode { return os.ModeSymlink | 0777 }
+func (l linkInfo) Name() string       { return string(l) }
+func (l linkInfo) Size() int64        { return int64(len(l)) }
+func (l linkInfo) Mode() os.FileMode  { return os.ModeSymlink | 0777 }
 func (l linkInfo) ModTime() time.Time { return time.Time{} }
-func (l linkInfo) IsDir() bool       { return false }
-func (l linkInfo) Sys() any          { return nil }
+func (l linkInfo) IsDir() bool        { return false }
+func (l linkInfo) Sys() any           { return nil }

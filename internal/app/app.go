@@ -172,6 +172,12 @@ type App struct {
 
 	vfsMu sync.Mutex
 	vfs   map[string]*vfsMount
+	// vfsStates keeps the last shared-directory status per project, including
+	// errors after a mount attempt failed; vfsLocks serializes mount/unmount per
+	// project and vfsCancels aborts an in-flight mount when settings change.
+	vfsStates  map[string]vfsProjectState
+	vfsLocks   map[string]*sync.Mutex
+	vfsCancels map[string]context.CancelFunc
 	// remoteBoots are in-flight bootstraps, so a second caller waits on the
 	// first instead of starting a duplicate tunnel.
 	remoteBoots map[string]*remoteBoot

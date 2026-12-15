@@ -391,7 +391,12 @@ func (a *App) projectSwitchRow(c *ui.Context) {
 			}
 			ui.Text(c, name).FontSize(13).Bold().TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
 			if hasProject && project.Remote != "" {
-				ui.Text(c, "SSH").FontSize(9).TextColor(p.DrawerFaint)
+				if project.Shared {
+					label, _, tint := a.projectVFSStatusText(project)
+					ui.Text(c, "共享").FontSize(9).TextColor(tint).Tooltip(label)
+				} else {
+					ui.Text(c, "SSH").FontSize(9).TextColor(p.DrawerFaint)
+				}
 			}
 			if svg := Chrome("chevron-down"); svg != nil {
 				ui.Icon(c, svg).Size(12, 12).TextColor(p.DrawerFaint)
@@ -490,7 +495,15 @@ func (a *App) projectMenuRow(c *ui.Context, pr projects.Project, grouped bool) {
 		a.projectMark(c, pr, 16)
 		ui.Text(c, pr.Name).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
 		if pr.Remote != "" && !grouped {
-			ui.Text(c, "SSH").FontSize(9).TextColor(p.Faint)
+			if pr.Shared {
+				label, detail, tint := a.projectVFSStatusText(pr)
+				ui.Text(c, "共享").FontSize(9).TextColor(tint).Tooltip(label + " · " + detail)
+			} else {
+				ui.Text(c, "SSH").FontSize(9).TextColor(p.Faint)
+			}
+		} else if pr.Remote != "" && pr.Shared {
+			label, detail, tint := a.projectVFSStatusText(pr)
+			ui.Text(c, "共享").FontSize(9).TextColor(tint).Tooltip(label + " · " + detail)
 		}
 		// A visible rename affordance for every project, local or SSH: the
 		// context menu alone is easy to miss.
@@ -518,6 +531,19 @@ func (a *App) projectMenuRow(c *ui.Context, pr projects.Project, grouped bool) {
 		return
 	}
 	row.ContextMenu(func(m *ui.Menu) {
+		if pr.Remote != "" && pr.Shared {
+			statusLabel, statusDetail, _ := a.projectVFSStatusText(pr)
+			m.Item(t("共享目录：", "Shared folder: ") + statusLabel + " · " + statusDetail).Disabled(true)
+			if m.Item(t("重新挂载共享目录", "Remount shared folder")).Chosen() {
+				a.projectMenuOpen = false
+				a.remountProjectVFS(pr)
+			}
+			if m.Item(t("在访达中显示共享目录", "Reveal shared folder in Finder")).Chosen() {
+				a.projectMenuOpen = false
+				a.revealSharedFolder(pr)
+			}
+			m.Separator()
+		}
 		if m.Item(t("重命名…", "Rename…")).Chosen() {
 			a.projectMenuOpen = false
 			a.beginRename(pr)

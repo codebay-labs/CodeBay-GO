@@ -165,8 +165,10 @@ func (a *App) switchProject(id string) {
 		a.loadSessions(id)
 	}
 	a.scanOnce(id)
-	// A remote project's shared mount comes up when the project opens.
-	if p, ok := a.project(id); ok && p.Remote != "" {
+	// A remote project's shared mount comes up when the project opens, but
+	// only once its server is connected; the connect path mounts every shared
+	// project on the host, so skipping here avoids racing duplicate tunnels.
+	if p, ok := a.project(id); ok && p.Remote != "" && p.Shared && a.remoteBackendFor(p.Remote) != nil {
 		go a.mountProjectVFS(p)
 	}
 	a.saveWorkspaces()

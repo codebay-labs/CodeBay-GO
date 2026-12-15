@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -75,8 +76,9 @@ func (a *App) projectDialogs(c *ui.Context) {
 					remoteOpen = false
 				}
 				if ui.PrimaryButton(c, t("添加", "Add")).Clicked() || submitted {
-					a.commitRemoteProject()
-					remoteOpen = false
+					if a.commitRemoteProject() {
+						remoteOpen = false
+					}
 				}
 			})
 		})
@@ -124,8 +126,9 @@ func (a *App) projectDialogs(c *ui.Context) {
 					settingsOpen = false
 				}
 				if ui.PrimaryButton(c, t("保存", "Save")).Clicked() || submitted {
-					a.commitProjectSettings()
-					settingsOpen = false
+					if a.commitProjectSettings() {
+						settingsOpen = false
+					}
 				}
 			})
 		})
@@ -175,47 +178,166 @@ func (a *App) projectForm(c *ui.Context) bool {
 	})
 	if st.setShared {
 		ui.Text(c, t("Mac 本地文件夹（你平时编辑的地方）", "Mac folder (where you edit)")).FontSize(12)
-		ui.TextInput(c, &st.setMirror).FillWidth()
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.TextInput(c, &st.setMirror).Grow(1)
+			if ui.Button(c, t("选择…", "Choose…")).Shrink(0).Clicked() {
+				a.pickMirrorFolder()
+			}
+		})
 		// An empty (or missing) Mac folder mounts as an empty server
 		// folder; say so, because "saved but nothing on the server"
 		// reads as a broken mount when it mirrors nothing correctly.
-		if m := strings.TrimSpace(st.setMirror); m != "" {
-			empty := true
-			if f, err := os.Open(m); err == nil {
-				names, _ := f.Readdirnames(1)
-				_ = f.Close()
-				empty = len(names) == 0
+		if hint, warn := a.mirrorPreviewHint(strings.TrimSpace(st.setMirror), strings.TrimSpace(st.setName), st.settingsID); hint != "" {
+			color := p.Faint
+			if warn {
+				color = p.Amber
 			}
-			if empty {
-				ui.Text(c, t("该 Mac 目录不存在或为空：挂载后服务器看到的就是空目录。", "This Mac folder is missing or empty: the mount shows an empty folder on the server.")).FontSize(11).TextColor(p.Amber)
-			}
+			ui.Text(c, hint).FontSize(11).TextColor(color)
+		}
+		ui.Text(c, t("服务器上的目标目录必须为空或尚不存在；已有文件时挂载会被拒绝，避免覆盖服务器文件。", "The server target must be empty or missing; existing files make the mount refuse, so server files are never shadowed.")).FontSize(11).TextColor(p.Faint)
+	}
+	if st.settingsID != "" {
+		if pr, ok := a.project(st.settingsID); ok && pr.Remote != "" && pr.Shared {
+			label, detail, tint := a.projectVFSStatusText(pr)
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Box(c).Width(7).Height(7).Radius(4).Background(tint).Shrink(0)
+				ui.Text(c, label+" · "+detail).FontSize(11).TextColor(p.Muted).Grow(1).MaxLines(2).Tooltip(label + " · " + detail)
+				if ui.Button(c, t("重新挂载", "Remount")).Shrink(0).Clicked() {
+					a.remountProjectVFS(pr)
+				}
+			})
 		}
 	}
 	return pathInput.Submitted()
 }
 
+// mirrorPreviewHint describes the Mac folder before saving, without creating
+// it or touching the remote server.
+func (a *App) mirrorPreviewHint(raw, name, excludeID string) (string, bool) {
+	m := strings.TrimSpace(raw)
+	if m == "" {
+		if name == "" {
+			return t("留空时保存会用项目名在 ~/CodeBayMirrors 下自动创建目录。", "Leave empty to create a folder from the project name under ~/CodeBayMirrors when saving."), false
+		}
+		path := a.uniqueDefaultMirror(name, excludeID)
+		if info, err := os.Stat(path); err == nil && info.IsDir() {
+			return t("留空将使用默认目录：", "Empty uses the default folder: ") + path, false
+		}
+		return t("留空将在保存时自动创建默认目录：", "Empty creates the default folder on save: ") + path, false
+	}
+	if m == "~" || strings.HasPrefix(m, "~/") {
+		m = filepath.Join(homeDir(), strings.TrimPrefix(m, "~"))
+	}
+	if !filepath.IsAbs(m) {
+		return t("需要 Mac 上的绝对路径，例如 /Users/you/project。", "Needs an absolute Mac path, e.g. /Users/you/project."), true
+	}
+	if owner := a.projectUsingMirror(m, excludeID); owner != "" {
+		return t("该目录已被项目占用：", "This folder is already used by project: ") + owner, true
+	}
+	info, err := os.Stat(m)
+	if errors.Is(err, os.ErrNotExist) {
+		if name != "" && filepath.Clean(m) == filepath.Clean(a.uniqueDefaultMirror(name, excludeID)) {
+			return t("默认目录尚不存在，保存时会自动创建。", "Default folder does not exist yet; it will be created on save."), false
+		}
+		return t("该 Mac 目录不存在：请先创建或点击“选择…”，自定义路径不会自动创建。", "This Mac folder does not exist yet: create it or click Choose…; custom paths are not auto-created."), true
+	}
+	if err != nil {
+		return t("无法读取该目录：", "Cannot read this folder: ") + err.Error(), true
+	}
+	if !info.IsDir() {
+		return t("该路径不是文件夹，请重新选择。", "This path is not a folder; choose another."), true
+	}
+	if f, err := os.Open(m); err == nil {
+		names, _ := f.Readdirnames(1)
+		_ = f.Close()
+		if len(names) == 0 {
+			return t("该 Mac 目录为空：挂载后服务器看到的就是空目录。", "This Mac folder is empty: the mount shows an empty folder on the server."), true
+		}
+	}
+	return "", false
+}
+
+// pickMirrorFolder asks for the Mac shared folder with the system picker.
+func (a *App) pickMirrorFolder() {
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:            a.win,
+			Title:             t("选择共享目录", "Choose shared folder"),
+			Message:           t("选择 Mac 本地作为共享目录的文件夹", "Choose the local Mac folder to share"),
+			ButtonLabel:       t("选择", "Choose"),
+			Directory:         true,
+			CreateDirectories: true,
+		})
+		if err != nil {
+			a.post(func() { a.err = err.Error() })
+			return
+		}
+		if len(paths) == 0 {
+			return
+		}
+		a.post(func() { a.uiSt().setMirror = paths[0] })
+	}()
+}
+
+// projectVFSStatusText renders the shared-directory state for settings and the
+// project menu. Empty state means the project is shared but no mount has been
+// attempted yet (for example while the server is still connecting).
+func (a *App) projectVFSStatusText(pr projects.Project) (label, detail string, tint ui.Color) {
+	status, errMsg := a.projectVFSStatus(pr.ID)
+	switch status {
+	case vfsStatusMounted:
+		return t("已挂载", "Mounted"), t("共享目录已挂载到服务器", "Shared folder is mounted on the server"), a.palette.Green
+	case vfsStatusMounting:
+		return t("挂载中", "Mounting"), t("正在连接服务器并挂载共享目录", "Connecting and mounting the shared folder"), a.palette.Amber
+	case vfsStatusError:
+		if errMsg == "" {
+			errMsg = t("挂载失败", "Mount failed")
+		}
+		return t("挂载失败", "Mount failed"), errMsg, a.palette.Red
+	case vfsStatusDisconnected:
+		if errMsg == "" {
+			errMsg = t("共享目录连接已断开", "Shared directory connection dropped")
+		}
+		return t("连接已断开", "Disconnected"), errMsg, a.palette.Amber
+	default:
+		return t("未挂载", "Not mounted"), t("连接服务器后会自动挂载，也可手动重试", "Mounts automatically after connecting; retry manually if needed"), a.palette.Faint
+	}
+}
+
 // commitRemoteProject adds a project whose files, git, terminals and agents
 // live on the SSH destination's daemon.
-func (a *App) commitRemoteProject() {
+func (a *App) commitRemoteProject() bool {
 	st := a.uiSt()
 	name, host, path := strings.TrimSpace(st.setName), strings.TrimSpace(st.setHost), strings.TrimSpace(st.setPath)
 	mirror, shared := strings.TrimSpace(st.setMirror), st.setShared
-	st.remoteOpen = false
+	explicitName := name != ""
 	if name == "" && path != "" {
 		name = filepath.Base(path)
 	}
-	if shared && mirror == "" {
-		mirror = defaultLocalMirror(a.mirrorRoot(), name)
-	}
-	if name == "" || host == "" || !filepath.IsAbs(path) || (shared && !filepath.IsAbs(mirror)) {
+	if name == "" || host == "" || !filepath.IsAbs(path) {
 		a.err = t("远程项目需要 SSH 目标和服务器上的绝对路径；开启共享还要 Mac 绝对目录", "A remote project needs an SSH destination and an absolute server path; sharing also needs an absolute Mac folder")
-		return
+		return false
 	}
 	for _, existing := range a.projectList {
 		if existing.Remote == host && filepath.Clean(existing.Path) == filepath.Clean(path) {
-			a.focusProjectLine(existing.ID)
-			return
+			a.err = fmt.Sprintf(t("该远程项目已存在：%s", "That remote project already exists: %s"), existing.Name)
+			return false
 		}
+	}
+	if explicitName && a.projectNameTaken(name, "") {
+		a.err = fmt.Sprintf(t("已存在同名项目：%s，请换一个名称", "A project named %s already exists; choose another name"), name)
+		return false
+	}
+	if !explicitName {
+		name = a.uniqueProjectName(name, "")
+	}
+	if shared {
+		resolved, err := a.prepareSharedMirror(mirror, name, "")
+		if err != nil {
+			a.err = err.Error()
+			return false
+		}
+		mirror = resolved
 	}
 	project := projects.Project{
 		ID:          newProjectID(),
@@ -228,13 +350,17 @@ func (a *App) commitRemoteProject() {
 	}
 	if err := a.projectsStore.Add(project); err != nil {
 		a.err = err.Error()
-		return
+		return false
 	}
+	st.remoteOpen = false
 	a.reload()
 	a.focusProjectLine(project.ID)
 	if shared {
-		go a.mountProjectVFS(project)
+		if a.remoteBackendFor(project.Remote) != nil {
+			go a.mountProjectVFS(project)
+		}
 	}
+	return true
 }
 
 // beginProjectSettings opens the one settings dialog for a remote project:
@@ -248,23 +374,70 @@ func (a *App) beginProjectSettings(p projects.Project) {
 	st.setShared = p.Shared
 	st.setMirror = p.LocalMirror
 	if st.setMirror == "" {
-		st.setMirror = defaultLocalMirror(a.mirrorRoot(), p.Name)
+		st.setMirror = a.uniqueDefaultMirror(p.Name, p.ID)
+	}
+}
+
+func (a *App) projectNameTaken(name, excludeID string) bool {
+	for _, p := range a.projectList {
+		if p.ID != excludeID && strings.EqualFold(strings.TrimSpace(p.Name), strings.TrimSpace(name)) {
+			return true
+		}
+	}
+	return false
+}
+
+// uniqueProjectName suffixes a default project name (-2, -3…) when a project
+// with the same display name already exists.
+func (a *App) uniqueProjectName(name, excludeID string) string {
+	base := strings.TrimSpace(name)
+	if !a.projectNameTaken(base, excludeID) {
+		return base
+	}
+	for i := 2; ; i++ {
+		candidate := fmt.Sprintf("%s-%d", base, i)
+		if !a.projectNameTaken(candidate, excludeID) {
+			return candidate
+		}
 	}
 }
 
 // commitProjectSettings saves every field of the settings dialog. A new host
 // retires the old tunnels and the project's tabs — their sessions live on the
 // old server; switching sharing off unmounts but keeps the Mac folder choice.
-func (a *App) commitProjectSettings() {
+func (a *App) commitProjectSettings() bool {
 	st := a.uiSt()
 	id := st.settingsID
 	name, host, path := strings.TrimSpace(st.setName), strings.TrimSpace(st.setHost), strings.TrimSpace(st.setPath)
 	mirror, shared := strings.TrimSpace(st.setMirror), st.setShared
-	st.settingsID = ""
-	if id == "" || name == "" || host == "" || !filepath.IsAbs(path) || (shared && !filepath.IsAbs(mirror)) {
+	if id == "" || name == "" || host == "" || !filepath.IsAbs(path) {
 		a.err = t("设置需要名称、SSH 目标和服务器绝对路径；开启共享还要 Mac 绝对目录", "Settings need a name, an SSH destination and an absolute server path; sharing also needs an absolute Mac folder")
-		return
+		return false
 	}
+	current, ok := a.project(id)
+	if !ok {
+		a.err = t("项目已不存在", "The project no longer exists")
+		return false
+	}
+	if name != current.Name && a.projectNameTaken(name, id) {
+		a.err = fmt.Sprintf(t("已存在同名项目：%s，请换一个名称", "A project named %s already exists; choose another name"), name)
+		return false
+	}
+	for _, other := range a.projectList {
+		if other.ID != id && other.Remote == host && filepath.Clean(other.Path) == filepath.Clean(path) {
+			a.err = fmt.Sprintf(t("该远程项目已存在：%s", "That remote project already exists: %s"), other.Name)
+			return false
+		}
+	}
+	if shared {
+		resolved, err := a.prepareSharedMirror(mirror, name, id)
+		if err != nil {
+			a.err = err.Error()
+			return false
+		}
+		mirror = resolved
+	}
+	st.settingsID = ""
 	a.post(func() {
 		p, ok := a.project(id)
 		if !ok {
@@ -278,9 +451,6 @@ func (a *App) commitProjectSettings() {
 				a.err = err.Error()
 				return
 			}
-		}
-		if hostChanged || pathChanged || shareChanged {
-			a.unmountProjectVFS(id)
 		}
 		if hostChanged || pathChanged {
 			// Tabs, open files, cached panels and indexed conversations belong
@@ -358,8 +528,16 @@ func (a *App) commitProjectSettings() {
 				a.refreshWorkbench()
 			}
 		}
-		go a.mountProjectVFS(np)
+		// Unmounting can spend seconds in ssh cleanup and wait on an in-flight
+		// mount, so never do it on the render thread. mountProjectVFS tears down
+		// any stale mount under the same per-project lock before mounting.
+		if np.Shared && a.remoteBackendFor(np.Remote) != nil {
+			go a.mountProjectVFS(np)
+		} else if hostChanged || pathChanged || shareChanged {
+			go a.unmountProjectVFS(id)
+		}
 	})
+	return true
 }
 
 // closeProjectReaders closes every open file tab scoped to project id.
@@ -379,7 +557,7 @@ func (a *App) closeProjectReaders(id string) {
 // left in the index, as projects.remove does.
 func (a *App) removeProject(id string) {
 	a.post(func() {
-		a.unmountProjectVFS(id)
+		go a.unmountProjectVFS(id)
 		for _, tab := range a.runs.List() {
 			if tab.ProjectID == id {
 				a.closeTab(tab.ID)
@@ -414,6 +592,15 @@ func (a *App) revealProject(project projects.Project) {
 		return
 	}
 	mygo.Shell.ShowItemInFolder(project.Path)
+}
+
+// revealSharedFolder opens the local shared mirror folder in Finder.
+func (a *App) revealSharedFolder(project projects.Project) {
+	path := project.LocalMirror
+	if path == "" {
+		path = a.uniqueDefaultMirror(project.Name, project.ID)
+	}
+	mygo.Shell.ShowItemInFolder(path)
 }
 
 // pickProject asks for a directory with the system's dialog, which blocks
@@ -453,7 +640,7 @@ func (a *App) addProjectPath(path string) {
 	}
 	project := projects.Project{
 		ID:        newProjectID(),
-		Name:      filepath.Base(path),
+		Name:      a.uniqueProjectName(filepath.Base(path), ""),
 		Path:      path,
 		CreatedAt: time.Now().UTC(),
 	}

@@ -251,7 +251,7 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 		// Shared mounts come up with the remote connection: master and daemon
 		// are proven live here, so the mount never races the SSH handshake.
 		for _, p := range a.projectList {
-			if p.Remote == host {
+			if p.Remote == host && p.Shared {
 				go a.mountProjectVFS(p)
 			}
 		}
@@ -476,7 +476,7 @@ func (a *App) closeRemotes() {
 	defer a.remotesMu.Unlock()
 	// Unmount shared directories before the tunnels drop: the remote agent
 	// exits on unmount, so nothing stays mounted against a dead socket.
-	for id := range a.vfs {
+	for _, id := range a.vfsProjectIDs() {
 		a.unmountProjectVFS(id)
 	}
 	for host := range a.remotes {

@@ -37,13 +37,14 @@ func main() {
 	if err != nil {
 		fatal(err)
 	}
-	// Zero timeouts: every lookup revalidates over the wire, so Mac-side edits
-	// are visible immediately (the whole point of the mount mode).
-	zero := time.Duration(0)
+	// One-second entry/attr cache: without it every stat/readdir is an ssh RTT
+	// (git/rg/go build crawl), while Mac-side edits still appear within a
+	// second. Mutations made through this mount invalidate their own entries.
+	cacheTTL := time.Second
 	server, err := fs.Mount(mnt, &node{cl: cl}, &fs.Options{
-		EntryTimeout: &zero,
-		AttrTimeout:  &zero,
-		MountOptions: fuse.MountOptions{Options: []string{"fsname=cbvfs"}, MaxWrite: 1 << 20},
+		EntryTimeout: &cacheTTL,
+		AttrTimeout:  &cacheTTL,
+		MountOptions: fuse.MountOptions{Options: []string{"fsname=cbvfs"}, MaxWrite: 1 << 20, MaxBackground: 128},
 	})
 	if err != nil {
 		fatal(err)
@@ -277,7 +278,7 @@ func (h *handle) Write(ctx context.Context, data []byte, off int64) (uint32, sys
 	return uint32(n), 0
 }
 
-func (h *handle) Flush(ctx context.Context) syscall.Errno  { return 0 } // sftp writes land immediately
+func (h *handle) Flush(ctx context.Context) syscall.Errno               { return 0 } // sftp writes land immediately
 func (h *handle) Fsync(ctx context.Context, flags uint32) syscall.Errno { return 0 }
 func (h *handle) Release(ctx context.Context) syscall.Errno {
 	_ = h.f.Close()

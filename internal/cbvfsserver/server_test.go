@@ -103,6 +103,60 @@ func TestSftpRoundTrip(t *testing.T) {
 	}
 }
 
+// TestSftpSymlinkPreservesRelativeTarget proves creating a symlink over the
+// share keeps its literal relative target instead of rebasing it onto the Mac
+// root, while a link path outside the share is still rejected.
+func TestSftpSymlinkPreservesRelativeTarget(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "sub"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "target.txt"), []byte("ok"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	c1, c2 := net.Pipe()
+	go func() {
+		srv := sftp.NewRequestServer(c1, sftp.Handlers{FileGet: s, FilePut: s, FileCmd: s, FileList: s})
+		_ = srv.Serve()
+	}()
+	cl, err := sftp.NewClientPipe(c2, c2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	if err := cl.Symlink("../target.txt", "/sub/link.txt"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.Readlink(filepath.Join(root, "sub", "link.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "../target.txt" {
+		t.Fatalf("relative symlink target = %q, want ../target.txt", got)
+	}
+	read, err := cl.Open("/sub/link.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(read)
+	read.Close()
+	if err != nil || string(b) != "ok" {
+		t.Fatalf("read through symlink = %q, %v", b, err)
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Symlink("x", "/escape/link"); err == nil {
+		t.Fatal("symlink outside share root succeeded")
+	}
+}
+
 // TestManualE2E is the runnable end-to-end check of the whole mount path (Mac
 // server + ssh -R unix socket + remote FUSE agent). Skipped unless CBVFS_E2E=1;
 // the driver commands live in docs/superpowers/plans/2026-12-08-cbvfs-mount.md.

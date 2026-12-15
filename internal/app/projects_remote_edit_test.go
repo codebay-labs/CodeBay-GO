@@ -41,17 +41,16 @@ func TestProjectSettingsCommit(t *testing.T) {
 	// .invalid resolves nowhere, so the mount goroutine commit kicks off fails
 	// fast; waiting for it here keeps its ssh calls out of later tests' PATH stub.
 	st.setName, st.setHost, st.setPath = "srv2", "newhost.invalid:2222", "/home/u/new"
-	st.setShared, st.setMirror = true, "/Users/u/mirror"
-	a.commitProjectSettings()
-	for i := 0; i < 250 && a.err == ""; i++ {
-		time.Sleep(20 * time.Millisecond)
+	mirrorDir := filepath.Join(dir, "mirror")
+	if err := os.MkdirAll(mirrorDir, 0755); err != nil {
+		t.Fatal(err)
 	}
-	if a.err == "" {
-		t.Fatal("mount goroutine still running; it would leak ssh into later tests")
+	st.setShared, st.setMirror = true, mirrorDir
+	if !a.commitProjectSettings() {
+		t.Fatalf("commitProjectSettings refused: %s", a.err)
 	}
-	a.err = ""
 	got, ok := a.project("p1")
-	if !ok || got.Name != "srv2" || got.Remote != "newhost.invalid:2222" || got.Path != "/home/u/new" || !got.Shared || got.LocalMirror != "/Users/u/mirror" {
+	if !ok || got.Name != "srv2" || got.Remote != "newhost.invalid:2222" || got.Path != "/home/u/new" || !got.Shared || got.LocalMirror != mirrorDir {
 		t.Fatalf("edit not saved: %+v", got)
 	}
 	if st.settingsID != "" {
@@ -59,9 +58,11 @@ func TestProjectSettingsCommit(t *testing.T) {
 	}
 	a.beginProjectSettings(got)
 	st.setShared = false
-	a.commitProjectSettings()
+	if !a.commitProjectSettings() {
+		t.Fatalf("switching sharing off refused: %s", a.err)
+	}
 	got, _ = a.project("p1")
-	if got.Shared || got.LocalMirror != "/Users/u/mirror" {
+	if got.Shared || got.LocalMirror != mirrorDir {
 		t.Fatalf("switching off must unmount but keep the folder: %+v", got)
 	}
 }
@@ -71,8 +72,12 @@ func TestProjectSettingsCommit(t *testing.T) {
 func TestProjectSettingsDialogRenders(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CODEBAY_DATA_DIR", dir)
+	mirrorDir := filepath.Join(dir, "mirror")
+	if err := os.MkdirAll(mirrorDir, 0755); err != nil {
+		t.Fatal(err)
+	}
 	a := &App{
-		projectList:   []projects.Project{{ID: "p1", Name: "srv", Path: "/home/u/proj", Remote: "host"}},
+		projectList:   []projects.Project{{ID: "p1", Name: "srv", Path: "/home/u/proj", Remote: "host", Shared: true, LocalMirror: mirrorDir}},
 		sessions:      map[string][]agentsession.AgentSession{},
 		expanded:      map[string]bool{},
 		loading:       map[string]bool{},
@@ -87,6 +92,9 @@ func TestProjectSettingsDialogRenders(t *testing.T) {
 	a.beginProjectSettings(a.projectList[0])
 	tt := ui.NewTester(a.View, 1000, 800)
 	tt.Frame()
+	if joined := strings.Join(tt.Texts(), "\n"); !strings.Contains(joined, "重新挂载") || !strings.Contains(joined, "共享目录") {
+		t.Fatalf("shared status not rendered: %s", joined)
+	}
 	a.uiSt().setShared = true
 	tt.Frame()
 	if !a.uiSt().setShared {
@@ -114,7 +122,11 @@ func TestAddRemoteProjectUsesTheSettingsForm(t *testing.T) {
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	st := a.uiSt()
 	st.setHost, st.setPath = "addhost.invalid", "/home/u/proj"
-	st.setShared, st.setMirror = true, "/Users/u/mirror"
+	mirrorDir := filepath.Join(t.TempDir(), "mirror")
+	if err := os.MkdirAll(mirrorDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	st.setShared, st.setMirror = true, mirrorDir
 	// post takes stateMu, serializing against the load goroutine's own post:
 	// without a window the two would write the loading map concurrently.
 	a.post(func() { a.commitRemoteProject() })
@@ -141,7 +153,7 @@ func TestAddRemoteProjectUsesTheSettingsForm(t *testing.T) {
 		t.Fatalf("project not added: %+v", a.projectList)
 	}
 	got := a.projectList[0]
-	if got.Name != "proj" || got.Remote != "addhost.invalid" || !got.Shared || got.LocalMirror != "/Users/u/mirror" {
+	if got.Name != "proj" || got.Remote != "addhost.invalid" || !got.Shared || got.LocalMirror != mirrorDir {
 		t.Fatalf("add did not carry the form: %+v", got)
 	}
 	// sharing with a relative Mac folder must refuse, as the settings dialog does
@@ -150,6 +162,67 @@ func TestAddRemoteProjectUsesTheSettingsForm(t *testing.T) {
 	a.post(func() { a.commitRemoteProject() })
 	if a.err == "" || len(a.projectList) != 1 {
 		t.Fatalf("relative mirror accepted: err=%q n=%d", a.err, len(a.projectList))
+	}
+	// Adding the same remote location again refuses instead of silently
+	// focusing the existing project and dropping what the form asked for.
+	st.setHost, st.setPath, st.setShared, st.setMirror = "addhost.invalid", "/home/u/proj", false, ""
+	a.post(func() { a.commitRemoteProject() })
+	if len(a.projectList) != 1 || !strings.Contains(a.err, "已存在") {
+		t.Fatalf("duplicate remote location accepted: err=%q n=%d", a.err, len(a.projectList))
+	}
+	// An explicitly typed duplicate name is refused too.
+	st.setHost, st.setPath, st.setName = "addhost.invalid", "/home/u/third", "proj"
+	a.post(func() { a.commitRemoteProject() })
+	if len(a.projectList) != 1 || !strings.Contains(a.err, "同名") {
+		t.Fatalf("duplicate remote name accepted: err=%q n=%d", a.err, len(a.projectList))
+	}
+}
+
+// TestProjectNamesAndLocationsStayUnique covers default-name suffixing and
+// rejecting a rename/location that collides with another project.
+func TestProjectNamesAndLocationsStayUnique(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CODEBAY_DATA_DIR", dir)
+	settingsTestHome(t)
+	a := &App{
+		projectsStore: projects.Open(filepath.Join(dir, "projects.json")),
+		settingsStore: settings.Open(filepath.Join(dir, "settings.json")),
+		started:       true,
+		activeProject: "p3",
+	}
+	p1 := projects.Project{ID: "p2", Name: "api", Path: "/home/u/api", Remote: "host"}
+	p2 := projects.Project{ID: "p3", Name: "api-2", Path: "/home/u/other", Remote: "host"}
+	p3 := projects.Project{ID: "p4", Name: "web", Path: "/home/u/web", Remote: "other"}
+	for _, p := range []projects.Project{p1, p2, p3} {
+		if err := a.projectsStore.Add(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.projectList = []projects.Project{p1, p2, p3}
+
+	if got := a.uniqueProjectName("api", ""); got != "api-3" {
+		t.Fatalf("uniqueProjectName = %q, want api-3", got)
+	}
+	if got := a.uniqueProjectName("API", "p2"); got != "API" {
+		t.Fatalf("uniqueProjectName excluding self = %q, want API", got)
+	}
+
+	a.beginProjectSettings(p1)
+	st := a.uiSt()
+	st.setName = "API-2"
+	if a.commitProjectSettings() {
+		t.Fatal("settings accepted a duplicate name")
+	}
+	if st.settingsID != "p2" || !strings.Contains(a.err, "同名") {
+		t.Fatalf("duplicate name state: id=%q err=%q", st.settingsID, a.err)
+	}
+	st.setName = "api"
+	st.setHost, st.setPath = "other", "/home/u/web"
+	if a.commitProjectSettings() {
+		t.Fatal("settings accepted a duplicate remote location")
+	}
+	if st.settingsID != "p2" || !strings.Contains(a.err, "已存在") {
+		t.Fatalf("duplicate location state: id=%q err=%q", st.settingsID, a.err)
 	}
 }
 

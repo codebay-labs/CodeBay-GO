@@ -6,6 +6,7 @@ dist/
 # Needed by a clean checkout: the bundle icon and the embedded menu-bar icon.
 !resources/icon.png
 !internal/app/assets/menubaricon@2x.png
+!docs/images/*.png
 /codebay
 /codebayd
 /codebayctl

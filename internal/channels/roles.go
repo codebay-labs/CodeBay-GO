@@ -2,7 +2,8 @@ package channels
 
 import "strings"
 
-// MemberKind says whether a member does work on a machine or only judges it.
+// MemberKind says what kind of role a member fills: hands-on execution,
+// documentation/design, or read-only judgement.
 // The split exists because two questions look alike and are not: "which machine
 // compiles?" is a fact about a host, while "which model should review a design?"
 // is a judgement no probe can answer.
@@ -11,6 +12,9 @@ type MemberKind string
 const (
 	// MemberExec runs commands on its machine and is bound by its prohibitions.
 	MemberExec MemberKind = "exec"
+	// MemberDesign writes docs and design proposals without being an execution
+	// candidate for builds, tests, or acceptance verification.
+	MemberDesign MemberKind = "design"
 	// MemberJudge only reads and gives an opinion: no toolchain, no worktree.
 	MemberJudge MemberKind = "judge"
 )
@@ -18,8 +22,9 @@ const (
 // NormalizeMemberKind defaults an unset kind to exec, which is what every member
 // was before the split.
 func NormalizeMemberKind(k MemberKind) MemberKind {
-	if k == MemberJudge {
-		return MemberJudge
+	switch k {
+	case MemberDesign, MemberJudge:
+		return k
 	}
 	return MemberExec
 }
@@ -73,11 +78,14 @@ func NormalizeRoleKind(r RoleKind) RoleKind {
 	return RoleKind(strings.TrimSpace(string(r)))
 }
 
-// SuggestedKind is the member kind a trade usually wants: design and review are
-// judgement, the rest execute. It is a default the person can change, not a rule.
+// SuggestedKind is the member kind a trade usually wants: design writes docs and
+// proposals, review judges, the rest execute. It is a default the person can
+// change, not a rule.
 func (r RoleKind) SuggestedKind() MemberKind {
 	switch r {
-	case RoleDesign, RoleReview:
+	case RoleDesign:
+		return MemberDesign
+	case RoleReview:
 		return MemberJudge
 	}
 	return MemberExec
@@ -108,6 +116,10 @@ func (r RoleKind) DefaultModelHint() string {
 // try to run the work it was asked to opine on.
 const JudgePersonaNote = "你是判断型成员：只读与给意见，不执行命令、不改文件、不装环境。需要动手的部分请 @ 对应的产能型成员。"
 
+// DesignPersonaNote keeps a design member on docs and proposals instead of
+// drifting into implementation work that belongs to an executing member.
+const DesignPersonaNote = "你是设计型成员：主要负责写文档与架构设计、前端设计、API 接口设计，输出清晰可落地的方案与文档；不执行编译、测试等工程命令，也不直接改业务代码，需要落地实现请 @ 对应的产能型成员。"
+
 // RoleLabel names a member's trade for the roster, empty when unset.
 func (m Member) RoleLabel() string {
 	r := NormalizeRoleKind(m.RoleKind)
@@ -119,10 +131,14 @@ func (m Member) RoleLabel() string {
 
 // KindLabel names the member's kind for the roster.
 func (m Member) KindLabel() string {
-	if m.Executes() {
+	switch NormalizeMemberKind(m.Kind) {
+	case MemberDesign:
+		return "设计"
+	case MemberJudge:
+		return "判断"
+	default:
 		return "产能"
 	}
-	return "判断"
 }
 
 // normalizeMemberClasses settles the classification fields on write.

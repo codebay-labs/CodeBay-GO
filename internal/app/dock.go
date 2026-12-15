@@ -185,12 +185,17 @@ func (a *App) saveDockWidth() {
 func (a *App) dockBody(c *ui.Context) {
 	p := a.palette
 	a.restoreDockWidth()
+	if a.mode() == workspace.Channels {
+		// Channels owns its horizontal padding so its scroll bar can sit at
+		// the dock edge while cards keep their inset.
+		ui.Column(c).Direction(ui.LeftToRight).Fill().
+			Padding(0, 0, 10, 10).Gap(8).Children(func() {
+			a.channelsDock(c)
+		})
+		return
+	}
 	ui.Column(c).Direction(ui.LeftToRight).Fill().
 		Padding(0, 10, 10, 10).Gap(8).Children(func() {
-		if a.mode() == workspace.Channels {
-			a.channelsDock(c)
-			return
-		}
 		project, ok := a.project(a.activeProject)
 		if !ok {
 			ui.Row(c).Height(dockRowHeight).AlignItems(ui.Center).Gap(6).Children(func() {

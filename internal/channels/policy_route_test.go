@@ -120,8 +120,25 @@ func TestJudgeMembersAreNotRoutedExecWork(t *testing.T) {
 	if NormalizeRoleKind("   ") != RoleNone {
 		t.Fatal("a blank trade is unset")
 	}
-	if RoleDesign.SuggestedKind() != MemberJudge || RoleDev.SuggestedKind() != MemberExec {
+	if RoleDesign.SuggestedKind() != MemberDesign || RoleReview.SuggestedKind() != MemberJudge || RoleDev.SuggestedKind() != MemberExec {
 		t.Fatal("trade defaults are wrong")
+	}
+}
+
+// A design member is not an execution candidate, but its prompt still carries
+// the docs/design scope so it hands implementation to an executing member.
+func TestDesignMemberKindPrompt(t *testing.T) {
+	m := Member{ID: "d", Handle: "design", Kind: NormalizeMemberKind(MemberDesign), RoleKind: RoleDesign, Enabled: true}
+	if m.Executes() {
+		t.Fatal("a design member must not be an execution candidate")
+	}
+	if m.KindLabel() != "设计" {
+		t.Fatalf("kind label = %q, want 设计", m.KindLabel())
+	}
+	ch := Channel{Name: "team", Members: []Member{m}}
+	out := BuildPrompt(ch, Topic{}, m, nil, nil, true, false)
+	if !strings.Contains(out, DesignPersonaNote) {
+		t.Fatalf("design prompt missing design persona note:\n%s", out)
 	}
 }
 

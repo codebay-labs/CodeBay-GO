@@ -112,7 +112,7 @@ func TestRosterCarriesUseWhenLines(tst *testing.T) {
 	}
 	other := channels.Member{ID: "other", Handle: "dev", DisplayName: "开发主力", Enabled: true}
 	ch.Members = append(ch.Members, other)
-	prompt := channels.BuildPrompt(ch, ch.Topics[0], other, nil, true, false)
+	prompt := channels.BuildPrompt(ch, ch.Topics[0], other, nil, nil, true, false)
 	if !strings.Contains(prompt, "redash-prod：Use when 要查正式环境日志") {
 		tst.Fatalf("the roster must say when to hand work here:\n%s", prompt)
 	}

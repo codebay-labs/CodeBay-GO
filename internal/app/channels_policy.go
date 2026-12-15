@@ -45,10 +45,11 @@ func policiesForHost(ch channels.Channel, host string) []policy.Rule {
 // memberPolicies is what one member is held to: the channel's rules for its
 // machine, plus the ban that being a judging member implies. Without the second
 // half "judges only" would be a suggestion the member's own auto-approve could
-// wave through.
+// wave through. Design members keep file tools so they can write docs and design
+// proposals, so they do not get the judging member's command ban.
 func memberPolicies(ch channels.Channel, m channels.Member) []policy.Rule {
 	rules := policiesForHost(ch, m.Remote)
-	if !m.Executes() {
+	if channels.NormalizeMemberKind(m.Kind) == channels.MemberJudge {
 		rules = append(rules, policy.Rule{
 			Remote: m.Remote, Deny: policy.CapExec,
 			Why:     "判断型成员只读与给意见",

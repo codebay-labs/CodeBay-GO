@@ -221,7 +221,7 @@ func (a *App) channelPoliciesSection(c *ui.Context, ch channels.Channel) {
 			if svg := Chrome("lock"); svg != nil {
 				ui.Icon(c, svg).Size(12, 12).TextColor(p.Amber).Shrink(0)
 			}
-			ui.Text(c, t("绝对禁止", "Hard prohibitions")).FontSize(11).Bold().TextColor(p.Ink).Grow(1)
+			ui.Text(c, t("执行防呆规则", "Execution guardrails")).FontSize(11).Bold().TextColor(p.Ink).Grow(1)
 			if ui.Button(c, t("+ 添加", "+ Add")).FontSize(10).Clicked() {
 				a.openPolicyModal(ch)
 			}
@@ -232,30 +232,37 @@ func (a *App) channelPoliciesSection(c *ui.Context, ch channels.Channel) {
 				FontSize(10).TextColor(p.Faint).MaxLines(3)
 			return
 		}
-		for _, r := range ch.Policies {
+		for i, r := range ch.Policies {
 			rule := r
-			row := ui.Column(c.Key("ch-pol:"+rule.ID)).FillWidth().Padding(7, 8).Radius(7).Gap(3).
-				Background(p.DrawerWell).Border(1, p.DrawerWellEdge)
+			if i > 0 {
+				ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
+			}
+			row := ui.Column(c.Key("ch-pol:"+rule.ID)).FillWidth().Padding(2, 0).Gap(2)
 			row.Children(func() {
 				ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
 					ui.Row(c).Height(17).Padding(0, 5).Radius(5).Background(hexaAlpha(p.Brand, 0.14)).
 						AlignItems(ui.Center).Shrink(0).Children(func() {
 						ui.Text(c, policy.HostLabel(rule.Remote)).FontSize(9).FontWeight(600).TextColor(p.Brand)
 					})
-					ui.Text(c, t("禁止 ", "No ")+rule.Deny.Label()).FontSize(10.5).TextColor(p.Ink).
-						Grow(1).SingleLine().Ellipsis("…")
+					ui.Text(c, t("禁止 ", "No ")+rule.Deny.Label()).FontSize(10.5).FontWeight(500).TextColor(p.Ink).
+						SingleLine().Shrink(0)
+					if rule.Reroute != "" {
+						ui.Text(c, t("改派 → @", "Hand to → @")+rule.Reroute).FontSize(9.5).
+							FontWeight(500).TextColor(p.Green).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+					} else {
+						ui.Box(c).Grow(1)
+					}
 					if ui.Button(c, t("删除", "Remove")).FontSize(9.5).Clicked() {
 						a.removeChannelPolicy(ch.ID, rule.ID)
 					}
 				})
+				summary := rule.Why
 				if rule.Match != "" {
-					ui.Text(c, t("仅当涉及：", "Only when it touches: ")+rule.Match).FontSize(9.5).
-						TextColor(p.Muted).SingleLine().Ellipsis("…")
+					summary += t(" · 仅当涉及：", " · only when: ") + rule.Match
 				}
-				ui.Text(c, rule.Why).FontSize(9.5).TextColor(p.Muted).MaxLines(2)
-				if rule.Reroute != "" {
-					ui.Text(c, t("改派 → @", "Hand to → @")+rule.Reroute).FontSize(9.5).
-						FontWeight(500).TextColor(p.Green)
+				if summary != "" {
+					ui.Text(c, summary).FontSize(9.5).TextColor(p.Muted).FillWidth().
+						SingleLine().Ellipsis("…").Tooltip(summary)
 				}
 			})
 		}
@@ -632,7 +639,7 @@ func (a *App) memberSkillsBlock(c *ui.Context, ch channels.Channel, m channels.M
 	if len(claimed) == 0 && len(unclaimed) == 0 {
 		return
 	}
-	ui.Column(c.Key("ch-skills:"+m.ID)).FillWidth().Gap(4).Children(func() {
+	ui.Column(c.Key("ch-skills:" + m.ID)).FillWidth().Gap(4).Children(func() {
 		ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
 			title := t("技能核实", "Skills check")
 			// Say where the answer came from: an agent's own list is authoritative,

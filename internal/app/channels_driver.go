@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/policy"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/codebay-labs/codebay-go/internal/skillsapi"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
@@ -97,6 +99,7 @@ type channelsState struct {
 	refocus              bool
 	expandedTools        map[int64]bool
 	expandedToolItems    map[string]bool
+	expandedCodeBlocks   map[string]bool // msgID:blockIndex -> code block fully expanded
 	expandedMembers      map[string]bool // memberID -> details expanded (default collapsed)
 	loaded               bool
 
@@ -154,24 +157,40 @@ type channelsState struct {
 	topicModalErr       string
 
 	// Add / Edit member modal.
-	memModalOpen        bool
-	memModalChannelID   string
-	memModalEditID      string
-	memModalHandle      string
-	memModalDisplay     string
-	memModalAgent       string
-	memModalModel       string
-	memModalRoleKind    channels.RoleKind
-	memModalRoleCustom  string
-	memModalKind        channels.MemberKind
-	memModalRemote      string
-	memModalWorkDir     string
-	memModalRole        string
-	memModalPersona     string
-	memModalSkills      string
-	memModalAutoApprove bool
-	memModalEnabled     bool
-	memModalErr         string
+	memModalOpen           bool
+	memModalChannelID      string
+	memModalEditID         string
+	memModalHandle         string
+	memModalDisplay        string
+	memModalAgent          string
+	memModalModel          string
+	memModalRoleKind       channels.RoleKind
+	memModalRoleCustom     string
+	memModalKind           channels.MemberKind
+	memModalRemote         string
+	memModalWorkDir        string
+	memModalRole           string
+	memModalPersona        string
+	memModalSkills         string
+	memModalAutoApprove    bool
+	memModalEnabled        bool
+	memModalProjectPopover bool
+	memModalErr            string
+	memModalReuseNotice    string
+	memModalTab            int
+	memModalAgentsHost     string
+	memModalAgentsLoading  bool
+	memModalAgentsErr      string
+	memModalAgentInstalls  map[string]string
+	memModalAgentNotice    string
+	memModalAgentsSeq      int
+	memModalAgentsTimer    *time.Timer
+	memModalSkillOptions   []skillsapi.Skill
+	memModalSkillsHost     string
+	memModalSkillsLoading  bool
+	memModalSkillsErr      string
+	memModalSkillsSeq      int
+	memModalSkillsTimer    *time.Timer
 
 	// Delete confirmation modals.
 	confirmDeleteID         string
@@ -203,6 +222,7 @@ func (a *App) initChannelsAt(dbPath string) {
 		mentionEsc:           map[string]string{},
 		expandedTools:        map[int64]bool{},
 		expandedToolItems:    map[string]bool{},
+		expandedCodeBlocks:   map[string]bool{},
 		expandedMembers:      map[string]bool{},
 		sessions:             map[string]*channelMemberSession{},
 		knownSessions:        map[string]bool{},

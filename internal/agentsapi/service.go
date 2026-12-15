@@ -42,8 +42,8 @@ type AgentSettings struct {
 type ScanParams struct {
 	ProjectID string `json:"project_id"`
 	// Home overrides the user directory a scan reads; empty uses this process's.
-	Home        string                                `json:"home,omitempty"`
-	ProjectPath string                                `json:"project_path"`
+	Home        string                   `json:"home,omitempty"`
+	ProjectPath string                   `json:"project_path"`
 	Worktrees   []string                 `json:"worktrees,omitempty"`
 	Agents      map[string]AgentSettings `json:"agents,omitempty"`
 	Since       *time.Time               `json:"since,omitempty"`
@@ -195,15 +195,42 @@ func (s *Service) Resolve(ctx context.Context, raw json.RawMessage) (any, error)
 	return map[string]any{"spec": spec}, nil
 }
 
+// KindsParams is the optional request body of agents.list. Agents supplies the
+// per-agent executable overrides this host uses when resolving CLIs.
+type KindsParams struct {
+	Agents map[string]AgentSettings `json:"agents,omitempty"`
+}
+
 // Kinds is the built-in order every client shows, for a picker that must not
-// guess it.
-func (s *Service) Kinds(context.Context, json.RawMessage) (any, error) {
+// guess it. When asked, it also reports which built-ins resolve to an
+// executable on this host, so pickers can offer only what can actually run.
+func (s *Service) Kinds(_ context.Context, raw json.RawMessage) (any, error) {
+	var p KindsParams
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
+		}
+	}
+	resolver := launch.Machine{}.Resolver()
 	kinds := make([]string, 0, 6)
+	installed := make(map[string]string)
 	for _, kind := range agentadapters.NewRegistry().Builtins() {
-		kinds = append(kinds, string(kind.Kind()))
+		name := string(kind.Kind())
+		kinds = append(kinds, name)
+		agent, err := launch.Builtin(launch.Kind(name))
+		if err != nil {
+			continue
+		}
+		executable := agent.Executable
+		if override := p.Agents[name].ExecutablePath; override != nil && strings.TrimSpace(*override) != "" {
+			executable = strings.TrimSpace(*override)
+		}
+		if path, err := resolver.Resolve(executable); err == nil {
+			installed[name] = path
+		}
 	}
 
-	return map[string]any{"kinds": kinds, "count": len(kinds)}, nil
+	return map[string]any{"kinds": kinds, "count": len(kinds), "installed": installed}, nil
 }
 
 // trim is the one normalization this package applies to ids: a stray newline

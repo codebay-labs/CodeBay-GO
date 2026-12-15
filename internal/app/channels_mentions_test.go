@@ -62,6 +62,51 @@ func TestChannelMentionSpansHighlightTokens(t *testing.T) {
 	}
 }
 
+// The view highlights an @token and the router wakes it; they must agree. A
+// highlighted @ that wakes nobody is the bug this pins — 汉字 glued to the token
+// used to light up in the bubble while ExtractMentions refused to trigger a turn.
+func TestChannelMentionHighlightMatchesRouting(t *testing.T) {
+	ch := channels.Channel{Members: []channels.Member{
+		{ID: "m1", Handle: "local-01", DisplayName: "Mac", Enabled: true},
+		{ID: "m2", Handle: "cc-01", DisplayName: "开发主力", Enabled: true},
+	}}
+	base := ui.Span{Size: 13}
+	hi := ui.Span{Size: 13, Weight: 600}
+	for _, text := range []string{
+		"可以@Mac机器，让他拉取代码",
+		"改完代码交给@Mac进行编译或单测",
+		"验证完成后@开发主力，将结果告诉他",
+		"请 @Mac 编译",
+		"邮箱 foo@Mac.com 不该匹配",
+		"@Macbook 不是 Mac",
+	} {
+		lit := map[string]bool{}
+		for _, s := range channelMentionSpans(ch, text, base, hi) {
+			if s.Weight != 600 {
+				continue
+			}
+			tok := strings.TrimPrefix(s.Text, "@")
+			for _, m := range ch.Members {
+				if strings.EqualFold(m.Label(), tok) || strings.EqualFold(m.Handle, tok) {
+					lit[m.ID] = true
+				}
+			}
+		}
+		routed := map[string]bool{}
+		for _, m := range channels.ExtractMentions(text, ch.Members, "") {
+			routed[m.ID] = true
+		}
+		if len(lit) != len(routed) {
+			t.Fatalf("%q: 高亮 %v 但唤醒 %v", text, lit, routed)
+		}
+		for id := range lit {
+			if !routed[id] {
+				t.Fatalf("%q: %s 被高亮却没被唤醒", text, id)
+			}
+		}
+	}
+}
+
 // TestChannelMentionClickAnswersMember proves the highlighted @token in a
 // member card is a live link: clicking it drafts a reply mention, as the
 // footer's reply action does.

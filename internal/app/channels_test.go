@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,8 +16,10 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/channels"
+	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/remotecache"
+	"github.com/codebay-labs/codebay-go/internal/skillsapi"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
@@ -230,9 +233,9 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 	tt := ui.NewTester(state.View, 1400, 860)
 	tt.Frame()
 
-	// Member cards start collapsed: logo + name + state only, details hidden.
-	if tt.HasText("/home/wu/project-a") || tt.HasText("职责：核心代码开发") {
-		t.Fatalf("member cards should start collapsed; texts = %v", tt.Texts())
+	// Member cards start compact: core identity/location shown, long role/persona folded.
+	if !tt.HasText("/home/wu/project-a") || tt.HasText("职责：核心代码开发") {
+		t.Fatalf("member cards should show core info with role folded; texts = %v", tt.Texts())
 	}
 	state.channels.expandedMembers[remoteM.ID] = true
 	state.channels.expandedMembers[localM.ID] = true
@@ -513,7 +516,12 @@ func TestChannelMemberCardCollapseToggle(t *testing.T) {
 			t.Fatalf("collapsed roster missing %q; texts = %v", want, tt.Texts())
 		}
 	}
-	for _, absent := range []string{"/tmp/beta-workdir", "职责：核心开发", "自动审批"} {
+	for _, want := range []string{"/tmp/beta-workdir", "@beta", "展开详情"} {
+		if !tt.HasText(want) {
+			t.Fatalf("collapsed roster missing core info %q; texts = %v", want, tt.Texts())
+		}
+	}
+	for _, absent := range []string{"职责：核心开发", "人设：", "自动审批"} {
 		if tt.HasText(absent) {
 			t.Fatalf("collapsed roster must hide %q; texts = %v", absent, tt.Texts())
 		}
@@ -534,7 +542,7 @@ func TestChannelMemberCardCollapseToggle(t *testing.T) {
 			t.Fatalf("expanded card missing %q; texts = %v", want, tt.Texts())
 		}
 	}
-	if tt.HasText("/tmp/beta-workdir") {
+	if tt.HasText("职责：本地验证") {
 		t.Fatalf("other member must stay collapsed; texts = %v", tt.Texts())
 	}
 
@@ -774,6 +782,374 @@ func TestMemberPicksItsOwnModel(tst *testing.T) {
 	}
 }
 
+// TestMemberModalWideLayout checks the member editor's vertical tabs at a
+// desktop window size: environment/engine and member profile each render their
+// own cards, and switching right still carries the model picker back.
+func TestMemberModalWideLayout(tst *testing.T) {
+	root, project := dockTestRepo(tst)
+	state := dockTestApp(tst, project, root)
+	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
+	tst.Cleanup(func() { state.closeChannels() })
+
+	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "宽屏群"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	m, err := state.channels.store.AddMember(channels.Member{
+		ChannelID: ch.ID, Handle: "mac", DisplayName: "Mac",
+		AgentKind: "claudeCode", WorkDir: root, Enabled: true,
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	state.selectTopic(ch.ID, ch.Topics[0].ID)
+
+	state.openEditMemberModal(m)
+	tt := ui.NewTester(state.channelsModals, 1400, 860)
+	tt.Frame()
+	texts := strings.Join(tt.Texts(), " | ")
+	for _, want := range []string{
+		t("环境与 Agent", "Environment & Agent"),
+		t("成员属性", "Member profile"),
+		t("工作环境与项目目录", "Environment & project directory"),
+		t("Agent 执行引擎", "Agent engine"),
+		t("默认模型配置", "Default model"),
+	} {
+		if !strings.Contains(texts, want) {
+			tst.Fatalf("missing %q in member modal; texts = %s", want, texts)
+		}
+	}
+	if err := tt.Click(t("成员属性", "Member profile")); err != nil {
+		tst.Fatalf("member profile tab missing: %v", err)
+	}
+	tt.Frame()
+	if state.channels.memModalTab != 1 {
+		tst.Fatalf("tab = %d, want member profile tab", state.channels.memModalTab)
+	}
+	texts = strings.Join(tt.Texts(), " | ")
+	for _, want := range []string{
+		t("群内身份与工种", "Identity & trade"),
+		t("职责与协作指令", "Role & collaboration instructions"),
+	} {
+		if !strings.Contains(texts, want) {
+			tst.Fatalf("missing %q in member profile tab; texts = %s", want, texts)
+		}
+	}
+	if strings.Contains(texts, t("工作环境与项目目录", "Environment & project directory")) {
+		tst.Fatalf("environment card still visible on member profile tab; texts = %s", texts)
+	}
+	if !strings.Contains(texts, t("受底部「自动审批工具调用」开关约束", "governed by the Auto-approve switch below")) {
+		tst.Fatalf("exec member type hint missing; texts = %s", texts)
+	}
+	if err := tt.Click(t("判断型（只读与给意见）", "Judges only")); err != nil {
+		tst.Fatalf("judge kind card missing: %v", err)
+	}
+	tt.Frame()
+	texts = strings.Join(tt.Texts(), " | ")
+	if !strings.Contains(texts, t("判断型默认采用只读分析策略", "Judges: read-only analysis")) ||
+		!strings.Contains(texts, t("建议关闭底部「自动审批工具调用」", "turning off Auto-approve below is recommended")) {
+		tst.Fatalf("judge member type hint missing; texts = %s", texts)
+	}
+	if err := tt.Click(t("设计型（文档与方案设计）", "Designs & docs")); err != nil {
+		tst.Fatalf("design kind card missing: %v", err)
+	}
+	tt.Frame()
+	if state.channels.memModalKind != channels.MemberDesign {
+		tst.Fatalf("kind = %q, want design", state.channels.memModalKind)
+	}
+	texts = strings.Join(tt.Texts(), " | ")
+	if !strings.Contains(texts, t("设计型负责文档、架构/前端/API 设计等方案产出", "Designs: writes docs and architecture")) {
+		tst.Fatalf("design member type hint missing; texts = %s", texts)
+	}
+}
+
+func TestMemberAgentSelectionFollowsEnvironment(t *testing.T) {
+	st := &channelsState{
+		memModalAgent: string(launch.Claude),
+		memModalModel: "sonnet",
+		memModalAgentInstalls: map[string]string{
+			string(launch.Codex):    "/usr/bin/codex",
+			string(launch.OpenCode): "/usr/bin/opencode",
+		},
+	}
+	a := &App{channels: st}
+	a.syncMemberAgentSelection(st)
+	if st.memModalAgent != string(launch.Codex) {
+		t.Fatalf("agent = %q, want first available %q", st.memModalAgent, launch.Codex)
+	}
+	if st.memModalModel != "" {
+		t.Fatalf("model = %q, want cleared after switching agent", st.memModalModel)
+	}
+
+	st.memModalAgent = string(launch.OpenCode)
+	st.memModalModel = "gpt-5"
+	a.syncMemberAgentSelection(st)
+	if st.memModalAgent != string(launch.OpenCode) || st.memModalModel != "gpt-5" {
+		t.Fatalf("available selection changed to %q/%q", st.memModalAgent, st.memModalModel)
+	}
+
+	// A local-only engine is available locally but disabled on a remote host,
+	// where the selection falls back with a notice.
+	st.memModalRemote = "vm121"
+	st.memModalAgent = string(launch.Antigravity)
+	st.memModalModel = "gemini"
+	st.memModalAgentNotice = ""
+	st.memModalAgentInstalls = map[string]string{
+		string(launch.Antigravity): "/usr/bin/agy",
+		string(launch.OpenCode):    "/usr/bin/opencode",
+	}
+	if got := a.memberModalAvailableKinds(st); len(got) != 1 || got[0] != launch.OpenCode {
+		t.Fatalf("remote available kinds = %v, want [opencode]", got)
+	}
+	a.syncMemberAgentSelection(st)
+	if st.memModalAgent != string(launch.OpenCode) || st.memModalModel != "" {
+		t.Fatalf("remote fallback = %q/%q, want opencode with cleared model", st.memModalAgent, st.memModalModel)
+	}
+	if !strings.Contains(st.memModalAgentNotice, "Antigravity") || !strings.Contains(st.memModalAgentNotice, "OpenCode") {
+		t.Fatalf("fallback notice = %q, want both engine names", st.memModalAgentNotice)
+	}
+}
+
+func TestRemoteMemberLocalOnlyEngineDisabled(tst *testing.T) {
+	root, project := dockTestRepo(tst)
+	state := dockTestApp(tst, project, root)
+	cache, err := remotecache.Open(filepath.Join(tst.TempDir(), "cache.sqlite"))
+	if err != nil {
+		tst.Fatal(err)
+	}
+	tst.Cleanup(func() { cache.Close() })
+	state.remoteCache = cache
+	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
+	tst.Cleanup(func() { state.closeChannels() })
+
+	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "远端群"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	m, err := state.channels.store.AddMember(channels.Member{
+		ChannelID: ch.ID, Handle: "far", DisplayName: "Far",
+		AgentKind: string(launch.Antigravity), Remote: "vm121", WorkDir: "/tmp/far", Enabled: true,
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	state.selectTopic(ch.ID, ch.Topics[0].ID)
+	state.cacheRemoteMemberAgents("ssh:vm121", map[string]string{
+		string(launch.Antigravity): "/opt/agy",
+		string(launch.OpenCode):    "/usr/bin/opencode",
+	})
+	state.openEditMemberModal(m)
+	tst.Cleanup(func() { state.resetMemberAgentDiscovery(state.channels) })
+
+	tt := ui.NewTester(state.channelsModals, 1400, 860)
+	tt.Frame()
+	texts := strings.Join(tt.Texts(), " | ")
+	if state.channels.memModalAgent != string(launch.OpenCode) {
+		tst.Fatalf("agent = %q, want fallback %q", state.channels.memModalAgent, launch.OpenCode)
+	}
+	if state.channels.memModalAgentNotice == "" {
+		tst.Fatal("fallback notice not set")
+	}
+	for _, want := range []string{
+		t("仅本地可用", "Local only"),
+		"1 / 6",
+		state.channels.memModalAgentNotice,
+	} {
+		if !strings.Contains(texts, want) {
+			tst.Fatalf("missing %q in remote member modal; texts = %s", want, texts)
+		}
+	}
+	if err := tt.Click("Antigravity"); err == nil {
+		tt.Frame()
+		if state.channels.memModalAgent != string(launch.OpenCode) {
+			tst.Fatalf("disabled local-only engine became selected: %q", state.channels.memModalAgent)
+		}
+	}
+}
+
+func TestMemberSkillDirectPicker(tst *testing.T) {
+	root, project := dockTestRepo(tst)
+	state := dockTestApp(tst, project, root)
+	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
+	tst.Cleanup(func() {
+		state.closeChannels()
+		if state.channels != nil {
+			state.resetMemberSkillDiscovery(state.channels)
+		}
+	})
+
+	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "技能群"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	state.selectTopic(ch.ID, ch.Topics[0].ID)
+	state.openAddMemberModal(ch.ID)
+	st := state.channels
+	st.memModalSkills = "develop, design"
+	st.memModalSkillOptions = []skillsapi.Skill{
+		{Name: "backend", Description: "API work"},
+		{Name: "ops", Description: "Deploy work"},
+		{Name: "develop", Description: "Feature work"},
+	}
+	st.memModalSkillsHost = memberSkillEnvKey(st.memModalRemote, st.memModalAgent, st.memModalWorkDir)
+
+	mt := ui.NewTester(state.channelsModals, 620, 940)
+	mt.Frame()
+	if err := mt.Click(t("成员属性", "Member profile")); err != nil {
+		tst.Fatal(err)
+	}
+	mt.Frame()
+	if err := mt.Click(t("添加技能标签", "Add skill tag")); err == nil {
+		tst.Fatal("manual skill text input should no longer be rendered")
+	}
+	if err := mt.Click(t("技能：", "Skill: ") + "backend"); err != nil {
+		tst.Fatalf("skill option missing: %v; texts = %v", err, mt.Texts())
+	}
+	mt.Frame()
+	skills := splitSkillsInput(st.memModalSkills)
+	if !slices.Contains(skills, "backend") {
+		tst.Fatalf("clicking option did not add skill: %v", skills)
+	}
+	if err := mt.Click(t("技能：", "Skill: ") + "backend"); err != nil {
+		tst.Fatal(err)
+	}
+	mt.Frame()
+	skills = splitSkillsInput(st.memModalSkills)
+	if slices.Contains(skills, "backend") {
+		tst.Fatalf("clicking selected option did not remove skill: %v", skills)
+	}
+	if err := mt.Click(t("技能：", "Skill: ") + "ops"); err != nil {
+		tst.Fatal(err)
+	}
+	mt.Frame()
+	if err := mt.Click(t("移除 ", "Remove ") + "ops"); err != nil {
+		tst.Fatalf("selected capsule delete button missing: %v; texts = %v", err, mt.Texts())
+	}
+	mt.Frame()
+	skills = splitSkillsInput(st.memModalSkills)
+	if slices.Contains(skills, "ops") {
+		tst.Fatalf("capsule delete button did not remove skill: %v", skills)
+	}
+	if !slices.Contains(skills, "develop") || !slices.Contains(skills, "design") {
+		tst.Fatalf("existing selections were lost: %v", skills)
+	}
+}
+
+func TestRemoteMemberAgentsShowCachedListWhileRefreshing(t *testing.T) {
+	cache, err := remotecache.Open(filepath.Join(t.TempDir(), "remote-cache.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cache.Close()
+	a := &App{remoteCache: cache}
+	st := &channelsState{memModalOpen: true, memModalRemote: "vm121"}
+	a.channels = st
+	a.cacheRemoteMemberAgents("ssh:vm121", map[string]string{
+		string(launch.Codex): "/usr/bin/codex",
+	})
+
+	a.ensureMemberAgentList(st)
+	t.Cleanup(func() { a.resetMemberAgentDiscovery(st) })
+	if !st.memModalAgentsLoading {
+		t.Fatal("cached remote host should still refresh in the background")
+	}
+	if got := st.memModalAgentInstalls[string(launch.Codex)]; got != "/usr/bin/codex" {
+		t.Fatalf("cached install = %q, want /usr/bin/codex", got)
+	}
+	if got := a.memberModalAvailableKinds(st); len(got) != 1 || got[0] != launch.Codex {
+		t.Fatalf("available kinds = %v, want [codex]", got)
+	}
+}
+
+func TestMemberReuseAndCrossChannelCopy(tst *testing.T) {
+	root, project := dockTestRepo(tst)
+	state := dockTestApp(tst, project, root)
+	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
+	tst.Cleanup(func() {
+		if state.channels != nil {
+			state.resetMemberAgentDiscovery(state.channels)
+			state.resetMemberSkillDiscovery(state.channels)
+		}
+		state.closeChannels()
+	})
+
+	srcCh, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "文档频道"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	dstCh, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "研发频道"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	src, err := state.channels.store.AddMember(channels.Member{
+		ChannelID:   srcCh.ID,
+		Handle:      "docs",
+		DisplayName: "文档编写",
+		AgentKind:   string(launch.Claude),
+		Model:       "strong-model",
+		RoleKind:    channels.RoleDesign,
+		Kind:        channels.MemberDesign,
+		WorkDir:     root,
+		Role:        "负责架构与 API 文档",
+		Persona:     "先给结论再给细节",
+		Skills:      []string{"develop", "shandian"},
+		AutoApprove: true,
+		Enabled:     true,
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	state.refreshChannelsCache(dstCh.ID, dstCh.Topics[0].ID)
+	state.openAddMemberModal(dstCh.ID)
+	st := state.channels
+	state.applyMemberReuseToModal(st, src, srcCh.Name)
+
+	if st.memModalHandle != "docs" || st.memModalDisplay != "文档编写" || st.memModalModel != "strong-model" ||
+		st.memModalKind != channels.MemberDesign || st.memModalRoleKind != channels.RoleDesign ||
+		st.memModalRole != src.Role || st.memModalPersona != src.Persona ||
+		!slices.Equal(splitSkillsInput(st.memModalSkills), src.Skills) {
+		tst.Fatalf("reused modal did not copy config: handle=%q model=%q kind=%q skills=%v",
+			st.memModalHandle, st.memModalModel, st.memModalKind, splitSkillsInput(st.memModalSkills))
+	}
+	if st.memModalTab != 1 || !strings.Contains(st.memModalReuseNotice, "#文档频道") || !strings.Contains(st.memModalReuseNotice, "@docs") {
+		tst.Fatalf("reuse feedback = tab %d notice %q", st.memModalTab, st.memModalReuseNotice)
+	}
+
+	mt := ui.NewTester(state.channelsModals, 1400, 860)
+	mt.Frame()
+	if texts := strings.Join(mt.Texts(), " | "); !strings.Contains(texts, "复用已有成员") || !strings.Contains(texts, st.memModalReuseNotice) {
+		tst.Fatalf("reuse controls missing from modal: %s", texts)
+	}
+
+	clone, err := state.copyMemberToChannel(src, dstCh.ID)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	if clone.ID == src.ID || clone.ChannelID != dstCh.ID || clone.Handle != "docs" ||
+		clone.DisplayName != src.DisplayName || clone.Model != src.Model || clone.Role != src.Role ||
+		clone.Persona != src.Persona || !slices.Equal(clone.Skills, src.Skills) || clone.SessionID != "" {
+		tst.Fatalf("copied member = %+v, want cloned config with new identity/empty session", clone)
+	}
+
+	state.applyMemberReuseToModal(st, src, srcCh.Name)
+	if st.memModalHandle != "docs-2" {
+		tst.Fatalf("handle after conflict = %q, want docs-2", st.memModalHandle)
+	}
+	second, err := state.copyMemberToChannel(src, dstCh.ID)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	if second.Handle != "docs-2" || second.ID == clone.ID {
+		tst.Fatalf("second copy = %+v", second)
+	}
+	if srcChAfter, err := state.channels.store.GetChannel(srcCh.ID); err != nil || len(srcChAfter.Members) != 1 {
+		tst.Fatalf("source channel changed: members=%d err=%v", len(srcChAfter.Members), err)
+	}
+	if dstAfter, err := state.channels.store.GetChannel(dstCh.ID); err != nil || len(dstAfter.Members) != 2 {
+		tst.Fatalf("target channel members=%d err=%v, want 2", len(dstAfter.Members), err)
+	}
+}
+
 // TestChannelChatReturnsToItsNewestMessage pins the chat's place across a mode
 // switch: leaving Channels and coming back must show the newest message, not
 // drop the reader at the top of the topic.
@@ -846,6 +1222,10 @@ func TestCustomTradeTopicRecencyAndDelete(tst *testing.T) {
 
 	state.openAddMemberModal(ch.ID)
 	mt := ui.NewTester(state.channelsModals, 620, 940)
+	mt.Frame()
+	if err := mt.Click(t("成员属性", "Member profile")); err != nil {
+		tst.Fatalf("member profile tab missing: %v; texts = %v", err, mt.Texts())
+	}
 	mt.Frame()
 	if err := mt.Click(t("自定义工种", "Custom trade")); err != nil {
 		tst.Fatalf("no custom trade input: %v; texts = %v", err, mt.Texts())
@@ -1081,5 +1461,101 @@ func TestChannelStopMemberButton(t *testing.T) {
 	}
 	if !tt.HasText("已中断") {
 		t.Fatalf("cancelled card should read 已中断; texts = %v", tt.Texts())
+	}
+}
+
+// TestChannelCompactPresentation pins the readability pass: [[topic:...]]
+// metadata is stripped silently, code blocks show their path and collapse past the
+// limit, the top bar drops the channel prefix, quick @ chips show member state,
+// and topic times use the short form.
+func TestChannelCompactPresentation(t *testing.T) {
+	root, project := dockTestRepo(t)
+	state := dockTestApp(t, project, root)
+	state.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
+	t.Cleanup(func() { state.closeChannels() })
+
+	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "客伴开发"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead, err := state.channels.store.AddMember(channels.Member{ChannelID: ch.ID, Handle: "mac", DisplayName: "Mac", AgentKind: "claudeCode", WorkDir: root, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := state.channels.store.AddMember(channels.Member{ChannelID: ch.ID, Handle: "dev", DisplayName: "开发主力", AgentKind: "codex", WorkDir: root, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch.LeadMemberID = lead.ID
+	if _, err := state.channels.store.UpdateChannel(ch); err != nil {
+		t.Fatal(err)
+	}
+	top, err := state.channels.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "排查导购菜单隐藏", Kind: channels.TopicInvestigate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := state.channels.store.AppendMessage(channels.Message{
+		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser,
+		Text: "请排查 [[topic:investigate|客伴 1.0 淘宝导购菜单隐藏]]", Status: channels.MessageDone, CreatedAt: time.Now().Add(-time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code := strings.Repeat("const item = 1\n", 14)
+	if _, err := state.channels.store.AppendMessage(channels.Message{
+		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: peer.ID,
+		Text:   "排查结论\n\n```ts title=front/qn-seller/src/layouts/XDLayout.tsx:88-100\n" + code + "```\n",
+		Status: channels.MessageDone, CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	state.selectTopic(ch.ID, top.ID)
+	state.switchMode(workspace.Channels)
+	state.dockCollapsed = false
+	tt := ui.NewTester(state.View, 1400, 900)
+	tt.Frame()
+	tt.Frame()
+
+	if !tt.HasText("请排查") {
+		t.Fatalf("message body must remain visible after stripping the tag; texts = %v", tt.Texts())
+	}
+	for _, raw := range []string{"[[topic:", "话题已归档", "内部指令"} {
+		if tt.HasText(raw) {
+			t.Fatalf("topic tag metadata %q must stay hidden", raw)
+		}
+	}
+	if !tt.HasText("front/qn-seller/src/layouts/XDLayout.tsx:88-100") {
+		t.Fatalf("code block header must show the path; texts = %v", tt.Texts())
+	}
+	if !tt.HasText("展开全部代码") {
+		t.Fatalf("long code block must offer expand; texts = %v", tt.Texts())
+	}
+	if err := tt.Click("展开全部代码"); err != nil {
+		t.Fatalf("expand code button not clickable: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("收起") {
+		t.Fatalf("expanded code block must offer collapse; texts = %v", tt.Texts())
+	}
+	if len(state.channels.expandedCodeBlocks) != 1 {
+		t.Fatalf("expanded code state not recorded: %v", state.channels.expandedCodeBlocks)
+	}
+	// Breadcrumb now shows just [kind] title: the channel name appears once (sidebar).
+	count := 0
+	for _, s := range tt.Texts() {
+		if s == "# "+ch.Name {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("channel name appeared %d times; breadcrumb must not repeat it", count)
+	}
+	if !tt.HasText("主理") || !tt.HasText("已响应") {
+		t.Fatalf("quick @ chips must show lead/responded state; texts = %v", tt.Texts())
+	}
+	if got := relativeCompact(time.Now().Add(-17 * time.Hour)); got != "17h" {
+		t.Fatalf("relativeCompact(17h) = %q", got)
+	}
+	if got := relativeCompact(time.Now().Add(-26 * time.Hour)); got != "1d" {
+		t.Fatalf("relativeCompact(1d) = %q", got)
 	}
 }

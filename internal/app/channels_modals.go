@@ -2,7 +2,6 @@ package app
 
 import (
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -86,7 +85,12 @@ func (a *App) openAddMemberModal(channelID string) {
 	st.memModalSkills = ""
 	st.memModalAutoApprove = false
 	st.memModalEnabled = true
+	st.memModalProjectPopover = false
 	st.memModalErr = ""
+	st.memModalReuseNotice = ""
+	st.memModalTab = 0
+	a.resetMemberAgentDiscovery(st)
+	a.resetMemberSkillDiscovery(st)
 
 	if ch, ok := a.activeChannel(); ok && ch.ID == channelID {
 		for _, pr := range a.projectList {
@@ -119,7 +123,12 @@ func (a *App) openEditMemberModal(m channels.Member) {
 	st.memModalSkills = strings.Join(m.Skills, ", ")
 	st.memModalAutoApprove = m.AutoApprove
 	st.memModalEnabled = m.Enabled
+	st.memModalProjectPopover = false
 	st.memModalErr = ""
+	st.memModalReuseNotice = ""
+	st.memModalTab = 0
+	a.resetMemberAgentDiscovery(st)
+	a.resetMemberSkillDiscovery(st)
 }
 
 // roleKindChoices offers the built-in trades plus every custom one already used
@@ -180,7 +189,7 @@ func (a *App) channelsModals(c *ui.Context) {
 								}
 								seen[pr.Name] = true
 								name := pr.Name
-								chip := ui.ButtonBase(c.Key("ch-pick-proj:" + name)).Height(20).Padding(0, 7).Radius(5).
+								chip := ui.ButtonBase(c.Key("ch-pick-proj:"+name)).Height(20).Padding(0, 7).Radius(5).
 									Background(p.Chip).Label(name)
 								if chip.Hovered() {
 									chip.Background(p.ChipHover)
@@ -257,7 +266,7 @@ func (a *App) channelsModals(c *ui.Context) {
 						for _, k := range []channels.TopicKind{channels.TopicFeature, channels.TopicBug, channels.TopicInvestigate, channels.TopicGeneral} {
 							label, tint := topicKindMeta(k, p)
 							active := st.topicModalKind == k
-							btn := ui.ButtonBase(c.Key("modal-top-kind:" + string(k))).Height(26).Padding(0, 10).Radius(6).Label(label)
+							btn := ui.ButtonBase(c.Key("modal-top-kind:"+string(k))).Height(26).Padding(0, 10).Radius(6).Label(label)
 							if active {
 								btn.Background(hexaAlpha(tint, 0.16)).Border(1, tint)
 							} else {
@@ -321,249 +330,16 @@ func (a *App) channelsModals(c *ui.Context) {
 	// 3. Add / Edit Member Modal.
 	if st.memModalOpen {
 		open := true
-		ui.Modal(c, &open, func() {
-			title := t("添加成员", "Add member")
-			if st.memModalEditID != "" {
-				title = t("编辑成员", "Edit member")
-			}
-			ui.Column(c).Width(520).Gap(9).Children(func() {
-				ui.Text(c, title).FontSize(15).Bold().TextColor(p.Ink)
-
-				if len(a.projectList) > 0 {
-					ui.Column(c).FillWidth().Gap(4).Children(func() {
-						ui.Text(c, t("从已有项目快速填入地址（本地 / 远端）", "Quick-fill endpoint from existing projects")).FontSize(10.5).TextColor(p.Muted)
-						ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
-							for _, pr := range a.projectList {
-								proj := pr
-								loc := t("本地", "local")
-								if proj.Remote != "" {
-									loc = proj.Remote
-								}
-								label := fmt.Sprintf("%s (%s)", proj.Name, loc)
-								chip := ui.ButtonBase(c.Key("mem-pick-proj:" + proj.ID)).Height(21).Padding(0, 7).Radius(5).
-									Background(p.Chip).Label(label).Tooltip(proj.Path)
-								if chip.Hovered() {
-									chip.Background(p.ChipHover)
-								}
-								chip.Children(func() {
-									ui.Text(c, label).FontSize(10).TextColor(p.Ink)
-								})
-								if chip.Clicked() {
-									st.memModalRemote = proj.Remote
-									st.memModalWorkDir = proj.Path
-									if strings.TrimSpace(st.memModalHandle) == "" {
-										if proj.Remote != "" {
-											st.memModalHandle = "远端-" + proj.Name
-										} else {
-											st.memModalHandle = "本机-" + proj.Name
-										}
-									}
-								}
-							}
-						})
-					})
-				}
-
-				ui.Row(c).FillWidth().Gap(8).Children(func() {
-					ui.Column(c).Grow(1).Gap(3).Children(func() {
-						ui.Text(c, t("@标识（Handle，群内唯一）", "@Handle (unique in channel)")).FontSize(11).TextColor(p.Muted)
-						ui.TextInput(c, &st.memModalHandle).AutoFocus().Placeholder(t("如 远端Claude / 本机验证", "e.g. remote-claude / local-verify")).FillWidth()
-					})
-					ui.Column(c).Grow(1).Gap(3).Children(func() {
-						ui.Text(c, t("显示名（优先显示，也可直接 @）", "Display name (shown everywhere & mentionable)")).FontSize(11).TextColor(p.Muted)
-						ui.TextInput(c, &st.memModalDisplay).Placeholder(t("如 Dev / Mac", "e.g. Dev / Mac")).FillWidth()
-					})
-				})
-
-				ui.Column(c).FillWidth().Gap(4).Children(func() {
-					ui.Text(c, t("工种（决定默认模型与该派什么活，可自定义）", "Trade (sets the default model and what work fits; custom allowed)")).
-						FontSize(11).TextColor(p.Muted)
-					ui.Row(c).FillWidth().Wrap().Gap(5).Children(func() {
-						for _, rk := range a.roleKindChoices() {
-							role := rk
-							label := role.Label()
-							chip := ui.ButtonBase(c.Key("mem-role:"+string(role))).Height(23).Padding(0, 8).Radius(6).Label(label)
-							if st.memModalRoleKind == role {
-								chip.Background(hexaAlpha(p.Brand, 0.16)).Border(1, p.Brand)
-							} else {
-								chip.Background(p.Chip)
-								if chip.Hovered() {
-									chip.Background(p.ChipHover)
-								}
-							}
-							chip.Children(func() {
-								col := p.Ink
-								if st.memModalRoleKind == role {
-									col = p.Brand
-								}
-								ui.Text(c, label).FontSize(10.5).TextColor(col).MaxWidth(120).SingleLine().Ellipsis("…")
-							})
-							if chip.Clicked() {
-								st.memModalRoleKind = role
-								// Only a built-in trade suggests a kind; a custom one
-								// says nothing about tools, so the owner's choice stands.
-								if slices.Contains(channels.RoleKinds, role) {
-									st.memModalKind = role.SuggestedKind()
-								}
-							}
-						}
-					})
-					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-						add := func() {
-							if r := channels.NormalizeRoleKind(channels.RoleKind(st.memModalRoleCustom)); r != channels.RoleNone {
-								st.memModalRoleKind = r
-								st.memModalRoleCustom = ""
-							}
-						}
-						if ui.TextInput(c, &st.memModalRoleCustom).Grow(1).
-							Label(t("自定义工种", "Custom trade")).
-							Placeholder(t("自定义工种，如 编译验证 / 数据核对 / 埋点", "Custom trade, e.g. build-verify")).Submitted() {
-							add()
-						}
-						if ui.Button(c, t("添加", "Add")).FontSize(10).Clicked() {
-							add()
-						}
-					})
-					if hint := st.memModalRoleKind.DefaultModelHint(); hint != "" {
-						ui.Text(c, t("这类活通常用：", "Usually wants: ")+hint).FontSize(10).TextColor(p.Faint)
-					}
-				})
-
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, t("成员类型", "Member type")).FontSize(11).TextColor(p.Muted).Shrink(0)
-					for _, mk := range []channels.MemberKind{channels.MemberExec, channels.MemberJudge} {
-						kind := mk
-						label := t("产能型（在机器上干活）", "Executes on a machine")
-						if kind == channels.MemberJudge {
-							label = t("判断型（只读与给意见）", "Judges only")
-						}
-						chip := ui.ButtonBase(c.Key("mem-kind:"+string(kind))).Height(23).Padding(0, 8).Radius(6).Label(label)
-						if st.memModalKind == kind {
-							chip.Background(hexaAlpha(p.Green, 0.16)).Border(1, p.Green)
-						} else {
-							chip.Background(p.Chip)
-							if chip.Hovered() {
-								chip.Background(p.ChipHover)
-							}
-						}
-						chip.Children(func() {
-							col := p.Ink
-							if st.memModalKind == kind {
-								col = p.Green
-							}
-							ui.Text(c, label).FontSize(10.5).TextColor(col)
-						})
-						if chip.Clicked() {
-							st.memModalKind = kind
-						}
-					}
-				})
-				if st.memModalKind == channels.MemberJudge {
-					ui.Text(c, t("判断型成员不执行命令、不改文件，也不会被派去做需要工具链的活。", "A judging member runs no commands, edits no files, and is never routed toolchain work.")).
-						FontSize(10).TextColor(p.Faint).MaxLines(2)
-				}
-
-				ui.Column(c).FillWidth().Gap(4).Children(func() {
-					ui.Text(c, t("Agent 类型", "Agent")).FontSize(11).TextColor(p.Muted)
-					ui.Row(c).FillWidth().Wrap().Gap(5).Children(func() {
-						for _, k := range launch.BuiltinKinds() {
-							ag, err := launch.Builtin(k)
-							if err != nil {
-								continue
-							}
-							kind := string(ag.Kind)
-							active := st.memModalAgent == kind
-							chip := ui.ButtonBase(c.Key("mem-ag:" + kind)).Height(24).Padding(0, 8).Radius(6).Label(ag.Name)
-							if active {
-								chip.Background(hexaAlpha(p.Brand, 0.16)).Border(1, p.Brand)
-							} else {
-								chip.Background(p.Chip)
-								if chip.Hovered() {
-									chip.Background(p.ChipHover)
-								}
-							}
-							chip.Children(func() {
-								ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-									AgentMark(c, kind, 12, p.Ink)
-									ui.Text(c, ag.Name).FontSize(10.5).TextColor(p.Ink)
-								})
-							})
-							if chip.Clicked() {
-								if st.memModalAgent != kind {
-									st.memModalModel = "" // another agent's models are its own
-								}
-								st.memModalAgent = kind
-							}
-						}
-					})
-				})
-
-				ui.Row(c).FillWidth().Gap(8).Children(func() {
-					ui.Column(c).Width(180).Gap(3).Children(func() {
-						ui.Text(c, t("远端 SSH 主机（留空=本地）", "SSH host (empty = local)")).FontSize(11).TextColor(p.Muted)
-						ui.TextInput(c, &st.memModalRemote).Placeholder(t("留空表示本机，或填 vm121", "Empty for local, or SSH alias")).FillWidth()
-					})
-					ui.Column(c).Grow(1).Gap(3).Children(func() {
-						ui.Text(c, t("唯一项目地址（绝对路径）", "Project directory (absolute path)")).FontSize(11).TextColor(p.Muted)
-						ui.TextInput(c, &st.memModalWorkDir).Placeholder("/Users/... or /home/...").FillWidth()
-					})
-				})
-
-				ui.Column(c).FillWidth().Gap(3).Children(func() {
-					ui.Text(c, t("模型（默认跟随 Agent 自己的设置）", "Model (default follows the agent's own setting)")).FontSize(11).TextColor(p.Muted)
-					a.memberModelPicker(c, st)
-				})
-
-				ui.Column(c).FillWidth().Gap(3).Children(func() {
-					ui.Text(c, t("职责（Role，展示给全群成员）", "Role (visible to all channel members)")).FontSize(11).TextColor(p.Muted)
-					ui.TextInput(c, &st.memModalRole).Placeholder(t("例如：负责编写与重构代码 / 负责本机编译验证与查测试库", "e.g. Implement code / Local build verification & DB queries")).FillWidth()
-				})
-
-				ui.Column(c).FillWidth().Gap(3).Children(func() {
-					ui.Text(c, t("技能标签（逗号分隔，帮助其他成员知道何时 @ 他）", "Skills (comma-separated)")).FontSize(11).TextColor(p.Muted)
-					ui.TextInput(c, &st.memModalSkills).Placeholder(t("例如：make test, make build, redash-dev, shandian", "e.g. make test, make build, redash-dev")).FillWidth()
-				})
-
-				ui.Column(c).FillWidth().Gap(3).Children(func() {
-					ui.Text(c, t("人设与协作指令（Persona，随时修改即时生效）", "Persona & instructions (hot-reloaded on next turn)")).FontSize(11).TextColor(p.Muted)
-					ui.TextInput(c, &st.memModalPersona).Placeholder(t("例如：改完代码后简明总结改动并 @Mac 执行测试", "e.g. Summarize edits and @Mac to run tests")).FillWidth()
-				})
-
-				ui.Row(c).FillWidth().Gap(16).AlignItems(ui.Center).Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						a.switchControl(c, &st.memModalEnabled)
-						ui.Text(c, t("启用成员", "Enabled")).FontSize(11.5).TextColor(p.Ink)
-					})
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						a.switchControl(c, &st.memModalAutoApprove)
-						ui.Text(c, t("自动审批工具调用", "Auto-approve tool calls")).FontSize(11.5).TextColor(p.Ink)
-					})
-				})
-
-				if st.memModalErr != "" {
-					ui.Text(c, st.memModalErr).FontSize(11).TextColor(p.Red)
-				}
-
-				ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Children(func() {
-					if ui.Button(c, t("取消", "Cancel")).Clicked() {
-						st.memModalOpen = false
-						open = false
-					}
-					saveLabel := t("添加成员", "Add member")
-					if st.memModalEditID != "" {
-						saveLabel = t("保存更新", "Save changes")
-					}
-					if ui.PrimaryButton(c, saveLabel).Clicked() {
-						if a.commitMemberModal() {
-							st.memModalOpen = false
-							open = false
-						}
-					}
-				})
-			})
+		ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
+			backdrop.Background(ui.RGBA(15, 23, 42, 0.38))
+			panel.Padding(0).Radius(14).Background(p.Surface).Border(1, p.Edge).
+				Shadow(0, 20, 50, 0, ui.RGBA(0, 0, 0, 0.28)).Clip()
+			a.channelMemberModal(c, &open, panel)
 		})
 		if !open {
 			st.memModalOpen = false
+			a.resetMemberAgentDiscovery(st)
+			a.resetMemberSkillDiscovery(st)
 		}
 	}
 
@@ -794,10 +570,12 @@ func (a *App) commitMemberModal() bool {
 	workDir := strings.TrimSpace(st.memModalWorkDir)
 	if handle == "" {
 		st.memModalErr = t("请填写成员的 @标识（Handle）。", "Member @handle is required.")
+		st.memModalTab = 0
 		return false
 	}
 	if workDir == "" {
 		st.memModalErr = t("请填写成员的唯一项目地址。", "Member project directory is required.")
+		st.memModalTab = 0
 		return false
 	}
 	agentKind := strings.TrimSpace(st.memModalAgent)

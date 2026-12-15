@@ -232,6 +232,77 @@ func TestExtractMentions(t *testing.T) {
 	}
 }
 
+// Chinese has no word spaces, so an @ glued to 汉字 must still wake the member;
+// ASCII adjacency stays an email or a longer handle, not a mention.
+func TestExtractMentionsChineseAdjacency(t *testing.T) {
+	members := []Member{
+		{ID: "m1", Handle: "local-01", DisplayName: "Mac", Enabled: true},
+		{ID: "m2", Handle: "cc-01", DisplayName: "开发主力", Enabled: true},
+	}
+	cases := []struct {
+		text string
+		want string
+	}{
+		{"可以@Mac机器，让他拉取代码", "m1"},
+		{"改完代码交给@Mac进行编译或单测", "m1"},
+		{"验证完成后@开发主力，将结果告诉他", "m2"},
+		{"请@Mac编译", "m1"},
+		{"请 @Mac 编译", "m1"},
+		{"邮箱 foo@Mac.com 不该匹配", ""},
+		{"@Macbook 不是 Mac", ""},
+	}
+	for _, tc := range cases {
+		var ids []string
+		for _, m := range ExtractMentions(tc.text, members, "") {
+			ids = append(ids, m.ID)
+		}
+		if got := strings.Join(ids, ","); got != tc.want {
+			t.Errorf("%q -> %q, want %q", tc.text, got, tc.want)
+		}
+	}
+}
+
+// The roster must say who is mid-turn and how each member hands work back —
+// otherwise the lead guesses ownership from whether a reply happens to exist.
+func TestRosterCarriesStateAndPersona(t *testing.T) {
+	ch := Channel{Members: []Member{
+		{ID: "lead", Handle: "mac", DisplayName: "Mac", Enabled: true},
+		{ID: "dev", Handle: "cc-01", DisplayName: "开发主力", Enabled: true,
+			Persona: "改完代码必须 @Mac ，让他编译。写 @ 时前后都要留空格。"},
+		{ID: "ops", Handle: "orb", DisplayName: "BUG排查", Enabled: true},
+	}}
+	states := map[string]MemberState{"dev": MemberRunning}
+	out := BuildPrompt(ch, Topic{}, ch.Members[0], nil, states, true, false)
+	for _, want := range []string{
+		"状态: 执行中", "状态: 空闲",
+		"协作约定: 改完代码必须 Mac ，让他编译。写 @ 时前后都要留空格。",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("roster missing %q:\n%s", want, out)
+		}
+	}
+}
+
+// A warm session skips the roster, so the lead's dispatch duty needs repeating
+// or it fades over a long topic and the lead starts doing the work itself.
+func TestLeadWarmSessionKeepsDispatchDuty(t *testing.T) {
+	ch := Channel{LeadMemberID: "lead", Members: []Member{
+		{ID: "lead", Handle: "mac", Enabled: true},
+		{ID: "dev", Handle: "cc-01", Enabled: true},
+	}}
+	lead, dev := ch.Members[0], ch.Members[1]
+	if out := BuildPrompt(ch, Topic{}, lead, nil, nil, false, false); !strings.Contains(out, promptLeadWarmHint) {
+		t.Fatalf("warm lead prompt lost the dispatch duty:\n%s", out)
+	}
+	if out := BuildPrompt(ch, Topic{}, dev, nil, nil, false, false); strings.Contains(out, promptLeadWarmHint) {
+		t.Fatalf("non-lead got the lead hint:\n%s", out)
+	}
+	out := BuildPrompt(ch, Topic{}, lead, nil, nil, false, true)
+	if !strings.Contains(out, promptLeadWarmHint) || !strings.Contains(out, promptTopicMetaHintPrefix) {
+		t.Fatalf("warm lead and topic-meta hints must coexist:\n%s", out)
+	}
+}
+
 func TestInferAndParseTopicMeta(t *testing.T) {
 	members := []Member{
 		{ID: "m1", Handle: "远端-keban", DisplayName: "Dev", Enabled: true},
@@ -259,6 +330,12 @@ func TestInferAndParseTopicMeta(t *testing.T) {
 		}
 	}
 
+	// Metadata markup embedded in user text must not pollute inferred topics.
+	title, kind := InferTopicMeta("@Dev 登录接口报 504 超时 bug，修复一下 [[topic:feature|错误标签]]", members)
+	if kind != TopicBug || strings.Contains(title, "topic:") || strings.Contains(title, "错误标签") {
+		t.Fatalf("InferTopicMeta kept metadata markup: title=%q kind=%q", title, kind)
+	}
+
 	cleaned, title, kind, ok := ExtractTopicMetaTag("[[topic:feature|订单导出接口开发]]\n好的，我来帮你实现订单导出功能。")
 	if !ok || title != "订单导出接口开发" || kind != TopicFeature || cleaned != "好的，我来帮你实现订单导出功能。" {
 		t.Fatalf("ExtractTopicMetaTag = (%q, %q, %q, %v)", cleaned, title, kind, ok)
@@ -266,6 +343,11 @@ func TestInferAndParseTopicMeta(t *testing.T) {
 	// Partial streaming tag should be withheld until ']]' arrives.
 	if c2, _, _, ok2 := ExtractTopicMetaTag("[[topic:bug|排查登录"); ok2 || c2 != "" {
 		t.Fatalf("partial tag leaked during streaming: (%q, %v)", c2, ok2)
+	}
+	// Tag after a short preamble is still honored and removed from the reply.
+	cleaned3, title3, kind3, ok3 := ExtractTopicMetaTag("好的，我先查一下日志。\n[[topic:bug|排查登录超时]]\n已定位到原因。")
+	if !ok3 || title3 != "排查登录超时" || kind3 != TopicBug || cleaned3 != "好的，我先查一下日志。\n已定位到原因。" {
+		t.Fatalf("ExtractTopicMetaTag with preamble = (%q, %q, %q, %v)", cleaned3, title3, kind3, ok3)
 	}
 }
 
@@ -471,6 +553,79 @@ func TestHubRelayLeadHopCapAndTopicIsolation(t *testing.T) {
 	req5, ok := drv.pop()
 	if !ok || !strings.Contains(req5.Prompt, "新的严格审查人设") {
 		t.Fatalf("expected updated persona to be re-injected, got: %s", req5.Prompt)
+	}
+}
+
+func TestLeadRoutesUnmentionedFollowUpToOwningMember(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	drv := &fakeDriver{}
+	hub := NewHub(st, drv, nil)
+
+	ch, err := st.CreateChannel(Channel{ProjectKey: "p", Name: "分派频道"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	top, err := st.CreateTopic(Topic{ChannelID: ch.ID, Title: "导出报表", Kind: TopicFeature})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead, err := st.AddMember(Member{ChannelID: ch.ID, Handle: "主理人", AgentKind: "claudeCode", WorkDir: "/tmp/a", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, err := st.AddMember(Member{ChannelID: ch.ID, Handle: "开发", AgentKind: "claudeCode", WorkDir: "/tmp/a", RoleKind: RoleDev, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch.LeadMemberID = lead.ID
+	if _, err := st.UpdateChannel(ch); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. @开发 派活：主理人不参与，也不该拿到分派指令。
+	if _, err := hub.SendUserMessage(ctx, ch.ID, top.ID, "@开发 实现导出报表"); err != nil {
+		t.Fatal(err)
+	}
+	req, ok := drv.pop()
+	if !ok || req.Member.ID != dev.ID {
+		t.Fatalf("expected dev turn, got ok=%v req=%+v", ok, req)
+	}
+	if strings.Contains(req.Prompt, "[你是本频道主理人") {
+		t.Fatalf("non-lead must not get the router block:\n%s", req.Prompt)
+	}
+
+	// 2. 开发完成，回复里没有 @，不触发接力。
+	hub.OnTurnDone(ctx, ch.ID, top.ID, dev.ID, "导出报表已实现")
+	if extra, ok := drv.pop(); ok {
+		t.Fatalf("unexpected relay to %s", extra.Member.Handle)
+	}
+
+	// 3. 用户忘了 @：消息落到主理人，且必须带上前面那轮的上下文。
+	if _, err := hub.SendUserMessage(ctx, ch.ID, top.ID, "报表还要加一列时间"); err != nil {
+		t.Fatal(err)
+	}
+	req2, ok := drv.pop()
+	if !ok || req2.Member.ID != lead.ID {
+		t.Fatalf("expected lead turn, got ok=%v req=%+v", ok, req2)
+	}
+	for _, want := range []string{
+		"[你是本频道主理人", "工种: 开发",
+		"@开发 实现导出报表", "导出报表已实现", "报表还要加一列时间",
+	} {
+		if !strings.Contains(req2.Prompt, want) {
+			t.Fatalf("lead prompt missing %q:\n%s", want, req2.Prompt)
+		}
+	}
+
+	// 4. 主理人转派 -> 开发被唤醒，拿到用户补充。
+	hub.OnTurnDone(ctx, ch.ID, top.ID, lead.ID, "@开发 用户补充：报表还要加一列时间")
+	req3, ok := drv.pop()
+	if !ok || req3.Member.ID != dev.ID {
+		t.Fatalf("expected dev to be woken by the lead, got ok=%v req=%+v", ok, req3)
+	}
+	if !strings.Contains(req3.Prompt, "报表还要加一列时间") {
+		t.Fatalf("dev prompt missing the forwarded requirement:\n%s", req3.Prompt)
 	}
 }
 

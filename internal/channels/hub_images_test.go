@@ -16,7 +16,7 @@ func TestBuildPromptImageOnlyMessage(t *testing.T) {
 		{SenderType: SenderUser, SenderName: "你", Images: []acp.Image{{MimeType: "image/png", Data: "aGk="}}},
 		{SenderType: SenderMember, SenderName: "空成员"},
 	}
-	out := BuildPrompt(ch, top, self, delta, false, false)
+	out := BuildPrompt(ch, top, self, delta, nil, false, false)
 	if !strings.Contains(out, "[图片 x1]") {
 		t.Fatalf("prompt missing image placeholder:\n%s", out)
 	}

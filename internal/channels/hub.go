@@ -20,6 +20,20 @@ const (
 	MemberError      MemberState = "error"
 )
 
+// Label names a runtime state for the roster, so a member can tell whether the
+// one it wants to hand work to is mid-turn, waiting on the owner, or free.
+func (s MemberState) Label() string {
+	switch s {
+	case MemberRunning:
+		return "执行中"
+	case MemberNeedsInput:
+		return "等待用户批准"
+	case MemberError:
+		return "上次出错"
+	}
+	return "空闲"
+}
+
 // MemberRuntime is the live snapshot of one member inside one topic.
 type MemberRuntime struct {
 	State       MemberState
@@ -160,6 +174,21 @@ func (h *Hub) MemberStatus(channelID, topicID, memberID string) MemberRuntime {
 		Queued:      len(m.queue),
 		LastError:   m.lastError,
 	}
+}
+
+// topicMemberStates snapshots every member's runtime state in one topic so the
+// roster can say who is mid-turn instead of leaving the reader to guess from
+// whether a reply happens to be in the delta.
+func (h *Hub) topicMemberStates(channelID, topicID string, members []Member) map[string]MemberState {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make(map[string]MemberState, len(members))
+	for _, m := range members {
+		if live := h.live[SessionKey(channelID, topicID, m.ID)]; live != nil {
+			out[m.ID] = live.state
+		}
+	}
+	return out
 }
 
 // RunningCount reports the total number of currently running or waiting members
@@ -602,7 +631,7 @@ func (h *Hub) triggerMember(ctx context.Context, channelID, topicID, memberID st
 			member = fresh
 		}
 	}
-	prompt := BuildPrompt(ch, topic, member, filtered, includeRoster, needTopicMeta)
+	prompt := BuildPrompt(ch, topic, member, filtered, h.topicMemberStates(channelID, topicID, ch.Members), includeRoster, needTopicMeta)
 
 	h.mu.Lock()
 	if cur := h.live[key]; cur != nil {

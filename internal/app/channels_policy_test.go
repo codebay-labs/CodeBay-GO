@@ -271,7 +271,7 @@ func TestPolicyEditorRequiresAReason(tst *testing.T) {
 	state.dockCollapsed = false
 	tt := ui.NewTester(state.View, 1400, 900)
 	tt.Frame()
-	for _, want := range []string{t("绝对禁止", "Hard prohibitions"), "共享 VM", "vm121"} {
+	for _, want := range []string{t("执行防呆规则", "Execution guardrails"), "共享 VM", "vm121"} {
 		if !tt.HasText(want) {
 			tst.Fatalf("the panel must show %q; texts = %v", want, tt.Texts())
 		}
@@ -338,6 +338,18 @@ func TestJudgeMemberCarriesAnImplicitExecBan(tst *testing.T) {
 	// An executing member on the same machine is unaffected.
 	if len(memberPolicies(fresh, mac)) != 0 {
 		tst.Fatal("the judge's ban leaked onto an executing member")
+	}
+	// A design member keeps file tools to write docs/design proposals.
+	design, err := state.channels.store.AddMember(channels.Member{
+		ChannelID: ch.ID, Handle: "doc", DisplayName: "文档设计", AgentKind: "claudeCode",
+		Kind: channels.MemberDesign, RoleKind: channels.RoleDesign, WorkDir: mac.WorkDir, Enabled: true,
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	fresh, _ = state.channels.store.GetChannel(ch.ID)
+	if rules := memberPolicies(fresh, design); len(rules) != 0 {
+		tst.Fatalf("a design member must keep file tools, got %+v", rules)
 	}
 }
 

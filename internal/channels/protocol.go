@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/codebay-labs/codebay-go/internal/policy"
 )
@@ -138,8 +139,12 @@ func stripCodeSegments(s string) string {
 	return b.String()
 }
 
+// isHandlePart reports whether r can continue a handle or an email local part.
+// Only ASCII counts: Chinese has no word spaces, so treating 汉字 as handle
+// characters silently killed "请@Mac编译" and "完成后@开发主力" — the @ never
+// woke anyone. Emails like foo@bar are still refused because they are ASCII.
 func isHandlePart(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-'
+	return r < utf8.RuneSelf && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-')
 }
 
 func prevRune(s string) rune {
@@ -166,6 +171,10 @@ const PromptRecentHeader = "[最新频道消息 / Recent Channel Messages]"
 // promptTopicMetaHintPrefix is the first-turn system hint prefix used when the
 // roster header is omitted on an already-warm session.
 const promptTopicMetaHintPrefix = "[系统提示] 这是本话题的首条消息"
+
+// promptLeadWarmHint repeats the lead's dispatch duty on a warm session, where
+// the roster (and the full Lead Router block) is not re-injected.
+const promptLeadWarmHint = "[系统提示] 你是本频道主理人：用户没 @ 人时先判断这条消息归属哪位成员，是在延续别人正在做或刚做完的工作就 @ 他转过去，不要自己代做。"
 
 // IsChannelSessionTitle reports whether an indexed agent session title matches
 // a CodeBay channel prompt header (fallback for sessions created before
@@ -194,12 +203,15 @@ func oneLineNote(s string) string {
 // topic. When includeRoster is true (first turn in this topic, session reset,
 // or after channel/member configuration changed), it prepends the channel &
 // topic context, the member's own persona/role/skills, and the full member
-// roster with @mention handoff rules. When requestTopicMeta is true, it also
-// asks the responding member to emit a hidden [[topic:kind|title]] line at the
-// start of its reply so the topic title and category auto-refine without any
-// separate AI service.
-func BuildPrompt(ch Channel, topic Topic, self Member, delta []Message, includeRoster, requestTopicMeta bool) string {
+// roster with @mention handoff rules. states carries each member's live runtime
+// state so the roster can say who is mid-turn rather than leaving the reader to
+// guess from whether a reply happens to be present. When requestTopicMeta is
+// true, it also asks the responding member to emit a hidden [[topic:kind|title]]
+// line at the start of its reply so the topic title and category auto-refine
+// without any separate AI service.
+func BuildPrompt(ch Channel, topic Topic, self Member, delta []Message, states map[string]MemberState, includeRoster, requestTopicMeta bool) string {
 	var b strings.Builder
+	isLead := ch.LeadMemberID != "" && self.ID == ch.LeadMemberID
 
 	if includeRoster {
 		b.WriteString(PromptContextHeader + "\n")
@@ -234,8 +246,22 @@ func BuildPrompt(ch Channel, topic Topic, self Member, delta []Message, includeR
 		if persona := strings.TrimSpace(self.Persona); persona != "" {
 			fmt.Fprintf(&b, "- 人设与指令: %s\n", persona)
 		}
-		if !self.Executes() {
+		switch NormalizeMemberKind(self.Kind) {
+		case MemberDesign:
+			b.WriteString("- " + DesignPersonaNote + "\n")
+		case MemberJudge:
 			b.WriteString("- " + JudgePersonaNote + "\n")
+		}
+		// An un-@'d user message lands on the lead, and is usually a follow-up to
+		// work another member already owns. Left unsaid, the lead does the work
+		// itself and the owner never hears the new requirement.
+		if isLead {
+			b.WriteString("\n[你是本频道主理人 / Lead Router]\n")
+			b.WriteString("- 用户消息没有 @ 任何人时默认落到你这里。你的第一职责是分派，不是代做。\n")
+			b.WriteString("- 先判断 [最新频道消息] 里用户这条是不是在延续某位成员正在做或刚做完的事：补充要求、改口径、追加细节、追问进度都算。是，就 @ 那位成员，把用户原话完整转过去并说明要他做什么，不要自己替他实现。\n")
+			b.WriteString("- 按成员的工种/职责/技能对号入座（开发类需求找工种为「开发」的成员）。对方仍在执行中也可以 @：系统会排队，等他这一轮结束后自动读到。\n")
+			b.WriteString("- 只有消息明确是问你、或确实找不到归属成员时，才自己回答。\n")
+			b.WriteString("- 转派只带用户这次的原话和一两句必要背景，不要复述整段历史。\n")
 		}
 		// Prohibitions come after the persona on purpose: a persona is a soft
 		// preference and must never read as permission to cross a hard rule.
@@ -263,6 +289,10 @@ func BuildPrompt(ch Channel, topic Topic, self Member, delta []Message, includeR
 			} else {
 				fmt.Fprintf(&b, "- @%s (%s | %s)", NormalizeHandle(m.Handle), m.AgentKind, formatEndpointShort(m.Remote, m.WorkDir))
 			}
+			fmt.Fprintf(&b, " | 状态: %s", states[m.ID].Label())
+			if trade := m.RoleLabel(); trade != "" {
+				fmt.Fprintf(&b, " | 工种: %s", trade)
+			}
 			if role := strings.TrimSpace(m.Role); role != "" {
 				fmt.Fprintf(&b, " — 职责: %s", role)
 			}
@@ -270,6 +300,16 @@ func BuildPrompt(ch Channel, topic Topic, self Member, delta []Message, includeR
 				fmt.Fprintf(&b, " | 技能: %s", strings.Join(m.Skills, "、"))
 			}
 			b.WriteByte('\n')
+			// How this member hands work back is otherwise invisible to everyone
+			// but itself. Only the @ before a member name is dropped: the roster
+			// is reference material (rule 3), but a bare @ elsewhere is prose.
+			if p := strings.TrimSpace(m.Persona); p != "" {
+				for _, t := range ExtractMentions(p, ch.Members, "") {
+					p = strings.ReplaceAll(p, "@"+t.Label(), t.Label())
+					p = strings.ReplaceAll(p, "@"+NormalizeHandle(t.Handle), NormalizeHandle(t.Handle))
+				}
+				fmt.Fprintf(&b, "    · 协作约定: %s\n", oneLineNote(p))
+			}
 			// The "use when…" line is what lets a member decide to hand work here;
 			// a bare name does not say when.
 			for _, name := range m.Skills {
@@ -296,8 +336,15 @@ func BuildPrompt(ch Channel, topic Topic, self Member, delta []Message, includeR
 			b.WriteString("   类型只能是 feature（需求）、bug（故障/修复）、investigate（排查/查数）、general（常规）之一，例如：[[topic:investigate|排查测试库订单超时]]\n")
 		}
 		b.WriteString("\n---\n\n")
-	} else if requestTopicMeta {
-		b.WriteString(promptTopicMetaHintPrefix + "，请在回复最开头单独输出一行 [[topic:类型|6-14字精炼标题]]（类型：feature/bug/investigate/general），该行会自动隐藏。\n\n")
+	} else {
+		// A warm session only gets the delta, so the lead's dispatch duty would
+		// fade over a long topic and it would start doing the work itself again.
+		if isLead {
+			b.WriteString(promptLeadWarmHint + "\n\n")
+		}
+		if requestTopicMeta {
+			b.WriteString(promptTopicMetaHintPrefix + "，请在回复最开头单独输出一行 [[topic:类型|6-14字精炼标题]]（类型：feature/bug/investigate/general），该行会自动隐藏。\n\n")
+		}
 	}
 
 	b.WriteString(PromptRecentHeader + "\n")
@@ -343,7 +390,7 @@ func formatTopicKind(k TopicKind) string {
 // InferTopicMeta derives an immediate, clean topic title and TopicKind from a
 // user's first message so creating a topic needs zero manual form entry.
 func InferTopicMeta(text string, members []Member) (title string, kind TopicKind) {
-	cleaned := stripLeadingMentions(text, members)
+	cleaned := stripLeadingMentions(stripTopicMetaTags(text), members)
 	lower := strings.ToLower(cleaned)
 
 	kind = classifyTopicKind(lower)
@@ -354,31 +401,70 @@ func InferTopicMeta(text string, members []Member) (title string, kind TopicKind
 	return title, kind
 }
 
-// ExtractTopicMetaTag extracts and removes a leading [[topic:kind|title]] tag
-// emitted by a responding ACP member on the first turn of an auto-created topic.
-// While streaming, an incomplete leading "[[topic:..." prefix without its
-// closing "]]" is also withheld from cleaned so raw markup never flashes in UI.
+const topicMetaScanLimit = 240
+
+// removeTopicTag removes text[start:end] (a [[topic:...]] tag). If the tag
+// sits alone on a line, the whole line goes too, so the surrounding layout and
+// paragraph breaks survive.
+func removeTopicTag(text string, start, end int) string {
+	lineStart := strings.LastIndexByte(text[:start], '\n') + 1
+	lineEnd := len(text)
+	if nl := strings.IndexByte(text[end:], '\n'); nl >= 0 {
+		lineEnd = end + nl + 1
+	}
+	before := strings.TrimSpace(text[lineStart:start])
+	after := strings.TrimSpace(text[end:min(lineEnd, len(text))])
+	if before == "" && after == "" {
+		return strings.TrimSpace(text[:lineStart] + text[lineEnd:])
+	}
+	return strings.TrimSpace(text[:start] + text[end:])
+}
+
+// stripTopicMetaTags removes every [[topic:...]] metadata tag from text; used
+// before deriving fallback titles so raw protocol markup never reaches a title.
+func stripTopicMetaTags(text string) string {
+	for {
+		lower := strings.ToLower(text)
+		idx := strings.Index(lower, "[[topic:")
+		if idx < 0 {
+			return text
+		}
+		rel := strings.Index(lower[idx:], "]]")
+		if rel < 0 {
+			return strings.TrimSpace(text[:idx])
+		}
+		text = removeTopicTag(text, idx, idx+rel+2)
+	}
+}
+
+// ExtractTopicMetaTag extracts and removes a [[topic:kind|title]] tag emitted
+// by a responding ACP member on the first turn of an auto-created topic. The
+// tag is honored anywhere near the start of the reply (agents sometimes add a
+// short preamble first). While streaming, an incomplete tag within that window
+// is withheld so raw markup never flashes in UI.
 func ExtractTopicMetaTag(text string) (cleaned, title string, kind TopicKind, found bool) {
-	trimmed := strings.TrimLeft(text, " \t\r\n")
 	const prefix = "[[topic:"
-	// Check if text starts with (or is still streaming) the tag prefix.
-	lower := strings.ToLower(trimmed)
-	if len(lower) < len(prefix) && strings.HasPrefix(prefix, lower) && lower != "" {
-		return "", "", TopicGeneral, false
-	}
-	if !strings.HasPrefix(lower, prefix) {
-		return text, "", TopicGeneral, false
-	}
-	end := strings.Index(trimmed, "]]")
-	if end < 0 {
-		// Incomplete tag still streaming (cap guard so malformed output doesn't hide forever).
-		if len(trimmed) < 120 && !strings.Contains(trimmed, "\n") {
+	lower := strings.ToLower(text)
+	idx := strings.Index(lower, prefix)
+	if idx < 0 || idx > topicMetaScanLimit {
+		trimmed := strings.TrimLeft(text, " \t\r\n")
+		lowerTrimmed := strings.ToLower(trimmed)
+		if len(lowerTrimmed) < len(prefix) && strings.HasPrefix(prefix, lowerTrimmed) && lowerTrimmed != "" {
 			return "", "", TopicGeneral, false
 		}
 		return text, "", TopicGeneral, false
 	}
-	body := strings.TrimSpace(trimmed[len(prefix):end])
-	rest := strings.TrimLeft(trimmed[end+2:], " \t\r\n")
+	relEnd := strings.Index(lower[idx:], "]]")
+	if relEnd < 0 {
+		// Incomplete tag still streaming (cap guard so malformed output doesn't hide forever).
+		tail := text[idx:]
+		if len(tail) < 120 && !strings.Contains(tail, "\n") {
+			return strings.TrimSpace(text[:idx]), "", TopicGeneral, false
+		}
+		return text, "", TopicGeneral, false
+	}
+	body := strings.TrimSpace(text[idx+len(prefix) : idx+relEnd])
+	rest := removeTopicTag(text, idx, idx+relEnd+2)
 
 	kindPart, titlePart, hasPipe := strings.Cut(body, "|")
 	if !hasPipe {

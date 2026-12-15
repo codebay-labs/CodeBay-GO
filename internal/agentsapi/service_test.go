@@ -125,6 +125,34 @@ func TestKindsListsBuiltins(t *testing.T) {
 	}
 }
 
+func TestKindsReportsInstalledExecutables(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "claude-test")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(KindsParams{Agents: map[string]AgentSettings{
+		"claudeCode": {ExecutablePath: &exe},
+		"codex":      {ExecutablePath: stringPtr(filepath.Join(dir, "missing"))},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := newService(t).Kinds(context.Background(), raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed := got.(map[string]any)["installed"].(map[string]string)
+	if installed["claudeCode"] != exe {
+		t.Fatalf("installed claude = %q, want %q (all %+v)", installed["claudeCode"], exe, installed)
+	}
+	if _, ok := installed["codex"]; ok {
+		t.Fatalf("missing executable reported as installed: %+v", installed)
+	}
+}
+
+func stringPtr(v string) *string { return &v }
+
 func TestArchivedSessionIsNotResurrectedByScan(t *testing.T) {
 	home, project := claudeFixture(t)
 	svc := newService(t)

@@ -703,7 +703,6 @@ func (a *App) remoteConnectionView(c *ui.Context, host, root string) {
 		}
 		a.remoteLogPanel(c, host)
 	})
-	a.remotePasswordModal(c, host)
 }
 
 // remoteLogPanel shows the live bootstrap log the way VS Code's Remote SSH

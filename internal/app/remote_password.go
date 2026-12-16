@@ -15,11 +15,11 @@ import (
 
 // Passwords live in memory for this run only: a password-only server (an sshd
 // behind a frp tunnel that refuses publickey) cannot be reached by BatchMode
-// ssh, so the connection view asks once and lends the answer to every ssh exec
-// through SSH_ASKPASS. The helper is this binary again; it reads the password
-// from a 0600 unix socket, so the secret never touches argv, env or disk.
+// ssh, so the window asks once and lends the answer to every ssh exec through
+// SSH_ASKPASS. The helper is this binary again; it reads the password from a
+// 0600 unix socket, so the secret never touches argv, env or disk.
 // errSSHPasswordPending parks a host whose server only accepts password until
-// the connection view collects one: rebooting without it repeats the denial.
+// the window collects one: rebooting without it repeats the denial.
 var errSSHPasswordPending = errors.New("等待输入 SSH 密码")
 
 var (
@@ -193,8 +193,8 @@ func RunSSHAskpass(sock string) {
 	}
 }
 
-// remotePasswordPrompt reports a host whose connection view must ask for a
-// password: the server refused every method but that one.
+// remotePasswordPrompt reports a host that needs a password: the server
+// refused every method but that one.
 func (a *App) remotePasswordPrompt(host string) bool {
 	a.remotesMu.Lock()
 	defer a.remotesMu.Unlock()
@@ -255,11 +255,22 @@ func (a *App) noteRemoteAuthFailure(host string, err error) bool {
 	return true
 }
 
-// remotePasswordModal is the password question as a modal over the connection
-// view: the first password-only refusal of a run opens it, and a cancel leaves
-// the retry row's Password… button to reopen it.
-func (a *App) remotePasswordModal(c *ui.Context, host string) {
-	if a.remotePasswordPrompt(host) && !a.pwModalAsked[host] {
+// remotePasswordModal is the password question as a window-level modal: the
+// first password-only refusal of a run opens it on any screen, and a cancel
+// leaves the retry row's Password… button to reopen it.
+func (a *App) remotePasswordModal(c *ui.Context) {
+	host := a.pwModalHost
+	if host == "" {
+		a.remotesMu.Lock()
+		for h, st := range a.remoteStates {
+			if st != nil && st.askPassword && !a.pwModalAsked[h] && (host == "" || h < host) {
+				host = h
+			}
+		}
+		a.remotesMu.Unlock()
+		if host == "" {
+			return
+		}
 		if a.pwModalAsked == nil {
 			a.pwModalAsked = map[string]bool{}
 		}

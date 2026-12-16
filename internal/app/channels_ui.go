@@ -720,7 +720,7 @@ func (a *App) channelMessageCard(c *ui.Context, ch channels.Channel, top channel
 			a.channelEvidenceCard(c, msg)
 			return
 		}
-		ui.Row(c.Key(fmt.Sprintf("ch-msg:%d", msg.ID))).FillWidth().Justify(ui.Center).Children(func() {
+		ui.Row(c.Key(fmt.Sprintf("ch-msg:%d", msg.ID))).FillWidth().Justify(ui.Center).AlignItems(ui.Center).Gap(6).Children(func() {
 			bg := hexaAlpha(p.Faint, 0.14)
 			ink := p.Muted
 			if msg.Status == channels.MessageError {
@@ -730,6 +730,9 @@ func (a *App) channelMessageCard(c *ui.Context, ch channels.Channel, top channel
 			ui.Row(c).Padding(4, 12).Radius(12).Background(bg).MaxWidth(600).Children(func() {
 				ui.Text(c, msg.Text).FontSize(11).TextColor(ink)
 			})
+			if msg.Status == channels.MessageError {
+				a.channelDeleteMessageAction(c, msg)
+			}
 		})
 
 	case channels.SenderUser, channels.SenderExternal:
@@ -902,7 +905,7 @@ func (a *App) channelMessageCard(c *ui.Context, ch channels.Channel, top channel
 							}
 						}
 						ui.Spacer(c)
-						if msg.Status == channels.MessageCancelled && hasMem {
+						if (msg.Status == channels.MessageCancelled || msg.Status == channels.MessageError) && hasMem {
 							a.agentFooterAction(c, t("重新发送", "Resend"), t("用原始文本和图片重新发送", "Resend with the original text and images"), func() {
 								if err := a.channels.hub.ResendMessage(context.Background(), ch.ID, top.ID, msg.ID); err != nil {
 									a.err = err.Error()
@@ -910,6 +913,9 @@ func (a *App) channelMessageCard(c *ui.Context, ch channels.Channel, top channel
 								}
 								a.refreshChannelsCache(ch.ID, top.ID)
 							})
+						}
+						if msg.Status == channels.MessageError {
+							a.channelDeleteMessageAction(c, msg)
 						}
 						if strings.TrimSpace(msg.Text) != "" {
 							a.agentFooterAction(c, t("复制", "Copy"), t("复制消息内容", "Copy message"), func() {
@@ -930,6 +936,20 @@ func (a *App) channelMessageCard(c *ui.Context, ch channels.Channel, top channel
 			})
 		})
 	}
+}
+
+// channelDeleteMessageAction removes one failed message card from the topic.
+func (a *App) channelDeleteMessageAction(c *ui.Context, msg channels.Message) {
+	a.agentFooterAction(c, t("删除", "Delete"), t("删除这条错误消息", "Delete this error message"), func() {
+		if a.channels == nil || a.channels.hub == nil {
+			return
+		}
+		if err := a.channels.hub.DeleteMessage(msg.ChannelID, msg.TopicID, msg.ID); err != nil {
+			a.err = err.Error()
+			return
+		}
+		a.refreshChannelsCache(msg.ChannelID, msg.TopicID)
+	})
 }
 
 // channelToolGroup renders a member turn's tool calls using the exact same

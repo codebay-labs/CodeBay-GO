@@ -487,6 +487,9 @@ func (h *Hub) ResendMessage(ctx context.Context, channelID, topicID string, msgI
 	if target.SenderType != SenderMember {
 		return fmt.Errorf("channels: message %d is not a member message", msgID)
 	}
+	if target.Status != MessageError && target.Status != MessageCancelled {
+		return fmt.Errorf("channels: message %d is not retryable", msgID)
+	}
 	var src *Message
 	for i := idx - 1; i >= 0; i-- {
 		m := &msgs[i]
@@ -505,7 +508,40 @@ func (h *Hub) ResendMessage(ctx context.Context, channelID, topicID string, msgI
 	if src == nil {
 		return fmt.Errorf("channels: no source message to resend for %d", msgID)
 	}
-	h.triggerMemberWith(ctx, channelID, topicID, target.SenderID, target.Hop, src, false, false)
+	return h.triggerMemberWithMessage(ctx, channelID, topicID, target.SenderID, target.Hop, src, false, false, msgID)
+}
+
+// DeleteMessage removes one failed message card from a topic timeline.
+func (h *Hub) DeleteMessage(channelID, topicID string, msgID int64) error {
+	msgs, err := h.store.ListTopicMessages(topicID, 0)
+	if err != nil {
+		return err
+	}
+	found := false
+	for _, m := range msgs {
+		if m.ID == msgID {
+			if m.ChannelID != channelID || m.Status != MessageError {
+				return fmt.Errorf("channels: message %d is not a deletable error", msgID)
+			}
+			found = true
+			break
+		}
+	}
+	if !found {
+		return ErrNotFound
+	}
+	h.mu.Lock()
+	for _, live := range h.live {
+		if live.activeMsgID == msgID {
+			h.mu.Unlock()
+			return fmt.Errorf("channels: message %d is still streaming", msgID)
+		}
+	}
+	h.mu.Unlock()
+	if err := h.store.DeleteMessage(msgID); err != nil {
+		return err
+	}
+	h.notify(channelID, topicID)
 	return nil
 }
 
@@ -614,21 +650,28 @@ func (h *Hub) NotifyMemberEndpointChanged(channelID, memberID string) {
 // triggerMember starts a turn for (topicID, memberID), or enqueues a follow-up
 // trigger if that member is already running inside this topic.
 func (h *Hub) triggerMember(ctx context.Context, channelID, topicID, memberID string, hop int) {
-	h.triggerMemberWith(ctx, channelID, topicID, memberID, hop, nil, false, false)
+	_ = h.triggerMemberWithMessage(ctx, channelID, topicID, memberID, hop, nil, false, false, 0)
 }
 
 func (h *Hub) triggerMemberWith(ctx context.Context, channelID, topicID, memberID string, hop int, queuedMsg *Message, immediate, direct bool) {
+	_ = h.triggerMemberWithMessage(ctx, channelID, topicID, memberID, hop, queuedMsg, immediate, direct, 0)
+}
+
+// triggerMemberWithMessage starts one member turn. reuseMsgID reuses an
+// existing error/cancelled card as the streaming placeholder instead of
+// appending a new one.
+func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, memberID string, hop int, queuedMsg *Message, immediate, direct bool, reuseMsgID int64) error {
 	ch, err := h.store.GetChannel(channelID)
 	if err != nil {
-		return
+		return err
 	}
 	topic, err := h.store.GetTopic(topicID)
 	if err != nil {
-		return
+		return err
 	}
 	member, ok := ch.MemberByID(memberID)
 	if !ok || !member.Enabled {
-		return
+		return fmt.Errorf("channels: member %s is unavailable", memberID)
 	}
 
 	key := SessionKey(channelID, topicID, memberID)
@@ -641,6 +684,10 @@ func (h *Hub) triggerMemberWith(ctx context.Context, channelID, topicID, memberI
 		h.live[key] = live
 	}
 	if live.state == MemberRunning || live.state == MemberNeedsInput {
+		if reuseMsgID > 0 {
+			h.mu.Unlock()
+			return fmt.Errorf("channels: member %s is still running", memberID)
+		}
 		h.queueSeq++
 		item := queuedTrigger{id: fmt.Sprintf("q%d", h.queueSeq), hop: hop, msg: queuedMsg}
 		needInterrupt := false
@@ -656,7 +703,7 @@ func (h *Hub) triggerMemberWith(ctx context.Context, channelID, topicID, memberI
 			h.interruptMember(channelID, topicID, memberID)
 		}
 		h.notify(channelID, topicID)
-		return
+		return nil
 	}
 
 	includeRoster := !live.hasActiveSession || live.injectedRoster != rosterVer || live.injectedMember != member.ConfigVersion
@@ -664,6 +711,10 @@ func (h *Hub) triggerMemberWith(ctx context.Context, channelID, topicID, memberI
 	skipped := make(map[int64]bool, len(live.skippedMsgIDs))
 	for id := range live.skippedMsgIDs {
 		skipped[id] = true
+	}
+	if reuseMsgID > 0 {
+		delete(live.skippedMsgIDs, reuseMsgID)
+		delete(skipped, reuseMsgID)
 	}
 	live.state = MemberRunning
 	live.activeHop = hop
@@ -675,7 +726,7 @@ func (h *Hub) triggerMemberWith(ctx context.Context, channelID, topicID, memberI
 	resumeSessionID, lastSeen, err := h.store.GetTopicMemberState(topicID, memberID)
 	if err != nil {
 		h.OnTurnError(channelID, topicID, memberID, err.Error())
-		return
+		return nil
 	}
 
 	filtered := make([]Message, 0)
@@ -689,7 +740,7 @@ func (h *Hub) triggerMemberWith(ctx context.Context, channelID, topicID, memberI
 		delta, err := h.store.ListTopicMessagesAfter(topicID, lastSeen)
 		if err != nil {
 			h.OnTurnError(channelID, topicID, memberID, err.Error())
-			return
+			return nil
 		}
 		for _, m := range delta {
 			if m.Status == MessageStreaming || skipped[m.ID] {
@@ -718,23 +769,29 @@ func (h *Hub) triggerMemberWith(ctx context.Context, channelID, topicID, memberI
 		images = append(images, m.Images...)
 	}
 
-	placeholder, err := h.store.AppendMessage(Message{
-		ChannelID:    channelID,
-		TopicID:      topicID,
-		SenderType:   SenderMember,
-		SenderID:     member.ID,
-		SenderName:   member.Label(),
-		SenderHandle: member.Handle,
-		SenderKind:   member.AgentKind,
-		SenderRemote: member.Remote,
-		Source:       SourceCodeBayUI,
-		Status:       MessageStreaming,
-		Hop:          hop,
-		CreatedAt:    time.Now(),
-	})
+	var placeholder Message
+	if reuseMsgID > 0 {
+		placeholder = Message{ID: reuseMsgID, Status: MessageStreaming}
+		err = h.store.UpdateMessage(placeholder)
+	} else {
+		placeholder, err = h.store.AppendMessage(Message{
+			ChannelID:    channelID,
+			TopicID:      topicID,
+			SenderType:   SenderMember,
+			SenderID:     member.ID,
+			SenderName:   member.Label(),
+			SenderHandle: member.Handle,
+			SenderKind:   member.AgentKind,
+			SenderRemote: member.Remote,
+			Source:       SourceCodeBayUI,
+			Status:       MessageStreaming,
+			Hop:          hop,
+			CreatedAt:    time.Now(),
+		})
+	}
 	if err != nil {
 		h.OnTurnError(channelID, topicID, memberID, err.Error())
-		return
+		return nil
 	}
 
 	// The roster's "use when…" lines come from what each member's machine
@@ -763,7 +820,7 @@ func (h *Hub) triggerMemberWith(ctx context.Context, channelID, topicID, memberI
 
 	if h.driver == nil {
 		h.OnTurnError(channelID, topicID, memberID, "no agent driver attached")
-		return
+		return nil
 	}
 	req := TurnRequest{
 		Channel:         ch,
@@ -779,6 +836,7 @@ func (h *Hub) triggerMemberWith(ctx context.Context, channelID, topicID, memberI
 	if err := h.driver.SendTurn(ctx, req); err != nil {
 		h.OnTurnError(channelID, topicID, memberID, err.Error())
 	}
+	return nil
 }
 
 func (h *Hub) interruptMember(channelID, topicID, memberID string) {

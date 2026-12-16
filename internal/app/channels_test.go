@@ -1547,6 +1547,97 @@ func TestChannelStopMemberButton(t *testing.T) {
 	}
 }
 
+// TestChannelErrorCardResendAndDelete proves an errored member card offers
+// resend and delete: resend reuses the same card (no duplicate) and delete
+// removes only the error card.
+func TestChannelErrorCardResendAndDelete(t *testing.T) {
+	root, project := dockTestRepo(t)
+	state := dockTestApp(t, project, root)
+	state.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
+	t.Cleanup(func() { state.closeChannels() })
+
+	drv := &stubChannelDriver{}
+	state.channels.hub = channels.NewHub(state.channels.store, drv, func(chID, topicID string) {
+		state.refreshChannelsCache(chID, topicID)
+	})
+	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "错误重发群"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := state.channels.store.AddMember(channels.Member{ChannelID: ch.ID, Handle: "dev-lead", DisplayName: "开发主力", AgentKind: "claudeCode", WorkDir: root, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	top, err := state.channels.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "错误重发", Kind: channels.TopicFeature})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := state.channels.hub.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "跑起来", []string{m.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := state.channels.store.ListTopicMessages(top.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var msgID int64
+	for _, msg := range msgs {
+		if msg.SenderType == channels.SenderMember {
+			msgID = msg.ID
+		}
+	}
+	if msgID == 0 {
+		t.Fatalf("member placeholder missing: %+v", msgs)
+	}
+	errText := "连接远端主机 vm121 失败：等待输入 SSH 密码"
+	state.channels.hub.OnTurnError(ch.ID, top.ID, m.ID, errText)
+	state.selectTopic(ch.ID, top.ID)
+	state.switchMode(workspace.Channels)
+	tt := ui.NewTester(state.View, 1400, 860)
+	tt.Frame()
+	tt.Frame()
+
+	if !tt.HasText(errText) || !tt.HasText("重新发送") || !tt.HasText("删除") {
+		t.Fatalf("error card should show error, 重新发送 and 删除; texts = %v", tt.Texts())
+	}
+	if err := tt.Click("重新发送"); err != nil {
+		t.Fatalf("resend button not clickable: %v", err)
+	}
+	tt.Frame()
+	if len(drv.turns) != 2 || drv.turns[1].Member.ID != m.ID || !strings.Contains(drv.turns[1].Prompt, "跑起来") {
+		t.Fatalf("resend turns = %+v, want second turn for %s with original prompt", drv.turns, m.ID)
+	}
+	if drv.turns[1].MessageID != msgID {
+		t.Fatalf("resend message ID = %d, want reused %d", drv.turns[1].MessageID, msgID)
+	}
+	msgs, err = state.channels.store.ListTopicMessages(top.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("resend added a card: messages = %d, want 2", len(msgs))
+	}
+	if tt.HasText("重新发送") {
+		t.Fatalf("streaming card should hide resend; texts = %v", tt.Texts())
+	}
+
+	state.channels.hub.OnTurnError(ch.ID, top.ID, m.ID, errText)
+	tt.Frame()
+	if err := tt.Click("删除"); err != nil {
+		t.Fatalf("delete button not clickable: %v", err)
+	}
+	tt.Frame()
+	msgs, err = state.channels.store.ListTopicMessages(top.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || msgs[0].SenderType != channels.SenderUser {
+		t.Fatalf("messages after delete = %+v, want only user message", msgs)
+	}
+	if tt.HasText(errText) {
+		t.Fatalf("deleted error card still rendered; texts = %v", tt.Texts())
+	}
+}
+
 // TestChannelCompactPresentation pins the readability pass: [[topic:...]]
 // metadata is stripped silently, code blocks show their path and collapse past the
 // limit, the top bar drops the channel prefix, quick @ chips show member state,

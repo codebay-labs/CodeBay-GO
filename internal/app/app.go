@@ -1795,6 +1795,7 @@ func (a *App) View(c *ui.Context) {
 		AlignItems(ui.Stretch).Children(func() {
 		a.workspaceBody(c)
 	})
+	a.remotePasswordModal(c)
 	a.settingsOverlay(c)
 	a.paletteOverlay(c)
 	a.quotaPopover(c)

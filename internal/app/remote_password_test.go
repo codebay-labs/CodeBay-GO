@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // The askpass broker serves the cached password over its local socket, and the
@@ -152,5 +154,34 @@ func TestRememberedPasswordJoinsBeforeFirstAttempt(t *testing.T) {
 	}
 	if sshPasswordFor(host) != "" {
 		t.Fatal("a refused password must not stay cached")
+	}
+}
+
+// A password-only refusal must open the modal regardless of the current view:
+// Channels and other pages never render the connection view that used to own
+// the modal, so the window itself has to show it as soon as the host asks.
+func TestRemotePasswordModalOpensOnAnyScreen(t *testing.T) {
+	root, project := dockTestRepo(t)
+	a := dockTestApp(t, project, root)
+	const host = "codebay-pw-any-screen"
+	denied := errors.New("SSH master: wujianhua@10.0.0.1: Permission denied (password).")
+	if !a.noteRemoteAuthFailure(host, denied) {
+		t.Fatal("password-only refusal must raise the prompt")
+	}
+	tt := ui.NewTester(a.View, 1400, 860)
+	tt.Frame()
+	if !tt.HasText(tr("SSH 密码", "SSH password")) || !tt.HasText(host) {
+		t.Fatalf("password modal must open over the current view; texts = %v", tt.Texts())
+	}
+	if a.pwModalHost != host || !a.pwModalAsked[host] {
+		t.Fatalf("password modal state host=%q asked=%v, want %q asked", a.pwModalHost, a.pwModalAsked, host)
+	}
+	if err := tt.Click(tr("取消", "Cancel")); err != nil {
+		t.Fatalf("password modal cancel button missing: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if a.pwModalHost != "" {
+		t.Fatalf("cancelling the password modal must close it, host=%q", a.pwModalHost)
 	}
 }

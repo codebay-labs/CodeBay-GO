@@ -973,13 +973,97 @@ func TestHubResendCancelledMessagePreservesPromptAndImages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(msgs) != 2 {
+		t.Fatalf("resend appended a card: messages = %d, want 2 (user + reused member card)", len(msgs))
+	}
 	userMsgs := 0
 	for _, m := range msgs {
 		if m.SenderType == SenderUser {
 			userMsgs++
 		}
+		if m.ID == msgID && m.Status != MessageStreaming {
+			t.Fatalf("reused card status = %q, want streaming", m.Status)
+		}
 	}
 	if userMsgs != 1 {
 		t.Fatalf("resend appended %d user messages, want 1 total", userMsgs)
+	}
+}
+
+func TestHubResendErrorMessageReusesCardAndDelete(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	drv := &fakeDriver{}
+	hub := NewHub(st, drv, nil)
+	ch, err := st.CreateChannel(Channel{ProjectKey: "p", Name: "重发错误"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	top, err := st.CreateTopic(Topic{ChannelID: ch.ID, Title: "重发错误", Kind: TopicFeature})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m1, err := st.AddMember(Member{ChannelID: ch.ID, Handle: "mac", AgentKind: "claudeCode", WorkDir: "/tmp/a", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hub.SendUserMessageWithMentions(ctx, ch.ID, top.ID, "修一下这个 bug", []string{m1.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := st.ListTopicMessages(top.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var msgID int64
+	for _, m := range msgs {
+		if m.SenderType == SenderMember && m.SenderID == m1.ID {
+			msgID = m.ID
+		}
+	}
+	if msgID == 0 {
+		t.Fatalf("streaming placeholder missing: %+v", msgs)
+	}
+	hub.OnTurnError(ch.ID, top.ID, m1.ID, "连接远端主机 vm121 失败：等待输入 SSH 密码")
+	if err := hub.ResendMessage(ctx, ch.ID, top.ID, msgID); err != nil {
+		t.Fatalf("ResendMessage: %v", err)
+	}
+	drv.mu.Lock()
+	reqs := append([]TurnRequest(nil), drv.requests...)
+	drv.mu.Unlock()
+	if len(reqs) != 2 || reqs[1].Member.ID != m1.ID || !strings.Contains(reqs[1].Prompt, "修一下这个 bug") {
+		t.Fatalf("resend request = %+v, want second turn for %s with original prompt", reqs, m1.ID)
+	}
+	if reqs[1].MessageID != msgID {
+		t.Fatalf("resend message ID = %d, want reused %d", reqs[1].MessageID, msgID)
+	}
+	msgs, err = st.ListTopicMessages(top.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("resend appended a card: messages = %d, want 2", len(msgs))
+	}
+	var reused *Message
+	for i := range msgs {
+		if msgs[i].ID == msgID {
+			reused = &msgs[i]
+		}
+	}
+	if reused == nil || reused.Status != MessageStreaming || reused.Error != "" || reused.Text != "" {
+		t.Fatalf("reused card = %+v, want clean streaming row", reused)
+	}
+	hub.OnTurnError(ch.ID, top.ID, m1.ID, "连接远端主机 vm121 失败：等待输入 SSH 密码")
+	if err := hub.DeleteMessage(ch.ID, top.ID, msgID); err != nil {
+		t.Fatalf("DeleteMessage: %v", err)
+	}
+	msgs, err = st.ListTopicMessages(top.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || msgs[0].SenderType != SenderUser {
+		t.Fatalf("messages after delete = %+v, want only user message", msgs)
+	}
+	if err := hub.DeleteMessage(ch.ID, top.ID, msgs[0].ID); err == nil {
+		t.Fatal("deleting a non-error message should fail")
 	}
 }

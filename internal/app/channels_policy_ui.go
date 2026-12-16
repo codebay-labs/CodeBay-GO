@@ -620,6 +620,11 @@ func (a *App) channelEvidenceCard(c *ui.Context, msg channels.Message) {
 				}
 				ui.Text(c, part).FontSize(11.5).TextColor(p.Ink).FillWidth()
 			}
+			if msg.Status == channels.MessageError {
+				ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
+					a.channelDeleteMessageAction(c, msg)
+				})
+			}
 		})
 	})
 }

@@ -1063,6 +1063,12 @@ func (s *Store) UpdateMessage(msg Message) error {
 	return err
 }
 
+// DeleteMessage removes one message row from a topic timeline.
+func (s *Store) DeleteMessage(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM channel_messages WHERE id=?`, id)
+	return err
+}
+
 // ListTopicMessages returns messages in topicID in chronological order. If
 // limit > 0, the newest limit messages are returned (oldest-to-newest).
 func (s *Store) ListTopicMessages(topicID string, limit int) ([]Message, error) {

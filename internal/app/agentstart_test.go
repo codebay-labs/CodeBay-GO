@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -61,7 +62,8 @@ type startServer struct {
 	verify *verifyAnswer
 	// policySets counts agent.setPolicies calls, so a test can prove a rule edit
 	// reached a live session.
-	policySets atomic.Int32
+	policySets    atomic.Int32
+	memberUpdates chan protocol.Request
 }
 
 // verifyAnswer is one canned acceptance verdict.
@@ -140,8 +142,11 @@ func (s *startServer) Handle(_ string, f ipc.Frame) ([]ipc.Frame, error) {
 			ans = *s.verify
 		}
 		result = map[string]any{"exit_code": ans.ExitCode, "output": ans.Output}
-	case protocol.MethodAgentSetConfig:
-		result = map[string]any{}
+	case protocol.MethodAgentSetConfig, protocol.MethodAgentAutoApprove:
+		if s.memberUpdates != nil {
+			s.memberUpdates <- req
+		}
+		result = map[string]any{"pending_requests": 0}
 	case protocol.MethodAgentList:
 		result = map[string]any{"sessions": s.listSessions}
 	case protocol.MethodAgentClose:
@@ -189,9 +194,10 @@ func TestStartACPSessionSendsTheOfficialCommand(t *testing.T) {
 	a := &App{
 		runs:     NewSessions(func(f func()) { f() }, func() terminal.Options { return terminal.Options{} }),
 		agentRPC: client,
-		settingsValues: map[string]any{"agents": []any{
-			"deepSeek", map[string]any{"kind": "deepSeek", "isEnabled": true, "acpMode": true},
-		}},
+		settingsValues: map[string]any{
+			"agents": []any{"deepSeek", map[string]any{"kind": "deepSeek", "isEnabled": true, "acpMode": true}},
+			"proxy":  map[string]any{"mode": "custom", "url": "http://127.0.0.1:7890"},
+		},
 		projectList: []projects.Project{{ID: "p1", Name: "demo", Path: "/tmp"}},
 	}
 	project := projects.Project{ID: "p1", Name: "demo", Path: "/tmp"}
@@ -206,6 +212,16 @@ func TestStartACPSessionSendsTheOfficialCommand(t *testing.T) {
 		want := []any{"dsh", "--profile", "acp"}
 		if !reflect.DeepEqual(argv, want) {
 			t.Fatalf("argv %v, want %v", argv, want)
+		}
+		env, _ := params["env"].([]any)
+		joined := ""
+		for _, entry := range env {
+			if s, ok := entry.(string); ok {
+				joined += s + "\n"
+			}
+		}
+		if !strings.Contains(joined, "HTTPS_PROXY=http://127.0.0.1:7890") || !strings.Contains(joined, "NO_PROXY=localhost,127.0.0.1,::1") {
+			t.Fatalf("local agent env missing custom proxy: %q", joined)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("agent.start was never sent")

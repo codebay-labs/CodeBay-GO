@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/codebay-labs/codebay-go/internal/proxyconfig"
 )
 
 // RequestTimeout bounds one request. Generous because a slow server is not a
@@ -95,7 +97,7 @@ type Client struct {
 
 // httpClient is shared so requests reuse connections; the deadline lives on the
 // request's context, which also bounds reading the body.
-var httpClient = &http.Client{}
+var httpClient = &http.Client{Transport: proxyconfig.Transport()}
 
 // NewClient returns a client with the default timeout.
 func NewClient() *Client { return &Client{} }

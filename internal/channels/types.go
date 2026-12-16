@@ -197,6 +197,8 @@ type Member struct {
 	// Model is the agent's own config value for the model this member runs on.
 	// Empty leaves the agent's default.
 	Model string `json:"model,omitempty"`
+	// PermissionMode is the agent-advertised mode ID, scoped to this member.
+	PermissionMode string `json:"permission_mode,omitempty"`
 	// Kind separates a member that executes on a machine from one that only
 	// judges. "Which model for design?" is a question about judgement, not about
 	// a machine, so it needs a member that owns no toolchain at all.

@@ -233,16 +233,73 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 	tt := ui.NewTester(state.View, 1400, 860)
 	tt.Frame()
 
-	// Member cards start compact: core identity/location shown, long role/persona folded.
-	if !tt.HasText("/home/wu/project-a") || tt.HasText("职责：核心代码开发") {
-		t.Fatalf("member cards should show core info with role folded; texts = %v", tt.Texts())
+	// The roster shows the endpoint and engine, leaving paths and roles for details.
+	if !tt.HasText("频道成员") || !tt.HasText("vm121 · Claude Code") || !tt.HasText("Dev") || !tt.HasText("Mac") ||
+		tt.HasText("/home/wu/project-a") || tt.HasText("职责：核心代码开发") {
+		t.Fatalf("roster should show compact member rows; texts = %v", tt.Texts())
 	}
-	state.channels.expandedMembers[remoteM.ID] = true
-	state.channels.expandedMembers[localM.ID] = true
+	if err := tt.Click("查看成员 Dev"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Frame()
-
+	if state.channels.memModalOpen || !tt.HasText("成员详情") || !tt.HasText("编辑成员") {
+		t.Fatalf("expected inline details, got %v", tt.Texts())
+	}
+	if err := tt.Click("编辑成员"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !state.channels.memModalOpen || state.channels.memModalEditID != remoteM.ID {
+		t.Fatalf("edit action should open remote member dialog, open=%v id=%q", state.channels.memModalOpen, state.channels.memModalEditID)
+	}
+	devTexts := strings.Join(tt.Texts(), " | ")
+	for _, want := range []string{"编辑成员", "@Dev", "/home/wu/project-a", "vm121", "发消息"} {
+		if !strings.Contains(devTexts, want) {
+			t.Fatalf("remote member dialog missing %q; texts = %v", want, tt.Texts())
+		}
+	}
+	state.channels.memModalOpen = false
+	tt.Frame()
+	if err := tt.Click("返回频道"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("查看成员 Mac"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if state.channels.memModalOpen || !tt.HasText("成员详情") || !tt.HasText("编辑成员") {
+		t.Fatalf("expected inline details, got %v", tt.Texts())
+	}
+	if err := tt.Click("编辑成员"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if state.channels.memModalEditID != localM.ID {
+		t.Fatalf("Mac dialog id = %q, want %q", state.channels.memModalEditID, localM.ID)
+	}
 	joined := strings.Join(tt.Texts(), " | ")
-	for _, want := range []string{"跨端联调群", "新增报表导出", "修复登录超时", "Dev", "@Dev", "@Mac", "vm121", "允许一次 ⌘↵", "等待权限审批 (2)", "自动改代码", "自动审批"} {
+	for _, want := range []string{"@Mac", "运行权限模式", "自动审批工具调用"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("local member dialog missing %q; texts = %v", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("跟随默认设置"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(tt.Menu(), " "), "自动改代码") {
+		t.Fatalf("live permission menu = %v", tt.Menu())
+	}
+	tt.CloseMenu()
+	tt.Frame()
+	state.channels.memModalOpen = false
+	tt.Frame()
+	if err := tt.Click("返回频道"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	joined = strings.Join(tt.Texts(), " | ")
+	for _, want := range []string{"跨端联调群", "新增报表导出", "修复登录超时", "Dev", "@Dev", "@Mac", "vm121", "允许一次 ⌘↵", "等待权限审批 (2)"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("Channels view missing %q; texts = %v", want, tt.Texts())
 		}
@@ -463,21 +520,19 @@ func TestChannelsSmartNewTopicByAgent(t *testing.T) {
 	}
 }
 
-// TestChannelMemberCardCollapseToggle proves roster cards default to a compact
-// logo + name + state line, and clicking the header expands/collapses only that
-// member's details (workdir, role, switches, actions).
-func TestChannelMemberCardCollapseToggle(t *testing.T) {
-	root, project := dockTestRepo(t)
-	state := dockTestApp(t, project, root)
-	state.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
-	t.Cleanup(func() { state.closeChannels() })
+// The dock drills into one profile before opening the full editor.
+func TestChannelMemberDockOpensProfileDialog(tst *testing.T) {
+	root, project := dockTestRepo(tst)
+	state := dockTestApp(tst, project, root)
+	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
+	tst.Cleanup(func() { state.closeChannels() })
 
 	ch, err := state.channels.store.CreateChannel(channels.Channel{
 		ProjectKey: project.Name,
-		Name:       "折叠测试群",
+		Name:       "头像测试群",
 	})
 	if err != nil {
-		t.Fatal(err)
+		tst.Fatal(err)
 	}
 	alpha, err := state.channels.store.AddMember(channels.Member{
 		ChannelID:   ch.ID,
@@ -489,9 +544,9 @@ func TestChannelMemberCardCollapseToggle(t *testing.T) {
 		Enabled:     true,
 	})
 	if err != nil {
-		t.Fatal(err)
+		tst.Fatal(err)
 	}
-	beta, err := state.channels.store.AddMember(channels.Member{
+	if _, err := state.channels.store.AddMember(channels.Member{
 		ChannelID:   ch.ID,
 		Handle:      "beta",
 		DisplayName: "Beta",
@@ -499,9 +554,8 @@ func TestChannelMemberCardCollapseToggle(t *testing.T) {
 		WorkDir:     "/tmp/beta-workdir",
 		Role:        "本地验证",
 		Enabled:     true,
-	})
-	if err != nil {
-		t.Fatal(err)
+	}); err != nil {
+		tst.Fatal(err)
 	}
 	state.selectTopic(ch.ID, ch.Topics[0].ID)
 	state.switchMode(workspace.Channels)
@@ -510,54 +564,65 @@ func TestChannelMemberCardCollapseToggle(t *testing.T) {
 	tt := ui.NewTester(state.View, 1400, 860)
 	tt.Frame()
 
-	// Default: both members show the compact header, no detail body.
-	for _, want := range []string{"Alpha", "Beta", "空闲"} {
+	for _, want := range []string{"频道成员", "Alpha", "Beta", "添加", "本地 · Claude Code"} {
 		if !tt.HasText(want) {
-			t.Fatalf("collapsed roster missing %q; texts = %v", want, tt.Texts())
+			tst.Fatalf("member list missing %q; texts = %v", want, tt.Texts())
 		}
 	}
-	for _, want := range []string{"/tmp/beta-workdir", "@beta", "展开详情"} {
-		if !tt.HasText(want) {
-			t.Fatalf("collapsed roster missing core info %q; texts = %v", want, tt.Texts())
-		}
-	}
-	for _, absent := range []string{"职责：核心开发", "人设：", "自动审批"} {
+	for _, absent := range []string{"/tmp/beta-workdir", "@beta", "职责：核心开发", "自动审批"} {
 		if tt.HasText(absent) {
-			t.Fatalf("collapsed roster must hide %q; texts = %v", absent, tt.Texts())
+			tst.Fatalf("member list must not show details %q; texts = %v", absent, tt.Texts())
 		}
 	}
 
-	// Click the first member's state badge (inside the header) -> only it expands.
-	badge, ok := tt.Find("空闲")
-	if !ok {
-		t.Fatalf("no state badge to click; texts = %v", tt.Texts())
+	if err := tt.Click("查看成员 Alpha"); err != nil {
+		tst.Fatal(err)
 	}
-	tt.ClickAt(badge.X+badge.W/2, badge.Y+badge.H/2)
 	tt.Frame()
-	if !state.channels.expandedMembers[alpha.ID] || state.channels.expandedMembers[beta.ID] {
-		t.Fatalf("click should expand only the clicked member: %v", state.channels.expandedMembers)
+	if state.channels.memModalOpen || !tt.HasText("成员详情") || !tt.HasText("编辑成员") {
+		tst.Fatalf("expected inline details, got %v", tt.Texts())
 	}
-	for _, want := range []string{"职责：核心开发", "自动审批", "重置"} {
+	if err := tt.Click("编辑成员"); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if !state.channels.memModalOpen || state.channels.memModalEditID != alpha.ID {
+		tst.Fatalf("edit action should open alpha dialog, open=%v id=%q", state.channels.memModalOpen, state.channels.memModalEditID)
+	}
+	if state.channels.memModalRole != "核心开发" || state.channels.memModalWorkDir != root {
+		tst.Fatalf("dialog form = role %q workdir %q, want alpha values", state.channels.memModalRole, state.channels.memModalWorkDir)
+	}
+	for _, want := range []string{"编辑成员", "@alpha", root, "发消息", "复制到…", "更多操作", "自动审批工具调用", "取消"} {
 		if !tt.HasText(want) {
-			t.Fatalf("expanded card missing %q; texts = %v", want, tt.Texts())
+			tst.Fatalf("alpha dialog missing %q; texts = %v", want, tt.Texts())
 		}
 	}
-	if tt.HasText("职责：本地验证") {
-		t.Fatalf("other member must stay collapsed; texts = %v", tt.Texts())
+	if tt.HasText("/tmp/beta-workdir") || tt.HasText("本地验证") {
+		tst.Fatalf("alpha dialog leaked beta details; texts = %v", tt.Texts())
 	}
 
-	// Click the same header again -> collapses back to the compact line.
-	badge, ok = tt.Find("空闲")
-	if !ok {
-		t.Fatalf("no state badge after expand; texts = %v", tt.Texts())
+	if err := tt.Click(t("更多操作", "More")); err != nil {
+		tst.Fatalf("more actions missing: %v", err)
 	}
-	tt.ClickAt(badge.X+badge.W/2, badge.Y+badge.H/2)
 	tt.Frame()
-	if state.channels.expandedMembers[alpha.ID] {
-		t.Fatalf("second click should collapse the member: %v", state.channels.expandedMembers)
+	menu := strings.Join(tt.Menu(), " | ")
+	for _, want := range []string{t("重置当前话题会话", "Reset session in this topic"), t("移除成员", "Remove member")} {
+		if !strings.Contains(menu, want) {
+			tst.Fatalf("member more menu missing %q; menu = %s", want, menu)
+		}
 	}
-	if tt.HasText("职责：核心开发") {
-		t.Fatalf("collapsed card still shows details; texts = %v", tt.Texts())
+	tt.CloseMenu()
+	tt.Frame()
+
+	if err := tt.Click(t("取消", "Cancel")); err != nil {
+		tst.Fatalf("dialog cancel missing: %v", err)
+	}
+	tt.Frame()
+	if state.channels.memModalOpen {
+		tst.Fatal("cancel should close the member dialog")
+	}
+	if tt.HasText("职责：核心开发") || tt.HasText("自动审批工具调用") {
+		tst.Fatalf("closed dialog left details behind; texts = %v", tt.Texts())
 	}
 }
 
@@ -782,9 +847,7 @@ func TestMemberPicksItsOwnModel(tst *testing.T) {
 	}
 }
 
-// TestMemberModalWideLayout checks the member editor's vertical tabs at a
-// desktop window size: environment/engine and member profile each render their
-// own cards, and switching right still carries the model picker back.
+// TestMemberModalWideLayout checks that the three panes share a single draft.
 func TestMemberModalWideLayout(tst *testing.T) {
 	root, project := dockTestRepo(tst)
 	state := dockTestApp(tst, project, root)
@@ -827,13 +890,8 @@ func TestMemberModalWideLayout(tst *testing.T) {
 		tst.Fatalf("tab = %d, want member profile tab", state.channels.memModalTab)
 	}
 	texts = strings.Join(tt.Texts(), " | ")
-	for _, want := range []string{
-		t("群内身份与工种", "Identity & trade"),
-		t("职责与协作指令", "Role & collaboration instructions"),
-	} {
-		if !strings.Contains(texts, want) {
-			tst.Fatalf("missing %q in member profile tab; texts = %s", want, texts)
-		}
+	if !tt.HasText(t("群内身份与工种", "Identity & trade")) || tt.HasText(t("职责与协作指令", "Role & collaboration instructions")) {
+		tst.Fatalf("unexpected profile tab contents: %s", texts)
 	}
 	if strings.Contains(texts, t("工作环境与项目目录", "Environment & project directory")) {
 		tst.Fatalf("environment card still visible on member profile tab; texts = %s", texts)
@@ -861,6 +919,21 @@ func TestMemberModalWideLayout(tst *testing.T) {
 	if !strings.Contains(texts, t("设计型负责文档、架构/前端/API 设计等方案产出", "Designs: writes docs and architecture")) {
 		tst.Fatalf("design member type hint missing; texts = %s", texts)
 	}
+	if err := tt.Click(t("职责与技能", "Role & skills")); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText(t("职责与协作指令", "Role & collaboration instructions")) || !tt.HasText(t("技能标签", "Skill tags")) {
+		tst.Fatalf("missing duties: %v", tt.Texts())
+	}
+	if err := tt.Click(t("环境与 Agent", "Environment & Agent")); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText(t("默认模型配置", "Default model")) || state.channels.memModalKind != channels.MemberDesign {
+		tst.Fatal("lost the draft while returning to the environment")
+	}
+
 }
 
 func TestMemberAgentSelectionFollowsEnvironment(t *testing.T) {
@@ -995,7 +1068,7 @@ func TestMemberSkillDirectPicker(tst *testing.T) {
 
 	mt := ui.NewTester(state.channelsModals, 620, 940)
 	mt.Frame()
-	if err := mt.Click(t("成员属性", "Member profile")); err != nil {
+	if err := mt.Click(t("职责与技能", "Role & skills")); err != nil {
 		tst.Fatal(err)
 	}
 	mt.Frame()
@@ -1462,6 +1535,16 @@ func TestChannelStopMemberButton(t *testing.T) {
 	if !tt.HasText("已中断") {
 		t.Fatalf("cancelled card should read 已中断; texts = %v", tt.Texts())
 	}
+	if !tt.HasText("重新发送") {
+		t.Fatalf("cancelled card should offer 重新发送; texts = %v", tt.Texts())
+	}
+	if err := tt.Click("重新发送"); err != nil {
+		t.Fatalf("resend button not clickable: %v", err)
+	}
+	tt.Frame()
+	if len(drv.turns) != 2 || drv.turns[1].Member.ID != m.ID || !strings.Contains(drv.turns[1].Prompt, "跑起来") {
+		t.Fatalf("resend turns = %+v, want second turn for %s with original prompt", drv.turns, m.ID)
+	}
 }
 
 // TestChannelCompactPresentation pins the readability pass: [[topic:...]]
@@ -1557,5 +1640,137 @@ func TestChannelCompactPresentation(t *testing.T) {
 	}
 	if got := relativeCompact(time.Now().Add(-26 * time.Hour)); got != "1d" {
 		t.Fatalf("relativeCompact(1d) = %q", got)
+	}
+}
+
+func TestChannelDockControls(tst *testing.T) {
+	state, ch, vm, mac := policyTestApp(tst, nil)
+	state.switchMode(workspace.Channels)
+	state.dockCollapsed = false
+	state.dockWidth = dockMinWidth
+	state.dockSt().widthRestored = true
+	tt := ui.NewTester(state.View, 1400, 900)
+	tt.Frame()
+	click := func(label string) {
+		tst.Helper()
+		if err := tt.Click(label); err != nil {
+			tst.Fatalf("click %q: %v; texts=%v", label, err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	choose := func(label string) {
+		tst.Helper()
+		if err := tt.ChooseMenuItem(label); err != nil {
+			tst.Fatalf("choose %q: %v; menu=%v", label, err, tt.Menu())
+		}
+		tt.Frame()
+	}
+	if tt.HasText("轮次上限") || tt.HasText("外部机器人通道") || !tt.HasText("最多 6 轮") {
+		tst.Fatalf("unexpected default dock: %v", tt.Texts())
+	}
+	click("话题分类")
+	choose("Bug")
+	topic, err := state.channels.store.GetTopic(ch.Topics[0].ID)
+	if err != nil || topic.Kind != channels.TopicBug {
+		tst.Fatalf("category not saved: %v, %v", topic.Kind, err)
+	}
+	click("自动接力")
+	click("增加一轮")
+	click("切换主理人")
+	choose("@Mac")
+	saved, err := state.channels.store.GetChannel(ch.ID)
+	if err != nil || saved.EffectiveMaxAutoHops() != 7 || saved.LeadMemberID != mac.ID {
+		tst.Fatalf("relay settings not saved: %+v, %v", saved, err)
+	}
+	click("减少一轮")
+	click("查看成员 开发主力")
+	click("设为主理")
+	saved, err = state.channels.store.GetChannel(ch.ID)
+	if err != nil || saved.EffectiveMaxAutoHops() != 6 || saved.LeadMemberID != vm.ID {
+		tst.Fatalf("profile lead not saved: %+v, %v", saved, err)
+	}
+	click("取消主理")
+	if _, err := state.channels.store.DeleteMember(vm.ID); err != nil {
+		tst.Fatal(err)
+	}
+	state.refreshChannelsCache(ch.ID, topic.ID)
+	tt.Frame()
+	if tt.HasText("成员详情") || !tt.HasText("频道成员") || !tt.HasText("轮次上限") {
+		tst.Fatalf("stale member details or lost relay state: %v", tt.Texts())
+	}
+	click("频道操作")
+	choose("编辑频道")
+	if !state.channels.chModalOpen || state.channels.chModalEditID != ch.ID {
+		tst.Fatal("wrong channel editor")
+	}
+	state.channels.chModalOpen = false
+	tt.Frame()
+	click("设定验收")
+	if !state.channels.verModalOpen || state.channels.verModalTopicID != topic.ID {
+		tst.Fatal("wrong acceptance editor")
+	}
+	state.channels.verModalOpen = false
+	tt.Frame()
+	click("查看成员 Mac")
+	state.startNewTopicDraft(ch.ID)
+	tt.Frame()
+	if tt.HasText("成员详情") || tt.HasText("话题分类") || tt.HasText("轮次上限") || !tt.HasText("新话题") {
+		tst.Fatalf("stale dock after switching topic: %v", tt.Texts())
+	}
+}
+
+func TestMemberEditorAgentAndWorkspace(tst *testing.T) {
+	state, ch, _, mac := policyTestApp(tst, nil)
+	other := state.projectList[0]
+	other.ID = "other"
+	other.Name = "第二工作区"
+	other.Path = tst.TempDir()
+	state.projectList = append(state.projectList, other)
+	state.openEditMemberModal(mac)
+	st := state.channels
+	st.memModalAgentsHost = memberAgentEnvKey("")
+	st.memModalAgentInstalls = map[string]string{}
+	for _, k := range launch.BuiltinKinds() {
+		if AgentIcon(string(k)) == nil {
+			tst.Fatalf("missing avatar for %s", k)
+		}
+		st.memModalAgentInstalls[string(k)] = "/test/" + string(k)
+	}
+	st.memModalModel = "old-model"
+	tt := ui.NewTester(state.channelsModals, 820, 700)
+	tt.Frame()
+	click := func(label string) {
+		tst.Helper()
+		if err := tt.Click(label); err != nil {
+			tst.Fatalf("%v; texts = %v", err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	click("Codex")
+	if st.memModalAgent != string(launch.Codex) || st.memModalModel != "" || !tt.HasText("@Mac · Codex") {
+		tst.Fatalf("header should follow the draft engine: %v", tt.Texts())
+	}
+	click(t("选择工作区", "Choose workspace"))
+	click(other.Name)
+	if st.memModalWorkDir != other.Path || st.memModalProjectPopover || st.memModalHandle != mac.Handle {
+		tst.Fatal("workspace selection did not update the draft correctly")
+	}
+	old, err := st.store.GetMember(mac.ID)
+	if err != nil || old.AgentKind != mac.AgentKind || old.WorkDir != mac.WorkDir {
+		tst.Fatalf("draft leaked before saving: %v, %v", old, err)
+	}
+	click(t("保存更新", "Save changes"))
+	saved, err := st.store.GetMember(mac.ID)
+	if err != nil || st.memModalOpen || saved.AgentKind != string(launch.Codex) || saved.WorkDir != other.Path {
+		tst.Fatalf("member update failed: %v, %v", saved, err)
+	}
+	state.openAddMemberModal(ch.ID)
+	if state.commitMemberModal() || st.memModalTab != 1 {
+		tst.Fatal("missing handle must open the profile tab")
+	}
+	st.memModalHandle = "new"
+	st.memModalWorkDir = ""
+	if state.commitMemberModal() || st.memModalTab != 0 {
+		tst.Fatal("missing directory must open the environment tab")
 	}
 }

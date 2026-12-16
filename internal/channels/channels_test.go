@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/codebay-labs/codebay-go/internal/acp"
 )
 
 func openTestStore(t *testing.T) *Store {
@@ -734,7 +736,7 @@ func TestMemberModelPersistsWithoutResettingTheSession(t *testing.T) {
 	}
 	m, err := store.AddMember(Member{
 		ChannelID: ch.ID, Handle: "dev", AgentKind: "deepSeek",
-		WorkDir: "/tmp/app", Model: `"[\"xiaoduo\",\"qwen4-max\"]"`, Enabled: true,
+		WorkDir: "/tmp/app", PermissionMode: "ask", Model: `"[\"xiaoduo\",\"qwen4-max\"]"`, Enabled: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -745,6 +747,7 @@ func TestMemberModelPersistsWithoutResettingTheSession(t *testing.T) {
 	if err := store.UpdateTopicMemberSession(ch.Topics[0].ID, m.ID, "prov-1"); err != nil {
 		t.Fatal(err)
 	}
+	m.PermissionMode = "plan"
 	m.Model = `"[\"magpie\",\"xiaoduo/qwen4-max\"]"`
 	updated, endpointChanged, err := store.UpdateMember(m)
 	if err != nil {
@@ -766,6 +769,9 @@ func TestMemberModelPersistsWithoutResettingTheSession(t *testing.T) {
 	fresh, err := reopened.GetMember(updated.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if fresh.PermissionMode != m.PermissionMode {
+		t.Fatalf("permission after reopen = %q", fresh.PermissionMode)
 	}
 	if fresh.Model != m.Model {
 		t.Fatalf("model after reopen = %q, want %q", fresh.Model, m.Model)
@@ -857,5 +863,123 @@ func TestHubCancelMemberIsolated(t *testing.T) {
 		if m.ID == msg1 && m.Status != MessageCancelled {
 			t.Fatalf("late events revived m1 placeholder to %q", m.Status)
 		}
+	}
+}
+
+func TestOpenMarksStaleStreamingMessagesCancelled(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "channels.sqlite")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := st.CreateChannel(Channel{ProjectKey: "p", Name: "重启恢复"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	top := ch.Topics[0]
+	stale, err := st.AppendMessage(Message{
+		ChannelID: ch.ID, TopicID: top.ID, SenderType: SenderMember, SenderID: "m1",
+		Text: "half", Status: MessageStreaming,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, err := st.AppendMessage(Message{
+		ChannelID: ch.ID, TopicID: top.ID, SenderType: SenderUser,
+		Text: "hi", Status: MessageDone,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	reopened, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	msgs, err := reopened.ListTopicMessages(top.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range msgs {
+		if m.ID == stale.ID && m.Status != MessageCancelled {
+			t.Fatalf("stale streaming message status = %q, want cancelled", m.Status)
+		}
+		if m.ID == done.ID && m.Status != MessageDone {
+			t.Fatalf("done message status = %q, want done", m.Status)
+		}
+	}
+}
+
+func TestHubResendCancelledMessagePreservesPromptAndImages(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	drv := &fakeDriver{}
+	hub := NewHub(st, drv, nil)
+	ch, err := st.CreateChannel(Channel{ProjectKey: "p", Name: "重发"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	top, err := st.CreateTopic(Topic{ChannelID: ch.ID, Title: "重发", Kind: TopicFeature})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m1, err := st.AddMember(Member{ChannelID: ch.ID, Handle: "mac", AgentKind: "claudeCode", WorkDir: "/tmp/a", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddMember(Member{ChannelID: ch.ID, Handle: "dev", AgentKind: "claudeCode", WorkDir: "/tmp/b", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	img := acp.Image{MimeType: "image/png", Data: "aW1n"}
+	if _, err := hub.SendUserMessageWithMentions(ctx, ch.ID, top.ID, "看下这张截图", []string{m1.ID}, []acp.Image{img}); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := st.ListTopicMessages(top.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var msgID int64
+	for _, m := range msgs {
+		if m.SenderType == SenderMember && m.SenderID == m1.ID && m.Status == MessageStreaming {
+			msgID = m.ID
+		}
+	}
+	if msgID == 0 {
+		t.Fatalf("streaming placeholder missing: %+v", msgs)
+	}
+	hub.CancelMember(ch.ID, top.ID, m1.ID)
+	if err := hub.ResendMessage(ctx, ch.ID, top.ID, msgID); err != nil {
+		t.Fatalf("ResendMessage: %v", err)
+	}
+	drv.mu.Lock()
+	reqs := append([]TurnRequest(nil), drv.requests...)
+	drv.mu.Unlock()
+	if len(reqs) != 2 {
+		t.Fatalf("turns = %d, want 2", len(reqs))
+	}
+	got := reqs[1]
+	if got.Member.ID != m1.ID {
+		t.Fatalf("resent turn member = %q, want %q", got.Member.ID, m1.ID)
+	}
+	if len(got.Images) != 1 || got.Images[0].MimeType != img.MimeType || got.Images[0].Data != img.Data {
+		t.Fatalf("resent images = %+v, want %+v", got.Images, img)
+	}
+	if !strings.Contains(got.Prompt, "看下这张截图") {
+		t.Fatalf("resent prompt missing original text: %q", got.Prompt)
+	}
+	msgs, err = st.ListTopicMessages(top.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userMsgs := 0
+	for _, m := range msgs {
+		if m.SenderType == SenderUser {
+			userMsgs++
+		}
+	}
+	if userMsgs != 1 {
+		t.Fatalf("resend appended %d user messages, want 1 total", userMsgs)
 	}
 }

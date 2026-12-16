@@ -77,8 +77,9 @@ type channelPendingApproval struct {
 
 // channelsState owns the Channels mode's hub, cached view state, and dialogs.
 type channelsState struct {
-	store *channels.Store
-	hub   *channels.Hub
+	settingsPushed <-chan struct{}
+	store          *channels.Store
+	hub            *channels.Hub
 
 	list                 []channels.Channel
 	activeID             string
@@ -100,7 +101,6 @@ type channelsState struct {
 	expandedTools        map[int64]bool
 	expandedToolItems    map[string]bool
 	expandedCodeBlocks   map[string]bool // msgID:blockIndex -> code block fully expanded
-	expandedMembers      map[string]bool // memberID -> details expanded (default collapsed)
 	loaded               bool
 
 	actMu   sync.Mutex
@@ -125,6 +125,7 @@ type channelsState struct {
 	verModalDir     string
 	verModalErr     string
 
+	dock           channelDockState
 	expandedVerify map[string]bool // topicID -> verdict output expanded
 
 	skills skillStore // what each member's machine can actually invoke
@@ -164,6 +165,8 @@ type channelsState struct {
 	memModalDisplay        string
 	memModalAgent          string
 	memModalModel          string
+	memModalMode           string
+	memberOptions          memberOptionsState
 	memModalRoleKind       channels.RoleKind
 	memModalRoleCustom     string
 	memModalKind           channels.MemberKind
@@ -223,7 +226,6 @@ func (a *App) initChannelsAt(dbPath string) {
 		expandedTools:        map[int64]bool{},
 		expandedToolItems:    map[string]bool{},
 		expandedCodeBlocks:   map[string]bool{},
-		expandedMembers:      map[string]bool{},
 		sessions:             map[string]*channelMemberSession{},
 		knownSessions:        map[string]bool{},
 	}
@@ -246,6 +248,7 @@ func (a *App) closeChannels() {
 	if a.channels == nil {
 		return
 	}
+	a.channels.memberOptions.stop()
 	a.channels.sessMu.Lock()
 	keys := make([]struct {
 		chID, topicID, memID string
@@ -706,9 +709,10 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 
 			var out map[string]any
 			if err := client.callRPC(protocol.MethodAgentPrompt, map[string]any{
-				"id":          req.SessionKey,
-				"text":        req.Prompt,
-				"attachments": atts,
+				"id":                  req.SessionKey,
+				"text":                req.Prompt,
+				"attachments":         atts,
+				"member_auto_approve": req.Member.AutoApprove,
 			}, &out); err == nil {
 				a.channels.sessMu.Lock()
 				sess.started = true
@@ -765,9 +769,9 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 		a.channels.sessMu.Unlock()
 
 		var initialPerm *acpservice.PendingPermission
-		if req.Member.AutoApprove {
-			initialPerm = &acpservice.PendingPermission{Kind: "auto_approve", Enabled: true}
-		} else if pref, ok := a.loadPermissionPref(req.Member.Remote, string(agent.Kind)); ok {
+		if req.Member.PermissionMode != "" {
+			initialPerm = &acpservice.PendingPermission{Kind: "mode", Value: req.Member.PermissionMode}
+		} else if pref, ok := a.loadPermissionPref(req.Member.Remote, string(agent.Kind)); ok && pref.Kind != "auto_approve" && !req.Member.AutoApprove {
 			initialPerm = pref
 		}
 
@@ -787,6 +791,9 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 		}
 		if initialPerm != nil {
 			params["initial_permission"] = initialPerm
+		}
+		if req.Member.Remote == "" {
+			params["env"] = a.proxyEnvironment()
 		}
 		if req.Member.Model != "" {
 			params["model"] = req.Member.Model
@@ -956,6 +963,10 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 	if !strings.HasPrefix(id, "chan:") {
 		return false
 	}
+	if strings.HasPrefix(id, "chan:options-") {
+		a.memberOptionsEvent(id, ev)
+		return true
+	}
 	chID, topicID, memID, ok := channels.ParseSessionKey(id)
 	if !ok {
 		// Swallow legacy/unparseable chan: events so they never pollute Agent tabs.
@@ -1083,9 +1094,19 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 			st.sessMu.Unlock()
 		case acpservice.StatusRunning, acpservice.StatusNeedsInput:
 			st.sessMu.Lock()
+			answered := e.Status == acpservice.StatusRunning && (sess.request != nil || sess.lastStatus == acpservice.StatusNeedsInput)
 			sess.lastStatus = e.Status
+			sess.started = true
 			sess.turnRunning = true
+			if answered {
+				sess.request = nil
+				sess.requestPending = 0
+			}
+			waiting := sess.elicit != nil
 			st.sessMu.Unlock()
+			if answered && !waiting {
+				st.hub.OnMemberNeedsInput(chID, topicID, memID, false)
+			}
 		case acpservice.StatusReady:
 			st.sessMu.Lock()
 			prev := sess.lastStatus
@@ -1137,6 +1158,7 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 			return true
 		}
 		st.sessMu.Lock()
+		sess.started = true
 		if len(e.Config) > 0 {
 			sess.config = e.Config
 		}
@@ -1159,6 +1181,7 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 			return true
 		}
 		st.sessMu.Lock()
+		sess.started = true
 		sess.request = &agentPendingRequest{ID: e.RequestID, Request: e.Request}
 		sess.requestPending = max(1, e.Pending)
 		st.sessMu.Unlock()
@@ -1269,72 +1292,15 @@ func (a *App) channelSetMemberAutoApprove(chID string, m channels.Member, enable
 	if st == nil || st.store == nil {
 		return
 	}
+	old := m
 	m.AutoApprove = enabled
-	if _, _, err := st.store.UpdateMember(m); err != nil {
+	updated, _, err := st.store.UpdateMember(m)
+	if err != nil {
 		a.err = err.Error()
 		return
 	}
-	type liveTarget struct {
-		key     string
-		topicID string
-		remote  string
-	}
-	var targets []liveTarget
-	st.sessMu.Lock()
-	for key, s := range st.sessions {
-		if s.channelID != chID || s.memberID != m.ID || !s.started {
-			continue
-		}
-		s.autoApprove = enabled
-		if enabled {
-			s.request = nil
-			s.requestPending = 0
-		}
-		targets = append(targets, liveTarget{key: key, topicID: s.topicID, remote: s.remote})
-	}
-	st.sessMu.Unlock()
-
-	for _, tg := range targets {
-		if enabled && st.hub != nil {
-			st.hub.OnMemberNeedsInput(chID, tg.topicID, m.ID, false)
-		}
-		key, remote := tg.key, tg.remote
-		go func() {
-			client, _, err := a.channelClientForRemote(remote)
-			if err != nil || client == nil {
-				return
-			}
-			_ = client.callRPC(protocol.MethodAgentAutoApprove, map[string]any{
-				"id": key, "enabled": enabled,
-			}, nil)
-		}()
-	}
+	a.pushMemberSettings(old, updated)
 	a.refreshChannelsCache(chID, st.activeTopicID)
-}
-
-// channelMemberModels lists the models one member can run on: its live session's
-// advertisement when it has one, else the cached menu catalog of that agent on
-// that host and directory. configID is empty when neither knows the models yet.
-func (a *App) channelMemberModels(remote, kind, dir, memID string) (configID string, choices []acp.ConfigValue) {
-	st := a.channels
-	if st != nil && memID != "" {
-		key := channels.SessionKey(st.activeID, st.activeTopicID, memID)
-		st.sessMu.Lock()
-		var config []acp.ConfigOption
-		if s := st.sessions[key]; s != nil {
-			config = s.config
-		}
-		st.sessMu.Unlock()
-		if opt, ok := acp.FindConfig(config, "model"); ok && len(opt.Options) > 0 {
-			return opt.ID, opt.Options
-		}
-	}
-	if c, ok := a.loadCatalog(remote, kind, dir); ok {
-		if opt, ok := acp.FindConfig(c.Config, "model"); ok && len(opt.Options) > 0 {
-			return opt.ID, opt.Options
-		}
-	}
-	return "", nil
 }
 
 // channelMemberModeOptions returns the live permission mode choices advertised
@@ -1354,69 +1320,30 @@ func (a *App) channelMemberModeOptions(chID, topicID, memID string) (configID, c
 	if s.pendingPerm != nil && (s.pendingPerm.Kind == "config" || s.pendingPerm.Kind == "mode") {
 		pendingValue = s.pendingPerm.Value
 	}
-	for _, opt := range s.config {
+	configID, current, choices = memberModeChoices(s.config, s.modes, s.currentMode)
+	return
+}
+
+func memberModeChoices(config []acp.ConfigOption, modes []acp.ModeOption, currentMode string) (string, string, []channelModeChoice) {
+	for _, opt := range config {
 		if (opt.Category == "mode" || opt.ID == "mode") && len(opt.Options) > 0 {
 			out := make([]channelModeChoice, 0, len(opt.Options))
 			for _, v := range opt.Options {
 				name := permissionModeLabel(v.Value, v.Name)
 				out = append(out, channelModeChoice{ID: v.Value, Name: name})
 			}
-			return opt.ID, opt.CurrentValue, out, pendingValue
+			return opt.ID, opt.CurrentValue, out
 		}
 	}
-	if len(s.modes) > 0 {
-		out := make([]channelModeChoice, 0, len(s.modes))
-		for _, m := range s.modes {
+	if len(modes) > 0 {
+		out := make([]channelModeChoice, 0, len(modes))
+		for _, m := range modes {
 			name := permissionModeLabel(m.ID, m.Name)
 			out = append(out, channelModeChoice{ID: m.ID, Name: name})
 		}
-		return "mode", s.currentMode, out, pendingValue
+		return "mode", currentMode, out
 	}
-	return "", "", nil, ""
-}
-
-// channelSetMemberConfig switches one of a member's session settings live (idle
-// applies immediately; a permission change queues for the next turn boundary).
-func (a *App) channelSetMemberConfig(chID, topicID, memID, configID, value string) {
-	st := a.channels
-	if st == nil || configID == "" || value == "" {
-		return
-	}
-	key := channels.SessionKey(chID, topicID, memID)
-	st.sessMu.Lock()
-	s := st.sessions[key]
-	if s == nil || !s.started {
-		st.sessMu.Unlock()
-		return
-	}
-	remote := s.remote
-	if s.turnRunning {
-		s.pendingPerm = &acpservice.PendingPermission{Kind: "config", ConfigID: configID, Value: value}
-	} else {
-		if configID == "mode" && len(s.modes) > 0 {
-			s.currentMode = value
-		}
-		for i := range s.config {
-			if s.config[i].ID == configID {
-				s.config[i].CurrentValue = value
-			}
-		}
-		s.pendingPerm = nil
-	}
-	st.sessMu.Unlock()
-
-	go func() {
-		client, _, err := a.channelClientForRemote(remote)
-		if err != nil || client == nil {
-			return
-		}
-		var out map[string]any
-		if err := client.callRPC(protocol.MethodAgentSetConfig, map[string]any{
-			"id": key, "config_id": configID, "value": value,
-		}, &out); err != nil {
-			a.post(func() { a.err = err.Error() })
-		}
-	}()
+	return "", "", nil
 }
 
 // channelQuickApproveActive answers the first pending permission request in

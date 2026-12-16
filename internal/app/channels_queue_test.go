@@ -46,10 +46,17 @@ func TestChannelMemberQueueComposerFlow(tst *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
+	if err := tt.Click("查看成员 Mac"); err != nil {
+		tst.Fatalf("member row missing: %v; texts = %v", err, tt.Texts())
+	}
+	tt.Frame()
 	if err := tt.Click(t("发消息", "Message")); err != nil {
 		tst.Fatalf("member message action missing: %v; texts = %v", err, tt.Texts())
 	}
 	tt.Frame()
+	if state.channels.memModalOpen || state.channels.dock.memberID != "" {
+		tst.Fatal("messaging a member should return to the roster")
+	}
 	tt.Type("补充要求")
 	tt.Frame()
 	if !tt.HasText("等待发送") || !tt.HasText("立即发送") || !tt.HasText("目标成员执行中（1）") {
@@ -68,6 +75,10 @@ func TestChannelMemberQueueComposerFlow(tst *testing.T) {
 	}
 
 	// Cmd+Enter on a busy target interrupts and runs the new message first.
+	if err := tt.Click("查看成员 Mac"); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
 	if err := tt.Click(t("发消息", "Message")); err != nil {
 		tst.Fatal(err)
 	}
@@ -96,9 +107,17 @@ func TestChannelMemberQueueComposerFlow(tst *testing.T) {
 	if rt.Queued != 1 || rt.Queue[0].Text != "补充要求" {
 		tst.Fatalf("queue after cancel = %+v", rt.Queue)
 	}
-	if !tt.HasText("运行中 · 队列 1") {
-		tst.Fatalf("member badge missing queue count; texts = %v", tt.Texts())
+	if err := tt.Click("查看成员 Mac"); err != nil {
+		tst.Fatal(err)
 	}
+	tt.Frame()
+	if !tt.HasText("运行中 · 队列 1") {
+		tst.Fatalf("member detail missing live queue badge; texts = %v", tt.Texts())
+	}
+	if err := tt.Click("返回频道"); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
 	// Promoting the remaining queued item interrupts the running turn again.
 	if err := tt.Click(t("立即发送", "Send now")); err != nil {
 		tst.Fatal(err)

@@ -117,14 +117,30 @@ func Candidates(cfg Config) ([]string, error) {
 // It returns nil when direct GitHub access should be used (including when
 // SourceCustom has an empty or invalid URL, so mygo's default client applies).
 func NewClient(cfg Config) (*http.Client, error) {
+	return NewClientWithBase(cfg, nil)
+}
+
+// NewClientWithBase is NewClient with an optional underlying transport. When
+// base is nil, system proxy behavior and the legacy direct nil-client contract
+// are preserved. When base is set (the app-wide proxy custom/direct choice),
+// direct update sources still install a client on that base instead of
+// falling back to mygo's system-proxy default.
+func NewClientWithBase(cfg Config, base *http.Transport) (*http.Client, error) {
 	candidates, err := Candidates(cfg)
 	if err != nil {
 		return nil, err
 	}
-	if len(candidates) == 1 && candidates[0] == "" {
+	direct := len(candidates) == 1 && candidates[0] == ""
+	if direct && base == nil {
 		return nil, nil
 	}
-	base := netproxy.Transport().Clone()
+	if base == nil {
+		base = netproxy.Transport()
+	}
+	base = base.Clone()
+	if direct {
+		return &http.Client{Transport: base}, nil
+	}
 	if len(candidates) > 1 {
 		applyAttemptTimeout(base, defaultAttemptTimeout)
 	}

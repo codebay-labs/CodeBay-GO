@@ -32,6 +32,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/projectsapi"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/codebay-labs/codebay-go/internal/proxyconfig"
 	"github.com/codebay-labs/codebay-go/internal/quota"
 	"github.com/codebay-labs/codebay-go/internal/rpc"
 	"github.com/codebay-labs/codebay-go/internal/sessionapi"
@@ -287,10 +288,14 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	h.rpc.Register(settingsapi.MethodMarkMigrated, settingsAPI.MarkMigrated)
 
 	aiService := aiapi.New()
-	h.rpc.Register(protocol.MethodAIComplete, aiService.Complete)
+	h.rpc.Register(protocol.MethodAIComplete, func(ctx context.Context, params json.RawMessage) (any, error) {
+		applyDaemonProxy(settingsStore)
+		return aiService.Complete(ctx, params)
+	})
 
 	quotaSvc := quota.NewService()
 	h.rpc.Register(protocol.MethodQuotaSnapshot, func(ctx context.Context, params json.RawMessage) (any, error) {
+		applyDaemonProxy(settingsStore)
 		var p struct {
 			Custom []quota.CustomSource `json:"custom,omitempty"`
 			Force  bool                 `json:"force,omitempty"`
@@ -303,6 +308,7 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		return quotaSvc.Snapshot(ctx, p.Custom, p.Force), nil
 	})
 	h.rpc.Register(protocol.MethodQuotaTest, func(ctx context.Context, params json.RawMessage) (any, error) {
+		applyDaemonProxy(settingsStore)
 		var p struct {
 			Source quota.CustomSource `json:"source"`
 		}
@@ -402,6 +408,20 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		fmt.Fprintln(os.Stderr, "daemon: git reads disabled:", err)
 	}
 	return h
+}
+
+// applyDaemonProxy refreshes the shared transport's proxy choice from settings
+// before an outbound AI or quota request. The daemon lives in its own process,
+// so it cannot rely on the window's Configure call.
+func applyDaemonProxy(store *settings.Store) {
+	if store == nil {
+		return
+	}
+	doc, err := store.Load()
+	if err != nil {
+		return
+	}
+	_ = proxyconfig.Configure(proxyconfig.FromValues(doc.Values))
 }
 
 // subscribe intercepts events.subscribe: only this connection's handler knows

@@ -6,6 +6,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"github.com/codebay-labs/codebay-go/internal/proxyconfig"
 )
 
 const (
@@ -68,10 +70,10 @@ type Service struct {
 	ClaudeMessagesEndpoint string
 	ClaudeConfigDir        string
 	CodexEndpoint          string
-	OpenCodeDBPath  string
-	ReadClaudeCreds func(ctx context.Context) ([]byte, error)
-	ReadCodexAuth   func() ([]byte, error)
-	RunAgyUsage     func(ctx context.Context) ([]byte, bool, error)
+	OpenCodeDBPath         string
+	ReadClaudeCreds        func(ctx context.Context) ([]byte, error)
+	ReadCodexAuth          func() ([]byte, error)
+	RunAgyUsage            func(ctx context.Context) ([]byte, bool, error)
 
 	mu        sync.Mutex
 	lastGood  map[string]ProviderSnapshot
@@ -81,7 +83,7 @@ type Service struct {
 // NewService returns a quota Service using default system paths and endpoints.
 func NewService() *Service {
 	return &Service{
-		Client:    &http.Client{Timeout: providerTimeout},
+		Client:    &http.Client{Timeout: providerTimeout, Transport: proxyconfig.Transport()},
 		Now:       time.Now,
 		lastGood:  map[string]ProviderSnapshot{},
 		lastFetch: map[string]time.Time{},
@@ -92,7 +94,7 @@ func (s *Service) httpClient() *http.Client {
 	if s.Client != nil {
 		return s.Client
 	}
-	return &http.Client{Timeout: providerTimeout}
+	return &http.Client{Timeout: providerTimeout, Transport: proxyconfig.Transport()}
 }
 
 func (s *Service) now() time.Time {

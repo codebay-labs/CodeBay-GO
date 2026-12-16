@@ -68,6 +68,8 @@ func (a *App) openEditTopicModal(top channels.Topic) {
 func (a *App) openAddMemberModal(channelID string) {
 	a.ensureChannelsLoaded()
 	st := a.channels
+	st.memberOptions.stop()
+	st.memberOptions = memberOptionsState{}
 	st.memModalOpen = true
 	st.memModalChannelID = channelID
 	st.memModalEditID = ""
@@ -75,6 +77,7 @@ func (a *App) openAddMemberModal(channelID string) {
 	st.memModalDisplay = ""
 	st.memModalAgent = string(launch.Claude)
 	st.memModalModel = ""
+	st.memModalMode = ""
 	st.memModalRoleKind = channels.RoleNone
 	st.memModalRoleCustom = ""
 	st.memModalKind = channels.MemberExec
@@ -106,6 +109,8 @@ func (a *App) openAddMemberModal(channelID string) {
 func (a *App) openEditMemberModal(m channels.Member) {
 	a.ensureChannelsLoaded()
 	st := a.channels
+	st.memberOptions.stop()
+	st.memberOptions = memberOptionsState{}
 	st.memModalOpen = true
 	st.memModalChannelID = m.ChannelID
 	st.memModalEditID = m.ID
@@ -113,6 +118,7 @@ func (a *App) openEditMemberModal(m channels.Member) {
 	st.memModalDisplay = m.DisplayName
 	st.memModalAgent = m.AgentKind
 	st.memModalModel = m.Model
+	st.memModalMode = m.PermissionMode
 	st.memModalRoleKind = channels.NormalizeRoleKind(m.RoleKind)
 	st.memModalRoleCustom = ""
 	st.memModalKind = channels.NormalizeMemberKind(m.Kind)
@@ -338,6 +344,7 @@ func (a *App) channelsModals(c *ui.Context) {
 		})
 		if !open {
 			st.memModalOpen = false
+			st.memberOptions.stop()
 			a.resetMemberAgentDiscovery(st)
 			a.resetMemberSkillDiscovery(st)
 		}
@@ -496,20 +503,12 @@ func (a *App) commitTopicModal() bool {
 	return true
 }
 
-// memberModelPicker is the member's own model dropdown. The models come from the
-// agent, so a member whose agent has not advertised them yet says so rather than
-// offering a guess; provider buckets become submenus, as the agent grouped them.
-func (a *App) memberModelPicker(c *ui.Context, st *channelsState) {
-	p := a.palette
-	_, choices := a.channelMemberModels(strings.TrimSpace(st.memModalRemote), st.memModalAgent,
-		strings.TrimSpace(st.memModalWorkDir), st.memModalEditID)
-	if len(choices) == 0 {
-		ui.Text(c, t("尚未拿到该 Agent 的模型列表：先与该成员对话一次，或打开一次该 Agent 的新会话页。", "This agent's model list is not known yet: talk to the member once, or open its new-session page first.")).
-			FontSize(10.5).TextColor(p.Faint).MaxLines(2)
-		return
-	}
+func (a *App) memberModelPicker(c *ui.Context, st *channelsState, choices []acp.ConfigValue) {
 	fallback := t("默认（跟随 Agent）", "Default (agent's choice)")
 	label := fallback
+	if st.memModalModel != "" {
+		label = modelDisplayName(acp.HumanValue(st.memModalModel))
+	}
 	for _, v := range choices {
 		if v.Value == st.memModalModel {
 			label = memberModelLabel(v)
@@ -519,7 +518,7 @@ func (a *App) memberModelPicker(c *ui.Context, st *channelsState) {
 			break
 		}
 	}
-	ui.PopoverMenuButton(c, label, func(m *ui.Menu) {
+	memberOptionButton(c, a.palette, label, func(m *ui.Menu) {
 		if m.Item(fallback).Checked(st.memModalModel == "").Chosen() {
 			st.memModalModel = ""
 		}
@@ -569,12 +568,12 @@ func (a *App) commitMemberModal() bool {
 	handle := channels.NormalizeHandle(st.memModalHandle)
 	workDir := strings.TrimSpace(st.memModalWorkDir)
 	if handle == "" {
-		st.memModalErr = t("请填写成员的 @标识（Handle）。", "Member @handle is required.")
-		st.memModalTab = 0
+		st.memModalErr = t("请填写成员的 @标识。", "Member @handle is required.")
+		st.memModalTab = 1
 		return false
 	}
 	if workDir == "" {
-		st.memModalErr = t("请填写成员的唯一项目地址。", "Member project directory is required.")
+		st.memModalErr = t("请填写项目目录。", "Member project directory is required.")
 		st.memModalTab = 0
 		return false
 	}
@@ -585,21 +584,22 @@ func (a *App) commitMemberModal() bool {
 	skills := splitSkillsInput(st.memModalSkills)
 
 	mem := channels.Member{
-		ID:          st.memModalEditID,
-		ChannelID:   st.memModalChannelID,
-		Handle:      handle,
-		DisplayName: strings.TrimSpace(st.memModalDisplay),
-		AgentKind:   agentKind,
-		Model:       strings.TrimSpace(st.memModalModel),
-		RoleKind:    st.memModalRoleKind,
-		Kind:        st.memModalKind,
-		Remote:      strings.TrimSpace(st.memModalRemote),
-		WorkDir:     workDir,
-		Role:        strings.TrimSpace(st.memModalRole),
-		Persona:     strings.TrimSpace(st.memModalPersona),
-		Skills:      skills,
-		AutoApprove: st.memModalAutoApprove,
-		Enabled:     st.memModalEnabled,
+		ID:             st.memModalEditID,
+		ChannelID:      st.memModalChannelID,
+		Handle:         handle,
+		DisplayName:    strings.TrimSpace(st.memModalDisplay),
+		AgentKind:      agentKind,
+		Model:          strings.TrimSpace(st.memModalModel),
+		PermissionMode: st.memModalMode,
+		RoleKind:       st.memModalRoleKind,
+		Kind:           st.memModalKind,
+		Remote:         strings.TrimSpace(st.memModalRemote),
+		WorkDir:        workDir,
+		Role:           strings.TrimSpace(st.memModalRole),
+		Persona:        strings.TrimSpace(st.memModalPersona),
+		Skills:         skills,
+		AutoApprove:    st.memModalAutoApprove,
+		Enabled:        st.memModalEnabled,
 	}
 
 	if st.memModalEditID == "" {
@@ -620,12 +620,8 @@ func (a *App) commitMemberModal() bool {
 	if endpointChanged && st.hub != nil {
 		st.hub.NotifyMemberEndpointChanged(updated.ChannelID, updated.ID)
 	}
-	// A model change must reach the session already running, not only the next
-	// one: the endpoint is unchanged, so nothing else restarts it.
-	if !endpointChanged && updated.Model != old.Model && updated.Model != "" {
-		if cfgID, _ := a.channelMemberModels(updated.Remote, updated.AgentKind, updated.WorkDir, updated.ID); cfgID != "" {
-			a.channelSetMemberConfig(updated.ChannelID, st.activeTopicID, updated.ID, cfgID, updated.Model)
-		}
+	if !endpointChanged {
+		a.pushMemberSettings(old, updated)
 	}
 	a.refreshChannelsCache(updated.ChannelID, st.activeTopicID)
 	return true

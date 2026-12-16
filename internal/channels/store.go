@@ -60,8 +60,9 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	if err := migrateColumns(db, "channel_members", map[string]string{
-		"kind":      "TEXT NOT NULL DEFAULT 'exec'",
-		"role_kind": "TEXT NOT NULL DEFAULT ''",
+		"kind":            "TEXT NOT NULL DEFAULT 'exec'",
+		"role_kind":       "TEXT NOT NULL DEFAULT ''",
+		"permission_mode": "TEXT NOT NULL DEFAULT ''",
 	}); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -82,6 +83,12 @@ func Open(path string) (*Store, error) {
 			_ = db.Close()
 			return nil, fmt.Errorf("channels: migrate add member model: %w", err)
 		}
+	}
+	// A fresh Store has no live turns: any row still marked streaming belongs
+	// to a previous process that died mid-turn, so surface it as interrupted.
+	if _, err := db.Exec(`UPDATE channel_messages SET status=? WHERE status=?`, string(MessageCancelled), string(MessageStreaming)); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("channels: clear stale streaming messages: %w", err)
 	}
 	return &Store{db: db}, nil
 }
@@ -770,7 +777,7 @@ func (s *Store) ResetTopicMemberSession(topicID, memberID string) error {
 
 func (s *Store) listMembers(channelID string) ([]Member, error) {
 	rows, err := s.db.Query(
-		`SELECT id, channel_id, handle, display_name, agent_kind, model, kind, role_kind, remote, work_dir,
+		`SELECT id, channel_id, handle, display_name, agent_kind, model, permission_mode, kind, role_kind, remote, work_dir,
 		        role, persona, skills_json, auto_approve, enabled, session_id,
 		        config_version, last_seen_msg_id, created_at, updated_at
 		 FROM channel_members WHERE channel_id=? ORDER BY created_at ASC, rowid ASC`, channelID,
@@ -788,7 +795,7 @@ func (s *Store) listMembers(channelID string) ([]Member, error) {
 		var autoApprove, enabled int
 		var created, updated int64
 		if err := rows.Scan(
-			&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.AgentKind, &m.Model, &memberKind, &roleKind, &m.Remote, &m.WorkDir,
+			&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.AgentKind, &m.Model, &m.PermissionMode, &memberKind, &roleKind, &m.Remote, &m.WorkDir,
 			&m.Role, &m.Persona, &skillsJSON, &autoApprove, &enabled, &m.SessionID,
 			&m.ConfigVersion, &m.LastSeenMsgID, &created, &updated,
 		); err != nil {
@@ -851,11 +858,11 @@ func (s *Store) AddMember(m Member) (Member, error) {
 
 	_, err := s.db.Exec(
 		`INSERT INTO channel_members(
-			id, channel_id, handle, display_name, agent_kind, model, kind, role_kind, remote, work_dir,
+			id, channel_id, handle, display_name, agent_kind, model, permission_mode, kind, role_kind, remote, work_dir,
 			role, persona, skills_json, auto_approve, enabled, session_id,
 			config_version, last_seen_msg_id, created_at, updated_at
-		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.ID, m.ChannelID, m.Handle, m.DisplayName, m.AgentKind, m.Model,
+		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.ChannelID, m.Handle, m.DisplayName, m.AgentKind, m.Model, m.PermissionMode,
 		string(m.Kind), string(m.RoleKind), m.Remote, m.WorkDir,
 		m.Role, m.Persona, string(skillsJSON), boolInt(m.AutoApprove), boolInt(m.Enabled),
 		m.SessionID, m.ConfigVersion, m.LastSeenMsgID, now, now,
@@ -907,11 +914,11 @@ func (s *Store) UpdateMember(m Member) (updated Member, endpointChanged bool, er
 
 	_, err = s.db.Exec(
 		`UPDATE channel_members
-		 SET handle=?, display_name=?, agent_kind=?, model=?, kind=?, role_kind=?, remote=?, work_dir=?,
+		 SET handle=?, display_name=?, agent_kind=?, model=?, permission_mode=?, kind=?, role_kind=?, remote=?, work_dir=?,
 		     role=?, persona=?, skills_json=?, auto_approve=?, enabled=?,
 		     session_id=?, config_version=?, updated_at=?
 		 WHERE id=?`,
-		m.Handle, m.DisplayName, m.AgentKind, m.Model, string(m.Kind), string(m.RoleKind), m.Remote, m.WorkDir,
+		m.Handle, m.DisplayName, m.AgentKind, m.Model, m.PermissionMode, string(m.Kind), string(m.RoleKind), m.Remote, m.WorkDir,
 		m.Role, m.Persona, string(skillsJSON), boolInt(m.AutoApprove), boolInt(m.Enabled),
 		sessionID, nextVer, now, m.ID,
 	)
@@ -931,12 +938,12 @@ func (s *Store) GetMember(memberID string) (Member, error) {
 	var autoApprove, enabled int
 	var created, updated int64
 	err := s.db.QueryRow(
-		`SELECT id, channel_id, handle, display_name, agent_kind, model, kind, role_kind, remote, work_dir,
+		`SELECT id, channel_id, handle, display_name, agent_kind, model, permission_mode, kind, role_kind, remote, work_dir,
 		        role, persona, skills_json, auto_approve, enabled, session_id,
 		        config_version, last_seen_msg_id, created_at, updated_at
 		 FROM channel_members WHERE id=?`, memberID,
 	).Scan(
-		&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.AgentKind, &m.Model, &memberKind, &roleKind, &m.Remote, &m.WorkDir,
+		&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.AgentKind, &m.Model, &m.PermissionMode, &memberKind, &roleKind, &m.Remote, &m.WorkDir,
 		&m.Role, &m.Persona, &skillsJSON, &autoApprove, &enabled, &m.SessionID,
 		&m.ConfigVersion, &m.LastSeenMsgID, &created, &updated,
 	)

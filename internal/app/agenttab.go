@@ -102,12 +102,14 @@ func (a *App) startACPSessionOn(tab *Tab, p projects.Project, kind launch.Kind, 
 	req := a.launchRequest(agent, p, directory)
 	// A remote ACP command is assembled by the server, on its own PATH.
 	var argv []string
+	var localEnv []string
 	if p.Remote == "" {
 		argv, err = agent.ACPCommand(settings)
 		if err != nil {
 			a.err = err.Error()
 			return
 		}
+		localEnv = a.proxyEnvironment()
 	}
 	adapterCwd := directory
 	title := fallback(resume, prompt, agent.Name)
@@ -168,6 +170,9 @@ func (a *App) startACPSessionOn(tab *Tab, p projects.Project, kind launch.Kind, 
 		}
 		if initialPerm != nil {
 			params["initial_permission"] = initialPerm
+		}
+		if p.Remote == "" {
+			params["env"] = localEnv
 		}
 		err := client.callRPC(protocol.MethodAgentStart, params, &out)
 		if err != nil {
@@ -1535,6 +1540,14 @@ func (a *App) syncAgentTabsFrom(client *agentClient, host string) {
 			}
 			// Channel member sessions live in the Channels hub, not as Agent tabs.
 			if strings.HasPrefix(s.ID, "chan:") || strings.HasPrefix(s.ProjectID, "ch:") {
+				if chID, topicID, memberID, ok := channels.ParseSessionKey(s.ID); ok && a.channels != nil && s.Status != acpservice.StatusFailed {
+					sess := a.channelSession(chID, topicID, memberID, host)
+					a.channels.sessMu.Lock()
+					sess.started = true
+					sess.config, sess.modes, sess.currentMode = s.Config, s.Modes, s.CurrentMode
+					sess.autoApprove, sess.pendingPerm = s.AutoApprove, s.PendingPerm
+					a.channels.sessMu.Unlock()
+				}
 				if s.SessionID != "" {
 					a.recordChannelSessionID(s.SessionID)
 				}

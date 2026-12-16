@@ -17,13 +17,14 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/ai"
 	"github.com/codebay-labs/codebay-go/internal/completion"
 	"github.com/codebay-labs/codebay-go/internal/launch"
+	"github.com/codebay-labs/codebay-go/internal/proxyconfig"
 	"github.com/codebay-labs/codebay-go/internal/updateproxy"
 )
 
 func (a *App) settingsGeneralPage(c *ui.Context, writeErr *string) {
 	p := a.settingsPalette()
 	a.settingsPageHeader(c, t("通用", "General"),
-		t("外观、语言、启动行为与软件更新", "Appearance, language, startup behavior and software updates"), nil)
+		t("外观、语言、启动行为、网络代理与软件更新", "Appearance, language, startup behavior, network proxy and software updates"), nil)
 
 	a.settingsSectionHead(c, t("外观", "Appearance"), nil)
 	a.settingsCard(c, func() {
@@ -126,6 +127,43 @@ func (a *App) settingsGeneralPage(c *ui.Context, writeErr *string) {
 					a.checkForUpdates()
 				}
 			})
+	})
+
+	a.settingsSection(c, t("网络代理", "Network Proxy"), "", func() {
+		mode := settingsString(a.settingsValues, "proxy", "mode")
+		if mode == "" {
+			mode = proxyconfig.ModeSystem
+		}
+		modes := []settingsChoice{
+			{t("跟随系统", "Follow System"), proxyconfig.ModeSystem},
+			{t("不使用代理", "Direct"), proxyconfig.ModeDirect},
+			{t("自定义代理", "Custom"), proxyconfig.ModeCustom},
+		}
+		a.settingsRow(c, t("代理模式", "Proxy Mode"),
+			t("AI 请求、额度查询与本地 Agent 子进程使用的网络出口", "Network route for AI requests, quota lookups and local agent processes"),
+			func() {
+				a.settingsSegmented(c, modes, mode, func(value string) {
+					a.settingsWrite(c, settingsPatch([]string{"proxy", "mode"}, value), writeErr)
+				})
+			})
+		if mode == proxyconfig.ModeCustom {
+			proxyURL := settingsString(a.settingsValues, "proxy", "url")
+			a.settingsRow(c, t("代理地址", "Proxy URL"),
+				t("支持 http://、https:// 与 socks5://，本机地址自动直连", "Supports http://, https:// and socks5://; loopback addresses bypass the proxy"),
+				func() {
+					value := proxyURL
+					if a.settingsInput(c, &value, "http://127.0.0.1:7890", 240).Changed() {
+						a.settingsWrite(c, settingsPatch([]string{"proxy", "url"}, value), writeErr)
+					}
+				})
+			if proxyURL != "" {
+				if err := proxyconfig.Validate(proxyconfig.Config{Mode: proxyconfig.ModeCustom, URL: proxyURL}); err != nil {
+					ui.Text(c, t("请输入有效的代理地址（例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080）",
+						"Enter a valid proxy URL (e.g. http://127.0.0.1:7890 or socks5://127.0.0.1:1080)")).
+						FontSize(11).TextColor(p.Red).Padding(0, 14, 8, 14)
+				}
+			}
+		}
 	})
 }
 

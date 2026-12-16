@@ -267,11 +267,20 @@ func TestPolicyEditorRequiresAReason(tst *testing.T) {
 		tst.Fatalf("rule not stored: %+v", fresh.Policies)
 	}
 
+	// Match the save button, which closes the editor after a successful commit.
+	state.channels.polModalOpen = false
 	state.switchMode(workspace.Channels)
 	state.dockCollapsed = false
 	tt := ui.NewTester(state.View, 1400, 900)
 	tt.Frame()
-	for _, want := range []string{t("执行防呆规则", "Execution guardrails"), "共享 VM", "vm121"} {
+	if tt.HasText("共享 VM") {
+		tst.Fatal("rule details must start collapsed")
+	}
+	if err := tt.Click(t("执行规则", "Execution rules")); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	for _, want := range []string{t("执行规则", "Execution rules"), "共享 VM", "vm121", "改派给 @Mac"} {
 		if !tt.HasText(want) {
 			tst.Fatalf("the panel must show %q; texts = %v", want, tt.Texts())
 		}

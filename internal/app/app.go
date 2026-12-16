@@ -30,6 +30,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/codebay-labs/codebay-go/internal/proxyconfig"
 	"github.com/codebay-labs/codebay-go/internal/remotecache"
 	"github.com/codebay-labs/codebay-go/internal/settings"
 	"github.com/codebay-labs/codebay-go/internal/tabs"
@@ -237,6 +238,9 @@ type App struct {
 	settingsShown   bool
 	updateProxySet  bool
 	updateProxyLast updateproxy.Config
+	// updateProxyLastNetwork tracks the app-wide proxy choice that built the
+	// updater client, so changing it reinstalls even when updates did not move.
+	updateProxyLastNetwork proxyconfig.Config
 	// settingsPainted is what the settings window last drew, so a theme
 	// switched while it was closed cannot leave the old colours on screen.
 	settingsPainted string

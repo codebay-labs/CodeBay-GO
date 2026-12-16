@@ -110,16 +110,19 @@ func (a *App) topicVerifyRow(c *ui.Context, ch channels.Channel, top channels.To
 	p := a.palette
 	st := a.channels
 	if !top.HasVerify() && strings.TrimSpace(top.DoneMeans) == "" {
-		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-			if svg := Chrome("check"); svg != nil {
-				ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint).Shrink(0)
-			}
-			ui.Text(c, t("还没有验收标准，话题只能靠人记得它做完了。", "No acceptance yet: only a person remembers when this is done.")).
-				FontSize(10).TextColor(p.Faint).Grow(1).MaxLines(2)
-			if ui.Button(c, t("设定验收", "Set acceptance")).FontSize(10).Clicked() {
-				a.openVerifyModal(ch, top)
-			}
+		row := ui.Row(c).FillWidth().Height(36).Radius(8).Padding(0, 9).Gap(6).AlignItems(ui.Center).Background(p.DrawerWell).Label(t("设定验收", "Set acceptance"))
+		if row.Hovered() {
+			row.Background(p.Hover)
+		}
+		row.Children(func() {
+			ui.Icon(c, Chrome("check")).Size(14, 14).TextColor(p.Muted).Shrink(0)
+			ui.Text(c, t("验收标准", "Acceptance")).FontSize(11.5).TextColor(p.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+			ui.Text(c, t("设定验收", "Set acceptance")).FontSize(11.5).TextColor(p.Brand).Shrink(0)
+			ui.Icon(c, Chrome("chevron-right")).Size(12, 12).TextColor(p.Muted).Shrink(0)
 		})
+		if row.Clicked() {
+			a.openVerifyModal(ch, top)
+		}
 		return
 	}
 	_, tint, label := verifyBadge(top.Verify, p)
@@ -211,60 +214,51 @@ func verifyBadge(v channels.Verify, p Palette) (channels.VerifyState, ui.Color, 
 	return channels.VerifyNone, p.Faint, t("未验收", "Not checked")
 }
 
-// channelPoliciesSection is the channel's hard rules. The empty state says why a
-// rule exists at all, because "the VM can compile" is exactly the trap.
 func (a *App) channelPoliciesSection(c *ui.Context, ch channels.Channel) {
 	p := a.palette
-	ui.Column(c.Key("ch-policies:"+ch.ID)).FillWidth().Padding(10).Radius(10).Gap(7).
-		Background(p.Surface).Border(1, p.Hairline).Children(func() {
-		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-			if svg := Chrome("lock"); svg != nil {
-				ui.Icon(c, svg).Size(12, 12).TextColor(p.Amber).Shrink(0)
-			}
-			ui.Text(c, t("执行防呆规则", "Execution guardrails")).FontSize(11).Bold().TextColor(p.Ink).Grow(1)
-			if ui.Button(c, t("+ 添加", "+ Add")).FontSize(10).Clicked() {
-				a.openPolicyModal(ch)
-			}
-		})
+	ui.Column(c.Key("ch-policies:"+ch.ID)).FillWidth().Padding(9, 10).Radius(8).Gap(8).Background(p.DrawerWell).Children(func() {
 		if len(ch.Policies) == 0 {
-			ui.Text(c, t("能力探测答不了「该不该」：共享 VM 能编译，但不该编译。在这里写死禁令，成员的权限开关与人设都越不过它。",
-				"A probe answers \"can\", not \"should\": a shared VM can compile but must not. Rules here outrank a member's permission switches and persona.")).
-				FontSize(10).TextColor(p.Faint).MaxLines(3)
-			return
+			ui.Text(c, t("可按主机限制操作，并指定接手的成员。", "Restrict actions by host and choose a member to take over.")).FontSize(11).TextColor(p.Muted)
 		}
-		for i, r := range ch.Policies {
-			rule := r
-			if i > 0 {
-				ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
-			}
-			row := ui.Column(c.Key("ch-pol:"+rule.ID)).FillWidth().Padding(2, 0).Gap(2)
-			row.Children(func() {
-				ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
-					ui.Row(c).Height(17).Padding(0, 5).Radius(5).Background(hexaAlpha(p.Brand, 0.14)).
-						AlignItems(ui.Center).Shrink(0).Children(func() {
-						ui.Text(c, policy.HostLabel(rule.Remote)).FontSize(9).FontWeight(600).TextColor(p.Brand)
-					})
-					ui.Text(c, t("禁止 ", "No ")+rule.Deny.Label()).FontSize(10.5).FontWeight(500).TextColor(p.Ink).
-						SingleLine().Shrink(0)
-					if rule.Reroute != "" {
-						ui.Text(c, t("改派 → @", "Hand to → @")+rule.Reroute).FontSize(9.5).
-							FontWeight(500).TextColor(p.Green).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-					} else {
-						ui.Box(c).Grow(1)
-					}
-					if ui.Button(c, t("删除", "Remove")).FontSize(9.5).Clicked() {
-						a.removeChannelPolicy(ch.ID, rule.ID)
-					}
-				})
-				summary := rule.Why
-				if rule.Match != "" {
-					summary += t(" · 仅当涉及：", " · only when: ") + rule.Match
-				}
-				if summary != "" {
-					ui.Text(c, summary).FontSize(9.5).TextColor(p.Muted).FillWidth().
-						SingleLine().Ellipsis("…").Tooltip(summary)
-				}
+		for _, rule := range ch.Policies {
+			a.channelPolicyRow(c, ch, rule, true)
+			a.channelDockDivider(c)
+		}
+		ui.Row(c).FillWidth().Children(func() { a.channelDockAdd(c, t("添加规则", "Add rule"), func() { a.openPolicyModal(ch) }) })
+	})
+}
+
+// The member view also includes implicit rules, which cannot be removed here.
+func (a *App) channelPolicyRow(c *ui.Context, ch channels.Channel, rule policy.Rule, editable bool) {
+	p := a.palette
+	ui.Column(c.Key("ch-pol:" + rule.ID)).FillWidth().Gap(4).Children(func() {
+		if editable {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+				host := policy.HostLabel(rule.Remote)
+				ui.Text(c, host).FontSize(12).FontWeight(600).TextColor(p.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").Tooltip(host)
+				a.headerButton(c, "trash", t("删除规则", "Remove rule")+" · "+host, false, func() { a.removeChannelPolicy(ch.ID, rule.ID) })
 			})
+		}
+		var action string
+		switch rule.Deny {
+		case policy.CapBuild:
+			action = t("禁止编译、构建和测试", "No compiling, building or testing")
+		case policy.CapExec:
+			action = t("禁止执行任何命令", "No command execution")
+		case policy.CapInstall:
+			action = t("禁止安装依赖或工具链", "No dependency or toolchain installs")
+		default:
+			action = t("禁止 ", "No ") + rule.Deny.Label()
+		}
+		ui.Text(c, action).FontSize(11.5).TextColor(p.Ink).FillWidth()
+		if rule.Match != "" {
+			ui.Text(c, t("仅当涉及：", "Only when: ")+rule.Match).FontSize(11).TextColor(p.Muted).FillWidth()
+		}
+		if rule.Reroute != "" {
+			ui.Text(c, t("改派给 @", "Hand to @")+strings.TrimPrefix(rule.Reroute, "@")).FontSize(11).TextColor(p.Brand).FillWidth()
+		}
+		if rule.Why != "" {
+			ui.Text(c, rule.Why).FontSize(11).TextColor(p.Muted).FillWidth().MaxLines(3).Tooltip(rule.Why)
 		}
 	})
 }

@@ -97,9 +97,11 @@ type Attachment struct {
 
 // PromptParams is the body of agent.prompt.
 type PromptParams struct {
-	ID          string       `json:"id"`
-	Text        string       `json:"text"`
-	Attachments []Attachment `json:"attachments,omitempty"`
+	// A surviving channel session must use the current member setting on reuse.
+	MemberAutoApprove *bool        `json:"member_auto_approve,omitempty"`
+	ID                string       `json:"id"`
+	Text              string       `json:"text"`
+	Attachments       []Attachment `json:"attachments,omitempty"`
 }
 
 // ApproveParams answers one approval request.
@@ -122,7 +124,7 @@ type SetConfigParams struct {
 // AutoApproveParams turns client-side auto-approval on or off: when on, the
 // service answers an agent's permission request with allow_once itself instead
 // of waiting for the user. This is the permission relaxation for agents that
-// offer no native mode of their own.
+// offer no native mode of their own, or explicit channel-member settings.
 type AutoApproveParams struct {
 	ID      string `json:"id"`
 	Enabled bool   `json:"enabled"`
@@ -771,6 +773,21 @@ func (sess *Session) seedTitle(text string) bool {
 	return true
 }
 
+// Channel members have an explicit per-member tool setting, independent of
+// the provider's mode. Ordinary tabs still defer to native permission modes.
+func (sess *Session) channelMember() bool {
+	return strings.HasPrefix(sess.id, "chan:") && strings.HasPrefix(sess.project, "ch:")
+}
+
+func memberAllowOnce(req acp.PermissionRequest) string {
+	for _, o := range req.Options {
+		if o.Kind == "allow_once" && o.OptionID != "" {
+			return o.OptionID
+		}
+	}
+	return ""
+}
+
 // ownModes reports whether the agent governs permissions through its own
 // session modes or a "mode" config option; client-side auto-approval then
 // stays out of the way.
@@ -862,29 +879,29 @@ func (s *Service) onPermission(ctx context.Context, sess *Session, req acp.Permi
 		return "", false
 	}
 	sess.mu.Lock()
-	auto := sess.autoApprove && !sess.ownModes()
-	closed := sess.closed
-	sess.mu.Unlock()
-	if closed {
-		return "", false
-	}
-	if auto {
-		// Permission relaxation: answer allow_once without asking. A request
-		// with no allow option is cancelled rather than guessed at.
-		for _, o := range req.Options {
-			if o.Kind == "allow_once" || o.Kind == "allow_always" {
-				return o.OptionID, true
-			}
-		}
-		return "", false
-	}
-	requestID := s.nextReq.Add(1)
-	pending := &pendingPermission{id: requestID, request: req, answer: make(chan string, 1)}
-	sess.mu.Lock()
 	if sess.closed {
 		sess.mu.Unlock()
 		return "", false
 	}
+	if sess.autoApprove {
+		if sess.channelMember() {
+			// Never grant a standing authorization on behalf of a member.
+			if id := memberAllowOnce(req); id != "" {
+				sess.mu.Unlock()
+				return id, true
+			}
+		} else if !sess.ownModes() {
+			sess.mu.Unlock()
+			for _, o := range req.Options {
+				if o.Kind == "allow_once" || o.Kind == "allow_always" {
+					return o.OptionID, true
+				}
+			}
+			return "", false
+		}
+	}
+	requestID := s.nextReq.Add(1)
+	pending := &pendingPermission{id: requestID, request: req, answer: make(chan string, 1)}
 	sess.requests = append(sess.requests, pending)
 	head := sess.requests[0]
 	pendingCount := len(sess.requests)
@@ -1077,6 +1094,9 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 	if sess.status == StatusRunning || sess.status == StatusNeedsInput {
 		sess.mu.Unlock()
 		return protocol.Errorf(protocol.CodeBusy, "the agent is working")
+	}
+	if p.MemberAutoApprove != nil && sess.channelMember() {
+		sess.autoApprove = *p.MemberAutoApprove
 	}
 	client := sess.client
 	sessionID := sess.provider
@@ -1409,6 +1429,40 @@ func (s *Service) SetAutoApprove(_ context.Context, raw json.RawMessage) (any, e
 		return nil, protocol.Errorf(protocol.CodeInvalidParams, "no agent session %q", p.ID)
 	}
 	sess.mu.Lock()
+	if sess.channelMember() && p.When == "" {
+		// The member switch is separate from a queued change of native mode.
+		sess.autoApprove = p.Enabled
+		if p.Enabled {
+			keep := sess.requests[:0]
+			for _, item := range sess.requests {
+				id := memberAllowOnce(item.request)
+				if id == "" {
+					keep = append(keep, item)
+					continue
+				}
+				if len(sess.policies) > 0 {
+					tc := item.request.ToolCall
+					caps, text := policy.Classify(tc.Title, tc.Kind, tc.RawInput)
+					if policy.Check(sess.policies, sess.policyHost, caps, text) != nil {
+						id = ""
+					}
+				}
+				select {
+				case item.answer <- id:
+				default:
+				}
+			}
+			sess.requests = keep
+			if len(keep) == 0 && len(sess.elicitations) == 0 && sess.status == StatusNeedsInput {
+				sess.status = StatusRunning
+			}
+		}
+		left := len(sess.requests)
+		sess.mu.Unlock()
+		s.emitStatus(sess, "")
+		s.emitMeta(sess)
+		return map[string]any{"id": p.ID, "enabled": p.Enabled, "pending_requests": left}, nil
+	}
 	running := sess.status == StatusRunning || sess.status == StatusNeedsInput
 	deferChange := running && (!p.Enabled || p.When == "queue" || p.When == "steer")
 	if deferChange {
@@ -1638,7 +1692,7 @@ func (s *Service) applyPermissionNow(sess *Session, perm PendingPermission) erro
 		if perm.Value == "" || client == nil || sessionID == "" {
 			return nil
 		}
-		if len(modes) == 0 {
+		if !hasModeID(modes, perm.Value) {
 			// Agent switched to configOptions instead of legacy modes: fall back
 			// when a "mode" config option exists with that value.
 			if opt, ok := acp.FindConfig(config, "mode"); ok && hasConfigOptionValue(opt, perm.Value) {
@@ -1648,7 +1702,7 @@ func (s *Service) applyPermissionNow(sess *Session, perm PendingPermission) erro
 				return nil
 			}
 		} else {
-			if !hasModeID(modes, perm.Value) || currentMode == perm.Value {
+			if currentMode == perm.Value {
 				return nil
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

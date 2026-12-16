@@ -58,6 +58,7 @@ var known = map[string]*field{
 	"editor":                                 {kind: kindObject, fields: editorFields, def: groupDefaults(editorFields)},
 	"git":                                    {kind: kindObject, fields: gitFields, def: groupDefaults(gitFields)},
 	"quit":                                   {kind: kindObject, fields: quitFields, def: groupDefaults(quitFields)},
+	"proxy":                                  {kind: kindObject, fields: proxyFields, def: groupDefaults(proxyFields)},
 	"updates":                                {kind: kindObject, fields: updatesFields, def: groupDefaults(updatesFields)},
 	"notifications":                          {kind: kindObject, fields: notificationFields, def: groupDefaults(notificationFields)},
 	"ai":                                     {kind: kindObject, fields: aiFields, def: groupDefaults(aiFields)},
@@ -151,6 +152,13 @@ var quitFields = map[string]*field{
 var updatesFields = map[string]*field{
 	"source":      {kind: kindString, def: "auto"},
 	"customProxy": {kind: kindString, def: ""},
+}
+
+// proxyFields is the app-wide network proxy choice: follow the system, connect
+// directly, or use url as an HTTP/SOCKS proxy.
+var proxyFields = map[string]*field{
+	"mode": {kind: kindString, def: "system"},
+	"url":  {kind: kindString, def: ""},
 }
 
 var notificationFields = map[string]*field{

@@ -465,6 +465,50 @@ func (h *Hub) CancelMember(channelID, topicID, memberID string) {
 	h.notify(channelID, topicID)
 }
 
+// ResendMessage retries an interrupted member message with the original
+// prompt text and images from the message that triggered it. It re-runs the
+// same member without appending a duplicate user message.
+func (h *Hub) ResendMessage(ctx context.Context, channelID, topicID string, msgID int64) error {
+	msgs, err := h.store.ListTopicMessages(topicID, 0)
+	if err != nil {
+		return err
+	}
+	idx := -1
+	for i := range msgs {
+		if msgs[i].ID == msgID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return ErrNotFound
+	}
+	target := msgs[idx]
+	if target.SenderType != SenderMember {
+		return fmt.Errorf("channels: message %d is not a member message", msgID)
+	}
+	var src *Message
+	for i := idx - 1; i >= 0; i-- {
+		m := &msgs[i]
+		if m.SenderType == SenderSystem || m.Status == MessageStreaming {
+			continue
+		}
+		if m.SenderType == SenderMember && m.SenderID == target.SenderID {
+			continue
+		}
+		if strings.TrimSpace(m.Text) == "" && len(m.Images) == 0 {
+			continue
+		}
+		src = m
+		break
+	}
+	if src == nil {
+		return fmt.Errorf("channels: no source message to resend for %d", msgID)
+	}
+	h.triggerMemberWith(ctx, channelID, topicID, target.SenderID, target.Hop, src, false, false)
+	return nil
+}
+
 func (h *Hub) finalizeCancelledMessage(topicID string, msgID int64) {
 	msgs, err := h.store.ListTopicMessages(topicID, 50)
 	if err != nil {

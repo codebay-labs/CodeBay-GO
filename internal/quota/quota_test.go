@@ -34,6 +34,18 @@ func jsonResp(status int, body any) *http.Response {
 	}
 }
 
+func TestNewServiceUsesSystemProxy(t *testing.T) {
+	for name, client := range map[string]*http.Client{
+		"default":  NewService().Client,
+		"fallback": (&Service{}).httpClient(),
+	} {
+		tr, ok := client.Transport.(*http.Transport)
+		if !ok || tr.Proxy == nil {
+			t.Fatalf("%s quota client transport = %#v, want system proxy transport", name, client.Transport)
+		}
+	}
+}
+
 func TestClaudeUsageAndRateLimitFallback(t *testing.T) {
 	var hitCount atomic.Int32
 	svc := NewService()

@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
 
+	"github.com/codebay-labs/codebay-go/internal/proxyconfig"
 	"github.com/codebay-labs/codebay-go/internal/updateproxy"
 )
 
@@ -47,17 +48,30 @@ func updateSourceChoices() []settingsChoice {
 // setting. Unchanged configs are skipped so an active transport keeps its
 // remembered working mirror across unrelated settings edits.
 func (a *App) applyUpdateProxy() {
+	network := proxyConfigFromSettings(a.settingsValues)
+	// An incomplete custom URL keeps the last working choice; the settings
+	// form shows the validation note while the user types.
+	_ = proxyconfig.Configure(network)
 	cfg := updateProxyConfig(a.settingsValues)
-	if a.updateProxySet && a.updateProxyLast == cfg {
+	if a.updateProxySet && a.updateProxyLast == cfg && a.updateProxyLastNetwork == network {
 		return
 	}
 	a.updateProxySet = true
 	a.updateProxyLast = cfg
-	client, err := updateproxy.NewClient(cfg)
+	a.updateProxyLastNetwork = network
+	var base *http.Transport
+	if network.Mode != proxyconfig.ModeSystem {
+		base = proxyconfig.Transport()
+	}
+	client, err := updateproxy.NewClientWithBase(cfg, base)
 	if err != nil {
 		// While the user is editing an incomplete custom URL, fall back to
-		// mygo's default direct client; the form shows a validation note.
-		setUpdaterHTTPClient(nil)
+		// the app-wide proxy transport; system proxy can use mygo's default.
+		if network.Mode == proxyconfig.ModeSystem {
+			setUpdaterHTTPClient(nil)
+		} else {
+			setUpdaterHTTPClient(&http.Client{Transport: proxyconfig.Transport()})
+		}
 		return
 	}
 	setUpdaterHTTPClient(client)

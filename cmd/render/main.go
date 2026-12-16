@@ -417,7 +417,8 @@ func quitFrame(view func(c *ui.Context), back ui.Color) func(c *ui.Context) {
 // settingsFrame renders the settings window's content at the window's own size:
 // it is a separate surface the headless harness never shows.
 func settingsFrame(state *app.App) *image.RGBA {
-	return ui.Render(state.SettingsViewForRender(), 720, 640, 2)
+	w, h := state.SettingsWindowSize()
+	return ui.Render(state.SettingsViewForRender(), w, h, 2)
 }
 
 func write(path string, img interface{ Bounds() image.Rectangle }) {

@@ -499,6 +499,20 @@ func Find(spec *ServerSpec) (Executable, bool) {
 	}
 }
 
+// Installed reports whether spec's own command can be found on this machine,
+// regardless of which server the language settings choose. The settings page
+// uses it to show each candidate's state before one is picked.
+func Installed(spec *ServerSpec) (Executable, bool) {
+	if spec == nil {
+		return Executable{}, false
+	}
+	path, ok := findExecutable(spec.Command)
+	if !ok {
+		return Executable{}, false
+	}
+	return Executable{Spec: spec, Command: path, Args: spec.Args}, true
+}
+
 // ResolveSpec builds a server's command line without checking this machine.
 // Remote servers live on the SSH host, so their executable is found there;
 // language settings still name the command, arguments and environment.

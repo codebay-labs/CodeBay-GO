@@ -102,7 +102,7 @@ func TestLanguageEditorSavesTheBlock(tst *testing.T) {
 	state.lspLanguage.command = "/opt/sdk/go/bin/gopls"
 	state.lspLanguage.env = "GOROOT=/opt/sdk/go" + string([]byte{10}) + "GOPATH=/opt/sdk/go/work"
 	state.lspLanguage.args = "-remote=auto"
-	tt := ui.NewTester(state.SettingsViewForRender(), 720, 1000)
+	tt := ui.NewTester(state.SettingsViewForRender(), settingsWindowWidth, settingsWindowHeight)
 	tt.Frame()
 	if !tt.HasText("Go") {
 		tst.Fatalf("the form lacks its language name; texts = %v", tt.Texts())
@@ -111,8 +111,11 @@ func TestLanguageEditorSavesTheBlock(tst *testing.T) {
 		tst.Fatalf("the form has no Save button: %v", err)
 	}
 	tt.Frame()
-	if state.lspLanguage != nil {
-		tst.Fatalf("Save left the form open")
+	if state.lspLanguage == nil || state.lspLanguage.key != "go" {
+		tst.Fatalf("Save left the detail pane without its draft")
+	}
+	if state.lspLanguage.command != "/opt/sdk/go/bin/gopls" {
+		tst.Fatalf("the reopened draft has command %q, want the saved one", state.lspLanguage.command)
 	}
 	settings := lsp.SettingsForLanguage("go")
 	if settings.Command != "/opt/sdk/go/bin/gopls" {
@@ -132,9 +135,9 @@ func TestSettingsLSPPageListsTheLanguages(t *testing.T) {
 	settingsTestHome(t)
 	state := New()
 	state.OpenSettingsPageForRender(settingsPageIndex("lsp"))
-	tt := ui.NewTester(state.SettingsViewForRender(), 720, 640)
+	tt := ui.NewTester(state.SettingsViewForRender(), settingsWindowWidth, settingsWindowHeight)
 	tt.Frame()
-	for _, want := range []string{"语言", "Go", "Python", "TypeScript / JavaScript", "配置"} {
+	for _, want := range []string{"语言", "Go", "Python", "TypeScript / JavaScript", "自动", "可执行文件", "启动参数", "环境变量", "格式化器", "保存"} {
 		if !tt.HasText(want) {
 			t.Fatalf("the page lacks %q; texts = %v", want, tt.Texts())
 		}

@@ -15,16 +15,38 @@ func TestSettingsLSPPageListsTheServers(t *testing.T) {
 	settingsTestHome(t)
 	state := New()
 	state.OpenSettingsPageForRender(settingsPageIndex("lsp"))
-	tt := ui.NewTester(state.SettingsViewForRender(), 720, 640)
+	tt := ui.NewTester(state.SettingsViewForRender(), settingsWindowWidth, settingsWindowHeight)
 	tt.Frame()
 
 	for _, want := range []string{
-		"语言服务", "常见语言", "gopls", "typescript-language-server", "clangd",
-		"自定义服务器", "添加语言服务器", "手动安装",
+		"语言服务", "语言", "gopls", "添加语言服务器", "手动安装",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("the language server page lacks %q; texts = %v", want, tt.Texts())
 		}
+	}
+	// The list picks a language and the detail pane shows that language's
+	// servers, so every built-in stays reachable without a wall of rows.
+	if err := tt.Click("TypeScript / JavaScript"); err != nil {
+		t.Fatalf("the list has no TypeScript row: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("typescript-language-server") {
+		t.Fatalf("the detail pane lacks the TypeScript server; texts = %v", tt.Texts())
+	}
+	if err := tt.Click("C / C++"); err != nil {
+		t.Fatalf("the list has no C/C++ row: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("clangd") {
+		t.Fatalf("the detail pane lacks clangd; texts = %v", tt.Texts())
+	}
+	if err := tt.Click("添加语言服务器"); err != nil {
+		t.Fatalf("the list has no add-server row: %v", err)
+	}
+	tt.Frame()
+	if state.lspSelected != "new" || !tt.HasText("名称") {
+		t.Fatalf("the add row did not open a new server form: selected=%q texts=%v", state.lspSelected, tt.Texts())
 	}
 }
 

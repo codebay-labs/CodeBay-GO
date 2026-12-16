@@ -182,7 +182,7 @@ func agentCompatibility(kind, installed string) (verdict, required string) {
 // settingsAgentInstallPanel is the block under a built-in agent: what this
 // machine has, the version the build drives, and the commands that close the gap.
 func (a *App) settingsAgentInstallPanel(c *ui.Context, kind, path string) {
-	p := a.palette
+	p := a.settingsPalette()
 	guide, ok := agentGuideFor(kind)
 	if !ok {
 		return
@@ -199,48 +199,70 @@ func (a *App) settingsAgentInstallPanel(c *ui.Context, kind, path string) {
 	} else if installed == "" {
 		verdict = "installed"
 	}
-	ui.Column(c).Gap(7).Padding(0, agentPageInset).Children(func() {
-		status := t("未找到该命令", "Command not found")
-		colour := p.Amber
-		switch verdict {
-		case "supported":
-			status = t("已安装 ", "Installed ") + installed
-			colour = p.Muted
-		case "installed":
-			status = t("已安装，版本待确认", "Installed, version pending") + " · " + shorten(path)
-			colour = p.Muted
-		case "below":
-			status = installed + t("，低于需要的 ", ", older than ") + "v" + required
+	status := t("未找到该命令", "Command not found")
+	colour := p.Amber
+	switch verdict {
+	case "supported":
+		status = t("已安装 ", "Installed ") + installed
+		colour = p.Green
+	case "installed":
+		status = t("已安装，版本待确认", "Installed, version pending")
+		colour = p.Muted
+	case "below":
+		status = installed + t("，低于需要的 ", ", older than ") + "v" + required
+	}
+	installedText := installed
+	if installedText == "" {
+		if path == "" {
+			installedText = t("未安装", "Not installed")
+		} else {
+			installedText = t("待确认", "Pending")
 		}
-		ui.Text(c, status).FontSize(11.5).TextColor(colour)
-		ui.Text(c, t("需要的版本 ≥ ", "Needs ≥ ")+required+t("，已适配 ", ", adapted to ")+guide.Verified).
-			FontSize(10.5).TextColor(p.Faint)
-		if guide.Note != "" {
-			ui.Text(c, guide.Note).FontSize(10.5).TextColor(p.Faint)
-		}
-		switch verdict {
-		case "missing":
-			a.agentCommandBlock(c, t("安装方式", "Install with:"), guide.Commands)
-		case "below":
-			a.agentCommandBlock(c, t("升级方式", "Upgrade with:"), []agentInstallCommand{{Method: "homebrew", Command: guide.Upgrade}})
-		}
-		if guide.Requirement != "" && verdict != "supported" {
-			a.agentCommandBlock(c, t("再补一个 dsh-tui profile：", "Add the dsh-tui profile with:"),
-				[]agentInstallCommand{{Command: guide.Requirement}})
-		}
-		if guide.DocsURL != "" {
-			ui.Row(c).Children(func() {
-				if ui.Button(c, t("打开文档", "Open Docs")).FontSize(10.5).Clicked() {
-					a.openExternal(guide.DocsURL)
+	}
+	a.settingsSectionHead(c, t("版本与驱动兼容性", "Version & Compatibility"), nil)
+	a.settingsCard(c, func() {
+		ui.Column(c).Padding(12, 14).Gap(10).Children(func() {
+			ui.Text(c, status).FontSize(12).TextColor(colour)
+			cols := []struct{ label, value string }{
+				{t("已安装版本", "Installed"), installedText},
+				{t("需要版本", "Required"), "≥ " + required},
+				{t("已适配基准", "Verified"), guide.Verified},
+			}
+			ui.Row(c).Gap(8).Children(func() {
+				for _, col := range cols {
+					ui.Column(c).Grow(1).Basis(0).MinWidth(0).Padding(8, 10).Radius(8).Background(p.Chip).Gap(2).Children(func() {
+						ui.Text(c, col.label).FontSize(10).TextColor(p.Faint)
+						ui.Text(c, col.value).FontSize(11.5).TextColor(p.Ink).MaxLines(1).Ellipsis("…")
+					})
 				}
 			})
-		}
+			if guide.Note != "" {
+				ui.Text(c, guide.Note).FontSize(11).TextColor(p.Muted).MaxLines(2)
+			}
+			switch verdict {
+			case "missing":
+				a.agentCommandBlock(c, t("安装方式", "Install with:"), guide.Commands)
+			case "below":
+				a.agentCommandBlock(c, t("升级方式", "Upgrade with:"), []agentInstallCommand{{Method: "homebrew", Command: guide.Upgrade}})
+			}
+			if guide.Requirement != "" && verdict != "supported" {
+				a.agentCommandBlock(c, t("再补一个 dsh-tui profile：", "Add the dsh-tui profile with:"),
+					[]agentInstallCommand{{Command: guide.Requirement}})
+			}
+			if guide.DocsURL != "" {
+				ui.Row(c).Children(func() {
+					if a.settingsSmallButton(c, t("打开文档", "Open Docs"), "plain") {
+						a.openExternal(guide.DocsURL)
+					}
+				})
+			}
+		})
 	})
 }
 
 // agentCommandBlock is a set of copyable install commands on the chip colour.
 func (a *App) agentCommandBlock(c *ui.Context, title string, commands []agentInstallCommand) {
-	p := a.palette
+	p := a.settingsPalette()
 	ui.Column(c).Gap(6).Padding(9, 10).Radius(rowRadius).Background(p.Chip).Children(func() {
 		ui.Text(c, title).FontSize(10.5).Bold().TextColor(p.Muted)
 		for _, command := range commands {
@@ -249,7 +271,7 @@ func (a *App) agentCommandBlock(c *ui.Context, title string, commands []agentIns
 					ui.Text(c, agentMethodTitle(command.Method)).FontSize(10).TextColor(p.Faint)
 				}
 				ui.Text(c, command.Command).FontSize(10.5).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
-				if ui.Button(c, t("复制", "Copy")).FontSize(10).Clicked() {
+				if a.settingsSmallButton(c, t("复制", "Copy"), "ghost") {
 					c.WriteClipboard(command.Command)
 				}
 			})
@@ -275,9 +297,9 @@ func agentMethodTitle(method string) string {
 
 // agentHomepages are the agents' own sites, as the Swift app opens them.
 var agentHomepages = map[string]string{
-	"claudecode": "https://www.anthropic.com/claude-code",
-	"codex":      "https://openai.com/codex/",
-	"opencode":   "https://opencode.ai/",
+	"claudecode":  "https://www.anthropic.com/claude-code",
+	"codex":       "https://openai.com/codex/",
+	"opencode":    "https://opencode.ai/",
 	"deepseek":    "https://github.com/ccch1mneyyy/dsh-TUI#readme",
 	"antigravity": "https://antigravity.google/docs",
 	"omp":         "https://github.com/can1357/oh-my-pi#install",
@@ -286,14 +308,14 @@ var agentHomepages = map[string]string{
 // settingsAgentActions is the line under an agent's overrides: where its site is,
 // and the reset that puts an agent back to the defaults.
 func (a *App) settingsAgentActions(c *ui.Context, kind string, writeErr *string) {
-	p := a.palette
+	p := a.settingsPalette()
 	ui.Row(c).Gap(8).Padding(0, agentPageInset).Children(func() {
 		if url, ok := agentHomepages[strings.ToLower(kind)]; ok {
-			if ui.Button(c, t("打开官网", "Open Website")).FontSize(10.5).Clicked() {
+			if a.settingsSmallButton(c, t("打开官网", "Open Website"), "plain") {
 				a.openExternal(url)
 			}
 		}
-		if ui.Button(c, t("重置配置", "Reset Configuration")).FontSize(10.5).Clicked() {
+		if a.settingsSmallButton(c, t("重置配置", "Reset Configuration"), "ghost") {
 			a.resetAgentSettings(c, kind, writeErr)
 		}
 		_ = p

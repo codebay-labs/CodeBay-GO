@@ -1,8 +1,6 @@
 package app
 
 import (
-	"strings"
-
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 )
@@ -42,7 +40,7 @@ func terminalThemeFor(id string, dark bool) *terminal.Theme {
 // settingsThemeCards draws one ground's terminal themes as preview cards, three
 // to a row, as the Swift settings do.
 func (a *App) settingsThemeCards(c *ui.Context, title string, dark bool, path []string, writeErr *string) {
-	p := a.palette
+	p := a.settingsPalette()
 	current := settingsString(a.settingsValues, path...)
 	var ids []string
 	for _, id := range terminalPaletteOrder {
@@ -51,7 +49,7 @@ func (a *App) settingsThemeCards(c *ui.Context, title string, dark bool, path []
 		}
 	}
 	ui.Column(c).Gap(8).Children(func() {
-		ui.Text(c, strings.ToUpper(title)).FontSize(10).Bold().TextColor(p.Label)
+		ui.Text(c, title).FontSize(11.5).Bold().TextColor(p.Muted)
 		for start := 0; start < len(ids); start += 3 {
 			ui.Row(c).Gap(10).Children(func() {
 				for i := start; i < start+3; i++ {
@@ -69,13 +67,13 @@ func (a *App) settingsThemeCards(c *ui.Context, title string, dark bool, path []
 // settingsThemeCard is one theme's preview: its name on its own ground, then the
 // sixteen ANSI colors.
 func (a *App) settingsThemeCard(c *ui.Context, id string, selected bool, path []string, writeErr *string) {
-	p := a.palette
+	p := a.settingsPalette()
 	pal := terminalPalettes[id]
 	cursor := hex(pal.foreground)
 	if pal.cursor != nil {
 		cursor = hex(*pal.cursor)
 	}
-	card := ui.Column(c).Grow(1).MinWidth(0).Padding(6).Gap(5).Radius(panelRadius).Background(p.Chip)
+	card := ui.Column(c).Grow(1).MinWidth(0).Padding(8).Gap(6).Radius(10).Background(p.Chip)
 	switch {
 	case selected:
 		card.Border(1.5, p.Brand)
@@ -85,23 +83,26 @@ func (a *App) settingsThemeCard(c *ui.Context, id string, selected bool, path []
 		card.Border(1, p.Hairline)
 	}
 	card.Children(func() {
-		preview := ui.Row(c).Height(32).Radius(rowRadius).Background(hex(pal.background)).PaddingStart(7).PaddingEnd(7).Gap(5).AlignItems(ui.Center)
+		preview := ui.Row(c).Height(40).Radius(7).Background(hex(pal.background)).PaddingStart(8).PaddingEnd(8).Gap(6).AlignItems(ui.Center)
 		preview.Children(func() {
 			ui.Box(c).Width(3).Height(12).Radius(1).Background(cursor)
-			ui.Text(c, pal.name).FontSize(10).Bold().TextColor(hex(pal.foreground)).MaxLines(1)
+			ui.Text(c, pal.name).FontSize(11).Bold().TextColor(hex(pal.foreground)).MaxLines(1).Ellipsis("…").Grow(1).MinWidth(0).Tooltip(pal.name)
 			ui.Spacer(c)
 			if selected {
-				ui.Box(c).Width(14).Height(14).Radius(7).Background(p.Brand).Center().Children(func() {
+				ui.Box(c).Width(15).Height(15).Radius(7.5).Background(p.Brand).Center().Children(func() {
 					if svg := Chrome("check"); svg != nil {
-						ui.Icon(c, svg).Size(8, 8).TextColor(p.OnInk)
+						ui.Icon(c, svg).Size(9, 9).TextColor(p.OnInk)
 					}
 				})
 			}
 		})
-		ansi := ui.Row(c).Gap(2)
+		ansi := ui.Row(c).Gap(2).Height(8)
 		ansi.Children(func() {
-			for _, v := range pal.ansi {
-				ui.Box(c).Grow(1).Height(7).Radius(1.5).Background(hex(v))
+			for i, v := range pal.ansi {
+				if i >= 8 {
+					break
+				}
+				ui.Box(c).Grow(1).Height(8).Radius(2).Background(hex(v))
 			}
 		})
 	})

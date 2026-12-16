@@ -248,6 +248,10 @@ type App struct {
 	windowPainted string
 	blankSeq      int
 	settingsRows  int
+	settingsSearch    string
+	settingsJSONOpen  bool
+	settingsThemeDark bool
+	agentInstallGen   int
 
 	// pick is the remote file picker dialog; nil until first asked for.
 	pick *filePickState
@@ -331,12 +335,16 @@ type App struct {
 	lspInstallStatus   string
 	lspInstallFailed   bool
 	lspInstallPrompted map[string]bool
-	// lspEdit is the custom server the editor page is changing; lspNew marks a
-	// row that is not saved yet. lspLanguage is the language whose page is
-	// open, nil while the list is.
+	// lspEdit is the custom server the detail pane is changing; lspNew marks a
+	// row that is not saved yet. lspLanguage is the language draft the detail
+	// pane edits, nil until the page opens one. lspSelected names the row the
+	// list picked (lang:<key>, server:<id> or new); lspDraftGen keys the form's
+	// local state so Cancel and Save rebuild it from settings.
 	lspEdit     *lspServerSetting
 	lspNew      bool
 	lspLanguage *lspLanguageDraft
+	lspSelected string
+	lspDraftGen int
 	// usagesOpen shows what the active file's server found for a name;
 	// renameOpen edits a name through its server.
 	usagesOpen  bool

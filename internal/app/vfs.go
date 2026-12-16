@@ -79,10 +79,7 @@ func (a *App) installVFSAgent(ctx context.Context, host string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	arch := "amd64"
-	if strings.Contains(out, "aarch64") || strings.Contains(out, "arm64") {
-		arch = "arm64"
-	}
+	arch := linuxArchFromUname(out)
 	local := bundledVFSAgent(arch)
 	if local == "" {
 		return "", fmt.Errorf("%s", t("安装包里缺少 cbvfsagent，请先 make build", "the bundle carries no cbvfsagent; run make build first"))

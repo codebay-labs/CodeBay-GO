@@ -29,6 +29,7 @@ import (
 // agents, history) works on the server unchanged.
 type remoteBackend struct {
 	host      string
+	arch      string
 	transport *daemonTransport
 	agent     *agentClient
 	forward   *sshForward
@@ -284,16 +285,21 @@ func (a *App) bootstrapRemote(host string) (*remoteBackend, error) {
 		return nil, err
 	}
 	a.logRemote(host, "ssh master ready in %s", time.Since(step).Round(time.Millisecond))
+	arch, aerr := remoteHostArch(ctx, target)
+	if aerr != nil {
+		return nil, fmt.Errorf("%s%v", t("读取服务器架构失败：", "reading the server architecture failed: "), aerr)
+	}
+	a.logRemote(host, "server arch %s", arch)
 	a.remoteProgress(host, 0.15, t("SSH 通道已建立", "SSH channel ready"))
 	a.remoteProgress(host, 0.3, t("检查远程组件", "Checking remote component"))
 	installed := false
 	out, err := sshOutputRetry(ctx, target, `test -x "$HOME/.codebay/codebay-go" && echo OK`)
 	if err != nil || strings.TrimSpace(out) != "OK" {
-		if ierr := a.installRemoteDaemon(target); ierr != nil {
+		if ierr := a.installRemoteDaemon(target, arch); ierr != nil {
 			return nil, ierr
 		}
 		installed = true
-	} else if synced, serr := a.syncRemoteDaemon(ctx, target); serr != nil {
+	} else if synced, serr := a.syncRemoteDaemonFor(ctx, target, arch); serr != nil {
 		return nil, serr
 	} else {
 		installed = synced
@@ -315,7 +321,7 @@ func (a *App) bootstrapRemote(host string) (*remoteBackend, error) {
 	uid, uerr := remoteUserID(ctx, target)
 	if uerr != nil {
 		a.logRemote(host, "cannot read the server uid: %v; falling back to persistent stdio", uerr)
-		return a.remoteBackendOverStdio(host, 0)
+		return a.remoteBackendOverStdio(host, 0, arch)
 	}
 	wsPort := remoteWSPort(uid)
 	a.logRemote(host, "server uid %d, websocket port %d in %s", uid, wsPort, time.Since(step).Round(time.Millisecond))
@@ -337,14 +343,14 @@ func (a *App) bootstrapRemote(host string) (*remoteBackend, error) {
 	token, terr := remoteRPCToken(ctx, target)
 	if terr != nil {
 		a.logRemote(host, "websocket token unavailable: %v; falling back to persistent stdio", terr)
-		return a.remoteBackendOverStdio(host, wsPort)
+		return a.remoteBackendOverStdio(host, wsPort, arch)
 	}
 	a.logRemote(host, "token read in %s", time.Since(step).Round(time.Millisecond))
 	step = time.Now()
 	fwd, ferr := startRemoteForward(ctx, target, wsPort, token)
 	if ferr == nil {
 		a.logRemote(host, "forward ready in %s", time.Since(step).Round(time.Millisecond))
-		b, berr := a.remoteBackendOverForward(ctx, host, fwd)
+		b, berr := a.remoteBackendOverForward(ctx, host, fwd, arch)
 		if berr == nil {
 			a.logRemote(host, "using websocket tunnel %s -> 127.0.0.1:%d", fwd.addr, wsPort)
 			return b, nil
@@ -353,7 +359,7 @@ func (a *App) bootstrapRemote(host string) (*remoteBackend, error) {
 		ferr = berr
 	}
 	a.logRemote(host, "websocket tunnel failed: %v; falling back to persistent stdio", ferr)
-	b, serr := a.remoteBackendOverStdio(host, wsPort)
+	b, serr := a.remoteBackendOverStdio(host, wsPort, arch)
 	if serr != nil {
 		return nil, fmt.Errorf("%s%v\n%s%v",
 			t("WebSocket 隧道不可用：", "the WebSocket tunnel failed: "), ferr,
@@ -363,7 +369,7 @@ func (a *App) bootstrapRemote(host string) (*remoteBackend, error) {
 }
 
 // remoteBackendOverForward dials the daemon through the SSH port forward.
-func (a *App) remoteBackendOverForward(ctx context.Context, host string, fwd *sshForward) (*remoteBackend, error) {
+func (a *App) remoteBackendOverForward(ctx context.Context, host string, fwd *sshForward, arch string) (*remoteBackend, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, remoteLongProbeTimeout)
 	probe, err := fwd.dial()
 	if err == nil {
@@ -401,12 +407,12 @@ func (a *App) remoteBackendOverForward(ctx context.Context, host string, fwd *ss
 		transport.closeAll()
 		return nil, err
 	}
-	return &remoteBackend{host: host, transport: transport, agent: agent, forward: fwd, wsPort: fwd.wsPort}, nil
+	return &remoteBackend{host: host, arch: arch, transport: transport, agent: agent, forward: fwd, wsPort: fwd.wsPort}, nil
 }
 
 // remoteBackendOverStdio keeps the old persistent exec channel as a fallback
 // for bridges that forward exec but not ports.
-func (a *App) remoteBackendOverStdio(host string, wsPort int) (*remoteBackend, error) {
+func (a *App) remoteBackendOverStdio(host string, wsPort int, arch string) (*remoteBackend, error) {
 	probe, err := newRemoteStdioConn(host)
 	if err != nil {
 		return nil, err
@@ -440,7 +446,7 @@ func (a *App) remoteBackendOverStdio(host string, wsPort int) (*remoteBackend, e
 		return nil, err
 	}
 	a.logRemote(host, "using persistent stdio channel")
-	return &remoteBackend{host: host, transport: transport, agent: agent, wsPort: wsPort}, nil
+	return &remoteBackend{host: host, arch: arch, transport: transport, agent: agent, wsPort: wsPort}, nil
 }
 
 // connFailure adds a stdio channel's ssh stderr to the dial error.
@@ -593,15 +599,41 @@ func remoteStartScript(wsPort int) string {
 	return fmt.Sprintf(`mkdir -p "$HOME/.codebay"; if tmux ls >/dev/null 2>&1; then tmux kill-session -t codebay-daemon 2>/dev/null; tmux new-session -d -s codebay-daemon '%s' 2>/dev/null; else setsid nohup sh -c '%s' < /dev/null & fi; echo STARTED`, cmd, cmd)
 }
 
+// linuxArchFromUname maps uname -m output to the bundled linux artifact name.
+func linuxArchFromUname(out string) string {
+	if strings.Contains(out, "aarch64") || strings.Contains(out, "arm64") {
+		return "arm64"
+	}
+	return "amd64"
+}
+
+// remoteHostArch reads the server architecture so the matching daemon rides along.
+func remoteHostArch(ctx context.Context, host string) (string, error) {
+	out, err := sshOutputRetry(ctx, host, "uname -m")
+	if err != nil {
+		return "", err
+	}
+	return linuxArchFromUname(out), nil
+}
+
+// remoteDaemonResourceName keeps the original amd64 filename for compatibility.
+func remoteDaemonResourceName(arch string) string {
+	if arch == "arm64" {
+		return "codebay-linux-arm64"
+	}
+	return "codebay-linux"
+}
+
 // remoteDaemonSHA is the build stamp of the bundled daemon, for deciding
 // whether the server runs an older one.
-func remoteDaemonSHA() string {
+func remoteDaemonSHA(arch string) string {
+	name := remoteDaemonResourceName(arch) + ".sha256"
 	if exe, err := os.Executable(); err == nil {
-		if raw, err := os.ReadFile(filepath.Join(filepath.Dir(exe), "..", "Resources", "codebay-linux.sha256")); err == nil {
+		if raw, err := os.ReadFile(filepath.Join(filepath.Dir(exe), "..", "Resources", name)); err == nil {
 			return strings.TrimSpace(string(raw))
 		}
 	}
-	for _, rel := range []string{"resources/codebay-linux.sha256", "../../resources/codebay-linux.sha256"} {
+	for _, rel := range []string{"resources/" + name, "../../resources/" + name} {
 		if raw, err := os.ReadFile(rel); err == nil {
 			return strings.TrimSpace(string(raw))
 		}
@@ -613,7 +645,15 @@ func remoteDaemonSHA() string {
 // is older. Bootstrap calls it, and the explorer's refresh calls it again: an
 // upload replaces the file, never the running process, which retires separately.
 func (a *App) syncRemoteDaemon(ctx context.Context, host string) (bool, error) {
-	local := remoteDaemonSHA()
+	arch, err := remoteHostArch(ctx, host)
+	if err != nil {
+		return false, err
+	}
+	return a.syncRemoteDaemonFor(ctx, host, arch)
+}
+
+func (a *App) syncRemoteDaemonFor(ctx context.Context, host, arch string) (bool, error) {
+	local := remoteDaemonSHA(arch)
 	if local == "" {
 		return false, nil
 	}
@@ -621,7 +661,7 @@ func (a *App) syncRemoteDaemon(ctx context.Context, host string) (bool, error) {
 	if strings.TrimSpace(remote) == local {
 		return false, nil
 	}
-	if err := a.installRemoteDaemon(host); err != nil {
+	if err := a.installRemoteDaemon(host, arch); err != nil {
 		return false, err
 	}
 	// The upload replaced the file, not the process: retire the running one
@@ -694,7 +734,7 @@ var remoteRequiredMethods = []string{
 // remoteDescribeStale reports whether a daemon must retire: its method list
 // lacks a method this build needs, or its own binary is older than the bundled
 // one — an upload replaces the file on disk but never the running process.
-func remoteDescribeStale(methods []string, build string) bool {
+func remoteDescribeStale(methods []string, build, local string) bool {
 	have := make(map[string]bool, len(methods))
 	for _, m := range methods {
 		have[m] = true
@@ -704,7 +744,7 @@ func remoteDescribeStale(methods []string, build string) bool {
 			return true
 		}
 	}
-	if local := remoteDaemonSHA(); local != "" && build != local {
+	if local != "" && build != local {
 		return true
 	}
 	return false
@@ -719,7 +759,7 @@ func (a *App) retireStaleRemote(host string, b *remoteBackend) bool {
 	if err := b.transport.rpc(ctx, "describe", nil, &d); err != nil {
 		return false
 	}
-	if !remoteDescribeStale(d.Methods, d.Build) {
+	if !remoteDescribeStale(d.Methods, d.Build, remoteDaemonSHA(b.arch)) {
 		b.staleChecked = true
 		return false
 	}
@@ -729,14 +769,15 @@ func (a *App) retireStaleRemote(host string, b *remoteBackend) bool {
 
 // remoteDaemonXZ locates the bundled linux daemon xz package: inside the app
 // bundle first, then the repo tree for dev runs and probes.
-func remoteDaemonXZ() string {
+func remoteDaemonXZ(arch string) string {
+	name := remoteDaemonResourceName(arch) + ".xz"
 	if exe, err := os.Executable(); err == nil {
-		p := filepath.Join(filepath.Dir(exe), "..", "Resources", "codebay-linux.xz")
+		p := filepath.Join(filepath.Dir(exe), "..", "Resources", name)
 		if _, err := os.Stat(p); err == nil {
 			return p
 		}
 	}
-	for _, rel := range []string{"resources/codebay-linux.xz", "../../resources/codebay-linux.xz"} {
+	for _, rel := range []string{"resources/" + name, "../../resources/" + name} {
 		if _, err := os.Stat(rel); err == nil {
 			return rel
 		}
@@ -748,9 +789,9 @@ func remoteDaemonXZ() string {
 // connect. The binary goes as one scp file: the bridge keeps the channel open
 // after the transfer and returns a non-zero status, so the remote checksum, not
 // scp's exit code, decides whether the upload landed.
-func (a *App) installRemoteDaemon(host string) error {
+func (a *App) installRemoteDaemon(host, arch string) error {
 	target := host
-	pkg := remoteDaemonXZ()
+	pkg := remoteDaemonXZ(arch)
 	if pkg == "" {
 		return fmt.Errorf("%s", t("安装包里缺少 linux 组件，请先 make build", "the bundle carries no linux component; run make build first"))
 	}

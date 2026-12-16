@@ -44,7 +44,7 @@ jobs:
       # The remote linux daemon and the FUSE agents ride along in both apps,
       # so the Windows job needs them too: saved as the artifact below.
       - name: Build bundled linux components
-        run: make resources/codebay-linux.xz resources/cbvfsagent-linux-amd64 resources/cbvfsagent-linux-arm64
+        run: make resources/codebay-linux.xz resources/codebay-linux-arm64.xz resources/cbvfsagent-linux-amd64 resources/cbvfsagent-linux-arm64
 
       - name: Share the bundled linux components
         uses: actions/upload-artifact@v4

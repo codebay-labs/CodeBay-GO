@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"os"
 	"testing"
 	"time"
@@ -12,7 +13,13 @@ func TestProbeInstallRemoteDaemon(t *testing.T) {
 		t.Skip("CODEBAY_REMOTE_PROBE not set")
 	}
 	start := time.Now()
-	if err := (&App{}).installRemoteDaemon(host); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	arch, err := remoteHostArch(ctx, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (&App{}).installRemoteDaemon(host, arch); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("installed in %s", time.Since(start).Round(time.Millisecond))

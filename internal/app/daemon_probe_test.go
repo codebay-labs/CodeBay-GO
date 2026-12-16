@@ -104,17 +104,17 @@ func TestStopIdleDaemonStopsOnlyACleanOne(t *testing.T) {
 
 func TestRemoteDescribeStale(t *testing.T) {
 	all := append([]string{"ping"}, remoteRequiredMethods...)
-	build := remoteDaemonSHA()
+	build := remoteDaemonSHA("amd64")
 	if build == "" {
 		t.Skip("no bundled linux daemon stamp in this tree")
 	}
-	if remoteDescribeStale(all, build) {
+	if remoteDescribeStale(all, build, build) {
 		t.Fatal("a daemon speaking every required method on the bundled build was flagged stale")
 	}
 	// An upload replaces the file on disk, never the running process: a daemon
 	// reporting an older (or no) build must retire even with every method.
 	for _, old := range []string{"", "0000000000000000000000000000000000000000000000000000000000000000"} {
-		if !remoteDescribeStale(all, old) {
+		if !remoteDescribeStale(all, old, build) {
 			t.Fatalf("a daemon on build %q was not flagged stale", old)
 		}
 	}
@@ -125,11 +125,27 @@ func TestRemoteDescribeStale(t *testing.T) {
 				methods = append(methods, m)
 			}
 		}
-		if !remoteDescribeStale(methods, build) {
+		if !remoteDescribeStale(methods, build, build) {
 			t.Fatalf("a daemon without %s was not flagged stale", missing)
 		}
 	}
-	if !remoteDescribeStale(nil, build) {
+	if !remoteDescribeStale(nil, build, build) {
 		t.Fatal("an empty method list was not flagged stale")
+	}
+}
+
+func TestLinuxArchFromUname(t *testing.T) {
+	cases := map[string]string{
+		"aarch64\n": "arm64",
+		"arm64\n":   "arm64",
+		"x86_64\n":  "amd64",
+	}
+	for out, want := range cases {
+		if got := linuxArchFromUname(out); got != want {
+			t.Fatalf("linuxArchFromUname(%q) = %q, want %q", out, got, want)
+		}
+	}
+	if remoteDaemonResourceName("arm64") != "codebay-linux-arm64" || remoteDaemonResourceName("amd64") != "codebay-linux" {
+		t.Fatal("daemon resource names do not match the bundled artifacts")
 	}
 }

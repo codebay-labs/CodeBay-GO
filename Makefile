@@ -24,7 +24,7 @@ test:
 # build packages the current platform into build/<os>-<arch>/: one binary carries
 # both the window and the daemon. The linux daemon rides along xz-compressed so
 # a remote project can install its server side over SSH on first connect.
-build: resources/codebay-linux.xz resources/cbvfsagent-linux-amd64 resources/cbvfsagent-linux-arm64
+build: resources/codebay-linux.xz resources/codebay-linux-arm64.xz resources/cbvfsagent-linux-amd64 resources/cbvfsagent-linux-arm64
 	$(GO) tool mygo build
 
 # The remote package is the daemon half alone (cmd/codebayd): no window, no
@@ -38,6 +38,11 @@ resources/codebay-linux.xz: $(LINUX_XZ_STALE)
 	GOOS=linux GOARCH=amd64 $(GO) build -trimpath -buildvcs=false -ldflags '-s -w' -o .build-helpers/codebay-linux ./cmd/codebayd
 	xz -6 -c .build-helpers/codebay-linux > $@
 	sha256sum .build-helpers/codebay-linux | cut -d' ' -f1 > resources/codebay-linux.sha256
+resources/codebay-linux-arm64.xz: $(LINUX_XZ_STALE)
+	@mkdir -p resources .build-helpers
+	GOOS=linux GOARCH=arm64 $(GO) build -trimpath -buildvcs=false -ldflags '-s -w' -o .build-helpers/codebay-linux-arm64 ./cmd/codebayd
+	xz -6 -c .build-helpers/codebay-linux-arm64 > $@
+	sha256sum .build-helpers/codebay-linux-arm64 | cut -d' ' -f1 > resources/codebay-linux-arm64.sha256
 
 # The remote FUSE agent: pure Go, CGO0, static; deployed over SSH on first mount
 # like the linux daemon. /dev/fuse is 0666 and fusermount3 setuid on mainstream

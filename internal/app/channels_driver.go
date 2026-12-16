@@ -261,8 +261,9 @@ func (a *App) closeChannels() {
 		drv.CloseMember(k.chID, k.topicID, k.memID)
 	}
 	if a.channels.store != nil {
+		// Keep the closed handle in place: async callbacks race with shutdown
+		// and a closed *sql.DB fails queries safely, while a nil store panics.
 		_ = a.channels.store.Close()
-		a.channels.store = nil
 	}
 }
 

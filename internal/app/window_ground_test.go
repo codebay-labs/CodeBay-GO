@@ -84,10 +84,14 @@ func TestFloatingSidebarAndBackdropArchitecture(t *testing.T) {
 			topMargin := homePixel(img, drawerMidX, 2)
 			botMargin := homePixel(img, drawerMidX, 817)
 			drawerBody := homePixel(img, drawerMidX, 600)
+			railGap := homePixel(img, int(activityRailWidth+cardInset/2), 600)
 			gapX := int(activityRailWidth + railWidth + homeColumnGap/2)
 			gapPx := homePixel(img, gapX, 600)
 			mainCard := homePixel(img, int(activityRailWidth+railWidth+homeColumnGap)+20, 600)
 
+			if homeNear(railGap, drawerBody) {
+				t.Fatalf("rail gap %v matches drawer body %v; rail and drawer are flush", railGap, drawerBody)
+			}
 			if homeNear(topMargin, drawerBody) {
 				t.Fatalf("drawer top margin %v matches drawer body %v; sidebar is not floating", topMargin, drawerBody)
 			}

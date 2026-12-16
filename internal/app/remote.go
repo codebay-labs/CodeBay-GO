@@ -195,8 +195,6 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 		return boot.b, boot.err
 	}
 	a.remoteMaps()
-	boot := &remoteBoot{done: make(chan struct{})}
-	a.remoteBoots[host] = boot
 	st := a.remoteStates[host]
 	if st == nil {
 		st = &remoteConnState{}
@@ -206,6 +204,8 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 		a.remotesMu.Unlock()
 		return nil, errSSHPasswordPending
 	}
+	boot := &remoteBoot{done: make(chan struct{})}
+	a.remoteBoots[host] = boot
 	st.connecting = true
 	st.err = ""
 	a.remotesMu.Unlock()

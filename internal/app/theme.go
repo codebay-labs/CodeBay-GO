@@ -16,20 +16,19 @@ type Palette struct {
 	PopoverGround ui.Color
 
 	Canvas, Surface, Raised, Rail, SideFill ui.Color
-	// Activity is the permanent activity rail's fallback token; the rail itself
-	// sits transparently on the window's bottommost backdrop.
-	Activity ui.Color
-	// RailGlyph..RailActiveShadow style the activity rail controls drawn
-	// directly over the window's neutral canvas backdrop.
-	RailGlyph, RailGlyphActive, RailHover             ui.Color
-	RailActiveFill, RailActiveEdge, RailActiveShadow  ui.Color
+	// RailGlyph..RailToolHover style the activity rail's own surface, its
+	// divider, the navigation cards and the quiet tool controls at its foot.
+	RailGlyph, RailGlyphHover, RailGlyphActive       ui.Color
+	RailHover, RailActiveFill, RailActiveEdge        ui.Color
+	RailActiveShadow, RailBorder, RailRule           ui.Color
+	RailToolGlyph, RailToolGlyphHover, RailToolHover ui.Color
 	// Drawer..DrawerFaint style the frosted floating sidebar card (Agent
 	// sessions, Code explorer, Git commit tree) hovering over the backdrop.
-	Drawer, DrawerEdge, DrawerShadow, DrawerDivider           ui.Color
-	DrawerWell, DrawerWellHover, DrawerWellEdge               ui.Color
-	DrawerSelected, DrawerSelectedEdge, DrawerSelectedShadow  ui.Color
-	DrawerHover, DrawerPressed, DrawerMuted, DrawerFaint      ui.Color
-	Chip, ChipHover                                           ui.Color
+	Drawer, DrawerEdge, DrawerShadow, DrawerDivider          ui.Color
+	DrawerWell, DrawerWellHover, DrawerWellEdge              ui.Color
+	DrawerSelected, DrawerSelectedEdge, DrawerSelectedShadow ui.Color
+	DrawerHover, DrawerPressed, DrawerMuted, DrawerFaint     ui.Color
+	Chip, ChipHover                                          ui.Color
 	// SidebarHoverFill and SidebarPressedFill are the rail's pointer states,
 	// a step under the selected row's plate.
 	SidebarHoverFill, SidebarPressedFill ui.Color
@@ -64,20 +63,25 @@ func Light() Palette {
 		PopoverGround:  hex(0xF6F7FA),
 		Surface:        hex(0xFFFFFF),
 		Raised:         hex(0xF5F5F7),
-		Rail:           hex(0xF7F8FA),
-		Activity:       hex(0xEFEFF2),
+		Rail:           hex(0xF4F4F6),
 		SideFill:       hex(0xF4F4F5),
 		Chip:           hex(0xF2F3F6),
 		ChipHover:      hex(0xEAECEF),
 
-		RailGlyph:        hex(0x636976),
-		RailGlyphActive:  hex(0x1C1F26),
-		RailHover:        hexa(0x181B22, 0.06),
-		RailActiveFill:   hex(0xFFFFFF),
-		RailActiveEdge:   hexa(0x181B22, 0.08),
-		RailActiveShadow: hexa(0x181B22, 0.09),
+		RailGlyph:          hex(0x6E6E77),
+		RailGlyphHover:     hex(0x27272A),
+		RailGlyphActive:    hex(0x111113),
+		RailHover:          hexa(0x000000, 0.045),
+		RailActiveFill:     hex(0xFFFFFF),
+		RailActiveEdge:     hexa(0x000000, 0.05),
+		RailActiveShadow:   hexa(0x000000, 0.06),
+		RailBorder:         hexa(0x000000, 0.06),
+		RailRule:           hexa(0x000000, 0.07),
+		RailToolGlyph:      hex(0x71717A),
+		RailToolGlyphHover: hex(0x18181B),
+		RailToolHover:      hexa(0x000000, 0.05),
 
-		Drawer:               hex(0xF7F8FA),
+		Drawer:               hex(0xF9F9FB),
 		DrawerEdge:           hexa(0x181B22, 0.06),
 		DrawerShadow:         hexa(0x181B22, 0.05),
 		DrawerDivider:        hexa(0x181B22, 0.06),
@@ -132,20 +136,25 @@ func Dark() Palette {
 		PopoverGround:  hex(0x1C1D22),
 		Surface:        hex(0x161616),
 		Raised:         hex(0x1E1E1E),
-		Rail:           hex(0x16171C),
-		Activity:       hex(0x090A0D),
+		Rail:           hex(0x161618),
 		SideFill:       hex(0x161616),
 		Chip:           hex(0x222328),
 		ChipHover:      hex(0x2B2D34),
 
-		RailGlyph:        hex(0x8A909E),
-		RailGlyphActive:  hex(0xF2F4F8),
-		RailHover:        hexa(0xFFFFFF, 0.07),
-		RailActiveFill:   hex(0x22242B),
-		RailActiveEdge:   hexa(0xFFFFFF, 0.11),
-		RailActiveShadow: hexa(0x000000, 0.38),
+		RailGlyph:          hex(0x8E8E98),
+		RailGlyphHover:     hex(0xD4D4D8),
+		RailGlyphActive:    hex(0xF4F4F5),
+		RailHover:          hexa(0xFFFFFF, 0.06),
+		RailActiveFill:     hex(0x27272C),
+		RailActiveEdge:     hexa(0xFFFFFF, 0.06),
+		RailActiveShadow:   hexa(0x000000, 0.25),
+		RailBorder:         hexa(0xFFFFFF, 0.06),
+		RailRule:           hexa(0xFFFFFF, 0.08),
+		RailToolGlyph:      hex(0x8E8E98),
+		RailToolGlyphHover: hex(0xF4F4F5),
+		RailToolHover:      hexa(0xFFFFFF, 0.07),
 
-		Drawer:               hex(0x16171C),
+		Drawer:               hex(0x1C1C1F),
 		DrawerEdge:           hexa(0xFFFFFF, 0.08),
 		DrawerShadow:         hexa(0x000000, 0.36),
 		DrawerDivider:        hexa(0xFFFFFF, 0.06),
@@ -335,10 +344,9 @@ const (
 	railWidth    float32 = 264
 	railMinWidth float32 = 220
 	railMaxWidth float32 = 440
-	// activityRailWidth holds the native traffic lights (~10..63pt with X:7),
-	// leaving symmetrical ~10–11pt air on both sides and centering the rail
-	// controls directly beneath the yellow light.
-	activityRailWidth float32 = 74
+	// activityRailWidth fits the native traffic lights at X:2 (three buttons
+	// span about 60pt) with 2pt air on both sides.
+	activityRailWidth float32 = 64
 	lightsRowHeight   float32 = 40
 	railRowLeading    float32 = 22
 	railGutter        float32 = 12

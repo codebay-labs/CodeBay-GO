@@ -35,17 +35,33 @@ func (a *App) drawerDivider(c *ui.Context) {
 	})
 }
 
-// railBackdropButton is a control sitting directly on the bottommost window
-// backdrop in the activity rail: no resting plate, crisp light glyph, and a
-// soft translucent wash on hover.
-func (a *App) railBackdropButton(c *ui.Context, name string, size, glyph float32, label string, run func()) ui.Element {
+// railCard paints the selected navigation plate: a lifted white card in the
+// light theme and a raised titanium plate with a top highlight in the dark.
+func (a *App) railCard(e ui.Element) ui.Element {
 	p := a.palette
-	btn := ui.ButtonBase(c).Width(size).Height(size).Radius(10).Shrink(0).
-		Justify(ui.Center).AlignItems(ui.Center).Label(label).Tooltip(label)
-	colour := p.RailGlyph
-	if btn.Hovered() {
-		btn.Background(p.RailHover)
+	e = e.Background(p.RailActiveFill)
+	if p.Dark {
+		return e.InsetShadow(0, 1, 0, 0, p.RailActiveEdge).Shadow(0, 1, 2, 0, p.RailActiveShadow)
+	}
+	return e.Shadow(0, 1, 2, 0, p.RailActiveShadow).Shadow(0, 0, 0, 0.5, p.RailActiveEdge)
+}
+
+// railToolButton is a quiet icon-only control on the activity rail: no resting
+// plate, a tool glyph, a translucent wash on hover, and the navigation card
+// when active (the folded drawer toggle).
+func (a *App) railToolButton(c *ui.Context, name string, width, height, radius, glyph float32, label string, active bool, run func()) ui.Element {
+	p := a.palette
+	btn := ui.ButtonBase(c).Width(width).Height(height).Radius(radius).Shrink(0).
+		Justify(ui.Center).AlignItems(ui.Center).Label(label).Tooltip(label).
+		Transition(ui.ElementTransition{Duration: 140 * time.Millisecond, Colors: true, Shadows: true})
+	colour := p.RailToolGlyph
+	switch {
+	case active:
 		colour = p.RailGlyphActive
+		a.railCard(btn)
+	case btn.Hovered():
+		btn.Background(p.RailToolHover)
+		colour = p.RailToolGlyphHover
 	}
 	btn.Children(func() {
 		if svg := Chrome(name); svg != nil {
@@ -58,44 +74,50 @@ func (a *App) railBackdropButton(c *ui.Context, name string, size, glyph float32
 	return btn
 }
 
-// activityRail is the window's permanent left edge: sitting transparently on
-// the bottommost atmospheric backdrop with the traffic lights, the drawer
-// toggle, the three modes with their live counts, and the window's own
-// controls at the foot.
+// activityRail is the window's permanent left edge: a 64px rail on its own
+// ground with the traffic lights, the drawer toggle and a short rule, four
+// icon-and-label modes, and the icon-only window controls at the foot.
 func (a *App) activityRail(c *ui.Context) {
 	p := a.palette
-	ui.Column(c).Width(activityRailWidth).Shrink(0).FillHeight().AlignItems(ui.Center).Children(func() {
-		// The native traffic lights overlay this band; dragging it moves
-		// the window, as the title bar it replaces did.
-		ui.Row(c).Height(lightsRowHeight).FillWidth().DragWindow()
-		label := t("折叠抽屉（⌘B）", "Collapse drawer (⌘B)")
-		if a.railCollapsed {
-			label = t("展开抽屉（⌘B）", "Show drawer (⌘B)")
-		}
-		a.railBackdropButton(c, "sidebar", 36, 18, label, a.toggleRail)
-		ui.Box(c).Height(10)
-		a.modeButtons(c)
-		a.dragBand(c).FillWidth()
-		ui.Column(c).Padding(0, 0, 14, 0).Gap(8).AlignItems(ui.Center).Children(func() {
-			a.quotaRailButton(c)
-			appearance := "moon"
-			if p.Dark {
-				appearance = "sun"
+	ui.Column(c).Width(activityRailWidth).Shrink(0).FillHeight().AlignItems(ui.Center).
+		Background(p.Rail).
+		Draw(func(painter *ui.Painter, r ui.Rect) {
+			painter.Fill(ui.Rect{X: r.X + r.W - 1, Y: r.Y, W: 1, H: r.H}, p.RailBorder, 0)
+		}).
+		Children(func() {
+			// The native traffic lights overlay this band; dragging it moves
+			// the window, as the title bar it replaces did.
+			ui.Row(c).Height(lightsRowHeight).FillWidth().DragWindow()
+			ui.Box(c).Height(2)
+			label := t("折叠抽屉（⌘B）", "Collapse drawer (⌘B)")
+			if a.railCollapsed {
+				label = t("展开抽屉（⌘B）", "Show drawer (⌘B)")
 			}
-			a.railBackdropButton(c, appearance, 36, 18, t("切换外观", "Switch appearance"), a.toggleAppearance)
-			a.railBackdropButton(c, "gear", 36, 18, t("设置", "Settings"), a.openSettings)
+			a.railToolButton(c, "sidebar", 36, 28, 7, 16, label, a.railCollapsed, a.toggleRail)
+			ui.Box(c).Height(8)
+			ui.Box(c).Width(24).Height(1).Background(p.RailRule)
+			ui.Box(c).Height(8)
+			a.modeButtons(c)
+			a.dragBand(c).FillWidth()
+			ui.Column(c).PaddingBottom(10).Gap(4).AlignItems(ui.Center).Children(func() {
+				a.quotaRailButton(c)
+				appearance := "moon"
+				if p.Dark {
+					appearance = "sun"
+				}
+				a.railToolButton(c, appearance, 36, 32, 8, 16, t("切换外观", "Switch appearance"), false, a.toggleAppearance)
+				a.railToolButton(c, "gear", 36, 32, 8, 16, t("设置", "Settings"), false, a.openSettings)
+			})
 		})
-	})
 	a.projectDialogs(c)
 }
 
-// modeButtons is the rail's vertical mode switch: centered directly on the
-// window backdrop, the active mode glowing as a luminous gradient squircle
-// with a badge for what is alive in it.
+// modeButtons is the rail's vertical mode switch: four icon-and-label cards,
+// the active mode lifting as a soft card, with a badge for what is alive in it.
 func (a *App) modeButtons(c *ui.Context) {
 	p := a.palette
 	icons := []string{"sparkles", "code", "git-branch", "channels"}
-	labels := []string{"Agent", t("编辑器", "Editor"), "Git", t("频道", "Channels")}
+	labels := []string{t("会话", "Sessions"), t("代码", "Code"), "Git", t("频道", "Channels")}
 	tips := []string{t("Agent 智能体", "Agent"), t("代码编辑器", "Code editor"), t("Git 工作台", "Git workbench"), t("频道协作", "Channels")}
 	_, pendingApprovals := a.pendingApprovalSummary()
 	agentBadge := a.agentRunningCount()
@@ -108,7 +130,7 @@ func (a *App) modeButtons(c *ui.Context) {
 		channelBadge = channelPending
 	}
 	badges := []int{agentBadge, 0, a.wbChangeCount(), channelBadge}
-	ui.Column(c).Gap(8).AlignItems(ui.Center).Children(func() {
+	ui.Column(c).Gap(4).AlignItems(ui.Center).Children(func() {
 		for i, label := range labels {
 			mode := workspace.Mode(i)
 			on := a.mode() == mode
@@ -119,35 +141,36 @@ func (a *App) modeButtons(c *ui.Context) {
 			if i == 3 && channelPending > 0 {
 				tip += fmt.Sprintf(t("（%d 个频道等待审批）", " (%d channel approvals pending)"), channelPending)
 			}
-			button := ui.ButtonBase(c.Key(fmt.Sprintf("mode:%d", i))).Width(38).Height(38).
-				Radius(11).Justify(ui.Center).AlignItems(ui.Center).
-				Label(label).Tooltip(tip)
+			button := ui.ButtonBase(c.Key(fmt.Sprintf("mode:%d", i))).Width(52).Height(46).
+				Radius(10).Justify(ui.Center).AlignItems(ui.Center).
+				Label(label).Tooltip(tip).
+				Transition(ui.ElementTransition{Duration: 140 * time.Millisecond, Colors: true, Shadows: true})
 			colour := p.RailGlyph
+			weight := 500
 			switch {
 			case on:
-				button.Background(p.RailActiveFill).
-					Border(1, p.RailActiveEdge).
-					Shadow(0, 1, 5, 0, p.RailActiveShadow)
+				a.railCard(button)
 				colour = p.RailGlyphActive
+				weight = 600
 			case button.Hovered():
 				button.Background(p.RailHover)
-				colour = p.RailGlyphActive
-			}
-			glyphSize := float32(18)
-			if on {
-				glyphSize = 19
+				colour = p.RailGlyphHover
 			}
 			button.Children(func() {
-				if svg := Chrome(icons[i]); svg != nil {
-					ui.Icon(c, svg).Size(glyphSize, glyphSize).TextColor(colour)
-				}
+				ui.Column(c).Gap(3).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+					if svg := Chrome(icons[i]); svg != nil {
+						ui.Icon(c, svg).Size(18, 18).TextColor(colour)
+					}
+					ui.Text(c, label).FontSize(10.5).FontWeight(weight).LineHeight(1.15).
+						MaxLines(1).SingleLine().TextColor(colour)
+				})
 				if n := badges[i]; n > 0 {
 					fill, minw := p.Brand, float32(15)
 					if i == 2 || (i == 0 && pendingApprovals > 0) || (i == 3 && channelPending > 0) {
 						fill, minw = p.Amber, 16
 					}
 					ui.Row(c).Absolute().Top(-4).Right(-4).Height(16).MinWidth(minw).Padding(0, 4).
-						Radius(8).Background(fill).Border(1.5, p.Canvas).
+						Radius(8).Background(fill).Border(1.5, p.Rail).
 						Justify(ui.Center).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, fmt.Sprint(n)).FontSize(8.5).Bold().TextColor(hex(0xFFFFFF))
 					})
@@ -238,11 +261,11 @@ func (a *App) saveRailWidth() {
 // drawer is the floating frosted context card beside the activity rail: the
 // project in front and the mode's own list (Agent sessions, Code files, or Git
 // commit tree) under it. It floats over the window backdrop with the same
-// vertical inset and corner radius as the main workspace card, filling the width
-// assigned by the resizable split.
+// vertical inset and corner radius as the main workspace card, with a left
+// inset off the activity rail, filling the width assigned by the resizable split.
 func (a *App) drawer(c *ui.Context) {
 	p := a.palette
-	ui.Row(c).Fill().PaddingY(cardInset).Children(func() {
+	ui.Row(c).Fill().PaddingY(cardInset).PaddingStart(cardInset).Children(func() {
 		ui.Column(c).Fill().Radius(cardRadius).
 			Background(p.Drawer).
 			Border(1, p.DrawerEdge).

@@ -2,7 +2,7 @@
   "name": "CodeBay Go",
   "slug": "codebay-go",
   "identifier": "com.codebay.go",
-  "version": "2.3.7",
+  "version": "2.3.8",
   "copyright": "© 2026 CodeBay",
   "main": "./cmd/codebay",
   "out": "build",

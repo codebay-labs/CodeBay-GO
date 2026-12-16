@@ -245,9 +245,9 @@ type App struct {
 	settingsBackgroundSet string
 	// windowPainted is the main window's own background colour, so a theme
 	// switch updates it once.
-	windowPainted string
-	blankSeq      int
-	settingsRows  int
+	windowPainted     string
+	blankSeq          int
+	settingsRows      int
 	settingsSearch    string
 	settingsJSONOpen  bool
 	settingsThemeDark bool
@@ -1784,8 +1784,8 @@ func (a *App) View(c *ui.Context) {
 		a.switchMode(workspace.Git)
 	}
 	// The window sits on one unified atmospheric backdrop: the activity rail
-	// rests directly on it, while the sidebar drawer and the workspace+dock
-	// card float above it with matching rounded corners.
+	// carries its own rail ground, while the sidebar drawer and the
+	// workspace+dock card float above the backdrop with matching rounded corners.
 	ui.Row(c).Fill().Background(a.windowGround()).
 		Draw(func(p *ui.Painter, r ui.Rect) { a.drawWindowBackdrop(p, r) }).
 		AlignItems(ui.Stretch).Children(func() {

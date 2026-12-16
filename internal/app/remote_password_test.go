@@ -109,6 +109,12 @@ func TestPasswordPendingParksReconnect(t *testing.T) {
 	if _, err := a.ensureRemoteBackend(host); err != errSSHPasswordPending {
 		t.Fatalf("ensure must park on the pending password, got %v", err)
 	}
+	a.remotesMu.Lock()
+	leaked := a.remoteBoots[host] != nil
+	a.remotesMu.Unlock()
+	if leaked {
+		t.Fatal("parking for a password must not leave a half-open bootstrap")
+	}
 	a.kickRemoteConnect(host)
 	if connecting, _ := a.remoteConnection(host); connecting {
 		t.Fatal("a parked host must not flip back to connecting")

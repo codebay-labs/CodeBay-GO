@@ -182,23 +182,25 @@ func (a *App) quotaRailButton(c *ui.Context) {
 	if peak >= 85 {
 		tip += fmt.Sprintf(t("（最高已用 %.0f%%）", " (peak %.0f%% used)"), peak)
 	}
-	btn := ui.ButtonBase(c).Width(36).Height(36).Radius(10).Shrink(0).
-		Justify(ui.Center).AlignItems(ui.Center).Label(t("订阅与额度", "Quota")).Tooltip(tip)
-	colour := p.RailGlyph
+	btn := ui.ButtonBase(c).Width(36).Height(32).Radius(8).Shrink(0).
+		Justify(ui.Center).AlignItems(ui.Center).Label(t("订阅与额度", "Quota")).Tooltip(tip).
+		Transition(ui.ElementTransition{Duration: 140 * time.Millisecond, Colors: true, Shadows: true})
+	colour := p.RailToolGlyph
 	if open || btn.Hovered() {
-		btn.Background(p.RailHover)
-		colour = p.RailGlyphActive
+		btn.Background(p.RailToolHover)
+		colour = p.RailToolGlyphHover
 	}
 	btn.Children(func() {
 		if svg := Chrome("gauge"); svg != nil {
-			ui.Icon(c, svg).Size(18, 18).TextColor(colour)
+			ui.Icon(c, svg).Size(16, 16).TextColor(colour)
 		}
 		if peak >= 85 {
 			dot := p.Amber
 			if peak >= 95 {
 				dot = p.Red
 			}
-			ui.Box(c).Absolute().Top(5).Right(5).Width(6).Height(6).Radius(3).Background(dot)
+			ui.Box(c).Absolute().Top(6).Right(7).Width(5).Height(5).Radius(2.5).
+				Background(dot).Shadow(0, 0, 0, 1.5, p.Rail)
 		}
 	})
 	if btn.Clicked() {
@@ -332,7 +334,7 @@ func (a *App) quotaPopover(c *ui.Context) {
 		shadow = hexa(0x000000, 0.52)
 	}
 	ui.Overlay(c, func() {
-		panel := ui.Column(c).Absolute().Left(activityRailWidth + 10).Bottom(14).
+		panel := ui.Column(c).Absolute().Left(activityRailWidth+10).Bottom(14).
 			Width(quotaPopoverWidth).MaxHeight(quotaPopoverMaxH).
 			Radius(16).Background(p.Surface).Border(1, p.CardEdge).
 			Shadow(0, 12, 34, 0, shadow).Clip()

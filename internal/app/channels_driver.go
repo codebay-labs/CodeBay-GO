@@ -80,8 +80,9 @@ type channelPendingApproval struct {
 // conclusion, fact, etc.) extracted from a member message for display in the
 // card footer popover instead of inline body text.
 type channelMessageNote struct {
-	Kind string
-	Text string
+	Kind     string
+	Text     string
+	SourceID int64
 }
 
 // channelRenderedMsg caches the regex-stripped text, extracted notes, and

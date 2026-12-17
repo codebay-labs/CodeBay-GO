@@ -709,20 +709,21 @@ func (a *App) channelsMain(c *ui.Context) {
 				})
 			})
 		} else {
+			rows := buildChannelDisplayRows(msgs)
 			list := a.channels.listPtr(top.ID)
-			list.Key = func(row int) any { return msgs[row].ID }
+			list.Key = func(row int) any { return rows[row].msg.ID }
 			memberSig := channelMembersSig(ch)
-			ui.List(c.Key("ch-list:"+top.ID), list, len(msgs), func(i int) {
-				msg := msgs[i]
-				showDivider := i == 0 || msg.CreatedAt.Sub(msgs[i-1].CreatedAt) >= 5*time.Minute
+			ui.List(c.Key("ch-list:"+top.ID), list, len(rows), func(i int) {
+				row := rows[i]
+				showDivider := i == 0 || row.msg.CreatedAt.Sub(rows[i-1].msg.CreatedAt) >= 5*time.Minute
 				if showDivider {
 					ui.Column(c).FillWidth().Gap(agentGap).Children(func() {
-						a.channelTimeDivider(c, msg.CreatedAt)
-						a.channelMessageCard(c, ch, top, msg, memberSig)
+						a.channelTimeDivider(c, row.msg.CreatedAt)
+						a.channelMessageCard(c, ch, top, row, memberSig)
 					})
 					return
 				}
-				a.channelMessageCard(c, ch, top, msg, memberSig)
+				a.channelMessageCard(c, ch, top, row, memberSig)
 			}).Grow(1).MinHeight(0).FillWidth().Background(chatBg).Padding(16, 18).Gap(agentGap)
 		}
 
@@ -748,7 +749,8 @@ func (a *App) channelTimeDivider(c *ui.Context, ts time.Time) {
 	})
 }
 
-func (a *App) channelMessageCard(c *ui.Context, ch channels.Channel, top channels.Topic, msg channels.Message, memberSig string) {
+func (a *App) channelMessageCard(c *ui.Context, ch channels.Channel, top channels.Topic, row channelDisplayRow, memberSig string) {
+	msg := row.msg
 	p := a.palette
 	switch msg.SenderType {
 	case channels.SenderSystem:
@@ -891,7 +893,8 @@ func (a *App) channelMessageCard(c *ui.Context, ch channels.Channel, top channel
 					ui.Text(c, fmt.Sprintf("#%d · %s", msg.ID, msg.CreatedAt.Format("15:04"))).FontSize(metaFont).TextColor(p.Muted)
 				})
 
-				bodyText, src, notes := a.channels.cachedMessageMarkdown(ch, memberSig, msg)
+				bodyText, src, baseNotes := a.channels.cachedMessageMarkdown(ch, memberSig, msg)
+				notes := mergeChannelMessageNotes(msg.ID, msg.Source == "channel_mcp", baseNotes, row.extraNotes)
 
 				// Clean white incoming chat bubble.
 				ui.Column(c).FillWidth().Padding(11, 14).Radius(12).Gap(7).
@@ -935,7 +938,13 @@ func (a *App) channelMessageCard(c *ui.Context, ch channels.Channel, top channel
 				})
 
 				// Quiet action bar below the bubble.
-				if msg.Status != channels.MessageStreaming {
+				if msg.Status == channels.MessageStreaming {
+					if len(notes) > 0 {
+						ui.Row(c).FillWidth().Padding(0, 4).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
+							a.channelMessageNoteReactions(c, msg.ID, notes)
+						})
+					}
+				} else {
 					ui.Row(c).FillWidth().Padding(0, 4).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
 						if len(notes) > 0 {
 							a.channelMessageNoteReactions(c, msg.ID, notes)
@@ -1542,6 +1551,114 @@ func channelNoteKindIcon(kind string) string {
 	}
 }
 
+type channelDisplayRow struct {
+	msg        channels.Message
+	extraNotes []channelMessageNote
+}
+
+type channelTurnKey struct {
+	senderID  string
+	triggerID int64
+	hop       int
+}
+
+func isFoldableMCPNotePost(msg channels.Message) ([]channelMessageNote, bool) {
+	if msg.SenderType != channels.SenderMember || msg.Source != "channel_mcp" || msg.Status != channels.MessageDone {
+		return nil, false
+	}
+	if len(msg.Tools) > 0 || len(msg.Images) > 0 || len(msg.Mentions) > 0 {
+		return nil, false
+	}
+	body, notes := extractChannelMessageNotes(msg.Text)
+	if strings.TrimSpace(body) != "" || len(notes) == 0 {
+		return nil, false
+	}
+	for i := range notes {
+		notes[i].SourceID = msg.ID
+	}
+	return notes, true
+}
+
+// buildChannelDisplayRows folds pure MCP workspace note posts (evidence, fact,
+// hypothesis, etc.) published during a member's turn into that turn's reply
+// card, or merges consecutive standalone MCP note posts into a single card.
+// Underlying messages and #IDs remain untouched for MCP sync and workspace view.
+func buildChannelDisplayRows(msgs []channels.Message) []channelDisplayRow {
+	if len(msgs) == 0 {
+		return nil
+	}
+	rows := make([]channelDisplayRow, 0, len(msgs))
+	turnOwner := map[channelTurnKey]int{}
+	standaloneMCP := map[int]channelTurnKey{}
+	for _, msg := range msgs {
+		if msg.SenderType == channels.SenderUser || msg.SenderType == channels.SenderExternal {
+			clear(turnOwner)
+			rows = append(rows, channelDisplayRow{msg: msg})
+			continue
+		}
+		if notes, ok := isFoldableMCPNotePost(msg); ok {
+			key := channelTurnKey{senderID: msg.SenderID, triggerID: msg.TriggerID, hop: msg.Hop}
+			if ownerIdx, hasOwner := turnOwner[key]; hasOwner {
+				rows[ownerIdx].extraNotes = append(rows[ownerIdx].extraNotes, notes...)
+				continue
+			}
+			if lastIdx := len(rows) - 1; lastIdx >= 0 {
+				if prevKey, isStandalone := standaloneMCP[lastIdx]; isStandalone && prevKey == key {
+					rows[lastIdx].extraNotes = append(rows[lastIdx].extraNotes, notes...)
+					continue
+				}
+			}
+			standaloneMCP[len(rows)] = key
+			rows = append(rows, channelDisplayRow{msg: msg})
+			continue
+		}
+		rowIdx := len(rows)
+		rows = append(rows, channelDisplayRow{msg: msg})
+		if msg.SenderType == channels.SenderMember && msg.Source != "channel_mcp" && msg.SenderID != "" {
+			key := channelTurnKey{senderID: msg.SenderID, triggerID: msg.TriggerID, hop: msg.Hop}
+			turnOwner[key] = rowIdx
+		}
+	}
+	return rows
+}
+
+func mergeChannelMessageNotes(msgID int64, isMCP bool, base, extra []channelMessageNote) []channelMessageNote {
+	if len(extra) == 0 {
+		if !isMCP || len(base) == 0 {
+			return base
+		}
+		out := make([]channelMessageNote, len(base))
+		for i, n := range base {
+			n.SourceID = msgID
+			out[i] = n
+		}
+		return out
+	}
+	type noteDedupKey struct{ kind, text string }
+	seen := make(map[noteDedupKey]bool, len(base)+len(extra))
+	out := make([]channelMessageNote, 0, len(base)+len(extra))
+	for _, n := range base {
+		if isMCP && n.SourceID == 0 {
+			n.SourceID = msgID
+		}
+		k := noteDedupKey{n.Kind, n.Text}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, n)
+	}
+	for _, n := range extra {
+		k := noteDedupKey{n.Kind, n.Text}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, n)
+	}
+	return out
+}
+
 // extractChannelMessageNotes separates structured collaboration notes (both raw
 // [[kind:value]] directives and interpreted "kind · value" lines) from the
 // conversational body while leaving fenced code blocks untouched.
@@ -1878,7 +1995,9 @@ func (a *App) channelMessageNotePopover(c *ui.Context, anchor ui.Element, msgID 
 								if activeKind == "" {
 									ui.Text(c, workLabel(n.Kind)).FontSize(badgeFont).FontWeight(600).TextColor(tint)
 								}
-								if len(shown) > 1 {
+								if n.SourceID > 0 {
+									ui.Text(c, fmt.Sprintf("#%d", n.SourceID)).Font(homeMonoFont).FontSize(badgeFont).TextColor(p.Faint)
+								} else if len(shown) > 1 {
 									ui.Text(c, fmt.Sprintf("#%d", i+1)).FontSize(badgeFont).TextColor(p.Faint)
 								}
 								ui.Spacer(c)

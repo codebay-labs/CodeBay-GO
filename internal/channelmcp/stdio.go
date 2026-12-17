@@ -120,6 +120,11 @@ func Serve(socket string, in io.Reader, out io.Writer) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var unsubscribe context.CancelFunc
+	defer func() {
+		if unsubscribe != nil {
+			unsubscribe()
+		}
+	}()
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(nil, 1<<20)
 	for scanner.Scan() {
@@ -164,11 +169,13 @@ func Serve(socket string, in io.Reader, out io.Writer) {
 			} else {
 				if unsubscribe != nil {
 					unsubscribe()
+					unsubscribe = nil
 				}
 				if p.Method == "resources/subscribe" {
-					var sub context.Context
-					sub, unsubscribe = context.WithCancel(ctx)
+					sub, stop := context.WithCancel(ctx)
+					unsubscribe = stop
 					go func() {
+						defer stop()
 						var cursor int64
 						for sub.Err() == nil {
 							r := localCall(socket, Call{Name: "channel_sync", Args: Args{After: cursor, Wait: 15}})

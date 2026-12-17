@@ -2140,3 +2140,105 @@ func TestChannelMessageNoteFooterPopover(tst *testing.T) {
 	}
 }
 
+func TestChannelMCPNotePostsFoldIntoTurnCard(tst *testing.T) {
+	// 1. Same-turn channel_mcp note posts fold into the member's reply card,
+	// while standalone consecutive MCP note posts collapse into a single card.
+	now := time.Now()
+	rawMsgs := []channels.Message{
+		{ID: 407, SenderType: channels.SenderUser, Text: "请排查", Status: channels.MessageDone, CreatedAt: now.Add(-2 * time.Minute)},
+		{ID: 412, SenderType: channels.SenderMember, SenderID: "mac", SenderName: "Mac", TriggerID: 407, Hop: 1, Status: channels.MessageDone, Text: "排查完成。\n\n[[结论:4 个服务均通过]]", CreatedAt: now.Add(-time.Minute)},
+		{ID: 413, SenderType: channels.SenderMember, SenderID: "mac", SenderName: "Mac", Source: "channel_mcp", TriggerID: 407, Hop: 1, Status: channels.MessageDone, Text: "证据 · task-worker 编译通过", CreatedAt: now.Add(-59 * time.Second)},
+		{ID: 414, SenderType: channels.SenderMember, SenderID: "mac", SenderName: "Mac", Source: "channel_mcp", TriggerID: 407, Hop: 1, Status: channels.MessageDone, Text: "证据 · keban-admin 编译通过", CreatedAt: now.Add(-58 * time.Second)},
+		{ID: 415, SenderType: channels.SenderMember, SenderID: "mac", SenderName: "Mac", Source: "channel_mcp", TriggerID: 407, Hop: 1, Status: channels.MessageDone, Text: "事实 · base 已升至 v1.1.80", CreatedAt: now.Add(-57 * time.Second)},
+		{ID: 416, SenderType: channels.SenderMember, SenderID: "mac", SenderName: "Mac", Source: "channel_mcp", TriggerID: 407, Hop: 1, Status: channels.MessageDone, Text: "事实 · base 已升至 v1.1.80", CreatedAt: now.Add(-56 * time.Second)},
+		// Standalone MCP notes from another trigger (no formal reply card present).
+		{ID: 420, SenderType: channels.SenderMember, SenderID: "mac", SenderName: "Mac", Source: "channel_mcp", TriggerID: 419, Hop: 1, Status: channels.MessageDone, Text: "证据 · 独立证据 A", CreatedAt: now.Add(-10 * time.Second)},
+		{ID: 421, SenderType: channels.SenderMember, SenderID: "mac", SenderName: "Mac", Source: "channel_mcp", TriggerID: 419, Hop: 1, Status: channels.MessageDone, Text: "事实 · 独立事实 B", CreatedAt: now.Add(-9 * time.Second)},
+	}
+	rows := buildChannelDisplayRows(rawMsgs)
+	if len(rows) != 3 {
+		tst.Fatalf("display rows = %d, want 3 (user + reply with folded notes + 1 merged standalone card)", len(rows))
+	}
+	if rows[1].msg.ID != 412 || len(rows[1].extraNotes) != 4 {
+		tst.Fatalf("reply row = id %d extraNotes %d, want id 412 with 4 extra notes", rows[1].msg.ID, len(rows[1].extraNotes))
+	}
+	if rows[2].msg.ID != 420 || len(rows[2].extraNotes) != 1 {
+		tst.Fatalf("standalone merged row = id %d extraNotes %d, want id 420 with 1 extra note", rows[2].msg.ID, len(rows[2].extraNotes))
+	}
+
+	// 2. End-to-end UI check: folded notes appear in the reply card's footer
+	// pills and popover with their original #SourceID, without stacked empty cards.
+	root, project := dockTestRepo(tst)
+	state := dockTestApp(tst, project, root)
+	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
+	tst.Cleanup(func() { state.closeChannels() })
+
+	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "聚合测试群"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	mac, err := state.channels.store.AddMember(channels.Member{
+		ChannelID: ch.ID, Handle: "mac", DisplayName: "Mac",
+		AgentKind: "claudeCode", WorkDir: root, Enabled: true,
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	top := ch.Topics[0]
+	userMsg, err := state.channels.store.AppendMessage(channels.Message{
+		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser,
+		Text: "请验证编译", Status: channels.MessageDone, CreatedAt: now.Add(-2 * time.Minute),
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	replyMsg, err := state.channels.store.AppendMessage(channels.Message{
+		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: mac.ID, SenderName: "Mac",
+		TriggerID: userMsg.ID, Hop: 1, Status: channels.MessageDone,
+		Text: "全部验证完成。\n\n[[结论:编译全部通过]]", CreatedAt: now.Add(-time.Minute),
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	for _, noteText := range []string{
+		"证据 · task-worker exit 0",
+		"证据 · keban-admin exit 0",
+		"事实 · 4 个服务已升级依赖",
+	} {
+		if _, err := state.channels.store.AppendMessage(channels.Message{
+			ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: mac.ID, SenderName: "Mac",
+			Source: "channel_mcp", TriggerID: userMsg.ID, Hop: 1, Status: channels.MessageDone,
+			Text: noteText, CreatedAt: now.Add(-30 * time.Second),
+		}); err != nil {
+			tst.Fatal(err)
+		}
+	}
+
+	state.selectTopic(ch.ID, top.ID)
+	state.switchMode(workspace.Channels)
+	tt := ui.NewTester(state.View, 1400, 900)
+	tt.Frame()
+	tt.Frame()
+
+	// No stacked "已记录 1 条证据..." placeholder cards should be rendered.
+	if tt.HasText("已记录 1 条证据，点击下方按钮查看详情") {
+		tst.Fatalf("MCP note posts should be folded into the reply card, not stacked; texts = %v", tt.Texts())
+	}
+	if !tt.HasText("全部验证完成。") || !tt.HasText("证据 2") || !tt.HasText("事实 1") || !tt.HasText("结论 1") {
+		tst.Fatalf("expected reply card with aggregated footer pills; texts = %v", tt.Texts())
+	}
+	if err := tt.Click("证据 2"); err != nil {
+		tst.Fatalf("aggregated '证据 2' pill not clickable: %v", err)
+	}
+	tt.Frame()
+	if state.channels.notePopMsgID != replyMsg.ID {
+		tst.Fatalf("popover opened on msg %d, want reply %d", state.channels.notePopMsgID, replyMsg.ID)
+	}
+	popTexts := strings.Join(tt.Texts(), " | ")
+	for _, want := range []string{"task-worker exit 0", "keban-admin exit 0", "全部 4"} {
+		if !strings.Contains(popTexts, want) {
+			tst.Fatalf("popover missing %q; texts = %v", want, tt.Texts())
+		}
+	}
+}
+

@@ -437,6 +437,10 @@ func TestCommitAndBranchTabs(t *testing.T) {
 	hash := page.Commits[0].Hash
 
 	state.openCommitTab(project, hash)
+	// The dock slides open from the workbench (which hides it); the headless
+	// clock stands still unless advanced, so settle the 180ms slide first.
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
 	dockWait(t, "the commit tab's branch relation", func() bool {
 		tt.Frame()
 		return tt.HasText("分支关系") && tt.HasText("包含此提交的分支")

@@ -96,7 +96,10 @@ func TestMultiRepoCommitAndPushDialog(t *testing.T) {
 
 	dockWait(t, "multi-repo commit and push dialog open", func() bool {
 		tt.Frame()
-		return state.workbench.push != nil && len(state.workbench.push.entries) == 2 &&
+		// The commit finishes on a worker goroutine: the state can flip to the
+		// loaded push dialog after this frame rendered, so wait for a frame that
+		// actually shows the dialog rather than trusting the state alone.
+		return tt.HasText("推送提交 (Push Commits)") && state.workbench.push != nil && len(state.workbench.push.entries) == 2 &&
 			!state.workbench.push.entries[0].loading && !state.workbench.push.entries[1].loading
 	})
 

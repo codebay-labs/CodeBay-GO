@@ -649,7 +649,7 @@ func (a *App) isTabVisibleToUser(tab *Tab) bool {
 	if tab == nil || tab.cover {
 		return false
 	}
-	return a.isWindowForeground() && a.mode() == workspace.Agent && a.frontKind() == "run" && tab.ID == a.activeTab
+	return a.isWindowForeground() && a.showsAgent() && tab.ID == a.activeTab
 }
 
 // syncAttentionIndicators updates the macOS Dock badge with the number of

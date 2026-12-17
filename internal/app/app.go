@@ -94,13 +94,17 @@ type App struct {
 	// mode is a filter over the same window, never a second set of features:
 	// switching it leaves the terminals, the editor buffers and the language
 	// servers exactly as they were.
-	activeMode workspace.Mode
-	workspaces map[string]workspace.State
-	readerSets map[string]*readerSet
-	wsStore    *workspace.Store
+	activeMode          workspace.Mode
+	editorHistory       bool
+	editorExpanded      bool
+	editorCollapsed     bool
+	editorRailCollapsed bool
+	workspaces          map[string]workspace.State
+	readerSets          map[string]*readerSet
+	wsStore             *workspace.Store
 	// modeFace is the dock face each mode last showed, so a mode switch does
 	// not reset the dock under the user.
-	modeFace       [4]int
+	modeFace       [5]int
 	channels       *channelsState
 	draft          string
 	draftAgent     string
@@ -494,17 +498,17 @@ func New() *App {
 		windowFocused:  true,
 		notifiedKeys:   map[string]bool{},
 		agentPulseWake: make(chan struct{}, 1),
-		palette:       Light(),
-		appearance:    "system",
-		sessions:      map[string][]agentsession.AgentSession{},
-		sessionLeases: map[string]bool{},
-		expanded:      map[string]bool{},
-		loading:       map[string]bool{},
-		railShown:     map[string]int{},
-		panels:        map[string]*panelData{},
-		railWidth:     railWidth,
-		dockWidth:     dockWidth,
-		dockFace:      0,
+		palette:        Light(),
+		appearance:     "system",
+		sessions:       map[string][]agentsession.AgentSession{},
+		sessionLeases:  map[string]bool{},
+		expanded:       map[string]bool{},
+		loading:        map[string]bool{},
+		railShown:      map[string]int{},
+		panels:         map[string]*panelData{},
+		railWidth:      railWidth,
+		dockWidth:      dockWidth,
+		dockFace:       0,
 
 		settingsStore: settings.Open(settings.DefaultPath()),
 		projectsStore: projects.Open(paths.ProjectsFile()),
@@ -513,7 +517,7 @@ func New() *App {
 		workspaces:    map[string]workspace.State{},
 		readerSets:    map[string]*readerSet{},
 		wsStore:       workspace.Open(paths.WorkspaceFile()),
-		modeFace:      [4]int{0, 6, 4, 0},
+		modeFace:      [5]int{0, 6, 4, 0},
 	}
 	a.remoteCache, _ = remotecache.Open(filepath.Join(paths.DataDir(), "remote-cache.sqlite"))
 	a.initChannels()
@@ -794,6 +798,7 @@ func (a *App) reload() {
 		// window: a headless render and every test start from Agent mode.
 		a.restoreStartupWorkspace()
 		if a.win != nil {
+			a.openHome()
 			a.refreshQuota("", false)
 		}
 	}
@@ -1246,13 +1251,11 @@ func (a *App) runningTabForSession(projectID, sessionID string) *Tab {
 }
 
 func (a *App) openSession(p projects.Project, s agentsession.AgentSession) {
+	a.revealSession(p.ID)
 	// One transcript never runs twice: a conversation already live in a tab is
 	// that tab, so asking for it again focuses it instead of starting a second
 	// agent over the same history. The rail draws the row it belongs to.
 	if tab := a.runningTabForSession(p.ID, s.ID); tab != nil {
-		if a.mode() != workspace.Agent {
-			a.switchMode(workspace.Agent)
-		}
 		a.setActiveRun(tab.ID)
 		a.activeProject = tab.ProjectID
 		return
@@ -1276,6 +1279,7 @@ func (a *App) openSession(p projects.Project, s agentsession.AgentSession) {
 // newSession starts a fresh conversation for a project; an empty prompt opens
 // the blank cover page so the user can pick agent, model and permissions.
 func (a *App) newSession(p projects.Project, prompt string) {
+	a.revealSession(p.ID)
 	kind := launch.Kind(a.draftAgent)
 	if kind == "" {
 		kind = launch.Claude
@@ -1293,11 +1297,15 @@ func (a *App) newSession(p projects.Project, prompt string) {
 func (a *App) openBlankPage(p projects.Project) {
 	a.activeProject = p.ID
 	for _, tab := range a.mainTabs() {
-		if tab.Term() == nil && (!tab.IsAgent() || tab.cover) {
+		if tab.ProjectID == p.ID && tab.Term() == nil && (!tab.IsAgent() || tab.cover) {
 			a.setActiveRun(tab.ID)
 			return
 		}
 	}
+	a.addBlankPage(p)
+}
+
+func (a *App) addBlankPage(p projects.Project) {
 	a.blankSeq++
 	title := fmt.Sprintf("%s %d", t("新会话", "New session"), a.blankSeq)
 	a.setActiveRun(a.runs.AddBlank(p.ID, p.Path, title).ID)
@@ -1615,6 +1623,9 @@ func splitLineAndColumn(link string) (string, int) {
 // tabShortcuts selects a tab by ⌘⌥number: plain ⌘1..3 belongs to the modes.
 func (a *App) tabShortcuts(c *ui.Context) {
 	tabs := a.mainTabs()
+	if a.mode() == workspace.Code {
+		tabs = a.editorTabs()
+	}
 	keys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8}
 	for i, key := range keys {
 		if i >= len(tabs) {
@@ -1666,7 +1677,7 @@ func (a *App) View(c *ui.Context) {
 	// own ⌘B binding (go to definition) consumes the chord first.
 	for i, key := range []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4} {
 		if c.Shortcut(ui.Cmd, key) {
-			a.switchMode(workspace.Mode(i))
+			a.navigate(railModes[i])
 		}
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyB) {
@@ -1693,6 +1704,9 @@ func (a *App) View(c *ui.Context) {
 			a.wbCommit(false)
 		}
 	case workspace.Code:
+		if c.Shortcut(ui.Cmd, ui.KeyL) {
+			a.quoteEditor(a.readerActive)
+		}
 		if project, ok := a.project(a.activeProject); ok && c.Shortcut(ui.Cmd, ui.KeyR) {
 			a.refreshPanels(project)
 		}

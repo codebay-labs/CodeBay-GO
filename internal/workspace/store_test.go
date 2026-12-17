@@ -17,7 +17,7 @@ func TestStoreRoundTrip(t *testing.T) {
 	}
 
 	want := States{
-		"p1": {Mode: Code, File: "main.go", Open: []string{"main.go", "app.go"}, Tab: "t1", DockWidth: 300},
+		"p1": {Mode: Code, ChannelID: "channel", TopicID: "topic", File: "main.go", Open: []string{"main.go", "app.go"}, Tab: "t1", DockWidth: 300},
 		"p2": {Mode: Git, DockCollapsed: true},
 	}
 	if err := store.Save(want); err != nil {

@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" fill="none">
+  <defs>
+    <linearGradient id="g1" x1="4" y1="5" x2="26" y2="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#4F46E5"/>
+    </linearGradient>
+    <linearGradient id="g2" x1="20" y1="2.5" x2="29.5" y2="12.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF8A3D"/>
+      <stop offset="100%" stop-color="#FF4D6D"/>
+    </linearGradient>
+    <linearGradient id="hl" x1="15" y1="5.5" x2="15" y2="17" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.40"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <mask id="m1">
+      <rect width="32" height="32" fill="#FFFFFF"/>
+      <circle cx="24.5" cy="7.5" r="7.1" fill="#000000"/>
+    </mask>
+  </defs>
+  <!-- Main squircle chat badge -->
+  <path d="M9 5.5H21.5C24.81 5.5 27.5 8.19 27.5 11.5V20.5C27.5 23.81 24.81 26.5 21.5 26.5H10.2C8.3 26.5 6.1 27.8 4.4 29.1C3.7 29.6 2.9 29.05 3.15 28.2C3.6 26.6 3.85 25.1 3.6 23.8C3.2 22.8 3 21.65 3 20.5V11.5C3 8.19 5.69 5.5 9 5.5Z" fill="url(#g1)" mask="url(#m1)"/>
+  <path d="M9 5.85H21.5C24.62 5.85 27.15 8.38 27.15 11.5V20.5C27.15 23.62 24.62 26.15 21.5 26.15H10.2C8.4 26.15 6.3 27.38 4.65 28.62C4.15 29 3.6 28.62 3.78 28.02C4.2 26.55 4.35 25.05 4.05 23.65C3.62 22.7 3.35 21.65 3.35 20.5V11.5C3.35 8.38 5.88 5.85 9 5.85Z" stroke="url(#hl)" stroke-width="0.7" mask="url(#m1)"/>
+  <!-- Bold rounded # -->
+  <path d="M13.1 11.4L12 20.6M17.5 11.4L16.4 20.6M10.1 14.1H19.6M9.55 17.9H19.05" stroke="#FFFFFF" stroke-width="2.3" stroke-linecap="round"/>
+  <!-- Nested AI Node -->
+  <circle cx="24.5" cy="7.5" r="5.5" fill="url(#g2)"/>
+  <path d="M24.5 4.3C24.5 6.35 25.65 7.5 27.7 7.5C25.65 7.5 24.5 8.65 24.5 10.7C24.5 8.65 23.35 7.5 21.3 7.5C23.35 7.5 24.5 6.35 24.5 4.3Z" fill="#FFFFFF"/>
+</svg>

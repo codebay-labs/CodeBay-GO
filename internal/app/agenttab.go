@@ -125,6 +125,14 @@ func (a *App) startACPSessionOn(tab *Tab, p projects.Project, kind launch.Kind, 
 		a.setActiveRun(tab.ID)
 		a.activeProject = p.ID
 	} else {
+		// Keep input composed while the daemon was becoming ready.
+		if !tab.IsAgent() && tab.ID == a.activeTab {
+			tab.agentDraft += a.draft
+			tab.agentAttachments = append(tab.agentAttachments, a.draftImages...)
+			tab.agentPasted = append(tab.agentPasted, a.draftPasted...)
+			a.agentAddFiles(tab, a.draftAttachments)
+			a.draft, a.draftAttachments, a.draftImages, a.draftPasted = "", nil, nil, nil
+		}
 		a.runs.AttachCover(tab, string(kind), agent.Name)
 		tab.WorkspacePath = directory
 	}
@@ -696,6 +704,11 @@ func (a *App) agentOpenSplitDiffWithPatch(tab *Tab, path, area, patchText string
 		return
 	}
 	path = strings.TrimPrefix(path, "file://")
+	if a.mode() == workspace.Code {
+		a.jumpToMode(workspace.Git, "")
+		a.agentOpenGitDiffTab(tab, path, area)
+		return
+	}
 	fallback := gitread.FileChange{Path: path, Kind: gitread.Modified, Area: gitread.Unstaged}
 	switch area {
 	case "staged":

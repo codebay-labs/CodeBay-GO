@@ -1,0 +1,169 @@
+package app
+
+import (
+	"path/filepath"
+	"strings"
+
+	"github.com/codebay-labs/codebay-go/internal/workspace"
+	"github.com/egoist/mygo/ui"
+)
+
+// Keep persisted mode IDs independent of rail order. Agent is the expanded editor pane.
+var railModes = [...]workspace.Mode{workspace.Channels, workspace.Code, workspace.Git, workspace.Projects}
+
+func (a *App) openHome() {
+	if len(a.projectList) == 0 {
+		a.navigate(workspace.Projects)
+		return
+	}
+	if a.channels != nil && !a.channels.loaded {
+		state := a.workspaces[a.activeProject]
+		a.channels.activeID = state.ChannelID
+		a.channels.activeTopicID = state.TopicID
+	}
+	a.navigate(workspace.Channels)
+	a.ensureChannelsLoaded()
+}
+
+func (a *App) navigate(mode workspace.Mode) {
+	a.railCollapsed = false
+	a.switchMode(mode)
+}
+
+func (a *App) expandEditorAgent() {
+	a.editorRailCollapsed = a.railCollapsed
+	a.editorHistory = false
+	a.railCollapsed = true
+	a.switchMode(workspace.Agent)
+	a.editorExpanded = true
+	if tab := a.runs.Get(a.activeTab); tab != nil {
+		a.agentCloseInspector(tab)
+	}
+}
+
+func (a *App) restoreEditor() {
+	a.switchMode(workspace.Code)
+	a.railCollapsed = a.editorRailCollapsed
+	a.editorCollapsed = false
+}
+
+func (a *App) showsAgent() bool {
+	return a.mode() == workspace.Agent && a.frontKind() == "run" || a.mode() == workspace.Code && !a.editorCollapsed && !a.editorHistory
+}
+
+// Session actions from menus and search must reveal their destination.
+func (a *App) revealSession(projectID string) {
+	if projectID != a.activeProject {
+		if _, ok := a.project(projectID); ok {
+			a.switchProject(projectID)
+		}
+	}
+	if a.mode() != workspace.Agent {
+		a.switchMode(workspace.Code)
+		a.editorHistory = false
+		a.editorCollapsed = false
+	}
+}
+
+func (a *App) editorSession() *Tab {
+	pr, ok := a.project(a.activeProject)
+	if !ok || a.runs == nil {
+		return nil
+	}
+	if tab := a.runs.Get(a.activeTab); tab != nil && tab.ProjectID == pr.ID && tab.Term() == nil {
+		return tab
+	}
+	for _, tab := range a.mainTabs() {
+		if tab.ProjectID == pr.ID && tab.Term() == nil {
+			a.setActiveRun(tab.ID)
+			return tab
+		}
+	}
+	a.openBlankPage(pr)
+	return a.runs.Get(a.activeTab)
+}
+
+func (a *App) quoteEditor(reader *readerTab) {
+	if reader == nil || reader.projectID != a.activeProject {
+		return
+	}
+	tab := a.editorSession()
+	if tab == nil {
+		return
+	}
+	a.editorCollapsed = false
+	a.editorHistory = false
+	path := reader.path
+	if !filepath.IsAbs(path) {
+		path = a.attachmentPath(reader.projectID, path)
+	}
+	if reader.state != nil && reader.state.Buffer != nil {
+		if selected := reader.state.SelectedText(); selected != "" {
+			draft := a.homeDraft()
+			if tab.IsAgent() {
+				draft = &tab.agentDraft
+			}
+			if *draft != "" && !strings.HasSuffix(*draft, "\n") {
+				*draft += "\n"
+			}
+			*draft += reader.path + "\n~~~\n" + selected + "\n~~~\n"
+			tab.agentRefocus = true
+			return
+		}
+	}
+	if tab.IsAgent() {
+		a.agentAddFiles(tab, []string{path})
+		tab.agentRefocus = true
+	} else {
+		a.addDraftAttachments([]string{path})
+	}
+}
+
+func (a *App) editorAgent(c *ui.Context) {
+	p := a.palette
+	a.editorSession()
+	ui.Column(c).Fill().MinWidth(0).Clip().Children(func() {
+		ui.Row(c).Height(topBarHeight).Padding(0, 10).Gap(4).AlignItems(ui.Center).Children(func() {
+			a.toggleButton(c, "list", t("历史会话", "Session history"), a.editorHistory, func() { a.editorHistory = !a.editorHistory }).Tooltip(t("历史会话", "Session history"))
+			ui.ScrollHorizontal(c).Grow(1).MinWidth(0).Height(topBarHeight).Children(func() {
+				ui.Row(c).Height(topBarHeight).Gap(3).AlignItems(ui.Center).Children(func() {
+					for _, item := range a.editorTabs() {
+						a.tabItem(c, item)
+					}
+				})
+			})
+			a.iconButton(c, "plus", t("新建会话", "New session"), func() {
+				if pr, ok := a.project(a.activeProject); ok {
+					a.editorHistory = false
+					a.addBlankPage(pr)
+				}
+			})
+			a.iconButton(c, "expand", t("展开 Agent 到全宽", "Expand Agent to full width"), a.expandEditorAgent).Tooltip(t("展开 Agent 到全宽", "Expand Agent to full width"))
+		})
+		ui.Box(c).Height(1).FillWidth().Background(p.DrawerDivider)
+		a.closeConfirm(c)
+		tab := a.editorSession()
+		if a.editorHistory {
+			a.sessionList(c)
+			return
+		}
+		if tab == nil {
+			ui.Text(c, t("先添加一个项目。", "Add a project first."))
+			return
+		}
+		if !tab.IsAgent() || a.coverTab() != nil {
+			a.ensureCoverSession()
+			a.editorWelcome(c, tab)
+			ui.Column(c).FillWidth().Padding(10).Children(func() { a.homeComposer(c) })
+			return
+		}
+		a.agentTabView(c, tab)
+	})
+}
+
+func (a *App) jumpFromChannel(projectID string, target workspace.Mode) {
+	origin := a.activeProject
+	a.switchProject(projectID)
+	a.navigate(target)
+	a.returnTo = returnAnchor{active: true, mode: workspace.Channels, projectID: origin}
+}

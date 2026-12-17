@@ -202,8 +202,8 @@ func TestResumeRunningACPSessionActivatesExistingTab(t *testing.T) {
 	}
 
 	state.openSession(project, session)
-	if state.mode() != workspace.Agent {
-		t.Fatalf("mode = %v, want Agent", state.mode())
+	if state.mode() != workspace.Code || !state.showsAgent() {
+		t.Fatalf("mode = %v, want editor with Agent visible", state.mode())
 	}
 	if state.activeTab != tab.ID {
 		t.Fatalf("activeTab = %q, want %q", state.activeTab, tab.ID)

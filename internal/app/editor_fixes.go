@@ -245,6 +245,9 @@ func (a *App) organizeImportsPreview() {
 // a right click is where a code editor keeps them, and they have no button
 // anywhere else in the reader.
 func (a *App) editorMenu(m *ui.Menu, tab *readerTab) {
+	if tab != nil && m.Item(t("引用到 Agent", "Quote in Agent")).Shortcut(ui.Cmd, ui.KeyL).Chosen() {
+		a.quoteEditor(tab)
+	}
 	if tab == nil || tab.external || !a.editorLSP() {
 		return
 	}

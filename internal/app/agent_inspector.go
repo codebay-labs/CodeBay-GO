@@ -98,6 +98,13 @@ func (a *App) agentOpenInspectorFile(tab *Tab, path string, line int) {
 	if dir == "" {
 		dir = project.Path
 	}
+	if a.mode() == workspace.Code {
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(dir, path)
+		}
+		a.agentPromoteToCode(tab, path, line)
+		return
+	}
 	rel, external := agentRepoRelPath(dir, path)
 
 	if a.dockCollapsed {

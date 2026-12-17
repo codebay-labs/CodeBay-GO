@@ -13,6 +13,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
 func topicKindMeta(kind channels.TopicKind, p Palette) (label string, tint ui.Color) {
@@ -491,6 +492,19 @@ func (a *App) channelsTopBarActions(c *ui.Context, _ float32) {
 		a.loadTopicWork(top.ID)
 	}
 	a.iconButton(c, "ellipsis", t("话题操作", "Topic actions"), nil).PopoverMenuButton(func(menu *ui.Menu) {
+		for _, pr := range a.projectList {
+			if pr.Name != ch.ProjectKey {
+				continue
+			}
+			if menu.Item(t("在编辑器中打开项目", "Open project in editor")).Chosen() {
+				a.jumpFromChannel(pr.ID, workspace.Code)
+			}
+			if menu.Item(t("查看项目 Git 变更", "Review project in Git")).Chosen() {
+				a.jumpFromChannel(pr.ID, workspace.Git)
+			}
+			menu.Separator()
+			break
+		}
 		menu.Submenu(t("主理人", "Lead"), func(m *ui.Menu) { a.channelLeadItems(m, ch) })
 		if menu.Item(t("话题工作区", "Topic workspace")).Chosen() {
 			toggleWork()

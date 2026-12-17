@@ -14,6 +14,7 @@ type returnAnchor struct {
 	mode      workspace.Mode
 	projectID string
 	tabID     string
+	reader    *readerTab
 	label     string
 }
 
@@ -135,6 +136,7 @@ func (a *App) globalTabStrip(c *ui.Context) {
 		a.dragBand(c)
 		switch mode {
 		case workspace.Agent:
+			a.iconButton(c, "code", t("还原到编辑器", "Restore editor"), a.restoreEditor).Tooltip(t("还原到编辑器", "Restore editor"))
 			a.toggleButton(c, "list", t("只显示当前项目", "Current project only"), a.stripCurrentProject, func() {
 				a.stripCurrentProject = !a.stripCurrentProject
 			})
@@ -143,9 +145,19 @@ func (a *App) globalTabStrip(c *ui.Context) {
 					a.newSession(pr, "")
 				}
 			})
-			a.toggleButton(c, "panels", t("切换右栏", "Toggle sidebar"), !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
+			a.toggleButton(c, "panels", t("切换右栏", "Toggle sidebar"), !a.dockCollapsed && !a.editorExpanded, func() {
+				if a.editorExpanded {
+					a.editorExpanded = false
+					a.dockCollapsed = false
+					return
+				}
+				a.dockCollapsed = !a.dockCollapsed
+			})
 		case workspace.Code:
-			a.toggleButton(c, "panels", t("切换右栏", "Toggle sidebar"), !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
+			if a.readerActive != nil {
+				a.iconButton(c, "sparkles", t("引用到 Agent（⌘L）", "Quote in Agent (⌘L)"), func() { a.quoteEditor(a.readerActive) })
+			}
+			a.toggleButton(c, "panels", t("切换 Agent 侧边栏", "Toggle Agent sidebar"), !a.editorCollapsed, func() { a.editorCollapsed = !a.editorCollapsed })
 		case workspace.Git:
 			a.toggleButton(c, "list", t("只显示当前项目", "Current project only"), a.stripCurrentProject, func() {
 				a.stripCurrentProject = !a.stripCurrentProject

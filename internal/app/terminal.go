@@ -246,13 +246,17 @@ func (a *App) tabMarkKind(tab *Tab) string {
 
 func (a *App) tabItem(c *ui.Context, tab *Tab) {
 	p := a.palette
-	active := tab.ID == a.activeTab && a.frontKind() == "run"
+	embedded := a.mode() == workspace.Code
+	active := tab.ID == a.activeTab && (a.frontKind() == "run" || embedded)
 	title := strings.TrimSpace(tab.Title)
 	if title == "" {
 		title = tab.AgentName
 	}
 	row := ui.Row(c.Key(tab.ID)).Height(tabHeight).MinWidth(tabMinWidth).MaxWidth(tabMaxWidth).
 		Padding(0, 10).Gap(6).AlignItems(ui.Center).Radius(itemRadius)
+	if embedded {
+		row.MinWidth(94).MaxWidth(142).Padding(0, 7).Gap(4)
+	}
 	switch {
 	case active:
 		row.Background(p.SelectedRow)
@@ -297,7 +301,10 @@ func (a *App) tabItem(c *ui.Context, tab *Tab) {
 			ui.Box(c).Width(16).Height(16).Shrink(0)
 		}
 	})
-	if row.Clicked() {
+	if row.Clicked() && a.runs.Get(tab.ID) != nil {
+		if embedded {
+			a.editorHistory = false
+		}
 		a.setActiveRun(tab.ID)
 	}
 	row.ContextMenu(func(m *ui.Menu) {
@@ -338,18 +345,35 @@ func (a *App) tabItem(c *ui.Context, tab *Tab) {
 		if m.Item(t("关闭", "Close")).Chosen() {
 			a.requestClose(tab)
 		}
-		if m.Item(t("关闭其他", "Close others")).Disabled(len(a.runs.List()) <= 1).Chosen() {
+		if !embedded && m.Item(t("关闭其他", "Close others")).Disabled(len(a.runs.List()) <= 1).Chosen() {
 			a.requestCloseOthers(tab.ID)
 		}
 	})
-	if active && stripScrolled != a.activeTab {
+	scrollID := a.activeTab
+	if embedded {
+		scrollID = "editor:" + scrollID
+	}
+	if active && stripScrolled != scrollID {
 		row.ScrollIntoView()
-		stripScrolled = a.activeTab
+		stripScrolled = scrollID
 	}
 }
 
 // setActiveRun activates a session tab inside the Agent group.
 func (a *App) setActiveRun(id string) {
+	if id != a.activeTab && a.runs != nil {
+		// Pre-started agents own their drafts. Park the fallback composer only
+		// when leaving an uninitialized tab.
+		if old := a.runs.Get(a.activeTab); old != nil && !old.IsAgent() && old.Term() == nil {
+			old.blankDraft = blankComposer{a.draft, a.draftAttachments, a.draftImages, a.draftPasted}
+			a.draft, a.draftAttachments, a.draftImages, a.draftPasted = "", nil, nil, nil
+		}
+		if next := a.runs.Get(id); next != nil && !next.blankDraft.empty() {
+			d := next.blankDraft
+			a.draft, a.draftAttachments, a.draftImages, a.draftPasted = d.text, d.files, d.images, d.pasted
+			next.blankDraft = blankComposer{}
+		}
+	}
 	a.activeTab = id
 	if id != "" {
 		if tab := a.runs.Get(id); tab != nil {
@@ -359,6 +383,23 @@ func (a *App) setActiveRun(id string) {
 }
 
 func (a *App) closeTab(id string) {
+	if a.mode() == workspace.Code && a.activeTab == id {
+		tabs := a.editorTabs()
+		for i, tab := range tabs {
+			if tab.ID != id {
+				continue
+			}
+			switch {
+			case i+1 < len(tabs):
+				a.setActiveRun(tabs[i+1].ID)
+			case i > 0:
+				a.setActiveRun(tabs[i-1].ID)
+			default:
+				a.setActiveRun("")
+			}
+			break
+		}
+	}
 	delete(ignoredFailures, id)
 	if tab := a.runs.Get(id); tab != nil && tab.IsAgent() {
 		a.rememberClosedResume(tab.agentSession)
@@ -382,7 +423,12 @@ func (a *App) requestClose(tab *Tab) {
 	if tab == nil {
 		return
 	}
-	if exited, _ := tab.Exited(); exited {
+	blank := !tab.IsAgent() && tab.Term() == nil
+	draft := tab.blankDraft
+	if a.activeTab == tab.ID {
+		draft = blankComposer{a.draft, a.draftAttachments, a.draftImages, a.draftPasted}
+	}
+	if exited, _ := tab.Exited(); exited || (blank && draft.empty()) {
 		a.closeTab(tab.ID)
 		return
 	}
@@ -602,7 +648,7 @@ func (a *App) draftAgentName() string {
 
 // workspacePicker is the composer's top row: the directory the session will
 // start in, and how many repositories the workspace holds.
-func (a *App) workspacePicker(c *ui.Context) {
+func (a *App) workspacePicker(c *ui.Context, maxLabel float32) {
 	tk := homeTokensFor(c.Theme().Dark)
 	project, ok := a.project(a.activeProject)
 	if !ok {
@@ -627,7 +673,7 @@ func (a *App) workspacePicker(c *ui.Context) {
 			button.Background(tk.Hover)
 		}
 		button.Children(func() {
-			ui.Text(c, label).FontSize(homeChipFont).TextColor(tk.Muted)
+			ui.Text(c, label).FontSize(homeChipFont).TextColor(tk.Muted).MaxWidth(maxLabel).SingleLine().Ellipsis("…").Tooltip(label)
 			if svg := Chrome("chevron-down"); svg != nil {
 				ui.Icon(c, svg).Size(homeChipChevron, homeChipChevron).TextColor(tk.Muted)
 			}
@@ -938,7 +984,7 @@ func tabStatusColor(p Palette, tab *Tab) ui.Color {
 
 // newWorktreeChip is the composer's switch into a fresh worktree: an icon and a
 // word, as the Swift composer carries it beside the send button.
-func (a *App) newWorktreeChip(c *ui.Context) {
+func (a *App) newWorktreeChip(c *ui.Context, iconOnly bool) {
 	tk := homeTokensFor(c.Theme().Dark)
 	chip := ui.ButtonBase(c).Height(homeChipHeight).Padding(0, homeChipPadCompact).Gap(homeChipGap).
 		Radius(homeChipRadius).Shrink(0).Label(t("新建工作树", "New worktree"))
@@ -949,10 +995,16 @@ func (a *App) newWorktreeChip(c *ui.Context) {
 		chip.Background(tk.Hover)
 	}
 	chip.Children(func() {
-		if svg := Chrome("plus"); svg != nil {
-			ui.Icon(c, svg).Size(homeChipIcon, homeChipIcon).TextColor(tk.Muted)
+		if iconOnly {
+			chip.Tooltip(t("新建工作树", "New worktree"))
+			ui.Icon(c, Chrome("git-branch")).Size(14, 14).TextColor(tk.Muted)
+		} else {
+			if svg := Chrome("plus"); svg != nil {
+				ui.Icon(c, svg).Size(homeChipIcon, homeChipIcon).TextColor(tk.Muted)
+			}
+			ui.Text(c, t("新建工作树", "New worktree")).FontSize(homeChipFont).TextColor(tk.Muted)
 		}
-		ui.Text(c, t("新建工作树", "New worktree")).FontSize(homeChipFont).TextColor(tk.Muted)
+
 	})
 	if chip.Clicked() {
 		a.draftNewWorktree = !a.draftNewWorktree

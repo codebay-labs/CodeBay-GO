@@ -126,9 +126,9 @@ func (a *App) activityRail(c *ui.Context) {
 // Keep mode names accessible without putting captions under the icons.
 func (a *App) modeButtons(c *ui.Context) {
 	p := a.palette
-	icons := []string{"sparkles", "code", "git-branch", "channels"}
-	labels := []string{t("会话", "Sessions"), t("代码", "Code"), "Git", t("频道", "Channels")}
-	tips := []string{t("会话", "Sessions"), t("代码编辑器", "Code editor"), t("Git 工作台", "Git workbench"), t("频道协作", "Channels")}
+	icons := []string{"channel-home", "code", "git-branch", "folder"}
+	labels := []string{t("频道", "Channels"), t("编辑器", "Editor"), "Git", t("项目管理", "Projects")}
+	tips := []string{t("频道协作", "Channels"), t("代码编辑器", "Code editor"), t("Git 工作台", "Git workbench"), t("项目管理", "Projects")}
 	_, pendingApprovals := a.pendingApprovalSummary()
 	agentBadge := a.agentRunningCount()
 	if pendingApprovals > 0 {
@@ -139,16 +139,16 @@ func (a *App) modeButtons(c *ui.Context) {
 	if channelPending > 0 {
 		channelBadge = channelPending
 	}
-	badges := []int{agentBadge, 0, a.wbChangeCount(), channelBadge}
+	badges := []int{channelBadge, agentBadge, a.wbChangeCount(), 0}
 	ui.Column(c).Gap(4).AlignItems(ui.Center).Children(func() {
 		for i, label := range labels {
-			mode := workspace.Mode(i)
-			on := a.mode() == mode
+			mode := railModes[i]
+			on := a.mode() == mode || (mode == workspace.Code && a.mode() == workspace.Agent)
 			tip := fmt.Sprintf("%s ⌘%d", tips[i], i+1)
-			if i == 0 && pendingApprovals > 0 {
+			if i == 1 && pendingApprovals > 0 {
 				tip += fmt.Sprintf(t("（%d 个等待审批）", " (%d awaiting approval)"), pendingApprovals)
 			}
-			if i == 3 && channelPending > 0 {
+			if i == 0 && channelPending > 0 {
 				tip += fmt.Sprintf(t("（%d 个频道等待审批）", " (%d channel approvals pending)"), channelPending)
 			}
 			button := ui.ButtonBase(c.Key(fmt.Sprintf("mode:%d", i))).Size(railModeSize, railModeSize).
@@ -168,14 +168,25 @@ func (a *App) modeButtons(c *ui.Context) {
 			}
 			button.Children(func() {
 				if svg := Chrome(icons[i]); svg != nil {
-					ui.Icon(c, svg).Size(railModeGlyph, railModeGlyph).TextColor(colour)
+					if mode == workspace.Channels {
+						ui.Image(c, svg).Size(26, 26)
+					} else {
+						ui.Icon(c, svg).Size(railModeGlyph, railModeGlyph).TextColor(colour)
+					}
 				}
 				if n := badges[i]; n > 0 {
 					fill, minw := p.Brand, float32(15)
-					if i == 2 || (i == 0 && pendingApprovals > 0) || (i == 3 && channelPending > 0) {
+					if i == 2 || (i == 1 && pendingApprovals > 0) || (i == 0 && channelPending > 0) {
 						fill, minw = p.Amber, 16
 					}
-					ui.Row(c).Absolute().Top(-4).Right(-4).Height(16).MinWidth(minw).Padding(0, 4).
+					badge := ui.Row(c).Absolute().Right(-4)
+					if mode == workspace.Channels {
+						// Leave the star at the top right visible.
+						badge.Bottom(-4)
+					} else {
+						badge.Top(-4)
+					}
+					badge.Height(16).MinWidth(minw).Padding(0, 4).
 						Radius(8).Background(fill).Border(1.5, p.Rail).
 						Justify(ui.Center).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, fmt.Sprint(n)).FontSize(8.5).Bold().TextColor(hex(0xFFFFFF))
@@ -183,10 +194,7 @@ func (a *App) modeButtons(c *ui.Context) {
 				}
 			})
 			if button.Clicked() {
-				a.switchMode(mode)
-				// A mode chosen while the drawer is folded opens it: the click
-				// asks for the mode's list, not just its middle column.
-				a.railCollapsed = false
+				a.navigate(mode)
 			}
 		}
 	})
@@ -277,6 +285,10 @@ func (a *App) drawer(c *ui.Context) {
 			Border(1, p.DrawerEdge).
 			Shadow(0, 2, 10, 0, p.DrawerShadow).
 			Clip().Children(func() {
+			if a.mode() == workspace.Projects {
+				a.machineSidebar(c)
+				return
+			}
 			if a.mode() != workspace.Channels {
 				a.projectSwitchRow(c)
 			}
@@ -289,16 +301,7 @@ func (a *App) drawer(c *ui.Context) {
 			case workspace.Channels:
 				a.channelsSidebar(c)
 			default:
-				a.agentHeader(c)
-				ui.Scroll(c).Grow(1).MinHeight(0).Padding(6, 10, 10, 10).Gap(2).Children(func() {
-					project, ok := a.project(a.activeProject)
-					if !ok {
-						ui.Text(c, t("还没有项目。", "No projects yet.")).FontSize(12).TextColor(p.DrawerMuted).Padding(10)
-						return
-					}
-					a.groupSessions(c, railGroup{key: "p:" + project.ID, name: project.Name + map[bool]string{true: t(" · 远程", " · remote"), false: ""}[project.Remote != ""],
-						path: project.Path, projects: []projects.Project{project}})
-				})
+				a.sessionList(c)
 			}
 		})
 	})
@@ -370,6 +373,19 @@ func (a *App) railSearchWell(c *ui.Context, placeholder string, bound *string, o
 
 // agentHeader is the Agent mode's unified two-tier header: the running count as
 // a blue pill, its tools as 22px glyphs, and the session filter below.
+func (a *App) sessionList(c *ui.Context) {
+	a.agentHeader(c)
+	ui.Scroll(c).Grow(1).MinHeight(0).Padding(6, 10, 10, 10).Gap(2).Children(func() {
+		project, ok := a.project(a.activeProject)
+		if !ok {
+			ui.Text(c, t("还没有项目。", "No projects yet.")).FontSize(12).TextColor(a.palette.DrawerMuted).Padding(10)
+			return
+		}
+		a.groupSessions(c, railGroup{key: "p:" + project.ID, name: project.Name + map[bool]string{true: t(" · 远程", " · remote"), false: ""}[project.Remote != ""],
+			path: project.Path, projects: []projects.Project{project}})
+	})
+}
+
 func (a *App) agentHeader(c *ui.Context) {
 	p := a.palette
 	pill := ""
@@ -381,6 +397,7 @@ func (a *App) agentHeader(c *ui.Context) {
 	a.railTitleRow(c, t("Agent 会话", "Agent sessions"), pill, p.Brand, func() {
 		a.headerButton(c, "pencil", t("新建会话", "New session"), false, func() {
 			if pr, ok := a.project(a.activeProject); ok {
+				a.editorHistory = false
 				a.newSession(pr, "")
 			}
 		})
@@ -799,9 +816,10 @@ func (a *App) sessionRow(c *ui.Context, project projects.Project, session agents
 		}
 	})
 	if running != nil && row.Clicked() {
-		if a.mode() != workspace.Agent {
+		if a.mode() != workspace.Agent && a.mode() != workspace.Code {
 			a.switchMode(workspace.Agent)
 		}
+		a.editorHistory = false
 		a.setActiveRun(running.ID)
 		a.activeProject = running.ProjectID
 		return
@@ -811,6 +829,7 @@ func (a *App) sessionRow(c *ui.Context, project projects.Project, session agents
 			a.status = t("会话记录已被清理，无法恢复。", "The session record was cleaned up and cannot be restored.")
 			return
 		}
+		a.editorHistory = false
 		a.openSession(project, session)
 	}
 }
@@ -859,6 +878,7 @@ func (a *App) runningSessionRow(c *ui.Context, tab *Tab) {
 		ui.Text(c, t("运行中", "Running")).FontSize(10.5).TextColor(p.Brand)
 	})
 	if row.Clicked() {
+		a.editorHistory = false
 		a.setActiveRun(tab.ID)
 	}
 }

@@ -39,14 +39,14 @@ func TestActivityRailTabGroupsAreIsolated(t *testing.T) {
 		t.Fatalf("Agent strip leaked Code/Git tabs; texts = %v", tt.Texts())
 	}
 
-	// 2. Code mode: only Code file tab, no Agent session or Git workbench chip, no "+ 新建会话".
+	// 2. Code mode: the editor has a file strip and an Agent sidebar, with Git separate.
 	state.switchMode(workspace.Code)
 	tt.Frame()
 	if !tt.HasText("main.go") {
 		t.Fatalf("Code strip missing file tab; texts = %v", tt.Texts())
 	}
-	if tt.HasText("会话 Alpha") || tt.HasText("工作台标签页") || tt.HasText("新建会话") {
-		t.Fatalf("Code strip leaked Agent/Git controls; texts = %v", tt.Texts())
+	if !tt.HasText("会话 Alpha") || tt.HasText("工作台标签页") || !tt.HasText("新建会话") || !tt.HasText("展开 Agent 到全宽") {
+		t.Fatalf("unexpected editor sidebar or Git controls; texts = %v", tt.Texts())
 	}
 
 	// 3. Git mode: only Git workbench tab, no Agent session or Code file tab.
@@ -130,7 +130,7 @@ func TestAgentInspectorFilePreviewExpandAndPromote(t *testing.T) {
 }
 
 // TestCodeDockChangeJumpsToGitWithReturnAnchor verifies clicking a changed file
-// in Code mode's right dock switches to the Git group with a "返回 Code" pill.
+// in the editor Agent sidebar switches to the Git group with a "返回 Code" pill.
 func TestCodeDockChangeJumpsToGitWithReturnAnchor(t *testing.T) {
 	root, project := dockTestRepo(t)
 	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("updated\n"), 0o644); err != nil {
@@ -138,21 +138,11 @@ func TestCodeDockChangeJumpsToGitWithReturnAnchor(t *testing.T) {
 	}
 	state := dockTestApp(t, project, root)
 	state.switchMode(workspace.Code)
-	state.ensureWorkbench()
-
+	tab := state.runs.OpenAgent(project.ID, root, "openCode", "OpenCode", "Review")
+	state.setActiveRun(tab.ID)
 	tt := ui.NewTester(state.View, 1280, 820)
-	dockWait(t, "workbench loaded", func() bool {
-		tt.Frame()
-		return state.workbench != nil && state.workbench.loaded && len(state.workbench.repos) > 0 && len(state.workbench.repos[0].changes) > 0
-	})
-	state.dockSt().codeGitOpen[filepath.Clean(root)] = true
 	tt.Frame()
-
-	row, ok := tt.Find("README.md")
-	if !ok {
-		t.Fatalf("changed file README.md missing in Code dock; texts = %v", tt.Texts())
-	}
-	tt.ClickAt(row.X+row.W/2, row.Y+row.H/2)
+	state.agentOpenChange(tab, "README.md", "unstaged")
 	deadline := time.Now().Add(2 * time.Second)
 	for state.diffActive == nil && time.Now().Before(deadline) {
 		tt.Frame()

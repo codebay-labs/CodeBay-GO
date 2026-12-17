@@ -40,6 +40,7 @@ func (a *App) switchMode(mode workspace.Mode) {
 	a.returnTo = returnAnchor{}
 	a.captureWorkspace(a.activeProject)
 	a.modeFace[int(a.mode())] = a.dockFace
+	a.editorExpanded = false
 	a.activeMode = mode
 	a.dockFace = a.modeFace[int(mode)]
 	a.ensureModeState()
@@ -61,6 +62,9 @@ func (a *App) jumpToMode(target workspace.Mode, label string) {
 		mode:   origin,
 		label:  label,
 	}
+	if origin == workspace.Code {
+		anchor.reader = a.readerActive
+	}
 	if origin == workspace.Agent {
 		anchor.tabID = a.activeTab
 	}
@@ -80,6 +84,9 @@ func (a *App) returnFromAnchor() {
 	}
 	if anchor.mode != a.mode() {
 		a.switchMode(anchor.mode)
+	}
+	if anchor.mode == workspace.Code && anchor.reader != nil && a.readerTabOpen(anchor.reader) {
+		a.activateReaderTab(anchor.reader)
 	}
 	if anchor.mode == workspace.Agent && anchor.tabID != "" && a.runs != nil && a.runs.Get(anchor.tabID) != nil {
 		a.setActiveRun(anchor.tabID)
@@ -145,7 +152,11 @@ func (a *App) switchProject(id string) {
 	// made in; carrying it over would start the new project in a foreign dir.
 	a.draftWorkspace = ""
 	a.draftNewWorktree = false
+	previous := a.mode()
 	a.restoreWorkspace(id)
+	if previous == workspace.Projects || previous == workspace.Code {
+		a.switchMode(previous)
+	}
 	// The workbench follows the project in front: its repositories, its log and
 	// the patch it had open are the new project's, not the last one's.
 	if st := a.workbench; st != nil {
@@ -242,10 +253,19 @@ func (a *App) captureWorkspace(id string) {
 	}
 	state := a.workspaces[id]
 	state.Mode = a.mode()
+	if a.channels != nil && a.channels.loaded {
+		state.ChannelID = a.channels.activeID
+		state.TopicID = a.channels.activeTopicID
+	}
 	state.Tab = a.activeTab
 	state.DockCollapsed = a.dockCollapsed
 	state.DockWidth = a.dockWidth
 	state.GitPane = a.gitPane
+	// A launch into Channels leaves the editor lazy until its first visit.
+	if len(a.readerTabs) == 0 && !a.readerEmpty && a.previewPath == "" && a.diffTitle == "" && a.mode() != workspace.Code {
+		a.workspaces[id] = state
+		return
+	}
 	state.File = ""
 	state.Diff = ""
 	state.DiffArea = 0
@@ -349,7 +369,20 @@ func (a *App) restoreStartupWorkspace() {
 	for id, state := range states {
 		a.workspaces[id] = state
 	}
-	a.restoreWorkspace(a.activeProject)
+	// Always enter the home view. Keep saved files lazy and avoid starting
+	// Git or a remote editor merely because it was open at quit.
+	if state, ok := a.workspaces[a.activeProject]; ok {
+		a.dockCollapsed = state.DockCollapsed
+		if state.DockWidth > 0 {
+			a.dockWidth = dockWidthClamp(state.DockWidth)
+		}
+		if state.GitPane >= 0 && state.GitPane <= 2 {
+			a.gitPane = state.GitPane
+		}
+		if state.Tab != "" && a.runs.Get(state.Tab) != nil {
+			a.setActiveRun(state.Tab)
+		}
+	}
 }
 
 // Sidebar chrome: the section captions divide what the column holds.
@@ -702,6 +735,9 @@ func (a *App) remoteConnectionView(c *ui.Context, host, root string) {
 				}
 			})
 		}
+		if ui.Button(c, t("返回项目管理", "Back to projects")).Clicked() {
+			a.navigate(workspace.Projects)
+		}
 		a.remoteLogPanel(c, host)
 	})
 }
@@ -752,7 +788,7 @@ type paneResizeOvershootKey struct{}
 // parent chain of workspaceMain, so collapsing or expanding never remounts
 // message lists, markdown caches, scroll offsets, or input focus.
 func (a *App) workspaceBody(c *ui.Context) {
-	if a.mode() != workspace.Channels {
+	if a.mode() != workspace.Projects && a.mode() != workspace.Channels {
 		if project, ok := a.project(a.activeProject); ok && project.Remote != "" && a.remoteBackendFor(project.Remote) == nil {
 			a.kickRemoteConnect(project.Remote)
 			_, failure := a.remoteConnection(project.Remote)
@@ -802,7 +838,17 @@ func (a *App) workspaceBody(c *ui.Context) {
 		ui.Row(c.Key("workspace-main-card")).Grow(1).FillHeight().MinWidth(0).AlignItems(ui.Stretch).
 			PaddingY(cardInset).PaddingEnd(cardInset).Children(func() {
 			card := a.card(ui.Row(c.Key("workspace-card-surface")), a.terminalGround()).Grow(1).MinWidth(0).AlignItems(ui.Stretch)
+			if a.mode() == workspace.Projects {
+				card.Children(func() { a.projectHub(c, body.Bounds().W-activityRailWidth-drawerW-gapW-cardInset) })
+				return
+			}
 			dockHidden := a.dockCollapsed || a.frontKind() == "workbench" || a.activeExpandedInspectorTab() != nil
+			if a.mode() == workspace.Code {
+				dockHidden = a.editorCollapsed
+			}
+			if a.mode() == workspace.Agent && a.editorExpanded && a.activeInspectorTab() == nil {
+				dockHidden = true
+			}
 			dockTarget := float32(1)
 			if dockHidden {
 				dockTarget = 0

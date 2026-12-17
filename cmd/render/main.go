@@ -56,6 +56,25 @@ func main() {
 	state.Reload()
 
 	write("/tmp/codebay-go-empty.png", ui.Render(state.View, 1280, 820, 2))
+	if want("editor-welcome") {
+		state.SetModeForRender(1)
+		shot("editor-welcome", 0, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
+		state.SetModeForRender(0)
+	}
+	if want("editor-composer") || want("editor-picker") {
+		state.SetModeForRender(1)
+		restore := state.EditorComposerForRender()
+		shot("editor-composer", 0, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
+		state.OpenCascaderForRender(true)
+		shot("editor-picker", 0, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
+		restore()
+		state.SetModeForRender(0)
+	}
+	if want("projects") {
+		state.SetModeForRender(4)
+		shot("projects", 0, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
+		state.SetModeForRender(0)
+	}
 	// The rail's lease hint: two conversations marked as written by another DSH
 	// process, which is what the sweep publishes in the running app.
 	if state.MarkLeasesForRender(2) > 0 {
@@ -239,7 +258,7 @@ func main() {
 	state.CloseReaderTabsForRender()
 	state.OpenFirstFileForRender()
 	// The code workspace: project files on the left, the file in the middle,
-	// the shell in the dock.
+	// the Agent in the dock.
 	state.SetModeForRender(1)
 	shot("mode-code", 600*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	if state.OpenFirstDiffForRender() {

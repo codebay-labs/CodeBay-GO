@@ -306,3 +306,23 @@ func (a *App) OpenCascaderForRender(open bool) {
 	}
 	a.cascaderOpen = open
 }
+
+// EditorComposerForRender supplies picker data without starting a provider.
+func (a *App) EditorComposerForRender() func() {
+	tab := a.editorSession()
+	if tab == nil {
+		return func() {}
+	}
+	old := a.activeTab
+	a.restoreDockWidth()
+	oldWidth := a.dockWidth
+	a.dockWidth = 375
+	sample := a.runs.AddBlank(tab.ProjectID, tab.WorkspacePath, tab.Title)
+	a.runs.AttachCover(sample, "codex", "Codex")
+	sample.agentStatus = acpservice.StatusReady
+	for _, pair := range [][2]string{{"model", "6.3 Astra"}, {"thought_level", "Low"}, {"mode", "Auto review"}} {
+		sample.agentConfig = append(sample.agentConfig, acp.ConfigOption{ID: pair[0], Category: pair[0], Type: "select", CurrentValue: pair[1], Options: []acp.ConfigValue{{Value: pair[1], Name: pair[1]}}})
+	}
+	a.setActiveRun(sample.ID)
+	return func() { a.dockWidth = oldWidth; a.cascaderOpen = false; a.setActiveRun(old); a.runs.Close(sample.ID) }
+}

@@ -40,6 +40,14 @@ func (a *App) commitRename() {
 	})
 }
 
+func (a *App) beginRemoteProject() {
+	st := a.uiSt()
+	st.setName, st.setHost, st.setPath, st.setMirror = "", "", "", ""
+	st.setShared = false
+	st.machineProject = false
+	st.remoteOpen = true
+}
+
 func (a *App) projectDialogs(c *ui.Context) {
 	st := a.uiSt()
 	p := a.palette
@@ -104,9 +112,7 @@ func (a *App) projectDialogs(c *ui.Context) {
 				if ui.PrimaryButton(c, t("远程项目（SSH）…", "Remote project (SSH)…")).Clicked() {
 					st.addChoiceOpen = false
 					choiceOpen = false
-					st.setName, st.setHost, st.setPath, st.setMirror = "", "", "", ""
-					st.setShared = false
-					st.remoteOpen = true
+					a.beginRemoteProject()
 				}
 			})
 		})
@@ -168,8 +174,12 @@ func (a *App) projectForm(c *ui.Context) bool {
 	p := a.palette
 	ui.Text(c, t("名称", "Name")).FontSize(12)
 	ui.TextInput(c, &st.setName).AutoFocus().FillWidth()
-	ui.Text(c, t("SSH 目标（user@host，可带 :端口，或用 ~/.ssh/config 的 Host 别名）", "SSH destination (user@host, optional :port, or a ~/.ssh/config alias)")).FontSize(12)
-	ui.TextInput(c, &st.setHost).FillWidth()
+	if st.remoteOpen && st.machineProject {
+		ui.Text(c, "SSH  ·  "+st.setHost).FontSize(12).TextColor(p.Muted)
+	} else {
+		ui.Text(c, t("SSH 目标（user@host，可带 :端口，或用 ~/.ssh/config 的 Host 别名）", "SSH destination (user@host, optional :port, or a ~/.ssh/config alias)")).FontSize(12)
+		ui.TextInput(c, &st.setHost).FillWidth()
+	}
 	ui.Text(c, t("服务器上的项目绝对路径（开启共享时也是挂载点）", "Absolute project path on the server (also the mount point when sharing is on)")).FontSize(12)
 	pathInput := ui.TextInput(c, &st.setPath).FillWidth()
 	ui.Row(c).Gap(8).Children(func() {
@@ -633,7 +643,7 @@ func (a *App) addProjectPath(path string) {
 		return
 	}
 	for _, existing := range a.projectList {
-		if filepath.Clean(existing.Path) == path {
+		if existing.Remote == "" && filepath.Clean(existing.Path) == path {
 			a.focusProjectLine(existing.ID)
 			return
 		}

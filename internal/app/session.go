@@ -34,6 +34,7 @@ const (
 
 // Tab is one running terminal session shown in the strip.
 type Tab struct {
+	blankDraft    blankComposer
 	ID            string
 	ProjectID     string
 	WorkspacePath string

@@ -163,7 +163,7 @@ func approvalRejectChoice(req acp.PermissionRequest) approvalChoice {
 func (a *App) approvalSnackbars(c *ui.Context) {
 	const maxShown = 3
 	exclude := ""
-	if a.mode() == workspace.Agent && a.frontKind() == "run" {
+	if a.showsAgent() {
 		exclude = a.activeTab
 	}
 	var items []approvalSnackbar
@@ -272,7 +272,12 @@ func (a *App) approvalSnackbars(c *ui.Context) {
 		more = len(items) - maxShown
 		items = items[:maxShown]
 	}
-	ui.Column(c).Key("approval-snackbars").Absolute().Bottom(16).Right(16).Width(360).Gap(8).PassThrough().Children(func() {
+	right := float32(16)
+	if a.mode() == workspace.Code && !a.editorCollapsed {
+		w, _ := c.Size()
+		right = min(right+a.resolvedDockWidth(), max(right, w-380))
+	}
+	ui.Column(c).Key("approval-snackbars").Absolute().Bottom(16).Right(right).Width(360).Gap(8).PassThrough().Children(func() {
 		for _, item := range items {
 			a.approvalSnackbarCard(c, item)
 		}

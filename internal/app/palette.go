@@ -53,16 +53,19 @@ type uiState struct {
 	fileCancel    context.CancelFunc
 
 	// Main thread only.
-	open          bool
-	reveal        bool
-	category      string
-	scopeCurrent  bool
-	renameID      string
-	renameDraft   string
-	remoteOpen    bool
-	removeID      string
-	removeName    string
-	addChoiceOpen bool
+	open                                                   bool
+	reveal                                                 bool
+	category                                               string
+	scopeCurrent                                           bool
+	renameID                                               string
+	renameDraft                                            string
+	remoteOpen                                             bool
+	removeID                                               string
+	removeName                                             string
+	addChoiceOpen                                          bool
+	projectGuideOpen                                       bool
+	machineHost, machineDraft, machineError, machineSearch string
+	machineOpen, machineProject                            bool
 	// Project settings dialog: name, SSH destination, path and sharing.
 	settingsID string
 	setName    string

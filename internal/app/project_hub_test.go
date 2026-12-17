@@ -1,0 +1,168 @@
+package app
+
+import (
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/codebay-labs/codebay-go/internal/agentsession"
+	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/settings"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
+)
+
+func TestProjectHubMachines(tst *testing.T) {
+	root, pr := dockTestRepo(tst)
+	a := dockTestApp(tst, pr, root)
+	a.projectList = append(a.projectList,
+		projects.Project{ID: "s1", Remote: "vm121", Name: "Remote A", Path: "/srv/a"},
+		projects.Project{ID: "s2", Remote: "orb", Name: "Remote B", Path: "/srv/b"},
+		projects.Project{ID: "s3", Remote: "vm121", Name: "Remote C", Path: "/srv/" + strings.Repeat("long/", 30)},
+	)
+	groups := projectMachines(a.projectList)
+	if len(groups) != 3 || groups[0].host != "" || groups[1].host != "orb" || groups[2].host != "vm121" || len(groups[2].items) != 2 {
+		tst.Fatalf("machines: %+v", groups)
+	}
+	a.navigate(workspace.Projects)
+	tt := ui.NewTester(a.View, 1280, 820)
+	tt.Frame()
+	if tt.HasText("Remote A") || !tt.HasText(pr.Name) {
+		tst.Fatal("default machine must be local")
+	}
+	if err := tt.Click("vm121"); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("Remote A") || tt.HasText("Remote B") || a.activeProject != pr.ID {
+		tst.Fatal("machine filter failed")
+	}
+	tt.Key(ui.Cmd, ui.KeyB)
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	if !a.railCollapsed || tt.HasText("orb") || !tt.HasText("Remote A") {
+		tst.Fatal("collapse failed")
+	}
+	tt.Key(ui.Cmd, ui.KeyB)
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	if a.railCollapsed || !tt.HasText("orb") {
+		tst.Fatal("expand failed")
+	}
+	for _, width := range []int{700, 1100, 1280} {
+		tt := ui.NewTester(a.View, width, 1100)
+		tt.Frame()
+		tt.Frame()
+		if slices.Contains(tt.Texts(), "切换") || tt.HasText("当前项目") || tt.HasText("多台机器如何协作？") {
+			tst.Fatalf("unexpected clutter: %v", tt.Texts())
+		}
+		left, l := tt.Find("Remote A")
+		right, r := tt.Find("Remote C")
+		if !l || !r || (width == 700 && left.Y >= right.Y) || (width > 700 && left.Y != right.Y) || right.X+right.W > float32(width) {
+			tst.Fatalf("width %d: %v %v", width, left, right)
+		}
+	}
+	tt = ui.NewTester(a.View, 1280, 820)
+	tt.Frame()
+	if err := tt.Click("配置指南"); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("多台机器如何协作？") {
+		tst.Fatal("missing guide")
+	}
+	if err := tt.Click("关闭"); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("添加项目"); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("SSH  ·  vm121") || tt.HasText("项目在哪里？") || !a.uiSt().remoteOpen || a.uiSt().setHost != "vm121" || a.activeProject != pr.ID {
+		tst.Fatal("unexpected machine or project")
+	}
+}
+
+func TestProjectHubSavedHost(tst *testing.T) {
+	store := settings.Open(filepath.Join(tst.TempDir(), "settings.json"))
+	a := &App{settingsStore: store}
+	if got := a.machines(); len(got) != 1 || got[0].host != "" {
+		tst.Fatal("missing local machine")
+	}
+	for _, host := range []string{"", "-bad", "user@", "host:70000", "a b"} {
+		if a.addMachine(host) == nil {
+			tst.Fatalf("accepted %q", host)
+		}
+	}
+	const host = "dev@box:2222"
+	for range 2 {
+		if err := a.addMachine(host); err != nil {
+			tst.Fatal(err)
+		}
+	}
+	doc, err := store.Load()
+	if err != nil {
+		tst.Fatal(err)
+	}
+	b := &App{settingsValues: doc.Values}
+	if groups := b.machines(); len(groups) != 2 || groups[1].host != host || len(groups[1].items) != 0 {
+		tst.Fatalf("missing or duplicated empty host: %v", groups)
+	}
+	b.remoteMaps()
+	b.remoteStates[host] = &remoteConnState{connecting: true}
+	if label, _ := b.machineStatus(host); label != t("连接中…", "Connecting…") {
+		tst.Fatal(label)
+	}
+	b.remoteStates[host] = &remoteConnState{err: "failed"}
+	if label, _ := b.machineStatus(host); label != t("连接失败", "Connection failed") {
+		tst.Fatal(label)
+	}
+	b.remotes[host] = &remoteBackend{host: host}
+	if label, _ := b.machineStatus(host); label != t("已连接", "Connected") {
+		tst.Fatal(label)
+	}
+}
+
+func TestProjectHubRecentSessions(tst *testing.T) {
+	root, pr := dockTestRepo(tst)
+	a := dockTestApp(tst, pr, root)
+	other := projects.Project{ID: "other", Name: "Second", Path: root + "-other"}
+	remote := projects.Project{ID: "server", Name: "Server", Remote: "box", Path: "/srv"}
+	a.projectList = append(a.projectList, other, remote)
+	now := time.Now()
+	a.sessions[pr.ID] = []agentsession.AgentSession{
+		{ID: "older", Title: "Review", LastActiveAt: now.Add(-time.Hour)},
+		{ID: "newer", Title: "Review", LastActiveAt: now},
+		{ID: "chan:hidden", Title: "Hidden topic", LastActiveAt: now},
+		{ID: "blank", LastActiveAt: now},
+	}
+	a.sessions[other.ID] = []agentsession.AgentSession{{ID: "another", Title: "Review", LastActiveAt: now.Add(-time.Minute)}}
+	a.sessions[remote.ID] = []agentsession.AgentSession{{ID: "remote", Title: "Remote only", LastActiveAt: now}}
+	rows, dates := a.machineRecent(a.machines()[0].items)
+	if len(rows) != 2 || rows[0].session.ID != "newer" || rows[1].project.ID != other.ID || len(dates) != 2 {
+		tst.Fatalf("unexpected sessions: %+v", rows)
+	}
+	a.navigate(workspace.Projects)
+	for _, w := range []int{700, 1280} {
+		tt := ui.NewTester(a.View, w, 820)
+		tt.Frame()
+		tt.Frame()
+		if !tt.HasText("最近会话") || tt.HasText("Remote only") || tt.HasText("Hidden topic") {
+			tst.Fatalf("wrong machine history: %v", tt.Texts())
+		}
+		if err := tt.Click("box"); err != nil {
+			tst.Fatal(err)
+		}
+		tt.Frame()
+		if !tt.HasText("Remote only") || tt.HasText("Review") {
+			tst.Fatal("history did not follow selected machine")
+		}
+		a.uiSt().machineHost = ""
+	}
+}

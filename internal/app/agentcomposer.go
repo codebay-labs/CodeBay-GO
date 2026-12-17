@@ -19,6 +19,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/launch"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
 // agentComposerView is the one input card, on the empty page and in the
@@ -65,6 +66,16 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 		inputFont, inputLineH = agentBodyFont, conversationLineHeight
 		sendSize = 30
 	}
+	embedded := a.mode() == workspace.Code
+	if embedded {
+		padL, padR, padT, padB = 8, 8, 8, 8
+		sendSize = 28
+		cardRadius = 12
+		if home {
+			minLines = 2
+			inputFont = agentBodyFont
+		}
+	}
 	card := ui.Column(c).FillWidth().MaxWidth(agentColumnWidth).Radius(cardRadius).
 		Background(tk.Card).Border(homeCardBorder, tk.CardBorder).
 		Shadow(0, homeCardShadowNearY, homeCardShadowNearBlur, 0, tk.CardShadowNear).
@@ -79,15 +90,36 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 			a.addDraftAttachments(dropped)
 		}
 	}
+	// Use the card's interior width, including when the dock is resized.
+	available := card.Bounds().W
+	if available <= 0 {
+		available = a.resolvedDockWidth() - 32
+	}
+	available -= padL + padR + 2*homeCardBorder
+	split := embedded && (available < 260 || (hasPermissionPicker(tab) && available < 430) || (working && available < 490))
 	card.Children(func() {
 		if home {
 			// Plan 3 progressive disclosure: workspace + worktree badges on top,
 			// one identity capsule and the permission pill in the foot.
-			ui.Row(c).FillWidth().Padding(8, homeCardPadR, 0, homeCardPadL).Gap(homeChipGap).AlignItems(ui.Center).Children(func() {
-				a.workspacePicker(c)
-				a.newWorktreeChip(c)
+			ui.Row(c).FillWidth().Padding(8, padR, 0, padL).Gap(homeChipGap).AlignItems(ui.Center).Children(func() {
+				hint := !embedded || available >= 350
+				treeIcon := embedded && available < 275
+				limit := float32(180)
+				if embedded {
+					limit = available - 185
+					if treeIcon {
+						limit = available - 94
+					}
+					if hint {
+						limit -= 110
+					}
+				}
+				a.workspacePicker(c, max(40, limit))
+				a.newWorktreeChip(c, treeIcon)
 				ui.Spacer(c)
-				ui.Text(c, t("⌘K 快捷指令", "⌘K commands")).FontSize(10.5).TextColor(p.Faint)
+				if hint {
+					ui.Text(c, t("⌘K 快捷指令", "⌘K commands")).FontSize(10.5).TextColor(p.Faint)
+				}
 			})
 		}
 		ui.Column(c).FillWidth().Padding(padT, padR, padB, padL).Gap(homeInputGap).Children(func() {
@@ -151,11 +183,20 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 					return false
 				})
 			}
-			// The pickers live at the foot of the input, kept strictly on one
-			// clean row in active conversations (even in side-by-side split view).
 			footGap := homeChipGap
-			if !home {
+			if !home || embedded {
 				footGap = 4
+			}
+			pickers := func() {
+				a.composerIdentityCapsule(c, tk, tab, card)
+				if embedded && available < 270 {
+					a.permissionPicker(c, tab, true)
+				} else {
+					a.agentPermissionButton(c, tab)
+				}
+			}
+			if split {
+				ui.Row(c).FillWidth().Gap(footGap).AlignItems(ui.Center).Children(pickers)
 			}
 			ui.Row(c).FillWidth().Gap(footGap).AlignItems(ui.Center).Children(func() {
 				ui.Row(c).Grow(1).MinWidth(0).Gap(footGap).AlignItems(ui.Center).Children(func() {
@@ -164,16 +205,13 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 					} else {
 						a.homeAttachButton(c, tk)
 					}
+					if !split {
+						pickers()
+					}
 					if home {
-						a.composerIdentityCapsule(c, tk, tab, card)
-						a.agentPermissionButton(c, tab)
 						a.homeRewriteButton(c, tk)
-					} else {
-						a.composerIdentityCapsule(c, tk, tab, card)
-						a.agentPermissionButton(c, tab)
-						if agentInspectorKind(tab) == agentInspectorOverview || a.dockCollapsed {
-							a.agentRewriteButton(c, tk, tab)
-						}
+					} else if agentInspectorKind(tab) == agentInspectorOverview || a.dockCollapsed {
+						a.agentRewriteButton(c, tk, tab)
 					}
 				})
 				empty := strings.TrimSpace(*a.homeDraft()) == "" && len(a.draftAttachments) == 0 && len(a.draftImages) == 0 && len(a.draftPasted) == 0
@@ -319,10 +357,22 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 	}
 }
 
-// agentPermissionButton is the permission control: it renders only when the
+// hasPermissionPicker reports whether the
 // agent advertises its own modes or a mode config option. Agents whose ACP
 // session offers no permission selection (DeepSeek Harness) get no control.
+func hasPermissionPicker(tab *Tab) bool {
+	if tab == nil {
+		return false
+	}
+	opt, ok := acp.FindConfig(tab.agentConfig, "mode")
+	return len(tab.agentModes) > 0 || (ok && len(opt.Options) > 0)
+}
+
 func (a *App) agentPermissionButton(c *ui.Context, tab *Tab) {
+	a.permissionPicker(c, tab, false)
+}
+
+func (a *App) permissionPicker(c *ui.Context, tab *Tab, iconOnly bool) {
 	if tab == nil {
 		return
 	}
@@ -347,14 +397,21 @@ func (a *App) agentPermissionButton(c *ui.Context, tab *Tab) {
 		}
 		label = permissionModeLabel(tab.agentCurrentMode, modeName)
 	}
-	compact := tab != nil && !tab.cover && tab.ID != ""
+	compact := a.mode() == workspace.Code || (!tab.cover && tab.ID != "")
 	h, padX, rad, maxW := float32(32), float32(10), float32(10), float32(140)
 	if compact {
 		h, padX, rad, maxW = 28, 8, 8, 96
 	}
+	if a.mode() == workspace.Code {
+		maxW = 76
+		padX = 6
+	}
 	hasPending := tab.agentPendingPerm != nil
 	button := ui.ButtonBase(c).Height(h).Padding(0, padX).Gap(5).Radius(rad).
 		Background(p.Chip).Label(t("权限", "Permissions"))
+	if a.mode() == workspace.Code {
+		button.Shrink(0).Tooltip(label)
+	}
 	if hasPending {
 		pendingName := agentPendingPermissionLabel(tab, tab.agentPendingPerm)
 		button.Tooltip(fmt.Sprintf(t("本轮结束后将切换为：%s", "Will switch to %s after current turn"), pendingName))
@@ -370,7 +427,9 @@ func (a *App) agentPermissionButton(c *ui.Context, tab *Tab) {
 			}
 			ui.Icon(c, svg).Size(11, 11).TextColor(iconCol)
 		}
-		ui.Text(c, label).FontSize(agentChipFont).TextColor(p.Ink).MaxWidth(maxW).SingleLine().Ellipsis("…")
+		if !iconOnly {
+			ui.Text(c, label).FontSize(agentChipFont).TextColor(p.Ink).MaxWidth(maxW).SingleLine().Ellipsis("…")
+		}
 		if hasPending {
 			ui.Box(c).Width(5).Height(5).Radius(3).Background(p.Amber).Shrink(0)
 		}
@@ -493,13 +552,17 @@ func (a *App) composerIdentityCapsule(c *ui.Context, tk homeTokens, tab *Tab, ca
 	if tab != nil && !tab.cover {
 		kind, label = tab.AgentKind, tab.AgentName
 	}
-	compact := tab != nil && !tab.cover
+	embedded := a.mode() == workspace.Code
+	compact := embedded || tab != nil && !tab.cover
 	h, padX, rad, modelMaxW := float32(32), float32(10), float32(10), float32(140)
 	if compact {
 		h, padX, rad, modelMaxW = 28, 8, 8, 116
 	}
 	button := ui.ButtonBase(c).Height(h).Padding(0, padX).Gap(5).Radius(rad).Shrink(0).
 		Label(label).Border(1, ui.RGBA(24, 24, 27, 0))
+	if embedded {
+		button.Grow(1).Shrink(1).MinWidth(0).MaxWidth(225).Padding(0, 6).Gap(4)
+	}
 	if a.cascaderOpen {
 		button.Background(tk.Card).Border(1, ui.RGBA(24, 24, 27, 0.14)).
 			Shadow(0, 2, 6, 0, ui.RGBA(15, 23, 42, 0.05))
@@ -521,29 +584,46 @@ func (a *App) composerIdentityCapsule(c *ui.Context, tk homeTokens, tab *Tab, ca
 			}
 		}
 		AgentMark(c, kind, markSize, agentColor(a.palette, agentsession.AgentKind(kind)))
-		// In an active conversation with a reported model, the agent's icon
-		// already identifies the provider; omitting the redundant name saves
-		// ~65px so the composer foot stays cleanly on one line.
-		if !compact || !hasModel {
-			ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(tk.Text)
-		}
-		if tab != nil {
-			for _, cat := range []string{"model", "thought_level"} {
-				if opt, ok := acp.FindConfig(tab.agentConfig, cat); ok && len(opt.Options) > 0 {
-					if cat == "model" {
-						if !compact {
-							ui.Text(c, "/").FontSize(11.5).TextColor(tk.Placeholder)
+		if embedded {
+			summary := label
+			if tab != nil {
+				for _, cat := range []string{"model", "thought_level"} {
+					if opt, ok := acp.FindConfig(tab.agentConfig, cat); ok && len(opt.Options) > 0 {
+						value := configValueName(opt, opt.CurrentValue)
+						if cat == "model" {
+							summary = modelDisplayName(value)
+						} else {
+							summary += " · " + value
 						}
-					} else {
-						ui.Text(c, "·").FontSize(11.5).TextColor(tk.Placeholder)
 					}
-					full := configValueName(opt, opt.CurrentValue)
-					shown, weight, color := full, 500, tk.Muted
-					if cat == "model" {
-						shown, weight, color = modelDisplayName(full), 600, tk.Text
+				}
+			}
+			ui.Text(c, summary).FontSize(11.5).FontWeight(500).TextColor(tk.Text).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").Tooltip(label + " / " + summary)
+		} else {
+			// In an active conversation with a reported model, the agent's icon
+			// already identifies the provider; omitting the redundant name saves
+			// ~65px so the composer foot stays cleanly on one line.
+			if !compact || !hasModel {
+				ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(tk.Text)
+			}
+			if tab != nil {
+				for _, cat := range []string{"model", "thought_level"} {
+					if opt, ok := acp.FindConfig(tab.agentConfig, cat); ok && len(opt.Options) > 0 {
+						if cat == "model" {
+							if !compact {
+								ui.Text(c, "/").FontSize(11.5).TextColor(tk.Placeholder)
+							}
+						} else {
+							ui.Text(c, "·").FontSize(11.5).TextColor(tk.Placeholder)
+						}
+						full := configValueName(opt, opt.CurrentValue)
+						shown, weight, color := full, 500, tk.Muted
+						if cat == "model" {
+							shown, weight, color = modelDisplayName(full), 600, tk.Text
+						}
+						ui.Text(c, shown).FontSize(11.5).FontWeight(weight).TextColor(color).
+							MaxWidth(modelMaxW).SingleLine().Ellipsis("…").Tooltip(label + " / " + full)
 					}
-					ui.Text(c, shown).FontSize(11.5).FontWeight(weight).TextColor(color).
-						MaxWidth(modelMaxW).SingleLine().Ellipsis("…").Tooltip(label + " / " + full)
 				}
 			}
 		}
@@ -562,12 +642,17 @@ func (a *App) composerIdentityCapsule(c *ui.Context, tk homeTokens, tab *Tab, ca
 	// width, 10px below it (dir-down), so long model ids never truncate early.
 	ui.PopoverBase(c, card, &a.cascaderOpen, func(panel ui.Element) {
 		panel.AttachTo(card, ui.AnchorBottomStart, ui.AnchorTopStart).Margin(10, 0, 0, 0)
-		a.composerCascader(c, tab, card)
-		// Same width as the card whether or not the options arrived, so the
-		// panel never collapses to the agent column while loading.
-		if w := card.Bounds().W; w > 0 {
+		// Keep the fixed agent and effort columns from squeezing out the model list.
+		w := card.Bounds().W
+		if embedded {
+			windowW, _ := c.Size()
+			w = min(windowW-16, max(w, 520))
+			panel.AttachTo(card, ui.AnchorTopEnd, ui.AnchorBottomEnd).Margin(0, 0, 8, 0)
+		}
+		if w > 0 {
 			panel.Width(w)
 		}
+		a.composerCascader(c, tab, card)
 	})
 }
 

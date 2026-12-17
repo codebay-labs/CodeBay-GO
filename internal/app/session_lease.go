@@ -120,7 +120,7 @@ func (a *App) refreshSessionLeases() {
 	if a.leaseSweeping {
 		return
 	}
-	if a.win != nil && (!a.isWindowForeground() || a.mode() != workspace.Agent) {
+	if a.win != nil && (!a.isWindowForeground() || a.mode() != workspace.Agent && !(a.mode() == workspace.Code && a.editorHistory)) {
 		return
 	}
 	if !a.leaseSweptAt.IsZero() && time.Since(a.leaseSweptAt) < sessionLeaseSweep {

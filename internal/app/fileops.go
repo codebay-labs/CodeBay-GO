@@ -57,6 +57,9 @@ func (a *App) fileTreeMenu(c *ui.Context, m *ui.Menu, project projects.Project, 
 		return
 	}
 	m.Separator()
+	if !isDir && m.Item(t("引用到 Agent", "Quote in Agent")).Chosen() {
+		a.quoteEditor(&readerTab{projectID: project.ID, path: rel})
+	}
 	if m.Item(t("重命名…", "Rename…")).Chosen() {
 		a.openFileForm(fileFormRename, rel, isDir)
 	}

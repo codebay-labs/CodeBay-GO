@@ -291,10 +291,8 @@ func dockRenderPNG(t *testing.T, path string, state *App) {
 	}
 }
 
-// TestCodeDockStacksReferencesAndGroupedGit checks Code mode's dock: no helper
-// captions or find-references button, references above, and the working tree
-// below as one collapsed group per repository that expands to clickable files.
-func TestCodeDockStacksReferencesAndGroupedGit(t *testing.T) {
+// TestCodeDockShowsAgent keeps the grouped Git list out of the editor.
+func TestCodeDockShowsAgent(t *testing.T) {
 	root, project := dockTestRepo(t)
 	state := dockTestApp(t, project, root)
 	state.activeMode = workspace.Code
@@ -312,11 +310,13 @@ func TestCodeDockStacksReferencesAndGroupedGit(t *testing.T) {
 			t.Fatalf("code dock shows %q; texts = %v", absent, tt.Texts())
 		}
 	}
-	for _, want := range []string{"引用", filepath.Base(root), "second"} {
-		if !tt.HasText(want) {
-			t.Fatalf("code dock lacks %q; texts = %v", want, tt.Texts())
-		}
+	if !tt.HasText("历史会话") || !tt.HasText("展开 Agent 到全宽") || tt.HasText("second") {
+		t.Fatalf("unexpected editor dock: %v", tt.Texts())
 	}
+	// Exercise the remaining grouped changes view in the Git dock.
+	state.activeMode = workspace.Git
+	tt = ui.NewTester(func(c *ui.Context) { state.codeGitFace(c, state.panels[project.ID]) }, 480, 600)
+	tt.Frame()
 	if tt.HasText("a.go") {
 		t.Fatal("groups must start collapsed")
 	}
@@ -401,17 +401,17 @@ func TestDockFollowsFrontTab(t *testing.T) {
 
 	state.openPreview(project.ID, "README.md")
 	tt.Frame()
-	if !tt.HasText("引用") || tt.HasText("文件历史") {
+	if !tt.HasText("历史会话") || tt.HasText("文件历史") {
 		t.Fatalf("reader tab in front did not get the code dock: %v", tt.Texts())
 	}
-	// The pane title and the close button share one row.
-	head, ok := tt.Find("引用")
-	shut, ok2 := tt.Find("收起右栏")
+	// History and expand controls share one row.
+	head, ok := tt.Find("历史会话")
+	shut, ok2 := tt.Find("展开 Agent 到全宽")
 	if !ok || !ok2 {
-		t.Fatalf("missing header or close; texts = %v", tt.Texts())
+		t.Fatalf("missing history or expand; texts = %v", tt.Texts())
 	}
 	if d := (head.Y + head.H/2) - (shut.Y + shut.H/2); d > 2 || d < -2 {
-		t.Fatalf("title and close sit on different rows: %v vs %v", head.Y, shut.Y)
+		t.Fatalf("history and expand sit on different rows: %v vs %v", head.Y, shut.Y)
 	}
 }
 

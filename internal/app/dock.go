@@ -61,11 +61,8 @@ type dockUI struct {
 	widthSaved    float32
 	widthShown    float32
 
-	// agentSplit is the worktree pane's height above the session's Git pane in
-	// Agent mode; codeSplit the references pane's height above the working
-	// tree's grouped changes in Code mode, codeGitOpen the expanded groups.
-	agentSplit  float32
-	codeSplit   float32
+	agentSplit float32
+
 	codeGitOpen map[string]bool
 
 	// headClose is consumed by the first header row of the frame: the close
@@ -102,7 +99,7 @@ func (a *App) dockSt() *dockUI {
 		return st
 	}
 	st := &dockUI{branches: map[string]*branchPanel{}, worktreeTreeOpen: true,
-		agentSplit: 220, codeSplit: 240, codeGitOpen: map[string]bool{}}
+		agentSplit: 220, codeGitOpen: map[string]bool{}}
 	a.dockState = st
 	return st
 }
@@ -173,6 +170,10 @@ func (a *App) saveDockWidth() {
 func (a *App) dockBody(c *ui.Context) {
 	p := a.palette
 	a.restoreDockWidth()
+	if a.mode() == workspace.Code {
+		a.editorAgent(c)
+		return
+	}
 	if a.mode() == workspace.Channels {
 		// Channels owns its horizontal padding so dividers can span edge to
 		// edge and the scroll bar can sit at the dock edge.
@@ -210,8 +211,7 @@ func (a *App) dockBody(c *ui.Context) {
 			a.branchLogFace(c, a.branchActive)
 		case "diff":
 			a.fileHistoryFace(c, project)
-		case "reader":
-			a.codeStack(c, data)
+
 		case "run":
 			if tab != nil && tab.Term() != nil {
 				ui.Column(c).Grow(1).MinHeight(0).FillWidth().Gap(6).Children(func() {
@@ -232,8 +232,7 @@ func (a *App) dockBody(c *ui.Context) {
 			}
 		default:
 			switch a.mode() {
-			case workspace.Code:
-				a.codeStack(c, data)
+
 			case workspace.Git:
 				ui.Column(c).Grow(1).MinHeight(0).FillWidth().Gap(6).Children(func() {
 					a.codeGitFace(c, data)
@@ -255,19 +254,6 @@ func (a *App) agentStack(c *ui.Context, project projects.Project, data *panelDat
 		})
 	}, func() {
 		a.agentGitFace(c, tab, project, data)
-	}).Grow(1).MinHeight(0)
-}
-
-// codeStack is the file tab's dock: references above, the working tree's
-// changes grouped per repository below, with a draggable line between them.
-func (a *App) codeStack(c *ui.Context, data *panelData) {
-	st := a.dockSt()
-	ui.SplitVertical(c, &st.codeSplit, func() {
-		ui.Column(c).Grow(1).MinHeight(0).FillWidth().Gap(6).Children(func() {
-			a.referencesFace(c)
-		})
-	}, func() {
-		a.codeGitFace(c, data)
 	}).Grow(1).MinHeight(0)
 }
 
@@ -425,7 +411,7 @@ func (a *App) agentGitFace(c *ui.Context, tab *Tab, project projects.Project, da
 	})
 }
 
-// codeGitFace is the dock's lower pane in Code mode: the working tree of every
+// codeGitFace is the Git dock: the working tree of every
 // repository under the project, one collapsed group per checkout, each file
 // opening the middle diff tab.
 func (a *App) codeGitFace(c *ui.Context, data *panelData) {
@@ -512,40 +498,6 @@ func (a *App) codeGitFace(c *ui.Context, data *panelData) {
 				}
 			}
 		})
-	})
-}
-
-// referencesFace is the dock's reference list while coding: the places the
-// active name is used, found by the language server, clickable to open.
-func (a *App) referencesFace(c *ui.Context) {
-	p := a.palette
-	detail := ""
-	if a.usagesName != "" {
-		detail = a.usagesName
-	}
-	a.dockHeader(c, t("引用", "References"), detail)
-	ui.Scroll(c).Grow(1).Gap(1).Children(func() {
-		switch {
-		case a.usagesError != "":
-			ui.Text(c, a.usagesError).FontSize(metaFont).TextColor(p.Red).MaxLines(4)
-		case len(a.usages) == 0:
-			a.dockEmpty(c, t("还没有查询引用。", "No references yet."),
-				t("把光标放在名字上，按 Alt+F7。", "Put the caret on a name, then press Alt+F7."))
-		default:
-			for _, usage := range a.usages {
-				row := ui.Row(c).Height(dockRowHeight-4).Padding(0, 6).Gap(6).Radius(rowRadius).AlignItems(ui.Center)
-				if row.Hovered() {
-					row.Background(p.Hover)
-				}
-				row.Children(func() {
-					ui.Text(c, filepath.Base(usage.Path)).FontSize(listItemFont).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
-					ui.Text(c, fmt.Sprintf("%d", usage.Line)).Font(homeMonoFont).FontSize(metaFont).TextColor(p.Faint)
-				})
-				if row.Clicked() {
-					a.openUsage(usage)
-				}
-			}
-		}
 	})
 }
 

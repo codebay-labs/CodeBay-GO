@@ -10,6 +10,7 @@ import (
 	"os"
 	"sync"
 
+	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/rpc"
 )
@@ -58,6 +59,7 @@ var Events = []string{
 	protocol.EventAgentElicit,
 	protocol.EventAgentStderr,
 	protocol.EventAgentPolicy,
+	channelmcp.Event,
 }
 
 // Describe answers describe: the terminal protocol version, coarse caps, every

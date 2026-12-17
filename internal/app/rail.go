@@ -46,14 +46,27 @@ func (a *App) railCard(e ui.Element) ui.Element {
 	return e.Shadow(0, 1, 2, 0, p.RailActiveShadow).Shadow(0, 0, 0, 0.5, p.RailActiveEdge)
 }
 
+// Keep rail tips beside their controls, clear of the native window buttons.
+func (a *App) railTooltip(c *ui.Context, button ui.Element, text string) {
+	p := a.palette
+	button.Description(text)
+	ui.TooltipBase(c, button, func(tip ui.Element) {
+		tip.AttachTo(button, ui.AnchorRight, ui.AnchorLeft).MarginLeft(8).
+			MaxWidth(320).Padding(5, 8).Radius(6).Background(p.Ink).TextColor(p.OnInk).
+			Shadow(0, 2, 8, 0, ui.RGBA(0, 0, 0, 0.2)).
+			Children(func() { ui.Text(c, text).FontSize(12) })
+	})
+}
+
 // railToolButton is a quiet icon-only control on the activity rail: no resting
 // plate, a tool glyph, a translucent wash on hover, and the navigation card
 // when active (the folded drawer toggle).
 func (a *App) railToolButton(c *ui.Context, name string, width, height, radius, glyph float32, label string, active bool, run func()) ui.Element {
 	p := a.palette
 	btn := ui.ButtonBase(c).Width(width).Height(height).Radius(radius).Shrink(0).
-		Justify(ui.Center).AlignItems(ui.Center).Label(label).Tooltip(label).
+		Justify(ui.Center).AlignItems(ui.Center).Label(label).
 		Transition(ui.ElementTransition{Duration: 140 * time.Millisecond, Colors: true, Shadows: true})
+	a.railTooltip(c, btn, label)
 	colour := p.RailToolGlyph
 	switch {
 	case active:
@@ -74,9 +87,7 @@ func (a *App) railToolButton(c *ui.Context, name string, width, height, radius, 
 	return btn
 }
 
-// activityRail is the window's permanent left edge: a 64px rail on its own
-// ground with the traffic lights, the drawer toggle and a short rule, four
-// icon-and-label modes, and the icon-only window controls at the foot.
+// The native controls and icon buttons share the rail's centerline.
 func (a *App) activityRail(c *ui.Context) {
 	p := a.palette
 	ui.Column(c).Width(activityRailWidth).Shrink(0).FillHeight().AlignItems(ui.Center).
@@ -93,9 +104,9 @@ func (a *App) activityRail(c *ui.Context) {
 			if a.railCollapsed {
 				label = t("展开抽屉（⌘B）", "Show drawer (⌘B)")
 			}
-			a.railToolButton(c, "sidebar", 36, 28, 7, 16, label, a.railCollapsed, a.toggleRail)
+			a.railToolButton(c, "sidebar", 38, 32, 8, 20, label, a.railCollapsed, a.toggleRail)
 			ui.Box(c).Height(8)
-			ui.Box(c).Width(24).Height(1).Background(p.RailRule)
+			ui.Box(c).Width(28).Height(1).Background(p.RailRule)
 			ui.Box(c).Height(8)
 			a.modeButtons(c)
 			a.dragBand(c).FillWidth()
@@ -105,20 +116,19 @@ func (a *App) activityRail(c *ui.Context) {
 				if p.Dark {
 					appearance = "sun"
 				}
-				a.railToolButton(c, appearance, 36, 32, 8, 16, t("切换外观", "Switch appearance"), false, a.toggleAppearance)
-				a.railToolButton(c, "gear", 36, 32, 8, 16, t("设置", "Settings"), false, a.openSettings)
+				a.railToolButton(c, appearance, 36, 32, 8, 18, t("切换外观", "Switch appearance"), false, a.toggleAppearance)
+				a.railToolButton(c, "gear", 36, 32, 8, 18, t("设置", "Settings"), false, a.openSettings)
 			})
 		})
 	a.projectDialogs(c)
 }
 
-// modeButtons is the rail's vertical mode switch: four icon-and-label cards,
-// the active mode lifting as a soft card, with a badge for what is alive in it.
+// Keep mode names accessible without putting captions under the icons.
 func (a *App) modeButtons(c *ui.Context) {
 	p := a.palette
 	icons := []string{"sparkles", "code", "git-branch", "channels"}
 	labels := []string{t("会话", "Sessions"), t("代码", "Code"), "Git", t("频道", "Channels")}
-	tips := []string{t("Agent 智能体", "Agent"), t("代码编辑器", "Code editor"), t("Git 工作台", "Git workbench"), t("频道协作", "Channels")}
+	tips := []string{t("会话", "Sessions"), t("代码编辑器", "Code editor"), t("Git 工作台", "Git workbench"), t("频道协作", "Channels")}
 	_, pendingApprovals := a.pendingApprovalSummary()
 	agentBadge := a.agentRunningCount()
 	if pendingApprovals > 0 {
@@ -141,29 +151,25 @@ func (a *App) modeButtons(c *ui.Context) {
 			if i == 3 && channelPending > 0 {
 				tip += fmt.Sprintf(t("（%d 个频道等待审批）", " (%d channel approvals pending)"), channelPending)
 			}
-			button := ui.ButtonBase(c.Key(fmt.Sprintf("mode:%d", i))).Width(52).Height(46).
+			button := ui.ButtonBase(c.Key(fmt.Sprintf("mode:%d", i))).Size(railModeSize, railModeSize).
 				Radius(10).Justify(ui.Center).AlignItems(ui.Center).
-				Label(label).Tooltip(tip).
+				Label(label).
 				Transition(ui.ElementTransition{Duration: 140 * time.Millisecond, Colors: true, Shadows: true})
+			a.railTooltip(c, button, tip)
 			colour := p.RailGlyph
-			weight := 500
+
 			switch {
 			case on:
-				a.railCard(button)
-				colour = p.RailGlyphActive
-				weight = 600
+				button.Background(hexaAlpha(p.Brand, 0.12))
+				colour = p.Brand
 			case button.Hovered():
 				button.Background(p.RailHover)
 				colour = p.RailGlyphHover
 			}
 			button.Children(func() {
-				ui.Column(c).Gap(3).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-					if svg := Chrome(icons[i]); svg != nil {
-						ui.Icon(c, svg).Size(18, 18).TextColor(colour)
-					}
-					ui.Text(c, label).FontSize(10.5).FontWeight(weight).LineHeight(1.15).
-						MaxLines(1).SingleLine().TextColor(colour)
-				})
+				if svg := Chrome(icons[i]); svg != nil {
+					ui.Icon(c, svg).Size(railModeGlyph, railModeGlyph).TextColor(colour)
+				}
 				if n := badges[i]; n > 0 {
 					fill, minw := p.Brand, float32(15)
 					if i == 2 || (i == 0 && pendingApprovals > 0) || (i == 3 && channelPending > 0) {
@@ -299,16 +305,16 @@ func (a *App) drawer(c *ui.Context) {
 }
 
 // railTitleRow is the unified Tier-1 header every mode wears: a caption and a
-// tinted count pill on the left, 22px icon buttons on the right, fixed 32px so
+// tinted count pill on the left, tool buttons on the right, fixed height so
 // switching modes never moves the search row below it.
 func (a *App) railTitleRow(c *ui.Context, caption, pill string, tint ui.Color, icons func()) {
 	p := a.palette
-	ui.Row(c).Height(34).Padding(4, 12, 0, 12).Gap(6).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, caption).FontSize(11).Bold().TextColor(p.DrawerMuted).MaxLines(1)
+	ui.Row(c).Height(topBarHeight).Padding(0, railGutter).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, caption).FontSize(sectionTitleFont).FontWeight(600).TextColor(p.Ink).MaxLines(1)
 		if pill != "" {
-			ui.Row(c).Height(16).Padding(0, 6).Radius(8).Background(hexaAlpha(tint, 0.14)).
+			ui.Row(c).Height(badgeHeight).Padding(0, 6).Radius(6).Background(hexaAlpha(tint, 0.14)).
 				AlignItems(ui.Center).Shrink(0).Children(func() {
-				ui.Text(c, pill).FontSize(10).TextColor(tint).MaxLines(1)
+				ui.Text(c, pill).FontSize(badgeFont).TextColor(tint).MaxLines(1)
 			})
 		}
 		ui.Spacer(c)
@@ -338,7 +344,7 @@ func (a *App) railSearchWell(c *ui.Context, placeholder string, bound *string, o
 			}
 			if bound != nil {
 				input := ui.TextInput(c, bound).Placeholder(placeholder).
-					FontSize(12).FillWidth().Background(clear).Border(0, clear)
+					FontSize(listItemFont).FillWidth().Background(clear).Border(0, clear)
 				input.OnTextKey(func(k ui.TextKey) bool {
 					if k.Key != ui.KeyEscape || k.Mods != 0 {
 						return false
@@ -350,7 +356,7 @@ func (a *App) railSearchWell(c *ui.Context, placeholder string, bound *string, o
 					a.iconButton(c, "x", t("清空搜索", "Clear search"), func() { *bound = "" })
 				}
 			} else {
-				ui.Text(c, placeholder).FontSize(12).TextColor(p.DrawerMuted).Grow(1).MaxLines(1)
+				ui.Text(c, placeholder).FontSize(listItemFont).TextColor(p.DrawerMuted).Grow(1).MaxLines(1)
 			}
 			if trailing != nil {
 				trailing()
@@ -412,13 +418,13 @@ func (a *App) projectSwitchRow(c *ui.Context) {
 			} else if svg := Chrome("folder"); svg != nil {
 				ui.Icon(c, svg).Size(14, 14).TextColor(p.DrawerFaint)
 			}
-			ui.Text(c, name).FontSize(13).Bold().TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+			ui.Text(c, name).FontSize(workspaceTitleFont).FontWeight(600).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
 			if hasProject && project.Remote != "" {
 				if project.Shared {
 					label, _, tint := a.projectVFSStatusText(project)
 					ui.Text(c, "共享").FontSize(9).TextColor(tint).Tooltip(label)
 				} else {
-					ui.Text(c, "SSH").FontSize(9).TextColor(p.DrawerFaint)
+					ui.Text(c, "SSH").FontSize(badgeFont).TextColor(p.DrawerFaint)
 				}
 			}
 			if svg := Chrome("chevron-down"); svg != nil {
@@ -516,13 +522,13 @@ func (a *App) projectMenuRow(c *ui.Context, pr projects.Project, grouped bool) {
 	renamed := false
 	row.Children(func() {
 		a.projectMark(c, pr, 16)
-		ui.Text(c, pr.Name).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+		ui.Text(c, pr.Name).FontSize(listItemFont).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
 		if pr.Remote != "" && !grouped {
 			if pr.Shared {
 				label, detail, tint := a.projectVFSStatusText(pr)
 				ui.Text(c, "共享").FontSize(9).TextColor(tint).Tooltip(label + " · " + detail)
 			} else {
-				ui.Text(c, "SSH").FontSize(9).TextColor(p.Faint)
+				ui.Text(c, "SSH").FontSize(badgeFont).TextColor(p.Faint)
 			}
 		} else if pr.Remote != "" && pr.Shared {
 			label, detail, tint := a.projectVFSStatusText(pr)
@@ -742,7 +748,7 @@ func (a *App) sessionRow(c *ui.Context, project projects.Project, session agents
 	}
 	row.Children(func() {
 		AgentMark(c, string(session.Agent), 13, mark)
-		titleTxt := ui.Text(c, title).FontSize(12).TextColor(ink).Grow(1).MaxLines(1).Ellipsis("…")
+		titleTxt := ui.Text(c, title).FontSize(listItemFont).TextColor(ink).Grow(1).MaxLines(1).Ellipsis("…")
 		if selected {
 			titleTxt.FontWeight(500)
 		}
@@ -779,7 +785,7 @@ func (a *App) sessionRow(c *ui.Context, project projects.Project, session agents
 			}
 		}
 		if trailing != "" {
-			ui.Text(c, trailing).FontSize(10).TextColor(p.DrawerFaint).MaxLines(1)
+			ui.Text(c, trailing).FontSize(metaFont).TextColor(p.DrawerFaint).MaxLines(1)
 		}
 	})
 	row.ContextMenu(func(m *ui.Menu) {
@@ -846,7 +852,7 @@ func (a *App) runningSessionRow(c *ui.Context, tab *Tab) {
 		ui.Box(c).Width(13).Height(13).Center().Children(func() {
 			runningDot(c, p.Green)
 		})
-		titleTxt := ui.Text(c, title).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+		titleTxt := ui.Text(c, title).FontSize(listItemFont).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
 		if selected {
 			titleTxt.FontWeight(500)
 		}

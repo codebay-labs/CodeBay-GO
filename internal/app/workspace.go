@@ -613,7 +613,7 @@ func (a *App) gitTopBar(c *ui.Context) {
 			for _, v := range views {
 				v := v
 				on := st.mainView == v.id
-				btn := ui.ButtonBase(c).Height(22).Padding(0, 8).Radius(5).Justify(ui.Center).AlignItems(ui.Center).Shrink(0).Label(v.label)
+				btn := ui.ButtonBase(c).Height(toolButtonSize-4).Padding(0, 9).Radius(5).Justify(ui.Center).AlignItems(ui.Center).Shrink(0).Label(v.label)
 				switch {
 				case on:
 					btn.Background(p.Tile)
@@ -625,7 +625,7 @@ func (a *App) gitTopBar(c *ui.Context) {
 					ink = p.Ink
 				}
 				btn.Children(func() {
-					txt := ui.Text(c, v.label).FontSize(10.5).TextColor(ink).SingleLine()
+					txt := ui.Text(c, v.label).FontSize(actionFont).TextColor(ink).SingleLine()
 					if on {
 						txt.Bold()
 					}
@@ -644,7 +644,7 @@ func (a *App) gitTopBar(c *ui.Context) {
 		ui.Spacer(c)
 
 		if st.loading || st.busy {
-			ui.Text(c, t("处理中…", "Working…")).FontSize(10).TextColor(p.Faint).Shrink(0)
+			ui.Text(c, t("处理中…", "Working…")).FontSize(metaFont).TextColor(p.Faint).Shrink(0)
 		}
 
 		if len(st.repos) > 0 {
@@ -776,6 +776,7 @@ func (a *App) workspaceBody(c *ui.Context) {
 			})
 		}
 		if a.railCollapsed {
+			ui.Box(c).Width(cardInset).Shrink(0)
 			mainCard()
 			return
 		}

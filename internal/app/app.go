@@ -536,6 +536,12 @@ func (a *App) post(fn func()) {
 // Attach binds the window and loads the stored data.
 func (a *App) Attach(win *mygo.Window) {
 	a.win = win
+	if a.channels != nil && a.channels.store != nil {
+		if err := a.channels.store.RecoverInterrupted(a.processStart); err != nil {
+			a.err = err.Error()
+		}
+		a.channels.loaded = false
+	}
 	a.reload()
 }
 

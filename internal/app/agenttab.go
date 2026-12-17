@@ -1467,11 +1467,21 @@ func (a *App) restoreAgentTabs() {
 	// Remote daemons keep their sessions too; bring each remote project's
 	// tunnel up and adopt what its daemon still holds.
 	var hosts []string
+	seen := map[string]bool{}
+	a.remotesMu.Lock()
+	a.remoteMaps()
 	for _, p := range a.projectList {
-		if p.Remote != "" {
-			hosts = append(hosts, p.Remote)
+		host := p.Remote
+		if host == "" || seen[host] {
+			continue
+		}
+		seen[host] = true
+		hosts = append(hosts, host)
+		if a.remotes[host] == nil && a.remoteStates[host] == nil {
+			a.remoteStates[host] = &remoteConnState{queued: true}
 		}
 	}
+	a.remotesMu.Unlock()
 	go func() {
 		for _, host := range hosts {
 			b, err := a.ensureRemoteBackend(host)

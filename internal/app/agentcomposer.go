@@ -62,7 +62,7 @@ func (a *App) agentComposerView(c *ui.Context, tab *Tab) {
 		cardRadius = 14
 		padT, padR, padB, padL = 12, 14, 10, 14
 		minLines, maxLines = 2, 8
-		inputFont, inputLineH = 13.5, 1.5
+		inputFont, inputLineH = agentBodyFont, conversationLineHeight
 		sendSize = 30
 	}
 	card := ui.Column(c).FillWidth().MaxWidth(agentColumnWidth).Radius(cardRadius).

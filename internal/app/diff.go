@@ -709,19 +709,19 @@ func (a *App) diffViewCore(c *ui.Context, previewMode bool) {
 			if title == "" {
 				title = t("差异预览", "Diff Preview")
 			}
-			ui.Text(c, title).FontSize(12.5).Bold().TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…").Tooltip(title)
+			ui.Text(c, title).FontSize(workspaceTitleFont).FontWeight(600).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…").Tooltip(title)
 			showBody := a.diff != nil && !a.diff.Binary && !a.diff.HasNoTextualChanges()
 			if a.diff != nil {
 				ui.Text(c, fmt.Sprintf("+%d −%d", a.diff.AddedLines(), a.diff.RemovedLines())).
-					FontSize(10).TextColor(p.Faint)
+					FontSize(metaFont).TextColor(p.Faint)
 			}
 			// File chain navigation (◀ 2/6 ▶)
 			if len(a.diffChain) > 1 {
-				ui.Row(c).Gap(2).Padding(0, 4).Height(22).Radius(5).Background(p.Chip).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Gap(2).Padding(0, 4).Height(toolButtonSize).Radius(agentChipRadius).Background(p.Chip).AlignItems(ui.Center).Children(func() {
 					a.iconButton(c, "chevron-left", t("上一个文件 (⌘⌥←)", "Previous file (⌘⌥←)"), func() {
 						a.stepDiffChain(-1)
 					})
-					ui.Text(c, fmt.Sprintf("%d/%d", a.diffChainIdx+1, len(a.diffChain))).Font(homeMonoFont).FontSize(9.5).TextColor(p.Muted)
+					ui.Text(c, fmt.Sprintf("%d/%d", a.diffChainIdx+1, len(a.diffChain))).Font(homeMonoFont).FontSize(metaFont).TextColor(p.Muted)
 					a.iconButton(c, "chevron-right", t("下一个文件 (⌘⌥→)", "Next file (⌘⌥→)"), func() {
 						a.stepDiffChain(1)
 					})
@@ -751,7 +751,7 @@ func (a *App) diffViewCore(c *ui.Context, previewMode bool) {
 					}
 					state.GoToHunk(index + 1)
 				})
-				ui.Text(c, label).FontSize(10).TextColor(p.Faint)
+				ui.Text(c, label).FontSize(metaFont).TextColor(p.Faint)
 				layoutIcon, layoutHint := "columns", t("并排显示（点击切换为统一）", "Side by side (click for unified)")
 				if a.diffLayout == 1 {
 					layoutIcon, layoutHint = "rows", t("统一显示（点击切换为并排）", "Unified (click for side by side)")
@@ -773,7 +773,7 @@ func (a *App) diffViewCore(c *ui.Context, previewMode bool) {
 				notes := diffNotesFor(a.diffTitle)
 				a.toggleButton(c, "note", t("批注", "Notes"), diffNotesShown, func() { diffNotesShown = !diffNotesShown })
 				if len(notes) > 0 {
-					ui.Text(c, fmt.Sprintf("%d", len(notes))).FontSize(10).TextColor(p.Faint)
+					ui.Text(c, fmt.Sprintf("%d", len(notes))).FontSize(metaFont).TextColor(p.Faint)
 					sendNotes := ui.ButtonBase(c).Height(toolButtonSize).Padding(0, 8).Radius(6).
 						Background(p.Brand).Label(t("发给 Agent", "Send to Agent")).
 						Tooltip(t("将批注打包发送给当前 ACP 会话修改", "Send review notes to the active ACP session"))
@@ -797,11 +797,11 @@ func (a *App) diffViewCore(c *ui.Context, previewMode bool) {
 			}
 			if previewMode {
 				if a.diffStage != nil {
-					if ui.Button(c, t("全屏标签 ↗", "Full Tab ↗")).FontSize(10).Height(22).Clicked() {
+					if ui.Button(c, t("全屏标签 ↗", "Full Tab ↗")).FontSize(actionFont).Height(toolButtonSize).Clicked() {
 						a.openDiffWithChain(a.diffStage.project, a.diffStage.change)
 					}
 				}
-				if ui.Button(c, t("返回 Log", "Back to Log")).FontSize(10).Height(22).Clicked() {
+				if ui.Button(c, t("返回 Log", "Back to Log")).FontSize(actionFont).Height(toolButtonSize).Clicked() {
 					if a.workbench != nil {
 						a.workbench.mainView = wbViewLog
 					}

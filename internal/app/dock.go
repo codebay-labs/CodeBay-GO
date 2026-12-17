@@ -186,10 +186,10 @@ func (a *App) dockBody(c *ui.Context) {
 	p := a.palette
 	a.restoreDockWidth()
 	if a.mode() == workspace.Channels {
-		// Channels owns its horizontal padding so its scroll bar can sit at
-		// the dock edge while cards keep their inset.
+		// Channels owns its horizontal padding so dividers can span edge to
+		// edge and the scroll bar can sit at the dock edge.
 		ui.Column(c).Direction(ui.LeftToRight).Fill().
-			Padding(0, 0, 10, 10).Gap(8).Children(func() {
+			Padding(0, 0, 10, 0).Gap(0).Children(func() {
 			a.channelsDock(c)
 		})
 		return
@@ -460,7 +460,7 @@ func (a *App) codeGitFace(c *ui.Context, data *panelData) {
 			for _, repo := range wb.repos {
 				key := filepath.Clean(repo.project.Path)
 				open := st.codeGitOpen[key]
-				header := ui.Row(c).FillWidth().Height(26).Padding(0, 6).Gap(6).AlignItems(ui.Center).Radius(6)
+				header := ui.Row(c).FillWidth().Height(treeRowHeight).Padding(0, 6).Gap(6).AlignItems(ui.Center).Radius(6)
 				if header.Hovered() {
 					header.Background(p.Hover)
 				}
@@ -472,12 +472,12 @@ func (a *App) codeGitFace(c *ui.Context, data *panelData) {
 					if svg := Chrome(chevron); svg != nil {
 						ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
 					}
-					ui.Text(c, repo.displayName()).FontSize(11).Bold().TextColor(p.Ink).
+					ui.Text(c, repo.displayName()).FontSize(listItemFont).FontWeight(600).TextColor(p.Ink).
 						Grow(1).MaxLines(1).Ellipsis("…")
 					if repo.branch != "" {
-						ui.Text(c, "⎇ "+repo.branch).FontSize(9).TextColor(p.Faint).MaxLines(1)
+						ui.Text(c, "⎇ "+repo.branch).FontSize(badgeFont).MaxWidthPercent(46).Ellipsis("…").Tooltip(repo.branch).TextColor(p.Faint).MaxLines(1)
 					}
-					ui.Text(c, fmt.Sprintf("%d", len(repo.changes))).FontSize(9).TextColor(p.Faint)
+					ui.Text(c, fmt.Sprintf("%d", len(repo.changes))).FontSize(badgeFont).TextColor(p.Faint)
 				})
 				if header.Clicked() {
 					st.codeGitOpen[key] = !open
@@ -487,32 +487,32 @@ func (a *App) codeGitFace(c *ui.Context, data *panelData) {
 				}
 				switch {
 				case repo.loading:
-					ui.Text(c, t("读取中…", "Loading…")).FontSize(10).TextColor(p.Faint).Padding(0, 8)
+					ui.Text(c, t("读取中…", "Loading…")).FontSize(metaFont).TextColor(p.Faint).Padding(0, 8)
 				case repo.err != "":
-					ui.Text(c, repo.err).FontSize(10).TextColor(p.Red).Padding(0, 8).MaxLines(3)
+					ui.Text(c, repo.err).FontSize(metaFont).TextColor(p.Red).Padding(0, 8).MaxLines(3)
 				case len(repo.changes) == 0:
-					ui.Text(c, t("工作区干净。", "Working tree clean.")).FontSize(10).TextColor(p.Faint).Padding(0, 8)
+					ui.Text(c, t("工作区干净。", "Working tree clean.")).FontSize(metaFont).TextColor(p.Faint).Padding(0, 8)
 				default:
 					for _, area := range gitAreaOrder {
 						changes := changesInArea(repo.changes, area)
 						if len(changes) == 0 {
 							continue
 						}
-						ui.Text(c, gitAreaTitle(area)).FontSize(9).LetterSpacing(0.3).
+						ui.Text(c, gitAreaTitle(area)).FontSize(badgeFont).LetterSpacing(0.3).
 							TextColor(p.Muted).Padding(2, 8, 0, 8)
 						for _, change := range changes {
 							// Read-only here: no index checkbox, no staging --
 							// the row's one job is opening the middle patch.
-							row := ui.Row(c).FillWidth().Height(26).Padding(0, 6).Gap(6).AlignItems(ui.Center).Radius(6)
+							row := ui.Row(c).FillWidth().Height(treeRowHeight).Padding(0, 6).Gap(6).AlignItems(ui.Center).Radius(6)
 							if row.Hovered() {
 								row.Background(p.Hover)
 							}
 							row.Children(func() {
-								ui.Text(c, markOf(change)).FontSize(9).Bold().TextColor(colorOf(p, change)).Width(11).TextAlign(ui.Center)
-								ui.Text(c, filepath.Base(change.Path)).FontSize(11).TextColor(p.Ink).
+								ui.Text(c, markOf(change)).FontSize(badgeFont).Bold().TextColor(colorOf(p, change)).Width(11).TextAlign(ui.Center)
+								ui.Text(c, filepath.Base(change.Path)).FontSize(listItemFont).TextColor(p.Ink).
 									Grow(1).MaxLines(1).Ellipsis("…").Tooltip(change.Path)
 								if change.Added != nil || change.Removed != nil {
-									ui.Text(c, counts(change)).FontSize(9).TextColor(p.Faint)
+									ui.Text(c, counts(change)).FontSize(badgeFont).TextColor(p.Faint)
 								}
 							})
 							if row.Clicked() {
@@ -539,7 +539,7 @@ func (a *App) referencesFace(c *ui.Context) {
 	ui.Scroll(c).Grow(1).Gap(1).Children(func() {
 		switch {
 		case a.usagesError != "":
-			ui.Text(c, a.usagesError).FontSize(10).TextColor(p.Red).MaxLines(4)
+			ui.Text(c, a.usagesError).FontSize(metaFont).TextColor(p.Red).MaxLines(4)
 		case len(a.usages) == 0:
 			a.dockEmpty(c, t("还没有查询引用。", "No references yet."),
 				t("把光标放在名字上，按 Alt+F7。", "Put the caret on a name, then press Alt+F7."))
@@ -550,8 +550,8 @@ func (a *App) referencesFace(c *ui.Context) {
 					row.Background(p.Hover)
 				}
 				row.Children(func() {
-					ui.Text(c, filepath.Base(usage.Path)).FontSize(11).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
-					ui.Text(c, fmt.Sprintf("%d", usage.Line)).Font(homeMonoFont).FontSize(10).TextColor(p.Faint)
+					ui.Text(c, filepath.Base(usage.Path)).FontSize(listItemFont).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+					ui.Text(c, fmt.Sprintf("%d", usage.Line)).Font(homeMonoFont).FontSize(metaFont).TextColor(p.Faint)
 				})
 				if row.Clicked() {
 					a.openUsage(usage)
@@ -797,9 +797,9 @@ func (a *App) dockStatusLine(c *ui.Context) {
 func (a *App) dockHeader(c *ui.Context, title, detail string) {
 	p := a.palette
 	ui.Row(c).Height(dockRowHeight).AlignItems(ui.Center).Gap(6).Children(func() {
-		ui.Text(c, title).FontSize(11).Bold().TextColor(p.Ink).Grow(1)
+		ui.Text(c, title).FontSize(sectionTitleFont).FontWeight(600).TextColor(p.Ink).Grow(1)
 		if detail != "" {
-			ui.Text(c, detail).FontSize(10).TextColor(p.Faint).Ellipsis("…")
+			ui.Text(c, detail).FontSize(metaFont).TextColor(p.Faint).Ellipsis("…")
 		}
 		if st := a.dockSt(); st.headClose {
 			st.headClose = false
@@ -1087,7 +1087,7 @@ func (a *App) fileTreeLevel(c *ui.Context, project projects.Project, folders []f
 		if query != "" {
 			opened = true
 		}
-		row := ui.Row(c).Key("d:" + entry.dir).Height(dockRowHeight - 4).
+		row := ui.Row(c).Key("d:" + entry.dir).Height(treeRowHeight).
 			PaddingStart(left).PaddingEnd(6).Gap(6).Radius(rowRadius).AlignItems(ui.Center)
 		if row.Hovered() {
 			row.Background(hoverFill)
@@ -1103,12 +1103,12 @@ func (a *App) fileTreeLevel(c *ui.Context, project projects.Project, folders []f
 			if svg := FileIcon(entry.name, true, opened, p.Dark); svg != nil {
 				ui.Image(c, svg).Size(14, 14)
 			}
-			ui.Text(c, entry.name).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+			ui.Text(c, entry.name).FontSize(listItemFont).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
 			// A top-level checkout wears its branch; counts are gone entirely,
 			// so a checkout whose branch read failed shows air, not a number.
 			if depth == 0 {
 				if branch := a.panelsFor(project.ID).repoBranches[filepath.Clean(filepath.Join(project.Path, entry.dir))]; branch != "" {
-					ui.Text(c, branch).Font(homeMonoFont).FontSize(10).TextColor(faintColor).MaxWidth(140).SingleLine().Ellipsis("…")
+					ui.Text(c, branch).Font(homeMonoFont).FontSize(badgeFont).TextColor(faintColor).MaxWidth(140).SingleLine().Ellipsis("…")
 				}
 			}
 		})
@@ -1141,7 +1141,7 @@ func (a *App) fileTreeLevel(c *ui.Context, project projects.Project, folders []f
 func (a *App) fileRow(c *ui.Context, project projects.Project, path string, left float32) {
 	p := a.palette
 	inDrawer := !a.pickSt().open
-	row := ui.Row(c).Key("f:"+path).Height(dockRowHeight-4).Padding(0, 6).Gap(6).
+	row := ui.Row(c).Key("f:"+path).Height(treeRowHeight).Padding(0, 6).Gap(6).
 		Radius(rowRadius).AlignItems(ui.Center).PaddingStart(left + fileTreeChevronRoom)
 	selected := false
 	switch {
@@ -1171,7 +1171,7 @@ func (a *App) fileRow(c *ui.Context, project projects.Project, path string, left
 		if icon := FileIcon(path, false, false, p.Dark); icon != nil {
 			ui.Image(c, icon).Size(14, 14)
 		}
-		nameTxt := ui.Text(c, filepath.Base(path)).FontSize(12).TextColor(p.Ink).Grow(1).Ellipsis("…")
+		nameTxt := ui.Text(c, filepath.Base(path)).FontSize(listItemFont).TextColor(p.Ink).Grow(1).Ellipsis("…")
 		if selected {
 			nameTxt.FontWeight(500)
 		}

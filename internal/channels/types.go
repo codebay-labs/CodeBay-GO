@@ -75,13 +75,14 @@ const SourceCodeBayUI = "codebay_ui"
 // Channel is one project-scoped collaboration team. It owns the shared ACP
 // member roster and hosts multiple isolated Topics.
 type Channel struct {
-	ID           string   `json:"id"`
-	ProjectKey   string   `json:"project_key"`
-	Name         string   `json:"name"`
-	Description  string   `json:"description,omitempty"`
-	LeadMemberID string   `json:"lead_member_id,omitempty"`
-	MaxAutoHops  int      `json:"max_auto_hops"`
-	Members      []Member `json:"members,omitempty"`
+	Collaboration Collaboration `json:"collaboration"`
+	ID            string        `json:"id"`
+	ProjectKey    string        `json:"project_key"`
+	Name          string        `json:"name"`
+	Description   string        `json:"description,omitempty"`
+	LeadMemberID  string        `json:"lead_member_id,omitempty"`
+	MaxAutoHops   int           `json:"max_auto_hops"`
+	Members       []Member      `json:"members,omitempty"`
 	// Policies are the channel's hard prohibitions per machine. They outrank a
 	// member's persona, memory, auto-approve and model judgement.
 	Policies         []policy.Rule     `json:"policies,omitempty"`
@@ -189,11 +190,13 @@ func (c Channel) TopicByID(id string) (Topic, bool) {
 // Member is one configured ACP participant inside a channel. Each member has
 // exactly one project endpoint: either local (Remote == "") or remote (SSH host).
 type Member struct {
-	ID          string `json:"id"`
-	ChannelID   string `json:"channel_id"`
-	Handle      string `json:"handle"`
-	DisplayName string `json:"display_name,omitempty"`
-	AgentKind   string `json:"agent_kind"`
+	SkillMode        SkillMode `json:"skill_mode,omitempty"`
+	DiscoveredSkills []string  `json:"-"`
+	ID               string    `json:"id"`
+	ChannelID        string    `json:"channel_id"`
+	Handle           string    `json:"handle"`
+	DisplayName      string    `json:"display_name,omitempty"`
+	AgentKind        string    `json:"agent_kind"`
 	// Model is the agent's own config value for the model this member runs on.
 	// Empty leaves the agent's default.
 	Model string `json:"model,omitempty"`
@@ -255,6 +258,8 @@ type ToolSummary struct {
 
 // Message is one timeline entry inside a channel topic.
 type Message struct {
+	// TriggerID links a reply to the exact message that started the turn.
+	TriggerID    int64         `json:"trigger_id,omitempty"`
 	ID           int64         `json:"id"`
 	ChannelID    string        `json:"channel_id"`
 	TopicID      string        `json:"topic_id"`

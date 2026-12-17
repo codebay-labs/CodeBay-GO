@@ -5,10 +5,15 @@ package main
 import (
 	"os"
 
+	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/daemoncmd"
 )
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "--channel-mcp" {
+		channelmcp.Serve(os.Args[2], os.Stdin, os.Stdout)
+		return
+	}
 	args := os.Args[1:]
 	socket := ""
 	for i := 0; i+1 < len(args); i++ {

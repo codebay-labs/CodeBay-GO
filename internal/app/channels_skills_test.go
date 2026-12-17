@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
+	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/skillsapi"
 )
@@ -101,20 +102,23 @@ func TestAdoptingASkillMakesItAClaim(tst *testing.T) {
 	}
 }
 
-// The point of scanning: another member reads when to hand work here, not just a
-// skill's name.
-func TestRosterCarriesUseWhenLines(tst *testing.T) {
+// Detailed descriptions are retrieved on demand without inflating every roster.
+func TestRosterUsesSkillLookup(tst *testing.T) {
 	state, ch, m := skillClaimApp(tst)
 	filled := state.fillSkillNotes(ch)
 	got, _ := filled.MemberByID(m.ID)
 	if got.SkillNotes["redash-prod"] != "Use when 要查正式环境日志" {
-		tst.Fatalf("notes = %+v", got.SkillNotes)
+		tst.Fatal(got.SkillNotes)
 	}
-	other := channels.Member{ID: "other", Handle: "dev", DisplayName: "开发主力", Enabled: true}
-	ch.Members = append(ch.Members, other)
-	prompt := channels.BuildPrompt(ch, ch.Topics[0], other, nil, nil, true, false)
-	if !strings.Contains(prompt, "redash-prod：Use when 要查正式环境日志") {
-		tst.Fatalf("the roster must say when to hand work here:\n%s", prompt)
+	other := ch.Members[0]
+	prompt := channels.BuildPrompt(filled, ch.Topics[0], other, nil, nil, true, false)
+	if strings.Contains(prompt, "要查正式环境日志") || !strings.Contains(prompt, "member_skills") {
+		tst.Fatal(prompt)
+	}
+	state.channels.hub.SetSkillNotes(state.fillSkillNotes)
+	lookup := state.channels.hub.ChannelTool(other.Remote, channelmcp.Ticket{ID: channels.SessionKey(ch.ID, ch.Topics[0].ID, other.ID)}, channelmcp.Call{Name: "member_skills", Args: channelmcp.Args{Target: m.Handle, Text: "正式"}})
+	if lookup.Error != "" || !strings.Contains(lookup.Text, "要查正式环境日志") || strings.Contains(lookup.Text, "mock-dialog") {
+		tst.Fatal(lookup)
 	}
 }
 
@@ -135,9 +139,8 @@ func TestSkillNotesAreNeverPersisted(tst *testing.T) {
 	}
 }
 
-// The agent's own advertisement outranks a folder scan: only it knows which
-// plugin and project skills actually resolve, and a scan cannot see those.
-func TestAgentCommandsOutrankTheFolderScan(tst *testing.T) {
+// Agent and folder catalogs complement each other.
+func TestAgentCommandsMergeWithFolderScan(tst *testing.T) {
 	state, ch, m := skillClaimApp(tst)
 	key := channels.SessionKey(ch.ID, ch.Topics[0].ID, m.ID)
 	sess := state.channelSession(ch.ID, ch.Topics[0].ID, m.ID, m.Remote)
@@ -157,13 +160,12 @@ func TestAgentCommandsOutrankTheFolderScan(tst *testing.T) {
 	for _, st := range claimed {
 		byName[st.Name] = st
 	}
-	// The folder said mock-dialog was missing; the agent says it is there.
+	// A plugin can be present even if a folder scan did not find it.
 	if !byName["mock-dialog"].Present {
 		tst.Fatalf("the agent's answer must override the scan: %+v", byName["mock-dialog"])
 	}
-	// redash-prod is in the folder but not in the agent's list: the agent wins.
-	if byName["redash-prod"].Present {
-		tst.Fatalf("a skill the agent does not advertise is not invocable: %+v", byName["redash-prod"])
+	if !byName["redash-prod"].Present {
+		tst.Fatal("folder-only skill lost")
 	}
 	// Built-ins in the command list must not be offered as skills to claim.
 	if len(unclaimed) != 0 {
@@ -183,5 +185,37 @@ func TestRosterUsesAgentDescriptions(tst *testing.T) {
 	got, _ := filled.MemberByID(m.ID)
 	if got.SkillNotes["redash-prod"] != "Use when 查生产日志（Agent 自述）" {
 		tst.Fatalf("notes = %+v", got.SkillNotes)
+	}
+}
+
+func TestMemberAutoSkillRecommendations(tst *testing.T) {
+	a, ch, m := skillClaimApp(tst)
+	for _, mode := range []channels.SkillMode{channels.SkillAuto, channels.SkillOff, channels.SkillManual} {
+		m.SkillMode = mode
+		if _, _, err := a.channels.store.UpdateMember(m); err != nil {
+			tst.Fatal(err)
+		}
+		ch, err := a.channels.store.GetChannel(ch.ID)
+		if err != nil {
+			tst.Fatal(err)
+		}
+		ready, _ := a.fillSkillNotes(ch).MemberByID(m.ID)
+		names := strings.Join(ready.RecommendedSkills(), ",")
+		if mode == channels.SkillAuto && names != "keban-mock-order,redash-prod" || mode == channels.SkillOff && names != "" || mode == channels.SkillManual && names != "redash-prod,mock-dialog" {
+			tst.Fatal(mode, names)
+		}
+		original, _ := ch.MemberByID(m.ID)
+		if len(original.DiscoveredSkills) != 0 || len(original.Skills) != 2 {
+			tst.Fatal("catalog changed saved choices")
+		}
+	}
+}
+
+func TestChannelSkillCatalogExcludesBuiltins(tst *testing.T) {
+	folder := []skillsapi.Skill{{Name: "review", Description: "project review"}, {Name: "db"}, {Name: "Diagnose", Description: "old"}}
+	cmds := []acp.Command{{Name: "/help"}, {Name: "/model"}, {Name: "clear"}, {Name: "review"}, {Name: "/diagnose", Description: "new"}, {Name: "/trace"}}
+	got, ok := mergeMemberSkills(folder, cmds)
+	if !ok || len(got) != 4 || got["review"].Description != "project review" || got["db"].Name == "" || got["diagnose"].Description != "new" || got["trace"].Name != "trace" {
+		tst.Fatal(got)
 	}
 }

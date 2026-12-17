@@ -44,3 +44,22 @@ func TestNewFileOpensInTheEditor(tst *testing.T) {
 		tst.Fatalf("the editor holds %q, want nothing", tab.state.Buffer.String())
 	}
 }
+
+func TestPreviewActionsFollowPaneWidth(tst *testing.T) {
+	root, project := dockTestRepo(tst)
+	a := dockTestApp(tst, project, root)
+	a.settingsValues = map[string]any{"editor": map[string]any{"lsp": false}}
+	a.previewPath = "notice.go"
+	a.preview.Text = "package example"
+	tt := ui.NewTester(a.previewView, 780, 480)
+	for _, width := range []int{780, 355} {
+		tt.SetSize(width, 480)
+		tt.Frame()
+		tt.Frame()
+		find, ok := tt.Find(t("在文件里搜索（⌘F）", "Find in file (⌘F)"))
+		copyBtn, found := tt.Find(t("复制内容", "Copy content"))
+		if !ok || !found || copyBtn.X+copyBtn.W > float32(width) || (find.Y == copyBtn.Y) != (width == 780) {
+			tst.Fatalf("width %d: find %v, copy %v", width, find, copyBtn)
+		}
+	}
+}

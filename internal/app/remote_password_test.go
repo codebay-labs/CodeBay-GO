@@ -13,6 +13,23 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// Tests can bootstrap real project hosts indirectly through the UI.
+func init() {
+	loadSSHKeychain = func(string) string { return "" }
+	saveSSHKeychain = func(string, string) {}
+}
+
+func TestSSHPasswordHelperFailureKeepsCache(t *testing.T) {
+	const host = "cb-helper"
+	setSSHPassword(host, "stored")
+	defer clearSSHPassword(host)
+	a := &App{}
+	err := errors.New("ssh_askpass: exec(/tmp/app.test): No such file or directory Permission denied (password).")
+	if a.noteRemoteAuthFailure(host, err) || a.remotePasswordPrompt(host) || sshPasswordFor(host) != "stored" {
+		t.Fatal("helper failure must preserve the cache without prompting")
+	}
+}
+
 // The askpass broker serves the cached password over its local socket, and the
 // helper prints exactly what the socket carries: ssh reads that as the password.
 func TestSSHAskpassServesCachedPassword(t *testing.T) {

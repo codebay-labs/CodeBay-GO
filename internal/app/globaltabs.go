@@ -77,17 +77,22 @@ func (a *App) frontKind() string {
 // Agent sessions, Code files, and Git tabs never collide in one shared row.
 func (a *App) globalTabStrip(c *ui.Context) {
 	mode := a.mode()
-	ui.Row(c).Height(topBarHeight).PaddingStart(12).PaddingEnd(12).Gap(6).
-		AlignItems(ui.Center).Children(func() {
+	bar := ui.Row(c).Height(topBarHeight).Padding(0, 12).Gap(6).AlignItems(ui.Center)
+	bar.Children(func() {
 		if a.returnTo.active && a.returnTo.mode != mode {
 			a.returnAnchorPill(c)
 		}
-		scroll := ui.ScrollHorizontal(c)
 		if mode == workspace.Channels {
-			scroll.Grow(1).MinWidth(0)
-		} else {
-			scroll.Shrink(0)
+			a.channelsTabStripContent(c)
+			w := bar.Bounds().W
+			if w <= 0 {
+				w, _ = c.Size()
+			}
+			a.channelsTopBarActions(c, w)
+			a.toggleButton(c, "panels", t("切换成员与频道设置", "Toggle members & settings"), !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
+			return
 		}
+		scroll := ui.ScrollHorizontal(c).Shrink(0)
 		scroll.Children(func() {
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 				switch mode {
@@ -124,14 +129,10 @@ func (a *App) globalTabStrip(c *ui.Context) {
 						}
 						a.branchTabChip(c, tab)
 					}
-				case workspace.Channels:
-					a.channelsTabStripContent(c)
 				}
 			})
 		})
-		if mode != workspace.Channels {
-			a.dragBand(c)
-		}
+		a.dragBand(c)
 		switch mode {
 		case workspace.Agent:
 			a.toggleButton(c, "list", t("只显示当前项目", "Current project only"), a.stripCurrentProject, func() {
@@ -152,9 +153,6 @@ func (a *App) globalTabStrip(c *ui.Context) {
 			if a.frontKind() != "workbench" {
 				a.toggleButton(c, "panels", t("切换右栏", "Toggle sidebar"), !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
 			}
-		case workspace.Channels:
-			a.channelsTopBarActions(c)
-			a.toggleButton(c, "panels", t("切换成员与频道设置", "Toggle members & settings"), !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
 		}
 	})
 }

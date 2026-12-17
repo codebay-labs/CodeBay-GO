@@ -735,7 +735,7 @@ func (a *App) wbBranchesCapsule(c *ui.Context) {
 	}
 	ahead, behind := a.wbTotalDrift()
 
-	btn := ui.Row(c).Height(26).Padding(0, 9).Gap(5).Radius(6).Background(p.Chip).AlignItems(ui.Center).Label(t("分支管理", "Git Branches"))
+	btn := ui.Row(c).Height(toolButtonSize).Padding(0, 9).Gap(5).Radius(6).Background(p.Chip).AlignItems(ui.Center).Label(t("分支管理", "Git Branches"))
 	if btn.Hovered() {
 		btn.Background(p.ChipHover)
 	}
@@ -743,12 +743,12 @@ func (a *App) wbBranchesCapsule(c *ui.Context) {
 		if svg := Chrome("git-branch"); svg != nil {
 			ui.Icon(c, svg).Size(12, 12).TextColor(p.Brand)
 		}
-		ui.Text(c, label).Font(homeMonoFont).FontSize(11).TextColor(p.Ink).MaxWidth(150).MaxLines(1).Ellipsis("…")
+		ui.Text(c, label).Font(homeMonoFont).FontSize(actionFont).TextColor(p.Ink).MaxWidth(150).MaxLines(1).Ellipsis("…")
 		if ahead > 0 {
-			ui.Text(c, fmt.Sprintf("↑%d", ahead)).FontSize(9.5).Bold().TextColor(p.Brand)
+			ui.Text(c, fmt.Sprintf("↑%d", ahead)).FontSize(badgeFont).Bold().TextColor(p.Brand)
 		}
 		if behind > 0 {
-			ui.Text(c, fmt.Sprintf("↓%d", behind)).FontSize(9.5).Bold().TextColor(p.Amber)
+			ui.Text(c, fmt.Sprintf("↓%d", behind)).FontSize(badgeFont).Bold().TextColor(p.Amber)
 		}
 		if svg := Chrome("chevron-down"); svg != nil {
 			ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)

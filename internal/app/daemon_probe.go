@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
@@ -29,6 +30,7 @@ var localRequiredMethods = []string{
 	protocol.MethodAgentStderr,
 	protocol.MethodAgentRevert,
 	protocol.MethodAgentTurnDiff,
+	channelmcp.Method,
 	protocol.MethodAgentPendingPerm,
 }
 

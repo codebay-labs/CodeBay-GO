@@ -224,3 +224,17 @@ func TestDiffViewersFollowDarkAppearanceSwitch(t *testing.T) {
 		t.Fatalf("git log inline diff stayed light after switching to dark: %v", bg)
 	}
 }
+
+func TestCollapsedRailKeepsCardInset(t *testing.T) {
+	state := homeTestApp(t)
+	state.railCollapsed = true
+	state.appearance = "light"
+	tt := ui.NewTester(state.View, 1280, 820)
+	tt.Frame()
+	img := tt.Image()
+	gap := homePixel(img, int(activityRailWidth+cardInset/2), 400)
+	card := homePixel(img, int(activityRailWidth+cardInset+6), 400)
+	if homeNear(gap, card) {
+		t.Fatalf("collapsed drawer left no gap: gap %v, card %v", gap, card)
+	}
+}

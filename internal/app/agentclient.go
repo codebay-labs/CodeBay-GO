@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
@@ -17,6 +18,7 @@ import (
 // call must not have to share a stream with a PTY, and the event subscription
 // automatically reconnects if the daemon restarts or an SSH tunnel drops.
 type agentClient struct {
+	mcp  channelmcp.Router
 	dial func() (*ipc.Client, error)
 
 	connMu  sync.Mutex
@@ -124,6 +126,10 @@ func (c *agentClient) eventLoop() {
 				if json.Unmarshal(frame.Payload, &event) != nil || event.Type == "" {
 					// The subscribe answer carries an id and no type; it is the one
 					// frame on this socket that is not an event.
+					continue
+				}
+				if event.Type == channelmcp.Event {
+					c.mcp.Dispatch(event.Payload, c.callRPC)
 					continue
 				}
 				if c.onEvent != nil {

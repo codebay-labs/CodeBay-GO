@@ -21,6 +21,7 @@ func (a *App) openCreateChannelModal(projectKey string) {
 	if st.chModalProject == "" {
 		st.chModalProject = a.defaultChannelProjectKey()
 	}
+	st.chModalCollab = channels.Collaboration{}
 	st.chModalName = ""
 	st.chModalDesc = ""
 	st.chModalLeadID = ""
@@ -34,6 +35,7 @@ func (a *App) openEditChannelModal(ch channels.Channel) {
 	st.chModalOpen = true
 	st.chModalEditID = ch.ID
 	st.chModalProject = ch.ProjectKey
+	st.chModalCollab = ch.Collaboration
 	st.chModalName = ch.Name
 	st.chModalDesc = ch.Description
 	st.chModalLeadID = ch.LeadMemberID
@@ -85,6 +87,7 @@ func (a *App) openAddMemberModal(channelID string) {
 	st.memModalWorkDir = ""
 	st.memModalRole = ""
 	st.memModalPersona = ""
+	st.resetMemberPreferences(channels.SkillAuto)
 	st.memModalSkills = ""
 	st.memModalAutoApprove = false
 	st.memModalEnabled = true
@@ -126,6 +129,7 @@ func (a *App) openEditMemberModal(m channels.Member) {
 	st.memModalWorkDir = m.WorkDir
 	st.memModalRole = m.Role
 	st.memModalPersona = m.Persona
+	st.resetMemberPreferences(m.EffectiveSkillMode())
 	st.memModalSkills = strings.Join(m.Skills, ", ")
 	st.memModalAutoApprove = m.AutoApprove
 	st.memModalEnabled = m.Enabled
@@ -226,6 +230,11 @@ func (a *App) channelsModals(c *ui.Context) {
 					ui.TextInput(c, &st.chModalMaxHops).FillWidth()
 				})
 
+				ui.Column(c).FillWidth().Gap(5).Children(func() {
+					ui.Text(c, t("频道协作约定（可选）", "Channel instructions (optional)")).FontSize(11.5).TextColor(p.Muted)
+					ui.TextArea(c, &st.chModalCollab.Instructions).Height(64).FillWidth().FontSize(12).Placeholder(t("例如：先核实日志，汇报时区分事实与推测。", "Example: Check logs first and distinguish facts from hypotheses."))
+					ui.Text(c, t("所有成员共用。负责人和接力方式可在频道设置中调整。", "Shared by all members. Set owners and relay behavior in channel settings.")).FontSize(10.5).TextColor(p.Muted).FillWidth()
+				})
 				if st.chModalErr != "" {
 					ui.Text(c, st.chModalErr).FontSize(11).TextColor(p.Red)
 				}
@@ -426,10 +435,11 @@ func (a *App) commitChannelModal() bool {
 
 	if st.chModalEditID == "" {
 		created, err := st.store.CreateChannel(channels.Channel{
-			ProjectKey:  projectKey,
-			Name:        name,
-			Description: strings.TrimSpace(st.chModalDesc),
-			MaxAutoHops: hops,
+			ProjectKey:    projectKey,
+			Name:          name,
+			Description:   strings.TrimSpace(st.chModalDesc),
+			MaxAutoHops:   hops,
+			Collaboration: st.chModalCollab,
 		})
 		if err != nil {
 			st.chModalErr = err.Error()
@@ -445,12 +455,13 @@ func (a *App) commitChannelModal() bool {
 	}
 
 	if _, err := st.store.UpdateChannel(channels.Channel{
-		ID:           st.chModalEditID,
-		ProjectKey:   projectKey,
-		Name:         name,
-		Description:  strings.TrimSpace(st.chModalDesc),
-		LeadMemberID: st.chModalLeadID,
-		MaxAutoHops:  hops,
+		ID:            st.chModalEditID,
+		ProjectKey:    projectKey,
+		Name:          name,
+		Description:   strings.TrimSpace(st.chModalDesc),
+		LeadMemberID:  st.chModalLeadID,
+		MaxAutoHops:   hops,
+		Collaboration: st.chModalCollab,
 	}); err != nil {
 		st.chModalErr = err.Error()
 		return false
@@ -567,6 +578,15 @@ func (a *App) commitMemberModal() bool {
 	}
 	handle := channels.NormalizeHandle(st.memModalHandle)
 	workDir := strings.TrimSpace(st.memModalWorkDir)
+	if handle == "" && st.memModalEditID == "" {
+		base := strings.TrimSpace(st.memModalDisplay)
+		if base == "" && strings.TrimSpace(st.memModalRole) != "" {
+			base = st.memModalAgent
+		}
+		if base != "" {
+			handle = uniqueMemberHandleInChannel(a.memberModalTargetChannel(st), base)
+		}
+	}
 	if handle == "" {
 		st.memModalErr = t("请填写成员的 @标识。", "Member @handle is required.")
 		st.memModalTab = 1
@@ -596,7 +616,8 @@ func (a *App) commitMemberModal() bool {
 		Remote:         strings.TrimSpace(st.memModalRemote),
 		WorkDir:        workDir,
 		Role:           strings.TrimSpace(st.memModalRole),
-		Persona:        strings.TrimSpace(st.memModalPersona),
+		Persona:        st.memModalPersona,
+		SkillMode:      st.memSkillMode,
 		Skills:         skills,
 		AutoApprove:    st.memModalAutoApprove,
 		Enabled:        st.memModalEnabled,
@@ -616,6 +637,9 @@ func (a *App) commitMemberModal() bool {
 	if err != nil {
 		st.memModalErr = err.Error()
 		return false
+	}
+	if endpointChanged {
+		st.skills.drop(updated.ID)
 	}
 	if endpointChanged && st.hub != nil {
 		st.hub.NotifyMemberEndpointChanged(updated.ChannelID, updated.ID)

@@ -31,8 +31,8 @@ const (
 	wbDetailsWidthDefault float32 = 320
 	wbDetailsMinWidth     float32 = 260
 	wbDetailsMaxWidth     float32 = 480
-	wbRowHeight           float32 = 24
-	wbSectionHeight       float32 = 26
+	wbRowHeight           float32 = treeRowHeight
+	wbSectionHeight       float32 = treeRowHeight + 2
 )
 
 // Workbench repository discovery scopes.
@@ -598,16 +598,16 @@ func (a *App) wbScopeHeader(c *ui.Context) {
 	// Scope selector capsule (Current Workspace / Workspace Group / All Projects)
 	ui.Row(c).Padding(2, railGutter).Children(func() {
 		label := fmt.Sprintf("%s (%d)", wbScopeLabel(st.scope), len(st.repos))
-		btn := ui.Row(c).Height(28).FillWidth().MinWidth(0).Padding(0, 8).Gap(6).Radius(rowRadius).
+		btn := ui.Row(c).Height(toolButtonSize).FillWidth().MinWidth(0).Padding(0, 8).Gap(6).Radius(rowRadius).
 			AlignItems(ui.Center).Background(p.DrawerWell).Border(1, p.DrawerWellEdge).Label(label)
 		if btn.Hovered() {
 			btn.Background(p.DrawerWellHover)
 		}
 		btn.Children(func() {
 			if svg := Chrome("folder"); svg != nil {
-				ui.Icon(c, svg).Size(12, 12).TextColor(p.Brand)
+				ui.Icon(c, svg).Size(14, 14).TextColor(p.Brand)
 			}
-			ui.Text(c, label).FontSize(11).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+			ui.Text(c, label).FontSize(listItemFont).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
 			if ahead, behind := a.wbTotalDrift(); ahead > 0 || behind > 0 {
 				if ahead > 0 {
 					ui.Text(c, fmt.Sprintf("↑%d", ahead)).FontSize(9.5).Bold().TextColor(p.Brand)
@@ -856,16 +856,16 @@ func (a *App) wbStagingGroup(c *ui.Context, groupKey, title string, isStaged, mu
 				a.wbStageAllRepos()
 			}
 		}
-		ui.Text(c, title).FontSize(10.5).Bold().TextColor(p.Ink).MaxLines(1)
-		ui.Text(c, fmt.Sprintf("%d", totalFiles)).FontSize(9.5).TextColor(p.DrawerFaint)
+		ui.Text(c, title).FontSize(listItemFont).FontWeight(600).TextColor(p.Ink).MaxLines(1)
+		ui.Text(c, fmt.Sprintf("%d", totalFiles)).FontSize(badgeFont).TextColor(p.DrawerFaint)
 		ui.Spacer(c)
 		if totalFiles > 0 {
 			if isStaged {
-				if ui.Button(c, t("全部取消", "Unstage All")).FontSize(9).Height(18).Disabled(st.busy).Clicked() {
+				if ui.Button(c, t("全部取消", "Unstage All")).FontSize(metaFont).Height(controlSize).Disabled(st.busy).Clicked() {
 					a.wbUnstageAllRepos()
 				}
 			} else {
-				if ui.Button(c, t("全部暂存", "Stage All")).FontSize(9).Height(18).Disabled(st.busy).Clicked() {
+				if ui.Button(c, t("全部暂存", "Stage All")).FontSize(metaFont).Height(controlSize).Disabled(st.busy).Clicked() {
 					a.wbStageAllRepos()
 				}
 			}
@@ -884,7 +884,7 @@ func (a *App) wbStagingGroup(c *ui.Context, groupKey, title string, isStaged, mu
 				msg = t("工作区干净。", "Working tree clean.")
 			}
 		}
-		ui.Text(c, msg).FontSize(10).TextColor(p.DrawerFaint).PaddingStart(wbTreePad(0) + wbTreeChevronWidth + wbTreeGap).PaddingY(2)
+		ui.Text(c, msg).FontSize(metaFont).TextColor(p.DrawerFaint).PaddingStart(wbTreePad(0) + wbTreeChevronWidth + wbTreeGap).PaddingY(2)
 		return
 	}
 
@@ -897,7 +897,7 @@ func (a *App) wbStagingGroup(c *ui.Context, groupKey, title string, isStaged, mu
 
 		if showRepoHeader {
 			// Depth 1: Repository header row
-			hdr := ui.Row(c).Key("wbrepo:" + rKey).Height(24).PaddingStart(wbTreePad(1)).PaddingEnd(4).Gap(wbTreeGap).Radius(6).AlignItems(ui.Center)
+			hdr := ui.Row(c).Key("wbrepo:" + rKey).Height(wbRowHeight).PaddingStart(wbTreePad(1)).PaddingEnd(4).Gap(wbTreeGap).Radius(6).AlignItems(ui.Center)
 			if hdr.Hovered() {
 				hdr.Background(p.DrawerHover)
 			}
@@ -919,19 +919,19 @@ func (a *App) wbStagingGroup(c *ui.Context, groupKey, title string, isStaged, mu
 					}
 				}
 				ui.Box(c).Width(6).Height(6).Radius(3).Background(repo.repoColor(p)).Shrink(0)
-				ui.Text(c, repo.displayName()).FontSize(11).Bold().TextColor(p.Ink).MaxLines(1).Ellipsis("…")
+				ui.Text(c, repo.displayName()).FontSize(listItemFont).FontWeight(600).TextColor(p.Ink).MaxLines(1).Ellipsis("…")
 				if bl := repo.branchLabel(); bl != "" {
-					ui.Text(c, "⎇ "+bl).Font(homeMonoFont).FontSize(9).TextColor(p.Faint).Grow(1).MinWidth(0).MaxLines(1).Ellipsis("…")
+					ui.Text(c, "⎇ "+bl).Font(homeMonoFont).FontSize(badgeFont).TextColor(p.Faint).Grow(1).MinWidth(0).MaxLines(1).Ellipsis("…")
 				} else {
 					ui.Spacer(c)
 				}
 				if repo.ahead > 0 {
-					ui.Text(c, fmt.Sprintf("↑%d", repo.ahead)).FontSize(9).Bold().TextColor(p.Brand)
+					ui.Text(c, fmt.Sprintf("↑%d", repo.ahead)).FontSize(badgeFont).Bold().TextColor(p.Brand)
 				}
 				if repo.behind > 0 {
-					ui.Text(c, fmt.Sprintf("↓%d", repo.behind)).FontSize(9).Bold().TextColor(p.Amber)
+					ui.Text(c, fmt.Sprintf("↓%d", repo.behind)).FontSize(badgeFont).Bold().TextColor(p.Amber)
 				}
-				ui.Text(c, fmt.Sprintf("%d", len(files))).FontSize(9).TextColor(p.Faint)
+				ui.Text(c, fmt.Sprintf("%d", len(files))).FontSize(badgeFont).TextColor(p.Faint)
 			})
 			if !toggled && hdr.Clicked() {
 				a.wbSelectRepo(repo)
@@ -981,7 +981,7 @@ func (a *App) wbRenderFilesByDir(c *ui.Context, repo *wbRepo, rKey string, files
 		}
 		dKey := rKey + ":" + dir
 		dCollapsed := st.collapsedDirs[dKey]
-		dRow := ui.Row(c).Key("wbdir:" + dKey).Height(22).PaddingStart(wbTreePad(depth)).PaddingEnd(4).Gap(wbTreeGap).Radius(6).AlignItems(ui.Center)
+		dRow := ui.Row(c).Key("wbdir:" + dKey).Height(wbRowHeight).PaddingStart(wbTreePad(depth)).PaddingEnd(4).Gap(wbTreeGap).Radius(6).AlignItems(ui.Center)
 		if dRow.Hovered() {
 			dRow.Background(p.DrawerHover)
 		}
@@ -1005,8 +1005,8 @@ func (a *App) wbRenderFilesByDir(c *ui.Context, repo *wbRepo, rKey string, files
 			if svg := FileIcon(dir, true, !dCollapsed, p.Dark); svg != nil {
 				ui.Image(c, svg).Size(12, 12)
 			}
-			ui.Text(c, dir+"/").FontSize(10).TextColor(p.Muted).Grow(1).MaxLines(1).Ellipsis("…").Tooltip(dir)
-			ui.Text(c, fmt.Sprintf("%d", len(groupFiles))).FontSize(9).TextColor(p.Faint)
+			ui.Text(c, dir+"/").FontSize(listItemFont).TextColor(p.Muted).Grow(1).MaxLines(1).Ellipsis("…").Tooltip(dir)
+			ui.Text(c, fmt.Sprintf("%d", len(groupFiles))).FontSize(badgeFont).TextColor(p.Faint)
 		})
 		if !boxChanged && dRow.Clicked() {
 			st.collapsedDirs[dKey] = !dCollapsed
@@ -1103,7 +1103,7 @@ func (a *App) wbCommitForm(c *ui.Context) {
 		}
 
 		// Mini toolbar: ✨ AI generate, History, subject len, ⚙ options
-		ui.Row(c).Height(22).Gap(4).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Height(toolButtonSize).Gap(4).AlignItems(ui.Center).Children(func() {
 			aiLabel := t("AI 生成", "AI")
 			if st.aiBusy {
 				aiLabel = t("生成中…", "Generating…")
@@ -1112,7 +1112,7 @@ func (a *App) wbCommitForm(c *ui.Context) {
 				a.wbGenerateCommitMessage()
 			})
 
-			histBtn := ui.Button(c, t("历史 ▾", "History ▾")).FontSize(9.5).Height(20).Disabled(len(st.commitHistory) == 0)
+			histBtn := ui.Button(c, t("历史 ▾", "History ▾")).FontSize(actionFont).Height(toolButtonSize).Disabled(len(st.commitHistory) == 0)
 			if histBtn.Clicked() {
 				st.historyMenuOpen = !st.historyMenuOpen
 			}
@@ -1172,7 +1172,7 @@ func (a *App) wbCommitForm(c *ui.Context) {
 
 		// Commit message input
 		placeholder := t("提交信息（⌘Enter 提交，⌘⇧Enter 提交并推送）", "Commit message (⌘Enter Commit, ⌘⇧Enter Commit & Push)")
-		ui.TextArea(c, &st.draft).Placeholder(placeholder).Height(66).FontSize(11.5).FillWidth()
+		ui.TextArea(c, &st.draft).Placeholder(placeholder).Height(72).FontSize(listItemFont).FillWidth()
 
 		// Status message line
 		if st.status != "" {
@@ -1204,8 +1204,8 @@ func (a *App) wbCommitForm(c *ui.Context) {
 				summary = t("将修补当前仓库上次提交", "Will amend active repo's HEAD")
 				summaryColor = p.Brand
 			}
-			ui.Text(c, summary).FontSize(10).TextColor(summaryColor).Grow(1).MaxLines(1).Ellipsis("…")
-			if ui.Checkbox(c, &st.amend, "Amend").FontSize(10).Changed() {
+			ui.Text(c, summary).FontSize(metaFont).TextColor(summaryColor).Grow(1).MaxLines(1).Ellipsis("…")
+			if ui.Checkbox(c, &st.amend, "Amend").FontSize(metaFont).Changed() {
 				a.wbOnToggleAmend()
 			}
 		})
@@ -1221,10 +1221,10 @@ func (a *App) wbCommitForm(c *ui.Context) {
 			commitLabel = fmt.Sprintf("%s (%d)", commitLabel, stagedFiles)
 		}
 		ui.Row(c).Gap(6).FillWidth().Children(func() {
-			if ui.PrimaryButton(c, commitLabel).FontSize(11).Height(28).Grow(1).Disabled(blocked).Clicked() {
+			if ui.PrimaryButton(c, commitLabel).FontSize(actionFont).Height(toolButtonSize).Grow(1).Disabled(blocked).Clicked() {
 				a.wbCommit(false)
 			}
-			if ui.Button(c, t("提交并推送…", "Commit & Push…")).FontSize(11).Height(28).Grow(1).Disabled(blocked).Clicked() {
+			if ui.Button(c, t("提交并推送…", "Commit & Push…")).FontSize(actionFont).Height(toolButtonSize).Grow(1).Disabled(blocked).Clicked() {
 				a.wbCommit(true)
 			}
 		})
@@ -1451,14 +1451,14 @@ func (a *App) wbChangeRowAt(c *ui.Context, repo *wbRepo, change gitread.FileChan
 				}
 			}
 		}
-		ui.Text(c, markOf(change)).FontSize(9).Bold().TextColor(colorOf(p, change)).Width(11).TextAlign(ui.Center)
+		ui.Text(c, markOf(change)).FontSize(badgeFont).Bold().TextColor(colorOf(p, change)).Width(11).TextAlign(ui.Center)
 		if svg := FileIcon(change.Path, false, false, p.Dark); svg != nil {
-			ui.Image(c, svg).Size(12, 12)
+			ui.Image(c, svg).Size(14, 14)
 		}
-		ui.Text(c, filepath.Base(change.Path)).FontSize(11).TextColor(p.Ink).MaxLines(1).Ellipsis("…").Tooltip(change.Path)
+		ui.Text(c, filepath.Base(change.Path)).FontSize(listItemFont).TextColor(p.Ink).MinWidth(0).MaxLines(1).Ellipsis("…").Tooltip(change.Path)
 		if !nested {
 			if dir := filepath.Dir(change.Path); dir != "." && dir != "" {
-				ui.Text(c, dir).FontSize(9.5).TextColor(p.Faint).Grow(1).MinWidth(0).MaxLines(1).Ellipsis("…")
+				ui.Text(c, dir).FontSize(badgeFont).TextColor(p.Faint).Grow(1).MinWidth(0).MaxLines(1).Ellipsis("…")
 			} else {
 				ui.Spacer(c)
 			}
@@ -1478,7 +1478,7 @@ func (a *App) wbChangeRowAt(c *ui.Context, repo *wbRepo, change gitread.FileChan
 				a.openDiffWithChain(repo.project, change)
 			})
 		} else if change.Added != nil || change.Removed != nil {
-			ui.Text(c, counts(change)).FontSize(9).TextColor(p.Faint)
+			ui.Text(c, counts(change)).FontSize(badgeFont).TextColor(p.Faint)
 		}
 	})
 	row.ContextMenu(func(m *ui.Menu) { a.wbChangeMenu(m, repo, change) })

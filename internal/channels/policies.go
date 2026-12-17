@@ -109,6 +109,38 @@ func (s *Store) AddPolicy(r policy.Rule) (policy.Rule, error) {
 	return r, nil
 }
 
+// UpdatePolicy edits an existing prohibition in place and bumps roster_version.
+func (s *Store) UpdatePolicy(r policy.Rule) (policy.Rule, error) {
+	r.ID = strings.TrimSpace(r.ID)
+	r.ChannelID = strings.TrimSpace(r.ChannelID)
+	r.Remote = strings.TrimSpace(r.Remote)
+	r.Match = strings.TrimSpace(r.Match)
+	r.Why = strings.TrimSpace(r.Why)
+	r.Reroute = strings.TrimPrefix(strings.TrimSpace(r.Reroute), "@")
+	if r.ID == "" || r.ChannelID == "" {
+		return policy.Rule{}, fmt.Errorf("channels: policy id and channel_id are required")
+	}
+	if !r.Deny.Valid() {
+		return policy.Rule{}, fmt.Errorf("channels: unknown capability %q", r.Deny)
+	}
+	if r.Why == "" {
+		return policy.Rule{}, fmt.Errorf("channels: a prohibition needs a reason")
+	}
+	res, err := s.db.Exec(
+		`UPDATE channel_policies SET remote=?, deny=?, match_text=?, why=?, reroute=? WHERE id=? AND channel_id=?`,
+		r.Remote, string(r.Deny), r.Match, r.Why, r.Reroute, r.ID, r.ChannelID,
+	)
+	if err != nil {
+		return policy.Rule{}, fmt.Errorf("channels: update policy: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return policy.Rule{}, ErrNotFound
+	}
+	_, _ = s.db.Exec(`UPDATE channels SET roster_version=roster_version+1, updated_at=? WHERE id=?`,
+		time.Now().UnixMilli(), r.ChannelID)
+	return r, nil
+}
+
 // RemovePolicy drops one prohibition. Removing an id that is not there is a
 // no-op, as elsewhere in this store.
 func (s *Store) RemovePolicy(channelID, id string) error {

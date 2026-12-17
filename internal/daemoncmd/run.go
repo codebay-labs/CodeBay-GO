@@ -20,6 +20,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/agentsapi"
 	"github.com/codebay-labs/codebay-go/internal/aiapi"
 	"github.com/codebay-labs/codebay-go/internal/attention"
+	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/daemon"
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/filesapi"
@@ -252,6 +253,7 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	// ACP sessions: the agent runs in this daemon so closing the window does
 	// not end a conversation, the same promise a terminal session makes.
 	h.agents = acpservice.New(func(kind string, payload any) { h.broadcast(kind, payload) })
+	h.rpc.Register(channelmcp.Method, h.agents.MCP.Exchange)
 	h.rpc.Register(protocol.MethodAgentStart, h.agents.Start)
 	h.rpc.Register(protocol.MethodAgentPrompt, h.agents.Prompt)
 	h.rpc.Register(protocol.MethodAgentApprove, h.agents.Approve)

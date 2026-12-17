@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
+	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/policy"
@@ -49,6 +50,7 @@ const (
 
 // StartParams is the body of agent.start.
 type StartParams struct {
+	ChannelTurn int64 `json:"channel_turn,omitempty"`
 	// ID is the tab the session belongs to.
 	ID          string       `json:"id"`
 	ProjectID   string       `json:"project_id,omitempty"`
@@ -97,6 +99,7 @@ type Attachment struct {
 
 // PromptParams is the body of agent.prompt.
 type PromptParams struct {
+	ChannelTurn int64 `json:"channel_turn,omitempty"`
 	// A surviving channel session must use the current member setting on reuse.
 	MemberAutoApprove *bool        `json:"member_auto_approve,omitempty"`
 	ID                string       `json:"id"`
@@ -297,18 +300,19 @@ const maxStderrLines = 200
 
 // Session is one running ACP conversation.
 type Session struct {
-	mu       sync.Mutex
-	id       string
-	project  string
-	agent    string
-	cwd      string
-	title    string
-	status   string
-	err      string
-	provider string
-	timeline *acp.Timeline
-	client   *acp.Client
-	cancel   context.CancelFunc
+	channelTurn atomic.Int64
+	mu          sync.Mutex
+	id          string
+	project     string
+	agent       string
+	cwd         string
+	title       string
+	status      string
+	err         string
+	provider    string
+	timeline    *acp.Timeline
+	client      *acp.Client
+	cancel      context.CancelFunc
 	// requests and elicitations are FIFO queues so concurrent tool approvals or
 	// interactive prompts never clobber each other.
 	requests     []*pendingPermission
@@ -354,6 +358,7 @@ type Session struct {
 
 // Service owns every ACP session in the daemon.
 type Service struct {
+	MCP  channelmcp.Broker
 	emit func(kind string, payload any)
 
 	mu       sync.Mutex
@@ -511,6 +516,13 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 		s.fail(sess, message)
 		return
 	}
+	var servers []map[string]any
+	if p.ChannelTurn > 0 && sess.channelMember() {
+		servers, err = s.MCP.Open(ctx, p.ID, p.Cwd, sess.channelTurn.Load, s.emit)
+		if err != nil {
+			s.onStderr(sess, "Channel MCP unavailable: "+err.Error())
+		}
+	}
 	var info acp.SessionInfo
 	loaded := false
 	loadWarning := ""
@@ -521,7 +533,11 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 		sess.mu.Lock()
 		sess.replaying = true
 		sess.mu.Unlock()
-		info, err = client.LoadSession(initCtx, p.Resume, p.Cwd, nil, init.AgentCapabilities)
+		info, err = client.LoadSession(initCtx, p.Resume, p.Cwd, servers, init.AgentCapabilities)
+		if err != nil && len(servers) > 0 && strings.Contains(strings.ToLower(err.Error()), "mcp") {
+			servers = nil
+			info, err = client.LoadSession(initCtx, p.Resume, p.Cwd, nil, init.AgentCapabilities)
+		}
 		switch {
 		case err == nil:
 			loaded = true
@@ -581,7 +597,11 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			s.fail(sess, message)
 			return
 		}
-		info, err = client.NewSession(initCtx, p.Cwd, nil)
+		info, err = client.NewSession(initCtx, p.Cwd, servers)
+		if err != nil && len(servers) > 0 && strings.Contains(strings.ToLower(err.Error()), "mcp") {
+			s.onStderr(sess, "Agent rejected channel MCP: "+err.Error())
+			info, err = client.NewSession(initCtx, p.Cwd, nil)
+		}
 		if err != nil {
 			message := "the agent did not open a session: " + err.Error()
 			if stderr := client.Stderr(); stderr != "" {
@@ -621,7 +641,7 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	s.emitMeta(sess)
 
 	if p.Prompt != "" || len(p.Attachments) > 0 {
-		if err := s.prompt(sess, PromptParams{ID: sess.id, Text: p.Prompt, Attachments: p.Attachments}); err != nil {
+		if err := s.prompt(sess, PromptParams{ID: sess.id, ChannelTurn: p.ChannelTurn, Text: p.Prompt, Attachments: p.Attachments}); err != nil {
 			s.fail(sess, err.Error())
 		}
 	}
@@ -1009,6 +1029,9 @@ func (s *Service) onExit(sess *Session, code int, err error) {
 		sess.mu.Unlock()
 		return
 	}
+	if sess.cancel != nil {
+		defer sess.cancel()
+	}
 	sess.closed = true
 	sess.status = StatusFailed
 	reqs := sess.requests
@@ -1095,6 +1118,7 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 		sess.mu.Unlock()
 		return protocol.Errorf(protocol.CodeBusy, "the agent is working")
 	}
+	sess.channelTurn.Store(p.ChannelTurn)
 	if p.MemberAutoApprove != nil && sess.channelMember() {
 		sess.autoApprove = *p.MemberAutoApprove
 	}
@@ -2094,7 +2118,10 @@ func (s *Service) Cancel(_ context.Context, raw json.RawMessage) (any, error) {
 
 // Close ends the session and its process.
 func (s *Service) Close(_ context.Context, raw json.RawMessage) (any, error) {
-	var p IDParams
+	var p struct {
+		IDParams
+		Replacing bool `json:"replacing,omitempty"`
+	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
 	}
@@ -2145,7 +2172,11 @@ func (s *Service) Close(_ context.Context, raw json.RawMessage) (any, error) {
 	if client != nil {
 		client.Close()
 	}
-	s.emit(protocol.EventAgentExit, ExitEvent{ID: p.ID, Code: 0})
+	// A replacement reuses the channel key. A late exit from its predecessor
+	// would otherwise fail the new turn in the window.
+	if !p.Replacing || !sess.channelMember() {
+		s.emit(protocol.EventAgentExit, ExitEvent{ID: p.ID, Code: 0})
+	}
 	return map[string]any{"id": p.ID}, nil
 }
 

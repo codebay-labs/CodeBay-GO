@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/launch"
@@ -55,6 +56,7 @@ type remoteBackend struct {
 // remoteConnState is what the full-page connection view shows for a host that
 // has no backend yet: connecting, or the last bootstrap error.
 type remoteConnState struct {
+	queued     bool
 	connecting bool
 	err        string
 	// step and frac drive the footer's connect progress bar while an
@@ -93,6 +95,9 @@ func (a *App) remoteProgress(host string, frac float64, step string) {
 	st.frac = frac
 	st.step = step
 	a.remotesMu.Unlock()
+	if a.win != nil {
+		a.win.Invalidate()
+	}
 }
 
 // remoteProgressFor reports the live step of a reconnecting host.
@@ -208,6 +213,8 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 	boot := &remoteBoot{done: make(chan struct{})}
 	a.remoteBoots[host] = boot
 	st.connecting = true
+	st.queued = false
+	st.frac, st.step = 0, ""
 	st.err = ""
 	a.remotesMu.Unlock()
 	preloadSSHPassword(host)
@@ -246,6 +253,9 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 	}
 	close(boot.done)
 	a.remotesMu.Unlock()
+	if a.win != nil {
+		a.win.Invalidate()
+	}
 	if err == nil {
 		a.remoteCache.Put("boot", host, "1")
 		a.runs.UseRemoteDaemon(host, b.transport)
@@ -720,6 +730,7 @@ var remoteRequiredMethods = []string{
 	protocol.MethodAgentStderr,
 	protocol.MethodAgentRevert,
 	protocol.MethodAgentTurnDiff,
+	channelmcp.Method,
 	protocol.MethodAgentPendingPerm,
 	protocol.MethodAgentsResolve,
 	protocol.MethodFilesListDir,

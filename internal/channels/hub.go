@@ -81,6 +81,9 @@ type memberLive struct {
 	state            MemberState
 	activeMsgID      int64
 	activeHop        int
+	work             WorkTurn
+	started          time.Time
+	seq, seen        int64
 	streamText       strings.Builder
 	tools            []ToolSummary
 	lastError        string
@@ -88,6 +91,7 @@ type memberLive struct {
 	injectedRoster   int
 	injectedMember   int
 	hasActiveSession bool
+	scope            sharingScope
 	interrupting     bool
 	skippedMsgIDs    map[int64]bool
 }
@@ -101,6 +105,7 @@ type Hub struct {
 	// skillNotes fills the roster's skill descriptions; guarded by mu.
 	skillNotes func(Channel) Channel
 
+	finishMu   sync.Mutex
 	mu         sync.Mutex
 	live       map[string]*memberLive // SessionKey(chID, topicID, memID) -> runtime
 	paused     map[string]bool        // topicID -> auto-relay paused
@@ -136,8 +141,17 @@ func (h *Hub) MarkTopicAutoTitle(topicID, provisionalTitle string) {
 // Store returns the underlying SQLite store.
 func (h *Hub) Store() *Store { return h.store }
 
-// SetSkillNotes supplies the roster's skill descriptions. The Hub owns routing,
-// not machine facts, so the app hands them in rather than the Hub scanning.
+// Resolve the current skill catalog outside the hub mutex.
+func (h *Hub) withSkills(ch Channel) Channel {
+	h.mu.Lock()
+	fn := h.skillNotes
+	h.mu.Unlock()
+	if fn != nil {
+		return fn(ch)
+	}
+	return ch
+}
+
 func (h *Hub) SetSkillNotes(fn func(Channel) Channel) {
 	h.mu.Lock()
 	h.skillNotes = fn
@@ -311,6 +325,9 @@ func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, s
 		topicID = tid
 	}
 
+	if _, ok := ch.TopicByID(topicID); !ok {
+		return Message{}, ErrNotFound
+	}
 	var targets []Member
 	seen := map[string]bool{}
 	for _, id := range explicitMemberIDs {
@@ -353,6 +370,11 @@ func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, s
 	h.paused[topicID] = false
 	h.mu.Unlock()
 
+	if len(targets) == 0 && ch.Collaboration.Mode != "direct" && len(ch.Collaboration.Routes) > 0 {
+		if owner, ok := h.withSkills(ch).MatchTask(text); ok {
+			targets = []Member{owner}
+		}
+	}
 	if len(targets) == 0 && ch.LeadMemberID != "" {
 		if lead, ok := ch.MemberByID(ch.LeadMemberID); ok && lead.Enabled {
 			targets = []Member{lead}
@@ -375,7 +397,7 @@ func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, s
 	}
 
 	for _, target := range targets {
-		h.triggerMemberWith(ctx, channelID, topicID, target.ID, 0, &msg, immediate, true)
+		h.triggerMemberWith(ctx, channelID, topicID, target.ID, 0, &msg, immediate)
 	}
 	h.notify(channelID, topicID)
 	return msg, nil
@@ -484,6 +506,9 @@ func (h *Hub) ResendMessage(ctx context.Context, channelID, topicID string, msgI
 		return ErrNotFound
 	}
 	target := msgs[idx]
+	if target.ChannelID != channelID {
+		return ErrNotFound
+	}
 	if target.SenderType != SenderMember {
 		return fmt.Errorf("channels: message %d is not a member message", msgID)
 	}
@@ -493,6 +518,14 @@ func (h *Hub) ResendMessage(ctx context.Context, channelID, topicID string, msgI
 	var src *Message
 	for i := idx - 1; i >= 0; i-- {
 		m := &msgs[i]
+		// Legacy replies have no link. A direct turn starts at a human
+		// message even when another member answered in between.
+		if target.TriggerID != 0 && m.ID != target.TriggerID {
+			continue
+		}
+		if target.TriggerID == 0 && target.Hop == 0 && m.SenderType == SenderMember {
+			continue
+		}
 		if m.SenderType == SenderSystem || m.Status == MessageStreaming {
 			continue
 		}
@@ -508,7 +541,7 @@ func (h *Hub) ResendMessage(ctx context.Context, channelID, topicID string, msgI
 	if src == nil {
 		return fmt.Errorf("channels: no source message to resend for %d", msgID)
 	}
-	return h.triggerMemberWithMessage(ctx, channelID, topicID, target.SenderID, target.Hop, src, false, false, msgID)
+	return h.triggerMemberWithMessage(ctx, channelID, topicID, target.SenderID, target.Hop, src, false, msgID)
 }
 
 // DeleteMessage removes one failed message card from a topic timeline.
@@ -647,20 +680,14 @@ func (h *Hub) NotifyMemberEndpointChanged(channelID, memberID string) {
 	h.notify(channelID, "")
 }
 
-// triggerMember starts a turn for (topicID, memberID), or enqueues a follow-up
-// trigger if that member is already running inside this topic.
-func (h *Hub) triggerMember(ctx context.Context, channelID, topicID, memberID string, hop int) {
-	_ = h.triggerMemberWithMessage(ctx, channelID, topicID, memberID, hop, nil, false, false, 0)
-}
-
-func (h *Hub) triggerMemberWith(ctx context.Context, channelID, topicID, memberID string, hop int, queuedMsg *Message, immediate, direct bool) {
-	_ = h.triggerMemberWithMessage(ctx, channelID, topicID, memberID, hop, queuedMsg, immediate, direct, 0)
+func (h *Hub) triggerMemberWith(ctx context.Context, channelID, topicID, memberID string, hop int, queuedMsg *Message, immediate bool) {
+	_ = h.triggerMemberWithMessage(ctx, channelID, topicID, memberID, hop, queuedMsg, immediate, 0)
 }
 
 // triggerMemberWithMessage starts one member turn. reuseMsgID reuses an
 // existing error/cancelled card as the streaming placeholder instead of
 // appending a new one.
-func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, memberID string, hop int, queuedMsg *Message, immediate, direct bool, reuseMsgID int64) error {
+func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, memberID string, hop int, queuedMsg *Message, immediate bool, reuseMsgID int64) error {
 	ch, err := h.store.GetChannel(channelID)
 	if err != nil {
 		return err
@@ -668,6 +695,9 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	topic, err := h.store.GetTopic(topicID)
 	if err != nil {
 		return err
+	}
+	if topic.ChannelID != channelID {
+		return ErrNotFound
 	}
 	member, ok := ch.MemberByID(memberID)
 	if !ok || !member.Enabled {
@@ -706,11 +736,18 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		return nil
 	}
 
-	includeRoster := !live.hasActiveSession || live.injectedRoster != rosterVer || live.injectedMember != member.ConfigVersion
+	scope := ch.Collaboration.scope()
+	reset := scope.tighterThan(live.scope) || !live.hasActiveSession && scope != (sharingScope{})
+	includeRoster := reset || !live.hasActiveSession || live.injectedRoster != rosterVer || live.injectedMember != member.ConfigVersion
 	_, needTopicMeta := h.autoTitles[topicID]
 	skipped := make(map[int64]bool, len(live.skippedMsgIDs))
 	for id := range live.skippedMsgIDs {
 		skipped[id] = true
+	}
+	for _, q := range live.queue {
+		if q.msg != nil {
+			skipped[q.msg.ID] = true
+		}
 	}
 	if reuseMsgID > 0 {
 		delete(live.skippedMsgIDs, reuseMsgID)
@@ -729,52 +766,105 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		return nil
 	}
 
-	filtered := make([]Message, 0)
-	maxSeen := lastSeen
-	if queuedMsg != nil && !direct {
-		filtered = append(filtered, *queuedMsg)
-		if queuedMsg.ID > maxSeen {
-			maxSeen = queuedMsg.ID
-		}
-	} else {
-		delta, err := h.store.ListTopicMessagesAfter(topicID, lastSeen)
-		if err != nil {
-			h.OnTurnError(channelID, topicID, memberID, err.Error())
-			return nil
-		}
-		for _, m := range delta {
-			if m.Status == MessageStreaming || skipped[m.ID] {
-				continue
-			}
-			if m.ID > maxSeen {
-				maxSeen = m.ID
-			}
-			filtered = append(filtered, m)
-		}
-		if len(filtered) == 0 {
-			recent, _ := h.store.ListTopicMessages(topicID, 6)
-			for _, m := range recent {
-				if m.Status != MessageStreaming && !skipped[m.ID] {
-					filtered = append(filtered, m)
+	w, err := h.store.Workspace(topicID)
+	if err != nil {
+		h.OnTurnError(channelID, topicID, memberID, err.Error())
+		return err
+	}
+	work := WorkTurn{Member: memberID, Author: member.Label(), Hop: hop, Status: MessageStreaming}
+	if queuedMsg != nil {
+		work.Trigger = queuedMsg.ID
+		work.Root = queuedMsg.ID
+		work.Task = brief(queuedMsg.Text, 180)
+		work.ReadOnly = w.Scope[work.Root]
+		if queuedMsg.SenderType == SenderMember {
+			parent := w.Turn(queuedMsg.ID)
+			work.Root = parent.Root
+			work.ReadOnly = parent.ReadOnly
+			for _, q := range parent.Requests {
+				if q.Member == memberID {
+					work.Task = q.Text
 				}
 			}
 		}
 	}
-	// Pictures ride the delta, so queued and relay turns pick them up from the
-	// store exactly like the prompt text does.
-	// shortcut: the recent-6 fallback re-attaches old pictures on self-queued
-	// turns; bandwidth only, cap the count if it ever bites.
-	var images []acp.Image
-	for _, m := range filtered {
-		images = append(images, m.Images...)
+	if reset {
+		resumeSessionID = ""
 	}
-
+	var delta []Message
+	var seq int64
+	if ch.Collaboration.SharedChatEnabled() {
+		delta, seq, err = h.store.memberDelta(topicID, memberID, work.Trigger, work.Root, ch.Collaboration)
+	} else if queuedMsg != nil && queuedMsg.SenderType != SenderMember {
+		delta = []Message{*queuedMsg}
+	}
+	if err != nil {
+		h.OnTurnError(channelID, topicID, memberID, err.Error())
+		return err
+	}
+	filtered := make([]Message, 0, len(delta))
+	maxSeen := lastSeen
+	var images []acp.Image
+	for _, msg := range delta {
+		if skipped[msg.ID] && msg.ID != work.Trigger && msg.ID != work.Root {
+			continue
+		}
+		if ch.Collaboration.IncrementalReportEnabled() && msg.ID != work.Root && msg.ID != work.Trigger && msg.SenderType == SenderMember {
+			if len([]rune(msg.Text)) > 900 {
+				msg.Text = brief(msg.Text, 900)
+			}
+		}
+		if !ch.Collaboration.SharedFilesEnabled() && msg.ID != work.Trigger {
+			msg.Images = nil
+		}
+		filtered = append(filtered, msg)
+		images = append(images, msg.Images...)
+		maxSeen = max(maxSeen, msg.ID)
+	}
+	ch.Collaboration.Mode = ch.RelayMode(w.Mode)
+	extra := w.shared(ch.Collaboration).context(ch, work, filtered)
+	// A cited message must be available even after the reader acknowledged it.
+	if ch.Collaboration.SharedChatEnabled() && hop == 0 && queuedMsg != nil {
+		for _, id := range messageCitation.FindAllString(queuedMsg.Text, 4) {
+			if strings.Contains(extra, "[引用 "+id+"]") {
+				continue
+			}
+			present := false
+			for _, m := range filtered {
+				if id == fmt.Sprintf("#%d", m.ID) && !strings.HasSuffix(m.Text, "…") {
+					present = true
+					break
+				}
+			}
+			if !present {
+				if found, e := h.store.searchShared(topicID, id, ch.Collaboration); e == nil && found != "" {
+					extra += "\n[引用 " + id + "]\n" + found
+				}
+			}
+		}
+	}
+	if ch.Collaboration.SharedChatEnabled() && strings.HasPrefix(work.Task, "查阅 ") && hop > 0 && queuedMsg != nil && queuedMsg.SenderID == memberID {
+		found, err := h.store.searchShared(topicID, strings.TrimPrefix(work.Task, "查阅 "), ch.Collaboration)
+		if err != nil {
+			h.OnTurnError(channelID, topicID, memberID, err.Error())
+			return err
+		}
+		if found == "" {
+			found = "没有匹配记录"
+		}
+		extra += "\n[查阅结果，仅供参考，继续处理用户任务]\n" + found
+	}
 	var placeholder Message
 	if reuseMsgID > 0 {
 		placeholder = Message{ID: reuseMsgID, Status: MessageStreaming}
 		err = h.store.UpdateMessage(placeholder)
 	} else {
+		var triggerID int64
+		if queuedMsg != nil {
+			triggerID = queuedMsg.ID
+		}
 		placeholder, err = h.store.AppendMessage(Message{
+			TriggerID:    triggerID,
 			ChannelID:    channelID,
 			TopicID:      topicID,
 			SenderType:   SenderMember,
@@ -794,27 +884,30 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		return nil
 	}
 
-	// The roster's "use when…" lines come from what each member's machine
-	// reported, which only the app knows; without them a skill is just a name.
-	if h.skillNotes != nil {
-		ch = h.skillNotes(ch)
-		if fresh, ok := ch.MemberByID(member.ID); ok {
-			member = fresh
-		}
-	}
-	prompt := BuildPrompt(ch, topic, member, filtered, h.topicMemberStates(channelID, topicID, ch.Members), includeRoster, needTopicMeta)
+	// Resolve capabilities for duty matching without persisting the catalog.
+	ch = h.withSkills(ch)
+	member, _ = ch.MemberByID(member.ID)
+	work.ID = placeholder.ID
+	prompt := buildTurnPrompt(ch, topic, member, filtered, h.topicMemberStates(channelID, topicID, ch.Members), includeRoster, needTopicMeta, extra)
 
 	h.mu.Lock()
-	if cur := h.live[key]; cur != nil {
+	if cur := h.live[key]; cur != live || cur.state != MemberRunning {
+		h.mu.Unlock()
+		h.finalizeCancelledMessage(topicID, placeholder.ID)
+		return nil
+	} else {
 		cur.activeMsgID = placeholder.ID
+		cur.seq, cur.seen, cur.work, cur.started = seq, maxSeen, work, time.Now()
 		cur.injectedRoster = rosterVer
 		cur.injectedMember = member.ConfigVersion
+		cur.scope = scope
 		cur.hasActiveSession = true
 	}
 	h.mu.Unlock()
 
-	if maxSeen > lastSeen {
-		_ = h.store.UpdateTopicMemberLastSeen(topicID, member.ID, maxSeen)
+	if err := h.store.startWork(work); err != nil {
+		h.OnTurnError(channelID, topicID, memberID, err.Error())
+		return err
 	}
 	h.notify(channelID, topicID)
 
@@ -830,7 +923,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		ResumeSessionID: resumeSessionID,
 		MessageID:       placeholder.ID,
 		Prompt:          prompt,
-		ResetSession:    false,
+		ResetSession:    reset,
 		Images:          images,
 	}
 	if err := h.driver.SendTurn(ctx, req); err != nil {
@@ -885,7 +978,7 @@ func (h *Hub) PromoteQueued(channelID, topicID, memberID, itemID string) {
 		h.interruptMember(channelID, topicID, memberID)
 	}
 	if runNow {
-		h.triggerMemberWith(context.Background(), channelID, topicID, memberID, item.hop, item.msg, false, false)
+		h.triggerMemberWith(context.Background(), channelID, topicID, memberID, item.hop, item.msg, false)
 	}
 	if interrupt || runNow {
 		h.notify(channelID, topicID)
@@ -1031,43 +1124,32 @@ func (h *Hub) OnToolUpdate(channelID, topicID, memberID string, tool ToolSummary
 // message, emits outbound adapter events, drains any queued self-triggers, and
 // routes @mentions to downstream members within MaxAutoHops.
 func (h *Hub) OnTurnDone(ctx context.Context, channelID, topicID, memberID, finalText string) {
+	h.CompleteTurn(ctx, channelID, topicID, memberID, finalText, 0, nil)
+}
+
+// CompleteTurn records ACP-reported context growth and cost when available.
+func (h *Hub) CompleteTurn(ctx context.Context, channelID, topicID, memberID, finalText string, tokens uint64, cost *acp.Cost) {
 	key := SessionKey(channelID, topicID, memberID)
 	h.mu.Lock()
 	m := h.live[key]
 	if m == nil || m.activeMsgID == 0 {
-		if m != nil && m.state != MemberError {
-			m.state = MemberIdle
-		}
+
 		h.mu.Unlock()
 		h.notify(channelID, topicID)
 		return
 	}
 	msgID := m.activeMsgID
 	hop := m.activeHop
-	interrupted := m.interrupting
-	m.interrupting = false
+
 	if strings.TrimSpace(finalText) == "" {
 		finalText = m.streamText.String()
 	}
 	cleanedFinal, autoTitle, autoKind, foundMeta := ExtractTopicMetaTag(finalText)
 	finalText = strings.TrimSpace(cleanedFinal)
 	tools := append([]ToolSummary(nil), m.tools...)
-	m.activeMsgID = 0
-	m.state = MemberIdle
-	m.streamText.Reset()
-	m.tools = nil
-	var nextQueued *queuedTrigger
-	if len(m.queue) > 0 {
-		q := m.queue[0]
-		m.queue = append([]queuedTrigger(nil), m.queue[1:]...)
-		nextQueued = &q
-	}
-	paused := h.paused[topicID]
-	if paused && nextQueued != nil {
-		markQueuedSkippedLocked(m, []queuedTrigger{*nextQueued})
-		nextQueued = nil
-	}
-	adapters := append([]ChannelAdapter(nil), h.adapters...)
+	work, seq, seen := m.work, m.seq, m.seen
+	work.Millis = time.Since(m.started).Milliseconds()
+	work.Tokens, work.Cost, work.Tools = tokens, cost, len(tools)
 	h.mu.Unlock()
 
 	if foundMeta {
@@ -1082,18 +1164,39 @@ func (h *Hub) OnTurnDone(ctx context.Context, channelID, topicID, memberID, fina
 
 	ch, err := h.store.GetChannel(channelID)
 	if err != nil {
-		h.notify(channelID, topicID)
+		h.OnTurnError(channelID, topicID, memberID, err.Error())
 		return
 	}
 	self, ok := ch.MemberByID(memberID)
 	if !ok {
-		h.notify(channelID, topicID)
+		h.OnTurnError(channelID, topicID, memberID, "member removed")
 		return
 	}
-
+	ch = h.withSkills(ch)
+	// Serialize deduplication and publication across parallel completions.
+	h.finishMu.Lock()
+	w, err := h.store.Workspace(topicID)
+	if err != nil {
+		h.finishMu.Unlock()
+		h.OnTurnError(channelID, topicID, memberID, err.Error())
+		return
+	}
+	h.mu.Lock()
+	if h.live[key] != m || m.activeMsgID != msgID {
+		h.mu.Unlock()
+		h.finishMu.Unlock()
+		return
+	}
+	interrupted := m.interrupting
+	m.interrupting = false
+	paused := h.paused[topicID]
+	w.Mode = ch.RelayMode(w.Mode)
 	var targets []Member
 	if !interrupted {
-		targets = ExtractMentions(finalText, ch.Members, self.Handle)
+		if paused || topicResolved(ch, topicID) {
+			work.Stop = "暂停"
+		}
+		finalText, targets = w.interpret(ch, self, &work, finalText)
 	}
 	mentionHandles := make([]string, 0, len(targets))
 	for _, t := range targets {
@@ -1101,6 +1204,7 @@ func (h *Hub) OnTurnDone(ctx context.Context, channelID, topicID, memberID, fina
 	}
 
 	doneMsg := Message{
+		TriggerID:    work.Trigger,
 		ID:           msgID,
 		ChannelID:    channelID,
 		TopicID:      topicID,
@@ -1121,35 +1225,49 @@ func (h *Hub) OnTurnDone(ctx context.Context, channelID, topicID, memberID, fina
 	if interrupted {
 		doneMsg.Status = MessageCancelled
 	}
-	_ = h.store.UpdateMessage(doneMsg)
-	_ = h.store.UpdateTopicMemberLastSeen(topicID, self.ID, msgID)
-
+	err = h.store.finishWork(doneMsg, work, seq, seen)
+	if err != nil {
+		h.mu.Unlock()
+		h.finishMu.Unlock()
+		h.OnTurnError(channelID, topicID, memberID, err.Error())
+		return
+	}
+	m.activeMsgID = 0
+	m.state = MemberIdle
+	m.streamText.Reset()
+	m.tools = nil
+	adapters := append([]ChannelAdapter(nil), h.adapters...)
+	var nextQueued *queuedTrigger
+	for len(m.queue) > 0 {
+		q := m.queue[0]
+		m.queue = m.queue[1:]
+		if q.hop > 0 && q.msg != nil {
+			source := w.Turn(q.msg.ID)
+			if ch.Collaboration.DisableSharedFiles && fileAction(source.Action) || ch.Collaboration.DisableSharedChat && source.Member == memberID {
+				continue
+			}
+			root := source.Root
+			decisionStopped := ch.Collaboration.DecisionPauseEnabled() && (w.stopped(root) || (root == work.Root && (work.Stop == "待决" || work.Stop == "阻塞")))
+			if paused || topicResolved(ch, topicID) || w.Mode == "direct" || w.Mode == "once" && q.hop > 1 || q.hop > ch.EffectiveMaxAutoHops() || decisionStopped {
+				continue
+			}
+		}
+		nextQueued = &q
+		break
+	}
+	h.mu.Unlock()
+	h.finishMu.Unlock()
 	for _, adapter := range adapters {
 		_ = adapter.Push(ctx, OutboundEvent{ChannelID: channelID, TopicID: topicID, Message: doneMsg})
 	}
-
-	if nextQueued != nil && !paused {
-		h.triggerMemberWith(ctx, channelID, topicID, memberID, nextQueued.hop, nextQueued.msg, false, false)
+	if nextQueued != nil {
+		h.triggerMemberWith(ctx, channelID, topicID, memberID, nextQueued.hop, nextQueued.msg, false)
 	}
-
-	if !paused && len(targets) > 0 {
-		maxHops := ch.EffectiveMaxAutoHops()
-		if hop >= maxHops {
-			_, _ = h.store.AppendMessage(Message{
-				ChannelID:  channelID,
-				TopicID:    topicID,
-				SenderType: SenderSystem,
-				SenderName: "System",
-				Source:     SourceCodeBayUI,
-				Text:       fmt.Sprintf("已达到本频道最大自动接力轮次（%d 轮），已暂停自动触发。你可以继续发送消息或手动 @成员 接力。", maxHops),
-				Status:     MessageDone,
-				CreatedAt:  time.Now(),
-			})
-		} else {
-			for _, target := range targets {
-				h.triggerMember(ctx, channelID, topicID, target.ID, hop+1)
-			}
-		}
+	if work.Stop == "上限" {
+		h.PostSystemNote(channelID, topicID, fmt.Sprintf("已达到本频道最大自动接力轮次（%d 轮），本次接力已停止。", ch.EffectiveMaxAutoHops()))
+	}
+	for _, target := range targets {
+		h.triggerMemberWith(ctx, channelID, topicID, target.ID, hop+1, &doneMsg, false)
 	}
 	h.notify(channelID, topicID)
 }
@@ -1182,9 +1300,13 @@ func (h *Hub) OnTurnError(channelID, topicID, memberID, errMsg string) {
 	m := h.live[key]
 	var msgID int64
 	var partial string
+	var failed WorkTurn
 	var tools []ToolSummary
 	if m != nil {
 		msgID = m.activeMsgID
+		failed = m.work
+		failed.Millis = time.Since(m.started).Milliseconds()
+		failed.Tools = len(m.tools)
 		partial = m.streamText.String()
 		tools = append([]ToolSummary(nil), m.tools...)
 		m.activeMsgID = 0
@@ -1198,6 +1320,7 @@ func (h *Hub) OnTurnError(channelID, topicID, memberID, errMsg string) {
 	h.mu.Unlock()
 
 	if msgID > 0 {
+		_ = h.store.startWork(failed)
 		_ = h.store.UpdateMessage(Message{
 			ID:     msgID,
 			Text:   partial,

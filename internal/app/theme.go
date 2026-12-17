@@ -339,14 +339,29 @@ func (a *App) switchControl(c *ui.Context, on *bool) ui.Element {
 	return sw
 }
 
+// Shared workspace typography and control sizes in DIPs.
+const (
+	workspaceTitleFont     float32 = 13.5
+	sectionTitleFont       float32 = 12.5
+	listItemFont           float32 = 12
+	actionFont             float32 = 11.5
+	metaFont               float32 = 11
+	badgeFont              float32 = 10.5
+	badgeHeight            float32 = 20
+	treeRowHeight          float32 = 28
+	conversationLineHeight float32 = 1.55
+)
+
 // Layout tokens, in DIPs. Sizes live here and nowhere else.
 const (
 	railWidth    float32 = 264
 	railMinWidth float32 = 220
 	railMaxWidth float32 = 440
-	// activityRailWidth fits the native traffic lights at X:2 (three buttons
-	// span about 60pt) with 2pt air on both sides.
-	activityRailWidth float32 = 64
+	// TrafficLightInset centers the native 60pt control group in the rail.
+	TrafficLightInset         = 6
+	activityRailWidth float32 = 60 + 2*TrafficLightInset
+	railModeSize      float32 = 44
+	railModeGlyph     float32 = 22
 	lightsRowHeight   float32 = 40
 	railRowLeading    float32 = 22
 	railGutter        float32 = 12

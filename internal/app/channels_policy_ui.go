@@ -233,9 +233,10 @@ func (a *App) channelPolicyRow(c *ui.Context, ch channels.Channel, rule policy.R
 	p := a.palette
 	ui.Column(c.Key("ch-pol:" + rule.ID)).FillWidth().Gap(4).Children(func() {
 		if editable {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).Children(func() {
 				host := policy.HostLabel(rule.Remote)
 				ui.Text(c, host).FontSize(12).FontWeight(600).TextColor(p.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").Tooltip(host)
+				a.headerButton(c, "pencil", t("编辑规则", "Edit rule")+" · "+host, false, func() { a.openEditPolicyModal(ch, rule) })
 				a.headerButton(c, "trash", t("删除规则", "Remove rule")+" · "+host, false, func() { a.removeChannelPolicy(ch.ID, rule.ID) })
 			})
 		}
@@ -268,6 +269,7 @@ func (a *App) openPolicyModal(ch channels.Channel) {
 	st := a.channels
 	st.polModalOpen = true
 	st.polModalChannelID = ch.ID
+	st.polModalEditID = ""
 	st.polModalRemote = ""
 	st.polModalDeny = policy.CapBuild
 	st.polModalMatch = ""
@@ -279,6 +281,20 @@ func (a *App) openPolicyModal(ch channels.Channel) {
 	if host := a.activeRemoteHost(); host != "" {
 		st.polModalRemote = host
 	}
+}
+
+func (a *App) openEditPolicyModal(ch channels.Channel, rule policy.Rule) {
+	a.ensureChannelsLoaded()
+	st := a.channels
+	st.polModalOpen = true
+	st.polModalChannelID = ch.ID
+	st.polModalEditID = rule.ID
+	st.polModalRemote = rule.Remote
+	st.polModalDeny = rule.Deny
+	st.polModalMatch = rule.Match
+	st.polModalWhy = rule.Why
+	st.polModalReroute = strings.TrimPrefix(rule.Reroute, "@")
+	st.polModalErr = ""
 }
 
 func (a *App) removeChannelPolicy(chID, id string) {
@@ -309,14 +325,22 @@ func (a *App) commitPolicyModal() bool {
 		st.polModalErr = t("必须写原因：只说「不行」会让成员反复重试或自己装环境绕过。", "A reason is required: a bare denial makes the member retry or install its way around it.")
 		return false
 	}
-	if _, err := st.store.AddPolicy(policy.Rule{
+	rule := policy.Rule{
+		ID:        st.polModalEditID,
 		ChannelID: st.polModalChannelID,
 		Remote:    strings.TrimSpace(st.polModalRemote),
 		Deny:      st.polModalDeny,
 		Match:     strings.TrimSpace(st.polModalMatch),
 		Why:       strings.TrimSpace(st.polModalWhy),
 		Reroute:   strings.TrimSpace(st.polModalReroute),
-	}); err != nil {
+	}
+	var err error
+	if st.polModalEditID != "" {
+		_, err = st.store.UpdatePolicy(rule)
+	} else {
+		_, err = st.store.AddPolicy(rule)
+	}
+	if err != nil {
 		st.polModalErr = err.Error()
 		return false
 	}
@@ -380,9 +404,14 @@ func (a *App) channelPolicyModals(c *ui.Context) {
 
 	if st.polModalOpen {
 		open := true
+		editing := st.polModalEditID != ""
 		ui.Modal(c, &open, func() {
 			ui.Column(c).Width(480).Gap(9).Children(func() {
-				ui.Text(c, t("添加绝对禁止", "Add a hard prohibition")).FontSize(15).Bold().TextColor(p.Ink)
+				title := t("添加绝对禁止", "Add a hard prohibition")
+				if editing {
+					title = t("编辑执行规则", "Edit execution rule")
+				}
+				ui.Text(c, title).FontSize(15).Bold().TextColor(p.Ink)
 				ui.Text(c, t("这条规则由执行命令的那台机器上的后台服务强制生效，自动审批与成员人设都越不过它。",
 					"Enforced by the daemon on the machine that would run it; auto-approve and persona cannot cross it.")).
 					FontSize(10.5).TextColor(p.Faint).MaxLines(2)
@@ -471,7 +500,11 @@ func (a *App) channelPolicyModals(c *ui.Context) {
 						st.polModalOpen = false
 						open = false
 					}
-					if ui.PrimaryButton(c, t("添加禁令", "Add rule")).Clicked() {
+					submitLabel := t("添加禁令", "Add rule")
+					if editing {
+						submitLabel = t("保存修改", "Save changes")
+					}
+					if ui.PrimaryButton(c, submitLabel).Clicked() {
 						if a.commitPolicyModal() {
 							st.polModalOpen = false
 							open = false

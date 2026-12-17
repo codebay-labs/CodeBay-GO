@@ -14,6 +14,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
+	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/paths"
@@ -109,6 +110,7 @@ type channelsState struct {
 	// Prohibition editor.
 	polModalOpen      bool
 	polModalChannelID string
+	polModalEditID    string
 	polModalRemote    string
 	polModalDeny      policy.Capability
 	polModalMatch     string
@@ -146,6 +148,7 @@ type channelsState struct {
 	chModalDesc    string
 	chModalLeadID  string
 	chModalMaxHops string
+	chModalCollab  channels.Collaboration
 	chModalErr     string
 
 	// Create / Edit topic modal.
@@ -158,42 +161,45 @@ type channelsState struct {
 	topicModalErr       string
 
 	// Add / Edit member modal.
-	memModalOpen           bool
-	memModalChannelID      string
-	memModalEditID         string
-	memModalHandle         string
-	memModalDisplay        string
-	memModalAgent          string
-	memModalModel          string
-	memModalMode           string
-	memberOptions          memberOptionsState
-	memModalRoleKind       channels.RoleKind
-	memModalRoleCustom     string
-	memModalKind           channels.MemberKind
-	memModalRemote         string
-	memModalWorkDir        string
-	memModalRole           string
-	memModalPersona        string
-	memModalSkills         string
-	memModalAutoApprove    bool
-	memModalEnabled        bool
-	memModalProjectPopover bool
-	memModalErr            string
-	memModalReuseNotice    string
-	memModalTab            int
-	memModalAgentsHost     string
-	memModalAgentsLoading  bool
-	memModalAgentsErr      string
-	memModalAgentInstalls  map[string]string
-	memModalAgentNotice    string
-	memModalAgentsSeq      int
-	memModalAgentsTimer    *time.Timer
-	memModalSkillOptions   []skillsapi.Skill
-	memModalSkillsHost     string
-	memModalSkillsLoading  bool
-	memModalSkillsErr      string
-	memModalSkillsSeq      int
-	memModalSkillsTimer    *time.Timer
+	memModalOpen                   bool
+	memModalChannelID              string
+	memModalEditID                 string
+	memModalHandle                 string
+	memModalDisplay                string
+	memModalAgent                  string
+	memModalModel                  string
+	memModalMode                   string
+	memberOptions                  memberOptionsState
+	memModalRoleKind               channels.RoleKind
+	memModalRoleCustom             string
+	memModalKind                   channels.MemberKind
+	memModalRemote                 string
+	memModalWorkDir                string
+	memModalRole                   string
+	memModalPersona                string
+	memModalSkills                 string
+	memSkillMode                   channels.SkillMode
+	memSkillsOpen, memAdvancedOpen bool
+	memSkillSearch                 string
+	memModalAutoApprove            bool
+	memModalEnabled                bool
+	memModalProjectPopover         bool
+	memModalErr                    string
+	memModalReuseNotice            string
+	memModalTab                    int
+	memModalAgentsHost             string
+	memModalAgentsLoading          bool
+	memModalAgentsErr              string
+	memModalAgentInstalls          map[string]string
+	memModalAgentNotice            string
+	memModalAgentsSeq              int
+	memModalAgentsTimer            *time.Timer
+	memModalSkillOptions           []skillsapi.Skill
+	memModalSkillsHost             string
+	memModalSkillsLoading          bool
+	memModalSkillsErr              string
+	memModalSkillsSeq              int
+	memModalSkillsTimer            *time.Timer
 
 	// Delete confirmation modals.
 	confirmDeleteID         string
@@ -378,11 +384,11 @@ func (a *App) refreshChannelsCache(channelID, topicID string) {
 		return
 	}
 	st.list = list
-	// The agent's own command list is authoritative; the folder scan is only a
-	// fallback for a member that has not run yet.
+	// Supplement live commands with a folder scan. Do not reconnect a
+	// detached remote only to refresh an existing command catalog.
 	for _, ch := range list {
 		for _, m := range ch.Members {
-			if len(a.memberCommands(m.ID)) == 0 {
+			if m.Remote == "" || a.remoteBackendFor(m.Remote) != nil || len(a.memberCommands(m.ID)) == 0 {
 				a.scanMemberSkills(ch, m, false)
 			}
 		}
@@ -451,6 +457,21 @@ func (a *App) refreshChannelsCache(channelID, topicID string) {
 	}
 	if targetTopic != "" && !isDraftTopicID(targetTopic) {
 		if msgs, err := st.store.ListTopicMessages(targetTopic, 200); err == nil {
+			if st.dock.workOpen && st.dock.topicID == targetTopic {
+				old := st.messages[targetTopic]
+				changed := len(old) != len(msgs)
+				if !changed {
+					for i, m := range msgs {
+						if m.ID != old[i].ID || m.Status != old[i].Status {
+							changed = true
+							break
+						}
+					}
+				}
+				if changed {
+					a.loadTopicWork(targetTopic)
+				}
+			}
 			st.messages[targetTopic] = msgs
 		}
 	}
@@ -681,6 +702,7 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 	if req.ResumeSessionID != "" {
 		a.recordChannelSessionID(req.ResumeSessionID)
 	}
+	hub := a.channels.hub
 	sess := a.channelSession(req.Channel.ID, req.Topic.ID, req.Member.ID, req.Member.Remote)
 
 	// Inline base64 rides the RPC to local and remote daemons alike; the daemon
@@ -699,8 +721,10 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 			return
 		}
 
+		remote := req.Member.Remote
+		client.mcp.Bind(req.SessionKey, func(t channelmcp.Ticket, c channelmcp.Call) channelmcp.Result { return hub.ChannelTool(remote, t, c) })
 		if req.ResetSession {
-			_ = client.callRPC(protocol.MethodAgentClose, map[string]any{"id": req.SessionKey}, nil)
+			_ = client.callRPC(protocol.MethodAgentClose, map[string]any{"id": req.SessionKey, "replacing": true}, nil)
 		} else {
 			a.channels.sessMu.Lock()
 			sess.turnBase = len(sess.entries)
@@ -711,6 +735,7 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 			if err := client.callRPC(protocol.MethodAgentPrompt, map[string]any{
 				"id":                  req.SessionKey,
 				"text":                req.Prompt,
+				"channel_turn":        req.MessageID,
 				"attachments":         atts,
 				"member_auto_approve": req.Member.AutoApprove,
 			}, &out); err == nil {
@@ -719,7 +744,7 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 				a.channels.sessMu.Unlock()
 				return
 			}
-			_ = client.callRPC(protocol.MethodAgentClose, map[string]any{"id": req.SessionKey}, nil)
+			_ = client.callRPC(protocol.MethodAgentClose, map[string]any{"id": req.SessionKey, "replacing": true}, nil)
 		}
 
 		agent, err := launch.Builtin(launch.Kind(req.Member.AgentKind))
@@ -783,6 +808,7 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 			"argv":         argv,
 			"title":        fmt.Sprintf("#%s / %s · %s", req.Channel.Name, req.Topic.Title, req.Member.Label()),
 			"prompt":       req.Prompt,
+			"channel_turn": req.MessageID,
 			"attachments":  atts,
 			"resume":       req.ResumeSessionID,
 			"restore":      false,
@@ -870,6 +896,7 @@ func (d *appChannelDriver) CloseMember(channelID, topicID, memberID string) {
 		if err != nil || client == nil {
 			return
 		}
+		client.mcp.Bind(key, nil)
 		_ = client.callRPC(protocol.MethodAgentClose, map[string]any{"id": key}, nil)
 	}()
 }
@@ -1122,6 +1149,13 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 			sess.elicit = nil
 			sess.elicitPending = 0
 			finalText := collectTurnAgentText(sess.entries, sess.turnBase)
+			var tokens uint64
+			var cost *acp.Cost
+			for i := max(0, sess.turnBase); i < len(sess.entries); i++ {
+				if entry := sess.entries[i]; entry.Kind == acp.EntryAgent && (entry.Tokens > 0 || entry.Cost != nil) {
+					tokens, cost = entry.Tokens, entry.Cost
+				}
+			}
 			turnErr := strings.TrimSpace(e.Error)
 			if turnErr == "" && finalText == "" {
 				turnErr = collectTurnErrorText(sess.entries, sess.turnBase)
@@ -1130,7 +1164,7 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 			if turnErr != "" && finalText == "" {
 				st.hub.OnTurnError(chID, topicID, memID, turnErr)
 			} else {
-				st.hub.OnTurnDone(context.Background(), chID, topicID, memID, finalText)
+				st.hub.CompleteTurn(context.Background(), chID, topicID, memID, finalText, tokens, cost)
 				// The claim is now testable: let the machine that owns the
 				// toolchain decide whether the topic is done.
 				a.maybeVerifyAfterTurn(chID, topicID, memID)

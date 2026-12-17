@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 )
@@ -264,8 +265,7 @@ func TestExtractMentionsChineseAdjacency(t *testing.T) {
 	}
 }
 
-// The roster must say who is mid-turn and how each member hands work back —
-// otherwise the lead guesses ownership from whether a reply happens to exist.
+// Private instructions are for the member alone. The roster shares availability.
 func TestRosterCarriesStateAndPersona(t *testing.T) {
 	ch := Channel{Members: []Member{
 		{ID: "lead", Handle: "mac", DisplayName: "Mac", Enabled: true},
@@ -275,9 +275,16 @@ func TestRosterCarriesStateAndPersona(t *testing.T) {
 	}}
 	states := map[string]MemberState{"dev": MemberRunning}
 	out := BuildPrompt(ch, Topic{}, ch.Members[0], nil, states, true, false)
+	if strings.Contains(out, "改完代码必须") {
+		t.Fatal("private instructions leaked to the lead")
+	}
+	own := BuildPrompt(ch, Topic{}, ch.Members[1], nil, states, true, false)
+	if !strings.Contains(own, ch.Members[1].Persona) {
+		t.Fatal("lost the member's own instructions")
+	}
 	for _, want := range []string{
 		"状态: 执行中", "状态: 空闲",
-		"协作约定: 改完代码必须 Mac ，让他编译。写 @ 时前后都要留空格。",
+		"频道协作规则",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("roster missing %q:\n%s", want, out)
@@ -866,7 +873,7 @@ func TestHubCancelMemberIsolated(t *testing.T) {
 	}
 }
 
-func TestOpenMarksStaleStreamingMessagesCancelled(t *testing.T) {
+func TestDesktopRecoveryMarksStaleStreamingMessagesCancelled(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "channels.sqlite")
 	st, err := Open(dbPath)
 	if err != nil {
@@ -898,12 +905,23 @@ func TestOpenMarksStaleStreamingMessagesCancelled(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
+	cutoff := stale.CreatedAt.Add(time.Second)
+	active, err := reopened.AppendMessage(Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: SenderMember, SenderID: "m2", Status: MessageStreaming, CreatedAt: cutoff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.RecoverInterrupted(cutoff); err != nil {
+		t.Fatal(err)
+	}
 	msgs, err := reopened.ListTopicMessages(top.ID, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, m := range msgs {
-		if m.ID == stale.ID && m.Status != MessageCancelled {
+		if m.ID == active.ID && m.Status != MessageStreaming {
+			t.Fatal("current turn was cancelled")
+		}
+		if m.ID == stale.ID && (m.Status != MessageCancelled || m.Text != "half") {
 			t.Fatalf("stale streaming message status = %q, want cancelled", m.Status)
 		}
 		if m.ID == done.ID && m.Status != MessageDone {
@@ -1065,5 +1083,31 @@ func TestHubResendErrorMessageReusesCardAndDelete(t *testing.T) {
 	}
 	if err := hub.DeleteMessage(ch.ID, top.ID, msgs[0].ID); err == nil {
 		t.Fatal("deleting a non-error message should fail")
+	}
+}
+
+func TestSecondStoreDoesNotInterruptLiveReply(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "channels.sqlite")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ch, err := st.CreateChannel(Channel{ProjectKey: "p", Name: "running"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic := ch.Topics[0].ID
+	if _, err := st.AppendMessage(Message{ChannelID: ch.ID, TopicID: topic, SenderType: SenderMember, SenderID: "m", Status: MessageStreaming, Text: "partial"}); err != nil {
+		t.Fatal(err)
+	}
+	other, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.Close()
+	rows, err := st.ListTopicMessages(topic, 1)
+	if err != nil || len(rows) != 1 || rows[0].Status != MessageStreaming {
+		t.Fatalf("opening another store changed the live reply: %v %v", rows, err)
 	}
 }

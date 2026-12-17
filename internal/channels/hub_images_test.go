@@ -96,3 +96,38 @@ func TestQueuedTurnCarriesImages(t *testing.T) {
 		t.Fatalf("drained queued turn images = %+v (ok=%v), want the queued picture", req.Images, ok)
 	}
 }
+
+func TestHubResendQueuedPicturesUsesOriginalSource(t *testing.T) {
+	ctx := context.Background()
+	h, drv, ch, top, m := imagesTestHub(t)
+	send := func(text string, images []acp.Image) {
+		t.Helper()
+		if _, err := h.SendUserMessageWithMentions(ctx, ch.ID, top.ID, text, []string{m.ID}, images); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send("first", nil)
+	drv.pop()
+	imgs := make([]acp.Image, 9)
+	for i := range imgs {
+		imgs[i] = acp.Image{MimeType: "image/png", Data: "aW1n"}
+	}
+	send("nine pictures", imgs)
+	send("later request", nil)
+	h.OnTurnDone(ctx, ch.ID, top.ID, m.ID, "first answer")
+	queued, ok := drv.pop()
+	if !ok || len(queued.Images) != 9 {
+		t.Fatal("queued request lost images")
+	}
+	h.OnTurnError(ch.ID, top.ID, m.ID, "timeout")
+	if err := h.ResendMessage(ctx, ch.ID, top.ID, queued.MessageID); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := drv.pop()
+	if !ok || got.MessageID != queued.MessageID || len(got.Images) != 9 || !strings.Contains(got.Prompt, "nine pictures") || strings.Contains(got.Prompt, "later request") {
+		t.Fatalf("resend selected the wrong message: images=%d, correct prompt=%v", len(got.Images), strings.Contains(got.Prompt, "nine pictures"))
+	}
+	if err := h.ResendMessage(ctx, ch.ID, top.ID, queued.MessageID); err == nil {
+		t.Fatal("a running card must not resend twice")
+	}
+}

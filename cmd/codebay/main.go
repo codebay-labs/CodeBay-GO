@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/app"
+	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/daemoncmd"
 	"github.com/codebay-labs/codebay-go/internal/giteditor"
 	"github.com/codebay-labs/codebay-go/internal/lock"
@@ -36,6 +37,10 @@ func daemonSocketArg(args []string) string {
 }
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "--channel-mcp" {
+		channelmcp.Serve(os.Args[2], os.Stdin, os.Stdout)
+		return
+	}
 	// ssh askpass: ssh execs this binary with no tty to read one password.
 	// Branch before any window, lock or platform setup.
 	if sock := os.Getenv("CODEBAY_SSH_ASKPASS_SOCK"); sock != "" {
@@ -115,7 +120,7 @@ func main() {
 			MinWidth:             900,
 			MinHeight:            600,
 			TitleBarStyle:        mygo.TitleBarHidden,
-			TrafficLightPosition: &mygo.Point{X: 2, Y: 14},
+			TrafficLightPosition: &mygo.Point{X: app.TrafficLightInset, Y: 14},
 			TitleBarHeight:       40,
 			StateKey:             "main",
 			Content:              ui.View(state.View),

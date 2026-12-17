@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -51,7 +52,7 @@ func sshAskpassPath(host string) string {
 		}
 		return '-'
 	}, host)
-	return filepath.Join(os.TempDir(), "cb-ssh-pw-"+safe)
+	return filepath.Join(os.TempDir(), "cb-pw-"+strconv.Itoa(os.Getpid())+"-"+safe)
 }
 
 // setSSHPassword remembers one password and opens its broker. The broker reads
@@ -114,12 +115,8 @@ var loadSSHKeychain = func(host string) string {
 
 // ponytail: the password rides security's argv for one instant, readable by
 // same-user processes; Security.framework over cgo if that ever matters.
-func saveSSHKeychain(host, pw string) {
+var saveSSHKeychain = func(host, pw string) {
 	_ = exec.Command("security", "add-generic-password", "-U", "-s", sshKeychainService, "-a", host, "-w", pw).Run()
-}
-
-func deleteSSHKeychain(host string) {
-	_ = exec.Command("security", "delete-generic-password", "-s", sshKeychainService, "-a", host).Run()
 }
 
 // preloadSSHPassword joins a remembered password before the first ssh attempt
@@ -166,7 +163,8 @@ func sshBatchMode(host string) []string {
 // ("Permission denied, please try again.") and kept the final method list out
 // of the truncated stderr line.
 func sshNeedsPassword(detail string) bool {
-	if !strings.Contains(detail, "Permission denied") {
+	// A broken helper prevents SSH from trying the saved password.
+	if strings.Contains(detail, "ssh_askpass:") || !strings.Contains(detail, "Permission denied") {
 		return false
 	}
 	lower := strings.ToLower(detail)
@@ -232,17 +230,13 @@ func (a *App) submitRemotePassword(host, pw string) {
 }
 
 // noteRemoteAuthFailure turns a password-only refusal into the view's prompt.
-// A refusal with a password already tried drops it: it was wrong, and keeping
-// it would retry the same wrong answer forever.
+// Clear only the in-memory copy. A denial does not prove that SSH
+// delivered the saved password, so keep the keychain entry until replaced.
 func (a *App) noteRemoteAuthFailure(host string, err error) bool {
 	if err == nil || !sshNeedsPassword(err.Error()) {
 		return false
 	}
-	if sshPasswordFor(host) != "" {
-		// The tried password was wrong: forget it in memory and in the store.
-		clearSSHPassword(host)
-		deleteSSHKeychain(host)
-	}
+	clearSSHPassword(host)
 	a.remotesMu.Lock()
 	a.remoteMaps()
 	st := a.remoteStates[host]

@@ -31,9 +31,9 @@ const (
 	agentGap         float32 = 14
 	agentChipH       float32 = 24
 	agentChipRadius  float32 = 7
-	agentChipFont    float32 = 11.5
+	agentChipFont    float32 = actionFont
 	agentBodyFont    float32 = 13
-	agentSmallFont   float32 = 11.5
+	agentSmallFont   float32 = actionFont
 )
 
 // thoughtOpen and toolOpen return the stable disclosure state of one entry.
@@ -487,18 +487,30 @@ func (a *App) agentUserCard(c *ui.Context, tab *Tab, index int, entry acp.Entry)
 	})
 }
 
-func (a *App) agentMessageView(c *ui.Context, tab *Tab, index int, entry acp.Entry) {
-	p := a.palette
+// Keep headings proportional to the short lines of a chat pane.
+func conversationMarkdownTheme(p Palette) *markdown.Theme {
 	theme := markdown.DefaultTheme(p.Theme())
 	theme.Link = p.Brand
 	theme.FontSize = agentBodyFont
-	theme.LineHeight = 1.58
+	theme.LineHeight = conversationLineHeight
 	theme.BlockSpacing = 0.70
 	theme.CodeBlockBackground = p.Raised
 	theme.CodeBlockBorder = p.Hairline
 	theme.CodeBlockRadius = 8
 	theme.CodeFont = homeMonoFont
 
+	for i, size := range [...]float32{16, 15, 14, 13, 13, 13} {
+		theme.Headings[i].Size = size / agentBodyFont
+		theme.Headings[i].Weight = 600
+		theme.Headings[i].Top = .95
+		theme.Headings[i].Bottom = .4
+	}
+	return theme
+}
+
+func (a *App) agentMessageView(c *ui.Context, tab *Tab, index int, entry acp.Entry) {
+	p := a.palette
+	theme := conversationMarkdownTheme(p)
 	running := tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusStarting
 	streaming := running && index == len(tab.agentEntries)-1
 
@@ -908,12 +920,12 @@ func (a *App) agentTurnFooter(c *ui.Context, tab *Tab, index int, entry acp.Entr
 
 func (a *App) agentFooterAction(c *ui.Context, label, tip string, onClick func()) {
 	p := a.palette
-	btn := ui.ButtonBase(c).Height(20).Padding(0, 6).Radius(5).Label(label).Tooltip(tip)
+	btn := ui.ButtonBase(c).Height(controlSize).Padding(0, 6).Radius(6).Label(label).Tooltip(tip)
 	if btn.Hovered() {
 		btn.Background(p.ChipHover)
 	}
 	btn.Children(func() {
-		ui.Text(c, label).FontSize(10.5).TextColor(p.Muted)
+		ui.Text(c, label).FontSize(actionFont).TextColor(p.Muted)
 	})
 	if btn.Clicked() {
 		onClick()

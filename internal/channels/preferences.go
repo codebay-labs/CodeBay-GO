@@ -1,0 +1,332 @@
+package channels
+
+import (
+	"database/sql/driver"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/codebay-labs/codebay-go/internal/policy"
+)
+
+type SkillMode string
+
+const (
+	SkillAuto   SkillMode = "auto"
+	SkillManual SkillMode = "manual"
+	SkillOff    SkillMode = "off"
+)
+
+// Old rows with selected skills keep the owner's explicit choices.
+func (m Member) EffectiveSkillMode() SkillMode {
+	switch m.SkillMode {
+	case SkillAuto, SkillManual, SkillOff:
+		return m.SkillMode
+	}
+	if len(m.Skills) > 0 {
+		return SkillManual
+	}
+	return SkillAuto
+}
+
+// RecommendedSkills is a runtime projection. Switching modes never discards
+// the saved selection or saves a machine's entire catalog as manual choices.
+func (m Member) RecommendedSkills() []string {
+	switch m.EffectiveSkillMode() {
+	case SkillAuto:
+		return m.DiscoveredSkills
+	case SkillManual:
+		return m.Skills
+	default:
+		return nil
+	}
+}
+
+// TaskRoute maps a user-configurable task type (built-in or custom) to an
+// optional owner member ID. Empty MemberID means automatic matching.
+type TaskRoute struct {
+	Description string   `json:"description,omitempty"`
+	Keywords    []string `json:"keywords,omitempty"`
+	Key         string   `json:"key,omitempty"`
+	Name        string   `json:"name"`
+	MemberID    string   `json:"member_id,omitempty"`
+}
+
+// Collaboration is shared by every topic. Owner IDs survive handle changes.
+// Capability flags default to enabled (false means enabled) so existing
+// records and zero values keep all collaboration features on.
+type Collaboration struct {
+	Instructions             string      `json:"instructions,omitempty"`
+	Mode                     string      `json:"mode,omitempty"`
+	Developer                string      `json:"developer,omitempty"`
+	Builder                  string      `json:"builder,omitempty"`
+	Investigator             string      `json:"investigator,omitempty"`
+	Routes                   []TaskRoute `json:"routes,omitempty"`
+	RoutesCustomized         bool        `json:"routes_customized,omitempty"`
+	DisableSharedChat        bool        `json:"disable_shared_chat,omitempty"`
+	DisableSharedWorkspace   bool        `json:"disable_shared_workspace,omitempty"`
+	DisableSharedFiles       bool        `json:"disable_shared_files,omitempty"`
+	DisableDuplicateDetect   bool        `json:"disable_duplicate_detect,omitempty"`
+	DisableIncrementalReport bool        `json:"disable_incremental_report,omitempty"`
+	DisableDecisionPause     bool        `json:"disable_decision_pause,omitempty"`
+}
+
+func (c Collaboration) SharedChatEnabled() bool        { return !c.DisableSharedChat }
+func (c Collaboration) SharedWorkspaceEnabled() bool   { return !c.DisableSharedWorkspace }
+func (c Collaboration) SharedFilesEnabled() bool       { return !c.DisableSharedFiles }
+func (c Collaboration) DuplicateDetectEnabled() bool   { return !c.DisableDuplicateDetect }
+func (c Collaboration) IncrementalReportEnabled() bool { return !c.DisableIncrementalReport }
+func (c Collaboration) DecisionPauseEnabled() bool     { return !c.DisableDecisionPause }
+
+// EffectiveRoutes returns the channel's configured task routing slots.
+// Uncustomized channels default to the three built-in engineering roles.
+func (c Collaboration) EffectiveRoutes() []TaskRoute {
+	if c.RoutesCustomized || len(c.Routes) > 0 {
+		out := make([]TaskRoute, 0, len(c.Routes))
+		for _, r := range c.Routes {
+			if strings.TrimSpace(r.Name) == "" {
+				continue
+			}
+			out = append(out, r)
+		}
+		return out
+	}
+	return []TaskRoute{
+		{Key: string(RoleDev), Name: "开发任务", MemberID: c.Developer},
+		{Key: string(RoleBuild), Name: "编译验收", MemberID: c.Builder},
+		{Key: string(RoleDebug), Name: "线上排查", MemberID: c.Investigator},
+	}
+}
+
+func (c Collaboration) Value() (driver.Value, error) {
+	b, err := json.Marshal(c)
+	return string(b), err
+}
+func (c *Collaboration) Scan(v any) error {
+	switch value := v.(type) {
+	case string:
+		return json.Unmarshal([]byte(value), c)
+	case []byte:
+		return json.Unmarshal(value, c)
+	default:
+		return fmt.Errorf("invalid collaboration settings")
+	}
+}
+
+func (c Channel) RelayMode(topicMode string) string {
+	if c.Collaboration.Mode == "direct" || topicMode == "direct" {
+		return "direct"
+	}
+	if c.Collaboration.Mode == "once" || topicMode == "once" {
+		return "once"
+	}
+	return "normal"
+}
+
+func (c Channel) SupportsDuty(m Member, role RoleKind) bool {
+	if !m.Enabled {
+		return false
+	}
+	switch role {
+	case RoleBuild:
+		if containsAny(m.Role, []string{"不编译", "禁止编译", "不构建", "不做编译", "不负责编译", "不执行编译", "只读"}) {
+			return false
+		}
+		return m.Executes() && policy.Check(c.Policies, m.Remote, []policy.Capability{policy.CapExec, policy.CapBuild}, "") == nil
+	case RoleDev:
+		return m.Executes() && !containsAny(m.Role, []string{"不改代码", "不修改代码", "不做开发", "不负责开发", "只读"})
+	case RoleDebug:
+		return true
+	}
+	return false
+}
+
+func routeName(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), " ")) }
+
+func (c Collaboration) ValidateRoutes() error {
+	seen := map[string]int{}
+	for i, r := range c.Routes {
+		if routeName(r.Name) == "" || strings.ContainsAny(r.Name, "[]\r\n") {
+			return fmt.Errorf("invalid task name")
+		}
+		for _, label := range []string{r.Name, r.Key} {
+			k := routeName(label)
+			if k == "" {
+				continue
+			}
+			if prior, ok := seen[k]; ok && prior != i {
+				return fmt.Errorf("duplicate task name: %s", label)
+			}
+			seen[k] = i
+		}
+	}
+	return nil
+}
+
+func (c Channel) splitRequest(value string) (string, string, bool) {
+	if strings.HasPrefix(value, "role:") {
+		rest := strings.TrimPrefix(value, "role:")
+		fields := strings.Fields(rest)
+		best := 0
+		for _, r := range c.Collaboration.EffectiveRoutes() {
+			for _, label := range []string{r.Name, r.Key} {
+				n := len(strings.Fields(label))
+				if n > best && n < len(fields) && routeName(strings.Join(fields[:n], " ")) == routeName(label) {
+					best = n
+				}
+			}
+		}
+		if best > 0 {
+			return "role:" + strings.Join(fields[:best], " "), strings.Join(fields[best:], " "), true
+		}
+	}
+	return strings.Cut(value, " ")
+}
+
+// Only explicitly configured keywords bypass the lead. A tie is not a dispatch.
+func (c Channel) MatchTask(text string) (Member, bool) {
+	body := strings.ToLower(text)
+	best, count := 0, 0
+	var winner TaskRoute
+	for _, r := range c.Collaboration.EffectiveRoutes() {
+		if readonly.MatchString(text) && (r.Key == string(RoleDev) || r.Key == string(RoleBuild)) {
+			continue
+		}
+		score := 0
+		seen := map[string]bool{}
+		for _, word := range r.Keywords {
+			word = strings.TrimSpace(strings.ToLower(word))
+			if word != "" && !seen[word] && strings.Contains(body, word) {
+				score++
+				seen[word] = true
+			}
+		}
+		if score > best {
+			winner = r
+			best = score
+			count = 1
+		} else if score == best {
+			count++
+		}
+	}
+	if best == 0 || count != 1 {
+		return Member{}, false
+	}
+	return c.RouteTask(winner)
+}
+
+func (c Channel) RouteDuty(role RoleKind) (Member, bool) {
+	target := routeName(string(role))
+	if target == "" {
+		return Member{}, false
+	}
+	for _, r := range c.Collaboration.EffectiveRoutes() {
+		if target == routeName(r.Key) || target == routeName(r.Name) {
+			return c.RouteTask(r)
+		}
+	}
+	return Member{}, false
+}
+
+func (c Channel) RouteTask(route TaskRoute) (Member, bool) {
+	role := RoleKind(route.Key)
+	words := strings.Fields(routeName(route.Name))
+	builtin := true
+	switch role {
+	case RoleDev:
+		words = []string{"开发", "修改代码", "编写代码", "编程", "developer"}
+	case RoleBuild:
+		words = []string{"编译", "构建", "验收", "build", "测试"}
+	case RoleDebug:
+		words = []string{"排查", "日志", "诊断", "debug", "diagnos"}
+	default:
+		builtin = false
+	}
+	for _, k := range route.Keywords {
+		if s := routeName(k); s != "" {
+			words = append(words, s)
+		}
+	}
+	best, count := 0, 0
+	var owner Member
+	for _, m := range c.Members {
+		if !m.Enabled || builtin && !c.SupportsDuty(m, role) {
+			continue
+		}
+		if route.MemberID != "" && route.MemberID == m.ID {
+			return m, true
+		}
+		score := 0
+		if (builtin && m.RoleKind == role) || (!builtin && routeName(m.RoleLabel()) == routeName(route.Name)) {
+			score += 4
+		}
+		profile := strings.ToLower(m.Role + " " + m.Label())
+		skills := strings.ToLower(strings.Join(m.RecommendedSkills(), " "))
+		if containsAny(profile, words) {
+			score += 2
+		}
+		if containsAny(skills, words) {
+			score++
+		}
+		for _, kw := range route.Keywords {
+			if v := routeName(kw); v != "" && (strings.Contains(profile, v) || strings.Contains(skills, v)) {
+				score += 2
+			}
+		}
+		if score > best {
+			owner = m
+			best = score
+			count = 1
+		} else if score == best {
+			count++
+		}
+	}
+	return owner, best > 0 && count == 1
+}
+
+func (c Channel) rulesText() string {
+	var b strings.Builder
+	b.WriteString("\n[频道协作规则 · 优先于成员补充指令，服从用户要求和执行限制]\n")
+	b.WriteString("按职责和能力分工。不要执行旧人设里约定的固定 @ 转派、重复转述或例行通知。用户明确点名时尊重其选择。\n")
+	switch c.Collaboration.Mode {
+	case "direct":
+		b.WriteString("仅响应用户请求，禁止自动派发。\n")
+	case "once":
+		b.WriteString("最多自动接力一轮。\n")
+	default:
+		fmt.Fprintf(&b, "最多自动接力 %d 轮。\n", c.EffectiveMaxAutoHops())
+	}
+	for _, route := range c.Collaboration.EffectiveRoutes() {
+		if c.Collaboration.Mode == "direct" {
+			break
+		}
+		if route.Description != "" || len(route.Keywords) > 0 {
+			fmt.Fprintf(&b, "任务 %s（%s） %s\n", route.Name, strings.Join(route.Keywords, "、"), route.Description)
+		}
+		if m, ok := c.RouteTask(route); ok {
+			target := route.Key
+			if target == "" {
+				target = route.Name
+			}
+			fmt.Fprintf(&b, "%s负责人 %s (@%s)，优先用 role:%s 分派给该负责人。\n", route.Name, m.Label(), m.Handle, target)
+		}
+	}
+	var disabled []string
+	if !c.Collaboration.SharedChatEnabled() {
+		disabled = append(disabled, "共享聊天记录")
+	}
+	if !c.Collaboration.SharedWorkspaceEnabled() {
+		disabled = append(disabled, "共享工作区")
+	}
+	if !c.Collaboration.SharedFilesEnabled() {
+		disabled = append(disabled, "共享文件")
+	}
+	if len(disabled) > 0 {
+		fmt.Fprintf(&b, "本频道已关闭：%s，相关 MCP 工具不可用。\n", strings.Join(disabled, "、"))
+	}
+	if v := strings.TrimSpace(c.Collaboration.Instructions); v != "" {
+		fmt.Fprintf(&b, "频道约定：%s\n", v)
+	}
+	b.WriteString("技能详情按需用 member_skills 查询，target 传成员标识。未推荐技能不代表没有技能。\n")
+	return b.String()
+}

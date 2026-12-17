@@ -1,0 +1,262 @@
+package channels
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/codebay-labs/codebay-go/internal/acp"
+)
+
+func team(t *testing.T) (*Hub, *fakeDriver, Channel, Topic, Member, Member) {
+	t.Helper()
+	h, d, c, top, a := imagesTestHub(t)
+	b, err := h.store.AddMember(Member{ChannelID: c.ID, Handle: "qa", DisplayName: "测试", AgentKind: "codex", WorkDir: "/tmp/b", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err = h.store.GetChannel(c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h, d, c, top, a, b
+}
+
+func TestWorkspaceParallelLatePublication(t *testing.T) {
+	h, d, c, top, a, b := team(t)
+	ctx := context.Background()
+	msg, err := h.SendUserMessageWithMentions(ctx, c.ID, top.ID, "并行核实", []string{a.ID, b.ID}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _ := d.pop()
+	second, ok := d.pop()
+	if !ok || first.MessageID >= second.MessageID {
+		t.Fatal("expected both members")
+	}
+	h.CompleteTurn(ctx, c.ID, top.ID, b.ID, "[[假设:出队重复]]\n[[结论:初步分析]]", 47, &acp.Cost{Amount: 0.01, Currency: "USD"})
+	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, fmt.Sprintf("[[证据:晚到日志]]\n[[排除:#%d 新证据]]\n[[通知:@qa 已更新]]", second.MessageID))
+	if _, ok := d.pop(); ok {
+		t.Fatal("notification triggered work")
+	}
+	w, err := h.store.Workspace(top.ID)
+	if err != nil || len(w.Digest()) != 2 || w.Turn(first.MessageID).Root != msg.ID || w.Notes[0].Kind != "已撤销" || w.Tokens != 47 || w.Costs["USD"] != 0.01 {
+		t.Fatalf("digest %+v %v", w, err)
+	}
+	h.SendUserMessage(ctx, c.ID, top.ID, "@qa 继续")
+	next, _ := d.pop()
+	if !strings.Contains(next.Prompt, fmt.Sprintf("#%d 开发主力", first.MessageID)) && !strings.Contains(next.Prompt, fmt.Sprintf("#%d @", first.MessageID)) {
+		t.Fatalf("missed late reply: %s", next.Prompt)
+	}
+	h.OnTurnDone(ctx, c.ID, top.ID, b.ID, "@dev 已收到")
+	if _, ok := d.pop(); ok {
+		t.Fatal("mention triggered work")
+	}
+}
+
+func TestWorkspaceDecisionAndDedup(t *testing.T) {
+	h, d, c, top, a, b := team(t)
+	ctx := context.Background()
+	root, _ := h.SendUserMessage(ctx, c.ID, top.ID, "只读调查，不要改代码")
+	first, _ := d.pop()
+	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "[[请求:@qa 查日志]]")
+	second, ok := d.pop()
+	if !ok || !strings.Contains(second.Prompt, "只读调查") || !strings.Contains(second.Prompt, "本轮仅限只读") {
+		t.Fatal(second.Prompt)
+	}
+	h.OnTurnDone(ctx, c.ID, top.ID, b.ID, "[[请求:@dev 核对]]")
+	third, _ := d.pop()
+	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "[[请求:@qa 查 日志。]]")
+	if _, ok := d.pop(); ok {
+		t.Fatal("duplicate work launched")
+	}
+	w, err := h.store.Workspace(top.ID)
+	if err != nil || w.Turn(third.MessageID).Skipped != "重复" || w.Turn(second.MessageID).Trigger != first.MessageID || w.Turn(third.MessageID).Root != root.ID {
+		t.Fatalf("trace %+v %v", w, err)
+	}
+	h.SendUserMessage(ctx, c.ID, top.ID, "继续")
+	d.pop()
+	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "[[请求:@qa 修改代码]]")
+	if _, ok := d.pop(); ok {
+		t.Fatal("scope leaked")
+	}
+	h.SendUserMessageWithMentions(ctx, c.ID, top.ID, "继续", []string{a.ID, b.ID}, nil)
+	d.pop()
+	d.pop()
+	for _, m := range []Member{a, b} {
+		h.OnTurnDone(ctx, c.ID, top.ID, m.ID, "[[待决:选择哪一个方案？]]\n[[请求:@qa 核对]]")
+	}
+	if _, ok := d.pop(); ok {
+		t.Fatal("decision launched work")
+	}
+	w, err = h.store.Workspace(top.ID)
+	if err != nil || len(w.Notes) != 1 {
+		t.Fatalf("duplicate decision %+v %v", w.Notes, err)
+	}
+	if err = h.store.CloseNote(top.ID, w.Notes[0]); err != nil {
+		t.Fatal(err)
+	}
+	w, _ = h.store.Workspace(top.ID)
+	if w.Notes[0].Kind != "已处理" {
+		t.Fatal(w.Notes)
+	}
+}
+
+func TestWorkspaceRecallAndRetry(t *testing.T) {
+	h, d, c, top, a, b := team(t)
+	ctx := context.Background()
+	h.SendUserMessage(ctx, c.ID, top.ID, "核对订单")
+	first, _ := d.pop()
+	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "唯一证据abc")
+	h.SendUserMessage(ctx, c.ID, top.ID, "@qa 查看")
+	d.pop()
+	h.OnTurnError(c.ID, top.ID, b.ID, "failed")
+	h.SendUserMessage(ctx, c.ID, top.ID, "@qa 再试")
+	next, _ := d.pop()
+	if !strings.Contains(next.Prompt, "唯一证据abc") {
+		t.Fatal("failure swallowed unread data")
+	}
+	h.OnTurnDone(ctx, c.ID, top.ID, b.ID, fmt.Sprintf("[[查阅:#%d]]", first.MessageID))
+	recall, ok := d.pop()
+	if !ok || recall.Member.ID != b.ID || !strings.Contains(recall.Prompt, "唯一证据abc") || !strings.Contains(recall.Prompt, "查阅结果") {
+		t.Fatal(recall.Prompt)
+	}
+	isolated, err := h.store.CreateTopic(Topic{ChannelID: c.ID, Title: "other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other, err := h.store.Search(isolated.ID, "abc"); err != nil || strings.Contains(other, "唯一证据") {
+		t.Fatal("topic leak")
+	}
+	h.OnTurnDone(ctx, c.ID, top.ID, b.ID, "[[完成:已查到]]")
+	if err := h.ClearTopic(c.ID, top.ID); err != nil {
+		t.Fatal(err)
+	}
+	w, err := h.store.Workspace(top.ID)
+	if err != nil || len(w.Turns) != 0 || len(w.Notes) != 0 {
+		t.Fatal("clear left workspace records")
+	}
+}
+
+func TestWorkspaceRelayPolicies(t *testing.T) {
+	h, d, c, top, a, b := team(t)
+	ctx := context.Background()
+	for _, mode := range []string{"once", "direct"} {
+		if err := h.store.SetStopMode(top.ID, mode); err != nil {
+			t.Fatal(err)
+		}
+		h.SendUserMessage(ctx, c.ID, top.ID, "查一下")
+		d.pop()
+		h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "[[请求:@qa 调查]]")
+		if mode == "once" {
+			if _, ok := d.pop(); !ok {
+				t.Fatal("first hop lost")
+			}
+			h.OnTurnDone(ctx, c.ID, top.ID, b.ID, "[[请求:@dev 继续]]")
+		}
+		if _, ok := d.pop(); ok {
+			t.Fatal("policy ignored")
+		}
+	}
+}
+
+func TestWorkspaceLegacyReadAndStats(t *testing.T) {
+	h, _, ch, top, a, _ := team(t)
+	s := h.store
+	old, err := s.AppendMessage(Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: SenderMember, SenderID: "old", Text: "old", Tools: []ToolSummary{{Name: "lookup"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.UpdateTopicMemberLastSeen(top.ID, a.ID, old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec("DELETE FROM channel_workspace_version; DELETE FROM channel_publications;"); err != nil {
+		t.Fatal(err)
+	}
+	if err = initWorkspace(s.db); err != nil {
+		t.Fatal(err)
+	}
+	if err = initWorkspace(s.db); err != nil {
+		t.Fatal(err)
+	}
+	delta, _, err := s.unread(top.ID, a.ID, 0, 0)
+	if err != nil || len(delta) != 0 {
+		t.Fatalf("legacy replay %v %v", delta, err)
+	}
+	w, err := s.Workspace(top.ID)
+	if err != nil || w.Tools != 1 {
+		t.Fatal(w, err)
+	}
+}
+
+func TestWorkspaceQueuedReceivesNewEvidence(t *testing.T) {
+	h, d, c, top, a, b := team(t)
+	ctx := context.Background()
+	h.SendUserMessage(ctx, c.ID, top.ID, "先看日志")
+	d.pop()
+	h.SendUserMessage(ctx, c.ID, top.ID, "@qa 核实")
+	d.pop()
+	h.SendUserMessage(ctx, c.ID, top.ID, "跟进")
+	h.OnTurnDone(ctx, c.ID, top.ID, b.ID, "第三方证据")
+	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "第一轮完成")
+	next, ok := d.pop()
+	if !ok || !strings.Contains(next.Prompt, "第三方证据") || !strings.Contains(next.Prompt, "跟进") {
+		t.Fatal(next.Prompt)
+	}
+	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "确认后我再处理。请 @qa 查日志")
+	if _, ok = d.pop(); ok {
+		t.Fatal("waiting message started a relay")
+	}
+}
+
+func TestWorkspaceConcurrentRequests(t *testing.T) {
+	h, d, c, top, a, b := team(t)
+	ctx := context.Background()
+	m, err := h.store.AddMember(Member{ChannelID: c.ID, Handle: "third", AgentKind: "codex", WorkDir: "/tmp/c", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.SendUserMessageWithMentions(ctx, c.ID, top.ID, "核对", []string{a.ID, b.ID}, nil)
+	d.pop()
+	d.pop()
+	done := make(chan bool, 2)
+	for _, member := range []Member{a, b} {
+		go func() {
+			h.OnTurnDone(ctx, c.ID, top.ID, member.ID, "[[请求:@third 核对同一问题]]")
+			done <- true
+		}()
+	}
+	<-done
+	<-done
+	if _, ok := d.pop(); !ok || h.MemberStatus(c.ID, top.ID, m.ID).Queued != 0 {
+		t.Fatal("expected one request")
+	}
+}
+
+func TestWorkspaceRepeatedReportPreservesNewEvidence(t *testing.T) {
+	h, d, c, top, a, b := team(t)
+	ctx := context.Background()
+	report := strings.Repeat("同一买家的两份会话，已逐条核实。", 10)
+	h.SendUserMessageWithMentions(ctx, c.ID, top.ID, "并行检查", []string{a.ID, b.ID}, nil)
+	first, _ := d.pop()
+	second, _ := d.pop()
+	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, report)
+	h.OnTurnDone(ctx, c.ID, top.ID, b.ID, report+"\n\n[[证据:全新发现]]")
+	found, err := h.store.Search(top.ID, fmt.Sprintf("#%d", second.MessageID))
+	if err != nil || strings.Contains(found, report) || !strings.Contains(found, "全新发现") || !strings.Contains(found, fmt.Sprintf("同 #%d", first.MessageID)) {
+		t.Fatal(found, err)
+	}
+	w, err := h.store.Workspace(top.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := WorkTurn{Root: w.LatestID}
+	if result := w.compactReport(&r, report); result == report || r.RepeatOf != first.MessageID {
+		t.Fatal("repeat not linked")
+	}
+	other := WorkTurn{Root: w.LatestID + 1}
+	if w.compactReport(&other, report) != report {
+		t.Fatal("collapsed independent request")
+	}
+}

@@ -499,19 +499,19 @@ func (a *App) wbLogFilterBar(c *ui.Context, log *wbLog) {
 	p := a.palette
 	ui.Row(c).Height(36).Padding(0, 10).Gap(6).AlignItems(ui.Center).Children(func() {
 		// Text / Hash search with Cc and .* toggles
-		well := ui.Row(c).Height(26).Width(210).PaddingStart(8).PaddingEnd(4).Gap(4).Radius(6).Background(p.Chip).AlignItems(ui.Center)
+		well := ui.Row(c).Height(toolButtonSize).Width(210).PaddingStart(8).PaddingEnd(4).Gap(4).Radius(6).Background(p.Chip).AlignItems(ui.Center)
 		well.Children(func() {
 			if svg := Chrome("search"); svg != nil {
 				ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
 			}
-			input := ui.TextInput(c, &log.filter).Placeholder(t("搜索文本或 Hash…", "Text or hash…")).FontSize(11).FillWidth().Background(p.Chip).Border(1, p.Chip)
+			input := ui.TextInput(c, &log.filter).Placeholder(t("搜索文本或 Hash…", "Text or hash…")).FontSize(listItemFont).FillWidth().Background(p.Chip).Border(1, p.Chip)
 			if input.Submitted() {
 				a.reloadWorkbenchLog()
 			}
 			if input.Changed() && strings.TrimSpace(log.filter) == "" {
 				a.reloadWorkbenchLog()
 			}
-			ccBtn := ui.Button(c, "Cc").FontSize(9).Height(18)
+			ccBtn := ui.Button(c, "Cc").FontSize(badgeFont).Height(controlSize - 2)
 			if log.caseSensitive {
 				ccBtn.Background(p.SelectedRow)
 			}
@@ -519,7 +519,7 @@ func (a *App) wbLogFilterBar(c *ui.Context, log *wbLog) {
 				log.caseSensitive = !log.caseSensitive
 				a.reloadWorkbenchLog()
 			}
-			rxBtn := ui.Button(c, ".*").FontSize(9).Height(18)
+			rxBtn := ui.Button(c, ".*").FontSize(badgeFont).Height(controlSize - 2)
 			if log.regex {
 				rxBtn.Background(p.SelectedRow)
 			}
@@ -540,7 +540,7 @@ func (a *App) wbLogFilterBar(c *ui.Context, log *wbLog) {
 					}
 				}
 			}
-			rBtn := ui.Button(c, repoLabel+" ▾").FontSize(10).Height(26)
+			rBtn := ui.Button(c, repoLabel+" ▾").FontSize(actionFont).Height(toolButtonSize)
 			rBtn.PopoverMenuButton(func(m *ui.Menu) {
 				if m.Item(fmt.Sprintf(t("全部仓库 (%d)", "All Repositories (%d)"), len(st.repos))).Checked(log.repoKey == "").Chosen() {
 					log.repoKey = ""
@@ -565,7 +565,7 @@ func (a *App) wbLogFilterBar(c *ui.Context, log *wbLog) {
 		if log.author != "" {
 			authorLabel = t("作者: ", "User: ") + log.author + " ▾"
 		}
-		aBtn := ui.Button(c, authorLabel).FontSize(10).Height(26)
+		aBtn := ui.Button(c, authorLabel).FontSize(actionFont).Height(toolButtonSize)
 		aBtn.PopoverMenuButton(func(m *ui.Menu) {
 			if m.Item(t("全部作者", "All Authors")).Checked(log.author == "").Chosen() {
 				log.author = ""
@@ -594,7 +594,7 @@ func (a *App) wbLogFilterBar(c *ui.Context, log *wbLog) {
 		case "30d":
 			dateLabel = t("近 30 天 ▾", "30 days ▾")
 		}
-		dBtn := ui.Button(c, dateLabel).FontSize(10).Height(26)
+		dBtn := ui.Button(c, dateLabel).FontSize(actionFont).Height(toolButtonSize)
 		dBtn.PopoverMenuButton(func(m *ui.Menu) {
 			presets := []struct{ k, l string }{
 				{"", t("全部时间", "Any time")},

@@ -16,10 +16,12 @@ import (
 // Found is the truth; the member's own Skills list is a claim, and the gap
 // between them is the whole point of scanning.
 type skillScan struct {
-	skills []skillsapi.Skill
-	dirs   []string
-	err    string
-	at     time.Time
+	env     string
+	loading bool
+	skills  []skillsapi.Skill
+	dirs    []string
+	err     string
+	at      time.Time
 }
 
 type skillStore struct {
@@ -60,19 +62,20 @@ func (s *skillStore) drop(memberID string) {
 // returns at once: one round trip per machine must never hold a frame.
 func (a *App) scanMemberSkills(ch channels.Channel, m channels.Member, force bool) {
 	st := a.channels
-	if st == nil || !m.Enabled {
+	if st == nil || !m.Enabled || m.EffectiveSkillMode() == channels.SkillOff {
 		return
 	}
-	if _, ok := st.skills.get(m.ID); ok && !force {
+	env := memberSkillEnvKey(m.Remote, m.AgentKind, m.WorkDir)
+	if sc, ok := st.skills.get(m.ID); ok && !force && (sc.env == "" || sc.env == env) {
 		return
 	}
 	// Mark in flight so a redraw does not start a second scan.
-	st.skills.put(m.ID, skillScan{at: time.Now()})
+	st.skills.put(m.ID, skillScan{at: time.Now(), env: env, loading: true})
 	go a.runSkillScan(ch.ID, m)
 }
 
 func (a *App) runSkillScan(chID string, m channels.Member) {
-	sc := skillScan{at: time.Now()}
+	sc := skillScan{at: time.Now(), env: memberSkillEnvKey(m.Remote, m.AgentKind, m.WorkDir)}
 	client, _, err := a.channelClientForRemote(m.Remote)
 	if err != nil || client == nil {
 		sc.err = "连不上这台机器"
@@ -91,6 +94,9 @@ func (a *App) runSkillScan(chID string, m channels.Member) {
 		if a.channels == nil {
 			return
 		}
+		if cur, ok := a.channels.skills.get(m.ID); !ok || cur.env != sc.env {
+			return
+		}
 		a.channels.skills.put(m.ID, sc)
 		a.refreshChannelsCache(chID, a.channels.activeTopicID)
 	})
@@ -107,12 +113,18 @@ func (a *App) memberCommands(memberID string) []acp.Command {
 	}
 	st.sessMu.Lock()
 	defer st.sessMu.Unlock()
-	for _, s := range st.sessions {
+	var keys []string
+	for k, s := range st.sessions {
 		if s.memberID == memberID && len(s.commands) > 0 {
-			return s.commands
+			keys = append(keys, k)
 		}
 	}
-	return nil
+	sort.Strings(keys)
+	var commands []acp.Command
+	for _, k := range keys {
+		commands = append(commands, st.sessions[k].commands...)
+	}
+	return commands
 }
 
 // skillSource says where an answer came from, so the owner can weigh it: the
@@ -125,30 +137,49 @@ const (
 	sourceNone   skillSource = ""
 )
 
-// memberSkills resolves a member's invocable skills, preferring the agent's own
-// list and falling back to the folder scan only when it has not spoken.
-func (a *App) memberSkills(m channels.Member) (map[string]skillsapi.Skill, skillSource) {
-	if cmds := a.memberCommands(m.ID); len(cmds) > 0 {
-		out := map[string]skillsapi.Skill{}
-		for _, c := range cmds {
-			out[strings.ToLower(c.Name)] = skillsapi.Skill{
-				Name: c.Name, Description: c.Description, Scope: "agent",
-			}
-		}
-		return out, sourceAgent
+// Built-in slash commands are UI actions. Keep a same-named skill only
+// when a real SKILL.md was independently discovered.
+func mergeMemberSkills(scanned []skillsapi.Skill, commands []acp.Command) (map[string]skillsapi.Skill, bool) {
+	out := make(map[string]skillsapi.Skill, len(scanned)+len(commands))
+	for _, sk := range scanned {
+		out[strings.ToLower(strings.TrimSpace(sk.Name))] = sk
 	}
-	if a.channels == nil {
+	reported := false
+	for _, cmd := range commands {
+		name := strings.TrimPrefix(strings.TrimSpace(cmd.Name), "/")
+		key := strings.ToLower(name)
+		switch key {
+		case "", "help", "clear", "compact", "model", "review", "init", "config", "context", "cost", "exit", "quit", "login", "logout", "permissions", "resume", "status", "usage", "mcp", "agents", "skills", "theme", "undo", "redo", "new", "reset", "copy", "diff", "rename", "plan", "feedback", "doctor", "export", "session", "sessions", "version", "memory", "settings", "shortcuts", "stop", "cancel", "fork", "debug", "terminal", "tools":
+			continue
+		}
+		sk := out[key]
+		sk.Name, sk.Scope = name, "agent"
+		if strings.TrimSpace(cmd.Description) != "" {
+			sk.Description = cmd.Description
+		}
+		out[key] = sk
+		reported = true
+	}
+	return out, reported
+}
+
+func (a *App) memberSkills(m channels.Member) (map[string]skillsapi.Skill, skillSource) {
+	if a.channels == nil || m.EffectiveSkillMode() == channels.SkillOff {
 		return nil, sourceNone
 	}
 	sc, ok := a.channels.skills.get(m.ID)
-	if !ok || sc.err != "" {
-		return nil, sourceNone
+	if !ok || sc.loading || sc.err != "" || sc.env != "" && sc.env != memberSkillEnvKey(m.Remote, m.AgentKind, m.WorkDir) {
+		ok = false
+		sc.skills = nil
 	}
-	out := map[string]skillsapi.Skill{}
-	for _, sk := range sc.skills {
-		out[strings.ToLower(sk.Name)] = sk
+	out, reported := mergeMemberSkills(sc.skills, a.memberCommands(m.ID))
+	if reported {
+		return out, sourceAgent
 	}
-	return out, sourceFolder
+	if ok {
+		return out, sourceFolder
+	}
+	return nil, sourceNone
 }
 
 // skillStatus is one claimed skill against the machine's answer.
@@ -192,9 +223,7 @@ func (a *App) memberSkillStatuses(m channels.Member) (claimed []skillStatus, unc
 	return claimed, unclaimed, source
 }
 
-// skillDescription is the "use when…" line for a skill a member has, empty when
-// the machine has not been asked. This is what the roster carries so another
-// member can tell when to hand work here.
+// skillDescription returns the machine-reported description if available.
 func (a *App) skillDescription(m channels.Member, name string) string {
 	found, _ := a.memberSkills(m)
 	return found[strings.ToLower(strings.TrimSpace(name))].Description
@@ -212,6 +241,7 @@ func (a *App) adoptSkill(chID string, m channels.Member, name string) {
 			return
 		}
 	}
+	m.SkillMode = channels.SkillManual
 	m.Skills = append(m.Skills, name)
 	if _, _, err := st.store.UpdateMember(m); err != nil {
 		a.err = err.Error()
@@ -228,28 +258,34 @@ func (a *App) rescanMemberSkills(ch channels.Channel, m channels.Member) {
 	a.scanMemberSkills(ch, m, true)
 }
 
-// fillSkillNotes attaches the scanned "use when…" lines to a roster copy, so the
-// prompt other members read says when to hand work here rather than only naming
-// a skill.
+// Resolve live recommendations on a copy, keeping saved choices independent.
 func (a *App) fillSkillNotes(ch channels.Channel) channels.Channel {
 	if a.channels == nil {
 		return ch
 	}
+	ch.Members = append([]channels.Member(nil), ch.Members...)
 	for i := range ch.Members {
 		m := &ch.Members[i]
-		found, _ := a.memberSkills(*m)
-		if len(found) == 0 {
+		m.DiscoveredSkills = nil
+		m.SkillNotes = nil
+		if !m.Enabled || m.EffectiveSkillMode() == channels.SkillOff {
 			continue
 		}
+		found, _ := a.memberSkills(*m)
+		if m.EffectiveSkillMode() == channels.SkillAuto {
+			for _, sk := range found {
+				m.DiscoveredSkills = append(m.DiscoveredSkills, sk.Name)
+			}
+			sort.Strings(m.DiscoveredSkills)
+			m.DiscoveredSkills = channels.CleanSkills(m.DiscoveredSkills)
+		}
 		notes := map[string]string{}
-		for _, name := range m.Skills {
+		for _, name := range m.RecommendedSkills() {
 			if desc := found[strings.ToLower(strings.TrimSpace(name))].Description; desc != "" {
 				notes[name] = desc
 			}
 		}
-		if len(notes) > 0 {
-			m.SkillNotes = notes
-		}
+		m.SkillNotes = notes
 	}
 	return ch
 }

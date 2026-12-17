@@ -59,7 +59,12 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := migrateColumns(db, "channels", map[string]string{"collaboration_json": "TEXT NOT NULL DEFAULT '{}'"}); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if err := migrateColumns(db, "channel_members", map[string]string{
+		"skill_mode":      "TEXT NOT NULL DEFAULT ''",
 		"kind":            "TEXT NOT NULL DEFAULT 'exec'",
 		"role_kind":       "TEXT NOT NULL DEFAULT ''",
 		"permission_mode": "TEXT NOT NULL DEFAULT ''",
@@ -68,6 +73,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	if err := migrateColumns(db, "channel_messages", map[string]string{
+		"trigger_id":  "INTEGER NOT NULL DEFAULT 0",
 		"images_json": "TEXT NOT NULL DEFAULT '[]'",
 	}); err != nil {
 		_ = db.Close()
@@ -84,13 +90,23 @@ func Open(path string) (*Store, error) {
 			return nil, fmt.Errorf("channels: migrate add member model: %w", err)
 		}
 	}
-	// A fresh Store has no live turns: any row still marked streaming belongs
-	// to a previous process that died mid-turn, so surface it as interrupted.
-	if _, err := db.Exec(`UPDATE channel_messages SET status=? WHERE status=?`, string(MessageCancelled), string(MessageStreaming)); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("channels: clear stale streaming messages: %w", err)
+	if err := initWorkspace(db); err != nil {
+		db.Close()
+		return nil, err
 	}
 	return &Store{db: db}, nil
+}
+
+// RecoverInterrupted is called by the desktop process after it owns the
+// workspace. Opening another database handle must not cancel a live turn.
+func (s *Store) RecoverInterrupted(processStart time.Time) error {
+	_, err := s.db.Exec(`UPDATE channel_messages SET status=?
+     WHERE sender_type=? AND status=? AND created_at<?`,
+		MessageCancelled, SenderMember, MessageStreaming, processStart.UnixMilli())
+	if err != nil {
+		return fmt.Errorf("channels: recover interrupted messages: %w", err)
+	}
+	return nil
 }
 
 // Close releases the underlying database handle.
@@ -335,15 +351,18 @@ func (s *Store) CreateChannel(ch Channel) (Channel, error) {
 	if ch.ID == "" {
 		ch.ID = newID("ch")
 	}
+	if err := ch.Collaboration.ValidateRoutes(); err != nil {
+		return Channel{}, err
+	}
 	ch.MaxAutoHops = ch.EffectiveMaxAutoHops()
 	now := time.Now().UnixMilli()
 	ch.CreatedAt = time.UnixMilli(now)
 	ch.UpdatedAt = ch.CreatedAt
 
 	_, err := s.db.Exec(
-		`INSERT INTO channels(id, project_key, name, description, lead_member_id, max_auto_hops, roster_version, created_at, updated_at)
-		 VALUES(?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-		ch.ID, ch.ProjectKey, ch.Name, strings.TrimSpace(ch.Description), ch.LeadMemberID, ch.MaxAutoHops, now, now,
+		`INSERT INTO channels(id, project_key, name, description, lead_member_id, max_auto_hops, collaboration_json, roster_version, created_at, updated_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+		ch.ID, ch.ProjectKey, ch.Name, strings.TrimSpace(ch.Description), ch.LeadMemberID, ch.MaxAutoHops, ch.Collaboration, now, now,
 	)
 	if err != nil {
 		return Channel{}, fmt.Errorf("channels: insert channel: %w", err)
@@ -387,13 +406,16 @@ func (s *Store) UpdateChannel(ch Channel) (Channel, error) {
 	if ch.ProjectKey == "" || ch.Name == "" {
 		return Channel{}, errors.New("channels: project_key and name are required")
 	}
+	if err := ch.Collaboration.ValidateRoutes(); err != nil {
+		return Channel{}, err
+	}
 	ch.MaxAutoHops = ch.EffectiveMaxAutoHops()
 	now := time.Now().UnixMilli()
 	res, err := s.db.Exec(
 		`UPDATE channels
-		 SET project_key=?, name=?, description=?, lead_member_id=?, max_auto_hops=?, roster_version=roster_version+1, updated_at=?
+		 SET project_key=?, name=?, description=?, lead_member_id=?, max_auto_hops=?, collaboration_json=?, roster_version=roster_version+1, updated_at=?
 		 WHERE id=?`,
-		ch.ProjectKey, ch.Name, strings.TrimSpace(ch.Description), ch.LeadMemberID, ch.MaxAutoHops, now, ch.ID,
+		ch.ProjectKey, ch.Name, strings.TrimSpace(ch.Description), ch.LeadMemberID, ch.MaxAutoHops, ch.Collaboration, now, ch.ID,
 	)
 	if err != nil {
 		return Channel{}, fmt.Errorf("channels: update channel: %w", err)
@@ -422,9 +444,9 @@ func (s *Store) GetChannel(id string) (Channel, error) {
 	var created, updated int64
 	var rosterVer int
 	err := s.db.QueryRow(
-		`SELECT id, project_key, name, description, lead_member_id, max_auto_hops, roster_version, created_at, updated_at
+		`SELECT id, project_key, name, description, lead_member_id, max_auto_hops, collaboration_json, roster_version, created_at, updated_at
 		 FROM channels WHERE id=?`, id,
-	).Scan(&ch.ID, &ch.ProjectKey, &ch.Name, &ch.Description, &ch.LeadMemberID, &ch.MaxAutoHops, &rosterVer, &created, &updated)
+	).Scan(&ch.ID, &ch.ProjectKey, &ch.Name, &ch.Description, &ch.LeadMemberID, &ch.MaxAutoHops, &ch.Collaboration, &rosterVer, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Channel{}, ErrNotFound
 	}
@@ -471,7 +493,7 @@ func (s *Store) ChannelRosterVersion(channelID string) int {
 // ListChannels returns all channels ordered by project_key then name.
 func (s *Store) ListChannels() ([]Channel, error) {
 	rows, err := s.db.Query(
-		`SELECT id, project_key, name, description, lead_member_id, max_auto_hops, created_at, updated_at
+		`SELECT id, project_key, name, description, lead_member_id, max_auto_hops, collaboration_json, created_at, updated_at
 		 FROM channels ORDER BY LOWER(project_key) ASC, LOWER(name) ASC, created_at ASC`,
 	)
 	if err != nil {
@@ -483,7 +505,7 @@ func (s *Store) ListChannels() ([]Channel, error) {
 	for rows.Next() {
 		var ch Channel
 		var created, updated int64
-		if err := rows.Scan(&ch.ID, &ch.ProjectKey, &ch.Name, &ch.Description, &ch.LeadMemberID, &ch.MaxAutoHops, &created, &updated); err != nil {
+		if err := rows.Scan(&ch.ID, &ch.ProjectKey, &ch.Name, &ch.Description, &ch.LeadMemberID, &ch.MaxAutoHops, &ch.Collaboration, &created, &updated); err != nil {
 			return nil, fmt.Errorf("channels: scan channel: %w", err)
 		}
 		ch.CreatedAt = time.UnixMilli(created)
@@ -778,7 +800,7 @@ func (s *Store) ResetTopicMemberSession(topicID, memberID string) error {
 func (s *Store) listMembers(channelID string) ([]Member, error) {
 	rows, err := s.db.Query(
 		`SELECT id, channel_id, handle, display_name, agent_kind, model, permission_mode, kind, role_kind, remote, work_dir,
-		        role, persona, skills_json, auto_approve, enabled, session_id,
+		        role, persona, skills_json, skill_mode, auto_approve, enabled, session_id,
 		        config_version, last_seen_msg_id, created_at, updated_at
 		 FROM channel_members WHERE channel_id=? ORDER BY created_at ASC, rowid ASC`, channelID,
 	)
@@ -796,7 +818,7 @@ func (s *Store) listMembers(channelID string) ([]Member, error) {
 		var created, updated int64
 		if err := rows.Scan(
 			&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.AgentKind, &m.Model, &m.PermissionMode, &memberKind, &roleKind, &m.Remote, &m.WorkDir,
-			&m.Role, &m.Persona, &skillsJSON, &autoApprove, &enabled, &m.SessionID,
+			&m.Role, &m.Persona, &skillsJSON, &m.SkillMode, &autoApprove, &enabled, &m.SessionID,
 			&m.ConfigVersion, &m.LastSeenMsgID, &created, &updated,
 		); err != nil {
 			return nil, fmt.Errorf("channels: scan member: %w", err)
@@ -824,7 +846,6 @@ func (s *Store) AddMember(m Member) (Member, error) {
 	m.Remote = strings.TrimSpace(m.Remote)
 	m.WorkDir = strings.TrimSpace(m.WorkDir)
 	m.Role = strings.TrimSpace(m.Role)
-	m.Persona = strings.TrimSpace(m.Persona)
 	m.Skills = CleanSkills(m.Skills)
 
 	if m.ChannelID == "" {
@@ -859,12 +880,12 @@ func (s *Store) AddMember(m Member) (Member, error) {
 	_, err := s.db.Exec(
 		`INSERT INTO channel_members(
 			id, channel_id, handle, display_name, agent_kind, model, permission_mode, kind, role_kind, remote, work_dir,
-			role, persona, skills_json, auto_approve, enabled, session_id,
+			role, persona, skills_json, skill_mode, auto_approve, enabled, session_id,
 			config_version, last_seen_msg_id, created_at, updated_at
-		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.ChannelID, m.Handle, m.DisplayName, m.AgentKind, m.Model, m.PermissionMode,
 		string(m.Kind), string(m.RoleKind), m.Remote, m.WorkDir,
-		m.Role, m.Persona, string(skillsJSON), boolInt(m.AutoApprove), boolInt(m.Enabled),
+		m.Role, m.Persona, string(skillsJSON), m.EffectiveSkillMode(), boolInt(m.AutoApprove), boolInt(m.Enabled),
 		m.SessionID, m.ConfigVersion, m.LastSeenMsgID, now, now,
 	)
 	if err != nil {
@@ -890,7 +911,6 @@ func (s *Store) UpdateMember(m Member) (updated Member, endpointChanged bool, er
 	m.Remote = strings.TrimSpace(m.Remote)
 	m.WorkDir = strings.TrimSpace(m.WorkDir)
 	m.Role = strings.TrimSpace(m.Role)
-	m.Persona = strings.TrimSpace(m.Persona)
 	m.Skills = CleanSkills(m.Skills)
 
 	if m.Handle == "" || m.AgentKind == "" || m.WorkDir == "" {
@@ -906,7 +926,7 @@ func (s *Store) UpdateMember(m Member) (updated Member, endpointChanged bool, er
 	sessionID := existing.SessionID
 	if endpointChanged {
 		sessionID = ""
-		_, _ = s.db.Exec(`UPDATE channel_topic_member_state SET session_id='' WHERE member_id=?`, m.ID)
+		_, _ = s.db.Exec(`UPDATE channel_topic_member_state SET session_id='',read_seq=0,last_seen_msg_id=0 WHERE member_id=?`, m.ID)
 	}
 	nextVer := existing.ConfigVersion + 1
 	skillsJSON, _ := json.Marshal(m.Skills)
@@ -915,11 +935,11 @@ func (s *Store) UpdateMember(m Member) (updated Member, endpointChanged bool, er
 	_, err = s.db.Exec(
 		`UPDATE channel_members
 		 SET handle=?, display_name=?, agent_kind=?, model=?, permission_mode=?, kind=?, role_kind=?, remote=?, work_dir=?,
-		     role=?, persona=?, skills_json=?, auto_approve=?, enabled=?,
+		     role=?, persona=?, skills_json=?,skill_mode=?, auto_approve=?, enabled=?,
 		     session_id=?, config_version=?, updated_at=?
 		 WHERE id=?`,
 		m.Handle, m.DisplayName, m.AgentKind, m.Model, m.PermissionMode, string(m.Kind), string(m.RoleKind), m.Remote, m.WorkDir,
-		m.Role, m.Persona, string(skillsJSON), boolInt(m.AutoApprove), boolInt(m.Enabled),
+		m.Role, m.Persona, string(skillsJSON), m.EffectiveSkillMode(), boolInt(m.AutoApprove), boolInt(m.Enabled),
 		sessionID, nextVer, now, m.ID,
 	)
 	if err != nil {
@@ -939,12 +959,12 @@ func (s *Store) GetMember(memberID string) (Member, error) {
 	var created, updated int64
 	err := s.db.QueryRow(
 		`SELECT id, channel_id, handle, display_name, agent_kind, model, permission_mode, kind, role_kind, remote, work_dir,
-		        role, persona, skills_json, auto_approve, enabled, session_id,
+		        role, persona, skills_json, skill_mode, auto_approve, enabled, session_id,
 		        config_version, last_seen_msg_id, created_at, updated_at
 		 FROM channel_members WHERE id=?`, memberID,
 	).Scan(
 		&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.AgentKind, &m.Model, &m.PermissionMode, &memberKind, &roleKind, &m.Remote, &m.WorkDir,
-		&m.Role, &m.Persona, &skillsJSON, &autoApprove, &enabled, &m.SessionID,
+		&m.Role, &m.Persona, &skillsJSON, &m.SkillMode, &autoApprove, &enabled, &m.SessionID,
 		&m.ConfigVersion, &m.LastSeenMsgID, &created, &updated,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -970,17 +990,36 @@ func (s *Store) DeleteMember(memberID string) (channelID string, err error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := s.db.Exec(`DELETE FROM channel_members WHERE id=?`, memberID); err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	var pref Collaboration
+	if err = tx.QueryRow("SELECT collaboration_json FROM channels WHERE id=?", m.ChannelID).Scan(&pref); err != nil {
+		return "", err
+	}
+	if _, err = tx.Exec("DELETE FROM channel_members WHERE id=?", memberID); err != nil {
 		return "", fmt.Errorf("channels: delete member: %w", err)
 	}
-	now := time.Now().UnixMilli()
-	_, _ = s.db.Exec(
-		`UPDATE channels
-		 SET lead_member_id=CASE WHEN lead_member_id=? THEN '' ELSE lead_member_id END,
-		     roster_version=roster_version+1, updated_at=?
-		 WHERE id=?`,
-		memberID, now, m.ChannelID,
-	)
+	for _, id := range []*string{&pref.Developer, &pref.Builder, &pref.Investigator} {
+		if *id == memberID {
+			*id = ""
+		}
+	}
+	for i := range pref.Routes {
+		if pref.Routes[i].MemberID == memberID {
+			pref.Routes[i].MemberID = ""
+		}
+	}
+	_, err = tx.Exec(`UPDATE channels SET lead_member_id=CASE WHEN lead_member_id=? THEN '' ELSE lead_member_id END,
+ collaboration_json=?,roster_version=roster_version+1,updated_at=? WHERE id=?`, memberID, pref, time.Now().UnixMilli(), m.ChannelID)
+	if err != nil {
+		return "", err
+	}
+	if err = tx.Commit(); err != nil {
+		return "", err
+	}
 	return m.ChannelID, nil
 }
 
@@ -1029,11 +1068,11 @@ func (s *Store) AppendMessage(msg Message) (Message, error) {
 		`INSERT INTO channel_messages(
 			channel_id, topic_id, sender_type, sender_id, sender_name, sender_handle,
 			sender_kind, sender_remote, source, text, mentions_json, tools_json, images_json,
-			status, error, hop, created_at
-		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			status, error, hop, created_at, trigger_id
+		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		msg.ChannelID, msg.TopicID, string(msg.SenderType), msg.SenderID, msg.SenderName, msg.SenderHandle,
 		msg.SenderKind, msg.SenderRemote, msg.Source, msg.Text, string(mentionsJSON), string(toolsJSON), string(imagesJSON),
-		string(msg.Status), msg.Error, msg.Hop, msg.CreatedAt.UnixMilli(),
+		string(msg.Status), msg.Error, msg.Hop, msg.CreatedAt.UnixMilli(), msg.TriggerID,
 	)
 	if err != nil {
 		return Message{}, fmt.Errorf("channels: append message: %w", err)
@@ -1078,7 +1117,7 @@ func (s *Store) ListTopicMessages(topicID string, limit int) ([]Message, error) 
 		rows, err = s.db.Query(
 			`SELECT id, channel_id, topic_id, sender_type, sender_id, sender_name, sender_handle,
 			        sender_kind, sender_remote, source, text, mentions_json, tools_json, images_json,
-			        status, error, hop, created_at
+			        status, error, hop, created_at, trigger_id
 			 FROM (
 			   SELECT * FROM channel_messages WHERE topic_id=? ORDER BY id DESC LIMIT ?
 			 ) ORDER BY id ASC`, topicID, limit,
@@ -1087,7 +1126,7 @@ func (s *Store) ListTopicMessages(topicID string, limit int) ([]Message, error) 
 		rows, err = s.db.Query(
 			`SELECT id, channel_id, topic_id, sender_type, sender_id, sender_name, sender_handle,
 			        sender_kind, sender_remote, source, text, mentions_json, tools_json, images_json,
-			        status, error, hop, created_at
+			        status, error, hop, created_at, trigger_id
 			 FROM channel_messages WHERE topic_id=? ORDER BY id ASC`, topicID,
 		)
 	}
@@ -1103,7 +1142,7 @@ func (s *Store) ListTopicMessagesAfter(topicID string, afterID int64) ([]Message
 	rows, err := s.db.Query(
 		`SELECT id, channel_id, topic_id, sender_type, sender_id, sender_name, sender_handle,
 		        sender_kind, sender_remote, source, text, mentions_json, tools_json, images_json,
-		        status, error, hop, created_at
+		        status, error, hop, created_at, trigger_id
 		 FROM channel_messages WHERE topic_id=? AND id>? ORDER BY id ASC`, topicID, afterID,
 	)
 	if err != nil {
@@ -1122,7 +1161,7 @@ func scanMessages(rows *sql.Rows) ([]Message, error) {
 		if err := rows.Scan(
 			&msg.ID, &msg.ChannelID, &msg.TopicID, &senderType, &msg.SenderID, &msg.SenderName, &msg.SenderHandle,
 			&msg.SenderKind, &msg.SenderRemote, &msg.Source, &msg.Text, &mentionsJSON, &toolsJSON, &imagesJSON,
-			&status, &msg.Error, &msg.Hop, &created,
+			&status, &msg.Error, &msg.Hop, &created, &msg.TriggerID,
 		); err != nil {
 			return nil, fmt.Errorf("channels: scan message: %w", err)
 		}

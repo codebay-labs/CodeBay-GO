@@ -183,8 +183,9 @@ func (a *App) quotaRailButton(c *ui.Context) {
 		tip += fmt.Sprintf(t("（最高已用 %.0f%%）", " (peak %.0f%% used)"), peak)
 	}
 	btn := ui.ButtonBase(c).Width(36).Height(32).Radius(8).Shrink(0).
-		Justify(ui.Center).AlignItems(ui.Center).Label(t("订阅与额度", "Quota")).Tooltip(tip).
+		Justify(ui.Center).AlignItems(ui.Center).Label(t("订阅与额度", "Quota")).
 		Transition(ui.ElementTransition{Duration: 140 * time.Millisecond, Colors: true, Shadows: true})
+	a.railTooltip(c, btn, tip)
 	colour := p.RailToolGlyph
 	if open || btn.Hovered() {
 		btn.Background(p.RailToolHover)
@@ -192,7 +193,7 @@ func (a *App) quotaRailButton(c *ui.Context) {
 	}
 	btn.Children(func() {
 		if svg := Chrome("gauge"); svg != nil {
-			ui.Icon(c, svg).Size(16, 16).TextColor(colour)
+			ui.Icon(c, svg).Size(18, 18).TextColor(colour)
 		}
 		if peak >= 85 {
 			dot := p.Amber

@@ -890,7 +890,7 @@ func TestMemberModalWideLayout(tst *testing.T) {
 		tst.Fatalf("tab = %d, want member profile tab", state.channels.memModalTab)
 	}
 	texts = strings.Join(tt.Texts(), " | ")
-	if !tt.HasText(t("群内身份与工种", "Identity & trade")) || tt.HasText(t("职责与协作指令", "Role & collaboration instructions")) {
+	if !tt.HasText(t("群内身份与工种", "Identity & trade")) || tt.HasText(t("成员职责", "Member responsibilities")) {
 		tst.Fatalf("unexpected profile tab contents: %s", texts)
 	}
 	if strings.Contains(texts, t("工作环境与项目目录", "Environment & project directory")) {
@@ -923,7 +923,7 @@ func TestMemberModalWideLayout(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText(t("职责与协作指令", "Role & collaboration instructions")) || !tt.HasText(t("技能标签", "Skill tags")) {
+	if !tt.HasText(t("成员职责", "Member responsibilities")) || !tt.HasText(t("技能来源", "Skill source")) {
 		tst.Fatalf("missing duties: %v", tt.Texts())
 	}
 	if err := tt.Click(t("环境与 Agent", "Environment & Agent")); err != nil {
@@ -1075,6 +1075,20 @@ func TestMemberSkillDirectPicker(tst *testing.T) {
 	if err := mt.Click(t("添加技能标签", "Add skill tag")); err == nil {
 		tst.Fatal("manual skill text input should no longer be rendered")
 	}
+	if st.memSkillMode != channels.SkillAuto || mt.HasText("backend") {
+		tst.Fatal("expected collapsed auto-discovery")
+	}
+	if err := mt.Click(t("展开技能", "Show skills")); err != nil {
+		tst.Fatal(err)
+	}
+	mt.Frame()
+	if !mt.HasText("backend") {
+		tst.Fatal(mt.Texts())
+	}
+	if err := mt.Click(t("指定技能", "Selected skills")); err != nil {
+		tst.Fatal(err)
+	}
+	mt.Frame()
 	if err := mt.Click(t("技能：", "Skill: ") + "backend"); err != nil {
 		tst.Fatalf("skill option missing: %v; texts = %v", err, mt.Texts())
 	}
@@ -1368,7 +1382,10 @@ func TestCustomTradeTopicRecencyAndDelete(tst *testing.T) {
 	}
 
 	tt.Frame()
-	if err := tt.Click(t("删除当前话题", "Delete topic")); err != nil {
+	if err := tt.Click(t("话题操作", "Topic actions")); err != nil {
+		tst.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem(t("删除当前话题", "Delete topic")); err != nil {
 		tst.Fatalf("top bar delete: %v", err)
 	}
 	tt.Frame()
@@ -1756,7 +1773,7 @@ func TestChannelDockControls(tst *testing.T) {
 		}
 		tt.Frame()
 	}
-	if tt.HasText("轮次上限") || tt.HasText("外部机器人通道") || !tt.HasText("最多 6 轮") {
+	if tt.HasText("自动接力上限") || tt.HasText("外部机器人通道") || !tt.HasText("自动分工 · 最多 6 轮") {
 		tst.Fatalf("unexpected default dock: %v", tt.Texts())
 	}
 	click("话题分类")
@@ -1765,7 +1782,7 @@ func TestChannelDockControls(tst *testing.T) {
 	if err != nil || topic.Kind != channels.TopicBug {
 		tst.Fatalf("category not saved: %v, %v", topic.Kind, err)
 	}
-	click("自动接力")
+	click("频道协作设置")
 	click("增加一轮")
 	click("切换主理人")
 	choose("@Mac")
@@ -1786,7 +1803,7 @@ func TestChannelDockControls(tst *testing.T) {
 	}
 	state.refreshChannelsCache(ch.ID, topic.ID)
 	tt.Frame()
-	if tt.HasText("成员详情") || !tt.HasText("频道成员") || !tt.HasText("轮次上限") {
+	if tt.HasText("成员详情") || !tt.HasText("频道成员") || !tt.HasText("自动接力上限") {
 		tst.Fatalf("stale member details or lost relay state: %v", tt.Texts())
 	}
 	click("频道操作")
@@ -1805,7 +1822,7 @@ func TestChannelDockControls(tst *testing.T) {
 	click("查看成员 Mac")
 	state.startNewTopicDraft(ch.ID)
 	tt.Frame()
-	if tt.HasText("成员详情") || tt.HasText("话题分类") || tt.HasText("轮次上限") || !tt.HasText("新话题") {
+	if tt.HasText("成员详情") || tt.HasText("话题分类") || tt.HasText("自动接力上限") || !tt.HasText("新话题") {
 		tst.Fatalf("stale dock after switching topic: %v", tt.Texts())
 	}
 }
@@ -1863,5 +1880,69 @@ func TestMemberEditorAgentAndWorkspace(tst *testing.T) {
 	st.memModalWorkDir = ""
 	if state.commitMemberModal() || st.memModalTab != 0 {
 		tst.Fatal("missing directory must open the environment tab")
+	}
+}
+
+func TestChannelReadingAndControlScale(tst *testing.T) {
+	a, ch, _, _ := policyTestApp(tst, nil)
+	a.switchMode(workspace.Channels)
+	tt := ui.NewTester(a.View, 1400, 860)
+	tt.Frame()
+	for _, label := range []string{t("主理: 无", "Lead: none"), t("暂停接力", "Pause relay"), t("完成", "Resolve"), t("图片", "Image")} {
+		box, ok := tt.Find(label)
+		if !ok || box.H != toolButtonSize {
+			tst.Errorf("toolbar %q: %v, want %v", label, box, toolButtonSize)
+		}
+	}
+	theme := a.channelMarkdownOptions(ch, ch.Topics[0], 1).Theme
+	if theme.FontSize != agentBodyFont || theme.Headings[0].Size*theme.FontSize > 17.1 {
+		tst.Errorf("channel typography: body %.1f, h1 %.1f", theme.FontSize, theme.Headings[0].Size*theme.FontSize)
+	}
+	for _, status := range []channels.MessageStatus{channels.MessageCancelled, channels.MessageError, channels.MessageStreaming} {
+		if channelRoundResponded([]channels.Message{{SenderType: channels.SenderMember, SenderID: "m", Status: status}})["m"] {
+			tst.Errorf("%s is not a completed response", status)
+		}
+	}
+}
+
+func TestChannelToolbarFitsNarrowPane(tst *testing.T) {
+	a, _, _, _ := policyTestApp(tst, nil)
+	a.switchMode(workspace.Channels)
+	tt := ui.NewTester(a.globalTabStrip, 340, 180)
+	tt.Frame()
+	tt.Frame()
+	for _, label := range []string{"话题操作", "切换成员与频道设置"} {
+		b, ok := tt.Find(label)
+		if !ok || b.X < 0 || b.X+b.W > 340 {
+			tst.Errorf("%s outside narrow pane: %v", label, b)
+		}
+	}
+	if err := tt.Click("话题操作"); err != nil {
+		tst.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(tt.Menu(), "|"), "完成") {
+		tst.Fatalf("narrow menu: %v", tt.Menu())
+	}
+}
+
+func TestChannelQuickMentionsFitNarrowComposer(tst *testing.T) {
+	a, ch, _, mac := policyTestApp(tst, nil)
+	for _, name := range []string{"文档编写", "中台开发", "BUG 排查"} {
+		ch.Members = append(ch.Members, channels.Member{ID: name, Handle: name, Enabled: true})
+	}
+	top := ch.Topics[0]
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() { ui.Spacer(c); a.channelComposer(c, ch, top) })
+	}, 340, 600)
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click(t("选择提及成员", "Choose members")); err != nil {
+		tst.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("@Mac"); err != nil {
+		tst.Fatal(err)
+	}
+	if !a.hasChannelDraftMention(top.ID, mac.ID) {
+		tst.Fatal("narrow menu did not target Mac")
 	}
 }

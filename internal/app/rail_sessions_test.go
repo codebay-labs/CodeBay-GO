@@ -212,3 +212,22 @@ func TestResumeRunningACPSessionActivatesExistingTab(t *testing.T) {
 		t.Fatalf("tabs = %d, want 1 (no duplicate ACP tab)", got)
 	}
 }
+
+func TestActivityRailRightTooltip(tst *testing.T) {
+	a := New()
+	a.palette = Light()
+	tt := ui.NewTester(func(c *ui.Context) { a.activityRail(c) }, 480, 600)
+	tt.Frame()
+	button, ok := tt.Find("Git")
+	if !ok {
+		tst.Fatal("missing Git button")
+	}
+	tt.Move(button.X+button.W/2, button.Y+button.H/2)
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.Frame()
+	tip, ok := tt.Find(t("Git 工作台", "Git workbench") + " ⌘3")
+	if !ok || tip.X <= button.X+button.W || tip.Y > button.Y+button.H || tip.Y+tip.H < button.Y {
+		tst.Fatalf("expected a right-side tip, got button %v tip %v texts %v", button, tip, tt.Texts())
+	}
+}

@@ -410,6 +410,17 @@ func (a *App) maybeVerifyAfterTurn(chID, topicID, memID string) {
 	if m, ok := ch.MemberByID(memID); !ok || !m.Executes() {
 		return
 	}
+	// Do not start a build for a read-only investigation, a lookup or
+	// a pending decision. Wait until parallel work has settled.
+	w, err := st.store.Workspace(topicID)
+	if err != nil || w.Running > 0 {
+		return
+	}
+	for _, r := range w.Turns {
+		if r.Root == w.LatestID && r.Root != 0 && (r.ReadOnly || r.Stop == "待决" || r.Stop == "阻塞") {
+			return
+		}
+	}
 	a.runTopicVerify(chID, topicID)
 }
 

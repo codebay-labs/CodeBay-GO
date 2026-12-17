@@ -435,17 +435,49 @@ func (a *App) loadPreviewImageForMarkdown(url string) (ui.ImageSource, error) {
 // previewAutosaveDelay is how long typing must stop before the file is saved.
 const previewAutosaveDelay = 800 * time.Millisecond
 
+func (a *App) previewFileActions(c *ui.Context) {
+	a.iconButton(c, "copy", t("复制内容", "Copy content"), func() {
+		text := a.preview.Text
+		if a.reader != nil && a.readerPath == a.previewPath {
+			text = a.reader.Buffer.String()
+		}
+		c.WriteClipboard(text)
+		a.status = t("内容已复制。", "The content is on the clipboard.")
+	})
+	a.iconButton(c, "refresh", t("刷新（重新读取磁盘）", "Reload from disk"), func() {
+		a.checkReaderDisk(a.readerActive, true)
+	})
+	if tab := a.currentReaderTab(); tab != nil && !tab.external {
+		if ui.Button(c, t("复制路径", "Copy Path")).FontSize(actionFont).Height(toolButtonSize).Clicked() {
+			if project, ok := a.project(tab.projectID); ok {
+				a.copyEntryPath(c, project, tab.path, false)
+			}
+		}
+		dirty := a.reader != nil && a.reader.Buffer.Version() != a.readerSaved
+		if ui.Button(c, t("保存", "Save")).FontSize(actionFont).Height(toolButtonSize).Disabled(!dirty).Clicked() {
+			a.savePreview()
+		}
+	}
+}
+
 // previewView is the reader: a file's head, with line numbers.
 func (a *App) previewView(c *ui.Context) {
 	p := a.palette
 	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
-		ui.Row(c).Height(tabStripHeight).Padding(0, 10).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, filepath.Base(a.previewPath)).FontSize(13).Bold().TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+		bar := ui.Row(c).FillWidth().Height(tabStripHeight).Padding(0, 10).Gap(8).AlignItems(ui.Center)
+		width := bar.Bounds().W
+		if width <= 0 {
+			width, _ = c.Size()
+		}
+		// Leave room for the Markdown switcher and save errors in the title row.
+		inline := width >= 600 && (!isMarkdownPath(a.previewPath) || width >= 740) && a.previewSaveErr == ""
+		bar.Children(func() {
+			ui.Text(c, filepath.Base(a.previewPath)).FontSize(workspaceTitleFont).FontWeight(600).TextColor(p.Ink).Grow(1).MinWidth(0).MaxLines(1).Ellipsis("…").Tooltip(a.previewPath)
 			if tab := a.readerActive; tab != nil && tab.external {
-				ui.Text(c, t("只读", "Read-only")).FontSize(10).TextColor(p.Faint)
+				ui.Text(c, t("只读", "Read-only")).FontSize(metaFont).TextColor(p.Faint)
 			}
 			if a.preview.Binary {
-				ui.Text(c, t("二进制", "Binary")).FontSize(10).TextColor(p.Faint)
+				ui.Text(c, t("二进制", "Binary")).FontSize(metaFont).TextColor(p.Faint)
 			}
 			if a.preview.Text != "" && !a.preview.Binary {
 				// A file ending in a newline has one fewer line than newline count + 1.
@@ -457,11 +489,11 @@ func (a *App) previewView(c *ui.Context) {
 				if a.preview.Truncated {
 					detail += t(" · 已截断", " · Truncated")
 				}
-				ui.Text(c, detail).FontSize(10).TextColor(p.Faint)
+				ui.Text(c, detail).FontSize(metaFont).TextColor(p.Muted).SingleLine().Ellipsis("…").Tooltip(detail)
 				if a.previewSaveErr != "" {
-					ui.Text(c, a.previewSaveErr).FontSize(10).TextColor(p.Red).MaxLines(1).Ellipsis("…")
+					ui.Text(c, a.previewSaveErr).FontSize(metaFont).TextColor(p.Red).MaxLines(1).Ellipsis("…")
 				} else if a.reader != nil && a.readerPath == a.previewPath && a.reader.Buffer.Version() != a.readerSaved {
-					ui.Text(c, t("保存中…", "Saving…")).FontSize(10).TextColor(p.Faint)
+					ui.Text(c, t("保存中…", "Saving…")).FontSize(metaFont).TextColor(p.Faint)
 				}
 				if isMarkdownPath(a.previewPath) {
 					// A note is read as a page, and edited as its source: the toggle
@@ -472,35 +504,14 @@ func (a *App) previewView(c *ui.Context) {
 				a.iconButton(c, "search", t("在文件里搜索（⌘F）", "Find in file (⌘F)"), func() {
 					a.previewEditor().Run(editor.Find)
 				})
+				if inline {
+					ui.Box(c).Width(1).Height(16).Background(p.Separator)
+					a.previewFileActions(c)
+				}
 			}
 		})
-		if a.preview.Text != "" && !a.preview.Binary {
-			// The file actions keep their own row: a narrow reader (usages panel
-			// open) must not clip them out of the title row.
-			ui.Row(c).Height(toolButtonSize).Padding(0, 10).Gap(8).AlignItems(ui.Center).Children(func() {
-				a.iconButton(c, "copy", t("复制内容", "Copy content"), func() {
-					text := a.preview.Text
-					if a.reader != nil && a.readerPath == a.previewPath {
-						text = a.reader.Buffer.String()
-					}
-					c.WriteClipboard(text)
-					a.status = t("内容已复制。", "The content is on the clipboard.")
-				})
-				a.iconButton(c, "refresh", t("刷新（重新读取磁盘）", "Reload from disk"), func() {
-					a.checkReaderDisk(a.readerActive, true)
-				})
-				if tab := a.currentReaderTab(); tab != nil && !tab.external {
-					if ui.Button(c, t("复制路径", "Copy Path")).FontSize(11).Clicked() {
-						if project, ok := a.project(tab.projectID); ok {
-							a.copyEntryPath(c, project, tab.path, false)
-						}
-					}
-					dirty := a.reader != nil && a.reader.Buffer.Version() != a.readerSaved
-					if ui.Button(c, t("保存", "Save")).FontSize(11).Disabled(!dirty).Clicked() {
-						a.savePreview()
-					}
-				}
-			})
+		if !inline && a.preview.Text != "" && !a.preview.Binary {
+			ui.Row(c).Height(tabStripHeight).Padding(0, 10).Gap(8).AlignItems(ui.Center).Children(func() { a.previewFileActions(c) })
 		}
 		if tab := a.readerActive; tab != nil && tab.conflict {
 			// A disk change under unsaved edits: the user picks which side

@@ -161,22 +161,24 @@ func TestVerifyPassResolvesTheTopicWithEvidence(tst *testing.T) {
 	state.runTopicVerify(ch.ID, top.ID)
 	deadline := time.Now().Add(5 * time.Second)
 	var got channels.Topic
+	var note string
 	for time.Now().Before(deadline) {
 		got, _ = state.channels.store.GetTopic(top.ID)
-		if got.Verify.State == channels.VerifyPass {
+		// SetTopicVerify runs before PostSystemNote in finishTopicVerify: wait
+		// for the evidence message too, not just the state flip.
+		msgs, _ := state.channels.store.ListTopicMessages(top.ID, 20)
+		for _, m := range msgs {
+			if m.SenderType == channels.SenderSystem {
+				note = m.Text
+			}
+		}
+		if got.Verify.State == channels.VerifyPass && strings.Contains(note, "验收通过") {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	if got.Verify.State != channels.VerifyPass || got.Status != channels.TopicResolved {
 		tst.Fatalf("a passing check must resolve the topic: %+v", got)
-	}
-	msgs, _ := state.channels.store.ListTopicMessages(top.ID, 20)
-	var note string
-	for _, m := range msgs {
-		if m.SenderType == channels.SenderSystem {
-			note = m.Text
-		}
 	}
 	for _, want := range []string{"验收通过", "go test ./...", "全量单测通过"} {
 		if !strings.Contains(note, want) {

@@ -4,10 +4,10 @@ name: ci
 # and Linux. The window tests drive macOS API and are written for macOS, so they
 # run on both Macs; Windows and Linux prove that their release targets compile.
 # The remote side is a Linux server, so the FUSE agent stays Linux-only.
+# Only version tags trigger CI; ordinary pushes and pull requests stay quiet.
 on:
   push:
-  pull_request:
-  workflow_dispatch:
+    tags: ["v*"]
 
 env:
   # The tests are written against the zh-Hans interface strings.

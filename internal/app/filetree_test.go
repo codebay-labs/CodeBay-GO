@@ -399,6 +399,7 @@ func TestFileTreeRenamesDuplicatesAndDeletes(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	tester.Frame()
+	dockWaitOp(tst, state)
 	moved := filepath.Join(root, "internal", "renamed.txt")
 	if _, err := os.Stat(moved); err != nil {
 		tst.Fatalf("the file did not move: %v", err)

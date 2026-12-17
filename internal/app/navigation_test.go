@@ -52,6 +52,9 @@ func TestNavigationHomeAndRail(tst *testing.T) {
 func TestNavigationEditorAgent(tst *testing.T) {
 	root, project := dockTestRepo(tst)
 	a := dockTestApp(tst, project, root)
+	// A machine without gopls (as CI) would otherwise pop the install dialog
+	// over the editor; this test pins navigation, not the prompt.
+	a.lspInstallPrompted = map[string]bool{"gopls": true}
 	a.navigate(workspace.Code)
 	tt := ui.NewTester(a.View, 1280, 820)
 	tt.Frame()

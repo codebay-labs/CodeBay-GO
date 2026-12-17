@@ -14,6 +14,15 @@ import (
 // scanProject re-reads every agent's session store for one project and writes
 // the index. The index is the only writer, so the scan is safe to repeat.
 func (a *App) scanProject(project projects.Project) {
+	a.scanProjectAsync(project, nil)
+}
+
+func (a *App) scanProjectAsync(project projects.Project, onDone func()) {
+	finish := func() {
+		if onDone != nil {
+			onDone()
+		}
+	}
 	replace := a.replaceScan[project.ID]
 	if project.Remote != "" {
 		// A background rescan must not cold-boot a remote server for a project
@@ -22,6 +31,7 @@ func (a *App) scanProject(project projects.Project) {
 		// work in a local project. Only the project being opened, or a host
 		// whose backend is already live, may scan here.
 		if !mayScanRemote(project.ID, a.activeProject, a.remoteBackendFor(project.Remote) != nil) {
+			finish()
 			return
 		}
 		delete(a.replaceScan, project.ID)
@@ -29,6 +39,7 @@ func (a *App) scanProject(project projects.Project) {
 		// The server owns its agent stores: scan there, then read the history
 		// back over the control plane. A local scan would read nothing.
 		go func() {
+			defer finish()
 			b, err := a.ensureRemoteBackend(project.Remote)
 			if err != nil {
 				a.post(func() {
@@ -75,10 +86,13 @@ func (a *App) scanProject(project projects.Project) {
 		return
 	}
 	if a.index == nil {
+		finish()
 		return
 	}
 	delete(a.replaceScan, project.ID)
-	a.ensurePanels(project)
+	if project.ID == a.activeProject {
+		a.ensurePanels(project)
+	}
 	params := agentsapi.ScanParams{
 		ProjectID:         project.ID,
 		ProjectPath:       project.Path,
@@ -90,6 +104,7 @@ func (a *App) scanProject(project projects.Project) {
 	service := agentsapi.New(a.index)
 	a.loading[project.ID] = true
 	go func() {
+		defer finish()
 		defer a.post(func() { a.loading[project.ID] = false })
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
@@ -169,11 +184,27 @@ func mayScanRemote(projectID, activeID string, connected bool) bool {
 	return projectID == activeID || connected
 }
 
-// rescan refreshes every project in the background.
+// rescan refreshes every project in the background: the active project first,
+// then remaining local projects sequentially to avoid a startup CPU/subprocess spike.
 func (a *App) rescan() {
+	done := make(chan []projects.Project, 1)
 	a.post(func() {
+		rest := make([]projects.Project, 0, len(a.projectList))
 		for _, project := range a.projectList {
-			a.scanProject(project)
+			if project.ID == a.activeProject || project.Remote != "" {
+				a.scanProject(project)
+				continue
+			}
+			rest = append(rest, project)
 		}
+		done <- rest
 	})
+	rest := <-done
+	for _, project := range rest {
+		finished := make(chan struct{})
+		a.post(func() {
+			a.scanProjectAsync(project, func() { close(finished) })
+		})
+		<-finished
+	}
 }

@@ -76,6 +76,26 @@ type channelPendingApproval struct {
 	PendingCount int
 }
 
+// channelMessageNote is one structured collaboration note (evidence,
+// conclusion, fact, etc.) extracted from a member message for display in the
+// card footer popover instead of inline body text.
+type channelMessageNote struct {
+	Kind string
+	Text string
+}
+
+// channelRenderedMsg caches the regex-stripped text, extracted notes, and
+// mention-rewritten markdown for one channel message so frames never re-run
+// regex/mention scans.
+type channelRenderedMsg struct {
+	rawText     string
+	memberSig   string
+	cleanText   string
+	markdownSrc string
+	notes       []channelMessageNote
+	hasMarkdown bool
+}
+
 // channelsState owns the Channels mode's hub, cached view state, and dialogs.
 type channelsState struct {
 	settingsPushed <-chan struct{}
@@ -132,9 +152,13 @@ type channelsState struct {
 
 	skills skillStore // what each member's machine can actually invoke
 
-	// scrolls holds each topic's chat scroll in the app: the element's own
-	// state goes when the mode changes, which left the reader at the top.
-	scrolls map[string]*ui.ScrollState // topicID -> chat scroll place
+	// lists holds each topic's virtualized timeline state in the app: the
+	// element's own state goes when the mode changes, which left the reader at
+	// the top.
+	lists          map[string]*ui.ListState     // topicID -> virtualized timeline state
+	msgRenderCache map[int64]channelRenderedMsg // msgID -> cached cleaned/mention text
+	notePopMsgID   int64                        // message whose footer note popover is open
+	notePopKind    string                       // active note kind filter in popover ("" = all)
 
 	sessMu        sync.Mutex
 	sessions      map[string]*channelMemberSession
@@ -384,15 +408,6 @@ func (a *App) refreshChannelsCache(channelID, topicID string) {
 		return
 	}
 	st.list = list
-	// Supplement live commands with a folder scan. Do not reconnect a
-	// detached remote only to refresh an existing command catalog.
-	for _, ch := range list {
-		for _, m := range ch.Members {
-			if m.Remote == "" || a.remoteBackendFor(m.Remote) != nil || len(a.memberCommands(m.ID)) == 0 {
-				a.scanMemberSkills(ch, m, false)
-			}
-		}
-	}
 	if ids, err := st.store.ListKnownSessionIDs(); err == nil {
 		st.sessMu.Lock()
 		if st.knownSessions == nil {
@@ -419,6 +434,18 @@ func (a *App) refreshChannelsCache(channelID, topicID string) {
 		} else {
 			st.activeID = ""
 			st.activeTopicID = ""
+		}
+	}
+	// Only scan skills for the active channel, and never cold-boot a detached
+	// remote host just to refresh its folder skill catalog.
+	if activeCh != nil {
+		for _, m := range activeCh.Members {
+			if !m.Enabled {
+				continue
+			}
+			if m.Remote == "" || a.remoteBackendFor(m.Remote) != nil {
+				a.scanMemberSkills(*activeCh, m, false)
+			}
 		}
 	}
 
@@ -511,6 +538,8 @@ func (a *App) startNewTopicDraft(channelID string) {
 	st.activeTopicID = ""
 	st.collapsedChannels[channelID] = false
 	st.mentionIdx = 0
+	st.notePopMsgID = 0
+	st.notePopKind = ""
 	st.refocus = true
 	a.refreshChannelsCache(channelID, "")
 }
@@ -549,6 +578,8 @@ func (a *App) selectChannel(channelID string) {
 	a.channels.draftTopicChannelID = ""
 	a.channels.activeTopicID = a.channels.activeTopicByChannel[channelID]
 	a.channels.mentionIdx = 0
+	a.channels.notePopMsgID = 0
+	a.channels.notePopKind = ""
 	a.refreshChannelsCache(channelID, a.channels.activeTopicID)
 }
 
@@ -564,6 +595,8 @@ func (a *App) selectTopic(channelID, topicID string) {
 	}
 	a.channels.activeTopicByChannel[channelID] = topicID
 	a.channels.mentionIdx = 0
+	a.channels.notePopMsgID = 0
+	a.channels.notePopKind = ""
 	a.refreshChannelsCache(channelID, topicID)
 }
 
@@ -1335,6 +1368,47 @@ func (a *App) channelSetMemberAutoApprove(chID string, m channels.Member, enable
 	}
 	a.pushMemberSettings(old, updated)
 	a.refreshChannelsCache(chID, st.activeTopicID)
+}
+
+// channelSetMemberEnabled toggles a member's Enabled state directly from the
+// sidebar. Disabling a member immediately cancels any active or queued turns
+// across topics and strips the member from pending draft @mentions.
+func (a *App) channelSetMemberEnabled(chID string, m channels.Member, enabled bool) {
+	st := a.channels
+	if st == nil || st.store == nil || m.Enabled == enabled {
+		return
+	}
+	m.Enabled = enabled
+	updated, _, err := st.store.UpdateMember(m)
+	if err != nil {
+		a.err = err.Error()
+		return
+	}
+	if !updated.Enabled {
+		if st.hub != nil {
+			st.hub.CancelMemberAllTopics(chID, updated.ID)
+		}
+		a.removeMemberFromAllDraftMentions(updated.ID)
+	}
+	a.refreshChannelsCache(chID, st.activeTopicID)
+}
+
+func (a *App) removeMemberFromAllDraftMentions(memberID string) {
+	if a.channels == nil || memberID == "" {
+		return
+	}
+	for topicID, ids := range a.channels.draftMentions {
+		if len(ids) == 0 {
+			continue
+		}
+		out := ids[:0]
+		for _, id := range ids {
+			if id != memberID {
+				out = append(out, id)
+			}
+		}
+		a.channels.draftMentions[topicID] = out
+	}
 }
 
 // channelMemberModeOptions returns the live permission mode choices advertised

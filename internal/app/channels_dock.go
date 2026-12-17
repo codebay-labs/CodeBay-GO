@@ -104,7 +104,17 @@ func (a *App) channelsDock(c *ui.Context) {
 		ui.Column(c).FillWidth().Gap(4).Children(func() {
 			ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, t("频道成员", "Members")).FontSize(sectionTitleFont).Bold().TextColor(p.Ink)
-				ui.Text(c, fmt.Sprint(len(ch.Members))).FontSize(actionFont).TextColor(p.Muted).Grow(1)
+				enabledCount := 0
+				for _, m := range ch.Members {
+					if m.Enabled {
+						enabledCount++
+					}
+				}
+				countLabel := fmt.Sprint(len(ch.Members))
+				if enabledCount < len(ch.Members) {
+					countLabel = fmt.Sprintf("%d/%d", enabledCount, len(ch.Members))
+				}
+				ui.Text(c, countLabel).FontSize(actionFont).TextColor(p.Muted).Grow(1)
 				a.channelDockAdd(c, t("添加成员", "Add member"), func() { a.openAddMemberModal(ch.ID) })
 			})
 			if len(ch.Members) == 0 {
@@ -385,18 +395,24 @@ func (a *App) channelMemberRow(c *ui.Context, ch channels.Channel, top channels.
 			row.Background(p.Hover)
 		}
 	}
-	stackStatus := a.resolvedDockWidth() < 276 || (detail && rt.Queued > 0)
+	stackStatus := a.resolvedDockWidth() < 300 || (detail && rt.Queued > 0)
 	showStatus := func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(5).Shrink(0).Children(func() {
 			ui.Box(c).Size(6, 6).Radius(3).Background(dot)
 			ui.Text(c, status).FontSize(metaFont).TextColor(p.Muted)
 		})
 	}
+	enabled := m.Enabled
+	toggled := false
+	nameInk := p.Ink
+	if !m.Enabled {
+		nameInk = p.Muted
+	}
 	row.Children(func() {
 		a.memberAgentAvatar(c, m.AgentKind, size, m.Enabled)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 			ui.Row(c).AlignItems(ui.Center).FillWidth().Gap(6).Children(func() {
-				ui.Text(c, m.Label()).FontSize(sectionTitleFont).FontWeight(600).TextColor(p.Ink).SingleLine().Ellipsis("…").MinWidth(0).Tooltip(m.Label())
+				ui.Text(c, m.Label()).FontSize(sectionTitleFont).FontWeight(600).TextColor(nameInk).SingleLine().Ellipsis("…").MinWidth(0).Tooltip(m.Label())
 				if ch.LeadMemberID == m.ID {
 					ui.Row(c).Height(badgeHeight).Padding(0, 6).Radius(5).Shrink(0).AlignItems(ui.Center).Background(hexaAlpha(p.Brand, 0.12)).Children(func() {
 						ui.Text(c, t("主理", "Lead")).FontSize(badgeFont).TextColor(p.Brand)
@@ -414,6 +430,15 @@ func (a *App) channelMemberRow(c *ui.Context, ch channels.Channel, top channels.
 		if !stackStatus {
 			showStatus()
 		}
+		if !detail {
+			sw := a.switchControl(c.Key("ch-mem-sw:"+m.ID), &enabled).
+				Label(t("切换成员启用状态 ", "Toggle member ") + m.Label()).
+				Tooltip(t("开启或关闭该成员；关闭后不会被 @ 或分派任务", "Enable or disable member; disabled members won't be @mentioned or assigned tasks"))
+			if sw.Changed() {
+				toggled = true
+				a.channelSetMemberEnabled(ch.ID, m, enabled)
+			}
+		}
 	})
 	if detail && action != "" && ui.Button(c, action).FillWidth().Height(toolButtonSize).Clicked() {
 		if a.remotePasswordPrompt(host) {
@@ -422,7 +447,7 @@ func (a *App) channelMemberRow(c *ui.Context, ch channels.Channel, top channels.
 			a.retryRemoteConnect(host)
 		}
 	}
-	if !detail && row.Clicked() {
+	if !detail && !toggled && row.Clicked() {
 		a.channels.dock.memberID = m.ID
 	}
 }
@@ -446,6 +471,18 @@ func (a *App) channelMemberDetails(c *ui.Context, ch channels.Channel, top chann
 				ch.LeadMemberID = m.ID
 			}
 			a.saveChannelQuickUpdate(ch)
+		}
+	})
+	a.channelDockDivider(c)
+	enabled := m.Enabled
+	ui.Row(c.Key("ch-mem-detail-sw-row:" + m.ID)).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+			ui.Text(c, t("启用成员", "Enabled")).FontSize(actionFont).FontWeight(500).TextColor(p.Ink)
+			ui.Text(c, t("关闭后不会再被 @ 或分派任务，相关任务会分给其他可用成员", "When off, won't be @mentioned or assigned tasks; work routes to other active members")).
+				FontSize(metaFont).TextColor(p.Muted).FillWidth()
+		})
+		if a.switchControl(c.Key("ch-mem-detail-sw:"+m.ID), &enabled).Label(t("启用成员", "Toggle member enabled")).Changed() {
+			a.channelSetMemberEnabled(ch.ID, m, enabled)
 		}
 	})
 	a.channelDockDivider(c)
@@ -522,12 +559,17 @@ func (a *App) channelCollaborationSettings(c *ui.Context, ch channels.Channel) {
 		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, t("默认主理人", "Default lead")).FontSize(actionFont).TextColor(p.Muted).Shrink(0)
 			label := t("无（仅 @ 触发）", "None (@ only)")
+			leadInk := p.Ink
 			if m, ok := ch.MemberByID(ch.LeadMemberID); ok {
 				label = "@" + m.Label()
+				if !m.Enabled {
+					label += t("（已停用）", " (disabled)")
+					leadInk = p.Muted
+				}
 			}
 			btn := ui.Row(c).Height(24).Grow(1).MinWidth(0).Padding(0, 6).Gap(4).AlignItems(ui.Center).Radius(6).Background(p.Surface).Label(t("切换主理人", "Change lead")).Tooltip(label)
 			btn.Children(func() {
-				ui.Text(c, label).FontSize(actionFont).TextColor(p.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+				ui.Text(c, label).FontSize(actionFont).TextColor(leadInk).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
 				ui.Icon(c, Chrome("chevron-down")).Size(12, 12).TextColor(p.Muted).Shrink(0)
 			})
 			a.channelLeadMenu(btn, ch)

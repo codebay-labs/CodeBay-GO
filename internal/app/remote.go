@@ -160,6 +160,7 @@ func (a *App) kickRemoteConnect(host string) {
 	}
 	st.connecting = true
 	a.remotesMu.Unlock()
+	a.wakeAgentPulse()
 	go func() { _, _ = a.ensureRemoteBackend(host) }()
 }
 
@@ -217,6 +218,7 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 	st.frac, st.step = 0, ""
 	st.err = ""
 	a.remotesMu.Unlock()
+	a.wakeAgentPulse()
 	preloadSSHPassword(host)
 
 	// The ssh round trips run without the lock: a render asking for the

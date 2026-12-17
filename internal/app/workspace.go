@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -739,8 +740,17 @@ func (a *App) remoteLogPanel(c *ui.Context, host string) {
 	})
 }
 
+const (
+	paneSlideDuration         = 180 * time.Millisecond
+	paneResizeStep    float32 = 10
+)
+
+type paneResizeOvershootKey struct{}
+
 // workspaceBody lays the activity rail, the drawer, the mode's middle column
-// and the dock out. The dock is offered by every mode; its faces follow it.
+// and the dock out. Both side panes animate smoothly without changing the
+// parent chain of workspaceMain, so collapsing or expanding never remounts
+// message lists, markdown caches, scroll offsets, or input focus.
 func (a *App) workspaceBody(c *ui.Context) {
 	if a.mode() != workspace.Channels {
 		if project, ok := a.project(a.activeProject); ok && project.Remote != "" && a.remoteBackendFor(project.Remote) == nil {
@@ -755,44 +765,210 @@ func (a *App) workspaceBody(c *ui.Context) {
 			}
 		}
 	}
-	ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
+	a.restoreRailWidth()
+	a.railWidth = railWidthClamp(a.resolvedRailWidth())
+
+	body := ui.Row(c.Key("workspace-body")).Grow(1).MinWidth(0).AlignItems(ui.Stretch)
+	railTarget := float32(1)
+	if a.railCollapsed {
+		railTarget = 0
+	}
+	railOpen := body.Animate("workspace:rail-open", railTarget, paneSlideDuration)
+
+	body.Children(func() {
 		a.activityRail(c)
-		mainCard := func() {
-			ui.Row(c).Grow(1).FillHeight().MinWidth(0).AlignItems(ui.Stretch).
-				PaddingY(cardInset).PaddingEnd(cardInset).Children(func() {
-				card := a.card(ui.Row(c), a.terminalGround()).Grow(1).MinWidth(0).AlignItems(ui.Stretch)
-				card.Children(func() {
-					main := func() {
-						ui.Column(c).Direction(ui.LeftToRight).Fill().MinWidth(0).Children(func() {
-							a.workspaceMain(c)
-						})
-					}
-					if a.dockCollapsed || a.frontKind() == "workbench" || a.activeExpandedInspectorTab() != nil {
-						main()
+
+		drawerW := a.railWidth * railOpen
+		railSlot := ui.Box(c.Key("rail-drawer-slot")).Width(drawerW).FillHeight().Shrink(0)
+		if railOpen < 0.999 {
+			railSlot.Clip()
+		}
+		railSlot.Children(func() {
+			if railOpen <= 0.001 {
+				return
+			}
+			inner := ui.Row(c.Key("rail-drawer-inner")).Width(a.railWidth).FillHeight().AlignItems(ui.Stretch)
+			if railOpen < 0.999 {
+				inner.Translate(drawerW-a.railWidth, 0).Opacity(0.15 + 0.85*railOpen)
+			}
+			inner.Children(func() {
+				a.drawer(c)
+			})
+		})
+
+		gapW := cardInset + (homeColumnGap-cardInset)*railOpen
+		a.railResizeGap(c, gapW, !a.railCollapsed && railOpen >= 0.999, body.Bounds().W)
+
+		ui.Row(c.Key("workspace-main-card")).Grow(1).FillHeight().MinWidth(0).AlignItems(ui.Stretch).
+			PaddingY(cardInset).PaddingEnd(cardInset).Children(func() {
+			card := a.card(ui.Row(c.Key("workspace-card-surface")), a.terminalGround()).Grow(1).MinWidth(0).AlignItems(ui.Stretch)
+			dockHidden := a.dockCollapsed || a.frontKind() == "workbench" || a.activeExpandedInspectorTab() != nil
+			dockTarget := float32(1)
+			if dockHidden {
+				dockTarget = 0
+			}
+			dockOpen := card.Animate("workspace:dock-open", dockTarget, paneSlideDuration)
+			dockPtr, dockMin, dockMax, dockReset, persistDock := a.dockWidthSpec()
+
+			card.Children(func() {
+				ui.Column(c.Key("workspace-main-pane")).Direction(ui.LeftToRight).Grow(1).FillHeight().MinWidth(0).Children(func() {
+					a.workspaceMain(c)
+				})
+				a.dockResizeDivider(c, dockPtr, dockMin, dockMax, dockReset, dockOpen, !dockHidden && dockOpen >= 0.999, card.Bounds().W)
+
+				dockFullW := *dockPtr
+				dockW := dockFullW * dockOpen
+				dockSlot := ui.Box(c.Key("dock-pane-slot")).Width(dockW).FillHeight().Shrink(0)
+				if dockOpen < 0.999 {
+					dockSlot.Clip()
+				}
+				dockSlot.Children(func() {
+					if dockOpen <= 0.001 {
 						return
 					}
-					a.dockSplit(c, main)
+					inner := ui.Row(c.Key("dock-pane-inner")).Width(dockFullW).FillHeight().AlignItems(ui.Stretch)
+					if dockOpen < 0.999 {
+						inner.Opacity(0.15 + 0.85*dockOpen)
+					}
+					inner.Children(func() {
+						a.dockBody(c)
+					})
 				})
 			})
+			if persistDock && !dockHidden {
+				a.saveSettledDockWidth(c)
+			}
+		})
+		if !a.railCollapsed {
+			a.saveSettledRailWidth(c)
 		}
-		if a.railCollapsed {
-			ui.Box(c).Width(cardInset).Shrink(0)
-			mainCard()
-			return
-		}
-		a.restoreRailWidth()
-		a.railWidth = railWidthClamp(a.resolvedRailWidth())
-		ui.Split(c, &a.railWidth, func() {
-			a.drawer(c)
-		}, mainCard).
-			SplitGap(homeColumnGap).
-			SplitLimits(ui.SplitLimits{
-				FirstMin:  railMinWidth,
-				FirstMax:  railMaxWidth,
-				SecondMin: 420,
-			}).
-			SplitReset(railWidth).
-			Grow(1).MinWidth(0).FillHeight()
-		a.saveSettledRailWidth(c)
 	})
+}
+
+// railResizeGap is the neutral desk gap between the floating sidebar drawer and
+// the main workspace card. When the drawer is open and settled, dragging it
+// resizes the drawer within [railMinWidth, railMaxWidth] and double-clicking
+// resets it to the default railWidth.
+func (a *App) railResizeGap(c *ui.Context, gapW float32, active bool, bodyW float32) {
+	gap := ui.Box(c.Key("rail-gap")).Width(gapW).FillHeight().Shrink(0)
+	if !active {
+		return
+	}
+	gap.Focusable().Role(ui.RoleSplitter).Label(t("调整侧边栏宽度", "Resize sidebar")).Cursor(ui.CursorResizeEW)
+	maxW := railMaxWidth
+	if bodyW > 0 {
+		if avail := bodyW - activityRailWidth - homeColumnGap - 420; avail < maxW {
+			maxW = max(railMinWidth, avail)
+		}
+	}
+	clamp := func(v float32) float32 {
+		if v < railMinWidth {
+			return railMinWidth
+		}
+		if v > maxW {
+			return maxW
+		}
+		return v
+	}
+	overshoot := ui.Local(gap, paneResizeOvershootKey{}, func() float32 { return 0 })
+	if gap.DoubleClicked() {
+		gap.Focus()
+		*overshoot = 0
+		a.railWidth = clamp(railWidth)
+	}
+	dx, _, held := gap.Dragged()
+	if !held {
+		*overshoot = 0
+	} else {
+		gap.Focus()
+		if dx != 0 {
+			want := a.railWidth + dx + *overshoot
+			clamped := clamp(want)
+			*overshoot = want - clamped
+			a.railWidth = clamped
+		}
+	}
+	if gap.Shortcut(0, ui.KeyLeft) {
+		a.railWidth = clamp(a.railWidth - paneResizeStep)
+	}
+	if gap.Shortcut(0, ui.KeyRight) {
+		a.railWidth = clamp(a.railWidth + paneResizeStep)
+	}
+	if held || gap.Hovered() {
+		accent := a.palette.Brand
+		gap.Draw(func(p *ui.Painter, r ui.Rect) {
+			p.Fill(ui.Rect{X: r.X + r.W/2 - 0.5, Y: r.Y, W: 1, H: r.H}, accent, 0)
+		})
+	}
+}
+
+// dockResizeDivider renders the 1px hairline between the main workspace and the
+// right dock, plus an invisible 7px drag handle when the dock is settled open.
+func (a *App) dockResizeDivider(c *ui.Context, dockPtr *float32, minW, maxW, resetW, dockOpen float32, active bool, cardW float32) {
+	divW := float32(0)
+	if dockOpen > 0.001 {
+		divW = 1
+	}
+	div := ui.Box(c.Key("dock-divider")).Width(divW).FillHeight().Shrink(0)
+	if dockOpen <= 0.001 {
+		return
+	}
+	effectiveMax := maxW
+	if cardW > 0 {
+		if avail := cardW - 1 - 360; avail < effectiveMax {
+			effectiveMax = max(minW, avail)
+		}
+	}
+	clamp := func(v float32) float32 {
+		if v < minW {
+			return minW
+		}
+		if v > effectiveMax {
+			return effectiveMax
+		}
+		return v
+	}
+	held := false
+	hovered := div.Hovered()
+	if active {
+		div.Focusable().Role(ui.RoleSplitter).Label(t("调整右侧栏宽度", "Resize dock"))
+		overshoot := ui.Local(div, paneResizeOvershootKey{}, func() float32 { return 0 })
+		div.Children(func() {
+			handle := ui.Box(c.Key("dock-divider-handle")).Absolute().Top(0).Bottom(0).Left(-3).Width(7).Cursor(ui.CursorResizeEW)
+			if handle.Hovered() {
+				hovered = true
+			}
+			if handle.DoubleClicked() {
+				div.Focus()
+				*overshoot = 0
+				*dockPtr = clamp(resetW)
+			}
+			var dx float32
+			dx, _, held = handle.Dragged()
+			if !held {
+				*overshoot = 0
+			} else {
+				div.Focus()
+				if dx != 0 {
+					want := *dockPtr - dx + *overshoot
+					clamped := clamp(want)
+					*overshoot = want - clamped
+					*dockPtr = clamped
+				}
+			}
+		})
+		if div.Shortcut(0, ui.KeyLeft) {
+			*dockPtr = clamp(*dockPtr + paneResizeStep)
+		}
+		if div.Shortcut(0, ui.KeyRight) {
+			*dockPtr = clamp(*dockPtr - paneResizeStep)
+		}
+	}
+	lineColor := a.palette.Separator
+	if active && (held || hovered) {
+		lineColor = a.palette.Brand
+	} else if dockOpen < 0.999 {
+		lineColor.A = uint8(float32(lineColor.A) * dockOpen)
+	}
+	div.Background(lineColor)
 }

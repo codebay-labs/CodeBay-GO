@@ -170,6 +170,10 @@ type App struct {
 	// keyed by the project's Remote destination.
 	remotes   map[string]*remoteBackend
 	remotesMu sync.Mutex
+	// agentPulseActive mirrors whether any agent tab needs the 250ms spinner
+	// ticker, so idle windows never wake the main thread four times a second.
+	agentPulseActive atomic.Bool
+	agentPulseWake   chan struct{}
 
 	vfsMu sync.Mutex
 	vfs   map[string]*vfsMount
@@ -486,9 +490,10 @@ type App struct {
 // New builds the app state and reads what is on disk.
 func New() *App {
 	a := &App{
-		processStart:  time.Now(),
-		windowFocused: true,
-		notifiedKeys:  map[string]bool{},
+		processStart:   time.Now(),
+		windowFocused:  true,
+		notifiedKeys:   map[string]bool{},
+		agentPulseWake: make(chan struct{}, 1),
 		palette:       Light(),
 		appearance:    "system",
 		sessions:      map[string][]agentsession.AgentSession{},
@@ -1818,6 +1823,7 @@ func (a *App) View(c *ui.Context) {
 	a.channelsModals(c)
 	a.channelPolicyModals(c)
 	a.syncWindowTitle()
+	a.refreshAgentPulseFlag()
 
 	a.appNotifications(c)
 }

@@ -521,37 +521,73 @@ func (a *App) watchSessions() {
 	}
 }
 
-// watchAgentPulse redraws four times a second while any turn runs, so the
-// live row's spinner and elapsed seconds move even when the model is silent
-// between stream updates. Idle windows never pay for it.
+func (a *App) hasActiveAgentPulse() bool {
+	if a.runs == nil {
+		return false
+	}
+	for _, tab := range a.runs.List() {
+		if tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusStarting || agentActivityActive(tab) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) hasConnectingRemote() bool {
+	a.remotesMu.Lock()
+	defer a.remotesMu.Unlock()
+	for _, st := range a.remoteStates {
+		if st.connecting {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) wakeAgentPulse() {
+	if a.agentPulseWake == nil {
+		return
+	}
+	select {
+	case a.agentPulseWake <- struct{}{}:
+	default:
+	}
+}
+
+func (a *App) refreshAgentPulseFlag() bool {
+	active := a.hasActiveAgentPulse()
+	prev := a.agentPulseActive.Swap(active)
+	if active && !prev {
+		a.wakeAgentPulse()
+	}
+	return active
+}
+
+// watchAgentPulse redraws four times a second while any turn runs or a remote
+// connects, so spinners and elapsed seconds move even between stream updates.
+// When idle, it parks completely on agentPulseWake with zero timer wakeups.
 func (a *App) watchAgentPulse() {
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
-	for range ticker.C {
-		if a.win == nil {
+	if a.agentPulseWake == nil {
+		return
+	}
+	for {
+		if a.win == nil || (!a.agentPulseActive.Load() && !a.hasConnectingRemote()) {
+			<-a.agentPulseWake
 			continue
 		}
-		mygo.RunOnMain(func() {
-			for _, tab := range a.runs.List() {
-				if tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusStarting || agentActivityActive(tab) {
+		ticker := time.NewTicker(250 * time.Millisecond)
+		for a.agentPulseActive.Load() || a.hasConnectingRemote() {
+			<-ticker.C
+			if a.win == nil {
+				break
+			}
+			mygo.RunOnMain(func() {
+				if a.refreshAgentPulseFlag() || a.hasConnectingRemote() {
 					a.win.Invalidate()
-					return
 				}
-			}
-			// The bootstrap pill's spinner needs frames between step posts.
-			a.remotesMu.Lock()
-			connecting := false
-			for _, st := range a.remoteStates {
-				if st.connecting {
-					connecting = true
-					break
-				}
-			}
-			a.remotesMu.Unlock()
-			if connecting {
-				a.win.Invalidate()
-			}
-		})
+			})
+		}
+		ticker.Stop()
 	}
 }
 
@@ -560,6 +596,7 @@ func (a *App) syncPlatform() {
 	if platform.quitting {
 		return
 	}
+	a.refreshAgentPulseFlag()
 	// The tick keeps each ACP tab's attention mark and Dock/tray badges fresh.
 	a.tickAttention()
 	a.syncAttentionIndicators()

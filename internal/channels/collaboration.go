@@ -174,6 +174,28 @@ func (w Workspace) compactReport(r *WorkTurn, body string) string {
 	return strings.Join(parts, "\n\n")
 }
 
+// splitDirectiveTokens splits a trimmed line composed exclusively of one or
+// more [[...]] tokens (separated by whitespace) into their inner contents.
+func splitDirectiveTokens(s string) ([]string, bool) {
+	if !strings.HasPrefix(s, "[[") || !strings.HasSuffix(s, "]]") {
+		return nil, false
+	}
+	var tokens []string
+	rest := s
+	for rest != "" {
+		if !strings.HasPrefix(rest, "[[") {
+			return nil, false
+		}
+		end := strings.Index(rest[2:], "]]")
+		if end < 0 {
+			return nil, false
+		}
+		tokens = append(tokens, rest[2:2+end])
+		rest = strings.TrimSpace(rest[2+end+2:])
+	}
+	return tokens, len(tokens) > 0
+}
+
 // Only standalone directives outside code and quotes can update shared state.
 func (w Workspace) interpret(ch Channel, self Member, r *WorkTurn, body string) (string, []Member) {
 	if ch.Collaboration.IncrementalReportEnabled() && ch.Collaboration.DuplicateDetectEnabled() && ch.Collaboration.SharedChatEnabled() {
@@ -186,82 +208,106 @@ func (w Workspace) interpret(ch Channel, self Member, r *WorkTurn, body string) 
 	}
 	var lines []string
 	explicit, fenced := false, false
+	trimmedBody := strings.TrimSpace(body)
 	for _, line := range strings.Split(body, "\n") {
 		s := strings.TrimSpace(line)
 		if strings.HasPrefix(s, "```") || strings.HasPrefix(s, "~~~") {
 			fenced = !fenced
 		}
-		lines = append(lines, line)
-		if fenced || !strings.HasPrefix(s, "[[") || !strings.HasSuffix(s, "]]") {
+		if fenced {
+			lines = append(lines, line)
 			continue
 		}
-		kind, value, ok := strings.Cut(strings.TrimSuffix(strings.TrimPrefix(s, "[["), "]]"), ":")
+		tokens, ok := splitDirectiveTokens(s)
 		if !ok {
-			kind, value, ok = strings.Cut(strings.TrimSuffix(strings.TrimPrefix(s, "[["), "]]"), "：")
-		}
-		value = strings.TrimSpace(value)
-		if !ok || value == "" {
+			lines = append(lines, line)
 			continue
 		}
-		switch kind {
-		case "请求", "通知":
-			explicit = true
-			if kind == "请求" {
-				name, task, has := ch.splitRequest(value)
-				if has && strings.HasPrefix(name, "role:") && strings.TrimSpace(task) != "" {
-					if m, ok := ch.RouteDuty(RoleKind(strings.TrimPrefix(name, "role:"))); ok && m.ID != self.ID {
-						r.addRequest(m, strings.TrimSpace(task))
-					} else {
-						r.Skipped = "成员不可用"
-					}
-				} else if has && strings.HasPrefix(name, "@") && strings.TrimSpace(task) != "" {
-					members := ExtractMentions(name, ch.Members, self.Handle)
-					if len(members) == 1 {
-						r.addRequest(members[0], strings.TrimSpace(task))
-					} else {
-						r.Skipped = "成员不可用"
-					}
-				}
+		var rewritten []string
+		matchedAny := false
+		for _, tok := range tokens {
+			kind, value, hasSep := strings.Cut(tok, ":")
+			if !hasSep {
+				kind, value, hasSep = strings.Cut(tok, "：")
 			}
-		case "查阅":
-			if !ch.Collaboration.SharedChatEnabled() {
+			kind = strings.TrimSpace(kind)
+			value = strings.TrimSpace(value)
+			if !hasSep || value == "" {
+				rewritten = append(rewritten, "[["+tok+"]]")
+				continue
+			}
+			switch kind {
+			case "请求", "通知":
 				explicit = true
-				lines[len(lines)-1] = "频道已关闭历史查阅"
-				continue
-			}
-			if !strings.HasSuffix(strings.TrimSpace(body), s) {
-				continue
-			}
-			explicit = true
-			r.addRequest(self, "查阅 "+value)
-		case "事实", "证据", "假设", "排除", "结论", "完成", "阻塞", "待决":
-			explicit = true
-			if ((kind == "待决" || kind == "阻塞") && ch.Collaboration.DecisionPauseEnabled()) || (kind == "完成" && r.Stop == "") {
-				r.Stop = kind
-			}
-			if kind == "结论" || kind == "完成" {
-				r.Summary = brief(value, 300)
-			}
-			if !ch.Collaboration.SharedWorkspaceEnabled() {
-				lines[len(lines)-1] = kind + " · " + value
-				continue
-			}
-			duplicate := int64(0)
-			for _, p := range w.Notes {
-				if ch.Collaboration.DuplicateDetectEnabled() && p.Kind == kind && (p.Text == value || kind == "待决" && sameWork(p.Text, value)) {
-					duplicate = p.Source
-					break
+				matchedAny = true
+				if kind == "请求" {
+					name, task, has := ch.splitRequest(value)
+					if has && strings.HasPrefix(name, "role:") && strings.TrimSpace(task) != "" {
+						if m, ok := ch.RouteDuty(RoleKind(strings.TrimPrefix(name, "role:"))); ok && m.ID != self.ID {
+							r.addRequest(m, strings.TrimSpace(task))
+						} else {
+							r.Skipped = "成员不可用"
+						}
+					} else if has && strings.HasPrefix(name, "@") && strings.TrimSpace(task) != "" {
+						members := ExtractMentions(name, ch.Members, self.Handle)
+						if len(members) == 1 {
+							r.addRequest(members[0], strings.TrimSpace(task))
+						} else {
+							r.Skipped = "成员不可用"
+						}
+					}
 				}
+				rewritten = append(rewritten, kind+" · "+value)
+			case "查阅":
+				if !ch.Collaboration.SharedChatEnabled() {
+					explicit = true
+					matchedAny = true
+					rewritten = append(rewritten, "频道已关闭历史查阅")
+					continue
+				}
+				if !strings.HasSuffix(trimmedBody, "[["+tok+"]]") {
+					rewritten = append(rewritten, "[["+tok+"]]")
+					continue
+				}
+				explicit = true
+				matchedAny = true
+				r.addRequest(self, "查阅 "+value)
+				rewritten = append(rewritten, kind+" · "+value)
+			case "事实", "证据", "假设", "排除", "结论", "完成", "阻塞", "待决":
+				explicit = true
+				matchedAny = true
+				if ((kind == "待决" || kind == "阻塞") && ch.Collaboration.DecisionPauseEnabled()) || (kind == "完成" && r.Stop == "") {
+					r.Stop = kind
+				}
+				if kind == "结论" || kind == "完成" {
+					r.Summary = brief(value, 300)
+				}
+				if !ch.Collaboration.SharedWorkspaceEnabled() {
+					rewritten = append(rewritten, kind+" · "+value)
+					continue
+				}
+				duplicate := int64(0)
+				for _, p := range w.Notes {
+					if ch.Collaboration.DuplicateDetectEnabled() && p.Kind == kind && (p.Text == value || kind == "待决" && sameWork(p.Text, value)) {
+						duplicate = p.Source
+						break
+					}
+				}
+				if duplicate != 0 {
+					rewritten = append(rewritten, fmt.Sprintf("同 #%d（%s）", duplicate, kind))
+					continue
+				}
+				r.Notes = append(r.Notes, Note{kind, value, r.ID})
+				rewritten = append(rewritten, kind+" · "+value)
+			default:
+				rewritten = append(rewritten, "[["+tok+"]]")
 			}
-			if duplicate != 0 {
-				lines[len(lines)-1] = fmt.Sprintf("同 #%d（%s）", duplicate, kind)
-				continue
-			}
-			r.Notes = append(r.Notes, Note{kind, value, r.ID})
-		default:
-			continue
 		}
-		lines[len(lines)-1] = kind + " · " + value
+		if matchedAny {
+			lines = append(lines, rewritten...)
+		} else {
+			lines = append(lines, line)
+		}
 	}
 	clean := stripCodeSegments(body)
 	if r.Stop == "" && ch.Collaboration.DecisionPauseEnabled() && waiting.MatchString(clean) {
@@ -351,9 +397,11 @@ func (w Workspace) allowRequests(ch Channel, r *WorkTurn) []Member {
 					continue
 				}
 			}
-			if m, ok := ch.MemberByID(req.Member); ok {
+			if m, ok := ch.MemberByID(req.Member); ok && m.Enabled {
 				targets = append(targets, m)
 				r.Requests = append(r.Requests, req)
+			} else {
+				r.Skipped = "成员不可用"
 			}
 		}
 	}

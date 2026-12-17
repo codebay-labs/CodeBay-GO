@@ -647,6 +647,12 @@ func (a *App) commitMemberModal() bool {
 	if !endpointChanged {
 		a.pushMemberSettings(old, updated)
 	}
+	if old.Enabled && !updated.Enabled {
+		if st.hub != nil {
+			st.hub.CancelMemberAllTopics(updated.ChannelID, updated.ID)
+		}
+		a.removeMemberFromAllDraftMentions(updated.ID)
+	}
 	a.refreshChannelsCache(updated.ChannelID, st.activeTopicID)
 	return true
 }

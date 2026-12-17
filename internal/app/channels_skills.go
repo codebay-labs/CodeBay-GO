@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo"
+
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
@@ -90,7 +92,7 @@ func (a *App) runSkillScan(chID string, m channels.Member) {
 			sc.skills, sc.dirs = out.Skills, out.Dirs
 		}
 	}
-	a.post(func() {
+	apply := func() {
 		if a.channels == nil {
 			return
 		}
@@ -98,8 +100,15 @@ func (a *App) runSkillScan(chID string, m channels.Member) {
 			return
 		}
 		a.channels.skills.put(m.ID, sc)
-		a.refreshChannelsCache(chID, a.channels.activeTopicID)
-	})
+		if chID == a.channels.activeID {
+			a.invalidateMainWindow()
+		}
+	}
+	if a.win != nil {
+		mygo.RunOnMain(apply)
+		return
+	}
+	a.post(apply)
 }
 
 // memberCommands is what the member's agent itself advertised it can invoke,

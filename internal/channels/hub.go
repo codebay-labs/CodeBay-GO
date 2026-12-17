@@ -487,6 +487,50 @@ func (h *Hub) CancelMember(channelID, topicID, memberID string) {
 	h.notify(channelID, topicID)
 }
 
+// CancelMemberAllTopics stops one member's running turns and clears its queued
+// relays across every topic in channelID (used when disabling a member).
+func (h *Hub) CancelMemberAllTopics(channelID, memberID string) {
+	prefix := "chan:" + channelID + ":"
+	suffix := ":" + memberID
+	type cancelled struct {
+		topicID string
+		msgID   int64
+		running bool
+	}
+	var items []cancelled
+	changed := false
+
+	h.mu.Lock()
+	for key, m := range h.live {
+		if !strings.HasPrefix(key, prefix) || !strings.HasSuffix(key, suffix) {
+			continue
+		}
+		_, tid, _, ok := ParseSessionKey(key)
+		if !ok {
+			continue
+		}
+		hadQueue := len(m.queue) > 0
+		msgID, running := cancelLiveLocked(m)
+		if hadQueue || running || msgID > 0 {
+			changed = true
+			items = append(items, cancelled{topicID: tid, msgID: msgID, running: running})
+		}
+	}
+	h.mu.Unlock()
+
+	for _, it := range items {
+		if it.running && h.driver != nil {
+			h.driver.CancelMember(channelID, it.topicID, memberID)
+		}
+		if it.msgID > 0 {
+			h.finalizeCancelledMessage(it.topicID, it.msgID)
+		}
+	}
+	if changed {
+		h.notify(channelID, "")
+	}
+}
+
 // ResendMessage retries an interrupted member message with the original
 // prompt text and images from the message that triggered it. It re-runs the
 // same member without appending a duplicate user message.

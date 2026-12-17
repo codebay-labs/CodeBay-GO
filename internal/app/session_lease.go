@@ -4,8 +4,11 @@ import (
 	"sort"
 	"time"
 
+	"github.com/egoist/mygo"
+
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/sessionlock"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
 // sessionLeaseSweep is how often the rail asks the kernel which conversations
@@ -117,6 +120,9 @@ func (a *App) refreshSessionLeases() {
 	if a.leaseSweeping {
 		return
 	}
+	if a.win != nil && (!a.isWindowForeground() || a.mode() != workspace.Agent) {
+		return
+	}
 	if !a.leaseSweptAt.IsZero() && time.Since(a.leaseSweptAt) < sessionLeaseSweep {
 		return
 	}
@@ -128,14 +134,19 @@ func (a *App) refreshSessionLeases() {
 	a.leaseSweptAt = time.Now()
 	go func() {
 		next := a.sweepLeases(targets)
-		a.post(func() {
+		apply := func() {
 			a.leaseSweeping = false
 			if sameSessionLeases(a.sessionLeases, next) {
 				return
 			}
 			a.sessionLeases = next
 			a.invalidateMainWindow()
-		})
+		}
+		if a.win != nil {
+			mygo.RunOnMain(apply)
+			return
+		}
+		a.post(apply)
 	}()
 }
 

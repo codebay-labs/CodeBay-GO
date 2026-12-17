@@ -2,6 +2,7 @@ package app
 
 import (
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -236,5 +237,92 @@ func TestCollapsedRailKeepsCardInset(t *testing.T) {
 	card := homePixel(img, int(activityRailWidth+cardInset+6), 400)
 	if homeNear(gap, card) {
 		t.Fatalf("collapsed drawer left no gap: gap %v, card %v", gap, card)
+	}
+}
+
+// TestPaneCollapseKeepsMainSubtreeAndAnimatesSmoothly verifies that collapsing
+// and expanding either the left drawer or the right dock animates smoothly over
+// time instead of snapping abruptly, and settles cleanly at both endpoints.
+func TestPaneCollapseKeepsMainSubtreeAndAnimatesSmoothly(t *testing.T) {
+	state := homeTestApp(t)
+	state.appearance = "light"
+	state.palette = PaletteFor("light", false).onGround(state.terminalGround())
+	tt := ui.NewTester(state.View, 1280, 820)
+	tt.Frame()
+
+	// Capture settled card color and backdrop color.
+	imgOpen := tt.Image()
+	cardColor := homePixel(imgOpen, int(activityRailWidth+railWidth+homeColumnGap)+40, 600)
+	backdropColor := homePixel(imgOpen, int(activityRailWidth+railWidth+homeColumnGap/2), 600)
+	if homeNear(cardColor, backdropColor) {
+		t.Fatalf("setup invalid: card %v matches backdrop %v", cardColor, backdropColor)
+	}
+
+	// Collapse left drawer and advance halfway through the 180ms slide.
+	state.railCollapsed = true
+	tt.Frame()
+	tt.Advance(60 * time.Millisecond)
+	tt.Frame()
+	imgMid := tt.Image()
+	// Mid-slide, the main card should have moved left past its expanded left edge,
+	// while the collapsed left edge still shows the sliding drawer rather than the card.
+	midExpandedEdge := homePixel(imgMid, int(activityRailWidth+railWidth+homeColumnGap)-4, 600)
+	midCollapsedEdge := homePixel(imgMid, int(activityRailWidth+cardInset+6), 600)
+	if !homeNear(midExpandedEdge, cardColor) {
+		t.Fatalf("expected main card to slide left during rail collapse; pixel at old edge = %v, card = %v", midExpandedEdge, cardColor)
+	}
+	if homeNear(midCollapsedEdge, cardColor) {
+		t.Fatalf("rail snapped instantly to collapsed instead of animating; pixel at collapsed edge = %v, card = %v", midCollapsedEdge, cardColor)
+	}
+
+	// After the slide finishes, the drawer is fully collapsed with cardInset gap.
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	imgCollapsed := tt.Image()
+	collapsedCard := homePixel(imgCollapsed, int(activityRailWidth+cardInset+6), 600)
+	if !homeNear(collapsedCard, cardColor) {
+		t.Fatalf("settled collapsed card = %v, want %v", collapsedCard, cardColor)
+	}
+
+	// Expand left drawer again and confirm it animates back smoothly.
+	state.railCollapsed = false
+	tt.Frame()
+	tt.Advance(60 * time.Millisecond)
+	tt.Frame()
+	imgReopenMid := tt.Image()
+	reopenNearRail := homePixel(imgReopenMid, int(activityRailWidth+cardInset+6), 600)
+	if homeNear(reopenNearRail, cardColor) {
+		t.Fatalf("reopening drawer did not push main card right mid-animation: %v", reopenNearRail)
+	}
+
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	imgReopenSettled := tt.Image()
+	settledGap := homePixel(imgReopenSettled, int(activityRailWidth+railWidth+homeColumnGap/2), 600)
+	if homeNear(settledGap, cardColor) {
+		t.Fatalf("reopened drawer did not settle at railWidth: gap = %v, card = %v", settledGap, cardColor)
+	}
+
+	// Now collapse and reopen the right dock and verify the 1px separator disappears
+	// when collapsed and returns at homeDockEdge when reopened.
+	state.dockCollapsed = true
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	imgDockClosed := tt.Image()
+	edge := int(homeDockEdge(state.dockWidth))
+	closedAtEdge := homePixel(imgDockClosed, edge, 600)
+	if !homeNear(closedAtEdge, cardColor) {
+		t.Fatalf("collapsed dock left separator at x=%d: got %v, want card %v", edge, closedAtEdge, cardColor)
+	}
+
+	state.dockCollapsed = false
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	imgDockOpen := tt.Image()
+	openAtEdge := homePixel(imgDockOpen, edge, 600)
+	if !homeNear(openAtEdge, state.palette.Separator) {
+		t.Fatalf("reopened dock separator at x=%d = %v, want %v", edge, openAtEdge, state.palette.Separator)
 	}
 }

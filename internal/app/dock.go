@@ -119,31 +119,19 @@ func (a *App) activeSplitDiffTab() *Tab {
 	return a.activeInspectorTab()
 }
 
-func (a *App) dockSplit(c *ui.Context, workspace func()) {
+// dockWidthSpec resolves the active dock's width pointer, bounds, reset width,
+// and whether the settled width should be persisted to settings.
+func (a *App) dockWidthSpec() (ptr *float32, minW, maxW, resetW float32, persist bool) {
 	a.restoreDockWidth()
 	if splitTab := a.activeSplitDiffTab(); splitTab != nil {
 		if splitTab.agentSplitDiffWidth <= 0 {
 			splitTab.agentSplitDiffWidth = 440
 		}
 		splitTab.agentSplitDiffWidth = float32(settingsClamp(float64(splitTab.agentSplitDiffWidth), 300, 720))
-		ui.Row(c).Direction(ui.RightToLeft).Grow(1).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
-			ui.Split(c, &splitTab.agentSplitDiffWidth, func() {
-				a.dockBody(c)
-			}, workspace).Grow(1).MinWidth(0)
-		})
-		return
+		return &splitTab.agentSplitDiffWidth, 300, 720, 440, false
 	}
 	a.dockWidth = dockWidthClamp(a.resolvedDockWidth())
-	// The direction goes on the row the split is built in, before the split builds
-	// itself: the split reads it as it goes, and the dock, its first pane, lands
-	// on the right. The split fills the row: with no width of its own it would
-	// size to its content and leave the card's right hand empty.
-	ui.Row(c).Direction(ui.RightToLeft).Grow(1).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
-		ui.Split(c, &a.dockWidth, func() {
-			a.dockBody(c)
-		}, workspace).Grow(1).MinWidth(0)
-	})
-	a.saveSettledDockWidth(c)
+	return &a.dockWidth, dockMinWidth, dockMaxWidth, dockWidth, true
 }
 
 // saveSettledDockWidth stores the dock's width once a drag has stopped moving

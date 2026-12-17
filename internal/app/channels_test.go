@@ -1270,12 +1270,13 @@ func TestChannelChatReturnsToItsNewestMessage(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	scroll := state.channels.scrollPtr(top.ID)
-	if scroll.MaxY <= 0 {
-		t.Fatal("chat is not scrollable; the messages must overflow the view")
+	list := state.channels.listPtr(top.ID)
+	first, last := list.Visible()
+	if !list.AtEnd() || last != 23 {
+		t.Fatalf("chat opened at visible=[%d..%d] atEnd=%v, want tail (23)", first, last, list.AtEnd())
 	}
-	if scroll.Y < scroll.MaxY {
-		t.Fatalf("chat opened at %v of %v, want the end", scroll.Y, scroll.MaxY)
+	if first <= 0 {
+		t.Fatalf("chat is not virtualized/scrollable: first=%d last=%d", first, last)
 	}
 
 	state.switchMode(workspace.Agent)
@@ -1283,8 +1284,9 @@ func TestChannelChatReturnsToItsNewestMessage(t *testing.T) {
 	state.switchMode(workspace.Channels)
 	tt.Frame()
 	tt.Frame()
-	if scroll.Y < scroll.MaxY {
-		t.Fatalf("returning to Channels left the chat at %v of %v, want the end", scroll.Y, scroll.MaxY)
+	first, last = list.Visible()
+	if !list.AtEnd() || last != 23 {
+		t.Fatalf("returning to Channels left the chat at visible=[%d..%d] atEnd=%v, want tail (23)", first, last, list.AtEnd())
 	}
 }
 
@@ -1946,3 +1948,195 @@ func TestChannelQuickMentionsFitNarrowComposer(tst *testing.T) {
 		tst.Fatal("narrow menu did not target Mac")
 	}
 }
+
+func TestChannelMemberToggleDisablesAndHidesMentions(tst *testing.T) {
+	root, project := dockTestRepo(tst)
+	state := dockTestApp(tst, project, root)
+	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
+	tst.Cleanup(func() { state.closeChannels() })
+
+	drv := &stubChannelDriver{}
+	state.channels.hub = channels.NewHub(state.channels.store, drv, func(chID, topicID string) {
+		state.refreshChannelsCache(chID, topicID)
+	})
+
+	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "开关测试群"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	devA, err := state.channels.store.AddMember(channels.Member{
+		ChannelID: ch.ID, Handle: "dev-a", DisplayName: "开发A",
+		AgentKind: "claudeCode", WorkDir: root, RoleKind: channels.RoleDev, Enabled: true,
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	devB, err := state.channels.store.AddMember(channels.Member{
+		ChannelID: ch.ID, Handle: "dev-b", DisplayName: "开发B",
+		AgentKind: "claudeCode", WorkDir: root, RoleKind: channels.RoleDev, Enabled: true,
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	ch.LeadMemberID = devA.ID
+	if _, err := state.channels.store.UpdateChannel(ch); err != nil {
+		tst.Fatal(err)
+	}
+	top := ch.Topics[0]
+	if _, err := state.channels.hub.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "先跑一下", []string{devA.ID}, nil); err != nil {
+		tst.Fatal(err)
+	}
+	state.addChannelDraftMention(top.ID, devA.ID)
+	state.selectTopic(ch.ID, top.ID)
+	state.switchMode(workspace.Channels)
+	state.dockCollapsed = false
+
+	tt := ui.NewTester(state.View, 1400, 860)
+	tt.Frame()
+	tt.Frame()
+
+	// Toggle devA off directly from the right sidebar member list.
+	if err := tt.Click(t("切换成员启用状态 ", "Toggle member ") + "开发A"); err != nil {
+		tst.Fatalf("member toggle switch not found: %v; texts = %v", err, tt.Texts())
+	}
+	tt.Frame()
+
+	// Must not navigate into member details when clicking the switch.
+	if state.channels.dock.memberID != "" {
+		tst.Fatalf("clicking member toggle opened details for %q", state.channels.dock.memberID)
+	}
+	fresh, err := state.channels.store.GetMember(devA.ID)
+	if err != nil || fresh.Enabled {
+		tst.Fatalf("devA.Enabled = %v (err=%v), want false", fresh.Enabled, err)
+	}
+	if len(drv.canceled) != 1 || drv.canceled[0] != channels.SessionKey(ch.ID, top.ID, devA.ID) {
+		tst.Fatalf("expected active turn for devA cancelled, got %v", drv.canceled)
+	}
+	if state.hasChannelDraftMention(top.ID, devA.ID) {
+		tst.Fatal("disabled devA remained in draftMentions")
+	}
+	if !tt.HasText("1/2") || !tt.HasText(t("主理: @开发A (已停用)", "Lead: @开发A (disabled)")) {
+		tst.Fatalf("expected 1/2 count and disabled lead indicator; texts = %v", tt.Texts())
+	}
+	if !tt.HasText("@开发B") {
+		tst.Fatalf("expected active devB still in quick mentions; texts = %v", tt.Texts())
+	}
+	_ = devB
+
+	// Toggle devA back on.
+	if err := tt.Click(t("切换成员启用状态 ", "Toggle member ") + "开发A"); err != nil {
+		tst.Fatalf("member toggle switch not found on re-enable: %v", err)
+	}
+	tt.Frame()
+	fresh, err = state.channels.store.GetMember(devA.ID)
+	if err != nil || !fresh.Enabled {
+		tst.Fatalf("devA.Enabled after re-enable = %v (err=%v), want true", fresh.Enabled, err)
+	}
+}
+
+func TestChannelMessageNoteFooterPopover(tst *testing.T) {
+	// 1. Parser unit check: raw multi-directive, interpreted lines, and fenced code safety.
+	raw := strings.Join([]string{
+		"正文第一段",
+		"```txt",
+		"[[证据:代码块里不要提取]]",
+		"证据 · 代码块里也不要提取",
+		"```",
+		"[[证据:4 个服务 test 编译全部 exit 0]] [[证据:base 9999522 构建失败]] [[结论:4 个服务通过，base 阻塞]]",
+		"事实 · 已有 16 份泳道配置",
+	}, "\n")
+	body, notes := extractChannelMessageNotes(raw)
+	if strings.Contains(body, "4 个服务 test 编译全部") || strings.Contains(body, "已有 16 份泳道配置") {
+		tst.Fatalf("notes leaked into body: %q", body)
+	}
+	if !strings.Contains(body, "[[证据:代码块里不要提取]]") || !strings.Contains(body, "证据 · 代码块里也不要提取") {
+		tst.Fatalf("fenced code block was modified: %q", body)
+	}
+	if len(notes) != 4 {
+		tst.Fatalf("notes = %+v, want 4", notes)
+	}
+
+	// 2. UI render + footer reaction pills + popover with multiple items.
+	root, project := dockTestRepo(tst)
+	state := dockTestApp(tst, project, root)
+	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
+	tst.Cleanup(func() { state.closeChannels() })
+
+	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "证据卡片群"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	mac, err := state.channels.store.AddMember(channels.Member{
+		ChannelID: ch.ID, Handle: "mac", DisplayName: "Mac",
+		AgentKind: "claudeCode", WorkDir: root, Enabled: true,
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	top := ch.Topics[0]
+	msg1, err := state.channels.store.AppendMessage(channels.Message{
+		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: mac.ID, SenderName: "Mac",
+		Text:   "4 个服务一起编译通过了。\n\n[[证据:4 个服务 test 提交与预期一致，go build exit 0]] [[证据:base 9999522 的 custom_order 被 etcd 冲突阻塞]] [[结论:4 个服务编译通过，base 仍阻塞]]",
+		Status: channels.MessageDone, CreatedAt: time.Now().Add(-time.Minute),
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	if _, err := state.channels.store.AppendMessage(channels.Message{
+		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: mac.ID, SenderName: "Mac",
+		Text:   "证据 · #427：已在频道回报编译结果",
+		Status: channels.MessageDone, CreatedAt: time.Now(),
+	}); err != nil {
+		tst.Fatal(err)
+	}
+
+	state.selectTopic(ch.ID, top.ID)
+	state.switchMode(workspace.Channels)
+	tt := ui.NewTester(state.View, 1400, 900)
+	tt.Frame()
+	tt.Frame()
+
+	// Raw directives and note bodies must not be dumped directly into the bubble.
+	if !tt.HasText("4 个服务一起编译通过了。") {
+		tst.Fatalf("expected body text visible; texts = %v", tt.Texts())
+	}
+	for _, hidden := range []string{"[[证据:", "[[结论:", "go build exit 0", "已在频道回报编译结果"} {
+		if tt.HasText(hidden) {
+			tst.Fatalf("note text %q should not be rendered inline in bubble; texts = %v", hidden, tt.Texts())
+		}
+	}
+	// Note-only message renders a quiet summary instead of an empty bubble.
+	if !tt.HasText("已记录 1 条证据，点击下方按钮查看详情") {
+		tst.Fatalf("note-only message missing quiet summary; texts = %v", tt.Texts())
+	}
+
+	// Click the "证据 2" footer reaction pill -> popover opens showing both evidence items.
+	if err := tt.Click("证据 2"); err != nil {
+		tst.Fatalf("footer reaction pill '证据 2' not found: %v; texts = %v", err, tt.Texts())
+	}
+	tt.Frame()
+	if state.channels.notePopMsgID != msg1.ID || state.channels.notePopKind != "证据" {
+		tst.Fatalf("popover state = (%d, %q), want (%d, 证据)", state.channels.notePopMsgID, state.channels.notePopKind, msg1.ID)
+	}
+	popTexts := strings.Join(tt.Texts(), " | ")
+	for _, want := range []string{
+		"4 个服务 test 提交与预期一致，go build exit 0",
+		"base 9999522 的 custom_order 被 etcd 冲突阻塞",
+		"全部 3",
+		"复制全部",
+	} {
+		if !strings.Contains(popTexts, want) {
+			tst.Fatalf("popover missing %q; texts = %v", want, tt.Texts())
+		}
+	}
+
+	// Switch to "全部 3" tab inside the popover -> conclusion also appears.
+	if err := tt.Click("全部 3"); err != nil {
+		tst.Fatalf("popover '全部 3' tab not clickable: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("4 个服务编译通过，base 仍阻塞") {
+		tst.Fatalf("all-notes tab did not show conclusion; texts = %v", tt.Texts())
+	}
+}
+

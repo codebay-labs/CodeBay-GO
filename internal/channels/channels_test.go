@@ -1111,3 +1111,152 @@ func TestSecondStoreDoesNotInterruptLiveReply(t *testing.T) {
 		t.Fatalf("opening another store changed the live reply: %v %v", rows, err)
 	}
 }
+
+func TestDisabledMemberCancelAllTopicsAndRoutingFailover(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	drv := &fakeDriver{}
+	hub := NewHub(st, drv, nil)
+
+	ch, err := st.CreateChannel(Channel{ProjectKey: "p", Name: "双开发频道"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	top1 := ch.Topics[0]
+	top2, err := st.CreateTopic(Topic{ChannelID: ch.ID, Title: "第二话题", Kind: TopicFeature})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead, err := st.AddMember(Member{
+		ChannelID: ch.ID, Handle: "mac", DisplayName: "Mac",
+		AgentKind: "claudeCode", WorkDir: "/tmp/mac", Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	devA, err := st.AddMember(Member{
+		ChannelID: ch.ID, Handle: "dev-a", DisplayName: "开发A",
+		AgentKind: "claudeCode", WorkDir: "/tmp/a", RoleKind: RoleDev, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	devB, err := st.AddMember(Member{
+		ChannelID: ch.ID, Handle: "dev-b", DisplayName: "开发B",
+		AgentKind: "claudeCode", WorkDir: "/tmp/b", RoleKind: RoleDev, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch.LeadMemberID = lead.ID
+	ch.Collaboration.Developer = devA.ID
+	if _, err := st.UpdateChannel(ch); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start devA in both topics and queue a follow-up in top1.
+	if _, err := hub.SendUserMessageWithMentions(ctx, ch.ID, top1.ID, "任务1", []string{devA.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hub.SendUserMessageWithMentions(ctx, ch.ID, top1.ID, "排队任务", []string{devA.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hub.SendUserMessageWithMentions(ctx, ch.ID, top2.ID, "任务2", []string{devA.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Drain initial requests.
+	for _, ok := drv.pop(); ok; _, ok = drv.pop() {
+	}
+
+	// Disable devA and cancel across all topics.
+	devA.Enabled = false
+	if _, _, err := st.UpdateMember(devA); err != nil {
+		t.Fatal(err)
+	}
+	hub.CancelMemberAllTopics(ch.ID, devA.ID)
+
+	if rt := hub.MemberStatus(ch.ID, top1.ID, devA.ID); rt.State != MemberIdle || rt.Queued != 0 {
+		t.Fatalf("devA top1 after disable = %+v, want idle and empty queue", rt)
+	}
+	if rt := hub.MemberStatus(ch.ID, top2.ID, devA.ID); rt.State != MemberIdle || rt.Queued != 0 {
+		t.Fatalf("devA top2 after disable = %+v, want idle and empty queue", rt)
+	}
+	drv.mu.Lock()
+	canceledCount := len(drv.canceled)
+	drv.mu.Unlock()
+	if canceledCount != 2 {
+		t.Fatalf("canceledCount = %d, want 2 across top1 and top2", canceledCount)
+	}
+
+	// User explicitly @dev-a: must NOT trigger devA; falls back to lead because no enabled mention matched.
+	if _, err := hub.SendUserMessage(ctx, ch.ID, top1.ID, "@dev-a 请继续"); err != nil {
+		t.Fatal(err)
+	}
+	reqLead, ok := drv.pop()
+	if !ok || reqLead.Member.ID != lead.ID {
+		t.Fatalf("expected fallback to lead, got ok=%v req=%+v", ok, reqLead)
+	}
+	rosterSection, _, _ := strings.Cut(reqLead.Prompt, PromptRecentHeader)
+	if strings.Contains(rosterSection, "@开发A") || strings.Contains(rosterSection, "@dev-a") {
+		t.Fatalf("disabled devA should not appear as @mentionable in roster:\n%s", rosterSection)
+	}
+	if !strings.Contains(rosterSection, "已停用成员") || !strings.Contains(rosterSection, "开发A") {
+		t.Fatalf("roster should note disabled devA:\n%s", rosterSection)
+	}
+	if !strings.Contains(rosterSection, "@开发B") {
+		t.Fatalf("roster should include active devB:\n%s", rosterSection)
+	}
+
+	// Lead requests role:dev -> must automatically fail over to devB even though Developer was pinned to devA.
+	hub.OnTurnDone(ctx, ch.ID, top1.ID, lead.ID, "[[请求:role:dev 实现订单导出]]")
+	reqDevB, ok := drv.pop()
+	if !ok || reqDevB.Member.ID != devB.ID {
+		t.Fatalf("expected role:dev failover to devB, got ok=%v req=%+v", ok, reqDevB)
+	}
+
+	// Direct [[请求:@dev-a ...]] must not trigger disabled devA.
+	hub.OnTurnDone(ctx, ch.ID, top1.ID, devB.ID, "[[请求:@dev-a 帮忙看看]]")
+	if extra, ok := drv.pop(); ok {
+		t.Fatalf("disabled devA must not be triggered by relay, got %+v", extra.Member.Handle)
+	}
+}
+
+func TestMultiDirectiveSingleLineInterpret(t *testing.T) {
+	ch := Channel{
+		ID:            "ch-1",
+		Collaboration: Collaboration{},
+	}
+	self := Member{ID: "m1", Handle: "mac", Enabled: true}
+	w := Workspace{}
+	r := &WorkTurn{ID: 427}
+	body := "正文说明\n[[证据:4 个服务 test 提交与预期一致，go build ./... 全部 exit 0]] [[证据:base 9999522 的 go build 失败，exit 1]] [[结论:4 个服务编译全部通过]]"
+
+	out, _ := w.interpret(ch, self, r, body)
+	if len(r.Notes) != 3 {
+		t.Fatalf("notes = %+v, want 3", r.Notes)
+	}
+	if r.Notes[0].Kind != "证据" || !strings.Contains(r.Notes[0].Text, "exit 0") {
+		t.Fatalf("note[0] = %+v", r.Notes[0])
+	}
+	if r.Notes[1].Kind != "证据" || !strings.Contains(r.Notes[1].Text, "exit 1") {
+		t.Fatalf("note[1] = %+v", r.Notes[1])
+	}
+	if r.Notes[2].Kind != "结论" || r.Notes[2].Text != "4 个服务编译全部通过" {
+		t.Fatalf("note[2] = %+v", r.Notes[2])
+	}
+	if r.Summary != "4 个服务编译全部通过" {
+		t.Fatalf("summary = %q", r.Summary)
+	}
+	if strings.Contains(out, "[[证据:") || strings.Contains(out, "[[结论:") {
+		t.Fatalf("raw directives remained in output: %q", out)
+	}
+	wantLines := []string{
+		"正文说明",
+		"证据 · 4 个服务 test 提交与预期一致，go build ./... 全部 exit 0",
+		"证据 · base 9999522 的 go build 失败，exit 1",
+		"结论 · 4 个服务编译全部通过",
+	}
+	if out != strings.Join(wantLines, "\n") {
+		t.Fatalf("out = %q, want %q", out, strings.Join(wantLines, "\n"))
+	}
+}

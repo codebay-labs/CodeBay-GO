@@ -312,6 +312,20 @@ func buildTurnPrompt(ch Channel, topic Topic, self Member, delta []Message, stat
 		if otherCount == 0 {
 			b.WriteString("- 暂无其他已启用成员。\n")
 		}
+		var disabledNames []string
+		for _, m := range ch.Members {
+			if m.ID == self.ID || m.Enabled {
+				continue
+			}
+			label := m.Label()
+			if trade := m.RoleLabel(); trade != "" {
+				label += "（" + trade + "）"
+			}
+			disabledNames = append(disabledNames, label)
+		}
+		if len(disabledNames) > 0 {
+			fmt.Fprintf(&b, "- 已停用成员（请勿 @ 或分派任务，相关任务请改派给其他在岗成员）：%s\n", strings.Join(disabledNames, "、"))
+		}
 
 		b.WriteString("\n[协作规则 / Handoff Rules]\n")
 		b.WriteString("1. 你正在一个跨端项目协作频道中工作，所有回复都会发到频道供用户和其他成员阅读。\n")

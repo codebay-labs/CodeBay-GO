@@ -31,7 +31,14 @@ func policyTestApp(tst *testing.T, rules []policy.Rule) (*App, channels.Channel,
 	// A stub driver keeps these tests about routing and verdicts: launching a
 	// real agent would reach for SSH and npx.
 	state.channels.hub = channels.NewHub(state.channels.store, &stubChannelDriver{}, func(chID, topicID string) {
-		state.refreshChannelsCache(chID, topicID)
+		// These pure policy tests never attach a window or a Tester. Their hub calls
+		// can run inside a.post, which already holds stateMu; posting again here
+		// without a UI context would deadlock on that lock.
+		if state.win == nil && state.modelContext == nil {
+			state.refreshChannelsCache(chID, topicID)
+			return
+		}
+		state.post(func() { state.refreshChannelsCache(chID, topicID) })
 	})
 
 	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "联调群"})

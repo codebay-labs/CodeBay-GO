@@ -28,3 +28,11 @@
 - 确需核对 UI 时只跑受影响的帧：`make render ONLY=agent,history` 或 `go run ./cmd/render -only agent,history`（名字 = `/tmp/codebay-go-<名字>.png` 的 `<名字>`）。
 - 同一时刻只允许一个 render 实例：Makefile 已加 `/tmp/codebay-render.lock` 锁，第二个实例直接退出；不得绕锁、不得后台并发、失败一次就停、不自动重试。
 - 跑任何 render 前先看内存余量：OrbStack、DataGrip 等大内存常驻在跑时最容易把 24GB 顶满。
+
+## CI 高发错误（2026-12-18 复盘）
+
+- **mygo beta.14 的 UI/reactive Context 栈是全局的，不能跨 goroutine 写 UI**：后台回调（频道 hub、SSH/LSP/补全、文件监听等）禁止直接修改视图状态、写 `ui.Signal` 或调用 `ui.OnFrame`/`ui.AfterFrame`/`ui.Current`；统一走 `a.post(func(){...})` 回到 UI 线程（窗口模式走 `win.Update`，headless Tester 走 `modelContext.Post`）。有 UI 上下文（窗口或 Tester）时测试里的桩回调同样必须走 `state.post`，否则会随机出现 `ui.OnFrame called outside a window`、`slice bounds out of range` 或输入/点击丢事件；无 UI 的纯逻辑测试不要在桩回调里再嵌套 post（`a.post` 的同步路径已持有 `stateMu`）。
+- **视图只构建一次**：beta.14 下普通字段、`if`/`for` 在挂载时只求值一次；交互状态必须绑定 signal / `watchUI` / `refreshModel`，并在真实事件入口加测试。只改普通字段后 `tt.Frame()` 不会自动刷新，测试直接挂子视图时尤其容易漏掉响应式包装。
+- **测试要适应当前 Tester 语义并保持独立**：窗口内弹层/菜单用 `Tester.Click` 点窗口内元素，不要用只读系统菜单的 `ChooseMenuItem`；`ClickAt` 默认单次点击，双击用 `clicks=2` 的 helper；`View` 构建函数里不要调用剪贴板等主线程阻塞 API。测试结束不要留下仍会写 UI 状态的后台 goroutine；不要只靠固定次数的 `tt.Frame()` 等异步回调，也不要依赖本机已装的 LSP、SSH、剪贴板或平台路径。
+- **跨平台门禁**：CI 在 macOS arm64/amd64 跑 `go test ./internal/...`，Windows/Linux 跑 `CGO_ENABLED=0 go build ./... && go vet ./...`。新增测试必须是纯逻辑或假数据可过，涉及外部二进制/网络/剪贴板的路径只做注入或跳过；新增代码不能破坏 Windows/Linux 构建与 vet。
+- **提交前验证顺序**：`gofmt -w` 改过的文件 → `GOTOOLCHAIN=auto go build ./... && GOTOOLCHAIN=auto go vet ./...` → 受影响包/用例定向 `go test`（共享 UI 状态改动用 `-count=3` 排除时序 flake）→ `make build` 更新 `build/<os>-<arch>/`。修 CI / 发版前经用户明确要求，再跑一次 `CODEBAY_LANG=zh-Hans GOTOOLCHAIN=auto go test ./internal/... -skip TestEnsureSSHMasterReusesLiveMaster -count=1` 对齐 CI（平时仍禁止全量）。

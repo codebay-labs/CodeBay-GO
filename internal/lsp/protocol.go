@@ -78,10 +78,38 @@ type CompletionItem struct {
 	InsertTextFormat    int             `json:"insertTextFormat,omitempty"`
 	TextEdit            json.RawMessage `json:"textEdit,omitempty"`
 	AdditionalTextEdits []TextEdit      `json:"additionalTextEdits,omitempty"`
+	Data                json.RawMessage `json:"data,omitempty"`
 	LabelDetails        struct {
 		Detail      string `json:"detail,omitempty"`
 		Description string `json:"description,omitempty"`
 	} `json:"labelDetails,omitempty"`
+}
+
+// ContentChange is one incremental (Range != nil) or full-text change for
+// textDocument/didChange.
+type ContentChange struct {
+	Range *Range `json:"range,omitempty"`
+	Text  string `json:"text"`
+}
+
+// InlayHint is an inline type or parameter-name annotation returned by
+// textDocument/inlayHint.
+type InlayHint struct {
+	Position     Position        `json:"position"`
+	Label        json.RawMessage `json:"label"`
+	Kind         int             `json:"kind,omitempty"`
+	PaddingLeft  bool            `json:"paddingLeft,omitempty"`
+	PaddingRight bool            `json:"paddingRight,omitempty"`
+}
+
+// Symbol is a flattened document or workspace symbol for outline / navigation.
+type Symbol struct {
+	Name          string
+	Detail        string
+	ContainerName string
+	Kind          int
+	URI           string
+	Range         Range
 }
 
 // CompletionList is a completion answer with its items.
@@ -216,9 +244,11 @@ type InitializeResult struct {
 type ServerCapabilities struct {
 	PositionEncoding string `json:"positionEncoding,omitempty"`
 	// OffsetEncoding is clangd's older spelling, sent as an array.
-	OffsetEncoding     []string `json:"offsetEncoding,omitempty"`
+	OffsetEncoding     []string        `json:"offsetEncoding,omitempty"`
+	TextDocumentSync   json.RawMessage `json:"textDocumentSync,omitempty"`
 	CompletionProvider *struct {
 		TriggerCharacters []string `json:"triggerCharacters"`
+		ResolveProvider   bool     `json:"resolveProvider,omitempty"`
 	} `json:"completionProvider,omitempty"`
 	HoverProvider              json.RawMessage `json:"hoverProvider,omitempty"`
 	DefinitionProvider         json.RawMessage `json:"definitionProvider,omitempty"`
@@ -226,6 +256,36 @@ type ServerCapabilities struct {
 	SignatureHelpProvider      json.RawMessage `json:"signatureHelpProvider,omitempty"`
 	ReferencesProvider         json.RawMessage `json:"referencesProvider,omitempty"`
 	RenameProvider             json.RawMessage `json:"renameProvider,omitempty"`
+	InlayHintProvider          json.RawMessage `json:"inlayHintProvider,omitempty"`
+	DocumentSymbolProvider     json.RawMessage `json:"documentSymbolProvider,omitempty"`
+	WorkspaceSymbolProvider    json.RawMessage `json:"workspaceSymbolProvider,omitempty"`
+}
+
+// SyncKind returns the server's textDocumentSync kind: 1 (Full) or 2 (Incremental).
+func (sc ServerCapabilities) SyncKind() int {
+	if len(sc.TextDocumentSync) == 0 || string(sc.TextDocumentSync) == "null" {
+		return 1
+	}
+	var kind int
+	if err := json.Unmarshal(sc.TextDocumentSync, &kind); err == nil {
+		return kind
+	}
+	var opts struct {
+		Change int `json:"change"`
+	}
+	if err := json.Unmarshal(sc.TextDocumentSync, &opts); err == nil && opts.Change > 0 {
+		return opts.Change
+	}
+	return 1
+}
+
+// HasInlayHints reports whether the server advertised textDocument/inlayHint.
+func (sc ServerCapabilities) HasInlayHints() bool {
+	if len(sc.InlayHintProvider) == 0 {
+		return false
+	}
+	s := string(sc.InlayHintProvider)
+	return s != "null" && s != "false"
 }
 
 // wireMessage is one JSON-RPC message in either direction.

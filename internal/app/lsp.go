@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui/editor"
 
@@ -18,11 +19,28 @@ import (
 // lspWorkspace is one language server process indexing one root. Files in the
 // same root share it, so opening a second Go file does not start gopls again.
 type lspWorkspace struct {
-	key    string
-	host   string
-	spec   *lsp.ServerSpec
-	root   string
-	client *lsp.Client
+	key                string
+	host               string
+	spec               *lsp.ServerSpec
+	root               string
+	client             *lsp.Client
+	syncKind           int
+	supportsInlayHints bool
+	supportsResolve    bool
+}
+
+// alive reports whether the workspace's JSON-RPC client is still connected.
+func (w *lspWorkspace) alive() bool {
+	return w != nil && w.client != nil && w.client.Err() == nil
+}
+
+// lspRequestTimeout returns a wider timeout for SSH-hosted servers so remote
+// round trips do not spuriously time out.
+func lspRequestTimeout(tab *readerTab) time.Duration {
+	if tab != nil && tab.lspWorkspace != nil && tab.lspWorkspace.host != "" {
+		return 8 * time.Second
+	}
+	return 4 * time.Second
 }
 
 // lspServerMissing says no executable for a spec was found on PATH or in the
@@ -31,6 +49,82 @@ type lspServerMissing struct{ spec *lsp.ServerSpec }
 
 func (e lspServerMissing) Error() string { return lsp.InstallHint(e.spec) }
 
+// resetTabLSP clears a tab's attached server state so the next interaction can
+// reconnect cleanly.
+func (a *App) resetTabLSP(tab *readerTab) {
+	if tab == nil {
+		return
+	}
+	if tab.inlayTimer != nil {
+		tab.inlayTimer.Stop()
+		tab.inlayTimer = nil
+	}
+	tab.lspWorkspace = nil
+	tab.lspOpen = false
+	tab.lspURI = ""
+	tab.lspVersion = 0
+	tab.lspText = ""
+	tab.lspHint = ""
+	tab.lspDiagnostics = nil
+	tab.lspRetryAt = time.Time{}
+	tab.lastCompletions = nil
+	tab.lastCompletionVer = 0
+	if tab.state != nil {
+		tab.state.SetInlays(nil)
+	}
+}
+
+// dropRemoteLSPWorkspaces evicts every language server tied to host when its
+// SSH tunnel drops, resetting affected tabs so they restart cleanly on demand.
+func (a *App) dropRemoteLSPWorkspaces(host string) {
+	if host == "" {
+		return
+	}
+	a.lspMu.Lock()
+	var dead []*lspWorkspace
+	for key, ws := range a.lspSpaces {
+		if ws != nil && ws.host == host {
+			dead = append(dead, ws)
+			delete(a.lspSpaces, key)
+		}
+	}
+	a.lspMu.Unlock()
+	for _, ws := range dead {
+		a.shutdownWorkspace(ws)
+	}
+	for _, tab := range a.readerTabs {
+		if tab == nil {
+			continue
+		}
+		if tab.lspWorkspace != nil && tab.lspWorkspace.host == host {
+			a.resetTabLSP(tab)
+			continue
+		}
+		if p, ok := a.project(tab.projectID); ok && p.Remote == host && !tab.lspMissing {
+			tab.lspHint = ""
+			tab.lspRetryAt = time.Time{}
+		}
+	}
+}
+
+// ensureLiveLSP checks that tab has a live, open language server, evicting and
+// restarting dead workspaces automatically.
+func (a *App) ensureLiveLSP(tab *readerTab) bool {
+	if tab == nil || tab.state == nil || !a.editorLSP() {
+		return false
+	}
+	if tab.lspWorkspace != nil && !tab.lspWorkspace.alive() {
+		dead := tab.lspWorkspace
+		a.shutdownWorkspace(dead)
+		a.resetTabLSP(tab)
+	}
+	if tab.lspWorkspace == nil || !tab.lspOpen {
+		a.ensureReaderLSP(tab)
+		return tab.lspWorkspace != nil && tab.lspOpen && tab.lspWorkspace.alive()
+	}
+	return true
+}
+
 // ensureReaderLSP starts the tab's language server once. It runs on the UI
 // thread and hands the slow part to a goroutine, which comes back through post.
 func (a *App) ensureReaderLSP(tab *readerTab) {
@@ -38,11 +132,24 @@ func (a *App) ensureReaderLSP(tab *readerTab) {
 		return
 	}
 	if tab.lspWorkspace != nil {
-		a.openLSPDocument(tab)
+		if !tab.lspWorkspace.alive() {
+			dead := tab.lspWorkspace
+			a.shutdownWorkspace(dead)
+			a.resetTabLSP(tab)
+		} else {
+			a.openLSPDocument(tab)
+			return
+		}
+	}
+	if tab.lspStarting || tab.lspURI != "" {
 		return
 	}
-	if tab.lspStarting || tab.lspHint != "" || tab.lspURI != "" {
-		return
+	if tab.lspHint != "" {
+		if tab.lspMissing || tab.lspRetryAt.IsZero() || time.Now().Before(tab.lspRetryAt) {
+			return
+		}
+		tab.lspHint = ""
+		tab.lspRetryAt = time.Time{}
 	}
 	if tab.text.Binary {
 		return
@@ -95,7 +202,12 @@ func (a *App) ensureReaderLSP(tab *readerTab) {
 				tab.lspMissing = false
 				if missing, ok := err.(lspServerMissing); ok {
 					tab.lspMissing = true
+					tab.lspRetryAt = time.Time{}
 					a.maybePromptLSPInstall(tab, missing.spec)
+				} else {
+					// Transient failures (SSH hiccup, remote indexing timeout)
+					// become eligible to retry after a short cooldown.
+					tab.lspRetryAt = time.Now().Add(5 * time.Second)
 				}
 				if a.readerActive == tab {
 					a.lspHint = tab.lspHint
@@ -103,6 +215,7 @@ func (a *App) ensureReaderLSP(tab *readerTab) {
 				return
 			}
 			tab.lspMissing = false
+			tab.lspRetryAt = time.Time{}
 			tab.lspWorkspace = workspace
 			tab.lspURI = lsp.DocumentURI(abs)
 			tab.lspLanguage = lsp.LanguageIDForPath(abs)
@@ -111,6 +224,9 @@ func (a *App) ensureReaderLSP(tab *readerTab) {
 			}
 			a.bindLSP(tab.state, tab)
 			a.openLSPDocument(tab)
+			if tab.lspOpen {
+				a.scheduleInlayHints(tab)
+			}
 			if tab.pendingDef > 0 && tab.state != nil {
 				offset := tab.pendingDef - 1
 				tab.pendingDef = 0
@@ -168,7 +284,7 @@ func (a *App) runningWorkspaceFor(spec *lsp.ServerSpec, abs, host string) *lspWo
 	var best *lspWorkspace
 	bestInside := false
 	for _, workspace := range a.lspSpaces {
-		if workspace == nil || workspace.spec == nil || workspace.host != host {
+		if !workspace.alive() || workspace.spec == nil || workspace.host != host {
 			continue
 		}
 		handles := false
@@ -227,6 +343,12 @@ func (a *App) openLSPDocument(tab *readerTab) {
 	if tab == nil || tab.state == nil || tab.lspWorkspace == nil || tab.lspOpen || tab.lspHint != "" {
 		return
 	}
+	if !tab.lspWorkspace.alive() {
+		dead := tab.lspWorkspace
+		a.shutdownWorkspace(dead)
+		a.resetTabLSP(tab)
+		return
+	}
 	if tab.lspURI == "" || tab.lspLanguage == "" {
 		return
 	}
@@ -234,6 +356,7 @@ func (a *App) openLSPDocument(tab *readerTab) {
 	text := tab.state.Buffer.String()
 	if err := tab.lspWorkspace.client.DidOpen(tab.lspURI, tab.lspLanguage, version, text); err != nil {
 		tab.lspHint = t("语言服务不可用：", "Language server unavailable: ") + err.Error()
+		tab.lspRetryAt = time.Now().Add(5 * time.Second)
 		if a.readerActive == tab {
 			a.lspHint = tab.lspHint
 		}
@@ -254,17 +377,31 @@ func (a *App) openLSPDocument(tab *readerTab) {
 // block another file's completions.
 func (a *App) lspWorkspaceFor(host string, spec *lsp.ServerSpec, root string) (*lspWorkspace, error) {
 	key := host + "\x00" + spec.ID + "\x00" + root
+	var stale *lspWorkspace
 	a.lspMu.Lock()
 	if workspace := a.lspSpaces[key]; workspace != nil {
-		a.lspMu.Unlock()
-		return workspace, nil
+		if workspace.alive() {
+			a.lspMu.Unlock()
+			return workspace, nil
+		}
+		delete(a.lspSpaces, key)
+		stale = workspace
 	}
 	a.lspMu.Unlock()
+	a.shutdownWorkspace(stale)
 
 	startedSpec := spec
 	var client *lsp.Client
 	var err error
 	if host != "" {
+		// Ensure the SSH ControlMaster is up before spawning the remote LSP so
+		// it reuses the multiplexed socket and never stalls on auth prompts.
+		masterCtx, masterCancel := context.WithTimeout(context.Background(), a.remoteConnectTimeout())
+		masterErr := ensureSSHMaster(masterCtx, host, a.remoteConnectTimeout())
+		masterCancel()
+		if masterErr != nil {
+			return nil, masterErr
+		}
 		// The server runs on the SSH host; the local PATH says nothing about
 		// what is installed there, so a failed start must come from the server.
 		executable, ok := lsp.ResolveSpec(spec)
@@ -285,7 +422,11 @@ func (a *App) lspWorkspaceFor(host string, spec *lsp.ServerSpec, root string) (*
 		return nil, err
 	}
 	client.OnDiagnostics(a.onLSPDiagnostics)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	initTimeout := 20 * time.Second
+	if host != "" {
+		initTimeout = 45 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), initTimeout)
 	defer cancel()
 	uri := lsp.DocumentURI(root)
 	client.SetRootURI(uri)
@@ -295,7 +436,7 @@ func (a *App) lspWorkspaceFor(host string, spec *lsp.ServerSpec, root string) (*
 		// watched there for parent-death.
 		processID = 0
 	}
-	_, err = client.Initialize(ctx, lsp.InitializeParams{
+	initResult, err := client.Initialize(ctx, lsp.InitializeParams{
 		ProcessID:  processID,
 		ClientInfo: lsp.ClientInfo{Name: "CodeBay", Version: Name},
 		RootPath:   root,
@@ -309,8 +450,13 @@ func (a *App) lspWorkspaceFor(host string, spec *lsp.ServerSpec, root string) (*
 				"synchronization": map[string]any{"didSave": true},
 				"completion": map[string]any{
 					"dynamicRegistration": false,
-					"snippetSupport":      false,
-					"documentationFormat": []string{"markdown", "plaintext"},
+					"completionItem": map[string]any{
+						"snippetSupport":      true,
+						"documentationFormat": []string{"markdown", "plaintext"},
+						"resolveSupport": map[string]any{
+							"properties": []string{"documentation", "detail", "additionalTextEdits"},
+						},
+					},
 				},
 				"hover": map[string]any{
 					"dynamicRegistration": false,
@@ -332,15 +478,24 @@ func (a *App) lspWorkspaceFor(host string, spec *lsp.ServerSpec, root string) (*
 					"dynamicRegistration": false,
 					"codeActionLiteralSupport": map[string]any{
 						"codeActionKind": map[string]any{
-							"valueSet": []string{"quickfix", "source.organizeImports"},
+							"valueSet": []string{"quickfix", "refactor", "source.organizeImports"},
 						},
 					},
 				},
 				"references":         map[string]any{"dynamicRegistration": false},
 				"rename":             map[string]any{"dynamicRegistration": false, "prepareSupport": false},
 				"publishDiagnostics": map[string]any{"relatedInformation": false},
+				"inlayHint":          map[string]any{"dynamicRegistration": false},
+				"documentSymbol": map[string]any{
+					"dynamicRegistration":               false,
+					"hierarchicalDocumentSymbolSupport": true,
+				},
 			},
-			"workspace": map[string]any{"workspaceFolders": true, "configuration": true},
+			"workspace": map[string]any{
+				"workspaceFolders": true,
+				"configuration":    true,
+				"symbol":           map[string]any{"dynamicRegistration": false},
+			},
 		},
 	})
 	if err == nil {
@@ -355,7 +510,18 @@ func (a *App) lspWorkspaceFor(host string, spec *lsp.ServerSpec, root string) (*
 		return nil, err
 	}
 
-	workspace := &lspWorkspace{key: key, host: host, spec: startedSpec, root: root, client: client}
+	supportsResolve := initResult.Capabilities.CompletionProvider != nil &&
+		initResult.Capabilities.CompletionProvider.ResolveProvider
+	workspace := &lspWorkspace{
+		key:                key,
+		host:               host,
+		spec:               startedSpec,
+		root:               root,
+		client:             client,
+		syncKind:           initResult.Capabilities.SyncKind(),
+		supportsInlayHints: initResult.Capabilities.HasInlayHints(),
+		supportsResolve:    supportsResolve,
+	}
 	a.lspMu.Lock()
 	if a.lspClosed {
 		a.lspMu.Unlock()
@@ -367,15 +533,17 @@ func (a *App) lspWorkspaceFor(host string, spec *lsp.ServerSpec, root string) (*
 	if a.lspSpaces == nil {
 		a.lspSpaces = map[string]*lspWorkspace{}
 	}
-	if existing := a.lspSpaces[key]; existing != nil {
+	if existing := a.lspSpaces[key]; existing != nil && existing.alive() {
 		a.lspMu.Unlock()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = client.Shutdown(shutdownCtx)
 		cancel()
 		return existing, nil
 	}
+	stale = a.lspSpaces[key]
 	a.lspSpaces[key] = workspace
 	a.lspMu.Unlock()
+	a.shutdownWorkspace(stale)
 	return workspace, nil
 }
 
@@ -450,21 +618,68 @@ func (a *App) bindLSP(state *editor.State, tab *readerTab) {
 	}
 }
 
+// computeIncrementalChange computes a single minimal LSP ContentChange from
+// oldText to newText using common prefix/suffix on UTF-8 rune boundaries.
+func computeIncrementalChange(oldText, newText string) (lsp.ContentChange, bool) {
+	if oldText == newText {
+		return lsp.ContentChange{}, false
+	}
+	// Common prefix aligned to UTF-8 rune boundary.
+	prefix := 0
+	minLen := min(len(oldText), len(newText))
+	for prefix < minLen && oldText[prefix] == newText[prefix] {
+		prefix++
+	}
+	for prefix > 0 && prefix < minLen && !utf8.RuneStart(oldText[prefix]) {
+		prefix--
+	}
+	// Common suffix not overlapping prefix, aligned to UTF-8 rune boundary.
+	oldEnd := len(oldText)
+	newEnd := len(newText)
+	for oldEnd > prefix && newEnd > prefix && oldText[oldEnd-1] == newText[newEnd-1] {
+		oldEnd--
+		newEnd--
+	}
+	for oldEnd < len(oldText) && !utf8.RuneStart(oldText[oldEnd]) {
+		oldEnd++
+	}
+	for newEnd < len(newText) && !utf8.RuneStart(newText[newEnd]) {
+		newEnd++
+	}
+	rng := lsp.Range{
+		Start: lsp.PositionAt(oldText, prefix),
+		End:   lsp.PositionAt(oldText, oldEnd),
+	}
+	return lsp.ContentChange{
+		Range: &rng,
+		Text:  newText[prefix:newEnd],
+	}, true
+}
+
 // syncDocument sends the text the editor holds when the server's copy is
 // older. Input handlers ask for completions and signatures before the frame's
 // sync runs, so they send the change themselves; syncReaderLSP then sees the
 // version and stays quiet.
 func (tab *readerTab) syncDocument(text string, version uint64) bool {
-	if tab.lspWorkspace == nil || !tab.lspOpen {
+	if !tab.lspWorkspace.alive() || !tab.lspOpen {
 		return false
 	}
 	if tab.lspVersion >= version {
 		return true
 	}
-	// ponytail: the change goes out on the caller's thread, so the full text
-	// of a very large file waits for the server to drain its pipe. gopls
-	// reads continuously; the ceiling is one keystroke delayed on such a file.
-	if err := tab.lspWorkspace.client.DidChange(tab.lspURI, int(version), text); err != nil {
+	var err error
+	if tab.lspWorkspace.syncKind == 2 && tab.lspText != "" {
+		if change, ok := computeIncrementalChange(tab.lspText, text); ok {
+			err = tab.lspWorkspace.client.DidChangeIncremental(tab.lspURI, int(version), []lsp.ContentChange{change})
+			if err != nil {
+				return false
+			}
+			tab.lspVersion, tab.lspText = version, text
+			return true
+		}
+	}
+	err = tab.lspWorkspace.client.DidChange(tab.lspURI, int(version), text)
+	if err != nil {
 		return false
 	}
 	tab.lspVersion, tab.lspText = version, text
@@ -476,21 +691,116 @@ func (tab *readerTab) syncDocument(text string, version uint64) bool {
 // file from sending anything.
 func (a *App) syncReaderLSP() {
 	tab := a.readerActive
-	if tab == nil || tab.state == nil || !tab.lspOpen || tab.lspWorkspace == nil || !a.editorLSP() {
+	if tab == nil || tab.state == nil || !a.editorLSP() {
+		return
+	}
+	if tab.lspWorkspace != nil && !tab.lspWorkspace.alive() {
+		a.ensureLiveLSP(tab)
+		return
+	}
+	if !tab.lspOpen || tab.lspWorkspace == nil {
 		return
 	}
 	version := tab.state.Buffer.Version()
 	if version == tab.lspVersion {
 		return
 	}
+	prevText := tab.lspText
 	text := tab.state.Buffer.String()
-	tab.lspVersion = version
-	tab.lspText = text
-	client, uri := tab.lspWorkspace.client, tab.lspURI
-	// The buffer's version is the document version too: typing can advance it
-	// by more than one between frames, and diagnostics quote the version they
-	// were computed for.
-	go func() { _ = client.DidChange(uri, int(version), text) }()
+	a.maybeApplyCompletionAutoImport(tab, tab.state, prevText, text, version)
+	// Refresh text/version in case auto-import updated the buffer synchronously.
+	version = tab.state.Buffer.Version()
+	text = tab.state.Buffer.String()
+	if !tab.syncDocument(text, version) {
+		return
+	}
+	a.scheduleInlayHints(tab)
+	// Trigger signature help automatically when typing '(' or ','.
+	a.maybeTriggerSignatureHelp(tab, tab.state, prevText, text)
+}
+
+// maybeApplyCompletionAutoImport checks whether the edit that just occurred
+// matches an accepted completion item that carries auto-import edits (either
+// inline or via completionItem/resolve).
+func (a *App) maybeApplyCompletionAutoImport(tab *readerTab, state *editor.State, before, after string, version uint64) {
+	if tab == nil || state == nil || len(tab.lastCompletions) == 0 || !tab.lspWorkspace.alive() {
+		return
+	}
+	if version != tab.lastCompletionVer+1 {
+		tab.lastCompletions = nil
+		return
+	}
+	start := tab.lastCompletionAt
+	items := tab.lastCompletions
+	tab.lastCompletions = nil
+	if start < 0 || start > len(after) {
+		return
+	}
+	cursor := state.Cursor()
+	if cursor <= start || cursor > len(after) {
+		return
+	}
+	inserted := after[start:cursor]
+	if inserted == "" {
+		return
+	}
+	var matched *lsp.CompletionItem
+	for i := range items {
+		plain := lsp.CompletionText(items[i])
+		if plain == inserted || items[i].Label == inserted || strings.HasPrefix(plain, inserted) {
+			if len(items[i].AdditionalTextEdits) > 0 || (tab.lspWorkspace.supportsResolve && len(items[i].Data) > 0) {
+				itemCopy := items[i]
+				matched = &itemCopy
+				break
+			}
+		}
+	}
+	if matched == nil {
+		return
+	}
+	if len(matched.AdditionalTextEdits) > 0 {
+		if next, ok := applyTextEdits(after, matched.AdditionalTextEdits); ok && next != after {
+			delta := len(next) - len(after)
+			replaceBufferTextKeepCaret(state, after, next, cursor+delta)
+		}
+		return
+	}
+	client := tab.lspWorkspace.client
+	resolveItem := *matched
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), lspRequestTimeout(tab))
+		defer cancel()
+		resolved, err := client.ResolveCompletionItem(ctx, resolveItem)
+		if err != nil || len(resolved.AdditionalTextEdits) == 0 {
+			return
+		}
+		a.post(func() {
+			if tab.state != state || state.Buffer.Version() != version {
+				return
+			}
+			cur := state.Buffer.String()
+			curPos := state.Cursor()
+			if next, ok := applyTextEdits(cur, resolved.AdditionalTextEdits); ok && next != cur {
+				delta := len(next) - len(cur)
+				replaceBufferTextKeepCaret(state, cur, next, curPos+delta)
+			}
+		})
+	}()
+}
+
+// replaceBufferTextKeepCaret replaces the buffer in one undoable edit and
+// places the caret at targetCaret (clamped to buffer bounds).
+func replaceBufferTextKeepCaret(state *editor.State, old, text string, targetCaret int) {
+	if targetCaret < 0 {
+		targetCaret = 0
+	}
+	if targetCaret > len(text) {
+		targetCaret = len(text)
+	}
+	state.Buffer.Transact(func() {
+		state.Buffer.Edit(editor.Edit{Start: 0, End: len(old), Text: text})
+	})
+	state.Select(targetCaret, targetCaret)
 }
 
 // onLSPDiagnostics receives a server's problems on the client's read goroutine
@@ -506,6 +816,7 @@ func (a *App) onLSPDiagnostics(params lsp.PublishDiagnosticsParams) {
 			if params.Version != nil && uint64(*params.Version) != tab.lspVersion {
 				continue
 			}
+			tab.lspDiagnostics = append([]lsp.Diagnostic(nil), params.Diagnostics...)
 			text := tab.lspText
 			if text == "" {
 				text = tab.state.Buffer.String()
@@ -552,8 +863,7 @@ func (a *App) readerCompletion(tab *readerTab, state *editor.State, request edit
 	if tab == nil || state == nil || tab.external || !a.editorLSP() {
 		return
 	}
-	if tab.lspWorkspace == nil || !tab.lspOpen {
-		a.ensureReaderLSP(tab)
+	if !a.ensureLiveLSP(tab) {
 		return
 	}
 	text := state.Buffer.String()
@@ -574,26 +884,35 @@ func (a *App) readerCompletion(tab *readerTab, state *editor.State, request edit
 	if !tab.syncDocument(text, version) {
 		return
 	}
+	timeout := lspRequestTimeout(tab)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		items, err := client.Completion(ctx, uri, position)
 		if err != nil {
 			return
 		}
 		completions := make([]editor.Completion, 0, len(items))
+		kept := make([]lsp.CompletionItem, 0, min(len(items), 2000))
 		for _, item := range items {
 			if item.Label == "" {
 				continue
 			}
-			completions = append(completions, editor.Completion{
+			comp := editor.Completion{
 				Label:         item.Label,
 				Detail:        lsp.CompletionDetail(item),
 				Kind:          completionKind(item.Kind),
 				Insert:        lsp.CompletionText(item),
 				Documentation: lsp.CompletionDocumentation(item),
 				FilterText:    item.FilterText,
-			})
+			}
+			if raw, ok := lsp.CompletionSnippetRaw(item); ok {
+				if parsed, err := editor.ParseSnippet(raw); err == nil {
+					comp.Snippet = parsed
+				}
+			}
+			completions = append(completions, comp)
+			kept = append(kept, item)
 			if len(completions) >= 2000 {
 				break
 			}
@@ -602,9 +921,162 @@ func (a *App) readerCompletion(tab *readerTab, state *editor.State, request edit
 			if tab.state != state || state.Buffer.Version() != version {
 				return
 			}
+			tab.lastCompletions = kept
+			tab.lastCompletionVer = version
+			tab.lastCompletionAt = start
 			// The list is the more explicit offer: an inline prediction yields to it.
 			a.dropCompletion(tab, state)
 			state.ShowCompletions(start, completions)
+		})
+	}()
+}
+
+// scheduleInlayHints debounces inlay hint refreshes for the visible viewport.
+func (a *App) scheduleInlayHints(tab *readerTab) {
+	if tab == nil || tab.state == nil || !a.editorLSP() {
+		return
+	}
+	if !tab.lspWorkspace.alive() || !tab.lspOpen || !tab.lspWorkspace.supportsInlayHints {
+		return
+	}
+	if !settingsBool(a.settingsValues, true, "editor", "inlayHints") {
+		tab.state.SetInlays(nil)
+		return
+	}
+	if tab.inlayTimer != nil {
+		tab.inlayTimer.Stop()
+	}
+	tab.inlayTimer = time.AfterFunc(300*time.Millisecond, func() {
+		a.post(func() {
+			tab.inlayTimer = nil
+			a.readerInlayHints(tab)
+		})
+	})
+}
+
+// readerInlayHints fetches LSP inlay hints for the visible viewport (+/- 20 lines)
+// and applies them to editor.State.SetInlays.
+func (a *App) readerInlayHints(tab *readerTab) {
+	if tab == nil || tab.state == nil || !a.editorLSP() || !tab.lspWorkspace.alive() || !tab.lspOpen || !tab.lspWorkspace.supportsInlayHints {
+		return
+	}
+	state := tab.state
+	text := state.Buffer.String()
+	version := state.Buffer.Version()
+	if !tab.syncDocument(text, version) {
+		return
+	}
+	firstLine, lastLine := state.VisibleLines()
+	startLine := max(firstLine-20, 0)
+	totalLines := strings.Count(text, "\n") + 1
+	endLine := min(lastLine+20, max(totalLines-1, 0))
+	rng := lsp.Range{
+		Start: lsp.Position{Line: startLine, Character: 0},
+		End:   lsp.Position{Line: endLine + 1, Character: 0},
+	}
+	client, uri := tab.lspWorkspace.client, tab.lspURI
+	timeout := lspRequestTimeout(tab)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		hints, err := client.InlayHints(ctx, uri, rng)
+		if err != nil {
+			return
+		}
+		inlays := make([]editor.Inlay, 0, len(hints))
+		for _, hint := range hints {
+			label := strings.TrimSpace(lsp.InlayHintLabel(hint.Label))
+			if label == "" {
+				continue
+			}
+			if hint.PaddingLeft {
+				label = " " + label
+			}
+			if hint.PaddingRight {
+				label = label + " "
+			}
+			off := clampOffset(lsp.OffsetAt(text, hint.Position), len(text))
+			inlays = append(inlays, editor.Inlay{
+				Offset:   off,
+				Text:     label,
+				Trailing: hint.Kind == 1, // type hints sit after the identifier
+				Ellipsis: "…",
+			})
+		}
+		a.post(func() {
+			if tab.state != state || state.Buffer.Version() != version {
+				return
+			}
+			tab.inlayVersion = version
+			state.SetInlays(inlays)
+		})
+	}()
+}
+
+// maybeTriggerSignatureHelp opens signature help when the user types '(' or ','
+// and closes it when ')' is typed.
+func (a *App) maybeTriggerSignatureHelp(tab *readerTab, state *editor.State, before, after string) {
+	if tab == nil || state == nil || len(after) != len(before)+1 {
+		if a.sigHelpOpen && a.sigHelpTab == tab {
+			a.sigHelpOpen = false
+		}
+		return
+	}
+	cursor := state.Cursor()
+	if cursor <= 0 || cursor > len(after) {
+		return
+	}
+	ch := after[cursor-1]
+	switch ch {
+	case '(', ',':
+		a.readerSignatureHelp(tab, state, cursor)
+	case ')':
+		if a.sigHelpOpen && a.sigHelpTab == tab {
+			a.sigHelpOpen = false
+		}
+	}
+}
+
+// readerSignatureHelp queries textDocument/signatureHelp and opens the floating
+// parameter signature card above the caret.
+func (a *App) readerSignatureHelp(tab *readerTab, state *editor.State, offset int) {
+	if tab == nil || state == nil || !a.editorLSP() {
+		return
+	}
+	if !a.ensureLiveLSP(tab) {
+		return
+	}
+	text := state.Buffer.String()
+	if offset < 0 || offset > len(text) {
+		return
+	}
+	version := state.Buffer.Version()
+	if !tab.syncDocument(text, version) {
+		return
+	}
+	pos := lsp.PositionAt(text, offset)
+	client, uri := tab.lspWorkspace.client, tab.lspURI
+	timeout := lspRequestTimeout(tab)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		sig, err := client.SignatureHelp(ctx, uri, pos)
+		if err != nil || strings.TrimSpace(sig.Label) == "" {
+			a.post(func() {
+				if a.sigHelpTab == tab {
+					a.sigHelpOpen = false
+				}
+			})
+			return
+		}
+		a.post(func() {
+			if tab.state != state || state.Buffer.Version() != version {
+				return
+			}
+			a.sigHelp = sig
+			a.sigHelpTab = tab
+			a.sigHelpVersion = version
+			a.sigHelpOpen = true
 		})
 	}()
 }
@@ -655,9 +1127,7 @@ func (a *App) readerHover(tab *readerTab, state *editor.State, request editor.Ho
 	if tab == nil || state == nil || !a.editorLSP() {
 		return
 	}
-	if tab.lspWorkspace == nil || !tab.lspOpen {
-		// Cmd resting on a name may be the first thing a new file sees.
-		a.ensureReaderLSP(tab)
+	if !a.ensureLiveLSP(tab) {
 		return
 	}
 	text := state.Buffer.String()
@@ -671,8 +1141,9 @@ func (a *App) readerHover(tab *readerTab, state *editor.State, request editor.Ho
 	}
 	client, uri := tab.lspWorkspace.client, tab.lspURI
 	version := request.Version
+	timeout := lspRequestTimeout(tab)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		hover, err := client.Hover(ctx, uri, position)
 		if err != nil {
@@ -723,18 +1194,15 @@ func (a *App) readerDefinition(tab *readerTab, state *editor.State, offset int) 
 		return
 	}
 	lspLog("definition: path=%s offset=%d open=%v", tab.path, offset, tab.lspOpen)
-	if tab.lspWorkspace == nil || !tab.lspOpen {
+	if !a.ensureLiveLSP(tab) {
 		// The click may be the first thing a newly opened file sees; start the
 		// server, then say why nothing happened if it still cannot answer.
 		// Remember the click: once the document opens the jump is retried.
 		tab.pendingDef = offset + 1
-		a.ensureReaderLSP(tab)
-		if tab.lspWorkspace == nil || !tab.lspOpen {
-			a.showLSPNavigationHint(tab)
-			return
-		}
-		tab.pendingDef = 0
+		a.showLSPNavigationHint(tab)
+		return
 	}
+	tab.pendingDef = 0
 	text := state.Buffer.String()
 	if offset < 0 || offset > len(text) {
 		return
@@ -744,8 +1212,9 @@ func (a *App) readerDefinition(tab *readerTab, state *editor.State, offset int) 
 	abs := a.readerTabAbsPath(tab)
 	a.lspHint = t("正在查找定义…", "Looking for the definition…")
 	version := state.Buffer.Version()
+	timeout := lspRequestTimeout(tab)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		locations, err := client.Definition(ctx, uri, position)
 		lspLog("definition: %d locations err=%v", len(locations), err)
@@ -818,11 +1287,7 @@ func (a *App) formatPreview() {
 		a.formatPreviewThroughCommand(tab, plan.command)
 		return
 	}
-	if !a.editorLSP() {
-		return
-	}
-	if tab.lspWorkspace == nil || !tab.lspOpen {
-		a.ensureReaderLSP(tab)
+	if !a.ensureLiveLSP(tab) {
 		return
 	}
 	state := tab.state

@@ -50,7 +50,7 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 
 	drv := &stubChannelDriver{}
 	state.channels.hub = channels.NewHub(state.channels.store, drv, func(chID, topicID string) {
-		state.refreshChannelsCache(chID, topicID)
+		state.post(func() { state.refreshChannelsCache(chID, topicID) })
 	})
 
 	ch, err := state.channels.store.CreateChannel(channels.Channel{
@@ -432,7 +432,7 @@ func TestChannelsSmartNewTopicByAgent(t *testing.T) {
 
 	drv := &stubChannelDriver{}
 	state.channels.hub = channels.NewHub(state.channels.store, drv, func(chID, topicID string) {
-		state.refreshChannelsCache(chID, topicID)
+		state.post(func() { state.refreshChannelsCache(chID, topicID) })
 	})
 
 	ch, err := state.channels.store.CreateChannel(channels.Channel{
@@ -1536,7 +1536,7 @@ func TestChannelStopMemberButton(t *testing.T) {
 
 	drv := &stubChannelDriver{}
 	state.channels.hub = channels.NewHub(state.channels.store, drv, func(chID, topicID string) {
-		state.refreshChannelsCache(chID, topicID)
+		state.post(func() { state.refreshChannelsCache(chID, topicID) })
 	})
 	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "单停群"})
 	if err != nil {
@@ -1596,7 +1596,7 @@ func TestChannelErrorCardResendAndDelete(t *testing.T) {
 
 	drv := &stubChannelDriver{}
 	state.channels.hub = channels.NewHub(state.channels.store, drv, func(chID, topicID string) {
-		state.refreshChannelsCache(chID, topicID)
+		state.post(func() { state.refreshChannelsCache(chID, topicID) })
 	})
 	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "错误重发群"})
 	if err != nil {
@@ -1979,7 +1979,7 @@ func TestChannelMemberToggleDisablesAndHidesMentions(tst *testing.T) {
 
 	drv := &stubChannelDriver{}
 	state.channels.hub = channels.NewHub(state.channels.store, drv, func(chID, topicID string) {
-		state.refreshChannelsCache(chID, topicID)
+		state.post(func() { state.refreshChannelsCache(chID, topicID) })
 	})
 
 	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "开关测试群"})

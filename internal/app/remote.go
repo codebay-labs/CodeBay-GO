@@ -587,7 +587,8 @@ func (b *remoteBackend) closePipes() {
 }
 
 // dropRemoteBackend unregisters a dead backend and closes its pipes; the next
-// ensure bootstraps a replacement.
+// ensure bootstraps a replacement. Remote LSP sessions for this host rode the
+// same SSH link, so drop dead ones too so open tabs recover automatically.
 func (a *App) dropRemoteBackend(host string, b *remoteBackend) {
 	a.remotesMu.Lock()
 	if a.remotes[host] == b {
@@ -595,6 +596,7 @@ func (a *App) dropRemoteBackend(host string, b *remoteBackend) {
 	}
 	a.remotesMu.Unlock()
 	b.closePipes()
+	a.post(func() { a.dropRemoteLSPWorkspaces(host) })
 }
 
 // reconnectRemote drops one host's dead tunnel and bootstraps it again.

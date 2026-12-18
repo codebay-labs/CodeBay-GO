@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -257,7 +258,19 @@ func TestFileTreeMakesFilesInTheReadingLayout(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	tester.Frame()
-	dockWaitOp(tst, state)
+	// The reading layout's View owns a Tester context: posted completions run
+	// at the next Frame, so pump frames while the async file op settles.
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		tester.Frame()
+		if !state.dockSt().busy {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if state.dockSt().busy {
+		tst.Fatal("timed out waiting for the file op to finish")
+	}
 	if body, err := os.ReadFile(filepath.Join(root, "internal", "draft.txt")); err != nil || len(body) != 0 {
 		tst.Fatalf("the file the reading layout made: %q err %v", body, err)
 	}

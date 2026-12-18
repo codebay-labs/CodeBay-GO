@@ -19,7 +19,7 @@ func TestChannelMemberQueueComposerFlow(tst *testing.T) {
 
 	drv := &stubChannelDriver{}
 	state.channels.hub = channels.NewHub(state.channels.store, drv, func(chID, topicID string) {
-		state.refreshChannelsCache(chID, topicID)
+		state.post(func() { state.refreshChannelsCache(chID, topicID) })
 	})
 	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "队列群"})
 	if err != nil {

@@ -40,6 +40,27 @@ func CompletionText(item CompletionItem) string {
 	return item.Label
 }
 
+// CompletionSnippetRaw returns the raw LSP snippet string when the item uses
+// snippet insert format (InsertTextFormat == 2) and contains snippet syntax.
+func CompletionSnippetRaw(item CompletionItem) (string, bool) {
+	if item.InsertTextFormat != 2 {
+		return "", false
+	}
+	raw := item.InsertText
+	if len(item.TextEdit) > 0 && string(item.TextEdit) != "null" {
+		var edit struct {
+			NewText string `json:"newText"`
+		}
+		if err := json.Unmarshal(item.TextEdit, &edit); err == nil && edit.NewText != "" {
+			raw = edit.NewText
+		}
+	}
+	if raw == "" || !strings.Contains(raw, "$") {
+		return "", false
+	}
+	return raw, true
+}
+
 // CompletionDetail is what the list dims after an item: its detail, or the
 // label details newer servers send separately.
 func CompletionDetail(item CompletionItem) string {
@@ -298,4 +319,114 @@ func ParseFormatting(raw json.RawMessage) []TextEdit {
 		return nil
 	}
 	return edits
+}
+
+// ParseInlayHints reads a textDocument/inlayHint response.
+func ParseInlayHints(raw json.RawMessage) []InlayHint {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var hints []InlayHint
+	if err := json.Unmarshal(raw, &hints); err != nil {
+		return nil
+	}
+	return hints
+}
+
+// InlayHintLabel renders an InlayHint.Label (either a string or []InlayHintLabelPart).
+func InlayHintLabel(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s
+	}
+	var parts []struct {
+		Value string `json:"value"`
+	}
+	if err := json.Unmarshal(raw, &parts); err == nil {
+		var b strings.Builder
+		for _, p := range parts {
+			b.WriteString(p.Value)
+		}
+		return b.String()
+	}
+	return ""
+}
+
+// ParseDocumentSymbols flattens either hierarchical DocumentSymbol[] or flat SymbolInformation[].
+func ParseDocumentSymbols(raw json.RawMessage, uri string) []Symbol {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	type docSym struct {
+		Name           string   `json:"name"`
+		Detail         string   `json:"detail"`
+		Kind           int      `json:"kind"`
+		Range          Range    `json:"range"`
+		SelectionRange Range    `json:"selectionRange"`
+		Children       []docSym `json:"children"`
+	}
+	var hierarchical []docSym
+	var probe []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &probe); err != nil || len(probe) == 0 {
+		return nil
+	}
+	if _, hasLocation := probe[0]["location"]; !hasLocation && json.Unmarshal(raw, &hierarchical) == nil {
+		var out []Symbol
+		var walk func(items []docSym, container string)
+		walk = func(items []docSym, container string) {
+			for _, item := range items {
+				rng := item.SelectionRange
+				if rng == (Range{}) {
+					rng = item.Range
+				}
+				out = append(out, Symbol{
+					Name:          item.Name,
+					Detail:        item.Detail,
+					Kind:          item.Kind,
+					ContainerName: container,
+					URI:           uri,
+					Range:         rng,
+				})
+				if len(item.Children) > 0 {
+					walk(item.Children, item.Name)
+				}
+			}
+		}
+		walk(hierarchical, "")
+		return out
+	}
+	return ParseWorkspaceSymbols(raw)
+}
+
+// ParseWorkspaceSymbols reads SymbolInformation[] or WorkspaceSymbol[].
+func ParseWorkspaceSymbols(raw json.RawMessage) []Symbol {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var items []struct {
+		Name          string   `json:"name"`
+		Kind          int      `json:"kind"`
+		ContainerName string   `json:"containerName"`
+		Location      Location `json:"location"`
+	}
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil
+	}
+	out := make([]Symbol, 0, len(items))
+	for _, item := range items {
+		if item.Name == "" || item.Location.URI == "" {
+			continue
+		}
+		out = append(out, Symbol{
+			Name:          item.Name,
+			Kind:          item.Kind,
+			ContainerName: item.ContainerName,
+			URI:           item.Location.URI,
+			Range:         item.Location.Range,
+		})
+	}
+	return out
 }

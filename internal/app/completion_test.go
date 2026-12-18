@@ -243,11 +243,12 @@ func TestAcceptCompletionAppliesTheWaitingEdit(t *testing.T) {
 	if completionTab.pending != nil || completionTab.accepted.IsZero() {
 		t.Fatalf("waiting edit = %+v, accepted = %v", completionTab.pending, completionTab.accepted)
 	}
-	if len(completionTab.history) != 1 {
-		t.Fatalf("history = %d entries, want 1", len(completionTab.history))
+	history := app.completionHistory[tab.projectID]
+	if len(history) != 1 {
+		t.Fatalf("history = %d entries, want 1", len(history))
 	}
-	if got := completionTab.history[0].New; len(got) != 1 || got[0] != "aXYbc" {
-		t.Fatalf("recorded edit = %+v", completionTab.history[0])
+	if got := history[0].New; len(got) != 1 || got[0] != "aXYbc" {
+		t.Fatalf("recorded edit = %+v", history[0])
 	}
 
 	// A prediction the document outgrew is dropped, never written over it.
@@ -313,14 +314,15 @@ func TestCompletionHistoryFoldsABurst(t *testing.T) {
 	completionTab := app.completionState(tab)
 	app.recordCompletionEdit(completionTab, tab, "a\n", "a\nb\n")
 	app.recordCompletionEdit(completionTab, tab, "a\nb\n", "a\nb\nc\n")
-	if len(completionTab.history) != 0 {
-		t.Fatalf("typing was recorded one keystroke at a time: %+v", completionTab.history)
+	if len(app.completionHistory[tab.projectID]) != 0 {
+		t.Fatalf("typing was recorded one keystroke at a time: %+v", app.completionHistory[tab.projectID])
 	}
 	app.commitCompletionBurst(completionTab, tab, "a\nb\nc\n")
-	if len(completionTab.history) != 1 {
-		t.Fatalf("burst became %d entries, want 1", len(completionTab.history))
+	history := app.completionHistory[tab.projectID]
+	if len(history) != 1 {
+		t.Fatalf("burst became %d entries, want 1", len(history))
 	}
-	edit := completionTab.history[0]
+	edit := history[0]
 	if edit.StartLine != 1 || len(edit.New) != 2 || edit.New[0] != "b" || edit.New[1] != "c" {
 		t.Fatalf("burst edit = %+v", edit)
 	}

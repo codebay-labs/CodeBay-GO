@@ -24,14 +24,13 @@ const (
 	// acceptWindow is how long after Tab the next request still counts as
 	// following an accepted completion, which points it at the next edit.
 	acceptWindow = 8 * time.Second
-	// historyCap bounds what one tab remembers of its edits, whatever the
-	// prompt allows: the old ones are only there to be trimmed again.
+	// historyCap bounds what one project remembers of its cross-file edits.
 	historyCap = 64
 )
 
 // completionTab is one reader tab's completion state: the timer and request in
-// flight, the edit history a next-edit prompt reads, the suggestion waiting for
-// Tab, and how healthy the server looked lately.
+// flight, the edit burst being typed, the suggestion waiting for Tab, and how
+// healthy the server looked lately.
 type completionTab struct {
 	timer    *time.Timer
 	cancel   context.CancelFunc
@@ -46,7 +45,10 @@ type completionTab struct {
 
 	burstStart string
 	burstAt    time.Time
-	history    []completion.Edit
+
+	inlineText   string
+	inlineOffset int
+	inlineVer    uint64
 
 	pending    *pendingEdit
 	highlight  [2]int
@@ -65,6 +67,7 @@ type pendingEdit struct {
 	text        string
 	version     uint64
 	first, last int
+	jumped      bool
 }
 
 // completionRequest is everything one request needs, taken on the main thread
@@ -141,8 +144,8 @@ func (a *App) completionState(tab *readerTab) *completionTab {
 }
 
 // bindCompletion routes the keys a waiting prediction needs, ahead of the
-// editor: Tab applies it, Escape drops it, and any other key leaves it to the
-// editor's own meaning.
+// editor: Tab applies it, Cmd+Right accepts one word, Escape drops it, and any
+// other key leaves it to the editor's own meaning.
 func (a *App) bindCompletion(state *editor.State, tab *readerTab) {
 	if state == nil {
 		return
@@ -162,15 +165,28 @@ func (a *App) bindCompletion(state *editor.State, tab *readerTab) {
 			a.manualCompletion(tab, state)
 			return true
 		}
-		if c == nil || c.pending == nil {
+		if c == nil {
+			return false
+		}
+		hasInline := c.inlineText != "" && c.inlineVer == state.Buffer.Version() && c.inlineOffset == state.Cursor()
+		if c.pending == nil && !hasInline {
 			return false
 		}
 		switch {
 		case ev.Key == ui.KeyEscape:
 			a.dropCompletion(tab, state)
 			return false
+		case ev.Key == ui.KeyRight && ev.Mods == ui.Cmd:
+			return a.acceptCompletionWord(tab, state)
 		case ev.Key == ui.KeyTab && ev.Mods == 0:
-			return a.acceptCompletion(tab, state)
+			if c.pending != nil {
+				return a.acceptCompletion(tab, state)
+			}
+			// Inline ghost text is applied by the editor itself on Tab, but
+			// we clear our tracking mirror so it does not linger.
+			c.inlineText = ""
+			c.accepted = time.Now()
+			return false
 		}
 		return false
 	}
@@ -182,6 +198,7 @@ func (a *App) manualCompletion(tab *readerTab, state *editor.State) {
 	c := a.completionState(tab)
 	a.cancelCompletion(c)
 	c.pending, c.highlight = nil, [2]int{-1, -1}
+	c.inlineText = ""
 	state.SetSuggestion(0, "")
 	a.startCompletion(tab, true)
 }
@@ -198,7 +215,7 @@ func (a *App) completionFrame(state *editor.State) {
 }
 
 // completionTick schedules a request when the document changed, and keeps a
-// waiting suggestion through a caret move: Tab may carry the caret to it.
+// waiting suggestion through a caret move when Tab jumped to it.
 func (a *App) completionTick(tab *readerTab, state *editor.State) {
 	c := a.completionState(tab)
 	version := state.Buffer.Version()
@@ -216,6 +233,7 @@ func (a *App) completionTick(tab *readerTab, state *editor.State) {
 	c.version, c.cursor, c.focused, c.text, c.seen = version, cursor, focused, text, true
 	if !focused {
 		c.pending, c.highlight = nil, [2]int{-1, -1}
+		c.inlineText = ""
 		state.SetSuggestion(0, "")
 		a.cancelCompletion(c)
 		return
@@ -224,15 +242,18 @@ func (a *App) completionTick(tab *readerTab, state *editor.State) {
 		// The document the suggestion described is gone; a new prediction
 		// starts from this one.
 		c.pending, c.highlight = nil, [2]int{-1, -1}
+		c.inlineText = ""
 		a.cancelCompletion(c)
 		a.scheduleCompletion(tab)
 		return
 	}
-	if moved && (c.pending != nil || c.timer != nil || c.cancel != nil) {
-		// Only typing asks for a prediction. A caret move used to ask too,
-		// which offered a rewrite of whatever line was clicked; as in other
-		// editors, moving the caret now just puts the offer away.
+	if moved && (c.pending != nil || c.inlineText != "" || c.timer != nil || c.cancel != nil) {
+		// Keep a pending edit right after Tab Jump landed on its line.
+		if c.pending != nil && c.pending.jumped && cursor == c.pending.start {
+			return
+		}
 		c.pending, c.highlight = nil, [2]int{-1, -1}
+		c.inlineText = ""
 		state.SetSuggestion(0, "")
 		a.cancelCompletion(c)
 	}
@@ -297,6 +318,58 @@ func autoContinuationAllowed(config completion.Config, text string, cursor int) 
 	return completion.AtLineEnd(text, cursor)
 }
 
+// completionDiagnostics maps the tab's raw LSP diagnostics to compact prompt entries.
+func completionDiagnostics(tab *readerTab) []completion.Diagnostic {
+	if tab == nil || len(tab.lspDiagnostics) == 0 {
+		return nil
+	}
+	out := make([]completion.Diagnostic, 0, len(tab.lspDiagnostics))
+	for _, d := range tab.lspDiagnostics {
+		sev := "error"
+		switch d.Severity {
+		case 2:
+			sev = "warning"
+		case 3:
+			sev = "info"
+		case 4:
+			sev = "hint"
+		}
+		out = append(out, completion.Diagnostic{
+			Line:     d.Range.Start.Line,
+			Severity: sev,
+			Source:   d.Source,
+			Message:  d.Message,
+		})
+	}
+	return out
+}
+
+// completionNeighbors collects other open code tabs in the same project for
+// zero-vector Jaccard snippet retrieval.
+func (a *App) completionNeighbors(tab *readerTab) []completion.NeighborFile {
+	if tab == nil {
+		return nil
+	}
+	var out []completion.NeighborFile
+	for _, other := range a.readerTabs {
+		if other == nil || other == tab || other.state == nil || other.text.Binary {
+			continue
+		}
+		if other.projectID != tab.projectID {
+			continue
+		}
+		text := other.state.Buffer.String()
+		if len(text) == 0 || len(text) > 256*1024 {
+			continue
+		}
+		out = append(out, completion.NeighborFile{Path: other.path, Text: text})
+		if len(out) >= 8 {
+			break
+		}
+	}
+	return out
+}
+
 // startCompletion takes a snapshot of the document and asks the server, on a
 // goroutine, for the completion the router picked. invoked is true when the
 // explicit key asked rather than typing.
@@ -342,11 +415,12 @@ func (a *App) startCompletion(tab *readerTab, invoked bool) {
 	}
 	chatURL, fimURL := completionEndpoints(config, settings)
 	edits := a.completionEdits(c, tab, text)
+	justAccepted := !c.accepted.IsZero() && time.Since(c.accepted) < acceptWindow
 	signal := completion.Signal{
 		Now:          time.Now(),
 		CursorLine:   line,
 		CursorText:   lines[line],
-		JustAccepted: !c.accepted.IsZero() && time.Since(c.accepted) < acceptWindow,
+		JustAccepted: justAccepted,
 	}
 	if len(edits) > 0 {
 		signal.HasEdit, signal.LastEdit = true, edits[len(edits)-1]
@@ -378,12 +452,22 @@ func (a *App) startCompletion(tab *readerTab, invoked bool) {
 	} else {
 		request.maxToken, request.stop = config.FIM.MaxTokensMulti, []string{"\n\n\n"}
 	}
-	request.fimPrompt = completion.FIMPrompt(comment, path, request.prefix)
+	neighbors := a.completionNeighbors(tab)
+	queryCtx := request.prefix
+	if len(queryCtx) > 2000 {
+		queryCtx = queryCtx[len(queryCtx)-2000:]
+	}
+	related := completion.SelectRelatedSnippets(queryCtx, neighbors, 3, 2200)
+	relatedComments := completion.FormatRelatedComments(comment, related, 1400)
+	request.fimPrompt = relatedComments + completion.FIMPrompt(comment, path, request.prefix)
 	if request.mode == completion.ModeNES {
 		request.region = completion.NextEditRegion(text, cursor, config.NES)
-		request.nesUser = completion.NESUserWithin(path, languageName, request.region,
-			completion.RenderHistory(edits, config.NES.HistoryMaxEdits, config.NES.HistoryMaxChars),
-			config.NES.InputBudgetTokens)
+		nesCtx := completion.NESContext{
+			History:     completion.RenderHistory(edits, config.NES.HistoryMaxEdits, config.NES.HistoryMaxChars),
+			Diagnostics: completion.RenderDiagnostics(completionDiagnostics(tab), line, 8, 1200),
+			Related:     completion.RenderRelatedSnippets(related),
+		}
+		request.nesUser = completion.NESUserWithinContext(path, languageName, request.region, nesCtx, config.NES.InputBudgetTokens)
 	}
 	request.cacheKey = completionCacheKey(request)
 	if cleaned, ok := c.cache[request.cacheKey]; ok && cleaned != "" {
@@ -394,6 +478,9 @@ func (a *App) startCompletion(tab *readerTab, invoked bool) {
 	timeout := config.FIMTimeout()
 	if request.mode == completion.ModeNES {
 		timeout = config.NESTimeout()
+		if config.ResolvedMode() == completion.ModeAuto && !justAccepted && timeout > 3500*time.Millisecond {
+			timeout = 3500 * time.Millisecond
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	c.request++
@@ -559,25 +646,39 @@ func (a *App) applyCompletion(tab *readerTab, state *editor.State, request compl
 		return
 	}
 	if outcome.inline != "" {
+		c.inlineText = outcome.inline
+		c.inlineOffset = outcome.cursor
+		c.inlineVer = outcome.version
 		state.SetSuggestion(outcome.cursor, outcome.inline)
 		return
 	}
+	c.inlineText = ""
 	c.pending = outcome.pending
 	c.highlight = [2]int{outcome.pending.first, outcome.pending.last}
 }
 
-// showCompletion draws what waits for Tab: the ghost text the suggestion
-// would write, and the lines a rewrite of the region covers. A rewrite shows
-// its first line at the region start too, because a bare band asks the typist
-// to accept code they never saw.
+// showCompletion draws what waits for Tab: inline red highlight over bytes
+// about to be replaced, ghost text for the replacement, and a subtle line band
+// for multi-line rewrites.
 func (a *App) showCompletion(tab *readerTab, state *editor.State) {
 	c := tab.completion
 	if c == nil || c.pending == nil {
 		return
 	}
 	pending := c.pending
+	if pending.end > pending.start {
+		state.TextBackgrounds = append(state.TextBackgrounds, editor.TextBackground{
+			Start: pending.start,
+			End:   pending.end,
+			Color: a.palette.Red.Alpha(0.18),
+		})
+	}
 	if pending.text != "" {
-		state.SetSuggestion(pending.start, pending.text)
+		anchor := pending.end
+		if pending.end <= pending.start {
+			anchor = pending.start
+		}
+		state.SetSuggestion(anchor, pending.text)
 	}
 	if c.highlight[0] < 0 {
 		return
@@ -585,7 +686,7 @@ func (a *App) showCompletion(tab *readerTab, state *editor.State) {
 	state.LineBackgrounds = append(state.LineBackgrounds, editor.LineBackground{
 		First: c.highlight[0],
 		Last:  c.highlight[1],
-		Color: a.palette.Cyan.Alpha(0.12),
+		Color: a.palette.Cyan.Alpha(0.10),
 	})
 }
 
@@ -593,11 +694,83 @@ func (a *App) showCompletion(tab *readerTab, state *editor.State) {
 func (a *App) dropCompletion(tab *readerTab, state *editor.State) {
 	c := a.completionState(tab)
 	c.pending, c.highlight = nil, [2]int{-1, -1}
+	c.inlineText = ""
 	state.SetSuggestion(0, "")
 }
 
+// acceptCompletionWord accepts the next word-sized prefix of a waiting inline
+// suggestion (⌘→) and leaves the remainder as ghost text.
+func (a *App) acceptCompletionWord(tab *readerTab, state *editor.State) bool {
+	c := a.completionState(tab)
+	if tab.state != state {
+		return false
+	}
+	if c.inlineText != "" && c.inlineVer == state.Buffer.Version() && c.inlineOffset == state.Cursor() {
+		chunk := completion.NextWordPrefix(c.inlineText)
+		if chunk == "" {
+			return false
+		}
+		remain := c.inlineText[len(chunk):]
+		pos := state.Cursor()
+		state.Buffer.Transact(func() {
+			state.Buffer.Edit(editor.Edit{Start: pos, End: pos, Text: chunk})
+		})
+		nextPos := pos + len(chunk)
+		state.Select(nextPos, nextPos)
+		c.version = state.Buffer.Version()
+		c.cursor = nextPos
+		c.text = state.Buffer.String()
+		c.seen = true
+		if remain == "" {
+			c.inlineText = ""
+			c.accepted = time.Now()
+			state.SetSuggestion(0, "")
+			a.scheduleCompletion(tab)
+		} else {
+			c.inlineText = remain
+			c.inlineOffset = nextPos
+			c.inlineVer = c.version
+			state.SetSuggestion(nextPos, remain)
+		}
+		return true
+	}
+	if c.pending != nil && c.pending.start == c.pending.end && c.pending.text != "" && state.Buffer.Version() == c.pending.version {
+		chunk := completion.NextWordPrefix(c.pending.text)
+		if chunk == "" {
+			return false
+		}
+		remain := c.pending.text[len(chunk):]
+		pos := c.pending.start
+		state.Buffer.Transact(func() {
+			state.Buffer.Edit(editor.Edit{Start: pos, End: pos, Text: chunk})
+		})
+		nextPos := pos + len(chunk)
+		state.Select(nextPos, nextPos)
+		c.version = state.Buffer.Version()
+		c.cursor = nextPos
+		c.text = state.Buffer.String()
+		c.seen = true
+		if remain == "" {
+			c.pending, c.highlight = nil, [2]int{-1, -1}
+			c.accepted = time.Now()
+			state.SetSuggestion(0, "")
+			a.scheduleCompletion(tab)
+		} else {
+			c.pending.start = nextPos
+			c.pending.end = nextPos
+			c.pending.text = remain
+			c.pending.version = c.version
+			state.SetSuggestion(nextPos, remain)
+		}
+		return true
+	}
+	return false
+}
+
 // acceptCompletion applies the waiting suggestion and asks again from where it
-// left the caret, which is what makes Tab chain one edit into the next.
+// left the caret, which is what makes Tab chain one edit into the next. When
+// the edit sits far from the caret, the first Tab jumps to it so the user sees
+// the target before applying.
 func (a *App) acceptCompletion(tab *readerTab, state *editor.State) bool {
 	c := a.completionState(tab)
 	pending := c.pending
@@ -607,6 +780,17 @@ func (a *App) acceptCompletion(tab *readerTab, state *editor.State) bool {
 	if state.Buffer.Version() != pending.version {
 		a.dropCompletion(tab, state)
 		return false
+	}
+	curLine := state.CursorPos().Line
+	dist := pending.first - curLine
+	if dist < 0 {
+		dist = -dist
+	}
+	if dist > 8 && !pending.jumped {
+		pending.jumped = true
+		state.Select(pending.start, pending.start)
+		state.ScrollTo(max(pending.first-5, 0))
+		return true
 	}
 	before := state.Buffer.String()
 	a.commitCompletionBurst(c, tab, before)
@@ -618,9 +802,10 @@ func (a *App) acceptCompletion(tab *readerTab, state *editor.State) bool {
 	state.Select(cursor, cursor)
 	if edit, ok := completion.Change(before, after); ok {
 		edit.At, edit.Path = time.Now(), tab.path
-		a.appendCompletionEdit(c, edit)
+		a.appendCompletionEdit(tab.projectID, edit)
 	}
 	c.pending, c.highlight = nil, [2]int{-1, -1}
+	c.inlineText = ""
 	c.accepted = time.Now()
 	c.version, c.cursor, c.text, c.seen = state.Buffer.Version(), cursor, after, true
 	c.burstStart, c.burstAt = "", time.Time{}
@@ -645,30 +830,34 @@ func (a *App) recordCompletionEdit(c *completionTab, tab *readerTab, before, aft
 	c.burstStart, c.burstAt = before, now
 }
 
-// commitCompletionBurst writes the open burst, if any, into the history.
+// commitCompletionBurst writes the open burst, if any, into the project-wide history.
 func (a *App) commitCompletionBurst(c *completionTab, tab *readerTab, text string) {
 	if c.burstAt.IsZero() {
 		return
 	}
 	if edit, ok := completion.Change(c.burstStart, text); ok {
 		edit.At, edit.Path = c.burstAt, tab.path
-		a.appendCompletionEdit(c, edit)
+		a.appendCompletionEdit(tab.projectID, edit)
 	}
 	c.burstStart, c.burstAt = "", time.Time{}
 }
 
-// appendCompletionEdit keeps the newest edits, capped.
-func (a *App) appendCompletionEdit(c *completionTab, edit completion.Edit) {
-	c.history = append(c.history, edit)
-	if len(c.history) > historyCap {
-		c.history = append([]completion.Edit(nil), c.history[len(c.history)-historyCap:]...)
+// appendCompletionEdit keeps the newest cross-file edits for projectID, capped.
+func (a *App) appendCompletionEdit(projectID string, edit completion.Edit) {
+	if a.completionHistory == nil {
+		a.completionHistory = map[string][]completion.Edit{}
 	}
+	list := append(a.completionHistory[projectID], edit)
+	if len(list) > historyCap {
+		list = append([]completion.Edit(nil), list[len(list)-historyCap:]...)
+	}
+	a.completionHistory[projectID] = list
 }
 
-// completionEdits is the history with the burst still open, which is what the
-// next-edit prompt describes as the last edit.
+// completionEdits is the project-wide history with the current tab's open burst
+// appended, which is what the next-edit prompt describes as the latest edits.
 func (a *App) completionEdits(c *completionTab, tab *readerTab, text string) []completion.Edit {
-	edits := append([]completion.Edit(nil), c.history...)
+	edits := append([]completion.Edit(nil), a.completionHistory[tab.projectID]...)
 	if c.burstAt.IsZero() {
 		return edits
 	}
@@ -733,10 +922,23 @@ func (a *App) completionHint(tab *readerTab) (string, bool) {
 		return "", false
 	}
 	if c.pending != nil {
+		if tab.state != nil && !c.pending.jumped {
+			curLine := tab.state.CursorPos().Line
+			dist := c.pending.first - curLine
+			if dist < 0 {
+				dist = -dist
+			}
+			if dist > 8 {
+				return fmt.Sprintf(t("Tab 跳转至第 %d 行 · Esc 忽略", "Tab jumps to line %d · Esc dismisses"), c.pending.first+1), false
+			}
+		}
 		if c.highlight[0] >= 0 {
 			return fmt.Sprintf(t("Tab 改写第 %d–%d 行 · Esc 忽略", "Tab rewrites lines %d–%d · Esc dismisses"), c.highlight[0]+1, c.highlight[1]+1), false
 		}
-		return t("Tab 应用建议 · Esc 忽略", "Tab applies · Esc dismisses"), false
+		return t("Tab 应用建议 · ⌘→ 逐词 · Esc 忽略", "Tab applies · ⌘→ word · Esc dismisses"), false
+	}
+	if c.inlineText != "" && tab.state != nil && c.inlineVer == tab.state.Buffer.Version() {
+		return t("Tab 接受 · ⌘→ 逐词 · Esc 忽略", "Tab accepts · ⌘→ word · Esc dismisses"), false
 	}
 	if c.hint != "" {
 		return c.hint, true
@@ -744,7 +946,7 @@ func (a *App) completionHint(tab *readerTab) (string, bool) {
 	return "", false
 }
 
-// completionKey identifies one request: the same document, settings and prompt
+// completionCacheKey identifies one request: the same document, settings and prompt
 // are the same question, so its answer can come from the cache.
 func completionCacheKey(request completionRequest) string {
 	h := sha256.New()

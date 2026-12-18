@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -241,6 +242,159 @@ func (a *App) organizeImportsPreview() {
 	}()
 }
 
+// openQuickFixes asks the language server for quickfix/refactor code actions
+// at the current selection or caret, passing overlapping diagnostics.
+func (a *App) openQuickFixes() {
+	tab := a.readerActive
+	if tab == nil || tab.external || tab.state == nil || !a.editorLSP() {
+		return
+	}
+	if !a.ensureLiveLSP(tab) {
+		a.showLSPNavigationHint(tab)
+		return
+	}
+	state := tab.state
+	text := state.Buffer.String()
+	version := state.Buffer.Version()
+	tab.syncDocument(text, version)
+	sel := state.Selection()
+	startOff, endOff := sel.Anchor, sel.Head
+	if startOff > endOff {
+		startOff, endOff = endOff, startOff
+	}
+	rng := lsp.Range{
+		Start: lsp.PositionAt(text, startOff),
+		End:   lsp.PositionAt(text, endOff),
+	}
+	var diags []lsp.Diagnostic
+	for _, d := range tab.lspDiagnostics {
+		if d.Range.End.Line >= rng.Start.Line && d.Range.Start.Line <= rng.End.Line {
+			diags = append(diags, d)
+		}
+	}
+	client, uri := tab.lspWorkspace.client, tab.lspURI
+	timeout := lspRequestTimeout(tab)
+	a.quickFixTab = tab
+	a.quickFixVer = version
+	a.quickFixItems = nil
+	a.quickFixIndex = 0
+	a.quickFixError = ""
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		actions, err := client.CodeActions(ctx, uri, rng, []string{"quickfix", "refactor"}, diags...)
+		a.post(func() {
+			if tab.state != state || state.Buffer.Version() != version {
+				return
+			}
+			if err != nil {
+				a.quickFixError = err.Error()
+				a.quickFixOpen = true
+				return
+			}
+			usable := make([]lsp.CodeAction, 0, len(actions))
+			for _, act := range actions {
+				if act.Edit != nil {
+					usable = append(usable, act)
+				}
+			}
+			if len(usable) == 0 {
+				a.status = t("当前位置没有可用的快速修复", "No quick fixes available here")
+				return
+			}
+			a.quickFixItems = usable
+			a.quickFixIndex = 0
+			a.quickFixOpen = true
+		})
+	}()
+}
+
+// applyQuickFix applies the selected LSP CodeAction's WorkspaceEdit.
+func (a *App) applyQuickFix(action lsp.CodeAction) {
+	a.quickFixOpen = false
+	if action.Edit == nil || a.quickFixTab == nil || a.quickFixTab.state == nil {
+		return
+	}
+	if a.quickFixTab.state.Buffer.Version() != a.quickFixVer {
+		a.status = t("文件已修改，未应用修复", "File changed; quick fix skipped")
+		return
+	}
+	// Apply single-file edits directly to the active buffer even if unsaved.
+	uri := a.quickFixTab.lspURI
+	var edits []lsp.TextEdit
+	if list, ok := action.Edit.Changes[uri]; ok && len(action.Edit.Changes) == 1 && len(action.Edit.DocumentChanges) == 0 {
+		edits = list
+	} else if len(action.Edit.DocumentChanges) == 1 && action.Edit.DocumentChanges[0].TextDocument.URI == uri && len(action.Edit.Changes) == 0 {
+		edits = action.Edit.DocumentChanges[0].Edits
+	}
+	if len(edits) > 0 {
+		cur := a.quickFixTab.state.Buffer.String()
+		if next, ok := applyTextEdits(cur, edits); ok && next != cur {
+			replaceBufferText(a.quickFixTab.state, cur, next)
+			a.status = action.Title
+		}
+		return
+	}
+	if _, err := a.applyWorkspaceEdit(*action.Edit); err != nil {
+		a.err = err.Error()
+		return
+	}
+	a.status = action.Title
+}
+
+// quickFixDialog renders the ⌘. Quick Fix popover anchored at the caret.
+func (a *App) quickFixDialog() {
+	watchUI(func() string {
+		return fmt.Sprintf("%t|%s|%d|%d|%v", a.quickFixOpen, a.quickFixError, len(a.quickFixItems), a.quickFixIndex, a.usagesAnchor)
+	}, func(string) { a.quickFixDialogView() })
+}
+
+func (a *App) quickFixDialogView() {
+	if !a.quickFixOpen {
+		return
+	}
+	p := a.palette
+	ui.PopoverBase(a.usagesAnchor, bindUI(&a.quickFixOpen), func(panel ui.Element) {
+		panel.Style(style.Width(420), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Separator), style.Radius(8), style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.16)}), style.Margin(6, 0, 0, 0), style.Overflow(style.Clip))
+		ui.Row().Style(style.Padding(7, 10), style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Text(t("快速修复", "Quick Fix")).Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(p.Ink))
+			if a.quickFixError != "" {
+				ui.Text(a.quickFixError).Style(style.FontSize(11), style.TextColor(p.Red), style.MaxLines(1), style.Ellipsis("…"))
+			}
+		})
+		if len(a.quickFixItems) == 0 {
+			return
+		}
+		ui.Box().Style(style.Height(1), style.Background(p.Separator))
+		rows := min(len(a.quickFixItems), 8)
+		listTheme := *a.palette.Theme()
+		listTheme.Background = style.Transparent
+		listTheme.Accent, listTheme.AccentText = usageSelection(p), p.Ink
+		listTheme.SurfaceHover = p.Hover
+		listTheme.Radius = 5
+		ui.Themed(&listTheme).Style(style.Padding(2, 4)).Children(func() {
+			list := listUI(&listStateUI{
+				Selected: &a.quickFixIndex,
+				Key:      func(i int) any { return fmt.Sprintf("%d:%s", i, a.quickFixItems[i].Title) },
+			}, len(a.quickFixItems), func(i int) {
+				act := a.quickFixItems[i]
+				row := ui.Row().Style(style.Width(style.Fill), style.Height(26), style.Padding(0, 8), style.Gap(8), style.Align(style.Center))
+				row.Children(func() {
+					ui.Text(act.Title).Style(style.Grow(1), style.FontSize(12), style.TextColor(p.Ink), style.MaxLines(1), style.Ellipsis("…"))
+				})
+				row.OnClick(func() {
+					a.applyQuickFix(act)
+				})
+			}).Style(style.Height(float32(rows)*26 + 4)).AutoFocus()
+			list.OnShortcut(0, ui.KeyEnter, func() {
+				if a.quickFixIndex >= 0 && a.quickFixIndex < len(a.quickFixItems) {
+					a.applyQuickFix(a.quickFixItems[a.quickFixIndex])
+				}
+			})
+		})
+	})
+}
+
 // editorMenu adds the language service's fixes to the editor's context menu:
 // a right click is where a code editor keeps them, and they have no button
 // anywhere else in the reader.
@@ -250,9 +404,17 @@ func (a *App) editorMenu(m *ui.Menu, tab *readerTab) {
 			a.quoteEditor(tab)
 		})
 	}
+	if tab != nil && !tab.external {
+		m.Item(t("AI 行内编辑", "AI Inline Edit")).Shortcut(ui.Cmd, ui.KeyI).OnClick(func() {
+			a.openInlineEdit()
+		})
+	}
 	if tab == nil || tab.external || !a.editorLSP() {
 		return
 	}
+	m.Item(t("快速修复", "Quick Fix")).Shortcut(ui.Cmd, ui.KeyPeriod).OnClick(func() {
+		a.openQuickFixes()
+	})
 	m.Item(t("格式化文件", "Format File")).Shortcut(ui.Cmd|ui.Alt, ui.KeyL).OnClick(func() {
 		a.formatPreview()
 	})

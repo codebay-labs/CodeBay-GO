@@ -3,6 +3,7 @@ package app
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -49,8 +50,17 @@ func TestRailRefreshRescansTheActiveProject(t *testing.T) {
 	if err := tt.Click("刷新会话"); err != nil {
 		t.Fatalf("rail header must offer a manual refresh: %v", err)
 	}
-	waitFor(t, func() bool { return len(state.sessions["p1"]) == 0 && !state.loading["p1"] },
-		"manual refresh did not replace the session list with the scanned one")
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		// Posted scan completions run on Frame in a Tester; keep the frame loop
+		// moving while waiting on the real store.
+		tt.Frame()
+		if len(state.sessions["p1"]) == 0 && !state.loading["p1"] {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("manual refresh did not replace the session list with the scanned one")
 }
 
 func TestSessionsOfFiltersToEnabledAgentsAndScanSettings(t *testing.T) {

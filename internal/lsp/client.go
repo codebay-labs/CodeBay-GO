@@ -440,6 +440,17 @@ func (c *Client) DidChange(uri string, version int, text string) error {
 	})
 }
 
+// DidChangeIncremental sends ranged edits to a server that supports incremental sync.
+func (c *Client) DidChangeIncremental(uri string, version int, changes []ContentChange) error {
+	if len(changes) == 0 {
+		return nil
+	}
+	return c.Notify("textDocument/didChange", map[string]any{
+		"textDocument":   map[string]any{"uri": uri, "version": version},
+		"contentChanges": changes,
+	})
+}
+
 // DidSave tells a server the document was written to disk.
 func (c *Client) DidSave(uri string) error {
 	return c.Notify("textDocument/didSave", map[string]any{
@@ -464,6 +475,23 @@ func (c *Client) Completion(ctx context.Context, uri string, pos Position) ([]Co
 		return nil, err
 	}
 	return ParseCompletions(raw), nil
+}
+
+// ResolveCompletionItem asks the server to fill in deferred fields such as
+// documentation or additionalTextEdits (auto-imports) for one completion item.
+func (c *Client) ResolveCompletionItem(ctx context.Context, item CompletionItem) (CompletionItem, error) {
+	raw, err := c.Call(ctx, "completionItem/resolve", item)
+	if err != nil {
+		return item, err
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return item, nil
+	}
+	var resolved CompletionItem
+	if err := json.Unmarshal(raw, &resolved); err != nil {
+		return item, err
+	}
+	return resolved, nil
 }
 
 // Hover asks what the text at position is.
@@ -550,20 +578,58 @@ func (c *Client) Formatting(ctx context.Context, uri string, options FormattingO
 // CodeActions asks for the fixes the server offers over a range. only limits
 // the answer to these kinds, as the protocol allows: organize imports is asked
 // for as source.organizeImports rather than by reading every quick fix.
-func (c *Client) CodeActions(ctx context.Context, uri string, at Range, only []string) ([]CodeAction, error) {
-	context := map[string]any{"diagnostics": []any{}}
+func (c *Client) CodeActions(ctx context.Context, uri string, at Range, only []string, diags ...Diagnostic) ([]CodeAction, error) {
+	diagPayload := any([]any{})
+	if len(diags) > 0 {
+		diagPayload = diags
+	}
+	codeCtx := map[string]any{"diagnostics": diagPayload}
 	if len(only) > 0 {
-		context["only"] = only
+		codeCtx["only"] = only
 	}
 	raw, err := c.Call(ctx, "textDocument/codeAction", map[string]any{
 		"textDocument": map[string]any{"uri": uri},
 		"range":        at,
-		"context":      context,
+		"context":      codeCtx,
 	})
 	if err != nil {
 		return nil, err
 	}
 	return ParseCodeActions(raw), nil
+}
+
+// InlayHints asks for inline parameter/type hints over a visible range.
+func (c *Client) InlayHints(ctx context.Context, uri string, at Range) ([]InlayHint, error) {
+	raw, err := c.Call(ctx, "textDocument/inlayHint", map[string]any{
+		"textDocument": map[string]any{"uri": uri},
+		"range":        at,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ParseInlayHints(raw), nil
+}
+
+// DocumentSymbols lists the symbols defined inside one document.
+func (c *Client) DocumentSymbols(ctx context.Context, uri string) ([]Symbol, error) {
+	raw, err := c.Call(ctx, "textDocument/documentSymbol", map[string]any{
+		"textDocument": map[string]any{"uri": uri},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ParseDocumentSymbols(raw, uri), nil
+}
+
+// WorkspaceSymbols searches for symbols across the workspace matching query.
+func (c *Client) WorkspaceSymbols(ctx context.Context, query string) ([]Symbol, error) {
+	raw, err := c.Call(ctx, "workspace/symbol", map[string]any{
+		"query": query,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ParseWorkspaceSymbols(raw), nil
 }
 
 // DefaultTimeout is how long a request may take before the editor gives up.

@@ -41,8 +41,8 @@ func TestApplyTextEdits(t *testing.T) {
 func TestRunningWorkspaceFor(t *testing.T) {
 	goSpec := &lsp.ServerSpec{ID: "gopls", Extensions: []string{".go"}}
 	tsSpec := &lsp.ServerSpec{ID: "tsserver", Extensions: []string{".ts", ".tsx"}}
-	goSpace := &lspWorkspace{spec: goSpec, root: "/p"}
-	tsSpace := &lspWorkspace{spec: tsSpec, root: "/p"}
+	goSpace := &lspWorkspace{spec: goSpec, root: "/p", client: &lsp.Client{}}
+	tsSpace := &lspWorkspace{spec: tsSpec, root: "/p", client: &lsp.Client{}}
 	a := &App{lspSpaces: map[string]*lspWorkspace{"p|gopls": goSpace, "p|tsserver": tsSpace}}
 
 	if got := a.runningWorkspaceFor(goSpec, "/usr/local/go/src/fmt/print.go", ""); got != goSpace {

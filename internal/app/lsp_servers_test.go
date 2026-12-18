@@ -19,7 +19,7 @@ func TestLSPServersFollowTheirProject(t *testing.T) {
 	base := filepath.Join(container, "base")
 	zhike := filepath.Join(container, "zhike")
 	workspace := func(key, root string) *lspWorkspace {
-		return &lspWorkspace{key: key, spec: spec, root: root}
+		return &lspWorkspace{key: key, spec: spec, root: root, client: &lsp.Client{}}
 	}
 	a := &App{lspSpaces: map[string]*lspWorkspace{
 		"container": workspace("container", container),

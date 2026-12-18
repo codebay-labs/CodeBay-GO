@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/codebay-labs/codebay-go/internal/files"
+	"github.com/codebay-labs/codebay-go/internal/lsp"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
@@ -59,21 +60,37 @@ type readerTab struct {
 	conflict bool
 
 	// LSP state: the workspace this file was opened in, the document URI the
-	// server knows it by, and the buffer version of the last full-text change.
-	lspWorkspace *lspWorkspace
-	lspURI       string
-	lspLanguage  string
-	lspStarting  bool
-	lspOpen      bool
-	lspVersion   uint64
-	lspText      string
-	lspHint      string
+	// server knows it by, and the buffer version of the last synced change.
+	lspWorkspace   *lspWorkspace
+	lspURI         string
+	lspLanguage    string
+	lspStarting    bool
+	lspOpen        bool
+	lspVersion     uint64
+	lspText        string
+	lspHint        string
+	lspDiagnostics []lsp.Diagnostic
+	// lspRetryAt delays automatic retry after a transient failure (such as an
+	// SSH drop) so a broken connection does not spin on every frame, while
+	// still recovering automatically once the connection comes back.
+	lspRetryAt time.Time
 	// lspMissing says the server is not installed, so the header can offer the
 	// one-click installer instead of only showing a command to type.
 	lspMissing bool
 	// pendingDef is offset+1 of a Cmd-click made before the server was ready;
 	// it is retried once the document opens so that click still jumps.
 	pendingDef int
+
+	// lastCompletions keeps the raw LSP items from the most recent completion
+	// response so accepting an item can apply its additionalTextEdits (e.g.
+	// auto-import) in the same edit flow.
+	lastCompletions   []lsp.CompletionItem
+	lastCompletionVer uint64
+	lastCompletionAt  int
+
+	// inlayTimer debounces textDocument/inlayHint queries for this tab.
+	inlayTimer   *time.Timer
+	inlayVersion uint64
 
 	// completion is this tab's code-completion state: the request in flight,
 	// the edit history and the suggestion waiting for Tab.

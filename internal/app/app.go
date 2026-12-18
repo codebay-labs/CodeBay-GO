@@ -22,6 +22,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
+	"github.com/codebay-labs/codebay-go/internal/completion"
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/gitdiff"
 	"github.com/codebay-labs/codebay-go/internal/gitwrite"
@@ -343,6 +344,31 @@ type App struct {
 	lspMu     sync.Mutex
 	lspClosed bool
 	lspHint   string
+	// completionHistory stores project-wide cross-file recent edits for NES.
+	completionHistory map[string][]completion.Edit
+	// Quick Fix (⌘.) popover state.
+	quickFixOpen  bool
+	quickFixItems []lsp.CodeAction
+	quickFixIndex int
+	quickFixError string
+	quickFixTab   *readerTab
+	quickFixVer   uint64
+	// Signature help floating card state.
+	sigHelpOpen    bool
+	sigHelp        lsp.Signature
+	sigHelpTab     *readerTab
+	sigHelpVersion uint64
+	// Document (⌘⇧O) / Workspace (⌘T) symbols picker state.
+	symbolsOpen      bool
+	symbolsWorkspace bool
+	symbolsQuery     string
+	symbolsItems     []lsp.Symbol
+	symbolsIndex     int
+	symbolsBusy      bool
+	symbolsError     string
+	symbolsReq       int
+	// Inline Edit (⌘I) state.
+	inlineEdit *inlineEditState
 	// The install fields keep the one prompt/install this app runs at once.
 	lspInstallOpen     bool
 	lspInstallSpec     *lsp.ServerSpec
@@ -540,18 +566,29 @@ func New() *App {
 	return a
 }
 
-// post runs fn on the main thread, or at once when no window is attached yet.
+// post runs fn on the UI goroutine. A headless Tester owns the same global
+// reactive context as a window, so queue through it instead of running signal
+// writes from a worker goroutine.
 func (a *App) post(fn func()) {
 	if a.win != nil {
 		a.win.Update(func() { fn(); a.refreshModel() })
 		return
 	}
 	a.stateMu.Lock()
+	c := a.modelContext
+	a.stateMu.Unlock()
+	if c != nil {
+		c.Post(func() {
+			a.stateMu.Lock()
+			fn()
+			a.stateMu.Unlock()
+			a.refreshModel()
+		})
+		return
+	}
+	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
 	fn()
-	if c := a.modelContext; c != nil {
-		c.Post(a.refreshModel)
-	}
 }
 
 // Attach binds the window and loads the stored data.
@@ -1774,6 +1811,18 @@ func (a *App) workspaceView(dark bool) {
 		ui.Shortcut(ui.Cmd, ui.KeyL, func() {
 			a.quoteEditor(a.readerActive)
 		})
+		ui.Shortcut(ui.Cmd, ui.KeyI, func() {
+			a.openInlineEdit()
+		})
+		ui.Shortcut(ui.Cmd, ui.KeyPeriod, func() {
+			a.openQuickFixes()
+		})
+		ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyO, func() {
+			a.openDocumentSymbols()
+		})
+		ui.Shortcut(ui.Cmd, ui.KeyT, func() {
+			a.openWorkspaceSymbols()
+		})
 		ui.Shortcut(ui.Cmd, ui.KeyR, func() {
 			if project, ok := a.project(a.activeProject); ok {
 				a.refreshPanels(project)
@@ -1934,6 +1983,10 @@ func (a *App) workspaceView(dark bool) {
 	a.lspInstallDialog()
 	a.usagesDialog()
 	a.renameSymbolDialog()
+	a.quickFixDialog()
+	a.signatureHelpPopover()
+	a.symbolsDialog()
+	a.inlineEditDialog()
 	a.gutterMenu()
 	a.folderPanel()
 	a.lspServersPanel()

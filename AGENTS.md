@@ -35,4 +35,6 @@
 - **视图只构建一次**：beta.14 下普通字段、`if`/`for` 在挂载时只求值一次；交互状态必须绑定 signal / `watchUI` / `refreshModel`，并在真实事件入口加测试。只改普通字段后 `tt.Frame()` 不会自动刷新，测试直接挂子视图时尤其容易漏掉响应式包装。
 - **测试要适应当前 Tester 语义并保持独立**：窗口内弹层/菜单用 `Tester.Click` 点窗口内元素，不要用只读系统菜单的 `ChooseMenuItem`；`ClickAt` 默认单次点击，双击用 `clicks=2` 的 helper；`View` 构建函数里不要调用剪贴板等主线程阻塞 API。测试结束不要留下仍会写 UI 状态的后台 goroutine；不要只靠固定次数的 `tt.Frame()` 等异步回调，也不要依赖本机已装的 LSP、SSH、剪贴板或平台路径。
 - **跨平台门禁**：CI 在 macOS arm64/amd64 跑 `go test ./internal/...`，Windows/Linux 跑 `CGO_ENABLED=0 go build ./... && go vet ./...`。新增测试必须是纯逻辑或假数据可过，涉及外部二进制/网络/剪贴板的路径只做注入或跳过；新增代码不能破坏 Windows/Linux 构建与 vet。
+- **先注入夹具，再调用会启动真实后台任务的入口**：如测试手动构造 `workbench`/`wbLog` 时要在 `openWorkbenchTab()` 之前赋给 `state.workbench`（且 `loaded:true`），否则 `ensureWorkbench` 会发起真实扫描，回调在断言/点击时刷新或覆盖夹具，造成低概率菜单消失/flaky；同理，要在触发动作前把假服务、假客户端准备好，并等待真实回调条件而非固定帧数。
+- **终止路径先置终态再关闭子进程**：后台 run 失败要直接调用统一 `fail()`（它先置 `closed=true` 并广播 failed 状态，再 `client.Close()`）；禁止在 `fail()` 前先 `client.Close()`，否则子进程 `onExit` 可能抢先置 `closed` 并吞掉 failed 事件，造成 CI 随机 15s 超时。
 - **提交前验证顺序**：`gofmt -w` 改过的文件 → `GOTOOLCHAIN=auto go build ./... && GOTOOLCHAIN=auto go vet ./...` → 受影响包/用例定向 `go test`（共享 UI 状态改动用 `-count=3` 排除时序 flake）→ `make build` 更新 `build/<os>-<arch>/`。修 CI / 发版前经用户明确要求，再跑一次 `CODEBAY_LANG=zh-Hans GOTOOLCHAIN=auto go test ./internal/... -skip TestEnsureSSHMasterReusesLiveMaster -count=1` 对齐 CI（平时仍禁止全量）。

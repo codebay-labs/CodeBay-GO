@@ -306,7 +306,6 @@ func TestGitLogListScrollsAndKeepsFooterVisible(t *testing.T) {
 	state.projectList = []projects.Project{p}
 	state.activeProject = p.ID
 	state.switchMode(workspace.Git)
-	state.openWorkbenchTab()
 
 	entries := make([]wbLogEntry, 80)
 	for i := range entries {
@@ -341,6 +340,9 @@ func TestGitLogListScrollsAndKeepsFooterVisible(t *testing.T) {
 			showDetails:  true,
 		},
 	}
+	// Seed the workbench before opening its tab so ensureWorkbench does not
+	// start a real background scan that overwrites this fixture.
+	state.openWorkbenchTab()
 
 	const winW, winH = 1280, 620
 	tt := ui.NewTester(state.View, winW, winH)
@@ -399,7 +401,8 @@ func TestGitLogFilterMenusOpenOnLeftClick(t *testing.T) {
 	state.projectList = []projects.Project{p}
 	state.activeProject = p.ID
 	state.switchMode(workspace.Git)
-	state.openWorkbenchTab()
+	// Seed the workbench before opening its tab so ensureWorkbench does not
+	// start a real background scan that overwrites this fixture.
 	state.workbench = &workbench{
 		loaded: true,
 		repos:  []*wbRepo{r1, r2},
@@ -413,6 +416,7 @@ func TestGitLogFilterMenusOpenOnLeftClick(t *testing.T) {
 			showDetails:  true,
 		},
 	}
+	state.openWorkbenchTab()
 
 	tt := ui.NewTester(state.View, 1280, 720)
 	tt.Frame()

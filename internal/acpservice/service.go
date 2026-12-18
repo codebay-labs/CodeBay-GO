@@ -512,7 +512,6 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 		if stderr := client.Stderr(); stderr != "" {
 			message += ": " + stderr
 		}
-		client.Close()
 		s.fail(sess, message)
 		return
 	}
@@ -593,7 +592,6 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			if message == "" {
 				message = "the provider no longer knows session " + p.Resume
 			}
-			client.Close()
 			s.fail(sess, message)
 			return
 		}
@@ -607,7 +605,6 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			if stderr := client.Stderr(); stderr != "" {
 				message += ": " + stderr
 			}
-			client.Close()
 			s.fail(sess, message)
 			return
 		}

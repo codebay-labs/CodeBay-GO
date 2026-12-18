@@ -529,7 +529,9 @@ func (a *App) workspacePageKey() string {
 		b = fmt.Appendf(b, "b:%p:%s:%t:%s:%d|", br, br.name, br.loading, br.err, len(br.commits))
 	}
 	if p := a.panels[a.activeProject]; p != nil {
-		b = fmt.Appendf(b, "p:%p:%t:%t:%s:%d:%s|", p, p.loaded, p.loading, p.branch, len(p.changes), p.err)
+		// Load flags flip when a background scan finishes even if nothing the
+		// page shows changed; keying on them remounts and resets scroll.
+		b = fmt.Appendf(b, "p:%p:%s:%d:%s|", p, p.branch, len(p.changes), p.err)
 	}
 	if tab := a.runs.Get(a.activeTab); tab != nil {
 		b = fmt.Appendf(b, "a:%p:%t:%s:%s:%d:%d:%t:%s|", tab, tab.agentInspectorExpanded, tab.agentInspectorMode, tab.agentPreviewPath, tab.agentPreviewLine, len(tab.agentPreviewText.Text), tab.agentPreviewBusy, tab.agentStatus)

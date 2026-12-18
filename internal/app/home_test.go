@@ -715,8 +715,9 @@ func TestSessionListsOpenOnDoubleClick(t *testing.T) {
 	for _, tab := range state.runs.List() {
 		state.closeTab(tab.ID)
 	}
-	tt.Frame()
-	tt.Frame()
+	// Closing the last tab collapses the drawer; let its 180ms slide settle
+	// before measuring the home row that moves with the card.
+	tt.Advance(paneSlideDuration)
 	base = state.activeTab
 	// Opening the rail session expanded the drawer and moved the card right;
 	// measure the home row again after the layout has settled.
@@ -738,8 +739,10 @@ func TestSessionListsOpenOnDoubleClick(t *testing.T) {
 }
 
 func doubleClick(tt *ui.Tester, p ui.Point) {
-	tt.PressButton(p, 0, 2)
-	tt.ReleaseButton(p, 0)
+	// ClickCount dispatches the whole gesture before a frame can remount the
+	// row; pressing and framing separately lets mygo renumber the click to 1
+	// when the view refreshes between press and release.
+	tt.ClickCount(p, 2)
 }
 
 // coverRemoteFake answers the daemon handshake, then delegates RPCs to the

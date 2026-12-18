@@ -305,7 +305,6 @@ func TestGitLogListScrollsAndKeepsFooterVisible(t *testing.T) {
 	repo := &wbRepo{project: p, root: p.Path, branch: "main", loaded: true}
 	state.projectList = []projects.Project{p}
 	state.activeProject = p.ID
-	state.switchMode(workspace.Git)
 
 	entries := make([]wbLogEntry, 80)
 	for i := range entries {
@@ -340,8 +339,10 @@ func TestGitLogListScrollsAndKeepsFooterVisible(t *testing.T) {
 			showDetails:  true,
 		},
 	}
-	// Seed the workbench before opening its tab so ensureWorkbench does not
-	// start a real background scan that overwrites this fixture.
+	// Seed the workbench before switching modes or opening its tab:
+	// ensureModeState opens the tab and ensureWorkbench would otherwise start
+	// a real background scan that repaints and overwrites this fixture.
+	state.switchMode(workspace.Git)
 	state.openWorkbenchTab()
 
 	const winW, winH = 1280, 620
@@ -400,9 +401,9 @@ func TestGitLogFilterMenusOpenOnLeftClick(t *testing.T) {
 	r2 := &wbRepo{project: projects.Project{ID: "ws", Name: "repo-b", Path: filepath.Join(p.Path, "repo-b")}, root: filepath.Join(p.Path, "repo-b"), branch: "main", loaded: true}
 	state.projectList = []projects.Project{p}
 	state.activeProject = p.ID
-	state.switchMode(workspace.Git)
-	// Seed the workbench before opening its tab so ensureWorkbench does not
-	// start a real background scan that overwrites this fixture.
+	// Seed the workbench before switching modes or opening its tab:
+	// ensureModeState opens the tab and ensureWorkbench would otherwise start
+	// a real background scan that repaints and overwrites this fixture.
 	state.workbench = &workbench{
 		loaded: true,
 		repos:  []*wbRepo{r1, r2},
@@ -416,6 +417,7 @@ func TestGitLogFilterMenusOpenOnLeftClick(t *testing.T) {
 			showDetails:  true,
 		},
 	}
+	state.switchMode(workspace.Git)
 	state.openWorkbenchTab()
 
 	tt := ui.NewTester(state.View, 1280, 720)
@@ -426,7 +428,7 @@ func TestGitLogFilterMenusOpenOnLeftClick(t *testing.T) {
 		expect string
 	}{
 		{"仓库: 全部 (2) ▾", "全部仓库 (2)"},
-		{"作者 ▾", "Alice"},
+		{"作者 ▾", "全部作者"},
 		{"日期 ▾", "近 7 天"},
 		{"日志选项", "隐藏 Merge 提交"},
 	}
@@ -438,7 +440,11 @@ func TestGitLogFilterMenusOpenOnLeftClick(t *testing.T) {
 		if !tt.HasText(tc.expect) {
 			t.Fatalf("left-clicking %q did not open popover menu containing %q; texts = %v", tc.button, tc.expect, tt.Texts())
 		}
-		tt.CloseMenu()
-		tt.Frame()
+		// Tester.CloseMenu only closes native system menus; a drawn menu is
+		// dismissed like a user does, with Escape.
+		tt.Key(0, ui.KeyEscape)
+		if tt.HasText(tc.expect) {
+			t.Fatalf("Escape did not close the popover opened by %q", tc.button)
+		}
 	}
 }

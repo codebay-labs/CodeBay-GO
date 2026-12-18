@@ -4,6 +4,7 @@
 
 - mygo beta.14 的全局 reactive/UI Context 栈非 goroutine-safe：后台回调（hub/SSH/LSP/补全等）一律走 `a.post` 回 UI 线程，禁止直接改视图字段、写 signal 或调 `ui.OnFrame`；有 UI 上下文的测试桩同样走 `state.post`，无 UI 纯逻辑测试的桩回调不要嵌套 post（同步 `a.post` 已持有 `stateMu`）。
 - View 只构建一次：条件、循环、字段状态要 signal / `watchUI` / `refreshModel`，并用真实事件入口测试，不能只改普通字段后期待 `tt.Frame()` 重绘。
-- Tester 测试用 `Tester.Click` 点窗口内菜单/弹层（不用 `ChooseMenuItem`），双击用 `clicks=2` helper；View 里不读剪贴板；测试不残留后台写 UI 的 goroutine，不只靠固定帧数，不依赖本机路径或外部 LSP/SSH。
+- Tester 测试用 `Tester.Click` 点窗口内菜单/弹层（不用 `ChooseMenuItem`）；`CloseMenu` 只关系统原生菜单，窗口内菜单要发 `Escape` 并断言消失；双击用 `ClickCount(p, 2)` 整手势，动画用 `Advance(duration)`；View 里不读剪贴板；测试不残留后台写 UI 的 goroutine，不只靠固定帧数，不依赖本机路径或外部 LSP/SSH。
+- 响应式 key 只放可见内容，不放 `loaded/loading` 等后台扫描完成时翻转的临时标志；否则 `workspacePageKey` 变化会 remount 页面、清空滚动和焦点。
 - 测试夹具先注入再调用会启动真实后台任务的入口（如 `openWorkbenchTab` 前赋 `state.workbench` 且 `loaded:true`），否则后台扫描回调会覆盖夹具导致随机失败；生产终止路径先由 `fail()` 置 `closed`/failed 再 `client.Close()`，禁止提前 `Close()` 让 `onExit` 抢先吞掉 failed 状态。
 - 提交前：`GOTOOLCHAIN=auto go build ./...` + `go vet ./...` + 受影响定向测试（共享 UI 改动 `-count=3`）+ `make build`；修 CI/发版才跑 `CODEBAY_LANG=zh-Hans GOTOOLCHAIN=auto go test ./internal/... -skip TestEnsureSSHMasterReusesLiveMaster -count=1`。

@@ -1,6 +1,7 @@
 package app
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -10,48 +11,48 @@ type Palette struct {
 
 	// SettingsGround and SettingsSide are the settings window's own ground and
 	// sidebar: the window is a different surface from the main one.
-	SettingsGround, SettingsSide ui.Color
+	SettingsGround, SettingsSide s.Color
 	// PopoverGround is the fill mygo uses for floating popovers and dialogs,
 	// kept neutral rather than taking the window's atmospheric backdrop.
-	PopoverGround ui.Color
+	PopoverGround s.Color
 
-	Canvas, Surface, Raised, Rail, SideFill ui.Color
+	Canvas, Surface, Raised, Rail, SideFill s.Color
 	// RailGlyph..RailToolHover style the activity rail's own surface, its
 	// divider, the navigation cards and the quiet tool controls at its foot.
-	RailGlyph, RailGlyphHover, RailGlyphActive       ui.Color
-	RailHover, RailActiveFill, RailActiveEdge        ui.Color
-	RailActiveShadow, RailBorder, RailRule           ui.Color
-	RailToolGlyph, RailToolGlyphHover, RailToolHover ui.Color
+	RailGlyph, RailGlyphHover, RailGlyphActive       s.Color
+	RailHover, RailActiveFill, RailActiveEdge        s.Color
+	RailActiveShadow, RailBorder, RailRule           s.Color
+	RailToolGlyph, RailToolGlyphHover, RailToolHover s.Color
 	// Drawer..DrawerFaint style the frosted floating sidebar card (Agent
 	// sessions, Code explorer, Git commit tree) hovering over the backdrop.
-	Drawer, DrawerEdge, DrawerShadow, DrawerDivider          ui.Color
-	DrawerWell, DrawerWellHover, DrawerWellEdge              ui.Color
-	DrawerSelected, DrawerSelectedEdge, DrawerSelectedShadow ui.Color
-	DrawerHover, DrawerPressed, DrawerMuted, DrawerFaint     ui.Color
-	Chip, ChipHover                                          ui.Color
+	Drawer, DrawerEdge, DrawerShadow, DrawerDivider          s.Color
+	DrawerWell, DrawerWellHover, DrawerWellEdge              s.Color
+	DrawerSelected, DrawerSelectedEdge, DrawerSelectedShadow s.Color
+	DrawerHover, DrawerPressed, DrawerMuted, DrawerFaint     s.Color
+	Chip, ChipHover                                          s.Color
 	// SidebarHoverFill and SidebarPressedFill are the rail's pointer states,
 	// a step under the selected row's plate.
-	SidebarHoverFill, SidebarPressedFill ui.Color
+	SidebarHoverFill, SidebarPressedFill s.Color
 	// SelectedRow is the plate a selected rail row wears; Tile the plate a
 	// session row's mark sits on; OnInk the ink drawn on Ink.
-	SelectedRow, Tile, OnInk        ui.Color
-	CardShadow                      ui.Color
-	Ink, Muted, Label, Faint        ui.Color
-	Hairline, Separator, Edge, Ring ui.Color
+	SelectedRow, Tile, OnInk        s.Color
+	CardShadow                      s.Color
+	Ink, Muted, Label, Faint        s.Color
+	Hairline, Separator, Edge, Ring s.Color
 	// CardEdge is the rule around a column card, at rest; ProjectBorder the
 	// plate a selected rail project wears, FooterRule the column's status rule.
-	CardEdge, ProjectBorder, FooterRule   ui.Color
-	Hover, Selection                      ui.Color
-	Accent, Brand                         ui.Color
-	Red, Amber, Green, Purple, Cyan, Gold ui.Color
+	CardEdge, ProjectBorder, FooterRule   s.Color
+	Hover, Selection                      s.Color
+	Accent, Brand                         s.Color
+	Red, Amber, Green, Purple, Cyan, Gold s.Color
 }
 
-func hex(v uint32) ui.Color {
-	return ui.RGB(uint8(v>>16), uint8(v>>8), uint8(v))
+func hex(v uint32) s.Color {
+	return s.RGB(uint8(v>>16), uint8(v>>8), uint8(v))
 }
 
-func hexa(v uint32, alpha float32) ui.Color {
-	return ui.RGBA(uint8(v>>16), uint8(v>>8), uint8(v), alpha)
+func hexa(v uint32, alpha float32) s.Color {
+	return s.RGBA(uint8(v>>16), uint8(v>>8), uint8(v), alpha)
 }
 
 // Light is the light palette.
@@ -203,7 +204,7 @@ func Dark() Palette {
 // onGround re-derives the fills that sit on content — chips, hover, the selected
 // row — from the ground they sit on: a fixed grey reads as a bright box once a
 // theme paints the card nearly black, and as a smudge on a light one.
-func (p Palette) onGround(ground ui.Color) Palette {
+func (p Palette) onGround(ground s.Color) Palette {
 	p.Chip = mixColor(ground, p.Ink, 0.10)
 	p.ChipHover = mixColor(ground, p.Ink, 0.16)
 	// The pointer states sit on the desk, the fill the window paints around
@@ -228,39 +229,39 @@ const (
 
 // deskFor is the window's ground under a card: a light card sits on a
 // slightly darker desk and a dark one on a slightly lighter desk.
-func deskFor(ground ui.Color) ui.Color {
+func deskFor(ground s.Color) s.Color {
 	if luminance(ground) > 128 {
-		return mixColor(ground, ui.RGB(0x00, 0x00, 0x00), 0.05)
+		return mixColor(ground, s.RGB(0x00, 0x00, 0x00), 0.05)
 	}
-	return mixColor(ground, ui.RGB(0xFF, 0xFF, 0xFF), 0.10)
+	return mixColor(ground, s.RGB(0xFF, 0xFF, 0xFF), 0.10)
 }
 
 // luminance is a colour's perceived brightness: 0 for black, 255 for white.
-func luminance(c ui.Color) float32 {
+func luminance(c s.Color) float32 {
 	return 0.2126*float32(c.R) + 0.7152*float32(c.G) + 0.0722*float32(c.B)
 }
 
 // stepBit is base moved step lighter or darker, by mixing towards white or
 // black rather than scaling: scaling a near-black desk to a lighter one
 // overflows every channel and the hue is lost.
-func stepBit(base ui.Color, step float32, lighter bool) ui.Color {
+func stepBit(base s.Color, step float32, lighter bool) s.Color {
 	// A plain mix towards white or black by the step's share of the full
 	// range: enough to read, never the whole way to the extreme.
-	towards := ui.RGB(0xFF, 0xFF, 0xFF)
+	towards := s.RGB(0xFF, 0xFF, 0xFF)
 	if !lighter {
-		towards = ui.RGB(0x00, 0x00, 0x00)
+		towards = s.RGB(0x00, 0x00, 0x00)
 	}
 	return mixColor(base, towards, step/255)
 }
 
 // bitAlpha is the translucent overlay that moves a desk by step: white over a
 // dark desk, black over a light one.
-func bitAlpha(base ui.Color, step float32) ui.Color {
+func bitAlpha(base s.Color, step float32) s.Color {
 	alpha := step / 255
 	if luminance(base) < 128 {
-		return hexaAlpha(ui.RGB(0xFF, 0xFF, 0xFF), alpha*4)
+		return hexaAlpha(s.RGB(0xFF, 0xFF, 0xFF), alpha*4)
 	}
-	return hexaAlpha(ui.RGB(0x00, 0x00, 0x00), alpha*4)
+	return hexaAlpha(s.RGB(0x00, 0x00, 0x00), alpha*4)
 }
 
 // absF is |f|.
@@ -330,12 +331,20 @@ func (p Palette) Theme() *ui.Theme {
 // the knob pure white whatever the theme, and the chrome's neutral Accent is
 // near-white in the dark theme, so the on state read as one blank white pill. The
 // brand colour is the app's live/active tone and separates the two in both themes.
-func (a *App) switchControl(c *ui.Context, on *bool) ui.Element {
-	th := *c.Theme()
-	th.Background = ui.Transparent
+func (a *App) switchControl(on *bool, changed ...func()) ui.Element {
+	th := *a.palette.Theme()
+	th.Background = s.Transparent
 	th.Accent = a.palette.Brand
 	var sw ui.Element
-	ui.Themed(c, &th).Shrink(0).Children(func() { sw = ui.Switch(c, on) })
+	ui.Themed(&th).Style(s.NoShrink(true)).Children(func() {
+		v := bindUI(on)
+		sw = ui.Switch(v, "").OnChange(func() {
+			*on = v.Peek()
+			if len(changed) > 0 && changed[0] != nil {
+				changed[0]()
+			}
+		})
+	})
 	return sw
 }
 

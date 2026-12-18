@@ -23,6 +23,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
 // remoteBackend is one server's daemon reached through an SSH tunnel: the same
@@ -116,6 +117,33 @@ func (a *App) remoteProgressFor(host string) (float64, string, bool) {
 func (a *App) remoteInstalled(host string) bool {
 	_, ok := a.remoteCache.Get("boot", host)
 	return ok
+}
+
+// remoteUIKey captures the connection state the workspace renders once at
+// mount: the full-page gate, footer progress and log tail. Returning "" for a
+// local or connected project keeps the poll to a few map lookups.
+func (a *App) remoteUIKey() string {
+	if a.mode() == workspace.Projects || a.mode() == workspace.Channels {
+		return ""
+	}
+	project, ok := a.project(a.activeProject)
+	if !ok || project.Remote == "" || a.remoteBackendFor(project.Remote) != nil {
+		return ""
+	}
+	host := project.Remote
+	// ponytail: polls the boot cache every frame while a remote project is
+	// active; replace with a signal bumped by cache writes if profiling cares.
+	installed := a.remoteInstalled(host)
+	connecting, failure := a.remoteConnection(host)
+	frac, step, busy := a.remoteProgressFor(host)
+	if !busy {
+		frac, step = 0, ""
+	}
+	key := fmt.Sprintf("%s|%t|%t|%s|%g|%s|%t", host, installed, connecting, failure, frac, step, a.remotePasswordPrompt(host))
+	if !installed || failure != "" {
+		key += fmt.Sprintf("|%d", len(remoteLogTail(host)))
+	}
+	return key
 }
 
 func (a *App) remoteBackendFor(host string) *remoteBackend {

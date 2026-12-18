@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
-	"github.com/egoist/mygo/plugins/updater/native"
+	"github.com/egoist/mygo/plugins/updater"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/app"
@@ -103,7 +103,7 @@ func main() {
 
 	// Signed self-updates from GitHub releases (see mygo.json "updates"): it
 	// checks in the background and draws its window in native UI, no webview.
-	mygo.Use(native.Plugin)
+	mygo.Use(updater.Plugin)
 
 	// The languages the app is written in, its own first. MyGo matches the
 	// chosen language against these: without them it knows only English, and

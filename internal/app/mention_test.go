@@ -124,7 +124,8 @@ func TestComposerMenusSearchAndGroup(t *testing.T) {
 	if field.Y+field.H > send.Y {
 		t.Fatal("the slash menu must float above the input, not inline in the card")
 	}
-	tt.ClickAt(field.X+field.W/2, field.Y+field.H/2)
+	tt.ClickAt(ui.Point{X: field.X + field.W/2, Y: field.Y + field.H/2})
+	tt.Frame()
 	tt.Type("rev")
 	tt.Frame()
 	if tt.HasText("/compact") || tt.HasText("/git:commit") || !tt.HasText("/review") {
@@ -144,7 +145,7 @@ func TestComposerMenusSearchAndGroup(t *testing.T) {
 	if !ok {
 		t.Fatal("no mention search field")
 	}
-	tt.ClickAt(field.X+field.W/2, field.Y+field.H/2)
+	tt.ClickAt(ui.Point{X: field.X + field.W/2, Y: field.Y + field.H/2})
 	tt.Type("main")
 	tt.Frame()
 	if tt.HasText("a.md") || !tt.HasText("main.go") {
@@ -201,7 +202,7 @@ func TestMentionTreeFoldersExpandAndPick(t *testing.T) {
 	if !ok {
 		t.Fatal("no folder row for docs")
 	}
-	tt.ClickAt(docs.X+docs.W/2, docs.Y+docs.H/2)
+	tt.ClickAt(ui.Point{X: docs.X + docs.W/2, Y: docs.Y + docs.H/2})
 	tt.Frame()
 	if !tt.HasText("a.md") {
 		t.Fatalf("clicking the folder did not expand it; texts = %v", tt.Texts())
@@ -214,7 +215,7 @@ func TestMentionTreeFoldersExpandAndPick(t *testing.T) {
 	if !ok {
 		t.Fatal("no file row for main.go")
 	}
-	tt.ClickAt(row.X+row.W/2, row.Y+row.H/2)
+	tt.ClickAt(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
 	tt.Frame()
 	if len(tab.agentAttachments) != 1 || tab.agentAttachments[0].Path != "/Users/wu/Harbor/main.go" || tab.agentDraft != "" {
 		t.Fatalf("clicking the file row did not attach it: %+v %q", tab.agentAttachments, tab.agentDraft)
@@ -259,7 +260,7 @@ func TestComposerMenuKeepsKeyboardFocus(t *testing.T) {
 	if !ok {
 		t.Fatal("no composer footer")
 	}
-	tt.ClickAt(perm.X+5, perm.Y-20)
+	tt.ClickAt(ui.Point{X: perm.X + 5, Y: perm.Y - 20})
 	tt.Frame()
 	if active, _ := tt.TextInputActive(); !active {
 		t.Fatal("the draft field did not take the click")
@@ -294,19 +295,15 @@ func TestComposerMenuKeepsKeyboardFocus(t *testing.T) {
 	if !ok {
 		t.Fatal("no slash search field")
 	}
-	tt.ClickAt(field.X+field.W/2, field.Y+field.H/2)
+	tt.ClickAt(ui.Point{X: field.X + field.W/2, Y: field.Y + field.H/2})
 	tt.Frame()
-	t.Logf("search focused=%v draftFocused=%v", tt.Focused("搜索命令"), func() bool { a, _ := tt.TextInputActive(); return a }())
 	tt.Key(0, ui.KeyDown)
 	tt.Frame()
-	t.Logf("sel after down from search=%d", tab.agentSlashSel)
 	if tab.agentSlashSel != 1 {
 		t.Fatalf("down from the search box did not move the highlight: %d", tab.agentSlashSel)
 	}
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	m, _ := state.slashMatches(tab)
-	t.Logf("after search enter: cmd=%q draft=%q esc=%q matches=%d sel=%d searchFocused=%v", tab.agentSlashCmd, tab.agentDraft, tab.agentMenuEsc, len(m), tab.agentSlashSel, tt.Focused("搜索命令"))
 	if tab.agentSlashCmd != "review" {
 		t.Fatalf("enter from the search box did not pick: %q", tab.agentSlashCmd)
 	}

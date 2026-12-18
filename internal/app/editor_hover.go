@@ -4,6 +4,7 @@ import (
 	"strings"
 	"unicode"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
@@ -16,43 +17,41 @@ import (
 // The editor hands over the raw Markdown, as some servers answer with a
 // declaration, some with prose and some with both; rendering it is what the
 // popup was missing, not the card around it.
-func (a *App) ideaHover(c *ui.Context, panel ui.Element, h *editor.HoverCard) {
+func (a *App) ideaHover(panel ui.Element, h *editor.HoverCard) {
+	c := ui.Current()
 	t := c.Theme()
 	et := h.Theme()
-	panel.Background(t.Surface).Border(1, t.Border).Radius(8).
-		Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.16)).
-		Padding(10, 14).MaxWidth(620).Selectable()
+	panel.Style(s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(8), s.Shadow(s.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: s.RGBA(0, 0, 0, 0.16)}), s.Padding(10, 14), s.MaxWidth(620)).Selectable()
 	// Attached cards are not clamped to the window by the engine: a card
 	// taller than the window would hang off its bottom edge. IDEA keeps the
 	// card on screen and scrolls the rest, which ScrollY already allows.
-	if _, view := c.Size(); view > 0 {
-		panel.MaxHeight(view - 16)
+	if view := c.Size().Get().Height; view > 0 {
+		panel.Style(s.MaxHeight(view - 16))
 	}
 	panel.Children(func() {
 		for _, d := range h.Diagnostics() {
-			ui.Row(c).Gap(t.Space(1.5)).Children(func() {
-				ui.Box(c).Width(3).Radius(1.5).Background(et.SeverityColor(d.Severity)).AlignSelf(ui.Stretch)
+			ui.Row().Style(s.Gap(t.Space(1.5))).Children(func() {
+				ui.Box().Style(s.Width(3), s.Radius(1.5), s.Background(et.SeverityColor(d.Severity)), s.AlignSelf(s.Stretch))
 				msg := d.Message
 				if d.Source != "" {
 					msg += " (" + d.Source + ")"
 				}
-				ui.Text(c, msg).FontSize(t.FontSize - 1).Shrink(1)
+				ui.Text(msg).Style(s.FontSize(t.FontSize-1), s.Shrink(1))
 			})
 		}
 		if text := h.Text(); text != "" {
 			theme := a.hoverMarkdownTheme(h.Font())
-			markdown.View(c, text, &markdown.Options{
+			markdown.View(text, &markdown.Options{
 				Theme:          theme,
 				OnLink:         a.openPreviewLink,
 				WrapCode:       true,
 				ShareSelection: true,
 				// A hover is a quick answer, not a page: the code of a block
 				// without the page's language label and copy button.
-				CodeBlock: func(c *ui.Context, block *markdown.CodeBlockView) {
-					ui.Column(c).Direction(ui.LeftToRight).
-						Background(theme.CodeBlockBackground).Radius(6).
-						AlignSelf(ui.Stretch).Clip().
-						Children(func() { block.Body(c) })
+				CodeBlock: func(block *markdown.CodeBlockView) {
+					ui.Column().Direction(ui.LeftToRight).
+						Style(s.Background(theme.CodeBlockBackground), s.Radius(6), s.AlignSelf(s.Stretch), s.Overflow(s.Clip)).
+						Children(func() { block.Body() })
 				},
 			})
 		}
@@ -88,7 +87,7 @@ func (a *App) CloseHoverForRender() {
 // hoverMarkdownTheme is the page's Markdown, set for a card rather than a
 // page: tighter blocks, code in the editor's own face so a declaration lines
 // up with the code it came from.
-func (a *App) hoverMarkdownTheme(font ui.Font) *markdown.Theme {
+func (a *App) hoverMarkdownTheme(font editor.Font) *markdown.Theme {
 	base := a.palette.Theme()
 	theme := markdown.DefaultTheme(base)
 	theme.FontSize = base.FontSize

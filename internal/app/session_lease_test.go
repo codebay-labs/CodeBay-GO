@@ -158,9 +158,9 @@ func TestRailRowSaysWhenAConversationIsInUse(t *testing.T) {
 		sessionLeases: map[string]bool{sessionLeaseKey(session): true},
 	}
 	project := projects.Project{ID: "p1", Name: "proj", Path: dir}
-	tt := ui.NewTester(func(c *ui.Context) {
-		state.sessionRow(c, project, session, nil)
-	}, 320, int(sessionRowHeight))
+	tt := ui.NewTester(func() {
+		state.sessionRow(project, session, nil)
+	}, 320, float32(sessionRowHeight))
 	tt.Frame()
 	for _, text := range tt.Texts() {
 		if text == "占用中" {

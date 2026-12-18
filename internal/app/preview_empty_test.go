@@ -53,7 +53,7 @@ func TestPreviewActionsFollowPaneWidth(tst *testing.T) {
 	a.preview.Text = "package example"
 	tt := ui.NewTester(a.previewView, 780, 480)
 	for _, width := range []int{780, 355} {
-		tt.SetSize(width, 480)
+		tt.Resize(float32(width), 480)
 		tt.Frame()
 		tt.Frame()
 		find, ok := tt.Find(t("在文件里搜索（⌘F）", "Find in file (⌘F)"))

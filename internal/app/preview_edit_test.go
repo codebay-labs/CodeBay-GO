@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -131,6 +132,6 @@ func TestEditableReaderKeepsItsCaret(t *testing.T) {
 }
 
 // colorLuminanceGap is how far apart two colours read in brightness.
-func colorLuminanceGap(a, b ui.Color) float32 {
+func colorLuminanceGap(a, b s.Color) float32 {
 	return absF(luminance(a) - luminance(b))
 }

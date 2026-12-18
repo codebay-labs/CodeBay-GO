@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -67,23 +68,26 @@ func (a *App) settingsPalette() Palette {
 }
 
 // settingsSwitch is a Switch painted with the settings accent.
-func (a *App) settingsSwitch(c *ui.Context, on *bool) ui.Element {
-	th := *c.Theme()
-	th.Background = ui.Transparent
+func (a *App) settingsSwitch(on *bool) ui.Element {
+	th := *a.palette.Theme()
+	th.Background = s.Transparent
 	th.Accent = a.settingsPalette().Brand
 	var sw ui.Element
-	ui.Themed(c, &th).Shrink(0).Children(func() { sw = ui.Switch(c, on) })
+	ui.Themed(&th).Style(s.NoShrink(true)).Children(func() {
+		v := bindUI(on)
+		sw = ui.Switch(v, "").OnChange(func() { *on = v.Peek() })
+	})
 	return sw
 }
 
 // settingsPageHeader is the title block every settings page opens with.
-func (a *App) settingsPageHeader(c *ui.Context, title, subtitle string, trailing func()) {
+func (a *App) settingsPageHeader(title, subtitle string, trailing func()) {
 	p := a.settingsPalette()
-	ui.Row(c).AlignItems(ui.Center).Gap(12).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-			ui.Text(c, title).FontSize(20).Bold().TextColor(p.Ink).SingleLine().Ellipsis("…")
+	ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+			ui.Text(title).Style(s.FontSize(20), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…"))
 			if subtitle != "" {
-				ui.Text(c, subtitle).FontSize(12.5).TextColor(p.Muted).MaxLines(2)
+				ui.Text(subtitle).Style(s.FontSize(12.5), s.TextColor(p.Muted), s.MaxLines(2))
 			}
 		})
 		if trailing != nil {
@@ -93,10 +97,10 @@ func (a *App) settingsPageHeader(c *ui.Context, title, subtitle string, trailing
 }
 
 // settingsSectionHead is a section title with an optional trailing control.
-func (a *App) settingsSectionHead(c *ui.Context, title string, trailing func()) {
+func (a *App) settingsSectionHead(title string, trailing func()) {
 	p := a.settingsPalette()
-	ui.Row(c).AlignItems(ui.Center).Gap(8).Padding(0, 2).Children(func() {
-		ui.Text(c, title).FontSize(12).Bold().TextColor(p.Muted).Grow(1)
+	ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Padding(0, 2)).Children(func() {
+		ui.Text(title).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(p.Muted), s.Grow(1))
 		if trailing != nil {
 			trailing()
 		}
@@ -104,25 +108,25 @@ func (a *App) settingsSectionHead(c *ui.Context, title string, trailing func()) 
 }
 
 // settingsCard is a rounded bordered card; rows inside share the top rule.
-func (a *App) settingsCard(c *ui.Context, children func()) {
+func (a *App) settingsCard(children func()) {
 	p := a.settingsPalette()
 	a.settingsRows = 0
-	ui.Column(c).Background(p.Surface).Border(1, p.Hairline).Radius(12).Clip().Children(children)
+	ui.Column().Style(s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Radius(12), s.Overflow(s.Clip)).Children(children)
 }
 
 // settingsSection pairs a section title, a card and an optional footnote.
-func (a *App) settingsSection(c *ui.Context, title, note string, children func()) {
+func (a *App) settingsSection(title, note string, children func()) {
 	p := a.settingsPalette()
-	ui.Column(c).Gap(8).Children(func() {
-		a.settingsSectionHead(c, title, nil)
-		a.settingsCard(c, children)
+	ui.Column().Style(s.Gap(8)).Children(func() {
+		a.settingsSectionHead(title, nil)
+		a.settingsCard(children)
 		if note != "" {
-			ui.Text(c, note).FontSize(11.5).TextColor(p.Faint).MaxLines(3).Padding(0, 2)
+			ui.Text(note).Style(s.FontSize(11.5), s.TextColor(p.Faint), s.MaxLines(3), s.Padding(0, 2))
 		}
 	})
 }
 
-func (a *App) settingsPill(c *ui.Context, label, tone string) {
+func (a *App) settingsPill(label, tone string) {
 	p := a.settingsPalette()
 	bg, fg := p.Chip, p.Muted
 	switch tone {
@@ -135,38 +139,38 @@ func (a *App) settingsPill(c *ui.Context, label, tone string) {
 	case "red":
 		bg, fg = hexaAlpha(p.Red, 0.13), p.Red
 	}
-	ui.Row(c).Shrink(0).Height(20).PaddingX(8).Radius(99).Background(bg).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, label).FontSize(10.5).TextColor(fg).SingleLine()
+	ui.Row().Style(s.NoShrink(true), s.Height(20), s.Padding(0, 8, 0, 8), s.Radius(99), s.Background(bg), s.Align(s.Center)).Children(func() {
+		ui.Text(label).Style(s.FontSize(10.5), s.TextColor(fg), s.SingleLine(true))
 	})
 }
 
 // settingsButtonImpl draws a button in the design's plain, primary, ghost or
 // danger style; it reports whether it was clicked.
-func (a *App) settingsButtonImpl(c *ui.Context, icon, label, kind string, small bool) bool {
+func (a *App) settingsButtonImpl(icon, label, kind string, small bool) ui.Element {
 	p := a.settingsPalette()
 	bg, fg, border := p.Surface, p.Ink, p.Edge
 	switch kind {
 	case "primary":
-		bg, fg, border = p.Brand, p.OnInk, ui.Transparent
+		bg, fg, border = p.Brand, p.OnInk, s.Transparent
 	case "ghost":
-		bg, fg, border = ui.Transparent, p.Muted, ui.Transparent
+		bg, fg, border = s.Transparent, p.Muted, s.Transparent
 	case "danger":
-		bg, fg, border = ui.Transparent, p.Red, ui.Transparent
+		bg, fg, border = s.Transparent, p.Red, s.Transparent
 	}
 	h := float32(30)
 	if small {
 		h = 26
 	}
-	btn := ui.Row(c).Height(h).PaddingX(12).Radius(7).Gap(5).AlignItems(ui.Center).Background(bg).Border(1, border).Label(label).Children(func() {
+	btn := ui.Row().Style(s.Height(h), s.Padding(0, 12, 0, 12), s.Radius(7), s.Gap(5), s.Align(s.Center), s.Background(bg), s.BorderWidth(1), s.BorderColor(border)).Label(label).Children(func() {
 		if icon != "" {
 			for _, svg := range uiIconPair(icon) {
 				if svg != nil {
-					ui.Icon(c, svg).Size(12, 12).TextColor(fg)
+					ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(fg))
 				}
 			}
 		}
 		if label != "" {
-			ui.Text(c, label).FontSize(12).TextColor(fg).SingleLine()
+			ui.Text(label).Style(s.FontSize(12), s.TextColor(fg), s.SingleLine(true))
 		}
 	})
 	hoverBg := bg
@@ -180,22 +184,20 @@ func (a *App) settingsButtonImpl(c *ui.Context, icon, label, kind string, small 
 	default:
 		hoverBg = p.Chip
 	}
-	if btn.Hovered() {
-		btn.Background(hoverBg)
-	}
-	return btn.Clicked()
+	btn.Style(s.Hover(s.Background(hoverBg)))
+	return btn
 }
 
-func (a *App) settingsButton(c *ui.Context, label, kind string) bool {
-	return a.settingsButtonImpl(c, "", label, kind, false)
+func (a *App) settingsButton(label, kind string) ui.Element {
+	return a.settingsButtonImpl("", label, kind, false)
 }
 
-func (a *App) settingsSmallButton(c *ui.Context, label, kind string) bool {
-	return a.settingsButtonImpl(c, "", label, kind, true)
+func (a *App) settingsSmallButton(label, kind string) ui.Element {
+	return a.settingsButtonImpl("", label, kind, true)
 }
 
-func (a *App) settingsIconButton(c *ui.Context, icon, label, kind string) bool {
-	return a.settingsButtonImpl(c, icon, label, kind, true)
+func (a *App) settingsIconButton(icon, label, kind string) ui.Element {
+	return a.settingsButtonImpl(icon, label, kind, true)
 }
 
 // uiIconPair resolves a chrome icon name into its one SVG so button builders
@@ -208,50 +210,52 @@ func uiIconPair(name string) []*ui.SVG {
 }
 
 // settingsInput styles a mygo text input to the design's field look.
-func (a *App) settingsInput(c *ui.Context, value *string, placeholder string, width float32) ui.Element {
+func (a *App) settingsInput(value *string, placeholder string, width float32) *ui.TextInputElement {
 	p := a.settingsPalette()
-	in := ui.TextInput(c, value).Placeholder(placeholder).FontSize(12.5).Background(p.PopoverGround).Border(1, p.Edge).Radius(7).Padding(5, 10).TextColor(p.Ink)
+	v := bindUI(value)
+	in := ui.TextInput(v).OnChange(func() { *value = v.Peek() })
+	in.Placeholder(placeholder).Style(s.FontSize(12.5), s.Background(p.PopoverGround), s.BorderWidth(1), s.BorderColor(p.Edge), s.Radius(7), s.Padding(5, 10), s.TextColor(p.Ink))
 	if width > 0 {
-		in.Width(width)
+		in.Style(s.Width(width))
 	}
 	return in
 }
 
 // settingsSegmented is the design's segmented control; pick receives the value.
-func (a *App) settingsSegmented(c *ui.Context, choices []settingsChoice, current string, pick func(string)) {
+func (a *App) settingsSegmented(choices []settingsChoice, current string, pick func(string)) {
 	p := a.settingsPalette()
-	ui.Row(c).Background(p.Chip).Radius(8).Padding(2).Gap(2).AlignItems(ui.Center).Children(func() {
+	ui.Row().Style(s.Background(p.Chip), s.Radius(8), s.Padding(2), s.Gap(2), s.Align(s.Center)).Children(func() {
 		for _, choice := range choices {
 			active := choice.value == current
 			fg := p.Muted
 			if active {
 				fg = p.Ink
 			}
-			item := ui.Row(c).Height(26).PaddingX(10).Radius(6).AlignItems(ui.Center).Label(choice.label).Children(func() {
-				ui.Text(c, choice.label).FontSize(12).TextColor(fg).SingleLine()
+			item := ui.Row().Style(s.Height(26), s.Padding(0, 10, 0, 10), s.Radius(6), s.Align(s.Center)).Label(choice.label).Children(func() {
+				ui.Text(choice.label).Style(s.FontSize(12), s.TextColor(fg), s.SingleLine(true))
 			})
 			if active {
-				item.Background(p.Raised)
-			} else if item.Hovered() {
-				item.Background(p.Hover)
+				item.Style(s.Background(p.Raised))
+			} else {
+				item.Style(s.Hover(s.Background(p.Hover)))
 			}
-			if item.Clicked() {
+			item.OnClick(func() {
 				pick(choice.value)
-			}
+			})
 		}
 	})
 }
 
 // settingsKbd draws a keycap.
-func (a *App) settingsKbd(c *ui.Context, label string) {
+func (a *App) settingsKbd(label string) {
 	p := a.settingsPalette()
-	ui.Row(c).Height(20).PaddingX(6).Radius(5).Background(p.Chip).Border(1, p.Hairline).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, label).FontSize(10.5).TextColor(p.Muted)
+	ui.Row().Style(s.Height(20), s.Padding(0, 6, 0, 6), s.Radius(5), s.Background(p.Chip), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Align(s.Center)).Children(func() {
+		ui.Text(label).Style(s.FontSize(10.5), s.TextColor(p.Muted))
 	})
 }
 
 // settingsAppearanceCard is one of the three appearance previews on the General page.
-func (a *App) settingsAppearanceCard(c *ui.Context, label, mode, current string, writeErr *string) {
+func (a *App) settingsAppearanceCard(label, mode, current string, writeErr *string) {
 	p := a.settingsPalette()
 	selected := mode == current
 	border := p.Hairline
@@ -259,8 +263,8 @@ func (a *App) settingsAppearanceCard(c *ui.Context, label, mode, current string,
 	if selected {
 		border, width = p.Brand, 1.5
 	}
-	card := ui.Column(c).Grow(1).Basis(0).Padding(8).Gap(8).Radius(10).Background(p.Surface).Border(width, border).Label(label).Children(func() {
-		ui.Row(c).Height(52).Radius(7).Clip().Border(1, p.Hairline).Children(func() {
+	card := ui.Column().Style(s.Grow(1), s.Basis(0), s.Padding(8), s.Gap(8), s.Radius(10), s.Background(p.Surface), s.BorderWidth(width), s.BorderColor(border)).Label(label).Children(func() {
+		ui.Row().Style(s.Height(52), s.Radius(7), s.Overflow(s.Clip), s.BorderWidth(1), s.BorderColor(p.Hairline)).Children(func() {
 			preview := func(dark bool) {
 				ground, side, cardBg := hex(0xFFFFFF), hex(0xF0F1F4), hex(0xFFFFFF)
 				line := hexa(0x000000, 0.08)
@@ -268,17 +272,17 @@ func (a *App) settingsAppearanceCard(c *ui.Context, label, mode, current string,
 					ground, side, cardBg = hex(0x1C1E22), hex(0x15161A), hex(0x24272D)
 					line = hexa(0xFFFFFF, 0.08)
 				}
-				ui.Column(c).Grow(1).Basis(0).Background(ground).Padding(5).Gap(4).Children(func() {
-					ui.Row(c).Gap(4).Children(func() {
-						ui.Column(c).WidthPercent(30).Gap(3).Children(func() {
+				ui.Column().Style(s.Grow(1), s.Basis(0), s.Background(ground), s.Padding(5), s.Gap(4)).Children(func() {
+					ui.Row().Style(s.Gap(4)).Children(func() {
+						ui.Column().Style(s.Width(s.Percent(30)), s.Gap(3)).Children(func() {
 							for i := 0; i < 3; i++ {
-								ui.Box(c).Height(4).FillWidth().Radius(2).Background(side)
+								ui.Box().Style(s.Height(4), s.Width(s.Fill), s.Radius(2), s.Background(side))
 							}
 						})
-						ui.Column(c).Grow(1).Gap(3).Children(func() {
-							ui.Box(c).Height(10).FillWidth().Radius(3).Background(cardBg).Border(1, line)
-							ui.Box(c).Height(10).FillWidth().Radius(3).Background(cardBg).Border(1, line)
-							ui.Box(c).Height(4).FillWidth().Radius(2).Background(line)
+						ui.Column().Style(s.Grow(1), s.Gap(3)).Children(func() {
+							ui.Box().Style(s.Height(10), s.Width(s.Fill), s.Radius(3), s.Background(cardBg), s.BorderWidth(1), s.BorderColor(line))
+							ui.Box().Style(s.Height(10), s.Width(s.Fill), s.Radius(3), s.Background(cardBg), s.BorderWidth(1), s.BorderColor(line))
+							ui.Box().Style(s.Height(4), s.Width(s.Fill), s.Radius(2), s.Background(line))
 						})
 					})
 				})
@@ -290,22 +294,24 @@ func (a *App) settingsAppearanceCard(c *ui.Context, label, mode, current string,
 				preview(mode == "dark")
 			}
 		})
-		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-			ui.Text(c, label).FontSize(12.5).TextColor(p.Ink).Grow(1)
-			ui.Box(c).Size(16, 16).Radius(8).Border(1, p.Edge).Center().Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+			ui.Text(label).Style(s.FontSize(12.5), s.TextColor(p.Ink), s.Grow(1))
+			ui.Box().Style(s.Width(16), s.Height(16), s.Radius(8), s.BorderWidth(1), s.BorderColor(p.Edge), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 				if selected {
-					ui.Box(c).Size(16, 16).Radius(8).Background(p.Brand).Center().Children(func() {
+					ui.Box().Style(s.Width(16), s.Height(16), s.Radius(8), s.Background(p.Brand), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 						if svg := Chrome("check"); svg != nil {
-							ui.Icon(c, svg).Size(10, 10).TextColor(p.OnInk)
+							ui.Icon(svg).Style(s.Width(10), s.Height(10), s.TextColor(p.OnInk))
 						}
 					})
 				}
 			})
 		})
 	})
-	if card.Clicked() && !selected {
-		a.settingsWrite(c, settingsPatch([]string{"appearance"}, mode), writeErr)
-	}
+	card.OnClick(func() {
+		if !selected {
+			a.settingsWrite(settingsPatch([]string{"appearance"}, mode), writeErr)
+		}
+	})
 }
 
 // settingsSearchEntry is one hit in the settings search dropdown.
@@ -351,42 +357,43 @@ func settingsSearchResults(query string) []settingsSearchEntry {
 }
 
 // settingsSearchOverlay is the floating result list under the sidebar search box.
-func (a *App) settingsSearchOverlay(c *ui.Context) {
+func (a *App) settingsSearchOverlay(query string) {
 	p := a.settingsPalette()
-	results := settingsSearchResults(a.settingsSearch)
-	if len(results) == 0 && strings.TrimSpace(a.settingsSearch) == "" {
+	results := settingsSearchResults(query)
+	if len(results) == 0 && strings.TrimSpace(query) == "" {
 		return
 	}
-	ui.Overlay(c, func() {
-		panel := ui.Column(c).Absolute().Left(10).Top(88).Width(200).Background(p.Surface).Border(1, p.Edge).Radius(10).Shadow(0, 8, 24, 0, hexa(0x000000, 0.18)).Clip().Padding(4).Gap(1)
+	ui.Overlay(func() {
+		panel := ui.Column().Style(s.Position(s.Absolute), s.Left(10), s.Top(88), s.Width(200), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Edge), s.Radius(10), s.Shadow(s.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: hexa(0x000000, 0.18)}), s.Overflow(s.Clip), s.Padding(4), s.Gap(1))
 		panel.Children(func() {
 			if len(results) == 0 {
-				ui.Text(c, t("没有匹配的设置", "No matching settings")).FontSize(11.5).TextColor(p.Faint).Padding(6, 8)
+				ui.Text(t("没有匹配的设置", "No matching settings")).Style(s.FontSize(11.5), s.TextColor(p.Faint), s.Padding(6, 8))
 				return
 			}
 			for _, entry := range results {
-				row := ui.Column(c).Padding(6, 8).Radius(7).Gap(1).Label(entry.title).Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, entry.title).FontSize(12).TextColor(p.Ink).Grow(1).SingleLine().Ellipsis("…")
-						ui.Text(c, settingsPages[entry.page].title()).FontSize(10).TextColor(p.Faint)
+				row := ui.Column().Style(s.Padding(6, 8), s.Radius(7), s.Gap(1)).Label(entry.title).Children(func() {
+					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+						ui.Text(entry.title).Style(s.FontSize(12), s.TextColor(p.Ink), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
+						ui.Text(settingsPages[entry.page].title()).Style(s.FontSize(10), s.TextColor(p.Faint))
 					})
-					ui.Text(c, entry.desc).FontSize(10.5).TextColor(p.Muted).SingleLine().Ellipsis("…")
+					ui.Text(entry.desc).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…"))
 				})
-				if row.Hovered() {
-					row.Background(p.Hover)
-				}
-				if row.Clicked() {
+				row.Style(s.Hover(s.Background(p.Hover)))
+				row.OnClick(func() {
 					a.settingsPage = entry.page
 					a.settingsSearch = ""
-					c.Invalidate()
-				}
+					if a.settingsWin != nil {
+						a.settingsWin.Invalidate()
+					}
+				})
 			}
 		})
 	})
 }
 
 // settingsJSONDrawer is the settings.json side panel.
-func (a *App) settingsJSONDrawer(c *ui.Context, writeErr *string) {
+func (a *App) settingsJSONDrawer(writeErr *string) {
+	c := ui.Current()
 	if !a.settingsJSONOpen {
 		return
 	}
@@ -396,40 +403,40 @@ func (a *App) settingsJSONDrawer(c *ui.Context, writeErr *string) {
 		data = []byte(fmt.Sprintf("// %v", err))
 	}
 	body := string(data)
-	ui.Overlay(c, func() {
-		backdrop := ui.Column(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Background(hexa(0x000000, 0.22)).Label(t("关闭设置 JSON", "Close settings JSON"))
-		if backdrop.Clicked() {
+	ui.Overlay(func() {
+		backdrop := ui.Column().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0), s.Background(hexa(0x000000, 0.22))).Label(t("关闭设置 JSON", "Close settings JSON"))
+		backdrop.OnClick(func() {
 			a.settingsJSONOpen = false
-		}
-		panel := ui.Column(c).Absolute().Right(0).Top(0).Bottom(0).Width(400).MaxWidthPercent(90).Background(p.SettingsSide).Border(1, p.Hairline).Shadow(-8, 0, 28, 0, hexa(0x000000, 0.22))
+		})
+		panel := ui.Column().Style(s.Position(s.Absolute), s.Right(0), s.Top(0), s.Bottom(0), s.Width(400), s.MaxWidth(s.Percent(90)), s.Background(p.SettingsSide), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Shadow(s.BoxShadow{X: -8, Y: 0, Blur: 28, Spread: 0, Color: hexa(0x000000, 0.22)}))
 		panel.Children(func() {
-			ui.Row(c).Height(46).PaddingX(14).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "settings.json").FontSize(13).Bold().TextColor(p.Ink)
-				a.settingsPill(c, t("实时配置", "Live"), "accent")
-				ui.Spacer(c).Grow(1)
-				if a.settingsIconButton(c, "copy", t("复制", "Copy"), "ghost") {
+			ui.Row().Style(s.Height(46), s.Padding(0, 14, 0, 14), s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Text("settings.json").Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+				a.settingsPill(t("实时配置", "Live"), "accent")
+				ui.Spacer().Style(s.Grow(1))
+				a.settingsIconButton("copy", t("复制", "Copy"), "ghost").OnClick(func() {
 					c.WriteClipboard(body)
-				}
-				if a.settingsIconButton(c, "x", t("关闭", "Close"), "ghost") {
+				})
+				a.settingsIconButton("x", t("关闭", "Close"), "ghost").OnClick(func() {
 					a.settingsJSONOpen = false
-				}
+				})
 			})
-			ui.Box(c).Height(1).Background(p.Hairline)
-			ui.Scroll(c).Grow(1).MinHeight(0).Padding(12, 14).Children(func() {
-				ui.Text(c, body).FontSize(11.5).TextColor(p.Ink).PreserveSpaces()
+			ui.Box().Style(s.Height(1), s.Background(p.Hairline))
+			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Padding(12, 14)).Children(func() {
+				ui.Text(body).Style(s.FontSize(11.5), s.TextColor(p.Ink)).PreserveSpaces()
 			})
 		})
 	})
 }
 
 // chooseSettingsDirectory picks a directory for a settings path and stores it.
-func (a *App) chooseSettingsDirectory(c *ui.Context, path []string, writeErr *string) {
-	a.chooseSettingsDirectoryInto(c, path, "", writeErr)
+func (a *App) chooseSettingsDirectory(path []string, writeErr *string) {
+	a.chooseSettingsDirectoryInto(path, "", writeErr)
 }
 
 // chooseSettingsDirectoryInto picks a directory and writes it to path, or
 // through apply when the value is not a plain setting key.
-func (a *App) chooseSettingsDirectoryInto(c *ui.Context, path []string, title string, writeErr *string) {
+func (a *App) chooseSettingsDirectoryInto(path []string, title string, writeErr *string) {
 	if title == "" {
 		title = t("选择目录", "Choose Directory")
 	}
@@ -443,5 +450,5 @@ func (a *App) chooseSettingsDirectoryInto(c *ui.Context, path []string, title st
 	if err != nil || len(paths) == 0 {
 		return
 	}
-	a.settingsWrite(c, settingsPatch(path, paths[0]), writeErr)
+	a.settingsWrite(settingsPatch(path, paths[0]), writeErr)
 }

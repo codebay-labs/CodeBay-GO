@@ -4,6 +4,7 @@ import (
 	"image/color"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -16,14 +17,14 @@ func TestSwitchOnTrackContrastsItsKnob(t *testing.T) {
 		on := true
 		// Under the app's own theme: the bug is the palette's neutral Accent,
 		// not MyGo's default one.
-		view := func(c *ui.Context) {
-			ui.Themed(c, state.palette.Theme()).Padding(12).Children(func() {
-				state.switchControl(c, &on).Label("启用")
+		view := func() {
+			ui.Themed(state.palette.Theme()).Style(s.Padding(12)).Children(func() {
+				state.switchControl(&on).Label("启用")
 			})
 		}
 		tt := ui.NewTester(view, 140, 70)
 		tt.Frame()
-		sw, ok := tt.Access("启用")
+		sw, ok := tt.AccessNamed("启用")
 		if !ok {
 			t.Fatalf("%s: no switch; texts = %v", appearance, tt.Texts())
 		}
@@ -43,11 +44,11 @@ func TestSwitchControlStillReportsChanged(t *testing.T) {
 	state := &App{palette: Dark()}
 	on := false
 	changed := false
-	view := func(c *ui.Context) {
-		ui.Row(c).Padding(12).Children(func() {
-			if state.switchControl(c, &on).Label("启用").Changed() {
+	view := func() {
+		ui.Row().Style(s.Padding(12)).Children(func() {
+			state.switchControl(&on).Label("启用").OnChange(func() {
 				changed = true
-			}
+			})
 		})
 	}
 	tt := ui.NewTester(view, 140, 70)

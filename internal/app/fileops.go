@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/files"
@@ -28,7 +29,7 @@ const (
 // fileTreeMenu is the tree's right-click menu, modeled on IDEA's project view.
 // An entry offers what can be done to it; empty space below the rows offers
 // only New, at the project root.
-func (a *App) fileTreeMenu(c *ui.Context, m *ui.Menu, project projects.Project, rel string, isDir bool) {
+func (a *App) fileTreeMenu(m *ui.Menu, project projects.Project, rel string, isDir bool) {
 	dir := parentDir(rel)
 	if isDir {
 		dir = rel
@@ -36,85 +37,88 @@ func (a *App) fileTreeMenu(c *ui.Context, m *ui.Menu, project projects.Project, 
 	if rel == "" {
 		dir = ""
 	}
-	if m.Item(t("新建文件…", "New File…")).Chosen() {
+	m.Item(t("新建文件…", "New File…")).OnClick(func() {
 		a.openFileCreate(dir, false)
-	}
-	if m.Item(t("新建文件夹…", "New Folder…")).Chosen() {
+	})
+	m.Item(t("新建文件夹…", "New Folder…")).OnClick(func() {
 		a.openFileCreate(dir, true)
-	}
+	})
 	// Paste works on the blank root too: the target dir is already computed.
 	if a.fileClip != nil && a.fileClip.projectID == project.ID {
-		if m.Item(t("粘贴", "Paste")).Chosen() {
+		m.Item(t("粘贴", "Paste")).OnClick(func() {
 			a.pasteEntry(project, dir)
-		}
+		})
 	}
-	if osFiles := clipboardFiles(c); len(osFiles) > 0 {
-		if m.Item(t("从系统剪贴板粘贴文件", "Paste Files from Clipboard")).Chosen() {
+	if osFiles := clipboardFiles(); len(osFiles) > 0 {
+		m.Item(t("从系统剪贴板粘贴文件", "Paste Files from Clipboard")).OnClick(func() {
 			a.pasteOSFiles(project, dir, osFiles)
-		}
+		})
 	}
 	if rel == "" {
 		return
 	}
 	m.Separator()
-	if !isDir && m.Item(t("引用到 Agent", "Quote in Agent")).Chosen() {
-		a.quoteEditor(&readerTab{projectID: project.ID, path: rel})
+	if !isDir {
+		m.Item(t("引用到 Agent", "Quote in Agent")).OnClick(func() {
+			a.quoteEditor(&readerTab{projectID: project.ID, path: rel})
+		})
 	}
-	if m.Item(t("重命名…", "Rename…")).Chosen() {
+	m.Item(t("重命名…", "Rename…")).OnClick(func() {
 		a.openFileForm(fileFormRename, rel, isDir)
-	}
-	if m.Item(t("移动…", "Move…")).Chosen() {
+	})
+	m.Item(t("移动…", "Move…")).OnClick(func() {
 		a.openFileForm(fileFormMove, rel, isDir)
-	}
-	if m.Item(t("复制一份", "Duplicate")).Chosen() {
+	})
+	m.Item(t("复制一份", "Duplicate")).OnClick(func() {
 		a.duplicateEntry(project, rel, isDir)
-	}
+	})
 	m.Separator()
-	if m.Item(t("复制", "Copy")).Chosen() {
+	m.Item(t("复制", "Copy")).OnClick(func() {
 		a.fileClip = &fileClipEntry{projectID: project.ID, rel: rel, isDir: isDir}
 		a.status = t("已复制，可在文件夹上粘贴。", "Copied; paste on a folder.")
-	}
+	})
 	if !isDir {
-		if m.Item(t("复制内容", "Copy Content")).Chosen() {
-			a.copyEntryContent(c, project, rel)
-		}
+		m.Item(t("复制内容", "Copy Content")).OnClick(func() {
+			a.copyEntryContent(project, rel)
+		})
 	}
 	if !isDir || project.Remote == "" {
-		if m.Item(t("复制文件", "Copy File")).Chosen() {
+		m.Item(t("复制文件", "Copy File")).OnClick(func() {
 			a.copyEntryFile(project, rel)
-		}
+		})
 	}
 	m.Separator()
-	if m.Item(t("复制路径", "Copy Path")).Chosen() {
-		a.copyEntryPath(c, project, rel, false)
-	}
-	if m.Item(t("复制相对路径", "Copy Relative Path")).Chosen() {
-		a.copyEntryPath(c, project, rel, true)
-	}
+	m.Item(t("复制路径", "Copy Path")).OnClick(func() {
+		a.copyEntryPath(project, rel, false)
+	})
+	m.Item(t("复制相对路径", "Copy Relative Path")).OnClick(func() {
+		a.copyEntryPath(project, rel, true)
+	})
 	if !isDir {
-		if m.Item(t("下载/另存为…", "Download / Save As…")).Chosen() {
+		m.Item(t("下载/另存为…", "Download / Save As…")).OnClick(func() {
 			a.downloadEntry(project, rel)
-		}
+		})
 		if openExternalAvailable() {
-			if m.Item(t("用默认应用打开", "Open with Default App")).Chosen() {
+			m.Item(t("用默认应用打开", "Open with Default App")).OnClick(func() {
 				a.openEntryExternal(project, rel)
-			}
+			})
 		}
 	}
 	if runtime.GOOS == "darwin" && project.Remote == "" {
-		if m.Item(t("在访达中显示", "Reveal in Finder")).Chosen() {
+		m.Item(t("在访达中显示", "Reveal in Finder")).OnClick(func() {
 			a.revealEntry(project, rel)
-		}
+		})
 	}
 	m.Separator()
-	if m.Item(t("删除…", "Delete…")).Chosen() {
+	m.Item(t("删除…", "Delete…")).OnClick(func() {
 		a.openFileForm(fileFormDelete, rel, isDir)
-	}
+	})
 }
 
 // copyEntryPath puts an entry's absolute path, or its project relative one, on
 // the clipboard.
-func (a *App) copyEntryPath(c *ui.Context, project projects.Project, rel string, relative bool) {
+func (a *App) copyEntryPath(project projects.Project, rel string, relative bool) {
+	c := ui.Current()
 	text := rel
 	if !relative {
 		text = filepath.Join(project.Path, filepath.FromSlash(rel))
@@ -144,7 +148,7 @@ func (a *App) openFileForm(form int, rel string, isDir bool) {
 
 // fileOpDialog draws that form: the one name or folder it needs, or the warning
 // of a delete.
-func (a *App) fileOpDialog(c *ui.Context) {
+func (a *App) fileOpDialog() {
 	st := a.dockSt()
 	if !st.fileOpen {
 		return
@@ -183,38 +187,40 @@ func (a *App) fileOpDialog(c *ui.Context) {
 		action = t("重命名", "Rename")
 		hint = st.filePath
 	}
-	ready := true
-	if st.fileForm != fileFormDelete {
-		ready = strings.TrimSpace(st.fileDraft) != ""
+	draft := bindUI(&st.fileDraft)
+	disabled := func() bool { return st.fileForm != fileFormDelete && strings.TrimSpace(draft.Get()) == "" }
+	commit := func() {
+		if !disabled() {
+			st.fileDraft = draft.Get()
+			a.commitFileForm()
+		}
 	}
-	ui.Modal(c, &st.fileOpen, func() {
-		ui.Column(c).Width(380).Gap(10).Children(func() {
-			ui.Text(c, title).FontSize(15).Bold().TextColor(p.Ink)
-			ui.Text(c, hint).FontSize(10).TextColor(p.Faint).MaxLines(2).Ellipsis("…")
-			submitted := false
+	modalUI(&st.fileOpen, func() {
+		ui.Column().Style(s.Width(380), s.Gap(10)).Children(func() {
+			ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+			ui.Text(hint).Style(s.FontSize(10), s.TextColor(p.Faint), s.MaxLines(2), s.Ellipsis("…"))
+
 			if st.fileForm != fileFormDelete {
-				input := ui.TextInput(c, &st.fileDraft).AutoFocus().Placeholder(placeholder).FillWidth()
-				submitted = input.Submitted()
+				ui.TextInput(draft).OnSubmit(commit).Placeholder(placeholder).AutoFocus().Style(s.Width(s.Fill))
+
 			} else {
-				ui.Text(c, t("删除后不会进入废纸篓，也无法撤销。", "Deleted files do not go to the trash and cannot be restored.")).
-					FontSize(11).TextColor(p.Red)
+				ui.Text(t("删除后不会进入废纸篓，也无法撤销。", "Deleted files do not go to the trash and cannot be restored.")).
+					Style(s.FontSize(11), s.TextColor(p.Red))
 			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					st.fileOpen = false
-				}
+				})
 				// One button, styled for the form: deleting reads as danger.
 				// Building both and keeping the second would leave the first
 				// drawn and the click landing on nothing.
-				pressed := false
+
 				if st.fileForm == fileFormDelete {
-					pressed = ui.Button(c, action).Background(p.Red).TextColor(hex(0xFFFFFF)).Disabled(!ready).Clicked()
+					ui.Button(action).Style(s.Background(p.Red), s.TextColor(hex(0xFFFFFF))).Disabled(disabled).OnClick(commit)
 				} else {
-					pressed = ui.PrimaryButton(c, action).Disabled(!ready).Clicked()
+					ui.PrimaryButton(action).Disabled(disabled).OnClick(commit)
 				}
-				if ready && (pressed || submitted) {
-					a.commitFileForm()
-				}
+
 			})
 		})
 	})

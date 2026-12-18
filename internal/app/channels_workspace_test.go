@@ -38,7 +38,7 @@ func TestChannelWorkspaceDock(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.ChooseMenuItem("只接力一轮"); err != nil {
+	if err := tt.Click("只接力一轮"); err != nil {
 		tst.Fatal(err)
 	}
 	tt.Frame()
@@ -46,7 +46,7 @@ func TestChannelWorkspaceDock(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.ChooseMenuItem("@Mac"); err != nil {
+	if err := tt.Click("@Mac"); err != nil {
 		tst.Fatal(err)
 	}
 	tt.Frame()
@@ -91,6 +91,8 @@ func TestChannelAdvancedPreferences(tst *testing.T) {
 	if a.channels.memAdvancedOpen || tt.HasText("快捷引用") || tt.HasText("人设与协作指令") {
 		tst.Fatal(tt.Texts())
 	}
+	tt.Scroll(ui.Point{X: 500, Y: 500}, 0, 120)
+	tt.Frame()
 	click("高级设置")
 	if !a.channels.memAdvancedOpen || a.channels.memModalPersona != m.Persona {
 		tst.Fatal("missing custom instructions")

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/projects"
@@ -48,24 +49,45 @@ func (a *App) beginRemoteProject() {
 	st.remoteOpen = true
 }
 
-func (a *App) projectDialogs(c *ui.Context) {
+func (a *App) projectDialogs() {
+	st := a.uiSt()
+	type dialogsKey struct {
+		renameID                      string
+		remoteOpen, machineProject    bool
+		setHost, settingsID           string
+		removeID, removeName          string
+		addChoiceOpen, settingsShared bool
+	}
+	read := func() dialogsKey {
+		return dialogsKey{st.renameID, st.remoteOpen, st.machineProject,
+			st.setHost, st.settingsID, st.removeID, st.removeName, st.addChoiceOpen,
+			st.setShared}
+	}
+	watchUI(read, func(dialogsKey) { a.projectDialogsView() })
+}
+
+func (a *App) projectDialogsView() {
 	st := a.uiSt()
 	p := a.palette
 	if st.renameID != "" {
 		open := true
-		ui.Modal(c, &open, func() {
-			ui.Text(c, t("重命名项目", "Rename project")).FontSize(15).Bold().TextColor(p.Ink)
-			input := ui.TextInput(c, &st.renameDraft).AutoFocus().FillWidth()
-			submitted := input.Submitted()
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+		modalUI(&open, func() {
+			ui.Text(t("重命名项目", "Rename project")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+			input := ui.TextInput(bindUI(&st.renameDraft))
+			input.AutoFocus()
+			input.Style(s.Width(s.Fill))
+
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					st.renameID = ""
 					open = false
-				}
-				if ui.PrimaryButton(c, t("重命名", "Rename")).Clicked() || submitted {
+				})
+				submit := func() {
 					a.commitRename()
 					open = false
 				}
+				input.OnSubmit(submit)
+				ui.PrimaryButton(t("重命名", "Rename")).OnClick(submit)
 			})
 		})
 		if !open {
@@ -74,20 +96,22 @@ func (a *App) projectDialogs(c *ui.Context) {
 	}
 	if st.remoteOpen {
 		remoteOpen := true
-		ui.Modal(c, &remoteOpen, func() {
-			ui.Text(c, t("添加远程项目", "Add remote project")).FontSize(15).Bold().TextColor(p.Ink)
-			submitted := a.projectForm(c)
-			ui.Text(c, t("名称留空则用服务器目录名。", "Leave the name empty to use the server folder name.")).FontSize(11).TextColor(p.Faint)
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+		modalUI(&remoteOpen, func() {
+			ui.Text(t("添加远程项目", "Add remote project")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+			input := a.projectForm()
+			ui.Text(t("名称留空则用服务器目录名。", "Leave the name empty to use the server folder name.")).Style(s.FontSize(11), s.TextColor(p.Faint))
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					st.remoteOpen = false
 					remoteOpen = false
-				}
-				if ui.PrimaryButton(c, t("添加", "Add")).Clicked() || submitted {
+				})
+				submit := func() {
 					if a.commitRemoteProject() {
 						remoteOpen = false
 					}
 				}
+				input.OnSubmit(submit)
+				ui.PrimaryButton(t("添加", "Add")).OnClick(submit)
 			})
 		})
 		if !remoteOpen {
@@ -96,24 +120,24 @@ func (a *App) projectDialogs(c *ui.Context) {
 	}
 	if st.addChoiceOpen {
 		choiceOpen := true
-		ui.Modal(c, &choiceOpen, func() {
-			ui.Text(c, t("添加项目", "Add project")).FontSize(15).Bold().TextColor(p.Ink)
-			ui.Text(c, t("项目在哪里？", "Where does the project live?")).FontSize(12)
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+		modalUI(&choiceOpen, func() {
+			ui.Text(t("添加项目", "Add project")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+			ui.Text(t("项目在哪里？", "Where does the project live?")).Style(s.FontSize(12))
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					st.addChoiceOpen = false
 					choiceOpen = false
-				}
-				if ui.Button(c, t("本地项目…", "Local project…")).Clicked() {
+				})
+				ui.Button(t("本地项目…", "Local project…")).OnClick(func() {
 					st.addChoiceOpen = false
 					choiceOpen = false
 					a.pickProject()
-				}
-				if ui.PrimaryButton(c, t("远程项目（SSH）…", "Remote project (SSH)…")).Clicked() {
+				})
+				ui.PrimaryButton(t("远程项目（SSH）…", "Remote project (SSH)…")).OnClick(func() {
 					st.addChoiceOpen = false
 					choiceOpen = false
 					a.beginRemoteProject()
-				}
+				})
 			})
 		})
 		if !choiceOpen {
@@ -122,20 +146,22 @@ func (a *App) projectDialogs(c *ui.Context) {
 	}
 	if st.settingsID != "" {
 		settingsOpen := true
-		ui.Modal(c, &settingsOpen, func() {
-			ui.Text(c, t("项目设置", "Project Settings")).FontSize(15).Bold().TextColor(p.Ink)
-			submitted := a.projectForm(c)
-			ui.Text(c, t("改 SSH 目标会断开旧服务器、关掉本项目标签页并重连。", "Changing the SSH destination disconnects the old server, closes this project's tabs and reconnects.")).FontSize(11).TextColor(p.Faint)
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+		modalUI(&settingsOpen, func() {
+			ui.Text(t("项目设置", "Project Settings")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+			input := a.projectForm()
+			ui.Text(t("改 SSH 目标会断开旧服务器、关掉本项目标签页并重连。", "Changing the SSH destination disconnects the old server, closes this project's tabs and reconnects.")).Style(s.FontSize(11), s.TextColor(p.Faint))
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					st.settingsID = ""
 					settingsOpen = false
-				}
-				if ui.PrimaryButton(c, t("保存", "Save")).Clicked() || submitted {
+				})
+				submit := func() {
 					if a.commitProjectSettings() {
 						settingsOpen = false
 					}
 				}
+				input.OnSubmit(submit)
+				ui.PrimaryButton(t("保存", "Save")).OnClick(submit)
 			})
 		})
 		if !settingsOpen {
@@ -144,20 +170,20 @@ func (a *App) projectDialogs(c *ui.Context) {
 	}
 	if st.removeID != "" {
 		removeOpen := true
-		ui.Modal(c, &removeOpen, func() {
-			ui.Text(c, t("移除项目", "Remove project")).FontSize(15).Bold().TextColor(p.Ink)
-			ui.Text(c, fmt.Sprintf(t("移除「%s」？会关闭它的标签页并清掉本地会话索引；磁盘文件不动，远程项目也只是断开，服务器 daemon 不受影响。", "Remove \"%s\"? Its tabs close and the local session index is cleared; files on disk stay, and a remote project only disconnects — the server daemon is untouched."), st.removeName)).FontSize(12)
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+		modalUI(&removeOpen, func() {
+			ui.Text(t("移除项目", "Remove project")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+			ui.Textf(t("移除「%s」？会关闭它的标签页并清掉本地会话索引；磁盘文件不动，远程项目也只是断开，服务器 daemon 不受影响。", "Remove \"%s\"? Its tabs close and the local session index is cleared; files on disk stay, and a remote project only disconnects — the server daemon is untouched."), st.removeName).Style(s.FontSize(12))
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					st.removeID = ""
 					removeOpen = false
-				}
-				if ui.Button(c, t("移除", "Remove")).Clicked() {
+				})
+				ui.Button(t("移除", "Remove")).OnClick(func() {
 					id := st.removeID
 					st.removeID = ""
 					removeOpen = false
 					a.removeProject(id)
-				}
+				})
 			})
 		})
 		if !removeOpen {
@@ -169,56 +195,64 @@ func (a *App) projectDialogs(c *ui.Context) {
 // projectForm draws the one field set both project dialogs share: name, SSH
 // destination, server path and the sharing switch with its Mac folder. Adding
 // and editing describe a project the same way, so neither form can drift.
-func (a *App) projectForm(c *ui.Context) bool {
+func (a *App) projectForm() *ui.TextInputElement {
 	st := a.uiSt()
 	p := a.palette
-	ui.Text(c, t("名称", "Name")).FontSize(12)
-	ui.TextInput(c, &st.setName).AutoFocus().FillWidth()
+	ui.Text(t("名称", "Name")).Style(s.FontSize(12))
+	ui.TextInput(bindUI(&st.setName)).AutoFocus().Style(s.Width(s.Fill))
 	if st.remoteOpen && st.machineProject {
-		ui.Text(c, "SSH  ·  "+st.setHost).FontSize(12).TextColor(p.Muted)
+		ui.Text("SSH  ·  "+st.setHost).Style(s.FontSize(12), s.TextColor(p.Muted))
 	} else {
-		ui.Text(c, t("SSH 目标（user@host，可带 :端口，或用 ~/.ssh/config 的 Host 别名）", "SSH destination (user@host, optional :port, or a ~/.ssh/config alias)")).FontSize(12)
-		ui.TextInput(c, &st.setHost).FillWidth()
+		ui.Text(t("SSH 目标（user@host，可带 :端口，或用 ~/.ssh/config 的 Host 别名）", "SSH destination (user@host, optional :port, or a ~/.ssh/config alias)")).Style(s.FontSize(12))
+		ui.TextInput(bindUI(&st.setHost)).Style(s.Width(s.Fill))
 	}
-	ui.Text(c, t("服务器上的项目绝对路径（开启共享时也是挂载点）", "Absolute project path on the server (also the mount point when sharing is on)")).FontSize(12)
-	pathInput := ui.TextInput(c, &st.setPath).FillWidth()
-	ui.Row(c).Gap(8).Children(func() {
-		a.switchControl(c, &st.setShared)
-		ui.Text(c, t("共享目录：把 Mac 文件夹挂载到上面的服务器路径，按需读写、不复制、无首传", "Shared directory: mount a Mac folder at the server path above; on-demand reads/writes, no copy, no first transfer")).FontSize(12)
+	ui.Text(t("服务器上的项目绝对路径（开启共享时也是挂载点）", "Absolute project path on the server (also the mount point when sharing is on)")).Style(s.FontSize(12))
+	pathInput := ui.TextInput(bindUI(&st.setPath))
+	pathInput.Style(s.Width(s.Fill))
+	ui.Row().Style(s.Gap(8)).Children(func() {
+		a.switchControl(&st.setShared)
+		ui.Text(t("共享目录：把 Mac 文件夹挂载到上面的服务器路径，按需读写、不复制、无首传", "Shared directory: mount a Mac folder at the server path above; on-demand reads/writes, no copy, no first transfer")).Style(s.FontSize(12))
 	})
 	if st.setShared {
-		ui.Text(c, t("Mac 本地文件夹（你平时编辑的地方）", "Mac folder (where you edit)")).FontSize(12)
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.TextInput(c, &st.setMirror).Grow(1)
-			if ui.Button(c, t("选择…", "Choose…")).Shrink(0).Clicked() {
+		ui.Text(t("Mac 本地文件夹（你平时编辑的地方）", "Mac folder (where you edit)")).Style(s.FontSize(12))
+		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.TextInput(bindUI(&st.setMirror)).Style(s.Grow(1))
+			ui.Button(t("选择…", "Choose…")).Style(s.NoShrink(true)).OnClick(func() {
 				a.pickMirrorFolder()
-			}
+			})
 		})
 		// An empty (or missing) Mac folder mounts as an empty server
 		// folder; say so, because "saved but nothing on the server"
 		// reads as a broken mount when it mirrors nothing correctly.
-		if hint, warn := a.mirrorPreviewHint(strings.TrimSpace(st.setMirror), strings.TrimSpace(st.setName), st.settingsID); hint != "" {
-			color := p.Faint
-			if warn {
-				color = p.Amber
+		watchUI(func() string { return st.setMirror + "\x00" + st.setName + "\x00" + st.settingsID }, func(string) {
+			if hint, warn := a.mirrorPreviewHint(strings.TrimSpace(st.setMirror), strings.TrimSpace(st.setName), st.settingsID); hint != "" {
+				color := p.Faint
+				if warn {
+					color = p.Amber
+				}
+				ui.Text(hint).Style(s.FontSize(11), s.TextColor(color))
 			}
-			ui.Text(c, hint).FontSize(11).TextColor(color)
-		}
-		ui.Text(c, t("服务器上的目标目录必须为空或尚不存在；已有文件时挂载会被拒绝，避免覆盖服务器文件。", "The server target must be empty or missing; existing files make the mount refuse, so server files are never shadowed.")).FontSize(11).TextColor(p.Faint)
+		})
+		ui.Text(t("服务器上的目标目录必须为空或尚不存在；已有文件时挂载会被拒绝，避免覆盖服务器文件。", "The server target must be empty or missing; existing files make the mount refuse, so server files are never shadowed.")).Style(s.FontSize(11), s.TextColor(p.Faint))
 	}
 	if st.settingsID != "" {
 		if pr, ok := a.project(st.settingsID); ok && pr.Remote != "" && pr.Shared {
-			label, detail, tint := a.projectVFSStatusText(pr)
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Width(7).Height(7).Radius(4).Background(tint).Shrink(0)
-				ui.Text(c, label+" · "+detail).FontSize(11).TextColor(p.Muted).Grow(1).MaxLines(2).Tooltip(label + " · " + detail)
-				if ui.Button(c, t("重新挂载", "Remount")).Shrink(0).Clicked() {
-					a.remountProjectVFS(pr)
-				}
+			watchUI(func() string {
+				label, detail, tint := a.projectVFSStatusText(pr)
+				return fmt.Sprint(label, "|", detail, "|", tint)
+			}, func(string) {
+				label, detail, tint := a.projectVFSStatusText(pr)
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(tint), s.NoShrink(true))
+					ui.Text(label+" · "+detail).Style(s.FontSize(11), s.TextColor(p.Muted), s.Grow(1), s.MaxLines(2)).Tooltip(label + " · " + detail)
+					ui.Button(t("重新挂载", "Remount")).Style(s.NoShrink(true)).OnClick(func() {
+						a.remountProjectVFS(pr)
+					})
+				})
 			})
 		}
 	}
-	return pathInput.Submitted()
+	return pathInput
 }
 
 // mirrorPreviewHint describes the Mac folder before saving, without creating
@@ -292,7 +326,7 @@ func (a *App) pickMirrorFolder() {
 // projectVFSStatusText renders the shared-directory state for settings and the
 // project menu. Empty state means the project is shared but no mount has been
 // attempted yet (for example while the server is still connecting).
-func (a *App) projectVFSStatusText(pr projects.Project) (label, detail string, tint ui.Color) {
+func (a *App) projectVFSStatusText(pr projects.Project) (label, detail string, tint s.Color) {
 	status, errMsg := a.projectVFSStatus(pr.ID)
 	switch status {
 	case vfsStatusMounted:

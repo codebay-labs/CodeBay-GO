@@ -3,8 +3,10 @@ package app
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -24,11 +26,14 @@ const (
 
 // settingsOverlay answers ⌘, in the main window and keeps the settings window
 // in step with settingsOpen.
-func (a *App) settingsOverlay(c *ui.Context) {
+func (a *App) settingsOverlay() {
 	// The menu's Settings… item owns ⌘, once it is installed; before that (and in
 	// the headless harness) the view answers it.
-	if !a.platformReady && c.Shortcut(ui.Cmd, ui.KeyComma) {
-		a.settingsOpen = !a.settingsOpen
+
+	if !a.platformReady {
+		ui.Shortcut(ui.Cmd, ui.KeyComma, func() {
+			a.settingsOpen = !a.settingsOpen
+		})
 	}
 	a.syncSettingsWindow()
 }
@@ -72,7 +77,7 @@ func (a *App) windowBackground() string {
 }
 
 // colorCSS writes a colour in the syntax a window background takes.
-func colorCSS(c ui.Color) string {
+func colorCSS(c s.Color) string {
 	return fmt.Sprintf("#%02X%02X%02X", c.R, c.G, c.B)
 }
 
@@ -136,7 +141,7 @@ func (a *App) syncSettingsWindow() {
 }
 
 // SettingsViewForRender is the settings window's content, for the headless renderer.
-func (a *App) SettingsViewForRender() func(c *ui.Context) { return a.settingsWindowView }
+func (a *App) SettingsViewForRender() func() { return a.settingsWindowView }
 
 // SettingsWindowSize is the settings window's content size, for the headless renderer.
 func (a *App) SettingsWindowSize() (int, int) {
@@ -145,13 +150,13 @@ func (a *App) SettingsWindowSize() (int, int) {
 
 // settingsWindowView is the settings window's content: sidebar, page, search
 // dropdown and the settings.json drawer.
-func (a *App) settingsWindowView(c *ui.Context) {
-	if c.Shortcut(ui.Cmd, ui.KeyComma) {
+func (a *App) settingsWindowView() {
+	ui.Shortcut(ui.Cmd, ui.KeyComma, func() {
 		a.settingsOpen = false
 		a.syncSettingsWindow()
 		return
-	}
-	if c.Shortcut(0, ui.KeyEscape) {
+	})
+	ui.Shortcut(0, ui.KeyEscape, func() {
 		switch {
 		case a.settingsJSONOpen:
 			a.settingsJSONOpen = false
@@ -164,56 +169,68 @@ func (a *App) settingsWindowView(c *ui.Context) {
 			a.syncSettingsWindow()
 			return
 		}
-	}
+	})
 	a.settingsLoadOnce()
 	if a.settingsPage < 0 || a.settingsPage >= len(settingsPages) {
 		a.settingsPage = 0
 	}
-	// The window keeps the frame it last drew, and a hidden window is not asked
-	// to draw again: a theme switched while this one was closed would show the
-	// old colours until something else redrew it. Comparing what it painted
-	// with the palette now addresses that wherever the theme was changed.
-	if skin := a.settingsSkin(); skin != a.settingsPainted {
-		a.settingsPainted = skin
-		// Drawing is asked for, never done here: a frame may be built off the
-		// main thread, where touching the window would wait on a loop that is
-		// not running.
-		if a.settingsShown && a.settingsWin != nil {
-			a.settingsWin.Invalidate()
-		}
+	writeErr := settingsLocal(a, "settings-write-error", func() string { return "" })
+	// Track structural changes without remounting fields on every keystroke.
+	type layout struct {
+		skin, detail, language, err string
+		install, versions           string
+		json                        bool
+		draft, installs, revision   int
 	}
+	revision := 0
+	read := func() layout {
+		install := fmt.Sprintf("%p|%t|%t|%s", a.lspInstallSpec, a.lspInstallBusy, a.lspInstallFailed, a.lspInstallStatus)
+		return layout{a.settingsSkin(), a.agentDetail, a.lspSelected, *writeErr, install, a.agentVersionsKey(), a.settingsJSONOpen, a.lspDraftGen, a.agentInstallGen, revision}
+	}
+	state := ui.NewSignal(read())
+	refresh := settingsLocal(a, "settings-refresh", func() func() { return nil })
+	*refresh = func() { revision++; state.Set(read()) }
+	ui.OnCleanup(func() { *refresh = nil })
+	ui.OnFrame(func(ui.Frame) bool { state.Set(read()); return true })
+	ui.DynamicOn(state.Get, func(_ layout) { a.settingsContent(writeErr) })
+}
+
+func (a *App) settingsContent(writeErr *string) {
+	c := ui.Current()
+	a.settingsPainted = a.settingsSkin()
 	p := a.settingsPalette()
 	// The window's controls — fields, buttons, steppers — take their colours from
 	// this theme; without it they keep mygo's light defaults in a dark window.
 	c.SetTheme(p.Theme())
-	root := ui.Column(c).Fill().Background(p.SettingsGround)
-	writeErr := ui.Local(root, "settings-write-error", func() string { return "" })
+	search := bindUI(&a.settingsSearch)
+	root := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.SettingsGround))
 	root.Children(func() {
-		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-			a.settingsNav(c, writeErr)
-			ui.Box(c).Width(1).Shrink(0).Background(p.Hairline)
+		ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
+			a.settingsNav(writeErr, search)
+			ui.Box().Style(s.Width(1), s.NoShrink(true), s.Background(p.Hairline))
 			if settingsPages[a.settingsPage].key == "lsp" {
 				// The language servers page is a master-detail view: the list and
 				// the detail pane scroll on their own, so the page itself must not
 				// sit inside the page-wide scroll.
-				ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).PaddingTop(settingsTopInset).PaddingStart(settingsPagePadding).PaddingEnd(settingsPagePadding).PaddingBottom(22).Gap(14).Children(func() {
-					a.settingsLSPPage(c, writeErr)
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Padding(settingsTopInset, 0, 22, 0), s.PaddingStart(settingsPagePadding), s.PaddingEnd(settingsPagePadding), s.Gap(14)).Children(func() {
+					a.settingsLSPPage(writeErr)
 				})
 				return
 			}
-			ui.Scroll(c).Grow(1).MinWidth(0).PaddingTop(settingsTopInset).PaddingStart(settingsPagePadding).PaddingEnd(settingsPagePadding).PaddingBottom(22).Children(func() {
-				ui.Column(c).MaxWidth(settingsPageMaxWidth).Gap(16).Children(func() {
-					a.settingsPageBody(c, writeErr)
+			scroll := settingsLocal(a, "settings-scroll:"+settingsPages[a.settingsPage].key, ui.NewScrollState)
+			ui.ScrollView().TrackScroll(*scroll).Style(s.Grow(1), s.MinWidth(0), s.Padding(settingsTopInset, 0, 22, 0), s.PaddingStart(settingsPagePadding), s.PaddingEnd(settingsPagePadding)).Children(func() {
+				ui.Column().Style(s.MaxWidth(settingsPageMaxWidth), s.Gap(16)).Children(func() {
+					a.settingsPageBody(writeErr)
 				})
 			})
 		})
 		if *writeErr != "" {
-			ui.Text(c, *writeErr).FontSize(11).TextColor(p.Red).PaddingStart(settingsNavWidth + settingsPagePadding).PaddingY(8).SingleLine()
+			ui.Text(*writeErr).Style(s.FontSize(11), s.TextColor(p.Red), s.PaddingStart(settingsNavWidth+settingsPagePadding), s.PaddingY(8), s.SingleLine(true))
 		}
 	})
-	a.settingsSearchOverlay(c)
-	a.settingsJSONDrawer(c, writeErr)
-	a.errorToasts(c)
+	ui.DynamicOn(search.Get, a.settingsSearchOverlay)
+	a.settingsJSONDrawer(writeErr)
+	a.errorToasts()
 }
 
 // settingsSkin is what a rendered frame depends on besides the page: when it
@@ -243,7 +260,19 @@ func (a *App) settingsLoadOnce() {
 // settingsWrite patches settings.json and shows a refused write under the page.
 // Patch keeps unknown keys and refuses the migration markers, which stay the
 // client migration's business, never a form's.
-func (a *App) settingsWrite(c *ui.Context, patch map[string]any, writeErr *string) {
+func (a *App) settingsWrite(patch map[string]any, writeErr *string) {
+	a.persistSettings(patch, writeErr)
+	a.refreshSettings()
+}
+
+func (a *App) refreshSettings() {
+	if refresh, ok := a.uiSt().settingsValues["settings-refresh"].(*func()); ok && *refresh != nil {
+		(*refresh)()
+	}
+}
+
+// Keep the active text editor mounted while it is composing or typing.
+func (a *App) persistSettings(patch map[string]any, writeErr *string) {
 	// The Agents page edits the scope that runs the agent: the server's own
 	// settings for a remote project, the local file otherwise.
 	if host := a.activeRemoteHost(); host != "" && settingsPages[a.settingsPage].key == "agents" {
@@ -253,7 +282,9 @@ func (a *App) settingsWrite(c *ui.Context, patch map[string]any, writeErr *strin
 		}
 		*writeErr = ""
 		a.coverStartKey = ""
-		c.Invalidate()
+		if a.settingsWin != nil {
+			a.settingsWin.Invalidate()
+		}
 		a.invalidateMainWindow()
 		return
 	}
@@ -289,7 +320,9 @@ func (a *App) settingsWrite(c *ui.Context, patch map[string]any, writeErr *strin
 	a.applySettingsBackground()
 	a.applyTerminalTheme()
 	*writeErr = ""
-	c.Invalidate()
+	if a.settingsWin != nil {
+		a.settingsWin.Invalidate()
+	}
 	// The settings window has its own surface: the main window holds the theme,
 	// the palette and the terminal colours just changed, so it is redrawn here
 	// rather than at the next tick — the user sees the choice apply at once.
@@ -306,68 +339,70 @@ func (a *App) invalidateMainWindow() {
 
 // settingsNav is the design's 220px sidebar: brand, search, page list and the
 // theme / JSON footer.
-func (a *App) settingsNav(c *ui.Context, writeErr *string) {
+func (a *App) settingsNav(writeErr *string, query *ui.Signal[string]) {
 	p := a.settingsPalette()
-	ui.Column(c).Width(settingsNavWidth).Shrink(0).Background(p.SettingsSide).Children(func() {
-		ui.Row(c).Height(40).PaddingStart(80).PaddingEnd(12).PaddingBottom(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "CodeBay Go").FontSize(12).Bold().TextColor(p.Muted)
+	ui.Column().Style(s.Width(settingsNavWidth), s.NoShrink(true), s.Background(p.SettingsSide)).Children(func() {
+		ui.Row().Style(s.Height(40), s.PaddingStart(80), s.PaddingEnd(12), s.PaddingBottom(8), s.Align(s.Center)).Children(func() {
+			ui.Text("CodeBay Go").Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(p.Muted))
 		})
-		ui.Column(c).PaddingX(12).Children(func() {
-			search := ui.Row(c).Height(30).PaddingX(8).Radius(8).Gap(6).AlignItems(ui.Center).Background(p.PopoverGround).Border(1, p.Edge)
+		ui.Column().Style(s.Padding(0, 12, 0, 12)).Children(func() {
+			search := ui.Row().Style(s.Height(30), s.Padding(0, 8, 0, 8), s.Radius(8), s.Gap(6), s.Align(s.Center), s.Background(p.PopoverGround), s.BorderWidth(1), s.BorderColor(p.Edge))
 			search.Children(func() {
 				if svg := Chrome("search"); svg != nil {
-					ui.Icon(c, svg).Size(12, 12).TextColor(p.Faint)
+					ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.Faint))
 				}
-				ui.TextInputBase(c, &a.settingsSearch).Placeholder(t("搜索设置...", "Search settings...")).FontSize(12).TextColor(p.Ink).Grow(1).MinWidth(0)
+				ui.TextInputBase(query).Placeholder(t("搜索设置...", "Search settings...")).Style(s.FontSize(12), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0))
 			})
 		})
-		ui.Column(c).Grow(1).MinHeight(0).PaddingTop(10).PaddingX(10).Gap(2).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Padding(10, 10, 0, 10), s.Gap(2)).Children(func() {
 			enabled := len(a.enabledBuiltinKinds())
 			for i, page := range settingsPages {
-				row := ui.Row(c).Height(32).PaddingStart(9).PaddingEnd(10).Radius(8).Gap(8).AlignItems(ui.Center)
+				row := ui.Row().Style(s.Height(32), s.PaddingStart(9), s.PaddingEnd(10), s.Radius(8), s.Gap(8), s.Align(s.Center))
 				ink := p.Muted
 				switch {
 				case i == a.settingsPage:
-					row.Background(p.Selection)
+					row.Style(s.Background(p.Selection))
 					ink = p.Ink
-				case row.Hovered():
-					row.Background(p.Hover)
+				default:
+					row.Style(s.Hover(s.Background(p.Hover)))
 				}
 				row.Children(func() {
 					if svg := Chrome(settingsPageIcon(page.key)); svg != nil {
-						ui.Icon(c, svg).Size(15, 15).TextColor(ink)
+						ui.Icon(svg).Style(s.Width(15), s.Height(15), s.TextColor(ink))
 					}
-					ui.Text(c, page.title()).FontSize(13).TextColor(ink).Grow(1)
+					ui.Text(page.title()).Style(s.FontSize(13), s.TextColor(ink), s.Grow(1))
 					if page.key == "agents" {
-						a.settingsPill(c, strconv.Itoa(enabled), "neutral")
+						a.settingsPill(strconv.Itoa(enabled), "neutral")
 					}
 				})
-				if row.Clicked() {
+				row.OnClick(func() {
 					a.settingsPage = i
 					a.agentDetail = ""
 					a.settingsSearch = ""
-					c.Invalidate()
-				}
+					if a.settingsWin != nil {
+						a.settingsWin.Invalidate()
+					}
+				})
 			}
 		})
-		ui.Column(c).PaddingX(10).PaddingBottom(12).Gap(8).Children(func() {
-			ui.Box(c).Height(1).Background(p.Hairline)
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Column().Style(s.Padding(0, 10, 12, 10), s.Gap(8)).Children(func() {
+			ui.Box().Style(s.Height(1), s.Background(p.Hairline))
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 				themeIcon := "moon"
 				themeLabel := t("深色", "Dark")
 				if p.Dark {
 					themeIcon, themeLabel = "sun", t("浅色", "Light")
 				}
-				if a.settingsButtonImpl(c, themeIcon, themeLabel, "ghost", true) {
+				a.settingsButtonImpl(themeIcon, themeLabel, "ghost", true).OnClick(func() {
 					target := "dark"
 					if p.Dark {
 						target = "light"
 					}
-					a.settingsWrite(c, settingsPatch([]string{"appearance"}, target), writeErr)
-				}
-				if a.settingsButtonImpl(c, "code", "JSON", "ghost", true) {
+					a.settingsWrite(settingsPatch([]string{"appearance"}, target), writeErr)
+				})
+				a.settingsButtonImpl("code", "JSON", "ghost", true).OnClick(func() {
 					a.settingsJSONOpen = !a.settingsJSONOpen
-				}
+				})
 			})
 		})
 	})
@@ -401,72 +436,70 @@ func settingsPageIcon(key string) string {
 
 // settingsValueMenu shows a choice in a bordered select field; a click opens
 // the choices.
-func (a *App) settingsValueMenu(c *ui.Context, current string, choices []settingsChoice, pick func(value string)) {
+func (a *App) settingsValueMenu(current string, choices []settingsChoice, pick func(value string)) {
 	p := a.settingsPalette()
 	labels := settingsChoiceLabels(choices)
-	row := ui.Row(c).Height(30).PaddingStart(9).PaddingEnd(9).Radius(7).Gap(6).AlignItems(ui.Center).Background(p.PopoverGround).Border(1, p.Edge)
-	if row.Hovered() {
-		row.Border(1, p.Ring)
-	}
+	row := ui.Row().Style(s.Height(30), s.PaddingStart(9), s.PaddingEnd(9), s.Radius(7), s.Gap(6), s.Align(s.Center), s.Background(p.PopoverGround), s.BorderWidth(1), s.BorderColor(p.Edge))
+	row.Style(s.Hover(s.BorderWidth(1), s.BorderColor(p.Ring)))
 	row.Children(func() {
-		ui.Text(c, settingsChoiceLabel(choices, current)).FontSize(12.5).TextColor(p.Ink).SingleLine()
+		ui.Text(settingsChoiceLabel(choices, current)).Style(s.FontSize(12.5), s.TextColor(p.Ink), s.SingleLine(true))
 		if svg := Chrome("chevrons-up-down"); svg != nil {
-			ui.Icon(c, svg).Size(11, 11).TextColor(p.Muted)
+			ui.Icon(svg).Style(s.Width(11), s.Height(11), s.TextColor(p.Muted))
 		}
 	})
 	row.Menu(func(m *ui.Menu) {
 		for _, label := range labels {
-			if m.Item(label).Chosen() {
+			m.Item(label).OnClick(func() {
 				if value, ok := settingsChoiceValue(choices, label); ok {
 					pick(value)
 				}
-			}
+			})
 		}
 	})
 }
 
 // settingsGroup holds one page's rows in a single card.
-func (a *App) settingsGroup(c *ui.Context, children func()) {
-	a.settingsCard(c, children)
+func (a *App) settingsGroup(children func()) {
+	a.settingsCard(children)
 }
 
-func (a *App) settingsPageBody(c *ui.Context, writeErr *string) {
+func (a *App) settingsPageBody(writeErr *string) {
 	switch settingsPages[a.settingsPage].key {
 	case "general":
-		a.settingsGeneralPage(c, writeErr)
+		a.settingsGeneralPage(writeErr)
 	case "terminal":
-		a.settingsTerminalPage(c, writeErr)
+		a.settingsTerminalPage(writeErr)
 	case "editor":
-		a.settingsEditorPage(c, writeErr)
+		a.settingsEditorPage(writeErr)
 	case "lsp":
-		a.settingsLSPPage(c, writeErr)
+		a.settingsLSPPage(writeErr)
 	case "notifications":
-		a.settingsNotificationsPage(c, writeErr)
+		a.settingsNotificationsPage(writeErr)
 	case "ai":
-		a.settingsAIPage(c, writeErr)
+		a.settingsAIPage(writeErr)
 	case "agents":
-		a.settingsAgentsPage(c, writeErr)
+		a.settingsAgentsPage(writeErr)
 	case "projects":
-		a.settingsProjectsPage(c, writeErr)
+		a.settingsProjectsPage(writeErr)
 	case "advanced":
-		a.settingsAdvancedPage(c, writeErr)
+		a.settingsAdvancedPage(writeErr)
 	}
 }
 
 // settingsRow lays one setting out: label and description on the left, the
 // control on the right, a hairline above every row but the first.
-func (a *App) settingsRow(c *ui.Context, label, detail string, control func()) ui.Element {
+func (a *App) settingsRow(label, detail string, control func()) ui.Element {
 	p := a.settingsPalette()
 	if a.settingsRows > 0 {
-		ui.Box(c).Height(1).Background(p.Hairline)
+		ui.Box().Style(s.Height(1), s.Background(p.Hairline))
 	}
 	a.settingsRows++
-	row := ui.Row(c).Padding(9, 16).MinHeight(48).Gap(16).AlignItems(ui.Center)
+	row := ui.Row().Style(s.Padding(9, 16), s.MinHeight(48), s.Gap(16), s.Align(s.Center))
 	row.Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, label).FontSize(13).TextColor(p.Ink).SingleLine().Ellipsis("…").Tooltip(label)
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			ui.Text(label).Style(s.FontSize(13), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…")).Tooltip(label)
 			if detail != "" {
-				ui.Text(c, detail).FontSize(11.5).TextColor(p.Muted).MaxLines(2).Ellipsis("…")
+				ui.Text(detail).Style(s.FontSize(11.5), s.TextColor(p.Muted), s.MaxLines(2), s.Ellipsis("…"))
 			}
 		})
 		control()
@@ -474,78 +507,83 @@ func (a *App) settingsRow(c *ui.Context, label, detail string, control func()) u
 	return row
 }
 
-func (a *App) settingsSelectField(c *ui.Context, label string, path []string, choices []settingsChoice, current string, encode func(string) any, writeErr *string) {
-	a.settingsRow(c, label, "", func() {
-		a.settingsValueMenu(c, current, choices, func(value string) {
-			a.settingsWrite(c, settingsPatch(path, encode(value)), writeErr)
+func (a *App) settingsSelectField(label string, path []string, choices []settingsChoice, current string, encode func(string) any, writeErr *string) {
+	a.settingsRow(label, "", func() {
+		a.settingsValueMenu(current, choices, func(value string) {
+			a.settingsWrite(settingsPatch(path, encode(value)), writeErr)
 		})
 	})
 }
 
-func (a *App) settingsToggle(c *ui.Context, label, detail string, path []string, def bool, writeErr *string) {
+func (a *App) settingsToggle(label, detail string, path []string, def bool, writeErr *string) {
 	value := settingsBool(a.settingsValues, def, path...)
 	changed := false
-	row := a.settingsRow(c, label, detail, func() {
-		if a.settingsSwitch(c, &value).Changed() {
+	row := a.settingsRow(label, detail, func() {
+		a.settingsSwitch(&value).OnChange(func() {
 			changed = true
-			a.settingsWrite(c, settingsPatch(path, value), writeErr)
-		}
+			a.settingsWrite(settingsPatch(path, value), writeErr)
+		})
 	})
 	// A click on the row's words flips the switch, as a settings row does.
-	if !changed && row.Clicked() {
-		value = !value
-		a.settingsWrite(c, settingsPatch(path, value), writeErr)
-	}
-}
-
-func (a *App) settingsTextField(c *ui.Context, label, detail, placeholder string, path []string, removeEmpty bool, writeErr *string) {
-	value := settingsString(a.settingsValues, path...)
-	a.settingsRow(c, label, detail, func() {
-		if !a.settingsInput(c, &value, placeholder, 240).Changed() {
-			return
+	row.OnClick(func() {
+		if !changed {
+			value = !value
+			a.settingsWrite(settingsPatch(path, value), writeErr)
 		}
-		var stored any = value
-		if removeEmpty && value == "" {
-			stored = nil
-		}
-		a.settingsWrite(c, settingsPatch(path, stored), writeErr)
 	})
 }
 
-func (a *App) settingsStepper(c *ui.Context, label, detail string, path []string, def, lo, hi, step, scale float64, format string, writeErr *string) {
-	value := settingsClamp(settingsFloat(a.settingsValues, def, path...), lo, hi)
-	p := a.settingsPalette()
-	a.settingsRow(c, label, detail, func() {
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, fmt.Sprintf(format, value*scale)).FontSize(12).TextColor(p.Muted).MinWidth(52)
-			if ui.Stepper(c, &value, lo, hi, step).Changed() {
-				a.settingsWrite(c, settingsPatch(path, value), writeErr)
+func (a *App) settingsTextField(label, detail, placeholder string, path []string, removeEmpty bool, writeErr *string) {
+	value := settingsString(a.settingsValues, path...)
+	a.settingsRow(label, detail, func() {
+		a.settingsInput(&value, placeholder, 240).OnChange(func() {
+			var stored any = value
+			if removeEmpty && value == "" {
+				stored = nil
 			}
+			a.persistSettings(settingsPatch(path, stored), writeErr)
 		})
 	})
 }
 
-func (a *App) settingsIntStepper(c *ui.Context, label, detail string, path []string, def, lo, hi, step int, suffix string, writeErr *string) {
+func (a *App) settingsStepper(label, detail string, path []string, def, lo, hi, step, scale float64, format string, writeErr *string) {
+	value := settingsClamp(settingsFloat(a.settingsValues, def, path...), lo, hi)
+	p := a.settingsPalette()
+	a.settingsRow(label, detail, func() {
+		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Textf(format, value*scale).Style(s.FontSize(12), s.TextColor(p.Muted), s.MinWidth(52))
+			v := bindUI(&value)
+			ui.Stepper(v, lo, hi, step).OnChange(func() {
+				value = v.Peek()
+				a.settingsWrite(settingsPatch(path, value), writeErr)
+			})
+		})
+	})
+}
+
+func (a *App) settingsIntStepper(label, detail string, path []string, def, lo, hi, step int, suffix string, writeErr *string) {
 	value := settingsClamp(float64(settingsInt(a.settingsValues, def, path...)), float64(lo), float64(hi))
 	p := a.settingsPalette()
-	a.settingsRow(c, label, detail, func() {
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, fmt.Sprintf("%d%s", int(value), suffix)).FontSize(12).TextColor(p.Muted).MinWidth(52)
-			if ui.Stepper(c, &value, float64(lo), float64(hi), float64(step)).Changed() {
-				a.settingsWrite(c, settingsPatch(path, int(value)), writeErr)
-			}
+	a.settingsRow(label, detail, func() {
+		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Textf("%d%s", int(value), suffix).Style(s.FontSize(12), s.TextColor(p.Muted), s.MinWidth(52))
+			v := bindUI(&value)
+			ui.Stepper(v, float64(lo), float64(hi), float64(step)).OnChange(func() {
+				value = v.Peek()
+				a.settingsWrite(settingsPatch(path, int(value)), writeErr)
+			})
 		})
 	})
 }
 
 // settingsSectionTitle heads a group that sits outside any container.
-func (a *App) settingsSectionTitle(c *ui.Context, title string) {
-	ui.Text(c, title).FontSize(12).Bold().TextColor(a.settingsPalette().Muted)
+func (a *App) settingsSectionTitle(title string) {
+	ui.Text(title).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(a.settingsPalette().Muted))
 }
 
 // settingsFooter is the note under a group, in the design's footnote style.
-func (a *App) settingsFooter(c *ui.Context, note string) {
-	ui.Text(c, note).FontSize(11.5).TextColor(a.settingsPalette().Faint).MaxLines(3).PaddingStart(2)
+func (a *App) settingsFooter(note string) {
+	ui.Text(note).Style(s.FontSize(11.5), s.TextColor(a.settingsPalette().Faint), s.MaxLines(3), s.PaddingStart(2))
 }
 
 // OpenAgentDetailForRender opens one agent's sub-page, for the headless renderer.
@@ -585,22 +623,41 @@ func (a *App) openExternal(url string) {
 
 // settingsBackButton is the "back to the list" control of a drilled-in page: a
 // chevron and a word in one hit area, both centred on the row.
-func (a *App) settingsBackButton(c *ui.Context, label string, run func()) {
+func (a *App) settingsBackButton(label string, run func()) {
 	p := a.settingsPalette()
-	button := ui.Row(c).Height(26).PaddingStart(7).PaddingEnd(10).Radius(7).Gap(4).
-		AlignItems(ui.Center).Label(t("返回", "Back"))
-	if button.Hovered() {
-		button.Background(p.Hover)
-	}
+	button := ui.Row().Style(s.Height(26), s.PaddingStart(7), s.PaddingEnd(10), s.Radius(7), s.Gap(4), s.Align(s.Center)).Label(t("返回", "Back"))
+	button.Style(s.Hover(s.Background(p.Hover)))
 	button.Children(func() {
 		if svg := Chrome("chevron-left"); svg != nil {
-			ui.Box(c).Width(12).Height(12).Center().Children(func() {
-				ui.Icon(c, svg).Size(12, 12).TextColor(p.Muted)
+			ui.Box().Style(s.Width(12), s.Height(12), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.Muted))
 			})
 		}
-		ui.Text(c, label).FontSize(12).TextColor(p.Muted)
+		ui.Text(label).Style(s.FontSize(12), s.TextColor(p.Muted))
 	})
-	if button.Clicked() {
+	button.OnClick(func() {
 		run()
+	})
+}
+
+func settingsLocal[T any](a *App, key string, init func() T) *T {
+	st := a.uiSt()
+	if st.settingsValues == nil {
+		st.settingsValues = map[string]any{}
 	}
+	if v, ok := st.settingsValues[key].(*T); ok {
+		return v
+	}
+	for _, prefix := range []string{"lsp-server-draft:", "lsp-language-draft:", "settings-agent-installs-"} {
+		if strings.HasPrefix(key, prefix) {
+			for old := range st.settingsValues {
+				if strings.HasPrefix(old, prefix) {
+					delete(st.settingsValues, old)
+				}
+			}
+		}
+	}
+	v := init()
+	st.settingsValues[key] = &v
+	return &v
 }

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -487,7 +488,7 @@ func (a *App) diffStageable() bool {
 
 // wbHunkActions is the button bar on the hunk under the pointer: stage it (or
 // unstage when on the staged side), plus Revert Hunk on unstaged working hunks.
-func (a *App) wbHunkActions(c *ui.Context, bar ui.Element, actions *editor.DiffHunkActions) {
+func (a *App) wbHunkActions(bar ui.Element, actions *editor.DiffHunkActions) {
 	info := a.diffStage
 	if info == nil {
 		return
@@ -496,17 +497,17 @@ func (a *App) wbHunkActions(c *ui.Context, bar ui.Element, actions *editor.DiffH
 	if info.change.Area == gitread.Staged {
 		label = t("取消暂存此块", "Unstage Hunk")
 	}
-	bar.Row().Gap(4).AlignItems(ui.Center)
+	bar.Style(s.Direction(s.Horizontal), s.Gap(4), s.Align(s.Center))
 	bar.Children(func() {
-		button := ui.Button(c, label).FontSize(10).Height(20).Disabled(a.diffBusy)
-		if button.Clicked() {
+		button := ui.Button(label).Style(s.FontSize(10), s.Height(20)).Disabled(a.diffBusy)
+		button.OnClick(func() {
 			a.stageDiffHunk(actions.Index)
-		}
+		})
 		if info.change.Area == gitread.Unstaged {
-			revBtn := ui.Button(c, t("撤销此块", "Revert Hunk")).FontSize(10).Height(20).Disabled(a.diffBusy)
-			if revBtn.Clicked() {
+			revBtn := ui.Button(t("撤销此块", "Revert Hunk")).Style(s.FontSize(10), s.Height(20)).Disabled(a.diffBusy)
+			revBtn.OnClick(func() {
 				a.revertDiffHunk(actions.Index)
-			}
+			})
 		}
 	})
 }
@@ -690,39 +691,39 @@ func wbPatchPath(path string) string {
 }
 
 // wbPreviewDiffView renders the live Preview Diff pane inside the workbench.
-func (a *App) wbPreviewDiffView(c *ui.Context) {
-	a.diffViewCore(c, true)
+func (a *App) wbPreviewDiffView() {
+	a.diffViewCore(true)
 }
 
 // diffView draws the patch with the editor's diff viewer: side by side or
 // unified, changed words highlighted, unchanged lines folded, and the hunk the
 // caret is in counted in the header.
-func (a *App) diffView(c *ui.Context) {
-	a.diffViewCore(c, false)
+func (a *App) diffView() {
+	a.diffViewCore(false)
 }
 
-func (a *App) diffViewCore(c *ui.Context, previewMode bool) {
+func (a *App) diffViewCore(previewMode bool) {
 	p := a.palette
-	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
-		ui.Row(c).Height(tabStripHeight).Padding(0, 10).Gap(6).AlignItems(ui.Center).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+		ui.Row().Style(s.Height(tabStripHeight), s.Padding(0, 10), s.Gap(6), s.Align(s.Center)).Children(func() {
 			title := a.diffTitle
 			if title == "" {
 				title = t("差异预览", "Diff Preview")
 			}
-			ui.Text(c, title).FontSize(workspaceTitleFont).FontWeight(600).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…").Tooltip(title)
+			ui.Text(title).Style(s.FontSize(workspaceTitleFont), s.FontWeight(600), s.TextColor(p.Ink), s.Grow(1), s.MaxLines(1), s.Ellipsis("…")).Tooltip(title)
 			showBody := a.diff != nil && !a.diff.Binary && !a.diff.HasNoTextualChanges()
 			if a.diff != nil {
-				ui.Text(c, fmt.Sprintf("+%d −%d", a.diff.AddedLines(), a.diff.RemovedLines())).
-					FontSize(metaFont).TextColor(p.Faint)
+				ui.Textf("+%d −%d", a.diff.AddedLines(), a.diff.RemovedLines()).
+					Style(s.FontSize(metaFont), s.TextColor(p.Faint))
 			}
 			// File chain navigation (◀ 2/6 ▶)
 			if len(a.diffChain) > 1 {
-				ui.Row(c).Gap(2).Padding(0, 4).Height(toolButtonSize).Radius(agentChipRadius).Background(p.Chip).AlignItems(ui.Center).Children(func() {
-					a.iconButton(c, "chevron-left", t("上一个文件 (⌘⌥←)", "Previous file (⌘⌥←)"), func() {
+				ui.Row().Style(s.Gap(2), s.Padding(0, 4), s.Height(toolButtonSize), s.Radius(agentChipRadius), s.Background(p.Chip), s.Align(s.Center)).Children(func() {
+					a.iconButton("chevron-left", t("上一个文件 (⌘⌥←)", "Previous file (⌘⌥←)"), func() {
 						a.stepDiffChain(-1)
 					})
-					ui.Text(c, fmt.Sprintf("%d/%d", a.diffChainIdx+1, len(a.diffChain))).Font(homeMonoFont).FontSize(metaFont).TextColor(p.Muted)
-					a.iconButton(c, "chevron-right", t("下一个文件 (⌘⌥→)", "Next file (⌘⌥→)"), func() {
+					ui.Textf("%d/%d", a.diffChainIdx+1, len(a.diffChain)).Style(s.Font(homeMonoFont), s.FontSize(metaFont), s.TextColor(p.Muted))
+					a.iconButton("chevron-right", t("下一个文件 (⌘⌥→)", "Next file (⌘⌥→)"), func() {
 						a.stepDiffChain(1)
 					})
 				})
@@ -735,7 +736,7 @@ func (a *App) diffViewCore(c *ui.Context, previewMode bool) {
 				if inside {
 					label = fmt.Sprintf("%d/%d", index+1, hunks)
 				}
-				a.chromeButton(c, "chevron-up", toolButtonSize, t("上一个改动", "Previous change"), false, func() {
+				a.chromeButton("chevron-up", toolButtonSize, t("上一个改动", "Previous change"), false, func() {
 					if hunks == 0 {
 						return
 					}
@@ -745,50 +746,49 @@ func (a *App) diffViewCore(c *ui.Context, previewMode bool) {
 						state.GoToHunk(0)
 					}
 				})
-				a.chromeButton(c, "chevron-down", toolButtonSize, t("下一个改动", "Next change"), false, func() {
+				a.chromeButton("chevron-down", toolButtonSize, t("下一个改动", "Next change"), false, func() {
 					if hunks == 0 {
 						return
 					}
 					state.GoToHunk(index + 1)
 				})
-				ui.Text(c, label).FontSize(metaFont).TextColor(p.Faint)
+				ui.Text(label).Style(s.FontSize(metaFont), s.TextColor(p.Faint))
 				layoutIcon, layoutHint := "columns", t("并排显示（点击切换为统一）", "Side by side (click for unified)")
 				if a.diffLayout == 1 {
 					layoutIcon, layoutHint = "rows", t("统一显示（点击切换为并排）", "Unified (click for side by side)")
 				}
-				a.toggleButton(c, layoutIcon, layoutHint, a.diffLayout == 0, func() {
+				a.toggleButton(layoutIcon, layoutHint, a.diffLayout == 0, func() {
 					a.diffLayout = (a.diffLayout + 1) % 2
 				})
-				a.toggleButton(c, "wrap", t("换行", "Wrap lines"), a.diffWrap, func() { a.diffWrap = !a.diffWrap })
+				a.toggleButton("wrap", t("换行", "Wrap lines"), a.diffWrap, func() { a.diffWrap = !a.diffWrap })
 				ignoreWS := a.wbIgnoreWhitespace()
-				a.diffToggle(c, t("忽略空白", "Ignore WS"), ignoreWS, func() {
+				a.diffToggle(t("忽略空白", "Ignore WS"), ignoreWS, func() {
 					a.persistGitSettings(map[string]any{"ignoreWhitespace": !ignoreWS})
 					a.reloadDiff()
 				})
 				if a.diffStage != nil {
-					a.chromeButton(c, "code", toolButtonSize, t("跳转源文件", "Jump to source"), false, func() {
+					a.chromeButton("code", toolButtonSize, t("跳转源文件", "Jump to source"), false, func() {
 						a.openPreviewAt(a.diffStage.project.ID, a.diffStage.change.Path, 0)
 					})
 				}
 				notes := diffNotesFor(a.diffTitle)
-				a.toggleButton(c, "note", t("批注", "Notes"), diffNotesShown, func() { diffNotesShown = !diffNotesShown })
+				a.toggleButton("note", t("批注", "Notes"), diffNotesShown, func() { diffNotesShown = !diffNotesShown })
 				if len(notes) > 0 {
-					ui.Text(c, fmt.Sprintf("%d", len(notes))).FontSize(metaFont).TextColor(p.Faint)
-					sendNotes := ui.ButtonBase(c).Height(toolButtonSize).Padding(0, 8).Radius(6).
-						Background(p.Brand).Label(t("发给 Agent", "Send to Agent")).
+					ui.Textf("%d", len(notes)).Style(s.FontSize(metaFont), s.TextColor(p.Faint))
+					sendNotes := ui.ButtonBase().Style(s.Height(toolButtonSize), s.Padding(0, 8), s.Radius(6), s.Background(p.Brand)).Label(t("发给 Agent", "Send to Agent")).
 						Tooltip(t("将批注打包发送给当前 ACP 会话修改", "Send review notes to the active ACP session"))
 					sendNotes.Children(func() {
-						ui.Text(c, fmt.Sprintf(t("发给 Agent (%d)", "Send (%d)"), len(notes))).
-							FontSize(10.5).FontWeight(500).TextColor(ui.RGB(255, 255, 255))
+						ui.Textf(t("发给 Agent (%d)", "Send (%d)"), len(notes)).
+							Style(s.FontSize(10.5), s.FontWeight(500), s.TextColor(s.RGB(255, 255, 255)))
 					})
-					if sendNotes.Clicked() {
+					sendNotes.OnClick(func() {
 						projectID := a.activeProject
 						if a.diffActive != nil && a.diffActive.projectID != "" {
 							projectID = a.diffActive.projectID
 						}
 						a.agentSendReviewNotes(projectID, []string{a.diffTitle})
-					}
-					a.chromeButton(c, "trash", toolButtonSize, t("清空批注", "Clear notes"), false, func() {
+					})
+					a.chromeButton("trash", toolButtonSize, t("清空批注", "Clear notes"), false, func() {
 						if err := diffNoteClear(a.diffTitle); err != nil {
 							a.err = err.Error()
 						}
@@ -797,67 +797,67 @@ func (a *App) diffViewCore(c *ui.Context, previewMode bool) {
 			}
 			if previewMode {
 				if a.diffStage != nil {
-					if ui.Button(c, t("全屏标签 ↗", "Full Tab ↗")).FontSize(actionFont).Height(toolButtonSize).Clicked() {
+					ui.Button(t("全屏标签 ↗", "Full Tab ↗")).Style(s.FontSize(actionFont), s.Height(toolButtonSize)).OnClick(func() {
 						a.openDiffWithChain(a.diffStage.project, a.diffStage.change)
-					}
+					})
 				}
-				if ui.Button(c, t("返回 Log", "Back to Log")).FontSize(actionFont).Height(toolButtonSize).Clicked() {
+				ui.Button(t("返回 Log", "Back to Log")).Style(s.FontSize(actionFont), s.Height(toolButtonSize)).OnClick(func() {
 					if a.workbench != nil {
 						a.workbench.mainView = wbViewLog
 					}
-				}
+				})
 			} else {
-				a.chromeButton(c, "x", toolButtonSize, t("关闭", "Close"), false, func() {
+				a.chromeButton("x", toolButtonSize, t("关闭", "Close"), false, func() {
 					diffNoteEditor.open = false
 					a.closeDiffTab(a.diffActive)
 				})
 			}
 		})
-		ui.Box(c).Height(1).Background(p.Separator)
+		ui.Box().Style(s.Height(1), s.Background(p.Separator))
 		if a.diffNotice != "" {
-			ui.Row(c).Height(22).Padding(0, 10).AlignItems(ui.Center).Background(p.Raised).Children(func() {
-				ui.Text(c, a.diffNotice).FontSize(10).TextColor(p.Amber).MaxLines(1).Ellipsis("…")
+			ui.Row().Style(s.Height(22), s.Padding(0, 10), s.Align(s.Center), s.Background(p.Raised)).Children(func() {
+				ui.Text(a.diffNotice).Style(s.FontSize(10), s.TextColor(p.Amber), s.MaxLines(1), s.Ellipsis("…"))
 			})
 		}
 		switch {
 		case a.diffErr != "":
-			ui.Text(c, a.diffErr).FontSize(12).TextColor(p.Red).Padding(16)
+			ui.Text(a.diffErr).Style(s.FontSize(12), s.TextColor(p.Red), s.Padding(16))
 		case a.diff == nil && a.diffPending:
-			ui.Text(c, t("读取补丁…", "Reading the patch…")).FontSize(12).TextColor(p.Faint).Padding(16)
+			ui.Text(t("读取补丁…", "Reading the patch…")).Style(s.FontSize(12), s.TextColor(p.Faint), s.Padding(16))
 		case a.diff == nil:
-			ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
-				ui.Text(c, t("在左侧选择一个变更文件查看实时差异。", "Select a changed file on the left to preview its diff.")).FontSize(12).TextColor(p.Faint)
+			ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
+				ui.Text(t("在左侧选择一个变更文件查看实时差异。", "Select a changed file on the left to preview its diff.")).Style(s.FontSize(12), s.TextColor(p.Faint))
 			})
 		case a.diff.Binary:
-			ui.Text(c, t("二进制文件，无文本差异。", "Binary file, no textual changes.")).FontSize(12).TextColor(p.Muted).Padding(16)
+			ui.Text(t("二进制文件，无文本差异。", "Binary file, no textual changes.")).Style(s.FontSize(12), s.TextColor(p.Muted), s.Padding(16))
 		case a.diff.HasNoTextualChanges():
-			ui.Text(c, t("没有文本差异。", "No textual changes.")).FontSize(12).TextColor(p.Muted).Padding(16)
+			ui.Text(t("没有文本差异。", "No textual changes.")).Style(s.FontSize(12), s.TextColor(p.Muted), s.Padding(16))
 		default:
-			view := editor.DiffView(c, a.diffViewer()).Grow(1)
+			view := editor.DiffView(a.diffViewer()).Style(s.Grow(1))
 			if a.diffFocus {
 				a.diffFocus = false
 				view = view.AutoFocus()
 			}
 		}
 	})
-	a.diffNoteDialog(c)
+	a.diffNoteDialog()
 }
 
 // hexaAlpha is the palette helper every card's shadow and tint uses.
-func hexaAlpha(c ui.Color, alpha float32) ui.Color {
-	return ui.RGBA(c.R, c.G, c.B, alpha)
+func hexaAlpha(c s.Color, alpha float32) s.Color {
+	return s.RGBA(c.R, c.G, c.B, alpha)
 }
 
 // diffToggle is one option in the viewer's header: a chip when it is on.
-func (a *App) diffToggle(c *ui.Context, label string, on bool, run func()) {
+func (a *App) diffToggle(label string, on bool, run func()) {
 	p := a.palette
-	button := ui.Button(c, label).FontSize(11).Padding(2, 6)
+	button := ui.Button(label).Style(s.FontSize(11), s.Padding(2, 6))
 	if on {
-		button.Background(p.Chip)
+		button.Style(s.Background(p.Chip))
 	}
-	if button.Clicked() {
+	button.OnClick(func() {
 		run()
-	}
+	})
 }
 
 // diffNote is one review note on a line of a file's patch.
@@ -1061,18 +1061,17 @@ func (a *App) syncDiffNotes() {
 
 // diffNoteCard draws one note under its line: the text in a quiet card with a
 // subtle brand bar and an inline delete icon, matching the sidebar diff face.
-func (a *App) diffNoteCard(c *ui.Context, annotation editor.DiffAnnotation) {
+func (a *App) diffNoteCard(annotation editor.DiffAnnotation) {
 	p := a.palette
 	key, ok := annotation.Key.(diffNoteKey)
 	if !ok {
 		return
 	}
-	ui.Row(c).FillWidth().Padding(4, 6).Children(func() {
-		ui.Row(c).Grow(1).Padding(6, 8).Gap(8).Radius(6).AlignItems(ui.Center).
-			Background(p.Raised).Border(1, p.Hairline).Children(func() {
-			ui.Box(c).Width(2.5).Height(16).Radius(1.5).Background(p.Brand).Shrink(0)
-			ui.Text(c, key.text).FontSize(11).TextColor(p.Ink).Grow(1).MaxLines(3).Ellipsis("…")
-			a.chromeButton(c, "x", 18, t("删除批注", "Delete note"), false, func() {
+	ui.Row().Style(s.Width(s.Fill), s.Padding(4, 6)).Children(func() {
+		ui.Row().Style(s.Grow(1), s.Padding(6, 8), s.Gap(8), s.Radius(6), s.Align(s.Center), s.Background(p.Raised), s.BorderWidth(1), s.BorderColor(p.Hairline)).Children(func() {
+			ui.Box().Style(s.Width(2.5), s.Height(16), s.Radius(1.5), s.Background(p.Brand), s.NoShrink(true))
+			ui.Text(key.text).Style(s.FontSize(11), s.TextColor(p.Ink), s.Grow(1), s.MaxLines(3), s.Ellipsis("…"))
+			a.chromeButton("x", 18, t("删除批注", "Delete note"), false, func() {
 				if err := diffNoteDelete(a.diffTitle, key.index); err != nil {
 					a.err = err.Error()
 				}
@@ -1112,24 +1111,24 @@ func (a *App) saveDiffNote() {
 }
 
 // diffNoteDialog is the note editor over the diff.
-func (a *App) diffNoteDialog(c *ui.Context) {
+func (a *App) diffNoteDialog() {
 	p := a.palette
-	ui.Modal(c, &diffNoteEditor.open, func() {
-		ui.Column(c).Width(480).Gap(10).Children(func() {
-			ui.Text(c, t("添加批注", "Add note")).FontSize(15).Bold().TextColor(p.Ink)
-			ui.Text(c, fmt.Sprintf(t("%s 第 %d 行", "%s line %d"), diffNoteEditor.path, diffNoteEditor.line+1)).
-				FontSize(10).TextColor(p.Faint).MaxLines(1).Ellipsis("…")
-			ui.TextArea(c, &diffNoteEditor.draft).FontSize(12).Height(90).FillWidth().AutoFocus()
+	modalUI(&diffNoteEditor.open, func() {
+		ui.Column().Style(s.Width(480), s.Gap(10)).Children(func() {
+			ui.Text(t("添加批注", "Add note")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+			ui.Textf(t("%s 第 %d 行", "%s line %d"), diffNoteEditor.path, diffNoteEditor.line+1).
+				Style(s.FontSize(10), s.TextColor(p.Faint), s.MaxLines(1), s.Ellipsis("…"))
+			ui.TextArea(bindUI(&diffNoteEditor.draft)).Style(s.FontSize(12), s.Height(90), s.Width(s.Fill)).AutoFocus()
 			if diffNoteEditor.err != "" {
-				ui.Text(c, diffNoteEditor.err).FontSize(11).TextColor(p.Red).MaxLines(2)
+				ui.Text(diffNoteEditor.err).Style(s.FontSize(11), s.TextColor(p.Red), s.MaxLines(2))
 			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					diffNoteEditor.open = false
-				}
-				if ui.PrimaryButton(c, t("保存", "Save")).Disabled(strings.TrimSpace(diffNoteEditor.draft) == "").Clicked() {
+				})
+				ui.PrimaryButton(t("保存", "Save")).Disabled(strings.TrimSpace(diffNoteEditor.draft) == "").OnClick(func() {
 					a.saveDiffNote()
-				}
+				})
 			})
 		})
 	})

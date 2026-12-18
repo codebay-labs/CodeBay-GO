@@ -46,7 +46,7 @@ func TestAgentDetailPageOmitsLegacyModeSwitches(t *testing.T) {
 	state := New()
 	state.OpenSettingsPageForRender(settingsPageIndex("agents"))
 
-	hasText := func(view func(*ui.Context), needle string) bool {
+	hasText := func(view func(), needle string) bool {
 		tt := ui.NewTester(view, 720, 640)
 		tt.Frame()
 		for _, text := range tt.Texts() {

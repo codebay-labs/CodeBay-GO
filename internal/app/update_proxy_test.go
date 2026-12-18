@@ -103,6 +103,8 @@ func TestSettingsGeneralUpdatesSection(t *testing.T) {
 		}
 	}
 
+	st.Scroll(ui.Point{X: 500, Y: 450}, 0, 300)
+	st.Frame()
 	if err := st.Click("立即检查"); err != nil {
 		t.Fatal(err)
 	}
@@ -122,6 +124,7 @@ func TestSettingsGeneralUpdatesSection(t *testing.T) {
 		t.Fatal(err)
 	}
 	state.settingsValues = doc.Values
+	state.refreshSettings()
 	st.Frame()
 	if !st.HasText("代理地址") {
 		t.Fatalf("custom mode missing Proxy URL row; texts = %v", st.Texts())

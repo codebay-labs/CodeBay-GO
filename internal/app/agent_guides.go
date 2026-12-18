@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -181,7 +182,7 @@ func agentCompatibility(kind, installed string) (verdict, required string) {
 
 // settingsAgentInstallPanel is the block under a built-in agent: what this
 // machine has, the version the build drives, and the commands that close the gap.
-func (a *App) settingsAgentInstallPanel(c *ui.Context, kind, path string) {
+func (a *App) settingsAgentInstallPanel(kind, path string) {
 	p := a.settingsPalette()
 	guide, ok := agentGuideFor(kind)
 	if !ok {
@@ -219,41 +220,41 @@ func (a *App) settingsAgentInstallPanel(c *ui.Context, kind, path string) {
 			installedText = t("待确认", "Pending")
 		}
 	}
-	a.settingsSectionHead(c, t("版本与驱动兼容性", "Version & Compatibility"), nil)
-	a.settingsCard(c, func() {
-		ui.Column(c).Padding(12, 14).Gap(10).Children(func() {
-			ui.Text(c, status).FontSize(12).TextColor(colour)
+	a.settingsSectionHead(t("版本与驱动兼容性", "Version & Compatibility"), nil)
+	a.settingsCard(func() {
+		ui.Column().Style(s.Padding(12, 14), s.Gap(10)).Children(func() {
+			ui.Text(status).Style(s.FontSize(12), s.TextColor(colour))
 			cols := []struct{ label, value string }{
 				{t("已安装版本", "Installed"), installedText},
 				{t("需要版本", "Required"), "≥ " + required},
 				{t("已适配基准", "Verified"), guide.Verified},
 			}
-			ui.Row(c).Gap(8).Children(func() {
+			ui.Row().Style(s.Gap(8)).Children(func() {
 				for _, col := range cols {
-					ui.Column(c).Grow(1).Basis(0).MinWidth(0).Padding(8, 10).Radius(8).Background(p.Chip).Gap(2).Children(func() {
-						ui.Text(c, col.label).FontSize(10).TextColor(p.Faint)
-						ui.Text(c, col.value).FontSize(11.5).TextColor(p.Ink).MaxLines(1).Ellipsis("…")
+					ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Padding(8, 10), s.Radius(8), s.Background(p.Chip), s.Gap(2)).Children(func() {
+						ui.Text(col.label).Style(s.FontSize(10), s.TextColor(p.Faint))
+						ui.Text(col.value).Style(s.FontSize(11.5), s.TextColor(p.Ink), s.MaxLines(1), s.Ellipsis("…"))
 					})
 				}
 			})
 			if guide.Note != "" {
-				ui.Text(c, guide.Note).FontSize(11).TextColor(p.Muted).MaxLines(2)
+				ui.Text(guide.Note).Style(s.FontSize(11), s.TextColor(p.Muted), s.MaxLines(2))
 			}
 			switch verdict {
 			case "missing":
-				a.agentCommandBlock(c, t("安装方式", "Install with:"), guide.Commands)
+				a.agentCommandBlock(t("安装方式", "Install with:"), guide.Commands)
 			case "below":
-				a.agentCommandBlock(c, t("升级方式", "Upgrade with:"), []agentInstallCommand{{Method: "homebrew", Command: guide.Upgrade}})
+				a.agentCommandBlock(t("升级方式", "Upgrade with:"), []agentInstallCommand{{Method: "homebrew", Command: guide.Upgrade}})
 			}
 			if guide.Requirement != "" && verdict != "supported" {
-				a.agentCommandBlock(c, t("再补一个 dsh-tui profile：", "Add the dsh-tui profile with:"),
+				a.agentCommandBlock(t("再补一个 dsh-tui profile：", "Add the dsh-tui profile with:"),
 					[]agentInstallCommand{{Command: guide.Requirement}})
 			}
 			if guide.DocsURL != "" {
-				ui.Row(c).Children(func() {
-					if a.settingsSmallButton(c, t("打开文档", "Open Docs"), "plain") {
+				ui.Row().Children(func() {
+					a.settingsSmallButton(t("打开文档", "Open Docs"), "plain").OnClick(func() {
 						a.openExternal(guide.DocsURL)
-					}
+					})
 				})
 			}
 		})
@@ -261,22 +262,23 @@ func (a *App) settingsAgentInstallPanel(c *ui.Context, kind, path string) {
 }
 
 // agentCommandBlock is a set of copyable install commands on the chip colour.
-func (a *App) agentCommandBlock(c *ui.Context, title string, commands []agentInstallCommand) {
+func (a *App) agentCommandBlock(title string, commands []agentInstallCommand) {
+	c := ui.Current()
 	p := a.settingsPalette()
-	ui.Column(c).Gap(6).Padding(9, 10).Radius(rowRadius).Background(p.Chip).Children(func() {
-		ui.Text(c, title).FontSize(10.5).Bold().TextColor(p.Muted)
+	ui.Column().Style(s.Gap(6), s.Padding(9, 10), s.Radius(rowRadius), s.Background(p.Chip)).Children(func() {
+		ui.Text(title).Style(s.FontSize(10.5), s.FontWeight(s.Bold), s.TextColor(p.Muted))
 		for _, command := range commands {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 				if command.Method != "" {
-					ui.Text(c, agentMethodTitle(command.Method)).FontSize(10).TextColor(p.Faint)
+					ui.Text(agentMethodTitle(command.Method)).Style(s.FontSize(10), s.TextColor(p.Faint))
 				}
-				ui.Text(c, command.Command).FontSize(10.5).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
-				if a.settingsSmallButton(c, t("复制", "Copy"), "ghost") {
+				ui.Text(command.Command).Style(s.FontSize(10.5), s.TextColor(p.Ink), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
+				a.settingsSmallButton(t("复制", "Copy"), "ghost").OnClick(func() {
 					c.WriteClipboard(command.Command)
-				}
+				})
 			})
 			if command.Note != "" {
-				ui.Text(c, command.Note).FontSize(9.5).TextColor(p.Faint)
+				ui.Text(command.Note).Style(s.FontSize(9.5), s.TextColor(p.Faint))
 			}
 		}
 	})
@@ -307,33 +309,33 @@ var agentHomepages = map[string]string{
 
 // settingsAgentActions is the line under an agent's overrides: where its site is,
 // and the reset that puts an agent back to the defaults.
-func (a *App) settingsAgentActions(c *ui.Context, kind string, writeErr *string) {
+func (a *App) settingsAgentActions(kind string, writeErr *string) {
 	p := a.settingsPalette()
-	ui.Row(c).Gap(8).Padding(0, agentPageInset).Children(func() {
+	ui.Row().Style(s.Gap(8), s.Padding(0, agentPageInset)).Children(func() {
 		if url, ok := agentHomepages[strings.ToLower(kind)]; ok {
-			if a.settingsSmallButton(c, t("打开官网", "Open Website"), "plain") {
+			a.settingsSmallButton(t("打开官网", "Open Website"), "plain").OnClick(func() {
 				a.openExternal(url)
-			}
+			})
 		}
-		if a.settingsSmallButton(c, t("重置配置", "Reset Configuration"), "ghost") {
-			a.resetAgentSettings(c, kind, writeErr)
-		}
+		a.settingsSmallButton(t("重置配置", "Reset Configuration"), "ghost").OnClick(func() {
+			a.resetAgentSettings(kind, writeErr)
+		})
 		_ = p
 	})
 }
 
 // resetAgentSettings drops a built-in agent's overrides, leaving it as shipped.
-func (a *App) resetAgentSettings(c *ui.Context, kind string, writeErr *string) {
+func (a *App) resetAgentSettings(kind string, writeErr *string) {
 	values := a.agentSettingsValues()
 	for _, field := range []string{"executablePath", "extraArguments", "sessionsDirectoryOverride"} {
 		values = map[string]any{"agents": settingsWithAgentField(values, kind, field, nil)}
 	}
-	a.settingsWrite(c, map[string]any{"agents": values["agents"]}, writeErr)
+	a.settingsWrite(map[string]any{"agents": values["agents"]}, writeErr)
 }
 
 // chooseAgentDirectory picks the sessions directory with the system's folder
 // dialog and stores it, as the Swift editor's Choose… does.
-func (a *App) chooseAgentDirectory(c *ui.Context, kind string, writeErr *string) {
+func (a *App) chooseAgentDirectory(kind string, writeErr *string) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Parent:            a.settingsDialogWindow(),
 		Title:             t("选择会话目录", "Choose the sessions directory"),
@@ -344,7 +346,7 @@ func (a *App) chooseAgentDirectory(c *ui.Context, kind string, writeErr *string)
 	if err != nil || len(paths) == 0 {
 		return
 	}
-	a.settingsWrite(c, map[string]any{
+	a.settingsWrite(map[string]any{
 		"agents": settingsWithAgentField(a.agentSettingsValues(), kind, "sessionsDirectoryOverride", paths[0]),
 	}, writeErr)
 }

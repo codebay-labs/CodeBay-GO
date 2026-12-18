@@ -66,9 +66,9 @@ func TestQuotaPopoverRendersBuiltinsCustomAndUnconfigured(t *testing.T) {
 		t.Fatalf("quotaHighWater() = %.1f, want 88", peak)
 	}
 
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.activityRail(c)
-		a.quotaPopover(c)
+	tt := ui.NewTester(func() {
+		a.activityRail()
+		a.quotaPopover()
 	}, 1280, 820)
 	tt.Frame()
 
@@ -120,5 +120,34 @@ func TestQuotaDiskCacheHydratesRemoteHostAcrossRestarts(t *testing.T) {
 	a2.activeProject = "p2"
 	if peak := a2.quotaHighWater(); peak != 95 {
 		t.Fatalf("quotaHighWater() after restart = %.1f, want 95", peak)
+	}
+}
+
+func TestQuotaRailButtonOpensPopover(t *testing.T) {
+	settingsTestHome(t)
+	a := New()
+	a.palette = Light()
+	a.projectList = []projects.Project{{ID: "p1", Name: "Local", Path: t.TempDir()}}
+	a.activeProject = "p1"
+	st := a.quotaState()
+	st.store = quota.StoreIn(t.TempDir())
+	st.snapshots[""] = quota.SnapshotResult{
+		UpdatedAt: time.Now().Unix(),
+		Providers: []quota.ProviderSnapshot{
+			{ID: quota.KindClaude, Kind: quota.KindClaude, Name: "Claude", Status: quota.StatusOK,
+				Windows: []quota.QuotaWindow{{Label: "5h", UsedPercent: 42}}},
+		},
+	}
+	tt := ui.NewTester(func() {
+		a.activityRail()
+		a.quotaPopover()
+	}, 1280, 820)
+	tt.Frame()
+	if err := tt.Click("订阅与额度"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !st.open || !strings.Contains(strings.Join(tt.Texts(), "\n"), "42%") {
+		t.Fatalf("quota popover did not open with cached quota; open=%t texts=%v", st.open, tt.Texts())
 	}
 }

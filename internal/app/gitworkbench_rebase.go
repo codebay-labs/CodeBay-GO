@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/gitwrite"
@@ -33,7 +34,8 @@ type wbRebasePlan struct {
 }
 
 // wbCommitMenu is a log row's IDEA-style secondary click menu.
-func (a *App) wbCommitMenu(c *ui.Context, m *ui.Menu, log *wbLog, index int) {
+func (a *App) wbCommitMenu(m *ui.Menu, log *wbLog, index int) {
+	c := ui.Current()
 	if log == nil || index < 0 || index >= len(log.entries) {
 		return
 	}
@@ -41,12 +43,12 @@ func (a *App) wbCommitMenu(c *ui.Context, m *ui.Menu, log *wbLog, index int) {
 	repo := entry.repo
 	commit := entry.commit
 
-	if m.Item(t("复制 Revision Hash", "Copy Revision Hash")).Chosen() {
+	m.Item(t("复制 Revision Hash", "Copy Revision Hash")).OnClick(func() {
 		c.WriteClipboard(commit.Hash)
 		a.workbench.status = t("已复制 Hash：", "Copied hash: ") + wbShortHash(commit.Hash)
 		a.workbench.statusErr = false
-	}
-	if m.Item(t("复制提交信息", "Copy Commit Message")).Chosen() {
+	})
+	m.Item(t("复制提交信息", "Copy Commit Message")).OnClick(func() {
 		full := commit.Subject
 		if strings.TrimSpace(commit.Body) != "" {
 			full += "\n\n" + strings.TrimSpace(commit.Body)
@@ -54,26 +56,28 @@ func (a *App) wbCommitMenu(c *ui.Context, m *ui.Menu, log *wbLog, index int) {
 		c.WriteClipboard(full)
 		a.workbench.status = t("已复制提交信息。", "Copied commit message.")
 		a.workbench.statusErr = false
-	}
-	if m.Item(t("在新标签打开提交", "Open Commit in Tab")).Chosen() {
+	})
+	m.Item(t("在新标签打开提交", "Open Commit in Tab")).OnClick(func() {
 		a.openCommitTab(repo.project, commit.Hash)
-	}
+	})
 	m.Separator()
-	if m.Item(t("从此处新建分支…", "New Branch from Here…")).Chosen() {
+	m.Item(t("从此处新建分支…", "New Branch from Here…")).OnClick(func() {
 		a.openWBNewBranchModal([]*wbRepo{repo}, commit.Hash)
-	}
-	if m.Item(t("新建标签 (New Tag)…", "New Tag…")).Chosen() {
+	})
+	m.Item(t("新建标签 (New Tag)…", "New Tag…")).OnClick(func() {
 		a.openWBNewTagModal(repo, commit.Hash)
-	}
+	})
 	m.Separator()
-	if !log.multi && m.Item(t("从此提交开始交互式变基…", "Interactive Rebase from Here…")).Chosen() {
-		a.openWBInteractiveRebase(log, index)
+	if !log.multi {
+		m.Item(t("从此提交开始交互式变基…", "Interactive Rebase from Here…")).OnClick(func() {
+			a.openWBInteractiveRebase(log, index)
+		})
 	}
 	a.wbCommitMenuExtra(m, log, index)
 	m.Separator()
-	if m.Item(t("推送此仓库…", "Push Repository…")).Chosen() {
+	m.Item(t("推送此仓库…", "Push Repository…")).OnClick(func() {
 		a.openWBPushModal([]string{repo.key()})
-	}
+	})
 }
 
 func (a *App) openWBInteractiveRebase(log *wbLog, index int) {
@@ -114,9 +118,10 @@ func (a *App) openWBInteractiveRebase(log *wbLog, index int) {
 		plan.initial = append(plan.initial, item)
 	}
 	st.rebase = plan
+	a.refreshModel()
 }
 
-func (a *App) wbRebaseModal(c *ui.Context) {
+func (a *App) wbRebaseModal() {
 	st := a.workbench
 	if st == nil || st.rebase == nil {
 		return
@@ -127,29 +132,29 @@ func (a *App) wbRebaseModal(c *ui.Context) {
 		return
 	}
 	p := a.palette
-	ui.Modal(c, &plan.open, func() {
-		ui.Column(c).Width(740).Gap(10).Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(c, t("交互式变基 (Interactive Rebase)", "Interactive Rebase")).FontSize(14).Bold().TextColor(p.Ink).Grow(1)
-				ui.Text(c, fmt.Sprintf(t("%d 个提交", "%d commits"), len(plan.entries))).FontSize(10.5).TextColor(p.Faint)
+	modalUI(&plan.open, func() {
+		ui.Column().Style(s.Width(740), s.Gap(10)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Text(t("交互式变基 (Interactive Rebase)", "Interactive Rebase")).Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.Grow(1))
+				ui.Textf(t("%d 个提交", "%d commits"), len(plan.entries)).Style(s.FontSize(10.5), s.TextColor(p.Faint))
 			})
-			ui.Text(c, t("从旧到新重放选中的提交到 HEAD；支持调整顺序、改信息、合并与丢弃。",
+			ui.Text(t("从旧到新重放选中的提交到 HEAD；支持调整顺序、改信息、合并与丢弃。",
 				"Replays commits from oldest to newest; reorder, reword, squash, fixup, or drop before starting.")).
-				FontSize(10).TextColor(p.Faint).MaxLines(2)
-			ui.Box(c).Height(1).Background(p.Separator)
-			ui.Scroll(c).MaxHeight(300).Children(func() {
+				Style(s.FontSize(10), s.TextColor(p.Faint), s.MaxLines(2))
+			ui.Box().Style(s.Height(1), s.Background(p.Separator))
+			ui.ScrollView().Style(s.MaxHeight(300)).Children(func() {
 				for i := range plan.entries {
-					a.wbRebaseRow(c, plan, i)
+					a.wbRebaseRow(plan, i)
 				}
 			})
 			if plan.selected >= 0 && plan.selected < len(plan.entries) {
 				entry := &plan.entries[plan.selected]
 				if wbRebaseNeedsMessage(entry.Action) {
-					ui.Text(c, t("新提交信息", "New commit message")).FontSize(9.5).Bold().TextColor(p.Muted)
-					ui.TextArea(c, &entry.Message).FillWidth().Height(64).FontSize(11).Placeholder(t("提交信息", "Commit message"))
+					ui.Text(t("新提交信息", "New commit message")).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(p.Muted))
+					ui.TextArea(bindUI(&entry.Message)).Placeholder(t("提交信息", "Commit message")).Style(s.Width(s.Fill), s.Height(64), s.FontSize(11))
 				} else {
-					ui.Text(c, t("选择 reword 或 squash 后可编辑提交信息。", "Choose reword or squash to edit the commit message.")).
-						FontSize(10).TextColor(p.Faint)
+					ui.Text(t("选择 reword 或 squash 后可编辑提交信息。", "Choose reword or squash to edit the commit message.")).
+						Style(s.FontSize(10), s.TextColor(p.Faint))
 				}
 			}
 			if plan.showTodo {
@@ -157,32 +162,32 @@ func (a *App) wbRebaseModal(c *ui.Context) {
 				for _, e := range plan.entries {
 					lines = append(lines, fmt.Sprintf("%s %s %s", e.Action, wbShortHash(e.Hash), e.Subject))
 				}
-				ui.Column(c).Padding(8, 10).Radius(6).Background(p.Raised).Border(1, p.Separator).Children(func() {
-					ui.Text(c, strings.Join(lines, "\n")).Font(homeMonoFont).FontSize(10).TextColor(p.Muted)
+				ui.Column().Style(s.Padding(8, 10), s.Radius(6), s.Background(p.Raised), s.BorderWidth(1), s.BorderColor(p.Separator)).Children(func() {
+					ui.Text(strings.Join(lines, "\n")).Style(s.Font(homeMonoFont), s.FontSize(10), s.TextColor(p.Muted))
 				})
 			}
 			if plan.err != "" {
-				ui.Text(c, plan.err).FontSize(10).TextColor(p.Red).MaxLines(3)
+				ui.Text(plan.err).Style(s.FontSize(10), s.TextColor(p.Red), s.MaxLines(3))
 			}
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 				todoLabel := t("查看 Git Todo", "View Git Todo")
 				if plan.showTodo {
 					todoLabel = t("隐藏 Git Todo", "Hide Git Todo")
 				}
-				if ui.Button(c, todoLabel).FontSize(10).Clicked() {
+				ui.Button(todoLabel).Style(s.FontSize(10)).OnClick(func() {
 					plan.showTodo = !plan.showTodo
-				}
-				if ui.Button(c, t("重置", "Reset")).FontSize(10).Clicked() {
+				})
+				ui.Button(t("重置", "Reset")).Style(s.FontSize(10)).OnClick(func() {
 					plan.entries = append([]wbRebaseEntry(nil), plan.initial...)
 					plan.selected = 0
 					plan.err = ""
-				}
-				ui.Spacer(c)
-				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+				})
+				ui.Spacer()
+				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					plan.open = false
 					st.rebase = nil
-				}
-				if ui.PrimaryButton(c, t("开始变基", "Start Rebase")).Disabled(st.busy).Clicked() {
+				})
+				ui.PrimaryButton(t("开始变基", "Start Rebase")).Disabled(st.busy).OnClick(func() {
 					if err := wbRebasePlanError(plan); err != "" {
 						plan.err = err
 						return
@@ -190,52 +195,52 @@ func (a *App) wbRebaseModal(c *ui.Context) {
 					plan.open = false
 					st.rebase = nil
 					a.wbRebaseStart(plan)
-				}
+				})
 			})
 		})
 	})
 }
 
-func (a *App) wbRebaseRow(c *ui.Context, plan *wbRebasePlan, i int) {
+func (a *App) wbRebaseRow(plan *wbRebasePlan, i int) {
 	p := a.palette
 	entry := &plan.entries[i]
-	row := ui.Row(c).Key(entry.Hash).Height(28).Padding(0, 4).Gap(6).Radius(4).AlignItems(ui.Center)
+	row := ui.Row().Key(entry.Hash).Style(s.Height(28), s.Padding(0, 4), s.Gap(6), s.Radius(4), s.Align(s.Center))
 	if plan.selected == i {
-		row.Background(p.SelectedRow)
-	} else if row.Hovered() {
-		row.Background(p.Hover)
+		row.Style(s.Background(p.SelectedRow))
+	} else {
+		row.Style(s.Hover(s.Background(p.Hover)))
 	}
 	row.Children(func() {
-		button := ui.Button(c, wbRebaseActionLabel(entry.Action)).FontSize(9.5).Height(20).Width(84)
+		button := ui.Button(wbRebaseActionLabel(entry.Action)).Style(s.FontSize(9.5), s.Height(20), s.Width(84))
 		button.PopoverMenuButton(func(m *ui.Menu) {
 			for _, action := range wbRebaseActions {
-				if m.Item(wbRebaseActionLabel(action)).Checked(entry.Action == action).Chosen() {
+				m.Item(wbRebaseActionLabel(action)).Checked(entry.Action == action).OnClick(func() {
 					entry.Action = action
 					if wbRebaseNeedsMessage(action) && strings.TrimSpace(entry.Message) == "" {
 						entry.Message = entry.Subject
 					}
 					plan.selected = i
 					plan.err = ""
-				}
+				})
 			}
 		})
-		ui.Text(c, wbShortHash(entry.Hash)).Font(homeMonoFont).FontSize(9.5).TextColor(p.Faint).Width(58)
+		ui.Text(wbShortHash(entry.Hash)).Style(s.Font(homeMonoFont), s.FontSize(9.5), s.TextColor(p.Faint), s.Width(58))
 		subjColor := p.Ink
 		if entry.Action == "drop" {
 			subjColor = p.Red
 		}
-		ui.Text(c, entry.Subject).FontSize(11).TextColor(subjColor).Grow(1).MaxLines(1).Ellipsis("…")
+		ui.Text(entry.Subject).Style(s.FontSize(11), s.TextColor(subjColor), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
 		if entry.Action == "drop" {
-			ui.Text(c, t("丢弃", "dropped")).FontSize(9).TextColor(p.Red)
+			ui.Text(t("丢弃", "dropped")).Style(s.FontSize(9), s.TextColor(p.Red))
 		}
-		a.iconButton(c, "chevron-up", t("上移", "Move up"), func() {
+		a.iconButton("chevron-up", t("上移", "Move up"), func() {
 			if i > 0 {
 				plan.entries[i-1], plan.entries[i] = plan.entries[i], plan.entries[i-1]
 				plan.selected = i - 1
 				plan.err = ""
 			}
 		})
-		a.iconButton(c, "chevron-down", t("下移", "Move down"), func() {
+		a.iconButton("chevron-down", t("下移", "Move down"), func() {
 			if i+1 < len(plan.entries) {
 				plan.entries[i+1], plan.entries[i] = plan.entries[i], plan.entries[i+1]
 				plan.selected = i + 1
@@ -243,9 +248,9 @@ func (a *App) wbRebaseRow(c *ui.Context, plan *wbRebasePlan, i int) {
 			}
 		})
 	})
-	if row.Clicked() {
+	row.OnClick(func() {
 		plan.selected = i
-	}
+	})
 }
 
 func wbRebaseNeedsMessage(action string) bool {

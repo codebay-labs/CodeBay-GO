@@ -2,6 +2,7 @@ package app
 
 import (
 	"github.com/egoist/mygo/plugins/terminal"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -39,7 +40,7 @@ func terminalThemeFor(id string, dark bool) *terminal.Theme {
 
 // settingsThemeCards draws one ground's terminal themes as preview cards, three
 // to a row, as the Swift settings do.
-func (a *App) settingsThemeCards(c *ui.Context, title string, dark bool, path []string, writeErr *string) {
+func (a *App) settingsThemeCards(title string, dark bool, path []string, writeErr *string) {
 	p := a.settingsPalette()
 	current := settingsString(a.settingsValues, path...)
 	var ids []string
@@ -48,15 +49,15 @@ func (a *App) settingsThemeCards(c *ui.Context, title string, dark bool, path []
 			ids = append(ids, id)
 		}
 	}
-	ui.Column(c).Gap(8).Children(func() {
-		ui.Text(c, title).FontSize(11.5).Bold().TextColor(p.Muted)
+	ui.Column().Style(s.Gap(8)).Children(func() {
+		ui.Text(title).Style(s.FontSize(11.5), s.FontWeight(s.Bold), s.TextColor(p.Muted))
 		for start := 0; start < len(ids); start += 3 {
-			ui.Row(c).Gap(10).Children(func() {
+			ui.Row().Style(s.Gap(10)).Children(func() {
 				for i := start; i < start+3; i++ {
 					if i < len(ids) {
-						a.settingsThemeCard(c, ids[i], ids[i] == current, path, writeErr)
+						a.settingsThemeCard(ids[i], ids[i] == current, path, writeErr)
 					} else {
-						ui.Spacer(c)
+						ui.Spacer()
 					}
 				}
 			})
@@ -66,54 +67,55 @@ func (a *App) settingsThemeCards(c *ui.Context, title string, dark bool, path []
 
 // settingsThemeCard is one theme's preview: its name on its own ground, then the
 // sixteen ANSI colors.
-func (a *App) settingsThemeCard(c *ui.Context, id string, selected bool, path []string, writeErr *string) {
+func (a *App) settingsThemeCard(id string, selected bool, path []string, writeErr *string) {
 	p := a.settingsPalette()
 	pal := terminalPalettes[id]
 	cursor := hex(pal.foreground)
 	if pal.cursor != nil {
 		cursor = hex(*pal.cursor)
 	}
-	card := ui.Column(c).Grow(1).MinWidth(0).Padding(8).Gap(6).Radius(10).Background(p.Chip)
+	card := ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Padding(8), s.Gap(6), s.Radius(10), s.Background(p.Chip))
 	switch {
 	case selected:
-		card.Border(1.5, p.Brand)
-	case card.Hovered():
-		card.Background(p.ChipHover).Border(1, p.Hairline)
+		card.Style(s.BorderWidth(1.5), s.BorderColor(p.Brand))
 	default:
-		card.Border(1, p.Hairline)
+		card.Style(s.BorderWidth(1), s.BorderColor(p.Hairline))
+		card.Style(s.Hover(s.Background(p.ChipHover), s.BorderWidth(1), s.BorderColor(p.Hairline)))
 	}
 	card.Children(func() {
-		preview := ui.Row(c).Height(40).Radius(7).Background(hex(pal.background)).PaddingStart(8).PaddingEnd(8).Gap(6).AlignItems(ui.Center)
+		preview := ui.Row().Style(s.Height(40), s.Radius(7), s.Background(hex(pal.background)), s.PaddingStart(8), s.PaddingEnd(8), s.Gap(6), s.Align(s.Center))
 		preview.Children(func() {
-			ui.Box(c).Width(3).Height(12).Radius(1).Background(cursor)
-			ui.Text(c, pal.name).FontSize(11).Bold().TextColor(hex(pal.foreground)).MaxLines(1).Ellipsis("…").Grow(1).MinWidth(0).Tooltip(pal.name)
-			ui.Spacer(c)
+			ui.Box().Style(s.Width(3), s.Height(12), s.Radius(1), s.Background(cursor))
+			ui.Text(pal.name).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(hex(pal.foreground)), s.MaxLines(1), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0)).Tooltip(pal.name)
+			ui.Spacer()
 			if selected {
-				ui.Box(c).Width(15).Height(15).Radius(7.5).Background(p.Brand).Center().Children(func() {
+				ui.Box().Style(s.Width(15), s.Height(15), s.Radius(7.5), s.Background(p.Brand), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 					if svg := Chrome("check"); svg != nil {
-						ui.Icon(c, svg).Size(9, 9).TextColor(p.OnInk)
+						ui.Icon(svg).Style(s.Width(9), s.Height(9), s.TextColor(p.OnInk))
 					}
 				})
 			}
 		})
-		ansi := ui.Row(c).Gap(2).Height(8)
+		ansi := ui.Row().Style(s.Gap(2), s.Height(8))
 		ansi.Children(func() {
 			for i, v := range pal.ansi {
 				if i >= 8 {
 					break
 				}
-				ui.Box(c).Grow(1).Height(8).Radius(2).Background(hex(v))
+				ui.Box().Style(s.Grow(1), s.Height(8), s.Radius(2), s.Background(hex(v)))
 			}
 		})
 	})
-	if card.Clicked() && !selected {
-		a.settingsWrite(c, settingsPatch(path, id), writeErr)
-	}
+	card.OnClick(func() {
+		if !selected {
+			a.settingsWrite(settingsPatch(path, id), writeErr)
+		}
+	})
 }
 
 // terminalGround is the fill of the terminal column: the chosen theme's own
 // background, so a theme brings its ground with it, and the card's otherwise.
-func (a *App) terminalGround() ui.Color {
+func (a *App) terminalGround() s.Color {
 	id := "light"
 	dark := false
 	if a.appearance == "dark" || (a.appearance != "light" && a.systemDark) {
@@ -155,16 +157,16 @@ func (a *App) applyTerminalTheme() {
 // from the terminal theme, so the chrome keeps its own colour while a terminal
 // theme paints the sessions: the cards are always lighter than the desk in the
 // light appearance and darker than it in the dark one.
-func (a *App) windowGround() ui.Color {
+func (a *App) windowGround() s.Color {
 	return a.palette.Canvas
 }
 
 // mixColor blends other into base by amount, 0 for base and 1 for other.
-func mixColor(base, other ui.Color, amount float32) ui.Color {
+func mixColor(base, other s.Color, amount float32) s.Color {
 	mix := func(from, to uint8) uint8 {
 		return uint8(float32(from) + (float32(to)-float32(from))*amount + 0.5)
 	}
-	return ui.RGB(mix(base.R, other.R), mix(base.G, other.G), mix(base.B, other.B))
+	return s.RGB(mix(base.R, other.R), mix(base.G, other.G), mix(base.B, other.B))
 }
 
 // groundPalette is the palette whose content fills sit on this build's ground.

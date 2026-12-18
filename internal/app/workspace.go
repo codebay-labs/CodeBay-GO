@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/gitread"
@@ -42,6 +43,7 @@ func (a *App) switchMode(mode workspace.Mode) {
 	a.modeFace[int(a.mode())] = a.dockFace
 	a.editorExpanded = false
 	a.activeMode = mode
+	defer a.refreshModel()
 	a.dockFace = a.modeFace[int(mode)]
 	a.ensureModeState()
 	a.saveWorkspaces()
@@ -141,6 +143,7 @@ func (a *App) ensureCodeFiles() {
 // its open files, the patch it had open and the session tab it was on. Every
 // project keeps its own state, so switching back is where it left off.
 func (a *App) switchProject(id string) {
+	defer a.refreshModel()
 	if id == "" || id == a.activeProject {
 		return
 	}
@@ -391,81 +394,95 @@ const sideSectionHeight float32 = 28
 // codeSidebar is the code mode's rail body under the project block: the
 // project's file tree. The search field opens on a click, so the tree keeps
 // the room when it is idle.
-func (a *App) codeSidebar(c *ui.Context) {
+func (a *App) codeSidebar() {
+	watchUI(func() string {
+		return fmt.Sprintf("%t", a.fileSearchOpen)
+	}, func(string) { a.codeSidebarView() })
+}
+
+func (a *App) codeSidebarView() {
 	p := a.palette
 	project, ok := a.project(a.activeProject)
 	if a.fileSearchOpen {
-		a.fileSearchRow(c)
+		a.fileSearchRow()
 	} else if ok {
-		a.railSearchWell(c, t("搜索文件", "Search files"), nil, func() { a.fileSearchOpen = true }, func() {
-			ui.Text(c, "⌘P").Font(homeMonoFont).FontSize(10).TextColor(p.DrawerFaint)
+		a.railSearchWell(t("搜索文件", "Search files"), nil, func() { a.fileSearchOpen = true }, func() {
+			ui.Text("⌘P").Style(s.Font(homeMonoFont), s.FontSize(10), s.TextColor(p.DrawerFaint))
 		})
 	}
-	ui.Scroll(c).Grow(1).MinHeight(0).Padding(6, 10, 10, 10).Children(func() {
+	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Padding(6, 10, 10, 10)).Children(func() {
 		if !ok {
-			ui.Text(c, t("先添加一个项目。", "Add a project first.")).FontSize(11).TextColor(p.DrawerFaint).Padding(6)
+			ui.Text(t("先添加一个项目。", "Add a project first.")).Style(s.FontSize(11), s.TextColor(p.DrawerFaint), s.Padding(6))
 			return
 		}
 		a.ensurePanels(project)
-		a.fileRows(c, project, a.panelsFor(project.ID))
+		a.fileRows(project, a.panelsFor(project.ID))
 	})
 }
 
 // gitSidebar is the IDEA-style Commit tool window: scope switcher, multi-repo
 // Staging Area tree (Conflicts / Staged / Unstaged / Untracked), and pinned
 // commit form (with AI generation, history, amend, Commit & Commit-and-Push).
-func (a *App) gitSidebar(c *ui.Context) {
+func (a *App) gitSidebar() {
 	p := a.palette
 	project, ok := a.project(a.activeProject)
 	if !ok {
-		ui.Text(c, t("先添加一个项目。", "Add a project first.")).FontSize(11).TextColor(p.DrawerFaint).Padding(6, 12)
+		ui.Text(t("先添加一个项目。", "Add a project first.")).Style(s.FontSize(11), s.TextColor(p.DrawerFaint), s.Padding(6, 12))
 		return
 	}
 	a.ensureWorkbench()
 	a.ensurePanels(project)
-	a.wbScopeHeader(c)
-	ui.Scroll(c).Grow(1).MinHeight(0).Padding(6, 8).Children(func() {
-		a.wbCommitTree(c)
+	st := a.workbench
+	watchModel(a, st.sidebarKey, func(wbSidebarKey) {
+		a.wbScopeHeader()
+		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Padding(6, 8)).Children(func() {
+			type treeKey struct {
+				query    string
+				revision int
+				stage    *diffStageContext
+			}
+			watchModel(a, func() treeKey { return treeKey{a.gitSearch, st.treeRevision, a.diffStage} }, func(treeKey) { a.wbCommitTree() })
+		})
+		a.drawerDivider()
+		a.wbCommitForm()
 	})
-	a.drawerDivider(c)
-	a.wbCommitForm(c)
 }
 
 // gitFaceTabs is the Git list's own three-way switch under the workspace
 // header: a segmented well, one segment raised in front, not three lists
 // stacked. It only swaps the content below it.
-func (a *App) gitFaceTabs(c *ui.Context) {
+func (a *App) gitFaceTabs() {
 	p := a.palette
 	labels := []string{t("变更", "Changes"), t("提交", "Commits"), t("分支", "Branches")}
 	tips := []string{t("工作区更改", "Working tree changes"), t("提交历史", "Commit history"), t("分支管理", "Branch management")}
 	count := a.wbChangeCount()
-	ui.Row(c).Height(32).Padding(2, railGutter).FillWidth().Children(func() {
-		ui.Row(c).Grow(1).Padding(2).Gap(2).Radius(8).Background(p.Chip).Children(func() {
+	ui.Row().Style(s.Height(32), s.Padding(2, railGutter), s.Width(s.Fill)).Children(func() {
+		ui.Row().Style(s.Grow(1), s.Padding(2), s.Gap(2), s.Radius(8), s.Background(p.Chip)).Children(func() {
 			for i, label := range labels {
 				on := a.gitPane == i
-				button := ui.ButtonBase(c).Height(24).Grow(1).Justify(ui.Center).Radius(6).Label(tips[i]).Tooltip(tips[i])
+				button := ui.ButtonBase().Style(s.Height(24), s.Grow(1), s.Justify(s.Center), s.Radius(6)).Label(tips[i]).Tooltip(tips[i])
 				switch {
 				case on:
-					button.Background(p.Tile)
-				case button.Hovered():
-					button.Background(p.Hover)
+					button.Style(s.Background(p.Tile))
+				default:
+					button.Style(s.Hover(s.Background(p.Hover)))
 				}
 				text := p.Muted
 				if on {
 					text = p.Ink
 				}
 				button.Children(func() {
-					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, label).FontSize(11).TextColor(text).MaxLines(1)
+					ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+						ui.Text(label).Style(s.FontSize(11), s.TextColor(text), s.MaxLines(1))
 						if i == 0 && count > 0 {
-							ui.Text(c, fmt.Sprint(count)).FontSize(10).TextColor(p.Faint)
+							ui.Text(fmt.Sprint(count)).Style(s.FontSize(10), s.TextColor(p.Faint))
 						}
 					})
 				})
-				if button.Clicked() {
+				button.OnClick(func() {
 					a.gitPane = i
 					a.saveWorkspaces()
-				}
+				})
 			}
 		})
 	})
@@ -474,47 +491,81 @@ func (a *App) gitFaceTabs(c *ui.Context) {
 // workspaceMain draws the middle column for the current mode. In agent mode
 // the wash is painted here, under the tab strip included: the strip moved out
 // of the session column when it became global, and the wash must follow it.
-func (a *App) workspaceMain(c *ui.Context) {
+func (a *App) workspaceMain() {
 	if a.homeShowsInk() {
-		page := ui.Column(c).Fill().MinWidth(0)
-		fade := page.Animate("home:ink", a.homeInkTarget(), homeInkFadeDuration)
-		page.Draw(func(p *ui.Painter, r ui.Rect) { a.drawHomeInk(p, r, fade) })
-		page.Children(func() { a.workspacePage(c) })
+		page := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0))
+		inkTarget := ui.NewSignal(a.homeInkTarget())
+		fade := ui.AnimateTo(inkTarget.Get, ui.Animation{Duration: homeInkFadeDuration})
+		ui.OnFrame(func(ui.Frame) bool {
+			inkTarget.Set(a.homeInkTarget())
+			page.Repaint()
+			return true
+		})
+		page.Draw(func(p *ui.Painter, r ui.Rect) { a.drawHomeInk(p, r, fade.Peek()) })
+		page.Children(func() { a.workspacePage() })
 		return
 	}
-	a.workspacePage(c)
+	a.workspacePage()
 }
 
 // workspacePage draws the one strip and the current mode's face under it.
-func (a *App) workspacePage(c *ui.Context) {
+func (a *App) workspacePage() {
+	watchUI(func() string { return a.workspacePageKey() }, func(string) { a.workspacePageView() })
+}
+
+func (a *App) workspacePageKey() string {
+	var b []byte
+	b = fmt.Appendf(b, "%d|%s|%s|%s|", a.mode(), a.activeProject, a.activeTab, a.frontKind())
+	if r := a.readerActive; r != nil {
+		b = fmt.Appendf(b, "r:%p:%s:%t:%t:%t|", r, r.path, r.loaded, r.loading, r.markdownPreview)
+	}
+	if d := a.diffActive; d != nil {
+		b = fmt.Appendf(b, "d:%p:%s:%s:%s:%p:%p:%d:%d:%d:%t|", d, d.change.Path, d.commit, d.projectID, d.inlinePatch, a.diff, a.diffChainIdx, len(a.diffChain), a.diffLayout, a.diffWrap)
+	}
+	if c := a.commitActive; c != nil {
+		b = fmt.Appendf(b, "c:%p:%s:%t:%s:%t:%d:%d|", c, c.hash, c.loading, c.err, c.meta != nil, len(c.files), len(c.branches))
+	}
+	if br := a.branchActive; br != nil {
+		b = fmt.Appendf(b, "b:%p:%s:%t:%s:%d|", br, br.name, br.loading, br.err, len(br.commits))
+	}
+	if p := a.panels[a.activeProject]; p != nil {
+		b = fmt.Appendf(b, "p:%p:%t:%t:%s:%d:%s|", p, p.loaded, p.loading, p.branch, len(p.changes), p.err)
+	}
+	if tab := a.runs.Get(a.activeTab); tab != nil {
+		b = fmt.Appendf(b, "a:%p:%t:%s:%s:%d:%d:%t:%s|", tab, tab.agentInspectorExpanded, tab.agentInspectorMode, tab.agentPreviewPath, tab.agentPreviewLine, len(tab.agentPreviewText.Text), tab.agentPreviewBusy, tab.agentStatus)
+	}
+	return string(b)
+}
+
+func (a *App) workspacePageView() {
 	// One strip for every kind of tab, in every mode: switching modes changes
 	// the sidebar, never what the middle column shows.
-	a.globalTabStrip(c)
+	a.globalTabStrip()
 	switch a.frontKind() {
 	case "reader":
-		a.previewView(c)
+		a.previewView()
 	case "diff":
-		a.diffView(c)
+		a.diffView()
 	case "commit":
-		a.commitTabView(c)
+		a.commitTabView()
 	case "branch":
-		a.branchTabView(c)
+		a.branchTabView()
 	case "workbench":
-		a.gitMain(c)
+		a.gitMain()
 	case "run":
-		a.agentMain(c)
+		a.agentMain()
 	case "channels":
-		a.channelsMain(c)
+		a.channelsMain()
 	default:
 		switch a.mode() {
 		case workspace.Code:
-			a.codeEmpty(c)
+			a.codeEmpty()
 		case workspace.Git:
-			a.gitEmpty(c)
+			a.gitEmpty()
 		case workspace.Channels:
-			a.channelsEmpty(c)
+			a.channelsEmpty()
 		default:
-			a.agentMain(c)
+			a.agentMain()
 		}
 	}
 }
@@ -523,50 +574,54 @@ func (a *App) workspacePage(c *ui.Context) {
 // painted by workspaceMain. When the active Agent tab expands its Inspector to
 // full width, the inspector temporarily occupies this column with a clear
 // return bar back to the conversation.
-func (a *App) agentMain(c *ui.Context) {
-	main := ui.Column(c).Direction(ui.LeftToRight).FillWidth().Grow(1).MinWidth(0).MinHeight(0)
+func (a *App) agentMain() {
+	main := ui.Column().Direction(ui.LeftToRight).Style(s.Width(s.Fill), s.Grow(1), s.MinWidth(0), s.MinHeight(0))
 	main.Children(func() {
 		if tab := a.activeExpandedInspectorTab(); tab != nil {
-			a.agentExpandedInspectorView(c, tab)
+			a.agentExpandedInspectorView(tab)
 			return
 		}
-		a.terminalView(c)
+		a.terminalView()
 	})
 }
 
 // codeEmpty is the code mode's blank page: it explains the one way in rather
 // than offering a button that does nothing.
-func (a *App) codeEmpty(c *ui.Context) {
+func (a *App) codeEmpty() {
 	p := a.palette
-	ui.Column(c).Fill().Center().Gap(8).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
 		if icon := Chrome("folder"); icon != nil {
-			ui.Icon(c, icon).Size(26, 26).TextColor(p.Faint)
+			ui.Icon(icon).Style(s.Width(26), s.Height(26), s.TextColor(p.Faint))
 		}
-		ui.Text(c, t("还没有打开的文件", "No file open")).FontSize(13).Bold().TextColor(p.Muted)
-		ui.Text(c, t("在左侧项目文件里选一个文件。", "Pick a file in the project files on the left.")).
-			FontSize(11).TextColor(p.Faint).TextAlign(ui.Center).MaxWidth(320)
+		ui.Text(t("还没有打开的文件", "No file open")).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(p.Muted))
+		ui.Text(t("在左侧项目文件里选一个文件。", "Pick a file in the project files on the left.")).
+			Style(s.FontSize(11), s.TextColor(p.Faint), s.TextAlign(s.Center), s.MaxWidth(320))
 	})
 }
 
 // gitEmpty is the Git mode's blank page once its tab is closed: one button
 // brings the workbench back.
-func (a *App) gitEmpty(c *ui.Context) {
+func (a *App) gitEmpty() {
 	p := a.palette
-	ui.Column(c).Fill().Center().Gap(8).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
 		if icon := Chrome("git-branch"); icon != nil {
-			ui.Icon(c, icon).Size(26, 26).TextColor(p.Faint)
+			ui.Icon(icon).Style(s.Width(26), s.Height(26), s.TextColor(p.Faint))
 		}
-		ui.Text(c, t("Git 工作台已关闭", "Git workbench closed")).FontSize(13).Bold().TextColor(p.Muted)
-		if ui.Button(c, t("打开 Git 工作台", "Open Git workbench")).FontSize(12).Clicked() {
+		ui.Text(t("Git 工作台已关闭", "Git workbench closed")).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(p.Muted))
+		ui.Button(t("打开 Git 工作台", "Open Git workbench")).Style(s.FontSize(12)).OnClick(func() {
 			a.openWorkbenchTab()
-		}
+		})
 	})
 }
 
 // gitMain draws the wide IDEA Git Workbench: top VCS bar (Branches popup, view
 // switcher, Fetch All, Update Project, Push Commits), followed by the active
 // main view (3-column Git Log, live Preview Diff, Stash Manager, or Branch Graph).
-func (a *App) gitMain(c *ui.Context) {
+func (a *App) gitMain() {
+	a.ensureWorkbench()
+	watchModel(a, a.wbMainKey, func(wbMainKey) { a.gitMainContent() })
+}
+func (a *App) gitMainContent() {
 	a.ensureWorkbench()
 	st := a.workbench
 	if st == nil {
@@ -581,57 +636,59 @@ func (a *App) gitMain(c *ui.Context) {
 	}
 	st.commitWidth = wbClamp(st.commitWidth, wbCommitMinWidth, wbCommitMaxWidth)
 	st.detailsWidth = wbClamp(st.detailsWidth, wbDetailsMinWidth, wbDetailsMaxWidth)
-	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
-		a.gitTopBar(c)
-		ui.Box(c).Height(1).Background(p.Separator)
-		ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+		a.gitTopBar()
+		ui.Box().Style(s.Height(1), s.Background(p.Separator))
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 			switch st.mainView {
 			case wbViewPreviewDiff:
-				a.wbPreviewDiffView(c)
+				a.wbPreviewDiffView()
 			case wbViewStash:
-				a.wbStashView(c)
+				a.wbStashView()
 			case wbViewBranches:
 				if project, ok := a.project(a.activeProject); ok {
 					a.ensurePanels(project)
-					a.gitBranchesMain(c, project)
+					a.gitBranchesMain(project)
 				}
 			default:
-				a.wbLogWorkbench(c)
+				a.wbLogWorkbench()
 			}
 		})
-		a.wbSaveWidths(c)
+		a.wbSaveWidths()
 	})
 }
 
 // wbAllModals renders all active Git workbench modals on top of the window.
-func (a *App) wbAllModals(c *ui.Context) {
+func (a *App) wbAllModals() {
 	if a.workbench == nil {
 		return
 	}
-	a.wbPushModal(c)
-	a.wbUpdateModal(c)
-	a.wbRollbackModal(c)
-	a.wbStashModal(c)
-	a.wbConflictModalView(c)
-	a.wbNewBranchModal(c)
-	a.wbNewTagModal(c)
-	a.wbRebaseModal(c)
-	a.wbConfirmModal(c)
+	watchModel(a, a.wbDialogKey, func(wbDialogKey) {
+		a.wbPushModal()
+		a.wbUpdateModal()
+		a.wbRollbackModal()
+		a.wbStashModal()
+		a.wbConflictModalView()
+		a.wbNewBranchModal()
+		a.wbNewTagModal()
+		a.wbRebaseModal()
+		a.wbConfirmModal()
+	})
 }
 
 // gitTopBar is the IDEA Git workbench bar: Branches aggregate popup, sub-view
 // switcher (Git Log / Preview Diff / Stash / Branch Graph), and multi-repo
 // Fetch All, Update Project (⌘T), and Push Commits (⌘⇧K) buttons.
-func (a *App) gitTopBar(c *ui.Context) {
+func (a *App) gitTopBar() {
 	st := a.workbench
 	p := a.palette
 	ahead, behind := a.wbTotalDrift()
 	stashes := a.wbTotalStashes()
 
-	ui.Row(c).Height(wbTopBarHeight).Padding(0, 12).Gap(8).AlignItems(ui.Center).Children(func() {
-		a.wbBranchesCapsule(c)
+	ui.Row().Style(s.Height(wbTopBarHeight), s.Padding(0, 12), s.Gap(8), s.Align(s.Center)).Children(func() {
+		a.wbBranchesCapsule()
 
-		ui.Box(c).Width(1).Height(18).Background(p.Separator)
+		ui.Box().Style(s.Width(1), s.Height(18), s.Background(p.Separator))
 
 		// Segmented view switcher
 		views := []struct {
@@ -643,122 +700,123 @@ func (a *App) gitTopBar(c *ui.Context) {
 			{wbViewStash, fmt.Sprintf("Stash (%d)", stashes)},
 			{wbViewBranches, t("分支", "Branches")},
 		}
-		ui.Row(c).Padding(2).Gap(2).Radius(7).Background(p.Chip).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Row().Style(s.Padding(2), s.Gap(2), s.Radius(7), s.Background(p.Chip), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 			for _, v := range views {
 				v := v
 				on := st.mainView == v.id
-				btn := ui.ButtonBase(c).Height(toolButtonSize-4).Padding(0, 9).Radius(5).Justify(ui.Center).AlignItems(ui.Center).Shrink(0).Label(v.label)
+				btn := ui.ButtonBase().Style(s.Height(toolButtonSize-4), s.Padding(0, 9), s.Radius(5), s.Justify(s.Center), s.Align(s.Center), s.NoShrink(true)).Label(v.label)
 				switch {
 				case on:
-					btn.Background(p.Tile)
-				case btn.Hovered():
-					btn.Background(p.Hover)
+					btn.Style(s.Background(p.Tile))
+				default:
+					btn.Style(s.Hover(s.Background(p.Hover)))
 				}
 				ink := p.Muted
 				if on {
 					ink = p.Ink
 				}
 				btn.Children(func() {
-					txt := ui.Text(c, v.label).FontSize(actionFont).TextColor(ink).SingleLine()
+					txt := ui.Text(v.label).Style(s.FontSize(actionFont), s.TextColor(ink), s.SingleLine(true))
 					if on {
-						txt.Bold()
+						txt.Style(s.FontWeight(s.Bold))
 					}
 				})
-				if btn.Clicked() {
+				btn.OnClick(func() {
 					st.mainView = v.id
+					a.refreshModel()
 					if v.id == wbViewPreviewDiff && a.diff == nil && !a.diffPending {
 						if chain := a.wbWorkingDiffChain(); len(chain) > 0 {
 							a.openWBPreviewDiff(chain[0].project, chain[0].change)
 						}
 					}
-				}
+				})
 			}
 		})
 
-		ui.Spacer(c)
+		ui.Spacer()
 
 		if st.loading || st.busy {
-			ui.Text(c, t("处理中…", "Working…")).FontSize(metaFont).TextColor(p.Faint).Shrink(0)
+			ui.Text(t("处理中…", "Working…")).Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.NoShrink(true))
 		}
 
 		if len(st.repos) > 0 {
-			a.tintButton(c, "refresh", t("抓取", "Fetch"), p.Cyan, st.busy, a.wbFetchAllRepos).Shrink(0)
+			a.tintButton("refresh", t("抓取", "Fetch"), p.Cyan, st.busy, a.wbFetchAllRepos).Style(s.NoShrink(true))
 
 			pullLabel := t("更新", "Update")
 			if behind > 0 {
 				pullLabel = fmt.Sprintf("%s ↓%d", pullLabel, behind)
 			}
-			a.tintButton(c, "arrow-down", pullLabel, p.Green, st.busy, a.openWBUpdateModal).Shrink(0)
+			a.tintButton("arrow-down", pullLabel, p.Green, st.busy, a.openWBUpdateModal).Style(s.NoShrink(true))
 
 			pushLabel := t("推送", "Push")
 			if ahead > 0 {
 				pushLabel = fmt.Sprintf("%s ↑%d", pushLabel, ahead)
 			}
-			a.tintButton(c, "arrow-up", pushLabel, p.Brand, st.busy, func() {
+			a.tintButton("arrow-up", pushLabel, p.Brand, st.busy, func() {
 				a.openWBPushModal(nil)
-			}).Shrink(0)
+			}).Style(s.NoShrink(true))
 		}
 
-		a.iconButton(c, "refresh", t("刷新全部仓库 (⌘R)", "Refresh all repositories (⌘R)"), a.refreshWorkbench)
+		a.iconButton("refresh", t("刷新全部仓库 (⌘R)", "Refresh all repositories (⌘R)"), a.refreshWorkbench)
 	})
 }
 
 // remoteConnectionView is the whole body while a remote project has no
 // daemon: no rail, drawer, tabs or stale panels behind it.
-func (a *App) remoteConnectionView(c *ui.Context, host, root string) {
+func (a *App) remoteConnectionView(host, root string) {
 	p := a.palette
 	connecting, failure := a.remoteConnection(host)
 	if failure == "" {
 		a.kickRemoteConnect(host)
 	}
-	ui.Column(c).Fill().Center().Gap(10).Padding(0, 24, 0, 24).Children(func() {
-		ui.Text(c, t("远程项目", "Remote project")).FontSize(11).TextColor(p.Faint)
-		ui.Text(c, host).FontSize(20).Bold().TextColor(p.Ink)
-		ui.Text(c, root).FontSize(11).TextColor(p.Muted).MaxWidth(620).MaxLines(1).Ellipsis("…")
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(10), s.Padding(0, 24, 0, 24)).Children(func() {
+		ui.Text(t("远程项目", "Remote project")).Style(s.FontSize(11), s.TextColor(p.Faint))
+		ui.Text(host).Style(s.FontSize(20), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+		ui.Text(root).Style(s.FontSize(11), s.TextColor(p.Muted), s.MaxWidth(620), s.MaxLines(1), s.Ellipsis("…"))
 		if failure == "" || connecting {
-			ui.Text(c, fmt.Sprintf(t("正在连接 %s…", "Connecting to %s…"), host)).
-				FontSize(13).TextColor(p.Muted).Padding(0, 8, 0, 0)
-			ui.Text(c, t("首次连接会自动安装远程服务，可能需要一分钟。", "The first connect installs the remote service and can take a minute.")).
-				FontSize(11).TextColor(p.Faint).TextAlign(ui.Center).MaxWidth(520)
+			ui.Textf(t("正在连接 %s…", "Connecting to %s…"), host).
+				Style(s.FontSize(13), s.TextColor(p.Muted), s.Padding(0, 8, 0, 0))
+			ui.Text(t("首次连接会自动安装远程服务，可能需要一分钟。", "The first connect installs the remote service and can take a minute.")).
+				Style(s.FontSize(11), s.TextColor(p.Faint), s.TextAlign(s.Center), s.MaxWidth(520))
 		} else {
-			ui.Text(c, t("连接失败", "Connection failed")).FontSize(16).Bold().TextColor(p.Ink).Padding(0, 8, 0, 0)
-			ui.Text(c, t("远程内容已隐藏，请检查网络或 SSH 配置后重试。", "Remote content is hidden; check the network or SSH config, then retry.")).
-				FontSize(11).TextColor(p.Muted).TextAlign(ui.Center).MaxWidth(520)
-			ui.Text(c, failure).FontSize(10.5).TextColor(p.Faint).TextAlign(ui.Center).
-				MaxWidth(680).MaxLines(10)
-			ui.Row(c).Gap(8).Padding(0, 8, 0, 0).Children(func() {
-				if ui.Button(c, t("重试", "Retry")).FontSize(11).Clicked() {
+			ui.Text(t("连接失败", "Connection failed")).Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.Padding(0, 8, 0, 0))
+			ui.Text(t("远程内容已隐藏，请检查网络或 SSH 配置后重试。", "Remote content is hidden; check the network or SSH config, then retry.")).
+				Style(s.FontSize(11), s.TextColor(p.Muted), s.TextAlign(s.Center), s.MaxWidth(520))
+			ui.Text(failure).Style(s.FontSize(10.5), s.TextColor(p.Faint), s.TextAlign(s.Center), s.MaxWidth(680), s.MaxLines(10))
+			ui.Row().Style(s.Gap(8), s.Padding(0, 8, 0, 0)).Children(func() {
+				ui.Button(t("重试", "Retry")).Style(s.FontSize(11)).OnClick(func() {
 					a.retryRemoteConnect(host)
-				}
-				if a.remotePasswordPrompt(host) && ui.Button(c, t("输入密码…", "Password…")).FontSize(11).Clicked() {
-					a.pwModalHost = host
+				})
+				if a.remotePasswordPrompt(host) {
+					ui.Button(t("输入密码…", "Password…")).Style(s.FontSize(11)).OnClick(func() {
+						a.pwModalHost = host
+					})
 				}
 			})
 		}
-		if ui.Button(c, t("返回项目管理", "Back to projects")).Clicked() {
+		ui.Button(t("返回项目管理", "Back to projects")).OnClick(func() {
 			a.navigate(workspace.Projects)
-		}
-		a.remoteLogPanel(c, host)
+		})
+		a.remoteLogPanel(host)
 	})
 }
 
 // remoteLogPanel shows the live bootstrap log the way VS Code's Remote SSH
 // output does: one line per step, the failure at the end, scrollable.
-func (a *App) remoteLogPanel(c *ui.Context, host string) {
+func (a *App) remoteLogPanel(host string) {
 	p := a.palette
 	logText := remoteLogTail(host)
-	ui.Column(c).FillWidth().MaxWidth(760).Height(280).Padding(10, 12).Gap(6).
-		Radius(10).Background(p.Surface).Border(1, p.Separator).Clip().Children(func() {
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, t("连接日志", "Connection log")).FontSize(11).Bold().TextColor(p.Ink)
-			ui.Spacer(c)
-			if ui.Button(c, t("打开日志", "Open log")).FontSize(10).Clicked() {
+	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(760), s.Height(280), s.Padding(10, 12), s.Gap(6), s.Radius(10), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Separator), s.Overflow(s.Clip)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(t("连接日志", "Connection log")).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+			ui.Spacer()
+			ui.Button(t("打开日志", "Open log")).Style(s.FontSize(10)).OnClick(func() {
 				_ = openRemoteLog()
-			}
+			})
 		})
 		if logText == "" {
-			ui.Text(c, t("等待连接日志…", "Waiting for the connection log…")).
-				FontSize(10.5).TextColor(p.Faint).Padding(2, 0)
+			ui.Text(t("等待连接日志…", "Waiting for the connection log…")).
+				Style(s.FontSize(10.5), s.TextColor(p.Faint), s.Padding(2, 0))
 			return
 		}
 		if a.remoteLogHost != host {
@@ -767,11 +825,10 @@ func (a *App) remoteLogPanel(c *ui.Context, host string) {
 		}
 		if a.remoteLogSeen != len(logText) {
 			a.remoteLogSeen = len(logText)
-			a.remoteLogScroll.Y = math.MaxFloat32
+			a.remoteLogScroll.ScrollTo(0, math.MaxFloat32)
 		}
-		ui.Scroll(c).Grow(1).MinHeight(0).TrackScroll(&a.remoteLogScroll).Children(func() {
-			ui.Text(c, logText).Font("SF Mono, Menlo, monospace").FontSize(10.5).
-				TextColor(p.Muted).Selectable().FillWidth()
+		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)).TrackScroll(&a.remoteLogScroll).Children(func() {
+			ui.Text(logText).Style(s.Font("SF Mono, Menlo, monospace"), s.FontSize(10.5), s.TextColor(p.Muted), s.Width(s.Fill)).Selectable()
 		})
 	})
 }
@@ -787,7 +844,7 @@ type paneResizeOvershootKey struct{}
 // and the dock out. Both side panes animate smoothly without changing the
 // parent chain of workspaceMain, so collapsing or expanding never remounts
 // message lists, markdown caches, scroll offsets, or input focus.
-func (a *App) workspaceBody(c *ui.Context) {
+func (a *App) workspaceBody() {
 	if a.mode() != workspace.Projects && a.mode() != workspace.Channels {
 		if project, ok := a.project(a.activeProject); ok && project.Remote != "" && a.remoteBackendFor(project.Remote) == nil {
 			a.kickRemoteConnect(project.Remote)
@@ -796,7 +853,7 @@ func (a *App) workspaceBody(c *ui.Context) {
 			// normal workspace (footer progress bar); only a first connect or a
 			// failure takes the whole page.
 			if !a.remoteInstalled(project.Remote) || failure != "" {
-				a.remoteConnectionView(c, project.Remote, project.Path)
+				a.remoteConnectionView(project.Remote, project.Path)
 				return
 			}
 		}
@@ -804,89 +861,114 @@ func (a *App) workspaceBody(c *ui.Context) {
 	a.restoreRailWidth()
 	a.railWidth = railWidthClamp(a.resolvedRailWidth())
 
-	body := ui.Row(c.Key("workspace-body")).Grow(1).MinWidth(0).AlignItems(ui.Stretch)
-	railTarget := float32(1)
+	body := ui.Row().Key("workspace-body").Style(s.Grow(1), s.MinWidth(0), s.Align(s.Stretch))
+	railInitial := float32(1)
 	if a.railCollapsed {
-		railTarget = 0
+		railInitial = 0
 	}
-	railOpen := body.Animate("workspace:rail-open", railTarget, paneSlideDuration)
+	railTarget := ui.NewSignal[float32](railInitial)
+	railWidth := ui.NewSignal(railWidthClamp(a.resolvedRailWidth()))
+	railOpen := ui.AnimateTo(railTarget.Get, ui.Animation{Duration: paneSlideDuration})
+	ui.OnFrame(func(ui.Frame) bool {
+		target := float32(1)
+		if a.railCollapsed {
+			target = 0
+		}
+		railTarget.Set(target)
+		railWidth.Set(a.railWidth)
+		return true
+	})
 
 	body.Children(func() {
-		a.activityRail(c)
+		a.activityRail()
 
-		drawerW := a.railWidth * railOpen
-		railSlot := ui.Box(c.Key("rail-drawer-slot")).Width(drawerW).FillHeight().Shrink(0)
-		if railOpen < 0.999 {
-			railSlot.Clip()
-		}
+		railSlot := ui.Box().Key("rail-drawer-slot").Style(s.Width(func() float32 { return railWidth.Get() * railOpen.Get() }), s.Height(s.Fill), s.NoShrink(true), s.Overflow(s.Clip))
 		railSlot.Children(func() {
-			if railOpen <= 0.001 {
-				return
-			}
-			inner := ui.Row(c.Key("rail-drawer-inner")).Width(a.railWidth).FillHeight().AlignItems(ui.Stretch)
-			if railOpen < 0.999 {
-				inner.Translate(drawerW-a.railWidth, 0).Opacity(0.15 + 0.85*railOpen)
-			}
+			inner := ui.Row().Key("rail-drawer-inner").Style(s.Width(func() float32 { return railWidth.Get() }), s.Height(s.Fill), s.Align(s.Stretch), s.X(func() float32 { return railWidth.Get()*railOpen.Get() - railWidth.Get() })).Style(ui.LiveOpacity(func() float32 {
+				v := railOpen.Get()
+				if v >= 0.999 {
+					return 1
+				}
+				return 0.15 + 0.85*v
+			}))
 			inner.Children(func() {
-				a.drawer(c)
+				ui.Show(func() bool { return railOpen.Get() > 0.001 }, func() { a.drawer() })
 			})
 		})
 
-		gapW := cardInset + (homeColumnGap-cardInset)*railOpen
-		a.railResizeGap(c, gapW, !a.railCollapsed && railOpen >= 0.999, body.Bounds().W)
-
-		ui.Row(c.Key("workspace-main-card")).Grow(1).FillHeight().MinWidth(0).AlignItems(ui.Stretch).
-			PaddingY(cardInset).PaddingEnd(cardInset).Children(func() {
-			card := a.card(ui.Row(c.Key("workspace-card-surface")), a.terminalGround()).Grow(1).MinWidth(0).AlignItems(ui.Stretch)
-			if a.mode() == workspace.Projects {
-				card.Children(func() { a.projectHub(c, body.Bounds().W-activityRailWidth-drawerW-gapW-cardInset) })
+		gapW := func() float32 { return cardInset + (homeColumnGap-cardInset)*railOpen.Get() }
+		watchUI(func() bool { return !a.railCollapsed && railOpen.Get() >= 0.999 }, func(open bool) {
+			if !open {
+				ui.Box().Key("rail-gap").Style(s.Width(gapW), s.Height(s.Fill), s.NoShrink(true))
 				return
 			}
-			dockHidden := a.dockCollapsed || a.frontKind() == "workbench" || a.activeExpandedInspectorTab() != nil
-			if a.mode() == workspace.Code {
-				dockHidden = a.editorCollapsed
+			a.railResizeGap(gapW, func() bool { return true }, body.Bounds().W)
+		})
+
+		ui.Row().Key("workspace-main-card").Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0), s.Align(s.Stretch), s.Padding(cardInset, 0, cardInset, 0), s.PaddingEnd(cardInset)).Children(func() {
+			card := a.card(ui.Row().Key("workspace-card-surface"), a.terminalGround()).Style(s.Grow(1), s.MinWidth(0), s.Align(s.Stretch))
+			if a.mode() == workspace.Projects {
+				card.Children(func() {
+					a.projectHub(func() float32 {
+						return body.Bounds().W - activityRailWidth - railWidth.Get()*railOpen.Get() - gapW() - cardInset
+					})
+				})
+				return
 			}
-			if a.mode() == workspace.Agent && a.editorExpanded && a.activeInspectorTab() == nil {
-				dockHidden = true
+			dockHiddenNow := func() bool {
+				hidden := a.dockCollapsed || a.frontKind() == "workbench" || a.activeExpandedInspectorTab() != nil
+				if a.mode() == workspace.Code {
+					hidden = a.editorCollapsed
+				}
+				if a.mode() == workspace.Agent && a.editorExpanded && a.activeInspectorTab() == nil {
+					hidden = true
+				}
+				return hidden
 			}
-			dockTarget := float32(1)
-			if dockHidden {
-				dockTarget = 0
-			}
-			dockOpen := card.Animate("workspace:dock-open", dockTarget, paneSlideDuration)
 			dockPtr, dockMin, dockMax, dockReset, persistDock := a.dockWidthSpec()
+			dockInitial := float32(1)
+			if dockHiddenNow() {
+				dockInitial = 0
+			}
+			dockTarget := ui.NewSignal[float32](dockInitial)
+			dockWidth := ui.NewSignal(*dockPtr)
+			ui.OnFrame(func(ui.Frame) bool {
+				target := float32(1)
+				if dockHiddenNow() {
+					target = 0
+				}
+				dockTarget.Set(target)
+				dockWidth.Set(*dockPtr)
+				return true
+			})
+			dockOpen := ui.AnimateTo(dockTarget.Get, ui.Animation{Duration: paneSlideDuration})
 
 			card.Children(func() {
-				ui.Column(c.Key("workspace-main-pane")).Direction(ui.LeftToRight).Grow(1).FillHeight().MinWidth(0).Children(func() {
-					a.workspaceMain(c)
+				ui.Column().Key("workspace-main-pane").Direction(ui.LeftToRight).Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0)).Children(func() {
+					a.workspaceMain()
 				})
-				a.dockResizeDivider(c, dockPtr, dockMin, dockMax, dockReset, dockOpen, !dockHidden && dockOpen >= 0.999, card.Bounds().W)
+				a.dockResizeDivider(dockPtr, dockMin, dockMax, dockReset, dockOpen.Get, func() bool { return !dockHiddenNow() && dockOpen.Get() >= 0.999 }, card.Bounds().W)
 
-				dockFullW := *dockPtr
-				dockW := dockFullW * dockOpen
-				dockSlot := ui.Box(c.Key("dock-pane-slot")).Width(dockW).FillHeight().Shrink(0)
-				if dockOpen < 0.999 {
-					dockSlot.Clip()
-				}
+				dockSlot := ui.Box().Key("dock-pane-slot").Style(s.Width(func() float32 { return dockWidth.Get() * dockOpen.Get() }), s.Height(s.Fill), s.NoShrink(true), s.Overflow(s.Clip))
 				dockSlot.Children(func() {
-					if dockOpen <= 0.001 {
-						return
-					}
-					inner := ui.Row(c.Key("dock-pane-inner")).Width(dockFullW).FillHeight().AlignItems(ui.Stretch)
-					if dockOpen < 0.999 {
-						inner.Opacity(0.15 + 0.85*dockOpen)
-					}
+					inner := ui.Row().Key("dock-pane-inner").Style(s.Width(func() float32 { return dockWidth.Get() }), s.Height(s.Fill), s.Align(s.Stretch), s.X(func() float32 { return dockWidth.Get()*dockOpen.Get() - dockWidth.Get() })).Style(ui.LiveOpacity(func() float32 {
+						v := dockOpen.Get()
+						if v >= 0.999 {
+							return 1
+						}
+						return 0.15 + 0.85*v
+					}))
 					inner.Children(func() {
-						a.dockBody(c)
+						a.dockBody()
 					})
 				})
 			})
-			if persistDock && !dockHidden {
-				a.saveSettledDockWidth(c)
+			if persistDock && !dockHiddenNow() {
+				a.saveSettledDockWidth()
 			}
 		})
 		if !a.railCollapsed {
-			a.saveSettledRailWidth(c)
+			a.saveSettledRailWidth()
 		}
 	})
 }
@@ -895,12 +977,12 @@ func (a *App) workspaceBody(c *ui.Context) {
 // the main workspace card. When the drawer is open and settled, dragging it
 // resizes the drawer within [railMinWidth, railMaxWidth] and double-clicking
 // resets it to the default railWidth.
-func (a *App) railResizeGap(c *ui.Context, gapW float32, active bool, bodyW float32) {
-	gap := ui.Box(c.Key("rail-gap")).Width(gapW).FillHeight().Shrink(0)
-	if !active {
+func (a *App) railResizeGap(gapW func() float32, active func() bool, bodyW float32) {
+	gap := ui.Box().Key("rail-gap").Style(s.Width(gapW), s.Height(s.Fill), s.NoShrink(true))
+	if !active() {
 		return
 	}
-	gap.Focusable().Role(ui.RoleSplitter).Label(t("调整侧边栏宽度", "Resize sidebar")).Cursor(ui.CursorResizeEW)
+	gap.Focusable().Role(ui.RoleSplitter).Label(t("调整侧边栏宽度", "Resize sidebar")).Style(s.Cursor(s.CursorResizeEW))
 	maxW := railMaxWidth
 	if bodyW > 0 {
 		if avail := bodyW - activityRailWidth - homeColumnGap - 420; avail < maxW {
@@ -916,47 +998,38 @@ func (a *App) railResizeGap(c *ui.Context, gapW float32, active bool, bodyW floa
 		}
 		return v
 	}
-	overshoot := ui.Local(gap, paneResizeOvershootKey{}, func() float32 { return 0 })
-	if gap.DoubleClicked() {
-		gap.Focus()
-		*overshoot = 0
-		a.railWidth = clamp(railWidth)
-	}
-	dx, _, held := gap.Dragged()
-	if !held {
-		*overshoot = 0
-	} else {
-		gap.Focus()
-		if dx != 0 {
-			want := a.railWidth + dx + *overshoot
-			clamped := clamp(want)
-			*overshoot = want - clamped
-			a.railWidth = clamped
-		}
-	}
-	if gap.Shortcut(0, ui.KeyLeft) {
+	held := paneDrag(gap, gap, &a.railWidth, railWidth, 1, clamp)
+	gap.OnShortcut(0, ui.KeyLeft, func() {
 		a.railWidth = clamp(a.railWidth - paneResizeStep)
-	}
-	if gap.Shortcut(0, ui.KeyRight) {
+	})
+	gap.OnShortcut(0, ui.KeyRight, func() {
 		a.railWidth = clamp(a.railWidth + paneResizeStep)
-	}
-	if held || gap.Hovered() {
-		accent := a.palette.Brand
-		gap.Draw(func(p *ui.Painter, r ui.Rect) {
-			p.Fill(ui.Rect{X: r.X + r.W/2 - 0.5, Y: r.Y, W: 1, H: r.H}, accent, 0)
-		})
-	}
+	})
+	hover := hoverSignal(gap)
+	accent := a.palette.Brand
+	ui.Effect(func() {
+		_ = held.Get()
+		_ = hover.Get()
+		gap.Repaint()
+	})
+	gap.Draw(func(p *ui.Painter, r ui.Rect) {
+		if !held.Peek() && !hover.Peek() {
+			return
+		}
+		p.Fill(ui.Rect{X: r.X + r.W/2 - 0.5, Y: r.Y, W: 1, H: r.H}, accent, 0)
+	})
 }
 
 // dockResizeDivider renders the 1px hairline between the main workspace and the
 // right dock, plus an invisible 7px drag handle when the dock is settled open.
-func (a *App) dockResizeDivider(c *ui.Context, dockPtr *float32, minW, maxW, resetW, dockOpen float32, active bool, cardW float32) {
-	divW := float32(0)
-	if dockOpen > 0.001 {
-		divW = 1
-	}
-	div := ui.Box(c.Key("dock-divider")).Width(divW).FillHeight().Shrink(0)
-	if dockOpen <= 0.001 {
+func (a *App) dockResizeDivider(dockPtr *float32, minW, maxW, resetW float32, dockOpen func() float32, active func() bool, cardW float32) {
+	div := ui.Box().Key("dock-divider").Style(s.Width(func() float32 {
+		if dockOpen() > 0.001 {
+			return 1
+		}
+		return 0
+	}), s.Height(s.Fill), s.NoShrink(true))
+	if !active() {
 		return
 	}
 	effectiveMax := maxW
@@ -974,47 +1047,61 @@ func (a *App) dockResizeDivider(c *ui.Context, dockPtr *float32, minW, maxW, res
 		}
 		return v
 	}
-	held := false
-	hovered := div.Hovered()
-	if active {
+	held := ui.NewSignal(false)
+	hovered := hoverSignal(div)
+	if active() {
 		div.Focusable().Role(ui.RoleSplitter).Label(t("调整右侧栏宽度", "Resize dock"))
-		overshoot := ui.Local(div, paneResizeOvershootKey{}, func() float32 { return 0 })
 		div.Children(func() {
-			handle := ui.Box(c.Key("dock-divider-handle")).Absolute().Top(0).Bottom(0).Left(-3).Width(7).Cursor(ui.CursorResizeEW)
-			if handle.Hovered() {
-				hovered = true
-			}
-			if handle.DoubleClicked() {
-				div.Focus()
-				*overshoot = 0
-				*dockPtr = clamp(resetW)
-			}
-			var dx float32
-			dx, _, held = handle.Dragged()
-			if !held {
-				*overshoot = 0
-			} else {
-				div.Focus()
-				if dx != 0 {
-					want := *dockPtr - dx + *overshoot
-					clamped := clamp(want)
-					*overshoot = want - clamped
-					*dockPtr = clamped
-				}
-			}
+			handle := ui.Box().Key("dock-divider-handle").Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Left(-3), s.Width(7), s.Cursor(s.CursorResizeEW))
+			hovered = hoverSignal(handle)
+			held = paneDrag(handle, div, dockPtr, resetW, -1, clamp)
 		})
-		if div.Shortcut(0, ui.KeyLeft) {
+		div.OnShortcut(0, ui.KeyLeft, func() {
 			*dockPtr = clamp(*dockPtr + paneResizeStep)
-		}
-		if div.Shortcut(0, ui.KeyRight) {
+		})
+		div.OnShortcut(0, ui.KeyRight, func() {
 			*dockPtr = clamp(*dockPtr - paneResizeStep)
+		})
+	}
+	div.Style(s.Background(func() s.Color {
+		lineColor := a.palette.Separator
+		if active() && (held.Get() || hovered.Get()) {
+			lineColor = a.palette.Brand
+		} else if v := dockOpen(); v < 0.999 {
+			lineColor.A = uint8(float32(lineColor.A) * v)
 		}
-	}
-	lineColor := a.palette.Separator
-	if active && (held || hovered) {
-		lineColor = a.palette.Brand
-	} else if dockOpen < 0.999 {
-		lineColor.A = uint8(float32(lineColor.A) * dockOpen)
-	}
-	div.Background(lineColor)
+		return lineColor
+	}))
+}
+
+func hoverSignal(el ui.Element) *ui.Signal[bool] {
+	v := ui.NewSignal(false)
+	el.OnHover(func(b bool) { v.Set(b) })
+	return v
+}
+
+func paneDrag(el, focus ui.Element, width *float32, reset, sign float32, clamp func(float32) float32) *ui.Signal[bool] {
+	held := ui.NewSignal(false)
+	var start, base float32
+	el.OnPointer(func(e ui.PointerEvent) {
+		switch e.Kind {
+		case ui.PointerPress:
+			if e.Button != 0 {
+				return
+			}
+			focus.Focus()
+			if e.Clicks == 2 {
+				*width = clamp(reset)
+			}
+			start, base = e.Window.X, *width
+			held.Set(true)
+		case ui.PointerMove:
+			if held.Get() {
+				*width = clamp(base + sign*(e.Window.X-start))
+			}
+		default:
+			held.Set(false)
+		}
+	})
+	return held
 }

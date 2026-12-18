@@ -1,8 +1,10 @@
 package app
 
 import (
+	"fmt"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
@@ -56,8 +58,8 @@ func (a *App) drawHomeInk(p *ui.Painter, r ui.Rect, fade float32) {
 		return
 	}
 	ground := a.terminalGround()
-	veilOf := func(alpha float32) ui.Color {
-		return ui.RGBA(ground.R, ground.G, ground.B, alpha)
+	veilOf := func(alpha float32) s.Color {
+		return s.RGBA(ground.R, ground.G, ground.B, alpha)
 	}
 	p.Clip(r, cardRadius, func() {
 		// One DIP in from the edge keeps the card's own rule and radius clean.
@@ -102,33 +104,30 @@ func homeInkVeil(dark bool, width float32) float32 {
 }
 
 // homeEmpty is what the middle column shows when no tab is open: the cover.
-func (a *App) homeEmpty(c *ui.Context) {
-	tk := homeTokensFor(c.Theme().Dark)
-	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).FillWidth().Padding(homeTopInset, homeSideInset, homeSideInset, homeSideInset).
-			AlignItems(ui.Center).Children(func() {
+func (a *App) homeEmpty() {
+	tk := homeTokensFor(a.palette.Dark)
+	ui.ScrollView().Style(s.Grow(1)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(homeTopInset, homeSideInset, homeSideInset, homeSideInset), s.Align(s.Center)).Children(func() {
 			// The column is a fixed measure, centred in a wider card: the wash
 			// stays a full-width backdrop while the type keeps its line length.
-			column := ui.Column(c).MaxWidth(homeColumnWidth).FillWidth().AlignItems(ui.Center)
+			column := ui.Column().Style(s.MaxWidth(homeColumnWidth), s.Width(s.Fill), s.Align(s.Center))
 			column.Children(func() {
-				ui.Box(c).Width(homeMarkSize).Height(homeMarkSize).Radius(homeMarkRadius).
-					Background(tk.Mark).Center().Children(func() {
-					ui.Text(c, "</>").Font(homeMonoFont).FontSize(homeMarkGlyphSize).Bold().TextColor(tk.MarkGlyph)
+				ui.Box().Style(s.Width(homeMarkSize), s.Height(homeMarkSize), s.Radius(homeMarkRadius), s.Background(tk.Mark), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					ui.Text("</>").Style(s.Font(homeMonoFont), s.FontSize(homeMarkGlyphSize), s.FontWeight(s.Bold), s.TextColor(tk.MarkGlyph))
 				})
-				ui.Box(c).Height(homeTitleGap)
-				ui.Text(c, t("一张白纸，从哪儿下笔？", "A clean slate. Where do we start?")).
-					FontSize(homeTitleSize).Bold().LetterSpacing(homeTitleSpacing).TextColor(tk.Text)
-				ui.Box(c).Height(homePickerGap)
-				a.homeProjectPicker(c, tk)
-				ui.Text(c, a.activeProjectPath()).Font(homeMonoFont).FontSize(homePathSize).
-					TextColor(tk.Path).PaddingY(homePathPadY)
-				ui.Box(c).Height(homeCardGap)
-				a.homeComposer(c)
+				ui.Box().Style(s.Height(homeTitleGap))
+				ui.Text(t("一张白纸，从哪儿下笔？", "A clean slate. Where do we start?")).
+					Style(s.FontSize(homeTitleSize), s.FontWeight(s.Bold), s.LetterSpacing(homeTitleSpacing), s.TextColor(tk.Text))
+				ui.Box().Style(s.Height(homePickerGap))
+				a.homeProjectPicker(tk)
+				ui.Text(a.activeProjectPath()).Style(s.Font(homeMonoFont), s.FontSize(homePathSize), s.TextColor(tk.Path), s.Padding(homePathPadY, 0, homePathPadY, 0))
+				ui.Box().Style(s.Height(homeCardGap))
+				a.homeComposer()
 				project, ok := a.project(a.activeProject)
 				if !ok {
 					return
 				}
-				a.homeRecent(c, project, tk)
+				a.homeRecent(project, tk)
 			})
 		})
 	})
@@ -136,15 +135,13 @@ func (a *App) homeEmpty(c *ui.Context) {
 
 // homeProjectPicker names the project the next session will start in, and opens
 // the same menu the rail's projects do.
-func (a *App) homeProjectPicker(c *ui.Context, tk homeTokens) {
-	switcher := ui.ButtonBase(c).Padding(homePickerPadY, homePickerPadX).Radius(homePickerRadius).Gap(homePickerIconGap).Label(a.activeProjectName())
-	if switcher.Hovered() {
-		switcher.Background(tk.Hover)
-	}
+func (a *App) homeProjectPicker(tk homeTokens) {
+	switcher := ui.ButtonBase().Style(s.Padding(homePickerPadY, homePickerPadX), s.Radius(homePickerRadius), s.Gap(homePickerIconGap)).Label(a.activeProjectName())
+	switcher.Style(s.Hover(s.Background(tk.Hover)))
 	switcher.Children(func() {
-		ui.Text(c, a.activeProjectName()).FontSize(homePickerSize).TextColor(tk.Muted)
+		ui.Text(a.activeProjectName()).Style(s.FontSize(homePickerSize), s.TextColor(tk.Muted))
 		if svg := Chrome("chevron-down"); svg != nil {
-			ui.Icon(c, svg).Size(homePickerChevron, homePickerChevron).TextColor(tk.Muted)
+			ui.Icon(svg).Style(s.Width(homePickerChevron), s.Height(homePickerChevron), s.TextColor(tk.Muted))
 		}
 	})
 	switcher.PopoverMenuButton(func(m *ui.Menu) {
@@ -167,58 +164,56 @@ func (a *App) homeProjectPicker(c *ui.Context, tk homeTokens) {
 				if group.projects[0].Remote != host {
 					continue
 				}
-				if m.Item(group.name).Checked(a.activeProject == group.projects[0].ID).Chosen() {
+				m.Item(group.name).Checked(a.activeProject == group.projects[0].ID).OnClick(func() {
 					a.switchProject(group.projects[0].ID)
 					a.loadSessions(group.projects[0].ID)
-				}
+				})
 			}
 		}
 		if project, ok := a.project(a.activeProject); ok {
 			m.Separator()
-			if m.Item(t("重命名当前项目…", "Rename current project…")).Chosen() {
+			m.Item(t("重命名当前项目…", "Rename current project…")).OnClick(func() {
 				a.beginRename(project)
-			}
+			})
 		}
 	})
 }
 
 // homeComposer is the shared input card, with the cover session as its tab.
-func (a *App) homeComposer(c *ui.Context) {
-	a.agentComposerView(c, a.coverTab())
+func (a *App) homeComposer() {
+	a.agentComposerView(a.coverTab())
 }
 
 // homeAttachButton picks the files the prompt will carry.
-func (a *App) homeAttachButton(c *ui.Context, tk homeTokens) {
-	button := ui.ButtonBase(c).Width(homeControlSize).Height(homeControlSize).Radius(homeControlRadius).Shrink(0).
+func (a *App) homeAttachButton(tk homeTokens) {
+	button := ui.ButtonBase().Style(s.Width(homeControlSize), s.Height(homeControlSize), s.Radius(homeControlRadius), s.NoShrink(true)).
 		Label(t("添加附件", "Add attachments"))
-	if button.Hovered() {
-		button.Background(tk.Hover)
-	}
+	button.Style(s.Hover(s.Background(tk.Hover)))
 	button.Children(func() {
 		if svg := Chrome("plus"); svg != nil {
-			ui.Icon(c, svg).Size(homeControlGlyph, homeControlGlyph).TextColor(tk.Muted)
+			ui.Icon(svg).Style(s.Width(homeControlGlyph), s.Height(homeControlGlyph), s.TextColor(tk.Muted))
 		}
 	})
-	if button.Clicked() {
+	button.OnClick(func() {
 		a.pickAttachments()
-	}
+	})
 }
 
 // homeRewriteButton has the model turn the draft into a prompt for the agent.
-func (a *App) homeRewriteButton(c *ui.Context, tk homeTokens) {
-	button := ui.ButtonBase(c).Width(homeControlSize).Height(homeControlSize).Radius(homeControlRadius).Shrink(0).
+func (a *App) homeRewriteButton(tk homeTokens) {
+	button := ui.ButtonBase().Style(s.Width(homeControlSize), s.Height(homeControlSize), s.Radius(homeControlRadius), s.NoShrink(true)).
 		Label(t("让 AI 把这段话改写成给 Agent 的提示", "Have AI rewrite this into an agent prompt"))
-	if button.Hovered() {
-		button.Background(tk.Hover)
-	}
+	button.Style(s.Hover(s.Background(tk.Hover)))
 	button.Children(func() {
 		if svg := Chrome("sparkles"); svg != nil {
-			ui.Icon(c, svg).Size(homeControlGlyph, homeControlGlyph).TextColor(tk.Muted)
+			ui.Icon(svg).Style(s.Width(homeControlGlyph), s.Height(homeControlGlyph), s.TextColor(tk.Muted))
 		}
 	})
-	if button.Clicked() && !a.rewriteBusy {
-		a.rewriteDraft()
-	}
+	button.OnClick(func() {
+		if !a.rewriteBusy {
+			a.rewriteDraft()
+		}
+	})
 }
 
 // homeSessionTitle is the name a session is listed under. A session that never
@@ -233,7 +228,13 @@ func homeSessionTitle(session agentsession.AgentSession) string {
 }
 
 // homeRecent is the list of the project's last named sessions, newest first.
-func (a *App) homeRecent(c *ui.Context, project projects.Project, tk homeTokens) {
+func (a *App) homeRecent(project projects.Project, tk homeTokens) {
+	watchUI(func() string { return fmt.Sprintf("%s|%v", project.ID, a.sessionsOf(project.ID)) }, func(string) {
+		a.homeRecentView(project, tk)
+	})
+}
+
+func (a *App) homeRecentView(project projects.Project, tk homeTokens) {
 	titled := make([]agentsession.AgentSession, 0, len(a.sessionsOf(project.ID)))
 	for _, session := range a.sessionsOf(project.ID) {
 		if homeSessionTitle(session) != "" {
@@ -243,12 +244,11 @@ func (a *App) homeRecent(c *ui.Context, project projects.Project, tk homeTokens)
 	if len(titled) == 0 {
 		return
 	}
-	ui.Box(c).Height(homeRecentTop)
-	ui.Column(c).FillWidth().Gap(homeRecentListGap).Children(func() {
-		ui.Text(c, t("继续上次", "Continue")).FontSize(homeRecentHeadSize).
-			TextColor(tk.Muted).Padding(0, homeRecentHeadPad)
+	ui.Box().Style(s.Height(homeRecentTop))
+	ui.Column().Style(s.Width(s.Fill), s.Gap(homeRecentListGap)).Children(func() {
+		ui.Text(t("继续上次", "Continue")).Style(s.FontSize(homeRecentHeadSize), s.TextColor(tk.Muted), s.Padding(0, homeRecentHeadPad))
 		for _, session := range firstN(titled, homeRecentLimit) {
-			a.homeRecentRow(c, project, session, tk)
+			a.homeRecentRow(project, session, tk)
 		}
 	})
 }
@@ -256,25 +256,23 @@ func (a *App) homeRecent(c *ui.Context, project projects.Project, tk homeTokens)
 // homeRecentRow is one line of "继续上次": the agent's mark, the title, and how
 // long ago the session ran. Only a double click opens it: a stray single click
 // must not resume a conversation.
-func (a *App) homeRecentRow(c *ui.Context, project projects.Project, session agentsession.AgentSession, tk homeTokens) {
+func (a *App) homeRecentRow(project projects.Project, session agentsession.AgentSession, tk homeTokens) {
 	title := homeSessionTitle(session)
 	if title == "" {
 		return
 	}
-	row := ui.Row(c).Key("recent:"+session.StableIdentity()).FillWidth().Height(homeRecentRow).
-		Padding(0, homeRecentRowPad).Gap(homeRecentRowGap).Radius(homeRecentRadius).AlignItems(ui.Center)
-	if row.Hovered() {
-		row.Background(tk.Hover)
-	}
+	row := ui.Row().Key("recent:"+session.StableIdentity()).Style(s.Width(s.Fill), s.Height(homeRecentRow), s.Padding(0, homeRecentRowPad), s.Gap(homeRecentRowGap), s.Radius(homeRecentRadius), s.Align(s.Center))
+	row.Style(s.Hover(s.Background(tk.Hover)))
 	row.Children(func() {
-		AgentMark(c, string(session.Agent), homeAgentMarkSize, agentColor(a.palette, session.Agent))
-		ui.Text(c, title).FontSize(homeRecentTitle).TextColor(tk.Text).
-			Grow(1).MaxLines(1).Ellipsis("…")
-		ui.Text(c, relative(session.LastActiveAt)).FontSize(homeRecentTime).TextColor(tk.Muted)
+		AgentMark(string(session.Agent), homeAgentMarkSize, agentColor(a.palette, session.Agent))
+		ui.Text(title).Style(s.FontSize(homeRecentTitle), s.TextColor(tk.Text), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
+		ui.Text(relative(session.LastActiveAt)).Style(s.FontSize(homeRecentTime), s.TextColor(tk.Muted))
 	})
-	if row.DoubleClicked() {
-		a.openSession(project, session)
-	}
+	row.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks == 2 {
+			a.openSession(project, session)
+		}
+	})
 }
 
 // coverTab is the blank page's tab while it carries a pre-started ACP
@@ -448,7 +446,7 @@ func (a *App) sendCover(tab *Tab) {
 	if a.draftNewWorktree {
 		// The worktree only exists once a launch creates it: hand the draft
 		// back to the launch path, which makes it and starts there.
-		a.draft = tab.agentDraft
+		a.setDraft(tab.agentDraft)
 		tab.agentDraft = ""
 		for _, att := range tab.agentAttachments {
 			if att.IsImage {

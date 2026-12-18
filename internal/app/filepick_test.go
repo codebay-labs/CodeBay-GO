@@ -56,7 +56,7 @@ func TestFilePickDialogChecksAndConfirms(t *testing.T) {
 	state.openFilePick(project, func(paths []string) { got = paths })
 	// Draw only the dialog: the full View would auto-bootstrap the remote host
 	// in a goroutine that outlives the test and pollutes the next one's fake ssh.
-	tt := ui.NewTester(func(c *ui.Context) { state.filePickDialog(c) }, 1280, 820)
+	tt := ui.NewTester(func() { state.filePickDialog() }, 1280, 820)
 	tt.Frame()
 	if err := tt.Click("docs"); err != nil {
 		t.Fatal(err)

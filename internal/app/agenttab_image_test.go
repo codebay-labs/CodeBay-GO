@@ -67,7 +67,7 @@ func TestPreviewAttachmentDataOpensLightbox(t *testing.T) {
 	if !a.imagePreviewOpen || a.imagePreviewSrc == nil {
 		t.Fatal("clicking a picture did not arm the lightbox")
 	}
-	tt := ui.NewTester(func(c *ui.Context) { a.imagePreviewDialog(c) }, 800, 600)
+	tt := ui.NewTester(func() { a.imagePreviewDialog() }, 800, 600)
 	tt.Frame()
 	if !a.imagePreviewOpen || a.imagePreviewSrc == nil {
 		t.Fatal("the lightbox dismissed itself on its first frame")

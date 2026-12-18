@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
@@ -42,6 +43,7 @@ const (
 // uiState is what the palette and the project dialogs keep between frames;
 // App.paletteState holds one.
 type uiState struct {
+	settingsValues map[string]any
 	// Guarded by mu: filled by the palette's search goroutine.
 	mu            sync.Mutex
 	gen           int
@@ -463,7 +465,9 @@ func (a *App) runPaletteSearch() {
 			}
 			st.mu.Unlock()
 			if !stale {
-				a.post(func() {})
+				if a.win != nil {
+					a.post(a.refreshPalette)
+				}
 			}
 		}()
 	}
@@ -516,7 +520,10 @@ func (a *App) runPaletteSearch() {
 
 // closePalette puts the palette away and forgets the query.
 func (a *App) closePalette() {
-	a.paletteOpen = false
+	a.setPaletteOpen(false)
+	if a.terminalFocus.Valid() {
+		a.terminalFocus.Focus()
+	}
 	a.paletteQuery = ""
 	a.paletteIndex = 0
 	// The palette's field held the keyboard: the terminal takes it back, so
@@ -629,6 +636,7 @@ func filterPalettePlan(plan palettePlan, category string) palettePlan {
 
 // cyclePaletteCategory moves the filter tabs with Tab / Shift-Tab.
 func (a *App) cyclePaletteCategory(delta int) {
+	defer a.refreshPalette()
 	st := a.uiSt()
 	current := 0
 	for i, cat := range paletteCategories {
@@ -662,6 +670,7 @@ func (a *App) movePalette(delta int) {
 	if next != a.paletteIndex {
 		a.paletteIndex = next
 		a.uiSt().reveal = true
+		a.refreshPalette()
 	}
 }
 
@@ -716,58 +725,97 @@ func (a *App) paletteToggleAppearance() {
 
 // paletteOverlay draws the single-column command palette: a search header,
 // category tabs, the grouped result list, and a scope footer.
-func (a *App) paletteOverlay(c *ui.Context) {
-	a.syncPalette()
-	if !a.paletteOpen {
-		return
-	}
-	p := a.palette
-	st := a.uiSt()
-	base := a.paletteBasePlan()
-	plan := filterPalettePlan(base, st.category)
-	if len(plan.hits) == 0 {
-		a.paletteIndex = 0
-	} else if a.paletteIndex < 0 {
-		a.paletteIndex = 0
-	} else if a.paletteIndex >= len(plan.hits) {
-		a.paletteIndex = len(plan.hits) - 1
-	}
-	counts := paletteCategoryCounts(base)
-
-	ui.Overlay(c, func() {
-		backdrop := ui.Row(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).
-			Background(ui.RGBA(15, 23, 42, 0.24)).AlignItems(ui.Start).Justify(ui.Center).PaddingTop(92)
-		backdrop.Children(func() {
-			panel := ui.Column(c).Width(paletteWidth).Radius(paletteRadius).
-				Background(p.Surface).Border(1, p.Edge).
-				Shadow(0, 24, 64, 0, ui.RGBA(15, 23, 42, 0.22)).Clip()
-			panel.Children(func() {
-				a.paletteHeader(c)
-				ui.Box(c).Height(1).Background(p.Separator)
-				a.paletteTabs(c, counts, st)
-				ui.Box(c).Height(1).Background(p.Separator)
-				a.paletteBody(c, plan, st)
-				ui.Box(c).Height(1).Background(p.Separator)
-				a.paletteFooter(c)
-			})
-			if panel.PressedOutside() {
-				a.closePalette()
+func (a *App) paletteOverlay() {
+	visible := bindUI(&a.paletteOpen)
+	a.paletteVisible = visible
+	ui.OnCleanup(func() {
+		if a.paletteVisible == visible {
+			a.paletteVisible = nil
+		}
+	})
+	ui.DynamicOn(visible.Get, func(open bool) {
+		a.syncPalette()
+		if !open {
+			return
+		}
+		revision := ui.NewSignal(0)
+		a.paletteRevision = revision
+		ui.OnCleanup(func() {
+			if a.paletteRevision == revision {
+				a.paletteRevision = nil
 			}
+		})
+		a.palettePanel(revision)
+	})
+}
+
+func (a *App) setPaletteOpen(open bool) {
+	a.paletteOpen = open
+	if a.paletteVisible != nil {
+		a.paletteVisible.Set(open)
+	}
+}
+
+func (a *App) refreshPalette() {
+	if v := a.paletteRevision; v != nil {
+		v.Set(v.Peek() + 1)
+	}
+}
+
+func (a *App) palettePanel(revision *ui.Signal[int]) {
+	p := a.palette
+	ui.Overlay(func() {
+		backdrop := ui.Row().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0), s.Background(s.RGBA(15, 23, 42, 0.24)), s.Align(s.Start), s.Justify(s.Center), s.Padding(92, 0, 0, 0))
+		backdrop.Children(func() {
+			panel := ui.Column().Style(s.Width(paletteWidth), s.Radius(paletteRadius), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Edge), s.Shadow(s.BoxShadow{X: 0, Y: 24, Blur: 64, Spread: 0, Color: s.RGBA(15, 23, 42, 0.22)}), s.Overflow(s.Clip))
+			panel.Children(func() {
+				a.paletteHeader()
+				ui.DynamicOn(func() [2]int { return [2]int{revision.Get(), a.modelRevision.Get()} }, func([2]int) {
+					st := a.uiSt()
+					base := a.paletteBasePlan()
+					plan := filterPalettePlan(base, st.category)
+					if len(plan.hits) == 0 {
+						a.paletteIndex = 0
+					} else if a.paletteIndex < 0 {
+						a.paletteIndex = 0
+					} else if a.paletteIndex >= len(plan.hits) {
+						a.paletteIndex = len(plan.hits) - 1
+					}
+					counts := paletteCategoryCounts(base)
+
+					ui.Box().Style(s.Height(1), s.Background(p.Separator))
+					a.paletteTabs(counts, st)
+					ui.Box().Style(s.Height(1), s.Background(p.Separator))
+					a.paletteBody(plan, st)
+					ui.Box().Style(s.Height(1), s.Background(p.Separator))
+					a.paletteFooter()
+				})
+			})
+			panel.OnPressOutside(func() {
+				a.closePalette()
+			})
 		})
 	})
 }
 
-func (a *App) paletteHeader(c *ui.Context) {
+func (a *App) paletteHeader() {
 	p := a.palette
 	clear := hexa(0x000000, 0)
-	ui.Row(c).Height(paletteHeaderHeight).FillWidth().Padding(0, 16).Gap(10).
-		AlignItems(ui.Center).Background(p.Surface).Children(func() {
+	ui.Row().Style(s.Height(paletteHeaderHeight), s.Width(s.Fill), s.Padding(0, 16), s.Gap(10), s.Align(s.Center), s.Background(p.Surface)).Children(func() {
 		if svg := Chrome("search"); svg != nil {
-			ui.Icon(c, svg).Size(18, 18).TextColor(p.Faint).Shrink(0)
+			ui.Icon(svg).Style(s.Width(18), s.Height(18), s.TextColor(p.Faint), s.NoShrink(true))
 		}
-		input := ui.TextInputBase(c.Key("palette-search"), &a.paletteQuery).
-			Placeholder(t("搜索会话、项目、命令或文件...", "Search sessions, projects, commands or files...")).
-			FontSize(15).Grow(1).MinWidth(0).Background(clear).Border(0, clear).AutoFocus()
+		query := bindUI(&a.paletteQuery)
+		input := ui.TextInputBase(query)
+		input.
+			Placeholder(t("搜索会话、项目、命令或文件...", "Search sessions, projects, commands or files...")).Key("palette-search").
+			Style(s.FontSize(15), s.Grow(1), s.MinWidth(0), s.Background(clear), s.BorderWidth(0), s.BorderColor(clear)).AutoFocus()
+		ui.Watch(a.paletteRevision.Get, func(_, _ int) {
+			if a.paletteRefocus {
+				input.Focus()
+				a.paletteRefocus = false
+			}
+		})
 		if a.paletteRefocus {
 			input.Focus()
 			a.paletteRefocus = false
@@ -797,65 +845,58 @@ func (a *App) paletteHeader(c *ui.Context) {
 			}
 			return false
 		})
-		if input.Changed() {
+		input.OnChange(func() {
+			a.paletteQuery = query.Get()
+			defer a.refreshPalette()
 			a.paletteIndex = 0
 			a.uiSt().category = ""
 			a.runPaletteSearch()
-		}
-		if input.Submitted() {
+		})
+		input.OnSubmit(func() {
 			a.activatePalette()
-		}
-		if a.paletteQuery != "" {
-			clr := ui.Row(c).Key("palette-clear").Width(20).Height(20).Radius(10).Shrink(0).
-				AlignItems(ui.Center).Justify(ui.Center).Label(t("清空搜索", "Clear search"))
-			if clr.Hovered() {
-				clr.Background(p.Hover)
-			} else {
-				clr.Background(p.Chip)
-			}
+		})
+		ui.Show(func() bool { return query.Get() != "" }, func() {
+			clr := ui.Row().Key("palette-clear").Style(s.Width(20), s.Height(20), s.Radius(10), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Label(t("清空搜索", "Clear search"))
+			clr.Style(s.Background(p.Chip), s.Hover(s.Background(p.Hover)))
 			clr.Children(func() {
 				if svg := Chrome("x"); svg != nil {
-					ui.Icon(c, svg).Size(10, 10).TextColor(p.Muted)
+					ui.Icon(svg).Style(s.Width(10), s.Height(10), s.TextColor(p.Muted))
 				}
 			})
-			if clr.Clicked() {
+			clr.OnClick(func() {
+				query.Set("")
+				defer a.refreshPalette()
 				a.paletteQuery = ""
 				a.paletteIndex = 0
 				a.uiSt().category = ""
 				a.paletteRefocus = true
 				a.runPaletteSearch()
-			}
-		}
-		esc := ui.Row(c).Key("palette-esc").Height(20).Padding(0, 6).Radius(5).
-			Background(p.Chip).Border(1, p.Hairline).AlignItems(ui.Center).Justify(ui.Center).
-			Shrink(0).Label(t("关闭弹窗 (Esc)", "Close palette (Esc)"))
-		if esc.Hovered() {
-			esc.Background(p.Hover)
-		}
-		esc.Children(func() {
-			ui.Text(c, "esc").Font(homeMonoFont).FontSize(10).TextColor(p.Muted).SingleLine()
+			})
 		})
-		if esc.Clicked() {
+		esc := ui.Row().Key("palette-esc").Style(s.Height(20), s.Padding(0, 6), s.Radius(5), s.Background(p.Chip), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Label(t("关闭弹窗 (Esc)", "Close palette (Esc)"))
+		esc.Style(s.Hover(s.Background(p.Hover)))
+		esc.Children(func() {
+			ui.Text("esc").Style(s.Font(homeMonoFont), s.FontSize(10), s.TextColor(p.Muted), s.SingleLine(true))
+		})
+		esc.OnClick(func() {
 			a.closePalette()
-		}
+		})
 	})
 }
 
-func (a *App) paletteTabs(c *ui.Context, counts map[string]int, st *uiState) {
+func (a *App) paletteTabs(counts map[string]int, st *uiState) {
 	p := a.palette
 	clear := hexa(0x000000, 0)
-	ui.Row(c).Height(paletteTabsHeight).FillWidth().Padding(0, 14).Gap(4).
-		AlignItems(ui.Center).Background(p.Raised).Children(func() {
+	ui.Row().Style(s.Height(paletteTabsHeight), s.Width(s.Fill), s.Padding(0, 14), s.Gap(4), s.Align(s.Center), s.Background(p.Raised)).Children(func() {
 		for _, cat := range paletteCategories {
 			active := st.category == cat.id
 			count := counts[cat.id]
-			tab := ui.Row(c).Key("palette-tab:"+cat.id).Height(26).Padding(0, 9).Gap(5).
-				Radius(7).AlignItems(ui.Center).Border(1, clear).Label(cat.title())
+			tab := ui.Row().Key("palette-tab:"+cat.id).Style(s.Height(26), s.Padding(0, 9), s.Gap(5), s.Radius(7), s.Align(s.Center), s.BorderWidth(1), s.BorderColor(clear)).Label(cat.title())
 			switch {
 			case active:
-				tab.Background(hexaAlpha(p.Ink, 0.08))
-			case tab.Hovered():
-				tab.Background(hexaAlpha(p.Ink, 0.04))
+				tab.Style(s.Background(hexaAlpha(p.Ink, 0.08)))
+			default:
+				tab.Style(s.Hover(s.Background(hexaAlpha(p.Ink, 0.04))))
 			}
 			titleColor := p.Muted
 			countColor := p.Faint
@@ -864,31 +905,33 @@ func (a *App) paletteTabs(c *ui.Context, counts map[string]int, st *uiState) {
 				countColor = p.Muted
 			}
 			tab.Children(func() {
-				ui.Text(c, cat.title()).FontSize(12).TextColor(titleColor).SingleLine()
-				ui.Text(c, fmt.Sprintf("%d", count)).FontSize(11).TextColor(countColor).SingleLine()
+				ui.Text(cat.title()).Style(s.FontSize(12), s.TextColor(titleColor), s.SingleLine(true))
+				ui.Textf("%d", count).Style(s.FontSize(11), s.TextColor(countColor), s.SingleLine(true))
 			})
-			if tab.Clicked() && !active {
-				st.category = cat.id
-				a.paletteIndex = 0
-				st.reveal = false
-				a.paletteRefocus = true
-			}
+			tab.OnClick(func() {
+				if !active {
+					st.category = cat.id
+					defer a.refreshPalette()
+					a.paletteIndex = 0
+					st.reveal = false
+					a.paletteRefocus = true
+				}
+			})
 		}
-		ui.Spacer(c)
+		ui.Spacer()
 		if strings.TrimSpace(a.paletteQuery) != "" {
-			ui.Text(c, fmt.Sprintf(t("找到 %d 条结果", "%d results"), counts[st.category])).
-				FontSize(11).TextColor(p.Faint).Shrink(0).SingleLine()
+			ui.Textf(t("找到 %d 条结果", "%d results"), counts[st.category]).
+				Style(s.FontSize(11), s.TextColor(p.Faint), s.NoShrink(true), s.SingleLine(true))
 		}
 	})
 }
 
-func (a *App) paletteBody(c *ui.Context, plan palettePlan, st *uiState) {
+func (a *App) paletteBody(plan palettePlan, st *uiState) {
 	p := a.palette
-	ui.Column(c).Height(paletteBodyHeight).FillWidth().MinHeight(0).Background(p.Surface).Children(func() {
-		ui.Scroll(c.Key("palette-results:"+st.category)).Grow(1).MinWidth(0).MinHeight(0).
-			Padding(6, 8, 8, 8).Gap(2).Children(func() {
+	ui.Column().Style(s.Height(paletteBodyHeight), s.Width(s.Fill), s.MinHeight(0), s.Background(p.Surface)).Children(func() {
+		ui.ScrollView().Key("palette-results:"+st.category).Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Padding(6, 8, 8, 8), s.Gap(2)).Children(func() {
 			if len(plan.hits) == 0 {
-				a.paletteEmpty(c)
+				a.paletteEmpty()
 				return
 			}
 			reveal := st.takeReveal()
@@ -897,37 +940,35 @@ func (a *App) paletteBody(c *ui.Context, plan palettePlan, st *uiState) {
 				if len(group.hits) == 0 {
 					continue
 				}
-				ui.Row(c).Height(paletteGroupHeight).FillWidth().PaddingStart(10).PaddingEnd(10).
-					AlignItems(ui.Center).Children(func() {
-					ui.Text(c, group.title).FontSize(11).TextColor(p.Faint).SingleLine()
+				ui.Row().Style(s.Height(paletteGroupHeight), s.Width(s.Fill), s.PaddingStart(10), s.PaddingEnd(10), s.Align(s.Center)).Children(func() {
+					ui.Text(group.title).Style(s.FontSize(11), s.TextColor(p.Faint), s.SingleLine(true))
 				})
 				for _, hit := range group.hits {
-					a.paletteRow(c, hit, index, reveal)
+					a.paletteRow(hit, index, reveal)
 					index++
 				}
-				ui.Box(c).Height(2)
+				ui.Box().Style(s.Height(2))
 			}
 		})
 	})
 }
 
-func (a *App) paletteEmpty(c *ui.Context) {
+func (a *App) paletteEmpty() {
 	p := a.palette
 	title, subtitle := a.paletteEmptyCopy()
 	icon := "search"
 	if a.uiSt().category == paletteCategoryFiles && strings.TrimSpace(a.paletteQuery) == "" {
 		icon = "note"
 	}
-	ui.Column(c).FillWidth().Height(300).Gap(8).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-		ui.Row(c).Width(40).Height(40).Radius(12).Background(p.Chip).AlignItems(ui.Center).
-			Justify(ui.Center).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(300), s.Gap(8), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(40), s.Height(40), s.Radius(12), s.Background(p.Chip), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 			if svg := Chrome(icon); svg != nil {
-				ui.Icon(c, svg).Size(18, 18).TextColor(p.Faint)
+				ui.Icon(svg).Style(s.Width(18), s.Height(18), s.TextColor(p.Faint))
 			}
 		})
-		ui.Text(c, title).FontSize(12).Bold().TextColor(p.Muted).SingleLine()
+		ui.Text(title).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(p.Muted), s.SingleLine(true))
 		if subtitle != "" {
-			ui.Text(c, subtitle).FontSize(11).TextColor(p.Faint).SingleLine()
+			ui.Text(subtitle).Style(s.FontSize(11), s.TextColor(p.Faint), s.SingleLine(true))
 		}
 	})
 }
@@ -944,77 +985,74 @@ func paletteLine(text string) string {
 	return line
 }
 
-func (a *App) paletteRow(c *ui.Context, hit paletteHit, index int, reveal bool) {
+func (a *App) paletteRow(hit paletteHit, index int, reveal bool) {
 	p := a.palette
 	clear := hexa(0x000000, 0)
 	selected := index == a.paletteIndex
-	row := ui.Row(c).Key("palette:"+hit.id).Height(paletteRowHeight).FillWidth().Padding(0, 10).
-		Gap(8).AlignItems(ui.Center).Radius(8).Border(1, clear)
+	row := ui.Row().Key("palette:"+hit.id).Style(s.Height(paletteRowHeight), s.Width(s.Fill), s.Padding(0, 10), s.Gap(8), s.Align(s.Center), s.Radius(8), s.BorderWidth(1), s.BorderColor(clear))
 	switch {
 	case selected:
-		row.Background(hexaAlpha(p.Ink, 0.055))
-	case row.Hovered():
-		row.Background(p.Hover)
+		row.Style(s.Background(hexaAlpha(p.Ink, 0.055)))
+	default:
+		row.Style(s.Hover(s.Background(p.Hover)))
 	}
 	row.Children(func() {
-		bar := ui.Box(c).Width(2.5).Height(22).Radius(2).Shrink(0)
+		bar := ui.Box().Style(s.Width(2.5), s.Height(22), s.Radius(2), s.NoShrink(true))
 		if selected {
-			bar.Background(p.Brand)
+			bar.Style(s.Background(p.Brand))
 		}
-		a.paletteHitTile(c, hit, 26)
-		ui.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
-			a.paletteHighlightText(c, paletteLine(hit.title), 13, p.Ink, 500).
-				Shrink(1).MinWidth(0).MaxLines(1).Ellipsis("…")
+		a.paletteHitTile(hit, 26)
+		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(8), s.Align(s.Center)).Children(func() {
+			a.paletteHighlightText(paletteLine(hit.title), 13, p.Ink, 500).
+				Style(s.Shrink(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"))
 			if meta := paletteLine(a.paletteInlineMeta(hit)); meta != "" {
-				a.paletteHighlightText(c, meta, 11, p.Faint, 400).
-					Shrink(0).MaxWidth(220).MaxLines(1).Ellipsis("…")
+				a.paletteHighlightText(meta, 11, p.Faint, 400).
+					Style(s.NoShrink(true), s.MaxWidth(220), s.MaxLines(1), s.Ellipsis("…"))
 			}
 		})
 		if selected {
-			ui.Row(c).Height(20).Padding(0, 7).Gap(4).Radius(5).Background(p.Surface).
-				Border(1, p.CardEdge).AlignItems(ui.Center).Shrink(0).Children(func() {
-				ui.Text(c, "↵").Font(homeMonoFont).FontSize(10).TextColor(p.Muted).SingleLine()
-				ui.Text(c, t("打开", "Open")).FontSize(11).TextColor(p.Muted).SingleLine()
+			ui.Row().Style(s.Height(20), s.Padding(0, 7), s.Gap(4), s.Radius(5), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.CardEdge), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				ui.Text("↵").Style(s.Font(homeMonoFont), s.FontSize(10), s.TextColor(p.Muted), s.SingleLine(true))
+				ui.Text(t("打开", "Open")).Style(s.FontSize(11), s.TextColor(p.Muted), s.SingleLine(true))
 			})
 		} else if right := paletteLine(a.paletteRightMeta(hit)); right != "" {
-			ui.Text(c, right).FontSize(11).TextColor(p.Faint).Shrink(0).MaxLines(1)
+			ui.Text(right).Style(s.FontSize(11), s.TextColor(p.Faint), s.NoShrink(true), s.MaxLines(1))
 		}
 	})
 	if selected && reveal {
-		row.ScrollIntoView()
+		row.ScrollIntoView(ui.ScrollIntoViewOptions{})
 	}
-	if row.Clicked() {
+	row.OnClick(func() {
 		a.paletteIndex = index
 		a.activatePalette()
-	}
+	})
 }
 
-func (a *App) paletteHitTile(c *ui.Context, hit paletteHit, size float32) ui.Element {
+func (a *App) paletteHitTile(hit paletteHit, size float32) ui.Element {
 	p := a.palette
-	tile := ui.Row(c).Width(size).Height(size).Radius(size * 0.27).Shrink(0).
-		AlignItems(ui.Center).Justify(ui.Center).Background(p.Chip)
+	tile := ui.Row().Style(s.Width(size), s.Height(size), s.Radius(size*0.27), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Background(p.Chip))
 	icon := ""
 	iconColor := p.Muted
 	switch hit.kind {
 	case hitSession:
 		color := agentColor(p, hit.session.Agent)
-		tile.Background(hexaAlpha(color, 0.14))
+		tile.Style(s.Background(hexaAlpha(color, 0.14)))
 		tile.Children(func() {
-			AgentMark(c, string(hit.session.Agent), size*0.5, color)
+			AgentMark(string(hit.session.Agent), size*0.5, color)
 		})
 		return tile
 	case hitProject:
 		icon, iconColor = "folder", p.Muted
 	case hitCommand:
 		icon, iconColor = paletteCommandIcon(p, hit.command), p.Brand
-		tile.Background(hexaAlpha(p.Brand, 0.12))
+		tile.Style(s.Background(hexaAlpha(p.Brand, 0.12)))
 	case hitFile:
 		icon, iconColor = "note", p.Amber
-		tile.Background(hexaAlpha(p.Amber, 0.14))
+		tile.Style(s.Background(hexaAlpha(p.Amber, 0.14)))
 	}
 	if svg := Chrome(icon); svg != nil {
 		tile.Children(func() {
-			ui.Icon(c, svg).Size(size*0.5, size*0.5).TextColor(iconColor)
+			ui.Icon(svg).Style(s.Width(size*0.5), s.Height(size*0.5), s.TextColor(iconColor))
 		})
 	}
 	return tile
@@ -1032,11 +1070,11 @@ func paletteCommandIcon(p Palette, id string) string {
 
 // paletteHighlightSpans splits text into normal and matched spans so query
 // hits are marked inside row titles and inline metadata.
-func paletteHighlightSpans(text, query string, color, markColor, markBg ui.Color, weight int) []ui.Span {
+func paletteHighlightSpans(text, query string, color, markColor, markBg s.Color, weight int) []ui.Span {
 	if weight == 0 {
 		weight = 400
 	}
-	base := []ui.Span{{Text: text, Color: color, Weight: weight}}
+	base := []ui.Span{{Text: text, Style: s.Of(s.TextColor(color), s.FontWeight(s.Weight(weight)))}}
 	query = strings.TrimSpace(query)
 	if query == "" || text == "" {
 		return base
@@ -1048,10 +1086,11 @@ func paletteHighlightSpans(text, query string, color, markColor, markBg ui.Color
 	for i := 0; i+len(q) <= len(runes); {
 		if strings.EqualFold(string(runes[i:i+len(q)]), query) {
 			if i > last {
-				spans = append(spans, ui.Span{Text: string(runes[last:i]), Color: color, Weight: weight})
+				spans = append(spans, ui.Span{Text: string(runes[last:i]), Style: s.Of(s.TextColor(color), s.FontWeight(s.Weight(weight)))})
 			}
-			spans = append(spans, ui.Span{Text: string(runes[i : i+len(q)]), Color: markColor,
-				Weight: weight + 100, Background: markBg, Radius: 3})
+			spans = append(spans, ui.Span{Text: string(runes[i : i+len(q)]), Style: s.Of(s.TextColor(markColor),
+				s.FontWeight(s.Weight(
+					weight+100)), s.Background(markBg), s.Radius(3))})
 			i += len(q)
 			last = i
 			continue
@@ -1059,7 +1098,7 @@ func paletteHighlightSpans(text, query string, color, markColor, markBg ui.Color
 		i++
 	}
 	if last < len(runes) {
-		spans = append(spans, ui.Span{Text: string(runes[last:]), Color: color, Weight: weight})
+		spans = append(spans, ui.Span{Text: string(runes[last:]), Style: s.Of(s.TextColor(color), s.FontWeight(s.Weight(weight)))})
 	}
 	if len(spans) == 0 {
 		return base
@@ -1067,10 +1106,10 @@ func paletteHighlightSpans(text, query string, color, markColor, markBg ui.Color
 	return spans
 }
 
-func (a *App) paletteHighlightText(c *ui.Context, text string, size float32, color ui.Color, weight int) ui.Element {
+func (a *App) paletteHighlightText(text string, size float32, color s.Color, weight int) ui.Element {
 	p := a.palette
 	spans := paletteHighlightSpans(text, a.paletteQuery, color, p.Brand, hexaAlpha(p.Brand, 0.14), weight)
-	return ui.RichText(c, spans...).FontSize(size).TextColor(color)
+	return ui.Spans(spans).Style(s.FontSize(size), s.TextColor(color))
 }
 
 // paletteInlineMeta shows the contextual subtitle next to a row title.
@@ -1122,7 +1161,8 @@ func paletteAgentName(kind agentsession.AgentKind) string {
 	return string(kind)
 }
 
-func (a *App) paletteFooter(c *ui.Context) {
+func (a *App) paletteFooter() {
+	c := ui.Current()
 	p := a.palette
 	st := a.uiSt()
 	scopeLabel := t("全部项目", "All projects")
@@ -1132,24 +1172,21 @@ func (a *App) paletteFooter(c *ui.Context) {
 			scopeLabel = t("当前项目 · ", "Project · ") + pr.Name
 		}
 	}
-	ui.Row(c).Height(paletteFooterHeight).FillWidth().Padding(0, 14).Gap(12).
-		AlignItems(ui.Center).Background(p.Raised).Children(func() {
-		scope := ui.Row(c).Key("palette-scope").Height(26).Padding(0, 7).Gap(5).Radius(7).
-			AlignItems(ui.Center).Label(t("切换检索范围", "Toggle search scope"))
-		if scope.Hovered() {
-			scope.Background(hexaAlpha(p.Ink, 0.05))
-		}
+	ui.Row().Style(s.Height(paletteFooterHeight), s.Width(s.Fill), s.Padding(0, 14), s.Gap(12), s.Align(s.Center), s.Background(p.Raised)).Children(func() {
+		scope := ui.Row().Key("palette-scope").Style(s.Height(26), s.Padding(0, 7), s.Gap(5), s.Radius(7), s.Align(s.Center)).Label(t("切换检索范围", "Toggle search scope"))
+		scope.Style(s.Hover(s.Background(hexaAlpha(p.Ink, 0.05))))
 		scope.Children(func() {
 			if svg := Chrome("folder"); svg != nil {
-				ui.Icon(c, svg).Size(13, 13).TextColor(p.Muted).Shrink(0)
+				ui.Icon(svg).Style(s.Width(13), s.Height(13), s.TextColor(p.Muted), s.NoShrink(true))
 			}
-			ui.Text(c, scopeLabel).FontSize(11.5).TextColor(p.Muted).SingleLine()
+			ui.Text(scopeLabel).Style(s.FontSize(11.5), s.TextColor(p.Muted), s.SingleLine(true))
 			if svg := Chrome("chevrons-up-down"); svg != nil {
-				ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint).Shrink(0)
+				ui.Icon(svg).Style(s.Width(11), s.Height(11), s.TextColor(p.Faint), s.NoShrink(true))
 			}
 		})
-		if scope.Clicked() {
+		scope.OnClick(func() {
 			st.scopeCurrent = !st.scopeCurrent
+			defer a.refreshPalette()
 			a.paletteIndex = 0
 			st.reveal = false
 			a.paletteRefocus = true
@@ -1161,25 +1198,24 @@ func (a *App) paletteFooter(c *ui.Context) {
 				}
 			}
 			c.AddToast(ui.Toast{ID: "palette-scope", Title: title, Timeout: 2 * time.Second})
-		}
-		ui.Spacer(c)
-		paletteFooterHint(c, p, "↑↓", t("选择", "Navigate"))
-		paletteFooterHint(c, p, "↵", t("打开", "Open"))
-		paletteFooterHint(c, p, "Tab", t("切换分类", "Categories"))
+		})
+		ui.Spacer()
+		paletteFooterHint(p, "↑↓", t("选择", "Navigate"))
+		paletteFooterHint(p, "↵", t("打开", "Open"))
+		paletteFooterHint(p, "Tab", t("切换分类", "Categories"))
 	})
 }
 
-func paletteFooterHint(c *ui.Context, p Palette, key, label string) {
-	ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
-		paletteKeycap(c, p, key)
-		ui.Text(c, label).FontSize(10.5).TextColor(p.Faint).SingleLine()
+func paletteFooterHint(p Palette, key, label string) {
+	ui.Row().Style(s.Gap(5), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+		paletteKeycap(p, key)
+		ui.Text(label).Style(s.FontSize(10.5), s.TextColor(p.Faint), s.SingleLine(true))
 	})
 }
 
-func paletteKeycap(c *ui.Context, p Palette, label string) {
-	ui.Row(c).Height(20).Padding(0, 6).Radius(5).Background(p.Chip).Border(1, p.Hairline).
-		AlignItems(ui.Center).Justify(ui.Center).Shrink(0).Children(func() {
-		ui.Text(c, label).Font(homeMonoFont).FontSize(10).TextColor(p.Muted).SingleLine()
+func paletteKeycap(p Palette, label string) {
+	ui.Row().Style(s.Height(20), s.Padding(0, 6), s.Radius(5), s.Background(p.Chip), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+		ui.Text(label).Style(s.Font(homeMonoFont), s.FontSize(10), s.TextColor(p.Muted), s.SingleLine(true))
 	})
 }
 

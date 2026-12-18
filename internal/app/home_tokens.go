@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -17,25 +18,25 @@ import (
 type homeTokens struct {
 	// Window is the desk the panels float on; Text and Muted the type;
 	// Border the rules.
-	Window, Text, Muted, Border ui.Color
+	Window, Text, Muted, Border s.Color
 	// Chip and Hover are the composer's quiet fills.
-	Chip, Hover ui.Color
+	Chip, Hover s.Color
 	// Card is the composer's own sheet, its rule, and the two shadows: one
 	// under the sheet's edge, one softly spread below it.
-	Card, CardBorder, CardShadowNear, CardShadowFar ui.Color
+	Card, CardBorder, CardShadowNear, CardShadowFar s.Color
 	// Mark is the plate the logo sits on; MarkGlyph the logo's colour.
-	Mark, MarkGlyph ui.Color
+	Mark, MarkGlyph s.Color
 	// Path is the workspace line under the project picker, kept darker than
 	// the muted type so the path stays legible over the ink wash.
-	Path, Placeholder ui.Color
+	Path, Placeholder s.Color
 	// ProjectBorder is the rule around the selected project in the rail;
 	// FooterRule the line over the column's status bar.
-	ProjectBorder, FooterRule ui.Color
+	ProjectBorder, FooterRule s.Color
 	// Send is the round button: idle when nothing is typed, inked when the
 	// draft is ready to start.
-	SendIdleFill, SendIdleGlyph, SendFill, SendGlyph ui.Color
+	SendIdleFill, SendIdleGlyph, SendFill, SendGlyph s.Color
 	// SessionDot marks a conversation in "Continue".
-	SessionDot ui.Color
+	SessionDot s.Color
 }
 
 // homeTokensFor resolves the page's colours for an appearance.
@@ -48,7 +49,7 @@ func homeTokensFor(dark bool) homeTokens {
 			Border:     hex(0x2A2A2A),
 			Chip:       hex(0x232323),
 			Hover:      hex(0x1E1E1E),
-			Card:       ui.RGBA(30, 30, 30, 0.7),
+			Card:       s.RGBA(30, 30, 30, 0.7),
 			CardBorder: hex(0x2A2A2A),
 			// On a dark sheet a shadow can only be deeper darkness; kept
 			// faint so it reads as air, not as a second rule.
@@ -74,7 +75,7 @@ func homeTokensFor(dark bool) homeTokens {
 		Border:         hex(0xE6E6E6),
 		Chip:           hex(0xF2F2F2),
 		Hover:          hex(0xF4F4F4),
-		Card:           ui.RGBA(255, 255, 255, 0.82),
+		Card:           s.RGBA(255, 255, 255, 0.82),
 		CardBorder:     hex(0xE6E6E6),
 		CardShadowNear: hexa(0x000000, 0.04),
 		CardShadowFar:  hexa(0x000000, 0.04),

@@ -73,7 +73,7 @@ func railTestState(t *testing.T, session agentsession.AgentSession, tabs ...*Tab
 	state.activeProject = "p1"
 	state.sessions = map[string][]agentsession.AgentSession{"p1": {session}}
 	state.runs.tabs = append(state.runs.tabs, tabs...)
-	tt := ui.NewTester(func(c *ui.Context) { state.drawer(c) }, int(railWidth), 800)
+	tt := ui.NewTester(func() { state.drawer() }, float32(railWidth), 800)
 	return state, tt
 }
 
@@ -143,7 +143,7 @@ func TestActivityRailModeButtons(t *testing.T) {
 	state.projectList = []projects.Project{{ID: "p1", Name: "Proj", Path: t.TempDir()}}
 	state.activeProject = "p1"
 	state.railCollapsed = true
-	tt := ui.NewTester(func(c *ui.Context) { state.activityRail(c) }, int(activityRailWidth)+1, 800)
+	tt := ui.NewTester(func() { state.activityRail() }, float32(activityRailWidth)+1, 800)
 	tt.Frame()
 	if err := tt.Click("Git"); err != nil {
 		t.Fatal(err)
@@ -216,13 +216,13 @@ func TestResumeRunningACPSessionActivatesExistingTab(t *testing.T) {
 func TestActivityRailRightTooltip(tst *testing.T) {
 	a := New()
 	a.palette = Light()
-	tt := ui.NewTester(func(c *ui.Context) { a.activityRail(c) }, 480, 600)
+	tt := ui.NewTester(func() { a.activityRail() }, 480, 600)
 	tt.Frame()
 	button, ok := tt.Find("Git")
 	if !ok {
 		tst.Fatal("missing Git button")
 	}
-	tt.Move(button.X+button.W/2, button.Y+button.H/2)
+	tt.MoveTo(ui.Point{X: button.X + button.W/2, Y: button.Y + button.H/2})
 	tt.Frame()
 	tt.Advance(time.Second)
 	tt.Frame()

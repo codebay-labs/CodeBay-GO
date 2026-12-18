@@ -802,7 +802,6 @@ func (a *App) readerDefinition(tab *readerTab, state *editor.State, offset int) 
 	}()
 }
 
-
 // formatPreview asks the active file's server to format it, and applies the
 // edits as one undoable change.
 func (a *App) formatPreview() {

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/gitwrite"
@@ -38,35 +39,35 @@ func (a *App) wbRepoByRoot(root string) *wbRepo {
 }
 
 // wbConfirmModal draws the pending history write.
-func (a *App) wbConfirmModal(c *ui.Context) {
+func (a *App) wbConfirmModal() {
 	st := a.workbench
 	if st == nil || st.confirm == nil {
 		return
 	}
 	confirm := st.confirm
 	p := a.palette
-	ui.Modal(c, &confirm.open, func() {
-		ui.Column(c).Width(440).Gap(10).Children(func() {
+	modalUI(&confirm.open, func() {
+		ui.Column().Style(s.Width(440), s.Gap(10)).Children(func() {
 			color := p.Ink
 			if confirm.danger {
 				color = p.Red
 			}
-			ui.Text(c, confirm.title).FontSize(15).Bold().TextColor(color)
-			ui.Text(c, confirm.body).FontSize(11).TextColor(p.Muted).MaxLines(6)
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+			ui.Text(confirm.title).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(color))
+			ui.Text(confirm.body).Style(s.FontSize(11), s.TextColor(p.Muted), s.MaxLines(6))
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					confirm.open = false
 					st.confirm = nil
-				}
-				button := ui.Button(c, confirm.action)
+				})
+				button := ui.Button(confirm.action)
 				if confirm.danger {
-					button.Background(p.Red).TextColor(p.Canvas)
+					button.Style(s.Background(p.Red), s.TextColor(p.Canvas))
 				}
-				if button.Disabled(st.busy).Clicked() {
+				button.Disabled(st.busy).OnClick(func() {
 					confirm.open = false
 					st.confirm = nil
 					a.wbApplyConfirm(confirm)
-				}
+				})
 			})
 		})
 	})
@@ -280,12 +281,12 @@ func (a *App) wbCommitMenuExtra(m *ui.Menu, log *wbLog, index int) {
 		return
 	}
 	commit := entry.commit
-	if m.Item(t("拣选到当前分支 (Cherry-Pick)", "Cherry-Pick onto Current Branch")).Chosen() {
+	m.Item(t("拣选到当前分支 (Cherry-Pick)", "Cherry-Pick onto Current Branch")).OnClick(func() {
 		a.wbCherryPick(repo, commit.Hash)
-	}
-	if m.Item(t("还原此提交 (Revert)…", "Revert Commit…")).Chosen() {
+	})
+	m.Item(t("还原此提交 (Revert)…", "Revert Commit…")).OnClick(func() {
 		a.wbPlanRevert(repo, commit.Hash)
-	}
+	})
 	m.Submenu(t("重置当前分支到此处 (Reset)", "Reset Current Branch to Here"), func(sub *ui.Menu) {
 		modes := []struct {
 			label string
@@ -296,12 +297,14 @@ func (a *App) wbCommitMenuExtra(m *ui.Menu, log *wbLog, index int) {
 			{t("丢弃全部改动 (hard)", "Discard Everything (hard)"), gitwrite.ResetHard},
 		}
 		for _, entry := range modes {
-			if sub.Item(entry.label).Chosen() {
+			sub.Item(entry.label).OnClick(func() {
 				a.wbPlanReset(repo, commit.Hash, entry.mode)
-			}
+			})
 		}
 	})
-	if index == 0 && !log.multi && m.Item(t("撤销最近一次提交 (Undo Commit)…", "Undo Last Commit…")).Chosen() {
-		a.wbPlanUncommit(repo)
+	if index == 0 && !log.multi {
+		m.Item(t("撤销最近一次提交 (Undo Commit)…", "Undo Last Commit…")).OnClick(func() {
+			a.wbPlanUncommit(repo)
+		})
 	}
 }

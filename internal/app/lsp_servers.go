@@ -1,11 +1,13 @@
 package app
 
 import (
+	"fmt"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/lsp"
@@ -54,52 +56,55 @@ func (a *App) lspServerRows() []lspServerRow {
 
 // lspServersPanel draws the card the footer chip opens: every running server
 // with the project that started it, a restart, and the way into settings.
-func (a *App) lspServersPanel(c *ui.Context) {
+func (a *App) lspServersPanel() {
+	watchUI(func() string {
+		return fmt.Sprintf("%t|%v|%v", a.lspCardOpen, a.lspCardAnchor.Valid(), a.lspServerRows())
+	}, func(string) { a.lspServersPanelView() })
+}
+
+func (a *App) lspServersPanelView() {
 	if !a.lspCardOpen || !a.lspCardAnchor.Valid() {
 		return
 	}
 
 	p := a.palette
 	rows := a.lspServerRows()
-	ui.PopoverBase(c, a.lspCardAnchor, &a.lspCardOpen, func(panel ui.Element) {
-		panel.Width(340).Padding(4).Background(p.Surface).Border(1, p.Separator).
-			Radius(10).Shadow(0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.18)).
-			Margin(4, 0, 0, 0).Clip()
-		ui.Row(c).Padding(4, 8).Children(func() {
-			ui.Text(c, t("语言服务器", "Language Servers")).FontSize(10.5).TextColor(p.Faint)
+	ui.PopoverBase(a.lspCardAnchor, bindUI(&a.lspCardOpen), func(panel ui.Element) {
+		panel.Style(s.Width(340), s.Padding(4), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Separator), s.Radius(10), s.Shadow(s.BoxShadow{X: 0, Y: 10, Blur: 28, Spread: 0, Color: s.RGBA(0, 0, 0, 0.18)}), s.Margin(4, 0, 0, 0), s.Overflow(s.Clip))
+		ui.Row().Style(s.Padding(4, 8)).Children(func() {
+			ui.Text(t("语言服务器", "Language Servers")).Style(s.FontSize(10.5), s.TextColor(p.Faint))
 		})
 		if len(rows) == 0 {
-			ui.Text(c, t("还没有语言服务器在运行。", "No language server is running yet.")).
-				FontSize(11).TextColor(p.Muted).Padding(2, 8, 6, 8)
+			ui.Text(t("还没有语言服务器在运行。", "No language server is running yet.")).
+				Style(s.FontSize(11), s.TextColor(p.Muted), s.Padding(2, 8, 6, 8))
 			return
 		}
 		for i, row := range rows {
 			if i > 0 {
-				ui.Box(c).Height(1).Background(p.Separator)
+				ui.Box().Style(s.Height(1), s.Background(p.Separator))
 			}
-			a.lspServerCardRow(c, row)
+			a.lspServerCardRow(row)
 		}
 	})
 }
 
 // lspServerCardRow draws one server: its state, the project it serves, and the
 // two actions, as IntelliJ lists its language servers.
-func (a *App) lspServerCardRow(c *ui.Context, row lspServerRow) {
+func (a *App) lspServerCardRow(row lspServerRow) {
 	p := a.palette
-	ui.Row(c).Height(48).PaddingStart(8).PaddingEnd(2).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Box(c).Width(7).Height(7).Radius(3.5).Background(p.Green)
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(1).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, row.name).FontSize(12.5).TextColor(p.Ink).MaxLines(1).Ellipsis("…")
-				ui.Text(c, t("运行中", "Running")).FontSize(11).TextColor(p.Muted)
+	ui.Row().Style(s.Height(48), s.PaddingStart(8), s.PaddingEnd(2), s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Box().Style(s.Width(7), s.Height(7), s.Radius(3.5), s.Background(p.Green))
+		ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Text(row.name).Style(s.FontSize(12.5), s.TextColor(p.Ink), s.MaxLines(1), s.Ellipsis("…"))
+				ui.Text(t("运行中", "Running")).Style(s.FontSize(11), s.TextColor(p.Muted))
 			})
-			ui.Text(c, row.language+" · "+row.folder).FontSize(11).TextColor(p.Muted).
-				MaxLines(1).Ellipsis("…")
+			ui.Text(row.language+" · "+row.folder).Style(s.FontSize(11), s.TextColor(p.Muted), s.MaxLines(1), s.Ellipsis("…"))
 		})
-		a.iconButton(c, "refresh", t("重启语言服务器", "Restart the language server"), func() {
+		a.iconButton("refresh", t("重启语言服务器", "Restart the language server"), func() {
 			a.restartLSPWorkspace(row.workspace)
 		})
-		a.iconButton(c, "gear", t("语言服务设置", "Language server settings"), a.openLSPSettings)
+		a.iconButton("gear", t("语言服务设置", "Language server settings"), a.openLSPSettings)
 	})
 }
 
@@ -140,7 +145,7 @@ func (a *App) restartLSPWorkspace(workspace *lspWorkspace) {
 // lspStatusChip is the footer's server chip: the server this file uses, how
 // many more projects have one running, and the card a press opens. It takes
 // the place of the plain name so a directory of projects stays readable.
-func (a *App) lspStatusChip(c *ui.Context, tab *readerTab, name string) {
+func (a *App) lspStatusChip(tab *readerTab, name string) {
 	p := a.palette
 	rows := a.lspServerRows()
 	others := 0
@@ -150,25 +155,25 @@ func (a *App) lspStatusChip(c *ui.Context, tab *readerTab, name string) {
 		}
 	}
 
-	chip := ui.ButtonBase(c).Padding(1, 5).Radius(5).Gap(4).AlignItems(ui.Center).
-		Cursor(ui.CursorPointer).Label(t("语言服务器", "Language Servers"))
-	if chip.Hovered() || a.lspCardOpen {
-		chip.Background(p.Hover)
+	chip := ui.ButtonBase().Style(s.Padding(1, 5), s.Radius(5), s.Gap(4), s.Align(s.Center), s.Cursor(s.CursorPointer)).Label(t("语言服务器", "Language Servers"))
+	chip.Style(s.Hover(s.Background(p.Hover)))
+	if a.lspCardOpen {
+		chip.Style(s.Background(p.Hover))
 	}
 	chip.Children(func() {
 		dot, ink := "○", p.Amber
 		if tab.lspOpen {
 			dot, ink = "●", p.Green
 		}
-		ui.Text(c, dot).FontSize(10).TextColor(ink)
-		ui.Text(c, name).FontSize(10).TextColor(p.Muted)
+		ui.Text(dot).Style(s.FontSize(10), s.TextColor(ink))
+		ui.Text(name).Style(s.FontSize(10), s.TextColor(p.Muted))
 		if others > 0 {
-			ui.Text(c, "+"+strconv.Itoa(others)).FontSize(10).TextColor(p.Faint)
+			ui.Text("+"+strconv.Itoa(others)).Style(s.FontSize(10), s.TextColor(p.Faint))
 		}
 	})
-	if chip.Clicked() {
+	chip.OnClick(func() {
 		a.lspCardOpen = !a.lspCardOpen
-	}
+	})
 	// The card hangs under the chip a frame builds, so the chip just built is
 	// its anchor; the one pressed is a frame older.
 	if a.lspCardOpen {

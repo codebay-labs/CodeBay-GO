@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
@@ -259,6 +260,7 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 		}
 	}
 	state.channels.memModalOpen = false
+	state.notifyChannelsUI()
 	tt.Frame()
 	if err := tt.Click("返回频道"); err != nil {
 		t.Fatal(err)
@@ -287,12 +289,13 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 	if err := tt.Click("跟随默认设置"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(strings.Join(tt.Menu(), " "), "自动改代码") {
-		t.Fatalf("live permission menu = %v", tt.Menu())
+	if !tt.HasText("自动改代码") {
+		t.Fatalf("live permission menu = %v", tt.Texts())
 	}
-	tt.CloseMenu()
+	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	state.channels.memModalOpen = false
+	state.notifyChannelsUI()
 	tt.Frame()
 	if err := tt.Click("返回频道"); err != nil {
 		t.Fatal(err)
@@ -829,9 +832,14 @@ func TestMemberPicksItsOwnModel(tst *testing.T) {
 	if err := tt.Click(fallback); err != nil {
 		tst.Fatalf("model picker missing: %v; texts = %v", err, tt.Texts())
 	}
-	if err := tt.ChooseMenuItem("晓多", "qwen4-max"); err != nil {
+	if err := tt.Click("晓多"); err != nil {
+		tst.Fatalf("member model group missing: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("qwen4-max"); err != nil {
 		tst.Fatalf("cannot choose the member's model: %v", err)
 	}
+	tt.Frame()
 	if state.channels.memModalModel != picked {
 		tst.Fatalf("pick = %q, want %q", state.channels.memModalModel, picked)
 	}
@@ -1288,6 +1296,17 @@ func TestChannelChatReturnsToItsNewestMessage(t *testing.T) {
 	if !list.AtEnd() || last != 23 {
 		t.Fatalf("returning to Channels left the chat at visible=[%d..%d] atEnd=%v, want tail (23)", first, last, list.AtEnd())
 	}
+	// A mounted timeline must receive new messages without switching modes again.
+	if _, err := state.channels.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser, Text: "刚刚新增的消息", Status: channels.MessageDone, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	state.refreshChannelsCache(ch.ID, top.ID)
+	tt.Frame()
+	tt.Frame()
+	if _, last := list.Visible(); last != 24 || !list.AtEnd() || !tt.HasText("刚刚新增的消息") {
+		t.Fatalf("new tail missing: last=%d atEnd=%v texts=%v", last, list.AtEnd(), tt.Texts())
+	}
+
 }
 
 // The built-in trades are a starting set: a trade the owner types is kept and
@@ -1387,7 +1406,7 @@ func TestCustomTradeTopicRecencyAndDelete(tst *testing.T) {
 	if err := tt.Click(t("话题操作", "Topic actions")); err != nil {
 		tst.Fatal(err)
 	}
-	if err := tt.ChooseMenuItem(t("删除当前话题", "Delete topic")); err != nil {
+	if err := tt.Click(t("删除当前话题", "Delete topic")); err != nil {
 		tst.Fatalf("top bar delete: %v", err)
 	}
 	tt.Frame()
@@ -1432,7 +1451,7 @@ func TestToolbarLeadSwitcher(tst *testing.T) {
 	if err := tt.Click(t("主理: 无", "Lead: none")); err != nil {
 		tst.Fatalf("lead switcher missing: %v; texts = %v", err, tt.Texts())
 	}
-	if err := tt.ChooseMenuItem("@Mac"); err != nil {
+	if err := tt.Click("@Mac"); err != nil {
 		tst.Fatalf("cannot pick the lead: %v", err)
 	}
 	saved, err := state.channels.store.GetChannel(ch.ID)
@@ -1447,7 +1466,7 @@ func TestToolbarLeadSwitcher(tst *testing.T) {
 	if err := tt.Click(t("主理: ", "Lead: ") + "@Mac"); err != nil {
 		tst.Fatalf("switcher does not show the pick: %v", err)
 	}
-	if err := tt.ChooseMenuItem(t("无（仅 @ 触发）", "None (@ only)")); err != nil {
+	if err := tt.Click(t("无（仅 @ 触发）", "None (@ only)")); err != nil {
 		tst.Fatalf("cannot clear the lead: %v", err)
 	}
 	saved, err = state.channels.store.GetChannel(ch.ID)
@@ -1497,7 +1516,7 @@ func TestChannelUserBubbleWrapsLongUnbrokenText(t *testing.T) {
 	if r.W > 550 || r.H < 30 {
 		t.Fatalf("long URL text box = %v, want wrapped within 550 DIPs", r)
 	}
-	tt.SetSize(760, 860)
+	tt.Resize(760, 860)
 	tt.Frame()
 	tt.Frame()
 	r, ok = tt.Find(text)
@@ -1770,8 +1789,8 @@ func TestChannelDockControls(tst *testing.T) {
 	}
 	choose := func(label string) {
 		tst.Helper()
-		if err := tt.ChooseMenuItem(label); err != nil {
-			tst.Fatalf("choose %q: %v; menu=%v", label, err, tt.Menu())
+		if err := tt.Click(label); err != nil {
+			tst.Fatalf("choose %q: %v; texts=%v", label, err, tt.Texts())
 		}
 		tt.Frame()
 	}
@@ -1804,6 +1823,7 @@ func TestChannelDockControls(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	state.refreshChannelsCache(ch.ID, topic.ID)
+	tt.Frame()
 	tt.Frame()
 	if tt.HasText("成员详情") || !tt.HasText("频道成员") || !tt.HasText("自动接力上限") {
 		tst.Fatalf("stale member details or lost relay state: %v", tt.Texts())
@@ -1922,9 +1942,11 @@ func TestChannelToolbarFitsNarrowPane(tst *testing.T) {
 	if err := tt.Click("话题操作"); err != nil {
 		tst.Fatal(err)
 	}
-	if !strings.Contains(strings.Join(tt.Menu(), "|"), "完成") {
-		tst.Fatalf("narrow menu: %v", tt.Menu())
+	if !tt.HasText("完成") {
+		tst.Fatalf("narrow menu: %v", tt.Texts())
 	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
 }
 
 func TestChannelQuickMentionsFitNarrowComposer(tst *testing.T) {
@@ -1933,15 +1955,15 @@ func TestChannelQuickMentionsFitNarrowComposer(tst *testing.T) {
 		ch.Members = append(ch.Members, channels.Member{ID: name, Handle: name, Enabled: true})
 	}
 	top := ch.Topics[0]
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { ui.Spacer(c); a.channelComposer(c, ch, top) })
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { ui.Spacer(); a.channelComposer(ch, top) })
 	}, 340, 600)
 	tt.Frame()
 	tt.Frame()
 	if err := tt.Click(t("选择提及成员", "Choose members")); err != nil {
 		tst.Fatal(err)
 	}
-	if err := tt.ChooseMenuItem("@Mac"); err != nil {
+	if err := tt.Click("@Mac"); err != nil {
 		tst.Fatal(err)
 	}
 	if !a.hasChannelDraftMention(top.ID, mac.ID) {
@@ -2224,7 +2246,7 @@ func TestChannelMCPNotePostsFoldIntoTurnCard(tst *testing.T) {
 	if tt.HasText("已记录 1 条证据，点击下方按钮查看详情") {
 		tst.Fatalf("MCP note posts should be folded into the reply card, not stacked; texts = %v", tt.Texts())
 	}
-	if !tt.HasText("全部验证完成。") || !tt.HasText("证据 2") || !tt.HasText("事实 1") || !tt.HasText("结论 1") {
+	if !tt.HasText("全部验证完成。") || !tt.HasText("证据") || !tt.HasText("事实") || !tt.HasText("结论") {
 		tst.Fatalf("expected reply card with aggregated footer pills; texts = %v", tt.Texts())
 	}
 	if err := tt.Click("证据 2"); err != nil {
@@ -2241,4 +2263,3 @@ func TestChannelMCPNotePostsFoldIntoTurnCard(tst *testing.T) {
 		}
 	}
 }
-

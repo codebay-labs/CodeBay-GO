@@ -202,6 +202,7 @@ func (a *App) dismissTopicAction(topicID string) {
 	st.actMu.Lock()
 	delete(st.actions, topicID)
 	st.actMu.Unlock()
+	a.refreshChannelsCache(st.activeID, st.activeTopicID)
 }
 
 func (a *App) topicAction(topicID string) (pendingAction, bool) {

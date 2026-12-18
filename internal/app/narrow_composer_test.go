@@ -6,6 +6,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -26,9 +27,9 @@ func TestNarrowEditorComposer(tst *testing.T) {
 			if state == 2 {
 				tab.agentStatus = acpservice.StatusRunning
 			}
-			tt := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Width(float32(width)).Children(func() { a.agentComposerView(c, tab) })
-			}, width, 480)
+			tt := ui.NewTester(func() {
+				ui.Column().Style(s.Width(float32(width))).Children(func() { a.agentComposerView(tab) })
+			}, float32(width), 480)
 			tt.Frame()
 			tt.Frame()
 			labels := []string{t("权限", "Permissions"), t("添加文件或图片", "Add files or images")}

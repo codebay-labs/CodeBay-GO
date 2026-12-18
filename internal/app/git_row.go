@@ -94,39 +94,41 @@ func (a *App) afterGitChange() {
 func (a *App) gitRowMenu(m *ui.Menu, project projects.Project, change gitread.FileChange) {
 	full := filepath.Join(project.Path, change.Path)
 	if info, err := os.Stat(full); err == nil && !info.IsDir() {
-		if m.Item(t("打开预览", "Open Preview")).Chosen() {
+		m.Item(t("打开预览", "Open Preview")).OnClick(func() {
 			a.openPreviewAt(project.ID, change.Path, 0)
-		}
+		})
 	}
-	if m.Item(t("在文件管理器中显示", "Reveal in File Manager")).Chosen() {
+	m.Item(t("在文件管理器中显示", "Reveal in File Manager")).OnClick(func() {
 		mygo.Shell.ShowItemInFolder(full)
-	}
+	})
 	if change.Area == gitread.Conflicted {
 		return
 	}
 	m.Separator()
 	switch change.Area {
 	case gitread.Staged:
-		if m.Item(t("取消暂存", "Unstage")).Chosen() {
+		m.Item(t("取消暂存", "Unstage")).OnClick(func() {
 			a.unstageOne(project, change)
-		}
+		})
 	case gitread.UntrackedArea:
-		if m.Item(t("暂存", "Stage")).Chosen() {
+		m.Item(t("暂存", "Stage")).OnClick(func() {
 			a.stageOne(project, change)
-		}
+		})
 	default:
-		if m.Item(t("暂存", "Stage")).Chosen() {
+		m.Item(t("暂存", "Stage")).OnClick(func() {
 			a.stageOne(project, change)
-		}
+		})
 	}
 	if change.Area != gitread.UntrackedArea {
 		m.Separator()
 		if change.Area == gitread.Staged {
-			if m.Item(t("丢弃暂存的改动…", "Discard Staged Changes…")).Chosen() {
+			m.Item(t("丢弃暂存的改动…", "Discard Staged Changes…")).OnClick(func() {
 				a.discardOne(project, change)
-			}
-		} else if m.Item(t("丢弃改动…", "Discard Changes…")).Chosen() {
-			a.discardOne(project, change)
+			})
+		} else {
+			m.Item(t("丢弃改动…", "Discard Changes…")).OnClick(func() {
+				a.discardOne(project, change)
+			})
 		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -252,7 +253,24 @@ func (a *App) noteRemoteAuthFailure(host string, err error) bool {
 // remotePasswordModal is the password question as a window-level modal: the
 // first password-only refusal of a run opens it on any screen, and a cancel
 // leaves the retry row's Password… button to reopen it.
-func (a *App) remotePasswordModal(c *ui.Context) {
+func (a *App) remotePasswordModal() {
+	watchUI(a.remotePasswordKey, func(string) { a.remotePasswordModalView() })
+}
+
+func (a *App) remotePasswordKey() string {
+	var b strings.Builder
+	b.WriteString(a.pwModalHost)
+	a.remotesMu.Lock()
+	for h, st := range a.remoteStates {
+		if st != nil && st.askPassword && !a.pwModalAsked[h] {
+			b.WriteString("|" + h)
+		}
+	}
+	a.remotesMu.Unlock()
+	return b.String()
+}
+
+func (a *App) remotePasswordModalView() {
 	host := a.pwModalHost
 	if host == "" {
 		a.remotesMu.Lock()
@@ -273,24 +291,31 @@ func (a *App) remotePasswordModal(c *ui.Context) {
 	}
 	open := a.pwModalHost == host
 	p := a.palette
-	ui.Modal(c, &open, func() {
-		ui.Column(c).Width(380).Gap(10).Children(func() {
-			ui.Text(c, t("SSH 密码", "SSH password")).FontSize(15).Bold().TextColor(p.Ink)
-			ui.Text(c, host).FontSize(11).TextColor(p.Muted).Ellipsis("…")
-			input := ui.TextInput(c, a.remotePasswordDraft(host)).Password().AutoFocus().FillWidth()
-			submitted := input.Submitted()
-			ui.Text(c, t("服务器只接受密码登录。密码存入系统钥匙串，下次自动使用。", "The server only accepts password login. The password is kept in the system keychain and reused next time.")).
-				FontSize(10.5).TextColor(p.Faint)
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+	modalUI(&open, func() {
+		ui.Column().Style(s.Width(380), s.Gap(10)).Children(func() {
+			ui.Text(t("SSH 密码", "SSH password")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+			ui.Text(host).Style(s.FontSize(11), s.TextColor(p.Muted), s.Ellipsis("…"))
+			password := bindUI(a.remotePasswordDraft(host))
+			input := ui.TextInput(password).Password(true)
+			input.AutoFocus()
+			input.Style(s.Width(s.Fill))
+
+			ui.Text(t("服务器只接受密码登录。密码存入系统钥匙串，下次自动使用。", "The server only accepts password login. The password is kept in the system keychain and reused next time.")).
+				Style(s.FontSize(10.5), s.TextColor(p.Faint))
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					a.pwModalHost = ""
+				})
+
+				connect := ui.PrimaryButton(t("连接", "Connect")).Disabled(func() bool { return password.Get() == "" })
+				submit := func() {
+					if pw := password.Get(); pw != "" {
+						a.pwModalHost = ""
+						a.submitRemotePassword(host, pw)
+					}
 				}
-				pw := *a.remotePasswordDraft(host)
-				connect := ui.PrimaryButton(c, t("连接", "Connect")).Disabled(pw == "")
-				if (connect.Clicked() || submitted) && pw != "" {
-					a.pwModalHost = ""
-					a.submitRemotePassword(host, pw)
-				}
+				input.OnSubmit(submit)
+				connect.OnClick(submit)
 			})
 		})
 	})

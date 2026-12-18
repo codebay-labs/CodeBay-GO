@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/gitgraph"
@@ -112,7 +113,9 @@ func (a *App) ensureBranches(project projects.Project, root string) *branchPanel
 			// A write may have dropped this entry while the read ran; its answer
 			// is for a table that no longer exists.
 			if current, ok := a.dockSt().branches[key]; ok && current == panel {
-				a.dockSt().branches[key] = result
+				// Keep the pointer mounted views watch; a refresh elsewhere may have
+				// dropped and recreated the entry, in which case this read is stale.
+				*panel = *result
 			}
 		})
 	}()
@@ -146,15 +149,24 @@ func (a *App) readBranchHistory(ctx context.Context, root string, result *branch
 // gitBranchesMain is the branch page: the whole repository's recent history
 // drawn as one graph, with the branch chips each commit carries. The rail keeps
 // the branch list and its actions; this page is where the relationships live.
-func (a *App) gitBranchesMain(c *ui.Context, project projects.Project) {
-	p := a.palette
+func (a *App) gitBranchesMain(project projects.Project) {
 	data := a.panelsFor(project.ID)
 	branchProject, branchRoot, branchCurrent := project, data.root, data.branch
 	if repo := a.wbActiveRepo(); repo != nil && repo.root != "" {
 		branchProject, branchRoot, branchCurrent = repo.project, repo.root, repo.branch
 	}
-	branchData := &panelData{root: branchRoot, branch: branchCurrent}
 	panel := a.ensureBranches(branchProject, branchRoot)
+	// The first read starts here; render the loading state until the answer lands.
+	watchUI(func() string {
+		return fmt.Sprintf("%p|%t|%t|%s|%s|%d|%d", panel, panel.loading, panel.loaded, panel.err, panel.historyErr, len(panel.branches), len(panel.history))
+	}, func(string) {
+		a.gitBranchesMainBody(branchProject, branchRoot, branchCurrent, panel)
+	})
+}
+
+func (a *App) gitBranchesMainBody(branchProject projects.Project, branchRoot, branchCurrent string, panel *branchPanel) {
+	p := a.palette
+	branchData := &panelData{root: branchRoot, branch: branchCurrent}
 	locals := localBranches(panel.branches)
 	remotes := remoteBranches(panel.branches)
 	unmerged := 0
@@ -167,64 +179,64 @@ func (a *App) gitBranchesMain(c *ui.Context, project projects.Project) {
 	for _, branch := range panel.branches {
 		byName[branch.Name] = branch
 	}
-	ui.Column(c).Fill().Children(func() {
-		ui.Row(c).Height(wbTopBarHeight).Padding(0, 12).Gap(8).AlignItems(ui.Center).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.Row().Style(s.Height(wbTopBarHeight), s.Padding(0, 12), s.Gap(8), s.Align(s.Center)).Children(func() {
 			if svg := Chrome("git-branch"); svg != nil {
-				ui.Icon(c, svg).Size(14, 14).TextColor(p.Muted)
+				ui.Icon(svg).Style(s.Width(14), s.Height(14), s.TextColor(p.Muted))
 			}
-			ui.Text(c, t("分支关系", "Branch relationships")).FontSize(12).Bold().TextColor(p.Ink).MaxLines(1)
-			ui.Text(c, fmt.Sprintf(t("%d 个本地 · %d 个远程 · %d 个未合并", "%d local · %d remote · %d unmerged"), len(locals), len(remotes), unmerged)).
-				FontSize(10).TextColor(p.Faint).MaxLines(1)
-			ui.Spacer(c)
-			a.chromeButton(c, "refresh", 22, t("刷新分支", "Refresh branches"), false, func() {
+			ui.Text(t("分支关系", "Branch relationships")).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.MaxLines(1))
+			ui.Textf(t("%d 个本地 · %d 个远程 · %d 个未合并", "%d local · %d remote · %d unmerged"), len(locals), len(remotes), unmerged).
+				Style(s.FontSize(10), s.TextColor(p.Faint), s.MaxLines(1))
+			ui.Spacer()
+			a.chromeButton("refresh", 22, t("刷新分支", "Refresh branches"), false, func() {
 				delete(a.dockSt().branches, branchCacheKey(branchProject.ID, branchRoot))
 				a.ensureBranches(branchProject, branchRoot)
 			})
 		})
-		ui.Box(c).Height(1).Background(p.Separator)
+		ui.Box().Style(s.Height(1), s.Background(p.Separator))
 		switch {
-		case data.loading || (branchRoot != "" && panel.loading):
-			ui.Column(c).Grow(1).Center().Children(func() {
-				ui.Text(c, t("读取分支关系…", "Reading branch relationships…")).FontSize(11).TextColor(p.Faint)
+		case panel.loading:
+			ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Text(t("读取分支关系…", "Reading branch relationships…")).Style(s.FontSize(11), s.TextColor(p.Faint))
 			})
 		case branchRoot == "":
-			ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
-				ui.Text(c, t("不是 git 仓库。", "Not a git repository.")).FontSize(11).TextColor(p.Faint)
+			ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
+				ui.Text(t("不是 git 仓库。", "Not a git repository.")).Style(s.FontSize(11), s.TextColor(p.Faint))
 			})
 		case panel.err != "":
-			ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
-				ui.Text(c, t("读取分支失败：", "Could not read the branches: ")+panel.err).FontSize(11).TextColor(p.Red).MaxLines(4).MaxWidth(460).TextAlign(ui.Center)
-				if ui.Button(c, t("重试", "Retry")).FontSize(11).Clicked() {
+			ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
+				ui.Text(t("读取分支失败：", "Could not read the branches: ")+panel.err).Style(s.FontSize(11), s.TextColor(p.Red), s.MaxLines(4), s.MaxWidth(460), s.TextAlign(s.Center))
+				ui.Button(t("重试", "Retry")).Style(s.FontSize(11)).OnClick(func() {
 					delete(a.dockSt().branches, branchCacheKey(branchProject.ID, branchRoot))
 					a.ensureBranches(branchProject, branchRoot)
-				}
+				})
 			})
 		case panel.historyErr != "":
-			ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
-				ui.Text(c, t("读取分支关系失败：", "Could not read the branch graph: ")+panel.historyErr).FontSize(11).TextColor(p.Red).MaxLines(4).MaxWidth(460).TextAlign(ui.Center)
-				if ui.Button(c, t("重试", "Retry")).FontSize(11).Clicked() {
+			ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
+				ui.Text(t("读取分支关系失败：", "Could not read the branch graph: ")+panel.historyErr).Style(s.FontSize(11), s.TextColor(p.Red), s.MaxLines(4), s.MaxWidth(460), s.TextAlign(s.Center))
+				ui.Button(t("重试", "Retry")).Style(s.FontSize(11)).OnClick(func() {
 					delete(a.dockSt().branches, branchCacheKey(branchProject.ID, branchRoot))
 					a.ensureBranches(branchProject, branchRoot)
-				}
+				})
 			})
 		case len(panel.history) == 0:
-			ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
-				ui.Text(c, t("还没有提交，先从一次提交开始。", "No commits yet; start with one commit.")).FontSize(11).TextColor(p.Faint)
+			ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
+				ui.Text(t("还没有提交，先从一次提交开始。", "No commits yet; start with one commit.")).Style(s.FontSize(11), s.TextColor(p.Faint))
 			})
 		default:
-			ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
+			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 				for i, commit := range panel.history {
-					a.gitBranchGraphRow(c, panel, branchData, commit, i, byName)
+					a.gitBranchGraphRow(panel, branchData, commit, i, byName)
 				}
 			})
-			ui.Box(c).Height(1).Background(p.Separator)
-			ui.Row(c).Height(30).Padding(0, 12).Gap(14).AlignItems(ui.Center).Children(func() {
-				a.branchLegendItem(c, p.Green, t("当前", "Current"))
-				a.branchLegendItem(c, p.Amber, t("未合并", "Unmerged"))
-				a.branchLegendItem(c, p.Faint, t("已合并", "Merged"))
-				a.branchLegendItem(c, p.Cyan, t("远程", "Remote"))
-				ui.Spacer(c)
-				ui.Text(c, fmt.Sprintf(t("共 %d 个分支", "%d branches"), len(panel.branches))).FontSize(9).TextColor(p.Faint)
+			ui.Box().Style(s.Height(1), s.Background(p.Separator))
+			ui.Row().Style(s.Height(30), s.Padding(0, 12), s.Gap(14), s.Align(s.Center)).Children(func() {
+				a.branchLegendItem(p.Green, t("当前", "Current"))
+				a.branchLegendItem(p.Amber, t("未合并", "Unmerged"))
+				a.branchLegendItem(p.Faint, t("已合并", "Merged"))
+				a.branchLegendItem(p.Cyan, t("远程", "Remote"))
+				ui.Spacer()
+				ui.Textf(t("共 %d 个分支", "%d branches"), len(panel.branches)).Style(s.FontSize(9), s.TextColor(p.Faint))
 			})
 		}
 	})
@@ -232,10 +244,10 @@ func (a *App) gitBranchesMain(c *ui.Context, project projects.Project) {
 
 // gitBranchGraphRow is one commit in the relationship graph: lanes on the left,
 // subject and branch chips leading, then the quiet hash/author/date line.
-func (a *App) gitBranchGraphRow(c *ui.Context, panel *branchPanel, data *panelData, commit gitlog.Commit, i int, byName map[string]gitread.Branch) {
+func (a *App) gitBranchGraphRow(panel *branchPanel, data *panelData, commit gitlog.Commit, i int, byName map[string]gitread.Branch) {
 	p := a.palette
 	const rowHeight = 36
-	row := ui.Row(c).Key(commit.Hash).Height(rowHeight).Padding(0, 8).Gap(8).AlignItems(ui.Center)
+	row := ui.Row().Key(commit.Hash).Style(s.Height(rowHeight), s.Padding(0, 8), s.Gap(8), s.Align(s.Center))
 	row.Children(func() {
 		width := panel.graphWidth
 		if width < 36 {
@@ -243,33 +255,33 @@ func (a *App) gitBranchGraphRow(c *ui.Context, panel *branchPanel, data *panelDa
 		}
 		if i < len(panel.graphRows) {
 			graphRow := panel.graphRows[i]
-			ui.Box(c).Width(width).Height(rowHeight).Draw(func(painter *ui.Painter, r ui.Rect) {
+			ui.Box().Style(s.Width(width), s.Height(rowHeight)).Draw(func(painter *ui.Painter, r ui.Rect) {
 				a.drawWBGraphRow(painter, r, graphRow)
 			})
 		} else {
-			ui.Box(c).Width(width)
+			ui.Box().Style(s.Width(width))
 		}
-		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, commit.Subject).FontSize(11).TextColor(p.Ink).Grow(1).MinWidth(0).MaxLines(1).Ellipsis("…")
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+			ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+				ui.Text(commit.Subject).Style(s.FontSize(11), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"))
 				refs := commit.Refs
 				shown := 0
 				for _, ref := range refs {
 					if shown == 3 {
-						ui.Text(c, fmt.Sprintf("+%d", len(refs)-shown)).FontSize(9).TextColor(p.Faint)
+						ui.Textf("+%d", len(refs)-shown).Style(s.FontSize(9), s.TextColor(p.Faint))
 						break
 					}
 					branch, known := byName[ref]
-					a.branchRefChip(c, ref, branch, known && ref == data.branch)
+					a.branchRefChip(ref, branch, known && ref == data.branch)
 					shown++
 				}
 			})
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, wbShortHash(commit.Hash)).Font("SF Mono").FontSize(9).TextColor(p.Faint)
-				ui.Text(c, "·").FontSize(9).TextColor(p.Faint)
-				ui.Text(c, commit.AuthorName).FontSize(9).TextColor(p.Muted).MaxLines(1).Ellipsis("…")
-				ui.Text(c, "·").FontSize(9).TextColor(p.Faint)
-				ui.Text(c, wbCommitDate(commit)).FontSize(9).TextColor(p.Faint).Shrink(0)
+			ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+				ui.Text(wbShortHash(commit.Hash)).Style(s.Font("SF Mono"), s.FontSize(9), s.TextColor(p.Faint))
+				ui.Text("·").Style(s.FontSize(9), s.TextColor(p.Faint))
+				ui.Text(commit.AuthorName).Style(s.FontSize(9), s.TextColor(p.Muted), s.MaxLines(1), s.Ellipsis("…"))
+				ui.Text("·").Style(s.FontSize(9), s.TextColor(p.Faint))
+				ui.Text(wbCommitDate(commit)).Style(s.FontSize(9), s.TextColor(p.Faint), s.NoShrink(true))
 			})
 		})
 	})
@@ -277,7 +289,7 @@ func (a *App) gitBranchGraphRow(c *ui.Context, panel *branchPanel, data *panelDa
 
 // branchRefChip is one branch or tag a commit carries. A remote branch reads
 // cyan, the current branch green, merged work quiet; tags fall back to gold.
-func (a *App) branchRefChip(c *ui.Context, ref string, branch gitread.Branch, current bool) {
+func (a *App) branchRefChip(ref string, branch gitread.Branch, current bool) {
 	p := a.palette
 	background, ink := p.Raised, p.Gold
 	switch {
@@ -290,80 +302,85 @@ func (a *App) branchRefChip(c *ui.Context, ref string, branch gitread.Branch, cu
 	case branch.Name != "":
 		background, ink = p.SelectedRow, p.Brand
 	}
-	chip := ui.Row(c).Height(16).Padding(0, 5).Radius(4).Background(background).AlignItems(ui.Center)
+	chip := ui.Row().Style(s.Height(16), s.Padding(0, 5), s.Radius(4), s.Background(background), s.Align(s.Center))
 	chip.Children(func() {
-		ui.Text(c, ref).FontSize(9).TextColor(ink).MaxWidth(120).MaxLines(1).Ellipsis("…")
+		ui.Text(ref).Style(s.FontSize(9), s.TextColor(ink), s.MaxWidth(120), s.MaxLines(1), s.Ellipsis("…"))
 	})
 }
 
 // branchLegendItem is one dot and word in the graph's footer.
-func (a *App) branchLegendItem(c *ui.Context, color ui.Color, label string) {
+func (a *App) branchLegendItem(color s.Color, label string) {
 	p := a.palette
-	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-		ui.Box(c).Width(6).Height(6).Radius(3).Background(color)
-		ui.Text(c, label).FontSize(9).TextColor(p.Faint)
+	ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+		ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(color))
+		ui.Text(label).Style(s.FontSize(9), s.TextColor(p.Faint))
 	})
 }
 
 // branchGroupLabel is a quiet heading between the local and remote halves of
 // the rail's branch list.
-func (a *App) branchGroupLabel(c *ui.Context, label string, count int) {
+func (a *App) branchGroupLabel(label string, count int) {
 	p := a.palette
-	ui.Row(c).Height(22).Padding(4, 6, 2, 6).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, label).FontSize(10).LetterSpacing(0.3).TextColor(p.Faint)
-		ui.Text(c, fmt.Sprintf("%d", count)).FontSize(9).TextColor(p.Faint).PaddingStart(4)
+	ui.Row().Style(s.Height(22), s.Padding(4, 6, 2, 6), s.Align(s.Center)).Children(func() {
+		ui.Text(label).Style(s.FontSize(10), s.LetterSpacing(0.3), s.TextColor(p.Faint))
+		ui.Textf("%d", count).Style(s.FontSize(9), s.TextColor(p.Faint), s.PaddingStart(4))
 	})
 }
 
-func (a *App) branchRow(c *ui.Context, project projects.Project, branch gitread.Branch, data *panelData) {
+func (a *App) branchRow(project projects.Project, branch gitread.Branch, data *panelData) {
 	p := a.palette
 	current := branch.Name == data.branch
-	row := ui.Row(c).Key("br:"+project.ID+":"+branch.Name).Height(dockRowHeight-4).
-		Padding(0, 6).Gap(6).Radius(rowRadius).AlignItems(ui.Center)
+	row := ui.Row().Key("br:"+project.ID+":"+branch.Name).Style(s.Height(dockRowHeight-4), s.Padding(0, 6), s.Gap(6), s.Radius(rowRadius), s.Align(s.Center))
 	switch {
 	case current:
-		row.Background(p.SelectedRow)
-	case row.Hovered():
-		row.Background(p.Hover)
+		row.Style(s.Background(p.SelectedRow))
+	default:
+		row.Style(s.Hover(s.Background(p.Hover)))
 	}
 	row.Children(func() {
-		ui.Box(c).Width(6).Height(6).Radius(3).Background(branchDotColor(p, branch, current))
-		ui.Text(c, branch.Name).FontSize(12).TextColor(p.Ink).Grow(1).Ellipsis("…")
+		ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(branchDotColor(p, branch, current)))
+		ui.Text(branch.Name).Style(s.FontSize(12), s.TextColor(p.Ink), s.Grow(1), s.Ellipsis("…"))
 		if !current && (branch.Ahead > 0 || branch.Behind > 0) {
-			a.branchDrift(c, branch)
+			a.branchDrift(branch)
 		} else if meta := branchMeta(branch, current); meta != "" {
-			ui.Text(c, meta).FontSize(9).TextColor(branchMetaColor(p, branch, current))
+			ui.Text(meta).Style(s.FontSize(9), s.TextColor(branchMetaColor(p, branch, current)))
 		}
 	})
-	if row.Clicked() {
+	row.OnClick(func() {
 		// A click reads the branch; checking it out stays in the menu, where
 		// a stray click cannot move the working tree.
 		a.openBranchTab(project, branch)
-	}
+	})
 	row.PopoverMenu(func(m *ui.Menu) {
-		if !current && m.Item(t("检出", "Check out")).Chosen() {
-			a.checkoutBranch(project, branch)
+		if !current {
+			m.Item(t("检出", "Check out")).OnClick(func() {
+				a.checkoutBranch(project, branch)
+			})
 		}
-		if !current && m.Item(t("合并到当前分支…", "Merge into current branch…")).Chosen() {
-			a.mergeBranch(project, branch)
+		if !current {
+			m.Item(t("合并到当前分支…", "Merge into current branch…")).OnClick(func() {
+				a.mergeBranch(project, branch)
+			})
 		}
-		if !current && m.Item(t("变基当前分支到此分支…", "Rebase current onto this…")).Chosen() {
-			a.rebaseBranch(project, branch)
+		if !current {
+			m.Item(t("变基当前分支到此分支…", "Rebase current onto this…")).OnClick(func() {
+				a.rebaseBranch(project, branch)
+			})
 		}
 		if branch.Remote {
 			return
 		}
-		if m.Item(t("重命名…", "Rename…")).Chosen() {
+		m.Item(t("重命名…", "Rename…")).OnClick(func() {
 			st := a.dockSt()
 			st.renameFrom, st.renameDraft, st.renameOpen = branch.Name, branch.Name, true
-		}
+		})
 		item := m.Item(t("删除…", "Delete…"))
 		if current || branch.CheckedOutAt != "" {
 			item.Disabled(true)
 		}
-		if item.Chosen() {
+		item.OnClick(func() {
 			a.askDeleteBranch(project, branch)
-		}
+		})
 	})
 }
 
@@ -392,7 +409,7 @@ func remoteBranches(list []gitread.Branch) []gitread.Branch {
 
 // branchDotColor is the row's state at a glance: current, remote-tracking,
 // already landed, or still carrying work that has not merged.
-func branchDotColor(p Palette, branch gitread.Branch, current bool) ui.Color {
+func branchDotColor(p Palette, branch gitread.Branch, current bool) s.Color {
 	switch {
 	case current:
 		return p.Green
@@ -427,7 +444,7 @@ func branchMeta(branch gitread.Branch, current bool) string {
 	return t("未合并", "Unmerged")
 }
 
-func branchMetaColor(p Palette, branch gitread.Branch, current bool) ui.Color {
+func branchMetaColor(p Palette, branch gitread.Branch, current bool) s.Color {
 	switch {
 	case current:
 		return p.Green
@@ -521,7 +538,7 @@ func (a *App) rebaseBranch(project projects.Project, branch gitread.Branch) {
 }
 
 // newBranchDialog asks for a branch name; git creates it at HEAD, not checked out.
-func (a *App) newBranchDialog(c *ui.Context) {
+func (a *App) newBranchDialog() {
 	st := a.dockSt()
 	if !st.branchOpen {
 		return
@@ -536,21 +553,26 @@ func (a *App) newBranchDialog(c *ui.Context) {
 	}
 	root := a.branchRepoRoot(project)
 	p := a.palette
-	ui.Modal(c, &st.branchOpen, func() {
-		ui.Column(c).Width(360).Gap(10).Children(func() {
-			ui.Text(c, t("新建分支", "New Branch")).FontSize(15).Bold().TextColor(p.Ink)
-			ui.Text(c, t("从当前 HEAD 创建，不切换检出。", "Created at the current HEAD, without checking it out.")).FontSize(10).TextColor(p.Faint)
-			ui.TextInput(c, &st.branchName).AutoFocus().Placeholder("feat/login").FillWidth()
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+	modalUI(&st.branchOpen, func() {
+		ui.Column().Style(s.Width(360), s.Gap(10)).Children(func() {
+			ui.Text(t("新建分支", "New Branch")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+			ui.Text(t("从当前 HEAD 创建，不切换检出。", "Created at the current HEAD, without checking it out.")).Style(s.FontSize(10), s.TextColor(p.Faint))
+			draft := bindUI(&st.branchName)
+			ui.TextInput(draft).Placeholder("feat/login").AutoFocus().Style(s.Width(s.Fill))
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					st.branchOpen = false
-				}
-				name := strings.TrimSpace(st.branchName)
-				create := ui.PrimaryButton(c, t("创建", "Create")).Disabled(name == "" || root == "")
-				if create.Clicked() && name != "" && root != "" {
-					st.branchOpen = false
-					a.createBranch(project, name)
-				}
+				})
+				currentName := func() string { return strings.TrimSpace(draft.Get()) }
+				create := ui.PrimaryButton(t("创建", "Create")).Disabled(func() bool { return currentName() == "" || root == "" })
+				create.OnClick(func() {
+
+					name := currentName()
+					if name != "" && root != "" {
+						st.branchOpen = false
+						a.createBranch(project, name)
+					}
+				})
 			})
 		})
 	})
@@ -570,7 +592,7 @@ func (a *App) createBranch(project projects.Project, name string) {
 
 // renameBranchDialog asks for a new name; git moves whichever checkout holds
 // the branch with it.
-func (a *App) renameBranchDialog(c *ui.Context) {
+func (a *App) renameBranchDialog() {
 	st := a.dockSt()
 	if !st.renameOpen {
 		return
@@ -585,24 +607,33 @@ func (a *App) renameBranchDialog(c *ui.Context) {
 	}
 	root := a.branchRepoRoot(project)
 	p := a.palette
-	ui.Modal(c, &st.renameOpen, func() {
-		ui.Column(c).Width(380).Gap(10).Children(func() {
-			ui.Text(c, t("重命名分支", "Rename Branch")).FontSize(15).Bold().TextColor(p.Ink)
-			ui.Text(c, "「"+st.renameFrom+"」").FontSize(11).TextColor(p.Muted).Ellipsis("…")
-			input := ui.TextInput(c, &st.renameDraft).AutoFocus().FillWidth()
-			submitted := input.Submitted()
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+	modalUI(&st.renameOpen, func() {
+		ui.Column().Style(s.Width(380), s.Gap(10)).Children(func() {
+			ui.Text(t("重命名分支", "Rename Branch")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+			ui.Text("「"+st.renameFrom+"」").Style(s.FontSize(11), s.TextColor(p.Muted), s.Ellipsis("…"))
+			draft := bindUI(&st.renameDraft)
+			input := ui.TextInput(draft)
+			input.AutoFocus()
+			input.Style(s.Width(s.Fill))
+
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					st.renameOpen = false
+				})
+				currentName := func() string { return strings.TrimSpace(draft.Get()) }
+				rename := ui.PrimaryButton(t("重命名", "Rename")).
+					Disabled(func() bool { return currentName() == "" || currentName() == st.renameFrom || root == "" })
+				submit := func() {
+
+					name := currentName()
+					if name != "" && name != st.renameFrom && root != "" {
+						from := st.renameFrom
+						st.renameOpen = false
+						a.renameBranch(project, from, name)
+					}
 				}
-				name := strings.TrimSpace(st.renameDraft)
-				rename := ui.PrimaryButton(c, t("重命名", "Rename")).
-					Disabled(name == "" || name == st.renameFrom || root == "")
-				if (rename.Clicked() || submitted) && name != "" && name != st.renameFrom && root != "" {
-					from := st.renameFrom
-					st.renameOpen = false
-					a.renameBranch(project, from, name)
-				}
+				input.OnSubmit(submit)
+				rename.OnClick(submit)
 			})
 		})
 	})
@@ -722,61 +753,60 @@ func (a *App) fetchBranches(project projects.Project) {
 
 // branchesDialog is the branch panel as a sheet, opened from a checkout's menu,
 // which is how the Swift app reaches it.
-func (a *App) branchesDialog(c *ui.Context) {
+func (a *App) branchesDialog() {
 	st := a.dockSt()
 	if !st.branchesOpen {
 		return
 	}
 	p := a.palette
-	ui.Modal(c, &st.branchesOpen, func() {
-		dialog := ui.Column(c).Width(branchDialogWidth).Height(branchDialogHeight).
-			Padding(16).Gap(10).Radius(panelRadius).Background(p.Surface).Border(1, p.Hairline)
+	modalUI(&st.branchesOpen, func() {
+		dialog := ui.Column().Style(s.Width(branchDialogWidth), s.Height(branchDialogHeight), s.Padding(16), s.Gap(10), s.Radius(panelRadius), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Hairline))
 		dialog.Children(func() {
 			project, ok := a.project(a.activeProject)
 			if !ok {
-				ui.Text(c, t("先添加一个项目。", "Add a project first.")).FontSize(12).TextColor(p.Muted)
+				ui.Text(t("先添加一个项目。", "Add a project first.")).Style(s.FontSize(12), s.TextColor(p.Muted))
 				return
 			}
 			a.ensurePanels(project)
 			data := a.panelsFor(project.ID)
 			panel := a.ensureBranches(project, data.root)
 			locals := localBranches(panel.branches)
-			ui.Row(c).Height(dockRowHeight).AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(c, t("分支", "Branches")).FontSize(14).Bold().TextColor(p.Ink).Grow(1)
-				ui.Text(c, fmt.Sprintf(t("%d 个", "%d"), len(locals))).FontSize(11).TextColor(p.Faint)
+			ui.Row().Style(s.Height(dockRowHeight), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Text(t("分支", "Branches")).Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.Grow(1))
+				ui.Textf(t("%d 个", "%d"), len(locals)).Style(s.FontSize(11), s.TextColor(p.Faint))
 			})
-			ui.Scroll(c).Grow(1).Gap(1).Children(func() {
+			ui.ScrollView().Style(s.Grow(1), s.Gap(1)).Children(func() {
 				switch {
 				case data.loading || (data.root != "" && panel.loading):
-					ui.Text(c, t("读取中…", "Loading…")).FontSize(11).TextColor(p.Faint).Padding(6)
+					ui.Text(t("读取中…", "Loading…")).Style(s.FontSize(11), s.TextColor(p.Faint), s.Padding(6))
 				case data.root == "":
-					a.dockEmpty(c, t("不是 git 仓库。", "Not a git repository."),
+					a.dockEmpty(t("不是 git 仓库。", "Not a git repository."),
 						t("分支和检出需要这个目录在 git 仓库里。", "Branches and checkouts need this directory to be a git repository."))
 				case panel.err != "":
-					ui.Text(c, t("读取分支失败。", "Could not read the branches.")).FontSize(11).TextColor(p.Red).Padding(6)
+					ui.Text(t("读取分支失败。", "Could not read the branches.")).Style(s.FontSize(11), s.TextColor(p.Red), s.Padding(6))
 				case len(locals) == 0:
-					a.dockEmpty(c, t("还没有分支。", "No branches yet."), t("新建分支会从当前 HEAD 开始。", "A new branch starts at the current HEAD."))
+					a.dockEmpty(t("还没有分支。", "No branches yet."), t("新建分支会从当前 HEAD 开始。", "A new branch starts at the current HEAD."))
 				default:
 					for _, branch := range locals {
-						a.branchRow(c, project, branch, data)
+						a.branchRow(project, branch, data)
 					}
 				}
 			})
-			ui.Row(c).Gap(4).Children(func() {
+			ui.Row().Style(s.Gap(4)).Children(func() {
 				disabled := data.root == ""
-				a.tintButton(c, "git-branch", t("新建分支", "New Branch"), p.Brand, disabled, func() {
+				a.tintButton("git-branch", t("新建分支", "New Branch"), p.Brand, disabled, func() {
 					st.branchName = ""
 					st.branchOpen = true
-				}).Grow(1)
-				a.tintButton(c, "chevron-right", t("快进 main", "Fast-forward main"), p.Green, disabled, func() {
+				}).Style(s.Grow(1))
+				a.tintButton("chevron-right", t("快进 main", "Fast-forward main"), p.Green, disabled, func() {
 					a.fastForwardMain(project)
-				}).Grow(1)
-				a.tintButton(c, "refresh", "Fetch", p.Cyan, disabled, func() {
+				}).Style(s.Grow(1))
+				a.tintButton("refresh", "Fetch", p.Cyan, disabled, func() {
 					a.fetchBranches(project)
-				}).Grow(1)
-				if ui.Button(c, t("关闭", "Close")).FontSize(10).Clicked() {
+				}).Style(s.Grow(1))
+				ui.Button(t("关闭", "Close")).Style(s.FontSize(10)).OnClick(func() {
 					st.branchesOpen = false
-				}
+				})
 			})
 		})
 	})
@@ -789,21 +819,21 @@ const (
 
 // branchDrift draws how far a branch drifted from its upstream: the arrows are
 // glyphs the app owns, not characters a font might draw differently.
-func (a *App) branchDrift(c *ui.Context, branch gitread.Branch) {
+func (a *App) branchDrift(branch gitread.Branch) {
 	p := a.palette
 	colour := branchMetaColor(p, branch, false)
-	ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
+	ui.Row().Style(s.Gap(3), s.Align(s.Center)).Children(func() {
 		if branch.Ahead > 0 {
 			if svg := Chrome("arrow-up"); svg != nil {
-				ui.Icon(c, svg).Size(9, 9).TextColor(colour)
+				ui.Icon(svg).Style(s.Width(9), s.Height(9), s.TextColor(colour))
 			}
-			ui.Text(c, fmt.Sprintf("%d", branch.Ahead)).FontSize(9).TextColor(colour)
+			ui.Textf("%d", branch.Ahead).Style(s.FontSize(9), s.TextColor(colour))
 		}
 		if branch.Behind > 0 {
 			if svg := Chrome("arrow-down"); svg != nil {
-				ui.Icon(c, svg).Size(9, 9).TextColor(colour)
+				ui.Icon(svg).Style(s.Width(9), s.Height(9), s.TextColor(colour))
 			}
-			ui.Text(c, fmt.Sprintf("%d", branch.Behind)).FontSize(9).TextColor(colour)
+			ui.Textf("%d", branch.Behind).Style(s.FontSize(9), s.TextColor(colour))
 		}
 	})
 }

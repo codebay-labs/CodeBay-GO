@@ -16,6 +16,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
@@ -233,7 +234,7 @@ func (a *App) menuBar() []*mygo.MenuItem {
 				a.win.Close()
 			}
 		},
-		palette: func() { a.paletteOpen = !a.paletteOpen },
+		palette: func() { a.setPaletteOpen(!a.paletteOpen) },
 
 		toggleRail:   a.toggleRail,
 		toggleDock:   func() { a.dockCollapsed = !a.dockCollapsed },
@@ -918,16 +919,16 @@ func trayAgentIcon(kind string) *mygo.MenuIcon {
 // for its colour and coverage: the headless renderer clears to white, so a
 // single pass cannot tell an opaque white pixel from an empty one.
 func renderMarkWithAlpha(svg *ui.SVG, size int, scale float32) *image.NRGBA {
-	layered := func(ground ui.Color) *image.RGBA {
-		view := func(c *ui.Context) {
-			ui.Box(c).Width(float32(size)).Height(float32(size)).Background(ground).Children(func() {
-				ui.Image(c, svg).Size(float32(size), float32(size))
+	layered := func(ground style.Color) *image.RGBA {
+		view := func() {
+			ui.Box().Style(style.Width(float32(size)), style.Height(float32(size)), style.Background(ground)).Children(func() {
+				ui.Image(svg).Style(style.Width(float32(size)), style.Height(float32(size)))
 			})
 		}
 		return ui.Render(view, size, size, scale)
 	}
-	onWhite := layered(ui.RGB(0xFF, 0xFF, 0xFF))
-	onBlack := layered(ui.RGB(0x00, 0x00, 0x00))
+	onWhite := layered(style.RGB(0xFF, 0xFF, 0xFF))
+	onBlack := layered(style.RGB(0x00, 0x00, 0x00))
 	bounds := onWhite.Bounds()
 	out := image.NewNRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
 	for y := 0; y < bounds.Dy(); y++ {

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"sort"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/projects"
@@ -63,38 +64,59 @@ func (a *App) filePickAdd() {
 
 // filePickDialog is the picker itself: the same tree the explorer draws, with
 // file rows checking instead of opening, and a confirm under it.
-func (a *App) filePickDialog(c *ui.Context) {
+func (a *App) filePickDialog() {
+	type pickKey struct {
+		open   bool
+		path   string
+		chosen int
+		err    string
+	}
+	watchUI(func() pickKey {
+		st := a.pickSt()
+		n := 0
+		for _, on := range st.chosen {
+			if on {
+				n++
+			}
+		}
+		return pickKey{st.open, st.project.Path, n, a.panelsFor(st.project.ID).err}
+	}, func(pickKey) { a.filePickDialogBody() })
+}
+
+func (a *App) filePickDialogBody() {
 	st := a.pickSt()
 	if !st.open {
 		return
 	}
 	p := a.palette
-	ui.Modal(c, &st.open, func() {
-		ui.Column(c).Width(420).Height(520).Gap(10).Children(func() {
-			ui.Text(c, t("选择远程文件", "Pick remote files")).FontSize(15).Bold().TextColor(p.Ink)
-			ui.Text(c, st.project.Path).FontSize(10).TextColor(p.Faint).Ellipsis("…")
+	modalUI(&st.open, func() {
+		ui.Column().Style(s.Width(420), s.Height(520), s.Gap(10)).Children(func() {
+			ui.Text(t("选择远程文件", "Pick remote files")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+			ui.Text(st.project.Path).Style(s.FontSize(10), s.TextColor(p.Faint), s.Ellipsis("…"))
 			data := a.panelsFor(st.project.ID)
 			if data.err != "" {
-				ui.Text(c, data.err).FontSize(11).TextColor(p.Faint).Padding(6)
+				ui.Text(data.err).Style(s.FontSize(11), s.TextColor(p.Faint), s.Padding(6))
 			}
-			ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
+			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 				a.ensurePanels(st.project)
-				a.fileRows(c, st.project, data)
+				a.fileRows(st.project, data)
 			})
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					st.open = false
-				}
+				})
 				n := 0
 				for _, on := range st.chosen {
 					if on {
 						n++
 					}
 				}
-				add := ui.PrimaryButton(c, fmt.Sprintf(t("附加 %d 个文件", "Add %d files"), n)).Disabled(n == 0)
-				if add.Clicked() && n > 0 {
-					a.filePickAdd()
-				}
+				add := ui.PrimaryButton(fmt.Sprintf(t("附加 %d 个文件", "Add %d files"), n)).Disabled(n == 0)
+				add.OnClick(func() {
+					if n > 0 {
+						a.filePickAdd()
+					}
+				})
 			})
 		})
 	})

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
@@ -1433,19 +1434,24 @@ func (a *App) previewAttachmentData(name, data, mime string) {
 
 // imagePreviewDialog shows the clicked picture near full size over a dimmed
 // window; clicking outside or Escape closes it (Modal's own dismissal).
-func (a *App) imagePreviewDialog(c *ui.Context) {
+func (a *App) imagePreviewDialog() {
+	watchUI(func() string {
+		return fmt.Sprintf("%p|%s|%t", a.imagePreviewSrc, a.imagePreviewName, a.imagePreviewOpen)
+	}, func(string) { a.imagePreviewDialogView() })
+}
+
+func (a *App) imagePreviewDialogView() {
 	if a.imagePreviewSrc == nil {
 		return
 	}
 	p := a.palette
-	ui.Modal(c, &a.imagePreviewOpen, func() {
+	modalUI(&a.imagePreviewOpen, func() {
 		w, h := ui.ImageSize(a.imagePreviewSrc)
 		scale := min(1, 960/max(w, 1), 720/max(h, 1))
-		ui.Column(c).Padding(10).Radius(12).Background(p.Surface).Border(1, p.Edge).
-			Shadow(0, 18, 48, 0, ui.RGBA(0, 0, 0, 0.28)).Children(func() {
-			ui.Image(c, a.imagePreviewSrc).Width(w * scale).Height(h * scale).Fit(ui.Contain).Radius(6)
+		ui.Column().Style(style.Padding(10), style.Radius(12), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Edge), style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.28)})).Children(func() {
+			ui.Image(func() ui.ImageSource { return a.imagePreviewSrc }).Fit(ui.Contain).Style(style.Width(w*scale), style.Height(h*scale), style.Radius(6))
 			if a.imagePreviewName != "" {
-				ui.Text(c, a.imagePreviewName).FontSize(10.5).TextColor(p.Faint)
+				ui.Text(a.imagePreviewName).Style(style.FontSize(10.5), style.TextColor(p.Faint))
 			}
 		})
 	})

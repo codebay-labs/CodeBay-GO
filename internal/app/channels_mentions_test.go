@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/channels"
@@ -43,14 +44,14 @@ func TestChannelMentionMarkdownRewritesOnlyProse(t *testing.T) {
 
 func TestChannelMentionSpansHighlightTokens(t *testing.T) {
 	ch := mentionTestChannel()
-	base := ui.Span{Size: 13, Color: hex(0x111111)}
-	hi := ui.Span{Size: 13, Color: hex(0x2266ff), Weight: 600}
+	base := ui.Span{Style: style.Of(style.FontSize(13), style.TextColor(hex(0x111111)))}
+	hi := ui.Span{Style: style.Of(style.FontSize(13), style.TextColor(hex(0x2266ff)), style.FontWeight(600))}
 	spans := channelMentionSpans(ch, "找@开发主力 和@Mac复验", base, hi)
 	var joined string
 	var mentions int
 	for _, s := range spans {
 		joined += s.Text
-		if s.Weight == 600 {
+		if style.Resolve(s.Style).FontWeight() == 600 {
 			mentions++
 		}
 	}
@@ -70,8 +71,8 @@ func TestChannelMentionHighlightMatchesRouting(t *testing.T) {
 		{ID: "m1", Handle: "local-01", DisplayName: "Mac", Enabled: true},
 		{ID: "m2", Handle: "cc-01", DisplayName: "开发主力", Enabled: true},
 	}}
-	base := ui.Span{Size: 13}
-	hi := ui.Span{Size: 13, Weight: 600}
+	base := ui.Span{Style: style.FontSize(13)}
+	hi := ui.Span{Style: style.Of(style.FontSize(13), style.FontWeight(600))}
 	for _, text := range []string{
 		"可以@Mac机器，让他拉取代码",
 		"改完代码交给@Mac进行编译或单测",
@@ -82,7 +83,7 @@ func TestChannelMentionHighlightMatchesRouting(t *testing.T) {
 	} {
 		lit := map[string]bool{}
 		for _, s := range channelMentionSpans(ch, text, base, hi) {
-			if s.Weight != 600 {
+			if style.Resolve(s.Style).FontWeight() != 600 {
 				continue
 			}
 			tok := strings.TrimPrefix(s.Text, "@")

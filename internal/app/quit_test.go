@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/settings"
@@ -21,7 +22,7 @@ func quitDialogTest(t *testing.T, live int, keep bool) (*App, *ui.Tester) {
 	state.appearance = "light"
 	state.palette = Light()
 	w, h := quitDialogSize()
-	tt := ui.NewTester(state.QuitDialogForRender(live, keep, false), w, h)
+	tt := ui.NewTester(state.QuitDialogForRender(live, keep, false), float32(w), float32(h))
 	for range 2 {
 		tt.Frame()
 	}
@@ -110,7 +111,7 @@ func TestQuitDialogKeys(t *testing.T) {
 		state.quitApp = func() { quits++ }
 		state.quitAsking = true
 		w, h := quitDialogSize()
-		tt := ui.NewTester(state.QuitDialogForRender(1, true, false), w, h)
+		tt := ui.NewTester(state.QuitDialogForRender(1, true, false), float32(w), float32(h))
 		tt.Frame()
 		tt.Key(0, tc.key)
 		tt.Frame()
@@ -139,7 +140,7 @@ func TestQuitDialogTabAndSpace(t *testing.T) {
 	state.quitApp = func() {}
 	state.quitAsking = true
 	w, h := quitDialogSize()
-	tt := ui.NewTester(state.QuitDialogForRender(1, true, false), w, h)
+	tt := ui.NewTester(state.QuitDialogForRender(1, true, false), float32(w), float32(h))
 	tt.Frame()
 	tt.Key(0, ui.KeyTab)
 	tt.Frame()
@@ -191,7 +192,7 @@ func TestQuitDialogRemembersTheAnswer(t *testing.T) {
 	state.quitApp = func() {}
 	state.quitAsking = true
 	w, h := quitDialogSize()
-	tt := ui.NewTester(state.QuitDialogForRender(1, true, false), w, h)
+	tt := ui.NewTester(state.QuitDialogForRender(1, true, false), float32(w), float32(h))
 	tt.Frame()
 	if err := tt.Click(tr("记住我的选择，下次不再询问", "Remember my choice, and don't ask again")); err != nil {
 		t.Fatalf("click the checkbox: %v", err)
@@ -253,8 +254,8 @@ func TestQuitDialogContrast(t *testing.T) {
 		look := quitLookFor(dark)
 		pairs := []struct {
 			name string
-			fg   ui.Color
-			bg   ui.Color
+			fg   s.Color
+			bg   s.Color
 		}{
 			{"title", look.title, look.card},
 			{"body", look.body, look.card},
@@ -275,7 +276,7 @@ func TestQuitDialogContrast(t *testing.T) {
 }
 
 // contrastRatio is WCAG's ratio of two opaque colours.
-func contrastRatio(a, b ui.Color) float64 {
+func contrastRatio(a, b s.Color) float64 {
 	la, lb := quitLuminance(a), quitLuminance(b)
 	if la < lb {
 		la, lb = lb, la
@@ -286,7 +287,7 @@ func contrastRatio(a, b ui.Color) float64 {
 // quitLuminance is WCAG's relative luminance of an opaque colour, 0 for black
 // and 1 for white: the palette's own luminance is a perceived brightness, not
 // this ratio's base.
-func quitLuminance(c ui.Color) float64 {
+func quitLuminance(c s.Color) float64 {
 	channel := func(v uint8) float64 {
 		x := float64(v) / 255
 		if x <= 0.03928 {
@@ -298,12 +299,12 @@ func quitLuminance(c ui.Color) float64 {
 }
 
 // compositeOver paints a translucent colour over an opaque one.
-func compositeOver(fg, bg ui.Color) ui.Color {
+func compositeOver(fg, bg s.Color) s.Color {
 	a := float32(fg.A) / 255
 	mix := func(f, b uint8) uint8 {
 		return uint8(float32(f)*a + float32(b)*(1-a) + 0.5)
 	}
-	return ui.RGB(mix(fg.R, bg.R), mix(fg.G, bg.G), mix(fg.B, bg.B))
+	return s.RGB(mix(fg.R, bg.R), mix(fg.G, bg.G), mix(fg.B, bg.B))
 }
 
 // tr names a interface string in either language, as the tests click by text.
@@ -319,7 +320,7 @@ func settingsState(t *testing.T) (*App, string) {
 }
 
 // renderPanel saves one frame of a card so a person can look at it by eye.
-func renderPanel(t *testing.T, path string, view func(c *ui.Context), w, h int) {
+func renderPanel(t *testing.T, path string, view func(), w, h int) {
 	t.Helper()
 	writePNG(t, path, ui.Render(view, w, h, 2))
 }

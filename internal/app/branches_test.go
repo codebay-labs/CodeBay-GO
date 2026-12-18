@@ -315,7 +315,7 @@ func TestCodeDockShowsAgent(t *testing.T) {
 	}
 	// Exercise the remaining grouped changes view in the Git dock.
 	state.activeMode = workspace.Git
-	tt = ui.NewTester(func(c *ui.Context) { state.codeGitFace(c, state.panels[project.ID]) }, 480, 600)
+	tt = ui.NewTester(func() { state.codeGitFace(state.panels[project.ID]) }, 480, 600)
 	tt.Frame()
 	if tt.HasText("a.go") {
 		t.Fatal("groups must start collapsed")
@@ -324,13 +324,13 @@ func TestCodeDockShowsAgent(t *testing.T) {
 	if !ok {
 		t.Fatalf("no group header; texts = %v", tt.Texts())
 	}
-	tt.ClickAt(head.X+head.W/2, head.Y+head.H/2)
+	tt.ClickAt(ui.Point{X: head.X + head.W/2, Y: head.Y + head.H/2})
 	tt.Frame()
 	row, ok := tt.Find("a.go")
 	if !ok {
 		t.Fatalf("expanding the group hid its file; texts = %v", tt.Texts())
 	}
-	tt.ClickAt(row.X+row.W/2, row.Y+row.H/2)
+	tt.ClickAt(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
 	dockWait(t, "the middle diff tab", func() bool {
 		return state.diffActive != nil && state.diffActive.change.Path == "a.go"
 	})
@@ -369,7 +369,7 @@ func TestDockFollowsFrontTab(t *testing.T) {
 	if !ok {
 		t.Fatalf("no history row; texts = %v", tt.Texts())
 	}
-	tt.ClickAt(row.X+row.W/2, row.Y+row.H/2)
+	tt.ClickAt(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
 	dockWait(t, "the commit patch", func() bool {
 		tt.Frame()
 		// Wait for the patch's own load: its post repaints the tab, and a
@@ -461,7 +461,7 @@ func TestCommitAndBranchTabs(t *testing.T) {
 	if !ok {
 		t.Fatalf("no commit row; texts = %v", tt.Texts())
 	}
-	tt.ClickAt(row.X+row.W/2, row.Y+row.H/2)
+	tt.ClickAt(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
 	dockWait(t, "the commit tab from a log row", func() bool {
 		return state.frontKind() == "commit"
 	})
@@ -518,7 +518,7 @@ func TestWorkbenchIsATab(t *testing.T) {
 	if state.frontKind() != "commit" {
 		t.Fatalf("front = %q, want commit", state.frontKind())
 	}
-	tt.ClickAt(chip.X+chip.W/2, chip.Y+chip.H/2)
+	tt.ClickAt(ui.Point{X: chip.X + chip.W/2, Y: chip.Y + chip.H/2})
 	tt.Frame()
 	if state.frontKind() != "workbench" {
 		t.Fatalf("clicking the workbench chip left front = %q", state.frontKind())

@@ -3,6 +3,7 @@ package app
 import (
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/gitread"
@@ -21,17 +22,17 @@ func TestGitChangeSearchFiltersTheList(t *testing.T) {
 			{Path: "notes.txt", Area: gitread.Unstaged},
 		}}
 	state.workbench = &workbench{repos: []*wbRepo{repo}}
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Width(264).Children(func() {
-			state.railSearchWell(c, "搜索变更文件…", &state.gitSearch, nil, nil)
-			state.wbRepoSection(c, repo)
+	tt := ui.NewTester(func() {
+		ui.Column().Style(s.Width(264)).Children(func() {
+			state.railSearchWell("搜索变更文件…", &state.gitSearch, nil, nil)
+			state.wbRepoSection(repo)
 		})
 	}, 264, 400)
 	tt.Frame()
 	if !tt.HasText("notes.txt") {
 		t.Fatal("baseline list missing notes.txt")
 	}
-	tt.ClickAt(132, 16)
+	tt.ClickAt(ui.Point{X: 132, Y: 16})
 	tt.Type("main.go")
 	tt.Frame()
 	if state.gitSearch != "main.go" {

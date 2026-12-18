@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
@@ -79,9 +80,9 @@ func homeTestApp(t *testing.T) *App {
 }
 
 // homePixel is one frame pixel, in the window's DIPs.
-func homePixel(img *image.RGBA, x, y int) ui.Color {
+func homePixel(img *image.RGBA, x, y int) s.Color {
 	p := img.RGBAAt(x, y)
-	return ui.RGB(p.R, p.G, p.B)
+	return s.RGB(p.R, p.G, p.B)
 }
 
 // homeMinIn is the darkest channel value of a patch, so a test can tell ink
@@ -122,7 +123,7 @@ func homeMaxIn(img *image.RGBA, x0, y0, x1, y1 int) uint8 {
 
 // homeNear reports whether a pixel matches a colour, allowing for the one or two
 // levels an anti-aliased edge can shift.
-func homeNear(got ui.Color, want ui.Color) bool {
+func homeNear(got s.Color, want s.Color) bool {
 	diff := func(a, b uint8) int {
 		if a > b {
 			return int(a - b)
@@ -134,7 +135,7 @@ func homeNear(got ui.Color, want ui.Color) bool {
 
 // homeSendPixel is the fill of the round send button, sampled inside its disc
 // but clear of the arrow drawn in the middle.
-func homeSendPixel(t *testing.T, tt *ui.Tester) ui.Color {
+func homeSendPixel(t *testing.T, tt *ui.Tester) s.Color {
 	t.Helper()
 	r, ok := tt.Find("发送")
 	if !ok {
@@ -191,7 +192,7 @@ func TestHomeBlankPageShowsTheCover(t *testing.T) {
 	// The page has to hold together when the middle card is at its narrowest and
 	// widest, the range the spec calls out for the ink wash.
 	for _, width := range []int{1220, 1920} {
-		tt.SetSize(width, 820)
+		tt.Resize(float32(width), 820)
 		tt.Frame()
 		if _, ok := tt.Find("一张白纸，从哪儿下笔？"); !ok {
 			t.Fatalf("no headline at %d DIPs wide", width)
@@ -200,7 +201,7 @@ func TestHomeBlankPageShowsTheCover(t *testing.T) {
 			t.Fatalf("no path at %d DIPs wide; texts = %v", width, tt.Texts())
 		}
 	}
-	tt.SetSize(1280, 820)
+	tt.Resize(1280, 820)
 	tt.Frame()
 
 	tt.SetDark(true)
@@ -229,7 +230,7 @@ func TestHomeComposerSendButtonFollowsTheDraft(t *testing.T) {
 	if !ok {
 		t.Fatalf("no workspace chip; texts = %v", tt.Texts())
 	}
-	tt.ClickAt(chip.X+chip.W/2, chip.Y+chip.H+24)
+	tt.ClickAt(ui.Point{X: chip.X + chip.W/2, Y: chip.Y + chip.H + 24})
 	tt.Type("重做首页")
 	if state.draft != "重做首页" {
 		t.Fatalf("typed draft = %q; the composer did not take the keystrokes", state.draft)
@@ -240,13 +241,13 @@ func TestHomeComposerSendButtonFollowsTheDraft(t *testing.T) {
 	}
 
 	// Dark takes its own pair: the quiet disc lifts, the ready disc turns pale.
-	state.draft = ""
+	state.setDraft("")
 	tt.SetDark(true)
 	tt.Frame()
 	if got := homeSendPixel(t, tt); !homeNear(got, hex(0x2A2A2A)) {
 		t.Fatalf("dark idle send = %v, want #2A2A2A", got)
 	}
-	state.draft = "重做首页"
+	state.setDraft("重做首页")
 	tt.Frame()
 	if got := homeSendPixel(t, tt); !homeNear(got, hex(0xECECEC)) {
 		t.Fatalf("dark ready send = %v, want #ECECEC", got)
@@ -290,7 +291,7 @@ func TestHomeInkOnlyOnTheBlankPageAndFadesWithTheDraft(t *testing.T) {
 
 	// The dark painting is white ink on the same dark ground; the wash needs
 	// the clock to fade back in, as it did going out.
-	state.draft = ""
+	state.setDraft("")
 	tt.SetDark(true)
 	tt.Frame()
 	tt.Advance(400 * time.Millisecond)
@@ -359,7 +360,7 @@ func homeDockEdge(dock float32) float32 {
 // homeLineAt is the column of the split's line near want at y, or -1 when it
 // is not there: the palette's separator, within a couple of DIPs, so the ink or
 // a text that happens to lie near the line is not mistaken for it.
-func homeLineAt(img *image.RGBA, want, y int, line ui.Color) int {
+func homeLineAt(img *image.RGBA, want, y int, line s.Color) int {
 	for x := want - 2; x <= want+2; x++ {
 		if homeNear(homePixel(img, x, y), line) {
 			return x
@@ -416,9 +417,9 @@ func TestDockSeamStaysOnTheDockEdge(t *testing.T) {
 	tt.Frame()
 
 	edge := homeDockEdge(dockWidth)
-	tt.Press(edge, 400)
-	tt.Move(edge-400, 400)
-	tt.Release(edge-400, 400)
+	tt.Press(ui.Point{X: edge, Y: 400}, 0)
+	tt.MoveTo(ui.Point{X: edge - 400, Y: 400})
+	tt.Release(ui.Point{X: edge - 400, Y: 400})
 	// The split lays the panes out from the room the frame before it measured,
 	// so the card settles one frame after the drag.
 	tt.Frame()
@@ -697,20 +698,15 @@ func TestSessionListsOpenOnDoubleClick(t *testing.T) {
 	if !ok {
 		t.Fatalf("no rail row; texts = %v", tt.Texts())
 	}
-	head, ok := tt.Find("继续上次")
-	if !ok {
-		t.Fatalf("no recent header; texts = %v", tt.Texts())
-	}
-	homeX := head.X + 60
-	homeY := head.Y + head.H + homeRecentHeadPad + homeRecentListGap + homeRecentRow/2
 	// The rail row first: nothing runs it yet, so opening it starts a tab.
-	tt.ClickAt(rail.X+rail.W/2, rail.Y+rail.H/2)
+	tt.ClickAt(ui.Point{X: rail.X + rail.W/2, Y: rail.Y + rail.H/2})
 	tt.Frame()
 	if state.activeTab != base || sesTabs() != 0 {
 		t.Fatalf("single click opened the rail session (active=%q tabs=%d)", state.activeTab, sesTabs())
 	}
-	tt.ClickAt(rail.X+rail.W/2, rail.Y+rail.H/2)
-	tt.Frame()
+	// beta.14 ClickAt always sends clicks=1; the second press of a real double
+	// click arrives with clicks=2.
+	doubleClick(tt, ui.Point{X: rail.X + rail.W/2, Y: rail.Y + rail.H/2})
 	if state.activeTab == base || sesTabs() != 1 {
 		t.Fatalf("double click did not open the rail session (active=%q tabs=%d)", state.activeTab, sesTabs())
 	}
@@ -720,17 +716,30 @@ func TestSessionListsOpenOnDoubleClick(t *testing.T) {
 		state.closeTab(tab.ID)
 	}
 	tt.Frame()
+	tt.Frame()
 	base = state.activeTab
-	tt.ClickAt(homeX, homeY)
+	// Opening the rail session expanded the drawer and moved the card right;
+	// measure the home row again after the layout has settled.
+	head, ok := tt.Find("继续上次")
+	if !ok {
+		t.Fatalf("no recent header; texts = %v", tt.Texts())
+	}
+	homeX := head.X + 60
+	homeY := head.Y + head.H + homeRecentHeadPad + homeRecentListGap + homeRecentRow/2
+	tt.ClickAt(ui.Point{X: homeX, Y: homeY})
 	tt.Frame()
 	if state.activeTab != base {
 		t.Fatalf("single click opened the home session (active=%q)", state.activeTab)
 	}
-	tt.ClickAt(homeX, homeY)
-	tt.Frame()
+	doubleClick(tt, ui.Point{X: homeX, Y: homeY})
 	if state.activeTab == base || sesTabs() != 1 {
 		t.Fatalf("double click did not focus the home session (active=%q tabs=%d)", state.activeTab, sesTabs())
 	}
+}
+
+func doubleClick(tt *ui.Tester, p ui.Point) {
+	tt.PressButton(p, 0, 2)
+	tt.ReleaseButton(p, 0)
 }
 
 // coverRemoteFake answers the daemon handshake, then delegates RPCs to the
@@ -1116,7 +1125,7 @@ func TestComposerCascaderOpensAgentFirst(t *testing.T) {
 	if !ok {
 		t.Fatal("identity capsule missing")
 	}
-	tt.ClickAt(cap.Bounds.X+cap.Bounds.W/2, cap.Bounds.Y+cap.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: cap.Bounds.X + cap.Bounds.W/2, Y: cap.Bounds.Y + cap.Bounds.H/2})
 	tt.Frame()
 	if _, ok := tt.Find("Routing: openCode"); !ok {
 		t.Fatal("cascader agent column missing")
@@ -1135,7 +1144,7 @@ func TestComposerCascaderOpensAgentFirst(t *testing.T) {
 	}
 	// The panel hangs below the card at the card's width; the far right of
 	// the window stays outside it.
-	tt.ClickAt(1200, 750)
+	tt.ClickAt(ui.Point{X: 1200, Y: 750})
 	tt.Frame()
 	if _, ok := tt.Find("Routing: openCode"); ok {
 		t.Fatal("cascader stayed open after an outside click")
@@ -1321,7 +1330,7 @@ func TestCascaderClosesOnDraftPress(t *testing.T) {
 	if !found {
 		t.Fatal("draft field missing")
 	}
-	tt.ClickAt(field.X+field.W/2, field.Y+field.H/2)
+	tt.ClickAt(ui.Point{X: field.X + field.W/2, Y: field.Y + field.H/2})
 	tt.Frame()
 	if tt.HasText("Routing: openCode") {
 		t.Fatal("press on the draft field must close the cascader")

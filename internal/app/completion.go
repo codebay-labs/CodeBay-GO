@@ -151,8 +151,8 @@ func (a *App) bindCompletion(state *editor.State, tab *readerTab) {
 		state.OnInput = nil
 		return
 	}
-	state.OnInput = func(ev ui.InputEvent) bool {
-		if ev.Kind != ui.InputKeyDown {
+	state.OnInput = func(ev editor.InputEvent) bool {
+		if ev.Kind != editor.InputKeyDown {
 			return false
 		}
 		c := tab.completion

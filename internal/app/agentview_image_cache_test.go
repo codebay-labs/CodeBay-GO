@@ -17,8 +17,8 @@ func TestAgentImageRowDecodesOnce(t *testing.T) {
 	a := &App{palette: Light()}
 	tab := &Tab{}
 	images := []acp.Image{{Data: png1x1}}
-	tester := ui.NewTester(func(c *ui.Context) {
-		a.agentImageRow(c, tab, 3, 0, images)
+	tester := ui.NewTester(func() {
+		a.agentImageRow(tab, 3, 0, images)
 	}, 200, 160)
 	src := tab.agentImages[[2]int{3, 0}]
 	if src == nil {

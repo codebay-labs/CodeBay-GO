@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
@@ -365,7 +366,7 @@ func main() {
 	// The quit confirmation in English, where its sentence is longer: the card
 	// has to hold it.
 	quitWidth, quitHeight := app.QuitDialogSizeForRender()
-	enQuit := quitFrame(state.QuitDialogForRender(1, true, false), ui.RGB(0xEC, 0xEC, 0xEE))
+	enQuit := quitFrame(state.QuitDialogForRender(1, true, false), s.RGB(0xEC, 0xEC, 0xEE))
 	write("/tmp/codebay-go-en-quit-dialog.png", ui.Render(enQuit, quitWidth, quitHeight, 2))
 
 	// ACP session lifecycle states: one frame per status, so the live row, the
@@ -417,18 +418,18 @@ var sampleLongHover = "```go\ntype Context interface { ... }\n```\n\n" +
 // a floating card on nothing.
 func quitFrames(state *app.App) {
 	width, height := app.QuitDialogSizeForRender()
-	light := quitFrame(state.QuitDialogForRender(1, true, false), ui.RGB(0xEC, 0xEC, 0xEE))
+	light := quitFrame(state.QuitDialogForRender(1, true, false), s.RGB(0xEC, 0xEC, 0xEE))
 	write("/tmp/codebay-go-quit-dialog.png", ui.Render(light, width, height, 2))
-	dark := quitFrame(state.QuitDialogDarkForRender(state.QuitDialogForRender(1, true, false)), ui.RGB(0x1B, 0x1B, 0x1D))
+	dark := quitFrame(state.QuitDialogDarkForRender(state.QuitDialogForRender(1, true, false)), s.RGB(0x1B, 0x1B, 0x1D))
 	write("/tmp/codebay-go-quit-dialog-dark.png", ui.Render(dark, width, height, 2))
 }
 
 // quitFrame is the confirmation over a desk colour, as its transparent window
 // shows the desktop behind it.
-func quitFrame(view func(c *ui.Context), back ui.Color) func(c *ui.Context) {
-	return func(c *ui.Context) {
-		ui.Box(c).Fill().Background(back).Children(func() {
-			view(c)
+func quitFrame(view func(), back s.Color) func() {
+	return func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(back)).Children(func() {
+			view()
 		})
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/gitlog"
@@ -243,200 +244,191 @@ func (a *App) OpenBranchForRender(name string) {
 
 // workbenchTabChip draws the Git workbench as a tab like any other: its name,
 // and a cross on hover or while active that closes it.
-func (a *App) workbenchTabChip(c *ui.Context) {
+func (a *App) workbenchTabChip() {
 	p := a.palette
 	active := a.frontKind() == "workbench"
-	chip := ui.Row(c).Height(tabHeight).MinWidth(tabMinWidth).MaxWidth(tabMaxWidth).
-		Padding(0, 10).Gap(6).AlignItems(ui.Center).Radius(itemRadius).
+	chip := ui.Row().Style(s.Height(tabHeight), s.MinWidth(tabMinWidth), s.MaxWidth(tabMaxWidth), s.Padding(0, 10), s.Gap(6), s.Align(s.Center), s.Radius(itemRadius)).
 		Label(t("工作台标签页", "Workbench tab"))
 	switch {
 	case active:
-		chip.Background(p.SelectedRow)
-	case chip.Hovered():
-		chip.Background(p.Hover)
+		chip.Style(s.Background(p.SelectedRow))
+	default:
+		chip.Style(s.Hover(s.Background(p.Hover)))
 	}
-	closed := false
+	hover := ui.NewSignal(false)
+	chip.OnHover(func(in bool) { hover.Set(in) })
 	chip.Children(func() {
 		if svg := Chrome("git-branch"); svg != nil {
-			ui.Icon(c, svg).Size(12, 12).TextColor(p.Muted)
+			ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.Muted))
 		}
 		ink := p.Muted
 		if active {
 			ink = p.Ink
 		}
-		ui.Text(c, t("Git 工作台", "Git workbench")).FontSize(12).TextColor(ink).Grow(1).SingleLine()
-		if active || chip.Hovered() {
-			close := ui.Row(c).Width(16).Height(16).Radius(4).Shrink(0).Label(t("关闭工作台", "Close workbench"))
-			if close.Hovered() {
-				close.Background(p.Hover)
-			}
-			close.Children(func() {
-				ui.Box(c).Width(16).Height(16).Center().Children(func() {
-					if svg := Chrome("x"); svg != nil {
-						ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
-					}
+		ui.Text(t("Git 工作台", "Git workbench")).Style(s.FontSize(12), s.TextColor(ink), s.Grow(1), s.SingleLine(true))
+		ui.Dynamic(func() {
+			if active || hover.Get() {
+				close := ui.Row().Style(s.Width(16), s.Height(16), s.Radius(4), s.NoShrink(true)).Label(t("关闭工作台", "Close workbench"))
+				close.Style(s.Hover(s.Background(p.Hover)))
+				close.Children(func() {
+					ui.Box().Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+						if svg := Chrome("x"); svg != nil {
+							ui.Icon(svg).Style(s.Width(11), s.Height(11), s.TextColor(p.Faint))
+						}
+					})
 				})
-			})
-			if close.Clicked() {
-				closed = true
+				close.OnClick(func() {
+					a.closeWorkbenchTab()
+				})
+			} else {
+				ui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true))
 			}
-		} else {
-			ui.Box(c).Width(16).Height(16).Shrink(0)
-		}
+		})
 	})
-	if closed {
-		a.closeWorkbenchTab()
-		return
-	}
-	if chip.Clicked() {
+
+	chip.OnClick(func() {
 		a.front = "workbench"
-	}
+	})
 }
 
 // commitTabChip draws one open commit as a tab in the global strip.
-func (a *App) commitTabChip(c *ui.Context, tab *commitTab) {
+func (a *App) commitTabChip(tab *commitTab) {
 	p := a.palette
 	active := a.commitActive == tab && a.frontKind() == "commit"
-	chip := ui.Row(c).Height(tabHeight).MinWidth(tabMinWidth).MaxWidth(tabMaxWidth).
-		Padding(0, 10).Gap(6).AlignItems(ui.Center).Radius(itemRadius)
+	chip := ui.Row().Style(s.Height(tabHeight), s.MinWidth(tabMinWidth), s.MaxWidth(tabMaxWidth), s.Padding(0, 10), s.Gap(6), s.Align(s.Center), s.Radius(itemRadius))
 	switch {
 	case active:
-		chip.Background(p.SelectedRow)
-	case chip.Hovered():
-		chip.Background(p.Hover)
+		chip.Style(s.Background(p.SelectedRow))
+	default:
+		chip.Style(s.Hover(s.Background(p.Hover)))
 	}
-	closed := false
+	hover := ui.NewSignal(false)
+	chip.OnHover(func(in bool) { hover.Set(in) })
 	chip.Children(func() {
 		if svg := Chrome("stack"); svg != nil {
-			ui.Icon(c, svg).Size(12, 12).TextColor(p.Muted)
+			ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.Muted))
 		}
 		ink := p.Muted
 		if active {
 			ink = p.Ink
 		}
-		ui.Text(c, tab.title).FontSize(12).TextColor(ink).Grow(1).SingleLine().Ellipsis("…").Tooltip(tab.hash)
-		ui.Text(c, wbShortHash(tab.hash)).FontSize(9).TextColor(p.Faint)
-		if active || chip.Hovered() {
-			close := ui.Row(c).Width(16).Height(16).Radius(4).Shrink(0).Label(t("关闭提交", "Close commit"))
-			if close.Hovered() {
-				close.Background(p.Hover)
-			}
-			close.Children(func() {
-				ui.Box(c).Width(16).Height(16).Center().Children(func() {
-					if svg := Chrome("x"); svg != nil {
-						ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
-					}
+		ui.Text(tab.title).Style(s.FontSize(12), s.TextColor(ink), s.Grow(1), s.SingleLine(true), s.Ellipsis("…")).Tooltip(tab.hash)
+		ui.Text(wbShortHash(tab.hash)).Style(s.FontSize(9), s.TextColor(p.Faint))
+		ui.Dynamic(func() {
+			if active || hover.Get() {
+				close := ui.Row().Style(s.Width(16), s.Height(16), s.Radius(4), s.NoShrink(true)).Label(t("关闭提交", "Close commit"))
+				close.Style(s.Hover(s.Background(p.Hover)))
+				close.Children(func() {
+					ui.Box().Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+						if svg := Chrome("x"); svg != nil {
+							ui.Icon(svg).Style(s.Width(11), s.Height(11), s.TextColor(p.Faint))
+						}
+					})
 				})
-			})
-			if close.Clicked() {
-				closed = true
+				close.OnClick(func() {
+					a.closeCommitTab(tab)
+				})
+			} else {
+				ui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true))
 			}
-		} else {
-			ui.Box(c).Width(16).Height(16).Shrink(0)
-		}
+		})
 	})
-	if closed {
-		a.closeCommitTab(tab)
-		return
-	}
-	if chip.Clicked() {
+
+	chip.OnClick(func() {
 		a.activateCommitTab(tab)
-	}
+	})
 }
 
 // branchTabChip draws one open branch as a tab in the global strip.
-func (a *App) branchTabChip(c *ui.Context, tab *branchTab) {
+func (a *App) branchTabChip(tab *branchTab) {
 	p := a.palette
 	active := a.branchActive == tab && a.frontKind() == "branch"
-	chip := ui.Row(c).Height(tabHeight).MinWidth(tabMinWidth).MaxWidth(tabMaxWidth).
-		Padding(0, 10).Gap(6).AlignItems(ui.Center).Radius(itemRadius)
+	chip := ui.Row().Style(s.Height(tabHeight), s.MinWidth(tabMinWidth), s.MaxWidth(tabMaxWidth), s.Padding(0, 10), s.Gap(6), s.Align(s.Center), s.Radius(itemRadius))
 	switch {
 	case active:
-		chip.Background(p.SelectedRow)
-	case chip.Hovered():
-		chip.Background(p.Hover)
+		chip.Style(s.Background(p.SelectedRow))
+	default:
+		chip.Style(s.Hover(s.Background(p.Hover)))
 	}
-	closed := false
+	hover := ui.NewSignal(false)
+	chip.OnHover(func(in bool) { hover.Set(in) })
 	chip.Children(func() {
 		if svg := Chrome("git-branch"); svg != nil {
-			ui.Icon(c, svg).Size(12, 12).TextColor(p.Muted)
+			ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.Muted))
 		}
 		ink := p.Muted
 		if active {
 			ink = p.Ink
 		}
-		ui.Text(c, tab.name).FontSize(12).TextColor(ink).Grow(1).SingleLine().Ellipsis("…")
-		if active || chip.Hovered() {
-			close := ui.Row(c).Width(16).Height(16).Radius(4).Shrink(0).Label(t("关闭分支", "Close branch"))
-			if close.Hovered() {
-				close.Background(p.Hover)
-			}
-			close.Children(func() {
-				ui.Box(c).Width(16).Height(16).Center().Children(func() {
-					if svg := Chrome("x"); svg != nil {
-						ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
-					}
+		ui.Text(tab.name).Style(s.FontSize(12), s.TextColor(ink), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
+		ui.Dynamic(func() {
+			if active || hover.Get() {
+				close := ui.Row().Style(s.Width(16), s.Height(16), s.Radius(4), s.NoShrink(true)).Label(t("关闭分支", "Close branch"))
+				close.Style(s.Hover(s.Background(p.Hover)))
+				close.Children(func() {
+					ui.Box().Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+						if svg := Chrome("x"); svg != nil {
+							ui.Icon(svg).Style(s.Width(11), s.Height(11), s.TextColor(p.Faint))
+						}
+					})
 				})
-			})
-			if close.Clicked() {
-				closed = true
+				close.OnClick(func() {
+					a.closeBranchTab(tab)
+				})
+			} else {
+				ui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true))
 			}
-		} else {
-			ui.Box(c).Width(16).Height(16).Shrink(0)
-		}
+		})
 	})
-	if closed {
-		a.closeBranchTab(tab)
-		return
-	}
-	if chip.Clicked() {
+
+	chip.OnClick(func() {
 		a.activateBranchTab(tab)
-	}
+	})
 }
 
 // commitTabView is the middle column for a commit tab: its message, then the
 // files it touched, each opening the commit's patch for that file.
-func (a *App) commitTabView(c *ui.Context) {
+func (a *App) commitTabView() {
 	p := a.palette
 	tab := a.commitActive
 	if tab == nil {
 		return
 	}
-	ui.Column(c).Fill().Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		switch {
 		case tab.loading:
-			ui.Text(c, t("读取中…", "Loading…")).FontSize(12).TextColor(p.Faint).Padding(16)
+			ui.Text(t("读取中…", "Loading…")).Style(s.FontSize(12), s.TextColor(p.Faint), s.Padding(16))
 		case tab.err != "" && tab.meta == nil:
-			ui.Text(c, tab.err).FontSize(12).TextColor(p.Red).Padding(16).MaxLines(4)
+			ui.Text(tab.err).Style(s.FontSize(12), s.TextColor(p.Red), s.Padding(16), s.MaxLines(4))
 		case tab.meta == nil:
-			ui.Text(c, t("没有这个提交。", "No such commit.")).FontSize(12).TextColor(p.Muted).Padding(16)
+			ui.Text(t("没有这个提交。", "No such commit.")).Style(s.FontSize(12), s.TextColor(p.Muted), s.Padding(16))
 		default:
 			commit := *tab.meta
-			ui.Scroll(c).Grow(1).Padding(10, 12).Children(func() {
-				ui.Column(c).Gap(8).Children(func() {
-					ui.Text(c, commit.Subject).FontSize(13).Bold().TextColor(p.Ink).MaxLines(3)
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, wbShortHash(commit.Hash)).Font("SF Mono").FontSize(10).TextColor(p.Muted)
-						ui.Text(c, "·").FontSize(10).TextColor(p.Faint)
-						ui.Text(c, commit.AuthorName).FontSize(10).TextColor(p.Muted).MaxLines(1).Ellipsis("…")
+			ui.ScrollView().Style(s.Grow(1), s.Padding(10, 12)).Children(func() {
+				ui.Column().Style(s.Gap(8)).Children(func() {
+					ui.Text(commit.Subject).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.MaxLines(3))
+					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+						ui.Text(wbShortHash(commit.Hash)).Style(s.Font("SF Mono"), s.FontSize(10), s.TextColor(p.Muted))
+						ui.Text("·").Style(s.FontSize(10), s.TextColor(p.Faint))
+						ui.Text(commit.AuthorName).Style(s.FontSize(10), s.TextColor(p.Muted), s.MaxLines(1), s.Ellipsis("…"))
 					})
-					ui.Text(c, wbCommitDate(commit)).FontSize(9).TextColor(p.Faint)
+					ui.Text(wbCommitDate(commit)).Style(s.FontSize(9), s.TextColor(p.Faint))
 					if len(commit.Refs) > 0 {
-						ui.Text(c, strings.Join(commit.Refs, "  ")).FontSize(9).TextColor(p.Brand).MaxLines(2).Ellipsis("…")
+						ui.Text(strings.Join(commit.Refs, "  ")).Style(s.FontSize(9), s.TextColor(p.Brand), s.MaxLines(2), s.Ellipsis("…"))
 					}
 					if commit.Body != "" {
-						ui.Text(c, commit.Body).FontSize(11).TextColor(p.Muted).MaxLines(20)
+						ui.Text(commit.Body).Style(s.FontSize(11), s.TextColor(p.Muted), s.MaxLines(20))
 					}
-					ui.Box(c).Height(1).Background(p.Separator)
+					ui.Box().Style(s.Height(1), s.Background(p.Separator))
 					if tab.err != "" {
-						ui.Text(c, tab.err).FontSize(10).TextColor(p.Red).MaxLines(3).Ellipsis("…")
+						ui.Text(tab.err).Style(s.FontSize(10), s.TextColor(p.Red), s.MaxLines(3), s.Ellipsis("…"))
 					}
-					ui.Text(c, fmt.Sprintf(t("文件 %d", "%d files"), len(tab.files))).FontSize(10).LetterSpacing(0.3).TextColor(p.Muted)
+					ui.Textf(t("文件 %d", "%d files"), len(tab.files)).Style(s.FontSize(10), s.LetterSpacing(0.3), s.TextColor(p.Muted))
 					for _, file := range tab.files {
-						a.wbCommitFileRow(c, tab.project, commit, file)
+						a.wbCommitFileRow(tab.project, commit, file)
 					}
 					if len(tab.files) == 0 {
-						ui.Text(c, t("这个提交没有文件变更。", "This commit changed no files.")).FontSize(10).TextColor(p.Faint)
+						ui.Text(t("这个提交没有文件变更。", "This commit changed no files.")).Style(s.FontSize(10), s.TextColor(p.Faint))
 					}
 				})
 			})
@@ -446,43 +438,43 @@ func (a *App) commitTabView(c *ui.Context) {
 
 // branchTabView is the middle column for a branch tab: its facts, the way to
 // check it out, and its commit log, each commit opening its own tab.
-func (a *App) branchTabView(c *ui.Context) {
+func (a *App) branchTabView() {
 	p := a.palette
 	tab := a.branchActive
 	if tab == nil {
 		return
 	}
 	current := tab.name == a.panelsFor(tab.project.ID).branch
-	ui.Column(c).Fill().Children(func() {
-		ui.Row(c).Height(tabStripHeight).Padding(0, 10).Gap(8).AlignItems(ui.Center).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.Row().Style(s.Height(tabStripHeight), s.Padding(0, 10), s.Gap(8), s.Align(s.Center)).Children(func() {
 			if svg := Chrome("git-branch"); svg != nil {
-				ui.Icon(c, svg).Size(13, 13).TextColor(p.Muted)
+				ui.Icon(svg).Style(s.Width(13), s.Height(13), s.TextColor(p.Muted))
 			}
-			ui.Text(c, tab.name).FontSize(13).Bold().TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
-			a.tintButton(c, "git-branch", t("检出", "Check out"), p.Brand, current, func() {
+			ui.Text(tab.name).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
+			a.tintButton("git-branch", t("检出", "Check out"), p.Brand, current, func() {
 				a.checkoutBranch(tab.project, tab.branch)
 			})
-			a.chromeButton(c, "x", toolButtonSize, t("关闭", "Close"), false, func() {
+			a.chromeButton("x", toolButtonSize, t("关闭", "Close"), false, func() {
 				a.closeBranchTab(tab)
 			})
 		})
-		ui.Box(c).Height(1).Background(p.Separator)
+		ui.Box().Style(s.Height(1), s.Background(p.Separator))
 		switch {
 		case tab.loading:
-			ui.Text(c, t("读取中…", "Loading…")).FontSize(12).TextColor(p.Faint).Padding(16)
+			ui.Text(t("读取中…", "Loading…")).Style(s.FontSize(12), s.TextColor(p.Faint), s.Padding(16))
 		case tab.err != "":
-			ui.Text(c, tab.err).FontSize(12).TextColor(p.Red).Padding(16).MaxLines(4)
+			ui.Text(tab.err).Style(s.FontSize(12), s.TextColor(p.Red), s.Padding(16), s.MaxLines(4))
 		default:
-			ui.Scroll(c).Grow(1).Padding(6, 10).Children(func() {
-				ui.Column(c).Gap(2).Children(func() {
+			ui.ScrollView().Style(s.Grow(1), s.Padding(6, 10)).Children(func() {
+				ui.Column().Style(s.Gap(2)).Children(func() {
 					if meta := branchMeta(tab.branch, current); meta != "" {
-						ui.Text(c, meta).FontSize(10).TextColor(p.Faint).Padding(0, 2, 4, 2)
+						ui.Text(meta).Style(s.FontSize(10), s.TextColor(p.Faint), s.Padding(0, 2, 4, 2))
 					}
 					for _, commit := range tab.commits {
-						a.gitLogRow(c, tab.project, commit)
+						a.gitLogRow(tab.project, commit)
 					}
 					if len(tab.commits) == 0 {
-						ui.Text(c, t("这个分支还没有提交。", "No commits on this branch yet.")).FontSize(11).TextColor(p.Faint).Padding(8)
+						ui.Text(t("这个分支还没有提交。", "No commits on this branch yet.")).Style(s.FontSize(11), s.TextColor(p.Faint), s.Padding(8))
 					}
 				})
 			})
@@ -492,76 +484,67 @@ func (a *App) branchTabView(c *ui.Context) {
 
 // gitLogRow is one commit line: short hash, subject, date; a click opens the
 // commit's own tab. The dock's two faces and the branch tab share it.
-func (a *App) gitLogRow(c *ui.Context, project projects.Project, commit gitlog.Commit) {
+func (a *App) gitLogRow(project projects.Project, commit gitlog.Commit) {
 	p := a.palette
-	row := ui.Row(c).FillWidth().Height(30).Padding(0, 6).Gap(6).AlignItems(ui.Center).Radius(6)
-	if row.Hovered() {
-		row.Background(p.Hover)
-	}
+	row := ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(0, 6), s.Gap(6), s.Align(s.Center), s.Radius(6))
+	row.Style(s.Hover(s.Background(p.Hover)))
 	row.Children(func() {
-		ui.Text(c, wbShortHash(commit.Hash)).FontSize(10).TextColor(p.Faint).Width(52)
-		ui.Text(c, commit.Subject).FontSize(11).TextColor(p.Ink).
-			Grow(1).MaxLines(1).Ellipsis("…")
-		ui.Text(c, commit.AuthoredAt.Format("01-02 15:04")).FontSize(9.5).TextColor(p.Faint)
+		ui.Text(wbShortHash(commit.Hash)).Style(s.FontSize(10), s.TextColor(p.Faint), s.Width(52))
+		ui.Text(commit.Subject).Style(s.FontSize(11), s.TextColor(p.Ink), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
+		ui.Text(commit.AuthoredAt.Format("01-02 15:04")).Style(s.FontSize(9.5), s.TextColor(p.Faint))
 	})
-	if row.Clicked() {
+	row.OnClick(func() {
 		a.openCommitTab(project, commit.Hash)
-	}
+	})
 }
 
 // commitBranchFace is the dock while a commit tab is in front: the branches
 // that contain it and its parents, each opening its own tab.
-func (a *App) commitBranchFace(c *ui.Context, tab *commitTab) {
+func (a *App) commitBranchFace(tab *commitTab) {
 	p := a.palette
-	a.dockHeader(c, t("分支关系", "Branch relations"), wbShortHash(tab.hash))
-	ui.Column(c).Grow(1).MinHeight(0).FillWidth().Gap(6).Children(func() {
+	a.dockHeader(t("分支关系", "Branch relations"), wbShortHash(tab.hash))
+	ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Gap(6)).Children(func() {
 		switch {
 		case tab.loading:
-			ui.Text(c, t("读取中…", "Loading…")).FontSize(11).TextColor(p.Faint).Padding(8)
+			ui.Text(t("读取中…", "Loading…")).Style(s.FontSize(11), s.TextColor(p.Faint), s.Padding(8))
 		case tab.err != "" && tab.meta == nil:
-			ui.Text(c, tab.err).FontSize(11).TextColor(p.Red).MaxLines(3).Padding(8)
+			ui.Text(tab.err).Style(s.FontSize(11), s.TextColor(p.Red), s.MaxLines(3), s.Padding(8))
 		default:
-			ui.Scroll(c).Grow(1).Gap(1).Children(func() {
-				ui.Text(c, t("包含此提交的分支", "Branches containing this commit")).FontSize(9).
-					LetterSpacing(0.3).TextColor(p.Muted).Padding(2, 8, 0, 8)
+			ui.ScrollView().Style(s.Grow(1), s.Gap(1)).Children(func() {
+				ui.Text(t("包含此提交的分支", "Branches containing this commit")).Style(s.FontSize(9), s.LetterSpacing(0.3), s.TextColor(p.Muted), s.Padding(2, 8, 0, 8))
 				for _, name := range tab.branches {
-					row := ui.Row(c).FillWidth().Height(26).Padding(0, 6).Gap(6).AlignItems(ui.Center).Radius(6)
-					if row.Hovered() {
-						row.Background(p.Hover)
-					}
+					row := ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Padding(0, 6), s.Gap(6), s.Align(s.Center), s.Radius(6))
+					row.Style(s.Hover(s.Background(p.Hover)))
 					row.Children(func() {
 						if svg := Chrome("git-branch"); svg != nil {
-							ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
+							ui.Icon(svg).Style(s.Width(10), s.Height(10), s.TextColor(p.Faint))
 						}
-						ui.Text(c, name).FontSize(11).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+						ui.Text(name).Style(s.FontSize(11), s.TextColor(p.Ink), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
 					})
-					if row.Clicked() {
+					row.OnClick(func() {
 						a.openBranchTab(tab.project, gitread.Branch{Name: name})
-					}
+					})
 				}
 				if len(tab.branches) == 0 {
-					ui.Text(c, t("没有分支包含此提交。", "No branch contains this commit.")).
-						FontSize(10).TextColor(p.Faint).Padding(0, 8)
+					ui.Text(t("没有分支包含此提交。", "No branch contains this commit.")).
+						Style(s.FontSize(10), s.TextColor(p.Faint), s.Padding(0, 8))
 				}
 				if tab.meta != nil {
-					ui.Text(c, t("父提交", "Parents")).FontSize(9).
-						LetterSpacing(0.3).TextColor(p.Muted).Padding(6, 8, 0, 8)
+					ui.Text(t("父提交", "Parents")).Style(s.FontSize(9), s.LetterSpacing(0.3), s.TextColor(p.Muted), s.Padding(6, 8, 0, 8))
 					for _, parent := range tab.meta.Parents {
 						parent := parent
-						row := ui.Row(c).FillWidth().Height(26).Padding(0, 6).Gap(6).AlignItems(ui.Center).Radius(6)
-						if row.Hovered() {
-							row.Background(p.Hover)
-						}
+						row := ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Padding(0, 6), s.Gap(6), s.Align(s.Center), s.Radius(6))
+						row.Style(s.Hover(s.Background(p.Hover)))
 						row.Children(func() {
-							ui.Text(c, wbShortHash(parent)).Font("SF Mono").FontSize(10).TextColor(p.Ink).Grow(1)
+							ui.Text(wbShortHash(parent)).Style(s.Font("SF Mono"), s.FontSize(10), s.TextColor(p.Ink), s.Grow(1))
 						})
-						if row.Clicked() {
+						row.OnClick(func() {
 							a.openCommitTab(tab.project, parent)
-						}
+						})
 					}
 					if len(tab.meta.Parents) == 0 {
-						ui.Text(c, t("根提交，没有父提交。", "Root commit, no parents.")).
-							FontSize(10).TextColor(p.Faint).Padding(0, 8)
+						ui.Text(t("根提交，没有父提交。", "Root commit, no parents.")).
+							Style(s.FontSize(10), s.TextColor(p.Faint), s.Padding(0, 8))
 					}
 				}
 			})
@@ -571,22 +554,22 @@ func (a *App) commitBranchFace(c *ui.Context, tab *commitTab) {
 
 // branchLogFace is the dock while a branch tab is in front: that branch's
 // commits, each opening its own tab.
-func (a *App) branchLogFace(c *ui.Context, tab *branchTab) {
+func (a *App) branchLogFace(tab *branchTab) {
 	p := a.palette
-	a.dockHeader(c, t("提交记录", "Commits"), tab.name)
-	ui.Column(c).Grow(1).MinHeight(0).FillWidth().Gap(6).Children(func() {
+	a.dockHeader(t("提交记录", "Commits"), tab.name)
+	ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Gap(6)).Children(func() {
 		switch {
 		case tab.loading:
-			ui.Text(c, t("读取中…", "Loading…")).FontSize(11).TextColor(p.Faint).Padding(8)
+			ui.Text(t("读取中…", "Loading…")).Style(s.FontSize(11), s.TextColor(p.Faint), s.Padding(8))
 		case tab.err != "":
-			ui.Text(c, tab.err).FontSize(11).TextColor(p.Red).MaxLines(3).Padding(8)
+			ui.Text(tab.err).Style(s.FontSize(11), s.TextColor(p.Red), s.MaxLines(3), s.Padding(8))
 		case len(tab.commits) == 0:
-			ui.Text(c, t("这个分支还没有提交。", "No commits on this branch yet.")).
-				FontSize(11).TextColor(p.Faint).Padding(8)
+			ui.Text(t("这个分支还没有提交。", "No commits on this branch yet.")).
+				Style(s.FontSize(11), s.TextColor(p.Faint), s.Padding(8))
 		default:
-			ui.Scroll(c).Grow(1).Gap(1).Children(func() {
+			ui.ScrollView().Style(s.Grow(1), s.Gap(1)).Children(func() {
 				for _, commit := range tab.commits {
-					a.gitLogRow(c, tab.project, commit)
+					a.gitLogRow(tab.project, commit)
 				}
 			})
 		}

@@ -125,9 +125,9 @@ func TestDrawerSplitResizesWithinBoundsAndResets(t *testing.T) {
 
 	gapX := activityRailWidth + railWidth + homeColumnGap/2
 	// Drag right past the maximum bound.
-	tt.Press(gapX, 400)
-	tt.Move(gapX+300, 400)
-	tt.Release(gapX+300, 400)
+	tt.Press(ui.Point{X: gapX, Y: 400}, 0)
+	tt.MoveTo(ui.Point{X: gapX + 300, Y: 400})
+	tt.Release(ui.Point{X: gapX + 300, Y: 400})
 	tt.Frame()
 	if state.railWidth != railMaxWidth {
 		t.Fatalf("drag right set railWidth = %v, want max %v", state.railWidth, railMaxWidth)
@@ -135,9 +135,9 @@ func TestDrawerSplitResizesWithinBoundsAndResets(t *testing.T) {
 
 	// Drag left past the minimum bound.
 	gapX = activityRailWidth + state.railWidth + homeColumnGap/2
-	tt.Press(gapX, 400)
-	tt.Move(gapX-400, 400)
-	tt.Release(gapX-400, 400)
+	tt.Press(ui.Point{X: gapX, Y: 400}, 0)
+	tt.MoveTo(ui.Point{X: gapX - 400, Y: 400})
+	tt.Release(ui.Point{X: gapX - 400, Y: 400})
 	tt.Frame()
 	if state.railWidth != railMinWidth {
 		t.Fatalf("drag left set railWidth = %v, want min %v", state.railWidth, railMinWidth)
@@ -145,9 +145,9 @@ func TestDrawerSplitResizesWithinBoundsAndResets(t *testing.T) {
 
 	// Drag to an intermediate width.
 	gapX = activityRailWidth + state.railWidth + homeColumnGap/2
-	tt.Press(gapX, 400)
-	tt.Move(gapX+80, 400)
-	tt.Release(gapX+80, 400)
+	tt.Press(ui.Point{X: gapX, Y: 400}, 0)
+	tt.MoveTo(ui.Point{X: gapX + 80, Y: 400})
+	tt.Release(ui.Point{X: gapX + 80, Y: 400})
 	tt.Frame()
 	if state.railWidth != railMinWidth+80 {
 		t.Fatalf("intermediate drag set railWidth = %v, want %v", state.railWidth, railMinWidth+80)
@@ -215,9 +215,10 @@ func TestDiffViewersFollowDarkAppearanceSwitch(t *testing.T) {
 	if bg := state.agentSplitDiffViewer(tab).Theme.Background; luminance(bg) > 50 {
 		t.Fatalf("agent split diff viewer stayed light after switching to dark: %v", bg)
 	}
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(state.palette.Theme())
-		state.wbLogDetailsColumn(c, wb.log)
+		state.wbLogDetailsColumn(wb.log)
 	}, 420, 600)
 	tt.SetDark(true)
 	tt.Frame()

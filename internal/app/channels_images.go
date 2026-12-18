@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
@@ -79,12 +80,12 @@ func (a *App) channelAttachImage(topicID string, att agentAttachment) {
 
 // channelPaste handles a paste into the channel composer: a picture or image
 // files become draft attachments; plain text falls through to the field.
-func (a *App) channelPaste(c *ui.Context, topicID string) bool {
-	if png, err := c.Services().ReadClipboardData(transfer.PNG).Read(transfer.PNG); err == nil && len(png) > 0 {
+func (a *App) channelPaste(topicID string) bool {
+	if png, err := ui.Current().Clipboard().Data(transfer.PNG).Read(transfer.PNG); err == nil && len(png) > 0 {
 		a.channelAddImageBytes(topicID, png)
 		return true
 	}
-	if paths, _ := c.Services().ReadClipboardData(transfer.FileList, transfer.URIList).Files(); len(paths) > 0 {
+	if paths, _ := ui.Current().Clipboard().Data(transfer.FileList, transfer.URIList).Files(); len(paths) > 0 {
 		a.channelAddImageFiles(topicID, paths)
 		return true
 	}
@@ -116,56 +117,52 @@ func (a *App) channelPickImages(topicID string) {
 // chip, hovering floats a remove badge, clicking opens the lightbox. Its decode
 // cache lives on channelsState, released with closeChannels.
 // shortcut: no eviction until closeChannels; add an LRU if drafts ever bite.
-func (a *App) channelImageChip(c *ui.Context, key, name, data, mime string, remove func()) {
+func (a *App) channelImageChip(key, name, data, mime string, remove func()) {
 	p := a.palette
-	tile := ui.Column(c).Key(key).Label(name).Width(64).Height(64).Radius(10).Shrink(0).
-		Padding(4).Background(p.Raised).Border(1, p.Hairline).Tooltip(name)
+	tile := ui.Column().Key(key).Label(name).Style(s.Width(64), s.Height(64), s.Radius(10), s.NoShrink(true), s.Padding(4), s.Background(p.Raised), s.BorderWidth(1), s.BorderColor(p.Hairline)).Tooltip(name)
 	tile.Children(func() {
-		ui.Row(c).FillWidth().Height(14).AlignItems(ui.Center).Children(func() {
-			ui.Spacer(c)
-			close := ui.Row(c).Width(14).Height(14).Radius(7).Shrink(0).
-				Label(t("移除图片", "Remove image")).AlignItems(ui.Center).Justify(ui.Center)
-			if close.Hovered() {
-				close.Background(p.Hover)
-			}
+		ui.Row().Style(s.Width(s.Fill), s.Height(14), s.Align(s.Center)).Children(func() {
+			ui.Spacer()
+			close := ui.Row().Style(s.Width(14), s.Height(14), s.Radius(7), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Label(t("移除图片", "Remove image"))
+			close.Style(s.Hover(s.Background(p.Hover)))
 			close.Children(func() {
 				if svg := Chrome("x"); svg != nil {
-					ui.Icon(c, svg).Size(8, 8).TextColor(p.Faint)
+					ui.Icon(svg).Style(s.Width(8), s.Height(8), s.TextColor(p.Faint))
 				}
 			})
-			if close.Clicked() {
+			close.OnClick(func() {
 				remove()
-			}
+			})
 		})
-		thumb := ui.Row(c).FillWidth().Grow(1).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+		thumb := ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 			if src := a.composerThumb(&a.channels.channelThumbs, key, data); src != nil {
-				ui.Image(c, src).Width(52).Height(40).Fit(ui.Contain).Radius(4)
+				ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(s.Width(52), s.Height(40), s.Radius(4))
 			}
 		})
-		if thumb.Clicked() {
+		thumb.OnClick(func() {
 			a.previewAttachmentData(name, data, mime)
-		}
+		})
 	})
 }
 
 // channelMessageImages renders a sent message's pictures under its text.
-func (a *App) channelMessageImages(c *ui.Context, msg channels.Message) {
+func (a *App) channelMessageImages(msg channels.Message) {
 	if len(msg.Images) == 0 {
 		return
 	}
-	ui.Row(c).Wrap().Gap(6).Children(func() {
+	ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
 		for i, img := range msg.Images {
 			key := fmt.Sprintf("chmsg:%d:%d", msg.ID, i)
 			src := a.composerThumb(&a.channels.channelThumbs, key, img.Data)
 			if src == nil {
 				continue
 			}
-			tile := ui.Row(c).Key(key).Children(func() {
-				ui.Image(c, src).Width(160).Height(120).Fit(ui.Contain).Radius(6)
+			tile := ui.Row().Key(key).Children(func() {
+				ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(s.Width(160), s.Height(120), s.Radius(6))
 			})
-			if tile.Clicked() {
+			tile.OnClick(func() {
 				a.previewAttachmentData(fmt.Sprintf("image-%d", i+1), img.Data, img.MimeType)
-			}
+			})
 		}
 	})
 }

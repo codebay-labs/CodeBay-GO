@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -83,7 +84,7 @@ func TestTerminalCursorStyle(t *testing.T) {
 
 // cursorPixels counts the pixels of the cursor's own colour, which shows its
 // shape: a block fills a cell, a bar is a few pixels wide.
-func cursorPixels(img *image.RGBA, cursor ui.Color) int {
+func cursorPixels(img *image.RGBA, cursor s.Color) int {
 	n := 0
 	for i := 0; i+3 < len(img.Pix); i += 4 {
 		if img.Pix[i] == cursor.R && img.Pix[i+1] == cursor.G && img.Pix[i+2] == cursor.B && img.Pix[i+3] == cursor.A {
@@ -115,7 +116,7 @@ func TestSessionTakesTheKeyboard(t *testing.T) {
 
 	tt := ui.NewTester(state.View, 1280, 820)
 	tt.Frame()
-	tt.TypeKey(0, ui.KeyA, "a")
+	tt.Type("a")
 	if sent := conn.written(2 * time.Second); sent != "a" {
 		t.Errorf("typing went to the program as %q; want a, from a terminal that took the keyboard by itself", sent)
 	}
@@ -143,12 +144,15 @@ func TestPaletteCloseReturnsTheKeyboard(t *testing.T) {
 
 	tt := ui.NewTester(state.View, 1280, 820)
 	tt.Frame()
-	state.paletteOpen = true
+	state.setPaletteOpen(true)
 	tt.Frame()
+	if _, found := tt.Find("切换检索范围"); !found {
+		t.Fatal("palette did not mount")
+	}
 	state.closePalette()
 	tt.Frame()
 	tt.Frame()
-	tt.TypeKey(0, ui.KeyA, "a")
+	tt.Type("a")
 	if sent := conn.written(2 * time.Second); sent != "a" {
 		t.Errorf("typing after the palette closed went to the program as %q; want a, from a terminal that took the keyboard back", sent)
 	}

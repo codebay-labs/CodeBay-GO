@@ -33,7 +33,7 @@ func TestCompletionListDropsThePrediction(t *testing.T) {
 	if c.pending != nil {
 		t.Fatal("the prediction outlived the list offer")
 	}
-	if state.OnInput(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyTab}) {
+	if state.OnInput(editor.InputEvent{Kind: editor.InputKeyDown, Key: ui.KeyTab}) {
 		t.Fatal("Tab went to the app while the list was up")
 	}
 	if state.Buffer.String() != "abc" {
@@ -42,7 +42,7 @@ func TestCompletionListDropsThePrediction(t *testing.T) {
 
 	state.ShowCompletions(-1, nil)
 	c.pending = &pendingEdit{start: 0, end: 0, text: "Z", version: state.Buffer.Version()}
-	if !state.OnInput(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyTab}) {
+	if !state.OnInput(editor.InputEvent{Kind: editor.InputKeyDown, Key: ui.KeyTab}) {
 		t.Fatal("Tab did not apply the prediction")
 	}
 	if got := state.Buffer.String(); got != "Zabc" {
@@ -61,13 +61,13 @@ func TestManualTriggerAsksForAPrediction(t *testing.T) {
 	c := app.completionState(tab)
 	c.pending = &pendingEdit{start: 0, end: 0, text: "Z", version: state.Buffer.Version()}
 
-	if !state.OnInput(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyBackslash, Mods: ui.Ctrl}) {
+	if !state.OnInput(editor.InputEvent{Kind: editor.InputKeyDown, Key: ui.KeyBackslash, Mods: ui.Ctrl}) {
 		t.Fatal("the explicit key was not taken")
 	}
 	if c.pending != nil {
 		t.Fatal("the old offer stayed up")
 	}
-	if state.OnInput(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyBackslash}) {
+	if state.OnInput(editor.InputEvent{Kind: editor.InputKeyDown, Key: ui.KeyBackslash}) {
 		t.Fatal("a plain backslash was taken from the editor")
 	}
 }

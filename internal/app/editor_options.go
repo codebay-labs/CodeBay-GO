@@ -3,7 +3,6 @@ package app
 import (
 	"strings"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
 
@@ -11,12 +10,12 @@ import (
 // settings.json names, or the design stack's first installed family when the
 // key is empty, and its size. The stack is the terminal's, so the two surfaces
 // open in the same face.
-func (a *App) editorFont() ui.Font {
+func (a *App) editorFont() editor.Font {
 	family := strings.TrimSpace(settingsString(a.settingsValues, "editor", "fontName"))
 	if family == "" {
 		family = defaultMonoFamily()
 	}
-	return ui.Font{
+	return editor.Font{
 		Family: family,
 		Size:   float32(settingsFloat(a.settingsValues, 13, "editor", "fontSize")),
 	}
@@ -119,6 +118,9 @@ func (a *App) syncReaderWrap() {
 // app, and writes it to settings.json so the next file opens the same way.
 func (a *App) toggleReaderWrap() {
 	a.readerWrap = !a.readerWrap
+	if a.reader != nil {
+		a.reader.SoftWrap = a.readerWrap
+	}
 	a.readerWrapSetting = a.readerWrap
 	a.readerWrapSeeded = true
 	a.persistEditorSetting([]string{"editor", "softWrap"}, a.readerWrap)

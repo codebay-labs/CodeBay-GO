@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -101,7 +102,7 @@ func (a *App) blameVisible(tab *readerTab) bool {
 // blameColumn draws the annotate gutter: one date and author per visible line,
 // lined up with the code, with the commit's summary on the pointer and its
 // diff on a press.
-func (a *App) blameColumn(c *ui.Context, tab *readerTab) {
+func (a *App) blameColumn(tab *readerTab) {
 	state := tab.state
 	if state == nil || !a.blameVisible(tab) {
 		return
@@ -116,31 +117,28 @@ func (a *App) blameColumn(c *ui.Context, tab *readerTab) {
 	if height := state.LineTop(first+1) - state.LineTop(first); height > 0 {
 		lineHeight = float32(height)
 	}
-	ui.Column(c).Width(blameColumnWidth).Background(p.Raised).Clip().Children(func() {
-		ui.Box(c).Absolute().Right(0).Top(0).Bottom(0).Width(1).Background(p.Separator)
+	ui.Column().Style(s.Width(blameColumnWidth), s.Background(p.Raised), s.Overflow(s.Clip)).Children(func() {
+		ui.Box().Style(s.Position(s.Absolute), s.Right(0), s.Top(0), s.Bottom(0), s.Width(1), s.Background(p.Separator))
 		for line := first; line <= last; line++ {
 			entry, ok := a.blame.byLine[line]
 			if !ok {
 				continue
 			}
 			top := float32(state.LineTop(line) - state.ScrollY())
-			row := ui.Row(c).Absolute().Left(0).Right(0).Top(top).Height(lineHeight).
-				Padding(0, 6).Gap(6).AlignItems(ui.Center)
-			if row.Hovered() {
-				row.Background(p.Hover)
-			}
+			row := ui.Row().Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(top), s.Height(lineHeight), s.Padding(0, 6), s.Gap(6), s.Align(s.Center))
+			row.Style(s.Hover(s.Background(p.Hover)))
 			row.Children(func() {
-				ui.Text(c, entry.Time.Format("06/01/02")).Font(font.Family).
-					FontSize(10).TextColor(p.Faint)
-				ui.Text(c, entry.Author).FontSize(10).TextColor(p.Muted).Grow(1).
-					MinWidth(0).MaxLines(1).Ellipsis("…")
+				ui.Text(entry.Time.Format("06/01/02")).Style(s.Font(font.Family), s.FontSize(10), s.TextColor(p.Faint))
+				ui.Text(entry.Author).Style(s.FontSize(10), s.TextColor(p.Muted), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"))
 			})
 			row.Tooltip(blameSummary(entry))
-			if row.Clicked() && !uncommittedBlame(entry.Hash) {
-				if project, ok := a.project(tab.projectID); ok {
-					a.openCommitDiff(project, entry.Hash, a.blame.rel)
+			row.OnClick(func() {
+				if !uncommittedBlame(entry.Hash) {
+					if project, ok := a.project(tab.projectID); ok {
+						a.openCommitDiff(project, entry.Hash, a.blame.rel)
+					}
 				}
-			}
+			})
 		}
 	})
 }
@@ -221,30 +219,32 @@ func (a *App) readerGutterPress(tab *readerTab, line int) {
 
 // gutterMenu is the small card a press on a line number opens: the annotate
 // view's switch, as IntelliJ's gutter menu has it.
-func (a *App) gutterMenu(c *ui.Context) {
+func (a *App) gutterMenu() {
+	watchUI(func() string {
+		return fmt.Sprintf("%t|%p|%v", a.gutterMenuOpen, a.gutterMenuTab, a.gutterAnchor.Valid())
+	}, func(string) { a.gutterMenuView() })
+}
+
+func (a *App) gutterMenuView() {
 	if !a.gutterMenuOpen || a.gutterMenuTab == nil || !a.gutterAnchor.Valid() {
 		return
 	}
 	p := a.palette
 	tab := a.gutterMenuTab
-	ui.PopoverBase(c, a.gutterAnchor, &a.gutterMenuOpen, func(panel ui.Element) {
-		panel.Width(190).Padding(4).Background(p.Surface).Border(1, p.Separator).
-			Radius(8).Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.16)).Margin(2, 0, 0, 6).Clip()
-		item := ui.ButtonBase(c).FillWidth().Height(26).Radius(5).Padding(0, 8).
-			Gap(8).AlignItems(ui.Center)
-		if item.Hovered() {
-			item.Background(p.Hover)
-		}
+	ui.PopoverBase(a.gutterAnchor, bindUI(&a.gutterMenuOpen), func(panel ui.Element) {
+		panel.Style(s.Width(190), s.Padding(4), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Separator), s.Radius(8), s.Shadow(s.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: s.RGBA(0, 0, 0, 0.16)}), s.Margin(2, 0, 0, 6), s.Overflow(s.Clip))
+		item := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(26), s.Radius(5), s.Padding(0, 8), s.Gap(8), s.Align(s.Center))
+		item.Style(s.Hover(s.Background(p.Hover)))
 		item.Children(func() {
-			ui.Text(c, t("注解", "Annotate")).FontSize(12).TextColor(p.Ink).Grow(1)
+			ui.Text(t("注解", "Annotate")).Style(s.FontSize(12), s.TextColor(p.Ink), s.Grow(1))
 			if a.blameVisible(tab) {
-				ui.Text(c, "✓").FontSize(11).TextColor(p.Accent)
+				ui.Text("✓").Style(s.FontSize(11), s.TextColor(p.Accent))
 			}
 		})
-		if item.Clicked() {
+		item.OnClick(func() {
 			a.gutterMenuOpen = false
 			a.toggleBlame(tab)
-		}
+		})
 	})
 }
 

@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
+
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/files"
@@ -28,14 +29,15 @@ type fileClipEntry struct {
 }
 
 // clipboardFiles reads the OS clipboard's file list, empty when it carries none.
-func clipboardFiles(c *ui.Context) []string {
-	paths, _ := c.Services().ReadClipboardData(transfer.FileList, transfer.URIList).Files()
+func clipboardFiles() []string {
+	paths, _ := ui.Current().Clipboard().Data(transfer.FileList, transfer.URIList).Files()
 	return paths
 }
 
 // copyEntryContent puts a file's text on the clipboard: a remote file's bytes
 // ride the daemon read, so the local clipboard holds the server's content.
-func (a *App) copyEntryContent(c *ui.Context, project projects.Project, rel string) {
+func (a *App) copyEntryContent(project projects.Project, rel string) {
+	c := ui.Current()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -83,7 +85,11 @@ func (a *App) copyEntryFile(project projects.Project, rel string) {
 			}
 		}
 		a.post(func() {
-			if err := mygo.Clipboard.WriteFiles(local); err != nil {
+			data, err := transfer.FileData(local)
+			if err == nil {
+				ui.Current().Clipboard().SetData(data)
+			}
+			if err != nil {
 				a.dockFinish(t("复制失败：", "Could not copy it: ")+err.Error(), true)
 				return
 			}

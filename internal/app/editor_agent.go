@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -29,16 +30,16 @@ func (a *App) editorTabs() []*Tab {
 	return tabs
 }
 
-func (a *App) editorWelcome(c *ui.Context, tab *Tab) {
+func (a *App) editorWelcome(tab *Tab) {
 	pr, ok := a.project(a.activeProject)
 	if !ok {
 		return
 	}
 	p := a.palette
 	file := a.readerActive
-	ui.Scroll(c.Key("welcome:" + tab.ID)).Grow(1).MinHeight(0).FillWidth().Children(func() {
-		ui.Column(c).FillWidth().Padding(18, 14, 12, 14).Gap(14).Children(func() {
-			hero := ui.Column(c).FillWidth().Padding(14).Gap(7).Radius(12).Clip().Background(p.Surface).Border(1, p.CardEdge)
+	ui.ScrollView().Key("welcome:"+tab.ID).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(18, 14, 12, 14), s.Gap(14)).Children(func() {
+			hero := ui.Column().Style(s.Width(s.Fill), s.Padding(14), s.Gap(7), s.Radius(12), s.Overflow(s.Clip), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.CardEdge))
 			hero.Draw(func(painter *ui.Painter, r ui.Rect) {
 				offset := max(0, r.W*0.27-r.H*0.5)
 				r.Y -= offset
@@ -46,9 +47,9 @@ func (a *App) editorWelcome(c *ui.Context, tab *Tab) {
 				a.drawHomeInk(painter, r, 0.08)
 			})
 			hero.Children(func() {
-				ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
-					a.projectMark(c, pr, 18)
-					ui.Text(c, pr.Name).FontSize(listItemFont).FontWeight(600).TextColor(p.Muted).Grow(1).SingleLine().Ellipsis("…")
+				ui.Row().Style(s.Width(s.Fill), s.Gap(7), s.Align(s.Center)).Children(func() {
+					a.projectMark(pr, 18)
+					ui.Text(pr.Name).Style(s.FontSize(listItemFont), s.FontWeight(600), s.TextColor(p.Muted), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
 				})
 				title := t("从哪里开始？", "Where shall we start?")
 				detail := t("可以先了解项目，也可以直接描述你的任务。", "Explore the project or describe your task below.")
@@ -56,24 +57,22 @@ func (a *App) editorWelcome(c *ui.Context, tab *Tab) {
 					title = filepath.Base(file.path)
 					detail = t("选中代码后按 ⌘L 引用选区，未选中时引用整个文件。", "Use ⌘L to quote a selection or attach the file.")
 				}
-				ui.Text(c, title).FontSize(17).Bold().TextColor(p.Ink).SingleLine().Ellipsis("…")
-				ui.Text(c, detail).FontSize(metaFont).TextColor(p.Muted)
+				ui.Text(title).Style(s.FontSize(17), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…"))
+				ui.Text(detail).Style(s.FontSize(metaFont), s.TextColor(p.Muted))
 			})
-			ui.Column(c).FillWidth().Gap(7).Children(func() {
-				ui.Text(c, t("快捷任务", "Quick tasks")).FontSize(sectionTitleFont).FontWeight(600).TextColor(p.Ink)
+			ui.Column().Style(s.Width(s.Fill), s.Gap(7)).Children(func() {
+				ui.Text(t("快捷任务", "Quick tasks")).Style(s.FontSize(sectionTitleFont), s.FontWeight(600), s.TextColor(p.Ink))
 				action := func(icon, label, prompt string, quote bool) {
-					row := ui.ButtonBase(c).FillWidth().Height(36).Radius(rowRadius).Padding(0, 10).Background(p.Surface).Border(1, p.CardEdge).Label(label).Tooltip(t("填入输入框，确认后再发送", "Insert into the draft for review"))
-					if row.Hovered() {
-						row.Background(p.Hover)
-					}
+					row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(36), s.Radius(rowRadius), s.Padding(0, 10), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.CardEdge)).Label(label).Tooltip(t("填入输入框，确认后再发送", "Insert into the draft for review"))
+					row.Style(s.Hover(s.Background(p.Hover)))
 					row.Children(func() {
-						ui.Row(c).Fill().AlignItems(ui.Center).Gap(8).Children(func() {
-							ui.Icon(c, Chrome(icon)).Size(14, 14).TextColor(p.Muted)
-							ui.Text(c, label).FontSize(listItemFont).TextColor(p.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-							ui.Icon(c, Chrome("chevron-right")).Size(11, 11).TextColor(p.Faint)
+						ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+							ui.Icon(Chrome(icon)).Style(s.Width(14), s.Height(14), s.TextColor(p.Muted))
+							ui.Text(label).Style(s.FontSize(listItemFont), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+							ui.Icon(Chrome("chevron-right")).Style(s.Width(11), s.Height(11), s.TextColor(p.Faint))
 						})
 					})
-					if row.Clicked() {
+					row.OnClick(func() {
 						if quote {
 							a.quoteEditor(file)
 						}
@@ -83,7 +82,7 @@ func (a *App) editorWelcome(c *ui.Context, tab *Tab) {
 						}
 						*draft += prompt
 						tab.agentRefocus = true
-					}
+					})
 				}
 				if file != nil {
 					action("code", t("解释这段代码", "Explain this code"), t("请解释引用代码的主要职责、执行流程和关键依赖。", "Explain the referenced code, its control flow and key dependencies."), true)
@@ -95,20 +94,22 @@ func (a *App) editorWelcome(c *ui.Context, tab *Tab) {
 				action("git-branch", t("审查当前改动", "Review current changes"), t("请审查当前工作区未提交的改动，按影响程度列出潜在问题和缺失的测试，标注文件和行号。", "Review uncommitted changes for bugs and missing tests. Order findings by impact and include file and line references."), false)
 			})
 			rows, _ := a.machineRecent([]projects.Project{pr})
-			ui.Column(c).FillWidth().Gap(3).Children(func() {
-				ui.Row(c).FillWidth().Height(28).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, t("继续上次", "Continue working")).FontSize(sectionTitleFont).FontWeight(600).TextColor(p.Ink).Grow(1)
-					more := ui.ButtonBase(c).Label(t("全部会话", "All sessions")).Padding(4)
-					more.Children(func() { ui.Text(c, t("全部会话", "All sessions")).FontSize(metaFont).TextColor(p.Brand) })
-					if more.Clicked() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Height(28), s.Align(s.Center)).Children(func() {
+					ui.Text(t("继续上次", "Continue working")).Style(s.FontSize(sectionTitleFont), s.FontWeight(600), s.TextColor(p.Ink), s.Grow(1))
+					more := ui.ButtonBase().Label(t("全部会话", "All sessions")).Style(s.Padding(4))
+					more.Children(func() {
+						ui.Text(t("全部会话", "All sessions")).Style(s.FontSize(metaFont), s.TextColor(p.Brand))
+					})
+					more.OnClick(func() {
 						a.editorHistory = true
-					}
+					})
 				})
 				if len(rows) == 0 {
-					ui.Text(c, t("此项目的最近会话会显示在这里。", "Recent conversations in this project will appear here.")).FontSize(metaFont).TextColor(p.Muted)
+					ui.Text(t("此项目的最近会话会显示在这里。", "Recent conversations in this project will appear here.")).Style(s.FontSize(metaFont), s.TextColor(p.Muted))
 				}
 				for _, r := range firstN(rows, 4) {
-					a.homeRecentRow(c, pr, r.session, homeTokensFor(c.Theme().Dark))
+					a.homeRecentRow(pr, r.session, homeTokensFor(a.palette.Dark))
 				}
 			})
 		})

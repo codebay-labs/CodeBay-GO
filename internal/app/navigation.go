@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/codebay-labs/codebay-go/internal/workspace"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -119,45 +120,45 @@ func (a *App) quoteEditor(reader *readerTab) {
 	}
 }
 
-func (a *App) editorAgent(c *ui.Context) {
+func (a *App) editorAgent() {
 	p := a.palette
 	a.editorSession()
-	ui.Column(c).Fill().MinWidth(0).Clip().Children(func() {
-		ui.Row(c).Height(topBarHeight).Padding(0, 10).Gap(4).AlignItems(ui.Center).Children(func() {
-			a.toggleButton(c, "list", t("历史会话", "Session history"), a.editorHistory, func() { a.editorHistory = !a.editorHistory }).Tooltip(t("历史会话", "Session history"))
-			ui.ScrollHorizontal(c).Grow(1).MinWidth(0).Height(topBarHeight).Children(func() {
-				ui.Row(c).Height(topBarHeight).Gap(3).AlignItems(ui.Center).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0), s.Overflow(s.Clip)).Children(func() {
+		ui.Row().Style(s.Height(topBarHeight), s.Padding(0, 10), s.Gap(4), s.Align(s.Center)).Children(func() {
+			a.toggleButton("list", t("历史会话", "Session history"), a.editorHistory, func() { a.editorHistory = !a.editorHistory }).Tooltip(t("历史会话", "Session history"))
+			ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Grow(1), s.MinWidth(0), s.Height(topBarHeight)).Children(func() {
+				ui.Row().Style(s.Height(topBarHeight), s.Gap(3), s.Align(s.Center)).Children(func() {
 					for _, item := range a.editorTabs() {
-						a.tabItem(c, item)
+						a.tabItem(item)
 					}
 				})
 			})
-			a.iconButton(c, "plus", t("新建会话", "New session"), func() {
+			a.iconButton("plus", t("新建会话", "New session"), func() {
 				if pr, ok := a.project(a.activeProject); ok {
 					a.editorHistory = false
 					a.addBlankPage(pr)
 				}
 			})
-			a.iconButton(c, "expand", t("展开 Agent 到全宽", "Expand Agent to full width"), a.expandEditorAgent).Tooltip(t("展开 Agent 到全宽", "Expand Agent to full width"))
+			a.iconButton("expand", t("展开 Agent 到全宽", "Expand Agent to full width"), a.expandEditorAgent).Tooltip(t("展开 Agent 到全宽", "Expand Agent to full width"))
 		})
-		ui.Box(c).Height(1).FillWidth().Background(p.DrawerDivider)
-		a.closeConfirm(c)
+		ui.Box().Style(s.Height(1), s.Width(s.Fill), s.Background(p.DrawerDivider))
+		a.closeConfirm()
 		tab := a.editorSession()
 		if a.editorHistory {
-			a.sessionList(c)
+			a.sessionList()
 			return
 		}
 		if tab == nil {
-			ui.Text(c, t("先添加一个项目。", "Add a project first."))
+			ui.Text(t("先添加一个项目。", "Add a project first."))
 			return
 		}
 		if !tab.IsAgent() || a.coverTab() != nil {
 			a.ensureCoverSession()
-			a.editorWelcome(c, tab)
-			ui.Column(c).FillWidth().Padding(10).Children(func() { a.homeComposer(c) })
+			a.editorWelcome(tab)
+			ui.Column().Style(s.Width(s.Fill), s.Padding(10)).Children(func() { a.homeComposer() })
 			return
 		}
-		a.agentTabView(c, tab)
+		a.agentTabView(tab)
 	})
 }
 

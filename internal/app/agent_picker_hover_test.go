@@ -51,7 +51,7 @@ func TestAgentPickerRowHoverPaints(t *testing.T) {
 			t.Fatalf("%s: no Codex row; texts = %v", appearance, tt.Texts())
 		}
 		before := copyPixels(tt.Image())
-		tt.Move(row.X+row.W/2, row.Y+row.H/2)
+		tt.MoveTo(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
 		tt.Frame()
 		after := tt.Image()
 

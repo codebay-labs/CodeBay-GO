@@ -3,7 +3,7 @@ package app
 import (
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 )
 
 // minReadableGap is how far a pointer fill must be from what it sits on to be
@@ -22,7 +22,7 @@ func TestHoverReadsOnTheDesk(t *testing.T) {
 		desk := state.windowGround()
 		base := luminance(desk)
 		p := state.palette
-		for name, fill := range map[string]ui.Color{"hover": p.Hover, "selection": p.Selection} {
+		for name, fill := range map[string]s.Color{"hover": p.Hover, "selection": p.Selection} {
 			got := luminance(fill)
 			gap := absF(got - base)
 			if gap < minReadableGap {

@@ -33,6 +33,7 @@ func TestSettingsGeneralNetworkProxySection(t *testing.T) {
 		t.Fatal(err)
 	}
 	state.settingsValues = doc.Values
+	state.refreshSettings()
 	st.Frame()
 	if !st.HasText("代理地址") {
 		t.Fatalf("custom proxy mode missing URL row; texts = %v", st.Texts())
@@ -48,6 +49,7 @@ func TestSettingsGeneralNetworkProxySection(t *testing.T) {
 		t.Fatal(err)
 	}
 	state.settingsValues = doc.Values
+	state.refreshSettings()
 	st.Frame()
 	if st.HasText("请输入有效的代理地址（例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080）") {
 		t.Fatal("valid socks5 proxy URL still shows the validation note")

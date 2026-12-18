@@ -60,15 +60,9 @@ func TestMemberOptionsColdStart(tst *testing.T) {
 	}
 	tt.Frame()
 	click("默认（跟随 Agent）")
-	if err := tt.ChooseMenuItem("Demo model"); err != nil {
-		tst.Fatal(err)
-	}
-	tt.Frame()
+	click("Demo model")
 	click("跟随默认设置")
-	if err := tt.ChooseMenuItem("计划模式"); err != nil {
-		tst.Fatal(err)
-	}
-	tt.Frame()
+	click("计划模式")
 	click("保存更新")
 	saved, err := st.store.GetMember(mac.ID)
 	if err != nil || saved.Model != "demo" || saved.PermissionMode != "plan" {

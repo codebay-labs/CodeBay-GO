@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/egoist/mygo"
+	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -111,17 +112,17 @@ func quitDefaultChoice(keep bool) quitChoice {
 // quitLook is the confirmation's colours: a macOS card's face and the semantic
 // inks drawn on it, one set per appearance.
 type quitLook struct {
-	card, cardEdge, shadow                       ui.Color
-	title, body, label                           ui.Color
-	iconBg, iconInk                              ui.Color
-	accent, accentHover, accentPressed, onAccent ui.Color
-	cancelBg, cancelBorder                       ui.Color
-	cancelHover, cancelText                      ui.Color
-	dangerText, dangerBorder, dangerHover        ui.Color
-	checkBg, checkBorder, checkFill, checkInk    ui.Color
-	hintOnAccentBg, hintOnAccentText             ui.Color
-	hintBg, hintText                             ui.Color
-	focus                                        ui.Color
+	card, cardEdge, shadow                       mygostyle.Color
+	title, body, label                           mygostyle.Color
+	iconBg, iconInk                              mygostyle.Color
+	accent, accentHover, accentPressed, onAccent mygostyle.Color
+	cancelBg, cancelBorder                       mygostyle.Color
+	cancelHover, cancelText                      mygostyle.Color
+	dangerText, dangerBorder, dangerHover        mygostyle.Color
+	checkBg, checkBorder, checkFill, checkInk    mygostyle.Color
+	hintOnAccentBg, hintOnAccentText             mygostyle.Color
+	hintBg, hintText                             mygostyle.Color
+	focus                                        mygostyle.Color
 }
 
 // quitLookFor builds the confirmation's colours for an appearance. The inks are
@@ -345,9 +346,10 @@ func (a *App) rememberQuitChoice(choice quitChoice) {
 
 // quitDialogView draws the confirmation: a small macOS card with the running
 // session's warning, the remember checkbox and the three answers.
-func (a *App) quitDialogView(c *ui.Context) {
+func (a *App) quitDialogView() {
 	// The dialog follows the app's appearance: a dark app keeps a dark dialog
 	// on a light system.
+	c := ui.Current()
 	if a.appearance == "system" {
 		if dark := c.Theme().Dark; dark != a.systemDark {
 			a.systemDark = dark
@@ -359,7 +361,7 @@ func (a *App) quitDialogView(c *ui.Context) {
 	// theme background would fill the whole window with the chrome's ground and
 	// show as a rectangle around the card.
 	theme := p.Theme()
-	theme.Background = ui.Transparent
+	theme.Background = mygostyle.Transparent
 	c.SetTheme(theme)
 	look := quitLookFor(p.Dark)
 	q := &a.quit
@@ -367,36 +369,28 @@ func (a *App) quitDialogView(c *ui.Context) {
 		// Return is the default button and Escape the cancel one, as the hints
 		// on them say: answered here, before any child of the card sees the key,
 		// so Return is the default whichever button has the focus.
-		if c.Shortcut(0, ui.KeyEnter) {
-			a.answerQuit(quitDefaultChoice(q.keep))
-			return
-		}
-		if c.Shortcut(0, ui.KeyEscape) {
-			a.answerQuit(quitChoiceCancel)
-			return
-		}
+		ui.Shortcut(0, ui.KeyEnter, func() { a.answerQuit(quitDefaultChoice(q.keep)) })
+
+		ui.Shortcut(0, ui.KeyEscape, func() { a.answerQuit(quitChoiceCancel) })
+
 	}
-	ui.Box(c).Fill().Center().Children(func() {
-		card := ui.Column(c).Width(quitDialogWidth).Height(quitDialogHeight).
-			Padding(quitDialogPadding).Radius(quitDialogCorner).
-			Background(look.card).Border(1, look.cardEdge).
-			Shadow(0, 18, 40, 0, look.shadow)
+	ui.Box().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center)).Children(func() {
+		card := ui.Column().Style(mygostyle.Width(quitDialogWidth), mygostyle.Height(quitDialogHeight), mygostyle.Padding(quitDialogPadding), mygostyle.Radius(quitDialogCorner), mygostyle.Background(look.card), mygostyle.BorderWidth(1), mygostyle.BorderColor(look.cardEdge), mygostyle.Shadow(mygostyle.BoxShadow{X: 0, Y: 18, Blur: 40, Spread: 0, Color: look.shadow}))
 		card.Children(func() {
-			a.quitDialogHeader(c, look, q.live, q.keep)
-			ui.Column(c).FillWidth().PaddingY(16).Children(func() {
-				a.quitDialogRemember(c, look, q)
+			a.quitDialogHeader(look, q.live, q.keep)
+			ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(16, 0, 16, 0)).Children(func() {
+				a.quitDialogRemember(look, q)
 			})
-			ui.Spacer(c)
-			a.quitDialogButtons(c, look, q)
+			ui.Spacer()
+			a.quitDialogButtons(look, q)
 		})
 	})
 }
 
 // quitDialogHeader is the warning icon and the two lines beside it.
-func (a *App) quitDialogHeader(c *ui.Context, look quitLook, live int, keep bool) {
-	ui.Row(c).FillWidth().Gap(16).AlignItems(ui.Start).Children(func() {
-		icon := ui.Box(c).Width(quitIconSize).Height(quitIconSize).Radius(quitIconSize / 2).
-			Background(look.iconBg).Shrink(0)
+func (a *App) quitDialogHeader(look quitLook, live int, keep bool) {
+	ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(16), mygostyle.Align(mygostyle.Start)).Children(func() {
+		icon := ui.Box().Style(mygostyle.Width(quitIconSize), mygostyle.Height(quitIconSize), mygostyle.Radius(quitIconSize/2), mygostyle.Background(look.iconBg), mygostyle.NoShrink(true))
 		icon.DrawOver(func(p *ui.Painter, r ui.Rect) {
 			// The heartbeat mark: a pulse line across the circle, as the design
 			// draws the running session's warning.
@@ -408,11 +402,11 @@ func (a *App) quitDialogHeader(c *ui.Context, look quitLook, live int, keep bool
 				at(0, 0.5), at(0.27, 0.5), at(0.4, 0.06), at(0.55, 0.94), at(0.68, 0.3), at(0.8, 0.5), at(1, 0.5),
 			}, 2.2, look.iconInk)
 		})
-		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-			ui.Text(c, quitDialogTitle(live)).
-				FontSize(17).FontWeight(600).TextColor(look.title).MaxLines(1).Ellipsis("…")
-			ui.Text(c, quitDialogBody(live, keep)).
-				FontSize(13).LineHeight(1.45).TextColor(look.body).MaxLines(4)
+		ui.Column().Style(mygostyle.Grow(1), mygostyle.MinWidth(0), mygostyle.Gap(4)).Children(func() {
+			ui.Text(quitDialogTitle(live)).
+				Style(mygostyle.FontSize(17), mygostyle.FontWeight(600), mygostyle.TextColor(look.title), mygostyle.MaxLines(1), mygostyle.Ellipsis("…"))
+			ui.Text(quitDialogBody(live, keep)).
+				Style(mygostyle.FontSize(13), mygostyle.LineHeight(1.45), mygostyle.TextColor(look.body), mygostyle.MaxLines(4))
 		})
 	})
 }
@@ -445,16 +439,16 @@ func quitDialogBody(live int, keep bool) string {
 }
 
 // quitDialogRemember is the checkbox under the sentence.
-func (a *App) quitDialogRemember(c *ui.Context, look quitLook, q *quitDialog) {
+func (a *App) quitDialogRemember(look quitLook, q *quitDialog) {
 	label := t("记住我的选择，下次不再询问", "Remember my choice, and don't ask again")
-	row := ui.CheckboxBase(c, &q.remember).Gap(10).Height(20).AlignItems(ui.Center).
+	row := ui.CheckboxBase(bindUI(&q.remember)).Style(mygostyle.Gap(10), mygostyle.Height(20), mygostyle.Align(mygostyle.Center)).
 		FocusRing(false).Label(label)
 	row.Children(func() {
-		box := ui.Box(c).Width(16).Height(16).Radius(4).Shrink(0)
+		box := ui.Box().Style(mygostyle.Width(16), mygostyle.Height(16), mygostyle.Radius(4), mygostyle.NoShrink(true))
 		if q.remember {
-			box.Background(look.checkFill)
+			box.Style(mygostyle.Background(look.checkFill))
 		} else {
-			box.Background(look.checkBg).Border(1.5, look.checkBorder)
+			box.Style(mygostyle.Background(look.checkBg), mygostyle.BorderWidth(1.5), mygostyle.BorderColor(look.checkBorder))
 		}
 		box.DrawOver(func(p *ui.Painter, r ui.Rect) {
 			if q.remember {
@@ -463,10 +457,10 @@ func (a *App) quitDialogRemember(c *ui.Context, look quitLook, q *quitDialog) {
 				}, 1.8, look.checkInk)
 			}
 			if row.FocusVisible() {
-				p.Stroke(ui.Rect{X: r.X - 2, Y: r.Y - 2, W: r.W + 4, H: r.H + 4}, look.focus, 6, 2)
+				p.Border(ui.Rect{X: r.X - 2, Y: r.Y - 2, W: r.W + 4, H: r.H + 4}, look.focus, 2, 6)
 			}
 		})
-		ui.Text(c, label).FontSize(13).TextColor(look.label)
+		ui.Text(label).Style(mygostyle.FontSize(13), mygostyle.TextColor(look.label))
 	})
 }
 
@@ -484,17 +478,17 @@ const (
 
 // quitDialogButtons is the row of answers: the destructive one alone on the
 // left, then cancel and the primary answer at the right, as the design has it.
-func (a *App) quitDialogButtons(c *ui.Context, look quitLook, q *quitDialog) {
-	ui.Row(c).FillWidth().Height(quitButtonHeight).Gap(12).AlignItems(ui.Center).Children(func() {
-		a.quitDialogButton(c, look, t("退出", "Quit"), "", quitButtonDanger, false,
+func (a *App) quitDialogButtons(look quitLook, q *quitDialog) {
+	ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(quitButtonHeight), mygostyle.Gap(12), mygostyle.Align(mygostyle.Center)).Children(func() {
+		a.quitDialogButton(look, t("退出", "Quit"), "", quitButtonDanger, false,
 			func() { a.answerQuit(quitChoiceEnd) })
-		ui.Spacer(c)
-		a.quitDialogButton(c, look, t("取消", "Cancel"), "esc", quitButtonNormal, !q.keep,
+		ui.Spacer()
+		a.quitDialogButton(look, t("取消", "Cancel"), "esc", quitButtonNormal, !q.keep,
 			func() { a.answerQuit(quitChoiceCancel) })
 		if q.keep {
 			// The English label is shorter than the Chinese one: the card is a
 			// fixed 440 wide, and the row must fit inside it in both languages.
-			a.quitDialogButton(c, look, t("后台运行", "Leave Running"), "⏎", quitButtonPrimary, true,
+			a.quitDialogButton(look, t("后台运行", "Leave Running"), "⏎", quitButtonPrimary, true,
 				func() { a.answerQuit(quitChoiceBackground) })
 		}
 	})
@@ -502,57 +496,49 @@ func (a *App) quitDialogButtons(c *ui.Context, look quitLook, q *quitDialog) {
 
 // quitDialogButton is one answer: an icon-less button in one of the three
 // weights, with the key that presses it drawn beside its label.
-func (a *App) quitDialogButton(c *ui.Context, look quitLook, label, hint string, style quitButtonStyle, def bool, run func()) {
+func (a *App) quitDialogButton(look quitLook, label, hint string, style quitButtonStyle, def bool, run func()) {
 	// The destructive answer is alone on its side, so it takes a little more
 	// air than the two at the right, as the design has it.
 	pad := float32(18)
 	if style == quitButtonDanger {
 		pad = 22
 	}
-	button := ui.ButtonBase(c).Height(quitButtonHeight).Radius(quitButtonCorner).
-		PaddingX(pad).Gap(8).AlignItems(ui.Center).Shrink(0).
-		FocusRing(false).Label(label).Cursor(ui.CursorPointer)
+	button := ui.ButtonBase().Style(mygostyle.Height(quitButtonHeight), mygostyle.Radius(quitButtonCorner), mygostyle.Padding(0, pad, 0, pad), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true), mygostyle.Cursor(mygostyle.CursorPointer)).FocusRing(false).Label(label)
 	// The face follows the pointer, and the primary answer keeps its fill: the
 	// three weights are read by colour, edge and fill, in that order.
-	var background, border, text ui.Color
+	var background, border, text mygostyle.Color
 	switch style {
 	case quitButtonPrimary:
 		background, text = look.accent, look.onAccent
-		if button.Pressed() {
-			background = look.accentPressed
-		} else if button.Hovered() {
-			background = look.accentHover
-		}
+		button.Style(mygostyle.Hover(mygostyle.Background(look.accentHover)), mygostyle.Pressed(mygostyle.Background(look.accentPressed)))
+
 	case quitButtonNormal:
 		background, border, text = look.cancelBg, look.cancelBorder, look.cancelText
-		if button.Hovered() {
-			background = look.cancelHover
-		}
+		button.Style(mygostyle.Hover(mygostyle.Background(look.cancelHover)))
+
 	case quitButtonDanger:
-		background, border, text = ui.Transparent, look.dangerBorder, look.dangerText
-		if button.Hovered() {
-			background = look.dangerHover
-		}
+		background, border, text = mygostyle.Transparent, look.dangerBorder, look.dangerText
+		button.Style(mygostyle.Hover(mygostyle.Background(look.dangerHover)))
+
 	}
-	button.Background(background)
+	button.Style(mygostyle.Background(background))
 	if border.A > 0 {
-		button.Border(1, border)
+		button.Style(mygostyle.BorderWidth(1), mygostyle.BorderColor(border))
 	}
 	button.Children(func() {
 		weight := 500
 		if style == quitButtonDanger {
 			weight = 400
 		}
-		ui.Text(c, label).FontSize(15).FontWeight(weight).TextColor(text)
+		ui.Text(label).Style(mygostyle.FontSize(15), mygostyle.FontWeight(mygostyle.Weight(weight)), mygostyle.TextColor(text))
 		if hint != "" {
 			badgeBg, badgeText := look.hintBg, look.hintText
 			if style == quitButtonPrimary {
 				badgeBg, badgeText = look.hintOnAccentBg, look.hintOnAccentText
 			}
-			badge := ui.Row(c).Height(20).MinWidth(24).Radius(5).PaddingX(5).
-				Center().Shrink(0).Background(badgeBg)
+			badge := ui.Row().Style(mygostyle.Height(20), mygostyle.MinWidth(24), mygostyle.Radius(5), mygostyle.Padding(0, 5, 0, 5), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.NoShrink(true), mygostyle.Background(badgeBg))
 			badge.Children(func() {
-				ui.Text(c, hint).FontSize(11).TextColor(badgeText)
+				ui.Text(hint).Style(mygostyle.FontSize(11), mygostyle.TextColor(badgeText))
 			})
 		}
 	})
@@ -560,7 +546,7 @@ func (a *App) quitDialogButton(c *ui.Context, look quitLook, label, hint string,
 		// The keyboard's focus is the only ring: a pointer press already says
 		// where it went, so the ring would be noise on every click.
 		if button.FocusVisible() {
-			p.Stroke(ui.Rect{X: r.X - 3, Y: r.Y - 3, W: r.W + 6, H: r.H + 6}, look.focus, quitButtonCorner+3, 2)
+			p.Border(ui.Rect{X: r.X - 3, Y: r.Y - 3, W: r.W + 6, H: r.H + 6}, look.focus, 2, quitButtonCorner+3)
 		}
 	})
 	// The default answer takes the keyboard focus when the dialog opens, so
@@ -569,14 +555,16 @@ func (a *App) quitDialogButton(c *ui.Context, look quitLook, label, hint string,
 		button.Focus()
 		a.quit.focusPending = false
 	}
-	if button.Clicked() && run != nil {
-		run()
-	}
+	button.OnClick(func() {
+		if run != nil {
+			run()
+		}
+	})
 }
 
 // QuitDialogForRender seeds the confirmation for the headless harness, and
 // returns the view that draws it.
-func (a *App) QuitDialogForRender(live int, keep, remember bool) func(c *ui.Context) {
+func (a *App) QuitDialogForRender(live int, keep, remember bool) func() {
 	a.quit.open = true
 	a.quit.live, a.quit.keep, a.quit.remember = live, keep, remember
 	a.quit.focusPending = false
@@ -589,12 +577,12 @@ func QuitDialogSizeForRender() (int, int) { return quitDialogSize() }
 // QuitDialogDarkForRender wraps the confirmation's view in the dark appearance,
 // for the renderer: the window follows the app's palette, so a still of the
 // dark dialog has to ask for that palette itself.
-func (a *App) QuitDialogDarkForRender(view func(c *ui.Context)) func(c *ui.Context) {
-	return func(c *ui.Context) {
+func (a *App) QuitDialogDarkForRender(view func()) func() {
+	return func() {
 		appearance, palette := a.appearance, a.palette
 		a.appearance = "dark"
 		a.palette = PaletteFor("dark", true).onGround(a.terminalGround())
-		view(c)
+		view()
 		a.appearance, a.palette = appearance, palette
 	}
 }

@@ -64,6 +64,7 @@ func TestChannelComposerImageSend(t *testing.T) {
 	}
 
 	seed()
+	state.refreshModel()
 	tt.Frame()
 	tt.Frame()
 	if err := tt.Click("发送"); err != nil {

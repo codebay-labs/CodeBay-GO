@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/channels"
@@ -13,7 +14,7 @@ import (
 // topicActionCard is the one decision the system prepared, placed directly above
 // the draft field: it is a question about what to send next, so it belongs where
 // the owner is already looking. It never sends anything by itself.
-func (a *App) topicActionCard(c *ui.Context, ch channels.Channel, top channels.Topic) {
+func (a *App) topicActionCard(ch channels.Channel, top channels.Topic) {
 	act, ok := a.topicAction(top.ID)
 	if !ok {
 		return
@@ -23,41 +24,40 @@ func (a *App) topicActionCard(c *ui.Context, ch channels.Channel, top channels.T
 	if act.Kind == "fix" {
 		tint, glyph, title = p.Red, "alert", t("验收未通过", "Acceptance failed")
 	}
-	card := ui.Column(c.Key("ch-action:"+top.ID)).FillWidth().Padding(9, 11).Radius(10).Gap(6).
-		Background(hexaAlpha(tint, 0.10)).Border(1, hexaAlpha(tint, 0.45))
+	card := ui.Column().Key("ch-action:"+top.ID).Style(s.Width(s.Fill), s.Padding(9, 11), s.Radius(10), s.Gap(6), s.Background(hexaAlpha(tint, 0.10)), s.BorderWidth(1), s.BorderColor(hexaAlpha(tint, 0.45)))
 	card.Children(func() {
-		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 			if svg := Chrome(glyph); svg != nil {
-				ui.Icon(c, svg).Size(13, 13).TextColor(tint).Shrink(0)
+				ui.Icon(svg).Style(s.Width(13), s.Height(13), s.TextColor(tint), s.NoShrink(true))
 			}
-			ui.Text(c, title).FontSize(11.5).Bold().TextColor(tint).Grow(1).SingleLine()
-			if ui.Button(c, t("忽略", "Dismiss")).FontSize(10).Clicked() {
+			ui.Text(title).Style(s.FontSize(11.5), s.FontWeight(s.Bold), s.TextColor(tint), s.Grow(1), s.SingleLine(true))
+			ui.Button(t("忽略", "Dismiss")).Style(s.FontSize(10)).OnClick(func() {
 				a.dismissTopicAction(top.ID)
-			}
+			})
 		})
 		if act.Detail != "" {
-			ui.Text(c, act.Detail).FontSize(10.5).TextColor(p.Muted).MaxLines(2).Tooltip(act.Detail)
+			ui.Text(act.Detail).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.MaxLines(2)).Tooltip(act.Detail)
 		}
 		switch {
 		case act.ToMember != "":
-			ui.Text(c, act.Why).FontSize(10.5).TextColor(p.Ink).MaxLines(2)
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Text(act.Why).Style(s.FontSize(10.5), s.TextColor(p.Ink), s.MaxLines(2))
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 				label := t("改派给 ", "Hand to ") + act.ToLabel
 				if act.Kind == "fix" {
 					label = t("让 ", "Ask ") + act.ToLabel + t(" 修到通过", " to fix it")
 				}
-				if ui.PrimaryButton(c, label).FontSize(11).Clicked() {
+				ui.PrimaryButton(label).Style(s.FontSize(11)).OnClick(func() {
 					a.acceptTopicAction(ch.ID, top.ID)
-				}
+				})
 				// The computed pick is a proposal: any other member is one menu away.
 				others := act.Choices
 				if len(others) > 0 {
-					ui.PopoverMenuButton(c, t("换人", "Someone else"), func(m *ui.Menu) {
+					ui.PopoverMenuButton(t("换人", "Someone else"), func(m *ui.Menu) {
 						for _, name := range others {
 							label := name
-							if m.Item(label).Chosen() {
+							m.Item(label).OnClick(func() {
 								a.retargetTopicAction(top.ID, ch, label)
-							}
+							})
 						}
 					})
 				}
@@ -65,14 +65,14 @@ func (a *App) topicActionCard(c *ui.Context, ch channels.Channel, top channels.T
 		case act.Ask != "":
 			// A genuine tie: ask one question with the choices as buttons rather
 			// than picking silently.
-			ui.Text(c, act.Ask).FontSize(10.5).TextColor(p.Ink).MaxLines(2)
-			ui.Row(c).FillWidth().Wrap().Gap(5).Children(func() {
+			ui.Text(act.Ask).Style(s.FontSize(10.5), s.TextColor(p.Ink), s.MaxLines(2))
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
 				for _, name := range act.Choices {
 					label := name
-					if ui.Button(c, label).FontSize(10.5).Clicked() {
+					ui.Button(label).Style(s.FontSize(10.5)).OnClick(func() {
 						a.retargetTopicAction(top.ID, ch, label)
 						a.acceptTopicAction(ch.ID, top.ID)
-					}
+					})
 				}
 			})
 		}
@@ -101,57 +101,52 @@ func (a *App) retargetTopicAction(topicID string, ch channels.Channel, label str
 	act.Why = t("你改派给了 ", "You chose ") + m.Label()
 	st.actions[topicID] = act
 	st.actMu.Unlock()
+	a.refreshChannelsCache(st.activeID, st.activeTopicID)
 }
 
 // topicVerifyRow is the topic's acceptance: what "done" means, which machine
 // decides it, and the last verdict. Collapsed by default — a log is evidence you
 // open, not scenery.
-func (a *App) topicVerifyRow(c *ui.Context, ch channels.Channel, top channels.Topic) {
+func (a *App) topicVerifyRow(ch channels.Channel, top channels.Topic) {
 	p := a.palette
 	st := a.channels
 	if !top.HasVerify() && strings.TrimSpace(top.DoneMeans) == "" {
-		row := ui.Row(c).FillWidth().Height(36).Radius(8).Padding(0, 9).Gap(6).AlignItems(ui.Center).Background(p.DrawerWell).Label(t("设定验收", "Set acceptance"))
-		if row.Hovered() {
-			row.Background(p.Hover)
-		}
+		row := ui.Row().Style(s.Width(s.Fill), s.Height(36), s.Radius(8), s.Padding(0, 9), s.Gap(6), s.Align(s.Center), s.Background(p.DrawerWell)).Label(t("设定验收", "Set acceptance"))
+		row.Style(s.Hover(s.Background(p.Hover)))
 		row.Children(func() {
-			ui.Icon(c, Chrome("check")).Size(14, 14).TextColor(p.Muted).Shrink(0)
-			ui.Text(c, t("验收标准", "Acceptance")).FontSize(11.5).TextColor(p.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-			ui.Text(c, t("设定验收", "Set acceptance")).FontSize(11.5).TextColor(p.Brand).Shrink(0)
-			ui.Icon(c, Chrome("chevron-right")).Size(12, 12).TextColor(p.Muted).Shrink(0)
+			ui.Icon(Chrome("check")).Style(s.Width(14), s.Height(14), s.TextColor(p.Muted), s.NoShrink(true))
+			ui.Text(t("验收标准", "Acceptance")).Style(s.FontSize(11.5), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+			ui.Text(t("设定验收", "Set acceptance")).Style(s.FontSize(11.5), s.TextColor(p.Brand), s.NoShrink(true))
+			ui.Icon(Chrome("chevron-right")).Style(s.Width(12), s.Height(12), s.TextColor(p.Muted), s.NoShrink(true))
 		})
-		if row.Clicked() {
+		row.OnClick(func() {
 			a.openVerifyModal(ch, top)
-		}
+		})
 		return
 	}
 	_, tint, label := verifyBadge(top.Verify, p)
-	ui.Column(c.Key("ch-verify:"+top.ID)).FillWidth().Gap(5).Padding(7, 8).Radius(8).
-		Background(p.DrawerWell).Border(1, p.DrawerWellEdge).Children(func() {
-		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Row(c).Height(18).Padding(0, 6).Radius(5).Background(hexaAlpha(tint, 0.16)).
-				AlignItems(ui.Center).Shrink(0).Children(func() {
-				ui.Text(c, label).FontSize(9.5).FontWeight(600).TextColor(tint)
+	ui.Column().Key("ch-verify:"+top.ID).Style(s.Width(s.Fill), s.Gap(5), s.Padding(7, 8), s.Radius(8), s.Background(p.DrawerWell), s.BorderWidth(1), s.BorderColor(p.DrawerWellEdge)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Height(18), s.Padding(0, 6), s.Radius(5), s.Background(hexaAlpha(tint, 0.16)), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				ui.Text(label).Style(s.FontSize(9.5), s.FontWeight(600), s.TextColor(tint))
 			})
 			if top.HasVerify() {
-				ui.Text(c, top.VerifyCommand).Font(homeMonoFont).FontSize(10).TextColor(p.Ink).
-					Grow(1).SingleLine().Ellipsis("…").Tooltip(top.VerifyCommand)
+				ui.Text(top.VerifyCommand).Style(s.Font(homeMonoFont), s.FontSize(10), s.TextColor(p.Ink), s.Grow(1), s.SingleLine(true), s.Ellipsis("…")).Tooltip(top.VerifyCommand)
 			} else {
-				ui.Text(c, t("仅记录标准，未设命令", "Criteria only, no command")).FontSize(10).
-					TextColor(p.Faint).Grow(1).SingleLine()
+				ui.Text(t("仅记录标准，未设命令", "Criteria only, no command")).Style(s.FontSize(10), s.TextColor(p.Faint), s.Grow(1), s.SingleLine(true))
 			}
-			if ui.Button(c, t("编辑", "Edit")).FontSize(10).Clicked() {
+			ui.Button(t("编辑", "Edit")).Style(s.FontSize(10)).OnClick(func() {
 				a.openVerifyModal(ch, top)
-			}
+			})
 			if top.HasVerify() && top.Verify.State != channels.VerifyRunning {
-				if ui.PrimaryButton(c, t("验收", "Verify")).FontSize(10).
-					Tooltip(t("在选定机器上执行验收命令", "Run the check on the chosen machine")).Clicked() {
+				ui.PrimaryButton(t("验收", "Verify")).Style(s.FontSize(10)).
+					Tooltip(t("在选定机器上执行验收命令", "Run the check on the chosen machine")).OnClick(func() {
 					a.runTopicVerify(ch.ID, top.ID)
-				}
+				})
 			}
 		})
 		if top.DoneMeans != "" {
-			ui.Text(c, t("做完的标准：", "Done means: ")+top.DoneMeans).FontSize(10).TextColor(p.Muted).MaxLines(2)
+			ui.Text(t("做完的标准：", "Done means: ")+top.DoneMeans).Style(s.FontSize(10), s.TextColor(p.Muted), s.MaxLines(2))
 		}
 		if top.HasVerify() {
 			member, why, ok := a.verifyExecutor(ch, top)
@@ -159,48 +154,45 @@ func (a *App) topicVerifyRow(c *ui.Context, ch channels.Channel, top channels.To
 			if ok {
 				host = policy.HostLabel(member.Remote)
 			}
-			ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, t("执行于 ", "Runs on ")+host).FontSize(9.5).TextColor(p.Faint).Shrink(0)
+			ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center)).Children(func() {
+				ui.Text(t("执行于 ", "Runs on ")+host).Style(s.FontSize(9.5), s.TextColor(p.Faint), s.NoShrink(true))
 				if why != "" {
-					ui.Text(c, "· "+why).FontSize(9.5).TextColor(p.Faint).Grow(1).SingleLine().
-						Ellipsis("…").Tooltip(why)
+					ui.Text("· "+why).Style(s.FontSize(9.5), s.TextColor(p.Faint), s.Grow(1), s.SingleLine(true), s.Ellipsis("…")).Tooltip(why)
 				}
 			})
 		}
 		if out := strings.TrimSpace(top.Verify.Output); out != "" {
 			open := st.expandedVerify[top.ID]
-			toggle := ui.Row(c.Key("ch-verify-log:" + top.ID)).FillWidth().Gap(4).AlignItems(ui.Center).
+			toggle := ui.Row().Key("ch-verify-log:"+top.ID).Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center)).
 				Label(t("查看输出", "Show output")).Tooltip(t("查看验收输出", "Show the check's output"))
-			if toggle.Hovered() {
-				toggle.Background(p.SidebarHoverFill)
-			}
+			toggle.Style(s.Hover(s.Background(p.SidebarHoverFill)))
 			toggle.Children(func() {
 				chev := "chevron-right"
 				if open {
 					chev = "chevron-down"
 				}
 				if svg := Chrome(chev); svg != nil {
-					ui.Icon(c, svg).Size(9, 9).TextColor(p.Faint).Shrink(0)
+					ui.Icon(svg).Style(s.Width(9), s.Height(9), s.TextColor(p.Faint), s.NoShrink(true))
 				}
-				ui.Text(c, t("验收输出", "Check output")).FontSize(9.5).TextColor(p.Muted)
+				ui.Text(t("验收输出", "Check output")).Style(s.FontSize(9.5), s.TextColor(p.Muted))
 			})
-			if toggle.Clicked() {
+			toggle.OnClick(func() {
 				if st.expandedVerify == nil {
 					st.expandedVerify = map[string]bool{}
 				}
 				st.expandedVerify[top.ID] = !open
-			}
+				a.refreshChannelsCache(st.activeID, st.activeTopicID)
+			})
 			if open {
-				ui.Scroll(c).FillWidth().MaxHeight(180).Children(func() {
-					ui.Text(c, tailText(out, 4000)).Font(homeMonoFont).FontSize(9.5).
-						TextColor(p.Muted).FillWidth()
+				ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(180)).Children(func() {
+					ui.Text(tailText(out, 4000)).Style(s.Font(homeMonoFont), s.FontSize(9.5), s.TextColor(p.Muted), s.Width(s.Fill))
 				})
 			}
 		}
 	})
 }
 
-func verifyBadge(v channels.Verify, p Palette) (channels.VerifyState, ui.Color, string) {
+func verifyBadge(v channels.Verify, p Palette) (channels.VerifyState, s.Color, string) {
 	switch v.State {
 	case channels.VerifyPass:
 		return v.State, p.Green, t("已通过", "Passed")
@@ -214,30 +206,30 @@ func verifyBadge(v channels.Verify, p Palette) (channels.VerifyState, ui.Color, 
 	return channels.VerifyNone, p.Faint, t("未验收", "Not checked")
 }
 
-func (a *App) channelPoliciesSection(c *ui.Context, ch channels.Channel) {
+func (a *App) channelPoliciesSection(ch channels.Channel) {
 	p := a.palette
-	ui.Column(c.Key("ch-policies:"+ch.ID)).FillWidth().Padding(9, 10).Radius(8).Gap(8).Background(p.DrawerWell).Children(func() {
+	ui.Column().Key("ch-policies:"+ch.ID).Style(s.Width(s.Fill), s.Padding(9, 10), s.Radius(8), s.Gap(8), s.Background(p.DrawerWell)).Children(func() {
 		if len(ch.Policies) == 0 {
-			ui.Text(c, t("可按主机限制操作，并指定接手的成员。", "Restrict actions by host and choose a member to take over.")).FontSize(11).TextColor(p.Muted)
+			ui.Text(t("可按主机限制操作，并指定接手的成员。", "Restrict actions by host and choose a member to take over.")).Style(s.FontSize(11), s.TextColor(p.Muted))
 		}
 		for _, rule := range ch.Policies {
-			a.channelPolicyRow(c, ch, rule, true)
-			a.channelDockDivider(c)
+			a.channelPolicyRow(ch, rule, true)
+			a.channelDockDivider()
 		}
-		ui.Row(c).FillWidth().Children(func() { a.channelDockAdd(c, t("添加规则", "Add rule"), func() { a.openPolicyModal(ch) }) })
+		ui.Row().Style(s.Width(s.Fill)).Children(func() { a.channelDockAdd(t("添加规则", "Add rule"), func() { a.openPolicyModal(ch) }) })
 	})
 }
 
 // The member view also includes implicit rules, which cannot be removed here.
-func (a *App) channelPolicyRow(c *ui.Context, ch channels.Channel, rule policy.Rule, editable bool) {
+func (a *App) channelPolicyRow(ch channels.Channel, rule policy.Rule, editable bool) {
 	p := a.palette
-	ui.Column(c.Key("ch-pol:" + rule.ID)).FillWidth().Gap(4).Children(func() {
+	ui.Column().Key("ch-pol:"+rule.ID).Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 		if editable {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
 				host := policy.HostLabel(rule.Remote)
-				ui.Text(c, host).FontSize(12).FontWeight(600).TextColor(p.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").Tooltip(host)
-				a.headerButton(c, "pencil", t("编辑规则", "Edit rule")+" · "+host, false, func() { a.openEditPolicyModal(ch, rule) })
-				a.headerButton(c, "trash", t("删除规则", "Remove rule")+" · "+host, false, func() { a.removeChannelPolicy(ch.ID, rule.ID) })
+				ui.Text(host).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…")).Tooltip(host)
+				a.headerButton("pencil", t("编辑规则", "Edit rule")+" · "+host, false, func() { a.openEditPolicyModal(ch, rule) })
+				a.headerButton("trash", t("删除规则", "Remove rule")+" · "+host, false, func() { a.removeChannelPolicy(ch.ID, rule.ID) })
 			})
 		}
 		var action string
@@ -251,15 +243,15 @@ func (a *App) channelPolicyRow(c *ui.Context, ch channels.Channel, rule policy.R
 		default:
 			action = t("禁止 ", "No ") + rule.Deny.Label()
 		}
-		ui.Text(c, action).FontSize(11.5).TextColor(p.Ink).FillWidth()
+		ui.Text(action).Style(s.FontSize(11.5), s.TextColor(p.Ink), s.Width(s.Fill))
 		if rule.Match != "" {
-			ui.Text(c, t("仅当涉及：", "Only when: ")+rule.Match).FontSize(11).TextColor(p.Muted).FillWidth()
+			ui.Text(t("仅当涉及：", "Only when: ")+rule.Match).Style(s.FontSize(11), s.TextColor(p.Muted), s.Width(s.Fill))
 		}
 		if rule.Reroute != "" {
-			ui.Text(c, t("改派给 @", "Hand to @")+strings.TrimPrefix(rule.Reroute, "@")).FontSize(11).TextColor(p.Brand).FillWidth()
+			ui.Text(t("改派给 @", "Hand to @")+strings.TrimPrefix(rule.Reroute, "@")).Style(s.FontSize(11), s.TextColor(p.Brand), s.Width(s.Fill))
 		}
 		if rule.Why != "" {
-			ui.Text(c, rule.Why).FontSize(11).TextColor(p.Muted).FillWidth().MaxLines(3).Tooltip(rule.Why)
+			ui.Text(rule.Why).Style(s.FontSize(11), s.TextColor(p.Muted), s.Width(s.Fill), s.MaxLines(3)).Tooltip(rule.Why)
 		}
 	})
 }
@@ -394,8 +386,24 @@ func (a *App) commitVerifyModal() bool {
 	return true
 }
 
-// channelPolicyModals draws the prohibition and acceptance editors.
-func (a *App) channelPolicyModals(c *ui.Context) {
+// channelPolicyModals recomputes the editors when their discrete state changes.
+func (a *App) channelPolicyModals() {
+	st := a.channels
+	if st == nil {
+		return
+	}
+	type policyModalKey struct {
+		open, verifyOpen                        bool
+		editID, remote, reroute, err, verifyErr string
+		deny                                    policy.Capability
+	}
+	a.channelRegion(func() policyModalKey {
+		return policyModalKey{st.polModalOpen, st.verModalOpen, st.polModalEditID, st.polModalRemote, st.polModalReroute, st.polModalErr, st.verModalErr, st.polModalDeny}
+	}, a.channelPolicyModalsView)
+}
+
+// channelPolicyModalsView draws the prohibition and acceptance editors.
+func (a *App) channelPolicyModalsView() {
 	st := a.channels
 	if st == nil {
 		return
@@ -403,169 +411,173 @@ func (a *App) channelPolicyModals(c *ui.Context) {
 	p := a.palette
 
 	if st.polModalOpen {
-		open := true
+		open := ui.NewSignal(true)
 		editing := st.polModalEditID != ""
-		ui.Modal(c, &open, func() {
-			ui.Column(c).Width(480).Gap(9).Children(func() {
+		ui.Dialog(open, func(panel ui.Element) {
+			ui.Column().Style(s.Width(480), s.Gap(9)).Children(func() {
 				title := t("添加绝对禁止", "Add a hard prohibition")
 				if editing {
 					title = t("编辑执行规则", "Edit execution rule")
 				}
-				ui.Text(c, title).FontSize(15).Bold().TextColor(p.Ink)
-				ui.Text(c, t("这条规则由执行命令的那台机器上的后台服务强制生效，自动审批与成员人设都越不过它。",
+				ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+				ui.Text(t("这条规则由执行命令的那台机器上的后台服务强制生效，自动审批与成员人设都越不过它。",
 					"Enforced by the daemon on the machine that would run it; auto-approve and persona cannot cross it.")).
-					FontSize(10.5).TextColor(p.Faint).MaxLines(2)
+					Style(s.FontSize(10.5), s.TextColor(p.Faint), s.MaxLines(2))
 
-				ui.Column(c).FillWidth().Gap(4).Children(func() {
-					ui.Text(c, t("哪台机器", "Which machine")).FontSize(11).TextColor(p.Muted)
-					ui.Row(c).FillWidth().Wrap().Gap(5).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+					ui.Text(t("哪台机器", "Which machine")).Style(s.FontSize(11), s.TextColor(p.Muted))
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
 						for _, host := range a.policyHostChoices() {
 							h := host
 							label := policy.HostLabel(h)
-							chip := ui.ButtonBase(c.Key("pol-host:"+h)).Height(23).Padding(0, 8).Radius(6).Label(label)
+							chip := ui.ButtonBase().Key("pol-host:"+h).Style(s.Height(23), s.Padding(0, 8), s.Radius(6)).Label(label)
 							if st.polModalRemote == h {
-								chip.Background(hexaAlpha(p.Brand, 0.16)).Border(1, p.Brand)
+								chip.Style(s.Background(hexaAlpha(p.Brand, 0.16)), s.BorderWidth(1), s.BorderColor(p.Brand))
 							} else {
-								chip.Background(p.Chip)
-								if chip.Hovered() {
-									chip.Background(p.ChipHover)
-								}
+								chip.Style(s.Background(p.Chip))
+								chip.Style(s.Hover(s.Background(p.ChipHover)))
 							}
 							chip.Children(func() {
 								col := p.Ink
 								if st.polModalRemote == h {
 									col = p.Brand
 								}
-								ui.Text(c, label).FontSize(10.5).TextColor(col)
+								ui.Text(label).Style(s.FontSize(10.5), s.TextColor(col))
 							})
-							if chip.Clicked() {
+							chip.OnClick(func() {
 								st.polModalRemote = h
-							}
+							})
 						}
 					})
 				})
 
-				ui.Column(c).FillWidth().Gap(4).Children(func() {
-					ui.Text(c, t("禁止什么", "What is forbidden")).FontSize(11).TextColor(p.Muted)
-					ui.Row(c).FillWidth().Wrap().Gap(5).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+					ui.Text(t("禁止什么", "What is forbidden")).Style(s.FontSize(11), s.TextColor(p.Muted))
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
 						for _, cap := range policy.Capabilities {
 							cp := cap
-							chip := ui.ButtonBase(c.Key("pol-cap:"+string(cp))).Height(23).Padding(0, 8).Radius(6).Label(cp.Label())
+							chip := ui.ButtonBase().Key("pol-cap:"+string(cp)).Style(s.Height(23), s.Padding(0, 8), s.Radius(6)).Label(cp.Label())
 							if st.polModalDeny == cp {
-								chip.Background(hexaAlpha(p.Amber, 0.16)).Border(1, p.Amber)
+								chip.Style(s.Background(hexaAlpha(p.Amber, 0.16)), s.BorderWidth(1), s.BorderColor(p.Amber))
 							} else {
-								chip.Background(p.Chip)
-								if chip.Hovered() {
-									chip.Background(p.ChipHover)
-								}
+								chip.Style(s.Background(p.Chip))
+								chip.Style(s.Hover(s.Background(p.ChipHover)))
 							}
 							chip.Children(func() {
 								col := p.Ink
 								if st.polModalDeny == cp {
 									col = p.Amber
 								}
-								ui.Text(c, cp.Label()).FontSize(10.5).TextColor(col)
+								ui.Text(cp.Label()).Style(s.FontSize(10.5), s.TextColor(col))
 							})
-							if chip.Clicked() {
+							chip.OnClick(func() {
 								st.polModalDeny = cp
-							}
+							})
 						}
 					})
 				})
 
-				ui.Column(c).FillWidth().Gap(3).Children(func() {
-					ui.Text(c, t("仅当命令包含（可空，用于只禁某个目标，如生产库地址）", "Only when the command contains (optional; e.g. one production host)")).
-						FontSize(11).TextColor(p.Muted)
-					ui.TextInput(c, &st.polModalMatch).Placeholder("galaxy-tx.example.com").FillWidth()
+				ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+					ui.Text(t("仅当命令包含（可空，用于只禁某个目标，如生产库地址）", "Only when the command contains (optional; e.g. one production host)")).
+						Style(s.FontSize(11), s.TextColor(p.Muted))
+					ui.TextInput(bindUI(&st.polModalMatch)).Placeholder("galaxy-tx.example.com").Style(s.Width(s.Fill))
 				})
 
-				ui.Column(c).FillWidth().Gap(3).Children(func() {
-					ui.Text(c, t("为什么（必填，会连同禁令一起告知成员）", "Why (required; the member is told this with the denial)")).
-						FontSize(11).TextColor(p.Muted)
-					ui.TextInput(c, &st.polModalWhy).AutoFocus().
-						Placeholder(t("例如：共享 VM，磁盘上限曾写满导致升级损坏", "e.g. shared VM; its disk cap once filled and broke an upgrade")).FillWidth()
+				ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+					ui.Text(t("为什么（必填，会连同禁令一起告知成员）", "Why (required; the member is told this with the denial)")).
+						Style(s.FontSize(11), s.TextColor(p.Muted))
+					ui.TextInput(bindUI(&st.polModalWhy)).
+						Placeholder(t("例如：共享 VM，磁盘上限曾写满导致升级损坏", "e.g. shared VM; its disk cap once filled and broke an upgrade")).AutoFocus().
+						Style(s.Width(s.Fill))
 				})
 
-				ui.Column(c).FillWidth().Gap(3).Children(func() {
-					ui.Text(c, t("改派给谁（留空则由系统按可解释的优先序推荐）", "Hand to (empty lets the system propose by its readable order)")).
-						FontSize(11).TextColor(p.Muted)
-					a.policyReroutePicker(c, st)
+				ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+					ui.Text(t("改派给谁（留空则由系统按可解释的优先序推荐）", "Hand to (empty lets the system propose by its readable order)")).
+						Style(s.FontSize(11), s.TextColor(p.Muted))
+					a.policyReroutePicker(st)
 				})
 
 				if st.polModalErr != "" {
-					ui.Text(c, st.polModalErr).FontSize(11).TextColor(p.Red).MaxLines(2)
+					ui.Text(st.polModalErr).Style(s.FontSize(11), s.TextColor(p.Red), s.MaxLines(2))
 				}
-				ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Children(func() {
-					if ui.Button(c, t("取消", "Cancel")).Clicked() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End)).Children(func() {
+					ui.Button(t("取消", "Cancel")).OnClick(func() {
 						st.polModalOpen = false
-						open = false
-					}
+						open.Set(false)
+					})
 					submitLabel := t("添加禁令", "Add rule")
 					if editing {
 						submitLabel = t("保存修改", "Save changes")
 					}
-					if ui.PrimaryButton(c, submitLabel).Clicked() {
+					ui.PrimaryButton(submitLabel).OnClick(func() {
 						if a.commitPolicyModal() {
 							st.polModalOpen = false
-							open = false
+							open.Set(false)
 						}
-					}
+					})
 				})
 			})
 		})
-		if !open {
+		ui.Watch(open.Get, func(shown, _ bool) {
+			if shown {
+				return
+			}
 			st.polModalOpen = false
-		}
+		})
 	}
 
 	if st.verModalOpen {
-		open := true
-		ui.Modal(c, &open, func() {
-			ui.Column(c).Width(500).Gap(9).Children(func() {
-				ui.Text(c, t("话题验收", "Topic acceptance")).FontSize(15).Bold().TextColor(p.Ink)
-				ui.Text(c, t("做完的标准由你写，是否做到由机器判定——成员干完活后自动在指定机器上跑一次，结果作为证据贴回话题。",
+		open := ui.NewSignal(true)
+		ui.Dialog(open, func(panel ui.Element) {
+			ui.Column().Style(s.Width(500), s.Gap(9)).Children(func() {
+				ui.Text(t("话题验收", "Topic acceptance")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+				ui.Text(t("做完的标准由你写，是否做到由机器判定——成员干完活后自动在指定机器上跑一次，结果作为证据贴回话题。",
 					"You write what done means; a machine decides whether it is. The check runs after a member finishes and its output lands in the topic as evidence.")).
-					FontSize(10.5).TextColor(p.Faint).MaxLines(3)
+					Style(s.FontSize(10.5), s.TextColor(p.Faint), s.MaxLines(3))
 
-				ui.Column(c).FillWidth().Gap(3).Children(func() {
-					ui.Text(c, t("做完的标准", "Done means")).FontSize(11).TextColor(p.Muted)
-					ui.TextInput(c, &st.verModalDone).AutoFocus().
-						Placeholder(t("例如：全量单测通过，且导出 CSV 的列顺序与旧版一致", "e.g. the full test suite passes and the CSV column order matches")).FillWidth()
+				ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+					ui.Text(t("做完的标准", "Done means")).Style(s.FontSize(11), s.TextColor(p.Muted))
+					ui.TextInput(bindUI(&st.verModalDone)).
+						Placeholder(t("例如：全量单测通过，且导出 CSV 的列顺序与旧版一致", "e.g. the full test suite passes and the CSV column order matches")).AutoFocus().
+						Style(s.Width(s.Fill))
 				})
-				ui.Column(c).FillWidth().Gap(3).Children(func() {
-					ui.Text(c, t("验收命令（留空则只记录标准）", "Check command (empty records the criteria only)")).FontSize(11).TextColor(p.Muted)
-					ui.TextInput(c, &st.verModalCommand).Placeholder("go test ./...").FillWidth()
+				ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+					ui.Text(t("验收命令（留空则只记录标准）", "Check command (empty records the criteria only)")).Style(s.FontSize(11), s.TextColor(p.Muted))
+					ui.TextInput(bindUI(&st.verModalCommand)).Placeholder("go test ./...").Style(s.Width(s.Fill))
 				})
-				ui.Row(c).FillWidth().Gap(8).Children(func() {
-					ui.Column(c).Width(160).Gap(3).Children(func() {
-						ui.Text(c, t("执行机器", "Machine")).FontSize(11).TextColor(p.Muted)
-						ui.TextInput(c, &st.verModalRemote).Placeholder(t("留空=本机", "empty = local")).FillWidth()
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+					ui.Column().Style(s.Width(160), s.Gap(3)).Children(func() {
+						ui.Text(t("执行机器", "Machine")).Style(s.FontSize(11), s.TextColor(p.Muted))
+						ui.TextInput(bindUI(&st.verModalRemote)).Placeholder(t("留空=本机", "empty = local")).Style(s.Width(s.Fill))
 					})
-					ui.Column(c).Grow(1).Gap(3).Children(func() {
-						ui.Text(c, t("执行目录", "Directory")).FontSize(11).TextColor(p.Muted)
-						ui.TextInput(c, &st.verModalDir).Placeholder("/Users/... or /home/...").FillWidth()
+					ui.Column().Style(s.Grow(1), s.Gap(3)).Children(func() {
+						ui.Text(t("执行目录", "Directory")).Style(s.FontSize(11), s.TextColor(p.Muted))
+						ui.TextInput(bindUI(&st.verModalDir)).Placeholder("/Users/... or /home/...").Style(s.Width(s.Fill))
 					})
 				})
 				if st.verModalErr != "" {
-					ui.Text(c, st.verModalErr).FontSize(11).TextColor(p.Red).MaxLines(2)
+					ui.Text(st.verModalErr).Style(s.FontSize(11), s.TextColor(p.Red), s.MaxLines(2))
 				}
-				ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Children(func() {
-					if ui.Button(c, t("取消", "Cancel")).Clicked() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End)).Children(func() {
+					ui.Button(t("取消", "Cancel")).OnClick(func() {
 						st.verModalOpen = false
-						open = false
-					}
-					if ui.PrimaryButton(c, t("保存", "Save")).Clicked() {
+						open.Set(false)
+					})
+					ui.PrimaryButton(t("保存", "Save")).OnClick(func() {
 						if a.commitVerifyModal() {
 							st.verModalOpen = false
-							open = false
+							open.Set(false)
 						}
-					}
+					})
 				})
 			})
 		})
-		if !open {
+		ui.Watch(open.Get, func(shown, _ bool) {
+			if shown {
+				return
+			}
 			st.verModalOpen = false
-		}
+		})
 	}
 }
 
@@ -594,7 +606,7 @@ func (a *App) policyHostChoices() []string {
 	return hosts
 }
 
-func (a *App) policyReroutePicker(c *ui.Context, st *channelsState) {
+func (a *App) policyReroutePicker(st *channelsState) {
 	p := a.palette
 	ch, ok := a.activeChannel()
 	label := t("由系统推荐", "Let the system propose")
@@ -602,19 +614,19 @@ func (a *App) policyReroutePicker(c *ui.Context, st *channelsState) {
 		label = "@" + st.polModalReroute
 	}
 	if !ok || len(ch.Members) == 0 {
-		ui.Text(c, label).FontSize(10.5).TextColor(p.Faint)
+		ui.Text(label).Style(s.FontSize(10.5), s.TextColor(p.Faint))
 		return
 	}
-	ui.PopoverMenuButton(c, label, func(m *ui.Menu) {
-		if m.Item(t("由系统推荐", "Let the system propose")).Checked(st.polModalReroute == "").Chosen() {
+	ui.PopoverMenuButton(label, func(m *ui.Menu) {
+		m.Item(t("由系统推荐", "Let the system propose")).Checked(st.polModalReroute == "").OnClick(func() {
 			st.polModalReroute = ""
-		}
+		})
 		for _, mem := range ch.Members {
 			handle := mem.Handle
 			name := fmt.Sprintf("%s · %s", mem.Label(), policy.HostLabel(mem.Remote))
-			if m.Item(name).Checked(st.polModalReroute == handle).Chosen() {
+			m.Item(name).Checked(st.polModalReroute == handle).OnClick(func() {
 				st.polModalReroute = handle
-			}
+			})
 		}
 	})
 }
@@ -629,14 +641,13 @@ func systemNoteIsEvidence(text string) bool {
 // channelEvidenceCard draws a system record at reading width: the verdict line,
 // its reason, and any log in a monospace well. A log is the point of the record,
 // so it is never squeezed into a bubble.
-func (a *App) channelEvidenceCard(c *ui.Context, msg channels.Message) {
+func (a *App) channelEvidenceCard(msg channels.Message) {
 	p := a.palette
-	ui.Row(c.Key(fmt.Sprintf("ch-msg:%d", msg.ID))).FillWidth().Justify(ui.Start).Children(func() {
-		ui.Column(c).FillWidth().MaxWidth(720).Padding(9, 11).Radius(10).Gap(5).
-			Background(p.Surface).Border(1, p.Hairline).Children(func() {
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, t("系统记录", "System")).FontSize(10).FontWeight(600).TextColor(p.Faint).Grow(1)
-				ui.Text(c, msg.CreatedAt.Format("15:04")).FontSize(10).TextColor(p.Faint)
+	ui.Row().Key(fmt.Sprintf("ch-msg:%d", msg.ID)).Style(s.Width(s.Fill), s.Justify(s.Start)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(720), s.Padding(9, 11), s.Radius(10), s.Gap(5), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Hairline)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Text(t("系统记录", "System")).Style(s.FontSize(10), s.FontWeight(600), s.TextColor(p.Faint), s.Grow(1))
+				ui.Text(msg.CreatedAt.Format("15:04")).Style(s.FontSize(10), s.TextColor(p.Faint))
 			})
 			// Fenced blocks are logs; everything else is prose the owner reads.
 			for i, part := range strings.Split(msg.Text, "```") {
@@ -645,17 +656,16 @@ func (a *App) channelEvidenceCard(c *ui.Context, msg channels.Message) {
 					continue
 				}
 				if i%2 == 1 {
-					ui.Column(c).FillWidth().Padding(7, 8).Radius(6).
-						Background(p.DrawerWell).Border(1, p.DrawerWellEdge).Children(func() {
-						ui.Text(c, part).Font(homeMonoFont).FontSize(10).TextColor(p.Muted).FillWidth()
+					ui.Column().Style(s.Width(s.Fill), s.Padding(7, 8), s.Radius(6), s.Background(p.DrawerWell), s.BorderWidth(1), s.BorderColor(p.DrawerWellEdge)).Children(func() {
+						ui.Text(part).Style(s.Font(homeMonoFont), s.FontSize(10), s.TextColor(p.Muted), s.Width(s.Fill))
 					})
 					continue
 				}
-				ui.Text(c, part).FontSize(11.5).TextColor(p.Ink).FillWidth()
+				ui.Text(part).Style(s.FontSize(11.5), s.TextColor(p.Ink), s.Width(s.Fill))
 			}
 			if msg.Status == channels.MessageError {
-				ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-					a.channelDeleteMessageAction(c, msg)
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
+					a.channelDeleteMessageAction(msg)
 				})
 			}
 		})
@@ -665,14 +675,14 @@ func (a *App) channelEvidenceCard(c *ui.Context, msg channels.Message) {
 // memberSkillsBlock grades what the member claims against what its machine can
 // actually invoke. A claimed skill the machine does not have is the dangerous
 // case: the roster tells everyone to hand it work it cannot do.
-func (a *App) memberSkillsBlock(c *ui.Context, ch channels.Channel, m channels.Member) {
+func (a *App) memberSkillsBlock(ch channels.Channel, m channels.Member) {
 	p := a.palette
 	claimed, unclaimed, source := a.memberSkillStatuses(m)
 	if len(claimed) == 0 && len(unclaimed) == 0 {
 		return
 	}
-	ui.Column(c.Key("ch-skills:" + m.ID)).FillWidth().Gap(4).Children(func() {
-		ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+	ui.Column().Key("ch-skills:"+m.ID).Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center)).Children(func() {
 			title := t("技能核实", "Skills check")
 			// Say where the answer came from: an agent's own list is authoritative,
 			// a folder scan is a stand-in until it speaks.
@@ -682,14 +692,14 @@ func (a *App) memberSkillsBlock(c *ui.Context, ch channels.Channel, m channels.M
 			case sourceFolder:
 				title += t(" · 目录兜底", " · folder fallback")
 			}
-			ui.Text(c, title).FontSize(9.5).TextColor(p.Faint).Grow(1)
-			if ui.Button(c, t("重新扫描", "Re-scan")).FontSize(9).
-				Tooltip(t("重新读取这台机器上该 Agent 的技能目录", "Read this machine's skill folders again")).Clicked() {
+			ui.Text(title).Style(s.FontSize(9.5), s.TextColor(p.Faint), s.Grow(1))
+			ui.Button(t("重新扫描", "Re-scan")).Style(s.FontSize(9)).
+				Tooltip(t("重新读取这台机器上该 Agent 的技能目录", "Read this machine's skill folders again")).OnClick(func() {
 				a.rescanMemberSkills(ch, m)
-			}
+			})
 		})
 		if len(claimed) > 0 {
-			ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
 				for _, st := range claimed {
 					label, tint, tip := st.Name, p.Faint, t("尚未核实", "Not checked yet")
 					switch {
@@ -704,9 +714,8 @@ func (a *App) memberSkillsBlock(c *ui.Context, ch channels.Channel, m channels.M
 					default:
 						label, tint, tip = st.Name+" ✗", p.Red, t("这台机器上没有此技能，别把这类活派给它", "Not on this machine; do not hand it this work")
 					}
-					ui.Row(c).Height(18).Padding(0, 6).Radius(5).Background(hexaAlpha(tint, 0.14)).
-						AlignItems(ui.Center).Label(tip).Tooltip(tip).Children(func() {
-						ui.Text(c, label).FontSize(9.5).FontWeight(500).TextColor(tint)
+					ui.Row().Style(s.Height(18), s.Padding(0, 6), s.Radius(5), s.Background(hexaAlpha(tint, 0.14)), s.Align(s.Center)).Label(tip).Tooltip(tip).Children(func() {
+						ui.Text(label).Style(s.FontSize(9.5), s.FontWeight(500), s.TextColor(tint))
 					})
 				}
 			})
@@ -714,18 +723,18 @@ func (a *App) memberSkillsBlock(c *ui.Context, ch channels.Channel, m channels.M
 		// Found but unclaimed: the channel cannot know to route here until the
 		// owner adds it, so offer the ones worth adding.
 		if len(unclaimed) > 0 {
-			ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, t("机器上还有", "Also on this machine")).FontSize(9.5).TextColor(p.Faint).Shrink(0)
-				ui.PopoverMenuButton(c, fmt.Sprintf(t("%d 项未声明", "%d unclaimed"), len(unclaimed)), func(mn *ui.Menu) {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center)).Children(func() {
+				ui.Text(t("机器上还有", "Also on this machine")).Style(s.FontSize(9.5), s.TextColor(p.Faint), s.NoShrink(true))
+				ui.PopoverMenuButton(fmt.Sprintf(t("%d 项未声明", "%d unclaimed"), len(unclaimed)), func(mn *ui.Menu) {
 					for _, sk := range unclaimed {
 						name := sk.Name
 						label := name
 						if sk.Scope == "project" {
 							label += t("（项目）", " (project)")
 						}
-						if mn.Item(label).Chosen() {
+						mn.Item(label).OnClick(func() {
 							a.adoptSkill(ch.ID, m, name)
-						}
+						})
 					}
 				})
 			})

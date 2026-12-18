@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/channels"
@@ -151,9 +152,9 @@ func (a *App) copyMemberToChannel(src channels.Member, targetID string) (channel
 	return created, nil
 }
 
-func memberSectionTitle(c *ui.Context, p Palette, title string, trailing func()) {
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(p.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").Tooltip(title)
+func memberSectionTitle(p Palette, title string, trailing func()) {
+	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Text(title).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…")).Tooltip(title)
 		if trailing != nil {
 			trailing()
 		}
@@ -205,7 +206,7 @@ func memberKindLabel(kind channels.MemberKind) string {
 }
 
 // The avatar follows the draft engine. Session actions still target the saved member.
-func (a *App) memberModalHeader(c *ui.Context, st *channelsState, closeModal func(), compact bool) {
+func (a *App) memberModalHeader(st *channelsState, closeModal func(), compact bool) {
 	p := a.palette
 	ch, m, editing := a.memberModalEditing(st)
 	title := t("添加成员", "Add member")
@@ -228,17 +229,17 @@ func (a *App) memberModalHeader(c *ui.Context, st *channelsState, closeModal fun
 	subtitle := strings.Join(parts, " · ")
 	actions := func() {
 		if editing {
-			a.memberModalActions(c, st, ch, m, closeModal)
+			a.memberModalActions(st, ch, m, closeModal)
 		} else {
-			ui.PopoverMenuButton(c, t("复用已有成员", "Reuse member"), func(menu *ui.Menu) {
+			ui.PopoverMenuButton(t("复用已有成员", "Reuse member"), func(menu *ui.Menu) {
 				menu.MaxWidth(320)
 				count := 0
 				for _, ch := range a.channels.list {
 					for _, mem := range ch.Members {
 						label := fmt.Sprintf("#%s · %s (@%s)", ch.Name, mem.Label(), mem.Handle)
-						if menu.Item(label).ID("mem-reuse:" + mem.ID).Chosen() {
+						menu.Item(label).ID("mem-reuse:" + mem.ID).OnClick(func() {
 							a.openMemberReuseModal(st.memModalChannelID, mem)
-						}
+						})
 						count++
 					}
 				}
@@ -248,15 +249,15 @@ func (a *App) memberModalHeader(c *ui.Context, st *channelsState, closeModal fun
 			})
 		}
 	}
-	ui.Column(c).FillWidth().Shrink(0).Gap(10).Padding(14, 20, 8, 20).Children(func() {
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-			a.memberAgentAvatar(c, st.memModalAgent, 42, st.memModalEnabled)
-			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-					ui.Text(c, title).FontSize(14).Bold().TextColor(p.Ink).SingleLine()
+	ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Gap(10), s.Padding(14, 20, 8, 20)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+			a.memberAgentAvatar(st.memModalAgent, 42, st.memModalEnabled)
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Text(title).Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.SingleLine(true))
 					if editing && ch.LeadMemberID == m.ID {
-						ui.Row(c).Height(18).Padding(0, 6).Radius(5).Background(hexaAlpha(p.Brand, 0.11)).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, t("主理", "Lead")).FontSize(10).FontWeight(500).TextColor(p.Brand)
+						ui.Row().Style(s.Height(18), s.Padding(0, 6), s.Radius(5), s.Background(hexaAlpha(p.Brand, 0.11)), s.Align(s.Center)).Children(func() {
+							ui.Text(t("主理", "Lead")).Style(s.FontSize(10), s.FontWeight(500), s.TextColor(p.Brand))
 						})
 					}
 					if editing {
@@ -270,42 +271,43 @@ func (a *App) memberModalHeader(c *ui.Context, st *channelsState, closeModal fun
 						} else if rt.Queued > 0 {
 							label = fmt.Sprintf(t("%s · 队列 %d", "%s · queued %d"), label, rt.Queued)
 						}
-						ui.Box(c).Size(6, 6).Radius(3).Shrink(0).Background(memberStateColor(rt.State, st.memModalEnabled, p))
-						ui.Text(c, label).FontSize(11).TextColor(p.Muted).MinWidth(0).SingleLine().Ellipsis("…").Tooltip(label)
+						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Background(memberStateColor(rt.State, st.memModalEnabled, p)))
+						ui.Text(label).Style(s.FontSize(11), s.TextColor(p.Muted), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…")).Tooltip(label)
 					}
 				})
-				ui.Text(c, subtitle).FillWidth().FontSize(11.5).TextColor(p.Muted).SingleLine().Ellipsis("…").Tooltip(subtitle)
+				ui.Text(subtitle).Style(s.Width(s.Fill), s.FontSize(11.5), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…")).Tooltip(subtitle)
 			})
 			if !compact {
 				actions()
 			}
-			a.iconButton(c, "x", t("关闭", "Close"), closeModal)
+			a.iconButton("x", t("关闭", "Close"), closeModal)
 		})
 		if compact {
-			ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(actions)
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6), s.Align(s.Center)).Children(actions)
 		}
 	})
 }
 
-func (a *App) memberModalActions(c *ui.Context, st *channelsState, ch channels.Channel, m channels.Member, closeModal func()) {
-	if ui.Button(c, t("发消息", "Message")).FontSize(11.5).Clicked() {
+func (a *App) memberModalActions(st *channelsState, ch channels.Channel, m channels.Member, closeModal func()) {
+	c := ui.Current()
+	ui.Button(t("发消息", "Message")).Style(s.FontSize(11.5)).OnClick(func() {
 		if topicID := a.memberModalTopicID(st, ch); topicID != "" {
 			a.addChannelDraftMention(topicID, m.ID)
 		}
 		closeModal()
-	}
-	ui.PopoverMenuButton(c, t("复制到…", "Copy…"), func(menu *ui.Menu) {
+	})
+	ui.PopoverMenuButton(t("复制到…", "Copy…"), func(menu *ui.Menu) {
 		menu.MaxWidth(300)
-		if menu.Item(t("当前频道副本", "Duplicate in this channel")).ID("mem-copy:same").Chosen() {
+		menu.Item(t("当前频道副本", "Duplicate in this channel")).ID("mem-copy:same").OnClick(func() {
 			a.openMemberReuseModal(ch.ID, m)
-		}
+		})
 		menu.Separator()
 		for _, target := range a.channels.list {
 			if target.ID == ch.ID {
 				continue
 			}
 			label := fmt.Sprintf(t("复制到 #%s", "Copy to #%s"), target.Name)
-			if menu.Item(label).ID("mem-copy:" + target.ID).Chosen() {
+			menu.Item(label).ID("mem-copy:" + target.ID).OnClick(func() {
 				created, err := a.copyMemberToChannel(m, target.ID)
 				if err != nil {
 					a.err = err.Error()
@@ -318,25 +320,26 @@ func (a *App) memberModalActions(c *ui.Context, st *channelsState, ch channels.C
 					Type:        "success",
 					Timeout:     3 * time.Second,
 				})
-			}
+			})
 		}
 	})
-	ui.PopoverMenuButton(c, t("更多操作", "More"), func(menu *ui.Menu) {
+	ui.MenuButton(t("更多操作", "More"), func(menu *ui.Menu) {
 		menu.MaxWidth(260)
-		if menu.Item(t("重置当前话题会话", "Reset session in this topic")).ID("mem-more:reset").Chosen() {
+		menu.Item(t("重置当前话题会话", "Reset session in this topic")).ID("mem-more:reset").OnClick(func() {
 			if topicID := a.memberModalTopicID(st, ch); topicID != "" && st.hub != nil {
 				_ = st.hub.ResetTopicMember(ch.ID, topicID, m.ID)
 			}
-		}
+		})
 		menu.Separator()
-		if menu.Item(t("移除成员", "Remove member")).ID("mem-more:remove").Chosen() {
+		menu.Item(t("移除成员", "Remove member")).ID("mem-more:remove").OnClick(func() {
 			a.deleteChannelMember(ch.ID, m.ID)
 			closeModal()
-		}
+		})
 	})
 }
 
-func (a *App) memberModalWorkspace(c *ui.Context, st *channelsState) {
+func (a *App) memberModalWorkspace(st *channelsState) {
+	c := ui.Current()
 	if len(a.projectList) == 0 {
 		return
 	}
@@ -353,42 +356,40 @@ func (a *App) memberModalWorkspace(c *ui.Context, st *channelsState) {
 			break
 		}
 	}
-	btn := ui.Row(c.Key("mem-all-projects")).Height(26).MaxWidthPercent(48).Padding(0, 8).Gap(6).Radius(6).AlignItems(ui.Center).Label(t("选择工作区", "Choose workspace")).Tooltip(label)
-	btn.Background(p.Raised)
-	if btn.Hovered() {
-		btn.Background(p.Hover)
-	}
+	btn := ui.Row().Key("mem-all-projects").Style(s.Height(26), s.MaxWidth(s.Percent(48)), s.Padding(0, 8), s.Gap(6), s.Radius(6), s.Align(s.Center)).Label(t("选择工作区", "Choose workspace")).Tooltip(label)
+	btn.Style(s.Background(p.Raised))
+	btn.Style(s.Hover(s.Background(p.Hover)))
 	btn.Children(func() {
-		ui.Icon(c, Chrome("folder")).Size(13, 13).TextColor(p.Muted).Shrink(0)
-		ui.Text(c, label).FontSize(11.5).TextColor(p.Ink).MinWidth(0).SingleLine().Ellipsis("…")
-		ui.Icon(c, Chrome("chevron-down")).Size(12, 12).TextColor(p.Muted).Shrink(0)
+		ui.Icon(Chrome("folder")).Style(s.Width(13), s.Height(13), s.TextColor(p.Muted), s.NoShrink(true))
+		ui.Text(label).Style(s.FontSize(11.5), s.TextColor(p.Ink), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+		ui.Icon(Chrome("chevron-down")).Style(s.Width(12), s.Height(12), s.TextColor(p.Muted), s.NoShrink(true))
 	})
-	if btn.Clicked() {
+	btn.OnClick(func() {
 		st.memModalProjectPopover = !st.memModalProjectPopover
-	}
-	ui.Popover(c, btn, &st.memModalProjectPopover, func() {
-		w, _ := c.Size()
-		ui.Column(c).Width(min(float32(360), max(260, w-56))).Padding(4).Children(func() {
-			ui.Scroll(c).MaxHeight(260).Children(func() {
+	})
+	ui.Popover(btn, bindUI(&st.memModalProjectPopover), func(panel ui.Element) {
+		w := c.Size().Peek().Width
+		ui.Column().Style(s.Width(min(float32(360), max(260, w-56))), s.Padding(4)).Children(func() {
+			ui.ScrollView().Style(s.MaxHeight(260)).Children(func() {
 				for _, pr := range a.projectList {
-					item := ui.Column(c.Key("mem-ws:"+pr.ID)).FillWidth().Padding(7, 9).Gap(3).Radius(6).Label(pr.Name).Tooltip(pr.Path)
+					item := ui.Column().Key("mem-ws:"+pr.ID).Style(s.Width(s.Fill), s.Padding(7, 9), s.Gap(3), s.Radius(6)).Label(pr.Name).Tooltip(pr.Path)
 					if selected(pr) {
-						item.Background(p.SelectedRow)
-					} else if item.Hovered() {
-						item.Background(p.Hover)
+						item.Style(s.Background(p.SelectedRow))
+					} else {
+						item.Style(s.Hover(s.Background(p.Hover)))
 					}
 					item.Children(func() {
-						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, pr.Name).FontSize(12).FontWeight(500).TextColor(p.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+						ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+							ui.Text(pr.Name).Style(s.FontSize(12), s.FontWeight(500), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
 							host, tint := t("本地", "Local"), p.Green
 							if pr.Remote != "" {
 								host, tint = pr.Remote, p.Brand
 							}
-							ui.Text(c, host).FontSize(10.5).TextColor(tint).MaxWidthPercent(42).SingleLine().Ellipsis("…")
+							ui.Text(host).Style(s.FontSize(10.5), s.TextColor(tint), s.MaxWidth(s.Percent(42)), s.SingleLine(true), s.Ellipsis("…"))
 						})
-						ui.Text(c, pr.Path).Font(homeMonoFont).FontSize(10).TextColor(p.Muted).FillWidth().SingleLine().Ellipsis("…")
+						ui.Text(pr.Path).Style(s.Font(homeMonoFont), s.FontSize(10), s.TextColor(p.Muted), s.Width(s.Fill), s.SingleLine(true), s.Ellipsis("…"))
 					})
-					if item.Clicked() {
+					item.OnClick(func() {
 						st.memModalRemote = pr.Remote
 						st.memModalWorkDir = pr.Path
 						if strings.TrimSpace(st.memModalHandle) == "" {
@@ -399,52 +400,53 @@ func (a *App) memberModalWorkspace(c *ui.Context, st *channelsState) {
 							st.memModalHandle = prefix + pr.Name
 						}
 						st.memModalProjectPopover = false
-					}
+					})
 				}
 			})
 		})
 	})
 }
 
-func (a *App) memberModalEnvCard(c *ui.Context, st *channelsState) {
+func (a *App) memberModalEnvCard(st *channelsState) {
+	c := ui.Current()
 	p := a.palette
-	ui.Column(c.Key("mem-sec-env")).FillWidth().Gap(10).Children(func() {
-		memberSectionTitle(c, p, t("工作环境与项目目录", "Environment & project directory"), func() { a.memberModalWorkspace(c, st) })
-		w, _ := c.Size()
+	ui.Column().Key("mem-sec-env").Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+		memberSectionTitle(p, t("工作环境与项目目录", "Environment & project directory"), func() { a.memberModalWorkspace(st) })
+		w := c.Size().Peek().Width
 		var fields ui.Element
 		narrow := w < 510
 		if narrow {
-			fields = ui.Column(c).FillWidth().Gap(9)
+			fields = ui.Column().Style(s.Width(s.Fill), s.Gap(9))
 		} else {
-			fields = ui.Row(c).FillWidth().Gap(12)
+			fields = ui.Row().Style(s.Width(s.Fill), s.Gap(12))
 		}
 		fields.Children(func() {
-			host := ui.Column(c).Gap(5)
+			host := ui.Column().Style(s.Gap(5))
 			if narrow {
-				host.FillWidth()
+				host.Style(s.Width(s.Fill))
 			} else {
-				host.Width(166).Shrink(0)
+				host.Style(s.Width(166), s.Shrink(0))
 			}
 			host.Children(func() {
-				ui.Text(c, t("SSH 主机", "SSH host")).FontSize(11.5).TextColor(p.Muted)
-				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.TextInput(c, &st.memModalRemote).Placeholder(t("本地", "Local")).Grow(1).MinWidth(0)
+				ui.Text(t("SSH 主机", "SSH host")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.TextInput(bindUI(&st.memModalRemote)).Placeholder(t("本地", "Local")).Style(s.Grow(1), s.MinWidth(0))
 					if strings.TrimSpace(st.memModalRemote) != "" {
-						if ui.Button(c, t("本地", "Local")).FontSize(10.5).Tooltip(t("切换到本地", "Switch to local")).Clicked() {
+						ui.Button(t("本地", "Local")).Style(s.FontSize(10.5)).Tooltip(t("切换到本地", "Switch to local")).OnClick(func() {
 							st.memModalRemote = ""
-						}
+						})
 					}
 				})
 			})
-			dir := ui.Column(c).Gap(5).MinWidth(0)
+			dir := ui.Column().Style(s.Gap(5), s.MinWidth(0))
 			if narrow {
-				dir.FillWidth()
+				dir.Style(s.Width(s.Fill))
 			} else {
-				dir.Grow(1)
+				dir.Style(s.Grow(1))
 			}
 			dir.Children(func() {
-				ui.Text(c, t("项目目录", "Project directory")).FontSize(11.5).TextColor(p.Muted)
-				ui.TextInput(c, &st.memModalWorkDir).Placeholder(t("输入项目的绝对路径", "Absolute project path")).FillWidth().Tooltip(st.memModalWorkDir)
+				ui.Text(t("项目目录", "Project directory")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+				ui.TextInput(bindUI(&st.memModalWorkDir)).Placeholder(t("输入项目的绝对路径", "Absolute project path")).Style(s.Width(s.Fill)).Tooltip(st.memModalWorkDir)
 			})
 		})
 	})
@@ -635,15 +637,15 @@ func (a *App) fetchRemoteMemberAgents(st *channelsState, remote, key string, seq
 	}()
 }
 
-func (a *App) memberModalAgentCard(c *ui.Context, st *channelsState, width float32) {
+func (a *App) memberModalAgentCard(st *channelsState, width float32) {
 	p := a.palette
 	a.ensureMemberAgentList(st)
 	available := a.memberModalAvailableKinds(st)
 	allKinds := launch.BuiltinKinds()
 	total := len(allKinds)
 	hasInstalls := len(st.memModalAgentInstalls) > 0
-	ui.Column(c.Key("mem-sec-agent")).FillWidth().Gap(12).Children(func() {
-		memberSectionTitle(c, p, t("Agent 执行引擎", "Agent engine"), func() {
+	ui.Column().Key("mem-sec-agent").Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+		memberSectionTitle(p, t("Agent 执行引擎", "Agent engine"), func() {
 			label := fmt.Sprintf(t("%d / %d 个可用", "%d / %d available"), len(available), total)
 			if st.memModalAgentsLoading {
 				if hasInstalls {
@@ -658,55 +660,52 @@ func (a *App) memberModalAgentCard(c *ui.Context, st *channelsState, width float
 					label = t("检测失败", "Unavailable")
 				}
 			}
-			ui.Text(c, label).FontSize(11).TextColor(p.Muted).SingleLine()
+			ui.Text(label).Style(s.FontSize(11), s.TextColor(p.Muted), s.SingleLine(true))
 		})
 
 		if st.memModalAgentNotice != "" {
-			ui.Row(c).FillWidth().Padding(6, 9).Radius(9).
-				Background(hexaAlpha(p.Amber, 0.10)).Border(1, hexaAlpha(p.Amber, 0.25)).
-				AlignItems(ui.Center).Children(func() {
-				ui.Text(c, st.memModalAgentNotice).FontSize(9.5).TextColor(p.Amber).
-					Grow(1).MinWidth(0).MaxLines(2)
+			ui.Row().Style(s.Width(s.Fill), s.Padding(6, 9), s.Radius(9), s.Background(hexaAlpha(p.Amber, 0.10)), s.BorderWidth(1), s.BorderColor(hexaAlpha(p.Amber, 0.25)), s.Align(s.Center)).Children(func() {
+				ui.Text(st.memModalAgentNotice).Style(s.FontSize(9.5), s.TextColor(p.Amber), s.Grow(1), s.MinWidth(0), s.MaxLines(2))
 			})
 		}
 
 		if !hasInstalls && st.memModalAgentsLoading {
-			ui.Row(c).FillWidth().Padding(8, 10).Radius(10).Background(p.Raised).
-				Border(1, p.Hairline).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, fmt.Sprintf(t("正在连接 %s 并检测已安装的 Agent CLI…",
-					"Connecting to %s and checking installed agent CLIs…"), strings.TrimSpace(st.memModalRemote))).
-					FontSize(10).TextColor(p.Muted).MaxLines(2)
+			ui.Row().Style(s.Width(s.Fill), s.Padding(8, 10), s.Radius(10), s.Background(p.Raised), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Align(s.Center)).Children(func() {
+				ui.Textf(t("正在连接 %s 并检测已安装的 Agent CLI…",
+					"Connecting to %s and checking installed agent CLIs…"), strings.TrimSpace(st.memModalRemote)).
+					Style(s.FontSize(10), s.TextColor(p.Muted), s.MaxLines(2))
 			})
 		} else if !hasInstalls && st.memModalAgentsErr != "" {
-			ui.Row(c).FillWidth().Gap(8).Padding(8, 10).Radius(10).
-				Background(hexaAlpha(p.Red, 0.06)).Border(1, hexaAlpha(p.Red, 0.25)).
-				AlignItems(ui.Center).Children(func() {
-				ui.Text(c, t("无法读取远端可用引擎：", "Failed to read remote engines: ")+st.memModalAgentsErr).
-					FontSize(9.5).TextColor(p.Red).Grow(1).MinWidth(0).MaxLines(2).Ellipsis("…")
-				if ui.Button(c, t("重试", "Retry")).FontSize(9.5).Clicked() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Padding(8, 10), s.Radius(10), s.Background(hexaAlpha(p.Red, 0.06)), s.BorderWidth(1), s.BorderColor(hexaAlpha(p.Red, 0.25)), s.Align(s.Center)).Children(func() {
+				ui.Text(t("无法读取远端可用引擎：", "Failed to read remote engines: ")+st.memModalAgentsErr).
+					Style(s.FontSize(9.5), s.TextColor(p.Red), s.Grow(1), s.MinWidth(0), s.MaxLines(2), s.Ellipsis("…"))
+				ui.Button(t("重试", "Retry")).Style(s.FontSize(9.5)).OnClick(func() {
 					a.resetMemberAgentDiscovery(st)
-				}
+					a.ensureMemberAgentList(st)
+					a.notifyChannelsUI()
+				})
 			})
 		} else if !hasInstalls {
-			ui.Row(c).FillWidth().Gap(8).Padding(8, 10).Radius(10).Background(p.Raised).
-				Border(1, p.Hairline).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, t("当前环境未检测到可用的 Agent CLI，请先安装或配置可执行文件后重试。",
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Padding(8, 10), s.Radius(10), s.Background(p.Raised), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Align(s.Center)).Children(func() {
+				ui.Text(t("当前环境未检测到可用的 Agent CLI，请先安装或配置可执行文件后重试。",
 					"No available agent CLI found in this environment. Install or configure one, then retry.")).
-					FontSize(9.5).TextColor(p.Muted).Grow(1).MinWidth(0).MaxLines(2)
-				if ui.Button(c, t("重试", "Retry")).FontSize(9.5).Clicked() {
+					Style(s.FontSize(9.5), s.TextColor(p.Muted), s.Grow(1), s.MinWidth(0), s.MaxLines(2))
+				ui.Button(t("重试", "Retry")).Style(s.FontSize(9.5)).OnClick(func() {
 					a.resetMemberAgentDiscovery(st)
-				}
+					a.ensureMemberAgentList(st)
+					a.notifyChannelsUI()
+				})
 			})
 		} else {
 			if st.memModalAgentsErr != "" {
-				ui.Row(c).FillWidth().Gap(8).Padding(6, 10).Radius(10).
-					Background(hexaAlpha(p.Red, 0.06)).Border(1, hexaAlpha(p.Red, 0.25)).
-					AlignItems(ui.Center).Children(func() {
-					ui.Text(c, t("刷新远端引擎失败，显示上次检测结果：", "Refresh failed, showing last detected engines: ")+st.memModalAgentsErr).
-						FontSize(9.5).TextColor(p.Red).Grow(1).MinWidth(0).MaxLines(2).Ellipsis("…")
-					if ui.Button(c, t("重试", "Retry")).FontSize(9.5).Clicked() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Padding(6, 10), s.Radius(10), s.Background(hexaAlpha(p.Red, 0.06)), s.BorderWidth(1), s.BorderColor(hexaAlpha(p.Red, 0.25)), s.Align(s.Center)).Children(func() {
+					ui.Text(t("刷新远端引擎失败，显示上次检测结果：", "Refresh failed, showing last detected engines: ")+st.memModalAgentsErr).
+						Style(s.FontSize(9.5), s.TextColor(p.Red), s.Grow(1), s.MinWidth(0), s.MaxLines(2), s.Ellipsis("…"))
+					ui.Button(t("重试", "Retry")).Style(s.FontSize(9.5)).OnClick(func() {
 						a.resetMemberAgentDiscovery(st)
-					}
+						a.ensureMemberAgentList(st)
+						a.notifyChannelsUI()
+					})
 				})
 			}
 			remote := strings.TrimSpace(st.memModalRemote) != ""
@@ -717,7 +716,7 @@ func (a *App) memberModalAgentCard(c *ui.Context, st *channelsState, width float
 			if width < 380 {
 				cols = 1
 			}
-			ui.Grid(c).FillWidth().Columns(cols).Gap(8).Children(func() {
+			ui.Box().Style(s.Width(s.Fill), s.Columns(s.Repeat(cols, s.Fr(1))), s.Gap(8)).Children(func() {
 				for _, k := range allKinds {
 					ag, err := launch.Builtin(k)
 					if err != nil {
@@ -734,42 +733,43 @@ func (a *App) memberModalAgentCard(c *ui.Context, st *channelsState, width float
 					} else if !installed {
 						desc = t("未检测到安装", "Not installed")
 					}
-					btn := ui.ButtonBase(c.Key("mem-ag:"+kind)).MinWidth(0).FillWidth().Height(54).Padding(0, 10).Radius(9).Label(ag.Name).Tooltip(ag.Name + " · " + desc)
+					btn := ui.ButtonBase().Key("mem-ag:"+kind).Style(s.MinWidth(0), s.Width(s.Fill), s.Height(54), s.Padding(0, 10), s.Radius(9)).Label(ag.Name).Tooltip(ag.Name + " · " + desc)
 					ink := p.Ink
 					switch {
 					case !enabled:
-						btn.Disabled(true).DimDisabled(false).Background(p.Raised).Border(1, p.Hairline)
+						btn.Disabled(true).DimDisabled(false).Style(s.Background(p.Raised), s.BorderWidth(1), s.BorderColor(p.Hairline))
 						ink = p.Muted
 					case selected:
-						btn.Background(hexaAlpha(p.Brand, 0.07)).Border(1.25, p.Brand)
-					case btn.Hovered():
-						btn.Background(p.Hover).Border(1, p.Edge)
+						btn.Style(s.Background(hexaAlpha(p.Brand, 0.07)), s.BorderWidth(1.25), s.BorderColor(p.Brand))
 					default:
-						btn.Border(1, p.Hairline)
+						btn.Style(s.BorderWidth(1), s.BorderColor(p.Hairline))
+						btn.Style(s.Hover(s.Background(p.Hover), s.BorderWidth(1), s.BorderColor(p.Edge)))
 					}
 					btn.Children(func() {
-						ui.Row(c).FillWidth().Gap(9).AlignItems(ui.Center).Children(func() {
-							mark := AgentMark(c, kind, 22, p.Ink).Shrink(0)
+						ui.Row().Style(s.Width(s.Fill), s.Gap(9), s.Align(s.Center)).Children(func() {
+							mark := AgentMark(kind, 22, p.Ink).Style(s.NoShrink(true))
 							if !enabled {
-								mark.Opacity(0.45)
+								mark.Style(ui.LiveOpacity(0.45))
 							}
-							ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-								ui.Text(c, ag.Name).FontSize(12).FontWeight(600).TextColor(ink).FillWidth().SingleLine().Ellipsis("…")
-								ui.Text(c, desc).FontSize(10.5).TextColor(p.Muted).FillWidth().SingleLine().Ellipsis("…")
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+								ui.Text(ag.Name).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(ink), s.Width(s.Fill), s.SingleLine(true), s.Ellipsis("…"))
+								ui.Text(desc).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.Width(s.Fill), s.SingleLine(true), s.Ellipsis("…"))
 							})
 							if selected && enabled {
-								ui.Icon(c, Chrome("check")).Size(15, 15).TextColor(p.Brand).Shrink(0)
+								ui.Icon(Chrome("check")).Style(s.Width(15), s.Height(15), s.TextColor(p.Brand), s.NoShrink(true))
 							}
 						})
 					})
-					if enabled && btn.Clicked() {
-						if !selected {
-							st.memModalModel = ""
-							st.memModalMode = ""
+					btn.OnClick(func() {
+						if enabled {
+							if !selected {
+								st.memModalModel = ""
+								st.memModalMode = ""
+							}
+							st.memModalAgent = kind
+							st.memModalAgentNotice = ""
 						}
-						st.memModalAgent = kind
-						st.memModalAgentNotice = ""
-					}
+					})
 				}
 			})
 		}
@@ -777,74 +777,73 @@ func (a *App) memberModalAgentCard(c *ui.Context, st *channelsState, width float
 	})
 }
 
-func (a *App) memberModalIdentityCard(c *ui.Context, st *channelsState) {
+func (a *App) memberModalIdentityCard(st *channelsState) {
 	p := a.palette
-	ui.Column(c.Key("mem-sec-identity")).FillWidth().Gap(12).Children(func() {
-		memberSectionTitle(c, p, t("群内身份与工种", "Identity & trade"), nil)
-		ui.Row(c).FillWidth().Gap(8).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-				ui.Text(c, t("@ 标识 · 频道内唯一", "@Handle · unique in channel")).
-					FontSize(11).TextColor(p.Muted).SingleLine().Ellipsis("…")
-				ui.TextInput(c, &st.memModalHandle).AutoFocus().
-					Placeholder(t("新成员留空时自动生成", "Generated for new members if blank")).FillWidth()
+	ui.Column().Key("mem-sec-identity").Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+		memberSectionTitle(p, t("群内身份与工种", "Identity & trade"), nil)
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+				ui.Text(t("@ 标识 · 频道内唯一", "@Handle · unique in channel")).
+					Style(s.FontSize(11), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…"))
+				ui.TextInput(bindUI(&st.memModalHandle)).
+					Placeholder(t("新成员留空时自动生成", "Generated for new members if blank")).AutoFocus().
+					Style(s.Width(s.Fill))
 			})
-			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-				ui.Text(c, t("显示名", "Display name · shown first")).
-					FontSize(11).TextColor(p.Muted).SingleLine().Ellipsis("…")
-				ui.TextInput(c, &st.memModalDisplay).
-					Placeholder(t("如 Dev / Mac", "e.g. Dev / Mac")).FillWidth()
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+				ui.Text(t("显示名", "Display name · shown first")).
+					Style(s.FontSize(11), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…"))
+				ui.TextInput(bindUI(&st.memModalDisplay)).
+					Placeholder(t("如 Dev / Mac", "e.g. Dev / Mac")).Style(s.Width(s.Fill))
 			})
 		})
 
-		ui.Column(c).FillWidth().Gap(4).Children(func() {
-			ui.Text(c, t("工种 · 决定默认模型与该派什么活", "Trade · default model and what work fits")).
-				FontSize(10).TextColor(p.Muted)
-			ui.Row(c).FillWidth().Wrap().Gap(5).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			ui.Text(t("工种 · 决定默认模型与该派什么活", "Trade · default model and what work fits")).
+				Style(s.FontSize(10), s.TextColor(p.Muted))
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
 				for _, rk := range a.roleKindChoices() {
 					role := rk
 					label := role.Label()
-					chip := ui.ButtonBase(c.Key("mem-role:"+string(role))).Height(23).Padding(0, 8).Radius(6).Label(label)
+					chip := ui.ButtonBase().Key("mem-role:"+string(role)).Style(s.Height(23), s.Padding(0, 8), s.Radius(6)).Label(label)
 					if st.memModalRoleKind == role {
-						chip.Background(hexaAlpha(p.Brand, 0.11)).Border(1, hexaAlpha(p.Brand, 0.4))
+						chip.Style(s.Background(hexaAlpha(p.Brand, 0.11)), s.BorderWidth(1), s.BorderColor(hexaAlpha(p.Brand, 0.4)))
 					} else {
-						chip.Background(p.Chip)
-						if chip.Hovered() {
-							chip.Background(p.ChipHover)
-						}
+						chip.Style(s.Background(p.Chip))
+						chip.Style(s.Hover(s.Background(p.ChipHover)))
 					}
 					chip.Children(func() {
 						col := p.Muted
 						if st.memModalRoleKind == role {
 							col = p.Brand
 						}
-						ui.Text(c, label).FontSize(10).FontWeight(500).TextColor(col).
-							MaxWidth(120).SingleLine().Ellipsis("…")
+						ui.Text(label).Style(s.FontSize(10), s.FontWeight(500), s.TextColor(col), s.MaxWidth(120), s.SingleLine(true), s.Ellipsis("…"))
 					})
-					if chip.Clicked() {
+					chip.OnClick(func() {
 						st.memModalRoleKind = role
 						// Only a built-in trade suggests a kind; a custom one
 						// says nothing about tools, so the owner's choice stands.
 						if slices.Contains(channels.RoleKinds, role) {
 							st.memModalKind = role.SuggestedKind()
 						}
-					}
+					})
 				}
 			})
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 				add := func() {
 					if r := channels.NormalizeRoleKind(channels.RoleKind(st.memModalRoleCustom)); r != channels.RoleNone {
 						st.memModalRoleKind = r
 						st.memModalRoleCustom = ""
 					}
 				}
-				if ui.TextInput(c, &st.memModalRoleCustom).Grow(1).
-					Label(t("自定义工种", "Custom trade")).
-					Placeholder(t("自定义工种，如 编译验证 / 数据核对 / 埋点", "Custom trade, e.g. build-verify")).Submitted() {
+				ui.TextInput(bindUI(&st.memModalRoleCustom)).
+					Placeholder(t("自定义工种，如 编译验证 / 数据核对 / 埋点", "Custom trade, e.g. build-verify")).OnSubmit(func() {
 					add()
-				}
-				if ui.Button(c, t("添加", "Add")).FontSize(10).Clicked() {
+				}).Style(s.Grow(1)).
+					Label(t("自定义工种", "Custom trade"))
+
+				ui.Button(t("添加", "Add")).Style(s.FontSize(10)).OnClick(func() {
 					add()
-				}
+				})
 			})
 			hint := st.memModalRoleKind.DefaultModelHint()
 			if hint == "" {
@@ -854,15 +853,14 @@ func (a *App) memberModalIdentityCard(c *ui.Context, st *channelsState) {
 					hint = t("自定义工种：结合职责和可用技能参与分工", "Custom trade: assigned by responsibilities and available skills")
 				}
 			}
-			ui.Row(c).FillWidth().Padding(6, 8).Radius(8).Background(p.Raised).Border(1, p.Hairline).
-				AlignItems(ui.Center).Children(func() {
-				ui.Text(c, t("此类活通常用：", "Usually wants: ")+hint).FontSize(10).TextColor(p.Muted).MaxLines(2)
+			ui.Row().Style(s.Width(s.Fill), s.Padding(6, 8), s.Radius(8), s.Background(p.Raised), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Align(s.Center)).Children(func() {
+				ui.Text(t("此类活通常用：", "Usually wants: ")+hint).Style(s.FontSize(10), s.TextColor(p.Muted), s.MaxLines(2))
 			})
 		})
 
-		ui.Column(c).FillWidth().Gap(4).Children(func() {
-			ui.Text(c, t("成员类型", "Member type")).FontSize(11).TextColor(p.Muted)
-			ui.Row(c).FillWidth().Gap(6).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			ui.Text(t("成员类型", "Member type")).Style(s.FontSize(11), s.TextColor(p.Muted))
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 				kindCard := func(mk channels.MemberKind, title, desc string) {
 					active := st.memModalKind == mk
 					tint := p.Green
@@ -872,39 +870,34 @@ func (a *App) memberModalIdentityCard(c *ui.Context, st *channelsState) {
 					case channels.MemberDesign:
 						tint = p.Cyan
 					}
-					btn := ui.ButtonBase(c.Key("mem-kind:"+string(mk))).Padding(7, 8).Radius(9).
-						Grow(1).MinWidth(0).Basis(0).Label(title).Tooltip(title + " · " + desc)
+					btn := ui.ButtonBase().Key("mem-kind:"+string(mk)).Style(s.Padding(7, 8), s.Radius(9), s.Grow(1), s.MinWidth(0), s.Basis(0)).Label(title).Tooltip(title + " · " + desc)
 					if active {
-						btn.Background(hexaAlpha(tint, 0.10)).Border(1, tint)
+						btn.Style(s.Background(hexaAlpha(tint, 0.10)), s.BorderWidth(1), s.BorderColor(tint))
 					} else {
-						btn.Background(p.Surface).Border(1, p.Hairline)
-						if btn.Hovered() {
-							btn.Background(p.Hover)
-						}
+						btn.Style(s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Hairline))
+						btn.Style(s.Hover(s.Background(p.Hover)))
 					}
 					btn.Children(func() {
-						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Row(c).Width(13).Height(13).Radius(7).Shrink(0).
-								Border(1.5, func() ui.Color {
-									if active {
-										return tint
-									}
-									return p.Faint
-								}()).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+							ui.Row().Style(s.Width(13), s.Height(13), s.Radius(7), s.NoShrink(true), s.BorderWidth(1.5), s.BorderColor(func() s.Color {
 								if active {
-									ui.Box(c).Width(5).Height(5).Radius(3).Background(tint)
+									return tint
+								}
+								return p.Faint
+							}()), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+								if active {
+									ui.Box().Style(s.Width(5), s.Height(5), s.Radius(3), s.Background(tint))
 								}
 							})
-							ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-								ui.Text(c, memberKindLabel(mk)).FontSize(11.5).FontWeight(600).TextColor(p.Ink).
-									SingleLine().Ellipsis("…")
-								ui.Text(c, desc).FontSize(9).TextColor(p.Muted).SingleLine().Ellipsis("…")
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+								ui.Text(memberKindLabel(mk)).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…"))
+								ui.Text(desc).Style(s.FontSize(9), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…"))
 							})
 						})
 					})
-					if btn.Clicked() {
+					btn.OnClick(func() {
 						st.memModalKind = mk
-					}
+					})
 				}
 				kindCard(channels.MemberExec, t("产能型（在机器上干活）", "Executes on a machine"),
 					t("可改代码、跑命令、执行构建", "Edits files, runs commands, builds"))
@@ -926,10 +919,8 @@ func (a *App) memberModalIdentityCard(c *ui.Context, st *channelsState) {
 				hint = t("设计型负责文档、架构/前端/API 设计等方案产出，可写文档与设计稿；不执行编译测试或改业务代码，落地请 @ 产能型成员。",
 					"Designs: writes docs and architecture, frontend or API design proposals; no builds or business-code edits, hand implementation to an executing member.")
 			}
-			ui.Row(c).FillWidth().Padding(6, 8).Radius(8).
-				Background(hexaAlpha(tint, 0.07)).Border(1, hexaAlpha(tint, 0.22)).
-				AlignItems(ui.Center).Children(func() {
-				ui.Text(c, hint).FontSize(10.5).TextColor(p.Muted).Grow(1).MinWidth(0).MaxLines(4)
+			ui.Row().Style(s.Width(s.Fill), s.Padding(6, 8), s.Radius(8), s.Background(hexaAlpha(tint, 0.07)), s.BorderWidth(1), s.BorderColor(hexaAlpha(tint, 0.22)), s.Align(s.Center)).Children(func() {
+				ui.Text(hint).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.Grow(1), s.MinWidth(0), s.MaxLines(4))
 			})
 		})
 	})
@@ -1072,43 +1063,45 @@ func skillModeLabel(mode channels.SkillMode) string {
 	}
 }
 
-func (a *App) memberModalDutiesCard(c *ui.Context, st *channelsState) {
+func (a *App) memberModalDutiesCard(st *channelsState) {
 	p := a.palette
-	ui.Column(c.Key("mem-sec-duties")).FillWidth().Gap(12).Children(func() {
-		memberSectionTitle(c, p, t("成员职责", "Member responsibilities"), nil)
-		ui.Column(c).FillWidth().Gap(3).Children(func() {
-			ui.Text(c, t("描述负责的工作和范围，其他成员会据此分工。", "Describe the scope of this member’s work to guide assignments.")).
-				FontSize(10).TextColor(p.Muted)
-			ui.TextArea(c, &st.memModalRole).Height(62).FontSize(12).FillWidth().
+	ui.Column().Key("mem-sec-duties").Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+		memberSectionTitle(p, t("成员职责", "Member responsibilities"), nil)
+		ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+			ui.Text(t("描述负责的工作和范围，其他成员会据此分工。", "Describe the scope of this member’s work to guide assignments.")).
+				Style(s.FontSize(10), s.TextColor(p.Muted))
+			ui.TextArea(bindUI(&st.memModalRole)).
 				Placeholder(t("例如：负责编写与重构代码 / 负责本机编译验证与查测试库",
-					"e.g. Implement code / Local build verification & DB queries"))
+					"e.g. Implement code / Local build verification & DB queries")).Style(s.Height(62), s.FontSize(12), s.Width(s.Fill))
+
 		})
 
-		ui.Column(c).FillWidth().Gap(4).Children(func() {
-			memberSectionTitle(c, p, t("技能来源", "Skill source"), nil)
-			ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			memberSectionTitle(p, t("技能来源", "Skill source"), nil)
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
 				for _, mode := range []channels.SkillMode{channels.SkillAuto, channels.SkillManual, channels.SkillOff} {
 					label := skillModeLabel(mode)
-					btn := ui.ButtonBase(c.Key("mode:"+string(mode))).Height(29).Padding(0, 10).Radius(7).Label(label)
+					btn := ui.ButtonBase().Key("mode:"+string(mode)).Style(s.Height(29), s.Padding(0, 10), s.Radius(7)).Label(label)
 					color := p.Muted
 					if st.memSkillMode == mode {
 						color = p.Brand
-						btn.Background(hexaAlpha(p.Brand, 0.1)).Border(1, hexaAlpha(p.Brand, 0.32))
-					} else if btn.Hovered() {
-						btn.Background(p.Hover)
+						btn.Style(s.Background(hexaAlpha(p.Brand, 0.1)), s.BorderWidth(1), s.BorderColor(hexaAlpha(p.Brand, 0.32)))
 					} else {
-						btn.Background(p.Raised)
+						btn.Style(s.Hover(s.Background(p.Hover)))
+						btn.Style(s.Background(p.Raised))
 					}
-					btn.Children(func() { ui.Text(c, label).FontSize(12).TextColor(color) })
-					if btn.Clicked() {
+					btn.Children(func() {
+						ui.Text(label).Style(s.FontSize(12), s.TextColor(color))
+					})
+					btn.OnClick(func() {
 						st.memSkillMode = mode
 						st.memSkillsOpen = mode == channels.SkillManual
 						st.memSkillSearch = ""
-					}
+					})
 				}
 			})
 			if st.memSkillMode == channels.SkillOff {
-				ui.Text(c, t("频道不推荐该成员的技能。Agent 自身的工具和权限不变。", "Channel recommendations are off. Agent tools and permissions are unchanged.")).FillWidth().FontSize(11).TextColor(p.Muted)
+				ui.Text(t("频道不推荐该成员的技能。Agent 自身的工具和权限不变。", "Channel recommendations are off. Agent tools and permissions are unchanged.")).Style(s.Width(s.Fill), s.FontSize(11), s.TextColor(p.Muted))
 				return
 			}
 			a.ensureMemberSkillList(st)
@@ -1126,65 +1119,61 @@ func (a *App) memberModalDutiesCard(c *ui.Context, st *channelsState) {
 			}
 			manual := st.memSkillMode == channels.SkillManual
 			if !manual {
-				ui.Text(c, t("合并 Agent 上报的技能和工作环境扫描结果，过滤常用内置命令。", "Combines agent skills with workspace discoveries and filters common built-in commands.")).FillWidth().FontSize(11).TextColor(p.Muted)
+				ui.Text(t("合并 Agent 上报的技能和工作环境扫描结果，过滤常用内置命令。", "Combines agent skills with workspace discoveries and filters common built-in commands.")).Style(s.Width(s.Fill), s.FontSize(11), s.TextColor(p.Muted))
 			} else {
-				ui.Text(c, t("只推荐选中的技能。切换模式会保留此清单。", "Only selected skills are recommended. Switching modes keeps your list.")).FontSize(11).TextColor(p.Muted).FillWidth()
+				ui.Text(t("只推荐选中的技能。切换模式会保留此清单。", "Only selected skills are recommended. Switching modes keeps your list.")).Style(s.FontSize(11), s.TextColor(p.Muted), s.Width(s.Fill))
 			}
 			if len(options) > 0 || len(selected) > 8 && manual {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 					summary := fmt.Sprintf(t("已发现 %d 项", "%d discovered"), len(options))
 					if manual {
 						summary = fmt.Sprintf(t("已指定 %d 项", "%d selected"), len(selected))
 					}
-					ui.Text(c, summary).FontSize(11).TextColor(p.Muted).Grow(1)
+					ui.Text(summary).Style(s.FontSize(11), s.TextColor(p.Muted), s.Grow(1))
 					if !manual || len(options) > 8 || len(selected) > 8 {
 						label := t("展开技能", "Show skills")
 						if st.memSkillsOpen {
 							label = t("收起技能", "Hide skills")
 						}
-						if ui.Button(c, label).Height(24).Clicked() {
+						ui.Button(label).Style(s.Height(24)).OnClick(func() {
 							st.memSkillsOpen = !st.memSkillsOpen
-						}
+						})
 					}
-					if ui.Button(c, t("刷新", "Refresh")).Height(24).Clicked() {
+					ui.Button(t("刷新", "Refresh")).Style(s.Height(24)).OnClick(func() {
 						a.resetMemberSkillDiscovery(st)
 						a.ensureMemberSkillList(st)
-					}
+					})
 				})
 				if !st.memSkillsOpen && (!manual || len(options) > 8 || len(selected) > 8) {
 					return
 				}
 				if len(options) > 8 {
-					ui.TextInput(c, &st.memSkillSearch).FillWidth().Placeholder(t("搜索技能名称或说明", "Search skill names or descriptions"))
+					ui.TextInput(bindUI(&st.memSkillSearch)).Placeholder(t("搜索技能名称或说明", "Search skill names or descriptions")).Style(s.Width(s.Fill))
 				}
 			}
 			if manual {
-				ui.Column(c).FillWidth().Padding(4, 6).Gap(4).Radius(9).Background(p.Surface).
-					Border(1, p.Hairline).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(4, 6), s.Gap(4), s.Radius(9), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Hairline)).Children(func() {
 					if len(selected) == 0 {
-						ui.Text(c, t("尚未选择技能", "No skills selected")).
-							FontSize(9.5).TextColor(p.Faint).Padding(1, 2)
+						ui.Text(t("尚未选择技能", "No skills selected")).
+							Style(s.FontSize(9.5), s.TextColor(p.Faint), s.Padding(1, 2))
 						return
 					}
-					ui.Row(c).FillWidth().Wrap().Gap(4).AlignItems(ui.Center).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4), s.Align(s.Center)).Children(func() {
 						for i, name := range selected {
 							idx, label := i, name
-							ui.Row(c).Height(20).Padding(0, 5).Gap(3).Radius(10).Background(p.Chip).
-								Border(1, p.Hairline).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, label).Font(homeMonoFont).FontSize(9).TextColor(p.Ink).SingleLine()
-								del := ui.ButtonBase(c.Key(fmt.Sprintf("mem-skill-del:%d:%s", idx, label))).
-									Height(14).Width(14).Padding(0, 0).Radius(7).
+							ui.Row().Style(s.Height(20), s.Padding(0, 5), s.Gap(3), s.Radius(10), s.Background(p.Chip), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Align(s.Center)).Children(func() {
+								ui.Text(label).Style(s.Font(homeMonoFont), s.FontSize(9), s.TextColor(p.Ink), s.SingleLine(true))
+								del := ui.ButtonBase().Key(fmt.Sprintf("mem-skill-del:%d:%s", idx, label)).
+									Style(s.Height(14), s.Width(14), s.Padding(0, 0), s.Radius(7)).
 									Label(t("移除 ", "Remove ") + label)
-								if del.Hovered() {
-									del.Background(hexaAlpha(p.Red, 0.12))
-								}
-								del.AlignItems(ui.Center).Justify(ui.Center)
+								del.Style(s.Hover(s.Background(hexaAlpha(p.Red, 0.12))))
+								del.Style(s.Align(s.Center), s.Justify(s.Center))
 								del.Children(func() {
-									ui.Text(c, "×").FontSize(9.5).TextColor(p.Faint)
+									ui.Text("×").Style(s.FontSize(9.5), s.TextColor(p.Faint))
 								})
-								if del.Clicked() {
+								del.OnClick(func() {
 									toggleMemberSkill(st, label)
-								}
+								})
 							})
 						}
 					})
@@ -1192,87 +1181,80 @@ func (a *App) memberModalDutiesCard(c *ui.Context, st *channelsState) {
 			}
 			switch {
 			case st.memModalSkillsLoading && len(options) == 0:
-				ui.Row(c).FillWidth().Padding(6, 9).Radius(9).Background(p.Raised).
-					Border(1, p.Hairline).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, t("正在读取当前环境可用的技能…", "Loading skills available in this environment…")).
-						FontSize(9.5).TextColor(p.Muted).MaxLines(2)
+				ui.Row().Style(s.Width(s.Fill), s.Padding(6, 9), s.Radius(9), s.Background(p.Raised), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Align(s.Center)).Children(func() {
+					ui.Text(t("正在读取当前环境可用的技能…", "Loading skills available in this environment…")).
+						Style(s.FontSize(9.5), s.TextColor(p.Muted), s.MaxLines(2))
 				})
 			case st.memModalSkillsErr != "" && len(options) == 0:
-				ui.Row(c).FillWidth().Gap(8).Padding(6, 9).Radius(9).
-					Background(hexaAlpha(p.Red, 0.06)).Border(1, hexaAlpha(p.Red, 0.25)).
-					AlignItems(ui.Center).Children(func() {
-					ui.Text(c, t("读取技能失败：", "Failed to load skills: ")+st.memModalSkillsErr).
-						FontSize(9.5).TextColor(p.Red).Grow(1).MinWidth(0).MaxLines(2).Ellipsis("…")
-					if ui.Button(c, t("重试", "Retry")).FontSize(9).Clicked() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Padding(6, 9), s.Radius(9), s.Background(hexaAlpha(p.Red, 0.06)), s.BorderWidth(1), s.BorderColor(hexaAlpha(p.Red, 0.25)), s.Align(s.Center)).Children(func() {
+					ui.Text(t("读取技能失败：", "Failed to load skills: ")+st.memModalSkillsErr).
+						Style(s.FontSize(9.5), s.TextColor(p.Red), s.Grow(1), s.MinWidth(0), s.MaxLines(2), s.Ellipsis("…"))
+					ui.Button(t("重试", "Retry")).Style(s.FontSize(9)).OnClick(func() {
 						a.resetMemberSkillDiscovery(st)
 						a.ensureMemberSkillList(st)
-					}
+					})
 				})
 			case len(options) == 0:
-				ui.Row(c).FillWidth().Padding(6, 9).Radius(9).Background(p.Raised).
-					Border(1, p.Hairline).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, t("当前环境未发现可用技能", "No skills found in this environment")).
-						FontSize(9.5).TextColor(p.Muted).MaxLines(2)
+				ui.Row().Style(s.Width(s.Fill), s.Padding(6, 9), s.Radius(9), s.Background(p.Raised), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Align(s.Center)).Children(func() {
+					ui.Text(t("当前环境未发现可用技能", "No skills found in this environment")).
+						Style(s.FontSize(9.5), s.TextColor(p.Muted), s.MaxLines(2))
 				})
 			default:
 				if st.memModalSkillsErr != "" {
-					ui.Row(c).FillWidth().Padding(5, 8).Radius(8).
-						Background(hexaAlpha(p.Amber, 0.10)).Border(1, hexaAlpha(p.Amber, 0.25)).
-						AlignItems(ui.Center).Children(func() {
-						ui.Text(c, t("刷新技能列表失败，当前显示上次结果", "Could not refresh skills; showing the last result")).
-							FontSize(9).TextColor(p.Amber).Grow(1).MinWidth(0).MaxLines(2)
+					ui.Row().Style(s.Width(s.Fill), s.Padding(5, 8), s.Radius(8), s.Background(hexaAlpha(p.Amber, 0.10)), s.BorderWidth(1), s.BorderColor(hexaAlpha(p.Amber, 0.25)), s.Align(s.Center)).Children(func() {
+						ui.Text(t("刷新技能列表失败，当前显示上次结果", "Could not refresh skills; showing the last result")).
+							Style(s.FontSize(9), s.TextColor(p.Amber), s.Grow(1), s.MinWidth(0), s.MaxLines(2))
 					})
 				}
-				ui.Row(c).FillWidth().Wrap().Gap(4).AlignItems(ui.Center).Children(func() {
-					for _, opt := range options {
-						sk := opt
-						if q := strings.ToLower(strings.TrimSpace(st.memSkillSearch)); q != "" && !strings.Contains(strings.ToLower(sk.Name+" "+sk.Description), q) {
-							continue
-						}
-						if !manual {
-							ui.Text(c, sk.Name).Font(homeMonoFont).FontSize(10.5).TextColor(p.Ink).Padding(4, 7).Radius(7).Background(p.Chip).Tooltip(sk.Description)
-							continue
-						}
-						picked := memberSkillSelected(st, sk.Name)
-						label := sk.Name
-						if picked {
-							label = "✓ " + sk.Name
-						}
-						btn := ui.ButtonBase(c.Key("mem-skill-opt:"+sk.Name)).
-							Height(22).Padding(0, 8).Radius(11).
-							Label(t("技能：", "Skill: ") + sk.Name)
-						if sk.Description != "" {
-							btn.Tooltip(sk.Description)
-						}
-						if picked {
-							btn.Background(hexaAlpha(p.Brand, 0.12)).
-								Border(1, hexaAlpha(p.Brand, 0.5))
-						} else {
-							btn.Background(p.Raised).Border(1, p.Hairline)
-							if btn.Hovered() {
-								btn.Background(p.ChipHover)
+				a.channelRegion(func() string { return strings.TrimSpace(st.memSkillSearch) }, func() {
+					query := strings.TrimSpace(st.memSkillSearch)
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4), s.Align(s.Center)).Children(func() {
+						for _, opt := range options {
+							sk := opt
+							if !strings.Contains(strings.ToLower(sk.Name+" "+sk.Description), strings.ToLower(query)) {
+								continue
 							}
-						}
-						btn.Children(func() {
-							color := p.Ink
+							if !manual {
+								ui.Text(sk.Name).Style(s.Font(homeMonoFont), s.FontSize(10.5), s.TextColor(p.Ink), s.Padding(4, 7), s.Radius(7), s.Background(p.Chip)).Tooltip(sk.Description)
+								continue
+							}
+							picked := memberSkillSelected(st, sk.Name)
+							label := sk.Name
 							if picked {
-								color = p.Brand
+								label = "✓ " + sk.Name
 							}
-							ui.Text(c, label).Font(homeMonoFont).FontSize(9.5).
-								TextColor(color).SingleLine()
-						})
-						if btn.Clicked() {
-							toggleMemberSkill(st, sk.Name)
+							btn := ui.ButtonBase().Key("mem-skill-opt:"+sk.Name).
+								Style(s.Height(22), s.Padding(0, 8), s.Radius(11)).
+								Label(t("技能：", "Skill: ") + sk.Name)
+							if sk.Description != "" {
+								btn.Tooltip(sk.Description)
+							}
+							if picked {
+								btn.Style(s.Background(hexaAlpha(p.Brand, 0.12)), s.BorderWidth(1), s.BorderColor(hexaAlpha(p.Brand, 0.5)))
+							} else {
+								btn.Style(s.Background(p.Raised), s.BorderWidth(1), s.BorderColor(p.Hairline))
+								btn.Style(s.Hover(s.Background(p.ChipHover)))
+							}
+							btn.Children(func() {
+								color := p.Ink
+								if picked {
+									color = p.Brand
+								}
+								ui.Text(label).Style(s.Font(homeMonoFont), s.FontSize(9.5), s.TextColor(color), s.SingleLine(true))
+							})
+							btn.OnClick(func() {
+								toggleMemberSkill(st, sk.Name)
+							})
 						}
-					}
+					})
 				})
 			}
 		})
 
-		ui.Column(c).FillWidth().Gap(7).Padding(10, 12).Radius(9).Background(p.DrawerWell).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(c, t("协作能力", "Collaboration")).FontSize(12).FontWeight(600).TextColor(p.Ink).Grow(1)
-				ui.Text(c, t("系统管理", "System managed")).FontSize(11).TextColor(p.Muted)
+		ui.Column().Style(s.Width(s.Fill), s.Gap(7), s.Padding(10, 12), s.Radius(9), s.Background(p.DrawerWell)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Text(t("协作能力", "Collaboration")).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(p.Ink), s.Grow(1))
+				ui.Text(t("系统管理", "System managed")).Style(s.FontSize(11), s.TextColor(p.Muted))
 			})
 			for _, cap := range []string{
 				t("共享聊天记录", "Shared chat history"),
@@ -1281,9 +1263,9 @@ func (a *App) memberModalDutiesCard(c *ui.Context, st *channelsState) {
 				t("成员发现与任务分派", "Member discovery and task dispatch"),
 				t("重复任务检测", "Duplicate task detection"),
 			} {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-					ui.Icon(c, Chrome("check")).Size(12, 12).TextColor(p.Green).Shrink(0)
-					ui.Text(c, cap).FontSize(11).TextColor(p.Muted).Grow(1).MinWidth(0)
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Icon(Chrome("check")).Style(s.Width(12), s.Height(12), s.TextColor(p.Green), s.NoShrink(true))
+					ui.Text(cap).Style(s.FontSize(11), s.TextColor(p.Muted), s.Grow(1), s.MinWidth(0))
 				})
 			}
 		})
@@ -1291,24 +1273,25 @@ func (a *App) memberModalDutiesCard(c *ui.Context, st *channelsState) {
 		if strings.TrimSpace(st.memModalPersona) != "" {
 			summary = t("已配置补充指令", "Instructions saved")
 		}
-		a.channelDisclosure(c, "gear", t("高级设置", "Advanced settings"), summary, &st.memAdvancedOpen)
+		a.channelDisclosure("gear", t("高级设置", "Advanced settings"), summary, &st.memAdvancedOpen)
 		if st.memAdvancedOpen {
-			ui.Text(c, t("补充指令 · 仅提供给本成员", "Additional instructions · this member only")).FontSize(11).TextColor(p.Muted)
-			ui.TextArea(c, &st.memModalPersona).FillWidth().Height(96).FontSize(12).Placeholder(t("例如：列出原始证据，注明还未验证的推测。", "Example: Cite evidence and mark unverified assumptions."))
-			ui.Text(c, t("保留原有自定义内容。分派和接力遵循频道规则，无需填写 @ 成员。", "Existing instructions are preserved. Channel rules govern handoffs. No mentions needed.")).FillWidth().FontSize(11).TextColor(p.Muted)
+			ui.Text(t("补充指令 · 仅提供给本成员", "Additional instructions · this member only")).Style(s.FontSize(11), s.TextColor(p.Muted))
+			ui.TextArea(bindUI(&st.memModalPersona)).Placeholder(t("例如：列出原始证据，注明还未验证的推测。", "Example: Cite evidence and mark unverified assumptions.")).Style(s.Width(s.Fill), s.Height(96), s.FontSize(12))
+			ui.Text(t("保留原有自定义内容。分派和接力遵循频道规则，无需填写 @ 成员。", "Existing instructions are preserved. Channel rules govern handoffs. No mentions needed.")).Style(s.Width(s.Fill), s.FontSize(11), s.TextColor(p.Muted))
 		}
 	})
 }
 
-func (a *App) memberModalTabs(c *ui.Context, st *channelsState) {
+func (a *App) memberModalTabs(st *channelsState) {
+	c := ui.Current()
 	p := a.palette
-	w, _ := c.Size()
+	w := c.Size().Peek().Width
 	compact := w < 490
 	gap := float32(20)
 	if compact {
 		gap = 10
 	}
-	ui.Row(c).FillWidth().Shrink(0).Gap(gap).Padding(0, 20).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Gap(gap), s.Padding(0, 20)).Children(func() {
 		tabs := []struct{ icon, label string }{
 			{"folder", t("环境与 Agent", "Environment & Agent")},
 			{"user", t("成员属性", "Member profile")},
@@ -1317,121 +1300,123 @@ func (a *App) memberModalTabs(c *ui.Context, st *channelsState) {
 		for i, item := range tabs {
 			label := item.label
 			active := st.memModalTab == i
-			tab := ui.Column(c.Key(fmt.Sprintf("mem-tab:%d", i))).Label(label).MinWidth(0).Height(38)
+			tab := ui.Column().Key(fmt.Sprintf("mem-tab:%d", i)).Label(label).Style(s.MinWidth(0), s.Height(38))
 			color := p.Muted
-			if active || tab.Hovered() {
+			if active {
 				color = p.Ink
 			}
 			tab.Children(func() {
-				ui.Row(c).Height(36).AlignItems(ui.Center).Gap(6).Children(func() {
+				ui.Row().Style(s.Height(36), s.Align(s.Center), s.Gap(6)).Children(func() {
 					if !compact {
-						ui.Icon(c, Chrome(item.icon)).Size(14, 14).TextColor(color).Shrink(0)
+						ui.Icon(Chrome(item.icon)).Style(s.Width(14), s.Height(14), s.TextColor(color), s.NoShrink(true))
 					}
-					ui.Text(c, label).FontSize(12).FontWeight(600).TextColor(color).SingleLine().Ellipsis("…")
+					ui.Text(label).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(color), s.SingleLine(true), s.Ellipsis("…"))
 				})
 				if active {
-					ui.Box(c).FillWidth().Height(2).Radius(1).Background(p.Brand)
+					ui.Box().Style(s.Width(s.Fill), s.Height(2), s.Radius(1), s.Background(p.Brand))
 				}
 			})
-			if tab.Clicked() && !active {
-				st.memModalTab = i
-				st.memModalProjectPopover = false
-			}
+			tab.OnClick(func() {
+				if !active {
+					st.memModalTab = i
+					st.memModalProjectPopover = false
+				}
+			})
 		}
 	})
 }
 
 // Only the form scrolls. The member and the pending changes stay in view.
-func (a *App) channelMemberModal(c *ui.Context, open *bool, panel ui.Element) {
+func (a *App) channelMemberModal(open *ui.Signal[bool], panel ui.Element) {
+	c := ui.Current()
 	st := a.channels
 	p := a.palette
 	closeModal := func() {
 		st.memModalOpen = false
 		a.resetMemberAgentDiscovery(st)
 		a.resetMemberSkillDiscovery(st)
-		*open = false
+		open.Set(false)
 	}
-	w, h := c.Size()
+	sz := c.Size().Peek()
+	w, h := sz.Width, sz.Height
 	modalW := min(float32(708), max(float32(300), w-40))
 	modalH := min(float32(604), max(float32(340), h-40))
 	compact := modalW < 610 && st.memModalEditID != ""
 	a.ensureMemberAgentList(st)
 
 	panel.Children(func() {
-		ui.Column(c).Width(modalW).Height(modalH).Gap(0).Background(p.Surface).Children(func() {
-			a.memberModalHeader(c, st, closeModal, compact)
-			a.memberModalTabs(c, st)
-			ui.Box(c).FillWidth().Height(1).Shrink(0).Background(p.Separator)
+		ui.Column().Style(s.Width(modalW), s.Height(modalH), s.Gap(0), s.Background(p.Surface)).Children(func() {
+			a.memberModalHeader(st, closeModal, compact)
+			a.memberModalTabs(st)
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(p.Separator))
 			if st.memModalReuseNotice != "" {
-				ui.Row(c).FillWidth().Padding(7, 16).Gap(6).AlignItems(ui.Center).
-					Background(hexaAlpha(p.Brand, 0.07)).Children(func() {
-					ui.Box(c).Width(5).Height(5).Radius(3).Background(p.Brand).Shrink(0)
-					ui.Text(c, st.memModalReuseNotice).FontSize(10).TextColor(p.Brand).
-						Grow(1).SingleLine().Ellipsis("…")
+				ui.Row().Style(s.Width(s.Fill), s.Padding(7, 16), s.Gap(6), s.Align(s.Center), s.Background(hexaAlpha(p.Brand, 0.07))).Children(func() {
+					ui.Box().Style(s.Width(5), s.Height(5), s.Radius(3), s.Background(p.Brand), s.NoShrink(true))
+					ui.Text(st.memModalReuseNotice).Style(s.FontSize(10), s.TextColor(p.Brand), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
 				})
 			}
 
-			ui.Scroll(c.Key(fmt.Sprintf("mem-tab-scroll:%d", st.memModalTab))).Grow(1).MinHeight(0).FillWidth().Children(func() {
-				ui.Column(c).FillWidth().Padding(18, 20).Gap(18).Children(func() {
+			ui.ScrollView().Key(fmt.Sprintf("mem-tab-scroll:%d", st.memModalTab)).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(18, 20), s.Gap(18)).Children(func() {
 					switch st.memModalTab {
 					case 1:
-						a.memberModalIdentityCard(c, st)
+						a.memberModalIdentityCard(st)
 					case 2:
-						a.memberModalDutiesCard(c, st)
+						a.memberModalDutiesCard(st)
 					default:
 						if st.memModalEditID == "" {
-							ui.Column(c.Key("mem-quick-name")).FillWidth().Gap(5).Children(func() {
-								memberSectionTitle(c, p, t("成员名称", "Member name"), func() {
-									ui.Text(c, t("必填 · 留空 @标识 自动生成", "Required · @handle auto-generated")).FontSize(10.5).TextColor(p.Muted)
+							ui.Column().Key("mem-quick-name").Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+								memberSectionTitle(p, t("成员名称", "Member name"), func() {
+									ui.Text(t("必填 · 留空 @标识 自动生成", "Required · @handle auto-generated")).Style(s.FontSize(10.5), s.TextColor(p.Muted))
 								})
-								ui.TextInput(c, &st.memModalDisplay).AutoFocus().Placeholder(t("例如：BUG排查 / 开发主力 / Mac", "e.g. Investigator / Dev / Mac")).FillWidth()
+								ui.TextInput(bindUI(&st.memModalDisplay)).Placeholder(t("例如：BUG排查 / 开发主力 / Mac", "e.g. Investigator / Dev / Mac")).AutoFocus().Style(s.Width(s.Fill))
 							})
-							a.channelDockDivider(c)
+							a.channelDockDivider()
 						}
-						a.memberModalEnvCard(c, st)
-						a.channelDockDivider(c)
-						a.memberModalAgentCard(c, st, modalW)
-						a.memberOptionsSection(c, st, modalW)
+						a.memberModalEnvCard(st)
+						a.channelDockDivider()
+						a.memberModalAgentCard(st, modalW)
+						a.memberOptionsSection(st, modalW)
 						if st.memModalEditID == "" {
-							a.channelDockDivider(c)
-							ui.Column(c.Key("mem-quick-role")).FillWidth().Gap(5).Children(func() {
-								memberSectionTitle(c, p, t("成员职责", "Member responsibilities"), func() {
-									ui.Text(c, t("技能默认自动发现", "Skills auto-discovered")).FontSize(10.5).TextColor(p.Muted)
+							a.channelDockDivider()
+							ui.Column().Key("mem-quick-role").Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+								memberSectionTitle(p, t("成员职责", "Member responsibilities"), func() {
+									ui.Text(t("技能默认自动发现", "Skills auto-discovered")).Style(s.FontSize(10.5), s.TextColor(p.Muted))
 								})
-								ui.TextArea(c, &st.memModalRole).Height(58).FontSize(12).FillWidth().
-									Placeholder(t("例如：负责客伴 BUG 排查、线上日志查询、数据核验及业务原因分析", "e.g. Bug triage, production log queries, data verification"))
+								ui.TextArea(bindUI(&st.memModalRole)).
+									Placeholder(t("例如：负责客伴 BUG 排查、线上日志查询、数据核验及业务原因分析", "e.g. Bug triage, production log queries, data verification")).Style(s.Height(58), s.FontSize(12), s.Width(s.Fill))
+
 							})
 						}
 					}
 				})
 			})
 			if st.memModalErr != "" {
-				ui.Row(c).FillWidth().Padding(8, 16).Background(hexaAlpha(p.Red, 0.06)).Children(func() {
-					ui.Text(c, st.memModalErr).FontSize(10.5).TextColor(p.Red).MaxLines(2)
+				ui.Row().Style(s.Width(s.Fill), s.Padding(8, 16), s.Background(hexaAlpha(p.Red, 0.06))).Children(func() {
+					ui.Text(st.memModalErr).Style(s.FontSize(10.5), s.TextColor(p.Red), s.MaxLines(2))
 				})
 			}
 
-			ui.Box(c).FillWidth().Height(1).Shrink(0).Background(p.Separator)
-			ui.Row(c).FillWidth().Shrink(0).Wrap().Padding(12, 20).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Row(c).Wrap().Gap(10).AlignItems(ui.Center).Children(func() {
-					ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-						a.switchControl(c, &st.memModalEnabled)
-						ui.Text(c, t("启用成员", "Enabled")).FontSize(11).FontWeight(500).TextColor(p.Ink)
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(p.Separator))
+			ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Wrap(true), s.Padding(12, 20), s.Gap(10), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Wrap(true), s.Gap(10), s.Align(s.Center)).Children(func() {
+					ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
+						a.switchControl(&st.memModalEnabled, a.notifyChannelsUI)
+						ui.Text(t("启用成员", "Enabled")).Style(s.FontSize(11), s.FontWeight(500), s.TextColor(p.Ink))
 					})
-					ui.Box(c).Width(1).Height(14).Background(p.Separator)
-					ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-						a.switchControl(c, &st.memModalAutoApprove)
-						ui.Text(c, t("自动审批工具调用", "Auto-approve tool calls")).FontSize(11).FontWeight(500).TextColor(p.Ink).Tooltip(t("仅自动选择允许一次。频道禁令仍生效，交互提问仍需回答。", "Approves one-time tool requests only. Rules still apply and interactive questions need a reply."))
+					ui.Box().Style(s.Width(1), s.Height(14), s.Background(p.Separator))
+					ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
+						a.switchControl(&st.memModalAutoApprove, a.notifyChannelsUI)
+						ui.Text(t("自动审批工具调用", "Auto-approve tool calls")).Style(s.FontSize(11), s.FontWeight(500), s.TextColor(p.Ink)).Tooltip(t("仅自动选择允许一次。频道禁令仍生效，交互提问仍需回答。", "Approves one-time tool requests only. Rules still apply and interactive questions need a reply."))
 						if st.memModalAutoApprove {
-							ui.Row(c).Height(16).Padding(0, 5).Radius(4).Background(hexaAlpha(p.Amber, 0.16)).
-								AlignItems(ui.Center).Children(func() {
-								ui.Text(c, t("单次放行", "Once per call")).FontSize(8.5).FontWeight(600).TextColor(p.Amber)
+							ui.Row().Style(s.Height(16), s.Padding(0, 5), s.Radius(4), s.Background(hexaAlpha(p.Amber, 0.16)), s.Align(s.Center)).Children(func() {
+								ui.Text(t("单次放行", "Once per call")).Style(s.FontSize(8.5), s.FontWeight(600), s.TextColor(p.Amber))
 							})
 						}
 					})
 				})
-				ui.Row(c).Grow(1).Gap(8).Justify(ui.End).AlignItems(ui.Center).Children(func() {
-					if ui.Button(c, t("重置", "Reset")).FontSize(11).Tooltip(t("恢复为已保存的成员配置", "Restore the saved member settings")).Clicked() {
+				ui.Row().Style(s.Grow(1), s.Gap(8), s.Justify(s.End), s.Align(s.Center)).Children(func() {
+					ui.Button(t("重置", "Reset")).Style(s.FontSize(11)).Tooltip(t("恢复为已保存的成员配置", "Restore the saved member settings")).OnClick(func() {
 						if st.memModalEditID != "" {
 							if m, err := st.store.GetMember(st.memModalEditID); err == nil {
 								a.openEditMemberModal(m)
@@ -1439,19 +1424,19 @@ func (a *App) channelMemberModal(c *ui.Context, open *bool, panel ui.Element) {
 							}
 						}
 						a.openAddMemberModal(st.memModalChannelID)
-					}
-					if ui.Button(c, t("取消", "Cancel")).FontSize(11).Clicked() {
+					})
+					ui.Button(t("取消", "Cancel")).Style(s.FontSize(11)).OnClick(func() {
 						closeModal()
-					}
+					})
 					saveLabel := t("添加成员", "Add member")
 					if st.memModalEditID != "" {
 						saveLabel = t("保存更新", "Save changes")
 					}
-					if ui.PrimaryButton(c, saveLabel).FontSize(11).Clicked() {
+					ui.PrimaryButton(saveLabel).Style(s.FontSize(11)).OnClick(func() {
 						if a.commitMemberModal() {
 							closeModal()
 						}
-					}
+					})
 				})
 			})
 		})

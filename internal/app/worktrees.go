@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/gitwrite"
@@ -17,51 +18,67 @@ import (
 )
 
 // worktreesFace is dock face 0: the project's own checkout and its worktrees.
-func (a *App) worktreesFace(c *ui.Context, project projects.Project, data *panelData) {
+func (a *App) worktreesFace(project projects.Project, data *panelData) {
 	p := a.palette
 	st := a.dockSt()
-	ui.Row(c).Height(dockRowHeight).AlignItems(ui.Center).Gap(6).Children(func() {
-		ui.Text(c, project.Name).FontSize(13).TextColor(p.Muted).Grow(1)
+	ui.Row().Style(s.Height(dockRowHeight), s.Align(s.Center), s.Gap(6)).Children(func() {
+		ui.Text(project.Name).Style(s.FontSize(13), s.TextColor(p.Muted), s.Grow(1))
 		if st.busy {
-			ui.Text(c, t("执行中…", "Working…")).FontSize(10).TextColor(p.Faint)
+			ui.Text(t("执行中…", "Working…")).Style(s.FontSize(10), s.TextColor(p.Faint))
 		}
-		a.iconButton(c, "plus", t("新建工作树", "New Worktree"), func() {
+		a.iconButton("plus", t("新建工作树", "New Worktree"), func() {
 			st.worktreeName, st.worktreeBranch = "", ""
 			st.worktreeOpen = true
-		}).MinWidth(0)
+		}).Style(s.MinWidth(0))
 		if st.headClose {
 			st.headClose = false
-			a.dockCloseButton(c)
+			a.dockCloseButton()
 		}
 	})
-	ui.Text(c, t("工作区", "Workspace")).FontSize(10).LetterSpacing(0.4).TextColor(p.Faint).Padding(8, 6, 4, 6)
-	ui.Scroll(c).Grow(1).Gap(1).Children(func() {
+	ui.Text(t("工作区", "Workspace")).Style(s.FontSize(10), s.LetterSpacing(0.4), s.TextColor(p.Faint), s.Padding(8, 6, 4, 6))
+	ui.ScrollView().Style(s.Grow(1), s.Gap(1)).Children(func() {
 		switch {
 		case data.loading:
-			ui.Text(c, t("读取中…", "Loading…")).FontSize(11).TextColor(p.Faint).Padding(6)
+			ui.Text(t("读取中…", "Loading…")).Style(s.FontSize(11), s.TextColor(p.Faint), s.Padding(6))
 		case data.root == "" && len(data.repos) == 0:
-			a.dockEmpty(c, t("不是 git 仓库。", "Not a git repository."),
+			a.dockEmpty(t("不是 git 仓库。", "Not a git repository."),
 				t("工作树和分支需要这个目录在 git 仓库里。",
 					"Worktrees and branches need this folder to be a git repository."))
 		default:
-			a.worktreeRows(c, project, data)
+			a.worktreeRows(project, data)
 		}
 	})
-	a.dockStatusLine(c)
+	a.dockStatusLine()
 	// A group needs sub-projects, not a repository of its own: the folder is a
 	// scope, and every member is checked out inside it.
 	if len(a.worktreeGroupChildren(project)) > 0 {
-		if ui.Button(c, t("新建工作树组…", "New Worktree Group…")).FontSize(11).FillWidth().Clicked() {
+		ui.Button(t("新建工作树组…", "New Worktree Group…")).Style(s.FontSize(11), s.Width(s.Fill)).OnClick(func() {
 			a.openWorktreeGroupDialog(project)
-		}
+		})
 	}
-	a.newWorktreeGroupDialog(c)
-	a.removeWorktreeGroupDialog(c)
+	a.newWorktreeGroupDialog()
+	a.removeWorktreeGroupDialog()
 }
 
 // worktreeRows draws the project directory, then the worktrees of the project,
 // with the checkouts that share a group directory folded under one row.
-func (a *App) worktreeRows(c *ui.Context, project projects.Project, data *panelData) {
+// worktreeGroupsKey fingerprints the expanded groups for the dock's render key.
+func (a *App) worktreeGroupsKey() string {
+	groups := a.dockSt().worktreeGroups
+	if len(groups) == 0 {
+		return ""
+	}
+	open := make([]string, 0, len(groups))
+	for parent, expanded := range groups {
+		if expanded {
+			open = append(open, parent)
+		}
+	}
+	sort.Strings(open)
+	return strings.Join(open, "\x00")
+}
+
+func (a *App) worktreeRows(project projects.Project, data *panelData) {
 	p := a.palette
 	st := a.dockSt()
 	branchAt := make(map[string]string, len(data.worktrees))
@@ -131,48 +148,45 @@ func (a *App) worktreeRows(c *ui.Context, project projects.Project, data *panelD
 	}
 	sort.Strings(parents)
 
-	a.worktreeRow(c, project, root, branchAt[root], selected, true)
+	a.worktreeRow(project, root, branchAt[root], selected, true)
 	for _, path := range singles {
-		a.worktreeRow(c, project, path, branchAt[path], selected, false)
+		a.worktreeRow(project, path, branchAt[path], selected, false)
 	}
 	for _, parent := range parents {
 		paths := grouped[parent]
 		sort.Strings(paths)
 		name := filepath.Base(parent)
 		opened := st.worktreeGroups[parent]
-		row := ui.Row(c).Key("wtg:"+parent).Height(dockRowHeight).Padding(0, 6).Gap(6).
-			Radius(rowRadius).AlignItems(ui.Center)
-		if row.Hovered() {
-			row.Background(p.Hover)
-		}
+		row := ui.Row().Key("wtg:"+parent).Style(s.Height(dockRowHeight), s.Padding(0, 6), s.Gap(6), s.Radius(rowRadius), s.Align(s.Center))
+		row.Style(s.Hover(s.Background(p.Hover)))
 		row.Children(func() {
 			arrow := "chevron-right"
 			if opened {
 				arrow = "chevron-down"
 			}
 			if svg := Chrome(arrow); svg != nil {
-				ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
+				ui.Icon(svg).Style(s.Width(10), s.Height(10), s.TextColor(p.Faint))
 			}
 			if svg := Chrome("stack"); svg != nil {
-				ui.Icon(c, svg).Size(13, 13).TextColor(p.Muted)
+				ui.Icon(svg).Style(s.Width(13), s.Height(13), s.TextColor(p.Muted))
 			}
-			ui.Text(c, name).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
-			ui.Text(c, fmt.Sprintf(t("%d 个仓库", "%d repositories"), len(paths))).FontSize(10).TextColor(p.Faint)
+			ui.Text(name).Style(s.FontSize(12), s.TextColor(p.Ink), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
+			ui.Textf(t("%d 个仓库", "%d repositories"), len(paths)).Style(s.FontSize(10), s.TextColor(p.Faint))
 		})
-		if row.Clicked() {
+		row.OnClick(func() {
 			if st.worktreeGroups == nil {
 				st.worktreeGroups = map[string]bool{}
 			}
 			st.worktreeGroups[parent] = !opened
-		}
+		})
 		row.PopoverMenu(func(m *ui.Menu) {
-			if m.Item(t("移除工作树组…", "Remove Worktree Group…")).Chosen() {
+			m.Item(t("移除工作树组…", "Remove Worktree Group…")).OnClick(func() {
 				a.askRemoveWorktreeGroup(project, parent, paths)
-			}
+			})
 		})
 		if opened {
 			for _, path := range paths {
-				a.worktreeRow(c, project, path, branchAt[path], selected, false)
+				a.worktreeRow(project, path, branchAt[path], selected, false)
 			}
 		}
 	}
@@ -180,46 +194,45 @@ func (a *App) worktreeRows(c *ui.Context, project projects.Project, data *panelD
 
 // worktreeRow is one checkout: its folder, name, branch and whether the session
 // would start there.
-func (a *App) worktreeRow(c *ui.Context, project projects.Project, path, branch, selected string, isMain bool) {
+func (a *App) worktreeRow(project projects.Project, path, branch, selected string, isMain bool) {
 	p := a.palette
 	current := path == selected
-	row := ui.Row(c).Key("wt:"+path).Height(dockRowHeight).Padding(0, 6).Gap(6).
-		Radius(rowRadius).AlignItems(ui.Center)
+	row := ui.Row().Key("wt:"+path).Style(s.Height(dockRowHeight), s.Padding(0, 6), s.Gap(6), s.Radius(rowRadius), s.Align(s.Center))
 	switch {
 	case current:
-		row.Background(p.SelectedRow)
-	case row.Hovered():
-		row.Background(p.Hover)
+		row.Style(s.Background(p.SelectedRow))
+	default:
+		row.Style(s.Hover(s.Background(p.Hover)))
 	}
 	name := filepath.Base(path)
 	row.Children(func() {
 		if isMain {
 			if svg := FileIcon(name, true, false, p.Dark); svg != nil {
-				ui.Image(c, svg).Size(14, 14)
+				ui.Image(svg).Style(s.Width(14), s.Height(14))
 			}
-			ui.Text(c, t("主工作区", "Main Workspace")).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1)
+			ui.Text(t("主工作区", "Main Workspace")).Style(s.FontSize(12), s.TextColor(p.Ink), s.Grow(1), s.MaxLines(1))
 			return
 		}
 		// A checkout reads as its branch first, then the folder that holds it.
 		if branch != "" {
 			if svg := Chrome("git-branch"); svg != nil {
-				ui.Icon(c, svg).Size(11, 11).TextColor(p.Muted)
+				ui.Icon(svg).Style(s.Width(11), s.Height(11), s.TextColor(p.Muted))
 			}
-			ui.Text(c, branch).FontSize(12).TextColor(p.Ink).MaxLines(1)
+			ui.Text(branch).Style(s.FontSize(12), s.TextColor(p.Ink), s.MaxLines(1))
 		}
-		ui.Text(c, name).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+		ui.Text(name).Style(s.FontSize(12), s.TextColor(p.Ink), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
 	})
-	if row.Clicked() {
+	row.OnClick(func() {
 		a.activeWorkspace = path
-	}
+	})
 	if !isMain {
 		row.PopoverMenu(func(m *ui.Menu) {
-			if m.Item(t("删除工作树…", "Delete Worktree…")).Chosen() {
+			m.Item(t("删除工作树…", "Delete Worktree…")).OnClick(func() {
 				a.askRemoveWorktree(project, path)
-			}
-			if m.Item(t("分支…", "Branches…")).Chosen() {
+			})
+			m.Item(t("分支…", "Branches…")).OnClick(func() {
 				a.dockSt().branchesOpen = true
-			}
+			})
 		})
 	}
 }
@@ -229,7 +242,7 @@ func (a *App) worktreeRow(c *ui.Context, project projects.Project, path, branch,
 // buttons, and the branch it is on with its change count. No plate behind the
 // title -- it is a heading, not a selected row. Other checkouts list below only
 // when there is more than one, so a lone main workspace stays quiet.
-func (a *App) gitWorkspaceHeader(c *ui.Context, project projects.Project, data *panelData) {
+func (a *App) gitWorkspaceHeader(project projects.Project, data *panelData) {
 	p := a.palette
 	st := a.dockSt()
 	selected := filepath.Clean(a.activeWorkspace)
@@ -259,39 +272,38 @@ func (a *App) gitWorkspaceHeader(c *ui.Context, project projects.Project, data *
 	if changes > 0 {
 		pill = fmt.Sprintf(t("%d 变更", "%d changes"), changes)
 	}
-	a.railTitleRow(c, t("Git 工作台", "Git workbench"), pill, p.Amber, func() {
-		a.headerButton(c, "folder-plus", t("新建工作树", "New Worktree"), false, func() {
+	a.railTitleRow(t("Git 工作台", "Git workbench"), pill, p.Amber, func() {
+		a.headerButton("folder-plus", t("新建工作树", "New Worktree"), false, func() {
 			st.worktreeName, st.worktreeBranch = "", ""
 			st.worktreeOpen = true
 		})
-		a.headerButton(c, "refresh", t("刷新", "Refresh"), false, a.refreshWorkbench)
+		a.headerButton("refresh", t("刷新", "Refresh"), false, a.refreshWorkbench)
 		if !isMain {
-			more := a.headerButton(c, "ellipsis", t("工作区操作", "Workspace actions"), false, nil)
+			more := a.headerButton("ellipsis", t("工作区操作", "Workspace actions"), false, nil)
 			more.PopoverMenu(func(m *ui.Menu) {
-				if m.Item(t("删除工作树…", "Delete Worktree…")).Chosen() {
+				m.Item(t("删除工作树…", "Delete Worktree…")).OnClick(func() {
 					a.askRemoveWorktree(project, selected)
-				}
-				if m.Item(t("分支…", "Branches…")).Chosen() {
+				})
+				m.Item(t("分支…", "Branches…")).OnClick(func() {
 					st.branchesOpen = true
-				}
+				})
 			})
 		}
 	})
-	a.railSearchWell(c, t("搜索变更文件…", "Search changed files…"), &a.gitSearch, nil, func() {
-		ui.Text(c, "HEAD").Font(homeMonoFont).FontSize(10).TextColor(p.Green)
+	a.railSearchWell(t("搜索变更文件…", "Search changed files…"), &a.gitSearch, nil, func() {
+		ui.Text("HEAD").Style(s.Font(homeMonoFont), s.FontSize(10), s.TextColor(p.Green))
 	})
-	ui.Row(c).Padding(2, railGutter).Children(func() {
+	ui.Row().Style(s.Padding(2, railGutter)).Children(func() {
 		// Tier 3: the checkout in front as a neutral capsule -- workspace name,
 		// then the branch in mono -- the change count already rides the pill above.
-		ui.Row(c).Height(24).FillWidth().MinWidth(0).Padding(0, 8).Gap(6).Radius(6).AlignItems(ui.Center).
-			Background(p.Chip).Children(func() {
-			ui.Box(c).Width(6).Height(6).Radius(3).Background(p.Green)
-			ui.Text(c, name).FontSize(11).TextColor(p.Muted).Shrink(0).MaxLines(1)
-			ui.Text(c, "·").FontSize(11).TextColor(p.Faint)
+		ui.Row().Style(s.Height(24), s.Width(s.Fill), s.MinWidth(0), s.Padding(0, 8), s.Gap(6), s.Radius(6), s.Align(s.Center), s.Background(p.Chip)).Children(func() {
+			ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(p.Green))
+			ui.Text(name).Style(s.FontSize(11), s.TextColor(p.Muted), s.NoShrink(true), s.MaxLines(1))
+			ui.Text("·").Style(s.FontSize(11), s.TextColor(p.Faint))
 			if branch != "" {
-				ui.Text(c, branch).Font(homeMonoFont).FontSize(11).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+				ui.Text(branch).Style(s.Font(homeMonoFont), s.FontSize(11), s.TextColor(p.Ink), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
 			} else {
-				ui.Text(c, t("无分支", "No branch")).FontSize(11).TextColor(p.Faint).Grow(1).MaxLines(1)
+				ui.Text(t("无分支", "No branch")).Style(s.FontSize(11), s.TextColor(p.Faint), s.Grow(1), s.MaxLines(1))
 			}
 		})
 	})
@@ -301,17 +313,17 @@ func (a *App) gitWorkspaceHeader(c *ui.Context, project projects.Project, data *
 		onlySelf := len(a.workbench.repos) == 1 &&
 			filepath.Clean(a.workbench.repos[0].project.Path) == filepath.Clean(project.Path)
 		if !onlySelf {
-			a.wbRepoPicker(c)
+			a.wbRepoPicker()
 		}
 	}
 	if len(data.worktrees) > 1 {
-		ui.Scroll(c).MaxHeight(88).Shrink(0).Padding(2, 4).Children(func() {
-			a.worktreeRows(c, project, data)
+		ui.ScrollView().Style(s.MaxHeight(88), s.NoShrink(true), s.Padding(2, 4)).Children(func() {
+			a.worktreeRows(project, data)
 		})
 	}
 }
 
-func (a *App) newWorktreeDialog(c *ui.Context) {
+func (a *App) newWorktreeDialog() {
 	st := a.dockSt()
 	if !st.worktreeOpen {
 		return
@@ -323,38 +335,48 @@ func (a *App) newWorktreeDialog(c *ui.Context) {
 	}
 	root := a.panelsFor(project.ID).root
 	p := a.palette
-	ui.Modal(c, &st.worktreeOpen, func() {
-		ui.Column(c).Width(380).Gap(10).Children(func() {
-			ui.Text(c, t("新建工作树", "New Worktree")).FontSize(15).Bold().TextColor(p.Ink)
-			ui.Field(c, t("名称", "Name"), func() {
-				ui.TextInput(c, &st.worktreeName).AutoFocus().Placeholder("feat-login")
+	modalUI(&st.worktreeOpen, func() {
+		ui.Column().Style(s.Width(380), s.Gap(10)).Children(func() {
+			ui.Text(t("新建工作树", "New Worktree")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+			draft := bindUI(&st.worktreeName)
+			ui.Field(t("名称", "Name"), func() {
+				ui.TextInput(draft).Placeholder("feat-login").AutoFocus()
 			})
-			ui.Field(c, t("分支名", "Branch name"), func() {
-				ui.TextInput(c, &st.worktreeBranch).Placeholder("feat/login")
+			branchDraft := bindUI(&st.worktreeBranch)
+			ui.Field(t("分支名", "Branch name"), func() {
+				ui.TextInput(branchDraft).Placeholder("feat/login")
 			})
-			switch {
-			case root == "":
-				ui.Text(c, t("先把这个项目放进 git 仓库。",
-					"Put this project inside a git repository first.")).FontSize(11).TextColor(p.Amber)
-			case strings.TrimSpace(st.worktreeName) != "":
-				ui.Text(c, availableWorktreePath(root, strings.TrimSpace(st.worktreeName))).
-					FontSize(10).TextColor(p.Faint).Ellipsis("…")
-			default:
-				ui.Text(c, t("工作树会放在仓库旁边的 .worktrees 目录。",
-					"Worktrees go in the .worktrees folder beside the repository.")).FontSize(10).TextColor(p.Faint)
+			currentName := func() string { return strings.TrimSpace(draft.Get()) }
+			currentBranch := func() string { return strings.TrimSpace(branchDraft.Get()) }
+			if root == "" {
+				ui.Text(t("先把这个项目放进 git 仓库。",
+					"Put this project inside a git repository first.")).Style(s.FontSize(11), s.TextColor(p.Amber))
+			} else {
+				ui.DynamicOn(currentName, func(name string) {
+					if name == "" {
+						ui.Text(t("工作树会放在仓库旁边的 .worktrees 目录。",
+							"Worktrees go in the .worktrees folder beside the repository.")).Style(s.FontSize(10), s.TextColor(p.Faint))
+						return
+					}
+					ui.Text(availableWorktreePath(root, name)).
+						Style(s.FontSize(10), s.TextColor(p.Faint), s.Ellipsis("…"))
+				})
 			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					st.worktreeOpen = false
-				}
-				name := strings.TrimSpace(st.worktreeName)
-				branch := strings.TrimSpace(st.worktreeBranch)
-				create := ui.PrimaryButton(c, t("创建工作树", "Create Worktree")).
-					Disabled(name == "" || branch == "" || root == "")
-				if create.Clicked() && name != "" && branch != "" && root != "" {
-					st.worktreeOpen = false
-					a.createWorktree(project, name, branch)
-				}
+				})
+				create := ui.PrimaryButton(t("创建工作树", "Create Worktree")).
+					Disabled(func() bool { return currentName() == "" || currentBranch() == "" || root == "" })
+				create.OnClick(func() {
+
+					name := currentName()
+					branch := currentBranch()
+					if name != "" && branch != "" && root != "" {
+						st.worktreeOpen = false
+						a.createWorktree(project, name, branch)
+					}
+				})
 			})
 		})
 	})
@@ -564,7 +586,13 @@ func (a *App) openWorktreeGroupDialog(project projects.Project) {
 	}
 }
 
-func (a *App) newWorktreeGroupDialog(c *ui.Context) {
+func (a *App) newWorktreeGroupDialog() {
+	watchUI(func() string {
+		return fmt.Sprintf("%t|%s|%d", groupForm.open, groupForm.projectID, len(groupForm.members))
+	}, func(string) { a.newWorktreeGroupDialogView() })
+}
+
+func (a *App) newWorktreeGroupDialogView() {
 	form := &groupForm
 	if !form.open {
 		return
@@ -575,51 +603,68 @@ func (a *App) newWorktreeGroupDialog(c *ui.Context) {
 		return
 	}
 	p := a.palette
-	ui.Modal(c, &form.open, func() {
-		ui.Column(c).Width(420).Gap(10).Children(func() {
-			ui.Text(c, t("新建工作树组", "New Worktree Group")).FontSize(15).Bold().TextColor(p.Ink)
-			ui.Text(c, t("一个需求横跨多个仓库：共用一条分支，各自检出放在同一个组目录里。",
+	modalUI(&form.open, func() {
+		ui.Column().Style(s.Width(420), s.Gap(10)).Children(func() {
+			ui.Text(t("新建工作树组", "New Worktree Group")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+			ui.Text(t("一个需求横跨多个仓库：共用一条分支，各自检出放在同一个组目录里。",
 				"One task across several repositories: one branch, each checkout under one shared folder.")).
-				FontSize(10).TextColor(p.Faint).MaxLines(2)
-			ui.Field(c, t("组名", "Group name"), func() {
-				ui.TextInput(c, &form.name).AutoFocus().Placeholder("feat/login")
+				Style(s.FontSize(10), s.TextColor(p.Faint), s.MaxLines(2))
+			draft := bindUI(&form.name)
+			ui.Field(t("组名", "Group name"), func() {
+				ui.TextInput(draft).Placeholder("feat/login").AutoFocus()
 			})
-			ui.Text(c, t("组名同时是分支名和组目录名。",
-				"The name is both the branch and the group folder.")).FontSize(10).TextColor(p.Faint)
-			name := strings.TrimSpace(form.name)
-			if name != "" {
-				ui.Text(c, shorten(worktreeGroupRoot(project.Path, name))).
-					FontSize(10).TextColor(p.Faint).Ellipsis("…")
-			}
-			ui.Field(c, t("起点", "Start from"), func() {
-				ui.TextInput(c, &form.start).Placeholder(t("留空 = 各仓库的 HEAD",
+			ui.Text(t("组名同时是分支名和组目录名。",
+				"The name is both the branch and the group folder.")).Style(s.FontSize(10), s.TextColor(p.Faint))
+			currentName := func() string { return strings.TrimSpace(draft.Get()) }
+
+			ui.DynamicOn(currentName, func(name string) {
+				if name == "" {
+					return
+				}
+				ui.Text(shorten(worktreeGroupRoot(project.Path, name))).
+					Style(s.FontSize(10), s.TextColor(p.Faint), s.Ellipsis("…"))
+			})
+			ui.Field(t("起点", "Start from"), func() {
+				ui.TextInput(bindUI(&form.start)).Placeholder(t("留空 = 各仓库的 HEAD",
 					"Empty = each repository's HEAD"))
 			})
-			ui.Text(c, t("成员仓库", "Repositories")).FontSize(10).TextColor(p.Muted)
-			selected := 0
-			for i := range form.members {
-				if form.members[i].chosen {
-					selected++
-				}
-				ui.Checkbox(c, &form.members[i].chosen, form.members[i].project.Name)
-			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, t("取消", "Cancel")).Clicked() {
-					form.open = false
-				}
-				create := ui.PrimaryButton(c, t("创建工作树组", "Create Group")).
-					Disabled(name == "" || selected == 0)
-				if create.Clicked() && name != "" && selected > 0 {
-					members := make([]projects.Project, 0, selected)
-					for _, member := range form.members {
-						if member.chosen {
-							members = append(members, member.project)
-						}
+			ui.Text(t("成员仓库", "Repositories")).Style(s.FontSize(10), s.TextColor(p.Muted))
+			choices := make([]*ui.Signal[bool], len(form.members))
+			count := func() int {
+				n := 0
+				for _, choice := range choices {
+					if choice.Get() {
+						n++
 					}
-					start := strings.TrimSpace(form.start)
-					form.open = false
-					a.createWorktreeGroup(project, name, start, members)
 				}
+				return n
+			}
+			for i := range form.members {
+				choices[i] = bindUI(&form.members[i].chosen)
+				ui.Checkbox(choices[i], form.members[i].project.Name)
+			}
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				ui.Button(t("取消", "Cancel")).OnClick(func() {
+					form.open = false
+				})
+				create := ui.PrimaryButton(t("创建工作树组", "Create Group")).
+					Disabled(func() bool { return currentName() == "" || count() == 0 })
+				create.OnClick(func() {
+
+					name := currentName()
+					selected := count()
+					if name != "" && selected > 0 {
+						members := make([]projects.Project, 0, selected)
+						for _, member := range form.members {
+							if member.chosen {
+								members = append(members, member.project)
+							}
+						}
+						start := strings.TrimSpace(form.start)
+						form.open = false
+						a.createWorktreeGroup(project, name, start, members)
+					}
+				})
 			})
 		})
 	})
@@ -800,31 +845,36 @@ func worktreeGroupRemovalLines(groupRoot string, plans []gitwrite.Plan) []string
 	return lines
 }
 
-func (a *App) removeWorktreeGroupDialog(c *ui.Context) {
+func (a *App) removeWorktreeGroupDialog() {
+	watchUI(func() string {
+		return fmt.Sprintf("%t|%s|%s|%d|%s", groupRemoval.open, groupRemoval.project.ID, groupRemoval.root, len(groupRemoval.details), groupRemoval.warning)
+	}, func(string) { a.removeWorktreeGroupDialogView() })
+}
+
+func (a *App) removeWorktreeGroupDialogView() {
 	if !groupRemoval.open {
 		return
 	}
 	p := a.palette
-	ui.Modal(c, &groupRemoval.open, func() {
-		ui.Column(c).Width(420).Gap(10).Children(func() {
-			ui.Text(c, t("移除工作树组？", "Remove the worktree group?")).
-				FontSize(15).Bold().TextColor(p.Ink)
-			ui.Column(c).Gap(2).Children(func() {
+	modalUI(&groupRemoval.open, func() {
+		ui.Column().Style(s.Width(420), s.Gap(10)).Children(func() {
+			ui.Text(t("移除工作树组？", "Remove the worktree group?")).
+				Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+			ui.Column().Style(s.Gap(2)).Children(func() {
 				for _, line := range groupRemoval.details {
-					ui.Text(c, line).FontSize(11).TextColor(p.Muted).MaxLines(2)
+					ui.Text(line).Style(s.FontSize(11), s.TextColor(p.Muted), s.MaxLines(2))
 				}
 			})
 			if groupRemoval.warning != "" {
-				ui.Text(c, groupRemoval.warning).FontSize(11).TextColor(p.Amber).MaxLines(3)
+				ui.Text(groupRemoval.warning).Style(s.FontSize(11), s.TextColor(p.Amber), s.MaxLines(3))
 			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					groupRemoval.open = false
-				}
-				if ui.Button(c, t("确认移除", "Remove")).Background(p.Red).
-					TextColor(hex(0xFFFFFF)).Clicked() {
+				})
+				ui.Button(t("确认移除", "Remove")).Style(s.Background(p.Red), s.TextColor(hex(0xFFFFFF))).OnClick(func() {
 					a.applyWorktreeGroupRemoval()
-				}
+				})
 			})
 		})
 	})
@@ -918,12 +968,12 @@ func pathTaken(path string) bool {
 }
 
 // dockEmpty is the face's shared empty-state block.
-func (a *App) dockEmpty(c *ui.Context, title, detail string) {
+func (a *App) dockEmpty(title, detail string) {
 	p := a.palette
-	ui.Column(c).Padding(6).Gap(4).Children(func() {
-		ui.Text(c, title).FontSize(11).TextColor(p.Muted)
+	ui.Column().Style(s.Padding(6), s.Gap(4)).Children(func() {
+		ui.Text(title).Style(s.FontSize(11), s.TextColor(p.Muted))
 		if detail != "" {
-			ui.Text(c, detail).FontSize(10).TextColor(p.Faint)
+			ui.Text(detail).Style(s.FontSize(10), s.TextColor(p.Faint))
 		}
 	})
 }

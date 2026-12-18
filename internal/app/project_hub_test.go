@@ -55,7 +55,7 @@ func TestProjectHubMachines(tst *testing.T) {
 		tst.Fatal("expand failed")
 	}
 	for _, width := range []int{700, 1100, 1280} {
-		tt := ui.NewTester(a.View, width, 1100)
+		tt := ui.NewTester(a.View, float32(width), 1100)
 		tt.Frame()
 		tt.Frame()
 		if slices.Contains(tt.Texts(), "切换") || tt.HasText("当前项目") || tt.HasText("多台机器如何协作？") {
@@ -150,7 +150,7 @@ func TestProjectHubRecentSessions(tst *testing.T) {
 	}
 	a.navigate(workspace.Projects)
 	for _, w := range []int{700, 1280} {
-		tt := ui.NewTester(a.View, w, 820)
+		tt := ui.NewTester(a.View, float32(w), 820)
 		tt.Frame()
 		tt.Frame()
 		if !tt.HasText("最近会话") || tt.HasText("Remote only") || tt.HasText("Hidden topic") {

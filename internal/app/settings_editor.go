@@ -1,78 +1,78 @@
 package app
 
 import (
-	"fmt"
 	"strconv"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // settingsEditorPage is the file reader's own settings: the typography the user
 // can now control, plus the editing aids that used to be fixed. The reader and
 // the diff view are the only surfaces these reach.
-func (a *App) settingsEditorPage(c *ui.Context, writeErr *string) {
-	a.settingsPageHeader(c, t("编辑器", "Editor"),
+func (a *App) settingsEditorPage(writeErr *string) {
+	a.settingsPageHeader(t("编辑器", "Editor"),
 		t("文件阅读器的字体、排版、显示与保存行为", "Typography, display and save behavior of the file reader"), nil)
-	a.settingsEditorPreview(c)
+	a.settingsEditorPreview()
 
-	a.settingsSectionHead(c, t("字体与排版", "Font & Typography"), nil)
-	a.settingsCard(c, func() {
-		a.settingsFontRow(c, []string{"editor", "fontName"}, writeErr)
-		a.settingsStepper(c, t("字号", "Font Size"), "", []string{"editor", "fontSize"},
+	a.settingsSectionHead(t("字体与排版", "Font & Typography"), nil)
+	a.settingsCard(func() {
+		a.settingsFontRow([]string{"editor", "fontName"}, writeErr)
+		a.settingsStepper(t("字号", "Font Size"), "", []string{"editor", "fontSize"},
 			13, 9, 24, 1, 1, "%g px", writeErr)
-		a.settingsStepper(c, t("行高", "Line Height"), t("行距，按字号的倍数", "Line spacing as a multiple of the font size"), []string{"editor", "lineHeight"},
+		a.settingsStepper(t("行高", "Line Height"), t("行距，按字号的倍数", "Line spacing as a multiple of the font size"), []string{"editor", "lineHeight"},
 			1.5, 1.0, 2.5, 0.1, 1, "%.1f×", writeErr)
-		a.settingsRow(c, t("制表符宽度", "Tab Width"), "", func() {
-			a.settingsSegmented(c, settingsEditorTabSizes(), settingsEditorTabSize(a.settingsValues), func(value string) {
-				a.settingsWrite(c, settingsPatch([]string{"editor", "tabSize"}, settingsEditorEncodeTabSize(value)), writeErr)
+		a.settingsRow(t("制表符宽度", "Tab Width"), "", func() {
+			a.settingsSegmented(settingsEditorTabSizes(), settingsEditorTabSize(a.settingsValues), func(value string) {
+				a.settingsWrite(settingsPatch([]string{"editor", "tabSize"}, settingsEditorEncodeTabSize(value)), writeErr)
 			})
 		})
-		a.settingsToggle(c, t("自动换行", "Soft Wrap"), t("长行在视口宽度处折行", "Wraps long lines at the viewport width"),
+		a.settingsToggle(t("自动换行", "Soft Wrap"), t("长行在视口宽度处折行", "Wraps long lines at the viewport width"),
 			[]string{"editor", "softWrap"}, false, writeErr)
 	})
-	a.settingsFooter(c, t("支持字体族名（如 JetBrains Mono、SF Mono）或 PostScript 名；留空用默认等宽字体，与终端同源。",
+	a.settingsFooter(t("支持字体族名（如 JetBrains Mono、SF Mono）或 PostScript 名；留空用默认等宽字体，与终端同源。",
 		"Accepts a family name (JetBrains Mono, SF Mono) or a PostScript name; empty uses the default monospaced family, the terminal's."))
 
-	a.settingsSectionHead(c, t("显示", "Display"), nil)
-	a.settingsCard(c, func() {
-		a.settingsRow(c, t("行号", "Line Numbers"), "", func() {
-			a.settingsSegmented(c, settingsEditorLineNumberChoices(), settingsEditorEnum(a.settingsValues, "lineNumbers", "on"), func(value string) {
-				a.settingsWrite(c, settingsPatch([]string{"editor", "lineNumbers"}, settingsKeepValue(value)), writeErr)
+	a.settingsSectionHead(t("显示", "Display"), nil)
+	a.settingsCard(func() {
+		a.settingsRow(t("行号", "Line Numbers"), "", func() {
+			a.settingsSegmented(settingsEditorLineNumberChoices(), settingsEditorEnum(a.settingsValues, "lineNumbers", "on"), func(value string) {
+				a.settingsWrite(settingsPatch([]string{"editor", "lineNumbers"}, settingsKeepValue(value)), writeErr)
 			})
 		})
-		a.settingsRow(c, t("光标形状", "Cursor Shape"), "", func() {
-			a.settingsSegmented(c, settingsEditorCursorChoices(), settingsEditorEnum(a.settingsValues, "cursorStyle", "bar"), func(value string) {
-				a.settingsWrite(c, settingsPatch([]string{"editor", "cursorStyle"}, settingsKeepValue(value)), writeErr)
+		a.settingsRow(t("光标形状", "Cursor Shape"), "", func() {
+			a.settingsSegmented(settingsEditorCursorChoices(), settingsEditorEnum(a.settingsValues, "cursorStyle", "bar"), func(value string) {
+				a.settingsWrite(settingsPatch([]string{"editor", "cursorStyle"}, settingsKeepValue(value)), writeErr)
 			})
 		})
-		a.settingsToggle(c, t("高亮当前行", "Highlight Active Line"), "", []string{"editor", "highlightActiveLine"}, true, writeErr)
-		a.settingsRow(c, t("空白字符", "Whitespace"), "", func() {
-			a.settingsSegmented(c, settingsEditorWhitespaceChoices(), settingsEditorEnum(a.settingsValues, "showWhitespace", "selection"), func(value string) {
-				a.settingsWrite(c, settingsPatch([]string{"editor", "showWhitespace"}, settingsKeepValue(value)), writeErr)
+		a.settingsToggle(t("高亮当前行", "Highlight Active Line"), "", []string{"editor", "highlightActiveLine"}, true, writeErr)
+		a.settingsRow(t("空白字符", "Whitespace"), "", func() {
+			a.settingsSegmented(settingsEditorWhitespaceChoices(), settingsEditorEnum(a.settingsValues, "showWhitespace", "selection"), func(value string) {
+				a.settingsWrite(settingsPatch([]string{"editor", "showWhitespace"}, settingsKeepValue(value)), writeErr)
 			})
 		})
-		a.settingsToggle(c, t("缩进参考线", "Indent Guides"), "", []string{"editor", "indentGuides"}, true, writeErr)
+		a.settingsToggle(t("缩进参考线", "Indent Guides"), "", []string{"editor", "indentGuides"}, true, writeErr)
 	})
 
-	a.settingsSectionHead(c, t("编辑与保存", "Editing & Saving"), nil)
-	a.settingsCard(c, func() {
-		a.settingsToggle(c, t("自动闭合括号与引号", "Auto-Close Brackets and Quotes"),
+	a.settingsSectionHead(t("编辑与保存", "Editing & Saving"), nil)
+	a.settingsCard(func() {
+		a.settingsToggle(t("自动闭合括号与引号", "Auto-Close Brackets and Quotes"),
 			t("输入左半边时补上右半边", "Types the closing half when an opening one is typed"),
 			[]string{"editor", "autoCloseBrackets"}, true, writeErr)
-		a.settingsToggle(c, t("自动保存", "Autosave"), t("停止输入后把改动写回文件", "Writes changes back once typing stops"),
+		a.settingsToggle(t("自动保存", "Autosave"), t("停止输入后把改动写回文件", "Writes changes back once typing stops"),
 			[]string{"editor", "autosave"}, true, writeErr)
-		a.settingsToggle(c, t("保存时格式化", "Format on Save"),
+		a.settingsToggle(t("保存时格式化", "Format on Save"),
 			t("写回文件前让语言服务把文件格式化", "Has the language server format the file before writing it"),
 			[]string{"editor", "formatOnSave"}, true, writeErr)
-		a.settingsToggle(c, t("保存时整理导入", "Organize Imports on Save"),
+		a.settingsToggle(t("保存时整理导入", "Organize Imports on Save"),
 			t("补上缺的导入、去掉没用的导入", "Adds missing imports and drops the unused ones"),
 			[]string{"editor", "organizeImports"}, true, writeErr)
 	})
-	a.settingsFooter(c, t("这些设置只影响文件阅读器。", "These settings only affect the file reader."))
+	a.settingsFooter(t("这些设置只影响文件阅读器。", "These settings only affect the file reader."))
 }
 
 // settingsEditorPreview shows the reader typography over a short code sample.
-func (a *App) settingsEditorPreview(c *ui.Context) {
+func (a *App) settingsEditorPreview() {
 	p := a.settingsPalette()
 	family := settingsString(a.settingsValues, "editor", "fontName")
 	if family == "" {
@@ -82,7 +82,7 @@ func (a *App) settingsEditorPreview(c *ui.Context) {
 	lineHeight := settingsFloat(a.settingsValues, 1.5, "editor", "lineHeight")
 	type span struct {
 		text  string
-		color ui.Color
+		color style.Color
 	}
 	lines := [][]span{
 		{{"package", p.Brand}, {" main", p.Ink}},
@@ -92,27 +92,27 @@ func (a *App) settingsEditorPreview(c *ui.Context) {
 		{{"func", p.Brand}, {" main() {", p.Ink}},
 		{{"    fmt.Println(", p.Ink}, {"\"hello\"", p.Green}, {")", p.Ink}},
 	}
-	a.settingsCard(c, func() {
-		ui.Column(c).Children(func() {
-			ui.Row(c).Height(30).PaddingX(12).Gap(8).AlignItems(ui.Center).Background(p.Chip).Children(func() {
-				ui.Text(c, "main.go").FontSize(11).TextColor(p.Muted).Grow(1)
-				ui.Text(c, fmt.Sprintf("%s · %d px · %.1f×", family, size, lineHeight)).
-					FontSize(10.5).TextColor(p.Faint).MaxLines(1).Ellipsis("…")
+	a.settingsCard(func() {
+		ui.Column().Children(func() {
+			ui.Row().Style(style.Height(30), style.Padding(0, 12, 0, 12), style.Gap(8), style.Align(style.Center), style.Background(p.Chip)).Children(func() {
+				ui.Text("main.go").Style(style.FontSize(11), style.TextColor(p.Muted), style.Grow(1))
+				ui.Textf("%s · %d px · %.1f×", family, size, lineHeight).
+					Style(style.FontSize(10.5), style.TextColor(p.Faint), style.MaxLines(1), style.Ellipsis("…"))
 			})
-			ui.Column(c).Padding(12).Gap(4).Children(func() {
+			ui.Column().Style(style.Padding(12), style.Gap(4)).Children(func() {
 				for i, spans := range lines {
-					ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, strconv.Itoa(i+1)).FontSize(11).TextColor(p.Faint).MinWidth(14)
+					ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
+						ui.Text(strconv.Itoa(i+1)).Style(style.FontSize(11), style.TextColor(p.Faint), style.MinWidth(14))
 						if i == 4 {
-							ui.Box(c).Width(2).Height(14).Background(p.Brand)
+							ui.Box().Style(style.Width(2), style.Height(14), style.Background(p.Brand))
 						}
-						ui.Row(c).Gap(0).Children(func() {
+						ui.Row().Style(style.Gap(0)).Children(func() {
 							for _, s := range spans {
 								if s.text == " " {
-									ui.Box(c).Width(4).Height(1)
+									ui.Box().Style(style.Width(4), style.Height(1))
 									continue
 								}
-								ui.Text(c, s.text).FontSize(11).TextColor(s.color)
+								ui.Text(s.text).Style(style.FontSize(11), style.TextColor(s.color))
 							}
 						})
 					})

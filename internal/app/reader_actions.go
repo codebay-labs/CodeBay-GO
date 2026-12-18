@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -215,7 +216,13 @@ func (a *App) openUsage(usage readerUsage) {
 // popup does: a card over the code, each row the line of code that uses the
 // name, lit where the name is, so the reader picks a place by recognizing the
 // code rather than by decoding a path.
-func (a *App) usagesDialog(c *ui.Context) {
+func (a *App) usagesDialog() {
+	watchUI(func() string {
+		return fmt.Sprintf("%t|%s|%s|%d|%v", a.usagesOpen, a.usagesName, a.usagesError, len(a.usages), a.usagesAnchor)
+	}, func(string) { a.usagesDialogView() })
+}
+
+func (a *App) usagesDialogView() {
 	if !a.usagesOpen {
 		return
 	}
@@ -225,11 +232,10 @@ func (a *App) usagesDialog(c *ui.Context) {
 	if a.usagesName != "" {
 		title = a.usagesName + t(" 的用法", " usages")
 	}
-	ui.PopoverBase(c, a.usagesAnchor, &a.usagesOpen, func(panel ui.Element) {
-		panel.Width(640).Background(p.Surface).Border(1, p.Separator).Radius(8).
-			Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.16)).Margin(6, 0, 0, 0).Clip()
-		ui.Row(c).Padding(8, 10).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, title).FontSize(12.5).TextColor(p.Ink)
+	ui.PopoverBase(a.usagesAnchor, bindUI(&a.usagesOpen), func(panel ui.Element) {
+		panel.Style(style.Width(640), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Separator), style.Radius(8), style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.16)}), style.Margin(6, 0, 0, 0), style.Overflow(style.Clip))
+		ui.Row().Style(style.Padding(8, 10), style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Text(title).Style(style.FontSize(12.5), style.TextColor(p.Ink))
 			detail := fmt.Sprintf(t("找到 %d 项", "%d usages"), len(a.usages))
 			color := p.Faint
 			switch {
@@ -238,23 +244,23 @@ func (a *App) usagesDialog(c *ui.Context) {
 			case len(a.usages) == 0:
 				detail, color = t("没有找到使用处。", "No usages found."), p.Faint
 			}
-			ui.Text(c, detail).FontSize(11).TextColor(color).Shrink(1).MaxLines(1).Ellipsis("…")
+			ui.Text(detail).Style(style.FontSize(11), style.TextColor(color), style.Shrink(1), style.MaxLines(1), style.Ellipsis("…"))
 		})
 		if len(a.usages) == 0 {
 			return
 		}
-		ui.Box(c).Height(1).Background(p.Separator)
+		ui.Box().Style(style.Height(1), style.Background(p.Separator))
 		rows := min(len(a.usages), 10)
 		// A list fills the chosen row with the theme's accent, so the rows
 		// build under a copy of the theme that puts the lavender plate there
 		// and keeps the text in ink, as IDEA lights the row it would open.
-		listTheme := *c.Theme()
-		listTheme.Background = ui.Transparent
+		listTheme := *a.palette.Theme()
+		listTheme.Background = style.Transparent
 		listTheme.Accent, listTheme.AccentText = usageSelection(p), p.Ink
 		listTheme.SurfaceHover = p.Hover
 		listTheme.Radius = 5
-		ui.Themed(c, &listTheme).Padding(2, 4).Children(func() {
-			list := ui.List(c, &ui.ListState{
+		ui.Themed(&listTheme).Style(style.Padding(2, 4)).Children(func() {
+			list := listUI(&listStateUI{
 				Selected: &a.usagesIndex,
 				Key: func(i int) any {
 					u := a.usages[i]
@@ -262,34 +268,35 @@ func (a *App) usagesDialog(c *ui.Context) {
 				},
 			}, len(a.usages), func(i int) {
 				u := a.usages[i]
-				row := ui.Row(c).FillWidth().Height(26).Padding(0, 6).Gap(8).AlignItems(ui.Center)
+				row := ui.Row().Style(style.Width(style.Fill), style.Height(26), style.Padding(0, 6), style.Gap(8), style.Align(style.Center))
 				row.Children(func() {
 					if icon := FileIcon(u.Path, false, false, p.Dark); icon != nil {
-						ui.Image(c, icon).Size(14, 14)
+						ui.Image(icon).Style(style.Width(14), style.Height(14))
 					}
-					ui.Text(c, u.File).Width(126).FontSize(12.5).TextColor(p.Ink).
-						MaxLines(1).Ellipsis("…")
-					ui.Text(c, fmt.Sprintf("%d", u.Line)).Width(38).TextAlign(ui.End).
-						Font(font.Family).FontSize(11).TextColor(p.Faint)
+					ui.Text(u.File).Style(style.Width(126), style.FontSize(12.5), style.TextColor(p.Ink), style.MaxLines(1), style.Ellipsis("…"))
+					ui.Textf("%d", u.Line).Style(style.Width(38), style.TextAlign(style.End), style.Font(font.Family), style.FontSize(11), style.TextColor(p.Faint))
 					// One paragraph, so the space around the name stays where the
 					// line has it, and the plate of the name hugs its glyphs.
-					ui.RichText(c,
-						ui.Span{Text: u.Before, Font: font.Family, Size: 11, Color: p.Ink},
-						ui.Span{Text: u.Match, Font: font.Family, Size: 11, Color: p.Ink,
-							Background: usageMatch(p), Radius: 2},
-						ui.Span{Text: u.After, Font: font.Family, Size: 11, Color: p.Ink},
-					).Grow(1).MinWidth(0).MaxLines(1).Ellipsis("…")
+					ui.RichText(func() {
+						ui.Text(u.Before).Style(style.Font(font.Family), style.FontSize(11), style.TextColor(p.Ink))
+						ui.Text(u.Match).Style(style.Font(font.Family), style.FontSize(11), style.TextColor(p.Ink),
+							style.Background(usageMatch(p)), style.Radius(2))
+
+						ui.Text(u.After).Style(style.Font(font.Family), style.FontSize(11), style.TextColor(p.Ink))
+					}).Style(style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"))
 				})
-				if row.Clicked() {
+				row.OnClick(func() {
 					a.usagesOpen = false
 					a.openUsage(u)
+				})
+			}).Style(style.Height(float32(rows)*26 + 6)).AutoFocus()
+			list.OnShortcut(0, ui.KeyEnter, func() {
+				if a.usagesIndex >= 0 && a.usagesIndex < len(a.usages) {
+					usage := a.usages[a.usagesIndex]
+					a.usagesOpen = false
+					a.openUsage(usage)
 				}
-			}).Height(float32(rows)*26 + 6).AutoFocus()
-			if list.Submitted() && a.usagesIndex >= 0 && a.usagesIndex < len(a.usages) {
-				usage := a.usages[a.usagesIndex]
-				a.usagesOpen = false
-				a.openUsage(usage)
-			}
+			})
 		})
 	})
 }
@@ -372,19 +379,19 @@ func usageLines(usages []readerUsage, name string) {
 
 // usageSelection is the plate of the chosen usage row, as IDEA lights the
 // row it would open.
-func usageSelection(p Palette) ui.Color {
+func usageSelection(p Palette) style.Color {
 	if p.Dark {
-		return ui.RGBA(96, 128, 255, 0.26)
+		return style.RGBA(96, 128, 255, 0.26)
 	}
-	return ui.RGBA(46, 91, 255, 0.12)
+	return style.RGBA(46, 91, 255, 0.12)
 }
 
 // usageMatch is the mark on the name inside the row's line of code.
-func usageMatch(p Palette) ui.Color {
+func usageMatch(p Palette) style.Color {
 	if p.Dark {
-		return ui.RGBA(255, 176, 32, 0.30)
+		return style.RGBA(255, 176, 32, 0.30)
 	}
-	return ui.RGBA(255, 176, 32, 0.40)
+	return style.RGBA(255, 176, 32, 0.40)
 }
 
 // usageLabel shows a usage's path relative to the project when it is inside it.
@@ -426,35 +433,43 @@ func (a *App) beginSymbolRename() {
 }
 
 // renameSymbolDialog edits the name and asks the server for the rename.
-func (a *App) renameSymbolDialog(c *ui.Context) {
+func (a *App) renameSymbolDialog() {
+	watchUI(func() string {
+		return fmt.Sprintf("%t|%t|%t|%s", a.renameOpen, a.renameBusy, a.renameFailed, a.renameStatus)
+	}, func(string) { a.renameSymbolDialogView() })
+}
+
+func (a *App) renameSymbolDialogView() {
 	if !a.renameOpen {
 		return
 	}
 	p := a.palette
-	ui.Modal(c, &a.renameOpen, func() {
-		ui.Column(c).Width(420).Gap(10).Children(func() {
-			ui.Text(c, t("重命名符号", "Rename symbol")).FontSize(15).Bold().TextColor(p.Ink)
-			ui.Text(c, t("输入新的名称。", "Enter the new name.")).FontSize(11).TextColor(p.Muted)
-			input := ui.TextInput(c, &a.renameDraft).AutoFocus().FillWidth()
-			submitted := input.Submitted()
+	modalUI(&a.renameOpen, func() {
+		ui.Column().Style(style.Width(420), style.Gap(10)).Children(func() {
+			ui.Text(t("重命名符号", "Rename symbol")).Style(style.FontSize(15), style.FontWeight(style.Bold), style.TextColor(p.Ink))
+			ui.Text(t("输入新的名称。", "Enter the new name.")).Style(style.FontSize(11), style.TextColor(p.Muted))
+			ui.TextInput(bindUI(&a.renameDraft)).OnSubmit(func() {
+				if !a.renameBusy {
+					a.commitSymbolRename()
+				}
+			}).AutoFocus().Style(style.Width(style.Fill))
+
 			if a.renameStatus != "" {
 				color := p.Muted
 				if a.renameFailed {
 					color = p.Red
 				}
-				ui.Text(c, a.renameStatus).FontSize(11).TextColor(color)
+				ui.Text(a.renameStatus).Style(style.FontSize(11), style.TextColor(color))
 			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
 				if a.renameBusy {
-					ui.Text(c, t("正在重命名…", "Renaming…")).FontSize(11).TextColor(p.Muted)
+					ui.Text(t("正在重命名…", "Renaming…")).Style(style.FontSize(11), style.TextColor(p.Muted))
 					return
 				}
-				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					a.renameOpen = false
-				}
-				if ui.PrimaryButton(c, t("重命名", "Rename")).Clicked() || submitted {
-					a.commitSymbolRename()
-				}
+				})
+				ui.PrimaryButton(t("重命名", "Rename")).OnClick(a.commitSymbolRename)
 			})
 		})
 	})

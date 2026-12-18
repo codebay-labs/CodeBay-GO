@@ -99,10 +99,12 @@ type channelRenderedMsg struct {
 
 // channelsState owns the Channels mode's hub, cached view state, and dialogs.
 type channelsState struct {
+	updates        *ui.Signal[uint64]
 	settingsPushed <-chan struct{}
 	store          *channels.Store
 	hub            *channels.Hub
 
+	revision             uint64
 	list                 []channels.Channel
 	activeID             string
 	activeTopicID        string
@@ -156,7 +158,7 @@ type channelsState struct {
 	// lists holds each topic's virtualized timeline state in the app: the
 	// element's own state goes when the mode changes, which left the reader at
 	// the top.
-	lists          map[string]*ui.ListState     // topicID -> virtualized timeline state
+	lists          map[string]*listStateUI      // topicID -> virtualized timeline state
 	msgRenderCache map[int64]channelRenderedMsg // msgID -> cached cleaned/mention text
 	notePopMsgID   int64                        // message whose footer note popover is open
 	notePopKind    string                       // active note kind filter in popover ("" = all)
@@ -409,6 +411,13 @@ func (a *App) refreshChannelsCache(channelID, topicID string) {
 		return
 	}
 	st.list = list
+	st.revision++
+	a.notifyChannelsUI()
+	defer func() {
+		if st.updates != nil {
+			st.updates.Set(st.revision)
+		}
+	}()
 	if ids, err := st.store.ListKnownSessionIDs(); err == nil {
 		st.sessMu.Lock()
 		if st.knownSessions == nil {

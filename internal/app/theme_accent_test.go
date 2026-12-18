@@ -4,6 +4,7 @@ import (
 	"image/color"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -43,15 +44,16 @@ func TestFocusedFieldRingsInTheChromesInk(t *testing.T) {
 	}{{"light", Light()}, {"dark", Dark()}} {
 		palette := tc.palette
 		var value string
-		view := func(c *ui.Context) {
+		view := func() {
+			c := ui.Current()
 			c.SetTheme(palette.Theme())
-			ui.Column(c).Fill().Background(palette.Surface).Padding(20).Children(func() {
-				ui.TextInput(c, &value).Width(200)
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(palette.Surface), s.Padding(20)).Children(func() {
+				ui.TextInput(bindUI(&value)).Style(s.Width(200))
 			})
 		}
 		tt := ui.NewTester(view, 320, 140)
 		tt.Frame()
-		tt.ClickAt(100, 36)
+		tt.ClickAt(ui.Point{X: 100, Y: 36})
 		tt.Frame()
 
 		// Nothing else is drawn here, so the field's border is the pixel
@@ -66,14 +68,14 @@ func TestFocusedFieldRingsInTheChromesInk(t *testing.T) {
 				}
 			}
 		}
-		if spread(ui.RGB(border.R, border.G, border.B)) > 12 {
+		if spread(s.RGB(border.R, border.G, border.B)) > 12 {
 			t.Errorf("%s: the focused field's border is %v, a colour of its own", tc.name, border)
 		}
 	}
 }
 
 // spread is how far apart a colour's channels are: a neutral is under a few.
-func spread(c ui.Color) int {
+func spread(c s.Color) int {
 	lo, hi := 255, 0
 	for _, v := range []int{int(c.R), int(c.G), int(c.B)} {
 		lo = min(lo, v)

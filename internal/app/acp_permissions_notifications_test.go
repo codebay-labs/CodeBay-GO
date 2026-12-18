@@ -78,7 +78,7 @@ func TestPendingPermissionBarRenders(t *testing.T) {
 	tab.agentPendingPerm = &acpservice.PendingPermission{Kind: "mode", Value: "auto"}
 	a.setActiveRun(tab.ID)
 
-	tt := ui.NewTester(func(c *ui.Context) { a.agentTabView(c, tab) }, 980, 760)
+	tt := ui.NewTester(func() { a.agentTabView(tab) }, 980, 760)
 	tt.Frame()
 
 	joined := strings.Join(tt.Texts(), "\n")
@@ -212,7 +212,7 @@ func TestApprovalSnackbarAndJumpFromCodeMode(t *testing.T) {
 	}
 	tab.agentRequestPending = 1
 
-	tt := ui.NewTester(func(c *ui.Context) { a.appNotifications(c) }, 980, 600)
+	tt := ui.NewTester(func() { a.appNotifications() }, 980, 600)
 	tt.Frame()
 	joined := strings.Join(tt.Texts(), "\n")
 	for _, want := range []string{"需要你的审批", "Refactor API", "Edit router.go", "允许一次", "拒绝", "查看"} {
@@ -279,7 +279,7 @@ func TestChannelApprovalSnackbarDirectApprove(t *testing.T) {
 			},
 		},
 	}
-	tt := ui.NewTester(func(c *ui.Context) { a.appNotifications(c) }, 980, 600)
+	tt := ui.NewTester(func() { a.appNotifications() }, 980, 600)
 	tt.Frame()
 	joined := strings.Join(tt.Texts(), "\n")
 	for _, want := range []string{"频道成员需要审批", "开发", "#研发频道 / 新增报表导出", "$ make test", "允许一次", "拒绝", "查看"} {
@@ -349,7 +349,7 @@ func TestAgentApprovalBarLocalizesOptions(t *testing.T) {
 			},
 		},
 	}
-	tt := ui.NewTester(func(c *ui.Context) { a.agentComposerApprovalBar(c, tab) }, 900, 400)
+	tt := ui.NewTester(func() { a.agentComposerApprovalBar(tab) }, 900, 400)
 	tt.Frame()
 	joined := strings.Join(tt.Texts(), "\n")
 	for _, want := range []string{tr("允许", "Yes"), tr("允许，且不再询问 rtk ls * 命令", "Yes, and don't ask again for rtk ls * commands"), tr("拒绝", "No")} {
@@ -372,8 +372,8 @@ func TestAgentPermissionButtonOnlyRendersForNativeChoices(t *testing.T) {
 	a.palette = Light()
 	tab := a.runs.OpenAgent("p1", "/tmp/work", "deepSeek", "DeepSeek", "DSH")
 	render := func() *ui.Tester {
-		tt := ui.NewTester(func(c *ui.Context) {
-			ui.Row(c).Children(func() { a.agentPermissionButton(c, tab) })
+		tt := ui.NewTester(func() {
+			ui.Row().Children(func() { a.agentPermissionButton(tab) })
 		}, 420, 80)
 		tt.Frame()
 		return tt
@@ -416,7 +416,7 @@ func TestAgentApprovalBarOmitsSyntheticAlwaysAllow(t *testing.T) {
 			},
 		},
 	}
-	tt := ui.NewTester(func(c *ui.Context) { a.agentComposerApprovalBar(c, tab) }, 900, 400)
+	tt := ui.NewTester(func() { a.agentComposerApprovalBar(tab) }, 900, 400)
 	tt.Frame()
 	joined := strings.Join(tt.Texts(), "\n")
 	for _, unwanted := range []string{tr("始终允许", "Always allow"), "Always allow"} {

@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/lsp"
@@ -213,7 +214,7 @@ func (a *App) openLSPLanguageEditor(key string) {
 // saveLSPLanguage writes the draft back and closes the page. A language left
 // at the defaults keeps an object with just the two choices in it, which is
 // what the resolver reads.
-func (a *App) saveLSPLanguage(c *ui.Context, draft *lspLanguageDraft, writeErr *string) {
+func (a *App) saveLSPLanguage(draft *lspLanguageDraft, writeErr *string) {
 	object := map[string]any{
 		"server":        draft.server,
 		"formatter":     draft.formatter,
@@ -234,7 +235,7 @@ func (a *App) saveLSPLanguage(c *ui.Context, draft *lspLanguageDraft, writeErr *
 	if command := strings.TrimSpace(draft.formatCommand); command != "" && draft.formatter == "command" {
 		object["formatCommand"] = command
 	}
-	a.settingsWrite(c, settingsPatch([]string{"lsp", "languages", draft.key}, object), writeErr)
+	a.settingsWrite(settingsPatch([]string{"lsp", "languages", draft.key}, object), writeErr)
 	if *writeErr != "" {
 		return
 	}
@@ -324,18 +325,18 @@ func (a *App) openLSPSettings() {
 
 // settingsLSPPage is a master-detail view: the list of languages and custom
 // servers on the left, the chosen item's editor on the right.
-func (a *App) settingsLSPPage(c *ui.Context, writeErr *string) {
+func (a *App) settingsLSPPage(writeErr *string) {
 	groups := lsp.Groups()
 	servers := lspSettingsServers(a.settingsValues)
 	a.ensureLSPSelection(groups, servers)
-	root := ui.Column(c).Grow(1).MinHeight(0).Gap(12)
-	query := ui.Local(root, "lsp-search", func() string { return "" })
+	root := ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Gap(12))
+	query := settingsLocal(a, "lsp-search", func() string { return "" })
 	root.Children(func() {
-		a.settingsLSPHeader(c, writeErr)
-		ui.Row(c).Grow(1).MinHeight(0).Gap(16).AlignItems(ui.Stretch).Children(func() {
-			a.settingsLSPList(c, groups, servers, query, writeErr)
-			ui.Scroll(c.Key("lsp-detail-scroll:" + a.lspSelected)).Grow(1).MinWidth(0).MinHeight(0).PaddingEnd(6).Children(func() {
-				a.settingsLSPDetail(c, writeErr)
+		a.settingsLSPHeader(writeErr)
+		ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Gap(16), s.Align(s.Stretch)).Children(func() {
+			a.settingsLSPList(groups, servers, query, writeErr)
+			ui.ScrollView().Key("lsp-detail-scroll:"+a.lspSelected).Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.PaddingEnd(6)).Children(func() {
+				a.settingsLSPDetail(writeErr)
 			})
 		})
 	})
@@ -388,134 +389,140 @@ func (a *App) ensureLSPSelection(groups []lsp.LanguageGroup, servers []lspServer
 
 // settingsLSPHeader is the page title with the global language-service switch
 // beside it.
-func (a *App) settingsLSPHeader(c *ui.Context, writeErr *string) {
+func (a *App) settingsLSPHeader(writeErr *string) {
 	p := a.settingsPalette()
 	enabled := settingsBool(a.settingsValues, true, "editor", "lsp")
 	changed := false
-	row := ui.Row(c).Gap(16).AlignItems(ui.Center).Tooltip(t("关掉后文件按纯文本编辑，不再启动任何服务器", "Off edits files as plain text and starts no server"))
-	row.PaddingY(3).PaddingStart(8).PaddingEnd(4).Radius(8)
+	row := ui.Row().Style(s.Gap(16), s.Align(s.Center)).Tooltip(t("关掉后文件按纯文本编辑，不再启动任何服务器", "Off edits files as plain text and starts no server"))
+	row.Style(s.PaddingY(3), s.PaddingStart(8), s.PaddingEnd(4), s.Radius(8))
 	row.Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, t("语言服务", "Language Servers")).FontSize(20).Bold().TextColor(p.Ink)
-			ui.Text(c, t("补全、跳转、诊断和格式化都来自语言服务器。认识的服务器装好即用，其它语言可以自己加一个。",
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			ui.Text(t("语言服务", "Language Servers")).Style(s.FontSize(20), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+			ui.Text(t("补全、跳转、诊断和格式化都来自语言服务器。认识的服务器装好即用，其它语言可以自己加一个。",
 				"Completion, navigation, diagnostics and formatting come from a language server. The ones below start once installed; for anything else, add your own.")).
-				FontSize(12.5).TextColor(p.Muted).MaxLines(1).Ellipsis("…")
+				Style(s.FontSize(12.5), s.TextColor(p.Muted), s.MaxLines(1), s.Ellipsis("…"))
 		})
-		ui.Row(c).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, t("启用语言服务", "Enable Language Servers")).FontSize(12.5).TextColor(p.Ink)
-			if a.settingsSwitch(c, &enabled).Changed() {
+		ui.Row().Style(s.NoShrink(true), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(t("启用语言服务", "Enable Language Servers")).Style(s.FontSize(12.5), s.TextColor(p.Ink))
+			a.settingsSwitch(&enabled).OnChange(func() {
 				changed = true
-				a.settingsWrite(c, settingsPatch([]string{"editor", "lsp"}, enabled), writeErr)
-			}
+				a.settingsWrite(settingsPatch([]string{"editor", "lsp"}, enabled), writeErr)
+			})
 		})
 	})
-	if !changed && row.Clicked() {
-		enabled = !enabled
-		a.settingsWrite(c, settingsPatch([]string{"editor", "lsp"}, enabled), writeErr)
-	}
+	row.OnClick(func() {
+		if !changed {
+			enabled = !enabled
+			a.settingsWrite(settingsPatch([]string{"editor", "lsp"}, enabled), writeErr)
+		}
+	})
 }
 
 // settingsLSPList is the left column: search, the language and custom-server
 // rows, and the manual-install card pinned under them.
-func (a *App) settingsLSPList(c *ui.Context, groups []lsp.LanguageGroup, servers []lspServerSetting, query *string, writeErr *string) {
+func (a *App) settingsLSPList(groups []lsp.LanguageGroup, servers []lspServerSetting, query *string, writeErr *string) {
 	p := a.settingsPalette()
 	enabled := settingsBool(a.settingsValues, true, "editor", "lsp")
-	q := strings.ToLower(strings.TrimSpace(*query))
-	match := func(parts ...string) bool {
-		if q == "" {
-			return true
-		}
-		for _, part := range parts {
-			if strings.Contains(strings.ToLower(part), q) {
-				return true
-			}
-		}
-		return false
-	}
-	ui.Column(c).Width(settingsLSPListWidth).Shrink(0).Gap(10).Children(func() {
-		ui.Column(c).Grow(1).MinHeight(0).Background(p.Surface).Border(1, p.Hairline).Radius(12).Clip().Children(func() {
-			ui.Row(c).Padding(8).Gap(6).AlignItems(ui.Center).Children(func() {
+	ui.Column().Style(s.Width(settingsLSPListWidth), s.NoShrink(true), s.Gap(10)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Radius(12), s.Overflow(s.Clip)).Children(func() {
+			ui.Row().Style(s.Padding(8), s.Gap(6), s.Align(s.Center)).Children(func() {
 				if svg := Chrome("search"); svg != nil {
-					ui.Icon(c, svg).Size(12, 12).TextColor(p.Muted)
+					ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.Muted))
 				}
-				ui.TextInput(c, query).Placeholder(t("搜索语言或服务器", "Search languages or servers")).
-					FontSize(12).Height(28).Grow(1).MinWidth(0).Background(p.Chip).Border(1, p.Hairline).Radius(7).PaddingX(8)
+				ui.TextInput(bindUI(query)).Placeholder(t("搜索语言或服务器", "Search languages or servers")).
+					Style(s.FontSize(12), s.Height(28), s.Grow(1), s.MinWidth(0), s.Background(p.Chip), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Radius(7), s.Padding(0, 8, 0, 8))
 			})
-			ui.Box(c).Height(0.5).Background(p.Separator)
-			ui.Scroll(c.Key("lsp-list-scroll")).Grow(1).MinHeight(0).Children(func() {
-				ui.Column(c).Padding(6).Gap(1).Children(func() {
-					section := func(title string) {
-						ui.Text(c, title).FontSize(11).TextColor(p.Label).PaddingStart(8).PaddingTop(6).PaddingBottom(2)
+			ui.Box().Style(s.Height(0.5), s.Background(p.Separator))
+			ui.ScrollView().Key("lsp-list-scroll").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
+				watchUI(func() string { return *query }, func(q string) {
+					q = strings.ToLower(strings.TrimSpace(q))
+					match := func(parts ...string) bool {
+						if q == "" {
+							return true
+						}
+						for _, part := range parts {
+							if strings.Contains(strings.ToLower(part), q) {
+								return true
+							}
+						}
+						return false
 					}
-					displayed := 0
-					// Custom servers sit above the built-ins: a server someone
-					// added is one they still want to tweak or remove.
-					customHeader := false
-					for _, server := range servers {
-						if !match(server.ID, server.Name, server.Command, strings.Join(server.Args, " "), strings.Join(server.Extensions, " "), server.LanguageID) {
-							continue
+					ui.Column().Style(s.Padding(6), s.Gap(1)).Children(func() {
+						section := func(title string) {
+							ui.Text(title).Style(s.FontSize(11), s.TextColor(p.Label), s.PaddingStart(8), s.PaddingTop(6), s.PaddingBottom(2))
 						}
-						if !customHeader {
-							section(t("自定义服务器", "Custom Servers"))
-							customHeader = true
+						displayed := 0
+						// Custom servers sit above the built-ins: a server someone
+						// added is one they still want to tweak or remove.
+						customHeader := false
+						for _, server := range servers {
+							if !match(server.ID, server.Name, server.Command, strings.Join(server.Args, " "), strings.Join(server.Extensions, " "), server.LanguageID) {
+								continue
+							}
+							if !customHeader {
+								section(t("自定义服务器", "Custom Servers"))
+								customHeader = true
+							}
+							displayed++
+							a.settingsLSPListServerRow(server, writeErr)
 						}
-						displayed++
-						a.settingsLSPListServerRow(c, server, writeErr)
-					}
-					langHeader := false
-					for _, group := range groups {
-						parts := append([]string{group.Name, group.Key, strings.Join(group.Extensions, " ")}, group.Extensions...)
-						for _, spec := range group.Candidates {
-							parts = append(parts, spec.Name, spec.Command, spec.ID)
+						langHeader := false
+						for _, group := range groups {
+							parts := append([]string{group.Name, group.Key, strings.Join(group.Extensions, " ")}, group.Extensions...)
+							for _, spec := range group.Candidates {
+								parts = append(parts, spec.Name, spec.Command, spec.ID)
+							}
+							if !match(parts...) {
+								continue
+							}
+							if !langHeader {
+								section(t("语言", "Languages"))
+								langHeader = true
+							}
+							displayed++
+							a.settingsLSPListLanguageRow(group, enabled, writeErr)
 						}
-						if !match(parts...) {
-							continue
+						if displayed == 0 {
+							ui.Text(t("没有匹配的语言或服务器", "No matching language or server")).
+								Style(s.FontSize(11.5), s.TextColor(p.Faint), s.Padding(8))
 						}
-						if !langHeader {
-							section(t("语言", "Languages"))
-							langHeader = true
-						}
-						displayed++
-						a.settingsLSPListLanguageRow(c, group, enabled, writeErr)
-					}
-					if displayed == 0 {
-						ui.Text(c, t("没有匹配的语言或服务器", "No matching language or server")).
-							FontSize(11.5).TextColor(p.Faint).Padding(8)
-					}
+					})
 				})
 			})
-			ui.Box(c).Height(0.5).Background(p.Separator)
-			a.settingsLSPListAddRow(c, writeErr)
+			ui.Box().Style(s.Height(0.5), s.Background(p.Separator))
+			a.settingsLSPListAddRow(writeErr)
 		})
-		a.settingsLSPManualCard(c)
+		a.settingsLSPManualCard()
 	})
 }
 
 // settingsLSPListLanguageRow is one language in the left list, with the state of
 // the server it would start right now.
-func (a *App) settingsLSPListLanguageRow(c *ui.Context, group lsp.LanguageGroup, enabled bool, writeErr *string) {
+func (a *App) settingsLSPListLanguageRow(group lsp.LanguageGroup, enabled bool, writeErr *string) {
 	p := a.settingsPalette()
 	selected := a.lspSelected == "lang:"+group.Key
-	row := ui.Row(c).PaddingY(6).PaddingStart(8).PaddingEnd(8).Radius(8).Gap(8).AlignItems(ui.Center)
+	row := ui.Row().Style(s.Padding(6, 0, 6, 0), s.PaddingStart(8), s.PaddingEnd(8), s.Radius(8), s.Gap(8), s.Align(s.Center))
 	if selected {
-		row.Background(p.Selection)
-	} else if row.Hovered() {
-		row.Background(p.Hover)
+		row.Style(s.Background(p.Selection))
+	} else {
+		row.Style(s.Hover(s.Background(p.Hover)))
 	}
 	settings := lsp.SettingsForLanguage(group.Key)
 	badge, tone := a.lspLanguageBadge(group, settings, enabled)
 	row.Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-			ui.Text(c, group.Name).FontSize(12.5).TextColor(p.Ink).SingleLine().Ellipsis("…").Tooltip(group.Name)
-			ui.Text(c, strings.Join(group.Extensions, " ")).FontSize(10.5).TextColor(p.Faint).SingleLine().Ellipsis("…")
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+			ui.Text(group.Name).Style(s.FontSize(12.5), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…")).Tooltip(group.Name)
+			ui.Text(strings.Join(group.Extensions, " ")).Style(s.FontSize(10.5), s.TextColor(p.Faint), s.SingleLine(true), s.Ellipsis("…"))
 		})
-		a.settingsPill(c, badge, tone)
+		a.settingsPill(badge, tone)
 	})
-	if row.Clicked() && !selected {
-		a.openLSPLanguageEditor(group.Key)
-		a.lspDraftGen++
-		*writeErr = ""
-	}
+	row.OnClick(func() {
+		if !selected {
+			a.openLSPLanguageEditor(group.Key)
+			a.lspDraftGen++
+			*writeErr = ""
+		}
+	})
 }
 
 // lspLanguageBadge says whether a language has a server installed, is missing
@@ -535,54 +542,56 @@ func (a *App) lspLanguageBadge(group lsp.LanguageGroup, settings lsp.LanguageSet
 }
 
 // settingsLSPListServerRow is one hand-added server in the left list.
-func (a *App) settingsLSPListServerRow(c *ui.Context, server lspServerSetting, writeErr *string) {
+func (a *App) settingsLSPListServerRow(server lspServerSetting, writeErr *string) {
 	p := a.settingsPalette()
 	selected := a.lspSelected == "server:"+server.ID
-	row := ui.Row(c).PaddingY(6).PaddingStart(8).PaddingEnd(8).Radius(8).Gap(8).AlignItems(ui.Center)
+	row := ui.Row().Style(s.Padding(6, 0, 6, 0), s.PaddingStart(8), s.PaddingEnd(8), s.Radius(8), s.Gap(8), s.Align(s.Center))
 	if selected {
-		row.Background(p.Selection)
-	} else if row.Hovered() {
-		row.Background(p.Hover)
+		row.Style(s.Background(p.Selection))
+	} else {
+		row.Style(s.Hover(s.Background(p.Hover)))
 	}
 	row.Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-			ui.Text(c, server.Name).FontSize(12.5).TextColor(p.Ink).SingleLine().Ellipsis("…").Tooltip(server.Name)
-			ui.Text(c, strings.Join(server.Extensions, " ")).FontSize(10.5).TextColor(p.Faint).SingleLine().Ellipsis("…")
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+			ui.Text(server.Name).Style(s.FontSize(12.5), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…")).Tooltip(server.Name)
+			ui.Text(strings.Join(server.Extensions, " ")).Style(s.FontSize(10.5), s.TextColor(p.Faint), s.SingleLine(true), s.Ellipsis("…"))
 		})
-		a.settingsPill(c, t("自定义", "Custom"), "neutral")
+		a.settingsPill(t("自定义", "Custom"), "neutral")
 	})
-	if row.Clicked() && !selected {
-		draft := server
-		a.lspSelected = "server:" + server.ID
-		a.lspEdit = &draft
-		a.lspNew = false
-		a.lspLanguage = nil
-		a.lspDraftGen++
-		*writeErr = ""
-	}
+	row.OnClick(func() {
+		if !selected {
+			draft := server
+			a.lspSelected = "server:" + server.ID
+			a.lspEdit = &draft
+			a.lspNew = false
+			a.lspLanguage = nil
+			a.lspDraftGen++
+			*writeErr = ""
+		}
+	})
 }
 
 // settingsLSPListAddRow is the left list's way into a new custom server.
-func (a *App) settingsLSPListAddRow(c *ui.Context, writeErr *string) {
+func (a *App) settingsLSPListAddRow(writeErr *string) {
 	p := a.settingsPalette()
 	selected := a.lspSelected == "new"
-	row := ui.Row(c).PaddingY(7).PaddingStart(8).PaddingEnd(8).Radius(8).Gap(6).AlignItems(ui.Center)
+	row := ui.Row().Style(s.Padding(7, 0, 7, 0), s.PaddingStart(8), s.PaddingEnd(8), s.Radius(8), s.Gap(6), s.Align(s.Center))
 	if selected {
-		row.Background(p.Selection)
-	} else if row.Hovered() {
-		row.Background(p.Hover)
+		row.Style(s.Background(p.Selection))
+	} else {
+		row.Style(s.Hover(s.Background(p.Hover)))
 	}
 	row.Children(func() {
 		if svg := Chrome("plus"); svg != nil {
-			ui.Icon(c, svg).Size(12, 12).TextColor(p.Muted)
+			ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.Muted))
 		}
 		color := p.Muted
 		if selected {
 			color = p.Ink
 		}
-		ui.Text(c, t("添加语言服务器", "Add Language Server")).FontSize(12).TextColor(color).Grow(1).SingleLine()
+		ui.Text(t("添加语言服务器", "Add Language Server")).Style(s.FontSize(12), s.TextColor(color), s.Grow(1), s.SingleLine(true))
 	})
-	if row.Clicked() {
+	row.OnClick(func() {
 		draft := lspServerSetting{}
 		a.lspSelected = "new"
 		a.lspEdit = &draft
@@ -590,134 +599,137 @@ func (a *App) settingsLSPListAddRow(c *ui.Context, writeErr *string) {
 		a.lspLanguage = nil
 		a.lspDraftGen++
 		*writeErr = ""
-	}
+	})
 }
 
 // settingsLSPManualCard is the pinned footer of the left column.
-func (a *App) settingsLSPManualCard(c *ui.Context) {
+func (a *App) settingsLSPManualCard() {
+	c := ui.Current()
 	p := a.settingsPalette()
-	ui.Column(c).Background(p.Surface).Border(1, p.Hairline).Radius(12).Padding(10).Gap(4).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, t("手动安装", "Install By Hand")).FontSize(12).TextColor(p.Ink).Grow(1).SingleLine()
-			if a.settingsSmallButton(c, t("复制说明", "Copy Instructions"), "ghost") {
+	ui.Column().Style(s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Radius(12), s.Padding(10), s.Gap(4)).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(t("手动安装", "Install By Hand")).Style(s.FontSize(12), s.TextColor(p.Ink), s.Grow(1), s.SingleLine(true))
+			a.settingsSmallButton(t("复制说明", "Copy Instructions"), "ghost").OnClick(func() {
 				c.WriteClipboard(lspInstallGuide())
 				a.status = t("安装说明已复制。", "The install instructions are on the clipboard.")
-			}
+			})
 		})
-		ui.Text(c, t("包管理器里没有时，装好后把命令和扩展名加进来",
+		ui.Text(t("包管理器里没有时，装好后把命令和扩展名加进来",
 			"When no package manager on this machine has it, install it and add the command and extensions")).
-			FontSize(10.5).TextColor(p.Faint).MaxLines(2)
+			Style(s.FontSize(10.5), s.TextColor(p.Faint), s.MaxLines(2))
 	})
 }
 
 // settingsLSPDetail draws the right pane for the item the list picked.
-func (a *App) settingsLSPDetail(c *ui.Context, writeErr *string) {
+func (a *App) settingsLSPDetail(writeErr *string) {
 	if a.lspSelected == "new" || strings.HasPrefix(a.lspSelected, "server:") {
 		if a.lspEdit != nil {
-			a.settingsLSPCustomDetail(c, a.lspEdit, a.lspNew, writeErr)
+			a.settingsLSPCustomDetail(a.lspEdit, a.lspNew, writeErr)
 		}
 		return
 	}
 	if strings.HasPrefix(a.lspSelected, "lang:") {
 		key := strings.TrimPrefix(a.lspSelected, "lang:")
 		if group, ok := lsp.GroupByKey(key); ok && a.lspLanguage != nil {
-			a.settingsLSPLanguageDetail(c, group, a.lspLanguage, writeErr)
+			a.settingsLSPLanguageDetail(group, a.lspLanguage, writeErr)
 		}
 	}
 }
 
 // settingsLSPLanguageDetail configures one language: its server, the executable
 // and environment it starts with, and how its files are formatted.
-func (a *App) settingsLSPLanguageDetail(c *ui.Context, group lsp.LanguageGroup, draft *lspLanguageDraft, writeErr *string) {
+func (a *App) settingsLSPLanguageDetail(group lsp.LanguageGroup, draft *lspLanguageDraft, writeErr *string) {
 	p := a.settingsPalette()
-	root := ui.Column(c)
-	dirty := ui.Local(root, "lsp-language-draft:"+draft.key+":"+strconv.Itoa(a.lspDraftGen), func() lspLanguageDraft { return *draft })
+	root := ui.Column()
+	dirty := settingsLocal(a, "lsp-language-draft:"+draft.key+":"+strconv.Itoa(a.lspDraftGen), func() lspLanguageDraft { return *draft })
 	form := *dirty
 	settings := lsp.SettingsForLanguage(draft.key)
-	root.Gap(10).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, group.Name).FontSize(20).Bold().TextColor(p.Ink).SingleLine().Ellipsis("…").Shrink(0)
-			ui.Text(c, strings.Join(group.Extensions, "  ")).FontSize(12).TextColor(p.Faint).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+	root.Style(s.Gap(10)).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(group.Name).Style(s.FontSize(20), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…"), s.NoShrink(true))
+			ui.Text(strings.Join(group.Extensions, "  ")).Style(s.FontSize(12), s.TextColor(p.Faint), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0))
 			badge, tone := a.lspLanguageBadge(group, settings, settingsBool(a.settingsValues, true, "editor", "lsp"))
-			a.settingsPill(c, badge, tone)
+			a.settingsPill(badge, tone)
 		})
-		a.settingsSectionHead(c, t("语言服务器", "Language Servers"), nil)
-		a.settingsGroup(c, func() {
-			a.settingsLSPAutoRow(c, group, dirty)
+		a.settingsSectionHead(t("语言服务器", "Language Servers"), nil)
+		a.settingsGroup(func() {
+			a.settingsLSPAutoRow(group, dirty)
 			for _, spec := range group.Candidates {
-				a.settingsLSPCandidateRow(c, spec, dirty)
+				a.settingsLSPCandidateRow(spec, dirty)
 			}
-			a.settingsLSPNoneRow(c, dirty)
+			a.settingsLSPNoneRow(dirty)
 		})
-		a.settingsSectionHead(c, t("启动", "Launch"), nil)
-		a.settingsGroup(c, func() {
-			a.settingsRow(c, t("可执行文件", "Executable"),
+		a.settingsSectionHead(t("启动", "Launch"), nil)
+		a.settingsGroup(func() {
+			a.settingsRow(t("可执行文件", "Executable"),
 				t("留空自动查找；SDK 自带的可写绝对路径", "Empty finds it for you; an SDK's own binary can be a path"), func() {
 					command := form.command
-					if a.settingsInput(c, &command, t("自动检测", "Auto"), lspFieldWidth).Changed() {
+					a.settingsInput(&command, t("自动检测", "Auto"), lspFieldWidth).OnChange(func() {
 						dirty.command = command
-					}
+					})
 				})
-			a.settingsRow(c, t("启动参数", "Arguments"), t("按空格切分，可留空", "Split on spaces. Optional."), func() {
+			a.settingsRow(t("启动参数", "Arguments"), t("按空格切分，可留空", "Split on spaces. Optional."), func() {
 				args := form.args
-				if a.settingsInput(c, &args, "--stdio", lspFieldWidth).Changed() {
+				a.settingsInput(&args, "--stdio", lspFieldWidth).OnChange(func() {
 					dirty.args = args
-				}
+				})
 			})
-			a.settingsRow(c, t("环境变量", "Environment"),
+			a.settingsRow(t("环境变量", "Environment"),
 				t("每行一个 NAME=VALUE，GOROOT、GOPATH 这类 SDK 路径写在这里", "One NAME=VALUE per line; an SDK's GOROOT or GOPATH goes here"), func() {
 					env := form.env
-					if ui.TextArea(c, &env).Height(70).Width(lspFieldWidth).Placeholder("GOROOT=/usr/local/go").FontSize(12).Background(p.Surface).Border(1, p.Edge).Radius(7).Padding(8).Changed() {
+					field := bindUI(&env)
+					ui.TextArea(field).OnChange(func() { env = field.Peek() }).Placeholder("GOROOT=/usr/local/go").Style(s.Height(70), s.Width(lspFieldWidth), s.FontSize(12), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Edge), s.Radius(7), s.Padding(8)).OnChange(func() {
 						dirty.env = env
-					}
+					})
 				})
 		})
-		a.settingsSectionHead(c, t("格式化", "Formatting"), nil)
-		a.settingsGroup(c, func() {
-			a.settingsRow(c, t("格式化器", "Formatter"), t("保存和「格式化文件」都用它", "Used by save and Format File alike"), func() {
-				a.settingsValueMenu(c, dirty.formatter, formatterChoices(), func(value string) {
+		a.settingsSectionHead(t("格式化", "Formatting"), nil)
+		a.settingsGroup(func() {
+			a.settingsRow(t("格式化器", "Formatter"), t("保存和「格式化文件」都用它", "Used by save and Format File alike"), func() {
+				a.settingsValueMenu(dirty.formatter, formatterChoices(), func(value string) {
 					dirty.formatter = value
+					a.refreshSettings()
 				})
 			})
 			if dirty.formatter == "command" {
-				a.settingsRow(c, t("格式化命令", "Format Command"),
+				a.settingsRow(t("格式化命令", "Format Command"),
 					t("从标准输入读、写到标准输出；{file} 换成文件路径", "Reads stdin, writes stdout; {file} becomes the path"), func() {
 						command := form.formatCommand
-						if a.settingsInput(c, &command, "gofumpt", lspFieldWidth).Changed() {
+						a.settingsInput(&command, "gofumpt", lspFieldWidth).OnChange(func() {
 							dirty.formatCommand = command
-						}
+						})
 					})
 			}
 		})
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Spacer(c)
-			if a.settingsSmallButton(c, t("取消", "Cancel"), "ghost") {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Spacer()
+			a.settingsSmallButton(t("取消", "Cancel"), "ghost").OnClick(func() {
 				a.openLSPLanguageEditor(draft.key)
 				a.lspDraftGen++
 				*writeErr = ""
-			}
-			if a.settingsSmallButton(c, t("保存", "Save"), "primary") {
-				a.saveLSPLanguage(c, dirty, writeErr)
-			}
+			})
+			a.settingsSmallButton(t("保存", "Save"), "primary").OnClick(func() {
+				a.saveLSPLanguage(dirty, writeErr)
+			})
 		})
-		a.settingsFooter(c, t("保存后正在运行的服务器会重启；环境变量只在启动时读一次。",
+		a.settingsFooter(t("保存后正在运行的服务器会重启；环境变量只在启动时读一次。",
 			"A running server restarts when this is saved; the environment is read once, at start."))
 	})
 }
 
 // lspRowSeparator draws the hairline between the LSP detail rows, sharing the
 // settingsRow counter so the first row of a group has none.
-func (a *App) lspRowSeparator(c *ui.Context) {
+func (a *App) lspRowSeparator() {
 	if a.settingsRows > 0 {
-		ui.Box(c).Height(0.5).Background(a.settingsPalette().Separator)
+		ui.Box().Style(s.Height(0.5), s.Background(a.settingsPalette().Separator))
 	}
 	a.settingsRows++
 }
 
 // settingsLSPAutoRow selects the automatic server choice.
-func (a *App) settingsLSPAutoRow(c *ui.Context, group lsp.LanguageGroup, draft *lspLanguageDraft) {
+func (a *App) settingsLSPAutoRow(group lsp.LanguageGroup, draft *lspLanguageDraft) {
 	p := a.settingsPalette()
-	a.lspRowSeparator(c)
+	a.lspRowSeparator()
 	autoPath := ""
 	for _, spec := range group.Candidates {
 		if executable, ok := lsp.Installed(spec); ok {
@@ -725,90 +737,90 @@ func (a *App) settingsLSPAutoRow(c *ui.Context, group lsp.LanguageGroup, draft *
 			break
 		}
 	}
-	ui.Row(c).PaddingY(9).PaddingStart(14).PaddingEnd(14).MinHeight(36).Gap(10).AlignItems(ui.Center).Children(func() {
-		ui.Radio(c, &draft.server, "auto", "")
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, t("自动", "Auto")).FontSize(13).TextColor(p.Ink).SingleLine()
-			ui.Text(c, t("按顺序使用第一个装好的服务器", "Takes the first installed server in order")).FontSize(11).TextColor(p.Faint).MaxLines(1).Ellipsis("…")
+	ui.Row().Style(s.Padding(9, 0, 9, 0), s.PaddingStart(14), s.PaddingEnd(14), s.MinHeight(36), s.Gap(10), s.Align(s.Center)).Children(func() {
+		ui.Radio(bindUI(&draft.server), "auto", "")
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			ui.Text(t("自动", "Auto")).Style(s.FontSize(13), s.TextColor(p.Ink), s.SingleLine(true))
+			ui.Text(t("按顺序使用第一个装好的服务器", "Takes the first installed server in order")).Style(s.FontSize(11), s.TextColor(p.Faint), s.MaxLines(1), s.Ellipsis("…"))
 		})
 		if autoPath != "" {
-			ui.Text(c, autoPath).FontSize(10.5).TextColor(p.Green).MaxWidth(180).SingleLine().Ellipsis("…").Tooltip(autoPath)
+			ui.Text(autoPath).Style(s.FontSize(10.5), s.TextColor(p.Green), s.MaxWidth(180), s.SingleLine(true), s.Ellipsis("…")).Tooltip(autoPath)
 		} else {
-			ui.Text(c, t("未安装", "Not installed")).FontSize(10.5).TextColor(p.Amber).Shrink(0)
+			ui.Text(t("未安装", "Not installed")).Style(s.FontSize(10.5), s.TextColor(p.Amber), s.NoShrink(true))
 		}
 	})
 }
 
 // settingsLSPCandidateRow is one built-in server for this language: choosing it
 // is the radio, installing it is the button beside its state.
-func (a *App) settingsLSPCandidateRow(c *ui.Context, spec *lsp.ServerSpec, draft *lspLanguageDraft) {
+func (a *App) settingsLSPCandidateRow(spec *lsp.ServerSpec, draft *lspLanguageDraft) {
 	p := a.settingsPalette()
-	a.lspRowSeparator(c)
-	ui.Row(c).PaddingY(9).PaddingStart(14).PaddingEnd(14).MinHeight(36).Gap(10).AlignItems(ui.Center).Children(func() {
-		ui.Radio(c, &draft.server, spec.ID, "")
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, spec.Name).FontSize(13).TextColor(p.Ink).SingleLine().Ellipsis("…").Tooltip(spec.Name)
-			ui.Text(c, strings.Join(spec.Extensions, "  ")).FontSize(11).TextColor(p.Faint).MaxLines(1).Ellipsis("…")
+	a.lspRowSeparator()
+	ui.Row().Style(s.Padding(9, 0, 9, 0), s.PaddingStart(14), s.PaddingEnd(14), s.MinHeight(36), s.Gap(10), s.Align(s.Center)).Children(func() {
+		ui.Radio(bindUI(&draft.server), spec.ID, "")
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			ui.Text(spec.Name).Style(s.FontSize(13), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…")).Tooltip(spec.Name)
+			ui.Text(strings.Join(spec.Extensions, "  ")).Style(s.FontSize(11), s.TextColor(p.Faint), s.MaxLines(1), s.Ellipsis("…"))
 		})
-		a.settingsLSPServerActions(c, spec)
+		a.settingsLSPServerActions(spec)
 	})
 }
 
 // settingsLSPNoneRow selects running no server for this language.
-func (a *App) settingsLSPNoneRow(c *ui.Context, draft *lspLanguageDraft) {
+func (a *App) settingsLSPNoneRow(draft *lspLanguageDraft) {
 	p := a.settingsPalette()
-	a.lspRowSeparator(c)
-	ui.Row(c).PaddingY(9).PaddingStart(14).PaddingEnd(14).MinHeight(36).Gap(10).AlignItems(ui.Center).Children(func() {
-		ui.Radio(c, &draft.server, "none", "")
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, t("不使用语言服务器", "No Language Server")).FontSize(13).TextColor(p.Ink).SingleLine()
-			ui.Text(c, t("按纯文本编辑，不启动任何服务器", "Edit as plain text; start no server")).FontSize(11).TextColor(p.Faint).MaxLines(1).Ellipsis("…")
+	a.lspRowSeparator()
+	ui.Row().Style(s.Padding(9, 0, 9, 0), s.PaddingStart(14), s.PaddingEnd(14), s.MinHeight(36), s.Gap(10), s.Align(s.Center)).Children(func() {
+		ui.Radio(bindUI(&draft.server), "none", "")
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			ui.Text(t("不使用语言服务器", "No Language Server")).Style(s.FontSize(13), s.TextColor(p.Ink), s.SingleLine(true))
+			ui.Text(t("按纯文本编辑，不启动任何服务器", "Edit as plain text; start no server")).Style(s.FontSize(11), s.TextColor(p.Faint), s.MaxLines(1), s.Ellipsis("…"))
 		})
 	})
 }
 
 // settingsLSPServerActions shows whether spec is installed, and the way to get
 // it when it is not.
-func (a *App) settingsLSPServerActions(c *ui.Context, spec *lsp.ServerSpec) {
+func (a *App) settingsLSPServerActions(spec *lsp.ServerSpec) {
+	c := ui.Current()
 	p := a.settingsPalette()
 	if executable, ok := lsp.Installed(spec); ok {
-		ui.Text(c, shorten(executable.Command)).FontSize(10.5).TextColor(p.Green).
-			MaxWidth(180).SingleLine().Ellipsis("…").Tooltip(executable.Command)
+		ui.Text(shorten(executable.Command)).Style(s.FontSize(10.5), s.TextColor(p.Green), s.MaxWidth(180), s.SingleLine(true), s.Ellipsis("…")).Tooltip(executable.Command)
 		return
 	}
 	if a.lspInstallSpec == spec && a.lspInstallBusy {
-		ui.Text(c, t("安装中…", "Installing…")).FontSize(10.5).TextColor(p.Muted).Shrink(0)
+		ui.Text(t("安装中…", "Installing…")).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.NoShrink(true))
 		return
 	}
-	ui.Row(c).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
+	ui.Row().Style(s.NoShrink(true), s.Gap(6), s.Align(s.Center)).Children(func() {
 		if a.lspInstallSpec == spec && a.lspInstallFailed {
-			ui.Text(c, a.lspInstallStatus).FontSize(10).TextColor(p.Red).Shrink(0)
+			ui.Text(a.lspInstallStatus).Style(s.FontSize(10), s.TextColor(p.Red), s.NoShrink(true))
 		} else {
-			ui.Text(c, t("未安装", "Not installed")).FontSize(10.5).TextColor(p.Amber).Shrink(0)
+			ui.Text(t("未安装", "Not installed")).Style(s.FontSize(10.5), s.TextColor(p.Amber), s.NoShrink(true))
 		}
 		argv, installable := lsp.InstallPlan(spec)
 		if !installable {
-			if a.settingsSmallButton(c, t("复制命令", "Copy Command"), "plain") {
+			a.settingsSmallButton(t("复制命令", "Copy Command"), "plain").OnClick(func() {
 				c.WriteClipboard(lsp.InstallHint(spec))
 				a.status = t("安装命令已复制。", "The install command is on the clipboard.")
-			}
+			})
 			return
 		}
 		label := t("安装", "Install")
 		if a.lspInstallSpec == spec && a.lspInstallFailed {
 			label = t("重试", "Retry")
 		}
-		ui.Row(c).Shrink(0).Tooltip(strings.Join(argv, " ")).Children(func() {
-			if a.settingsSmallButton(c, label, "primary") {
+		ui.Row().Style(s.NoShrink(true)).Tooltip(strings.Join(argv, " ")).Children(func() {
+			a.settingsSmallButton(label, "primary").OnClick(func() {
 				a.installLSPFromSettings(spec)
-			}
+			})
 		})
 	})
 }
 
 // settingsLSPCustomDetail adds or edits one hand-added server in the detail
 // pane.
-func (a *App) settingsLSPCustomDetail(c *ui.Context, draft *lspServerSetting, isNew bool, writeErr *string) {
+func (a *App) settingsLSPCustomDetail(draft *lspServerSetting, isNew bool, writeErr *string) {
 	p := a.settingsPalette()
 	title := t("添加语言服务器", "Add Language Server")
 	if !isNew {
@@ -817,57 +829,57 @@ func (a *App) settingsLSPCustomDetail(c *ui.Context, draft *lspServerSetting, is
 			title = draft.Command
 		}
 	}
-	root := ui.Column(c)
+	root := ui.Column()
 	key := "lsp-server-draft:new:" + strconv.Itoa(a.lspDraftGen)
 	if !isNew {
 		key = "lsp-server-draft:" + draft.ID + ":" + strconv.Itoa(a.lspDraftGen)
 	}
-	dirty := ui.Local(root, key, func() lspServerSetting { return *draft })
+	dirty := settingsLocal(a, key, func() lspServerSetting { return *draft })
 	server := *dirty
-	root.Gap(10).Children(func() {
-		ui.Column(c).Gap(2).Children(func() {
-			ui.Text(c, title).FontSize(20).Bold().TextColor(p.Ink).SingleLine().Ellipsis("…")
-			ui.Text(c, t("CodeBay 以 stdio 启动这个命令，把它回的话当作语言服务画进编辑器。",
+	root.Style(s.Gap(10)).Children(func() {
+		ui.Column().Style(s.Gap(2)).Children(func() {
+			ui.Text(title).Style(s.FontSize(20), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…"))
+			ui.Text(t("CodeBay 以 stdio 启动这个命令，把它回的话当作语言服务画进编辑器。",
 				"CodeBay starts this command over stdio and treats its answers as a language server.")).
-				FontSize(12).TextColor(p.Muted).MaxLines(2)
+				Style(s.FontSize(12), s.TextColor(p.Muted), s.MaxLines(2))
 		})
-		a.settingsSectionHead(c, t("启动", "Launch"), nil)
-		a.settingsGroup(c, func() {
-			a.lspTextField(c, t("名称", "Name"), t("列表里显示的名字，留空用命令名", "Shown in the list; empty uses the command"),
+		a.settingsSectionHead(t("启动", "Launch"), nil)
+		a.settingsGroup(func() {
+			a.lspTextField(t("名称", "Name"), t("列表里显示的名字，留空用命令名", "Shown in the list; empty uses the command"),
 				"sourcekit-lsp", &server.Name, &dirty.Name)
-			a.lspTextField(c, t("命令", "Command"), t("命令名或绝对路径，和终端里能跑的一样", "A command on PATH or an absolute path, as it runs in your shell"),
+			a.lspTextField(t("命令", "Command"), t("命令名或绝对路径，和终端里能跑的一样", "A command on PATH or an absolute path, as it runs in your shell"),
 				"sourcekit-lsp, or /usr/local/bin/zls", &server.Command, &dirty.Command)
 			args := strings.Join(server.Args, " ")
-			a.settingsRow(c, t("参数", "Arguments"), t("按空格切分，可留空", "Split on spaces. Optional."), func() {
-				if a.settingsInput(c, &args, "--stdio", lspFieldWidth).Changed() {
+			a.settingsRow(t("参数", "Arguments"), t("按空格切分，可留空", "Split on spaces. Optional."), func() {
+				a.settingsInput(&args, "--stdio", lspFieldWidth).OnChange(func() {
 					dirty.Args = splitArguments(args)
-				}
+				})
 			})
 			extensions := strings.Join(server.Extensions, ", ")
-			a.settingsRow(c, t("扩展名", "Extensions"), t("逗号分隔，点可省略；决定接管哪些文件", "Comma separated, dot optional; decides which files it takes"), func() {
-				if a.settingsInput(c, &extensions, ".swift, .h", lspFieldWidth).Changed() {
+			a.settingsRow(t("扩展名", "Extensions"), t("逗号分隔，点可省略；决定接管哪些文件", "Comma separated, dot optional; decides which files it takes"), func() {
+				a.settingsInput(&extensions, ".swift, .h", lspFieldWidth).OnChange(func() {
 					dirty.Extensions = normalizeLSPExtensions(splitCommas(extensions))
-				}
+				})
 			})
-			a.lspTextField(c, t("语言 ID", "Language Id"), t("发给服务器的语言标识，留空用第一个扩展名", "Language id sent to the server; empty uses the first extension"),
+			a.lspTextField(t("语言 ID", "Language Id"), t("发给服务器的语言标识，留空用第一个扩展名", "Language id sent to the server; empty uses the first extension"),
 				"swift", &server.LanguageID, &dirty.LanguageID)
 		})
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			if !isNew {
-				if a.settingsSmallButton(c, t("移除", "Remove"), "danger") {
-					a.removeLSPServer(c, server, writeErr)
-				}
+				a.settingsSmallButton(t("移除", "Remove"), "danger").OnClick(func() {
+					a.removeLSPServer(server, writeErr)
+				})
 			}
-			ui.Spacer(c)
-			if a.settingsSmallButton(c, t("取消", "Cancel"), "ghost") {
+			ui.Spacer()
+			a.settingsSmallButton(t("取消", "Cancel"), "ghost").OnClick(func() {
 				a.cancelLSPCustom(isNew, *draft)
 				*writeErr = ""
-			}
-			if a.settingsSmallButton(c, t("保存", "Save"), "primary") {
-				a.saveLSPDraft(c, server, dirty, writeErr)
-			}
+			})
+			a.settingsSmallButton(t("保存", "Save"), "primary").OnClick(func() {
+				a.saveLSPDraft(server, dirty, writeErr)
+			})
 		})
-		a.settingsFooter(c, lspInstallGuide())
+		a.settingsFooter(lspInstallGuide())
 	})
 }
 
@@ -886,7 +898,7 @@ func (a *App) cancelLSPCustom(isNew bool, original lspServerSetting) {
 }
 
 // saveLSPDraft validates the editor and writes the list back.
-func (a *App) saveLSPDraft(c *ui.Context, server lspServerSetting, draft *lspServerSetting, writeErr *string) {
+func (a *App) saveLSPDraft(server lspServerSetting, draft *lspServerSetting, writeErr *string) {
 	saved := *draft
 	saved.Extensions = normalizeLSPExtensions(saved.Extensions)
 	if strings.TrimSpace(saved.Command) == "" {
@@ -921,7 +933,7 @@ func (a *App) saveLSPDraft(c *ui.Context, server lspServerSetting, draft *lspSer
 		}
 		servers = append(servers, saved)
 	}
-	a.settingsWrite(c, settingsPatch([]string{"lsp", "servers"}, lspServersValue(servers)), writeErr)
+	a.settingsWrite(settingsPatch([]string{"lsp", "servers"}, lspServersValue(servers)), writeErr)
 	if *writeErr != "" {
 		return
 	}
@@ -942,7 +954,7 @@ func lspServerIDTaken(servers []lspServerSetting, id string) bool {
 }
 
 // removeLSPServer drops one row and leaves the rest alone.
-func (a *App) removeLSPServer(c *ui.Context, server lspServerSetting, writeErr *string) {
+func (a *App) removeLSPServer(server lspServerSetting, writeErr *string) {
 	servers := lspSettingsServers(a.settingsValues)
 	kept := make([]lspServerSetting, 0, len(servers))
 	for _, other := range servers {
@@ -951,7 +963,7 @@ func (a *App) removeLSPServer(c *ui.Context, server lspServerSetting, writeErr *
 		}
 		kept = append(kept, other)
 	}
-	a.settingsWrite(c, settingsPatch([]string{"lsp", "servers"}, lspServersValue(kept)), writeErr)
+	a.settingsWrite(settingsPatch([]string{"lsp", "servers"}, lspServersValue(kept)), writeErr)
 	if *writeErr != "" {
 		return
 	}
@@ -1011,12 +1023,12 @@ func lspInstallGuide() string {
 // lspFieldWidth is the control column width of the LSP detail forms.
 const lspFieldWidth float32 = 260
 
-func (a *App) lspTextField(c *ui.Context, title, note, placeholder string, current, dirty *string) {
+func (a *App) lspTextField(title, note, placeholder string, current, dirty *string) {
 	value := *current
-	a.settingsRow(c, title, note, func() {
-		if a.settingsInput(c, &value, placeholder, lspFieldWidth).Changed() {
+	a.settingsRow(title, note, func() {
+		a.settingsInput(&value, placeholder, lspFieldWidth).OnChange(func() {
 			*dirty = value
-		}
+		})
 	})
 }
 

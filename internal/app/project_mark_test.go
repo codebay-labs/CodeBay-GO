@@ -37,15 +37,15 @@ func TestLocalProjectCanBeRenamed(tst *testing.T) {
 	state.projectList = []projects.Project{{ID: "a", Name: "Alpha", Path: tst.TempDir()}}
 	state.activeProject = "b" // not the selected row: the pencil must show on any row
 	state.projectMenuOpen = true
-	tt := ui.NewTester(func(c *ui.Context) {
-		state.projectMenuRow(c, state.projectList[0], false)
+	tt := ui.NewTester(func() {
+		state.projectMenuRow(state.projectList[0], false)
 	}, 240, 32)
 	tt.Frame()
 	row, ok := tt.Find("Alpha")
 	if !ok {
 		tst.Fatalf("project row missing: %v", tt.Texts())
 	}
-	tt.Move(row.X+row.W/2, row.Y+row.H/2)
+	tt.MoveTo(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
 	tt.Frame()
 	if err := tt.Click(t("重命名", "Rename")); err != nil {
 		tst.Fatalf("a local project has no rename affordance: %v; texts = %v", err, tt.Texts())

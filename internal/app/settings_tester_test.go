@@ -46,7 +46,9 @@ func TestSettingsSheetSmoke(t *testing.T) {
 			t.Fatalf("missing %q; texts = %v", want, texts)
 		}
 	}
-	state.settingsPage = settingsPageIndex("projects")
+	if err := st.Click("项目"); err != nil {
+		t.Fatal(err)
+	}
 	st.Frame()
 	if err := st.Click("自动扫描会话"); err != nil {
 		t.Fatal(err)
@@ -60,7 +62,9 @@ func TestSettingsSheetSmoke(t *testing.T) {
 		t.Errorf("autoScan = %v, want false after the click", doc.Values["autoScan"])
 	}
 
-	state.settingsPage = settingsPageIndex("general")
+	if err := st.Click("通用"); err != nil {
+		t.Fatal(err)
+	}
 	st.Frame()
 	if !st.HasText("浅色") {
 		t.Fatalf("appearance row missing; texts = %v", st.Texts())
@@ -95,7 +99,9 @@ func TestSettingsWriteFailureShowsInFooter(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(file), 0o755) })
 	st := ui.NewTester(state.settingsWindowView, 720, 640)
-	state.settingsPage = settingsPageIndex("projects")
+	if err := st.Click("项目"); err != nil {
+		t.Fatal(err)
+	}
 	st.Frame()
 	if err := st.Click("自动扫描会话"); err != nil {
 		t.Fatal(err)
@@ -106,5 +112,39 @@ func TestSettingsWriteFailureShowsInFooter(t *testing.T) {
 			return
 		}
 	}
-	t.Fatalf("no write error in the footer: %v", tt.Texts())
+	t.Fatalf("no write error in the footer: %v", st.Texts())
+}
+
+func TestSettingsTitleClearsTheTrafficLights(t *testing.T) {
+	settingsTestHome(t)
+	state := New()
+	st := ui.NewTester(state.settingsWindowView, settingsWindowWidth, settingsWindowHeight)
+	st.Frame()
+	r, ok := st.Find("CodeBay Go")
+	if !ok {
+		t.Fatal("settings title missing")
+	}
+	if r.X < 80 {
+		t.Fatalf("settings title starts at x=%v, want at least 80 DIPs clear of the traffic lights", r.X)
+	}
+}
+
+func TestSettingsLiveAppearance(t *testing.T) {
+	settingsTestHome(t)
+	state := New()
+	st := ui.NewTester(state.settingsWindowView, 1060, 720)
+	st.Frame()
+	for _, tc := range []struct{ label, mode string }{{"深色", "dark"}, {"浅色", "light"}} {
+		if err := st.Click(tc.label); err != nil {
+			t.Fatal(err)
+		}
+		st.Frame()
+		doc, err := settings.Open(paths.SettingsFile()).Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if doc.Values["appearance"] != tc.mode || state.palette.Dark != (tc.mode == "dark") || state.settingsPainted != state.settingsSkin() {
+			t.Fatalf("appearance=%v dark=%t painted=%s want=%s", doc.Values["appearance"], state.palette.Dark, state.settingsPainted, state.settingsSkin())
+		}
+	}
 }

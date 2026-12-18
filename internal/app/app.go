@@ -16,6 +16,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -107,6 +108,7 @@ type App struct {
 	modeFace       [5]int
 	channels       *channelsState
 	draft          string
+	draftSignal    *ui.Signal[string]
 	draftAgent     string
 	draftWorkspace string
 	// processStart is when this app process began; daemon sessions older than
@@ -269,11 +271,14 @@ type App struct {
 	pick *filePickState
 
 	// Palette workstream.
-	paletteOpen    bool
-	paletteQuery   string
-	paletteIndex   int
-	paletteRefocus bool
-	paletteState   any
+	paletteOpen     bool
+	paletteVisible  *ui.Signal[bool]
+	paletteRevision *ui.Signal[int]
+	terminalFocus   ui.Element
+	paletteQuery    string
+	paletteIndex    int
+	paletteRefocus  bool
+	paletteState    any
 
 	// Reader workstream: the file preview shown instead of the terminal.
 	previewPath string
@@ -379,6 +384,7 @@ type App struct {
 	folderDir     string
 	folderRoot    string
 	folderAnchor  ui.Element
+	folderAnchors map[string]ui.Element
 	folderEntries []folderEntry
 	folderErr     string
 	// lspCardOpen is the language servers card, anchored under the footer chip
@@ -488,12 +494,15 @@ type App struct {
 
 	// stateMu serialises a headless render with the goroutines that post into
 	// it: without a window there is no main-thread queue to do it for us.
-	stateMu sync.Mutex
+	stateMu       sync.Mutex
+	modelRevision *ui.Signal[int]
+	channelUIRev  *ui.Signal[uint64]
+	modelContext  *ui.Context
 }
 
 // New builds the app state and reads what is on disk.
 func New() *App {
-	a := &App{
+	a := &App{remoteLogScroll: *ui.NewScrollState(),
 		processStart:   time.Now(),
 		windowFocused:  true,
 		notifiedKeys:   map[string]bool{},
@@ -534,12 +543,15 @@ func New() *App {
 // post runs fn on the main thread, or at once when no window is attached yet.
 func (a *App) post(fn func()) {
 	if a.win != nil {
-		a.win.Update(fn)
+		a.win.Update(func() { fn(); a.refreshModel() })
 		return
 	}
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
 	fn()
+	if c := a.modelContext; c != nil {
+		c.Post(a.refreshModel)
+	}
 }
 
 // Attach binds the window and loads the stored data.
@@ -1362,7 +1374,7 @@ func (a *App) openShell(dir string) {
 }
 
 // toggleRail folds or opens the drawer beside the activity rail.
-func (a *App) toggleRail() { a.railCollapsed = !a.railCollapsed }
+func (a *App) toggleRail() { a.railCollapsed = !a.railCollapsed; a.refreshModel() }
 
 // ExpandForRender opens a project by name and waits for its scan, for the
 // headless render harness.
@@ -1405,7 +1417,7 @@ func (a *App) SetGitPaneForRender(pane int) {
 }
 
 // ClosePaletteForRender closes the palette, for the headless harness.
-func (a *App) ClosePaletteForRender() { a.paletteOpen = false }
+func (a *App) ClosePaletteForRender() { a.setPaletteOpen(false) }
 
 // AttachWindow gives the view the window it draws into.
 func (a *App) AttachWindow(window *mygo.Window) { a.window = window }
@@ -1621,7 +1633,7 @@ func splitLineAndColumn(link string) (string, int) {
 }
 
 // tabShortcuts selects a tab by ⌘⌥number: plain ⌘1..3 belongs to the modes.
-func (a *App) tabShortcuts(c *ui.Context) {
+func (a *App) tabShortcuts() {
 	tabs := a.mainTabs()
 	if a.mode() == workspace.Code {
 		tabs = a.editorTabs()
@@ -1631,13 +1643,15 @@ func (a *App) tabShortcuts(c *ui.Context) {
 		if i >= len(tabs) {
 			return
 		}
-		if c.Shortcut(ui.Cmd|ui.Alt, key) {
+		ui.Shortcut(ui.Cmd|ui.Alt, key, func() {
 			a.setActiveRun(tabs[i].ID)
-			return
-		}
+		})
+
 	}
-	if len(tabs) > 0 && c.Shortcut(ui.Cmd|ui.Alt, ui.Key9) {
-		a.setActiveRun(tabs[len(tabs)-1].ID)
+	if len(tabs) > 0 {
+		ui.Shortcut(ui.Cmd|ui.Alt, ui.Key9, func() {
+			a.setActiveRun(tabs[len(tabs)-1].ID)
+		})
 	}
 }
 
@@ -1657,102 +1671,168 @@ func (a *App) syncWindowTitle() {
 }
 
 // View builds the window.
-func (a *App) View(c *ui.Context) {
+func (a *App) View() {
+	c := ui.Current()
+	a.stateMu.Lock()
+	a.modelContext = c
+	a.stateMu.Unlock()
+	ui.OnCleanup(func() {
+		a.stateMu.Lock()
+		if a.modelContext == c {
+			a.modelContext = nil
+		}
+		a.stateMu.Unlock()
+	})
+	a.applyWindowTheme(c)
+	// Remount the workspace and its scoped shortcuts only on navigation or theme changes.
+	type route struct {
+		mode         workspace.Mode
+		project, tab string
+		appearance   string
+		dark, cover  bool
+		remote       string
+	}
+	current := func() route {
+		tab := a.runs.Get(a.activeTab)
+		dark := a.palette.Dark
+		if a.appearance == "system" {
+			// Polled before layout; the theme getter itself is reactive for styles.
+			dark = ui.Untrack(func() bool { return c.Theme().Dark })
+		}
+		return route{a.mode(), a.activeProject, a.activeTab, a.appearance, dark, tab != nil && tab.cover, a.remoteUIKey()}
+	}
+	watchModel(a, current, func(v route) {
+		a.applyWindowTheme(c)
+		if a.appearance == "system" {
+			v.dark = ui.Untrack(func() bool { return c.Theme().Dark })
+		}
+		a.workspaceView(v.dark)
+	})
+}
+
+// applyWindowTheme publishes the current palette to the window's reactive theme.
+func (a *App) applyWindowTheme(c *ui.Context) {
+	if a.appearance == "system" {
+		light, dark := PaletteFor("system", false), PaletteFor("system", true)
+		lt, dt := a.terminalThemePair()
+		if lt != nil {
+			light = light.onGround(lt.Background)
+		}
+		if dt != nil {
+			dark = dark.onGround(dt.Background)
+		}
+		c.SetThemes(light.Theme(), dark.Theme())
+	} else {
+		c.SetTheme(a.palette.Theme())
+	}
+}
+
+func (a *App) workspaceView(dark bool) {
 	if a.win == nil {
-		// The headless harness renders off the main thread: hold the posts
-		// still for the frame rather than reading a map mid-write.
 		a.stateMu.Lock()
 		defer a.stateMu.Unlock()
 	}
-	if a.appearance == "system" {
-		if dark := c.Theme().Dark; dark != a.systemDark {
-			a.systemDark = dark
-			a.palette = PaletteFor("system", dark).onGround(a.terminalGround())
-		}
+	if a.appearance == "system" && dark != a.systemDark {
+		a.systemDark = dark
+		a.palette = PaletteFor("system", dark).onGround(a.terminalGround())
 	}
-	c.SetTheme(a.palette.Theme())
-	a.tabShortcuts(c)
+	a.tabShortcuts()
 	// ⌘1/2/3/4 switch modes; no menu item carries them, so answering here is
 	// the only answer. ⌘B folds the drawer -- while the editor has focus its
 	// own ⌘B binding (go to definition) consumes the chord first.
 	for i, key := range []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4} {
-		if c.Shortcut(ui.Cmd, key) {
+		ui.Shortcut(ui.Cmd, key, func() {
 			a.navigate(railModes[i])
-		}
+		})
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyB) {
+	ui.Shortcut(ui.Cmd, ui.KeyB, func() {
 		a.toggleRail()
-	}
+	})
 	switch a.mode() {
 	case workspace.Git:
-		if c.Shortcut(ui.Cmd, ui.KeyR) {
+		ui.Shortcut(ui.Cmd, ui.KeyR, func() {
 			a.refreshWorkbench()
-		}
-		if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyK) {
+		})
+		ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyK, func() {
 			a.ensureWorkbench()
 			a.openWBPushModal(nil)
-		}
-		if c.Shortcut(ui.Cmd, ui.KeyT) {
+		})
+		ui.Shortcut(ui.Cmd, ui.KeyT, func() {
 			a.ensureWorkbench()
 			a.openWBUpdateModal()
-		}
-		if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyEnter) {
+		})
+		ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyEnter, func() {
 			a.ensureWorkbench()
 			a.wbCommit(true)
-		} else if c.Shortcut(ui.Cmd, ui.KeyEnter) {
+		})
+		ui.Shortcut(ui.Cmd, ui.KeyEnter, func() {
 			a.ensureWorkbench()
 			a.wbCommit(false)
-		}
+		})
+
 	case workspace.Code:
-		if c.Shortcut(ui.Cmd, ui.KeyL) {
+		ui.Shortcut(ui.Cmd, ui.KeyL, func() {
 			a.quoteEditor(a.readerActive)
-		}
-		if project, ok := a.project(a.activeProject); ok && c.Shortcut(ui.Cmd, ui.KeyR) {
-			a.refreshPanels(project)
-		}
+		})
+		ui.Shortcut(ui.Cmd, ui.KeyR, func() {
+			if project, ok := a.project(a.activeProject); ok {
+				a.refreshPanels(project)
+			}
+		})
 	case workspace.Channels:
 		if _, top, ok := a.activeTopic(); ok && strings.TrimSpace(*a.channels.draftPtr(top.ID)) == "" {
-			if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyEnter) {
+			ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyEnter, func() {
 				a.channelQuickApproveActive("allow_always")
-			} else if c.Shortcut(ui.Cmd, ui.KeyEnter) {
+			})
+			ui.Shortcut(ui.Cmd, ui.KeyEnter, func() {
 				a.channelQuickApproveActive("allow_once")
-			} else if c.Shortcut(ui.Cmd, ui.KeyBackspace) {
+			})
+			ui.Shortcut(ui.Cmd, ui.KeyBackspace, func() {
 				a.channelQuickApproveActive("reject")
-			}
+			})
+
 		}
 	}
 	// Diff file-chain navigation (⌘⌥← / ⌘⌥→) whenever a diff tab or preview diff is visible.
 	if a.diffChainActive() {
-		if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyLeft) {
+		ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyLeft, func() {
 			a.stepDiffChain(-1)
-		}
-		if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyRight) {
+		})
+		ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyRight, func() {
 			a.stepDiffChain(1)
-		}
+		})
 	}
-	if a.returnTo.active && c.Shortcut(ui.Cmd, ui.KeyBracketLeft) {
-		a.returnFromAnchor()
+	if a.returnTo.active {
+		ui.Shortcut(ui.Cmd, ui.KeyBracketLeft, func() {
+			a.returnFromAnchor()
+		})
 	}
-	if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyBracketRight) {
+	ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyBracketRight, func() {
 		a.jumpToPendingApproval(1)
-	}
-	if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyBracketLeft) {
+	})
+	ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyBracketLeft, func() {
 		a.jumpToPendingApproval(-1)
-	}
-	if a.quota != nil && a.quota.open && c.Shortcut(0, ui.KeyEscape) {
-		if a.quota.editing {
-			a.quota.editing = false
-		} else {
-			a.quota.open = false
+	})
+	ui.Shortcut(0, ui.KeyEscape, func() {
+		if a.quota != nil && a.quota.open {
+			if a.quota.editing {
+				a.quota.editing = false
+			} else {
+				a.quota.open = false
+			}
 		}
+	})
+	ui.Shortcut(0, ui.KeyEscape, func() {
+		if tab := a.activeExpandedInspectorTab(); tab != nil {
+			tab.agentInspectorExpanded = false
+		}
+	})
+	if !a.platformReady {
+		ui.Shortcut(ui.Cmd, ui.KeyW, func() {
+			a.closeFrontTab()
+		})
 	}
-	if tab := a.activeExpandedInspectorTab(); tab != nil && c.Shortcut(0, ui.KeyEscape) {
-		tab.agentInspectorExpanded = false
-	}
-	if !a.platformReady && c.Shortcut(ui.Cmd, ui.KeyW) {
-		a.closeFrontTab()
-	}
-	if c.Shortcut(ui.Cmd, ui.KeyF) {
+	ui.Shortcut(ui.Cmd, ui.KeyF, func() {
 		if a.mode() == workspace.Code {
 			if state := a.readerFindState(); state != nil {
 				// While a file is open, Cmd+F searches it, as in any editor.
@@ -1771,90 +1851,132 @@ func (a *App) View(c *ui.Context) {
 				a.closeFind(a.runs.Get(a.activeTab))
 			}
 		}
-	}
+	})
 	// With the menu bar installed these chords belong to its items: answering
 	// them here too would toggle twice for one press.
-	if !a.platformReady && c.Shortcut(ui.Cmd, ui.KeyBackslash) {
-		a.toggleRail()
+	if !a.platformReady {
+		ui.Shortcut(ui.Cmd, ui.KeyBackslash, func() {
+			a.toggleRail()
+		})
 	}
 	// Code-group editor chords stay scoped to Code mode so they never fire
 	// against a background reader tab while working in Agent or Git.
-	if a.mode() == workspace.Code && a.previewPath != "" {
-		if c.Shortcut(ui.Cmd, ui.KeyS) {
-			a.savePreview()
+	ui.Shortcut(ui.Cmd, ui.KeyS, func() {
+		if a.mode() != workspace.Code || a.previewPath == "" {
+			return
 		}
-		if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyL) {
-			a.formatPreview()
+		a.savePreview()
+	})
+	ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyL, func() {
+		if a.mode() != workspace.Code || a.previewPath == "" {
+			return
 		}
-		if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyO) {
-			a.organizeImportsPreview()
+		a.formatPreview()
+	})
+	ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyO, func() {
+		if a.mode() != workspace.Code || a.previewPath == "" {
+			return
 		}
-		if c.Shortcut(ui.Shift, ui.KeyF6) {
-			a.beginSymbolRename()
+		a.organizeImportsPreview()
+	})
+	ui.Shortcut(ui.Shift, ui.KeyF6, func() {
+		if a.mode() != workspace.Code || a.previewPath == "" {
+			return
 		}
-		if c.Shortcut(ui.Alt, ui.KeyF7) {
-			a.findUsages()
+		a.beginSymbolRename()
+	})
+	ui.Shortcut(ui.Alt, ui.KeyF7, func() {
+		if a.mode() != workspace.Code || a.previewPath == "" {
+			return
 		}
-		if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyLeft) {
-			a.navigateBack()
+		a.findUsages()
+	})
+	ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyLeft, func() {
+		if a.mode() != workspace.Code || a.previewPath == "" {
+			return
 		}
-		if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyRight) {
-			a.navigateForward()
+		a.navigateBack()
+	})
+	ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyRight, func() {
+		if a.mode() != workspace.Code || a.previewPath == "" {
+			return
 		}
-	}
-	if a.findOpen && c.Shortcut(ui.Cmd, ui.KeyEscape) {
+		a.navigateForward()
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyEscape, func() {
+		if !a.findOpen {
+			return
+		}
 		a.closeFind(a.runs.Get(a.activeTab))
+	})
+	if !a.platformReady {
+		ui.Shortcut(ui.Cmd, ui.KeyK, func() {
+			a.setPaletteOpen(!a.paletteOpen)
+			a.paletteIndex = 0
+		})
 	}
-	if !a.platformReady && c.Shortcut(ui.Cmd, ui.KeyK) {
-		a.paletteOpen = !a.paletteOpen
-		a.paletteIndex = 0
-	}
-	if c.Shortcut(ui.Shift|ui.Cmd, ui.KeyG) {
+	ui.Shortcut(ui.Shift|ui.Cmd, ui.KeyG, func() {
 		a.switchMode(workspace.Git)
-	}
+	})
 	// The window sits on one unified atmospheric backdrop: the activity rail
 	// carries its own rail ground, while the sidebar drawer and the
 	// workspace+dock card float above the backdrop with matching rounded corners.
-	ui.Row(c).Fill().Background(a.windowGround()).
-		Draw(func(p *ui.Painter, r ui.Rect) { a.drawWindowBackdrop(p, r) }).
-		AlignItems(ui.Stretch).Children(func() {
-		a.workspaceBody(c)
-	})
-	a.remotePasswordModal(c)
-	a.settingsOverlay(c)
-	a.paletteOverlay(c)
-	a.quotaPopover(c)
-	a.imagePreviewDialog(c)
-	a.filePickDialog(c)
-	a.lspInstallDialog(c)
-	a.usagesDialog(c)
-	a.renameSymbolDialog(c)
-	a.gutterMenu(c)
-	a.folderPanel(c)
-	a.lspServersPanel(c)
-	a.dockDialogs(c)
-	a.wbAllModals(c)
-	a.channelsModals(c)
-	a.channelPolicyModals(c)
+	ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(a.windowGround()), style.Align(style.Stretch)).Draw(func(p *ui.Painter, r ui.Rect) { a.drawWindowBackdrop(p, r) }).
+		Children(func() {
+			a.workspaceBody()
+		})
+	a.remotePasswordModal()
+	a.settingsOverlay()
+	a.paletteOverlay()
+	a.quotaPopover()
+	a.imagePreviewDialog()
+	a.filePickDialog()
+	a.lspInstallDialog()
+	a.usagesDialog()
+	a.renameSymbolDialog()
+	a.gutterMenu()
+	a.folderPanel()
+	a.lspServersPanel()
+	a.dockDialogs()
+	a.wbAllModals()
+	a.channelsModals()
+	a.channelPolicyModals()
 	a.syncWindowTitle()
 	a.refreshAgentPulseFlag()
 
-	a.appNotifications(c)
+	a.appNotifications()
 }
 
 // errorToasts turns the pending error line into a toast and draws the window's
 // toasts (without approval snackbars, for the separate settings window).
-func (a *App) errorToasts(c *ui.Context) { a.windowNotifications(c, false) }
+func (a *App) errorToasts() { a.windowNotifications(false) }
 
 // appNotifications draws the main window's unified notification layer:
 // ordinary alerts float top-right, pending approvals snackbar bottom-right.
-func (a *App) appNotifications(c *ui.Context) { a.windowNotifications(c, true) }
+func (a *App) appNotifications() { a.windowNotifications(true) }
 
 // windowNotifications turns the pending error line into a toast and draws the
 // window's toasts. The viewport lets the pointer through, so the page stays
 // clickable while a notification shows, and ordinary toasts leave on their own
 // timer instead of waiting for a close click.
-func (a *App) windowNotifications(c *ui.Context, approvals bool) {
+func (a *App) windowNotifications(approvals bool) {
+	watchUI(func() string {
+		var b strings.Builder
+		b.WriteString(a.err)
+		b.WriteByte(0)
+		if approvals {
+			fmt.Fprintf(&b, "%v:%s:%v", a.mode(), a.activeTab, a.showsAgent())
+			tabs, _ := a.pendingApprovalSummary()
+			for _, ot := range tabs {
+				fmt.Fprintf(&b, "|%s:%v:%d:%v:%d:%s", ot.ID, ot.agentRequest != nil, ot.agentRequestPending, ot.agentElicit != nil, ot.agentElicitPending, ot.agentStatus)
+			}
+		}
+		return b.String()
+	}, func(string) { a.windowNotificationsView(approvals) })
+}
+
+func (a *App) windowNotificationsView(approvals bool) {
+	c := ui.Current()
 	if a.err != "" {
 		msg := a.err
 		a.err = ""
@@ -1867,44 +1989,39 @@ func (a *App) windowNotifications(c *ui.Context, approvals bool) {
 		c.AddToast(ui.Toast{ID: "app-error", Title: title, Description: desc, Type: "error", Timeout: 8 * time.Second})
 	}
 	p := a.palette
-	ui.ToastViewportBase(c, func(viewport ui.Element, toasts []ui.Toast) {
-		viewport.Padding(16).Justify(ui.Start).AlignItems(ui.End).Gap(8)
-		for _, ts := range toasts {
-			tb := ui.ToastBase(c, ts)
-			ink, icon := p.Brand, "note"
-			switch ts.Type {
-			case "success":
-				ink, icon = p.Green, "check"
-			case "error":
-				ink, icon = p.Red, "alert"
-			}
-			tb.Root.Row().Gap(10).Padding(10, 12).Radius(12).MinWidth(240).MaxWidth(380).
-				Background(p.Surface).Border(1, mixColor(p.Hairline, ink, 0.28)).
-				Shadow(0, 12, 32, 0, p.CardShadow).
-				AlignItems(ui.Start).Children(func() {
-				ui.Row(c).Size(24, 24).Radius(7).Justify(ui.Center).AlignItems(ui.Center).
-					Background(mixColor(p.Surface, ink, 0.14)).Children(func() {
-					if svg := Chrome(icon); svg != nil {
-						ui.Icon(c, svg).Size(12, 12).TextColor(ink)
-					}
-				})
-				ui.Column(c).Grow(1).Gap(2).Children(func() {
-					ui.Text(c, ts.Title).FontSize(12).FontWeight(600).TextColor(p.Ink)
-					if ts.Description != "" {
-						ui.Text(c, ts.Description).FontSize(11).TextColor(p.Muted).MaxLines(4)
-					}
-				})
-				tb.CloseButton().Label(t("关闭", "Close")).Width(18).Height(18).Radius(9).Shrink(0).Children(func() {
-					if svg := Chrome("x"); svg != nil {
-						ui.Icon(c, svg).Size(9, 9).TextColor(p.Faint)
-					}
-				})
+	ui.ToastViewportBase(func(viewport ui.Element) {
+		viewport.Style(style.Padding(16), style.Justify(style.Start), style.Align(style.End), style.Gap(8)).PassThrough(true)
+	}, func(tb ui.ToastParts) {
+		ts := tb.Toast
+		ink, icon := p.Brand, "note"
+		switch ts.Type {
+		case "success":
+			ink, icon = p.Green, "check"
+		case "error":
+			ink, icon = p.Red, "alert"
+		}
+		tb.Root.Style(style.Direction(style.Horizontal), style.Gap(10), style.Padding(10, 12), style.Radius(12), style.MinWidth(240), style.MaxWidth(380), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(mixColor(p.Hairline, ink, 0.28)), style.Shadow(style.BoxShadow{Y: 12, Blur: 32, Color: p.CardShadow}), style.Align(style.Start)).Children(func() {
+			ui.Row().Style(style.Width(24), style.Height(24), style.Radius(7), style.Justify(style.Center), style.Align(style.Center), style.Background(mixColor(p.Surface, ink, 0.14))).Children(func() {
+				if svg := Chrome(icon); svg != nil {
+					ui.Icon(svg).Style(style.Width(12), style.Height(12), style.TextColor(ink))
+				}
 			})
-		}
-		if approvals {
-			a.approvalSnackbars(c)
-		}
+			ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
+				ui.Text(ts.Title).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Ink))
+				if ts.Description != "" {
+					ui.Text(ts.Description).Style(style.FontSize(11), style.TextColor(p.Muted), style.MaxLines(4))
+				}
+			})
+			tb.CloseButton().Label(t("关闭", "Close")).Style(style.Width(18), style.Height(18), style.Radius(9), style.Shrink(0)).Children(func() {
+				if svg := Chrome("x"); svg != nil {
+					ui.Icon(svg).Style(style.Width(9), style.Height(9), style.TextColor(p.Faint))
+				}
+			})
+		})
 	})
+	if approvals {
+		a.approvalSnackbars()
+	}
 }
 
 // dataDir is where user data lives, for the settings and reveal actions.

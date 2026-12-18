@@ -7,9 +7,9 @@ import "testing"
 func TestAgentMarkColours(t *testing.T) {
 	light := Light()
 	cases := map[string]uint32{
-		"claudeCode": 0xD97757,
-		"codex":      0x10A37F,
-		"openCode":   0x18181B,
+		"claudeCode":  0xD97757,
+		"codex":       0x10A37F,
+		"openCode":    0x18181B,
 		"deepSeek":    0x4D6BFE,
 		"antigravity": 0x4285F4,
 		"omp":         0xF59E0B,

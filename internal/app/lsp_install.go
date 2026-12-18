@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/lsp"
@@ -211,60 +212,66 @@ func (a *App) CloseLSPInstallForRender() {
 }
 
 // lspInstallDialog is the consent and progress window for one install.
-func (a *App) lspInstallDialog(c *ui.Context) {
+func (a *App) lspInstallDialog() {
+	watchUI(func() string {
+		return fmt.Sprintf("%t|%p|%t|%t|%s|%d", a.lspInstallOpen, a.lspInstallSpec, a.lspInstallBusy, a.lspInstallFailed, a.lspInstallStatus, len(a.lspInstallCommand))
+	}, func(string) { a.lspInstallDialogView() })
+}
+
+func (a *App) lspInstallDialogView() {
+	c := ui.Current()
 	if !a.lspInstallOpen {
 		return
 	}
 	p := a.palette
 	spec := a.lspInstallSpec
-	ui.Modal(c, &a.lspInstallOpen, func() {
-		ui.Column(c).Width(480).Gap(10).Children(func() {
+	modalUI(&a.lspInstallOpen, func() {
+		ui.Column().Style(s.Width(480), s.Gap(10)).Children(func() {
 			title := t("安装语言服务", "Install language server")
 			if spec != nil {
 				title = fmt.Sprintf(t("安装 %s", "Install %s"), spec.Name)
 			}
-			ui.Text(c, title).FontSize(15).Bold().TextColor(p.Ink)
+			ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
 			if spec != nil {
-				ui.Text(c, fmt.Sprintf(t("当前文件需要 %s，但它还没有安装。", "This file needs %s, but it is not installed."),
-					spec.Name)).FontSize(12).TextColor(p.Muted).MaxLines(2)
+				ui.Textf(t("当前文件需要 %s，但它还没有安装。", "This file needs %s, but it is not installed."),
+					spec.Name).Style(s.FontSize(12), s.TextColor(p.Muted), s.MaxLines(2))
 			}
 			if len(a.lspInstallCommand) > 0 {
-				ui.Text(c, t("将运行以下命令：", "This will run:")).FontSize(10).TextColor(p.Faint)
-				ui.Text(c, strings.Join(a.lspInstallCommand, " ")).FontSize(10).TextColor(p.Muted).
-					MaxLines(2).Ellipsis("…")
+				ui.Text(t("将运行以下命令：", "This will run:")).Style(s.FontSize(10), s.TextColor(p.Faint))
+				ui.Text(strings.Join(a.lspInstallCommand, " ")).Style(s.FontSize(10), s.TextColor(p.Muted), s.MaxLines(2), s.Ellipsis("…"))
 			}
 			if a.lspInstallStatus != "" {
 				color := p.Muted
 				if a.lspInstallFailed {
 					color = p.Red
 				}
-				ui.Text(c, a.lspInstallStatus).FontSize(11).TextColor(color).MaxLines(4)
+				ui.Text(a.lspInstallStatus).Style(s.FontSize(11), s.TextColor(color), s.MaxLines(4))
 			}
 			if len(a.lspInstallCommand) == 0 && spec != nil {
 				// No unattended installer: the dialog explains the manual step
 				// and the button below copies it out.
-				ui.Text(c, t("安装方法：", "Install with: ")+lsp.InstallHint(spec)).
-					FontSize(11).TextColor(p.Muted).MaxLines(3)
+				ui.Text(t("安装方法：", "Install with: ")+lsp.InstallHint(spec)).
+					Style(s.FontSize(11), s.TextColor(p.Muted), s.MaxLines(3))
 			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, t("稍后", "Later")).Clicked() {
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				ui.Button(t("稍后", "Later")).OnClick(func() {
 					a.lspInstallOpen = false
-				}
+				})
 				if len(a.lspInstallCommand) == 0 {
-					if ui.PrimaryButton(c, t("复制安装方法", "Copy Instructions")).Clicked() {
+					ui.PrimaryButton(t("复制安装方法", "Copy Instructions")).OnClick(func() {
 						c.WriteClipboard(lsp.InstallHint(spec))
 						a.status = t("安装方法已复制。", "The install instructions are on the clipboard.")
 						a.lspInstallOpen = false
-					}
+					})
 					return
 				}
 				label := t("安装", "Install")
 				if a.lspInstallFailed {
 					label = t("重试", "Retry")
 				}
-				if ui.PrimaryButton(c, label).Clicked() {
+				ui.PrimaryButton(label).OnClick(func() {
 					a.installLSP()
-				}
+				})
 			})
 		})
 	})

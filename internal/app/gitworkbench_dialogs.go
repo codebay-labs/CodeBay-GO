@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/gitlog"
@@ -49,6 +50,7 @@ type wbPushDialog struct {
 // openWBPushModal opens the IDEA-style multi-repo Push Commits dialog and
 // asynchronously loads unpushed commits and remotes for every visible repo.
 func (a *App) openWBPushModal(preselectRepoKeys []string) {
+	defer a.refreshModel()
 	st := a.workbench
 	if st == nil || len(st.repos) == 0 {
 		return
@@ -193,7 +195,7 @@ func (a *App) wbPushLoadCommitFiles(dlg *wbPushDialog, entry *wbPushEntry, hash 
 	}()
 }
 
-func (a *App) wbPushModal(c *ui.Context) {
+func (a *App) wbPushModal() {
 	st := a.workbench
 	if st == nil || st.push == nil {
 		return
@@ -205,159 +207,159 @@ func (a *App) wbPushModal(c *ui.Context) {
 		return
 	}
 
-	ui.Modal(c, &dlg.open, func() {
-		ui.Column(c).Width(860).Height(520).Gap(0).Children(func() {
+	modalUI(&dlg.open, func() {
+		ui.Column().Style(style.Width(860), style.Height(520), style.Gap(0)).Children(func() {
 			// Header
-			ui.Row(c).Height(38).Padding(0, 4).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row().Style(style.Height(38), style.Padding(0, 4), style.Gap(8), style.Align(style.Center)).Children(func() {
 				if svg := Chrome("arrow-up"); svg != nil {
-					ui.Icon(c, svg).Size(14, 14).TextColor(p.Brand)
+					ui.Icon(svg).Style(style.Width(14), style.Height(14), style.TextColor(p.Brand))
 				}
-				ui.Text(c, t("推送提交 (Push Commits)", "Push Commits")).FontSize(14).Bold().TextColor(p.Ink)
-				ui.Text(c, "⌘⇧K").Font(homeMonoFont).FontSize(10).TextColor(p.Faint)
-				ui.Spacer(c)
-				a.iconButton(c, "x", t("关闭", "Close"), func() {
+				ui.Text(t("推送提交 (Push Commits)", "Push Commits")).Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(p.Ink))
+				ui.Text("⌘⇧K").Style(style.Font(homeMonoFont), style.FontSize(10), style.TextColor(p.Faint))
+				ui.Spacer()
+				a.iconButton("x", t("关闭", "Close"), func() {
 					dlg.open = false
 					st.push = nil
 				})
 			})
-			ui.Box(c).Height(1).Background(p.Separator)
+			ui.Box().Style(style.Height(1), style.Background(p.Separator))
 
 			// 3 Columns
-			ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+			ui.Row().Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch)).Children(func() {
 				// Col 1: Repositories & remote targets
-				ui.Column(c).Width(295).Shrink(0).MinHeight(0).Padding(8, 8, 8, 0).Gap(6).Children(func() {
-					ui.Text(c, t("仓库与远端目标", "Repositories & Targets")).FontSize(10).Bold().TextColor(p.Muted)
-					ui.Scroll(c).Grow(1).MinHeight(0).Gap(4).Children(func() {
+				ui.Column().Style(style.Width(295), style.NoShrink(true), style.MinHeight(0), style.Padding(8, 8, 8, 0), style.Gap(6)).Children(func() {
+					ui.Text(t("仓库与远端目标", "Repositories & Targets")).Style(style.FontSize(10), style.FontWeight(style.Bold), style.TextColor(p.Muted))
+					ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.Gap(4)).Children(func() {
 						for i, entry := range dlg.entries {
 							idx := i
 							e := entry
 							active := dlg.activeIndex == idx
-							card := ui.Column(c).Key("push:"+e.repo.key()).Padding(6, 8).Gap(4).Radius(6).Border(1, p.Separator)
+							card := ui.Column().Key("push:"+e.repo.key()).Style(style.Padding(6, 8), style.Gap(4), style.Radius(6), style.BorderWidth(1), style.BorderColor(p.Separator))
 							if active {
-								card.Background(p.SelectedRow).Border(1, p.Brand)
-							} else if card.Hovered() {
-								card.Background(p.Hover)
+								card.Style(style.Background(p.SelectedRow), style.BorderWidth(1), style.BorderColor(p.Brand))
+							} else {
+								card.Style(style.Hover(style.Background(p.Hover)))
 							}
 							card.Children(func() {
-								ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-									ui.Checkbox(c, &e.checked, "")
-									ui.Box(c).Width(6).Height(6).Radius(3).Background(e.repo.repoColor(p)).Shrink(0)
-									ui.Text(c, e.repo.displayName()).FontSize(11).Bold().TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+								ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+									ui.Checkbox(bindUI(&e.checked), "")
+									ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(e.repo.repoColor(p)), style.NoShrink(true))
+									ui.Text(e.repo.displayName()).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(p.Ink), style.Grow(1), style.MaxLines(1), style.Ellipsis("…"))
 									switch {
 									case e.loading:
-										ui.Text(c, "…").FontSize(9.5).TextColor(p.Faint)
+										ui.Text("…").Style(style.FontSize(9.5), style.TextColor(p.Faint))
 									case len(e.commits) > 0:
-										ui.Text(c, fmt.Sprintf(t("%d 提交", "%d"), len(e.commits))).FontSize(9.5).Bold().TextColor(p.Brand)
+										ui.Textf(t("%d 提交", "%d"), len(e.commits)).Style(style.FontSize(9.5), style.FontWeight(style.Bold), style.TextColor(p.Brand))
 									default:
-										ui.Text(c, t("0 提交", "0")).FontSize(9.5).TextColor(p.Faint)
+										ui.Text(t("0 提交", "0")).Style(style.FontSize(9.5), style.TextColor(p.Faint))
 									}
 								})
 								// local -> remote : targetBranch
-								ui.Row(c).PaddingStart(20).Gap(4).AlignItems(ui.Center).Children(func() {
-									ui.Text(c, e.localBranch).Font(homeMonoFont).FontSize(10).TextColor(p.Ink).MaxWidth(80).MaxLines(1).Ellipsis("…")
-									ui.Text(c, "→").FontSize(10).TextColor(p.Faint)
-									remBtn := ui.Button(c, e.remote).FontSize(9.5).Height(20)
+								ui.Row().Style(style.PaddingStart(20), style.Gap(4), style.Align(style.Center)).Children(func() {
+									ui.Text(e.localBranch).Style(style.Font(homeMonoFont), style.FontSize(10), style.TextColor(p.Ink), style.MaxWidth(80), style.MaxLines(1), style.Ellipsis("…"))
+									ui.Text("→").Style(style.FontSize(10), style.TextColor(p.Faint))
+									remBtn := ui.Button(e.remote).Style(style.FontSize(9.5), style.Height(20))
 									remBtn.PopoverMenuButton(func(m *ui.Menu) {
 										for _, rm := range e.remotes {
 											rm := rm
-											if m.Item(rm).Checked(e.remote == rm).Chosen() {
+											m.Item(rm).Checked(e.remote == rm).OnClick(func() {
 												e.remote = rm
-											}
+											})
 										}
 									})
-									ui.Text(c, ":").FontSize(10).TextColor(p.Faint)
-									ui.TextInput(c, &e.targetBranch).FontSize(10).Width(95)
+									ui.Text(":").Style(style.FontSize(10), style.TextColor(p.Faint))
+									ui.TextInput(bindUI(&e.targetBranch)).Style(style.FontSize(10), style.Width(95))
 								})
 								if e.isNewRemoteBranch {
-									ui.Row(c).PaddingStart(20).Children(func() {
-										ui.Text(c, t("新建远端分支 (--set-upstream)", "New remote branch (-u)")).FontSize(9).TextColor(p.Green)
+									ui.Row().Style(style.PaddingStart(20)).Children(func() {
+										ui.Text(t("新建远端分支 (--set-upstream)", "New remote branch (-u)")).Style(style.FontSize(9), style.TextColor(p.Green))
 									})
 								}
 								if e.err != "" {
-									ui.Text(c, e.err).FontSize(9).TextColor(p.Red).PaddingStart(20).MaxLines(2)
+									ui.Text(e.err).Style(style.FontSize(9), style.TextColor(p.Red), style.PaddingStart(20), style.MaxLines(2))
 								}
 							})
-							if card.Clicked() {
+							card.OnClick(func() {
 								dlg.activeIndex = idx
 								dlg.selectedCommit = 0
 								if len(e.commits) > 0 {
 									a.wbPushLoadCommitFiles(dlg, e, e.commits[0].Hash)
 								}
-							}
+							})
 						}
 					})
 				})
 
-				ui.Box(c).Width(1).FillHeight().Background(p.Separator)
+				ui.Box().Style(style.Width(1), style.Height(style.Fill), style.Background(p.Separator))
 
 				// Col 2: Pending commits for active repo
 				var activeEntry *wbPushEntry
 				if dlg.activeIndex >= 0 && dlg.activeIndex < len(dlg.entries) {
 					activeEntry = dlg.entries[dlg.activeIndex]
 				}
-				ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Padding(8).Gap(6).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Padding(8), style.Gap(6)).Children(func() {
 					title := t("待推送提交", "Outgoing Commits")
 					if activeEntry != nil {
 						title = fmt.Sprintf("%s (%s)", title, activeEntry.repo.displayName())
 					}
-					ui.Text(c, title).FontSize(10).Bold().TextColor(p.Muted)
-					ui.Scroll(c).Grow(1).MinHeight(0).Gap(2).Children(func() {
+					ui.Text(title).Style(style.FontSize(10), style.FontWeight(style.Bold), style.TextColor(p.Muted))
+					ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.Gap(2)).Children(func() {
 						if activeEntry == nil {
 							return
 						}
 						if activeEntry.loading {
-							ui.Text(c, t("正在读取待推送提交…", "Loading outgoing commits…")).FontSize(11).TextColor(p.Faint).Padding(8)
+							ui.Text(t("正在读取待推送提交…", "Loading outgoing commits…")).Style(style.FontSize(11), style.TextColor(p.Faint), style.Padding(8))
 							return
 						}
 						if len(activeEntry.commits) == 0 {
-							ui.Text(c, t("该仓库没有待推送的新提交。", "No outgoing commits in this repository.")).FontSize(11).TextColor(p.Faint).Padding(8)
+							ui.Text(t("该仓库没有待推送的新提交。", "No outgoing commits in this repository.")).Style(style.FontSize(11), style.TextColor(p.Faint), style.Padding(8))
 							return
 						}
 						for ci, cm := range activeEntry.commits {
 							ci := ci
 							cm := cm
 							sel := dlg.selectedCommit == ci
-							row := ui.Column(c).Key("pc:"+cm.Hash).Padding(5, 8).Gap(2).Radius(5)
+							row := ui.Column().Key("pc:"+cm.Hash).Style(style.Padding(5, 8), style.Gap(2), style.Radius(5))
 							if sel {
-								row.Background(p.SelectedRow)
-							} else if row.Hovered() {
-								row.Background(p.Hover)
+								row.Style(style.Background(p.SelectedRow))
+							} else {
+								row.Style(style.Hover(style.Background(p.Hover)))
 							}
 							row.Children(func() {
-								ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-									ui.Box(c).Width(6).Height(6).Radius(3).Background(p.Green).Shrink(0)
-									ui.Text(c, cm.Subject).FontSize(11).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+								ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+									ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(p.Green), style.NoShrink(true))
+									ui.Text(cm.Subject).Style(style.FontSize(11), style.TextColor(p.Ink), style.Grow(1), style.MaxLines(1), style.Ellipsis("…"))
 								})
-								ui.Row(c).PaddingStart(12).Gap(6).AlignItems(ui.Center).Children(func() {
-									ui.Text(c, wbShortHash(cm.Hash)).Font(homeMonoFont).FontSize(9.5).TextColor(p.Faint)
-									ui.Text(c, "·").FontSize(9.5).TextColor(p.Faint)
-									ui.Text(c, cm.AuthorName).FontSize(9.5).TextColor(p.Muted).MaxLines(1).Ellipsis("…")
-									ui.Spacer(c)
-									ui.Text(c, wbCommitDate(cm)).FontSize(9.5).TextColor(p.Faint)
+								ui.Row().Style(style.PaddingStart(12), style.Gap(6), style.Align(style.Center)).Children(func() {
+									ui.Text(wbShortHash(cm.Hash)).Style(style.Font(homeMonoFont), style.FontSize(9.5), style.TextColor(p.Faint))
+									ui.Text("·").Style(style.FontSize(9.5), style.TextColor(p.Faint))
+									ui.Text(cm.AuthorName).Style(style.FontSize(9.5), style.TextColor(p.Muted), style.MaxLines(1), style.Ellipsis("…"))
+									ui.Spacer()
+									ui.Text(wbCommitDate(cm)).Style(style.FontSize(9.5), style.TextColor(p.Faint))
 								})
 							})
-							if row.Clicked() {
+							row.OnClick(func() {
 								dlg.selectedCommit = ci
 								a.wbPushLoadCommitFiles(dlg, activeEntry, cm.Hash)
-							}
+							})
 						}
 					})
 				})
 
-				ui.Box(c).Width(1).FillHeight().Background(p.Separator)
+				ui.Box().Style(style.Width(1), style.Height(style.Fill), style.Background(p.Separator))
 
 				// Col 3: Changed files of selected commit
-				ui.Column(c).Width(235).Shrink(0).MinHeight(0).Padding(8, 0, 8, 8).Gap(6).Children(func() {
-					ui.Text(c, t("变更文件", "Changed Files")).FontSize(10).Bold().TextColor(p.Muted)
-					ui.Scroll(c).Grow(1).MinHeight(0).Gap(2).Children(func() {
+				ui.Column().Style(style.Width(235), style.NoShrink(true), style.MinHeight(0), style.Padding(8, 0, 8, 8), style.Gap(6)).Children(func() {
+					ui.Text(t("变更文件", "Changed Files")).Style(style.FontSize(10), style.FontWeight(style.Bold), style.TextColor(p.Muted))
+					ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.Gap(2)).Children(func() {
 						if activeEntry == nil || dlg.selectedCommit < 0 || dlg.selectedCommit >= len(activeEntry.commits) {
-							ui.Text(c, t("选择提交查看文件。", "Select a commit to inspect files.")).FontSize(10.5).TextColor(p.Faint).Padding(6)
+							ui.Text(t("选择提交查看文件。", "Select a commit to inspect files.")).Style(style.FontSize(10.5), style.TextColor(p.Faint), style.Padding(6))
 							return
 						}
 						cm := activeEntry.commits[dlg.selectedCommit]
 						fKey := activeEntry.repo.key() + "\x00" + cm.Hash
 						if dlg.commitFilesBusy[fKey] {
-							ui.Text(c, t("读取文件…", "Reading files…")).FontSize(10.5).TextColor(p.Faint).Padding(6)
+							ui.Text(t("读取文件…", "Reading files…")).Style(style.FontSize(10.5), style.TextColor(p.Faint), style.Padding(6))
 							return
 						}
 						files, loaded := dlg.commitFiles[fKey]
@@ -366,16 +368,16 @@ func (a *App) wbPushModal(c *ui.Context) {
 							return
 						}
 						for _, file := range files {
-							a.wbCommitFileRow(c, activeEntry.repo.project, cm, file)
+							a.wbCommitFileRow(activeEntry.repo.project, cm, file)
 						}
 						if len(files) == 0 {
-							ui.Text(c, t("无文件变更。", "No changed files.")).FontSize(10).TextColor(p.Faint).Padding(6)
+							ui.Text(t("无文件变更。", "No changed files.")).Style(style.FontSize(10), style.TextColor(p.Faint), style.Padding(6))
 						}
 					})
 				})
 			})
 
-			ui.Box(c).Height(1).Background(p.Separator)
+			ui.Box().Style(style.Height(1), style.Background(p.Separator))
 
 			// Footer options & Push button
 			checkedRepos, totalCommits := 0, 0
@@ -386,16 +388,16 @@ func (a *App) wbPushModal(c *ui.Context) {
 				}
 			}
 			if dlg.err != "" {
-				ui.Text(c, dlg.err).FontSize(10).TextColor(p.Red).Padding(4, 4, 0, 4).MaxLines(2)
+				ui.Text(dlg.err).Style(style.FontSize(10), style.TextColor(p.Red), style.Padding(4, 4, 0, 4), style.MaxLines(2))
 			}
-			ui.Row(c).Height(42).Padding(6, 4, 0, 4).Gap(12).AlignItems(ui.Center).Children(func() {
-				ui.Checkbox(c, &dlg.pushTags, t("推送标签 (--tags)", "Push Tags")).FontSize(10.5)
-				ui.Checkbox(c, &dlg.forceWithLease, t("安全强推 (--force-with-lease)", "Force (--force-with-lease)")).FontSize(10.5)
-				ui.Spacer(c)
-				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+			ui.Row().Style(style.Height(42), style.Padding(6, 4, 0, 4), style.Gap(12), style.Align(style.Center)).Children(func() {
+				ui.Checkbox(bindUI(&dlg.pushTags), t("推送标签 (--tags)", "Push Tags")).Style(style.FontSize(10.5))
+				ui.Checkbox(bindUI(&dlg.forceWithLease), t("安全强推 (--force-with-lease)", "Force (--force-with-lease)")).Style(style.FontSize(10.5))
+				ui.Spacer()
+				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					dlg.open = false
 					st.push = nil
-				}
+				})
 				pushLabel := fmt.Sprintf(t("推送 %d 仓库 (%d 提交)", "Push %d Repos (%d)"), checkedRepos, totalCommits)
 				if dlg.forceWithLease {
 					pushLabel = fmt.Sprintf(t("强制推送 %d 仓库", "Force Push %d Repos"), checkedRepos)
@@ -403,13 +405,13 @@ func (a *App) wbPushModal(c *ui.Context) {
 				if dlg.busy {
 					pushLabel = t("正在推送…", "Pushing…")
 				}
-				btn := ui.PrimaryButton(c, pushLabel).Disabled(dlg.busy || checkedRepos == 0)
+				btn := ui.PrimaryButton(pushLabel).Disabled(dlg.busy || checkedRepos == 0)
 				if dlg.forceWithLease {
-					btn = ui.Button(c, pushLabel).Background(p.Red).TextColor(hex(0xFFFFFF)).Disabled(dlg.busy || checkedRepos == 0)
+					btn = ui.Button(pushLabel).Style(style.Background(p.Red), style.TextColor(hex(0xFFFFFF))).Disabled(dlg.busy || checkedRepos == 0)
 				}
-				if btn.Clicked() {
+				btn.OnClick(func() {
 					a.wbExecutePush(dlg)
-				}
+				})
 			})
 		})
 	})
@@ -510,6 +512,7 @@ type wbUpdateDialog struct {
 }
 
 func (a *App) openWBUpdateModal() {
+	defer a.refreshModel()
 	st := a.workbench
 	if st == nil || len(st.repos) == 0 {
 		return
@@ -534,7 +537,7 @@ func (a *App) openWBUpdateModal() {
 	st.update = dlg
 }
 
-func (a *App) wbUpdateModal(c *ui.Context) {
+func (a *App) wbUpdateModal() {
 	st := a.workbench
 	if st == nil || st.update == nil {
 		return
@@ -545,68 +548,68 @@ func (a *App) wbUpdateModal(c *ui.Context) {
 		return
 	}
 	p := a.palette
-	ui.Modal(c, &dlg.open, func() {
-		ui.Column(c).Width(480).Gap(10).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+	modalUI(&dlg.open, func() {
+		ui.Column().Style(style.Width(480), style.Gap(10)).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				if svg := Chrome("arrow-down"); svg != nil {
-					ui.Icon(c, svg).Size(14, 14).TextColor(p.Green)
+					ui.Icon(svg).Style(style.Width(14), style.Height(14), style.TextColor(p.Green))
 				}
-				ui.Text(c, t("更新项目 (Update Project)", "Update Project")).FontSize(14).Bold().TextColor(p.Ink)
-				ui.Text(c, "⌘T").Font(homeMonoFont).FontSize(10).TextColor(p.Faint)
-				ui.Spacer(c)
-				a.iconButton(c, "x", t("关闭", "Close"), func() {
+				ui.Text(t("更新项目 (Update Project)", "Update Project")).Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(p.Ink))
+				ui.Text("⌘T").Style(style.Font(homeMonoFont), style.FontSize(10), style.TextColor(p.Faint))
+				ui.Spacer()
+				a.iconButton("x", t("关闭", "Close"), func() {
 					dlg.open = false
 					st.update = nil
 				})
 			})
-			ui.Box(c).Height(1).Background(p.Separator)
+			ui.Box().Style(style.Height(1), style.Background(p.Separator))
 
 			// Merge vs Rebase strategy
-			ui.Column(c).Gap(6).Children(func() {
-				ui.Text(c, t("更新策略", "Update Strategy")).FontSize(10.5).Bold().TextColor(p.Muted)
-				ui.Row(c).Gap(6).Children(func() {
-					mergeBtn := ui.Button(c, t("合并 (Merge)", "Merge (--no-rebase)")).FontSize(11).Height(28).Grow(1)
+			ui.Column().Style(style.Gap(6)).Children(func() {
+				ui.Text(t("更新策略", "Update Strategy")).Style(style.FontSize(10.5), style.FontWeight(style.Bold), style.TextColor(p.Muted))
+				ui.Row().Style(style.Gap(6)).Children(func() {
+					mergeBtn := ui.Button(t("合并 (Merge)", "Merge (--no-rebase)")).Style(style.FontSize(11), style.Height(28), style.Grow(1))
 					if !dlg.rebase {
-						mergeBtn.Background(p.SelectedRow)
+						mergeBtn.Style(style.Background(p.SelectedRow))
 					}
-					if mergeBtn.Clicked() {
+					mergeBtn.OnClick(func() {
 						dlg.rebase = false
-					}
-					rebaseBtn := ui.Button(c, t("变基 (Rebase)", "Rebase (--rebase)")).FontSize(11).Height(28).Grow(1)
+					})
+					rebaseBtn := ui.Button(t("变基 (Rebase)", "Rebase (--rebase)")).Style(style.FontSize(11), style.Height(28), style.Grow(1))
 					if dlg.rebase {
-						rebaseBtn.Background(p.SelectedRow)
+						rebaseBtn.Style(style.Background(p.SelectedRow))
 					}
-					if rebaseBtn.Clicked() {
+					rebaseBtn.OnClick(func() {
 						dlg.rebase = true
-					}
+					})
 				})
-				ui.Checkbox(c, &dlg.autostash, t("自动贮藏本地未提交改动 (--autostash)", "Autostash dirty worktree (--autostash)")).FontSize(10.5)
+				ui.Checkbox(bindUI(&dlg.autostash), t("自动贮藏本地未提交改动 (--autostash)", "Autostash dirty worktree (--autostash)")).Style(style.FontSize(10.5))
 			})
 
 			// Repositories checklist
-			ui.Text(c, t("选择要拉取的仓库", "Repositories")).FontSize(10.5).Bold().TextColor(p.Muted)
-			ui.Scroll(c).MaxHeight(220).Gap(3).Children(func() {
+			ui.Text(t("选择要拉取的仓库", "Repositories")).Style(style.FontSize(10.5), style.FontWeight(style.Bold), style.TextColor(p.Muted))
+			ui.ScrollView().Style(style.MaxHeight(220), style.Gap(3)).Children(func() {
 				for _, entry := range dlg.entries {
 					e := entry
-					ui.Row(c).Key("up:"+e.repo.key()).Height(28).Padding(0, 8).Gap(6).Radius(6).Background(p.Raised).AlignItems(ui.Center).Children(func() {
-						ui.Checkbox(c, &e.checked, "")
-						ui.Box(c).Width(6).Height(6).Radius(3).Background(e.repo.repoColor(p)).Shrink(0)
-						ui.Text(c, e.repo.displayName()).FontSize(11).Bold().TextColor(p.Ink).MaxLines(1).Ellipsis("…")
-						ui.Text(c, "⎇ "+e.repo.branchLabel()).Font(homeMonoFont).FontSize(9.5).TextColor(p.Faint).Grow(1).MaxLines(1).Ellipsis("…")
+					ui.Row().Key("up:"+e.repo.key()).Style(style.Height(28), style.Padding(0, 8), style.Gap(6), style.Radius(6), style.Background(p.Raised), style.Align(style.Center)).Children(func() {
+						ui.Checkbox(bindUI(&e.checked), "")
+						ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(e.repo.repoColor(p)), style.NoShrink(true))
+						ui.Text(e.repo.displayName()).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(p.Ink), style.MaxLines(1), style.Ellipsis("…"))
+						ui.Text("⎇ "+e.repo.branchLabel()).Style(style.Font(homeMonoFont), style.FontSize(9.5), style.TextColor(p.Faint), style.Grow(1), style.MaxLines(1), style.Ellipsis("…"))
 						switch {
 						case e.repo.upstream == "":
-							ui.Text(c, t("无上游", "No upstream")).FontSize(9.5).TextColor(p.Faint)
+							ui.Text(t("无上游", "No upstream")).Style(style.FontSize(9.5), style.TextColor(p.Faint))
 						case e.repo.behind > 0:
-							ui.Text(c, fmt.Sprintf(t("↓ %d 新提交", "↓ %d incoming"), e.repo.behind)).FontSize(9.5).Bold().TextColor(p.Amber)
+							ui.Textf(t("↓ %d 新提交", "↓ %d incoming"), e.repo.behind).Style(style.FontSize(9.5), style.FontWeight(style.Bold), style.TextColor(p.Amber))
 						default:
-							ui.Text(c, t("已最新", "Up to date")).FontSize(9.5).TextColor(p.Green)
+							ui.Text(t("已最新", "Up to date")).Style(style.FontSize(9.5), style.TextColor(p.Green))
 						}
 					})
 				}
 			})
 
 			if dlg.err != "" {
-				ui.Text(c, dlg.err).FontSize(10).TextColor(p.Red).MaxLines(3)
+				ui.Text(dlg.err).Style(style.FontSize(10), style.TextColor(p.Red), style.MaxLines(3))
 			}
 
 			checked := 0
@@ -615,18 +618,18 @@ func (a *App) wbUpdateModal(c *ui.Context) {
 					checked++
 				}
 			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+			ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
+				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					dlg.open = false
 					st.update = nil
-				}
+				})
 				lbl := fmt.Sprintf(t("更新 %d 仓库", "Update %d Repos"), checked)
 				if dlg.busy {
 					lbl = t("正在拉取…", "Pulling…")
 				}
-				if ui.PrimaryButton(c, lbl).Disabled(dlg.busy || checked == 0).Clicked() {
+				ui.PrimaryButton(lbl).Disabled(dlg.busy || checked == 0).OnClick(func() {
 					a.wbExecuteUpdate(dlg)
-				}
+				})
 			})
 		})
 	})
@@ -712,7 +715,7 @@ func (a *App) wbExecuteUpdate(dlg *wbUpdateDialog) {
 
 // ==================== 3. IDEA Branches Aggregate Popup (Synchronous Multi-Repo Control) ====================
 
-func (a *App) wbBranchesCapsule(c *ui.Context) {
+func (a *App) wbBranchesCapsule() {
 	st := a.workbench
 	if st == nil {
 		return
@@ -735,34 +738,32 @@ func (a *App) wbBranchesCapsule(c *ui.Context) {
 	}
 	ahead, behind := a.wbTotalDrift()
 
-	btn := ui.Row(c).Height(toolButtonSize).Padding(0, 9).Gap(5).Radius(6).Background(p.Chip).AlignItems(ui.Center).Label(t("分支管理", "Git Branches"))
-	if btn.Hovered() {
-		btn.Background(p.ChipHover)
-	}
+	btn := ui.Row().Style(style.Height(toolButtonSize), style.Padding(0, 9), style.Gap(5), style.Radius(6), style.Background(p.Chip), style.Align(style.Center)).Label(t("分支管理", "Git Branches"))
+	btn.Style(style.Hover(style.Background(p.ChipHover)))
 	btn.Children(func() {
 		if svg := Chrome("git-branch"); svg != nil {
-			ui.Icon(c, svg).Size(12, 12).TextColor(p.Brand)
+			ui.Icon(svg).Style(style.Width(12), style.Height(12), style.TextColor(p.Brand))
 		}
-		ui.Text(c, label).Font(homeMonoFont).FontSize(actionFont).TextColor(p.Ink).MaxWidth(150).MaxLines(1).Ellipsis("…")
+		ui.Text(label).Style(style.Font(homeMonoFont), style.FontSize(actionFont), style.TextColor(p.Ink), style.MaxWidth(150), style.MaxLines(1), style.Ellipsis("…"))
 		if ahead > 0 {
-			ui.Text(c, fmt.Sprintf("↑%d", ahead)).FontSize(badgeFont).Bold().TextColor(p.Brand)
+			ui.Textf("↑%d", ahead).Style(style.FontSize(badgeFont), style.FontWeight(style.Bold), style.TextColor(p.Brand))
 		}
 		if behind > 0 {
-			ui.Text(c, fmt.Sprintf("↓%d", behind)).FontSize(badgeFont).Bold().TextColor(p.Amber)
+			ui.Textf("↓%d", behind).Style(style.FontSize(badgeFont), style.FontWeight(style.Bold), style.TextColor(p.Amber))
 		}
 		if svg := Chrome("chevron-down"); svg != nil {
-			ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
+			ui.Icon(svg).Style(style.Width(10), style.Height(10), style.TextColor(p.Faint))
 		}
 	})
-	if btn.Clicked() {
+	btn.OnClick(func() {
 		st.branchesMenuOpen = !st.branchesMenuOpen
-	}
-	ui.Popover(c, btn, &st.branchesMenuOpen, func() {
-		a.wbBranchesPopoverBody(c)
+	})
+	ui.Popover(btn, bindUI(&st.branchesMenuOpen), func(ui.Element) {
+		a.wbBranchesPopoverBody()
 	})
 }
 
-func (a *App) wbBranchesPopoverBody(c *ui.Context) {
+func (a *App) wbBranchesPopoverBody() {
 	st := a.workbench
 	p := a.palette
 	q := strings.ToLower(strings.TrimSpace(st.branchesQuery))
@@ -773,22 +774,22 @@ func (a *App) wbBranchesPopoverBody(c *ui.Context) {
 		panels[i] = a.ensureBranches(repo.project, repo.root)
 	}
 
-	ui.Column(c).Width(360).Padding(8).Gap(6).Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, t("Git 分支", "Git Branches")).FontSize(12).Bold().TextColor(p.Ink).Grow(1)
+	ui.Column().Style(style.Width(360), style.Padding(8), style.Gap(6)).Children(func() {
+		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+			ui.Text(t("Git 分支", "Git Branches")).Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(p.Ink), style.Grow(1))
 			btnLabel := t("+ 新建分支…", "+ New Branch…")
 			if len(st.repos) > 1 {
 				btnLabel = t("+ 全部仓库新建…", "+ New in All Repos…")
 			}
-			if ui.Button(c, btnLabel).FontSize(9.5).Height(22).Clicked() {
+			ui.Button(btnLabel).Style(style.FontSize(9.5), style.Height(22)).OnClick(func() {
 				st.branchesMenuOpen = false
 				a.openWBNewBranchModal(st.repos, "")
-			}
+			})
 		})
 
-		ui.TextInput(c, &st.branchesQuery).Placeholder(t("搜索本地 / 远程分支…", "Search local / remote branches…")).FontSize(11).FillWidth()
+		ui.TextInput(bindUI(&st.branchesQuery)).Placeholder(t("搜索本地 / 远程分支…", "Search local / remote branches…")).Style(style.FontSize(11), style.Width(style.Fill))
 
-		ui.Scroll(c).MaxHeight(380).Gap(6).Children(func() {
+		ui.ScrollView().Style(style.MaxHeight(380), style.Gap(6)).Children(func() {
 			// Synchronous Common Branches (when >1 repo)
 			if len(st.repos) > 1 {
 				common := wbCommonLocalBranches(panels)
@@ -799,7 +800,7 @@ func (a *App) wbBranchesPopoverBody(c *ui.Context) {
 					}
 				}
 				if len(matched) > 0 {
-					ui.Text(c, t("公共分支（一键同步全部仓库）", "Common Branches (Sync All Repos)")).FontSize(9.5).Bold().TextColor(p.Muted)
+					ui.Text(t("公共分支（一键同步全部仓库）", "Common Branches (Sync All Repos)")).Style(style.FontSize(9.5), style.FontWeight(style.Bold), style.TextColor(p.Muted))
 					for _, name := range matched {
 						name := name
 						allCurrent := true
@@ -809,28 +810,30 @@ func (a *App) wbBranchesPopoverBody(c *ui.Context) {
 								break
 							}
 						}
-						row := ui.Row(c).Key("cbr:"+name).Height(26).Padding(0, 8).Gap(6).Radius(5).AlignItems(ui.Center)
+						row := ui.Row().Key("cbr:"+name).Style(style.Height(26), style.Padding(0, 8), style.Gap(6), style.Radius(5), style.Align(style.Center))
 						if allCurrent {
-							row.Background(p.SelectedRow)
-						} else if row.Hovered() {
-							row.Background(p.Hover)
+							row.Style(style.Background(p.SelectedRow))
+						} else {
+							row.Style(style.Hover(style.Background(p.Hover)))
 						}
 						row.Children(func() {
 							dot := p.Faint
 							if allCurrent {
 								dot = p.Green
 							}
-							ui.Box(c).Width(6).Height(6).Radius(3).Background(dot)
-							ui.Text(c, name).Font(homeMonoFont).FontSize(11).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+							ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(dot))
+							ui.Text(name).Style(style.Font(homeMonoFont), style.FontSize(11), style.TextColor(p.Ink), style.Grow(1), style.MaxLines(1), style.Ellipsis("…"))
 							if allCurrent {
-								ui.Text(c, t("全部当前", "All current")).FontSize(9).TextColor(p.Green)
-							} else if ui.Button(c, t("全部检出", "Checkout All")).FontSize(9).Height(18).Clicked() {
-								st.branchesMenuOpen = false
-								a.wbCheckoutAllRepos(name)
+								ui.Text(t("全部当前", "All current")).Style(style.FontSize(9), style.TextColor(p.Green))
+							} else {
+								ui.Button(t("全部检出", "Checkout All")).Style(style.FontSize(9), style.Height(18)).OnClick(func() {
+									st.branchesMenuOpen = false
+									a.wbCheckoutAllRepos(name)
+								})
 							}
 						})
 					}
-					ui.Box(c).Height(1).Background(p.Separator)
+					ui.Box().Style(style.Height(1), style.Background(p.Separator))
 				}
 			}
 
@@ -838,16 +841,16 @@ func (a *App) wbBranchesPopoverBody(c *ui.Context) {
 			for i, repo := range st.repos {
 				repo := repo
 				panel := panels[i]
-				ui.Column(c).Gap(2).Children(func() {
+				ui.Column().Style(style.Gap(2)).Children(func() {
 					if len(st.repos) > 1 {
-						ui.Row(c).Height(22).Gap(5).AlignItems(ui.Center).Children(func() {
-							ui.Box(c).Width(6).Height(6).Radius(3).Background(repo.repoColor(p))
-							ui.Text(c, repo.displayName()).FontSize(10.5).Bold().TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
-							ui.Text(c, "⎇ "+repo.branchLabel()).Font(homeMonoFont).FontSize(9.5).TextColor(p.Brand)
+						ui.Row().Style(style.Height(22), style.Gap(5), style.Align(style.Center)).Children(func() {
+							ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(repo.repoColor(p)))
+							ui.Text(repo.displayName()).Style(style.FontSize(10.5), style.FontWeight(style.Bold), style.TextColor(p.Ink), style.Grow(1), style.MaxLines(1), style.Ellipsis("…"))
+							ui.Text("⎇ "+repo.branchLabel()).Style(style.Font(homeMonoFont), style.FontSize(9.5), style.TextColor(p.Brand))
 						})
 					}
 					if panel.loading {
-						ui.Text(c, t("读取分支…", "Loading branches…")).FontSize(10).TextColor(p.Faint).Padding(2, 6)
+						ui.Text(t("读取分支…", "Loading branches…")).Style(style.FontSize(10), style.TextColor(p.Faint), style.Padding(2, 6))
 						return
 					}
 					locals := localBranches(panel.branches)
@@ -855,22 +858,22 @@ func (a *App) wbBranchesPopoverBody(c *ui.Context) {
 					branchData := &panelData{root: repo.root, branch: repo.branch}
 					if len(locals) > 0 {
 						if len(st.repos) == 1 {
-							ui.Text(c, t("本地分支", "Local")).FontSize(9.5).Bold().TextColor(p.Faint).Padding(2, 4)
+							ui.Text(t("本地分支", "Local")).Style(style.FontSize(9.5), style.FontWeight(style.Bold), style.TextColor(p.Faint), style.Padding(2, 4))
 						}
 						for _, b := range locals {
 							if q != "" && !strings.Contains(strings.ToLower(b.Name), q) {
 								continue
 							}
-							a.branchRow(c, repo.project, b, branchData)
+							a.branchRow(repo.project, b, branchData)
 						}
 					}
 					if len(remotes) > 0 {
-						ui.Text(c, t("远程分支", "Remote")).FontSize(9.5).Bold().TextColor(p.Faint).Padding(4, 4, 2, 4)
+						ui.Text(t("远程分支", "Remote")).Style(style.FontSize(9.5), style.FontWeight(style.Bold), style.TextColor(p.Faint), style.Padding(4, 4, 2, 4))
 						for _, b := range remotes {
 							if q != "" && !strings.Contains(strings.ToLower(b.Name), q) {
 								continue
 							}
-							a.branchRow(c, repo.project, b, branchData)
+							a.branchRow(repo.project, b, branchData)
 						}
 					}
 				})
@@ -972,6 +975,7 @@ type wbNewBranchDialog struct {
 }
 
 func (a *App) openWBNewBranchModal(repos []*wbRepo, startPoint string) {
+	defer a.refreshModel()
 	if a.workbench == nil || len(repos) == 0 {
 		return
 	}
@@ -983,7 +987,7 @@ func (a *App) openWBNewBranchModal(repos []*wbRepo, startPoint string) {
 	}
 }
 
-func (a *App) wbNewBranchModal(c *ui.Context) {
+func (a *App) wbNewBranchModal() {
 	st := a.workbench
 	if st == nil || st.newBranch == nil {
 		return
@@ -994,33 +998,42 @@ func (a *App) wbNewBranchModal(c *ui.Context) {
 		return
 	}
 	p := a.palette
-	ui.Modal(c, &dlg.open, func() {
-		ui.Column(c).Width(380).Gap(10).Children(func() {
+	modalUI(&dlg.open, func() {
+		ui.Column().Style(style.Width(380), style.Gap(10)).Children(func() {
 			title := t("新建分支", "New Branch")
 			if len(dlg.repos) > 1 {
 				title = fmt.Sprintf(t("在 %d 个仓库新建分支", "New Branch in %d Repos"), len(dlg.repos))
 			}
-			ui.Text(c, title).FontSize(14).Bold().TextColor(p.Ink)
+			ui.Text(title).Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(p.Ink))
 			if dlg.startPoint != "" {
-				ui.Text(c, t("起点：", "Start point: ")+wbShortHash(dlg.startPoint)).Font(homeMonoFont).FontSize(10).TextColor(p.Faint)
+				ui.Text(t("起点：", "Start point: ")+wbShortHash(dlg.startPoint)).Style(style.Font(homeMonoFont), style.FontSize(10), style.TextColor(p.Faint))
 			}
-			input := ui.TextInput(c, &dlg.name).AutoFocus().Placeholder("feat/your-branch").FillWidth()
-			ui.Checkbox(c, &dlg.checkout, t("创建后立即检出 (Checkout)", "Checkout branch after creation")).FontSize(10.5)
+			draft := bindUI(&dlg.name)
+			input := ui.TextInput(draft).Placeholder("feat/your-branch")
+			input.AutoFocus()
+			input.Style(style.Width(style.Fill))
+			ui.Checkbox(bindUI(&dlg.checkout), t("创建后立即检出 (Checkout)", "Checkout branch after creation")).Style(style.FontSize(10.5))
 			if dlg.err != "" {
-				ui.Text(c, dlg.err).FontSize(10).TextColor(p.Red).MaxLines(2)
+				ui.Text(dlg.err).Style(style.FontSize(10), style.TextColor(p.Red), style.MaxLines(2))
 			}
-			name := strings.TrimSpace(dlg.name)
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+			currentName := func() string { return strings.TrimSpace(draft.Get()) }
+			ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
+				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					dlg.open = false
 					st.newBranch = nil
+				})
+				create := ui.PrimaryButton(t("创建", "Create")).Disabled(func() bool { return currentName() == "" || st.busy })
+				submit := func() {
+
+					name := currentName()
+					if name != "" {
+						dlg.open = false
+						st.newBranch = nil
+						a.wbCreateBranchInRepos(dlg.repos, name, dlg.startPoint, dlg.checkout)
+					}
 				}
-				create := ui.PrimaryButton(c, t("创建", "Create")).Disabled(name == "" || st.busy)
-				if (create.Clicked() || input.Submitted()) && name != "" {
-					dlg.open = false
-					st.newBranch = nil
-					a.wbCreateBranchInRepos(dlg.repos, name, dlg.startPoint, dlg.checkout)
-				}
+				input.OnSubmit(submit)
+				create.OnClick(submit)
 			})
 		})
 	})
@@ -1094,13 +1107,14 @@ type wbNewTagDialog struct {
 }
 
 func (a *App) openWBNewTagModal(repo *wbRepo, revision string) {
+	defer a.refreshModel()
 	if a.workbench == nil || repo == nil {
 		return
 	}
 	a.workbench.newTag = &wbNewTagDialog{open: true, repo: repo, revision: revision}
 }
 
-func (a *App) wbNewTagModal(c *ui.Context) {
+func (a *App) wbNewTagModal() {
 	st := a.workbench
 	if st == nil || st.newTag == nil {
 		return
@@ -1111,19 +1125,22 @@ func (a *App) wbNewTagModal(c *ui.Context) {
 		return
 	}
 	p := a.palette
-	ui.Modal(c, &dlg.open, func() {
-		ui.Column(c).Width(380).Gap(10).Children(func() {
-			ui.Text(c, t("新建标签 (New Tag)", "New Tag")).FontSize(14).Bold().TextColor(p.Ink)
-			ui.Text(c, fmt.Sprintf("%s · %s", dlg.repo.displayName(), wbShortHash(dlg.revision))).Font(homeMonoFont).FontSize(10).TextColor(p.Faint)
-			ui.TextInput(c, &dlg.name).AutoFocus().Placeholder("v1.0.0").FillWidth()
-			ui.TextArea(c, &dlg.message).Placeholder(t("标签说明（留空创建轻量标签）", "Tag message (leave empty for lightweight tag)")).Height(60).FontSize(11).FillWidth()
-			name := strings.TrimSpace(dlg.name)
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+	modalUI(&dlg.open, func() {
+		ui.Column().Style(style.Width(380), style.Gap(10)).Children(func() {
+			ui.Text(t("新建标签 (New Tag)", "New Tag")).Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(p.Ink))
+			ui.Textf("%s · %s", dlg.repo.displayName(), wbShortHash(dlg.revision)).Style(style.Font(homeMonoFont), style.FontSize(10), style.TextColor(p.Faint))
+			draft := bindUI(&dlg.name)
+			ui.TextInput(draft).Placeholder("v1.0.0").AutoFocus().Style(style.Width(style.Fill))
+			ui.TextArea(bindUI(&dlg.message)).Placeholder(t("标签说明（留空创建轻量标签）", "Tag message (leave empty for lightweight tag)")).Style(style.Height(60), style.FontSize(11), style.Width(style.Fill))
+			currentName := func() string { return strings.TrimSpace(draft.Get()) }
+			ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
+				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					dlg.open = false
 					st.newTag = nil
-				}
-				if ui.PrimaryButton(c, t("创建标签", "Create Tag")).Disabled(name == "" || st.busy).Clicked() {
+				})
+				ui.PrimaryButton(t("创建标签", "Create Tag")).Disabled(func() bool { return currentName() == "" || st.busy }).OnClick(func() {
+
+					name := currentName()
 					repo, rev, msg := dlg.repo, dlg.revision, strings.TrimSpace(dlg.message)
 					dlg.open = false
 					st.newTag = nil
@@ -1131,7 +1148,7 @@ func (a *App) wbNewTagModal(c *ui.Context) {
 						_, err := writer.CreateTag(ctx, repo.root, name, rev, msg)
 						return err
 					})
-				}
+				})
 			})
 		})
 	})
@@ -1153,6 +1170,7 @@ type wbRollbackDialog struct {
 }
 
 func (a *App) openWBRollbackModal(singleRepo *wbRepo, singlePath string) {
+	defer a.refreshModel()
 	st := a.workbench
 	if st == nil {
 		return
@@ -1185,7 +1203,7 @@ func (a *App) openWBRollbackModal(singleRepo *wbRepo, singlePath string) {
 	st.rollback = dlg
 }
 
-func (a *App) wbRollbackModal(c *ui.Context) {
+func (a *App) wbRollbackModal() {
 	st := a.workbench
 	if st == nil || st.rollback == nil {
 		return
@@ -1196,25 +1214,25 @@ func (a *App) wbRollbackModal(c *ui.Context) {
 		return
 	}
 	p := a.palette
-	ui.Modal(c, &dlg.open, func() {
-		ui.Column(c).Width(460).Gap(10).Children(func() {
-			ui.Text(c, t("回滚改动 (Rollback)", "Rollback Changes")).FontSize(14).Bold().TextColor(p.Red)
-			ui.Text(c, t("勾选的文件改动将被丢弃并回到 HEAD 状态，无法撤销。", "Checked files will be restored to HEAD; this cannot be undone.")).FontSize(10.5).TextColor(p.Muted).MaxLines(2)
-			ui.Scroll(c).MaxHeight(260).Gap(2).Children(func() {
+	modalUI(&dlg.open, func() {
+		ui.Column().Style(style.Width(460), style.Gap(10)).Children(func() {
+			ui.Text(t("回滚改动 (Rollback)", "Rollback Changes")).Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(p.Red))
+			ui.Text(t("勾选的文件改动将被丢弃并回到 HEAD 状态，无法撤销。", "Checked files will be restored to HEAD; this cannot be undone.")).Style(style.FontSize(10.5), style.TextColor(p.Muted), style.MaxLines(2))
+			ui.ScrollView().Style(style.MaxHeight(260), style.Gap(2)).Children(func() {
 				for _, item := range dlg.items {
 					it := item
-					ui.Row(c).Key("rb:"+it.repo.key()+":"+it.change.Path).Height(26).Padding(0, 6).Gap(6).Radius(4).Background(p.Raised).AlignItems(ui.Center).Children(func() {
-						ui.Checkbox(c, &it.checked, "")
-						ui.Text(c, markOf(it.change)).FontSize(9).Bold().TextColor(colorOf(p, it.change)).Width(11).TextAlign(ui.Center)
+					ui.Row().Key("rb:"+it.repo.key()+":"+it.change.Path).Style(style.Height(26), style.Padding(0, 6), style.Gap(6), style.Radius(4), style.Background(p.Raised), style.Align(style.Center)).Children(func() {
+						ui.Checkbox(bindUI(&it.checked), "")
+						ui.Text(markOf(it.change)).Style(style.FontSize(9), style.FontWeight(style.Bold), style.TextColor(colorOf(p, it.change)), style.Width(11), style.TextAlign(style.Center))
 						if len(st.repos) > 1 {
-							ui.Text(c, it.repo.displayName()).FontSize(10).Bold().TextColor(p.Muted).MaxLines(1)
+							ui.Text(it.repo.displayName()).Style(style.FontSize(10), style.FontWeight(style.Bold), style.TextColor(p.Muted), style.MaxLines(1))
 						}
-						ui.Text(c, it.change.Path).FontSize(10.5).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
+						ui.Text(it.change.Path).Style(style.FontSize(10.5), style.TextColor(p.Ink), style.Grow(1), style.MaxLines(1), style.Ellipsis("…"))
 					})
 				}
 			})
 			if dlg.err != "" {
-				ui.Text(c, dlg.err).FontSize(10).TextColor(p.Red).MaxLines(2)
+				ui.Text(dlg.err).Style(style.FontSize(10), style.TextColor(p.Red), style.MaxLines(2))
 			}
 			checked := 0
 			for _, it := range dlg.items {
@@ -1222,14 +1240,14 @@ func (a *App) wbRollbackModal(c *ui.Context) {
 					checked++
 				}
 			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+			ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
+				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					dlg.open = false
 					st.rollback = nil
-				}
-				if ui.Button(c, fmt.Sprintf(t("确认回滚 (%d)", "Rollback (%d)"), checked)).Background(p.Red).TextColor(hex(0xFFFFFF)).Disabled(dlg.busy || checked == 0).Clicked() {
+				})
+				ui.Button(fmt.Sprintf(t("确认回滚 (%d)", "Rollback (%d)"), checked)).Style(style.Background(p.Red), style.TextColor(hex(0xFFFFFF))).Disabled(dlg.busy || checked == 0).OnClick(func() {
 					a.wbExecuteRollback(dlg)
-				}
+				})
 			})
 		})
 	})
@@ -1307,6 +1325,7 @@ func (a *App) openWBStashModal() {
 }
 
 func (a *App) openWBStashModalFor(preferred *wbRepo) {
+	defer a.refreshModel()
 	st := a.workbench
 	if st == nil {
 		return
@@ -1334,7 +1353,7 @@ func (a *App) openWBStashModalFor(preferred *wbRepo) {
 	}
 }
 
-func (a *App) wbStashModal(c *ui.Context) {
+func (a *App) wbStashModal() {
 	st := a.workbench
 	if st == nil || st.stashDialog == nil {
 		return
@@ -1345,34 +1364,34 @@ func (a *App) wbStashModal(c *ui.Context) {
 		return
 	}
 	p := a.palette
-	ui.Modal(c, &dlg.open, func() {
-		ui.Column(c).Width(420).Gap(10).Children(func() {
-			ui.Text(c, t("贮藏改动 (Stash Changes)", "Stash Changes")).FontSize(14).Bold().TextColor(p.Ink)
+	modalUI(&dlg.open, func() {
+		ui.Column().Style(style.Width(420), style.Gap(10)).Children(func() {
+			ui.Text(t("贮藏改动 (Stash Changes)", "Stash Changes")).Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(p.Ink))
 			if len(dlg.repos) > 1 {
 				cur := dlg.repos[dlg.repoIndex]
-				btn := ui.Button(c, fmt.Sprintf("%s (%d)", cur.displayName(), len(cur.changes))).FontSize(11).FillWidth()
+				btn := ui.Button(fmt.Sprintf("%s (%d)", cur.displayName(), len(cur.changes))).Style(style.FontSize(11), style.Width(style.Fill))
 				btn.PopoverMenuButton(func(m *ui.Menu) {
 					for i, r := range dlg.repos {
 						i := i
-						if m.Item(fmt.Sprintf("%s (%d)", r.displayName(), len(r.changes))).Checked(dlg.repoIndex == i).Chosen() {
+						m.Item(fmt.Sprintf("%s (%d)", r.displayName(), len(r.changes))).Checked(dlg.repoIndex == i).OnClick(func() {
 							dlg.repoIndex = i
-						}
+						})
 					}
 				})
 			} else if len(dlg.repos) == 1 {
-				ui.Text(c, fmt.Sprintf("%s · ⎇ %s", dlg.repos[0].displayName(), dlg.repos[0].branchLabel())).FontSize(10.5).TextColor(p.Muted)
+				ui.Textf("%s · ⎇ %s", dlg.repos[0].displayName(), dlg.repos[0].branchLabel()).Style(style.FontSize(10.5), style.TextColor(p.Muted))
 			}
-			ui.TextInput(c, &dlg.message).AutoFocus().Placeholder(t("贮藏说明（可选）", "Stash message (optional)")).FillWidth()
-			ui.Checkbox(c, &dlg.includeUntracked, t("包含未跟踪文件 (-u)", "Include untracked files (-u)")).FontSize(10.5)
+			ui.TextInput(bindUI(&dlg.message)).Placeholder(t("贮藏说明（可选）", "Stash message (optional)")).AutoFocus().Style(style.Width(style.Fill))
+			ui.Checkbox(bindUI(&dlg.includeUntracked), t("包含未跟踪文件 (-u)", "Include untracked files (-u)")).Style(style.FontSize(10.5))
 			if dlg.err != "" {
-				ui.Text(c, dlg.err).FontSize(10).TextColor(p.Red).MaxLines(2)
+				ui.Text(dlg.err).Style(style.FontSize(10), style.TextColor(p.Red), style.MaxLines(2))
 			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, t("取消", "Cancel")).Clicked() {
+			ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
+				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					dlg.open = false
 					st.stashDialog = nil
-				}
-				if ui.PrimaryButton(c, t("创建 Stash", "Create Stash")).Disabled(st.busy || len(dlg.repos) == 0).Clicked() {
+				})
+				ui.PrimaryButton(t("创建 Stash", "Create Stash")).Disabled(st.busy || len(dlg.repos) == 0).OnClick(func() {
 					repo := dlg.repos[dlg.repoIndex]
 					opt := gitwrite.StashPushOptions{
 						Message:          strings.TrimSpace(dlg.message),
@@ -1384,88 +1403,88 @@ func (a *App) wbStashModal(c *ui.Context) {
 						_, err := writer.StashPushWith(ctx, repo.root, opt)
 						return err
 					})
-				}
+				})
 			})
 		})
 	})
 }
 
 // wbStashView renders the multi-repo Stash management panel inside the workbench.
-func (a *App) wbStashView(c *ui.Context) {
+func (a *App) wbStashView() {
 	st := a.workbench
 	if st == nil {
 		return
 	}
 	a.wbInitMaps()
 	p := a.palette
-	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Padding(12, 16).Gap(10).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Column(c).Grow(1).Gap(2).Children(func() {
-				ui.Text(c, t("Stash 贮藏管理", "Stash Manager")).FontSize(13).Bold().TextColor(p.Ink)
-				ui.Text(c, t("按仓库查看、应用 (Apply)、弹出 (Pop) 或删除 (Drop) 临时贮藏。", "Inspect, Apply, Pop, or Drop stashes across repositories.")).FontSize(10.5).TextColor(p.Faint)
+	ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Padding(12, 16), style.Gap(10)).Children(func() {
+		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
+				ui.Text(t("Stash 贮藏管理", "Stash Manager")).Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(p.Ink))
+				ui.Text(t("按仓库查看、应用 (Apply)、弹出 (Pop) 或删除 (Drop) 临时贮藏。", "Inspect, Apply, Pop, or Drop stashes across repositories.")).Style(style.FontSize(10.5), style.TextColor(p.Faint))
 			})
-			if ui.PrimaryButton(c, t("+ 新建 Stash…", "+ Stash Changes…")).FontSize(11).Height(28).Clicked() {
+			ui.PrimaryButton(t("+ 新建 Stash…", "+ Stash Changes…")).Style(style.FontSize(11), style.Height(28)).OnClick(func() {
 				a.openWBStashModal()
-			}
+			})
 		})
-		ui.Box(c).Height(1).Background(p.Separator)
-		ui.Scroll(c).Grow(1).MinHeight(0).Gap(10).Children(func() {
+		ui.Box().Style(style.Height(1), style.Background(p.Separator))
+		ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.Gap(10)).Children(func() {
 			for _, repo := range st.repos {
 				repo := repo
-				ui.Column(c).Padding(10, 12).Gap(6).Radius(8).Background(p.Raised).Border(1, p.Separator).Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Box(c).Width(7).Height(7).Radius(3.5).Background(repo.repoColor(p))
-						ui.Text(c, repo.displayName()).FontSize(11.5).Bold().TextColor(p.Ink)
-						ui.Text(c, "⎇ "+repo.branchLabel()).Font(homeMonoFont).FontSize(10).TextColor(p.Faint)
-						ui.Text(c, fmt.Sprintf("(%d)", len(repo.stashes))).FontSize(10).TextColor(p.Muted)
-						ui.Spacer(c)
+				ui.Column().Style(style.Padding(10, 12), style.Gap(6), style.Radius(8), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.Separator)).Children(func() {
+					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+						ui.Box().Style(style.Width(7), style.Height(7), style.Radius(3.5), style.Background(repo.repoColor(p)))
+						ui.Text(repo.displayName()).Style(style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(p.Ink))
+						ui.Text("⎇ "+repo.branchLabel()).Style(style.Font(homeMonoFont), style.FontSize(10), style.TextColor(p.Faint))
+						ui.Textf("(%d)", len(repo.stashes)).Style(style.FontSize(10), style.TextColor(p.Muted))
+						ui.Spacer()
 					})
 					if len(repo.stashes) == 0 {
-						ui.Text(c, t("暂无贮藏。", "No stashes.")).FontSize(10.5).TextColor(p.Faint).PaddingStart(12)
+						ui.Text(t("暂无贮藏。", "No stashes.")).Style(style.FontSize(10.5), style.TextColor(p.Faint), style.PaddingStart(12))
 						return
 					}
 					for _, s := range repo.stashes {
 						s := s
 						sKey := repo.key() + "\x00" + s.Ref
 						selected := st.stashSelected == sKey
-						box := ui.Column(c).Key("st:"+sKey).Padding(6, 8).Gap(4).Radius(6).Background(p.Surface).Border(1, p.Separator)
+						box := ui.Column().Key("st:"+sKey).Style(style.Padding(6, 8), style.Gap(4), style.Radius(6), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Separator))
 						if selected {
-							box.Border(1, p.Brand)
+							box.Style(style.BorderWidth(1), style.BorderColor(p.Brand))
 						}
 						box.Children(func() {
-							ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, s.Ref).Font(homeMonoFont).FontSize(10).TextColor(p.Brand)
-								ui.Text(c, s.Message).FontSize(11).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
-								if ui.Button(c, "Apply").FontSize(9.5).Height(22).Disabled(st.busy).Clicked() {
+							ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+								ui.Text(s.Ref).Style(style.Font(homeMonoFont), style.FontSize(10), style.TextColor(p.Brand))
+								ui.Text(s.Message).Style(style.FontSize(11), style.TextColor(p.Ink), style.Grow(1), style.MaxLines(1), style.Ellipsis("…"))
+								ui.Button("Apply").Style(style.FontSize(9.5), style.Height(22)).Disabled(st.busy).OnClick(func() {
 									a.wbWrite(repo, t("Apply Stash 失败", "Stash apply failed"), func(ctx context.Context, w *gitwrite.Writer) error {
 										_, err := w.StashApply(ctx, repo.root, s.Ref)
 										return err
 									})
-								}
-								if ui.PrimaryButton(c, "Pop").FontSize(9.5).Height(22).Disabled(st.busy).Clicked() {
+								})
+								ui.PrimaryButton("Pop").Style(style.FontSize(9.5), style.Height(22)).Disabled(st.busy).OnClick(func() {
 									a.wbWrite(repo, t("Pop Stash 失败", "Stash pop failed"), func(ctx context.Context, w *gitwrite.Writer) error {
 										_, err := w.StashPopRef(ctx, repo.root, s.Ref)
 										return err
 									})
-								}
-								if ui.Button(c, "Drop").FontSize(9.5).Height(22).Disabled(st.busy).Clicked() {
+								})
+								ui.Button("Drop").Style(style.FontSize(9.5), style.Height(22)).Disabled(st.busy).OnClick(func() {
 									a.wbWrite(repo, t("Drop Stash 失败", "Stash drop failed"), func(ctx context.Context, w *gitwrite.Writer) error {
 										_, err := w.StashDrop(ctx, repo.root, s.Ref)
 										return err
 									})
-								}
+								})
 							})
 							if selected {
 								files := st.stashFiles[sKey]
 								if len(files) > 0 {
-									ui.Text(c, strings.Join(files, "  ·  ")).Font(homeMonoFont).FontSize(9.5).TextColor(p.Muted).MaxLines(3).Ellipsis("…")
+									ui.Text(strings.Join(files, "  ·  ")).Style(style.Font(homeMonoFont), style.FontSize(9.5), style.TextColor(p.Muted), style.MaxLines(3), style.Ellipsis("…"))
 								}
 							}
 						})
-						if box.Clicked() {
+						box.OnClick(func() {
 							st.stashSelected = sKey
 							a.wbLoadStashFiles(repo, s.Ref)
-						}
+						})
 					}
 				})
 			}
@@ -1517,6 +1536,7 @@ type wbConflictModal struct {
 }
 
 func (a *App) openWBConflictModal(repo *wbRepo, change gitread.FileChange) {
+	defer a.refreshModel()
 	st := a.workbench
 	if st == nil || repo == nil {
 		return
@@ -1568,7 +1588,7 @@ func (a *App) openWBConflictModal(repo *wbRepo, change gitread.FileChange) {
 	}()
 }
 
-func (a *App) wbConflictModalView(c *ui.Context) {
+func (a *App) wbConflictModalView() {
 	st := a.workbench
 	if st == nil || st.conflictModal == nil {
 		return
@@ -1579,94 +1599,94 @@ func (a *App) wbConflictModalView(c *ui.Context) {
 		return
 	}
 	p := a.palette
-	ui.Modal(c, &dlg.open, func() {
-		ui.Column(c).Width(940).Height(560).Gap(8).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, t("冲突三方合并", "3-Way Conflict Merge")).FontSize(14).Bold().TextColor(p.Red)
-				ui.Text(c, dlg.repo.displayName()+" / "+dlg.change.Path).Font(homeMonoFont).FontSize(11).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…")
-				a.iconButton(c, "x", t("关闭", "Close"), func() {
+	modalUI(&dlg.open, func() {
+		ui.Column().Style(style.Width(940), style.Height(560), style.Gap(8)).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Text(t("冲突三方合并", "3-Way Conflict Merge")).Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(p.Red))
+				ui.Text(dlg.repo.displayName()+" / "+dlg.change.Path).Style(style.Font(homeMonoFont), style.FontSize(11), style.TextColor(p.Ink), style.Grow(1), style.MaxLines(1), style.Ellipsis("…"))
+				a.iconButton("x", t("关闭", "Close"), func() {
 					dlg.open = false
 					st.conflictModal = nil
 				})
 			})
-			ui.Box(c).Height(1).Background(p.Separator)
+			ui.Box().Style(style.Height(1), style.Background(p.Separator))
 
 			switch {
 			case dlg.loading:
-				ui.Column(c).Grow(1).Center().Children(func() {
-					ui.Text(c, t("正在读取三方冲突版本…", "Reading Base / Ours / Theirs…")).FontSize(11).TextColor(p.Faint)
+				ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+					ui.Text(t("正在读取三方冲突版本…", "Reading Base / Ours / Theirs…")).Style(style.FontSize(11), style.TextColor(p.Faint))
 				})
 			case dlg.err != "":
-				ui.Text(c, dlg.err).FontSize(11).TextColor(p.Red).MaxLines(4)
+				ui.Text(dlg.err).Style(style.FontSize(11), style.TextColor(p.Red), style.MaxLines(4))
 			case dlg.binary:
-				ui.Column(c).Grow(1).Center().Gap(10).Children(func() {
-					ui.Text(c, t("二进制文件冲突，请直接选择保留我方或对方版本。", "Binary conflict: choose Ours or Theirs.")).FontSize(11.5).TextColor(p.Muted)
-					ui.Row(c).Gap(8).Children(func() {
-						if ui.Button(c, t("保留我方版本", "Keep Ours")).Clicked() {
+				ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(10)).Children(func() {
+					ui.Text(t("二进制文件冲突，请直接选择保留我方或对方版本。", "Binary conflict: choose Ours or Theirs.")).Style(style.FontSize(11.5), style.TextColor(p.Muted))
+					ui.Row().Style(style.Gap(8)).Children(func() {
+						ui.Button(t("保留我方版本", "Keep Ours")).OnClick(func() {
 							dlg.open = false
 							st.conflictModal = nil
 							a.wbResolve(dlg.repo, dlg.change, gitwrite.Ours)
-						}
-						if ui.Button(c, t("保留对方版本", "Keep Theirs")).Clicked() {
+						})
+						ui.Button(t("保留对方版本", "Keep Theirs")).OnClick(func() {
 							dlg.open = false
 							st.conflictModal = nil
 							a.wbResolve(dlg.repo, dlg.change, gitwrite.Theirs)
-						}
+						})
 					})
 				})
 			default:
 				// Quick resolution bar
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					if ui.Button(c, t("全部采用我方 (Ours)", "Accept Ours")).FontSize(10).Height(24).Clicked() {
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					ui.Button(t("全部采用我方 (Ours)", "Accept Ours")).Style(style.FontSize(10), style.Height(24)).OnClick(func() {
 						dlg.result = dlg.ours
-					}
-					if ui.Button(c, t("全部采用对方 (Theirs)", "Accept Theirs")).FontSize(10).Height(24).Clicked() {
+					})
+					ui.Button(t("全部采用对方 (Theirs)", "Accept Theirs")).Style(style.FontSize(10), style.Height(24)).OnClick(func() {
 						dlg.result = dlg.theirs
-					}
-					if ui.Button(c, t("合并两者 (Ours + Theirs)", "Keep Both")).FontSize(10).Height(24).Clicked() {
+					})
+					ui.Button(t("合并两者 (Ours + Theirs)", "Keep Both")).Style(style.FontSize(10), style.Height(24)).OnClick(func() {
 						dlg.result = dlg.ours + "\n" + dlg.theirs
-					}
-					ui.Spacer(c)
-					ui.Text(c, t("中间列可直接编辑，保存后自动 git add 标记解决", "Edit the middle result column directly; saving runs git add.")).FontSize(9.5).TextColor(p.Faint)
+					})
+					ui.Spacer()
+					ui.Text(t("中间列可直接编辑，保存后自动 git add 标记解决", "Edit the middle result column directly; saving runs git add.")).Style(style.FontSize(9.5), style.TextColor(p.Faint))
 				})
 
 				// 3 Columns: Ours | Result | Theirs
-				ui.Row(c).Grow(1).MinHeight(0).Gap(8).AlignItems(ui.Stretch).Children(func() {
+				ui.Row().Style(style.Grow(1), style.MinHeight(0), style.Gap(8), style.Align(style.Stretch)).Children(func() {
 					// Ours
-					ui.Column(c).Grow(1).MinWidth(0).Radius(6).Border(1, p.Separator).Children(func() {
-						ui.Text(c, t("我方 (HEAD / Ours)", "Ours (HEAD)")).FontSize(10).Bold().TextColor(p.Brand).Padding(5, 8)
-						ui.Box(c).Height(1).Background(p.Separator)
-						ui.Scroll(c).Grow(1).MinHeight(0).Padding(6, 8).Children(func() {
-							ui.Text(c, dlg.ours).Font(homeMonoFont).FontSize(10.5).TextColor(p.Ink)
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Radius(6), style.BorderWidth(1), style.BorderColor(p.Separator)).Children(func() {
+						ui.Text(t("我方 (HEAD / Ours)", "Ours (HEAD)")).Style(style.FontSize(10), style.FontWeight(style.Bold), style.TextColor(p.Brand), style.Padding(5, 8))
+						ui.Box().Style(style.Height(1), style.Background(p.Separator))
+						ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.Padding(6, 8)).Children(func() {
+							ui.Text(dlg.ours).Style(style.Font(homeMonoFont), style.FontSize(10.5), style.TextColor(p.Ink))
 						})
 					})
 					// Editable Result
-					ui.Column(c).Grow(1).MinWidth(0).Radius(6).Border(1, p.Brand).Children(func() {
-						ui.Text(c, t("合并结果（可编辑）", "Merged Result (Editable)")).FontSize(10).Bold().TextColor(p.Green).Padding(5, 8)
-						ui.Box(c).Height(1).Background(p.Separator)
-						ui.TextArea(c, &dlg.result).FontSize(10.5).Grow(1).FillWidth()
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Radius(6), style.BorderWidth(1), style.BorderColor(p.Brand)).Children(func() {
+						ui.Text(t("合并结果（可编辑）", "Merged Result (Editable)")).Style(style.FontSize(10), style.FontWeight(style.Bold), style.TextColor(p.Green), style.Padding(5, 8))
+						ui.Box().Style(style.Height(1), style.Background(p.Separator))
+						ui.TextArea(bindUI(&dlg.result)).Style(style.FontSize(10.5), style.Grow(1), style.Width(style.Fill))
 					})
 					// Theirs
-					ui.Column(c).Grow(1).MinWidth(0).Radius(6).Border(1, p.Separator).Children(func() {
-						ui.Text(c, t("对方 (Incoming / Theirs)", "Theirs (Incoming)")).FontSize(10).Bold().TextColor(p.Purple).Padding(5, 8)
-						ui.Box(c).Height(1).Background(p.Separator)
-						ui.Scroll(c).Grow(1).MinHeight(0).Padding(6, 8).Children(func() {
-							ui.Text(c, dlg.theirs).Font(homeMonoFont).FontSize(10.5).TextColor(p.Ink)
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Radius(6), style.BorderWidth(1), style.BorderColor(p.Separator)).Children(func() {
+						ui.Text(t("对方 (Incoming / Theirs)", "Theirs (Incoming)")).Style(style.FontSize(10), style.FontWeight(style.Bold), style.TextColor(p.Purple), style.Padding(5, 8))
+						ui.Box().Style(style.Height(1), style.Background(p.Separator))
+						ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.Padding(6, 8)).Children(func() {
+							ui.Text(dlg.theirs).Style(style.Font(homeMonoFont), style.FontSize(10.5), style.TextColor(p.Ink))
 						})
 					})
 				})
 
-				ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-					if ui.Button(c, t("取消", "Cancel")).Clicked() {
+				ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
+					ui.Button(t("取消", "Cancel")).OnClick(func() {
 						dlg.open = false
 						st.conflictModal = nil
-					}
-					if ui.PrimaryButton(c, t("保存并标记已解决", "Save & Mark Resolved")).Disabled(st.busy || dlg.repo.project.Remote != "").Clicked() {
+					})
+					ui.PrimaryButton(t("保存并标记已解决", "Save & Mark Resolved")).Disabled(st.busy || dlg.repo.project.Remote != "").OnClick(func() {
 						repo, change, content := dlg.repo, dlg.change, dlg.result
 						dlg.open = false
 						st.conflictModal = nil
 						a.wbSaveResolvedConflict(repo, change, content)
-					}
+					})
 				})
 			}
 		})
@@ -1681,4 +1701,103 @@ func (a *App) wbSaveResolvedConflict(repo *wbRepo, change gitread.FileChange, co
 		}
 		return writer.Stage(ctx, repo.root, []string{change.Path})
 	})
+}
+
+type wbDialogKey struct {
+	push                                      *wbPushDialog
+	update                                    *wbUpdateDialog
+	rollback                                  *wbRollbackDialog
+	stash                                     *wbStashDialog
+	conflict                                  *wbConflictModal
+	branch                                    *wbNewBranchDialog
+	tag                                       *wbNewTagDialog
+	rebase                                    *wbRebasePlan
+	confirm                                   *wbConfirm
+	active, selected, loading, checked, files int
+	busy, mode, force                         bool
+	closed                                    [9]bool
+	err                                       string
+	details                                   string
+}
+
+func (a *App) wbDialogKey() wbDialogKey {
+	st := a.workbench
+	if st == nil {
+		return wbDialogKey{}
+	}
+	k := wbDialogKey{push: st.push, update: st.update, rollback: st.rollback, stash: st.stashDialog, conflict: st.conflictModal, branch: st.newBranch, tag: st.newTag, rebase: st.rebase, confirm: st.confirm}
+	if d := k.push; d != nil {
+		k.closed[0] = !d.open
+		k.active = d.activeIndex
+		k.selected = d.selectedCommit
+		k.busy = d.busy
+		k.force = d.forceWithLease
+		k.force = k.force || d.pushTags
+		k.err = d.err
+		k.files = len(d.commitFiles)
+		var details strings.Builder
+		for _, e := range d.entries {
+			if e.loading {
+				k.loading++
+			}
+			if e.checked {
+				k.checked++
+			}
+			fmt.Fprintf(&details, "%p:%t:%s:%d:%t;", e, e.checked, e.remote, len(e.commits), e.loading)
+		}
+		k.details = details.String()
+	}
+	if d := k.update; d != nil {
+		k.closed[1] = !d.open
+		k.mode = d.rebase
+		k.busy = d.busy
+		k.err = d.err
+		for _, e := range d.entries {
+			if e.checked {
+				k.checked++
+			}
+		}
+	}
+	if d := k.rollback; d != nil {
+		k.closed[2] = !d.open
+		k.busy = d.busy
+		k.err = d.err
+		for _, e := range d.items {
+			if e.checked {
+				k.checked++
+			}
+		}
+	}
+	if d := k.stash; d != nil {
+		k.closed[3] = !d.open
+		k.active = d.repoIndex
+		k.err = d.err
+	}
+	if d := k.conflict; d != nil {
+		k.closed[4] = !d.open
+		k.busy = d.loading
+		k.err = d.err
+	}
+	if d := k.branch; d != nil {
+		k.closed[5] = !d.open
+		k.err = d.err
+	}
+	if d := k.tag; d != nil {
+		k.closed[6] = !d.open
+	}
+	if d := k.rebase; d != nil {
+		k.closed[7] = !d.open
+		k.selected = d.selected
+		k.mode = d.showTodo
+		k.err = d.err
+		var plan strings.Builder
+		for _, e := range d.entries {
+			fmt.Fprintf(&plan, "%s:%s:%s;", e.Hash, e.Action, e.Message)
+		}
+		k.details = plan.String()
+	}
+	if d := k.confirm; d != nil {
+		k.closed[8] = !d.open
+	}
+	return k
 }

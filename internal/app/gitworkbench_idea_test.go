@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/gitlog"
@@ -277,9 +278,9 @@ func TestCommitTreeUniformIndent(t *testing.T) {
 			},
 		},
 	}
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Width(300).Children(func() {
-			state.wbCommitTree(c)
+	tt := ui.NewTester(func() {
+		ui.Column().Style(s.Width(300)).Children(func() {
+			state.wbCommitTree()
 		})
 	}, 300, 400)
 	tt.Frame()
@@ -361,8 +362,8 @@ func TestGitLogListScrollsAndKeepsFooterVisible(t *testing.T) {
 	if !ok {
 		t.Fatalf("commit-item-01 missing; texts = %v", tt.Texts())
 	}
-	tt.Move(row1.X+40, row1.Y+10)
-	tt.Scroll(row1.X+40, row1.Y+10, 0, 400)
+	tt.MoveTo(ui.Point{X: row1.X + 40, Y: row1.Y + 10})
+	tt.Scroll(ui.Point{X: row1.X + 40, Y: row1.Y + 10}, 0, 400)
 	tt.Frame()
 	first1, last1 := state.workbench.log.listState.Visible()
 	if first1 <= first0 || last1 <= last0 {
@@ -378,8 +379,8 @@ func TestGitLogListScrollsAndKeepsFooterVisible(t *testing.T) {
 		t.Fatalf("origin/feature-branch-00 missing")
 	}
 	brBeforeY := br0.Y
-	tt.Move(br0.X+20, br0.Y+40)
-	tt.Scroll(br0.X+20, br0.Y+40, 0, 300)
+	tt.MoveTo(ui.Point{X: br0.X + 20, Y: br0.Y + 40})
+	tt.Scroll(ui.Point{X: br0.X + 20, Y: br0.Y + 40}, 0, 300)
 	tt.Frame()
 	if brAfter, ok := tt.Find("origin/feature-branch-00"); ok && brAfter.Y >= brBeforeY {
 		t.Fatalf("branches tree did not scroll: stayed at Y=%.1f (before %.1f)", brAfter.Y, brBeforeY)

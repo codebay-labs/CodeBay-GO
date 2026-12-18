@@ -1,6 +1,10 @@
 package app
 
 import (
+	"fmt"
+	"strings"
+
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/workspace"
@@ -76,76 +80,106 @@ func (a *App) frontKind() string {
 
 // globalTabStrip draws the tab strip for the active Activity Rail group so
 // Agent sessions, Code files, and Git tabs never collide in one shared row.
-func (a *App) globalTabStrip(c *ui.Context) {
+func (a *App) globalTabStrip() {
+	watchUI(a.globalTabStripKey, func(string) { a.globalTabStripView() })
+}
+
+func (a *App) globalTabStripKey() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d|%s|%s|%s|%t|%t|%t|%s|%t|", a.mode(), a.activeProject, a.activeTab, a.front, a.dockCollapsed, a.workbenchOpen, a.stripCurrentProject, a.returnTo.tabID, a.returnTo.active)
+	for _, tab := range a.mainTabs() {
+		fmt.Fprintf(&b, "%p:%s:%s:%d;", tab, tab.ID, tab.agentStatus, len(tab.agentEntries))
+	}
+	for _, tab := range a.readerTabs {
+		fmt.Fprintf(&b, "%p:%s:%s:%t:%t;", tab, tab.path, tab.errText, tab.loaded, a.readerTabDirty(tab))
+	}
+	fmt.Fprintf(&b, "ra:%p|", a.readerActive)
+	for _, tab := range a.diffTabs {
+		fmt.Fprintf(&b, "%p;", tab)
+	}
+	for _, tab := range a.commitTabs {
+		fmt.Fprintf(&b, "%p;", tab)
+	}
+	for _, tab := range a.branchTabs {
+		fmt.Fprintf(&b, "%p;", tab)
+	}
+	if ch := a.channels; ch != nil {
+		fmt.Fprintf(&b, "ch:%d:%s:%s", ch.revision, ch.activeID, ch.activeTopicID)
+	}
+	return b.String()
+}
+
+func (a *App) globalTabStripView() {
+	c := ui.Current()
 	mode := a.mode()
-	bar := ui.Row(c).Height(topBarHeight).Padding(0, 12).Gap(6).AlignItems(ui.Center)
+	bar := ui.Row().Style(s.Height(topBarHeight), s.Padding(0, 12), s.Gap(6), s.Align(s.Center))
 	bar.Children(func() {
 		if a.returnTo.active && a.returnTo.mode != mode {
-			a.returnAnchorPill(c)
+			a.returnAnchorPill()
 		}
 		if mode == workspace.Channels {
-			a.channelsTabStripContent(c)
+			a.channelsTabStripContent()
 			w := bar.Bounds().W
 			if w <= 0 {
-				w, _ = c.Size()
+				w = c.Size().Peek().Width
 			}
-			a.channelsTopBarActions(c, w)
-			a.toggleButton(c, "panels", t("切换成员与频道设置", "Toggle members & settings"), !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
+			a.channelsTopBarActions(w)
+			a.toggleButton("panels", t("切换成员与频道设置", "Toggle members & settings"), !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
 			return
 		}
-		scroll := ui.ScrollHorizontal(c).Shrink(0)
+		scroll := ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.NoShrink(true))
 		scroll.Children(func() {
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+			ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
 				switch mode {
 				case workspace.Agent:
 					for _, tab := range a.mainTabs() {
 						if a.stripCurrentProject && tab.ProjectID != a.activeProject {
 							continue
 						}
-						a.tabItem(c, tab)
+						a.tabItem(tab)
 					}
 				case workspace.Code:
 					for _, tab := range a.readerTabs {
-						a.readerTabChip(c, tab)
+						a.readerTabChip(tab)
 					}
 				case workspace.Git:
 					if a.workbenchOpen {
-						a.workbenchTabChip(c)
+						a.workbenchTabChip()
 					}
 					for _, tab := range a.diffTabs {
 						if a.stripCurrentProject && tab.projectID != a.activeProject {
 							continue
 						}
-						a.diffTabChip(c, tab)
+						a.diffTabChip(tab)
 					}
 					for _, tab := range a.commitTabs {
 						if a.stripCurrentProject && tab.projectID != a.activeProject {
 							continue
 						}
-						a.commitTabChip(c, tab)
+						a.commitTabChip(tab)
 					}
 					for _, tab := range a.branchTabs {
 						if a.stripCurrentProject && tab.projectID != a.activeProject {
 							continue
 						}
-						a.branchTabChip(c, tab)
+						a.branchTabChip(tab)
 					}
 				}
 			})
 		})
-		a.dragBand(c)
+		a.dragBand()
 		switch mode {
 		case workspace.Agent:
-			a.iconButton(c, "code", t("还原到编辑器", "Restore editor"), a.restoreEditor).Tooltip(t("还原到编辑器", "Restore editor"))
-			a.toggleButton(c, "list", t("只显示当前项目", "Current project only"), a.stripCurrentProject, func() {
+			a.iconButton("code", t("还原到编辑器", "Restore editor"), a.restoreEditor).Tooltip(t("还原到编辑器", "Restore editor"))
+			a.toggleButton("list", t("只显示当前项目", "Current project only"), a.stripCurrentProject, func() {
 				a.stripCurrentProject = !a.stripCurrentProject
 			})
-			a.iconButton(c, "plus", t("新建会话", "New session"), func() {
+			a.iconButton("plus", t("新建会话", "New session"), func() {
 				if pr, ok := a.project(a.activeProject); ok {
 					a.newSession(pr, "")
 				}
 			})
-			a.toggleButton(c, "panels", t("切换右栏", "Toggle sidebar"), !a.dockCollapsed && !a.editorExpanded, func() {
+			a.toggleButton("panels", t("切换右栏", "Toggle sidebar"), !a.dockCollapsed && !a.editorExpanded, func() {
 				if a.editorExpanded {
 					a.editorExpanded = false
 					a.dockCollapsed = false
@@ -155,22 +189,22 @@ func (a *App) globalTabStrip(c *ui.Context) {
 			})
 		case workspace.Code:
 			if a.readerActive != nil {
-				a.iconButton(c, "sparkles", t("引用到 Agent（⌘L）", "Quote in Agent (⌘L)"), func() { a.quoteEditor(a.readerActive) })
+				a.iconButton("sparkles", t("引用到 Agent（⌘L）", "Quote in Agent (⌘L)"), func() { a.quoteEditor(a.readerActive) })
 			}
-			a.toggleButton(c, "panels", t("切换 Agent 侧边栏", "Toggle Agent sidebar"), !a.editorCollapsed, func() { a.editorCollapsed = !a.editorCollapsed })
+			a.toggleButton("panels", t("切换 Agent 侧边栏", "Toggle Agent sidebar"), !a.editorCollapsed, func() { a.editorCollapsed = !a.editorCollapsed })
 		case workspace.Git:
-			a.toggleButton(c, "list", t("只显示当前项目", "Current project only"), a.stripCurrentProject, func() {
+			a.toggleButton("list", t("只显示当前项目", "Current project only"), a.stripCurrentProject, func() {
 				a.stripCurrentProject = !a.stripCurrentProject
 			})
 			if a.frontKind() != "workbench" {
-				a.toggleButton(c, "panels", t("切换右栏", "Toggle sidebar"), !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
+				a.toggleButton("panels", t("切换右栏", "Toggle sidebar"), !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
 			}
 		}
 	})
 }
 
 // returnAnchorPill draws the compact back button shown after a cross-mode jump.
-func (a *App) returnAnchorPill(c *ui.Context) {
+func (a *App) returnAnchorPill() {
 	p := a.palette
 	label := a.returnTo.label
 	if label == "" {
@@ -185,74 +219,66 @@ func (a *App) returnAnchorPill(c *ui.Context) {
 			label = t("返回频道", "Back to Channels")
 		}
 	}
-	btn := ui.ButtonBase(c).Height(26).Padding(0, 8).Radius(6).Shrink(0).
-		Background(p.Chip).Label(label).Tooltip(label + " (⌘[)")
-	if btn.Hovered() {
-		btn.Background(p.ChipHover)
-	}
+	btn := ui.ButtonBase().Style(s.Height(26), s.Padding(0, 8), s.Radius(6), s.NoShrink(true), s.Background(p.Chip)).Label(label).Tooltip(label + " (⌘[)")
+	btn.Style(s.Hover(s.Background(p.ChipHover)))
 	btn.Children(func() {
-		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+		ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
 			if svg := Chrome("chevron-left"); svg != nil {
-				ui.Icon(c, svg).Size(11, 11).TextColor(p.Brand)
+				ui.Icon(svg).Style(s.Width(11), s.Height(11), s.TextColor(p.Brand))
 			}
-			ui.Text(c, label).FontSize(11).FontWeight(500).TextColor(p.Brand).SingleLine()
+			ui.Text(label).Style(s.FontSize(11), s.FontWeight(500), s.TextColor(p.Brand), s.SingleLine(true))
 		})
 	})
-	if btn.Clicked() {
+	btn.OnClick(func() {
 		a.returnFromAnchor()
-	}
+	})
 }
 
 // diffTabChip draws one open patch as a tab: its file name, the commit it
 // belongs to when it is a historical one, and a cross on hover.
-func (a *App) diffTabChip(c *ui.Context, tab *diffTab) {
+func (a *App) diffTabChip(tab *diffTab) {
 	p := a.palette
 	active := a.diffActive == tab && a.frontKind() == "diff"
-	chip := ui.Row(c).Height(tabHeight).MinWidth(tabMinWidth).MaxWidth(tabMaxWidth).
-		Padding(0, 10).Gap(6).AlignItems(ui.Center).Radius(itemRadius)
+	chip := ui.Row().Style(s.Height(tabHeight), s.MinWidth(tabMinWidth), s.MaxWidth(tabMaxWidth), s.Padding(0, 10), s.Gap(6), s.Align(s.Center), s.Radius(itemRadius))
 	switch {
 	case active:
-		chip.Background(p.SelectedRow)
-	case chip.Hovered():
-		chip.Background(p.Hover)
+		chip.Style(s.Background(p.SelectedRow))
+	default:
+		chip.Style(s.Hover(s.Background(p.Hover)))
 	}
-	closed := false
+	hovered := ui.NewSignal(false)
 	chip.Children(func() {
 		if svg := Chrome("git-branch"); svg != nil {
-			ui.Icon(c, svg).Size(12, 12).TextColor(p.Muted)
+			ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.Muted))
 		}
 		ink := p.Muted
 		if active {
 			ink = p.Ink
 		}
-		ui.Text(c, tab.title).FontSize(12).TextColor(ink).Grow(1).SingleLine().Ellipsis("…").Tooltip(tab.change.Path)
+		ui.Text(tab.title).Style(s.FontSize(12), s.TextColor(ink), s.Grow(1), s.SingleLine(true), s.Ellipsis("…")).Tooltip(tab.change.Path)
 		if tab.commit != "" {
-			ui.Text(c, tab.commit[:min(7, len(tab.commit))]).FontSize(9).TextColor(p.Faint)
+			ui.Text(tab.commit[:min(7, len(tab.commit))]).Style(s.FontSize(9), s.TextColor(p.Faint))
 		}
-		if active || chip.Hovered() {
-			close := ui.Row(c).Width(16).Height(16).Radius(4).Shrink(0).Label(t("关闭差异", "Close diff"))
-			if close.Hovered() {
-				close.Background(p.Hover)
-			}
+		chip.OnHover(hovered.Set)
+		ui.Show(func() bool { return active || hovered.Get() }, func() {
+			close := ui.Row().Style(s.Width(16), s.Height(16), s.Radius(4), s.NoShrink(true)).Label(t("关闭差异", "Close diff"))
+			close.Style(s.Hover(s.Background(p.Hover)))
 			close.Children(func() {
-				ui.Box(c).Width(16).Height(16).Center().Children(func() {
+				ui.Box().Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 					if svg := Chrome("x"); svg != nil {
-						ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
+						ui.Icon(svg).Style(s.Width(11), s.Height(11), s.TextColor(p.Faint))
 					}
 				})
 			})
-			if close.Clicked() {
-				closed = true
-			}
-		} else {
-			ui.Box(c).Width(16).Height(16).Shrink(0)
-		}
+			close.OnClick(func() {
+				a.closeDiffTab(tab)
+			})
+		}, func() {
+			ui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true))
+		})
 	})
-	if closed {
-		a.closeDiffTab(tab)
-		return
-	}
-	if chip.Clicked() {
+
+	chip.OnClick(func() {
 		a.activateDiffTab(tab)
-	}
+	})
 }

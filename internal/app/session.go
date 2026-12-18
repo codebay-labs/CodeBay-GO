@@ -188,7 +188,7 @@ type Tab struct {
 	remote string
 	// agentList anchors the conversation: a virtual list following the tail
 	// while the reader sits at the bottom, counting unread once they scroll up.
-	agentList   *ui.ListState
+	agentList   *listStateUI
 	agentUnread int
 	// spec, shell and lastTitleAt are what Restart relaunches with, and how
 	// long the title has been still, which is how a finished turn is told

@@ -84,7 +84,7 @@ func TestAgentDockStacksSessionGit(t *testing.T) {
 	if !ok {
 		t.Fatalf("no session file row; texts = %v", tt.Texts())
 	}
-	tt.ClickAt(row.X+row.W/2, row.Y+row.H/2)
+	tt.ClickAt(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
 	tt.Frame()
 	// Clicking a changed file inside Agent mode opens the right-side Inspector
 	// Diff view without leaving the conversation or polluting the tab strip.

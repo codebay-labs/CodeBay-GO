@@ -141,7 +141,7 @@ func TestRefreshKeepsOldTreeWhileLoading(t *testing.T) {
 	}
 	waitFor(t, func() bool {
 		d := a.panels[project.ID]
-		return d != old && !d.loading && len(d.lazy[""]) == 2
+		return d == old && !d.loading && len(d.lazy[""]) == 2
 	}, "fresh root never swapped in")
 }
 
@@ -160,7 +160,7 @@ func TestRefreshRetainsOpenLazyLevels(t *testing.T) {
 	a.refreshPanels(project)
 	waitFor(t, func() bool {
 		d := a.panels[project.ID]
-		return d != old && !d.loading && d.lazy["keban"] != nil
+		return d == old && !d.loading && d.lazy["keban"] != nil
 	}, "open level was dropped by the refresh")
 	if d := a.panels[project.ID]; d.lazy["closed"] != nil {
 		t.Fatalf("unopened level survived: %v", d.lazy["closed"])

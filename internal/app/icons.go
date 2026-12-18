@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -113,81 +114,82 @@ func AgentIcon(kind string) *ui.SVG {
 
 // AgentMark is an agent's icon in the chrome, or a colored tile when the set
 // has no drawing for it.
-func AgentMark(c *ui.Context, kind string, size float32, color ui.Color) ui.Element {
+func AgentMark(kind string, size float32, color s.Color) ui.Element {
 	if svg := AgentIcon(kind); svg != nil {
 		// The vendored marks carry their own colours; Image paints them as drawn,
 		// and the one that ships currentColor (opencode) takes the accent.
-		return ui.Image(c, svg).Size(size, size).TextColor(color)
+		return ui.Image(svg).Style(s.Width(size), s.Height(size), s.TextColor(color))
 	}
 	// A session with no agent — a plain shell — wears the terminal glyph: a box
 	// of one colour says nothing in a tab.
 	if svg := Chrome("terminal"); svg != nil {
-		return ui.Icon(c, svg).Size(size, size).TextColor(color)
+		return ui.Icon(svg).Style(s.Width(size), s.Height(size), s.TextColor(color))
 	}
-	return ui.Box(c).Width(size).Height(size).Radius(size / 4).Background(color)
+	return ui.Box().Style(s.Width(size), s.Height(size), s.Radius(size/4), s.Background(color))
 }
 
 // chromeButton is a pressable row wearing one of the app's line icons. It has
 // no chrome of its own: only hover and the on state paint a chip.
-func (a *App) chromeButton(c *ui.Context, name string, size float32, label string, on bool, run func()) ui.Element {
+func (a *App) chromeButton(name string, size float32, label string, on bool, run func()) ui.Element {
 	p := a.palette
 	radius := float32(8)
 	if size >= 36 {
 		radius = 12
 	}
-	row := ui.Row(c).Width(size).Height(size).Radius(radius).Shrink(0).Label(label)
+	row := ui.Row().Style(s.Width(size), s.Height(size), s.Radius(radius), s.NoShrink(true)).Label(label)
 	switch {
 	case on:
-		row.Background(p.Chip)
-	case row.Hovered():
-		row.Background(p.Hover)
+		row.Style(s.Background(p.Chip))
+	default:
+		row.Style(s.Hover(s.Background(p.Hover)))
 	}
 	color := p.Muted
 	if on {
 		color = p.Ink
 	}
 	row.Children(func() {
-		ui.Box(c).Width(size).Height(size).Center().Children(func() {
+		ui.Box().Style(s.Width(size), s.Height(size), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 			if svg := Chrome(name); svg != nil {
-				ui.Icon(c, svg).Size(size*0.52, size*0.52).TextColor(color)
+				ui.Icon(svg).Style(s.Width(size*0.52), s.Height(size*0.52), s.TextColor(color))
 			}
 		})
 	})
-	if row.Clicked() && run != nil {
-		run()
-	}
+	row.OnClick(func() {
+		if run != nil {
+			run()
+		}
+	})
 	return row
 }
 
 // iconButton is a tool-sized icon button.
-func (a *App) iconButton(c *ui.Context, name, label string, run func()) ui.Element {
-	return a.chromeButton(c, name, toolButtonSize, label, false, run)
+func (a *App) iconButton(name, label string, run func()) ui.Element {
+	return a.chromeButton(name, toolButtonSize, label, false, run)
 }
 
 // toggleButton stays lit while its panel is hidden.
-func (a *App) toggleButton(c *ui.Context, name, label string, on bool, run func()) ui.Element {
-	return a.chromeButton(c, name, toolButtonSize, label, on, run)
+func (a *App) toggleButton(name, label string, on bool, run func()) ui.Element {
+	return a.chromeButton(name, toolButtonSize, label, on, run)
 }
 
 // tintButton is a soft-tinted action button: one line icon plus its label, both
 // in the operation's colour, so fetch / pull / push read apart at a glance.
-func (a *App) tintButton(c *ui.Context, icon, label string, color ui.Color, disabled bool, run func()) ui.Element {
+func (a *App) tintButton(icon, label string, color s.Color, disabled bool, run func()) ui.Element {
 	p := a.palette
-	row := ui.Row(c).Height(toolButtonSize).Padding(0, 9).Gap(5).Radius(agentChipRadius).Shrink(0).AlignItems(ui.Center).
-		Label(label).Tooltip(label).Disabled(disabled).Border(1, p.Separator)
+	row := ui.Row().Style(s.Height(toolButtonSize), s.Padding(0, 9), s.Gap(5), s.Radius(agentChipRadius), s.NoShrink(true), s.Align(s.Center), s.BorderWidth(1), s.BorderColor(p.Separator)).Label(label).Tooltip(label).Disabled(disabled)
 	if disabled {
 		color = p.Faint
-	} else if row.Hovered() {
-		row.Background(p.Hover)
+	} else {
+		row.Style(s.Hover(s.Background(p.Hover)))
 	}
 	row.Children(func() {
 		if svg := Chrome(icon); svg != nil {
-			ui.Icon(c, svg).Size(13, 13).TextColor(color).Shrink(0)
+			ui.Icon(svg).Style(s.Width(13), s.Height(13), s.TextColor(color), s.NoShrink(true))
 		}
-		ui.Text(c, label).FontSize(actionFont).FontWeight(500).TextColor(p.Ink).SingleLine().Shrink(0)
+		ui.Text(label).Style(s.FontSize(actionFont), s.FontWeight(500), s.TextColor(p.Ink), s.SingleLine(true), s.NoShrink(true))
 	})
-	if !disabled && row.Clicked() && run != nil {
-		run()
+	if !disabled && run != nil {
+		row.OnClick(run)
 	}
 	return row
 }

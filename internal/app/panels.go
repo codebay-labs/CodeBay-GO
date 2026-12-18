@@ -79,13 +79,13 @@ func (a *App) ensurePanels(project projects.Project) {
 		if raw, ok := a.remoteCache.Get("panels", project.ID); ok {
 			var cp cachePanel
 			if json.Unmarshal([]byte(raw), &cp) == nil {
-				data = &panelData{
+				// Keep the existing pointer: mounted file views hold it.
+				*data = panelData{
 					loading: true, loaded: true, cached: true,
 					root: cp.Root, branch: cp.Branch, changes: cp.Changes,
 					worktrees: cp.Worktrees, repos: cp.Repos,
 					repoBranches: cp.RepoBranches,
 				}
-				a.panels[project.ID] = data
 			}
 		}
 	}
@@ -181,7 +181,7 @@ func (a *App) ensurePanels(project projects.Project) {
 			// swap carries them over, then re-fetches each in the background.
 			// openDirs is app-wide, so only levels this project already holds
 			// qualify.
-			old := a.panels[project.ID]
+			old := data
 			if old != nil && project.Remote != "" && result.lazy != nil {
 				for dir, entries := range old.lazy {
 					if dir != "" && entries != nil && a.openDirs[dir] {
@@ -189,13 +189,15 @@ func (a *App) ensurePanels(project projects.Project) {
 					}
 				}
 			}
-			a.panels[project.ID] = result
-			for dir := range result.lazy {
+			stale := old != nil && old.stale
+			// Replace the contents in place: mounted views bind to this pointer.
+			*data = *result
+			for dir := range data.lazy {
 				if dir != "" {
-					a.fetchLazyDir(project, result, dir)
+					a.fetchLazyDir(project, data, dir)
 				}
 			}
-			if old != nil && old.stale {
+			if stale {
 				a.refreshPanels(project)
 			}
 		})

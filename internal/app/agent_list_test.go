@@ -22,7 +22,7 @@ func TestAgentTranscriptVirtualizesLongSessions(t *testing.T) {
 		}
 		tab.agentEntries = append(tab.agentEntries, acp.Entry{Kind: kind, Text: fmt.Sprintf("message %d with some body text to give the row a height", i)})
 	}
-	tt := ui.NewTester(func(c *ui.Context) { a.agentTranscript(c, tab) }, 900, 700)
+	tt := ui.NewTester(func() { a.agentTranscript(tab) }, 900, 700)
 	tt.Frame()
 	tt.Frame()
 	first, last := tab.agentList.Visible()
@@ -50,7 +50,7 @@ func TestAgentUserCardWrapsLongUnbrokenText(t *testing.T) {
 	tab := &Tab{ID: "t", agentStatus: acpservice.StatusReady}
 	text := "https://example.com/assistant/customer-groups/buyers?_start_time=1794672000&consult_end_time=1797263999&sub_nick_list=sundayinsumme5%3Adengrui&deal_status=0&page_num=1&page_size=20 看看日志到底是哪儿有问题"
 	tab.agentEntries = append(tab.agentEntries, acp.Entry{Kind: acp.EntryUser, Text: text})
-	tt := ui.NewTester(func(c *ui.Context) { a.agentTranscript(c, tab) }, 900, 700)
+	tt := ui.NewTester(func() { a.agentTranscript(tab) }, 900, 700)
 	tt.Frame()
 	tt.Frame()
 	r, ok := tt.Find(text)
@@ -61,7 +61,7 @@ func TestAgentUserCardWrapsLongUnbrokenText(t *testing.T) {
 	if r.W > 554 || r.H < 30 {
 		t.Fatalf("long URL text box = %v, want wrapped within 554 DIPs", r)
 	}
-	tt.SetSize(560, 700)
+	tt.Resize(560, 700)
 	tt.Frame()
 	tt.Frame()
 	r, ok = tt.Find(text)

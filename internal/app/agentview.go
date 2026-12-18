@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
@@ -84,7 +85,8 @@ func agentSpinnerFrame() string {
 // header, lifecycle banners, the virtualized timeline (optionally paired
 // side-by-side with a live diff review pane), a single compact context tray,
 // and the composer.
-func (a *App) agentTabView(c *ui.Context, tab *Tab) {
+func (a *App) agentTabView(tab *Tab) {
+	c := ui.Current()
 	a.focusedTerm = nil
 	tab.agentUnreadDone = false
 	a.agentRefreshBranch(tab)
@@ -92,19 +94,19 @@ func (a *App) agentTabView(c *ui.Context, tab *Tab) {
 	// softly veiled, messages and composer sit flat on it.
 	running := tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusStarting
 	if running || agentActivityActive(tab) {
-		c.After(80 * time.Millisecond)
+		c.After(80*time.Millisecond, a.ProbeFrame)
 	}
-	ui.Column(c).Grow(1).MinHeight(0).MinWidth(0).Children(func() {
-		a.agentStatusBanners(c, tab)
-		a.agentFindBar(c, tab)
-		a.agentStderrDrawer(c, tab)
-		a.agentTranscript(c, tab)
-		a.agentContextTray(c, tab)
-		ui.Column(c).FillWidth().Padding(4, 16, 12, 16).Gap(6).AlignItems(ui.Center).Children(func() {
-			a.agentComposerView(c, tab)
+	ui.Column().Style(style.Grow(1), style.MinHeight(0), style.MinWidth(0)).Children(func() {
+		a.agentStatusBanners(tab)
+		a.agentFindBar(tab)
+		a.agentStderrDrawer(tab)
+		a.agentTranscript(tab)
+		a.agentContextTray(tab)
+		ui.Column().Style(style.Width(style.Fill), style.Padding(4, 16, 12, 16), style.Gap(6), style.Align(style.Center)).Children(func() {
+			a.agentComposerView(tab)
 		})
 	})
-	a.agentTurnDiffModal(c, tab)
+	a.agentTurnDiffModal(tab)
 }
 
 // agentTimelineItem is one row of the transcript: a single entry, or a run of
@@ -144,39 +146,64 @@ func agentTimelineItems(entries []acp.Entry) []agentTimelineItem {
 // like a ten-message one. FollowEnd keeps the tail in view while the reader
 // sits at the bottom; the process block stays open while the turn runs and
 // auto-collapses once a conclusion follows.
-func (a *App) agentTranscript(c *ui.Context, tab *Tab) {
+func (a *App) agentTranscript(tab *Tab) {
 	if tab.agentList == nil {
-		tab.agentList = &ui.ListState{FollowEnd: true, FollowAnimation: &ui.Smooth}
+		tab.agentList = &listStateUI{FollowEnd: true, FollowAnimation: &ui.Smooth}
 	}
-	items := agentTimelineItems(tab.agentEntries)
-	n := len(items)
-	live := tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusStarting
-	if live {
-		n++ // the live "still working" line pinned to the tail
-	}
-	if n == 0 {
-		n = 1 // the empty state
-	}
-	ui.List(c, tab.agentList, n, func(i int) {
-		// A centred reading column: equal air on both sides.
-		ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Column(c).FillWidth().MaxWidth(agentColumnWidth).Children(func() {
-				switch {
-				case i < len(items):
-					it := items[i]
-					if it.grouped {
-						a.agentProcessGroup(c, tab, it.start, tab.agentEntries[it.start:it.end], agentHasConclusionAfter(tab.agentEntries, it.end))
-					} else {
-						a.agentEntryView(c, tab, it.start, tab.agentEntries[it.start])
+	// ponytail: polls the transcript's summary fields every frame; replace
+	// with explicit signals when the transcript becomes append-only.
+	watchUI(func() string { return agentTranscriptKey(tab) }, func(string) {
+		items := agentTimelineItems(tab.agentEntries)
+		n := len(items)
+		live := tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusStarting
+		if live {
+			n++ // the live "still working" line pinned to the tail
+		}
+		if n == 0 {
+			n = 1 // the empty state
+		}
+		listUI(tab.agentList, n, func(i int) {
+			// A centred reading column: equal air on both sides.
+			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.MaxWidth(agentColumnWidth)).Children(func() {
+					switch {
+					case i < len(items):
+						it := items[i]
+						if it.grouped {
+							a.agentProcessGroup(tab, it.start, tab.agentEntries[it.start:it.end], agentHasConclusionAfter(tab.agentEntries, it.end))
+						} else {
+							a.agentEntryView(tab, it.start, tab.agentEntries[it.start])
+						}
+					case live && i == n-1:
+						a.agentLiveRow(tab)
+					default:
+						a.agentEmptyState(tab)
 					}
-				case live && i == n-1:
-					a.agentLiveRow(c, tab)
-				default:
-					a.agentEmptyState(c, tab)
-				}
+				})
 			})
-		})
-	}).Grow(1).MinHeight(0).Padding(12, 18, 12, 18).Gap(agentGap)
+		}).Style(style.Grow(1), style.MinHeight(0), style.Padding(12, 18, 12, 18), style.Gap(agentGap))
+	})
+}
+
+// agentTranscriptKey summarizes what changes the timeline rows without hashing
+// the whole transcript: status, tail entries, running activities and turn age.
+func agentTranscriptKey(tab *Tab) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s|%d|%d|", tab.agentStatus, len(tab.agentEntries), tab.agentTurnMs/1000+time.Now().UnixMilli()/1000)
+	from := len(tab.agentEntries) - 4
+	if from < 0 {
+		from = 0
+	}
+	for _, e := range tab.agentEntries[from:] {
+		fmt.Fprintf(&b, "%v:%d:%v:", e.Kind, len(e.Text), e.Tool)
+	}
+	for _, act := range tab.agentJobs {
+		fmt.Fprintf(&b, "%s:%s:%s|", act.ID, act.Label, act.Status)
+	}
+	for _, act := range tab.agentAgents {
+		fmt.Fprintf(&b, "%s:%s:%s|", act.ID, act.Label, act.Status)
+	}
+	return b.String()
 }
 
 // agentHasConclusionAfter reports whether an agent answer follows the process
@@ -193,7 +220,7 @@ func agentHasConclusionAfter(entries []acp.Entry, from int) bool {
 // agentProcessGroup is the collapsible "thinking + tools" region of one turn:
 // a semantic summary line (reads, edits, runs, failures) with any edited file
 // chips, then one single-line step per entry, each opening a light drawer.
-func (a *App) agentProcessGroup(c *ui.Context, tab *Tab, start int, group []acp.Entry, concluded bool) {
+func (a *App) agentProcessGroup(tab *Tab, start int, group []acp.Entry, concluded bool) {
 	p := a.palette
 	open := tab.processOpen(start)
 	hasFail := agentGroupHasFailure(group)
@@ -206,34 +233,32 @@ func (a *App) agentProcessGroup(c *ui.Context, tab *Tab, start int, group []acp.
 	running := tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusStarting
 	summary := agentGroupSummary(group, running && !concluded)
 	diffs := agentGroupDiffs(group)
-	ui.Column(c).FillWidth().Children(func() {
-		row := ui.Row(c).FillWidth().Height(26).Padding(0, 6).Gap(6).Radius(6).AlignItems(ui.Center)
-		if row.Hovered() {
-			row.Background(p.Hover)
-		}
+	ui.Column().Style(style.Width(style.Fill)).Children(func() {
+		row := ui.Row().Style(style.Width(style.Fill), style.Height(26), style.Padding(0, 6), style.Gap(6), style.Radius(6), style.Align(style.Center))
+		row.Style(style.Hover(style.Background(p.Hover)))
 		row.Children(func() {
 			chevron := "chevron-right"
 			if *open {
 				chevron = "chevron-down"
 			}
 			if svg := Chrome(chevron); svg != nil {
-				ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
+				ui.Icon(svg).Style(style.Width(11), style.Height(11), style.TextColor(p.Faint))
 			}
 			ink := p.Ink
 			if hasFail {
 				ink = p.Red
 			}
-			ui.Text(c, summary).FontSize(12).TextColor(ink).SingleLine().Ellipsis("…")
+			ui.Text(summary).Style(style.FontSize(12), style.TextColor(ink), style.SingleLine(true), style.Ellipsis("…"))
 			if !*open && len(diffs) > 0 {
 				for idx, d := range diffs {
 					if idx >= 2 {
-						ui.Text(c, fmt.Sprintf("+%d", len(diffs)-2)).FontSize(10).TextColor(p.Faint)
+						ui.Textf("+%d", len(diffs)-2).Style(style.FontSize(10), style.TextColor(p.Faint))
 						break
 					}
-					a.agentDiffChip(c, tab, d)
+					a.agentDiffChip(tab, d)
 				}
 			}
-			ui.Spacer(c)
+			ui.Spacer()
 			if span := agentGroupSpan(group); span > 0 {
 				dot := p.Green
 				if hasFail {
@@ -241,21 +266,21 @@ func (a *App) agentProcessGroup(c *ui.Context, tab *Tab, start int, group []acp.
 				} else if running && !concluded {
 					dot = p.Brand
 				}
-				ui.Box(c).Width(5).Height(5).Radius(2.5).Background(dot)
-				ui.Text(c, agentDuration(span)).Font(homeMonoFont).FontSize(10.5).TextColor(p.Faint)
+				ui.Box().Style(style.Width(5), style.Height(5), style.Radius(2.5), style.Background(dot))
+				ui.Text(agentDuration(span)).Style(style.Font(homeMonoFont), style.FontSize(10.5), style.TextColor(p.Faint))
 			}
 		})
-		if row.Clicked() {
+		row.OnClick(func() {
 			*open = !*open
-		}
+		})
 		if *open {
 			// A subtle vertical guide line visually connects every reasoning
 			// and tool call step inside the expanded turn block.
-			ui.Row(c).FillWidth().Padding(2, 0, 4, 10).Gap(8).AlignItems(ui.Stretch).Children(func() {
-				ui.Box(c).Width(1).Background(p.Hairline)
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Padding(2, 0, 4, 10), style.Gap(8), style.Align(style.Stretch)).Children(func() {
+				ui.Box().Style(style.Width(1), style.Background(p.Hairline))
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 					for k, e := range group {
-						a.agentEntryView(c, tab, start+k, e)
+						a.agentEntryView(tab, start+k, e)
 					}
 				})
 			})
@@ -374,19 +399,19 @@ func agentGroupSpan(group []acp.Entry) int64 {
 	return end - start
 }
 
-func (a *App) agentEmptyState(c *ui.Context, tab *Tab) {
+func (a *App) agentEmptyState(tab *Tab) {
 	p := a.palette
-	ui.Column(c).FillWidth().Gap(6).Padding(24, 0).Children(func() {
-		ui.Text(c, tab.AgentName).FontSize(16).Bold().TextColor(p.Ink)
-		ui.Text(c, t("描述一个任务开始对话。输入 / 选择命令，附上文件或图片，随时切换模型与思考强度。",
+	ui.Column().Style(style.Width(style.Fill), style.Gap(6), style.Padding(24, 0)).Children(func() {
+		ui.Text(tab.AgentName).Style(style.FontSize(16), style.FontWeight(style.Bold), style.TextColor(p.Ink))
+		ui.Text(t("描述一个任务开始对话。输入 / 选择命令，附上文件或图片，随时切换模型与思考强度。",
 			"Describe a task to begin. Type / for commands, attach files or images, and switch model or effort any time.")).
-			FontSize(12.5).TextColor(p.Muted)
+			Style(style.FontSize(12.5), style.TextColor(p.Muted))
 		if tab.agentStatus == acpservice.StatusStarting {
-			ui.Text(c, agentStatusText(tab.agentStatus)).FontSize(12).TextColor(p.Faint)
+			ui.Text(agentStatusText(tab.agentStatus)).Style(style.FontSize(12), style.TextColor(p.Faint))
 			// Skeleton bars while the handshake runs, not a blank hole.
-			ui.Column(c).Gap(8).Padding(12, 0).Children(func() {
+			ui.Column().Style(style.Gap(8), style.Padding(12, 0)).Children(func() {
 				for _, w := range []float32{220, 320, 180} {
-					ui.Box(c).Width(w).Height(10).Radius(5).Background(p.Hover)
+					ui.Box().Style(style.Width(w), style.Height(10), style.Radius(5), style.Background(p.Hover))
 				}
 			})
 		}
@@ -420,24 +445,25 @@ func kTokens(n uint64) string {
 }
 
 // agentEntryView draws one timeline entry by its kind.
-func (a *App) agentEntryView(c *ui.Context, tab *Tab, index int, entry acp.Entry) {
+func (a *App) agentEntryView(tab *Tab, index int, entry acp.Entry) {
 	switch entry.Kind {
 	case acp.EntryUser:
-		a.agentUserCard(c, tab, index, entry)
+		a.agentUserCard(tab, index, entry)
 	case acp.EntryAgent:
-		a.agentMessageView(c, tab, index, entry)
+		a.agentMessageView(tab, index, entry)
 	case acp.EntryThought:
-		a.agentThoughtCard(c, tab, index, entry)
+		a.agentThoughtCard(tab, index, entry)
 	case acp.EntryTool:
-		a.agentToolCard(c, tab, index, entry.Tool)
+		a.agentToolCard(tab, index, entry.Tool)
 	case acp.EntryPlan:
-		a.agentPlanCard(c, entry)
+		a.agentPlanCard(entry)
 	case acp.EntryError:
-		a.agentErrorCard(c, tab, entry)
+		a.agentErrorCard(tab, entry)
 	}
 }
 
-func (a *App) agentUserCard(c *ui.Context, tab *Tab, index int, entry acp.Entry) {
+func (a *App) agentUserCard(tab *Tab, index int, entry acp.Entry) {
+	c := ui.Current()
 	p := a.palette
 	// Give every turn after the first a subtle top breath so multi-turn
 	// conversations read like clean chapters, and reveal copy/edit actions only
@@ -446,40 +472,42 @@ func (a *App) agentUserCard(c *ui.Context, tab *Tab, index int, entry acp.Entry)
 	if index > 0 {
 		topPad = 6
 	}
-	wrap := ui.Row(c).FillWidth().Padding(topPad, 0, 0, 0).Justify(ui.End).AlignItems(ui.End).Gap(6)
-	hovered := wrap.Hovered()
+	wrap := ui.Row().Style(style.Width(style.Fill), style.Padding(topPad, 0, 0, 0), style.Justify(style.End), style.Align(style.End), style.Gap(6))
+	hovered := ui.NewSignal(false)
+	wrap.OnHover(hovered.Set)
 	wrap.Children(func() {
-		if hovered && entry.Text != "" {
-			ui.Row(c).Gap(2).Padding(0, 0, 4, 0).AlignItems(ui.Center).Children(func() {
-				a.agentFooterAction(c, t("复制", "Copy"), t("复制消息", "Copy message"), func() {
-					c.WriteClipboard(entry.Text)
-					a.agentSetNote(tab, t("已复制消息", "Message copied"))
-				})
-				a.agentFooterAction(c, t("重发", "Reuse"), t("填入输入框重新编辑发送", "Load into composer to edit and resend"), func() {
-					tab.agentDraft = entry.Text
-					tab.agentRefocus = true
+		if entry.Text != "" {
+			ui.Show(hovered, func() {
+				ui.Row().Style(style.Gap(2), style.Padding(0, 0, 4, 0), style.Align(style.Center)).Children(func() {
+					a.agentFooterAction(t("复制", "Copy"), t("复制消息", "Copy message"), func() {
+						c.WriteClipboard(entry.Text)
+						a.agentSetNote(tab, t("已复制消息", "Message copied"))
+					})
+					a.agentFooterAction(t("重发", "Reuse"), t("填入输入框重新编辑发送", "Load into composer to edit and resend"), func() {
+						tab.agentDraft = entry.Text
+						tab.agentRefocus = true
+					})
 				})
 			})
 		}
-		ui.Column(c).MaxWidth(580).MinWidth(0).AlignItems(ui.End).Gap(6).Children(func() {
+		ui.Column().Style(style.MaxWidth(580), style.MinWidth(0), style.Align(style.End), style.Gap(6)).Children(func() {
 			if len(entry.Images) > 0 {
-				ui.Row(c).Justify(ui.End).Children(func() {
-					a.agentImageRow(c, tab, index, 0, entry.Images)
+				ui.Row().Style(style.Justify(style.End)).Children(func() {
+					a.agentImageRow(tab, index, 0, entry.Images)
 				})
 			}
 			if entry.Text != "" {
 				// MaxWidthPercent caps the shrink-to-fit floor: an unbreakable
 				// word (a long URL) otherwise widens the card past the column
 				// via its min-content width.
-				ui.Column(c).MaxWidthPercent(100).Padding(8, 12).Radius(agentCardRadius).
-					Background(p.Raised).Border(1, p.Hairline).Children(func() {
-					ui.Text(c, entry.Text).MaxWidthPercent(100).FontSize(agentBodyFont).TextColor(p.Ink).Selectable()
+				ui.Column().Style(style.MaxWidth(style.Percent(100)), style.Padding(8, 12), style.Radius(agentCardRadius), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.Hairline)).Children(func() {
+					ui.Text(entry.Text).Style(style.MaxWidth(style.Percent(100)), style.FontSize(agentBodyFont), style.TextColor(p.Ink)).Selectable()
 				})
 			}
 			if len(entry.Attachments) > 0 {
-				ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+				ui.Row().Style(style.Gap(6), style.Justify(style.End)).Children(func() {
 					for _, name := range entry.Attachments {
-						a.agentFileChip(c, nil, name, "", false)
+						a.agentFileChip(nil, name, "", false)
 					}
 				})
 			}
@@ -508,7 +536,7 @@ func conversationMarkdownTheme(p Palette) *markdown.Theme {
 	return theme
 }
 
-func (a *App) agentMessageView(c *ui.Context, tab *Tab, index int, entry acp.Entry) {
+func (a *App) agentMessageView(tab *Tab, index int, entry acp.Entry) {
 	p := a.palette
 	theme := conversationMarkdownTheme(p)
 	running := tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusStarting
@@ -538,23 +566,23 @@ func (a *App) agentMessageView(c *ui.Context, tab *Tab, index int, entry acp.Ent
 	// The agent's turn is flat markdown on the wash, spanning the reading
 	// column. While the last entry is actively streaming, markdown.Stream
 	// parses incrementally and smoothly reveals incoming tokens.
-	ui.Column(c).AlignSelf(ui.Start).FillWidth().Gap(4).Children(func() {
+	ui.Column().Style(style.AlignSelf(style.Start), style.Width(style.Fill), style.Gap(4)).Children(func() {
 		if streaming {
-			markdown.Stream(c, entry.Text, opts)
+			markdown.Stream(entry.Text, false, opts)
 		} else {
-			markdown.View(c, entry.Text, opts)
+			markdown.View(entry.Text, opts)
 		}
-		a.agentImageRow(c, tab, index, 0, entry.Images)
+		a.agentImageRow(tab, index, 0, entry.Images)
 		if streaming {
 			// A breathing caret says the turn is still writing. The box stays
 			// mounted while it breathes so the bottom-pinned timeline never jumps.
-			caret := ui.Box(c).Width(7).Height(agentBodyFont + 2).Radius(1).Label(t("正在写入", "Writing"))
+			caret := ui.Box().Style(style.Width(7), style.Height(agentBodyFont+2), style.Radius(1)).Label(t("正在写入", "Writing"))
 			if (time.Now().UnixMilli()/500)%2 == 0 {
-				caret.Background(p.Brand)
+				caret.Style(style.Background(p.Brand))
 			}
 		}
 		if agentTurnConclusion(tab, index) {
-			a.agentTurnFooter(c, tab, index, entry)
+			a.agentTurnFooter(tab, index, entry)
 		}
 	})
 }
@@ -860,27 +888,26 @@ func agentTurnUserEntry(entries []acp.Entry, index int) (acp.Entry, bool) {
 
 // agentTurnFooter closes a finished turn: a rule under the answer, then copy,
 // quote, retry, optional checkpoint diff/revert controls, and turn consumption.
-func (a *App) agentTurnFooter(c *ui.Context, tab *Tab, index int, entry acp.Entry) {
+func (a *App) agentTurnFooter(tab *Tab, index int, entry acp.Entry) {
+	c := ui.Current()
 	p := a.palette
 	userEntry, hasUser := agentTurnUserEntry(tab.agentEntries, index)
-	ui.Column(c).FillWidth().Gap(6).Padding(4, 0, 0, 0).Children(func() {
-		ui.Divider(c)
-		ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-			button := ui.ButtonBase(c).Height(20).Padding(0, 6).Radius(6).
+	ui.Column().Style(style.Width(style.Fill), style.Gap(6), style.Padding(4, 0, 0, 0)).Children(func() {
+		ui.Divider()
+		ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
+			button := ui.ButtonBase().Style(style.Height(20), style.Padding(0, 6), style.Radius(6)).
 				Label(t("复制回复", "Copy reply")).Tooltip(t("复制回复", "Copy reply"))
-			if button.Hovered() {
-				button.Background(p.ChipHover)
-			}
+			button.Style(style.Hover(style.Background(p.ChipHover)))
 			button.Children(func() {
 				if svg := Chrome("copy"); svg != nil {
-					ui.Icon(c, svg).Size(12, 12).TextColor(p.Muted)
+					ui.Icon(svg).Style(style.Width(12), style.Height(12), style.TextColor(p.Muted))
 				}
 			})
-			if button.Clicked() {
+			button.OnClick(func() {
 				c.WriteClipboard(entry.Text)
 				a.agentSetNote(tab, t("已复制回复", "Reply copied"))
-			}
-			a.agentFooterAction(c, t("引用", "Quote"), t("引用此回复到输入框", "Quote this reply into the composer"), func() {
+			})
+			a.agentFooterAction(t("引用", "Quote"), t("引用此回复到输入框", "Quote this reply into the composer"), func() {
 				quote := quoteMarkdown(entry.Text)
 				if strings.TrimSpace(tab.agentDraft) != "" {
 					tab.agentDraft = quote + "\n\n" + tab.agentDraft
@@ -890,46 +917,44 @@ func (a *App) agentTurnFooter(c *ui.Context, tab *Tab, index int, entry acp.Entr
 				tab.agentRefocus = true
 			})
 			if hasUser && strings.TrimSpace(userEntry.Text) != "" {
-				a.agentFooterAction(c, t("重试", "Retry"), t("重新发送本轮提问", "Resend this turn's prompt"), func() {
+				a.agentFooterAction(t("重试", "Retry"), t("重新发送本轮提问", "Resend this turn's prompt"), func() {
 					a.agentRetryPrompt(tab, userEntry.Text)
 				})
 			}
 			if hasUser && userEntry.Checkpoint != "" {
-				a.agentFooterAction(c, t("本轮 Diff", "Turn diff"), t("查看自此轮快照以来的全部改动", "Inspect changes since this turn's checkpoint"), func() {
+				a.agentFooterAction(t("本轮 Diff", "Turn diff"), t("查看自此轮快照以来的全部改动", "Inspect changes since this turn's checkpoint"), func() {
 					a.agentOpenTurnDiff(tab, userEntry.Checkpoint, firstLineText(userEntry.Text))
 				})
-				a.agentFooterAction(c, t("回滚到此轮前", "Revert"), t("将工作区恢复到此轮开始前的快照", "Revert worktree to the snapshot before this turn"), func() {
+				a.agentFooterAction(t("回滚到此轮前", "Revert"), t("将工作区恢复到此轮开始前的快照", "Revert worktree to the snapshot before this turn"), func() {
 					a.agentRevertCheckpoint(tab, userEntry.Checkpoint)
 				})
 			}
-			ui.Spacer(c)
+			ui.Spacer()
 			start, end := agentTurnSpan(tab.agentEntries, index)
 			if start > 0 && end > start {
-				ui.Text(c, agentDuration(end-start)).FontSize(10.5).TextColor(p.Faint)
+				ui.Text(agentDuration(end-start)).Style(style.FontSize(10.5), style.TextColor(p.Faint))
 			}
 			if entry.Tokens > 0 {
-				ui.Text(c, fmt.Sprintf(t("消耗 %s tokens", "%s tokens"), kTokens(entry.Tokens))).
-					FontSize(10.5).TextColor(p.Faint)
+				ui.Textf(t("消耗 %s tokens", "%s tokens"), kTokens(entry.Tokens)).
+					Style(style.FontSize(10.5), style.TextColor(p.Faint))
 			}
 			if entry.Cost != nil {
-				ui.Text(c, formatCost(entry.Cost)).FontSize(10.5).TextColor(p.Faint)
+				ui.Text(formatCost(entry.Cost)).Style(style.FontSize(10.5), style.TextColor(p.Faint))
 			}
 		})
 	})
 }
 
-func (a *App) agentFooterAction(c *ui.Context, label, tip string, onClick func()) {
+func (a *App) agentFooterAction(label, tip string, onClick func()) {
 	p := a.palette
-	btn := ui.ButtonBase(c).Height(controlSize).Padding(0, 6).Radius(6).Label(label).Tooltip(tip)
-	if btn.Hovered() {
-		btn.Background(p.ChipHover)
-	}
+	btn := ui.ButtonBase().Style(style.Height(controlSize), style.Padding(0, 6), style.Radius(6)).Label(label).Tooltip(tip)
+	btn.Style(style.Hover(style.Background(p.ChipHover)))
 	btn.Children(func() {
-		ui.Text(c, label).FontSize(actionFont).TextColor(p.Muted)
+		ui.Text(label).Style(style.FontSize(actionFont), style.TextColor(p.Muted))
 	})
-	if btn.Clicked() {
+	btn.OnClick(func() {
 		onClick()
-	}
+	})
 }
 
 func quoteMarkdown(s string) string {
@@ -958,11 +983,11 @@ func firstLineText(s string) string {
 	return s
 }
 
-func (a *App) agentImageRow(c *ui.Context, tab *Tab, index, base int, images []acp.Image) {
+func (a *App) agentImageRow(tab *Tab, index, base int, images []acp.Image) {
 	if len(images) == 0 {
 		return
 	}
-	ui.Row(c).Gap(8).Children(func() {
+	ui.Row().Style(style.Gap(8)).Children(func() {
 		for i, img := range images {
 			key := [2]int{index, base + i}
 			src, ok := tab.agentImages[key]
@@ -983,14 +1008,14 @@ func (a *App) agentImageRow(c *ui.Context, tab *Tab, index, base int, images []a
 			// ponytail: first decode still runs on the main thread and the cache
 			// lives until the session resets; move decoding to entry ingest if a
 			// huge first picture ever janks a frame.
-			if ui.Image(c, src).Width(160).Height(120).Fit(ui.Contain).Radius(6).Shrink(0).Clicked() {
+			ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(style.Width(160), style.Height(120), style.Radius(6), style.NoShrink(true)).OnClick(func() {
 				a.previewAttachmentData(fmt.Sprintf("%s %d", t("图片", "Image"), i+1), img.Data, img.MimeType)
-			}
+			})
 		}
 	})
 }
 
-func (a *App) agentThoughtCard(c *ui.Context, tab *Tab, index int, entry acp.Entry) {
+func (a *App) agentThoughtCard(tab *Tab, index int, entry acp.Entry) {
 	p := a.palette
 	open := tab.thoughtOpen(index)
 	dur := ""
@@ -1000,28 +1025,28 @@ func (a *App) agentThoughtCard(c *ui.Context, tab *Tab, index int, entry acp.Ent
 		dur = t("思考中…", "thinking…")
 	}
 	brief := strings.TrimSpace(strings.SplitN(entry.Text, "\n", 2)[0])
-	a.agentStepRow(c, *open, func() { *open = !*open }, p.Faint, false, func() {
+	a.agentStepRow(*open, func() { *open = !*open }, p.Faint, false, func() {
 		ink := p.Muted
 		if *open {
 			ink = p.Ink
 		}
-		ui.Text(c, t("深度思考", "Reasoning")).FontSize(12).TextColor(ink)
+		ui.Text(t("深度思考", "Reasoning")).Style(style.FontSize(12), style.TextColor(ink))
 		if brief != "" {
-			ui.Text(c, "· "+brief).FontSize(11).TextColor(p.Faint).Grow(1).MaxLines(1).Ellipsis("…")
+			ui.Text("· "+brief).Style(style.FontSize(11), style.TextColor(p.Faint), style.Grow(1), style.MaxLines(1), style.Ellipsis("…"))
 		}
 	}, func() {
 		if dur != "" {
-			ui.Text(c, dur).Font(homeMonoFont).FontSize(10.5).TextColor(p.Faint)
+			ui.Text(dur).Style(style.Font(homeMonoFont), style.FontSize(10.5), style.TextColor(p.Faint))
 		}
 	})
 	if *open {
-		a.agentStepDrawer(c, func() {
-			ui.Text(c, entry.Text).FontSize(12).TextColor(p.Muted).Selectable()
+		a.agentStepDrawer(func() {
+			ui.Text(entry.Text).Style(style.FontSize(12), style.TextColor(p.Muted)).Selectable()
 		})
 	}
 }
 
-func (a *App) agentToolCard(c *ui.Context, tab *Tab, index int, tool *acp.Tool) {
+func (a *App) agentToolCard(tab *Tab, index int, tool *acp.Tool) {
 	if tool == nil {
 		return
 	}
@@ -1035,38 +1060,35 @@ func (a *App) agentToolCard(c *ui.Context, tab *Tab, index int, tool *acp.Tool) 
 	}
 	// One quiet line at rest: the command that matters, its kind, and the
 	// status dot with the span. Everything else lives in the drawer.
-	a.agentStepRow(c, *open, func() { *open = !*open }, color, true, func() {
+	a.agentStepRow(*open, func() { *open = !*open }, color, true, func() {
 		if core != "" {
-			ui.Text(c, core).Font(homeMonoFont).FontSize(11.5).TextColor(p.Ink).
-				MaxLines(1).Ellipsis("…").Tooltip(tool.Command)
-			ui.Text(c, "· "+toolKindLabel(tool.Kind)).FontSize(11).TextColor(p.Faint).MaxLines(1)
+			ui.Text(core).Style(style.Font(homeMonoFont), style.FontSize(11.5), style.TextColor(p.Ink), style.MaxLines(1), style.Ellipsis("…")).Tooltip(tool.Command)
+			ui.Text("· "+toolKindLabel(tool.Kind)).Style(style.FontSize(11), style.TextColor(p.Faint), style.MaxLines(1))
 		} else {
-			ui.Text(c, tool.Title).FontSize(12).TextColor(p.Ink).Grow(1).MaxLines(1).Ellipsis("…").Tooltip(tool.Title)
+			ui.Text(tool.Title).Style(style.FontSize(12), style.TextColor(p.Ink), style.Grow(1), style.MaxLines(1), style.Ellipsis("…")).Tooltip(tool.Title)
 		}
 	}, func() {
 		if tool.Status == "pending" || tool.Status == "in_progress" || tool.Status == "running" {
-			ui.Text(c, agentSpinnerFrame()).Font(homeMonoFont).FontSize(10.5).TextColor(color)
+			ui.Text(agentSpinnerFrame()).Style(style.Font(homeMonoFont), style.FontSize(10.5), style.TextColor(color))
 		} else {
-			ui.Box(c).Width(5).Height(5).Radius(2.5).Background(color)
+			ui.Box().Style(style.Width(5), style.Height(5), style.Radius(2.5), style.Background(color))
 		}
 		if dur != "" {
-			ui.Text(c, dur).Font(homeMonoFont).FontSize(10.5).TextColor(p.Faint)
+			ui.Text(dur).Style(style.Font(homeMonoFont), style.FontSize(10.5), style.TextColor(p.Faint))
 		}
 	})
 	if !*open {
 		return
 	}
-	a.agentStepDrawer(c, func() {
+	a.agentStepDrawer(func() {
 		if tool.Command != "" {
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, t("完整执行命令", "Full command")).FontSize(10).TextColor(p.Faint).Grow(1)
-				a.agentCopyButton(c, tab, t("复制命令", "Copy command"), tool.Command)
+			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Text(t("完整执行命令", "Full command")).Style(style.FontSize(10), style.TextColor(p.Faint), style.Grow(1))
+				a.agentCopyButton(tab, t("复制命令", "Copy command"), tool.Command)
 			})
-			ui.Row(c).FillWidth().Padding(4, 8).Gap(6).Radius(6).
-				Background(p.Raised).Border(1, p.Hairline).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "$").Font(homeMonoFont).FontSize(10.5).TextColor(p.Faint)
-				ui.Text(c, tool.Command).Font(homeMonoFont).FontSize(10.5).TextColor(p.Muted).
-					Grow(1).MaxLines(2).Ellipsis("…").Tooltip(tool.Command).Selectable()
+			ui.Row().Style(style.Width(style.Fill), style.Padding(4, 8), style.Gap(6), style.Radius(6), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.Hairline), style.Align(style.Center)).Children(func() {
+				ui.Text("$").Style(style.Font(homeMonoFont), style.FontSize(10.5), style.TextColor(p.Faint))
+				ui.Text(tool.Command).Style(style.Font(homeMonoFont), style.FontSize(10.5), style.TextColor(p.Muted), style.Grow(1), style.MaxLines(2), style.Ellipsis("…")).Tooltip(tool.Command).Selectable()
 			})
 		}
 		diffPaths := map[string]bool{}
@@ -1079,15 +1101,15 @@ func (a *App) agentToolCard(c *ui.Context, tab *Tab, index int, tool *acp.Tool) 
 				}
 			}
 			if len(chipOnly) > 0 {
-				ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(4)).Children(func() {
 					for _, d := range chipOnly {
-						a.agentDiffChip(c, tab, d)
+						a.agentDiffChip(tab, d)
 					}
 				})
 			}
 			for _, d := range tool.Diffs {
 				if d.Patch != "" {
-					a.agentInlineDiffPreview(c, tab, d, 30)
+					a.agentInlineDiffPreview(tab, d, 30)
 				}
 			}
 		}
@@ -1098,13 +1120,13 @@ func (a *App) agentToolCard(c *ui.Context, tab *Tab, index int, tool *acp.Tool) 
 			}
 		}
 		if len(extraLocs) > 0 {
-			ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(4)).Children(func() {
 				for _, loc := range extraLocs {
-					a.agentFileChip(c, tab, shortPath(loc), loc, true)
+					a.agentFileChip(tab, shortPath(loc), loc, true)
 				}
 			})
 		}
-		a.agentImageRow(c, tab, index, 1<<20, tool.Images)
+		a.agentImageRow(tab, index, 1<<20, tool.Images)
 		if tool.Output != "" {
 			lines := strings.Split(strings.TrimRight(tool.Output, "\n"), "\n")
 			showAll := tab.agentToolOutputFull != nil && tab.agentToolOutputFull[index]
@@ -1115,24 +1137,22 @@ func (a *App) agentToolCard(c *ui.Context, tab *Tab, index int, tool *acp.Tool) 
 				shown = lines[len(lines)-tailLimit:]
 				truncated = true
 			}
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, fmt.Sprintf(t("输出 (%d 行)", "Output (%d lines)"), len(lines))).FontSize(10).TextColor(p.Faint).Grow(1)
+			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Textf(t("输出 (%d 行)", "Output (%d lines)"), len(lines)).Style(style.FontSize(10), style.TextColor(p.Faint), style.Grow(1))
 				if truncated {
-					more := ui.ButtonBase(c).Height(18).Padding(0, 6).Radius(5).Label(t("展开全部", "Show all"))
-					if more.Hovered() {
-						more.Background(p.ChipHover)
-					}
+					more := ui.ButtonBase().Style(style.Height(18), style.Padding(0, 6), style.Radius(5)).Label(t("展开全部", "Show all"))
+					more.Style(style.Hover(style.Background(p.ChipHover)))
 					more.Children(func() {
-						ui.Text(c, t("展开全部", "Show all")).FontSize(10).TextColor(p.Brand)
+						ui.Text(t("展开全部", "Show all")).Style(style.FontSize(10), style.TextColor(p.Brand))
 					})
-					if more.Clicked() {
+					more.OnClick(func() {
 						if tab.agentToolOutputFull == nil {
 							tab.agentToolOutputFull = map[int]bool{}
 						}
 						tab.agentToolOutputFull[index] = true
-					}
+					})
 				}
-				a.agentCopyButton(c, tab, t("复制输出", "Copy output"), tool.Output)
+				a.agentCopyButton(tab, t("复制输出", "Copy output"), tool.Output)
 			})
 			// Render as one selectable monospace block instead of N row widgets
 			// so 64KB test outputs stay fast and support drag-to-copy.
@@ -1140,9 +1160,9 @@ func (a *App) agentToolCard(c *ui.Context, tab *Tab, index int, tool *acp.Tool) 
 			if truncated {
 				body = fmt.Sprintf("… (%d %s)\n%s", len(lines)-tailLimit, t("行已折叠", "earlier lines hidden"), body)
 			}
-			ui.Scroll(c).MaxHeight(196).FillWidth().Children(func() {
-				ui.Column(c).FillWidth().Padding(4, 8).Radius(6).Background(p.Raised).Children(func() {
-					ui.Text(c, body).Font(homeMonoFont).FontSize(10.5).TextColor(p.Muted).Selectable()
+			ui.ScrollView().Style(style.MaxHeight(196), style.Width(style.Fill)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Padding(4, 8), style.Radius(6), style.Background(p.Raised)).Children(func() {
+					ui.Text(body).Style(style.Font(homeMonoFont), style.FontSize(10.5), style.TextColor(p.Muted)).Selectable()
 				})
 			})
 		}
@@ -1152,62 +1172,56 @@ func (a *App) agentToolCard(c *ui.Context, tab *Tab, index int, tool *acp.Tool) 
 // agentStepRow is one timeline step as a single quiet line: marker dot,
 // chevron, the title content, and the right-hand status. No card at rest;
 // hover only lights a faint wash. Clicking opens the step's drawer.
-func (a *App) agentStepRow(c *ui.Context, open bool, toggle func(), marker ui.Color, ring bool, content, right func()) {
+func (a *App) agentStepRow(open bool, toggle func(), marker style.Color, ring bool, content, right func()) {
 	p := a.palette
-	row := ui.Row(c).FillWidth().Height(26).Padding(0, 6).Gap(6).Radius(6).AlignItems(ui.Center)
-	if row.Hovered() {
-		row.Background(p.Hover)
-	}
+	row := ui.Row().Style(style.Width(style.Fill), style.Height(26), style.Padding(0, 6), style.Gap(6), style.Radius(6), style.Align(style.Center))
+	row.Style(style.Hover(style.Background(p.Hover)))
 	row.Children(func() {
 		if ring {
-			ui.Row(c).Width(8).Height(8).Radius(4).Border(1, marker).
-				AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-				ui.Box(c).Width(3).Height(3).Radius(1.5).Background(marker)
+			ui.Row().Style(style.Width(8), style.Height(8), style.Radius(4), style.BorderWidth(1), style.BorderColor(marker), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Box().Style(style.Width(3), style.Height(3), style.Radius(1.5), style.Background(marker))
 			})
 		} else {
-			ui.Box(c).Width(6).Height(6).Radius(3).Background(marker)
+			ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(marker))
 		}
 		chevron := "chevron-right"
 		if open {
 			chevron = "chevron-down"
 		}
 		if svg := Chrome(chevron); svg != nil {
-			ui.Icon(c, svg).Size(10, 10).TextColor(p.Faint)
+			ui.Icon(svg).Style(style.Width(10), style.Height(10), style.TextColor(p.Faint))
 		}
 		content()
-		ui.Spacer(c)
+		ui.Spacer()
 		right()
 	})
-	if row.Clicked() {
+	row.OnClick(func() {
 		toggle()
-	}
+	})
 }
 
 // agentStepDrawer is the light sheet a step opens into: a hairline edge and a
 // soft shadow on the page wash, indented under the step's title.
-func (a *App) agentStepDrawer(c *ui.Context, body func()) {
+func (a *App) agentStepDrawer(body func()) {
 	p := a.palette
-	ui.Column(c).FillWidth().Padding(2, 0, 6, 24).Children(func() {
-		ui.Column(c).FillWidth().Padding(8, 10).Gap(6).Radius(8).
-			Background(p.Surface).Border(1, p.Hairline).
-			Shadow(0, 2, 12, 0, p.CardShadow).Children(body)
+	ui.Column().Style(style.Width(style.Fill), style.Padding(2, 0, 6, 24)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(8, 10), style.Gap(6), style.Radius(8), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Hairline), style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 12, Spread: 0, Color: p.CardShadow})).Children(body)
 	})
 }
 
 // agentCopyButton copies text to the clipboard and flashes a note below the composer.
-func (a *App) agentCopyButton(c *ui.Context, tab *Tab, label, text string) {
+func (a *App) agentCopyButton(tab *Tab, label, text string) {
+	c := ui.Current()
 	p := a.palette
-	button := ui.ButtonBase(c).Height(18).Padding(0, 6).Radius(5).Label(label)
-	if button.Hovered() {
-		button.Background(p.ChipHover)
-	}
+	button := ui.ButtonBase().Style(style.Height(18), style.Padding(0, 6), style.Radius(5)).Label(label)
+	button.Style(style.Hover(style.Background(p.ChipHover)))
 	button.Children(func() {
-		ui.Text(c, label).FontSize(10).TextColor(p.Muted)
+		ui.Text(label).Style(style.FontSize(10), style.TextColor(p.Muted))
 	})
-	if button.Clicked() {
+	button.OnClick(func() {
 		c.WriteClipboard(text)
 		a.agentSetNote(tab, t("已复制", "Copied"))
-	}
+	})
 }
 
 // agentCoreCommand drops the leading `cd … && ` hop so the step line shows the
@@ -1223,43 +1237,39 @@ func agentCoreCommand(cmd string) string {
 
 // agentDiffChip is one edited file with its line counts; clicking opens the
 // side-by-side split diff right next to the conversation.
-func (a *App) agentDiffChip(c *ui.Context, tab *Tab, d acp.ToolDiff) {
+func (a *App) agentDiffChip(tab *Tab, d acp.ToolDiff) {
 	p := a.palette
-	chip := ui.Row(c).Height(20).Padding(0, 6).Gap(4).Radius(6).
-		AlignItems(ui.Center).Label(t("查看改动", "View change")).Tooltip(d.Path)
-	if chip.Hovered() {
-		chip.Background(p.ChipHover)
-	}
+	chip := ui.Row().Style(style.Height(20), style.Padding(0, 6), style.Gap(4), style.Radius(6), style.Align(style.Center)).Label(t("查看改动", "View change")).Tooltip(d.Path)
+	chip.Style(style.Hover(style.Background(p.ChipHover)))
 	chip.Children(func() {
-		ui.Text(c, shortPath(d.Path)).FontSize(10).TextColor(p.Muted).MaxWidth(180).SingleLine().Ellipsis("…")
-		ui.Text(c, fmt.Sprintf("+%d", d.Added)).FontSize(10).TextColor(p.Green)
-		ui.Text(c, fmt.Sprintf("−%d", d.Removed)).FontSize(10).TextColor(p.Red)
+		ui.Text(shortPath(d.Path)).Style(style.FontSize(10), style.TextColor(p.Muted), style.MaxWidth(180), style.SingleLine(true), style.Ellipsis("…"))
+		ui.Textf("+%d", d.Added).Style(style.FontSize(10), style.TextColor(p.Green))
+		ui.Textf("−%d", d.Removed).Style(style.FontSize(10), style.TextColor(p.Red))
 	})
-	if chip.Clicked() {
+	chip.OnClick(func() {
 		a.agentOpenSplitDiffWithPatch(tab, d.Path, "unstaged", d.Patch)
-	}
+	})
 }
 
 // agentFileChip is a clickable file name; with a path it opens the file.
-func (a *App) agentFileChip(c *ui.Context, tab *Tab, name, path string, open bool) {
+func (a *App) agentFileChip(tab *Tab, name, path string, open bool) {
 	p := a.palette
-	chip := ui.Row(c).Height(agentChipH).Padding(0, 7).Gap(5).Radius(agentChipRadius).
-		Background(p.Chip).AlignItems(ui.Center).Label(name)
+	chip := ui.Row().Style(style.Height(agentChipH), style.Padding(0, 7), style.Gap(5), style.Radius(agentChipRadius), style.Background(p.Chip), style.Align(style.Center)).Label(name)
 	if open {
 		chip.Tooltip(path)
 	}
-	if chip.Hovered() {
-		chip.Background(p.ChipHover)
-	}
+	chip.Style(style.Hover(style.Background(p.ChipHover)))
 	chip.Children(func() {
 		if svg := Chrome("note"); svg != nil {
-			ui.Icon(c, svg).Size(11, 11).TextColor(p.Faint)
+			ui.Icon(svg).Style(style.Width(11), style.Height(11), style.TextColor(p.Faint))
 		}
-		ui.Text(c, name).FontSize(10.5).TextColor(p.Muted).MaxWidth(200).SingleLine().Ellipsis("…")
+		ui.Text(name).Style(style.FontSize(10.5), style.TextColor(p.Muted), style.MaxWidth(200), style.SingleLine(true), style.Ellipsis("…"))
 	})
-	if open && chip.Clicked() {
-		a.agentOpenFile(tab, path)
-	}
+	chip.OnClick(func() {
+		if open {
+			a.agentOpenFile(tab, path)
+		}
+	})
 }
 
 // agentOpenFile opens a file an agent touched inside the Agent tab's right-side
@@ -1287,7 +1297,7 @@ func agentRelPath(root, path string) (string, bool) {
 	return filepath.ToSlash(rel), false
 }
 
-func (a *App) agentPlanCard(c *ui.Context, entry acp.Entry) {
+func (a *App) agentPlanCard(entry acp.Entry) {
 	p := a.palette
 	done := 0
 	for _, item := range entry.Plan {
@@ -1296,60 +1306,58 @@ func (a *App) agentPlanCard(c *ui.Context, entry acp.Entry) {
 		}
 	}
 	// Flat like the rest of the page: a plan is a list, not a card.
-	ui.Column(c).FillWidth().Padding(4, 0).Gap(7).Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Padding(4, 0), style.Gap(7)).Children(func() {
+		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 			if svg := Chrome("list"); svg != nil {
-				ui.Icon(c, svg).Size(13, 13).TextColor(p.Brand)
+				ui.Icon(svg).Style(style.Width(13), style.Height(13), style.TextColor(p.Brand))
 			}
-			ui.Text(c, t("任务计划", "Plan")).FontSize(12).Bold().TextColor(p.Ink).Grow(1)
-			ui.Text(c, fmt.Sprintf("%d/%d", done, len(entry.Plan))).FontSize(10.5).TextColor(p.Faint)
+			ui.Text(t("任务计划", "Plan")).Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(p.Ink), style.Grow(1))
+			ui.Textf("%d/%d", done, len(entry.Plan)).Style(style.FontSize(10.5), style.TextColor(p.Faint))
 		})
-		ui.Column(c).Gap(5).Children(func() {
+		ui.Column().Style(style.Gap(5)).Children(func() {
 			for _, item := range entry.Plan {
-				ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, planMark(item.Status)).FontSize(12).TextColor(planColor(p, item.Status))
+				ui.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
+					ui.Text(planMark(item.Status)).Style(style.FontSize(12), style.TextColor(planColor(p, item.Status)))
 					color := p.Muted
 					if item.Status == "in_progress" {
 						color = p.Ink
 					}
-					ui.Text(c, item.Content).FontSize(12).TextColor(color).Grow(1)
+					ui.Text(item.Content).Style(style.FontSize(12), style.TextColor(color), style.Grow(1))
 				})
 			}
 		})
 	})
 }
 
-func (a *App) agentErrorCard(c *ui.Context, tab *Tab, entry acp.Entry) {
+func (a *App) agentErrorCard(tab *Tab, entry acp.Entry) {
 	p := a.palette
-	ui.Column(c).FillWidth().Padding(9, 11).Radius(agentCardRadius).Gap(6).
-		Background(mixColor(p.Surface, p.Red, 0.06)).Border(1, p.Red).Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Padding(9, 11), style.Radius(agentCardRadius), style.Gap(6), style.Background(mixColor(p.Surface, p.Red, 0.06)), style.BorderWidth(1), style.BorderColor(p.Red)).Children(func() {
+		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 			if svg := Chrome("alert"); svg != nil {
-				ui.Icon(c, svg).Size(13, 13).TextColor(p.Red)
+				ui.Icon(svg).Style(style.Width(13), style.Height(13), style.TextColor(p.Red))
 			}
-			ui.Text(c, t("出错", "Error")).FontSize(11.5).Bold().TextColor(p.Red).Grow(1)
+			ui.Text(t("出错", "Error")).Style(style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(p.Red), style.Grow(1))
 		})
-		ui.Text(c, entry.Text).FontSize(12).TextColor(p.Muted).Selectable()
-		ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Text(entry.Text).Style(style.FontSize(12), style.TextColor(p.Muted)).Selectable()
+		ui.Row().Style(style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
 			if last := agentLastUserPrompt(tab); last != "" {
-				if ui.Button(c, t("重试上一轮", "Retry last turn")).FontSize(11).
-					Background(p.Brand).TextColor(ui.RGB(255, 255, 255)).Clicked() {
+				ui.Button(t("重试上一轮", "Retry last turn")).Style(style.FontSize(11), style.Background(p.Brand), style.TextColor(style.RGB(255, 255, 255))).OnClick(func() {
 					a.agentRetryPrompt(tab, last)
-				}
+				})
 			}
-			if ui.Button(c, t("重启会话", "Restart session")).FontSize(11).Clicked() {
+			ui.Button(t("重启会话", "Restart session")).Style(style.FontSize(11)).OnClick(func() {
 				a.agentRestartSession(tab)
-			}
-			if ui.Button(c, t("查看日志 stderr", "View stderr")).FontSize(11).Clicked() {
+			})
+			ui.Button(t("查看日志 stderr", "View stderr")).Style(style.FontSize(11)).OnClick(func() {
 				tab.agentStderrOpen = !tab.agentStderrOpen
-			}
+			})
 		})
 	})
 }
 
 // agentRequestCard is the approval the agent waits for: what it wants to do,
 // a preview of the command or edit diff, and the answers it offered.
-func (a *App) agentRequestCard(c *ui.Context, tab *Tab) {
+func (a *App) agentRequestCard(tab *Tab) {
 	if tab.agentRequest == nil {
 		return
 	}
@@ -1358,39 +1366,37 @@ func (a *App) agentRequestCard(c *ui.Context, tab *Tab) {
 	diffs := acp.ExtractDiffs(request.ToolCall.Content)
 	// A tinted flat row, not a filled card: attention without breaking the
 	// empty page's language.
-	ui.Column(c).FillWidth().Padding(11, 13).Radius(agentCardRadius).Gap(8).
-		Background(mixColor(p.Surface, p.Amber, 0.08)).Border(1, p.Amber).Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Padding(11, 13), style.Radius(agentCardRadius), style.Gap(8), style.Background(mixColor(p.Surface, p.Amber, 0.08)), style.BorderWidth(1), style.BorderColor(p.Amber)).Children(func() {
+		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 			if svg := Chrome("lock"); svg != nil {
-				ui.Icon(c, svg).Size(13, 13).TextColor(p.Amber)
+				ui.Icon(svg).Style(style.Width(13), style.Height(13), style.TextColor(p.Amber))
 			}
 			label := t("需要你的确认", "Approval needed")
 			if tab.agentRequestPending > 1 {
 				label = fmt.Sprintf(t("需要你的确认 (1/%d)", "Approval needed (1/%d)"), tab.agentRequestPending)
 			}
-			ui.Text(c, label).FontSize(11.5).Bold().TextColor(p.Amber).Grow(1)
+			ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(p.Amber), style.Grow(1))
 			if request.ToolCall.Kind != "" {
-				ui.Text(c, toolKindLabel(request.ToolCall.Kind)).FontSize(10).TextColor(p.Faint)
+				ui.Text(toolKindLabel(request.ToolCall.Kind)).Style(style.FontSize(10), style.TextColor(p.Faint))
 			}
 		})
-		ui.Text(c, request.ToolCall.Title).FontSize(13).TextColor(p.Ink)
+		ui.Text(request.ToolCall.Title).Style(style.FontSize(13), style.TextColor(p.Ink))
 		if cmd := requestCommand(request); cmd != "" {
-			ui.Text(c, "$ "+cmd).Font(homeMonoFont).FontSize(11.5).TextColor(p.Muted).
-				MaxLines(6).Selectable()
+			ui.Text("$ "+cmd).Style(style.Font(homeMonoFont), style.FontSize(11.5), style.TextColor(p.Muted), style.MaxLines(6)).Selectable()
 		}
 		if len(request.ToolCall.Locations) > 0 && len(diffs) == 0 {
-			ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(4)).Children(func() {
 				for _, loc := range request.ToolCall.Locations {
 					if loc.Path != "" {
-						a.agentFileChip(c, tab, shortPath(loc.Path), loc.Path, true)
+						a.agentFileChip(tab, shortPath(loc.Path), loc.Path, true)
 					}
 				}
 			})
 		}
 		for _, d := range diffs {
-			a.agentInlineDiffPreview(c, tab, d, 16)
+			a.agentInlineDiffPreview(tab, d, 16)
 		}
-		ui.Row(c).Wrap().Gap(8).Children(func() {
+		ui.Row().Style(style.Wrap(true), style.Gap(8)).Children(func() {
 			rejectShown := false
 			for _, option := range request.Options {
 				kind := strings.ToLower(strings.TrimSpace(option.Kind))
@@ -1398,16 +1404,18 @@ func (a *App) agentRequestCard(c *ui.Context, tab *Tab) {
 				if isRejectPermissionKind(kind) {
 					rejectShown = true
 				}
-				button := ui.Button(c, permissionOptionLabel(option)).FontSize(11)
+				button := ui.Button(permissionOptionLabel(option)).Style(style.FontSize(11))
 				if primary {
-					button.Background(p.Brand).TextColor(ui.RGB(255, 255, 255))
+					button.Style(style.Background(p.Brand), style.TextColor(style.RGB(255, 255, 255)))
 				}
-				if button.Clicked() {
+				button.OnClick(func() {
 					a.agentApprove(tab, option.OptionID)
-				}
+				})
 			}
-			if !rejectShown && ui.Button(c, t("拒绝", "Reject")).FontSize(11).Clicked() {
-				a.agentApprove(tab, "")
+			if !rejectShown {
+				ui.Button(t("拒绝", "Reject")).Style(style.FontSize(11)).OnClick(func() {
+					a.agentApprove(tab, "")
+				})
 			}
 		})
 	})
@@ -1415,57 +1423,50 @@ func (a *App) agentRequestCard(c *ui.Context, tab *Tab) {
 
 // agentChangesBar summarises what the turn left changed, with both side-by-side
 // split review and per-file diff dropdown.
-func (a *App) agentChangesBar(c *ui.Context, tab *Tab) {
+func (a *App) agentChangesBar(tab *Tab) {
 	if len(tab.agentChanges) == 0 {
 		return
 	}
 	p := a.palette
-	ui.Column(c).FillWidth().Padding(0, 16).AlignItems(ui.Center).Children(func() {
-		ui.Row(c).FillWidth().MaxWidth(agentColumnWidth).Padding(6, 10).Gap(8).AlignItems(ui.Center).
-			Background(p.Raised).Border(1, p.Hairline).Radius(agentCardRadius).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Padding(0, 16), style.Align(style.Center)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.MaxWidth(agentColumnWidth), style.Padding(6, 10), style.Gap(8), style.Align(style.Center), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.Hairline), style.Radius(agentCardRadius)).Children(func() {
 			if svg := Chrome("git-branch"); svg != nil {
-				ui.Icon(c, svg).Size(13, 13).TextColor(p.Muted)
+				ui.Icon(svg).Style(style.Width(13), style.Height(13), style.TextColor(p.Muted))
 			}
-			ui.Text(c, fmt.Sprintf(t("本轮改动 %d 个文件", "%d files changed"), len(tab.agentChanges))).
-				FontSize(11.5).TextColor(p.Muted)
-			ui.Text(c, fmt.Sprintf("+%d", tab.agentChangesAdded)).FontSize(11.5).TextColor(p.Green)
-			ui.Text(c, fmt.Sprintf("−%d", tab.agentChangesRemoved)).FontSize(11.5).TextColor(p.Red)
-			ui.Spacer(c)
-			splitBtn := ui.ButtonBase(c).Height(agentChipH).Padding(0, 8).Radius(agentChipRadius).
-				Background(p.Chip).Label(t("分屏审阅", "Split diff")).
+			ui.Textf(t("本轮改动 %d 个文件", "%d files changed"), len(tab.agentChanges)).
+				Style(style.FontSize(11.5), style.TextColor(p.Muted))
+			ui.Textf("+%d", tab.agentChangesAdded).Style(style.FontSize(11.5), style.TextColor(p.Green))
+			ui.Textf("−%d", tab.agentChangesRemoved).Style(style.FontSize(11.5), style.TextColor(p.Red))
+			ui.Spacer()
+			splitBtn := ui.ButtonBase().Style(style.Height(agentChipH), style.Padding(0, 8), style.Radius(agentChipRadius), style.Background(p.Chip)).Label(t("分屏审阅", "Split diff")).
 				Tooltip(t("在右侧并排打开本轮 Diff，边看边改", "Review changes side-by-side next to the chat"))
-			if splitBtn.Hovered() {
-				splitBtn.Background(p.ChipHover)
-			}
+			splitBtn.Style(style.Hover(style.Background(p.ChipHover)))
 			splitBtn.Children(func() {
 				label := t("分屏审阅", "Split diff")
 				if tab.agentSplitDiffPath != "" {
 					label = t("收起分屏", "Close split")
 				}
-				ui.Text(c, label).FontSize(agentChipFont).TextColor(p.Ink)
+				ui.Text(label).Style(style.FontSize(agentChipFont), style.TextColor(p.Ink))
 			})
-			if splitBtn.Clicked() {
+			splitBtn.OnClick(func() {
 				if tab.agentSplitDiffPath != "" {
 					a.agentCloseSplitDiff(tab)
 				} else {
 					first := tab.agentChanges[0]
 					a.agentOpenSplitDiff(tab, first.Path, first.Area)
 				}
-			}
-			button := ui.ButtonBase(c).Height(agentChipH).Padding(0, 8).Radius(agentChipRadius).
-				Background(p.Chip).Label(t("查看", "Review"))
-			if button.Hovered() {
-				button.Background(p.ChipHover)
-			}
+			})
+			button := ui.ButtonBase().Style(style.Height(agentChipH), style.Padding(0, 8), style.Radius(agentChipRadius), style.Background(p.Chip)).Label(t("查看", "Review"))
+			button.Style(style.Hover(style.Background(p.ChipHover)))
 			button.Children(func() {
-				ui.Text(c, t("查看改动", "Review changes")).FontSize(agentChipFont).TextColor(p.Ink)
+				ui.Text(t("查看改动", "Review changes")).Style(style.FontSize(agentChipFont), style.TextColor(p.Ink))
 			})
 			button.PopoverMenuButton(func(m *ui.Menu) {
 				for _, f := range tab.agentChanges {
 					label := fmt.Sprintf("%s  +%d −%d", f.Path, f.Added, f.Removed)
-					if m.Item(label).Chosen() {
+					m.Item(label).OnClick(func() {
 						a.agentOpenChange(tab, f.Path, f.Area)
-					}
+					})
 				}
 			})
 		})
@@ -1475,19 +1476,18 @@ func (a *App) agentChangesBar(c *ui.Context, tab *Tab) {
 // agentActivityBar lists the background jobs and subagents the session
 // started, with their lifecycle status, so long work stays visible even when
 // its tool line is folded into a collapsed process block.
-func (a *App) agentActivityBar(c *ui.Context, tab *Tab) {
+func (a *App) agentActivityBar(tab *Tab) {
 	if len(tab.agentJobs) == 0 && len(tab.agentAgents) == 0 {
 		return
 	}
 	p := a.palette
-	ui.Column(c).FillWidth().Padding(0, 16).AlignItems(ui.Center).Children(func() {
-		ui.Column(c).FillWidth().MaxWidth(agentColumnWidth).Padding(6, 10).Gap(5).
-			Background(p.Raised).Border(1, p.Hairline).Radius(agentCardRadius).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Padding(0, 16), style.Align(style.Center)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.MaxWidth(agentColumnWidth), style.Padding(6, 10), style.Gap(5), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.Hairline), style.Radius(agentCardRadius)).Children(func() {
 			for _, job := range tab.agentJobs {
-				agentActivityRow(c, p, "terminal", job)
+				agentActivityRow(p, "terminal", job)
 			}
 			for _, agent := range tab.agentAgents {
-				agentActivityRow(c, p, "sparkles", agent)
+				agentActivityRow(p, "sparkles", agent)
 			}
 		})
 	})
@@ -1496,19 +1496,18 @@ func (a *App) agentActivityBar(c *ui.Context, tab *Tab) {
 // agentLiveRow is the "still working" line at the timeline tail: a spinning
 // frame, what the turn is doing now, and elapsed seconds — so a silent model
 // wait still looks alive instead of a frozen page.
-func (a *App) agentLiveRow(c *ui.Context, tab *Tab) {
+func (a *App) agentLiveRow(tab *Tab) {
 	p := a.palette
-	ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, agentSpinnerFrame()).Font(homeMonoFont).FontSize(12).TextColor(p.Brand)
+	ui.Row().Style(style.Width(style.Fill), style.Gap(7), style.Align(style.Center)).Children(func() {
+		ui.Text(agentSpinnerFrame()).Style(style.Font(homeMonoFont), style.FontSize(12), style.TextColor(p.Brand))
 		// The phase names a whole command: let it take the room left over and
 		// cut it short, so the seconds beside it stay on one line.
-		ui.Text(c, agentLiveLabel(tab)).FontSize(11.5).TextColor(p.Brand).
-			Grow(1).MinWidth(0).MaxLines(1).Ellipsis("…")
+		ui.Text(agentLiveLabel(tab)).Style(style.FontSize(11.5), style.TextColor(p.Brand), style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"))
 		secs := int64(0)
 		if tab.agentTurnMs > 0 {
 			secs = (time.Now().UnixMilli() - tab.agentTurnMs) / 1000
 		}
-		ui.Text(c, fmt.Sprintf(t("用时 %d 秒", "%ds elapsed"), secs)).FontSize(10.5).TextColor(p.Faint).Shrink(0)
+		ui.Textf(t("用时 %d 秒", "%ds elapsed"), secs).Style(style.FontSize(10.5), style.TextColor(p.Faint), style.NoShrink(true))
 	})
 }
 
@@ -1545,23 +1544,23 @@ func agentLiveLabel(tab *Tab) string {
 	return t("等待模型响应", "Waiting for the model")
 }
 
-func agentActivityRow(c *ui.Context, p Palette, icon string, act acpservice.Activity) {
-	ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
+func agentActivityRow(p Palette, icon string, act acpservice.Activity) {
+	ui.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
 		if svg := Chrome(icon); svg != nil {
-			ui.Icon(c, svg).Size(12, 12).TextColor(p.Muted)
+			ui.Icon(svg).Style(style.Width(12), style.Height(12), style.TextColor(p.Muted))
 		}
 		label := act.Label
 		if label == "" {
 			label = act.ID
 		}
-		ui.Text(c, label).FontSize(11.5).TextColor(p.Muted).Grow(1).MaxLines(1).Ellipsis("…").Tooltip(label)
+		ui.Text(label).Style(style.FontSize(11.5), style.TextColor(p.Muted), style.Grow(1), style.MaxLines(1), style.Ellipsis("…")).Tooltip(label)
 		color := activityColor(p, act.Status)
 		if act.Status == "running" || act.Status == "stopping" {
-			ui.Text(c, agentSpinnerFrame()).Font(homeMonoFont).FontSize(10.5).TextColor(color)
+			ui.Text(agentSpinnerFrame()).Style(style.Font(homeMonoFont), style.FontSize(10.5), style.TextColor(color))
 		} else {
-			ui.Box(c).Width(5).Height(5).Radius(2.5).Background(color)
+			ui.Box().Style(style.Width(5), style.Height(5), style.Radius(2.5), style.Background(color))
 		}
-		ui.Text(c, activityStatusLabel(act.Status)).FontSize(10.5).TextColor(p.Faint)
+		ui.Text(activityStatusLabel(act.Status)).Style(style.FontSize(10.5), style.TextColor(p.Faint))
 	})
 }
 
@@ -1581,7 +1580,7 @@ func agentActivityActive(tab *Tab) bool {
 	return false
 }
 
-func activityColor(p Palette, status string) ui.Color {
+func activityColor(p Palette, status string) style.Color {
 	switch status {
 	case "stopping":
 		return p.Amber
@@ -1679,7 +1678,7 @@ func planMark(status string) string {
 	return "○"
 }
 
-func planColor(p Palette, status string) ui.Color {
+func planColor(p Palette, status string) style.Color {
 	switch status {
 	case "completed":
 		return p.Green
@@ -1689,7 +1688,7 @@ func planColor(p Palette, status string) ui.Color {
 	return p.Faint
 }
 
-func toolColor(p Palette, status string) ui.Color {
+func toolColor(p Palette, status string) style.Color {
 	switch status {
 	case "completed":
 		return p.Green

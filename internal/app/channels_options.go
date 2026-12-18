@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
@@ -49,6 +50,7 @@ func (a *App) refreshMemberOptions(st *channelsState, m channels.Member) {
 			if o.id == id {
 				o.stop()
 				o.err = err.Error()
+				a.notifyChannelsUI()
 			}
 		})
 	}
@@ -56,8 +58,10 @@ func (a *App) refreshMemberOptions(st *channelsState, m channels.Member) {
 	if err != nil {
 		o.stop()
 		o.err = err.Error()
+		a.notifyChannelsUI()
 		return
 	}
+	a.notifyChannelsUI()
 	project := projects.Project{ID: "ch:" + m.ChannelID, Name: a.memberModalTargetChannel(st).ProjectKey, Path: m.WorkDir, Remote: m.Remote}
 	req := a.launchRequest(agent, project, m.WorkDir)
 	settings := a.agentSettingsFor(project, m.AgentKind)
@@ -115,6 +119,7 @@ func (a *App) memberOptionsEvent(id string, ev protocol.Event) {
 		}
 		o.loaded = true
 		o.stop()
+		a.notifyChannelsUI()
 	case protocol.EventAgentStatus:
 		var status acpservice.StatusEvent
 		if json.Unmarshal(ev.Payload, &status) != nil {
@@ -131,9 +136,11 @@ func (a *App) memberOptionsEvent(id string, ev protocol.Event) {
 			o.err = t("无法启动 Agent。", "Could not start agent.")
 		}
 		o.stop()
+		a.notifyChannelsUI()
 	case protocol.EventAgentRequest, protocol.EventAgentElicit, protocol.EventAgentExit:
 		o.err = t("未能读取选项，请先在 Agent 会话中完成初始化。", "Initialize the agent in a session before loading options.")
 		o.stop()
+		a.notifyChannelsUI()
 	}
 }
 
@@ -201,14 +208,14 @@ func (a *App) memberCatalog(st *channelsState, m channels.Member) memberChoices 
 	return result
 }
 
-func (a *App) memberOptionsSection(c *ui.Context, st *channelsState, width float32) {
+func (a *App) memberOptionsSection(st *channelsState, width float32) {
 	p := a.palette
 	member := st.memberEndpoint()
 	choices := a.memberCatalog(st, member)
 	modes, current, pending := choices.modes, choices.current, choices.pending
 	o := &st.memberOptions
-	ui.Column(c).FillWidth().Gap(7).Children(func() {
-		memberSectionTitle(c, p, t("模型与权限", "Model & permissions"), func() {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(7)).Children(func() {
+		memberSectionTitle(p, t("模型与权限", "Model & permissions"), func() {
 			label := t("刷新选项", "Refresh options")
 			if len(modes) == 0 && len(choices.models) == 0 {
 				label = t("加载选项", "Load options")
@@ -216,22 +223,22 @@ func (a *App) memberOptionsSection(c *ui.Context, st *channelsState, width float
 			if o.id != "" {
 				label = t("加载中…", "Loading…")
 			}
-			button := ui.Button(c, label).FontSize(10.5).Disabled(o.id != "" || member.WorkDir == "").Tooltip(t("启动临时会话读取选项，不发送消息。", "Read settings from a temporary session without sending a message."))
-			if button.Clicked() {
+			button := ui.Button(label).Style(style.FontSize(10.5)).Disabled(o.id != "" || member.WorkDir == "").Tooltip(t("启动临时会话读取选项，不发送消息。", "Read settings from a temporary session without sending a message."))
+			button.OnClick(func() {
 				a.refreshMemberOptions(st, member)
-			}
+			})
 		})
 		cols := 2
 		if width < 480 {
 			cols = 1
 		}
-		ui.Grid(c).FillWidth().Columns(cols).Gap(12).Children(func() {
-			ui.Column(c).FillWidth().MinWidth(0).Gap(4).Children(func() {
-				ui.Text(c, t("默认模型配置", "Default model")).FontSize(11).TextColor(p.Muted)
-				a.memberModelPicker(c, st, choices.models)
+		ui.Box().Style(style.Width(style.Fill), style.Columns(style.Repeat(cols, style.Fr(1))), style.Gap(12)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
+				ui.Text(t("默认模型配置", "Default model")).Style(style.FontSize(11), style.TextColor(p.Muted))
+				a.memberModelPicker(st, choices.models)
 			})
-			ui.Column(c).FillWidth().MinWidth(0).Gap(4).Children(func() {
-				ui.Text(c, t("运行权限模式", "Permission mode")).FontSize(11).TextColor(p.Muted)
+			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
+				ui.Text(t("运行权限模式", "Permission mode")).Style(style.FontSize(11), style.TextColor(p.Muted))
 				fallback := t("跟随默认设置", "Use default")
 				label := fallback
 				if st.memModalMode != "" {
@@ -242,14 +249,14 @@ func (a *App) memberOptionsSection(c *ui.Context, st *channelsState, width float
 						label = v.Name
 					}
 				}
-				memberOptionButton(c, p, label, func(menu *ui.Menu) {
-					if menu.Item(fallback).Checked(st.memModalMode == "").Chosen() {
+				memberOptionButton(p, label, func(menu *ui.Menu) {
+					menu.Item(fallback).Checked(st.memModalMode == "").OnClick(func() {
 						st.memModalMode = ""
-					}
+					})
 					for _, v := range modes {
-						if menu.Item(v.Name).ID("member-mode:" + v.ID).Checked(st.memModalMode == v.ID).Chosen() {
+						menu.Item(v.Name).ID("member-mode:" + v.ID).Checked(st.memModalMode == v.ID).OnClick(func() {
 							st.memModalMode = v.ID
-						}
+						})
 					}
 				})
 			})
@@ -278,18 +285,16 @@ func (a *App) memberOptionsSection(c *ui.Context, st *channelsState, width float
 			hint = o.err
 			color = p.Red
 		}
-		ui.Text(c, hint).FontSize(10.5).FillWidth().MaxLines(2).TextColor(color).Tooltip(hint)
+		ui.Text(hint).Style(style.FontSize(10.5), style.Width(style.Fill), style.MaxLines(2), style.TextColor(color)).Tooltip(hint)
 	})
 }
 
-func memberOptionButton(c *ui.Context, p Palette, label string, menu func(*ui.Menu)) {
-	btn := ui.Row(c).Height(30).FillWidth().Gap(6).Padding(0, 9).Radius(7).Border(1, p.Hairline).AlignItems(ui.Center).Label(label).Tooltip(label)
-	if btn.Hovered() {
-		btn.Background(p.Hover)
-	}
+func memberOptionButton(p Palette, label string, menu func(*ui.Menu)) {
+	btn := ui.Row().Style(style.Height(30), style.Width(style.Fill), style.Gap(6), style.Padding(0, 9), style.Radius(7), style.BorderWidth(1), style.BorderColor(p.Hairline), style.Align(style.Center)).Label(label).Tooltip(label)
+	btn.Style(style.Hover(style.Background(p.Hover)))
 	btn.Children(func() {
-		ui.Text(c, label).FontSize(11.5).TextColor(p.Ink).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-		ui.Icon(c, Chrome("chevron-down")).Size(12, 12).TextColor(p.Muted).Shrink(0)
+		ui.Text(label).Style(style.FontSize(11.5), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+		ui.Icon(Chrome("chevron-down")).Style(style.Width(12), style.Height(12), style.TextColor(p.Muted), style.NoShrink(true))
 	})
 	btn.PopoverMenuButton(menu)
 }

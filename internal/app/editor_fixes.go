@@ -245,16 +245,18 @@ func (a *App) organizeImportsPreview() {
 // a right click is where a code editor keeps them, and they have no button
 // anywhere else in the reader.
 func (a *App) editorMenu(m *ui.Menu, tab *readerTab) {
-	if tab != nil && m.Item(t("引用到 Agent", "Quote in Agent")).Shortcut(ui.Cmd, ui.KeyL).Chosen() {
-		a.quoteEditor(tab)
+	if tab != nil {
+		m.Item(t("引用到 Agent", "Quote in Agent")).Shortcut(ui.Cmd, ui.KeyL).OnClick(func() {
+			a.quoteEditor(tab)
+		})
 	}
 	if tab == nil || tab.external || !a.editorLSP() {
 		return
 	}
-	if m.Item(t("格式化文件", "Format File")).Shortcut(ui.Cmd|ui.Alt, ui.KeyL).Chosen() {
+	m.Item(t("格式化文件", "Format File")).Shortcut(ui.Cmd|ui.Alt, ui.KeyL).OnClick(func() {
 		a.formatPreview()
-	}
-	if m.Item(t("整理导入", "Organize Imports")).Shortcut(ui.Cmd|ui.Alt, ui.KeyO).Chosen() {
+	})
+	m.Item(t("整理导入", "Organize Imports")).Shortcut(ui.Cmd|ui.Alt, ui.KeyO).OnClick(func() {
 		a.organizeImportsPreview()
-	}
+	})
 }

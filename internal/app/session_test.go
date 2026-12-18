@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/ipc"
@@ -23,8 +24,8 @@ func TestShellTabPrints(t *testing.T) {
 	}
 	defer sessions.CloseAll()
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		terminal.View(c, tab.Term()).Fill()
+	tester := ui.NewTester(func() {
+		terminal.View(tab.Term()).Style(s.Width(s.Fill), s.Height(s.Fill))
 	}, 640, 400)
 	for i := 0; i < 5; i++ {
 		tester.Frame()

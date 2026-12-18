@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/files"
@@ -25,9 +26,9 @@ func TestFileTreeKeepsFoldersNested(t *testing.T) {
 	}
 	a := &App{palette: Light(), openDirs: map[string]bool{}}
 	project := projects.Project{ID: "p", Name: "demo", Path: "/tmp/demo"}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).FillWidth().Children(func() {
-			a.fileTreeRows(c, project, paths, "", 0)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill)).Children(func() {
+			a.fileTreeRows(project, paths, "", 0)
 		})
 	}, 320, 400)
 
@@ -144,11 +145,11 @@ func TestFileTreeMakesFilesAndFolders(tst *testing.T) {
 	}
 	state := dockTestApp(tst, project, root)
 	paths := []string{"README.md", "internal/app/notes.txt"}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).FillWidth().Children(func() {
-			state.fileRows(c, project, &panelData{loaded: true, files: paths, root: root})
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill)).Children(func() {
+			state.fileRows(project, &panelData{loaded: true, files: paths, root: root})
 		})
-		state.dockDialogs(c)
+		state.dockDialogs()
 	}, 560, 500)
 	tester.Frame()
 
@@ -280,11 +281,14 @@ func TestFileTreeRenamesDuplicatesAndDeletes(tst *testing.T) {
 	state.readerTabs = []*readerTab{tab}
 	state.activateReaderTab(tab)
 	paths := []string{"README.md", "internal/app/notes.txt"}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).FillWidth().Children(func() {
-			state.fileRows(c, project, &panelData{loaded: true, files: paths, root: root})
+	pathsRev := ui.NewSignal(0)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill)).Children(func() {
+			ui.DynamicOn(pathsRev.Get, func(int) {
+				state.fileRows(project, &panelData{loaded: true, files: paths, root: root})
+			})
 		})
-		state.dockDialogs(c)
+		state.dockDialogs()
 	}, 560, 500)
 	tester.Frame()
 	for _, folder := range []string{"internal", "app"} {
@@ -377,6 +381,7 @@ func TestFileTreeRenamesDuplicatesAndDeletes(tst *testing.T) {
 	// The tree reads the panels again after a move on disk; the test's list
 	// is its own, so it takes the new path too.
 	paths = []string{"README.md", "internal/app/renamed.txt"}
+	pathsRev.Set(pathsRev.Peek() + 1)
 	tester.Frame()
 
 	// Move asks for a folder, makes it, and takes the file there.
@@ -418,6 +423,7 @@ func TestFileTreeRenamesDuplicatesAndDeletes(tst *testing.T) {
 
 	// A duplicate lands beside the file under a numbered name.
 	paths = []string{"README.md", "internal/renamed.txt"}
+	pathsRev.Set(pathsRev.Peek() + 1)
 	tester.Frame()
 	if err := tester.RightClick("renamed.txt"); err != nil {
 		tst.Fatal(err)

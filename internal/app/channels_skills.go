@@ -102,6 +102,7 @@ func (a *App) runSkillScan(chID string, m channels.Member) {
 		a.channels.skills.put(m.ID, sc)
 		if chID == a.channels.activeID {
 			a.invalidateMainWindow()
+			a.notifyChannelsUI()
 		}
 	}
 	if a.win != nil {
@@ -264,6 +265,7 @@ func (a *App) rescanMemberSkills(ch channels.Channel, m channels.Member) {
 		return
 	}
 	a.channels.skills.drop(m.ID)
+	a.notifyChannelsUI()
 	a.scanMemberSkills(ch, m, true)
 }
 

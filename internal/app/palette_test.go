@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
@@ -262,7 +263,7 @@ func TestPaletteKeyboardAndProjectMenu(t *testing.T) {
 	}
 
 	tt.Key(ui.Cmd, ui.KeyK)
-	tt.ClickAt(4, 4)
+	tt.ClickAt(ui.Point{X: 4, Y: 4})
 	if state.paletteOpen {
 		t.Fatal("a press on the backdrop did not close the palette")
 	}
@@ -415,15 +416,15 @@ func TestPaletteScopeFilterAndHighlight(t *testing.T) {
 		}
 	}
 
-	color := ui.RGBA(0, 0, 0, 1)
-	mark := ui.RGBA(25, 51, 255, 255)
-	bg := ui.RGBA(0, 0, 0, 25)
+	color := s.RGBA(0, 0, 0, 1)
+	mark := s.RGBA(25, 51, 255, 255)
+	bg := s.RGBA(0, 0, 0, 25)
 	spans := paletteHighlightSpans("Harbor login", "LOG", color, mark, bg, 500)
 	var joined string
 	matched := false
 	for _, span := range spans {
 		joined += span.Text
-		if span.Text == "log" && span.Background == bg {
+		if span.Text == "log" && s.Resolve(span.Style).Background() == bg {
 			matched = true
 		}
 	}

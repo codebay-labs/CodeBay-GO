@@ -18,7 +18,6 @@ import (
 // draft as a thumbnail tile, and the hover badge must remove it again.
 func TestHomePasteTakesClipboardPicture(t *testing.T) {
 	a := &App{palette: Light()}
-	pasted := false
 	pic := image.NewRGBA(image.Rect(0, 0, 48, 32))
 	for y := 0; y < 32; y++ {
 		for x := 0; x < 48; x++ {
@@ -29,16 +28,18 @@ func TestHomePasteTakesClipboardPicture(t *testing.T) {
 	if err := png.Encode(&buf, pic); err != nil {
 		t.Fatal(err)
 	}
-	// The tester lays out twice per frame and the clipboard lands on the second
-	// pass, so paste once and assert the settled draft afterwards.
-	tt := ui.NewTester(func(c *ui.Context) {
-		if !pasted {
-			pasted = a.homePaste(c, "")
-		}
-		a.draftAttachmentsRow(c)
+	pasted := false
+	tt := ui.NewTester(func() {
+		ui.Button("paste-test").OnClick(func() { pasted = a.homePaste("") })
+		a.draftAttachmentsRow()
 	}, 800, 600)
 	tt.SetClipboardData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, buf.Bytes()))))
-	tt.Frame()
+	if err := tt.Click("paste-test"); err != nil {
+		t.Fatal(err)
+	}
+	if !pasted {
+		t.Fatal("the clipboard picture was not taken")
+	}
 	// The picture is shrunk off the main thread: wait for it to land.
 	for i := 0; i < 200 && len(a.draftImages) == 0; i++ {
 		time.Sleep(10 * time.Millisecond)
@@ -51,7 +52,7 @@ func TestHomePasteTakesClipboardPicture(t *testing.T) {
 	if !ok {
 		t.Fatal("tile not found")
 	}
-	tt.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+	tt.MoveTo(ui.Point{X: rect.X + rect.W/2, Y: rect.Y + rect.H/2})
 	tt.Frame()
 	if err := os.WriteFile("/tmp/codebay-paste-tile.png", pngBytes(tt.Image()), 0o644); err != nil {
 		t.Fatal(err)
@@ -80,11 +81,11 @@ func TestLongPasteBecomesSendBlock(t *testing.T) {
 	a.runs = NewSessions(a.post, a.terminalOptions)
 	long := strings.Repeat("x", 40<<10)
 	taken := false
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
 		if !taken {
-			taken = a.homePaste(c, long)
+			taken = a.homePaste(long)
 		}
-		a.draftAttachmentsRow(c)
+		a.draftAttachmentsRow()
 	}, 800, 600)
 	tt.Frame()
 	if !taken || a.draft != "" || len(a.draftPasted) != 1 {

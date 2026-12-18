@@ -12,9 +12,9 @@ import (
 func TestErrorToastDoesNotBlockPage(t *testing.T) {
 	a := &App{palette: Light()}
 	a.err = "扫描会话失败：boom"
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Button(c, "背景按钮")
-		a.errorToasts(c)
+	tt := ui.NewTester(func() {
+		ui.Button("背景按钮")
+		a.errorToasts()
 	}, 800, 600)
 	tt.Frame()
 	if a.err != "" {

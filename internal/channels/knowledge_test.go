@@ -1,0 +1,86 @@
+package channels
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/codebay-labs/codebay-go/internal/channelmcp"
+)
+
+func TestChannelKnowledgeCRUDCrossTopicSearchAndBudget(t *testing.T) {
+	h, d, ch, top1, a, _ := team(t)
+	ctx := context.Background()
+	top2, err := h.store.CreateTopic(Topic{ChannelID: ch.ID, Title: "后续话题", Kind: TopicFeature})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Promote a conclusion note from top1 to channel knowledge.
+	kn, err := h.store.PromoteNoteToKnowledge(ch.ID, top1.ID, Note{Kind: "结论", Text: "鉴权统一走 JWT RS256", Source: 1}, "dev")
+	if err != nil || kn.Kind != KnowledgeDecision {
+		t.Fatalf("promote failed: %+v %v", kn, err)
+	}
+	kn.Pinned = true
+	if _, err := h.store.UpdateKnowledge(kn); err != nil {
+		t.Fatal(err)
+	}
+
+	// Add enough extra entries to exceed the 8-item / 1200-rune prompt budget.
+	for i := 0; i < 10; i++ {
+		if _, err := h.store.AddKnowledge(KnowledgeItem{
+			ChannelID: ch.ID,
+			Kind:      KnowledgeConvention,
+			Title:     "规范",
+			Content:   strings.Repeat("约束条款", 60),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// First turn in top2 injects [频道沉淀知识] capped at <=8 items and <=1200 runes.
+	h.SendUserMessageWithMentions(ctx, ch.ID, top2.ID, "继续设计", []string{a.ID}, nil)
+	first, ok := d.pop()
+	if !ok || !strings.Contains(first.Prompt, "[频道沉淀知识") || !strings.Contains(first.Prompt, "JWT RS256") {
+		t.Fatalf("expected pinned knowledge on first turn, got ok=%v prompt=%s", ok, first.Prompt)
+	}
+	items, _ := h.store.ListChannelKnowledge(ch.ID, true)
+	formatted := FormatKnowledgePrompt(items, 8, 1200)
+	lines := strings.Split(strings.TrimSpace(formatted), "\n")
+	if len(lines)-1 > 8 {
+		t.Fatalf("expected <=8 items, got %d", len(lines)-1)
+	}
+	if len([]rune(formatted)) > 1300 {
+		t.Fatalf("formatted knowledge exceeded budget: %d runes", len([]rune(formatted)))
+	}
+
+	// channel_search(scope="channel") retrieves channel knowledge and cross-topic conclusions.
+	ticket := channelmcp.Ticket{ID: SessionKey(ch.ID, top2.ID, a.ID), Turn: h.MemberStatus(ch.ID, top2.ID, a.ID).ActiveMsgID}
+	res := h.ChannelTool("", ticket, channelmcp.Call{Name: "channel_search", Args: channelmcp.Args{Text: "RS256", Scope: "channel"}})
+	if res.Error != "" || !strings.Contains(res.Text, "JWT RS256") {
+		t.Fatalf("channel_search(scope=channel) missed knowledge: %+v", res)
+	}
+
+	// Warm turn in top2 omits knowledge block (includeRoster == false).
+	h.OnTurnDone(ctx, ch.ID, top2.ID, a.ID, "收到")
+	h.SendUserMessageWithMentions(ctx, ch.ID, top2.ID, "补充一句", []string{a.ID}, nil)
+	second, ok := d.pop()
+	if !ok || strings.Contains(second.Prompt, "[频道沉淀知识") {
+		t.Fatalf("warm turn should not re-inject knowledge block: %s", second.Prompt)
+	}
+
+	// Superseded entries are excluded from active lists.
+	kn.Status = KnowledgeSuperseded
+	if _, err := h.store.UpdateKnowledge(kn); err != nil {
+		t.Fatal(err)
+	}
+	active, _ := h.store.ListChannelKnowledge(ch.ID, true)
+	for _, it := range active {
+		if it.ID == kn.ID {
+			t.Fatal("superseded item appeared in active list")
+		}
+	}
+	if err := h.store.DeleteKnowledge(kn.ID); err != nil {
+		t.Fatal(err)
+	}
+}

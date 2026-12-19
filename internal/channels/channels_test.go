@@ -479,6 +479,8 @@ func TestHubRelayLeadHopCapAndTopicIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	ch.LeadMemberID = remoteM.ID
+	ch.IsolationMode = IsolationShared
+	ch.Collaboration.EnableLegacyMentionRelay = true
 	if _, err := st.UpdateChannel(ch); err != nil {
 		t.Fatal(err)
 	}
@@ -588,6 +590,7 @@ func TestLeadRoutesUnmentionedFollowUpToOwningMember(t *testing.T) {
 		t.Fatal(err)
 	}
 	ch.LeadMemberID = lead.ID
+	ch.Collaboration.EnableLegacyMentionRelay = true
 	if _, err := st.UpdateChannel(ch); err != nil {
 		t.Fatal(err)
 	}
@@ -743,7 +746,7 @@ func TestMemberModelPersistsWithoutResettingTheSession(t *testing.T) {
 	}
 	m, err := store.AddMember(Member{
 		ChannelID: ch.ID, Handle: "dev", AgentKind: "deepSeek",
-		WorkDir: "/tmp/app", PermissionMode: "ask", Model: `"[\"xiaoduo\",\"qwen4-max\"]"`, Enabled: true,
+		WorkDir: "/tmp/app", PermissionMode: "ask", Model: `"[\"xiaoduo\",\"qwen4-max\"]"`, ThoughtLevel: `"medium"`, Enabled: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -751,11 +754,15 @@ func TestMemberModelPersistsWithoutResettingTheSession(t *testing.T) {
 	if m.Model != `"[\"xiaoduo\",\"qwen4-max\"]"` {
 		t.Fatalf("AddMember dropped the model: %q", m.Model)
 	}
+	if m.ThoughtLevel != `"medium"` {
+		t.Fatalf("AddMember dropped thought_level: %q", m.ThoughtLevel)
+	}
 	if err := store.UpdateTopicMemberSession(ch.Topics[0].ID, m.ID, "prov-1"); err != nil {
 		t.Fatal(err)
 	}
 	m.PermissionMode = "plan"
 	m.Model = `"[\"magpie\",\"xiaoduo/qwen4-max\"]"`
+	m.ThoughtLevel = `"high"`
 	updated, endpointChanged, err := store.UpdateMember(m)
 	if err != nil {
 		t.Fatal(err)
@@ -782,6 +789,9 @@ func TestMemberModelPersistsWithoutResettingTheSession(t *testing.T) {
 	}
 	if fresh.Model != m.Model {
 		t.Fatalf("model after reopen = %q, want %q", fresh.Model, m.Model)
+	}
+	if fresh.ThoughtLevel != m.ThoughtLevel {
+		t.Fatalf("thought_level after reopen = %q, want %q", fresh.ThoughtLevel, m.ThoughtLevel)
 	}
 }
 
@@ -1150,6 +1160,7 @@ func TestDisabledMemberCancelAllTopicsAndRoutingFailover(t *testing.T) {
 	}
 	ch.LeadMemberID = lead.ID
 	ch.Collaboration.Developer = devA.ID
+	ch.IsolationMode = IsolationShared
 	if _, err := st.UpdateChannel(ch); err != nil {
 		t.Fatal(err)
 	}

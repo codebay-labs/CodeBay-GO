@@ -69,6 +69,7 @@ type Collaboration struct {
 	DisableDuplicateDetect   bool        `json:"disable_duplicate_detect,omitempty"`
 	DisableIncrementalReport bool        `json:"disable_incremental_report,omitempty"`
 	DisableDecisionPause     bool        `json:"disable_decision_pause,omitempty"`
+	EnableLegacyMentionRelay bool        `json:"enable_legacy_mention_relay,omitempty"`
 }
 
 func (c Collaboration) SharedChatEnabled() bool        { return !c.DisableSharedChat }
@@ -183,8 +184,46 @@ func (c Channel) splitRequest(value string) (string, string, bool) {
 	return strings.Cut(value, " ")
 }
 
+// ResolveUserTargets is the single source of truth shared by Hub dispatch and
+// the composer target preview: explicit/inline mentions -> keyword route -> lead.
+func (c Channel) ResolveUserTargets(text string, explicitIDs []string) ([]Member, string) {
+	var targets []Member
+	seen := map[string]bool{}
+	for _, id := range explicitIDs {
+		if m, ok := c.MemberByID(id); ok && m.Enabled && !seen[m.ID] {
+			seen[m.ID] = true
+			targets = append(targets, m)
+		}
+	}
+	for _, m := range ExtractMentions(text, c.Members, "") {
+		if m.Enabled && !seen[m.ID] {
+			seen[m.ID] = true
+			targets = append(targets, m)
+		}
+	}
+	if len(targets) > 0 {
+		return targets, "mention"
+	}
+	if c.Collaboration.Mode != "direct" && len(c.Collaboration.EffectiveRoutes()) > 0 {
+		if owner, name, ok := c.matchTaskNamed(text); ok {
+			return []Member{owner}, "route:" + name
+		}
+	}
+	if c.LeadMemberID != "" {
+		if lead, ok := c.MemberByID(c.LeadMemberID); ok && lead.Enabled {
+			return []Member{lead}, "lead"
+		}
+	}
+	return nil, ""
+}
+
 // Only explicitly configured keywords bypass the lead. A tie is not a dispatch.
 func (c Channel) MatchTask(text string) (Member, bool) {
+	owner, _, ok := c.matchTaskNamed(text)
+	return owner, ok
+}
+
+func (c Channel) matchTaskNamed(text string) (Member, string, bool) {
 	body := strings.ToLower(text)
 	best, count := 0, 0
 	var winner TaskRoute
@@ -210,9 +249,10 @@ func (c Channel) MatchTask(text string) (Member, bool) {
 		}
 	}
 	if best == 0 || count != 1 {
-		return Member{}, false
+		return Member{}, "", false
 	}
-	return c.RouteTask(winner)
+	owner, ok := c.RouteTask(winner)
+	return owner, winner.Name, ok
 }
 
 func (c Channel) RouteDuty(role RoleKind) (Member, bool) {
@@ -226,6 +266,15 @@ func (c Channel) RouteDuty(role RoleKind) (Member, bool) {
 		}
 	}
 	return Member{}, false
+}
+
+func needForRole(role RoleKind) policy.Capability {
+	switch role {
+	case RoleBuild:
+		return policy.CapBuild
+	default:
+		return policy.CapExec
+	}
 }
 
 func (c Channel) RouteTask(route TaskRoute) (Member, bool) {
@@ -247,8 +296,8 @@ func (c Channel) RouteTask(route TaskRoute) (Member, bool) {
 			words = append(words, s)
 		}
 	}
-	best, count := 0, 0
-	var owner Member
+	best := 0
+	var tied []Member
 	for _, m := range c.Members {
 		if !m.Enabled || builtin && !c.SupportsDuty(m, role) {
 			continue
@@ -274,14 +323,41 @@ func (c Channel) RouteTask(route TaskRoute) (Member, bool) {
 			}
 		}
 		if score > best {
-			owner = m
+			tied = []Member{m}
 			best = score
-			count = 1
-		} else if score == best {
-			count++
+		} else if score == best && score > 0 {
+			tied = append(tied, m)
 		}
 	}
-	return owner, best > 0 && count == 1
+	if best == 0 {
+		return Member{}, false
+	}
+	if len(tied) == 1 {
+		return tied[0], true
+	}
+	sub := c
+	sub.Members = tied
+	if res, ok := Arbitrate(RouteInput{Channel: sub, Need: needForRole(role)}); ok {
+		return res.Member, true
+	}
+	return Member{}, false
+}
+
+// EffectiveInstructions merges Description and Collaboration.Instructions into
+// one deduplicated text block shared across channel prompts and settings UI.
+func (c Channel) EffectiveInstructions() string {
+	desc := strings.TrimSpace(c.Description)
+	inst := strings.TrimSpace(c.Collaboration.Instructions)
+	if desc == "" {
+		return inst
+	}
+	if inst == "" || desc == inst {
+		return desc
+	}
+	if strings.Contains(inst, desc) {
+		return inst
+	}
+	return desc + "\n" + inst
 }
 
 func (c Channel) rulesText() string {
@@ -324,7 +400,7 @@ func (c Channel) rulesText() string {
 	if len(disabled) > 0 {
 		fmt.Fprintf(&b, "本频道已关闭：%s，相关 MCP 工具不可用。\n", strings.Join(disabled, "、"))
 	}
-	if v := strings.TrimSpace(c.Collaboration.Instructions); v != "" {
+	if v := c.EffectiveInstructions(); v != "" {
 		fmt.Fprintf(&b, "频道约定：%s\n", v)
 	}
 	b.WriteString("技能详情按需用 member_skills 查询，target 传成员标识。未推荐技能不代表没有技能。\n")

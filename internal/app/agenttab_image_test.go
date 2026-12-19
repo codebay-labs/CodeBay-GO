@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"encoding/base64"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -73,3 +74,60 @@ func TestPreviewAttachmentDataOpensLightbox(t *testing.T) {
 		t.Fatal("the lightbox dismissed itself on its first frame")
 	}
 }
+
+// TestImagePreviewFitsInsidePanelAndWindow verifies that a wide screenshot
+// stays completely contained within its lightbox panel and window bounds,
+// adapts to window resizes, and closes cleanly via its close button.
+func TestImagePreviewFitsInsidePanelAndWindow(t *testing.T) {
+	var raw bytes.Buffer
+	if err := png.Encode(&raw, noisePicture(1400, 900)); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{palette: Light()}
+	a.previewAttachmentData("粘贴的图片", base64.StdEncoding.EncodeToString(raw.Bytes()), "image/png")
+	if !a.imagePreviewOpen || a.imagePreviewSrc == nil {
+		t.Fatal("preview did not open")
+	}
+	tt := ui.NewTester(func() { a.imagePreviewDialog() }, 1000, 700)
+	tt.Frame()
+
+	assertContained := func(winW, winH float32) {
+		t.Helper()
+		panelRect, ok := tt.Find(tLabel("图片预览弹窗", "Image preview dialog"))
+		if !ok {
+			t.Fatalf("preview panel not found; texts=%v", tt.Texts())
+		}
+		imgRect, ok := tt.Find(tLabel("预览图片", "Preview image"))
+		if !ok {
+			t.Fatalf("preview image not found; texts=%v", tt.Texts())
+		}
+		if imgRect.W <= 0 || imgRect.H <= 0 {
+			t.Fatalf("preview image has empty bounds: %+v", imgRect)
+		}
+		if imgRect.X < panelRect.X-0.5 || imgRect.Y < panelRect.Y-0.5 ||
+			imgRect.X+imgRect.W > panelRect.X+panelRect.W+0.5 ||
+			imgRect.Y+imgRect.H > panelRect.Y+panelRect.H+0.5 {
+			t.Fatalf("image overflows panel: img=%+v panel=%+v", imgRect, panelRect)
+		}
+		if panelRect.X < -0.5 || panelRect.Y < -0.5 ||
+			panelRect.X+panelRect.W > winW+0.5 ||
+			panelRect.Y+panelRect.H > winH+0.5 {
+			t.Fatalf("panel overflows window %.0fx%.0f: panel=%+v", winW, winH, panelRect)
+		}
+	}
+
+	assertContained(1000, 700)
+	tt.Resize(640, 460)
+	tt.Frame()
+	assertContained(640, 460)
+
+	if err := tt.Click(tLabel("关闭", "Close")); err != nil {
+		t.Fatalf("click close: %v", err)
+	}
+	tt.Frame()
+	if a.imagePreviewOpen || a.imagePreviewSrc != nil {
+		t.Fatalf("preview stayed open after close: open=%v src=%v", a.imagePreviewOpen, a.imagePreviewSrc)
+	}
+}
+
+func tLabel(zh, en string) string { return t(zh, en) }

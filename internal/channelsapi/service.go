@@ -1,0 +1,777 @@
+// Package channelsapi hosts the channels Store, Hub and local MCP dispatch
+// inside the daemon process so multi-agent relays survive GUI window closes.
+package channelsapi
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/codebay-labs/codebay-go/internal/acp"
+	"github.com/codebay-labs/codebay-go/internal/acpservice"
+	"github.com/codebay-labs/codebay-go/internal/channelmcp"
+	"github.com/codebay-labs/codebay-go/internal/channels"
+	"github.com/codebay-labs/codebay-go/internal/gitapi"
+	"github.com/codebay-labs/codebay-go/internal/gitwriteapi"
+	"github.com/codebay-labs/codebay-go/internal/policy"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/codebay-labs/codebay-go/internal/rpc"
+	"github.com/codebay-labs/codebay-go/internal/settings"
+)
+
+// Options wires daemon dependencies into a channelsapi.Service.
+type Options struct {
+	DBPath    string
+	Agents    *acpservice.Service
+	GitRead   *gitapi.Service
+	GitWrite  *gitwriteapi.Service
+	Settings  *settings.Store
+	Broadcast func(kind string, payload any)
+}
+
+// Service owns the daemon-side channels Store, Hub and RPC handlers.
+type Service struct {
+	store     *channels.Store
+	hub       *channels.Hub
+	driver    *daemonDriver
+	agents    *acpservice.Service
+	gitRead   *gitapi.Service
+	gitWrite  *gitwriteapi.Service
+	settings  *settings.Store
+	broadcast func(kind string, payload any)
+}
+
+// New opens dbPath, recovers turns interrupted by a previous daemon crash, and
+// wires the in-process Hub and local direct MCP handler.
+func New(opts Options) (*Service, error) {
+	store, err := channels.Open(opts.DBPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := store.RecoverInterrupted(time.Now()); err != nil {
+		_ = store.Close()
+		return nil, err
+	}
+	svc := &Service{
+		store:     store,
+		agents:    opts.Agents,
+		gitRead:   opts.GitRead,
+		gitWrite:  opts.GitWrite,
+		settings:  opts.Settings,
+		broadcast: opts.Broadcast,
+	}
+	svc.driver = newDaemonDriver(svc)
+	svc.hub = channels.NewHub(store, svc.driver, nil)
+	svc.hub.SetWorkspaceIsolator(svc.driver)
+	svc.hub.SetOnEvent(func(ev channels.ChangeEvent) {
+		if svc.broadcast != nil {
+			svc.broadcast(protocol.EventChannelEvent, ev)
+		}
+	})
+	if svc.agents != nil {
+		svc.agents.MCP.SetDirectHandler(func(t channelmcp.Ticket, c channelmcp.Call) channelmcp.Result {
+			return svc.hub.ChannelTool("", t, c)
+		})
+	}
+	return svc, nil
+}
+
+// Store exposes the underlying store for daemon tests.
+func (s *Service) Store() *channels.Store { return s.store }
+
+// Hub exposes the hosted Hub for daemon tests and wiring.
+func (s *Service) Hub() *channels.Hub { return s.hub }
+
+// SetRemoteBridge attaches an SSH bridge for remote members.
+func (s *Service) SetRemoteBridge(b RemoteBridge) {
+	s.driver.setRemote(b)
+}
+
+// OnAgentEvent routes ACP daemon events belonging to "chan:" sessions into Hub.
+func (s *Service) OnAgentEvent(kind string, payload any) {
+	s.driver.OnAgentEvent(kind, payload)
+}
+
+// Close releases the channels database when the daemon itself shuts down.
+func (s *Service) Close() {
+	if s.agents != nil {
+		s.agents.MCP.SetDirectHandler(nil)
+	}
+	if s.store != nil {
+		_ = s.store.Close()
+	}
+}
+
+// Register mounts all channels.* control-plane RPC methods on reg.
+func (s *Service) Register(reg *rpc.Registry) {
+	reg.Register(protocol.MethodChannelsList, s.list)
+	reg.Register(protocol.MethodChannelsGet, s.get)
+	reg.Register(protocol.MethodChannelsCreate, s.create)
+	reg.Register(protocol.MethodChannelsUpdate, s.update)
+	reg.Register(protocol.MethodChannelsDelete, s.delete)
+	reg.Register(protocol.MethodChannelsTopicCreate, s.topicCreate)
+	reg.Register(protocol.MethodChannelsTopicUpdate, s.topicUpdate)
+	reg.Register(protocol.MethodChannelsTopicDelete, s.topicDelete)
+	reg.Register(protocol.MethodChannelsTopicClear, s.topicClear)
+	reg.Register(protocol.MethodChannelsMemberAdd, s.memberAdd)
+	reg.Register(protocol.MethodChannelsMemberUpdate, s.memberUpdate)
+	reg.Register(protocol.MethodChannelsMemberDelete, s.memberDelete)
+	reg.Register(protocol.MethodChannelsPolicyAdd, s.policyAdd)
+	reg.Register(protocol.MethodChannelsPolicyUpdate, s.policyUpdate)
+	reg.Register(protocol.MethodChannelsPolicyRemove, s.policyRemove)
+	reg.Register(protocol.MethodChannelsMessagesList, s.messagesList)
+	reg.Register(protocol.MethodChannelsMessagesPage, s.messagesPage)
+	reg.Register(protocol.MethodChannelsSend, s.send)
+	reg.Register(protocol.MethodChannelsResend, s.resend)
+	reg.Register(protocol.MethodChannelsDeleteMessage, s.deleteMessage)
+	reg.Register(protocol.MethodChannelsCancelTopic, s.cancelTopic)
+	reg.Register(protocol.MethodChannelsCancelMember, s.cancelMember)
+	reg.Register(protocol.MethodChannelsPause, s.pause)
+	reg.Register(protocol.MethodChannelsResetMember, s.resetMember)
+	reg.Register(protocol.MethodChannelsQueuePromote, s.queuePromote)
+	reg.Register(protocol.MethodChannelsQueueRemove, s.queueRemove)
+	reg.Register(protocol.MethodChannelsQueueClear, s.queueClear)
+	reg.Register(protocol.MethodChannelsWorkspaceGet, s.workspaceGet)
+	reg.Register(protocol.MethodChannelsCloseNote, s.closeNote)
+	reg.Register(protocol.MethodChannelsSearch, s.search)
+	reg.Register(protocol.MethodChannelsArtifacts, s.artifacts)
+	reg.Register(protocol.MethodChannelsPublishFile, s.publishFile)
+	reg.Register(protocol.MethodChannelsReadArtifact, s.readArtifact)
+	reg.Register(protocol.MethodChannelsRemoveWorktree, s.removeWorktree)
+	reg.Register(protocol.MethodChannelsRuntimeSnapshot, s.runtimeSnapshot)
+	reg.Register(protocol.MethodChannelsProfilesList, s.profilesList)
+	reg.Register(protocol.MethodChannelsProfilesSave, s.profilesSave)
+	reg.Register(protocol.MethodChannelsProfilesDelete, s.profilesDelete)
+	reg.Register(protocol.MethodChannelsKnowledgeList, s.knowledgeList)
+	reg.Register(protocol.MethodChannelsKnowledgeSave, s.knowledgeSave)
+	reg.Register(protocol.MethodChannelsKnowledgeDelete, s.knowledgeDelete)
+	reg.Register(protocol.MethodChannelsKnowledgeSearch, s.knowledgeSearch)
+}
+
+func decodeParams(raw json.RawMessage, dst any) error {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
+	}
+	return nil
+}
+
+func (s *Service) emitMeta(chID, topicID string) {
+	if s.broadcast != nil {
+		s.broadcast(protocol.EventChannelEvent, channels.ChangeEvent{
+			Kind:      channels.ChangeMeta,
+			ChannelID: chID,
+			TopicID:   topicID,
+		})
+	}
+}
+
+func (s *Service) list(context.Context, json.RawMessage) (any, error) {
+	return s.store.ListChannels()
+}
+
+func (s *Service) get(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ID string `json:"id"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	return s.store.GetChannel(p.ID)
+}
+
+func (s *Service) create(_ context.Context, raw json.RawMessage) (any, error) {
+	var ch channels.Channel
+	if err := decodeParams(raw, &ch); err != nil {
+		return nil, err
+	}
+	out, err := s.store.CreateChannel(ch)
+	if err == nil {
+		s.emitMeta(out.ID, "")
+	}
+	return out, err
+}
+
+func (s *Service) update(_ context.Context, raw json.RawMessage) (any, error) {
+	var ch channels.Channel
+	if err := decodeParams(raw, &ch); err != nil {
+		return nil, err
+	}
+	out, err := s.store.UpdateChannel(ch)
+	if err == nil {
+		s.emitMeta(out.ID, "")
+	}
+	return out, err
+}
+
+func (s *Service) delete(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ID string `json:"id"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	if ch, err := s.store.GetChannel(p.ID); err == nil {
+		for _, top := range ch.Topics {
+			s.hub.NotifyTopicDeleted(ch.ID, top.ID)
+		}
+	}
+	err := s.store.DeleteChannel(p.ID)
+	if err == nil {
+		s.emitMeta(p.ID, "")
+	}
+	return map[string]bool{"ok": err == nil}, err
+}
+
+func (s *Service) topicCreate(_ context.Context, raw json.RawMessage) (any, error) {
+	var top channels.Topic
+	if err := decodeParams(raw, &top); err != nil {
+		return nil, err
+	}
+	out, err := s.store.CreateTopic(top)
+	if err == nil {
+		s.emitMeta(out.ChannelID, out.ID)
+	}
+	return out, err
+}
+
+func (s *Service) topicUpdate(_ context.Context, raw json.RawMessage) (any, error) {
+	var top channels.Topic
+	if err := decodeParams(raw, &top); err != nil {
+		return nil, err
+	}
+	out, err := s.store.UpdateTopic(top)
+	if err == nil {
+		s.emitMeta(out.ChannelID, out.ID)
+	}
+	return out, err
+}
+
+func (s *Service) topicDelete(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		TopicID string `json:"topic_id"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	chID, err := s.store.DeleteTopic(p.TopicID)
+	if err != nil {
+		return nil, err
+	}
+	s.hub.NotifyTopicDeleted(chID, p.TopicID)
+	s.emitMeta(chID, "")
+	return map[string]string{"channel_id": chID}, nil
+}
+
+func (s *Service) topicClear(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ChannelID string `json:"channel_id"`
+		TopicID   string `json:"topic_id"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	err := s.hub.ClearTopic(p.ChannelID, p.TopicID)
+	return map[string]bool{"ok": err == nil}, err
+}
+
+func (s *Service) memberAdd(_ context.Context, raw json.RawMessage) (any, error) {
+	var m channels.Member
+	if err := decodeParams(raw, &m); err != nil {
+		return nil, err
+	}
+	out, err := s.store.AddMember(m)
+	if err == nil {
+		s.emitMeta(out.ChannelID, "")
+	}
+	return out, err
+}
+
+func (s *Service) memberUpdate(_ context.Context, raw json.RawMessage) (any, error) {
+	var m channels.Member
+	if err := decodeParams(raw, &m); err != nil {
+		return nil, err
+	}
+	old, _ := s.store.GetMember(m.ID)
+	updated, endpointChanged, err := s.store.UpdateMember(m)
+	if err != nil {
+		return nil, err
+	}
+	if endpointChanged {
+		s.hub.NotifyMemberEndpointChanged(updated.ChannelID, updated.ID)
+	}
+	if old.Enabled && !updated.Enabled {
+		s.hub.CancelMemberAllTopics(updated.ChannelID, updated.ID)
+	}
+	s.emitMeta(updated.ChannelID, "")
+	return map[string]any{"member": updated, "endpoint_changed": endpointChanged}, nil
+}
+
+func (s *Service) memberDelete(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ChannelID string `json:"channel_id"`
+		MemberID  string `json:"member_id"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	s.hub.NotifyMemberEndpointChanged(p.ChannelID, p.MemberID)
+	chID, err := s.store.DeleteMember(p.MemberID)
+	if err == nil {
+		s.emitMeta(chID, "")
+	}
+	return map[string]string{"channel_id": chID}, err
+}
+
+func (s *Service) policyAdd(_ context.Context, raw json.RawMessage) (any, error) {
+	var r policy.Rule
+	if err := decodeParams(raw, &r); err != nil {
+		return nil, err
+	}
+	out, err := s.store.AddPolicy(r)
+	if err == nil {
+		s.emitMeta(out.ChannelID, "")
+	}
+	return out, err
+}
+
+func (s *Service) policyUpdate(_ context.Context, raw json.RawMessage) (any, error) {
+	var r policy.Rule
+	if err := decodeParams(raw, &r); err != nil {
+		return nil, err
+	}
+	out, err := s.store.UpdatePolicy(r)
+	if err == nil {
+		s.emitMeta(out.ChannelID, "")
+	}
+	return out, err
+}
+
+func (s *Service) policyRemove(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ChannelID string `json:"channel_id"`
+		ID        string `json:"id"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	err := s.store.RemovePolicy(p.ChannelID, p.ID)
+	if err == nil {
+		s.emitMeta(p.ChannelID, "")
+	}
+	return map[string]bool{"ok": err == nil}, err
+}
+
+func (s *Service) messagesList(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		TopicID string `json:"topic_id"`
+		Limit   int    `json:"limit"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	return s.store.ListTopicMessages(p.TopicID, p.Limit)
+}
+
+func (s *Service) messagesPage(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		TopicID string `json:"topic_id"`
+		Anchor  int64  `json:"anchor"`
+		Forward bool   `json:"forward"`
+		Limit   int    `json:"limit"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	msgs, older, newer, err := s.store.TopicPage(p.TopicID, p.Anchor, p.Forward, p.Limit)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"messages": msgs, "older": older, "newer": newer}, nil
+}
+
+func (s *Service) send(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ChannelID string      `json:"channel_id"`
+		TopicID   string      `json:"topic_id"`
+		Text      string      `json:"text"`
+		Members   []string    `json:"members,omitempty"`
+		Images    []acp.Image `json:"images,omitempty"`
+		Immediate bool        `json:"immediate,omitempty"`
+		ReplyTo   int64       `json:"reply_to,omitempty"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	return s.hub.SendUserReply(ctx, p.ChannelID, p.TopicID, p.Text, p.Members, p.Images, p.Immediate, p.ReplyTo)
+}
+
+func (s *Service) resend(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ChannelID string `json:"channel_id"`
+		TopicID   string `json:"topic_id"`
+		MessageID int64  `json:"message_id"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	err := s.hub.ResendMessage(ctx, p.ChannelID, p.TopicID, p.MessageID)
+	return map[string]bool{"ok": err == nil}, err
+}
+
+func (s *Service) deleteMessage(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ChannelID string `json:"channel_id"`
+		TopicID   string `json:"topic_id"`
+		MessageID int64  `json:"message_id"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	err := s.hub.DeleteMessage(p.ChannelID, p.TopicID, p.MessageID)
+	return map[string]bool{"ok": err == nil}, err
+}
+
+func (s *Service) cancelTopic(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ChannelID string `json:"channel_id"`
+		TopicID   string `json:"topic_id"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	s.hub.CancelTopic(p.ChannelID, p.TopicID)
+	return map[string]bool{"ok": true}, nil
+}
+
+func (s *Service) cancelMember(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ChannelID string `json:"channel_id"`
+		TopicID   string `json:"topic_id"`
+		MemberID  string `json:"member_id"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	s.hub.CancelMember(p.ChannelID, p.TopicID, p.MemberID)
+	return map[string]bool{"ok": true}, nil
+}
+
+func (s *Service) pause(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ChannelID string `json:"channel_id"`
+		TopicID   string `json:"topic_id"`
+		Paused    bool   `json:"paused"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	s.hub.SetTopicPaused(p.ChannelID, p.TopicID, p.Paused)
+	return map[string]bool{"ok": true}, nil
+}
+
+func (s *Service) resetMember(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ChannelID string `json:"channel_id"`
+		TopicID   string `json:"topic_id"`
+		MemberID  string `json:"member_id"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	err := s.hub.ResetTopicMember(p.ChannelID, p.TopicID, p.MemberID)
+	return map[string]bool{"ok": err == nil}, err
+}
+
+func (s *Service) queuePromote(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ChannelID string `json:"channel_id"`
+		TopicID   string `json:"topic_id"`
+		MemberID  string `json:"member_id"`
+		ItemID    string `json:"item_id"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	s.hub.PromoteQueued(p.ChannelID, p.TopicID, p.MemberID, p.ItemID)
+	return map[string]bool{"ok": true}, nil
+}
+
+func (s *Service) queueRemove(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ChannelID string `json:"channel_id"`
+		TopicID   string `json:"topic_id"`
+		MemberID  string `json:"member_id"`
+		ItemID    string `json:"item_id"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	s.hub.RemoveQueued(p.ChannelID, p.TopicID, p.MemberID, p.ItemID)
+	return map[string]bool{"ok": true}, nil
+}
+
+func (s *Service) queueClear(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ChannelID string `json:"channel_id"`
+		TopicID   string `json:"topic_id"`
+		MemberID  string `json:"member_id"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	s.hub.ClearQueued(p.ChannelID, p.TopicID, p.MemberID)
+	return map[string]bool{"ok": true}, nil
+}
+
+func (s *Service) workspaceGet(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		TopicID string `json:"topic_id"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	w, err := s.store.Workspace(p.TopicID)
+	if err != nil {
+		return nil, err
+	}
+	files, _ := s.store.Artifacts(p.TopicID, false)
+	wts, _ := s.store.ListTopicWorktrees(p.TopicID)
+	syncMap, _, latest, _ := s.store.ListTopicMemberSync(p.TopicID)
+	return map[string]any{
+		"workspace": w,
+		"artifacts": files,
+		"worktrees": wts,
+		"sync":      syncMap,
+		"latest":    latest,
+	}, nil
+}
+
+func (s *Service) closeNote(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		TopicID string        `json:"topic_id"`
+		Note    channels.Note `json:"note"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	err := s.store.CloseNote(p.TopicID, p.Note)
+	if err == nil {
+		if top, e := s.store.GetTopic(p.TopicID); e == nil && s.broadcast != nil {
+			s.broadcast(protocol.EventChannelEvent, channels.ChangeEvent{Kind: channels.ChangeWorkspace, ChannelID: top.ChannelID, TopicID: top.ID})
+		}
+	}
+	return map[string]bool{"ok": err == nil}, err
+}
+
+func (s *Service) search(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		TopicID string `json:"topic_id"`
+		Query   string `json:"query"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	text, err := s.store.Search(p.TopicID, p.Query)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{"text": text}, nil
+}
+
+func (s *Service) artifacts(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		TopicID string `json:"topic_id"`
+		Patches bool   `json:"patches"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	return s.store.Artifacts(p.TopicID, p.Patches)
+}
+
+func (s *Service) publishFile(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		TopicID string `json:"topic_id"`
+		Name    string `json:"name"`
+		Data    []byte `json:"data"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	err := s.hub.PublishFile(p.TopicID, p.Name, p.Data)
+	return map[string]bool{"ok": err == nil}, err
+}
+
+func (s *Service) readArtifact(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		TopicID string `json:"topic_id"`
+		ID      int64  `json:"id"`
+		Version int    `json:"version"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	file, data, err := s.store.Artifact(p.TopicID, p.ID, p.Version)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"artifact": file, "data": data}, nil
+}
+
+func (s *Service) removeWorktree(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		TopicID  string `json:"topic_id"`
+		MemberID string `json:"member_id"`
+		Force    bool   `json:"force"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	err := s.hub.RemoveTopicWorktree(ctx, p.TopicID, p.MemberID, p.Force)
+	return map[string]bool{"ok": err == nil}, err
+}
+
+// RuntimeSnapshot captures live channel runtime status so a reconnecting GUI
+// window restores running indicators, queues and pause states immediately.
+type RuntimeSnapshot struct {
+	RunningCount int                             `json:"running_count"`
+	Topics       map[string]TopicRuntimeSnapshot `json:"topics"`
+}
+
+// TopicRuntimeSnapshot summarizes live runtime state for one topic.
+type TopicRuntimeSnapshot struct {
+	Paused  bool                              `json:"paused"`
+	Members map[string]channels.MemberRuntime `json:"members"`
+}
+
+func (s *Service) runtimeSnapshot(context.Context, json.RawMessage) (any, error) {
+	return s.RuntimeSnapshot()
+}
+
+func (s *Service) profilesList(context.Context, json.RawMessage) (any, error) {
+	return s.store.ListMemberProfiles()
+}
+
+func (s *Service) profilesSave(_ context.Context, raw json.RawMessage) (any, error) {
+	var p channels.MemberProfile
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	var out channels.MemberProfile
+	var err error
+	if p.ID == "" {
+		out, err = s.store.CreateMemberProfile(p)
+	} else {
+		out, err = s.store.UpdateMemberProfile(p)
+	}
+	if err == nil {
+		s.emitMeta("", "")
+	}
+	return out, err
+}
+
+func (s *Service) profilesDelete(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ID string `json:"id"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	err := s.store.DeleteMemberProfile(p.ID)
+	if err == nil {
+		s.emitMeta("", "")
+	}
+	return map[string]bool{"ok": err == nil}, err
+}
+
+func (s *Service) knowledgeList(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ChannelID  string `json:"channel_id"`
+		ActiveOnly bool   `json:"active_only"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	return s.store.ListChannelKnowledge(p.ChannelID, p.ActiveOnly)
+}
+
+func (s *Service) knowledgeSave(_ context.Context, raw json.RawMessage) (any, error) {
+	var item channels.KnowledgeItem
+	if err := decodeParams(raw, &item); err != nil {
+		return nil, err
+	}
+	var out channels.KnowledgeItem
+	var err error
+	if item.ID == "" {
+		out, err = s.store.AddKnowledge(item)
+	} else {
+		out, err = s.store.UpdateKnowledge(item)
+	}
+	if err == nil {
+		s.emitMeta(out.ChannelID, out.TopicID)
+	}
+	return out, err
+}
+
+func (s *Service) knowledgeDelete(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ID        string `json:"id"`
+		ChannelID string `json:"channel_id"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	err := s.store.DeleteKnowledge(p.ID)
+	if err == nil {
+		s.emitMeta(p.ChannelID, "")
+	}
+	return map[string]bool{"ok": err == nil}, err
+}
+
+func (s *Service) knowledgeSearch(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ChannelID string `json:"channel_id"`
+		Query     string `json:"query"`
+		Limit     int    `json:"limit"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	return s.store.SearchChannelKnowledge(p.ChannelID, p.Query, p.Limit)
+}
+
+// RuntimeSnapshot builds the current live snapshot across all channels/topics.
+func (s *Service) RuntimeSnapshot() (RuntimeSnapshot, error) {
+	list, err := s.store.ListChannels()
+	if err != nil {
+		return RuntimeSnapshot{}, err
+	}
+	snap := RuntimeSnapshot{
+		RunningCount: s.hub.RunningCount(),
+		Topics:       map[string]TopicRuntimeSnapshot{},
+	}
+	for _, ch := range list {
+		for _, top := range ch.Topics {
+			ts := TopicRuntimeSnapshot{
+				Paused:  s.hub.IsTopicPaused(top.ID),
+				Members: map[string]channels.MemberRuntime{},
+			}
+			for _, m := range ch.Members {
+				rt := s.hub.MemberStatus(ch.ID, top.ID, m.ID)
+				if rt.State != channels.MemberIdle || rt.Queued > 0 || rt.LastError != "" || rt.WorktreeBranch != "" {
+					ts.Members[m.ID] = rt
+				}
+			}
+			if ts.Paused || len(ts.Members) > 0 {
+				snap.Topics[top.ID] = ts
+			}
+		}
+	}
+	return snap, nil
+}
+
+var _ = fmt.Sprintf

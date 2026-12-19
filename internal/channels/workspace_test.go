@@ -356,3 +356,54 @@ func TestWorkspaceTaskRelationsAutoSummaryAndMemberSync(t *testing.T) {
 		t.Fatalf("expected member a to have synced cursor and unread messages after #%d, got %+v (first=%d)", followMsg.ID, syncA, first.MessageID)
 	}
 }
+
+func TestReadOnlyClearsOnWriteIntentExecModeAndNoFalseWaiting(t *testing.T) {
+	h, d, c, top, a, b := team(t)
+	ctx := context.Background()
+
+	// 1. Read-only followed by explicit refactor/implement intent clears sticky scope.
+	h.SendUserMessage(ctx, c.ID, top.ID, "只读调查，不要改代码")
+	first, _ := d.pop()
+	if !first.ReadOnly {
+		t.Fatal("expected first turn to be ReadOnly")
+	}
+	// Prose mentioning confirmation phrase must NOT falsely log 待决 or stop relay.
+	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "分析完成：后续需要用户确认是否采用方案A，但目前无阻塞。\n[[请求:@qa 补充日志]]")
+	second, ok := d.pop()
+	if !ok || second.Member.ID != b.ID {
+		t.Fatalf("prose confirmation phrase falsely stopped relay; got ok=%v req=%+v", ok, second)
+	}
+	w, err := h.store.Workspace(top.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range w.Notes {
+		if n.Kind == "待决" {
+			t.Fatalf("prose falsely recorded 待决 note: %+v", n)
+		}
+	}
+	h.OnTurnDone(ctx, c.ID, top.ID, b.ID, "日志已补充")
+
+	// Write intent clears sticky ReadOnly.
+	writeMsg, _ := h.SendUserMessage(ctx, c.ID, top.ID, "将 P0-P2 重构实现")
+	third, ok := d.pop()
+	if !ok || third.ReadOnly {
+		t.Fatalf("expected write intent to clear sticky ReadOnly, got ok=%v ro=%v", ok, third.ReadOnly)
+	}
+	w, _ = h.store.Workspace(top.ID)
+	if w.Scope[writeMsg.ID] {
+		t.Fatalf("expected Scope[%d] == false after write intent", writeMsg.ID)
+	}
+	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "已实现")
+
+	// 2. Topic.ExecMode == "read_only" forces ReadOnly even on write phrasing.
+	top.ExecMode = "read_only"
+	if _, err := h.store.UpdateTopic(top); err != nil {
+		t.Fatal(err)
+	}
+	h.SendUserMessage(ctx, c.ID, top.ID, "修改这个文件")
+	fourth, ok := d.pop()
+	if !ok || !fourth.ReadOnly {
+		t.Fatalf("expected Topic.ExecMode=read_only to force ReadOnly, got ok=%v ro=%v", ok, fourth.ReadOnly)
+	}
+}

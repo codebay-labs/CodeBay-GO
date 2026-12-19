@@ -1,6 +1,10 @@
 package channels
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/codebay-labs/codebay-go/internal/policy"
+)
 
 // MemberKind says what kind of role a member fills: hands-on execution,
 // documentation/design, or read-only judgement.
@@ -146,4 +150,44 @@ func normalizeMemberClasses(m *Member) {
 	m.Kind = NormalizeMemberKind(m.Kind)
 	m.RoleKind = NormalizeRoleKind(m.RoleKind)
 	m.Model = strings.TrimSpace(m.Model)
+	m.ThoughtLevel = strings.TrimSpace(m.ThoughtLevel)
+}
+
+// MemberEffectivePolicies returns the hard prohibitions enforced on m's daemon.
+// Judging members cannot run commands or modify files; design members are
+// restricted to docs/design paths and cannot run builds or installs.
+func MemberEffectivePolicies(ch Channel, m Member) []policy.Rule {
+	var rules []policy.Rule
+	for _, r := range ch.Policies {
+		if r.AppliesTo(m.Remote) {
+			rules = append(rules, r)
+		}
+	}
+	peer := ""
+	for _, cand := range ch.Members {
+		if cand.Enabled && cand.Executes() && cand.ID != m.ID {
+			peer = cand.Handle
+			break
+		}
+	}
+	switch NormalizeMemberKind(m.Kind) {
+	case MemberJudge:
+		rules = append(rules,
+			policy.Rule{Remote: m.Remote, Deny: policy.CapExec, Why: "判断型成员只读与给意见", Reroute: peer},
+			policy.Rule{Remote: m.Remote, Deny: policy.CapWrite, Why: "判断型成员禁止修改文件", Reroute: peer},
+		)
+	case MemberDesign:
+		rules = append(rules,
+			policy.Rule{Remote: m.Remote, Deny: policy.CapBuild, Why: "设计型成员不执行编译或测试", Reroute: peer},
+			policy.Rule{Remote: m.Remote, Deny: policy.CapInstall, Why: "设计型成员不安装依赖或工具链", Reroute: peer},
+			policy.Rule{
+				Remote:     m.Remote,
+				Deny:       policy.CapWrite,
+				AllowPaths: []string{"*.md", "docs/**", "*.svg", "*.excalidraw*", "*.txt", "*.json"},
+				Why:        "设计型成员仅允许编辑文档与设计产物，禁止修改业务代码",
+				Reroute:    peer,
+			},
+		)
+	}
+	return rules
 }

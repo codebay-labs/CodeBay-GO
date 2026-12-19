@@ -22,7 +22,7 @@ func TestChannelWorkspaceDock(tst *testing.T) {
 	id := ch.Topics[0].ID
 	a.channels.hub.SendUserMessage(context.Background(), ch.ID, id, "@dev 排查")
 	a.channels.hub.OnTurnDone(context.Background(), ch.ID, id, vm.ID, "[[证据:记录A]]\n[[结论:有新发现]]")
-	tt := ui.NewTester(a.View, 1400, 960)
+	tt := ui.NewTester(a.View, 1400, 1120)
 	tt.Frame()
 	if err := tt.Click("话题工作区"); err != nil {
 		tst.Fatal(err)

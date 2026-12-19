@@ -178,9 +178,15 @@ func (s *Store) Workspace(topic string) (Workspace, error) {
 			if w.GoalID == 0 {
 				w.GoalID, w.Goal = r.ID, body
 			}
-			if readonly.MatchString(body) || containsAny(body, []string{"不允许改", "不可以改", "不同意修改", "不要改", "不要开始", "不要修改", "只做排查"}) {
+			if readonly.MatchString(body) || containsAny(body, []string{
+				"不允许改", "不可以改", "不同意修改", "不要改", "不要开始", "不要修改", "只做排查",
+				"只分析", "别改", "禁止改", "不要重构", "禁止重构", "不要实现", "禁止实现", "不要修复", "别修",
+			}) {
 				limited = true
-			} else if containsAny(body, []string{"可以改", "开始改", "按方案改", "允许修改", "开始实现", "可以修改", "同意修改", "开始开发", "允许改"}) {
+			} else if containsAny(strings.ToLower(body), []string{
+				"可以改", "开始改", "按方案改", "按方案", "允许修改", "开始实现", "可以修改", "同意修改", "开始开发", "允许改",
+				"修改", "重构", "实现", "搞完", "修复", "implement", "fix", "refactor",
+			}) {
 				limited = false
 			}
 			w.Scope[r.ID] = limited

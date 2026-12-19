@@ -25,6 +25,11 @@ const (
 	// EventAgentPolicy reports a tool call a channel prohibition refused, so the
 	// conversation can say why and name who should do the work instead.
 	EventAgentPolicy = "agent.policy"
+
+	// Channel collaboration events broadcast by the local daemon Hub.
+	EventChannelEvent    = "channel.event"
+	EventChannelApproval = "channel.approval"
+	EventChannelPolicy   = "channel.policy"
 )
 
 // SubscribeParams is the body of events.subscribe. An empty Kinds list means

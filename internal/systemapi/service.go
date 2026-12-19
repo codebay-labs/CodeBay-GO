@@ -59,6 +59,9 @@ var Events = []string{
 	protocol.EventAgentElicit,
 	protocol.EventAgentStderr,
 	protocol.EventAgentPolicy,
+	protocol.EventChannelEvent,
+	protocol.EventChannelApproval,
+	protocol.EventChannelPolicy,
 	channelmcp.Event,
 }
 

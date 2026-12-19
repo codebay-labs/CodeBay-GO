@@ -101,3 +101,29 @@ func has(caps []Capability, want Capability) bool {
 	}
 	return false
 }
+
+func TestClassifyToolAndAllowPaths(t *testing.T) {
+	for _, kind := range []string{"read", "search", "fetch", "think"} {
+		if caps, _ := ClassifyTool("inspect", kind, nil, []string{"main.go"}); len(caps) != 0 {
+			t.Fatalf("kind %q should not be restricted, got %v", kind, caps)
+		}
+	}
+	caps, text := ClassifyTool("edit file", "edit", nil, []string{"docs/spec.md"})
+	if !has(caps, CapWrite) {
+		t.Fatalf("edit must classify as CapWrite, got %v", caps)
+	}
+	designRule := []Rule{{
+		Remote:     "",
+		Deny:       CapWrite,
+		AllowPaths: []string{"*.md", "docs/**", "*.svg"},
+	}}
+	if CheckPaths(designRule, "", caps, text, []string{"docs/spec.md", "README.md"}) != nil {
+		t.Fatal("design write to docs/markdown should be allowed")
+	}
+	if CheckPaths(designRule, "", caps, text, []string{"docs/spec.md", "internal/app/main.go"}) == nil {
+		t.Fatal("mixed write touching main.go must be denied")
+	}
+	if CheckPaths(designRule, "", caps, text, nil) == nil {
+		t.Fatal("write with unknown paths must be denied when CapWrite is restricted")
+	}
+}

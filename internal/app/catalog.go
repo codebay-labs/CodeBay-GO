@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
@@ -12,11 +13,12 @@ import (
 // later app run shows models and effort instantly. Same shape as openidea's
 // persisted catalogs: per remote+agent+workspace, fresh for a quarter hour.
 type agentCatalog struct {
-	At          int64              `json:"at"`
-	Config      []acp.ConfigOption `json:"config"`
-	Modes       []acp.ModeOption   `json:"modes"`
-	CurrentMode string             `json:"current_mode"`
-	Commands    []acp.Command      `json:"commands"`
+	At            int64                        `json:"at"`
+	Config        []acp.ConfigOption           `json:"config"`
+	Modes         []acp.ModeOption             `json:"modes"`
+	CurrentMode   string                       `json:"current_mode"`
+	Commands      []acp.Command                `json:"commands"`
+	ModelThoughts map[string][]acp.ConfigValue `json:"model_thoughts,omitempty"`
 }
 
 const catalogFreshFor = 15 * time.Minute
@@ -47,14 +49,103 @@ func (a *App) saveCatalog(tab *Tab, e acpservice.MetaEvent) {
 	if a.remoteCache == nil || len(e.Config) == 0 {
 		return
 	}
-	raw, err := json.Marshal(agentCatalog{
+	cat := agentCatalog{
 		At: time.Now().Unix(), Config: e.Config, Modes: e.Modes,
 		CurrentMode: e.CurrentMode, Commands: e.Commands,
-	})
+	}
+	raw, err := json.Marshal(cat)
 	if err != nil {
 		return
 	}
 	a.remoteCache.Put("catalog", catalogKey(tab.remote, tab.AgentKind, tab.WorkspacePath), string(raw))
+	a.saveMemberOptionsCache(tab.remote, tab.AgentKind, cat)
+}
+
+func memberOptionsCacheKey(remote, kind string) string {
+	return permPrefKey(strings.TrimSpace(remote), strings.TrimSpace(kind))
+}
+
+// mergeAgentCatalog folds fresh options into the cached catalog for one
+// (remote, agent) pair while keeping per-model thought levels learned across
+// models.
+func mergeAgentCatalog(prev, next agentCatalog) agentCatalog {
+	out := prev
+	if next.At > 0 {
+		out.At = next.At
+	} else if out.At == 0 {
+		out.At = time.Now().Unix()
+	}
+	if len(next.Config) > 0 {
+		out.Config = next.Config
+	}
+	if len(next.Modes) > 0 {
+		out.Modes = next.Modes
+		out.CurrentMode = next.CurrentMode
+	} else if _, hasModeCfg := acp.FindConfig(next.Config, "mode"); hasModeCfg {
+		out.Modes = nil
+		out.CurrentMode = next.CurrentMode
+	}
+	if len(next.Commands) > 0 {
+		out.Commands = next.Commands
+	}
+	if len(prev.ModelThoughts) > 0 || len(next.ModelThoughts) > 0 {
+		merged := make(map[string][]acp.ConfigValue, len(prev.ModelThoughts)+len(next.ModelThoughts))
+		for k, v := range prev.ModelThoughts {
+			merged[k] = append([]acp.ConfigValue(nil), v...)
+		}
+		for k, v := range next.ModelThoughts {
+			merged[k] = append([]acp.ConfigValue(nil), v...)
+		}
+		out.ModelThoughts = merged
+	}
+	if modelOpt, ok := acp.FindConfig(next.Config, "model"); ok && modelOpt.CurrentValue != "" {
+		if thoughtOpt, ok := acp.FindConfig(next.Config, "thought_level"); ok && len(thoughtOpt.Options) > 0 {
+			if out.ModelThoughts == nil {
+				out.ModelThoughts = map[string][]acp.ConfigValue{}
+			}
+			out.ModelThoughts[modelOpt.CurrentValue] = append([]acp.ConfigValue(nil), thoughtOpt.Options...)
+		}
+	}
+	return out
+}
+
+// loadMemberOptionsCache returns the persistent local cache of models, thinking
+// levels, and permission modes for one (remote, agent) pair. Unlike cover
+// catalogs, member option caches stay usable across app restarts until
+// refreshed explicitly or updated by a live session.
+func (a *App) loadMemberOptionsCache(remote, kind string) (agentCatalog, bool) {
+	if a.remoteCache == nil || strings.TrimSpace(kind) == "" {
+		return agentCatalog{}, false
+	}
+	raw, ok := a.remoteCache.Get("member-options", memberOptionsCacheKey(remote, kind))
+	if !ok {
+		return agentCatalog{}, false
+	}
+	var c agentCatalog
+	if json.Unmarshal([]byte(raw), &c) != nil || (len(c.Config) == 0 && len(c.Modes) == 0) {
+		return agentCatalog{}, false
+	}
+	return c, true
+}
+
+// saveMemberOptionsCache persists the latest options learned for (remote, kind)
+// and returns the merged catalog.
+func (a *App) saveMemberOptionsCache(remote, kind string, next agentCatalog) agentCatalog {
+	kind = strings.TrimSpace(kind)
+	if kind == "" || (len(next.Config) == 0 && len(next.Modes) == 0) {
+		return next
+	}
+	if next.At == 0 {
+		next.At = time.Now().Unix()
+	}
+	prev, _ := a.loadMemberOptionsCache(remote, kind)
+	merged := mergeAgentCatalog(prev, next)
+	if a.remoteCache != nil {
+		if raw, err := json.Marshal(merged); err == nil {
+			a.remoteCache.Put("member-options", memberOptionsCacheKey(remote, kind), string(raw))
+		}
+	}
+	return merged
 }
 
 // coverFromCatalog fills a session-less cover's menus from a fresh catalog and

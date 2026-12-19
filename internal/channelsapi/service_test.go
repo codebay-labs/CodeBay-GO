@@ -1,0 +1,171 @@
+package channelsapi
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/codebay-labs/codebay-go/internal/acp"
+	"github.com/codebay-labs/codebay-go/internal/acpservice"
+	"github.com/codebay-labs/codebay-go/internal/channelmcp"
+	"github.com/codebay-labs/codebay-go/internal/channels"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/codebay-labs/codebay-go/internal/rpc"
+	"github.com/codebay-labs/codebay-go/internal/systemapi"
+)
+
+type fakeDaemonDriver struct {
+	mu      sync.Mutex
+	started []channels.TurnRequest
+}
+
+func (f *fakeDaemonDriver) SendTurn(_ context.Context, req channels.TurnRequest) error {
+	f.mu.Lock()
+	f.started = append(f.started, req)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeDaemonDriver) CancelMember(string, string, string) {}
+func (f *fakeDaemonDriver) CloseMember(string, string, string)  {}
+
+func (f *fakeDaemonDriver) pop() (channels.TurnRequest, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.started) == 0 {
+		return channels.TurnRequest{}, false
+	}
+	req := f.started[0]
+	f.started = f.started[1:]
+	return req, true
+}
+
+func TestDaemonHostedRelayDirectMCPAndSnapshot(t *testing.T) {
+	var evMu sync.Mutex
+	var events []string
+	agents := acpservice.New(func(string, any) {})
+	svc, err := New(Options{
+		DBPath: filepath.Join(t.TempDir(), "channels.sqlite"),
+		Agents: agents,
+		Broadcast: func(kind string, _ any) {
+			evMu.Lock()
+			events = append(events, kind)
+			evMu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	// Verify systemapi allows subscribing to all new channel events.
+	reg := rpc.NewRegistry()
+	svc.Register(reg)
+	sys := systemapi.New(reg, rpc.NewHub(), 1)
+	subRaw, _ := json.Marshal(protocol.SubscribeParams{
+		Kinds: []string{protocol.EventChannelEvent, protocol.EventChannelApproval, protocol.EventChannelPolicy},
+	})
+	if _, err := sys.Subscribe(context.Background(), subRaw); err != nil {
+		t.Fatalf("systemapi rejected channel events: %v", err)
+	}
+	descAny, err := sys.Describe(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc := descAny.(protocol.DescribeResult)
+	hasList := false
+	for _, m := range desc.Methods {
+		if m == protocol.MethodChannelsList {
+			hasList = true
+		}
+	}
+	if !hasList {
+		t.Fatalf("describe missing %s", protocol.MethodChannelsList)
+	}
+
+	// Swap in deterministic driver and run a 2-hop relay with zero GUI clients connected.
+	fakeDrv := &fakeDaemonDriver{}
+	svc.hub = channels.NewHub(svc.store, fakeDrv, nil)
+	svc.hub.SetOnEvent(func(ev channels.ChangeEvent) {
+		if svc.broadcast != nil {
+			svc.broadcast(protocol.EventChannelEvent, ev)
+		}
+	})
+	agents.MCP.SetDirectHandler(func(tk channelmcp.Ticket, call channelmcp.Call) channelmcp.Result {
+		return svc.hub.ChannelTool("", tk, call)
+	})
+
+	ch, err := svc.store.CreateChannel(channels.Channel{ProjectKey: "CodeBay-GO", Name: "daemon-test", IsolationMode: channels.IsolationShared})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, err := svc.store.AddMember(channels.Member{ChannelID: ch.ID, Handle: "dev", AgentKind: "codex", WorkDir: t.TempDir(), Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	qa, err := svc.store.AddMember(channels.Member{ChannelID: ch.ID, Handle: "qa", AgentKind: "codex", WorkDir: t.TempDir(), Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topID := ch.Topics[0].ID
+
+	// Send via RPC method with no window attached.
+	sendReq, _ := json.Marshal(map[string]any{
+		"id":     "1",
+		"method": protocol.MethodChannelsSend,
+		"params": map[string]any{
+			"channel_id": ch.ID,
+			"topic_id":   topID,
+			"text":       "@dev 请排查并移交",
+		},
+	})
+	respRaw := reg.Handle(context.Background(), sendReq)
+	var resp struct {
+		Error *protocol.Error `json:"error"`
+	}
+	if err := json.Unmarshal(respRaw, &resp); err != nil || resp.Error != nil {
+		t.Fatalf("channels.send RPC failed: err=%v resp=%s", err, string(respRaw))
+	}
+	r1, ok := fakeDrv.pop()
+	if !ok || r1.Member.ID != dev.ID {
+		t.Fatalf("expected dev turn, got ok=%v req=%+v", ok, r1)
+	}
+
+	// Runtime snapshot must report dev running before completion.
+	snap, err := svc.RuntimeSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.RunningCount != 1 || snap.Topics[topID].Members[dev.ID].State != channels.MemberRunning {
+		t.Fatalf("unexpected runtime snapshot: %+v", snap)
+	}
+
+	// Direct in-process MCP call succeeds without any window Router.
+	res := svc.hub.ChannelTool("", channelmcp.Ticket{ID: r1.SessionKey, Turn: r1.MessageID}, channelmcp.Call{
+		Name: "workspace_add_evidence",
+		Args: channelmcp.Args{Text: "daemon-direct-mcp-evidence"},
+	})
+	if res.Error != "" {
+		t.Fatalf("direct MCP call failed: %s", res.Error)
+	}
+
+	// Complete dev turn triggering hop 1 to qa.
+	svc.hub.CompleteAttempt(context.Background(), ch.ID, topID, dev.ID, r1.Attempt, "[[请求:@qa 复核]]", 10, &acp.Cost{Amount: 0.01, Currency: "USD"})
+	r2, ok := fakeDrv.pop()
+	if !ok || r2.Member.ID != qa.ID {
+		t.Fatalf("expected qa relay turn, got ok=%v req=%+v", ok, r2)
+	}
+	if !strings.Contains(r2.Prompt, "daemon-direct-mcp-evidence") {
+		t.Fatalf("qa prompt missing MCP evidence: %s", r2.Prompt)
+	}
+
+	evMu.Lock()
+	gotEvents := len(events)
+	evMu.Unlock()
+	if gotEvents == 0 {
+		t.Fatal("expected broadcast channel events")
+	}
+}

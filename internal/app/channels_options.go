@@ -20,11 +20,11 @@ import (
 
 // An explicit refresh opens an empty ACP session, never a channel turn.
 type memberOptionsState struct {
-	key, id, err string
-	cancel       context.CancelFunc
-	catalog      agentCatalog
-	loaded       bool
-	ready        bool
+	key, remote, agentKind, id, err string
+	cancel                          context.CancelFunc
+	catalog                         agentCatalog
+	loaded                          bool
+	ready                           bool
 }
 
 func (o *memberOptionsState) stop() {
@@ -44,7 +44,11 @@ func (a *App) refreshMemberOptions(st *channelsState, m channels.Member) {
 	o.stop()
 	ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
 	id := fmt.Sprintf("chan:options-%d", time.Now().UnixNano())
+	o.key = memberOptionsCacheKey(m.Remote, m.AgentKind)
+	o.remote = strings.TrimSpace(m.Remote)
+	o.agentKind = strings.TrimSpace(m.AgentKind)
 	o.id, o.cancel, o.err, o.ready = id, cancel, "", false
+	selectedModel := strings.TrimSpace(st.memModalModel)
 	fail := func(err error) {
 		a.post(func() {
 			if o.id == id {
@@ -84,7 +88,7 @@ func (a *App) refreshMemberOptions(st *channelsState, m channels.Member) {
 			return
 		}
 		if ctx.Err() == nil {
-			err = client.callRPC(protocol.MethodAgentStart, acpservice.StartParams{ID: id, ProjectID: project.ID, Agent: m.AgentKind, Cwd: m.WorkDir, Argv: argv, Env: env, Version: "1"}, nil)
+			err = client.callRPC(protocol.MethodAgentStart, acpservice.StartParams{ID: id, ProjectID: project.ID, Agent: m.AgentKind, Cwd: m.WorkDir, Argv: argv, Env: env, Model: selectedModel, Version: "1"}, nil)
 			if err != nil {
 				fail(err)
 				return
@@ -113,10 +117,9 @@ func (a *App) memberOptionsEvent(id string, ev protocol.Event) {
 		if !o.ready && len(meta.Config) == 0 && len(meta.Modes) == 0 {
 			return
 		}
-		o.catalog = agentCatalog{At: time.Now().Unix(), Config: meta.Config, Modes: meta.Modes, CurrentMode: meta.CurrentMode}
-		if raw, err := json.Marshal(o.catalog); err == nil && a.remoteCache != nil {
-			a.remoteCache.Put("member-options", o.key, string(raw))
-		}
+		o.catalog = a.saveMemberOptionsCache(o.remote, o.agentKind, agentCatalog{
+			At: time.Now().Unix(), Config: meta.Config, Modes: meta.Modes, CurrentMode: meta.CurrentMode, Commands: meta.Commands,
+		})
 		o.loaded = true
 		o.stop()
 		a.notifyChannelsUI()
@@ -146,64 +149,131 @@ func (a *App) memberOptionsEvent(id string, ev protocol.Event) {
 
 type memberChoices struct {
 	models           []acp.ConfigValue
+	thoughts         []acp.ConfigValue
+	modelThoughts    map[string][]acp.ConfigValue
 	modes            []channelModeChoice
 	current, pending string
 }
 
-func (a *App) memberCatalog(st *channelsState, m channels.Member) memberChoices {
-	o := &st.memberOptions
-	key := catalogKey(m.Remote, m.AgentKind, m.WorkDir)
-	if o.key != key {
-		o.stop()
-		cached, ok := a.loadCatalog(m.Remote, m.AgentKind, m.WorkDir)
-		if raw, found := a.remoteCache.Get("member-options", key); found {
-			var saved agentCatalog
-			if json.Unmarshal([]byte(raw), &saved) == nil && saved.At >= cached.At && time.Since(time.Unix(saved.At, 0)) < catalogFreshFor {
-				cached, ok = saved, true
+func matchConfigOption(opts []acp.ConfigValue, keywords []string) string {
+	for _, kw := range keywords {
+		for _, opt := range opts {
+			hay := strings.ToLower(opt.Value + " " + opt.Name)
+			if strings.Contains(hay, kw) {
+				return opt.Value
 			}
 		}
-		*o = memberOptionsState{key: key, catalog: cached, loaded: ok}
 	}
+	return ""
+}
+
+// matchDefaultModelForRole suggests an agent-advertised model and thought level
+// matching a built-in trade when the owner has not picked one manually.
+func matchDefaultModelForRole(role channels.RoleKind, models, thoughts []acp.ConfigValue) (model, thought string) {
+	switch channels.NormalizeRoleKind(role) {
+	case channels.RoleDev:
+		model = matchConfigOption(models, []string{"opus", "codex", "sonnet", "gpt-5", "pro", "claude-3-7"})
+		thought = matchConfigOption(thoughts, []string{"high", "xhigh", "medium"})
+	case channels.RoleReview, channels.RoleDebug:
+		model = matchConfigOption(models, []string{"opus", "o3", "o1", "reasoning", "pro", "sonnet", "codex"})
+		thought = matchConfigOption(thoughts, []string{"high", "xhigh", "medium"})
+	case channels.RoleDesign:
+		model = matchConfigOption(models, []string{"opus", "sonnet", "gemini", "pro", "claude"})
+		thought = matchConfigOption(thoughts, []string{"medium", "high"})
+	case channels.RoleBuild, channels.RoleOps:
+		model = matchConfigOption(models, []string{"haiku", "flash", "mini", "fast", "sonnet"})
+		thought = matchConfigOption(thoughts, []string{"low", "medium"})
+	}
+	return model, thought
+}
+
+func catalogThoughtsForModel(cat agentCatalog, selectedModel string) []acp.ConfigValue {
+	if selectedModel != "" && len(cat.ModelThoughts[selectedModel]) > 0 {
+		return cat.ModelThoughts[selectedModel]
+	}
+	thought, _ := acp.FindConfig(cat.Config, "thought_level")
+	return thought.Options
+}
+
+func (a *App) memberCatalog(st *channelsState, m channels.Member) memberChoices {
+	o := &st.memberOptions
+	remote := strings.TrimSpace(m.Remote)
+	agentKind := strings.TrimSpace(m.AgentKind)
+	key := memberOptionsCacheKey(remote, agentKind)
+	if o.key != key {
+		o.stop()
+		cached, ok := a.loadMemberOptionsCache(remote, agentKind)
+		if cover, coverOK := a.loadCatalog(remote, agentKind, m.WorkDir); coverOK && (!ok || cover.At > cached.At) {
+			cached = mergeAgentCatalog(cached, cover)
+			ok = true
+		}
+		*o = memberOptionsState{key: key, remote: remote, agentKind: agentKind, catalog: cached, loaded: ok}
+	}
+	selectedModel := strings.TrimSpace(st.memModalModel)
 	model, _ := acp.FindConfig(o.catalog.Config, "model")
 	_, _, modes := memberModeChoices(o.catalog.Config, o.catalog.Modes, o.catalog.CurrentMode)
-	result := memberChoices{models: model.Options, modes: modes}
-	if m.ID == "" {
-		return result
+	result := memberChoices{
+		models:        model.Options,
+		thoughts:      catalogThoughtsForModel(o.catalog, selectedModel),
+		modelThoughts: o.catalog.ModelThoughts,
+		modes:         modes,
 	}
-	ch, old, ok := a.memberModalEditing(st)
-	if !ok || old.EndpointChanged(m) {
-		return result
-	}
-	topicID := a.memberModalTopicID(st, ch)
-	// Prefer this topic. Other topics can supply options, never the active mode.
-	_, current, liveModes, pending := a.channelMemberModeOptions(ch.ID, topicID, m.ID)
-	if len(liveModes) > 0 {
-		result.modes, result.current, result.pending = liveModes, current, pending
-	}
-	st.sessMu.Lock()
-	defer st.sessMu.Unlock()
-	live := st.sessions[channels.SessionKey(ch.ID, topicID, m.ID)]
-	if live != nil {
-		if opt, ok := acp.FindConfig(live.config, "model"); ok && len(opt.Options) > 0 {
-			result.models = opt.Options
+
+	var live *channelMemberSession
+	ch, old, editing := a.memberModalEditing(st)
+	if m.ID != "" && editing && !old.EndpointChanged(m) {
+		topicID := a.memberModalTopicID(st, ch)
+		// Prefer this topic. Other topics can supply options, never the active mode.
+		_, current, liveModes, pending := a.channelMemberModeOptions(ch.ID, topicID, m.ID)
+		if len(liveModes) > 0 {
+			result.modes, result.current, result.pending = liveModes, current, pending
 		}
+		st.sessMu.Lock()
+		live = st.sessions[channels.SessionKey(ch.ID, topicID, m.ID)]
+		if live != nil {
+			if opt, ok := acp.FindConfig(live.config, "model"); ok && len(opt.Options) > 0 {
+				result.models = opt.Options
+				if thought, tok := acp.FindConfig(live.config, "thought_level"); tok && len(thought.Options) > 0 {
+					if selectedModel == "" || selectedModel == opt.CurrentValue || len(result.thoughts) == 0 {
+						result.thoughts = thought.Options
+					}
+				}
+			} else if thought, tok := acp.FindConfig(live.config, "thought_level"); tok && len(thought.Options) > 0 && len(result.thoughts) == 0 {
+				result.thoughts = thought.Options
+			}
+		}
+		st.sessMu.Unlock()
 	}
-	if len(result.models) == 0 || len(result.modes) == 0 {
+
+	if len(result.models) == 0 || len(result.thoughts) == 0 || len(result.modes) == 0 {
+		st.sessMu.Lock()
 		for _, s := range st.sessions {
-			if s == live || !s.started || s.memberID != m.ID || s.channelID != ch.ID || s.remote != m.Remote {
+			if s == live || !s.started {
+				continue
+			}
+			sameHost := strings.TrimSpace(s.remote) == remote
+			sameAgent := (s.agentKind != "" && strings.TrimSpace(s.agentKind) == agentKind) ||
+				(s.agentKind == "" && m.ID != "" && editing && !old.EndpointChanged(m) && s.memberID == m.ID && s.channelID == ch.ID)
+			if !sameHost || !sameAgent {
 				continue
 			}
 			if len(result.models) == 0 {
 				opt, _ := acp.FindConfig(s.config, "model")
 				result.models = opt.Options
 			}
+			if len(result.thoughts) == 0 {
+				if opt, ok := acp.FindConfig(s.config, "thought_level"); ok && len(opt.Options) > 0 {
+					result.thoughts = opt.Options
+				}
+			}
 			if len(result.modes) == 0 {
 				_, _, result.modes = memberModeChoices(s.config, s.modes, s.currentMode)
 			}
-			if len(result.models) > 0 && len(result.modes) > 0 {
+			if len(result.models) > 0 && len(result.thoughts) > 0 && len(result.modes) > 0 {
 				break
 			}
 		}
+		st.sessMu.Unlock()
 	}
 	return result
 }
@@ -217,7 +287,7 @@ func (a *App) memberOptionsSection(st *channelsState, width float32) {
 	ui.Column().Style(style.Width(style.Fill), style.Gap(7)).Children(func() {
 		memberSectionTitle(p, t("模型与权限", "Model & permissions"), func() {
 			label := t("刷新选项", "Refresh options")
-			if len(modes) == 0 && len(choices.models) == 0 {
+			if len(modes) == 0 && len(choices.models) == 0 && len(choices.thoughts) == 0 {
 				label = t("加载选项", "Load options")
 			}
 			if o.id != "" {
@@ -228,20 +298,30 @@ func (a *App) memberOptionsSection(st *channelsState, width float32) {
 				a.refreshMemberOptions(st, member)
 			})
 		})
-		cols := 2
-		if width < 480 {
+		cols := 3
+		if width < 560 {
+			cols = 2
+		}
+		if width < 420 {
 			cols = 1
 		}
 		ui.Box().Style(style.Width(style.Fill), style.Columns(style.Repeat(cols, style.Fr(1))), style.Gap(12)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
 				ui.Text(t("默认模型配置", "Default model")).Style(style.FontSize(11), style.TextColor(p.Muted))
-				a.memberModelPicker(st, choices.models)
+				a.memberModelPicker(st, choices)
+			})
+			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
+				ui.Text(t("思考等级", "Thinking level")).Style(style.FontSize(11), style.TextColor(p.Muted))
+				a.memberThoughtPicker(st, choices.thoughts)
 			})
 			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
 				ui.Text(t("运行权限模式", "Permission mode")).Style(style.FontSize(11), style.TextColor(p.Muted))
 				fallback := t("跟随默认设置", "Use default")
+				autoLabel := t("自动放行单次工具调用", "Auto-approve tool calls")
 				label := fallback
-				if st.memModalMode != "" {
+				if st.memModalAutoApprove && st.memModalMode == "" {
+					label = autoLabel
+				} else if st.memModalMode != "" {
 					label = permissionModeLabel(st.memModalMode, "")
 				}
 				for _, v := range modes {
@@ -250,12 +330,18 @@ func (a *App) memberOptionsSection(st *channelsState, width float32) {
 					}
 				}
 				memberOptionButton(p, label, func(menu *ui.Menu) {
-					menu.Item(fallback).Checked(st.memModalMode == "").OnClick(func() {
+					menu.Item(fallback).Checked(st.memModalMode == "" && !st.memModalAutoApprove).OnClick(func() {
 						st.memModalMode = ""
+						st.memModalAutoApprove = false
+					})
+					menu.Item(autoLabel).ID("member-mode:auto_approve").Checked(st.memModalAutoApprove && st.memModalMode == "").OnClick(func() {
+						st.memModalMode = ""
+						st.memModalAutoApprove = true
 					})
 					for _, v := range modes {
 						menu.Item(v.Name).ID("member-mode:" + v.ID).Checked(st.memModalMode == v.ID).OnClick(func() {
 							st.memModalMode = v.ID
+							st.memModalAutoApprove = false
 						})
 					}
 				})
@@ -271,7 +357,7 @@ func (a *App) memberOptionsSection(st *channelsState, width float32) {
 				hint = t("部分选项未由 Agent 提供，可刷新后重试。", "Some options were not advertised by the agent. Try refreshing.")
 			}
 		}
-		if _, saved, editing := a.memberModalEditing(st); editing && ((saved.PermissionMode != "" && st.memModalMode == "") || (saved.Model != "" && st.memModalModel == "")) {
+		if _, saved, editing := a.memberModalEditing(st); editing && ((saved.PermissionMode != "" && st.memModalMode == "") || (saved.Model != "" && st.memModalModel == "") || (saved.ThoughtLevel != "" && st.memModalThought == "")) {
 			hint = t("恢复默认设置会在新会话生效，已有会话保留当前值。", "Defaults apply to new sessions. Existing sessions retain their current values.")
 		}
 		if pending != "" {
@@ -304,11 +390,11 @@ func memberOptionButton(p Palette, label string, menu func(*ui.Menu)) {
 func (a *App) pushMemberSettings(old, m channels.Member) {
 	st := a.channels
 	type change struct {
-		key             string
-		session         *channelMemberSession
-		modelID, modeID string
-		request         *agentPendingRequest
-		syncAuto        bool
+		key                        string
+		session                    *channelMemberSession
+		modelID, thoughtID, modeID string
+		request                    *agentPendingRequest
+		syncAuto                   bool
 	}
 	var changes []change
 	autoChanged := old.AutoApprove != m.AutoApprove
@@ -333,6 +419,15 @@ func (a *App) pushMemberSettings(old, m channels.Member) {
 				tg.modelID = opt.ID
 			}
 		}
+		if m.ThoughtLevel != "" && (m.ThoughtLevel != old.ThoughtLevel || m.Model != old.Model) {
+			if opt, ok := acp.FindConfig(s.config, "thought_level"); ok && tg.modelID == "" {
+				tg.thoughtID = opt.ID
+			} else if tg.modelID != "" {
+				// Model switches can reshape thought_level options on the daemon;
+				// resolve by category after the model RPC completes.
+				tg.thoughtID = "thought_level"
+			}
+		}
 		if m.PermissionMode != "" && m.PermissionMode != old.PermissionMode {
 			id, _, options := memberModeChoices(s.config, s.modes, s.currentMode)
 			for _, v := range options {
@@ -342,7 +437,7 @@ func (a *App) pushMemberSettings(old, m channels.Member) {
 				}
 			}
 		}
-		if tg.syncAuto || kindChanged || tg.modelID != "" || tg.modeID != "" {
+		if tg.syncAuto || kindChanged || tg.modelID != "" || tg.thoughtID != "" || tg.modeID != "" {
 			changes = append(changes, tg)
 		}
 	}
@@ -398,7 +493,11 @@ func (a *App) pushMemberSettings(old, m channels.Member) {
 					st.sessMu.Unlock()
 				}
 			}
-			for _, opt := range []acpservice.SetConfigParams{{ID: tg.key, ConfigID: tg.modelID, Value: m.Model}, {ID: tg.key, ConfigID: tg.modeID, Value: m.PermissionMode}} {
+			for _, opt := range []acpservice.SetConfigParams{
+				{ID: tg.key, ConfigID: tg.modelID, Value: m.Model},
+				{ID: tg.key, ConfigID: tg.thoughtID, Value: m.ThoughtLevel},
+				{ID: tg.key, ConfigID: tg.modeID, Value: m.PermissionMode},
+			} {
 				if opt.ConfigID != "" {
 					if err := client.callRPC(protocol.MethodAgentSetConfig, opt, nil); err != nil {
 						report(err)

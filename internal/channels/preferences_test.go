@@ -174,3 +174,52 @@ func TestChannelCustomTaskRoutesAndPolicyUpdate(t *testing.T) {
 		t.Fatalf("policy not updated: %+v %v", pols, err)
 	}
 }
+
+func TestResolveUserTargetsAndRouteTieBreak(t *testing.T) {
+	ch := Channel{
+		ID:           "ch1",
+		LeadMemberID: "lead",
+		Members: []Member{
+			{ID: "lead", Handle: "lead", DisplayName: "Lead", Enabled: true, Remote: "vm1", WorkDir: "/repo"},
+			{ID: "b1", Handle: "build1", DisplayName: "Build1", Enabled: true, RoleKind: RoleBuild, Remote: "vm1", WorkDir: "/repo"},
+			{ID: "b2", Handle: "build2", DisplayName: "Build2", Enabled: true, RoleKind: RoleBuild, Remote: "mac", WorkDir: "/repo"},
+		},
+		Policies: []policy.Rule{
+			{Remote: "vm1", Deny: policy.CapBuild, Why: "shared vm"},
+		},
+		Collaboration: Collaboration{
+			RoutesCustomized: true,
+			Routes: []TaskRoute{
+				{Key: string(RoleBuild), Name: "编译验收", Keywords: []string{"打包", "build"}},
+			},
+		},
+	}
+
+	// Mention beats keyword route and lead.
+	targets, kind := ch.ResolveUserTargets("打包验证", []string{"lead"})
+	if kind != "mention" || len(targets) != 1 || targets[0].ID != "lead" {
+		t.Fatalf("expected mention lead, got %s %+v", kind, targets)
+	}
+	// Keyword route resolves tie via Arbitrate (vm1 blocked by CapBuild -> mac wins).
+	targets, kind = ch.ResolveUserTargets("帮我打包一下", nil)
+	if !strings.HasPrefix(kind, "route:") || len(targets) != 1 || targets[0].ID != "b2" {
+		t.Fatalf("expected route to b2 via policy arbitration, got %s %+v", kind, targets)
+	}
+	// No mention and no keyword match falls back to lead.
+	targets, kind = ch.ResolveUserTargets("随便聊聊", nil)
+	if kind != "lead" || len(targets) != 1 || targets[0].ID != "lead" {
+		t.Fatalf("expected lead fallback, got %s %+v", kind, targets)
+	}
+
+	// Tied scores with unique host on one side: Arbitrate still picks cleanly when neither is blocked.
+	ch.Policies = nil
+	ch.Members = []Member{
+		{ID: "a1", Handle: "a1", Enabled: true, RoleKind: RoleBuild, Remote: "vm1", WorkDir: "/repo"},
+		{ID: "a2", Handle: "a2", Enabled: true, RoleKind: RoleBuild, Remote: "vm1", WorkDir: "/repo"},
+		{ID: "a3", Handle: "a3", Enabled: true, RoleKind: RoleBuild, Remote: "mac", WorkDir: "/repo"},
+	}
+	owner, ok := ch.RouteTask(TaskRoute{Key: string(RoleBuild), Name: "编译验收"})
+	if !ok || owner.ID != "a3" {
+		t.Fatalf("expected unique host a3 to win tie-break, got ok=%v owner=%+v", ok, owner)
+	}
+}

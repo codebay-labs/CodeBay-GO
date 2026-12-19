@@ -72,6 +72,27 @@ const (
 // SourceCodeBayUI is the default message origin for messages sent in the app.
 const SourceCodeBayUI = "codebay_ui"
 
+// IsolationMode controls how concurrent writable turns targeting the same
+// (remote, directory) are isolated from each other.
+type IsolationMode string
+
+const (
+	IsolationAuto     IsolationMode = ""         // Git repo -> worktree on conflict; non-git -> lease
+	IsolationWorktree IsolationMode = "worktree" // Always isolate writable turns with git worktrees
+	IsolationLease    IsolationMode = "lease"    // Serialize concurrent writable turns via fair dir lock
+	IsolationShared   IsolationMode = "shared"   // Legacy unrestricted shared directory
+)
+
+// NormalizeIsolationMode coerces unknown values to IsolationAuto.
+func NormalizeIsolationMode(m IsolationMode) IsolationMode {
+	switch m {
+	case IsolationWorktree, IsolationLease, IsolationShared:
+		return m
+	default:
+		return IsolationAuto
+	}
+}
+
 // Channel is one project-scoped collaboration team. It owns the shared ACP
 // member roster and hosts multiple isolated Topics.
 type Channel struct {
@@ -82,6 +103,7 @@ type Channel struct {
 	Description   string        `json:"description,omitempty"`
 	LeadMemberID  string        `json:"lead_member_id,omitempty"`
 	MaxAutoHops   int           `json:"max_auto_hops"`
+	IsolationMode IsolationMode `json:"isolation_mode,omitempty"`
 	Members       []Member      `json:"members,omitempty"`
 	// Policies are the channel's hard prohibitions per machine. They outrank a
 	// member's persona, memory, auto-approve and model judgement.
@@ -108,12 +130,38 @@ type Topic struct {
 	// VerifyCommand is the check that decides it, run on VerifyRemote rather than
 	// reported by the member that did the work: a machine's verdict, not an
 	// agent's own account of itself.
-	VerifyCommand string    `json:"verify_command,omitempty"`
-	VerifyRemote  string    `json:"verify_remote,omitempty"`
-	VerifyWorkDir string    `json:"verify_workdir,omitempty"`
-	Verify        Verify    `json:"verify"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	VerifyCommand    string            `json:"verify_command,omitempty"`
+	VerifyRemote     string            `json:"verify_remote,omitempty"`
+	VerifyWorkDir    string            `json:"verify_workdir,omitempty"`
+	Verify           Verify            `json:"verify"`
+	IsolationMode    IsolationMode     `json:"isolation_mode,omitempty"`
+	ExecMode         string            `json:"exec_mode,omitempty"` // "" auto, "read_only", "normal"
+	WorkDirOverrides map[string]string `json:"workdir_overrides,omitempty"`
+	CreatedAt        time.Time         `json:"created_at"`
+	UpdatedAt        time.Time         `json:"updated_at"`
+}
+
+// EffectiveWorkDir returns the topic-specific directory override for m, or m's
+// default WorkDir when no override is configured.
+func (t Topic) EffectiveWorkDir(m Member) string {
+	if t.WorkDirOverrides != nil {
+		if dir := strings.TrimSpace(t.WorkDirOverrides[m.ID]); dir != "" {
+			return dir
+		}
+	}
+	return strings.TrimSpace(m.WorkDir)
+}
+
+// TopicWorktree tracks a git worktree provisioned for one (topic, member).
+type TopicWorktree struct {
+	TopicID      string    `json:"topic_id"`
+	MemberID     string    `json:"member_id"`
+	Remote       string    `json:"remote,omitempty"`
+	RepoRoot     string    `json:"repo_root"`
+	WorktreePath string    `json:"worktree_path"`
+	Branch       string    `json:"branch"`
+	Status       string    `json:"status"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 // VerifyState is the last machine verdict on a topic.
@@ -201,6 +249,9 @@ type Member struct {
 	// Model is the agent's own config value for the model this member runs on.
 	// Empty leaves the agent's default.
 	Model string `json:"model,omitempty"`
+	// ThoughtLevel is the agent-advertised reasoning effort value applied after
+	// Model. Empty leaves the agent's default.
+	ThoughtLevel string `json:"thought_level,omitempty"`
 	// PermissionMode is the agent-advertised mode ID, scoped to this member.
 	PermissionMode string `json:"permission_mode,omitempty"`
 	// Kind separates a member that executes on a machine from one that only
@@ -217,14 +268,16 @@ type Member struct {
 	// SkillNotes carries each skill's own "use when…" line, filled by the app
 	// from what the member's machine reported. json:"-" keeps a runtime fact out
 	// of anything persisted or sent: the store writes named columns only.
-	SkillNotes    map[string]string `json:"-"`
-	AutoApprove   bool              `json:"auto_approve,omitempty"`
-	Enabled       bool              `json:"enabled"`
-	SessionID     string            `json:"session_id,omitempty"`
-	ConfigVersion int               `json:"config_version"`
-	LastSeenMsgID int64             `json:"last_seen_msg_id"`
-	CreatedAt     time.Time         `json:"created_at"`
-	UpdatedAt     time.Time         `json:"updated_at"`
+	SkillNotes       map[string]string `json:"-"`
+	ProfileID        string            `json:"profile_id,omitempty"`
+	ProfileOverrides map[string]bool   `json:"profile_overrides,omitempty"`
+	AutoApprove      bool              `json:"auto_approve,omitempty"`
+	Enabled          bool              `json:"enabled"`
+	SessionID        string            `json:"session_id,omitempty"`
+	ConfigVersion    int               `json:"config_version"`
+	LastSeenMsgID    int64             `json:"last_seen_msg_id"`
+	CreatedAt        time.Time         `json:"created_at"`
+	UpdatedAt        time.Time         `json:"updated_at"`
 }
 
 // Label returns the human-facing name for UI headers and timeline chips.

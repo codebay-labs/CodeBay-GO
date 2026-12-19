@@ -48,15 +48,7 @@ func policiesForHost(ch channels.Channel, host string) []policy.Rule {
 // wave through. Design members keep file tools so they can write docs and design
 // proposals, so they do not get the judging member's command ban.
 func memberPolicies(ch channels.Channel, m channels.Member) []policy.Rule {
-	rules := policiesForHost(ch, m.Remote)
-	if channels.NormalizeMemberKind(m.Kind) == channels.MemberJudge {
-		rules = append(rules, policy.Rule{
-			Remote: m.Remote, Deny: policy.CapExec,
-			Why:     "判断型成员只读与给意见",
-			Reroute: executingPeer(ch, m),
-		})
-	}
-	return rules
+	return channels.MemberEffectivePolicies(ch, m)
 }
 
 // executingPeer names a member that can take the hands-on part, so a judging

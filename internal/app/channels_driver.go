@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -32,7 +33,9 @@ type channelMemberSession struct {
 	channelID      string
 	topicID        string
 	memberID       string
+	agentKind      string
 	remote         string
+	cwd            string
 	started        bool
 	lastStatus     string
 	lastError      string
@@ -110,6 +113,7 @@ type channelsState struct {
 	settingsPushed <-chan struct{}
 	store          *channels.Store
 	hub            *channels.Hub
+	daemonBacked   bool // true when local daemon owns channels Hub & SQLite lifecycle
 
 	revision             uint64
 	list                 []channels.Channel
@@ -176,24 +180,28 @@ type channelsState struct {
 	scrollTarget   int64
 	highlightMsgID int64 // message briefly highlighted after reference jump
 
-	sessMu         sync.Mutex
-	rpcTail        map[string]chan struct{}
-	sessions       map[string]*channelMemberSession
-	knownSessions  map[string]bool // provider session IDs owned by any channel topic/member
-	memberResets   map[string]int  // topicID:memberID -> session reset count
-	memberSync     map[string]map[string]channels.TopicMemberSync
-	topicPubLatest map[string]int64
+	sessMu           sync.Mutex
+	rpcTail          map[string]chan struct{}
+	sessions         map[string]*channelMemberSession
+	knownSessions    map[string]bool // provider session IDs owned by any channel topic/member
+	memberResets     map[string]int  // topicID:memberID -> session reset count
+	memberSync       map[string]map[string]channels.TopicMemberSync
+	topicPubLatest   map[string]int64
+	streamMu         sync.Mutex
+	streamFrameTimer *time.Timer
+	pendingDeltas    map[string]channels.ChangeEvent
 
 	// Create / Edit channel modal.
-	chModalOpen    bool
-	chModalEditID  string
-	chModalProject string
-	chModalName    string
-	chModalDesc    string
-	chModalLeadID  string
-	chModalMaxHops string
-	chModalCollab  channels.Collaboration
-	chModalErr     string
+	chModalOpen      bool
+	chModalEditID    string
+	chModalProject   string
+	chModalName      string
+	chModalDesc      string
+	chModalLeadID    string
+	chModalMaxHops   string
+	chModalIsolation channels.IsolationMode
+	chModalCollab    channels.Collaboration
+	chModalErr       string
 
 	// Create / Edit topic modal.
 	topicModalOpen      bool
@@ -202,12 +210,15 @@ type channelsState struct {
 	topicModalTitle     string
 	topicModalKind      channels.TopicKind
 	topicModalDesc      string
+	topicModalIsolation channels.IsolationMode
+	topicModalOverrides map[string]string
 	topicModalErr       string
 
 	// Add / Edit member modal.
 	memModalOpen                   bool
 	memModalChannelID              string
 	memModalEditID                 string
+	memModalProfileID              string
 	memModalHandle                 string
 	memModalDisplay                string
 	memModalAvatar                 string
@@ -216,7 +227,9 @@ type channelsState struct {
 	avatarCache                    map[string]ui.ImageSource
 	memModalAgent                  string
 	memModalModel                  string
+	memModalThought                string
 	memModalMode                   string
+	memModalScroll                 map[int]*ui.ScrollState
 	memberOptions                  memberOptionsState
 	memModalRoleKind               channels.RoleKind
 	memModalRoleCustom             string
@@ -288,11 +301,10 @@ func (a *App) initChannelsAt(dbPath string) {
 		if ids, err := store.ListKnownSessionIDs(); err == nil {
 			st.knownSessions = ids
 		}
-		st.hub = channels.NewHub(store, &appChannelDriver{app: a}, func(channelID, topicID string) {
-			a.post(func() {
-				a.refreshChannelsCache(channelID, topicID)
-			})
-		})
+		drv := &appChannelDriver{app: a}
+		st.hub = channels.NewHub(store, drv, nil)
+		st.hub.SetOnEvent(a.onChannelHubEvent)
+		st.hub.SetWorkspaceIsolator(drv)
 		st.hub.SetSkillNotes(a.fillSkillNotes)
 	}
 	a.channels = st
@@ -302,26 +314,71 @@ func (a *App) closeChannels() {
 	if a.channels == nil {
 		return
 	}
-	a.channels.memberOptions.stop()
-	a.channels.sessMu.Lock()
-	keys := make([]struct {
-		chID, topicID, memID string
-	}, 0, len(a.channels.sessions))
-	for _, s := range a.channels.sessions {
-		if s.started {
-			keys = append(keys, struct{ chID, topicID, memID string }{s.channelID, s.topicID, s.memberID})
-		}
+	a.channels.streamMu.Lock()
+	if a.channels.streamFrameTimer != nil {
+		a.channels.streamFrameTimer.Stop()
+		a.channels.streamFrameTimer = nil
 	}
-	a.channels.sessMu.Unlock()
-	drv := &appChannelDriver{app: a}
-	for _, k := range keys {
-		drv.CloseMember(k.chID, k.topicID, k.memID)
+	a.channels.pendingDeltas = nil
+	a.channels.streamMu.Unlock()
+	a.channels.memberOptions.stop()
+	// When the local daemon owns the channels Hub, closing the window must NOT
+	// terminate live member sessions or active multi-agent relays.
+	if !a.channels.daemonBacked {
+		a.channels.sessMu.Lock()
+		keys := make([]struct {
+			chID, topicID, memID string
+		}, 0, len(a.channels.sessions))
+		for _, s := range a.channels.sessions {
+			if s.started {
+				keys = append(keys, struct{ chID, topicID, memID string }{s.channelID, s.topicID, s.memberID})
+			}
+		}
+		a.channels.sessMu.Unlock()
+		drv := &appChannelDriver{app: a}
+		for _, k := range keys {
+			drv.CloseMember(k.chID, k.topicID, k.memID)
+		}
 	}
 	if a.channels.store != nil {
 		// Keep the closed handle in place: async callbacks race with shutdown
 		// and a closed *sql.DB fails queries safely, while a nil store panics.
 		_ = a.channels.store.Close()
 	}
+}
+
+// probeDaemonChannels checks whether the connected local daemon hosts channels.*
+// RPCs; if so, the window switches to daemonBacked mode so closing the window
+// preserves running multi-agent relays.
+func (a *App) probeDaemonChannels(client *agentClient) {
+	if client == nil {
+		return
+	}
+	var desc protocol.DescribeResult
+	if err := client.callRPC("describe", map[string]any{}, &desc); err != nil {
+		return
+	}
+	supported := false
+	for _, m := range desc.Methods {
+		if m == protocol.MethodChannelsList {
+			supported = true
+			break
+		}
+	}
+	if !supported {
+		return
+	}
+	var snap struct {
+		RunningCount int `json:"running_count"`
+	}
+	_ = client.callRPC(protocol.MethodChannelsRuntimeSnapshot, map[string]any{}, &snap)
+	a.post(func() {
+		if a.channels == nil {
+			a.initChannels()
+		}
+		a.channels.daemonBacked = true
+		a.refreshChannelsCache("", "")
+	})
 }
 
 // recordChannelSessionID remembers a provider session ID owned by a channel
@@ -514,45 +571,175 @@ func (a *App) refreshChannelsCache(channelID, topicID string) {
 		targetTopic = st.activeTopicID
 	}
 	if targetTopic != "" && !isDraftTopicID(targetTopic) {
-		if syncMap, _, latestMsgID, err := st.store.ListTopicMemberSync(targetTopic); err == nil {
-			if st.memberSync == nil {
-				st.memberSync = map[string]map[string]channels.TopicMemberSync{}
-			}
-			if st.topicPubLatest == nil {
-				st.topicPubLatest = map[string]int64{}
-			}
-			st.memberSync[targetTopic] = syncMap
-			st.topicPubLatest[targetTopic] = latestMsgID
-		}
-		if msgs, err := st.store.ListTopicMessages(targetTopic, channelPageSize+1); err == nil {
-			if st.older == nil {
-				st.older = make(map[string]bool)
-			}
-			st.older[targetTopic] = len(msgs) > channelPageSize
-			if st.older[targetTopic] {
-				msgs = msgs[1:]
-			}
-			if len(msgs) == 0 {
-				st.clearHistory(targetTopic)
-			}
+		a.refreshTopicMessages(targetTopic)
+	}
+}
 
-			if st.dock.workOpen && st.dock.topicID == targetTopic {
-				old := st.messages[targetTopic]
-				changed := len(old) != len(msgs)
-				if !changed {
-					for i, m := range msgs {
-						if m.ID != old[i].ID || m.Status != old[i].Status {
-							changed = true
-							break
-						}
+const channelStreamFrameInterval = 33 * time.Millisecond
+
+func (a *App) onChannelHubEvent(ev channels.ChangeEvent) {
+	st := a.channels
+	if st == nil {
+		return
+	}
+	switch ev.Kind {
+	case channels.ChangeStreamDelta:
+		if a.win == nil {
+			a.stateMu.Lock()
+			hasCtx := a.modelContext != nil
+			a.stateMu.Unlock()
+			if !hasCtx {
+				a.post(func() { a.applyChannelStreamDeltas([]channels.ChangeEvent{ev}) })
+				return
+			}
+		}
+		st.streamMu.Lock()
+		if st.pendingDeltas == nil {
+			st.pendingDeltas = map[string]channels.ChangeEvent{}
+		}
+		k := fmt.Sprintf("%s:%d", ev.TopicID, ev.MessageID)
+		st.pendingDeltas[k] = ev
+		if st.streamFrameTimer == nil {
+			st.streamFrameTimer = time.AfterFunc(channelStreamFrameInterval, a.flushChannelStreamDeltas)
+		}
+		st.streamMu.Unlock()
+	case channels.ChangeMemberState:
+		a.post(func() {
+			st.revision++
+			a.notifyChannelsUI()
+			if st.updates != nil {
+				st.updates.Set(st.revision)
+			}
+		})
+	case channels.ChangeMessage, channels.ChangeWorkspace:
+		a.post(func() {
+			if ev.TopicID == "" {
+				a.refreshChannelsCache(ev.ChannelID, "")
+				return
+			}
+			a.refreshTopicMessages(ev.TopicID)
+			st.revision++
+			a.notifyChannelsUI()
+			if st.updates != nil {
+				st.updates.Set(st.revision)
+			}
+		})
+	default:
+		a.post(func() {
+			a.refreshChannelsCache(ev.ChannelID, ev.TopicID)
+		})
+	}
+}
+
+func (a *App) flushChannelStreamDeltas() {
+	st := a.channels
+	if st == nil {
+		return
+	}
+	st.streamMu.Lock()
+	st.streamFrameTimer = nil
+	if len(st.pendingDeltas) == 0 {
+		st.streamMu.Unlock()
+		return
+	}
+	batch := make([]channels.ChangeEvent, 0, len(st.pendingDeltas))
+	for _, ev := range st.pendingDeltas {
+		batch = append(batch, ev)
+	}
+	st.pendingDeltas = nil
+	st.streamMu.Unlock()
+	a.post(func() {
+		a.applyChannelStreamDeltas(batch)
+	})
+}
+
+func (a *App) applyChannelStreamDeltas(batch []channels.ChangeEvent) {
+	st := a.channels
+	if st == nil || len(batch) == 0 {
+		return
+	}
+	needsReload := map[string]bool{}
+	for _, ev := range batch {
+		if ev.TopicID == "" || ev.MessageID <= 0 {
+			continue
+		}
+		patched := false
+		if msgs := st.messages[ev.TopicID]; len(msgs) > 0 {
+			for i := len(msgs) - 1; i >= 0; i-- {
+				if msgs[i].ID == ev.MessageID {
+					msgs[i].Text = ev.Text
+					msgs[i].Tools = ev.Tools
+					patched = true
+					break
+				}
+			}
+		}
+		if st.history.topic == ev.TopicID {
+			for i := len(st.history.page) - 1; i >= 0; i-- {
+				if st.history.page[i].ID == ev.MessageID {
+					st.history.page[i].Text = ev.Text
+					st.history.page[i].Tools = ev.Tools
+					break
+				}
+			}
+		}
+		if !patched {
+			needsReload[ev.TopicID] = true
+		}
+	}
+	for topicID := range needsReload {
+		a.refreshTopicMessages(topicID)
+	}
+	st.revision++
+	a.notifyChannelsUI()
+	if st.updates != nil {
+		st.updates.Set(st.revision)
+	}
+}
+
+func (a *App) refreshTopicMessages(targetTopic string) {
+	st := a.channels
+	if st == nil || st.store == nil || targetTopic == "" || isDraftTopicID(targetTopic) {
+		return
+	}
+	if syncMap, _, latestMsgID, err := st.store.ListTopicMemberSync(targetTopic); err == nil {
+		if st.memberSync == nil {
+			st.memberSync = map[string]map[string]channels.TopicMemberSync{}
+		}
+		if st.topicPubLatest == nil {
+			st.topicPubLatest = map[string]int64{}
+		}
+		st.memberSync[targetTopic] = syncMap
+		st.topicPubLatest[targetTopic] = latestMsgID
+	}
+	if msgs, err := st.store.ListTopicMessages(targetTopic, channelPageSize+1); err == nil {
+		if st.older == nil {
+			st.older = make(map[string]bool)
+		}
+		st.older[targetTopic] = len(msgs) > channelPageSize
+		if st.older[targetTopic] {
+			msgs = msgs[1:]
+		}
+		if len(msgs) == 0 {
+			st.clearHistory(targetTopic)
+		}
+
+		if st.dock.workOpen && st.dock.topicID == targetTopic {
+			old := st.messages[targetTopic]
+			changed := len(old) != len(msgs)
+			if !changed {
+				for i, m := range msgs {
+					if m.ID != old[i].ID || m.Status != old[i].Status {
+						changed = true
+						break
 					}
 				}
-				if changed {
-					a.loadTopicWork(targetTopic)
-				}
 			}
-			st.messages[targetTopic] = msgs
+			if changed {
+				a.loadTopicWork(targetTopic)
+			}
 		}
+		st.messages[targetTopic] = msgs
 	}
 }
 
@@ -865,6 +1052,81 @@ func (st *channelsState) queueMemberRPC(key string, run func()) {
 	}()
 }
 
+// EnsureWorktree provisions an isolated git worktree on the executing host
+// using the daemon's existing workspaces.list / workspaces.create RPCs.
+func (d *appChannelDriver) EnsureWorktree(_ context.Context, remote, repoDir, topicID, memberHandle string) (string, string, string, error) {
+	a := d.app
+	client, _, err := a.channelClientForRemote(remote)
+	if err != nil || client == nil {
+		return "", "", "", channels.ErrNotGitRepo
+	}
+	var wtList struct {
+		Worktrees []struct {
+			Path string `json:"path"`
+		} `json:"worktrees"`
+	}
+	if err := client.callRPC(protocol.MethodWorkspacesList, map[string]any{"directory": repoDir}, &wtList); err != nil || len(wtList.Worktrees) == 0 {
+		return "", "", "", channels.ErrNotGitRepo
+	}
+	repoRoot := wtList.Worktrees[0].Path
+	if strings.TrimSpace(repoRoot) == "" {
+		repoRoot = repoDir
+	}
+	shortTopic := channels.SanitizeWorktreeToken(topicID)
+	token := channels.SanitizeWorktreeToken(memberHandle)
+	wtPath := filepath.Join(repoRoot, ".codebay-worktrees", shortTopic+"-"+token)
+	branch := "cb/" + shortTopic + "/" + token
+	for _, existing := range wtList.Worktrees {
+		if filepath.Clean(existing.Path) == filepath.Clean(wtPath) {
+			return repoRoot, wtPath, branch, nil
+		}
+	}
+	var added struct {
+		RepositoryRoot string `json:"RepositoryRoot"`
+		Path           string `json:"Path"`
+		Branch         string `json:"Branch"`
+	}
+	if err := client.callRPC("workspaces.create", map[string]any{
+		"repository_root": repoRoot,
+		"path":            wtPath,
+		"branch":          branch,
+	}, &added); err != nil {
+		return "", "", "", err
+	}
+	if added.Path != "" {
+		wtPath = added.Path
+	}
+	if added.Branch != "" {
+		branch = added.Branch
+	}
+	if added.RepositoryRoot != "" {
+		repoRoot = added.RepositoryRoot
+	}
+	return repoRoot, wtPath, branch, nil
+}
+
+// RemoveWorktree plans and applies a worktree removal via gitwriteapi RPCs.
+func (d *appChannelDriver) RemoveWorktree(_ context.Context, remote, repoRoot, worktreePath string, force bool) error {
+	client, _, err := d.app.channelClientForRemote(remote)
+	if err != nil || client == nil {
+		return err
+	}
+	var plan struct {
+		Token string `json:"token"`
+	}
+	if err := client.callRPC("workspaces.remove.plan", map[string]any{
+		"repository_root": repoRoot,
+		"path":            worktreePath,
+		"force":           force,
+	}, &plan); err != nil {
+		return err
+	}
+	if plan.Token == "" {
+		return fmt.Errorf("remove worktree plan returned empty token")
+	}
+	return client.callRPC("git.plan.apply", map[string]any{"token": plan.Token}, nil)
+}
+
 // SendTurn launches or reuses the member's topic-scoped ACP session on its
 // configured local or remote daemon and dispatches the formatted group prompt.
 func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest) error {
@@ -874,15 +1136,23 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 	}
 	st := a.channels
 	hub := st.hub
+	effectiveCwd := strings.TrimSpace(req.EffectiveWorkDir)
+	if effectiveCwd == "" {
+		effectiveCwd = req.Member.WorkDir
+	}
 	current := func() bool { return hub.IsActiveAttempt(req.SessionKey, req.Attempt) }
 	fail := func(err error) {
 		hub.FailAttempt(req.Channel.ID, req.Topic.ID, req.Member.ID, req.Attempt, err.Error())
 	}
 	sess := a.channelSession(req.Channel.ID, req.Topic.ID, req.Member.ID, req.Member.Remote)
 	st.sessMu.Lock()
+	cwdChanged := sess.started && sess.cwd != "" && filepath.Clean(sess.cwd) != filepath.Clean(effectiveCwd)
 	sess.attempt = req.Attempt
+	sess.agentKind = req.Member.AgentKind
 	sess.lastError = ""
 	st.sessMu.Unlock()
+
+	resetSession := req.ResetSession || cwdChanged
 
 	// Inline base64 rides the RPC to local and remote daemons alike; the daemon
 	// falls back to a temp resource_link when the agent lacks image capability.
@@ -906,7 +1176,7 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 		}
 		remote := req.Member.Remote
 		client.mcp.Bind(req.SessionKey, func(t channelmcp.Ticket, c channelmcp.Call) channelmcp.Result { return hub.ChannelTool(remote, t, c) })
-		if req.ResetSession {
+		if resetSession {
 			_ = client.callRPC(protocol.MethodAgentClose, map[string]any{"id": req.SessionKey, "replacing": true}, nil)
 		} else {
 			st.sessMu.Lock()
@@ -915,19 +1185,24 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 			st.sessMu.Unlock()
 
 			var out map[string]any
-			if err := client.callRPC(protocol.MethodAgentPrompt, map[string]any{
+			promptParams := map[string]any{
 				"id":                  req.SessionKey,
 				"text":                req.Prompt,
 				"channel_attempt":     req.Attempt,
 				"channel_turn":        req.MessageID,
 				"attachments":         atts,
 				"member_auto_approve": req.Member.AutoApprove,
-			}, &out); err == nil {
+			}
+			if req.ReadOnly {
+				promptParams["turn_policies"] = channels.ReadOnlyTurnPolicies(req.Member.Remote)
+			}
+			if err := client.callRPC(protocol.MethodAgentPrompt, promptParams, &out); err == nil {
 				if !current() {
 					return
 				}
 				st.sessMu.Lock()
 				sess.started = true
+				sess.cwd = effectiveCwd
 				st.sessMu.Unlock()
 				return
 			}
@@ -942,11 +1217,11 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 		synthProject := projects.Project{
 			ID:     "ch:" + req.Channel.ID,
 			Name:   req.Channel.ProjectKey,
-			Path:   req.Member.WorkDir,
+			Path:   effectiveCwd,
 			Remote: req.Member.Remote,
 		}
 		settingsVal := a.agentSettingsFor(synthProject, string(agent.Kind))
-		launchReq := a.launchRequest(agent, synthProject, req.Member.WorkDir)
+		launchReq := a.launchRequest(agent, synthProject, effectiveCwd)
 
 		var argv []string
 		if req.Member.Remote != "" {
@@ -968,6 +1243,7 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 		sess.entries = nil
 		sess.turnBase = 0
 		sess.started = true
+		sess.cwd = effectiveCwd
 		sess.lastStatus = acpservice.StatusStarting
 		sess.usageUsed, sess.usageSize, sess.compactions = 0, 0, 0
 		sess.usageCost = nil
@@ -991,7 +1267,7 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 			"id":              req.SessionKey,
 			"project_id":      synthProject.ID,
 			"agent":           string(agent.Kind),
-			"cwd":             req.Member.WorkDir,
+			"cwd":             effectiveCwd,
 			"argv":            argv,
 			"title":           fmt.Sprintf("#%s / %s · %s", req.Channel.Name, req.Topic.Title, req.Member.Label()),
 			"prompt":          req.Prompt,
@@ -1012,11 +1288,20 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 		if req.Member.Model != "" {
 			params["model"] = req.Member.Model
 		}
+		if req.Member.ThoughtLevel != "" {
+			params["thought_level"] = req.Member.ThoughtLevel
+		}
 		// The daemon on the executing machine enforces the channel's rules; the
 		// window only sends the ones written for that machine.
 		if rules := memberPolicies(req.Channel, req.Member); len(rules) > 0 {
 			params["policies"] = rules
 			params["policy_host"] = req.Member.Remote
+		}
+		if req.ReadOnly {
+			params["turn_policies"] = channels.ReadOnlyTurnPolicies(req.Member.Remote)
+			if _, ok := params["policy_host"]; !ok {
+				params["policy_host"] = req.Member.Remote
+			}
 		}
 		var out map[string]any
 		if err := client.callRPC(protocol.MethodAgentStart, params, &out); err != nil {
@@ -1168,6 +1453,13 @@ func (a *App) channelElicitAnswer(channelID, topicID, memberID, action string, c
 // applyChannelAgentEvent handles ACP daemon events belonging to channel members
 // (session IDs with prefix "chan:<channelID>:<topicID>:<memberID>").
 func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
+	if ev.Type == protocol.EventChannelEvent {
+		var ce channels.ChangeEvent
+		if json.Unmarshal(ev.Payload, &ce) == nil {
+			a.onChannelHubEvent(ce)
+		}
+		return true
+	}
 	var head struct {
 		ID      string `json:"id"`
 		Attempt string `json:"channel_attempt"`
@@ -1192,6 +1484,22 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 	if st == nil || st.hub == nil {
 		return true
 	}
+	// When the local daemon owns the Hub, local "chan:" lifecycle callbacks are
+	// already processed inside the daemon; only mirror UI-facing events here.
+	hub := st.hub
+	if st.daemonBacked {
+		st.sessMu.Lock()
+		existing := st.sessions[id]
+		isLocal := existing == nil || strings.TrimSpace(existing.remote) == ""
+		st.sessMu.Unlock()
+		if isLocal {
+			switch ev.Type {
+			case protocol.EventAgentEntry, protocol.EventAgentAppend, protocol.EventAgentStatus, protocol.EventAgentExit:
+				return true
+			}
+		}
+	}
+	_ = hub
 	// Older daemons do not send an attempt. New ones tag each dispatch,
 	// including retries of the same chat message.
 	active := head.Attempt == "" || st.hub.IsActiveAttempt(id, head.Attempt)
@@ -1415,6 +1723,9 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 		if json.Unmarshal(ev.Payload, &e) != nil {
 			return true
 		}
+		if e.MCPAttached != nil && st.hub != nil {
+			st.hub.SetMemberMCPAttached(chID, topicID, memID, *e.MCPAttached)
+		}
 		st.sessMu.Lock()
 		sess.started = true
 		if len(e.Config) > 0 {
@@ -1439,7 +1750,38 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 		}
 		sess.autoApprove = e.AutoApprove
 		sess.pendingPerm = e.PendingPermission
+		agentKind, remote := sess.agentKind, sess.remote
 		st.sessMu.Unlock()
+		if agentKind == "" {
+			for _, ch := range st.list {
+				if ch.ID != chID {
+					continue
+				}
+				if m, ok := ch.MemberByID(memID); ok {
+					agentKind, remote = m.AgentKind, m.Remote
+					st.sessMu.Lock()
+					sess.agentKind = agentKind
+					if sess.remote == "" {
+						sess.remote = remote
+					}
+					st.sessMu.Unlock()
+				}
+				break
+			}
+		}
+		if agentKind != "" && (len(e.Config) > 0 || len(e.Modes) > 0) {
+			merged := a.saveMemberOptionsCache(remote, agentKind, agentCatalog{
+				At:          time.Now().Unix(),
+				Config:      e.Config,
+				Modes:       e.Modes,
+				CurrentMode: e.CurrentMode,
+				Commands:    e.Commands,
+			})
+			if st.memberOptions.key == memberOptionsCacheKey(remote, agentKind) {
+				st.memberOptions.catalog = merged
+				st.memberOptions.loaded = true
+			}
+		}
 
 	case protocol.EventAgentRequest:
 		var e acpservice.RequestEvent

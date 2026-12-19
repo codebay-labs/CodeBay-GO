@@ -597,7 +597,7 @@ func (a *App) post(fn func()) {
 // Attach binds the window and loads the stored data.
 func (a *App) Attach(win *mygo.Window) {
 	a.win = win
-	if a.channels != nil && a.channels.store != nil {
+	if a.channels != nil && a.channels.store != nil && !a.channels.daemonBacked {
 		if err := a.channels.store.RecoverInterrupted(a.processStart); err != nil {
 			a.err = err.Error()
 		}
@@ -670,11 +670,13 @@ func (a *App) useDaemon() {
 					a.agentDisconnected = !connected
 					if connected {
 						go a.syncAgentTabsFrom(client, "")
+						go a.probeDaemonChannels(client)
 					}
 				})
 			})
 			a.agentRPC = client
 			go a.sweepStaleAgentSessions(client)
+			go a.probeDaemonChannels(client)
 			a.post(a.restoreAgentTabs)
 		}
 	}

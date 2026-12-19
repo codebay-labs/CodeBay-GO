@@ -1432,32 +1432,117 @@ func (a *App) previewAttachmentData(name, data, mime string) {
 	a.imagePreviewOpen = true
 }
 
+// imagePreviewSize computes the image box dimensions that fit comfortably
+// inside the current window without clipping or upscaling past 1:1.
+func imagePreviewSize(imgW, imgH, winW, winH float32) (float32, float32) {
+	if imgW < 1 {
+		imgW = 1
+	}
+	if imgH < 1 {
+		imgH = 1
+	}
+	maxW := float32(1040)
+	if winW > 0 {
+		maxW = min(maxW, max(float32(160), winW-88))
+	}
+	maxH := float32(760)
+	if winH > 0 {
+		maxH = min(maxH, max(float32(120), winH-136))
+	}
+	scale := min(float32(1), maxW/imgW, maxH/imgH)
+	return max(float32(1), imgW*scale), max(float32(1), imgH*scale)
+}
+
 // imagePreviewDialog shows the clicked picture near full size over a dimmed
-// window; clicking outside or Escape closes it (Modal's own dismissal).
+// window; clicking outside, clicking Close, or Escape closes it.
 func (a *App) imagePreviewDialog() {
+	c := ui.Current()
 	watchUI(func() string {
-		return fmt.Sprintf("%p|%s|%t", a.imagePreviewSrc, a.imagePreviewName, a.imagePreviewOpen)
+		w, h := 0, 0
+		if a.imagePreviewOpen && a.imagePreviewSrc != nil {
+			sz := c.Size().Peek()
+			w, h = int(sz.Width), int(sz.Height)
+		}
+		return fmt.Sprintf("%p|%s|%t|%d|%d", a.imagePreviewSrc, a.imagePreviewName, a.imagePreviewOpen, w, h)
 	}, func(string) { a.imagePreviewDialogView() })
 }
 
 func (a *App) imagePreviewDialogView() {
-	if a.imagePreviewSrc == nil {
+	if !a.imagePreviewOpen || a.imagePreviewSrc == nil {
+		if !a.imagePreviewOpen {
+			a.imagePreviewSrc = nil
+		}
 		return
 	}
+	c := ui.Current()
 	p := a.palette
-	modalUI(&a.imagePreviewOpen, func() {
-		w, h := ui.ImageSize(a.imagePreviewSrc)
-		scale := min(1, 960/max(w, 1), 720/max(h, 1))
-		ui.Column().Style(style.Padding(10), style.Radius(12), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Edge), style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.28)})).Children(func() {
-			ui.Image(func() ui.ImageSource { return a.imagePreviewSrc }).Fit(ui.Contain).Style(style.Width(w*scale), style.Height(h*scale), style.Radius(6))
-			if a.imagePreviewName != "" {
-				ui.Text(a.imagePreviewName).Style(style.FontSize(10.5), style.TextColor(p.Faint))
-			}
+	sz := c.Size().Peek()
+	origW, origH := ui.ImageSize(a.imagePreviewSrc)
+	drawW, drawH := imagePreviewSize(origW, origH, sz.Width, sz.Height)
+	panelContentW := drawW
+	if minW := min(max(float32(160), sz.Width-88), float32(260)); panelContentW < minW {
+		panelContentW = minW
+	}
+	title := strings.TrimSpace(a.imagePreviewName)
+	if title == "" {
+		title = t("图片预览", "Image preview")
+	}
+	dims := ""
+	if origW >= 1 && origH >= 1 {
+		dims = fmt.Sprintf("%d × %d", int(origW), int(origH))
+	}
+	open := ui.NewSignal(true)
+	closePreview := func() {
+		a.imagePreviewOpen = false
+		a.imagePreviewSrc = nil
+		open.Set(false)
+	}
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(style.RGBA(15, 23, 42, 0.45)))
+		panel.Label(t("图片预览弹窗", "Image preview dialog")).Style(
+			style.Padding(12),
+			style.Radius(14),
+			style.Background(p.Surface),
+			style.BorderWidth(1),
+			style.BorderColor(p.Edge),
+			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.28)}),
+			style.Overflow(style.Clip),
+		)
+		panel.Children(func() {
+			ui.Column().Style(style.Width(panelContentW), style.Gap(10)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Text(title).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…")).Tooltip(title)
+					if dims != "" {
+						ui.Text(dims).Style(style.Font(homeMonoFont), style.FontSize(10.5), style.TextColor(p.Muted), style.NoShrink(true))
+					}
+					a.iconButton("x", t("关闭", "Close"), closePreview)
+				})
+				ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Align(style.Center)).Children(func() {
+					ui.Box().Style(
+						style.Width(drawW),
+						style.Height(drawH),
+						style.Radius(8),
+						style.BorderWidth(1),
+						style.BorderColor(p.Hairline),
+						style.Background(p.Raised),
+						style.Overflow(style.Clip),
+					).Children(func() {
+						ui.Image(func() ui.ImageSource { return a.imagePreviewSrc }).
+							Fit(ui.Contain).
+							Label(t("预览图片", "Preview image")).
+							Style(style.Width(style.Fill), style.Height(style.Fill))
+					})
+				})
+			})
 		})
 	})
-	if !a.imagePreviewOpen {
+	ui.Watch(open.Get, func(shown, _ bool) {
+		if shown {
+			return
+		}
+		a.imagePreviewOpen = false
 		a.imagePreviewSrc = nil
-	}
+	})
 }
 
 // imageMime reports the MIME type of a picture by its extension.

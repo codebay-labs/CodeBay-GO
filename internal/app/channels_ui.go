@@ -15,6 +15,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
@@ -2799,7 +2800,7 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 			})
 
 			channelRegion(a, func() string {
-				return fmt.Sprintf("%s\x00%d", *draftPtr, len(st.draftImages[top.ID]))
+				return fmt.Sprintf("%s\x00%d\x00%s", *draftPtr, len(st.draftImages[top.ID]), top.ExecMode)
 			}, func() {
 				ui.Row().Key("ch-composer-foot:"+top.ID).Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 					canSend := strings.TrimSpace(*draftPtr) != "" || len(st.draftImages[top.ID]) > 0
@@ -2828,6 +2829,34 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 						ui.Spacer()
 					} else {
 						ui.Text(hint).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…")).Tooltip(hint)
+					}
+					if !isDraftTopicID(top.ID) {
+						roActive := top.ExecMode == "read_only"
+						roBtn := ui.ButtonBase().Key("ch-readonly-toggle:"+top.ID).Style(style.Height(toolButtonSize), style.Padding(0, 9), style.Radius(agentChipRadius), style.NoShrink(true)).
+							Label(t("只读排查", "Read-only")).Tooltip(t("开启后本话题每轮强制注入只读策略（禁止写文件、编译、安装依赖）", "When enabled, every turn in this topic enforces read-only policy"))
+						if roActive {
+							roBtn.Style(style.Background(hexaAlpha(p.Amber, 0.16)), style.BorderWidth(1), style.BorderColor(hexaAlpha(p.Amber, 0.45)))
+							roBtn.Style(style.Hover(style.Background(hexaAlpha(p.Amber, 0.24))))
+						} else {
+							roBtn.Style(style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Edge))
+							roBtn.Style(style.Hover(style.Background(p.ChipHover)))
+						}
+						roBtn.Children(func() {
+							col := p.Muted
+							if roActive {
+								col = p.Amber
+							}
+							ui.Text(t("只读排查", "Read-only")).Style(style.FontSize(actionFont), style.TextColor(col))
+						})
+						roBtn.OnClick(func() {
+							updated := top
+							if updated.ExecMode == "read_only" {
+								updated.ExecMode = ""
+							} else {
+								updated.ExecMode = "read_only"
+							}
+							a.saveTopicQuickUpdate(updated)
+						})
 					}
 					pick := ui.ButtonBase().Key("ch-pick-img:"+top.ID).Style(style.Height(toolButtonSize), style.Padding(0, 10), style.Radius(agentChipRadius), style.NoShrink(true)).
 						Label(t("图片", "Image")).Tooltip(t("粘贴、拖入或选择图片", "Paste, drop or pick pictures"))
@@ -3022,28 +3051,7 @@ func matchChannelMembers(members []channels.Member, query string) []channels.Mem
 }
 
 func (a *App) channelDraftTargets(ch channels.Channel, text string, explicit []string) []channels.Member {
-	var targets []channels.Member
-	seen := map[string]bool{}
-	add := func(m channels.Member) {
-		if !m.Enabled || seen[m.ID] {
-			return
-		}
-		seen[m.ID] = true
-		targets = append(targets, m)
-	}
-	for _, id := range explicit {
-		if m, ok := ch.MemberByID(id); ok {
-			add(m)
-		}
-	}
-	for _, m := range channels.ExtractMentions(text, ch.Members, "") {
-		add(m)
-	}
-	if len(targets) == 0 {
-		if lead, ok := ch.MemberByID(ch.LeadMemberID); ok {
-			add(lead)
-		}
-	}
+	targets, _ := a.fillSkillNotes(ch).ResolveUserTargets(text, explicit)
 	return targets
 }
 
@@ -3180,9 +3188,24 @@ func (a *App) sendChannelDraftWithMode(channelID, topicID string, immediate bool
 		}
 	}
 
-	if _, err := st.hub.SendUserReply(context.Background(), channelID, actualTopicID, text, explicit, images, immediate, st.quotes[topicID].id); err != nil {
-		a.err = err.Error()
-		return
+	if st.daemonBacked && a.agentRPC != nil {
+		if err := a.agentRPC.callRPC(protocol.MethodChannelsSend, map[string]any{
+			"channel_id": channelID,
+			"topic_id":   actualTopicID,
+			"text":       text,
+			"members":    explicit,
+			"images":     images,
+			"immediate":  immediate,
+			"reply_to":   st.quotes[topicID].id,
+		}, nil); err != nil {
+			a.err = err.Error()
+			return
+		}
+	} else {
+		if _, err := st.hub.SendUserReply(context.Background(), channelID, actualTopicID, text, explicit, images, immediate, st.quotes[topicID].id); err != nil {
+			a.err = err.Error()
+			return
+		}
 	}
 	*ptr = ""
 	st.draftMentions[topicID] = nil
@@ -3223,7 +3246,7 @@ func memberStateColor(state channels.MemberState, enabled bool, p Palette) style
 	switch state {
 	case channels.MemberRunning:
 		return p.Brand
-	case channels.MemberNeedsInput:
+	case channels.MemberNeedsInput, channels.MemberWaitingLock:
 		return p.Amber
 	case channels.MemberError:
 		return p.Red
@@ -3253,6 +3276,11 @@ func memberRowTooltip(m channels.Member, rt channels.MemberRuntime, p Palette) s
 	stateLabel, _ := memberStateBadge(rt.State, p)
 	if !m.Enabled {
 		stateLabel = t("已停用", "Disabled")
+	} else if rt.State == channels.MemberWaitingLock && rt.LockHolder != "" {
+		stateLabel = fmt.Sprintf(t("等待目录锁 · %s", "Waiting lock · %s"), rt.LockHolder)
+	}
+	if rt.WorktreeBranch != "" {
+		lines = append(lines, t("隔离分支：", "Worktree: ")+rt.WorktreeBranch)
 	}
 	if rt.Queued > 0 {
 		stateLabel = fmt.Sprintf(t("%s · 队列 %d", "%s · %d queued"), stateLabel, rt.Queued)
@@ -3267,6 +3295,8 @@ func memberStateBadge(state channels.MemberState, p Palette) (string, style.Colo
 		return t("执行中", "Running"), p.Brand
 	case channels.MemberNeedsInput:
 		return t("待审批", "Approval"), p.Amber
+	case channels.MemberWaitingLock:
+		return t("等待目录锁", "Waiting lock"), p.Amber
 	case channels.MemberError:
 		return t("异常", "Error"), p.Red
 	default:

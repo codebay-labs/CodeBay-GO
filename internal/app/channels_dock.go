@@ -47,6 +47,9 @@ type channelDockState struct {
 	workGoalOpen                                bool
 	work                                        channels.Workspace
 	artifacts                                   []channels.Artifact
+	worktrees                                   []channels.TopicWorktree
+	knowledge                                   []channels.KnowledgeItem
+	knowledgeOpen                               bool
 	query, result                               string
 }
 
@@ -56,13 +59,13 @@ func (a *App) channelsDock() {
 	type dockKey struct {
 		rev uint64
 
-		member, filter, result, routeError                                         string
-		sorting, compact, settings, collab, route, rules, work, all, relsAll, goal bool
-		tab, edit                                                                  int
+		member, filter, result, routeError                                                        string
+		sorting, compact, settings, collab, route, rules, work, all, relsAll, goal, knowledgeOpen bool
+		tab, edit, knowledgeLen                                                                   int
 	}
 	channelRegion(a, func() dockKey {
 		d := &st.dock
-		return dockKey{st.revision, d.memberID, d.workNoteFilter, d.result, d.routeError, d.sorting, a.resolvedDockWidth() < 300, d.settingsOpen, d.collabOpen, d.routeAddOpen, d.rulesOpen, d.workOpen, d.workNotesAll, d.workRelationsAll, d.workGoalOpen, d.workTab, d.routeEditing}
+		return dockKey{st.revision, d.memberID, d.workNoteFilter, d.result, d.routeError, d.sorting, a.resolvedDockWidth() < 300, d.settingsOpen, d.collabOpen, d.routeAddOpen, d.rulesOpen, d.workOpen, d.workNotesAll, d.workRelationsAll, d.workGoalOpen, d.knowledgeOpen, d.workTab, d.routeEditing, len(d.knowledge)}
 	}, a.channelsDockContent)
 }
 func (a *App) channelsDockContent() {
@@ -168,16 +171,19 @@ func (a *App) channelsDockContent() {
 				summary = channelModeLabel(ch.Collaboration.Mode)
 			}
 			a.channelDisclosure("settings-2", t("频道设置", "Channel settings"), summary, &st.settingsOpen)
-			if !st.settingsOpen {
-				return
+			if st.settingsOpen {
+				a.channelDisclosure("workflow", t("频道协作设置", "Channel collaboration"), channelModeLabel(ch.Collaboration.Mode), &st.collabOpen)
+				if st.collabOpen {
+					a.channelCollaborationSettings(ch)
+				}
+				a.channelDisclosure("shield-check", t("执行规则", "Execution rules"), fmt.Sprintf(t("%d 条", "%d rules"), len(ch.Policies)), &st.rulesOpen)
+				if st.rulesOpen {
+					a.channelPoliciesSection(ch)
+				}
 			}
-			a.channelDisclosure("workflow", t("频道协作设置", "Channel collaboration"), channelModeLabel(ch.Collaboration.Mode), &st.collabOpen)
-			if st.collabOpen {
-				a.channelCollaborationSettings(ch)
-			}
-			a.channelDisclosure("shield-check", t("执行规则", "Execution rules"), fmt.Sprintf(t("%d 条", "%d rules"), len(ch.Policies)), &st.rulesOpen)
-			if st.rulesOpen {
-				a.channelPoliciesSection(ch)
+			a.channelDisclosure("sparkles", t("频道知识库", "Channel knowledge"), fmt.Sprintf(t("%d 条", "%d items"), len(st.knowledge)), &st.knowledgeOpen)
+			if st.knowledgeOpen {
+				a.channelKnowledgeSection(ch)
 			}
 		})
 	})
@@ -570,6 +576,12 @@ func (a *App) channelMemberStatusView(ch channels.Channel, top channels.Topic, m
 		case rt.State == channels.MemberRunning:
 			sv.Task = channelStatusLayer{Label: t("执行中", "Running"), Color: p.Brand}
 			sv.IsRunning = true
+		case rt.State == channels.MemberWaitingLock:
+			det := ""
+			if rt.LockHolder != "" {
+				det = fmt.Sprintf(t("由 @%s 占用", "held by @%s"), rt.LockHolder)
+			}
+			sv.Task = channelStatusLayer{Label: t("等待目录锁", "Waiting lock"), Detail: det, Color: p.Amber}
 		case rt.Queued > 0:
 			sv.Task = channelStatusLayer{
 				Label:  t("排队", "Queued"),
@@ -627,6 +639,8 @@ func (a *App) channelMemberStatusView(ch channels.Channel, top channels.Topic, m
 		sv.PrimaryLabel, sv.PrimaryColor = sv.Task.Label, p.Amber
 	case sv.Task.Label == t("执行中", "Running"):
 		sv.PrimaryLabel, sv.PrimaryColor = sv.Task.Label, p.Brand
+	case sv.Task.Label == t("等待目录锁", "Waiting lock"):
+		sv.PrimaryLabel, sv.PrimaryColor = sv.Task.Label, p.Amber
 	case sv.Task.Label == t("排队", "Queued"):
 		sv.PrimaryLabel, sv.PrimaryColor = sv.Task.Label, p.Amber
 	case remoteFailed || remotePassword || remoteConnecting:
@@ -1117,6 +1131,27 @@ func (a *App) channelCollaborationSettings(ch channels.Channel) {
 				})
 			}
 		})
+		isolationLabel := func(mode channels.IsolationMode) string {
+			switch channels.NormalizeIsolationMode(mode) {
+			case channels.IsolationWorktree:
+				return t("强制 Worktree 隔离", "Always worktree")
+			case channels.IsolationLease:
+				return t("目录写锁排队", "Directory lock")
+			case channels.IsolationShared:
+				return t("共享目录（不隔离）", "Shared (no lock)")
+			default:
+				return t("自动（冲突建 Worktree）", "Auto (worktree on conflict)")
+			}
+		}
+		pick(t("并发写入隔离", "Write isolation"), isolationLabel(ch.IsolationMode), func(menu *ui.Menu) {
+			for _, mode := range []channels.IsolationMode{channels.IsolationAuto, channels.IsolationWorktree, channels.IsolationLease, channels.IsolationShared} {
+				m := mode
+				menu.Item(isolationLabel(m)).Checked(channels.NormalizeIsolationMode(ch.IsolationMode) == m).OnClick(func() {
+					ch.IsolationMode = m
+					a.saveChannelQuickUpdate(ch)
+				})
+			}
+		})
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 			ui.Text(t("自动接力上限", "Auto-relay limit")).Style(s.FontSize(actionFont), s.TextColor(p.Muted), s.Grow(1))
 			stepBtn := func(key, glyph, label string, disabled bool, run func()) {
@@ -1179,6 +1214,8 @@ func (a *App) channelCollaborationSettings(ch channels.Channel) {
 					dockSt.routeEditing = 0
 				})
 			})
+			ui.Text(t("路由顺序：① @成员 → ② 关键词 → ③ 默认主理人 → ④ 自动仲裁", "Order: ① @mention → ② keywords → ③ lead → ④ arbitrate")).
+				Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.Width(s.Fill), s.MaxLines(2))
 			if dockSt.routeAddOpen {
 				commitRoute := func() {
 					name := strings.Join(strings.Fields(dockSt.routeAddName), " ")
@@ -1342,5 +1379,81 @@ func (a *App) channelCollaborationSettings(ch channels.Channel) {
 			ui.Text(pref.Instructions).Style(s.Width(s.Fill), s.MaxLines(3), s.FontSize(metaFont), s.TextColor(p.Ink)).Tooltip(pref.Instructions)
 		}
 
+	})
+}
+
+func (a *App) channelKnowledgeSection(ch channels.Channel) {
+	p := a.channelDockPalette()
+	st := &a.channels.dock
+	items := st.knowledge
+	if a.channels != nil && a.channels.store != nil && len(items) == 0 {
+		if loaded, err := a.channels.store.ListChannelKnowledge(ch.ID, false); err == nil {
+			items = loaded
+			st.knowledge = loaded
+		}
+	}
+	reload := func() {
+		if a.channels != nil && a.channels.store != nil {
+			if loaded, err := a.channels.store.ListChannelKnowledge(ch.ID, false); err == nil {
+				st.knowledge = loaded
+			}
+		}
+		a.notifyChannelsUI()
+	}
+	ui.Column().Key("ch-knowledge-sec").Style(s.Width(s.Fill), s.Gap(6), s.Padding(6, 8), s.Radius(8), s.Background(p.DrawerWell)).Children(func() {
+		if len(items) == 0 {
+			ui.Text(t("暂无沉淀知识。可在话题工作区的结论/事实卡片上点击「沉淀」。", "No channel knowledge yet. Promote a conclusion or fact from the topic workspace.")).
+				Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.Width(s.Fill), s.MaxLines(2))
+			return
+		}
+		for _, it := range items {
+			item := it
+			ui.Column().Key("ch-kn:"+item.ID).Style(s.Width(s.Fill), s.Gap(4), s.Padding(7, 8), s.Radius(7), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Hairline)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5)).Children(func() {
+					label := item.Kind.Label()
+					if item.Pinned {
+						label = t("置顶·", "Pinned·") + label
+					}
+					if item.Status == channels.KnowledgeSuperseded {
+						label = t("已替代·", "Old·") + label
+					}
+					ui.Text(label).Style(s.FontSize(metaFont), s.FontWeight(600), s.TextColor(p.Brand), s.Grow(1))
+					pinText := t("置顶", "Pin")
+					if item.Pinned {
+						pinText = t("取消置顶", "Unpin")
+					}
+					ui.Button(pinText).Style(s.Height(20), s.FontSize(9.5)).OnClick(func() {
+						item.Pinned = !item.Pinned
+						if _, err := a.channels.store.UpdateKnowledge(item); err == nil {
+							reload()
+						}
+					})
+					statusText := t("标为替代", "Supersede")
+					if item.Status == channels.KnowledgeSuperseded {
+						statusText = t("恢复生效", "Activate")
+					}
+					ui.Button(statusText).Style(s.Height(20), s.FontSize(9.5)).OnClick(func() {
+						if item.Status == channels.KnowledgeSuperseded {
+							item.Status = channels.KnowledgeActive
+						} else {
+							item.Status = channels.KnowledgeSuperseded
+						}
+						if _, err := a.channels.store.UpdateKnowledge(item); err == nil {
+							reload()
+						}
+					})
+					ui.Button(t("删除", "Delete")).Style(s.Height(20), s.FontSize(9.5)).OnClick(func() {
+						if err := a.channels.store.DeleteKnowledge(item.ID); err == nil {
+							reload()
+						}
+					})
+				})
+				ink := p.Ink
+				if item.Status == channels.KnowledgeSuperseded {
+					ink = p.Muted
+				}
+				ui.Text(item.Content).Style(s.FontSize(actionFont), s.TextColor(ink), s.Width(s.Fill), s.MaxLines(4))
+			})
+		}
 	})
 }

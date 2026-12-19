@@ -8,16 +8,18 @@ import (
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
+	"github.com/codebay-labs/codebay-go/internal/policy"
 )
 
 // MemberState reports live runtime status for one channel member in a topic.
 type MemberState string
 
 const (
-	MemberIdle       MemberState = "idle"
-	MemberRunning    MemberState = "running"
-	MemberNeedsInput MemberState = "needs_input"
-	MemberError      MemberState = "error"
+	MemberIdle        MemberState = "idle"
+	MemberRunning     MemberState = "running"
+	MemberNeedsInput  MemberState = "needs_input"
+	MemberWaitingLock MemberState = "waiting_lock"
+	MemberError       MemberState = "error"
 )
 
 // Label names a runtime state for the roster, so a member can tell whether the
@@ -28,6 +30,8 @@ func (s MemberState) Label() string {
 		return "执行中"
 	case MemberNeedsInput:
 		return "等待用户批准"
+	case MemberWaitingLock:
+		return "等待目录锁"
 	case MemberError:
 		return "上次出错"
 	}
@@ -36,15 +40,18 @@ func (s MemberState) Label() string {
 
 // MemberRuntime is the live snapshot of one member inside one topic.
 type MemberRuntime struct {
-	State       MemberState
-	ActiveMsgID int64
-	Queued      int
-	LastError   string
-	Queue       []QueuedMemberMessage
-	StartedAt   time.Time
-	ActiveTask  string
-	ActiveTool  string
-	ToolCount   int
+	State            MemberState
+	ActiveMsgID      int64
+	Queued           int
+	LastError        string
+	Queue            []QueuedMemberMessage
+	StartedAt        time.Time
+	ActiveTask       string
+	ActiveTool       string
+	ToolCount        int
+	EffectiveWorkDir string
+	WorktreeBranch   string
+	LockHolder       string
 }
 
 // QueuedMemberMessage is one follow-up waiting behind a busy member.
@@ -57,16 +64,19 @@ type QueuedMemberMessage struct {
 // TurnRequest is handed to Driver to execute one member's turn over ACP inside
 // one isolated topic.
 type TurnRequest struct {
-	Attempt         string // Unique even when retrying the same message ID.
-	Channel         Channel
-	Topic           Topic
-	Member          Member
-	SessionKey      string
-	ResumeSessionID string
-	MessageID       int64
-	Prompt          string
-	ResetSession    bool
-	Images          []acp.Image
+	Attempt          string // Unique even when retrying the same message ID.
+	Channel          Channel
+	Topic            Topic
+	Member           Member
+	SessionKey       string
+	ResumeSessionID  string
+	MessageID        int64
+	Prompt           string
+	ResetSession     bool
+	Images           []acp.Image
+	EffectiveWorkDir string
+	WorktreeBranch   string
+	ReadOnly         bool
 }
 
 // Driver connects Hub to local and remote ACP daemons.
@@ -82,6 +92,13 @@ type queuedTrigger struct {
 	msg *Message
 }
 
+type deferredDispatch struct {
+	channelID string
+	topicID   string
+	targetID  string
+	msg       Message
+}
+
 type memberLive struct {
 	attempt          string
 	state            MemberState
@@ -91,15 +108,25 @@ type memberLive struct {
 	started          time.Time
 	seq, seen        int64
 	streamText       strings.Builder
+	dirtyStream      bool
+	streamFlush      *time.Timer
+	lastCleaned      string
 	tools            []ToolSummary
 	lastError        string
 	queue            []queuedTrigger
+	deferred         []deferredDispatch
 	injectedRoster   int
 	injectedMember   int
+	mcpAttached      bool
+	mcpInjected      bool
+	injectedMCP      bool
 	hasActiveSession bool
 	scope            sharingScope
 	interrupting     bool
 	skippedMsgIDs    map[int64]bool
+	effectiveWorkDir string
+	worktreeBranch   string
+	lockHolder       string
 }
 
 // Hub coordinates channel persistence, per-topic member state machines,
@@ -108,12 +135,16 @@ type Hub struct {
 	store    *Store
 	driver   Driver
 	onChange func(channelID, topicID string)
+	onEvent  func(ChangeEvent)
 	// skillNotes fills the roster's skill descriptions; guarded by mu.
 	skillNotes func(Channel) Channel
+	isolator   WorkspaceIsolator
 
 	finishMu   sync.Mutex
 	mu         sync.Mutex
 	live       map[string]*memberLive // SessionKey(chID, topicID, memID) -> runtime
+	dirOwners  map[string]dirLease    // hostDirKey -> active write lease
+	dirWaiters map[string][]dirWaiter // hostDirKey -> queued write turns
 	paused     map[string]bool        // topicID -> auto-relay paused
 	autoTitles map[string]string      // topicID -> provisional title awaiting agent [[topic:...]] refinement
 	adapters   []ChannelAdapter
@@ -141,6 +172,15 @@ func (h *Hub) MarkTopicAutoTitle(topicID, provisionalTitle string) {
 	}
 	h.mu.Lock()
 	h.autoTitles[topicID] = provisionalTitle
+	h.mu.Unlock()
+}
+
+// SetOnEvent installs a fine-grained event callback. When set, stream deltas
+// are delivered only to onEvent so UI/daemon subscribers can patch active
+// messages without reloading the entire channel list.
+func (h *Hub) SetOnEvent(fn func(ChangeEvent)) {
+	h.mu.Lock()
+	h.onEvent = fn
 	h.mu.Unlock()
 }
 
@@ -211,11 +251,14 @@ func (h *Hub) MemberStatus(channelID, topicID, memberID string) MemberRuntime {
 		queue = append(queue, item)
 	}
 	rt := MemberRuntime{
-		State:       m.state,
-		ActiveMsgID: m.activeMsgID,
-		Queued:      len(m.queue),
-		LastError:   m.lastError,
-		Queue:       queue,
+		State:            m.state,
+		ActiveMsgID:      m.activeMsgID,
+		Queued:           len(m.queue),
+		LastError:        m.lastError,
+		Queue:            queue,
+		EffectiveWorkDir: m.effectiveWorkDir,
+		WorktreeBranch:   m.worktreeBranch,
+		LockHolder:       m.lockHolder,
 	}
 	if m.state == MemberRunning || m.state == MemberNeedsInput {
 		rt.StartedAt = m.started
@@ -282,7 +325,7 @@ func (h *Hub) RunningCount() int {
 	defer h.mu.Unlock()
 	n := 0
 	for _, m := range h.live {
-		if m.state == MemberRunning || m.state == MemberNeedsInput {
+		if m.state == MemberRunning || m.state == MemberNeedsInput || m.state == MemberWaitingLock {
 			n++
 		}
 	}
@@ -296,7 +339,7 @@ func (h *Hub) TopicRunningCount(channelID, topicID string) int {
 	prefix := "chan:" + channelID + ":" + topicID + ":"
 	n := 0
 	for k, m := range h.live {
-		if strings.HasPrefix(k, prefix) && (m.state == MemberRunning || m.state == MemberNeedsInput) {
+		if strings.HasPrefix(k, prefix) && (m.state == MemberRunning || m.state == MemberNeedsInput || m.state == MemberWaitingLock) {
 			n++
 		}
 	}
@@ -311,7 +354,7 @@ func (h *Hub) ChannelRunningCount(channelID string) int {
 	prefix := "chan:" + channelID + ":"
 	n := 0
 	for k, m := range h.live {
-		if strings.HasPrefix(k, prefix) && (m.state == MemberRunning || m.state == MemberNeedsInput) {
+		if strings.HasPrefix(k, prefix) && (m.state == MemberRunning || m.state == MemberNeedsInput || m.state == MemberWaitingLock) {
 			n++
 		}
 	}
@@ -389,23 +432,13 @@ func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, s
 			return Message{}, ErrNotFound
 		}
 	}
-	var targets []Member
-	seen := map[string]bool{}
-	for _, id := range explicitMemberIDs {
-		if m, ok := ch.MemberByID(id); ok && m.Enabled && !seen[m.ID] {
-			seen[m.ID] = true
-			targets = append(targets, m)
+	targets, matchKind := h.withSkills(ch).ResolveUserTargets(text, explicitMemberIDs)
+	var mentionHandles []string
+	if matchKind == "mention" {
+		mentionHandles = make([]string, 0, len(targets))
+		for _, m := range targets {
+			mentionHandles = append(mentionHandles, m.Handle)
 		}
-	}
-	for _, m := range ExtractMentions(text, ch.Members, "") {
-		if !seen[m.ID] {
-			seen[m.ID] = true
-			targets = append(targets, m)
-		}
-	}
-	mentionHandles := make([]string, 0, len(targets))
-	for _, m := range targets {
-		mentionHandles = append(mentionHandles, m.Handle)
 	}
 
 	msg, err := h.store.AppendMessage(Message{
@@ -431,14 +464,12 @@ func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, s
 	h.paused[topicID] = false
 	h.mu.Unlock()
 
-	if len(targets) == 0 && ch.Collaboration.Mode != "direct" && len(ch.Collaboration.Routes) > 0 {
-		if owner, ok := h.withSkills(ch).MatchTask(text); ok {
-			targets = []Member{owner}
-		}
-	}
-	if len(targets) == 0 && ch.LeadMemberID != "" {
-		if lead, ok := ch.MemberByID(ch.LeadMemberID); ok && lead.Enabled {
-			targets = []Member{lead}
+	if matchKind != "mention" && ch.Collaboration.Mode == "direct" {
+		targets = nil
+		if ch.LeadMemberID != "" {
+			if lead, ok := ch.MemberByID(ch.LeadMemberID); ok && lead.Enabled {
+				targets = []Member{lead}
+			}
 		}
 	}
 
@@ -468,16 +499,26 @@ func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, s
 // pauses auto-relay for this topic until the user sends a new message or resumes.
 func (h *Hub) CancelTopic(channelID, topicID string) {
 	var toCancel []string
-	var cancelledMsgs []int64
+	type cancelledMsg struct {
+		id    int64
+		text  string
+		tools []ToolSummary
+		dirty bool
+	}
+	var cancelledMsgs []cancelledMsg
 	prefix := "chan:" + channelID + ":" + topicID + ":"
 
+	var wake []dirWaiter
 	h.mu.Lock()
 	h.paused[topicID] = true
+	h.removeWaitersLocked(func(w dirWaiter) bool { return w.topicID == topicID })
 	for key, m := range h.live {
 		if !strings.HasPrefix(key, prefix) {
 			continue
 		}
+		text, tools, dirty := snapshotCancelPayloadLocked(m)
 		msgID, running := cancelLiveLocked(m)
+		wake = append(wake, h.releaseWorkspaceLocked(key)...)
 		if !running {
 			continue
 		}
@@ -485,7 +526,7 @@ func (h *Hub) CancelTopic(channelID, topicID string) {
 			toCancel = append(toCancel, memID)
 		}
 		if msgID > 0 {
-			cancelledMsgs = append(cancelledMsgs, msgID)
+			cancelledMsgs = append(cancelledMsgs, cancelledMsg{id: msgID, text: text, tools: tools, dirty: dirty})
 		}
 	}
 	h.mu.Unlock()
@@ -495,17 +536,29 @@ func (h *Hub) CancelTopic(channelID, topicID string) {
 			h.driver.CancelMember(channelID, topicID, memID)
 		}
 	}
-	for _, msgID := range cancelledMsgs {
-		h.finalizeCancelledMessage(topicID, msgID)
+	for _, cm := range cancelledMsgs {
+		if cm.dirty {
+			_ = h.store.updateStream(cm.id, cm.text, cm.tools)
+		}
+		h.finalizeCancelledMessage(topicID, cm.id)
 	}
+	h.wakeDirWaiters(wake)
 	h.notify(channelID, topicID)
 }
 
 // cancelLiveLocked clears m's queue and, if it is running or waiting for
 // input, resets it to Idle, returning the message to finalize. Caller holds h.mu.
 func cancelLiveLocked(m *memberLive) (msgID int64, running bool) {
+	stopStreamFlushLocked(m)
 	markQueuedSkippedLocked(m, m.queue)
 	m.queue = nil
+	m.deferred = nil
+	if m.state == MemberWaitingLock {
+		m.state = MemberIdle
+		m.lockHolder = ""
+		m.attempt = ""
+		return 0, false
+	}
 	if m.state == MemberRunning || m.state == MemberNeedsInput {
 		msgID, running = m.activeMsgID, true
 		m.state = MemberIdle
@@ -513,6 +566,70 @@ func cancelLiveLocked(m *memberLive) (msgID int64, running bool) {
 		m.attempt = ""
 	}
 	return msgID, running
+}
+
+// snapshotCancelPayload extracts any buffered stream text/tools before clearing them.
+// Caller holds h.mu.
+func snapshotCancelPayloadLocked(m *memberLive) (text string, tools []ToolSummary, dirty bool) {
+	if m == nil {
+		return "", nil, false
+	}
+	dirty = m.dirtyStream
+	text = m.lastCleaned
+	if text == "" && m.streamText.Len() > 0 {
+		text = m.streamText.String()
+	}
+	tools = append([]ToolSummary(nil), m.tools...)
+	stopStreamFlushLocked(m)
+	m.lastCleaned = ""
+	return text, tools, dirty
+}
+
+func stopStreamFlushLocked(m *memberLive) {
+	if m == nil {
+		return
+	}
+	if m.streamFlush != nil {
+		m.streamFlush.Stop()
+		m.streamFlush = nil
+	}
+	m.dirtyStream = false
+}
+
+const streamFlushInterval = 150 * time.Millisecond
+
+func (h *Hub) scheduleStreamFlushLocked(key string, m *memberLive) {
+	m.dirtyStream = true
+	if m.streamFlush != nil {
+		return
+	}
+	m.streamFlush = time.AfterFunc(streamFlushInterval, func() {
+		h.flushStream(key, m)
+	})
+}
+
+func (h *Hub) flushStream(key string, target *memberLive) {
+	h.mu.Lock()
+	m := h.live[key]
+	if m != target {
+		h.mu.Unlock()
+		return
+	}
+	m.streamFlush = nil
+	if !m.dirtyStream || m.activeMsgID == 0 {
+		m.dirtyStream = false
+		h.mu.Unlock()
+		return
+	}
+	msgID := m.activeMsgID
+	cleaned := m.lastCleaned
+	tools := append([]ToolSummary(nil), m.tools...)
+	m.dirtyStream = false
+	h.mu.Unlock()
+
+	if h.store != nil {
+		_ = h.store.updateStream(msgID, cleaned, tools)
+	}
 }
 
 func markQueuedSkippedLocked(m *memberLive, items []queuedTrigger) {
@@ -532,20 +649,34 @@ func markQueuedSkippedLocked(m *memberLive, items []queuedTrigger) {
 // late events early-return on activeMsgID==0, so no relay continues from it.
 func (h *Hub) CancelMember(channelID, topicID, memberID string) {
 	key := SessionKey(channelID, topicID, memberID)
+	var wake []dirWaiter
 	h.mu.Lock()
+	h.removeWaitersLocked(func(w dirWaiter) bool { return w.topicID == topicID && w.memberID == memberID })
 	var msgID int64
-	var running bool
+	var running, dirty bool
+	var text string
+	var tools []ToolSummary
 	if m := h.live[key]; m != nil {
+		text, tools, dirty = snapshotCancelPayloadLocked(m)
 		msgID, running = cancelLiveLocked(m)
+		if m.state == MemberWaitingLock {
+			m.state = MemberIdle
+			m.lockHolder = ""
+		}
 	}
+	wake = h.releaseWorkspaceLocked(key)
 	h.mu.Unlock()
 
 	if running && h.driver != nil {
 		h.driver.CancelMember(channelID, topicID, memberID)
 	}
 	if msgID > 0 {
+		if dirty {
+			_ = h.store.updateStream(msgID, text, tools)
+		}
 		h.finalizeCancelledMessage(topicID, msgID)
 	}
+	h.wakeDirWaiters(wake)
 	h.notify(channelID, topicID)
 }
 
@@ -558,11 +689,16 @@ func (h *Hub) CancelMemberAllTopics(channelID, memberID string) {
 		topicID string
 		msgID   int64
 		running bool
+		dirty   bool
+		text    string
+		tools   []ToolSummary
 	}
 	var items []cancelled
 	changed := false
 
+	var wake []dirWaiter
 	h.mu.Lock()
+	h.removeWaitersLocked(func(w dirWaiter) bool { return w.channelID == channelID && w.memberID == memberID })
 	for key, m := range h.live {
 		if !strings.HasPrefix(key, prefix) || !strings.HasSuffix(key, suffix) {
 			continue
@@ -572,10 +708,12 @@ func (h *Hub) CancelMemberAllTopics(channelID, memberID string) {
 			continue
 		}
 		hadQueue := len(m.queue) > 0
+		text, tools, dirty := snapshotCancelPayloadLocked(m)
 		msgID, running := cancelLiveLocked(m)
+		wake = append(wake, h.releaseWorkspaceLocked(key)...)
 		if hadQueue || running || msgID > 0 {
 			changed = true
-			items = append(items, cancelled{topicID: tid, msgID: msgID, running: running})
+			items = append(items, cancelled{topicID: tid, msgID: msgID, running: running, dirty: dirty, text: text, tools: tools})
 		}
 	}
 	h.mu.Unlock()
@@ -585,9 +723,13 @@ func (h *Hub) CancelMemberAllTopics(channelID, memberID string) {
 			h.driver.CancelMember(channelID, it.topicID, memberID)
 		}
 		if it.msgID > 0 {
+			if it.dirty {
+				_ = h.store.updateStream(it.msgID, it.text, it.tools)
+			}
 			h.finalizeCancelledMessage(it.topicID, it.msgID)
 		}
 	}
+	h.wakeDirWaiters(wake)
 	if changed {
 		h.notify(channelID, "")
 	}
@@ -702,10 +844,18 @@ func (h *Hub) IsActiveAttempt(key, attempt string) bool {
 func (h *Hub) ResetTopicMember(channelID, topicID, memberID string) error {
 	key := SessionKey(channelID, topicID, memberID)
 	h.mu.Lock()
-	if m := h.live[key]; m != nil && m.activeMsgID != 0 {
-		if err := h.finalizeCancelledMessage(topicID, m.activeMsgID); err != nil {
-			h.mu.Unlock()
-			return err
+	h.removeWaitersLocked(func(w dirWaiter) bool { return w.topicID == topicID && w.memberID == memberID })
+	wake := h.releaseWorkspaceLocked(key)
+	if m := h.live[key]; m != nil {
+		text, tools, dirty := snapshotCancelPayloadLocked(m)
+		if m.activeMsgID != 0 {
+			if dirty {
+				_ = h.store.updateStream(m.activeMsgID, text, tools)
+			}
+			if err := h.finalizeCancelledMessage(topicID, m.activeMsgID); err != nil {
+				h.mu.Unlock()
+				return err
+			}
 		}
 	}
 	delete(h.live, key)
@@ -714,6 +864,7 @@ func (h *Hub) ResetTopicMember(channelID, topicID, memberID string) error {
 		h.driver.CloseMember(channelID, topicID, memberID)
 	}
 	err := h.store.ResetTopicMemberSession(topicID, memberID)
+	h.wakeDirWaiters(wake)
 	h.notify(channelID, topicID)
 	return err
 }
@@ -725,10 +876,15 @@ func (h *Hub) ClearTopic(channelID, topicID string) error {
 	if err != nil {
 		return err
 	}
+	var wake []dirWaiter
 	h.mu.Lock()
 	h.paused[topicID] = false
+	h.removeWaitersLocked(func(w dirWaiter) bool { return w.topicID == topicID })
 	for _, m := range ch.Members {
-		delete(h.live, SessionKey(channelID, topicID, m.ID))
+		key := SessionKey(channelID, topicID, m.ID)
+		stopStreamFlushLocked(h.live[key])
+		wake = append(wake, h.releaseWorkspaceLocked(key)...)
+		delete(h.live, key)
 	}
 	h.mu.Unlock()
 	for _, m := range ch.Members {
@@ -737,8 +893,10 @@ func (h *Hub) ClearTopic(channelID, topicID string) error {
 		}
 	}
 	if err := h.store.ClearTopicMessages(topicID); err != nil {
+		h.wakeDirWaiters(wake)
 		return err
 	}
+	h.wakeDirWaiters(wake)
 	h.notify(channelID, topicID)
 	return nil
 }
@@ -747,10 +905,14 @@ func (h *Hub) ClearTopic(channelID, topicID string) error {
 func (h *Hub) NotifyTopicDeleted(channelID, topicID string) {
 	prefix := "chan:" + channelID + ":" + topicID + ":"
 	var toClose []string
+	var wake []dirWaiter
 	h.mu.Lock()
 	delete(h.paused, topicID)
+	h.removeWaitersLocked(func(w dirWaiter) bool { return w.topicID == topicID })
 	for key := range h.live {
 		if strings.HasPrefix(key, prefix) {
+			stopStreamFlushLocked(h.live[key])
+			wake = append(wake, h.releaseWorkspaceLocked(key)...)
 			if _, _, memID, ok := ParseSessionKey(key); ok {
 				toClose = append(toClose, memID)
 			}
@@ -763,6 +925,7 @@ func (h *Hub) NotifyTopicDeleted(channelID, topicID string) {
 			h.driver.CloseMember(channelID, topicID, memID)
 		}
 	}
+	h.wakeDirWaiters(wake)
 	h.notify(channelID, "")
 }
 
@@ -773,12 +936,19 @@ func (h *Hub) NotifyMemberEndpointChanged(channelID, memberID string) {
 	prefix := "chan:" + channelID + ":"
 	suffix := ":" + memberID
 	var topicIDs []string
+	var wake []dirWaiter
 	h.mu.Lock()
+	h.removeWaitersLocked(func(w dirWaiter) bool { return w.channelID == channelID && w.memberID == memberID })
 	for key := range h.live {
 		if strings.HasPrefix(key, prefix) && strings.HasSuffix(key, suffix) {
+			text, tools, dirty := snapshotCancelPayloadLocked(h.live[key])
+			wake = append(wake, h.releaseWorkspaceLocked(key)...)
 			if _, tid, _, ok := ParseSessionKey(key); ok {
 				topicIDs = append(topicIDs, tid)
 				if id := h.live[key].activeMsgID; id != 0 {
+					if dirty {
+						_ = h.store.updateStream(id, text, tools)
+					}
 					_ = h.finalizeCancelledMessage(tid, id)
 				}
 			}
@@ -791,6 +961,7 @@ func (h *Hub) NotifyMemberEndpointChanged(channelID, memberID string) {
 			h.driver.CloseMember(channelID, tid, memberID)
 		}
 	}
+	h.wakeDirWaiters(wake)
 	h.notify(channelID, "")
 }
 
@@ -824,10 +995,10 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	h.mu.Lock()
 	live := h.live[key]
 	if live == nil {
-		live = &memberLive{state: MemberIdle}
+		live = &memberLive{state: MemberIdle, mcpAttached: true}
 		h.live[key] = live
 	}
-	if live.state == MemberRunning || live.state == MemberNeedsInput {
+	if live.state == MemberRunning || live.state == MemberNeedsInput || live.state == MemberWaitingLock {
 		if reuseMsgID > 0 {
 			h.mu.Unlock()
 			return fmt.Errorf("channels: member %s is still running", memberID)
@@ -853,6 +1024,8 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	scope := ch.Collaboration.scope()
 	reset := scope.tighterThan(live.scope) || !live.hasActiveSession && scope != (sharingScope{})
 	includeRoster := reset || !live.hasActiveSession || live.injectedRoster != rosterVer || live.injectedMember != member.ConfigVersion
+	mcpAttached := live.mcpAttached
+	injectProtocol := includeRoster || !live.mcpInjected || live.injectedMCP != mcpAttached
 	_, needTopicMeta := h.autoTitles[topicID]
 	skipped := make(map[int64]bool, len(live.skippedMsgIDs))
 	for id := range live.skippedMsgIDs {
@@ -904,6 +1077,12 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 			}
 		}
 	}
+	switch topic.ExecMode {
+	case "read_only":
+		work.ReadOnly = true
+	case "normal":
+		work.ReadOnly = false
+	}
 	if reset {
 		resumeSessionID = ""
 	}
@@ -938,7 +1117,14 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		maxSeen = max(maxSeen, msg.ID)
 	}
 	ch.Collaboration.Mode = ch.RelayMode(w.Mode)
-	extra := w.shared(ch.Collaboration).context(ch, work, filtered)
+	extra := w.shared(ch.Collaboration).context(ch, work, filtered, mcpAttached, injectProtocol)
+	if includeRoster && h.store != nil {
+		if items, kerr := h.store.ListChannelKnowledge(ch.ID, true); kerr == nil {
+			if block := FormatKnowledgePrompt(items, 8, 1200); block != "" {
+				extra = block + extra
+			}
+		}
+	}
 	if scopeInfo, scopeErr := h.store.messageScope(topicID, memberID, ch.Collaboration, seq, len(filtered)); scopeErr == nil {
 		extra += scopeInfo.promptNote(len(filtered))
 	}
@@ -978,6 +1164,28 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		extra += "\n[查阅结果，仅供参考，继续处理用户任务]\n" + found
 	}
 	var placeholder Message
+	claim := h.acquireWorkspace(ctx, ch, topic, member, key, work.ReadOnly)
+	if claim.waiting {
+		h.mu.Lock()
+		if cur := h.live[key]; cur == live && cur.attempt == attempt {
+			cur.state = MemberWaitingLock
+			cur.attempt = ""
+			cur.lockHolder = claim.waitHolder
+			cur.effectiveWorkDir = claim.dir
+			cur.worktreeBranch = ""
+			h.enqueueDirWaiterLocked(claim.leaseKey, dirWaiter{
+				channelID:  channelID,
+				topicID:    topicID,
+				memberID:   memberID,
+				hop:        hop,
+				msg:        queuedMsg,
+				reuseMsgID: reuseMsgID,
+			})
+		}
+		h.mu.Unlock()
+		h.emitEvent(ChangeEvent{Kind: ChangeMemberState, ChannelID: channelID, TopicID: topicID, MemberID: memberID})
+		return nil
+	}
 	if reuseMsgID > 0 {
 		placeholder = Message{ID: reuseMsgID, Status: MessageStreaming}
 		err = h.store.UpdateMessage(placeholder)
@@ -1011,7 +1219,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	ch = h.withSkills(ch)
 	member, _ = ch.MemberByID(member.ID)
 	work.ID = placeholder.ID
-	prompt := buildTurnPrompt(ch, topic, member, filtered, h.topicMemberStates(channelID, topicID, ch.Members), includeRoster, needTopicMeta, extra)
+	prompt := buildTurnPrompt(ch, topic, member, filtered, h.topicMemberStates(channelID, topicID, ch.Members), includeRoster, needTopicMeta, injectProtocol, extra)
 
 	h.mu.Lock()
 	if cur := h.live[key]; cur != live || cur.attempt != attempt || cur.state != MemberRunning {
@@ -1023,8 +1231,13 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		cur.seq, cur.seen, cur.work, cur.started = seq, maxSeen, work, time.Now()
 		cur.injectedRoster = rosterVer
 		cur.injectedMember = member.ConfigVersion
+		cur.mcpInjected = true
+		cur.injectedMCP = mcpAttached
 		cur.scope = scope
 		cur.hasActiveSession = true
+		cur.effectiveWorkDir = claim.dir
+		cur.worktreeBranch = claim.branch
+		cur.lockHolder = ""
 	}
 	h.mu.Unlock()
 
@@ -1039,15 +1252,18 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		return nil
 	}
 	req := TurnRequest{Attempt: attempt,
-		Channel:         ch,
-		Topic:           topic,
-		Member:          member,
-		SessionKey:      key,
-		ResumeSessionID: resumeSessionID,
-		MessageID:       placeholder.ID,
-		Prompt:          prompt,
-		ResetSession:    reset,
-		Images:          images,
+		Channel:          ch,
+		Topic:            topic,
+		Member:           member,
+		SessionKey:       key,
+		ResumeSessionID:  resumeSessionID,
+		MessageID:        placeholder.ID,
+		Prompt:           prompt,
+		ResetSession:     reset,
+		Images:           images,
+		EffectiveWorkDir: claim.dir,
+		WorktreeBranch:   claim.branch,
+		ReadOnly:         work.ReadOnly,
 	}
 	if err := h.driver.SendTurn(ctx, req); err != nil {
 		h.FailAttempt(channelID, topicID, memberID, attempt, err.Error())
@@ -1085,7 +1301,7 @@ func (h *Hub) PromoteQueued(channelID, topicID, memberID, itemID string) {
 			}
 			item = q
 			live.queue = append(live.queue[:i], live.queue[i+1:]...)
-			if live.state == MemberRunning || live.state == MemberNeedsInput {
+			if live.state == MemberRunning || live.state == MemberNeedsInput || live.state == MemberWaitingLock {
 				live.queue = append([]queuedTrigger{item}, live.queue...)
 				live.interrupting = true
 				interrupt = true
@@ -1167,10 +1383,12 @@ func (h *Hub) OnMemberNeedsInput(channelID, topicID, memberID string, waiting bo
 		}
 	}
 	h.mu.Unlock()
-	h.notify(channelID, topicID)
+	h.emitEvent(ChangeEvent{Kind: ChangeMemberState, ChannelID: channelID, TopicID: topicID, MemberID: memberID})
 }
 
 // OnStreamText appends or replaces streaming assistant text for the active turn.
+// SQLite writes are coalesced by a short timer while subscribers receive
+// immediate in-memory delta events.
 func (h *Hub) OnStreamText(channelID, topicID, memberID, chunk string, replace bool) {
 	key := SessionKey(channelID, topicID, memberID)
 	h.mu.Lock()
@@ -1186,15 +1404,24 @@ func (h *Hub) OnStreamText(channelID, topicID, memberID, chunk string, replace b
 	msgID := m.activeMsgID
 	rawText := m.streamText.String()
 	tools := append([]ToolSummary(nil), m.tools...)
+	cleaned, autoTitle, autoKind, foundMeta := ExtractTopicMetaTag(rawText)
+	m.lastCleaned = cleaned
+	h.scheduleStreamFlushLocked(key, m)
 	h.mu.Unlock()
 
-	cleaned, autoTitle, autoKind, foundMeta := ExtractTopicMetaTag(rawText)
 	if foundMeta {
 		h.applyAgentTopicMeta(topicID, autoTitle, autoKind)
 	}
 
-	_ = h.store.updateStream(msgID, cleaned, tools)
-	h.notify(channelID, topicID)
+	h.emitEvent(ChangeEvent{
+		Kind:      ChangeStreamDelta,
+		ChannelID: channelID,
+		TopicID:   topicID,
+		MemberID:  memberID,
+		MessageID: msgID,
+		Text:      cleaned,
+		Tools:     tools,
+	})
 }
 
 // OnToolUpdate records or updates a tool call summary on the member's active message.
@@ -1222,15 +1449,24 @@ func (h *Hub) OnToolUpdate(channelID, topicID, memberID string, tool ToolSummary
 	msgID := m.activeMsgID
 	rawText := m.streamText.String()
 	tools := append([]ToolSummary(nil), m.tools...)
+	cleaned, autoTitle, autoKind, foundMeta := ExtractTopicMetaTag(rawText)
+	m.lastCleaned = cleaned
+	h.scheduleStreamFlushLocked(key, m)
 	h.mu.Unlock()
 
-	cleaned, autoTitle, autoKind, foundMeta := ExtractTopicMetaTag(rawText)
 	if foundMeta {
 		h.applyAgentTopicMeta(topicID, autoTitle, autoKind)
 	}
 
-	_ = h.store.updateStream(msgID, cleaned, tools)
-	h.notify(channelID, topicID)
+	h.emitEvent(ChangeEvent{
+		Kind:      ChangeStreamDelta,
+		ChannelID: channelID,
+		TopicID:   topicID,
+		MemberID:  memberID,
+		MessageID: msgID,
+		Text:      cleaned,
+		Tools:     tools,
+	})
 }
 
 // OnTurnDone completes a member's active turn inside topicID, saves its final
@@ -1350,11 +1586,16 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 		h.FailAttempt(channelID, topicID, memberID, attempt, err.Error())
 		return
 	}
+	stopStreamFlushLocked(m)
+	deferred := m.deferred
+	m.deferred = nil
 	m.activeMsgID = 0
 	m.attempt = ""
 	m.state = MemberIdle
 	m.streamText.Reset()
+	m.lastCleaned = ""
 	m.tools = nil
+	wake := h.releaseWorkspaceLocked(key)
 	adapters := append([]ChannelAdapter(nil), h.adapters...)
 	var nextQueued *queuedTrigger
 	for len(m.queue) > 0 {
@@ -1388,6 +1629,14 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 	for _, target := range targets {
 		h.triggerMemberWith(ctx, channelID, topicID, target.ID, hop+1, &doneMsg, false)
 	}
+	if !interrupted && !paused && !topicResolved(ch, topicID) &&
+		!(ch.Collaboration.DecisionPauseEnabled() && (work.Stop == "待决" || work.Stop == "阻塞" || w.stopped(work.Root))) {
+		for _, d := range deferred {
+			msgCopy := d.msg
+			h.triggerMemberWith(ctx, d.channelID, d.topicID, d.targetID, msgCopy.Hop+1, &msgCopy, false)
+		}
+	}
+	h.wakeDirWaiters(wake)
 	h.notify(channelID, topicID)
 }
 
@@ -1437,14 +1686,18 @@ func (h *Hub) FailAttempt(channelID, topicID, memberID, attempt, errMsg string) 
 	failed.Tools = len(m.tools)
 	partial = m.streamText.String()
 	tools = append([]ToolSummary(nil), m.tools...)
+	stopStreamFlushLocked(m)
 	m.activeMsgID = 0
 	m.attempt = ""
 	m.state = MemberError
 	m.lastError = errMsg
 	m.hasActiveSession = false
+	m.lastCleaned = ""
 	markQueuedSkippedLocked(m, m.queue)
 	m.queue = nil
+	m.deferred = nil
 	m.interrupting = false
+	wake := h.releaseWorkspaceLocked(key)
 	h.mu.Unlock()
 
 	if msgID > 0 {
@@ -1469,6 +1722,7 @@ func (h *Hub) FailAttempt(channelID, topicID, memberID, attempt, errMsg string) 
 			CreatedAt:  time.Now(),
 		})
 	}
+	h.wakeDirWaiters(wake)
 	h.notify(channelID, topicID)
 }
 
@@ -1495,11 +1749,77 @@ func (h *Hub) applyAgentTopicMeta(topicID, title string, kind TopicKind) {
 	}
 	top.Title = title
 	top.Kind = NormalizeTopicKind(kind)
-	_, _ = h.store.UpdateTopic(top)
+	if _, err := h.store.UpdateTopic(top); err == nil {
+		h.emitEvent(ChangeEvent{Kind: ChangeMeta, ChannelID: top.ChannelID, TopicID: top.ID})
+	}
+}
+
+func (h *Hub) emitEvent(ev ChangeEvent) {
+	h.mu.Lock()
+	onEvent := h.onEvent
+	onChange := h.onChange
+	h.mu.Unlock()
+	if onEvent != nil {
+		onEvent(ev)
+		return
+	}
+	if onChange != nil && ev.Kind != ChangeStreamDelta {
+		onChange(ev.ChannelID, ev.TopicID)
+	}
 }
 
 func (h *Hub) notify(channelID, topicID string) {
-	if h.onChange != nil {
-		h.onChange(channelID, topicID)
+	h.mu.Lock()
+	onEvent := h.onEvent
+	onChange := h.onChange
+	h.mu.Unlock()
+	if onEvent != nil {
+		kind := ChangeMessage
+		if topicID == "" {
+			kind = ChangeMeta
+		}
+		onEvent(ChangeEvent{Kind: kind, ChannelID: channelID, TopicID: topicID})
 	}
+	if onChange != nil {
+		onChange(channelID, topicID)
+	}
+}
+
+// ReadOnlyTurnPolicies returns hard prohibitions injected for a single
+// read-only investigation turn so writes, builds, and installs are blocked.
+func ReadOnlyTurnPolicies(remote string) []policy.Rule {
+	return []policy.Rule{
+		{Remote: remote, Deny: policy.CapWrite, Why: "本轮为只读排查，禁止修改文件"},
+		{Remote: remote, Deny: policy.CapBuild, Why: "本轮为只读排查，禁止编译或测试"},
+		{Remote: remote, Deny: policy.CapInstall, Why: "本轮为只读排查，禁止安装依赖"},
+	}
+}
+
+// SetMemberMCPAttached records whether the member's backing ACP session
+// successfully attached the codebay-channel MCP server.
+func (h *Hub) SetMemberMCPAttached(channelID, topicID, memberID string, attached bool) {
+	key := SessionKey(channelID, topicID, memberID)
+	h.mu.Lock()
+	m := h.live[key]
+	if m == nil {
+		m = &memberLive{state: MemberIdle, mcpAttached: attached}
+		h.live[key] = m
+	} else {
+		m.mcpAttached = attached
+	}
+	h.mu.Unlock()
+}
+
+func (h *Hub) enqueueDeferredDispatch(channelID, topicID, memberID, targetID string, msg Message) {
+	key := SessionKey(channelID, topicID, memberID)
+	h.mu.Lock()
+	if m := h.live[key]; m != nil && m.activeMsgID != 0 {
+		m.deferred = append(m.deferred, deferredDispatch{
+			channelID: channelID,
+			topicID:   topicID,
+			targetID:  targetID,
+			msg:       msg,
+		})
+	}
+	h.mu.Unlock()
 }

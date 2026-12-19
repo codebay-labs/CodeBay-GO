@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/codebay-labs/codebay-go/internal/policy"
 	_ "modernc.org/sqlite"
 )
 
@@ -37,6 +38,14 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("channels: open: %w", err)
 	}
 	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`PRAGMA busy_timeout = 5000;`); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("channels: busy_timeout: %w", err)
+	}
+	if path != ":memory:" && !strings.HasPrefix(path, "file:") {
+		_, _ = db.Exec(`PRAGMA journal_mode = WAL;`)
+		_, _ = db.Exec(`PRAGMA synchronous = NORMAL;`)
+	}
 	if err := initSchema(db); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -50,26 +59,57 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	if err := migrateColumns(db, "channel_topics", map[string]string{
-		"done_means":     "TEXT NOT NULL DEFAULT ''",
-		"verify_command": "TEXT NOT NULL DEFAULT ''",
-		"verify_remote":  "TEXT NOT NULL DEFAULT ''",
-		"verify_workdir": "TEXT NOT NULL DEFAULT ''",
-		"verify_json":    "TEXT NOT NULL DEFAULT ''",
+		"done_means":             "TEXT NOT NULL DEFAULT ''",
+		"verify_command":         "TEXT NOT NULL DEFAULT ''",
+		"verify_remote":          "TEXT NOT NULL DEFAULT ''",
+		"verify_workdir":         "TEXT NOT NULL DEFAULT ''",
+		"verify_json":            "TEXT NOT NULL DEFAULT ''",
+		"isolation_mode":         "TEXT NOT NULL DEFAULT ''",
+		"exec_mode":              "TEXT NOT NULL DEFAULT ''",
+		"workdir_overrides_json": "TEXT NOT NULL DEFAULT '{}'",
 	}); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
-	if err := migrateColumns(db, "channels", map[string]string{"collaboration_json": "TEXT NOT NULL DEFAULT '{}'"}); err != nil {
+	if err := migrateColumns(db, "channels", map[string]string{
+		"collaboration_json": "TEXT NOT NULL DEFAULT '{}'",
+		"isolation_mode":     "TEXT NOT NULL DEFAULT ''",
+	}); err != nil {
 		db.Close()
 		return nil, err
+	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS channel_topic_worktrees (
+		topic_id TEXT NOT NULL REFERENCES channel_topics(id) ON DELETE CASCADE,
+		member_id TEXT NOT NULL,
+		remote TEXT NOT NULL DEFAULT '',
+		repo_root TEXT NOT NULL,
+		worktree_path TEXT NOT NULL,
+		branch TEXT NOT NULL,
+		status TEXT NOT NULL DEFAULT 'active',
+		created_at INTEGER NOT NULL,
+		PRIMARY KEY (topic_id, member_id)
+	)`); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("channels: init worktrees table: %w", err)
 	}
 	if err := migrateColumns(db, "channel_members", map[string]string{
 		"avatar":          "TEXT NOT NULL DEFAULT ''",
 		"skill_mode":      "TEXT NOT NULL DEFAULT ''",
 		"kind":            "TEXT NOT NULL DEFAULT 'exec'",
 		"role_kind":       "TEXT NOT NULL DEFAULT ''",
+		"thought_level":   "TEXT NOT NULL DEFAULT ''",
 		"permission_mode": "TEXT NOT NULL DEFAULT ''",
+		"profile_id":      "TEXT NOT NULL DEFAULT ''",
+		"overrides_json":  "TEXT NOT NULL DEFAULT '{}'",
 	}); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := initProfilesSchema(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := initKnowledgeSchema(db); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -356,14 +396,15 @@ func (s *Store) CreateChannel(ch Channel) (Channel, error) {
 		return Channel{}, err
 	}
 	ch.MaxAutoHops = ch.EffectiveMaxAutoHops()
+	ch.IsolationMode = NormalizeIsolationMode(ch.IsolationMode)
 	now := time.Now().UnixMilli()
 	ch.CreatedAt = time.UnixMilli(now)
 	ch.UpdatedAt = ch.CreatedAt
 
 	_, err := s.db.Exec(
-		`INSERT INTO channels(id, project_key, name, description, lead_member_id, max_auto_hops, collaboration_json, roster_version, created_at, updated_at)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-		ch.ID, ch.ProjectKey, ch.Name, strings.TrimSpace(ch.Description), ch.LeadMemberID, ch.MaxAutoHops, ch.Collaboration, now, now,
+		`INSERT INTO channels(id, project_key, name, description, lead_member_id, max_auto_hops, collaboration_json, isolation_mode, roster_version, created_at, updated_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+		ch.ID, ch.ProjectKey, ch.Name, strings.TrimSpace(ch.Description), ch.LeadMemberID, ch.MaxAutoHops, ch.Collaboration, string(ch.IsolationMode), now, now,
 	)
 	if err != nil {
 		return Channel{}, fmt.Errorf("channels: insert channel: %w", err)
@@ -411,12 +452,13 @@ func (s *Store) UpdateChannel(ch Channel) (Channel, error) {
 		return Channel{}, err
 	}
 	ch.MaxAutoHops = ch.EffectiveMaxAutoHops()
+	ch.IsolationMode = NormalizeIsolationMode(ch.IsolationMode)
 	now := time.Now().UnixMilli()
 	res, err := s.db.Exec(
 		`UPDATE channels
-		 SET project_key=?, name=?, description=?, lead_member_id=?, max_auto_hops=?, collaboration_json=?, roster_version=roster_version+1, updated_at=?
+		 SET project_key=?, name=?, description=?, lead_member_id=?, max_auto_hops=?, collaboration_json=?, isolation_mode=?, roster_version=roster_version+1, updated_at=?
 		 WHERE id=?`,
-		ch.ProjectKey, ch.Name, strings.TrimSpace(ch.Description), ch.LeadMemberID, ch.MaxAutoHops, ch.Collaboration, now, ch.ID,
+		ch.ProjectKey, ch.Name, strings.TrimSpace(ch.Description), ch.LeadMemberID, ch.MaxAutoHops, ch.Collaboration, string(ch.IsolationMode), now, ch.ID,
 	)
 	if err != nil {
 		return Channel{}, fmt.Errorf("channels: update channel: %w", err)
@@ -444,10 +486,12 @@ func (s *Store) GetChannel(id string) (Channel, error) {
 	var ch Channel
 	var created, updated int64
 	var rosterVer int
+	var isoMode string
 	err := s.db.QueryRow(
-		`SELECT id, project_key, name, description, lead_member_id, max_auto_hops, collaboration_json, roster_version, created_at, updated_at
+		`SELECT id, project_key, name, description, lead_member_id, max_auto_hops, collaboration_json, isolation_mode, roster_version, created_at, updated_at
 		 FROM channels WHERE id=?`, id,
-	).Scan(&ch.ID, &ch.ProjectKey, &ch.Name, &ch.Description, &ch.LeadMemberID, &ch.MaxAutoHops, &ch.Collaboration, &rosterVer, &created, &updated)
+	).Scan(&ch.ID, &ch.ProjectKey, &ch.Name, &ch.Description, &ch.LeadMemberID, &ch.MaxAutoHops, &ch.Collaboration, &isoMode, &rosterVer, &created, &updated)
+	ch.IsolationMode = NormalizeIsolationMode(IsolationMode(isoMode))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Channel{}, ErrNotFound
 	}
@@ -492,9 +536,10 @@ func (s *Store) ChannelRosterVersion(channelID string) int {
 }
 
 // ListChannels returns all channels ordered by project_key then name.
+// Child collections are loaded in bulk (5 queries total) to avoid N+1 scans.
 func (s *Store) ListChannels() ([]Channel, error) {
 	rows, err := s.db.Query(
-		`SELECT id, project_key, name, description, lead_member_id, max_auto_hops, collaboration_json, created_at, updated_at
+		`SELECT id, project_key, name, description, lead_member_id, max_auto_hops, collaboration_json, isolation_mode, created_at, updated_at
 		 FROM channels ORDER BY LOWER(project_key) ASC, LOWER(name) ASC, created_at ASC`,
 	)
 	if err != nil {
@@ -503,41 +548,165 @@ func (s *Store) ListChannels() ([]Channel, error) {
 	defer rows.Close()
 
 	var out []Channel
+	index := map[string]int{}
 	for rows.Next() {
 		var ch Channel
+		var isoMode string
 		var created, updated int64
-		if err := rows.Scan(&ch.ID, &ch.ProjectKey, &ch.Name, &ch.Description, &ch.LeadMemberID, &ch.MaxAutoHops, &ch.Collaboration, &created, &updated); err != nil {
+		if err := rows.Scan(&ch.ID, &ch.ProjectKey, &ch.Name, &ch.Description, &ch.LeadMemberID, &ch.MaxAutoHops, &ch.Collaboration, &isoMode, &created, &updated); err != nil {
 			return nil, fmt.Errorf("channels: scan channel: %w", err)
 		}
+		ch.IsolationMode = NormalizeIsolationMode(IsolationMode(isoMode))
 		ch.CreatedAt = time.UnixMilli(created)
 		ch.UpdatedAt = time.UnixMilli(updated)
+		index[ch.ID] = len(out)
 		out = append(out, ch)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	for i := range out {
-		members, err := s.listMembers(out[i].ID)
-		if err != nil {
-			return nil, err
-		}
-		out[i].Members = members
-		rules, err := s.ListPolicies(out[i].ID)
-		if err != nil {
-			return nil, err
-		}
-		out[i].Policies = rules
-		topics, err := s.ListTopics(out[i].ID)
-		if err != nil {
-			return nil, err
-		}
-		out[i].Topics = topics
-		bindings, err := s.ListExternalBindings(out[i].ID)
-		if err != nil {
-			return nil, err
-		}
-		out[i].ExternalBindings = bindings
+	if len(out) == 0 {
+		return out, nil
 	}
+
+	// Bulk-load profiles and members.
+	profiles := s.loadProfileMap()
+	mRows, err := s.db.Query(
+		`SELECT id, channel_id, handle, display_name, avatar, agent_kind, model, thought_level, permission_mode, kind, role_kind, remote, work_dir,
+		        role, persona, skills_json, skill_mode, auto_approve, enabled, session_id,
+		        config_version, last_seen_msg_id, profile_id, overrides_json, created_at, updated_at
+		 FROM channel_members ORDER BY created_at ASC, rowid ASC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("channels: list members bulk: %w", err)
+	}
+	for mRows.Next() {
+		var m Member
+		var memberKind, roleKind, skillsJSON, ovJSON string
+		var autoApprove, enabled int
+		var created, updated int64
+		if err := mRows.Scan(
+			&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.Avatar, &m.AgentKind, &m.Model, &m.ThoughtLevel, &m.PermissionMode, &memberKind, &roleKind, &m.Remote, &m.WorkDir,
+			&m.Role, &m.Persona, &skillsJSON, &m.SkillMode, &autoApprove, &enabled, &m.SessionID,
+			&m.ConfigVersion, &m.LastSeenMsgID, &m.ProfileID, &ovJSON, &created, &updated,
+		); err != nil {
+			mRows.Close()
+			return nil, fmt.Errorf("channels: scan member bulk: %w", err)
+		}
+		_ = json.Unmarshal([]byte(skillsJSON), &m.Skills)
+		m.Kind = NormalizeMemberKind(MemberKind(memberKind))
+		m.RoleKind = NormalizeRoleKind(RoleKind(roleKind))
+		m.AutoApprove = autoApprove != 0
+		m.Enabled = enabled != 0
+		m.ProfileOverrides = decodeProfileOverrides(ovJSON)
+		if m.ProfileID != "" && profiles != nil {
+			if p, ok := profiles[m.ProfileID]; ok {
+				m = applyProfile(m, p)
+			}
+		}
+		m.CreatedAt = time.UnixMilli(created)
+		m.UpdatedAt = time.UnixMilli(updated)
+		if idx, ok := index[m.ChannelID]; ok {
+			out[idx].Members = append(out[idx].Members, m)
+		}
+	}
+	if err := mRows.Err(); err != nil {
+		mRows.Close()
+		return nil, err
+	}
+	mRows.Close()
+
+	// Bulk-load policies.
+	pRows, err := s.db.Query(
+		`SELECT id, channel_id, remote, deny, match_text, why, reroute, created_at
+		 FROM channel_policies ORDER BY created_at ASC, rowid ASC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("channels: list policies bulk: %w", err)
+	}
+	for pRows.Next() {
+		var r policy.Rule
+		var deny string
+		var created int64
+		if err := pRows.Scan(&r.ID, &r.ChannelID, &r.Remote, &deny, &r.Match, &r.Why, &r.Reroute, &created); err != nil {
+			pRows.Close()
+			return nil, err
+		}
+		r.Deny = policy.Capability(deny)
+		r.CreatedAt = created
+		if idx, ok := index[r.ChannelID]; ok {
+			out[idx].Policies = append(out[idx].Policies, r)
+		}
+	}
+	if err := pRows.Err(); err != nil {
+		pRows.Close()
+		return nil, err
+	}
+	pRows.Close()
+
+	// Bulk-load topics.
+	tRows, err := s.db.Query(
+		`SELECT id, channel_id, title, kind, status, description, done_means, verify_command, verify_remote, verify_workdir, verify_json, isolation_mode, exec_mode, workdir_overrides_json, created_at, updated_at
+		 FROM channel_topics
+		 ORDER BY CASE WHEN status='open' THEN 0 ELSE 1 END ASC, updated_at DESC, created_at ASC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("channels: list topics bulk: %w", err)
+	}
+	for tRows.Next() {
+		var t Topic
+		var kind, status, verifyJSON, isoMode, overridesJSON string
+		var created, updated int64
+		if err := tRows.Scan(&t.ID, &t.ChannelID, &t.Title, &kind, &status, &t.Description,
+			&t.DoneMeans, &t.VerifyCommand, &t.VerifyRemote, &t.VerifyWorkDir, &verifyJSON,
+			&isoMode, &t.ExecMode, &overridesJSON, &created, &updated); err != nil {
+			tRows.Close()
+			return nil, fmt.Errorf("channels: scan topic bulk: %w", err)
+		}
+		t.Kind = NormalizeTopicKind(TopicKind(kind))
+		t.Status = TopicStatus(status)
+		t.IsolationMode = NormalizeIsolationMode(IsolationMode(isoMode))
+		t.WorkDirOverrides = decodeWorkDirOverrides(overridesJSON)
+		decodeVerify(&t, verifyJSON)
+		t.CreatedAt = time.UnixMilli(created)
+		t.UpdatedAt = time.UnixMilli(updated)
+		if idx, ok := index[t.ChannelID]; ok {
+			out[idx].Topics = append(out[idx].Topics, t)
+		}
+	}
+	if err := tRows.Err(); err != nil {
+		tRows.Close()
+		return nil, err
+	}
+	tRows.Close()
+
+	// Bulk-load external bindings.
+	bRows, err := s.db.Query(
+		`SELECT id, channel_id, provider, external_id, name, enabled, meta_json, created_at
+		 FROM channel_external_bindings ORDER BY created_at ASC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("channels: list external bindings bulk: %w", err)
+	}
+	for bRows.Next() {
+		var b ExternalBinding
+		var enabled int
+		var created int64
+		if err := bRows.Scan(&b.ID, &b.ChannelID, &b.Provider, &b.ExternalID, &b.Name, &enabled, &b.MetaJSON, &created); err != nil {
+			bRows.Close()
+			return nil, err
+		}
+		b.Enabled = enabled != 0
+		b.CreatedAt = time.UnixMilli(created)
+		if idx, ok := index[b.ChannelID]; ok {
+			out[idx].ExternalBindings = append(out[idx].ExternalBindings, b)
+		}
+	}
+	if err := bRows.Err(); err != nil {
+		bRows.Close()
+		return nil, err
+	}
+	bRows.Close()
 	return out, nil
 }
 
@@ -559,16 +728,21 @@ func (s *Store) CreateTopic(t Topic) (Topic, error) {
 	if t.Status != TopicResolved {
 		t.Status = TopicOpen
 	}
+	t.IsolationMode = NormalizeIsolationMode(t.IsolationMode)
+	if t.ExecMode != "read_only" && t.ExecMode != "normal" {
+		t.ExecMode = ""
+	}
 	now := time.Now().UnixMilli()
 	t.CreatedAt = time.UnixMilli(now)
 	t.UpdatedAt = t.CreatedAt
 
 	_, err := s.db.Exec(
 		`INSERT INTO channel_topics(id, channel_id, title, kind, status, description,
-		 done_means, verify_command, verify_remote, verify_workdir, verify_json, created_at, updated_at)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 done_means, verify_command, verify_remote, verify_workdir, verify_json, isolation_mode, exec_mode, workdir_overrides_json, created_at, updated_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.ChannelID, t.Title, string(t.Kind), string(t.Status), t.Description,
-		t.DoneMeans, t.VerifyCommand, t.VerifyRemote, t.VerifyWorkDir, encodeVerify(t.Verify), now, now,
+		t.DoneMeans, t.VerifyCommand, t.VerifyRemote, t.VerifyWorkDir, encodeVerify(t.Verify),
+		string(t.IsolationMode), t.ExecMode, encodeWorkDirOverrides(t.WorkDirOverrides), now, now,
 	)
 	if err != nil {
 		return Topic{}, fmt.Errorf("channels: insert topic: %w", err)
@@ -587,12 +761,17 @@ func (s *Store) UpdateTopic(t Topic) (Topic, error) {
 	if t.Status != TopicResolved {
 		t.Status = TopicOpen
 	}
+	t.IsolationMode = NormalizeIsolationMode(t.IsolationMode)
+	if t.ExecMode != "read_only" && t.ExecMode != "normal" {
+		t.ExecMode = ""
+	}
 	now := time.Now().UnixMilli()
 	res, err := s.db.Exec(
 		`UPDATE channel_topics SET title=?, kind=?, status=?, description=?,
-		 done_means=?, verify_command=?, verify_remote=?, verify_workdir=?, updated_at=? WHERE id=?`,
+		 done_means=?, verify_command=?, verify_remote=?, verify_workdir=?, isolation_mode=?, exec_mode=?, workdir_overrides_json=?, updated_at=? WHERE id=?`,
 		t.Title, string(t.Kind), string(t.Status), t.Description,
-		t.DoneMeans, t.VerifyCommand, t.VerifyRemote, t.VerifyWorkDir, now, t.ID,
+		t.DoneMeans, t.VerifyCommand, t.VerifyRemote, t.VerifyWorkDir,
+		string(t.IsolationMode), t.ExecMode, encodeWorkDirOverrides(t.WorkDirOverrides), now, t.ID,
 	)
 	if err != nil {
 		return Topic{}, fmt.Errorf("channels: update topic: %w", err)
@@ -620,12 +799,12 @@ func (s *Store) DeleteTopic(topicID string) (channelID string, err error) {
 func (s *Store) GetTopic(topicID string) (Topic, error) {
 	var t Topic
 	var kind, status string
-	var verifyJSON string
+	var verifyJSON, isoMode, overridesJSON string
 	var created, updated int64
 	err := s.db.QueryRow(
-		`SELECT id, channel_id, title, kind, status, description, done_means, verify_command, verify_remote, verify_workdir, verify_json, created_at, updated_at
+		`SELECT id, channel_id, title, kind, status, description, done_means, verify_command, verify_remote, verify_workdir, verify_json, isolation_mode, exec_mode, workdir_overrides_json, created_at, updated_at
 		 FROM channel_topics WHERE id=?`, topicID,
-	).Scan(&t.ID, &t.ChannelID, &t.Title, &kind, &status, &t.Description, &t.DoneMeans, &t.VerifyCommand, &t.VerifyRemote, &t.VerifyWorkDir, &verifyJSON, &created, &updated)
+	).Scan(&t.ID, &t.ChannelID, &t.Title, &kind, &status, &t.Description, &t.DoneMeans, &t.VerifyCommand, &t.VerifyRemote, &t.VerifyWorkDir, &verifyJSON, &isoMode, &t.ExecMode, &overridesJSON, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Topic{}, ErrNotFound
 	}
@@ -634,6 +813,8 @@ func (s *Store) GetTopic(topicID string) (Topic, error) {
 	}
 	t.Kind = NormalizeTopicKind(TopicKind(kind))
 	t.Status = TopicStatus(status)
+	t.IsolationMode = NormalizeIsolationMode(IsolationMode(isoMode))
+	t.WorkDirOverrides = decodeWorkDirOverrides(overridesJSON)
 	decodeVerify(&t, verifyJSON)
 	t.CreatedAt = time.UnixMilli(created)
 	t.UpdatedAt = time.UnixMilli(updated)
@@ -644,7 +825,7 @@ func (s *Store) GetTopic(topicID string) (Topic, error) {
 // active first), followed by resolved topics.
 func (s *Store) ListTopics(channelID string) ([]Topic, error) {
 	rows, err := s.db.Query(
-		`SELECT id, channel_id, title, kind, status, description, done_means, verify_command, verify_remote, verify_workdir, verify_json, created_at, updated_at
+		`SELECT id, channel_id, title, kind, status, description, done_means, verify_command, verify_remote, verify_workdir, verify_json, isolation_mode, exec_mode, workdir_overrides_json, created_at, updated_at
 		 FROM channel_topics
 		 WHERE channel_id=?
 		 ORDER BY CASE WHEN status='open' THEN 0 ELSE 1 END ASC, updated_at DESC, created_at ASC`,
@@ -658,15 +839,17 @@ func (s *Store) ListTopics(channelID string) ([]Topic, error) {
 	for rows.Next() {
 		var t Topic
 		var kind, status string
-		var verifyJSON string
+		var verifyJSON, isoMode, overridesJSON string
 		var created, updated int64
 		if err := rows.Scan(&t.ID, &t.ChannelID, &t.Title, &kind, &status, &t.Description,
 			&t.DoneMeans, &t.VerifyCommand, &t.VerifyRemote, &t.VerifyWorkDir, &verifyJSON,
-			&created, &updated); err != nil {
+			&isoMode, &t.ExecMode, &overridesJSON, &created, &updated); err != nil {
 			return nil, fmt.Errorf("channels: scan topic: %w", err)
 		}
 		t.Kind = NormalizeTopicKind(TopicKind(kind))
 		t.Status = TopicStatus(status)
+		t.IsolationMode = NormalizeIsolationMode(IsolationMode(isoMode))
+		t.WorkDirOverrides = decodeWorkDirOverrides(overridesJSON)
 		decodeVerify(&t, verifyJSON)
 		t.CreatedAt = time.UnixMilli(created)
 		t.UpdatedAt = time.UnixMilli(updated)
@@ -853,10 +1036,11 @@ func (s *Store) ListTopicMemberSync(topicID string) (map[string]TopicMemberSync,
 }
 
 func (s *Store) listMembers(channelID string) ([]Member, error) {
+	profiles := s.loadProfileMap()
 	rows, err := s.db.Query(
-		`SELECT id, channel_id, handle, display_name, avatar, agent_kind, model, permission_mode, kind, role_kind, remote, work_dir,
+		`SELECT id, channel_id, handle, display_name, avatar, agent_kind, model, thought_level, permission_mode, kind, role_kind, remote, work_dir,
 		        role, persona, skills_json, skill_mode, auto_approve, enabled, session_id,
-		        config_version, last_seen_msg_id, created_at, updated_at
+		        config_version, last_seen_msg_id, profile_id, overrides_json, created_at, updated_at
 		 FROM channel_members WHERE channel_id=? ORDER BY created_at ASC, rowid ASC`, channelID,
 	)
 	if err != nil {
@@ -868,13 +1052,13 @@ func (s *Store) listMembers(channelID string) ([]Member, error) {
 	for rows.Next() {
 		var m Member
 		var memberKind, roleKind string
-		var skillsJSON string
+		var skillsJSON, ovJSON string
 		var autoApprove, enabled int
 		var created, updated int64
 		if err := rows.Scan(
-			&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.Avatar, &m.AgentKind, &m.Model, &m.PermissionMode, &memberKind, &roleKind, &m.Remote, &m.WorkDir,
+			&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.Avatar, &m.AgentKind, &m.Model, &m.ThoughtLevel, &m.PermissionMode, &memberKind, &roleKind, &m.Remote, &m.WorkDir,
 			&m.Role, &m.Persona, &skillsJSON, &m.SkillMode, &autoApprove, &enabled, &m.SessionID,
-			&m.ConfigVersion, &m.LastSeenMsgID, &created, &updated,
+			&m.ConfigVersion, &m.LastSeenMsgID, &m.ProfileID, &ovJSON, &created, &updated,
 		); err != nil {
 			return nil, fmt.Errorf("channels: scan member: %w", err)
 		}
@@ -883,6 +1067,12 @@ func (s *Store) listMembers(channelID string) ([]Member, error) {
 		m.RoleKind = NormalizeRoleKind(RoleKind(roleKind))
 		m.AutoApprove = autoApprove != 0
 		m.Enabled = enabled != 0
+		m.ProfileOverrides = decodeProfileOverrides(ovJSON)
+		if m.ProfileID != "" && profiles != nil {
+			if p, ok := profiles[m.ProfileID]; ok {
+				m = applyProfile(m, p)
+			}
+		}
 		m.CreatedAt = time.UnixMilli(created)
 		m.UpdatedAt = time.UnixMilli(updated)
 		out = append(out, m)
@@ -934,14 +1124,14 @@ func (s *Store) AddMember(m Member) (Member, error) {
 
 	_, err := s.db.Exec(
 		`INSERT INTO channel_members(
-			id, channel_id, handle, display_name, avatar, agent_kind, model, permission_mode, kind, role_kind, remote, work_dir,
+			id, channel_id, handle, display_name, avatar, agent_kind, model, thought_level, permission_mode, kind, role_kind, remote, work_dir,
 			role, persona, skills_json, skill_mode, auto_approve, enabled, session_id,
-			config_version, last_seen_msg_id, created_at, updated_at
-		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.ID, m.ChannelID, m.Handle, m.DisplayName, m.Avatar, m.AgentKind, m.Model, m.PermissionMode,
+			config_version, last_seen_msg_id, profile_id, overrides_json, created_at, updated_at
+		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.ChannelID, m.Handle, m.DisplayName, m.Avatar, m.AgentKind, m.Model, m.ThoughtLevel, m.PermissionMode,
 		string(m.Kind), string(m.RoleKind), m.Remote, m.WorkDir,
 		m.Role, m.Persona, string(skillsJSON), m.EffectiveSkillMode(), boolInt(m.AutoApprove), boolInt(m.Enabled),
-		m.SessionID, m.ConfigVersion, m.LastSeenMsgID, now, now,
+		m.SessionID, m.ConfigVersion, m.LastSeenMsgID, strings.TrimSpace(m.ProfileID), encodeProfileOverrides(m.ProfileOverrides), now, now,
 	)
 	if err != nil {
 		return Member{}, fmt.Errorf("channels: insert member: %w", err)
@@ -989,13 +1179,13 @@ func (s *Store) UpdateMember(m Member) (updated Member, endpointChanged bool, er
 
 	_, err = s.db.Exec(
 		`UPDATE channel_members
-		 SET handle=?, display_name=?, avatar=?, agent_kind=?, model=?, permission_mode=?, kind=?, role_kind=?, remote=?, work_dir=?,
+		 SET handle=?, display_name=?, avatar=?, agent_kind=?, model=?, thought_level=?, permission_mode=?, kind=?, role_kind=?, remote=?, work_dir=?,
 		     role=?, persona=?, skills_json=?,skill_mode=?, auto_approve=?, enabled=?,
-		     session_id=?, config_version=?, updated_at=?
+		     session_id=?, config_version=?, profile_id=?, overrides_json=?, updated_at=?
 		 WHERE id=?`,
-		m.Handle, m.DisplayName, m.Avatar, m.AgentKind, m.Model, m.PermissionMode, string(m.Kind), string(m.RoleKind), m.Remote, m.WorkDir,
+		m.Handle, m.DisplayName, m.Avatar, m.AgentKind, m.Model, m.ThoughtLevel, m.PermissionMode, string(m.Kind), string(m.RoleKind), m.Remote, m.WorkDir,
 		m.Role, m.Persona, string(skillsJSON), m.EffectiveSkillMode(), boolInt(m.AutoApprove), boolInt(m.Enabled),
-		sessionID, nextVer, now, m.ID,
+		sessionID, nextVer, strings.TrimSpace(m.ProfileID), encodeProfileOverrides(m.ProfileOverrides), now, m.ID,
 	)
 	if err != nil {
 		return Member{}, false, fmt.Errorf("channels: update member: %w", err)
@@ -1009,18 +1199,18 @@ func (s *Store) UpdateMember(m Member) (updated Member, endpointChanged bool, er
 func (s *Store) GetMember(memberID string) (Member, error) {
 	var m Member
 	var memberKind, roleKind string
-	var skillsJSON string
+	var skillsJSON, ovJSON string
 	var autoApprove, enabled int
 	var created, updated int64
 	err := s.db.QueryRow(
-		`SELECT id, channel_id, handle, display_name, avatar, agent_kind, model, permission_mode, kind, role_kind, remote, work_dir,
+		`SELECT id, channel_id, handle, display_name, avatar, agent_kind, model, thought_level, permission_mode, kind, role_kind, remote, work_dir,
 		        role, persona, skills_json, skill_mode, auto_approve, enabled, session_id,
-		        config_version, last_seen_msg_id, created_at, updated_at
+		        config_version, last_seen_msg_id, profile_id, overrides_json, created_at, updated_at
 		 FROM channel_members WHERE id=?`, memberID,
 	).Scan(
-		&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.Avatar, &m.AgentKind, &m.Model, &m.PermissionMode, &memberKind, &roleKind, &m.Remote, &m.WorkDir,
+		&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.Avatar, &m.AgentKind, &m.Model, &m.ThoughtLevel, &m.PermissionMode, &memberKind, &roleKind, &m.Remote, &m.WorkDir,
 		&m.Role, &m.Persona, &skillsJSON, &m.SkillMode, &autoApprove, &enabled, &m.SessionID,
-		&m.ConfigVersion, &m.LastSeenMsgID, &created, &updated,
+		&m.ConfigVersion, &m.LastSeenMsgID, &m.ProfileID, &ovJSON, &created, &updated,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Member{}, ErrNotFound
@@ -1033,6 +1223,12 @@ func (s *Store) GetMember(memberID string) (Member, error) {
 	m.RoleKind = NormalizeRoleKind(RoleKind(roleKind))
 	m.AutoApprove = autoApprove != 0
 	m.Enabled = enabled != 0
+	m.ProfileOverrides = decodeProfileOverrides(ovJSON)
+	if m.ProfileID != "" {
+		if p, perr := s.GetMemberProfile(m.ProfileID); perr == nil {
+			m = applyProfile(m, p)
+		}
+	}
 	m.CreatedAt = time.UnixMilli(created)
 	m.UpdatedAt = time.UnixMilli(updated)
 	return m, nil

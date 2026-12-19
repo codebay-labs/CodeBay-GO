@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -29,6 +30,14 @@ func (a *App) loadTopicWork(id string) {
 		return
 	}
 	a.channels.dock.artifacts = files
+	if wts, err := a.channels.store.ListTopicWorktrees(id); err == nil {
+		a.channels.dock.worktrees = wts
+	}
+	if top, err := a.channels.store.GetTopic(id); err == nil {
+		if items, kerr := a.channels.store.ListChannelKnowledge(top.ChannelID, false); kerr == nil {
+			a.channels.dock.knowledge = items
+		}
+	}
 	if syncMap, _, latestMsgID, err := a.channels.store.ListTopicMemberSync(id); err == nil {
 		if a.channels.memberSync == nil {
 			a.channels.memberSync = map[string]map[string]channels.TopicMemberSync{}
@@ -499,6 +508,18 @@ func (a *App) channelWorkspaceOverview(top channels.Topic, pending []channels.No
 										*draft += fmt.Sprintf(" #%d ", n.Source)
 										a.channels.refocus = true
 									})
+									if n.Kind == "结论" || n.Kind == "事实" || n.Kind == "证据" {
+										a.workGhostAction(fmt.Sprintf("n-promote:%d:%d", n.Source, i), "sparkles", t("沉淀", "Promote"), t("沉淀到频道知识库，供后续话题自动复用", "Promote to channel knowledge for future topics"), false, func() {
+											if _, err := a.channels.store.PromoteNoteToKnowledge(top.ChannelID, top.ID, n, ""); err != nil {
+												a.err = err.Error()
+												return
+											}
+											if items, kerr := a.channels.store.ListChannelKnowledge(top.ChannelID, false); kerr == nil {
+												a.channels.dock.knowledge = items
+											}
+											a.notifyChannelsUI()
+										})
+									}
 									if n.Kind == "待决" || n.Kind == "阻塞" {
 										a.workGhostAction(fmt.Sprintf("n-close:%d:%d", n.Source, i), "check", t("标为已处理", "Handled"),
 											t("不会授权或启动任务", "Does not authorize or start work"), true, func() {
@@ -575,17 +596,6 @@ func (a *App) channelWorkspaceOverview(top channels.Topic, pending []channels.No
 					}
 				})
 			}
-			if w.Mode != "normal" {
-				ui.Text(t("此话题保留了此前单独设置的接力限制。", "This topic has a previous relay restriction.")).
-					Style(style.Width(style.Fill), style.FontSize(metaFont), style.TextColor(p.Amber))
-				ui.Button(t("恢复频道设置", "Use channel settings")).Style(style.Height(26), style.FontSize(metaFont)).OnClick(func() {
-					if err := a.channels.store.SetStopMode(top.ID, "normal"); err != nil {
-						a.err = err.Error()
-					} else {
-						a.loadTopicWork(top.ID)
-					}
-				})
-			}
 		}
 	})
 }
@@ -659,6 +669,30 @@ func (a *App) channelWorkspaceFiles(top channels.Topic) {
 		}
 		ui.Text(t("仅本话题成员可通过 MCP 读取，单文件上限 16 MiB。", "Accessible via MCP within this topic, up to 16 MiB per file.")).
 			Style(style.Width(style.Fill), style.FontSize(metaFont), style.TextColor(p.Muted))
+		if len(st.worktrees) > 0 {
+			ui.Column().Key("work-worktrees").Style(style.Width(style.Fill), style.Gap(6), style.Padding(8, 0, 0, 0)).Children(func() {
+				ui.Text(t("隔离 Worktree", "Isolated worktrees")).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink))
+				for _, wt := range st.worktrees {
+					item := wt
+					a.workCardSurface(ui.Column().Key("wt:"+item.MemberID).Style(style.Width(style.Fill), style.Padding(8, 10), style.Gap(4)), 8).Children(func() {
+						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+							a.workKindBadge(item.Branch, p.Brand)
+							ui.Box().Style(style.Grow(1))
+							a.workGhostAction("wt-rm:"+item.MemberID, "trash", t("清理", "Clean"), t("移除该隔离 worktree", "Remove isolated worktree"), false, func() {
+								if a.channels.hub != nil {
+									if err := a.channels.hub.RemoveTopicWorktree(context.Background(), top.ID, item.MemberID, false); err != nil {
+										a.err = err.Error()
+									} else {
+										a.loadTopicWork(top.ID)
+									}
+								}
+							})
+						})
+						ui.Text(item.WorktreePath).Style(style.Font(homeMonoFont), style.FontSize(10), style.TextColor(p.Muted), style.MaxLines(2)).Tooltip(item.WorktreePath)
+					})
+				}
+			})
+		}
 	})
 }
 

@@ -29,7 +29,7 @@ func validFile(p string) bool {
 func withFiles(cwd string, req Call, send func(Call) Result) Result {
 	req.Data = nil
 	publish := req.Name == "artifact_publish" || req.Name == "change_publish"
-	download := req.Name == "artifact_download"
+	download := req.Name == "artifact_download" || (req.Name == "artifact_read" && req.Args.Action == "download")
 	if !publish && !download {
 		return send(req)
 	}

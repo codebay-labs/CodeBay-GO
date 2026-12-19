@@ -129,3 +129,58 @@ func TestExplicitModelBeatsTheTranscript(t *testing.T) {
 		t.Fatalf("an explicit pick must not drag the transcript's effort along; sets = %q", log)
 	}
 }
+
+func TestExplicitModelAndThoughtLevelApplied(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	events := make(chan emitted, 256)
+	service := newFakeService(events)
+	defer service.CloseAll()
+	logPath := filepath.Join(t.TempDir(), "acp.log")
+	raw, err := json.Marshal(map[string]any{
+		"id":            "tab-thought",
+		"agent":         "deepSeek",
+		"cwd":           os.TempDir(),
+		"argv":          []string{os.Args[0]},
+		"env":           append(os.Environ(), "CODEBAY_FAKE_ACP=1", "CODEBAY_FAKE_ACP_MODEL=1", "CODEBAY_FAKE_ACP_LOG="+logPath),
+		"model":         `"[\"xiaoduo\",\"qwen4-max\"]"`,
+		"thought_level": `"high"`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Start(context.Background(), raw); err != nil {
+		t.Fatal(err)
+	}
+	meta := waitFor(t, events, protocol.EventAgentMeta, func(p any) bool {
+		return p.(MetaEvent).ID == "tab-thought"
+	}).(MetaEvent)
+	if opt, ok := acp.FindConfig(meta.Config, "thought_level"); !ok || opt.CurrentValue != `"high"` {
+		t.Fatalf("thought_level not applied at start: %+v", meta.Config)
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(data)
+	modelIdx := strings.Index(log, `session/set_config_option:model=["xiaoduo","qwen4-max"]`)
+	effortIdx := strings.Index(log, `session/set_config_option:reasoning_effort=high`)
+	if modelIdx < 0 || effortIdx < 0 || effortIdx < modelIdx {
+		t.Fatalf("expected model then reasoning_effort; log = %q", log)
+	}
+
+	// Category-based SetConfig resolves thought_level dynamically to reasoning_effort.
+	setRaw, _ := json.Marshal(SetConfigParams{ID: "tab-thought", ConfigID: "thought_level", Value: `"medium"`})
+	if _, err := service.SetConfig(context.Background(), setRaw); err != nil {
+		t.Fatalf("SetConfig(thought_level): %v", err)
+	}
+	data, _ = os.ReadFile(logPath)
+	if !strings.Contains(string(data), "session/set_config_option:reasoning_effort=medium") {
+		t.Fatalf("category SetConfig did not reach reasoning_effort; log = %q", string(data))
+	}
+	// Unsupported value for thought_level category is safely ignored without error.
+	badRaw, _ := json.Marshal(SetConfigParams{ID: "tab-thought", ConfigID: "thought_level", Value: `"unsupported"`})
+	if _, err := service.SetConfig(context.Background(), badRaw); err != nil {
+		t.Fatalf("unsupported thought_level should not fail: %v", err)
+	}
+}

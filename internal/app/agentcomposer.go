@@ -739,7 +739,7 @@ func modelOptionSub(v acp.ConfigValue) string {
 // thoughtDescription is the thinking column's hint line, the design's token
 // budgets; providers that describe a level themselves win over the gloss.
 func thoughtDescription(v acp.ConfigValue) string {
-	switch strings.ToLower(v.Value) {
+	switch strings.ToLower(acp.HumanValue(v.Value)) {
 	case "default":
 		return t("自动平衡", "Auto balance")
 	case "low":

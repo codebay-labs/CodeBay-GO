@@ -30,16 +30,23 @@ type Call struct {
 	Data []byte
 }
 type Args struct {
-	ID      int64  `json:"id,omitempty"`
-	After   int64  `json:"after,omitempty"`
-	Version int    `json:"version,omitempty"`
-	Limit   int    `json:"limit,omitempty"`
-	Wait    int    `json:"wait,omitempty"`
-	Target  string `json:"target,omitempty"`
-	Text    string `json:"text,omitempty"`
-	Path    string `json:"path,omitempty"`
-	Name    string `json:"name,omitempty"`
-	Status  string `json:"status,omitempty"`
+	ID          int64  `json:"id,omitempty"`
+	After       int64  `json:"after,omitempty"`
+	Version     int    `json:"version,omitempty"`
+	Limit       int    `json:"limit,omitempty"`
+	Wait        int    `json:"wait,omitempty"`
+	Target      string `json:"target,omitempty"`
+	Text        string `json:"text,omitempty"`
+	Path        string `json:"path,omitempty"`
+	Name        string `json:"name,omitempty"`
+	Status      string `json:"status,omitempty"`
+	Mode        string `json:"mode,omitempty"`
+	Scope       string `json:"scope,omitempty"`
+	Kind        string `json:"kind,omitempty"`
+	Section     string `json:"section,omitempty"`
+	Action      string `json:"action,omitempty"`
+	Immediate   bool   `json:"immediate,omitempty"`
+	PatchesOnly bool   `json:"patches_only,omitempty"`
 }
 type Result struct {
 	Text   string
@@ -66,8 +73,18 @@ type pending struct {
 	ready          chan struct{}
 }
 type Broker struct {
-	mu    sync.Mutex
-	calls map[string]*pending
+	mu       sync.Mutex
+	calls    map[string]*pending
+	directMu sync.RWMutex
+	direct   func(Ticket, Call) Result
+}
+
+// SetDirectHandler installs an in-process handler for channel MCP calls so a
+// daemon-hosted Hub can serve local members even when zero GUI windows are open.
+func (b *Broker) SetDirectHandler(fn func(Ticket, Call) Result) {
+	b.directMu.Lock()
+	b.direct = fn
+	b.directMu.Unlock()
 }
 
 // Exchange runs on the existing authenticated daemon RPC connection. Offset
@@ -109,6 +126,12 @@ func (b *Broker) Exchange(_ context.Context, raw json.RawMessage) (any, error) {
 }
 
 func (b *Broker) call(ctx context.Context, id string, turn int64, req Call, emit func(string, any)) Result {
+	b.directMu.RLock()
+	direct := b.direct
+	b.directMu.RUnlock()
+	if direct != nil {
+		return direct(Ticket{ID: id, Turn: turn}, req)
+	}
 	raw, err := json.Marshal(req)
 	if err != nil || len(raw) > maxEnvelope {
 		return Result{Error: "request too large"}

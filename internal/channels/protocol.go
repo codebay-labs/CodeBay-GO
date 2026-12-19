@@ -211,19 +211,16 @@ func oneLineNote(s string) string {
 // line at the start of its reply so the topic title and category auto-refine
 // without any separate AI service.
 func BuildPrompt(ch Channel, topic Topic, self Member, delta []Message, states map[string]MemberState, includeRoster, requestTopicMeta bool) string {
-	return buildTurnPrompt(ch, topic, self, delta, states, includeRoster, requestTopicMeta, "")
+	return buildTurnPrompt(ch, topic, self, delta, states, includeRoster, requestTopicMeta, true, "")
 }
 
-func buildTurnPrompt(ch Channel, topic Topic, self Member, delta []Message, states map[string]MemberState, includeRoster, requestTopicMeta bool, workspace string) string {
+func buildTurnPrompt(ch Channel, topic Topic, self Member, delta []Message, states map[string]MemberState, includeRoster, requestTopicMeta, includeRules bool, workspace string) string {
 	var b strings.Builder
 	isLead := ch.LeadMemberID != "" && self.ID == ch.LeadMemberID && ch.Collaboration.Mode != "direct"
 
 	if includeRoster {
 		b.WriteString(PromptContextHeader + "\n")
 		fmt.Fprintf(&b, "频道: #%s (所属项目: %s)\n", ch.Name, ch.ProjectKey)
-		if desc := strings.TrimSpace(ch.Description); desc != "" {
-			fmt.Fprintf(&b, "频道说明: %s\n", desc)
-		}
 		if topic.Title != "" {
 			fmt.Fprintf(&b, "当前话题: [%s] %s\n", formatTopicKind(topic.Kind), topic.Title)
 		}
@@ -349,7 +346,9 @@ func buildTurnPrompt(ch Channel, topic Topic, self Member, delta []Message, stat
 		}
 	}
 
-	b.WriteString(ch.rulesText())
+	if includeRules {
+		b.WriteString(ch.rulesText())
+	}
 	if workspace != "" {
 		b.WriteString(workspace + "\n")
 	}

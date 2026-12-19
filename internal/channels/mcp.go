@@ -226,11 +226,145 @@ func (h *Hub) channelTool(remote string, t channelmcp.Ticket, c channelmcp.Call)
 	if err := ch.Collaboration.allowTool(c.Name); err != nil {
 		return zero, err
 	}
+	if c.Name == "_capabilities" {
+		return jsonResult(map[string]bool{
+			"shared_chat":      ch.Collaboration.SharedChatEnabled(),
+			"shared_workspace": ch.Collaboration.SharedWorkspaceEnabled(),
+			"shared_files":     ch.Collaboration.SharedFilesEnabled(),
+			"relay":            ch.Collaboration.Mode != "direct",
+		})
+	}
+	// Normalize consolidated 12-tool calls onto existing internal handlers.
+	deferTurnEnd := false
+	switch c.Name {
+	case "channel_messages":
+		switch strings.ToLower(strings.TrimSpace(c.Args.Mode)) {
+		case "unread":
+			c.Name = "channel_get_unread"
+		case "sync":
+			c.Name = "channel_sync"
+		case "get":
+			c.Name = "channel_get_message"
+		default:
+			c.Name = "channel_read"
+		}
+	case "workspace_get":
+		switch strings.ToLower(strings.TrimSpace(c.Args.Section)) {
+		case "conclusion":
+			c.Name = "workspace_get_conclusion"
+		case "tasks":
+			c.Name = "task_list"
+		}
+	case "workspace_note":
+		switch strings.ToLower(strings.TrimSpace(c.Args.Kind)) {
+		case "fact":
+			c.Name = "workspace_add_fact"
+		case "hypothesis":
+			c.Name = "workspace_add_hypothesis"
+		case "invalidate":
+			c.Name = "workspace_invalidate"
+		case "conclusion":
+			c.Name = "workspace_add_evidence"
+			c.Args.Text = "结论：" + c.Args.Text
+		default:
+			c.Name = "workspace_add_evidence"
+		}
+	case "member_dispatch":
+		switch strings.ToLower(strings.TrimSpace(c.Args.Mode)) {
+		case "notify":
+			c.Name = "member_notify"
+		case "assign":
+			c.Name = "member_assign"
+			deferTurnEnd = !c.Args.Immediate
+		default:
+			c.Name = "member_ask"
+			deferTurnEnd = !c.Args.Immediate
+		}
+	case "task_report":
+		switch strings.ToLower(strings.TrimSpace(c.Args.Status)) {
+		case "complete":
+			c.Name = "task_complete"
+		case "block":
+			c.Name = "task_block"
+		case "decision":
+			c.Name = "task_request_decision"
+		default:
+			c.Name = "task_update"
+		}
+	case "artifact_publish":
+		if strings.EqualFold(strings.TrimSpace(c.Args.Kind), "patch") {
+			c.Name = "change_publish"
+		}
+	case "artifact_read":
+		switch strings.ToLower(strings.TrimSpace(c.Args.Action)) {
+		case "list":
+			if c.Args.PatchesOnly {
+				c.Name = "change_list"
+			} else {
+				c.Name = "artifact_list"
+			}
+		case "diff":
+			c.Name = "artifact_diff"
+		case "download":
+			c.Name = "artifact_download"
+		case "image":
+			c.Name = "image_read"
+		default:
+			c.Name = "artifact_read"
+		}
+	case "verify":
+		if strings.EqualFold(strings.TrimSpace(c.Args.Action), "report") {
+			c.Name = "verify_report"
+		} else {
+			c.Name = "verify_request"
+		}
+	}
+	if err := ch.Collaboration.allowTool(c.Name); err != nil {
+		return zero, err
+	}
 	a := c.Args
 	switch c.Name {
 	case "channel_read", "channel_sync", "channel_get_unread", "channel_get_message":
 		return s.events(topic, mid, c.Name, a)
 	case "channel_search":
+		if strings.EqualFold(strings.TrimSpace(a.Scope), "channel") {
+			var parts []string
+			if items, err := s.SearchChannelKnowledge(ch.ID, a.Text, 20); err == nil {
+				for _, it := range items {
+					parts = append(parts, fmt.Sprintf("[知识·%s] %s: %s", it.Kind.Label(), it.Title, it.Content))
+				}
+			}
+			q := strings.ToLower(strings.TrimSpace(a.Text))
+			rows, err := s.db.Query(
+				`SELECT t.title, m.id, m.work_json FROM channel_messages m
+				 JOIN channel_topics t ON t.id = m.topic_id
+				 WHERE m.channel_id=? AND m.status='done' AND m.work_json<>''
+				 ORDER BY m.id DESC LIMIT 200`, ch.ID,
+			)
+			if err == nil {
+				for rows.Next() {
+					var title, raw string
+					var id int64
+					if rows.Scan(&title, &id, &raw) != nil {
+						continue
+					}
+					var wt WorkTurn
+					if json.Unmarshal([]byte(raw), &wt) != nil {
+						continue
+					}
+					for _, n := range wt.Notes {
+						if n.Kind != "结论" {
+							continue
+						}
+						if q == "" || strings.Contains(strings.ToLower(title+" "+n.Text), q) {
+							parts = append(parts, fmt.Sprintf("[话题:%s #%d 结论] %s", title, id, n.Text))
+						}
+					}
+				}
+				rows.Close()
+			}
+			return channelmcp.Result{Text: strings.Join(parts, "\n")}, nil
+		}
 		text, err := s.searchShared(topic, a.Text, ch.Collaboration)
 		return channelmcp.Result{Text: text}, err
 	case "image_read":
@@ -340,12 +474,12 @@ func (h *Hub) channelTool(remote string, t channelmcp.Ticket, c channelmcp.Call)
 	if top.Status == TopicResolved {
 		return zero, errors.New("topic resolved")
 	}
-	return h.postTool(ch, top, m, t, c, preflight)
+	return h.postTool(ch, top, m, t, c, preflight, deferTurnEnd)
 }
 
 var noteKinds = map[string]string{"workspace_add_fact": "事实", "workspace_add_hypothesis": "假设", "workspace_invalidate": "排除", "workspace_add_evidence": "证据", "task_request_decision": "待决", "task_block": "阻塞", "verify_report": "证据"}
 
-func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c channelmcp.Call, preflight bool) (channelmcp.Result, error) {
+func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c channelmcp.Call, preflight, deferTurnEnd bool) (channelmcp.Result, error) {
 	var zero channelmcp.Result
 	h.finishMu.Lock()
 	var target Member
@@ -354,7 +488,11 @@ func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c c
 		h.finishMu.Unlock()
 		if msg.ID > 0 {
 			if target.ID != "" {
-				h.triggerMemberWith(context.Background(), ch.ID, top.ID, target.ID, msg.Hop+1, &msg, false)
+				if deferTurnEnd {
+					h.enqueueDeferredDispatch(ch.ID, top.ID, m.ID, target.ID, msg)
+				} else {
+					h.triggerMemberWith(context.Background(), ch.ID, top.ID, target.ID, msg.Hop+1, &msg, false)
+				}
 			}
 			h.notify(ch.ID, top.ID)
 		}
@@ -487,6 +625,9 @@ func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c c
 	msg = post
 	if file != nil {
 		return jsonResult(file)
+	}
+	if deferTurnEnd && target.ID != "" {
+		return jsonResult(map[string]any{"id": msg.ID, "published": true, "queued_until_turn_end": true})
 	}
 	return jsonResult(map[string]any{"id": msg.ID, "published": true})
 }

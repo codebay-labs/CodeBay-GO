@@ -109,6 +109,7 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	ch.LeadMemberID = remoteM.ID
+	ch.Collaboration.EnableLegacyMentionRelay = true
 	if _, err := state.channels.store.UpdateChannel(ch); err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +282,7 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 		t.Fatalf("Mac dialog id = %q, want %q", state.channels.memModalEditID, localM.ID)
 	}
 	joined := strings.Join(tt.Texts(), " | ")
-	for _, want := range []string{"@Mac", "运行权限模式", "自动审批工具调用"} {
+	for _, want := range []string{"@Mac", "运行权限模式", "启用成员"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("local member dialog missing %q; texts = %v", want, tt.Texts())
 		}
@@ -595,7 +596,7 @@ func TestChannelMemberDockOpensProfileDialog(tst *testing.T) {
 	if state.channels.memModalRole != "核心开发" || state.channels.memModalWorkDir != root {
 		tst.Fatalf("dialog form = role %q workdir %q, want alpha values", state.channels.memModalRole, state.channels.memModalWorkDir)
 	}
-	for _, want := range []string{"编辑成员", "@alpha", root, "发消息", "复制到…", "更多操作", "自动审批工具调用", "取消"} {
+	for _, want := range []string{"编辑成员", "@alpha", root, "发消息", "复制到…", "更多操作", "运行权限模式", "取消"} {
 		if !tt.HasText(want) {
 			tst.Fatalf("alpha dialog missing %q; texts = %v", want, tt.Texts())
 		}
@@ -624,7 +625,7 @@ func TestChannelMemberDockOpensProfileDialog(tst *testing.T) {
 	if state.channels.memModalOpen {
 		tst.Fatal("cancel should close the member dialog")
 	}
-	if tt.HasText("职责：核心开发") || tt.HasText("自动审批工具调用") {
+	if tt.HasText("职责：核心开发") || tt.HasText("运行权限模式") {
 		tst.Fatalf("closed dialog left details behind; texts = %v", tt.Texts())
 	}
 }
@@ -904,7 +905,7 @@ func TestMemberModalWideLayout(tst *testing.T) {
 	if strings.Contains(texts, t("工作环境与项目目录", "Environment & project directory")) {
 		tst.Fatalf("environment card still visible on member profile tab; texts = %s", texts)
 	}
-	if !strings.Contains(texts, t("受底部「自动审批工具调用」开关约束", "governed by the Auto-approve switch below")) {
+	if !strings.Contains(texts, t("受「运行权限模式」约束", "governed by Permission mode")) {
 		tst.Fatalf("exec member type hint missing; texts = %s", texts)
 	}
 	if err := tt.Click(t("判断型（只读与给意见）", "Judges only")); err != nil {
@@ -913,7 +914,7 @@ func TestMemberModalWideLayout(tst *testing.T) {
 	tt.Frame()
 	texts = strings.Join(tt.Texts(), " | ")
 	if !strings.Contains(texts, t("判断型默认采用只读分析策略", "Judges: read-only analysis")) ||
-		!strings.Contains(texts, t("建议关闭底部「自动审批工具调用」", "turning off Auto-approve below is recommended")) {
+		!strings.Contains(texts, t("「运行权限模式」建议保持跟随默认", "keep Permission mode at default")) {
 		tst.Fatalf("judge member type hint missing; texts = %s", texts)
 	}
 	if err := tt.Click(t("设计型（文档与方案设计）", "Designs & docs")); err != nil {

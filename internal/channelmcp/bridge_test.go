@@ -80,3 +80,23 @@ func TestChannelMCPPublishRequiresPermissionBeforeRead(t *testing.T) {
 		t.Fatal(res, calls)
 	}
 }
+
+func TestToolsFor12AndDynamicPruning(t *testing.T) {
+	all := toolsFor(&capabilities{SharedChat: true, SharedWorkspace: true, SharedFiles: true, Relay: true})
+	if len(all) != 12 {
+		t.Fatalf("expected 12 consolidated tools, got %d", len(all))
+	}
+	minimal := toolsFor(&capabilities{})
+	names := map[string]bool{}
+	for _, raw := range minimal {
+		m := raw.(map[string]any)
+		names[m["name"].(string)] = true
+	}
+	if len(names) != 3 || !names["member_list"] || !names["member_skills"] || !names["task_report"] {
+		t.Fatalf("unexpected minimal tool list: %v", names)
+	}
+	// Legacy names remain accepted by Validate for compatibility.
+	if err := Validate(Call{Name: "workspace_add_fact", Args: Args{Text: "ok"}}); err != nil {
+		t.Fatalf("legacy alias rejected: %v", err)
+	}
+}

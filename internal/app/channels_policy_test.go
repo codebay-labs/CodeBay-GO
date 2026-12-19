@@ -347,15 +347,21 @@ func TestJudgeMemberCarriesAnImplicitExecBan(tst *testing.T) {
 	}
 	fresh, _ := state.channels.store.GetChannel(ch.ID)
 	rules := memberPolicies(fresh, judge)
-	if len(rules) != 1 || rules[0].Deny != policy.CapExec {
-		tst.Fatalf("a judging member must be forbidden to execute: %+v", rules)
+	if len(rules) != 2 || rules[0].Deny != policy.CapExec || rules[1].Deny != policy.CapWrite {
+		tst.Fatalf("a judging member must be forbidden to execute and write: %+v", rules)
 	}
-	if rules[0].Reroute == "" {
-		tst.Fatal("the denial must name a member that can do the work")
+	for _, r := range rules {
+		if r.Reroute == "" {
+			tst.Fatal("the denial must name a member that can do the work")
+		}
 	}
 	caps, text := policy.Classify("ls", "execute", nil)
 	if policy.Check(rules, judge.Remote, caps, text) == nil {
 		tst.Fatal("a judging member's command was allowed")
+	}
+	writeCaps, writeText := policy.Classify("Edit", "edit", nil)
+	if policy.Check(rules, judge.Remote, writeCaps, writeText) == nil {
+		tst.Fatal("a judging member's file edit was allowed")
 	}
 	// An executing member on the same machine is unaffected.
 	if len(memberPolicies(fresh, mac)) != 0 {
@@ -370,8 +376,14 @@ func TestJudgeMemberCarriesAnImplicitExecBan(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	fresh, _ = state.channels.store.GetChannel(ch.ID)
-	if rules := memberPolicies(fresh, design); len(rules) != 0 {
-		tst.Fatalf("a design member must keep file tools, got %+v", rules)
+	designRules := memberPolicies(fresh, design)
+	docCaps, docText := policy.Classify("Write", "edit", nil)
+	if r := policy.CheckPaths(designRules, design.Remote, docCaps, docText, []string{"docs/design.md"}); r != nil {
+		tst.Fatalf("a design member must be allowed to write docs, got %+v", r)
+	}
+	codeCaps, codeText := policy.Classify("Edit", "edit", nil)
+	if r := policy.CheckPaths(designRules, design.Remote, codeCaps, codeText, []string{"internal/app/app.go"}); r == nil {
+		tst.Fatalf("a design member must not edit business code, got %+v", designRules)
 	}
 }
 
@@ -452,5 +464,29 @@ func TestSettledTopicStopsReVerifying(tst *testing.T) {
 	got, _ := state.channels.store.GetTopic(top.ID)
 	if got.Verify.State != channels.VerifyPass {
 		tst.Fatalf("a settled topic was re-checked: %+v", got.Verify)
+	}
+}
+
+func TestChannelDraftTargetsMatchesRouteAndReadOnlyToggle(tst *testing.T) {
+	state, ch, vm, mac := policyTestApp(tst, nil)
+	ch.LeadMemberID = vm.ID
+	ch.Collaboration.RoutesCustomized = true
+	ch.Collaboration.Routes = []channels.TaskRoute{
+		{Key: string(channels.RoleBuild), Name: "编译验收", Keywords: []string{"打包"}, MemberID: mac.ID},
+	}
+	ch, err := state.channels.store.UpdateChannel(ch)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	targets := state.channelDraftTargets(ch, "帮我打包一下", nil)
+	if len(targets) != 1 || targets[0].ID != mac.ID {
+		tst.Fatalf("expected preview targets to match keyword route (%s), got %+v", mac.ID, targets)
+	}
+	top := ch.Topics[0]
+	top.ExecMode = "read_only"
+	state.saveTopicQuickUpdate(top)
+	saved, err := state.channels.store.GetTopic(top.ID)
+	if err != nil || saved.ExecMode != "read_only" {
+		tst.Fatalf("ExecMode did not persist: %+v %v", saved, err)
 	}
 }

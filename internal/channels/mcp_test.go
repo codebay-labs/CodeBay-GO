@@ -206,3 +206,60 @@ func TestChannelMCPMessageScopeAndPromptContext(t *testing.T) {
 	}
 	_ = b
 }
+
+func TestChannelMCPConsolidatedAliasesAndDeferredDispatch(t *testing.T) {
+	h, d, ch, top, a, b := team(t)
+	ctx := context.Background()
+	h.SendUserMessageWithMentions(ctx, ch.ID, top.ID, "执行", []string{a.ID}, nil)
+	d.pop()
+	ticket := channelmcp.Ticket{ID: SessionKey(ch.ID, top.ID, a.ID), Turn: h.MemberStatus(ch.ID, top.ID, a.ID).ActiveMsgID}
+
+	// _capabilities reports active channel permissions.
+	capsRes := h.ChannelTool("", ticket, channelmcp.Call{Name: "_capabilities"})
+	if capsRes.Error != "" || !strings.Contains(capsRes.Text, `"shared_chat":true`) {
+		t.Fatalf("_capabilities = %+v", capsRes)
+	}
+
+	// Consolidated aliases work end-to-end.
+	if r := h.ChannelTool("", ticket, channelmcp.Call{Name: "channel_messages", Args: channelmcp.Args{Mode: "recent"}}); r.Error != "" {
+		t.Fatalf("channel_messages failed: %s", r.Error)
+	}
+	if r := h.ChannelTool("", ticket, channelmcp.Call{Name: "workspace_note", Args: channelmcp.Args{Kind: "fact", Text: "关键事实"}}); r.Error != "" {
+		t.Fatalf("workspace_note failed: %s", r.Error)
+	}
+	if r := h.ChannelTool("", ticket, channelmcp.Call{Name: "artifact_read", Args: channelmcp.Args{Action: "list"}}); r.Error != "" {
+		t.Fatalf("artifact_read list failed: %s", r.Error)
+	}
+
+	// Default member_dispatch defers downstream wake-up until turn completion.
+	disp := h.ChannelTool("", ticket, channelmcp.Call{Name: "member_dispatch", Args: channelmcp.Args{Target: b.Handle, Text: "请复核", Mode: "ask"}})
+	if disp.Error != "" || !strings.Contains(disp.Text, `"queued_until_turn_end":true`) {
+		t.Fatalf("deferred dispatch unexpected: %+v", disp)
+	}
+	if _, ok := d.pop(); ok {
+		t.Fatal("deferred dispatch fired before OnTurnDone")
+	}
+	h.OnTurnDone(ctx, ch.ID, top.ID, a.ID, "本轮完成")
+	req, ok := d.pop()
+	if !ok || req.Member.ID != b.ID {
+		t.Fatalf("expected deferred target %s after OnTurnDone, got ok=%v req=%+v", b.ID, ok, req)
+	}
+
+	// immediate=true wakes downstream immediately without waiting for OnTurnDone.
+	h.OnTurnDone(ctx, ch.ID, top.ID, b.ID, "复核完")
+	h.SendUserMessageWithMentions(ctx, ch.ID, top.ID, "加急", []string{a.ID}, nil)
+	d.pop()
+	ticket2 := channelmcp.Ticket{ID: SessionKey(ch.ID, top.ID, a.ID), Turn: h.MemberStatus(ch.ID, top.ID, a.ID).ActiveMsgID}
+	imm := h.ChannelTool("", ticket2, channelmcp.Call{Name: "member_dispatch", Args: channelmcp.Args{Target: b.Handle, Text: "立刻核对", Mode: "assign", Immediate: true}})
+	if imm.Error != "" || strings.Contains(imm.Text, `"queued_until_turn_end":true`) {
+		t.Fatalf("immediate dispatch unexpected: %+v", imm)
+	}
+	if got, ok := d.pop(); !ok || got.Member.ID != b.ID {
+		t.Fatalf("expected immediate dispatch to wake %s, got ok=%v", b.ID, ok)
+	}
+	// task_report(status="decision") logs 待决 and pauses relay.
+	rep := h.ChannelTool("", ticket2, channelmcp.Call{Name: "task_report", Args: channelmcp.Args{Status: "decision", Text: "选择方案A还是B"}})
+	if rep.Error != "" {
+		t.Fatalf("task_report decision failed: %s", rep.Error)
+	}
+}

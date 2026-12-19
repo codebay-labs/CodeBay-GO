@@ -21,6 +21,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/aiapi"
 	"github.com/codebay-labs/codebay-go/internal/attention"
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
+	"github.com/codebay-labs/codebay-go/internal/channelsapi"
 	"github.com/codebay-labs/codebay-go/internal/daemon"
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/filesapi"
@@ -145,6 +146,9 @@ func Run(socket string) {
 	// Ending the agents before the socket lets clients still read the last
 	// status and exit events.
 	daemonHandler.agents.CloseAll()
+	if daemonHandler.channels != nil {
+		daemonHandler.channels.Close()
+	}
 	// Hanging up the PTYs before the socket lets clients still read the EXIT frame.
 	host.CloseAll()
 	srv.Close()
@@ -166,12 +170,13 @@ func tickLoop(reg *daemon.Registry, stop <-chan struct{}) {
 // handler speaks the daemon's protocol: JSON for control, raw bytes for the
 // data plane.
 type handler struct {
-	reg    *daemon.Registry
-	host   *daemon.Host
-	rpc    *rpc.Registry
-	hub    *rpc.Hub
-	agents *acpservice.Service
-	stop   func()
+	reg      *daemon.Registry
+	host     *daemon.Host
+	rpc      *rpc.Registry
+	hub      *rpc.Hub
+	agents   *acpservice.Service
+	channels *channelsapi.Service
+	stop     func()
 
 	mu    sync.Mutex
 	conns map[string]*connState
@@ -252,7 +257,12 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 
 	// ACP sessions: the agent runs in this daemon so closing the window does
 	// not end a conversation, the same promise a terminal session makes.
-	h.agents = acpservice.New(func(kind string, payload any) { h.broadcast(kind, payload) })
+	h.agents = acpservice.New(func(kind string, payload any) {
+		if h.channels != nil {
+			h.channels.OnAgentEvent(kind, payload)
+		}
+		h.broadcast(kind, payload)
+	})
 	h.rpc.Register(channelmcp.Method, h.agents.MCP.Exchange)
 	h.rpc.Register(protocol.MethodAgentStart, h.agents.Start)
 	h.rpc.Register(protocol.MethodAgentPrompt, h.agents.Prompt)
@@ -378,7 +388,9 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		return map[string]any{"id": body.ID, "seconds": body.Seconds}, nil
 	})
 
+	var gitWrites *gitwriteapi.Service
 	if writes, err := gitwriteapi.New(); err == nil {
+		gitWrites = writes
 		h.rpc.Register(protocol.MethodGitStage, writes.Stage)
 		h.rpc.Register(protocol.MethodGitUnstage, writes.Unstage)
 		h.rpc.Register(protocol.MethodGitCommit, writes.Commit)
@@ -399,7 +411,9 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 
 	// Git is optional: a machine without git still serves sessions, and only
 	// these methods report the missing executable.
+	var gitReads *gitapi.Service
 	if git, err := gitapi.New(); err == nil {
+		gitReads = git
 		h.rpc.Register("git.run", git.Run)
 		h.rpc.Register("git.repos", git.Repos)
 		h.rpc.Register(protocol.MethodGitStatus, git.Status)
@@ -408,6 +422,20 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		h.rpc.Register(protocol.MethodWorkspacesList, git.Worktrees)
 	} else {
 		fmt.Fprintln(os.Stderr, "daemon: git reads disabled:", err)
+	}
+
+	if chSvc, err := channelsapi.New(channelsapi.Options{
+		DBPath:    paths.ChannelsDB(),
+		Agents:    h.agents,
+		GitRead:   gitReads,
+		GitWrite:  gitWrites,
+		Settings:  settingsStore,
+		Broadcast: h.broadcast,
+	}); err == nil {
+		h.channels = chSvc
+		chSvc.Register(h.rpc)
+	} else {
+		fmt.Fprintln(os.Stderr, "daemon: channels service disabled:", err)
 	}
 	return h
 }

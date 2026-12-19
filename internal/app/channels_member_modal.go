@@ -86,6 +86,7 @@ func (a *App) applyMemberReuseToModal(st *channelsState, src channels.Member, sr
 	st.memModalAvatar = src.Avatar
 	st.memModalAgent = src.AgentKind
 	st.memModalModel = src.Model
+	st.memModalThought = src.ThoughtLevel
 	st.memModalMode = src.PermissionMode
 	st.memModalRoleKind = channels.NormalizeRoleKind(src.RoleKind)
 	st.memModalRoleCustom = ""
@@ -237,6 +238,39 @@ func (a *App) memberModalHeader(st *channelsState, closeModal func(), compact bo
 			ui.PopoverMenuButton(t("复用已有成员", "Reuse member"), func(menu *ui.Menu) {
 				menu.MaxWidth(320)
 				count := 0
+				if st.store != nil {
+					if profiles, err := st.store.ListMemberProfiles(); err == nil && len(profiles) > 0 {
+						menu.Item(t("全局成员档案", "Global profiles")).Disabled(true)
+						for _, prof := range profiles {
+							pr := prof
+							menu.Item("★ " + pr.Name).ID("mem-profile:" + pr.ID).OnClick(func() {
+								target := a.memberModalTargetChannel(st)
+								st.memModalProfileID = pr.ID
+								st.memModalHandle = uniqueMemberHandleInChannel(target, pr.Name)
+								st.memModalDisplay = pr.Name
+								st.memModalAvatar = pr.Avatar
+								st.memModalAgent = pr.AgentKind
+								st.memModalModel = pr.Model
+								st.memModalThought = pr.ThoughtLevel
+								st.memModalMode = pr.PermissionMode
+								st.memModalRoleKind = channels.NormalizeRoleKind(pr.RoleKind)
+								st.memModalKind = channels.NormalizeMemberKind(pr.Kind)
+								st.memModalRemote = pr.Remote
+								st.memModalWorkDir = pr.WorkDir
+								st.memModalRole = pr.Role
+								st.memModalPersona = pr.Persona
+								st.resetMemberPreferences(pr.SkillMode)
+								st.memModalSkills = strings.Join(pr.Skills, ", ")
+								st.memModalAutoApprove = pr.AutoApprove
+								st.memModalReuseNotice = fmt.Sprintf(t("同步自全局档案「%s」；修改的字段将作为本频道覆写保留。", "Synced from global profile %q; edited fields become channel overrides."), pr.Name)
+								a.resetMemberAgentDiscovery(st)
+								a.resetMemberSkillDiscovery(st)
+							})
+							count++
+						}
+						menu.Separator()
+					}
+				}
 				for _, ch := range a.channels.list {
 					for _, mem := range ch.Members {
 						label := fmt.Sprintf("#%s · %s (@%s)", ch.Name, mem.Label(), mem.Handle)
@@ -328,6 +362,24 @@ func (a *App) memberModalActions(st *channelsState, ch channels.Channel, m chann
 	})
 	ui.MenuButton(t("更多操作", "More"), func(menu *ui.Menu) {
 		menu.MaxWidth(260)
+		if st.memModalProfileID == "" && st.store != nil {
+			menu.Item(t("存为全局档案", "Save as global profile")).ID("mem-more:promote").OnClick(func() {
+				prof, updated, err := st.store.PromoteMemberToProfile(m.ID, m.Label())
+				if err != nil {
+					st.memModalErr = err.Error()
+					return
+				}
+				st.memModalProfileID = updated.ProfileID
+				a.refreshChannelsCache(ch.ID, st.activeTopicID)
+				c.AddToast(ui.Toast{
+					ID:      "channel-member-profile",
+					Title:   fmt.Sprintf(t("已保存全局档案「%s」", "Saved global profile %q"), prof.Name),
+					Type:    "success",
+					Timeout: 3 * time.Second,
+				})
+			})
+			menu.Separator()
+		}
 		menu.Item(t("重置当前话题会话", "Reset session in this topic")).ID("mem-more:reset").OnClick(func() {
 			if topicID := a.memberModalTopicID(st, ch); topicID != "" && st.hub != nil {
 				_ = st.hub.ResetTopicMember(ch.ID, topicID, m.ID)
@@ -560,6 +612,7 @@ func (a *App) syncMemberAgentSelection(st *channelsState) {
 	previous := st.memModalAgent
 	st.memModalAgent = string(available[0])
 	st.memModalModel = ""
+	st.memModalThought = ""
 	st.memModalMode = ""
 	st.memModalAgentNotice = a.memberAgentFallbackNotice(st, previous, available[0])
 }
@@ -767,6 +820,7 @@ func (a *App) memberModalAgentCard(st *channelsState, width float32) {
 						if enabled {
 							if !selected {
 								st.memModalModel = ""
+								st.memModalThought = ""
 								st.memModalMode = ""
 							}
 							st.memModalAgent = kind
@@ -827,6 +881,23 @@ func (a *App) memberModalIdentityCard(st *channelsState) {
 						// says nothing about tools, so the owner's choice stands.
 						if slices.Contains(channels.RoleKinds, role) {
 							st.memModalKind = role.SuggestedKind()
+							if st.memModalEditID == "" && strings.TrimSpace(st.memModalModel) == "" {
+								cat := a.memberCatalog(st, st.memberEndpoint())
+								if mVal, tVal := matchDefaultModelForRole(role, cat.models, cat.thoughts); mVal != "" {
+									st.memModalModel = mVal
+									if strings.TrimSpace(st.memModalThought) == "" && tVal != "" {
+										tOpts := catalogThoughtsForModel(st.memberOptions.catalog, mVal)
+										if len(tOpts) == 0 {
+											tOpts = cat.thoughts
+										}
+										if _, picked := matchDefaultModelForRole(role, nil, tOpts); picked != "" {
+											st.memModalThought = picked
+										} else {
+											st.memModalThought = tVal
+										}
+									}
+								}
+							}
 						}
 					})
 				}
@@ -910,13 +981,13 @@ func (a *App) memberModalIdentityCard(st *channelsState) {
 					t("只读分析、方案评审，不改仓库", "Read-only analysis and review"))
 			})
 			tint := p.Green
-			hint := t("产能型可改代码、执行命令与构建，受底部「自动审批工具调用」开关约束。",
-				"Executes: edits files, runs commands and builds, governed by the Auto-approve switch below.")
+			hint := t("产能型可改代码、执行命令与构建，受「运行权限模式」约束。",
+				"Executes: edits files, runs commands and builds, governed by Permission mode.")
 			switch st.memModalKind {
 			case channels.MemberJudge:
 				tint = p.Brand
-				hint = t("判断型默认采用只读分析策略，不改文件、不执行命令；建议关闭底部「自动审批工具调用」。",
-					"Judges: read-only analysis, no edits or commands; turning off Auto-approve below is recommended.")
+				hint = t("判断型默认采用只读分析策略，不改文件、不执行命令；「运行权限模式」建议保持跟随默认。",
+					"Judges: read-only analysis, no edits or commands; keep Permission mode at default.")
 			case channels.MemberDesign:
 				tint = p.Cyan
 				hint = t("设计型负责文档、架构/前端/API 设计等方案产出，可写文档与设计稿；不执行编译测试或改业务代码，落地请 @ 产能型成员。",
@@ -1329,6 +1400,18 @@ func (a *App) memberModalTabs(st *channelsState) {
 	})
 }
 
+func (st *channelsState) memberModalScroll(tab int) *ui.ScrollState {
+	if st.memModalScroll == nil {
+		st.memModalScroll = map[int]*ui.ScrollState{}
+	}
+	scroll := st.memModalScroll[tab]
+	if scroll == nil {
+		scroll = ui.NewScrollState()
+		st.memModalScroll[tab] = scroll
+	}
+	return scroll
+}
+
 // Only the form scrolls. The member and the pending changes stay in view.
 func (a *App) channelMemberModal(open *ui.Signal[bool], panel ui.Element) {
 	c := ui.Current()
@@ -1352,6 +1435,47 @@ func (a *App) channelMemberModal(open *ui.Signal[bool], panel ui.Element) {
 			a.memberModalHeader(st, closeModal, compact)
 			a.memberModalTabs(st)
 			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(p.Separator))
+			if st.memModalProfileID != "" && st.memModalEditID != "" {
+				ui.Row().Key("mem-profile-bar").Style(s.Width(s.Fill), s.Padding(7, 16), s.Gap(8), s.Align(s.Center), s.Background(hexaAlpha(p.Brand, 0.06))).Children(func() {
+					ui.Text(t("同步自全局档案", "Synced from global profile")).Style(s.FontSize(10.5), s.FontWeight(600), s.TextColor(p.Brand), s.Grow(1))
+					ui.Button(t("同步回档案", "Push to profile")).Style(s.Height(22), s.FontSize(10)).OnClick(func() {
+						if st.store == nil {
+							return
+						}
+						prof, err := st.store.GetMemberProfile(st.memModalProfileID)
+						if err != nil {
+							st.memModalErr = err.Error()
+							return
+						}
+						prof.Name = strings.TrimSpace(st.memModalDisplay)
+						if prof.Name == "" {
+							prof.Name = st.memModalHandle
+						}
+						prof.Avatar = st.memModalAvatar
+						prof.AgentKind = st.memModalAgent
+						prof.Model = strings.TrimSpace(st.memModalModel)
+						prof.ThoughtLevel = strings.TrimSpace(st.memModalThought)
+						prof.PermissionMode = st.memModalMode
+						prof.Kind = st.memModalKind
+						prof.RoleKind = st.memModalRoleKind
+						prof.Remote = strings.TrimSpace(st.memModalRemote)
+						prof.WorkDir = strings.TrimSpace(st.memModalWorkDir)
+						prof.Role = strings.TrimSpace(st.memModalRole)
+						prof.Persona = st.memModalPersona
+						prof.SkillMode = st.memSkillMode
+						prof.Skills = splitSkillsInput(st.memModalSkills)
+						prof.AutoApprove = st.memModalAutoApprove
+						if _, err := st.store.UpdateMemberProfile(prof); err != nil {
+							st.memModalErr = err.Error()
+							return
+						}
+						a.refreshChannelsCache(st.memModalChannelID, st.activeTopicID)
+					})
+					ui.Button(t("解除同步", "Detach")).Style(s.Height(22), s.FontSize(10)).OnClick(func() {
+						st.memModalProfileID = ""
+					})
+				})
+			}
 			if st.memModalReuseNotice != "" {
 				ui.Row().Style(s.Width(s.Fill), s.Padding(7, 16), s.Gap(6), s.Align(s.Center), s.Background(hexaAlpha(p.Brand, 0.07))).Children(func() {
 					ui.Box().Style(s.Width(5), s.Height(5), s.Radius(3), s.Background(p.Brand), s.NoShrink(true))
@@ -1359,7 +1483,7 @@ func (a *App) channelMemberModal(open *ui.Signal[bool], panel ui.Element) {
 				})
 			}
 
-			ui.ScrollView().Key(fmt.Sprintf("mem-tab-scroll:%d", st.memModalTab)).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+			ui.ScrollView().Key(fmt.Sprintf("mem-tab-scroll:%d", st.memModalTab)).TrackScroll(st.memberModalScroll(st.memModalTab)).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(18, 20), s.Gap(18)).Children(func() {
 					switch st.memModalTab {
 					case 1:
@@ -1406,16 +1530,6 @@ func (a *App) channelMemberModal(open *ui.Signal[bool], panel ui.Element) {
 					ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
 						a.switchControl(&st.memModalEnabled, a.notifyChannelsUI)
 						ui.Text(t("启用成员", "Enabled")).Style(s.FontSize(11), s.FontWeight(500), s.TextColor(p.Ink))
-					})
-					ui.Box().Style(s.Width(1), s.Height(14), s.Background(p.Separator))
-					ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
-						a.switchControl(&st.memModalAutoApprove, a.notifyChannelsUI)
-						ui.Text(t("自动审批工具调用", "Auto-approve tool calls")).Style(s.FontSize(11), s.FontWeight(500), s.TextColor(p.Ink)).Tooltip(t("仅自动选择允许一次。频道禁令仍生效，交互提问仍需回答。", "Approves one-time tool requests only. Rules still apply and interactive questions need a reply."))
-						if st.memModalAutoApprove {
-							ui.Row().Style(s.Height(16), s.Padding(0, 5), s.Radius(4), s.Background(hexaAlpha(p.Amber, 0.16)), s.Align(s.Center)).Children(func() {
-								ui.Text(t("单次放行", "Once per call")).Style(s.FontSize(8.5), s.FontWeight(600), s.TextColor(p.Amber))
-							})
-						}
 					})
 				})
 				ui.Row().Style(s.Grow(1), s.Gap(8), s.Justify(s.End), s.Align(s.Center)).Children(func() {

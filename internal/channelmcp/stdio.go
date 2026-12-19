@@ -12,48 +12,86 @@ import (
 	"time"
 )
 
-type spec struct{ name, desc, fields string }
+type spec struct{ name, desc, fields, cap string }
 
+// specs is the compact 12-tool orthogonal surface exposed in tools/list.
 var specs = []spec{
-	{"channel_read", "Read recent topic messages. With after, read forward by publication cursor.", "after? limit?"},
-	{"channel_get_unread", "Read messages after your acknowledged turn. Does not advance the cursor.", "limit?"},
-	{"channel_get_message", "Read a specific message by ID, including image references.", "id"},
-	{"channel_search", "Search the topic by keyword or #ID.", "text"},
-	{"channel_reply", "Post a public update quoting a message. No wake-up.", "id text"},
-	{"channel_sync", "Read ordered messages, evidence and artifacts after an event cursor. Set wait to long poll (seconds, max 20).", "after? limit? wait?"},
-	{"workspace_get", "Read the current shared findings, scope, digest and tasks.", ""},
-	{"workspace_add_fact", "Publish a sourced finding to this topic.", "text"},
-	{"workspace_add_hypothesis", "Publish a hypothesis to investigate.", "text"},
-	{"workspace_invalidate", "Withdraw a finding or hypothesis by source message ID with a reason.", "id text"},
-	{"workspace_add_evidence", "Share an evidence summary. For local files use artifact_publish.", "text"},
-	{"workspace_get_conclusion", "Read the current digest and conclusions.", ""},
-	{"member_list", "List enabled members and capabilities.", ""},
-	{"member_skills", "Look up one member’s recommended skills and descriptions by handle. Optional text filters skills.", "target text?"},
-	{"member_status", "Read member activity and pending counts.", ""},
-	{"member_notify", "Notify a member in the log without starting work.", "target text"},
-	{"member_ask", "Request a specific answer from a member. Do not repeat requests.", "target text"},
-	{"member_assign", "Delegate one action to another member.", "target text"},
-	{"task_list", "Read current tasks and blockers.", ""},
-	{"task_create", "Assign a new task. The dispatch message ID identifies it.", "target text"},
-	{"task_update", "Post progress on your assigned task by dispatch ID.", "id text"},
-	{"task_complete", "Record your result for a dispatch ID.", "id text"},
-	{"task_block", "Record a blocker on your current task and stop relays.", "text"},
-	{"task_request_decision", "Ask the owner once and stop relays.", "text"},
-	{"artifact_publish", "Publish a non-hidden file from your project, up to 16 MiB. Reuse name to version your own file.", "path name? text?"},
-	{"artifact_list", "List shared file versions, authors, hashes and descriptions.", ""},
-	{"artifact_read", "Read a file version by numeric artifact ID. Text, image or base64.", "id version?"},
-	{"artifact_download", "Save a file to codebay-inbox/<path> on this machine. Supply a new basename only.", "id path version?"},
-	{"artifact_diff", "Compare a text version to the preceding version.", "id version?"},
-	{"change_publish", "Share an existing unified Git diff or patch from your project, without applying it.", "path name? text?"},
-	{"change_list", "List delivered patches with versions and hashes.", ""},
-	{"verify_request", "Ask a member to verify an exact patch version by artifact ID. No automatic apply.", "target id version? text"},
-	{"verify_report", "Report pass, fail or blocked for your assigned verification dispatch ID, with evidence.", "id status text"},
-	{"image_read", "Read a chat image by message ID and 1-based image index in version.", "id version?"},
+	{"channel_messages", "Read topic messages. mode: recent|unread|sync|get. Use wait (max 20s) for sync long polling.", "mode? id? after? limit? wait?", "chat"},
+	{"channel_search", "Search messages or channel knowledge by keyword or #ID. scope: topic|channel.", "text scope?", "chat"},
+	{"channel_reply", "Post a public update quoting a message. No wake-up.", "id text", "chat"},
+	{"workspace_get", "Read shared findings, scope, digest and tasks. section: all|conclusion|tasks.", "section?", "workspace"},
+	{"workspace_note", "Record or withdraw a workspace note. kind: fact|hypothesis|evidence|invalidate|conclusion.", "kind text id?", "workspace"},
+	{"member_list", "List enabled members with status, queue counts and capabilities.", "", ""},
+	{"member_skills", "Look up one member's recommended skills and descriptions by handle.", "target text?", ""},
+	{"member_dispatch", "Send a request/assignment/notification to another member. mode: ask|assign|notify. Defaults to turn-end commit unless immediate=true.", "target text mode? immediate?", "relay"},
+	{"task_report", "Report task progress or stop relay. status: update|complete|block|decision.", "status text id?", ""},
+	{"artifact_publish", "Publish a project file or unified patch (up to 16 MiB). kind: file|patch.", "path kind? name? text?", "files"},
+	{"artifact_read", "List, read, diff, download or fetch image artifacts. action: list|read|diff|download|image.", "action? id? version? path? patches_only?", "files"},
+	{"verify", "Request or report patch verification. action: request|report.", "action id target? version? status? text", "files"},
 }
 
-func tools() []any {
+// legacySpecs retains validation for the pre-consolidation tool names without
+// advertising them in tools/list.
+var legacySpecs = []spec{
+	{"channel_read", "", "after? limit?", "chat"},
+	{"channel_get_unread", "", "limit?", "chat"},
+	{"channel_get_message", "", "id", "chat"},
+	{"channel_sync", "", "after? limit? wait?", "chat"},
+	{"workspace_add_fact", "", "text", "workspace"},
+	{"workspace_add_hypothesis", "", "text", "workspace"},
+	{"workspace_invalidate", "", "id text", "workspace"},
+	{"workspace_add_evidence", "", "text", "workspace"},
+	{"workspace_get_conclusion", "", "", "workspace"},
+	{"member_status", "", "", ""},
+	{"member_notify", "", "target text", "relay"},
+	{"member_ask", "", "target text", "relay"},
+	{"member_assign", "", "target text", "relay"},
+	{"task_list", "", "", "workspace"},
+	{"task_create", "", "target text", "relay"},
+	{"task_update", "", "id text", ""},
+	{"task_complete", "", "id text", ""},
+	{"task_block", "", "text", ""},
+	{"task_request_decision", "", "text", ""},
+	{"artifact_list", "", "", "files"},
+	{"artifact_download", "", "id path version?", "files"},
+	{"artifact_diff", "", "id version?", "files"},
+	{"change_publish", "", "path name? text?", "files"},
+	{"change_list", "", "", "files"},
+	{"verify_request", "", "target id version? text", "files"},
+	{"verify_report", "", "id status text", "files"},
+	{"image_read", "", "id version?", "files"},
+}
+
+type capabilities struct {
+	SharedChat      bool `json:"shared_chat"`
+	SharedWorkspace bool `json:"shared_workspace"`
+	SharedFiles     bool `json:"shared_files"`
+	Relay           bool `json:"relay"`
+}
+
+func toolsFor(caps *capabilities) []any {
 	var out []any
 	for _, s := range specs {
+		if caps != nil {
+			switch s.cap {
+			case "chat":
+				if !caps.SharedChat {
+					continue
+				}
+			case "workspace":
+				if !caps.SharedWorkspace {
+					continue
+				}
+			case "files":
+				if !caps.SharedFiles {
+					continue
+				}
+			case "relay":
+				if !caps.Relay {
+					continue
+				}
+			}
+		}
 		props := map[string]any{}
 		required := []string{}
 		for _, field := range strings.Fields(s.fields) {
@@ -65,6 +103,8 @@ func tools() []any {
 			switch k {
 			case "id", "version", "limit", "after", "wait":
 				typ = "integer"
+			case "immediate", "patches_only":
+				typ = "boolean"
 			}
 			props[k] = map[string]any{"type": typ}
 		}
@@ -74,28 +114,40 @@ func tools() []any {
 }
 
 func Validate(c Call) error {
-	for _, s := range specs {
-		if s.name != c.Name {
-			continue
-		}
-		raw, _ := json.Marshal(c.Args)
-		var args map[string]any
-		_ = json.Unmarshal(raw, &args)
-		for _, field := range strings.Fields(s.fields) {
-			if !strings.HasSuffix(field, "?") && strings.TrimSpace(fmt.Sprint(args[field])) == "" {
-				return fmt.Errorf("missing %s", field)
-			}
-			if !strings.HasSuffix(field, "?") && args[field] == nil {
-				return fmt.Errorf("missing %s", field)
-			}
-			delete(args, strings.TrimSuffix(field, "?"))
-		}
-		if len(args) > 0 || c.Args.ID < 0 || c.Args.After < 0 || c.Args.Version < 0 || c.Args.Wait < 0 || len(c.Args.Text) > 32768 || len(c.Args.Name) > 256 {
-			return fmt.Errorf("invalid arguments")
-		}
+	if c.Name == "_capabilities" {
 		return nil
 	}
-	return fmt.Errorf("unknown tool %q", c.Name)
+	lookup := func(list []spec) (spec, bool) {
+		for _, s := range list {
+			if s.name == c.Name {
+				return s, true
+			}
+		}
+		return spec{}, false
+	}
+	s, ok := lookup(specs)
+	if !ok {
+		s, ok = lookup(legacySpecs)
+	}
+	if !ok {
+		return fmt.Errorf("unknown tool %q", c.Name)
+	}
+	raw, _ := json.Marshal(c.Args)
+	var args map[string]any
+	_ = json.Unmarshal(raw, &args)
+	for _, field := range strings.Fields(s.fields) {
+		if !strings.HasSuffix(field, "?") && strings.TrimSpace(fmt.Sprint(args[field])) == "" {
+			return fmt.Errorf("missing %s", field)
+		}
+		if !strings.HasSuffix(field, "?") && args[field] == nil {
+			return fmt.Errorf("missing %s", field)
+		}
+		delete(args, strings.TrimSuffix(field, "?"))
+	}
+	if len(args) > 0 || c.Args.ID < 0 || c.Args.After < 0 || c.Args.Version < 0 || c.Args.Wait < 0 || len(c.Args.Text) > 32768 || len(c.Args.Name) > 256 {
+		return fmt.Errorf("invalid arguments")
+	}
+	return nil
 }
 
 const uri = "codebay://topic/events"
@@ -149,7 +201,14 @@ func Serve(socket string, in io.Reader, out io.Writer) {
 			result = obj{"protocolVersion": v, "capabilities": obj{"tools": obj{}, "resources": obj{"subscribe": true}}, "serverInfo": obj{"name": "codebay-channel", "version": "1.0.0"}}
 		case "ping":
 		case "tools/list":
-			result = obj{"tools": tools()}
+			var caps *capabilities
+			if r := localCall(socket, Call{Name: "_capabilities"}); r.Error == "" && r.Text != "" {
+				var parsed capabilities
+				if json.Unmarshal([]byte(r.Text), &parsed) == nil {
+					caps = &parsed
+				}
+			}
+			result = obj{"tools": toolsFor(caps)}
 		case "resources/list":
 			result = obj{"resources": []obj{{"uri": uri, "name": "Channel events", "mimeType": "application/json"}}}
 		case "resources/templates/list":

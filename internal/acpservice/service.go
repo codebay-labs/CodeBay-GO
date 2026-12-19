@@ -67,6 +67,9 @@ type StartParams struct {
 	// Model is the config value the session must run on, applied once the agent
 	// advertises its options. Empty leaves the agent's own choice.
 	Model string `json:"model,omitempty"`
+	// ThoughtLevel is the reasoning-effort config value applied after Model once
+	// the agent advertises its options. Empty leaves the agent's own choice.
+	ThoughtLevel string `json:"thought_level,omitempty"`
 	// Restore marks a launch-time reopen: a provider that refuses the id
 	// fails the start instead of fabricating a replacement session.
 	Restore     bool               `json:"restore,omitempty"`
@@ -76,9 +79,10 @@ type StartParams struct {
 	// PolicyHost is the host they were written for. They outrank AutoApprove and
 	// the agent's own permission modes: a rule is a person's decision, not a
 	// permission prompt the user can wave through.
-	Policies   []policy.Rule `json:"policies,omitempty"`
-	PolicyHost string        `json:"policy_host,omitempty"`
-	Version    string        `json:"version,omitempty"`
+	Policies     []policy.Rule `json:"policies,omitempty"`
+	TurnPolicies []policy.Rule `json:"turn_policies,omitempty"`
+	PolicyHost   string        `json:"policy_host,omitempty"`
+	Version      string        `json:"version,omitempty"`
 }
 
 // PendingPermission is a permission change scheduled to take effect at the next
@@ -103,10 +107,11 @@ type PromptParams struct {
 	ChannelAttempt string `json:"channel_attempt,omitempty"`
 	ChannelTurn    int64  `json:"channel_turn,omitempty"`
 	// A surviving channel session must use the current member setting on reuse.
-	MemberAutoApprove *bool        `json:"member_auto_approve,omitempty"`
-	ID                string       `json:"id"`
-	Text              string       `json:"text"`
-	Attachments       []Attachment `json:"attachments,omitempty"`
+	MemberAutoApprove *bool         `json:"member_auto_approve,omitempty"`
+	TurnPolicies      []policy.Rule `json:"turn_policies,omitempty"`
+	ID                string        `json:"id"`
+	Text              string        `json:"text"`
+	Attachments       []Attachment  `json:"attachments,omitempty"`
 }
 
 // ApproveParams answers one approval request.
@@ -273,6 +278,7 @@ type MetaEvent struct {
 	Jobs              []Activity         `json:"jobs,omitempty"`
 	Agents            []Activity         `json:"agents,omitempty"`
 	ImagePrompt       bool               `json:"image_prompt"`
+	MCPAttached       *bool              `json:"mcp_attached,omitempty"`
 	AutoApprove       bool               `json:"auto_approve"`
 	PendingPermission *PendingPermission `json:"pending_permission,omitempty"`
 }
@@ -352,8 +358,10 @@ type Session struct {
 	agentIx        map[string]int
 	activityInputs map[string]activityInput
 
-	policies   []policy.Rule
-	policyHost string
+	policies     []policy.Rule
+	turnPolicies []policy.Rule
+	policyHost   string
+	mcpAttached  bool
 	// policyHits keeps one report per tool call: an agent retries a denied
 	// command, and the topic must not fill with the same refusal.
 	policyHits map[string]bool
@@ -609,6 +617,7 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 		info, err = client.NewSession(initCtx, p.Cwd, servers)
 		if err != nil && len(servers) > 0 && strings.Contains(strings.ToLower(err.Error()), "mcp") {
 			s.onStderr(sess, "Agent rejected channel MCP: "+err.Error())
+			servers = nil
 			info, err = client.NewSession(initCtx, p.Cwd, nil)
 		}
 		if err != nil {
@@ -624,12 +633,13 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	sess.provider = info.SessionID
 	sess.created = !loaded
 	sess.caps = init.AgentCapabilities
+	sess.mcpAttached = len(servers) > 0
 	sess.config = info.Config
 	sess.modes = info.Modes
 	sess.currentMode = info.CurrentMode
 	sess.status = StatusReady
 	sess.mu.Unlock()
-	if err := s.applyStartModel(sess, p.Model, resumed); err != nil && loadWarning == "" {
+	if err := s.applyStartModel(sess, p.Model, p.ThoughtLevel, resumed); err != nil && loadWarning == "" {
 		loadWarning = "model not restored: " + err.Error()
 	}
 	if p.InitialPerm != nil {
@@ -649,7 +659,7 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	s.emitMeta(sess)
 
 	if p.Prompt != "" || len(p.Attachments) > 0 {
-		if err := s.prompt(sess, PromptParams{ID: sess.id, ChannelAttempt: p.ChannelAttempt, ChannelTurn: p.ChannelTurn, Text: p.Prompt, Attachments: p.Attachments}); err != nil {
+		if err := s.prompt(sess, PromptParams{ID: sess.id, ChannelAttempt: p.ChannelAttempt, ChannelTurn: p.ChannelTurn, Text: p.Prompt, Attachments: p.Attachments, TurnPolicies: p.TurnPolicies}); err != nil {
 			s.fail(sess, err.Error())
 		}
 	}
@@ -734,7 +744,7 @@ func (s *Service) onUpdate(sess *Session, u acp.Update) {
 	sess.mu.Unlock()
 	if watch {
 		tc := acp.ToolCall{
-			ToolCallID: u.ToolCallID, Title: u.Title, Kind: u.Kind, RawInput: u.RawInput,
+			ToolCallID: u.ToolCallID, Title: u.Title, Kind: u.Kind, RawInput: u.RawInput, Locations: u.Locations,
 		}
 		if rule := s.policyRefusal(sess, tc); rule != nil {
 			s.reportPolicy(sess, tc, rule, true)
@@ -862,13 +872,25 @@ type PolicyEvent struct {
 // permission setting can wave a prohibition through.
 func (s *Service) policyRefusal(sess *Session, tc acp.ToolCall) *policy.Rule {
 	sess.mu.Lock()
-	rules, host := sess.policies, sess.policyHost
+	var rules []policy.Rule
+	if len(sess.policies) > 0 || len(sess.turnPolicies) > 0 {
+		rules = make([]policy.Rule, 0, len(sess.turnPolicies)+len(sess.policies))
+		rules = append(rules, sess.turnPolicies...)
+		rules = append(rules, sess.policies...)
+	}
+	host := sess.policyHost
 	sess.mu.Unlock()
 	if len(rules) == 0 {
 		return nil
 	}
-	caps, text := policy.Classify(tc.Title, tc.Kind, tc.RawInput)
-	return policy.Check(rules, host, caps, text)
+	paths := make([]string, 0, len(tc.Locations))
+	for _, loc := range tc.Locations {
+		if loc.Path != "" {
+			paths = append(paths, loc.Path)
+		}
+	}
+	caps, text := policy.ClassifyTool(tc.Title, tc.Kind, tc.RawInput, paths)
+	return policy.CheckPaths(rules, host, caps, text, paths)
 }
 
 // reportPolicy tells the window once per tool call. The reason and the reroute
@@ -1130,6 +1152,7 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 	}
 	sess.channelAttempt = p.ChannelAttempt
 	sess.channelTurn.Store(p.ChannelTurn)
+	sess.turnPolicies = p.TurnPolicies
 	if p.MemberAutoApprove != nil && sess.channelMember() {
 		sess.autoApprove = *p.MemberAutoApprove
 	}
@@ -1195,6 +1218,7 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 	go func() {
 		result, err := client.Prompt(context.Background(), sessionID, blocks)
 		sess.mu.Lock()
+		sess.turnPolicies = nil
 		closed := sess.closed
 		wasCancelling := sess.cancelling
 		sess.cancelling = false
@@ -1380,6 +1404,23 @@ func (s *Service) SetConfig(_ context.Context, raw json.RawMessage) (any, error)
 			currentConfigValue = o.CurrentValue
 			isPermConfig = o.Category == "mode" || o.ID == "mode"
 			break
+		}
+	}
+	if !isConfig && p.ConfigID == "thought_level" {
+		if opt, ok := acp.FindConfig(sess.config, "thought_level"); ok {
+			val, matched := matchConfigOptionValue(opt, p.Value)
+			if !matched {
+				sess.mu.Unlock()
+				return map[string]any{"id": p.ID}, nil
+			}
+			p.ConfigID = opt.ID
+			p.Value = val
+			boolean = opt.Type == "boolean"
+			isConfig = true
+			currentConfigValue = opt.CurrentValue
+		} else {
+			sess.mu.Unlock()
+			return map[string]any{"id": p.ID}, nil
 		}
 	}
 	useMode := !isConfig && p.ConfigID == "mode" && len(sess.modes) > 0
@@ -1670,35 +1711,47 @@ func (s *Service) SetPolicies(_ context.Context, raw json.RawMessage) (any, erro
 	return map[string]any{"id": p.ID}, nil
 }
 
-// applyStartModel puts a session on the model it should run on: the caller's
-// explicit pick, else the one the reopened conversation last used. A model the
-// agent no longer offers is left alone, so the session keeps its own default.
-func (s *Service) applyStartModel(sess *Session, explicit string, resumed dshModel) error {
+// applyStartModel puts a session on the model and thinking effort it should run
+// on: the caller's explicit picks, else what the reopened conversation last
+// used. Options the agent no longer offers are left alone so defaults stand.
+func (s *Service) applyStartModel(sess *Session, explicitModel, explicitThought string, resumed dshModel) error {
 	sess.mu.Lock()
 	config := append([]acp.ConfigOption(nil), sess.config...)
 	sess.mu.Unlock()
-	opt, ok := acp.FindConfig(config, "model")
-	if !ok || len(opt.Options) == 0 {
-		return nil
-	}
-	value := explicit
-	if value == "" && resumed.Provider != "" && resumed.Model != "" {
-		// DSH's model value is a JSON string holding [provider, model].
-		pair, _ := json.Marshal([]string{resumed.Provider, resumed.Model})
-		quoted, _ := json.Marshal(string(pair))
-		value = string(quoted)
-	}
-	if value != "" {
-		if err := s.applyPermissionNow(sess, PendingPermission{Kind: "config", ConfigID: opt.ID, Value: value}); err != nil {
-			return err
+	if opt, ok := acp.FindConfig(config, "model"); ok && len(opt.Options) > 0 {
+		value := explicitModel
+		if value == "" && resumed.Provider != "" && resumed.Model != "" {
+			// DSH's model value is a JSON string holding [provider, model].
+			pair, _ := json.Marshal([]string{resumed.Provider, resumed.Model})
+			quoted, _ := json.Marshal(string(pair))
+			value = string(quoted)
+		}
+		if value != "" {
+			if err := s.applyPermissionNow(sess, PendingPermission{Kind: "config", ConfigID: opt.ID, Value: value}); err != nil {
+				return err
+			}
 		}
 	}
-	// The transcript records the thinking effort alongside the model; an
-	// explicit pick says nothing about it, so leave the agent's own choice.
-	if explicit == "" && resumed.Effort != "" {
+	// Reload config after any model switch: agents such as Antigravity update
+	// thought_level options to match the selected model.
+	sess.mu.Lock()
+	config = append([]acp.ConfigOption(nil), sess.config...)
+	sess.mu.Unlock()
+	if explicitThought != "" {
 		if effort, ok := acp.FindConfig(config, "thought_level"); ok {
-			quoted, _ := json.Marshal(resumed.Effort)
-			return s.applyPermissionNow(sess, PendingPermission{Kind: "config", ConfigID: effort.ID, Value: string(quoted)})
+			if val, matched := matchConfigOptionValue(effort, explicitThought); matched {
+				return s.applyPermissionNow(sess, PendingPermission{Kind: "config", ConfigID: effort.ID, Value: val})
+			}
+		}
+		return nil
+	}
+	// The transcript records the thinking effort alongside the model; an
+	// explicit model pick says nothing about it, so leave the agent's own choice.
+	if explicitModel == "" && resumed.Effort != "" {
+		if effort, ok := acp.FindConfig(config, "thought_level"); ok {
+			if val, matched := matchConfigOptionValue(effort, resumed.Effort); matched {
+				return s.applyPermissionNow(sess, PendingPermission{Kind: "config", ConfigID: effort.ID, Value: val})
+			}
 		}
 	}
 	return nil
@@ -1833,6 +1886,18 @@ func hasConfigOptionValue(opt acp.ConfigOption, value string) bool {
 		}
 	}
 	return false
+}
+
+// matchConfigOptionValue accepts either the canonical wire value or an unquoted
+// plain string when the provider stores JSON-quoted string values.
+func matchConfigOptionValue(opt acp.ConfigOption, value string) (string, bool) {
+	if hasConfigOptionValue(opt, value) {
+		return value, true
+	}
+	if quoted, err := json.Marshal(value); err == nil && hasConfigOptionValue(opt, string(quoted)) {
+		return string(quoted), true
+	}
+	return "", false
 }
 
 // Approve answers one pending permission request of a session.
@@ -2294,9 +2359,11 @@ func (s *Service) emitAttemptStatus(sess *Session, expected, message string) {
 
 func (s *Service) emitMeta(sess *Session) {
 	sess.mu.Lock()
+	mcpAttached := sess.mcpAttached
 	meta := MetaEvent{ChannelAttempt: sess.channelAttempt,
 		ID: sess.id, Config: sess.config, Modes: sess.modes, CurrentMode: sess.currentMode,
 		Usage: sess.usage, Commands: sess.commands, ImagePrompt: sess.caps.PromptCapabilities.Image,
+		MCPAttached: &mcpAttached,
 		AutoApprove: sess.autoApprove, PendingPermission: clonePendingPerm(sess.pendingPerm),
 		Jobs: sess.jobs, Agents: sess.agents,
 	}

@@ -1,0 +1,566 @@
+package channelsapi
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/codebay-labs/codebay-go/internal/acp"
+	"github.com/codebay-labs/codebay-go/internal/acpservice"
+	"github.com/codebay-labs/codebay-go/internal/channelmcp"
+	"github.com/codebay-labs/codebay-go/internal/channels"
+	"github.com/codebay-labs/codebay-go/internal/gitapi"
+	"github.com/codebay-labs/codebay-go/internal/gitwriteapi"
+	"github.com/codebay-labs/codebay-go/internal/launch"
+	"github.com/codebay-labs/codebay-go/internal/policy"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/codebay-labs/codebay-go/internal/settings"
+)
+
+// RemoteBridge lets a daemon-hosted Hub delegate turns and worktree actions for
+// SSH members to an attached remote transport (or window proxy) without
+// importing GUI packages.
+type RemoteBridge interface {
+	SendTurn(ctx context.Context, req channels.TurnRequest) error
+	CancelMember(remote, sessionKey string)
+	CloseMember(remote, sessionKey string)
+	EnsureWorktree(ctx context.Context, remote, repoDir, topicID, handle string) (repoRoot, wtPath, branch string, err error)
+	RemoveWorktree(ctx context.Context, remote, repoRoot, wtPath string, force bool) error
+}
+
+// LocalAgentRunner abstracts the in-process acpservice.Service calls used by
+// daemonDriver so unit tests can run deterministic multi-turn relays without
+// spawning external agent CLIs.
+type LocalAgentRunner interface {
+	Start(ctx context.Context, raw json.RawMessage) (any, error)
+	Prompt(ctx context.Context, raw json.RawMessage) (any, error)
+	Cancel(ctx context.Context, raw json.RawMessage) (any, error)
+	Close(ctx context.Context, raw json.RawMessage) (any, error)
+}
+
+type daemonSession struct {
+	cwd         string
+	entries     []acp.Entry
+	turnBase    int
+	turnRunning bool
+	lastStatus  string
+	attempt     string
+}
+
+type daemonDriver struct {
+	svc    *Service
+	mu     sync.Mutex
+	sess   map[string]*daemonSession
+	remote RemoteBridge
+}
+
+func newDaemonDriver(svc *Service) *daemonDriver {
+	return &daemonDriver{
+		svc:  svc,
+		sess: map[string]*daemonSession{},
+	}
+}
+
+func (d *daemonDriver) setRemote(b RemoteBridge) {
+	d.mu.Lock()
+	d.remote = b
+	d.mu.Unlock()
+}
+
+func (d *daemonDriver) getRemote() RemoteBridge {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.remote
+}
+
+func (d *daemonDriver) callJSON(ctx context.Context, fn func(context.Context, json.RawMessage) (any, error), v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	_, err = fn(ctx, raw)
+	return err
+}
+
+func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) error {
+	if strings.TrimSpace(req.Member.Remote) != "" {
+		rb := d.getRemote()
+		if rb == nil {
+			return fmt.Errorf("remote host %s is offline; open CodeBay window to connect", req.Member.Remote)
+		}
+		return rb.SendTurn(ctx, req)
+	}
+	agents := d.svc.agents
+	if agents == nil {
+		return fmt.Errorf("local agent service is unavailable")
+	}
+	effectiveCwd := strings.TrimSpace(req.EffectiveWorkDir)
+	if effectiveCwd == "" {
+		effectiveCwd = req.Member.WorkDir
+	}
+
+	d.mu.Lock()
+	s := d.sess[req.SessionKey]
+	if s == nil {
+		s = &daemonSession{}
+		d.sess[req.SessionKey] = s
+	}
+	cwdChanged := s.cwd != "" && filepath.Clean(s.cwd) != filepath.Clean(effectiveCwd)
+	s.attempt = req.Attempt
+	d.mu.Unlock()
+
+	atts := make([]acpservice.Attachment, 0, len(req.Images))
+	for _, img := range req.Images {
+		atts = append(atts, acpservice.Attachment{MimeType: img.MimeType, Data: img.Data})
+	}
+	auto := req.Member.AutoApprove
+
+	var turnPolicies []policy.Rule
+	if req.ReadOnly {
+		turnPolicies = channels.ReadOnlyTurnPolicies(req.Member.Remote)
+	}
+	if !req.ResetSession && !cwdChanged {
+		d.mu.Lock()
+		s.turnBase = len(s.entries)
+		s.turnRunning = false
+		d.mu.Unlock()
+		err := d.callJSON(ctx, agents.Prompt, acpservice.PromptParams{
+			ID:                req.SessionKey,
+			ChannelAttempt:    req.Attempt,
+			ChannelTurn:       req.MessageID,
+			Text:              req.Prompt,
+			Attachments:       atts,
+			MemberAutoApprove: &auto,
+			TurnPolicies:      turnPolicies,
+		})
+		if err == nil {
+			d.mu.Lock()
+			s.cwd = effectiveCwd
+			d.mu.Unlock()
+			return nil
+		}
+	}
+
+	_ = d.callJSON(ctx, agents.Close, map[string]any{"id": req.SessionKey, "replacing": true})
+
+	agent, err := launch.Builtin(launch.Kind(req.Member.AgentKind))
+	if err != nil {
+		return err
+	}
+	var settingsValues map[string]any
+	if d.svc.settings != nil {
+		if doc, err := d.svc.settings.Load(); err == nil {
+			settingsValues = doc.Values
+		}
+	}
+	argv, err := agent.ACPCommand(agentSettingsFromValues(settingsValues, req.Member.AgentKind))
+	if err != nil {
+		return err
+	}
+
+	d.mu.Lock()
+	s.entries = nil
+	s.turnBase = 0
+	s.turnRunning = false
+	s.cwd = effectiveCwd
+	s.lastStatus = acpservice.StatusStarting
+	d.mu.Unlock()
+
+	startParams := acpservice.StartParams{
+		ChannelAttempt: req.Attempt,
+		ChannelTurn:    req.MessageID,
+		ID:             req.SessionKey,
+		ProjectID:      "ch:" + req.Channel.ID,
+		Agent:          string(agent.Kind),
+		Cwd:            effectiveCwd,
+		Argv:           argv,
+		Title:          fmt.Sprintf("#%s / %s · %s", req.Channel.Name, req.Topic.Title, req.Member.Label()),
+		Prompt:         req.Prompt,
+		Attachments:    atts,
+		Resume:         req.ResumeSessionID,
+		Restore:        false,
+		AutoApprove:    req.Member.AutoApprove,
+		Model:          req.Member.Model,
+		ThoughtLevel:   req.Member.ThoughtLevel,
+		Policies:       channels.MemberEffectivePolicies(req.Channel, req.Member),
+		TurnPolicies:   turnPolicies,
+		PolicyHost:     req.Member.Remote,
+		Version:        "1",
+	}
+	if req.Member.PermissionMode != "" {
+		startParams.InitialPerm = &acpservice.PendingPermission{Kind: "mode", Value: req.Member.PermissionMode}
+	}
+	return d.callJSON(ctx, agents.Start, startParams)
+}
+
+func (d *daemonDriver) CancelMember(channelID, topicID, memberID string) {
+	key := channels.SessionKey(channelID, topicID, memberID)
+	if ch, err := d.svc.store.GetChannel(channelID); err == nil {
+		if m, ok := ch.MemberByID(memberID); ok && strings.TrimSpace(m.Remote) != "" {
+			if rb := d.getRemote(); rb != nil {
+				rb.CancelMember(m.Remote, key)
+			}
+			return
+		}
+	}
+	if d.svc.agents != nil {
+		_ = d.callJSON(context.Background(), d.svc.agents.Cancel, map[string]any{"id": key})
+	}
+}
+
+func (d *daemonDriver) CloseMember(channelID, topicID, memberID string) {
+	key := channels.SessionKey(channelID, topicID, memberID)
+	d.mu.Lock()
+	delete(d.sess, key)
+	d.mu.Unlock()
+	if ch, err := d.svc.store.GetChannel(channelID); err == nil {
+		if m, ok := ch.MemberByID(memberID); ok && strings.TrimSpace(m.Remote) != "" {
+			if rb := d.getRemote(); rb != nil {
+				rb.CloseMember(m.Remote, key)
+			}
+			return
+		}
+	}
+	if d.svc.agents != nil {
+		_ = d.callJSON(context.Background(), d.svc.agents.Close, map[string]any{"id": key})
+	}
+}
+
+func (d *daemonDriver) EnsureWorktree(ctx context.Context, remote, repoDir, topicID, handle string) (string, string, string, error) {
+	if strings.TrimSpace(remote) != "" {
+		rb := d.getRemote()
+		if rb == nil {
+			return "", "", "", channels.ErrNotGitRepo
+		}
+		return rb.EnsureWorktree(ctx, remote, repoDir, topicID, handle)
+	}
+	if d.svc.gitRead == nil || d.svc.gitWrite == nil {
+		return "", "", "", channels.ErrNotGitRepo
+	}
+	raw, _ := json.Marshal(map[string]any{"directory": repoDir})
+	out, err := d.svc.gitRead.Worktrees(ctx, raw)
+	if err != nil {
+		return "", "", "", channels.ErrNotGitRepo
+	}
+	b, _ := json.Marshal(out)
+	var list struct {
+		Worktrees []struct {
+			Path string `json:"path"`
+		} `json:"worktrees"`
+	}
+	if json.Unmarshal(b, &list) != nil || len(list.Worktrees) == 0 {
+		return "", "", "", channels.ErrNotGitRepo
+	}
+	repoRoot := list.Worktrees[0].Path
+	if strings.TrimSpace(repoRoot) == "" {
+		repoRoot = repoDir
+	}
+	shortTopic := channels.SanitizeWorktreeToken(topicID)
+	token := channels.SanitizeWorktreeToken(handle)
+	wtPath := filepath.Join(repoRoot, ".codebay-worktrees", shortTopic+"-"+token)
+	branch := "cb/" + shortTopic + "/" + token
+	for _, existing := range list.Worktrees {
+		if filepath.Clean(existing.Path) == filepath.Clean(wtPath) {
+			return repoRoot, wtPath, branch, nil
+		}
+	}
+	createRaw, _ := json.Marshal(map[string]any{
+		"repository_root": repoRoot,
+		"path":            wtPath,
+		"branch":          branch,
+	})
+	addedAny, err := d.svc.gitWrite.AddWorktree(ctx, createRaw)
+	if err != nil {
+		return "", "", "", err
+	}
+	addedBytes, _ := json.Marshal(addedAny)
+	var added struct {
+		RepositoryRoot string `json:"RepositoryRoot"`
+		Path           string `json:"Path"`
+		Branch         string `json:"Branch"`
+	}
+	_ = json.Unmarshal(addedBytes, &added)
+	if added.RepositoryRoot != "" {
+		repoRoot = added.RepositoryRoot
+	}
+	if added.Path != "" {
+		wtPath = added.Path
+	}
+	if added.Branch != "" {
+		branch = added.Branch
+	}
+	return repoRoot, wtPath, branch, nil
+}
+
+func (d *daemonDriver) RemoveWorktree(ctx context.Context, remote, repoRoot, wtPath string, force bool) error {
+	if strings.TrimSpace(remote) != "" {
+		rb := d.getRemote()
+		if rb == nil {
+			return fmt.Errorf("remote host %s is offline", remote)
+		}
+		return rb.RemoveWorktree(ctx, remote, repoRoot, wtPath, force)
+	}
+	if d.svc.gitWrite == nil {
+		return fmt.Errorf("git writes disabled")
+	}
+	planRaw, _ := json.Marshal(map[string]any{
+		"repository_root": repoRoot,
+		"path":            wtPath,
+		"force":           force,
+	})
+	planAny, err := d.svc.gitWrite.PlanRemoveWorktree(ctx, planRaw)
+	if err != nil {
+		return err
+	}
+	b, _ := json.Marshal(planAny)
+	var plan struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(b, &plan); err != nil || plan.Token == "" {
+		return fmt.Errorf("remove worktree plan returned empty token")
+	}
+	applyRaw, _ := json.Marshal(map[string]any{"token": plan.Token})
+	_, err = d.svc.gitWrite.Apply(ctx, applyRaw)
+	return err
+}
+
+// OnAgentEvent feeds local daemon ACP events for "chan:" sessions into the Hub.
+func (d *daemonDriver) OnAgentEvent(kind string, payload any) {
+	if kind == channelmcp.Event {
+		return
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	var head struct {
+		ID      string `json:"id"`
+		Attempt string `json:"channel_attempt"`
+	}
+	if json.Unmarshal(raw, &head) != nil || !strings.HasPrefix(head.ID, "chan:") {
+		return
+	}
+	chID, topicID, memID, ok := channels.ParseSessionKey(head.ID)
+	if !ok {
+		return
+	}
+	hub := d.svc.hub
+	if head.Attempt != "" && !hub.IsActiveAttempt(head.ID, head.Attempt) {
+		return
+	}
+	d.mu.Lock()
+	s := d.sess[head.ID]
+	if s == nil {
+		s = &daemonSession{}
+		d.sess[head.ID] = s
+	}
+	d.mu.Unlock()
+
+	switch kind {
+	case protocol.EventAgentSnapshot:
+		var e acpservice.SnapshotEvent
+		if json.Unmarshal(raw, &e) == nil {
+			d.mu.Lock()
+			s.entries = append([]acp.Entry(nil), e.Entries...)
+			s.turnBase = len(s.entries)
+			d.mu.Unlock()
+		}
+	case protocol.EventAgentEntry:
+		var e acpservice.EntryEvent
+		if json.Unmarshal(raw, &e) != nil {
+			return
+		}
+		d.mu.Lock()
+		for len(s.entries) <= e.Index {
+			s.entries = append(s.entries, acp.Entry{})
+		}
+		s.entries[e.Index] = e.Entry
+		if e.Entry.Kind == acp.EntryUser {
+			s.turnBase = e.Index + 1
+			s.turnRunning = true
+		} else if e.Index >= s.turnBase && (e.Entry.Kind == acp.EntryAgent || e.Entry.Kind == acp.EntryTool) {
+			s.turnRunning = true
+		}
+		text := collectAgentText(s.entries, s.turnBase)
+		var toolUpdate *channels.ToolSummary
+		if e.Index >= s.turnBase && e.Entry.Kind == acp.EntryTool && e.Entry.Tool != nil {
+			tl := e.Entry.Tool
+			name := strings.TrimSpace(tl.Title)
+			if name == "" {
+				name = tl.Kind
+			}
+			cmd := strings.TrimSpace(tl.Command)
+			if cmd == "" && (tl.Kind == "execute" || strings.Contains(name, "\n")) {
+				cmd = name
+			}
+			out := tl.Output
+			if len(out) > 32*1024 {
+				out = out[len(out)-32*1024:]
+			}
+			toolUpdate = &channels.ToolSummary{
+				CallID: tl.ID, Name: name, Kind: tl.Kind, Status: tl.Status,
+				Detail: cmd, Command: cmd, Output: out, StartedMs: tl.StartedMs, EndedMs: tl.EndedMs,
+			}
+		}
+		d.mu.Unlock()
+		if toolUpdate != nil {
+			hub.OnToolUpdate(chID, topicID, memID, *toolUpdate)
+		}
+		if e.Entry.Kind == acp.EntryAgent && text != "" {
+			hub.OnStreamText(chID, topicID, memID, text, true)
+		}
+	case protocol.EventAgentAppend:
+		var e acpservice.AppendEvent
+		if json.Unmarshal(raw, &e) != nil {
+			return
+		}
+		d.mu.Lock()
+		if e.Index >= 0 && e.Index < len(s.entries) {
+			s.entries[e.Index].Text += e.Text
+		}
+		isAgent := e.Index >= s.turnBase && e.Index < len(s.entries) && s.entries[e.Index].Kind == acp.EntryAgent
+		var text string
+		if isAgent {
+			text = collectAgentText(s.entries, s.turnBase)
+		}
+		d.mu.Unlock()
+		if isAgent {
+			hub.OnStreamText(chID, topicID, memID, text, true)
+		}
+	case protocol.EventAgentMeta:
+		var e acpservice.MetaEvent
+		if json.Unmarshal(raw, &e) == nil && e.MCPAttached != nil {
+			hub.SetMemberMCPAttached(chID, topicID, memID, *e.MCPAttached)
+		}
+	case protocol.EventAgentPolicy:
+		if d.svc.broadcast != nil {
+			d.svc.broadcast(protocol.EventChannelPolicy, payload)
+		}
+	case protocol.EventAgentRequest, protocol.EventAgentElicit:
+		hub.OnMemberNeedsInput(chID, topicID, memID, true)
+		if d.svc.broadcast != nil {
+			d.svc.broadcast(protocol.EventChannelApproval, payload)
+		}
+	case protocol.EventAgentStatus:
+		var e acpservice.StatusEvent
+		if json.Unmarshal(raw, &e) != nil {
+			return
+		}
+		if e.SessionID != "" {
+			hub.OnSessionID(chID, topicID, memID, e.SessionID)
+		}
+		switch e.Status {
+		case acpservice.StatusRunning, acpservice.StatusNeedsInput:
+			d.mu.Lock()
+			wasNeeds := s.lastStatus == acpservice.StatusNeedsInput
+			s.lastStatus = e.Status
+			s.turnRunning = true
+			d.mu.Unlock()
+			if e.Status == acpservice.StatusRunning && wasNeeds {
+				hub.OnMemberNeedsInput(chID, topicID, memID, false)
+			}
+		case acpservice.StatusReady:
+			d.mu.Lock()
+			prev := s.lastStatus
+			s.lastStatus = e.Status
+			wasRunning := s.turnRunning || prev == acpservice.StatusRunning || prev == acpservice.StatusNeedsInput
+			if !wasRunning {
+				d.mu.Unlock()
+				return
+			}
+			s.turnRunning = false
+			finalText := collectAgentText(s.entries, s.turnBase)
+			var tokens uint64
+			var cost *acp.Cost
+			for i := max(0, s.turnBase); i < len(s.entries); i++ {
+				if en := s.entries[i]; en.Kind == acp.EntryAgent && (en.Tokens > 0 || en.Cost != nil) {
+					tokens, cost = en.Tokens, en.Cost
+				}
+			}
+			turnErr := strings.TrimSpace(e.Error)
+			d.mu.Unlock()
+			if turnErr != "" {
+				hub.FailAttempt(chID, topicID, memID, head.Attempt, turnErr)
+			} else {
+				hub.CompleteAttempt(context.Background(), chID, topicID, memID, head.Attempt, finalText, tokens, cost)
+			}
+		case acpservice.StatusFailed:
+			errMsg := e.Error
+			if errMsg == "" {
+				errMsg = "member session failed"
+			}
+			d.mu.Lock()
+			s.lastStatus = e.Status
+			s.turnRunning = false
+			d.mu.Unlock()
+			hub.FailAttempt(chID, topicID, memID, head.Attempt, errMsg)
+		}
+	case protocol.EventAgentExit:
+		var e acpservice.ExitEvent
+		if json.Unmarshal(raw, &e) != nil {
+			return
+		}
+		errMsg := strings.TrimSpace(e.Error)
+		if errMsg == "" {
+			errMsg = fmt.Sprintf("process exited (%d)", e.Code)
+		}
+		d.mu.Lock()
+		s.lastStatus = acpservice.StatusClosed
+		s.turnRunning = false
+		d.mu.Unlock()
+		hub.FailAttempt(chID, topicID, memID, head.Attempt, errMsg)
+	}
+}
+
+func collectAgentText(entries []acp.Entry, turnBase int) string {
+	if turnBase < 0 {
+		turnBase = 0
+	}
+	var parts []string
+	for i := turnBase; i < len(entries); i++ {
+		if entries[i].Kind == acp.EntryAgent {
+			if s := strings.TrimSpace(entries[i].Text); s != "" {
+				parts = append(parts, s)
+			}
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func agentSettingsFromValues(values map[string]any, kind string) launch.Settings {
+	var out launch.Settings
+	if values == nil {
+		return out
+	}
+	agentsMap, _ := values["agents"].(map[string]any)
+	if agentsMap == nil {
+		return out
+	}
+	entry, _ := agentsMap[kind].(map[string]any)
+	if entry == nil {
+		return out
+	}
+	if v, ok := entry["executablePath"].(string); ok {
+		out.ExecutablePath = v
+	}
+	if v, ok := entry["sessionsDirectoryOverride"].(string); ok {
+		out.SessionsRoot = v
+	}
+	if raw, ok := entry["extraArguments"].([]any); ok {
+		for _, item := range raw {
+			if s, ok := item.(string); ok && s != "" {
+				out.ExtraArguments = append(out.ExtraArguments, s)
+			}
+		}
+	}
+	return out
+}
+
+var (
+	_ *gitapi.Service
+	_ *gitwriteapi.Service
+	_ *settings.Store
+)

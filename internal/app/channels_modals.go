@@ -28,6 +28,7 @@ func (a *App) openCreateChannelModal(projectKey string) {
 	st.chModalDesc = ""
 	st.chModalLeadID = ""
 	st.chModalMaxHops = strconv.Itoa(channels.DefaultMaxAutoHops)
+	st.chModalIsolation = channels.IsolationAuto
 	st.chModalErr = ""
 }
 
@@ -38,10 +39,12 @@ func (a *App) openEditChannelModal(ch channels.Channel) {
 	st.chModalEditID = ch.ID
 	st.chModalProject = ch.ProjectKey
 	st.chModalCollab = ch.Collaboration
+	st.chModalCollab.Instructions = ch.EffectiveInstructions()
 	st.chModalName = ch.Name
-	st.chModalDesc = ch.Description
+	st.chModalDesc = ""
 	st.chModalLeadID = ch.LeadMemberID
 	st.chModalMaxHops = strconv.Itoa(ch.EffectiveMaxAutoHops())
+	st.chModalIsolation = ch.IsolationMode
 	st.chModalErr = ""
 }
 
@@ -54,6 +57,8 @@ func (a *App) openCreateTopicModal(channelID string) {
 	st.topicModalTitle = ""
 	st.topicModalKind = channels.TopicFeature
 	st.topicModalDesc = ""
+	st.topicModalIsolation = channels.IsolationAuto
+	st.topicModalOverrides = map[string]string{}
 	st.topicModalErr = ""
 }
 
@@ -66,6 +71,12 @@ func (a *App) openEditTopicModal(top channels.Topic) {
 	st.topicModalTitle = top.Title
 	st.topicModalKind = top.Kind
 	st.topicModalDesc = top.Description
+	st.topicModalIsolation = channels.NormalizeIsolationMode(top.IsolationMode)
+	overrides := make(map[string]string, len(top.WorkDirOverrides))
+	for k, v := range top.WorkDirOverrides {
+		overrides[k] = v
+	}
+	st.topicModalOverrides = overrides
 	st.topicModalErr = ""
 }
 
@@ -79,12 +90,15 @@ func (a *App) openAddMemberModal(channelID string) {
 	st.avatarLoading = false
 	st.memModalChannelID = channelID
 	st.memModalEditID = ""
+	st.memModalProfileID = ""
 	st.memModalHandle = ""
 	st.memModalDisplay = ""
 	st.memModalAvatar = ""
 	st.memModalAgent = string(launch.Claude)
 	st.memModalModel = ""
+	st.memModalThought = ""
 	st.memModalMode = ""
+	st.memModalScroll = nil
 	st.memModalRoleKind = channels.RoleNone
 	st.memModalRoleCustom = ""
 	st.memModalKind = channels.MemberExec
@@ -124,12 +138,15 @@ func (a *App) openEditMemberModal(m channels.Member) {
 	st.avatarLoading = false
 	st.memModalChannelID = m.ChannelID
 	st.memModalEditID = m.ID
+	st.memModalProfileID = m.ProfileID
 	st.memModalHandle = m.Handle
 	st.memModalDisplay = m.DisplayName
 	st.memModalAvatar = m.Avatar
 	st.memModalAgent = m.AgentKind
 	st.memModalModel = m.Model
+	st.memModalThought = m.ThoughtLevel
 	st.memModalMode = m.PermissionMode
+	st.memModalScroll = nil
 	st.memModalRoleKind = channels.NormalizeRoleKind(m.RoleKind)
 	st.memModalRoleCustom = ""
 	st.memModalKind = channels.NormalizeMemberKind(m.Kind)
@@ -184,18 +201,18 @@ func (a *App) channelsModals() {
 		return
 	}
 	type modalKey struct {
-		channel, topic, member                                                                bool
-		deleteChannel, deleteTopic, channelError, topicError, memberError, agent, model, mode string
-		skills, remote, workDir, handle, display, avatar, reuseNotice                         string
-		topicKind                                                                             channels.TopicKind
-		tab                                                                                   int
-		kind                                                                                  channels.MemberKind
-		role                                                                                  channels.RoleKind
-		avatarLoading, skillsOpen, advanced, loading, enabled, autoApprove                    bool
-		skillsLoading                                                                         bool
-		skillsErr, skillsHost, agentsErr, agentsHost, agentNotice                             string
-		agentInstalls                                                                         string
-		skillMode                                                                             channels.SkillMode
+		channel, topic, member                                                                         bool
+		deleteChannel, deleteTopic, channelError, topicError, memberError, agent, model, thought, mode string
+		skills, remote, workDir, handle, display, avatar, reuseNotice, profileID                       string
+		topicKind                                                                                      channels.TopicKind
+		tab                                                                                            int
+		kind                                                                                           channels.MemberKind
+		role                                                                                           channels.RoleKind
+		avatarLoading, skillsOpen, advanced, loading, enabled, autoApprove                             bool
+		skillsLoading                                                                                  bool
+		skillsErr, skillsHost, agentsErr, agentsHost, agentNotice                                      string
+		agentInstalls                                                                                  string
+		skillMode                                                                                      channels.SkillMode
 	}
 	channelRegion(a, func() modalKey {
 		var installs strings.Builder
@@ -211,9 +228,9 @@ func (a *App) channelsModals() {
 			channel: st.chModalOpen, topic: st.topicModalOpen, member: st.memModalOpen,
 			deleteChannel: st.confirmDeleteID, deleteTopic: st.confirmDeleteTopicID,
 			channelError: st.chModalErr, topicError: st.topicModalErr, memberError: st.memModalErr,
-			agent: st.memModalAgent, model: st.memModalModel, mode: st.memModalMode, skills: st.memModalSkills,
+			agent: st.memModalAgent, model: st.memModalModel, thought: st.memModalThought, mode: st.memModalMode, skills: st.memModalSkills,
 			remote: st.memModalRemote, workDir: st.memModalWorkDir, handle: st.memModalHandle, display: st.memModalDisplay, avatar: st.memModalAvatar, avatarLoading: st.avatarLoading,
-			topicKind: st.topicModalKind, reuseNotice: st.memModalReuseNotice,
+			topicKind: st.topicModalKind, reuseNotice: st.memModalReuseNotice, profileID: st.memModalProfileID,
 			tab: st.memModalTab, kind: st.memModalKind, role: st.memModalRoleKind,
 			skillsOpen: st.memSkillsOpen, advanced: st.memAdvancedOpen, loading: st.memModalAgentsLoading,
 			enabled: st.memModalEnabled, autoApprove: st.memModalAutoApprove,
@@ -272,18 +289,13 @@ func (a *App) channelsModalContent() {
 				})
 
 				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-					ui.Text(t("频道说明（可选，会作为公共背景注入给成员）", "Description (optional, shared with all members)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
-					ui.TextInput(bindUI(&st.chModalDesc)).Placeholder(t("例如：远端 Claude 写代码，本机 Claude 负责编译验证和查测试库", "e.g. Remote Claude writes code, local Claude builds & queries DB")).Style(s.Width(s.Fill))
-				})
-
-				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 					ui.Text(t("最大自动接力轮次（1–20，防死循环）", "Max auto-relay hops (1–20)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
 					ui.TextInput(bindUI(&st.chModalMaxHops)).Style(s.Width(s.Fill))
 				})
 
 				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-					ui.Text(t("频道协作约定（可选）", "Channel instructions (optional)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
-					ui.TextArea(bindUI(&st.chModalCollab.Instructions)).Placeholder(t("例如：先核实日志，汇报时区分事实与推测。", "Example: Check logs first and distinguish facts from hypotheses.")).Style(s.Height(64), s.Width(s.Fill), s.FontSize(12))
+					ui.Text(t("频道说明与协作约定（可选）", "Channel description & instructions (optional)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+					ui.TextArea(bindUI(&st.chModalCollab.Instructions)).Placeholder(t("例如：远端负责写代码，本机编译验证；先核实日志，汇报区分事实与推测。", "e.g. Remote edits code, local builds; check logs first and separate facts from hypotheses.")).Style(s.Height(76), s.Width(s.Fill), s.FontSize(12))
 					ui.Text(t("所有成员共用。负责人和接力方式可在频道设置中调整。", "Shared by all members. Set owners and relay behavior in channel settings.")).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.Width(s.Fill))
 				})
 				if st.chModalErr != "" {
@@ -367,6 +379,31 @@ func (a *App) channelsModalContent() {
 					ui.Text(t("背景说明（可选，会注入给本话题内所有成员）", "Context / Goal (optional, shared with members in this topic)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
 					ui.TextInput(bindUI(&st.topicModalDesc)).Placeholder(t("补充需求背景、复现路径或验收标准…", "Optional background, repro steps, or acceptance criteria…")).Style(s.Width(s.Fill))
 				})
+
+				if st.topicModalEditID != "" {
+					if ch, err := st.store.GetChannel(st.topicModalChannelID); err == nil && len(ch.Members) > 0 {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+							ui.Text(t("成员目录覆写（可选，留空使用成员默认目录）", "Member directory overrides (optional)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+							if st.topicModalOverrides == nil {
+								st.topicModalOverrides = map[string]string{}
+							}
+							for _, mem := range ch.Members {
+								if !mem.Executes() {
+									continue
+								}
+								sig := ui.NewSignal(st.topicModalOverrides[mem.ID])
+								mID := mem.ID
+								ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+									ui.Text("@"+mem.Label()).Style(s.FontSize(11), s.TextColor(p.Ink), s.Width(96), s.SingleLine(true), s.Ellipsis("…"))
+									inp := ui.TextInput(sig).Placeholder(mem.WorkDir).Style(s.Grow(1), s.MinWidth(0))
+									inp.OnChange(func() {
+										st.topicModalOverrides[mID] = strings.TrimSpace(sig.Peek())
+									})
+								})
+							}
+						})
+					}
+				}
 
 				if st.topicModalErr != "" {
 					ui.Text(st.topicModalErr).Style(s.FontSize(11), s.TextColor(p.Red))
@@ -501,8 +538,9 @@ func (a *App) commitChannelModal() bool {
 		created, err := st.store.CreateChannel(channels.Channel{
 			ProjectKey:    projectKey,
 			Name:          name,
-			Description:   strings.TrimSpace(st.chModalDesc),
+			Description:   "",
 			MaxAutoHops:   hops,
+			IsolationMode: st.chModalIsolation,
 			Collaboration: st.chModalCollab,
 		})
 		if err != nil {
@@ -522,9 +560,10 @@ func (a *App) commitChannelModal() bool {
 		ID:            st.chModalEditID,
 		ProjectKey:    projectKey,
 		Name:          name,
-		Description:   strings.TrimSpace(st.chModalDesc),
+		Description:   "",
 		LeadMemberID:  st.chModalLeadID,
 		MaxAutoHops:   hops,
+		IsolationMode: st.chModalIsolation,
 		Collaboration: st.chModalCollab,
 	}); err != nil {
 		st.chModalErr = err.Error()
@@ -570,6 +609,17 @@ func (a *App) commitTopicModal() bool {
 	existing.Title = title
 	existing.Kind = st.topicModalKind
 	existing.Description = strings.TrimSpace(st.topicModalDesc)
+	existing.IsolationMode = channels.NormalizeIsolationMode(st.topicModalIsolation)
+	if len(st.topicModalOverrides) > 0 {
+		existing.WorkDirOverrides = make(map[string]string, len(st.topicModalOverrides))
+		for k, v := range st.topicModalOverrides {
+			if tv := strings.TrimSpace(v); tv != "" {
+				existing.WorkDirOverrides[k] = tv
+			}
+		}
+	} else {
+		existing.WorkDirOverrides = nil
+	}
 	if _, err := st.store.UpdateTopic(existing); err != nil {
 		st.topicModalErr = err.Error()
 		return false
@@ -578,13 +628,13 @@ func (a *App) commitTopicModal() bool {
 	return true
 }
 
-func (a *App) memberModelPicker(st *channelsState, choices []acp.ConfigValue) {
+func (a *App) memberModelPicker(st *channelsState, choices memberChoices) {
 	fallback := t("默认（跟随 Agent）", "Default (agent's choice)")
 	label := fallback
 	if st.memModalModel != "" {
 		label = modelDisplayName(acp.HumanValue(st.memModalModel))
 	}
-	for _, v := range choices {
+	for _, v := range choices.models {
 		if v.Value == st.memModalModel {
 			label = memberModelLabel(v)
 			if v.GroupName != "" {
@@ -593,13 +643,27 @@ func (a *App) memberModelPicker(st *channelsState, choices []acp.ConfigValue) {
 			break
 		}
 	}
+	selectModel := func(next string) {
+		st.memModalModel = next
+		if next == "" || st.memModalThought == "" {
+			return
+		}
+		if known := choices.modelThoughts[next]; len(known) > 0 {
+			for _, opt := range known {
+				if opt.Value == st.memModalThought {
+					return
+				}
+			}
+			st.memModalThought = ""
+		}
+	}
 	memberOptionButton(a.palette, label, func(m *ui.Menu) {
 		m.Item(fallback).Checked(st.memModalModel == "").OnClick(func() {
-			st.memModalModel = ""
+			selectModel("")
 		})
 		groups := map[string][]acp.ConfigValue{}
 		var order []string
-		for _, v := range choices {
+		for _, v := range choices.models {
 			if _, seen := groups[v.GroupName]; !seen {
 				order = append(order, v.GroupName)
 			}
@@ -611,7 +675,7 @@ func (a *App) memberModelPicker(st *channelsState, choices []acp.ConfigValue) {
 				for _, v := range items {
 					value := v.Value
 					menu.Item(memberModelLabel(v)).Checked(value == st.memModalModel).OnClick(func() {
-						st.memModalModel = value
+						selectModel(value)
 					})
 				}
 			}
@@ -623,6 +687,44 @@ func (a *App) memberModelPicker(st *channelsState, choices []acp.ConfigValue) {
 			m.Submenu(name, add)
 		}
 	})
+}
+
+func (a *App) memberThoughtPicker(st *channelsState, choices []acp.ConfigValue) {
+	fallback := t("跟随模型默认", "Default (model's choice)")
+	label := fallback
+	if st.memModalThought != "" {
+		label = acp.HumanValue(st.memModalThought)
+	}
+	for _, v := range choices {
+		if v.Value == st.memModalThought {
+			label = memberThoughtLabel(v)
+			break
+		}
+	}
+	memberOptionButton(a.palette, label, func(m *ui.Menu) {
+		m.Item(fallback).Checked(st.memModalThought == "").OnClick(func() {
+			st.memModalThought = ""
+		})
+		if len(choices) == 0 {
+			m.Separator()
+			m.Item(t("当前未提供思考等级，可先刷新选项", "No thinking levels advertised; try refreshing")).Disabled(true)
+			return
+		}
+		for _, v := range choices {
+			value := v.Value
+			itemLabel := memberThoughtLabel(v)
+			m.Item(itemLabel).ID("member-thought:" + value).Checked(value == st.memModalThought).OnClick(func() {
+				st.memModalThought = value
+			})
+		}
+	})
+}
+
+func memberThoughtLabel(v acp.ConfigValue) string {
+	if name := strings.TrimSpace(v.Name); name != "" {
+		return name
+	}
+	return acp.HumanValue(v.Value)
 }
 
 // memberModelLabel names one model choice: the agent's own label, else the value
@@ -675,6 +777,7 @@ func (a *App) commitMemberModal() bool {
 		Avatar:         st.memModalAvatar,
 		AgentKind:      agentKind,
 		Model:          strings.TrimSpace(st.memModalModel),
+		ThoughtLevel:   strings.TrimSpace(st.memModalThought),
 		PermissionMode: st.memModalMode,
 		RoleKind:       st.memModalRoleKind,
 		Kind:           st.memModalKind,
@@ -684,8 +787,14 @@ func (a *App) commitMemberModal() bool {
 		Persona:        st.memModalPersona,
 		SkillMode:      st.memSkillMode,
 		Skills:         skills,
+		ProfileID:      st.memModalProfileID,
 		AutoApprove:    st.memModalAutoApprove,
 		Enabled:        st.memModalEnabled,
+	}
+	if mem.ProfileID != "" {
+		if prof, perr := st.store.GetMemberProfile(mem.ProfileID); perr == nil {
+			mem.ProfileOverrides = channels.ComputeProfileOverrides(mem, prof)
+		}
 	}
 
 	if st.memModalEditID == "" {

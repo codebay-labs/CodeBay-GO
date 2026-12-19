@@ -1,0 +1,351 @@
+package channels
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// WorkspaceIsolator provisions and removes isolated git worktrees on the local
+// or remote host executing a member turn. When nil or when a directory is not a
+// git repository, Hub falls back to a fair in-memory directory write lease.
+type WorkspaceIsolator interface {
+	EnsureWorktree(ctx context.Context, remote, repoDir, topicID, memberHandle string) (repoRoot, worktreePath, branch string, err error)
+	RemoveWorktree(ctx context.Context, remote, repoRoot, worktreePath string, force bool) error
+}
+
+// ErrNotGitRepo indicates the target directory cannot host a git worktree so
+// the Hub should degrade cleanly to a directory write lease.
+var ErrNotGitRepo = errors.New("channels: directory is not a git repository")
+
+func encodeWorkDirOverrides(overrides map[string]string) string {
+	if len(overrides) == 0 {
+		return "{}"
+	}
+	clean := make(map[string]string, len(overrides))
+	for k, v := range overrides {
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if k != "" && v != "" {
+			clean[k] = v
+		}
+	}
+	if len(clean) == 0 {
+		return "{}"
+	}
+	b, err := json.Marshal(clean)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
+func decodeWorkDirOverrides(raw string) map[string]string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "{}" {
+		return nil
+	}
+	var out map[string]string
+	if json.Unmarshal([]byte(raw), &out) != nil || len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// GetTopicWorktree loads the persisted worktree assignment for (topicID, memberID).
+func (s *Store) GetTopicWorktree(topicID, memberID string) (TopicWorktree, bool, error) {
+	var wt TopicWorktree
+	var created int64
+	err := s.db.QueryRow(
+		`SELECT topic_id, member_id, remote, repo_root, worktree_path, branch, status, created_at
+		 FROM channel_topic_worktrees WHERE topic_id=? AND member_id=?`,
+		topicID, memberID,
+	).Scan(&wt.TopicID, &wt.MemberID, &wt.Remote, &wt.RepoRoot, &wt.WorktreePath, &wt.Branch, &wt.Status, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return TopicWorktree{}, false, nil
+	}
+	if err != nil {
+		return TopicWorktree{}, false, err
+	}
+	wt.CreatedAt = time.UnixMilli(created)
+	return wt, true, nil
+}
+
+// UpsertTopicWorktree records an active isolated worktree for (topic, member).
+func (s *Store) UpsertTopicWorktree(wt TopicWorktree) error {
+	if wt.TopicID == "" || wt.MemberID == "" || wt.WorktreePath == "" {
+		return errors.New("channels: topic_id, member_id and worktree_path are required")
+	}
+	if wt.Status == "" {
+		wt.Status = "active"
+	}
+	now := time.Now().UnixMilli()
+	if !wt.CreatedAt.IsZero() {
+		now = wt.CreatedAt.UnixMilli()
+	}
+	_, err := s.db.Exec(
+		`INSERT INTO channel_topic_worktrees(topic_id, member_id, remote, repo_root, worktree_path, branch, status, created_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(topic_id, member_id) DO UPDATE SET
+		   remote=excluded.remote, repo_root=excluded.repo_root,
+		   worktree_path=excluded.worktree_path, branch=excluded.branch, status=excluded.status`,
+		wt.TopicID, wt.MemberID, strings.TrimSpace(wt.Remote), wt.RepoRoot, wt.WorktreePath, wt.Branch, wt.Status, now,
+	)
+	return err
+}
+
+// ListTopicWorktrees returns all tracked worktrees for topicID.
+func (s *Store) ListTopicWorktrees(topicID string) ([]TopicWorktree, error) {
+	rows, err := s.db.Query(
+		`SELECT topic_id, member_id, remote, repo_root, worktree_path, branch, status, created_at
+		 FROM channel_topic_worktrees WHERE topic_id=? ORDER BY created_at ASC`,
+		topicID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TopicWorktree
+	for rows.Next() {
+		var wt TopicWorktree
+		var created int64
+		if err := rows.Scan(&wt.TopicID, &wt.MemberID, &wt.Remote, &wt.RepoRoot, &wt.WorktreePath, &wt.Branch, &wt.Status, &created); err != nil {
+			return nil, err
+		}
+		wt.CreatedAt = time.UnixMilli(created)
+		out = append(out, wt)
+	}
+	return out, rows.Err()
+}
+
+// DeleteTopicWorktree removes the tracked worktree record for (topicID, memberID).
+func (s *Store) DeleteTopicWorktree(topicID, memberID string) error {
+	_, err := s.db.Exec(`DELETE FROM channel_topic_worktrees WHERE topic_id=? AND member_id=?`, topicID, memberID)
+	return err
+}
+
+type dirLease struct {
+	sessionKey string
+	holder     string
+}
+
+type dirWaiter struct {
+	channelID  string
+	topicID    string
+	memberID   string
+	hop        int
+	msg        *Message
+	reuseMsgID int64
+}
+
+func hostDirKey(remote, dir string) string {
+	host := strings.ToLower(strings.TrimSpace(remote))
+	clean := filepath.Clean(strings.TrimSpace(dir))
+	return host + "\x00" + clean
+}
+
+func effectiveIsolationMode(ch Channel, topic Topic) IsolationMode {
+	if topic.IsolationMode != "" {
+		return NormalizeIsolationMode(topic.IsolationMode)
+	}
+	return NormalizeIsolationMode(ch.IsolationMode)
+}
+
+// SetWorkspaceIsolator registers the local/remote git worktree provisioner.
+func (h *Hub) SetWorkspaceIsolator(iso WorkspaceIsolator) {
+	h.mu.Lock()
+	h.isolator = iso
+	h.mu.Unlock()
+}
+
+// RemoveTopicWorktree deletes a provisioned worktree via the isolator and clears
+// its DB tracking row.
+func (h *Hub) RemoveTopicWorktree(ctx context.Context, topicID, memberID string, force bool) error {
+	wt, ok, err := h.store.GetTopicWorktree(topicID, memberID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return nil
+	}
+	h.mu.Lock()
+	iso := h.isolator
+	h.mu.Unlock()
+	if iso != nil {
+		if err := iso.RemoveWorktree(ctx, wt.Remote, wt.RepoRoot, wt.WorktreePath, force); err != nil {
+			return err
+		}
+	}
+	if err := h.store.DeleteTopicWorktree(topicID, memberID); err != nil {
+		return err
+	}
+	top, err := h.store.GetTopic(topicID)
+	if err == nil {
+		h.emitEvent(ChangeEvent{Kind: ChangeWorkspace, ChannelID: top.ChannelID, TopicID: topicID})
+	}
+	return nil
+}
+
+// workspaceClaim describes the directory resolved for a single turn.
+type workspaceClaim struct {
+	dir        string
+	branch     string
+	leaseKey   string
+	waitHolder string
+	waiting    bool
+}
+
+func (h *Hub) acquireWorkspace(ctx context.Context, ch Channel, topic Topic, member Member, sessionKey string, readOnly bool) workspaceClaim {
+	baseDir := topic.EffectiveWorkDir(member)
+	mode := effectiveIsolationMode(ch, topic)
+	// Read-only turns, judge/design members, or explicitly shared channels never
+	// take write locks or provision worktrees.
+	if !member.Executes() || readOnly || mode == IsolationShared || baseDir == "" {
+		return workspaceClaim{dir: baseDir}
+	}
+
+	// Reuse an already provisioned worktree for this (topic, member).
+	if wt, ok, err := h.store.GetTopicWorktree(topic.ID, member.ID); err == nil && ok && wt.WorktreePath != "" {
+		return workspaceClaim{dir: wt.WorktreePath, branch: wt.Branch}
+	}
+
+	key := hostDirKey(member.Remote, baseDir)
+	h.mu.Lock()
+	if h.dirOwners == nil {
+		h.dirOwners = map[string]dirLease{}
+	}
+	owner, occupied := h.dirOwners[key]
+	otherBusy := occupied && owner.sessionKey != sessionKey
+	iso := h.isolator
+	if !otherBusy && mode != IsolationWorktree {
+		h.dirOwners[key] = dirLease{sessionKey: sessionKey, holder: member.Label()}
+		h.mu.Unlock()
+		return workspaceClaim{dir: baseDir, leaseKey: key}
+	}
+	h.mu.Unlock()
+
+	// Try git worktree isolation when conflict occurs or IsolationWorktree is forced.
+	if iso != nil && mode != IsolationLease {
+		repoRoot, wtPath, branch, err := iso.EnsureWorktree(ctx, member.Remote, baseDir, topic.ID, member.Handle)
+		if err == nil && wtPath != "" {
+			_ = h.store.UpsertTopicWorktree(TopicWorktree{
+				TopicID:      topic.ID,
+				MemberID:     member.ID,
+				Remote:       member.Remote,
+				RepoRoot:     repoRoot,
+				WorktreePath: wtPath,
+				Branch:       branch,
+				Status:       "active",
+			})
+			return workspaceClaim{dir: wtPath, branch: branch}
+		}
+		// If forced worktree fails only because the directory isn't git (or any error),
+		// fall back safely to the directory write lease.
+	}
+
+	// Fair directory write lease fallback.
+	h.mu.Lock()
+	if h.dirOwners == nil {
+		h.dirOwners = map[string]dirLease{}
+	}
+	owner, occupied = h.dirOwners[key]
+	if !occupied || owner.sessionKey == sessionKey {
+		h.dirOwners[key] = dirLease{sessionKey: sessionKey, holder: member.Label()}
+		h.mu.Unlock()
+		return workspaceClaim{dir: baseDir, leaseKey: key}
+	}
+	h.mu.Unlock()
+	return workspaceClaim{dir: baseDir, leaseKey: key, waitHolder: owner.holder, waiting: true}
+}
+
+func (h *Hub) releaseWorkspaceLocked(sessionKey string) []dirWaiter {
+	if len(h.dirOwners) == 0 {
+		return nil
+	}
+	var wake []dirWaiter
+	for key, owner := range h.dirOwners {
+		if owner.sessionKey != sessionKey {
+			continue
+		}
+		delete(h.dirOwners, key)
+		if q := h.dirWaiters[key]; len(q) > 0 {
+			next := q[0]
+			if len(q) == 1 {
+				delete(h.dirWaiters, key)
+			} else {
+				h.dirWaiters[key] = q[1:]
+			}
+			wake = append(wake, next)
+		}
+	}
+	return wake
+}
+
+func (h *Hub) removeWaitersLocked(match func(dirWaiter) bool) {
+	for key, q := range h.dirWaiters {
+		kept := q[:0]
+		for _, w := range q {
+			if !match(w) {
+				kept = append(kept, w)
+			}
+		}
+		if len(kept) == 0 {
+			delete(h.dirWaiters, key)
+		} else {
+			h.dirWaiters[key] = kept
+		}
+	}
+}
+
+func (h *Hub) enqueueDirWaiterLocked(leaseKey string, w dirWaiter) {
+	if h.dirWaiters == nil {
+		h.dirWaiters = map[string][]dirWaiter{}
+	}
+	h.dirWaiters[leaseKey] = append(h.dirWaiters[leaseKey], w)
+}
+
+func (h *Hub) wakeDirWaiters(waiters []dirWaiter) {
+	for _, w := range waiters {
+		key := SessionKey(w.channelID, w.topicID, w.memberID)
+		h.mu.Lock()
+		if live := h.live[key]; live != nil && live.state == MemberWaitingLock {
+			live.state = MemberIdle
+			live.lockHolder = ""
+		}
+		h.mu.Unlock()
+		_ = h.triggerMemberWithMessage(context.Background(), w.channelID, w.topicID, w.memberID, w.hop, w.msg, false, w.reuseMsgID)
+	}
+}
+
+// SanitizeWorktreeToken keeps generated worktree paths and branch names safe.
+func SanitizeWorktreeToken(s string) string {
+	s = strings.TrimSpace(strings.ToLower(s))
+	if s == "" {
+		return "member"
+	}
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-', r == '_':
+			b.WriteRune(r)
+		case r > 127:
+			// Preserve compact hex hash? Better use safe ASCII for git branches/paths.
+			fmt.Fprintf(&b, "u%x", r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	out := strings.Trim(b.String(), "-_")
+	if out == "" {
+		return "member"
+	}
+	if len(out) > 32 {
+		out = out[:32]
+	}
+	return out
+}

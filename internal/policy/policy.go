@@ -10,6 +10,8 @@ package policy
 
 import (
 	"encoding/json"
+	"path"
+	"path/filepath"
 	"strings"
 )
 
@@ -24,12 +26,14 @@ const (
 	// CapInstall covers installing dependencies or a toolchain. Agents denied a
 	// build often try to install one first, so this is its own class.
 	CapInstall Capability = "install"
+	// CapWrite covers creating, editing, moving or deleting files.
+	CapWrite Capability = "write"
 	// CapExec forbids running any command at all: a read-only member.
 	CapExec Capability = "exec"
 )
 
 // Capabilities lists the classes in the order the UI offers them.
-var Capabilities = []Capability{CapBuild, CapInstall, CapExec}
+var Capabilities = []Capability{CapBuild, CapInstall, CapWrite, CapExec}
 
 // Label names a capability for a person.
 func (c Capability) Label() string {
@@ -38,6 +42,8 @@ func (c Capability) Label() string {
 		return "编译 / 构建 / 跑测试"
 	case CapInstall:
 		return "安装依赖或工具链"
+	case CapWrite:
+		return "修改 / 写入 / 删除文件"
 	case CapExec:
 		return "执行任何命令"
 	}
@@ -47,7 +53,7 @@ func (c Capability) Label() string {
 // Valid reports whether c is a class this build knows.
 func (c Capability) Valid() bool {
 	switch c {
-	case CapBuild, CapInstall, CapExec:
+	case CapBuild, CapInstall, CapWrite, CapExec:
 		return true
 	}
 	return false
@@ -65,10 +71,13 @@ type Rule struct {
 	// Match narrows the rule to commands containing this text (case-insensitive).
 	// Empty applies the whole class. This is how a targeted ban works — one
 	// production data host, say — without inventing a capability per service.
-	Match     string `json:"match,omitempty"`
-	Why       string `json:"why,omitempty"`
-	Reroute   string `json:"reroute,omitempty"`
-	CreatedAt int64  `json:"created_at,omitempty"`
+	Match string `json:"match,omitempty"`
+	// AllowPaths optionally exempts CapWrite calls when every touched path
+	// matches one of these glob patterns (e.g. "*.md", "docs/**").
+	AllowPaths []string `json:"allow_paths,omitempty"`
+	Why        string   `json:"why,omitempty"`
+	Reroute    string   `json:"reroute,omitempty"`
+	CreatedAt  int64    `json:"created_at,omitempty"`
 }
 
 // AppliesTo reports whether the rule governs work on host.
@@ -78,11 +87,60 @@ func (r Rule) AppliesTo(host string) bool {
 
 // Denies reports whether the rule forbids this tool call on its own machine.
 func (r Rule) Denies(caps []Capability, text string) bool {
+	return r.DeniesPaths(caps, text, nil)
+}
+
+// DeniesPaths evaluates the rule taking optional touched file paths into account.
+// When AllowPaths is set on a CapWrite rule, the write is permitted if every
+// touched path matches at least one allow pattern.
+func (r Rule) DeniesPaths(caps []Capability, text string, paths []string) bool {
 	if r.Match != "" && !strings.Contains(strings.ToLower(text), strings.ToLower(r.Match)) {
 		return false
 	}
+	matched := false
 	for _, c := range caps {
 		if c == r.Deny {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return false
+	}
+	if r.Deny == CapWrite && len(r.AllowPaths) > 0 && len(paths) > 0 {
+		allAllowed := true
+		for _, p := range paths {
+			if !pathMatchesAny(p, r.AllowPaths) {
+				allAllowed = false
+				break
+			}
+		}
+		if allAllowed {
+			return false
+		}
+	}
+	return true
+}
+
+func pathMatchesAny(raw string, patterns []string) bool {
+	norm := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(raw)), "./")
+	base := path.Base(norm)
+	for _, pat := range patterns {
+		pat = strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(pat)), "./")
+		if pat == "" {
+			continue
+		}
+		if strings.HasSuffix(pat, "/**") {
+			dir := strings.TrimSuffix(pat, "/**")
+			if strings.Contains(norm, "/"+dir+"/") || strings.HasPrefix(norm, dir+"/") || norm == dir {
+				return true
+			}
+			continue
+		}
+		if ok, _ := path.Match(strings.ToLower(pat), strings.ToLower(base)); ok {
+			return true
+		}
+		if ok, _ := path.Match(strings.ToLower(pat), strings.ToLower(norm)); ok {
 			return true
 		}
 	}
@@ -92,9 +150,14 @@ func (r Rule) Denies(caps []Capability, text string) bool {
 // Check returns the first rule that forbids this work on host, or nil. Rules are
 // read in order, so a channel's own ordering decides which reason is shown.
 func Check(rules []Rule, host string, caps []Capability, text string) *Rule {
+	return CheckPaths(rules, host, caps, text, nil)
+}
+
+// CheckPaths returns the first rule denying the call with optional path metadata.
+func CheckPaths(rules []Rule, host string, caps []Capability, text string, paths []string) *Rule {
 	for i := range rules {
 		r := rules[i]
-		if r.AppliesTo(host) && r.Denies(caps, text) {
+		if r.AppliesTo(host) && r.DeniesPaths(caps, text, paths) {
 			return &r
 		}
 	}
@@ -178,18 +241,38 @@ var installWords = []string{
 	"curl -fsSL", "wget -qO-", "setup.py install", "poetry install", "uv sync",
 }
 
-// Classify reads a tool call into the coarse classes it belongs to. Every command
-// is CapExec; build and install are additive, so a read-only rule and a build rule
-// both match a compile.
+var writeWords = []string{
+	"sed -i", "perl -i", "tee ", "rm ", "rmdir ", "mv ", "cp ", "truncate ",
+	"git commit", "git checkout", "git reset", "git restore", "git apply", "git cherry-pick",
+	"write_file", "edit_file", "apply_patch", " > ", " >> ",
+}
+
+// Classify reads a tool call into the coarse classes it belongs to.
 func Classify(title, kind string, rawInput []byte) ([]Capability, string) {
+	return ClassifyTool(title, kind, rawInput, nil)
+}
+
+// ClassifyTool classifies a tool call using structured ACP kind and location
+// metadata when available, falling back to command text signals.
+func ClassifyTool(title, kind string, rawInput []byte, locations []string) ([]Capability, string) {
+	normKind := strings.ToLower(strings.TrimSpace(kind))
 	text := strings.ToLower(strings.Join([]string{title, kind, inputText(rawInput)}, " "))
 	text = strings.Join(strings.Fields(text), " ")
+	switch normKind {
+	case "read", "search", "fetch", "think":
+		return nil, text
+	case "edit", "write", "delete", "create":
+		return []Capability{CapWrite}, text
+	}
 	caps := []Capability{CapExec}
 	if containsAny(text, buildWords) {
 		caps = append(caps, CapBuild)
 	}
 	if containsAny(text, installWords) {
 		caps = append(caps, CapInstall)
+	}
+	if containsAny(text, writeWords) {
+		caps = append(caps, CapWrite)
 	}
 	return caps, text
 }

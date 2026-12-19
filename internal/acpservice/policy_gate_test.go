@@ -143,3 +143,30 @@ func mustUpdate(t *testing.T, m map[string]any) acp.Update {
 	}
 	return u
 }
+
+func TestTurnPoliciesApplySingleTurnAndClear(t *testing.T) {
+	events := make(chan emitted, 256)
+	service := newFakeService(events)
+	defer service.CloseAll()
+	startWithPolicy(t, service, events, "tab-turn-ro", nil)
+
+	turnRules := []policy.Rule{{Remote: "", Deny: policy.CapWrite, Why: "本轮只读"}}
+	if _, err := service.Prompt(context.Background(), mustJSON(t, map[string]any{
+		"id":            "tab-turn-ro",
+		"text":          "inspect only",
+		"turn_policies": turnRules,
+	})); err != nil {
+		t.Fatal(err)
+	}
+	sess := service.session("tab-turn-ro")
+	editCall := acp.ToolCall{Title: "edit main.go", Kind: "edit"}
+	if rule := service.policyRefusal(sess, editCall); rule == nil || rule.Deny != policy.CapWrite {
+		t.Fatalf("expected turn read-only policy to block edit, got %+v", rule)
+	}
+	waitFor(t, events, protocol.EventAgentStatus, func(p any) bool {
+		return p.(StatusEvent).Status == StatusReady
+	})
+	if rule := service.policyRefusal(sess, editCall); rule != nil {
+		t.Fatalf("turn policy leaked past end of turn: %+v", rule)
+	}
+}

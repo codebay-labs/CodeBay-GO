@@ -257,7 +257,7 @@ func FindConfig(options []ConfigOption, category string) (ConfigOption, bool) {
 		}
 	}
 	// Some providers only send the canonical option ID.
-	if category == "mode" || category == "model" {
+	if category == "mode" || category == "model" || category == "thought_level" {
 		for _, o := range options {
 			if o.Category == "" && o.ID == category {
 				return o, true

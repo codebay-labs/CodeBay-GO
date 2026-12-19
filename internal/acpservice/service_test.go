@@ -347,6 +347,7 @@ func fakeModelConfig() []map[string]any {
 			"currentValue": "",
 			"options": []map[string]any{
 				{"value": "", "name": "Provider default"},
+				{"value": "medium", "name": "Medium"},
 				{"value": "high", "name": "High"},
 			},
 		},

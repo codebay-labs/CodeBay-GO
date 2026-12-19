@@ -2,10 +2,15 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"testing"
+
+	"github.com/codebay-labs/codebay-go/internal/acp"
+	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/channels"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 	"github.com/egoist/mygo/ui"
-	"testing"
 )
 
 func TestChannelWorkspaceDock(tst *testing.T) {
@@ -27,6 +32,10 @@ func TestChannelWorkspaceDock(tst *testing.T) {
 		tst.Fatalf("workspace: %v", tt.Texts())
 	}
 	if err := tt.Click("返回频道"); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click(t("频道设置", "Channel settings")); err != nil {
 		tst.Fatal(err)
 	}
 	tt.Frame()
@@ -139,6 +148,7 @@ func TestChannelCustomRouteEditor(tst *testing.T) {
 		}
 		tt.Frame()
 	}
+	click("频道设置")
 	click("频道协作设置")
 	for _, label := range []string{"基础设置", "任务分派", "数据共享", "协作行为", "高级设置"} {
 		if !tt.HasText(label) {
@@ -169,5 +179,124 @@ func TestChannelCustomRouteEditor(tst *testing.T) {
 	click("保存类型")
 	if !dock.routeAddOpen || dock.routeError == "" {
 		tst.Fatal("duplicate task was accepted")
+	}
+}
+
+func TestChannelDockTopicCard(tst *testing.T) {
+	a, ch, _, _ := policyTestApp(tst, nil)
+	a.switchMode(workspace.Channels)
+	a.dockCollapsed = false
+	tt := ui.NewTester(a.View, 1400, 900)
+	tt.Frame()
+	click := func(label string) {
+		tst.Helper()
+		if err := tt.Click(label); err != nil {
+			tst.Fatal(label, err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	if tt.HasText("执行规则") || tt.HasText("频道协作设置") {
+		tst.Fatal("settings should be collapsed")
+	}
+	click("频道设置")
+	if !tt.HasText("执行规则") || !tt.HasText("频道协作设置") {
+		tst.Fatal("settings did not open")
+	}
+	click("频道设置")
+	if tt.HasText("执行规则") {
+		tst.Fatal("rules still visible")
+	}
+	click("暂停接力")
+	if !tt.HasText("接力已暂停") || !a.channels.hub.IsTopicPaused(ch.Topics[0].ID) {
+		tst.Fatal("pause not reflected", tt.Texts())
+	}
+	click("恢复接力")
+	click("完成话题")
+	if !tt.HasText("已完成") || tt.HasText("暂停接力") {
+		tst.Fatal("resolved state", tt.Texts())
+	}
+	click("重新打开")
+	if !tt.HasText("进行中") || !tt.HasText("暂停接力") {
+		tst.Fatal("reopened state", tt.Texts())
+	}
+	click("编辑当前话题")
+	if !a.channels.topicModalOpen || a.channels.topicModalEditID != ch.Topics[0].ID {
+		tst.Fatal("wrong topic editor")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	click("新建话题")
+	if a.channels.draftTopicChannelID != ch.ID || tt.HasText("完成话题") {
+		tst.Fatal("draft state", tt.Texts())
+	}
+}
+
+func TestChannelDockIcons(t *testing.T) {
+	for _, name := range []string{"pause", "play", "rotate-back", "list-checks", "panels-top-left", "edit-topic", "settings-2", "workflow", "shield-check", "asterisk", "waves"} {
+		if Chrome(name) == nil {
+			t.Errorf("missing or invalid channel icon %q", name)
+		}
+	}
+}
+
+func TestChannelWorkspacePhase4Features(tst *testing.T) {
+	a, ch, vm, _ := policyTestApp(tst, nil)
+	a.switchMode(workspace.Channels)
+	a.dockCollapsed = false
+	a.dockWidth = 360
+	a.dockSt().widthRestored = true
+	topID := ch.Topics[0].ID
+
+	a.channels.hub.SendUserMessage(context.Background(), ch.ID, topID, "@dev 排查内存占用")
+	a.channels.hub.CompleteTurn(context.Background(), ch.ID, topID, vm.ID, "[[结论:定位到缓存未清理]]\n[[待决:是否将上限调整为 256MB？]]", 2400, nil)
+
+	// Simulate two ACP MetaEvent usage updates where context shrinks (compaction).
+	sessKey := channels.SessionKey(ch.ID, topID, vm.ID)
+	for _, used := range []uint64{80000, 42500} {
+		payload, err := json.Marshal(acpservice.MetaEvent{
+			ID:    sessKey,
+			Usage: &acp.Usage{Used: used, Size: 128000},
+		})
+		if err != nil {
+			tst.Fatal(err)
+		}
+		a.applyChannelAgentEvent(protocol.Event{Type: protocol.EventAgentMeta, Payload: payload})
+	}
+	a.refreshChannelsCache(ch.ID, topID)
+
+	snap := a.channelSessionSnapshot(ch.ID, topID, vm.ID)
+	if snap.UsageUsed != 42500 || snap.UsageSize != 128000 || snap.Compactions != 1 {
+		tst.Fatalf("unexpected session usage snapshot: %+v", snap)
+	}
+
+	tt := ui.NewTester(a.View, 1400, 1200)
+	tt.Frame()
+	if err := tt.Click("话题工作区"); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	for _, want := range []string{"话题摘要", "任务关系", "目标", "结论", "下一步"} {
+		if !tt.HasText(want) {
+			tst.Fatalf("overview missing %q: %v", want, tt.Texts())
+		}
+	}
+
+	// Switch to History tab and verify Context Management panel.
+	a.channels.dock.workTab = 2
+	tt.Frame()
+	for _, want := range []string{"上下文管理", "42k / 128k (33%)", "压缩 1 次", "已同步"} {
+		if !tt.HasText(want) {
+			tst.Fatalf("history context panel missing %q: %v", want, tt.Texts())
+		}
+	}
+
+	// Open member detail and verify context + sync rows in Runtime status card.
+	a.channels.dock.workOpen = false
+	a.channels.dock.memberID = vm.ID
+	tt.Frame()
+	for _, want := range []string{"上下文用量", "压缩与重置", "同步位置"} {
+		if !tt.HasText(want) {
+			tst.Fatalf("member detail missing %q: %v", want, tt.Texts())
+		}
 	}
 }

@@ -81,6 +81,9 @@ func (a *App) applyMemberReuseToModal(st *channelsState, src channels.Member, sr
 	target := a.memberModalTargetChannel(st)
 	st.memModalHandle = uniqueMemberHandleInChannel(target, src.Handle)
 	st.memModalDisplay = src.DisplayName
+	st.avatarRequest++
+	st.avatarLoading = false
+	st.memModalAvatar = src.Avatar
 	st.memModalAgent = src.AgentKind
 	st.memModalModel = src.Model
 	st.memModalMode = src.PermissionMode
@@ -205,7 +208,7 @@ func memberKindLabel(kind channels.MemberKind) string {
 	}
 }
 
-// The avatar follows the draft engine. Session actions still target the saved member.
+// The portrait follows the draft. Session actions still target the saved member.
 func (a *App) memberModalHeader(st *channelsState, closeModal func(), compact bool) {
 	p := a.palette
 	ch, m, editing := a.memberModalEditing(st)
@@ -251,7 +254,7 @@ func (a *App) memberModalHeader(st *channelsState, closeModal func(), compact bo
 	}
 	ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Gap(10), s.Padding(14, 20, 8, 20)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-			a.memberAgentAvatar(st.memModalAgent, 42, st.memModalEnabled)
+			a.memberAvatarPicker(st)
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 					ui.Text(title).Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.SingleLine(true))
@@ -1206,7 +1209,7 @@ func (a *App) memberModalDutiesCard(st *channelsState) {
 							Style(s.FontSize(9), s.TextColor(p.Amber), s.Grow(1), s.MinWidth(0), s.MaxLines(2))
 					})
 				}
-				a.channelRegion(func() string { return strings.TrimSpace(st.memSkillSearch) }, func() {
+				channelRegion(a, func() string { return strings.TrimSpace(st.memSkillSearch) }, func() {
 					query := strings.TrimSpace(st.memSkillSearch)
 					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4), s.Align(s.Center)).Children(func() {
 						for _, opt := range options {
@@ -1432,7 +1435,10 @@ func (a *App) channelMemberModal(open *ui.Signal[bool], panel ui.Element) {
 					if st.memModalEditID != "" {
 						saveLabel = t("保存更新", "Save changes")
 					}
-					ui.PrimaryButton(saveLabel).Style(s.FontSize(11)).OnClick(func() {
+					if st.avatarLoading {
+						saveLabel = t("处理头像中…", "Loading photo…")
+					}
+					ui.PrimaryButton(saveLabel).Disabled(st.avatarLoading).Style(s.FontSize(11)).OnClick(func() {
 						if a.commitMemberModal() {
 							closeModal()
 						}

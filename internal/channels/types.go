@@ -196,6 +196,7 @@ type Member struct {
 	ChannelID        string    `json:"channel_id"`
 	Handle           string    `json:"handle"`
 	DisplayName      string    `json:"display_name,omitempty"`
+	Avatar           string    `json:"-"` // Local UI only; never sent to an agent.
 	AgentKind        string    `json:"agent_kind"`
 	// Model is the agent's own config value for the model this member runs on.
 	// Empty leaves the agent's default.
@@ -277,6 +278,10 @@ type Message struct {
 	Status       MessageStatus `json:"status"`
 	Error        string        `json:"error,omitempty"`
 	Hop          int           `json:"hop,omitempty"`
+	TurnGroup    string        `json:"-"`
+	WorkAction   string        `json:"work_action,omitempty"`
+	DurationMs   int64         `json:"duration_ms,omitempty"`
+	HasRequests  bool          `json:"has_requests,omitempty"`
 	CreatedAt    time.Time     `json:"created_at"`
 }
 

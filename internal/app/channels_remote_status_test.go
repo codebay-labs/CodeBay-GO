@@ -12,7 +12,7 @@ func TestChannelRemoteStatus(t *testing.T) {
 			t.Fatalf("got %q %q %q", label, detail, action)
 		}
 	}
-	check(tr("未连接", "Disconnected"), "", true)
+	check(tr("离线", "Offline"), "", true)
 	st := &remoteConnState{connecting: true, step: "SSH", frac: 0.3}
 	a.remoteStates = map[string]*remoteConnState{host: st}
 	check(tr("连接中", "Connecting")+" 30%", "SSH", false)

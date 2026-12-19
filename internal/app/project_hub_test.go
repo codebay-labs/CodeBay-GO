@@ -153,7 +153,7 @@ func TestProjectHubRecentSessions(tst *testing.T) {
 		tt := ui.NewTester(a.View, float32(w), 820)
 		tt.Frame()
 		tt.Frame()
-		if !tt.HasText("最近会话") || tt.HasText("Remote only") || tt.HasText("Hidden topic") {
+		if !tt.HasText("最近话题") || tt.HasText("Remote only") || tt.HasText("Hidden topic") {
 			tst.Fatalf("wrong machine history: %v", tt.Texts())
 		}
 		if err := tt.Click("box"); err != nil {

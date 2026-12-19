@@ -149,3 +149,27 @@ func TestChannelMentionClickAnswersMember(t *testing.T) {
 		t.Fatal("clicking the @token did not draft a reply mention")
 	}
 }
+
+func TestChannelMessageRefMarkdownRewritesOnlyProse(t *testing.T) {
+	ch := mentionTestChannel()
+	src := "回复 #469 与 #472，跳过 `#470`、#0、#fff、foo#471、#472a、\n```\n#475 code\n```\n[链接 #473](cb-mention:Mac)"
+	got := channelMentionMarkdown(ch, src)
+	for _, want := range []string{
+		"[#469](cb-msg:469)",
+		"[#472](cb-msg:472)",
+		"`#470`",
+		"#0",
+		"#fff",
+		"foo#471",
+		"#472a",
+		"#475 code",
+		"[链接 #473](cb-mention:Mac)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("message ref rewrite missing %q\ngot: %s", want, got)
+		}
+	}
+	if strings.Count(got, "cb-msg:") != 2 {
+		t.Fatalf("expected exactly 2 cb-msg links, got:\n%s", got)
+	}
+}

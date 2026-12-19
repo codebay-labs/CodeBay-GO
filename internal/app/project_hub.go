@@ -154,10 +154,7 @@ func (a *App) machineSidebarBody() {
 	machines := a.machines()
 	openMachine := func() { st.machineOpen = true; st.machineDraft = ""; st.machineError = "" }
 
-	a.railTitleRow(t("机器列表", "Machines"), fmt.Sprint(len(machines)), p.Brand, func() {
-		label := t("添加机器", "Add machine")
-		a.chromeButton("plus", controlSize, label, false, openMachine).Tooltip(label)
-	})
+	a.collectionHeader("machine-remote", t("机器列表", "Machines"), fmt.Sprint(len(machines)), t("添加机器", "Add machine"), openMachine)
 	a.railSearchWell(t("搜索机器…", "Search machines…"), &st.machineSearch, nil, nil)
 	query := strings.ToLower(strings.TrimSpace(st.machineSearch))
 	ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.Padding(6, 10, 12, 10), style.Gap(2)).Children(func() {
@@ -330,6 +327,8 @@ func (a *App) projectHubBody(width float32) {
 					ui.Text(t("已连接", "Connected")).Style(style.FontSize(metaFont), style.TextColor(p.Muted))
 				}
 			})
+			agents := t("机器 Agent 设置", "Machine agent settings")
+			a.iconButton("cpu", agents, func() { a.openAgentSettingsFor(g.host) }).Tooltip(agents)
 			guide := t("配置指南", "Setup guide")
 			a.iconButton("help", guide, func() { st.projectGuideOpen = true }).Tooltip(guide)
 			label := t("添加项目", "Add project")
@@ -471,7 +470,7 @@ func (a *App) machineRecent(items []projects.Project) ([]projectRecent, map[stri
 			rows = firstN(slices.Insert(rows, pos, projectRecent{pr, s, title}), limit)
 		}
 		if !last.IsZero() {
-			latest[pr.ID] = fmt.Sprintf(t("最近会话 · %s", "Last session · %s"), relative(last))
+			latest[pr.ID] = fmt.Sprintf(t("最近话题 · %s", "Last topic · %s"), relative(last))
 		}
 	}
 	return rows, latest
@@ -479,7 +478,7 @@ func (a *App) machineRecent(items []projects.Project) ([]projectRecent, map[stri
 
 func (a *App) machineRecentList(rows []projectRecent) {
 	p := a.palette
-	ui.Text(t("最近会话", "Recent sessions")).Style(style.Padding(12, 0, 0, 0), style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink))
+	ui.Text(t("最近话题", "Recent topics")).Style(style.Padding(12, 0, 0, 0), style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink))
 	ui.Column().Style(style.Width(style.Fill), style.Padding(4), style.Radius(10), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Children(func() {
 		for _, r := range rows {
 			row := ui.Row().Key(r.project.ID+":"+r.session.StableIdentity()).Style(style.Width(style.Fill), style.Height(36), style.Padding(0, 9), style.Align(style.Center), style.Radius(6), style.Gap(9), style.Cursor(style.CursorPointer)).Tooltip(t("双击继续会话", "Double-click to resume"))

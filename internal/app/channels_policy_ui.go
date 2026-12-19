@@ -111,17 +111,8 @@ func (a *App) topicVerifyRow(ch channels.Channel, top channels.Topic) {
 	p := a.palette
 	st := a.channels
 	if !top.HasVerify() && strings.TrimSpace(top.DoneMeans) == "" {
-		row := ui.Row().Style(s.Width(s.Fill), s.Height(36), s.Radius(8), s.Padding(0, 9), s.Gap(6), s.Align(s.Center), s.Background(p.DrawerWell)).Label(t("设定验收", "Set acceptance"))
-		row.Style(s.Hover(s.Background(p.Hover)))
-		row.Children(func() {
-			ui.Icon(Chrome("check")).Style(s.Width(14), s.Height(14), s.TextColor(p.Muted), s.NoShrink(true))
-			ui.Text(t("验收标准", "Acceptance")).Style(s.FontSize(11.5), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
-			ui.Text(t("设定验收", "Set acceptance")).Style(s.FontSize(11.5), s.TextColor(p.Brand), s.NoShrink(true))
-			ui.Icon(Chrome("chevron-right")).Style(s.Width(12), s.Height(12), s.TextColor(p.Muted), s.NoShrink(true))
-		})
-		row.OnClick(func() {
-			a.openVerifyModal(ch, top)
-		})
+		label := t("设定验收", "Set acceptance")
+		a.channelTopicLink("list-checks", t("验收标准", "Acceptance"), t("未设置", "Not set"), label, label, func() { a.openVerifyModal(ch, top) })
 		return
 	}
 	_, tint, label := verifyBadge(top.Verify, p)
@@ -397,7 +388,7 @@ func (a *App) channelPolicyModals() {
 		editID, remote, reroute, err, verifyErr string
 		deny                                    policy.Capability
 	}
-	a.channelRegion(func() policyModalKey {
+	channelRegion(a, func() policyModalKey {
 		return policyModalKey{st.polModalOpen, st.verModalOpen, st.polModalEditID, st.polModalRemote, st.polModalReroute, st.polModalErr, st.verModalErr, st.polModalDeny}
 	}, a.channelPolicyModalsView)
 }

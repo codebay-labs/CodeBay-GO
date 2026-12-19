@@ -1448,7 +1448,7 @@ func TestToolbarLeadSwitcher(tst *testing.T) {
 
 	tt := ui.NewTester(state.View, 1400, 860)
 	tt.Frame()
-	if err := tt.Click(t("主理: 无", "Lead: none")); err != nil {
+	if err := tt.Click(t("切换主理人", "Change lead")); err != nil {
 		tst.Fatalf("lead switcher missing: %v; texts = %v", err, tt.Texts())
 	}
 	if err := tt.Click("@Mac"); err != nil {
@@ -1463,7 +1463,7 @@ func TestToolbarLeadSwitcher(tst *testing.T) {
 	}
 
 	tt.Frame()
-	if err := tt.Click(t("主理: ", "Lead: ") + "@Mac"); err != nil {
+	if err := tt.Click(t("切换主理人", "Change lead")); err != nil {
 		tst.Fatalf("switcher does not show the pick: %v", err)
 	}
 	if err := tt.Click(t("无（仅 @ 触发）", "None (@ only)")); err != nil {
@@ -1794,7 +1794,7 @@ func TestChannelDockControls(tst *testing.T) {
 		}
 		tt.Frame()
 	}
-	if tt.HasText("自动接力上限") || tt.HasText("外部机器人通道") || !tt.HasText("自动分工 · 最多 6 轮") {
+	if tt.HasText("自动接力上限") || tt.HasText("外部机器人通道") || !tt.HasText("自动分工") || tt.HasText("频道协作设置") || tt.HasText("执行规则") {
 		tst.Fatalf("unexpected default dock: %v", tt.Texts())
 	}
 	click("话题分类")
@@ -1803,6 +1803,7 @@ func TestChannelDockControls(tst *testing.T) {
 	if err != nil || topic.Kind != channels.TopicBug {
 		tst.Fatalf("category not saved: %v, %v", topic.Kind, err)
 	}
+	click("频道设置")
 	click("频道协作设置")
 	click("增加一轮")
 	click("切换主理人")
@@ -1910,7 +1911,7 @@ func TestChannelReadingAndControlScale(tst *testing.T) {
 	a.switchMode(workspace.Channels)
 	tt := ui.NewTester(a.View, 1400, 860)
 	tt.Frame()
-	for _, label := range []string{t("主理: 无", "Lead: none"), t("暂停接力", "Pause relay"), t("完成", "Resolve"), t("图片", "Image")} {
+	for _, label := range []string{t("切换主理人", "Change lead"), t("暂停接力", "Pause relay"), t("完成话题", "Resolve"), t("图片", "Image")} {
 		box, ok := tt.Find(label)
 		if !ok || box.H != toolButtonSize {
 			tst.Errorf("toolbar %q: %v, want %v", label, box, toolButtonSize)
@@ -2037,7 +2038,7 @@ func TestChannelMemberToggleDisablesAndHidesMentions(tst *testing.T) {
 	if state.hasChannelDraftMention(top.ID, devA.ID) {
 		tst.Fatal("disabled devA remained in draftMentions")
 	}
-	if !tt.HasText("1/2") || !tt.HasText(t("主理: @开发A (已停用)", "Lead: @开发A (disabled)")) {
+	if !tt.HasText(t("1 / 2 启用", "1 / 2 enabled")) || !tt.HasText(t("@开发A（已停用）", "@开发A (disabled)")) {
 		tst.Fatalf("expected 1/2 count and disabled lead indicator; texts = %v", tt.Texts())
 	}
 	if !tt.HasText("@开发B") {
@@ -2260,6 +2261,354 @@ func TestChannelMCPNotePostsFoldIntoTurnCard(tst *testing.T) {
 	for _, want := range []string{"task-worker exit 0", "keban-admin exit 0", "全部 4"} {
 		if !strings.Contains(popTexts, want) {
 			tst.Fatalf("popover missing %q; texts = %v", want, tt.Texts())
+		}
+	}
+}
+
+func TestChannelPartialFailureAndLateEvents(tst *testing.T) {
+	a, ch, _, m := policyTestApp(tst, nil)
+	d := &stubChannelDriver{}
+	h := channels.NewHub(a.channels.store, d, nil)
+	a.channels.hub = h
+	top := ch.Topics[0]
+	ctx := context.Background()
+	if _, err := h.SendUserMessageWithMentions(ctx, ch.ID, top.ID, "test", []string{m.ID}, nil); err != nil {
+		tst.Fatal(err)
+	}
+	req := d.turns[0]
+	emit := func(kind string, v any) {
+		raw, err := json.Marshal(v)
+		if err != nil || !a.applyChannelAgentEvent(protocol.Event{Type: kind, Payload: raw}) {
+			tst.Fatal(kind, err)
+		}
+	}
+	emit(protocol.EventAgentEntry, acpservice.EntryEvent{ID: req.SessionKey, ChannelAttempt: req.Attempt, Index: 0, Entry: acp.Entry{Kind: acp.EntryAgent, Text: "partial"}})
+	emit(protocol.EventAgentStatus, acpservice.StatusEvent{ID: req.SessionKey, ChannelAttempt: req.Attempt, Status: acpservice.StatusReady, Error: "prompt failed"})
+	msgs, err := a.channels.store.ListTopicMessages(top.ID, 1)
+	if err != nil || len(msgs) != 1 || msgs[0].Status != channels.MessageError || msgs[0].Text != "partial" || msgs[0].Error != "prompt failed" {
+		tst.Fatal(msgs, err)
+	}
+	if err := h.ResendMessage(ctx, ch.ID, top.ID, req.MessageID); err != nil {
+		tst.Fatal(err)
+	}
+	next := d.turns[1]
+	emit(protocol.EventAgentEntry, acpservice.EntryEvent{ID: req.SessionKey, ChannelAttempt: req.Attempt, Index: 1, Entry: acp.Entry{Kind: acp.EntryAgent, Text: "stale"}})
+	emit(protocol.EventAgentStatus, acpservice.StatusEvent{ID: req.SessionKey, ChannelAttempt: req.Attempt, Status: acpservice.StatusFailed, Error: "stale"})
+	emit(protocol.EventAgentExit, acpservice.ExitEvent{ID: req.SessionKey, ChannelAttempt: req.Attempt, Code: 1})
+	msgs, err = a.channels.store.ListTopicMessages(top.ID, 1)
+	if err != nil || len(msgs) != 1 || msgs[0].Status != channels.MessageStreaming || msgs[0].Text != "" || !h.IsActiveAttempt(next.SessionKey, next.Attempt) {
+		tst.Fatal(msgs, err)
+	}
+}
+
+func TestChannelPhase2FoldRepliesHeaderRefsAndJump(tst *testing.T) {
+	now := time.Now()
+	// 1. Unit check: same-turn non-dispatch MCP replies fold into the primary
+	// ACP reply card, while dispatch MCP posts (with mentions / verify_request)
+	// remain standalone cards.
+	raw := []channels.Message{
+		{ID: 468, SenderType: channels.SenderUser, Text: "测试跨机器交互", Status: channels.MessageDone, CreatedAt: now.Add(-2 * time.Minute)},
+		{ID: 469, SenderType: channels.SenderMember, SenderID: "mac", SenderName: "Mac", Source: "channel_mcp", WorkAction: "member_ask", Mentions: []string{"bug"}, HasRequests: true, TriggerID: 468, Hop: 1, Status: channels.MessageDone, Text: "@bug 请确认收到", CreatedAt: now.Add(-90 * time.Second)},
+		{ID: 470, SenderType: channels.SenderMember, SenderID: "bug", SenderName: "BUG排查", Source: "channel_mcp", WorkAction: "channel_reply", TriggerID: 469, Hop: 2, Status: channels.MessageDone, Text: "已收到请求，正在核查", CreatedAt: now.Add(-85 * time.Second)},
+		{ID: 471, SenderType: channels.SenderMember, SenderID: "bug", SenderName: "BUG排查", Source: "channel_mcp", TriggerID: 469, Hop: 2, Status: channels.MessageDone, Text: "证据 · 交互链路校验通过", CreatedAt: now.Add(-82 * time.Second)},
+		{ID: 472, SenderType: channels.SenderMember, SenderID: "bug", SenderName: "BUG排查", TriggerID: 469, Hop: 2, Status: channels.MessageDone, DurationMs: 8700, Text: "正式回应：链路正常，详见 #469。", CreatedAt: now.Add(-80 * time.Second)},
+	}
+	rows := buildChannelDisplayRows(raw)
+	if len(rows) != 3 {
+		tst.Fatalf("display rows = %d, want 3 (#468 user, #469 dispatch, #472 main reply)", len(rows))
+	}
+	if rows[2].msg.ID != 472 || len(rows[2].extraPosts) != 1 || rows[2].extraPosts[0].ID != 470 || len(rows[2].extraNotes) != 1 || rows[2].extraNotes[0].SourceID != 471 {
+		tst.Fatalf("folded row = %+v", rows[2])
+	}
+	if idx := channelRowIndexForMessage(rows, 470); idx != 2 {
+		tst.Fatalf("folded post #470 row index = %d, want 2", idx)
+	}
+
+	// 2. End-to-end UI check: single #ID in header, duration shown, folded
+	// "执行过程 1" popover opens, and clicking reply reference jumps & highlights.
+	root, project := dockTestRepo(tst)
+	state := dockTestApp(tst, project, root)
+	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
+	tst.Cleanup(func() { state.closeChannels() })
+
+	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "第二阶段群"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	mac, err := state.channels.store.AddMember(channels.Member{
+		ChannelID: ch.ID, Handle: "mac", DisplayName: "Mac",
+		AgentKind: "claudeCode", WorkDir: root, Enabled: true,
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	bug, err := state.channels.store.AddMember(channels.Member{
+		ChannelID: ch.ID, Handle: "bug", DisplayName: "BUG排查",
+		AgentKind: "claudeCode", WorkDir: root, Enabled: true,
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	top := ch.Topics[0]
+	uMsg, err := state.channels.store.AppendMessage(channels.Message{
+		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser,
+		Text: "开始测试", Status: channels.MessageDone, CreatedAt: now.Add(-2 * time.Minute),
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	askMsg, err := state.channels.store.AppendMessage(channels.Message{
+		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: mac.ID, SenderName: "Mac",
+		Source: "channel_mcp", TriggerID: uMsg.ID, Hop: 1, Mentions: []string{bug.Handle},
+		Text: "@bug 请回应", Status: channels.MessageDone, CreatedAt: now.Add(-90 * time.Second),
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	if _, err := state.channels.store.AppendMessage(channels.Message{
+		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: bug.ID, SenderName: "BUG排查",
+		Source: "channel_mcp", TriggerID: askMsg.ID, Hop: 2,
+		Text: "中间过程汇报：已收到请求", Status: channels.MessageDone, CreatedAt: now.Add(-85 * time.Second),
+	}); err != nil {
+		tst.Fatal(err)
+	}
+	replyMsg, err := state.channels.store.AppendMessage(channels.Message{
+		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: bug.ID, SenderName: "BUG排查",
+		TriggerID: askMsg.ID, Hop: 2,
+		Text: "最终回应：链路正常", Status: channels.MessageDone, CreatedAt: now.Add(-80 * time.Second),
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	state.selectTopic(ch.ID, top.ID)
+	state.switchMode(workspace.Channels)
+	// Inject duration metadata on cached message to verify header duration rendering.
+	for i := range state.channels.messages[top.ID] {
+		if state.channels.messages[top.ID][i].ID == replyMsg.ID {
+			state.channels.messages[top.ID][i].DurationMs = 8700
+		}
+	}
+	tt := ui.NewTester(state.View, 1400, 900)
+	tt.Frame()
+	tt.Frame()
+
+	// Folded MCP post should not appear as a standalone bubble, but via "执行过程 1".
+	if tt.HasText("中间过程汇报：已收到请求") {
+		tst.Fatalf("same-turn MCP post should be folded; texts = %v", tt.Texts())
+	}
+	if !tt.HasText("最终回应：链路正常") || !tt.HasText("执行过程") {
+		tst.Fatalf("expected main reply with folded process pill; texts = %v", tt.Texts())
+	}
+	// Header must show #replyMsg.ID only once (no duplicate #ID), plus duration.
+	idPrefix := "#" + string(rune('0'+replyMsg.ID))
+	idHits := 0
+	for _, s := range tt.Texts() {
+		if strings.HasPrefix(s, idPrefix+" · ") || s == idPrefix {
+			idHits++
+		}
+	}
+	if idHits != 1 {
+		tst.Fatalf("reply header showed %s %d times, want 1; texts = %v", idPrefix, idHits, tt.Texts())
+	}
+	if !strings.Contains(strings.Join(tt.Texts(), " | "), "耗时 8.7s") {
+		tst.Fatalf("expected duration '耗时 8.7s' in header; texts = %v", tt.Texts())
+	}
+
+	// Open the folded process popover.
+	if err := tt.Click("执行过程 1"); err != nil {
+		tst.Fatalf("process pill not clickable: %v; texts = %v", err, tt.Texts())
+	}
+	tt.Frame()
+	if state.channels.postPopMsgID != replyMsg.ID || !tt.HasText("中间过程汇报：已收到请求") {
+		tst.Fatalf("folded process popover did not open: postPop=%d texts=%v", state.channels.postPopMsgID, tt.Texts())
+	}
+	if err := tt.Click("关闭"); err != nil {
+		tst.Fatalf("process popover close button not clickable: %v", err)
+	}
+	tt.Frame()
+
+	// Click the header reply reference button to jump to & highlight askMsg.
+	refBtnLabel := state.channelTriggerRefLabel(ch, top.ID, askMsg.ID)
+	if err := tt.Click(refBtnLabel); err != nil {
+		tst.Fatalf("reply ref button %q not clickable: %v; texts = %v", refBtnLabel, err, tt.Texts())
+	}
+	tt.Frame()
+	if state.channels.highlightMsgID != askMsg.ID {
+		tst.Fatalf("highlightMsgID = %d, want %d", state.channels.highlightMsgID, askMsg.ID)
+	}
+}
+
+func TestChannelMemberStatusViewThreeLayers(tst *testing.T) {
+	root, project := dockTestRepo(tst)
+	state := dockTestApp(tst, project, root)
+	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
+	tst.Cleanup(func() { state.closeChannels() })
+
+	drv := &stubChannelDriver{}
+	state.channels.hub = channels.NewHub(state.channels.store, drv, func(chID, topicID string) {
+		state.post(func() { state.refreshChannelsCache(chID, topicID) })
+	})
+
+	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "三层状态群"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	localM, err := state.channels.store.AddMember(channels.Member{
+		ChannelID: ch.ID, Handle: "mac", DisplayName: "Mac",
+		AgentKind: "deepSeek", WorkDir: root, Enabled: true,
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	remoteM, err := state.channels.store.AddMember(channels.Member{
+		ChannelID: ch.ID, Handle: "dev", DisplayName: "开发主力",
+		AgentKind: "claudeCode", Remote: "vm121", WorkDir: "/home/wu/app", Enabled: true,
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	top := ch.Topics[0]
+	state.selectTopic(ch.ID, top.ID)
+
+	// 1. Local member running with active tool & elapsed time.
+	if _, err := state.channels.hub.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "请执行编译验证", []string{localM.ID}, nil); err != nil {
+		tst.Fatal(err)
+	}
+	req := drv.turns[0]
+	emit := func(kind string, v any) {
+		raw, _ := json.Marshal(v)
+		state.applyChannelAgentEvent(protocol.Event{Type: kind, Payload: raw})
+	}
+	emit(protocol.EventAgentStatus, acpservice.StatusEvent{
+		ID: req.SessionKey, ChannelAttempt: req.Attempt, Status: acpservice.StatusReady, SessionID: "sess-mac-12345678",
+	})
+	emit(protocol.EventAgentEntry, acpservice.EntryEvent{
+		ID: req.SessionKey, ChannelAttempt: req.Attempt, Index: 1,
+		Entry: acp.Entry{
+			Kind: acp.EntryTool,
+			Tool: &acp.Tool{ID: "t1", Title: "正在执行编译验证", Status: "running", Command: "go build ./..."},
+		},
+	})
+	rt := state.channels.hub.MemberStatus(ch.ID, top.ID, localM.ID)
+	if rt.StartedAt.IsZero() {
+		tst.Fatal("expected MemberRuntime.StartedAt populated while running")
+	}
+	svRun := state.channelMemberStatusView(ch, top, localM, rt.StartedAt.Add(12*time.Second))
+	if svRun.Machine.Label != t("本地", "Local") || svRun.Session.Label != t("就绪", "Ready") || svRun.Task.Label != t("执行中", "Running") {
+		tst.Fatalf("3-layer running status = (%q, %q, %q), want (本地, 就绪, 执行中)", svRun.Machine.Label, svRun.Session.Label, svRun.Task.Label)
+	}
+	if svRun.PrimaryLabel != t("执行中", "Running") || !strings.Contains(svRun.Subline, "正在执行编译验证") || !strings.Contains(svRun.Subline, "12s") {
+		tst.Fatalf("running primary/subline = (%q, %q)", svRun.PrimaryLabel, svRun.Subline)
+	}
+
+	// 2. Idle member with prior completed response shows relative last reply time.
+	emit(protocol.EventAgentEntry, acpservice.EntryEvent{
+		ID: req.SessionKey, ChannelAttempt: req.Attempt, Index: 2,
+		Entry: acp.Entry{Kind: acp.EntryAgent, Text: "编译验证通过"},
+	})
+	emit(protocol.EventAgentStatus, acpservice.StatusEvent{
+		ID: req.SessionKey, ChannelAttempt: req.Attempt, Status: acpservice.StatusReady, SessionID: "sess-mac-12345678",
+	})
+	state.refreshChannelsCache(ch.ID, top.ID)
+	nowAfter2m := time.Now().Add(2*time.Minute + 5*time.Second)
+	svIdle := state.channelMemberStatusView(ch, top, localM, nowAfter2m)
+	if svIdle.Task.Label != t("空闲", "Idle") || svIdle.PrimaryLabel != t("空闲", "Idle") {
+		tst.Fatalf("idle status = task %q primary %q", svIdle.Task.Label, svIdle.PrimaryLabel)
+	}
+	if !strings.Contains(svIdle.Subline, "上次响应") || !strings.Contains(svIdle.Subline, "2 分钟前") {
+		tst.Fatalf("idle subline = %q, want 上次响应 2 分钟前", svIdle.Subline)
+	}
+
+	// 3. Remote member with SSH failure shows 连接失败, error reason, and inline 重新连接.
+	state.remotesMu.Lock()
+	if state.remoteStates == nil {
+		state.remoteStates = map[string]*remoteConnState{}
+	}
+	state.remoteStates["vm121"] = &remoteConnState{err: "SSH 认证失败\npermission denied"}
+	state.remotesMu.Unlock()
+	svFail := state.channelMemberStatusView(ch, top, remoteM, time.Now())
+	if svFail.Machine.Label != t("连接失败", "Connection failed") || svFail.Session.Label != t("未启动", "Not started") || svFail.Task.Label != t("空闲", "Idle") {
+		tst.Fatalf("remote failed 3-layer = (%q, %q, %q)", svFail.Machine.Label, svFail.Session.Label, svFail.Task.Label)
+	}
+	if svFail.PrimaryLabel != t("连接失败", "Connection failed") || svFail.Subline != "SSH 认证失败" || svFail.ActionLabel != t("重新连接", "Reconnect") || !svFail.NeedsAction {
+		tst.Fatalf("remote failed summary = primary %q subline %q action %q needs %v", svFail.PrimaryLabel, svFail.Subline, svFail.ActionLabel, svFail.NeedsAction)
+	}
+
+	// 4. Interrupted task (MessageCancelled) reflects 中断 in Task layer.
+	if _, err := state.channels.store.AppendMessage(channels.Message{
+		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: localM.ID, SenderName: "Mac",
+		Status: channels.MessageCancelled, CreatedAt: time.Now().Add(-3 * time.Minute),
+	}); err != nil {
+		tst.Fatal(err)
+	}
+	state.refreshChannelsCache(ch.ID, top.ID)
+	svCancel := state.channelMemberStatusView(ch, top, localM, time.Now())
+	if svCancel.Task.Label != t("中断", "Interrupted") || svCancel.PrimaryLabel != t("已中断", "Interrupted") {
+		tst.Fatalf("cancelled status = task %q primary %q", svCancel.Task.Label, svCancel.PrimaryLabel)
+	}
+}
+
+func TestChannelDockMemberStatusRenderAndDetailCard(tst *testing.T) {
+	root, project := dockTestRepo(tst)
+	state := dockTestApp(tst, project, root)
+	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
+	tst.Cleanup(func() { state.closeChannels() })
+
+	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "状态展示群"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	mac, err := state.channels.store.AddMember(channels.Member{
+		ChannelID: ch.ID, Handle: "mac", DisplayName: "Mac",
+		AgentKind: "deepSeek", WorkDir: root, Enabled: true,
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	if _, err := state.channels.store.AddMember(channels.Member{
+		ChannelID: ch.ID, Handle: "dev", DisplayName: "开发主力",
+		AgentKind: "claudeCode", Remote: "vm121", WorkDir: "/home/wu/app", Enabled: true,
+	}); err != nil {
+		tst.Fatal(err)
+	}
+	top := ch.Topics[0]
+	if _, err := state.channels.store.AppendMessage(channels.Message{
+		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: mac.ID, SenderName: "Mac",
+		Text: "编译已通过", Status: channels.MessageDone, CreatedAt: time.Now().Add(-2 * time.Minute),
+	}); err != nil {
+		tst.Fatal(err)
+	}
+	state.remotesMu.Lock()
+	if state.remoteStates == nil {
+		state.remoteStates = map[string]*remoteConnState{}
+	}
+	state.remoteStates["vm121"] = &remoteConnState{err: "SSH 认证失败"}
+	state.remotesMu.Unlock()
+
+	state.selectTopic(ch.ID, top.ID)
+	state.switchMode(workspace.Channels)
+	state.dockCollapsed = false
+
+	tt := ui.NewTester(state.View, 1400, 900)
+	tt.Frame()
+	tt.Frame()
+
+	rosterTexts := strings.Join(tt.Texts(), " | ")
+	for _, want := range []string{"Mac", "本地 · DeepSeek", "上次响应 2 分钟前", "开发主力", "vm121 · Claude Code", "连接失败", "SSH 认证失败", "重新连接"} {
+		if !strings.Contains(rosterTexts, want) {
+			tst.Fatalf("sidebar missing %q; texts = %v", want, tt.Texts())
+		}
+	}
+
+	// Open member details for Mac and verify the 3-layer 运行状态 card renders.
+	if err := tt.Click("查看成员 Mac"); err != nil {
+		tst.Fatalf("click member Mac failed: %v", err)
+	}
+	tt.Frame()
+	detailTexts := strings.Join(tt.Texts(), " | ")
+	for _, want := range []string{"成员详情", "运行状态", "机器连接", "Agent 会话", "当前任务", "上次响应", "重置会话"} {
+		if !strings.Contains(detailTexts, want) {
+			tst.Fatalf("member detail missing %q; texts = %v", want, tt.Texts())
 		}
 	}
 }

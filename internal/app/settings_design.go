@@ -380,11 +380,7 @@ func (a *App) settingsSearchOverlay(query string) {
 				})
 				row.Style(s.Hover(s.Background(p.Hover)))
 				row.OnClick(func() {
-					a.settingsPage = entry.page
-					a.settingsSearch = ""
-					if a.settingsWin != nil {
-						a.settingsWin.Invalidate()
-					}
+					a.navigateSettingsPage(entry.page)
 				})
 			}
 		})

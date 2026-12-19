@@ -106,7 +106,7 @@ func (a *App) editorWelcome(tab *Tab) {
 					})
 				})
 				if len(rows) == 0 {
-					ui.Text(t("此项目的最近会话会显示在这里。", "Recent conversations in this project will appear here.")).Style(s.FontSize(metaFont), s.TextColor(p.Muted))
+					ui.Text(t("此项目的最近话题会显示在这里。", "Recent topics in this project will appear here.")).Style(s.FontSize(metaFont), s.TextColor(p.Muted))
 				}
 				for _, r := range firstN(rows, 4) {
 					a.homeRecentRow(pr, r.session, homeTokensFor(a.palette.Dark))

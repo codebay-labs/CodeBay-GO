@@ -53,6 +53,7 @@ func (a *App) settingsGeneralPage(writeErr *string) {
 	})
 
 	a.settingsSection(t("基础行为", "Basics"), "", func() {
+		a.settingsRow(t("我的头像", "My avatar"), t("显示在所有频道中自己发送的消息旁。", "Shown next to your messages in all channels."), func() { a.personalAvatar(true) })
 		languages := []settingsChoice{
 			{t("跟随系统", "Follow System"), ""},
 			{t("简体中文", "Simplified Chinese"), "zh-Hans"},
@@ -76,14 +77,7 @@ func (a *App) settingsGeneralPage(writeErr *string) {
 
 		// Only the agents the Agents page enables can be the default; a stored
 		// choice that was since disabled stays visible via settingsKeepValue.
-		var agents []settingsChoice
-		for _, kind := range a.enabledBuiltinKinds() {
-			name := kind
-			if agent, err := launch.Builtin(launch.Kind(kind)); err == nil {
-				name = agent.Name
-			}
-			agents = append(agents, settingsChoice{name, kind})
-		}
+		agents := agentDefaultChoices(a.settingsValues)
 		a.settingsSelectField(t("默认 Agent", "Default Agent"), []string{"defaultSessionAgent"}, agents,
 			settingsString(a.settingsValues, "defaultSessionAgent"), settingsKeepValue, writeErr)
 		a.settingsToggle(t("退出前确认", "Confirm Before Quitting"),
@@ -459,23 +453,26 @@ func (a *App) settingsAIPage(writeErr *string) {
 }
 
 func (a *App) settingsAgentsPage(writeErr *string) {
+	ready := false
+	ui.Column().Style(s.Gap(12)).Children(func() {
+		if a.agentDetail == "" {
+			a.settingsAgentsHeader()
+		}
+		ready = a.agentMachineSelector(writeErr)
+	})
+	if !ready {
+		return
+	}
 	if a.agentDetail != "" {
 		a.settingsAgentDetailPage(writeErr)
 		return
 	}
-	host, _, scopeErr, scopeReady, scopePending := a.agentSettingsScope()
-	if host != "" {
-		a.settingsAgentScopeBanner(host, scopeErr, scopeReady, scopePending)
-		if !scopeReady {
-			return
-		}
-	}
 	root := ui.Column().Style(s.Gap(14))
 	installs := settingsLocal(a, "settings-agent-installs-"+strconv.Itoa(a.agentInstallGen), func() map[string]string {
-		return settingsAgentInstalls(a.agentSettingsValues())
+		return a.editorInstalls()
 	})
 	root.Children(func() {
-		a.settingsAgentsHeader(*installs)
+		a.settingsAgentFilters()
 		watchUI(func() string {
 			var b strings.Builder
 			b.WriteString(a.agentQuery)
@@ -501,52 +498,20 @@ func (a *App) settingsAgentsPage(writeErr *string) {
 	})
 }
 
-// settingsAgentScopeBanner names the scope the Agent page is editing. A remote
-// project edits the server's settings.json, not this Mac's.
-func (a *App) settingsAgentScopeBanner(host, errText string, ready, pending bool) {
-	p := a.settingsPalette()
-	ui.Column().Style(s.Gap(4)).Children(func() {
-		ui.Row().Style(s.Height(30), s.PaddingStart(10), s.PaddingEnd(6), s.Gap(7), s.Radius(rowRadius), s.Background(p.Chip), s.Align(s.Center)).Children(func() {
-			ui.Text(t("远端作用域", "Remote scope")).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(p.Ink))
-			ui.Text(host).Style(s.FontSize(11.5), s.TextColor(p.Muted))
-			ui.Spacer()
-			if !ready {
-				a.settingsSmallButton(t("重试", "Retry"), "plain").OnClick(func() {
-					a.reloadRemoteSettings(host)
-				})
-			}
-		})
-		if pending {
-			ui.Text(t("正在连接远端，连上后读取这台服务器的 Agent 设置。",
-				"Connecting; the server's agent settings load once the connection is ready.")).
-				Style(s.FontSize(11.5), s.TextColor(p.Muted))
+func (a *App) settingsAgentsHeader() {
+	e := a.agentEditor
+	a.settingsPageHeader("Agents", "", func() {
+		if e.loading || !a.settingsScopeReady(e.host) {
 			return
 		}
-		if errText != "" {
-			ui.Text(t("读取远端设置失败：", "Could not read remote settings: ")+errText).
-				Style(s.FontSize(11.5), s.TextColor(p.Red))
-			return
-		}
-		ui.Text(t("启用状态、可执行路径和参数保存在远端服务器。",
-			"Enablement, executable paths and arguments live on the server.")).
-			Style(s.FontSize(11.5), s.TextColor(p.Muted))
-	})
-}
-
-// settingsAgentsHeader is the Agents page's own head: what the page is for,
-// then the controls over the list, as the Swift page draws them.
-func (a *App) settingsAgentsHeader(installs map[string]string) {
-	p := a.settingsPalette()
-	enabled := 0
-	for _, kind := range launch.BuiltinKinds() {
-		if a.agentEnabled(string(kind)) {
-			enabled++
-		}
-	}
-	a.settingsPageHeader("Agents", t("管理和配置你使用的 AI 编程助手", "Manage and configure the AI coding agents you use."), func() {
+		enabled := len(enabledKindsIn(a.editAgentValues()))
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			a.settingsPill(fmt.Sprintf("%d / %d %s", enabled, len(launch.BuiltinKinds()), t("已启用", "enabled")), "accent")
 			a.settingsSmallButton(t("重新检测", "Rescan"), "plain").OnClick(func() {
+				if a.agentEditor.host != "" {
+					a.selectAgentMachine(a.agentEditor.host)
+					return
+				}
 				agentVersionCache.Range(func(key, _ any) bool {
 					agentVersionCache.Delete(key)
 					return true
@@ -558,6 +523,10 @@ func (a *App) settingsAgentsHeader(installs map[string]string) {
 			})
 		})
 	})
+}
+
+func (a *App) settingsAgentFilters() {
+	p := a.settingsPalette()
 	ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 		search := ui.Row().Style(s.Height(30), s.Width(300), s.Padding(0, 8, 0, 8), s.Radius(8), s.Gap(6), s.Align(s.Center), s.Background(p.PopoverGround), s.BorderWidth(1), s.BorderColor(p.Edge))
 		search.Children(func() {
@@ -610,12 +579,11 @@ func (a *App) settingsAgentRow(kind launch.Kind, installs map[string]string, wri
 		return
 	}
 	p := a.settingsPalette()
-	name, executable := string(kind), string(kind)
+	name := string(kind)
 	if agent, err := launch.Builtin(kind); err == nil {
-		name, executable = agent.Name, agent.Executable
+		name = agent.Name
 	}
-	on := a.agentEnabled(string(kind))
-	command := a.agentSettings(string(kind)).ExecutablePath
+	on := agentEnabledIn(a.editAgentValues(), string(kind))
 	// One card holds every agent, divided by hairlines, as the Swift page lists them.
 	if a.settingsRows > 0 {
 		ui.Box().Style(s.Height(1), s.Background(p.Hairline))
@@ -623,7 +591,7 @@ func (a *App) settingsAgentRow(kind launch.Kind, installs map[string]string, wri
 	a.settingsRows++
 	ui.Column().Style(s.Padding(10, 14), s.Gap(0)).Children(func() {
 		path, installed := installs[string(kind)]
-		if installed {
+		if installed && a.agentEditor.host == "" {
 			a.probeAgentVersion(string(kind), path)
 		}
 		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
@@ -631,24 +599,24 @@ func (a *App) settingsAgentRow(kind launch.Kind, installs map[string]string, wri
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 					ui.Text(name).Style(s.FontSize(12.5), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.SingleLine(true))
-					if settingsString(a.settingsValues, "defaultSessionAgent") == string(kind) {
+					if settingsString(a.editAgentValues(), "defaultSessionAgent") == string(kind) {
 						a.settingsPill(t("默认", "Default"), "accent")
 					}
 				})
 				if installed {
 					detail := shorten(path)
-					if version := agentVersion(string(kind)); version != "" {
+					if version := a.editorVersion(string(kind)); version != "" {
 						detail = version + " · " + detail
 					}
 					ui.Text(detail).Style(s.FontSize(10.5), s.TextColor(p.Faint), s.MaxLines(1), s.Ellipsis("…"))
 				} else {
-					ui.Text(t("未找到该命令", "Command not found")).Style(s.FontSize(10.5), s.TextColor(p.Amber))
+					ui.Text(a.commandMissingLabel()).Style(s.FontSize(10.5), s.TextColor(p.Amber))
 				}
 			})
 			// Warn only about a version that is known and too old: an answer still
 			// in flight is not a fault, and marking it would flash on every open.
 			if installed {
-				if version := agentVersion(string(kind)); version != "" {
+				if version := a.editorVersion(string(kind)); version != "" {
 					if verdict, _ := agentCompatibility(string(kind), version); verdict == "below" {
 						if svg := Chrome("alert"); svg != nil {
 							ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.Amber))
@@ -658,10 +626,10 @@ func (a *App) settingsAgentRow(kind launch.Kind, installs map[string]string, wri
 			}
 			a.switchControl(&on).Label(name).OnChange(func() {
 				a.settingsWrite(map[string]any{
-					"agents": settingsWithAgentField(a.agentSettingsValues(), string(kind), "isEnabled", on),
+					"agents": settingsWithAgentField(a.editAgentValues(), string(kind), "isEnabled", on),
 				}, writeErr)
 				if on {
-					if pr, ok := a.project(a.activeProject); ok {
+					if pr, ok := a.project(a.activeProject); ok && pr.Remote == a.agentEditor.host && *writeErr == "" {
 						a.scanProject(pr)
 					}
 				}
@@ -670,8 +638,6 @@ func (a *App) settingsAgentRow(kind launch.Kind, installs map[string]string, wri
 				a.agentDetail = string(kind)
 			})
 		})
-		_ = command
-		_ = executable
 	})
 }
 
@@ -889,7 +855,7 @@ func (a *App) agentVersionsKey() string {
 	for _, kind := range launch.BuiltinKinds() {
 		b.WriteString(string(kind))
 		b.WriteByte('=')
-		b.WriteString(agentVersion(string(kind)))
+		b.WriteString(a.editorVersion(string(kind)))
 		b.WriteByte(0)
 	}
 	return b.String()
@@ -938,13 +904,18 @@ func (a *App) settingsAgentDetailPage(writeErr *string) {
 	if agent, err := launch.Builtin(kind); err == nil {
 		name, executable = agent.Name, agent.Executable
 	}
-	installs := settingsAgentInstalls(a.agentSettingsValues())
+	installs := a.editorInstalls()
 	path, installed := installs[string(kind)]
 	ui.Column().Style(s.Gap(14)).Children(func() {
 		ui.Row().Style(s.Height(26), s.Gap(6), s.Align(s.Center)).Children(func() {
 			a.settingsBackButton("Agents", func() { a.agentDetail = "" })
 			ui.Text("/").Style(s.FontSize(12), s.TextColor(p.Faint))
 			ui.Text(name).Style(s.FontSize(12), s.TextColor(p.Muted))
+			values := a.editAgentValues()
+			if agentEnabledIn(values, string(kind)) && settingsString(values, "defaultSessionAgent") != string(kind) {
+				ui.Spacer()
+				a.settingsSmallButton(t("设为默认", "Set as default"), "plain").OnClick(func() { a.settingsWrite(map[string]any{"defaultSessionAgent": string(kind)}, writeErr) })
+			}
 		})
 
 		a.settingsCard(func() {
@@ -957,9 +928,9 @@ func (a *App) settingsAgentDetailPage(writeErr *string) {
 							if installed {
 								a.settingsPill(t("已安装", "Installed"), "green")
 							} else {
-								a.settingsPill(t("未找到", "Missing"), "amber")
+								a.settingsPill(a.commandMissingLabel(), "amber")
 							}
-							if settingsString(a.settingsValues, "defaultSessionAgent") == string(kind) {
+							if settingsString(a.editAgentValues(), "defaultSessionAgent") == string(kind) {
 								a.settingsPill(t("默认", "Default"), "accent")
 							}
 						})
@@ -968,18 +939,18 @@ func (a *App) settingsAgentDetailPage(writeErr *string) {
 						}
 						if installed {
 							detail := path
-							if version := agentVersion(string(kind)); version != "" {
+							if version := a.editorVersion(string(kind)); version != "" {
 								detail = version + " · " + detail
 							}
 							ui.Text(shorten(detail)).Style(s.FontSize(11.5), s.TextColor(p.Muted), s.MaxLines(1), s.Ellipsis("…"))
 						} else {
-							ui.Text(t("未找到该命令，装好后再扫描一次。", "Not on this machine; install it and scan again.")).
+							ui.Text(a.commandMissingLabel()).
 								Style(s.FontSize(11.5), s.TextColor(p.Amber))
 						}
 					})
 				})
 				ui.Box().Style(s.Height(1), s.Background(p.Hairline))
-				enabled := a.agentEnabled(string(kind))
+				enabled := agentEnabledIn(a.editAgentValues(), string(kind))
 				ui.Row().Style(s.Gap(12), s.Align(s.Center)).Children(func() {
 					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 						ui.Text(t("启用", "Enabled")).Style(s.FontSize(13), s.TextColor(p.Ink))
@@ -988,7 +959,7 @@ func (a *App) settingsAgentDetailPage(writeErr *string) {
 					})
 					a.settingsSwitch(&enabled).OnChange(func() {
 						a.settingsWrite(map[string]any{
-							"agents": settingsWithAgentField(a.agentSettingsValues(), string(kind), "isEnabled", enabled),
+							"agents": settingsWithAgentField(a.editAgentValues(), string(kind), "isEnabled", enabled),
 						}, writeErr)
 					})
 				})
@@ -1001,7 +972,7 @@ func (a *App) settingsAgentDetailPage(writeErr *string) {
 			})
 		})
 		a.settingsCard(func() {
-			command := a.agentSettings(string(kind)).ExecutablePath
+			command := agentSettingsFrom(a.editAgentValues(), string(kind)).ExecutablePath
 			a.settingsRow(t("可执行文件", "Executable"), t("留空用默认的 ", "Empty uses ")+executable, func() {
 				a.settingsInput(&command, executable, 200).OnChange(func() {
 					var stored any = command
@@ -1009,11 +980,11 @@ func (a *App) settingsAgentDetailPage(writeErr *string) {
 						stored = nil
 					}
 					a.persistSettings(map[string]any{
-						"agents": settingsWithAgentField(a.agentSettingsValues(), string(kind), "executablePath", stored),
+						"agents": settingsWithAgentField(a.editAgentValues(), string(kind), "executablePath", stored),
 					}, writeErr)
 				})
 			})
-			extra := strings.Join(a.agentSettings(string(kind)).ExtraArguments, " ")
+			extra := strings.Join(agentSettingsFrom(a.editAgentValues(), string(kind)).ExtraArguments, " ")
 			a.settingsRow(t("额外参数", "Extra Arguments"), t("启动这个 Agent 时追加，空格分隔", "Appended when this agent starts, space separated"), func() {
 				a.settingsInput(&extra, "--flag value", 200).OnChange(func() {
 					fields := strings.Fields(extra)
@@ -1022,23 +993,23 @@ func (a *App) settingsAgentDetailPage(writeErr *string) {
 						stored = append(stored, field)
 					}
 					a.persistSettings(map[string]any{
-						"agents": settingsWithAgentField(a.agentSettingsValues(), string(kind), "extraArguments", stored),
+						"agents": settingsWithAgentField(a.editAgentValues(), string(kind), "extraArguments", stored),
 					}, writeErr)
 				})
 			})
-			sessions := a.agentSettings(string(kind)).SessionsRoot
+			sessions := agentSettingsFrom(a.editAgentValues(), string(kind)).SessionsRoot
 			a.settingsRow(t("会话目录", "Session Directory"), t("留空用这个 Agent 自己的默认位置", "Empty uses the agent's own default"), func() {
 				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-					a.settingsSmallButton(t("选择…", "Choose…"), "plain").OnClick(func() {
-						a.chooseAgentDirectory(string(kind), writeErr)
-					})
+					if a.agentEditor.host == "" {
+						a.settingsSmallButton(t("选择…", "Choose…"), "plain").OnClick(func() { a.chooseAgentDirectory(string(kind), writeErr) })
+					}
 					a.settingsInput(&sessions, t("默认位置", "Default"), 160).OnChange(func() {
 						var stored any = sessions
 						if sessions == "" {
 							stored = nil
 						}
 						a.persistSettings(map[string]any{
-							"agents": settingsWithAgentField(a.agentSettingsValues(), string(kind), "sessionsDirectoryOverride", stored),
+							"agents": settingsWithAgentField(a.editAgentValues(), string(kind), "sessionsDirectoryOverride", stored),
 						}, writeErr)
 					})
 				})
@@ -1048,7 +1019,9 @@ func (a *App) settingsAgentDetailPage(writeErr *string) {
 			"These overrides apply to this agent in the current scope; empty restores the default.")).
 			Style(s.FontSize(11.5), s.TextColor(p.Faint), s.PaddingStart(2))
 		a.settingsAgentActions(string(kind), writeErr)
-		a.settingsAgentInstallPanel(string(kind), settingsAgentInstalls(a.agentSettingsValues())[string(kind)])
+		if a.agentEditor.failure == "" {
+			a.settingsAgentInstallPanel(string(kind), path)
+		}
 	})
 }
 

@@ -230,7 +230,7 @@ func (a *App) dockBodyView() {
 	if a.mode() == workspace.Channels {
 		// Channels owns its horizontal padding so dividers can span edge to
 		// edge and the scroll bar can sit at the dock edge.
-		ui.Column().Direction(ui.LeftToRight).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 0, 10, 0), s.Gap(0)).Children(func() {
+		ui.Column().Direction(ui.LeftToRight).Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(a.channelDockPalette().SideFill), s.Padding(0, 0, 10, 0), s.Gap(0)).Children(func() {
 			a.channelsDock()
 		})
 		return

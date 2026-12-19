@@ -394,7 +394,7 @@ func TestPaletteScopeFilterAndHighlight(t *testing.T) {
 	harborID := "11111111-1111-1111-1111-111111111111"
 	notesID := "22222222-2222-2222-2222-222222222222"
 	plan := palettePlan{groups: []paletteGroup{{
-		title: "最近会话",
+		title: "最近话题",
 		hits: []paletteHit{
 			{kind: hitSession, id: "s:harbor", title: "Harbor task", session: agentsession.AgentSession{ID: "s:harbor", ProjectID: harborID}},
 			{kind: hitSession, id: "s:notes", title: "Notes task", session: agentsession.AgentSession{ID: "s:notes", ProjectID: notesID}},

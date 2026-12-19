@@ -119,7 +119,7 @@ func (a *App) agentSettingsValues() map[string]any {
 // agentSettingsScope reports the active Agent settings scope for the settings
 // page: the host, its values, a read error and whether the scope is usable.
 func (a *App) agentSettingsScope() (host string, values map[string]any, errText string, ready, pending bool) {
-	host = a.activeRemoteHost()
+	host = a.agentEditor.host
 	if host == "" {
 		return "", a.settingsValues, "", true, false
 	}
@@ -130,9 +130,9 @@ func (a *App) agentSettingsScope() (host string, values map[string]any, errText 
 		case lastErr != "":
 			return host, nil, lastErr, false, false
 		case connecting:
-			return host, nil, "正在连接远端…", false, true
+			return host, nil, t("正在连接远端…", "Connecting…"), false, true
 		default:
-			return host, nil, "远端尚未连接，打开项目后重试", false, true
+			return host, nil, t("远端尚未连接", "Disconnected"), false, false
 		}
 	}
 	values, err := b.cachedSettings()
@@ -140,20 +140,9 @@ func (a *App) agentSettingsScope() (host string, values map[string]any, errText 
 		return host, values, err.Error(), false, false
 	}
 	if values == nil {
-		return host, nil, "正在读取远端设置…", false, true
+		return host, nil, t("正在读取远端设置…", "Loading remote settings…"), false, true
 	}
 	return host, values, "", true, false
-}
-
-// reloadRemoteSettings retries the settings fetch for one host.
-func (a *App) reloadRemoteSettings(host string) {
-	b := a.remoteBackendFor(host)
-	if b == nil {
-		a.kickRemoteConnect(host)
-		return
-	}
-	a.loadRemoteSettings(host, b)
-	a.invalidateMainWindow()
 }
 
 // agentSettingsFrom reads one agent's launch overrides out of a settings tree.
@@ -196,15 +185,4 @@ func nestedSettingsPatch(path []string, value any) map[string]any {
 		return map[string]any{head: value}
 	}
 	return map[string]any{head: nestedSettingsPatch(rest, value)}
-}
-
-// saveAgentSetting writes a settings path to the active Agent scope: local
-// settings for a local project, the server's settings for a remote project.
-func (a *App) saveAgentSetting(path []string, value any) error {
-	host := a.activeRemoteHost()
-	if host == "" {
-		return a.saveSetting(path, value)
-	}
-	_, err := a.patchRemoteSettings(host, nestedSettingsPatch(path, value))
-	return err
 }

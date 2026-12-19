@@ -465,17 +465,42 @@ func (a *App) projectSwitchRow() {
 				}
 			})
 		})
-		addBtn := ui.ButtonBase().Style(style.Width(28), style.Height(28), style.Radius(8), style.NoShrink(true), style.Justify(style.Center), style.Align(style.Center), style.Background(p.DrawerWell), style.BorderWidth(1), style.BorderColor(p.DrawerWellEdge)).
-			Label(t("添加项目（⌘O）", "Add Project (⌘O)")).Tooltip(t("添加项目（⌘O）", "Add Project (⌘O)"))
-		addBtn.Style(style.Hover(style.Background(p.DrawerWellHover)))
-		addBtn.Children(func() {
-			if svg := Chrome("plus"); svg != nil {
-				ui.Icon(svg).Style(style.Width(14), style.Height(14), style.TextColor(p.DrawerMuted))
-			}
+		a.drawerAddButton(t("添加项目（⌘O）", "Add Project (⌘O)"), func() { a.uiSt().addChoiceOpen = true })
+	})
+	a.drawerDivider()
+}
+
+func (a *App) drawerAddButton(label string, run func()) {
+	p := a.palette
+	addBtn := ui.ButtonBase().Style(style.Width(28), style.Height(28), style.Radius(8), style.NoShrink(true), style.Justify(style.Center), style.Align(style.Center), style.Background(p.DrawerWell), style.BorderWidth(1), style.BorderColor(p.DrawerWellEdge)).
+		Label(label).Tooltip(label)
+	addBtn.Style(style.Hover(style.Background(p.DrawerWellHover)))
+	addBtn.Children(func() {
+		if svg := Chrome("plus"); svg != nil {
+			ui.Icon(svg).Style(style.Width(14), style.Height(14), style.TextColor(p.DrawerMuted))
+		}
+	})
+	addBtn.OnClick(run)
+}
+
+func (a *App) collectionHeader(icon, caption, pill, label string, run func()) {
+	p := a.palette
+	pair := ideaProjectAvatars[3]
+	if icon == "channels" {
+		pair = ideaProjectAvatars[6]
+	}
+	ui.Row().Style(style.Height(46), style.Padding(2, 12, 0, 18), style.Gap(8), style.Align(style.Center)).Children(func() {
+		ui.Box().Style(style.Width(20), style.Height(20), style.Radius(5), style.Align(style.Center), style.Justify(style.Center), ui.GradientFill(ui.LinearGradient{From: pair[0], To: pair[1], Angle: 135})).Children(func() {
+			ui.Icon(Chrome(icon)).Style(style.Width(14), style.Height(14), style.TextColor(hex(0xFFFFFF)))
 		})
-		addBtn.OnClick(func() {
-			a.uiSt().addChoiceOpen = true
-		})
+		ui.Text(caption).Style(style.FontSize(workspaceTitleFont), style.FontWeight(600), style.TextColor(p.Ink), style.MaxLines(1))
+		if pill != "" {
+			ui.Row().Style(style.Height(badgeHeight), style.Padding(0, 6), style.Radius(6), style.Background(hexaAlpha(p.Brand, 0.14)), style.Align(style.Center)).Children(func() {
+				ui.Text(pill).Style(style.FontSize(badgeFont), style.TextColor(p.Brand), style.MaxLines(1))
+			})
+		}
+		ui.Spacer()
+		a.drawerAddButton(label, run)
 	})
 	a.drawerDivider()
 }

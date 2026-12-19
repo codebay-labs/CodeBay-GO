@@ -260,3 +260,99 @@ func TestWorkspaceRepeatedReportPreservesNewEvidence(t *testing.T) {
 		t.Fatal("collapsed independent request")
 	}
 }
+
+func TestWorkspaceTaskRelationsAutoSummaryAndMemberSync(t *testing.T) {
+	h, d, c, top, a, b := team(t)
+	ctx := context.Background()
+
+	rootMsg, err := h.SendUserMessage(ctx, c.ID, top.ID, "修复登录超时并验收")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, ok := d.pop()
+	if !ok {
+		t.Fatal("expected first dispatch")
+	}
+	h.CompleteTurn(ctx, c.ID, top.ID, a.ID, "[[结论:已修复超时逻辑]]\n[[请求:@qa 验收编译]]", 1200, nil)
+	second, ok := d.pop()
+	if !ok || second.Member.ID != b.ID {
+		t.Fatalf("expected qa relay, got %+v %v", second, ok)
+	}
+	// Post a verification report turn and complete qa's turn with a pending decision.
+	if _, err := h.store.AppendMessage(Message{
+		ChannelID:  c.ID,
+		TopicID:    top.ID,
+		SenderType: SenderMember,
+		SenderID:   b.ID,
+		SenderName: b.Label(),
+		Source:     "channel_mcp",
+		Text:       "验证通过",
+		Status:     MessageDone,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.OnTurnDone(ctx, c.ID, top.ID, b.ID, "[[待决:是否立即发布热修？]]\n[[结论:验收通过]]")
+
+	// Send one more message that only a hasn't read yet to verify unread sync delta.
+	followMsg, err := h.SendUserMessage(ctx, c.ID, top.ID, "@qa 准备发布")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.pop()
+
+	w, err := h.store.Workspace(top.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rels := w.TaskRelations()
+	if len(rels) < 2 {
+		t.Fatalf("expected at least 2 task relations, got %+v", rels)
+	}
+	// Find the first root chain.
+	var found *TaskRelation
+	for i := range rels {
+		if rels[i].RootID == rootMsg.ID {
+			found = &rels[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("missing root chain #%d in %+v", rootMsg.ID, rels)
+	}
+	if len(found.Assignees) != 2 {
+		t.Fatalf("expected 2 assignees, got %+v", found.Assignees)
+	}
+	if found.Status != "待决" {
+		t.Fatalf("expected 待决 status due to unresolved decision, got %q", found.Status)
+	}
+	if !strings.Contains(found.Result, "验收通过") && !strings.Contains(found.Result, "已修复超时逻辑") {
+		t.Fatalf("unexpected result: %q", found.Result)
+	}
+
+	top.Verify = Verify{State: VerifyPass}
+	sum := w.AutoSummary(top)
+	if sum.GoalID != rootMsg.ID || !strings.Contains(sum.Goal, "修复登录超时") {
+		t.Fatalf("unexpected goal: %+v", sum)
+	}
+	if len(sum.Progress) == 0 || len(sum.Blockers) == 0 || len(sum.Conclusions) == 0 || len(sum.NextSteps) == 0 {
+		t.Fatalf("incomplete auto summary: %+v", sum)
+	}
+	formatted := sum.FormatText()
+	for _, want := range []string{"目标", "进展", "阻塞", "结论", "下一步", "验收命令已通过"} {
+		if !strings.Contains(formatted, want) {
+			t.Fatalf("formatted summary missing %q:\n%s", want, formatted)
+		}
+	}
+
+	syncMap, latestSeq, latestMsgID, err := h.store.ListTopicMemberSync(top.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if latestSeq == 0 || latestMsgID < followMsg.ID {
+		t.Fatalf("unexpected latest publication seq=%d msg=%d", latestSeq, latestMsgID)
+	}
+	syncA, okA := syncMap[a.ID]
+	if !okA || syncA.LastSeenMsgID == 0 || syncA.UnreadCount == 0 {
+		t.Fatalf("expected member a to have synced cursor and unread messages after #%d, got %+v (first=%d)", followMsg.ID, syncA, first.MessageID)
+	}
+}

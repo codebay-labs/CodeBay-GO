@@ -652,7 +652,7 @@ func (a *App) draftAgentKind() string {
 	}
 	kind := a.draftAgent
 	if kind == "" {
-		kind = settingsString(a.settingsValues, "defaultSessionAgent")
+		kind = settingsString(a.agentSettingsValues(), "defaultSessionAgent")
 	}
 	if kind != "" && (!a.agentScopeKnown() || a.agentEnabled(kind)) {
 		return kind

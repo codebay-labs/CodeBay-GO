@@ -64,6 +64,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	if err := migrateColumns(db, "channel_members", map[string]string{
+		"avatar":          "TEXT NOT NULL DEFAULT ''",
 		"skill_mode":      "TEXT NOT NULL DEFAULT ''",
 		"kind":            "TEXT NOT NULL DEFAULT 'exec'",
 		"role_kind":       "TEXT NOT NULL DEFAULT ''",
@@ -797,9 +798,63 @@ func (s *Store) ResetTopicMemberSession(topicID, memberID string) error {
 	return err
 }
 
+// TopicMemberSync summarizes one member's persisted message sync cursor and
+// unread delta within a topic.
+type TopicMemberSync struct {
+	MemberID      string
+	SessionID     string
+	ReadSeq       int64
+	LastSeenMsgID int64
+	LatestSeq     int64
+	LatestMsgID   int64
+	UnreadCount   int
+	UpdatedAt     time.Time
+}
+
+// ListTopicMemberSync returns per-member sync cursors and unread counts for a
+// topic alongside the topic's latest published sequence and message ID.
+func (s *Store) ListTopicMemberSync(topicID string) (map[string]TopicMemberSync, int64, int64, error) {
+	var prefs Collaboration
+	if err := s.db.QueryRow("SELECT collaboration_json FROM channels JOIN channel_topics t ON t.channel_id=channels.id WHERE t.id=?", topicID).Scan(&prefs); err != nil {
+		return nil, 0, 0, err
+	}
+	out := map[string]TopicMemberSync{}
+	if !prefs.SharedChatEnabled() {
+		return out, 0, 0, nil
+	}
+	// One filtered publication set for every member, including those without a cursor.
+	rows, err := s.db.Query(`WITH visible AS (
+ SELECT p.seq, m.id, m.sender_type, m.sender_id FROM channel_publications p JOIN channel_messages m ON m.id=p.message
+ WHERE p.topic=? AND m.status='done'`+prefs.historyFilter()+`)
+ SELECT a.id,coalesce(s.session_id,''),coalesce(s.read_seq,0),coalesce(s.last_seen_msg_id,0),coalesce(s.updated_at,0),
+ coalesce(max(v.seq),0),coalesce(max(v.id),0),
+ count(CASE WHEN v.seq>coalesce(s.read_seq,0) AND NOT (v.sender_type='member' AND v.sender_id=a.id) THEN 1 END)
+ FROM channel_topics t JOIN channel_members a ON a.channel_id=t.channel_id
+ LEFT JOIN channel_topic_member_state s ON s.topic_id=t.id AND s.member_id=a.id
+ LEFT JOIN visible v ON true WHERE t.id=? GROUP BY a.id`, topicID, topicID)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	defer rows.Close()
+	var latestSeq, latestID int64
+	for rows.Next() {
+		var st TopicMemberSync
+		var updated int64
+		if err := rows.Scan(&st.MemberID, &st.SessionID, &st.ReadSeq, &st.LastSeenMsgID, &updated, &latestSeq, &latestID, &st.UnreadCount); err != nil {
+			return nil, 0, 0, err
+		}
+		st.LatestSeq, st.LatestMsgID = latestSeq, latestID
+		if updated > 0 {
+			st.UpdatedAt = time.UnixMilli(updated)
+		}
+		out[st.MemberID] = st
+	}
+	return out, latestSeq, latestID, rows.Err()
+}
+
 func (s *Store) listMembers(channelID string) ([]Member, error) {
 	rows, err := s.db.Query(
-		`SELECT id, channel_id, handle, display_name, agent_kind, model, permission_mode, kind, role_kind, remote, work_dir,
+		`SELECT id, channel_id, handle, display_name, avatar, agent_kind, model, permission_mode, kind, role_kind, remote, work_dir,
 		        role, persona, skills_json, skill_mode, auto_approve, enabled, session_id,
 		        config_version, last_seen_msg_id, created_at, updated_at
 		 FROM channel_members WHERE channel_id=? ORDER BY created_at ASC, rowid ASC`, channelID,
@@ -817,7 +872,7 @@ func (s *Store) listMembers(channelID string) ([]Member, error) {
 		var autoApprove, enabled int
 		var created, updated int64
 		if err := rows.Scan(
-			&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.AgentKind, &m.Model, &m.PermissionMode, &memberKind, &roleKind, &m.Remote, &m.WorkDir,
+			&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.Avatar, &m.AgentKind, &m.Model, &m.PermissionMode, &memberKind, &roleKind, &m.Remote, &m.WorkDir,
 			&m.Role, &m.Persona, &skillsJSON, &m.SkillMode, &autoApprove, &enabled, &m.SessionID,
 			&m.ConfigVersion, &m.LastSeenMsgID, &created, &updated,
 		); err != nil {
@@ -879,11 +934,11 @@ func (s *Store) AddMember(m Member) (Member, error) {
 
 	_, err := s.db.Exec(
 		`INSERT INTO channel_members(
-			id, channel_id, handle, display_name, agent_kind, model, permission_mode, kind, role_kind, remote, work_dir,
+			id, channel_id, handle, display_name, avatar, agent_kind, model, permission_mode, kind, role_kind, remote, work_dir,
 			role, persona, skills_json, skill_mode, auto_approve, enabled, session_id,
 			config_version, last_seen_msg_id, created_at, updated_at
-		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.ID, m.ChannelID, m.Handle, m.DisplayName, m.AgentKind, m.Model, m.PermissionMode,
+		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.ChannelID, m.Handle, m.DisplayName, m.Avatar, m.AgentKind, m.Model, m.PermissionMode,
 		string(m.Kind), string(m.RoleKind), m.Remote, m.WorkDir,
 		m.Role, m.Persona, string(skillsJSON), m.EffectiveSkillMode(), boolInt(m.AutoApprove), boolInt(m.Enabled),
 		m.SessionID, m.ConfigVersion, m.LastSeenMsgID, now, now,
@@ -934,11 +989,11 @@ func (s *Store) UpdateMember(m Member) (updated Member, endpointChanged bool, er
 
 	_, err = s.db.Exec(
 		`UPDATE channel_members
-		 SET handle=?, display_name=?, agent_kind=?, model=?, permission_mode=?, kind=?, role_kind=?, remote=?, work_dir=?,
+		 SET handle=?, display_name=?, avatar=?, agent_kind=?, model=?, permission_mode=?, kind=?, role_kind=?, remote=?, work_dir=?,
 		     role=?, persona=?, skills_json=?,skill_mode=?, auto_approve=?, enabled=?,
 		     session_id=?, config_version=?, updated_at=?
 		 WHERE id=?`,
-		m.Handle, m.DisplayName, m.AgentKind, m.Model, m.PermissionMode, string(m.Kind), string(m.RoleKind), m.Remote, m.WorkDir,
+		m.Handle, m.DisplayName, m.Avatar, m.AgentKind, m.Model, m.PermissionMode, string(m.Kind), string(m.RoleKind), m.Remote, m.WorkDir,
 		m.Role, m.Persona, string(skillsJSON), m.EffectiveSkillMode(), boolInt(m.AutoApprove), boolInt(m.Enabled),
 		sessionID, nextVer, now, m.ID,
 	)
@@ -958,12 +1013,12 @@ func (s *Store) GetMember(memberID string) (Member, error) {
 	var autoApprove, enabled int
 	var created, updated int64
 	err := s.db.QueryRow(
-		`SELECT id, channel_id, handle, display_name, agent_kind, model, permission_mode, kind, role_kind, remote, work_dir,
+		`SELECT id, channel_id, handle, display_name, avatar, agent_kind, model, permission_mode, kind, role_kind, remote, work_dir,
 		        role, persona, skills_json, skill_mode, auto_approve, enabled, session_id,
 		        config_version, last_seen_msg_id, created_at, updated_at
 		 FROM channel_members WHERE id=?`, memberID,
 	).Scan(
-		&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.AgentKind, &m.Model, &m.PermissionMode, &memberKind, &roleKind, &m.Remote, &m.WorkDir,
+		&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.Avatar, &m.AgentKind, &m.Model, &m.PermissionMode, &memberKind, &roleKind, &m.Remote, &m.WorkDir,
 		&m.Role, &m.Persona, &skillsJSON, &m.SkillMode, &autoApprove, &enabled, &m.SessionID,
 		&m.ConfigVersion, &m.LastSeenMsgID, &created, &updated,
 	)
@@ -1088,6 +1143,16 @@ func (s *Store) AppendMessage(msg Message) (Message, error) {
 	return msg, nil
 }
 
+// A late partial update must never resurrect a terminal message.
+func (s *Store) updateStream(id int64, text string, tools []ToolSummary) error {
+	raw, err := json.Marshal(tools)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec("UPDATE channel_messages SET text=?, tools_json=? WHERE id=? AND status='streaming'", text, string(raw), id)
+	return err
+}
+
 // UpdateMessage updates a streaming or finished message's text, mentions, tools,
 // status, and error.
 func (s *Store) UpdateMessage(msg Message) error {
@@ -1117,7 +1182,7 @@ func (s *Store) ListTopicMessages(topicID string, limit int) ([]Message, error) 
 		rows, err = s.db.Query(
 			`SELECT id, channel_id, topic_id, sender_type, sender_id, sender_name, sender_handle,
 			        sender_kind, sender_remote, source, text, mentions_json, tools_json, images_json,
-			        status, error, hop, created_at, trigger_id
+			        status, error, hop, created_at, trigger_id, work_json
 			 FROM (
 			   SELECT * FROM channel_messages WHERE topic_id=? ORDER BY id DESC LIMIT ?
 			 ) ORDER BY id ASC`, topicID, limit,
@@ -1126,7 +1191,7 @@ func (s *Store) ListTopicMessages(topicID string, limit int) ([]Message, error) 
 		rows, err = s.db.Query(
 			`SELECT id, channel_id, topic_id, sender_type, sender_id, sender_name, sender_handle,
 			        sender_kind, sender_remote, source, text, mentions_json, tools_json, images_json,
-			        status, error, hop, created_at, trigger_id
+			        status, error, hop, created_at, trigger_id, work_json
 			 FROM channel_messages WHERE topic_id=? ORDER BY id ASC`, topicID,
 		)
 	}
@@ -1137,12 +1202,39 @@ func (s *Store) ListTopicMessages(topicID string, limit int) ([]Message, error) 
 	return scanMessages(rows)
 }
 
+// TopicPage reads one bounded page, including the anchor if it exists.
+// Both the anchor and the adjacent-page checks are scoped to this topic.
+func (s *Store) TopicPage(topic string, anchor int64, forward bool, limit int) ([]Message, bool, bool, error) {
+	if limit < 1 || limit > 200 {
+		return nil, false, false, fmt.Errorf("invalid page size")
+	}
+	direction := "id<=? ORDER BY id DESC"
+	if forward {
+		direction = "id>=? ORDER BY id ASC"
+	}
+	rows, err := s.db.Query(`SELECT id,channel_id,topic_id,sender_type,sender_id,sender_name,sender_handle,
+ sender_kind,sender_remote,source,text,mentions_json,tools_json,images_json,status,error,hop,created_at,trigger_id,work_json
+ FROM (SELECT * FROM channel_messages WHERE topic_id=? AND `+direction+` LIMIT ?) ORDER BY id`, topic, anchor, limit)
+	if err != nil {
+		return nil, false, false, err
+	}
+	msgs, err := scanMessages(rows)
+	rows.Close()
+	if err != nil || len(msgs) == 0 {
+		return nil, false, false, err
+	}
+	var older, newer bool
+	err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM channel_messages WHERE topic_id=? AND id<?),
+ EXISTS(SELECT 1 FROM channel_messages WHERE topic_id=? AND id>?)`, topic, msgs[0].ID, topic, msgs[len(msgs)-1].ID).Scan(&older, &newer)
+	return msgs, older, newer, err
+}
+
 // ListTopicMessagesAfter returns messages in topicID with id > afterID (chronological).
 func (s *Store) ListTopicMessagesAfter(topicID string, afterID int64) ([]Message, error) {
 	rows, err := s.db.Query(
 		`SELECT id, channel_id, topic_id, sender_type, sender_id, sender_name, sender_handle,
 		        sender_kind, sender_remote, source, text, mentions_json, tools_json, images_json,
-		        status, error, hop, created_at, trigger_id
+		        status, error, hop, created_at, trigger_id, work_json
 		 FROM channel_messages WHERE topic_id=? AND id>? ORDER BY id ASC`, topicID, afterID,
 	)
 	if err != nil {
@@ -1156,12 +1248,12 @@ func scanMessages(rows *sql.Rows) ([]Message, error) {
 	var out []Message
 	for rows.Next() {
 		var msg Message
-		var senderType, mentionsJSON, toolsJSON, imagesJSON, status string
+		var senderType, mentionsJSON, toolsJSON, imagesJSON, status, workJSON string
 		var created int64
 		if err := rows.Scan(
 			&msg.ID, &msg.ChannelID, &msg.TopicID, &senderType, &msg.SenderID, &msg.SenderName, &msg.SenderHandle,
 			&msg.SenderKind, &msg.SenderRemote, &msg.Source, &msg.Text, &mentionsJSON, &toolsJSON, &imagesJSON,
-			&status, &msg.Error, &msg.Hop, &created, &msg.TriggerID,
+			&status, &msg.Error, &msg.Hop, &created, &msg.TriggerID, &workJSON,
 		); err != nil {
 			return nil, fmt.Errorf("channels: scan message: %w", err)
 		}
@@ -1170,6 +1262,15 @@ func scanMessages(rows *sql.Rows) ([]Message, error) {
 		_ = json.Unmarshal([]byte(mentionsJSON), &msg.Mentions)
 		_ = json.Unmarshal([]byte(toolsJSON), &msg.Tools)
 		_ = json.Unmarshal([]byte(imagesJSON), &msg.Images)
+		if workJSON != "" {
+			var wt WorkTurn
+			if json.Unmarshal([]byte(workJSON), &wt) == nil {
+				msg.TurnGroup = wt.Group
+				msg.WorkAction = wt.Action
+				msg.DurationMs = wt.Millis
+				msg.HasRequests = len(wt.Requests) > 0
+			}
+		}
 		msg.CreatedAt = time.UnixMilli(created)
 		out = append(out, msg)
 	}

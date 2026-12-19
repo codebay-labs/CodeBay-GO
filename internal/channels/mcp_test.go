@@ -118,3 +118,91 @@ func TestChannelMCPVerifyPinnedVersion(t *testing.T) {
 		t.Fatal(w.Notes)
 	}
 }
+
+func TestChannelMCPMessageScopeAndPromptContext(t *testing.T) {
+	h, d, ch, top, a, b := team(t)
+	ctx := context.Background()
+
+	// Seed an initial message in top, then create messages in another topic so
+	// global message IDs have a gap inside top (normal topic isolation).
+	firstMsg, err := h.store.AppendMessage(Message{
+		ChannelID: ch.ID, TopicID: top.ID, SenderType: SenderUser,
+		Text: "第一条话题内消息", Status: MessageDone,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherTopic, err := h.store.CreateTopic(Topic{ChannelID: ch.ID, Title: "其他话题", Kind: TopicFeature})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if _, err := h.store.AppendMessage(Message{
+			ChannelID: ch.ID, TopicID: otherTopic.ID, SenderType: SenderUser,
+			Text: fmt.Sprintf("其他话题消息 %d", i), Status: MessageDone,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Trigger a turn in top and verify the prompt explains message visibility scope.
+	if _, err := h.SendUserMessageWithMentions(ctx, ch.ID, top.ID, "请确认可见范围", []string{a.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	req, ok := d.pop()
+	if !ok {
+		t.Fatal("expected dispatched turn")
+	}
+	for _, want := range []string{
+		"[消息可见范围]",
+		"全局递增",
+		"不代表漏收消息",
+		"按话题隔离",
+		"当前共享权限",
+	} {
+		if !strings.Contains(req.Prompt, want) {
+			t.Fatalf("turn prompt missing %q:\n%s", want, req.Prompt)
+		}
+	}
+
+	// Query MCP channel_read and workspace_get and verify structured scope metadata.
+	ticket := channelmcp.Ticket{ID: SessionKey(ch.ID, top.ID, a.ID), Turn: h.MemberStatus(ch.ID, top.ID, a.ID).ActiveMsgID}
+	res := h.ChannelTool("", ticket, channelmcp.Call{Name: "channel_read"})
+	if res.Error != "" {
+		t.Fatalf("channel_read error: %s", res.Error)
+	}
+	var readPayload struct {
+		Cursor int64        `json:"cursor"`
+		Scope  MessageScope `json:"scope"`
+	}
+	if err := json.Unmarshal([]byte(res.Text), &readPayload); err != nil {
+		t.Fatalf("unmarshal channel_read: %v\n%s", err, res.Text)
+	}
+	if readPayload.Scope.Channel != ch.Name || readPayload.Scope.TopicID != top.ID {
+		t.Fatalf("scope channel/topic = %+v", readPayload.Scope)
+	}
+	if !readPayload.Scope.GlobalMessageIDs || !readPayload.Scope.SharedChat {
+		t.Fatalf("scope global_message_ids/shared_chat = %+v", readPayload.Scope)
+	}
+	if readPayload.Scope.OldestID != firstMsg.ID || readPayload.Scope.NewestID <= firstMsg.ID+3 {
+		t.Fatalf("expected visible range spanning global ID gap across topics, got %+v", readPayload.Scope)
+	}
+	if readPayload.Scope.TopicTotal < 2 || !strings.Contains(readPayload.Scope.IDNote, "全局递增") {
+		t.Fatalf("unexpected scope counts/note: %+v", readPayload.Scope)
+	}
+
+	wsRes := h.ChannelTool("", ticket, channelmcp.Call{Name: "workspace_get"})
+	if wsRes.Error != "" {
+		t.Fatalf("workspace_get error: %s", wsRes.Error)
+	}
+	var wsPayload struct {
+		Scope MessageScope `json:"scope"`
+	}
+	if err := json.Unmarshal([]byte(wsRes.Text), &wsPayload); err != nil {
+		t.Fatalf("unmarshal workspace_get: %v\n%s", err, wsRes.Text)
+	}
+	if wsPayload.Scope.TopicID != top.ID || !wsPayload.Scope.GlobalMessageIDs {
+		t.Fatalf("workspace_get scope = %+v", wsPayload.Scope)
+	}
+	_ = b
+}

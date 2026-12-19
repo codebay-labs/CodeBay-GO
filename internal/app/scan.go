@@ -97,7 +97,7 @@ func (a *App) scanProjectAsync(project projects.Project, onDone func()) {
 		ProjectID:         project.ID,
 		ProjectPath:       project.Path,
 		Worktrees:         a.scanWorktrees(project),
-		Agents:            scanAgentSettings(a.settingsValues),
+		Agents:            scanAgentSettings(a.settingsValuesForHost(project.Remote)),
 		Replace:           replace,
 		ExcludeSessionIDs: a.channelKnownSessionIDList(),
 	}

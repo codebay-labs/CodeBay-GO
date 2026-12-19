@@ -14,6 +14,10 @@ import (
 // can tell it from a real address.
 const mentionScheme = "cb-mention:"
 
+// msgRefScheme marks a link the channel view made of a #123 message reference,
+// so OnLink can jump directly to that message in the topic timeline.
+const msgRefScheme = "cb-msg:"
+
 type channelMention struct {
 	token  string // "@label" / "@handle", as a message writes it
 	handle string
@@ -44,6 +48,32 @@ func mentionWordByte(b byte) bool {
 	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_'
 }
 
+func matchMessageRef(s string, i int) (digits string, end int, ok bool) {
+	if i >= len(s) || s[i] != '#' {
+		return "", 0, false
+	}
+	if i > 0 {
+		prev := s[i-1]
+		if mentionWordByte(prev) || prev == '#' || prev == '/' || prev == '&' {
+			return "", 0, false
+		}
+	}
+	j := i + 1
+	if j >= len(s) || s[j] < '1' || s[j] > '9' {
+		return "", 0, false
+	}
+	for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+		j++
+	}
+	if j-(i+1) > 9 {
+		return "", 0, false
+	}
+	if j < len(s) && mentionWordByte(s[j]) {
+		return "", 0, false
+	}
+	return s[i+1 : j], j, true
+}
+
 // matchChannelMention reports the mention at s[i:], if any: an @ inside a
 // word (an email) is none, nor is a token an ASCII login continues (@Mac
 // inside @Machine). CJK text may follow a token without a space.
@@ -66,12 +96,15 @@ func matchChannelMention(ms []channelMention, s string, i int) (channelMention, 
 
 var mentionLinkEscaper = strings.NewReplacer(`\`, `\\`, `[`, `\[`, `]`, `\]`)
 
-// channelMentionMarkdown rewrites @tokens into links the channel view colors
-// and clicks. Code, existing links and images stay untouched: the parser
-// marks their ranges, and only the prose between them is rewritten.
+// channelMentionMarkdown rewrites @tokens and #id message citations into links
+// the channel view colors and clicks. Code, existing links and images stay
+// untouched: the parser marks their ranges, and only the prose between them is
+// rewritten.
 func channelMentionMarkdown(ch channels.Channel, src string) string {
 	ms := channelMentions(ch)
-	if len(ms) == 0 || !strings.Contains(src, "@") {
+	hasAt := len(ms) > 0 && strings.Contains(src, "@")
+	hasHash := strings.Contains(src, "#")
+	if !hasAt && !hasHash {
 		return src
 	}
 	d := parser.Parse(src)
@@ -95,10 +128,18 @@ func channelMentionMarkdown(ch channels.Channel, src string) string {
 	pos := 0
 	prose := func(end int) {
 		for i := pos; i < end; {
-			if src[i] == '@' {
+			if hasAt && src[i] == '@' {
 				if m, e, ok := matchChannelMention(ms, src, i); ok && e <= end {
 					b.WriteString(src[pos:i])
 					b.WriteString("[" + mentionLinkEscaper.Replace(m.token) + "](" + mentionScheme + m.handle + ")")
+					pos, i = e, e
+					continue
+				}
+			}
+			if hasHash && src[i] == '#' {
+				if idStr, e, ok := matchMessageRef(src, i); ok && e <= end {
+					b.WriteString(src[pos:i])
+					b.WriteString("[#" + idStr + "](" + msgRefScheme + idStr + ")")
 					pos, i = e, e
 					continue
 				}

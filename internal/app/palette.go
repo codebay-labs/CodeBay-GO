@@ -407,7 +407,7 @@ func (a *App) paletteRecentPlan() palettePlan {
 				session: entry.session,
 			})
 		}
-		plan.groups = append(plan.groups, paletteGroup{title: t("最近会话", "Recent sessions"), hits: hits})
+		plan.groups = append(plan.groups, paletteGroup{title: t("最近话题", "Recent topics"), hits: hits})
 		plan.hits = append(plan.hits, hits...)
 	}
 	// Projects and commands last, so an empty query still opens something:

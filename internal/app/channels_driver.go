@@ -28,12 +28,15 @@ import (
 // channelMemberSession holds the app-side ACP session mirror and pending
 // approval/elicitation state for one channel member inside one topic.
 type channelMemberSession struct {
+	attempt        string
 	channelID      string
 	topicID        string
 	memberID       string
 	remote         string
 	started        bool
 	lastStatus     string
+	lastError      string
+	sessionID      string
 	turnRunning    bool
 	entries        []acp.Entry
 	turnBase       int
@@ -47,6 +50,10 @@ type channelMemberSession struct {
 	currentMode    string
 	autoApprove    bool
 	pendingPerm    *acpservice.PendingPermission
+	usageUsed      uint64
+	usageSize      uint64
+	usageCost      *acp.Cost
+	compactions    int
 	// commands is what the agent itself says it can invoke. It is the
 	// authoritative capability list: only the agent knows which skills its
 	// plugins, project and settings actually resolve to.
@@ -162,10 +169,20 @@ type channelsState struct {
 	msgRenderCache map[int64]channelRenderedMsg // msgID -> cached cleaned/mention text
 	notePopMsgID   int64                        // message whose footer note popover is open
 	notePopKind    string                       // active note kind filter in popover ("" = all)
+	postPopMsgID   int64                        // message whose folded MCP process popover is open
+	history        channelHistory
+	older          map[string]bool
+	quotes         map[string]channelQuote
+	scrollTarget   int64
+	highlightMsgID int64 // message briefly highlighted after reference jump
 
-	sessMu        sync.Mutex
-	sessions      map[string]*channelMemberSession
-	knownSessions map[string]bool // provider session IDs owned by any channel topic/member
+	sessMu         sync.Mutex
+	rpcTail        map[string]chan struct{}
+	sessions       map[string]*channelMemberSession
+	knownSessions  map[string]bool // provider session IDs owned by any channel topic/member
+	memberResets   map[string]int  // topicID:memberID -> session reset count
+	memberSync     map[string]map[string]channels.TopicMemberSync
+	topicPubLatest map[string]int64
 
 	// Create / Edit channel modal.
 	chModalOpen    bool
@@ -193,6 +210,10 @@ type channelsState struct {
 	memModalEditID                 string
 	memModalHandle                 string
 	memModalDisplay                string
+	memModalAvatar                 string
+	avatarRequest                  uint64
+	avatarLoading                  bool
+	avatarCache                    map[string]ui.ImageSource
 	memModalAgent                  string
 	memModalModel                  string
 	memModalMode                   string
@@ -493,7 +514,28 @@ func (a *App) refreshChannelsCache(channelID, topicID string) {
 		targetTopic = st.activeTopicID
 	}
 	if targetTopic != "" && !isDraftTopicID(targetTopic) {
-		if msgs, err := st.store.ListTopicMessages(targetTopic, 200); err == nil {
+		if syncMap, _, latestMsgID, err := st.store.ListTopicMemberSync(targetTopic); err == nil {
+			if st.memberSync == nil {
+				st.memberSync = map[string]map[string]channels.TopicMemberSync{}
+			}
+			if st.topicPubLatest == nil {
+				st.topicPubLatest = map[string]int64{}
+			}
+			st.memberSync[targetTopic] = syncMap
+			st.topicPubLatest[targetTopic] = latestMsgID
+		}
+		if msgs, err := st.store.ListTopicMessages(targetTopic, channelPageSize+1); err == nil {
+			if st.older == nil {
+				st.older = make(map[string]bool)
+			}
+			st.older[targetTopic] = len(msgs) > channelPageSize
+			if st.older[targetTopic] {
+				msgs = msgs[1:]
+			}
+			if len(msgs) == 0 {
+				st.clearHistory(targetTopic)
+			}
+
 			if st.dock.workOpen && st.dock.topicID == targetTopic {
 				old := st.messages[targetTopic]
 				changed := len(old) != len(msgs)
@@ -550,6 +592,8 @@ func (a *App) startNewTopicDraft(channelID string) {
 	st.mentionIdx = 0
 	st.notePopMsgID = 0
 	st.notePopKind = ""
+	st.postPopMsgID = 0
+	st.highlightMsgID = 0
 	st.refocus = true
 	a.refreshChannelsCache(channelID, "")
 }
@@ -590,6 +634,10 @@ func (a *App) selectChannel(channelID string) {
 	a.channels.mentionIdx = 0
 	a.channels.notePopMsgID = 0
 	a.channels.notePopKind = ""
+	a.channels.postPopMsgID = 0
+	a.channels.highlightMsgID = 0
+	a.channels.history = channelHistory{}
+	a.channels.scrollTarget = 0
 	a.refreshChannelsCache(channelID, a.channels.activeTopicID)
 }
 
@@ -607,6 +655,10 @@ func (a *App) selectTopic(channelID, topicID string) {
 	a.channels.mentionIdx = 0
 	a.channels.notePopMsgID = 0
 	a.channels.notePopKind = ""
+	a.channels.postPopMsgID = 0
+	a.channels.highlightMsgID = 0
+	a.channels.history = channelHistory{}
+	a.channels.scrollTarget = 0
 	a.refreshChannelsCache(channelID, topicID)
 }
 
@@ -696,6 +748,56 @@ func (a *App) channelApprovalsForChannel(channelID string) []channelPendingAppro
 	return out
 }
 
+// channelSessionSnapshot is a thread-safe read-only view of one member's ACP
+// session inside a topic, used by the sidebar and member detail inspector.
+type channelSessionSnapshot struct {
+	Started     bool
+	LastStatus  string
+	LastError   string
+	SessionID   string
+	TurnRunning bool
+	HasApproval bool
+	PendingReqs int
+	CurrentMode string
+	AutoApprove bool
+	UsageUsed   uint64
+	UsageSize   uint64
+	UsageCost   *acp.Cost
+	Compactions int
+	Resets      int
+}
+
+func (a *App) channelSessionSnapshot(channelID, topicID, memberID string) channelSessionSnapshot {
+	if a.channels == nil {
+		return channelSessionSnapshot{}
+	}
+	key := channels.SessionKey(channelID, topicID, memberID)
+	resetKey := topicID + ":" + memberID
+	a.channels.sessMu.Lock()
+	defer a.channels.sessMu.Unlock()
+	resets := a.channels.memberResets[resetKey]
+	s := a.channels.sessions[key]
+	if s == nil {
+		return channelSessionSnapshot{Resets: resets}
+	}
+	return channelSessionSnapshot{
+		Started:     s.started,
+		LastStatus:  s.lastStatus,
+		LastError:   s.lastError,
+		SessionID:   s.sessionID,
+		TurnRunning: s.turnRunning,
+		HasApproval: s.request != nil || s.elicit != nil,
+		PendingReqs: s.requestPending + s.elicitPending,
+		CurrentMode: s.currentMode,
+		AutoApprove: s.autoApprove,
+		UsageUsed:   s.usageUsed,
+		UsageSize:   s.usageSize,
+		UsageCost:   s.usageCost,
+		Compactions: s.compactions,
+		Resets:      resets,
+	}
+}
+
 func (a *App) channelSession(channelID, topicID, memberID, remote string) *channelMemberSession {
 	st := a.channels
 	key := channels.SessionKey(channelID, topicID, memberID)
@@ -738,6 +840,31 @@ func (a *App) channelClientForRemote(remote string) (*agentClient, *remoteBacken
 	return b.agent, b, nil
 }
 
+// Keep start, cancel and close in dispatch order for each session key.
+// A slow SSH operation must not serialize unrelated members or block the UI.
+func (st *channelsState) queueMemberRPC(key string, run func()) {
+	st.sessMu.Lock()
+	if st.rpcTail == nil {
+		st.rpcTail = make(map[string]chan struct{})
+	}
+	prev := st.rpcTail[key]
+	done := make(chan struct{})
+	st.rpcTail[key] = done
+	st.sessMu.Unlock()
+	go func() {
+		if prev != nil {
+			<-prev
+		}
+		run()
+		st.sessMu.Lock()
+		if st.rpcTail[key] == done {
+			delete(st.rpcTail, key)
+		}
+		close(done)
+		st.sessMu.Unlock()
+	}()
+}
+
 // SendTurn launches or reuses the member's topic-scoped ACP session on its
 // configured local or remote daemon and dispatches the formatted group prompt.
 func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest) error {
@@ -745,8 +872,17 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 	if req.ResumeSessionID != "" {
 		a.recordChannelSessionID(req.ResumeSessionID)
 	}
-	hub := a.channels.hub
+	st := a.channels
+	hub := st.hub
+	current := func() bool { return hub.IsActiveAttempt(req.SessionKey, req.Attempt) }
+	fail := func(err error) {
+		hub.FailAttempt(req.Channel.ID, req.Topic.ID, req.Member.ID, req.Attempt, err.Error())
+	}
 	sess := a.channelSession(req.Channel.ID, req.Topic.ID, req.Member.ID, req.Member.Remote)
+	st.sessMu.Lock()
+	sess.attempt = req.Attempt
+	sess.lastError = ""
+	st.sessMu.Unlock()
 
 	// Inline base64 rides the RPC to local and remote daemons alike; the daemon
 	// falls back to a temp resource_link when the agent lacks image capability.
@@ -755,36 +891,44 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 		atts = append(atts, map[string]any{"mime_type": img.MimeType, "data": img.Data})
 	}
 
-	go func() {
+	st.queueMemberRPC(req.SessionKey, func() {
+		if !current() {
+			return
+		}
 		client, backend, err := a.channelClientForRemote(req.Member.Remote)
 		if err != nil {
-			if a.channels != nil && a.channels.hub != nil {
-				a.channels.hub.OnTurnError(req.Channel.ID, req.Topic.ID, req.Member.ID, err.Error())
-			}
+			fail(err)
 			return
 		}
 
+		if !current() {
+			return
+		}
 		remote := req.Member.Remote
 		client.mcp.Bind(req.SessionKey, func(t channelmcp.Ticket, c channelmcp.Call) channelmcp.Result { return hub.ChannelTool(remote, t, c) })
 		if req.ResetSession {
 			_ = client.callRPC(protocol.MethodAgentClose, map[string]any{"id": req.SessionKey, "replacing": true}, nil)
 		} else {
-			a.channels.sessMu.Lock()
+			st.sessMu.Lock()
 			sess.turnBase = len(sess.entries)
 			sess.turnRunning = false
-			a.channels.sessMu.Unlock()
+			st.sessMu.Unlock()
 
 			var out map[string]any
 			if err := client.callRPC(protocol.MethodAgentPrompt, map[string]any{
 				"id":                  req.SessionKey,
 				"text":                req.Prompt,
+				"channel_attempt":     req.Attempt,
 				"channel_turn":        req.MessageID,
 				"attachments":         atts,
 				"member_auto_approve": req.Member.AutoApprove,
 			}, &out); err == nil {
-				a.channels.sessMu.Lock()
+				if !current() {
+					return
+				}
+				st.sessMu.Lock()
 				sess.started = true
-				a.channels.sessMu.Unlock()
+				st.sessMu.Unlock()
 				return
 			}
 			_ = client.callRPC(protocol.MethodAgentClose, map[string]any{"id": req.SessionKey, "replacing": true}, nil)
@@ -792,9 +936,7 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 
 		agent, err := launch.Builtin(launch.Kind(req.Member.AgentKind))
 		if err != nil {
-			if a.channels != nil && a.channels.hub != nil {
-				a.channels.hub.OnTurnError(req.Channel.ID, req.Topic.ID, req.Member.ID, err.Error())
-			}
+			fail(err)
 			return
 		}
 		synthProject := projects.Project{
@@ -810,32 +952,34 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 		if req.Member.Remote != "" {
 			resolved, err := a.resolveRemoteACP(backend, launchReq)
 			if err != nil {
-				if a.channels != nil && a.channels.hub != nil {
-					a.channels.hub.OnTurnError(req.Channel.ID, req.Topic.ID, req.Member.ID, err.Error())
-				}
+				fail(err)
 				return
 			}
 			argv = resolved
 		} else {
 			argv, err = agent.ACPCommand(settingsVal)
 			if err != nil {
-				if a.channels != nil && a.channels.hub != nil {
-					a.channels.hub.OnTurnError(req.Channel.ID, req.Topic.ID, req.Member.ID, err.Error())
-				}
+				fail(err)
 				return
 			}
 		}
 
-		a.channels.sessMu.Lock()
+		st.sessMu.Lock()
 		sess.entries = nil
 		sess.turnBase = 0
 		sess.started = true
 		sess.lastStatus = acpservice.StatusStarting
+		sess.usageUsed, sess.usageSize, sess.compactions = 0, 0, 0
+		sess.usageCost = nil
+		sess.lastError = ""
 		sess.turnRunning = false
 		sess.request = nil
 		sess.elicit = nil
-		a.channels.sessMu.Unlock()
+		st.sessMu.Unlock()
 
+		if !current() {
+			return
+		}
 		var initialPerm *acpservice.PendingPermission
 		if req.Member.PermissionMode != "" {
 			initialPerm = &acpservice.PendingPermission{Kind: "mode", Value: req.Member.PermissionMode}
@@ -844,19 +988,20 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 		}
 
 		params := map[string]any{
-			"id":           req.SessionKey,
-			"project_id":   synthProject.ID,
-			"agent":        string(agent.Kind),
-			"cwd":          req.Member.WorkDir,
-			"argv":         argv,
-			"title":        fmt.Sprintf("#%s / %s · %s", req.Channel.Name, req.Topic.Title, req.Member.Label()),
-			"prompt":       req.Prompt,
-			"channel_turn": req.MessageID,
-			"attachments":  atts,
-			"resume":       req.ResumeSessionID,
-			"restore":      false,
-			"auto_approve": req.Member.AutoApprove,
-			"version":      "1",
+			"id":              req.SessionKey,
+			"project_id":      synthProject.ID,
+			"agent":           string(agent.Kind),
+			"cwd":             req.Member.WorkDir,
+			"argv":            argv,
+			"title":           fmt.Sprintf("#%s / %s · %s", req.Channel.Name, req.Topic.Title, req.Member.Label()),
+			"prompt":          req.Prompt,
+			"channel_attempt": req.Attempt,
+			"channel_turn":    req.MessageID,
+			"attachments":     atts,
+			"resume":          req.ResumeSessionID,
+			"restore":         false,
+			"auto_approve":    req.Member.AutoApprove,
+			"version":         "1",
 		}
 		if initialPerm != nil {
 			params["initial_permission"] = initialPerm
@@ -875,20 +1020,20 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 		}
 		var out map[string]any
 		if err := client.callRPC(protocol.MethodAgentStart, params, &out); err != nil {
-			a.channels.sessMu.Lock()
+			st.sessMu.Lock()
 			sess.started = false
-			a.channels.sessMu.Unlock()
-			if a.channels != nil && a.channels.hub != nil {
-				a.channels.hub.OnTurnError(req.Channel.ID, req.Topic.ID, req.Member.ID, err.Error())
-			}
+			sess.lastStatus = acpservice.StatusFailed
+			sess.lastError = err.Error()
+			st.sessMu.Unlock()
+			fail(err)
 		}
-	}()
+	})
 	return nil
 }
 
 func (d *appChannelDriver) CancelMember(channelID, topicID, memberID string) {
 	a := d.app
-	go a.cancelChannelMemberRPC(channelID, topicID, memberID)
+	a.channels.queueMemberRPC(channels.SessionKey(channelID, topicID, memberID), func() { a.cancelChannelMemberRPC(channelID, topicID, memberID) })
 }
 
 // InterruptMember cancels the member's turn synchronously so a promoted
@@ -925,23 +1070,28 @@ func (d *appChannelDriver) CloseMember(channelID, topicID, memberID string) {
 		return
 	}
 	key := channels.SessionKey(channelID, topicID, memberID)
+	resetKey := topicID + ":" + memberID
 	a.channels.sessMu.Lock()
 	sess := a.channels.sessions[key]
 	remote := ""
 	if sess != nil {
 		remote = sess.remote
 		delete(a.channels.sessions, key)
+		if a.channels.memberResets == nil {
+			a.channels.memberResets = map[string]int{}
+		}
+		a.channels.memberResets[resetKey]++
 	}
 	a.channels.sessMu.Unlock()
 
-	go func() {
+	a.channels.queueMemberRPC(key, func() {
 		client, _, err := a.channelClientForRemote(remote)
 		if err != nil || client == nil {
 			return
 		}
 		client.mcp.Bind(key, nil)
 		_ = client.callRPC(protocol.MethodAgentClose, map[string]any{"id": key}, nil)
-	}()
+	})
 }
 
 // channelApprove answers a pending permission request for one channel member in a topic.
@@ -1015,21 +1165,17 @@ func (a *App) channelElicitAnswer(channelID, topicID, memberID, action string, c
 	}()
 }
 
-// eventSessionID peeks the "id" field of an agent protocol event payload.
-func eventSessionID(ev protocol.Event) string {
-	var head struct {
-		ID string `json:"id"`
-	}
-	if json.Unmarshal(ev.Payload, &head) != nil {
-		return ""
-	}
-	return head.ID
-}
-
 // applyChannelAgentEvent handles ACP daemon events belonging to channel members
 // (session IDs with prefix "chan:<channelID>:<topicID>:<memberID>").
 func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
-	id := eventSessionID(ev)
+	var head struct {
+		ID      string `json:"id"`
+		Attempt string `json:"channel_attempt"`
+	}
+	if json.Unmarshal(ev.Payload, &head) != nil {
+		return false
+	}
+	id := head.ID
 	if !strings.HasPrefix(id, "chan:") {
 		return false
 	}
@@ -1046,7 +1192,34 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 	if st == nil || st.hub == nil {
 		return true
 	}
+	// Older daemons do not send an attempt. New ones tag each dispatch,
+	// including retries of the same chat message.
+	active := head.Attempt == "" || st.hub.IsActiveAttempt(id, head.Attempt)
+	if !active {
+		// Idle processes can exit after their turn is committed. Never close a replacement.
+		if ev.Type == protocol.EventAgentExit {
+			var exit acpservice.ExitEvent
+			if json.Unmarshal(ev.Payload, &exit) == nil {
+				st.sessMu.Lock()
+				old := st.sessions[id]
+				matches := old != nil && old.attempt == head.Attempt
+				if matches {
+					old.markExited(exit)
+				}
+				st.sessMu.Unlock()
+				if matches {
+					a.notifyChannelsUI()
+				}
+			}
+		}
+		return true
+	}
 	sess := a.channelSession(chID, topicID, memID, "")
+	if head.Attempt != "" {
+		st.sessMu.Lock()
+		sess.attempt = head.Attempt
+		st.sessMu.Unlock()
+	}
 
 	switch ev.Type {
 	case protocol.EventAgentSnapshot:
@@ -1154,6 +1327,9 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 			return true
 		}
 		if e.SessionID != "" {
+			st.sessMu.Lock()
+			sess.sessionID = e.SessionID
+			st.sessMu.Unlock()
 			a.recordChannelSessionID(e.SessionID)
 			st.hub.OnSessionID(chID, topicID, memID, e.SessionID)
 		}
@@ -1161,11 +1337,13 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 		case acpservice.StatusStarting:
 			st.sessMu.Lock()
 			sess.lastStatus = e.Status
+			sess.lastError = ""
 			st.sessMu.Unlock()
 		case acpservice.StatusRunning, acpservice.StatusNeedsInput:
 			st.sessMu.Lock()
 			answered := e.Status == acpservice.StatusRunning && (sess.request != nil || sess.lastStatus == acpservice.StatusNeedsInput)
 			sess.lastStatus = e.Status
+			sess.lastError = ""
 			sess.started = true
 			sess.turnRunning = true
 			if answered {
@@ -1181,6 +1359,7 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 			st.sessMu.Lock()
 			prev := sess.lastStatus
 			sess.lastStatus = e.Status
+			sess.started = true
 			wasRunning := sess.turnRunning || prev == acpservice.StatusRunning || prev == acpservice.StatusNeedsInput
 			if !wasRunning {
 				st.sessMu.Unlock()
@@ -1200,33 +1379,35 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 				}
 			}
 			turnErr := strings.TrimSpace(e.Error)
-			if turnErr == "" && finalText == "" {
+			if turnErr == "" {
 				turnErr = collectTurnErrorText(sess.entries, sess.turnBase)
 			}
+			sess.lastError = turnErr
 			st.sessMu.Unlock()
-			if turnErr != "" && finalText == "" {
-				st.hub.OnTurnError(chID, topicID, memID, turnErr)
+			if turnErr != "" {
+				st.hub.FailAttempt(chID, topicID, memID, head.Attempt, turnErr)
 			} else {
-				st.hub.CompleteTurn(context.Background(), chID, topicID, memID, finalText, tokens, cost)
+				st.hub.CompleteAttempt(context.Background(), chID, topicID, memID, head.Attempt, finalText, tokens, cost)
 				// The claim is now testable: let the machine that owns the
 				// toolchain decide whether the topic is done.
 				a.maybeVerifyAfterTurn(chID, topicID, memID)
 			}
 		case acpservice.StatusFailed:
+			errMsg := e.Error
+			if errMsg == "" {
+				errMsg = t("成员会话异常终止", "Member session failed")
+			}
 			st.sessMu.Lock()
 			sess.started = false
 			sess.lastStatus = e.Status
+			sess.lastError = errMsg
 			sess.turnRunning = false
 			sess.request = nil
 			sess.requestPending = 0
 			sess.elicit = nil
 			sess.elicitPending = 0
 			st.sessMu.Unlock()
-			errMsg := e.Error
-			if errMsg == "" {
-				errMsg = t("成员会话异常终止", "Member session failed")
-			}
-			st.hub.OnTurnError(chID, topicID, memID, errMsg)
+			st.hub.FailAttempt(chID, topicID, memID, head.Attempt, errMsg)
 		}
 
 	case protocol.EventAgentMeta:
@@ -1247,6 +1428,14 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 		}
 		if len(e.Commands) > 0 {
 			sess.commands = e.Commands
+		}
+		if e.Usage != nil {
+			if sess.usageUsed > 0 && e.Usage.Used > 0 && e.Usage.Used < sess.usageUsed {
+				sess.compactions++
+			}
+			sess.usageUsed = e.Usage.Used
+			sess.usageSize = e.Usage.Size
+			sess.usageCost = e.Usage.Cost
 		}
 		sess.autoApprove = e.AutoApprove
 		sess.pendingPerm = e.PendingPermission
@@ -1284,18 +1473,32 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 			return true
 		}
 		st.sessMu.Lock()
-		sess.started = false
-		sess.request = nil
-		sess.requestPending = 0
-		sess.elicit = nil
-		sess.elicitPending = 0
+		sess.markExited(e)
+		exitErr := sess.lastError
 		st.sessMu.Unlock()
-		rt := st.hub.MemberStatus(chID, topicID, memID)
-		if rt.State == channels.MemberRunning || rt.State == channels.MemberNeedsInput {
-			st.hub.OnTurnError(chID, topicID, memID, fmt.Sprintf(t("进程退出（退出码 %d）", "Process exited (code %d)"), e.Code))
+		if exitErr == "" {
+			exitErr = t("进程已退出", "Process exited")
 		}
+		st.hub.FailAttempt(chID, topicID, memID, head.Attempt, exitErr)
+		a.notifyChannelsUI()
 	}
 	return true
+}
+
+func (sess *channelMemberSession) markExited(e acpservice.ExitEvent) {
+	sess.started = false
+	sess.turnRunning = false
+	sess.lastStatus = acpservice.StatusClosed
+	sess.lastError = strings.TrimSpace(e.Error)
+	if e.Code != 0 || sess.lastError != "" {
+		sess.lastStatus = acpservice.StatusFailed
+		if sess.lastError == "" {
+			sess.lastError = fmt.Sprintf(t("进程退出（退出码 %d）", "Process exited (code %d)"), e.Code)
+		}
+	}
+	sess.request = nil
+	sess.elicit = nil
+	sess.requestPending, sess.elicitPending = 0, 0
 }
 
 func collectTurnAgentText(entries []acp.Entry, turnBase int) string {

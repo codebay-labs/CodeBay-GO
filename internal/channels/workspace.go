@@ -66,6 +66,7 @@ type Note struct {
 }
 type Request struct{ Member, Text string }
 type WorkTurn struct {
+	Group                string `json:",omitempty"` // Stable link between a reply and its in-turn publications.
 	Verdict              string `json:",omitempty"`
 	Action               string `json:",omitempty"`
 	Reference            int64  `json:",omitempty"`
@@ -87,14 +88,45 @@ type WorkTurn struct {
 	Cost                 *acp.Cost
 	Tools                int
 }
+type TopicPrompt struct {
+	ID     int64
+	Author string
+	Text   string
+}
+
+type TaskRelation struct {
+	RootID    int64
+	Initiator string
+	Task      string
+	Assignees []string
+	Verifiers []string
+	Verdict   string
+	Status    string
+	Result    string
+	LatestID  int64
+	TurnCount int
+}
+
+type TopicSummary struct {
+	english     bool
+	Goal        string
+	GoalID      int64
+	Progress    []string
+	Blockers    []string
+	Conclusions []string
+	NextSteps   []string
+}
+
 type Workspace struct {
 	Goal, Latest             string
 	GoalID, LatestID         int64
 	Mode                     string
 	Scope                    map[int64]bool
+	Prompts                  map[int64]TopicPrompt `json:"-"` // Owner-only index, never part of workspace_get.
 	Turns                    []WorkTurn
 	Notes                    []Note
 	Costs                    map[string]float64
+	MemberTokens             map[string]uint64
 	Tokens                   uint64
 	Millis                   int64
 	Tools, Reported, Running int
@@ -116,7 +148,13 @@ func (s *Store) Workspace(topic string) (Workspace, error) {
 	if err := s.db.QueryRow("SELECT collaboration_json FROM channels c JOIN channel_topics t ON c.id=t.channel_id WHERE t.id=?", topic).Scan(&prefs); err != nil && err != sql.ErrNoRows {
 		return Workspace{}, err
 	}
-	w := Workspace{Mode: "normal", Scope: map[int64]bool{}, Costs: map[string]float64{}}
+	w := Workspace{
+		Mode:         "normal",
+		Scope:        map[int64]bool{},
+		Prompts:      map[int64]TopicPrompt{},
+		Costs:        map[string]float64{},
+		MemberTokens: map[string]uint64{},
+	}
 	if err := s.db.QueryRow("SELECT mode FROM channel_stop WHERE topic=?", topic).Scan(&w.Mode); err != nil && err != sql.ErrNoRows {
 		return w, err
 	}
@@ -146,6 +184,7 @@ func (s *Store) Workspace(topic string) (Workspace, error) {
 				limited = false
 			}
 			w.Scope[r.ID] = limited
+			w.Prompts[r.ID] = TopicPrompt{ID: r.ID, Author: r.Author, Text: brief(body, 160)}
 			w.LatestID, w.Latest = r.ID, body
 			continue
 		}
@@ -172,6 +211,9 @@ func (s *Store) Workspace(topic string) (Workspace, error) {
 		w.Tokens += r.Tokens
 		if r.Tokens > 0 {
 			w.Reported++
+			if r.Member != "" {
+				w.MemberTokens[r.Member] += r.Tokens
+			}
 		}
 		if r.Cost != nil {
 			w.Costs[r.Cost.Currency] += r.Cost.Amount
@@ -251,7 +293,7 @@ func (s *Store) memberDelta(topic, member string, trigger, goal int64, c Collabo
 	if err := s.db.QueryRow("SELECT coalesce(max(seq),0) FROM channel_publications WHERE topic=?", topic).Scan(&seq); err != nil {
 		return nil, 0, err
 	}
-	rows, err := s.db.Query(`SELECT m.id,channel_id,topic_id,sender_type,sender_id,sender_name,sender_handle,sender_kind,sender_remote,source,text,mentions_json,'[]',images_json,status,error,hop,created_at,trigger_id
+	rows, err := s.db.Query(`SELECT m.id,channel_id,topic_id,sender_type,sender_id,sender_name,sender_handle,sender_kind,sender_remote,source,text,mentions_json,'[]',images_json,status,error,hop,created_at,trigger_id,work_json
  FROM channel_publications p JOIN channel_messages m ON p.message=m.id
  WHERE p.topic=? AND p.seq<=? AND m.status='done' `+c.historyFilter()+` AND (m.id IN (?,?) OR (p.seq>coalesce((SELECT read_seq FROM channel_topic_member_state WHERE topic_id=? AND member_id=?),0) AND NOT (sender_type='member' AND sender_id=?))) ORDER BY p.seq`, topic, seq, trigger, goal, topic, member, member)
 	if err != nil {
@@ -345,4 +387,358 @@ func (w Workspace) Digest() []WorkTurn {
 		out = append(out, r)
 	}
 	return out
+}
+
+func appendUniqueStr(dst []string, s string) []string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return dst
+	}
+	for _, x := range dst {
+		if x == s {
+			return dst
+		}
+	}
+	return append(dst, s)
+}
+
+// TaskRelations groups workspace turns by root request to show who initiated,
+// who took over, who verified, and the final outcome of each task chain.
+func (w Workspace) TaskRelations() []TaskRelation {
+	if len(w.Turns) == 0 {
+		return nil
+	}
+	activePending := map[int64]string{}
+	for _, n := range w.Notes {
+		if n.Kind == "待决" || n.Kind == "阻塞" {
+			activePending[n.Source] = n.Kind
+		}
+	}
+	type group struct {
+		root  int64
+		turns []WorkTurn
+	}
+	index := map[int64]int{}
+	var groups []group
+	for _, r := range w.Turns {
+		root := r.Root
+		if root == 0 {
+			if r.Trigger > 0 {
+				root = r.Trigger
+			} else if w.GoalID > 0 {
+				root = w.GoalID
+			} else {
+				root = r.ID
+			}
+		}
+		pos, ok := index[root]
+		if !ok {
+			pos = len(groups)
+			index[root] = pos
+			groups = append(groups, group{root: root})
+		}
+		groups[pos].turns = append(groups[pos].turns, r)
+	}
+	out := make([]TaskRelation, 0, len(groups))
+	for i := len(groups) - 1; i >= 0; i-- {
+		g := groups[i]
+		rel := TaskRelation{RootID: g.root}
+		if pr, ok := w.Prompts[g.root]; ok {
+			rel.Initiator = strings.TrimSpace(pr.Author)
+			rel.Task = brief(pr.Text, 84)
+		}
+		var hasRunning, hasPending, hasBlocked, hasFailure, hasCancelled, hasComplete bool
+		type assignment struct {
+			id    int64
+			owner string
+		}
+		waiting := map[assignment]bool{}
+		progress := map[assignment]bool{}
+		verdicts := map[int64]string{}
+		var verifyResult, conclusionResult, doneResult, fallbackResult string
+		for _, r := range g.turns {
+			if r.ID > rel.LatestID {
+				rel.LatestID = r.ID
+			}
+			if rel.Task == "" && strings.TrimSpace(r.Task) != "" {
+				rel.Task = brief(r.Task, 84)
+			}
+			if rel.Initiator == "" && r.Action == "" && strings.TrimSpace(r.Author) != "" {
+				rel.Initiator = strings.TrimSpace(r.Author)
+			}
+			switch activePending[r.ID] {
+			case "待决":
+				hasPending = true
+			case "阻塞":
+				hasBlocked = true
+			}
+			for _, q := range r.Requests {
+				if r.Status == MessageDone {
+					waiting[assignment{r.ID, q.Member}] = true
+				}
+			}
+			key := assignment{r.Trigger, r.Member}
+			switch r.Action {
+			case "", "channel_reply":
+				delete(waiting, key)
+			case "task_complete", "verify_report":
+				delete(waiting, key)
+				delete(progress, key)
+			case "task_update":
+				delete(waiting, key)
+				progress[key] = true
+			}
+			if r.Status == MessageDone {
+				switch r.Action {
+				case "task_block":
+					if len(r.Notes) == 0 {
+						hasBlocked = true
+					}
+				case "task_request_decision":
+					if len(r.Notes) == 0 {
+						hasPending = true
+					}
+				}
+				if r.Stop == "完成" {
+					hasComplete = true
+				}
+			}
+			if r.Verdict != "" && r.Status == MessageDone {
+				verdicts[r.Trigger] = r.Verdict
+			}
+
+			isVerify := r.Action == "verify_report" || r.Verdict != ""
+			if isVerify {
+				rel.Verifiers = appendUniqueStr(rel.Verifiers, r.Author)
+				if r.Verdict != "" {
+					rel.Verdict = r.Verdict
+				}
+				if strings.TrimSpace(r.Summary) != "" {
+					verifyResult = r.Summary
+				}
+			} else if r.Action == "" || r.Action == "task_update" || r.Action == "task_complete" {
+				rel.Assignees = appendUniqueStr(rel.Assignees, r.Author)
+			}
+			if r.Action == "" {
+				rel.TurnCount++
+				hasFailure = hasFailure || r.Status == MessageError
+				hasCancelled = hasCancelled || r.Status == MessageCancelled
+			}
+			if r.Action == "task_complete" && r.Status == MessageDone {
+				hasComplete = true
+			}
+			if r.Status == MessageStreaming {
+				hasRunning = true
+			}
+			if r.Status == MessageDone {
+				for _, n := range r.Notes {
+					if n.Kind == "结论" || n.Kind == "完成" {
+						if n.Kind == "完成" {
+							hasComplete = true
+							delete(progress, key)
+						}
+						if strings.TrimSpace(n.Text) != "" {
+							conclusionResult = n.Text
+						}
+					}
+				}
+				if r.Action == "" && strings.TrimSpace(r.Summary) != "" {
+					doneResult = r.Summary
+				}
+			}
+			if strings.TrimSpace(r.Summary) != "" {
+				fallbackResult = r.Summary
+			}
+		}
+		if rel.Initiator == "" {
+			rel.Initiator = "我"
+		}
+		if rel.Task == "" {
+			rel.Task = brief(fallbackResult, 84)
+		}
+		for _, v := range verdicts {
+			switch v {
+			case "fail":
+				hasFailure = true
+			case "blocked":
+				hasBlocked = true
+			case "pass":
+				hasComplete = true
+			}
+		}
+		switch {
+		case hasFailure:
+			rel.Status = "失败"
+		case hasBlocked:
+			rel.Status = "阻塞"
+		case hasRunning:
+			rel.Status = "执行中"
+		case hasPending:
+			rel.Status = "待决"
+		case hasCancelled:
+			rel.Status = "中断"
+		case len(waiting) > 0:
+			rel.Status = "等待响应"
+		case len(progress) > 0:
+			rel.Status = "进行中"
+		case hasComplete:
+			rel.Status = "完成"
+		default:
+			rel.Status = "进行中"
+		}
+		switch {
+		case verifyResult != "":
+			rel.Result = brief(verifyResult, 120)
+		case conclusionResult != "":
+			rel.Result = brief(conclusionResult, 120)
+		case doneResult != "":
+			rel.Result = brief(doneResult, 120)
+		default:
+			rel.Result = brief(fallbackResult, 120)
+		}
+		out = append(out, rel)
+	}
+	return out
+}
+
+// AutoSummary synthesizes Goal, Progress, Blockers, Conclusions and NextSteps
+// from the topic's workspace metadata without requiring an extra model call.
+func (w Workspace) AutoSummary(topic Topic) TopicSummary {
+	return w.LocalizedSummary(topic, func(zh, en string) string { return zh })
+}
+
+func (w Workspace) LocalizedSummary(topic Topic, t func(string, string) string) TopicSummary {
+	s := TopicSummary{GoalID: w.GoalID, english: t("zh", "en") == "en"}
+	statusNames := map[string]string{"执行中": "Running", "等待响应": "Awaiting response", "进行中": "In progress", "中断": "Interrupted", "失败": "Failed", "完成": "Completed", "待决": "Decision needed", "阻塞": "Blocked", "结论": "Conclusion"}
+	local := func(v string) string {
+		if en := statusNames[v]; en != "" {
+			return t(v, en)
+		}
+		return v
+	}
+	switch {
+	case strings.TrimSpace(w.Goal) != "":
+		s.Goal = brief(w.Goal, 160)
+	case strings.TrimSpace(topic.Description) != "":
+		s.Goal = brief(topic.Description, 160)
+	case strings.TrimSpace(topic.Title) != "":
+		s.Goal = strings.TrimSpace(topic.Title)
+	}
+
+	if w.Running > 0 {
+		s.Progress = appendUniqueStr(s.Progress, fmt.Sprintf(t("当前有 %d 个成员正在执行", "%d members running"), w.Running))
+	}
+	rels := w.TaskRelations()
+	var failedCount, interruptedCount, pendingCount int
+	noteRoots := map[int64]bool{}
+	for _, note := range w.Notes {
+		if note.Kind == "阻塞" {
+			noteRoots[w.Turn(note.Source).Root] = true
+		}
+	}
+	for _, rel := range rels {
+		if rel.Status == "等待响应" || rel.Status == "进行中" {
+			pendingCount++
+		}
+		if rel.Status == "失败" {
+			failedCount++
+		} else if rel.Status == "中断" {
+			interruptedCount++
+		}
+		if rel.Status == "阻塞" && len(s.Blockers) < 4 && !noteRoots[rel.RootID] {
+			s.Blockers = appendUniqueStr(s.Blockers, fmt.Sprintf("#%d %s", rel.RootID, brief(rel.Result, 100)))
+		}
+		if len(s.Progress) >= 3 {
+			continue
+		}
+		actor := strings.Join(rel.Assignees, "、")
+		if actor == "" {
+			actor = rel.Initiator
+		}
+		if actor == "我" || actor == "你" {
+			actor = t(actor, "You")
+		}
+		line := fmt.Sprintf(t("#%d %s（%s）", "#%d %s (%s)"), rel.RootID, brief(rel.Task, 48), local(rel.Status))
+		if actor != "" {
+			line = fmt.Sprintf("%s · %s", actor, line)
+		}
+		s.Progress = appendUniqueStr(s.Progress, line)
+	}
+
+	for i := len(w.Notes) - 1; i >= 0; i-- {
+		n := w.Notes[i]
+		switch n.Kind {
+		case "阻塞", "待决":
+			if len(s.Blockers) < 4 {
+				s.Blockers = appendUniqueStr(s.Blockers, fmt.Sprintf("[%s #%d] %s", local(n.Kind), n.Source, brief(n.Text, 100)))
+			}
+		case "结论", "完成":
+			if len(s.Conclusions) < 4 {
+				s.Conclusions = appendUniqueStr(s.Conclusions, fmt.Sprintf("[#%d] %s", n.Source, brief(n.Text, 110)))
+			}
+		}
+	}
+	switch topic.Verify.State {
+	case VerifyPass:
+		s.Conclusions = appendUniqueStr(s.Conclusions, t("验收命令已通过", "Verification passed"))
+	case VerifyFail, VerifyError:
+		s.Blockers = appendUniqueStr(s.Blockers, fmt.Sprintf(t("验收命令失败（退出码 %d）", "Verification failed (exit %d)"), topic.Verify.ExitCode))
+	}
+	if pendingCount > 0 && topic.Status != TopicResolved {
+		s.NextSteps = appendUniqueStr(s.NextSteps, fmt.Sprintf(t("跟进 %d 项尚未确认完成的任务", "Follow up on %d unconfirmed tasks"), pendingCount))
+	}
+	if len(s.Blockers) > 0 {
+		s.NextSteps = appendUniqueStr(s.NextSteps, fmt.Sprintf(t("优先处理 %d 项待决/阻塞事项", "Resolve %d pending decisions or blockers first"), len(s.Blockers)))
+	}
+	if w.Running > 0 {
+		s.NextSteps = appendUniqueStr(s.NextSteps, t("等待运行中的成员返回结果", "Wait for active members to report back"))
+	}
+	if failedCount > 0 || interruptedCount > 0 {
+		s.NextSteps = appendUniqueStr(s.NextSteps, t("检查失败或中断的任务并决定是否重试", "Review failed or interrupted tasks before retrying"))
+	}
+	if topic.HasVerify() && topic.Verify.State != VerifyPass {
+		s.NextSteps = appendUniqueStr(s.NextSteps, t("运行验收命令确认结果", "Run verification to confirm the result"))
+	}
+	if len(s.NextSteps) == 0 {
+		if topic.Status == TopicResolved {
+			s.NextSteps = append(s.NextSteps, t("话题已标记完成", "Topic marked complete"))
+		} else if len(s.Conclusions) > 0 {
+			s.NextSteps = append(s.NextSteps, t("确认当前结论并标记话题完成，或继续发起下一轮任务", "Review the findings and resolve the topic or continue"))
+		} else {
+			s.NextSteps = append(s.NextSteps, t("发送任务指令或 @ 成员开始协作", "Send a task or mention a member to start"))
+		}
+	}
+	return s
+}
+
+// FormatText renders the summary as clean plain text suitable for clipboard copy.
+func (s TopicSummary) FormatText() string {
+	t := func(zh, en string) string {
+		if s.english {
+			return en
+		}
+		return zh
+	}
+	var b strings.Builder
+	if s.Goal != "" {
+		if s.GoalID > 0 {
+			fmt.Fprintf(&b, t("目标 (#%d)：%s\n", "Goal (#%d): %s\n"), s.GoalID, s.Goal)
+		} else {
+			fmt.Fprintf(&b, t("目标：%s\n", "Goal: %s\n"), s.Goal)
+		}
+	}
+	writeList := func(title string, items []string) {
+		if len(items) == 0 {
+			return
+		}
+		fmt.Fprintf(&b, t("\n%s：\n", "\n%s:\n"), title)
+		for _, it := range items {
+			fmt.Fprintf(&b, "- %s\n", it)
+		}
+	}
+	writeList(t("进展", "Progress"), s.Progress)
+	writeList(t("阻塞", "Blockers"), s.Blockers)
+	writeList(t("结论", "Conclusions"), s.Conclusions)
+	writeList(t("下一步", "Next steps"), s.NextSteps)
+	return strings.TrimSpace(b.String())
 }

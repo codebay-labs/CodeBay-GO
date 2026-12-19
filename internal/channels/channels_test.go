@@ -1260,3 +1260,46 @@ func TestMultiDirectiveSingleLineInterpret(t *testing.T) {
 		t.Fatalf("out = %q, want %q", out, strings.Join(wantLines, "\n"))
 	}
 }
+
+func TestMemberAvatarRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "avatars.sqlite")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ch, err := store.CreateChannel(Channel{ProjectKey: "app", Name: "team"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := store.AddMember(Member{ChannelID: ch.ID, Handle: "dev", AgentKind: "codex", WorkDir: "/app", Avatar: "portrait:1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.GetMember(m.ID)
+	if err != nil || got.Avatar != m.Avatar {
+		t.Fatal("missing preset", err)
+	}
+	if err := store.UpdateTopicMemberSession(ch.Topics[0].ID, m.ID, "live"); err != nil {
+		t.Fatal(err)
+	}
+	got.Avatar = "portrait:12"
+	if _, changed, err := store.UpdateMember(got); err != nil || changed {
+		t.Fatal("avatar changed the endpoint", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	fresh, err := reopened.GetChannel(ch.ID)
+	if err != nil || len(fresh.Members) != 1 || fresh.Members[0].Avatar != got.Avatar {
+		t.Fatal("missing saved avatar", err)
+	}
+	if id, _, err := reopened.GetTopicMemberState(ch.Topics[0].ID, m.ID); err != nil || id != "live" {
+		t.Fatal("lost session", err)
+	}
+}

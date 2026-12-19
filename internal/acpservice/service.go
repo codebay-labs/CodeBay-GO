@@ -50,7 +50,8 @@ const (
 
 // StartParams is the body of agent.start.
 type StartParams struct {
-	ChannelTurn int64 `json:"channel_turn,omitempty"`
+	ChannelAttempt string `json:"channel_attempt,omitempty"`
+	ChannelTurn    int64  `json:"channel_turn,omitempty"`
 	// ID is the tab the session belongs to.
 	ID          string       `json:"id"`
 	ProjectID   string       `json:"project_id,omitempty"`
@@ -99,7 +100,8 @@ type Attachment struct {
 
 // PromptParams is the body of agent.prompt.
 type PromptParams struct {
-	ChannelTurn int64 `json:"channel_turn,omitempty"`
+	ChannelAttempt string `json:"channel_attempt,omitempty"`
+	ChannelTurn    int64  `json:"channel_turn,omitempty"`
 	// A surviving channel session must use the current member setting on reuse.
 	MemberAutoApprove *bool        `json:"member_auto_approve,omitempty"`
 	ID                string       `json:"id"`
@@ -147,38 +149,43 @@ type IDParams struct {
 }
 
 type EntryEvent struct {
-	ID    string    `json:"id"`
-	Index int       `json:"index"`
-	Entry acp.Entry `json:"entry"`
+	ChannelAttempt string    `json:"channel_attempt,omitempty"`
+	ID             string    `json:"id"`
+	Index          int       `json:"index"`
+	Entry          acp.Entry `json:"entry"`
 }
 
 type AppendEvent struct {
-	ID    string `json:"id"`
-	Index int    `json:"index"`
-	Text  string `json:"text"`
+	ChannelAttempt string `json:"channel_attempt,omitempty"`
+	ID             string `json:"id"`
+	Index          int    `json:"index"`
+	Text           string `json:"text"`
 }
 
 // SnapshotEvent ships a whole folded timeline at once: a load replay arrives
 // as a fine-grained stream, and clients replace their entries wholesale.
 type SnapshotEvent struct {
-	ID      string      `json:"id"`
-	Entries []acp.Entry `json:"entries"`
+	ChannelAttempt string      `json:"channel_attempt,omitempty"`
+	ID             string      `json:"id"`
+	Entries        []acp.Entry `json:"entries"`
 }
 
 type StatusEvent struct {
-	ID        string `json:"id"`
-	Status    string `json:"status"`
-	Error     string `json:"error,omitempty"`
-	Title     string `json:"title,omitempty"`
-	SessionID string `json:"session_id,omitempty"`
-	Agent     string `json:"agent,omitempty"`
+	ChannelAttempt string `json:"channel_attempt,omitempty"`
+	ID             string `json:"id"`
+	Status         string `json:"status"`
+	Error          string `json:"error,omitempty"`
+	Title          string `json:"title,omitempty"`
+	SessionID      string `json:"session_id,omitempty"`
+	Agent          string `json:"agent,omitempty"`
 }
 
 type RequestEvent struct {
-	ID        string                `json:"id"`
-	RequestID int64                 `json:"request_id"`
-	Request   acp.PermissionRequest `json:"request"`
-	Pending   int                   `json:"pending,omitempty"`
+	ChannelAttempt string                `json:"channel_attempt,omitempty"`
+	ID             string                `json:"id"`
+	RequestID      int64                 `json:"request_id"`
+	Request        acp.PermissionRequest `json:"request"`
+	Pending        int                   `json:"pending,omitempty"`
 }
 
 // ElicitParams answers a pending elicitation request.
@@ -191,10 +198,11 @@ type ElicitParams struct {
 
 // ElicitEvent delivers the head of a session's pending elicitation queue.
 type ElicitEvent struct {
-	ID        string                 `json:"id"`
-	RequestID int64                  `json:"request_id"`
-	Request   acp.ElicitationRequest `json:"request"`
-	Pending   int                    `json:"pending,omitempty"`
+	ChannelAttempt string                 `json:"channel_attempt,omitempty"`
+	ID             string                 `json:"id"`
+	RequestID      int64                  `json:"request_id"`
+	Request        acp.ElicitationRequest `json:"request"`
+	Pending        int                    `json:"pending,omitempty"`
 }
 
 // QueuedPrompt is one follow-up message waiting to run after the current turn.
@@ -246,14 +254,16 @@ type TurnDiffParams struct {
 }
 
 type ExitEvent struct {
-	ID    string `json:"id"`
-	Code  int    `json:"code"`
-	Error string `json:"error,omitempty"`
+	ChannelAttempt string `json:"channel_attempt,omitempty"`
+	ID             string `json:"id"`
+	Code           int    `json:"code"`
+	Error          string `json:"error,omitempty"`
 }
 
 // MetaEvent carries the session's settings, modes, usage and commands: the
 // state the toolbar draws, apart from the conversation itself.
 type MetaEvent struct {
+	ChannelAttempt    string             `json:"channel_attempt,omitempty"`
 	ID                string             `json:"id"`
 	Config            []acp.ConfigOption `json:"config,omitempty"`
 	Modes             []acp.ModeOption   `json:"modes,omitempty"`
@@ -300,19 +310,20 @@ const maxStderrLines = 200
 
 // Session is one running ACP conversation.
 type Session struct {
-	channelTurn atomic.Int64
-	mu          sync.Mutex
-	id          string
-	project     string
-	agent       string
-	cwd         string
-	title       string
-	status      string
-	err         string
-	provider    string
-	timeline    *acp.Timeline
-	client      *acp.Client
-	cancel      context.CancelFunc
+	channelTurn    atomic.Int64
+	channelAttempt string // Protected by mu; retries reuse channelTurn.
+	mu             sync.Mutex
+	id             string
+	project        string
+	agent          string
+	cwd            string
+	title          string
+	status         string
+	err            string
+	provider       string
+	timeline       *acp.Timeline
+	client         *acp.Client
+	cancel         context.CancelFunc
 	// requests and elicitations are FIFO queues so concurrent tool approvals or
 	// interactive prompts never clobber each other.
 	requests     []*pendingPermission
@@ -445,7 +456,7 @@ func (s *Service) Start(_ context.Context, raw json.RawMessage) (any, error) {
 		return nil, protocol.Errorf(protocol.CodeBusy, "session %q is already running", p.ID)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	sess := &Session{
+	sess := &Session{channelAttempt: p.ChannelAttempt,
 		id: p.ID, project: p.ProjectID, agent: p.Agent, cwd: p.Cwd, title: p.Title,
 		status: StatusStarting, timeline: acp.NewTimeline(), cancel: cancel,
 		started: time.Now(), autoApprove: p.AutoApprove,
@@ -638,7 +649,7 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	s.emitMeta(sess)
 
 	if p.Prompt != "" || len(p.Attachments) > 0 {
-		if err := s.prompt(sess, PromptParams{ID: sess.id, ChannelTurn: p.ChannelTurn, Text: p.Prompt, Attachments: p.Attachments}); err != nil {
+		if err := s.prompt(sess, PromptParams{ID: sess.id, ChannelAttempt: p.ChannelAttempt, ChannelTurn: p.ChannelTurn, Text: p.Prompt, Attachments: p.Attachments}); err != nil {
 			s.fail(sess, err.Error())
 		}
 	}
@@ -656,6 +667,7 @@ func (s *Service) onUpdate(sess *Session, u acp.Update) {
 		sess.mu.Unlock()
 		return
 	}
+	attempt := sess.channelAttempt
 	replaying := sess.replaying
 	metaChanged := false
 	switch u.SessionUpdate {
@@ -738,10 +750,10 @@ func (s *Service) onUpdate(sess *Session, u acp.Update) {
 			// A client that has not seen the entry cannot append to it: the chunk
 			// that created it arrives whole, and only later chunks are deltas.
 			if e.append != "" && !e.created {
-				s.emit(protocol.EventAgentAppend, AppendEvent{ID: sess.id, Index: e.index, Text: e.append})
+				s.emit(protocol.EventAgentAppend, AppendEvent{ChannelAttempt: attempt, ID: sess.id, Index: e.index, Text: e.append})
 				continue
 			}
-			s.emit(protocol.EventAgentEntry, EntryEvent{ID: sess.id, Index: e.index, Entry: e.entry})
+			s.emit(protocol.EventAgentEntry, EntryEvent{ChannelAttempt: attempt, ID: sess.id, Index: e.index, Entry: e.entry})
 		}
 	}
 	if titleChanged {
@@ -765,7 +777,7 @@ func (s *Service) emitSnapshot(sess *Session) {
 	if len(entries) == 0 {
 		return
 	}
-	s.emit(protocol.EventAgentSnapshot, SnapshotEvent{ID: id, Entries: entries})
+	s.emit(protocol.EventAgentSnapshot, SnapshotEvent{ChannelAttempt: sess.currentAttempt(), ID: id, Entries: entries})
 }
 
 // seedTitle names the session after its first user message until the agent
@@ -834,11 +846,12 @@ func (s *Service) onStderr(sess *Session, line string) {
 // PolicyEvent reports one refused tool call: the rule that refused it, the call
 // it refused, and whether the turn was stopped because the agent never asked.
 type PolicyEvent struct {
-	ID         string      `json:"id"`
-	Rule       policy.Rule `json:"rule"`
-	ToolCallID string      `json:"tool_call_id,omitempty"`
-	Title      string      `json:"title,omitempty"`
-	Command    string      `json:"command,omitempty"`
+	ChannelAttempt string      `json:"channel_attempt,omitempty"`
+	ID             string      `json:"id"`
+	Rule           policy.Rule `json:"rule"`
+	ToolCallID     string      `json:"tool_call_id,omitempty"`
+	Title          string      `json:"title,omitempty"`
+	Command        string      `json:"command,omitempty"`
 	// Stopped is true when the call was already running: an agent that never
 	// asks for permission cannot be refused in advance, only cut off.
 	Stopped bool `json:"stopped,omitempty"`
@@ -877,7 +890,7 @@ func (s *Service) reportPolicy(sess *Session, tc acp.ToolCall, rule *policy.Rule
 	sess.policyHits[key] = true
 	sess.mu.Unlock()
 	_, text := policy.Classify(tc.Title, tc.Kind, tc.RawInput)
-	s.emit(protocol.EventAgentPolicy, PolicyEvent{
+	s.emit(protocol.EventAgentPolicy, PolicyEvent{ChannelAttempt: sess.currentAttempt(),
 		ID: sess.id, Rule: *rule, ToolCallID: tc.ToolCallID,
 		Title: tc.Title, Command: text, Stopped: stopped,
 	})
@@ -925,7 +938,7 @@ func (s *Service) onPermission(ctx context.Context, sess *Session, req acp.Permi
 	sess.status = StatusNeedsInput
 	sess.mu.Unlock()
 
-	s.emit(protocol.EventAgentRequest, RequestEvent{
+	s.emit(protocol.EventAgentRequest, RequestEvent{ChannelAttempt: sess.currentAttempt(),
 		ID: sess.id, RequestID: head.id, Request: head.request, Pending: pendingCount,
 	})
 	s.emitStatus(sess, "")
@@ -958,7 +971,7 @@ func (s *Service) onPermission(ctx context.Context, sess *Session, req acp.Permi
 	sess.mu.Unlock()
 
 	if nextHead != nil {
-		s.emit(protocol.EventAgentRequest, RequestEvent{
+		s.emit(protocol.EventAgentRequest, RequestEvent{ChannelAttempt: sess.currentAttempt(),
 			ID: sess.id, RequestID: nextHead.id, Request: nextHead.request, Pending: nextCount,
 		})
 	}
@@ -980,7 +993,7 @@ func (s *Service) onElicitation(ctx context.Context, sess *Session, req acp.Elic
 	sess.status = StatusNeedsInput
 	sess.mu.Unlock()
 
-	s.emit(protocol.EventAgentElicit, ElicitEvent{
+	s.emit(protocol.EventAgentElicit, ElicitEvent{ChannelAttempt: sess.currentAttempt(),
 		ID: sess.id, RequestID: head.id, Request: head.request, Pending: pendingCount,
 	})
 	s.emitStatus(sess, "")
@@ -1012,7 +1025,7 @@ func (s *Service) onElicitation(ctx context.Context, sess *Session, req acp.Elic
 	sess.mu.Unlock()
 
 	if nextHead != nil {
-		s.emit(protocol.EventAgentElicit, ElicitEvent{
+		s.emit(protocol.EventAgentElicit, ElicitEvent{ChannelAttempt: sess.currentAttempt(),
 			ID: sess.id, RequestID: nextHead.id, Request: nextHead.request, Pending: nextCount,
 		})
 	}
@@ -1055,7 +1068,7 @@ func (s *Service) onExit(sess *Session, code int, err error) {
 		default:
 		}
 	}
-	s.emit(protocol.EventAgentExit, ExitEvent{ID: sess.id, Code: code, Error: message})
+	s.emit(protocol.EventAgentExit, ExitEvent{ChannelAttempt: sess.currentAttempt(), ID: sess.id, Code: code, Error: message})
 	if message != "" {
 		s.emitStatus(sess, message)
 	}
@@ -1080,9 +1093,9 @@ func (s *Service) fail(sess *Session, message string) {
 	if client != nil {
 		client.Close()
 	}
-	s.emit(protocol.EventAgentEntry, EntryEvent{ID: sess.id, Index: entryIndex, Entry: entry})
+	s.emit(protocol.EventAgentEntry, EntryEvent{ChannelAttempt: sess.currentAttempt(), ID: sess.id, Index: entryIndex, Entry: entry})
 	s.emitStatus(sess, message)
-	s.emit(protocol.EventAgentExit, ExitEvent{ID: sess.id, Code: -1, Error: message})
+	s.emit(protocol.EventAgentExit, ExitEvent{ChannelAttempt: sess.currentAttempt(), ID: sess.id, Code: -1, Error: message})
 }
 
 // Prompt sends one message and returns at once; the turn reports through events.
@@ -1115,6 +1128,7 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 		sess.mu.Unlock()
 		return protocol.Errorf(protocol.CodeBusy, "the agent is working")
 	}
+	sess.channelAttempt = p.ChannelAttempt
 	sess.channelTurn.Store(p.ChannelTurn)
 	if p.MemberAutoApprove != nil && sess.channelMember() {
 		sess.autoApprove = *p.MemberAutoApprove
@@ -1175,8 +1189,8 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 	sess.mu.Lock()
 	entry := sess.timeline.Entries[index]
 	sess.mu.Unlock()
-	s.emit(protocol.EventAgentEntry, EntryEvent{ID: sess.id, Index: index, Entry: entry})
-	s.emitStatus(sess, "")
+	s.emit(protocol.EventAgentEntry, EntryEvent{ChannelAttempt: p.ChannelAttempt, ID: sess.id, Index: index, Entry: entry})
+	s.emitAttemptStatus(sess, p.ChannelAttempt, "")
 
 	go func() {
 		result, err := client.Prompt(context.Background(), sessionID, blocks)
@@ -1207,8 +1221,8 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 			sess.status = StatusReady
 			sess.err = message
 			sess.mu.Unlock()
-			s.emit(protocol.EventAgentEntry, EntryEvent{ID: sess.id, Index: i, Entry: e})
-			s.emitStatus(sess, message)
+			s.emit(protocol.EventAgentEntry, EntryEvent{ChannelAttempt: p.ChannelAttempt, ID: sess.id, Index: i, Entry: e})
+			s.emitAttemptStatus(sess, p.ChannelAttempt, message)
 			s.applyPendingPermission(sess)
 			s.drainQueue(sess)
 			return
@@ -1225,11 +1239,11 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 		}
 		sess.mu.Unlock()
 		for k, ch := range changes {
-			s.emit(protocol.EventAgentEntry, EntryEvent{ID: sess.id, Index: ch.Index, Entry: entries[k]})
+			s.emit(protocol.EventAgentEntry, EntryEvent{ChannelAttempt: p.ChannelAttempt, ID: sess.id, Index: ch.Index, Entry: entries[k]})
 		}
 		s.reportChanges(sess)
 		s.applyPendingPermission(sess)
-		s.emitStatus(sess, "")
+		s.emitAttemptStatus(sess, p.ChannelAttempt, "")
 		s.drainQueue(sess)
 	}()
 	return nil
@@ -1621,7 +1635,7 @@ func (s *Service) applyPendingPermission(sess *Session) {
 		e := sess.timeline.Entries[i]
 		sess.err = message
 		sess.mu.Unlock()
-		s.emit(protocol.EventAgentEntry, EntryEvent{ID: sess.id, Index: i, Entry: e})
+		s.emit(protocol.EventAgentEntry, EntryEvent{ChannelAttempt: sess.currentAttempt(), ID: sess.id, Index: i, Entry: e})
 		s.emitStatus(sess, message)
 	}
 	s.emitMeta(sess)
@@ -2172,7 +2186,7 @@ func (s *Service) Close(_ context.Context, raw json.RawMessage) (any, error) {
 	// A replacement reuses the channel key. A late exit from its predecessor
 	// would otherwise fail the new turn in the window.
 	if !p.Replacing || !sess.channelMember() {
-		s.emit(protocol.EventAgentExit, ExitEvent{ID: p.ID, Code: 0})
+		s.emit(protocol.EventAgentExit, ExitEvent{ChannelAttempt: sess.currentAttempt(), ID: p.ID, Code: 0})
 	}
 	return map[string]any{"id": p.ID}, nil
 }
@@ -2252,9 +2266,22 @@ func (s *Service) session(id string) *Session {
 	return s.sessions[id]
 }
 
-func (s *Service) emitStatus(sess *Session, message string) {
+func (sess *Session) currentAttempt() string {
 	sess.mu.Lock()
-	status := StatusEvent{
+	defer sess.mu.Unlock()
+	return sess.channelAttempt
+}
+
+func (s *Service) emitStatus(sess *Session, message string) {
+	s.emitAttemptStatus(sess, "", message)
+}
+func (s *Service) emitAttemptStatus(sess *Session, expected, message string) {
+	sess.mu.Lock()
+	if expected != "" && expected != sess.channelAttempt {
+		sess.mu.Unlock()
+		return
+	}
+	status := StatusEvent{ChannelAttempt: sess.channelAttempt,
 		ID: sess.id, Status: sess.status, Error: sess.err,
 		Title: sess.title, SessionID: sess.provider, Agent: sess.agent,
 	}
@@ -2267,7 +2294,7 @@ func (s *Service) emitStatus(sess *Session, message string) {
 
 func (s *Service) emitMeta(sess *Session) {
 	sess.mu.Lock()
-	meta := MetaEvent{
+	meta := MetaEvent{ChannelAttempt: sess.channelAttempt,
 		ID: sess.id, Config: sess.config, Modes: sess.modes, CurrentMode: sess.currentMode,
 		Usage: sess.usage, Commands: sess.commands, ImagePrompt: sess.caps.PromptCapabilities.Image,
 		AutoApprove: sess.autoApprove, PendingPermission: clonePendingPerm(sess.pendingPerm),

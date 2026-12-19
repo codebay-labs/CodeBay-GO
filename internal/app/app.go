@@ -267,6 +267,7 @@ type App struct {
 	settingsJSONOpen  bool
 	settingsThemeDark bool
 	agentInstallGen   int
+	agentEditor       agentEditorState
 
 	// pick is the remote file picker dialog; nil until first asked for.
 	pick *filePickState
@@ -523,7 +524,9 @@ type App struct {
 	stateMu       sync.Mutex
 	modelRevision *ui.Signal[int]
 	channelUIRev  *ui.Signal[uint64]
-	modelContext  *ui.Context
+
+	channelAvatarRequest uint64
+	modelContext         *ui.Context
 }
 
 // New builds the app state and reads what is on disk.
@@ -887,11 +890,6 @@ func (a *App) dropBlankTabs() {
 // shows: the project to restore, the agent a session starts with, and whether
 // the index is scanned at launch.
 func (a *App) applyStartupSettings() {
-	if a.draftAgent == "" {
-		if kind := settingsString(a.settingsValues, "defaultSessionAgent"); kind != "" {
-			a.draftAgent = kind
-		}
-	}
 	if settingsString(a.settingsValues, "launchBehavior") == "restoreLastProject" {
 		if id := settingsString(a.settingsValues, "lastProjectID"); id != "" {
 			if _, ok := a.project(id); ok {
@@ -913,7 +911,7 @@ func (a *App) ensureAgentsConfigured() {
 	if settingsBool(a.settingsValues, false, "agentSetupOffered") {
 		return
 	}
-	if len(a.enabledBuiltinKinds()) > 0 {
+	if len(enabledKindsIn(a.settingsValues)) > 0 {
 		_ = a.saveSetting([]string{"agentSetupOffered"}, true)
 		return
 	}
@@ -926,9 +924,13 @@ func (a *App) ensureAgentsConfigured() {
 
 // enabledBuiltinKinds is the built-ins the user left on, in menu order.
 func (a *App) enabledBuiltinKinds() []string {
+	return enabledKindsIn(a.agentSettingsValues())
+}
+
+func enabledKindsIn(values map[string]any) []string {
 	var kinds []string
 	for _, kind := range launch.BuiltinKinds() {
-		if a.agentEnabled(string(kind)) {
+		if agentEnabledIn(values, string(kind)) {
 			kinds = append(kinds, string(kind))
 		}
 	}
@@ -944,7 +946,7 @@ func (a *App) installedAgents() []string {
 		if err != nil {
 			continue
 		}
-		name := a.agentSettings(string(kind)).ExecutablePath
+		name := agentSettingsFrom(a.settingsValues, string(kind)).ExecutablePath
 		if name == "" {
 			name = agent.Executable
 		}
@@ -1329,7 +1331,7 @@ func (a *App) openSession(p projects.Project, s agentsession.AgentSession) {
 // the blank cover page so the user can pick agent, model and permissions.
 func (a *App) newSession(p projects.Project, prompt string) {
 	a.revealSession(p.ID)
-	kind := launch.Kind(a.draftAgent)
+	kind := launch.Kind(a.draftAgentKind())
 	if kind == "" {
 		kind = launch.Claude
 	}
@@ -2089,8 +2091,7 @@ func homeDir() string {
 
 // openAgentSettings brings the Agents page up, which is where the switches live.
 func (a *App) openAgentSettings() {
-	a.settingsPage = settingsPageIndex("agents")
-	a.openSettings()
+	a.openAgentSettingsFor("")
 }
 
 // agentSettings is one agent's launch overrides in the active project scope.

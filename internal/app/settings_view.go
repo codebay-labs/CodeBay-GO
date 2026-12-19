@@ -32,7 +32,11 @@ func (a *App) settingsOverlay() {
 
 	if !a.platformReady {
 		ui.Shortcut(ui.Cmd, ui.KeyComma, func() {
-			a.settingsOpen = !a.settingsOpen
+			if a.settingsOpen {
+				a.settingsOpen = false
+			} else {
+				a.openSettings()
+			}
 		})
 	}
 	a.syncSettingsWindow()
@@ -110,6 +114,25 @@ func (a *App) applyWindowBackground() {
 // openSettings brings the settings window up, raising it when it is already
 // open: a second press must not leave it behind the main window.
 func (a *App) openSettings() {
+	if !a.settingsOpen {
+		a.selectAgentMachine("")
+	}
+	a.showSettings()
+}
+
+func (a *App) navigateSettingsPage(page int) {
+	a.settingsPage = page
+	a.settingsSearch = ""
+	a.agentDetail = ""
+	if page == settingsPageIndex("agents") {
+		a.selectAgentMachine("")
+	}
+	if a.settingsWin != nil {
+		a.settingsWin.Invalidate()
+	}
+}
+
+func (a *App) showSettings() {
 	a.settingsOpen = true
 	a.applySettingsBackground()
 	if a.settingsWin != nil && a.settingsShown {
@@ -273,9 +296,11 @@ func (a *App) refreshSettings() {
 
 // Keep the active text editor mounted while it is composing or typing.
 func (a *App) persistSettings(patch map[string]any, writeErr *string) {
-	// The Agents page edits the scope that runs the agent: the server's own
-	// settings for a remote project, the local file otherwise.
-	if host := a.activeRemoteHost(); host != "" && settingsPages[a.settingsPage].key == "agents" {
+	host := ""
+	if settingsPages[a.settingsPage].key == "agents" && (patch["agents"] != nil || patch["defaultSessionAgent"] != nil) {
+		host = a.agentEditor.host
+	}
+	if host != "" {
 		if _, err := a.patchRemoteSettings(host, patch); err != nil {
 			*writeErr = t("保存到远端失败：", "Remote save failed: ") + err.Error()
 			return
@@ -355,7 +380,7 @@ func (a *App) settingsNav(writeErr *string, query *ui.Signal[string]) {
 			})
 		})
 		ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Padding(10, 10, 0, 10), s.Gap(2)).Children(func() {
-			enabled := len(a.enabledBuiltinKinds())
+			enabled := len(enabledKindsIn(a.editAgentValues()))
 			for i, page := range settingsPages {
 				row := ui.Row().Style(s.Height(32), s.PaddingStart(9), s.PaddingEnd(10), s.Radius(8), s.Gap(8), s.Align(s.Center))
 				ink := p.Muted
@@ -376,12 +401,7 @@ func (a *App) settingsNav(writeErr *string, query *ui.Signal[string]) {
 					}
 				})
 				row.OnClick(func() {
-					a.settingsPage = i
-					a.agentDetail = ""
-					a.settingsSearch = ""
-					if a.settingsWin != nil {
-						a.settingsWin.Invalidate()
-					}
+					a.navigateSettingsPage(i)
 				})
 			}
 		})

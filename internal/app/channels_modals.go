@@ -75,10 +75,13 @@ func (a *App) openAddMemberModal(channelID string) {
 	st.memberOptions.stop()
 	st.memberOptions = memberOptionsState{}
 	st.memModalOpen = true
+	st.avatarRequest++
+	st.avatarLoading = false
 	st.memModalChannelID = channelID
 	st.memModalEditID = ""
 	st.memModalHandle = ""
 	st.memModalDisplay = ""
+	st.memModalAvatar = ""
 	st.memModalAgent = string(launch.Claude)
 	st.memModalModel = ""
 	st.memModalMode = ""
@@ -117,10 +120,13 @@ func (a *App) openEditMemberModal(m channels.Member) {
 	st.memberOptions.stop()
 	st.memberOptions = memberOptionsState{}
 	st.memModalOpen = true
+	st.avatarRequest++
+	st.avatarLoading = false
 	st.memModalChannelID = m.ChannelID
 	st.memModalEditID = m.ID
 	st.memModalHandle = m.Handle
 	st.memModalDisplay = m.DisplayName
+	st.memModalAvatar = m.Avatar
 	st.memModalAgent = m.AgentKind
 	st.memModalModel = m.Model
 	st.memModalMode = m.PermissionMode
@@ -180,18 +186,18 @@ func (a *App) channelsModals() {
 	type modalKey struct {
 		channel, topic, member                                                                bool
 		deleteChannel, deleteTopic, channelError, topicError, memberError, agent, model, mode string
-		skills, remote, workDir, handle, display, reuseNotice                                 string
+		skills, remote, workDir, handle, display, avatar, reuseNotice                         string
 		topicKind                                                                             channels.TopicKind
 		tab                                                                                   int
 		kind                                                                                  channels.MemberKind
 		role                                                                                  channels.RoleKind
-		skillsOpen, advanced, loading, enabled, autoApprove                                   bool
+		avatarLoading, skillsOpen, advanced, loading, enabled, autoApprove                    bool
 		skillsLoading                                                                         bool
 		skillsErr, skillsHost, agentsErr, agentsHost, agentNotice                             string
 		agentInstalls                                                                         string
 		skillMode                                                                             channels.SkillMode
 	}
-	a.channelRegion(func() modalKey {
+	channelRegion(a, func() modalKey {
 		var installs strings.Builder
 		kinds := make([]string, 0, len(st.memModalAgentInstalls))
 		for kind := range st.memModalAgentInstalls {
@@ -206,7 +212,7 @@ func (a *App) channelsModals() {
 			deleteChannel: st.confirmDeleteID, deleteTopic: st.confirmDeleteTopicID,
 			channelError: st.chModalErr, topicError: st.topicModalErr, memberError: st.memModalErr,
 			agent: st.memModalAgent, model: st.memModalModel, mode: st.memModalMode, skills: st.memModalSkills,
-			remote: st.memModalRemote, workDir: st.memModalWorkDir, handle: st.memModalHandle, display: st.memModalDisplay,
+			remote: st.memModalRemote, workDir: st.memModalWorkDir, handle: st.memModalHandle, display: st.memModalDisplay, avatar: st.memModalAvatar, avatarLoading: st.avatarLoading,
 			topicKind: st.topicModalKind, reuseNotice: st.memModalReuseNotice,
 			tab: st.memModalTab, kind: st.memModalKind, role: st.memModalRoleKind,
 			skillsOpen: st.memSkillsOpen, advanced: st.memAdvancedOpen, loading: st.memModalAgentsLoading,
@@ -666,6 +672,7 @@ func (a *App) commitMemberModal() bool {
 		ChannelID:      st.memModalChannelID,
 		Handle:         handle,
 		DisplayName:    strings.TrimSpace(st.memModalDisplay),
+		Avatar:         st.memModalAvatar,
 		AgentKind:      agentKind,
 		Model:          strings.TrimSpace(st.memModalModel),
 		PermissionMode: st.memModalMode,
@@ -722,6 +729,7 @@ func (a *App) deleteChannel(channelID string) {
 	}
 	if ch, err := st.store.GetChannel(channelID); err == nil {
 		for _, top := range ch.Topics {
+			st.clearHistory(top.ID)
 			delete(st.messages, top.ID)
 			delete(st.drafts, top.ID)
 			delete(st.draftMentions, top.ID)
@@ -756,6 +764,7 @@ func (a *App) deleteTopic(topicID string) {
 	if st.hub != nil {
 		st.hub.NotifyTopicDeleted(chID, topicID)
 	}
+	st.clearHistory(topicID)
 	delete(st.messages, topicID)
 	delete(st.drafts, topicID)
 	delete(st.draftMentions, topicID)

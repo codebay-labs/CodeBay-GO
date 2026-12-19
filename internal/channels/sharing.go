@@ -71,6 +71,7 @@ func (w Workspace) shared(c Collaboration) Workspace {
 	if c.DisableSharedChat {
 		w.Goal, w.Latest = "", ""
 		w.Scope = nil
+		w.Prompts = nil
 	}
 	if c.DisableSharedWorkspace {
 		w.Notes = nil

@@ -193,7 +193,7 @@ func (a *App) settingsAgentInstallPanel(kind, path string) {
 	if path != "" {
 		a.probeAgentVersion(kind, path)
 	}
-	installed := agentVersion(kind)
+	installed := a.editorVersion(kind)
 	verdict, required := agentCompatibility(kind, installed)
 	if path == "" {
 		verdict = "missing"
@@ -326,7 +326,7 @@ func (a *App) settingsAgentActions(kind string, writeErr *string) {
 
 // resetAgentSettings drops a built-in agent's overrides, leaving it as shipped.
 func (a *App) resetAgentSettings(kind string, writeErr *string) {
-	values := a.agentSettingsValues()
+	values := a.editAgentValues()
 	for _, field := range []string{"executablePath", "extraArguments", "sessionsDirectoryOverride"} {
 		values = map[string]any{"agents": settingsWithAgentField(values, kind, field, nil)}
 	}
@@ -347,7 +347,7 @@ func (a *App) chooseAgentDirectory(kind string, writeErr *string) {
 		return
 	}
 	a.settingsWrite(map[string]any{
-		"agents": settingsWithAgentField(a.agentSettingsValues(), kind, "sessionsDirectoryOverride", paths[0]),
+		"agents": settingsWithAgentField(a.editAgentValues(), kind, "sessionsDirectoryOverride", paths[0]),
 	}, writeErr)
 }
 

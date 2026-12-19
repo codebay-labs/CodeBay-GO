@@ -41,6 +41,10 @@ type MemberRuntime struct {
 	Queued      int
 	LastError   string
 	Queue       []QueuedMemberMessage
+	StartedAt   time.Time
+	ActiveTask  string
+	ActiveTool  string
+	ToolCount   int
 }
 
 // QueuedMemberMessage is one follow-up waiting behind a busy member.
@@ -53,6 +57,7 @@ type QueuedMemberMessage struct {
 // TurnRequest is handed to Driver to execute one member's turn over ACP inside
 // one isolated topic.
 type TurnRequest struct {
+	Attempt         string // Unique even when retrying the same message ID.
 	Channel         Channel
 	Topic           Topic
 	Member          Member
@@ -78,6 +83,7 @@ type queuedTrigger struct {
 }
 
 type memberLive struct {
+	attempt          string
 	state            MemberState
 	activeMsgID      int64
 	activeHop        int
@@ -204,13 +210,54 @@ func (h *Hub) MemberStatus(channelID, topicID, memberID string) MemberRuntime {
 		}
 		queue = append(queue, item)
 	}
-	return MemberRuntime{
+	rt := MemberRuntime{
 		State:       m.state,
 		ActiveMsgID: m.activeMsgID,
 		Queued:      len(m.queue),
 		LastError:   m.lastError,
 		Queue:       queue,
 	}
+	if m.state == MemberRunning || m.state == MemberNeedsInput {
+		rt.StartedAt = m.started
+		rt.ActiveTask = m.work.Task
+		rt.ToolCount = len(m.tools)
+		rt.ActiveTool = activeMemberToolSummary(m.tools)
+	}
+	return rt
+}
+
+func activeMemberToolSummary(tools []ToolSummary) string {
+	if len(tools) == 0 {
+		return ""
+	}
+	pick := func(tl ToolSummary) string {
+		if s := strings.TrimSpace(tl.Name); s != "" {
+			if idx := strings.IndexByte(s, '\n'); idx >= 0 {
+				s = strings.TrimSpace(s[:idx])
+			}
+			if s != "" {
+				return s
+			}
+		}
+		if s := strings.TrimSpace(tl.Command); s != "" {
+			if idx := strings.IndexByte(s, '\n'); idx >= 0 {
+				s = strings.TrimSpace(s[:idx])
+			}
+			if s != "" {
+				return s
+			}
+		}
+		return strings.TrimSpace(tl.Kind)
+	}
+	for i := len(tools) - 1; i >= 0; i-- {
+		st := strings.ToLower(tools[i].Status)
+		if st == "running" || st == "in_progress" || st == "pending" {
+			if s := pick(tools[i]); s != "" {
+				return s
+			}
+		}
+	}
+	return pick(tools[len(tools)-1])
 }
 
 // topicMemberStates snapshots every member's runtime state in one topic so the
@@ -274,21 +321,26 @@ func (h *Hub) ChannelRunningCount(channelID string) int {
 // SendUserMessage records a user message in topicID, resumes auto-relay for
 // the new round, and routes to @mentioned members (or the channel LeadMemberID).
 func (h *Hub) SendUserMessage(ctx context.Context, channelID, topicID, text string) (Message, error) {
-	return h.sendHumanMessage(ctx, channelID, topicID, SenderUser, "", "你", SourceCodeBayUI, text, nil, nil, false)
+	return h.sendHumanMessage(ctx, channelID, topicID, SenderUser, "", "你", SourceCodeBayUI, text, nil, nil, false, 0)
 }
 
 // SendUserMessageWithMentions records a user message with explicit structured
 // member mentions (from UI @member chips) merged with any inline @mentions in text.
 // images ride along as inline base64 attachments for the responding members.
 func (h *Hub) SendUserMessageWithMentions(ctx context.Context, channelID, topicID, text string, explicitMemberIDs []string, images []acp.Image) (Message, error) {
-	return h.sendHumanMessage(ctx, channelID, topicID, SenderUser, "", "你", SourceCodeBayUI, text, explicitMemberIDs, images, false)
+	return h.sendHumanMessage(ctx, channelID, topicID, SenderUser, "", "你", SourceCodeBayUI, text, explicitMemberIDs, images, false, 0)
 }
 
 // SendUserMessageWithOptions records a user message and routes it. When
 // immediate is true, busy targets interrupt their current turn and run this
 // message next; otherwise the message waits in each target's queue.
 func (h *Hub) SendUserMessageWithOptions(ctx context.Context, channelID, topicID, text string, explicitMemberIDs []string, images []acp.Image, immediate bool) (Message, error) {
-	return h.sendHumanMessage(ctx, channelID, topicID, SenderUser, "", "你", SourceCodeBayUI, text, explicitMemberIDs, images, immediate)
+	return h.sendHumanMessage(ctx, channelID, topicID, SenderUser, "", "你", SourceCodeBayUI, text, explicitMemberIDs, images, immediate, 0)
+}
+
+// SendUserReply keeps the quoted text out of routing and permission decisions.
+func (h *Hub) SendUserReply(ctx context.Context, channelID, topicID, text string, members []string, images []acp.Image, immediate bool, replyTo int64) (Message, error) {
+	return h.sendHumanMessage(ctx, channelID, topicID, SenderUser, "", "你", SourceCodeBayUI, text, members, images, immediate, replyTo)
 }
 
 // SendExternalMessage handles an inbound message arriving from a ChannelAdapter.
@@ -305,10 +357,10 @@ func (h *Hub) SendExternalMessage(ctx context.Context, in InboundMessage) (Messa
 		}
 		topicID = tid
 	}
-	return h.sendHumanMessage(ctx, in.ChannelID, topicID, SenderExternal, in.SenderID, in.SenderName, source, in.Text, nil, nil, false)
+	return h.sendHumanMessage(ctx, in.ChannelID, topicID, SenderExternal, in.SenderID, in.SenderName, source, in.Text, nil, nil, false, 0)
 }
 
-func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, senderType SenderType, senderID, senderName, source, text string, explicitMemberIDs []string, images []acp.Image, immediate bool) (Message, error) {
+func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, senderType SenderType, senderID, senderName, source, text string, explicitMemberIDs []string, images []acp.Image, immediate bool, replyTo int64) (Message, error) {
 	text = strings.TrimSpace(text)
 	if text == "" && len(images) == 0 {
 		return Message{}, nil
@@ -327,6 +379,15 @@ func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, s
 
 	if _, ok := ch.TopicByID(topicID); !ok {
 		return Message{}, ErrNotFound
+	}
+	if replyTo != 0 {
+		var exists bool
+		if err := h.store.db.QueryRow("SELECT EXISTS(SELECT 1 FROM channel_messages WHERE topic_id=? AND id=? AND status='done')", topicID, replyTo).Scan(&exists); err != nil {
+			return Message{}, err
+		}
+		if !exists {
+			return Message{}, ErrNotFound
+		}
 	}
 	var targets []Member
 	seen := map[string]bool{}
@@ -350,7 +411,7 @@ func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, s
 	msg, err := h.store.AppendMessage(Message{
 		ChannelID:  channelID,
 		TopicID:    topicID,
-		SenderType: senderType,
+		SenderType: senderType, TriggerID: replyTo,
 		SenderID:   senderID,
 		SenderName: senderName,
 		Source:     source,
@@ -449,6 +510,7 @@ func cancelLiveLocked(m *memberLive) (msgID int64, running bool) {
 		msgID, running = m.activeMsgID, true
 		m.state = MemberIdle
 		m.activeMsgID = 0
+		m.attempt = ""
 	}
 	return msgID, running
 }
@@ -622,18 +684,17 @@ func (h *Hub) DeleteMessage(channelID, topicID string, msgID int64) error {
 	return nil
 }
 
-func (h *Hub) finalizeCancelledMessage(topicID string, msgID int64) {
-	msgs, err := h.store.ListTopicMessages(topicID, 50)
-	if err != nil {
-		return
-	}
-	for _, m := range msgs {
-		if m.ID == msgID && m.Status == MessageStreaming {
-			m.Status = MessageCancelled
-			_ = h.store.UpdateMessage(m)
-			break
-		}
-	}
+func (h *Hub) finalizeCancelledMessage(topicID string, msgID int64) error {
+	_, err := h.store.db.Exec("UPDATE channel_messages SET status=? WHERE topic_id=? AND id=? AND status=?", MessageCancelled, topicID, msgID, MessageStreaming)
+	return err
+}
+
+// IsActiveAttempt rejects callbacks from a cancelled, reset or superseded prompt.
+func (h *Hub) IsActiveAttempt(key, attempt string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	m := h.live[key]
+	return m != nil && attempt != "" && m.attempt == attempt && m.activeMsgID != 0
 }
 
 // ResetTopicMember closes one member's live ACP session inside topicID and
@@ -641,6 +702,12 @@ func (h *Hub) finalizeCancelledMessage(topicID string, msgID int64) {
 func (h *Hub) ResetTopicMember(channelID, topicID, memberID string) error {
 	key := SessionKey(channelID, topicID, memberID)
 	h.mu.Lock()
+	if m := h.live[key]; m != nil && m.activeMsgID != 0 {
+		if err := h.finalizeCancelledMessage(topicID, m.activeMsgID); err != nil {
+			h.mu.Unlock()
+			return err
+		}
+	}
 	delete(h.live, key)
 	h.mu.Unlock()
 	if h.driver != nil {
@@ -711,6 +778,9 @@ func (h *Hub) NotifyMemberEndpointChanged(channelID, memberID string) {
 		if strings.HasPrefix(key, prefix) && strings.HasSuffix(key, suffix) {
 			if _, tid, _, ok := ParseSessionKey(key); ok {
 				topicIDs = append(topicIDs, tid)
+				if id := h.live[key].activeMsgID; id != 0 {
+					_ = h.finalizeCancelledMessage(tid, id)
+				}
 			}
 			delete(h.live, key)
 		}
@@ -797,6 +867,8 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		delete(live.skippedMsgIDs, reuseMsgID)
 		delete(skipped, reuseMsgID)
 	}
+	attempt := newID("turn")
+	live.attempt = attempt
 	live.state = MemberRunning
 	live.activeHop = hop
 	live.streamText.Reset()
@@ -806,16 +878,16 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 
 	resumeSessionID, lastSeen, err := h.store.GetTopicMemberState(topicID, memberID)
 	if err != nil {
-		h.OnTurnError(channelID, topicID, memberID, err.Error())
+		h.FailAttempt(channelID, topicID, memberID, attempt, err.Error())
 		return nil
 	}
 
 	w, err := h.store.Workspace(topicID)
 	if err != nil {
-		h.OnTurnError(channelID, topicID, memberID, err.Error())
+		h.FailAttempt(channelID, topicID, memberID, attempt, err.Error())
 		return err
 	}
-	work := WorkTurn{Member: memberID, Author: member.Label(), Hop: hop, Status: MessageStreaming}
+	work := WorkTurn{Group: attempt, Member: memberID, Author: member.Label(), Hop: hop, Status: MessageStreaming}
 	if queuedMsg != nil {
 		work.Trigger = queuedMsg.ID
 		work.Root = queuedMsg.ID
@@ -843,7 +915,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		delta = []Message{*queuedMsg}
 	}
 	if err != nil {
-		h.OnTurnError(channelID, topicID, memberID, err.Error())
+		h.FailAttempt(channelID, topicID, memberID, attempt, err.Error())
 		return err
 	}
 	filtered := make([]Message, 0, len(delta))
@@ -867,9 +939,16 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	}
 	ch.Collaboration.Mode = ch.RelayMode(w.Mode)
 	extra := w.shared(ch.Collaboration).context(ch, work, filtered)
+	if scopeInfo, scopeErr := h.store.messageScope(topicID, memberID, ch.Collaboration, seq, len(filtered)); scopeErr == nil {
+		extra += scopeInfo.promptNote(len(filtered))
+	}
 	// A cited message must be available even after the reader acknowledged it.
 	if ch.Collaboration.SharedChatEnabled() && hop == 0 && queuedMsg != nil {
-		for _, id := range messageCitation.FindAllString(queuedMsg.Text, 4) {
+		cited := messageCitation.FindAllString(queuedMsg.Text, 4)
+		if queuedMsg.SenderType == SenderUser && queuedMsg.TriggerID > 0 {
+			cited = append(cited, fmt.Sprintf("#%d", queuedMsg.TriggerID))
+		}
+		for _, id := range cited {
 			if strings.Contains(extra, "[引用 "+id+"]") {
 				continue
 			}
@@ -890,7 +969,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	if ch.Collaboration.SharedChatEnabled() && strings.HasPrefix(work.Task, "查阅 ") && hop > 0 && queuedMsg != nil && queuedMsg.SenderID == memberID {
 		found, err := h.store.searchShared(topicID, strings.TrimPrefix(work.Task, "查阅 "), ch.Collaboration)
 		if err != nil {
-			h.OnTurnError(channelID, topicID, memberID, err.Error())
+			h.FailAttempt(channelID, topicID, memberID, attempt, err.Error())
 			return err
 		}
 		if found == "" {
@@ -924,7 +1003,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		})
 	}
 	if err != nil {
-		h.OnTurnError(channelID, topicID, memberID, err.Error())
+		h.FailAttempt(channelID, topicID, memberID, attempt, err.Error())
 		return nil
 	}
 
@@ -935,7 +1014,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	prompt := buildTurnPrompt(ch, topic, member, filtered, h.topicMemberStates(channelID, topicID, ch.Members), includeRoster, needTopicMeta, extra)
 
 	h.mu.Lock()
-	if cur := h.live[key]; cur != live || cur.state != MemberRunning {
+	if cur := h.live[key]; cur != live || cur.attempt != attempt || cur.state != MemberRunning {
 		h.mu.Unlock()
 		h.finalizeCancelledMessage(topicID, placeholder.ID)
 		return nil
@@ -950,16 +1029,16 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	h.mu.Unlock()
 
 	if err := h.store.startWork(work); err != nil {
-		h.OnTurnError(channelID, topicID, memberID, err.Error())
+		h.FailAttempt(channelID, topicID, memberID, attempt, err.Error())
 		return err
 	}
 	h.notify(channelID, topicID)
 
 	if h.driver == nil {
-		h.OnTurnError(channelID, topicID, memberID, "no agent driver attached")
+		h.FailAttempt(channelID, topicID, memberID, attempt, "no agent driver attached")
 		return nil
 	}
-	req := TurnRequest{
+	req := TurnRequest{Attempt: attempt,
 		Channel:         ch,
 		Topic:           topic,
 		Member:          member,
@@ -971,7 +1050,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		Images:          images,
 	}
 	if err := h.driver.SendTurn(ctx, req); err != nil {
-		h.OnTurnError(channelID, topicID, memberID, err.Error())
+		h.FailAttempt(channelID, topicID, memberID, attempt, err.Error())
 	}
 	return nil
 }
@@ -1080,7 +1159,7 @@ func (h *Hub) OnSessionID(channelID, topicID, memberID, sessionID string) {
 func (h *Hub) OnMemberNeedsInput(channelID, topicID, memberID string, waiting bool) {
 	key := SessionKey(channelID, topicID, memberID)
 	h.mu.Lock()
-	if m := h.live[key]; m != nil {
+	if m := h.live[key]; m != nil && m.activeMsgID != 0 {
 		if waiting {
 			m.state = MemberNeedsInput
 		} else if m.state == MemberNeedsInput {
@@ -1114,12 +1193,7 @@ func (h *Hub) OnStreamText(channelID, topicID, memberID, chunk string, replace b
 		h.applyAgentTopicMeta(topicID, autoTitle, autoKind)
 	}
 
-	_ = h.store.UpdateMessage(Message{
-		ID:     msgID,
-		Text:   cleaned,
-		Tools:  tools,
-		Status: MessageStreaming,
-	})
+	_ = h.store.updateStream(msgID, cleaned, tools)
 	h.notify(channelID, topicID)
 }
 
@@ -1155,12 +1229,7 @@ func (h *Hub) OnToolUpdate(channelID, topicID, memberID string, tool ToolSummary
 		h.applyAgentTopicMeta(topicID, autoTitle, autoKind)
 	}
 
-	_ = h.store.UpdateMessage(Message{
-		ID:     msgID,
-		Text:   cleaned,
-		Tools:  tools,
-		Status: MessageStreaming,
-	})
+	_ = h.store.updateStream(msgID, cleaned, tools)
 	h.notify(channelID, topicID)
 }
 
@@ -1173,15 +1242,20 @@ func (h *Hub) OnTurnDone(ctx context.Context, channelID, topicID, memberID, fina
 
 // CompleteTurn records ACP-reported context growth and cost when available.
 func (h *Hub) CompleteTurn(ctx context.Context, channelID, topicID, memberID, finalText string, tokens uint64, cost *acp.Cost) {
+	h.CompleteAttempt(ctx, channelID, topicID, memberID, "", finalText, tokens, cost)
+}
+
+func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID, expected, finalText string, tokens uint64, cost *acp.Cost) {
 	key := SessionKey(channelID, topicID, memberID)
 	h.mu.Lock()
 	m := h.live[key]
-	if m == nil || m.activeMsgID == 0 {
+	if m == nil || m.activeMsgID == 0 || (expected != "" && expected != m.attempt) {
 
 		h.mu.Unlock()
 		h.notify(channelID, topicID)
 		return
 	}
+	attempt := m.attempt
 	msgID := m.activeMsgID
 	hop := m.activeHop
 
@@ -1208,12 +1282,12 @@ func (h *Hub) CompleteTurn(ctx context.Context, channelID, topicID, memberID, fi
 
 	ch, err := h.store.GetChannel(channelID)
 	if err != nil {
-		h.OnTurnError(channelID, topicID, memberID, err.Error())
+		h.FailAttempt(channelID, topicID, memberID, attempt, err.Error())
 		return
 	}
 	self, ok := ch.MemberByID(memberID)
 	if !ok {
-		h.OnTurnError(channelID, topicID, memberID, "member removed")
+		h.FailAttempt(channelID, topicID, memberID, attempt, "member removed")
 		return
 	}
 	ch = h.withSkills(ch)
@@ -1222,11 +1296,11 @@ func (h *Hub) CompleteTurn(ctx context.Context, channelID, topicID, memberID, fi
 	w, err := h.store.Workspace(topicID)
 	if err != nil {
 		h.finishMu.Unlock()
-		h.OnTurnError(channelID, topicID, memberID, err.Error())
+		h.FailAttempt(channelID, topicID, memberID, attempt, err.Error())
 		return
 	}
 	h.mu.Lock()
-	if h.live[key] != m || m.activeMsgID != msgID {
+	if h.live[key] != m || m.activeMsgID != msgID || m.attempt != attempt {
 		h.mu.Unlock()
 		h.finishMu.Unlock()
 		return
@@ -1273,10 +1347,11 @@ func (h *Hub) CompleteTurn(ctx context.Context, channelID, topicID, memberID, fi
 	if err != nil {
 		h.mu.Unlock()
 		h.finishMu.Unlock()
-		h.OnTurnError(channelID, topicID, memberID, err.Error())
+		h.FailAttempt(channelID, topicID, memberID, attempt, err.Error())
 		return
 	}
 	m.activeMsgID = 0
+	m.attempt = ""
 	m.state = MemberIdle
 	m.streamText.Reset()
 	m.tools = nil
@@ -1339,28 +1414,37 @@ func (h *Hub) PostSystemNote(channelID, topicID, text string) {
 // OnTurnError marks a member's active turn failed inside topicID and halts
 // further automatic handoffs from this branch.
 func (h *Hub) OnTurnError(channelID, topicID, memberID, errMsg string) {
+	h.FailAttempt(channelID, topicID, memberID, "", errMsg)
+}
+
+func (h *Hub) FailAttempt(channelID, topicID, memberID, attempt, errMsg string) {
 	key := SessionKey(channelID, topicID, memberID)
 	h.mu.Lock()
 	m := h.live[key]
+	if m == nil || m.attempt == "" || (attempt != "" && attempt != m.attempt) {
+		h.mu.Unlock()
+		return
+	}
 	var msgID int64
 	var partial string
 	var failed WorkTurn
 	var tools []ToolSummary
-	if m != nil {
-		msgID = m.activeMsgID
-		failed = m.work
-		failed.Millis = time.Since(m.started).Milliseconds()
-		failed.Tools = len(m.tools)
-		partial = m.streamText.String()
-		tools = append([]ToolSummary(nil), m.tools...)
-		m.activeMsgID = 0
-		m.state = MemberError
-		m.lastError = errMsg
-		m.hasActiveSession = false
-		markQueuedSkippedLocked(m, m.queue)
-		m.queue = nil
-		m.interrupting = false
-	}
+
+	msgID = m.activeMsgID
+	failed = m.work
+	failed.Status = MessageError
+	failed.Millis = time.Since(m.started).Milliseconds()
+	failed.Tools = len(m.tools)
+	partial = m.streamText.String()
+	tools = append([]ToolSummary(nil), m.tools...)
+	m.activeMsgID = 0
+	m.attempt = ""
+	m.state = MemberError
+	m.lastError = errMsg
+	m.hasActiveSession = false
+	markQueuedSkippedLocked(m, m.queue)
+	m.queue = nil
+	m.interrupting = false
 	h.mu.Unlock()
 
 	if msgID > 0 {

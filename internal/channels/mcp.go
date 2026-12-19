@@ -23,6 +23,78 @@ type sharedEvent struct {
 	Requests                     []Request
 }
 
+// MessageScope describes what history a member can see in the current topic so
+// agents do not misinterpret global cross-topic #ID gaps as missing messages.
+type MessageScope struct {
+	Channel          string `json:"channel"`
+	Topic            string `json:"topic"`
+	TopicID          string `json:"topic_id"`
+	GlobalMessageIDs bool   `json:"global_message_ids"`
+	IDNote           string `json:"id_note"`
+	TopicTotal       int    `json:"topic_total"`
+	OldestID         int64  `json:"oldest_id,omitempty"`
+	NewestID         int64  `json:"newest_id,omitempty"`
+	ReturnedCount    int    `json:"returned_count,omitempty"`
+	UnreadRemaining  int    `json:"unread_remaining"`
+	SharedChat       bool   `json:"shared_chat"`
+	SharedWorkspace  bool   `json:"shared_workspace"`
+	SharedFiles      bool   `json:"shared_files"`
+}
+
+const globalMessageIDNote = "消息 #ID 为全局递增编号，不同话题共享同一序列；编号不连续属于正常的话题隔离，不代表漏收消息。"
+
+func (s *Store) messageScope(topic, member string, prefs Collaboration, cursor int64, returned int) (MessageScope, error) {
+	sc := MessageScope{
+		TopicID:          topic,
+		GlobalMessageIDs: true,
+		IDNote:           globalMessageIDNote,
+		ReturnedCount:    returned,
+		SharedChat:       prefs.SharedChatEnabled(),
+		SharedWorkspace:  prefs.SharedWorkspaceEnabled(),
+		SharedFiles:      prefs.SharedFilesEnabled(),
+	}
+	if err := s.db.QueryRow("SELECT c.name, t.title FROM channel_topics t JOIN channels c ON c.id=t.channel_id WHERE t.id=?", topic).Scan(&sc.Channel, &sc.Topic); err != nil {
+		return sc, err
+	}
+	if !prefs.SharedChatEnabled() {
+		return sc, nil
+	}
+	filter := prefs.historyFilter()
+	if err := s.db.QueryRow(`SELECT count(*), coalesce(min(m.id),0), coalesce(max(m.id),0)
+ FROM channel_publications p JOIN channel_messages m ON m.id=p.message
+ WHERE p.topic=? AND m.status='done'`+filter, topic).Scan(&sc.TopicTotal, &sc.OldestID, &sc.NewestID); err != nil {
+		return sc, err
+	}
+	if err := s.db.QueryRow(`SELECT count(*)
+ FROM channel_publications p JOIN channel_messages m ON m.id=p.message
+ WHERE p.topic=? AND m.status='done' AND p.seq>? AND NOT(m.sender_type='member' AND m.sender_id=?)`+filter, topic, cursor, member).Scan(&sc.UnreadRemaining); err != nil {
+		return sc, err
+	}
+	return sc, nil
+}
+
+func (sc MessageScope) promptNote(deltaCount int) string {
+	onOff := func(v bool) string {
+		if v {
+			return "开启"
+		}
+		return "关闭"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "\n[消息可见范围] 频道 #%s / 话题「%s」（按话题隔离）。%s\n", sc.Channel, sc.Topic, sc.IDNote)
+	if sc.SharedChat {
+		if sc.TopicTotal > 0 {
+			fmt.Fprintf(&b, "本话题可见历史 %d 条（#%d ~ #%d），本轮展示 %d 条增量；未读剩余 %d 条（需要更早上下文可调用 channel_read 或 channel_search）。\n", sc.TopicTotal, sc.OldestID, sc.NewestID, deltaCount, sc.UnreadRemaining)
+		} else {
+			fmt.Fprintf(&b, "本话题暂无更早历史消息，本轮展示 %d 条触发消息。\n", deltaCount)
+		}
+	} else {
+		b.WriteString("当前频道已关闭共享聊天历史，仅可见本轮触发消息。\n")
+	}
+	fmt.Fprintf(&b, "当前共享权限：聊天记录=%s · 共享工作区=%s · 文件与图片=%s", onOff(sc.SharedChat), onOff(sc.SharedWorkspace), onOff(sc.SharedFiles))
+	return b.String()
+}
+
 func (s *Store) events(topic, member, method string, a channelmcp.Args) (channelmcp.Result, error) {
 	limit := a.Limit
 	if limit <= 0 || limit > 100 {
@@ -50,7 +122,7 @@ func (s *Store) events(topic, member, method string, a channelmcp.Args) (channel
 		}
 		rows, err := s.db.Query(`SELECT p.seq,m.id,m.trigger_id,m.sender_name,m.sender_handle,m.text,m.source,coalesce(json_array_length(m.images_json),0),m.work_json
  FROM channel_publications p JOIN channel_messages m ON m.id=p.message
- WHERE p.topic=? AND m.status='done' AND p.seq>? AND (?=0 OR m.id=?) `+prefs.historyFilter()+` ORDER BY p.seq `+order+" LIMIT ?", topic, after, a.ID, a.ID, limit+1)
+ WHERE p.topic=? AND m.status='done' AND p.seq>? AND (?=0 OR m.id=?) AND (?=0 OR NOT(m.sender_type='member' AND m.sender_id=?)) `+prefs.historyFilter()+` ORDER BY p.seq `+order+" LIMIT ?", topic, after, a.ID, a.ID, method == "channel_get_unread", member, limit+1)
 		if err != nil {
 			return channelmcp.Result{}, err
 		}
@@ -101,7 +173,11 @@ func (s *Store) events(topic, member, method string, a channelmcp.Args) (channel
 					events[i], events[j] = events[j], events[i]
 				}
 			}
-			r, err := jsonResult(map[string]any{"cursor": cursor, "events": events, "more": more})
+			scope, err := s.messageScope(topic, member, prefs, cursor, len(events))
+			if err != nil {
+				return channelmcp.Result{}, err
+			}
+			r, err := jsonResult(map[string]any{"cursor": cursor, "events": events, "more": more, "scope": scope})
 			r.Cursor = cursor
 			return r, err
 		}
@@ -253,7 +329,13 @@ func (h *Hub) channelTool(remote string, t channelmcp.Ticket, c channelmcp.Call)
 				return zero, err
 			}
 		}
-		return jsonResult(map[string]any{"workspace": w, "collaboration": ch.Collaboration, "tasks": w.Tasks(), "digest": w.Digest(), "files": files, "my_turn": w.Turn(t.Turn)})
+		var readSeq int64
+		_ = s.db.QueryRow("SELECT coalesce(max(read_seq),0) FROM channel_topic_member_state WHERE topic_id=? AND member_id=?", topic, mid).Scan(&readSeq)
+		scope, err := s.messageScope(topic, mid, ch.Collaboration, readSeq, 0)
+		if err != nil {
+			return zero, err
+		}
+		return jsonResult(map[string]any{"workspace": w, "collaboration": ch.Collaboration, "scope": scope, "tasks": w.Tasks(), "digest": w.Digest(), "files": files, "my_turn": w.Turn(t.Turn)})
 	}
 	if top.Status == TopicResolved {
 		return zero, errors.New("topic resolved")
@@ -288,7 +370,7 @@ func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c c
 	if parent.Member != m.ID || parent.Status != MessageStreaming {
 		return zero, ErrNotFound
 	}
-	r := WorkTurn{Root: parent.Root, Hop: parent.Hop, ReadOnly: parent.ReadOnly, Trigger: parent.Trigger, Action: c.Name, Reference: c.Args.ID}
+	r := WorkTurn{Group: parent.Group, Root: parent.Root, Hop: parent.Hop, ReadOnly: parent.ReadOnly, Trigger: parent.Trigger, Action: c.Name, Reference: c.Args.ID}
 	a := c.Args
 	text := strings.TrimSpace(a.Text)
 	var file *Artifact

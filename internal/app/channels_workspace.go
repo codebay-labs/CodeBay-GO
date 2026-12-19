@@ -29,11 +29,22 @@ func (a *App) loadTopicWork(id string) {
 		return
 	}
 	a.channels.dock.artifacts = files
+	if syncMap, _, latestMsgID, err := a.channels.store.ListTopicMemberSync(id); err == nil {
+		if a.channels.memberSync == nil {
+			a.channels.memberSync = map[string]map[string]channels.TopicMemberSync{}
+		}
+		if a.channels.topicPubLatest == nil {
+			a.channels.topicPubLatest = map[string]int64{}
+		}
+		a.channels.memberSync[id] = syncMap
+		a.channels.topicPubLatest[id] = latestMsgID
+	}
 	a.notifyChannelsUI()
 }
 
 func workLabel(v string) string {
 	labels := map[string]string{
+		"等待响应": "Awaiting response", "执行中": "Running", "进行中": "In progress", "失败": "Failed", "中断": "Interrupted",
 		"成员不可用": "Member unavailable",
 		"事实":    "Fact",
 		"证据":    "Evidence",
@@ -139,6 +150,50 @@ func (a *App) workRefTag(ref string) {
 	})
 }
 
+func (a *App) workRefJumpTag(key, topicID string, msgID int64) {
+	if msgID <= 0 {
+		return
+	}
+	p := a.palette
+	ref := fmt.Sprintf("#%d", msgID)
+	btn := ui.ButtonBase().Key(key).Style(style.Height(18), style.Padding(0, 5), style.Radius(4), style.NoShrink(true), style.Align(style.Center), style.Background(p.Chip)).Label(t("跳转到 ", "Jump to ") + ref).Tooltip(t("跳转到消息 ", "Jump to message ") + ref)
+	btn.Style(style.Hover(style.Background(hexaAlpha(p.Brand, 0.16))))
+	btn.Children(func() {
+		ui.Text(ref).Style(style.Font(homeMonoFont), style.FontSize(10), style.TextColor(p.Brand), style.SingleLine(true))
+	})
+	btn.OnClick(func() {
+		a.jumpToChannelMessage(topicID, msgID)
+	})
+}
+
+func formatTokenCount(n uint64) string {
+	switch {
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
+	case n >= 10_000:
+		return fmt.Sprintf("%.0fk", float64(n)/1000)
+	case n >= 1_000:
+		return fmt.Sprintf("%.1fk", float64(n)/1000)
+	default:
+		return fmt.Sprint(n)
+	}
+}
+
+func taskRelationStatusColor(status string, p Palette) style.Color {
+	switch status {
+	case "完成":
+		return p.Green
+	case "执行中", "进行中":
+		return p.Brand
+	case "失败":
+		return p.Red
+	case "中断", "待决", "阻塞", "等待响应":
+		return p.Amber
+	default:
+		return p.Muted
+	}
+}
+
 func workspaceTurnCount(w channels.Workspace) int {
 	turns := 0
 	for _, r := range w.Turns {
@@ -235,7 +290,7 @@ func (a *App) workAuthorAvatar(memberID, author string) {
 	p := a.palette
 	if ch, ok := a.activeChannel(); ok {
 		if m, found := ch.MemberByID(memberID); found {
-			a.memberAgentAvatar(m.AgentKind, 20, m.Enabled)
+			a.memberAgentAvatar(m.Avatar, m.AgentKind, 20, m.Enabled)
 			return
 		}
 	}
@@ -295,6 +350,12 @@ func (a *App) channelWorkspaceOverview(top channels.Topic, pending []channels.No
 			})
 		})
 	}
+
+	// 1b. Topic Auto-Summary: Goal / Progress / Blockers / Conclusions / Next Steps.
+	a.channelWorkspaceAutoSummary(top, w)
+
+	// 1c. Task Relations: Initiator -> Assignees -> Verifiers -> Result.
+	a.channelWorkspaceTaskRelations(top, w)
 
 	// 2. Current round digest: clean section header + recessed tray + elevated member cards.
 	digestRows := w.Digest()
@@ -637,6 +698,9 @@ func (a *App) channelWorkspaceHistory(top channels.Topic, turns int) {
 		})
 	})
 
+	// 1b. Per-member context usage, compaction/reset count & sync cursor.
+	a.channelWorkspaceContextPanel(top, w)
+
 	// 2. Topic history search card.
 	ui.Column().Key("work-search").Style(style.Width(style.Fill), style.Gap(7)).Children(func() {
 		ui.Text(t("查阅话题历史", "Search topic history")).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink))
@@ -789,4 +853,219 @@ func (a *App) saveTopicArtifact(topic string, f channels.Artifact) {
 			a.post(func() { a.err = err.Error() })
 		}
 	}()
+}
+
+func (a *App) channelWorkspaceAutoSummary(top channels.Topic, w channels.Workspace) {
+	c := ui.Current()
+	p := a.palette
+	sum := w.LocalizedSummary(top, t)
+	if sum.Goal == "" && len(sum.Progress) == 0 && len(sum.Blockers) == 0 && len(sum.Conclusions) == 0 {
+		return
+	}
+	ui.Column().Key("work-auto-summary").Style(style.Width(style.Fill), style.Gap(7)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+			ui.Text(t("话题摘要", "Topic summary")).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink), style.Grow(1))
+			if txt := sum.FormatText(); txt != "" {
+				a.workGhostAction("copy-summary", "copy", t("复制摘要", "Copy"), "", false, func() {
+					c.WriteClipboard(txt)
+				})
+			}
+		})
+		ui.Column().Style(style.Width(style.Fill), style.Padding(6), style.Radius(12), style.Gap(6), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Children(func() {
+			a.workCardSurface(ui.Column().Style(style.Width(style.Fill), style.Padding(10, 11), style.Gap(8)), 9).Children(func() {
+				if sum.Goal != "" {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
+						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+							a.workKindBadge(t("目标", "Goal"), p.Brand)
+							if sum.GoalID > 0 {
+								a.workRefJumpTag(fmt.Sprintf("sum-goal:%d", sum.GoalID), top.ID, sum.GoalID)
+							}
+						})
+						ui.Text(sum.Goal).Style(style.Width(style.Fill), style.FontSize(actionFont), style.TextColor(p.Ink), style.MaxLines(3)).Tooltip(sum.Goal)
+					})
+				}
+				renderGroup := func(key, label string, tint style.Color, items []string) {
+					if len(items) == 0 {
+						return
+					}
+					ui.Column().Key("sum:"+key).Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
+						a.workKindBadge(label, tint)
+						for i, item := range items {
+							ui.Text("• "+item).Key(fmt.Sprintf("sum:%s:%d", key, i)).Style(style.Width(style.Fill), style.FontSize(metaFont), style.TextColor(p.Ink), style.MaxLines(3)).Tooltip(item)
+						}
+					})
+				}
+				renderGroup("progress", t("进展", "Progress"), p.Brand, sum.Progress)
+				renderGroup("blockers", t("阻塞", "Blockers"), p.Amber, sum.Blockers)
+				renderGroup("conclusions", t("结论", "Conclusions"), p.Green, sum.Conclusions)
+				renderGroup("next", t("下一步", "Next steps"), p.Muted, sum.NextSteps)
+			})
+		})
+	})
+}
+
+func (a *App) channelWorkspaceTaskRelations(top channels.Topic, w channels.Workspace) {
+	rels := w.TaskRelations()
+	if len(rels) == 0 {
+		return
+	}
+	st := &a.channels.dock
+	p := a.palette
+	const initialRelLimit = 4
+	limit := len(rels)
+	if !st.workRelationsAll && limit > initialRelLimit {
+		limit = initialRelLimit
+	}
+	ui.Column().Key("work-task-relations").Style(style.Width(style.Fill), style.Gap(7)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+			ui.Text(t("任务关系", "Task lineage")).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink))
+			ui.Row().Style(style.Height(18), style.Padding(0, 6), style.Radius(9), style.Align(style.Center), style.Background(p.Chip)).Children(func() {
+				ui.Text(fmt.Sprint(len(rels))).Style(style.FontSize(badgeFont), style.FontWeight(600), style.TextColor(p.Muted))
+			})
+			ui.Box().Style(style.Grow(1))
+		})
+		ui.Column().Style(style.Width(style.Fill), style.Padding(6), style.Radius(12), style.Gap(6), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Children(func() {
+			for i := 0; i < limit; i++ {
+				rel := rels[i]
+				tint := taskRelationStatusColor(rel.Status, p)
+				a.workCardSurface(ui.Column().Key(fmt.Sprintf("task-rel:%d:%d", rel.RootID, i)).Style(style.Width(style.Fill), style.Padding(10, 11), style.Gap(6)), 9).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+						a.workRefJumpTag(fmt.Sprintf("rel-root:%d:%d", rel.RootID, i), top.ID, rel.RootID)
+						ui.Text(rel.Task).Style(style.FontSize(listItemFont), style.FontWeight(600), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…")).Tooltip(rel.Task)
+						a.workKindBadge(workLabel(rel.Status), tint)
+					})
+					if rel.Initiator == "你" || rel.Initiator == "我" {
+						rel.Initiator = t(rel.Initiator, "You")
+					}
+					var chain []string
+					chain = append(chain, fmt.Sprintf(t("发起 %s", "By %s"), rel.Initiator))
+					if len(rel.Assignees) > 0 {
+						chain = append(chain, fmt.Sprintf(t("接手 %s", "Handled %s"), strings.Join(rel.Assignees, "、")))
+					}
+					if len(rel.Verifiers) > 0 {
+						verText := strings.Join(rel.Verifiers, "、")
+						if rel.Verdict != "" {
+							verText += " (" + rel.Verdict + ")"
+						}
+						chain = append(chain, fmt.Sprintf(t("验证 %s", "Verified %s"), verText))
+					}
+					ui.Text(strings.Join(chain, " → ")).Style(style.Width(style.Fill), style.FontSize(metaFont), style.TextColor(p.Muted), style.MaxLines(2)).Tooltip(strings.Join(chain, " → "))
+					if rel.Result != "" {
+						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+							ui.Text(t("结果：", "Result: ")+rel.Result).Style(style.FontSize(metaFont), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.MaxLines(2), style.Ellipsis("…")).Tooltip(rel.Result)
+							if rel.LatestID > 0 && rel.LatestID != rel.RootID {
+								a.workRefJumpTag(fmt.Sprintf("rel-last:%d:%d", rel.LatestID, i), top.ID, rel.LatestID)
+							}
+						})
+					}
+				})
+			}
+		})
+		if len(rels) > initialRelLimit {
+			moreLabel := fmt.Sprintf(t("展开剩余 %d 条任务链", "Show %d more chains"), len(rels)-initialRelLimit)
+			if st.workRelationsAll {
+				moreLabel = t("收起任务关系", "Show fewer chains")
+			}
+			moreBtn := ui.ButtonBase().Key("work-rels-more").Style(style.Width(style.Fill), style.Height(30), style.Radius(9), style.Align(style.Center), style.Justify(style.Center), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Label(moreLabel)
+			moreBtn.Style(style.Hover(style.Background(p.Hover)))
+			moreBtn.Children(func() {
+				ui.Text(moreLabel).Style(style.FontSize(metaFont), style.FontWeight(500), style.TextColor(p.Muted))
+			})
+			moreBtn.OnClick(func() {
+				st.workRelationsAll = !st.workRelationsAll
+			})
+		}
+	})
+}
+
+func (a *App) channelWorkspaceContextPanel(top channels.Topic, w channels.Workspace) {
+	ch, ok := a.activeChannel()
+	if !ok || len(ch.Members) == 0 {
+		return
+	}
+	p := a.palette
+	var syncMap map[string]channels.TopicMemberSync
+	var latestMsgID int64
+	if a.channels != nil {
+		syncMap = a.channels.memberSync[top.ID]
+		latestMsgID = a.channels.topicPubLatest[top.ID]
+	}
+	ui.Column().Key("work-context-mgmt").Style(style.Width(style.Fill), style.Gap(7)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+			ui.Text(t("上下文管理", "Context management")).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink), style.Grow(1))
+			if latestMsgID > 0 {
+				a.workRefTag(fmt.Sprintf(t("最新 #%d", "Latest #%d"), latestMsgID))
+			}
+		})
+		ui.Column().Style(style.Width(style.Fill), style.Padding(6), style.Radius(12), style.Gap(6), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Children(func() {
+			for _, m := range ch.Members {
+				if !m.Enabled {
+					continue
+				}
+				mem := m
+				snap := a.channelSessionSnapshot(ch.ID, top.ID, mem.ID)
+				sy, hasSync := syncMap[mem.ID]
+				a.workCardSurface(ui.Column().Key("ctx-mem:"+mem.ID).Style(style.Width(style.Fill), style.Padding(10, 11), style.Gap(6)), 9).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+						a.workAuthorAvatar(mem.ID, mem.Label())
+						ui.Text(mem.Label()).Style(style.FontSize(listItemFont), style.FontWeight(600), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+						switch {
+						case !ch.Collaboration.SharedChatEnabled():
+							a.workKindBadge(t("未共享", "Not shared"), p.Muted)
+						case !hasSync || (sy.LastSeenMsgID == 0 && sy.UnreadCount == 0):
+							a.workKindBadge(t("尚未同步", "Not synced"), p.Muted)
+						case sy.UnreadCount > 0:
+							a.workKindBadge(fmt.Sprintf(t("未读 %d", "%d unread"), sy.UnreadCount), p.Amber)
+						default:
+							a.workKindBadge(t("已同步", "Synced"), p.Green)
+						}
+					})
+					var usageText string
+					var pct float64
+					usageTint := p.Brand
+					switch {
+					case snap.UsageUsed > 0 && snap.UsageSize > 0:
+						pct = float64(snap.UsageUsed) / float64(snap.UsageSize)
+						if pct > 1 {
+							pct = 1
+						}
+						usageText = fmt.Sprintf("%s / %s (%.0f%%)", formatTokenCount(snap.UsageUsed), formatTokenCount(snap.UsageSize), pct*100)
+						if pct >= 0.90 {
+							usageTint = p.Red
+						} else if pct >= 0.75 {
+							usageTint = p.Amber
+						}
+					case snap.UsageUsed > 0:
+						usageText = fmt.Sprintf("%s tokens", formatTokenCount(snap.UsageUsed))
+					case w.MemberTokens[mem.ID] > 0:
+						usageText = fmt.Sprintf(t("累计 +%s tokens", "+%s tokens"), formatTokenCount(w.MemberTokens[mem.ID]))
+					default:
+						usageText = t("未上报", "Unreported")
+					}
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+						ui.Text(t("上下文用量", "Context")).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.NoShrink(true))
+						ui.Text(usageText).Style(style.FontSize(metaFont), style.FontWeight(500), style.TextColor(p.Ink), style.Grow(1), style.TextAlign(style.End), style.SingleLine(true), style.Ellipsis("…"))
+					})
+					if snap.UsageUsed > 0 && snap.UsageSize > 0 {
+						ui.Box().Style(style.Width(style.Fill), style.Height(4), style.Radius(2), style.Background(p.Chip)).Children(func() {
+							ui.Box().Style(style.Width(style.Percent(float32(pct*100))), style.Height(style.Fill), style.Radius(2), style.Background(usageTint))
+						})
+					}
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+						compText := fmt.Sprintf(t("估算压缩 %d 次", "~%d compactions"), snap.Compactions)
+						if snap.Resets > 0 {
+							compText += fmt.Sprintf(t(" · 重置 %d 次", " · %d resets"), snap.Resets)
+						}
+						ui.Text(compText).Style(style.FontSize(badgeFont), style.TextColor(p.Muted), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+						if hasSync && sy.LastSeenMsgID > 0 {
+							ui.Row().Style(style.Align(style.Center), style.Gap(4), style.NoShrink(true)).Children(func() {
+								ui.Text(t("同步至", "Synced")).Style(style.FontSize(badgeFont), style.TextColor(p.Muted))
+								a.workRefJumpTag("ctx-sync:"+mem.ID, top.ID, sy.LastSeenMsgID)
+							})
+						}
+					})
+				})
+			}
+		})
+	})
 }

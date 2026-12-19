@@ -377,6 +377,9 @@ func buildTurnPrompt(ch Channel, topic Topic, self Member, delta []Message, stat
 		if msg.ID > 0 {
 			fmt.Fprintf(&b, "#%d ", msg.ID)
 		}
+		if msg.SenderType == SenderUser && msg.TriggerID > 0 && ch.Collaboration.SharedChatEnabled() {
+			fmt.Fprintf(&b, "[回复 #%d] ", msg.TriggerID)
+		}
 		fmt.Fprintf(&b, "%s:\n%s\n\n", who, text)
 	}
 	if workspace != "" && ch.Collaboration.SharedWorkspaceEnabled() && ch.Collaboration.IncrementalReportEnabled() {

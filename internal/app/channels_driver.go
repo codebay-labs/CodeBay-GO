@@ -166,6 +166,7 @@ type channelsState struct {
 	refocus              bool
 	expandedTools        map[int64]bool
 	expandedToolItems    map[string]bool
+	toolScrolls          map[int64]*ui.ScrollState
 	expandedCodeBlocks   map[string]bool // msgID:blockIndex -> code block fully expanded
 	loaded               bool
 
@@ -324,6 +325,7 @@ func (a *App) initChannelsAt(dbPath string) {
 		dismissedNextHint:    map[string]string{},
 		expandedTools:        map[int64]bool{},
 		expandedToolItems:    map[string]bool{},
+		toolScrolls:          map[int64]*ui.ScrollState{},
 		expandedCodeBlocks:   map[string]bool{},
 		sessions:             map[string]*channelMemberSession{},
 		knownSessions:        map[string]bool{},
@@ -1086,12 +1088,11 @@ func (st *channelsState) latestMessage(topicID string, msgID int64) (channels.Me
 	return channels.Message{}, false
 }
 
-func channelToolsSig(tools []channels.ToolSummary, expanded bool, expandedItems map[string]bool, msgID int64) string {
+func channelToolsSig(tools []channels.ToolSummary) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%t|%d|", expanded, len(tools))
-	for i, tl := range tools {
-		itemOpen := expandedItems[fmt.Sprintf("%d:%d", msgID, i)]
-		fmt.Fprintf(&b, "%s:%s:%s:%d:%d:%d:%t|", tl.CallID, tl.Name, tl.Status, len(tl.Output), tl.StartedMs, tl.EndedMs, itemOpen)
+	fmt.Fprintf(&b, "%d|", len(tools))
+	for _, tl := range tools {
+		fmt.Fprintf(&b, "%s:%s:%s:%d:%d:%d|", tl.CallID, tl.Name, tl.Status, len(tl.Output), tl.StartedMs, tl.EndedMs)
 	}
 	return b.String()
 }
@@ -1108,7 +1109,7 @@ func (st *channelsState) ensureStreamSignals(ch channels.Channel, memberSig stri
 			hasBody:  ui.NewSignal(strings.TrimSpace(src) != ""),
 			done:     ui.NewSignal(msg.Status != channels.MessageStreaming),
 			toolsRev: ui.NewSignal(uint64(0)),
-			toolsSig: channelToolsSig(msg.Tools, st.expandedTools[msg.ID], st.expandedToolItems, msg.ID),
+			toolsSig: channelToolsSig(msg.Tools),
 			notesRev: ui.NewSignal(uint64(0)),
 		}
 		st.streamSigs[msg.ID] = sig
@@ -1138,7 +1139,7 @@ func (st *channelsState) syncStreamSignals(ch channels.Channel, memberSig string
 	if sig.done.Peek() != done {
 		sig.done.Set(done)
 	}
-	tsig := channelToolsSig(msg.Tools, st.expandedTools[msg.ID], st.expandedToolItems, msg.ID)
+	tsig := channelToolsSig(msg.Tools)
 	if sig.toolsSig != tsig {
 		sig.toolsSig = tsig
 		sig.toolsRev.Set(sig.toolsRev.Peek() + 1)

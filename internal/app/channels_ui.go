@@ -806,7 +806,7 @@ func (a *App) buildChannelListEntries(ch channels.Channel, top channels.Topic, r
 			ent.textLen = len(msg.Text)
 			ent.errText = msg.Error
 			ent.durationMs = msg.DurationMs
-			ent.toolsState = channelToolsSig(msg.Tools, st.expandedTools[msg.ID], st.expandedToolItems, msg.ID)
+			ent.toolsState = channelToolsSig(msg.Tools)
 			ent.notesSig = channelRowNotesSig(ch, st, memberSig, row)
 			ent.codeExpand = channelCodeExpandSig(st.expandedCodeBlocks, msg.ID)
 		}
@@ -1415,7 +1415,10 @@ func (a *App) channelToolGroup(msg channels.Message) {
 	if len(tools) == 0 {
 		return
 	}
-	expanded := a.channels.expandedTools[msg.ID]
+	if a.channels.expandedTools == nil {
+		a.channels.expandedTools = map[int64]bool{}
+	}
+	expandedSig := ui.NewSignal(a.channels.expandedTools[msg.ID])
 	active := false
 	hasFailed := false
 	var startMs, endMs int64
@@ -1447,49 +1450,51 @@ func (a *App) channelToolGroup(msg channels.Message) {
 	}
 
 	ui.Column().Key(fmt.Sprintf("ch-tools:%d", msg.ID)).Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
-		a.agentStepRow(expanded, func() {
-			a.channels.expandedTools[msg.ID] = !expanded
-			a.refreshChannelsCache(a.channels.activeID, a.channels.activeTopicID)
-		}, marker, false, func() {
-			ui.Text(summary).Style(style.FontSize(actionFont), style.FontWeight(500), style.TextColor(p.Muted), style.Grow(1), style.SingleLine(true), style.Ellipsis("…"))
-		}, func() {
-			if active {
-				ui.Text(agentSpinnerFrame()).Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(marker))
-			} else {
-				ui.Box().Style(style.Width(5), style.Height(5), style.Radius(2.5), style.Background(marker))
+		ui.DynamicOn(expandedSig.Get, func(expanded bool) {
+			a.agentStepRow(expanded, func() {
+				next := !expanded
+				a.channels.expandedTools[msg.ID] = next
+				expandedSig.Set(next)
+			}, marker, false, func() {
+				ui.Text(summary).Style(style.FontSize(actionFont), style.FontWeight(500), style.TextColor(p.Muted), style.Grow(1), style.SingleLine(true), style.Ellipsis("…"))
+			}, func() {
+				if active {
+					ui.Text(agentSpinnerFrame()).Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(marker))
+				} else {
+					ui.Box().Style(style.Width(5), style.Height(5), style.Radius(2.5), style.Background(marker))
+				}
+				if dur != "" {
+					ui.Text(dur).Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(p.Faint))
+				}
+			})
+			if !expanded {
+				return
 			}
-			if dur != "" {
-				ui.Text(dur).Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(p.Faint))
-			}
-		})
-		if !expanded {
-			return
-		}
-		a.agentStepDrawer(func() {
-			renderList := func() {
-				ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
-					for i, tl := range tools {
-						a.channelToolCard(msg.ID, i, tl)
-					}
-				})
-			}
-			if len(tools) > 8 {
-				ui.ScrollView().Key(fmt.Sprintf("ch-tools-scroll:%d", msg.ID)).Style(style.MaxHeight(280), style.Width(style.Fill)).Children(renderList)
-			} else {
-				renderList()
-			}
+			a.agentStepDrawer(func() {
+				renderList := func() {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+						for i, tl := range tools {
+							a.channelToolCard(msg.ID, i, tl)
+						}
+					})
+				}
+				if len(tools) > 8 {
+					ui.ScrollView().Key(fmt.Sprintf("ch-tools-scroll:%d", msg.ID)).TrackScroll(a.channels.toolScrollPtr(msg.ID)).Style(style.MaxHeight(280), style.Width(style.Fill)).Children(renderList)
+				} else {
+					renderList()
+				}
+			})
 		})
 	})
 }
 
 func (a *App) channelToolCard(msgID int64, idx int, tl channels.ToolSummary) {
-	c := ui.Current()
 	p := a.palette
 	if a.channels.expandedToolItems == nil {
 		a.channels.expandedToolItems = map[string]bool{}
 	}
 	itemKey := fmt.Sprintf("%d:%d", msgID, idx)
-	open := a.channels.expandedToolItems[itemKey]
+	openSig := ui.NewSignal(a.channels.expandedToolItems[itemKey])
 	color := toolColor(p, tl.Status)
 
 	cmd := strings.TrimSpace(tl.Command)
@@ -1509,67 +1514,80 @@ func (a *App) channelToolCard(msgID int64, idx int, tl channels.ToolSummary) {
 		dur = agentDuration(tl.EndedMs - tl.StartedMs)
 	}
 	hasDrawer := cmd != "" || strings.TrimSpace(tl.Output) != ""
-
-	a.agentStepRow(open, func() {
-		if hasDrawer {
-			a.channels.expandedToolItems[itemKey] = !open
-			a.refreshChannelsCache(a.channels.activeID, a.channels.activeTopicID)
-		}
-	}, color, true, func() {
-		if core != "" {
-			ui.Text(core).Style(style.Font(homeMonoFont), style.FontSize(actionFont), style.TextColor(p.Ink), style.Grow(1), style.MaxLines(1), style.Ellipsis("…")).Tooltip(cmd)
-			if tl.Kind != "" {
-				ui.Text("· "+toolKindLabel(tl.Kind)).Style(style.FontSize(metaFont), style.TextColor(p.Faint), style.SingleLine(true), style.NoShrink(true))
-			}
-		} else {
-			ui.Text(headline).Style(style.FontSize(actionFont), style.TextColor(p.Ink), style.Grow(1), style.MaxLines(1), style.Ellipsis("…")).Tooltip(tl.Name)
-			if tl.Kind != "" && !strings.EqualFold(headline, tl.Kind) {
-				ui.Text("· "+toolKindLabel(tl.Kind)).Style(style.FontSize(metaFont), style.TextColor(p.Faint), style.SingleLine(true), style.NoShrink(true))
-			}
-		}
-	}, func() {
-		st := strings.ToLower(tl.Status)
-		if st == "pending" || st == "in_progress" || st == "running" {
-			ui.Text(agentSpinnerFrame()).Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(color))
-		} else {
-			ui.Box().Style(style.Width(5), style.Height(5), style.Radius(2.5), style.Background(color))
-		}
-		if dur != "" {
-			ui.Text(dur).Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(p.Faint))
-		}
-	})
-	if !open || !hasDrawer {
-		return
+	kindLabel := toolKindLabel(tl.Kind)
+	titleColor := p.Ink
+	if !hasDrawer {
+		titleColor = p.Muted
 	}
-	a.agentStepDrawer(func() {
-		if cmd != "" {
-			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
-				ui.Text(t("完整执行命令", "Full command")).Style(style.FontSize(metaFont), style.TextColor(p.Faint), style.Grow(1))
-				a.agentFooterAction(t("复制", "Copy"), t("复制命令", "Copy command"), func() {
-					c.WriteClipboard(cmd)
-				})
+
+	ui.Column().Key("ch-tool-item:"+itemKey).Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+		ui.DynamicOn(openSig.Get, func(open bool) {
+			c := ui.Current()
+			var toggle func()
+			if hasDrawer {
+				toggle = func() {
+					next := !open
+					a.channels.expandedToolItems[itemKey] = next
+					openSig.Set(next)
+				}
+			}
+			a.agentStepRow(open && hasDrawer, toggle, color, true, func() {
+				if core != "" {
+					ui.Text(core).Style(style.Font(homeMonoFont), style.FontSize(actionFont), style.TextColor(titleColor), style.Grow(1), style.MaxLines(1), style.Ellipsis("…")).Tooltip(cmd)
+					if tl.Kind != "" {
+						ui.Text("· "+kindLabel).Style(style.FontSize(metaFont), style.TextColor(p.Faint), style.SingleLine(true), style.NoShrink(true))
+					}
+				} else {
+					ui.Text(headline).Style(style.FontSize(actionFont), style.TextColor(titleColor), style.Grow(1), style.MaxLines(1), style.Ellipsis("…")).Tooltip(tl.Name)
+					if tl.Kind != "" && !strings.EqualFold(headline, tl.Kind) && headline != kindLabel {
+						ui.Text("· "+kindLabel).Style(style.FontSize(metaFont), style.TextColor(p.Faint), style.SingleLine(true), style.NoShrink(true))
+					}
+				}
+			}, func() {
+				st := strings.ToLower(tl.Status)
+				if st == "pending" || st == "in_progress" || st == "running" {
+					ui.Text(agentSpinnerFrame()).Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(color))
+				} else {
+					ui.Box().Style(style.Width(5), style.Height(5), style.Radius(2.5), style.Background(color))
+				}
+				if dur != "" {
+					ui.Text(dur).Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(p.Faint))
+				}
 			})
-			ui.Row().Style(style.Width(style.Fill), style.Padding(4, 8), style.Gap(6), style.Radius(6), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.Hairline), style.Align(style.Start)).Children(func() {
-				ui.Text("$").Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(p.Faint), style.NoShrink(true))
-				ui.ScrollView().Key("ch-cmd:"+itemKey).Style(style.MaxHeight(100), style.Grow(1), style.MinWidth(0)).Children(func() {
-					ui.Text(cmd).Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(p.Muted)).Selectable()
-				})
+			if !open || !hasDrawer {
+				return
+			}
+			a.agentStepDrawer(func() {
+				if cmd != "" {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+						ui.Text(t("完整执行命令", "Full command")).Style(style.FontSize(metaFont), style.TextColor(p.Faint), style.Grow(1))
+						a.agentFooterAction(t("复制", "Copy"), t("复制命令", "Copy command"), func() {
+							c.WriteClipboard(cmd)
+						})
+					})
+					ui.Row().Style(style.Width(style.Fill), style.Padding(4, 8), style.Gap(6), style.Radius(6), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.Hairline), style.Align(style.Start)).Children(func() {
+						ui.Text("$").Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(p.Faint), style.NoShrink(true))
+						ui.ScrollView().Key("ch-cmd:"+itemKey).Style(style.MaxHeight(100), style.Grow(1), style.MinWidth(0)).Children(func() {
+							ui.Text(cmd).Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(p.Muted)).Selectable()
+						})
+					})
+				}
+				if out := strings.TrimRight(tl.Output, "\n"); out != "" {
+					lines := strings.Split(out, "\n")
+					ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+						ui.Textf(t("输出 (%d 行)", "Output (%d lines)"), len(lines)).Style(style.FontSize(metaFont), style.TextColor(p.Faint), style.Grow(1))
+						a.agentFooterAction(t("复制", "Copy"), t("复制输出", "Copy output"), func() {
+							c.WriteClipboard(out)
+						})
+					})
+					ui.ScrollView().Key("ch-out:"+itemKey).Style(style.MaxHeight(160), style.Width(style.Fill)).Children(func() {
+						ui.Column().Style(style.Width(style.Fill), style.Padding(4, 8), style.Radius(6), style.Background(p.Raised)).Children(func() {
+							ui.Text(out).Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(p.Muted)).Selectable()
+						})
+					})
+				}
 			})
-		}
-		if out := strings.TrimRight(tl.Output, "\n"); out != "" {
-			lines := strings.Split(out, "\n")
-			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
-				ui.Textf(t("输出 (%d 行)", "Output (%d lines)"), len(lines)).Style(style.FontSize(metaFont), style.TextColor(p.Faint), style.Grow(1))
-				a.agentFooterAction(t("复制", "Copy"), t("复制输出", "Copy output"), func() {
-					c.WriteClipboard(out)
-				})
-			})
-			ui.ScrollView().Key("ch-out:"+itemKey).Style(style.MaxHeight(160), style.Width(style.Fill)).Children(func() {
-				ui.Column().Style(style.Width(style.Fill), style.Padding(4, 8), style.Radius(6), style.Background(p.Raised)).Children(func() {
-					ui.Text(out).Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(p.Muted)).Selectable()
-				})
-			})
-		}
+		})
 	})
 }
 
@@ -1702,7 +1720,7 @@ func (a *App) channelCodeBlock(b *markdown.CodeBlockView, index int, msgID int64
 				})
 				toggle.OnClick(func() {
 					a.channels.expandedCodeBlocks[key] = !expanded
-					a.refreshChannelsCache(a.channels.activeID, a.channels.activeTopicID)
+					a.syncChannelTimeline()
 				})
 			}
 			b.CopyButton()
@@ -1899,6 +1917,18 @@ func (st *channelsState) listPtr(topicID string) *listStateUI {
 	l := &listStateUI{FollowEnd: true, FollowAnimation: &ui.Smooth}
 	st.lists[topicID] = l
 	return l
+}
+
+func (st *channelsState) toolScrollPtr(msgID int64) *ui.ScrollState {
+	if st.toolScrolls == nil {
+		st.toolScrolls = map[int64]*ui.ScrollState{}
+	}
+	if s, ok := st.toolScrolls[msgID]; ok && s != nil {
+		return s
+	}
+	s := ui.NewScrollState()
+	st.toolScrolls[msgID] = s
+	return s
 }
 
 func channelMembersSig(ch channels.Channel) string {

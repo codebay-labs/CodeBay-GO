@@ -1061,14 +1061,23 @@ func (a *App) agentToolCard(tab *Tab, index int, tool *acp.Tool) {
 	if tool.EndedMs > tool.StartedMs && tool.StartedMs > 0 {
 		dur = agentDuration(tool.EndedMs - tool.StartedMs)
 	}
+	hasDrawer := strings.TrimSpace(tool.Command) != "" || len(tool.Diffs) > 0 || len(tool.Locations) > 0 || len(tool.Images) > 0 || strings.TrimSpace(tool.Output) != ""
+	var toggle func()
+	if hasDrawer {
+		toggle = func() { *open = !*open }
+	}
+	titleColor := p.Ink
+	if !hasDrawer {
+		titleColor = p.Muted
+	}
 	// One quiet line at rest: the command that matters, its kind, and the
 	// status dot with the span. Everything else lives in the drawer.
-	a.agentStepRow(*open, func() { *open = !*open }, color, true, func() {
+	a.agentStepRow(*open && hasDrawer, toggle, color, true, func() {
 		if core != "" {
-			ui.Text(core).Style(style.Font(homeMonoFont), style.FontSize(11.5), style.TextColor(p.Ink), style.MaxLines(1), style.Ellipsis("…")).Tooltip(tool.Command)
+			ui.Text(core).Style(style.Font(homeMonoFont), style.FontSize(11.5), style.TextColor(titleColor), style.MaxLines(1), style.Ellipsis("…")).Tooltip(tool.Command)
 			ui.Text("· "+toolKindLabel(tool.Kind)).Style(style.FontSize(11), style.TextColor(p.Faint), style.MaxLines(1))
 		} else {
-			ui.Text(tool.Title).Style(style.FontSize(12), style.TextColor(p.Ink), style.Grow(1), style.MaxLines(1), style.Ellipsis("…")).Tooltip(tool.Title)
+			ui.Text(tool.Title).Style(style.FontSize(12), style.TextColor(titleColor), style.Grow(1), style.MaxLines(1), style.Ellipsis("…")).Tooltip(tool.Title)
 		}
 	}, func() {
 		if tool.Status == "pending" || tool.Status == "in_progress" || tool.Status == "running" {
@@ -1080,7 +1089,7 @@ func (a *App) agentToolCard(tab *Tab, index int, tool *acp.Tool) {
 			ui.Text(dur).Style(style.Font(homeMonoFont), style.FontSize(10.5), style.TextColor(p.Faint))
 		}
 	})
-	if !*open {
+	if !*open || !hasDrawer {
 		return
 	}
 	a.agentStepDrawer(func() {
@@ -1174,11 +1183,13 @@ func (a *App) agentToolCard(tab *Tab, index int, tool *acp.Tool) {
 
 // agentStepRow is one timeline step as a single quiet line: marker dot,
 // chevron, the title content, and the right-hand status. No card at rest;
-// hover only lights a faint wash. Clicking opens the step's drawer.
+// hover only lights a faint wash when toggle is non-nil. Clicking opens the step's drawer.
 func (a *App) agentStepRow(open bool, toggle func(), marker style.Color, ring bool, content, right func()) {
 	p := a.palette
 	row := ui.Row().Style(style.Width(style.Fill), style.Height(26), style.Padding(0, 6), style.Gap(6), style.Radius(6), style.Align(style.Center))
-	row.Style(style.Hover(style.Background(p.Hover)))
+	if toggle != nil {
+		row.Style(style.Hover(style.Background(p.Hover)))
+	}
 	row.Children(func() {
 		if ring {
 			ui.Row().Style(style.Width(8), style.Height(8), style.Radius(4), style.BorderWidth(1), style.BorderColor(marker), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
@@ -1187,20 +1198,26 @@ func (a *App) agentStepRow(open bool, toggle func(), marker style.Color, ring bo
 		} else {
 			ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(marker))
 		}
-		chevron := "chevron-right"
-		if open {
-			chevron = "chevron-down"
-		}
-		if svg := Chrome(chevron); svg != nil {
-			ui.Icon(svg).Style(style.Width(10), style.Height(10), style.TextColor(p.Faint))
+		if toggle != nil {
+			chevron := "chevron-right"
+			if open {
+				chevron = "chevron-down"
+			}
+			if svg := Chrome(chevron); svg != nil {
+				ui.Icon(svg).Style(style.Width(10), style.Height(10), style.TextColor(p.Faint))
+			}
+		} else {
+			ui.Box().Style(style.Width(10), style.Height(10), style.NoShrink(true))
 		}
 		content()
 		ui.Spacer()
 		right()
 	})
-	row.OnClick(func() {
-		toggle()
-	})
+	if toggle != nil {
+		row.OnClick(func() {
+			toggle()
+		})
+	}
 }
 
 // agentStepDrawer is the light sheet a step opens into: a hairline edge and a
@@ -1704,7 +1721,7 @@ func toolColor(p Palette, status string) style.Color {
 }
 
 func toolKindLabel(kind string) string {
-	switch kind {
+	switch strings.ToLower(kind) {
 	case "read":
 		return t("读取", "read")
 	case "edit":
@@ -1721,6 +1738,8 @@ func toolKindLabel(kind string) string {
 		return t("抓取", "fetch")
 	case "think":
 		return t("思考", "think")
+	case "other":
+		return t("其他", "other")
 	}
 	return kind
 }

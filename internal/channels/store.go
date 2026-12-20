@@ -66,6 +66,7 @@ func Open(path string) (*Store, error) {
 		"verify_json":            "TEXT NOT NULL DEFAULT ''",
 		"isolation_mode":         "TEXT NOT NULL DEFAULT ''",
 		"exec_mode":              "TEXT NOT NULL DEFAULT ''",
+		"next_hint":              "TEXT NOT NULL DEFAULT ''",
 		"workdir_overrides_json": "TEXT NOT NULL DEFAULT '{}'",
 	}); err != nil {
 		_ = db.Close()
@@ -204,6 +205,11 @@ func initSchema(db *sql.DB) error {
 			updated_at INTEGER NOT NULL
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_channel_members_channel ON channel_members(channel_id);`,
+		`CREATE TABLE IF NOT EXISTS channel_member_quota (
+			member_id TEXT PRIMARY KEY REFERENCES channel_members(id) ON DELETE CASCADE,
+			until_ms INTEGER NOT NULL,
+			reason TEXT NOT NULL
+		);`,
 		`CREATE TABLE IF NOT EXISTS channel_policies (
 			id TEXT PRIMARY KEY,
 			channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
@@ -646,7 +652,7 @@ func (s *Store) ListChannels() ([]Channel, error) {
 
 	// Bulk-load topics.
 	tRows, err := s.db.Query(
-		`SELECT id, channel_id, title, kind, status, description, done_means, verify_command, verify_remote, verify_workdir, verify_json, isolation_mode, exec_mode, workdir_overrides_json, created_at, updated_at
+		`SELECT id, channel_id, title, kind, status, description, done_means, verify_command, verify_remote, verify_workdir, verify_json, isolation_mode, exec_mode, next_hint, workdir_overrides_json, created_at, updated_at
 		 FROM channel_topics
 		 ORDER BY CASE WHEN status='open' THEN 0 ELSE 1 END ASC, updated_at DESC, created_at ASC`,
 	)
@@ -659,7 +665,7 @@ func (s *Store) ListChannels() ([]Channel, error) {
 		var created, updated int64
 		if err := tRows.Scan(&t.ID, &t.ChannelID, &t.Title, &kind, &status, &t.Description,
 			&t.DoneMeans, &t.VerifyCommand, &t.VerifyRemote, &t.VerifyWorkDir, &verifyJSON,
-			&isoMode, &t.ExecMode, &overridesJSON, &created, &updated); err != nil {
+			&isoMode, &t.ExecMode, &t.NextHint, &overridesJSON, &created, &updated); err != nil {
 			tRows.Close()
 			return nil, fmt.Errorf("channels: scan topic bulk: %w", err)
 		}
@@ -782,6 +788,16 @@ func (s *Store) UpdateTopic(t Topic) (Topic, error) {
 	return s.GetTopic(t.ID)
 }
 
+// UpdateTopicNextHint persists the hidden next-step input hint for a topic
+// without bumping updated_at so topic list ordering stays stable.
+func (s *Store) UpdateTopicNextHint(topicID, hint string) error {
+	if topicID == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`UPDATE channel_topics SET next_hint=? WHERE id=?`, strings.TrimSpace(hint), topicID)
+	return err
+}
+
 // DeleteTopic removes a topic along with its messages and per-topic member states.
 func (s *Store) DeleteTopic(topicID string) (channelID string, err error) {
 	t, err := s.GetTopic(topicID)
@@ -802,9 +818,9 @@ func (s *Store) GetTopic(topicID string) (Topic, error) {
 	var verifyJSON, isoMode, overridesJSON string
 	var created, updated int64
 	err := s.db.QueryRow(
-		`SELECT id, channel_id, title, kind, status, description, done_means, verify_command, verify_remote, verify_workdir, verify_json, isolation_mode, exec_mode, workdir_overrides_json, created_at, updated_at
+		`SELECT id, channel_id, title, kind, status, description, done_means, verify_command, verify_remote, verify_workdir, verify_json, isolation_mode, exec_mode, next_hint, workdir_overrides_json, created_at, updated_at
 		 FROM channel_topics WHERE id=?`, topicID,
-	).Scan(&t.ID, &t.ChannelID, &t.Title, &kind, &status, &t.Description, &t.DoneMeans, &t.VerifyCommand, &t.VerifyRemote, &t.VerifyWorkDir, &verifyJSON, &isoMode, &t.ExecMode, &overridesJSON, &created, &updated)
+	).Scan(&t.ID, &t.ChannelID, &t.Title, &kind, &status, &t.Description, &t.DoneMeans, &t.VerifyCommand, &t.VerifyRemote, &t.VerifyWorkDir, &verifyJSON, &isoMode, &t.ExecMode, &t.NextHint, &overridesJSON, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Topic{}, ErrNotFound
 	}
@@ -825,7 +841,7 @@ func (s *Store) GetTopic(topicID string) (Topic, error) {
 // active first), followed by resolved topics.
 func (s *Store) ListTopics(channelID string) ([]Topic, error) {
 	rows, err := s.db.Query(
-		`SELECT id, channel_id, title, kind, status, description, done_means, verify_command, verify_remote, verify_workdir, verify_json, isolation_mode, exec_mode, workdir_overrides_json, created_at, updated_at
+		`SELECT id, channel_id, title, kind, status, description, done_means, verify_command, verify_remote, verify_workdir, verify_json, isolation_mode, exec_mode, next_hint, workdir_overrides_json, created_at, updated_at
 		 FROM channel_topics
 		 WHERE channel_id=?
 		 ORDER BY CASE WHEN status='open' THEN 0 ELSE 1 END ASC, updated_at DESC, created_at ASC`,
@@ -843,7 +859,7 @@ func (s *Store) ListTopics(channelID string) ([]Topic, error) {
 		var created, updated int64
 		if err := rows.Scan(&t.ID, &t.ChannelID, &t.Title, &kind, &status, &t.Description,
 			&t.DoneMeans, &t.VerifyCommand, &t.VerifyRemote, &t.VerifyWorkDir, &verifyJSON,
-			&isoMode, &t.ExecMode, &overridesJSON, &created, &updated); err != nil {
+			&isoMode, &t.ExecMode, &t.NextHint, &overridesJSON, &created, &updated); err != nil {
 			return nil, fmt.Errorf("channels: scan topic: %w", err)
 		}
 		t.Kind = NormalizeTopicKind(TopicKind(kind))
@@ -1190,6 +1206,9 @@ func (s *Store) UpdateMember(m Member) (updated Member, endpointChanged bool, er
 	if err != nil {
 		return Member{}, false, fmt.Errorf("channels: update member: %w", err)
 	}
+	if endpointChanged || existing.Model != m.Model {
+		s.clearQuotaCooldown(m.ID)
+	}
 	_, _ = s.db.Exec(`UPDATE channels SET roster_version=roster_version+1, updated_at=? WHERE id=?`, now, m.ChannelID)
 	fresh, err := s.GetMember(m.ID)
 	return fresh, endpointChanged, err
@@ -1479,6 +1498,7 @@ func (s *Store) ClearTopicMessages(topicID string) error {
 	if _, err := s.db.Exec(`DELETE FROM channel_messages WHERE topic_id=?`, topicID); err != nil {
 		return fmt.Errorf("channels: clear topic messages: %w", err)
 	}
+	_, _ = s.db.Exec(`UPDATE channel_topics SET next_hint='' WHERE id=?`, topicID)
 	_, err := s.db.Exec(`DELETE FROM channel_topic_member_state WHERE topic_id=?`, topicID)
 	return err
 }

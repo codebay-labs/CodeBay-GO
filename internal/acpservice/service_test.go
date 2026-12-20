@@ -125,6 +125,29 @@ func fakeAgent() {
 					_ = f.Close()
 				}
 			}
+			if os.Getenv("CODEBAY_FAKE_ACP_NEXT_HINT") == "1" {
+				var pp struct {
+					Prompt []map[string]any `json:"prompt"`
+				}
+				_ = json.Unmarshal(msg.Params, &pp)
+				if log := os.Getenv("CODEBAY_FAKE_ACP_PROMPT_LOG"); log != "" {
+					var first string
+					if len(pp.Prompt) > 0 {
+						first, _ = pp.Prompt[0]["text"].(string)
+					}
+					if f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+						_, _ = f.WriteString(first + "\n---\n")
+						_ = f.Close()
+					}
+				}
+				send(map[string]any{"jsonrpc": "2.0", "method": "session/update",
+					"params": map[string]any{"sessionId": "s1", "update": map[string]any{
+						"sessionUpdate": "agent_message_chunk",
+						"content":       map[string]any{"type": "text", "text": "已修复问题。\n\n[[next:运行受影响的单测并构建应用]]"},
+					}}})
+				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
+				continue
+			}
 			send(map[string]any{"jsonrpc": "2.0", "method": "session/update",
 				"params": map[string]any{"sessionId": "s1", "update": map[string]any{
 					"sessionUpdate": "agent_message_chunk",

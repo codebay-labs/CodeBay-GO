@@ -64,7 +64,7 @@ func (s *Store) Artifact(topic string, id int64, v int) (Artifact, []byte, error
 
 // An MCP post is a published message, independent of the in-progress agent
 // placeholder. Commit its note and optional blob in the same transaction.
-func (s *Store) postShared(topic string, m Member, r WorkTurn, body string, file *Artifact, data []byte) (Message, error) {
+func (s *Store) postShared(topic string, m Member, r WorkTurn, body string, file *Artifact, data []byte, origin ...string) (Message, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return Message{}, err
@@ -75,6 +75,9 @@ func (s *Store) postShared(topic string, m Member, r WorkTurn, body string, file
 	if m.ID == "" {
 		msg.SenderType = SenderUser
 		msg.Source = "channel_file"
+		if len(origin) > 0 && origin[0] != "" {
+			msg.Source = origin[0]
+		}
 	}
 	if file != nil {
 		var last string
@@ -179,6 +182,11 @@ func artifactDiff(old, next []byte) (string, error) {
 // PublishFile shares a file explicitly selected in the local topic panel.
 // It creates no assignment and does not change the current user request.
 func (h *Hub) PublishFile(topic, name string, data []byte) error {
+	return h.PublishInboundFile(topic, name, data, "")
+}
+
+// PublishInboundFile keeps the transport origin to prevent message echoes.
+func (h *Hub) PublishInboundFile(topic, name string, data []byte, source string) error {
 	top, err := h.store.GetTopic(topic)
 	if err != nil {
 		return err
@@ -199,7 +207,7 @@ func (h *Hub) PublishFile(topic, name string, data []byte) error {
 		return err
 	}
 	h.finishMu.Lock()
-	_, err = h.store.postShared(topic, owner, WorkTurn{Action: "artifact_publish"}, "", &file, data)
+	_, err = h.store.postShared(topic, owner, WorkTurn{Action: "artifact_publish"}, "", &file, data, source)
 	h.finishMu.Unlock()
 	if err == nil {
 		h.notify(top.ChannelID, topic)

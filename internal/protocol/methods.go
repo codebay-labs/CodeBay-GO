@@ -89,6 +89,10 @@ const (
 	MethodVerifyRun = "verify.run"
 
 	// Channel collaboration control-plane RPCs hosted by the local daemon.
+	MethodFeishuRPC               = "feishu.rpc"
+	MethodFeishuRPCV2             = "feishu.rpc.v2"
+	MethodFeishuRPCV3             = "feishu.rpc.v3"
+	MethodFeishuRPCV4             = "feishu.rpc.v4"
 	MethodChannelsList            = "channels.list"
 	MethodChannelsGet             = "channels.get"
 	MethodChannelsCreate          = "channels.create"

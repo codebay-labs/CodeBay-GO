@@ -1303,7 +1303,7 @@ func TestChannelChatReturnsToItsNewestMessage(t *testing.T) {
 	}
 	state.refreshChannelsCache(ch.ID, top.ID)
 	tt.Frame()
-	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
 	if _, last := list.Visible(); last != 24 || !list.AtEnd() || !tt.HasText("刚刚新增的消息") {
 		t.Fatalf("new tail missing: last=%d atEnd=%v texts=%v", last, list.AtEnd(), tt.Texts())
 	}

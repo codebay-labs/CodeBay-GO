@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -57,7 +59,31 @@ func relativeCompact(at time.Time) string {
 var channelTopicTagRe = regexp.MustCompile(`\[\[topic:[^\]\n]*\]\]`)
 
 func stripChannelTopicTags(text string) string {
-	return strings.TrimSpace(channelTopicTagRe.ReplaceAllString(text, ""))
+	return acp.StripNextHintTags(strings.TrimSpace(channelTopicTagRe.ReplaceAllString(text, "")))
+}
+
+func (a *App) channelActiveNextHint(channelID, topicID string) string {
+	st := a.channels
+	if st == nil || topicID == "" || isDraftTopicID(topicID) {
+		return ""
+	}
+	if a.channelTopicRunningCount(channelID, topicID) > 0 {
+		return ""
+	}
+	hint := ""
+	for _, ch := range st.list {
+		if ch.ID != channelID {
+			continue
+		}
+		if top, ok := ch.TopicByID(topicID); ok {
+			hint = strings.TrimSpace(top.NextHint)
+		}
+		break
+	}
+	if hint == "" || st.dismissedNextHint[topicID] == hint {
+		return ""
+	}
+	return hint
 }
 
 func channelRoundResponded(msgs []channels.Message) map[string]bool {
@@ -230,10 +256,7 @@ func (a *App) channelSidebarTree(ch channels.Channel, query string) {
 	activeCh := a.activeChannelID() == ch.ID
 	chCollapsed := st.collapsedChannels[ch.ID] && query == ""
 	pending := len(a.channelApprovalsForChannel(ch.ID))
-	running := 0
-	if st.hub != nil {
-		running = st.hub.ChannelRunningCount(ch.ID)
-	}
+	running := a.channelChannelRunningCount(ch.ID)
 
 	row := ui.Row().Key("ch-row:"+ch.ID).Style(style.Width(style.Fill), style.Padding(4, 6, 4, 10), style.Gap(6), style.Radius(7), style.Align(style.Center))
 	row.Style(style.Hover(style.Background(p.SidebarHoverFill)))
@@ -352,10 +375,7 @@ func (a *App) channelTopicRow(ch channels.Channel, top channels.Topic) {
 	p := a.palette
 	active := st.activeID == ch.ID && st.activeTopicID == top.ID
 	pending := len(a.channelApprovalsForTopic(ch.ID, top.ID))
-	running := 0
-	if st.hub != nil {
-		running = st.hub.TopicRunningCount(ch.ID, top.ID)
-	}
+	running := a.channelTopicRunningCount(ch.ID, top.ID)
 	kindLabel, kindTint := topicKindMeta(top.Kind, p)
 
 	row := ui.Row().Key("ch-top-row:"+top.ID).Style(style.Width(style.Fill), style.Height(32), style.Padding(0, 8, 0, 18), style.Gap(7), style.Radius(7), style.Align(style.Center)).Tooltip(top.Title)
@@ -398,10 +418,9 @@ func (a *App) channelTopicRow(ch channels.Channel, top channels.Topic) {
 		m.Item(t("编辑话题", "Edit topic")).OnClick(func() {
 			a.openEditTopicModal(top)
 		})
+		m.Item(t("飞书同步…", "Feishu sync…")).OnClick(func() { a.openFeishuTopicModal(ch.ID, top.ID) })
 		m.Item(t("清空消息记录", "Clear messages")).OnClick(func() {
-			if st.hub != nil {
-				_ = st.hub.ClearTopic(ch.ID, top.ID)
-			}
+			a.channelClearTopic(ch.ID, top.ID)
 		})
 		m.Item(t("删除话题", "Delete topic")).Danger().OnClick(func() {
 			st.confirmDeleteTopicID = top.ID
@@ -524,6 +543,9 @@ func (a *App) channelsTopBarActionsContent() {
 		menu.Item(t("编辑当前话题", "Edit topic")).OnClick(func() {
 			a.openEditTopicModal(top)
 		})
+		menu.Item(t("飞书同步…", "Feishu sync…")).OnClick(func() {
+			a.openFeishuTopicModal(ch.ID, top.ID)
+		})
 		menu.Separator()
 		menu.Item(t("删除当前话题", "Delete topic")).Danger().OnClick(func() {
 			a.channels.confirmDeleteTopicID = top.ID
@@ -534,8 +556,8 @@ func (a *App) channelsTopBarActionsContent() {
 
 func (a *App) channelTopicRelayAction(ch channels.Channel, top channels.Topic) (label, icon string, color style.Color, run func()) {
 	p := a.channelDockPalette()
-	running := a.channels != nil && a.channels.hub != nil && a.channels.hub.TopicRunningCount(ch.ID, top.ID) > 0
-	paused := a.channels != nil && a.channels.hub != nil && a.channels.hub.IsTopicPaused(top.ID)
+	running := a.channelTopicRunningCount(ch.ID, top.ID) > 0
+	paused := a.channelTopicPaused(top.ID)
 	label, icon, color = t("暂停接力", "Pause relay"), "pause", p.Muted
 	if running {
 		label, icon, color = t("停止接力", "Stop"), "x", p.Red
@@ -543,13 +565,13 @@ func (a *App) channelTopicRelayAction(ch channels.Channel, top channels.Topic) (
 		label, icon, color = t("恢复接力", "Resume relay"), "play", p.Muted
 	}
 	run = func() {
-		if a.channels == nil || a.channels.hub == nil {
+		if a.channels == nil {
 			return
 		}
 		if running {
-			a.channels.hub.CancelTopic(ch.ID, top.ID)
+			a.channelCancelTopic(ch.ID, top.ID)
 		} else {
-			a.channels.hub.SetTopicPaused(ch.ID, top.ID, !paused)
+			a.channelSetTopicPaused(ch.ID, top.ID, !paused)
 		}
 	}
 	return label, icon, color, run
@@ -641,17 +663,199 @@ func channelRegion[K comparable](a *App, read func() K, draw func()) {
 	}, func(channelRegionKey[K]) { draw() })
 }
 
+type channelTimelineShellKey struct {
+	hasTopic    bool
+	channelID   string
+	topicID     string
+	banner      string
+	empty       bool
+	historyMode bool
+	dark        bool
+}
+
+type channelListEntry struct {
+	id          int64
+	status      channels.MessageStatus
+	showDivider bool
+	showEarlier bool
+	highlighted bool
+	memberSig   string
+	dark        bool
+	// Non-streaming rows include content/disclosure fields so state toggles
+	// rebuild that row; streaming rows keep these zeroed so ui.List keeps them mounted.
+	textLen    int
+	errText    string
+	durationMs int64
+	toolsState string
+	notesSig   string
+	codeExpand string
+}
+
+func (a *App) currentChannelShellKey() channelTimelineShellKey {
+	ch, top, ok := a.activeTopic()
+	if !ok {
+		return channelTimelineShellKey{dark: a.palette.Dark}
+	}
+	banner := strings.TrimSpace(top.Description)
+	if banner == "" {
+		banner = strings.TrimSpace(ch.Description)
+	}
+	st := a.channels
+	msgs := st.timelineMessages(top.ID)
+	return channelTimelineShellKey{
+		hasTopic:    true,
+		channelID:   ch.ID,
+		topicID:     top.ID,
+		banner:      banner,
+		empty:       len(msgs) == 0,
+		historyMode: st.history.topic == top.ID,
+		dark:        a.palette.Dark,
+	}
+}
+
+func channelCodeExpandSig(expanded map[string]bool, msgID int64) string {
+	if len(expanded) == 0 {
+		return ""
+	}
+	prefix := fmt.Sprintf("%d:", msgID)
+	var keys []string
+	for k, v := range expanded {
+		if v && strings.HasPrefix(k, prefix) {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return ""
+	}
+	sort.Strings(keys)
+	return strings.Join(keys, ",")
+}
+
+func channelRowNotesSig(ch channels.Channel, st *channelsState, memberSig string, row channelDisplayRow) string {
+	_, _, baseNotes := st.cachedMessageMarkdown(ch, memberSig, row.msg)
+	notes := mergeChannelMessageNotes(row.msg.ID, row.msg.Source == "channel_mcp", baseNotes, row.extraNotes)
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d:%d|", len(notes), len(row.extraPosts))
+	for _, n := range notes {
+		fmt.Fprintf(&b, "%s:%s|", n.Kind, n.Text)
+	}
+	for _, p := range row.extraPosts {
+		fmt.Fprintf(&b, "%d:%d|", p.ID, len(p.Text))
+	}
+	return b.String()
+}
+
+func (a *App) buildChannelListEntries(ch channels.Channel, top channels.Topic, rows []channelDisplayRow) ([]channelListEntry, map[int64]channelDisplayRow) {
+	st := a.channels
+	memberSig := channelMembersSig(ch)
+	entries := make([]channelListEntry, len(rows))
+	byID := make(map[int64]channelDisplayRow, len(rows))
+	showHistoryBar := st.history.topic == top.ID
+	for i, row := range rows {
+		msg := row.msg
+		byID[msg.ID] = row
+		showDivider := i == 0 || msg.CreatedAt.Sub(rows[i-1].msg.CreatedAt) >= 5*time.Minute
+		showEarlier := i == 0 && !showHistoryBar && st.older[top.ID]
+		highlighted := st.highlightMsgID > 0 && channelRowContainsMessage(row, st.highlightMsgID)
+		ent := channelListEntry{
+			id:          msg.ID,
+			status:      msg.Status,
+			showDivider: showDivider,
+			showEarlier: showEarlier,
+			highlighted: highlighted,
+			memberSig:   memberSig,
+			dark:        a.palette.Dark,
+		}
+		if msg.Status == channels.MessageStreaming {
+			if sig, ok := st.streamSigs[msg.ID]; ok {
+				st.syncStreamSignals(ch, memberSig, msg)
+				nsig := channelRowNotesSig(ch, st, memberSig, row)
+				if sig.notesSig != nsig {
+					sig.notesSig = nsig
+					sig.notesRev.Set(sig.notesRev.Peek() + 1)
+				}
+			}
+		} else {
+			ent.textLen = len(msg.Text)
+			ent.errText = msg.Error
+			ent.durationMs = msg.DurationMs
+			ent.toolsState = channelToolsSig(msg.Tools, st.expandedTools[msg.ID], st.expandedToolItems, msg.ID)
+			ent.notesSig = channelRowNotesSig(ch, st, memberSig, row)
+			ent.codeExpand = channelCodeExpandSig(st.expandedCodeBlocks, msg.ID)
+		}
+		entries[i] = ent
+	}
+	return entries, byID
+}
+
+func (a *App) syncChannelTimeline() {
+	st := a.channels
+	if st == nil {
+		return
+	}
+	shellKey := a.currentChannelShellKey()
+	if st.shellSig != nil && st.shellSig.Peek() != shellKey {
+		st.shellSig.Set(shellKey)
+	}
+	ch, top, ok := a.activeTopic()
+	if !ok {
+		st.currentRows = nil
+		if st.rowListRev != nil && len(st.rowListEntries) > 0 {
+			st.rowListEntries = nil
+			st.rowListRev.Set(st.rowListRev.Peek() + 1)
+		}
+		return
+	}
+	msgs := st.timelineMessages(top.ID)
+	rows := buildChannelDisplayRows(msgs)
+	entries, byID := a.buildChannelListEntries(ch, top, rows)
+	st.currentRows = byID
+	// Mark completed messages and prune signals that are no longer streaming.
+	activeStreaming := map[int64]bool{}
+	for _, r := range rows {
+		if r.msg.Status == channels.MessageStreaming {
+			activeStreaming[r.msg.ID] = true
+		}
+	}
+	for id, sig := range st.streamSigs {
+		if !activeStreaming[id] {
+			if !sig.done.Peek() {
+				sig.done.Set(true)
+			}
+			delete(st.streamSigs, id)
+		}
+	}
+	if st.rowListRev != nil && st.rowListTopic == top.ID && !slices.Equal(st.rowListEntries, entries) {
+		st.rowListEntries = entries
+		st.rowListRev.Set(st.rowListRev.Peek() + 1)
+	}
+	if target := st.scrollTarget; target != 0 && len(rows) > 0 {
+		if list := st.lists[top.ID]; list != nil && list.view != nil {
+			idx := channelRowIndexForMessage(rows, target)
+			if idx >= 0 {
+				st.scrollTarget = 0
+				list.ScrollTo(idx, style.Center)
+			}
+		}
+	}
+}
+
 func (a *App) channelsMain() {
 	a.ensureChannelsLoaded()
 	st := a.channels
 	updates := ui.NewSignal(st.revision)
 	st.updates = updates
+	shellSig := ui.NewSignal(a.currentChannelShellKey())
+	st.shellSig = shellSig
 	ui.OnCleanup(func() {
 		if st.updates == updates {
 			st.updates = nil
 		}
+		if st.shellSig == shellSig {
+			st.shellSig = nil
+		}
 	})
-	ui.DynamicOn(updates.Get, func(uint64) { a.channelTimeline() })
+	ui.DynamicOn(shellSig.Get, func(channelTimelineShellKey) { a.channelTimeline() })
 }
 
 func (a *App) channelTimeline() {
@@ -727,26 +931,61 @@ func (a *App) channelTimeline() {
 				a.channelHistoryBar(top.ID)
 			}
 			rows := buildChannelDisplayRows(msgs)
+			entries, byID := a.buildChannelListEntries(ch, top, rows)
+			st.currentRows = byID
+			st.rowListEntries = entries
+			rowsRev := ui.NewSignal(uint64(0))
+			st.rowListRev = rowsRev
+			st.rowListTopic = top.ID
 			list := a.channels.listPtr(top.ID)
-			list.Key = func(row int) any { return rows[row].msg.ID }
-			memberSig := channelMembersSig(ch)
-			listUI(list, len(rows), func(i int) {
-				row := rows[i]
-				showDivider := i == 0 || row.msg.CreatedAt.Sub(rows[i-1].msg.CreatedAt) >= 5*time.Minute
-				if showDivider {
+			l := ui.List(func() []channelListEntry {
+				_ = rowsRev.Get()
+				return st.rowListEntries
+			}, func(e channelListEntry) int64 { return e.id }, func(e channelListEntry, _ ui.ListRow) {
+				curCh, curTop, ok := a.activeTopic()
+				if !ok {
+					return
+				}
+				row, ok := st.currentRows[e.id]
+				if !ok {
+					return
+				}
+				if e.showDivider {
 					ui.Column().Style(style.Width(style.Fill), style.Gap(agentGap)).Children(func() {
-						if i == 0 && st.history.topic != top.ID && st.older[top.ID] {
+						if e.showEarlier {
 							ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center)).Children(func() {
-								ui.Button(t("加载更早消息", "Earlier messages")).OnClick(func() { a.pageChannelHistory(top.ID, msgs[0].ID-1, false) })
+								curMsgs := st.timelineMessages(curTop.ID)
+								if len(curMsgs) > 0 {
+									anchor := curMsgs[0].ID - 1
+									ui.Button(t("加载更早消息", "Earlier messages")).OnClick(func() { a.pageChannelHistory(curTop.ID, anchor, false) })
+								}
 							})
 						}
 						a.channelTimeDivider(row.msg.CreatedAt)
-						a.channelMessageCard(ch, top, row, memberSig)
+						a.channelMessageCard(curCh, curTop, row, e.memberSig)
 					})
 					return
 				}
-				a.channelMessageCard(ch, top, row, memberSig)
-			}).Key("ch-list:"+top.ID).
+				a.channelMessageCard(curCh, curTop, row, e.memberSig)
+			})
+			list.view = l
+			ui.OnCleanup(func() {
+				if list.view == l {
+					list.view = nil
+				}
+				if st.rowListRev == rowsRev {
+					st.rowListRev = nil
+					st.rowListEntries = nil
+					st.rowListTopic = ""
+				}
+			})
+			if list.FollowEnd {
+				l.FollowEnd()
+			}
+			if list.FollowAnimation != nil {
+				l.FollowAnimation(*list.FollowAnimation)
+			}
+			l.Key("ch-list:"+top.ID).
 				Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Background(chatBg), style.Padding(16, 18), style.Gap(agentGap))
 			if target := st.scrollTarget; target != 0 {
 				st.scrollTarget = 0
@@ -758,7 +997,20 @@ func (a *App) channelTimeline() {
 		}
 
 		// Inline approval / elicitation cards for members in this topic.
-		a.channelApprovalCards(ch.ID, top.ID)
+		channelRegion(a, func() string {
+			items := a.channelApprovalsForTopic(ch.ID, top.ID)
+			var b strings.Builder
+			for _, it := range items {
+				var reqID int64
+				if it.Request != nil {
+					reqID = it.Request.ID
+				} else if it.Elicit != nil {
+					reqID = it.Elicit.ID
+				}
+				fmt.Fprintf(&b, "%s:%d:%d|", it.MemberID, reqID, it.PendingCount)
+			}
+			return b.String()
+		}, func() { a.channelApprovalCards(ch.ID, top.ID) })
 
 		// Bottom composer with quick @member chips & @ autocomplete.
 		type composerKey struct {
@@ -937,9 +1189,7 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 							ui.Text(t("停止", "Stop")).Style(style.FontSize(metaFont), style.TextColor(p.Red))
 						})
 						stop.OnClick(func() {
-							if a.channels.hub != nil {
-								a.channels.hub.CancelMember(ch.ID, top.ID, msg.SenderID)
-							}
+							a.channelCancelMember(ch.ID, top.ID, msg.SenderID)
 						})
 					} else if msg.Status == channels.MessageCancelled {
 						ui.Text(t("已中断", "Cancelled")).Style(style.FontSize(metaFont), style.TextColor(p.Amber))
@@ -972,28 +1222,43 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 					cardBorderW = 2
 				}
 				ui.Column().Style(style.Width(style.Fill), style.Padding(11, 14), style.Radius(12), style.Gap(7), style.Background(cardBg), style.BorderWidth(cardBorderW), style.BorderColor(cardBorder)).Children(func() {
-					if len(msg.Tools) > 0 {
-						a.channelToolGroup(msg)
-					}
-
-					if strings.TrimSpace(bodyText) != "" {
-						opts := a.channelMarkdownOptions(ch, top, msg.ID)
-						if msg.Status == channels.MessageStreaming {
-							markdown.Stream(src, false, opts)
-						} else {
-							markdown.View(src, opts)
-						}
-					} else if msg.Status == channels.MessageStreaming {
-						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-							ui.Text(t("思考处理中…", "Thinking…")).Style(style.FontSize(listItemFont), style.TextColor(p.Muted))
-						})
-					} else if len(notes) > 0 && len(msg.Tools) == 0 && msg.Status != channels.MessageError && msg.Status != channels.MessageCancelled {
-						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-							if svg := Chrome(channelNoteKindIcon(notes[0].Kind)); svg != nil {
-								ui.Icon(svg).Style(style.Width(13), style.Height(13), style.TextColor(workKindColor(notes[0].Kind, p)), style.NoShrink(true))
+					if msg.Status == channels.MessageStreaming {
+						sig := a.channels.ensureStreamSignals(ch, memberSig, msg)
+						ui.DynamicOn(sig.toolsRev.Get, func(uint64) {
+							latest, ok := a.channels.latestMessage(top.ID, msg.ID)
+							if !ok {
+								latest = msg
 							}
-							ui.Text(channelNotesQuietSummary(notes)).Style(style.FontSize(listItemFont), style.TextColor(p.Muted))
+							if len(latest.Tools) > 0 {
+								a.channelToolGroup(latest)
+							}
 						})
+						ui.DynamicOn(sig.hasBody.Get, func(hasBody bool) {
+							if hasBody {
+								opts := a.channelMarkdownOptions(ch, top, msg.ID)
+								markdown.Stream(sig.text, sig.done, opts)
+								return
+							}
+							ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+								ui.Text(t("思考处理中…", "Thinking…")).Style(style.FontSize(listItemFont), style.TextColor(p.Muted))
+							})
+						})
+					} else {
+						if len(msg.Tools) > 0 {
+							a.channelToolGroup(msg)
+						}
+
+						if strings.TrimSpace(bodyText) != "" {
+							opts := a.channelMarkdownOptions(ch, top, msg.ID)
+							markdown.View(src, opts)
+						} else if len(notes) > 0 && len(msg.Tools) == 0 && msg.Status != channels.MessageError && msg.Status != channels.MessageCancelled {
+							ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+								if svg := Chrome(channelNoteKindIcon(notes[0].Kind)); svg != nil {
+									ui.Icon(svg).Style(style.Width(13), style.Height(13), style.TextColor(workKindColor(notes[0].Kind, p)), style.NoShrink(true))
+								}
+								ui.Text(channelNotesQuietSummary(notes)).Style(style.FontSize(listItemFont), style.TextColor(p.Muted))
+							})
+						}
 					}
 
 					if msg.Status == channels.MessageCancelled && strings.TrimSpace(bodyText) == "" && len(msg.Tools) == 0 {
@@ -1024,16 +1289,25 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 
 				// Quiet action bar below the bubble.
 				if msg.Status == channels.MessageStreaming {
-					if len(notes) > 0 || len(row.extraPosts) > 0 {
-						ui.Row().Style(style.Width(style.Fill), style.Padding(0, 4), style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
-							if len(notes) > 0 {
-								a.channelMessageNoteReactions(msg.ID, notes)
-							}
-							if len(row.extraPosts) > 0 {
-								a.channelMessageFoldedPosts(msg.ID, row.extraPosts)
-							}
-						})
-					}
+					sig := a.channels.ensureStreamSignals(ch, memberSig, msg)
+					ui.DynamicOn(sig.notesRev.Get, func(uint64) {
+						curRow := row
+						if latestRow, ok := a.channels.currentRows[msg.ID]; ok {
+							curRow = latestRow
+						}
+						_, _, curBase := a.channels.cachedMessageMarkdown(ch, memberSig, curRow.msg)
+						curNotes := mergeChannelMessageNotes(msg.ID, curRow.msg.Source == "channel_mcp", curBase, curRow.extraNotes)
+						if len(curNotes) > 0 || len(curRow.extraPosts) > 0 {
+							ui.Row().Style(style.Width(style.Fill), style.Padding(0, 4), style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
+								if len(curNotes) > 0 {
+									a.channelMessageNoteReactions(msg.ID, curNotes)
+								}
+								if len(curRow.extraPosts) > 0 {
+									a.channelMessageFoldedPosts(msg.ID, curRow.extraPosts)
+								}
+							})
+						}
+					})
 				} else {
 					ui.Row().Style(style.Width(style.Fill), style.Padding(0, 4), style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
 						if len(notes) > 0 {
@@ -1051,7 +1325,13 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 						ui.Spacer()
 						if (msg.Status == channels.MessageCancelled || msg.Status == channels.MessageError) && hasMem && mem.Enabled {
 							a.agentFooterAction(t("重新发送", "Resend"), t("用原始文本和图片重新发送", "Resend with the original text and images"), func() {
-								if err := a.channels.hub.ResendMessage(context.Background(), ch.ID, top.ID, msg.ID); err != nil {
+								var err error
+								if a.channels.daemonBacked && a.agentRPC != nil {
+									err = a.agentRPC.callRPC(protocol.MethodChannelsResend, map[string]any{"channel_id": ch.ID, "topic_id": top.ID, "message_id": msg.ID}, nil)
+								} else {
+									err = a.channels.hub.ResendMessage(context.Background(), ch.ID, top.ID, msg.ID)
+								}
+								if err != nil {
 									a.err = err.Error()
 									return
 								}
@@ -1089,10 +1369,10 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 // channelDeleteMessageAction removes one failed message card from the topic.
 func (a *App) channelDeleteMessageAction(msg channels.Message) {
 	a.agentFooterAction(t("删除", "Delete"), t("删除这条错误消息", "Delete this error message"), func() {
-		if a.channels == nil || a.channels.hub == nil {
+		if a.channels == nil {
 			return
 		}
-		if err := a.channels.hub.DeleteMessage(msg.ChannelID, msg.TopicID, msg.ID); err != nil {
+		if err := a.channelDeleteMessage(msg.ChannelID, msg.TopicID, msg.ID); err != nil {
 			a.err = err.Error()
 			return
 		}
@@ -2511,10 +2791,7 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 						continue
 					}
 					isPicked := a.hasChannelDraftMention(top.ID, m.ID)
-					rt := channels.MemberRuntime{State: channels.MemberIdle}
-					if st.hub != nil {
-						rt = st.hub.MemberStatus(ch.ID, top.ID, m.ID)
-					}
+					rt := a.channelMemberRuntime(ch.ID, top.ID, m.ID)
 					var badges []string
 					var badgeLabel string
 					var badgeColor style.Color
@@ -2646,7 +2923,12 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 			draftSig := bindUI(draftPtr)
 			input := ui.TextAreaBase(draftSig)
 			input.Lines(2, 8).
-				Placeholder(placeholder).Key("ch-draft:"+top.ID).
+				Placeholder(bindStringUI(func() string {
+					if hint := a.channelActiveNextHint(ch.ID, top.ID); hint != "" {
+						return hint + "  ⇥ Tab"
+					}
+					return placeholder
+				})).Key("ch-draft:"+top.ID).
 				Style(style.FontSize(agentBodyFont), style.LineHeight(conversationLineHeight), style.Width(style.Fill), style.PlaceholderColor(p.Faint))
 			input.OnPaste(func(text string) bool { return a.openChannelLink(strings.TrimSpace(text)) || a.channelPaste(top.ID) })
 			if st.refocus {
@@ -2693,6 +2975,26 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 					}
 				}
 				if strings.TrimSpace(*draftPtr) == "" {
+					if k.Mods == 0 && k.Key == ui.KeyTab && *draftPtr == "" {
+						if hint := a.channelActiveNextHint(ch.ID, top.ID); hint != "" {
+							*draftPtr = hint
+							k.SetText(hint)
+							n := utf8.RuneCountInString(hint)
+							input.SetTextSelection(n, n)
+							a.notifyChannelsUI()
+							return true
+						}
+					}
+					if k.Mods == 0 && k.Key == ui.KeyEscape && *draftPtr == "" {
+						if hint := a.channelActiveNextHint(ch.ID, top.ID); hint != "" {
+							if st.dismissedNextHint == nil {
+								st.dismissedNextHint = map[string]string{}
+							}
+							st.dismissedNextHint[top.ID] = hint
+							a.notifyChannelsUI()
+							return true
+						}
+					}
 					if k.Mods == ui.Cmd && k.Key == ui.KeyEnter && a.channelQuickApproveActive("allow_once") {
 						return true
 					}
@@ -2807,10 +3109,7 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 					busy := 0
 					if canSend {
 						for _, target := range a.channelDraftTargets(ch, *draftPtr, selectedIDs) {
-							if st.hub == nil {
-								break
-							}
-							rt := st.hub.MemberStatus(ch.ID, top.ID, target.ID)
+							rt := a.channelMemberRuntime(ch.ID, top.ID, target.ID)
 							if rt.State == channels.MemberRunning || rt.State == channels.MemberNeedsInput {
 								busy++
 							}
@@ -2822,7 +3121,7 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 					}
 					if busy > 0 {
 						hint = fmt.Sprintf(t("目标成员执行中（%d）：Enter 加入等待队列 · ⌘Enter 立即发送", "%d target(s) busy: Enter queues · ⌘Enter sends now"), busy)
-					} else if st.hub != nil && st.hub.IsTopicPaused(top.ID) {
+					} else if a.channelTopicPaused(top.ID) {
 						hint = t("自动接力已暂停 · 发送新消息将自动恢复", "Auto-relay paused · sending resumes")
 					}
 					if busy > 0 && width < 390 {
@@ -3069,7 +3368,7 @@ func (a *App) channelComposerQueueTray(ch channels.Channel, top channels.Topic) 
 		if !m.Enabled {
 			continue
 		}
-		rt := st.hub.MemberStatus(ch.ID, top.ID, m.ID)
+		rt := a.channelMemberRuntime(ch.ID, top.ID, m.ID)
 		for _, item := range rt.Queue {
 			entries = append(entries, queueEntry{member: m, item: item})
 		}
@@ -3107,8 +3406,7 @@ func (a *App) channelComposerQueueTray(ch channels.Channel, top channels.Topic) 
 					ui.Text(t("立即发送", "Send now")).Style(style.FontSize(metaFont), style.FontWeight(600), style.TextColor(p.Amber), style.SingleLine(true))
 				})
 				promote.OnClick(func() {
-					st.hub.PromoteQueued(ch.ID, top.ID, entry.member.ID, entry.item.ID)
-					a.refreshChannelsCache(ch.ID, top.ID)
+					a.channelQueuePromote(ch.ID, top.ID, entry.member.ID, entry.item.ID)
 				})
 				remove := ui.ButtonBase().Key("ch-q-remove:"+entry.member.ID+":"+entry.item.ID).
 					Style(style.Height(controlSize), style.Padding(0, 6), style.Radius(6)).Label(t("取消", "Cancel")).
@@ -3118,8 +3416,7 @@ func (a *App) channelComposerQueueTray(ch channels.Channel, top channels.Topic) 
 					ui.Text(t("取消", "Cancel")).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.SingleLine(true))
 				})
 				remove.OnClick(func() {
-					st.hub.RemoveQueued(ch.ID, top.ID, entry.member.ID, entry.item.ID)
-					a.refreshChannelsCache(ch.ID, top.ID)
+					a.channelQueueRemove(ch.ID, top.ID, entry.member.ID, entry.item.ID)
 				})
 			})
 		}
@@ -3211,6 +3508,20 @@ func (a *App) sendChannelDraftWithMode(channelID, topicID string, immediate bool
 	st.draftMentions[topicID] = nil
 	st.draftImages[topicID] = nil
 	delete(st.mentionEsc, topicID)
+	delete(st.dismissedNextHint, topicID)
+	delete(st.dismissedNextHint, actualTopicID)
+	for i := range st.list {
+		if st.list[i].ID != channelID {
+			continue
+		}
+		for j := range st.list[i].Topics {
+			if st.list[i].Topics[j].ID == actualTopicID {
+				st.list[i].Topics[j].NextHint = ""
+				break
+			}
+		}
+		break
+	}
 	delete(st.quotes, topicID)
 	st.history = channelHistory{}
 	st.highlightMsgID = 0
@@ -3246,7 +3557,7 @@ func memberStateColor(state channels.MemberState, enabled bool, p Palette) style
 	switch state {
 	case channels.MemberRunning:
 		return p.Brand
-	case channels.MemberNeedsInput, channels.MemberWaitingLock:
+	case channels.MemberNeedsInput, channels.MemberWaitingLock, channels.MemberQuota:
 		return p.Amber
 	case channels.MemberError:
 		return p.Red
@@ -3286,6 +3597,9 @@ func memberRowTooltip(m channels.Member, rt channels.MemberRuntime, p Palette) s
 		stateLabel = fmt.Sprintf(t("%s · 队列 %d", "%s · %d queued"), stateLabel, rt.Queued)
 	}
 	lines = append(lines, stateLabel)
+	if rt.State == channels.MemberQuota && !rt.UnavailableUntil.IsZero() {
+		lines = append(lines, fmt.Sprintf(t("预计可重试：%s", "Retry after: %s"), rt.UnavailableUntil.Local().Format("01-02 15:04")))
+	}
 	return strings.Join(lines, "\n")
 }
 
@@ -3297,6 +3611,8 @@ func memberStateBadge(state channels.MemberState, p Palette) (string, style.Colo
 		return t("待审批", "Approval"), p.Amber
 	case channels.MemberWaitingLock:
 		return t("等待目录锁", "Waiting lock"), p.Amber
+	case channels.MemberQuota:
+		return t("额度不足", "Quota exhausted"), p.Amber
 	case channels.MemberError:
 		return t("异常", "Error"), p.Red
 	default:

@@ -56,6 +56,8 @@ type TaskRoute struct {
 // Capability flags default to enabled (false means enabled) so existing
 // records and zero values keep all collaboration features on.
 type Collaboration struct {
+	DisableQuotaFailover     bool        `json:"disable_quota_failover,omitempty"`
+	QuotaFallbackMemberID    string      `json:"quota_fallback_member_id,omitempty"`
 	Instructions             string      `json:"instructions,omitempty"`
 	Mode                     string      `json:"mode,omitempty"`
 	Developer                string      `json:"developer,omitempty"`

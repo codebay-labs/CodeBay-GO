@@ -169,3 +169,46 @@ func TestDaemonHostedRelayDirectMCPAndSnapshot(t *testing.T) {
 		t.Fatal("expected broadcast channel events")
 	}
 }
+
+func TestDaemonQuotaWarningTriggersTakeover(t *testing.T) {
+	svc, err := New(Options{DBPath: filepath.Join(t.TempDir(), "channels.sqlite")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	d := &fakeDaemonDriver{}
+	svc.hub = channels.NewHub(svc.store, d, nil)
+	ch, err := svc.store.CreateChannel(channels.Channel{ProjectKey: "p", Name: "quota"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	dev, err := svc.store.AddMember(channels.Member{ChannelID: ch.ID, Handle: "dev", AgentKind: "antigravity", WorkDir: dir, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backup, err := svc.store.AddMember(channels.Member{ChannelID: ch.ID, Handle: "backup", AgentKind: "codex", WorkDir: dir, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	top := ch.Topics[0]
+	_, err = svc.hub.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "原任务", []string{dev.ID}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, ok := d.pop()
+	if !ok {
+		t.Fatal("no first turn")
+	}
+	svc.OnAgentEvent(protocol.EventAgentStatus, acpservice.StatusEvent{ID: first.SessionKey, ChannelAttempt: first.Attempt, Status: acpservice.StatusRunning})
+	svc.OnAgentEvent(protocol.EventAgentEntry, acpservice.EntryEvent{ID: first.SessionKey, ChannelAttempt: first.Attempt, Index: 0, Entry: acp.Entry{Kind: acp.EntryAgent, Text: "⚠️ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h10m32s."}})
+	svc.OnAgentEvent(protocol.EventAgentStatus, acpservice.StatusEvent{ID: first.SessionKey, ChannelAttempt: first.Attempt, Status: acpservice.StatusReady})
+	next, ok := d.pop()
+	if !ok || next.Member.ID != backup.ID || !strings.Contains(next.Prompt, "原任务") {
+		t.Fatal("daemon failed to hand off quota response")
+	}
+	snap, err := svc.RuntimeSnapshot()
+	if err != nil || snap.Topics[top.ID].Members[dev.ID].State != channels.MemberQuota {
+		t.Fatal("missing quota runtime", err, snap)
+	}
+}

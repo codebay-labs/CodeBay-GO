@@ -476,15 +476,16 @@ func (a *App) agentUserCard(tab *Tab, index int, entry acp.Entry) {
 	hovered := ui.NewSignal(false)
 	wrap.OnHover(hovered.Set)
 	wrap.Children(func() {
-		if entry.Text != "" {
+		userText := acp.StripNextHintInstruction(entry.Text)
+		if userText != "" {
 			ui.Show(hovered, func() {
 				ui.Row().Style(style.Gap(2), style.Padding(0, 0, 4, 0), style.Align(style.Center)).Children(func() {
 					a.agentFooterAction(t("复制", "Copy"), t("复制消息", "Copy message"), func() {
-						c.WriteClipboard(entry.Text)
+						c.WriteClipboard(userText)
 						a.agentSetNote(tab, t("已复制消息", "Message copied"))
 					})
 					a.agentFooterAction(t("重发", "Reuse"), t("填入输入框重新编辑发送", "Load into composer to edit and resend"), func() {
-						tab.agentDraft = entry.Text
+						tab.agentDraft = userText
 						tab.agentRefocus = true
 					})
 				})
@@ -496,12 +497,12 @@ func (a *App) agentUserCard(tab *Tab, index int, entry acp.Entry) {
 					a.agentImageRow(tab, index, 0, entry.Images)
 				})
 			}
-			if entry.Text != "" {
+			if userText != "" {
 				// MaxWidthPercent caps the shrink-to-fit floor: an unbreakable
 				// word (a long URL) otherwise widens the card past the column
 				// via its min-content width.
 				ui.Column().Style(style.MaxWidth(style.Percent(100)), style.Padding(8, 12), style.Radius(agentCardRadius), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.Hairline)).Children(func() {
-					ui.Text(entry.Text).Style(style.MaxWidth(style.Percent(100)), style.FontSize(agentBodyFont), style.TextColor(p.Ink)).Selectable()
+					ui.Text(userText).Style(style.MaxWidth(style.Percent(100)), style.FontSize(agentBodyFont), style.TextColor(p.Ink)).Selectable()
 				})
 			}
 			if len(entry.Attachments) > 0 {
@@ -563,14 +564,15 @@ func (a *App) agentMessageView(tab *Tab, index int, entry acp.Entry) {
 		},
 	}
 
+	displayText, _, _ := acp.ExtractNextHint(entry.Text, streaming)
 	// The agent's turn is flat markdown on the wash, spanning the reading
 	// column. While the last entry is actively streaming, markdown.Stream
 	// parses incrementally and smoothly reveals incoming tokens.
 	ui.Column().Style(style.AlignSelf(style.Start), style.Width(style.Fill), style.Gap(4)).Children(func() {
 		if streaming {
-			markdown.Stream(entry.Text, false, opts)
+			markdown.Stream(displayText, false, opts)
 		} else {
-			markdown.View(entry.Text, opts)
+			markdown.View(displayText, opts)
 		}
 		a.agentImageRow(tab, index, 0, entry.Images)
 		if streaming {
@@ -903,12 +905,13 @@ func (a *App) agentTurnFooter(tab *Tab, index int, entry acp.Entry) {
 					ui.Icon(svg).Style(style.Width(12), style.Height(12), style.TextColor(p.Muted))
 				}
 			})
+			cleanText := acp.StripNextHintTags(entry.Text)
 			button.OnClick(func() {
-				c.WriteClipboard(entry.Text)
+				c.WriteClipboard(cleanText)
 				a.agentSetNote(tab, t("已复制回复", "Reply copied"))
 			})
 			a.agentFooterAction(t("引用", "Quote"), t("引用此回复到输入框", "Quote this reply into the composer"), func() {
-				quote := quoteMarkdown(entry.Text)
+				quote := quoteMarkdown(cleanText)
 				if strings.TrimSpace(tab.agentDraft) != "" {
 					tab.agentDraft = quote + "\n\n" + tab.agentDraft
 				} else {

@@ -279,6 +279,7 @@ type MetaEvent struct {
 	Agents            []Activity         `json:"agents,omitempty"`
 	ImagePrompt       bool               `json:"image_prompt"`
 	MCPAttached       *bool              `json:"mcp_attached,omitempty"`
+	NextHint          string             `json:"next_hint,omitempty"`
 	AutoApprove       bool               `json:"auto_approve"`
 	PendingPermission *PendingPermission `json:"pending_permission,omitempty"`
 }
@@ -301,15 +302,21 @@ type ChangesEvent struct {
 }
 
 type pendingPermission struct {
-	id      int64
-	request acp.PermissionRequest
-	answer  chan string
+	answered bool
+	expires  time.Time
+	attempt  string
+	id       int64
+	request  acp.PermissionRequest
+	answer   chan string
 }
 
 type pendingElicitation struct {
-	id      int64
-	request acp.ElicitationRequest
-	answer  chan acp.ElicitationAnswer
+	answered bool
+	expires  time.Time
+	attempt  string
+	id       int64
+	request  acp.ElicitationRequest
+	answer   chan acp.ElicitationAnswer
 }
 
 const maxStderrLines = 200
@@ -346,6 +353,7 @@ type Session struct {
 	replaying      bool
 	titled         bool
 	titleSeeded    bool
+	nextHint       string
 	caps           acp.AgentCapabilities
 	config         []acp.ConfigOption
 	modes          []acp.ModeOption
@@ -600,6 +608,30 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 		}
 		sess.mu.Lock()
 		sess.replaying = false
+		if !sess.channelMember() {
+			var lastKind string
+			var lastHint string
+			for i := range sess.timeline.Entries {
+				e := &sess.timeline.Entries[i]
+				switch e.Kind {
+				case acp.EntryUser:
+					e.Text = acp.StripNextHintInstruction(e.Text)
+					lastKind = e.Kind
+				case acp.EntryAgent:
+					cleaned, hint, found := acp.ExtractNextHint(e.Text, false)
+					if found {
+						e.Text = cleaned
+						lastHint = hint
+					} else {
+						lastHint = ""
+					}
+					lastKind = e.Kind
+				}
+			}
+			if lastKind == acp.EntryAgent {
+				sess.nextHint = lastHint
+			}
+		}
 		sess.mu.Unlock()
 		s.emitSnapshot(sess)
 	}
@@ -659,6 +691,15 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	s.emitMeta(sess)
 
 	if p.Prompt != "" || len(p.Attachments) > 0 {
+		sess.mu.Lock()
+		cancelled := sess.closed || sess.cancelling
+		if sess.cancelling {
+			sess.cancelling = false
+		}
+		sess.mu.Unlock()
+		if cancelled {
+			return
+		}
 		if err := s.prompt(sess, PromptParams{ID: sess.id, ChannelAttempt: p.ChannelAttempt, ChannelTurn: p.ChannelTurn, Text: p.Prompt, Attachments: p.Attachments, TurnPolicies: p.TurnPolicies}); err != nil {
 			s.fail(sess, err.Error())
 		}
@@ -707,9 +748,14 @@ func (s *Service) onUpdate(sess *Session, u acp.Update) {
 	titleChanged := u.SessionUpdate == "session_info_update" && u.Title != ""
 	if u.SessionUpdate == "user_message_chunk" {
 		for _, c := range changes {
-			if e := sess.timeline.Entries[c.Index]; e.Kind == acp.EntryUser && sess.seedTitle(e.Text) {
-				titleChanged = true
-				break
+			if e := &sess.timeline.Entries[c.Index]; e.Kind == acp.EntryUser {
+				if !sess.channelMember() {
+					e.Text = acp.StripNextHintInstruction(e.Text)
+				}
+				if sess.seedTitle(e.Text) {
+					titleChanged = true
+					break
+				}
 			}
 		}
 	}
@@ -953,7 +999,8 @@ func (s *Service) onPermission(ctx context.Context, sess *Session, req acp.Permi
 		}
 	}
 	requestID := s.nextReq.Add(1)
-	pending := &pendingPermission{id: requestID, request: req, answer: make(chan string, 1)}
+	pending := &pendingPermission{expires: time.Now().Add(30 * time.Minute), id: requestID, request: req, answer: make(chan string, 1)}
+	pending.attempt = sess.channelAttempt
 	sess.requests = append(sess.requests, pending)
 	head := sess.requests[0]
 	pendingCount := len(sess.requests)
@@ -992,6 +1039,9 @@ func (s *Service) onPermission(ctx context.Context, sess *Session, req acp.Permi
 	}
 	sess.mu.Unlock()
 
+	if strings.HasPrefix(sess.id, "chan:") {
+		s.emit(protocol.EventChannelInputClosed, map[string]any{"id": sess.id, "request_id": requestID, "channel_attempt": pending.attempt})
+	}
 	if nextHead != nil {
 		s.emit(protocol.EventAgentRequest, RequestEvent{ChannelAttempt: sess.currentAttempt(),
 			ID: sess.id, RequestID: nextHead.id, Request: nextHead.request, Pending: nextCount,
@@ -1003,12 +1053,13 @@ func (s *Service) onPermission(ctx context.Context, sess *Session, req acp.Permi
 
 func (s *Service) onElicitation(ctx context.Context, sess *Session, req acp.ElicitationRequest) acp.ElicitationAnswer {
 	requestID := s.nextReq.Add(1)
-	pending := &pendingElicitation{id: requestID, request: req, answer: make(chan acp.ElicitationAnswer, 1)}
+	pending := &pendingElicitation{expires: time.Now().Add(30 * time.Minute), id: requestID, request: req, answer: make(chan acp.ElicitationAnswer, 1)}
 	sess.mu.Lock()
 	if sess.closed {
 		sess.mu.Unlock()
 		return acp.ElicitationAnswer{Action: "cancel"}
 	}
+	pending.attempt = sess.channelAttempt
 	sess.elicitations = append(sess.elicitations, pending)
 	head := sess.elicitations[0]
 	pendingCount := len(sess.elicitations)
@@ -1046,6 +1097,9 @@ func (s *Service) onElicitation(ctx context.Context, sess *Session, req acp.Elic
 	}
 	sess.mu.Unlock()
 
+	if strings.HasPrefix(sess.id, "chan:") {
+		s.emit(protocol.EventChannelInputClosed, map[string]any{"id": sess.id, "request_id": requestID, "channel_attempt": pending.attempt})
+	}
 	if nextHead != nil {
 		s.emit(protocol.EventAgentElicit, ElicitEvent{ChannelAttempt: sess.currentAttempt(),
 			ID: sess.id, RequestID: nextHead.id, Request: nextHead.request, Pending: nextCount,
@@ -1163,6 +1217,8 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 	sess.status = StatusRunning
 	sess.cancelling = false
 	sess.err = ""
+	hadNextHint := sess.nextHint != ""
+	sess.nextHint = ""
 	sess.turnBase = s.captureBase(cwd)
 	sess.turnChanges = nil
 	sess.turnAdded, sess.turnRemoved = 0, 0
@@ -1172,7 +1228,11 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 	var images []acp.Image
 	var blocks []acp.ContentBlock
 	if text != "" {
-		blocks = append(blocks, acp.ContentBlock{Type: "text", Text: text})
+		promptText := text
+		if !sess.channelMember() {
+			promptText = acp.AppendNextHintInstruction(text)
+		}
+		blocks = append(blocks, acp.ContentBlock{Type: "text", Text: promptText})
 	}
 	for _, att := range p.Attachments {
 		if att.Data != "" && imageOK {
@@ -1213,6 +1273,9 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 	entry := sess.timeline.Entries[index]
 	sess.mu.Unlock()
 	s.emit(protocol.EventAgentEntry, EntryEvent{ChannelAttempt: p.ChannelAttempt, ID: sess.id, Index: index, Entry: entry})
+	if hadNextHint {
+		s.emitMeta(sess)
+	}
 	s.emitAttemptStatus(sess, p.ChannelAttempt, "")
 
 	go func() {
@@ -1255,15 +1318,51 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 		// Stamp the turn's end and consumption so the timeline can draw its
 		// footer: the last entry gets the end time, the answer the tokens.
 		sess.mu.Lock()
+		var cleanedIdx = -1
+		var cleanedEntry acp.Entry
+		var emitHintMeta bool
+		if !sess.channelMember() {
+			var extracted string
+			for i := len(sess.timeline.Entries) - 1; i >= 0; i-- {
+				e := &sess.timeline.Entries[i]
+				if e.Kind == acp.EntryUser {
+					break
+				}
+				if e.Kind == acp.EntryAgent {
+					cleaned, hint, found := acp.ExtractNextHint(e.Text, false)
+					if found {
+						e.Text = cleaned
+						cleanedIdx = i
+						cleanedEntry = *e
+						extracted = hint
+					}
+					break
+				}
+			}
+			if sess.nextHint != extracted {
+				sess.nextHint = extracted
+				emitHintMeta = true
+			}
+		}
 		tokens, cost := sess.usage.Since(sess.turnUsage)
 		changes := sess.timeline.CloseTurn(tokens, cost)
 		entries := make([]acp.Entry, len(changes))
+		cleanedIncluded := false
 		for k, ch := range changes {
 			entries[k] = sess.timeline.Entries[ch.Index]
+			if ch.Index == cleanedIdx {
+				cleanedIncluded = true
+			}
 		}
 		sess.mu.Unlock()
+		if cleanedIdx >= 0 && !cleanedIncluded {
+			s.emit(protocol.EventAgentEntry, EntryEvent{ChannelAttempt: p.ChannelAttempt, ID: sess.id, Index: cleanedIdx, Entry: cleanedEntry})
+		}
 		for k, ch := range changes {
 			s.emit(protocol.EventAgentEntry, EntryEvent{ChannelAttempt: p.ChannelAttempt, ID: sess.id, Index: ch.Index, Entry: entries[k]})
+		}
+		if emitHintMeta {
+			s.emitMeta(sess)
 		}
 		s.reportChanges(sess)
 		s.applyPendingPermission(sess)
@@ -1911,22 +2010,19 @@ func (s *Service) Approve(_ context.Context, raw json.RawMessage) (any, error) {
 		return nil, protocol.Errorf(protocol.CodeInvalidParams, "no agent session %q", p.ID)
 	}
 	sess.mu.Lock()
-	var answer chan string
+	defer sess.mu.Unlock()
 	for _, item := range sess.requests {
-		if item.id == p.RequestID {
-			answer = item.answer
-			break
+		if item.id != p.RequestID || item.answered || sess.closed || (!item.expires.IsZero() && !time.Now().Before(item.expires)) || item.attempt != sess.channelAttempt {
+			continue
+		}
+		select {
+		case item.answer <- p.OptionID:
+			item.answered = true
+			return map[string]any{"id": p.ID}, nil
+		default:
 		}
 	}
-	sess.mu.Unlock()
-	if answer == nil {
-		return nil, protocol.Errorf(protocol.CodeInvalidParams, "no approval request %d", p.RequestID)
-	}
-	select {
-	case answer <- p.OptionID:
-	default:
-	}
-	return map[string]any{"id": p.ID}, nil
+	return nil, protocol.Errorf(protocol.CodeInvalidParams, "request %d is no longer pending", p.RequestID)
 }
 
 // Elicit answers a pending elicitation request of a session.
@@ -1939,27 +2035,24 @@ func (s *Service) Elicit(_ context.Context, raw json.RawMessage) (any, error) {
 	if sess == nil {
 		return nil, protocol.Errorf(protocol.CodeInvalidParams, "no agent session %q", p.ID)
 	}
-	sess.mu.Lock()
-	var answer chan acp.ElicitationAnswer
-	for _, item := range sess.elicitations {
-		if item.id == p.RequestID {
-			answer = item.answer
-			break
-		}
-	}
-	sess.mu.Unlock()
-	if answer == nil {
-		return nil, protocol.Errorf(protocol.CodeInvalidParams, "no elicitation request %d", p.RequestID)
-	}
 	action := p.Action
 	if action == "" {
 		action = "decline"
 	}
-	select {
-	case answer <- acp.ElicitationAnswer{Action: action, Content: p.Content}:
-	default:
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	for _, item := range sess.elicitations {
+		if item.id != p.RequestID || item.answered || sess.closed || (!item.expires.IsZero() && !time.Now().Before(item.expires)) || item.attempt != sess.channelAttempt {
+			continue
+		}
+		select {
+		case item.answer <- acp.ElicitationAnswer{Action: action, Content: p.Content}:
+			item.answered = true
+			return map[string]any{"id": p.ID}, nil
+		default:
+		}
 	}
-	return map[string]any{"id": p.ID}, nil
+	return nil, protocol.Errorf(protocol.CodeInvalidParams, "request %d is no longer pending", p.RequestID)
 }
 
 // Queue manages follow-up messages queued to run after the active turn.
@@ -2273,6 +2366,7 @@ func (s *Service) List(context.Context, json.RawMessage) (any, error) {
 			"jobs": sess.jobs, "agents": sess.agents,
 			"image_prompt":       sess.caps.PromptCapabilities.Image,
 			"auto_approve":       sess.autoApprove,
+			"next_hint":          sess.nextHint,
 			"pending_permission": sess.pendingPerm,
 			"changes":            sess.turnChanges,
 			"changes_added":      sess.turnAdded, "changes_removed": sess.turnRemoved,
@@ -2364,6 +2458,7 @@ func (s *Service) emitMeta(sess *Session) {
 		ID: sess.id, Config: sess.config, Modes: sess.modes, CurrentMode: sess.currentMode,
 		Usage: sess.usage, Commands: sess.commands, ImagePrompt: sess.caps.PromptCapabilities.Image,
 		MCPAttached: &mcpAttached,
+		NextHint:    sess.nextHint,
 		AutoApprove: sess.autoApprove, PendingPermission: clonePendingPerm(sess.pendingPerm),
 		Jobs: sess.jobs, Agents: sess.agents,
 	}

@@ -440,7 +440,7 @@ func (h *Hub) channelTool(remote string, t channelmcp.Ticket, c channelmcp.Call)
 				continue
 			}
 			state := h.MemberStatus(cid, topic, p.ID)
-			people = append(people, map[string]any{"id": p.ID, "name": p.Label(), "handle": p.Handle, "role": p.Role, "skill_count": len(p.RecommendedSkills()), "skill_mode": p.EffectiveSkillMode(), "state": state.State, "queued": state.Queued})
+			people = append(people, map[string]any{"id": p.ID, "name": p.Label(), "handle": p.Handle, "role": p.Role, "skill_count": len(p.RecommendedSkills()), "skill_mode": p.EffectiveSkillMode(), "state": state.State, "queued": state.Queued, "unavailable_until": state.UnavailableUntil})
 		}
 		return jsonResult(people)
 	case "workspace_get", "workspace_get_conclusion", "task_list":
@@ -575,7 +575,7 @@ func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c c
 		text = target.Label() + " · " + text
 	case "task_update", "task_complete", "verify_report":
 		assignment := w.Turn(a.ID)
-		if len(assignment.Requests) != 1 || assignment.Requests[0].Member != m.ID || assignment.Root != parent.Root {
+		if len(assignment.Requests) != 1 || w.assignmentOwner(assignment) != m.ID || assignment.Root != parent.Root {
 			return zero, errors.New("not your assignment")
 		}
 		r.Trigger = a.ID
@@ -640,13 +640,30 @@ type SharedTask struct {
 	Owner, Task, Status, Latest string
 }
 
+// assignmentOwner follows system-generated takeover metadata rather than
+// pretending that the original assignee reported completion.
+func (w Workspace) assignmentOwner(assignment WorkTurn) string {
+	if len(assignment.Requests) != 1 {
+		return ""
+	}
+	original := assignment.Requests[0].Member
+	owner := original
+	var latest int64
+	for _, turn := range w.Turns {
+		if turn.Trigger == assignment.ID && turn.ReassignedFrom == original && turn.ID > latest {
+			latest, owner = turn.ID, turn.Member
+		}
+	}
+	return owner
+}
+
 func (w Workspace) Tasks() []SharedTask {
 	tasks := []SharedTask{}
 	index := map[int64]int{}
 	for _, r := range w.Turns {
 		if len(r.Requests) == 1 && r.Action != "" {
 			index[r.ID] = len(tasks)
-			tasks = append(tasks, SharedTask{ID: r.ID, Root: r.Root, PatchID: r.PatchID, PatchVersion: r.PatchVersion, Owner: r.Requests[0].Member, Task: r.Requests[0].Text, Status: "assigned"})
+			tasks = append(tasks, SharedTask{ID: r.ID, Root: r.Root, PatchID: r.PatchID, PatchVersion: r.PatchVersion, Owner: w.assignmentOwner(r), Task: r.Requests[0].Text, Status: "assigned"})
 		}
 	}
 	for _, r := range w.Turns {

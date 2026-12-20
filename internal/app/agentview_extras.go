@@ -20,11 +20,11 @@ func exportThreadMarkdown(tab *Tab) string {
 		switch e.Kind {
 		case acp.EntryUser:
 			b.WriteString("## User\n\n")
-			b.WriteString(strings.TrimSpace(e.Text))
+			b.WriteString(strings.TrimSpace(acp.StripNextHintInstruction(e.Text)))
 			b.WriteString("\n\n")
 		case acp.EntryAgent:
 			b.WriteString("## Assistant\n\n")
-			b.WriteString(strings.TrimSpace(e.Text))
+			b.WriteString(strings.TrimSpace(acp.StripNextHintTags(e.Text)))
 			b.WriteString("\n\n")
 		case acp.EntryError:
 			b.WriteString("> **Error**: " + strings.TrimSpace(e.Text) + "\n\n")

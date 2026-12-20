@@ -20,6 +20,7 @@ const (
 	MemberNeedsInput  MemberState = "needs_input"
 	MemberWaitingLock MemberState = "waiting_lock"
 	MemberError       MemberState = "error"
+	MemberQuota       MemberState = "quota_exhausted"
 )
 
 // Label names a runtime state for the roster, so a member can tell whether the
@@ -34,12 +35,15 @@ func (s MemberState) Label() string {
 		return "等待目录锁"
 	case MemberError:
 		return "上次出错"
+	case MemberQuota:
+		return "额度不足，暂不可用"
 	}
 	return "空闲"
 }
 
 // MemberRuntime is the live snapshot of one member inside one topic.
 type MemberRuntime struct {
+	UnavailableUntil time.Time `json:",omitempty"`
 	State            MemberState
 	ActiveMsgID      int64
 	Queued           int
@@ -238,7 +242,11 @@ func (h *Hub) MemberStatus(channelID, topicID, memberID string) MemberRuntime {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	m := h.live[SessionKey(channelID, topicID, memberID)]
+	cooldown := h.store.quotaCooldown(memberID)
 	if m == nil {
+		if !cooldown.until.IsZero() {
+			return MemberRuntime{State: MemberQuota, LastError: cooldown.reason, UnavailableUntil: cooldown.until}
+		}
 		return MemberRuntime{State: MemberIdle}
 	}
 	queue := make([]QueuedMemberMessage, 0, len(m.queue))
@@ -265,6 +273,9 @@ func (h *Hub) MemberStatus(channelID, topicID, memberID string) MemberRuntime {
 		rt.ActiveTask = m.work.Task
 		rt.ToolCount = len(m.tools)
 		rt.ActiveTool = activeMemberToolSummary(m.tools)
+	}
+	if !cooldown.until.IsZero() && (rt.State == MemberIdle || rt.State == MemberError) {
+		rt.State, rt.LastError, rt.UnavailableUntil = MemberQuota, cooldown.reason, cooldown.until
 	}
 	return rt
 }
@@ -313,6 +324,9 @@ func (h *Hub) topicMemberStates(channelID, topicID string, members []Member) map
 	for _, m := range members {
 		if live := h.live[SessionKey(channelID, topicID, m.ID)]; live != nil {
 			out[m.ID] = live.state
+		}
+		if !h.store.quotaCooldown(m.ID).until.IsZero() && out[m.ID] != MemberRunning && out[m.ID] != MemberNeedsInput && out[m.ID] != MemberWaitingLock {
+			out[m.ID] = MemberQuota
 		}
 	}
 	return out
@@ -400,7 +414,7 @@ func (h *Hub) SendExternalMessage(ctx context.Context, in InboundMessage) (Messa
 		}
 		topicID = tid
 	}
-	return h.sendHumanMessage(ctx, in.ChannelID, topicID, SenderExternal, in.SenderID, in.SenderName, source, in.Text, nil, nil, false, 0)
+	return h.sendHumanMessage(ctx, in.ChannelID, topicID, SenderExternal, in.SenderID, in.SenderName, source, in.Text, in.Members, in.Images, false, 0)
 }
 
 func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, senderType SenderType, senderID, senderName, source, text string, explicitMemberIDs []string, images []acp.Image, immediate bool, replyTo int64) (Message, error) {
@@ -432,7 +446,16 @@ func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, s
 			return Message{}, ErrNotFound
 		}
 	}
-	targets, matchKind := h.withSkills(ch).ResolveUserTargets(text, explicitMemberIDs)
+	routeText := text
+	// An external handoff explicitly selects its new owner. Mentions copied from
+	// the original task must not also restart the unavailable member.
+	if senderType == SenderExternal && len(explicitMemberIDs) > 0 {
+		routeText = ""
+	}
+	targets, matchKind := h.withSkills(ch).ResolveUserTargets(routeText, explicitMemberIDs)
+	if routeText == "" && senderType == SenderExternal && len(explicitMemberIDs) > 0 && matchKind != "mention" {
+		return Message{}, ErrNotFound
+	}
 	var mentionHandles []string
 	if matchKind == "mention" {
 		mentionHandles = make([]string, 0, len(targets))
@@ -460,6 +483,7 @@ func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, s
 	}
 
 	// A new user message unpauses auto-relay for this topic's new chain.
+	_ = h.store.UpdateTopicNextHint(topicID, "")
 	h.mu.Lock()
 	h.paused[topicID] = false
 	h.mu.Unlock()
@@ -763,6 +787,13 @@ func (h *Hub) ResendMessage(ctx context.Context, channelID, topicID string, msgI
 	if target.Status != MessageError && target.Status != MessageCancelled {
 		return fmt.Errorf("channels: message %d is not retryable", msgID)
 	}
+	if w, err := h.store.Workspace(topicID); err == nil {
+		for _, turn := range w.Turns {
+			if turn.Replaces == msgID {
+				return fmt.Errorf("channels: message %d has already been handed off", msgID)
+			}
+		}
+	}
 	var src *Message
 	for i := idx - 1; i >= 0; i-- {
 		m := &msgs[i]
@@ -844,6 +875,7 @@ func (h *Hub) IsActiveAttempt(key, attempt string) bool {
 func (h *Hub) ResetTopicMember(channelID, topicID, memberID string) error {
 	key := SessionKey(channelID, topicID, memberID)
 	h.mu.Lock()
+	h.store.clearQuotaCooldown(memberID)
 	h.removeWaitersLocked(func(w dirWaiter) bool { return w.topicID == topicID && w.memberID == memberID })
 	wake := h.releaseWorkspaceLocked(key)
 	if m := h.live[key]; m != nil {
@@ -938,6 +970,7 @@ func (h *Hub) NotifyMemberEndpointChanged(channelID, memberID string) {
 	var topicIDs []string
 	var wake []dirWaiter
 	h.mu.Lock()
+	h.store.clearQuotaCooldown(memberID)
 	h.removeWaitersLocked(func(w dirWaiter) bool { return w.channelID == channelID && w.memberID == memberID })
 	for key := range h.live {
 		if strings.HasPrefix(key, prefix) && strings.HasSuffix(key, suffix) {
@@ -989,10 +1022,59 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		return fmt.Errorf("channels: member %s is unavailable", memberID)
 	}
 
+	if queuedMsg != nil && queuedMsg.quotaHandoff != nil {
+		q := queuedMsg.quotaHandoff
+		w, err := h.store.Workspace(topicID)
+		if err != nil {
+			return err
+		}
+		mode := ch.RelayMode(w.Mode)
+		if ch.Collaboration.DisableQuotaFailover || !ch.Collaboration.SharedChatEnabled() || mode == "direct" || topic.Status == TopicResolved || h.IsTopicPaused(topicID) ||
+			(ch.Collaboration.DecisionPauseEnabled() && w.stopped(q.work.Root)) || hop > ch.EffectiveMaxAutoHops() || mode == "once" && hop > 1 {
+			h.PostSystemNote(channelID, topicID, "自动接管已停止：话题状态或频道策略发生变化。")
+			return nil
+		}
+		if member.Remote != q.from.Remote || !sameDir(topic.EffectiveWorkDir(member), q.dir) ||
+			effectiveIsolationMode(ch, topic) == IsolationWorktree {
+			h.PostSystemNote(channelID, topicID, "自动接管已停止：工作区已发生变化。")
+			return nil
+		}
+		if wt, ok, err := h.store.GetTopicWorktree(topicID, memberID); err != nil || ok && wt.WorktreePath != "" && !sameDir(wt.WorktreePath, topic.EffectiveWorkDir(member)) {
+			h.PostSystemNote(channelID, topicID, "自动接管已停止：接管成员使用了独立工作区。")
+			return nil
+		}
+	}
 	key := SessionKey(channelID, topicID, memberID)
 	rosterVer := h.store.ChannelRosterVersion(channelID)
 
 	h.mu.Lock()
+	cooldown := h.store.quotaCooldown(memberID)
+	if !cooldown.until.IsZero() && reuseMsgID == 0 {
+		h.mu.Unlock()
+		w, err := h.store.Workspace(topicID)
+		if err != nil {
+			return err
+		}
+		work := turnWork(topic, w, member, hop, queuedMsg, "")
+		if !h.tryQuotaHandoff(ctx, ch, topic, member, work, queuedMsg, 0, "", "", nil, nil) {
+			// No candidate: persist a retryable failure instead of leaving the
+			// owner's assignment indefinitely waiting for a response.
+			if queuedMsg != nil {
+				failed, err := h.store.AppendMessage(Message{ChannelID: channelID, TopicID: topicID, TriggerID: work.Trigger, SenderType: SenderMember, SenderID: memberID, SenderName: member.Label(), SenderHandle: member.Handle, SenderKind: member.AgentKind, SenderRemote: member.Remote, Status: MessageStreaming, Hop: hop})
+				if err != nil {
+					return err
+				}
+				work.ID, work.Status, work.Summary = failed.ID, MessageError, brief(cooldown.reason, 160)
+				_ = h.store.startWork(work)
+				failed.Status, failed.Error = MessageError, cooldown.reason
+				if err := h.store.UpdateMessage(failed); err != nil {
+					return err
+				}
+				h.notify(channelID, topicID)
+			}
+		}
+		return nil
+	}
 	live := h.live[key]
 	if live == nil {
 		live = &memberLive{state: MemberIdle, mcpAttached: true}
@@ -1019,6 +1101,10 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		}
 		h.notify(channelID, topicID)
 		return nil
+	}
+
+	if reuseMsgID > 0 {
+		h.store.clearQuotaCooldown(memberID)
 	}
 
 	scope := ch.Collaboration.scope()
@@ -1060,28 +1146,13 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		h.FailAttempt(channelID, topicID, memberID, attempt, err.Error())
 		return err
 	}
-	work := WorkTurn{Group: attempt, Member: memberID, Author: member.Label(), Hop: hop, Status: MessageStreaming}
-	if queuedMsg != nil {
-		work.Trigger = queuedMsg.ID
-		work.Root = queuedMsg.ID
-		work.Task = brief(queuedMsg.Text, 180)
-		work.ReadOnly = w.Scope[work.Root]
-		if queuedMsg.SenderType == SenderMember {
-			parent := w.Turn(queuedMsg.ID)
-			work.Root = parent.Root
-			work.ReadOnly = parent.ReadOnly
-			for _, q := range parent.Requests {
-				if q.Member == memberID {
-					work.Task = q.Text
-				}
-			}
+	work := turnWork(topic, w, member, hop, queuedMsg, attempt)
+	if reuseMsgID > 0 {
+		prior := w.Turn(reuseMsgID)
+		if prior.ReassignedFrom != "" {
+			work.Root, work.Trigger, work.Task, work.ReadOnly = prior.Root, prior.Trigger, prior.Task, prior.ReadOnly || work.ReadOnly
+			work.Failovers, work.Replaces, work.ReassignedFrom = prior.Failovers, prior.Replaces, prior.ReassignedFrom
 		}
-	}
-	switch topic.ExecMode {
-	case "read_only":
-		work.ReadOnly = true
-	case "normal":
-		work.ReadOnly = false
 	}
 	if reset {
 		resumeSessionID = ""
@@ -1089,7 +1160,11 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	var delta []Message
 	var seq int64
 	if ch.Collaboration.SharedChatEnabled() {
-		delta, seq, err = h.store.memberDelta(topicID, memberID, work.Trigger, work.Root, ch.Collaboration)
+		deltaTrigger := work.Trigger
+		if queuedMsg != nil && queuedMsg.quotaHandoff != nil && queuedMsg.quotaHandoff.work.Trigger > 0 {
+			deltaTrigger = queuedMsg.quotaHandoff.work.Trigger
+		}
+		delta, seq, err = h.store.memberDelta(topicID, memberID, deltaTrigger, work.Root, ch.Collaboration)
 	} else if queuedMsg != nil && queuedMsg.SenderType != SenderMember {
 		delta = []Message{*queuedMsg}
 	}
@@ -1118,6 +1193,18 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	}
 	ch.Collaboration.Mode = ch.RelayMode(w.Mode)
 	extra := w.shared(ch.Collaboration).context(ch, work, filtered, mcpAttached, injectProtocol)
+	if queuedMsg != nil && queuedMsg.quotaHandoff != nil {
+		extra += queuedMsg.quotaHandoff.prompt()
+	}
+	var cooling []string
+	for _, candidate := range ch.Members {
+		if candidate.Enabled && !h.store.quotaCooldown(candidate.ID).until.IsZero() {
+			cooling = append(cooling, "@"+candidate.Label())
+		}
+	}
+	if len(cooling) > 0 {
+		extra += "\n[成员可用性] 以下成员模型额度不足，暂勿派发任务：" + strings.Join(cooling, "、") + "。\n"
+	}
 	if includeRoster && h.store != nil {
 		if items, kerr := h.store.ListChannelKnowledge(ch.ID, true); kerr == nil {
 			if block := FormatKnowledgePrompt(items, 8, 1200); block != "" {
@@ -1164,7 +1251,11 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		extra += "\n[查阅结果，仅供参考，继续处理用户任务]\n" + found
 	}
 	var placeholder Message
-	claim := h.acquireWorkspace(ctx, ch, topic, member, key, work.ReadOnly)
+	claimTopic := topic
+	if queuedMsg != nil && queuedMsg.quotaHandoff != nil && effectiveIsolationMode(ch, topic) != IsolationShared {
+		claimTopic.IsolationMode = IsolationLease
+	}
+	claim := h.acquireWorkspace(ctx, ch, claimTopic, member, key, work.ReadOnly)
 	if claim.waiting {
 		h.mu.Lock()
 		if cur := h.live[key]; cur == live && cur.attempt == attempt {
@@ -1190,12 +1281,8 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		placeholder = Message{ID: reuseMsgID, Status: MessageStreaming}
 		err = h.store.UpdateMessage(placeholder)
 	} else {
-		var triggerID int64
-		if queuedMsg != nil {
-			triggerID = queuedMsg.ID
-		}
 		placeholder, err = h.store.AppendMessage(Message{
-			TriggerID:    triggerID,
+			TriggerID:    work.Trigger,
 			ChannelID:    channelID,
 			TopicID:      topicID,
 			SenderType:   SenderMember,
@@ -1228,6 +1315,9 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		return nil
 	} else {
 		cur.activeMsgID = placeholder.ID
+		if queuedMsg != nil && queuedMsg.quotaHandoff != nil {
+			cur.deferred = append(cur.deferred, queuedMsg.quotaHandoff.deferred...)
+		}
 		cur.seq, cur.seen, cur.work, cur.started = seq, maxSeen, work, time.Now()
 		cur.injectedRoster = rosterVer
 		cur.injectedMember = member.ConfigVersion
@@ -1405,6 +1495,7 @@ func (h *Hub) OnStreamText(channelID, topicID, memberID, chunk string, replace b
 	rawText := m.streamText.String()
 	tools := append([]ToolSummary(nil), m.tools...)
 	cleaned, autoTitle, autoKind, foundMeta := ExtractTopicMetaTag(rawText)
+	cleaned, _, _ = acp.ExtractNextHint(cleaned, true)
 	m.lastCleaned = cleaned
 	h.scheduleStreamFlushLocked(key, m)
 	h.mu.Unlock()
@@ -1450,6 +1541,7 @@ func (h *Hub) OnToolUpdate(channelID, topicID, memberID string, tool ToolSummary
 	rawText := m.streamText.String()
 	tools := append([]ToolSummary(nil), m.tools...)
 	cleaned, autoTitle, autoKind, foundMeta := ExtractTopicMetaTag(rawText)
+	cleaned, _, _ = acp.ExtractNextHint(cleaned, true)
 	m.lastCleaned = cleaned
 	h.scheduleStreamFlushLocked(key, m)
 	h.mu.Unlock()
@@ -1498,7 +1590,13 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 	if strings.TrimSpace(finalText) == "" {
 		finalText = m.streamText.String()
 	}
+	if warning := quotaReplyError(finalText); warning != "" && !m.interrupting {
+		h.mu.Unlock()
+		h.failAttempt(channelID, topicID, memberID, attempt, warning, &finalText)
+		return
+	}
 	cleanedFinal, autoTitle, autoKind, foundMeta := ExtractTopicMetaTag(finalText)
+	cleanedFinal, nextHint, foundHint := acp.ExtractNextHint(cleanedFinal, false)
 	finalText = strings.TrimSpace(cleanedFinal)
 	tools := append([]ToolSummary(nil), m.tools...)
 	work, seq, seen := m.work, m.seq, m.seen
@@ -1617,6 +1715,14 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 	}
 	h.mu.Unlock()
 	h.finishMu.Unlock()
+	if !interrupted && len(targets) == 0 && len(deferred) == 0 {
+		if foundHint && nextHint != "" {
+			_ = h.store.UpdateTopicNextHint(topicID, nextHint)
+		} else {
+			_ = h.store.UpdateTopicNextHint(topicID, "")
+		}
+		h.emitEvent(ChangeEvent{Kind: ChangeMeta, ChannelID: channelID, TopicID: topicID})
+	}
 	for _, adapter := range adapters {
 		_ = adapter.Push(ctx, OutboundEvent{ChannelID: channelID, TopicID: topicID, Message: doneMsg})
 	}
@@ -1667,6 +1773,10 @@ func (h *Hub) OnTurnError(channelID, topicID, memberID, errMsg string) {
 }
 
 func (h *Hub) FailAttempt(channelID, topicID, memberID, attempt, errMsg string) {
+	h.failAttempt(channelID, topicID, memberID, attempt, errMsg, nil)
+}
+
+func (h *Hub) failAttempt(channelID, topicID, memberID, attempt, errMsg string, finalText *string) {
 	key := SessionKey(channelID, topicID, memberID)
 	h.mu.Lock()
 	m := h.live[key]
@@ -1685,6 +1795,21 @@ func (h *Hub) FailAttempt(channelID, topicID, memberID, attempt, errMsg string) 
 	failed.Millis = time.Since(m.started).Milliseconds()
 	failed.Tools = len(m.tools)
 	partial = m.streamText.String()
+	isQuota := quotaFailure(errMsg) && !m.interrupting
+	if finalText != nil {
+		partial = strings.TrimSpace(strings.TrimSuffix(*finalText, errMsg))
+	}
+	if isQuota {
+		failed.Summary = brief(errMsg, 160)
+	}
+	var queued []queuedTrigger
+	var deferred []deferredDispatch
+	dir := m.effectiveWorkDir
+	if isQuota {
+		h.store.setQuotaCooldown(memberID, errMsg)
+		queued = append(queued, m.queue...)
+		deferred = append(deferred, m.deferred...)
+	}
 	tools = append([]ToolSummary(nil), m.tools...)
 	stopStreamFlushLocked(m)
 	m.activeMsgID = 0
@@ -1723,6 +1848,22 @@ func (h *Hub) FailAttempt(channelID, topicID, memberID, attempt, errMsg string) 
 		})
 	}
 	h.wakeDirWaiters(wake)
+	if isQuota {
+		ch, chErr := h.store.GetChannel(channelID)
+		topic, topicErr := h.store.GetTopic(topicID)
+		if from, ok := ch.MemberByID(memberID); ok && chErr == nil && topicErr == nil {
+			var msg *Message
+			if msgID > 0 {
+				msg = &Message{ID: msgID, ChannelID: channelID, TopicID: topicID, SenderType: SenderMember, SenderID: memberID, SenderName: from.Label(), Status: MessageError, Text: partial, Hop: failed.Hop}
+			}
+			ctx := context.Background()
+			h.tryQuotaHandoff(ctx, ch, topic, from, failed, msg, msgID, dir, partial, tools, deferred)
+			for _, q := range queued {
+				h.triggerMemberWith(ctx, channelID, topicID, memberID, q.hop, q.msg, false)
+			}
+		}
+		h.notify(channelID, "")
+	}
 	h.notify(channelID, topicID)
 }
 

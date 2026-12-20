@@ -15,7 +15,7 @@ func settingsPageTester(t *testing.T, page string, values map[string]any) (*App,
 	state := New()
 	state.settingsValues = values
 	state.OpenSettingsPageForRender(settingsPageIndex(page))
-	tt := ui.NewTester(state.SettingsViewForRender(), 1060, 720)
+	tt := ui.NewTester(bindTestView(state, state.SettingsViewForRender()), 1060, 720)
 	tt.Frame()
 	return state, tt
 }
@@ -107,7 +107,7 @@ func TestLSPSettingsSearchFiltersTheList(t *testing.T) {
 }
 
 func TestSettingsInputsKeepUsableWidths(t *testing.T) {
-	for _, page := range []string{"general", "agents", "terminal", "editor", "lsp", "notifications", "ai", "projects", "advanced"} {
+	for _, page := range []string{"general", "agents", "terminal", "editor", "lsp", "notifications", "im", "ai", "projects", "advanced"} {
 		_, tt := settingsPageTester(t, page, map[string]any{})
 		for _, info := range tt.AccessAll() {
 			if info.Role != ui.RoleTextField {

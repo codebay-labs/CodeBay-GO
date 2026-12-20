@@ -12,6 +12,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/launch"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 func (a *App) openCreateChannelModal(projectKey string) {
@@ -239,6 +240,7 @@ func (a *App) channelsModals() {
 			agentInstalls: installs.String(), skillMode: st.memSkillMode,
 		}
 	}, a.channelsModalContent)
+	a.feishuTopicModal()
 }
 func (a *App) channelsModalContent() {
 	st := a.channels
@@ -822,7 +824,16 @@ func (a *App) commitMemberModal() bool {
 		a.pushMemberSettings(old, updated)
 	}
 	if old.Enabled && !updated.Enabled {
-		if st.hub != nil {
+		if st.daemonBacked && a.agentRPC != nil {
+			client := a.agentRPC
+			go func() {
+				_ = client.callRPC(protocol.MethodChannelsMemberUpdate, updated, nil)
+				a.post(func() {
+					a.refreshDaemonRuntime()
+					a.refreshChannelsCache(updated.ChannelID, st.activeTopicID)
+				})
+			}()
+		} else if st.hub != nil {
 			st.hub.CancelMemberAllTopics(updated.ChannelID, updated.ID)
 		}
 		a.removeMemberFromAllDraftMentions(updated.ID)

@@ -325,6 +325,8 @@ func (a *App) takeComposerMessage(tab *Tab) (string, []agentAttachment, bool) {
 	tab.agentAttachments = nil
 	tab.agentPasted = nil
 	tab.agentSlashCmd = ""
+	tab.agentNextHint = ""
+	tab.agentDismissedNextHint = ""
 	return text, atts, true
 }
 
@@ -1633,6 +1635,7 @@ func (a *App) syncAgentTabsFrom(client *agentClient, host string) {
 			Commands        []acp.Command                 `json:"commands"`
 			ImagePrompt     bool                          `json:"image_prompt"`
 			AutoApprove     bool                          `json:"auto_approve"`
+			NextHint        string                        `json:"next_hint"`
 			PendingPerm     *acpservice.PendingPermission `json:"pending_permission"`
 			Changes         []acpservice.FileStat         `json:"changes"`
 			ChangesAdded    int                           `json:"changes_added"`
@@ -1711,6 +1714,7 @@ func (a *App) syncAgentTabsFrom(client *agentClient, host string) {
 			tab.agentCommands = s.Commands
 			tab.agentImagePrompt = s.ImagePrompt
 			tab.agentAutoApprove = s.AutoApprove
+			tab.agentNextHint = s.NextHint
 			tab.agentPendingPerm = s.PendingPerm
 			tab.agentChanges = s.Changes
 			tab.agentChangesAdded = s.ChangesAdded
@@ -2099,6 +2103,12 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 		}
 		tab.agentImagePrompt = e.ImagePrompt
 		tab.agentAutoApprove = e.AutoApprove
+		if tab.agentNextHint != e.NextHint {
+			tab.agentNextHint = e.NextHint
+			if e.NextHint == "" || tab.agentDismissedNextHint != e.NextHint {
+				tab.agentDismissedNextHint = ""
+			}
+		}
 		tab.agentPendingPerm = e.PendingPermission
 		tab.agentJobs = e.Jobs
 		tab.agentAgents = e.Agents

@@ -481,6 +481,13 @@ func (d *daemonDriver) OnAgentEvent(kind string, payload any) {
 				}
 			}
 			turnErr := strings.TrimSpace(e.Error)
+			if turnErr == "" {
+				for i := max(0, s.turnBase); i < len(s.entries); i++ {
+					if entry := s.entries[i]; entry.Kind == acp.EntryError && strings.TrimSpace(entry.Text) != "" {
+						turnErr = strings.TrimSpace(turnErr + "\n" + entry.Text)
+					}
+				}
+			}
 			d.mu.Unlock()
 			if turnErr != "" {
 				hub.FailAttempt(chID, topicID, memID, head.Attempt, turnErr)

@@ -333,6 +333,9 @@ func buildTurnPrompt(ch Channel, topic Topic, self Member, delta []Message, stat
 			b.WriteString("5. 这是本话题的首条消息，请在回复最开头单独输出一行标签供系统自动更新话题标题和分类（该行会自动隐藏，不会显示给用户）：\n")
 			b.WriteString("   [[topic:类型|6-14字精炼标题]]\n")
 			b.WriteString("   类型只能是 feature（需求）、bug（故障/修复）、investigate（排查/查数）、general（常规）之一，例如：[[topic:investigate|排查测试库订单超时]]\n")
+			b.WriteString("6. 回复末尾可附单独一行隐藏标签 [[next:8-28字建议用户下一步直接发送的指令]]（该行会自动隐藏，不会显示在消息卡片中；若正在派发下游成员或无需下一步建议则省略）。\n")
+		} else {
+			b.WriteString("5. 回复末尾可附单独一行隐藏标签 [[next:8-28字建议用户下一步直接发送的指令]]（该行会自动隐藏，不会显示在消息卡片中；若正在派发下游成员或无需下一步建议则省略）。\n")
 		}
 		b.WriteString("\n---\n\n")
 	} else {
@@ -385,6 +388,9 @@ func buildTurnPrompt(ch Channel, topic Topic, self Member, delta []Message, stat
 		fmt.Fprintf(&b, "请以 %s 的身份只处理本轮触发任务，其他消息仅供参考。涉及调查时请按协作协议记录新增证据并用单独一行 [[结论:一句话]] 汇总。", self.Label())
 	} else {
 		fmt.Fprintf(&b, "请以 %s 的身份响应本轮任务。", self.Label())
+	}
+	if !includeRoster {
+		b.WriteString(" 如需在输入框提示用户下一步操作，可在回复末尾附隐藏行 [[next:建议输入]]（正在派发下游或无需建议时省略）。")
 	}
 	return b.String()
 }

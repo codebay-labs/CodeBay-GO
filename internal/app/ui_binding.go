@@ -19,9 +19,29 @@ func bindUI[T comparable](p *T) *ui.Signal[T] {
 	return v
 }
 
+// bindStringUI tracks a derived string on every frame so mounted controls such
+// as Placeholder update reactively without remounting or dropping focus.
+func bindStringUI(read func() string) *ui.Signal[string] {
+	v := ui.NewSignal(read())
+	ui.OnFrame(func(ui.Frame) bool {
+		if next := read(); next != v.Peek() {
+			v.Set(next)
+		}
+		return true
+	})
+	return v
+}
+
 func modalUI(open *bool, body func()) {
 	shown := bindUI(open)
 	ui.Dialog(shown, func(ui.Element) { body() })
+}
+
+type listHandle interface {
+	Visible() (int, int)
+	AtEnd() bool
+	ScrollToEnd()
+	ScrollTo(int, style.Alignment, ...ui.Animation)
 }
 
 type listStateUI struct {
@@ -29,7 +49,7 @@ type listStateUI struct {
 	Key             func(int) any
 	FollowEnd       bool
 	FollowAnimation *ui.Animation
-	view            *ui.ListElement[int, any]
+	view            listHandle
 }
 
 func (s *listStateUI) Visible() (int, int) {

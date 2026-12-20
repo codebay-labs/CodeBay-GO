@@ -33,6 +33,19 @@ func (st *channelsState) timelineMessages(topic string) []channels.Message {
 	return st.messages[topic]
 }
 
+func (a *App) redrawChannelTimeline(target int64) {
+	st := a.channels
+	if st == nil {
+		return
+	}
+	st.scrollTarget = target
+	st.revision++
+	a.syncChannelTimeline()
+	if st.updates != nil {
+		st.updates.Set(st.revision)
+	}
+}
+
 func (st *channelsState) redrawTimeline(target int64) {
 	st.scrollTarget = target
 	st.revision++
@@ -57,7 +70,7 @@ func (a *App) pageChannelHistory(topic string, anchor int64, forward bool) {
 	if forward {
 		target = page[0].ID
 	}
-	st.redrawTimeline(target)
+	a.redrawChannelTimeline(target)
 }
 
 func (a *App) channelHistoryBar(topic string) {
@@ -71,7 +84,7 @@ func (a *App) channelHistoryBar(topic string) {
 			ui.Button(t("较新消息", "Newer")).OnClick(func() { a.pageChannelHistory(topic, h.page[len(h.page)-1].ID+1, true) })
 		}
 		ui.Spacer()
-		ui.Button(t("回到最新", "Latest")).OnClick(func() { st.history = channelHistory{}; st.highlightMsgID = 0; st.redrawTimeline(0) })
+		ui.Button(t("回到最新", "Latest")).OnClick(func() { st.history = channelHistory{}; st.highlightMsgID = 0; a.redrawChannelTimeline(0) })
 	})
 }
 
@@ -100,7 +113,7 @@ func (a *App) jumpToChannelMessage(topic string, id int64) bool {
 		}
 	}
 	st.highlightMsgID = id
-	st.redrawTimeline(id)
+	a.redrawChannelTimeline(id)
 	return true
 }
 

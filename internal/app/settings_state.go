@@ -17,6 +17,10 @@ func (p settingsPageSpec) title() string { return t(p.zh, p.en) }
 
 // settingsPageIndex is the page with key, or the first page when unknown.
 func settingsPageIndex(key string) int {
+	// Preserve links from older builds.
+	if key == "feishu" {
+		key = "im"
+	}
 	for i, page := range settingsPages {
 		if page.key == key {
 			return i
@@ -33,6 +37,7 @@ var settingsPages = []settingsPageSpec{
 	{"editor", "编辑器", "Editor"},
 	{"lsp", "语言服务", "Language Servers"},
 	{"notifications", "通知", "Notifications"},
+	{"im", "IM 设置", "IM Settings"},
 	{"ai", "AI", "AI"},
 	{"projects", "项目", "Projects"},
 	{"advanced", "高级", "Advanced"},

@@ -1314,3 +1314,106 @@ func TestMemberAvatarRoundTrip(t *testing.T) {
 		t.Fatal("lost session", err)
 	}
 }
+
+func TestTopicNextHintLifecycle(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	drv := &fakeDriver{}
+	hub := NewHub(st, drv, nil)
+
+	ch, err := st.CreateChannel(Channel{ProjectKey: "p", Name: "提示群"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	top := ch.Topics[0]
+	dev, err := st.AddMember(Member{
+		ChannelID: ch.ID, Handle: "dev", DisplayName: "开发主力",
+		AgentKind: "claudeCode", WorkDir: "/tmp/dev", Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := st.AddMember(Member{
+		ChannelID: ch.ID, Handle: "qa", DisplayName: "测试",
+		AgentKind: "claudeCode", WorkDir: "/tmp/qa", Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch.LeadMemberID = dev.ID
+	if _, err := st.UpdateChannel(ch); err != nil {
+		t.Fatal(err)
+	}
+
+	var deltas []string
+	var metaCount int
+	hub.SetOnEvent(func(ev ChangeEvent) {
+		if ev.Kind == ChangeStreamDelta {
+			deltas = append(deltas, ev.Text)
+		} else if ev.Kind == ChangeMeta && ev.TopicID == top.ID {
+			metaCount++
+		}
+	})
+
+	if _, err := hub.SendUserMessage(ctx, ch.ID, top.ID, "实现登录功能"); err != nil {
+		t.Fatal(err)
+	}
+	req, ok := drv.pop()
+	if !ok || !strings.Contains(req.Prompt, "[[next:") {
+		t.Fatalf("first turn prompt missing [[next:...]] hint instruction: %s", req.Prompt)
+	}
+
+	hub.OnStreamText(ch.ID, top.ID, dev.ID, "已经实现登录接口。\n[[next:运行登录", true)
+	if len(deltas) == 0 || strings.Contains(deltas[len(deltas)-1], "[[next:") {
+		t.Fatalf("streaming delta leaked partial next hint: %q", deltas)
+	}
+
+	hub.OnTurnDone(ctx, ch.ID, top.ID, dev.ID, "已经实现登录接口。\n[[next:运行登录单测并构建应用]]")
+	gotTop, err := st.GetTopic(top.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotTop.NextHint != "运行登录单测并构建应用" {
+		t.Fatalf("topic next_hint = %q, want 运行登录单测并构建应用", gotTop.NextHint)
+	}
+	list, err := st.ListChannels()
+	if err != nil || len(list) == 0 || list[0].Topics[0].NextHint != "运行登录单测并构建应用" {
+		t.Fatalf("ListChannels next_hint missing: %+v err=%v", list, err)
+	}
+	msgs, err := st.ListTopicMessages(top.ID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := msgs[len(msgs)-1]
+	if strings.Contains(last.Text, "[[next:") || !strings.Contains(last.Text, "已经实现登录接口") {
+		t.Fatalf("stored message should hide [[next:...]] tag: %q", last.Text)
+	}
+	if metaCount == 0 {
+		t.Fatalf("expected ChangeMeta event after updating topic next_hint")
+	}
+
+	// Next user message clears stale hint immediately.
+	if _, err := hub.SendUserMessage(ctx, ch.ID, top.ID, "继续"); err != nil {
+		t.Fatal(err)
+	}
+	if cleared, _ := st.GetTopic(top.ID); cleared.NextHint != "" {
+		t.Fatalf("user message should clear stale next_hint, got %q", cleared.NextHint)
+	}
+
+	// When handing off to downstream peer, do not overwrite topic next_hint early.
+	hub.OnTurnDone(ctx, ch.ID, top.ID, dev.ID, "我已改完。\n[[请求:@"+peer.Handle+" 帮忙验证]]\n[[next:不要提前写入的提示]]")
+	if handed, _ := st.GetTopic(top.ID); handed.NextHint != "" {
+		t.Fatalf("relay turn should not persist next_hint, got %q", handed.NextHint)
+	}
+
+	// ClearTopicMessages resets next_hint.
+	if err := st.UpdateTopicNextHint(top.ID, "临时提示"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ClearTopicMessages(top.ID); err != nil {
+		t.Fatal(err)
+	}
+	if cleared, _ := st.GetTopic(top.ID); cleared.NextHint != "" {
+		t.Fatalf("ClearTopicMessages should reset next_hint, got %q", cleared.NextHint)
+	}
+}

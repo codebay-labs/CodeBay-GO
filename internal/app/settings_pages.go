@@ -283,6 +283,9 @@ func (a *App) settingsNotificationsPage(writeErr *string) {
 		a.settingsPageHeader(t("通知", "Notifications"),
 			t("会话需要你审批、提问、完成或出错时如何提醒", "How sessions alert you when they need approval, ask, finish or fail"), nil)
 		a.settingsCard(func() {
+			a.settingsRow(t("IM 设置", "IM Settings"), t("在飞书中接收通知、处理审批和追问", "Receive notifications and respond to approvals and questions in Feishu"), func() {
+				a.settingsSmallButton(t("前往设置", "Open IM settings"), "plain").OnClick(func() { a.navigateSettingsPage(settingsPageIndex("im")) })
+			})
 			a.settingsToggle(t("启用通知", "Enable Notifications"),
 				t("会话在后台需要审批、提问、完成或出错时提醒", "Alerts when a background session needs approval, asks a question, finishes, or fails"),
 				[]string{"notifications", "isEnabled"}, true, writeErr)

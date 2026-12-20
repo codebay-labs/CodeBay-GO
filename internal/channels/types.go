@@ -136,6 +136,7 @@ type Topic struct {
 	Verify           Verify            `json:"verify"`
 	IsolationMode    IsolationMode     `json:"isolation_mode,omitempty"`
 	ExecMode         string            `json:"exec_mode,omitempty"` // "" auto, "read_only", "normal"
+	NextHint         string            `json:"next_hint,omitempty"`
 	WorkDirOverrides map[string]string `json:"workdir_overrides,omitempty"`
 	CreatedAt        time.Time         `json:"created_at"`
 	UpdatedAt        time.Time         `json:"updated_at"`
@@ -312,6 +313,7 @@ type ToolSummary struct {
 
 // Message is one timeline entry inside a channel topic.
 type Message struct {
+	quotaHandoff *quotaHandoff // Runtime-only handoff context; persisted by the receiving WorkTurn.
 	// TriggerID links a reply to the exact message that started the turn.
 	TriggerID    int64         `json:"trigger_id,omitempty"`
 	ID           int64         `json:"id"`
@@ -354,6 +356,8 @@ type ExternalBinding struct {
 // InboundMessage is a normalized external message accepted by Hub via a
 // ChannelAdapter.
 type InboundMessage struct {
+	Images     []acp.Image
+	Members    []string
 	ChannelID  string
 	TopicID    string
 	Source     string

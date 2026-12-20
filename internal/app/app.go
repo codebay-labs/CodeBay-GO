@@ -108,6 +108,7 @@ type App struct {
 	// not reset the dock under the user.
 	modeFace       [5]int
 	channels       *channelsState
+	feishu         *feishuUIState
 	draft          string
 	draftSignal    *ui.Signal[string]
 	draftAgent     string
@@ -615,6 +616,7 @@ func (a *App) Quit() {
 func (a *App) QuitEnding() {
 	a.readyToQuit = true
 	a.stopLSP()
+	a.stopFeishuTimers()
 	a.closeChannels()
 	a.closeRemotes()
 	_ = a.remoteCache.Close()
@@ -629,7 +631,9 @@ func (a *App) daemonKeepsSessions() bool { return a.daemon != nil }
 func (a *App) initDaemon() {
 	socket := paths.DaemonSocket()
 	probe := probeDaemon(socket)
-	if probe.running && !probe.acp {
+	if probe.legacyFeishu {
+		stopIdleDaemon(socket)
+	} else if probe.running && !probe.acp {
 		// The default socket belongs to an older daemon that lacks methods
 		// this build requires. Retire it if idle so this build can own the
 		// default socket; if it still holds active sessions, isolate onto a

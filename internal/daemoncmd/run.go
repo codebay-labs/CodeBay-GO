@@ -425,12 +425,13 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	}
 
 	if chSvc, err := channelsapi.New(channelsapi.Options{
-		DBPath:    paths.ChannelsDB(),
-		Agents:    h.agents,
-		GitRead:   gitReads,
-		GitWrite:  gitWrites,
-		Settings:  settingsStore,
-		Broadcast: h.broadcast,
+		DBPath:     paths.ChannelsDB(),
+		FeishuPath: paths.ChannelsDB() + ".feishu",
+		Agents:     h.agents,
+		GitRead:    gitReads,
+		GitWrite:   gitWrites,
+		Settings:   settingsStore,
+		Broadcast:  h.broadcast,
 	}); err == nil {
 		h.channels = chSvc
 		chSvc.Register(h.rpc)

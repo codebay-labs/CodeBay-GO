@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"os"
@@ -679,12 +678,10 @@ func (a *App) channelWorkspaceFiles(top channels.Topic) {
 							a.workKindBadge(item.Branch, p.Brand)
 							ui.Box().Style(style.Grow(1))
 							a.workGhostAction("wt-rm:"+item.MemberID, "trash", t("清理", "Clean"), t("移除该隔离 worktree", "Remove isolated worktree"), false, func() {
-								if a.channels.hub != nil {
-									if err := a.channels.hub.RemoveTopicWorktree(context.Background(), top.ID, item.MemberID, false); err != nil {
-										a.err = err.Error()
-									} else {
-										a.loadTopicWork(top.ID)
-									}
+								if err := a.channelRemoveWorktree(top.ID, item.MemberID, false); err != nil {
+									a.err = err.Error()
+								} else {
+									a.loadTopicWork(top.ID)
 								}
 							})
 						})

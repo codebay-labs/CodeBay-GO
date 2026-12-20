@@ -32,7 +32,7 @@ func (a *App) channelDockPalette() Palette {
 // never leaves the detail page pointing at an old copy of a member.
 type channelDockState struct {
 	sorting                                     bool
-	settingsOpen, collabOpen                    bool
+	settingsOpen, collabOpen, feishuOpen        bool
 	routeAddOpen                                bool
 	routeAddName                                string
 	routeDescription, routeKeywords, routeError string
@@ -59,13 +59,13 @@ func (a *App) channelsDock() {
 	type dockKey struct {
 		rev uint64
 
-		member, filter, result, routeError                                                        string
-		sorting, compact, settings, collab, route, rules, work, all, relsAll, goal, knowledgeOpen bool
-		tab, edit, knowledgeLen                                                                   int
+		member, filter, result, routeError                                                                string
+		sorting, compact, settings, collab, feishu, route, rules, work, all, relsAll, goal, knowledgeOpen bool
+		tab, edit, knowledgeLen                                                                           int
 	}
 	channelRegion(a, func() dockKey {
 		d := &st.dock
-		return dockKey{st.revision, d.memberID, d.workNoteFilter, d.result, d.routeError, d.sorting, a.resolvedDockWidth() < 300, d.settingsOpen, d.collabOpen, d.routeAddOpen, d.rulesOpen, d.workOpen, d.workNotesAll, d.workRelationsAll, d.workGoalOpen, d.knowledgeOpen, d.workTab, d.routeEditing, len(d.knowledge)}
+		return dockKey{st.revision, d.memberID, d.workNoteFilter, d.result, d.routeError, d.sorting, a.resolvedDockWidth() < 300, d.settingsOpen, d.collabOpen, d.feishuOpen, d.routeAddOpen, d.rulesOpen, d.workOpen, d.workNotesAll, d.workRelationsAll, d.workGoalOpen, d.knowledgeOpen, d.workTab, d.routeEditing, len(d.knowledge)}
 	}, a.channelsDockContent)
 }
 func (a *App) channelsDockContent() {
@@ -172,6 +172,10 @@ func (a *App) channelsDockContent() {
 			}
 			a.channelDisclosure("settings-2", t("频道设置", "Channel settings"), summary, &st.settingsOpen)
 			if st.settingsOpen {
+				a.channelDisclosure("bell", t("飞书同步", "Feishu sync"), a.feishuChannelSummary(ch.ID), &st.feishuOpen)
+				if st.feishuOpen {
+					a.channelFeishuSettings(ch)
+				}
 				a.channelDisclosure("workflow", t("频道协作设置", "Channel collaboration"), channelModeLabel(ch.Collaboration.Mode), &st.collabOpen)
 				if st.collabOpen {
 					a.channelCollaborationSettings(ch)
@@ -276,7 +280,7 @@ func (a *App) channelDockTopic(ch channels.Channel, top channels.Topic) {
 			switch {
 			case resolved:
 				status = t("已完成", "Resolved")
-			case a.channels.hub != nil && a.channels.hub.IsTopicPaused(top.ID):
+			case a.channelTopicPaused(top.ID):
 				status, dot = t("接力已暂停", "Paused"), p.Amber
 			}
 			ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(dot), s.NoShrink(true))
@@ -288,7 +292,7 @@ func (a *App) channelDockTopic(ch channels.Channel, top channels.Topic) {
 			ui.Text(top.Description).Style(s.Width(s.Fill), s.FontSize(actionFont), s.TextColor(p.Muted), s.MaxLines(3)).Tooltip(top.Description)
 		}
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-			if !resolved || (a.channels.hub != nil && a.channels.hub.TopicRunningCount(ch.ID, top.ID) > 0) {
+			if !resolved || a.channelTopicRunningCount(ch.ID, top.ID) > 0 {
 				a.channelDockActionButton("ch-dock-relay", relayIcon, relayLabel, relayColor, relayColor != p.Muted, relay)
 			}
 			a.channelDockActionButton("ch-dock-finish", finishIcon, finishLabel, finishColor, true, finish)
@@ -489,10 +493,7 @@ func channelRelativeAgo(at, now time.Time) string {
 
 func (a *App) channelMemberStatusView(ch channels.Channel, top channels.Topic, m channels.Member, now time.Time) channelMemberStatusView {
 	p := a.channelDockPalette()
-	rt := channels.MemberRuntime{State: channels.MemberIdle}
-	if a.channels != nil && a.channels.hub != nil {
-		rt = a.channels.hub.MemberStatus(ch.ID, top.ID, m.ID)
-	}
+	rt := a.channelMemberRuntime(ch.ID, top.ID, m.ID)
 	snap := a.channelSessionSnapshot(ch.ID, top.ID, m.ID)
 	sv := channelMemberStatusView{
 		Queued:    rt.Queued,
@@ -588,6 +589,9 @@ func (a *App) channelMemberStatusView(ch channels.Channel, top channels.Topic, m
 				Detail: fmt.Sprintf(t("%d 条待发", "%d queued"), rt.Queued),
 				Color:  p.Amber,
 			}
+		case rt.State == channels.MemberQuota:
+			detail := fmt.Sprintf(t("预计 %s 后可重试", "Retry after %s"), rt.UnavailableUntil.Local().Format("01-02 15:04"))
+			sv.Task = channelStatusLayer{Label: t("额度不足", "Quota exhausted"), Detail: detail, Color: p.Amber}
 		case rt.State == channels.MemberError:
 			sv.Task = channelStatusLayer{Label: t("失败", "Failed"), Color: p.Red}
 		case hasLast && lastMsg.Status == channels.MessageCancelled:
@@ -621,6 +625,8 @@ func (a *App) channelMemberStatusView(ch channels.Channel, top channels.Topic, m
 	switch {
 	case host != "" && sv.Machine.Color == p.Red && sv.Machine.Detail != "":
 		sv.LastError = sv.Machine.Detail
+	case rt.State == channels.MemberQuota:
+		sv.LastError = firstLineCompact(rt.LastError)
 	case snap.LastError != "":
 		sv.LastError = firstLineCompact(snap.LastError)
 	case hasLast && lastMsg.Status == channels.MessageError && lastMsg.Error != "":
@@ -635,6 +641,8 @@ func (a *App) channelMemberStatusView(ch channels.Channel, top channels.Topic, m
 	switch {
 	case !m.Enabled:
 		sv.PrimaryLabel, sv.PrimaryColor = t("已停用", "Disabled"), p.Faint
+	case rt.State == channels.MemberQuota:
+		sv.PrimaryLabel, sv.PrimaryColor = sv.Task.Label, p.Amber
 	case sv.Task.Label == t("待审批", "Approval"):
 		sv.PrimaryLabel, sv.PrimaryColor = sv.Task.Label, p.Amber
 	case sv.Task.Label == t("执行中", "Running"):
@@ -680,6 +688,9 @@ func (a *App) channelMemberStatusView(ch channels.Channel, top channels.Topic, m
 			sv.SublineColor = sv.Machine.Color
 			sv.ActionLabel = sv.Machine.Action
 			sv.NeedsAction = sv.ActionLabel != ""
+		case rt.State == channels.MemberQuota:
+			sv.Subline = sv.Task.Detail
+			sv.SublineColor = p.Amber
 		case remoteConnecting && sv.Machine.Detail != "":
 			sv.Subline = sv.Machine.Detail
 			sv.SublineColor = p.Muted
@@ -993,15 +1004,14 @@ func (a *App) channelMemberStatusCard(ch channels.Channel, top channels.Topic, m
 			})
 		}
 
-		hasStop := sv.IsRunning && a.channels != nil && a.channels.hub != nil
+		hasStop := sv.IsRunning && a.channels != nil
 		hasRemoteAct := host != "" && sv.Machine.Action != ""
-		hasReset := m.Enabled && top.ID != "" && !isDraftTopicID(top.ID) && a.channels != nil && a.channels.hub != nil
+		hasReset := m.Enabled && top.ID != "" && !isDraftTopicID(top.ID) && a.channels != nil
 		if hasStop || hasRemoteAct || hasReset {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
 				if hasStop {
 					a.channelDockActionButton("ch-mem-stop:"+m.ID, "x", t("停止当前任务", "Stop task"), p.Red, true, func() {
-						a.channels.hub.CancelMember(ch.ID, top.ID, m.ID)
-						a.refreshChannelsCache(ch.ID, top.ID)
+						a.channelCancelMember(ch.ID, top.ID, m.ID)
 					})
 				}
 				if hasRemoteAct {
@@ -1015,8 +1025,7 @@ func (a *App) channelMemberStatusCard(ch channels.Channel, top channels.Topic, m
 				}
 				if hasReset {
 					a.channelDockActionButton("ch-mem-reset:"+m.ID, "rotate-back", t("重置会话", "Reset session"), p.Muted, false, func() {
-						_ = a.channels.hub.ResetTopicMember(ch.ID, top.ID, m.ID)
-						a.refreshChannelsCache(ch.ID, top.ID)
+						a.channelResetTopicMember(ch.ID, top.ID, m.ID)
 					})
 				}
 			})
@@ -1179,6 +1188,41 @@ func (a *App) channelCollaborationSettings(ch channels.Channel) {
 			})
 		})
 		if pref.Mode != "direct" {
+			quotaLabel := t("自动接管", "Automatic takeover")
+			if pref.DisableQuotaFailover {
+				quotaLabel = t("不接管", "Disabled")
+			}
+			pick(t("额度耗尽", "Quota exhausted"), quotaLabel, func(menu *ui.Menu) {
+				menu.Item(t("自动接管", "Automatic takeover")).Checked(!pref.DisableQuotaFailover).OnClick(func() {
+					pref.DisableQuotaFailover = false
+					a.saveChannelQuickUpdate(ch)
+				})
+				menu.Item(t("不接管", "Disabled")).Checked(pref.DisableQuotaFailover).OnClick(func() {
+					pref.DisableQuotaFailover = true
+					a.saveChannelQuickUpdate(ch)
+				})
+			})
+			if !pref.DisableQuotaFailover {
+				label := t("自动选择", "Automatic")
+				if m, ok := ch.MemberByID(pref.QuotaFallbackMemberID); ok && m.Enabled {
+					label = m.Label()
+				}
+				pick(t("优先备用成员", "Preferred backup"), label, func(menu *ui.Menu) {
+					menu.Item(t("自动选择", "Automatic")).Checked(pref.QuotaFallbackMemberID == "").OnClick(func() {
+						pref.QuotaFallbackMemberID = ""
+						a.saveChannelQuickUpdate(ch)
+					})
+					for _, candidate := range ch.Members {
+						if !candidate.Enabled {
+							continue
+						}
+						menu.Item(candidate.Label()).Checked(candidate.ID == pref.QuotaFallbackMemberID).OnClick(func() {
+							pref.QuotaFallbackMemberID = candidate.ID
+							a.saveChannelQuickUpdate(ch)
+						})
+					}
+				})
+			}
 			dockSt := &a.channels.dock
 			routes := pref.EffectiveRoutes()
 			saveRoutes := func(next []channels.TaskRoute) {

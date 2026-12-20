@@ -334,9 +334,10 @@ func settingsSearchEntries() []settingsSearchEntry {
 		{3, t("编辑器", "Editor"), t("字体、行号、保存行为", "Font, line numbers, save behavior")},
 		{4, t("语言服务", "Language Servers"), t("LSP、格式化器、手动安装", "LSP, formatters, manual install")},
 		{5, t("通知", "Notifications"), t("横幅、提示音、测试通知", "Banner, sound, test notification")},
-		{6, "AI", t("模型、API 密钥、补全", "Model, API key, completion")},
-		{7, t("项目", "Projects"), t("扫描、忽略规则、远程 SSH", "Scan, ignore rules, remote SSH")},
-		{8, t("高级", "Advanced"), t("日志级别、数据目录、搜索路径", "Log level, data dir, search paths")},
+		{settingsPageIndex("im"), t("IM 设置", "IM Settings"), t("飞书 Feishu、机器人配置、扫码登录、连接状态", "Feishu, bot credentials, QR login and status")},
+		{7, "AI", t("模型、API 密钥、补全", "Model, API key, completion")},
+		{8, t("项目", "Projects"), t("扫描、忽略规则、远程 SSH", "Scan, ignore rules, remote SSH")},
+		{9, t("高级", "Advanced"), t("日志级别、数据目录、搜索路径", "Log level, data dir, search paths")},
 	}
 }
 

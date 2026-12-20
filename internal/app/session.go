@@ -61,31 +61,33 @@ type Tab struct {
 	restore      bool
 	// cover marks the blank page's tab while it carries a pre-started ACP
 	// session the user has not sent into yet: the strip keeps one chip.
-	cover               bool
-	agentRequest        *agentPendingRequest
-	agentRequestPending int
-	agentElicit         *agentPendingElicitation
-	agentElicitPending  int
-	agentElicitDraft    map[string]string
-	agentQueue          []acpservice.QueuedPrompt
-	agentPendingPerm    *acpservice.PendingPermission
-	agentStderr         []string
-	agentStderrOpen     bool
-	agentPlanOpen       bool
-	agentTrayOpen       string
-	agentUnreadDone     bool
-	agentPromptHistory  []string
-	agentHistoryIdx     int
-	agentComposerThumbs map[string]ui.ImageSource
-	agentToolOutputFull map[int]bool
-	agentFindOpen       bool
-	agentFindQuery      string
-	agentFindIdx        int
-	agentFindMatches    []int
-	agentBranch         string
-	agentBranchLoaded   bool
-	agentStatusNote     string
-	agentStatusNoteAt   time.Time
+	cover                  bool
+	agentRequest           *agentPendingRequest
+	agentRequestPending    int
+	agentElicit            *agentPendingElicitation
+	agentElicitPending     int
+	agentElicitDraft       map[string]string
+	agentQueue             []acpservice.QueuedPrompt
+	agentPendingPerm       *acpservice.PendingPermission
+	agentStderr            []string
+	agentStderrOpen        bool
+	agentPlanOpen          bool
+	agentTrayOpen          string
+	agentUnreadDone        bool
+	agentNextHint          string
+	agentDismissedNextHint string
+	agentPromptHistory     []string
+	agentHistoryIdx        int
+	agentComposerThumbs    map[string]ui.ImageSource
+	agentToolOutputFull    map[int]bool
+	agentFindOpen          bool
+	agentFindQuery         string
+	agentFindIdx           int
+	agentFindMatches       []int
+	agentBranch            string
+	agentBranchLoaded      bool
+	agentStatusNote        string
+	agentStatusNoteAt      time.Time
 	// Unified Agent Inspector: per-session side panel (overview / diff / file)
 	// with optional full-width overlay expansion.
 	agentInspectorMode     string

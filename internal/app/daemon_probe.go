@@ -14,9 +14,10 @@ import (
 
 // daemonProbe is what a socket answers before this window adopts it.
 type daemonProbe struct {
-	running  bool
-	acp      bool
-	sessions int
+	legacyFeishu bool
+	running      bool
+	acp          bool
+	sessions     int
 }
 
 // localRequiredMethods are the ACP daemon methods this build relies on. A
@@ -62,7 +63,7 @@ func probeDaemon(socket string) daemonProbe {
 		return daemonProbe{running: true}
 	}
 	if hasAllMethods(describe.Methods, localRequiredMethods) {
-		return daemonProbe{running: true, acp: true}
+		return daemonProbe{running: true, acp: true, legacyFeishu: legacyFeishuDaemon(describe.Methods)}
 	}
 	sessions, _ := client.List(ctx)
 	return daemonProbe{running: true, sessions: len(sessions)}
@@ -123,7 +124,7 @@ func stopIdleDaemon(socket string) {
 	var agents struct {
 		Sessions []any `json:"sessions"`
 	}
-	if err := client.rpc(ctx, "agent.list", nil, &agents); err == nil && len(agents.Sessions) > 0 {
+	if err := client.rpc(ctx, "agent.list", nil, &agents); err != nil || len(agents.Sessions) > 0 {
 		return
 	}
 	_ = client.rpc(ctx, "daemon.shutdown", nil, nil)
@@ -134,4 +135,18 @@ func stopIdleDaemon(socket string) {
 		}
 	}
 	_ = os.Remove(socket)
+}
+
+// Never start two Feishu consumers for one account to upgrade an active daemon.
+func legacyFeishuDaemon(methods []string) bool {
+	legacy := false
+	for _, m := range methods {
+		switch m {
+		case protocol.MethodFeishuRPCV4:
+			return false
+		case "feishu.panel", protocol.MethodFeishuRPC, protocol.MethodFeishuRPCV2, protocol.MethodFeishuRPCV3:
+			legacy = true
+		}
+	}
+	return legacy
 }

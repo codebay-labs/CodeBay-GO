@@ -6,12 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
+	"github.com/codebay-labs/codebay-go/internal/feishu"
 	"github.com/codebay-labs/codebay-go/internal/gitapi"
 	"github.com/codebay-labs/codebay-go/internal/gitwriteapi"
 	"github.com/codebay-labs/codebay-go/internal/policy"
@@ -22,16 +24,18 @@ import (
 
 // Options wires daemon dependencies into a channelsapi.Service.
 type Options struct {
-	DBPath    string
-	Agents    *acpservice.Service
-	GitRead   *gitapi.Service
-	GitWrite  *gitwriteapi.Service
-	Settings  *settings.Store
-	Broadcast func(kind string, payload any)
+	FeishuPath string
+	DBPath     string
+	Agents     *acpservice.Service
+	GitRead    *gitapi.Service
+	GitWrite   *gitwriteapi.Service
+	Settings   *settings.Store
+	Broadcast  func(kind string, payload any)
 }
 
 // Service owns the daemon-side channels Store, Hub and RPC handlers.
 type Service struct {
+	feishu    *feishu.Service
 	store     *channels.Store
 	hub       *channels.Hub
 	driver    *daemonDriver
@@ -64,7 +68,16 @@ func New(opts Options) (*Service, error) {
 	svc.driver = newDaemonDriver(svc)
 	svc.hub = channels.NewHub(store, svc.driver, nil)
 	svc.hub.SetWorkspaceIsolator(svc.driver)
+	if opts.FeishuPath != "" {
+		svc.feishu, err = feishu.Open(opts.FeishuPath, store, svc.hub, svc.agents, svc.emitMeta)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Feishu disabled:", err)
+		}
+	}
 	svc.hub.SetOnEvent(func(ev channels.ChangeEvent) {
+		if svc.feishu != nil && ev.Kind != channels.ChangeStreamDelta {
+			svc.feishu.Notify(ev.TopicID)
+		}
 		if svc.broadcast != nil {
 			svc.broadcast(protocol.EventChannelEvent, ev)
 		}
@@ -95,6 +108,9 @@ func (s *Service) OnAgentEvent(kind string, payload any) {
 
 // Close releases the channels database when the daemon itself shuts down.
 func (s *Service) Close() {
+	if s.feishu != nil {
+		s.feishu.Close()
+	}
 	if s.agents != nil {
 		s.agents.MCP.SetDirectHandler(nil)
 	}
@@ -105,6 +121,12 @@ func (s *Service) Close() {
 
 // Register mounts all channels.* control-plane RPC methods on reg.
 func (s *Service) Register(reg *rpc.Registry) {
+	if s.feishu != nil {
+		reg.Register(protocol.MethodFeishuRPC, s.feishu.RPC)
+		reg.Register(protocol.MethodFeishuRPCV2, s.feishu.RPC)
+		reg.Register(protocol.MethodFeishuRPCV3, s.feishu.RPC)
+		reg.Register(protocol.MethodFeishuRPCV4, s.feishu.RPC)
+	}
 	reg.Register(protocol.MethodChannelsList, s.list)
 	reg.Register(protocol.MethodChannelsGet, s.get)
 	reg.Register(protocol.MethodChannelsCreate, s.create)
@@ -160,6 +182,9 @@ func decodeParams(raw json.RawMessage, dst any) error {
 }
 
 func (s *Service) emitMeta(chID, topicID string) {
+	if s.feishu != nil {
+		s.feishu.Notify(topicID)
+	}
 	if s.broadcast != nil {
 		s.broadcast(protocol.EventChannelEvent, channels.ChangeEvent{
 			Kind:      channels.ChangeMeta,

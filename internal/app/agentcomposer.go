@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -160,7 +161,12 @@ func (a *App) agentComposerView(tab *Tab) {
 			}
 			input := ui.TextAreaBase(draftValue)
 			input.Lines(minLines, maxLines).
-				Placeholder(placeholder).Key("agent-draft").
+				Placeholder(bindStringUI(func() string {
+					if hint := a.agentActiveNextHint(tab); hint != "" {
+						return hint + "  ⇥ Tab"
+					}
+					return placeholder
+				})).Key("agent-draft").
 				Style(style.FontSize(inputFont), style.LineHeight(inputLineH), style.Width(style.Fill), style.PlaceholderColor(tk.Placeholder))
 				// The panel hangs off the whole card, so mygo counts a press inside the
 				// card (the draft field included) as inside the popover and keeps it open.
@@ -178,6 +184,23 @@ func (a *App) agentComposerView(tab *Tab) {
 				input.OnTextKey(func(k ui.TextKey) bool {
 					if a.agentMenuKey(tab, k) {
 						return true
+					}
+					if k.Mods == 0 && k.Key == ui.KeyTab && tab.agentDraft == "" {
+						if hint := a.agentActiveNextHint(tab); hint != "" {
+							tab.agentDraft = hint
+							k.SetText(hint)
+							n := utf8.RuneCountInString(hint)
+							input.SetTextSelection(n, n)
+							a.refreshModel()
+							return true
+						}
+					}
+					if k.Mods == 0 && k.Key == ui.KeyEscape && tab.agentDraft == "" {
+						if hint := a.agentActiveNextHint(tab); hint != "" {
+							tab.agentDismissedNextHint = hint
+							a.refreshModel()
+							return true
+						}
 					}
 					return a.agentComposerKey(tab, k)
 				})
@@ -1814,6 +1837,21 @@ func trimFloat(v float64) string {
 		return "0"
 	}
 	return s
+}
+
+func (a *App) agentActiveNextHint(tab *Tab) string {
+	if tab == nil || tab.cover || tab.agentRequest != nil || tab.agentElicit != nil {
+		return ""
+	}
+	switch tab.agentStatus {
+	case acpservice.StatusRunning, acpservice.StatusStarting, acpservice.StatusNeedsInput, acpservice.StatusDormant:
+		return ""
+	}
+	hint := strings.TrimSpace(tab.agentNextHint)
+	if hint == "" || tab.agentDismissedNextHint == hint {
+		return ""
+	}
+	return hint
 }
 
 // agentComposerKey handles bare Enter to send (Shift+Enter inserts a newline)

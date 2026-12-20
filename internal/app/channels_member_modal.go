@@ -299,8 +299,8 @@ func (a *App) memberModalHeader(st *channelsState, closeModal func(), compact bo
 					}
 					if editing {
 						rt := channels.MemberRuntime{State: channels.MemberIdle}
-						if id := a.memberModalTopicID(st, ch); id != "" && st.hub != nil {
-							rt = st.hub.MemberStatus(ch.ID, id, m.ID)
+						if id := a.memberModalTopicID(st, ch); id != "" {
+							rt = a.channelMemberRuntime(ch.ID, id, m.ID)
 						}
 						label, _ := memberStateBadge(rt.State, p)
 						if !st.memModalEnabled {
@@ -381,8 +381,8 @@ func (a *App) memberModalActions(st *channelsState, ch channels.Channel, m chann
 			menu.Separator()
 		}
 		menu.Item(t("重置当前话题会话", "Reset session in this topic")).ID("mem-more:reset").OnClick(func() {
-			if topicID := a.memberModalTopicID(st, ch); topicID != "" && st.hub != nil {
-				_ = st.hub.ResetTopicMember(ch.ID, topicID, m.ID)
+			if topicID := a.memberModalTopicID(st, ch); topicID != "" {
+				a.channelResetTopicMember(ch.ID, topicID, m.ID)
 			}
 		})
 		menu.Separator()

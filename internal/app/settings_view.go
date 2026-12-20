@@ -444,6 +444,8 @@ func settingsPageIcon(key string) string {
 		return "stack"
 	case "notifications":
 		return "bell"
+	case "im":
+		return "channels"
 	case "ai":
 		return "sparkles"
 	case "projects":
@@ -495,6 +497,8 @@ func (a *App) settingsPageBody(writeErr *string) {
 		a.settingsLSPPage(writeErr)
 	case "notifications":
 		a.settingsNotificationsPage(writeErr)
+	case "im":
+		a.settingsIMPage()
 	case "ai":
 		a.settingsAIPage(writeErr)
 	case "agents":

@@ -27,9 +27,10 @@ const (
 	EventAgentPolicy = "agent.policy"
 
 	// Channel collaboration events broadcast by the local daemon Hub.
-	EventChannelEvent    = "channel.event"
-	EventChannelApproval = "channel.approval"
-	EventChannelPolicy   = "channel.policy"
+	EventChannelEvent       = "channel.event"
+	EventChannelApproval    = "channel.approval"
+	EventChannelInputClosed = "channel.input_closed"
+	EventChannelPolicy      = "channel.policy"
 )
 
 // SubscribeParams is the body of events.subscribe. An empty Kinds list means

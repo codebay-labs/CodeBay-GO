@@ -66,6 +66,9 @@ type Note struct {
 }
 type Request struct{ Member, Text string }
 type WorkTurn struct {
+	ReassignedFrom       string `json:",omitempty"` // Original assignee of an automatically reassigned task.
+	Failovers            int    `json:",omitempty"`
+	Replaces             int64  `json:",omitempty"` // Failed turn being continued by this member.
 	Group                string `json:",omitempty"` // Stable link between a reply and its in-turn publications.
 	Verdict              string `json:",omitempty"`
 	Action               string `json:",omitempty"`
@@ -462,6 +465,16 @@ func (w Workspace) TaskRelations() []TaskRelation {
 		progress := map[assignment]bool{}
 		verdicts := map[int64]string{}
 		var verifyResult, conclusionResult, doneResult, fallbackResult string
+		replaced := map[int64]bool{}
+		reassigned := map[assignment]bool{}
+		for _, r := range g.turns {
+			if r.Replaces != 0 {
+				replaced[r.Replaces] = true
+			}
+			if r.ReassignedFrom != "" {
+				reassigned[assignment{r.Trigger, r.ReassignedFrom}] = true
+			}
+		}
 		for _, r := range g.turns {
 			if r.ID > rel.LatestID {
 				rel.LatestID = r.ID
@@ -480,7 +493,9 @@ func (w Workspace) TaskRelations() []TaskRelation {
 			}
 			for _, q := range r.Requests {
 				if r.Status == MessageDone {
-					waiting[assignment{r.ID, q.Member}] = true
+					if key := (assignment{r.ID, q.Member}); !reassigned[key] {
+						waiting[key] = true
+					}
 				}
 			}
 			key := assignment{r.Trigger, r.Member}
@@ -492,7 +507,9 @@ func (w Workspace) TaskRelations() []TaskRelation {
 				delete(progress, key)
 			case "task_update":
 				delete(waiting, key)
-				progress[key] = true
+				if !reassigned[key] {
+					progress[key] = true
+				}
 			}
 			if r.Status == MessageDone {
 				switch r.Action {
@@ -527,7 +544,7 @@ func (w Workspace) TaskRelations() []TaskRelation {
 			}
 			if r.Action == "" {
 				rel.TurnCount++
-				hasFailure = hasFailure || r.Status == MessageError
+				hasFailure = hasFailure || r.Status == MessageError && !replaced[r.ID]
 				hasCancelled = hasCancelled || r.Status == MessageCancelled
 			}
 			if r.Action == "task_complete" && r.Status == MessageDone {

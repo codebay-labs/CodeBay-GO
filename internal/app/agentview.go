@@ -990,7 +990,12 @@ func (a *App) agentImageRow(tab *Tab, index, base int, images []acp.Image) {
 	if len(images) == 0 {
 		return
 	}
-	ui.Row().Style(style.Gap(8)).Children(func() {
+	p := a.palette
+	tileW, tileH := float32(160), float32(120)
+	if len(images) > 1 {
+		tileW, tileH = 120, 90
+	}
+	ui.Row().Style(style.Wrap(true), style.Gap(8)).Children(func() {
 		for i, img := range images {
 			key := [2]int{index, base + i}
 			src, ok := tab.agentImages[key]
@@ -1008,11 +1013,18 @@ func (a *App) agentImageRow(tab *Tab, index, base int, images []acp.Image) {
 				}
 				tab.agentImages[key] = src
 			}
+			label := fmt.Sprintf("%s %d", t("图片", "Image"), i+1)
 			// ponytail: first decode still runs on the main thread and the cache
 			// lives until the session resets; move decoding to entry ingest if a
 			// huge first picture ever janks a frame.
-			ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(style.Width(160), style.Height(120), style.Radius(6), style.NoShrink(true)).OnClick(func() {
-				a.previewAttachmentData(fmt.Sprintf("%s %d", t("图片", "Image"), i+1), img.Data, img.MimeType)
+			ui.Row().Label(label).Style(
+				style.Width(tileW), style.Height(tileH), style.Radius(8), style.NoShrink(true),
+				style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Hairline),
+				style.Overflow(style.Clip),
+			).Children(func() {
+				ui.Image(func() ui.ImageSource { return src }).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
+			}).OnClick(func() {
+				a.previewAttachmentData(label, img.Data, img.MimeType)
 			})
 		}
 	})

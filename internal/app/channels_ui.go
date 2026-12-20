@@ -1139,6 +1139,7 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 							}
 						})
 					}
+					a.channelMessageImages(msg)
 					userText := a.channels.cachedCleanText(msg)
 					if strings.TrimSpace(userText) != "" {
 						ui.Spans(channelMentionSpans(ch, userText,
@@ -1146,7 +1147,6 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 							ui.Span{Style: style.Of(style.FontSize(agentBodyFont), style.TextColor(p.Brand), style.FontWeight(600))})).
 							Style(style.MaxWidth(style.Percent(100)), style.LineHeight(conversationLineHeight)).Selectable()
 					}
-					a.channelMessageImages(msg)
 				})
 			})
 			if msg.SenderType == channels.SenderUser {

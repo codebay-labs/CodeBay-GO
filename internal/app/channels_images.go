@@ -145,20 +145,32 @@ func (a *App) channelImageChip(key, name, data, mime string, remove func()) {
 	})
 }
 
-// channelMessageImages renders a sent message's pictures under its text.
+// channelMessageImages renders a sent message's pictures above its text in
+// uniform framed tiles. Multiple pictures share a compact fixed tile size so
+// mixed aspect ratios align neatly; clicking opens the uncropped lightbox.
 func (a *App) channelMessageImages(msg channels.Message) {
 	if len(msg.Images) == 0 {
 		return
 	}
-	ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
+	p := a.palette
+	tileW, tileH := float32(160), float32(120)
+	if len(msg.Images) > 1 {
+		tileW, tileH = 120, 90
+	}
+	ui.Row().Style(s.Wrap(true), s.Gap(8)).Children(func() {
 		for i, img := range msg.Images {
 			key := fmt.Sprintf("chmsg:%d:%d", msg.ID, i)
 			src := a.composerThumb(&a.channels.channelThumbs, key, img.Data)
 			if src == nil {
 				continue
 			}
-			tile := ui.Row().Key(key).Children(func() {
-				ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(s.Width(160), s.Height(120), s.Radius(6))
+			label := fmt.Sprintf("%s %d", t("图片", "Image"), i+1)
+			tile := ui.Row().Key(key).Label(label).Style(
+				s.Width(tileW), s.Height(tileH), s.Radius(8), s.NoShrink(true),
+				s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Hairline),
+				s.Overflow(s.Clip),
+			).Children(func() {
+				ui.Image(func() ui.ImageSource { return src }).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
 			})
 			tile.OnClick(func() {
 				a.previewAttachmentData(fmt.Sprintf("image-%d", i+1), img.Data, img.MimeType)

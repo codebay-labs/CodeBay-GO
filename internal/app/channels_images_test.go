@@ -1,12 +1,17 @@
 package app
 
 import (
+	"bytes"
 	"encoding/base64"
+	"image"
+	"image/color"
+	"image/png"
 	"path/filepath"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
@@ -111,5 +116,80 @@ func TestChannelAddImageBytes(t *testing.T) {
 	state.channelAddImageBytes("top-x", make([]byte, (8<<20)+1))
 	if len(state.channels.draftImages["top-x"]) != 1 {
 		t.Fatal("an over-8MB paste must be rejected")
+	}
+}
+
+func makeTestPNGBase64(tst *testing.T, w, h int, c color.RGBA) string {
+	tst.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		for x := range w {
+			img.SetRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		tst.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(buf.Bytes())
+}
+
+func TestChannelMessageImagesAboveTextAndUniformSize(tst *testing.T) {
+	root, project := dockTestRepo(tst)
+	state := dockTestApp(tst, project, root)
+	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
+	tst.Cleanup(func() { state.closeChannels() })
+
+	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "图片排版群"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	top, err := state.channels.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "多图排版", Kind: channels.TopicFeature})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	widePNG := makeTestPNGBase64(tst, 40, 10, color.RGBA{R: 255, G: 0, B: 0, A: 255})
+	tallPNG := makeTestPNGBase64(tst, 10, 40, color.RGBA{R: 0, G: 120, B: 255, A: 255})
+	const caption = "这是图片下方的说明文本"
+	if _, err := state.channels.store.AppendMessage(channels.Message{
+		ChannelID:  ch.ID,
+		TopicID:    top.ID,
+		SenderType: channels.SenderUser,
+		Text:       caption,
+		Images: []acp.Image{
+			{Data: widePNG, MimeType: "image/png"},
+			{Data: tallPNG, MimeType: "image/png"},
+		},
+		Status: channels.MessageDone,
+	}); err != nil {
+		tst.Fatal(err)
+	}
+	state.selectTopic(ch.ID, top.ID)
+	state.switchMode(workspace.Channels)
+
+	tt := ui.NewTester(state.View, 1400, 860)
+	tt.Frame()
+	tt.Frame()
+
+	img1, ok := tt.Find(t("图片", "Image") + " 1")
+	if !ok {
+		tst.Fatalf("first image tile missing; texts = %v", tt.Texts())
+	}
+	img2, ok := tt.Find(t("图片", "Image") + " 2")
+	if !ok {
+		tst.Fatalf("second image tile missing; texts = %v", tt.Texts())
+	}
+	textRect, ok := tt.Find(caption)
+	if !ok {
+		tst.Fatalf("message text missing; texts = %v", tt.Texts())
+	}
+	if img1.W != 120 || img1.H != 90 || img2.W != 120 || img2.H != 90 {
+		tst.Fatalf("multi-image tiles should share uniform 120x90 frame; got img1=%v img2=%v", img1, img2)
+	}
+	if img1.Y != img2.Y {
+		tst.Fatalf("multi-image tiles should align on same row; got img1.Y=%v img2.Y=%v", img1.Y, img2.Y)
+	}
+	if img1.Y+img1.H > textRect.Y {
+		tst.Fatalf("images should render above text; got img1 bottom=%v textRect.Y=%v", img1.Y+img1.H, textRect.Y)
 	}
 }

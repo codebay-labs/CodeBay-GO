@@ -838,7 +838,11 @@ func TestHubCancelMemberIsolated(t *testing.T) {
 		t.Fatalf("both members should hold streaming placeholders, msgs = %+v", msgs)
 	}
 
+	hub.OnToolUpdate(ch.ID, top.ID, m1.ID, ToolSummary{CallID: "one", Name: "tool"})
 	hub.CancelMember(ch.ID, top.ID, m1.ID)
+	if w, err := st.Workspace(top.ID); err != nil || w.Turn(msg1).Tools != 1 {
+		t.Fatalf("cancelled turn lost tools: %+v %v", w.Turn(msg1), err)
+	}
 
 	drv.mu.Lock()
 	canceled := append([]string(nil), drv.canceled...)
@@ -915,6 +919,12 @@ func TestDesktopRecoveryMarksStaleStreamingMessagesCancelled(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
+	if err := reopened.startWork(WorkTurn{ID: stale.ID, Tokens: 42}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.updateStream(stale.ID, "half", []ToolSummary{{Name: "cmd", EndedMs: stale.CreatedAt.UnixMilli() + 250}}); err != nil {
+		t.Fatal(err)
+	}
 	cutoff := stale.CreatedAt.Add(time.Second)
 	active, err := reopened.AppendMessage(Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: SenderMember, SenderID: "m2", Status: MessageStreaming, CreatedAt: cutoff})
 	if err != nil {
@@ -922,6 +932,10 @@ func TestDesktopRecoveryMarksStaleStreamingMessagesCancelled(t *testing.T) {
 	}
 	if err := reopened.RecoverInterrupted(cutoff); err != nil {
 		t.Fatal(err)
+	}
+	w, err := reopened.Workspace(top.ID)
+	if r := w.Turn(stale.ID); err != nil || r.Tools != 1 || r.Millis != 250 || r.Tokens != 42 {
+		t.Fatalf("recovered turn: %+v %v", r, err)
 	}
 	msgs, err := reopened.ListTopicMessages(top.ID, 10)
 	if err != nil {

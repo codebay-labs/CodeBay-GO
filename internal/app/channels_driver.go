@@ -22,6 +22,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/policy"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/codebay-labs/codebay-go/internal/sidequery"
 	"github.com/codebay-labs/codebay-go/internal/skillsapi"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
@@ -129,6 +130,8 @@ type channelStreamSignals struct {
 
 // channelsState owns the Channels mode's hub, cached view state, and dialogs.
 type channelsState struct {
+	sideDialog      *channelSideDialog
+	sideEngine      *sidequery.Engine
 	updates         *ui.Signal[uint64]
 	settingsPushed  <-chan struct{}
 	store           *channels.Store
@@ -345,6 +348,7 @@ func (a *App) initChannelsAt(dbPath string) {
 }
 
 func (a *App) closeChannels() {
+	a.closeChannelSideQuery()
 	if a.channels == nil {
 		return
 	}
@@ -1353,6 +1357,9 @@ func (a *App) selectChannel(channelID string) {
 func (a *App) selectTopic(channelID, topicID string) {
 	if a.channels == nil {
 		return
+	}
+	if d := a.channels.sideDialog; d != nil && (d.channel != channelID || d.topic != topicID) {
+		a.closeChannelSideQuery()
 	}
 	a.channels.activeID = channelID
 	a.channels.draftTopicChannelID = ""

@@ -419,6 +419,12 @@ func (a *App) settingsAIPage(writeErr *string) {
 		a.settingsFooter(t("兼容 OpenAI 的服务端。CodeBay 向它发 chat completions：模型厂商、本地推理程序和中间的网关说的都是这一套。这里填的是 base URL——https://api.openai.com/v1、http://localhost:11434/v1——请求路径会拼在它后面。",
 			"An OpenAI-compatible server. CodeBay sends chat completions to it: model vendors, local runners and the gateways in between all speak it. The address is a base URL — https://api.openai.com/v1, http://localhost:11434/v1 — and the request path is appended to it."))
 
+		a.settingsSectionHead(t("旁路提问", "Side questions"), nil)
+		a.settingsCard(func() {
+			a.settingsToggle(t("允许旁路问答使用 AI", "Allow AI side questions"),
+				t("向上方配置的服务器和模型发送脱敏后的问题及少量可见任务记录。群内问答还需单独授权。进度查询无需 AI。", "Send sanitized questions and limited visible task evidence to the server and model above. Group questions require separate approval. Progress needs no AI."),
+				[]string{"ai", "sideQueryEnabled"}, false, writeErr)
+		})
 		a.settingsSectionHead(t("代码补全", "Code Completion"), nil)
 		a.settingsCard(func() {
 			a.settingsToggle(t("代码补全", "Code Completion"),

@@ -141,9 +141,9 @@ func (s *Service) navigate(tenant, who string, m incoming, key, cmd, arg string)
 	}
 	if cmd == "/help" {
 		if m.ChatType != "p2p" {
-			return s.navigationReply(m, "本群固定一个项目。/p 查看项目，/t 搜索话题，可在卡片上置顶，/new 描述 新建话题，/status 查看状态，/unbind 确认解绑。群内请 @ 机器人。")
+			return s.navigationReply(m, "本群固定一个项目。/p 查看项目，/t 搜索话题，可在卡片上置顶，/new 描述 新建话题，/status 查看状态，/progress 查看成员进度，/btw @成员 问题 旁路提问，/unbind 确认解绑。群内请 @ 机器人。")
 		}
-		return s.navigationReply(m, "/p 或 /project 查看频道，后接关键词或 ID 切换\n/t 或 /topic 查看话题，后接关键词或 ID 切换，卡片可置顶或取消置顶\n/new 描述 新建话题\n/status 查看当前频道、话题和执行状态\n管理员可用 /stop 停止、/retry 重试、/take @成员 转交\n群内请 @ 机器人。话题内回复以原话题为准。")
+		return s.navigationReply(m, "/p 或 /project 查看频道，后接关键词或 ID 切换\n/t 或 /topic 查看话题，后接关键词或 ID 切换，卡片可置顶或取消置顶\n/new 描述 新建话题\n/status 查看当前频道、话题和执行状态\n/progress [@成员] 查看进度\n/btw @成员 问题 旁路提问（不打断任务）\n管理员可用 /stop 停止、/retry 重试、/take @成员 转交\n群内请 @ 机器人。话题内回复以原话题为准。")
 	}
 	inThread := m.Root != "" || m.Thread != ""
 	if inThread && (cmd == "/new" || cmd == "/status") {

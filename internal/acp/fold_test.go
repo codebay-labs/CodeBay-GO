@@ -44,3 +44,19 @@ func TestTodoWriteFoldsIntoPlan(t *testing.T) {
 		t.Fatalf("empty todo content produced %d changes, want 1", len(changes))
 	}
 }
+
+func TestCommandExitStatus(t *testing.T) {
+	for _, tc := range []struct{ kind, text, want string }{
+		{"execute", "Command exited with code 1.\n\nCommand output:\n404", "failed"},
+		{"execute", "Command exited with code 0.\nCommand exited with code 1.", "completed"},
+		{"read", "Command exited with code 1.", "completed"},
+	} {
+		tl := NewTimeline()
+		raw, _ := json.Marshal(map[string]string{"type": "text", "text": tc.text})
+		tl.Apply(Update{SessionUpdate: "tool_call", ToolCallID: "a", Kind: tc.kind, Content: raw})
+		tl.Apply(Update{SessionUpdate: "tool_call_update", ToolCallID: "a", Status: "completed"})
+		if got := tl.Entries[0].Tool.Status; got != tc.want {
+			t.Errorf("%+v: got %s", tc, got)
+		}
+	}
+}

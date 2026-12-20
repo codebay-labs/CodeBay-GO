@@ -20,6 +20,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/rpc"
 	"github.com/codebay-labs/codebay-go/internal/settings"
+	"github.com/codebay-labs/codebay-go/internal/sidequery"
 )
 
 // Options wires daemon dependencies into a channelsapi.Service.
@@ -35,15 +36,17 @@ type Options struct {
 
 // Service owns the daemon-side channels Store, Hub and RPC handlers.
 type Service struct {
-	feishu    *feishu.Service
-	store     *channels.Store
-	hub       *channels.Hub
-	driver    *daemonDriver
-	agents    *acpservice.Service
-	gitRead   *gitapi.Service
-	gitWrite  *gitwriteapi.Service
-	settings  *settings.Store
-	broadcast func(kind string, payload any)
+	feishu     *feishu.Service
+	sideJobs   *sidequery.Jobs
+	sideEngine *sidequery.Engine
+	store      *channels.Store
+	hub        *channels.Hub
+	driver     *daemonDriver
+	agents     *acpservice.Service
+	gitRead    *gitapi.Service
+	gitWrite   *gitwriteapi.Service
+	settings   *settings.Store
+	broadcast  func(kind string, payload any)
 }
 
 // New opens dbPath, recovers turns interrupted by a previous daemon crash, and
@@ -68,10 +71,15 @@ func New(opts Options) (*Service, error) {
 	svc.driver = newDaemonDriver(svc)
 	svc.hub = channels.NewHub(store, svc.driver, nil)
 	svc.hub.SetWorkspaceIsolator(svc.driver)
+	engine := sidequery.New(store, svc.hub, opts.Settings)
+	svc.sideJobs = sidequery.NewJobs(engine)
+	svc.sideEngine = engine
 	if opts.FeishuPath != "" {
 		svc.feishu, err = feishu.Open(opts.FeishuPath, store, svc.hub, svc.agents, svc.emitMeta)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "Feishu disabled:", err)
+		} else {
+			svc.feishu.SetSideQuery(engine)
 		}
 	}
 	svc.hub.SetOnEvent(func(ev channels.ChangeEvent) {
@@ -108,6 +116,9 @@ func (s *Service) OnAgentEvent(kind string, payload any) {
 
 // Close releases the channels database when the daemon itself shuts down.
 func (s *Service) Close() {
+	if s.sideJobs != nil {
+		s.sideJobs.Close()
+	}
 	if s.feishu != nil {
 		s.feishu.Close()
 	}
@@ -145,6 +156,10 @@ func (s *Service) Register(reg *rpc.Registry) {
 	reg.Register(protocol.MethodChannelsMessagesList, s.messagesList)
 	reg.Register(protocol.MethodChannelsMessagesPage, s.messagesPage)
 	reg.Register(protocol.MethodChannelsSend, s.send)
+	reg.Register(protocol.MethodChannelsSideStart, s.sideStart)
+	reg.Register(protocol.MethodChannelsSidePoll, s.sidePoll)
+	reg.Register(protocol.MethodChannelsSideCancel, s.sideCancel)
+	reg.Register(protocol.MethodChannelsSideMetrics, func(context.Context, json.RawMessage) (any, error) { return s.sideEngine.Metrics(), nil })
 	reg.Register(protocol.MethodChannelsResend, s.resend)
 	reg.Register(protocol.MethodChannelsDeleteMessage, s.deleteMessage)
 	reg.Register(protocol.MethodChannelsCancelTopic, s.cancelTopic)
@@ -800,3 +815,26 @@ func (s *Service) RuntimeSnapshot() (RuntimeSnapshot, error) {
 }
 
 var _ = fmt.Sprintf
+
+func (s *Service) sideStart(_ context.Context, raw json.RawMessage) (any, error) {
+	var p sidequery.Request
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	return struct{}{}, s.sideJobs.Start(sidequery.Principal{Key: "desktop"}, p)
+}
+func (s *Service) sidePoll(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct{ RequestID string }
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	return s.sideJobs.Poll(sidequery.Principal{Key: "desktop"}, p.RequestID)
+}
+func (s *Service) sideCancel(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct{ RequestID string }
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	s.sideJobs.Cancel(sidequery.Principal{Key: "desktop"}, p.RequestID)
+	return struct{}{}, nil
+}

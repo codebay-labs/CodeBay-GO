@@ -15,16 +15,17 @@ import (
 )
 
 type feishuOptions struct {
-	Enabled bool `json:"Enabled"`
-	Auto    bool `json:"Auto"`
-	Approve bool `json:"Approve"`
-	Ask     bool `json:"Ask"`
-	Reply   bool `json:"Reply"`
-	Files   bool `json:"Files"`
-	All     bool `json:"All"`
-	Notify  bool `json:"Notify"`
-	Control bool `json:"Control"`
-	Free    bool `json:"Free"`
+	Enabled       bool `json:"Enabled"`
+	Auto          bool `json:"Auto"`
+	Approve       bool `json:"Approve"`
+	Ask           bool `json:"Ask"`
+	Reply         bool `json:"Reply"`
+	Files         bool `json:"Files"`
+	All           bool `json:"All"`
+	Notify        bool `json:"Notify"`
+	Control       bool `json:"Control"`
+	Free          bool `json:"Free"`
+	SideQuestions bool `json:"SideQuestions"`
 }
 
 type feishuBinding struct {

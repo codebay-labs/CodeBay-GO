@@ -16,11 +16,12 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/channels"
+	"github.com/codebay-labs/codebay-go/internal/sidequery"
 	_ "modernc.org/sqlite"
 )
 
 type options struct {
-	Enabled, Auto, Approve, Ask, Reply, Files, All, Notify, Control, Free bool
+	Enabled, Auto, Approve, Ask, Reply, Files, All, Notify, Control, Free, SideQuestions bool
 }
 type binding struct {
 	Private bool
@@ -36,6 +37,7 @@ type link struct {
 	Sent                                 map[string]bool
 	PendingFiles                         map[int64]bool
 	OpenCards                            map[string]string
+	public                               []publicSideRecord
 }
 
 func (l *link) effective(b *binding) options {
@@ -72,6 +74,9 @@ type inputService interface {
 	Elicit(context.Context, json.RawMessage) (any, error)
 }
 type Service struct {
+	side          *sidequery.Engine
+	sideCards     map[string]sideRefresh
+	sideRunning   int
 	ctx           context.Context
 	cancel        context.CancelFunc
 	wg            sync.WaitGroup
@@ -187,6 +192,10 @@ func (s *Service) save() error {
 func (s *Service) Notify(topic string) {
 	if topic != "" {
 		s.dirty.Store(topic, true)
+		select {
+		case s.wake <- struct{}{}:
+		default:
+		}
 	}
 }
 func (s *Service) connect() {

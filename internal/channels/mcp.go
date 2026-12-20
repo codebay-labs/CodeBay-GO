@@ -545,9 +545,12 @@ func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c c
 		}
 		file = &f
 	case "channel_reply":
-		var exists int
-		if err = h.store.db.QueryRow("SELECT 1 FROM channel_publications WHERE topic=? AND message=?", top.ID, a.ID).Scan(&exists); err != nil {
+		var source string
+		if err = h.store.db.QueryRow("SELECT m.source FROM channel_publications p JOIN channel_messages m ON m.id=p.message WHERE p.topic=? AND p.message=?", top.ID, a.ID).Scan(&source); err != nil {
 			return zero, ErrNotFound
+		}
+		if source == "feishu" && a.ID == parent.Trigger {
+			return jsonResult(map[string]any{"published": false, "instruction": "此请求的最终答复会自动同步。请直接输出最终答复，不要再次调用此工具。"})
 		}
 		r.Trigger = a.ID
 	case "member_notify":
@@ -576,7 +579,7 @@ func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c c
 	case "task_update", "task_complete", "verify_report":
 		assignment := w.Turn(a.ID)
 		if len(assignment.Requests) != 1 || w.assignmentOwner(assignment) != m.ID || assignment.Root != parent.Root {
-			return zero, errors.New("not your assignment")
+			return zero, errors.New("not your assignment: use the dispatch message ID assigned to you; answer direct user requests in final text")
 		}
 		r.Trigger = a.ID
 		if c.Name == "verify_report" {

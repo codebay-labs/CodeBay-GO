@@ -581,3 +581,19 @@ func TestCloseDeletesAbandonedSession(t *testing.T) {
 		t.Fatalf("reopened session must not be deleted: %q", b)
 	}
 }
+
+func TestTurnDeltaResumed(t *testing.T) {
+	s := Session{usage: &acp.Usage{Used: 256458, Cost: &acp.Cost{Amount: 3}}}
+	if n, c := s.turnDelta(); n != 0 || c != nil {
+		t.Fatal(n, c)
+	}
+	s.turnUsage = &acp.Usage{Used: 256400, Cost: &acp.Cost{Amount: 2}}
+	if n, c := s.turnDelta(); n != 58 || c == nil || c.Amount != 1 {
+		t.Fatal(n, c)
+	}
+	s.created = true
+	s.turnUsage = nil
+	if n, _ := s.turnDelta(); n != 256458 {
+		t.Fatal(n)
+	}
+}

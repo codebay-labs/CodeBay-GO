@@ -321,6 +321,7 @@ func (s *Service) execute(ctx context.Context, p command) (obj, error) {
 func (s *Service) resetVisibility(tid string, l *link, cursor int64) {
 	l.Floor, l.Cursor, l.LastUser = cursor, cursor, 0
 	l.Sent = nil
+	l.public = nil
 	l.PendingFiles = nil
 	l.Status = ""
 	oldEpoch := l.Epoch

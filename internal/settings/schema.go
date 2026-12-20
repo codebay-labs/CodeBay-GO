@@ -171,10 +171,11 @@ var notificationFields = map[string]*field{
 }
 
 var aiFields = map[string]*field{
-	"baseURL":     {kind: kindString, def: "https://api.openai.com/v1"},
-	"model":       {kind: kindString, def: ""},
-	"temperature": {kind: kindNumber, def: 0.3},
-	"maxTokens":   {kind: kindInteger, def: 1024},
+	"sideQueryEnabled": {kind: kindBool, def: false},
+	"baseURL":          {kind: kindString, def: "https://api.openai.com/v1"},
+	"model":            {kind: kindString, def: ""},
+	"temperature":      {kind: kindNumber, def: 0.3},
+	"maxTokens":        {kind: kindInteger, def: 1024},
 }
 
 // completionFields is the code-completion feature: the two predictors, how

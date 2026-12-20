@@ -18,6 +18,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/codebay-labs/codebay-go/internal/sidequery"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
@@ -2994,6 +2995,10 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 			}
 
 			input.OnTextKey(func(k ui.TextKey) bool {
+				if _, ok, _ := channels.ParseSideCommand(*draftPtr); ok && k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Cmd) {
+					a.sendChannelDraftWithMode(ch.ID, top.ID, false)
+					return true
+				}
 				curPrefix, curQuery, curHas := trailingMentionQuery(*draftPtr)
 				var curMatches []channels.Member
 				if curHas && st.mentionEsc[top.ID] != *draftPtr {
@@ -3162,6 +3167,23 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 				return fmt.Sprintf("%s\x00%d\x00%s", *draftPtr, len(st.draftImages[top.ID]), top.ExecMode)
 			}, func() {
 				ui.Row().Key("ch-composer-foot:"+top.ID).Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+					if strings.TrimSpace(*draftPtr) == "/" {
+						ui.Button(t("旁路提问", "Side question")).OnClick(func() { a.openChannelSideQuery(ch.ID, top.ID, "", "") })
+						ui.Button(t("查看进度", "Progress")).OnClick(func() {
+							if d := a.openChannelSideQuery(ch.ID, top.ID, "", ""); d != nil {
+								a.runChannelSideQuery(d, sidequery.Request{Kind: "progress"})
+							}
+						})
+						return
+					}
+					if _, ok, _ := channels.ParseSideCommand(*draftPtr); ok {
+						ui.Text(t("只读查询 · 不加入任务队列", "Read-only query · No queue")).Style(style.Grow(1), style.FontSize(metaFont), style.TextColor(p.Muted))
+						ui.PrimaryButton(t("查询", "Query")).OnClick(func() { a.sendChannelDraftWithMode(ch.ID, top.ID, false) })
+						return
+					}
+					if width >= 530 && !isDraftTopicID(top.ID) {
+						ui.Button(t("旁路提问", "Side question")).Key("ch-side-open:"+top.ID).Style(style.Height(toolButtonSize), style.FontSize(metaFont)).OnClick(func() { a.openChannelSideQuery(ch.ID, top.ID, "", "") })
+					}
 					canSend := strings.TrimSpace(*draftPtr) != "" || len(st.draftImages[top.ID]) > 0
 					busy := 0
 					if canSend {
@@ -3492,6 +3514,29 @@ func (a *App) sendChannelDraftWithMode(channelID, topicID string, immediate bool
 	ptr := st.draftPtr(topicID)
 	text := strings.TrimSpace(*ptr)
 	imgs := st.draftImages[topicID]
+	if c, recognized, problem := channels.ParseSideCommand(text); recognized {
+		if problem != "" {
+			a.err = problem
+			return
+		}
+		if len(imgs) > 0 {
+			a.err = t("旁路提问不支持附件，请使用独立提问入口", "Side questions do not accept attachments; use the separate question button")
+			return
+		}
+		if len(st.draftMentions[topicID]) > 1 {
+			a.err = t("一次只查询一位指定成员", "Select at most one member")
+			return
+		}
+		member := ""
+		if c.Target == "" && len(st.draftMentions[topicID]) == 1 {
+			member = st.draftMentions[topicID][0]
+		}
+		if d := a.openChannelSideQuery(channelID, topicID, member, text); d != nil {
+			a.runChannelSideQuery(d, sidequery.FromCommand("", channelID, topicID, c))
+			*ptr = ""
+		}
+		return
+	}
 	if text == "" && len(imgs) == 0 {
 		return
 	}

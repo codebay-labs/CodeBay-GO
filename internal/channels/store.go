@@ -139,12 +139,22 @@ func Open(path string) (*Store, error) {
 	return &Store{db: db}, nil
 }
 
+// Keep cancellation atomic with the streaming guard. Recovery uses the last
+// observed tool timestamp when the actual stop time is unknown.
+const cancelStreamingSQL = `UPDATE channel_messages SET status=?,
+ work_json=CASE WHEN json_valid(work_json) THEN
+ CASE WHEN json_type(work_json)='object' THEN json_set(work_json,
+ '$.Tools', CASE WHEN json_valid(tools_json) THEN json_array_length(tools_json) ELSE 0 END,
+ '$.Millis',max(coalesce(json_extract(work_json,'$.Millis'),0),
+ coalesce(?, (SELECT max(max(coalesce(j.value->>'started_ms',0),coalesce(j.value->>'ended_ms',0)))
+ FROM json_each(CASE WHEN json_valid(tools_json) THEN tools_json ELSE '[]' END) j WHERE j.type='object'),created_at)-created_at))
+ ELSE work_json END ELSE work_json END WHERE status=? AND `
+
 // RecoverInterrupted is called by the desktop process after it owns the
 // workspace. Opening another database handle must not cancel a live turn.
 func (s *Store) RecoverInterrupted(processStart time.Time) error {
-	_, err := s.db.Exec(`UPDATE channel_messages SET status=?
-     WHERE sender_type=? AND status=? AND created_at<?`,
-		MessageCancelled, SenderMember, MessageStreaming, processStart.UnixMilli())
+	_, err := s.db.Exec(cancelStreamingSQL+"sender_type=? AND created_at<?",
+		MessageCancelled, nil, MessageStreaming, SenderMember, processStart.UnixMilli())
 	if err != nil {
 		return fmt.Errorf("channels: recover interrupted messages: %w", err)
 	}

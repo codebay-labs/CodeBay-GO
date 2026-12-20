@@ -62,6 +62,7 @@ func (a *App) feishuPermissionOptionToggles(opts *feishuOptions, compact bool) {
 		{t("Agent 追问", "Questions"), t("允许管理员在飞书卡片回答追问", "Let admins answer agent questions from Feishu cards"), &opts.Ask},
 		{t("允许追加任务", "Follow-ups"), t("允许已授权成员从飞书回复继续派发任务", "Allow authorized members to send follow-up tasks"), &opts.Reply},
 		{t("停止、重试和转交", "Task controls"), t("在主卡片和话题命令中提供任务控制", "Show stop, retry and takeover controls"), &opts.Control},
+		{t("允许群旁路问答", "Group side questions"), t("仅允许使用已同步到本群的话题记录调用已配置的 AI；回答对群成员可见", "Allow AI questions using only records delivered to this group; answers are visible to the group"), &opts.SideQuestions},
 		{t("话题内免 @", "Free replies"), t("话题内无需 @ 机器人即可直接发言", "Reply inside threads without mentioning the bot"), &opts.Free},
 	}
 	for _, it := range items {
@@ -393,6 +394,7 @@ func (a *App) channelFeishuSettings(ch channels.Channel) {
 			a.channelDockDivider()
 			ui.Text(t("操作权限", "Permissions")).Style(s.FontSize(metaFont), s.FontWeight(600), s.TextColor(p.Ink))
 			a.feishuPermissionOptionToggles(&draft.options, true)
+			ui.Text(t("群旁路问答会将已同步的可见记录发送给 AI 设置中的模型，回答对群成员可见。", "Group side questions send visible synced records to the configured AI model; responses are visible to group members.")).Style(s.FontSize(metaFont), s.TextColor(p.Muted))
 			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 				ui.Text(t("其他管理员 (Open ID，空格分隔)", "Other admins (Open IDs, space-separated)")).Style(s.FontSize(metaFont), s.TextColor(p.Muted))
 				a.settingsInput(&draft.admins, "ou_…", 0).Style(s.Width(s.Fill))

@@ -1344,7 +1344,7 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 				emitHintMeta = true
 			}
 		}
-		tokens, cost := sess.usage.Since(sess.turnUsage)
+		tokens, cost := sess.turnDelta()
 		changes := sess.timeline.CloseTurn(tokens, cost)
 		entries := make([]acp.Entry, len(changes))
 		cleanedIncluded := false
@@ -2472,4 +2472,13 @@ func clonePendingPerm(p *PendingPermission) *PendingPermission {
 	}
 	cp := *p
 	return &cp
+}
+
+// A resumed session may not replay usage. Its first cumulative reading
+// establishes a baseline, not the cost of the current prompt.
+func (sess *Session) turnDelta() (uint64, *acp.Cost) {
+	if !sess.created && sess.turnUsage == nil {
+		return 0, nil
+	}
+	return sess.usage.Since(sess.turnUsage)
 }

@@ -105,6 +105,7 @@ type deferredDispatch struct {
 
 type memberLive struct {
 	attempt          string
+	lastAttempt      string
 	state            MemberState
 	activeMsgID      int64
 	activeHop        int
@@ -418,6 +419,9 @@ func (h *Hub) SendExternalMessage(ctx context.Context, in InboundMessage) (Messa
 }
 
 func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, senderType SenderType, senderID, senderName, source, text string, explicitMemberIDs []string, images []acp.Image, immediate bool, replyTo int64) (Message, error) {
+	if _, ok, _ := ParseSideCommand(text); ok {
+		return Message{}, fmt.Errorf("旁路命令必须通过独立查询入口发送")
+	}
 	text = strings.TrimSpace(text)
 	if text == "" && len(images) == 0 {
 		return Message{}, nil
@@ -858,7 +862,7 @@ func (h *Hub) DeleteMessage(channelID, topicID string, msgID int64) error {
 }
 
 func (h *Hub) finalizeCancelledMessage(topicID string, msgID int64) error {
-	_, err := h.store.db.Exec("UPDATE channel_messages SET status=? WHERE topic_id=? AND id=? AND status=?", MessageCancelled, topicID, msgID, MessageStreaming)
+	_, err := h.store.db.Exec(cancelStreamingSQL+"topic_id=? AND id=?", MessageCancelled, time.Now().UnixMilli(), MessageStreaming, topicID, msgID)
 	return err
 }
 
@@ -1128,9 +1132,11 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	}
 	attempt := newID("turn")
 	live.attempt = attempt
+	live.lastAttempt = attempt
 	live.state = MemberRunning
 	live.activeHop = hop
 	live.streamText.Reset()
+	live.lastCleaned = ""
 	live.tools = nil
 	live.lastError = ""
 	h.mu.Unlock()
@@ -1193,6 +1199,9 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	}
 	ch.Collaboration.Mode = ch.RelayMode(w.Mode)
 	extra := w.shared(ch.Collaboration).context(ch, work, filtered, mcpAttached, injectProtocol)
+	if queuedMsg != nil && queuedMsg.Source == "feishu" && queuedMsg.SenderType == SenderExternal {
+		extra += "飞书会自动同步最终答复。只在最终答复中回答一次，禁止用 channel_reply 重发当前请求的答复。仅询问状态时依据已有记录简答，不修改环境或派发任务。\n"
+	}
 	if queuedMsg != nil && queuedMsg.quotaHandoff != nil {
 		extra += queuedMsg.quotaHandoff.prompt()
 	}

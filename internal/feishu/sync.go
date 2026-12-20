@@ -11,6 +11,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/channels"
+	"github.com/codebay-labs/codebay-go/internal/sidequery"
 )
 
 type retry struct {
@@ -67,11 +68,11 @@ func (s *Service) syncTopics(full bool) {
 				}
 				backoff := s.retries[job]
 				if time.Now().Before(backoff.after) {
-					s.Notify(top.ID)
+					s.dirty.Store(top.ID, true)
 					continue
 				}
 				if s.syncing[job] || len(s.syncing) >= 6 {
-					s.Notify(top.ID)
+					s.dirty.Store(top.ID, true)
 					continue
 				}
 				s.syncing[job] = true
@@ -89,7 +90,7 @@ func (s *Service) syncTopics(full bool) {
 						backoff.after = time.Now().Add(backoff.delay)
 						s.retries[job] = backoff
 						s.lastErr = e.Error()
-						s.Notify(top.ID)
+						s.dirty.Store(top.ID, true)
 					} else {
 						delete(s.retries, job)
 					}
@@ -214,7 +215,7 @@ func (s *Service) syncTopic(ch channels.Channel, top channels.Topic, b *binding)
 		latestID = messages[len(messages)-1].ID
 	}
 	status, label, color, preview := "等待下一条消息", "等待下一条消息", "blue", ""
-	if latestID != 0 {
+	if latestID != 0 && !running && top.Status != channels.TopicResolved {
 		if round, err := s.currentRoundMessages(top.ID, max(l.Floor, l.LastUser), latestID); err == nil {
 			if st, lb, col, pv := roundOutcome(round); st != "" {
 				status, label, color, preview = st, lb, col, pv
@@ -600,6 +601,7 @@ func (s *Service) publishText(m channels.Message, final bool, b *binding, l *lin
 		return nil
 	}
 	cards := messageCards(title, color, body)
+	var delivered []publicSideRecord
 	for i, payload := range cards {
 		suffix := "body"
 		if i > 0 {
@@ -612,6 +614,12 @@ func (s *Service) publishText(m channels.Message, final bool, b *binding, l *lin
 		if r.Data.Thread != "" {
 			l.Thread = r.Data.Thread
 		}
+		if m.SenderType == channels.SenderMember && m.Status == channels.MessageDone && m.SenderID != "" {
+			delivered = append(delivered, publicSideRecord{Epoch: l.Epoch, Member: m.SenderID, RemoteID: r.Data.ID, Ref: sidequery.Reference{ID: m.ID, Text: sideCardText(payload)}})
+		}
+	}
+	for _, record := range delivered {
+		l.rememberPublic(record)
 	}
 	return nil
 }

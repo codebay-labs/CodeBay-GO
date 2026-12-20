@@ -30,6 +30,7 @@ type incoming struct {
 	Chat     string `json:"chat_id"`
 	ChatType string `json:"chat_type"`
 	Root     string `json:"root_id"`
+	Parent   string `json:"parent_id"`
 	Thread   string `json:"thread_id"`
 	Kind     string `json:"message_type"`
 	Content  string
@@ -144,8 +145,10 @@ func (s *Service) handle(v envelope) error {
 			var line strings.Builder
 			for _, element := range row {
 				switch element.Tag {
-				case "text", "a", "code_block":
+				case "text", "a":
 					line.WriteString(element.Text)
+				case "code_block":
+					line.WriteString("\x60\x60\x60\n" + element.Text + "\n\x60\x60\x60")
 				case "at":
 					if element.User == s.api.bot && s.api.bot != "" {
 						at = true
@@ -215,6 +218,14 @@ func (s *Service) handle(v envelope) error {
 			}
 			return s.groupPrompt(m.tenant, who, m, cmd)
 		}
+	}
+	if m.Kind == "text" && len(images) == 0 {
+		if cmd, ok := progressShortcut(text); ok {
+			return s.handleSideQuery(v, m, who, addressed, cmd, "", false)
+		}
+	}
+	if cmd, recognized, problem := channels.ParseSideCommand(text); recognized {
+		return s.handleSideQuery(v, m, who, addressed, cmd, problem, len(images) > 0 || m.Kind != "text")
 	}
 	if m.Kind == "text" && len(words) > 0 {
 		cmd := strings.ToLower(words[0])
@@ -388,6 +399,9 @@ func (s *Service) action(v envelope) error {
 	}
 	key, _ := a.Value["key"].(string)
 	op, _ := a.Value["op"].(string)
+	if op == "side_refresh" || op == "side_next" || op == "side_prev" {
+		return s.refreshSide(v, key, op)
+	}
 	if menu, ok := s.menus[key]; ok {
 		return s.menuAction(v, key, menu, op)
 	}

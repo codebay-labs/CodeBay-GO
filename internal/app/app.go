@@ -2022,6 +2022,7 @@ func (a *App) workspaceView(dark bool) {
 	a.wbAllModals()
 	a.channelsModals()
 	a.channelPolicyModals()
+	a.channelSideQueryModal()
 	a.syncWindowTitle()
 	a.refreshAgentPulseFlag()
 

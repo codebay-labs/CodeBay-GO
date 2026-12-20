@@ -16,7 +16,7 @@ func (c Collaboration) protocol(mcpAttached bool) string {
 		b.WriteString("优先使用 codebay-channel MCP 工具：")
 		var tools []string
 		if c.SharedChatEnabled() {
-			tools = append(tools, "channel_messages/channel_search/channel_reply")
+			tools = append(tools, "channel_messages/channel_search")
 		}
 		if c.SharedWorkspaceEnabled() {
 			tools = append(tools, "workspace_get/workspace_note")
@@ -34,8 +34,8 @@ func (c Collaboration) protocol(mcpAttached bool) string {
 		b.WriteString(strings.Join(tools, "、") + "。\n")
 		if c.Mode != "direct" {
 			b.WriteString("member_dispatch 默认在本轮结束后触发下游（immediate=true 可立即触发）；普通 @ 仅通知。\n")
+			b.WriteString("仅本人接到的派单可用 task_report(status=update 或 complete, id=派单消息号)，用户直接提问只需最终答复。阻塞用 task_report(status=block)，需用户决定用 task_report(status=decision)。")
 		}
-		b.WriteString("阻塞用 task_report(status=block)，需用户决定用 task_report(status=decision)，完成用 task_report(status=complete)。")
 	} else {
 		b.WriteString("当前未挂载 MCP，仅在独占一行时使用文本指令：")
 		if c.SharedChatEnabled() {

@@ -3,6 +3,7 @@ package acp
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -77,17 +78,18 @@ type Image struct {
 
 // Tool is one tool call as the timeline keeps it.
 type Tool struct {
-	ID        string     `json:"id"`
-	Title     string     `json:"title,omitempty"`
-	Kind      string     `json:"kind,omitempty"`
-	Status    string     `json:"status,omitempty"`
-	Command   string     `json:"command,omitempty"`
-	Output    string     `json:"output,omitempty"`
-	Locations []string   `json:"locations,omitempty"`
-	Diffs     []ToolDiff `json:"diffs,omitempty"`
-	Images    []Image    `json:"images,omitempty"`
-	StartedMs int64      `json:"startedMs,omitempty"`
-	EndedMs   int64      `json:"endedMs,omitempty"`
+	commandFailed bool
+	ID            string     `json:"id"`
+	Title         string     `json:"title,omitempty"`
+	Kind          string     `json:"kind,omitempty"`
+	Status        string     `json:"status,omitempty"`
+	Command       string     `json:"command,omitempty"`
+	Output        string     `json:"output,omitempty"`
+	Locations     []string   `json:"locations,omitempty"`
+	Diffs         []ToolDiff `json:"diffs,omitempty"`
+	Images        []Image    `json:"images,omitempty"`
+	StartedMs     int64      `json:"startedMs,omitempty"`
+	EndedMs       int64      `json:"endedMs,omitempty"`
 }
 
 // Entry is one item of a conversation.
@@ -229,9 +231,15 @@ func (t *Timeline) Apply(u Update) []Change {
 				tool.Output += "\n"
 			}
 			tool.Output += text
+			if tool.Kind == "execute" && commandExitFailed(tool.Output) {
+				tool.commandFailed = true
+			}
 			if len(tool.Output) > 64<<10 {
 				tool.Output = tool.Output[len(tool.Output)-(64<<10):]
 			}
+		}
+		if tool.commandFailed && tool.Status == "completed" {
+			tool.Status = "failed"
 		}
 		tool.Diffs = mergeDiffs(tool.Diffs, diffs)
 		tool.Images = append(tool.Images, images...)
@@ -608,4 +616,15 @@ func commandOf(raw json.RawMessage) string {
 		return input.Command
 	}
 	return input.Cmd
+}
+
+// A completed ACP transport call may contain a failed shell command.
+func commandExitFailed(output string) bool {
+	line, _, _ := strings.Cut(output, "\n")
+	code, ok := strings.CutPrefix(strings.TrimSuffix(line, "\r"), "Command exited with code ")
+	if !ok || !strings.HasSuffix(code, ".") {
+		return false
+	}
+	n, err := strconv.Atoi(strings.TrimSuffix(code, "."))
+	return err == nil && n != 0
 }

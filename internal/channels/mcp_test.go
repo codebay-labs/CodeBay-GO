@@ -263,3 +263,26 @@ func TestChannelMCPConsolidatedAliasesAndDeferredDispatch(t *testing.T) {
 		t.Fatalf("task_report decision failed: %s", rep.Error)
 	}
 }
+
+func TestFeishuSingleTurnReply(t *testing.T) {
+	h, d, ch, top, m := imagesTestHub(t)
+	ctx := context.Background()
+	msg, err := h.SendExternalMessage(ctx, InboundMessage{ChannelID: ch.ID, TopicID: top.ID, Source: "feishu", SenderID: "user", Text: "查看当前代码", Members: []string{m.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, ok := d.pop()
+	if !ok || !strings.Contains(req.Prompt, "飞书会自动同步") {
+		t.Fatal("missing single-answer instruction")
+	}
+	ticket := channelmcp.Ticket{ID: req.SessionKey, Turn: req.MessageID}
+	result := h.ChannelTool("", ticket, channelmcp.Call{Name: "channel_reply", Args: channelmcp.Args{ID: msg.ID, Text: "重复汇报"}})
+	if result.Error != "" || !strings.Contains(result.Text, "自动同步") {
+		t.Fatalf("%+v", result)
+	}
+	h.OnTurnDone(ctx, ch.ID, top.ID, m.ID, "唯一答复")
+	rows, err := h.store.ListTopicMessages(top.ID, 0)
+	if err != nil || len(rows) != 2 || rows[1].Text != "唯一答复" {
+		t.Fatalf("%+v %v", rows, err)
+	}
+}

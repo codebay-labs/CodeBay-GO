@@ -745,6 +745,87 @@ func doubleClick(tt *ui.Tester, p ui.Point) {
 	tt.ClickCount(p, 2)
 }
 
+func TestCoverAttachDoesNotRemountRailDuringDoubleClick(t *testing.T) {
+	state := homeTestApp(t)
+	state.settingsValues = map[string]any{"agents": []any{
+		"deepSeek", map[string]any{"kind": "deepSeek", "isEnabled": true},
+	}}
+	dir, err := os.MkdirTemp("/tmp", "codebay-cover-dbl-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	server := &startServer{started: make(chan map[string]any, 4)}
+	listener, err := ipc.Listen(filepath.Join(dir, "daemon.sock"), server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	client, err := dialAgentClient(filepath.Join(dir, "daemon.sock"), func(protocol.Event) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	state.agentRPC = client
+	const sesID = "77777777-aaaa-bbbb-cccc-012345678907"
+	record := filepath.Join(t.TempDir(), "old-six.jsonl")
+	if err := os.WriteFile(record, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fileURL := agentsession.FileURLForPath(record)
+	state.sessions["p1"] = append([]agentsession.AgentSession{{
+		ID: sesID, ProjectID: "p1", Agent: agentsession.DeepSeek,
+		Title: "旧六", LastActiveAt: time.Now(), FileURL: &fileURL,
+	}}, state.sessions["p1"]...)
+	tt := ui.NewTester(state.View, 1280, 820)
+	tt.Frame()
+	base := state.activeTab
+	baseTab := state.runs.Get(base)
+	if baseTab == nil {
+		t.Fatal("expected initial blank tab")
+	}
+	rail, ok := tt.Find("旧六")
+	if !ok {
+		t.Fatalf("no rail row; texts = %v", tt.Texts())
+	}
+	point := ui.Point{X: rail.X + rail.W/2, Y: rail.Y + rail.H/2}
+	tt.ClickAt(point)
+	tt.Frame()
+	if state.activeTab != base {
+		t.Fatalf("single click opened session (active=%q)", state.activeTab)
+	}
+	// Simulate async cover attach and background panel scan error landing
+	// between the first click and the double click.
+	state.runs.AttachCover(baseTab, "deepSeek", "DeepSeek")
+	state.panelsFor("p1").err = "不是 git 仓库。"
+	tt.Frame()
+	doubleClick(tt, point)
+	if state.activeTab == base {
+		t.Fatalf("double click lost across cover attach/panel err (active=%q err=%q)", state.activeTab, state.err)
+	}
+	opened := 0
+	for _, tab := range state.runs.List() {
+		if tab.SessionID == sesID {
+			opened++
+		}
+	}
+	if opened != 1 {
+		t.Fatalf("expected 1 opened tab for %s, got %d", sesID, opened)
+	}
+	// Switching back to the cover shows the blank page; once cover promotes to
+	// a real conversation, workspacePage must leave the blank page.
+	state.setActiveRun(base)
+	tt.Frame()
+	if !tt.HasText("一张白纸，从哪儿下笔？") {
+		t.Fatalf("expected cover headline; texts = %v", tt.Texts())
+	}
+	baseTab.cover = false
+	tt.Frame()
+	if tt.HasText("一张白纸，从哪儿下笔？") {
+		t.Fatal("cover headline remained after cover promoted to conversation")
+	}
+}
+
 // coverRemoteFake answers the daemon handshake, then delegates RPCs to the
 // start recorder: the remote cover needs both a transport and an agent client.
 type coverRemoteFake struct{ inner *startServer }

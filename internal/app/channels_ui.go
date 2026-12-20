@@ -456,7 +456,15 @@ func (a *App) defaultChannelProjectKey() string {
 // channelsTabStripContent fills the left portion of the global top bar when in Channels mode.
 func (a *App) channelsTabStripContent() {
 	a.ensureChannelsLoaded()
-	channelRegion(a, func() uint64 { return a.channels.revision }, a.channelTabTitle)
+	type tabTitleKey struct {
+		rev   uint64
+		chID  string
+		topID string
+	}
+	watchUI(func() tabTitleKey {
+		st := a.channels
+		return tabTitleKey{rev: st.revision, chID: st.activeID, topID: st.activeTopicID}
+	}, func(tabTitleKey) { a.channelTabTitle() })
 }
 func (a *App) channelTabTitle() {
 	_, top, ok := a.activeTopic()
@@ -485,10 +493,24 @@ func (a *App) channelTabTitle() {
 // action so they stay reachable when the sidebar is collapsed.
 func (a *App) channelsTopBarActions(_ float32) {
 	a.ensureChannelsLoaded()
-	channelRegion(a, func() uint64 { return a.channels.revision }, a.channelsTopBarActionsContent)
+	type topBarActionsKey struct {
+		rev   uint64
+		chID  string
+		topID string
+		hub   bool
+	}
+	watchUI(func() topBarActionsKey {
+		st := a.channels
+		return topBarActionsKey{
+			rev:   st.revision,
+			chID:  st.activeID,
+			topID: st.activeTopicID,
+			hub:   st.hub != nil,
+		}
+	}, func(topBarActionsKey) { a.channelsTopBarActionsContent() })
 }
 func (a *App) channelsTopBarActionsContent() {
-	ch, top, ok := a.activeTopic()
+	_, top, ok := a.activeTopic()
 	if !ok || a.channels == nil || a.channels.hub == nil {
 		a.iconButton("plus", t("新建频道", "New channel"), func() {
 			a.openCreateChannelModal(a.defaultChannelProjectKey())
@@ -498,21 +520,25 @@ func (a *App) channelsTopBarActionsContent() {
 	if isDraftTopicID(top.ID) {
 		return
 	}
-	relayLabel, _, _, relay := a.channelTopicRelayAction(ch, top)
-	finishLabel, _, _, finish := a.channelTopicFinishAction(top)
-	add := func() { a.startNewTopicDraft(ch.ID) }
-	workActive := !a.dockCollapsed && a.channels.dock.workOpen && a.channels.dock.topicID == top.ID
-	toggleWork := func() {
-		if workActive {
-			a.channels.dock.workOpen = false
+	a.iconButton("ellipsis", t("话题操作", "Topic actions"), nil).PopoverMenuButton(func(menu *ui.Menu) {
+		ch, top, ok := a.activeTopic()
+		if !ok || a.channels == nil || a.channels.hub == nil || isDraftTopicID(top.ID) {
 			return
 		}
-		a.dockCollapsed = false
-		a.channels.dock.topicID = top.ID
-		a.channels.dock.workOpen = true
-		a.loadTopicWork(top.ID)
-	}
-	a.iconButton("ellipsis", t("话题操作", "Topic actions"), nil).PopoverMenuButton(func(menu *ui.Menu) {
+		relayLabel, _, _, relay := a.channelTopicRelayAction(ch, top)
+		finishLabel, _, _, finish := a.channelTopicFinishAction(top)
+		add := func() { a.startNewTopicDraft(ch.ID) }
+		toggleWork := func() {
+			workActive := !a.dockCollapsed && a.channels.dock.workOpen && a.channels.dock.topicID == top.ID
+			if workActive {
+				a.channels.dock.workOpen = false
+				return
+			}
+			a.dockCollapsed = false
+			a.channels.dock.topicID = top.ID
+			a.channels.dock.workOpen = true
+			a.loadTopicWork(top.ID)
+		}
 		for _, pr := range a.projectList {
 			if pr.Name != ch.ProjectKey {
 				continue
@@ -652,6 +678,7 @@ type channelRegionKey[K comparable] struct {
 }
 
 func channelRegion[K comparable](a *App, read func() K, draw func()) {
+	a.bindUIContext()
 	if a.channelUIRev == nil {
 		a.channelUIRev = ui.NewSignal(uint64(0))
 	}

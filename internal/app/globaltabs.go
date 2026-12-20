@@ -81,6 +81,7 @@ func (a *App) frontKind() string {
 // globalTabStrip draws the tab strip for the active Activity Rail group so
 // Agent sessions, Code files, and Git tabs never collide in one shared row.
 func (a *App) globalTabStrip() {
+	a.bindUIContext()
 	watchUI(a.globalTabStripKey, func(string) { a.globalTabStripView() })
 }
 

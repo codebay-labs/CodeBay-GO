@@ -181,7 +181,20 @@ func (a *App) homeProjectPicker(tk homeTokens) {
 
 // homeComposer is the shared input card, with the cover session as its tab.
 func (a *App) homeComposer() {
-	a.agentComposerView(a.coverTab())
+	type homeComposerKey struct {
+		tab       *Tab
+		agentKind string
+		workspace string
+	}
+	watchUI(func() homeComposerKey {
+		tab := a.coverTab()
+		if tab == nil {
+			return homeComposerKey{}
+		}
+		return homeComposerKey{tab: tab, agentKind: tab.AgentKind, workspace: tab.WorkspacePath}
+	}, func(k homeComposerKey) {
+		a.agentComposerView(k.tab)
+	})
 }
 
 // homeAttachButton picks the files the prompt will carry.

@@ -998,9 +998,7 @@ func (a *App) onChannelHubEvent(ev channels.ChangeEvent) {
 	switch ev.Kind {
 	case channels.ChangeStreamDelta:
 		if a.win == nil {
-			a.stateMu.Lock()
-			hasCtx := a.modelContext != nil
-			a.stateMu.Unlock()
+			hasCtx := a.currentModelContext() != nil
 			if !hasCtx {
 				a.post(func() { a.applyChannelStreamDeltas([]channels.ChangeEvent{ev}) })
 				return

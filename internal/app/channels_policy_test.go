@@ -34,7 +34,7 @@ func policyTestApp(tst *testing.T, rules []policy.Rule) (*App, channels.Channel,
 		// These pure policy tests never attach a window or a Tester. Their hub calls
 		// can run inside a.post, which already holds stateMu; posting again here
 		// without a UI context would deadlock on that lock.
-		if state.win == nil && state.modelContext == nil {
+		if state.win == nil && state.currentModelContext() == nil {
 			state.refreshChannelsCache(chID, topicID)
 			return
 		}

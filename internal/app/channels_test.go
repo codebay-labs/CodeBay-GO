@@ -1951,6 +1951,31 @@ func TestChannelToolbarFitsNarrowPane(tst *testing.T) {
 	tt.Frame()
 }
 
+func TestChannelToolbarMenuSurvivesUnrelatedNotify(tst *testing.T) {
+	a, _, _, _ := policyTestApp(tst, nil)
+	a.switchMode(workspace.Channels)
+	tt := ui.NewTester(a.globalTabStrip, 340, 180)
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click("话题操作"); err != nil {
+		tst.Fatal(err)
+	}
+	if !tt.HasText("完成") {
+		tst.Fatalf("menu did not open: %v", tt.Texts())
+	}
+	// Simulate an unrelated background notifyChannelsUI (e.g. skill scan).
+	a.notifyChannelsUI()
+	tt.Frame()
+	if !tt.HasText("完成") {
+		tst.Fatalf("menu closed after unrelated notifyChannelsUI: %v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if tt.HasText("完成") {
+		tst.Fatalf("menu did not close on Escape: %v", tt.Texts())
+	}
+}
+
 func TestChannelQuickMentionsFitNarrowComposer(tst *testing.T) {
 	a, ch, _, mac := policyTestApp(tst, nil)
 	for _, name := range []string{"文档编写", "中台开发", "BUG 排查"} {

@@ -182,7 +182,8 @@ func (a *App) dockBodyKey() string {
 	if a.mode() == workspace.Code {
 		fmt.Fprintf(&b, "code|%s|%s|%t|", a.activeProject, a.activeTab, a.editorHistory)
 		if tab := a.runs.Get(a.activeTab); tab != nil {
-			fmt.Fprintf(&b, "%p|%v|%d|%d|%d|", tab, tab.kind, len(tab.agentEntries), len(tab.agentChanges), len(tab.agentStderr))
+			isConv := tab.IsAgent() && a.coverTab() != tab
+			fmt.Fprintf(&b, "%p|%v|%t|%d|%d|%d|", tab, tab.kind, isConv, len(tab.agentEntries), len(tab.agentChanges), len(tab.agentStderr))
 		}
 		return b.String()
 	}

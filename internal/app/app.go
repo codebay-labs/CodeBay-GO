@@ -527,6 +527,7 @@ type App struct {
 	channelUIRev  *ui.Signal[uint64]
 
 	channelAvatarRequest uint64
+	modelCtxMu           sync.Mutex
 	modelContext         *ui.Context
 }
 
@@ -570,6 +571,13 @@ func New() *App {
 	return a
 }
 
+func (a *App) currentModelContext() *ui.Context {
+	a.modelCtxMu.Lock()
+	c := a.modelContext
+	a.modelCtxMu.Unlock()
+	return c
+}
+
 // post runs fn on the UI goroutine. A headless Tester owns the same global
 // reactive context as a window, so queue through it instead of running signal
 // writes from a worker goroutine.
@@ -578,10 +586,7 @@ func (a *App) post(fn func()) {
 		a.win.Update(func() { fn(); a.refreshModel() })
 		return
 	}
-	a.stateMu.Lock()
-	c := a.modelContext
-	a.stateMu.Unlock()
-	if c != nil {
+	if c := a.currentModelContext(); c != nil {
 		c.Post(func() {
 			a.stateMu.Lock()
 			fn()
@@ -1715,36 +1720,51 @@ func (a *App) syncWindowTitle() {
 	}
 }
 
+// bindUIContext associates the current UI context with this App so background
+// callbacks posted via App.post run on the UI goroutine instead of mutating
+// signals directly from worker goroutines.
+func (a *App) bindUIContext() {
+	c := ui.Current()
+	if c == nil {
+		return
+	}
+	a.modelCtxMu.Lock()
+	changed := a.modelContext != c
+	if changed {
+		a.modelContext = c
+	}
+	a.modelCtxMu.Unlock()
+	if changed {
+		ui.OnCleanup(func() {
+			a.modelCtxMu.Lock()
+			if a.modelContext == c {
+				a.modelContext = nil
+			}
+			a.modelCtxMu.Unlock()
+		})
+	}
+}
+
 // View builds the window.
 func (a *App) View() {
 	c := ui.Current()
-	a.stateMu.Lock()
-	a.modelContext = c
-	a.stateMu.Unlock()
-	ui.OnCleanup(func() {
-		a.stateMu.Lock()
-		if a.modelContext == c {
-			a.modelContext = nil
-		}
-		a.stateMu.Unlock()
-	})
+	a.bindUIContext()
 	a.applyWindowTheme(c)
 	// Remount the workspace and its scoped shortcuts only on navigation or theme changes.
 	type route struct {
 		mode         workspace.Mode
 		project, tab string
 		appearance   string
-		dark, cover  bool
+		dark         bool
 		remote       string
 	}
 	current := func() route {
-		tab := a.runs.Get(a.activeTab)
 		dark := a.palette.Dark
 		if a.appearance == "system" {
 			// Polled before layout; the theme getter itself is reactive for styles.
 			dark = ui.Untrack(func() bool { return c.Theme().Dark })
 		}
-		return route{a.mode(), a.activeProject, a.activeTab, a.appearance, dark, tab != nil && tab.cover, a.remoteUIKey()}
+		return route{a.mode(), a.activeProject, a.activeTab, a.appearance, dark, a.remoteUIKey()}
 	}
 	watchModel(a, current, func(v route) {
 		a.applyWindowTheme(c)

@@ -88,17 +88,7 @@ func tinyQRPNG(t *testing.T) string {
 
 func bindTestView(a *App, draw func()) func() {
 	return func() {
-		c := ui.Current()
-		a.stateMu.Lock()
-		a.modelContext = c
-		a.stateMu.Unlock()
-		ui.OnCleanup(func() {
-			a.stateMu.Lock()
-			if a.modelContext == c {
-				a.modelContext = nil
-			}
-			a.stateMu.Unlock()
-		})
+		a.bindUIContext()
 		draw()
 	}
 }

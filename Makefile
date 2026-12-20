@@ -33,12 +33,12 @@ build: resources/codebay-linux.xz resources/codebay-linux-arm64.xz resources/cbv
 # -buildvcs=false: the git stamp otherwise changes the binary on every commit,
 # so UI-only commits re-uploaded the whole daemon to every server.
 LINUX_XZ_STALE := $(shell find cmd internal -name '*.go' -newer resources/codebay-linux.xz 2>/dev/null)
-resources/codebay-linux.xz: $(LINUX_XZ_STALE)
+resources/codebay-linux.xz: $(LINUX_XZ_STALE) mygo.json version.go
 	@mkdir -p resources .build-helpers
 	GOOS=linux GOARCH=amd64 $(GO) build -trimpath -buildvcs=false -ldflags '-s -w' -o .build-helpers/codebay-linux ./cmd/codebayd
 	xz -6 -c .build-helpers/codebay-linux > $@
 	sha256sum .build-helpers/codebay-linux | cut -d' ' -f1 > resources/codebay-linux.sha256
-resources/codebay-linux-arm64.xz: $(LINUX_XZ_STALE)
+resources/codebay-linux-arm64.xz: $(LINUX_XZ_STALE) mygo.json version.go
 	@mkdir -p resources .build-helpers
 	GOOS=linux GOARCH=arm64 $(GO) build -trimpath -buildvcs=false -ldflags '-s -w' -o .build-helpers/codebay-linux-arm64 ./cmd/codebayd
 	xz -6 -c .build-helpers/codebay-linux-arm64 > $@

@@ -167,6 +167,9 @@ func legacyFeishuDaemon(methods []string) bool {
 // predates the channels.side.* methods, so an idle daemon should be retired on
 // startup while an active daemon is kept alive and served via local fallback.
 func staleChannelsDaemon(methods []string) bool {
-	return hasAllMethods(methods, []string{protocol.MethodChannelsList}) &&
-		!hasAllMethods(methods, channelSideMethods)
+	if !hasAllMethods(methods, []string{protocol.MethodChannelsList}) {
+		return false
+	}
+	required := append(append([]string(nil), channelSideMethods...), protocol.MethodChannelsRemoteStatus)
+	return !hasAllMethods(methods, required)
 }

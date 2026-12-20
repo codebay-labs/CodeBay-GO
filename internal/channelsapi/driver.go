@@ -31,6 +31,57 @@ type RemoteBridge interface {
 	RemoveWorktree(ctx context.Context, remote, repoRoot, wtPath string, force bool) error
 }
 
+// RemoteInputBridge extends RemoteBridge with pending approval/elicitation
+// tracking, forwarding, and shutdown cleanup for remote SSH sessions.
+type RemoteInputBridge interface {
+	PendingInputs(sessionKey string) []acpservice.PendingInput
+	Approve(ctx context.Context, raw json.RawMessage) (handled bool, res any, err error)
+	Elicit(ctx context.Context, raw json.RawMessage) (handled bool, res any, err error)
+	Close()
+}
+
+// RemoteStatusProvider exposes daemon-managed remote host tunnel status and
+// proactive prewarming hooks.
+type RemoteStatusProvider interface {
+	Status() any
+	Prewarm(hosts []string)
+}
+
+type combinedInputService struct {
+	svc *Service
+}
+
+func (c combinedInputService) PendingInputs(id string) []acpservice.PendingInput {
+	var out []acpservice.PendingInput
+	if c.svc.agents != nil {
+		out = append(out, c.svc.agents.PendingInputs(id)...)
+	}
+	if rb, ok := c.svc.driver.getRemote().(RemoteInputBridge); ok && rb != nil {
+		out = append(out, rb.PendingInputs(id)...)
+	}
+	return out
+}
+
+func (c combinedInputService) Approve(ctx context.Context, raw json.RawMessage) (any, error) {
+	if handled, res, err := c.svc.Approve(ctx, raw); handled {
+		return res, err
+	}
+	if c.svc.agents == nil {
+		return nil, fmt.Errorf("local agent service is unavailable")
+	}
+	return c.svc.agents.Approve(ctx, raw)
+}
+
+func (c combinedInputService) Elicit(ctx context.Context, raw json.RawMessage) (any, error) {
+	if handled, res, err := c.svc.Elicit(ctx, raw); handled {
+		return res, err
+	}
+	if c.svc.agents == nil {
+		return nil, fmt.Errorf("local agent service is unavailable")
+	}
+	return c.svc.agents.Elicit(ctx, raw)
+}
+
 // LocalAgentRunner abstracts the in-process acpservice.Service calls used by
 // daemonDriver so unit tests can run deterministic multi-turn relays without
 // spawning external agent CLIs.
@@ -91,6 +142,28 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 		if rb == nil {
 			return fmt.Errorf("remote host %s is offline; open CodeBay window to connect", req.Member.Remote)
 		}
+		effectiveCwd := strings.TrimSpace(req.EffectiveWorkDir)
+		if effectiveCwd == "" {
+			effectiveCwd = req.Member.WorkDir
+		}
+		d.mu.Lock()
+		s := d.sess[req.SessionKey]
+		if s == nil {
+			s = &daemonSession{}
+			d.sess[req.SessionKey] = s
+		}
+		cwdChanged := s.cwd != "" && strings.TrimRight(s.cwd, "/") != strings.TrimRight(effectiveCwd, "/")
+		s.attempt = req.Attempt
+		s.cwd = effectiveCwd
+		s.turnRunning = false
+		if req.ResetSession || cwdChanged {
+			s.entries = nil
+			s.turnBase = 0
+			s.lastStatus = acpservice.StatusStarting
+		} else {
+			s.turnBase = len(s.entries)
+		}
+		d.mu.Unlock()
 		return rb.SendTurn(ctx, req)
 	}
 	agents := d.svc.agents
@@ -441,8 +514,18 @@ func (d *daemonDriver) OnAgentEvent(kind string, payload any) {
 		}
 	case protocol.EventAgentRequest, protocol.EventAgentElicit:
 		hub.OnMemberNeedsInput(chID, topicID, memID, true)
+		if d.svc.feishu != nil {
+			d.svc.feishu.Notify(topicID)
+		}
 		if d.svc.broadcast != nil {
 			d.svc.broadcast(protocol.EventChannelApproval, payload)
+		}
+	case protocol.EventChannelInputClosed:
+		if d.svc.feishu != nil {
+			d.svc.feishu.Notify(topicID)
+		}
+		if d.svc.broadcast != nil {
+			d.svc.broadcast(protocol.EventChannelInputClosed, payload)
 		}
 	case protocol.EventAgentStatus:
 		var e acpservice.StatusEvent

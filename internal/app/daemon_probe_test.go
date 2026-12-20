@@ -92,8 +92,14 @@ func TestProbeDaemonReportsAnOldMethodSet(t *testing.T) {
 
 	server.methods = append(server.methods, channelSideMethods...)
 	probe = probeDaemon(socket)
+	if !probe.running || !probe.acp || !probe.staleChannels {
+		t.Fatalf("a daemon missing channels.remote.status must report staleChannels, got %+v", probe)
+	}
+
+	server.methods = append(server.methods, protocol.MethodChannelsRemoteStatus)
+	probe = probeDaemon(socket)
 	if !probe.running || !probe.acp || probe.staleChannels {
-		t.Fatalf("a daemon with channels.side.* must not report staleChannels, got %+v", probe)
+		t.Fatalf("a daemon with channels.side.* and channels.remote.status must not report staleChannels, got %+v", probe)
 	}
 }
 

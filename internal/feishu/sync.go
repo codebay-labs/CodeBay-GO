@@ -627,7 +627,7 @@ func (s *Service) syncInputs(ch channels.Channel, top channels.Topic, b *binding
 	active := map[string]bool{}
 	if s.agents != nil && top.Status == channels.TopicOpen {
 		for _, m := range ch.Members {
-			if !m.Enabled || m.Remote != "" {
+			if !m.Enabled {
 				continue
 			}
 			for _, p := range s.agents.PendingInputs(channels.SessionKey(ch.ID, top.ID, m.ID)) {

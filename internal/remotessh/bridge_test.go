@@ -1,0 +1,529 @@
+package remotessh
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/codebay-labs/codebay-go/internal/acp"
+	"github.com/codebay-labs/codebay-go/internal/acpservice"
+	"github.com/codebay-labs/codebay-go/internal/channelmcp"
+	"github.com/codebay-labs/codebay-go/internal/channels"
+	"github.com/codebay-labs/codebay-go/internal/channelsapi"
+	"github.com/codebay-labs/codebay-go/internal/ipc"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
+)
+
+func TestRemoteHelpers(t *testing.T) {
+	if got := safeHost("user@host:2222"); got != "user-host-2222" {
+		t.Fatalf("safeHost = %q", got)
+	}
+	if got := remoteWSPort(0); got != 30000 {
+		t.Fatalf("remoteWSPort(0) = %d", got)
+	}
+	if got := remoteWSPort(1000); got != 31000 {
+		t.Fatalf("remoteWSPort(1000) = %d", got)
+	}
+	startScript := remoteStartScript(31000)
+	if !strings.Contains(startScript, "CODEBAY_WS_ADDR=127.0.0.1:31000") {
+		t.Fatal("remoteStartScript missing ws addr")
+	}
+	if !strings.Contains(startScript, "pgrep -u") {
+		t.Fatal("remoteStartScript missing live-daemon pgrep guard")
+	}
+	if strings.Index(startScript, "pgrep -u") > strings.Index(startScript, "tmux kill-session") {
+		t.Fatal("remoteStartScript must check pgrep before tmux kill-session")
+	}
+	if !strings.Contains(remoteDaemonRestartScript(31000), "CODEBAY_WS_ADDR=127.0.0.1:31000") {
+		t.Fatal("remoteDaemonRestartScript missing ws addr")
+	}
+	if !sshNeedsPassword("Permission denied (publickey,password).") {
+		t.Fatal("expected password refusal detected")
+	}
+	if sshNeedsPassword("ssh_askpass: exec failed: Permission denied (password)") {
+		t.Fatal("expected broken askpass ignored")
+	}
+	wt, br := remoteWorktreePath("/srv/repo/", "top-1", "dev")
+	if wt != "/srv/repo/.codebay-worktrees/top-1-dev" || br != "cb/top-1/dev" {
+		t.Fatalf("remoteWorktreePath = (%q, %q)", wt, br)
+	}
+	b := NewBridge(Options{PulseInterval: -1})
+	defer b.Close()
+	fwd := b.sshForwardArgs("devbox:2222", 40001, 31000, readSSHConfig(nil))
+	joined := strings.Join(fwd, " ")
+	if !strings.Contains(joined, "ControlPath=none") || !strings.Contains(joined, "127.0.0.1:40001:127.0.0.1:31000") || fwd[len(fwd)-1] != "devbox" {
+		t.Fatalf("unexpected sshForwardArgs: %v", fwd)
+	}
+}
+
+type fakeRemoteDaemon struct {
+	mu          sync.Mutex
+	methods     []string
+	startCount  int
+	promptCount int
+	holdReady   bool
+	sessions    map[string]bool
+	approved    acpservice.ApproveParams
+	mcpResp     string
+	worktrees   []string
+	removed     bool
+	evClients   []*ipc.Client
+	allConns    []net.Conn
+	connSeq     atomic.Int64
+	lastStart   acpservice.StartParams
+	lastPrompt  acpservice.PromptParams
+}
+
+func newFakeRemoteDaemon() *fakeRemoteDaemon {
+	return &fakeRemoteDaemon{worktrees: []string{"/srv/app"}, sessions: map[string]bool{}}
+}
+
+func (f *fakeRemoteDaemon) dial() (*ipc.Client, error) {
+	cConn, sConn := net.Pipe()
+	f.mu.Lock()
+	f.allConns = append(f.allConns, sConn)
+	f.mu.Unlock()
+	sc := ipc.NewClient(sConn)
+	go f.serve(sc)
+	return ipc.NewClient(cConn), nil
+}
+
+func (f *fakeRemoteDaemon) dropAll() {
+	f.mu.Lock()
+	conns := append([]net.Conn(nil), f.allConns...)
+	f.allConns = nil
+	f.evClients = nil
+	f.mu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+}
+
+func (f *fakeRemoteDaemon) emit(kind string, payload any) {
+	body, _ := json.Marshal(protocol.Event{Type: kind, Payload: mustJSON(payload)})
+	f.mu.Lock()
+	clients := append([]*ipc.Client(nil), f.evClients...)
+	f.mu.Unlock()
+	for _, c := range clients {
+		_ = c.Send(ipc.Frame{Type: ipc.TypeRPC, Payload: body})
+	}
+}
+
+func (f *fakeRemoteDaemon) serve(c *ipc.Client) {
+	defer c.Close()
+	for {
+		frame, err := c.Read()
+		if err != nil {
+			return
+		}
+		if frame.Type != ipc.TypeRPC {
+			continue
+		}
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if json.Unmarshal(frame.Payload, &req) != nil {
+			continue
+		}
+		f.mu.Lock()
+		f.methods = append(f.methods, req.Method)
+		f.mu.Unlock()
+		var res any = map[string]any{"ok": true}
+		switch req.Method {
+		case "events.subscribe":
+			f.mu.Lock()
+			f.evClients = append(f.evClients, c)
+			f.mu.Unlock()
+			_ = c.Send(ipc.Frame{Type: ipc.TypeRPC, Payload: protocol.EncodeResponse(req.ID, res, nil)})
+			continue
+		case protocol.MethodPing:
+			res = map[string]bool{"pong": true}
+		case protocol.MethodAgentsResolve:
+			res = map[string]any{"argv": []string{"fake-agent", "acp"}}
+		case protocol.MethodAgentStart:
+			var p acpservice.StartParams
+			_ = json.Unmarshal(req.Params, &p)
+			f.mu.Lock()
+			f.startCount++
+			f.lastStart = p
+			f.sessions[p.ID] = true
+			f.mu.Unlock()
+			_ = c.Send(ipc.Frame{Type: ipc.TypeRPC, Payload: protocol.EncodeResponse(req.ID, res, nil)})
+			f.emit(protocol.EventAgentEntry, acpservice.EntryEvent{
+				ChannelAttempt: p.ChannelAttempt,
+				ID:             p.ID,
+				Index:          0,
+				Entry:          acp.Entry{Kind: acp.EntryAgent, Text: "remote-start-reply"},
+			})
+			f.emit(protocol.EventAgentStatus, acpservice.StatusEvent{
+				ChannelAttempt: p.ChannelAttempt,
+				ID:             p.ID,
+				Status:         acpservice.StatusReady,
+			})
+			continue
+		case protocol.MethodAgentPrompt:
+			var p acpservice.PromptParams
+			_ = json.Unmarshal(req.Params, &p)
+			var hold bool
+			f.mu.Lock()
+			exists := f.sessions[p.ID]
+			hold = f.holdReady
+			if exists {
+				f.promptCount++
+				f.lastPrompt = p
+			}
+			f.mu.Unlock()
+			if !exists {
+				_ = c.Send(ipc.Frame{Type: ipc.TypeRPC, Payload: protocol.EncodeResponse(req.ID, nil, protocol.Errorf(protocol.CodeNotFound, "session not found"))})
+				continue
+			}
+			_ = c.Send(ipc.Frame{Type: ipc.TypeRPC, Payload: protocol.EncodeResponse(req.ID, res, nil)})
+			if !hold {
+				f.emit(protocol.EventAgentEntry, acpservice.EntryEvent{
+					ChannelAttempt: p.ChannelAttempt,
+					ID:             p.ID,
+					Index:          1,
+					Entry:          acp.Entry{Kind: acp.EntryAgent, Text: "remote-prompt-reply"},
+				})
+				f.emit(protocol.EventAgentStatus, acpservice.StatusEvent{
+					ChannelAttempt: p.ChannelAttempt,
+					ID:             p.ID,
+					Status:         acpservice.StatusReady,
+				})
+			}
+			continue
+		case channelmcp.Method:
+			var fIn channelmcp.Frame
+			_ = json.Unmarshal(req.Params, &fIn)
+			if fIn.Push {
+				f.mu.Lock()
+				f.mcpResp = string(fIn.Bytes)
+				f.mu.Unlock()
+				res = channelmcp.Frame{Ticket: fIn.Ticket, Final: true}
+			} else {
+				callBytes, _ := json.Marshal(channelmcp.Call{Name: "workspace_get"})
+				res = channelmcp.Frame{Ticket: fIn.Ticket, Bytes: callBytes, Final: true}
+			}
+		case protocol.MethodAgentApprove:
+			var p acpservice.ApproveParams
+			_ = json.Unmarshal(req.Params, &p)
+			f.mu.Lock()
+			f.approved = p
+			f.mu.Unlock()
+		case protocol.MethodWorkspacesList:
+			var list []map[string]string
+			f.mu.Lock()
+			for _, w := range f.worktrees {
+				list = append(list, map[string]string{"path": w})
+			}
+			f.mu.Unlock()
+			res = map[string]any{"worktrees": list}
+		case "workspaces.create":
+			var p struct {
+				RepositoryRoot string `json:"repository_root"`
+				Path           string `json:"path"`
+				Branch         string `json:"branch"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			f.mu.Lock()
+			f.worktrees = append(f.worktrees, p.Path)
+			f.mu.Unlock()
+			res = map[string]string{"RepositoryRoot": p.RepositoryRoot, "Path": p.Path, "Branch": p.Branch}
+		case "workspaces.remove.plan":
+			res = map[string]string{"token": "tok-1"}
+		case "git.plan.apply":
+			f.mu.Lock()
+			f.removed = true
+			f.mu.Unlock()
+		}
+		_ = c.Send(ipc.Frame{Type: ipc.TypeRPC, Payload: protocol.EncodeResponse(req.ID, res, nil)})
+	}
+}
+
+func mustJSON(v any) json.RawMessage {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+func waitUntil(t *testing.T, label string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", label)
+}
+
+func TestBridgeRemoteTurnMCPApprovalWorktreeAndReconnect(t *testing.T) {
+	fake := newFakeRemoteDaemon()
+	var eventsMu sync.Mutex
+	var broadcasts []string
+
+	svc, err := channelsapi.New(channelsapi.Options{
+		DBPath: filepath.Join(t.TempDir(), "channels.sqlite"),
+		Broadcast: func(kind string, _ any) {
+			eventsMu.Lock()
+			broadcasts = append(broadcasts, kind)
+			eventsMu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notifiedTopics []string
+	var notifyMu sync.Mutex
+	bridge := NewBridge(Options{
+		OnEvent: svc.OnAgentEvent,
+		OnTool:  svc.Hub().ChannelTool,
+		OnInputChanged: func(topicID string) {
+			notifyMu.Lock()
+			notifiedTopics = append(notifiedTopics, topicID)
+			notifyMu.Unlock()
+			svc.NotifyTopic(topicID)
+		},
+		DialHost: func(_ context.Context, _ string) (func() (*ipc.Client, error), func(), error) {
+			return fake.dial, nil, nil
+		},
+		PulseInterval: -1,
+	})
+	svc.SetRemoteBridge(bridge)
+	defer svc.Close()
+
+	ch, err := svc.Store().CreateChannel(channels.Channel{ProjectKey: "demo", Name: "remote-ch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem, err := svc.Store().AddMember(channels.Member{
+		ChannelID: ch.ID,
+		Handle:    "linux",
+		AgentKind: "codex",
+		Remote:    "devbox",
+		WorkDir:   "/srv/app",
+		Enabled:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topID := ch.Topics[0].ID
+
+	// 1. First turn uses agents.resolve + agent.start and stores streamed reply.
+	if _, err := svc.Hub().SendUserMessageWithMentions(context.Background(), ch.ID, topID, "first", []string{mem.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "first remote reply", func() bool {
+		msgs, _ := svc.Store().ListTopicMessages(topID, 20)
+		for _, m := range msgs {
+			if m.SenderType == channels.SenderMember && m.Status == channels.MessageDone && m.Text == "remote-start-reply" {
+				return true
+			}
+		}
+		return false
+	})
+	fake.mu.Lock()
+	starts, prompts := fake.startCount, fake.promptCount
+	lastStart := fake.lastStart
+	fake.mu.Unlock()
+	if starts != 1 || prompts != 0 {
+		t.Fatalf("expected 1 start and 0 prompts, got starts=%d prompts=%d", starts, prompts)
+	}
+
+	// 2. Second turn reuses remote session via agent.prompt (no second agent.start).
+	if _, err := svc.Hub().SendUserMessageWithMentions(context.Background(), ch.ID, topID, "second", []string{mem.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "second remote reply", func() bool {
+		msgs, _ := svc.Store().ListTopicMessages(topID, 20)
+		for _, m := range msgs {
+			if m.SenderType == channels.SenderMember && m.Status == channels.MessageDone && m.Text == "remote-prompt-reply" {
+				return true
+			}
+		}
+		return false
+	})
+	fake.mu.Lock()
+	starts, prompts = fake.startCount, fake.promptCount
+	fake.mu.Unlock()
+	if starts != 1 || prompts != 1 {
+		t.Fatalf("expected 1 start and 1 prompt, got starts=%d prompts=%d", starts, prompts)
+	}
+
+	// 3. Remote MCP exchange routes through bridge -> hub.ChannelTool -> remote RPC.
+	fake.emit(channelmcp.Event, channelmcp.Ticket{
+		ID:   lastStart.ID,
+		Key:  "mcp-key-1",
+		Turn: lastStart.ChannelTurn,
+	})
+	waitUntil(t, "mcp response RPC", func() bool {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return fake.mcpResp != ""
+	})
+	fake.mu.Lock()
+	mcpResp := fake.mcpResp
+	fake.mu.Unlock()
+	if !strings.Contains(mcpResp, `"Error":""`) || !strings.Contains(mcpResp, `"Text"`) {
+		t.Fatalf("unexpected mcp response: %s", mcpResp)
+	}
+
+	// 4. Remote approval populates PendingInputs, broadcasts EventChannelApproval,
+	// forwards agent.approve, and clears state + broadcasts EventChannelInputClosed.
+	fake.mu.Lock()
+	fake.holdReady = true
+	fake.mu.Unlock()
+	if _, err := svc.Hub().SendUserMessageWithMentions(context.Background(), ch.ID, topID, "approval-turn", []string{mem.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "third turn prompt received", func() bool {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return fake.promptCount >= 2
+	})
+	fake.mu.Lock()
+	activeAttempt := fake.lastPrompt.ChannelAttempt
+	fake.mu.Unlock()
+	reqEvt := acpservice.RequestEvent{
+		ChannelAttempt: activeAttempt,
+		ID:             lastStart.ID,
+		RequestID:      42,
+		Request:        acp.PermissionRequest{ToolCall: acp.ToolCall{Title: "run ls"}},
+	}
+	fake.emit(protocol.EventAgentRequest, reqEvt)
+	waitUntil(t, "remote pending input", func() bool {
+		return len(bridge.PendingInputs(lastStart.ID)) == 1
+	})
+	handled, _, err := svc.Approve(context.Background(), mustJSON(acpservice.ApproveParams{
+		ID:        lastStart.ID,
+		RequestID: 42,
+		OptionID:  "allow_once",
+	}))
+	if err != nil || !handled {
+		t.Fatalf("Approve = (handled=%v, err=%v)", handled, err)
+	}
+	if len(bridge.PendingInputs(lastStart.ID)) != 0 {
+		t.Fatal("expected pending input cleared after approve")
+	}
+	fake.mu.Lock()
+	approved := fake.approved
+	fake.mu.Unlock()
+	if approved.RequestID != 42 || approved.OptionID != "allow_once" {
+		t.Fatalf("unexpected forwarded approve: %+v", approved)
+	}
+	waitUntil(t, "EventChannelApproval broadcast", func() bool {
+		eventsMu.Lock()
+		defer eventsMu.Unlock()
+		hasApproval, hasClosed := false, false
+		for _, k := range broadcasts {
+			if k == protocol.EventChannelApproval {
+				hasApproval = true
+			}
+			if k == protocol.EventChannelInputClosed {
+				hasClosed = true
+			}
+		}
+		return hasApproval && hasClosed
+	})
+
+	// 5. Worktree creation and removal use POSIX paths on remote daemon.
+	root, wt, br, err := bridge.EnsureWorktree(context.Background(), "devbox", "/srv/app", topID, "linux")
+	if err != nil {
+		t.Fatalf("EnsureWorktree: %v", err)
+	}
+	if root != "/srv/app" || !strings.HasPrefix(wt, "/srv/app/.codebay-worktrees/") || !strings.HasPrefix(br, "cb/") {
+		t.Fatalf("unexpected worktree: (%q, %q, %q)", root, wt, br)
+	}
+	if err := bridge.RemoveWorktree(context.Background(), "devbox", root, wt, true); err != nil {
+		t.Fatalf("RemoveWorktree: %v", err)
+	}
+	fake.mu.Lock()
+	removed := fake.removed
+	fake.mu.Unlock()
+	if !removed {
+		t.Fatal("expected git.plan.apply called for RemoveWorktree")
+	}
+
+	// 6. Drop dead tunnel and verify subsequent turn reconnects seamlessly.
+	fake.dropAll()
+	waitUntil(t, "disconnected host dropped", func() bool {
+		return bridge.getLink("devbox") == nil
+	})
+	if err := bridge.SendTurn(context.Background(), channels.TurnRequest{
+		Channel:    ch,
+		Topic:      ch.Topics[0],
+		Member:     mem,
+		SessionKey: lastStart.ID,
+		Attempt:    "att-reconnect",
+		Prompt:     "after drop",
+	}); err != nil {
+		t.Fatalf("SendTurn after reconnect: %v", err)
+	}
+}
+
+func TestBridgeAutoReconnectsAfterUnexpectedDrop(t *testing.T) {
+	fake := newFakeRemoteDaemon()
+	var dialCount atomic.Int32
+	bridge := NewBridge(Options{
+		DialHost: func(_ context.Context, _ string) (func() (*ipc.Client, error), func(), error) {
+			dialCount.Add(1)
+			return fake.dial, nil, nil
+		},
+		PulseInterval:  50 * time.Millisecond,
+		ReconnectDelay: 20 * time.Millisecond,
+	})
+	defer bridge.Close()
+
+	bridge.Prewarm([]string{"devbox"})
+	waitUntil(t, "initial prewarm connected", func() bool {
+		stMap := bridge.Status().(map[string]HostStatus)
+		return stMap["devbox"].Connected
+	})
+
+	initialDials := dialCount.Load()
+	fake.dropAll()
+
+	waitUntil(t, "auto-reconnect after drop", func() bool {
+		stMap := bridge.Status().(map[string]HostStatus)
+		st := stMap["devbox"]
+		return dialCount.Load() > initialDials && st.Connected && st.Error == ""
+	})
+}
+
+func TestBridgePulseRetriesFailedInitialPrewarm(t *testing.T) {
+	fake := newFakeRemoteDaemon()
+	var attempts atomic.Int32
+	bridge := NewBridge(Options{
+		DialHost: func(_ context.Context, _ string) (func() (*ipc.Client, error), func(), error) {
+			if attempts.Add(1) == 1 {
+				return nil, nil, errors.New("temporary ssh failure")
+			}
+			return fake.dial, nil, nil
+		},
+		PulseInterval:  40 * time.Millisecond,
+		ReconnectDelay: 15 * time.Millisecond,
+	})
+	defer bridge.Close()
+
+	bridge.Prewarm([]string{"devbox"})
+	waitUntil(t, "initial failure recorded", func() bool {
+		stMap := bridge.Status().(map[string]HostStatus)
+		st := stMap["devbox"]
+		return !st.Connected && strings.Contains(st.Error, "temporary ssh failure")
+	})
+
+	waitUntil(t, "pulseLoop recovered failed prewarm", func() bool {
+		stMap := bridge.Status().(map[string]HostStatus)
+		st := stMap["devbox"]
+		return st.Connected && st.Error == "" && attempts.Load() >= 2
+	})
+}

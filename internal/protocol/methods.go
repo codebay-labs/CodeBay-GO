@@ -132,6 +132,7 @@ const (
 	MethodChannelsReadArtifact    = "channels.workspace.readArtifact"
 	MethodChannelsRemoveWorktree  = "channels.workspace.removeWorktree"
 	MethodChannelsRuntimeSnapshot = "channels.runtime.snapshot"
+	MethodChannelsRemoteStatus    = "channels.remote.status"
 	MethodChannelsProfilesList    = "channels.profiles.list"
 	MethodChannelsProfilesSave    = "channels.profiles.save"
 	MethodChannelsProfilesDelete  = "channels.profiles.delete"

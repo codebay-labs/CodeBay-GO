@@ -144,6 +144,10 @@ func (a *App) toggleQuotaPopover() {
 		st.editing = false
 		return
 	}
+	if a.daemonUI != nil {
+		a.daemonUI.open = false
+		a.daemonUI.confirmRestart = false
+	}
 	st.open = true
 	st.editing = false
 	// Default scope follows the active project (local vs SSH remote host).

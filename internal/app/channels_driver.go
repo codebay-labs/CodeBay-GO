@@ -1944,7 +1944,13 @@ func (a *App) channelApprove(channelID, topicID, memberID, optionID string) {
 		st.hub.OnMemberNeedsInput(channelID, topicID, memberID, false)
 	}
 	go func() {
-		client, _, err := a.channelClientForRemote(remote)
+		var client *agentClient
+		var err error
+		if st.daemonBacked && a.agentRPC != nil {
+			client = a.agentRPC
+		} else {
+			client, _, err = a.channelClientForRemote(remote)
+		}
 		if err != nil || client == nil {
 			return
 		}
@@ -1980,7 +1986,13 @@ func (a *App) channelElicitAnswer(channelID, topicID, memberID, action string, c
 		st.hub.OnMemberNeedsInput(channelID, topicID, memberID, false)
 	}
 	go func() {
-		client, _, err := a.channelClientForRemote(remote)
+		var client *agentClient
+		var err error
+		if st.daemonBacked && a.agentRPC != nil {
+			client = a.agentRPC
+		} else {
+			client, _, err = a.channelClientForRemote(remote)
+		}
 		if err != nil || client == nil {
 			return
 		}
@@ -2024,57 +2036,64 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 	if st == nil || st.hub == nil {
 		return true
 	}
-	// When the local daemon owns the Hub, local "chan:" lifecycle callbacks are
-	// already processed inside the daemon; only mirror UI-facing events here.
+	// When the local daemon owns the Hub, "chan:" lifecycle callbacks for both
+	// local and remote members are processed inside the daemon; only mirror
+	// UI-facing approval events here.
 	hub := st.hub
 	mirroredInput := false
+	remoteHost := ""
 	if st.daemonBacked {
 		st.sessMu.Lock()
 		existing := st.sessions[id]
-		isLocal := existing == nil || strings.TrimSpace(existing.remote) == ""
 		st.sessMu.Unlock()
-		if isLocal {
-			switch ev.Type {
-			case protocol.EventChannelApproval:
-				// The daemon already checked the attempt against its live Hub.
-				var input struct {
-					Request struct {
-						ToolCall json.RawMessage `json:"toolCall"`
-					} `json:"request"`
-				}
-				if json.Unmarshal(ev.Payload, &input) != nil {
-					return true
-				}
-				ev.Type = protocol.EventAgentElicit
-				if len(input.Request.ToolCall) > 0 {
-					ev.Type = protocol.EventAgentRequest
-				}
-				mirroredInput = true
-			case protocol.EventChannelInputClosed:
-				var closed struct {
-					RequestID int64 `json:"request_id"`
-				}
-				if json.Unmarshal(ev.Payload, &closed) != nil {
-					return true
-				}
-				st.sessMu.Lock()
-				if existing != nil && existing.attempt == head.Attempt {
-					if existing.request != nil && existing.request.ID == closed.RequestID {
-						existing.request = nil
-						existing.requestPending = 0
-					}
-					if existing.elicit != nil && existing.elicit.ID == closed.RequestID {
-						existing.elicit = nil
-						existing.elicitPending = 0
-						existing.elicitDraft = nil
-					}
-				}
-				st.sessMu.Unlock()
-				a.notifyChannelsUI()
-				return true
-			case protocol.EventAgentRequest, protocol.EventAgentElicit, protocol.EventAgentEntry, protocol.EventAgentAppend, protocol.EventAgentStatus, protocol.EventAgentExit:
+		switch ev.Type {
+		case protocol.EventChannelApproval:
+			// The daemon already checked the attempt against its live Hub.
+			var input struct {
+				Request struct {
+					ToolCall json.RawMessage `json:"toolCall"`
+				} `json:"request"`
+			}
+			if json.Unmarshal(ev.Payload, &input) != nil {
 				return true
 			}
+			for _, ch := range st.list {
+				if ch.ID == chID {
+					if mem, ok := ch.MemberByID(memID); ok {
+						remoteHost = mem.Remote
+					}
+					break
+				}
+			}
+			ev.Type = protocol.EventAgentElicit
+			if len(input.Request.ToolCall) > 0 {
+				ev.Type = protocol.EventAgentRequest
+			}
+			mirroredInput = true
+		case protocol.EventChannelInputClosed:
+			var closed struct {
+				RequestID int64 `json:"request_id"`
+			}
+			if json.Unmarshal(ev.Payload, &closed) != nil {
+				return true
+			}
+			st.sessMu.Lock()
+			if existing != nil && existing.attempt == head.Attempt {
+				if existing.request != nil && existing.request.ID == closed.RequestID {
+					existing.request = nil
+					existing.requestPending = 0
+				}
+				if existing.elicit != nil && existing.elicit.ID == closed.RequestID {
+					existing.elicit = nil
+					existing.elicitPending = 0
+					existing.elicitDraft = nil
+				}
+			}
+			st.sessMu.Unlock()
+			a.notifyChannelsUI()
+			return true
+		case protocol.EventAgentSnapshot, protocol.EventAgentRequest, protocol.EventAgentElicit, protocol.EventAgentEntry, protocol.EventAgentAppend, protocol.EventAgentStatus, protocol.EventAgentExit:
+			return true
 		}
 	}
 	_ = hub
@@ -2100,7 +2119,7 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 		}
 		return true
 	}
-	sess := a.channelSession(chID, topicID, memID, "")
+	sess := a.channelSession(chID, topicID, memID, remoteHost)
 	if head.Attempt != "" {
 		st.sessMu.Lock()
 		sess.attempt = head.Attempt

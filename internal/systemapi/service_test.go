@@ -3,8 +3,10 @@ package systemapi
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"testing"
 
+	codebay "github.com/codebay-labs/codebay-go"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/rpc"
 )
@@ -32,6 +34,15 @@ func TestDescribeListsMethodsAndEvents(t *testing.T) {
 	}
 	if len(result.Build) != 64 {
 		t.Fatalf("build stamp = %q, want the sha256 of this binary", result.Build)
+	}
+	if result.Version == "" || result.Version != codebay.Version {
+		t.Fatalf("version = %q, want %q", result.Version, codebay.Version)
+	}
+	if result.PID != os.Getpid() {
+		t.Fatalf("pid = %d, want %d", result.PID, os.Getpid())
+	}
+	if result.StartedAt <= 0 {
+		t.Fatalf("started_at = %d, want > 0", result.StartedAt)
 	}
 }
 

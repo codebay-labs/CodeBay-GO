@@ -60,4 +60,10 @@ type DescribeResult struct {
 	// Build is the sha256 of the daemon's own binary, so a client can spot a
 	// running daemon older than the binary installed on disk.
 	Build string `json:"build,omitempty"`
+	// Version is the daemon's semantic version from mygo.json (e.g. "2.6.11").
+	Version string `json:"version,omitempty"`
+	// PID is the OS process ID of the running daemon.
+	PID int `json:"pid,omitempty"`
+	// StartedAt is the Unix timestamp (seconds) when the daemon started.
+	StartedAt int64 `json:"started_at,omitempty"`
 }

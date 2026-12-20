@@ -326,6 +326,76 @@ func TestFeishuLiveAttemptActions(t *testing.T) {
 	}
 }
 
+func TestFeishuRemoteMemberApproval(t *testing.T) {
+	s, ch := fixture(t)
+	drv := fakeDriver{make(chan channels.TurnRequest, 2)}
+	s.hub = channels.NewHub(s.store, drv, nil)
+	m, e := s.store.AddMember(channels.Member{
+		ChannelID: ch.ID,
+		Handle:    "linux",
+		AgentKind: "codex",
+		Remote:    "devbox",
+		WorkDir:   "/srv/app",
+		Enabled:   true,
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	ch.Members = []channels.Member{m}
+	top := ch.Topics[0]
+	l := &link{Channel: ch.ID, Epoch: "1", Root: "root"}
+	s.cfg.Links[top.ID] = l
+	b := s.cfg.Bindings[ch.ID]
+	b.Approve = true
+	if e = s.handle(msg(t, "admin", "@linux test", "root")); e != nil {
+		t.Fatal(e)
+	}
+	var turn channels.TurnRequest
+	select {
+	case turn = <-drv.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no remote assignment")
+	}
+	f := &fakeInputs{p: acpservice.PendingInput{
+		ID:        turn.SessionKey,
+		RequestID: 77,
+		Attempt:   turn.Attempt,
+		Expires:   time.Now().Add(time.Minute),
+		Permission: &acp.PermissionRequest{
+			ToolCall: acp.ToolCall{Title: "echo remote", RawInput: json.RawMessage(`{"cmd":"echo remote"}`)},
+			Options:  []acp.PermissionOption{{OptionID: "allow_remote", Kind: "allow_once"}},
+		},
+	}}
+	s.agents = f
+	s.api.expires = time.Now().Add(time.Hour)
+	sent := 0
+	s.api.http.Transport = transport(func(r *http.Request) (*http.Response, error) {
+		sent++
+		return response(obj{"data": obj{"message_id": "remote-card"}}), nil
+	})
+	if e = s.syncInputs(ch, top, b, l, b.options); e != nil {
+		t.Fatal(e)
+	}
+	if sent == 0 {
+		t.Fatal("expected Feishu approval card for remote member")
+	}
+	var v envelope
+	raw := obj{
+		"header": obj{"app_id": "cli_app", "event_type": "card.action.trigger", "tenant_key": "tenant"},
+		"event": obj{
+			"operator": obj{"open_id": "admin"},
+			"context":  obj{"open_chat_id": "chat", "open_message_id": "remote-card"},
+			"action":   obj{"value": obj{"op": "allow_once", "key": s.inputKey(l, f.p)}},
+		},
+	}
+	if err := json.Unmarshal(encode(raw), &v); err != nil {
+		t.Fatal(err)
+	}
+	if e = s.handle(v); e != nil || f.approved.OptionID != "allow_remote" || f.approved.RequestID != 77 {
+		t.Fatalf("remote approval failed: err=%v approved=%+v", e, f.approved)
+	}
+}
+
 func TestFeishuAttachments(t *testing.T) {
 	s, ch := fixture(t)
 	tid := ch.Topics[0].ID

@@ -68,7 +68,10 @@ type ticket struct {
 	Input                                    acpservice.PendingInput
 	Version                                  int64
 }
-type inputService interface {
+
+// InputService provides pending approval and elicitation heads and dispatches
+// answers to local or remote channel sessions.
+type InputService interface {
 	PendingInputs(string) []acpservice.PendingInput
 	Approve(context.Context, json.RawMessage) (any, error)
 	Elicit(context.Context, json.RawMessage) (any, error)
@@ -83,7 +86,7 @@ type Service struct {
 	db            *sql.DB
 	store         *channels.Store
 	hub           *channels.Hub
-	agents        inputService
+	agents        InputService
 	changed       func(string, string)
 	mu            sync.Mutex
 	setupMu       sync.Mutex
@@ -107,7 +110,7 @@ type Service struct {
 }
 
 func id() string { return rand.Text() }
-func Open(path string, store *channels.Store, hub *channels.Hub, agents *acpservice.Service, changed func(string, string)) (*Service, error) {
+func Open(path string, store *channels.Store, hub *channels.Hub, agents InputService, changed func(string, string)) (*Service, error) {
 	file, e := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
 	if e != nil {
 		return nil, e

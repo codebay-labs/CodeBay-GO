@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"time"
 
+	codebay "github.com/codebay-labs/codebay-go"
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/rpc"
@@ -30,15 +32,24 @@ var buildStamp = sync.OnceValue(func() string {
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 })
 
+// BuildStamp returns the sha256 hash of the current executable.
+func BuildStamp() string { return buildStamp() }
+
 // Service answers ping, version, describe and events.subscribe.
 type Service struct {
-	registry *rpc.Registry
-	hub      *rpc.Hub
-	version  uint8
+	registry  *rpc.Registry
+	hub       *rpc.Hub
+	version   uint8
+	startedAt int64
 }
 
 func New(registry *rpc.Registry, hub *rpc.Hub, version uint8) *Service {
-	return &Service{registry: registry, hub: hub, version: version}
+	return &Service{
+		registry:  registry,
+		hub:       hub,
+		version:   version,
+		startedAt: time.Now().Unix(),
+	}
 }
 
 // Events is every event type this daemon publishes.
@@ -75,6 +86,9 @@ func (s *Service) Describe(context.Context, json.RawMessage) (any, error) {
 		Methods:      s.registry.Methods(),
 		Events:       append([]string(nil), Events...),
 		Build:        buildStamp(),
+		Version:      codebay.Version,
+		PID:          os.Getpid(),
+		StartedAt:    s.startedAt,
 	}, nil
 }
 

@@ -471,6 +471,8 @@ type App struct {
 
 	// Quota popover workstream.
 	quota *quotaUIState
+	// Daemon management popover workstream.
+	daemonUI *daemonUIState
 
 	// Platform workstream.
 	platformReady bool
@@ -680,13 +682,17 @@ func (a *App) useDaemon() {
 					if connected {
 						go a.syncAgentTabsFrom(client, "")
 						go a.probeDaemonChannels(client)
+						a.refreshDaemonStatus(false)
 					}
 				})
 			})
 			a.agentRPC = client
 			go a.sweepStaleAgentSessions(client)
 			go a.probeDaemonChannels(client)
-			a.post(a.restoreAgentTabs)
+			a.post(func() {
+				a.restoreAgentTabs()
+				a.refreshDaemonStatus(false)
+			})
 		}
 	}
 }
@@ -734,13 +740,22 @@ func (a *App) launchDaemon() {
 	}
 }
 
-// daemonLogFile is where a daemon this app starts writes its diagnostics.
-func daemonLogFile() *os.File {
+// daemonLogPath returns the path where a daemon this app starts writes its diagnostics.
+func daemonLogPath() string {
 	dir, err := mygo.App.Path(mygo.PathLogs)
 	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "daemon.log")
+}
+
+// daemonLogFile is where a daemon this app starts writes its diagnostics.
+func daemonLogFile() *os.File {
+	path := daemonLogPath()
+	if path == "" {
 		return nil
 	}
-	file, err := os.OpenFile(filepath.Join(dir, "daemon.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return nil
 	}
@@ -1891,6 +1906,11 @@ func (a *App) workspaceView(dark bool) {
 		a.jumpToPendingApproval(-1)
 	})
 	ui.Shortcut(0, ui.KeyEscape, func() {
+		if a.daemonUI != nil && a.daemonUI.open {
+			a.daemonUI.open = false
+			a.daemonUI.confirmRestart = false
+			return
+		}
 		if a.quota != nil && a.quota.open {
 			if a.quota.editing {
 				a.quota.editing = false
@@ -2005,6 +2025,7 @@ func (a *App) workspaceView(dark bool) {
 	a.remotePasswordModal()
 	a.settingsOverlay()
 	a.paletteOverlay()
+	a.daemonPopover()
 	a.quotaPopover()
 	a.imagePreviewDialog()
 	a.filePickDialog()

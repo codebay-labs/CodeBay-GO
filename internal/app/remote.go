@@ -638,7 +638,8 @@ func remoteStartScript(wsPort int) string {
 	// setsid+nohup dies with the bootstrap call that started it. A live tmux
 	// server hosts the daemon in its own session instead; without a server
 	// (starting one here would die the same way) fall back to setsid.
-	return fmt.Sprintf(`mkdir -p "$HOME/.codebay"; if tmux ls >/dev/null 2>&1; then tmux kill-session -t codebay-daemon 2>/dev/null; tmux new-session -d -s codebay-daemon '%s' 2>/dev/null; else setsid nohup sh -c '%s' < /dev/null & fi; echo STARTED`, cmd, cmd)
+	// Guard against killing a healthy daemon started by another client.
+	return fmt.Sprintf(`mkdir -p "$HOME/.codebay"; c='%s'; if tmux ls >/dev/null 2>&1; then pgrep -u "$(id -u)" -f "$HOME/.codebay/[c]odebay-go --daemon" >/dev/null 2>&1 || { tmux kill-session -t codebay-daemon 2>/dev/null; tmux new-session -d -s codebay-daemon "$c" 2>/dev/null; }; else setsid nohup sh -c "$c" </dev/null & fi; echo STARTED`, cmd)
 }
 
 // linuxArchFromUname maps uname -m output to the bundled linux artifact name.

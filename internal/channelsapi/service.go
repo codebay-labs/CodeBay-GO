@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
@@ -75,7 +76,7 @@ func New(opts Options) (*Service, error) {
 	svc.sideJobs = sidequery.NewJobs(engine)
 	svc.sideEngine = engine
 	if opts.FeishuPath != "" {
-		svc.feishu, err = feishu.Open(opts.FeishuPath, store, svc.hub, svc.agents, svc.emitMeta)
+		svc.feishu, err = feishu.Open(opts.FeishuPath, store, svc.hub, combinedInputService{svc: svc}, svc.emitMeta)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "Feishu disabled:", err)
 		} else {
@@ -109,6 +110,67 @@ func (s *Service) SetRemoteBridge(b RemoteBridge) {
 	s.driver.setRemote(b)
 }
 
+// NotifyTopic wakes Feishu sync for a topic (used when remote pending inputs change).
+func (s *Service) NotifyTopic(topicID string) {
+	if s.feishu != nil && topicID != "" {
+		s.feishu.Notify(topicID)
+	}
+}
+
+// Approve forwards agent.approve to the remote bridge when raw targets a remote
+// channel session.
+func (s *Service) Approve(ctx context.Context, raw json.RawMessage) (bool, any, error) {
+	if rb, ok := s.driver.getRemote().(RemoteInputBridge); ok && rb != nil {
+		return rb.Approve(ctx, raw)
+	}
+	return false, nil, nil
+}
+
+// Elicit forwards agent.elicit to the remote bridge when raw targets a remote
+// channel session.
+func (s *Service) Elicit(ctx context.Context, raw json.RawMessage) (bool, any, error) {
+	if rb, ok := s.driver.getRemote().(RemoteInputBridge); ok && rb != nil {
+		return rb.Elicit(ctx, raw)
+	}
+	return false, nil, nil
+}
+
+// PrewarmRemotes asynchronously connects the remote bridge to enabled SSH hosts
+// configured in channels so Feishu turns do not block on first handshake.
+func (s *Service) PrewarmRemotes() {
+	rp, ok := s.driver.getRemote().(RemoteStatusProvider)
+	if !ok || rp == nil || s.store == nil {
+		return
+	}
+	chs, err := s.store.ListChannels()
+	if err != nil {
+		return
+	}
+	seen := map[string]bool{}
+	var hosts []string
+	for _, ch := range chs {
+		for _, m := range ch.Members {
+			if !m.Enabled {
+				continue
+			}
+			if h := strings.TrimSpace(m.Remote); h != "" && !seen[h] {
+				seen[h] = true
+				hosts = append(hosts, h)
+			}
+		}
+	}
+	if len(hosts) > 0 {
+		rp.Prewarm(hosts)
+	}
+}
+
+func (s *Service) remoteStatus(context.Context, json.RawMessage) (any, error) {
+	if rp, ok := s.driver.getRemote().(RemoteStatusProvider); ok && rp != nil {
+		return rp.Status(), nil
+	}
+	return map[string]any{}, nil
+}
+
 // OnAgentEvent routes ACP daemon events belonging to "chan:" sessions into Hub.
 func (s *Service) OnAgentEvent(kind string, payload any) {
 	s.driver.OnAgentEvent(kind, payload)
@@ -121,6 +183,9 @@ func (s *Service) Close() {
 	}
 	if s.feishu != nil {
 		s.feishu.Close()
+	}
+	if rb, ok := s.driver.getRemote().(RemoteInputBridge); ok && rb != nil {
+		rb.Close()
 	}
 	if s.agents != nil {
 		s.agents.MCP.SetDirectHandler(nil)
@@ -177,6 +242,7 @@ func (s *Service) Register(reg *rpc.Registry) {
 	reg.Register(protocol.MethodChannelsReadArtifact, s.readArtifact)
 	reg.Register(protocol.MethodChannelsRemoveWorktree, s.removeWorktree)
 	reg.Register(protocol.MethodChannelsRuntimeSnapshot, s.runtimeSnapshot)
+	reg.Register(protocol.MethodChannelsRemoteStatus, s.remoteStatus)
 	reg.Register(protocol.MethodChannelsProfilesList, s.profilesList)
 	reg.Register(protocol.MethodChannelsProfilesSave, s.profilesSave)
 	reg.Register(protocol.MethodChannelsProfilesDelete, s.profilesDelete)

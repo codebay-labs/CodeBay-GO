@@ -36,6 +36,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/proxyconfig"
 	"github.com/codebay-labs/codebay-go/internal/quota"
+	"github.com/codebay-labs/codebay-go/internal/remotessh"
 	"github.com/codebay-labs/codebay-go/internal/rpc"
 	"github.com/codebay-labs/codebay-go/internal/sessionapi"
 	"github.com/codebay-labs/codebay-go/internal/settings"
@@ -266,7 +267,14 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	h.rpc.Register(channelmcp.Method, h.agents.MCP.Exchange)
 	h.rpc.Register(protocol.MethodAgentStart, h.agents.Start)
 	h.rpc.Register(protocol.MethodAgentPrompt, h.agents.Prompt)
-	h.rpc.Register(protocol.MethodAgentApprove, h.agents.Approve)
+	h.rpc.Register(protocol.MethodAgentApprove, func(ctx context.Context, params json.RawMessage) (any, error) {
+		if h.channels != nil {
+			if handled, res, err := h.channels.Approve(ctx, params); handled {
+				return res, err
+			}
+		}
+		return h.agents.Approve(ctx, params)
+	})
 	h.rpc.Register(protocol.MethodAgentCancel, h.agents.Cancel)
 	h.rpc.Register(protocol.MethodAgentClose, h.agents.Close)
 	h.rpc.Register(protocol.MethodAgentList, h.agents.List)
@@ -276,7 +284,14 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	h.rpc.Register(protocol.MethodAgentPendingPerm, h.agents.PendingPerm)
 	h.rpc.Register(protocol.MethodAgentQueue, h.agents.Queue)
 	h.rpc.Register(protocol.MethodAgentSteer, h.agents.Steer)
-	h.rpc.Register(protocol.MethodAgentElicit, h.agents.Elicit)
+	h.rpc.Register(protocol.MethodAgentElicit, func(ctx context.Context, params json.RawMessage) (any, error) {
+		if h.channels != nil {
+			if handled, res, err := h.channels.Elicit(ctx, params); handled {
+				return res, err
+			}
+		}
+		return h.agents.Elicit(ctx, params)
+	})
 	h.rpc.Register(protocol.MethodAgentStderr, h.agents.Stderr)
 	h.rpc.Register(protocol.MethodAgentRevert, h.agents.Revert)
 	h.rpc.Register(protocol.MethodAgentTurnDiff, h.agents.TurnDiff)
@@ -434,7 +449,15 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		Broadcast:  h.broadcast,
 	}); err == nil {
 		h.channels = chSvc
+		remoteBridge := remotessh.NewBridge(remotessh.Options{
+			Settings:       settingsStore,
+			OnEvent:        chSvc.OnAgentEvent,
+			OnTool:         chSvc.Hub().ChannelTool,
+			OnInputChanged: chSvc.NotifyTopic,
+		})
+		chSvc.SetRemoteBridge(remoteBridge)
 		chSvc.Register(h.rpc)
+		go chSvc.PrewarmRemotes()
 	} else {
 		fmt.Fprintln(os.Stderr, "daemon: channels service disabled:", err)
 	}

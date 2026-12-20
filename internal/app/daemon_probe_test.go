@@ -80,6 +80,21 @@ func TestProbeDaemonReportsAnOldMethodSet(t *testing.T) {
 	if !probe.running || !probe.acp {
 		t.Fatalf("a daemon with all required methods must report running+acp, got %+v", probe)
 	}
+	if probe.staleChannels {
+		t.Fatalf("a daemon without channels.list must not be flagged staleChannels, got %+v", probe)
+	}
+
+	server.methods = append([]string{"ping", "describe", protocol.MethodChannelsList}, localRequiredMethods...)
+	probe = probeDaemon(socket)
+	if !probe.running || !probe.acp || !probe.staleChannels {
+		t.Fatalf("a daemon with channels.list but missing channels.side.* must report staleChannels, got %+v", probe)
+	}
+
+	server.methods = append(server.methods, channelSideMethods...)
+	probe = probeDaemon(socket)
+	if !probe.running || !probe.acp || probe.staleChannels {
+		t.Fatalf("a daemon with channels.side.* must not report staleChannels, got %+v", probe)
+	}
 }
 
 func TestStopIdleDaemonStopsOnlyACleanOne(t *testing.T) {

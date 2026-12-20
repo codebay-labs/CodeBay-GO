@@ -14,10 +14,17 @@ import (
 
 // daemonProbe is what a socket answers before this window adopts it.
 type daemonProbe struct {
-	legacyFeishu bool
-	running      bool
-	acp          bool
-	sessions     int
+	legacyFeishu  bool
+	staleChannels bool
+	running       bool
+	acp           bool
+	sessions      int
+}
+
+var channelSideMethods = []string{
+	protocol.MethodChannelsSideStart,
+	protocol.MethodChannelsSidePoll,
+	protocol.MethodChannelsSideCancel,
 }
 
 // localRequiredMethods are the ACP daemon methods this build relies on. A
@@ -63,7 +70,12 @@ func probeDaemon(socket string) daemonProbe {
 		return daemonProbe{running: true}
 	}
 	if hasAllMethods(describe.Methods, localRequiredMethods) {
-		return daemonProbe{running: true, acp: true, legacyFeishu: legacyFeishuDaemon(describe.Methods)}
+		return daemonProbe{
+			running:       true,
+			acp:           true,
+			legacyFeishu:  legacyFeishuDaemon(describe.Methods),
+			staleChannels: staleChannelsDaemon(describe.Methods),
+		}
 	}
 	sessions, _ := client.List(ctx)
 	return daemonProbe{running: true, sessions: len(sessions)}
@@ -149,4 +161,12 @@ func legacyFeishuDaemon(methods []string) bool {
 		}
 	}
 	return legacy
+}
+
+// staleChannelsDaemon reports a daemon that already hosts channels.* RPCs but
+// predates the channels.side.* methods, so an idle daemon should be retired on
+// startup while an active daemon is kept alive and served via local fallback.
+func staleChannelsDaemon(methods []string) bool {
+	return hasAllMethods(methods, []string{protocol.MethodChannelsList}) &&
+		!hasAllMethods(methods, channelSideMethods)
 }

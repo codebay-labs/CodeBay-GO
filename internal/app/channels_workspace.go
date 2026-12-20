@@ -223,33 +223,36 @@ func workspacePendingNotes(w channels.Workspace) []channels.Note {
 	return pending
 }
 
-// channelWorkspaceTabs mirrors memberModalTabs so the workspace switcher uses
-// the same icon + label + brand underline rhythm as the member editor.
+type channelDockTab struct {
+	icon, label         string
+	count               int
+	showCount, alertDot bool
+}
+
 func (a *App) channelWorkspaceTabs() {
 	st := &a.channels.dock
-	p := a.palette
+
 	turns := workspaceTurnCount(st.work)
 	pendingCount := len(workspacePendingNotes(st.work))
-	ui.Row().Key("work-tabs").Style(style.Width(style.Fill), style.NoShrink(true), style.Gap(18), style.Padding(0, 14)).Children(func() {
-		tabs := []struct {
-			icon, label string
-			count       int
-			showCount   bool
-			alertDot    bool
-		}{
-			{"sparkles", t("概览", "Overview"), 0, false, pendingCount > 0},
-			{"folder", t("文件", "Files"), len(st.artifacts), len(st.artifacts) > 0, false},
-			{"list", t("历史", "History"), turns, turns > 0, false},
-		}
+	a.channelDockTabs("work", st.workTab, []channelDockTab{
+		{"sparkles", t("概览", "Overview"), 0, false, pendingCount > 0},
+		{"folder", t("文件", "Files"), len(st.artifacts), len(st.artifacts) > 0, false},
+		{"list", t("历史", "History"), turns, turns > 0, false},
+	}, func(idx int) { st.workTab = idx })
+}
+
+func (a *App) channelDockTabs(key string, selected int, tabs []channelDockTab, selectTab func(int)) {
+	p := a.palette
+	ui.Row().Key(key+"-tabs").Style(style.Width(style.Fill), style.NoShrink(true), style.Gap(18), style.Padding(0, 14)).Children(func() {
 		for i, item := range tabs {
 			idx := i
 			label := item.label
-			active := st.workTab == idx
+			active := selected == idx
 			aria := label
 			if item.showCount {
 				aria = fmt.Sprintf("%s %d", label, item.count)
 			}
-			tab := ui.Column().Key(fmt.Sprintf("work-tab:%d", idx)).Label(aria).Style(style.MinWidth(0), style.Height(38))
+			tab := ui.Column().Key(fmt.Sprintf("%s-tab:%d", key, idx)).Label(aria).Style(style.MinWidth(0), style.Height(38))
 			color := p.Muted
 			if active {
 				color = p.Ink
@@ -271,7 +274,7 @@ func (a *App) channelWorkspaceTabs() {
 			})
 			tab.OnClick(func() {
 				if !active {
-					st.workTab = idx
+					selectTab(idx)
 				}
 			})
 		}

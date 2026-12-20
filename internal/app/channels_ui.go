@@ -3181,9 +3181,6 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 						ui.PrimaryButton(t("查询", "Query")).OnClick(func() { a.sendChannelDraftWithMode(ch.ID, top.ID, false) })
 						return
 					}
-					if width >= 530 && !isDraftTopicID(top.ID) {
-						ui.Button(t("旁路提问", "Side question")).Key("ch-side-open:"+top.ID).Style(style.Height(toolButtonSize), style.FontSize(metaFont)).OnClick(func() { a.openChannelSideQuery(ch.ID, top.ID, "", "") })
-					}
 					canSend := strings.TrimSpace(*draftPtr) != "" || len(st.draftImages[top.ID]) > 0
 					busy := 0
 					if canSend {
@@ -3203,12 +3200,22 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 					} else if a.channelTopicPaused(top.ID) {
 						hint = t("自动接力已暂停 · 发送新消息将自动恢复", "Auto-relay paused · sending resumes")
 					}
-					if busy > 0 && width < 390 {
-						ui.Spacer()
-					} else {
-						ui.Text(hint).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…")).Tooltip(hint)
-					}
+					pick := ui.ButtonBase().Key("ch-pick-img:"+top.ID).Label(t("图片", "Image")).Tooltip(t("粘贴、拖入或选择图片", "Paste, drop or pick pictures")).Style(style.Width(26), style.Height(26), style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Hover(style.Background(p.ChipHover)))
+					pick.Children(func() {
+						ui.Icon(Chrome("paperclip")).Style(style.Width(17), style.Height(17), style.TextColor(p.Muted))
+					})
+					pick.OnClick(func() { a.channelPickImages(top.ID) })
+					at := ui.Row().Key("ch-mention-picker:"+top.ID).Label(t("提及成员", "Mention member")).Tooltip(t("提及成员", "Mention member")).Style(style.Width(26), style.Height(26), style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Hover(style.Background(p.ChipHover)))
+					at.Children(func() { ui.Text("@").Style(style.FontSize(17), style.TextColor(p.Muted)) })
+					at.PopoverMenuButton(func(menu *ui.Menu) {
+						for _, member := range ch.Members {
+							if member.Enabled {
+								menu.Item("@" + member.Label()).Checked(a.hasChannelDraftMention(top.ID, member.ID)).OnClick(func() { a.toggleChannelDraftMention(top.ID, member.ID); input.Focus() })
+							}
+						}
+					})
 					if !isDraftTopicID(top.ID) {
+						ui.Box().Style(style.Width(1), style.Height(15), style.Background(p.Hairline))
 						roActive := top.ExecMode == "read_only"
 						roBtn := ui.ButtonBase().Key("ch-readonly-toggle:"+top.ID).Style(style.Height(toolButtonSize), style.Padding(0, 9), style.Radius(agentChipRadius), style.NoShrink(true)).
 							Label(t("只读排查", "Read-only")).Tooltip(t("开启后本话题每轮强制注入只读策略（禁止写文件、编译、安装依赖）", "When enabled, every turn in this topic enforces read-only policy"))
@@ -3216,7 +3223,6 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 							roBtn.Style(style.Background(hexaAlpha(p.Amber, 0.16)), style.BorderWidth(1), style.BorderColor(hexaAlpha(p.Amber, 0.45)))
 							roBtn.Style(style.Hover(style.Background(hexaAlpha(p.Amber, 0.24))))
 						} else {
-							roBtn.Style(style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Edge))
 							roBtn.Style(style.Hover(style.Background(p.ChipHover)))
 						}
 						roBtn.Children(func() {
@@ -3224,7 +3230,12 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 							if roActive {
 								col = p.Amber
 							}
-							ui.Text(t("只读排查", "Read-only")).Style(style.FontSize(actionFont), style.TextColor(col))
+							ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+								ui.Icon(Chrome("shield-check")).Style(style.Width(15), style.Height(15), style.TextColor(col))
+								if width >= 390 || roActive && busy == 0 {
+									ui.Text(t("只读排查", "Read-only")).Style(style.FontSize(actionFont), style.TextColor(col))
+								}
+							})
 						})
 						roBtn.OnClick(func() {
 							updated := top
@@ -3236,19 +3247,11 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 							a.saveTopicQuickUpdate(updated)
 						})
 					}
-					pick := ui.ButtonBase().Key("ch-pick-img:"+top.ID).Style(style.Height(toolButtonSize), style.Padding(0, 10), style.Radius(agentChipRadius), style.NoShrink(true)).
-						Label(t("图片", "Image")).Tooltip(t("粘贴、拖入或选择图片", "Paste, drop or pick pictures"))
-					pick.Style(style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Edge))
-					pick.Style(style.Hover(style.Background(p.ChipHover)))
-					pick.Children(func() {
-						ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
-							ui.Icon(Chrome("plus")).Style(style.Width(13), style.Height(13), style.TextColor(p.Muted))
-							ui.Text(t("图片", "Image")).Style(style.FontSize(actionFont), style.TextColor(p.Ink))
-						})
-					})
-					pick.OnClick(func() {
-						a.channelPickImages(top.ID)
-					})
+					if busy > 0 && width >= 490 {
+						ui.Text(fmt.Sprintf(t("目标成员执行中（%d）", "Busy members (%d)"), busy)).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…")).Tooltip(hint)
+					} else {
+						ui.Spacer()
+					}
 					if busy > 0 {
 						nowBtn := ui.ButtonBase().Key("ch-send-now:"+top.ID).Style(style.Height(toolButtonSize), style.Padding(0, 10), style.Radius(agentChipRadius), style.NoShrink(true)).
 							Label(t("立即发送", "Send now")).Tooltip(t("打断目标成员当前轮并立即发送", "Interrupt the target member and send this now")).
@@ -3262,11 +3265,26 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 							a.sendChannelDraftWithMode(ch.ID, top.ID, true)
 						})
 					}
+					if busy > 0 && width >= 390 {
+						ui.PrimaryButton(t("等待发送", "Wait")).Style(style.Height(toolButtonSize), style.FontSize(actionFont), style.Radius(14)).Tooltip(hint).OnClick(func() { a.sendChannelDraftWithMode(ch.ID, top.ID, false) })
+						return
+					}
 					sendLabel := t("发送", "Send")
 					if busy > 0 {
 						sendLabel = t("等待发送", "Wait")
 					}
-					sendBtn := ui.PrimaryButton(sendLabel).Style(style.Height(toolButtonSize), style.Radius(agentChipRadius), style.NoShrink(true), style.FontSize(actionFont)).Disabled(!canSend)
+					bg := p.Brand
+					if !canSend {
+						bg = p.Edge
+					}
+					sendBtn := ui.ButtonBase().Key("ch-send:"+top.ID).Label(sendLabel).Tooltip(sendLabel+" · "+hint).Disabled(!canSend).Style(style.Width(29), style.Height(29), style.Radius(15), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center), style.Background(bg))
+					sendBtn.Children(func() {
+						icon := "arrow-up-send"
+						if busy > 0 {
+							icon = "arrow-up"
+						}
+						ui.Icon(Chrome(icon)).Style(style.Width(17), style.Height(17), style.TextColor(hex(0xffffff)))
+					})
 					sendBtn.OnClick(func() {
 						a.sendChannelDraftWithMode(ch.ID, top.ID, false)
 					})
@@ -3531,7 +3549,7 @@ func (a *App) sendChannelDraftWithMode(channelID, topicID string, immediate bool
 		if c.Target == "" && len(st.draftMentions[topicID]) == 1 {
 			member = st.draftMentions[topicID][0]
 		}
-		if d := a.openChannelSideQuery(channelID, topicID, member, text); d != nil {
+		if d := a.openChannelSideQuery(channelID, topicID, member, ""); d != nil && !d.busy {
 			a.runChannelSideQuery(d, sidequery.FromCommand("", channelID, topicID, c))
 			*ptr = ""
 		}

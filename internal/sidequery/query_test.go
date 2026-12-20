@@ -71,6 +71,22 @@ func TestSideQueryDoesNotInterruptOrQueue(t *testing.T) {
 	if err != nil || result.Answer == "" {
 		t.Fatalf("%+v %v", result, err)
 	}
+	r.Previous = &FollowUp{MemberID: m.ID, SnapshotID: result.Members[0].SnapshotID, Question: "上轮提问", Answer: "之前的回答 [7]"}
+	for _, same := range []bool{true, false} {
+		r.RequestID += "x"
+		if !same {
+			r.Previous.SnapshotID++
+		}
+		e.model = func(_ context.Context, prompt string) (string, error) {
+			if strings.Contains(prompt, "之前的回答") != same || strings.Contains(prompt, "[7]") {
+				t.Fatalf("unexpected follow-up context: %s", prompt)
+			}
+			return "继续测试 [1]", nil
+		}
+		if _, err := e.Query(ctx, principal, r); err != nil {
+			t.Fatal(err)
+		}
+	}
 	after := hub.MemberStatus(ch.ID, top.ID, m.ID)
 	now, _ := store.ListTopicMessages(top.ID, 0)
 	if !reflect.DeepEqual(before, after) || len(messages) != len(now) || d.started != 1 || d.cancelled != 0 {

@@ -130,15 +130,18 @@ type channelStreamSignals struct {
 
 // channelsState owns the Channels mode's hub, cached view state, and dialogs.
 type channelsState struct {
-	sideDialog      *channelSideDialog
-	sideEngine      *sidequery.Engine
-	updates         *ui.Signal[uint64]
-	settingsPushed  <-chan struct{}
-	store           *channels.Store
-	hub             *channels.Hub
-	daemonBacked    bool // true when local daemon owns channels Hub & SQLite lifecycle
-	daemonRuntime   channelRuntimeSnapshot
-	runtimeFetching bool
+	sideDialog        *channelSideDialog
+	sideEngine        *sidequery.Engine
+	sideDaemonRuntime *daemonSnapshotRuntime
+	sideDaemonEngine  *sidequery.Engine
+	updates           *ui.Signal[uint64]
+	settingsPushed    <-chan struct{}
+	store             *channels.Store
+	hub               *channels.Hub
+	daemonBacked      bool // true when local daemon owns channels Hub & SQLite lifecycle
+	daemonSideQuery   bool // true when connected daemon registers channels.side.* RPCs
+	daemonRuntime     channelRuntimeSnapshot
+	runtimeFetching   bool
 
 	// Reactive timeline state keeps ui.List and streaming markdown views mounted.
 	shellSig       *ui.Signal[channelTimelineShellKey]
@@ -406,6 +409,7 @@ func (a *App) probeDaemonChannels(client *agentClient) {
 	if !supported {
 		return
 	}
+	sideSupported := hasAllMethods(desc.Methods, channelSideMethods)
 	var snap channelRuntimeSnapshot
 	_ = client.callRPC(protocol.MethodChannelsRuntimeSnapshot, map[string]any{}, &snap)
 	a.post(func() {
@@ -413,6 +417,7 @@ func (a *App) probeDaemonChannels(client *agentClient) {
 			a.initChannels()
 		}
 		a.channels.daemonBacked = true
+		a.channels.daemonSideQuery = sideSupported
 		a.channels.daemonRuntime = snap
 		a.refreshChannelsCache("", "")
 	})

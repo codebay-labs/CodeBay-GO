@@ -56,6 +56,14 @@ type channelDockState struct {
 func (a *App) channelsDock() {
 	a.ensureChannelsLoaded()
 	st := a.channels
+	type dockShellKey struct {
+		side      bool
+		channelID string
+		topicID   string
+		memberID  string
+		ok        bool
+		workOpen  bool
+	}
 	type dockKey struct {
 		rev uint64
 
@@ -63,10 +71,158 @@ func (a *App) channelsDock() {
 		sorting, compact, settings, collab, feishu, route, rules, work, all, relsAll, goal, knowledgeOpen bool
 		tab, edit, knowledgeLen                                                                           int
 	}
-	channelRegion(a, func() dockKey {
+	readDockKey := func() dockKey {
 		d := &st.dock
 		return dockKey{st.revision, d.memberID, d.workNoteFilter, d.result, d.routeError, d.sorting, a.resolvedDockWidth() < 300, d.settingsOpen, d.collabOpen, d.feishuOpen, d.routeAddOpen, d.rulesOpen, d.workOpen, d.workNotesAll, d.workRelationsAll, d.workGoalOpen, d.knowledgeOpen, d.workTab, d.routeEditing, len(d.knowledge)}
-	}, a.channelsDockContent)
+	}
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(0)).Children(func() {
+		channelRegion(a, func() dockShellKey {
+			ch, top, ok := a.activeTopic()
+			d := &st.dock
+			if d.topicID != top.ID {
+				*d = channelDockState{topicID: top.ID}
+			}
+			memberID := d.memberID
+			if _, detail := ch.MemberByID(memberID); !detail {
+				memberID = ""
+				d.memberID = ""
+			}
+			return dockShellKey{
+				side: st.sideDialog != nil && st.sideDialog.topic == top.ID && !st.sideDialog.collapsed, channelID: ch.ID,
+				topicID:  top.ID,
+				memberID: memberID,
+				ok:       ok,
+				workOpen: d.workOpen,
+			}
+		}, func() {
+			ch, top, ok := a.activeTopic()
+			d := &st.dock
+			if !ok || d.workOpen || d.memberID != "" {
+				channelRegion(a, readDockKey, a.channelsDockContent)
+				return
+			}
+			p := a.channelDockPalette()
+			channelRegion(a, func() string {
+				return fmt.Sprintf("%d:%t", st.revision, a.resolvedDockWidth() < 300)
+			}, func() {
+				cur, _, curOK := a.activeTopic()
+				if curOK {
+					a.channelDockMainHeader(cur)
+				}
+			})
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(p.Hairline))
+			if !isDraftTopicID(top.ID) && top.ID != "" {
+				side := st.sideDialog != nil && st.sideDialog.topic == top.ID && !st.sideDialog.collapsed
+				selected := 0
+				if side {
+					selected = 1
+				}
+				a.channelDockTabs("topic", selected, []channelDockTab{
+					{icon: "sidebar", label: t("话题详情", "Topic details")},
+					{icon: "channels", label: t("旁路提问", "Side question")},
+				}, func(idx int) {
+					if idx == 1 {
+						a.openChannelSideQuery(ch.ID, top.ID, "", "")
+					} else if dialog := st.sideDialog; dialog != nil {
+						dialog.collapsed = true
+						a.notifyChannelsUI()
+					}
+				})
+				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(p.Separator))
+				if side {
+					a.channelSideQueryPanel(ch.ID, top.ID)
+					return
+				}
+			}
+			ui.ScrollView().Key("ch-dock:"+ch.ID+":"+top.ID).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(10, 14, 12, 14), s.Gap(10)).Children(func() {
+				channelRegion(a, readDockKey, a.channelsDockMainSections)
+			})
+		})
+	})
+}
+
+func (a *App) channelDockMainHeader(ch channels.Channel) {
+	p := a.channelDockPalette()
+	ui.Row().Style(s.Width(s.Fill), s.Height(topBarHeight), s.Padding(0, 10), s.Align(s.Center), s.Gap(6)).Children(func() {
+		titleSize := float32(14)
+		if a.resolvedDockWidth() < 300 {
+			titleSize = workspaceTitleFont
+		}
+		ui.Text("# "+ch.Name).Style(s.FontSize(titleSize), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…")).Tooltip(ch.Name)
+		a.channelDockPlus(t("新建话题", "New topic"), t("新话题", "New"), func() { a.startNewTopicDraft(ch.ID) })
+		a.headerButton("ellipsis", t("频道操作", "Channel actions"), false, nil).PopoverMenuButton(func(m *ui.Menu) {
+			m.Item(t("所属项目：", "Project: ") + ch.ProjectKey).Disabled(true)
+			m.Separator()
+			m.Item(t("编辑频道", "Edit channel")).OnClick(func() {
+				a.openEditChannelModal(ch)
+			})
+			m.Item(t("删除频道…", "Delete channel…")).OnClick(func() {
+				a.channels.confirmDeleteID = ch.ID
+				a.channels.confirmDeleteName = ch.Name
+			})
+		})
+		a.dockCloseButton()
+	})
+}
+
+func (a *App) channelsDockMainSections() {
+	a.ensureChannelsLoaded()
+	p := a.channelDockPalette()
+	ch, top, ok := a.activeTopic()
+	if !ok {
+		return
+	}
+	st := &a.channels.dock
+	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+		a.channelDockTopic(ch, top)
+		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(7), s.Align(s.Center)).Children(func() {
+				ui.Text(t("频道成员", "Members")).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+				enabledCount := 0
+				for _, m := range ch.Members {
+					if m.Enabled {
+						enabledCount++
+					}
+				}
+				countLabel := fmt.Sprintf(t("%d / %d 启用", "%d / %d enabled"), enabledCount, len(ch.Members))
+				ui.Text(countLabel).Style(s.FontSize(12), s.TextColor(p.Muted), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+				a.channelRosterMenu(ch)
+				a.channelDockAdd(t("添加成员", "Add member"), func() { a.openAddMemberModal(ch.ID) })
+			})
+			a.channelLeadSwitcher(ch)
+			if len(ch.Members) == 0 {
+				ui.Text(t("添加成员后，频道内的所有话题都能使用。", "Members are shared across all topics in this channel.")).Style(s.FontSize(metaFont), s.TextColor(p.Muted))
+			}
+			a.channelRoster(ch, top)
+		})
+		a.channelDockDivider()
+		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			hops := ch.EffectiveMaxAutoHops()
+			summary := fmt.Sprintf(t("%s · %d 轮", "%s · %d hops"), channelModeLabel(ch.Collaboration.Mode), hops)
+			if a.resolvedDockWidth() < 300 || ch.Collaboration.Mode == "direct" || ch.Collaboration.Mode == "once" {
+				summary = channelModeLabel(ch.Collaboration.Mode)
+			}
+			a.channelDisclosure("settings-2", t("频道设置", "Channel settings"), summary, &st.settingsOpen)
+			if st.settingsOpen {
+				a.channelDisclosure("bell", t("飞书同步", "Feishu sync"), a.feishuChannelSummary(ch.ID), &st.feishuOpen)
+				if st.feishuOpen {
+					a.channelFeishuSettings(ch)
+				}
+				a.channelDisclosure("workflow", t("频道协作设置", "Channel collaboration"), channelModeLabel(ch.Collaboration.Mode), &st.collabOpen)
+				if st.collabOpen {
+					a.channelCollaborationSettings(ch)
+				}
+				a.channelDisclosure("shield-check", t("执行规则", "Execution rules"), fmt.Sprintf(t("%d 条", "%d rules"), len(ch.Policies)), &st.rulesOpen)
+				if st.rulesOpen {
+					a.channelPoliciesSection(ch)
+				}
+			}
+			a.channelDisclosure("sparkles", t("频道知识库", "Channel knowledge"), fmt.Sprintf(t("%d 条", "%d items"), len(st.knowledge)), &st.knowledgeOpen)
+			if st.knowledgeOpen {
+				a.channelKnowledgeSection(ch)
+			}
+		})
+	})
 }
 func (a *App) channelsDockContent() {
 	a.ensureChannelsLoaded()

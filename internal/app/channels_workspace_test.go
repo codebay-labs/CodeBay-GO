@@ -63,6 +63,13 @@ func TestChannelWorkspaceDock(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	tt.Frame()
+	// Bring the advanced settings into view below the sharing controls.
+	row, ok := tt.Find("切换共享文件")
+	if !ok {
+		tst.Fatal("sharing control missing")
+	}
+	tt.Scroll(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2}, 0, 400)
+	tt.Frame()
 	if err := tt.Click("编辑频道约定"); err != nil {
 		tst.Fatal(err)
 	}

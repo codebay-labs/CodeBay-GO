@@ -636,7 +636,7 @@ func (a *App) daemonKeepsSessions() bool { return a.daemon != nil }
 func (a *App) initDaemon() {
 	socket := paths.DaemonSocket()
 	probe := probeDaemon(socket)
-	if probe.legacyFeishu {
+	if probe.legacyFeishu || probe.staleChannels {
 		stopIdleDaemon(socket)
 	} else if probe.running && !probe.acp {
 		// The default socket belongs to an older daemon that lacks methods
@@ -2022,7 +2022,6 @@ func (a *App) workspaceView(dark bool) {
 	a.wbAllModals()
 	a.channelsModals()
 	a.channelPolicyModals()
-	a.channelSideQueryModal()
 	a.syncWindowTitle()
 	a.refreshAgentPulseFlag()
 

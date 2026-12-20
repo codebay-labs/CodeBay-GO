@@ -46,16 +46,12 @@ func TestChannelMemberQueueComposerFlow(tst *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	if err := tt.Click("查看成员 Mac"); err != nil {
-		tst.Fatalf("member row missing: %v; texts = %v", err, tt.Texts())
+	if err := tt.Click("@Mac"); err != nil {
+		tst.Fatalf("quick mention chip missing: %v; texts = %v", err, tt.Texts())
 	}
 	tt.Frame()
-	if err := tt.Click(t("发消息", "Message")); err != nil {
-		tst.Fatalf("member message action missing: %v; texts = %v", err, tt.Texts())
-	}
-	tt.Frame()
-	if state.channels.memModalOpen || state.channels.dock.memberID != "" {
-		tst.Fatal("messaging a member should return to the roster")
+	if !state.hasChannelDraftMention(top.ID, m.ID) {
+		tst.Fatal("clicking @Mac should select Mac as a draft mention")
 	}
 	tt.Type("补充要求")
 	tt.Frame()
@@ -75,12 +71,8 @@ func TestChannelMemberQueueComposerFlow(tst *testing.T) {
 	}
 
 	// Cmd+Enter on a busy target interrupts and runs the new message first.
-	if err := tt.Click("查看成员 Mac"); err != nil {
-		tst.Fatal(err)
-	}
-	tt.Frame()
-	if err := tt.Click(t("发消息", "Message")); err != nil {
-		tst.Fatal(err)
+	if err := tt.Click("@Mac"); err != nil {
+		tst.Fatalf("quick mention chip missing: %v; texts = %v", err, tt.Texts())
 	}
 	tt.Frame()
 	tt.Type("马上处理")

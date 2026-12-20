@@ -327,12 +327,6 @@ func (a *App) memberModalHeader(st *channelsState, closeModal func(), compact bo
 
 func (a *App) memberModalActions(st *channelsState, ch channels.Channel, m channels.Member, closeModal func()) {
 	c := ui.Current()
-	ui.Button(t("发消息", "Message")).Style(s.FontSize(11.5)).OnClick(func() {
-		if topicID := a.memberModalTopicID(st, ch); topicID != "" {
-			a.addChannelDraftMention(topicID, m.ID)
-		}
-		closeModal()
-	})
 	ui.PopoverMenuButton(t("复制到…", "Copy…"), func(menu *ui.Menu) {
 		menu.MaxWidth(300)
 		menu.Item(t("当前频道副本", "Duplicate in this channel")).ID("mem-copy:same").OnClick(func() {

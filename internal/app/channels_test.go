@@ -255,10 +255,13 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 		t.Fatalf("edit action should open remote member dialog, open=%v id=%q", state.channels.memModalOpen, state.channels.memModalEditID)
 	}
 	devTexts := strings.Join(tt.Texts(), " | ")
-	for _, want := range []string{"编辑成员", "@Dev", "/home/wu/project-a", "vm121", "发消息"} {
+	for _, want := range []string{"编辑成员", "@Dev", "/home/wu/project-a", "vm121"} {
 		if !strings.Contains(devTexts, want) {
 			t.Fatalf("remote member dialog missing %q; texts = %v", want, tt.Texts())
 		}
+	}
+	if tt.HasText("发消息") || tt.HasText("问一下") {
+		t.Fatalf("redundant buttons should be removed; texts = %v", tt.Texts())
 	}
 	state.channels.memModalOpen = false
 	state.notifyChannelsUI()
@@ -638,10 +641,13 @@ func TestChannelMemberDockOpensProfileDialog(tst *testing.T) {
 	if state.channels.memModalRole != "核心开发" || state.channels.memModalWorkDir != root {
 		tst.Fatalf("dialog form = role %q workdir %q, want alpha values", state.channels.memModalRole, state.channels.memModalWorkDir)
 	}
-	for _, want := range []string{"编辑成员", "@alpha", root, "发消息", "复制到…", "更多操作", "运行权限模式", "取消"} {
+	for _, want := range []string{"编辑成员", "@alpha", root, "复制到…", "更多操作", "运行权限模式", "取消"} {
 		if !tt.HasText(want) {
 			tst.Fatalf("alpha dialog missing %q; texts = %v", want, tt.Texts())
 		}
+	}
+	if tt.HasText("发消息") {
+		tst.Fatalf("redundant 发消息 button should be removed; texts = %v", tt.Texts())
 	}
 	if tt.HasText("/tmp/beta-workdir") || tt.HasText("本地验证") {
 		tst.Fatalf("alpha dialog leaked beta details; texts = %v", tt.Texts())

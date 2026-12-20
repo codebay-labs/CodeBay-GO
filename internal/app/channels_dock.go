@@ -287,13 +287,6 @@ func (a *App) channelsDockContent() {
 		if detail {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 				a.headerButton("chevron-left", t("返回频道", "Back to channel"), false, func() { st.memberID = "" })
-				if member.Enabled {
-					label := t("发消息", "Message")
-					ui.Button(label).Style(s.Height(toolButtonSize), s.FontSize(actionFont)).OnClick(func() {
-						a.addChannelDraftMention(top.ID, member.ID)
-						st.memberID = ""
-					}).Tooltip(label)
-				}
 			})
 			a.channelMemberDetails(ch, top, member)
 			return
@@ -1193,9 +1186,6 @@ func (a *App) channelMemberDetails(ch channels.Channel, top channels.Topic, m ch
 	p := a.palette
 	a.channelMemberRow(ch, top, m, true)
 	a.channelMemberStatusCard(ch, top, m)
-	if m.Enabled && !isDraftTopicID(top.ID) {
-		ui.Button(t("问一下", "Ask a side question")).Key("ch-side-member:" + m.ID).OnClick(func() { a.openChannelSideQuery(ch.ID, top.ID, m.ID, "") })
-	}
 	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true)).Children(func() {
 		ui.PrimaryButton(t("编辑成员", "Edit member")).Style(s.Height(toolButtonSize), s.Grow(1), s.FontSize(actionFont)).OnClick(func() {
 			a.openEditMemberModal(m)

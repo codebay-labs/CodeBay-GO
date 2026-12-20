@@ -54,7 +54,11 @@ func openHostLink(
 		return nil, err
 	}
 	subscribe := `{"id":"daemon-remote-events","method":"events.subscribe","params":{"kinds":[]}}`
-	if err := events.Send(ipc.Frame{Type: ipc.TypeRPC, Payload: []byte(subscribe)}); err != nil {
+	// Wait for the subscribe ack so early events emitted by the first RPC on
+	// the call socket cannot race ahead of server-side registration.
+	if _, err := events.Call(ipc.Frame{Type: ipc.TypeRPC, Payload: []byte(subscribe)}, func(typ ipc.Type) bool {
+		return typ == ipc.TypeRPC || typ == ipc.TypeError
+	}); err != nil {
 		call.Close()
 		events.Close()
 		if cleanup != nil {

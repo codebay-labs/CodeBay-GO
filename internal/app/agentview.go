@@ -991,11 +991,11 @@ func (a *App) agentImageRow(tab *Tab, index, base int, images []acp.Image, align
 		return
 	}
 	p := a.palette
-	tileW, tileH := float32(160), float32(120)
+	tileW, tileH := float32(168), float32(105)
 	if len(images) > 1 {
-		tileW, tileH = 120, 90
+		tileW, tileH = 112, 80
 	}
-	row := ui.Row().Style(style.Wrap(true), style.Gap(8))
+	row := ui.Row().Style(style.Wrap(true), style.Gap(6))
 	if alignEnd {
 		row.Style(style.Justify(style.End))
 	}
@@ -1023,10 +1023,10 @@ func (a *App) agentImageRow(tab *Tab, index, base int, images []acp.Image, align
 			// huge first picture ever janks a frame.
 			ui.Row().Label(label).Style(
 				style.Width(tileW), style.Height(tileH), style.Radius(8), style.NoShrink(true),
-				style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Hairline),
+				style.Padding(3), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Hairline),
 				style.Overflow(style.Clip),
 			).Children(func() {
-				ui.Image(func() ui.ImageSource { return src }).Fit(ui.Cover).Style(style.Width(style.Fill), style.Height(style.Fill))
+				ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill))
 			}).OnClick(func() {
 				a.previewAttachmentData(label, img.Data, img.MimeType)
 			})

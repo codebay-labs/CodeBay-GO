@@ -153,11 +153,11 @@ func (a *App) channelMessageImages(msg channels.Message, alignEnd bool) {
 		return
 	}
 	p := a.palette
-	tileW, tileH := float32(160), float32(120)
+	tileW, tileH := float32(168), float32(105)
 	if len(msg.Images) > 1 {
-		tileW, tileH = 120, 90
+		tileW, tileH = 112, 80
 	}
-	row := ui.Row().Style(s.Wrap(true), s.Gap(8))
+	row := ui.Row().Style(s.Wrap(true), s.Gap(6))
 	if alignEnd {
 		row.Style(s.AlignSelf(s.End), s.MaxWidth(s.Percent(100)), s.Justify(s.End))
 	}
@@ -171,10 +171,10 @@ func (a *App) channelMessageImages(msg channels.Message, alignEnd bool) {
 			label := fmt.Sprintf("%s %d", t("图片", "Image"), i+1)
 			tile := ui.Row().Key(key).Label(label).Style(
 				s.Width(tileW), s.Height(tileH), s.Radius(8), s.NoShrink(true),
-				s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Hairline),
+				s.Padding(3), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Hairline),
 				s.Overflow(s.Clip),
 			).Children(func() {
-				ui.Image(func() ui.ImageSource { return src }).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
+				ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
 			})
 			tile.OnClick(func() {
 				a.previewAttachmentData(fmt.Sprintf("image-%d", i+1), img.Data, img.MimeType)

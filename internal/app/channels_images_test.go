@@ -183,8 +183,8 @@ func TestChannelMessageImagesAboveTextAndUniformSize(tst *testing.T) {
 	if !ok {
 		tst.Fatalf("message text missing; texts = %v", tt.Texts())
 	}
-	if img1.W != 120 || img1.H != 90 || img2.W != 120 || img2.H != 90 {
-		tst.Fatalf("multi-image tiles should share uniform 120x90 frame; got img1=%v img2=%v", img1, img2)
+	if img1.W != 112 || img1.H != 80 || img2.W != 112 || img2.H != 80 {
+		tst.Fatalf("multi-image tiles should share uniform 112x80 frame; got img1=%v img2=%v", img1, img2)
 	}
 	if img1.Y != img2.Y {
 		tst.Fatalf("multi-image tiles should align on same row; got img1.Y=%v img2.Y=%v", img1.Y, img2.Y)
@@ -192,11 +192,7 @@ func TestChannelMessageImagesAboveTextAndUniformSize(tst *testing.T) {
 	if img1.Y+img1.H > textRect.Y {
 		tst.Fatalf("images should render above text; got img1 bottom=%v textRect.Y=%v", img1.Y+img1.H, textRect.Y)
 	}
-	rightEdge := max(img1.X+img1.W, img2.X+img2.W)
-	if img1.X <= textRect.X {
-		tst.Fatalf("images should be right-aligned above wider text; got img1.X=%v textRect.X=%v", img1.X, textRect.X)
-	}
-	if rightEdge < textRect.X+textRect.W-4 || rightEdge > textRect.X+textRect.W+20 {
-		tst.Fatalf("images should align to the right edge of the outgoing bubble; got imgRight=%v textRight=%v", rightEdge, textRect.X+textRect.W)
+	if diff := img1.X - textRect.X; diff < -2 || diff > 2 {
+		tst.Fatalf("images should left-align with text inside bubble; got img1.X=%v textRect.X=%v", img1.X, textRect.X)
 	}
 }

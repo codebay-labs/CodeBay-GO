@@ -1127,7 +1127,6 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 				}
 				userText := a.channels.cachedCleanText(msg)
 				ui.Column().Style(style.MaxWidth(style.Percent(100)), style.Padding(11, 14), style.Radius(12), style.Gap(8), style.Background(bubbleBg), style.BorderWidth(bubbleBorderW), style.BorderColor(bubbleBorder)).Children(func() {
-					a.channelMessageImages(msg, true)
 					if len(msg.Mentions) > 0 {
 						ui.Row().Style(style.Wrap(true), style.Gap(5), style.Align(style.Center)).Children(func() {
 							for _, h := range msg.Mentions {
@@ -1142,6 +1141,7 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 							}
 						})
 					}
+					a.channelMessageImages(msg, false)
 					if strings.TrimSpace(userText) != "" {
 						ui.Spans(channelMentionSpans(ch, userText,
 							ui.Span{Style: style.Of(style.FontSize(agentBodyFont), style.TextColor(p.Ink))},

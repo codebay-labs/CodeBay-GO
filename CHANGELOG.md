@@ -1,5 +1,10 @@
 # 更新日志
 
+## 2.6.12
+
+- 后台 Daemon 直接托管远端 SSH 隧道、MCP 路由与审批/追问转发（`internal/remotessh`），关闭桌面窗口后飞书及远端频道成员仍可持续运行；新增掉线自动重连（指数退避）与「重连中…」状态，并保护 `tmux` 上已存活的远端 Daemon 不被误杀。
+- 左侧栏底部新增 Daemon 管理按钮与悬浮面板，支持查看运行状态、Daemon/应用版本与构建哈希一致性、PID/运行时长、活跃任务与远端 SSH 桥接状态、打开日志及一键重启/启动。
+
 ## 2.6.11
 
 - 修复频道输入框图片与 `@` 提及按钮尺寸未对齐 `toolButtonSize`（28px）导致 `TestChannelReadingAndControlScale` 失败的问题。

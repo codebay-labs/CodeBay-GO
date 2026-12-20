@@ -67,6 +67,9 @@ func (a *App) scanMemberSkills(ch channels.Channel, m channels.Member, force boo
 	if st == nil || !m.Enabled || m.EffectiveSkillMode() == channels.SkillOff {
 		return
 	}
+	if m.Remote == "" && a.agentRPC == nil {
+		return
+	}
 	env := memberSkillEnvKey(m.Remote, m.AgentKind, m.WorkDir)
 	if sc, ok := st.skills.get(m.ID); ok && !force && (sc.env == "" || sc.env == env) {
 		return

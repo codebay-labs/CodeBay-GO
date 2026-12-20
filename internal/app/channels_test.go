@@ -421,6 +421,48 @@ func TestChannelsMentionMenuKeyboard(t *testing.T) {
 	}
 }
 
+func TestChannelsComposerKeepsFocusAcrossNotifyChannelsUI(t *testing.T) {
+	root, project := dockTestRepo(t)
+	state := dockTestApp(t, project, root)
+	state.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
+	t.Cleanup(func() { state.closeChannels() })
+
+	ch, err := state.channels.store.CreateChannel(channels.Channel{
+		ProjectKey: project.Name,
+		Name:       "焦点稳定性测试群",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic := ch.Topics[0]
+	if _, err := state.channels.store.AddMember(channels.Member{
+		ChannelID:   ch.ID,
+		Handle:      "local-mac",
+		DisplayName: "Mac",
+		AgentKind:   "claudeCode",
+		WorkDir:     root,
+		Enabled:     true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	state.selectTopic(ch.ID, topic.ID)
+	state.switchMode(workspace.Channels)
+	state.channels.refocus = true
+
+	tt := ui.NewTester(state.View, 1400, 860)
+	tt.Frame()
+
+	// Simulate an asynchronous background refresh landing right after mount.
+	state.notifyChannelsUI()
+	tt.Frame()
+
+	tt.Type("@")
+	tt.Frame()
+	if got := *state.channels.draftPtr(topic.ID); got != "@" {
+		t.Fatalf("draft after notifyChannelsUI = %q, want @", got)
+	}
+}
+
 // TestChannelsSmartNewTopicByAgent verifies the zero-modal new topic flow:
 // clicking '+' opens a blank draft conversation, sending the first message
 // auto-creates a topic with provisional metadata, and the responding ACP

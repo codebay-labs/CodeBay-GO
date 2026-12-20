@@ -1041,14 +1041,9 @@ func (a *App) channelTimeline() {
 		}, func() { a.channelApprovalCards(ch.ID, top.ID) })
 
 		// Bottom composer with quick @member chips & @ autocomplete.
-		type composerKey struct {
-			quote    int64
-			mentions string
-			images   int
-		}
-		channelRegion(a, func() composerKey {
-			return composerKey{st.quotes[top.ID].id, strings.Join(st.draftMentions[top.ID], ","), len(st.draftImages[top.ID])}
-		}, func() { a.channelComposer(ch, top) })
+		// Keep channelComposer mounted outside channelRegion so background
+		// notifyChannelsUI() calls never remount the TextArea and drop focus.
+		a.channelComposer(ch, top)
 	})
 }
 
@@ -2803,115 +2798,142 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 	st := a.channels
 	p := a.palette
 	draftPtr := st.draftPtr(top.ID)
-	selectedIDs := a.cleanDraftMentions(ch, top.ID)
-	responded := channelRoundResponded(st.messages[top.ID])
-
-	wrap := ui.Column().Key("ch-composer-wrap:"+top.ID).Style(style.Width(style.Fill), style.Padding(8, 16, 14, 16), style.Gap(6))
-	width := wrap.Bounds().W
-	if width <= 0 {
-		width = c.Size().Peek().Width
-	}
-	wrap.Children(func() {
-		a.topicActionCard(ch, top)
-		enabledCount := 0
-		for _, m := range ch.Members {
-			if m.Enabled {
-				enabledCount++
+	initialRev := st.revision
+	latest := func() (channels.Channel, channels.Topic) {
+		if st.revision != initialRev {
+			if curCh, curTop, ok := a.activeTopic(); ok && curCh.ID == ch.ID && curTop.ID == top.ID {
+				return curCh, curTop
 			}
 		}
-		if enabledCount > 0 {
-			ui.Row().Key("ch-quick-strip:"+top.ID).Style(style.Width(style.Fill), style.Gap(5), style.Wrap(true), style.Align(style.Center)).Children(func() {
-				// Keep quick mentions from displacing the conversation in narrow panes.
-				if enabledCount > 6 || (width < 500 && enabledCount > 2) {
-					picker := ui.Row().Style(style.Height(toolButtonSize), style.Padding(0, 9), style.Radius(agentChipRadius), style.Gap(6), style.Align(style.Center), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Hairline)).Label(t("选择提及成员", "Choose members"))
-					picker.Style(style.Hover(style.Background(p.Hover)))
-					picker.Children(func() {
-						ui.Text(t("@ 提及成员", "@ Mention")).Style(style.FontSize(actionFont), style.TextColor(p.Ink))
-						ui.Icon(Chrome("chevron-down")).Style(style.Width(12), style.Height(12), style.TextColor(p.Muted))
-					})
-					picker.PopoverMenuButton(func(menu *ui.Menu) {
-						for _, m := range ch.Members {
-							if m.Enabled {
-								menu.Item("@" + m.Label()).ID("ch-qm:" + m.ID).Checked(a.hasChannelDraftMention(top.ID, m.ID)).OnClick(func() {
-									a.toggleChannelDraftMention(top.ID, m.ID)
-								})
-							}
-						}
-					})
-					if lead, ok := ch.MemberByID(ch.LeadMemberID); ok && lead.Enabled {
-						ui.Text(t("主理 @", "Lead @")+lead.Label()).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
-					}
-					return
+		return ch, top
+	}
+
+	wrap := ui.Column().Key("ch-composer-wrap:"+top.ID).Style(style.Width(style.Fill), style.Padding(8, 16, 14, 16), style.Gap(6))
+	composerWidth := func() float32 {
+		w := wrap.Bounds().W
+		if w <= 0 {
+			w = c.Size().Peek().Width
+		}
+		return w
+	}
+	wrap.Children(func() {
+		type composerStripKey struct {
+			rev      uint64
+			mentions string
+			narrow   bool
+		}
+		channelRegion(a, func() composerStripKey {
+			return composerStripKey{
+				rev:      st.revision,
+				mentions: strings.Join(st.draftMentions[top.ID], ","),
+				narrow:   composerWidth() < 500,
+			}
+		}, func() {
+			curCh, curTop := latest()
+			width := composerWidth()
+			responded := channelRoundResponded(st.messages[curTop.ID])
+			a.topicActionCard(curCh, curTop)
+			enabledCount := 0
+			for _, m := range curCh.Members {
+				if m.Enabled {
+					enabledCount++
 				}
-				ui.Text(t("快捷提及", "Mention")).Style(style.FontSize(metaFont), style.TextColor(p.Muted))
-				for _, m := range ch.Members {
-					if !m.Enabled {
-						continue
-					}
-					isPicked := a.hasChannelDraftMention(top.ID, m.ID)
-					rt := a.channelMemberRuntime(ch.ID, top.ID, m.ID)
-					var badges []string
-					var badgeLabel string
-					var badgeColor style.Color
-					switch {
-					case rt.State == channels.MemberRunning:
-						badges = append(badges, t("正在执行", "Running"))
-						badgeLabel, badgeColor = t("执行中", "Running"), p.Brand
-					case rt.State == channels.MemberNeedsInput:
-						badgeLabel, badgeColor = t("待审批", "Approval"), p.Amber
-					case responded[m.ID]:
-						badges = append(badges, t("已在本轮响应", "Responded this round"))
-						badgeLabel, badgeColor = t("已响应", "Replied"), p.Green
-					case ch.LeadMemberID == m.ID:
-						badges = append(badges, t("当前主理", "Current lead"))
-						badgeLabel, badgeColor = t("主理", "Lead"), p.Brand
-					}
-					if ch.LeadMemberID == m.ID && badgeLabel != t("主理", "Lead") {
-						badges = append(badges, t("当前主理", "Current lead"))
-					}
-					if isPicked {
-						badges = append(badges, t("已选择 @", "Mention selected"))
-					}
-					if rt.Queued > 0 {
-						badges = append(badges, fmt.Sprintf(t("待发送 %d 条", "%d queued"), rt.Queued))
-					}
-					tag := "@" + m.Label()
-					locHint := t("本地", "local")
-					if m.Remote != "" {
-						locHint = m.Remote
-					}
-					tip := fmt.Sprintf("@%s · %s · %s", m.Handle, locHint, m.WorkDir)
-					if len(badges) > 0 {
-						tip += "\n" + strings.Join(badges, " · ")
-					}
-					btn := ui.ButtonBase().Key("ch-qm:"+m.ID).Style(style.Height(toolButtonSize), style.Padding(0, 8), style.Radius(agentChipRadius)).Label(tag).Tooltip(tip)
-					ink := p.Ink
-					switch {
-					case isPicked:
-						btn.Style(style.Background(hexaAlpha(p.Brand, 0.11)), style.BorderWidth(1), style.BorderColor(hexaAlpha(p.Brand, 0.45)))
-						ink = p.Brand
-					default:
-						btn.Style(style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Hairline))
-						btn.Style(style.Hover(style.Background(p.Hover), style.BorderWidth(1), style.BorderColor(p.Edge)))
-					}
-					btn.Children(func() {
-						ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
-							a.memberMark(m, 14, p.Ink)
-							ui.Text(tag).Style(style.FontSize(actionFont), style.TextColor(ink), style.SingleLine(true), style.MaxWidth(112), style.Ellipsis("…"))
-							if badgeLabel != "" {
-								ui.Text(badgeLabel).Style(style.FontSize(badgeFont), style.FontWeight(500), style.TextColor(badgeColor), style.SingleLine(true))
-							}
-							if rt.Queued > 0 {
-								ui.Textf(t("队列 %d", "Q %d"), rt.Queued).Style(style.FontSize(badgeFont), style.TextColor(p.Amber), style.SingleLine(true))
+			}
+			if enabledCount > 0 {
+				ui.Row().Key("ch-quick-strip:"+curTop.ID).Style(style.Width(style.Fill), style.Gap(5), style.Wrap(true), style.Align(style.Center)).Children(func() {
+					// Keep quick mentions from displacing the conversation in narrow panes.
+					if enabledCount > 6 || (width < 500 && enabledCount > 2) {
+						picker := ui.Row().Style(style.Height(toolButtonSize), style.Padding(0, 9), style.Radius(agentChipRadius), style.Gap(6), style.Align(style.Center), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Hairline)).Label(t("选择提及成员", "Choose members"))
+						picker.Style(style.Hover(style.Background(p.Hover)))
+						picker.Children(func() {
+							ui.Text(t("@ 提及成员", "@ Mention")).Style(style.FontSize(actionFont), style.TextColor(p.Ink))
+							ui.Icon(Chrome("chevron-down")).Style(style.Width(12), style.Height(12), style.TextColor(p.Muted))
+						})
+						picker.PopoverMenuButton(func(menu *ui.Menu) {
+							menuCh, menuTop := latest()
+							for _, m := range menuCh.Members {
+								if m.Enabled {
+									menu.Item("@" + m.Label()).ID("ch-qm:" + m.ID).Checked(a.hasChannelDraftMention(menuTop.ID, m.ID)).OnClick(func() {
+										a.toggleChannelDraftMention(menuTop.ID, m.ID)
+									})
+								}
 							}
 						})
-					})
-					btn.OnClick(func() {
-						a.toggleChannelDraftMention(top.ID, m.ID)
-					})
-				}
-			})
-		}
+						if lead, ok := curCh.MemberByID(curCh.LeadMemberID); ok && lead.Enabled {
+							ui.Text(t("主理 @", "Lead @")+lead.Label()).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+						}
+						return
+					}
+					ui.Text(t("快捷提及", "Mention")).Style(style.FontSize(metaFont), style.TextColor(p.Muted))
+					for _, m := range curCh.Members {
+						if !m.Enabled {
+							continue
+						}
+						isPicked := a.hasChannelDraftMention(curTop.ID, m.ID)
+						rt := a.channelMemberRuntime(curCh.ID, curTop.ID, m.ID)
+						var badges []string
+						var badgeLabel string
+						var badgeColor style.Color
+						switch {
+						case rt.State == channels.MemberRunning:
+							badges = append(badges, t("正在执行", "Running"))
+							badgeLabel, badgeColor = t("执行中", "Running"), p.Brand
+						case rt.State == channels.MemberNeedsInput:
+							badgeLabel, badgeColor = t("待审批", "Approval"), p.Amber
+						case responded[m.ID]:
+							badges = append(badges, t("已在本轮响应", "Responded this round"))
+							badgeLabel, badgeColor = t("已响应", "Replied"), p.Green
+						case curCh.LeadMemberID == m.ID:
+							badges = append(badges, t("当前主理", "Current lead"))
+							badgeLabel, badgeColor = t("主理", "Lead"), p.Brand
+						}
+						if curCh.LeadMemberID == m.ID && badgeLabel != t("主理", "Lead") {
+							badges = append(badges, t("当前主理", "Current lead"))
+						}
+						if isPicked {
+							badges = append(badges, t("已选择 @", "Mention selected"))
+						}
+						if rt.Queued > 0 {
+							badges = append(badges, fmt.Sprintf(t("待发送 %d 条", "%d queued"), rt.Queued))
+						}
+						tag := "@" + m.Label()
+						locHint := t("本地", "local")
+						if m.Remote != "" {
+							locHint = m.Remote
+						}
+						tip := fmt.Sprintf("@%s · %s · %s", m.Handle, locHint, m.WorkDir)
+						if len(badges) > 0 {
+							tip += "\n" + strings.Join(badges, " · ")
+						}
+						btn := ui.ButtonBase().Key("ch-qm:"+m.ID).Style(style.Height(toolButtonSize), style.Padding(0, 8), style.Radius(agentChipRadius)).Label(tag).Tooltip(tip)
+						ink := p.Ink
+						switch {
+						case isPicked:
+							btn.Style(style.Background(hexaAlpha(p.Brand, 0.11)), style.BorderWidth(1), style.BorderColor(hexaAlpha(p.Brand, 0.45)))
+							ink = p.Brand
+						default:
+							btn.Style(style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Hairline))
+							btn.Style(style.Hover(style.Background(p.Hover), style.BorderWidth(1), style.BorderColor(p.Edge)))
+						}
+						btn.Children(func() {
+							ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+								a.memberMark(m, 14, p.Ink)
+								ui.Text(tag).Style(style.FontSize(actionFont), style.TextColor(ink), style.SingleLine(true), style.MaxWidth(112), style.Ellipsis("…"))
+								if badgeLabel != "" {
+									ui.Text(badgeLabel).Style(style.FontSize(badgeFont), style.FontWeight(500), style.TextColor(badgeColor), style.SingleLine(true))
+								}
+								if rt.Queued > 0 {
+									ui.Textf(t("队列 %d", "Q %d"), rt.Queued).Style(style.FontSize(badgeFont), style.TextColor(p.Amber), style.SingleLine(true))
+								}
+							})
+						})
+						btn.OnClick(func() {
+							a.toggleChannelDraftMention(curTop.ID, m.ID)
+						})
+					}
+				})
+			}
+		})
 
 		card := ui.Column().Key("ch-composer-card:"+top.ID).Style(style.Width(style.Fill), style.Padding(12, 14, 10, 14), style.Radius(14), style.Gap(8), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Edge))
 		dragging := ui.NewSignal(false)
@@ -2926,66 +2948,84 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 			a.channelAddImageFiles(top.ID, dropped)
 		})
 		card.Children(func() {
-			if q := st.quotes[top.ID]; q.id > 0 {
-				a.channelQuoteBar(top.ID, q)
+			type composerHeadKey struct {
+				rev      uint64
+				quote    int64
+				mentions string
+				images   int
 			}
-			if len(selectedIDs) > 0 {
-				ui.Row().Key("ch-sel-row:"+top.ID).Style(style.Width(style.Fill), style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
-					for _, mid := range selectedIDs {
-						m, ok := ch.MemberByID(mid)
-						if !ok {
-							continue
+			channelRegion(a, func() composerHeadKey {
+				return composerHeadKey{
+					rev:      st.revision,
+					quote:    st.quotes[top.ID].id,
+					mentions: strings.Join(st.draftMentions[top.ID], ","),
+					images:   len(st.draftImages[top.ID]),
+				}
+			}, func() {
+				curCh, curTop := latest()
+				selectedIDs := a.cleanDraftMentions(curCh, curTop.ID)
+				if q := st.quotes[curTop.ID]; q.id > 0 {
+					a.channelQuoteBar(curTop.ID, q)
+				}
+				if len(selectedIDs) > 0 {
+					ui.Row().Key("ch-sel-row:"+curTop.ID).Style(style.Width(style.Fill), style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
+						for _, mid := range selectedIDs {
+							m, ok := curCh.MemberByID(mid)
+							if !ok {
+								continue
+							}
+							loc := t("本地", "local")
+							if m.Remote != "" {
+								loc = m.Remote
+							}
+							ui.Row().Key("ch-sel-mem:"+m.ID).Style(style.Height(toolButtonSize), style.Padding(0, 6, 0, 8), style.Gap(5), style.Radius(agentChipRadius), style.Background(hexaAlpha(p.Brand, 0.14)), style.BorderWidth(1), style.BorderColor(hexaAlpha(p.Brand, 0.40)), style.Align(style.Center)).Children(func() {
+								a.memberMark(m, 12, p.Brand)
+								ui.Text("@"+m.Label()).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(p.Brand), style.SingleLine(true))
+								ui.Text(loc).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.SingleLine(true))
+								xBtn := ui.ButtonBase().Key("ch-sel-rm:"+m.ID).Style(style.Width(16), style.Height(16), style.Radius(8), style.Justify(style.Center), style.Align(style.Center)).Label(t("移除", "Remove"))
+								xBtn.Style(style.Hover(style.Background(hexaAlpha(p.Brand, 0.18))))
+								xBtn.Children(func() {
+									if svg := Chrome("x"); svg != nil {
+										ui.Icon(svg).Style(style.Width(9), style.Height(9), style.TextColor(p.Brand))
+									}
+								})
+								xBtn.OnClick(func() {
+									a.removeChannelDraftMention(curTop.ID, m.ID)
+								})
+							})
 						}
-						loc := t("本地", "local")
-						if m.Remote != "" {
-							loc = m.Remote
-						}
-						ui.Row().Key("ch-sel-mem:"+m.ID).Style(style.Height(toolButtonSize), style.Padding(0, 6, 0, 8), style.Gap(5), style.Radius(agentChipRadius), style.Background(hexaAlpha(p.Brand, 0.14)), style.BorderWidth(1), style.BorderColor(hexaAlpha(p.Brand, 0.40)), style.Align(style.Center)).Children(func() {
-							a.memberMark(m, 12, p.Brand)
-							ui.Text("@"+m.Label()).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(p.Brand), style.SingleLine(true))
-							ui.Text(loc).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.SingleLine(true))
-							xBtn := ui.ButtonBase().Key("ch-sel-rm:"+m.ID).Style(style.Width(16), style.Height(16), style.Radius(8), style.Justify(style.Center), style.Align(style.Center)).Label(t("移除", "Remove"))
-							xBtn.Style(style.Hover(style.Background(hexaAlpha(p.Brand, 0.18))))
-							xBtn.Children(func() {
-								if svg := Chrome("x"); svg != nil {
-									ui.Icon(svg).Style(style.Width(9), style.Height(9), style.TextColor(p.Brand))
+					})
+				}
+				if imgs := st.draftImages[curTop.ID]; len(imgs) > 0 {
+					ui.Row().Key("ch-img-row:"+curTop.ID).Style(style.Width(style.Fill), style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
+						for i, att := range imgs {
+							idx := i
+							a.channelImageChip(fmt.Sprintf("chimg:%s:%d", curTop.ID, i), att.Name, att.Data, att.MimeType, func() {
+								if cur := st.draftImages[curTop.ID]; idx < len(cur) {
+									st.draftImages[curTop.ID] = append(cur[:idx], cur[idx+1:]...)
 								}
 							})
-							xBtn.OnClick(func() {
-								a.removeChannelDraftMention(top.ID, m.ID)
-							})
-						})
-					}
-				})
-			}
-			if imgs := st.draftImages[top.ID]; len(imgs) > 0 {
-				ui.Row().Key("ch-img-row:"+top.ID).Style(style.Width(style.Fill), style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
-					for i, att := range imgs {
-						idx := i
-						a.channelImageChip(fmt.Sprintf("chimg:%s:%d", top.ID, i), att.Name, att.Data, att.MimeType, func() {
-							if cur := st.draftImages[top.ID]; idx < len(cur) {
-								st.draftImages[top.ID] = append(cur[:idx], cur[idx+1:]...)
-							}
-						})
-					}
-				})
-			}
-			a.channelComposerQueueTray(ch, top)
+						}
+					})
+				}
+				a.channelComposerQueueTray(curCh, curTop)
+			})
 
-			placeholder := t("发送消息，输入 @ 选择成员…", "Message the topic, @ to mention…")
-			if len(selectedIDs) > 0 {
-				placeholder = t("输入要发给所选成员的消息…", "Message selected members…")
-			} else if lead, ok := ch.MemberByID(ch.LeadMemberID); ok && lead.Enabled {
-				placeholder = fmt.Sprintf(t("发送消息，默认由 @%s 响应…", "Message the topic, @%s replies by default…"), lead.Label())
-			}
 			draftSig := bindUI(draftPtr)
 			input := ui.TextAreaBase(draftSig)
 			input.Lines(2, 8).
 				Placeholder(bindStringUI(func() string {
-					if hint := a.channelActiveNextHint(ch.ID, top.ID); hint != "" {
+					curCh, curTop := latest()
+					if hint := a.channelActiveNextHint(curCh.ID, curTop.ID); hint != "" {
 						return hint + "  ⇥ Tab"
 					}
-					return placeholder
+					if len(a.cleanDraftMentions(curCh, curTop.ID)) > 0 {
+						return t("输入要发给所选成员的消息…", "Message selected members…")
+					}
+					if lead, ok := curCh.MemberByID(curCh.LeadMemberID); ok && lead.Enabled {
+						return fmt.Sprintf(t("发送消息，默认由 @%s 响应…", "Message the topic, @%s replies by default…"), lead.Label())
+					}
+					return t("发送消息，输入 @ 选择成员…", "Message the topic, @ to mention…")
 				})).Key("ch-draft:"+top.ID).
 				Style(style.FontSize(agentBodyFont), style.LineHeight(conversationLineHeight), style.Width(style.Fill), style.PlaceholderColor(p.Faint))
 			input.OnPaste(func(text string) bool { return a.openChannelLink(strings.TrimSpace(text)) || a.channelPaste(top.ID) })
@@ -2993,16 +3033,24 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 				input.AutoFocus()
 				st.refocus = false
 			}
+			ui.OnFrame(func(ui.Frame) bool {
+				if st.refocus {
+					st.refocus = false
+					input.Focus()
+				}
+				return true
+			})
 
 			input.OnTextKey(func(k ui.TextKey) bool {
+				curCh, curTop := latest()
 				if _, ok, _ := channels.ParseSideCommand(*draftPtr); ok && k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Cmd) {
-					a.sendChannelDraftWithMode(ch.ID, top.ID, false)
+					a.sendChannelDraftWithMode(curCh.ID, curTop.ID, false)
 					return true
 				}
 				curPrefix, curQuery, curHas := trailingMentionQuery(*draftPtr)
 				var curMatches []channels.Member
-				if curHas && st.mentionEsc[top.ID] != *draftPtr {
-					curMatches = matchChannelMembers(ch.Members, curQuery)
+				if curHas && st.mentionEsc[curTop.ID] != *draftPtr {
+					curMatches = matchChannelMembers(curCh.Members, curQuery)
 				}
 				if len(curMatches) > 6 {
 					curMatches = curMatches[:6]
@@ -3026,19 +3074,19 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 						}
 						*draftPtr = trimmed
 						draftSig.Set(trimmed)
-						a.addChannelDraftMention(top.ID, curMatches[idx].ID)
+						a.addChannelDraftMention(curTop.ID, curMatches[idx].ID)
 						st.mentionIdx = 0
-						delete(st.mentionEsc, top.ID)
+						delete(st.mentionEsc, curTop.ID)
 						st.refocus = true
 						return true
 					case ui.KeyEscape:
-						st.mentionEsc[top.ID] = *draftPtr
+						st.mentionEsc[curTop.ID] = *draftPtr
 						return true
 					}
 				}
 				if strings.TrimSpace(*draftPtr) == "" {
 					if k.Mods == 0 && k.Key == ui.KeyTab && *draftPtr == "" {
-						if hint := a.channelActiveNextHint(ch.ID, top.ID); hint != "" {
+						if hint := a.channelActiveNextHint(curCh.ID, curTop.ID); hint != "" {
 							*draftPtr = hint
 							k.SetText(hint)
 							n := utf8.RuneCountInString(hint)
@@ -3048,11 +3096,11 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 						}
 					}
 					if k.Mods == 0 && k.Key == ui.KeyEscape && *draftPtr == "" {
-						if hint := a.channelActiveNextHint(ch.ID, top.ID); hint != "" {
+						if hint := a.channelActiveNextHint(curCh.ID, curTop.ID); hint != "" {
 							if st.dismissedNextHint == nil {
 								st.dismissedNextHint = map[string]string{}
 							}
-							st.dismissedNextHint[top.ID] = hint
+							st.dismissedNextHint[curTop.ID] = hint
 							a.notifyChannelsUI()
 							return true
 						}
@@ -3067,13 +3115,13 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 						return true
 					}
 				}
-				if k.Mods == 0 && k.Key == ui.KeyBackspace && *draftPtr == "" && len(st.draftMentions[top.ID]) > 0 {
-					cur := st.draftMentions[top.ID]
-					a.removeChannelDraftMention(top.ID, cur[len(cur)-1])
+				if k.Mods == 0 && k.Key == ui.KeyBackspace && *draftPtr == "" && len(st.draftMentions[curTop.ID]) > 0 {
+					cur := st.draftMentions[curTop.ID]
+					a.removeChannelDraftMention(curTop.ID, cur[len(cur)-1])
 					return true
 				}
 				if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Cmd) {
-					a.sendChannelDraftWithMode(ch.ID, top.ID, k.Mods == ui.Cmd)
+					a.sendChannelDraftWithMode(curCh.ID, curTop.ID, k.Mods == ui.Cmd)
 					return true
 				}
 				return false
@@ -3082,10 +3130,11 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 			channelRegion(a, func() string {
 				return fmt.Sprintf("%s\x00%d\x00%s", *draftPtr, st.mentionIdx, st.mentionEsc[top.ID])
 			}, func() {
+				curCh, curTop := latest()
 				_, query, hasQuery := trailingMentionQuery(*draftPtr)
 				var matches []channels.Member
-				if hasQuery && st.mentionEsc[top.ID] != *draftPtr {
-					matches = matchChannelMembers(ch.Members, query)
+				if hasQuery && st.mentionEsc[curTop.ID] != *draftPtr {
+					matches = matchChannelMembers(curCh.Members, query)
 				}
 				if len(matches) > 6 {
 					matches = matches[:6]
@@ -3107,14 +3156,14 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 					}
 					*draftPtr = trimmed
 					draftSig.Set(trimmed)
-					a.addChannelDraftMention(top.ID, m.ID)
+					a.addChannelDraftMention(curTop.ID, m.ID)
 					st.mentionIdx = 0
-					delete(st.mentionEsc, top.ID)
+					delete(st.mentionEsc, curTop.ID)
 					st.refocus = true
 				}
 				open := ui.NewSignal(true)
 				ui.PopoverBase(input.Element, open, func(panel ui.Element) {
-					panel.Key("ch-mention-pop:" + top.ID)
+					panel.Key("ch-mention-pop:" + curTop.ID)
 					panel.Style(style.Width(460), style.Padding(5), style.Radius(10), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Edge), style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: style.RGBA(0, 0, 0, 0.22)}), style.Overflow(style.Clip))
 					ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
 						for i, m := range matches {
@@ -3159,18 +3208,22 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 					if shown {
 						return
 					}
-					st.mentionEsc[top.ID] = *draftPtr
+					st.mentionEsc[curTop.ID] = *draftPtr
 				})
 			})
 
 			channelRegion(a, func() string {
-				return fmt.Sprintf("%s\x00%d\x00%s", *draftPtr, len(st.draftImages[top.ID]), top.ExecMode)
+				_, curTop := latest()
+				return fmt.Sprintf("%s\x00%d\x00%s\x00%s", *draftPtr, len(st.draftImages[top.ID]), curTop.ExecMode, strings.Join(st.draftMentions[top.ID], ","))
 			}, func() {
-				ui.Row().Key("ch-composer-foot:"+top.ID).Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+				curCh, curTop := latest()
+				curSelected := a.cleanDraftMentions(curCh, curTop.ID)
+				width := composerWidth()
+				ui.Row().Key("ch-composer-foot:"+curTop.ID).Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 					if strings.TrimSpace(*draftPtr) == "/" {
-						ui.Button(t("旁路提问", "Side question")).OnClick(func() { a.openChannelSideQuery(ch.ID, top.ID, "", "") })
+						ui.Button(t("旁路提问", "Side question")).OnClick(func() { a.openChannelSideQuery(curCh.ID, curTop.ID, "", "") })
 						ui.Button(t("查看进度", "Progress")).OnClick(func() {
-							if d := a.openChannelSideQuery(ch.ID, top.ID, "", ""); d != nil {
+							if d := a.openChannelSideQuery(curCh.ID, curTop.ID, "", ""); d != nil {
 								a.runChannelSideQuery(d, sidequery.Request{Kind: "progress"})
 							}
 						})
@@ -3178,14 +3231,14 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 					}
 					if _, ok, _ := channels.ParseSideCommand(*draftPtr); ok {
 						ui.Text(t("只读查询 · 不加入任务队列", "Read-only query · No queue")).Style(style.Grow(1), style.FontSize(metaFont), style.TextColor(p.Muted))
-						ui.PrimaryButton(t("查询", "Query")).OnClick(func() { a.sendChannelDraftWithMode(ch.ID, top.ID, false) })
+						ui.PrimaryButton(t("查询", "Query")).OnClick(func() { a.sendChannelDraftWithMode(curCh.ID, curTop.ID, false) })
 						return
 					}
-					canSend := strings.TrimSpace(*draftPtr) != "" || len(st.draftImages[top.ID]) > 0
+					canSend := strings.TrimSpace(*draftPtr) != "" || len(st.draftImages[curTop.ID]) > 0
 					busy := 0
 					if canSend {
-						for _, target := range a.channelDraftTargets(ch, *draftPtr, selectedIDs) {
-							rt := a.channelMemberRuntime(ch.ID, top.ID, target.ID)
+						for _, target := range a.channelDraftTargets(curCh, *draftPtr, curSelected) {
+							rt := a.channelMemberRuntime(curCh.ID, curTop.ID, target.ID)
 							if rt.State == channels.MemberRunning || rt.State == channels.MemberNeedsInput {
 								busy++
 							}
@@ -3197,27 +3250,28 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 					}
 					if busy > 0 {
 						hint = fmt.Sprintf(t("目标成员执行中（%d）：Enter 加入等待队列 · ⌘Enter 立即发送", "%d target(s) busy: Enter queues · ⌘Enter sends now"), busy)
-					} else if a.channelTopicPaused(top.ID) {
+					} else if a.channelTopicPaused(curTop.ID) {
 						hint = t("自动接力已暂停 · 发送新消息将自动恢复", "Auto-relay paused · sending resumes")
 					}
-					pick := ui.ButtonBase().Key("ch-pick-img:"+top.ID).Label(t("图片", "Image")).Tooltip(t("粘贴、拖入或选择图片", "Paste, drop or pick pictures")).Style(style.Width(toolButtonSize), style.Height(toolButtonSize), style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Hover(style.Background(p.ChipHover)))
+					pick := ui.ButtonBase().Key("ch-pick-img:"+curTop.ID).Label(t("图片", "Image")).Tooltip(t("粘贴、拖入或选择图片", "Paste, drop or pick pictures")).Style(style.Width(toolButtonSize), style.Height(toolButtonSize), style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Hover(style.Background(p.ChipHover)))
 					pick.Children(func() {
 						ui.Icon(Chrome("paperclip")).Style(style.Width(17), style.Height(17), style.TextColor(p.Muted))
 					})
-					pick.OnClick(func() { a.channelPickImages(top.ID) })
-					at := ui.Row().Key("ch-mention-picker:"+top.ID).Label(t("提及成员", "Mention member")).Tooltip(t("提及成员", "Mention member")).Style(style.Width(toolButtonSize), style.Height(toolButtonSize), style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Hover(style.Background(p.ChipHover)))
+					pick.OnClick(func() { a.channelPickImages(curTop.ID) })
+					at := ui.Row().Key("ch-mention-picker:"+curTop.ID).Label(t("提及成员", "Mention member")).Tooltip(t("提及成员", "Mention member")).Style(style.Width(toolButtonSize), style.Height(toolButtonSize), style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Hover(style.Background(p.ChipHover)))
 					at.Children(func() { ui.Text("@").Style(style.FontSize(17), style.TextColor(p.Muted)) })
 					at.PopoverMenuButton(func(menu *ui.Menu) {
-						for _, member := range ch.Members {
+						menuCh, menuTop := latest()
+						for _, member := range menuCh.Members {
 							if member.Enabled {
-								menu.Item("@" + member.Label()).Checked(a.hasChannelDraftMention(top.ID, member.ID)).OnClick(func() { a.toggleChannelDraftMention(top.ID, member.ID); input.Focus() })
+								menu.Item("@" + member.Label()).Checked(a.hasChannelDraftMention(menuTop.ID, member.ID)).OnClick(func() { a.toggleChannelDraftMention(menuTop.ID, member.ID); input.Focus() })
 							}
 						}
 					})
-					if !isDraftTopicID(top.ID) {
+					if !isDraftTopicID(curTop.ID) {
 						ui.Box().Style(style.Width(1), style.Height(15), style.Background(p.Hairline))
-						roActive := top.ExecMode == "read_only"
-						roBtn := ui.ButtonBase().Key("ch-readonly-toggle:"+top.ID).Style(style.Height(toolButtonSize), style.Padding(0, 9), style.Radius(agentChipRadius), style.NoShrink(true)).
+						roActive := curTop.ExecMode == "read_only"
+						roBtn := ui.ButtonBase().Key("ch-readonly-toggle:"+curTop.ID).Style(style.Height(toolButtonSize), style.Padding(0, 9), style.Radius(agentChipRadius), style.NoShrink(true)).
 							Label(t("只读排查", "Read-only")).Tooltip(t("开启后本话题每轮强制注入只读策略（禁止写文件、编译、安装依赖）", "When enabled, every turn in this topic enforces read-only policy"))
 						if roActive {
 							roBtn.Style(style.Background(hexaAlpha(p.Amber, 0.16)), style.BorderWidth(1), style.BorderColor(hexaAlpha(p.Amber, 0.45)))
@@ -3238,7 +3292,7 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 							})
 						})
 						roBtn.OnClick(func() {
-							updated := top
+							updated := curTop
 							if updated.ExecMode == "read_only" {
 								updated.ExecMode = ""
 							} else {
@@ -3253,7 +3307,7 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 						ui.Spacer()
 					}
 					if busy > 0 {
-						nowBtn := ui.ButtonBase().Key("ch-send-now:"+top.ID).Style(style.Height(toolButtonSize), style.Padding(0, 10), style.Radius(agentChipRadius), style.NoShrink(true)).
+						nowBtn := ui.ButtonBase().Key("ch-send-now:"+curTop.ID).Style(style.Height(toolButtonSize), style.Padding(0, 10), style.Radius(agentChipRadius), style.NoShrink(true)).
 							Label(t("立即发送", "Send now")).Tooltip(t("打断目标成员当前轮并立即发送", "Interrupt the target member and send this now")).
 							Disabled(!canSend)
 						nowBtn.Style(style.Background(hexaAlpha(p.Amber, 0.16)), style.BorderWidth(1), style.BorderColor(hexaAlpha(p.Amber, 0.45)))
@@ -3262,11 +3316,11 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 							ui.Text(t("立即发送", "Send now")).Style(style.FontSize(actionFont), style.FontWeight(600), style.TextColor(p.Amber))
 						})
 						nowBtn.OnClick(func() {
-							a.sendChannelDraftWithMode(ch.ID, top.ID, true)
+							a.sendChannelDraftWithMode(curCh.ID, curTop.ID, true)
 						})
 					}
 					if busy > 0 && width >= 390 {
-						ui.PrimaryButton(t("等待发送", "Wait")).Style(style.Height(toolButtonSize), style.FontSize(actionFont), style.Radius(14)).Tooltip(hint).OnClick(func() { a.sendChannelDraftWithMode(ch.ID, top.ID, false) })
+						ui.PrimaryButton(t("等待发送", "Wait")).Style(style.Height(toolButtonSize), style.FontSize(actionFont), style.Radius(14)).Tooltip(hint).OnClick(func() { a.sendChannelDraftWithMode(curCh.ID, curTop.ID, false) })
 						return
 					}
 					sendLabel := t("发送", "Send")
@@ -3277,7 +3331,7 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 					if !canSend {
 						bg = p.Edge
 					}
-					sendBtn := ui.ButtonBase().Key("ch-send:"+top.ID).Label(sendLabel).Tooltip(sendLabel+" · "+hint).Disabled(!canSend).Style(style.Width(29), style.Height(29), style.Radius(15), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center), style.Background(bg))
+					sendBtn := ui.ButtonBase().Key("ch-send:"+curTop.ID).Label(sendLabel).Tooltip(sendLabel+" · "+hint).Disabled(!canSend).Style(style.Width(29), style.Height(29), style.Radius(15), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center), style.Background(bg))
 					sendBtn.Children(func() {
 						icon := "arrow-up-send"
 						if busy > 0 {
@@ -3286,7 +3340,7 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 						ui.Icon(Chrome(icon)).Style(style.Width(17), style.Height(17), style.TextColor(hex(0xffffff)))
 					})
 					sendBtn.OnClick(func() {
-						a.sendChannelDraftWithMode(ch.ID, top.ID, false)
+						a.sendChannelDraftWithMode(curCh.ID, curTop.ID, false)
 					})
 				})
 			})

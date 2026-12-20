@@ -3200,12 +3200,12 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 					} else if a.channelTopicPaused(top.ID) {
 						hint = t("自动接力已暂停 · 发送新消息将自动恢复", "Auto-relay paused · sending resumes")
 					}
-					pick := ui.ButtonBase().Key("ch-pick-img:"+top.ID).Label(t("图片", "Image")).Tooltip(t("粘贴、拖入或选择图片", "Paste, drop or pick pictures")).Style(style.Width(26), style.Height(26), style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Hover(style.Background(p.ChipHover)))
+					pick := ui.ButtonBase().Key("ch-pick-img:"+top.ID).Label(t("图片", "Image")).Tooltip(t("粘贴、拖入或选择图片", "Paste, drop or pick pictures")).Style(style.Width(toolButtonSize), style.Height(toolButtonSize), style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Hover(style.Background(p.ChipHover)))
 					pick.Children(func() {
 						ui.Icon(Chrome("paperclip")).Style(style.Width(17), style.Height(17), style.TextColor(p.Muted))
 					})
 					pick.OnClick(func() { a.channelPickImages(top.ID) })
-					at := ui.Row().Key("ch-mention-picker:"+top.ID).Label(t("提及成员", "Mention member")).Tooltip(t("提及成员", "Mention member")).Style(style.Width(26), style.Height(26), style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Hover(style.Background(p.ChipHover)))
+					at := ui.Row().Key("ch-mention-picker:"+top.ID).Label(t("提及成员", "Mention member")).Tooltip(t("提及成员", "Mention member")).Style(style.Width(toolButtonSize), style.Height(toolButtonSize), style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Hover(style.Background(p.ChipHover)))
 					at.Children(func() { ui.Text("@").Style(style.FontSize(17), style.TextColor(p.Muted)) })
 					at.PopoverMenuButton(func(menu *ui.Menu) {
 						for _, member := range ch.Members {

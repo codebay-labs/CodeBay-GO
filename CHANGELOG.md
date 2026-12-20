@@ -1,5 +1,11 @@
 # 更新日志
 
+## 2.6.7
+
+- 修复 cover 预启动附着与后台面板扫描错误触发整窗/页面误重挂载的问题，避免侧栏会话双击被重置为单击（macOS CI `TestSessionListsOpenOnDoubleClick` 失败）。
+- 修复后台技能扫描完成触发无关 `notifyChannelsUI()` 强制重挂载频道顶栏按钮、导致刚打开的「话题操作」弹出菜单被关闭的问题（macOS CI `TestChannelToolbarFitsNarrowPane` 偶发失败）。
+- 为无窗口/独立挂载子视图统一绑定并由独立 `modelCtxMu` 保护 `modelContext`，避免跨 goroutine 写入 UI signal 及与 `stateMu` 的重入死锁。
+
 ## 2.6.6
 
 - 新增飞书 IM 接入：在设置中配置飞书应用机器人（支持扫码创建）并开启长连接，频道话题与飞书消息、图片、共享文件双向同步，支持群内免 @ 回复、话题内任务控制、工具审批与 Agent 追问卡片，以及私聊项目/话题切换。

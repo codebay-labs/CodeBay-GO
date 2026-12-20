@@ -1,5 +1,9 @@
 # 更新日志
 
+## 2.6.13
+
+- 修复频道输入框被后台 `notifyChannelsUI()` 整体重挂载导致焦点丢失（CI `TestChannelsMentionMenuKeyboard` 失败）的问题：将输入框 `TextArea` 移出外层 `channelRegion` 并保持挂载，同时跳过本地无后台连接时的无效技能扫描以消除 `-race` 竞态。
+
 ## 2.6.12
 
 - 后台 Daemon 直接托管远端 SSH 隧道、MCP 路由与审批/追问转发（`internal/remotessh`），关闭桌面窗口后飞书及远端频道成员仍可持续运行；新增掉线自动重连（指数退避）与「重连中…」状态，并保护 `tmux` 上已存活的远端 Daemon 不被误杀。

@@ -494,7 +494,7 @@ func (a *App) agentUserCard(tab *Tab, index int, entry acp.Entry) {
 		ui.Column().Style(style.MaxWidth(580), style.MinWidth(0), style.Align(style.End), style.Gap(6)).Children(func() {
 			if len(entry.Images) > 0 {
 				ui.Row().Style(style.Justify(style.End)).Children(func() {
-					a.agentImageRow(tab, index, 0, entry.Images)
+					a.agentImageRow(tab, index, 0, entry.Images, true)
 				})
 			}
 			if userText != "" {
@@ -574,7 +574,7 @@ func (a *App) agentMessageView(tab *Tab, index int, entry acp.Entry) {
 		} else {
 			markdown.View(displayText, opts)
 		}
-		a.agentImageRow(tab, index, 0, entry.Images)
+		a.agentImageRow(tab, index, 0, entry.Images, false)
 		if streaming {
 			// A breathing caret says the turn is still writing. The box stays
 			// mounted while it breathes so the bottom-pinned timeline never jumps.
@@ -986,7 +986,7 @@ func firstLineText(s string) string {
 	return s
 }
 
-func (a *App) agentImageRow(tab *Tab, index, base int, images []acp.Image) {
+func (a *App) agentImageRow(tab *Tab, index, base int, images []acp.Image, alignEnd bool) {
 	if len(images) == 0 {
 		return
 	}
@@ -995,7 +995,11 @@ func (a *App) agentImageRow(tab *Tab, index, base int, images []acp.Image) {
 	if len(images) > 1 {
 		tileW, tileH = 120, 90
 	}
-	ui.Row().Style(style.Wrap(true), style.Gap(8)).Children(func() {
+	row := ui.Row().Style(style.Wrap(true), style.Gap(8))
+	if alignEnd {
+		row.Style(style.Justify(style.End))
+	}
+	row.Children(func() {
 		for i, img := range images {
 			key := [2]int{index, base + i}
 			src, ok := tab.agentImages[key]
@@ -1150,7 +1154,7 @@ func (a *App) agentToolCard(tab *Tab, index int, tool *acp.Tool) {
 				}
 			})
 		}
-		a.agentImageRow(tab, index, 1<<20, tool.Images)
+		a.agentImageRow(tab, index, 1<<20, tool.Images, false)
 		if tool.Output != "" {
 			lines := strings.Split(strings.TrimRight(tool.Output, "\n"), "\n")
 			showAll := tab.agentToolOutputFull != nil && tab.agentToolOutputFull[index]

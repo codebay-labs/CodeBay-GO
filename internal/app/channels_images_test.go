@@ -150,7 +150,7 @@ func TestChannelMessageImagesAboveTextAndUniformSize(tst *testing.T) {
 	}
 	widePNG := makeTestPNGBase64(tst, 40, 10, color.RGBA{R: 255, G: 0, B: 0, A: 255})
 	tallPNG := makeTestPNGBase64(tst, 10, 40, color.RGBA{R: 0, G: 120, B: 255, A: 255})
-	const caption = "这是图片下方的说明文本"
+	const caption = "这是一段比两张缩略图更宽的说明文本，用来确认上方图片严格靠右对齐而不是靠左对齐"
 	if _, err := state.channels.store.AppendMessage(channels.Message{
 		ChannelID:  ch.ID,
 		TopicID:    top.ID,
@@ -191,5 +191,12 @@ func TestChannelMessageImagesAboveTextAndUniformSize(tst *testing.T) {
 	}
 	if img1.Y+img1.H > textRect.Y {
 		tst.Fatalf("images should render above text; got img1 bottom=%v textRect.Y=%v", img1.Y+img1.H, textRect.Y)
+	}
+	rightEdge := max(img1.X+img1.W, img2.X+img2.W)
+	if img1.X <= textRect.X {
+		tst.Fatalf("images should be right-aligned above wider text; got img1.X=%v textRect.X=%v", img1.X, textRect.X)
+	}
+	if rightEdge < textRect.X+textRect.W-4 || rightEdge > textRect.X+textRect.W+20 {
+		tst.Fatalf("images should align to the right edge of the outgoing bubble; got imgRight=%v textRight=%v", rightEdge, textRect.X+textRect.W)
 	}
 }

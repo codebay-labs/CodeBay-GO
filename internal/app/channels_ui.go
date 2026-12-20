@@ -1113,7 +1113,8 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 						ui.Text(who).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(p.Muted))
 					}
 				})
-				// Soft brand-tinted outgoing bubble. MaxWidthPercent caps the
+				// Unified soft brand-tinted outgoing bubble containing right-aligned
+				// images above optional @mentions and text. MaxWidthPercent caps the
 				// shrink-to-fit floor: an unbreakable word (a long URL) otherwise
 				// widens the bubble past the column via its min-content width.
 				bubbleBg := mixColor(p.Surface, p.Brand, 0.09)
@@ -1124,7 +1125,9 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 					bubbleBorder = p.Brand
 					bubbleBorderW = 2
 				}
-				ui.Column().Style(style.MaxWidth(style.Percent(100)), style.Padding(11, 14), style.Radius(12), style.Gap(7), style.Background(bubbleBg), style.BorderWidth(bubbleBorderW), style.BorderColor(bubbleBorder)).Children(func() {
+				userText := a.channels.cachedCleanText(msg)
+				ui.Column().Style(style.MaxWidth(style.Percent(100)), style.Padding(11, 14), style.Radius(12), style.Gap(8), style.Background(bubbleBg), style.BorderWidth(bubbleBorderW), style.BorderColor(bubbleBorder)).Children(func() {
+					a.channelMessageImages(msg, true)
 					if len(msg.Mentions) > 0 {
 						ui.Row().Style(style.Wrap(true), style.Gap(5), style.Align(style.Center)).Children(func() {
 							for _, h := range msg.Mentions {
@@ -1139,8 +1142,6 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 							}
 						})
 					}
-					a.channelMessageImages(msg)
-					userText := a.channels.cachedCleanText(msg)
 					if strings.TrimSpace(userText) != "" {
 						ui.Spans(channelMentionSpans(ch, userText,
 							ui.Span{Style: style.Of(style.FontSize(agentBodyFont), style.TextColor(p.Ink))},

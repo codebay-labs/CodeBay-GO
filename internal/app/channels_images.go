@@ -148,7 +148,7 @@ func (a *App) channelImageChip(key, name, data, mime string, remove func()) {
 // channelMessageImages renders a sent message's pictures above its text in
 // uniform framed tiles. Multiple pictures share a compact fixed tile size so
 // mixed aspect ratios align neatly; clicking opens the uncropped lightbox.
-func (a *App) channelMessageImages(msg channels.Message) {
+func (a *App) channelMessageImages(msg channels.Message, alignEnd bool) {
 	if len(msg.Images) == 0 {
 		return
 	}
@@ -157,7 +157,11 @@ func (a *App) channelMessageImages(msg channels.Message) {
 	if len(msg.Images) > 1 {
 		tileW, tileH = 120, 90
 	}
-	ui.Row().Style(s.Wrap(true), s.Gap(8)).Children(func() {
+	row := ui.Row().Style(s.Wrap(true), s.Gap(8))
+	if alignEnd {
+		row.Style(s.AlignSelf(s.End), s.MaxWidth(s.Percent(100)), s.Justify(s.End))
+	}
+	row.Children(func() {
 		for i, img := range msg.Images {
 			key := fmt.Sprintf("chmsg:%d:%d", msg.ID, i)
 			src := a.composerThumb(&a.channels.channelThumbs, key, img.Data)

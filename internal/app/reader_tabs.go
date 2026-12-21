@@ -23,6 +23,7 @@ import (
 // mirror the active tab, so the reader's drawing code stays single-file: a
 // switch stashes those fields here and restores the next tab's.
 type readerTab struct {
+	transient bool
 	projectID string
 	path      string
 	// external is a file outside the project, opened from a definition and
@@ -162,6 +163,9 @@ func (a *App) activateReaderTab(tab *readerTab) {
 	if tab == nil {
 		return
 	}
+	if a.centerChat() {
+		a.restoreEditor()
+	}
 	if a.readerActive == tab {
 		return
 	}
@@ -279,6 +283,9 @@ func (a *App) closeReaderTab(tab *readerTab) {
 	a.readerActive = nil
 	a.clearReaderMirror()
 	if len(a.readerTabs) == 0 {
+		a.editorExpanded = false
+		a.editorHistory = false
+		a.editorCollapsed = false
 		a.readerEmpty = true
 		return
 	}
@@ -302,6 +309,12 @@ func (a *App) closeFrontTab() {
 			a.closeTab(a.activeTab)
 		}
 	case workspace.Code:
+		if a.centerChat() {
+			if session := a.runs.Get(a.activeTab); session != nil && session.Term() == nil && session.ProjectID == a.activeProject {
+				a.requestClose(session)
+			}
+			return
+		}
 		if tab := a.readerActive; tab != nil {
 			a.closeReaderTab(tab)
 		}

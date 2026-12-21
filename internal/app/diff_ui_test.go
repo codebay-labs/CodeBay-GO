@@ -4,6 +4,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+
 	"github.com/codebay-labs/codebay-go/internal/gitdiff"
 )
 
@@ -129,6 +132,42 @@ func TestSplitLineAndColumn(t *testing.T) {
 		path, line := splitLineAndColumn(tc.link)
 		if path != tc.path || line != tc.line {
 			t.Errorf("%q = %q/%d, want %q/%d", tc.link, path, line, tc.path, tc.line)
+		}
+	}
+}
+
+func TestDiffControlsFollowClicks(tst *testing.T) {
+	settingsTestHome(tst)
+	for _, preview := range []bool{false, true} {
+		a := &App{palette: Light(), diffTitle: "demo.txt", diffPending: true}
+		tt := ui.NewTester(func() { ui.Column().Children(func() { a.diffViewCore(preview) }) }, 1200, 600)
+		tt.Frame()
+		a.diffPending = false
+		a.diffErr = "fixture read failed"
+		tt.Frame()
+		if !tt.HasText(a.diffErr) {
+			tst.Fatalf("stale loading view: %v", tt.Texts())
+		}
+		a.diffErr = ""
+		one := 1
+		a.diff = &gitdiff.Patch{Path: a.diffTitle, Hunks: []gitdiff.Hunk{{OldStart: &one, NewStart: &one, Lines: []gitdiff.Line{{Kind: gitdiff.Removed, Text: "-old"}, {Kind: gitdiff.Added, Text: "+new"}}}}}
+		tt.Frame()
+		click := func(label string) {
+			tst.Helper()
+			if err := tt.Click(label); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+		}
+		click(t("并排显示（点击切换为统一）", "Side by side (click for unified)"))
+		click(t("换行", "Wrap lines"))
+		if a.diffState.Layout != editor.DiffUnified || !a.diffState.Wrap {
+			tst.Fatal("viewer retained old layout or wrap")
+		}
+		a.diffNotice = "fixture notice"
+		tt.Frame()
+		if !tt.HasText(a.diffNotice) {
+			tst.Fatal("notice did not appear")
 		}
 	}
 }

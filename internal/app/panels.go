@@ -37,8 +37,9 @@ type panelData struct {
 	// lazy holds one transferred directory level per opened folder on a
 	// remote project: the explorer ships the level the user opens, never the
 	// whole tree. nil means "not fetched yet", empty means "read as empty".
-	lazy     map[string][]files.Entry
-	lazyBusy map[string]bool
+	lazy           map[string][]files.Entry
+	lazyBusy       map[string]bool
+	lazyGeneration uint64
 	// fullBusy guards the single whole-tree fetch the picker and @ mentions
 	// need, which match across every folder at once.
 	fullBusy bool
@@ -191,6 +192,7 @@ func (a *App) ensurePanels(project projects.Project) {
 			}
 			stale := old != nil && old.stale
 			// Replace the contents in place: mounted views bind to this pointer.
+			result.lazyGeneration = data.lazyGeneration + 1
 			*data = *result
 			for dir := range data.lazy {
 				if dir != "" {
@@ -254,6 +256,7 @@ func (a *App) fetchLazyDir(project projects.Project, data *panelData, dir string
 	if data.lazyBusy == nil {
 		data.lazyBusy = map[string]bool{}
 	}
+	generation := data.lazyGeneration
 	data.lazyBusy[dir] = true
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -266,7 +269,11 @@ func (a *App) fetchLazyDir(project projects.Project, data *panelData, dir string
 			}
 		}
 		a.post(func() {
-			data.lazyBusy[dir] = false
+			// A panel refresh replaces both maps while a request can still be in flight.
+			if generation != data.lazyGeneration {
+				return
+			}
+			delete(data.lazyBusy, dir)
 			if data.lazy == nil {
 				data.lazy = map[string][]files.Entry{}
 			}

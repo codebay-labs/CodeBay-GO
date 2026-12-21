@@ -84,10 +84,11 @@ func TestNavigationEditorAgent(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	tt.Frame()
-	if a.mode() != workspace.Agent || !a.editorExpanded || !a.railCollapsed || a.activeTab != id {
+	tt.Advance(paneSlideDuration)
+	if a.mode() != workspace.Code || !a.editorExpanded || a.railCollapsed || a.activeTab != id || !tt.HasText(t("资源管理器", "Explorer")) {
 		tst.Fatal("expand lost session")
 	}
-	if err := tt.Click(t("还原到编辑器", "Restore editor")); err != nil {
+	if err := tt.Click(t("恢复分栏", "Restore split view")); err != nil {
 		tst.Fatal(err)
 	}
 	tt.Frame()

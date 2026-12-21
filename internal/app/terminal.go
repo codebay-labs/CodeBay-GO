@@ -37,7 +37,6 @@ var pendingCloseOthers bool
 func (a *App) terminalView() {
 	p := a.palette
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		a.closeConfirm()
 		// The strip and the surface are one card: the Swift column draws no rule between them.
 		tab := a.runs.Get(a.activeTab)
 		if tab != nil && tab.IsAgent() && a.coverTab() == nil {
@@ -515,21 +514,27 @@ func (a *App) confirmClose() {
 	a.closeTab(id)
 }
 
-// closeConfirm draws the prompt a close of a running tab raises; Modal puts it
-// above the window whichever column built it.
+// Keep one dialog mounted across changes to the active tab and workspace.
 func (a *App) closeConfirm() {
-	if a.pendingCloseTab == "" {
-		return
-	}
-	p := a.palette
-	open := true
-	modalUI(&open, func() {
+	open := ui.NewSignal(a.pendingCloseTab != "")
+	ui.OnFrame(func(ui.Frame) bool {
+		open.Set(a.pendingCloseTab != "")
+		return true
+	})
+	ui.Watch(open.Get, func(shown, _ bool) {
+		if !shown {
+			a.pendingCloseTab = ""
+			pendingCloseOthers = false
+		}
+	})
+	ui.Dialog(open, func(ui.Element) {
+		p := a.palette
 		ui.Column().Style(s.Width(360), s.Gap(10)).Children(func() {
 			ui.Text(t("关闭标签？", "Close the tab?")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
 			ui.Text(t("这会结束正在运行的会话。", "This ends the session that is running.")).Style(s.FontSize(12), s.TextColor(p.Muted))
 			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
 				ui.Button(t("取消", "Cancel")).OnClick(func() {
-					open = false
+					open.Set(false)
 				})
 				ui.Button(t("关闭并结束", "Close and End")).Style(s.Background(p.Red), s.TextColor(hex(0xFFFFFF))).OnClick(func() {
 					a.confirmClose()
@@ -537,10 +542,6 @@ func (a *App) closeConfirm() {
 			})
 		})
 	})
-	if !open {
-		a.pendingCloseTab = ""
-		pendingCloseOthers = false
-	}
 }
 
 // composerAgentButton is the agents the composer will start, with a menu of the

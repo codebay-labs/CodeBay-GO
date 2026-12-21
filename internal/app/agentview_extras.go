@@ -282,7 +282,7 @@ func (a *App) approvalSnackbars() {
 		items = items[:maxShown]
 	}
 	right := float32(16)
-	if a.mode() == workspace.Code && !a.editorCollapsed {
+	if a.mode() == workspace.Code && !a.centerChat() && !a.editorCollapsed {
 		w := c.Size().Peek().Width
 		right = min(right+a.resolvedDockWidth(), max(right, w-380))
 	}

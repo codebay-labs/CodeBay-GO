@@ -11,6 +11,9 @@ func TestEditorAgentTabsAndDrafts(tst *testing.T) {
 	root, pr := dockTestRepo(tst)
 	a := dockTestApp(tst, pr, root)
 	a.navigate(workspace.Code)
+	file := &readerTab{projectID: pr.ID, path: "notes.txt", loaded: true}
+	a.readerTabs = []*readerTab{file}
+	a.activateReaderTab(file)
 	tt := ui.NewTester(a.View, 1280, 820)
 	tt.Frame()
 	first := a.runs.Get(a.activeTab)
@@ -22,9 +25,9 @@ func TestEditorAgentTabsAndDrafts(tst *testing.T) {
 		}
 		tt.Frame()
 	}
-	click(t("梳理项目结构", "Map the project"))
+	click(t("解释这段代码", "Explain this code"))
 	before := a.draft
-	if !strings.Contains(before, "目录结构") || first.IsAgent() {
+	if !strings.Contains(before, "主要职责") || first.IsAgent() {
 		tst.Fatalf("unexpected draft: %q", before)
 	}
 	a.draftAttachments = []string{"main.go"}
@@ -51,5 +54,43 @@ func TestEditorAgentTabsAndDrafts(tst *testing.T) {
 	b, ok := tt.Find(last.Title)
 	if !ok || b.X+b.W > 1280 || b.X < 900 {
 		tst.Fatalf("active tab outside sidebar: %v", b)
+	}
+}
+
+func TestEditorSessionClosePrompt(tst *testing.T) {
+	settingsTestHome(tst)
+	root, pr := dockTestRepo(tst)
+	a := dockTestApp(tst, pr, root)
+	a.navigate(workspace.Code)
+	tt := ui.NewTester(a.View, 1280, 820)
+	tt.Frame()
+	first := a.runs.Get(a.activeTab)
+	click := func(label string) {
+		tst.Helper()
+		if err := tt.Click(label); err != nil {
+			tst.Fatal(err)
+		}
+		tt.Frame()
+	}
+	background := a.runs.AddBlank(pr.ID, root, "Background fixture")
+	tt.Frame()
+	if !tt.HasText(background.Title) {
+		tst.Fatal("missing background tab")
+	}
+	a.requestClose(background)
+	tt.Frame()
+	if tt.HasText(background.Title) || a.activeTab != first.ID {
+		tst.Fatal("background close left a stale tab or changed selection")
+	}
+	a.draft = "unsent"
+	click(t("关闭标签", "Close tab"))
+	click(t("取消", "Cancel"))
+	if a.pendingCloseTab != "" || a.draft != "unsent" {
+		tst.Fatal("cancel did not retain draft or clear prompt")
+	}
+	click(t("关闭标签", "Close tab"))
+	click(t("关闭并结束", "Close and End"))
+	if a.runs.Get(first.ID) != nil || a.pendingCloseTab != "" {
+		tst.Fatal("confirmed tab still open")
 	}
 }

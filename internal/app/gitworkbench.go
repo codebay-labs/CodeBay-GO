@@ -1390,10 +1390,9 @@ func (a *App) wbRepoSectionView(repo *wbRepo) {
 		}
 		ui.Row().Style(s.Height(20), s.Padding(0, 4), s.Gap(5), s.Align(s.Center)).Children(func() {
 			if area != gitread.Conflicted {
-				checked := area == gitread.Staged
-				box := ui.Checkbox(bindUI(&checked), "")
+				box := ui.Checkbox(ui.NewSignal(area == gitread.Staged), "")
 				box.OnChange(func() {
-					if checked {
+					if area != gitread.Staged {
 						a.wbStageAll(repo, area)
 					} else {
 						a.wbUnstageAll(repo)
@@ -1453,11 +1452,10 @@ func (a *App) wbChangeRowAt(repo *wbRepo, change gitread.FileChange, depth int, 
 		if change.Area == gitread.Conflicted {
 			ui.Text("!").Style(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(p.Red), s.Width(16), s.TextAlign(s.Center))
 		} else {
-			checked := staged
-			box := ui.Checkbox(bindUI(&checked), "")
+			box := ui.Checkbox(ui.NewSignal(staged), "")
 			box.OnChange(func() {
 				actionClicked = true
-				if checked {
+				if !staged {
 					a.wbStage(repo, change)
 				} else {
 					a.wbUnstage(repo, change)
@@ -1498,7 +1496,12 @@ func (a *App) wbChangeRowAt(repo *wbRepo, change gitread.FileChange, depth int, 
 	})
 	row.ContextMenu(func(m *ui.Menu) { a.wbChangeMenu(m, repo, change) })
 	row.OnPointer(func(ev ui.PointerEvent) {
-		if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks == 2 {
+		if ev.Kind != ui.PointerPress || ev.Button != 0 {
+			return
+		}
+		// Child actions suppress only the current gesture.
+		actionClicked = ev.Clicks == 2
+		if actionClicked {
 			a.wbSelectRepo(repo)
 			a.openDiffWithChain(repo.project, change)
 			return
@@ -2279,8 +2282,6 @@ type wbMainKey struct {
 	loading, busy, logLoading, branches, details, regex, matchCase bool
 	active, stash                                                  string
 	log                                                            *wbLog
-	stage                                                          *diffStageContext
-	patch                                                          any
 }
 
 func (a *App) wbMainKey() wbMainKey {
@@ -2289,10 +2290,6 @@ func (a *App) wbMainKey() wbMainKey {
 		return wbMainKey{}
 	}
 	k := wbMainKey{view: st.mainView, generation: st.generation, logGeneration: st.logGeneration, loading: st.loading, busy: st.busy, active: st.active, stash: st.stashSelected, stashCount: len(st.stashFiles), log: st.log}
-	if st.mainView == wbViewPreviewDiff {
-		k.stage = a.diffStage
-		k.patch = a.diff
-	}
 	if log := st.log; log != nil {
 		k.logLoading = log.loading
 		k.branches = log.showBranches

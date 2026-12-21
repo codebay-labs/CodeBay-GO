@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 
@@ -31,25 +32,26 @@ func (a *App) navigate(mode workspace.Mode) {
 	a.switchMode(mode)
 }
 
+func (a *App) centerChat() bool {
+	return a.mode() == workspace.Code && (a.readerActive == nil || a.editorExpanded)
+}
+
 func (a *App) expandEditorAgent() {
-	a.editorRailCollapsed = a.railCollapsed
 	a.editorHistory = false
-	a.railCollapsed = true
-	a.switchMode(workspace.Agent)
-	a.editorExpanded = true
-	if tab := a.runs.Get(a.activeTab); tab != nil {
-		a.agentCloseInspector(tab)
-	}
+	a.editorCollapsed = false
+	a.editorExpanded = a.readerActive != nil
+	a.cascaderOpen = false
 }
 
 func (a *App) restoreEditor() {
 	a.switchMode(workspace.Code)
-	a.railCollapsed = a.editorRailCollapsed
+	a.editorExpanded = false
 	a.editorCollapsed = false
+	a.cascaderOpen = false
 }
 
 func (a *App) showsAgent() bool {
-	return a.mode() == workspace.Agent && a.frontKind() == "run" || a.mode() == workspace.Code && !a.editorCollapsed && !a.editorHistory
+	return a.mode() == workspace.Agent && a.frontKind() == "run" || a.mode() == workspace.Code && (a.centerChat() || !a.editorCollapsed) && !a.editorHistory
 }
 
 // Session actions from menus and search must reveal their destination.
@@ -123,14 +125,39 @@ func (a *App) quoteEditor(reader *readerTab) {
 func (a *App) editorAgent() {
 	p := a.palette
 	a.editorSession()
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0), s.Overflow(s.Clip)).Children(func() {
+	pane := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0), s.Overflow(s.Clip))
+	fade := ui.NewSignal(a.homeInkTarget())
+	ui.OnFrame(func(ui.Frame) bool {
+		if a.centerChat() {
+			next := a.homeInkTarget()
+			if next != fade.Peek() {
+				fade.Set(next)
+				pane.Repaint()
+			}
+		}
+		return true
+	})
+	pane.Draw(func(painter *ui.Painter, r ui.Rect) {
+		if a.centerChat() && !a.editorHistory {
+			a.drawHomeInk(painter, r, fade.Peek())
+		}
+	})
+	pane.Children(func() {
 		ui.Row().Style(s.Height(topBarHeight), s.Padding(0, 10), s.Gap(4), s.Align(s.Center)).Children(func() {
 			a.toggleButton("list", t("历史会话", "Session history"), a.editorHistory, func() { a.editorHistory = !a.editorHistory }).Tooltip(t("历史会话", "Session history"))
 			ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Grow(1), s.MinWidth(0), s.Height(topBarHeight)).Children(func() {
 				ui.Row().Style(s.Height(topBarHeight), s.Gap(3), s.Align(s.Center)).Children(func() {
-					for _, item := range a.editorTabs() {
-						a.tabItem(item)
-					}
+					watchUI(func() string {
+						var key strings.Builder
+						for _, tab := range a.editorTabs() {
+							fmt.Fprintf(&key, "%p:%q:%q:%s:%t:%t;", tab, tab.Title, tab.AgentName, tab.agentStatus, tab.NeedsAttention(), tab.agentUnreadDone)
+						}
+						return key.String()
+					}, func(string) {
+						for _, item := range a.editorTabs() {
+							a.tabItem(item)
+						}
+					})
 				})
 			})
 			a.iconButton("plus", t("新建会话", "New session"), func() {
@@ -139,10 +166,24 @@ func (a *App) editorAgent() {
 					a.addBlankPage(pr)
 				}
 			})
-			a.iconButton("expand", t("展开 Agent 到全宽", "Expand Agent to full width"), a.expandEditorAgent).Tooltip(t("展开 Agent 到全宽", "Expand Agent to full width"))
+			watchUI(func() int {
+				if a.readerActive == nil {
+					return 0
+				}
+				if a.editorExpanded {
+					return 2
+				}
+				return 1
+			}, func(action int) {
+				switch action {
+				case 2:
+					a.iconButton("panels", t("恢复分栏", "Restore split view"), a.restoreEditor).Tooltip(t("恢复分栏", "Restore split view"))
+				case 1:
+					a.iconButton("expand", t("展开 Agent 到全宽", "Expand Agent to full width"), a.expandEditorAgent).Tooltip(t("专注对话", "Focus conversation"))
+				}
+			})
 		})
 		ui.Box().Style(s.Height(1), s.Width(s.Fill), s.Background(p.DrawerDivider))
-		a.closeConfirm()
 		tab := a.editorSession()
 		if a.editorHistory {
 			a.sessionList()
@@ -154,8 +195,19 @@ func (a *App) editorAgent() {
 		}
 		if !tab.IsAgent() || a.coverTab() != nil {
 			a.ensureCoverSession()
-			a.editorWelcome(tab)
-			ui.Column().Style(s.Width(s.Fill), s.Padding(10)).Children(func() { a.homeComposer() })
+			watchUI(func() *readerTab {
+				if a.centerChat() {
+					return nil
+				}
+				return a.readerActive
+			}, func(file *readerTab) {
+				if file == nil {
+					a.homeEmpty()
+					return
+				}
+				a.editorWelcome(tab)
+				ui.Column().Style(s.Width(s.Fill), s.Padding(10)).Children(func() { a.homeComposer() })
+			})
 			return
 		}
 		a.agentTabView(tab)

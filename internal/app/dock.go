@@ -12,6 +12,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/gitlog"
 	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/gitwrite"
@@ -183,7 +184,7 @@ func (a *App) dockBodyKey() string {
 		fmt.Fprintf(&b, "code|%s|%s|%t|", a.activeProject, a.activeTab, a.editorHistory)
 		if tab := a.runs.Get(a.activeTab); tab != nil {
 			isConv := tab.IsAgent() && a.coverTab() != tab
-			fmt.Fprintf(&b, "%p|%v|%t|%d|%d|%d|", tab, tab.kind, isConv, len(tab.agentEntries), len(tab.agentChanges), len(tab.agentStderr))
+			fmt.Fprintf(&b, "%p|%v|%s|%t|%d|%d|%d|", tab, tab.kind, tab.agentStatus, isConv, len(tab.agentEntries), len(tab.agentChanges), len(tab.agentStderr))
 		}
 		return b.String()
 	}
@@ -976,7 +977,7 @@ func (a *App) fileRows(project projects.Project, data *panelData) {
 		if !a.pickSt().open {
 			hits = strings.Join(a.fileHits, "\x00")
 		}
-		return fmt.Sprintf("%p|%t|%t|%s|%s|%s|%s|%s", data, a.pickSt().open, data.loading, data.root, a.fileQuery, strings.Join(data.files, "\x00"), hits, a.previewPath)
+		return fmt.Sprintf("%p|%t|%t|%s|%s|%s|%s", data, a.pickSt().open, data.loading, data.root, a.fileQuery, strings.Join(data.files, "\x00"), hits)
 	}, func(string) { a.fileRowsView(project, data) })
 }
 
@@ -1041,7 +1042,7 @@ func (a *App) fileTreeRows(project projects.Project, paths []string, prefix stri
 		for _, dir := range keys {
 			fmt.Fprintf(&b, "%s=%t;", dir, a.openDirs[dir])
 		}
-		return fmt.Sprintf("%s|%d|%s|%s|%t|%s|%s", prefix, len(paths), strings.Join(paths, "\x00"), strings.TrimSpace(a.fileQuery), a.pickSt().open, b.String(), a.previewPath)
+		return fmt.Sprintf("%s|%d|%s|%s|%t|%s", prefix, len(paths), strings.Join(paths, "\x00"), strings.TrimSpace(a.fileQuery), a.pickSt().open, b.String())
 	}, func(string) {
 		a.fileTreeRowsBody(project, paths, prefix, depth)
 	})
@@ -1080,9 +1081,37 @@ func (a *App) fileTreeRowsBody(project projects.Project, paths []string, prefix 
 // fileLazyRows draws one transferred level of a remote tree, fetching it on
 // first open: the same rows a whole-tree list draws, from one ReadDir answer.
 func (a *App) fileLazyRows(project projects.Project, data *panelData, prefix string, depth int) {
-	watchUI(func() string {
-		return fmt.Sprintf("%p|%s|%t|%v", data, prefix, data.lazyBusy[prefix], data.lazy[prefix])
-	}, func(string) { a.fileLazyRowsView(project, data, prefix, depth) })
+	// ListDir replaces the slice as a unit. Only direct child expansion
+	// changes should remount this level, not a toggle deeper in the tree.
+	type levelKey struct {
+		first    *files.Entry
+		count    int
+		loaded   bool
+		expanded string
+	}
+	watchUI(func() levelKey {
+		entries := data.lazy[prefix]
+		key := levelKey{count: len(entries), loaded: entries != nil}
+		if len(entries) > 0 {
+			key.first = &entries[0]
+		}
+		var opened strings.Builder
+		for _, e := range entries {
+			if !e.Dir {
+				continue
+			}
+			dir := e.Name
+			if prefix != "" {
+				dir = prefix + "/" + dir
+			}
+			if a.openDirs[dir] {
+				opened.WriteString(e.Name)
+				opened.WriteByte(0)
+			}
+		}
+		key.expanded = opened.String()
+		return key
+	}, func(levelKey) { a.fileLazyRowsView(project, data, prefix, depth) })
 }
 
 func (a *App) fileLazyRowsView(project projects.Project, data *panelData, prefix string, depth int) {
@@ -1173,34 +1202,61 @@ func (a *App) fileTreeLevel(project projects.Project, folders []fileFolder, file
 			}
 		}
 	}
+	// Keep row identities stable between the first click and a double click.
+	selected := bindStringUI(func() string { return a.previewPath })
 	for _, path := range files {
-		a.fileRow(project, path, left)
+		a.fileRow(project, path, left, selected)
 	}
 }
 
-// fileRow is one file: its icon and its name, indented to its folder.
-func (a *App) fileRow(project projects.Project, path string, left float32) {
+// explorerFile identifies the source of a drag from the project tree.
+type explorerFile struct{ projectID, path string }
+
+// Only an unedited, disposable preview may be replaced by another click.
+func (a *App) previewExplorerFile(projectID, path string, pin bool) {
+	existing := a.findReaderTab(projectID, path, false)
+	var previous *readerTab
+	if existing == nil {
+		for _, tab := range a.readerTabs {
+			if tab.transient && tab.projectID == projectID {
+				if a.readerTabDirty(tab) || tab.conflict || tab.saveErr != "" {
+					tab.transient = false
+					continue
+				}
+				previous = tab
+				break
+			}
+		}
+	}
+	a.openPreview(projectID, path)
+	if tab := a.readerActive; tab != nil && (existing == nil || pin) {
+		tab.transient = !pin
+	}
+	if previous != nil {
+		a.closeReaderTab(previous)
+	}
+}
+
+func (a *App) fileRow(project projects.Project, path string, left float32, selected *ui.Signal[string]) {
 	p := a.palette
 	inDrawer := !a.pickSt().open
 	row := ui.Row().Key("f:"+path).Style(s.Height(treeRowHeight), s.Padding(0, 6), s.Gap(6), s.Radius(rowRadius), s.Align(s.Center), s.PaddingStart(left+fileTreeChevronRoom))
-	selected := false
-	switch {
-	case a.pickSt().open && a.pickSt().chosen[path]:
+	if inDrawer {
+		row.Style(s.BorderWidth(1), s.BorderColor(func() s.Color {
+			if selected.Get() == path {
+				return p.DrawerSelectedEdge
+			}
+			return s.Color{}
+		}), s.Background(func() s.Color {
+			if selected.Get() == path {
+				return p.DrawerSelected
+			}
+			return s.Color{}
+		}), s.Hover(s.Background(p.DrawerHover)))
+	} else if a.pickSt().chosen[path] || path == a.previewPath {
 		row.Style(s.Background(p.SelectedRow))
-	case inDrawer && path == a.previewPath:
-		selected = true
-		row.Style(s.Background(p.DrawerSelected), s.BorderWidth(1), s.BorderColor(p.DrawerSelectedEdge), s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: p.DrawerSelectedShadow}))
-	case !inDrawer && path == a.previewPath:
-		row.Style(s.Background(p.SelectedRow))
-	default:
-		if inDrawer {
-			row.Style(s.Hover(s.Background(p.DrawerHover)))
-		} else {
-			row.Style(s.Hover(s.Background(p.Hover)))
-		}
-		if inDrawer {
-			row.Style(s.BorderWidth(1), s.BorderColor(hexa(0x000000, 0)))
-		}
+	} else {
+		row.Style(s.Hover(s.Background(p.Hover)))
 	}
 	if !a.pickSt().open {
 		row.ContextMenu(func(m *ui.Menu) { a.fileTreeMenu(m, project, path, false) })
@@ -1210,8 +1266,13 @@ func (a *App) fileRow(project projects.Project, path string, left float32) {
 			ui.Image(icon).Style(s.Width(14), s.Height(14))
 		}
 		nameTxt := ui.Text(filepath.Base(path)).Style(s.FontSize(listItemFont), s.TextColor(p.Ink), s.Grow(1), s.Ellipsis("…"))
-		if selected {
-			nameTxt.Style(s.FontWeight(500))
+		if inDrawer {
+			nameTxt.Style(s.FontWeight(func() s.Weight {
+				if selected.Get() == path {
+					return 500
+				}
+				return 400
+			}))
 		}
 		if a.fileHitBody[path] {
 			if svg := Chrome("search"); svg != nil {
@@ -1228,6 +1289,15 @@ func (a *App) fileRow(project projects.Project, path string, left float32) {
 			}
 		}
 	})
+	pin := false
+	if inDrawer {
+		row.Drag(explorerFile{project.ID, path})
+		row.OnPointer(func(e ui.PointerEvent) {
+			if e.Kind == ui.PointerPress && e.Button == 0 {
+				pin = e.Clicks == 2
+			}
+		})
+	}
 	row.OnClick(func() {
 		if st := a.pickSt(); st.open {
 			// Picking checks the row; the confirm under the tree sends the set.
@@ -1243,7 +1313,7 @@ func (a *App) fileRow(project projects.Project, path string, left float32) {
 		if a.fileHitBody[path] {
 			a.previewFind = strings.TrimSpace(a.fileQuery)
 		}
-		a.openPreview(project.ID, path)
+		a.previewExplorerFile(project.ID, path, pin)
 	})
 }
 

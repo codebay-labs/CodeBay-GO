@@ -1211,8 +1211,8 @@ func TestComposerCascaderOpensAgentFirst(t *testing.T) {
 	}
 	tt.ClickAt(ui.Point{X: cap.Bounds.X + cap.Bounds.W/2, Y: cap.Bounds.Y + cap.Bounds.H/2})
 	tt.Frame()
-	if _, ok := tt.Find("Routing: openCode"); !ok {
-		t.Fatal("cascader agent column missing")
+	if _, ok := tt.Find("复制 ID"); !ok {
+		t.Fatal("cascader copy action missing")
 	}
 	if _, ok := tt.Find("模型"); !ok {
 		t.Fatal("model column must show a loading state before config arrives")
@@ -1230,7 +1230,7 @@ func TestComposerCascaderOpensAgentFirst(t *testing.T) {
 	// the window stays outside it.
 	tt.ClickAt(ui.Point{X: 1200, Y: 750})
 	tt.Frame()
-	if _, ok := tt.Find("Routing: openCode"); ok {
+	if _, ok := tt.Find("复制 ID"); ok {
 		t.Fatal("cascader stayed open after an outside click")
 	}
 }
@@ -1331,7 +1331,7 @@ func TestAgentSetConfigSettlesWithoutMetaEvent(t *testing.T) {
 
 // A live session's agent is fixed, so its cascader is the model+thinking pair
 // without the agent column the empty page needs.
-func TestSessionCascaderHasTwoColumns(t *testing.T) {
+func TestSessionCascaderHasModelAndThinking(t *testing.T) {
 	state := homeTestApp(t)
 	state.enableAgents([]string{"claude", "codex"})
 	tab := state.runs.OpenAgent("p1", "/Users/wu/Harbor", "openCode", "OpenCode", "OpenCode")
@@ -1352,8 +1352,8 @@ func TestSessionCascaderHasTwoColumns(t *testing.T) {
 	if tt.HasText("Claude Code") || tt.HasText("Codex") {
 		t.Fatal("session cascader grew an agent column")
 	}
-	if !tt.HasText("Routing: openCode") {
-		t.Fatal("footer routing must name the session's agent")
+	if !tt.HasText("复制 ID") {
+		t.Fatal("missing routing copy action")
 	}
 }
 
@@ -1401,7 +1401,7 @@ func TestCascaderClosesOnDraftPress(t *testing.T) {
 	state.cascaderOpen = true
 	tt := ui.NewTester(state.View, 1280, 900)
 	tt.Frame()
-	if !tt.HasText("Routing: openCode") {
+	if !tt.HasText("复制 ID") {
 		t.Fatal("cascader did not open")
 	}
 	var field ui.Rect
@@ -1416,7 +1416,7 @@ func TestCascaderClosesOnDraftPress(t *testing.T) {
 	}
 	tt.ClickAt(ui.Point{X: field.X + field.W/2, Y: field.Y + field.H/2})
 	tt.Frame()
-	if tt.HasText("Routing: openCode") {
+	if tt.HasText("复制 ID") {
 		t.Fatal("press on the draft field must close the cascader")
 	}
 }
@@ -1424,12 +1424,12 @@ func TestCascaderClosesOnDraftPress(t *testing.T) {
 func TestCascaderBodyHFollowsTheFlip(t *testing.T) {
 	cases := []struct{ winH, y, h, want float32 }{
 		{1200, 300, 120, 256}, // roomy below: design cap
-		{900, 500, 120, 188},  // below fits partly: 270 - 82 chrome
-		{800, 650, 120, 256},  // below 20 -> panel flips above the card
-		{300, 150, 100, 120},  // tiny window either side: floor
+		{900, 340, 120, 256},  // room below exceeds the cap
+		{600, 360, 120, 186},  // above the card, minus margin and controls
+		{300, 150, 100, 54},   // tiny window either side: floor
 	}
 	for _, c := range cases {
-		if got := cascaderBodyH(c.winH, c.y, c.h); got != c.want {
+		if got := cascaderBodyH(c.winH, c.y, c.h, 156); got != c.want {
 			t.Fatalf("cascaderBodyH(%v,%v,%v)=%v want %v", c.winH, c.y, c.h, got, c.want)
 		}
 	}

@@ -88,11 +88,12 @@ func (a *App) globalTabStrip() {
 func (a *App) globalTabStripKey() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d|%s|%s|%s|%t|%t|%t|%s|%t|", a.mode(), a.activeProject, a.activeTab, a.front, a.dockCollapsed, a.workbenchOpen, a.stripCurrentProject, a.returnTo.tabID, a.returnTo.active)
+	fmt.Fprintf(&b, "ec:%t|", a.editorCollapsed)
 	for _, tab := range a.mainTabs() {
 		fmt.Fprintf(&b, "%p:%s:%s:%d;", tab, tab.ID, tab.agentStatus, len(tab.agentEntries))
 	}
 	for _, tab := range a.readerTabs {
-		fmt.Fprintf(&b, "%p:%s:%s:%t:%t;", tab, tab.path, tab.errText, tab.loaded, a.readerTabDirty(tab))
+		fmt.Fprintf(&b, "%p:%s:%s:%t:%t:%t;", tab, tab.path, tab.errText, tab.loaded, a.readerTabDirty(tab), tab.transient)
 	}
 	fmt.Fprintf(&b, "ra:%p|", a.readerActive)
 	for _, tab := range a.diffTabs {

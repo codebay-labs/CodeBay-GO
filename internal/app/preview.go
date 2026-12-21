@@ -195,6 +195,9 @@ func (a *App) saveReaderTab(tab *readerTab) {
 // to organize the imports and format the text first; the autosave tick leaves
 // them alone, so a pause in typing does not move code under the caret.
 func (a *App) saveTab(tab *readerTab, fixes bool) {
+	if a.readerTabDirty(tab) {
+		tab.transient = false
+	}
 	if tab == nil || tab.external || tab.state == nil || tab.text.Binary {
 		return
 	}
@@ -437,59 +440,51 @@ func (a *App) loadPreviewImageForMarkdown(url string) (ui.ImageSource, error) {
 const previewAutosaveDelay = 800 * time.Millisecond
 
 func (a *App) previewFileActions() {
-	watchUI(func() string {
-		tab := a.currentReaderTab()
-		ver := uint64(0)
-		if a.reader != nil {
-			ver = a.reader.Buffer.Version()
-		}
-		path := ""
-		external := false
-		if tab != nil {
-			path, external = tab.path, tab.external
-		}
-		return fmt.Sprintf("%p|%s|%t|%d|%d|%s", tab, path, external, ver, a.readerSaved, a.readerPath)
-	}, func(string) { a.previewFileActionsView() })
-}
-
-func (a *App) previewFileActionsView() {
 	c := ui.Current()
-	a.iconButton("copy", t("复制内容", "Copy content"), func() {
+	copyLabel := t("复制内容", "Copy content")
+	a.iconButton("copy", copyLabel, func() {
 		text := a.preview.Text
 		if a.reader != nil && a.readerPath == a.previewPath {
 			text = a.reader.Buffer.String()
 		}
 		c.WriteClipboard(text)
 		a.status = t("内容已复制。", "The content is on the clipboard.")
-	})
-	a.iconButton("refresh", t("刷新（重新读取磁盘）", "Reload from disk"), func() {
-		a.checkReaderDisk(a.readerActive, true)
-	})
-	if tab := a.currentReaderTab(); tab != nil && !tab.external {
-		ui.Button(t("复制路径", "Copy Path")).Style(s.FontSize(actionFont), s.Height(toolButtonSize)).OnClick(func() {
+	}).Tooltip(copyLabel)
+	tab := a.currentReaderTab()
+	if tab != nil && !tab.external {
+		pathLabel := t("复制路径", "Copy Path")
+		a.iconButton("link", pathLabel, func() {
 			if project, ok := a.project(tab.projectID); ok {
 				a.copyEntryPath(project, tab.path, false)
 			}
-		})
-		dirty := a.reader != nil && a.reader.Buffer.Version() != a.readerSaved
-		ui.Button(t("保存", "Save")).Style(s.FontSize(actionFont), s.Height(toolButtonSize)).Disabled(!dirty).OnClick(func() {
-			a.savePreview()
+		}).Tooltip(pathLabel)
+	}
+	reload := t("刷新（重新读取磁盘）", "Reload from disk")
+	a.iconButton("refresh", reload, func() { a.checkReaderDisk(a.readerActive, true) }).Tooltip(reload)
+	if tab != nil && !tab.external {
+		watchUI(a.previewDirty, func(dirty bool) {
+			save := a.iconButton("save", t("保存", "Save"), a.savePreview).Tooltip(t("保存（⌘S）", "Save (⌘S)")).Disabled(!dirty)
+			if !dirty {
+				save.Style(ui.LiveOpacity(0.55))
+			}
 		})
 	}
+}
+
+func (a *App) previewDirty() bool {
+	return a.reader != nil && a.readerPath == a.previewPath && a.reader.Buffer.Version() != a.readerSaved
 }
 
 // previewView is the reader: a file's head, with line numbers. The editor is
 // created only after the async read lands, so the reader must rebuild on that
 // transition without remounting on every edit.
 func (a *App) previewView() {
-	c := ui.Current()
 	type readerKey struct {
 		tab                    *readerTab
 		path, err              string
 		loaded, loading, image bool
 		binary, textEmpty      bool
 		markdown               bool
-		width                  float32
 	}
 	read := func() readerKey {
 		tab := a.readerActive
@@ -497,87 +492,101 @@ func (a *App) previewView() {
 		if tab != nil {
 			loaded, loading = tab.loaded, tab.loading
 		}
-		return readerKey{tab, a.previewPath, a.previewErr, loaded, loading, a.previewImage != nil, a.preview.Binary, a.preview.Text == "", a.previewMarkdownPreview, c.Size().Peek().Width}
+		return readerKey{tab, a.previewPath, a.previewErr, loaded, loading, a.previewImage != nil, a.preview.Binary, a.preview.Text == "", a.previewMarkdownPreview}
 	}
 	watchUI(read, func(readerKey) { a.previewViewBody() })
 }
 
 func (a *App) previewViewBody() {
-	c := ui.Current()
 	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-		bar := ui.Row().Style(s.Width(s.Fill), s.Height(tabStripHeight), s.Padding(0, 10), s.Gap(8), s.Align(s.Center))
-		width := bar.Bounds().W
-		if width <= 0 {
-			width = c.Size().Peek().Width
-		}
-		// Leave room for the Markdown switcher and save errors in the title row.
-		inline := width >= 600 && (!isMarkdownPath(a.previewPath) || width >= 740) && a.previewSaveErr == ""
-		bar.Children(func() { a.previewHeaderBar(width) })
-		if !inline && a.preview.Text != "" && !a.preview.Binary {
-			ui.Row().Style(s.Height(tabStripHeight), s.Padding(0, 10), s.Gap(8), s.Align(s.Center)).Children(func() { a.previewFileActions() })
-		}
+		a.previewHeaderBar()
 		a.readerConflictBanner()
 		a.previewFooterAfterConflict()
 	})
 }
 
-func (a *App) previewHeaderBar(width float32) {
-	watchUI(func() string {
-		tab := a.currentReaderTab()
-		ver, saved := uint64(0), uint64(0)
-		if a.reader != nil {
-			ver = a.reader.Buffer.Version()
-		}
-		if tab != nil {
-			saved = tab.saved
-		}
-		return fmt.Sprintf("%p|%s|%t|%d|%d|%d|%d|%t|%s|%t|%t|%.1f", tab, a.previewPath, a.readerWrap, a.preview.Lines, a.preview.Bytes, ver, saved, a.preview.Truncated, a.previewSaveErr, a.preview.Binary, a.preview.Text == "", width)
-	}, func(string) {
-		inline := width >= 600 && (!isMarkdownPath(a.previewPath) || width >= 740) && a.previewSaveErr == ""
-		a.previewHeaderBarView(inline)
-	})
-}
-
-func (a *App) previewHeaderBarView(inline bool) {
+// The tab already names the file. Keep the metadata flexible so the tools
+// stay in one row as the conversation pane is resized.
+func (a *App) previewHeaderBar() {
 	p := a.palette
-	ui.Text(filepath.Base(a.previewPath)).Style(s.FontSize(workspaceTitleFont), s.FontWeight(600), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…")).Tooltip(a.previewPath)
-	if tab := a.readerActive; tab != nil && tab.external {
-		ui.Text(t("只读", "Read-only")).Style(s.FontSize(metaFont), s.TextColor(p.Faint))
-	}
-	if a.preview.Binary {
-		ui.Text(t("二进制", "Binary")).Style(s.FontSize(metaFont), s.TextColor(p.Faint))
-	}
-	if a.preview.Text != "" && !a.preview.Binary {
-		// A file ending in a newline has one fewer line than newline count + 1.
-		lines := a.preview.Lines
-		if lines > 1 && strings.HasSuffix(a.preview.Text, "\n") {
-			lines--
+	bar := ui.Row().Style(s.Width(s.Fill), s.Height(34), s.NoShrink(true), s.Padding(0, 10), s.Gap(3), s.Align(s.Center))
+	bar.Children(func() {
+		tab := a.currentReaderTab()
+		text := !a.preview.Binary && a.previewImage == nil && a.previewErr == "" && (a.preview.Text != "" || tab != nil && tab.loaded)
+		type fileStatus struct {
+			lines, bytes                               int
+			truncated, endsWithNewline, dirty, compact bool
+			err                                        string
 		}
-		detail := fmt.Sprintf(t("%d 行 · %d 字节", "%d lines · %d bytes"), lines, a.preview.Bytes)
-		if a.preview.Truncated {
-			detail += t(" · 已截断", " · Truncated")
-		}
-		ui.Text(detail).Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…")).Tooltip(detail)
-		if a.previewSaveErr != "" {
-			ui.Text(a.previewSaveErr).Style(s.FontSize(metaFont), s.TextColor(p.Red), s.MaxLines(1), s.Ellipsis("…"))
-		} else if a.reader != nil && a.readerPath == a.previewPath && a.reader.Buffer.Version() != a.readerSaved {
-			ui.Text(t("保存中…", "Saving…")).Style(s.FontSize(metaFont), s.TextColor(p.Faint))
+		watchUI(func() fileStatus {
+			width := bar.Bounds().W
+			compact := width < 350 || isMarkdownPath(a.previewPath) && width < 470
+			return fileStatus{a.preview.Lines, a.preview.Bytes, a.preview.Truncated, strings.HasSuffix(a.preview.Text, "\n"), a.previewDirty(), compact, a.previewSaveErr}
+		}, func(state fileStatus) {
+			var details []string
+			if tab != nil && tab.external {
+				details = append(details, t("只读", "Read-only"))
+			}
+			if a.preview.Binary {
+				details = append(details, t("二进制", "Binary"))
+			}
+			if state.truncated {
+				details = append(details, t("已截断", "Truncated"))
+			}
+			if text {
+				lines := state.lines
+				if lines > 1 && state.endsWithNewline {
+					lines--
+				}
+				details = append(details, fmt.Sprintf(t("%d 行", "%d lines"), lines))
+			}
+			detail := strings.Join(details, " · ")
+			if detail == "" {
+				detail = filepath.Base(a.previewPath)
+			}
+			label, ink := detail, p.Muted
+			if text {
+				detail += fmt.Sprintf(t(" · %d 字节", " · %d bytes"), state.bytes)
+				if !state.compact {
+					label = detail
+				}
+			}
+			if state.err != "" {
+				label, ink = state.err, p.Red
+				detail = state.err + "\n" + detail
+			} else if state.dirty {
+				label = t("保存中…", "Saving…") + " · " + label
+			}
+			ui.Text(label).Style(s.FontSize(metaFont), s.TextColor(ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…")).Tooltip(a.previewPath + "\n" + detail)
+		})
+		if !text {
+			return
 		}
 		if isMarkdownPath(a.previewPath) {
-			// A note is read as a page, and edited as its source: the toggle
-			// is both, in the order the two are used.
-			a.markdownModeToggle()
+			watchUI(func() bool { return bar.Bounds().W < 370 }, func(compact bool) {
+				if !compact {
+					a.markdownModeToggle()
+					return
+				}
+				label := t("预览", "Preview")
+				if a.previewMarkdownPreview {
+					label = t("源码", "Source")
+				}
+				a.toggleButton("code", label, !a.previewMarkdownPreview, func() {
+					a.previewMarkdownPreview = !a.previewMarkdownPreview
+					a.readerFocus = !a.previewMarkdownPreview
+				}).Tooltip(label)
+			})
 		}
-		a.chromeButton("list", toolButtonSize, t("换行", "Wrap"), a.readerWrap, a.toggleReaderWrap)
-		a.iconButton("search", t("在文件里搜索（⌘F）", "Find in file (⌘F)"), func() {
-			a.previewEditor().Run(editor.Find)
+		watchUI(func() bool { return a.readerWrap }, func(wrap bool) {
+			label := t("换行", "Wrap")
+			a.toggleButton("wrap", label, wrap, a.toggleReaderWrap).Tooltip(label)
 		})
-		if inline {
-			ui.Box().Style(s.Width(1), s.Height(16), s.Background(p.Separator))
-			a.previewFileActions()
-		}
-	}
-	_ = inline
+		find := t("在文件里搜索（⌘F）", "Find in file (⌘F)")
+		a.iconButton("search", find, func() { a.previewEditor().Run(editor.Find) }).Tooltip(find)
+		ui.Box().Style(s.Width(1), s.Height(14), s.NoShrink(true), s.Background(p.Separator))
+		a.previewFileActions()
+	})
 }
 
 func (a *App) readerConflictBanner() {
@@ -975,7 +984,7 @@ func (a *App) readerTabChip(tab *readerTab) {
 		if active {
 			ink = p.Ink
 		}
-		ui.Text(name).Style(s.FontSize(12), s.TextColor(ink), s.Grow(1), s.SingleLine(true), s.Ellipsis("…")).Tooltip(name)
+		ui.Text(name).Style(s.Italic(tab.transient), s.FontSize(12), s.TextColor(ink), s.Grow(1), s.SingleLine(true), s.Ellipsis("…")).Tooltip(name)
 		if tab.external {
 			ui.Text(t("只读", "RO")).Style(s.FontSize(9), s.TextColor(p.Faint))
 		}
@@ -1003,6 +1012,11 @@ func (a *App) readerTabChip(tab *readerTab) {
 		})
 	})
 
+	chip.OnPointer(func(e ui.PointerEvent) {
+		if e.Kind == ui.PointerPress && e.Button == 0 && e.Clicks == 2 {
+			tab.transient = false
+		}
+	})
 	chip.OnClick(func() {
 		if !active {
 			a.activateReaderTab(tab)

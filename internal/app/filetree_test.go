@@ -537,3 +537,40 @@ func dockWaitOp(tst *testing.T, state *App) {
 	tst.Helper()
 	dockWait(tst, "the file op to finish", func() bool { return !state.dockSt().busy })
 }
+
+func TestRemoteExplorerClicks(tst *testing.T) {
+	a := &App{palette: Light()}
+	project := projects.Project{ID: "p", Path: "/remote", Remote: "fixture"}
+	data := a.panelsFor(project.ID)
+	data.loaded = true
+	data.lazy = map[string][]files.Entry{"": {{Name: "zhike", Dir: true}}, "zhike": {{Name: "cmd", Dir: true}}}
+	data.lazyBusy = map[string]bool{"zhike/cmd": true}
+	tt := ui.NewTester(func() { ui.Column().Style(s.Width(s.Fill)).Children(func() { a.fileRows(project, data) }) }, 320, 400)
+	click := func(name string) {
+		tst.Helper()
+		if err := tt.Click(name); err != nil {
+			tst.Fatal(err)
+		}
+		tt.Frame()
+	}
+	click("zhike")
+	click("cmd")
+	if !tt.HasText(t("读取中…", "Loading…")) {
+		tst.Fatalf("missing loading row: %v", tt.Texts())
+	}
+	data.lazy["zhike/cmd"] = []files.Entry{{Name: "main.go"}}
+	data.lazyBusy["zhike/cmd"] = false
+	tt.Frame()
+	if !tt.HasText("main.go") {
+		tst.Fatal(tt.Texts())
+	}
+	click("cmd")
+	if tt.HasText("main.go") {
+		tst.Fatal("nested folder did not collapse")
+	}
+	a.openDirs = map[string]bool{}
+	tt.Frame()
+	if tt.HasText("cmd") {
+		tst.Fatal("collapse all left nested rows")
+	}
+}

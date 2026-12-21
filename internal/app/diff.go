@@ -140,38 +140,11 @@ func (a *App) loadWorkingPatch(project projects.Project, change gitread.FileChan
 	a.diffState = nil
 	a.diffTitle = change.Path
 	a.diffErr = ""
-	a.diffPending = true
 	a.diffProject = filepath.Clean(project.Path)
 	a.diffStage = &diffStageContext{project: project, change: change}
 	a.diffNotice = ""
 	a.diffBusy = false
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		reader, err := a.gitReader()
-		if err != nil {
-			a.post(func() {
-				a.diffPending = false
-				a.diffErr = err.Error()
-			})
-			return
-		}
-		patch, err := reader.FilePatchWith(ctx, project.Path, change, gitread.FilePatchOptions{
-			IgnoreWhitespace: a.wbIgnoreWhitespace(),
-		})
-		a.post(func() {
-			if a.diffTitle != change.Path || a.diffProject != filepath.Clean(project.Path) {
-				return
-			}
-			a.diffPending = false
-			if err != nil {
-				a.diffErr = err.Error()
-				return
-			}
-			a.diff = &patch
-			a.diffState = nil
-		})
-	}()
+	a.reloadDiff()
 }
 
 // diffTab is one open patch in the global strip: a working change or a file
@@ -257,44 +230,9 @@ func (a *App) openDiff(project projects.Project, change gitread.FileChange) {
 	// The reader's tabs stay open while a patch shows; come back to them with
 	// their unsaved text intact.
 	a.deactivateReader()
-	a.diff = nil
-	a.diffState = nil
-	a.diffTitle = change.Path
-	a.diffErr = ""
 	a.diffLayout = 0
 	a.diffFocus = true
-	a.diffPending = true
-	a.diffProject = filepath.Clean(project.Path)
-	a.diffStage = &diffStageContext{project: project, change: change}
-	a.diffNotice = ""
-	a.diffBusy = false
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		reader, err := a.gitReader()
-		if err != nil {
-			a.post(func() {
-				a.diffPending = false
-				a.diffErr = err.Error()
-			})
-			return
-		}
-		patch, err := reader.FilePatchWith(ctx, project.Path, change, gitread.FilePatchOptions{
-			IgnoreWhitespace: a.wbIgnoreWhitespace(),
-		})
-		a.post(func() {
-			if a.diffTitle != change.Path || a.diffProject != filepath.Clean(project.Path) {
-				return
-			}
-			a.diffPending = false
-			if err != nil {
-				a.diffErr = err.Error()
-				return
-			}
-			a.diff = &patch
-			a.diffState = nil
-		})
-	}()
+	a.loadWorkingPatch(project, change)
 }
 
 // openInlineDiff opens an in-memory unified patch (e.g. from an ACP tool diff
@@ -338,33 +276,8 @@ func (a *App) openCommitDiff(project projects.Project, hash, path string) {
 	a.diffErr = ""
 	a.diffLayout = 0
 	a.diffFocus = true
-	a.diffPending = true
 	a.diffProject = filepath.Clean(project.Path)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		reader, err := a.gitReader()
-		if err != nil {
-			a.post(func() {
-				a.diffPending = false
-				a.diffErr = err.Error()
-			})
-			return
-		}
-		patch, err := reader.CommitPatch(ctx, project.Path, hash, path)
-		a.post(func() {
-			if a.diffTitle != path || a.diffProject != filepath.Clean(project.Path) {
-				return
-			}
-			a.diffPending = false
-			if err != nil {
-				a.diffErr = err.Error()
-				return
-			}
-			a.diff = &patch
-			a.diffState = nil
-		})
-	}()
+	a.readDiffPatch(project, tab.change, hash)
 }
 
 // resetDiff drops the open patch without touching the reader's tabs: a patch
@@ -597,27 +510,29 @@ func (a *App) reloadDiff() {
 	if info == nil {
 		return
 	}
-	title := a.diffTitle
+	a.readDiffPatch(info.project, info.change, "")
+}
+
+// A later click may request the same path in a different commit or index.
+func (a *App) readDiffPatch(project projects.Project, change gitread.FileChange, commit string) {
+	a.diffRequest++
+	request := a.diffRequest
 	a.diffPending = true
+	options := gitread.FilePatchOptions{IgnoreWhitespace: a.wbIgnoreWhitespace()}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		reader, err := a.gitReader()
-		if err != nil {
-			a.post(func() {
-				if a.diffStage != info || a.diffTitle != title {
-					return
-				}
-				a.diffPending = false
-				a.diffErr = err.Error()
-			})
-			return
+		var patch gitdiff.Patch
+		if err == nil {
+			if commit != "" {
+				patch, err = reader.CommitPatch(ctx, project.Path, commit, change.Path)
+			} else {
+				patch, err = reader.FilePatchWith(ctx, project.Path, change, options)
+			}
 		}
-		patch, err := reader.FilePatchWith(ctx, info.project.Path, info.change, gitread.FilePatchOptions{
-			IgnoreWhitespace: a.wbIgnoreWhitespace(),
-		})
 		a.post(func() {
-			if a.diffStage != info || a.diffTitle != title {
+			if request != a.diffRequest || !a.diffPending {
 				return
 			}
 			a.diffPending = false
@@ -703,6 +618,25 @@ func (a *App) diffView() {
 }
 
 func (a *App) diffViewCore(previewMode bool) {
+	type viewKey struct {
+		patch                                            *gitdiff.Patch
+		stage                                            *diffStageContext
+		title, err, notice                               string
+		index, count, layout, notes                      int
+		pending, busy, wrap, showNotes, ignoreWhitespace bool
+	}
+	watchUI(func() viewKey {
+		diffNotesMu.Lock()
+		notes := len(diffNotesByPath[a.diffTitle])
+		diffNotesMu.Unlock()
+		return viewKey{a.diff, a.diffStage, a.diffTitle, a.diffErr, a.diffNotice,
+			a.diffChainIdx, len(a.diffChain), a.diffLayout, notes,
+			a.diffPending && a.diff == nil, a.diffBusy, a.diffWrap, diffNotesShown, a.wbIgnoreWhitespace()}
+	}, func(viewKey) { a.diffViewBody(previewMode) })
+	a.diffNoteDialog()
+}
+
+func (a *App) diffViewBody(previewMode bool) {
 	p := a.palette
 	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 		ui.Row().Style(s.Height(tabStripHeight), s.Padding(0, 10), s.Gap(6), s.Align(s.Center)).Children(func() {
@@ -731,28 +665,31 @@ func (a *App) diffViewCore(previewMode bool) {
 			if showBody {
 				state := a.diffViewer()
 				hunks := len(state.Hunks())
-				index, inside := state.CurrentHunk()
-				label := fmt.Sprintf("0/%d", hunks)
-				if inside {
-					label = fmt.Sprintf("%d/%d", index+1, hunks)
-				}
 				a.chromeButton("chevron-up", toolButtonSize, t("上一个改动", "Previous change"), false, func() {
 					if hunks == 0 {
 						return
 					}
+					index, inside := state.CurrentHunk()
 					if inside {
-						state.GoToHunk(index - 1)
-					} else {
-						state.GoToHunk(0)
+						index--
 					}
+					state.GoToHunk(max(0, index))
 				})
 				a.chromeButton("chevron-down", toolButtonSize, t("下一个改动", "Next change"), false, func() {
 					if hunks == 0 {
 						return
 					}
+					index, _ := state.CurrentHunk()
 					state.GoToHunk(index + 1)
 				})
-				ui.Text(label).Style(s.FontSize(metaFont), s.TextColor(p.Faint))
+				watchUI(func() int {
+					if index, inside := state.CurrentHunk(); inside {
+						return index + 1
+					}
+					return 0
+				}, func(current int) {
+					ui.Textf("%d/%d", current, hunks).Style(s.FontSize(metaFont), s.TextColor(p.Faint))
+				})
 				layoutIcon, layoutHint := "columns", t("并排显示（点击切换为统一）", "Side by side (click for unified)")
 				if a.diffLayout == 1 {
 					layoutIcon, layoutHint = "rows", t("统一显示（点击切换为并排）", "Unified (click for side by side)")
@@ -840,7 +777,6 @@ func (a *App) diffViewCore(previewMode bool) {
 			}
 		}
 	})
-	a.diffNoteDialog()
 }
 
 // hexaAlpha is the palette helper every card's shadow and tint uses.
@@ -1118,15 +1054,18 @@ func (a *App) diffNoteDialog() {
 			ui.Text(t("添加批注", "Add note")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
 			ui.Textf(t("%s 第 %d 行", "%s line %d"), diffNoteEditor.path, diffNoteEditor.line+1).
 				Style(s.FontSize(10), s.TextColor(p.Faint), s.MaxLines(1), s.Ellipsis("…"))
-			ui.TextArea(bindUI(&diffNoteEditor.draft)).Style(s.FontSize(12), s.Height(90), s.Width(s.Fill)).AutoFocus()
-			if diffNoteEditor.err != "" {
-				ui.Text(diffNoteEditor.err).Style(s.FontSize(11), s.TextColor(p.Red), s.MaxLines(2))
-			}
+			draft := bindUI(&diffNoteEditor.draft)
+			ui.TextArea(draft).Style(s.FontSize(12), s.Height(90), s.Width(s.Fill)).AutoFocus()
+			watchUI(func() string { return diffNoteEditor.err }, func(err string) {
+				if err != "" {
+					ui.Text(err).Style(s.FontSize(11), s.TextColor(p.Red), s.MaxLines(2))
+				}
+			})
 			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
 				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					diffNoteEditor.open = false
 				})
-				ui.PrimaryButton(t("保存", "Save")).Disabled(strings.TrimSpace(diffNoteEditor.draft) == "").OnClick(func() {
+				ui.PrimaryButton(t("保存", "Save")).Disabled(func() bool { return strings.TrimSpace(draft.Get()) == "" }).OnClick(func() {
 					a.saveDiffNote()
 				})
 			})

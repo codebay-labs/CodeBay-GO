@@ -151,6 +151,7 @@ func (a *App) switchProject(id string) {
 	a.captureWorkspace(old)
 	a.stashReaders(old)
 	a.activeProject = id
+	a.editorExpanded = false
 	// The cover's workspace pick (a worktree) belongs to the project it was
 	// made in; carrying it over would start the new project in a foreign dir.
 	a.draftWorkspace = ""
@@ -439,9 +440,12 @@ func (a *App) gitSidebar() {
 			type treeKey struct {
 				query    string
 				revision int
+				preview  bool
 				stage    *diffStageContext
 			}
-			watchModel(a, func() treeKey { return treeKey{a.gitSearch, st.treeRevision, a.diffStage} }, func(treeKey) { a.wbCommitTree() })
+			watchModel(a, func() treeKey {
+				return treeKey{a.gitSearch, st.treeRevision, st.mainView == wbViewPreviewDiff, a.diffStage}
+			}, func(treeKey) { a.wbCommitTree() })
 		})
 		a.drawerDivider()
 		a.wbCommitForm()
@@ -520,7 +524,7 @@ func (a *App) workspacePageKey() string {
 		b = fmt.Appendf(b, "r:%p:%s:%t:%t:%t|", r, r.path, r.loaded, r.loading, r.markdownPreview)
 	}
 	if d := a.diffActive; d != nil {
-		b = fmt.Appendf(b, "d:%p:%s:%s:%s:%p:%p:%d:%d:%d:%t|", d, d.change.Path, d.commit, d.projectID, d.inlinePatch, a.diff, a.diffChainIdx, len(a.diffChain), a.diffLayout, a.diffWrap)
+		b = fmt.Appendf(b, "d:%p|", d)
 	}
 	if c := a.commitActive; c != nil {
 		b = fmt.Appendf(b, "c:%p:%s:%t:%s:%t:%d:%d|", c, c.hash, c.loading, c.err, c.meta != nil, len(c.files), len(c.branches))
@@ -565,7 +569,7 @@ func (a *App) workspacePageView() {
 	default:
 		switch a.mode() {
 		case workspace.Code:
-			a.codeEmpty()
+			return
 		case workspace.Git:
 			a.gitEmpty()
 		case workspace.Channels:
@@ -591,18 +595,49 @@ func (a *App) agentMain() {
 	})
 }
 
-// codeEmpty is the code mode's blank page: it explains the one way in rather
-// than offering a button that does nothing.
-func (a *App) codeEmpty() {
-	p := a.palette
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
-		if icon := Chrome("folder"); icon != nil {
-			ui.Icon(icon).Style(s.Width(26), s.Height(26), s.TextColor(p.Faint))
+// Keep the conversation mounted while the reader and chat trade space.
+// The stored dock width is independent of the animated extra width.
+func (a *App) codePanes(card ui.Element) {
+	ptr, minW, maxW, reset, _ := a.dockWidthSpec()
+	target := func() float32 {
+		if a.centerChat() {
+			return 1
 		}
-		ui.Text(t("还没有打开的文件", "No file open")).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(p.Muted))
-		ui.Text(t("在左侧项目文件里选一个文件。", "Pick a file in the project files on the left.")).
-			Style(s.FontSize(11), s.TextColor(p.Faint), s.TextAlign(s.Center), s.MaxWidth(320))
+		if a.editorCollapsed {
+			return -1
+		}
+		return 0
+	}
+	position := ui.NewSignal(target())
+	width := ui.NewSignal(*ptr)
+	ui.OnFrame(func(ui.Frame) bool {
+		position.Set(target())
+		if width.Peek() != *ptr {
+			width.Set(*ptr)
+			a.saveSettledDockWidth()
+		}
+		return true
 	})
+	amount := ui.AnimateTo(position.Get, ui.Animation{Duration: paneSlideDuration})
+	full := func() float32 { return max(0, amount.Get()) }
+	reader := ui.Column().Key("workspace-main-pane").Style(s.Width(0), s.MinWidth(0), s.Grow(func() float32 { return 1 - full() }), s.Height(s.Fill), s.Overflow(s.Clip))
+	reader.Children(func() {
+		watchUI(func() bool { return a.readerActive != nil && !a.editorExpanded }, func(show bool) {
+			if show {
+				a.workspacePage()
+			}
+		})
+	})
+	watchUI(func() bool { return target() == 0 }, func(split bool) {
+		if split {
+			a.dockResizeDivider(ptr, minW, maxW, reset, func() float32 { return 1 }, func() bool { return true }, func() float32 { return card.Bounds().W })
+		}
+	})
+	pane := ui.Column().Key("dock-pane-slot").Style(s.Width(func() float32 { return width.Get() * (1 + min(0, amount.Get())) }), s.Grow(full), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip))
+	pane.Children(func() {
+		ui.Show(func() bool { return position.Get() >= 0 || amount.Get() > -0.999 }, a.dockBody)
+	})
+	a.saveSettledDockWidth()
 }
 
 // gitEmpty is the Git mode's blank page once its tab is closed: one button
@@ -921,11 +956,12 @@ func (a *App) workspaceBody() {
 				})
 				return
 			}
+			if a.mode() == workspace.Code {
+				card.Children(func() { a.codePanes(card) })
+				return
+			}
 			dockHiddenNow := func() bool {
 				hidden := a.dockCollapsed || a.frontKind() == "workbench" || a.activeExpandedInspectorTab() != nil
-				if a.mode() == workspace.Code {
-					hidden = a.editorCollapsed
-				}
 				if a.mode() == workspace.Agent && a.editorExpanded && a.activeInspectorTab() == nil {
 					hidden = true
 				}
@@ -953,7 +989,7 @@ func (a *App) workspaceBody() {
 				ui.Column().Key("workspace-main-pane").Direction(ui.LeftToRight).Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0)).Children(func() {
 					a.workspaceMain()
 				})
-				a.dockResizeDivider(dockPtr, dockMin, dockMax, dockReset, dockOpen.Get, func() bool { return !dockHiddenNow() && dockOpen.Get() >= 0.999 }, card.Bounds().W)
+				a.dockResizeDivider(dockPtr, dockMin, dockMax, dockReset, dockOpen.Get, func() bool { return !dockHiddenNow() && dockOpen.Get() >= 0.999 }, func() float32 { return card.Bounds().W })
 
 				dockSlot := ui.Box().Key("dock-pane-slot").Style(s.Width(func() float32 { return dockWidth.Get() * dockOpen.Get() }), s.Height(s.Fill), s.NoShrink(true), s.Overflow(s.Clip))
 				dockSlot.Children(func() {
@@ -1028,7 +1064,7 @@ func (a *App) railResizeGap(gapW func() float32, active func() bool, bodyW float
 
 // dockResizeDivider renders the 1px hairline between the main workspace and the
 // right dock, plus an invisible 7px drag handle when the dock is settled open.
-func (a *App) dockResizeDivider(dockPtr *float32, minW, maxW, resetW float32, dockOpen func() float32, active func() bool, cardW float32) {
+func (a *App) dockResizeDivider(dockPtr *float32, minW, maxW, resetW float32, dockOpen func() float32, active func() bool, cardW func() float32) {
 	div := ui.Box().Key("dock-divider").Style(s.Width(func() float32 {
 		if dockOpen() > 0.001 {
 			return 1
@@ -1038,13 +1074,11 @@ func (a *App) dockResizeDivider(dockPtr *float32, minW, maxW, resetW float32, do
 	if !active() {
 		return
 	}
-	effectiveMax := maxW
-	if cardW > 0 {
-		if avail := cardW - 1 - 360; avail < effectiveMax {
-			effectiveMax = max(minW, avail)
-		}
-	}
 	clamp := func(v float32) float32 {
+		effectiveMax := maxW
+		if w := cardW(); w > 0 {
+			effectiveMax = min(maxW, max(minW, w-1-360))
+		}
 		if v < minW {
 			return minW
 		}

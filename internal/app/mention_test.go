@@ -256,11 +256,16 @@ func TestComposerMenuKeepsKeyboardFocus(t *testing.T) {
 	state.panels = map[string]*panelData{"p1": {loaded: true, files: []string{"main.go", "util.go"}}}
 	tt := ui.NewTester(state.View, 1280, 820)
 	tt.Frame()
-	perm, ok := tt.Find("逐次确认")
+	_, ok := tt.Find("逐次确认")
 	if !ok {
 		t.Fatal("no composer footer")
 	}
-	tt.ClickAt(ui.Point{X: perm.X + 5, Y: perm.Y - 20})
+	for _, field := range tt.AccessAll() {
+		if field.Role == ui.RoleTextField && field.Placeholder == "给 Agent 发消息，/ 命令，@ 文件…" {
+			tt.ClickAt(ui.Point{X: field.Bounds.X + 5, Y: field.Bounds.Y + 5})
+			break
+		}
+	}
 	tt.Frame()
 	if active, _ := tt.TextInputActive(); !active {
 		t.Fatal("the draft field did not take the click")

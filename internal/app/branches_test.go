@@ -310,7 +310,7 @@ func TestCodeDockShowsAgent(t *testing.T) {
 			t.Fatalf("code dock shows %q; texts = %v", absent, tt.Texts())
 		}
 	}
-	if !tt.HasText("历史会话") || !tt.HasText("展开 Agent 到全宽") || tt.HasText("second") {
+	if !tt.HasText("历史会话") || tt.HasText("展开 Agent 到全宽") || !tt.HasText("一张白纸，从哪儿下笔？") || tt.HasText("second") {
 		t.Fatalf("unexpected editor dock: %v", tt.Texts())
 	}
 	// Exercise the remaining grouped changes view in the Git dock.

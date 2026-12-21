@@ -96,14 +96,13 @@ type App struct {
 	// mode is a filter over the same window, never a second set of features:
 	// switching it leaves the terminals, the editor buffers and the language
 	// servers exactly as they were.
-	activeMode          workspace.Mode
-	editorHistory       bool
-	editorExpanded      bool
-	editorCollapsed     bool
-	editorRailCollapsed bool
-	workspaces          map[string]workspace.State
-	readerSets          map[string]*readerSet
-	wsStore             *workspace.Store
+	activeMode      workspace.Mode
+	editorHistory   bool
+	editorExpanded  bool
+	editorCollapsed bool
+	workspaces      map[string]workspace.State
+	readerSets      map[string]*readerSet
+	wsStore         *workspace.Store
 	// modeFace is the dock face each mode last showed, so a mode switch does
 	// not reset the dock under the user.
 	modeFace       [5]int
@@ -293,6 +292,7 @@ type App struct {
 	// diffPending keeps the reading layout up while a patch loads, so switching
 	// files does not flash the session column and back.
 	diffPending    bool
+	diffRequest    uint64
 	fileQuery      string
 	fileSearchOpen bool
 	// gitSearch filters the workbench's change list from the unified header.
@@ -1699,23 +1699,21 @@ func splitLineAndColumn(link string) (string, int) {
 
 // tabShortcuts selects a tab by ⌘⌥number: plain ⌘1..3 belongs to the modes.
 func (a *App) tabShortcuts() {
-	tabs := a.mainTabs()
-	if a.mode() == workspace.Code {
-		tabs = a.editorTabs()
-	}
-	keys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8}
+	keys := []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
 	for i, key := range keys {
-		if i >= len(tabs) {
-			return
-		}
 		ui.Shortcut(ui.Cmd|ui.Alt, key, func() {
-			a.setActiveRun(tabs[i].ID)
-		})
-
-	}
-	if len(tabs) > 0 {
-		ui.Shortcut(ui.Cmd|ui.Alt, ui.Key9, func() {
-			a.setActiveRun(tabs[len(tabs)-1].ID)
+			// Background tabs may have closed since the window mounted.
+			tabs := a.mainTabs()
+			if a.mode() == workspace.Code {
+				tabs = a.editorTabs()
+			}
+			index := i
+			if key == ui.Key9 {
+				index = len(tabs) - 1
+			}
+			if index >= 0 && index < len(tabs) {
+				a.setActiveRun(tabs[index].ID)
+			}
 		})
 	}
 }
@@ -1765,6 +1763,7 @@ func (a *App) View() {
 	c := ui.Current()
 	a.bindUIContext()
 	a.applyWindowTheme(c)
+	a.closeConfirm()
 	// Remount the workspace and its scoped shortcuts only on navigation or theme changes.
 	type route struct {
 		mode         workspace.Mode
@@ -1886,14 +1885,17 @@ func (a *App) workspaceView(dark bool) {
 		}
 	}
 	// Diff file-chain navigation (⌘⌥← / ⌘⌥→) whenever a diff tab or preview diff is visible.
-	if a.diffChainActive() {
+	watchUI(a.diffChainActive, func(active bool) {
+		if !active {
+			return
+		}
 		ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyLeft, func() {
 			a.stepDiffChain(-1)
 		})
 		ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyRight, func() {
 			a.stepDiffChain(1)
 		})
-	}
+	})
 	if a.returnTo.active {
 		ui.Shortcut(ui.Cmd, ui.KeyBracketLeft, func() {
 			a.returnFromAnchor()

@@ -306,7 +306,7 @@ func (a *App) drawer() {
 			}
 			switch a.mode() {
 			case workspace.Code:
-				a.modeActions()
+				watchUI(func() bool { return a.panelsFor(a.activeProject).loading }, func(bool) { a.modeActions() })
 				a.codeSidebar()
 			case workspace.Git:
 				a.gitSidebar()

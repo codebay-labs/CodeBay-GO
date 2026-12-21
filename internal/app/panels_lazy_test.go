@@ -3,7 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"os"
+	"net"
 	"sync"
 	"testing"
 	"time"
@@ -54,33 +54,23 @@ func (f *lazyFake) Handle(_ string, fr ipc.Frame) ([]ipc.Frame, error) {
 // TestRemoteExplorerTransfersOpenedLevelsOnly proves the lazy browse fetches
 // the root and the opened folder, never the whole tree.
 func TestRemoteExplorerTransfersOpenedLevelsOnly(t *testing.T) {
-	fake := &lazyFake{}
-	// A short socket dir: macOS caps unix paths near 104 bytes.
-	dir, err := os.MkdirTemp("", "cblazy")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	socket := dir + "/d.sock"
-	listener, err := ipc.Listen(socket, fake)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	transport := newDaemonTransport(func(ctx context.Context) (*daemonClient, error) {
-		return dialDaemon(ctx, socket)
-	})
-	a := &App{}
-	a.remotes = map[string]*remoteBackend{"h": {host: "h", transport: transport, staleChecked: true}}
-	project := projects.Project{ID: "p1", Path: "/srv/xiaoduo", Remote: "h"}
+	fake, a, project := lazyHarness(t)
 	data := a.panelsFor(project.ID)
 	a.ensureLazyDir(project, data, "")
-	waitFor(t, func() bool { return data.lazy[""] != nil }, "root level never arrived")
+	waitFor(t, func() bool {
+		a.stateMu.Lock()
+		defer a.stateMu.Unlock()
+		return data.lazy[""] != nil
+	}, "root level never arrived")
 	if len(data.lazy[""]) != 2 || data.lazy[""][0].Name != "keban" {
 		t.Fatalf("root level = %v", data.lazy[""])
 	}
 	a.ensureLazyDir(project, data, "keban")
-	waitFor(t, func() bool { return data.lazy["keban"] != nil }, "keban level never arrived")
+	waitFor(t, func() bool {
+		a.stateMu.Lock()
+		defer a.stateMu.Unlock()
+		return data.lazy["keban"] != nil
+	}, "keban level never arrived")
 	if len(data.lazy["keban"]) != 1 || data.lazy["keban"][0].Name != "x.go" {
 		t.Fatalf("keban level = %v", data.lazy["keban"])
 	}
@@ -105,24 +95,33 @@ func waitFor(t *testing.T, cond func() bool, msg string) {
 	t.Fatal(msg)
 }
 
-// lazyHarness wires a bare App to a lazyFake daemon over a loopback socket.
+// lazyHarness wires a bare App to a lazyFake daemon over an in-memory connection.
 func lazyHarness(t *testing.T) (*lazyFake, *App, projects.Project) {
 	t.Helper()
 	fake := &lazyFake{}
-	dir, err := os.MkdirTemp("", "cblazy")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	socket := dir + "/d.sock"
-	listener, err := ipc.Listen(socket, fake)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { listener.Close() })
 	transport := newDaemonTransport(func(ctx context.Context) (*daemonClient, error) {
-		return dialDaemon(ctx, socket)
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			for {
+				frame, err := ipc.ReadFrame(server)
+				if err != nil {
+					return
+				}
+				replies, err := fake.Handle("", frame)
+				if err != nil {
+					return
+				}
+				for _, reply := range replies {
+					if ipc.WriteFrame(server, reply) != nil {
+						return
+					}
+				}
+			}
+		}()
+		return newDaemonClient(ctx, client)
 	})
+	t.Cleanup(transport.closeAll)
 	a := &App{}
 	a.remotes = map[string]*remoteBackend{"h": {host: "h", transport: transport, staleChecked: true}}
 	return fake, a, projects.Project{ID: "p1", Path: "/srv/xiaoduo", Remote: "h"}
@@ -135,11 +134,18 @@ func TestRefreshKeepsOldTreeWhileLoading(t *testing.T) {
 	old := a.panelsFor(project.ID)
 	old.loaded = true
 	old.lazy = map[string][]files.Entry{"": {{Name: "old.go"}}}
+	a.stateMu.Lock()
 	a.refreshPanels(project)
-	if got := a.panels[project.ID]; !got.loaded || got.lazy[""] == nil {
-		t.Fatalf("refresh blanked the tree: loaded=%v lazy=%v", got.loaded, got.lazy)
+	got := a.panels[project.ID]
+	loaded, hasRoot := got.loaded, got.lazy[""] != nil
+	a.stateMu.Unlock()
+	if !loaded || !hasRoot {
+		t.Fatalf("refresh blanked the tree: loaded=%v lazy=%v", loaded, hasRoot)
 	}
 	waitFor(t, func() bool {
+		a.stateMu.Lock()
+		defer a.stateMu.Unlock()
+
 		d := a.panels[project.ID]
 		return d == old && !d.loading && len(d.lazy[""]) == 2
 	}, "fresh root never swapped in")
@@ -159,13 +165,25 @@ func TestRefreshRetainsOpenLazyLevels(t *testing.T) {
 	}
 	a.refreshPanels(project)
 	waitFor(t, func() bool {
+		a.stateMu.Lock()
+		defer a.stateMu.Unlock()
+
 		d := a.panels[project.ID]
 		return d == old && !d.loading && d.lazy["keban"] != nil
 	}, "open level was dropped by the refresh")
-	if d := a.panels[project.ID]; d.lazy["closed"] != nil {
-		t.Fatalf("unopened level survived: %v", d.lazy["closed"])
+	a.stateMu.Lock()
+	closed := a.panels[project.ID].lazy["closed"]
+	a.stateMu.Unlock()
+	if closed != nil {
+		t.Fatalf("unopened level survived: %v", closed)
 	}
 	waitFor(t, func() bool {
+		a.stateMu.Lock()
+		defer a.stateMu.Unlock()
+
+		if old.lazyBusy["keban"] {
+			return false
+		}
 		fake.mu.Lock()
 		defer fake.mu.Unlock()
 		for _, p := range fake.asked {

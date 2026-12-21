@@ -504,9 +504,10 @@ func (s *Store) GetChannel(id string) (Channel, error) {
 	var rosterVer int
 	var isoMode string
 	err := s.db.QueryRow(
-		`SELECT id, project_key, name, description, lead_member_id, max_auto_hops, collaboration_json, isolation_mode, roster_version, created_at, updated_at
+		`SELECT id, project_key, name, description, lead_member_id, max_auto_hops, collaboration_json, isolation_mode, roster_version, created_at, updated_at,
+             (SELECT COUNT(*) FROM channel_knowledge k WHERE k.channel_id=channels.id)
 		 FROM channels WHERE id=?`, id,
-	).Scan(&ch.ID, &ch.ProjectKey, &ch.Name, &ch.Description, &ch.LeadMemberID, &ch.MaxAutoHops, &ch.Collaboration, &isoMode, &rosterVer, &created, &updated)
+	).Scan(&ch.ID, &ch.ProjectKey, &ch.Name, &ch.Description, &ch.LeadMemberID, &ch.MaxAutoHops, &ch.Collaboration, &isoMode, &rosterVer, &created, &updated, &ch.KnowledgeCount)
 	ch.IsolationMode = NormalizeIsolationMode(IsolationMode(isoMode))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Channel{}, ErrNotFound
@@ -555,7 +556,8 @@ func (s *Store) ChannelRosterVersion(channelID string) int {
 // Child collections are loaded in bulk (5 queries total) to avoid N+1 scans.
 func (s *Store) ListChannels() ([]Channel, error) {
 	rows, err := s.db.Query(
-		`SELECT id, project_key, name, description, lead_member_id, max_auto_hops, collaboration_json, isolation_mode, created_at, updated_at
+		`SELECT id, project_key, name, description, lead_member_id, max_auto_hops, collaboration_json, isolation_mode, created_at, updated_at,
+             (SELECT COUNT(*) FROM channel_knowledge k WHERE k.channel_id=channels.id)
 		 FROM channels ORDER BY LOWER(project_key) ASC, LOWER(name) ASC, created_at ASC`,
 	)
 	if err != nil {
@@ -569,7 +571,7 @@ func (s *Store) ListChannels() ([]Channel, error) {
 		var ch Channel
 		var isoMode string
 		var created, updated int64
-		if err := rows.Scan(&ch.ID, &ch.ProjectKey, &ch.Name, &ch.Description, &ch.LeadMemberID, &ch.MaxAutoHops, &ch.Collaboration, &isoMode, &created, &updated); err != nil {
+		if err := rows.Scan(&ch.ID, &ch.ProjectKey, &ch.Name, &ch.Description, &ch.LeadMemberID, &ch.MaxAutoHops, &ch.Collaboration, &isoMode, &created, &updated, &ch.KnowledgeCount); err != nil {
 			return nil, fmt.Errorf("channels: scan channel: %w", err)
 		}
 		ch.IsolationMode = NormalizeIsolationMode(IsolationMode(isoMode))
@@ -1164,6 +1166,30 @@ func (s *Store) AddMember(m Member) (Member, error) {
 	}
 	_, _ = s.db.Exec(`UPDATE channels SET roster_version=roster_version+1, updated_at=? WHERE id=?`, now, m.ChannelID)
 	return m, nil
+}
+
+// SetMemberEnabled applies a sidebar toggle without writing a stale roster
+// snapshot over later edits to the member's avatar or other settings.
+func (s *Store) SetMemberEnabled(channelID, memberID string, enabled bool) error {
+	now := time.Now().UnixMilli()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.Exec(`UPDATE channel_members SET enabled=?, config_version=config_version+1, updated_at=? WHERE channel_id=? AND id=?`, boolInt(enabled), now, channelID, memberID)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrNotFound
+	}
+	if _, err = tx.Exec(`UPDATE channels SET roster_version=roster_version+1, updated_at=? WHERE id=?`, now, channelID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // UpdateMember edits a member's persona, role, skills, handle, endpoint, or

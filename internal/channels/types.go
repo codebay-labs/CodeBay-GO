@@ -96,15 +96,16 @@ func NormalizeIsolationMode(m IsolationMode) IsolationMode {
 // Channel is one project-scoped collaboration team. It owns the shared ACP
 // member roster and hosts multiple isolated Topics.
 type Channel struct {
-	Collaboration Collaboration `json:"collaboration"`
-	ID            string        `json:"id"`
-	ProjectKey    string        `json:"project_key"`
-	Name          string        `json:"name"`
-	Description   string        `json:"description,omitempty"`
-	LeadMemberID  string        `json:"lead_member_id,omitempty"`
-	MaxAutoHops   int           `json:"max_auto_hops"`
-	IsolationMode IsolationMode `json:"isolation_mode,omitempty"`
-	Members       []Member      `json:"members,omitempty"`
+	Collaboration  Collaboration `json:"collaboration"`
+	ID             string        `json:"id"`
+	ProjectKey     string        `json:"project_key"`
+	Name           string        `json:"name"`
+	Description    string        `json:"description,omitempty"`
+	LeadMemberID   string        `json:"lead_member_id,omitempty"`
+	MaxAutoHops    int           `json:"max_auto_hops"`
+	IsolationMode  IsolationMode `json:"isolation_mode,omitempty"`
+	Members        []Member      `json:"members,omitempty"`
+	KnowledgeCount int           `json:"-"` // Includes superseded entries shown in the channel dock.
 	// Policies are the channel's hard prohibitions per machine. They outrank a
 	// member's persona, memory, auto-approve and model judgement.
 	Policies         []policy.Rule     `json:"policies,omitempty"`

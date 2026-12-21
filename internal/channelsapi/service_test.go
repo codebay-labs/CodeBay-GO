@@ -212,3 +212,52 @@ func TestDaemonQuotaWarningTriggersTakeover(t *testing.T) {
 		t.Fatal("missing quota runtime", err, snap)
 	}
 }
+
+func TestMemberDisablePreservesLocalAvatar(t *testing.T) {
+	store, err := channels.Open(filepath.Join(t.TempDir(), "members.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	svc := &Service{store: store, hub: channels.NewHub(store, &fakeDaemonDriver{}, nil)}
+	ch, err := store.CreateChannel(channels.Channel{ProjectKey: "demo", Name: "team"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := store.AddMember(channels.Member{ChannelID: ch.ID, Handle: "dev", AgentKind: "codex", WorkDir: t.TempDir(), Avatar: "portrait:12", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	topic := ch.Topics[0].ID
+	if _, err := svc.hub.SendUserMessageWithMentions(ctx, ch.ID, topic, "hello", []string{m.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	m.Enabled = false
+	if _, _, err := store.UpdateMember(m); err != nil {
+		t.Fatal(err)
+	}
+	// Older windows re-send the saved member over RPC, omitting local-only fields.
+	raw, err := json.Marshal(m)
+	if err != nil || strings.Contains(string(raw), m.Avatar) {
+		t.Fatal("invalid wire member", err)
+	}
+	if _, err := svc.memberUpdate(ctx, raw); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.GetMember(m.ID)
+	if err != nil || got.Avatar != m.Avatar || got.Enabled {
+		t.Fatalf("after RPC: avatar=%q enabled=%v err=%v", got.Avatar, got.Enabled, err)
+	}
+	req, _ := json.Marshal(map[string]any{"channel_id": ch.ID, "member_id": m.ID, "all_topics": true})
+	if _, err := svc.cancelMember(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if svc.hub.MemberStatus(ch.ID, topic, m.ID).State != channels.MemberIdle {
+		t.Fatal("disabled member still running")
+	}
+	after, err := store.GetMember(m.ID)
+	if err != nil || after.ConfigVersion != got.ConfigVersion || after.Avatar != m.Avatar {
+		t.Fatal("cancel rewrote member", err)
+	}
+}

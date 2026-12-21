@@ -401,7 +401,12 @@ func (s *Service) memberUpdate(_ context.Context, raw json.RawMessage) (any, err
 	if err := decodeParams(raw, &m); err != nil {
 		return nil, err
 	}
-	old, _ := s.store.GetMember(m.ID)
+	old, err := s.store.GetMember(m.ID)
+	if err != nil {
+		return nil, err
+	}
+	// Avatar is deliberately absent from the wire format.
+	m.Avatar = old.Avatar
 	updated, endpointChanged, err := s.store.UpdateMember(m)
 	if err != nil {
 		return nil, err
@@ -555,6 +560,7 @@ func (s *Service) cancelTopic(_ context.Context, raw json.RawMessage) (any, erro
 
 func (s *Service) cancelMember(_ context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
+		AllTopics bool   `json:"all_topics"`
 		ChannelID string `json:"channel_id"`
 		TopicID   string `json:"topic_id"`
 		MemberID  string `json:"member_id"`
@@ -562,7 +568,15 @@ func (s *Service) cancelMember(_ context.Context, raw json.RawMessage) (any, err
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
-	s.hub.CancelMember(p.ChannelID, p.TopicID, p.MemberID)
+	if p.AllTopics {
+		if p.ChannelID == "" || p.MemberID == "" || p.TopicID != "" {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "all_topics requires channel_id and member_id only")
+		}
+		s.hub.CancelMemberAllTopics(p.ChannelID, p.MemberID)
+		s.emitMeta(p.ChannelID, "")
+	} else {
+		s.hub.CancelMember(p.ChannelID, p.TopicID, p.MemberID)
+	}
 	return map[string]bool{"ok": true}, nil
 }
 

@@ -96,6 +96,10 @@ func initKnowledgeSchema(db *sql.DB) error {
 
 // AddKnowledge persists a new channel-scoped knowledge entry.
 func (s *Store) AddKnowledge(item KnowledgeItem) (KnowledgeItem, error) {
+	return s.insertKnowledge(item, false)
+}
+
+func (s *Store) insertKnowledge(item KnowledgeItem, promote bool) (KnowledgeItem, error) {
 	item.ChannelID = strings.TrimSpace(item.ChannelID)
 	item.Title = strings.TrimSpace(item.Title)
 	item.Content = strings.TrimSpace(item.Content)
@@ -119,16 +123,36 @@ func (s *Store) AddKnowledge(item KnowledgeItem) (KnowledgeItem, error) {
 	item.CreatedAt = time.UnixMilli(now)
 	item.UpdatedAt = item.CreatedAt
 
-	_, err := s.db.Exec(
-		`INSERT INTO channel_knowledge(
-			id, channel_id, topic_id, source_msg_id, kind, title, content, status, pinned, created_by, superseded_by, created_at, updated_at
-		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		item.ID, item.ChannelID, strings.TrimSpace(item.TopicID), item.SourceMsgID,
+	item.TopicID = strings.TrimSpace(item.TopicID)
+	query := `INSERT INTO channel_knowledge(
+            id, channel_id, topic_id, source_msg_id, kind, title, content, status, pinned, created_by, superseded_by, created_at, updated_at
+        ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?`
+	args := []any{item.ID, item.ChannelID, item.TopicID, item.SourceMsgID,
 		string(item.Kind), item.Title, item.Content, string(item.Status), boolInt(item.Pinned),
-		strings.TrimSpace(item.CreatedBy), strings.TrimSpace(item.SupersededBy), now, now,
-	)
+		strings.TrimSpace(item.CreatedBy), strings.TrimSpace(item.SupersededBy), now, now}
+	// The workspace and message popover can promote the same note. Check and
+	// insert in a single statement, including when two windows race.
+	const existing = `SELECT id FROM channel_knowledge WHERE channel_id=? AND topic_id=? AND source_msg_id=? AND kind=? AND content=?`
+	if promote {
+		query += " WHERE NOT EXISTS (" + existing + ")"
+		args = append(args, item.ChannelID, item.TopicID, item.SourceMsgID, string(item.Kind), item.Content)
+	}
+	result, err := s.db.Exec(query, args...)
 	if err != nil {
 		return KnowledgeItem{}, fmt.Errorf("channels: insert knowledge: %w", err)
+	}
+	if promote {
+		n, err := result.RowsAffected()
+		if err != nil {
+			return KnowledgeItem{}, err
+		}
+		if n == 0 {
+			var id string
+			if err := s.db.QueryRow(existing, item.ChannelID, item.TopicID, item.SourceMsgID, string(item.Kind), item.Content).Scan(&id); err != nil {
+				return KnowledgeItem{}, err
+			}
+			return s.GetKnowledge(id)
+		}
 	}
 	return item, nil
 }
@@ -258,30 +282,58 @@ func (s *Store) SearchChannelKnowledge(channelID, query string, limit int) ([]Kn
 	return out, nil
 }
 
+// KnowledgeKind maps a shared note to its durable channel category.
+func (note Note) KnowledgeKind() KnowledgeKind {
+	switch note.Kind {
+	case "结论":
+		return KnowledgeDecision
+	case "架构":
+		return KnowledgeArchitecture
+	case "约定":
+		return KnowledgeConvention
+	default:
+		return KnowledgeFact
+	}
+}
+
+type PromotedNote struct {
+	Source int64
+	Kind   KnowledgeKind
+	Text   string
+}
+
+// PromotedNotes loads only the keys needed by the topic and message cards.
+func (s *Store) PromotedNotes(channelID, topicID string) (map[PromotedNote]bool, error) {
+	rows, err := s.db.Query(`SELECT source_msg_id,kind,content FROM channel_knowledge
+ WHERE channel_id=? AND topic_id=? AND source_msg_id>0`, channelID, topicID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	saved := make(map[PromotedNote]bool)
+	for rows.Next() {
+		var n PromotedNote
+		if err := rows.Scan(&n.Source, &n.Kind, &n.Text); err != nil {
+			return nil, err
+		}
+		saved[n] = true
+	}
+	return saved, rows.Err()
+}
+
 // PromoteNoteToKnowledge promotes a topic workspace note into channel-wide
 // durable knowledge so future topics inherit it automatically.
 func (s *Store) PromoteNoteToKnowledge(channelID, topicID string, note Note, author string) (KnowledgeItem, error) {
-	kind := KnowledgeFact
-	switch note.Kind {
-	case "结论":
-		kind = KnowledgeDecision
-	case "假设":
-		kind = KnowledgeFact
-	case "架构":
-		kind = KnowledgeArchitecture
-	case "约定":
-		kind = KnowledgeConvention
-	}
-	return s.AddKnowledge(KnowledgeItem{
+	return s.insertKnowledge(KnowledgeItem{
 		ChannelID:   channelID,
 		TopicID:     topicID,
 		SourceMsgID: note.Source,
-		Kind:        kind,
+		Kind:        note.KnowledgeKind(),
 		Title:       brief(note.Text, 36),
 		Content:     note.Text,
 		Status:      KnowledgeActive,
 		CreatedBy:   author,
-	})
+	}, note.Source > 0)
 }
 
 // FormatKnowledgePrompt renders active knowledge entries into a bounded prompt

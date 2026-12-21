@@ -2536,28 +2536,39 @@ func (a *App) channelSetMemberEnabled(chID string, m channels.Member, enabled bo
 	if st == nil || st.store == nil || m.Enabled == enabled {
 		return
 	}
-	m.Enabled = enabled
-	updated, _, err := st.store.UpdateMember(m)
-	if err != nil {
+	if err := st.store.SetMemberEnabled(chID, m.ID, enabled); err != nil {
 		a.err = err.Error()
 		return
 	}
-	if !updated.Enabled {
-		if st.daemonBacked && a.agentRPC != nil {
-			client := a.agentRPC
-			go func() {
-				_ = client.callRPC(protocol.MethodChannelsMemberUpdate, updated, nil)
-				a.post(func() {
-					a.refreshDaemonRuntime()
-					a.refreshChannelsCache(chID, st.activeTopicID)
-				})
-			}()
-		} else if st.hub != nil {
-			st.hub.CancelMemberAllTopics(chID, updated.ID)
-		}
-		a.removeMemberFromAllDraftMentions(updated.ID)
+	if !enabled {
+		a.channelMemberDisabled(chID, m.ID)
 	}
 	a.refreshChannelsCache(chID, st.activeTopicID)
+}
+
+// Both editors have already persisted the change in the shared database.
+// Cancel work without sending a second, lossy copy of the member to the daemon.
+func (a *App) channelMemberDisabled(chID, memberID string) {
+	st := a.channels
+	if st.daemonBacked && a.agentRPC != nil {
+		client := a.agentRPC
+		go func() {
+			err := client.callRPC(protocol.MethodChannelsCancelMember, map[string]any{"channel_id": chID, "member_id": memberID, "all_topics": true}, nil)
+			a.post(func() {
+				if a.channels != st {
+					return
+				}
+				if err != nil {
+					a.err = err.Error()
+				}
+				a.refreshDaemonRuntime()
+				a.refreshChannelsCache(chID, st.activeTopicID)
+			})
+		}()
+	} else if st.hub != nil {
+		st.hub.CancelMemberAllTopics(chID, memberID)
+	}
+	a.removeMemberFromAllDraftMentions(memberID)
 }
 
 func (a *App) removeMemberFromAllDraftMentions(memberID string) {

@@ -87,11 +87,32 @@ func TestPhase5MergedInstructionsUnifiedPermissionAndKnowledge(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	view.Frame()
+	other, err := a.channels.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "后续话题"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	a.selectTopic(ch.ID, other.ID)
+	view.Frame()
+	view.Frame()
+	if !view.HasText("1 条") {
+		tst.Fatalf("collapsed knowledge count lost after topic change: %v", view.Texts())
+	}
 	if err := view.Click("频道知识库"); err != nil {
 		tst.Fatal(err)
 	}
 	view.Frame()
 	if !view.HasText("接口采用幂等键") {
 		tst.Fatalf("dock knowledge list missing item: %v", view.Texts())
+	}
+
+	empty, err := a.channels.store.CreateChannel(channels.Channel{ProjectKey: ch.ProjectKey, Name: "空知识库"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	a.selectTopic(empty.ID, empty.Topics[0].ID)
+	view.Frame()
+	view.Frame()
+	if !view.HasText("0 条") || view.HasText("接口采用幂等键") {
+		tst.Fatal("knowledge leaked across channels", view.Texts())
 	}
 }

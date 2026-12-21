@@ -2093,7 +2093,7 @@ func TestChannelMemberToggleDisablesAndHidesMentions(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	devA, err := state.channels.store.AddMember(channels.Member{
-		ChannelID: ch.ID, Handle: "dev-a", DisplayName: "开发A",
+		ChannelID: ch.ID, Handle: "dev-a", DisplayName: "开发A", Avatar: "portrait:7",
 		AgentKind: "claudeCode", WorkDir: root, RoleKind: channels.RoleDev, Enabled: true,
 	})
 	if err != nil {
@@ -2123,6 +2123,12 @@ func TestChannelMemberToggleDisablesAndHidesMentions(tst *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
+	// A second window changed the avatar after this roster was rendered.
+	devA.Avatar = "portrait:12"
+	if _, _, err := state.channels.store.UpdateMember(devA); err != nil {
+		tst.Fatal(err)
+	}
+
 	// Toggle devA off directly from the right sidebar member list.
 	if err := tt.Click(t("切换成员启用状态 ", "Toggle member ") + "开发A"); err != nil {
 		tst.Fatalf("member toggle switch not found: %v; texts = %v", err, tt.Texts())
@@ -2136,6 +2142,9 @@ func TestChannelMemberToggleDisablesAndHidesMentions(tst *testing.T) {
 	fresh, err := state.channels.store.GetMember(devA.ID)
 	if err != nil || fresh.Enabled {
 		tst.Fatalf("devA.Enabled = %v (err=%v), want false", fresh.Enabled, err)
+	}
+	if fresh.Avatar != devA.Avatar {
+		tst.Fatalf("avatar on disable: %q", fresh.Avatar)
 	}
 	if len(drv.canceled) != 1 || drv.canceled[0] != channels.SessionKey(ch.ID, top.ID, devA.ID) {
 		tst.Fatalf("expected active turn for devA cancelled, got %v", drv.canceled)
@@ -2157,6 +2166,9 @@ func TestChannelMemberToggleDisablesAndHidesMentions(tst *testing.T) {
 	}
 	tt.Frame()
 	fresh, err = state.channels.store.GetMember(devA.ID)
+	if fresh.Avatar != devA.Avatar {
+		tst.Fatalf("avatar on enable: %q", fresh.Avatar)
+	}
 	if err != nil || !fresh.Enabled {
 		tst.Fatalf("devA.Enabled after re-enable = %v (err=%v), want true", fresh.Enabled, err)
 	}
@@ -2258,6 +2270,27 @@ func TestChannelMessageNoteFooterPopover(tst *testing.T) {
 		}
 	}
 
+	if err := tt.Click("沉淀"); err != nil {
+		tst.Fatal(err, tt.Texts())
+	}
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("已沉淀") || !tt.HasText("复制全部") || state.channels.notePopMsgID != msg1.ID {
+		tst.Fatal("promotion lost popover state", tt.Texts())
+	}
+	items, err := state.channels.store.ListChannelKnowledge(ch.ID, false)
+	if err != nil || len(items) != 1 || items[0].SourceMsgID != msg1.ID || items[0].TopicID != top.ID || items[0].Kind != channels.KnowledgeFact {
+		tst.Fatalf("saved note: %+v %v", items, err)
+	}
+	if err := tt.Click("沉淀"); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	tt.Frame()
+	items, err = state.channels.store.ListChannelKnowledge(ch.ID, false)
+	if err != nil || len(items) != 2 || items[0].Content == items[1].Content {
+		tst.Fatalf("second note: %+v %v", items, err)
+	}
 	// Switch to "全部 3" tab inside the popover -> conclusion also appears.
 	if err := tt.Click("全部 3"); err != nil {
 		tst.Fatalf("popover '全部 3' tab not clickable: %v", err)
@@ -2266,6 +2299,24 @@ func TestChannelMessageNoteFooterPopover(tst *testing.T) {
 	if !tt.HasText("4 个服务编译通过，base 仍阻塞") {
 		tst.Fatalf("all-notes tab did not show conclusion; texts = %v", tt.Texts())
 	}
+	if !tt.HasText("已沉淀") {
+		tst.Fatal("lost state after filtering")
+	}
+	if err := tt.Click("沉淀"); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	items, err = state.channels.store.ListChannelKnowledge(ch.ID, false)
+	if err != nil || len(items) != 3 {
+		tst.Fatalf("all notes: %+v %v", items, err)
+	}
+	for _, item := range items {
+		if item.Kind == channels.KnowledgeDecision && item.Content == "4 个服务编译通过，base 仍阻塞" {
+			return
+		}
+	}
+	tst.Fatal("missing promoted conclusion")
+
 }
 
 func TestChannelMCPNotePostsFoldIntoTurnCard(tst *testing.T) {
@@ -2368,6 +2419,15 @@ func TestChannelMCPNotePostsFoldIntoTurnCard(tst *testing.T) {
 			tst.Fatalf("popover missing %q; texts = %v", want, tt.Texts())
 		}
 	}
+	if err := tt.Click("沉淀"); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	items, err := state.channels.store.ListChannelKnowledge(ch.ID, false)
+	if err != nil || len(items) != 1 || items[0].SourceMsgID <= replyMsg.ID {
+		tst.Fatalf("folded note source: %+v %v", items, err)
+	}
+
 }
 
 func TestChannelPartialFailureAndLateEvents(tst *testing.T) {

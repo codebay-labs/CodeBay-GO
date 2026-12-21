@@ -1311,7 +1311,7 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 						if len(curNotes) > 0 || len(curRow.extraPosts) > 0 {
 							ui.Row().Style(style.Width(style.Fill), style.Padding(0, 4), style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
 								if len(curNotes) > 0 {
-									a.channelMessageNoteReactions(msg.ID, curNotes)
+									a.channelMessageNoteReactions(curRow.msg, curNotes)
 								}
 								if len(curRow.extraPosts) > 0 {
 									a.channelMessageFoldedPosts(msg.ID, curRow.extraPosts)
@@ -1322,7 +1322,7 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 				} else {
 					ui.Row().Style(style.Width(style.Fill), style.Padding(0, 4), style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
 						if len(notes) > 0 {
-							a.channelMessageNoteReactions(msg.ID, notes)
+							a.channelMessageNoteReactions(msg, notes)
 						}
 						if len(row.extraPosts) > 0 {
 							a.channelMessageFoldedPosts(msg.ID, row.extraPosts)
@@ -2434,13 +2434,14 @@ func channelNoteGroupTooltip(kind string, items []channelMessageNote) string {
 	return b.String()
 }
 
-func (a *App) channelMessageNoteReactions(msgID int64, notes []channelMessageNote) {
+func (a *App) channelMessageNoteReactions(msg channels.Message, notes []channelMessageNote) {
+	msgID := msg.ID
 	channelRegion(a, func() string {
 		if a.channels.notePopMsgID == msgID {
 			return ":" + a.channels.notePopKind
 		}
 		return ""
-	}, func() { a.channelNoteButtons(msgID, notes) })
+	}, func() { a.channelNoteButtons(msg, notes) })
 }
 
 func (a *App) channelMessageFoldedPosts(msgID int64, posts []channels.Message) {
@@ -2550,7 +2551,8 @@ func (a *App) channelFoldedPostsPopover(anchor ui.Element, msgID int64, posts []
 		st.postPopMsgID = 0
 	})
 }
-func (a *App) channelNoteButtons(msgID int64, notes []channelMessageNote) {
+func (a *App) channelNoteButtons(msg channels.Message, notes []channelMessageNote) {
+	msgID := msg.ID
 	groups := groupChannelMessageNotes(notes)
 	if len(groups) == 0 {
 		return
@@ -2591,12 +2593,13 @@ func (a *App) channelNoteButtons(msgID int64, notes []channelMessageNote) {
 			}
 		})
 		if st.notePopMsgID == msgID && (st.notePopKind == g.kind || (st.notePopKind == "" && g.kind == groups[0].kind)) {
-			a.channelMessageNotePopover(btn, msgID, notes, groups)
+			a.channelMessageNotePopover(btn, msg, notes, groups)
 		}
 	}
 }
 
-func (a *App) channelMessageNotePopover(anchor ui.Element, msgID int64, allNotes []channelMessageNote, groups []channelNoteGroup) {
+func (a *App) channelMessageNotePopover(anchor ui.Element, msg channels.Message, allNotes []channelMessageNote, groups []channelNoteGroup) {
+	msgID := msg.ID
 	c := ui.Current()
 	st := a.channels
 	p := a.palette
@@ -2605,6 +2608,7 @@ func (a *App) channelMessageNotePopover(anchor ui.Element, msgID int64, allNotes
 		panel.Key(fmt.Sprintf("ch-note-pop:%d", msgID))
 		panel.Style(style.Width(410), style.Padding(12, 14), style.Radius(12), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Edge), style.Shadow(style.BoxShadow{X: 0, Y: 14, Blur: 36, Spread: 0, Color: style.RGBA(0, 0, 0, 0.20)}), style.Overflow(style.Clip))
 
+		promote := a.notePromotionAction(msg.ChannelID, msg.TopicID)
 		activeKind := st.notePopKind
 		var shown []channelMessageNote
 		if activeKind == "" {
@@ -2723,6 +2727,11 @@ func (a *App) channelMessageNotePopover(anchor ui.Element, msgID int64, allNotes
 									ui.Textf("#%d", i+1).Style(style.FontSize(badgeFont), style.TextColor(p.Faint))
 								}
 								ui.Spacer()
+								source := n.SourceID
+								if source == 0 {
+									source = msgID
+								}
+								promote(fmt.Sprintf("ch-note-promote:%d:%d", msgID, i), channels.Note{Kind: n.Kind, Text: n.Text, Source: source})
 								cp := ui.ButtonBase().Key(fmt.Sprintf("ch-note-cp:%d:%d", msgID, i)).Style(style.Width(20), style.Height(20), style.Radius(5), style.Justify(style.Center), style.Align(style.Center)).Label(t("复制", "Copy")).Tooltip(t("复制此条", "Copy note"))
 								cp.Style(style.Hover(style.Background(p.Hover)))
 								cp.Children(func() {

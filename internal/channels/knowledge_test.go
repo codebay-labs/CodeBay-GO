@@ -26,6 +26,11 @@ func TestChannelKnowledgeCRUDCrossTopicSearchAndBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	again, err := h.store.PromoteNoteToKnowledge(ch.ID, top1.ID, Note{Kind: "结论", Text: "鉴权统一走 JWT RS256", Source: 1}, "dev")
+	if err != nil || again.ID != kn.ID || !again.Pinned {
+		t.Fatalf("repeat promotion: %+v %v", again, err)
+	}
+
 	// Add enough extra entries to exceed the 8-item / 1200-rune prompt budget.
 	for i := 0; i < 10; i++ {
 		if _, err := h.store.AddKnowledge(KnowledgeItem{

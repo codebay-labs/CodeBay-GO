@@ -32,11 +32,6 @@ func (a *App) loadTopicWork(id string) {
 	if wts, err := a.channels.store.ListTopicWorktrees(id); err == nil {
 		a.channels.dock.worktrees = wts
 	}
-	if top, err := a.channels.store.GetTopic(id); err == nil {
-		if items, kerr := a.channels.store.ListChannelKnowledge(top.ChannelID, false); kerr == nil {
-			a.channels.dock.knowledge = items
-		}
-	}
 	if syncMap, _, latestMsgID, err := a.channels.store.ListTopicMemberSync(id); err == nil {
 		if a.channels.memberSync == nil {
 			a.channels.memberSync = map[string]map[string]channels.TopicMemberSync{}
@@ -142,6 +137,38 @@ func (a *App) workGhostAction(key, icon, label, tooltip string, accent bool, onC
 	btn.OnClick(func() {
 		onClick()
 	})
+}
+
+// Build one lookup for the visible notes, never one query per card.
+func (a *App) notePromotionAction(channelID, topicID string) func(string, channels.Note) {
+	saved := map[channels.PromotedNote]bool{}
+	store := a.channels.store
+	if ch, ok := a.activeChannel(); ok && ch.ID == channelID && ch.KnowledgeCount > 0 && store != nil {
+		if keys, err := store.PromotedNotes(channelID, topicID); err == nil {
+			saved = keys
+		}
+	}
+	return func(key string, n channels.Note) {
+		if store == nil || channelID == "" || topicID == "" || (n.Kind != "结论" && n.Kind != "事实" && n.Kind != "证据") {
+			return
+		}
+		id := channels.PromotedNote{Source: n.Source, Kind: n.KnowledgeKind(), Text: strings.TrimSpace(n.Text)}
+		if saved[id] {
+			ui.Text(t("已沉淀", "Promoted")).Style(style.FontSize(metaFont), style.TextColor(a.palette.Green), style.NoShrink(true)).Tooltip(t("已保存到频道知识库", "Saved to channel knowledge"))
+			return
+		}
+		a.workGhostAction(key, "sparkles", t("沉淀", "Promote"), t("沉淀到频道知识库，供后续话题自动复用", "Promote to channel knowledge for future topics"), false, func() {
+			if saved[id] {
+				return
+			}
+			if _, err := store.PromoteNoteToKnowledge(channelID, topicID, n, ""); err != nil {
+				a.err = err.Error()
+				return
+			}
+			saved[id] = true
+			a.refreshChannelsCache(channelID, topicID)
+		})
+	}
 }
 
 func (a *App) workKindBadge(text string, tint style.Color) {
@@ -318,6 +345,7 @@ func (a *App) channelWorkspaceOverview(top channels.Topic, pending []channels.No
 	c := ui.Current()
 	st := &a.channels.dock
 	w := st.work
+	promote := a.notePromotionAction(top.ChannelID, top.ID)
 	p := a.palette
 
 	// 1. Attention tray: unresolved decisions / blockers surfaced at the very top.
@@ -510,18 +538,7 @@ func (a *App) channelWorkspaceOverview(top channels.Topic, pending []channels.No
 										*draft += fmt.Sprintf(" #%d ", n.Source)
 										a.channels.refocus = true
 									})
-									if n.Kind == "结论" || n.Kind == "事实" || n.Kind == "证据" {
-										a.workGhostAction(fmt.Sprintf("n-promote:%d:%d", n.Source, i), "sparkles", t("沉淀", "Promote"), t("沉淀到频道知识库，供后续话题自动复用", "Promote to channel knowledge for future topics"), false, func() {
-											if _, err := a.channels.store.PromoteNoteToKnowledge(top.ChannelID, top.ID, n, ""); err != nil {
-												a.err = err.Error()
-												return
-											}
-											if items, kerr := a.channels.store.ListChannelKnowledge(top.ChannelID, false); kerr == nil {
-												a.channels.dock.knowledge = items
-											}
-											a.notifyChannelsUI()
-										})
-									}
+									promote(fmt.Sprintf("n-promote:%d:%d", n.Source, i), n)
 									if n.Kind == "待决" || n.Kind == "阻塞" {
 										a.workGhostAction(fmt.Sprintf("n-close:%d:%d", n.Source, i), "check", t("标为已处理", "Handled"),
 											t("不会授权或启动任务", "Does not authorize or start work"), true, func() {

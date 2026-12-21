@@ -48,7 +48,6 @@ type channelDockState struct {
 	work                                        channels.Workspace
 	artifacts                                   []channels.Artifact
 	worktrees                                   []channels.TopicWorktree
-	knowledge                                   []channels.KnowledgeItem
 	knowledgeOpen                               bool
 	query, result                               string
 }
@@ -69,11 +68,11 @@ func (a *App) channelsDock() {
 
 		member, filter, result, routeError                                                                string
 		sorting, compact, settings, collab, feishu, route, rules, work, all, relsAll, goal, knowledgeOpen bool
-		tab, edit, knowledgeLen                                                                           int
+		tab, edit                                                                                         int
 	}
 	readDockKey := func() dockKey {
 		d := &st.dock
-		return dockKey{st.revision, d.memberID, d.workNoteFilter, d.result, d.routeError, d.sorting, a.resolvedDockWidth() < 300, d.settingsOpen, d.collabOpen, d.feishuOpen, d.routeAddOpen, d.rulesOpen, d.workOpen, d.workNotesAll, d.workRelationsAll, d.workGoalOpen, d.knowledgeOpen, d.workTab, d.routeEditing, len(d.knowledge)}
+		return dockKey{st.revision, d.memberID, d.workNoteFilter, d.result, d.routeError, d.sorting, a.resolvedDockWidth() < 300, d.settingsOpen, d.collabOpen, d.feishuOpen, d.routeAddOpen, d.rulesOpen, d.workOpen, d.workNotesAll, d.workRelationsAll, d.workGoalOpen, d.knowledgeOpen, d.workTab, d.routeEditing}
 	}
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(0)).Children(func() {
 		channelRegion(a, func() dockShellKey {
@@ -217,7 +216,7 @@ func (a *App) channelsDockMainSections() {
 					a.channelPoliciesSection(ch)
 				}
 			}
-			a.channelDisclosure("sparkles", t("频道知识库", "Channel knowledge"), fmt.Sprintf(t("%d 条", "%d items"), len(st.knowledge)), &st.knowledgeOpen)
+			a.channelDisclosure("sparkles", t("频道知识库", "Channel knowledge"), fmt.Sprintf(t("%d 条", "%d items"), ch.KnowledgeCount), &st.knowledgeOpen)
 			if st.knowledgeOpen {
 				a.channelKnowledgeSection(ch)
 			}
@@ -291,54 +290,7 @@ func (a *App) channelsDockContent() {
 			a.channelMemberDetails(ch, top, member)
 			return
 		}
-		a.channelDockTopic(ch, top)
-		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(7), s.Align(s.Center)).Children(func() {
-				ui.Text(t("频道成员", "Members")).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(p.Ink))
-				enabledCount := 0
-				for _, m := range ch.Members {
-					if m.Enabled {
-						enabledCount++
-					}
-				}
-				countLabel := fmt.Sprintf(t("%d / %d 启用", "%d / %d enabled"), enabledCount, len(ch.Members))
-				ui.Text(countLabel).Style(s.FontSize(12), s.TextColor(p.Muted), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
-				a.channelRosterMenu(ch)
-				a.channelDockAdd(t("添加成员", "Add member"), func() { a.openAddMemberModal(ch.ID) })
-			})
-			a.channelLeadSwitcher(ch)
-			if len(ch.Members) == 0 {
-				ui.Text(t("添加成员后，频道内的所有话题都能使用。", "Members are shared across all topics in this channel.")).Style(s.FontSize(metaFont), s.TextColor(p.Muted))
-			}
-			a.channelRoster(ch, top)
-		})
-		a.channelDockDivider()
-		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			hops := ch.EffectiveMaxAutoHops()
-			summary := fmt.Sprintf(t("%s · %d 轮", "%s · %d hops"), channelModeLabel(ch.Collaboration.Mode), hops)
-			if a.resolvedDockWidth() < 300 || ch.Collaboration.Mode == "direct" || ch.Collaboration.Mode == "once" {
-				summary = channelModeLabel(ch.Collaboration.Mode)
-			}
-			a.channelDisclosure("settings-2", t("频道设置", "Channel settings"), summary, &st.settingsOpen)
-			if st.settingsOpen {
-				a.channelDisclosure("bell", t("飞书同步", "Feishu sync"), a.feishuChannelSummary(ch.ID), &st.feishuOpen)
-				if st.feishuOpen {
-					a.channelFeishuSettings(ch)
-				}
-				a.channelDisclosure("workflow", t("频道协作设置", "Channel collaboration"), channelModeLabel(ch.Collaboration.Mode), &st.collabOpen)
-				if st.collabOpen {
-					a.channelCollaborationSettings(ch)
-				}
-				a.channelDisclosure("shield-check", t("执行规则", "Execution rules"), fmt.Sprintf(t("%d 条", "%d rules"), len(ch.Policies)), &st.rulesOpen)
-				if st.rulesOpen {
-					a.channelPoliciesSection(ch)
-				}
-			}
-			a.channelDisclosure("sparkles", t("频道知识库", "Channel knowledge"), fmt.Sprintf(t("%d 条", "%d items"), len(st.knowledge)), &st.knowledgeOpen)
-			if st.knowledgeOpen {
-				a.channelKnowledgeSection(ch)
-			}
-		})
+		a.channelsDockMainSections()
 	})
 }
 
@@ -503,7 +455,7 @@ func (a *App) channelDisclosure(icon, label, summary string, open *bool) {
 	row.Children(func() {
 		ui.Icon(Chrome(icon)).Style(s.Width(15), s.Height(15), s.TextColor(p.Muted), s.NoShrink(true))
 		weight := s.Weight(400)
-		if icon == "settings-2" {
+		if icon == "settings-2" || icon == "sparkles" {
 			weight = s.Bold
 		}
 		ui.Text(label).Style(s.FontSize(12.5), s.FontWeight(weight), s.TextColor(p.Ink), s.NoShrink(true), s.SingleLine(true))
@@ -1577,26 +1529,20 @@ func (a *App) channelCollaborationSettings(ch channels.Channel) {
 
 func (a *App) channelKnowledgeSection(ch channels.Channel) {
 	p := a.channelDockPalette()
-	st := &a.channels.dock
-	items := st.knowledge
-	if a.channels != nil && a.channels.store != nil && len(items) == 0 {
-		if loaded, err := a.channels.store.ListChannelKnowledge(ch.ID, false); err == nil {
-			items = loaded
-			st.knowledge = loaded
+	var items []channels.KnowledgeItem
+	if ch.KnowledgeCount > 0 {
+		var err error
+		items, err = a.channels.store.ListChannelKnowledge(ch.ID, false)
+		if err != nil {
+			ui.Text(t("知识库读取失败", "Could not load channel knowledge")).Style(s.FontSize(metaFont), s.TextColor(p.Red)).Tooltip(err.Error())
+			return
 		}
 	}
-	reload := func() {
-		if a.channels != nil && a.channels.store != nil {
-			if loaded, err := a.channels.store.ListChannelKnowledge(ch.ID, false); err == nil {
-				st.knowledge = loaded
-			}
-		}
-		a.notifyChannelsUI()
-	}
+	reload := func() { a.refreshChannelsCache(ch.ID, a.channels.activeTopicID) }
 	ui.Column().Key("ch-knowledge-sec").Style(s.Width(s.Fill), s.Gap(6), s.Padding(6, 8), s.Radius(8), s.Background(p.DrawerWell)).Children(func() {
 		if len(items) == 0 {
-			ui.Text(t("暂无沉淀知识。可在话题工作区的结论/事实卡片上点击「沉淀」。", "No channel knowledge yet. Promote a conclusion or fact from the topic workspace.")).
-				Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.Width(s.Fill), s.MaxLines(2))
+			ui.Text(t("暂无知识条目。点击消息下方的「结论」「事实」或「证据」，再点卡片中的「沉淀」即可添加。", "No entries yet. Open a conclusion, fact or piece of evidence below a message and click Promote.")).
+				Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.Width(s.Fill), s.MaxLines(4))
 			return
 		}
 		for _, it := range items {

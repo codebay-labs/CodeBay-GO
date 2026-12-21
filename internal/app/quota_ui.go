@@ -456,8 +456,8 @@ func (a *App) quotaOverviewView(st *quotaUIState) {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					ui.Text(t("订阅与额度", "Subscriptions & Quota")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(p.Ink))
 					if peak, ok := quotaPeak(snap); ok {
-						col := quotaLevelColor(p, peak)
-						a.quotaPill(fmt.Sprintf(t("最高已用 %.0f%%", "Peak %.0f%%"), peak), hexaAlpha(col, 0.13), quotaInk(p, col))
+						lv := quotaLevel(peak)
+						a.quotaPill(fmt.Sprintf(t("最高已用 %.0f%%", "Peak %.0f%%"), peak), quotaToneColor(p, lv), quotaToneInk(p, lv))
 					}
 				})
 				sub := quotaUpdatedLabel(snap.UpdatedAt, busy)
@@ -585,19 +585,19 @@ func (a *App) quotaOverviewView(st *quotaUIState) {
 
 func (a *App) quotaProviderCard(st *quotaUIState, prov quota.ProviderSnapshot) {
 	p := a.palette
-	ui.Column().Style(style.Width(style.Fill), style.Padding(12, 15), style.Radius(16), style.Gap(9), style.Background(statusCardColor(p))).Children(func() {
+	ui.Column().Style(quotaCardStyle(p)).Children(func() {
 		// Card header
-		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
-			a.agentMarkChip(prov.Kind, 24)
+		ui.Row().Style(style.Width(style.Fill), style.Gap(9), style.Align(style.Center)).Children(func() {
+			quotaMarkChip(p, prov.Kind)
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-					ui.Text(prov.Name).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(p.Ink))
+					ui.Text(prov.Name).Style(style.FontSize(13), style.FontWeight(600), style.LetterSpacing(-0.13), style.TextColor(p.Ink))
 					if prov.Plan != "" {
 						plan := prov.Plan
 						if plan == "Local" {
 							plan = t("本地统计", "Local")
 						}
-						a.quotaPill(plan, hexaAlpha(p.Brand, 0.10), quotaInk(p, p.Brand))
+						a.quotaPill(plan, quotaToneColor(p, quotaLevelNormal), quotaToneInk(p, quotaLevelNormal))
 					}
 					if prov.Stale {
 						tip := prov.Error
@@ -614,7 +614,7 @@ func (a *App) quotaProviderCard(st *quotaUIState, prov quota.ProviderSnapshot) {
 						if prov.UpdatedAt > 0 {
 							tip += " · " + time.Unix(prov.UpdatedAt, 0).Local().Format("01-02 15:04")
 						}
-						a.quotaPillTooltip(label, hexaAlpha(p.Amber, 0.14), quotaInk(p, p.Amber), tip)
+						a.quotaPillTooltip(label, quotaToneColor(p, quotaLevelWarning), quotaToneInk(p, quotaLevelWarning), tip)
 					}
 				})
 			})
@@ -643,14 +643,26 @@ func (a *App) quotaProviderCard(st *quotaUIState, prov quota.ProviderSnapshot) {
 		}
 		// Rolling windows (Claude / Codex / Antigravity).
 		if len(prov.Windows) > 0 {
-			limit := len(prov.Windows)
 			canToggle := prov.Kind == quota.KindAgy && len(prov.Windows) > 4
+			budget := len(prov.Windows)
 			if canToggle && !st.agyExpanded {
-				limit = 4
+				budget = 4
 			}
-			for i := 0; i < limit; i++ {
-				a.quotaWindowBar(prov.Windows[i])
-			}
+			now := time.Now()
+			groups := quotaWindowGroups(prov.Windows)
+			ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+				for _, g := range groups {
+					if budget <= 0 {
+						break
+					}
+					if len(g.Windows) > budget {
+						g.Windows = g.Windows[:budget]
+						g.Tags = g.Tags[:budget]
+					}
+					budget -= len(g.Windows)
+					a.quotaWindowGroupView(g, now)
+				}
+			})
 			if canToggle {
 				toggleLabel := fmt.Sprintf(t("展开全部 %d 项", "Show all %d"), len(prov.Windows))
 				if st.agyExpanded {
@@ -689,26 +701,266 @@ func (a *App) quotaProviderCard(st *quotaUIState, prov quota.ProviderSnapshot) {
 	})
 }
 
-func (a *App) quotaWindowBar(w quota.QuotaWindow) {
+type quotaWindowGroup struct {
+	Title   string
+	Windows []quota.QuotaWindow
+	Tags    []string
+}
+
+func quotaGroupTitle(raw string) string {
+	title := strings.TrimSpace(raw)
+	if len(title) >= len(" models") && strings.EqualFold(title[len(title)-len(" models"):], " models") {
+		title = strings.TrimSpace(title[:len(title)-len(" models")])
+	}
+	return title
+}
+
+func quotaWindowGroups(ws []quota.QuotaWindow) []quotaWindowGroup {
+	var groups []quotaWindowGroup
+	for _, w := range ws {
+		title := ""
+		tag := w.Label
+		if idx := strings.LastIndex(w.Label, " · "); idx >= 0 {
+			title = quotaGroupTitle(w.Label[:idx])
+			tag = strings.TrimSpace(w.Label[idx+len(" · "):])
+		}
+		if len(groups) > 0 && groups[len(groups)-1].Title == title {
+			g := &groups[len(groups)-1]
+			g.Windows = append(g.Windows, w)
+			g.Tags = append(g.Tags, tag)
+			continue
+		}
+		groups = append(groups, quotaWindowGroup{
+			Title:   title,
+			Windows: []quota.QuotaWindow{w},
+			Tags:    []string{tag},
+		})
+	}
+	return groups
+}
+
+func quotaWindowSpan(tag string) time.Duration {
+	head := strings.ToLower(strings.TrimSpace(tag))
+	if sp := strings.IndexByte(head, ' '); sp >= 0 {
+		head = head[:sp]
+	}
+	if len(head) < 2 {
+		return 0
+	}
+	unit := head[len(head)-1]
+	n, err := strconv.Atoi(head[:len(head)-1])
+	if err != nil || n <= 0 {
+		return 0
+	}
+	switch unit {
+	case 'h':
+		return time.Duration(n) * time.Hour
+	case 'd':
+		return time.Duration(n) * 24 * time.Hour
+	default:
+		return 0
+	}
+}
+
+func quotaWindowPace(w quota.QuotaWindow, tag string, now time.Time) (float64, bool) {
+	span := quotaWindowSpan(tag)
+	if span <= 0 || w.ResetAt <= 0 {
+		return 0, false
+	}
+	remaining := time.Unix(w.ResetAt, 0).Sub(now)
+	if remaining <= 0 {
+		return 0, false
+	}
+	pace := 1 - float64(remaining)/float64(span)
+	if pace < 0 {
+		pace = 0
+	} else if pace > 1 {
+		pace = 1
+	}
+	return pace, true
+}
+
+func quotaResetShort(resetAt int64, now time.Time) string {
+	if resetAt <= 0 {
+		return ""
+	}
+	d := time.Unix(resetAt, 0).Sub(now)
+	if d <= 0 {
+		return t("即将重置", "soon")
+	}
+	if d < time.Minute {
+		return "<1m"
+	}
+	totalMins := int(d.Minutes())
+	days := totalMins / (60 * 24)
+	hours := (totalMins % (60 * 24)) / 60
+	mins := totalMins % 60
+	if days >= 1 {
+		if hours > 0 {
+			return fmt.Sprintf("%dd %dh", days, hours)
+		}
+		return fmt.Sprintf("%dd", days)
+	}
+	if hours >= 1 {
+		return fmt.Sprintf("%dh %dm", hours, mins)
+	}
+	return fmt.Sprintf("%dm", mins)
+}
+
+func (a *App) quotaWindowGroupView(g quotaWindowGroup, now time.Time) {
+	p := a.palette
+	allUnused := len(g.Windows) > 0
+	for _, w := range g.Windows {
+		if w.UsedPercent != 0 || w.ResetAt > 0 {
+			allUnused = false
+			break
+		}
+	}
+	if allUnused {
+		bg, edge := quotaTileColors(p, quotaLevelNormal)
+		title := g.Title
+		if title == "" {
+			title = t("其他", "Other")
+		}
+		parts := make([]string, 0, len(g.Windows))
+		for i := range g.Windows {
+			parts = append(parts, quotaWindowDisplayLabel(g.Tags[i])+" 0%")
+		}
+		summary := strings.Join(parts, " · ") + "  " + t("未使用", "Unused")
+		ui.Row().Style(style.Width(style.Fill), style.Height(34), style.Radius(10), style.Padding(0, 12), style.Align(style.Center), style.Gap(10), style.Background(bg), style.BorderWidth(1), style.BorderColor(edge)).Children(func() {
+			ui.Text(title).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(p.Muted), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+			ui.Text(summary).Style(style.FontSize(10.5), style.TextColor(p.Muted), style.NoShrink(true))
+		})
+		return
+	}
+
+	ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+		if g.Title != "" {
+			ui.Text(g.Title).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(p.Muted), style.LetterSpacing(0.2))
+		}
+		for i := 0; i < len(g.Windows); i += 2 {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+				a.quotaWindowTile(g.Windows[i], g.Tags[i], now)
+				if i+1 < len(g.Windows) {
+					a.quotaWindowTile(g.Windows[i+1], g.Tags[i+1], now)
+				} else {
+					ui.Box().Style(style.Grow(1), style.Basis(0))
+				}
+			})
+		}
+	})
+}
+
+func (a *App) quotaWindowTile(w quota.QuotaWindow, tag string, now time.Time) {
 	p := a.palette
 	pct := w.UsedPercent
-	barColor := quotaLevelColor(p, pct)
-	resetStr := quota.FormatReset(w.ResetAt, time.Now(), isChinese())
-	displayLabel := quotaWindowDisplayLabel(w.Label)
-
-	col := ui.Column().Style(style.Width(style.Fill), style.Gap(4))
-	if w.Detail != "" {
-		col.Tooltip(w.Detail)
+	unused := pct == 0 && w.ResetAt <= 0
+	lv := quotaLevel(pct)
+	bg, edge := quotaTileColors(p, lv)
+	tone := quotaToneColor(p, lv)
+	num := p.Ink
+	switch {
+	case unused:
+		num = p.Muted
+	case lv != quotaLevelNormal:
+		num = quotaToneInk(p, lv)
 	}
-	col.Children(func() {
+	trackAlpha := float32(0.075)
+	if p.Dark {
+		trackAlpha = 0.12
+	}
+	track := mixColor(bg, p.Ink, trackAlpha)
+	pace, hasPace := quotaWindowPace(w, tag, now)
+
+	tile := ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(11, 12), style.Radius(12), style.Gap(7), style.Background(bg), style.BorderWidth(1), style.BorderColor(edge))
+	if w.Detail != "" {
+		tile.Tooltip(w.Detail)
+	}
+	tile.Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
-			ui.Text(displayLabel).Style(style.FontSize(11.5), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
-			if resetStr != "" {
-				ui.Text(resetStr).Style(style.FontSize(10.5), style.TextColor(p.Muted), style.NoShrink(true))
+			if lv != quotaLevelNormal {
+				ui.Box().Style(style.Width(5), style.Height(5), style.Radius(2.5), style.Background(tone), style.NoShrink(true))
 			}
-			ui.Textf("%.0f%%", pct).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(quotaInk(p, barColor)), style.NoShrink(true))
+			ui.Text(quotaWindowDisplayLabel(tag)).Style(style.FontSize(11), style.TextColor(p.Muted), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+			switch {
+			case unused:
+				ui.Text(t("未使用", "Unused")).Style(style.FontSize(10.5), style.TextColor(p.Muted), style.NoShrink(true))
+			case w.ResetAt > 0:
+				short := quotaResetShort(w.ResetAt, now)
+				full := quota.FormatReset(w.ResetAt, now, isChinese())
+				resetRow := ui.Row().Style(style.Gap(3), style.Align(style.Center), style.NoShrink(true))
+				if full != "" {
+					resetRow.Tooltip(full)
+				}
+				resetRow.Children(func() {
+					if svg := Chrome("clock"); svg != nil {
+						ui.Icon(svg).Style(style.Width(10), style.Height(10), style.TextColor(p.Muted))
+					}
+					ui.Text(short).Style(style.FontSize(10.5), style.TextColor(p.Muted))
+				})
+			}
 		})
-		a.quotaProgressBar(pct, barColor)
+
+		ui.Spans([]ui.Span{
+			{Text: fmt.Sprintf("%.0f", pct), Style: style.Of(style.FontSize(22), style.FontWeight(600), style.LetterSpacing(-0.44), style.TextColor(num))},
+			{Text: "%", Style: style.Of(style.FontSize(13), style.FontWeight(500), style.TextColor(hexaAlpha(num, 0.7)))},
+			{Text: " " + t("已用", "used"), Style: style.Of(style.FontSize(10), style.FontWeight(400), style.TextColor(p.Muted))},
+		})
+
+		a.quotaTileBar(pct, tone, track, bg, pace, hasPace)
+	})
+}
+
+func (a *App) quotaTileBar(pct float64, fill, track, halo style.Color, pace float64, hasPace bool) {
+	p := a.palette
+	ratio := float32(math.Max(0, math.Min(100, pct)) / 100.0)
+	tickColor := hexa(0x1F2329, 0.32)
+	if p.Dark {
+		tickColor = hexa(0xE8E8EA, 0.38)
+	}
+	bar := ui.Box().Style(style.Width(style.Fill), style.Height(10))
+	if hasPace {
+		state := t("正常", "on pace")
+		if pct > pace*100 {
+			state = t("偏快", "ahead of pace")
+		}
+		bar.Tooltip(fmt.Sprintf(t("时间已过 %.0f%% · 已用 %.0f%%（%s）", "%.0f%% of window elapsed · %.0f%% used (%s)"), pace*100, pct, state))
+	}
+	bar.Draw(func(pt *ui.Painter, r ui.Rect) {
+		const barH float32 = 5
+		barR := ui.Rect{X: r.X, Y: r.Y + (r.H-barH)/2, W: r.W, H: barH}
+		rad := barH / 2
+		pt.Fill(barR, track, rad)
+		if ratio > 0 {
+			fw := barR.W * ratio
+			if fw < barR.H {
+				fw = barR.H
+			}
+			if fw > barR.W {
+				fw = barR.W
+			}
+			pt.Fill(ui.Rect{X: barR.X, Y: barR.Y, W: fw, H: barR.H}, fill, rad)
+		}
+		if hasPace {
+			cx := r.X + r.W*float32(pace)
+			hx := cx - 2
+			if hx < r.X {
+				hx = r.X
+			}
+			if hx+4 > r.X+r.W {
+				hx = r.X + r.W - 4
+			}
+			pt.Fill(ui.Rect{X: hx, Y: r.Y, W: 4, H: r.H}, halo, 2)
+
+			tx := cx - 1
+			if tx < r.X {
+				tx = r.X
+			}
+			if tx+2 > r.X+r.W {
+				tx = r.X + r.W - 2
+			}
+			pt.Fill(ui.Rect{X: tx, Y: r.Y, W: 2, H: r.H}, tickColor, 1)
+		}
 	})
 }
 
@@ -716,7 +968,6 @@ func (a *App) quotaProgressBar(pct float64, fill style.Color) {
 	p := a.palette
 	track := quotaTrackColor(p)
 	ratio := float32(math.Max(0, math.Min(100, pct)) / 100.0)
-	lightEnd := mixColor(fill, style.RGB(255, 255, 255), 0.18)
 	ui.Box().Style(style.Width(style.Fill), style.Height(5)).Draw(func(pt *ui.Painter, r ui.Rect) {
 		rad := r.H / 2
 		pt.Fill(r, track, rad)
@@ -730,13 +981,7 @@ func (a *App) quotaProgressBar(pct float64, fill style.Color) {
 		if fw > r.W {
 			fw = r.W
 		}
-		fr := ui.Rect{X: r.X, Y: r.Y, W: fw, H: r.H}
-		pt.FillGradient(fr, ui.LinearGradient{
-			From:  fill,
-			To:    lightEnd,
-			Angle: 90,
-			Oklab: true,
-		}, rad)
+		pt.Fill(ui.Rect{X: r.X, Y: r.Y, W: fw, H: r.H}, fill, rad)
 	})
 }
 
@@ -776,7 +1021,7 @@ func (a *App) quotaPeriodTabs(st *quotaUIState, prov quota.ProviderSnapshot) {
 			}
 			ink := p.Muted
 			if on {
-				ink = quotaInk(p, p.Brand)
+				ink = quotaToneInk(p, quotaLevelNormal)
 			}
 			btn.Children(func() {
 				txt := ui.Text(lbl).Style(style.FontSize(10.5), style.TextColor(ink))
@@ -918,7 +1163,7 @@ func (a *App) quotaCustomSection(st *quotaUIState, cards []quota.ProviderSnapsho
 
 func (a *App) quotaCustomCard(st *quotaUIState, src quota.CustomSource, card quota.ProviderSnapshot) {
 	p := a.palette
-	box := ui.Column().Style(style.Width(style.Fill), style.Padding(12, 15), style.Radius(16), style.Gap(9), style.Background(statusCardColor(p)))
+	box := ui.Column().Style(quotaCardStyle(p))
 	hovered := hoverSignal(box)
 	box.Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
@@ -933,7 +1178,7 @@ func (a *App) quotaCustomCard(st *quotaUIState, src quota.CustomSource, card quo
 					if src.Protocol == quota.KindAPIKey {
 						proto = "API Key"
 					}
-					a.quotaPill(proto, p.Chip, p.Muted)
+					a.quotaPill(proto, p.Muted, p.Muted)
 				})
 				if card.Subtitle != "" {
 					ui.Text(card.Subtitle).Style(style.FontSize(10), style.TextColor(p.Faint), style.SingleLine(true), style.Ellipsis("…"))
@@ -1328,23 +1573,145 @@ func (a *App) quotaInputField(label, placeholder string, value *string, password
 	})
 }
 
-func (a *App) quotaPill(label string, bg, fg style.Color) {
-	ui.Row().Style(style.Height(19), style.Padding(0, 7), style.Radius(10), style.Background(bg), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-		ui.Text(label).Style(style.FontSize(9.5), style.FontWeight(500), style.TextColor(fg))
-	})
-}
+const (
+	quotaLevelNormal = iota
+	quotaLevelWarning
+	quotaLevelCritical
+)
 
-func (a *App) quotaPillTooltip(label string, bg, fg style.Color, tip string) {
-	ui.Row().Style(style.Height(19), style.Padding(0, 7), style.Radius(10), style.Background(bg), style.Align(style.Center), style.NoShrink(true)).Tooltip(tip).Children(func() {
-		ui.Text(label).Style(style.FontSize(9.5), style.FontWeight(500), style.TextColor(fg))
-	})
-}
-
-func quotaInk(p Palette, c style.Color) style.Color {
-	if p.Dark {
-		return mixColor(c, hex(0xffffff), 0.22)
+func quotaLevel(pct float64) int {
+	switch {
+	case pct >= quotaCritical:
+		return quotaLevelCritical
+	case pct >= quotaWarning:
+		return quotaLevelWarning
+	default:
+		return quotaLevelNormal
 	}
-	return mixColor(c, hex(0), 0.20)
+}
+
+func quotaToneColor(p Palette, level int) style.Color {
+	switch level {
+	case quotaLevelCritical:
+		if p.Dark {
+			return hex(0xEE8B83)
+		}
+		return hex(0xE57A72)
+	case quotaLevelWarning:
+		if p.Dark {
+			return hex(0xE6B066)
+		}
+		return hex(0xE2A651)
+	default:
+		if p.Dark {
+			return hex(0x6FBAB1)
+		}
+		return hex(0x5FA8A0)
+	}
+}
+
+func quotaToneInk(p Palette, level int) style.Color {
+	switch level {
+	case quotaLevelCritical:
+		if p.Dark {
+			return hex(0xF29C95)
+		}
+		return hex(0xC24E46)
+	case quotaLevelWarning:
+		if p.Dark {
+			return hex(0xEBBE7D)
+		}
+		return hex(0xA8701F)
+	default:
+		if p.Dark {
+			return hex(0x92D1C9)
+		}
+		return hex(0x3C7E77)
+	}
+}
+
+func quotaTileColors(p Palette, level int) (bg, edge style.Color) {
+	if level == quotaLevelNormal {
+		if p.Dark {
+			return mixColor(statusCardColor(p), hex(0xFFFFFF), 0.035), hexa(0xFFFFFF, 0.04)
+		}
+		return hex(0xF6F7F9), hexa(0x0F172A, 0.035)
+	}
+	tone := quotaToneColor(p, level)
+	amt := float32(0.10)
+	if p.Dark {
+		amt = 0.11
+	}
+	return mixColor(statusCardColor(p), tone, amt), hexaAlpha(tone, 0.14)
+}
+
+func quotaCardStyle(p Palette) style.Attr {
+	edge := hexa(0x0F172A, 0.05)
+	if p.Dark {
+		edge = hexa(0xFFFFFF, 0.06)
+	}
+	base := style.Of(
+		style.Width(style.Fill),
+		style.Padding(14, 16),
+		style.Radius(16),
+		style.Gap(12),
+		style.Background(statusCardColor(p)),
+		style.BorderWidth(1),
+		style.BorderColor(edge),
+	)
+	if p.Dark {
+		return base
+	}
+	return style.Of(
+		base,
+		style.Shadow(
+			style.BoxShadow{X: 0, Y: 1, Blur: 2, Color: hexa(0x0F172A, 0.04)},
+			style.BoxShadow{X: 0, Y: 6, Blur: 16, Spread: -6, Color: hexa(0x0F172A, 0.06)},
+		),
+	)
+}
+
+func quotaMarkChip(p Palette, kind string) {
+	c := agentColor(p, agentsession.AgentKind(kind))
+	bgAlpha, edgeAlpha := float32(0.10), float32(0.16)
+	if p.Dark {
+		bgAlpha, edgeAlpha = 0.13, 0.22
+	}
+	ui.Box().Style(
+		style.Width(28),
+		style.Height(28),
+		style.Radius(8),
+		style.NoShrink(true),
+		style.Background(hexaAlpha(c, bgAlpha)),
+		style.BorderWidth(1),
+		style.BorderColor(hexaAlpha(c, edgeAlpha)),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+	).Children(func() {
+		AgentMark(kind, 16, c)
+	})
+}
+
+func (a *App) quotaPill(label string, tone, fg style.Color) {
+	p := a.palette
+	bgAlpha, edgeAlpha := float32(0.10), float32(0.18)
+	if p.Dark {
+		bgAlpha, edgeAlpha = 0.12, 0.22
+	}
+	ui.Row().Style(style.Height(18), style.Padding(0, 7), style.Radius(9), style.Background(hexaAlpha(tone, bgAlpha)), style.BorderWidth(1), style.BorderColor(hexaAlpha(tone, edgeAlpha)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		ui.Text(label).Style(style.FontSize(10), style.FontWeight(550), style.TextColor(fg))
+	})
+}
+
+func (a *App) quotaPillTooltip(label string, tone, fg style.Color, tip string) {
+	p := a.palette
+	bgAlpha, edgeAlpha := float32(0.10), float32(0.18)
+	if p.Dark {
+		bgAlpha, edgeAlpha = 0.12, 0.22
+	}
+	ui.Row().Style(style.Height(18), style.Padding(0, 7), style.Radius(9), style.Background(hexaAlpha(tone, bgAlpha)), style.BorderWidth(1), style.BorderColor(hexaAlpha(tone, edgeAlpha)), style.Align(style.Center), style.NoShrink(true)).Tooltip(tip).Children(func() {
+		ui.Text(label).Style(style.FontSize(10), style.FontWeight(550), style.TextColor(fg))
+	})
 }
 
 // Hairline is translucent. Blend two opaque surfaces for the painted track.
@@ -1356,26 +1723,19 @@ func quotaTrackColor(p Palette) style.Color {
 }
 
 func quotaLevelColor(p Palette, pct float64) style.Color {
-	switch {
-	case pct >= quotaCritical:
-		return p.Red
-	case pct >= quotaWarning:
-		return p.Amber
-	default:
-		return p.Brand
-	}
+	return quotaToneColor(p, quotaLevel(pct))
 }
 
 func quotaWindowDisplayLabel(raw string) string {
 	switch strings.ToLower(raw) {
 	case "5h":
-		return t("5 小时窗口", "5-hour window")
+		return t("5 小时", "5-hour")
 	case "7d":
-		return t("7 天周限额", "7-day weekly")
+		return t("本周", "Weekly")
 	case "7d sonnet":
-		return t("7 天 · Sonnet", "7-day · Sonnet")
+		return t("本周 · Sonnet", "Weekly · Sonnet")
 	case "7d opus":
-		return t("7 天 · Opus", "7-day · Opus")
+		return t("本周 · Opus", "Weekly · Opus")
 	default:
 		return raw
 	}

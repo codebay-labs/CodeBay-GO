@@ -294,3 +294,105 @@ func TestQuotaRingProgress(t *testing.T) {
 		}
 	}
 }
+
+func TestQuotaWindowGroups(tst *testing.T) {
+	agy := []quota.QuotaWindow{
+		{Label: "Gemini Models · 5h", UsedPercent: 18},
+		{Label: "Gemini Models · 7d", UsedPercent: 76},
+		{Label: "Claude and GPT models · 5h", UsedPercent: 0},
+		{Label: "Claude and GPT models · 7d", UsedPercent: 0},
+	}
+	groups := quotaWindowGroups(agy)
+	if len(groups) != 2 {
+		tst.Fatalf("len(groups) = %d, want 2: %+v", len(groups), groups)
+	}
+	if groups[0].Title != "Gemini" || len(groups[0].Tags) != 2 || groups[0].Tags[0] != "5h" || groups[0].Tags[1] != "7d" {
+		tst.Fatalf("unexpected group[0]: %+v", groups[0])
+	}
+	if groups[1].Title != "Claude and GPT" || len(groups[1].Tags) != 2 || groups[1].Tags[0] != "5h" || groups[1].Tags[1] != "7d" {
+		tst.Fatalf("unexpected group[1]: %+v", groups[1])
+	}
+	if got := quotaWindowDisplayLabel("5h"); got != t("5 小时", "5-hour") {
+		tst.Fatalf("quotaWindowDisplayLabel(5h) = %q", got)
+	}
+
+	plain := quotaWindowGroups([]quota.QuotaWindow{{Label: "5h"}, {Label: "7d"}})
+	if len(plain) != 1 || plain[0].Title != "" || len(plain[0].Tags) != 2 {
+		tst.Fatalf("unexpected plain groups: %+v", plain)
+	}
+}
+
+func TestQuotaWindowPace(t *testing.T) {
+	now := time.Date(2026, 12, 21, 13, 0, 0, 0, time.UTC)
+
+	p5, ok := quotaWindowPace(quota.QuotaWindow{ResetAt: now.Add(2 * time.Hour).Unix()}, "5h", now)
+	if !ok || p5 < 0.599 || p5 > 0.601 {
+		t.Fatalf("5h pace = %v (ok=%t), want ~0.6", p5, ok)
+	}
+
+	want7 := 30.0 / 168.0
+	p7, ok := quotaWindowPace(quota.QuotaWindow{ResetAt: now.Add(5*24*time.Hour + 18*time.Hour).Unix()}, "7d", now)
+	if !ok || p7 < want7-1e-3 || p7 > want7+1e-3 {
+		t.Fatalf("7d pace = %v (ok=%t), want ~%v", p7, ok, want7)
+	}
+
+	if _, ok := quotaWindowPace(quota.QuotaWindow{ResetAt: now.Add(time.Hour).Unix()}, "foo", now); ok {
+		t.Fatalf("expected unknown tag to return ok=false")
+	}
+	if _, ok := quotaWindowPace(quota.QuotaWindow{ResetAt: 0}, "5h", now); ok {
+		t.Fatalf("expected zero resetAt to return ok=false")
+	}
+
+	if got := quotaResetShort(now.Add(5*24*time.Hour+18*time.Hour).Unix(), now); got != "5d 18h" {
+		t.Fatalf("quotaResetShort(5d18h) = %q", got)
+	}
+	if got := quotaResetShort(now.Add(2*time.Hour+30*time.Second).Unix(), now); got != "2h 0m" {
+		t.Fatalf("quotaResetShort(2h30s) = %q", got)
+	}
+	if got := quotaResetShort(0, now); got != "" {
+		t.Fatalf("quotaResetShort(0) = %q", got)
+	}
+}
+
+func TestQuotaPopoverTilesAndUnusedGroup(tst *testing.T) {
+	settingsTestHome(tst)
+	a := New()
+	a.palette = Light()
+	st := a.quotaState()
+	st.open = true
+	st.sources = nil
+	now := time.Now()
+	st.snapshots[""] = quota.SnapshotResult{
+		UpdatedAt: now.Unix(),
+		Providers: []quota.ProviderSnapshot{
+			{
+				ID: quota.KindCodex, Kind: quota.KindCodex, Name: "Codex", Plan: "Plus", Status: quota.StatusOK,
+				Windows: []quota.QuotaWindow{
+					{Label: "5h", UsedPercent: 98, ResetAt: now.Add(2 * time.Hour).Unix()},
+					{Label: "7d", UsedPercent: 46, ResetAt: now.Add(5 * 24 * time.Hour).Unix()},
+				},
+			},
+			{
+				ID: quota.KindAgy, Kind: quota.KindAgy, Name: "Antigravity", Status: quota.StatusOK,
+				Windows: []quota.QuotaWindow{
+					{Label: "Gemini Models · 5h", UsedPercent: 18, ResetAt: now.Add(2 * time.Hour).Unix()},
+					{Label: "Gemini Models · 7d", UsedPercent: 76, ResetAt: now.Add(4 * 24 * time.Hour).Unix()},
+					{Label: "Claude and GPT models · 5h", UsedPercent: 0, ResetAt: 0},
+					{Label: "Claude and GPT models · 7d", UsedPercent: 0, ResetAt: 0},
+				},
+			},
+		},
+	}
+
+	tt := ui.NewTester(func() { a.quotaPopover() }, 800, 650)
+	tt.Frame()
+	joined := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{"98%", "46%", "18%", "Gemini", t("未使用", "Unused")} {
+		if !strings.Contains(joined, want) {
+			tst.Errorf("missing %q in texts:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "Gemini Models") {
+		tst.Errorf("expected Gemini Models suffix stripped, got:\n%s", joined)
+	}
+}

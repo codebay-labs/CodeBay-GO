@@ -27,11 +27,14 @@ import (
 // platform is the state that lives outside the window: the tray, the quit
 // flag and the failed exits already reported. Main thread only.
 var platform struct {
-	win      *mygo.Window
-	tray     *mygo.Tray
-	quitting bool
-	notified map[string]bool
-	menuSig  string
+	win          *mygo.Window
+	tray         *mygo.Tray
+	trayFlyout   *mygo.Window
+	trayClosedAt time.Time
+	trayTitle    string
+	quitting     bool
+	notified     map[string]bool
+	menuSig      string
 	// notifyOK is whether this build may post at all; asking mygo before the app
 	// is running panics, so the answer is taken once, at setup.
 	notifyOK bool
@@ -106,6 +109,7 @@ func (a *App) SetupPlatform() {
 			return
 		}
 		platform.quitting = true
+		a.closeTrayFlyout()
 		// What was in front is saved per project, as identifiers only: the
 		// next launch reopens it without ever touching a buffer.
 		a.captureWorkspace(a.activeProject)
@@ -210,6 +214,8 @@ func (a *App) toggleAppearance() {
 	a.applyTerminalTheme()
 	a.applyWindowBackground()
 	a.applySettingsBackground()
+	a.applyTrayFlyoutBackground()
+	a.refreshTrayFlyout()
 	if a.settingsShown && a.settingsWin != nil {
 		a.settingsWin.Invalidate()
 	}
@@ -348,21 +354,28 @@ type trayTab struct {
 }
 
 func (a *App) installTray() {
-	tabs := a.runs.List()
-	tray, err := mygo.NewTray(mygo.TrayOptions{
+	opts := mygo.TrayOptions{
 		ID:             "codebay-go",
 		Icon:           trayIconPNG(),
 		IconIsTemplate: true,
 		ToolTip:        Name,
-		Menu:           mygo.NewMenu(a.trayMenu(tabs)),
-	})
+	}
+	if runtime.GOOS == "linux" {
+		opts.Menu = mygo.NewMenu(a.trayLinuxMenu())
+	}
+	tray, err := mygo.NewTray(opts)
 	if err != nil {
 		log.Println(t("托盘：", "Tray: "), err)
 		return
 	}
 	platform.tray = tray
-	platform.menuSig = traySignature(tabs, a.activeTab)
-	tray.OnClick(a.showWindow)
+	platform.trayTitle = ""
+	platform.menuSig = a.trayFlyoutSignature()
+	if runtime.GOOS != "linux" {
+		tray.OnClick(a.toggleTrayFlyout)
+		tray.OnRightClick(a.showTrayContextMenu)
+	}
+	a.syncTrayIndicators()
 }
 
 func (a *App) trayMenu(tabs []*Tab) []*mygo.MenuItem {
@@ -625,14 +638,7 @@ func (a *App) syncPlatform() {
 				fmt.Sprintf(t("%s 退出码 %d", "%s exited with code %d"), trayLabel(tab), code), tab.ID)
 		}
 	}
-	sig := traySignature(tabs, a.activeTab)
-	if sig == platform.menuSig {
-		return
-	}
-	platform.menuSig = sig
-	if platform.tray != nil {
-		platform.tray.SetMenu(mygo.NewMenu(a.trayMenu(tabs)))
-	}
+	a.syncTrayIndicators()
 }
 
 // isWindowForeground reports whether the user is currently looking at the app

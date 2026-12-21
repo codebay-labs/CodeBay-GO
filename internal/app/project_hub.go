@@ -154,7 +154,7 @@ func (a *App) machineSidebarBody() {
 	machines := a.machines()
 	openMachine := func() { st.machineOpen = true; st.machineDraft = ""; st.machineError = "" }
 
-	a.collectionHeader("machine-remote", t("机器列表", "Machines"), fmt.Sprint(len(machines)), t("添加机器", "Add machine"), openMachine)
+	a.collectionHeader(workspace.Projects, t("机器列表", "Machines"), fmt.Sprint(len(machines)), t("添加机器", "Add machine"), openMachine)
 	a.railSearchWell(t("搜索机器…", "Search machines…"), &st.machineSearch, nil, nil)
 	query := strings.ToLower(strings.TrimSpace(st.machineSearch))
 	ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.Padding(6, 10, 12, 10), style.Gap(2)).Children(func() {

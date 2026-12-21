@@ -396,21 +396,52 @@ func TestChannelsMentionMenuKeyboard(t *testing.T) {
 		t.Fatalf("after KeyDown mentionIdx = %d, want 1", state.channels.mentionIdx)
 	}
 
-	// Enter confirms 2nd member as structured chip and clears '@'.
+	// Enter replaces the query with an inline mention.
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	if got := *state.channels.draftPtr(topic.ID); got != "" {
-		t.Fatalf("after Enter draft = %q, want empty", got)
+	if got := *state.channels.draftPtr(topic.ID); got != "@"+secondMember.Label()+" " {
+		t.Fatalf("after Enter draft = %q, want inline mention", got)
 	}
 	if !state.hasChannelDraftMention(topic.ID, secondMember.ID) {
 		t.Fatalf("expected 2nd member (%s) to be selected as mention chip, got %v", secondMember.ID, state.channels.draftMentions[topic.ID])
 	}
 
-	// Backspace on empty draft removes the last mention chip.
+	// Backspace removes the inline mention and its separator.
 	tt.Key(0, ui.KeyBackspace)
 	tt.Frame()
 	if state.hasChannelDraftMention(topic.ID, secondMember.ID) {
 		t.Fatalf("expected Backspace to remove mention chip, still have %v", state.channels.draftMentions[topic.ID])
+	}
+	if got := *state.channels.draftPtr(topic.ID); got != "" {
+		t.Fatalf("leftover mention: %q", got)
+	}
+	tt.Type("请复核")
+	tt.Frame()
+	tt.Key(0, ui.KeyLeft)
+	tt.Key(0, ui.KeyLeft)
+	tt.Type("@")
+	tt.Frame()
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	first := loadedCh.Members[0]
+	if got, want := *state.channels.draftPtr(topic.ID), "请@"+first.Label()+" 复核"; got != want {
+		t.Fatalf("mid-text completion = %q, want %q", got, want)
+	}
+	tt.Key(0, ui.KeyRight)
+	tt.Key(0, ui.KeyRight)
+	tt.Type(" @")
+	tt.Frame()
+	tt.Key(0, ui.KeyDown)
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if !state.hasChannelDraftMention(topic.ID, first.ID) || !state.hasChannelDraftMention(topic.ID, secondMember.ID) {
+		t.Fatalf("missing recipients: %q", *state.channels.draftPtr(topic.ID))
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Key(0, ui.KeyBackspace)
+	tt.Frame()
+	if len(state.channels.draftMentions[topic.ID]) != 0 {
+		t.Fatal("cleared draft retained recipients")
 	}
 	_ = m2
 
@@ -516,7 +547,7 @@ func TestChannelsSmartNewTopicByAgent(t *testing.T) {
 
 	// 2. Mention @Mac and send first message -> topic auto-created & prompt asks @Mac for [[topic:...]].
 	state.addChannelDraftMention(curTop.ID, macM.ID)
-	*state.channels.draftPtr(curTop.ID) = "帮我排查一下测试库订单为什么超时"
+	*state.channels.draftPtr(curTop.ID) += "帮我排查一下测试库订单为什么超时"
 	state.sendChannelDraft(ch.ID, curTop.ID)
 
 	if len(drv.turns) != 1 {

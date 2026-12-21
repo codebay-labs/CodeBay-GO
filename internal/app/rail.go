@@ -18,6 +18,7 @@ import (
 )
 
 const sessionsShown = 12
+const drawerMarkSize float32 = 20
 
 // card is the shell the main workspace+dock column wears: a floating rounded
 // panel over the neutral canvas, with a crisp edge and soft lift.
@@ -87,7 +88,7 @@ func (a *App) railToolButton(name string, width, height, radius, glyph float32, 
 func (a *App) activityRail() {
 	watchUI(func() string {
 		_, pending := a.pendingApprovalSummary()
-		return fmt.Sprintf("%t|%d|%d|%d|%d|%d|%d|%t", a.railCollapsed, a.mode(), pending, a.agentRunningCount(), a.channelPendingApprovalCount(), a.channelRunningCount(), a.wbChangeCount(), a.palette.Dark)
+		return fmt.Sprintf("%t|%d|%d|%d|%d|%d|%d|%t|%s", a.railCollapsed, a.mode(), pending, a.agentRunningCount(), a.channelPendingApprovalCount(), a.channelRunningCount(), a.wbChangeCount(), a.palette.Dark, a.channelIcon().id)
 	}, func(string) { a.activityRailView() })
 }
 
@@ -126,10 +127,30 @@ func (a *App) activityRailView() {
 	a.projectDialogs()
 }
 
+// Use the same artwork in the activity rail and its drawer headings.
+func (a *App) modeGlyph(mode workspace.Mode, colour style.Color, size float32) {
+	var icon string
+	switch mode {
+	case workspace.Channels:
+		watchUI(a.channelIcon, func(icon *channelIconStyle) {
+			ui.Image(icon.svg()).Style(style.Width(size), style.Height(size))
+		})
+		return
+	case workspace.Projects:
+		icon = "project-grid"
+	case workspace.Code:
+		icon = "code"
+	case workspace.Git:
+		icon = "git-branch"
+	default:
+		return
+	}
+	ui.Icon(Chrome(icon)).Style(style.Width(size), style.Height(size), style.TextColor(colour))
+}
+
 // Keep mode names accessible without putting captions under the icons.
 func (a *App) modeButtons() {
 	p := a.palette
-	icons := []string{"channel-home", "code", "git-branch", "folder"}
 	labels := []string{t("频道", "Channels"), t("编辑器", "Editor"), "Git", t("项目管理", "Projects")}
 	tips := []string{t("频道协作", "Channels"), t("代码编辑器", "Code editor"), t("Git 工作台", "Git workbench"), t("项目管理", "Projects")}
 	_, pendingApprovals := a.pendingApprovalSummary()
@@ -161,31 +182,27 @@ func (a *App) modeButtons() {
 
 			switch {
 			case on:
-				button.Style(style.Background(hexaAlpha(p.Brand, 0.12)))
+				accent := p.Brand
+				if mode == workspace.Channels {
+					accent = hex(a.channelIcon().middle)
+				}
+				button.Style(style.Background(hexaAlpha(accent, 0.12)))
 				colour = p.Brand
 			default:
 				button.Style(style.Hover(style.Background(p.RailHover)))
 			}
 			button.Children(func() {
-				if svg := Chrome(icons[i]); svg != nil {
-					if mode == workspace.Channels {
-						ui.Image(svg).Style(style.Width(26), style.Height(26))
-					} else {
-						ui.Icon(svg).Style(style.Width(railModeGlyph), style.Height(railModeGlyph), style.TextColor(colour))
-					}
+				size := railModeGlyph
+				if mode == workspace.Channels {
+					size = 24
 				}
+				a.modeGlyph(mode, colour, size)
 				if n := badges[i]; n > 0 {
 					fill, minw := p.Brand, float32(15)
 					if i == 2 || (i == 1 && pendingApprovals > 0) || (i == 0 && channelPending > 0) {
 						fill, minw = p.Amber, 16
 					}
-					badge := ui.Row().Style(style.Position(style.Absolute), style.Right(-4))
-					if mode == workspace.Channels {
-						// Leave the star at the top right visible.
-						badge.Style(style.Bottom(-4))
-					} else {
-						badge.Style(style.Top(-4))
-					}
+					badge := ui.Row().Style(style.Position(style.Absolute), style.Right(-4), style.Top(-4))
 					badge.Style(style.Height(16), style.MinWidth(minw), style.Padding(0, 4), style.Radius(8), style.Background(fill), style.BorderWidth(1.5), style.BorderColor(p.Rail), style.Justify(style.Center), style.Align(style.Center)).Children(func() {
 						ui.Text(fmt.Sprint(n)).Style(style.FontSize(8.5), style.FontWeight(style.Bold), style.TextColor(hex(0xFFFFFF)))
 					})
@@ -421,7 +438,7 @@ func (a *App) projectSwitchRow() {
 			// IDEA-style mark: the project's initial on a stable colour, so a
 			// glance tells projects apart in the switcher and in the list.
 			if hasProject {
-				a.projectMark(project, 20)
+				a.projectMark(project, drawerMarkSize)
 			} else if svg := Chrome("folder"); svg != nil {
 				ui.Icon(svg).Style(style.Width(14), style.Height(14), style.TextColor(p.DrawerFaint))
 			}
@@ -484,16 +501,21 @@ func (a *App) drawerAddButton(label string, run func()) {
 	addBtn.OnClick(run)
 }
 
-func (a *App) collectionHeader(icon, caption, pill, label string, run func()) {
+func (a *App) collectionHeader(mode workspace.Mode, caption, pill, label string, run func()) {
 	p := a.palette
-	pair := ideaProjectAvatars[3]
-	if icon == "channels" {
-		pair = ideaProjectAvatars[6]
-	}
 	ui.Row().Style(style.Height(46), style.Padding(2, 12, 0, 18), style.Gap(8), style.Align(style.Center)).Children(func() {
-		ui.Box().Style(style.Width(20), style.Height(20), style.Radius(5), style.Align(style.Center), style.Justify(style.Center), ui.GradientFill(ui.LinearGradient{From: pair[0], To: pair[1], Angle: 135})).Children(func() {
-			ui.Icon(Chrome(icon)).Style(style.Width(14), style.Height(14), style.TextColor(hex(0xFFFFFF)))
-		})
+		if mode == workspace.Channels {
+			watchUI(a.channelIcon, func(icon *channelIconStyle) {
+				drawerMark(drawerMarkSize, hexaAlpha(hex(icon.start), 0.14), hexaAlpha(hex(icon.end), 0.23)).Children(func() {
+					ui.Image(icon.svg()).Style(style.Width(15), style.Height(15))
+				})
+			})
+		} else {
+			pair := ideaProjectAvatars[3]
+			drawerMark(drawerMarkSize, pair[0], pair[1]).Children(func() {
+				a.modeGlyph(mode, hex(0xFFFFFF), 15)
+			})
+		}
 		ui.Text(caption).Style(style.FontSize(workspaceTitleFont), style.FontWeight(600), style.TextColor(p.Ink), style.MaxLines(1))
 		if pill != "" {
 			ui.Row().Style(style.Height(badgeHeight), style.Padding(0, 6), style.Radius(6), style.Background(hexaAlpha(p.Brand, 0.14)), style.Align(style.Center)).Children(func() {
@@ -630,6 +652,10 @@ var ideaProjectAvatars = [][2]style.Color{
 	{hex(0x5FAD65), hex(0x3D968B)},
 }
 
+func drawerMark(size float32, from, to style.Color) ui.Element {
+	return ui.Box().Style(style.Width(size), style.Height(size), style.Radius(size*0.25), style.Align(style.Center), style.Justify(style.Center), ui.GradientFill(ui.LinearGradient{From: from, To: to, Angle: 135}))
+}
+
 // projectMark is the project's IDEA-style avatar: its initial in white on the
 // diagonal gradient IDEA hashes the project onto, stable across launches.
 func (a *App) projectMark(project projects.Project, size float32) {
@@ -637,8 +663,7 @@ func (a *App) projectMark(project projects.Project, size float32) {
 	hash := fnv.New32a()
 	_, _ = hash.Write([]byte(project.ID))
 	pair := ideaProjectAvatars[int(hash.Sum32())%len(ideaProjectAvatars)]
-	tile := ui.Box().Style(style.Width(size), style.Height(size), style.Radius(size*0.25), style.Align(style.Center), style.Justify(style.Center))
-	tile.Style(ui.GradientFill(ui.LinearGradient{From: pair[0], To: pair[1], Angle: 135}))
+	tile := drawerMark(size, pair[0], pair[1])
 	tile.Children(func() {
 		ui.Text(letter).Style(style.FontSize(size*0.55), style.FontWeight(style.Bold), style.TextColor(hex(0xFFFFFF)))
 	})

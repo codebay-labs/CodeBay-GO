@@ -49,6 +49,8 @@ func (a *App) settingsGeneralPage(writeErr *string) {
 				a.settingsKbd("D")
 				ui.Text(t("一键切换", "to switch")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
 			})
+			ui.Box().Style(s.Height(1), s.Background(p.Hairline))
+			a.settingsChannelIcons(writeErr)
 		})
 	})
 

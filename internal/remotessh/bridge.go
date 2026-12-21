@@ -304,7 +304,7 @@ func (b *Bridge) ensureLink(ctx context.Context, host string) (*hostLink, error)
 		dial, cleanup, err := dialFn(ctx, host)
 		var link *hostLink
 		if err == nil {
-			link, err = openHostLink(host, dial, cleanup, b.handleRemoteEvent, b.onLinkDead)
+			link, err = openHostLink(ctx, host, dial, cleanup, b.handleRemoteEvent, b.onLinkDead)
 		}
 
 		b.mu.Lock()
@@ -433,6 +433,14 @@ func (b *Bridge) handleRemoteEvent(host, kind string, raw json.RawMessage) {
 		return
 	}
 	notifyInput := false
+	// A host subscription includes other clients' sessions and delayed events
+	// from replaced turns. Check ownership before touching the input queues.
+	b.mu.Lock()
+	sess := b.sessions[head.ID]
+	if sess == nil || sess.host != host || (head.Attempt != "" && head.Attempt != sess.attempt) {
+		b.mu.Unlock()
+		return
+	}
 	switch kind {
 	case protocol.EventAgentRequest:
 		var ev acpservice.RequestEvent
@@ -445,11 +453,7 @@ func (b *Bridge) handleRemoteEvent(host, kind string, raw json.RawMessage) {
 				Expires:    time.Now().Add(defaultRemoteInputTTL),
 				Permission: &reqCopy,
 			}
-			b.mu.Lock()
-			sess := b.ensureSessionLocked(ev.ID, host, topicID)
-			sess.attempt = ev.ChannelAttempt
 			sess.requests = upsertPendingInput(sess.requests, pi)
-			b.mu.Unlock()
 			notifyInput = true
 		}
 	case protocol.EventAgentElicit:
@@ -463,11 +467,7 @@ func (b *Bridge) handleRemoteEvent(host, kind string, raw json.RawMessage) {
 				Expires:   time.Now().Add(defaultRemoteInputTTL),
 				Question:  &qCopy,
 			}
-			b.mu.Lock()
-			sess := b.ensureSessionLocked(ev.ID, host, topicID)
-			sess.attempt = ev.ChannelAttempt
 			sess.elicitations = upsertPendingInput(sess.elicitations, pi)
-			b.mu.Unlock()
 			notifyInput = true
 		}
 	case protocol.EventChannelInputClosed:
@@ -475,40 +475,20 @@ func (b *Bridge) handleRemoteEvent(host, kind string, raw json.RawMessage) {
 			RequestID int64 `json:"request_id"`
 		}
 		if json.Unmarshal(raw, &ev) == nil {
-			b.mu.Lock()
-			if sess := b.sessions[head.ID]; sess != nil {
-				sess.requests = removePendingInput(sess.requests, ev.RequestID)
-				sess.elicitations = removePendingInput(sess.elicitations, ev.RequestID)
-			}
-			b.mu.Unlock()
+			sess.requests = removePendingInput(sess.requests, ev.RequestID)
+			sess.elicitations = removePendingInput(sess.elicitations, ev.RequestID)
 			notifyInput = true
 		}
-	case protocol.EventAgentStatus:
+	case protocol.EventAgentStatus, protocol.EventAgentExit:
 		var ev acpservice.StatusEvent
-		if json.Unmarshal(raw, &ev) == nil {
-			if ev.Status == acpservice.StatusReady || ev.Status == acpservice.StatusFailed || ev.Status == acpservice.StatusClosed {
-				b.mu.Lock()
-				if sess := b.sessions[head.ID]; sess != nil {
-					if len(sess.requests) > 0 || len(sess.elicitations) > 0 {
-						sess.requests = nil
-						sess.elicitations = nil
-						notifyInput = true
-					}
-				}
-				b.mu.Unlock()
-			}
+		if kind == protocol.EventAgentExit || (json.Unmarshal(raw, &ev) == nil &&
+			(ev.Status == acpservice.StatusReady || ev.Status == acpservice.StatusFailed || ev.Status == acpservice.StatusClosed)) {
+			notifyInput = len(sess.requests) > 0 || len(sess.elicitations) > 0
+			sess.requests = nil
+			sess.elicitations = nil
 		}
-	case protocol.EventAgentExit:
-		b.mu.Lock()
-		if sess := b.sessions[head.ID]; sess != nil {
-			if len(sess.requests) > 0 || len(sess.elicitations) > 0 {
-				sess.requests = nil
-				sess.elicitations = nil
-				notifyInput = true
-			}
-		}
-		b.mu.Unlock()
 	}
+	b.mu.Unlock()
 
 	if b.opts.OnEvent != nil {
 		b.opts.OnEvent(kind, raw)
@@ -557,6 +537,15 @@ func removePendingInput(list []acpservice.PendingInput, reqID int64) []acpservic
 	return out
 }
 
+// Only replace an absent or unusable session. A busy agent or a lost
+// response may still have work in progress.
+func missingRemoteSession(err error) bool {
+	e, ok := err.(*protocol.Error)
+	return ok && (e.Code == protocol.CodeNotFound ||
+		(e.Code == protocol.CodeInvalidParams && strings.HasPrefix(e.Message, "no agent session ")) ||
+		(e.Code == protocol.CodeInternal && e.Message == "the agent is not ready"))
+}
+
 // SendTurn dispatches a channel member turn over the remote daemon SSH link.
 func (b *Bridge) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 	host := strings.TrimSpace(req.Member.Remote)
@@ -572,6 +561,10 @@ func (b *Bridge) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 	b.mu.Lock()
 	sess := b.ensureSessionLocked(req.SessionKey, host, req.Topic.ID)
 	cwdChanged := sess.cwd != "" && path.Clean(sess.cwd) != path.Clean(effectiveCwd)
+	if sess.attempt != req.Attempt {
+		sess.requests = nil
+		sess.elicitations = nil
+	}
 	sess.attempt = req.Attempt
 	b.mu.Unlock()
 
@@ -602,6 +595,8 @@ func (b *Bridge) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 			sess.cwd = effectiveCwd
 			b.mu.Unlock()
 			return nil
+		} else if !missingRemoteSession(err) {
+			return err
 		}
 	}
 

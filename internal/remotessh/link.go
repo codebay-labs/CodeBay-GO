@@ -1,6 +1,7 @@
 package remotessh
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,6 +33,7 @@ type hostLink struct {
 }
 
 func openHostLink(
+	ctx context.Context,
 	host string,
 	dial func() (*ipc.Client, error),
 	cleanup func(),
@@ -53,12 +55,8 @@ func openHostLink(
 		}
 		return nil, err
 	}
-	subscribe := `{"id":"daemon-remote-events","method":"events.subscribe","params":{"kinds":[]}}`
-	// Wait for the subscribe ack so early events emitted by the first RPC on
-	// the call socket cannot race ahead of server-side registration.
-	if _, err := events.Call(ipc.Frame{Type: ipc.TypeRPC, Payload: []byte(subscribe)}, func(typ ipc.Type) bool {
-		return typ == ipc.TypeRPC || typ == ipc.TypeError
-	}); err != nil {
+	early, err := subscribeRemote(ctx, events)
+	if err != nil {
 		call.Close()
 		events.Close()
 		if cleanup != nil {
@@ -74,11 +72,58 @@ func openHostLink(
 		onEvent: onEvent,
 		onDead:  onDead,
 	}
-	go l.eventLoop()
+	go l.eventLoop(early)
 	return l, nil
 }
 
-func (l *hostLink) eventLoop() {
+// The daemon registers a subscriber before sending its reply. Preserve
+// intervening pushes and only accept the matching success response.
+func subscribeRemote(ctx context.Context, c *ipc.Client) ([]protocol.Event, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(ctx, c.Close)
+	defer stop()
+	const request = `{"id":"daemon-remote-events","method":"events.subscribe","params":{"kinds":[]}}`
+	if err := c.Send(ipc.Frame{Type: ipc.TypeRPC, Payload: []byte(request)}); err != nil {
+		return nil, err
+	}
+	var early []protocol.Event
+	for {
+		f, err := c.Read()
+		if err != nil {
+			return nil, err
+		}
+		if f.Type != ipc.TypeRPC {
+			return nil, fmt.Errorf("events.subscribe: unexpected frame %d: %s", f.Type, f.Payload)
+		}
+		var reply struct {
+			protocol.Event
+			ID     string          `json:"id"`
+			Error  *protocol.Error `json:"error"`
+			Result json.RawMessage `json:"result"`
+		}
+		if err := json.Unmarshal(f.Payload, &reply); err != nil {
+			return nil, err
+		}
+		if reply.Type != "" {
+			early = append(early, reply.Event)
+			continue
+		}
+		if reply.Error != nil {
+			return nil, reply.Error
+		}
+		if reply.ID != "daemon-remote-events" || len(reply.Result) == 0 {
+			return nil, errors.New("invalid events.subscribe acknowledgement")
+		}
+		return early, ctx.Err()
+	}
+}
+
+func (l *hostLink) eventLoop(early []protocol.Event) {
+	for _, ev := range early {
+		l.dispatch(ev)
+	}
+	early = nil
 	for {
 		l.connMu.Lock()
 		evConn := l.events
@@ -90,24 +135,22 @@ func (l *hostLink) eventLoop() {
 		if err != nil {
 			break
 		}
-		if frame.Type != ipc.TypeRPC || len(frame.Payload) == 0 {
-			continue
-		}
 		var ev protocol.Event
-		if json.Unmarshal(frame.Payload, &ev) != nil || ev.Type == "" {
-			continue
-		}
-		if ev.Type == channelmcp.Event {
-			l.mcp.Dispatch(ev.Payload, l.callRPC)
-			continue
-		}
-		if l.onEvent != nil {
-			l.onEvent(l.host, ev.Type, ev.Payload)
+		if frame.Type == ipc.TypeRPC && json.Unmarshal(frame.Payload, &ev) == nil && ev.Type != "" {
+			l.dispatch(ev)
 		}
 	}
 	l.dead.Store(true)
 	if !l.closed.Load() && l.onDead != nil {
 		l.onDead(l.host, l)
+	}
+}
+
+func (l *hostLink) dispatch(ev protocol.Event) {
+	if ev.Type == channelmcp.Event {
+		l.mcp.Dispatch(ev.Payload, l.callRPC)
+	} else if l.onEvent != nil {
+		l.onEvent(l.host, ev.Type, ev.Payload)
 	}
 }
 

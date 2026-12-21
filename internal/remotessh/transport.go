@@ -795,7 +795,7 @@ func (b *Bridge) connectHost(ctx context.Context, host string) (func() (*ipc.Cli
 					}
 					probe, err := dial()
 					if err == nil {
-						if helloErr := probeHello(probe); helloErr == nil {
+						if helloErr := probe.ProbeHello(ctx); helloErr == nil {
 							probe.Close()
 							cleanup := func() { _ = fwd.Close() }
 							return dial, cleanup, nil
@@ -819,20 +819,10 @@ func (b *Bridge) connectHost(ctx context.Context, host string) (func() (*ipc.Cli
 	if err != nil {
 		return nil, nil, fmt.Errorf("connect remote %s over stdio: %w", host, err)
 	}
-	if err := probeHello(probe); err != nil {
+	if err := probe.ProbeHello(ctx); err != nil {
 		probe.Close()
 		return nil, nil, fmt.Errorf("remote %s stdio handshake failed: %w", host, err)
 	}
 	probe.Close()
 	return dial, nil, nil
-}
-
-func probeHello(c *ipc.Client) error {
-	_, err := c.Call(ipc.Frame{
-		Type:    ipc.TypeHello,
-		Payload: []byte(fmt.Sprintf(`{"version":%d}`, ipc.ProtocolVersion)),
-	}, func(t ipc.Type) bool {
-		return t == ipc.TypeWelcome || t == ipc.TypeError
-	})
-	return err
 }

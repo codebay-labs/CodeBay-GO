@@ -173,3 +173,36 @@ func TestChannelMessageRefMarkdownRewritesOnlyProse(t *testing.T) {
 		t.Fatalf("expected exactly 2 cb-msg links, got:\n%s", got)
 	}
 }
+
+func TestChannelInlineMentions(t *testing.T) {
+	ch := mentionTestChannel()
+	for i := range ch.Members {
+		ch.Members[i].Enabled = true
+	}
+	text := "👋 @开发主力 分析，@Mac 验证，@mac 跟进。邮箱 a@Mac.com 和 `@Mac`"
+	ranges := draftMentionRanges(ch, text, Light())
+	if len(ranges) != 3 {
+		t.Fatalf("ranges = %+v", ranges)
+	}
+	for i, want := range []string{"@开发主力", "@Mac", "@mac"} {
+		r := ranges[i]
+		if got := string([]rune(text)[r.Start:r.End]); got != want {
+			t.Fatalf("range %d = %q", i, got)
+		}
+	}
+	if targets, kind := ch.ResolveUserTargets(text, []string{"m1", "m2"}); kind != "mention" || len(targets) != 2 {
+		t.Fatalf("targets = %v", targets)
+	}
+	for body, want := range map[string]string{text: text, "请 @Mac 验证": "@开发主力 请 @Mac 验证", "": "@开发主力 @Mac"} {
+		var out strings.Builder
+		for _, span := range channelUserSpans(ch, body, []string{"dev-lead", "Mac"}, ui.Span{}, ui.Span{}) {
+			out.WriteString(span.Text)
+		}
+		if out.String() != want {
+			t.Fatalf("bubble = %q, want %q", out.String(), want)
+		}
+	}
+	if got := channelDraftBody(ch, "@开发主力 /progress"); got != "/progress" {
+		t.Fatalf("command = %q", got)
+	}
+}

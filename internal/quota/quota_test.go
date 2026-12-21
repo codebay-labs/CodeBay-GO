@@ -98,6 +98,7 @@ func TestClaudeUsageAndRateLimitFallback(t *testing.T) {
 }
 
 func TestClaudeSetupTokenFallsBackToLocalJSONL(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
 	cfgDir := t.TempDir()
 	// Remote headless setup: CLAUDE_CODE_OAUTH_TOKEN in ~/.claude/settings.json.
 	if err := os.WriteFile(filepath.Join(cfgDir, "settings.json"), []byte(`{"env":{"CLAUDE_CODE_OAUTH_TOKEN":"sk-ant-oat01-demo"}}`), 0o600); err != nil {
@@ -145,14 +146,8 @@ func TestClaudeSetupTokenFallsBackToLocalJSONL(t *testing.T) {
 			resp.Header.Set("anthropic-ratelimit-unified-7d-reset", "1797210000")
 			return resp, nil
 		}
-		return jsonResp(http.StatusForbidden, map[string]any{
-			"type": "error",
-			"error": map[string]any{
-				"type":    "permission_error",
-				"message": "OAuth token does not meet scope requirement user:profile",
-				"details": map[string]any{"error_code": "oauth_scope_insufficient"},
-			},
-		}), nil
+		t.Errorf("setup token contacted unsupported endpoint %s", r.URL.Path)
+		return jsonResp(http.StatusTooManyRequests, nil), nil
 	})}
 
 	snap := svc.fetchClaude(context.Background())
@@ -173,6 +168,14 @@ func TestClaudeSetupTokenFallsBackToLocalJSONL(t *testing.T) {
 	if week.Messages != 2 || len(week.TopModels) != 2 {
 		t.Fatalf("7d = %+v", week)
 	}
+	svc.Client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return jsonResp(http.StatusTooManyRequests, nil), nil
+	})}
+	limited := svc.fetchClaude(context.Background())
+	if limited.Status != StatusRateLimited || limited.Tokens["7d"].Messages != 2 {
+		t.Fatalf("missing independent logs: %+v", limited)
+	}
+
 }
 
 func TestClaudeUnifiedHeaderProbeHandles429(t *testing.T) {
@@ -531,4 +534,35 @@ func findByID(t *testing.T, list []ProviderSnapshot, id string) ProviderSnapshot
 	}
 	t.Fatalf("provider %q not found in %+v", id, list)
 	return ProviderSnapshot{}
+}
+
+func TestQuotaResetAndPartialRefresh(t *testing.T) {
+	now := time.Unix(1797814800, 0)
+	old := ProviderSnapshot{ID: KindClaude, Kind: KindClaude, Plan: "Setup Token", Status: StatusOK, UpdatedAt: now.Unix() - 10, Windows: []QuotaWindow{{Label: "7d", UsedPercent: 100, ResetAt: now.Unix()}, {Label: "5h", UsedPercent: 13, ResetAt: now.Unix() + 600}}, Tokens: map[string]TokenSummary{"7d": {Messages: 1}}}
+	prev := SnapshotResult{UpdatedAt: old.UpdatedAt, Providers: []ProviderSnapshot{old}}
+	if !prev.Fresh(now.Add(-time.Second)) || prev.Fresh(now) {
+		t.Fatal("reset should override TTL")
+	}
+	svc := NewService()
+	svc.Now = func() time.Time { return now.Add(-10 * time.Second) }
+	svc.recordAndFallback(old.ID, old)
+	svc.Now = func() time.Time { return now }
+	if _, ok := svc.freshCached(old.ID); ok {
+		t.Fatal("daemon returned expired window")
+	}
+	failure := ProviderSnapshot{ID: old.ID, Kind: old.Kind, Status: StatusRateLimited, Tokens: map[string]TokenSummary{"7d": {Messages: 7}}}
+	next := SnapshotResult{UpdatedAt: now.Unix(), Providers: []ProviderSnapshot{failure}}
+	for _, snap := range []SnapshotResult{MergeStaleFallback(prev, next), {UpdatedAt: now.Unix(), Providers: []ProviderSnapshot{svc.recordAndFallback(old.ID, failure)}}} {
+		visible := snap.Current(now)
+		p := visible.Providers[0]
+		if !p.Stale || len(p.Windows) != 1 || HighWaterPercent(visible.Providers) != 13 || p.Tokens["7d"].Messages != 7 {
+			t.Fatalf("invalid fallback: %+v", p)
+		}
+		if !snap.Fresh(now) || snap.Fresh(now.Add(time.Minute)) {
+			t.Fatal("retry cooldown")
+		}
+	}
+	if prev.Providers[0].Windows[0].UsedPercent != 100 {
+		t.Fatal("original cache mutated")
+	}
 }

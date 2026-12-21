@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/projects"
@@ -14,9 +15,6 @@ import (
 )
 
 func TestQuotaPopoverRendersBuiltinsCustomAndUnconfigured(t *testing.T) {
-	if Chrome("gauge") == nil {
-		t.Fatal("expected embedded gauge.svg icon to parse")
-	}
 	a := New()
 	a.palette = Light()
 	a.projectList = []projects.Project{
@@ -149,5 +147,150 @@ func TestQuotaRailButtonOpensPopover(t *testing.T) {
 	tt.Frame()
 	if !st.open || !strings.Contains(strings.Join(tt.Texts(), "\n"), "42%") {
 		t.Fatalf("quota popover did not open with cached quota; open=%t texts=%v", st.open, tt.Texts())
+	}
+}
+
+func TestQuotaTrackContrast(t *testing.T) {
+	if light, dark := quotaTrackColor(Light()), quotaTrackColor(Dark()); light.R < 210 || light.R >= 255 || dark.R < 25 || dark.R > 100 {
+		t.Fatalf("unexpected tracks: light=%v dark=%v", light, dark)
+	}
+}
+
+func TestQuotaDetailsAndHostScope(tst *testing.T) {
+	settingsTestHome(tst)
+	a := New()
+	a.palette = Light()
+	a.projectList = []projects.Project{{ID: "local", Path: tst.TempDir()}, {ID: "remote", Remote: "vm121"}}
+	a.activeProject = "local"
+	st := a.quotaState()
+	st.open = true
+	st.sources = nil
+	st.snapshots[""] = quota.SnapshotResult{UpdatedAt: time.Now().Unix(), Providers: []quota.ProviderSnapshot{
+		{ID: quota.KindClaude, Kind: quota.KindClaude, Name: "Claude", Plan: "Local", Status: quota.StatusOK, Tokens: map[string]quota.TokenSummary{
+			"today": {Messages: 1, TotalCostUSD: 1.25, TopModels: []quota.ModelUsage{{Model: "example-model", Tokens: 12}}},
+			"7d":    {Messages: 4, TotalCostUSD: 4.50},
+		}},
+	}}
+	st.snapshots["vm121"] = quota.SnapshotResult{UpdatedAt: time.Now().Unix(), Providers: []quota.ProviderSnapshot{
+		{ID: quota.KindCodex, Kind: quota.KindCodex, Name: "Codex", Status: quota.StatusOK, Windows: []quota.QuotaWindow{{Label: "5h", UsedPercent: 0}}},
+	}}
+	st.loading["vm121"] = true
+	tt := ui.NewTester(func() { a.activityRail(); a.quotaPopover() }, 1280, 820)
+	tt.Frame()
+	click := func(label string) {
+		tst.Helper()
+		if err := tt.Click(label); err != nil {
+			tst.Fatal(err)
+		}
+		tt.Frame()
+	}
+	has := func(label string) bool { return strings.Contains(strings.Join(tt.Texts(), "\n"), label) }
+	if _, ok := quotaPeak(a.quotaScopeSnapshot()); ok || has("example-model") {
+		tst.Fatal("unexpected percentage or expanded details")
+	}
+	click(t("模型明细", "Models"))
+	if !has("example-model") {
+		tst.Fatal(tt.Texts())
+	}
+	click(t("7天", "7d"))
+	if !has("$4.50") || has("example-model") {
+		tst.Fatal(tt.Texts())
+	}
+	click("vm121")
+	if peak, ok := quotaPeak(a.quotaScopeSnapshot()); !ok || peak != 0 || !has("Codex") {
+		tst.Fatal(tt.Texts())
+	}
+	st.open = false
+	if _, ok := quotaPeak(a.quotaScopeSnapshot()); ok {
+		tst.Fatal("expected local project scope after close")
+	}
+}
+
+func TestStatusPopoverBlocksBackground(t *testing.T) {
+	for _, name := range []string{"quota", "daemon"} {
+		t.Run(name, func(t *testing.T) {
+			settingsTestHome(t)
+			a := New()
+			a.palette = Light()
+			q, d := a.quotaState(), a.daemonState()
+			q.open = name == "quota"
+			d.open = !q.open
+			d.snap = daemonSnapshot{Probed: true, Running: true}
+			q.snapshots[""] = quota.SnapshotResult{Providers: []quota.ProviderSnapshot{{ID: quota.KindCodex, Name: "Codex", Kind: quota.KindCodex, Status: quota.StatusOK, Windows: []quota.QuotaWindow{{Label: "5h", UsedPercent: 24}}}}}
+			var hovered, clicked bool
+			tt := ui.NewTester(func() {
+				ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).OnHover(func(in bool) { hovered = in }).OnClick(func() { clicked = true })
+				a.quotaPopover()
+				a.daemonPopover()
+			}, 800, 650)
+			tt.Frame()
+			inside := ui.Point{X: activityRailWidth + 16, Y: 600}
+			tt.MoveTo(inside)
+			tt.Frame()
+			if hovered {
+				t.Error("hover reached background")
+			}
+			tt.ClickAt(inside)
+			tt.Frame()
+			if clicked || (!d.open && !q.open) {
+				t.Error("click reached background or dismissed panel")
+			}
+			outside := ui.Point{X: 700, Y: 300}
+			tt.MoveTo(outside)
+			tt.ClickAt(outside)
+			tt.Frame()
+			if !hovered || !clicked || q.open || d.open {
+				t.Error("outside interaction did not dismiss panel")
+			}
+		})
+	}
+}
+
+func TestQuotaExpiredRemoteWindow(tst *testing.T) {
+	settingsTestHome(tst)
+	a := New()
+	st := a.quotaState()
+	st.open = true
+	st.scopeHost = "vm121"
+	st.snapshots["vm121"] = quota.SnapshotResult{UpdatedAt: time.Now().Unix(), Providers: []quota.ProviderSnapshot{{
+		ID: quota.KindClaude, Kind: quota.KindClaude, Name: "Claude", Plan: "Setup Token", Status: quota.StatusRateLimited, Stale: true,
+		Windows: []quota.QuotaWindow{{Label: "7d", ResetAt: time.Now().Unix() - 3600, UsedPercent: 100}},
+		Tokens:  map[string]quota.TokenSummary{"7d": {Messages: 1511, TotalCostUSD: 186.07}},
+	}}}
+	tt := ui.NewTester(func() { a.quotaPopover() }, 800, 650)
+	tt.Frame()
+	text := strings.Join(tt.Texts(), " ")
+	if _, ok := quotaPeak(a.quotaScopeSnapshot()); ok || strings.Contains(text, "100%") || !strings.Contains(text, "$186.07") || !strings.Contains(text, t("限流", "Limited")) {
+		tst.Fatal(text)
+	}
+}
+
+func TestQuotaRingProgress(t *testing.T) {
+	settingsTestHome(t)
+	a := New()
+	a.palette = Light()
+	st := a.quotaState()
+	tt := ui.NewTester(a.quotaRailButton, 36, 32)
+	tt.Frame()
+	// Compare quadrant midpoints against an empty track, independent of theme colors.
+	sample := func(pct float64) [4]uint32 {
+		st.snapshots[""] = quota.SnapshotResult{Providers: []quota.ProviderSnapshot{{Status: quota.StatusOK, Windows: []quota.QuotaWindow{{UsedPercent: pct}}}}}
+		tt.Frame()
+		img := tt.Image()
+		var values [4]uint32
+		for i, xy := range [][2]int{{23, 10}, {23, 21}, {12, 21}, {12, 10}} {
+			r, g, b, alpha := img.At(xy[0], xy[1]).RGBA()
+			values[i] = r + g + b + alpha
+		}
+		return values
+	}
+	empty := sample(0)
+	for n := 1; n <= 4; n++ {
+		got := sample(float64(n * 25))
+		for i, v := range got {
+			if (v != empty[i]) != (i < n) {
+				t.Fatalf("%d%%: quadrant %d, samples %v, empty %v", n*25, i, got, empty)
+			}
+		}
 	}
 }

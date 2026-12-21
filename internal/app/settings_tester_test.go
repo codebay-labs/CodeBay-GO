@@ -148,3 +148,34 @@ func TestSettingsLiveAppearance(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsChannelIcons(tst *testing.T) {
+	settingsTestHome(tst)
+	state := New()
+	st := ui.NewTester(state.settingsWindowView, 720, 640)
+	st.Frame()
+	if state.channelIcon().id != "A1" || len(channelIcons) != 6 {
+		tst.Fatal("expected six variants with A1 selected")
+	}
+	for _, icon := range channelIcons {
+		if icon.svg() == nil || icon.svg() == Chrome("channels") || !st.HasText(icon.id) {
+			tst.Fatalf("missing preview for %s", icon.id)
+		}
+		if err := st.Click(icon.id + " · " + t(icon.zh, icon.en)); err != nil {
+			tst.Fatal(err)
+		}
+		st.Frame()
+		if state.channelIcon().id != icon.id || !st.HasText(t(icon.zh, icon.en)) {
+			tst.Fatalf("selection %s not applied: %v", icon.id, st.Texts())
+		}
+	}
+	reopened := New()
+	reopened.settingsLoadOnce()
+	if reopened.channelIcon().id != "A6" {
+		tst.Fatal("channel icon selection did not persist")
+	}
+	reopened.settingsValues["channelIcon"] = "unknown"
+	if reopened.channelIcon().id != "A1" {
+		tst.Fatal("invalid selection should fall back to A1")
+	}
+}

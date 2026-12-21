@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/style"
@@ -117,7 +118,7 @@ func (a *App) channelsSidebarContent() {
 	if len(st.list) > 0 {
 		pill = fmt.Sprint(len(st.list))
 	}
-	a.collectionHeader("channels", t("频道", "Channels"), pill, t("新建频道", "New channel"), func() { a.openCreateChannelModal(a.defaultChannelProjectKey()) })
+	a.collectionHeader(workspace.Channels, t("频道", "Channels"), pill, t("新建频道", "New channel"), func() { a.openCreateChannelModal(a.defaultChannelProjectKey()) })
 	a.railSearchWell(t("搜索频道、话题或成员…", "Search channels, topics, or members…"), &st.search, nil, nil)
 	type sidebarListKey struct {
 		revision uint64
@@ -1127,23 +1128,9 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 				}
 				userText := a.channels.cachedCleanText(msg)
 				ui.Column().Style(style.MaxWidth(style.Percent(100)), style.Padding(11, 14), style.Radius(12), style.Gap(8), style.Background(bubbleBg), style.BorderWidth(bubbleBorderW), style.BorderColor(bubbleBorder)).Children(func() {
-					if len(msg.Mentions) > 0 {
-						ui.Row().Style(style.Wrap(true), style.Gap(5), style.Align(style.Center)).Children(func() {
-							for _, h := range msg.Mentions {
-								label := channelMemberLabel(ch, h)
-								member := channelMentionMember(ch, h)
-								ui.Row().Style(style.Height(controlSize), style.Padding(0, 7), style.Gap(5), style.Radius(agentChipRadius), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(hexaAlpha(p.Brand, 0.35)), style.Align(style.Center)).Children(func() {
-									if member.AgentKind != "" {
-										a.memberMark(member, 10, p.Brand)
-									}
-									ui.Text("@"+label).Style(style.FontSize(actionFont), style.FontWeight(500), style.TextColor(p.Brand))
-								})
-							}
-						})
-					}
 					a.channelMessageImages(msg, false)
-					if strings.TrimSpace(userText) != "" {
-						ui.Spans(channelMentionSpans(ch, userText,
+					if strings.TrimSpace(userText) != "" || len(msg.Mentions) > 0 {
+						ui.Spans(channelUserSpans(ch, userText, msg.Mentions,
 							ui.Span{Style: style.Of(style.FontSize(agentBodyFont), style.TextColor(p.Ink))},
 							ui.Span{Style: style.Of(style.FontSize(agentBodyFont), style.TextColor(p.Brand), style.FontWeight(600))})).
 							Style(style.MaxWidth(style.Percent(100)), style.LineHeight(conversationLineHeight)).Selectable()
@@ -2950,52 +2937,16 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 		})
 		card.Children(func() {
 			type composerHeadKey struct {
-				rev      uint64
-				quote    int64
-				mentions string
-				images   int
+				rev    uint64
+				quote  int64
+				images int
 			}
 			channelRegion(a, func() composerHeadKey {
-				return composerHeadKey{
-					rev:      st.revision,
-					quote:    st.quotes[top.ID].id,
-					mentions: strings.Join(st.draftMentions[top.ID], ","),
-					images:   len(st.draftImages[top.ID]),
-				}
+				return composerHeadKey{st.revision, st.quotes[top.ID].id, len(st.draftImages[top.ID])}
 			}, func() {
 				curCh, curTop := latest()
-				selectedIDs := a.cleanDraftMentions(curCh, curTop.ID)
 				if q := st.quotes[curTop.ID]; q.id > 0 {
 					a.channelQuoteBar(curTop.ID, q)
-				}
-				if len(selectedIDs) > 0 {
-					ui.Row().Key("ch-sel-row:"+curTop.ID).Style(style.Width(style.Fill), style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
-						for _, mid := range selectedIDs {
-							m, ok := curCh.MemberByID(mid)
-							if !ok {
-								continue
-							}
-							loc := t("本地", "local")
-							if m.Remote != "" {
-								loc = m.Remote
-							}
-							ui.Row().Key("ch-sel-mem:"+m.ID).Style(style.Height(toolButtonSize), style.Padding(0, 6, 0, 8), style.Gap(5), style.Radius(agentChipRadius), style.Background(hexaAlpha(p.Brand, 0.14)), style.BorderWidth(1), style.BorderColor(hexaAlpha(p.Brand, 0.40)), style.Align(style.Center)).Children(func() {
-								a.memberMark(m, 12, p.Brand)
-								ui.Text("@"+m.Label()).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(p.Brand), style.SingleLine(true))
-								ui.Text(loc).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.SingleLine(true))
-								xBtn := ui.ButtonBase().Key("ch-sel-rm:"+m.ID).Style(style.Width(16), style.Height(16), style.Radius(8), style.Justify(style.Center), style.Align(style.Center)).Label(t("移除", "Remove"))
-								xBtn.Style(style.Hover(style.Background(hexaAlpha(p.Brand, 0.18))))
-								xBtn.Children(func() {
-									if svg := Chrome("x"); svg != nil {
-										ui.Icon(svg).Style(style.Width(9), style.Height(9), style.TextColor(p.Brand))
-									}
-								})
-								xBtn.OnClick(func() {
-									a.removeChannelDraftMention(curTop.ID, m.ID)
-								})
-							})
-						}
-					})
 				}
 				if imgs := st.draftImages[curTop.ID]; len(imgs) > 0 {
 					ui.Row().Key("ch-img-row:"+curTop.ID).Style(style.Width(style.Fill), style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
@@ -3014,14 +2965,35 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 
 			draftSig := bindUI(draftPtr)
 			input := ui.TextAreaBase(draftSig)
+			st.draftEditor, st.draftEditorTopic = input, top.ID
+			ui.OnCleanup(func() {
+				if st.draftEditor == input {
+					st.draftEditor = nil
+					st.draftEditorTopic = ""
+				}
+			})
+			input.TextRanges(func() []ui.TextRange {
+				a.channelUIRev.Get()
+				curCh, _ := latest()
+				return draftMentionRanges(curCh, draftSig.Get(), p)
+			})
+			ui.Watch(draftSig.Get, func(text, _ string) {
+				curCh, _ := latest()
+				st.syncDraftMentions(curCh, top.ID, text)
+			})
+			completeMention := func(prefix string, m channels.Member) {
+				curCh, _ := latest()
+				_, end := input.TextSelection()
+				input.ReplaceText(utf8.RuneCountInString(prefix), end, draftMentionToken(curCh, m))
+				st.mentionIdx = 0
+				delete(st.mentionEsc, top.ID)
+				st.refocus = true
+			}
 			input.Lines(2, 8).
 				Placeholder(bindStringUI(func() string {
 					curCh, curTop := latest()
 					if hint := a.channelActiveNextHint(curCh.ID, curTop.ID); hint != "" {
 						return hint + "  ⇥ Tab"
-					}
-					if len(a.cleanDraftMentions(curCh, curTop.ID)) > 0 {
-						return t("输入要发给所选成员的消息…", "Message selected members…")
 					}
 					if lead, ok := curCh.MemberByID(curCh.LeadMemberID); ok && lead.Enabled {
 						return fmt.Sprintf(t("发送消息，默认由 @%s 响应…", "Message the topic, @%s replies by default…"), lead.Label())
@@ -3044,11 +3016,7 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 
 			input.OnTextKey(func(k ui.TextKey) bool {
 				curCh, curTop := latest()
-				if _, ok, _ := channels.ParseSideCommand(*draftPtr); ok && k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Cmd) {
-					a.sendChannelDraftWithMode(curCh.ID, curTop.ID, false)
-					return true
-				}
-				curPrefix, curQuery, curHas := trailingMentionQuery(*draftPtr)
+				curPrefix, curQuery, curHas := mentionAtCaret(input, *draftPtr)
 				var curMatches []channels.Member
 				if curHas && st.mentionEsc[curTop.ID] != *draftPtr {
 					curMatches = matchChannelMembers(curCh.Members, curQuery)
@@ -3069,16 +3037,7 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 						if idx < 0 || idx >= len(curMatches) {
 							idx = 0
 						}
-						trimmed := strings.TrimRight(curPrefix, " ")
-						if trimmed != "" {
-							trimmed += " "
-						}
-						*draftPtr = trimmed
-						draftSig.Set(trimmed)
-						a.addChannelDraftMention(curTop.ID, curMatches[idx].ID)
-						st.mentionIdx = 0
-						delete(st.mentionEsc, curTop.ID)
-						st.refocus = true
+						completeMention(curPrefix, curMatches[idx])
 						return true
 					case ui.KeyEscape:
 						st.mentionEsc[curTop.ID] = *draftPtr
@@ -3116,9 +3075,7 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 						return true
 					}
 				}
-				if k.Mods == 0 && k.Key == ui.KeyBackspace && *draftPtr == "" && len(st.draftMentions[curTop.ID]) > 0 {
-					cur := st.draftMentions[curTop.ID]
-					a.removeChannelDraftMention(curTop.ID, cur[len(cur)-1])
+				if k.Mods == 0 && k.Key == ui.KeyBackspace && deleteDraftMention(input, curCh, *draftPtr) {
 					return true
 				}
 				if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Cmd) {
@@ -3129,10 +3086,11 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 			})
 
 			channelRegion(a, func() string {
-				return fmt.Sprintf("%s\x00%d\x00%s", *draftPtr, st.mentionIdx, st.mentionEsc[top.ID])
+				start, end := input.TextSelection()
+				return fmt.Sprintf("%s\x00%d\x00%s/%d/%d", *draftPtr, st.mentionIdx, st.mentionEsc[top.ID], start, end)
 			}, func() {
 				curCh, curTop := latest()
-				_, query, hasQuery := trailingMentionQuery(*draftPtr)
+				_, query, hasQuery := mentionAtCaret(input, *draftPtr)
 				var matches []channels.Member
 				if hasQuery && st.mentionEsc[curTop.ID] != *draftPtr {
 					matches = matchChannelMembers(curCh.Members, query)
@@ -3150,17 +3108,9 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 					st.mentionIdx = len(matches) - 1
 				}
 				pickMember := func(m channels.Member) {
-					curPrefix, _, _ := trailingMentionQuery(*draftPtr)
-					trimmed := strings.TrimRight(curPrefix, " ")
-					if trimmed != "" {
-						trimmed += " "
+					if prefix, _, ok := mentionAtCaret(input, *draftPtr); ok {
+						completeMention(prefix, m)
 					}
-					*draftPtr = trimmed
-					draftSig.Set(trimmed)
-					a.addChannelDraftMention(curTop.ID, m.ID)
-					st.mentionIdx = 0
-					delete(st.mentionEsc, curTop.ID)
-					st.refocus = true
 				}
 				open := ui.NewSignal(true)
 				ui.PopoverBase(input.Element, open, func(panel ui.Element) {
@@ -3221,7 +3171,8 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 				curSelected := a.cleanDraftMentions(curCh, curTop.ID)
 				width := composerWidth()
 				ui.Row().Key("ch-composer-foot:"+curTop.ID).Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
-					if strings.TrimSpace(*draftPtr) == "/" {
+					body := channelDraftBody(curCh, *draftPtr)
+					if body == "/" {
 						ui.Button(t("旁路提问", "Side question")).OnClick(func() { a.openChannelSideQuery(curCh.ID, curTop.ID, "", "") })
 						ui.Button(t("查看进度", "Progress")).OnClick(func() {
 							if d := a.openChannelSideQuery(curCh.ID, curTop.ID, "", ""); d != nil {
@@ -3230,12 +3181,12 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 						})
 						return
 					}
-					if _, ok, _ := channels.ParseSideCommand(*draftPtr); ok {
+					if _, ok, _ := channels.ParseSideCommand(body); ok {
 						ui.Text(t("只读查询 · 不加入任务队列", "Read-only query · No queue")).Style(style.Grow(1), style.FontSize(metaFont), style.TextColor(p.Muted))
 						ui.PrimaryButton(t("查询", "Query")).OnClick(func() { a.sendChannelDraftWithMode(curCh.ID, curTop.ID, false) })
 						return
 					}
-					canSend := strings.TrimSpace(*draftPtr) != "" || len(st.draftImages[curTop.ID]) > 0
+					canSend := body != "" || len(st.draftImages[curTop.ID]) > 0
 					busy := 0
 					if canSend {
 						for _, target := range a.channelDraftTargets(curCh, *draftPtr, curSelected) {
@@ -3400,11 +3351,31 @@ func (a *App) addChannelDraftMention(topicID, memberID string) {
 	if a.channels == nil || topicID == "" || memberID == "" {
 		return
 	}
-	if a.channels.draftMentions == nil {
-		a.channels.draftMentions = map[string][]string{}
+	st := a.channels
+	ch, ok := a.activeChannel()
+	if !ok {
+		return
+	}
+	m, ok := ch.MemberByID(memberID)
+	if !ok || !m.Enabled {
+		return
 	}
 	if !a.hasChannelDraftMention(topicID, memberID) {
-		a.channels.draftMentions[topicID] = append(a.channels.draftMentions[topicID], memberID)
+		ptr := st.draftPtr(topicID)
+		token := draftMentionToken(ch, m)
+		if input := st.draftEditor; input != nil && st.draftEditorTopic == topicID {
+			start, end := input.TextSelection()
+			if prefix, _, ok := mentionAtCaret(input, *ptr); ok {
+				start = utf8.RuneCountInString(prefix)
+			}
+			if r := []rune(*ptr); start > 0 && start <= len(r) && !unicode.IsSpace(r[start-1]) {
+				token = " " + token
+			}
+			input.ReplaceText(start, end, token)
+		} else {
+			*ptr = appendMention(*ptr, strings.TrimSpace(token))
+			st.syncDraftMentions(ch, topicID, *ptr)
+		}
 	}
 	a.channels.refocus = true
 }
@@ -3416,6 +3387,24 @@ func (a *App) removeChannelDraftMention(topicID, memberID string) {
 	if q := a.channels.quotes[topicID]; q.autoMention == memberID && q.id > 0 {
 		q.autoMention = ""
 		a.channels.quotes[topicID] = q
+	}
+	if ch, ok := a.activeChannel(); ok {
+		ptr := a.channels.draftPtr(topicID)
+		hits := channels.MentionRanges(*ptr, ch.Members, "")
+		for i := len(hits) - 1; i >= 0; i-- {
+			h := hits[i]
+			if ch.Members[h.MemberIndex].ID != memberID {
+				continue
+			}
+			if h.End < len(*ptr) && (*ptr)[h.End] == ' ' {
+				h.End++
+			}
+			if input := a.channels.draftEditor; input != nil && a.channels.draftEditorTopic == topicID {
+				input.ReplaceText(utf8.RuneCountInString((*ptr)[:h.Start]), utf8.RuneCountInString((*ptr)[:h.End]), "")
+			} else {
+				*ptr = (*ptr)[:h.Start] + (*ptr)[h.End:]
+			}
+		}
 	}
 	cur := a.channels.draftMentions[topicID]
 	out := cur[:0]
@@ -3587,7 +3576,15 @@ func (a *App) sendChannelDraftWithMode(channelID, topicID string, immediate bool
 	ptr := st.draftPtr(topicID)
 	text := strings.TrimSpace(*ptr)
 	imgs := st.draftImages[topicID]
-	if c, recognized, problem := channels.ParseSideCommand(text); recognized {
+	ch, err := st.store.GetChannel(channelID)
+	if err != nil {
+		a.err = err.Error()
+		return
+	}
+
+	body := channelDraftBody(ch, text)
+	st.syncDraftMentions(ch, topicID, text)
+	if c, recognized, problem := channels.ParseSideCommand(body); recognized {
 		if problem != "" {
 			a.err = problem
 			return
@@ -3610,7 +3607,7 @@ func (a *App) sendChannelDraftWithMode(channelID, topicID string, immediate bool
 		}
 		return
 	}
-	if text == "" && len(imgs) == 0 {
+	if body == "" && len(imgs) == 0 {
 		return
 	}
 	explicit := append([]string(nil), st.draftMentions[topicID]...)
@@ -3619,12 +3616,6 @@ func (a *App) sendChannelDraftWithMode(channelID, topicID string, immediate bool
 		if att.IsImage {
 			images = append(images, acp.Image{MimeType: att.MimeType, Data: att.Data})
 		}
-	}
-
-	ch, err := st.store.GetChannel(channelID)
-	if err != nil {
-		a.err = err.Error()
-		return
 	}
 
 	actualTopicID := topicID

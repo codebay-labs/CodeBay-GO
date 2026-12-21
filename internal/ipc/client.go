@@ -1,6 +1,9 @@
 package ipc
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"net"
 	"sync"
 	"time"
@@ -63,3 +66,42 @@ func (c *Client) Call(f Frame, terminal func(Type) bool) ([]Frame, error) {
 }
 
 func (c *Client) Close() { _ = c.conn.Close() }
+
+// HelloFrame advertises the supported range. Only WELCOME uses "version".
+func HelloFrame(token string) Frame {
+	payload, _ := json.Marshal(struct {
+		Min   uint8  `json:"min"`
+		Max   uint8  `json:"max"`
+		Token string `json:"token,omitempty"`
+	}{ProtocolVersion, ProtocolVersion, token})
+	return Frame{Type: TypeHello, Payload: payload}
+}
+
+// ProbeHello checks a disposable stdio or authenticated WebSocket connection.
+func (c *Client) ProbeHello(ctx context.Context) error {
+	stop := context.AfterFunc(ctx, c.Close)
+	defer stop()
+	if err := c.Send(HelloFrame("")); err != nil {
+		return err
+	}
+	reply, err := c.Read()
+	if err != nil {
+		return err
+	}
+	if reply.Type == TypeError {
+		return fmt.Errorf("remote hello rejected: %s", reply.Payload)
+	}
+	if reply.Type != TypeWelcome {
+		return fmt.Errorf("unexpected hello reply: %d", reply.Type)
+	}
+	var welcome struct {
+		Version uint8 `json:"version"`
+	}
+	if err := json.Unmarshal(reply.Payload, &welcome); err != nil {
+		return err
+	}
+	if welcome.Version != ProtocolVersion {
+		return fmt.Errorf("remote protocol version %d, want %d", welcome.Version, ProtocolVersion)
+	}
+	return nil
+}

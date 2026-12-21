@@ -527,3 +527,91 @@ func TestBridgePulseRetriesFailedInitialPrewarm(t *testing.T) {
 		return st.Connected && st.Error == "" && attempts.Load() >= 2
 	})
 }
+
+func TestBridgeIgnoresStaleInputs(t *testing.T) {
+	b := NewBridge(Options{PulseInterval: -1})
+	defer b.Close()
+	id := channels.SessionKey("ch", "topic", "member")
+	b.ensureSessionLocked(id, "host", "topic").attempt = "current"
+	request := acpservice.RequestEvent{ID: id, ChannelAttempt: "current", RequestID: 1}
+	b.handleRemoteEvent("host", protocol.EventAgentRequest, mustJSON(request))
+	b.handleRemoteEvent("host", protocol.EventAgentStatus, mustJSON(acpservice.StatusEvent{ID: id, ChannelAttempt: "old", Status: acpservice.StatusReady}))
+	request.RequestID = 2
+	b.handleRemoteEvent("other", protocol.EventAgentRequest, mustJSON(request))
+	request.ChannelAttempt = "old"
+	b.handleRemoteEvent("host", protocol.EventAgentRequest, mustJSON(request))
+	if got := b.PendingInputs(id); len(got) != 1 || got[0].RequestID != 1 {
+		t.Fatalf("current approval lost: %+v", got)
+	}
+	b.handleRemoteEvent("host", protocol.EventChannelInputClosed, mustJSON(map[string]any{"id": id, "channel_attempt": "current", "request_id": 1}))
+	if len(b.PendingInputs(id)) != 0 {
+		t.Fatal("stale approval queued")
+	}
+}
+
+func TestBridgePromptFallback(t *testing.T) {
+	for _, e := range []error{protocol.Errorf(protocol.CodeBusy, "the agent is working"), errors.New("connection lost"), protocol.Errorf(protocol.CodeInvalidParams, "bad input")} {
+		if missingRemoteSession(e) {
+			t.Fatalf("would replace session on %v", e)
+		}
+	}
+	if !missingRemoteSession(protocol.Errorf(protocol.CodeInvalidParams, "no agent session %q", "chan:c:t:m")) {
+		t.Fatal("missing session must start")
+	}
+}
+
+func TestBridgeHandshake(t *testing.T) {
+	for _, mode := range []string{"early", "denied", "hello", "wrong-version", "timeout", "wrong-id"} {
+		t.Run(mode, func(t *testing.T) {
+			a, b := net.Pipe()
+			client, server := ipc.NewClient(a), ipc.NewClient(b)
+			defer client.Close()
+			defer server.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			go func() {
+				defer server.Close()
+				if _, err := server.Read(); err != nil {
+					return
+				}
+				if mode == "timeout" {
+					<-ctx.Done()
+					return
+				}
+				if mode == "wrong-version" {
+					_ = server.Send(ipc.Frame{Type: ipc.TypeWelcome, Payload: []byte(`{"version":0}`)})
+					return
+				}
+				if mode == "hello" {
+					_ = server.Send(ipc.Frame{Type: ipc.TypeError, Payload: []byte("version mismatch")})
+					return
+				}
+				id := json.RawMessage(`"daemon-remote-events"`)
+				var err error
+				switch mode {
+				case "early":
+					_ = server.Send(ipc.Frame{Type: ipc.TypeRPC, Payload: mustJSON(protocol.Event{Type: protocol.EventAgentRequest})})
+				case "denied":
+					err = protocol.Errorf(protocol.CodeInvalidParams, "denied")
+				case "wrong-id":
+					id = json.RawMessage(`"other"`)
+				}
+				_ = server.Send(ipc.Frame{Type: ipc.TypeRPC, Payload: protocol.EncodeResponse(id, protocol.SubscribeResult{}, err)})
+			}()
+			if mode == "hello" || mode == "wrong-version" {
+				if client.ProbeHello(ctx) == nil {
+					t.Fatal("hello rejection ignored")
+				}
+				return
+			}
+			events, err := subscribeRemote(ctx, client)
+			if mode == "early" {
+				if err != nil || len(events) != 1 || events[0].Type != protocol.EventAgentRequest {
+					t.Fatalf("early event lost: %v %v", events, err)
+				}
+			} else if err == nil {
+				t.Fatal("invalid subscription accepted")
+			}
+		})
+	}
+}

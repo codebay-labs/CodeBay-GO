@@ -162,7 +162,9 @@ type channelsState struct {
 	collapsedChannels    map[string]bool
 	showResolvedTopics   map[string]bool
 	search               string
-	drafts               map[string]*string           // topicID -> draft buffer
+	drafts               map[string]*string // topicID -> draft buffer
+	draftEditor          *ui.TextAreaElement
+	draftEditorTopic     string
 	draftMentions        map[string][]string          // topicID -> selected member IDs
 	draftImages          map[string][]agentAttachment // topicID -> pending pictures
 	channelThumbs        map[string]ui.ImageSource    // composer + card thumbnail decode cache

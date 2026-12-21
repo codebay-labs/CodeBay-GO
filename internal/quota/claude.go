@@ -39,12 +39,12 @@ type claudeCredentials struct {
 }
 
 type claudeUsageResponse struct {
-	FiveHour        *claudeBucket `json:"five_hour"`
-	SevenDay        *claudeBucket `json:"seven_day"`
-	SevenDayOpus    *claudeBucket `json:"seven_day_opus"`
-	SevenDaySonnet  *claudeBucket `json:"seven_day_sonnet"`
-	SevenDayCowork  *claudeBucket `json:"seven_day_cowork"`
-	ExtraUsage      *claudeExtra  `json:"extra_usage"`
+	FiveHour       *claudeBucket `json:"five_hour"`
+	SevenDay       *claudeBucket `json:"seven_day"`
+	SevenDayOpus   *claudeBucket `json:"seven_day_opus"`
+	SevenDaySonnet *claudeBucket `json:"seven_day_sonnet"`
+	SevenDayCowork *claudeBucket `json:"seven_day_cowork"`
+	ExtraUsage     *claudeExtra  `json:"extra_usage"`
 }
 
 type claudeBucket struct {
@@ -82,6 +82,11 @@ func (s *Service) fetchClaude(ctx context.Context) ProviderSnapshot {
 	}
 	snap.Plan = formatClaudePlan(creds.ClaudeAiOauth.SubscriptionType, creds.ClaudeAiOauth.RateLimitTier)
 
+	// Setup tokens lack user:profile. A 429 on the unsupported usage
+	// endpoint must not prevent the header probe or transcript scan.
+	if creds.fromSetupToken {
+		return s.fetchClaudeSetup(ctx, snap, creds.ClaudeAiOauth.AccessToken)
+	}
 	endpoint := s.ClaudeEndpoint
 	if endpoint == "" {
 		endpoint = defaultClaudeUsageURL
@@ -110,24 +115,8 @@ func (s *Service) fetchClaude(ctx context.Context) ProviderSnapshot {
 		snap.Error = "rate limited (429)"
 		return snap
 	}
-	// Long-lived tokens from `claude setup-token` (CLAUDE_CODE_OAUTH_TOKEN) carry
-	// only `user:inference` and intentionally lack `user:profile`, so Anthropic
-	// returns 403 oauth_scope_insufficient on /api/oauth/usage. Probe a 1-token
-	// Haiku /v1/messages call to read the live anthropic-ratelimit-unified-*
-	// response headers (which work under user:inference), and also attach local
-	// JSONL session stats when available.
 	if resp.StatusCode == http.StatusForbidden && isClaudeScopeInsufficient(body) {
-		windows := s.probeClaudeUnifiedHeaders(ctx, strings.TrimSpace(creds.ClaudeAiOauth.AccessToken))
-		tokens, hasTokens := s.readClaudeLocalTokens()
-		if snap.Plan == "" {
-			snap.Plan = "Setup Token"
-		}
-		snap.Windows = windows
-		if hasTokens {
-			snap.Tokens = tokens
-		}
-		snap.Status = StatusOK
-		return snap
+		return s.fetchClaudeSetup(ctx, snap, creds.ClaudeAiOauth.AccessToken)
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		snap.Status = StatusError
@@ -277,10 +266,30 @@ func isClaudeScopeInsufficient(body []byte) bool {
 	return strings.Contains(lower, "oauth_scope_insufficient") || strings.Contains(lower, "user:profile")
 }
 
+var errClaudeProbeLimited = errors.New("rate limited (429)")
+
+func (s *Service) fetchClaudeSetup(ctx context.Context, snap ProviderSnapshot, token string) ProviderSnapshot {
+	if snap.Plan == "" {
+		snap.Plan = "Setup Token"
+	}
+	windows, err := s.probeClaudeUnifiedHeaders(ctx, strings.TrimSpace(token))
+	snap.Tokens, _ = s.readClaudeLocalTokens()
+	snap.Windows = windows
+	snap.Status = StatusOK
+	if err != nil {
+		snap.Status = StatusError
+		if errors.Is(err, errClaudeProbeLimited) {
+			snap.Status = StatusRateLimited
+		}
+		snap.Error = err.Error()
+	}
+	return snap
+}
+
 // probeClaudeUnifiedHeaders issues a minimal 1-token Haiku request under
 // `user:inference` scope to capture Anthropic's real-time
 // `anthropic-ratelimit-unified-*` subscription quota headers.
-func (s *Service) probeClaudeUnifiedHeaders(ctx context.Context, token string) []QuotaWindow {
+func (s *Service) probeClaudeUnifiedHeaders(ctx context.Context, token string) ([]QuotaWindow, error) {
 	endpoint := s.ClaudeMessagesEndpoint
 	if endpoint == "" {
 		endpoint = defaultClaudeMessagesURL
@@ -288,7 +297,7 @@ func (s *Service) probeClaudeUnifiedHeaders(ctx context.Context, token string) [
 	payload := `{"model":"` + claudeProbeModel + `","max_tokens":1,"messages":[{"role":"user","content":"."}]}`
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(payload))
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("anthropic-version", claudeAnthropicVersion)
@@ -299,15 +308,22 @@ func (s *Service) probeClaudeUnifiedHeaders(ctx context.Context, token string) [
 
 	resp, err := s.httpClient().Do(req)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 32*1024))
 	// Unified rate-limit headers are returned on both 200 OK and 429 rate-limited responses.
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusTooManyRequests {
-		return nil
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	return parseClaudeUnifiedHeaders(resp.Header)
+	windows := parseClaudeUnifiedHeaders(resp.Header)
+	if len(windows) == 0 && resp.StatusCode == http.StatusTooManyRequests {
+		return nil, errClaudeProbeLimited
+	}
+	if len(windows) == 0 {
+		return nil, fmt.Errorf("missing quota headers (HTTP %d)", resp.StatusCode)
+	}
+	return windows, nil
 }
 
 func parseClaudeUnifiedHeaders(h http.Header) []QuotaWindow {

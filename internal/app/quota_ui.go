@@ -18,6 +18,8 @@ import (
 )
 
 const (
+	quotaCritical                = 90
+	quotaWarning                 = 70
 	quotaPopoverWidth    float32 = 420
 	quotaPopoverMaxH     float32 = 576
 	quotaRefreshCooldown         = 5 * time.Second
@@ -32,8 +34,9 @@ type quotaUIState struct {
 	snapshots    map[string]quota.SnapshotResult
 	fetchErr     map[string]string
 
-	tokenPeriods map[string]string // providerID -> "today" | "7d" | "30d"
-	agyExpanded  bool
+	tokenPeriods   map[string]string // providerID -> "today" | "7d" | "30d"
+	agyExpanded    bool
+	expandedModels map[string]bool
 
 	// Custom source editor (inline view inside the same popover).
 	editing        bool
@@ -150,6 +153,7 @@ func (a *App) toggleQuotaPopover() {
 	}
 	st.open = true
 	st.editing = false
+	st.scopeHost = ""
 	// Default scope follows the active project (local vs SSH remote host).
 	if p, ok := a.project(a.activeProject); ok {
 		st.scopeHost = strings.TrimSpace(p.Remote)
@@ -157,66 +161,96 @@ func (a *App) toggleQuotaPopover() {
 	a.refreshQuota(st.scopeHost, false)
 }
 
-// quotaHighWater returns the peak utilization across the active scope's cached
-// snapshot, driving the subtle warning dot on the Activity Rail icon.
-func (a *App) quotaHighWater() float64 {
-	host := ""
-	if p, ok := a.project(a.activeProject); ok {
-		host = strings.TrimSpace(p.Remote)
-	}
-	if a.quota == nil && a.remoteCache != nil {
-		a.hydrateAllQuotaCaches()
-	}
-	if a.quota == nil {
-		return 0
+// The open panel previews the chosen host. Closing it restores project scope.
+func (a *App) quotaScopeSnapshot() quota.SnapshotResult {
+	st := a.quotaState()
+	host := st.scopeHost
+	if !st.open {
+		host = ""
+		if p, ok := a.project(a.activeProject); ok {
+			host = strings.TrimSpace(p.Remote)
+		}
 	}
 	a.hydrateQuotaCache(host)
-	if snap, ok := a.quota.snapshots[host]; ok {
-		return quota.HighWaterPercent(snap.Providers)
+	return st.snapshots[host].Current(time.Now())
+}
+
+func (a *App) quotaHighWater() float64 {
+	return quota.HighWaterPercent(a.quotaScopeSnapshot().Providers)
+}
+
+// Token-only providers have no percentage. Do not report them as 0% used.
+func quotaPeak(snap quota.SnapshotResult) (float64, bool) {
+	for _, prov := range snap.Providers {
+		if prov.Status != quota.StatusOK && !prov.Stale {
+			continue
+		}
+		b := prov.Balance
+		if len(prov.Windows) > 0 || (b != nil && b.Total > 0 && !b.Unlimited) {
+			return quota.HighWaterPercent(snap.Providers), true
+		}
 	}
-	return 0
+	return 0, false
 }
 
-// quotaRailButton draws the subscription & usage gauge button directly above
-// the theme switcher in the Activity Rail.
 func (a *App) quotaRailButton() {
-	watchUI(func() string {
-		st := a.quotaState()
-		return fmt.Sprintf("%t|%.1f|%t", st.open, a.quotaHighWater(), a.palette.Dark)
-	}, func(string) { a.quotaRailButtonView() })
+	type railState struct {
+		open, dark, known bool
+		peak              float64
+	}
+	watchUI(func() railState {
+		peak, known := quotaPeak(a.quotaScopeSnapshot())
+		return railState{a.quota.open, a.palette.Dark, known, peak}
+	}, func(v railState) { a.quotaRailButtonView(v.peak, v.known) })
 }
 
-func (a *App) quotaRailButtonView() {
+func (a *App) quotaRailButtonView(peak float64, known bool) {
 	p := a.palette
-	open := a.quota != nil && a.quota.open
-	peak := a.quotaHighWater()
+	open := a.quota.open
 	tip := t("订阅与额度", "Subscriptions & Quota")
-	if peak >= 85 {
-		tip += fmt.Sprintf(t("（最高已用 %.0f%%）", " (peak %.0f%% used)"), peak)
+	if known {
+		tip += fmt.Sprintf(t(" · 最高已用 %.0f%%", " · Peak usage %.0f%%"), peak)
 	}
 	btn := ui.ButtonBase().Style(style.Width(36), style.Height(32), style.Radius(8), style.NoShrink(true), style.Justify(style.Center), style.Align(style.Center), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Colors: true, Shadow: true})).Label(t("订阅与额度", "Quota"))
 
 	a.railTooltip(btn, tip)
-	colour := p.RailToolGlyph
 	btn.Style(style.Hover(style.Background(p.RailToolHover)))
 	if open {
 		btn.Style(style.Background(p.RailToolHover))
-		colour = p.RailToolGlyphHover
 	}
 	btn.Children(func() {
-		if svg := Chrome("gauge"); svg != nil {
-			ui.Icon(svg).Style(style.Width(18), style.Height(18), style.TextColor(colour))
-		}
-		if peak >= 85 {
-			dot := p.Amber
-			if peak >= 95 {
-				dot = p.Red
-			}
-			ui.Box().Style(style.Position(style.Absolute), style.Top(6), style.Right(7), style.Width(5), style.Height(5), style.Radius(2.5), style.Background(dot), style.Shadow(style.BoxShadow{X: 0, Y: 0, Blur: 0, Spread: 1.5, Color: p.Rail}))
-		}
+		quotaRing(p, peak, known)
 	})
 	btn.OnClick(func() {
 		a.toggleQuotaPopover()
+	})
+}
+
+// The ring shows used quota. A dashed track distinguishes missing data from zero.
+func quotaRing(p Palette, peak float64, known bool) {
+	const size = 18
+	track := hexaAlpha(p.RailToolGlyph, 0.26)
+	ink := mixColor(p.RailToolGlyph, quotaLevelColor(p, peak), 0.38)
+	ui.Box().Style(style.Width(size), style.Height(size)).Draw(func(canvas *ui.Painter, r ui.Rect) {
+		ring := new(ui.Path).Circle(r.X+r.W/2, r.Y+r.H/2, 7.5)
+		if !known {
+			canvas.StrokePath(ring.Dash(0, 2.6, 3.3), 1.7, hexaAlpha(p.RailToolGlyph, 0.7))
+			return
+		}
+		canvas.StrokePath(ring, 2.4, track)
+		if peak <= 0 {
+			return
+		}
+		// Circle starts at three o'clock. Wrap the arc across its seam to start at noon.
+		fraction := float32(min(peak, 100) / 100)
+		// Keep the remaining gap visible near the limit.
+		if fraction > 0.9 && fraction < 1 {
+			ring.Cap(ui.ButtCap)
+		}
+		canvas.StrokePath(ring.Trim(0.75, min(1, 0.75+fraction)), 2.4, ink)
+		if fraction > 0.25 {
+			canvas.StrokePath(ring.Trim(0, fraction-0.25), 2.4, ink)
+		}
 	})
 }
 
@@ -233,7 +267,7 @@ func (a *App) refreshQuota(host string, force bool) {
 		}
 		st.lastManualAt[host] = time.Now()
 	} else if snap, ok := st.snapshots[host]; ok && snap.UpdatedAt > 0 {
-		if time.Since(time.Unix(snap.UpdatedAt, 0)) < quota.SnapshotCacheTTL(snap) {
+		if snap.Fresh(time.Now()) {
 			return
 		}
 	}
@@ -356,11 +390,12 @@ func (a *App) quotaPopoverKey() string {
 	sources, _ := json.Marshal(st.sources)
 	testResult, _ := json.Marshal(st.testResult)
 	periods, _ := json.Marshal(st.tokenPeriods)
-	return fmt.Sprintf("%t|%t|%s|%t|%t|%s|%s|%s|%s|%s|%s|%s|%t|%s|%t|%s|%s",
+	expanded, _ := json.Marshal(st.expandedModels)
+	return fmt.Sprintf("%t|%t|%s|%t|%t|%s|%s|%s|%s|%s|%s|%s|%t|%s|%t|%s|%s|%s|%t",
 		st.open, st.editing, host, st.loading[host], st.agyExpanded,
 		st.fetchErr[host], snapshot, sources, testResult, periods,
 		st.formErr, st.draftProtocol, st.testBusy, st.draftCurrency,
-		st.editHasSecret, st.editID, st.draftHost)
+		st.editHasSecret, st.editID, st.draftHost, expanded, a.palette.Dark)
 }
 
 func (a *App) quotaPopoverView(st *quotaUIState) {
@@ -371,7 +406,9 @@ func (a *App) quotaPopoverView(st *quotaUIState) {
 		shadow = hexa(0x000000, 0.52)
 	}
 	ui.Overlay(func() {
-		panel := ui.Column().Style(style.Position(style.Absolute), style.Left(activityRailWidth+10), style.Bottom(14), style.Width(quotaPopoverWidth), style.MaxHeight(quotaPopoverMaxH), style.Radius(16), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.CardEdge), style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 34, Spread: 0, Color: shadow}), style.Overflow(style.Clip))
+		panel := ui.Column().Style(style.Position(style.Absolute), style.Left(activityRailWidth+10), style.Bottom(14), style.Width(quotaPopoverWidth), style.MaxHeight(quotaPopoverMaxH), style.Radius(21), style.Background(p.PopoverGround), style.BorderWidth(1), style.BorderColor(p.CardEdge), style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 34, Spread: 0, Color: shadow}), style.Overflow(style.Clip))
+		// Make the panel itself a hit target in gaps between interactive children.
+		panel.OnHover(func(bool) {})
 		panel.Children(func() {
 			if st.editing {
 				a.quotaEditorView(st)
@@ -390,27 +427,59 @@ func (a *App) quotaOverviewView(st *quotaUIState) {
 	p := a.palette
 	host := st.scopeHost
 	a.hydrateQuotaCache(host)
-	snap := st.snapshots[host]
+	now := time.Now()
+	snap := st.snapshots[host].Current(now)
 	busy := st.loading[host]
 	hosts := a.quotaScopeHosts()
 
+	// Revalidate at the next visible reset, and cancel on dismissal or host change.
+	var next int64
+	for _, prov := range snap.Providers {
+		for _, w := range prov.Windows {
+			if w.ResetAt > now.Unix() && (next == 0 || w.ResetAt < next) {
+				next = w.ResetAt
+			}
+		}
+	}
+	if next > 0 {
+		ui.OnCleanup(ui.Current().After(time.Until(time.Unix(next, 0)), func() {
+			if st.open && !st.editing && st.scopeHost == host {
+				a.refreshQuota(host, false)
+			}
+		}))
+	}
+
 	// Header
-	ui.Column().Style(style.Width(style.Fill), style.Padding(14, 16, 10, 16), style.Gap(8)).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Padding(14, 15, 10, 15), style.Gap(10), style.NoShrink(true)).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-				ui.Text(t("订阅与额度", "Subscriptions & Quota")).Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(p.Ink))
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Text(t("订阅与额度", "Subscriptions & Quota")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(p.Ink))
+					if peak, ok := quotaPeak(snap); ok {
+						col := quotaLevelColor(p, peak)
+						a.quotaPill(fmt.Sprintf(t("最高已用 %.0f%%", "Peak %.0f%%"), peak), hexaAlpha(col, 0.13), quotaInk(p, col))
+					}
+				})
 				sub := quotaUpdatedLabel(snap.UpdatedAt, busy)
+				if !busy {
+					for _, prov := range snap.Providers {
+						if prov.Stale {
+							sub = t("部分额度待更新", "Some quotas pending")
+							break
+						}
+					}
+				}
 				if errText := st.fetchErr[host]; errText != "" {
 					sub = errText
 				}
-				subColor := p.Faint
+				subColor := p.Muted
 				if st.fetchErr[host] != "" {
 					subColor = p.Red
 				}
-				ui.Text(sub).Style(style.FontSize(10.5), style.TextColor(subColor), style.SingleLine(true), style.Ellipsis("…"))
+				ui.Text(sub).Style(style.FontSize(10.5), style.TextColor(subColor), style.SingleLine(true), style.Ellipsis("…")).Tooltip(sub)
 			})
 			// Refresh icon button
-			refreshBtn := ui.ButtonBase().Style(style.Width(28), style.Height(28), style.Radius(8), style.Justify(style.Center), style.Align(style.Center)).
+			refreshBtn := ui.ButtonBase().Style(style.Width(30), style.Height(30), style.Radius(15), style.Background(statusCardColor(p)), style.Justify(style.Center), style.Align(style.Center)).
 				Label(t("刷新额度", "Refresh quota")).Tooltip(t("立即刷新（5 秒冷却防限流）", "Refresh now (5s cooldown)"))
 			refreshBtn.Style(style.Hover(style.Background(p.Hover)))
 			refreshBtn.Children(func() {
@@ -426,14 +495,11 @@ func (a *App) quotaOverviewView(st *quotaUIState) {
 				}
 			})
 			// Add custom source button
-			addBtn := ui.ButtonBase().Style(style.Height(28), style.Padding(0, 10), style.Gap(4), style.Radius(8), style.Background(p.Chip), style.Justify(style.Center), style.Align(style.Center)).
-				Label(t("添加自定义额度", "Add custom quota"))
-			addBtn.Style(style.Hover(style.Background(p.ChipHover)))
+			addBtn := ui.ButtonBase().Style(style.Width(30), style.Height(30), style.Radius(15), style.Background(p.Brand), style.Justify(style.Center), style.Align(style.Center)).
+				Label(t("添加自定义额度", "Add custom quota")).Tooltip(t("添加 New-API 或自定义中转站", "Add New-API or custom relay"))
+			addBtn.Style(style.Hover(style.Background(mixColor(p.Brand, p.Ink, 0.12))))
 			addBtn.Children(func() {
-				if svg := Chrome("plus"); svg != nil {
-					ui.Icon(svg).Style(style.Width(12), style.Height(12), style.TextColor(p.Ink))
-				}
-				ui.Text(t("添加", "Add")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(p.Ink))
+				ui.Icon(Chrome("plus")).Style(style.Width(15), style.Height(15), style.TextColor(hex(0xFFFFFF)))
 			})
 			addBtn.OnClick(func() {
 				a.openQuotaEditor(nil)
@@ -442,7 +508,7 @@ func (a *App) quotaOverviewView(st *quotaUIState) {
 
 		// Scope switcher (only shown when SSH remote projects exist).
 		if len(hosts) > 1 {
-			ui.Row().Style(style.Width(style.Fill), style.Padding(2), style.Gap(2), style.Radius(9), style.Background(p.Chip), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Padding(3), style.Gap(2), style.Radius(16), style.Background(hexaAlpha(p.Ink, 0.055)), style.Align(style.Center)).Children(func() {
 				for _, h := range hosts {
 					h := h
 					label := t("本机", "Local")
@@ -450,18 +516,18 @@ func (a *App) quotaOverviewView(st *quotaUIState) {
 						label = h
 					}
 					on := st.scopeHost == h
-					seg := ui.ButtonBase().Style(style.Height(24), style.Grow(1), style.Padding(0, 8), style.Radius(7), style.Justify(style.Center), style.Align(style.Center)).Label(label)
+					seg := ui.ButtonBase().Style(style.Height(25), style.Width(0), style.MinWidth(0), style.Grow(1), style.Padding(0, 5), style.Radius(13), style.Justify(style.Center), style.Align(style.Center)).Label(label).Tooltip(label)
 					if on {
-						seg.Style(style.Background(p.Surface), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: hexa(0x000000, 0.08)}))
+						seg.Style(style.Background(statusCardColor(p)), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: hexa(0x000000, 0.08)}))
 					} else {
 						seg.Style(style.Hover(style.Background(p.Hover)))
 					}
 					ink := p.Muted
 					if on {
-						ink = p.Ink
+						ink = p.Brand
 					}
 					seg.Children(func() {
-						txt := ui.Text(label).Style(style.FontSize(11), style.TextColor(ink), style.SingleLine(true), style.Ellipsis("…"))
+						txt := ui.Text(label).Style(style.FontSize(11.5), style.TextColor(ink), style.SingleLine(true), style.Ellipsis("…"))
 						if on {
 							txt.Style(style.FontWeight(600))
 						}
@@ -477,11 +543,9 @@ func (a *App) quotaOverviewView(st *quotaUIState) {
 		}
 	})
 
-	ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(p.Hairline))
-
 	// Scrollable body
-	ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(quotaPopoverMaxH-96)).Children(func() {
-		ui.Column().Style(style.Width(style.Fill), style.Padding(12, 14, 14, 14), style.Gap(10)).Children(func() {
+	ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(quotaPopoverMaxH-106)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(0, 12, 12, 12), style.Gap(9)).Children(func() {
 			var activeBuiltins, unconfiguredBuiltins, customCards []quota.ProviderSnapshot
 			for _, prov := range snap.Providers {
 				if prov.CustomID != "" {
@@ -521,11 +585,7 @@ func (a *App) quotaOverviewView(st *quotaUIState) {
 
 func (a *App) quotaProviderCard(st *quotaUIState, prov quota.ProviderSnapshot) {
 	p := a.palette
-	cardBg := p.Tile
-	if p.Dark {
-		cardBg = p.Raised
-	}
-	ui.Column().Style(style.Width(style.Fill), style.Padding(11, 13), style.Radius(12), style.Gap(8), style.Background(cardBg), style.BorderWidth(1), style.BorderColor(p.Hairline)).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Padding(12, 15), style.Radius(16), style.Gap(9), style.Background(statusCardColor(p))).Children(func() {
 		// Card header
 		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 			a.agentMarkChip(prov.Kind, 24)
@@ -533,18 +593,32 @@ func (a *App) quotaProviderCard(st *quotaUIState, prov quota.ProviderSnapshot) {
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 					ui.Text(prov.Name).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(p.Ink))
 					if prov.Plan != "" {
-						a.quotaPill(prov.Plan, p.Chip, p.Muted)
+						plan := prov.Plan
+						if plan == "Local" {
+							plan = t("本地统计", "Local")
+						}
+						a.quotaPill(plan, hexaAlpha(p.Brand, 0.10), quotaInk(p, p.Brand))
 					}
 					if prov.Stale {
 						tip := prov.Error
 						if tip == "" {
-							tip = t("接口限流或超时，当前展示上次缓存数据", "Rate limited or offline — showing cached data")
+							tip = t("额度窗口已到期，等待更新", "Quota window expired, awaiting refresh")
 						}
-						a.quotaPillTooltip(t("缓存", "Cached"), mixColor(p.Chip, p.Amber, 0.2), p.Amber, tip)
+						label := t("缓存", "Cached")
+						if len(prov.Windows) == 0 && prov.Balance == nil {
+							label = t("额度待更新", "Pending")
+						}
+						if prov.Status == quota.StatusRateLimited {
+							label = t("限流", "Limited")
+						}
+						if prov.UpdatedAt > 0 {
+							tip += " · " + time.Unix(prov.UpdatedAt, 0).Local().Format("01-02 15:04")
+						}
+						a.quotaPillTooltip(label, hexaAlpha(p.Amber, 0.14), quotaInk(p, p.Amber), tip)
 					}
 				})
 			})
-			if len(prov.Tokens) > 0 && prov.Status == quota.StatusOK {
+			if len(prov.Tokens) > 0 && (prov.Status == quota.StatusOK || prov.Stale) {
 				a.quotaPeriodTabs(st, prov)
 			}
 		})
@@ -564,6 +638,9 @@ func (a *App) quotaProviderCard(st *quotaUIState, prov quota.ProviderSnapshot) {
 			return
 		}
 
+		if prov.Stale && len(prov.Windows) == 0 && len(prov.Tokens) == 0 && prov.Balance == nil {
+			ui.Text(t("额度待更新", "Awaiting quota update")).Style(style.FontSize(11), style.TextColor(p.Muted))
+		}
 		// Rolling windows (Claude / Codex / Antigravity).
 		if len(prov.Windows) > 0 {
 			limit := len(prov.Windows)
@@ -596,12 +673,12 @@ func (a *App) quotaProviderCard(st *quotaUIState, prov quota.ProviderSnapshot) {
 				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(p.Hairline))
 			}
 			a.quotaTokenSummaryView(st, prov)
-			if prov.Kind == quota.KindClaude && len(prov.Windows) == 0 {
+			if prov.Kind == quota.KindClaude && len(prov.Windows) == 0 && prov.Plan != "Local" {
 				hint := t("来自本地会话日志估算", "Estimated from local session transcripts")
 				if prov.Plan == "Setup Token" {
-					hint = t("setup-token 窗口探测失败，已展示本地统计；完整权限可运行 claude auth login", "setup-token window probe unavailable — showing local logs; run claude auth login for full scope")
+					hint = t("额度暂不可用，费用与用量来自会话日志", "Quota unavailable. Cost and usage are from session logs.")
 				}
-				ui.Text(hint).Style(style.FontSize(10), style.TextColor(p.Faint), style.SingleLine(true), style.Ellipsis("…")).Tooltip(hint)
+				ui.Text(hint).Style(style.FontSize(10), style.TextColor(p.Muted), style.SingleLine(true), style.Ellipsis("…")).Tooltip(hint)
 			}
 		}
 
@@ -625,11 +702,11 @@ func (a *App) quotaWindowBar(w quota.QuotaWindow) {
 	}
 	col.Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
-			ui.Text(displayLabel).Style(style.FontSize(11), style.TextColor(p.Muted), style.Grow(1), style.SingleLine(true), style.Ellipsis("…"))
+			ui.Text(displayLabel).Style(style.FontSize(11.5), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 			if resetStr != "" {
-				ui.Text(resetStr).Style(style.FontSize(10), style.TextColor(p.Faint), style.NoShrink(true))
+				ui.Text(resetStr).Style(style.FontSize(10.5), style.TextColor(p.Muted), style.NoShrink(true))
 			}
-			ui.Textf("%.0f%%", pct).Style(style.Font(homeMonoFont), style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(barColor), style.NoShrink(true))
+			ui.Textf("%.0f%%", pct).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(quotaInk(p, barColor)), style.NoShrink(true))
 		})
 		a.quotaProgressBar(pct, barColor)
 	})
@@ -637,13 +714,10 @@ func (a *App) quotaWindowBar(w quota.QuotaWindow) {
 
 func (a *App) quotaProgressBar(pct float64, fill style.Color) {
 	p := a.palette
-	track := mixColor(p.Hairline, p.Ink, 0.08)
-	if p.Dark {
-		track = mixColor(p.Hairline, p.Ink, 0.14)
-	}
+	track := quotaTrackColor(p)
 	ratio := float32(math.Max(0, math.Min(100, pct)) / 100.0)
 	lightEnd := mixColor(fill, style.RGB(255, 255, 255), 0.18)
-	ui.Box().Style(style.Width(style.Fill), style.Height(6)).Draw(func(pt *ui.Painter, r ui.Rect) {
+	ui.Box().Style(style.Width(style.Fill), style.Height(5)).Draw(func(pt *ui.Painter, r ui.Rect) {
 		rad := r.H / 2
 		pt.Fill(r, track, rad)
 		if ratio <= 0 {
@@ -690,22 +764,22 @@ func (a *App) quotaPeriodTabs(st *quotaUIState, prov quota.ProviderSnapshot) {
 		{"7d", t("7天", "7d")},
 		{"30d", t("30天", "30d")},
 	}
-	ui.Row().Style(style.Padding(2), style.Gap(2), style.Radius(7), style.Background(p.Chip), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+	ui.Row().Style(style.Padding(2), style.Gap(2), style.Radius(12), style.Background(hexaAlpha(p.Ink, 0.055)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 		for _, item := range periods {
 			id, lbl := item[0], item[1]
 			on := active == id
-			btn := ui.ButtonBase().Style(style.Height(19), style.Padding(0, 6), style.Radius(5), style.Justify(style.Center), style.Align(style.Center)).Label(lbl)
+			btn := ui.ButtonBase().Style(style.Height(20), style.Padding(0, 7), style.Radius(10), style.Justify(style.Center), style.Align(style.Center)).Label(lbl)
 			if on {
-				btn.Style(style.Background(p.Surface))
+				btn.Style(style.Background(statusCardColor(p)))
 			} else {
 				btn.Style(style.Hover(style.Background(p.Hover)))
 			}
 			ink := p.Muted
 			if on {
-				ink = p.Ink
+				ink = quotaInk(p, p.Brand)
 			}
 			btn.Children(func() {
-				txt := ui.Text(lbl).Style(style.FontSize(10), style.TextColor(ink))
+				txt := ui.Text(lbl).Style(style.FontSize(10.5), style.TextColor(ink))
 				if on {
 					txt.Style(style.FontWeight(600))
 				}
@@ -723,43 +797,66 @@ func (a *App) quotaPeriodTabs(st *quotaUIState, prov quota.ProviderSnapshot) {
 func (a *App) quotaTokenSummaryView(st *quotaUIState, prov quota.ProviderSnapshot) {
 	p := a.palette
 	sum := prov.Tokens[st.periodFor(prov)]
-	ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Baseline)).Children(func() {
-			ui.Textf("$%.2f", sum.TotalCostUSD).Style(style.Font(homeMonoFont), style.FontSize(16), style.FontWeight(style.Bold), style.TextColor(p.Ink))
-			ui.Textf(t("%d 次回复", "%d replies"), sum.Messages).Style(style.FontSize(10.5), style.TextColor(p.Faint))
-			ui.Spacer()
-			ui.Text(formatCompactTokens(sum.InputTokens+sum.OutputTokens)+" tokens").Style(style.Font(homeMonoFont), style.FontSize(10.5), style.TextColor(p.Muted))
-		})
-		ui.Row().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
-			a.quotaMiniStat(t("输入", "Input"), formatCompactTokens(sum.InputTokens))
-			a.quotaMiniStat(t("输出", "Output"), formatCompactTokens(sum.OutputTokens))
-			a.quotaMiniStat(t("缓存命中", "Cache"), formatCompactTokens(sum.CacheReadTokens))
-		})
+	key := st.scopeHost + "\x00" + prov.ID
+	expanded := st.expandedModels[key]
+	ui.Row().Style(style.Width(style.Fill), style.Gap(7), style.Align(style.Center)).Children(func() {
+		ui.Textf("$%.2f", sum.TotalCostUSD).Style(style.FontSize(21), style.FontWeight(600), style.TextColor(p.Ink))
+		if prov.Kind == quota.KindClaude && prov.Plan == "Local" {
+			ui.Text(t("预估", "Est.")).Style(style.FontSize(10.5), style.TextColor(p.Muted)).Tooltip(t("来自本地会话日志估算", "Estimated from local session transcripts"))
+		}
+		ui.Textf(t("%d 次回复", "%d replies"), sum.Messages).Style(style.FontSize(11), style.TextColor(p.Muted))
+		ui.Spacer()
 		if len(sum.TopModels) > 0 {
-			ui.Column().Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
-				for idx, m := range sum.TopModels {
-					if idx >= 2 {
-						break
-					}
-					ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Text(m.Model).Style(style.Font(homeMonoFont), style.FontSize(10), style.TextColor(p.Muted), style.Grow(1), style.SingleLine(true), style.Ellipsis("…"))
-						ui.Text(formatCompactTokens(m.Tokens)).Style(style.Font(homeMonoFont), style.FontSize(10), style.TextColor(p.Faint))
-						if m.CostUSD > 0 {
-							ui.Textf("$%.2f", m.CostUSD).Style(style.Font(homeMonoFont), style.FontSize(10), style.TextColor(p.Ink))
-						}
-					})
+			label := t("模型明细", "Models")
+			btn := ui.ButtonBase().Style(style.Height(23), style.Gap(4), style.Align(style.Center), style.Radius(8), style.Padding(0, 4), style.Hover(style.Background(p.Hover))).Label(label)
+			btn.Children(func() {
+				ui.Text(label).Style(style.FontSize(11), style.TextColor(p.Muted))
+				icon := "chevron-down"
+				if expanded {
+					icon = "chevron-up"
 				}
+				ui.Icon(Chrome(icon)).Style(style.Width(11), style.Height(11), style.TextColor(p.Muted))
+			})
+			btn.OnClick(func() {
+				if st.expandedModels == nil {
+					st.expandedModels = map[string]bool{}
+				}
+				st.expandedModels[key] = !expanded
 			})
 		}
 	})
-}
-
-func (a *App) quotaMiniStat(label, value string) {
-	p := a.palette
-	ui.Column().Style(style.Grow(1), style.Padding(5, 7), style.Radius(7), style.Background(p.Chip), style.Gap(1)).Children(func() {
-		ui.Text(label).Style(style.FontSize(9.5), style.TextColor(p.Faint))
-		ui.Text(value).Style(style.Font(homeMonoFont), style.FontSize(11), style.FontWeight(600), style.TextColor(p.Ink))
+	ui.Row().Style(style.Width(style.Fill), style.Radius(11), style.Padding(8, 0), style.Align(style.Center), style.Background(hexaAlpha(p.Brand, 0.065))).Children(func() {
+		for i, item := range []struct {
+			label string
+			n     int64
+		}{
+			{t("总 Token", "Tokens"), sum.InputTokens + sum.OutputTokens},
+			{t("输入", "Input"), sum.InputTokens},
+			{t("输出", "Output"), sum.OutputTokens},
+			{t("缓存命中", "Cache"), sum.CacheReadTokens},
+		} {
+			if i > 0 {
+				ui.Box().Style(style.Width(1), style.Height(21), style.Background(p.Hairline))
+			}
+			ui.Column().Style(style.Width(0), style.Grow(1), style.Align(style.Center), style.Gap(2)).Tooltip(fmt.Sprintf("%s · %d tokens", item.label, item.n)).Children(func() {
+				ui.Text(formatCompactTokens(item.n)).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(p.Ink))
+				ui.Text(item.label).Style(style.FontSize(10.5), style.TextColor(p.Muted))
+			})
+		}
 	})
+	if expanded && len(sum.TopModels) > 0 {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+			for _, m := range sum.TopModels {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Text(m.Model).Style(style.FontSize(11), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…")).Tooltip(m.Model)
+					ui.Text(formatCompactTokens(m.Tokens)).Style(style.FontSize(11), style.TextColor(p.Muted), style.NoShrink(true))
+					if m.CostUSD > 0 {
+						ui.Textf("$%.2f", m.CostUSD).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(p.Ink), style.NoShrink(true))
+					}
+				})
+			}
+		})
+	}
 }
 
 func (a *App) quotaSubBalanceRow(bal *quota.BalanceInfo) {
@@ -797,19 +894,6 @@ func (a *App) quotaCustomSection(st *quotaUIState, cards []quota.ProviderSnapsho
 	}
 
 	if len(scoped) == 0 {
-		btn := ui.ButtonBase().Style(style.Width(style.Fill), style.Padding(10, 12), style.Radius(12), style.Gap(6), style.Justify(style.Center), style.Align(style.Center), style.Background(p.Chip), style.BorderWidth(1), style.BorderColor(p.Hairline)).
-			Label(t("添加 New-API 或自定义中转站", "Add New-API or custom relay"))
-		btn.Style(style.Hover(style.Background(p.ChipHover)))
-		btn.Children(func() {
-			if svg := Chrome("plus"); svg != nil {
-				ui.Icon(svg).Style(style.Width(12), style.Height(12), style.TextColor(p.Muted))
-			}
-			ui.Text(t("添加 New-API / 自定义中转站额度", "Add New-API / custom relay balance")).
-				Style(style.FontSize(11.5), style.TextColor(p.Muted))
-		})
-		btn.OnClick(func() {
-			a.openQuotaEditor(nil)
-		})
 		return
 	}
 
@@ -834,11 +918,7 @@ func (a *App) quotaCustomSection(st *quotaUIState, cards []quota.ProviderSnapsho
 
 func (a *App) quotaCustomCard(st *quotaUIState, src quota.CustomSource, card quota.ProviderSnapshot) {
 	p := a.palette
-	cardBg := p.Tile
-	if p.Dark {
-		cardBg = p.Raised
-	}
-	box := ui.Column().Style(style.Width(style.Fill), style.Padding(11, 13), style.Radius(12), style.Gap(8), style.Background(cardBg), style.BorderWidth(1), style.BorderColor(p.Hairline))
+	box := ui.Column().Style(style.Width(style.Fill), style.Padding(12, 15), style.Radius(16), style.Gap(9), style.Background(statusCardColor(p)))
 	hovered := hoverSignal(box)
 	box.Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
@@ -1249,22 +1329,37 @@ func (a *App) quotaInputField(label, placeholder string, value *string, password
 }
 
 func (a *App) quotaPill(label string, bg, fg style.Color) {
-	ui.Row().Style(style.Height(18), style.Padding(0, 6), style.Radius(5), style.Background(bg), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+	ui.Row().Style(style.Height(19), style.Padding(0, 7), style.Radius(10), style.Background(bg), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 		ui.Text(label).Style(style.FontSize(9.5), style.FontWeight(500), style.TextColor(fg))
 	})
 }
 
 func (a *App) quotaPillTooltip(label string, bg, fg style.Color, tip string) {
-	ui.Row().Style(style.Height(18), style.Padding(0, 6), style.Radius(5), style.Background(bg), style.Align(style.Center), style.NoShrink(true)).Tooltip(tip).Children(func() {
+	ui.Row().Style(style.Height(19), style.Padding(0, 7), style.Radius(10), style.Background(bg), style.Align(style.Center), style.NoShrink(true)).Tooltip(tip).Children(func() {
 		ui.Text(label).Style(style.FontSize(9.5), style.FontWeight(500), style.TextColor(fg))
 	})
 }
 
+func quotaInk(p Palette, c style.Color) style.Color {
+	if p.Dark {
+		return mixColor(c, hex(0xffffff), 0.22)
+	}
+	return mixColor(c, hex(0), 0.20)
+}
+
+// Hairline is translucent. Blend two opaque surfaces for the painted track.
+func quotaTrackColor(p Palette) style.Color {
+	if p.Dark {
+		return mixColor(statusCardColor(p), p.Ink, 0.12)
+	}
+	return mixColor(statusCardColor(p), p.Ink, 0.075)
+}
+
 func quotaLevelColor(p Palette, pct float64) style.Color {
 	switch {
-	case pct >= 90:
+	case pct >= quotaCritical:
 		return p.Red
-	case pct >= 70:
+	case pct >= quotaWarning:
 		return p.Amber
 	default:
 		return p.Brand

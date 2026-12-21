@@ -154,19 +154,7 @@ func newDaemonClientWithToken(ctx context.Context, conn net.Conn, token string) 
 		helloEr: make(chan error, 1),
 	}
 	go c.readLoop()
-	body := map[string]any{
-		"min": ipc.ProtocolVersion,
-		"max": ipc.ProtocolVersion,
-	}
-	if token != "" {
-		body["token"] = token
-	}
-	hello, err := json.Marshal(body)
-	if err != nil {
-		c.Close()
-		return nil, err
-	}
-	if err := c.send(ipc.Frame{Type: ipc.TypeHello, Payload: hello}); err != nil {
+	if err := c.send(ipc.HelloFrame(token)); err != nil {
 		c.Close()
 		return nil, err
 	}

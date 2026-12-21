@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -21,41 +22,90 @@ const (
 // SnapshotCacheTTL returns how long a cached SnapshotResult should be served
 // without triggering an automatic background refresh.
 func SnapshotCacheTTL(snap SnapshotResult) time.Duration {
+	ttl := DefaultCacheTTL
 	for _, p := range snap.Providers {
+		if p.Stale || p.Status == StatusRateLimited || p.Status == StatusError {
+			return time.Minute
+		}
 		if p.Kind == KindClaude && p.Plan == "Setup Token" && len(p.Windows) > 0 {
-			return claudeHeaderProbeTTL
+			ttl = claudeHeaderProbeTTL
 		}
 	}
-	return DefaultCacheTTL
+	return ttl
+}
+
+// Current drops elapsed windows without mutating a shared cache entry.
+func (snap SnapshotResult) Current(now time.Time) SnapshotResult {
+	expired := func(w QuotaWindow) bool { return w.ResetAt > 0 && w.ResetAt <= now.Unix() }
+	cloned := false
+	for i, p := range snap.Providers {
+		if !slices.ContainsFunc(p.Windows, expired) {
+			continue
+		}
+		if !cloned {
+			snap.Providers = slices.Clone(snap.Providers)
+			cloned = true
+		}
+		p.Windows = slices.DeleteFunc(slices.Clone(p.Windows), expired)
+		p.Stale = true
+		snap.Providers[i] = p
+	}
+	return snap
+}
+
+// A reset invalidates a still-fresh entry once. Failed attempts after
+// that boundary use the normal retry delay.
+func (snap SnapshotResult) Fresh(now time.Time) bool {
+	if snap.UpdatedAt <= 0 || now.Sub(time.Unix(snap.UpdatedAt, 0)) >= SnapshotCacheTTL(snap) {
+		return false
+	}
+	for _, p := range snap.Providers {
+		for _, w := range p.Windows {
+			if w.ResetAt > snap.UpdatedAt && w.ResetAt <= now.Unix() {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // MergeStaleFallback preserves previously cached healthy provider data when a
 // subsequent fetch hits a transient error or 429 after an app/daemon restart
 // (when in-memory Service.lastGood is empty).
 func MergeStaleFallback(prev, next SnapshotResult) SnapshotResult {
-	if len(prev.Providers) == 0 {
-		return next
-	}
 	prevByID := make(map[string]ProviderSnapshot, len(prev.Providers))
 	for _, p := range prev.Providers {
 		prevByID[p.ID] = p
 	}
 	merged := make([]ProviderSnapshot, len(next.Providers))
 	for i, cur := range next.Providers {
-		if (cur.Status == StatusError || cur.Status == StatusRateLimited) &&
-			len(cur.Windows) == 0 && len(cur.Tokens) == 0 && cur.Balance == nil {
-			if old, ok := prevByID[cur.ID]; ok && (len(old.Windows) > 0 || len(old.Tokens) > 0 || old.Balance != nil) {
-				old.Stale = true
-				old.Status = cur.Status
-				old.Error = cur.Error
-				merged[i] = old
-				continue
-			}
+		if cur.Status == StatusError || cur.Status == StatusRateLimited {
+			cur = providerFallback(prevByID[cur.ID], cur)
 		}
 		merged[i] = cur
 	}
 	next.Providers = merged
 	return next
+}
+
+// Transcript statistics can succeed independently of a failed quota request.
+func providerFallback(old, cur ProviderSnapshot) ProviderSnapshot {
+	if len(cur.Windows) > 0 || cur.Balance != nil {
+		return cur
+	}
+	if len(old.Windows) == 0 && old.Balance == nil && len(old.Tokens) == 0 {
+		if len(cur.Tokens) > 0 {
+			cur.Stale = true
+		}
+		return cur
+	}
+	old.Stale = true
+	old.Status = cur.Status
+	old.Error = cur.Error
+	if len(cur.Tokens) > 0 {
+		old.Tokens = cur.Tokens
+	}
+	return old
 }
 
 // Service orchestrates concurrent quota fetches with per-provider caching and
@@ -182,11 +232,8 @@ func (s *Service) freshCached(id string) (ProviderSnapshot, bool) {
 	if !ok {
 		return ProviderSnapshot{}, false
 	}
-	ttl := DefaultCacheTTL
-	if snap.Kind == KindClaude && snap.Plan == "Setup Token" && len(snap.Windows) > 0 {
-		ttl = claudeHeaderProbeTTL
-	}
-	if s.now().Sub(at) >= ttl {
+	entry := SnapshotResult{UpdatedAt: at.Unix(), Providers: []ProviderSnapshot{snap}}
+	if !entry.Fresh(s.now()) {
 		return ProviderSnapshot{}, false
 	}
 	return snap, true
@@ -214,13 +261,6 @@ func (s *Service) recordAndFallback(id string, snap ProviderSnapshot) ProviderSn
 	}
 	// On rate limit (429) or transient error, preserve the last healthy snapshot
 	// and mark it stale so the UI stays useful instead of blanking out.
-	if prev, ok := s.lastGood[id]; ok {
-		prev.Stale = true
-		prev.Error = snap.Error
-		if snap.Status == StatusRateLimited {
-			prev.Status = StatusRateLimited
-		}
-		return prev
-	}
-	return snap
+	delete(s.lastFetch, id)
+	return providerFallback(s.lastGood[id], snap)
 }

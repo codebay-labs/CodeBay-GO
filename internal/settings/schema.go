@@ -42,6 +42,7 @@ type field struct {
 // known is the schema of settings.json. A key outside it is a client extension
 // and passes through untouched.
 var known = map[string]*field{
+	"channelIcon":                            {kind: kindString, def: "A1"},
 	"appearance":                             {kind: kindString, def: "light"},
 	"launchBehavior":                         {kind: kindString, def: "restoreLastProject"},
 	"language":                               {kind: kindString}, // absent means follow the system, not English

@@ -27,8 +27,8 @@ func waitUntil(tst *testing.T, tt *ui.Tester, cond func() bool, desc string) {
 }
 
 func TestDaemonPopoverRendersRunningVersionAndRemoteHosts(tst *testing.T) {
-	if Chrome("cpu") == nil {
-		tst.Fatal("expected embedded cpu.svg icon to parse")
+	if Chrome("daemon-badge") == nil {
+		tst.Fatal("expected embedded daemon-badge.svg icon to parse")
 	}
 	a := New()
 	a.palette = Light()
@@ -84,9 +84,9 @@ func TestDaemonPopoverRendersRunningVersionAndRemoteHosts(tst *testing.T) {
 		t("后台服务", "Daemon"),
 		t("运行中", "Running"),
 		"v" + codebay.Version,
-		"11112222",
 		"4242",
 		t("版本一致", "Up to date"),
+		"1 / 3",
 		"devbox",
 		"orb",
 		t("重连中…", "Reconnecting…"),
@@ -98,6 +98,16 @@ func TestDaemonPopoverRendersRunningVersionAndRemoteHosts(tst *testing.T) {
 		}
 	}
 
+	if tt.HasText("Socket") {
+		tst.Fatal("service details should start collapsed")
+	}
+	if err := tt.Click(t("服务详情", "Service details")); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("Socket") || !strings.Contains(strings.Join(tt.Texts(), " "), "11112222") {
+		tst.Fatal("service details did not expand")
+	}
 	// Pressing Escape closes the popover.
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
@@ -360,5 +370,30 @@ func TestFormatDaemonUptime(tst *testing.T) {
 	}
 	if got := formatDaemonUptime(now.Add(-26*time.Hour).Unix(), now); got == "" {
 		tst.Fatal("26h got empty")
+	}
+}
+
+func TestDaemonRailTracksSSHRecovery(tst *testing.T) {
+	a := New()
+	a.palette = Dark()
+	st := a.daemonState()
+	st.snap = daemonSnapshot{Probed: true, Running: true, RemoteHosts: []daemonRemoteHostStatus{{Host: "vm121", Reconnecting: true}}}
+	st.probeFn = func(context.Context) daemonSnapshot {
+		return daemonSnapshot{Probed: true, Running: true, RemoteHosts: []daemonRemoteHostStatus{{Host: "vm121", Connected: true}}}
+	}
+	tt := ui.NewTester(func() { a.daemonRailButton(); a.daemonPopover() }, 520, 600)
+	tt.Frame()
+	if mark := a.daemonIndicator(); mark.glyph != "alert" || !strings.Contains(mark.tip, "0/1") {
+		tst.Fatalf("reconnecting: %+v", mark)
+	}
+	tt.Advance(5 * time.Second)
+	waitUntil(tst, tt, func() bool { return !st.loading && st.snap.connectedHosts() == 1 }, "remote recovery")
+	if mark := a.daemonIndicator(); mark.glyph != "check" || !strings.Contains(mark.tip, "1/1") {
+		tst.Fatalf("connected: %+v", mark)
+	}
+	a.agentDisconnected = true
+	tt.Frame()
+	if a.daemonIndicator().glyph != "x" {
+		tst.Fatal("disconnected daemon still looks healthy")
 	}
 }

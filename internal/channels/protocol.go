@@ -14,8 +14,26 @@ import (
 // @displayName in text, ignoring occurrences inside fenced code blocks and
 // inline code spans and skipping self so a member never triggers itself.
 func ExtractMentions(text string, members []Member, selfHandle string) []Member {
-	cleaned := stripCodeSegments(text)
-	if cleaned == "" || !strings.Contains(cleaned, "@") {
+	var out []Member
+	seen := make(map[string]bool)
+	for _, hit := range MentionRanges(text, members, selfHandle) {
+		m := members[hit.MemberIndex]
+		if !seen[m.ID] {
+			seen[m.ID] = true
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// MentionRange indexes the original UTF-8 text in bytes, including the @.
+type MentionRange struct {
+	Start, End, MemberIndex int
+}
+
+// MentionRanges keeps repeated mentions in source order for inline editing.
+func MentionRanges(text string, members []Member, selfHandle string) []MentionRange {
+	if !strings.Contains(text, "@") {
 		return nil
 	}
 	selfNorm := strings.ToLower(NormalizeHandle(selfHandle))
@@ -33,11 +51,11 @@ func ExtractMentions(text string, members []Member, selfHandle string) []Member 
 	// Sort all candidate tokens (both Handle and DisplayName) longest-first so
 	// "@远端-keban-杂役" matches before "@远端-keban" and "@Dev" matches DisplayName.
 	type candidate struct {
-		member Member
-		lower  string
+		index int
+		lower string
 	}
 	cands := make([]candidate, 0, len(members)*2)
-	for _, m := range members {
+	for idx, m := range members {
 		if !m.Enabled {
 			continue
 		}
@@ -53,7 +71,7 @@ func ExtractMentions(text string, members []Member, selfHandle string) []Member 
 			if lh == selfNorm {
 				return
 			}
-			cands = append(cands, candidate{member: m, lower: lh})
+			cands = append(cands, candidate{index: idx, lower: lh})
 		}
 		addToken(m.Handle)
 		if !strings.EqualFold(NormalizeHandle(m.DisplayName), NormalizeHandle(m.Handle)) {
@@ -64,77 +82,67 @@ func ExtractMentions(text string, members []Member, selfHandle string) []Member 
 		if len(cands[i].lower) != len(cands[j].lower) {
 			return len(cands[i].lower) > len(cands[j].lower)
 		}
-		return cands[i].member.ID < cands[j].member.ID
+		return members[cands[i].index].ID < members[cands[j].index].ID
 	})
 
-	lowerText := strings.ToLower(cleaned)
-	var out []Member
-	seen := make(map[string]bool)
-
-	for i := 0; i < len(lowerText); i++ {
-		if lowerText[i] != '@' {
+	var out []MentionRange
+	for i := 0; i < len(text); i++ {
+		if text[i] == '`' {
+			if end := codeSegmentEnd(text, i); end > i {
+				i = end - 1
+				continue
+			}
+		}
+		if text[i] != '@' || (i > 0 && isHandlePart(rune(text[i-1]))) {
 			continue
 		}
-		// Require '@' to be at start or preceded by a non-word character so emails
-		// like "foo@bar" do not accidentally trigger a member named "bar".
-		if i > 0 {
-			prev := prevRune(lowerText[:i])
-			if isHandlePart(prev) {
-				continue
-			}
-		}
-		rest := lowerText[i+1:]
 		for _, cand := range cands {
-			if !strings.HasPrefix(rest, cand.lower) {
+			end := i + 1
+			for _, want := range cand.lower {
+				r, size := utf8.DecodeRuneInString(text[end:])
+				if size == 0 || unicode.ToLower(r) != want {
+					end = 0
+					break
+				}
+				end += size
+			}
+			if end == 0 || (end < len(text) && isHandlePart(rune(text[end]))) {
 				continue
 			}
-			afterIdx := len(cand.lower)
-			if afterIdx < len(rest) {
-				next := firstRune(rest[afterIdx:])
-				if isHandlePart(next) {
-					continue
-				}
-			}
-			if !seen[cand.member.ID] {
-				seen[cand.member.ID] = true
-				out = append(out, cand.member)
-			}
-			i += len(cand.lower) // skip past matched handle
+			out = append(out, MentionRange{Start: i, End: end, MemberIndex: cand.index})
+			i = end - 1
 			break
 		}
 	}
 	return out
 }
 
-// stripCodeSegments replaces fenced code blocks (```...```) and inline code
-// spans (`...`) with spaces so @mentions inside code snippets are ignored.
+func codeSegmentEnd(s string, i int) int {
+	if strings.HasPrefix(s[i:], "```") {
+		if end := strings.Index(s[i+3:], "```"); end >= 0 {
+			return i + 6 + end
+		}
+		return len(s)
+	}
+	if end := strings.IndexByte(s[i+1:], '`'); end >= 0 {
+		return i + 2 + end
+	}
+	return i
+}
+
+// stripCodeSegments replaces fenced and inline code with spaces.
 func stripCodeSegments(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
-	i := 0
-	for i < len(s) {
-		if strings.HasPrefix(s[i:], "```") {
-			end := strings.Index(s[i+3:], "```")
-			if end < 0 {
-				break
-			}
-			b.WriteByte(' ')
-			i = i + 3 + end + 3
-			continue
-		}
+	for i := 0; i < len(s); i++ {
 		if s[i] == '`' {
-			end := strings.IndexByte(s[i+1:], '`')
-			if end < 0 {
-				b.WriteByte(s[i])
-				i++
+			if end := codeSegmentEnd(s, i); end > i {
+				b.WriteByte(' ')
+				i = end - 1
 				continue
 			}
-			b.WriteByte(' ')
-			i = i + 1 + end + 1
-			continue
 		}
 		b.WriteByte(s[i])
-		i++
 	}
 	return b.String()
 }
@@ -145,21 +153,6 @@ func stripCodeSegments(s string) string {
 // woke anyone. Emails like foo@bar are still refused because they are ASCII.
 func isHandlePart(r rune) bool {
 	return r < utf8.RuneSelf && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-')
-}
-
-func prevRune(s string) rune {
-	var last rune
-	for _, r := range s {
-		last = r
-	}
-	return last
-}
-
-func firstRune(s string) rune {
-	for _, r := range s {
-		return r
-	}
-	return 0
 }
 
 // PromptContextHeader is the first line of every channel member's initial prompt.

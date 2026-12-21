@@ -1,8 +1,10 @@
 package app
 
 import (
+	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -164,35 +166,135 @@ func channelMentionMarkdown(ch channels.Channel, src string) string {
 // channelMentionSpans splits plain message text into base and highlighted
 // spans, for bubbles that render no markdown.
 func channelMentionSpans(ch channels.Channel, text string, base, mention ui.Span) []ui.Span {
-	ms := channelMentions(ch)
+	return channelUserSpans(ch, text, nil, base, mention)
+}
+
+// Older messages only stored recipient handles. Prefix only those missing
+// from the body, leaving new inline mentions exactly where they were typed.
+func channelUserSpans(ch channels.Channel, text string, handles []string, base, mention ui.Span) []ui.Span {
+	if len(handles) == 0 && !strings.Contains(text, "@") {
+		base.Text = text
+		return []ui.Span{base}
+	}
+	members := append([]channels.Member(nil), ch.Members...)
+	for i := range members {
+		members[i].Enabled = true
+	}
+	hits := channels.MentionRanges(text, members, "")
+	seen := map[string]bool{}
+	for _, hit := range hits {
+		seen[strings.ToLower(members[hit.MemberIndex].Handle)] = true
+	}
 	var out []ui.Span
-	pos := 0
-	for i := 0; i < len(text); {
-		if text[i] == '@' {
-			if _, e, ok := matchChannelMention(ms, text, i); ok {
-				if i > pos {
-					s := base
-					s.Text = text[pos:i]
-					out = append(out, s)
-				}
-				s := mention
-				s.Text = text[i:e]
-				out = append(out, s)
-				pos, i = e, e
-				continue
-			}
+	add := func(span ui.Span, v string) {
+		span.Text = v
+		out = append(out, span)
+	}
+	for _, h := range handles {
+		m := channelMentionMember(ch, h)
+		key := strings.ToLower(m.Handle)
+		if seen[key] || key == "" {
+			continue
 		}
-		i++
+		seen[key] = true
+		if len(out) > 0 {
+			add(base, " ")
+		}
+		add(mention, "@"+m.Label())
 	}
-	if pos < len(text) {
-		s := base
-		s.Text = text[pos:]
-		out = append(out, s)
+	if len(out) > 0 && text != "" {
+		add(base, " ")
 	}
-	if len(out) == 0 {
-		s := base
-		s.Text = text
-		out = append(out, s)
+	pos := 0
+	for _, hit := range hits {
+		if hit.Start > pos {
+			add(base, text[pos:hit.Start])
+		}
+		add(mention, text[hit.Start:hit.End])
+		pos = hit.End
+	}
+	if pos < len(text) || len(out) == 0 {
+		add(base, text[pos:])
 	}
 	return out
+}
+
+func draftMentionRanges(ch channels.Channel, text string, p Palette) []ui.TextRange {
+	var ranges []ui.TextRange
+	pos, n := 0, 0
+	for _, hit := range channels.MentionRanges(text, ch.Members, "") {
+		start := n + utf8.RuneCountInString(text[pos:hit.Start])
+		n = start + utf8.RuneCountInString(text[hit.Start:hit.End])
+		ranges = append(ranges, ui.TextRange{Start: start, End: n, Color: p.Brand, Weight: 500})
+		pos = hit.End
+	}
+	return ranges
+}
+
+func draftMentionToken(ch channels.Channel, m channels.Member) string {
+	token := "@" + m.Label()
+	if hits := channels.MentionRanges(token, ch.Members, ""); len(hits) != 1 || hits[0].End != len(token) || ch.Members[hits[0].MemberIndex].ID != m.ID {
+		token = "@" + m.Handle
+	}
+	return token + " "
+}
+
+func (st *channelsState) syncDraftMentions(ch channels.Channel, topicID, text string) {
+	var ids []string
+	for _, m := range channels.ExtractMentions(text, ch.Members, "") {
+		ids = append(ids, m.ID)
+	}
+	if st.draftMentions == nil {
+		st.draftMentions = map[string][]string{}
+	}
+	st.draftMentions[topicID] = ids
+	if q := st.quotes[topicID]; q.autoMention != "" && !slices.Contains(ids, q.autoMention) {
+		q.autoMention = ""
+		st.quotes[topicID] = q
+	}
+}
+
+func mentionAtCaret(input *ui.TextAreaElement, text string) (prefix, query string, ok bool) {
+	start, end := input.TextSelection()
+	if start != end || !strings.Contains(text, "@") {
+		return "", "", false
+	}
+	if end == utf8.RuneCountInString(text) {
+		return trailingMentionQuery(text)
+	}
+	runes := []rune(text)
+	if end < 0 || end > len(runes) {
+		return "", "", false
+	}
+	return trailingMentionQuery(string(runes[:end]))
+}
+
+func deleteDraftMention(input *ui.TextAreaElement, ch channels.Channel, text string) bool {
+	start, end := input.TextSelection()
+	if start != end || start == 0 || input.Composing() {
+		return false
+	}
+	for _, r := range draftMentionRanges(ch, text, Palette{}) {
+		if end == r.End || (end == r.End+1 && []rune(text)[r.End] == ' ') {
+			input.ReplaceText(r.Start, end, "")
+			return true
+		}
+	}
+	return false
+}
+
+// Preserve slash commands when a recipient was picked before typing them.
+func channelDraftBody(ch channels.Channel, text string) string {
+	text = strings.TrimSpace(text)
+	if !strings.HasPrefix(text, "@") {
+		return text
+	}
+	pos := 0
+	for _, hit := range channels.MentionRanges(text, ch.Members, "") {
+		if strings.TrimSpace(text[pos:hit.Start]) != "" {
+			break
+		}
+		pos = hit.End
+	}
+	return strings.TrimSpace(text[pos:])
 }

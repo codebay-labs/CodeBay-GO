@@ -63,8 +63,8 @@ func TestChannelMemberQueueComposerFlow(tst *testing.T) {
 	}
 	tt.Frame()
 	rt := state.channels.hub.MemberStatus(ch.ID, top.ID, m.ID)
-	if rt.Queued != 1 || len(rt.Queue) != 1 || rt.Queue[0].Text != "补充要求" {
-		tst.Fatalf("wait-send queue = %+v, want 补充要求", rt)
+	if rt.Queued != 1 || len(rt.Queue) != 1 || rt.Queue[0].Text != "@Mac 补充要求" {
+		tst.Fatalf("wait-send queue = %+v, want @Mac 补充要求", rt)
 	}
 	if !tt.HasText("成员跟进队列 · 1 条待发送") {
 		tst.Fatalf("queue tray missing; texts = %v", tt.Texts())
@@ -80,7 +80,7 @@ func TestChannelMemberQueueComposerFlow(tst *testing.T) {
 	tt.Key(ui.Cmd, ui.KeyEnter)
 	tt.Frame()
 	rt = state.channels.hub.MemberStatus(ch.ID, top.ID, m.ID)
-	if rt.Queued != 2 || rt.Queue[0].Text != "马上处理" || rt.Queue[1].Text != "补充要求" {
+	if rt.Queued != 2 || rt.Queue[0].Text != "@Mac 马上处理" || rt.Queue[1].Text != "@Mac 补充要求" {
 		tst.Fatalf("immediate queue = %+v", rt.Queue)
 	}
 	if len(drv.canceled) != 1 {
@@ -96,7 +96,7 @@ func TestChannelMemberQueueComposerFlow(tst *testing.T) {
 	}
 	tt.Frame()
 	rt = state.channels.hub.MemberStatus(ch.ID, top.ID, m.ID)
-	if rt.Queued != 1 || rt.Queue[0].Text != "补充要求" {
+	if rt.Queued != 1 || rt.Queue[0].Text != "@Mac 补充要求" {
 		tst.Fatalf("queue after cancel = %+v", rt.Queue)
 	}
 	if err := tt.Click("查看成员 Mac"); err != nil {

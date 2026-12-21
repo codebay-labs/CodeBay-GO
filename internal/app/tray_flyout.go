@@ -363,17 +363,14 @@ func (a *App) toggleTrayFlyout() {
 	a.openTrayFlyout()
 }
 
-func (a *App) openTrayFlyout() {
-	if platform.tray == nil || platform.trayFlyout != nil {
-		return
-	}
-	a.ensureChannelsLoaded()
-	a.hydrateAllQuotaCaches()
-	platform.menuSig = a.trayFlyoutSignature()
-	flyout := mygo.NewFlyout(mygo.FlyoutOptions{
-		Tray:            platform.tray,
+func (a *App) trayFlyoutOptions(tray *mygo.Tray) mygo.FlyoutOptions {
+	// Keep Popover false: macOS NSPopover calls activateIgnoringOtherApps and
+	// foregrounds the main window; a non-activating flyout panel floats over
+	// the user's current app while still dismissing on outside click / Escape.
+	return mygo.FlyoutOptions{
+		Tray:            tray,
 		Placement:       mygo.PlacementBottom,
-		Popover:         true,
+		Gap:             6,
 		Focusable:       true,
 		Shadow:          true,
 		CornerRadius:    18,
@@ -386,7 +383,17 @@ func (a *App) openTrayFlyout() {
 		MaxHeight:       trayFlyoutMaxH,
 		BackgroundColor: colorCSS(a.palette.PopoverGround),
 		Content:         ui.View(a.trayFlyoutView),
-	})
+	}
+}
+
+func (a *App) openTrayFlyout() {
+	if platform.tray == nil || platform.trayFlyout != nil {
+		return
+	}
+	a.ensureChannelsLoaded()
+	a.hydrateAllQuotaCaches()
+	platform.menuSig = a.trayFlyoutSignature()
+	flyout := mygo.NewFlyout(a.trayFlyoutOptions(platform.tray))
 	flyout.OnClosed(func() {
 		if platform.trayFlyout == flyout {
 			platform.trayFlyout = nil

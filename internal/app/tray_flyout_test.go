@@ -245,3 +245,15 @@ func TestTrayContextMenuTemplate(tst *testing.T) {
 		tst.Fatalf("callbacks not fired: win=%t settings=%t quit=%t", openedWin, openedSettings, quit)
 	}
 }
+
+func TestTrayFlyoutOptionsNonActivating(tst *testing.T) {
+	a := New()
+	a.palette = Light()
+	opts := a.trayFlyoutOptions(nil)
+	if opts.Popover {
+		tst.Fatalf("Popover must be false so macOS does not activate the main window")
+	}
+	if !opts.Focusable || opts.Gap <= 0 || !opts.Shadow || opts.CornerRadius != 18 || !opts.FitContent {
+		tst.Fatalf("unexpected flyout options: %+v", opts)
+	}
+}

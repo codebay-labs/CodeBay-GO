@@ -35,6 +35,13 @@ func TestPhase5MergedInstructionsUnifiedPermissionAndKnowledge(tst *testing.T) {
 
 	// Unified permission dropdown: selecting Auto-approve clears Mode; selecting Mode clears Auto-approve.
 	a.openEditMemberModal(vm)
+	a.channels.memModalAgentsHost = memberAgentEnvKey(vm.Remote)
+	a.channels.memModalAgentInstalls = map[string]string{vm.AgentKind: "/usr/bin/" + vm.AgentKind}
+	a.channels.memModalSkillsHost = memberSkillEnvKey(vm.Remote, vm.AgentKind, vm.WorkDir)
+	tst.Cleanup(func() {
+		a.resetMemberAgentDiscovery(a.channels)
+		a.resetMemberSkillDiscovery(a.channels)
+	})
 	tt := ui.NewTester(a.channelsModals, 900, 760)
 	tt.Frame()
 	if tt.HasText("自动审批工具调用") {

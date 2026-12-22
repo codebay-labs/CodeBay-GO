@@ -327,6 +327,7 @@ func settingsSearchEntries() []settingsSearchEntry {
 	return []settingsSearchEntry{
 		{0, t("外观", "Appearance"), t("浅色、深色或跟随系统", "Light, dark or system")},
 		{0, t("频道图标", "Channel icon"), t("选择频道图标配色", "Choose channel icon colors")},
+		{0, t("状态栏图标", "Menu bar icon"), t("选择状态栏图标样式", "Choose menu bar icon style")},
 		{0, t("语言", "Language"), t("界面语言", "Interface language")},
 		{0, t("启动行为", "Startup"), t("默认 Agent、退出确认", "Default agent and quit confirmation")},
 		{0, t("软件更新", "Software Update"), t("更新源、检查更新", "Update source and check now")},

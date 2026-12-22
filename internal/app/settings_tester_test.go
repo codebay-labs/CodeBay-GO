@@ -179,3 +179,38 @@ func TestSettingsChannelIcons(tst *testing.T) {
 		tst.Fatal("invalid selection should fall back to A1")
 	}
 }
+
+func TestSettingsTrayIcons(tst *testing.T) {
+	settingsTestHome(tst)
+	state := New()
+	st := ui.NewTester(state.settingsWindowView, 720, 640)
+	st.Frame()
+	if state.trayIcon().id != "outline" || len(trayIconStyles) != 3 {
+		tst.Fatal("expected three variants with outline selected")
+	}
+	for _, icon := range trayIconStyles {
+		if icon.svg() == nil || len(icon.pngBytes()) == 0 {
+			tst.Fatalf("missing assets for %s", icon.id)
+		}
+		label := t(icon.zh, icon.en)
+		if !st.HasText(label) {
+			tst.Fatalf("missing preview for %s", icon.id)
+		}
+		if err := st.Click(label); err != nil {
+			tst.Fatal(err)
+		}
+		st.Frame()
+		if state.trayIcon().id != icon.id {
+			tst.Fatalf("selection %s not applied: got %s", icon.id, state.trayIcon().id)
+		}
+	}
+	reopened := New()
+	reopened.settingsLoadOnce()
+	if reopened.trayIcon().id != "bay" {
+		tst.Fatal("tray icon selection did not persist")
+	}
+	reopened.settingsValues["trayIcon"] = "unknown"
+	if reopened.trayIcon().id != "outline" {
+		tst.Fatal("invalid selection should fall back to outline")
+	}
+}

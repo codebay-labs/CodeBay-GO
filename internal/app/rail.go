@@ -431,7 +431,7 @@ func (a *App) projectSwitchRow() {
 	if hasProject {
 		name = project.Name
 	}
-	ui.Row().Style(style.Height(46), style.Padding(2, 12, 0, 12), style.Gap(6), style.Align(style.Center)).Children(func() {
+	ui.Row().Style(style.Height(46), style.Padding(2, 12, 0, 12), style.Gap(6), style.Align(style.Center)).DragWindow().Children(func() {
 		button := ui.Row().Style(style.Height(32), style.Padding(0, 6), style.Gap(8), style.Radius(8), style.Grow(1), style.MinWidth(0), style.Align(style.Center)).Label(name)
 		button.Style(style.Hover(style.Background(p.DrawerHover)))
 		button.Children(func() {
@@ -503,7 +503,7 @@ func (a *App) drawerAddButton(label string, run func()) {
 
 func (a *App) collectionHeader(mode workspace.Mode, caption, pill, label string, run func()) {
 	p := a.palette
-	ui.Row().Style(style.Height(46), style.Padding(2, 12, 0, 18), style.Gap(8), style.Align(style.Center)).Children(func() {
+	ui.Row().Style(style.Height(46), style.Padding(2, 12, 0, 18), style.Gap(8), style.Align(style.Center)).DragWindow().Children(func() {
 		if mode == workspace.Channels {
 			watchUI(a.channelIcon, func(icon *channelIconStyle) {
 				drawerMark(drawerMarkSize, hexaAlpha(hex(icon.start), 0.14), hexaAlpha(hex(icon.end), 0.23)).Children(func() {

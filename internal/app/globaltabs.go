@@ -114,7 +114,7 @@ func (a *App) globalTabStripKey() string {
 func (a *App) globalTabStripView() {
 	c := ui.Current()
 	mode := a.mode()
-	bar := ui.Row().Style(s.Height(topBarHeight), s.Padding(0, 12), s.Gap(6), s.Align(s.Center))
+	bar := ui.Row().Style(s.Height(topBarHeight), s.Padding(0, 12), s.Gap(6), s.Align(s.Center)).DragWindow()
 	bar.Children(func() {
 		if a.returnTo.active && a.returnTo.mode != mode {
 			a.returnAnchorPill()

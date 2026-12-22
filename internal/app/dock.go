@@ -240,7 +240,7 @@ func (a *App) dockBodyView() {
 	ui.Column().Direction(ui.LeftToRight).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 10, 10, 10), s.Gap(8)).Children(func() {
 		project, ok := a.project(a.activeProject)
 		if !ok {
-			ui.Row().Style(s.Height(dockRowHeight), s.Align(s.Center), s.Gap(6)).Children(func() {
+			ui.Row().Style(s.Height(dockRowHeight), s.Align(s.Center), s.Gap(6)).DragWindow().Children(func() {
 				ui.Text(t("先添加一个项目。", "Add a project first.")).Style(s.FontSize(12), s.TextColor(p.Muted), s.Grow(1))
 				a.dockCloseButton()
 			})
@@ -805,12 +805,18 @@ func (a *App) dockStatusLine() {
 
 func (a *App) dockHeader(title, detail string) {
 	p := a.palette
-	ui.Row().Style(s.Height(dockRowHeight), s.Align(s.Center), s.Gap(6)).Children(func() {
+	st := a.dockSt()
+	isTop := st.headClose
+	row := ui.Row().Style(s.Height(dockRowHeight), s.Align(s.Center), s.Gap(6))
+	if isTop {
+		row.DragWindow()
+	}
+	row.Children(func() {
 		ui.Text(title).Style(s.FontSize(sectionTitleFont), s.FontWeight(600), s.TextColor(p.Ink), s.Grow(1))
 		if detail != "" {
 			ui.Text(detail).Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.Ellipsis("…"))
 		}
-		if st := a.dockSt(); st.headClose {
+		if st.headClose {
 			st.headClose = false
 			a.dockCloseButton()
 		}

@@ -301,8 +301,8 @@ func (a *App) projectHubBody(width float32) {
 	cols := min(3, max(1, int((width-20)/270)))
 	recent, latest := a.machineRecent(g.items)
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Height(topBarHeight), style.Padding(0, 14), style.Gap(8), style.Align(style.Center)).Children(func() {
-			ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).DragWindow().Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(topBarHeight), style.Padding(0, 14), style.Gap(8), style.Align(style.Center)).DragWindow().Children(func() {
+			ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
 				if width >= 450 {
 					ui.Text(t("项目管理", "Projects")).Style(style.FontSize(listItemFont), style.TextColor(p.Muted))
 					ui.Icon(Chrome("chevron-right")).Style(style.Width(10), style.Height(10), style.TextColor(p.Faint))

@@ -3,9 +3,9 @@
 build/
 dist/
 *.png
-# Needed by a clean checkout: the bundle icon and the embedded menu-bar icon.
+# Needed by a clean checkout: the bundle icon and the embedded menu-bar icons.
 !resources/icon.png
-!internal/app/assets/menubaricon@2x.png
+!internal/app/assets/menubaricon*@2x.png
 !docs/images/*.png
 /codebay
 /codebayd

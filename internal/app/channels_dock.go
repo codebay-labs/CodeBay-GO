@@ -142,7 +142,7 @@ func (a *App) channelsDock() {
 
 func (a *App) channelDockMainHeader(ch channels.Channel) {
 	p := a.channelDockPalette()
-	ui.Row().Style(s.Width(s.Fill), s.Height(topBarHeight), s.Padding(0, 10), s.Align(s.Center), s.Gap(6)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Height(topBarHeight), s.Padding(0, 10), s.Align(s.Center), s.Gap(6)).DragWindow().Children(func() {
 		titleSize := float32(14)
 		if a.resolvedDockWidth() < 300 {
 			titleSize = workspaceTitleFont
@@ -229,7 +229,7 @@ func (a *App) channelsDockContent() {
 	if !detail {
 		st.memberID = ""
 	}
-	ui.Row().Style(s.Width(s.Fill), s.Height(topBarHeight), s.Padding(0, 10), s.Align(s.Center), s.Gap(6)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Height(topBarHeight), s.Padding(0, 10), s.Align(s.Center), s.Gap(6)).DragWindow().Children(func() {
 		switch {
 		case !ok:
 			ui.Text(t("频道详情", "Channel details")).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.Grow(1))

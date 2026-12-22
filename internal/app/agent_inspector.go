@@ -332,7 +332,12 @@ func (a *App) agentInspectorSwitcher(tab *Tab) {
 	if !hasDiff && !hasFile {
 		return
 	}
-	ui.Row().Style(s.Height(dockRowHeight), s.Align(s.Center), s.Gap(4)).Children(func() {
+	isTop := st.headClose
+	row := ui.Row().Style(s.Height(dockRowHeight), s.Align(s.Center), s.Gap(4))
+	if isTop {
+		row.DragWindow()
+	}
+	row.Children(func() {
 		ui.Row().Style(s.Padding(2), s.Gap(2), s.Radius(7), s.Background(p.Chip), s.Align(s.Center)).Children(func() {
 			type seg struct {
 				id    string

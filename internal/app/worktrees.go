@@ -21,7 +21,12 @@ import (
 func (a *App) worktreesFace(project projects.Project, data *panelData) {
 	p := a.palette
 	st := a.dockSt()
-	ui.Row().Style(s.Height(dockRowHeight), s.Align(s.Center), s.Gap(6)).Children(func() {
+	isTop := st.headClose
+	row := ui.Row().Style(s.Height(dockRowHeight), s.Align(s.Center), s.Gap(6))
+	if isTop {
+		row.DragWindow()
+	}
+	row.Children(func() {
 		ui.Text(project.Name).Style(s.FontSize(13), s.TextColor(p.Muted), s.Grow(1))
 		if st.busy {
 			ui.Text(t("执行中…", "Working…")).Style(s.FontSize(10), s.TextColor(p.Faint))

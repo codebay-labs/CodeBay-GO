@@ -810,35 +810,38 @@ func (a *App) remoteConnectionView(host, root string) {
 	if failure == "" {
 		a.kickRemoteConnect(host)
 	}
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(10), s.Padding(0, 24, 0, 24)).Children(func() {
-		ui.Text(t("远程项目", "Remote project")).Style(s.FontSize(11), s.TextColor(p.Faint))
-		ui.Text(host).Style(s.FontSize(20), s.FontWeight(s.Bold), s.TextColor(p.Ink))
-		ui.Text(root).Style(s.FontSize(11), s.TextColor(p.Muted), s.MaxWidth(620), s.MaxLines(1), s.Ellipsis("…"))
-		if failure == "" || connecting {
-			ui.Textf(t("正在连接 %s…", "Connecting to %s…"), host).
-				Style(s.FontSize(13), s.TextColor(p.Muted), s.Padding(0, 8, 0, 0))
-			ui.Text(t("首次连接会自动安装远程服务，可能需要一分钟。", "The first connect installs the remote service and can take a minute.")).
-				Style(s.FontSize(11), s.TextColor(p.Faint), s.TextAlign(s.Center), s.MaxWidth(520))
-		} else {
-			ui.Text(t("连接失败", "Connection failed")).Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.Padding(0, 8, 0, 0))
-			ui.Text(t("远程内容已隐藏，请检查网络或 SSH 配置后重试。", "Remote content is hidden; check the network or SSH config, then retry.")).
-				Style(s.FontSize(11), s.TextColor(p.Muted), s.TextAlign(s.Center), s.MaxWidth(520))
-			ui.Text(failure).Style(s.FontSize(10.5), s.TextColor(p.Faint), s.TextAlign(s.Center), s.MaxWidth(680), s.MaxLines(10))
-			ui.Row().Style(s.Gap(8), s.Padding(0, 8, 0, 0)).Children(func() {
-				ui.Button(t("重试", "Retry")).Style(s.FontSize(11)).OnClick(func() {
-					a.retryRemoteConnect(host)
-				})
-				if a.remotePasswordPrompt(host) {
-					ui.Button(t("输入密码…", "Password…")).Style(s.FontSize(11)).OnClick(func() {
-						a.pwModalHost = host
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(topBarHeight), s.NoShrink(true)).DragWindow()
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Center), s.Justify(s.Center), s.Gap(10), s.Padding(0, 24, 0, 24)).Children(func() {
+			ui.Text(t("远程项目", "Remote project")).Style(s.FontSize(11), s.TextColor(p.Faint))
+			ui.Text(host).Style(s.FontSize(20), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+			ui.Text(root).Style(s.FontSize(11), s.TextColor(p.Muted), s.MaxWidth(620), s.MaxLines(1), s.Ellipsis("…"))
+			if failure == "" || connecting {
+				ui.Textf(t("正在连接 %s…", "Connecting to %s…"), host).
+					Style(s.FontSize(13), s.TextColor(p.Muted), s.Padding(0, 8, 0, 0))
+				ui.Text(t("首次连接会自动安装远程服务，可能需要一分钟。", "The first connect installs the remote service and can take a minute.")).
+					Style(s.FontSize(11), s.TextColor(p.Faint), s.TextAlign(s.Center), s.MaxWidth(520))
+			} else {
+				ui.Text(t("连接失败", "Connection failed")).Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.Padding(0, 8, 0, 0))
+				ui.Text(t("远程内容已隐藏，请检查网络或 SSH 配置后重试。", "Remote content is hidden; check the network or SSH config, then retry.")).
+					Style(s.FontSize(11), s.TextColor(p.Muted), s.TextAlign(s.Center), s.MaxWidth(520))
+				ui.Text(failure).Style(s.FontSize(10.5), s.TextColor(p.Faint), s.TextAlign(s.Center), s.MaxWidth(680), s.MaxLines(10))
+				ui.Row().Style(s.Gap(8), s.Padding(0, 8, 0, 0)).Children(func() {
+					ui.Button(t("重试", "Retry")).Style(s.FontSize(11)).OnClick(func() {
+						a.retryRemoteConnect(host)
 					})
-				}
+					if a.remotePasswordPrompt(host) {
+						ui.Button(t("输入密码…", "Password…")).Style(s.FontSize(11)).OnClick(func() {
+							a.pwModalHost = host
+						})
+					}
+				})
+			}
+			ui.Button(t("返回项目管理", "Back to projects")).OnClick(func() {
+				a.navigate(workspace.Projects)
 			})
-		}
-		ui.Button(t("返回项目管理", "Back to projects")).OnClick(func() {
-			a.navigate(workspace.Projects)
+			a.remoteLogPanel(host)
 		})
-		a.remoteLogPanel(host)
 	})
 }
 

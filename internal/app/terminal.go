@@ -233,7 +233,7 @@ func (a *App) tabStrip() {
 		}
 		tabs = append(tabs, tab)
 	}
-	ui.Row().Style(s.Height(topBarHeight), s.PaddingStart(12), s.PaddingEnd(12), s.Gap(6), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.Height(topBarHeight), s.PaddingStart(12), s.PaddingEnd(12), s.Gap(6), s.Align(s.Center)).DragWindow().Children(func() {
 		ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.NoShrink(true)).Children(func() {
 			ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
 				for _, tab := range tabs {

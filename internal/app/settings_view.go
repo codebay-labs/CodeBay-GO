@@ -231,19 +231,22 @@ func (a *App) settingsContent(writeErr *string) {
 		ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
 			a.settingsNav(writeErr, search)
 			ui.Box().Style(s.Width(1), s.NoShrink(true), s.Background(p.Hairline))
-			if settingsPages[a.settingsPage].key == "lsp" {
-				// The language servers page is a master-detail view: the list and
-				// the detail pane scroll on their own, so the page itself must not
-				// sit inside the page-wide scroll.
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Padding(settingsTopInset, 0, 22, 0), s.PaddingStart(settingsPagePadding), s.PaddingEnd(settingsPagePadding), s.Gap(14)).Children(func() {
-					a.settingsLSPPage(writeErr)
-				})
-				return
-			}
-			scroll := settingsLocal(a, "settings-scroll:"+settingsPages[a.settingsPage].key, ui.NewScrollState)
-			ui.ScrollView().TrackScroll(*scroll).Style(s.Grow(1), s.MinWidth(0), s.Padding(settingsTopInset, 0, 22, 0), s.PaddingStart(settingsPagePadding), s.PaddingEnd(settingsPagePadding)).Children(func() {
-				ui.Column().Style(s.MaxWidth(settingsPageMaxWidth), s.Gap(16)).Children(func() {
-					a.settingsPageBody(writeErr)
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0)).Children(func() {
+				ui.Box().Style(s.Width(s.Fill), s.Height(settingsTopInset), s.NoShrink(true)).DragWindow()
+				if settingsPages[a.settingsPage].key == "lsp" {
+					// The language servers page is a master-detail view: the list and
+					// the detail pane scroll on their own, so the page itself must not
+					// sit inside the page-wide scroll.
+					ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Padding(0, 0, 22, 0), s.PaddingStart(settingsPagePadding), s.PaddingEnd(settingsPagePadding), s.Gap(14)).Children(func() {
+						a.settingsLSPPage(writeErr)
+					})
+					return
+				}
+				scroll := settingsLocal(a, "settings-scroll:"+settingsPages[a.settingsPage].key, ui.NewScrollState)
+				ui.ScrollView().TrackScroll(*scroll).Style(s.Width(s.Fill), s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Padding(0, 0, 22, 0), s.PaddingStart(settingsPagePadding), s.PaddingEnd(settingsPagePadding)).Children(func() {
+					ui.Column().Style(s.MaxWidth(settingsPageMaxWidth), s.Gap(16)).Children(func() {
+						a.settingsPageBody(writeErr)
+					})
 				})
 			})
 		})
@@ -344,6 +347,7 @@ func (a *App) persistSettings(patch map[string]any, writeErr *string) {
 	a.applyWindowBackground()
 	a.applySettingsBackground()
 	a.applyTerminalTheme()
+	a.applyTrayIcon()
 	*writeErr = ""
 	if a.settingsWin != nil {
 		a.settingsWin.Invalidate()
@@ -367,7 +371,7 @@ func (a *App) invalidateMainWindow() {
 func (a *App) settingsNav(writeErr *string, query *ui.Signal[string]) {
 	p := a.settingsPalette()
 	ui.Column().Style(s.Width(settingsNavWidth), s.NoShrink(true), s.Background(p.SettingsSide)).Children(func() {
-		ui.Row().Style(s.Height(40), s.PaddingStart(80), s.PaddingEnd(12), s.PaddingBottom(8), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Height(40), s.PaddingStart(80), s.PaddingEnd(12), s.PaddingBottom(8), s.Align(s.Center)).DragWindow().Children(func() {
 			ui.Text("CodeBay Go").Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(p.Muted))
 		})
 		ui.Column().Style(s.Padding(0, 12, 0, 12)).Children(func() {

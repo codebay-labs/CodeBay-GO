@@ -43,6 +43,7 @@ type field struct {
 // and passes through untouched.
 var known = map[string]*field{
 	"channelIcon":                            {kind: kindString, def: "A1"},
+	"trayIcon":                               {kind: kindString, def: "outline"},
 	"appearance":                             {kind: kindString, def: "light"},
 	"launchBehavior":                         {kind: kindString, def: "restoreLastProject"},
 	"language":                               {kind: kindString}, // absent means follow the system, not English

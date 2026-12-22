@@ -32,6 +32,7 @@ var platform struct {
 	trayFlyout   *mygo.Window
 	trayClosedAt time.Time
 	trayTitle    string
+	trayIconID   string
 	quitting     bool
 	notified     map[string]bool
 	menuSig      string
@@ -354,9 +355,11 @@ type trayTab struct {
 }
 
 func (a *App) installTray() {
+	a.settingsLoadOnce()
+	icon := a.trayIcon()
 	opts := mygo.TrayOptions{
 		ID:             "codebay-go",
-		Icon:           trayIconPNG(),
+		Icon:           icon.pngBytes(),
 		IconIsTemplate: true,
 		ToolTip:        Name,
 	}
@@ -370,6 +373,7 @@ func (a *App) installTray() {
 	}
 	platform.tray = tray
 	platform.trayTitle = ""
+	platform.trayIconID = icon.id
 	platform.menuSig = a.trayFlyoutSignature()
 	if runtime.GOOS != "linux" {
 		tray.OnClick(a.toggleTrayFlyout)

@@ -143,7 +143,7 @@ func (a *App) editorAgent() {
 		}
 	})
 	pane.Children(func() {
-		ui.Row().Style(s.Height(topBarHeight), s.Padding(0, 10), s.Gap(4), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Height(topBarHeight), s.Padding(0, 10), s.Gap(4), s.Align(s.Center)).DragWindow().Children(func() {
 			a.toggleButton("list", t("历史会话", "Session history"), a.editorHistory, func() { a.editorHistory = !a.editorHistory }).Tooltip(t("历史会话", "Session history"))
 			ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Grow(1), s.MinWidth(0), s.Height(topBarHeight)).Children(func() {
 				ui.Row().Style(s.Height(topBarHeight), s.Gap(3), s.Align(s.Center)).Children(func() {

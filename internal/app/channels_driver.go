@@ -1594,21 +1594,37 @@ func (st *channelsState) queueMemberRPC(key string, run func()) {
 	}()
 }
 
+func (d *appChannelDriver) NonGitDirectory(ctx context.Context, remote, dir string) bool {
+	client, _, err := d.app.channelClientForRemote(remote)
+	if err != nil || client == nil {
+		return false
+	}
+	var result struct{}
+	err = client.callRPC(protocol.MethodWorkspacesList, map[string]any{"directory": dir}, &result)
+	return channels.WorktreeListError(err) == channels.ErrNotGitRepo
+}
+
 // EnsureWorktree provisions an isolated git worktree on the executing host
 // using the daemon's existing workspaces.list / workspaces.create RPCs.
 func (d *appChannelDriver) EnsureWorktree(_ context.Context, remote, repoDir, topicID, memberHandle string) (string, string, string, error) {
 	a := d.app
 	client, _, err := a.channelClientForRemote(remote)
-	if err != nil || client == nil {
-		return "", "", "", channels.ErrNotGitRepo
+	if err != nil {
+		return "", "", "", err
+	}
+	if client == nil {
+		return "", "", "", fmt.Errorf("channel client unavailable")
 	}
 	var wtList struct {
 		Worktrees []struct {
 			Path string `json:"path"`
 		} `json:"worktrees"`
 	}
-	if err := client.callRPC(protocol.MethodWorkspacesList, map[string]any{"directory": repoDir}, &wtList); err != nil || len(wtList.Worktrees) == 0 {
-		return "", "", "", channels.ErrNotGitRepo
+	if err := client.callRPC(protocol.MethodWorkspacesList, map[string]any{"directory": repoDir}, &wtList); err != nil {
+		return "", "", "", channels.WorktreeListError(err)
+	}
+	if len(wtList.Worktrees) == 0 {
+		return "", "", "", fmt.Errorf("empty worktree list")
 	}
 	repoRoot := wtList.Worktrees[0].Path
 	if strings.TrimSpace(repoRoot) == "" {
@@ -1747,6 +1763,9 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 				sess.cwd = effectiveCwd
 				st.sessMu.Unlock()
 				return
+			} else if e, ok := err.(*protocol.Error); ok && e.Code == protocol.CodeBusy {
+				fail(err)
+				return
 			}
 			_ = client.callRPC(protocol.MethodAgentClose, map[string]any{"id": req.SessionKey, "replacing": true}, nil)
 		}
@@ -1815,6 +1834,7 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 			"prompt":          req.Prompt,
 			"channel_attempt": req.Attempt,
 			"channel_turn":    req.MessageID,
+			"remote_channel":  req.Member.Remote != "",
 			"attachments":     atts,
 			"resume":          req.ResumeSessionID,
 			"restore":         false,
@@ -2157,6 +2177,13 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 		}
 		text := collectTurnAgentText(sess.entries, sess.turnBase)
 		var toolUpdate *channels.ToolSummary
+		var planUpdate []acp.PlanItem
+		var thoughtUpdate string
+		if e.Entry.Kind == acp.EntryPlan && len(e.Entry.Plan) > 0 {
+			planUpdate = append([]acp.PlanItem(nil), e.Entry.Plan...)
+		} else if e.Index >= sess.turnBase && e.Entry.Kind == acp.EntryThought {
+			thoughtUpdate = strings.TrimSpace(e.Entry.Text)
+		}
 		if e.Index >= sess.turnBase && e.Entry.Kind == acp.EntryTool && e.Entry.Tool != nil {
 			tool := e.Entry.Tool
 			cmd := strings.TrimSpace(tool.Command)
@@ -2193,6 +2220,12 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 		}
 		st.sessMu.Unlock()
 
+		if len(planUpdate) > 0 {
+			st.hub.OnPlanUpdate(chID, topicID, memID, planUpdate)
+		}
+		if thoughtUpdate != "" {
+			st.hub.OnThoughtUpdate(chID, topicID, memID, thoughtUpdate)
+		}
 		if toolUpdate != nil {
 			st.hub.OnToolUpdate(chID, topicID, memID, *toolUpdate)
 		}
@@ -2209,13 +2242,20 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 		if e.Index >= 0 && e.Index < len(sess.entries) {
 			sess.entries[e.Index].Text += e.Text
 		}
-		var text string
+		var text, thought string
 		isAgent := e.Index >= sess.turnBase && e.Index < len(sess.entries) && sess.entries[e.Index].Kind == acp.EntryAgent
+		isThought := e.Index >= sess.turnBase && e.Index < len(sess.entries) && sess.entries[e.Index].Kind == acp.EntryThought
 		if isAgent {
 			text = collectTurnAgentText(sess.entries, sess.turnBase)
 		}
+		if isThought {
+			thought = strings.TrimSpace(sess.entries[e.Index].Text)
+		}
 		st.sessMu.Unlock()
 
+		if isThought && thought != "" {
+			st.hub.OnThoughtUpdate(chID, topicID, memID, thought)
+		}
 		if isAgent {
 			st.hub.OnStreamText(chID, topicID, memID, text, true)
 		}

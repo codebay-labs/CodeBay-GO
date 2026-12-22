@@ -77,7 +77,7 @@ const SourceCodeBayUI = "codebay_ui"
 type IsolationMode string
 
 const (
-	IsolationAuto     IsolationMode = ""         // Git repo -> worktree on conflict; non-git -> lease
+	IsolationAuto     IsolationMode = ""         // Git repo -> worktree on conflict; non-git -> shared
 	IsolationWorktree IsolationMode = "worktree" // Always isolate writable turns with git worktrees
 	IsolationLease    IsolationMode = "lease"    // Serialize concurrent writable turns via fair dir lock
 	IsolationShared   IsolationMode = "shared"   // Legacy unrestricted shared directory

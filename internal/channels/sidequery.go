@@ -5,6 +5,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/codebay-labs/codebay-go/internal/acp"
 )
 
 // SideCommand identifies an explicit query before any normal send path.
@@ -58,6 +60,17 @@ func ParseSideCommand(text string) (SideCommand, bool, string) {
 	return c, true, ""
 }
 
+// SideToolStep is a bounded, read-only snapshot of one tool call executed in the active turn.
+type SideToolStep struct {
+	Name      string
+	Kind      string
+	Status    string
+	Target    string
+	Output    string // bounded tail for failed/error tools only
+	StartedMs int64
+	EndedMs   int64
+}
+
 // SideRuntime contains only safe runtime fields; Attempt identifies retries
 // even if the message ID is reused.
 type SideRuntime struct {
@@ -65,8 +78,23 @@ type SideRuntime struct {
 	Attempt           string
 	MessageID         int64
 	StartedAt         time.Time
+	LastEventAt       time.Time
 	Queued, ToolCount int
 	Activity          string
+	ActiveToolName    string
+	Task              string
+	Plan              []acp.PlanItem
+	Thought           string
+	Tools             []SideToolStep
+}
+
+func firstNonEmptyLine(s string) string {
+	for _, line := range strings.Split(s, "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			return t
+		}
+	}
+	return ""
 }
 
 func (h *Hub) SideRuntime(channelID, topicID, memberID string) SideRuntime {
@@ -76,7 +104,40 @@ func (h *Hub) SideRuntime(channelID, topicID, memberID string) SideRuntime {
 	m := h.live[SessionKey(channelID, topicID, memberID)]
 	if m != nil {
 		r.State, r.Attempt, r.MessageID, r.StartedAt = m.state, m.lastAttempt, m.activeMsgID, m.started
+		r.LastEventAt = m.lastEventAt
+		r.Task = m.work.Task
+		r.Thought = m.lastThought
+		if len(m.plan) > 0 {
+			r.Plan = append([]acp.PlanItem(nil), m.plan...)
+		}
 		r.Queued, r.ToolCount = len(m.queue), len(m.tools)
+		if len(m.tools) > 0 {
+			start := 0
+			if len(m.tools) > 64 {
+				start = len(m.tools) - 64
+			}
+			r.Tools = make([]SideToolStep, 0, len(m.tools)-start)
+			for _, tl := range m.tools[start:] {
+				target := strings.TrimSpace(tl.Command)
+				if target == "" {
+					target = strings.TrimSpace(tl.Detail)
+				}
+				out := ""
+				st := strings.ToLower(tl.Status)
+				if st == "failed" || st == "error" {
+					out = tailUTF8(tl.Output, 600)
+				}
+				r.Tools = append(r.Tools, SideToolStep{
+					Name:      tl.Name,
+					Kind:      tl.Kind,
+					Status:    tl.Status,
+					Target:    target,
+					Output:    out,
+					StartedMs: tl.StartedMs,
+					EndedMs:   tl.EndedMs,
+				})
+			}
+		}
 		for i := len(m.tools) - 1; i >= 0; i-- {
 			tl := m.tools[i]
 			switch strings.ToLower(tl.Status) {
@@ -87,6 +148,14 @@ func (h *Hub) SideRuntime(channelID, topicID, memberID string) SideRuntime {
 				default:
 					r.Activity = "tool"
 				}
+				name := firstNonEmptyLine(tl.Name)
+				if name == "" {
+					name = firstNonEmptyLine(tl.Command)
+				}
+				if name == "" {
+					name = strings.TrimSpace(tl.Kind)
+				}
+				r.ActiveToolName = name
 			}
 			if r.Activity != "" {
 				break

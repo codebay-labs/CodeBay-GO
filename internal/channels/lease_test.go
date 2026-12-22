@@ -2,6 +2,7 @@ package channels
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 )
@@ -115,10 +116,10 @@ func TestLeaseFallbackQueuesAndWakesOnRelease(t *testing.T) {
 	if _, _, err := h.store.UpdateMember(b); err != nil {
 		t.Fatal(err)
 	}
-	h.SetWorkspaceIsolator(&fakeIsolator{err: ErrNotGitRepo})
+	h.SetWorkspaceIsolator(&fakeIsolator{err: errors.New("git worktree add failed")})
 
 	ctx := context.Background()
-	if _, err := h.SendUserMessageWithMentions(ctx, ch.ID, top.ID, "并行写入非git目录", []string{a.ID, b.ID}, nil); err != nil {
+	if _, err := h.SendUserMessageWithMentions(ctx, ch.ID, top.ID, "并行写入仓库", []string{a.ID, b.ID}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := d.pop(); !ok {
@@ -174,5 +175,45 @@ func TestLeaseSkippedForJudgeAndReadOnlyAndHonorsOverride(t *testing.T) {
 	}
 	if r2.EffectiveWorkDir != shared || iso.calls != 0 {
 		t.Fatalf("judge must not trigger worktree: dir=%q calls=%d", r2.EffectiveWorkDir, iso.calls)
+	}
+}
+
+func (f *fakeIsolator) NonGitDirectory(context.Context, string, string) bool {
+	return errors.Is(f.err, ErrNotGitRepo)
+}
+
+func TestNonGitSameMemberParallelTopics(t *testing.T) {
+	h, d, ch, first, member, _ := team(t)
+	member.Remote = "orb"
+	member.WorkDir = "/home/wu/xiaoduo"
+	if _, _, err := h.store.UpdateMember(member); err != nil {
+		t.Fatal(err)
+	}
+	second, err := h.store.CreateTopic(Topic{ChannelID: ch.ID, Title: "second"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	iso := &fakeIsolator{err: WorktreeListError(errors.New("gitread: worktree list: fatal: not a git repository (or any parent directory)"))}
+	h.SetWorkspaceIsolator(iso)
+	for _, topic := range []Topic{first, second} {
+		if _, err := h.SendUserMessageWithMentions(context.Background(), ch.ID, topic.ID, "并行修改", []string{member.ID}, nil); err != nil {
+			t.Fatal(err)
+		}
+		req, ok := d.pop()
+		if !ok || req.ReadOnly || req.EffectiveWorkDir != member.WorkDir || req.WorktreeBranch != "" {
+			t.Fatalf("unexpected turn: %+v", req)
+		}
+	}
+	if len(h.dirOwners) != 0 || len(h.dirWaiters) != 0 || iso.calls != 0 {
+		t.Fatal("non-Git turns acquired a lease or created a worktree")
+	}
+	for _, mode := range []IsolationMode{IsolationLease, IsolationWorktree} {
+		first.IsolationMode = mode
+		if claim := h.acquireWorkspace(context.Background(), ch, first, member, "test", false); claim.leaseKey != "" || claim.waiting || claim.dir != member.WorkDir {
+			t.Fatalf("%s claim: %+v", mode, claim)
+		}
+	}
+	if WorktreeListError(errors.New("SSH disconnected")) == ErrNotGitRepo {
+		t.Fatal("transport error treated as a non-repository")
 	}
 }

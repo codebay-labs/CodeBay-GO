@@ -220,6 +220,13 @@ func (f *fakeRemoteDaemon) serve(c *ipc.Client) {
 			f.approved = p
 			f.mu.Unlock()
 		case protocol.MethodWorkspacesList:
+			var params struct{ Directory string }
+			_ = json.Unmarshal(req.Params, &params)
+			if params.Directory == "/srv/shared" {
+				failure := protocol.Errorf(protocol.CodeInvalidParams, "gitread: worktree list: fatal: not a git repository")
+				_ = c.Send(ipc.Frame{Type: ipc.TypeRPC, Payload: protocol.EncodeResponse(req.ID, nil, failure)})
+				continue
+			}
 			var list []map[string]string
 			f.mu.Lock()
 			for _, w := range f.worktrees {
@@ -335,6 +342,9 @@ func TestBridgeRemoteTurnMCPApprovalWorktreeAndReconnect(t *testing.T) {
 	starts, prompts := fake.startCount, fake.promptCount
 	lastStart := fake.lastStart
 	fake.mu.Unlock()
+	if !lastStart.RemoteChannel {
+		t.Fatal("remote session must use owner MCP router")
+	}
 	if starts != 1 || prompts != 0 {
 		t.Fatalf("expected 1 start and 0 prompts, got starts=%d prompts=%d", starts, prompts)
 	}
@@ -435,6 +445,9 @@ func TestBridgeRemoteTurnMCPApprovalWorktreeAndReconnect(t *testing.T) {
 		return hasApproval && hasClosed
 	})
 
+	if !bridge.NonGitDirectory(context.Background(), "devbox", "/srv/shared") || bridge.NonGitDirectory(context.Background(), "devbox", "/srv/app") {
+		t.Fatal("remote repository probe returned wrong isolation mode")
+	}
 	// 5. Worktree creation and removal use POSIX paths on remote daemon.
 	root, wt, br, err := bridge.EnsureWorktree(context.Background(), "devbox", "/srv/app", topID, "linux")
 	if err != nil {
@@ -613,5 +626,41 @@ func TestBridgeHandshake(t *testing.T) {
 				t.Fatal("invalid subscription accepted")
 			}
 		})
+	}
+}
+
+func TestBridgeMCPReplayAcrossReconnect(t *testing.T) {
+	fake := newFakeRemoteDaemon()
+	var calls atomic.Int32
+	bridge := NewBridge(Options{
+		DialHost:      func(context.Context, string) (func() (*ipc.Client, error), func(), error) { return fake.dial, nil, nil },
+		PulseInterval: time.Second, ReconnectDelay: 20 * time.Millisecond,
+		OnTool: func(host string, tk channelmcp.Ticket, c channelmcp.Call) channelmcp.Result {
+			if calls.Add(1) == 1 {
+				fake.dropAll()
+			}
+			return channelmcp.Result{Text: "committed"}
+		},
+	})
+	defer bridge.Close()
+	first, err := bridge.ensureLink(context.Background(), "orb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk := channelmcp.Ticket{ID: "chan:c:t:m", Key: "retry", Turn: 7}
+	bridge.bindSessionMCP(first, "orb", tk.ID)
+	fake.emit(channelmcp.Event, tk)
+	waitUntil(t, "new tunnel", func() bool {
+		link := bridge.getLink("orb")
+		return link != nil && link != first
+	})
+	fake.emit(channelmcp.Event, tk)
+	waitUntil(t, "replayed MCP response", func() bool {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return strings.Contains(fake.mcpResp, "committed")
+	})
+	if calls.Load() != 1 {
+		t.Fatalf("operation executed %d times", calls.Load())
 	}
 }

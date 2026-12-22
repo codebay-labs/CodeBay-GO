@@ -67,6 +67,8 @@ func (r *daemonSnapshotRuntime) SideRuntime(_, topicID, memberID string) channel
 			out.Queued = m.Queued
 			out.ToolCount = m.ToolCount
 			out.Activity = sideActivityFromTool(m.ActiveTool)
+			out.Task = m.ActiveTask
+			out.ActiveToolName = m.ActiveTool
 			if (out.State == channels.MemberIdle || out.State == channels.MemberError) && !m.UnavailableUntil.IsZero() && time.Now().Before(m.UnavailableUntil) {
 				out.State = channels.MemberQuota
 			}
@@ -421,6 +423,12 @@ func (a *App) channelSideQueryPanel(channelID, topicID string) {
 					return
 				}
 				action(t("查看进度", "Progress"), func() { a.runChannelSideQuery(d, sidequery.Request{Kind: "progress"}) })
+				action(t("AI 解读进度", "AI summary"), func() {
+					a.runChannelSideQuery(d, sidequery.Request{
+						Kind:     "btw",
+						Question: t("当前执行到哪一步了？请简明总结已完成、正在做和有无报错阻塞", "What step is this on? Briefly summarize what's done, in progress, and any errors or blockers"),
+					})
+				})
 				if d.last.Kind == "progress" && d.pages > 1 {
 					if d.last.Page > 0 {
 						action(t("上一页", "Prev"), func() { r := d.last; r.Page--; a.runChannelSideQuery(d, r) })

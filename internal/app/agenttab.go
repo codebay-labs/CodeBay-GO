@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
+	"image/draw"
+	_ "image/gif"
 	"image/jpeg"
-	_ "image/png"
+	"image/png"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
@@ -1431,7 +1434,49 @@ func (a *App) previewAttachmentData(name, data, mime string) {
 	}
 	a.imagePreviewName = name
 	a.imagePreviewSrc = src
+	a.imagePreviewRaw = raw
 	a.imagePreviewOpen = true
+}
+
+// The composer consumes PNG clipboard data. Use the stored attachment
+// instead of capturing the scaled preview or reading a remote file.
+func (a *App) copyPreviewImage(c *ui.Context, raw []byte) {
+	a.imageCopySeq++
+	seq := a.imageCopySeq
+	write := func(data []byte, err error) {
+		if seq != a.imageCopySeq {
+			return
+		}
+		if err == nil {
+			clip := c.Clipboard()
+			clip.SetData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, data))))
+			if slices.Contains(clip.Formats(), transfer.PNG) {
+				c.AddToast(ui.Toast{ID: "preview-copy", Title: t("图片已复制", "Image copied"), Type: "success"})
+				return
+			}
+		}
+		c.AddToast(ui.Toast{ID: "preview-copy", Title: t("复制图片失败", "Could not copy image"), Type: "error"})
+	}
+	if bytes.HasPrefix(raw, []byte("\x89PNG\r\n\x1a\n")) {
+		write(raw, nil)
+		return
+	}
+	go func() {
+		img, _, err := image.Decode(bytes.NewReader(raw))
+		var buf bytes.Buffer
+		if err == nil {
+			// Avoid encoding 8-bit JPEG/WebP samples as a 16-bit PNG.
+			switch img.(type) {
+			case *image.YCbCr, *image.NYCbCrA:
+				dst := image.NewNRGBA(img.Bounds())
+				draw.Draw(dst, dst.Bounds(), img, img.Bounds().Min, draw.Src)
+				img = dst
+			}
+			encoder := png.Encoder{CompressionLevel: png.BestSpeed}
+			err = encoder.Encode(&buf, img)
+		}
+		a.post(func() { write(buf.Bytes(), err) })
+	}()
 }
 
 // imagePreviewSize computes the image box dimensions that fit comfortably
@@ -1473,6 +1518,7 @@ func (a *App) imagePreviewDialogView() {
 	if !a.imagePreviewOpen || a.imagePreviewSrc == nil {
 		if !a.imagePreviewOpen {
 			a.imagePreviewSrc = nil
+			a.imagePreviewRaw = nil
 		}
 		return
 	}
@@ -1494,13 +1540,21 @@ func (a *App) imagePreviewDialogView() {
 		dims = fmt.Sprintf("%d × %d", int(origW), int(origH))
 	}
 	open := ui.NewSignal(true)
+	copyLabel := t("复制图片", "Copy image")
+	copyImage := func() {
+		if a.imagePreviewOpen {
+			a.copyPreviewImage(c, a.imagePreviewRaw)
+		}
+	}
 	closePreview := func() {
 		a.imagePreviewOpen = false
 		a.imagePreviewSrc = nil
+		a.imagePreviewRaw = nil
 		open.Set(false)
 	}
 	ui.DialogBase(open, func(backdrop, panel ui.Element) {
 		backdrop.Style(style.Background(style.RGBA(15, 23, 42, 0.45)))
+		panel.OverlayShortcut(ui.Cmd, ui.KeyC, copyImage)
 		panel.Label(t("图片预览弹窗", "Image preview dialog")).Style(
 			style.Padding(12),
 			style.Radius(14),
@@ -1517,10 +1571,11 @@ func (a *App) imagePreviewDialogView() {
 					if dims != "" {
 						ui.Text(dims).Style(style.Font(homeMonoFont), style.FontSize(10.5), style.TextColor(p.Muted), style.NoShrink(true))
 					}
+					a.iconButton("copy", copyLabel, copyImage)
 					a.iconButton("x", t("关闭", "Close"), closePreview)
 				})
 				ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Align(style.Center)).Children(func() {
-					ui.Box().Style(
+					ui.Box().ContextMenu(func(m *ui.Menu) { m.Item(copyLabel).OnClick(copyImage) }).Style(
 						style.Width(drawW),
 						style.Height(drawH),
 						style.Radius(8),
@@ -1544,6 +1599,7 @@ func (a *App) imagePreviewDialogView() {
 		}
 		a.imagePreviewOpen = false
 		a.imagePreviewSrc = nil
+		a.imagePreviewRaw = nil
 	})
 }
 

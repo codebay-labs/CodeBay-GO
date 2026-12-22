@@ -152,33 +152,85 @@ func (a *App) openChannelLink(text string) bool {
 	return true
 }
 
-func (a *App) channelMessageMenu(msg channels.Message) {
+func channelQuotePreview(msg channels.Message) string {
+	preview := strings.Join(strings.Fields(stripChannelTopicTags(msg.Text)), " ")
+	if preview == "" {
+		preview = t("图片或附件", "Image or attachment")
+	}
+	if r := []rune(preview); len(r) > 96 {
+		preview = string(r[:96]) + "…"
+	}
+	return preview
+}
+
+func (a *App) quoteChannelMessage(msg channels.Message) {
 	st := a.channels
+	if st.quotes == nil {
+		st.quotes = map[string]channelQuote{}
+	}
+	a.clearChannelQuote(msg.TopicID)
+	q := channelQuote{id: msg.ID, preview: channelQuotePreview(msg)}
+	st.refocus = true
+	if msg.SenderType == channels.SenderMember {
+		if ch, ok := a.activeChannel(); ok {
+			if m, ok := ch.MemberByID(msg.SenderID); ok && m.Enabled && !a.hasChannelDraftMention(msg.TopicID, m.ID) {
+				q.autoMention = m.ID
+				a.addChannelDraftMention(msg.TopicID, m.ID)
+			}
+		}
+	}
+	st.quotes[msg.TopicID] = q
+}
+
+func (a *App) channelSentQuote(ch channels.Channel, msg channels.Message) {
+	if msg.SenderType != channels.SenderUser || msg.TriggerID <= 0 {
+		return
+	}
+	st, p := a.channels, a.palette
+	source, ok := st.latestMessage(msg.TopicID, msg.TriggerID)
+	if !ok && st.store != nil {
+		var err error
+		source, err = st.store.TopicMessage(msg.TopicID, msg.TriggerID)
+		ok = err == nil
+	}
+	title := fmt.Sprintf(t("引用 #%d", "Quote #%d"), msg.TriggerID)
+	preview := t("原消息不可用", "Original message unavailable")
+	if ok {
+		author := source.SenderName
+		if source.SenderType == channels.SenderUser {
+			author = t("你", "You")
+		} else if source.SenderType == channels.SenderMember {
+			if m, found := ch.MemberByID(source.SenderID); found {
+				author = m.Label()
+			} else if author == "" {
+				author = source.SenderHandle
+			}
+		}
+		if author != "" {
+			title = fmt.Sprintf(t("引用 %s · #%d", "Quoting %s · #%d"), author, msg.TriggerID)
+		}
+		preview = channelQuotePreview(source)
+	}
+	btn := ui.ButtonBase().Key(fmt.Sprintf("ch-quote:%d", msg.ID)).Label(title).
+		Style(s.MaxWidth(s.Percent(100)), s.MinWidth(0), s.Padding(7, 9), s.Radius(7), s.Background(hexaAlpha(p.Brand, 0.08)), s.Gap(8), s.Align(s.Center))
+	if ok {
+		btn.Tooltip(fmt.Sprintf(t("点击跳转到 #%d", "Jump to #%d"), msg.TriggerID)).Style(s.Hover(s.Background(hexaAlpha(p.Brand, 0.15))))
+		btn.OnClick(func() { a.jumpToChannelMessage(msg.TopicID, msg.TriggerID) })
+	}
+	btn.Children(func() {
+		ui.Box().Style(s.Width(3), s.Height(30), s.NoShrink(true), s.Radius(2), s.Background(hexaAlpha(p.Brand, 0.65)))
+		ui.Column().Style(s.MinWidth(0), s.MaxWidth(410), s.Gap(3), s.Align(s.Start)).Children(func() {
+			ui.Text(title).Style(s.FontSize(metaFont), s.FontWeight(600), s.TextColor(p.Brand), s.SingleLine(true), s.Ellipsis("…"))
+			ui.Text(preview).Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…"))
+		})
+	})
+}
+
+func (a *App) channelMessageMenu(msg channels.Message) {
 	c := ui.Current()
 	a.headerButton("ellipsis", fmt.Sprintf(t("消息 #%d 操作", "Actions for #%d"), msg.ID), false, nil).PopoverMenuButton(func(menu *ui.Menu) {
 		menu.Item(t("引用回复", "Quote reply")).OnClick(func() {
-			if st.quotes == nil {
-				st.quotes = map[string]channelQuote{}
-			}
-			preview := strings.Join(strings.Fields(msg.Text), " ")
-			if preview == "" {
-				preview = t("图片或附件", "Image or attachment")
-			}
-			if r := []rune(preview); len(r) > 96 {
-				preview = string(r[:96]) + "…"
-			}
-			a.clearChannelQuote(msg.TopicID)
-			q := channelQuote{id: msg.ID, preview: preview}
-			st.refocus = true
-			if msg.SenderType == channels.SenderMember {
-				if ch, ok := a.activeChannel(); ok {
-					if m, ok := ch.MemberByID(msg.SenderID); ok && m.Enabled && !a.hasChannelDraftMention(msg.TopicID, m.ID) {
-						q.autoMention = m.ID
-						a.addChannelDraftMention(msg.TopicID, m.ID)
-					}
-				}
-			}
-			st.quotes[msg.TopicID] = q
+			a.quoteChannelMessage(msg)
 		})
 		menu.Item(t("复制消息链接", "Copy message link")).OnClick(func() {
 			c.WriteClipboard(channelMessageLink(msg))

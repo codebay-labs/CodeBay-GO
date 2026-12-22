@@ -152,13 +152,7 @@ func (a *App) channelDockMainHeader(ch channels.Channel) {
 		a.headerButton("ellipsis", t("频道操作", "Channel actions"), false, nil).PopoverMenuButton(func(m *ui.Menu) {
 			m.Item(t("所属项目：", "Project: ") + ch.ProjectKey).Disabled(true)
 			m.Separator()
-			m.Item(t("编辑频道", "Edit channel")).OnClick(func() {
-				a.openEditChannelModal(ch)
-			})
-			m.Item(t("删除频道…", "Delete channel…")).OnClick(func() {
-				a.channels.confirmDeleteID = ch.ID
-				a.channels.confirmDeleteName = ch.Name
-			})
+			a.channelMenuActions(m, ch)
 		})
 		a.dockCloseButton()
 	})
@@ -256,13 +250,7 @@ func (a *App) channelsDockContent() {
 			a.headerButton("ellipsis", t("频道操作", "Channel actions"), false, nil).PopoverMenuButton(func(m *ui.Menu) {
 				m.Item(t("所属项目：", "Project: ") + ch.ProjectKey).Disabled(true)
 				m.Separator()
-				m.Item(t("编辑频道", "Edit channel")).OnClick(func() {
-					a.openEditChannelModal(ch)
-				})
-				m.Item(t("删除频道…", "Delete channel…")).OnClick(func() {
-					a.channels.confirmDeleteID = ch.ID
-					a.channels.confirmDeleteName = ch.Name
-				})
+				a.channelMenuActions(m, ch)
 			})
 		}
 		a.dockCloseButton()

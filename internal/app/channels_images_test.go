@@ -5,10 +5,13 @@ import (
 	"encoding/base64"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
@@ -194,5 +197,79 @@ func TestChannelMessageImagesAboveTextAndUniformSize(tst *testing.T) {
 	}
 	if diff := img1.X - textRect.X; diff < -2 || diff > 2 {
 		tst.Fatalf("images should left-align with text inside bubble; got img1.X=%v textRect.X=%v", img1.X, textRect.X)
+	}
+}
+
+func TestChannelPreviewCopyAndPaste(tst *testing.T) {
+	a, ch, _, _ := policyTestApp(tst, nil)
+	top := ch.Topics[0]
+	first := makeTestPNGBase64(tst, 30, 40, color.RGBA{R: 255, A: 255})
+	var jpegData bytes.Buffer
+	if err := jpeg.Encode(&jpegData, noisePicture(320, 180), nil); err != nil {
+		tst.Fatal(err)
+	}
+	_, err := a.channels.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser, Status: channels.MessageDone, Images: []acp.Image{
+		{MimeType: "image/png", Data: first},
+		{MimeType: "image/jpeg", Data: base64.StdEncoding.EncodeToString(jpegData.Bytes())},
+	}})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	a.selectTopic(ch.ID, top.ID)
+	a.switchMode(workspace.Channels)
+	tt := ui.NewTester(a.View, 1400, 860)
+	tt.Frame()
+	click := func(label string) {
+		tst.Helper()
+		if err := tt.Click(label); err != nil {
+			tst.Fatal(err, tt.Texts())
+		}
+		tt.Advance(250 * time.Millisecond)
+	}
+	click(t("图片", "Image") + " 1")
+	label := t("复制图片", "Copy image")
+	click(label)
+	checkPNG := func() {
+		tst.Helper()
+		data, err := tt.ClipboardData().Read(transfer.PNG)
+		if err != nil || base64.StdEncoding.EncodeToString(data) != first {
+			tst.Fatalf("wrong picture on clipboard: %v", err)
+		}
+		tt.SetClipboard("")
+	}
+	checkPNG()
+	tt.Key(ui.Cmd, ui.KeyC)
+	tt.Frame()
+	checkPNG()
+	if err := tt.RightClick(t("预览图片", "Preview image")); err != nil {
+		tst.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem(label); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	checkPNG()
+	tt.Key(0, ui.KeyEscape)
+	tt.Advance(350 * time.Millisecond)
+	click(t("图片", "Image") + " 2")
+	click(label)
+	waitUntil(tst, tt, func() bool { b, _ := tt.ClipboardData().Read(transfer.PNG); return len(b) > 0 }, "JPEG to PNG clipboard")
+	b, _ := tt.ClipboardData().Read(transfer.PNG)
+	cfg, err := png.DecodeConfig(bytes.NewReader(b))
+	if err != nil || cfg.Width != 320 || cfg.Height != 180 {
+		tst.Fatalf("unexpected clipboard image: %+v %v", cfg, err)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Advance(350 * time.Millisecond)
+	if a.imagePreviewRaw != nil {
+		tst.Fatal("closed preview retained image")
+	}
+	a.channels.draftEditor.Focus()
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.KeyV)
+	waitUntil(tst, tt, func() bool { return len(a.channels.draftImages[top.ID]) == 1 }, "paste copied image into channel")
+	want, mime := compressImage(b, "image/png")
+	if got := a.channels.draftImages[top.ID][0]; got.Data != base64.StdEncoding.EncodeToString(want) || got.MimeType != mime {
+		tst.Fatal("wrong pasted image")
 	}
 }

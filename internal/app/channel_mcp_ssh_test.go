@@ -156,7 +156,7 @@ func TestChannelMCPOverSSH(t *testing.T) {
 				}
 			}
 		}
-		err = client.callRPC(protocol.MethodAgentStart, map[string]any{"id": id, "channel_turn": turn, "project_id": "ch:" + ch.ID, "agent": "codex", "argv": []string{"python3", "-u", "-c", mcpPeer}, "cwd": dir}, nil)
+		err = client.callRPC(protocol.MethodAgentStart, map[string]any{"id": id, "channel_turn": turn, "remote_channel": true, "project_id": "ch:" + ch.ID, "agent": "codex", "argv": []string{"python3", "-u", "-c", mcpPeer}, "cwd": dir}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

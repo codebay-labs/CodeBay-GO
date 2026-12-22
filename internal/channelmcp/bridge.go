@@ -125,11 +125,11 @@ func (b *Broker) Exchange(_ context.Context, raw json.RawMessage) (any, error) {
 	return true, nil
 }
 
-func (b *Broker) call(ctx context.Context, id string, turn int64, req Call, emit func(string, any)) Result {
+func (b *Broker) call(ctx context.Context, id string, turn int64, remoteChannel bool, req Call, emit func(string, any)) Result {
 	b.directMu.RLock()
 	direct := b.direct
 	b.directMu.RUnlock()
-	if direct != nil {
+	if !remoteChannel && direct != nil {
 		return direct(Ticket{ID: id, Turn: turn}, req)
 	}
 	raw, err := json.Marshal(req)
@@ -164,7 +164,7 @@ func (b *Broker) call(ctx context.Context, id string, turn int64, req Call, emit
 
 // Open creates one private local socket per ACP session on the executing
 // machine. The helper receives no database path or selectable member ID.
-func (b *Broker) Open(ctx context.Context, id, cwd string, turn func() int64, emit func(string, any)) ([]map[string]any, error) {
+func (b *Broker) Open(ctx context.Context, id, cwd string, remoteChannel bool, turn func() int64, emit func(string, any)) ([]map[string]any, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -196,7 +196,7 @@ func (b *Broker) Open(ctx context.Context, id, cwd string, turn func() int64, em
 				c, cancel := context.WithTimeout(ctx, 90*time.Second)
 				defer cancel()
 				current := turn()
-				res := withFiles(cwd, req, func(in Call) Result { return b.call(c, id, current, in, emit) })
+				res := withFiles(cwd, req, func(in Call) Result { return b.call(c, id, current, remoteChannel, in, emit) })
 				json.NewEncoder(conn).Encode(res)
 			}()
 		}

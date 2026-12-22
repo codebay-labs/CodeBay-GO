@@ -8,12 +8,16 @@
 package skillsapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
@@ -44,22 +48,6 @@ type Result struct {
 	Dirs   []string `json:"dirs"`
 }
 
-// userDirs is each agent's own skill directory, relative to home. A folder that
-// does not exist yet is still the right place to look — several agents create it
-// only when the first skill is added, so "absent on this machine" must not be
-// read as "no convention".
-var userDirs = map[string]string{
-	"claudeCode":  ".claude/skills",
-	"codex":       ".codex/skills",
-	"openCode":    ".config/opencode/skills",
-	"deepSeek":    ".dsh/skills",
-	"antigravity": ".gemini/antigravity-cli/skills",
-	"omp":         ".omp/agent/skills",
-}
-
-// projectDirs are the skill folders a checkout carries, tried for every agent.
-var projectDirs = []string{".claude/skills", ".agents/skills"}
-
 // Service answers skills.list.
 type Service struct{}
 
@@ -77,96 +65,100 @@ func (s *Service) List(_ context.Context, raw json.RawMessage) (any, error) {
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
-	// The checkout's folders come first so its skill of the same name wins, as
-	// the agents themselves resolve it.
-	var dirs []string
-	if dir := strings.TrimSpace(p.WorkDir); dir != "" {
-		for _, rel := range projectDirs {
-			dirs = append(dirs, filepath.Join(dir, rel))
-		}
-	}
-	if rel, ok := userDirs[strings.TrimSpace(p.Agent)]; ok && home != "" {
-		dirs = append(dirs, filepath.Join(home, rel))
-	}
-	out := Result{Dirs: dirs}
+	agent := strings.TrimSpace(p.Agent)
+	var out Result
 	seen := map[string]bool{}
-	for _, dir := range dirs {
-		scope := "user"
-		if strings.TrimSpace(p.WorkDir) != "" && strings.HasPrefix(dir, p.WorkDir) {
-			scope = "project"
-		}
-		for _, sk := range readDir(dir, scope) {
-			// A project skill overrides the user's of the same name, as the
-			// agents themselves resolve it.
-			if seen[sk.Name] {
-				continue
+	for _, root := range skillRoots(agent, home, strings.TrimSpace(p.WorkDir)) {
+		out.Dirs = append(out.Dirs, root.path)
+		for _, sk := range readDir(root, agent) {
+			key := strings.ToLower(sk.Name)
+			if !seen[key] {
+				seen[key] = true
+				out.Skills = append(out.Skills, sk)
 			}
-			seen[sk.Name] = true
-			out.Skills = append(out.Skills, sk)
 		}
 	}
 	sort.Slice(out.Skills, func(i, j int) bool { return out.Skills[i].Name < out.Skills[j].Name })
 	return out, nil
 }
 
-// readDir reads one skills folder. A missing folder is not an error: most
-// machines have some agents and not others.
-func readDir(dir, scope string) []Skill {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
+// Follow linked bundles, but do not descend into their supporting files.
+func readDir(root skillRoot, agent string) []Skill {
 	var out []Skill
-	for _, e := range entries {
-		// Skills are often symlinked in from a shared folder — over half of one
-		// real machine's Claude skills are. DirEntry.IsDir does not follow a
-		// link, so it would silently drop them.
-		info, err := os.Stat(filepath.Join(dir, e.Name()))
-		if err != nil || !info.IsDir() {
-			continue
+	var scan func(string, int)
+	scan = func(dir string, depth int) {
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), ".") || e.Name() == "node_modules" {
+				continue
+			}
+			path := filepath.Join(dir, e.Name())
+			info, err := os.Stat(path)
+			if err != nil {
+				continue
+			}
+			name := e.Name()
+			if info.IsDir() {
+				file := filepath.Join(path, "SKILL.md")
+				info, err = os.Stat(file)
+				if err != nil {
+					if os.IsNotExist(err) && (agent == "openCode" || agent == "codex") && depth < 6 && e.IsDir() {
+						scan(path, depth+1)
+					}
+					continue
+				}
+				path = file
+			} else if depth == 0 && (agent == "deepSeek" || agent == "openCode") && strings.HasSuffix(name, ".md") {
+				name = strings.TrimSuffix(name, ".md")
+			} else {
+				continue
+			}
+			if !info.Mode().IsRegular() {
+				continue
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				continue
+			}
+			meta, valid := frontmatter(data)
+			if agent == "deepSeek" && (!valid || !dshName.MatchString(meta.Name) || meta.Description == "" || meta.ManualOnly) {
+				continue
+			}
+			if meta.Name != "" {
+				name = meta.Name
+			}
+			out = append(out, Skill{Name: name, Description: meta.Description, Path: path, Scope: root.scope})
 		}
-		path := filepath.Join(dir, e.Name(), "SKILL.md")
-		data, err := os.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		name, desc := frontmatter(data)
-		if name == "" {
-			name = e.Name()
-		}
-		out = append(out, Skill{Name: name, Description: desc, Path: path, Scope: scope})
 	}
+	scan(root.path, 0)
 	return out
 }
 
-// frontmatter reads name and description out of a SKILL.md's YAML header. Only
-// these two keys are read, and only as single-line values: a full YAML parser
-// would be a dependency for two strings.
-func frontmatter(data []byte) (name, description string) {
-	text := string(data)
-	if !strings.HasPrefix(strings.TrimSpace(text), "---") {
-		return "", ""
-	}
-	rest := strings.TrimSpace(text)[3:]
-	end := strings.Index(rest, "\n---")
-	if end >= 0 {
-		rest = rest[:end]
-	}
-	for _, line := range strings.Split(rest, "\n") {
-		line = strings.TrimSpace(line)
-		switch {
-		case strings.HasPrefix(line, "name:"):
-			name = unquote(strings.TrimSpace(strings.TrimPrefix(line, "name:")))
-		case strings.HasPrefix(line, "description:"):
-			description = unquote(strings.TrimSpace(strings.TrimPrefix(line, "description:")))
-		}
-	}
-	return name, description
+var dshName = regexp.MustCompile("^[a-z0-9]+(-[a-z0-9]+)*$")
+
+type skillHeader struct {
+	Name, Description string
+	ManualOnly        bool `yaml:"disable-model-invocation"`
 }
 
-func unquote(s string) string {
-	if len(s) >= 2 && (s[0] == '"' && s[len(s)-1] == '"' || s[0] == '\'' && s[len(s)-1] == '\'') {
-		return s[1 : len(s)-1]
+func frontmatter(data []byte) (skillHeader, bool) {
+	var header skillHeader
+	data = bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
+	first, rest, ok := bytes.Cut(data, []byte("\n"))
+	if !ok || string(bytes.TrimSpace(first)) != "---" {
+		return header, false
 	}
-	return s
+	for tail := rest; len(tail) > 0; {
+		line, next, _ := bytes.Cut(tail, []byte("\n"))
+		if string(bytes.TrimRight(line, "\r ")) == "---" {
+			if yaml.Unmarshal(rest[:len(rest)-len(tail)], &header) != nil {
+				return skillHeader{}, false
+			}
+			header.Name = strings.TrimSpace(header.Name)
+			header.Description = strings.TrimSpace(header.Description)
+			return header, true
+		}
+		tail = next
+	}
+	return header, false
 }

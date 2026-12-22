@@ -67,10 +67,12 @@ type Bridge struct {
 	wg     sync.WaitGroup
 	once   sync.Once
 
-	mu           sync.Mutex
-	closed       bool
-	knownHosts   map[string]struct{}
-	hosts        map[string]*hostLink
+	mu         sync.Mutex
+	closed     bool
+	knownHosts map[string]struct{}
+	hosts      map[string]*hostLink
+	// Keep bindings and unacknowledged MCP results across tunnel replacements.
+	routers      map[string]*channelmcp.Router
 	hostErrs     map[string]string
 	connecting   map[string]*connectFlight
 	reconnecting map[string]bool
@@ -97,6 +99,7 @@ func NewBridge(opts Options) *Bridge {
 		cancel:       cancel,
 		knownHosts:   map[string]struct{}{},
 		hosts:        map[string]*hostLink{},
+		routers:      map[string]*channelmcp.Router{},
 		hostErrs:     map[string]string{},
 		connecting:   map[string]*connectFlight{},
 		reconnecting: map[string]bool{},
@@ -295,6 +298,11 @@ func (b *Bridge) ensureLink(ctx context.Context, host string) (*hostLink, error)
 		}
 		flight := &connectFlight{done: make(chan struct{})}
 		b.connecting[host] = flight
+		router := b.routers[host]
+		if router == nil {
+			router = &channelmcp.Router{}
+			b.routers[host] = router
+		}
 		b.mu.Unlock()
 
 		dialFn := b.connectHost
@@ -304,7 +312,7 @@ func (b *Bridge) ensureLink(ctx context.Context, host string) (*hostLink, error)
 		dial, cleanup, err := dialFn(ctx, host)
 		var link *hostLink
 		if err == nil {
-			link, err = openHostLink(ctx, host, dial, cleanup, b.handleRemoteEvent, b.onLinkDead)
+			link, err = openHostLink(ctx, host, router, dial, cleanup, b.handleRemoteEvent, b.onLinkDead)
 		}
 
 		b.mu.Lock()
@@ -329,17 +337,7 @@ func (b *Bridge) ensureLink(ctx context.Context, host string) (*hostLink, error)
 		delete(b.hostErrs, host)
 		delete(b.retryCount, host)
 		delete(b.nextRetry, host)
-		var sessionKeys []string
-		for sk, sess := range b.sessions {
-			if sess.host == host {
-				sessionKeys = append(sessionKeys, sk)
-			}
-		}
 		b.mu.Unlock()
-
-		for _, sk := range sessionKeys {
-			b.bindSessionMCP(link, host, sk)
-		}
 		flight.link = link
 		close(flight.done)
 		return link, nil
@@ -559,6 +557,12 @@ func (b *Bridge) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 	}
 
 	b.mu.Lock()
+	if old := b.sessions[req.SessionKey]; old != nil && old.host != host {
+		if router := b.routers[old.host]; router != nil {
+			router.Bind(req.SessionKey, nil)
+		}
+		delete(b.sessions, req.SessionKey)
+	}
 	sess := b.ensureSessionLocked(req.SessionKey, host, req.Topic.ID)
 	cwdChanged := sess.cwd != "" && path.Clean(sess.cwd) != path.Clean(effectiveCwd)
 	if sess.attempt != req.Attempt {
@@ -566,9 +570,8 @@ func (b *Bridge) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 		sess.elicitations = nil
 	}
 	sess.attempt = req.Attempt
-	b.mu.Unlock()
-
 	b.bindSessionMCP(link, host, req.SessionKey)
+	b.mu.Unlock()
 
 	atts := make([]acpservice.Attachment, 0, len(req.Images))
 	for _, img := range req.Images {
@@ -628,6 +631,7 @@ func (b *Bridge) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 	b.mu.Unlock()
 
 	startParams := acpservice.StartParams{
+		RemoteChannel:  true,
 		ChannelAttempt: req.Attempt,
 		ChannelTurn:    req.MessageID,
 		ID:             req.SessionKey,
@@ -681,14 +685,16 @@ func (b *Bridge) CloseMember(remote, sessionKey string) {
 	var topicID string
 	hadInputs := false
 	b.mu.Lock()
-	if sess := b.sessions[sessionKey]; sess != nil {
+	if router := b.routers[host]; router != nil {
+		router.Bind(sessionKey, nil)
+	}
+	if sess := b.sessions[sessionKey]; sess != nil && sess.host == host {
 		topicID = sess.topicID
 		hadInputs = len(sess.requests) > 0 || len(sess.elicitations) > 0
 		delete(b.sessions, sessionKey)
 	}
 	b.mu.Unlock()
 	if link := b.getLink(host); link != nil {
-		link.mcp.Bind(sessionKey, nil)
 		_ = link.callRPC(protocol.MethodAgentClose, map[string]any{"id": sessionKey}, nil)
 	}
 	if hadInputs && topicID != "" && b.opts.OnInputChanged != nil {
@@ -706,6 +712,16 @@ func remoteWorktreePath(repoRoot, topicID, handle string) (wtPath, branch string
 	return root + "/.codebay-worktrees/" + shortTopic + "-" + token, "cb/" + shortTopic + "/" + token
 }
 
+func (b *Bridge) NonGitDirectory(ctx context.Context, remote, dir string) bool {
+	client, err := b.ensureLink(ctx, remote)
+	if err != nil || client == nil {
+		return false
+	}
+	var result struct{}
+	err = client.callRPC(protocol.MethodWorkspacesList, map[string]any{"directory": dir}, &result)
+	return channels.WorktreeListError(err) == channels.ErrNotGitRepo
+}
+
 // EnsureWorktree creates or reuses an isolated git worktree on the remote host
 // using POSIX path semantics.
 func (b *Bridge) EnsureWorktree(ctx context.Context, remote, repoDir, topicID, handle string) (string, string, string, error) {
@@ -718,8 +734,11 @@ func (b *Bridge) EnsureWorktree(ctx context.Context, remote, repoDir, topicID, h
 			Path string `json:"path"`
 		} `json:"worktrees"`
 	}
-	if err := link.callRPC(protocol.MethodWorkspacesList, map[string]any{"directory": repoDir}, &wtList); err != nil || len(wtList.Worktrees) == 0 {
-		return "", "", "", channels.ErrNotGitRepo
+	if err := link.callRPC(protocol.MethodWorkspacesList, map[string]any{"directory": repoDir}, &wtList); err != nil {
+		return "", "", "", channels.WorktreeListError(err)
+	}
+	if len(wtList.Worktrees) == 0 {
+		return "", "", "", fmt.Errorf("empty worktree list")
 	}
 	repoRoot := wtList.Worktrees[0].Path
 	if strings.TrimSpace(repoRoot) == "" {

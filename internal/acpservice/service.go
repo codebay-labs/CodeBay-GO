@@ -50,6 +50,8 @@ const (
 
 // StartParams is the body of agent.start.
 type StartParams struct {
+	// Kept on the wire for older executors. New executors infer ownership from the entry point.
+	RemoteChannel  bool   `json:"remote_channel,omitempty"`
 	ChannelAttempt string `json:"channel_attempt,omitempty"`
 	ChannelTurn    int64  `json:"channel_turn,omitempty"`
 	// ID is the tab the session belongs to.
@@ -324,6 +326,9 @@ const maxStderrLines = 200
 // Session is one running ACP conversation.
 type Session struct {
 	channelTurn    atomic.Int64
+	ownsChannel    bool
+	idleTimer      *time.Timer
+	lastProgress   time.Time
 	channelAttempt string // Protected by mu; retries reuse channelTurn.
 	mu             sync.Mutex
 	id             string
@@ -463,6 +468,17 @@ func (s *Service) Start(_ context.Context, raw json.RawMessage) (any, error) {
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
 	}
+	return s.start(p, false)
+}
+
+// StartOwnedChannel is only called by the in-process channel driver. An RPC
+// caller owns its own router, even if it predates the remote_channel flag.
+func (s *Service) StartOwnedChannel(p StartParams) error {
+	_, err := s.start(p, true)
+	return err
+}
+
+func (s *Service) start(p StartParams, ownsChannel bool) (any, error) {
 	if p.ID == "" || p.Cwd == "" || len(p.Argv) == 0 {
 		return nil, protocol.Errorf(protocol.CodeInvalidParams, "id, cwd and argv are required")
 	}
@@ -472,7 +488,7 @@ func (s *Service) Start(_ context.Context, raw json.RawMessage) (any, error) {
 		return nil, protocol.Errorf(protocol.CodeBusy, "session %q is already running", p.ID)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	sess := &Session{channelAttempt: p.ChannelAttempt,
+	sess := &Session{channelAttempt: p.ChannelAttempt, ownsChannel: ownsChannel,
 		id: p.ID, project: p.ProjectID, agent: p.Agent, cwd: p.Cwd, title: p.Title,
 		status: StatusStarting, timeline: acp.NewTimeline(), cancel: cancel,
 		started: time.Now(), autoApprove: p.AutoApprove,
@@ -544,7 +560,7 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	}
 	var servers []map[string]any
 	if p.ChannelTurn > 0 && sess.channelMember() {
-		servers, err = s.MCP.Open(ctx, p.ID, p.Cwd, sess.channelTurn.Load, s.emit)
+		servers, err = s.MCP.Open(ctx, p.ID, p.Cwd, !sess.ownsChannel, sess.channelTurn.Load, s.emit)
 		if err != nil {
 			s.onStderr(sess, "Channel MCP unavailable: "+err.Error())
 		}
@@ -745,6 +761,9 @@ func (s *Service) onUpdate(sess *Session, u acp.Update) {
 		metaChanged = true
 	}
 	changes := sess.timeline.Apply(u)
+	if len(changes) > 0 && !replaying {
+		sess.noteProgressLocked()
+	}
 	titleChanged := u.SessionUpdate == "session_info_update" && u.Title != ""
 	if u.SessionUpdate == "user_message_chunk" {
 		for _, c := range changes {
@@ -1036,6 +1055,7 @@ func (s *Service) onPermission(ctx context.Context, sess *Session, req acp.Permi
 		nextHead = sess.requests[0]
 	} else if len(sess.elicitations) == 0 && sess.status == StatusNeedsInput {
 		sess.status = StatusRunning
+		sess.noteProgressLocked()
 	}
 	sess.mu.Unlock()
 
@@ -1094,6 +1114,7 @@ func (s *Service) onElicitation(ctx context.Context, sess *Session, req acp.Elic
 		nextHead = sess.elicitations[0]
 	} else if len(sess.requests) == 0 && sess.status == StatusNeedsInput {
 		sess.status = StatusRunning
+		sess.noteProgressLocked()
 	}
 	sess.mu.Unlock()
 
@@ -1118,6 +1139,7 @@ func (s *Service) onExit(sess *Session, code int, err error) {
 	if sess.cancel != nil {
 		defer sess.cancel()
 	}
+	sess.stopIdleTimerLocked()
 	sess.closed = true
 	sess.status = StatusFailed
 	reqs := sess.requests
@@ -1152,10 +1174,16 @@ func (s *Service) onExit(sess *Session, code int, err error) {
 
 func (s *Service) fail(sess *Session, message string) {
 	sess.mu.Lock()
+	s.failLocked(sess, message)
+}
+
+// failLocked consumes sess.mu so timeout and prompt completion cannot both win.
+func (s *Service) failLocked(sess *Session, message string) {
 	if sess.closed {
 		sess.mu.Unlock()
 		return
 	}
+	sess.stopIdleTimerLocked()
 	sess.closed = true
 	sess.status = StatusFailed
 	sess.err = message
@@ -1180,9 +1208,22 @@ func (s *Service) Prompt(_ context.Context, raw json.RawMessage) (any, error) {
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
 	}
+	return s.promptByID(p, false)
+}
+
+// PromptOwnedChannel reuses only a session started by this daemon's hub.
+func (s *Service) PromptOwnedChannel(p PromptParams) error {
+	_, err := s.promptByID(p, true)
+	return err
+}
+
+func (s *Service) promptByID(p PromptParams, ownsChannel bool) (any, error) {
 	sess := s.session(p.ID)
 	if sess == nil {
 		return nil, protocol.Errorf(protocol.CodeInvalidParams, "no agent session %q", p.ID)
+	}
+	if sess.channelMember() && sess.ownsChannel != ownsChannel {
+		return nil, protocol.Errorf(protocol.CodeBusy, "channel session belongs to a different router")
 	}
 	if err := s.prompt(sess, p); err != nil {
 		return nil, err
@@ -1278,9 +1319,13 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 	}
 	s.emitAttemptStatus(sess, p.ChannelAttempt, "")
 
+	sess.mu.Lock()
+	s.watchChannelPromptLocked(sess)
+	sess.mu.Unlock()
 	go func() {
 		result, err := client.Prompt(context.Background(), sessionID, blocks)
 		sess.mu.Lock()
+		sess.stopIdleTimerLocked()
 		sess.turnPolicies = nil
 		closed := sess.closed
 		wasCancelling := sess.cancelling
@@ -1630,6 +1675,7 @@ func (s *Service) SetAutoApprove(_ context.Context, raw json.RawMessage) (any, e
 			sess.requests = keep
 			if len(keep) == 0 && len(sess.elicitations) == 0 && sess.status == StatusNeedsInput {
 				sess.status = StatusRunning
+				sess.noteProgressLocked()
 			}
 		}
 		left := len(sess.requests)
@@ -1666,6 +1712,7 @@ func (s *Service) SetAutoApprove(_ context.Context, raw json.RawMessage) (any, e
 		sess.requests = nil
 		if len(sess.elicitations) == 0 && sess.status == StatusNeedsInput {
 			sess.status = StatusRunning
+			sess.noteProgressLocked()
 		}
 	}
 	sess.mu.Unlock()
@@ -1735,6 +1782,7 @@ func (s *Service) cancelForSteer(sess *Session) {
 		return
 	}
 	sess.cancelling = true
+	sess.stopIdleTimerLocked()
 	client, sessionID := sess.client, sess.provider
 	reqs := sess.requests
 	sess.requests = nil
@@ -2164,6 +2212,7 @@ func (s *Service) steer(sess *Session, text string, attachments []Attachment) (a
 	item := QueuedPrompt{ID: s.nextReq.Add(1), Text: text, Attachments: attachments}
 	sess.queue = append([]QueuedPrompt{item}, sess.queue...)
 	sess.cancelling = true
+	sess.stopIdleTimerLocked()
 	client, sessionID := sess.client, sess.provider
 	reqs := sess.requests
 	sess.requests = nil
@@ -2261,6 +2310,7 @@ func (s *Service) Cancel(_ context.Context, raw json.RawMessage) (any, error) {
 	}
 	sess.mu.Lock()
 	sess.cancelling = true
+	sess.stopIdleTimerLocked()
 	client, sessionID := sess.client, sess.provider
 	reqs := sess.requests
 	sess.requests = nil
@@ -2304,6 +2354,7 @@ func (s *Service) Close(_ context.Context, raw json.RawMessage) (any, error) {
 		return map[string]any{"id": p.ID}, nil
 	}
 	sess.mu.Lock()
+	sess.stopIdleTimerLocked()
 	sess.closed = true
 	sess.status = StatusClosed
 	cancel := sess.cancel
@@ -2400,6 +2451,7 @@ func (s *Service) CloseAll() {
 	s.mu.Unlock()
 	for _, sess := range sessions {
 		sess.mu.Lock()
+		sess.stopIdleTimerLocked()
 		sess.closed = true
 		cancel, client := sess.cancel, sess.client
 		abandoned := sess.created && sess.provider != "" && len(sess.timeline.Entries) == 0

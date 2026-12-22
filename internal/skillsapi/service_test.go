@@ -135,10 +135,111 @@ func TestEveryMappedAgentHasItsOwnFolder(t *testing.T) {
 		"deepSeek":    ".dsh/skills",
 	} {
 		home := t.TempDir()
-		writeSkill(t, filepath.Join(home, rel), "own", "---\nname: own\n---\n")
+		writeSkill(t, filepath.Join(home, rel), "own", "---\nname: own\ndescription: own skill\n---\n")
 		got := list(t, Params{Agent: agent, Home: home})
 		if len(got.Skills) != 1 || got.Skills[0].Name != "own" {
 			t.Fatalf("%s: skills = %+v", agent, got.Skills)
+		}
+	}
+}
+
+func resetSkillEnv(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{"CODEX_HOME", "DSH_HOME", "DSH_AGENTS_HOME", "DSH_BUNDLED_SKILL_DIR", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "PI_CODING_AGENT_DIR"} {
+		t.Setenv(key, "")
+	}
+}
+
+func TestSharedSkillSources(t *testing.T) {
+	resetSkillEnv(t)
+	home, repo := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, ".git"), []byte("gitdir: elsewhere"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	work := filepath.Join(repo, "sub")
+	if err := os.Mkdir(work, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{home, repo} {
+		desc := "personal"
+		if dir == repo {
+			desc = "repository"
+		}
+		writeSkill(t, filepath.Join(dir, ".agents/skills"), "common", "---\nname: common\ndescription: "+desc+"\n---")
+	}
+	writeSkill(t, filepath.Join(home, ".agents/skills"), "personal", "---\nname: personal\ndescription: shared\n---")
+	writeSkill(t, filepath.Join(repo, ".claude/skills"), "claude-only", "---\nname: claude-only\ndescription: specific\n---")
+	for _, agent := range []string{"deepSeek", "codex", "openCode", "antigravity", "omp", "claudeCode"} {
+		got := list(t, Params{Agent: agent, Home: home, WorkDir: work})
+		byName := map[string]Skill{}
+		for _, sk := range got.Skills {
+			byName[sk.Name] = sk
+		}
+		if agent != "claudeCode" {
+			if byName["common"].Description != "repository" || byName["common"].Scope != "project" || byName["personal"].Scope != "user" {
+				t.Fatalf("%s: %+v", agent, got.Skills)
+			}
+		} else if len(got.Skills) != 1 {
+			t.Fatalf("unexpected Claude skills: %+v", got.Skills)
+		}
+		if _, ok := byName["claude-only"]; ok != (agent == "claudeCode" || agent == "openCode" || agent == "omp") {
+			t.Fatalf("Claude compatibility: %s %+v", agent, got.Skills)
+		}
+		if len(byName) != len(got.Skills) {
+			t.Fatal("duplicate recommendation", agent)
+		}
+	}
+}
+
+func TestDSHProfileRootsAndMetadata(t *testing.T) {
+	resetSkillEnv(t)
+	home, dsh, shared, bundled := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("DSH_HOME", dsh)
+	t.Setenv("DSH_AGENTS_HOME", shared)
+	t.Setenv("DSH_BUNDLED_SKILL_DIR", bundled)
+	profile := filepath.Join(dsh, "profiles/acp")
+	if err := os.MkdirAll(profile, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profile, "cordis.patch.yml"), []byte("- id: skill-filesystem\n  config:\n    customSkillDirs: ['~/extra']\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	writeSkill(t, filepath.Join(dsh, "skills"), "deploy", "---\nname: deploy\ndescription: native\n---")
+	writeSkill(t, filepath.Join(shared, "skills"), "deploy", "---\nname: deploy\ndescription: shared\n---")
+	writeSkill(t, filepath.Join(shared, "skills"), "shared", "---\nname: shared\ndescription: common\n---")
+	writeSkill(t, filepath.Join(home, "extra"), "deploy", "---\nname: deploy\ndescription: >-\n  custom\n  version\n---")
+	for _, item := range []string{"Bad_Name", "bad-yaml", "missing", "manual", ".system", "group/nested"} {
+		desc := "test"
+		if item == "missing" {
+			desc = ""
+		}
+		if item == "bad-yaml" {
+			desc = "mapping: invalid"
+		}
+		if item == "manual" {
+			desc = "test\ndisable-model-invocation: true"
+		}
+		writeSkill(t, filepath.Join(dsh, "skills"), item, "---\nname: "+filepath.Base(item)+"\ndescription: "+desc+"\n---")
+	}
+	if err := os.WriteFile(filepath.Join(bundled, "flat.md"), []byte("---\r\nname: flat\r\ndescription: 'use: here'\r\n---\r\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got := list(t, Params{Agent: "deepSeek", Home: home})
+	if len(got.Skills) != 3 || got.Skills[0].Description != "custom version" || got.Skills[1].Description != "use: here" || got.Skills[2].Name != "shared" {
+		t.Fatalf("unexpected DSH catalog: %+v", got)
+	}
+}
+
+func TestSkillNativePrecedence(t *testing.T) {
+	resetSkillEnv(t)
+	home := t.TempDir()
+	for _, rel := range []string{".agents", ".claude", ".gemini/config", ".config/opencode", ".omp/agent", ".dsh"} {
+		writeSkill(t, filepath.Join(home, rel, "skills"), "same", "---\nname: same\ndescription: "+rel+"\n---")
+	}
+	for agent, desc := range map[string]string{"deepSeek": ".dsh", "openCode": ".config/opencode", "omp": ".omp/agent", "antigravity": ".gemini/config", "codex": ".agents", "claudeCode": ".claude"} {
+		got := list(t, Params{Agent: agent, Home: home})
+		if len(got.Skills) != 1 || got.Skills[0].Description != desc {
+			t.Fatalf("%s: %+v", agent, got)
 		}
 	}
 }

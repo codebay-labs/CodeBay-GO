@@ -1738,6 +1738,18 @@ func TestChannelErrorCardResendAndDelete(t *testing.T) {
 		t.Fatalf("streaming card should hide resend; texts = %v", tt.Texts())
 	}
 
+	state.channels.hub.OnTurnError(ch.ID, top.ID, m.ID, acpservice.ChannelIdleError)
+	tt.Frame()
+	if !tt.HasText("模型响应超时，连续 5 分钟没有新输出或工具进展，本轮已停止。") {
+		t.Fatalf("timeout not shown: %v", tt.Texts())
+	}
+	if err := tt.Click("重试"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(drv.turns) != 3 || drv.turns[2].MessageID != msgID || drv.turns[2].Attempt == drv.turns[1].Attempt || tt.HasText("重试") {
+		t.Fatalf("retry did not start a fresh attempt: %+v", drv.turns)
+	}
 	state.channels.hub.OnTurnError(ch.ID, top.ID, m.ID, errText)
 	tt.Frame()
 	if err := tt.Click("删除"); err != nil {

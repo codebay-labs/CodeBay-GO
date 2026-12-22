@@ -200,7 +200,7 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 		s.turnBase = len(s.entries)
 		s.turnRunning = false
 		d.mu.Unlock()
-		err := d.callJSON(ctx, agents.Prompt, acpservice.PromptParams{
+		err := agents.PromptOwnedChannel(acpservice.PromptParams{
 			ID:                req.SessionKey,
 			ChannelAttempt:    req.Attempt,
 			ChannelTurn:       req.MessageID,
@@ -209,6 +209,9 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 			MemberAutoApprove: &auto,
 			TurnPolicies:      turnPolicies,
 		})
+		if e, ok := err.(*protocol.Error); ok && e.Code == protocol.CodeBusy {
+			return err
+		}
 		if err == nil {
 			d.mu.Lock()
 			s.cwd = effectiveCwd
@@ -266,7 +269,7 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 	if req.Member.PermissionMode != "" {
 		startParams.InitialPerm = &acpservice.PendingPermission{Kind: "mode", Value: req.Member.PermissionMode}
 	}
-	return d.callJSON(ctx, agents.Start, startParams)
+	return agents.StartOwnedChannel(startParams)
 }
 
 func (d *daemonDriver) CancelMember(channelID, topicID, memberID string) {
@@ -302,21 +305,34 @@ func (d *daemonDriver) CloseMember(channelID, topicID, memberID string) {
 	}
 }
 
+func (d *daemonDriver) NonGitDirectory(ctx context.Context, remote, dir string) bool {
+	if strings.TrimSpace(remote) != "" {
+		probe, ok := d.getRemote().(channels.WorkspaceProbe)
+		return ok && probe.NonGitDirectory(ctx, remote, dir)
+	}
+	if d.svc.gitRead == nil {
+		return false
+	}
+	raw, _ := json.Marshal(map[string]any{"directory": dir})
+	_, err := d.svc.gitRead.Worktrees(ctx, raw)
+	return channels.WorktreeListError(err) == channels.ErrNotGitRepo
+}
+
 func (d *daemonDriver) EnsureWorktree(ctx context.Context, remote, repoDir, topicID, handle string) (string, string, string, error) {
 	if strings.TrimSpace(remote) != "" {
 		rb := d.getRemote()
 		if rb == nil {
-			return "", "", "", channels.ErrNotGitRepo
+			return "", "", "", fmt.Errorf("remote host %s is offline", remote)
 		}
 		return rb.EnsureWorktree(ctx, remote, repoDir, topicID, handle)
 	}
 	if d.svc.gitRead == nil || d.svc.gitWrite == nil {
-		return "", "", "", channels.ErrNotGitRepo
+		return "", "", "", fmt.Errorf("git service is unavailable")
 	}
 	raw, _ := json.Marshal(map[string]any{"directory": repoDir})
 	out, err := d.svc.gitRead.Worktrees(ctx, raw)
 	if err != nil {
-		return "", "", "", channels.ErrNotGitRepo
+		return "", "", "", channels.WorktreeListError(err)
 	}
 	b, _ := json.Marshal(out)
 	var list struct {
@@ -325,7 +341,7 @@ func (d *daemonDriver) EnsureWorktree(ctx context.Context, remote, repoDir, topi
 		} `json:"worktrees"`
 	}
 	if json.Unmarshal(b, &list) != nil || len(list.Worktrees) == 0 {
-		return "", "", "", channels.ErrNotGitRepo
+		return "", "", "", fmt.Errorf("invalid worktree list")
 	}
 	repoRoot := list.Worktrees[0].Path
 	if strings.TrimSpace(repoRoot) == "" {
@@ -459,6 +475,13 @@ func (d *daemonDriver) OnAgentEvent(kind string, payload any) {
 		}
 		text := collectAgentText(s.entries, s.turnBase)
 		var toolUpdate *channels.ToolSummary
+		var planUpdate []acp.PlanItem
+		var thoughtUpdate string
+		if e.Entry.Kind == acp.EntryPlan && len(e.Entry.Plan) > 0 {
+			planUpdate = append([]acp.PlanItem(nil), e.Entry.Plan...)
+		} else if e.Index >= s.turnBase && e.Entry.Kind == acp.EntryThought {
+			thoughtUpdate = strings.TrimSpace(e.Entry.Text)
+		}
 		if e.Index >= s.turnBase && e.Entry.Kind == acp.EntryTool && e.Entry.Tool != nil {
 			tl := e.Entry.Tool
 			name := strings.TrimSpace(tl.Title)
@@ -479,6 +502,12 @@ func (d *daemonDriver) OnAgentEvent(kind string, payload any) {
 			}
 		}
 		d.mu.Unlock()
+		if len(planUpdate) > 0 {
+			hub.OnPlanUpdate(chID, topicID, memID, planUpdate)
+		}
+		if thoughtUpdate != "" {
+			hub.OnThoughtUpdate(chID, topicID, memID, thoughtUpdate)
+		}
 		if toolUpdate != nil {
 			hub.OnToolUpdate(chID, topicID, memID, *toolUpdate)
 		}
@@ -495,11 +524,18 @@ func (d *daemonDriver) OnAgentEvent(kind string, payload any) {
 			s.entries[e.Index].Text += e.Text
 		}
 		isAgent := e.Index >= s.turnBase && e.Index < len(s.entries) && s.entries[e.Index].Kind == acp.EntryAgent
-		var text string
+		isThought := e.Index >= s.turnBase && e.Index < len(s.entries) && s.entries[e.Index].Kind == acp.EntryThought
+		var text, thought string
 		if isAgent {
 			text = collectAgentText(s.entries, s.turnBase)
 		}
+		if isThought {
+			thought = strings.TrimSpace(s.entries[e.Index].Text)
+		}
 		d.mu.Unlock()
+		if isThought && thought != "" {
+			hub.OnThoughtUpdate(chID, topicID, memID, thought)
+		}
 		if isAgent {
 			hub.OnStreamText(chID, topicID, memID, text, true)
 		}

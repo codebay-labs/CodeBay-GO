@@ -199,3 +199,30 @@ func TestChannelSideQueryFallsBackOnLegacyDaemon(tst *testing.T) {
 		tst.Fatal("daemonSideQuery should be marked false after method_not_found fallback")
 	}
 }
+
+func TestChannelSideQueryAISummaryAction(tst *testing.T) {
+	a, ch, _, mac := policyTestApp(tst, nil)
+	top := ch.Topics[0]
+	a.selectTopic(ch.ID, top.ID)
+
+	tt := ui.NewTester(bindTestView(a, func() { a.channelsDock() }), 360, 900)
+	tt.Frame()
+	a.openChannelSideQuery(ch.ID, top.ID, mac.ID, "")
+	tt.Frame()
+	if !tt.HasText(t("AI 解读进度", "AI summary")) {
+		tst.Fatalf("AI summary button missing: %v", tt.Texts())
+	}
+	if err := tt.Click(t("AI 解读进度", "AI summary")); err != nil {
+		tst.Fatal(err)
+	}
+	waitForCondition(tst, tt, func() bool {
+		return a.channels.sideDialog != nil && !a.channels.sideDialog.busy && len(a.channels.sideDialog.history) == 1 && a.channels.sideDialog.history[0].answer != ""
+	}, "AI summary action result")
+	if a.channels.sideDialog.last.Kind != "btw" {
+		tst.Fatalf("expected btw request, got %+v", a.channels.sideDialog.last)
+	}
+	msgs, _ := a.channels.store.ListTopicMessages(top.ID, 0)
+	if len(msgs) != 0 {
+		tst.Fatalf("AI summary created topic messages: %+v", msgs)
+	}
+}

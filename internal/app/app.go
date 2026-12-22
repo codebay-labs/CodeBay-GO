@@ -156,6 +156,8 @@ type App struct {
 	// tile or timeline image was clicked on, dismissed outside or by Escape.
 	imagePreviewOpen bool
 	imagePreviewSrc  ui.ImageSource
+	imagePreviewRaw  []byte
+	imageCopySeq     uint64
 	imagePreviewName string
 	// draftPasted carries over-size pastes as send-time blocks, not editor text.
 	draftPasted []string

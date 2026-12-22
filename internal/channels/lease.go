@@ -12,15 +12,29 @@ import (
 )
 
 // WorkspaceIsolator provisions and removes isolated git worktrees on the local
-// or remote host executing a member turn. When nil or when a directory is not a
-// git repository, Hub falls back to a fair in-memory directory write lease.
+// or remote host executing a member turn.
 type WorkspaceIsolator interface {
 	EnsureWorktree(ctx context.Context, remote, repoDir, topicID, memberHandle string) (repoRoot, worktreePath, branch string, err error)
 	RemoveWorktree(ctx context.Context, remote, repoRoot, worktreePath string, force bool) error
 }
 
-// ErrNotGitRepo indicates the target directory cannot host a git worktree so
-// the Hub should degrade cleanly to a directory write lease.
+// WorkspaceProbe checks the execution host before reserving a write lease.
+type WorkspaceProbe interface {
+	NonGitDirectory(ctx context.Context, remote, dir string) bool
+}
+
+// WorktreeListError distinguishes a non-repository from transport or Git failures.
+func WorktreeListError(err error) error {
+	if err != nil {
+		msg := strings.ToLower(err.Error())
+		if strings.Contains(msg, "not a git repository") || strings.Contains(msg, "不是一个 git 仓库") || strings.Contains(msg, "不是 git 仓库") {
+			return ErrNotGitRepo
+		}
+	}
+	return err
+}
+
+// ErrNotGitRepo permits concurrent writes directly in the base directory.
 var ErrNotGitRepo = errors.New("channels: directory is not a git repository")
 
 func encodeWorkDirOverrides(overrides map[string]string) string {
@@ -216,12 +230,17 @@ func (h *Hub) acquireWorkspace(ctx context.Context, ch Channel, topic Topic, mem
 
 	key := hostDirKey(member.Remote, baseDir)
 	h.mu.Lock()
+	iso := h.isolator
+	h.mu.Unlock()
+	if probe, ok := iso.(WorkspaceProbe); ok && mode != IsolationWorktree && probe.NonGitDirectory(ctx, member.Remote, baseDir) {
+		return workspaceClaim{dir: baseDir}
+	}
+	h.mu.Lock()
 	if h.dirOwners == nil {
 		h.dirOwners = map[string]dirLease{}
 	}
 	owner, occupied := h.dirOwners[key]
 	otherBusy := occupied && owner.sessionKey != sessionKey
-	iso := h.isolator
 	if !otherBusy && mode != IsolationWorktree {
 		h.dirOwners[key] = dirLease{sessionKey: sessionKey, holder: member.Label()}
 		h.mu.Unlock()
@@ -232,6 +251,9 @@ func (h *Hub) acquireWorkspace(ctx context.Context, ch Channel, topic Topic, mem
 	// Try git worktree isolation when conflict occurs or IsolationWorktree is forced.
 	if iso != nil && mode != IsolationLease {
 		repoRoot, wtPath, branch, err := iso.EnsureWorktree(ctx, member.Remote, baseDir, topic.ID, member.Handle)
+		if errors.Is(err, ErrNotGitRepo) {
+			return workspaceClaim{dir: baseDir}
+		}
 		if err == nil && wtPath != "" {
 			_ = h.store.UpsertTopicWorktree(TopicWorktree{
 				TopicID:      topic.ID,
@@ -244,8 +266,7 @@ func (h *Hub) acquireWorkspace(ctx context.Context, ch Channel, topic Topic, mem
 			})
 			return workspaceClaim{dir: wtPath, branch: branch}
 		}
-		// If forced worktree fails only because the directory isn't git (or any error),
-		// fall back safely to the directory write lease.
+		// Preserve isolation on Git or transport failures.
 	}
 
 	// Fair directory write lease fallback.

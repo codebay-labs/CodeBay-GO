@@ -12,6 +12,7 @@ require (
 	github.com/pkg/sftp v1.13.6
 	golang.org/x/image v0.46.0
 	golang.org/x/sys v0.50.0
+	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.60.1
 )
 

@@ -182,3 +182,86 @@ func TestChannelFailureHints(t *testing.T) {
 		t.Fatal("unknown error misclassified")
 	}
 }
+
+func TestChannelSentQuote(t *testing.T) {
+	a, ch, _, m := policyTestApp(t, nil)
+	top := ch.Topics[0]
+	source, err := a.channels.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: m.ID, SenderName: m.Label(), Text: "第一行\n第二行", Status: channels.MessageDone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.selectTopic(ch.ID, top.ID)
+	a.switchMode(workspace.Channels)
+	tt := ui.NewTester(a.View, 1300, 870)
+	tt.Frame()
+	quote, qOK := tt.Find("引用")
+	copyBtn, cOK := tt.Find("复制")
+	if !qOK || !cOK || quote.X >= copyBtn.X || quote.Y != copyBtn.Y {
+		t.Fatalf("unexpected action order: %v %v", quote, copyBtn)
+	}
+	if err := tt.Click("引用"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	tt.Frame()
+	if q := a.channels.quotes[top.ID]; q.id != source.ID || q.autoMention != m.ID || !tt.HasText("取消引用") {
+		t.Fatalf("quote not selected: %+v", q)
+	}
+	*a.channels.draftPtr(top.ID) += " 继续"
+	a.sendChannelDraft(ch.ID, top.ID)
+	tt.Advance(250 * time.Millisecond)
+	title := fmt.Sprintf("引用 %s · #%d", m.Label(), source.ID)
+	if !tt.HasText(title) || !tt.HasText("第一行 第二行") || tt.HasText("取消引用") {
+		t.Fatal("missing sent quote", a.err, tt.Texts())
+	}
+	if err := tt.Click(title); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.channels.highlightMsgID != source.ID {
+		t.Fatal("quote did not jump to original")
+	}
+}
+
+func TestChannelSidebarContextMenu(t *testing.T) {
+	for _, action := range []string{"编辑频道", "删除频道…"} {
+		t.Run(action, func(t *testing.T) {
+			a, ch, _, _ := policyTestApp(t, nil)
+			st := a.channels
+			other, err := st.store.CreateChannel(channels.Channel{ProjectKey: ch.ProjectKey, Name: "测试右键频道"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			st.collapsedChannels[other.ID] = true
+			a.selectTopic(ch.ID, ch.Topics[0].ID)
+			a.switchMode(workspace.Channels)
+			tt := ui.NewTester(a.View, 1400, 900)
+			tt.Frame()
+			if err := tt.RightClick(other.Name); err != nil {
+				t.Fatal(err, tt.Texts())
+			}
+			if err := tt.ChooseMenuItem(action); err != nil {
+				t.Fatal(err, tt.Menu())
+			}
+			tt.Advance(250 * time.Millisecond)
+			if st.activeID != ch.ID || !st.collapsedChannels[other.ID] {
+				t.Fatal("right click changed selection or expansion")
+			}
+			if action == "编辑频道" {
+				if !tt.HasText("编辑频道设置") || st.chModalEditID != other.ID || st.chModalName != other.Name {
+					t.Fatal("wrong editor", tt.Texts())
+				}
+			} else {
+				if !tt.HasText("删除频道") || st.confirmDeleteID != other.ID || st.confirmDeleteName != other.Name {
+					t.Fatal("wrong delete confirmation", tt.Texts())
+				}
+				if err := tt.Click("取消"); err != nil {
+					t.Fatal(err)
+				}
+				tt.Advance(250 * time.Millisecond)
+				if _, err := st.store.GetChannel(other.ID); err != nil || st.confirmDeleteID != "" {
+					t.Fatal("cancel did not preserve channel", err)
+				}
+			}
+		})
+	}
+}

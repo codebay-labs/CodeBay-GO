@@ -32,7 +32,8 @@ func TestChannelMCPReplayAfterLostReply(t *testing.T) {
 		*out.(*Frame) = v.(Frame)
 		return nil
 	}
-	result := b.call(ctx, "member", 1, Call{Data: make([]byte, 2*chunk)}, func(_ string, p any) { raw, _ := json.Marshal(p); r.Dispatch(raw, rpc) })
+	emit := func(_ string, p any) { raw, _ := json.Marshal(p); r.Dispatch(raw, rpc) }
+	result := b.call(ctx, "member", 1, true, Call{Data: make([]byte, 2*chunk)}, emit)
 	if !drop.Load() || calls.Load() != 1 || len(result.Data) != 2*chunk {
 		t.Fatal(result.Error, calls.Load(), len(result.Data))
 	}
@@ -98,5 +99,46 @@ func TestToolsFor12AndDynamicPruning(t *testing.T) {
 	// Legacy names remain accepted by Validate for compatibility.
 	if err := Validate(Call{Name: "workspace_add_fact", Args: Args{Text: "ok"}}); err != nil {
 		t.Fatalf("legacy alias rejected: %v", err)
+	}
+}
+
+// Exercise the same broker with both a local hub and an SSH owner. Include
+// discovery, resource reads/sync and file preflights, not just tools/list.
+func TestChannelMCPRoutesEveryOperation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var b Broker
+	var r Router
+	b.SetDirectHandler(func(_ Ticket, c Call) Result { return Result{Text: "local:" + c.Name} })
+	r.Bind("remote", func(tk Ticket, c Call) Result {
+		if tk.Turn != 42 || tk.ID != "remote" {
+			return Result{Error: "incorrect session or turn"}
+		}
+		return Result{Text: "owner:" + c.Name}
+	})
+	emit := func(_ string, p any) {
+		raw, _ := json.Marshal(p)
+		r.Dispatch(raw, func(_ string, v, out any) error {
+			data, _ := json.Marshal(v)
+			got, err := b.Exchange(ctx, data)
+			if err == nil && out != nil {
+				*out.(*Frame) = got.(Frame)
+			}
+			return err
+		})
+	}
+	names := []string{"_capabilities", "check.artifact_publish", "check.change_publish"}
+	for _, list := range [][]spec{specs, legacySpecs} {
+		for _, op := range list {
+			names = append(names, op.name)
+		}
+	}
+	for _, name := range names {
+		if got := b.call(ctx, "remote", 42, true, Call{Name: name}, emit); got.Text != "owner:"+name {
+			t.Fatalf("remote %s: %+v", name, got)
+		}
+		if got := b.call(ctx, "local", 42, false, Call{Name: name}, nil); got.Text != "local:"+name {
+			t.Fatalf("local %s: %+v", name, got)
+		}
 	}
 }

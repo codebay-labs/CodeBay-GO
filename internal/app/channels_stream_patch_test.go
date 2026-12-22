@@ -460,6 +460,11 @@ func TestChannelNonExpandableToolRowAppearanceAndBehavior(tst *testing.T) {
 		tst.Fatalf("expected localized other label %q; texts=%v", wantOther, tt.Texts())
 	}
 
+	readRect, foundRead := tt.Find("· " + toolKindLabel("read"))
+	otherRect, foundOther := tt.Find(wantOther)
+	if !foundRead || !foundOther || readRect.X != otherRect.X {
+		tst.Fatalf("tool types misaligned: read=%v other=%v", readRect, otherRect)
+	}
 	if err := tt.Click("cat app.go"); err != nil {
 		tst.Fatalf("click expandable tool: %v", err)
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
+	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/sidequery"
@@ -251,6 +252,16 @@ func channelMatchesQuery(ch channels.Channel, query string) bool {
 	return false
 }
 
+func (a *App) channelMenuActions(m *ui.Menu, ch channels.Channel) {
+	m.Item(t("编辑频道", "Edit channel")).OnClick(func() {
+		a.openEditChannelModal(ch)
+	})
+	m.Item(t("删除频道…", "Delete channel…")).Danger().OnClick(func() {
+		a.channels.confirmDeleteID = ch.ID
+		a.channels.confirmDeleteName = ch.Name
+	})
+}
+
 // channelSidebarTree draws one channel header and its nested open/resolved topics.
 func (a *App) channelSidebarTree(ch channels.Channel, query string) {
 	st := a.channels
@@ -302,6 +313,9 @@ func (a *App) channelSidebarTree(ch channels.Channel, query string) {
 		addBtn.OnClick(func() {
 			a.startNewTopicDraft(ch.ID)
 		})
+	})
+	row.ContextMenu(func(m *ui.Menu) {
+		a.channelMenuActions(m, ch)
 	})
 	row.OnClick(func() {
 		if activeCh {
@@ -1105,10 +1119,6 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 				// Subtle meta row above bubble.
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 					a.channelMessageMenu(msg)
-					if msg.TriggerID > 0 && msg.SenderType == channels.SenderUser {
-						label := fmt.Sprintf(t("↩ 回复 #%d", "↩ Reply #%d"), msg.TriggerID)
-						a.agentFooterAction(label, label, func() { a.jumpToChannelMessage(top.ID, msg.TriggerID) })
-					}
 					ui.Textf("#%d · %s", msg.ID, msg.CreatedAt.Format("15:04")).Style(style.FontSize(metaFont), style.TextColor(p.Muted))
 					if who != "" {
 						ui.Text(who).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(p.Muted))
@@ -1128,6 +1138,7 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 				}
 				userText := a.channels.cachedCleanText(msg)
 				ui.Column().Style(style.MaxWidth(style.Percent(100)), style.Padding(11, 14), style.Radius(12), style.Gap(8), style.Background(bubbleBg), style.BorderWidth(bubbleBorderW), style.BorderColor(bubbleBorder)).Children(func() {
+					a.channelSentQuote(ch, msg)
 					a.channelMessageImages(msg, false)
 					if strings.TrimSpace(userText) != "" || len(msg.Mentions) > 0 {
 						ui.Spans(channelUserSpans(ch, userText, msg.Mentions,
@@ -1281,8 +1292,12 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 								ui.Icon(svg).Style(style.Width(12), style.Height(12), style.TextColor(p.Red), style.NoShrink(true))
 							}
 							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(5)).Children(func() {
-								ui.Text(msg.Error).Style(style.FontSize(11), style.TextColor(p.Red))
-								if hint := channelFailureHint(msg.Error); hint != "" {
+								message := msg.Error
+								if message == acpservice.ChannelIdleError {
+									message = t("模型响应超时，连续 5 分钟没有新输出或工具进展，本轮已停止。", acpservice.ChannelIdleError)
+								}
+								ui.Text(message).Style(style.FontSize(11), style.TextColor(p.Red))
+								if hint := channelFailureHint(msg.Error); hint != "" && msg.Error != acpservice.ChannelIdleError {
 									ui.Text(hint).Style(style.FontSize(metaFont), style.TextColor(p.Muted))
 									if hasMem {
 										a.agentFooterAction(t("查看成员详情", "Member details"), hint, func() {
@@ -1335,7 +1350,11 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 						}
 						ui.Spacer()
 						if (msg.Status == channels.MessageCancelled || msg.Status == channels.MessageError) && hasMem && mem.Enabled {
-							a.agentFooterAction(t("重新发送", "Resend"), t("用原始文本和图片重新发送", "Resend with the original text and images"), func() {
+							label := t("重新发送", "Resend")
+							if msg.Error == acpservice.ChannelIdleError {
+								label = t("重试", "Retry")
+							}
+							a.agentFooterAction(label, t("用原始文本和图片重新发送", "Resend with the original text and images"), func() {
 								var err error
 								if a.channels.daemonBacked && a.agentRPC != nil {
 									err = a.agentRPC.callRPC(protocol.MethodChannelsResend, map[string]any{"channel_id": ch.ID, "topic_id": top.ID, "message_id": msg.ID}, nil)
@@ -1352,6 +1371,7 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 						if msg.Status == channels.MessageError {
 							a.channelDeleteMessageAction(msg)
 						}
+						a.agentFooterAction(t("引用", "Quote"), t("引用回复", "Quote reply"), func() { a.quoteChannelMessage(msg) })
 						if strings.TrimSpace(msg.Text) != "" {
 							a.agentFooterAction(t("复制", "Copy"), t("复制消息内容", "Copy message"), func() {
 								c.WriteClipboard(msg.Text)
@@ -1518,25 +1538,24 @@ func (a *App) channelToolCard(msgID int64, idx int, tl channels.ToolSummary) {
 			a.agentStepRow(open && hasDrawer, toggle, color, true, func() {
 				if core != "" {
 					ui.Text(core).Style(style.Font(homeMonoFont), style.FontSize(actionFont), style.TextColor(titleColor), style.Grow(1), style.MaxLines(1), style.Ellipsis("…")).Tooltip(cmd)
-					if tl.Kind != "" {
-						ui.Text("· "+kindLabel).Style(style.FontSize(metaFont), style.TextColor(p.Faint), style.SingleLine(true), style.NoShrink(true))
-					}
 				} else {
 					ui.Text(headline).Style(style.FontSize(actionFont), style.TextColor(titleColor), style.Grow(1), style.MaxLines(1), style.Ellipsis("…")).Tooltip(tl.Name)
-					if tl.Kind != "" && !strings.EqualFold(headline, tl.Kind) && headline != kindLabel {
-						ui.Text("· "+kindLabel).Style(style.FontSize(metaFont), style.TextColor(p.Faint), style.SingleLine(true), style.NoShrink(true))
-					}
 				}
 			}, func() {
-				st := strings.ToLower(tl.Status)
-				if st == "pending" || st == "in_progress" || st == "running" {
-					ui.Text(agentSpinnerFrame()).Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(color))
-				} else {
-					ui.Box().Style(style.Width(5), style.Height(5), style.Radius(2.5), style.Background(color))
+				if tl.Kind != "" && (core != "" || (!strings.EqualFold(headline, tl.Kind) && headline != kindLabel)) {
+					ui.Text("· "+kindLabel).Style(style.Width(78), style.FontSize(metaFont), style.TextColor(p.Faint), style.MaxLines(1), style.Ellipsis("…"), style.NoShrink(true)).Tooltip(kindLabel)
 				}
-				if dur != "" {
-					ui.Text(dur).Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(p.Faint))
-				}
+				ui.Row().Style(style.Width(72), style.NoShrink(true), style.Gap(6), style.Align(style.Center)).Children(func() {
+					st := strings.ToLower(tl.Status)
+					if st == "pending" || st == "in_progress" || st == "running" {
+						ui.Text(agentSpinnerFrame()).Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(color))
+					} else {
+						ui.Box().Style(style.Width(5), style.Height(5), style.Radius(2.5), style.Background(color))
+					}
+					if dur != "" {
+						ui.Text(dur).Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(p.Faint))
+					}
+				})
 			})
 			if !open || !hasDrawer {
 				return

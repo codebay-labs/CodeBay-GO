@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 )
 
@@ -164,6 +165,130 @@ func TestSideQueryRevocationAndNewTurnDiscard(t *testing.T) {
 	res, err = e.Query(ctx, p, r)
 	if err != nil || !res.Changed || res.Answer != "" {
 		t.Fatalf("old result %+v %v", res, err)
+	}
+	hub.OnTurnDone(ctx, ch.ID, top.ID, m.ID, "done")
+}
+
+func TestSideQueryRichProgressAndGroupPrivacy(t *testing.T) {
+	e, _, hub, _, ch, top, m := fixture(t)
+	ctx := context.Background()
+	workDir := m.WorkDir
+	if _, err := hub.SendUserMessageWithMentions(ctx, ch.ID, top.ID, "修复登录重试逻辑", []string{m.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	hub.OnPlanUpdate(ch.ID, top.ID, m.ID, []acp.PlanItem{
+		{Content: "分析 " + workDir + "/internal/auth/retry.go", Status: "completed"},
+		{Content: "补充单元测试", Status: "in_progress"},
+		{Content: "提交检查", Status: "pending"},
+	})
+	hub.OnThoughtUpdate(ch.ID, top.ID, m.ID, "已定位重试计数器问题，准备补用例。\nAPI_KEY=sk-secret")
+	nowMs := time.Now().UnixMilli()
+	hub.OnToolUpdate(ch.ID, top.ID, m.ID, channels.ToolSummary{
+		CallID: "t1", Name: workDir + "/internal/auth/retry.go", Kind: "read", Status: "completed",
+		StartedMs: nowMs - 5000, EndedMs: nowMs - 4700,
+	})
+	hub.OnToolUpdate(ch.ID, top.ID, m.ID, channels.ToolSummary{
+		CallID: "t2", Name: "read .env.local", Kind: "read", Status: "completed",
+		StartedMs: nowMs - 4600, EndedMs: nowMs - 4500,
+	})
+	hub.OnToolUpdate(ch.ID, top.ID, m.ID, channels.ToolSummary{
+		CallID: "t3", Name: "cat /etc/passwd", Kind: "read", Status: "completed",
+		StartedMs: nowMs - 4400, EndedMs: nowMs - 4300,
+	})
+	hub.OnToolUpdate(ch.ID, top.ID, m.ID, channels.ToolSummary{
+		CallID: "t4", Name: "bash", Kind: "execute", Status: "failed",
+		Command: "go test ./internal/auth/", Output: "ok setup\nFAIL: TestRetry timeout",
+		StartedMs: nowMs - 4200, EndedMs: nowMs - 3000,
+	})
+	hub.OnToolUpdate(ch.ID, top.ID, m.ID, channels.ToolSummary{
+		CallID: "t5", Name: "bash", Kind: "execute", Status: "running",
+		Command: "go test ./internal/sidequery/", StartedMs: nowMs - 3000,
+	})
+
+	// Desktop / non-group: full sanitized progress.
+	res, err := e.Query(ctx, Principal{Key: "desktop"}, Request{RequestID: "rich", ChannelID: ch.ID, TopicID: top.ID, MemberID: m.ID, Kind: "progress"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := res.Text()
+	for _, want := range []string{
+		"任务：修复登录重试逻辑",
+		"当前阶段：正在执行 go test ./internal/sidequery/",
+		"计划进度（1/3）：",
+		"✓ 分析 internal/auth/retry.go",
+		"▶ 补充单元测试",
+		"○ 提交检查",
+		"本轮步骤（读 3 · 执行 2 · 1 失败）：",
+		"✓ 读取 internal/auth/retry.go",
+		"✗ 执行 go test ./internal/auth/",
+		"报错：FAIL: TestRetry timeout",
+		"▶ 执行 go test ./internal/sidequery/",
+		"最近思考：已定位重试计数器问题",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("desktop progress missing %q in:\n%s", want, text)
+		}
+	}
+	for _, forbid := range []string{workDir, ".env.local", "/etc/passwd", "sk-secret"} {
+		if strings.Contains(text, forbid) {
+			t.Errorf("desktop progress leaked %q in:\n%s", forbid, text)
+		}
+	}
+
+	// Group chat: strict privacy — no task, plan, steps, thought, queue, or commands/paths.
+	gres, err := e.Query(ctx, Principal{Key: "group", Group: true}, Request{RequestID: "grp", ChannelID: ch.ID, TopicID: top.ID, MemberID: m.ID, Kind: "progress"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gtext := gres.Text()
+	if !strings.Contains(gtext, "工具分布：读 3 · 执行 2 · 1 失败") {
+		t.Errorf("group progress missing safe tool breakdown:\n%s", gtext)
+	}
+	for _, forbid := range []string{"修复登录重试逻辑", "补充单元测试", "internal/auth/retry.go", "go test", "TestRetry timeout", "已定位重试计数器问题", "排队"} {
+		if strings.Contains(gtext, forbid) {
+			t.Errorf("group progress leaked %q in:\n%s", forbid, gtext)
+		}
+	}
+
+	// Direction 2: /btw with NO visible assistant text yet still gets plan, thought, and steps.
+	e.model = func(_ context.Context, prompt string) (string, error) {
+		for _, want := range []string{
+			"任务：修复登录重试逻辑",
+			"计划进度（1/3）：",
+			"最近思考：已定位重试计数器问题",
+			"步骤 #1 [completed] 读取 internal/auth/retry.go",
+			"步骤 #4 [failed] 执行 go test ./internal/auth/",
+			"错误：FAIL: TestRetry timeout",
+			"步骤 #5 [running] 执行 go test ./internal/sidequery/",
+		} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("model prompt missing %q:\n%s", want, prompt)
+			}
+		}
+		for _, forbid := range []string{workDir, ".env.local", "/etc/passwd", "sk-secret"} {
+			if strings.Contains(prompt, forbid) {
+				t.Errorf("model prompt leaked %q:\n%s", forbid, prompt)
+			}
+		}
+		return "已完成读取并定位问题 [1][2]，测试出现超时报错 [6]，正在重跑 [7]。", nil
+	}
+	ares, err := e.Query(ctx, Principal{Key: "desktop"}, Request{RequestID: "ai-prog", ChannelID: ch.ID, TopicID: top.ID, MemberID: m.ID, Kind: "btw", Question: "现在到哪一步了？"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ares.Answer == "" || ares.Degraded != "" {
+		t.Fatalf("expected AI answer without degradation: %+v", ares)
+	}
+	atext := ares.Text()
+	headerPart, _, found := strings.Cut(atext, ares.Answer)
+	if !found {
+		t.Fatalf("AI reply text missing answer:\n%s", atext)
+	}
+	if strings.Contains(headerPart, "本轮步骤（") || strings.Contains(headerPart, "计划进度（") {
+		t.Errorf("AI reply member header should not duplicate full plan/steps:\n%s", headerPart)
+	}
+	if !strings.Contains(headerPart, "当前阶段：正在执行 go test ./internal/sidequery/") {
+		t.Errorf("AI reply text missing phase:\n%s", atext)
 	}
 	hub.OnTurnDone(ctx, ch.ID, top.ID, m.ID, "done")
 }

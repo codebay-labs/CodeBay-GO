@@ -16,7 +16,7 @@ import (
 
 type hostLink struct {
 	host    string
-	mcp     channelmcp.Router
+	mcp     *channelmcp.Router
 	cleanup func()
 
 	connMu  sync.Mutex
@@ -35,6 +35,7 @@ type hostLink struct {
 func openHostLink(
 	ctx context.Context,
 	host string,
+	router *channelmcp.Router,
 	dial func() (*ipc.Client, error),
 	cleanup func(),
 	onEvent func(host, kind string, raw json.RawMessage),
@@ -66,6 +67,7 @@ func openHostLink(
 	}
 	l := &hostLink{
 		host:    host,
+		mcp:     router,
 		cleanup: cleanup,
 		call:    call,
 		events:  events,

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/policy"
@@ -117,6 +118,9 @@ type memberLive struct {
 	streamFlush      *time.Timer
 	lastCleaned      string
 	tools            []ToolSummary
+	plan             []acp.PlanItem
+	lastThought      string
+	lastEventAt      time.Time
 	lastError        string
 	queue            []queuedTrigger
 	deferred         []deferredDispatch
@@ -585,6 +589,9 @@ func cancelLiveLocked(m *memberLive) (msgID int64, running bool) {
 		m.state = MemberIdle
 		m.lockHolder = ""
 		m.attempt = ""
+		m.plan = nil
+		m.lastThought = ""
+		m.lastEventAt = time.Time{}
 		return 0, false
 	}
 	if m.state == MemberRunning || m.state == MemberNeedsInput {
@@ -592,6 +599,9 @@ func cancelLiveLocked(m *memberLive) (msgID int64, running bool) {
 		m.state = MemberIdle
 		m.activeMsgID = 0
 		m.attempt = ""
+		m.plan = nil
+		m.lastThought = ""
+		m.lastEventAt = time.Time{}
 	}
 	return msgID, running
 }
@@ -1138,6 +1148,9 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	live.streamText.Reset()
 	live.lastCleaned = ""
 	live.tools = nil
+	live.plan = nil
+	live.lastThought = ""
+	live.lastEventAt = time.Time{}
 	live.lastError = ""
 	h.mu.Unlock()
 
@@ -1328,6 +1341,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 			cur.deferred = append(cur.deferred, queuedMsg.quotaHandoff.deferred...)
 		}
 		cur.seq, cur.seen, cur.work, cur.started = seq, maxSeen, work, time.Now()
+		cur.lastEventAt = cur.started
 		cur.injectedRoster = rosterVer
 		cur.injectedMember = member.ConfigVersion
 		cur.mcpInjected = true
@@ -1475,6 +1489,7 @@ func (h *Hub) OnMemberNeedsInput(channelID, topicID, memberID string, waiting bo
 	key := SessionKey(channelID, topicID, memberID)
 	h.mu.Lock()
 	if m := h.live[key]; m != nil && m.activeMsgID != 0 {
+		m.lastEventAt = time.Now()
 		if waiting {
 			m.state = MemberNeedsInput
 		} else if m.state == MemberNeedsInput {
@@ -1506,6 +1521,7 @@ func (h *Hub) OnStreamText(channelID, topicID, memberID, chunk string, replace b
 	cleaned, autoTitle, autoKind, foundMeta := ExtractTopicMetaTag(rawText)
 	cleaned, _, _ = acp.ExtractNextHint(cleaned, true)
 	m.lastCleaned = cleaned
+	m.lastEventAt = time.Now()
 	h.scheduleStreamFlushLocked(key, m)
 	h.mu.Unlock()
 
@@ -1552,6 +1568,7 @@ func (h *Hub) OnToolUpdate(channelID, topicID, memberID string, tool ToolSummary
 	cleaned, autoTitle, autoKind, foundMeta := ExtractTopicMetaTag(rawText)
 	cleaned, _, _ = acp.ExtractNextHint(cleaned, true)
 	m.lastCleaned = cleaned
+	m.lastEventAt = time.Now()
 	h.scheduleStreamFlushLocked(key, m)
 	h.mu.Unlock()
 
@@ -1568,6 +1585,46 @@ func (h *Hub) OnToolUpdate(channelID, topicID, memberID string, tool ToolSummary
 		Text:      cleaned,
 		Tools:     tools,
 	})
+}
+
+func tailUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	start := len(s) - maxBytes
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return s[start:]
+}
+
+// OnPlanUpdate stores the active turn's latest plan items in memory for read-only progress views.
+func (h *Hub) OnPlanUpdate(channelID, topicID, memberID string, plan []acp.PlanItem) {
+	if len(plan) == 0 {
+		return
+	}
+	key := SessionKey(channelID, topicID, memberID)
+	h.mu.Lock()
+	if m := h.live[key]; m != nil && m.activeMsgID != 0 {
+		m.plan = append([]acp.PlanItem(nil), plan...)
+		m.lastEventAt = time.Now()
+	}
+	h.mu.Unlock()
+}
+
+// OnThoughtUpdate stores a bounded UTF-8 tail of the active turn's latest thought text in memory.
+func (h *Hub) OnThoughtUpdate(channelID, topicID, memberID, text string) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return
+	}
+	key := SessionKey(channelID, topicID, memberID)
+	h.mu.Lock()
+	if m := h.live[key]; m != nil && m.activeMsgID != 0 {
+		m.lastThought = tailUTF8(trimmed, 2400)
+		m.lastEventAt = time.Now()
+	}
+	h.mu.Unlock()
 }
 
 // OnTurnDone completes a member's active turn inside topicID, saves its final
@@ -1702,6 +1759,9 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 	m.streamText.Reset()
 	m.lastCleaned = ""
 	m.tools = nil
+	m.plan = nil
+	m.lastThought = ""
+	m.lastEventAt = time.Time{}
 	wake := h.releaseWorkspaceLocked(key)
 	adapters := append([]ChannelAdapter(nil), h.adapters...)
 	var nextQueued *queuedTrigger
@@ -1827,6 +1887,9 @@ func (h *Hub) failAttempt(channelID, topicID, memberID, attempt, errMsg string, 
 	m.lastError = errMsg
 	m.hasActiveSession = false
 	m.lastCleaned = ""
+	m.plan = nil
+	m.lastThought = ""
+	m.lastEventAt = time.Time{}
 	markQueuedSkippedLocked(m, m.queue)
 	m.queue = nil
 	m.deferred = nil

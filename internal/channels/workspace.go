@@ -66,6 +66,7 @@ type Note struct {
 }
 type Request struct{ Member, Text string }
 type WorkTurn struct {
+	HandoffPlan          string `json:",omitempty"`
 	ReassignedFrom       string `json:",omitempty"` // Original assignee of an automatically reassigned task.
 	Failovers            int    `json:",omitempty"`
 	Replaces             int64  `json:",omitempty"` // Failed turn being continued by this member.
@@ -124,7 +125,6 @@ type Workspace struct {
 	Goal, Latest             string
 	GoalID, LatestID         int64
 	Mode                     string
-	Scope                    map[int64]bool
 	Prompts                  map[int64]TopicPrompt `json:"-"` // Owner-only index, never part of workspace_get.
 	Turns                    []WorkTurn
 	Notes                    []Note
@@ -153,7 +153,6 @@ func (s *Store) Workspace(topic string) (Workspace, error) {
 	}
 	w := Workspace{
 		Mode:         "normal",
-		Scope:        map[int64]bool{},
 		Prompts:      map[int64]TopicPrompt{},
 		Costs:        map[string]float64{},
 		MemberTokens: map[string]uint64{},
@@ -169,7 +168,6 @@ func (s *Store) Workspace(topic string) (Workspace, error) {
 		return w, err
 	}
 	defer rows.Close()
-	var limited bool
 	for rows.Next() {
 		var r WorkTurn
 		var typ SenderType
@@ -181,18 +179,6 @@ func (s *Store) Workspace(topic string) (Workspace, error) {
 			if w.GoalID == 0 {
 				w.GoalID, w.Goal = r.ID, body
 			}
-			if readonly.MatchString(body) || containsAny(body, []string{
-				"不允许改", "不可以改", "不同意修改", "不要改", "不要开始", "不要修改", "只做排查",
-				"只分析", "别改", "禁止改", "不要重构", "禁止重构", "不要实现", "禁止实现", "不要修复", "别修",
-			}) {
-				limited = true
-			} else if containsAny(strings.ToLower(body), []string{
-				"可以改", "开始改", "按方案改", "按方案", "允许修改", "开始实现", "可以修改", "同意修改", "开始开发", "允许改",
-				"修改", "重构", "实现", "搞完", "修复", "implement", "fix", "refactor",
-			}) {
-				limited = false
-			}
-			w.Scope[r.ID] = limited
 			w.Prompts[r.ID] = TopicPrompt{ID: r.ID, Author: r.Author, Text: brief(body, 160)}
 			w.LatestID, w.Latest = r.ID, body
 			continue
@@ -295,16 +281,23 @@ func (s *Store) finishWork(msg Message, r WorkTurn, seq, seen int64) error {
 }
 
 func (s *Store) unread(topic, member string, trigger, goal int64) ([]Message, int64, error) {
-	return s.memberDelta(topic, member, trigger, goal, Collaboration{})
+	return s.memberDelta(topic, member, trigger, goal, Collaboration{}, false)
 }
-func (s *Store) memberDelta(topic, member string, trigger, goal int64, c Collaboration) ([]Message, int64, error) {
+func (s *Store) memberDelta(topic, member string, trigger, goal int64, c Collaboration, replay bool) ([]Message, int64, error) {
 	var seq int64
 	if err := s.db.QueryRow("SELECT coalesce(max(seq),0) FROM channel_publications WHERE topic=?", topic).Scan(&seq); err != nil {
 		return nil, 0, err
 	}
+	// On a provider switch, replay recent publications independently of the
+	// old provider's cursor. Always include the triggering message and its root.
 	rows, err := s.db.Query(`SELECT m.id,channel_id,topic_id,sender_type,sender_id,sender_name,sender_handle,sender_kind,sender_remote,source,text,mentions_json,'[]',images_json,status,error,hop,created_at,trigger_id,work_json
  FROM channel_publications p JOIN channel_messages m ON p.message=m.id
- WHERE p.topic=? AND p.seq<=? AND m.status='done' `+c.historyFilter()+` AND (m.id IN (?,?) OR (p.seq>coalesce((SELECT read_seq FROM channel_topic_member_state WHERE topic_id=? AND member_id=?),0) AND NOT (sender_type='member' AND sender_id=?))) ORDER BY p.seq`, topic, seq, trigger, goal, topic, member, member)
+ WHERE p.topic=? AND p.seq<=? AND m.status='done' `+c.historyFilter()+`
+ AND (m.id IN (?,?) OR (NOT (sender_type='member' AND sender_id=?)
+ AND p.seq>coalesce(CASE WHEN ? THEN
+ (SELECT seq FROM channel_publications WHERE topic=? AND seq<=? ORDER BY seq DESC LIMIT 1 OFFSET 24)
+ ELSE (SELECT read_seq FROM channel_topic_member_state WHERE topic_id=? AND member_id=?) END,0)))
+ ORDER BY p.seq`, topic, seq, trigger, goal, member, replay, topic, seq, topic, member)
 	if err != nil {
 		return nil, 0, err
 	}

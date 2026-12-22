@@ -32,6 +32,19 @@ func bindStringUI(read func() string) *ui.Signal[string] {
 	return v
 }
 
+// bindBoolUI tracks a derived boolean on every frame so mounted controls such
+// as Disabled update reactively without remounting.
+func bindBoolUI(read func() bool) *ui.Signal[bool] {
+	v := ui.NewSignal(read())
+	ui.OnFrame(func(ui.Frame) bool {
+		if next := read(); next != v.Peek() {
+			v.Set(next)
+		}
+		return true
+	})
+	return v
+}
+
 func modalUI(open *bool, body func()) {
 	shown := bindUI(open)
 	ui.Dialog(shown, func(ui.Element) { body() })

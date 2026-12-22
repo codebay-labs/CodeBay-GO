@@ -377,7 +377,7 @@ type Session struct {
 	mcpAttached  bool
 	// policyHits keeps one report per tool call: an agent retries a denied
 	// command, and the topic must not fill with the same refusal.
-	policyHits map[string]bool
+	policyHits map[string]string
 
 	turnBase    map[string]string
 	turnChanges []FileStat
@@ -492,7 +492,7 @@ func (s *Service) start(p StartParams, ownsChannel bool) (any, error) {
 		id: p.ID, project: p.ProjectID, agent: p.Agent, cwd: p.Cwd, title: p.Title,
 		status: StatusStarting, timeline: acp.NewTimeline(), cancel: cancel,
 		started: time.Now(), autoApprove: p.AutoApprove,
-		policies: p.Policies, policyHost: p.PolicyHost, policyHits: map[string]bool{},
+		policies: p.Policies, policyHost: p.PolicyHost, policyHits: map[string]string{},
 	}
 	s.sessions[p.ID] = sess
 	s.mu.Unlock()
@@ -781,6 +781,10 @@ func (s *Service) onUpdate(sess *Session, u acp.Update) {
 	if u.SessionUpdate == "tool_call" || u.SessionUpdate == "tool_call_update" {
 		for _, c := range changes {
 			if e := sess.timeline.Entries[c.Index]; e.Kind == acp.EntryTool && e.Tool != nil {
+				// Some adapters only return a generic cancellation after a policy stop.
+				if reason := sess.policyHits[e.Tool.ID]; !replaying && reason != "" && e.Tool.Status == "failed" && !strings.Contains(e.Tool.Output, reason) {
+					e.Tool.Output = strings.TrimSpace(e.Tool.Output + "\n" + reason)
+				}
 				metaChanged = foldActivity(sess, u, e.Tool) || metaChanged
 				break
 			}
@@ -964,17 +968,17 @@ func (s *Service) policyRefusal(sess *Session, tc acp.ToolCall) *policy.Rule {
 func (s *Service) reportPolicy(sess *Session, tc acp.ToolCall, rule *policy.Rule, stopped bool) {
 	sess.mu.Lock()
 	if sess.policyHits == nil {
-		sess.policyHits = map[string]bool{}
+		sess.policyHits = map[string]string{}
 	}
 	key := tc.ToolCallID
 	if key == "" {
 		key = tc.Title
 	}
-	if sess.policyHits[key] {
+	if _, reported := sess.policyHits[key]; reported {
 		sess.mu.Unlock()
 		return
 	}
-	sess.policyHits[key] = true
+	sess.policyHits[key] = strings.TrimSpace(rule.Denial() + " " + rule.Why)
 	sess.mu.Unlock()
 	_, text := policy.Classify(tc.Title, tc.Kind, tc.RawInput)
 	s.emit(protocol.EventAgentPolicy, PolicyEvent{ChannelAttempt: sess.currentAttempt(),
@@ -1245,6 +1249,7 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 		sess.mu.Unlock()
 		return protocol.Errorf(protocol.CodeBusy, "the agent is working")
 	}
+	clear(sess.policyHits)
 	sess.channelAttempt = p.ChannelAttempt
 	sess.channelTurn.Store(p.ChannelTurn)
 	sess.turnPolicies = p.TurnPolicies
@@ -1853,7 +1858,7 @@ func (s *Service) SetPolicies(_ context.Context, raw json.RawMessage) (any, erro
 	sess.policyHost = p.PolicyHost
 	// A rule that was lifted must not keep suppressing reports for a call the
 	// agent retries.
-	sess.policyHits = map[string]bool{}
+	sess.policyHits = map[string]string{}
 	sess.mu.Unlock()
 	return map[string]any{"id": p.ID}, nil
 }

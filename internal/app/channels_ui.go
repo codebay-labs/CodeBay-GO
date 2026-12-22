@@ -253,6 +253,19 @@ func channelMatchesQuery(ch channels.Channel, query string) bool {
 }
 
 func (a *App) channelMenuActions(m *ui.Menu, ch channels.Channel) {
+	for _, pr := range a.projectList {
+		if pr.Name != ch.ProjectKey {
+			continue
+		}
+		m.Item(t("在编辑器中打开项目", "Open project in editor")).OnClick(func() {
+			a.jumpFromChannel(pr.ID, workspace.Code)
+		})
+		m.Item(t("查看项目 Git 变更", "Review project in Git")).OnClick(func() {
+			a.jumpFromChannel(pr.ID, workspace.Git)
+		})
+		m.Separator()
+		break
+	}
 	m.Item(t("编辑频道", "Edit channel")).OnClick(func() {
 		a.openEditChannelModal(ch)
 	})
@@ -504,98 +517,6 @@ func (a *App) channelTabTitle() {
 	})
 }
 
-// channelsTopBarActions keeps the center top bar uncluttered: topic-level
-// controls live in the right sidebar, while the overflow menu retains every
-// action so they stay reachable when the sidebar is collapsed.
-func (a *App) channelsTopBarActions(_ float32) {
-	a.ensureChannelsLoaded()
-	type topBarActionsKey struct {
-		rev   uint64
-		chID  string
-		topID string
-		hub   bool
-	}
-	watchUI(func() topBarActionsKey {
-		st := a.channels
-		return topBarActionsKey{
-			rev:   st.revision,
-			chID:  st.activeID,
-			topID: st.activeTopicID,
-			hub:   st.hub != nil,
-		}
-	}, func(topBarActionsKey) { a.channelsTopBarActionsContent() })
-}
-func (a *App) channelsTopBarActionsContent() {
-	_, top, ok := a.activeTopic()
-	if !ok || a.channels == nil || a.channels.hub == nil {
-		a.iconButton("plus", t("新建频道", "New channel"), func() {
-			a.openCreateChannelModal(a.defaultChannelProjectKey())
-		})
-		return
-	}
-	if isDraftTopicID(top.ID) {
-		return
-	}
-	a.iconButton("ellipsis", t("话题操作", "Topic actions"), nil).PopoverMenuButton(func(menu *ui.Menu) {
-		ch, top, ok := a.activeTopic()
-		if !ok || a.channels == nil || a.channels.hub == nil || isDraftTopicID(top.ID) {
-			return
-		}
-		relayLabel, _, _, relay := a.channelTopicRelayAction(ch, top)
-		finishLabel, _, _, finish := a.channelTopicFinishAction(top)
-		add := func() { a.startNewTopicDraft(ch.ID) }
-		toggleWork := func() {
-			workActive := !a.dockCollapsed && a.channels.dock.workOpen && a.channels.dock.topicID == top.ID
-			if workActive {
-				a.channels.dock.workOpen = false
-				return
-			}
-			a.dockCollapsed = false
-			a.channels.dock.topicID = top.ID
-			a.channels.dock.workOpen = true
-			a.loadTopicWork(top.ID)
-		}
-		for _, pr := range a.projectList {
-			if pr.Name != ch.ProjectKey {
-				continue
-			}
-			menu.Item(t("在编辑器中打开项目", "Open project in editor")).OnClick(func() {
-				a.jumpFromChannel(pr.ID, workspace.Code)
-			})
-			menu.Item(t("查看项目 Git 变更", "Review project in Git")).OnClick(func() {
-				a.jumpFromChannel(pr.ID, workspace.Git)
-			})
-			menu.Separator()
-			break
-		}
-		menu.Submenu(t("主理人", "Lead"), func(m *ui.Menu) { a.channelLeadItems(m, ch) })
-		menu.Item(t("话题工作区", "Topic workspace")).OnClick(func() {
-			toggleWork()
-		})
-		menu.Item(t("新建话题", "New topic")).OnClick(func() {
-			add()
-		})
-		menu.Item(relayLabel).OnClick(func() {
-			relay()
-		})
-		menu.Item(finishLabel).OnClick(func() {
-			finish()
-		})
-		menu.Separator()
-		menu.Item(t("编辑当前话题", "Edit topic")).OnClick(func() {
-			a.openEditTopicModal(top)
-		})
-		menu.Item(t("飞书同步…", "Feishu sync…")).OnClick(func() {
-			a.openFeishuTopicModal(ch.ID, top.ID)
-		})
-		menu.Separator()
-		menu.Item(t("删除当前话题", "Delete topic")).Danger().OnClick(func() {
-			a.channels.confirmDeleteTopicID = top.ID
-			a.channels.confirmDeleteTopicTitle = top.Title
-		})
-	})
-}
-
 func (a *App) channelTopicRelayAction(ch channels.Channel, top channels.Topic) (label, icon string, color style.Color, run func()) {
 	p := a.channelDockPalette()
 	running := a.channelTopicRunningCount(ch.ID, top.ID) > 0
@@ -726,7 +647,8 @@ type channelListEntry struct {
 	dark        bool
 	// Non-streaming rows include content/disclosure fields so state toggles
 	// rebuild that row; streaming rows keep these zeroed so ui.List keeps them mounted.
-	textLen    int
+	text       string
+	imagesSig  string
 	errText    string
 	durationMs int64
 	toolsState string
@@ -819,7 +741,8 @@ func (a *App) buildChannelListEntries(ch channels.Channel, top channels.Topic, r
 				}
 			}
 		} else {
-			ent.textLen = len(msg.Text)
+			ent.text = msg.Text
+			ent.imagesSig = channelImagesSig(msg.Images)
 			ent.errText = msg.Error
 			ent.durationMs = msg.DurationMs
 			ent.toolsState = channelToolsSig(msg.Tools)
@@ -1076,8 +999,111 @@ func (a *App) channelTimeDivider(ts time.Time) {
 	})
 }
 
+func (a *App) channelFooterIconButton(name, label, tip string, run func()) ui.Element {
+	p := a.palette
+	button := ui.ButtonBase().Style(style.Width(24), style.Height(20), style.Radius(10), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).Label(label).Tooltip(tip)
+	button.Style(style.Hover(style.Background(p.ChipHover)))
+	button.Children(func() {
+		if svg := Chrome(name); svg != nil {
+			ui.Icon(svg).Style(style.Width(13.5), style.Height(13.5), style.TextColor(p.DrawerMuted))
+		}
+	})
+	button.OnClick(func() {
+		if run != nil {
+			run()
+		}
+	})
+	return button
+}
+
+func (a *App) channelMessageFooterActions(ch channels.Channel, msg channels.Message) {
+	p := a.palette
+	ui.Row().Key(fmt.Sprintf("ch-actions:%d", msg.ID)).Style(style.Height(26), style.NoShrink(true), style.Align(style.Center), style.Padding(0, 4), style.Gap(2), style.Radius(13), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Hairline)).Children(func() {
+		added := 0
+		add := func(draw func()) {
+			if added > 0 {
+				ui.Box().Style(style.Width(1), style.Height(12), style.Background(p.Hairline), style.NoShrink(true))
+			}
+			draw()
+			added++
+		}
+		if msg.SenderType == channels.SenderMember {
+			mem, hasMem := ch.MemberByID(msg.SenderID)
+			if (msg.Status == channels.MessageCancelled || msg.Status == channels.MessageError) && hasMem && mem.Enabled {
+				label := t("重新发送", "Resend")
+				if msg.Error == acpservice.ChannelIdleError {
+					label = t("重试", "Retry")
+				}
+				add(func() {
+					a.channelFooterIconButton("refresh", label, t("用原始文本和图片重新发送", "Resend with the original text and images"), func() {
+						var err error
+						if a.channels.daemonBacked && a.agentRPC != nil {
+							err = a.agentRPC.callRPC(protocol.MethodChannelsResend, map[string]any{"channel_id": msg.ChannelID, "topic_id": msg.TopicID, "message_id": msg.ID}, nil)
+						} else {
+							err = a.channels.hub.ResendMessage(context.Background(), msg.ChannelID, msg.TopicID, msg.ID)
+						}
+						if err != nil {
+							a.err = err.Error()
+							return
+						}
+						a.refreshChannelsCache(msg.ChannelID, msg.TopicID)
+					})
+				})
+			}
+			if msg.Status == channels.MessageError {
+				add(func() {
+					a.channelFooterIconButton("trash", t("删除", "Delete"), t("删除这条错误消息", "Delete this error message"), func() {
+						if a.channels == nil {
+							return
+						}
+						if err := a.channelDeleteMessage(msg.ChannelID, msg.TopicID, msg.ID); err != nil {
+							a.err = err.Error()
+							return
+						}
+						a.refreshChannelsCache(msg.ChannelID, msg.TopicID)
+					})
+				})
+			}
+		}
+		if msg.Editable() {
+			add(func() { a.channelEditButton(msg) })
+		}
+		add(func() {
+			a.channelFooterIconButton("quote", t("引用", "Quote"), t("引用回复", "Quote reply"), func() { a.quoteChannelMessage(msg) })
+		})
+		if strings.TrimSpace(msg.Text) != "" {
+			c := ui.Current()
+			add(func() {
+				a.channelFooterIconButton("copy", t("复制", "Copy"), t("复制消息内容", "Copy message"), func() {
+					c.WriteClipboard(msg.Text)
+				})
+			})
+		}
+		if msg.Status == channels.MessageDone {
+			add(func() { a.channelMessageLinkButton(msg) })
+		}
+		if msg.SenderType == channels.SenderMember {
+			if mem, ok := ch.MemberByID(msg.SenderID); ok {
+				if mem.Enabled {
+					add(func() { a.channelReplyButton(mem.Label(), func() { a.addChannelDraftMention(msg.TopicID, mem.ID) }) })
+				}
+			} else if msg.SenderHandle != "" {
+				if m, ok := ch.MemberByHandle(msg.SenderHandle); !ok || m.Enabled {
+					add(func() {
+						a.channelReplyButton(channelMemberLabel(ch, msg.SenderHandle), func() { a.insertChannelMention(ch.ID, msg.TopicID, msg.SenderHandle) })
+					})
+				}
+			}
+		}
+	})
+}
+
+func (a *App) channelReplyButton(name string, reply func()) {
+	label := t("回复 @", "Reply @") + name
+	a.channelFooterIconButton("reply", label, label, reply)
+}
+
 func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row channelDisplayRow, memberSig string) {
-	c := ui.Current()
 	msg := row.msg
 	p := a.palette
 	switch msg.SenderType {
@@ -1118,7 +1144,6 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 			ui.Column().Style(style.MaxWidth(580), style.MinWidth(0), style.Align(style.End), style.Gap(4)).Children(func() {
 				// Subtle meta row above bubble.
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-					a.channelMessageMenu(msg)
 					ui.Textf("#%d · %s", msg.ID, msg.CreatedAt.Format("15:04")).Style(style.FontSize(metaFont), style.TextColor(p.Muted))
 					if who != "" {
 						ui.Text(who).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(p.Muted))
@@ -1146,6 +1171,9 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 							ui.Span{Style: style.Of(style.FontSize(agentBodyFont), style.TextColor(p.Brand), style.FontWeight(600))})).
 							Style(style.MaxWidth(style.Percent(100)), style.LineHeight(conversationLineHeight)).Selectable()
 					}
+				})
+				ui.Row().Style(style.Padding(0, 4), style.Gap(6), style.Align(style.Center)).Children(func() {
+					a.channelMessageFooterActions(ch, msg)
 				})
 			})
 			if msg.SenderType == channels.SenderUser {
@@ -1226,9 +1254,6 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 							msg.ID, msg.CreatedAt.Format("15:04:05"), finishedAt.Format("15:04:05"), durText)
 					}
 					ui.Text(metaText).Style(style.FontSize(metaFont), style.TextColor(p.Muted)).Tooltip(metaTip)
-					if msg.Status == channels.MessageDone {
-						a.channelMessageMenu(msg)
-					}
 				})
 
 				bodyText, src, baseNotes := a.channels.cachedMessageMarkdown(ch, memberSig, msg)
@@ -1349,47 +1374,8 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 							}
 						}
 						ui.Spacer()
-						if (msg.Status == channels.MessageCancelled || msg.Status == channels.MessageError) && hasMem && mem.Enabled {
-							label := t("重新发送", "Resend")
-							if msg.Error == acpservice.ChannelIdleError {
-								label = t("重试", "Retry")
-							}
-							a.agentFooterAction(label, t("用原始文本和图片重新发送", "Resend with the original text and images"), func() {
-								var err error
-								if a.channels.daemonBacked && a.agentRPC != nil {
-									err = a.agentRPC.callRPC(protocol.MethodChannelsResend, map[string]any{"channel_id": ch.ID, "topic_id": top.ID, "message_id": msg.ID}, nil)
-								} else {
-									err = a.channels.hub.ResendMessage(context.Background(), ch.ID, top.ID, msg.ID)
-								}
-								if err != nil {
-									a.err = err.Error()
-									return
-								}
-								a.refreshChannelsCache(ch.ID, top.ID)
-							})
-						}
-						if msg.Status == channels.MessageError {
-							a.channelDeleteMessageAction(msg)
-						}
-						a.agentFooterAction(t("引用", "Quote"), t("引用回复", "Quote reply"), func() { a.quoteChannelMessage(msg) })
-						if strings.TrimSpace(msg.Text) != "" {
-							a.agentFooterAction(t("复制", "Copy"), t("复制消息内容", "Copy message"), func() {
-								c.WriteClipboard(msg.Text)
-							})
-						}
-						if hasMem {
-							if mem.Enabled {
-								a.agentFooterAction(t("回复 @", "Reply @")+mem.Label(), t("在输入框 @ 此成员", "Mention this member"), func() {
-									a.addChannelDraftMention(top.ID, mem.ID)
-								})
-							}
-						} else if msg.SenderHandle != "" {
-							if m, ok := ch.MemberByHandle(msg.SenderHandle); !ok || m.Enabled {
-								a.agentFooterAction(t("回复 @", "Reply @")+channelMemberLabel(ch, msg.SenderHandle), t("在输入框 @ 此成员", "Mention this member"), func() {
-									a.insertChannelMention(ch.ID, top.ID, msg.SenderHandle)
-								})
-							}
-						}
+						a.channelMessageFooterActions(ch, msg)
+
 					})
 				}
 			})
@@ -2809,6 +2795,148 @@ func (st *channelsState) cachedMessageMarkdown(ch channels.Channel, memberSig st
 	return clean, src, notes
 }
 
+func (a *App) channelMentionCompletion(popKey string, input *ui.TextAreaElement, draftPtr *string, latest func() (channels.Channel, channels.Topic), selection *int, escaped map[string]string) func(ui.TextKey) bool {
+	p := a.palette
+	_, top := latest()
+	completeMention := func(prefix string, m channels.Member) {
+		curCh, _ := latest()
+		_, end := input.TextSelection()
+		input.ReplaceText(utf8.RuneCountInString(prefix), end, draftMentionToken(curCh, m))
+		*selection = 0
+		delete(escaped, top.ID)
+		input.Focus()
+	}
+	channelRegion(a, func() string {
+		start, end := input.TextSelection()
+		return fmt.Sprintf("%s\x00%d\x00%s/%d/%d", *draftPtr, *selection, escaped[top.ID], start, end)
+	}, func() {
+		curCh, curTop := latest()
+		_, query, hasQuery := mentionAtCaret(input, *draftPtr)
+		var matches []channels.Member
+		if hasQuery && escaped[curTop.ID] != *draftPtr {
+			matches = matchChannelMembers(curCh.Members, query)
+		}
+		if len(matches) > 6 {
+			matches = matches[:6]
+		}
+		if len(matches) == 0 {
+			return
+		}
+		if *selection < 0 {
+			*selection = 0
+		}
+		if *selection >= len(matches) {
+			*selection = len(matches) - 1
+		}
+		pickMember := func(m channels.Member) {
+			if prefix, _, ok := mentionAtCaret(input, *draftPtr); ok {
+				completeMention(prefix, m)
+			}
+		}
+		open := ui.NewSignal(true)
+		ui.PopoverBase(input.Element, open, func(panel ui.Element) {
+			panel.Key("ch-mention-pop:" + popKey)
+			panel.Style(style.Width(460), style.Padding(5), style.Radius(10), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Edge), style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: style.RGBA(0, 0, 0, 0.22)}), style.Overflow(style.Clip))
+			ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+				for i, m := range matches {
+					selected := i == *selection
+					row := ui.Row().Key("ch-ac:"+m.ID).Style(style.Width(style.Fill), style.Padding(6, 8), style.Gap(8), style.Radius(7), style.Align(style.Center))
+					if selected {
+						row.Style(style.Background(hexaAlpha(p.Brand, 0.13)), style.BorderWidth(1), style.BorderColor(hexaAlpha(p.Brand, 0.30)))
+					} else {
+						row.Style(style.Hover(style.Background(p.Hover)))
+					}
+					row.Children(func() {
+						a.memberMark(m, 14, p.Ink)
+						ui.Text(m.Label()).Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(p.Ink))
+						if !strings.EqualFold(m.Label(), m.Handle) {
+							ui.Text("@"+m.Handle).Style(style.FontSize(actionFont), style.TextColor(p.Faint))
+						}
+						loc := t("本地", "Local")
+						locColor := p.Green
+						if m.Remote != "" {
+							loc = m.Remote
+							locColor = p.Brand
+						}
+						ui.Row().Style(style.Height(17), style.Padding(0, 5), style.Radius(5), style.Background(hexaAlpha(locColor, 0.14)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+							ui.Text(loc).Style(style.FontSize(metaFont), style.FontWeight(500), style.TextColor(locColor))
+						})
+						if m.Role != "" {
+							ui.Text(m.Role).Style(style.FontSize(actionFont), style.TextColor(p.Muted), style.Grow(1), style.SingleLine(true), style.Ellipsis("…"))
+						}
+					})
+					row.OnClick(func() {
+						pickMember(m)
+					})
+				}
+				ui.Row().Style(style.Width(style.Fill), style.Padding(2, 6, 0, 6)).Children(func() {
+					ui.Text(t("↑↓ 方向键选择 · Enter/Tab 确认 · Esc 关闭", "↑↓ Select · Enter/Tab Confirm · Esc Close")).
+						Style(style.FontSize(metaFont), style.TextColor(p.Faint))
+				})
+			})
+		}, ui.Placement{Side: ui.SideTop, Align: style.Start, Offset: 8})
+
+		ui.Watch(open.Get, func(shown, _ bool) {
+			if shown {
+				return
+			}
+			escaped[curTop.ID] = *draftPtr
+		})
+	})
+
+	return func(k ui.TextKey) bool {
+		curCh, curTop := latest()
+		curPrefix, curQuery, curHas := mentionAtCaret(input, *draftPtr)
+		var curMatches []channels.Member
+		if curHas && escaped[curTop.ID] != *draftPtr {
+			curMatches = matchChannelMembers(curCh.Members, curQuery)
+		}
+		if len(curMatches) > 6 {
+			curMatches = curMatches[:6]
+		}
+		if len(curMatches) > 0 && k.Mods == 0 {
+			switch k.Key {
+			case ui.KeyDown:
+				*selection = (*selection + 1) % len(curMatches)
+				return true
+			case ui.KeyUp:
+				*selection = (*selection - 1 + len(curMatches)) % len(curMatches)
+				return true
+			case ui.KeyEnter, ui.KeyTab:
+				idx := *selection
+				if idx < 0 || idx >= len(curMatches) {
+					idx = 0
+				}
+				completeMention(curPrefix, curMatches[idx])
+				return true
+			case ui.KeyEscape:
+				escaped[curTop.ID] = *draftPtr
+				return true
+			}
+		}
+
+		return false
+	}
+}
+func (a *App) channelInputButtons(key string, input *ui.TextAreaElement, latest func() (channels.Channel, channels.Topic), pickImages func(), checked func(channels.Member) bool, toggle func(channels.Member)) {
+	p := a.palette
+	pick := ui.ButtonBase().Key("ch-pick-img:"+key).Label(t("图片", "Image")).Tooltip(t("粘贴、拖入或选择图片", "Paste, drop or pick pictures")).Style(style.Width(toolButtonSize), style.Height(toolButtonSize), style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Hover(style.Background(p.ChipHover)))
+	pick.Children(func() {
+		ui.Icon(Chrome("paperclip")).Style(style.Width(17), style.Height(17), style.TextColor(p.Muted))
+	})
+	pick.OnClick(func() { pickImages() })
+	at := ui.Row().Key("ch-mention-picker:"+key).Label(t("提及成员", "Mention member")).Tooltip(t("提及成员", "Mention member")).Style(style.Width(toolButtonSize), style.Height(toolButtonSize), style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Hover(style.Background(p.ChipHover)))
+	at.Children(func() { ui.Text("@").Style(style.FontSize(17), style.TextColor(p.Muted)) })
+	at.PopoverMenuButton(func(menu *ui.Menu) {
+		menuCh, _ := latest()
+		for _, member := range menuCh.Members {
+			if member.Enabled {
+				menu.Item("@" + member.Label()).Checked(checked(member)).OnClick(func() { toggle(member); input.Focus() })
+			}
+		}
+	})
+
+}
 func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 	c := ui.Current()
 	st := a.channels
@@ -2961,7 +3089,7 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 			return p.Edge
 		}))
 		card.OnFileDrop(func(dropped []string) {
-			a.channelAddImageFiles(top.ID, dropped)
+			a.draftImageTarget(top.ID).addFiles(dropped)
 		})
 		card.Children(func() {
 			type composerHeadKey struct {
@@ -3009,14 +3137,7 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 				curCh, _ := latest()
 				st.syncDraftMentions(curCh, top.ID, text)
 			})
-			completeMention := func(prefix string, m channels.Member) {
-				curCh, _ := latest()
-				_, end := input.TextSelection()
-				input.ReplaceText(utf8.RuneCountInString(prefix), end, draftMentionToken(curCh, m))
-				st.mentionIdx = 0
-				delete(st.mentionEsc, top.ID)
-				st.refocus = true
-			}
+			mentionKey := a.channelMentionCompletion(top.ID, input, draftPtr, latest, &st.mentionIdx, st.mentionEsc)
 			input.Lines(2, 8).
 				Placeholder(bindStringUI(func() string {
 					curCh, curTop := latest()
@@ -3029,7 +3150,9 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 					return t("发送消息，输入 @ 选择成员…", "Message the topic, @ to mention…")
 				})).Key("ch-draft:"+top.ID).
 				Style(style.FontSize(agentBodyFont), style.LineHeight(conversationLineHeight), style.Width(style.Fill), style.PlaceholderColor(p.Faint))
-			input.OnPaste(func(text string) bool { return a.openChannelLink(strings.TrimSpace(text)) || a.channelPaste(top.ID) })
+			input.OnPaste(func(text string) bool {
+				return a.openChannelLink(strings.TrimSpace(text)) || a.draftImageTarget(top.ID).paste()
+			})
 			if st.refocus {
 				input.AutoFocus()
 				st.refocus = false
@@ -3044,33 +3167,8 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 
 			input.OnTextKey(func(k ui.TextKey) bool {
 				curCh, curTop := latest()
-				curPrefix, curQuery, curHas := mentionAtCaret(input, *draftPtr)
-				var curMatches []channels.Member
-				if curHas && st.mentionEsc[curTop.ID] != *draftPtr {
-					curMatches = matchChannelMembers(curCh.Members, curQuery)
-				}
-				if len(curMatches) > 6 {
-					curMatches = curMatches[:6]
-				}
-				if len(curMatches) > 0 && k.Mods == 0 {
-					switch k.Key {
-					case ui.KeyDown:
-						st.mentionIdx = (st.mentionIdx + 1) % len(curMatches)
-						return true
-					case ui.KeyUp:
-						st.mentionIdx = (st.mentionIdx - 1 + len(curMatches)) % len(curMatches)
-						return true
-					case ui.KeyEnter, ui.KeyTab:
-						idx := st.mentionIdx
-						if idx < 0 || idx >= len(curMatches) {
-							idx = 0
-						}
-						completeMention(curPrefix, curMatches[idx])
-						return true
-					case ui.KeyEscape:
-						st.mentionEsc[curTop.ID] = *draftPtr
-						return true
-					}
+				if mentionKey(k) {
+					return true
 				}
 				if strings.TrimSpace(*draftPtr) == "" {
 					if k.Mods == 0 && k.Key == ui.KeyTab && *draftPtr == "" {
@@ -3111,84 +3209,6 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 					return true
 				}
 				return false
-			})
-
-			channelRegion(a, func() string {
-				start, end := input.TextSelection()
-				return fmt.Sprintf("%s\x00%d\x00%s/%d/%d", *draftPtr, st.mentionIdx, st.mentionEsc[top.ID], start, end)
-			}, func() {
-				curCh, curTop := latest()
-				_, query, hasQuery := mentionAtCaret(input, *draftPtr)
-				var matches []channels.Member
-				if hasQuery && st.mentionEsc[curTop.ID] != *draftPtr {
-					matches = matchChannelMembers(curCh.Members, query)
-				}
-				if len(matches) > 6 {
-					matches = matches[:6]
-				}
-				if len(matches) == 0 {
-					return
-				}
-				if st.mentionIdx < 0 {
-					st.mentionIdx = 0
-				}
-				if st.mentionIdx >= len(matches) {
-					st.mentionIdx = len(matches) - 1
-				}
-				pickMember := func(m channels.Member) {
-					if prefix, _, ok := mentionAtCaret(input, *draftPtr); ok {
-						completeMention(prefix, m)
-					}
-				}
-				open := ui.NewSignal(true)
-				ui.PopoverBase(input.Element, open, func(panel ui.Element) {
-					panel.Key("ch-mention-pop:" + curTop.ID)
-					panel.Style(style.Width(460), style.Padding(5), style.Radius(10), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Edge), style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: style.RGBA(0, 0, 0, 0.22)}), style.Overflow(style.Clip))
-					ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
-						for i, m := range matches {
-							selected := i == st.mentionIdx
-							row := ui.Row().Key("ch-ac:"+m.ID).Style(style.Width(style.Fill), style.Padding(6, 8), style.Gap(8), style.Radius(7), style.Align(style.Center))
-							if selected {
-								row.Style(style.Background(hexaAlpha(p.Brand, 0.13)), style.BorderWidth(1), style.BorderColor(hexaAlpha(p.Brand, 0.30)))
-							} else {
-								row.Style(style.Hover(style.Background(p.Hover)))
-							}
-							row.Children(func() {
-								a.memberMark(m, 14, p.Ink)
-								ui.Text(m.Label()).Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(p.Ink))
-								if !strings.EqualFold(m.Label(), m.Handle) {
-									ui.Text("@"+m.Handle).Style(style.FontSize(actionFont), style.TextColor(p.Faint))
-								}
-								loc := t("本地", "Local")
-								locColor := p.Green
-								if m.Remote != "" {
-									loc = m.Remote
-									locColor = p.Brand
-								}
-								ui.Row().Style(style.Height(17), style.Padding(0, 5), style.Radius(5), style.Background(hexaAlpha(locColor, 0.14)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-									ui.Text(loc).Style(style.FontSize(metaFont), style.FontWeight(500), style.TextColor(locColor))
-								})
-								if m.Role != "" {
-									ui.Text(m.Role).Style(style.FontSize(actionFont), style.TextColor(p.Muted), style.Grow(1), style.SingleLine(true), style.Ellipsis("…"))
-								}
-							})
-							row.OnClick(func() {
-								pickMember(m)
-							})
-						}
-						ui.Row().Style(style.Width(style.Fill), style.Padding(2, 6, 0, 6)).Children(func() {
-							ui.Text(t("↑↓ 方向键选择 · Enter/Tab 确认 · Esc 关闭", "↑↓ Select · Enter/Tab Confirm · Esc Close")).
-								Style(style.FontSize(metaFont), style.TextColor(p.Faint))
-						})
-					})
-				}, ui.Placement{Side: ui.SideTop, Align: style.Start, Offset: 8})
-
-				ui.Watch(open.Get, func(shown, _ bool) {
-					if shown {
-						return
-					}
-					st.mentionEsc[curTop.ID] = *draftPtr
-				})
 			})
 
 			channelRegion(a, func() string {
@@ -3233,21 +3253,7 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 					} else if a.channelTopicPaused(curTop.ID) {
 						hint = t("自动接力已暂停 · 发送新消息将自动恢复", "Auto-relay paused · sending resumes")
 					}
-					pick := ui.ButtonBase().Key("ch-pick-img:"+curTop.ID).Label(t("图片", "Image")).Tooltip(t("粘贴、拖入或选择图片", "Paste, drop or pick pictures")).Style(style.Width(toolButtonSize), style.Height(toolButtonSize), style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Hover(style.Background(p.ChipHover)))
-					pick.Children(func() {
-						ui.Icon(Chrome("paperclip")).Style(style.Width(17), style.Height(17), style.TextColor(p.Muted))
-					})
-					pick.OnClick(func() { a.channelPickImages(curTop.ID) })
-					at := ui.Row().Key("ch-mention-picker:"+curTop.ID).Label(t("提及成员", "Mention member")).Tooltip(t("提及成员", "Mention member")).Style(style.Width(toolButtonSize), style.Height(toolButtonSize), style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Hover(style.Background(p.ChipHover)))
-					at.Children(func() { ui.Text("@").Style(style.FontSize(17), style.TextColor(p.Muted)) })
-					at.PopoverMenuButton(func(menu *ui.Menu) {
-						menuCh, menuTop := latest()
-						for _, member := range menuCh.Members {
-							if member.Enabled {
-								menu.Item("@" + member.Label()).Checked(a.hasChannelDraftMention(menuTop.ID, member.ID)).OnClick(func() { a.toggleChannelDraftMention(menuTop.ID, member.ID); input.Focus() })
-							}
-						}
-					})
+					a.channelInputButtons(curTop.ID, input, latest, a.draftImageTarget(curTop.ID).pick, func(m channels.Member) bool { return a.hasChannelDraftMention(curTop.ID, m.ID) }, func(m channels.Member) { a.toggleChannelDraftMention(curTop.ID, m.ID) })
 					if !isDraftTopicID(curTop.ID) {
 						ui.Box().Style(style.Width(1), style.Height(15), style.Background(p.Hairline))
 						roActive := curTop.ExecMode == "read_only"
@@ -3375,6 +3381,18 @@ func (a *App) hasChannelDraftMention(topicID, memberID string) bool {
 	return false
 }
 
+func insertDraftMention(input *ui.TextAreaElement, ch channels.Channel, text string, m channels.Member) {
+	token := draftMentionToken(ch, m)
+	start, end := input.TextSelection()
+	if prefix, _, ok := mentionAtCaret(input, text); ok {
+		start = utf8.RuneCountInString(prefix)
+	}
+	if r := []rune(text); start > 0 && start <= len(r) && !unicode.IsSpace(r[start-1]) {
+		token = " " + token
+	}
+	input.ReplaceText(start, end, token)
+}
+
 func (a *App) addChannelDraftMention(topicID, memberID string) {
 	if a.channels == nil || topicID == "" || memberID == "" {
 		return
@@ -3390,18 +3408,10 @@ func (a *App) addChannelDraftMention(topicID, memberID string) {
 	}
 	if !a.hasChannelDraftMention(topicID, memberID) {
 		ptr := st.draftPtr(topicID)
-		token := draftMentionToken(ch, m)
 		if input := st.draftEditor; input != nil && st.draftEditorTopic == topicID {
-			start, end := input.TextSelection()
-			if prefix, _, ok := mentionAtCaret(input, *ptr); ok {
-				start = utf8.RuneCountInString(prefix)
-			}
-			if r := []rune(*ptr); start > 0 && start <= len(r) && !unicode.IsSpace(r[start-1]) {
-				token = " " + token
-			}
-			input.ReplaceText(start, end, token)
+			insertDraftMention(input, ch, *ptr, m)
 		} else {
-			*ptr = appendMention(*ptr, strings.TrimSpace(token))
+			*ptr = appendMention(*ptr, strings.TrimSpace(draftMentionToken(ch, m)))
 			st.syncDraftMentions(ch, topicID, *ptr)
 		}
 	}

@@ -225,6 +225,7 @@ func (s *Service) Register(reg *rpc.Registry) {
 	reg.Register(protocol.MethodChannelsSidePoll, s.sidePoll)
 	reg.Register(protocol.MethodChannelsSideCancel, s.sideCancel)
 	reg.Register(protocol.MethodChannelsSideMetrics, func(context.Context, json.RawMessage) (any, error) { return s.sideEngine.Metrics(), nil })
+	reg.Register(protocol.MethodChannelsEditAndRerun, s.editAndRerun)
 	reg.Register(protocol.MethodChannelsResend, s.resend)
 	reg.Register(protocol.MethodChannelsDeleteMessage, s.deleteMessage)
 	reg.Register(protocol.MethodChannelsCancelTopic, s.cancelTopic)
@@ -518,6 +519,18 @@ func (s *Service) send(ctx context.Context, raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	return s.hub.SendUserReply(ctx, p.ChannelID, p.TopicID, p.Text, p.Members, p.Images, p.Immediate, p.ReplyTo)
+}
+
+func (s *Service) editAndRerun(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p channels.EditRequest
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	msg, err := s.hub.EditAndRerun(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"message_id": msg.ID}, nil
 }
 
 func (s *Service) resend(ctx context.Context, raw json.RawMessage) (any, error) {

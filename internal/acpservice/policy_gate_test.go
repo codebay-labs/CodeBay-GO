@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
@@ -85,6 +86,15 @@ func TestPolicyWatchdogStopsAnUnaskedCall(t *testing.T) {
 	if hit.ToolCallID != "t-watch" {
 		t.Fatalf("wrong call reported: %+v", hit)
 	}
+	service.onUpdate(sess, mustUpdate(t, map[string]any{
+		"sessionUpdate": "tool_call_update", "toolCallId": "t-watch", "status": "failed",
+		"content": []any{map[string]any{"type": "content", "content": map[string]any{"type": "text", "text": "Error: tool call aborted before dispatch"}}},
+	}))
+	e := waitFor(t, events, protocol.EventAgentEntry, func(v any) bool { tool := v.(EntryEvent).Entry.Tool; return tool != nil && tool.Status == "failed" }).(EntryEvent)
+	if !strings.Contains(e.Entry.Tool.Output, "只读成员") {
+		t.Errorf("missing reason: %s", e.Entry.Tool.Output)
+	}
+
 }
 
 // A rule written for another machine must not follow the member here.

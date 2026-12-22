@@ -130,6 +130,7 @@ type channelStreamSignals struct {
 
 // channelsState owns the Channels mode's hub, cached view state, and dialogs.
 type channelsState struct {
+	edit              *channelEdit
 	sideDialog        *channelSideDialog
 	sideEngine        *sidequery.Engine
 	sideDaemonRuntime *daemonSnapshotRuntime

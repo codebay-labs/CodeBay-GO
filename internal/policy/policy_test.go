@@ -127,3 +127,23 @@ func TestClassifyToolAndAllowPaths(t *testing.T) {
 		t.Fatal("write with unknown paths must be denied when CapWrite is restricted")
 	}
 }
+
+func TestToolPolicyCommandBoundaries(t *testing.T) {
+	for _, tc := range []struct{ title, raw string }{
+		{"bash", `{"command":"git status --porcelain=v1","description":"Confirm master gap and branch naming conventions"}`},
+		{"bash", `{"command":"grep 'makeMessage' task.go","description":"check go build prerequisites"}`},
+		{"mcp__codebay-channel__workspace_note", `{"text":"makeRmdMessage, go build and rm test"}`},
+		{"grep makeRmdMessage sender.go", ""},
+	} {
+		caps, _ := Classify(tc.title, "other", []byte(tc.raw))
+		if len(caps) != 1 || caps[0] != CapExec {
+			t.Errorf("%s %s: %v", tc.title, tc.raw, caps)
+		}
+	}
+	for cmd, want := range map[string]Capability{"git status; /bin/rm -f x": CapWrite, "cat > plan.json": CapWrite, "make all": CapBuild, "go test ./...": CapBuild, "sed -i.bak s/a/b/ f": CapWrite, "npm i pkg": CapInstall} {
+		caps, _ := Classify(cmd, "execute", nil)
+		if !has(caps, want) {
+			t.Errorf("%s: %v", cmd, caps)
+		}
+	}
+}

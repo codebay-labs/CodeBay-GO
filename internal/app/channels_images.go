@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/base64"
 	"fmt"
+	"hash/crc32"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,30 +13,77 @@ import (
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/files"
 )
 
-// channelAddImageBytes takes a clipboard picture into the topic's draft.
+// An edit owns its attachments, even while a picker or decoder is running.
+type channelImageTarget struct {
+	app   *App
+	topic string
+	edit  *channelEdit
+}
+
+func (a *App) draftImageTarget(topic string) channelImageTarget {
+	return channelImageTarget{app: a, topic: topic}
+}
+
 func (a *App) channelAddImageBytes(topicID string, data []byte) {
-	if len(data) == 0 || len(data) > files.MaxAttachmentBytes {
-		return
+	a.draftImageTarget(topicID).addBytes(data)
+}
+
+func (dst channelImageTarget) load(read func() agentAttachment) {
+	if dst.edit != nil {
+		dst.edit.pending++
 	}
 	go func() {
-		data, mime := compressImage(data, "image/png")
-		a.post(func() {
-			a.channelAttachImage(topicID, agentAttachment{
-				Name: t("粘贴的图片", "Pasted image"), IsImage: true,
-				MimeType: mime, Data: base64.StdEncoding.EncodeToString(data),
-			})
+		att := read()
+		dst.app.post(func() {
+			st := dst.app.channels
+			if st == nil {
+				return
+			}
+			if e := dst.edit; e != nil {
+				e.pending--
+				if st.edit != e || e.confirm || e.saving {
+					return
+				}
+				if !att.IsImage {
+					e.problem = t("图片读取失败或超过大小限制", "Could not read image or image too large")
+					return
+				}
+				for _, item := range e.images {
+					if att.Path != "" && item.Path == att.Path {
+						return
+					}
+				}
+				e.images = append(e.images, att)
+				e.problem = ""
+				e.imageRev++
+				return
+			}
+			if att.IsImage {
+				dst.app.channelAttachImage(dst.topic, att)
+			}
 		})
 	}()
 }
 
-// channelAddImageFiles takes dropped or picked pictures; non-pictures are
-// ignored, the channel composer carries pictures only. Reading and shrinking
-// happens off the main thread, as in the agent composer.
-func (a *App) channelAddImageFiles(topicID string, paths []string) {
+func (dst channelImageTarget) addBytes(data []byte) {
+	if len(data) == 0 || len(data) > files.MaxAttachmentBytes {
+		if len(data) > files.MaxAttachmentBytes && dst.edit != nil {
+			dst.edit.problem = t("图片读取失败或超过大小限制", "Could not read image or image too large")
+		}
+		return
+	}
+	dst.load(func() agentAttachment {
+		data, mime := compressImage(data, "image/png")
+		return agentAttachment{Name: t("粘贴的图片", "Pasted image"), IsImage: true, MimeType: mime, Data: base64.StdEncoding.EncodeToString(data)}
+	})
+}
+
+func (dst channelImageTarget) addFiles(paths []string) {
 	for _, path := range paths {
 		path = strings.TrimSpace(path)
 		if path == "" {
@@ -48,17 +96,17 @@ func (a *App) channelAddImageFiles(topicID string, paths []string) {
 		if !ok {
 			continue
 		}
-		go func(path, mime string) {
+		dst.load(func() agentAttachment {
 			att := agentAttachment{Path: path, Name: filepath.Base(path)}
 			if data, err := os.ReadFile(path); err == nil {
-				data, mime = compressImage(data, mime)
+				data, mime := compressImage(data, mime)
 				if len(data) <= files.MaxAttachmentBytes {
 					att.IsImage, att.MimeType = true, mime
 					att.Data = base64.StdEncoding.EncodeToString(data)
 				}
 			}
-			a.post(func() { a.channelAttachImage(topicID, att) })
-		}(path, mime)
+			return att
+		})
 	}
 }
 
@@ -78,23 +126,24 @@ func (a *App) channelAttachImage(topicID string, att agentAttachment) {
 	a.channels.draftImages[topicID] = append(a.channels.draftImages[topicID], att)
 }
 
-// channelPaste handles a paste into the channel composer: a picture or image
+// paste handles a paste into the channel composer: a picture or image
 // files become draft attachments; plain text falls through to the field.
-func (a *App) channelPaste(topicID string) bool {
+func (dst channelImageTarget) paste() bool {
 	if png, err := ui.Current().Clipboard().Data(transfer.PNG).Read(transfer.PNG); err == nil && len(png) > 0 {
-		a.channelAddImageBytes(topicID, png)
+		dst.addBytes(png)
 		return true
 	}
 	if paths, _ := ui.Current().Clipboard().Data(transfer.FileList, transfer.URIList).Files(); len(paths) > 0 {
-		a.channelAddImageFiles(topicID, paths)
+		dst.addFiles(paths)
 		return true
 	}
 	return false
 }
 
-// channelPickImages opens the local file dialog. Inline base64 crosses SSH to
+// pick opens the local file dialog. Inline base64 crosses SSH to
 // remote members too, so no remote pick palette is needed here.
-func (a *App) channelPickImages(topicID string) {
+func (dst channelImageTarget) pick() {
+	a := dst.app
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:      a.win,
@@ -109,7 +158,11 @@ func (a *App) channelPickImages(topicID string) {
 		if len(paths) == 0 {
 			return
 		}
-		a.post(func() { a.channelAddImageFiles(topicID, paths) })
+		a.post(func() {
+			if dst.edit == nil || a.channels != nil && a.channels.edit == dst.edit && !dst.edit.confirm && !dst.edit.saving {
+				dst.addFiles(paths)
+			}
+		})
 	}()
 }
 
@@ -135,7 +188,7 @@ func (a *App) channelImageChip(key, name, data, mime string, remove func()) {
 			})
 		})
 		thumb := ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-			if src := a.composerThumb(&a.channels.channelThumbs, key, data); src != nil {
+			if src := a.composerThumb(&a.channels.channelThumbs, channelThumbKey(key, data), data); src != nil {
 				ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(s.Width(52), s.Height(40), s.Radius(4))
 			}
 		})
@@ -164,7 +217,7 @@ func (a *App) channelMessageImages(msg channels.Message, alignEnd bool) {
 	row.Children(func() {
 		for i, img := range msg.Images {
 			key := fmt.Sprintf("chmsg:%d:%d", msg.ID, i)
-			src := a.composerThumb(&a.channels.channelThumbs, key, img.Data)
+			src := a.composerThumb(&a.channels.channelThumbs, channelThumbKey(key, img.Data), img.Data)
 			if src == nil {
 				continue
 			}
@@ -181,4 +234,23 @@ func (a *App) channelMessageImages(msg channels.Message, alignEnd bool) {
 			})
 		}
 	})
+}
+
+// Replacing an image in place can preserve both its index and encoded length.
+func channelThumbKey(key, data string) string {
+	return fmt.Sprintf("%s:%x", key, crc32.ChecksumIEEE([]byte(data)))
+}
+
+func channelImagesSig(images []acp.Image) string {
+	if len(images) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for i, img := range images {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, "%s:%x", img.MimeType, crc32.ChecksumIEEE([]byte(img.Data)))
+	}
+	return b.String()
 }

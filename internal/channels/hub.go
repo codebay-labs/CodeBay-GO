@@ -126,6 +126,8 @@ type memberLive struct {
 	deferred         []deferredDispatch
 	injectedRoster   int
 	injectedMember   int
+	sessionAgent     string
+	rewound          bool
 	mcpAttached      bool
 	mcpInjected      bool
 	injectedMCP      bool
@@ -1122,7 +1124,9 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	}
 
 	scope := ch.Collaboration.scope()
-	reset := scope.tighterThan(live.scope) || !live.hasActiveSession && scope != (sharingScope{})
+	rewound := live.rewound
+	reset := rewound || scope.tighterThan(live.scope) || !live.hasActiveSession && scope != (sharingScope{})
+	previousAgent := live.sessionAgent
 	includeRoster := reset || !live.hasActiveSession || live.injectedRoster != rosterVer || live.injectedMember != member.ConfigVersion
 	mcpAttached := live.mcpAttached
 	injectProtocol := includeRoster || !live.mcpInjected || live.injectedMCP != mcpAttached
@@ -1169,8 +1173,25 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	if reuseMsgID > 0 {
 		prior := w.Turn(reuseMsgID)
 		if prior.ReassignedFrom != "" {
-			work.Root, work.Trigger, work.Task, work.ReadOnly = prior.Root, prior.Trigger, prior.Task, prior.ReadOnly || work.ReadOnly
+			work.Root, work.Trigger, work.Task = prior.Root, prior.Trigger, prior.Task
 			work.Failovers, work.Replaces, work.ReassignedFrom = prior.Failovers, prior.Replaces, prior.ReassignedFrom
+		}
+	}
+	if previousAgent == "" {
+		previousAgent, err = h.store.previousAgent(topicID, memberID)
+		if err != nil {
+			h.FailAttempt(channelID, topicID, memberID, attempt, err.Error())
+			return err
+		}
+	}
+	switched := previousAgent != "" && previousAgent != member.AgentKind
+	var handoff string
+	if switched || rewound {
+		reset, includeRoster, injectProtocol = true, true, true
+		handoff, err = h.store.agentHandoff(topicID, member, previousAgent, ch.Collaboration)
+		if err != nil {
+			h.FailAttempt(channelID, topicID, memberID, attempt, err.Error())
+			return err
 		}
 	}
 	if reset {
@@ -1183,7 +1204,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		if queuedMsg != nil && queuedMsg.quotaHandoff != nil && queuedMsg.quotaHandoff.work.Trigger > 0 {
 			deltaTrigger = queuedMsg.quotaHandoff.work.Trigger
 		}
-		delta, seq, err = h.store.memberDelta(topicID, memberID, deltaTrigger, work.Root, ch.Collaboration)
+		delta, seq, err = h.store.memberDelta(topicID, memberID, deltaTrigger, work.Root, ch.Collaboration, switched)
 	} else if queuedMsg != nil && queuedMsg.SenderType != SenderMember {
 		delta = []Message{*queuedMsg}
 	}
@@ -1198,6 +1219,9 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		if skipped[msg.ID] && msg.ID != work.Trigger && msg.ID != work.Root {
 			continue
 		}
+		if switched && msg.ID != work.Trigger && msg.ID != work.Root && len(msg.Text) > 1600 {
+			msg.Text = handoffExcerpt(msg.Text, 1600)
+		}
 		if ch.Collaboration.IncrementalReportEnabled() && msg.ID != work.Root && msg.ID != work.Trigger && msg.SenderType == SenderMember {
 			if len([]rune(msg.Text)) > 900 {
 				msg.Text = brief(msg.Text, 900)
@@ -1211,7 +1235,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		maxSeen = max(maxSeen, msg.ID)
 	}
 	ch.Collaboration.Mode = ch.RelayMode(w.Mode)
-	extra := w.shared(ch.Collaboration).context(ch, work, filtered, mcpAttached, injectProtocol)
+	extra := w.shared(ch.Collaboration).context(ch, work, filtered, mcpAttached, injectProtocol) + handoff
 	if queuedMsg != nil && queuedMsg.Source == "feishu" && queuedMsg.SenderType == SenderExternal {
 		extra += "飞书会自动同步最终答复。只在最终答复中回答一次，禁止用 channel_reply 重发当前请求的答复。仅询问状态时依据已有记录简答，不修改环境或派发任务。\n"
 	}
@@ -1299,9 +1323,16 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		h.emitEvent(ChangeEvent{Kind: ChangeMemberState, ChannelID: channelID, TopicID: topicID, MemberID: memberID})
 		return nil
 	}
+	// Do not recreate a discarded turn after asynchronous worktree setup.
+	h.mu.Lock()
+	if h.live[key] != live || live.attempt != attempt {
+		h.mu.Unlock()
+		return nil
+	}
 	if reuseMsgID > 0 {
 		placeholder = Message{ID: reuseMsgID, Status: MessageStreaming}
-		err = h.store.UpdateMessage(placeholder)
+		// A retry keeps its card but may now run on a different agent.
+		err = h.store.restartMessage(reuseMsgID, member)
 	} else {
 		placeholder, err = h.store.AppendMessage(Message{
 			TriggerID:    work.Trigger,
@@ -1319,6 +1350,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 			CreatedAt:    time.Now(),
 		})
 	}
+	h.mu.Unlock()
 	if err != nil {
 		h.FailAttempt(channelID, topicID, memberID, attempt, err.Error())
 		return nil
@@ -1344,6 +1376,8 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		cur.lastEventAt = cur.started
 		cur.injectedRoster = rosterVer
 		cur.injectedMember = member.ConfigVersion
+		cur.sessionAgent = member.AgentKind
+		cur.rewound = false
 		cur.mcpInjected = true
 		cur.injectedMCP = mcpAttached
 		cur.scope = scope
@@ -1598,7 +1632,7 @@ func tailUTF8(s string, maxBytes int) string {
 	return s[start:]
 }
 
-// OnPlanUpdate stores the active turn's latest plan items in memory for read-only progress views.
+// OnPlanUpdate keeps the live plan and a compact checkpoint for agent switches.
 func (h *Hub) OnPlanUpdate(channelID, topicID, memberID string, plan []acp.PlanItem) {
 	if len(plan) == 0 {
 		return
@@ -1607,6 +1641,10 @@ func (h *Hub) OnPlanUpdate(channelID, topicID, memberID string, plan []acp.PlanI
 	h.mu.Lock()
 	if m := h.live[key]; m != nil && m.activeMsgID != 0 {
 		m.plan = append([]acp.PlanItem(nil), plan...)
+		if checkpoint := handoffPlan(plan); checkpoint != m.work.HandoffPlan {
+			m.work.HandoffPlan = checkpoint
+			_ = h.store.startWork(m.work)
+		}
 		m.lastEventAt = time.Now()
 	}
 	h.mu.Unlock()

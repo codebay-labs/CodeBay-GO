@@ -226,16 +226,12 @@ func (a *App) channelSentQuote(ch channels.Channel, msg channels.Message) {
 	})
 }
 
-func (a *App) channelMessageMenu(msg channels.Message) {
+func (a *App) channelMessageLinkButton(msg channels.Message) {
 	c := ui.Current()
-	a.headerButton("ellipsis", fmt.Sprintf(t("消息 #%d 操作", "Actions for #%d"), msg.ID), false, nil).PopoverMenuButton(func(menu *ui.Menu) {
-		menu.Item(t("引用回复", "Quote reply")).OnClick(func() {
-			a.quoteChannelMessage(msg)
-		})
-		menu.Item(t("复制消息链接", "Copy message link")).OnClick(func() {
-			c.WriteClipboard(channelMessageLink(msg))
-			c.AddToast(ui.Toast{ID: "channel-copy-link", Title: t("链接已复制，粘贴到频道输入框即可跳转。", "Link copied. Paste into a channel composer to open."), Type: "success"})
-		})
+	label := fmt.Sprintf(t("复制消息链接 #%d", "Copy message link #%d"), msg.ID)
+	a.channelFooterIconButton("link", label, label, func() {
+		c.WriteClipboard(channelMessageLink(msg))
+		c.AddToast(ui.Toast{ID: "channel-copy-link", Title: t("链接已复制，粘贴到频道输入框即可跳转。", "Link copied. Paste into a channel composer to open."), Type: "success"})
 	})
 }
 

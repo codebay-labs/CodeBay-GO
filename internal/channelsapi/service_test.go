@@ -261,3 +261,33 @@ func TestMemberDisablePreservesLocalAvatar(t *testing.T) {
 		t.Fatal("cancel rewrote member", err)
 	}
 }
+
+func TestChannelEditAndRerunRPC(t *testing.T) {
+	store, err := channels.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	drv := &fakeDaemonDriver{}
+	svc := &Service{store: store, hub: channels.NewHub(store, drv, nil)}
+	reg := rpc.NewRegistry()
+	svc.Register(reg)
+	ch, err := store.CreateChannel(channels.Channel{ProjectKey: "demo", Name: "测试"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := store.AddMember(channels.Member{ChannelID: ch.ID, Handle: "dev", AgentKind: "omp", WorkDir: t.TempDir(), Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: ch.Topics[0].ID, SenderType: channels.SenderUser, Text: "原始消息"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := channels.EditRequest{ChannelID: ch.ID, TopicID: msg.TopicID, MessageID: msg.ID, Original: msg.Text, Text: "@dev 修改后"}
+	raw, _ := json.Marshal(map[string]any{"id": "edit", "method": protocol.MethodChannelsEditAndRerun, "params": p})
+	response := reg.Handle(context.Background(), raw)
+	if turn, ok := drv.pop(); !ok || turn.Member.ID != m.ID || !turn.ResetSession || !strings.Contains(turn.Prompt, p.Text) {
+		t.Fatalf("bad rerun: %s", response)
+	}
+}

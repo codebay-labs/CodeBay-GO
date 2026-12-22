@@ -296,8 +296,9 @@ func (a *App) runTopicVerify(chID, topicID string) {
 		dir = member.WorkDir
 	}
 	command := strings.TrimSpace(top.VerifyCommand)
+	started := time.Now()
 	_, _ = st.store.SetTopicVerify(topicID, channels.Verify{
-		State: channels.VerifyRunning, Remote: member.Remote, Command: command, At: time.Now(),
+		State: channels.VerifyRunning, Remote: member.Remote, Command: command, At: started,
 	})
 	a.refreshChannelsCache(chID, topicID)
 
@@ -328,6 +329,14 @@ func (a *App) runTopicVerify(chID, topicID string) {
 			}
 		}
 		a.post(func() {
+			// A rewind or a newer check invalidates this result.
+			if a.channels != st {
+				return
+			}
+			current, err := st.store.GetTopic(topicID)
+			if err != nil || current.Verify.State != channels.VerifyRunning || !current.Verify.At.Equal(started) {
+				return
+			}
 			a.finishTopicVerify(chID, topicID, member, why, verdict)
 		})
 	}()

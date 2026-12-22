@@ -163,7 +163,11 @@ func TestQuotaFailoverNoUnsafeWorktreeTakeover(t *testing.T) {
 
 func TestQuotaFailoverPreservesReadOnly(t *testing.T) {
 	h, d, ch, top, a, _ := quotaTeam(t)
-	_, _ = h.SendUserMessage(context.Background(), ch.ID, top.ID, "只读排查，不要修改代码")
+	top.ExecMode = "read_only"
+	if _, err := h.store.UpdateTopic(top); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = h.SendUserMessage(context.Background(), ch.ID, top.ID, "检查日志")
 	first, _ := d.pop()
 	if !first.ReadOnly {
 		t.Fatal("original read-only task not recognized")

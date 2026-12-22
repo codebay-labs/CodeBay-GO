@@ -198,6 +198,46 @@ func TestChannelMessageImagesAboveTextAndUniformSize(tst *testing.T) {
 	if diff := img1.X - textRect.X; diff < -2 || diff > 2 {
 		tst.Fatalf("images should left-align with text inside bubble; got img1.X=%v textRect.X=%v", img1.X, textRect.X)
 	}
+	quote, qOK := tt.Find(t("引用", "Quote"))
+	copyBtn, cOK := tt.Find(t("复制", "Copy"))
+	if !qOK || !cOK || quote.Y < textRect.Y+textRect.H || quote.Y != copyBtn.Y || quote.X >= copyBtn.X {
+		tst.Fatalf("expected quote and copy below message: text=%v quote=%v copy=%v", textRect, quote, copyBtn)
+	}
+}
+
+func TestChannelCopySentMessage(tst *testing.T) {
+	a, ch, _, _ := policyTestApp(tst, nil)
+	top := ch.Topics[0]
+	const body = `@Mac 继续核对
+  保留缩进和 **Markdown**`
+	msg, err := a.channels.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser, Text: body, Status: channels.MessageDone})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	a.selectTopic(ch.ID, top.ID)
+	a.switchMode(workspace.Channels)
+	tt := ui.NewTester(a.View, 1400, 860)
+	tt.Frame()
+	if err := tt.Click(t("复制", "Copy")); err != nil {
+		tst.Fatal(err)
+	}
+	if got := tt.Clipboard(); got != body {
+		tst.Fatalf("clipboard = %q, want %q", got, body)
+	}
+	if err := tt.Click(t("引用", "Quote")); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if q := a.channels.quotes[top.ID]; q.id != msg.ID || q.autoMention != "" || !tt.HasText(t("取消引用", "Remove quote")) {
+		tst.Fatalf("wrong outgoing quote: %+v", q)
+	}
+	if err := tt.Click(t("取消引用", "Remove quote")); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if a.channels.quotes[top.ID].id != 0 {
+		tst.Fatal("quote not removed")
+	}
 }
 
 func TestChannelPreviewCopyAndPaste(tst *testing.T) {

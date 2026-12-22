@@ -112,7 +112,6 @@ func (a *App) globalTabStripKey() string {
 }
 
 func (a *App) globalTabStripView() {
-	c := ui.Current()
 	mode := a.mode()
 	bar := ui.Row().Style(s.Height(topBarHeight), s.Padding(0, 12), s.Gap(6), s.Align(s.Center)).DragWindow()
 	bar.Children(func() {
@@ -121,11 +120,6 @@ func (a *App) globalTabStripView() {
 		}
 		if mode == workspace.Channels {
 			a.channelsTabStripContent()
-			w := bar.Bounds().W
-			if w <= 0 {
-				w = c.Size().Peek().Width
-			}
-			a.channelsTopBarActions(w)
 			a.toggleButton("panels", t("切换成员与频道设置", "Toggle members & settings"), !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
 			return
 		}

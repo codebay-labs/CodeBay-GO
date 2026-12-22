@@ -92,7 +92,6 @@ func topicResolved(ch Channel, id string) bool {
 
 var messageCitation = regexp.MustCompile(`#[0-9]+`)
 var legacyAsk = regexp.MustCompile(`(?:^|[，。；\s])(?:请\s*@[^\s，。]+\s+|@[^\s，。]+\s+(?:请|用户补充：|接力执行))`)
-var readonly = regexp.MustCompile(`只读|仅排查|只排查|只分析|(?:不|不要|不用|禁止|不允许|别|勿)(?:再|直接)?(?:改|修改|动|写|提交)(?:任何)?代码`)
 var writeTask = regexp.MustCompile(`修改|修复|编译|提交|改动|改代码|落地|实现|部署|上线|开改|改完`)
 
 func (w Workspace) stopped(root int64) bool {

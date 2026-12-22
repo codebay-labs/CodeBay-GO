@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -225,27 +226,27 @@ func (r Rule) Denial() string {
 // buildWords and installWords are the coarse signals a command carries. They are
 // deliberately broad: a narrow list would be a sieve against an agent that can
 // spell one action a hundred ways.
-var buildWords = []string{
+var buildWords = commandPattern([]string{
 	"go build", "go test", "go vet", "go install ./", "cargo build", "cargo test",
 	"make", "cmake", "ninja", "gradle", "mvn", "xcodebuild", "swift build", "swift test",
 	"npm run build", "npm test", "pnpm build", "pnpm test", "yarn build", "yarn test",
 	"tsc", "pytest", "jest", "vitest", "rspec", "rake test", "gcc", "g++", "clang",
 	"javac", "dotnet build", "mix compile", "zig build",
-}
+})
 
-var installWords = []string{
+var installWords = commandPattern([]string{
 	"apt-get", "apt install", "yum install", "dnf install", "pacman -s", "brew install",
 	"pip install", "pip3 install", "npm install", "npm i ", "npm ci", "pnpm install", "pnpm add",
 	"yarn add", "yarn install", "go install", "cargo install", "gem install", "bundle install",
 	"rustup", "nvm install", "sdk install", "asdf install", "corepack", "conda install",
 	"curl -fsSL", "wget -qO-", "setup.py install", "poetry install", "uv sync",
-}
+})
 
-var writeWords = []string{
+var writeWords = commandPattern([]string{
 	"sed -i", "perl -i", "tee ", "rm ", "rmdir ", "mv ", "cp ", "truncate ",
 	"git commit", "git checkout", "git reset", "git restore", "git apply", "git cherry-pick",
 	"write_file", "edit_file", "apply_patch", " > ", " >> ",
-}
+})
 
 // Classify reads a tool call into the coarse classes it belongs to.
 func Classify(title, kind string, rawInput []byte) ([]Capability, string) {
@@ -265,25 +266,38 @@ func ClassifyTool(title, kind string, rawInput []byte, locations []string) ([]Ca
 		return []Capability{CapWrite}, text
 	}
 	caps := []Capability{CapExec}
-	if containsAny(text, buildWords) {
+	// Channel notes describe work, including commands, without running it.
+	if strings.TrimSpace(title) == "mcp__codebay-channel__workspace_note" && normKind == "other" {
+		return caps, text
+	}
+	if buildWords.MatchString(text) {
 		caps = append(caps, CapBuild)
 	}
-	if containsAny(text, installWords) {
+	if installWords.MatchString(text) {
 		caps = append(caps, CapInstall)
 	}
-	if containsAny(text, writeWords) {
+	if writeWords.MatchString(text) {
 		caps = append(caps, CapWrite)
 	}
 	return caps, text
 }
 
-func containsAny(text string, words []string) bool {
-	for _, w := range words {
-		if strings.Contains(text, w) {
-			return true
+// Match command names at token boundaries, including paths and shell chains.
+// Keep option prefixes such as sed -i.bak and redirection operators intact.
+func commandPattern(words []string) *regexp.Regexp {
+	var patterns []string
+	for _, word := range words {
+		if strings.HasPrefix(word, " ") {
+			patterns = append(patterns, regexp.QuoteMeta(word))
+			continue
 		}
+		pattern := `\b` + regexp.QuoteMeta(strings.TrimSpace(word))
+		if !strings.Contains(word, " -") && !strings.HasSuffix(word, "./") && !strings.HasSuffix(word, "++") {
+			pattern += `\b`
+		}
+		patterns = append(patterns, pattern)
 	}
-	return false
+	return regexp.MustCompile("(?i)" + strings.Join(patterns, "|"))
 }
 
 // inputText pulls every string out of a tool's rawInput, bounded: an agent may
@@ -298,6 +312,12 @@ func inputText(raw []byte) string {
 	var v any
 	if json.Unmarshal(raw, &v) != nil {
 		return string(raw)
+	}
+	// Shell adapters supply a human description alongside the executable input.
+	if obj, ok := v.(map[string]any); ok {
+		if _, ok := obj["command"].(string); ok {
+			delete(obj, "description")
+		}
 	}
 	var out []string
 	var walk func(any, int)

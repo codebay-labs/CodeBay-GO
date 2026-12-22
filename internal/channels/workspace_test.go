@@ -58,11 +58,15 @@ func TestWorkspaceParallelLatePublication(t *testing.T) {
 func TestWorkspaceDecisionAndDedup(t *testing.T) {
 	h, d, c, top, a, b := team(t)
 	ctx := context.Background()
-	root, _ := h.SendUserMessage(ctx, c.ID, top.ID, "只读调查，不要改代码")
+	top.ExecMode = "read_only"
+	if _, err := h.store.UpdateTopic(top); err != nil {
+		t.Fatal(err)
+	}
+	root, _ := h.SendUserMessage(ctx, c.ID, top.ID, "调查日志")
 	first, _ := d.pop()
 	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "[[请求:@qa 查日志]]")
 	second, ok := d.pop()
-	if !ok || !strings.Contains(second.Prompt, "只读调查") || !strings.Contains(second.Prompt, "本轮仅限只读") {
+	if !ok || !strings.Contains(second.Prompt, "调查日志") || !strings.Contains(second.Prompt, "本轮仅限只读") {
 		t.Fatal(second.Prompt)
 	}
 	h.OnTurnDone(ctx, c.ID, top.ID, b.ID, "[[请求:@dev 核对]]")
@@ -357,15 +361,15 @@ func TestWorkspaceTaskRelationsAutoSummaryAndMemberSync(t *testing.T) {
 	}
 }
 
-func TestReadOnlyClearsOnWriteIntentExecModeAndNoFalseWaiting(t *testing.T) {
+func TestReadOnlyOnlyByTopicSwitch(t *testing.T) {
 	h, d, c, top, a, b := team(t)
 	ctx := context.Background()
 
-	// 1. Read-only followed by explicit refactor/implement intent clears sticky scope.
+	// Message text must reach the agent without changing execution permissions.
 	h.SendUserMessage(ctx, c.ID, top.ID, "只读调查，不要改代码")
 	first, _ := d.pop()
-	if !first.ReadOnly {
-		t.Fatal("expected first turn to be ReadOnly")
+	if first.ReadOnly || !strings.Contains(first.Prompt, "不要改代码") || strings.Contains(first.Prompt, "本轮仅限只读") {
+		t.Fatal("message changed execution mode or lost user instructions")
 	}
 	// Prose mentioning confirmation phrase must NOT falsely log 待决 or stop relay.
 	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "分析完成：后续需要用户确认是否采用方案A，但目前无阻塞。\n[[请求:@qa 补充日志]]")
@@ -384,26 +388,67 @@ func TestReadOnlyClearsOnWriteIntentExecModeAndNoFalseWaiting(t *testing.T) {
 	}
 	h.OnTurnDone(ctx, c.ID, top.ID, b.ID, "日志已补充")
 
-	// Write intent clears sticky ReadOnly.
-	writeMsg, _ := h.SendUserMessage(ctx, c.ID, top.ID, "将 P0-P2 重构实现")
-	third, ok := d.pop()
-	if !ok || third.ReadOnly {
-		t.Fatalf("expected write intent to clear sticky ReadOnly, got ok=%v ro=%v", ok, third.ReadOnly)
+	if second.ReadOnly {
+		t.Fatal("relay inferred read-only from text")
 	}
-	w, _ = h.store.Workspace(top.ID)
-	if w.Scope[writeMsg.ID] {
-		t.Fatalf("expected Scope[%d] == false after write intent", writeMsg.ID)
-	}
-	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "已实现")
-
-	// 2. Topic.ExecMode == "read_only" forces ReadOnly even on write phrasing.
 	top.ExecMode = "read_only"
 	if _, err := h.store.UpdateTopic(top); err != nil {
 		t.Fatal(err)
 	}
 	h.SendUserMessage(ctx, c.ID, top.ID, "修改这个文件")
 	fourth, ok := d.pop()
-	if !ok || !fourth.ReadOnly {
+	if !ok || !fourth.ReadOnly || !strings.Contains(fourth.Prompt, "本轮仅限只读") {
 		t.Fatalf("expected Topic.ExecMode=read_only to force ReadOnly, got ok=%v ro=%v", ok, fourth.ReadOnly)
 	}
+	top.ExecMode = ""
+	if _, err = h.store.UpdateTopic(top); err != nil {
+		t.Fatal(err)
+	}
+	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "[[请求:@qa 复查结果]]")
+	next, ok := d.pop()
+	if !ok || next.ReadOnly || strings.Contains(next.Prompt, "本轮仅限只读") {
+		t.Fatal("relay inherited disabled read-only mode")
+	}
+	h.OnTurnDone(ctx, c.ID, top.ID, b.ID, "已复查")
+	h.SendUserMessage(ctx, c.ID, top.ID, "继续")
+	next, ok = d.pop()
+	if !ok || next.ReadOnly {
+		t.Fatal("continued in read-only mode")
+	}
+
+}
+
+func TestChannelAgentSwitch(t *testing.T) {
+	h, d, c, top, a, _ := team(t)
+	ctx := context.Background()
+	send := func(body string) TurnRequest {
+		t.Helper()
+		if _, err := h.SendUserMessageWithMentions(ctx, c.ID, top.ID, body, []string{a.ID}, nil); err != nil {
+			t.Fatal(err)
+		}
+		req, ok := d.pop()
+		if !ok {
+			t.Fatal("missing request")
+		}
+		h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "done")
+		return req
+	}
+	if send("只分析，不写代码").ReadOnly {
+		t.Fatal("inferred read-only from text")
+	}
+	if send("只改 msg.Images；不要改 Image.ID。\n从master新建分支来完成这个需求").ReadOnly {
+		t.Error("field exclusion blocked implementation")
+	}
+	a.AgentKind = "omp"
+	if _, changed, err := h.store.UpdateMember(a); err != nil || !changed {
+		t.Fatal(changed, err)
+	}
+	next := send("继续")
+	if !next.ResetSession || next.ResumeSessionID != "" || next.Member.AgentKind != "omp" {
+		t.Error("reused previous agent")
+	}
+	if next.ReadOnly {
+		t.Error("continued in read-only mode")
+	}
+
 }

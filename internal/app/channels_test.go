@@ -1391,7 +1391,7 @@ func TestChannelChatReturnsToItsNewestMessage(t *testing.T) {
 
 // The built-in trades are a starting set: a trade the owner types is kept and
 // offered again. A topic row says when it was last active, and any topic — even
-// the channel's last one — can be deleted from the row menu or the top bar.
+// the channel's last one — can be deleted from the row menu.
 func TestCustomTradeTopicRecencyAndDelete(tst *testing.T) {
 	root, project := dockTestRepo(tst)
 	state := dockTestApp(tst, project, root)
@@ -1483,16 +1483,16 @@ func TestCustomTradeTopicRecencyAndDelete(tst *testing.T) {
 	}
 
 	tt.Frame()
-	if err := tt.Click(t("话题操作", "Topic actions")); err != nil {
+	if err := tt.RightClick(ch.Topics[0].Title); err != nil {
 		tst.Fatal(err)
 	}
-	if err := tt.Click(t("删除当前话题", "Delete topic")); err != nil {
-		tst.Fatalf("top bar delete: %v", err)
+	if err := tt.ChooseMenuItem(t("删除话题", "Delete topic")); err != nil {
+		tst.Fatal(err, tt.Menu())
 	}
 	tt.Frame()
 	last := state.channels.confirmDeleteTopicID
-	if last == "" || last == other.ID {
-		tst.Fatalf("the top bar asked to delete %q, want the current topic", last)
+	if last != ch.Topics[0].ID {
+		tst.Fatalf("unexpected delete target %q", last)
 	}
 	state.channels.confirmDeleteTopicID = ""
 	state.deleteTopic(last)
@@ -1921,8 +1921,21 @@ func TestChannelDockControls(tst *testing.T) {
 	if tt.HasText("成员详情") || !tt.HasText("频道成员") || !tt.HasText("自动接力上限") {
 		tst.Fatalf("stale member details or lost relay state: %v", tt.Texts())
 	}
-	click("频道操作")
-	choose("编辑频道")
+	if _, ok := tt.Find("频道操作"); ok {
+		tst.Fatal("duplicate channel menu")
+	}
+	if err := tt.RightClick(ch.Name); err != nil {
+		tst.Fatal(err)
+	}
+	for _, item := range []string{"在编辑器中打开项目", "查看项目 Git 变更", "编辑频道", "删除频道…"} {
+		if !slices.Contains(tt.Menu(), item) {
+			tst.Fatal(item, tt.Menu())
+		}
+	}
+	if err := tt.ChooseMenuItem("编辑频道"); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
 	if !state.channels.chModalOpen || state.channels.chModalEditID != ch.ID {
 		tst.Fatal("wrong channel editor")
 	}
@@ -2026,44 +2039,35 @@ func TestChannelToolbarFitsNarrowPane(tst *testing.T) {
 	tt := ui.NewTester(a.globalTabStrip, 340, 180)
 	tt.Frame()
 	tt.Frame()
-	for _, label := range []string{"话题操作", "切换成员与频道设置"} {
-		b, ok := tt.Find(label)
-		if !ok || b.X < 0 || b.X+b.W > 340 {
-			tst.Errorf("%s outside narrow pane: %v", label, b)
-		}
+	if _, ok := tt.Find("话题操作"); ok {
+		tst.Fatal("duplicate topic menu")
 	}
-	if err := tt.Click("话题操作"); err != nil {
-		tst.Fatal(err)
+	if b, ok := tt.Find("切换成员与频道设置"); !ok || b.X < 0 || b.X+b.W > 340 {
+		tst.Errorf("settings outside narrow pane: %v", b)
 	}
-	if !tt.HasText("完成") {
-		tst.Fatalf("narrow menu: %v", tt.Texts())
-	}
-	tt.Key(0, ui.KeyEscape)
-	tt.Frame()
 }
 
-func TestChannelToolbarMenuSurvivesUnrelatedNotify(tst *testing.T) {
+func TestChannelRosterMenuSurvivesUnrelatedNotify(tst *testing.T) {
 	a, _, _, _ := policyTestApp(tst, nil)
 	a.switchMode(workspace.Channels)
-	tt := ui.NewTester(a.globalTabStrip, 340, 180)
+	a.dockCollapsed = false
+	tt := ui.NewTester(a.View, 1400, 900)
 	tt.Frame()
-	tt.Frame()
-	if err := tt.Click("话题操作"); err != nil {
+	if err := tt.Click("管理成员"); err != nil {
 		tst.Fatal(err)
 	}
-	if !tt.HasText("完成") {
-		tst.Fatalf("menu did not open: %v", tt.Texts())
+	if !tt.HasText("调整成员顺序") {
+		tst.Fatal("menu did not open")
 	}
-	// Simulate an unrelated background notifyChannelsUI (e.g. skill scan).
 	a.notifyChannelsUI()
 	tt.Frame()
-	if !tt.HasText("完成") {
-		tst.Fatalf("menu closed after unrelated notifyChannelsUI: %v", tt.Texts())
+	if !tt.HasText("调整成员顺序") {
+		tst.Fatal("menu closed after unrelated notify")
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if tt.HasText("完成") {
-		tst.Fatalf("menu did not close on Escape: %v", tt.Texts())
+	if tt.HasText("调整成员顺序") {
+		tst.Fatal("menu did not close on Escape")
 	}
 }
 

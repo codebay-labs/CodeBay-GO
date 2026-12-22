@@ -115,6 +115,7 @@ const (
 	MethodChannelsSidePoll        = "channels.side.poll"
 	MethodChannelsSideCancel      = "channels.side.cancel"
 	MethodChannelsSideMetrics     = "channels.side.metrics"
+	MethodChannelsEditAndRerun    = "channels.editAndRerun"
 	MethodChannelsResend          = "channels.resend"
 	MethodChannelsDeleteMessage   = "channels.deleteMessage"
 	MethodChannelsCancelTopic     = "channels.cancelTopic"

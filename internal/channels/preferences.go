@@ -230,9 +230,6 @@ func (c Channel) matchTaskNamed(text string) (Member, string, bool) {
 	best, count := 0, 0
 	var winner TaskRoute
 	for _, r := range c.Collaboration.EffectiveRoutes() {
-		if readonly.MatchString(text) && (r.Key == string(RoleDev) || r.Key == string(RoleBuild)) {
-			continue
-		}
 		score := 0
 		seen := map[string]bool{}
 		for _, word := range r.Keywords {

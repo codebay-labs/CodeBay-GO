@@ -200,6 +200,7 @@ func (a *App) channelsModals() {
 	if st == nil {
 		return
 	}
+	a.channelEditDialog()
 	type modalKey struct {
 		channel, topic, member                                                                         bool
 		deleteChannel, deleteTopic, channelError, topicError, memberError, agent, model, thought, mode string

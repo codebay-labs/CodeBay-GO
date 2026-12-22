@@ -81,14 +81,12 @@ func TestChannelHistoryNavigation(t *testing.T) {
 		t.Fatal("did not return to live page", tt.Texts())
 	}
 	last := a.channels.messages[top.ID][199]
-	click(fmt.Sprintf("消息 #%d 操作", last.ID))
-	click("引用回复")
-	if a.channels.quotes[top.ID].id != last.ID || !tt.HasText("取消引用") {
-		t.Fatal("missing quote")
+	if _, ok := tt.Find(fmt.Sprintf("消息 #%d 操作", last.ID)); ok {
+		t.Fatal("duplicate message menu")
 	}
-	click("取消引用")
-	if a.channels.quotes[top.ID].id != 0 {
-		t.Fatal("quote not removed")
+	click(fmt.Sprintf("复制消息链接 #%d", last.ID))
+	if tt.Clipboard() != channelMessageLink(last) {
+		t.Fatal("wrong message link")
 	}
 }
 
@@ -194,10 +192,23 @@ func TestChannelSentQuote(t *testing.T) {
 	a.switchMode(workspace.Channels)
 	tt := ui.NewTester(a.View, 1300, 870)
 	tt.Frame()
-	quote, qOK := tt.Find("引用")
-	copyBtn, cOK := tt.Find("复制")
-	if !qOK || !cOK || quote.X >= copyBtn.X || quote.Y != copyBtn.Y {
-		t.Fatalf("unexpected action order: %v %v", quote, copyBtn)
+	for _, icon := range []string{"quote", "copy", "link", "reply"} {
+		if Chrome(icon) == nil {
+			t.Errorf("missing icon %s", icon)
+		}
+	}
+	reply := "回复 @" + m.Label()
+	link, ok := tt.Find(fmt.Sprintf("复制消息链接 #%d", source.ID))
+	if !ok {
+		t.Fatal("missing link button")
+	}
+	var end float32
+	for _, label := range []string{"引用", "复制", fmt.Sprintf("复制消息链接 #%d", source.ID), reply} {
+		box, found := tt.Find(label)
+		if !found || box.W != link.W || box.H != link.H || box.Y != link.Y || box.X < end {
+			t.Fatalf("unexpected footer button %s: %v, link %v", label, box, link)
+		}
+		end = box.X + box.W
 	}
 	if err := tt.Click("引用"); err != nil {
 		t.Fatal(err, tt.Texts())
@@ -219,6 +230,13 @@ func TestChannelSentQuote(t *testing.T) {
 	tt.Frame()
 	if a.channels.highlightMsgID != source.ID {
 		t.Fatal("quote did not jump to original")
+	}
+	if err := tt.Click(reply); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.hasChannelDraftMention(top.ID, m.ID) {
+		t.Fatal("reply did not mention sender")
 	}
 }
 

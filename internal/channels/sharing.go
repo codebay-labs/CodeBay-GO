@@ -70,7 +70,6 @@ func fileAction(action string) bool {
 func (w Workspace) shared(c Collaboration) Workspace {
 	if c.DisableSharedChat {
 		w.Goal, w.Latest = "", ""
-		w.Scope = nil
 		w.Prompts = nil
 	}
 	if c.DisableSharedWorkspace {
@@ -87,6 +86,7 @@ func (w Workspace) shared(c Collaboration) Workspace {
 	}
 	turns := w.Turns[:0]
 	for _, r := range w.Turns {
+		r.HandoffPlan = ""
 		if c.DisableSharedFiles && fileAction(r.Action) {
 			continue
 		}

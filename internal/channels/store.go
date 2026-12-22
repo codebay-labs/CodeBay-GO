@@ -1404,6 +1404,13 @@ func (s *Store) updateStream(id int64, text string, tools []ToolSummary) error {
 	return err
 }
 
+func (s *Store) restartMessage(id int64, member Member) error {
+	_, err := s.db.Exec(`UPDATE channel_messages SET text='',mentions_json='[]',tools_json='[]',
+ status='streaming',error='',sender_kind=?,sender_remote=? WHERE id=? AND sender_id=?`,
+		member.AgentKind, member.Remote, id, member.ID)
+	return err
+}
+
 // UpdateMessage updates a streaming or finished message's text, mentions, tools,
 // status, and error.
 func (s *Store) UpdateMessage(msg Message) error {
@@ -1435,7 +1442,7 @@ func (s *Store) ListTopicMessages(topicID string, limit int) ([]Message, error) 
 			        sender_kind, sender_remote, source, text, mentions_json, tools_json, images_json,
 			        status, error, hop, created_at, trigger_id, work_json
 			 FROM (
-			   SELECT * FROM channel_messages WHERE topic_id=? ORDER BY id DESC LIMIT ?
+			   SELECT * FROM channel_messages WHERE status!='archived' AND topic_id=? ORDER BY id DESC LIMIT ?
 			 ) ORDER BY id ASC`, topicID, limit,
 		)
 	} else {
@@ -1443,7 +1450,7 @@ func (s *Store) ListTopicMessages(topicID string, limit int) ([]Message, error) 
 			`SELECT id, channel_id, topic_id, sender_type, sender_id, sender_name, sender_handle,
 			        sender_kind, sender_remote, source, text, mentions_json, tools_json, images_json,
 			        status, error, hop, created_at, trigger_id, work_json
-			 FROM channel_messages WHERE topic_id=? ORDER BY id ASC`, topicID,
+			 FROM channel_messages WHERE status!='archived' AND topic_id=? ORDER BY id ASC`, topicID,
 		)
 	}
 	if err != nil {
@@ -1465,7 +1472,7 @@ func (s *Store) TopicPage(topic string, anchor int64, forward bool, limit int) (
 	}
 	rows, err := s.db.Query(`SELECT id,channel_id,topic_id,sender_type,sender_id,sender_name,sender_handle,
  sender_kind,sender_remote,source,text,mentions_json,tools_json,images_json,status,error,hop,created_at,trigger_id,work_json
- FROM (SELECT * FROM channel_messages WHERE topic_id=? AND `+direction+` LIMIT ?) ORDER BY id`, topic, anchor, limit)
+ FROM (SELECT * FROM channel_messages WHERE status!='archived' AND topic_id=? AND `+direction+` LIMIT ?) ORDER BY id`, topic, anchor, limit)
 	if err != nil {
 		return nil, false, false, err
 	}
@@ -1475,8 +1482,8 @@ func (s *Store) TopicPage(topic string, anchor int64, forward bool, limit int) (
 		return nil, false, false, err
 	}
 	var older, newer bool
-	err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM channel_messages WHERE topic_id=? AND id<?),
- EXISTS(SELECT 1 FROM channel_messages WHERE topic_id=? AND id>?)`, topic, msgs[0].ID, topic, msgs[len(msgs)-1].ID).Scan(&older, &newer)
+	err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM channel_messages WHERE status!='archived' AND topic_id=? AND id<?),
+ EXISTS(SELECT 1 FROM channel_messages WHERE status!='archived' AND topic_id=? AND id>?)`, topic, msgs[0].ID, topic, msgs[len(msgs)-1].ID).Scan(&older, &newer)
 	return msgs, older, newer, err
 }
 
@@ -1486,7 +1493,7 @@ func (s *Store) ListTopicMessagesAfter(topicID string, afterID int64) ([]Message
 		`SELECT id, channel_id, topic_id, sender_type, sender_id, sender_name, sender_handle,
 		        sender_kind, sender_remote, source, text, mentions_json, tools_json, images_json,
 		        status, error, hop, created_at, trigger_id, work_json
-		 FROM channel_messages WHERE topic_id=? AND id>? ORDER BY id ASC`, topicID, afterID,
+		 FROM channel_messages WHERE status!='archived' AND topic_id=? AND id>? ORDER BY id ASC`, topicID, afterID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("channels: list topic messages after: %w", err)

@@ -114,10 +114,10 @@ func turnWork(topic Topic, w Workspace, member Member, hop int, msg *Message, at
 	if msg != nil {
 		work.Trigger, work.Root = msg.ID, msg.ID
 		work.Task = brief(msg.Text, 180)
-		work.ReadOnly = w.Scope[work.Root]
+
 		if msg.SenderType == SenderMember {
 			parent := w.Turn(msg.ID)
-			work.Root, work.ReadOnly, work.Failovers = parent.Root, parent.ReadOnly, parent.Failovers
+			work.Root, work.Failovers = parent.Root, parent.Failovers
 			for _, q := range parent.Requests {
 				if q.Member == member.ID {
 					work.Task = q.Text
@@ -125,7 +125,7 @@ func turnWork(topic Topic, w Workspace, member Member, hop int, msg *Message, at
 			}
 		}
 		if q := msg.quotaHandoff; q != nil {
-			work.Root, work.Task, work.ReadOnly = q.work.Root, q.work.Task, q.work.ReadOnly
+			work.Root, work.Task = q.work.Root, q.work.Task
 			work.Trigger = q.work.Trigger
 			work.ReassignedFrom = q.from.ID
 			if q.work.ReassignedFrom != "" {
@@ -135,12 +135,8 @@ func turnWork(topic Topic, w Workspace, member Member, hop int, msg *Message, at
 			work.Replaces = q.origin
 		}
 	}
-	// A takeover never widens the original turn's permissions.
-	if topic.ExecMode == "read_only" {
-		work.ReadOnly = true
-	} else if topic.ExecMode == "normal" && (msg == nil || msg.quotaHandoff == nil) {
-		work.ReadOnly = false
-	}
+	// Each dispatch uses the current topic setting, including retries and handoffs.
+	work.ReadOnly = topic.ExecMode == "read_only"
 	return work
 }
 

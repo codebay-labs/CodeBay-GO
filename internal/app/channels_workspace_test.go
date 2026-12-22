@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
@@ -305,5 +306,85 @@ func TestChannelWorkspacePhase4Features(tst *testing.T) {
 		if !tt.HasText(want) {
 			tst.Fatalf("member detail missing %q: %v", want, tt.Texts())
 		}
+	}
+}
+
+func TestChannelWorkspaceKeepsScroll(tst *testing.T) {
+	a, ch, _, _ := policyTestApp(tst, nil)
+	a.switchMode(workspace.Channels)
+	d := &a.channels.dock
+	d.topicID = ch.Topics[0].ID
+	d.workOpen = true
+	for i := 1; i <= 12; i++ {
+		d.work.Notes = append(d.work.Notes, channels.Note{Source: int64(i), Kind: "证据", Text: fmt.Sprintf("记录 %02d", i)})
+	}
+	tt := ui.NewTester(bindTestView(a, a.channelsDock), 420, 380)
+	tt.Frame()
+	pos := func(label string) float32 {
+		tst.Helper()
+		box, ok := tt.Find(label)
+		if !ok {
+			tst.Fatalf("missing %s: %v", label, tt.Texts())
+		}
+		return box.Y
+	}
+	click := func(label string) {
+		tst.Helper()
+		if err := tt.Click(label); err != nil {
+			tst.Fatal(err)
+		}
+		tt.Frame()
+	}
+	more := fmt.Sprintf(t("展开剩余 %d 条记录", "Show %d more notes"), 6)
+	before := pos("记录 07")
+	tt.Scroll(ui.Point{X: 210, Y: 260}, 0, 2000)
+	tt.Frame()
+	after := pos("记录 07")
+	if after < 80 || after > 320 || before-after < 100 {
+		tst.Fatalf("expected a scrolled note: %v -> %v", before, after)
+	}
+	assertPosition := func(action string) {
+		tst.Helper()
+		if got := pos("记录 07"); got < after-1 || got > after+1 {
+			tst.Errorf("%s moved note from %v to %v", action, after, got)
+		}
+	}
+	click(more)
+	if !tt.HasText("记录 01") {
+		tst.Fatal("notes did not expand")
+	}
+	assertPosition("expand")
+	a.notifyChannelsUI()
+	tt.Frame()
+	assertPosition("refresh")
+	click(t("文件", "Files"))
+	if !tt.HasText(t("共享文件与补丁", "Shared files and patches")) {
+		tst.Fatal("files missing")
+	}
+	click(t("概览", "Overview"))
+	assertPosition("tab switch")
+	filter := t("事实与证据", "Facts")
+	tt.Scroll(ui.Point{X: 210, Y: 260}, 0, pos(filter)-160)
+	tt.Frame()
+	y := pos(filter)
+	click(filter)
+	if d.workNoteFilter != "fact" || d.workNotesAll || pos(filter) != y {
+		tst.Fatalf("filter moved from %v to %v", y, pos(filter))
+	}
+	a.channels.revision++
+	tt.Frame()
+	if pos(filter) != y {
+		tst.Fatal("channel revision reset workspace scroll")
+	}
+	click(t("历史", "History"))
+	d.query = "missing-test-query"
+	tt.Frame()
+	tt.Scroll(ui.Point{X: 210, Y: 260}, 0, 2000)
+	tt.Frame()
+	search := t("查找", "Search")
+	y = pos(search)
+	click(search)
+	if !tt.HasText(t("没有匹配记录", "No matches")) || pos(search) != y {
+		tst.Fatalf("history search did not refresh in place: %v -> %v", y, pos(search))
 	}
 }

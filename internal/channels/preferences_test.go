@@ -195,6 +195,10 @@ func TestResolveUserTargetsAndRouteTieBreak(t *testing.T) {
 		},
 	}
 
+	if m, ok := ch.MatchTask("只分析打包问题"); !ok || m.ID != "b2" {
+		t.Fatal("text disabled configured build route")
+	}
+
 	// Mention beats keyword route and lead.
 	targets, kind := ch.ResolveUserTargets("打包验证", []string{"lead"})
 	if kind != "mention" || len(targets) != 1 || targets[0].ID != "lead" {

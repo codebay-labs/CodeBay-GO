@@ -136,7 +136,7 @@ type Topic struct {
 	VerifyWorkDir    string            `json:"verify_workdir,omitempty"`
 	Verify           Verify            `json:"verify"`
 	IsolationMode    IsolationMode     `json:"isolation_mode,omitempty"`
-	ExecMode         string            `json:"exec_mode,omitempty"` // "" auto, "read_only", "normal"
+	ExecMode         string            `json:"exec_mode,omitempty"` // Only "read_only" enables the topic restriction.
 	NextHint         string            `json:"next_hint,omitempty"`
 	WorkDirOverrides map[string]string `json:"workdir_overrides,omitempty"`
 	CreatedAt        time.Time         `json:"created_at"`

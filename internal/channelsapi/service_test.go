@@ -291,3 +291,38 @@ func TestChannelEditAndRerunRPC(t *testing.T) {
 		t.Fatalf("bad rerun: %s", response)
 	}
 }
+
+func TestDaemonChannelContextSnapshot(t *testing.T) {
+	svc, err := New(Options{DBPath: filepath.Join(t.TempDir(), "channels.sqlite")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	d := &fakeDaemonDriver{}
+	svc.hub = channels.NewHub(svc.store, d, nil)
+	ch, err := svc.store.CreateChannel(channels.Channel{ProjectKey: "p", Name: "context"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem, err := svc.store.AddMember(channels.Member{ChannelID: ch.ID, Handle: "agent", AgentKind: "omp", WorkDir: t.TempDir(), Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	top := ch.Topics[0]
+	for _, used := range []uint64{81000, 21000} {
+		if _, err := svc.hub.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "test", []string{mem.ID}, nil); err != nil {
+			t.Fatal(err)
+		}
+		r, ok := d.pop()
+		if !ok {
+			t.Fatal("missing request")
+		}
+		svc.OnAgentEvent(protocol.EventAgentStatus, acpservice.StatusEvent{ID: r.SessionKey, ChannelAttempt: r.Attempt, Status: acpservice.StatusRunning})
+		svc.OnAgentEvent(protocol.EventAgentEntry, acpservice.EntryEvent{ID: r.SessionKey, ChannelAttempt: r.Attempt, Index: 0, Entry: acp.Entry{Kind: acp.EntryAgent, Text: "reply", Tokens: 45}})
+		svc.OnAgentEvent(protocol.EventAgentStatus, acpservice.StatusEvent{ID: r.SessionKey, ChannelAttempt: r.Attempt, Status: acpservice.StatusReady, Context: &acp.TurnContext{Used: used, Size: 100000}})
+	}
+	rows, err := svc.store.ListTopicMessages(top.ID, 0)
+	if err != nil || len(rows) != 4 || rows[1].Context == nil || rows[3].Context == nil || rows[1].Context.Used != 81000 || rows[3].Context.Used != 21000 {
+		t.Fatal("wrong historical usage", rows, err)
+	}
+}

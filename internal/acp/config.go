@@ -266,3 +266,13 @@ func FindConfig(options []ConfigOption, category string) (ConfigOption, bool) {
 	}
 	return ConfigOption{}, false
 }
+
+// TurnContext records the window at the end of a reply, before any maintenance.
+// It is independent of the incremental token count charged to the turn.
+type TurnContext struct {
+	Used      uint64 `json:"used"`
+	Size      uint64 `json:"size"`
+	Compact   string `json:"compact,omitempty"`
+	AfterUsed uint64 `json:"after_used,omitempty"`
+	AfterSize uint64 `json:"after_size,omitempty"`
+}

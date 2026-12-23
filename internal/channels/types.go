@@ -314,7 +314,8 @@ type ToolSummary struct {
 
 // Message is one timeline entry inside a channel topic.
 type Message struct {
-	quotaHandoff *quotaHandoff // Runtime-only handoff context; persisted by the receiving WorkTurn.
+	Context      *acp.TurnContext `json:"context,omitempty"`
+	quotaHandoff *quotaHandoff    // Runtime-only handoff context; persisted by the receiving WorkTurn.
 	// TriggerID links a reply to the exact message that started the turn.
 	TriggerID    int64         `json:"trigger_id,omitempty"`
 	ID           int64         `json:"id"`

@@ -208,6 +208,7 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 			Attachments:       atts,
 			MemberAutoApprove: &auto,
 			TurnPolicies:      turnPolicies,
+			CompactPercent:    req.Channel.Collaboration.CompactPercent,
 		})
 		if e, ok := err.(*protocol.Error); ok && e.Code == protocol.CodeBusy {
 			return err
@@ -263,6 +264,7 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 		ThoughtLevel:   req.Member.ThoughtLevel,
 		Policies:       channels.MemberEffectivePolicies(req.Channel, req.Member),
 		TurnPolicies:   turnPolicies,
+		CompactPercent: req.Channel.Collaboration.CompactPercent,
 		PolicyHost:     req.Member.Remote,
 		Version:        "1",
 	}
@@ -608,6 +610,7 @@ func (d *daemonDriver) OnAgentEvent(kind string, payload any) {
 				}
 			}
 			d.mu.Unlock()
+			hub.RecordTurnContext(head.ID, head.Attempt, e.Context)
 			if turnErr != "" {
 				hub.FailAttempt(chID, topicID, memID, head.Attempt, turnErr)
 			} else {

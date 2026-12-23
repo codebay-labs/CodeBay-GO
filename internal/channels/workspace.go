@@ -66,16 +66,17 @@ type Note struct {
 }
 type Request struct{ Member, Text string }
 type WorkTurn struct {
-	HandoffPlan          string `json:",omitempty"`
-	ReassignedFrom       string `json:",omitempty"` // Original assignee of an automatically reassigned task.
-	Failovers            int    `json:",omitempty"`
-	Replaces             int64  `json:",omitempty"` // Failed turn being continued by this member.
-	Group                string `json:",omitempty"` // Stable link between a reply and its in-turn publications.
-	Verdict              string `json:",omitempty"`
-	Action               string `json:",omitempty"`
-	Reference            int64  `json:",omitempty"`
-	PatchID              int64  `json:",omitempty"`
-	PatchVersion         int    `json:",omitempty"`
+	Context              *acp.TurnContext `json:"context,omitempty"`
+	HandoffPlan          string           `json:",omitempty"`
+	ReassignedFrom       string           `json:",omitempty"` // Original assignee of an automatically reassigned task.
+	Failovers            int              `json:",omitempty"`
+	Replaces             int64            `json:",omitempty"` // Failed turn being continued by this member.
+	Group                string           `json:",omitempty"` // Stable link between a reply and its in-turn publications.
+	Verdict              string           `json:",omitempty"`
+	Action               string           `json:",omitempty"`
+	Reference            int64            `json:",omitempty"`
+	PatchID              int64            `json:",omitempty"`
+	PatchVersion         int              `json:",omitempty"`
 	ID, Root, Trigger    int64
 	Hop                  int
 	ReadOnly             bool

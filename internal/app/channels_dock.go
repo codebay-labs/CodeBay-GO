@@ -1251,6 +1251,20 @@ func (a *App) channelCollaborationSettings(ch channels.Channel) {
 				})
 			}
 		})
+		compactLabel := func(percent int) string {
+			if percent == 0 {
+				return t("关闭", "Off")
+			}
+			return fmt.Sprintf(t("超过 %d%%", "Above %d%%"), percent)
+		}
+		pick(t("自动压缩上下文", "Auto-compact context"), compactLabel(pref.CompactPercent), func(menu *ui.Menu) {
+			for _, percent := range []int{0, 50, 60, 70, 75, 80, 85, 90, 95} {
+				menu.Item(compactLabel(percent)).Checked(pref.CompactPercent == percent).OnClick(func() {
+					pref.CompactPercent = percent
+					a.saveChannelQuickUpdate(ch)
+				})
+			}
+		})
 		isolationLabel := func(mode channels.IsolationMode) string {
 			switch channels.NormalizeIsolationMode(mode) {
 			case channels.IsolationWorktree:

@@ -1103,6 +1103,34 @@ func (a *App) channelReplyButton(name string, reply func()) {
 	a.channelFooterIconButton("reply", label, label, reply)
 }
 
+func (a *App) channelContextLabel(usage acp.TurnContext) {
+	p := a.palette
+	pct := 100 * float64(usage.Used) / float64(usage.Size)
+	label := fmt.Sprintf(t("上下文 %.0f%%", "Context %.0f%%"), pct)
+	tip := fmt.Sprintf(t("本轮结束时已用 %d / %d tokens", "Context at end of turn: %d / %d tokens"), usage.Used, usage.Size)
+	ink := p.Muted
+	if pct >= 80 {
+		ink = p.Amber
+	}
+	switch usage.Compact {
+	case "compacted":
+		if usage.AfterSize > 0 {
+			label += fmt.Sprintf(" → %.0f%%", 100*float64(usage.AfterUsed)/float64(usage.AfterSize))
+			tip += fmt.Sprintf(t("\n自动压缩后已用 %d / %d tokens", "\nAfter auto-compaction: %d / %d tokens"), usage.AfterUsed, usage.AfterSize)
+			ink = p.Green
+		}
+	case "sent":
+		tip += t("\n已发送 /compact，尚未确认用量下降", "\n/compact sent. No reduction reported yet.")
+	case "unsupported":
+		tip += t("\n此成员未声明支持 /compact，已跳过自动压缩", "\nAuto-compaction skipped. This agent did not advertise /compact.")
+	case "failed":
+		label += t(" · 压缩失败", " · Compaction failed")
+		tip += t("\n/compact 执行失败，已保留本轮回复", "\n/compact failed. The reply was preserved.")
+		ink = p.Amber
+	}
+	ui.Text(label).Style(style.FontSize(metaFont), style.TextColor(ink), style.SingleLine(true)).Tooltip(tip)
+}
+
 func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row channelDisplayRow, memberSig string) {
 	msg := row.msg
 	p := a.palette
@@ -1254,6 +1282,9 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 							msg.ID, msg.CreatedAt.Format("15:04:05"), finishedAt.Format("15:04:05"), durText)
 					}
 					ui.Text(metaText).Style(style.FontSize(metaFont), style.TextColor(p.Muted)).Tooltip(metaTip)
+					if msg.Context != nil && msg.Context.Size > 0 {
+						a.channelContextLabel(*msg.Context)
+					}
 				})
 
 				bodyText, src, baseNotes := a.channels.cachedMessageMarkdown(ch, memberSig, msg)

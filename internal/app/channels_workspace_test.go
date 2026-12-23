@@ -388,3 +388,46 @@ func TestChannelWorkspaceKeepsScroll(tst *testing.T) {
 		tst.Fatalf("history search did not refresh in place: %v -> %v", y, pos(search))
 	}
 }
+
+func TestChannelContextUsageAndThreshold(tst *testing.T) {
+	a, ch, _, mac := policyTestApp(tst, nil)
+	top := ch.Topics[0]
+	a.switchMode(workspace.Channels)
+	a.dockCollapsed = false
+	tt := ui.NewTester(a.View, 1440, 1160)
+	tt.Frame()
+	click := func(label string) {
+		tst.Helper()
+		if err := tt.Click(label); err != nil {
+			tst.Fatal(err)
+		}
+		tt.Frame()
+	}
+	click(t("频道设置", "Channel settings"))
+	click(t("频道协作设置", "Channel collaboration"))
+	click(t("自动压缩上下文", "Auto-compact context"))
+	click(t("超过 80%", "Above 80%"))
+	saved, err := a.channels.store.GetChannel(ch.ID)
+	if err != nil || saved.Collaboration.CompactPercent != 80 {
+		tst.Fatal("missing threshold", err)
+	}
+	drv := &stubChannelDriver{}
+	h := channels.NewHub(a.channels.store, drv, nil)
+	a.channels.hub = h
+	if _, err := h.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "测试", []string{mac.ID}, nil); err != nil {
+		tst.Fatal(err)
+	}
+	r := drv.turns[0]
+	h.RecordTurnContext(r.SessionKey, r.Attempt, &acp.TurnContext{Used: 8200, Size: 10000, AfterUsed: 2100, AfterSize: 10000, Compact: "compacted"})
+	h.OnTurnDone(context.Background(), ch.ID, top.ID, mac.ID, "完成")
+	a.refreshChannelsCache(ch.ID, top.ID)
+	tt.Frame()
+	if !tt.HasText(t("上下文 82% → 21%", "Context 82% → 21%")) {
+		tst.Fatal(tt.Texts())
+	}
+	click(t("自动压缩上下文", "Auto-compact context"))
+	click(t("关闭", "Off"))
+	if saved, err = a.channels.store.GetChannel(ch.ID); err != nil || saved.Collaboration.CompactPercent != 0 {
+		tst.Fatal("did not disable", err)
+	}
+}

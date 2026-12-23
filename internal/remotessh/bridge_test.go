@@ -167,6 +167,7 @@ func (f *fakeRemoteDaemon) serve(c *ipc.Client) {
 			f.emit(protocol.EventAgentStatus, acpservice.StatusEvent{
 				ChannelAttempt: p.ChannelAttempt,
 				ID:             p.ID,
+				Context:        &acp.TurnContext{Used: 81, Size: 100, Compact: "compacted", AfterUsed: 23, AfterSize: 100},
 				Status:         acpservice.StatusReady,
 			})
 			continue
@@ -308,7 +309,7 @@ func TestBridgeRemoteTurnMCPApprovalWorktreeAndReconnect(t *testing.T) {
 	svc.SetRemoteBridge(bridge)
 	defer svc.Close()
 
-	ch, err := svc.Store().CreateChannel(channels.Channel{ProjectKey: "demo", Name: "remote-ch"})
+	ch, err := svc.Store().CreateChannel(channels.Channel{ProjectKey: "demo", Name: "remote-ch", Collaboration: channels.Collaboration{CompactPercent: 80}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +333,7 @@ func TestBridgeRemoteTurnMCPApprovalWorktreeAndReconnect(t *testing.T) {
 	waitUntil(t, "first remote reply", func() bool {
 		msgs, _ := svc.Store().ListTopicMessages(topID, 20)
 		for _, m := range msgs {
-			if m.SenderType == channels.SenderMember && m.Status == channels.MessageDone && m.Text == "remote-start-reply" {
+			if m.SenderType == channels.SenderMember && m.Status == channels.MessageDone && m.Text == "remote-start-reply" && m.Context != nil && m.Context.AfterUsed == 23 {
 				return true
 			}
 		}
@@ -342,6 +343,9 @@ func TestBridgeRemoteTurnMCPApprovalWorktreeAndReconnect(t *testing.T) {
 	starts, prompts := fake.startCount, fake.promptCount
 	lastStart := fake.lastStart
 	fake.mu.Unlock()
+	if lastStart.CompactPercent != 80 {
+		t.Fatal("remote threshold missing", lastStart.CompactPercent)
+	}
 	if !lastStart.RemoteChannel {
 		t.Fatal("remote session must use owner MCP router")
 	}
@@ -349,6 +353,10 @@ func TestBridgeRemoteTurnMCPApprovalWorktreeAndReconnect(t *testing.T) {
 		t.Fatalf("expected 1 start and 0 prompts, got starts=%d prompts=%d", starts, prompts)
 	}
 
+	ch.Collaboration.CompactPercent = 90
+	if _, err := svc.Store().UpdateChannel(ch); err != nil {
+		t.Fatal(err)
+	}
 	// 2. Second turn reuses remote session via agent.prompt (no second agent.start).
 	if _, err := svc.Hub().SendUserMessageWithMentions(context.Background(), ch.ID, topID, "second", []string{mem.ID}, nil); err != nil {
 		t.Fatal(err)
@@ -364,7 +372,11 @@ func TestBridgeRemoteTurnMCPApprovalWorktreeAndReconnect(t *testing.T) {
 	})
 	fake.mu.Lock()
 	starts, prompts = fake.startCount, fake.promptCount
+	limit := fake.lastPrompt.CompactPercent
 	fake.mu.Unlock()
+	if limit != 90 {
+		t.Fatal("stale remote threshold", limit)
+	}
 	if starts != 1 || prompts != 1 {
 		t.Fatalf("expected 1 start and 1 prompt, got starts=%d prompts=%d", starts, prompts)
 	}

@@ -1665,6 +1665,20 @@ func (h *Hub) OnThoughtUpdate(channelID, topicID, memberID, text string) {
 	h.mu.Unlock()
 }
 
+// RecordTurnContext freezes the provider's window reading on this attempt.
+// A late status from a replaced session must never change a retried card.
+func (h *Hub) RecordTurnContext(key, attempt string, usage *acp.TurnContext) {
+	if usage == nil || usage.Size == 0 {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if m := h.live[key]; m != nil && m.activeMsgID != 0 && m.attempt == attempt {
+		snapshot := *usage
+		m.work.Context = &snapshot
+	}
+}
+
 // OnTurnDone completes a member's active turn inside topicID, saves its final
 // message, emits outbound adapter events, drains any queued self-triggers, and
 // routes @mentions to downstream members within MaxAutoHops.
@@ -1760,6 +1774,7 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 	}
 
 	doneMsg := Message{
+		Context:      work.Context,
 		TriggerID:    work.Trigger,
 		ID:           msgID,
 		ChannelID:    channelID,

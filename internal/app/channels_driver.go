@@ -1749,6 +1749,7 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 				"text":                req.Prompt,
 				"channel_attempt":     req.Attempt,
 				"channel_turn":        req.MessageID,
+				"compact_percent":     req.Channel.Collaboration.CompactPercent,
 				"attachments":         atts,
 				"member_auto_approve": req.Member.AutoApprove,
 			}
@@ -1835,6 +1836,7 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 			"prompt":          req.Prompt,
 			"channel_attempt": req.Attempt,
 			"channel_turn":    req.MessageID,
+			"compact_percent": req.Channel.Collaboration.CompactPercent,
 			"remote_channel":  req.Member.Remote != "",
 			"attachments":     atts,
 			"resume":          req.ResumeSessionID,
@@ -2332,6 +2334,7 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 			}
 			sess.lastError = turnErr
 			st.sessMu.Unlock()
+			st.hub.RecordTurnContext(id, head.Attempt, e.Context)
 			if turnErr != "" {
 				st.hub.FailAttempt(chID, topicID, memID, head.Attempt, turnErr)
 			} else {

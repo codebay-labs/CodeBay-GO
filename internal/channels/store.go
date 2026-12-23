@@ -1526,6 +1526,7 @@ func scanMessages(rows *sql.Rows) ([]Message, error) {
 				msg.TurnGroup = wt.Group
 				msg.WorkAction = wt.Action
 				msg.DurationMs = wt.Millis
+				msg.Context = wt.Context
 				msg.HasRequests = len(wt.Requests) > 0
 			}
 		}

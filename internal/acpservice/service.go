@@ -50,6 +50,7 @@ const (
 
 // StartParams is the body of agent.start.
 type StartParams struct {
+	CompactPercent int `json:"compact_percent,omitempty"`
 	// Kept on the wire for older executors. New executors infer ownership from the entry point.
 	RemoteChannel  bool   `json:"remote_channel,omitempty"`
 	ChannelAttempt string `json:"channel_attempt,omitempty"`
@@ -106,6 +107,7 @@ type Attachment struct {
 
 // PromptParams is the body of agent.prompt.
 type PromptParams struct {
+	CompactPercent int    `json:"compact_percent,omitempty"`
 	ChannelAttempt string `json:"channel_attempt,omitempty"`
 	ChannelTurn    int64  `json:"channel_turn,omitempty"`
 	// A surviving channel session must use the current member setting on reuse.
@@ -178,13 +180,14 @@ type SnapshotEvent struct {
 }
 
 type StatusEvent struct {
-	ChannelAttempt string `json:"channel_attempt,omitempty"`
-	ID             string `json:"id"`
-	Status         string `json:"status"`
-	Error          string `json:"error,omitempty"`
-	Title          string `json:"title,omitempty"`
-	SessionID      string `json:"session_id,omitempty"`
-	Agent          string `json:"agent,omitempty"`
+	Context        *acp.TurnContext `json:"context,omitempty"`
+	ChannelAttempt string           `json:"channel_attempt,omitempty"`
+	ID             string           `json:"id"`
+	Status         string           `json:"status"`
+	Error          string           `json:"error,omitempty"`
+	Title          string           `json:"title,omitempty"`
+	SessionID      string           `json:"session_id,omitempty"`
+	Agent          string           `json:"agent,omitempty"`
 }
 
 type RequestEvent struct {
@@ -385,7 +388,10 @@ type Session struct {
 	turnRemoved int
 	// turnUsage is the usage snapshot at the turn's start; the turn's own
 	// consumption is what grew past it.
-	turnUsage *acp.Usage
+	turnUsage   *acp.Usage
+	turnContext *acp.TurnContext
+	compacting  bool
+	retired     bool // A dead compacting client cannot accept another prompt.
 }
 
 // Service owns every ACP session in the daemon.
@@ -716,7 +722,7 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 		if cancelled {
 			return
 		}
-		if err := s.prompt(sess, PromptParams{ID: sess.id, ChannelAttempt: p.ChannelAttempt, ChannelTurn: p.ChannelTurn, Text: p.Prompt, Attachments: p.Attachments, TurnPolicies: p.TurnPolicies}); err != nil {
+		if err := s.prompt(sess, PromptParams{ID: sess.id, ChannelAttempt: p.ChannelAttempt, ChannelTurn: p.ChannelTurn, Text: p.Prompt, Attachments: p.Attachments, TurnPolicies: p.TurnPolicies, CompactPercent: p.CompactPercent}); err != nil {
 			s.fail(sess, err.Error())
 		}
 	}
@@ -724,7 +730,12 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 
 func (s *Service) onUpdate(sess *Session, u acp.Update) {
 	sess.mu.Lock()
-	if sess.closed {
+	if sess.closed || sess.retired {
+		sess.mu.Unlock()
+		return
+	}
+	// Maintenance output must not enter the channel transcript or trigger relay.
+	if sess.compacting && u.SessionUpdate != "usage_update" && u.SessionUpdate != "available_commands_update" {
 		sess.mu.Unlock()
 		return
 	}
@@ -1000,7 +1011,7 @@ func (s *Service) onPermission(ctx context.Context, sess *Session, req acp.Permi
 		return "", false
 	}
 	sess.mu.Lock()
-	if sess.closed {
+	if sess.closed || sess.compacting {
 		sess.mu.Unlock()
 		return "", false
 	}
@@ -1079,7 +1090,7 @@ func (s *Service) onElicitation(ctx context.Context, sess *Session, req acp.Elic
 	requestID := s.nextReq.Add(1)
 	pending := &pendingElicitation{expires: time.Now().Add(30 * time.Minute), id: requestID, request: req, answer: make(chan acp.ElicitationAnswer, 1)}
 	sess.mu.Lock()
-	if sess.closed {
+	if sess.closed || sess.compacting {
 		sess.mu.Unlock()
 		return acp.ElicitationAnswer{Action: "cancel"}
 	}
@@ -1136,6 +1147,15 @@ func (s *Service) onElicitation(ctx context.Context, sess *Session, req acp.Elic
 
 func (s *Service) onExit(sess *Session, code int, err error) {
 	sess.mu.Lock()
+	// A completed reply must survive a process exit during /compact.
+	if sess.compacting || sess.retired {
+		sess.retired = true
+		if sess.cancel != nil {
+			sess.cancel()
+		}
+		sess.mu.Unlock()
+		return
+	}
 	if sess.closed {
 		sess.mu.Unlock()
 		return
@@ -1241,7 +1261,7 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 		return errors.New("the message is empty")
 	}
 	sess.mu.Lock()
-	if sess.closed || sess.client == nil || sess.provider == "" {
+	if sess.closed || sess.retired || sess.client == nil || sess.provider == "" {
 		sess.mu.Unlock()
 		return errors.New("the agent is not ready")
 	}
@@ -1269,6 +1289,7 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 	sess.turnChanges = nil
 	sess.turnAdded, sess.turnRemoved = 0, 0
 	sess.turnUsage = sess.usage
+	sess.turnContext = nil
 
 	var names []string
 	var images []acp.Image
@@ -1331,6 +1352,8 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 		result, err := client.Prompt(context.Background(), sessionID, blocks)
 		sess.mu.Lock()
 		sess.stopIdleTimerLocked()
+		tokens, cost := sess.turnDelta()
+		sess.finishChannelContextLocked(p, err == nil && result.StopReason == "end_turn")
 		sess.turnPolicies = nil
 		closed := sess.closed
 		wasCancelling := sess.cancelling
@@ -1364,7 +1387,6 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 			s.drainQueue(sess)
 			return
 		}
-		_ = result
 		// Stamp the turn's end and consumption so the timeline can draw its
 		// footer: the last entry gets the end time, the answer the tokens.
 		sess.mu.Lock()
@@ -1394,7 +1416,6 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 				emitHintMeta = true
 			}
 		}
-		tokens, cost := sess.turnDelta()
 		changes := sess.timeline.CloseTurn(tokens, cost)
 		entries := make([]acp.Entry, len(changes))
 		cleanedIncluded := false
@@ -1813,7 +1834,7 @@ func (s *Service) cancelForSteer(sess *Session) {
 // atomically before the next turn starts. Errors are surfaced in the timeline.
 func (s *Service) applyPendingPermission(sess *Session) {
 	sess.mu.Lock()
-	if sess.closed || sess.pendingPerm == nil {
+	if sess.closed || sess.retired || sess.pendingPerm == nil {
 		sess.mu.Unlock()
 		return
 	}
@@ -2500,6 +2521,9 @@ func (s *Service) emitAttemptStatus(sess *Session, expected, message string) {
 	status := StatusEvent{ChannelAttempt: sess.channelAttempt,
 		ID: sess.id, Status: sess.status, Error: sess.err,
 		Title: sess.title, SessionID: sess.provider, Agent: sess.agent,
+	}
+	if sess.status == StatusReady {
+		status.Context = sess.turnContext
 	}
 	sess.mu.Unlock()
 	if message != "" {

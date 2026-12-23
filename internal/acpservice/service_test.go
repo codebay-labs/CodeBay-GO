@@ -119,6 +119,44 @@ func fakeAgent() {
 			}
 			send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
 		case "session/prompt":
+			if mode := os.Getenv("CODEBAY_FAKE_COMPACT"); mode != "" {
+				var req struct {
+					Prompt []acp.ContentBlock `json:"prompt"`
+				}
+				_ = json.Unmarshal(msg.Params, &req)
+				text := req.Prompt[0].Text
+				if f, err := os.OpenFile(os.Getenv("CODEBAY_FAKE_ACP_PROMPT_LOG"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600); err == nil {
+					_, _ = f.WriteString(text + "\n")
+					_ = f.Close()
+				}
+				update := func(u acp.Update) {
+					send(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": "s1", "update": u}})
+				}
+				if mode != "unsupported" {
+					update(acp.Update{SessionUpdate: "available_commands_update", Commands: []acp.Command{{Name: "compact"}}})
+				}
+				if text == "/compact" {
+					update(acp.Update{SessionUpdate: "agent_message_chunk", Content: json.RawMessage(`{"type":"text","text":"maintenance output"}`)})
+					if mode == "exit" {
+						return
+					}
+					if mode == "failure" {
+						send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32603, "message": "compact failed"}})
+						continue
+					}
+					if mode != "noAfter" {
+						update(acp.Update{SessionUpdate: "usage_update", Used: 20, Size: 100})
+					}
+				} else {
+					update(acp.Update{SessionUpdate: "agent_message_chunk", Content: json.RawMessage(`{"type":"text","text":"real reply"}`)})
+					if text != "silent" {
+						update(acp.Update{SessionUpdate: "usage_update", Used: 81, Size: 100})
+					}
+				}
+				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
+				continue
+			}
+
 			if log := os.Getenv("CODEBAY_FAKE_ACP_LOG"); log != "" {
 				if f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
 					_, _ = f.WriteString("session/prompt\n")

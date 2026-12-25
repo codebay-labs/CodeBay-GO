@@ -36,19 +36,15 @@ func TestChannelWorkspaceDock(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click(t("频道设置", "Channel settings")); err != nil {
-		tst.Fatal(err)
-	}
-	tt.Frame()
-	if err := tt.Click("频道协作设置"); err != nil {
-		tst.Fatal(err)
-	}
-	tt.Frame()
-	if err := tt.Click("协作模式"); err != nil {
+	if err := tt.Click("频道协作"); err != nil {
 		tst.Fatal(err)
 	}
 	tt.Frame()
 	if err := tt.Click("只接力一轮"); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("任务分派"); err != nil {
 		tst.Fatal(err)
 	}
 	tt.Frame()
@@ -60,18 +56,15 @@ func TestChannelWorkspaceDock(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	tt.Frame()
+	if err := tt.Click("共享与行为"); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
 	if err := tt.Click("切换共享文件"); err != nil {
 		tst.Fatal(err)
 	}
 	tt.Frame()
-	// Bring the advanced settings into view below the sharing controls.
-	row, ok := tt.Find("切换共享文件")
-	if !ok {
-		tst.Fatal("sharing control missing")
-	}
-	tt.Scroll(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2}, 0, 400)
-	tt.Frame()
-	if err := tt.Click("编辑频道约定"); err != nil {
+	if err := tt.Click("基础与协作"); err != nil {
 		tst.Fatal(err)
 	}
 	tt.Frame()
@@ -156,18 +149,19 @@ func TestChannelCustomRouteEditor(tst *testing.T) {
 		}
 		tt.Frame()
 	}
-	click("频道设置")
-	click("频道协作设置")
-	for _, label := range []string{"基础设置", "任务分派", "数据共享", "协作行为", "高级设置"} {
+	click("任务分派")
+	if !a.channels.chModalOpen || a.channels.chModalTab != 1 {
+		tst.Fatal("expected channel settings modal on routing tab")
+	}
+	for _, label := range []string{"基础与协作", "任务分派", "共享与行为", "飞书与规则"} {
 		if !tt.HasText(label) {
-			tst.Fatal("missing section", label)
+			tst.Fatal("missing tab", label)
 		}
 	}
 	click("添加任务类型")
-	dock := &a.channels.dock
-	dock.routeAddName = " Data   QA "
-	dock.routeKeywords = "Trace， JD、复查"
-	dock.routeDescription = "负责订单日志"
+	a.channels.chRouteAddName = " Data   QA "
+	a.channels.chRouteKeywords = "Trace， JD、复查"
+	a.channels.chRouteDescription = "负责订单日志"
 	tt.Frame()
 	click("保存类型")
 	got, err := a.channels.store.GetChannel(ch.ID)
@@ -179,13 +173,13 @@ func TestChannelCustomRouteEditor(tst *testing.T) {
 		tst.Fatal(route)
 	}
 	click("编辑任务类型 Data QA")
-	if dock.routeDescription != route.Description {
+	if a.channels.chRouteDescription != route.Description {
 		tst.Fatal("editing lost existing values")
 	}
-	dock.routeAddName = "开发任务"
+	a.channels.chRouteAddName = "开发任务"
 	tt.Frame()
 	click("保存类型")
-	if !dock.routeAddOpen || dock.routeError == "" {
+	if !a.channels.chRouteAddOpen || a.channels.chRouteError == "" {
 		tst.Fatal("duplicate task was accepted")
 	}
 }
@@ -203,17 +197,15 @@ func TestChannelDockTopicCard(tst *testing.T) {
 		}
 		tt.Frame()
 	}
-	if tt.HasText("执行规则") || tt.HasText("频道协作设置") {
-		tst.Fatal("settings should be collapsed")
+	if tt.HasText("自动接力上限") || tt.HasText("共享文件") {
+		tst.Fatal("inline settings controls should not clutter the dock")
 	}
-	click("频道设置")
-	if !tt.HasText("执行规则") || !tt.HasText("频道协作设置") {
-		tst.Fatal("settings did not open")
+	click("频道协作")
+	if !a.channels.chModalOpen || a.channels.chModalTab != 0 {
+		tst.Fatal("settings modal did not open on general tab")
 	}
-	click("频道设置")
-	if tt.HasText("执行规则") {
-		tst.Fatal("rules still visible")
-	}
+	a.channels.chModalOpen = false
+	tt.Frame()
 	click("暂停接力")
 	if !tt.HasText("接力已暂停") || !a.channels.hub.IsTopicPaused(ch.Topics[0].ID) {
 		tst.Fatal("pause not reflected", tt.Texts())
@@ -389,6 +381,23 @@ func TestChannelWorkspaceKeepsScroll(tst *testing.T) {
 	}
 }
 
+func TestChannelDurationFormat(tst *testing.T) {
+	cases := []struct {
+		ms   int64
+		want string
+	}{
+		{420, "420ms"},
+		{8700, "8.7s"},
+		{832000, "13m52s"},
+		{3900000, "1h05m"},
+	}
+	for _, tc := range cases {
+		if got := channelDuration(tc.ms); got != tc.want {
+			tst.Fatalf("channelDuration(%d) = %q, want %q", tc.ms, got, tc.want)
+		}
+	}
+}
+
 func TestChannelContextUsageAndThreshold(tst *testing.T) {
 	a, ch, _, mac := policyTestApp(tst, nil)
 	top := ch.Topics[0]
@@ -403,13 +412,20 @@ func TestChannelContextUsageAndThreshold(tst *testing.T) {
 		}
 		tt.Frame()
 	}
-	click(t("频道设置", "Channel settings"))
-	click(t("频道协作设置", "Channel collaboration"))
+	// Channel-level collaboration settings must no longer expose auto-compaction.
+	click(t("频道协作", "Collaboration"))
+	if tt.HasText(t("自动压缩上下文", "Auto-compact context")) {
+		tst.Fatalf("channel settings modal should not show auto-compact; texts = %v", tt.Texts())
+	}
+	a.channels.chModalOpen = false
+	tt.Frame()
+	// Open member details and set per-member auto-compaction threshold.
+	click(t("查看成员 ", "View member ") + mac.Label())
 	click(t("自动压缩上下文", "Auto-compact context"))
 	click(t("超过 80%", "Above 80%"))
-	saved, err := a.channels.store.GetChannel(ch.ID)
-	if err != nil || saved.Collaboration.CompactPercent != 80 {
-		tst.Fatal("missing threshold", err)
+	saved, err := a.channels.store.GetMember(mac.ID)
+	if err != nil || saved.CompactPercent != 80 {
+		tst.Fatalf("missing member threshold: %+v err=%v", saved, err)
 	}
 	drv := &stubChannelDriver{}
 	h := channels.NewHub(a.channels.store, drv, nil)
@@ -422,12 +438,24 @@ func TestChannelContextUsageAndThreshold(tst *testing.T) {
 	h.OnTurnDone(context.Background(), ch.ID, top.ID, mac.ID, "完成")
 	a.refreshChannelsCache(ch.ID, top.ID)
 	tt.Frame()
-	if !tt.HasText(t("上下文 82% → 21%", "Context 82% → 21%")) {
-		tst.Fatal(tt.Texts())
+	if !tt.HasText("21%") {
+		tst.Fatalf("expected compacted percentage '21%%'; texts = %v", tt.Texts())
+	}
+	if tt.HasText(t("上下文 82%", "Context 82%")) {
+		tst.Fatalf("old verbose context text should be gone; texts = %v", tt.Texts())
 	}
 	click(t("自动压缩上下文", "Auto-compact context"))
 	click(t("关闭", "Off"))
-	if saved, err = a.channels.store.GetChannel(ch.ID); err != nil || saved.Collaboration.CompactPercent != 0 {
-		tst.Fatal("did not disable", err)
+	if saved, err = a.channels.store.GetMember(mac.ID); err != nil || saved.CompactPercent != 0 {
+		tst.Fatalf("did not disable member threshold: %+v err=%v", saved, err)
+	}
+	// Member edit modal must reflect and persist CompactPercent as well.
+	a.openEditMemberModal(saved)
+	a.channels.memModalCompactPercent = 75
+	if !a.commitMemberModal() {
+		tst.Fatalf("commitMemberModal failed: %s", a.channels.memModalErr)
+	}
+	if saved, err = a.channels.store.GetMember(mac.ID); err != nil || saved.CompactPercent != 75 {
+		tst.Fatalf("edit modal did not save CompactPercent=75: %+v err=%v", saved, err)
 	}
 }

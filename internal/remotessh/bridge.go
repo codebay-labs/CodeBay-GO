@@ -592,7 +592,7 @@ func (b *Bridge) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 			Attachments:       atts,
 			MemberAutoApprove: &auto,
 			TurnPolicies:      turnPolicies,
-			CompactPercent:    req.Channel.Collaboration.CompactPercent,
+			CompactPercent:    req.Member.CompactPercent,
 		}
 		if err := link.callRPC(protocol.MethodAgentPrompt, promptParams, nil); err == nil {
 			b.mu.Lock()
@@ -650,7 +650,7 @@ func (b *Bridge) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 		ThoughtLevel:   req.Member.ThoughtLevel,
 		Policies:       channels.MemberEffectivePolicies(req.Channel, req.Member),
 		TurnPolicies:   turnPolicies,
-		CompactPercent: req.Channel.Collaboration.CompactPercent,
+		CompactPercent: req.Member.CompactPercent,
 		PolicyHost:     host,
 		Version:        "1",
 	}

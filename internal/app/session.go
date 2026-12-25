@@ -170,6 +170,7 @@ type Tab struct {
 	// agentProcessCollapsed marks blocks already auto-closed at their conclusion.
 	agentProcessOpen      map[int]*bool
 	agentProcessCollapsed map[int]bool
+	agentPhaseOpen        map[string]*bool
 
 	term     *terminal.Terminal
 	exited   bool

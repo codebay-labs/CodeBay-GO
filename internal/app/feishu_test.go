@@ -238,13 +238,12 @@ func TestFeishuNativeChannelDockSync(t *testing.T) {
 	}
 	a.selectTopic(ch.ID, ch.Topics[0].ID)
 	a.channels.dock.topicID = ch.Topics[0].ID
-	a.channels.dock.settingsOpen = true
-	a.channels.dock.feishuOpen = true
 	cur.Channels = []feishuChannelInfo{{ID: ch.ID, Name: ch.Name, Project: ch.ProjectKey}}
 	a.feishuState().view.Channels = cur.Channels
 	a.feishuState().loaded = true
+	a.openEditChannelModalTab(ch, 3)
 
-	tt := ui.NewTester(bindTestView(a, func() { a.channelsDock() }), 360, 1400)
+	tt := ui.NewTester(bindTestView(a, func() { a.channelsModals() }), 720, 900)
 	tt.Frame()
 	if err := tt.Click("生成绑定码"); err != nil {
 		t.Fatal(err)
@@ -256,6 +255,8 @@ func TestFeishuNativeChannelDockSync(t *testing.T) {
 	}
 	waitForCondition(t, tt, func() bool { return tt.HasText("保存频道配置") && tt.HasText("oc_123") }, "bound channel controls")
 
+	tt.Scroll(ui.Point{X: 360, Y: 450}, 0, 600)
+	tt.Frame()
 	if err := tt.Click("保存频道配置"); err != nil {
 		t.Fatal(err)
 	}

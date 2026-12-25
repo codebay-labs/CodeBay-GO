@@ -33,19 +33,7 @@ func (a *App) openCreateChannelModal(projectKey string) {
 }
 
 func (a *App) openEditChannelModal(ch channels.Channel) {
-	a.ensureChannelsLoaded()
-	st := a.channels
-	st.chModalOpen = true
-	st.chModalEditID = ch.ID
-	st.chModalProject = ch.ProjectKey
-	st.chModalCollab = ch.Collaboration
-	st.chModalCollab.Instructions = ch.EffectiveInstructions()
-	st.chModalName = ch.Name
-	st.chModalDesc = ""
-	st.chModalLeadID = ch.LeadMemberID
-	st.chModalMaxHops = strconv.Itoa(ch.EffectiveMaxAutoHops())
-	st.chModalIsolation = ch.IsolationMode
-	st.chModalErr = ""
+	a.openEditChannelModalTab(ch, 0)
 }
 
 func (a *App) openCreateTopicModal(channelID string) {
@@ -109,6 +97,7 @@ func (a *App) openAddMemberModal(channelID string) {
 	st.resetMemberPreferences(channels.SkillAuto)
 	st.memModalSkills = ""
 	st.memModalAutoApprove = false
+	st.memModalCompactPercent = 0
 	st.memModalEnabled = true
 	st.memModalProjectPopover = false
 	st.memModalErr = ""
@@ -157,6 +146,7 @@ func (a *App) openEditMemberModal(m channels.Member) {
 	st.resetMemberPreferences(m.EffectiveSkillMode())
 	st.memModalSkills = strings.Join(m.Skills, ", ")
 	st.memModalAutoApprove = m.AutoApprove
+	st.memModalCompactPercent = m.CompactPercent
 	st.memModalEnabled = m.Enabled
 	st.memModalProjectPopover = false
 	st.memModalErr = ""
@@ -203,6 +193,7 @@ func (a *App) channelsModals() {
 	a.channelEditDialog()
 	type modalKey struct {
 		channel, topic, member                                                                         bool
+		channelEditID                                                                                  string
 		deleteChannel, deleteTopic, channelError, topicError, memberError, agent, model, thought, mode string
 		skills, remote, workDir, handle, display, avatar, reuseNotice, profileID                       string
 		topicKind                                                                                      channels.TopicKind
@@ -210,6 +201,7 @@ func (a *App) channelsModals() {
 		kind                                                                                           channels.MemberKind
 		role                                                                                           channels.RoleKind
 		avatarLoading, skillsOpen, advanced, loading, enabled, autoApprove                             bool
+		compactPercent                                                                                 int
 		skillsLoading                                                                                  bool
 		skillsErr, skillsHost, agentsErr, agentsHost, agentNotice                                      string
 		agentInstalls                                                                                  string
@@ -227,6 +219,7 @@ func (a *App) channelsModals() {
 		}
 		return modalKey{
 			channel: st.chModalOpen, topic: st.topicModalOpen, member: st.memModalOpen,
+			channelEditID: st.chModalEditID,
 			deleteChannel: st.confirmDeleteID, deleteTopic: st.confirmDeleteTopicID,
 			channelError: st.chModalErr, topicError: st.topicModalErr, memberError: st.memModalErr,
 			agent: st.memModalAgent, model: st.memModalModel, thought: st.memModalThought, mode: st.memModalMode, skills: st.memModalSkills,
@@ -234,7 +227,7 @@ func (a *App) channelsModals() {
 			topicKind: st.topicModalKind, reuseNotice: st.memModalReuseNotice, profileID: st.memModalProfileID,
 			tab: st.memModalTab, kind: st.memModalKind, role: st.memModalRoleKind,
 			skillsOpen: st.memSkillsOpen, advanced: st.memAdvancedOpen, loading: st.memModalAgentsLoading,
-			enabled: st.memModalEnabled, autoApprove: st.memModalAutoApprove,
+			enabled: st.memModalEnabled, autoApprove: st.memModalAutoApprove, compactPercent: st.memModalCompactPercent,
 			skillsLoading: st.memModalSkillsLoading, skillsErr: st.memModalSkillsErr, skillsHost: st.memModalSkillsHost,
 			agentsErr: st.memModalAgentsErr, agentsHost: st.memModalAgentsHost, agentNotice: st.memModalAgentNotice,
 			agentInstalls: installs.String(), skillMode: st.memSkillMode,
@@ -252,82 +245,89 @@ func (a *App) channelsModalContent() {
 	// 1. Create / Edit Channel Modal.
 	if st.chModalOpen {
 		open := ui.NewSignal(true)
-		ui.Dialog(open, func(panel ui.Element) {
-			title := t("新建项目频道", "New Project Channel")
-			if st.chModalEditID != "" {
-				title = t("编辑频道设置", "Edit Channel")
-			}
-			ui.Column().Style(s.Width(460), s.Gap(10)).Children(func() {
-				ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
-
-				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-					ui.Text(t("所属项目分组", "Project group")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
-					ui.TextInput(bindUI(&st.chModalProject)).Placeholder(t("例如：CodeBay-GO", "e.g. CodeBay-GO")).Style(s.Width(s.Fill))
-					if len(a.projectList) > 0 {
-						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
-							seen := map[string]bool{}
-							for _, pr := range a.projectList {
-								if seen[pr.Name] {
-									continue
-								}
-								seen[pr.Name] = true
-								name := pr.Name
-								chip := ui.ButtonBase().Key("ch-pick-proj:"+name).Style(s.Height(20), s.Padding(0, 7), s.Radius(5), s.Background(p.Chip)).Label(name)
-								chip.Style(s.Hover(s.Background(p.ChipHover)))
-								chip.Children(func() {
-									ui.Text(name).Style(s.FontSize(10), s.TextColor(p.Muted))
-								})
-								chip.OnClick(func() {
-									st.chModalProject = name
-								})
-							}
-						})
-					}
-				})
-
-				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-					ui.Text(t("频道名称", "Channel name")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
-					ui.TextInput(bindUI(&st.chModalName)).Placeholder(t("例如：客伴开发、主开发群", "e.g. main-dev")).AutoFocus().Style(s.Width(s.Fill))
-				})
-
-				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-					ui.Text(t("最大自动接力轮次（1–20，防死循环）", "Max auto-relay hops (1–20)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
-					ui.TextInput(bindUI(&st.chModalMaxHops)).Style(s.Width(s.Fill))
-				})
-
-				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-					ui.Text(t("频道说明与协作约定（可选）", "Channel description & instructions (optional)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
-					ui.TextArea(bindUI(&st.chModalCollab.Instructions)).Placeholder(t("例如：远端负责写代码，本机编译验证；先核实日志，汇报区分事实与推测。", "e.g. Remote edits code, local builds; check logs first and separate facts from hypotheses.")).Style(s.Height(76), s.Width(s.Fill), s.FontSize(12))
-					ui.Text(t("所有成员共用。负责人和接力方式可在频道设置中调整。", "Shared by all members. Set owners and relay behavior in channel settings.")).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.Width(s.Fill))
-				})
-				if st.chModalErr != "" {
-					ui.Text(st.chModalErr).Style(s.FontSize(11), s.TextColor(p.Red))
+		if st.chModalEditID != "" {
+			ui.DialogBase(open, func(backdrop, panel ui.Element) {
+				backdrop.Style(s.Background(s.RGBA(15, 23, 42, 0.38)))
+				panel.Style(s.Padding(0), s.Radius(14), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Edge), s.Shadow(s.BoxShadow{X: 0, Y: 20, Blur: 50, Spread: 0, Color: s.RGBA(0, 0, 0, 0.28)}), s.Overflow(s.Clip))
+				a.channelSettingsModal(open, panel)
+			})
+			ui.Watch(open.Get, func(shown, _ bool) {
+				if shown {
+					return
 				}
+				st.chModalOpen = false
+				st.chRouteAddOpen = false
+			})
+		} else {
+			ui.Dialog(open, func(panel ui.Element) {
+				ui.Column().Style(s.Width(460), s.Gap(10)).Children(func() {
+					ui.Text(t("新建项目频道", "New Project Channel")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
 
-				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End)).Children(func() {
-					ui.Button(t("取消", "Cancel")).OnClick(func() {
-						st.chModalOpen = false
-						open.Set(false)
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						ui.Text(t("所属项目分组", "Project group")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+						ui.TextInput(bindUI(&st.chModalProject)).Placeholder(t("例如：CodeBay-GO", "e.g. CodeBay-GO")).Style(s.Width(s.Fill))
+						if len(a.projectList) > 0 {
+							ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
+								seen := map[string]bool{}
+								for _, pr := range a.projectList {
+									if seen[pr.Name] {
+										continue
+									}
+									seen[pr.Name] = true
+									name := pr.Name
+									chip := ui.ButtonBase().Key("ch-pick-proj:"+name).Style(s.Height(20), s.Padding(0, 7), s.Radius(5), s.Background(p.Chip)).Label(name)
+									chip.Style(s.Hover(s.Background(p.ChipHover)))
+									chip.Children(func() {
+										ui.Text(name).Style(s.FontSize(10), s.TextColor(p.Muted))
+									})
+									chip.OnClick(func() {
+										st.chModalProject = name
+									})
+								}
+							})
+						}
 					})
-					saveLabel := t("创建频道", "Create")
-					if st.chModalEditID != "" {
-						saveLabel = t("保存", "Save")
+
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						ui.Text(t("频道名称", "Channel name")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+						ui.TextInput(bindUI(&st.chModalName)).Placeholder(t("例如：客伴开发、主开发群", "e.g. main-dev")).AutoFocus().Style(s.Width(s.Fill))
+					})
+
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						ui.Text(t("最大自动接力轮次（1–20，防死循环）", "Max auto-relay hops (1–20)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+						ui.TextInput(bindUI(&st.chModalMaxHops)).Style(s.Width(s.Fill))
+					})
+
+					ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+						ui.Text(t("频道说明与协作约定（可选）", "Channel description & instructions (optional)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+						ui.TextArea(bindUI(&st.chModalCollab.Instructions)).Placeholder(t("例如：远端负责写代码，本机编译验证；先核实日志，汇报区分事实与推测。", "e.g. Remote edits code, local builds; check logs first and separate facts from hypotheses.")).Style(s.Height(76), s.Width(s.Fill), s.FontSize(12))
+						ui.Text(t("所有成员共用。负责人和接力方式可在频道设置中调整。", "Shared by all members. Set owners and relay behavior in channel settings.")).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.Width(s.Fill))
+					})
+					if st.chModalErr != "" {
+						ui.Text(st.chModalErr).Style(s.FontSize(11), s.TextColor(p.Red))
 					}
-					ui.PrimaryButton(saveLabel).OnClick(func() {
-						if a.commitChannelModal() {
+
+					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End)).Children(func() {
+						ui.Button(t("取消", "Cancel")).OnClick(func() {
 							st.chModalOpen = false
 							open.Set(false)
-						}
+						})
+						ui.PrimaryButton(t("创建频道", "Create")).OnClick(func() {
+							if a.commitChannelModal() {
+								st.chModalOpen = false
+								open.Set(false)
+							}
+						})
 					})
 				})
 			})
-		})
-		ui.Watch(open.Get, func(shown, _ bool) {
-			if shown {
-				return
-			}
-			st.chModalOpen = false
-		})
+			ui.Watch(open.Get, func(shown, _ bool) {
+				if shown {
+					return
+				}
+				st.chModalOpen = false
+			})
+		}
 	}
 
 	// 2. Create / Edit Topic Modal.
@@ -558,16 +558,16 @@ func (a *App) commitChannelModal() bool {
 		return true
 	}
 
-	if _, err := st.store.UpdateChannel(channels.Channel{
-		ID:            st.chModalEditID,
-		ProjectKey:    projectKey,
-		Name:          name,
-		Description:   "",
-		LeadMemberID:  st.chModalLeadID,
-		MaxAutoHops:   hops,
-		IsolationMode: st.chModalIsolation,
-		Collaboration: st.chModalCollab,
-	}); err != nil {
+	existing, err := st.store.GetChannel(st.chModalEditID)
+	if err != nil {
+		st.chModalErr = err.Error()
+		return false
+	}
+	existing.ProjectKey = projectKey
+	existing.Name = name
+	existing.Description = ""
+	existing.Collaboration.Instructions = st.chModalCollab.Instructions
+	if _, err := st.store.UpdateChannel(existing); err != nil {
 		st.chModalErr = err.Error()
 		return false
 	}
@@ -791,6 +791,7 @@ func (a *App) commitMemberModal() bool {
 		Skills:         skills,
 		ProfileID:      st.memModalProfileID,
 		AutoApprove:    st.memModalAutoApprove,
+		CompactPercent: st.memModalCompactPercent,
 		Enabled:        st.memModalEnabled,
 	}
 	if mem.ProfileID != "" {

@@ -175,8 +175,18 @@ type channelsState struct {
 	refocus              bool
 	expandedTools        map[int64]bool
 	expandedToolItems    map[string]bool
+	expandedToolPhases   map[string]bool
 	toolScrolls          map[int64]*ui.ScrollState
 	expandedCodeBlocks   map[string]bool // msgID:blockIndex -> code block fully expanded
+	findOpen             bool
+	findQuery            string
+	findLastQuery        string
+	findTopicID          string
+	findMatches          []int64
+	findIdx              int
+	findFocusSeq         uint64
+	findHighlight        bool
+	findCacheRev         uint64
 	loaded               bool
 
 	actMu   sync.Mutex
@@ -233,16 +243,24 @@ type channelsState struct {
 	pendingDeltas    map[string]channels.ChangeEvent
 
 	// Create / Edit channel modal.
-	chModalOpen      bool
-	chModalEditID    string
-	chModalProject   string
-	chModalName      string
-	chModalDesc      string
-	chModalLeadID    string
-	chModalMaxHops   string
-	chModalIsolation channels.IsolationMode
-	chModalCollab    channels.Collaboration
-	chModalErr       string
+	chModalOpen        bool
+	chModalEditID      string
+	chModalTab         int
+	chModalScroll      map[int]*ui.ScrollState
+	chModalProject     string
+	chModalName        string
+	chModalDesc        string
+	chModalLeadID      string
+	chModalMaxHops     string
+	chModalIsolation   channels.IsolationMode
+	chModalCollab      channels.Collaboration
+	chModalErr         string
+	chRouteAddOpen     bool
+	chRouteAddName     string
+	chRouteDescription string
+	chRouteKeywords    string
+	chRouteError       string
+	chRouteEditing     int
 
 	// Create / Edit topic modal.
 	topicModalOpen      bool
@@ -284,6 +302,7 @@ type channelsState struct {
 	memSkillsOpen, memAdvancedOpen bool
 	memSkillSearch                 string
 	memModalAutoApprove            bool
+	memModalCompactPercent         int
 	memModalEnabled                bool
 	memModalProjectPopover         bool
 	memModalErr                    string
@@ -1104,7 +1123,7 @@ func channelToolsSig(tools []channels.ToolSummary) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d|", len(tools))
 	for _, tl := range tools {
-		fmt.Fprintf(&b, "%s:%s:%s:%d:%d:%d|", tl.CallID, tl.Name, tl.Status, len(tl.Output), tl.StartedMs, tl.EndedMs)
+		fmt.Fprintf(&b, "%s:%s:%s:%d:%d:%d:%d:%d|", tl.CallID, tl.Name, tl.Status, len(tl.Output), tl.StartedMs, tl.EndedMs, tl.PhaseIdx, len(tl.Phase))
 	}
 	return b.String()
 }
@@ -1315,6 +1334,7 @@ func (a *App) startNewTopicDraft(channelID string) {
 	st.notePopKind = ""
 	st.postPopMsgID = 0
 	st.highlightMsgID = 0
+	st.clearChannelFind()
 	st.refocus = true
 	a.refreshChannelsCache(channelID, "")
 }
@@ -1357,6 +1377,7 @@ func (a *App) selectChannel(channelID string) {
 	a.channels.notePopKind = ""
 	a.channels.postPopMsgID = 0
 	a.channels.highlightMsgID = 0
+	a.channels.clearChannelFind()
 	a.channels.history = channelHistory{}
 	a.channels.scrollTarget = 0
 	a.refreshChannelsCache(channelID, a.channels.activeTopicID)
@@ -1381,6 +1402,7 @@ func (a *App) selectTopic(channelID, topicID string) {
 	a.channels.notePopKind = ""
 	a.channels.postPopMsgID = 0
 	a.channels.highlightMsgID = 0
+	a.channels.clearChannelFind()
 	a.channels.history = channelHistory{}
 	a.channels.scrollTarget = 0
 	a.refreshChannelsCache(channelID, topicID)
@@ -1749,7 +1771,7 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 				"text":                req.Prompt,
 				"channel_attempt":     req.Attempt,
 				"channel_turn":        req.MessageID,
-				"compact_percent":     req.Channel.Collaboration.CompactPercent,
+				"compact_percent":     req.Member.CompactPercent,
 				"attachments":         atts,
 				"member_auto_approve": req.Member.AutoApprove,
 			}
@@ -1836,7 +1858,7 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 			"prompt":          req.Prompt,
 			"channel_attempt": req.Attempt,
 			"channel_turn":    req.MessageID,
-			"compact_percent": req.Channel.Collaboration.CompactPercent,
+			"compact_percent": req.Member.CompactPercent,
 			"remote_channel":  req.Member.Remote != "",
 			"attachments":     atts,
 			"resume":          req.ResumeSessionID,
@@ -2178,7 +2200,7 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 		} else if e.Index >= sess.turnBase && (e.Entry.Kind == acp.EntryAgent || e.Entry.Kind == acp.EntryTool) {
 			sess.turnRunning = true
 		}
-		text := collectTurnAgentText(sess.entries, sess.turnBase)
+		text := channels.ExtractTurnText(sess.entries, sess.turnBase, false)
 		var toolUpdate *channels.ToolSummary
 		var planUpdate []acp.PlanItem
 		var thoughtUpdate string
@@ -2209,6 +2231,7 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 			if len(output) > 32*1024 {
 				output = output[len(output)-32*1024:]
 			}
+			phaseIdx, phaseText := channels.ExtractToolPhase(sess.entries, sess.turnBase, e.Index)
 			toolUpdate = &channels.ToolSummary{
 				CallID:    tool.ID,
 				Name:      name,
@@ -2217,6 +2240,8 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 				Detail:    detail,
 				Command:   cmd,
 				Output:    output,
+				PhaseIdx:  phaseIdx,
+				Phase:     phaseText,
 				StartedMs: tool.StartedMs,
 				EndedMs:   tool.EndedMs,
 			}
@@ -2231,8 +2256,8 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 		}
 		if toolUpdate != nil {
 			st.hub.OnToolUpdate(chID, topicID, memID, *toolUpdate)
-		}
-		if e.Entry.Kind == acp.EntryAgent && text != "" {
+			st.hub.OnStreamText(chID, topicID, memID, text, true)
+		} else if e.Entry.Kind == acp.EntryAgent && text != "" {
 			st.hub.OnStreamText(chID, topicID, memID, text, true)
 		}
 
@@ -2249,7 +2274,7 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 		isAgent := e.Index >= sess.turnBase && e.Index < len(sess.entries) && sess.entries[e.Index].Kind == acp.EntryAgent
 		isThought := e.Index >= sess.turnBase && e.Index < len(sess.entries) && sess.entries[e.Index].Kind == acp.EntryThought
 		if isAgent {
-			text = collectTurnAgentText(sess.entries, sess.turnBase)
+			text = channels.ExtractTurnText(sess.entries, sess.turnBase, false)
 		}
 		if isThought {
 			thought = strings.TrimSpace(sess.entries[e.Index].Text)
@@ -2320,7 +2345,7 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 			sess.requestPending = 0
 			sess.elicit = nil
 			sess.elicitPending = 0
-			finalText := collectTurnAgentText(sess.entries, sess.turnBase)
+			finalText := channels.ExtractTurnText(sess.entries, sess.turnBase, true)
 			var tokens uint64
 			var cost *acp.Cost
 			for i := max(0, sess.turnBase); i < len(sess.entries); i++ {
@@ -2490,21 +2515,6 @@ func (sess *channelMemberSession) markExited(e acpservice.ExitEvent) {
 	sess.requestPending, sess.elicitPending = 0, 0
 }
 
-func collectTurnAgentText(entries []acp.Entry, turnBase int) string {
-	if turnBase < 0 {
-		turnBase = 0
-	}
-	var parts []string
-	for i := turnBase; i < len(entries); i++ {
-		if entries[i].Kind == acp.EntryAgent {
-			if s := strings.TrimSpace(entries[i].Text); s != "" {
-				parts = append(parts, s)
-			}
-		}
-	}
-	return strings.Join(parts, "\n\n")
-}
-
 func collectTurnErrorText(entries []acp.Entry, turnBase int) string {
 	if turnBase < 0 {
 		turnBase = 0
@@ -2569,6 +2579,34 @@ func (a *App) channelSetMemberAutoApprove(chID string, m channels.Member, enable
 		return
 	}
 	a.pushMemberSettings(old, updated)
+	a.refreshChannelsCache(chID, st.activeTopicID)
+}
+
+// channelSetMemberCompactPercent persists a member's auto-compaction threshold
+// and records a local profile override when the member is linked to a profile.
+func (a *App) channelSetMemberCompactPercent(chID string, m channels.Member, percent int) {
+	st := a.channels
+	if st == nil || st.store == nil {
+		return
+	}
+	percent = channels.NormalizeCompactPercent(percent)
+	cur := m
+	if fresh, err := st.store.GetMember(m.ID); err == nil {
+		cur = fresh
+	}
+	if cur.CompactPercent == percent {
+		return
+	}
+	cur.CompactPercent = percent
+	if cur.ProfileID != "" {
+		if prof, err := st.store.GetMemberProfile(cur.ProfileID); err == nil {
+			cur.ProfileOverrides = channels.ComputeProfileOverrides(cur, prof)
+		}
+	}
+	if _, _, err := st.store.UpdateMember(cur); err != nil {
+		a.err = err.Error()
+		return
+	}
 	a.refreshChannelsCache(chID, st.activeTopicID)
 }
 

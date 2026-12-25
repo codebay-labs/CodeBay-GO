@@ -309,17 +309,18 @@ func TestBridgeRemoteTurnMCPApprovalWorktreeAndReconnect(t *testing.T) {
 	svc.SetRemoteBridge(bridge)
 	defer svc.Close()
 
-	ch, err := svc.Store().CreateChannel(channels.Channel{ProjectKey: "demo", Name: "remote-ch", Collaboration: channels.Collaboration{CompactPercent: 80}})
+	ch, err := svc.Store().CreateChannel(channels.Channel{ProjectKey: "demo", Name: "remote-ch"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	mem, err := svc.Store().AddMember(channels.Member{
-		ChannelID: ch.ID,
-		Handle:    "linux",
-		AgentKind: "codex",
-		Remote:    "devbox",
-		WorkDir:   "/srv/app",
-		Enabled:   true,
+		ChannelID:      ch.ID,
+		Handle:         "linux",
+		AgentKind:      "codex",
+		Remote:         "devbox",
+		WorkDir:        "/srv/app",
+		CompactPercent: 80,
+		Enabled:        true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -353,8 +354,8 @@ func TestBridgeRemoteTurnMCPApprovalWorktreeAndReconnect(t *testing.T) {
 		t.Fatalf("expected 1 start and 0 prompts, got starts=%d prompts=%d", starts, prompts)
 	}
 
-	ch.Collaboration.CompactPercent = 90
-	if _, err := svc.Store().UpdateChannel(ch); err != nil {
+	mem.CompactPercent = 90
+	if _, _, err := svc.Store().UpdateMember(mem); err != nil {
 		t.Fatal(err)
 	}
 	// 2. Second turn reuses remote session via agent.prompt (no second agent.start).

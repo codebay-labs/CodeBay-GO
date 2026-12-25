@@ -647,13 +647,14 @@ type channelListEntry struct {
 	dark        bool
 	// Non-streaming rows include content/disclosure fields so state toggles
 	// rebuild that row; streaming rows keep these zeroed so ui.List keeps them mounted.
-	text       string
-	imagesSig  string
-	errText    string
-	durationMs int64
-	toolsState string
-	notesSig   string
-	codeExpand string
+	text          string
+	imagesSig     string
+	errText       string
+	durationMs    int64
+	toolsState    string
+	toolsExpanded bool
+	notesSig      string
+	codeExpand    string
 }
 
 func (a *App) currentChannelShellKey() channelTimelineShellKey {
@@ -746,6 +747,7 @@ func (a *App) buildChannelListEntries(ch channels.Channel, top channels.Topic, r
 			ent.errText = msg.Error
 			ent.durationMs = msg.DurationMs
 			ent.toolsState = channelToolsSig(msg.Tools)
+			ent.toolsExpanded = st.expandedTools[msg.ID]
 			ent.notesSig = channelRowNotesSig(ch, st, memberSig, row)
 			ent.codeExpand = channelCodeExpandSig(st.expandedCodeBlocks, msg.ID)
 		}
@@ -854,113 +856,116 @@ func (a *App) channelTimeline() {
 		if p.Dark {
 			chatBg = p.Canvas
 		}
-		// The chat's place lives in the app as a virtualized ListState so only
-		// visible rows build/lay out per frame (keeping sidebar resize smooth
-		// even with hundreds of messages), while FollowEnd keeps the newest
-		// message in view across mode switches.
-		if len(msgs) == 0 {
-			ui.ScrollView().Key("ch-empty:"+top.ID).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Background(chatBg), style.Padding(16, 18), style.Gap(agentGap)).Children(func() {
-				draftMode := isDraftTopicID(top.ID)
-				kindLabel, kindTint := topicKindMeta(top.Kind, p)
-				ui.Column().Style(style.Width(style.Fill), style.Padding(36, 16), style.Gap(8), style.Align(style.Center)).Children(func() {
-					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						if draftMode {
-							if svg := Chrome("sparkles"); svg != nil {
-								ui.Icon(svg).Style(style.Width(18), style.Height(18), style.TextColor(p.Brand))
-							}
-							ui.Text(t("发起新话题", "Start a new topic")).Style(style.FontSize(15), style.FontWeight(style.Bold), style.TextColor(p.Ink))
-						} else {
-							ui.Row().Style(style.Height(20), style.Padding(0, 7), style.Radius(5), style.Background(hexaAlpha(kindTint, 0.14)), style.Align(style.Center)).Children(func() {
-								ui.Text(kindLabel).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(kindTint))
-							})
-							ui.Text(top.Title).Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(p.Ink))
-						}
-					})
-					if len(ch.Members) == 0 {
-						ui.Text(t("先在右侧添加本地和远端成员，配置好各自的项目地址与职责，就可以开始 @协作 了。", "Add local and remote members on the right with their project paths and roles to start collaborating.")).
-							Style(style.FontSize(11.5), style.TextColor(p.Muted), style.TextAlign(style.Center), style.MaxWidth(420))
-						ui.PrimaryButton(t("添加第一位成员", "Add first member")).Style(style.FontSize(11.5)).OnClick(func() {
-							a.dockCollapsed = false
-							a.openAddMemberModal(ch.ID)
-						})
-					} else if draftMode {
-						ui.Text(t("直接 @成员 发第一条消息即可，系统会利用响应的成员自动提炼话题标题与分类（需求 / Bug / 排查 / 常规），无需手动填写表单。", "Just @mention a member and send your first message — the responding agent will automatically title and classify this topic (Feature / Bug / Debug / General).")).
-							Style(style.FontSize(11.5), style.TextColor(p.Muted), style.TextAlign(style.Center), style.MaxWidth(480))
-					} else {
-						ui.Text(t("本话题拥有独立的消息记录和 Agent 会话上下文，与其他需求/Bug 互不干扰。输入 @ 选择成员即可开始。", "This topic has its own isolated message timeline and agent sessions. Type @ below to pick members and start.")).
-							Style(style.FontSize(11.5), style.TextColor(p.Muted), style.TextAlign(style.Center), style.MaxWidth(460))
-					}
-				})
-			})
-		} else {
-			if st.history.topic == top.ID {
-				a.channelHistoryBar(top.ID)
-			}
-			rows := buildChannelDisplayRows(msgs)
-			entries, byID := a.buildChannelListEntries(ch, top, rows)
-			st.currentRows = byID
-			st.rowListEntries = entries
-			rowsRev := ui.NewSignal(uint64(0))
-			st.rowListRev = rowsRev
-			st.rowListTopic = top.ID
-			list := a.channels.listPtr(top.ID)
-			l := ui.List(func() []channelListEntry {
-				_ = rowsRev.Get()
-				return st.rowListEntries
-			}, func(e channelListEntry) int64 { return e.id }, func(e channelListEntry, _ ui.ListRow) {
-				curCh, curTop, ok := a.activeTopic()
-				if !ok {
-					return
-				}
-				row, ok := st.currentRows[e.id]
-				if !ok {
-					return
-				}
-				if e.showDivider {
-					ui.Column().Style(style.Width(style.Fill), style.Gap(agentGap)).Children(func() {
-						if e.showEarlier {
-							ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center)).Children(func() {
-								curMsgs := st.timelineMessages(curTop.ID)
-								if len(curMsgs) > 0 {
-									anchor := curMsgs[0].ID - 1
-									ui.Button(t("加载更早消息", "Earlier messages")).OnClick(func() { a.pageChannelHistory(curTop.ID, anchor, false) })
+		// Chat canvas wrapped in a relative container so the Cmd+F find bar
+		// floats at the top-right corner of the message area.
+		ui.Box().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Overflow(style.Clip)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0)).Children(func() {
+				if len(msgs) == 0 {
+					ui.ScrollView().Key("ch-empty:"+top.ID).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Background(chatBg), style.Padding(16, 18), style.Gap(agentGap)).Children(func() {
+						draftMode := isDraftTopicID(top.ID)
+						kindLabel, kindTint := topicKindMeta(top.Kind, p)
+						ui.Column().Style(style.Width(style.Fill), style.Padding(36, 16), style.Gap(8), style.Align(style.Center)).Children(func() {
+							ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+								if draftMode {
+									if svg := Chrome("sparkles"); svg != nil {
+										ui.Icon(svg).Style(style.Width(18), style.Height(18), style.TextColor(p.Brand))
+									}
+									ui.Text(t("发起新话题", "Start a new topic")).Style(style.FontSize(15), style.FontWeight(style.Bold), style.TextColor(p.Ink))
+								} else {
+									ui.Row().Style(style.Height(20), style.Padding(0, 7), style.Radius(5), style.Background(hexaAlpha(kindTint, 0.14)), style.Align(style.Center)).Children(func() {
+										ui.Text(kindLabel).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(kindTint))
+									})
+									ui.Text(top.Title).Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(p.Ink))
 								}
 							})
+							if len(ch.Members) == 0 {
+								ui.Text(t("先在右侧添加本地和远端成员，配置好各自的项目地址与职责，就可以开始 @协作 了。", "Add local and remote members on the right with their project paths and roles to start collaborating.")).
+									Style(style.FontSize(11.5), style.TextColor(p.Muted), style.TextAlign(style.Center), style.MaxWidth(420))
+								ui.PrimaryButton(t("添加第一位成员", "Add first member")).Style(style.FontSize(11.5)).OnClick(func() {
+									a.dockCollapsed = false
+									a.openAddMemberModal(ch.ID)
+								})
+							} else if draftMode {
+								ui.Text(t("直接 @成员 发第一条消息即可，系统会利用响应的成员自动提炼话题标题与分类（需求 / Bug / 排查 / 常规），无需手动填写表单。", "Just @mention a member and send your first message — the responding agent will automatically title and classify this topic (Feature / Bug / Debug / General).")).
+									Style(style.FontSize(11.5), style.TextColor(p.Muted), style.TextAlign(style.Center), style.MaxWidth(480))
+							} else {
+								ui.Text(t("本话题拥有独立的消息记录和 Agent 会话上下文，与其他需求/Bug 互不干扰。输入 @ 选择成员即可开始。", "This topic has its own isolated message timeline and agent sessions. Type @ below to pick members and start.")).
+									Style(style.FontSize(11.5), style.TextColor(p.Muted), style.TextAlign(style.Center), style.MaxWidth(460))
+							}
+						})
+					})
+				} else {
+					if st.history.topic == top.ID {
+						a.channelHistoryBar(top.ID)
+					}
+					rows := buildChannelDisplayRows(msgs)
+					entries, byID := a.buildChannelListEntries(ch, top, rows)
+					st.currentRows = byID
+					st.rowListEntries = entries
+					rowsRev := ui.NewSignal(uint64(0))
+					st.rowListRev = rowsRev
+					st.rowListTopic = top.ID
+					list := a.channels.listPtr(top.ID)
+					l := ui.List(func() []channelListEntry {
+						_ = rowsRev.Get()
+						return st.rowListEntries
+					}, func(e channelListEntry) int64 { return e.id }, func(e channelListEntry, _ ui.ListRow) {
+						curCh, curTop, ok := a.activeTopic()
+						if !ok {
+							return
 						}
-						a.channelTimeDivider(row.msg.CreatedAt)
+						row, ok := st.currentRows[e.id]
+						if !ok {
+							return
+						}
+						if e.showDivider {
+							ui.Column().Style(style.Width(style.Fill), style.Gap(agentGap)).Children(func() {
+								if e.showEarlier {
+									ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center)).Children(func() {
+										curMsgs := st.timelineMessages(curTop.ID)
+										if len(curMsgs) > 0 {
+											anchor := curMsgs[0].ID - 1
+											ui.Button(t("加载更早消息", "Earlier messages")).OnClick(func() { a.pageChannelHistory(curTop.ID, anchor, false) })
+										}
+									})
+								}
+								a.channelTimeDivider(row.msg.CreatedAt)
+								a.channelMessageCard(curCh, curTop, row, e.memberSig)
+							})
+							return
+						}
 						a.channelMessageCard(curCh, curTop, row, e.memberSig)
 					})
-					return
+					list.view = l
+					ui.OnCleanup(func() {
+						if list.view == l {
+							list.view = nil
+						}
+						if st.rowListRev == rowsRev {
+							st.rowListRev = nil
+							st.rowListEntries = nil
+							st.rowListTopic = ""
+						}
+					})
+					if list.FollowEnd {
+						l.FollowEnd()
+					}
+					if list.FollowAnimation != nil {
+						l.FollowAnimation(*list.FollowAnimation)
+					}
+					l.Key("ch-list:"+top.ID).
+						Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Background(chatBg), style.Padding(16, 18), style.Gap(agentGap))
+					if target := st.scrollTarget; target != 0 {
+						st.scrollTarget = 0
+						idx := channelRowIndexForMessage(rows, target)
+						if idx >= 0 {
+							list.ScrollTo(idx, style.Center)
+						}
+					}
 				}
-				a.channelMessageCard(curCh, curTop, row, e.memberSig)
 			})
-			list.view = l
-			ui.OnCleanup(func() {
-				if list.view == l {
-					list.view = nil
-				}
-				if st.rowListRev == rowsRev {
-					st.rowListRev = nil
-					st.rowListEntries = nil
-					st.rowListTopic = ""
-				}
-			})
-			if list.FollowEnd {
-				l.FollowEnd()
-			}
-			if list.FollowAnimation != nil {
-				l.FollowAnimation(*list.FollowAnimation)
-			}
-			l.Key("ch-list:"+top.ID).
-				Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Background(chatBg), style.Padding(16, 18), style.Gap(agentGap))
-			if target := st.scrollTarget; target != 0 {
-				st.scrollTarget = 0
-				idx := channelRowIndexForMessage(rows, target)
-				if idx >= 0 {
-					list.ScrollTo(idx, style.Center)
-				}
-			}
-		}
+			a.channelFindOverlay(ch, top)
+		})
 
 		// Inline approval / elicitation cards for members in this topic.
 		channelRegion(a, func() string {
@@ -1103,32 +1108,73 @@ func (a *App) channelReplyButton(name string, reply func()) {
 	a.channelFooterIconButton("reply", label, label, reply)
 }
 
+func channelDuration(ms int64) string {
+	if ms < 1000 {
+		return fmt.Sprintf("%dms", ms)
+	}
+	if ms < 60_000 {
+		return fmt.Sprintf("%.1fs", float64(ms)/1000)
+	}
+	sec := ms / 1000
+	if ms < 3_600_000 {
+		return fmt.Sprintf("%dm%02ds", sec/60, sec%60)
+	}
+	return fmt.Sprintf("%dh%02dm", sec/3600, (sec%3600)/60)
+}
+
 func (a *App) channelContextLabel(usage acp.TurnContext) {
 	p := a.palette
 	pct := 100 * float64(usage.Used) / float64(usage.Size)
-	label := fmt.Sprintf(t("上下文 %.0f%%", "Context %.0f%%"), pct)
-	tip := fmt.Sprintf(t("本轮结束时已用 %d / %d tokens", "Context at end of turn: %d / %d tokens"), usage.Used, usage.Size)
+	ringPct := pct
 	ink := p.Muted
-	if pct >= 80 {
+	if pct >= 90 {
+		ink = p.Red
+	} else if pct >= 75 {
 		ink = p.Amber
 	}
+	tip := fmt.Sprintf(t("上下文 %.0f%%（%s / %s tokens）", "Context %.0f%% (%s / %s tokens)"), pct, formatTokenCount(usage.Used), formatTokenCount(usage.Size))
+	badge := ""
 	switch usage.Compact {
 	case "compacted":
 		if usage.AfterSize > 0 {
-			label += fmt.Sprintf(" → %.0f%%", 100*float64(usage.AfterUsed)/float64(usage.AfterSize))
-			tip += fmt.Sprintf(t("\n自动压缩后已用 %d / %d tokens", "\nAfter auto-compaction: %d / %d tokens"), usage.AfterUsed, usage.AfterSize)
+			afterPct := 100 * float64(usage.AfterUsed) / float64(usage.AfterSize)
+			ringPct = afterPct
 			ink = p.Green
+			badge = "compacted"
+			tip = fmt.Sprintf(t("已自动压缩：%.0f%% → %.0f%%（%s → %s / %s tokens）", "Auto-compacted: %.0f%% → %.0f%% (%s → %s / %s tokens)"),
+				pct, afterPct, formatTokenCount(usage.Used), formatTokenCount(usage.AfterUsed), formatTokenCount(usage.AfterSize))
 		}
 	case "sent":
 		tip += t("\n已发送 /compact，尚未确认用量下降", "\n/compact sent. No reduction reported yet.")
 	case "unsupported":
 		tip += t("\n此成员未声明支持 /compact，已跳过自动压缩", "\nAuto-compaction skipped. This agent did not advertise /compact.")
 	case "failed":
-		label += t(" · 压缩失败", " · Compaction failed")
-		tip += t("\n/compact 执行失败，已保留本轮回复", "\n/compact failed. The reply was preserved.")
 		ink = p.Amber
+		badge = "failed"
+		tip += t("\n/compact 执行失败，已保留本轮回复", "\n/compact failed. The reply was preserved.")
 	}
-	ui.Text(label).Style(style.FontSize(metaFont), style.TextColor(ink), style.SingleLine(true)).Tooltip(tip)
+	ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Label(fmt.Sprintf(t("上下文 %.0f%%", "Context %.0f%%"), ringPct)).Tooltip(tip).Children(func() {
+		ui.Box().Style(style.Width(14), style.Height(14), style.NoShrink(true)).Draw(func(canvas *ui.Painter, r ui.Rect) {
+			ring := new(ui.Path).Circle(r.X+r.W/2, r.Y+r.H/2, 5.2)
+			canvas.StrokePath(ring, 1.9, hexaAlpha(p.Faint, 0.32))
+			fraction := float32(min(max(ringPct, 0), 100) / 100)
+			if fraction > 0 {
+				if fraction > 0.9 && fraction < 1 {
+					ring.Cap(ui.ButtCap)
+				}
+				canvas.StrokePath(ring.Trim(0.75, min(1, 0.75+fraction)), 1.9, ink)
+				if fraction > 0.25 {
+					canvas.StrokePath(ring.Trim(0, fraction-0.25), 1.9, ink)
+				}
+			}
+			if badge != "" {
+				cx, cy := r.X+r.W-2.5, r.Y+r.H-2.5
+				canvas.FillPath(new(ui.Path).Circle(cx, cy, 3.0), p.Canvas)
+				canvas.FillPath(new(ui.Path).Circle(cx, cy, 2.0), ink)
+			}
+		})
+		ui.Textf("%.0f%%", ringPct).Style(style.FontSize(metaFont), style.TextColor(ink), style.SingleLine(true))
+	})
 }
 
 func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row channelDisplayRow, memberSig string) {
@@ -1237,15 +1283,27 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 					if hasMem && mem.Role != "" {
 						name.Tooltip(senderLabel + " · " + mem.Role)
 					}
-					ui.Text(locLabel).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.SingleLine(true), style.MaxWidth(135), style.Ellipsis("…")).Tooltip(locLabel)
+					hostIcon := "machine-local"
+					if strings.TrimSpace(msg.SenderRemote) != "" {
+						hostIcon = "machine-remote"
+					}
+					ui.Row().Style(style.Align(style.Center), style.NoShrink(true)).Label(locLabel).Tooltip(locLabel).Children(func() {
+						if svg := Chrome(hostIcon); svg != nil {
+							ui.Icon(svg).Style(style.Width(13), style.Height(13), style.TextColor(p.Muted), style.NoShrink(true))
+						}
+					})
 					if msg.TriggerID > 0 {
 						refLabel := a.channelTriggerRefLabel(ch, top.ID, msg.TriggerID)
+						refTip := fmt.Sprintf(t("回复 %s（点击跳转）", "Reply %s (click to jump)"), refLabel)
 						refBtn := ui.ButtonBase().Key(fmt.Sprintf("ch-ref:%d:%d", msg.ID, msg.TriggerID)).
-							Style(style.Height(badgeHeight), style.Padding(0, 6), style.Radius(5)).
+							Style(style.Height(badgeHeight), style.Padding(0, 5), style.Radius(5), style.Align(style.Center), style.Gap(4)).
 							Label(refLabel).
-							Tooltip(fmt.Sprintf(t("点击跳转到 #%d", "Jump to #%d"), msg.TriggerID))
+							Tooltip(refTip)
 						refBtn.Style(style.Hover(style.Background(hexaAlpha(p.Brand, 0.10))))
 						refBtn.Children(func() {
+							if svg := Chrome("reply"); svg != nil {
+								ui.Icon(svg).Style(style.Width(11.5), style.Height(11.5), style.TextColor(p.Brand), style.NoShrink(true))
+							}
 							ui.Text(refLabel).Style(style.FontSize(metaFont), style.TextColor(p.Brand), style.SingleLine(true))
 						})
 						refBtn.OnClick(func() {
@@ -1253,8 +1311,12 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 						})
 					}
 					if msg.Hop > 0 {
-						ui.Row().Style(style.Height(badgeHeight), style.Padding(0, 6), style.Radius(5), style.Background(hexaAlpha(p.Faint, 0.14)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-							ui.Textf(t("接力 #%d", "Relay #%d"), msg.Hop).Style(style.FontSize(metaFont), style.TextColor(p.Muted))
+						ui.Row().Style(style.Height(badgeHeight), style.Padding(0, 5), style.Gap(3), style.Radius(5), style.Background(hexaAlpha(p.Faint, 0.14)), style.Align(style.Center), style.NoShrink(true)).
+							Tooltip(fmt.Sprintf(t("自动接力第 %d 轮", "Auto-relay hop %d"), msg.Hop)).Children(func() {
+							if svg := Chrome("workflow"); svg != nil {
+								ui.Icon(svg).Style(style.Width(11), style.Height(11), style.TextColor(p.Muted), style.NoShrink(true))
+							}
+							ui.Textf("%d", msg.Hop).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.SingleLine(true))
 						})
 					}
 					if msg.Status == channels.MessageStreaming {
@@ -1274,14 +1336,22 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 					}
 					metaText := fmt.Sprintf("#%d · %s", msg.ID, msg.CreatedAt.Format("15:04"))
 					metaTip := fmt.Sprintf(t("消息 #%d · 开始 %s", "Message #%d · Started %s"), msg.ID, msg.CreatedAt.Format("15:04:05"))
+					durText := ""
 					if msg.DurationMs > 0 && msg.Status != channels.MessageStreaming {
-						durText := agentDuration(msg.DurationMs)
-						metaText += fmt.Sprintf(t(" · 耗时 %s", " · %s"), durText)
+						durText = channelDuration(msg.DurationMs)
 						finishedAt := msg.CreatedAt.Add(time.Duration(msg.DurationMs) * time.Millisecond)
 						metaTip = fmt.Sprintf(t("消息 #%d\n开始：%s\n完成：%s\n耗时：%s", "Message #%d\nStarted: %s\nFinished: %s\nDuration: %s"),
 							msg.ID, msg.CreatedAt.Format("15:04:05"), finishedAt.Format("15:04:05"), durText)
 					}
 					ui.Text(metaText).Style(style.FontSize(metaFont), style.TextColor(p.Muted)).Tooltip(metaTip)
+					if durText != "" {
+						ui.Row().Style(style.Gap(3), style.Align(style.Center), style.NoShrink(true)).Tooltip(metaTip).Children(func() {
+							if svg := Chrome("clock"); svg != nil {
+								ui.Icon(svg).Style(style.Width(11.5), style.Height(11.5), style.TextColor(p.Muted), style.NoShrink(true))
+							}
+							ui.Text(durText).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.SingleLine(true))
+						})
+					}
 					if msg.Context != nil && msg.Context.Size > 0 {
 						a.channelContextLabel(*msg.Context)
 					}
@@ -1428,8 +1498,61 @@ func (a *App) channelDeleteMessageAction(msg channels.Message) {
 	})
 }
 
-// channelToolGroup renders a member turn's tool calls using the exact same
-// agentStepRow / agentStepDrawer ACP layout used by Agent sessions.
+type channelToolPhaseItem struct {
+	globalIdx int
+	tool      channels.ToolSummary
+}
+
+type channelToolPhase struct {
+	idx       int
+	narration string
+	items     []channelToolPhaseItem
+}
+
+func channelBuildToolPhases(tools []channels.ToolSummary) ([]channelToolPhase, bool) {
+	hasNarration := false
+	distinct := map[int]bool{}
+	for _, tl := range tools {
+		if strings.TrimSpace(tl.Phase) != "" {
+			hasNarration = true
+		}
+		if tl.PhaseIdx > 0 {
+			distinct[tl.PhaseIdx] = true
+		}
+	}
+	if !hasNarration && len(distinct) <= 1 {
+		return nil, false
+	}
+	var phases []channelToolPhase
+	lastRawIdx := 0
+	for i, tl := range tools {
+		pIdx := tl.PhaseIdx
+		if pIdx <= 0 {
+			if lastRawIdx > 0 {
+				pIdx = lastRawIdx
+			} else {
+				pIdx = 1
+			}
+		}
+		if len(phases) == 0 || lastRawIdx != pIdx {
+			phases = append(phases, channelToolPhase{
+				idx:       len(phases) + 1,
+				narration: strings.TrimSpace(tl.Phase),
+			})
+			lastRawIdx = pIdx
+		}
+		last := &phases[len(phases)-1]
+		if last.narration == "" && strings.TrimSpace(tl.Phase) != "" {
+			last.narration = strings.TrimSpace(tl.Phase)
+		}
+		last.items = append(last.items, channelToolPhaseItem{globalIdx: i, tool: tl})
+	}
+	return phases, len(phases) > 0
+}
+
+// channelToolGroup renders a member turn's tool calls using the Option A
+// phased vertical timeline when intermediate narrations exist, or the flat
+// agentStepRow / agentStepDrawer layout for legacy / single-phase turns.
 func (a *App) channelToolGroup(msg channels.Message) {
 	p := a.palette
 	tools := msg.Tools
@@ -1438,6 +1561,9 @@ func (a *App) channelToolGroup(msg channels.Message) {
 	}
 	if a.channels.expandedTools == nil {
 		a.channels.expandedTools = map[int64]bool{}
+	}
+	if a.channels.expandedToolPhases == nil {
+		a.channels.expandedToolPhases = map[string]bool{}
 	}
 	expandedSig := ui.NewSignal(a.channels.expandedTools[msg.ID])
 	active := false
@@ -1464,7 +1590,11 @@ func (a *App) channelToolGroup(msg channels.Message) {
 	} else if hasFailed {
 		marker = p.Red
 	}
+	phases, phased := channelBuildToolPhases(tools)
 	summary := channelToolGroupSummary(tools, active)
+	if phased && len(phases) > 0 {
+		summary = fmt.Sprintf(t("%d 个阶段 · ", "%d phases · "), len(phases)) + summary
+	}
 	dur := ""
 	if startMs > 0 && endMs > startMs {
 		dur = agentDuration(endMs - startMs)
@@ -1493,14 +1623,108 @@ func (a *App) channelToolGroup(msg channels.Message) {
 			}
 			a.agentStepDrawer(func() {
 				renderList := func() {
-					ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
-						for i, tl := range tools {
-							a.channelToolCard(msg.ID, i, tl)
+					if !phased {
+						ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+							for i, tl := range tools {
+								a.channelToolCard(msg.ID, i, tl)
+							}
+						})
+						return
+					}
+					ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+						for pIdx, ph := range phases {
+							phaseActive := false
+							phaseFailed := false
+							phaseTools := make([]channels.ToolSummary, 0, len(ph.items))
+							for _, it := range ph.items {
+								phaseTools = append(phaseTools, it.tool)
+								st := strings.ToLower(it.tool.Status)
+								if st == "pending" || st == "in_progress" || st == "running" {
+									phaseActive = true
+								}
+								if st == "failed" || st == "error" {
+									phaseFailed = true
+								}
+							}
+							phaseKey := fmt.Sprintf("%d:%d", msg.ID, ph.idx)
+							defaultOpen := true
+							if active {
+								defaultOpen = pIdx == len(phases)-1
+							}
+							openVal := defaultOpen
+							if saved, ok := a.channels.expandedToolPhases[phaseKey]; ok {
+								openVal = saved
+							}
+							phaseOpenSig := ui.NewSignal(openVal)
+							railColor := p.Hairline
+							if phaseActive {
+								railColor = p.Brand
+							} else if phaseFailed {
+								railColor = p.Red
+							}
+							badgeBg := p.Raised
+							badgeInk := p.Ink
+							if phaseActive {
+								badgeBg = p.Brand
+								badgeInk = hex(0xffffff)
+							}
+							label := strings.TrimSpace(ph.narration)
+							if label == "" {
+								label = fmt.Sprintf(t("阶段 %d", "Phase %d"), ph.idx)
+							}
+							pillText := channelToolGroupSummary(phaseTools, phaseActive)
+							phItems := ph.items
+							phIdxNum := ph.idx
+							phTip := ph.narration
+							ui.Row().Key("ch-phase:"+phaseKey).Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Stretch)).Children(func() {
+								ui.Box().Style(style.Width(2), style.Radius(1), style.Background(railColor), style.NoShrink(true))
+								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+									ui.DynamicOn(phaseOpenSig.Get, func(pOpen bool) {
+										hdr := ui.Row().Key("ch-phase-hdr:"+phaseKey).Style(style.Width(style.Fill), style.Padding(3, 6), style.Radius(6), style.Gap(6), style.Align(style.Center)).Label(label)
+										hdr.Style(style.Hover(style.Background(p.Hover)))
+										if phTip != "" {
+											hdr.Tooltip(phTip)
+										}
+										hdr.Children(func() {
+											ui.Row().Style(style.Width(18), style.Height(18), style.Radius(9), style.Background(badgeBg), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+												ui.Textf("%d", phIdxNum).Style(style.FontSize(metaFont), style.FontWeight(600), style.TextColor(badgeInk), style.SingleLine(true))
+											})
+											ui.Text(label).Style(style.FontSize(actionFont), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.MaxLines(2), style.Ellipsis("…"))
+											ui.Row().Style(style.Padding(1, 6), style.Radius(5), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Hairline), style.NoShrink(true), style.Align(style.Center)).Children(func() {
+												ui.Text(pillText).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.SingleLine(true))
+											})
+											chev := "chevron-right"
+											if pOpen {
+												chev = "chevron-down"
+											}
+											if svg := Chrome(chev); svg != nil {
+												ui.Icon(svg).Style(style.Width(11), style.Height(11), style.TextColor(p.Faint), style.NoShrink(true))
+											}
+										})
+										hdr.OnClick(func() {
+											next := !pOpen
+											a.channels.expandedToolPhases[phaseKey] = next
+											phaseOpenSig.Set(next)
+										})
+										if pOpen {
+											ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+												for _, it := range phItems {
+													a.channelToolCard(msg.ID, it.globalIdx, it.tool)
+												}
+											})
+										}
+									})
+								})
+							})
 						}
 					})
 				}
 				if len(tools) > 8 {
-					ui.ScrollView().Key(fmt.Sprintf("ch-tools-scroll:%d", msg.ID)).TrackScroll(a.channels.toolScrollPtr(msg.ID)).Style(style.MaxHeight(280), style.Width(style.Fill)).Children(renderList)
+					maxH := float32(280)
+					if phased {
+						maxH = 340
+					}
+					ui.ScrollView().Key(fmt.Sprintf("ch-tools-scroll:%d", msg.ID)).TrackScroll(a.channels.toolScrollPtr(msg.ID)).Style(style.MaxHeight(maxH), style.Width(style.Fill)).Children(renderList)
 				} else {
 					renderList()
 				}
@@ -2249,13 +2473,13 @@ func (a *App) channelTriggerRefLabel(ch channels.Channel, topicID string, trigge
 			}
 			switch m.SenderType {
 			case channels.SenderUser:
-				return fmt.Sprintf(t("↩ 回复 你 · #%d", "↩ Reply You · #%d"), triggerID)
+				return fmt.Sprintf(t("你 #%d", "You #%d"), triggerID)
 			case channels.SenderExternal:
 				who := strings.TrimSpace(m.SenderName)
 				if who == "" {
 					who = t("你", "You")
 				}
-				return fmt.Sprintf(t("↩ 回复 %s · #%d", "↩ Reply %s · #%d"), who, triggerID)
+				return fmt.Sprintf("%s #%d", who, triggerID)
 			case channels.SenderMember:
 				who := m.SenderName
 				if mem, ok := ch.MemberByID(m.SenderID); ok {
@@ -2264,13 +2488,13 @@ func (a *App) channelTriggerRefLabel(ch channels.Channel, topicID string, trigge
 					who = m.SenderHandle
 				}
 				if who != "" {
-					return fmt.Sprintf(t("↩ 回复 @%s · #%d", "↩ Reply @%s · #%d"), who, triggerID)
+					return fmt.Sprintf("@%s #%d", who, triggerID)
 				}
 			}
 			break
 		}
 	}
-	return fmt.Sprintf(t("↩ 回复 #%d", "↩ Reply #%d"), triggerID)
+	return fmt.Sprintf("#%d", triggerID)
 }
 
 func mergeChannelMessageNotes(msgID int64, isMCP bool, base, extra []channelMessageNote) []channelMessageNote {

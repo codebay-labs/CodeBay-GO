@@ -452,3 +452,66 @@ func TestChannelAgentSwitch(t *testing.T) {
 	}
 
 }
+
+func TestSearchTopicMessageIDs(t *testing.T) {
+	st := openTestStore(t)
+	ch, err := st.CreateChannel(Channel{ProjectKey: "demo", Name: "find-ch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topID := ch.Topics[0].ID
+	mText, err := st.AppendMessage(Message{
+		ChannelID: ch.ID, TopicID: topID, SenderType: SenderUser,
+		SenderName: "Alice", Text: "排查 NeedleKey 问题", Status: MessageDone,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mTool, err := st.AppendMessage(Message{
+		ChannelID: ch.ID, TopicID: topID, SenderType: SenderMember,
+		SenderName: "DevBot", SenderHandle: "devbot", Text: "已查完",
+		Tools:  []ToolSummary{{Name: "bash", Command: "rg foo", Output: "hit NEEDLEKEY line 12"}},
+		Status: MessageDone,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mErr, err := st.AppendMessage(Message{
+		ChannelID: ch.ID, TopicID: topID, SenderType: SenderMember,
+		SenderName: "ErrBot", Error: "timeout reading token", Status: MessageError,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherTop, err := st.CreateTopic(Topic{ChannelID: ch.ID, Title: "other", Kind: TopicGeneral, Status: TopicOpen})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AppendMessage(Message{
+		ChannelID: ch.ID, TopicID: otherTop.ID, SenderType: SenderUser,
+		Text: "needlekey in another topic", Status: MessageDone,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := st.SearchTopicMessageIDs(topID, "needlekey", 0)
+	if err != nil || len(got) != 2 || got[0] != mText.ID || got[1] != mTool.ID {
+		t.Fatalf("needlekey = %v err=%v, want [%d %d]", got, err, mText.ID, mTool.ID)
+	}
+	got, err = st.SearchTopicMessageIDs(topID, "needlekey", mTool.ID)
+	if err != nil || len(got) != 1 || got[0] != mText.ID {
+		t.Fatalf("beforeID = %v err=%v, want [%d]", got, err, mText.ID)
+	}
+	got, err = st.SearchTopicMessageIDs(topID, "timeout reading", 0)
+	if err != nil || len(got) != 1 || got[0] != mErr.ID {
+		t.Fatalf("error search = %v err=%v, want [%d]", got, err, mErr.ID)
+	}
+	got, err = st.SearchTopicMessageIDs(topID, "alice", 0)
+	if err != nil || len(got) != 1 || got[0] != mText.ID {
+		t.Fatalf("sender search = %v err=%v, want [%d]", got, err, mText.ID)
+	}
+	got, err = st.SearchTopicMessageIDs(topID, fmt.Sprintf("#%d", mErr.ID), 0)
+	if err != nil || len(got) != 1 || got[0] != mErr.ID {
+		t.Fatalf("#id search = %v err=%v, want [%d]", got, err, mErr.ID)
+	}
+}

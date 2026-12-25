@@ -1939,6 +1939,8 @@ func (a *App) workspaceView(dark bool) {
 				// While a file is open, Cmd+F searches it, as in any editor.
 				state.Run(editor.Find)
 			}
+		} else if a.mode() == workspace.Channels {
+			a.openChannelFind()
 		} else if tab := a.runs.Get(a.activeTab); tab != nil && tab.IsAgent() && !tab.cover && a.frontKind() == "run" {
 			tab.agentFindOpen = !tab.agentFindOpen
 			if !tab.agentFindOpen {

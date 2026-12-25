@@ -298,10 +298,7 @@ func (a *App) memberOptionsSection(st *channelsState, width float32) {
 				a.refreshMemberOptions(st, member)
 			})
 		})
-		cols := 3
-		if width < 560 {
-			cols = 2
-		}
+		cols := 2
 		if width < 420 {
 			cols = 1
 		}
@@ -346,6 +343,19 @@ func (a *App) memberOptionsSection(st *channelsState, width float32) {
 					}
 				})
 			})
+			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
+				compactTitle := t("自动压缩上下文", "Auto-compact context")
+				ui.Text(compactTitle).Style(style.FontSize(11), style.TextColor(p.Muted))
+				curCompact := channels.NormalizeCompactPercent(st.memModalCompactPercent)
+				memberOptionButtonWithLabel(p, compactTitle, channelCompactPercentLabel(curCompact), func(menu *ui.Menu) {
+					for _, percent := range channelCompactPercentOptions {
+						pct := percent
+						menu.Item(channelCompactPercentLabel(pct)).ID(fmt.Sprintf("member-compact:%d", pct)).Checked(curCompact == pct).OnClick(func() {
+							st.memModalCompactPercent = pct
+						})
+					}
+				})
+			})
 		})
 		hint := t("保存后更新成员配置，运行中的权限变更在下轮生效。", "Save to apply. Permission changes during a turn take effect next turn.")
 		if current != "" && st.memModalMode == "" {
@@ -375,11 +385,25 @@ func (a *App) memberOptionsSection(st *channelsState, width float32) {
 	})
 }
 
+var channelCompactPercentOptions = []int{0, 50, 60, 70, 75, 80, 85, 90, 95}
+
+func channelCompactPercentLabel(percent int) string {
+	percent = channels.NormalizeCompactPercent(percent)
+	if percent == 0 {
+		return t("关闭", "Off")
+	}
+	return fmt.Sprintf(t("超过 %d%%", "Above %d%%"), percent)
+}
+
 func memberOptionButton(p Palette, label string, menu func(*ui.Menu)) {
-	btn := ui.Row().Style(style.Height(30), style.Width(style.Fill), style.Gap(6), style.Padding(0, 9), style.Radius(7), style.BorderWidth(1), style.BorderColor(p.Hairline), style.Align(style.Center)).Label(label).Tooltip(label)
+	memberOptionButtonWithLabel(p, label, label, menu)
+}
+
+func memberOptionButtonWithLabel(p Palette, a11yLabel, displayLabel string, menu func(*ui.Menu)) {
+	btn := ui.Row().Style(style.Height(30), style.Width(style.Fill), style.Gap(6), style.Padding(0, 9), style.Radius(7), style.BorderWidth(1), style.BorderColor(p.Hairline), style.Align(style.Center)).Label(a11yLabel).Tooltip(displayLabel)
 	btn.Style(style.Hover(style.Background(p.Hover)))
 	btn.Children(func() {
-		ui.Text(label).Style(style.FontSize(11.5), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+		ui.Text(displayLabel).Style(style.FontSize(11.5), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 		ui.Icon(Chrome("chevron-down")).Style(style.Width(12), style.Height(12), style.TextColor(p.Muted), style.NoShrink(true))
 	})
 	btn.PopoverMenuButton(menu)

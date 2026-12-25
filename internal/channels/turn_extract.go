@@ -1,0 +1,88 @@
+package channels
+
+import (
+	"strings"
+
+	"github.com/codebay-labs/codebay-go/internal/acp"
+)
+
+// ExtractTurnText returns the conclusion text shown below a turn's process
+// phases. Only agent text emitted after the last tool call belongs there;
+// earlier agent text stays attached to the tool phase that followed it.
+// When final is true and a turn ended with a tool call after emitting text, it
+// falls back to the last non-empty agent text so the completed reply is never blank.
+func ExtractTurnText(entries []acp.Entry, turnBase int, final bool) string {
+	if turnBase < 0 {
+		turnBase = 0
+	}
+	if turnBase >= len(entries) {
+		return ""
+	}
+	lastToolIdx := -1
+	for i := turnBase; i < len(entries); i++ {
+		if entries[i].Kind == acp.EntryTool {
+			lastToolIdx = i
+		}
+	}
+	start := turnBase
+	if lastToolIdx >= 0 {
+		start = lastToolIdx + 1
+	}
+	var parts []string
+	for i := start; i < len(entries); i++ {
+		if entries[i].Kind == acp.EntryAgent {
+			if s := strings.TrimSpace(entries[i].Text); s != "" {
+				parts = append(parts, s)
+			}
+		}
+	}
+	if len(parts) > 0 {
+		return strings.Join(parts, "\n\n")
+	}
+	if !final {
+		return ""
+	}
+	for i := len(entries) - 1; i >= turnBase; i-- {
+		if entries[i].Kind == acp.EntryAgent {
+			if s := strings.TrimSpace(entries[i].Text); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+// ExtractToolPhase returns the 1-based phase index and preceding narration text
+// for the tool call at toolIdx within the turn starting at turnBase.
+func ExtractToolPhase(entries []acp.Entry, turnBase int, toolIdx int) (phaseIdx int, narration string) {
+	if turnBase < 0 {
+		turnBase = 0
+	}
+	if toolIdx < turnBase || toolIdx >= len(entries) {
+		return 0, ""
+	}
+	curPhase := 0
+	curNarration := ""
+	var pending []string
+	inToolBatch := false
+	for i := turnBase; i <= toolIdx; i++ {
+		switch entries[i].Kind {
+		case acp.EntryAgent:
+			if s := strings.TrimSpace(entries[i].Text); s != "" {
+				if inToolBatch {
+					inToolBatch = false
+					pending = pending[:0]
+				}
+				pending = append(pending, s)
+			}
+		case acp.EntryTool:
+			if !inToolBatch {
+				curPhase++
+				curNarration = strings.Join(pending, "\n\n")
+				pending = pending[:0]
+				inToolBatch = true
+			}
+		}
+	}
+	return curPhase, curNarration
+}

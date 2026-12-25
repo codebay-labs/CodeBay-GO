@@ -31,26 +31,20 @@ func (a *App) channelDockPalette() Palette {
 // The dock follows the active topic. Keep IDs only so a refresh or removal
 // never leaves the detail page pointing at an old copy of a member.
 type channelDockState struct {
-	sorting                                     bool
-	settingsOpen, collabOpen, feishuOpen        bool
-	routeAddOpen                                bool
-	routeAddName                                string
-	routeDescription, routeKeywords, routeError string
-	routeEditing                                int
-	topicID, memberID                           string
-	rulesOpen                                   bool
-	workOpen                                    bool
-	workTab                                     int
-	workScroll                                  [3]*ui.ScrollState
-	workNoteFilter                              string
-	workNotesAll                                bool
-	workRelationsAll                            bool
-	workGoalOpen                                bool
-	work                                        channels.Workspace
-	artifacts                                   []channels.Artifact
-	worktrees                                   []channels.TopicWorktree
-	knowledgeOpen                               bool
-	query, result                               string
+	sorting           bool
+	topicID, memberID string
+	workOpen          bool
+	workTab           int
+	workScroll        [3]*ui.ScrollState
+	workNoteFilter    string
+	workNotesAll      bool
+	workRelationsAll  bool
+	workGoalOpen      bool
+	work              channels.Workspace
+	artifacts         []channels.Artifact
+	worktrees         []channels.TopicWorktree
+	knowledgeOpen     bool
+	query, result     string
 }
 
 func (a *App) channelsDock() {
@@ -65,14 +59,13 @@ func (a *App) channelsDock() {
 		workOpen  bool
 	}
 	type dockKey struct {
-		rev                                                                     uint64
-		member, routeError                                                      string
-		sorting, compact, settings, collab, feishu, route, rules, knowledgeOpen bool
-		edit                                                                    int
+		rev                             uint64
+		member                          string
+		sorting, compact, knowledgeOpen bool
 	}
 	readDockKey := func() dockKey {
 		d := &st.dock
-		return dockKey{st.revision, d.memberID, d.routeError, d.sorting, a.resolvedDockWidth() < 300, d.settingsOpen, d.collabOpen, d.feishuOpen, d.routeAddOpen, d.rulesOpen, d.knowledgeOpen, d.routeEditing}
+		return dockKey{st.revision, d.memberID, d.sorting, a.resolvedDockWidth() < 300, d.knowledgeOpen}
 	}
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(0)).Children(func() {
 		watchUI(func() dockShellKey {
@@ -192,27 +185,30 @@ func (a *App) channelsDockMainSections() {
 		})
 		a.channelDockDivider()
 		ui.DynamicOn(a.channelUIRev.Get, func(uint64) {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 				hops := ch.EffectiveMaxAutoHops()
 				summary := fmt.Sprintf(t("%s · %d 轮", "%s · %d hops"), channelModeLabel(ch.Collaboration.Mode), hops)
 				if a.resolvedDockWidth() < 300 || ch.Collaboration.Mode == "direct" || ch.Collaboration.Mode == "once" {
 					summary = channelModeLabel(ch.Collaboration.Mode)
 				}
-				a.channelDisclosure("settings-2", t("频道设置", "Channel settings"), summary, &st.settingsOpen)
-				if st.settingsOpen {
-					a.channelDisclosure("bell", t("飞书同步", "Feishu sync"), a.feishuChannelSummary(ch.ID), &st.feishuOpen)
-					if st.feishuOpen {
-						a.channelFeishuSettings(ch)
-					}
-					a.channelDisclosure("workflow", t("频道协作设置", "Channel collaboration"), channelModeLabel(ch.Collaboration.Mode), &st.collabOpen)
-					if st.collabOpen {
-						a.channelCollaborationSettings(ch)
-					}
-					a.channelDisclosure("shield-check", t("执行规则", "Execution rules"), fmt.Sprintf(t("%d 条", "%d rules"), len(ch.Policies)), &st.rulesOpen)
-					if st.rulesOpen {
-						a.channelPoliciesSection(ch)
-					}
+				a.channelTopicLink("settings-2", t("频道协作", "Collaboration"), summary, t("频道协作", "Collaboration"),
+					t("管理基础信息、协作模式、隔离策略与频道约定", "Manage general info, collaboration mode, isolation and instructions"),
+					func() { a.openEditChannelModalTab(ch, 0) })
+				routeSummary := fmt.Sprintf(t("%d 类", "%d routes"), len(ch.Collaboration.EffectiveRoutes()))
+				if ch.Collaboration.Mode == "direct" {
+					routeSummary = t("已跳过", "Skipped")
 				}
+				a.channelTopicLink("workflow", t("任务分派", "Task routing"), routeSummary, t("任务分派", "Task routing"),
+					t("配置任务类型、匹配关键词与默认负责人", "Configure task types, keywords and default owners"),
+					func() { a.openEditChannelModalTab(ch, 1) })
+				feishuSummary := a.feishuChannelSummary(ch.ID)
+				a.channelTopicLink("bell", t("飞书同步", "Feishu sync"), feishuSummary, t("飞书同步", "Feishu sync"),
+					t("绑定飞书会话并管理通知与权限", "Link a Feishu chat and manage notifications and permissions"),
+					func() { a.openEditChannelModalTab(ch, 3) })
+				a.channelTopicLink("shield-check", t("执行规则", "Execution rules"), fmt.Sprintf(t("%d 条", "%d rules"), len(ch.Policies)), t("执行规则", "Execution rules"),
+					t("管理各主机的硬禁令与自动改派规则", "Manage host prohibitions and automatic reroute rules"),
+					func() { a.openEditChannelModalTab(ch, 3) })
+				a.channelDockDivider()
 				a.channelDisclosure("sparkles", t("频道知识库", "Channel knowledge"), fmt.Sprintf(t("%d 条", "%d items"), ch.KnowledgeCount), &st.knowledgeOpen)
 				if st.knowledgeOpen {
 					a.channelKnowledgeSection(ch)
@@ -1178,6 +1174,28 @@ func (a *App) channelMemberDetails(ch channels.Channel, top channels.Topic, m ch
 			a.channelSetMemberEnabled(ch.ID, m, !m.Enabled)
 		})
 	})
+	compactTitle := t("自动压缩上下文", "Auto-compact context")
+	curCompact := channels.NormalizeCompactPercent(m.CompactPercent)
+	compactRow := ui.Row().Key("ch-mem-detail-compact:"+m.ID).Label(compactTitle).Tooltip(channelCompactPercentLabel(curCompact)).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))
+	compactRow.Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			ui.Text(compactTitle).Style(s.FontSize(actionFont), s.FontWeight(500), s.TextColor(p.Ink))
+			ui.Text(t("超过阈值后自动执行 /compact", "Auto-run /compact above threshold")).
+				Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.Width(s.Fill))
+		})
+		ui.Row().Style(s.Height(24), s.Padding(0, 8), s.Gap(4), s.Radius(6), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			ui.Text(channelCompactPercentLabel(curCompact)).Style(s.FontSize(actionFont), s.TextColor(p.Ink), s.SingleLine(true))
+			ui.Icon(Chrome("chevron-down")).Style(s.Width(12), s.Height(12), s.TextColor(p.Muted), s.NoShrink(true))
+		})
+	})
+	compactRow.PopoverMenuButton(func(menu *ui.Menu) {
+		for _, percent := range channelCompactPercentOptions {
+			pct := percent
+			menu.Item(channelCompactPercentLabel(pct)).Checked(curCompact == pct).OnClick(func() {
+				a.channelSetMemberCompactPercent(ch.ID, m, pct)
+			})
+		}
+	})
 	a.channelDockDivider()
 	ui.Text(t("工作环境", "Environment")).Style(s.FontSize(sectionTitleFont), s.FontWeight(s.Bold), s.TextColor(p.Ink))
 	field := func(label, value string) {
@@ -1219,336 +1237,6 @@ func channelModeLabel(mode string) string {
 	default:
 		return t("自动分工", "Auto")
 	}
-}
-
-func (a *App) channelCollaborationSettings(ch channels.Channel) {
-	p := a.palette
-	resolved := a.fillSkillNotes(ch)
-	pref := &ch.Collaboration
-	hops := ch.EffectiveMaxAutoHops()
-	ui.Column().Style(s.Width(s.Fill), s.Gap(2), s.Padding(6, 10), s.Radius(8), s.Background(p.DrawerWell)).Children(func() {
-		pick := func(label, value string, menu func(*ui.Menu)) {
-			row := ui.Row().Key("collab:"+label).Label(label).Tooltip(value).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6))
-			row.Children(func() {
-				ui.Text(label).Style(s.FontSize(actionFont), s.TextColor(p.Muted), s.NoShrink(true))
-				btn := ui.Row().Style(s.Height(24), s.Padding(0, 6), s.Grow(1), s.MinWidth(0), s.Radius(6), s.Background(p.Surface), s.Align(s.Center))
-				btn.Children(func() {
-					ui.Text(value).Style(s.FontSize(actionFont), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
-					ui.Icon(Chrome("chevron-down")).Style(s.Width(12), s.Height(12), s.TextColor(p.Muted))
-				})
-			})
-			row.PopoverMenuButton(menu)
-		}
-		heading := func(label string) {
-			ui.Text(label).Style(s.FontSize(metaFont), s.FontWeight(600), s.TextColor(p.Ink))
-		}
-		heading(t("基础设置", "General"))
-		pick(t("协作模式", "Collaboration mode"), channelModeLabel(pref.Mode), func(menu *ui.Menu) {
-			for _, mode := range []string{"normal", "once", "direct"} {
-				menu.Item(channelModeLabel(mode)).Checked(mode == ch.RelayMode("")).OnClick(func() {
-					pref.Mode = mode
-					a.saveChannelQuickUpdate(ch)
-				})
-			}
-		})
-		compactLabel := func(percent int) string {
-			if percent == 0 {
-				return t("关闭", "Off")
-			}
-			return fmt.Sprintf(t("超过 %d%%", "Above %d%%"), percent)
-		}
-		pick(t("自动压缩上下文", "Auto-compact context"), compactLabel(pref.CompactPercent), func(menu *ui.Menu) {
-			for _, percent := range []int{0, 50, 60, 70, 75, 80, 85, 90, 95} {
-				menu.Item(compactLabel(percent)).Checked(pref.CompactPercent == percent).OnClick(func() {
-					pref.CompactPercent = percent
-					a.saveChannelQuickUpdate(ch)
-				})
-			}
-		})
-		isolationLabel := func(mode channels.IsolationMode) string {
-			switch channels.NormalizeIsolationMode(mode) {
-			case channels.IsolationWorktree:
-				return t("强制 Worktree 隔离", "Always worktree")
-			case channels.IsolationLease:
-				return t("目录写锁排队", "Directory lock")
-			case channels.IsolationShared:
-				return t("共享目录（不隔离）", "Shared (no lock)")
-			default:
-				return t("自动（冲突建 Worktree）", "Auto (worktree on conflict)")
-			}
-		}
-		pick(t("并发写入隔离", "Write isolation"), isolationLabel(ch.IsolationMode), func(menu *ui.Menu) {
-			for _, mode := range []channels.IsolationMode{channels.IsolationAuto, channels.IsolationWorktree, channels.IsolationLease, channels.IsolationShared} {
-				m := mode
-				menu.Item(isolationLabel(m)).Checked(channels.NormalizeIsolationMode(ch.IsolationMode) == m).OnClick(func() {
-					ch.IsolationMode = m
-					a.saveChannelQuickUpdate(ch)
-				})
-			}
-		})
-		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-			ui.Text(t("自动接力上限", "Auto-relay limit")).Style(s.FontSize(actionFont), s.TextColor(p.Muted), s.Grow(1))
-			stepBtn := func(key, glyph, label string, disabled bool, run func()) {
-				btn := ui.ButtonBase().Key(key).Style(s.Width(24), s.Height(24), s.Radius(6), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Hairline)).Label(label).Tooltip(label)
-				if disabled {
-					btn.Style(ui.LiveOpacity(0.4))
-				} else {
-					btn.Style(s.Hover(s.Background(p.Hover)))
-				}
-				btn.Children(func() {
-					ui.Text(glyph).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(p.Ink))
-				})
-				if !disabled {
-					btn.OnClick(run)
-				}
-			}
-			stepBtn("hops-dec", "−", t("减少一轮", "Decrease limit"), hops <= 1, func() {
-				ch.MaxAutoHops = hops - 1
-				a.saveChannelQuickUpdate(ch)
-			})
-			ui.Textf(t("%d 轮", "%d"), hops).Style(s.Width(34), s.TextAlign(s.Center), s.FontSize(actionFont), s.FontWeight(500), s.TextColor(p.Ink))
-			stepBtn("hops-inc", "+", t("增加一轮", "Increase limit"), hops >= channels.MaxAutoHopsLimit, func() {
-				ch.MaxAutoHops = hops + 1
-				a.saveChannelQuickUpdate(ch)
-			})
-		})
-		if pref.Mode != "direct" {
-			quotaLabel := t("自动接管", "Automatic takeover")
-			if pref.DisableQuotaFailover {
-				quotaLabel = t("不接管", "Disabled")
-			}
-			pick(t("额度耗尽", "Quota exhausted"), quotaLabel, func(menu *ui.Menu) {
-				menu.Item(t("自动接管", "Automatic takeover")).Checked(!pref.DisableQuotaFailover).OnClick(func() {
-					pref.DisableQuotaFailover = false
-					a.saveChannelQuickUpdate(ch)
-				})
-				menu.Item(t("不接管", "Disabled")).Checked(pref.DisableQuotaFailover).OnClick(func() {
-					pref.DisableQuotaFailover = true
-					a.saveChannelQuickUpdate(ch)
-				})
-			})
-			if !pref.DisableQuotaFailover {
-				label := t("自动选择", "Automatic")
-				if m, ok := ch.MemberByID(pref.QuotaFallbackMemberID); ok && m.Enabled {
-					label = m.Label()
-				}
-				pick(t("优先备用成员", "Preferred backup"), label, func(menu *ui.Menu) {
-					menu.Item(t("自动选择", "Automatic")).Checked(pref.QuotaFallbackMemberID == "").OnClick(func() {
-						pref.QuotaFallbackMemberID = ""
-						a.saveChannelQuickUpdate(ch)
-					})
-					for _, candidate := range ch.Members {
-						if !candidate.Enabled {
-							continue
-						}
-						menu.Item(candidate.Label()).Checked(candidate.ID == pref.QuotaFallbackMemberID).OnClick(func() {
-							pref.QuotaFallbackMemberID = candidate.ID
-							a.saveChannelQuickUpdate(ch)
-						})
-					}
-				})
-			}
-			dockSt := &a.channels.dock
-			routes := pref.EffectiveRoutes()
-			saveRoutes := func(next []channels.TaskRoute) {
-				pref.Routes = next
-				pref.RoutesCustomized = true
-				pref.Developer, pref.Builder, pref.Investigator = "", "", ""
-				for _, r := range next {
-					switch channels.RoleKind(r.Key) {
-					case channels.RoleDev:
-						pref.Developer = r.MemberID
-					case channels.RoleBuild:
-						pref.Builder = r.MemberID
-					case channels.RoleDebug:
-						pref.Investigator = r.MemberID
-					}
-				}
-				a.saveChannelQuickUpdate(ch)
-			}
-			a.channelDockDivider()
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-				ui.Text(t("任务分派", "Task routing")).Style(s.FontSize(metaFont), s.FontWeight(600), s.TextColor(p.Ink), s.Grow(1))
-				addBtn := ui.ButtonBase().Key("collab-route-add").Style(s.Height(20), s.Padding(0, 6), s.Radius(5)).Label(t("添加任务类型", "Add task type"))
-				addBtn.Style(s.Hover(s.Background(p.Hover)))
-				addBtn.Children(func() {
-					ui.Row().Style(s.Align(s.Center), s.Gap(3)).Children(func() {
-						ui.Icon(Chrome("plus")).Style(s.Width(11), s.Height(11), s.TextColor(p.Brand))
-						ui.Text(t("添加类型", "Add")).Style(s.FontSize(metaFont), s.TextColor(p.Brand))
-					})
-				})
-				addBtn.OnClick(func() {
-					dockSt.routeAddOpen = !dockSt.routeAddOpen
-					dockSt.routeAddName, dockSt.routeKeywords, dockSt.routeDescription, dockSt.routeError = "", "", "", ""
-					dockSt.routeEditing = 0
-				})
-			})
-			ui.Text(t("路由顺序：① @成员 → ② 关键词 → ③ 默认主理人 → ④ 自动仲裁", "Order: ① @mention → ② keywords → ③ lead → ④ arbitrate")).
-				Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.Width(s.Fill), s.MaxLines(2))
-			if dockSt.routeAddOpen {
-				commitRoute := func() {
-					name := strings.Join(strings.Fields(dockSt.routeAddName), " ")
-					if name == "" || strings.ContainsAny(name, "[]") {
-						dockSt.routeError = t("请输入不含方括号的任务名称", "Enter a name without brackets")
-						return
-					}
-					next := append([]channels.TaskRoute(nil), routes...)
-					index := dockSt.routeEditing - 1
-					if index < 0 {
-						index = len(next)
-						next = append(next, channels.TaskRoute{})
-					}
-					if index >= len(next) {
-						dockSt.routeAddOpen = false
-						return
-					}
-					next[index].Name = name
-					next[index].Description = strings.TrimSpace(dockSt.routeDescription)
-					next[index].Keywords = channels.CleanSkills(strings.FieldsFunc(dockSt.routeKeywords, func(r rune) bool { return strings.ContainsRune(",，、;；", r) }))
-					if err := (channels.Collaboration{Routes: next}).ValidateRoutes(); err != nil {
-						dockSt.routeError = t("名称或标识已存在，请更换名称", "Name or key already used")
-						return
-					}
-					saveRoutes(next)
-					dockSt.routeAddOpen = false
-				}
-				ui.Column().Key("collab-route-form").Style(s.Width(s.Fill), s.Gap(5), s.Padding(7), s.Background(p.Raised), s.Radius(7)).Children(func() {
-					ui.TextInput(bindUI(&dockSt.routeAddName)).Placeholder(t("任务名称，如数据分析", "Task name, e.g. Data analysis")).Style(s.Width(s.Fill)).Label(t("任务名称", "Task name"))
-					ui.TextInput(bindUI(&dockSt.routeDescription)).Placeholder(t("描述工作范围（可选）", "Optional description")).Style(s.Width(s.Fill)).Label(t("任务描述", "Task description"))
-					ui.TextInput(bindUI(&dockSt.routeKeywords)).Placeholder(t("关键词，用逗号分隔", "Comma-separated keywords")).Style(s.Width(s.Fill)).Label(t("匹配关键词", "Keywords"))
-					ui.Text(t("未点名时按命中关键词数分派，并列或无匹配时交给主理人。", "Without mentions, most keyword matches wins. Ties and misses go to the lead.")).Style(s.FontSize(metaFont), s.Width(s.Fill), s.TextColor(p.Muted))
-					if dockSt.routeError != "" {
-						ui.Text(dockSt.routeError).Style(s.FontSize(metaFont), s.TextColor(p.Red), s.Width(s.Fill))
-					}
-					ui.Row().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-						ui.Button(t("取消", "Cancel")).Style(s.Height(24), s.Grow(1)).OnClick(func() {
-							dockSt.routeAddOpen = false
-						})
-						ui.PrimaryButton(t("保存类型", "Save type")).Style(s.Height(24), s.Grow(1)).OnClick(func() {
-							commitRoute()
-						})
-					})
-				})
-			}
-			if len(routes) == 0 {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-					ui.Text(t("未设置固定分工，按职责自动分派", "No fixed routes; auto-routed by role")).Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.Grow(1))
-					ui.Button(t("恢复默认", "Reset")).Style(s.Height(20), s.FontSize(metaFont)).OnClick(func() {
-						pref.Routes = nil
-						pref.RoutesCustomized = false
-						a.saveChannelQuickUpdate(ch)
-					})
-				})
-			}
-			for idx, route := range routes {
-				i, r := idx, route
-				role := channels.RoleKind(r.Key)
-				builtin := role == channels.RoleDev || role == channels.RoleBuild || role == channels.RoleDebug
-				auto := t("自动匹配", "Automatic")
-				value := auto
-				if m, ok := resolved.RouteTask(r); ok {
-					value = "@" + m.Label()
-					if m.ID != r.MemberID {
-						value = t("自动 · ", "Auto · ") + value
-					}
-				}
-				if r.MemberID != "" {
-					m, ok := ch.MemberByID(r.MemberID)
-					if !ok || !m.Enabled || (builtin && !ch.SupportsDuty(m, role)) {
-						value = t("不可用，自动匹配", "Unavailable · auto")
-					}
-				}
-				ui.Row().Key(fmt.Sprintf("collab-route:%d:%s", i, r.Name)).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
-					pickerRow := ui.Row().Label(r.Name).Tooltip(value).Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6))
-					pickerRow.Children(func() {
-						ui.Text(r.Name).Style(s.FontSize(actionFont), s.TextColor(p.Muted), s.NoShrink(true), s.MaxWidth(76), s.SingleLine(true), s.Ellipsis("…")).Tooltip(r.Name)
-						btn := ui.Row().Style(s.Height(24), s.Padding(0, 6), s.Grow(1), s.MinWidth(0), s.Radius(6), s.Background(p.Surface), s.Align(s.Center))
-						btn.Children(func() {
-							ui.Text(value).Style(s.FontSize(actionFont), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
-							ui.Icon(Chrome("chevron-down")).Style(s.Width(12), s.Height(12), s.TextColor(p.Muted))
-						})
-					})
-					pickerRow.PopoverMenuButton(func(menu *ui.Menu) {
-						menu.Item(auto).Checked(r.MemberID == "").OnClick(func() {
-							next := append([]channels.TaskRoute(nil), routes...)
-							next[i].MemberID = ""
-							saveRoutes(next)
-						})
-						for _, m := range ch.Members {
-							if !m.Enabled || (builtin && !ch.SupportsDuty(m, role)) {
-								continue
-							}
-							menu.Item("@" + m.Label()).Checked(r.MemberID == m.ID).OnClick(func() {
-								next := append([]channels.TaskRoute(nil), routes...)
-								next[i].MemberID = m.ID
-								saveRoutes(next)
-							})
-						}
-					})
-					edit := ui.ButtonBase().Key(fmt.Sprintf("route-edit:%d", i)).Style(s.Width(20), s.Height(20), s.Align(s.Center), s.Justify(s.Center), s.Radius(5)).Label(t("编辑任务类型 ", "Edit task type ") + r.Name).Tooltip(t("编辑名称、描述和关键词", "Edit name, description and keywords"))
-					edit.Style(s.Hover(s.Background(p.Hover)))
-					edit.Children(func() {
-						ui.Icon(Chrome("pencil")).Style(s.Width(12), s.Height(12), s.TextColor(p.Muted))
-					})
-					edit.OnClick(func() {
-						dockSt.routeEditing = i + 1
-						dockSt.routeAddOpen = true
-						dockSt.routeAddName = r.Name
-						dockSt.routeKeywords = strings.Join(r.Keywords, ", ")
-						dockSt.routeDescription = r.Description
-						dockSt.routeError = ""
-					})
-					rmBtn := ui.ButtonBase().Key(fmt.Sprintf("collab-route-rm:%d", i)).Style(s.Width(20), s.Height(20), s.Radius(5), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
-						Label(t("移除任务类型 ", "Remove task type ") + r.Name).Tooltip(t("移除", "Remove"))
-					rmBtn.Style(s.Hover(s.Background(p.Hover)))
-					rmBtn.Children(func() {
-						ui.Icon(Chrome("x")).Style(s.Width(10), s.Height(10), s.TextColor(p.Faint))
-					})
-					rmBtn.OnClick(func() {
-						dockSt.routeAddOpen = false
-						next := append([]channels.TaskRoute(nil), routes[:i]...)
-						next = append(next, routes[i+1:]...)
-						saveRoutes(next)
-					})
-				})
-			}
-		}
-		a.channelDockDivider()
-		toggleRow := func(key, label string, disabled *bool) {
-			enabled := !*disabled
-			row := ui.Row().Key("collab-sw:"+key).Style(s.Height(20), s.Width(s.Fill), s.Align(s.Center), s.Gap(6))
-			row.Children(func() {
-				ui.Text(label).Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
-				a.switchControl(&enabled).Label(t("切换", "Toggle ") + label).OnChange(func() {
-					*disabled = !enabled
-					a.saveChannelQuickUpdate(ch)
-				})
-			})
-		}
-		ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center)).Children(func() {
-			heading(t("数据共享", "Data sharing"))
-			ui.Text(t("关闭后下轮重建会话", "New session on restriction")).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"), s.TextAlign(s.End), s.FontSize(metaFont), s.TextColor(p.Muted)).Tooltip(t("本地记录保留，已发送内容无法撤回。关闭后会在下一轮重新建立成员会话。", "Stored records remain. Delivered content cannot be recalled. Restrictions start a fresh session next turn."))
-		})
-		toggleRow("chat", t("共享聊天记录", "Shared chat history"), &pref.DisableSharedChat)
-		toggleRow("workspace", t("共享工作区", "Shared workspace"), &pref.DisableSharedWorkspace)
-		toggleRow("files", t("共享文件", "Shared files"), &pref.DisableSharedFiles)
-		a.channelDockDivider()
-		heading(t("协作行为", "Behavior"))
-		toggleRow("dup", t("重复工作检测", "Duplicate detection"), &pref.DisableDuplicateDetect)
-		toggleRow("inc", t("增量汇报", "Incremental reporting"), &pref.DisableIncrementalReport)
-		toggleRow("pause", t("等待决策暂停", "Pause on decisions"), &pref.DisableDecisionPause)
-		a.channelDockDivider()
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-			ui.Text(t("高级设置", "Advanced")).Style(s.FontSize(metaFont), s.FontWeight(600), s.TextColor(p.Ink), s.Grow(1))
-			ui.Button(t("编辑频道约定", "Edit channel instructions")).Style(s.Height(24)).OnClick(func() {
-				a.openEditChannelModal(ch)
-			})
-		})
-		if pref.Instructions != "" {
-			ui.Text(pref.Instructions).Style(s.Width(s.Fill), s.MaxLines(3), s.FontSize(metaFont), s.TextColor(p.Ink)).Tooltip(pref.Instructions)
-		}
-
-	})
 }
 
 func (a *App) channelKnowledgeSection(ch channels.Channel) {

@@ -274,12 +274,21 @@ type Member struct {
 	ProfileID        string            `json:"profile_id,omitempty"`
 	ProfileOverrides map[string]bool   `json:"profile_overrides,omitempty"`
 	AutoApprove      bool              `json:"auto_approve,omitempty"`
+	CompactPercent   int               `json:"compact_percent,omitempty"` // Zero disables automatic compaction.
 	Enabled          bool              `json:"enabled"`
 	SessionID        string            `json:"session_id,omitempty"`
 	ConfigVersion    int               `json:"config_version"`
 	LastSeenMsgID    int64             `json:"last_seen_msg_id"`
 	CreatedAt        time.Time         `json:"created_at"`
 	UpdatedAt        time.Time         `json:"updated_at"`
+}
+
+// NormalizeCompactPercent clamps invalid auto-compact thresholds to zero (off).
+func NormalizeCompactPercent(v int) int {
+	if v <= 0 || v >= 100 {
+		return 0
+	}
+	return v
 }
 
 // Label returns the human-facing name for UI headers and timeline chips.
@@ -308,6 +317,8 @@ type ToolSummary struct {
 	Detail    string `json:"detail,omitempty"`
 	Command   string `json:"command,omitempty"`
 	Output    string `json:"output,omitempty"`
+	PhaseIdx  int    `json:"phase_idx,omitempty"`
+	Phase     string `json:"phase,omitempty"`
 	StartedMs int64  `json:"started_ms,omitempty"`
 	EndedMs   int64  `json:"ended_ms,omitempty"`
 }

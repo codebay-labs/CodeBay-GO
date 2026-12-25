@@ -100,6 +100,7 @@ func Open(path string) (*Store, error) {
 		"role_kind":       "TEXT NOT NULL DEFAULT ''",
 		"thought_level":   "TEXT NOT NULL DEFAULT ''",
 		"permission_mode": "TEXT NOT NULL DEFAULT ''",
+		"compact_percent": "INTEGER NOT NULL DEFAULT 0",
 		"profile_id":      "TEXT NOT NULL DEFAULT ''",
 		"overrides_json":  "TEXT NOT NULL DEFAULT '{}'",
 	}); err != nil {
@@ -207,6 +208,7 @@ func initSchema(db *sql.DB) error {
 			persona TEXT NOT NULL DEFAULT '',
 			skills_json TEXT NOT NULL DEFAULT '[]',
 			auto_approve INTEGER NOT NULL DEFAULT 0,
+			compact_percent INTEGER NOT NULL DEFAULT 0,
 			enabled INTEGER NOT NULL DEFAULT 1,
 			session_id TEXT NOT NULL DEFAULT '',
 			config_version INTEGER NOT NULL DEFAULT 1,
@@ -591,7 +593,7 @@ func (s *Store) ListChannels() ([]Channel, error) {
 	profiles := s.loadProfileMap()
 	mRows, err := s.db.Query(
 		`SELECT id, channel_id, handle, display_name, avatar, agent_kind, model, thought_level, permission_mode, kind, role_kind, remote, work_dir,
-		        role, persona, skills_json, skill_mode, auto_approve, enabled, session_id,
+		        role, persona, skills_json, skill_mode, auto_approve, compact_percent, enabled, session_id,
 		        config_version, last_seen_msg_id, profile_id, overrides_json, created_at, updated_at
 		 FROM channel_members ORDER BY created_at ASC, rowid ASC`,
 	)
@@ -605,7 +607,7 @@ func (s *Store) ListChannels() ([]Channel, error) {
 		var created, updated int64
 		if err := mRows.Scan(
 			&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.Avatar, &m.AgentKind, &m.Model, &m.ThoughtLevel, &m.PermissionMode, &memberKind, &roleKind, &m.Remote, &m.WorkDir,
-			&m.Role, &m.Persona, &skillsJSON, &m.SkillMode, &autoApprove, &enabled, &m.SessionID,
+			&m.Role, &m.Persona, &skillsJSON, &m.SkillMode, &autoApprove, &m.CompactPercent, &enabled, &m.SessionID,
 			&m.ConfigVersion, &m.LastSeenMsgID, &m.ProfileID, &ovJSON, &created, &updated,
 		); err != nil {
 			mRows.Close()
@@ -615,6 +617,7 @@ func (s *Store) ListChannels() ([]Channel, error) {
 		m.Kind = NormalizeMemberKind(MemberKind(memberKind))
 		m.RoleKind = NormalizeRoleKind(RoleKind(roleKind))
 		m.AutoApprove = autoApprove != 0
+		m.CompactPercent = NormalizeCompactPercent(m.CompactPercent)
 		m.Enabled = enabled != 0
 		m.ProfileOverrides = decodeProfileOverrides(ovJSON)
 		if m.ProfileID != "" && profiles != nil {
@@ -1067,7 +1070,7 @@ func (s *Store) listMembers(channelID string) ([]Member, error) {
 	profiles := s.loadProfileMap()
 	rows, err := s.db.Query(
 		`SELECT id, channel_id, handle, display_name, avatar, agent_kind, model, thought_level, permission_mode, kind, role_kind, remote, work_dir,
-		        role, persona, skills_json, skill_mode, auto_approve, enabled, session_id,
+		        role, persona, skills_json, skill_mode, auto_approve, compact_percent, enabled, session_id,
 		        config_version, last_seen_msg_id, profile_id, overrides_json, created_at, updated_at
 		 FROM channel_members WHERE channel_id=? ORDER BY created_at ASC, rowid ASC`, channelID,
 	)
@@ -1085,7 +1088,7 @@ func (s *Store) listMembers(channelID string) ([]Member, error) {
 		var created, updated int64
 		if err := rows.Scan(
 			&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.Avatar, &m.AgentKind, &m.Model, &m.ThoughtLevel, &m.PermissionMode, &memberKind, &roleKind, &m.Remote, &m.WorkDir,
-			&m.Role, &m.Persona, &skillsJSON, &m.SkillMode, &autoApprove, &enabled, &m.SessionID,
+			&m.Role, &m.Persona, &skillsJSON, &m.SkillMode, &autoApprove, &m.CompactPercent, &enabled, &m.SessionID,
 			&m.ConfigVersion, &m.LastSeenMsgID, &m.ProfileID, &ovJSON, &created, &updated,
 		); err != nil {
 			return nil, fmt.Errorf("channels: scan member: %w", err)
@@ -1094,6 +1097,7 @@ func (s *Store) listMembers(channelID string) ([]Member, error) {
 		m.Kind = NormalizeMemberKind(MemberKind(memberKind))
 		m.RoleKind = NormalizeRoleKind(RoleKind(roleKind))
 		m.AutoApprove = autoApprove != 0
+		m.CompactPercent = NormalizeCompactPercent(m.CompactPercent)
 		m.Enabled = enabled != 0
 		m.ProfileOverrides = decodeProfileOverrides(ovJSON)
 		if m.ProfileID != "" && profiles != nil {
@@ -1120,6 +1124,7 @@ func (s *Store) AddMember(m Member) (Member, error) {
 	m.WorkDir = strings.TrimSpace(m.WorkDir)
 	m.Role = strings.TrimSpace(m.Role)
 	m.Skills = CleanSkills(m.Skills)
+	m.CompactPercent = NormalizeCompactPercent(m.CompactPercent)
 
 	if m.ChannelID == "" {
 		return Member{}, errors.New("channels: channel_id is required")
@@ -1153,12 +1158,12 @@ func (s *Store) AddMember(m Member) (Member, error) {
 	_, err := s.db.Exec(
 		`INSERT INTO channel_members(
 			id, channel_id, handle, display_name, avatar, agent_kind, model, thought_level, permission_mode, kind, role_kind, remote, work_dir,
-			role, persona, skills_json, skill_mode, auto_approve, enabled, session_id,
+			role, persona, skills_json, skill_mode, auto_approve, compact_percent, enabled, session_id,
 			config_version, last_seen_msg_id, profile_id, overrides_json, created_at, updated_at
-		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.ChannelID, m.Handle, m.DisplayName, m.Avatar, m.AgentKind, m.Model, m.ThoughtLevel, m.PermissionMode,
 		string(m.Kind), string(m.RoleKind), m.Remote, m.WorkDir,
-		m.Role, m.Persona, string(skillsJSON), m.EffectiveSkillMode(), boolInt(m.AutoApprove), boolInt(m.Enabled),
+		m.Role, m.Persona, string(skillsJSON), m.EffectiveSkillMode(), boolInt(m.AutoApprove), m.CompactPercent, boolInt(m.Enabled),
 		m.SessionID, m.ConfigVersion, m.LastSeenMsgID, strings.TrimSpace(m.ProfileID), encodeProfileOverrides(m.ProfileOverrides), now, now,
 	)
 	if err != nil {
@@ -1209,6 +1214,7 @@ func (s *Store) UpdateMember(m Member) (updated Member, endpointChanged bool, er
 	m.WorkDir = strings.TrimSpace(m.WorkDir)
 	m.Role = strings.TrimSpace(m.Role)
 	m.Skills = CleanSkills(m.Skills)
+	m.CompactPercent = NormalizeCompactPercent(m.CompactPercent)
 
 	if m.Handle == "" || m.AgentKind == "" || m.WorkDir == "" {
 		return Member{}, false, errors.New("channels: handle, agent_kind and work_dir are required")
@@ -1232,11 +1238,11 @@ func (s *Store) UpdateMember(m Member) (updated Member, endpointChanged bool, er
 	_, err = s.db.Exec(
 		`UPDATE channel_members
 		 SET handle=?, display_name=?, avatar=?, agent_kind=?, model=?, thought_level=?, permission_mode=?, kind=?, role_kind=?, remote=?, work_dir=?,
-		     role=?, persona=?, skills_json=?,skill_mode=?, auto_approve=?, enabled=?,
+		     role=?, persona=?, skills_json=?,skill_mode=?, auto_approve=?, compact_percent=?, enabled=?,
 		     session_id=?, config_version=?, profile_id=?, overrides_json=?, updated_at=?
 		 WHERE id=?`,
 		m.Handle, m.DisplayName, m.Avatar, m.AgentKind, m.Model, m.ThoughtLevel, m.PermissionMode, string(m.Kind), string(m.RoleKind), m.Remote, m.WorkDir,
-		m.Role, m.Persona, string(skillsJSON), m.EffectiveSkillMode(), boolInt(m.AutoApprove), boolInt(m.Enabled),
+		m.Role, m.Persona, string(skillsJSON), m.EffectiveSkillMode(), boolInt(m.AutoApprove), m.CompactPercent, boolInt(m.Enabled),
 		sessionID, nextVer, strings.TrimSpace(m.ProfileID), encodeProfileOverrides(m.ProfileOverrides), now, m.ID,
 	)
 	if err != nil {
@@ -1259,12 +1265,12 @@ func (s *Store) GetMember(memberID string) (Member, error) {
 	var created, updated int64
 	err := s.db.QueryRow(
 		`SELECT id, channel_id, handle, display_name, avatar, agent_kind, model, thought_level, permission_mode, kind, role_kind, remote, work_dir,
-		        role, persona, skills_json, skill_mode, auto_approve, enabled, session_id,
+		        role, persona, skills_json, skill_mode, auto_approve, compact_percent, enabled, session_id,
 		        config_version, last_seen_msg_id, profile_id, overrides_json, created_at, updated_at
 		 FROM channel_members WHERE id=?`, memberID,
 	).Scan(
 		&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.Avatar, &m.AgentKind, &m.Model, &m.ThoughtLevel, &m.PermissionMode, &memberKind, &roleKind, &m.Remote, &m.WorkDir,
-		&m.Role, &m.Persona, &skillsJSON, &m.SkillMode, &autoApprove, &enabled, &m.SessionID,
+		&m.Role, &m.Persona, &skillsJSON, &m.SkillMode, &autoApprove, &m.CompactPercent, &enabled, &m.SessionID,
 		&m.ConfigVersion, &m.LastSeenMsgID, &m.ProfileID, &ovJSON, &created, &updated,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1277,6 +1283,7 @@ func (s *Store) GetMember(memberID string) (Member, error) {
 	m.Kind = NormalizeMemberKind(MemberKind(memberKind))
 	m.RoleKind = NormalizeRoleKind(RoleKind(roleKind))
 	m.AutoApprove = autoApprove != 0
+	m.CompactPercent = NormalizeCompactPercent(m.CompactPercent)
 	m.Enabled = enabled != 0
 	m.ProfileOverrides = decodeProfileOverrides(ovJSON)
 	if m.ProfileID != "" {
@@ -1593,6 +1600,45 @@ func (s *Store) UpsertExternalBinding(b ExternalBinding) (ExternalBinding, error
 		b.ID, b.ChannelID, b.Provider, b.ExternalID, b.Name, boolInt(b.Enabled), b.MetaJSON, now,
 	)
 	return b, err
+}
+
+// SearchTopicMessageIDs returns matching message IDs in ascending order for a
+// topic (optionally restricted to IDs strictly earlier than beforeID).
+func (s *Store) SearchTopicMessageIDs(topicID, query string, beforeID int64) ([]int64, error) {
+	q := strings.TrimSpace(query)
+	if topicID == "" || q == "" {
+		return nil, nil
+	}
+	sqlText := `SELECT id FROM channel_messages
+		WHERE topic_id=?
+		  AND (
+		    ('#'||id)=?
+		    OR instr(lower(text), lower(?))>0
+		    OR instr(lower(tools_json), lower(?))>0
+		    OR instr(lower(error), lower(?))>0
+		    OR instr(lower(sender_name), lower(?))>0
+		    OR instr(lower(sender_handle), lower(?))>0
+		  )`
+	args := []any{topicID, q, q, q, q, q, q}
+	if beforeID > 0 {
+		sqlText += ` AND id<?`
+		args = append(args, beforeID)
+	}
+	sqlText += ` ORDER BY id ASC`
+	rows, err := s.db.Query(sqlText, args...)
+	if err != nil {
+		return nil, fmt.Errorf("channels: search topic message ids: %w", err)
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("channels: scan searched message id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func boolInt(b bool) int {

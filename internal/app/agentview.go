@@ -64,6 +64,17 @@ func (t *Tab) processOpen(i int) *bool {
 	return t.agentProcessOpen[i]
 }
 
+func (t *Tab) phaseOpen(key string, defaultOpen bool) *bool {
+	if t.agentPhaseOpen == nil {
+		t.agentPhaseOpen = map[string]*bool{}
+	}
+	if t.agentPhaseOpen[key] == nil {
+		b := defaultOpen
+		t.agentPhaseOpen[key] = &b
+	}
+	return t.agentPhaseOpen[key]
+}
+
 func (t *Tab) toolOpen(i int) *bool {
 	if t.agentToolOpen == nil {
 		t.agentToolOpen = map[int]*bool{}
@@ -126,17 +137,38 @@ func agentTimelineItems(entries []acp.Entry) []agentTimelineItem {
 			i++
 			continue
 		}
-		if kind == acp.EntryThought || kind == acp.EntryTool {
-			j := i
-			for j < len(entries) && (entries[j].Kind == acp.EntryThought || entries[j].Kind == acp.EntryTool) {
-				j++
-			}
-			items = append(items, agentTimelineItem{i, j, true})
-			i = j
+		if kind == acp.EntryUser || kind == acp.EntryError {
+			items = append(items, agentTimelineItem{i, i + 1, false})
+			i++
 			continue
 		}
-		items = append(items, agentTimelineItem{i, i + 1, false})
-		i++
+		// Group an assistant turn's intermediate narrations, thoughts and tools
+		// up through the last tool/thought, leaving only the trailing conclusion outside.
+		spanStart := i
+		lastWork := -1
+		for i < len(entries) && entries[i].Kind != acp.EntryUser && entries[i].Kind != acp.EntryError {
+			if entries[i].Kind == acp.EntryTool || entries[i].Kind == acp.EntryThought {
+				lastWork = i
+			}
+			i++
+		}
+		spanEnd := i
+		if lastWork >= spanStart {
+			items = append(items, agentTimelineItem{spanStart, lastWork + 1, true})
+			for k := lastWork + 1; k < spanEnd; k++ {
+				if entries[k].Kind == acp.EntryPlan {
+					continue
+				}
+				items = append(items, agentTimelineItem{k, k + 1, false})
+			}
+			continue
+		}
+		for k := spanStart; k < spanEnd; k++ {
+			if entries[k].Kind == acp.EntryPlan {
+				continue
+			}
+			items = append(items, agentTimelineItem{k, k + 1, false})
+		}
 	}
 	return items
 }
@@ -210,16 +242,68 @@ func agentTranscriptKey(tab *Tab) string {
 // block, i.e. the turn has produced its conclusion.
 func agentHasConclusionAfter(entries []acp.Entry, from int) bool {
 	for _, e := range entries[from:] {
-		if e.Kind == acp.EntryAgent {
+		if e.Kind == acp.EntryUser {
+			return true
+		}
+		if e.Kind == acp.EntryAgent && strings.TrimSpace(e.Text) != "" {
 			return true
 		}
 	}
 	return false
 }
 
+type agentProcessPhaseEntry struct {
+	offset int
+	entry  acp.Entry
+}
+
+type agentProcessPhase struct {
+	idx       int
+	narration string
+	entries   []agentProcessPhaseEntry
+}
+
+func agentBuildProcessPhases(group []acp.Entry) ([]agentProcessPhase, bool) {
+	var phases []agentProcessPhase
+	var pending []string
+	hasNarration := false
+	inWork := false
+	for off, e := range group {
+		switch e.Kind {
+		case acp.EntryPlan:
+			continue
+		case acp.EntryAgent:
+			if s := strings.TrimSpace(e.Text); s != "" {
+				hasNarration = true
+				if inWork {
+					inWork = false
+					pending = pending[:0]
+				}
+				pending = append(pending, s)
+			}
+		case acp.EntryThought, acp.EntryTool:
+			if !inWork {
+				phases = append(phases, agentProcessPhase{
+					idx:       len(phases) + 1,
+					narration: strings.Join(pending, "\n\n"),
+				})
+				pending = pending[:0]
+				inWork = true
+			}
+			last := &phases[len(phases)-1]
+			last.entries = append(last.entries, agentProcessPhaseEntry{offset: off, entry: e})
+		}
+	}
+	if !hasNarration && len(phases) <= 1 {
+		return nil, false
+	}
+	return phases, len(phases) > 0
+}
+
 // agentProcessGroup is the collapsible "thinking + tools" region of one turn:
 // a semantic summary line (reads, edits, runs, failures) with any edited file
-// chips, then one single-line step per entry, each opening a light drawer.
+// chips, then either the Option A phased vertical timeline (when intermediate
+// narrations exist) or the flat step list.
 func (a *App) agentProcessGroup(tab *Tab, start int, group []acp.Entry, concluded bool) {
 	p := a.palette
 	open := tab.processOpen(start)
@@ -231,60 +315,153 @@ func (a *App) agentProcessGroup(tab *Tab, start int, group []acp.Entry, conclude
 		tab.agentProcessCollapsed[start] = true
 	}
 	running := tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusStarting
+	phases, phased := agentBuildProcessPhases(group)
 	summary := agentGroupSummary(group, running && !concluded)
+	if phased && len(phases) > 0 {
+		summary = fmt.Sprintf(t("%d 个阶段 · ", "%d phases · "), len(phases)) + summary
+	}
 	diffs := agentGroupDiffs(group)
+	openSig := ui.NewSignal(*open)
 	ui.Column().Style(style.Width(style.Fill)).Children(func() {
-		row := ui.Row().Style(style.Width(style.Fill), style.Height(26), style.Padding(0, 6), style.Gap(6), style.Radius(6), style.Align(style.Center))
-		row.Style(style.Hover(style.Background(p.Hover)))
-		row.Children(func() {
-			chevron := "chevron-right"
-			if *open {
-				chevron = "chevron-down"
-			}
-			if svg := Chrome(chevron); svg != nil {
-				ui.Icon(svg).Style(style.Width(11), style.Height(11), style.TextColor(p.Faint))
-			}
-			ink := p.Ink
-			if hasFail {
-				ink = p.Red
-			}
-			ui.Text(summary).Style(style.FontSize(12), style.TextColor(ink), style.SingleLine(true), style.Ellipsis("…"))
-			if !*open && len(diffs) > 0 {
-				for idx, d := range diffs {
-					if idx >= 2 {
-						ui.Textf("+%d", len(diffs)-2).Style(style.FontSize(10), style.TextColor(p.Faint))
-						break
-					}
-					a.agentDiffChip(tab, d)
+		ui.DynamicOn(openSig.Get, func(isOpen bool) {
+			row := ui.Row().Style(style.Width(style.Fill), style.Height(26), style.Padding(0, 6), style.Gap(6), style.Radius(6), style.Align(style.Center)).Label(summary)
+			row.Style(style.Hover(style.Background(p.Hover)))
+			row.Children(func() {
+				chevron := "chevron-right"
+				if isOpen {
+					chevron = "chevron-down"
 				}
-			}
-			ui.Spacer()
-			if span := agentGroupSpan(group); span > 0 {
-				dot := p.Green
+				if svg := Chrome(chevron); svg != nil {
+					ui.Icon(svg).Style(style.Width(11), style.Height(11), style.TextColor(p.Faint))
+				}
+				ink := p.Ink
 				if hasFail {
-					dot = p.Red
-				} else if running && !concluded {
-					dot = p.Brand
+					ink = p.Red
 				}
-				ui.Box().Style(style.Width(5), style.Height(5), style.Radius(2.5), style.Background(dot))
-				ui.Text(agentDuration(span)).Style(style.Font(homeMonoFont), style.FontSize(10.5), style.TextColor(p.Faint))
-			}
-		})
-		row.OnClick(func() {
-			*open = !*open
-		})
-		if *open {
-			// A subtle vertical guide line visually connects every reasoning
-			// and tool call step inside the expanded turn block.
-			ui.Row().Style(style.Width(style.Fill), style.Padding(2, 0, 4, 10), style.Gap(8), style.Align(style.Stretch)).Children(func() {
-				ui.Box().Style(style.Width(1), style.Background(p.Hairline))
-				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					for k, e := range group {
-						a.agentEntryView(tab, start+k, e)
+				ui.Text(summary).Style(style.FontSize(12), style.TextColor(ink), style.SingleLine(true), style.Ellipsis("…"))
+				if !isOpen && len(diffs) > 0 {
+					for idx, d := range diffs {
+						if idx >= 2 {
+							ui.Textf("+%d", len(diffs)-2).Style(style.FontSize(10), style.TextColor(p.Faint))
+							break
+						}
+						a.agentDiffChip(tab, d)
 					}
-				})
+				}
+				ui.Spacer()
+				if span := agentGroupSpan(group); span > 0 {
+					dot := p.Green
+					if hasFail {
+						dot = p.Red
+					} else if running && !concluded {
+						dot = p.Brand
+					}
+					ui.Box().Style(style.Width(5), style.Height(5), style.Radius(2.5), style.Background(dot))
+					ui.Text(agentDuration(span)).Style(style.Font(homeMonoFont), style.FontSize(10.5), style.TextColor(p.Faint))
+				}
 			})
-		}
+			row.OnClick(func() {
+				next := !isOpen
+				*open = next
+				openSig.Set(next)
+			})
+			if !isOpen {
+				return
+			}
+			if !phased {
+				// A subtle vertical guide line visually connects every reasoning
+				// and tool call step inside the expanded turn block.
+				ui.Row().Style(style.Width(style.Fill), style.Padding(2, 0, 4, 10), style.Gap(8), style.Align(style.Stretch)).Children(func() {
+					ui.Box().Style(style.Width(1), style.Background(p.Hairline))
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						for k, e := range group {
+							if e.Kind == acp.EntryPlan {
+								continue
+							}
+							a.agentEntryView(tab, start+k, e)
+						}
+					})
+				})
+				return
+			}
+			ui.Column().Style(style.Width(style.Fill), style.Padding(4, 0, 4, 8), style.Gap(8)).Children(func() {
+				for pIdx, ph := range phases {
+					phaseEntries := make([]acp.Entry, 0, len(ph.entries))
+					for _, it := range ph.entries {
+						phaseEntries = append(phaseEntries, it.entry)
+					}
+					phaseActive := running && !concluded && pIdx == len(phases)-1
+					phaseFailed := agentGroupHasFailure(phaseEntries)
+					defaultOpen := true
+					if running && !concluded {
+						defaultOpen = pIdx == len(phases)-1
+					}
+					phaseKey := fmt.Sprintf("%d:%d", start, ph.idx)
+					pOpen := tab.phaseOpen(phaseKey, defaultOpen)
+					pSig := ui.NewSignal(*pOpen)
+					railColor := p.Hairline
+					if phaseActive {
+						railColor = p.Brand
+					} else if phaseFailed {
+						railColor = p.Red
+					}
+					badgeBg := p.Raised
+					badgeInk := p.Ink
+					if phaseActive {
+						badgeBg = p.Brand
+						badgeInk = hex(0xffffff)
+					}
+					label := strings.TrimSpace(ph.narration)
+					if label == "" {
+						label = fmt.Sprintf(t("阶段 %d", "Phase %d"), ph.idx)
+					}
+					pillText := agentGroupSummary(phaseEntries, phaseActive)
+					phItems := ph.entries
+					phIdxNum := ph.idx
+					phTip := ph.narration
+					ui.Row().Key("ag-phase:"+phaseKey).Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Stretch)).Children(func() {
+						ui.Box().Style(style.Width(2), style.Radius(1), style.Background(railColor), style.NoShrink(true))
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+							ui.DynamicOn(pSig.Get, func(expanded bool) {
+								hdr := ui.Row().Key("ag-phase-hdr:"+phaseKey).Style(style.Width(style.Fill), style.Padding(3, 6), style.Radius(6), style.Gap(6), style.Align(style.Center)).Label(label)
+								hdr.Style(style.Hover(style.Background(p.Hover)))
+								if phTip != "" {
+									hdr.Tooltip(phTip)
+								}
+								hdr.Children(func() {
+									ui.Row().Style(style.Width(18), style.Height(18), style.Radius(9), style.Background(badgeBg), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+										ui.Textf("%d", phIdxNum).Style(style.FontSize(metaFont), style.FontWeight(600), style.TextColor(badgeInk), style.SingleLine(true))
+									})
+									ui.Text(label).Style(style.FontSize(actionFont), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.MaxLines(2), style.Ellipsis("…"))
+									ui.Row().Style(style.Padding(1, 6), style.Radius(5), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Hairline), style.NoShrink(true), style.Align(style.Center)).Children(func() {
+										ui.Text(pillText).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.SingleLine(true))
+									})
+									chev := "chevron-right"
+									if expanded {
+										chev = "chevron-down"
+									}
+									if svg := Chrome(chev); svg != nil {
+										ui.Icon(svg).Style(style.Width(11), style.Height(11), style.TextColor(p.Faint), style.NoShrink(true))
+									}
+								})
+								hdr.OnClick(func() {
+									next := !expanded
+									*pOpen = next
+									pSig.Set(next)
+								})
+								if expanded {
+									ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+										for _, it := range phItems {
+											a.agentEntryView(tab, start+it.offset, it.entry)
+										}
+									})
+								}
+							})
+						})
+					})
+				}
+			})
+		})
 	})
 }
 

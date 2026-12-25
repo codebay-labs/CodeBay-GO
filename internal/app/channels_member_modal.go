@@ -98,6 +98,7 @@ func (a *App) applyMemberReuseToModal(st *channelsState, src channels.Member, sr
 	st.resetMemberPreferences(src.EffectiveSkillMode())
 	st.memModalSkills = strings.Join(src.Skills, ", ")
 	st.memModalAutoApprove = src.AutoApprove
+	st.memModalCompactPercent = src.CompactPercent
 	st.memModalEnabled = src.Enabled
 	st.memModalProjectPopover = false
 	st.memModalErr = ""
@@ -262,6 +263,7 @@ func (a *App) memberModalHeader(st *channelsState, closeModal func(), compact bo
 								st.resetMemberPreferences(pr.SkillMode)
 								st.memModalSkills = strings.Join(pr.Skills, ", ")
 								st.memModalAutoApprove = pr.AutoApprove
+								st.memModalCompactPercent = pr.CompactPercent
 								st.memModalReuseNotice = fmt.Sprintf(t("同步自全局档案「%s」；修改的字段将作为本频道覆写保留。", "Synced from global profile %q; edited fields become channel overrides."), pr.Name)
 								a.resetMemberAgentDiscovery(st)
 								a.resetMemberSkillDiscovery(st)
@@ -1459,6 +1461,7 @@ func (a *App) channelMemberModal(open *ui.Signal[bool], panel ui.Element) {
 						prof.SkillMode = st.memSkillMode
 						prof.Skills = splitSkillsInput(st.memModalSkills)
 						prof.AutoApprove = st.memModalAutoApprove
+						prof.CompactPercent = st.memModalCompactPercent
 						if _, err := st.store.UpdateMemberProfile(prof); err != nil {
 							st.memModalErr = err.Error()
 							return

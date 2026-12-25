@@ -106,7 +106,7 @@ func (a *App) globalTabStripKey() string {
 		fmt.Fprintf(&b, "%p;", tab)
 	}
 	if ch := a.channels; ch != nil {
-		fmt.Fprintf(&b, "ch:%d:%s:%s", ch.revision, ch.activeID, ch.activeTopicID)
+		fmt.Fprintf(&b, "ch:%d:%s:%s:%t", ch.revision, ch.activeID, ch.activeTopicID, ch.findOpen)
 	}
 	return b.String()
 }
@@ -120,6 +120,7 @@ func (a *App) globalTabStripView() {
 		}
 		if mode == workspace.Channels {
 			a.channelsTabStripContent()
+			a.toggleButton("search", t("搜索当前话题 (⌘F)", "Search in topic (⌘F)"), a.channels != nil && a.channels.findOpen, func() { a.toggleChannelFind() })
 			a.toggleButton("panels", t("切换成员与频道设置", "Toggle members & settings"), !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
 			return
 		}

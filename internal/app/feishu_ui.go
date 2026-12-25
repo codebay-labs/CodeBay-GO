@@ -491,17 +491,15 @@ func (a *App) feishuTopicModal() {
 						Style(s.FontSize(12), s.TextColor(p.Muted), s.MaxLines(3))
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
 						a.settingsSmallButton(t("前往频道设置", "Open channel settings"), "primary").OnClick(func() {
-							a.dockCollapsed = false
-							a.selectTopic(cid, tid)
-							if a.channels != nil {
-								a.channels.dock.topicID = tid
-								a.channels.dock.workOpen = false
-								a.channels.dock.memberID = ""
-								a.channels.dock.settingsOpen = true
-								a.channels.dock.feishuOpen = true
-							}
 							a.closeFeishuTopicModal()
-							a.notifyChannelsUI()
+							a.selectTopic(cid, tid)
+							if ch, ok := a.activeChannel(); ok && ch.ID == cid {
+								a.openEditChannelModalTab(ch, 3)
+							} else if a.channels != nil && a.channels.store != nil {
+								if loaded, err := a.channels.store.GetChannel(cid); err == nil {
+									a.openEditChannelModalTab(loaded, 3)
+								}
+							}
 						})
 						a.settingsSmallButton(t("关闭", "Close"), "plain").OnClick(a.closeFeishuTopicModal)
 					})

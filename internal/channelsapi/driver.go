@@ -208,7 +208,7 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 			Attachments:       atts,
 			MemberAutoApprove: &auto,
 			TurnPolicies:      turnPolicies,
-			CompactPercent:    req.Channel.Collaboration.CompactPercent,
+			CompactPercent:    req.Member.CompactPercent,
 		})
 		if e, ok := err.(*protocol.Error); ok && e.Code == protocol.CodeBusy {
 			return err
@@ -264,7 +264,7 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 		ThoughtLevel:   req.Member.ThoughtLevel,
 		Policies:       channels.MemberEffectivePolicies(req.Channel, req.Member),
 		TurnPolicies:   turnPolicies,
-		CompactPercent: req.Channel.Collaboration.CompactPercent,
+		CompactPercent: req.Member.CompactPercent,
 		PolicyHost:     req.Member.Remote,
 		Version:        "1",
 	}
@@ -475,7 +475,7 @@ func (d *daemonDriver) OnAgentEvent(kind string, payload any) {
 		} else if e.Index >= s.turnBase && (e.Entry.Kind == acp.EntryAgent || e.Entry.Kind == acp.EntryTool) {
 			s.turnRunning = true
 		}
-		text := collectAgentText(s.entries, s.turnBase)
+		text := channels.ExtractTurnText(s.entries, s.turnBase, false)
 		var toolUpdate *channels.ToolSummary
 		var planUpdate []acp.PlanItem
 		var thoughtUpdate string
@@ -498,9 +498,12 @@ func (d *daemonDriver) OnAgentEvent(kind string, payload any) {
 			if len(out) > 32*1024 {
 				out = out[len(out)-32*1024:]
 			}
+			phaseIdx, phaseText := channels.ExtractToolPhase(s.entries, s.turnBase, e.Index)
 			toolUpdate = &channels.ToolSummary{
 				CallID: tl.ID, Name: name, Kind: tl.Kind, Status: tl.Status,
-				Detail: cmd, Command: cmd, Output: out, StartedMs: tl.StartedMs, EndedMs: tl.EndedMs,
+				Detail: cmd, Command: cmd, Output: out,
+				PhaseIdx: phaseIdx, Phase: phaseText,
+				StartedMs: tl.StartedMs, EndedMs: tl.EndedMs,
 			}
 		}
 		d.mu.Unlock()
@@ -512,8 +515,8 @@ func (d *daemonDriver) OnAgentEvent(kind string, payload any) {
 		}
 		if toolUpdate != nil {
 			hub.OnToolUpdate(chID, topicID, memID, *toolUpdate)
-		}
-		if e.Entry.Kind == acp.EntryAgent && text != "" {
+			hub.OnStreamText(chID, topicID, memID, text, true)
+		} else if e.Entry.Kind == acp.EntryAgent && text != "" {
 			hub.OnStreamText(chID, topicID, memID, text, true)
 		}
 	case protocol.EventAgentAppend:
@@ -529,7 +532,7 @@ func (d *daemonDriver) OnAgentEvent(kind string, payload any) {
 		isThought := e.Index >= s.turnBase && e.Index < len(s.entries) && s.entries[e.Index].Kind == acp.EntryThought
 		var text, thought string
 		if isAgent {
-			text = collectAgentText(s.entries, s.turnBase)
+			text = channels.ExtractTurnText(s.entries, s.turnBase, false)
 		}
 		if isThought {
 			thought = strings.TrimSpace(s.entries[e.Index].Text)
@@ -593,7 +596,7 @@ func (d *daemonDriver) OnAgentEvent(kind string, payload any) {
 				return
 			}
 			s.turnRunning = false
-			finalText := collectAgentText(s.entries, s.turnBase)
+			finalText := channels.ExtractTurnText(s.entries, s.turnBase, true)
 			var tokens uint64
 			var cost *acp.Cost
 			for i := max(0, s.turnBase); i < len(s.entries); i++ {
@@ -642,21 +645,6 @@ func (d *daemonDriver) OnAgentEvent(kind string, payload any) {
 		d.mu.Unlock()
 		hub.FailAttempt(chID, topicID, memID, head.Attempt, errMsg)
 	}
-}
-
-func collectAgentText(entries []acp.Entry, turnBase int) string {
-	if turnBase < 0 {
-		turnBase = 0
-	}
-	var parts []string
-	for i := turnBase; i < len(entries); i++ {
-		if entries[i].Kind == acp.EntryAgent {
-			if s := strings.TrimSpace(entries[i].Text); s != "" {
-				parts = append(parts, s)
-			}
-		}
-	}
-	return strings.Join(parts, "\n\n")
 }
 
 func agentSettingsFromValues(values map[string]any, kind string) launch.Settings {

@@ -1886,7 +1886,7 @@ func TestChannelDockControls(tst *testing.T) {
 		}
 		tt.Frame()
 	}
-	if tt.HasText("自动接力上限") || tt.HasText("外部机器人通道") || !tt.HasText("自动分工") || tt.HasText("频道协作设置") || tt.HasText("执行规则") {
+	if tt.HasText("自动接力上限") || tt.HasText("外部机器人通道") || !tt.HasText("自动分工") || !tt.HasText("频道协作") || !tt.HasText("任务分派") || !tt.HasText("飞书同步") || !tt.HasText("执行规则") {
 		tst.Fatalf("unexpected default dock: %v", tt.Texts())
 	}
 	click("话题分类")
@@ -1895,16 +1895,24 @@ func TestChannelDockControls(tst *testing.T) {
 	if err != nil || topic.Kind != channels.TopicBug {
 		tst.Fatalf("category not saved: %v, %v", topic.Kind, err)
 	}
-	click("频道设置")
-	click("频道协作设置")
+	click("频道协作")
+	if !state.channels.chModalOpen || state.channels.chModalTab != 0 {
+		tst.Fatalf("channel settings modal did not open on tab 0")
+	}
 	click("增加一轮")
-	click("切换主理人")
-	choose("@Mac")
 	saved, err := state.channels.store.GetChannel(ch.ID)
-	if err != nil || saved.EffectiveMaxAutoHops() != 7 || saved.LeadMemberID != mac.ID {
+	if err != nil || saved.EffectiveMaxAutoHops() != 7 {
 		tst.Fatalf("relay settings not saved: %+v, %v", saved, err)
 	}
 	click("减少一轮")
+	state.channels.chModalOpen = false
+	tt.Frame()
+	click("切换主理人")
+	choose("@Mac")
+	saved, err = state.channels.store.GetChannel(ch.ID)
+	if err != nil || saved.EffectiveMaxAutoHops() != 6 || saved.LeadMemberID != mac.ID {
+		tst.Fatalf("lead settings not saved: %+v, %v", saved, err)
+	}
 	click("查看成员 开发主力")
 	click("设为主理")
 	saved, err = state.channels.store.GetChannel(ch.ID)
@@ -1918,8 +1926,8 @@ func TestChannelDockControls(tst *testing.T) {
 	state.refreshChannelsCache(ch.ID, topic.ID)
 	tt.Frame()
 	tt.Frame()
-	if tt.HasText("成员详情") || !tt.HasText("频道成员") || !tt.HasText("自动接力上限") {
-		tst.Fatalf("stale member details or lost relay state: %v", tt.Texts())
+	if tt.HasText("成员详情") || !tt.HasText("频道成员") || !tt.HasText("频道协作") {
+		tst.Fatalf("stale member details or lost dock state: %v", tt.Texts())
 	}
 	if _, ok := tt.Find("频道操作"); ok {
 		tst.Fatal("duplicate channel menu")
@@ -2591,8 +2599,9 @@ func TestChannelPhase2FoldRepliesHeaderRefsAndJump(tst *testing.T) {
 	if idHits != 1 {
 		tst.Fatalf("reply header showed %s %d times, want 1; texts = %v", idPrefix, idHits, tt.Texts())
 	}
-	if !strings.Contains(strings.Join(tt.Texts(), " | "), "耗时 8.7s") {
-		tst.Fatalf("expected duration '耗时 8.7s' in header; texts = %v", tt.Texts())
+	joined := strings.Join(tt.Texts(), " | ")
+	if !strings.Contains(joined, "8.7s") || strings.Contains(joined, "耗时") {
+		tst.Fatalf("expected iconized duration '8.7s' without '耗时' label in header; texts = %v", tt.Texts())
 	}
 
 	// Open the folded process popover.

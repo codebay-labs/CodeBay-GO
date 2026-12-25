@@ -30,6 +30,7 @@ type MemberProfile struct {
 	SkillMode      SkillMode  `json:"skill_mode,omitempty"`
 	Skills         []string   `json:"skills,omitempty"`
 	AutoApprove    bool       `json:"auto_approve,omitempty"`
+	CompactPercent int        `json:"compact_percent,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
 	UpdatedAt      time.Time  `json:"updated_at"`
 }
@@ -52,11 +53,17 @@ func initProfilesSchema(db *sql.DB) error {
 		skill_mode TEXT NOT NULL DEFAULT '',
 		skills_json TEXT NOT NULL DEFAULT '[]',
 		auto_approve INTEGER NOT NULL DEFAULT 0,
+		compact_percent INTEGER NOT NULL DEFAULT 0,
 		created_at INTEGER NOT NULL,
 		updated_at INTEGER NOT NULL
 	);`)
 	if err != nil {
 		return fmt.Errorf("channels: init member_profiles: %w", err)
+	}
+	if err := migrateColumns(db, "member_profiles", map[string]string{
+		"compact_percent": "INTEGER NOT NULL DEFAULT 0",
+	}); err != nil {
+		return err
 	}
 	return nil
 }
@@ -142,6 +149,9 @@ func applyProfile(m Member, p MemberProfile) Member {
 	if !ov["auto_approve"] {
 		m.AutoApprove = p.AutoApprove
 	}
+	if !ov["compact_percent"] {
+		m.CompactPercent = NormalizeCompactPercent(p.CompactPercent)
+	}
 	return m
 }
 
@@ -194,6 +204,9 @@ func ComputeProfileOverrides(m Member, p MemberProfile) map[string]bool {
 	if m.AutoApprove != p.AutoApprove {
 		ov["auto_approve"] = true
 	}
+	if NormalizeCompactPercent(m.CompactPercent) != NormalizeCompactPercent(p.CompactPercent) {
+		ov["compact_percent"] = true
+	}
 	if len(ov) == 0 {
 		return nil
 	}
@@ -221,6 +234,7 @@ func (s *Store) CreateMemberProfile(p MemberProfile) (MemberProfile, error) {
 	p.WorkDir = strings.TrimSpace(p.WorkDir)
 	p.Role = strings.TrimSpace(p.Role)
 	p.Skills = CleanSkills(p.Skills)
+	p.CompactPercent = NormalizeCompactPercent(p.CompactPercent)
 	skillsJSON, _ := json.Marshal(p.Skills)
 	now := time.Now().UnixMilli()
 	p.CreatedAt = time.UnixMilli(now)
@@ -229,11 +243,11 @@ func (s *Store) CreateMemberProfile(p MemberProfile) (MemberProfile, error) {
 	_, err := s.db.Exec(
 		`INSERT INTO member_profiles(
 			id, name, avatar, agent_kind, model, thought_level, permission_mode, kind, role_kind, remote, work_dir,
-			role, persona, skill_mode, skills_json, auto_approve, created_at, updated_at
-		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			role, persona, skill_mode, skills_json, auto_approve, compact_percent, created_at, updated_at
+		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.ID, p.Name, p.Avatar, p.AgentKind, p.Model, p.ThoughtLevel, p.PermissionMode,
 		string(p.Kind), string(p.RoleKind), p.Remote, p.WorkDir, p.Role, p.Persona,
-		string(p.SkillMode), string(skillsJSON), boolInt(p.AutoApprove), now, now,
+		string(p.SkillMode), string(skillsJSON), boolInt(p.AutoApprove), p.CompactPercent, now, now,
 	)
 	if err != nil {
 		return MemberProfile{}, fmt.Errorf("channels: insert member profile: %w", err)
@@ -258,6 +272,7 @@ func (s *Store) UpdateMemberProfile(p MemberProfile) (MemberProfile, error) {
 	p.WorkDir = strings.TrimSpace(p.WorkDir)
 	p.Role = strings.TrimSpace(p.Role)
 	p.Skills = CleanSkills(p.Skills)
+	p.CompactPercent = NormalizeCompactPercent(p.CompactPercent)
 	skillsJSON, _ := json.Marshal(p.Skills)
 	now := time.Now().UnixMilli()
 
@@ -269,11 +284,11 @@ func (s *Store) UpdateMemberProfile(p MemberProfile) (MemberProfile, error) {
 	res, err := tx.Exec(
 		`UPDATE member_profiles
 		 SET name=?, avatar=?, agent_kind=?, model=?, thought_level=?, permission_mode=?, kind=?, role_kind=?, remote=?, work_dir=?,
-		     role=?, persona=?, skill_mode=?, skills_json=?, auto_approve=?, updated_at=?
+		     role=?, persona=?, skill_mode=?, skills_json=?, auto_approve=?, compact_percent=?, updated_at=?
 		 WHERE id=?`,
 		p.Name, p.Avatar, p.AgentKind, p.Model, p.ThoughtLevel, p.PermissionMode,
 		string(p.Kind), string(p.RoleKind), p.Remote, p.WorkDir, p.Role, p.Persona,
-		string(p.SkillMode), string(skillsJSON), boolInt(p.AutoApprove), now, p.ID,
+		string(p.SkillMode), string(skillsJSON), boolInt(p.AutoApprove), p.CompactPercent, now, p.ID,
 	)
 	if err != nil {
 		return MemberProfile{}, fmt.Errorf("channels: update member profile: %w", err)
@@ -309,7 +324,7 @@ func (s *Store) DeleteMemberProfile(id string) error {
 
 	rows, err := tx.Query(
 		`SELECT id, channel_id, handle, display_name, avatar, agent_kind, model, thought_level, permission_mode, kind, role_kind, remote, work_dir,
-		        role, persona, skills_json, skill_mode, auto_approve, enabled, overrides_json
+		        role, persona, skills_json, skill_mode, auto_approve, compact_percent, enabled, overrides_json
 		 FROM channel_members WHERE profile_id=?`, id,
 	)
 	if err != nil {
@@ -322,7 +337,7 @@ func (s *Store) DeleteMemberProfile(id string) error {
 		var autoApprove, enabled int
 		if err := rows.Scan(
 			&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.Avatar, &m.AgentKind, &m.Model, &m.ThoughtLevel, &m.PermissionMode,
-			&memberKind, &roleKind, &m.Remote, &m.WorkDir, &m.Role, &m.Persona, &skillsJSON, &m.SkillMode, &autoApprove, &enabled, &ovJSON,
+			&memberKind, &roleKind, &m.Remote, &m.WorkDir, &m.Role, &m.Persona, &skillsJSON, &m.SkillMode, &autoApprove, &m.CompactPercent, &enabled, &ovJSON,
 		); err != nil {
 			rows.Close()
 			return err
@@ -331,6 +346,7 @@ func (s *Store) DeleteMemberProfile(id string) error {
 		m.Kind = NormalizeMemberKind(MemberKind(memberKind))
 		m.RoleKind = NormalizeRoleKind(RoleKind(roleKind))
 		m.AutoApprove = autoApprove != 0
+		m.CompactPercent = NormalizeCompactPercent(m.CompactPercent)
 		m.Enabled = enabled != 0
 		m.ProfileOverrides = decodeProfileOverrides(ovJSON)
 		linked = append(linked, applyProfile(m, prof))
@@ -346,10 +362,10 @@ func (s *Store) DeleteMemberProfile(id string) error {
 		if _, err := tx.Exec(
 			`UPDATE channel_members
 			 SET display_name=?, avatar=?, agent_kind=?, model=?, thought_level=?, permission_mode=?, kind=?, role_kind=?, remote=?, work_dir=?,
-			     role=?, persona=?, skills_json=?, skill_mode=?, auto_approve=?, profile_id='', overrides_json='{}', updated_at=?
+			     role=?, persona=?, skills_json=?, skill_mode=?, auto_approve=?, compact_percent=?, profile_id='', overrides_json='{}', updated_at=?
 			 WHERE id=?`,
 			m.DisplayName, m.Avatar, m.AgentKind, m.Model, m.ThoughtLevel, m.PermissionMode, string(m.Kind), string(m.RoleKind),
-			m.Remote, m.WorkDir, m.Role, m.Persona, string(skillsJSON), string(m.SkillMode), boolInt(m.AutoApprove), now, m.ID,
+			m.Remote, m.WorkDir, m.Role, m.Persona, string(skillsJSON), string(m.SkillMode), boolInt(m.AutoApprove), NormalizeCompactPercent(m.CompactPercent), now, m.ID,
 		); err != nil {
 			return err
 		}
@@ -368,11 +384,11 @@ func (s *Store) GetMemberProfile(id string) (MemberProfile, error) {
 	var created, updated int64
 	err := s.db.QueryRow(
 		`SELECT id, name, avatar, agent_kind, model, thought_level, permission_mode, kind, role_kind, remote, work_dir,
-		        role, persona, skill_mode, skills_json, auto_approve, created_at, updated_at
+		        role, persona, skill_mode, skills_json, auto_approve, compact_percent, created_at, updated_at
 		 FROM member_profiles WHERE id=?`, id,
 	).Scan(
 		&p.ID, &p.Name, &p.Avatar, &p.AgentKind, &p.Model, &p.ThoughtLevel, &p.PermissionMode,
-		&memberKind, &roleKind, &p.Remote, &p.WorkDir, &p.Role, &p.Persona, &skillMode, &skillsJSON, &autoApprove, &created, &updated,
+		&memberKind, &roleKind, &p.Remote, &p.WorkDir, &p.Role, &p.Persona, &skillMode, &skillsJSON, &autoApprove, &p.CompactPercent, &created, &updated,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return MemberProfile{}, ErrNotFound
@@ -385,6 +401,7 @@ func (s *Store) GetMemberProfile(id string) (MemberProfile, error) {
 	p.RoleKind = NormalizeRoleKind(RoleKind(roleKind))
 	p.SkillMode = SkillMode(skillMode)
 	p.AutoApprove = autoApprove != 0
+	p.CompactPercent = NormalizeCompactPercent(p.CompactPercent)
 	p.CreatedAt = time.UnixMilli(created)
 	p.UpdatedAt = time.UnixMilli(updated)
 	return p, nil
@@ -394,7 +411,7 @@ func (s *Store) GetMemberProfile(id string) (MemberProfile, error) {
 func (s *Store) ListMemberProfiles() ([]MemberProfile, error) {
 	rows, err := s.db.Query(
 		`SELECT id, name, avatar, agent_kind, model, thought_level, permission_mode, kind, role_kind, remote, work_dir,
-		        role, persona, skill_mode, skills_json, auto_approve, created_at, updated_at
+		        role, persona, skill_mode, skills_json, auto_approve, compact_percent, created_at, updated_at
 		 FROM member_profiles ORDER BY LOWER(name) ASC, created_at ASC`,
 	)
 	if err != nil {
@@ -409,7 +426,7 @@ func (s *Store) ListMemberProfiles() ([]MemberProfile, error) {
 		var created, updated int64
 		if err := rows.Scan(
 			&p.ID, &p.Name, &p.Avatar, &p.AgentKind, &p.Model, &p.ThoughtLevel, &p.PermissionMode,
-			&memberKind, &roleKind, &p.Remote, &p.WorkDir, &p.Role, &p.Persona, &skillMode, &skillsJSON, &autoApprove, &created, &updated,
+			&memberKind, &roleKind, &p.Remote, &p.WorkDir, &p.Role, &p.Persona, &skillMode, &skillsJSON, &autoApprove, &p.CompactPercent, &created, &updated,
 		); err != nil {
 			return nil, fmt.Errorf("channels: scan member profile: %w", err)
 		}
@@ -418,6 +435,7 @@ func (s *Store) ListMemberProfiles() ([]MemberProfile, error) {
 		p.RoleKind = NormalizeRoleKind(RoleKind(roleKind))
 		p.SkillMode = SkillMode(skillMode)
 		p.AutoApprove = autoApprove != 0
+		p.CompactPercent = NormalizeCompactPercent(p.CompactPercent)
 		p.CreatedAt = time.UnixMilli(created)
 		p.UpdatedAt = time.UnixMilli(updated)
 		out = append(out, p)
@@ -463,6 +481,7 @@ func (s *Store) PromoteMemberToProfile(memberID, name string) (MemberProfile, Me
 		SkillMode:      m.EffectiveSkillMode(),
 		Skills:         append([]string(nil), m.Skills...),
 		AutoApprove:    m.AutoApprove,
+		CompactPercent: m.CompactPercent,
 	})
 	if err != nil {
 		return MemberProfile{}, Member{}, err

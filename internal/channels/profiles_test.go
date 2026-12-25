@@ -14,25 +14,29 @@ func TestMemberProfilesSyncOverrideAndDeleteFreeze(t *testing.T) {
 	}
 	m1, err := st.AddMember(Member{
 		ChannelID: ch1.ID, Handle: "dev", DisplayName: "主力开发", AgentKind: "claudeCode",
-		Model: "opus", WorkDir: "/repo-1", Role: "写代码", Persona: "原人设", Skills: []string{"go"}, Enabled: true,
+		Model: "opus", WorkDir: "/repo-1", Role: "写代码", Persona: "原人设", Skills: []string{"go"},
+		CompactPercent: 80, Enabled: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	prof, bound1, err := st.PromoteMemberToProfile(m1.ID, "主力开发")
-	if err != nil || bound1.ProfileID != prof.ID {
-		t.Fatalf("promote failed: %+v %v", bound1, err)
+	if err != nil || bound1.ProfileID != prof.ID || prof.CompactPercent != 80 {
+		t.Fatalf("promote failed: %+v prof=%+v %v", bound1, prof, err)
 	}
 
-	// Second channel imports the profile with a local WorkDir override.
+	// Second channel imports the profile with local WorkDir and CompactPercent overrides.
 	m2, err := st.AddMember(Member{
 		ChannelID: ch2.ID, Handle: "dev", DisplayName: "主力开发", AgentKind: "claudeCode",
-		WorkDir: "/repo-2", ProfileID: prof.ID,
-		ProfileOverrides: map[string]bool{"work_dir": true},
+		WorkDir: "/repo-2", CompactPercent: 60, ProfileID: prof.ID,
+		ProfileOverrides: map[string]bool{"work_dir": true, "compact_percent": true},
 		Enabled:          true,
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if ov := ComputeProfileOverrides(m2, prof); !ov["work_dir"] || !ov["compact_percent"] {
+		t.Fatalf("expected work_dir and compact_percent overrides, got %+v", ov)
 	}
 	ver1 := st.ChannelRosterVersion(ch1.ID)
 	ver2 := st.ChannelRosterVersion(ch2.ID)
@@ -41,6 +45,7 @@ func TestMemberProfilesSyncOverrideAndDeleteFreeze(t *testing.T) {
 	prof.Persona = "新人设v2"
 	prof.Model = "sonnet"
 	prof.WorkDir = "/repo-new"
+	prof.CompactPercent = 90
 	if _, err := st.UpdateMemberProfile(prof); err != nil {
 		t.Fatal(err)
 	}
@@ -49,10 +54,10 @@ func TestMemberProfilesSyncOverrideAndDeleteFreeze(t *testing.T) {
 	}
 	got1, _ := st.GetMember(m1.ID)
 	got2, _ := st.GetMember(m2.ID)
-	if got1.Persona != "新人设v2" || got1.Model != "sonnet" || got1.WorkDir != "/repo-new" {
+	if got1.Persona != "新人设v2" || got1.Model != "sonnet" || got1.WorkDir != "/repo-new" || got1.CompactPercent != 90 {
 		t.Fatalf("m1 did not sync profile: %+v", got1)
 	}
-	if got2.Persona != "新人设v2" || got2.Model != "sonnet" || got2.WorkDir != "/repo-2" {
+	if got2.Persona != "新人设v2" || got2.Model != "sonnet" || got2.WorkDir != "/repo-2" || got2.CompactPercent != 60 {
 		t.Fatalf("m2 override broken: %+v", got2)
 	}
 
@@ -62,10 +67,40 @@ func TestMemberProfilesSyncOverrideAndDeleteFreeze(t *testing.T) {
 	}
 	frozen1, _ := st.GetMember(m1.ID)
 	frozen2, _ := st.GetMember(m2.ID)
-	if frozen1.ProfileID != "" || frozen1.Persona != "新人设v2" || frozen1.Model != "sonnet" {
+	if frozen1.ProfileID != "" || frozen1.Persona != "新人设v2" || frozen1.Model != "sonnet" || frozen1.CompactPercent != 90 {
 		t.Fatalf("m1 not frozen on delete: %+v", frozen1)
 	}
-	if frozen2.ProfileID != "" || frozen2.Persona != "新人设v2" || frozen2.WorkDir != "/repo-2" {
+	if frozen2.ProfileID != "" || frozen2.Persona != "新人设v2" || frozen2.WorkDir != "/repo-2" || frozen2.CompactPercent != 60 {
 		t.Fatalf("m2 not frozen on delete: %+v", frozen2)
+	}
+
+	// Invalid thresholds normalize to 0 (off) across member and profile writes.
+	bad, err := st.AddMember(Member{
+		ChannelID: ch1.ID, Handle: "norm", AgentKind: "claudeCode", WorkDir: "/repo-3", CompactPercent: 100, Enabled: true,
+	})
+	if err != nil || bad.CompactPercent != 0 {
+		t.Fatalf("expected CompactPercent=100 normalized to 0, got %+v err=%v", bad, err)
+	}
+	bad.CompactPercent = -5
+	if bad, _, err = st.UpdateMember(bad); err != nil || bad.CompactPercent != 0 {
+		t.Fatalf("expected CompactPercent=-5 normalized to 0, got %+v err=%v", bad, err)
+	}
+	chs, err := st.ListChannels()
+	if err != nil || len(chs) == 0 {
+		t.Fatalf("ListChannels failed: %v", err)
+	}
+	found := false
+	for _, ch := range chs {
+		for _, m := range ch.Members {
+			if m.ID == frozen1.ID {
+				found = true
+				if m.CompactPercent != 90 {
+					t.Fatalf("ListChannels dropped compact_percent: %+v", m)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("frozen1 not found in ListChannels")
 	}
 }

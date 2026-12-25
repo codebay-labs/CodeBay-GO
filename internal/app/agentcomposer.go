@@ -623,6 +623,38 @@ func (a *App) agentPendingPermissionBarView(tab *Tab) {
 	})
 }
 
+// coverModelLoadTimeout caps how long the cover picker spins waiting for an
+// agent to report its models before showing a setup/retry prompt.
+var coverModelLoadTimeout = 20 * time.Second
+
+func (a *App) cascaderCacheKey() string {
+	return a.activeRemoteHost() + "|" + strings.Join(a.composerAgents(), ",")
+}
+
+func (a *App) applyCascaderPick(tab *Tab, cacheKey, configID, value string) {
+	if opts := a.cascaderCfg[cacheKey]; len(opts) > 0 {
+		updated := append([]acp.ConfigOption(nil), opts...)
+		for i := range updated {
+			if updated[i].ID == configID {
+				updated[i].CurrentValue = value
+			}
+		}
+		a.cascaderCfg[cacheKey] = updated
+	}
+	if tab != nil {
+		a.agentSetConfig(tab, configID, value)
+	} else if a.runs != nil {
+		if cur := a.runs.Get(a.activeTab); cur != nil && !cur.IsAgent() && cur.Term() == nil {
+			if cur.pendingConfig == nil {
+				cur.pendingConfig = map[string]string{}
+			}
+			cur.pendingConfig[configID] = value
+		}
+	}
+	a.cascaderOpen = false
+	a.refreshModel()
+}
+
 // composerIdentityCapsule shows the settled identity (agent · model · thought)
 // as one read-mostly capsule; clicking it opens the cascader: agent first, then
 // the model and thought options the chosen agent reports. Before the agent
@@ -633,6 +665,8 @@ func (a *App) composerIdentityCapsule(tk homeTokens, tab *Tab, card ui.Element, 
 		cfg := []acp.ConfigOption(nil)
 		if tab != nil {
 			cfg = tab.agentConfig
+		} else {
+			cfg = a.cascaderCfg[a.cascaderCacheKey()]
 		}
 		return fmt.Sprintf("%p|%v|%s|%s|%v|%t", tab, cfg, a.draftAgentKind(), a.draftAgentName(), a.cascaderOpen, a.mode() == workspace.Code)
 	}, func(string) { a.composerIdentityCapsuleView(tk, tab, card, size) })
@@ -659,11 +693,17 @@ func (a *App) composerIdentityCapsuleView(tk homeTokens, tab *Tab, card ui.Eleme
 	button.Children(func() {
 		AgentMark(kind, 14, agentColor(a.palette, agentsession.AgentKind(kind)))
 		summary := label
+		cfg := []acp.ConfigOption(nil)
 		if tab != nil {
-			if opt, ok := acp.FindConfig(tab.agentConfig, "model"); ok && len(opt.Options) > 0 {
+			cfg = tab.agentConfig
+		} else {
+			cfg = a.cascaderCfg[a.cascaderCacheKey()]
+		}
+		if len(cfg) > 0 {
+			if opt, ok := acp.FindConfig(cfg, "model"); ok && len(opt.Options) > 0 {
 				summary = modelDisplayName(configValueName(opt, opt.CurrentValue))
 			}
-			if opt, ok := acp.FindConfig(tab.agentConfig, "thought_level"); ok && len(opt.Options) > 0 {
+			if opt, ok := acp.FindConfig(cfg, "thought_level"); ok && len(opt.Options) > 0 {
 				summary += " · " + configValueName(opt, opt.CurrentValue)
 			}
 		}
@@ -758,10 +798,20 @@ func cascaderBodyH(winH, cardY, cardH, chrome float32) float32 {
 func (a *App) composerCascader(tab *Tab, card ui.Element) bool {
 	watchUI(func() string {
 		cfg := []acp.ConfigOption(nil)
+		tabStatus := ""
 		if tab != nil {
 			cfg = tab.agentConfig
+			tabStatus = tab.agentStatus
 		}
-		return fmt.Sprintf("%p|%v|%d|%v|%t|%t", tab, cfg, a.coverFails, a.composerAgents(), a.cascaderOpen, card.Bounds().W >= 448)
+		key := a.cascaderCacheKey()
+		if len(cfg) == 0 {
+			cfg = a.cascaderCfg[key]
+		}
+		withAgent := tab == nil || tab.cover
+		modelOpt, loaded := acp.FindConfig(cfg, "model")
+		loaded = loaded && len(modelOpt.Options) > 0
+		timedOut := withAgent && !loaded && !a.coverStartedAt.IsZero() && time.Since(a.coverStartedAt) >= coverModelLoadTimeout
+		return fmt.Sprintf("%p|%s|%v|%d|%s|%t|%v|%t|%t", tab, tabStatus, cfg, a.coverFails, a.coverError, timedOut, a.composerAgents(), a.cascaderOpen, card.Bounds().W >= 448)
 	}, func(string) { a.composerCascaderView(tab, card) })
 	return true
 }
@@ -781,7 +831,7 @@ func (a *App) composerCascaderView(tab *Tab, card ui.Element) bool {
 	}
 	// The fallback menus are per host: another server's models must not show
 	// while this project's own are still loading.
-	key := a.activeRemoteHost() + "|" + strings.Join(a.composerAgents(), ",")
+	key := a.cascaderCacheKey()
 	if len(cfg) == 0 {
 		cfg = a.cascaderCfg[key]
 	} else {
@@ -802,24 +852,75 @@ func (a *App) composerCascaderView(tab *Tab, card ui.Element) bool {
 	width := composerPopoverWidth(bounds.W, win.Width)
 
 	wide := width >= 448
+	kind := a.draftAgentKind()
+	if !withAgent {
+		kind = tab.AgentKind
+	}
+	coverFailed := withAgent && (a.coverFails >= 3 || a.coverError != "")
+	readyNoModels := tab != nil && tab.agentStatus == acpservice.StatusReady && !loaded
+	timedOut := withAgent && !loaded && !a.coverStartedAt.IsZero() && time.Since(a.coverStartedAt) >= coverModelLoadTimeout
+	stalled := coverFailed || readyNoModels || timedOut
 	// loadState is the model list's body while no options are reported: a
-	// turning spinner with the agent's name while the start is in flight, or a
-	// plain failure line once pre-starts gave up.
+	// turning spinner with the agent's name while the start is in flight, or an
+	// actionable configure/retry prompt once loading failed, returned no models,
+	// or timed out.
 	loadState := func() {
-		failed := tab != nil && tab.cover && a.coverFails >= 3
 		name := a.draftAgentName()
 		if tab != nil && !tab.cover {
 			name = tab.AgentName
 		}
-		ui.Row().Style(style.Width(style.Fill), style.Padding(14, 12), style.Gap(8), style.Align(style.Center)).Children(func() {
-			if failed {
-				ui.Text(t("模型列表加载失败，重新选择 Agent 可重试", "Could not load models; reselect the agent to retry")).
-					Style(style.FontSize(12), style.TextColor(p.Muted), style.MaxLines(2))
-				return
+		if !stalled {
+			ui.Row().Style(style.Width(style.Fill), style.Padding(14, 12), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Spinner().Style(style.FontSize(14)).Label(t("正在加载模型", "Loading models"))
+				ui.Text(t("正在加载 ", "Loading ")+name+t(" 的模型…", " models…")).
+					Style(style.FontSize(12), style.TextColor(p.Muted), style.SingleLine(true), style.Ellipsis("…"))
+			})
+			return
+		}
+		title := t("无法加载 "+name+" 的模型", "Could not load "+name+" models")
+		if readyNoModels {
+			title = t("未检测到 "+name+" 的可用模型", "No models configured for "+name)
+		} else if timedOut {
+			title = t("加载 "+name+" 模型超时", "Timed out loading "+name+" models")
+		}
+		hint := launch.ACPLoginHint(launch.Kind(kind))
+		detail := ""
+		if a.coverError != "" {
+			detail = a.coverError
+			lower := strings.ToLower(detail)
+			if (strings.Contains(lower, "authentication required") || strings.Contains(lower, "(-32000)")) && hint != "" {
+				detail += " · " + t("运行 ", "Run ") + hint + t(" 登录", " to sign in")
 			}
-			ui.Spinner().Style(style.FontSize(14)).Label(t("正在加载模型", "Loading models"))
-			ui.Text(t("正在加载 ", "Loading ")+name+t(" 的模型…", " models…")).
-				Style(style.FontSize(12), style.TextColor(p.Muted), style.SingleLine(true), style.Ellipsis("…"))
+		} else if hint != "" {
+			detail = t("请先配置 "+name+"，或在终端运行 "+hint+" 登录后重试", "Configure "+name+" in Settings, or run "+hint+" to sign in and retry")
+		} else {
+			detail = t("请先在设置中配置 "+name+" 的模型或凭证后重试", "Configure "+name+" models or credentials in Settings, then retry")
+		}
+		ui.Column().Style(style.Width(style.Fill), style.Padding(12, 12), style.Gap(8)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+				if svg := Chrome("alert"); svg != nil {
+					ui.Icon(svg).Style(style.Width(13), style.Height(13), style.TextColor(p.Amber), style.NoShrink(true))
+				}
+				ui.Text(title).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"))
+			})
+			ui.Text(detail).Style(style.FontSize(11), style.TextColor(p.Muted), style.MaxLines(2)).Tooltip(detail)
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				cfgBtn := ui.ButtonBase().Label(t("去配置", "Configure")).Style(style.Height(26), style.Padding(0, 10), style.Radius(7), style.Background(p.SelectedRow), style.Hover(style.Background(p.Hover)))
+				cfgBtn.Children(func() {
+					ui.Text(t("去配置", "Configure")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.Brand))
+				})
+				cfgBtn.OnClick(func() {
+					a.cascaderOpen = false
+					a.openAgentSettingsFor(a.activeRemoteHost())
+				})
+				retryBtn := ui.ButtonBase().Label(t("重试", "Retry")).Style(style.Height(26), style.Padding(0, 10), style.Radius(7), style.Background(p.Chip), style.Hover(style.Background(p.Hover)))
+				retryBtn.Children(func() {
+					ui.Text(t("重试", "Retry")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(p.Ink))
+				})
+				retryBtn.OnClick(func() {
+					a.retryCoverSession()
+				})
+			})
 		})
 	}
 	// check reserves its 15px slot on every row so titles never shift when the
@@ -834,14 +935,14 @@ func (a *App) composerCascaderView(tab *Tab, card ui.Element) bool {
 		})
 	}
 	optionRow := func(name, sub string, monoSub, current bool, pick func()) {
-		row := ui.Row().Style(style.Width(style.Fill), style.Padding(8, 10), style.Gap(8), style.Radius(10), style.Align(style.Center)).Tooltip(name)
+		row := ui.ButtonBase().Label(name).Tooltip(name).Style(style.Width(style.Fill), style.Padding(8, 10), style.Gap(8), style.Radius(10), style.Align(style.Center), style.Justify(style.Start))
 		if current {
 			row.Style(style.Background(sel))
 		} else {
 			row.Style(style.Hover(style.Background(hov)))
 		}
 		row.Children(func() {
-			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2), style.Align(style.Start)).Children(func() {
 				title := ui.Text(name).Style(style.FontSize(13), style.SingleLine(true), style.Ellipsis("…"))
 				if current {
 					title.Style(style.FontWeight(600), style.TextColor(p.Ink))
@@ -860,10 +961,6 @@ func (a *App) composerCascaderView(tab *Tab, card ui.Element) bool {
 		row.OnClick(func() {
 			pick()
 		})
-	}
-	kind := a.draftAgentKind()
-	if !withAgent {
-		kind = tab.AgentKind
 	}
 	routing := kind
 	thought, hasThought := lookup("thought_level")
@@ -944,10 +1041,7 @@ func (a *App) composerCascaderView(tab *Tab, card ui.Element) bool {
 						name = acp.HumanValue(v.Value)
 					}
 					optionRow(modelDisplayName(name), modelOptionSub(v), v.GroupName == "", v.Value == modelOpt.CurrentValue, func() {
-						if tab != nil {
-							a.agentSetConfig(tab, modelOpt.ID, v.Value)
-							a.cascaderOpen = false
-						}
+						a.applyCascaderPick(tab, key, modelOpt.ID, v.Value)
 					})
 				}
 			})
@@ -960,7 +1054,11 @@ func (a *App) composerCascaderView(tab *Tab, card ui.Element) bool {
 		foot.Children(func() {
 			ui.Text(t("思考等级", "Thinking")).Style(style.FontSize(11), style.TextColor(p.Muted))
 			if !loaded {
-				ui.Text(t("模型加载后可选", "Available once models load")).Style(style.FontSize(11), style.TextColor(p.Faint))
+				if stalled {
+					ui.Text(t("配置后可选", "Available after setup")).Style(style.FontSize(11), style.TextColor(p.Faint))
+				} else {
+					ui.Text(t("模型加载后可选", "Available once models load")).Style(style.FontSize(11), style.TextColor(p.Faint))
+				}
 				return
 			}
 			if !hasThought || len(thought.Options) == 0 {
@@ -977,10 +1075,7 @@ func (a *App) composerCascaderView(tab *Tab, card ui.Element) bool {
 				for _, v := range thought.Options {
 					name := configValueName(thought, v.Value)
 					segment("", name, name+" "+thoughtDescription(v), v.Value == thought.CurrentValue, func() {
-						if tab != nil {
-							a.agentSetConfig(tab, thought.ID, v.Value)
-							a.cascaderOpen = false
-						}
+						a.applyCascaderPick(tab, key, thought.ID, v.Value)
 					})
 				}
 			})

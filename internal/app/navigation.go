@@ -206,7 +206,10 @@ func (a *App) editorAgent() {
 					return
 				}
 				a.editorWelcome(tab)
-				ui.Column().Style(s.Width(s.Fill), s.Padding(10)).Children(func() { a.homeComposer() })
+				ui.Column().Style(s.Width(s.Fill), s.Padding(10)).Children(func() {
+					a.watchCoverSession()
+					a.homeComposer()
+				})
 			})
 			return
 		}

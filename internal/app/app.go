@@ -119,8 +119,10 @@ type App struct {
 	// coverStartKey remembers the last cover pre-start attempt, so a refused
 	// start is not retried on every frame of the empty page. coverFails caps
 	// the retries; an explicit agent or workspace choice clears it.
-	coverStartKey string
-	coverFails    int
+	coverStartKey  string
+	coverFails     int
+	coverError     string
+	coverStartedAt time.Time
 	// coverClosing holds the retry until the daemon acked the close of the
 	// reverted cover's session, so the retry cannot race it into a busy.
 	coverClosing bool

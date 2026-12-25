@@ -1,5 +1,12 @@
 # 更新日志
 
+## 2.6.30
+
+- 合并 `cbvfsagent` 至 `codebayd --vfs-agent`、精简内置文件图标至 220 款常用 SVG 并清理旧频道侧栏死代码，大幅缩减安装包体积（`CodeBay Go.app` 约 63.3 MB → 53.5 MB）。
+- ACP 启动新增损坏 `_npx` 缓存自动修复与重试机制（串行锁 + 启动前清理残缺目录 + `ENOENT .../_npx/<hash>/package.json` 自动删除并重试）。
+- 修复首页新建会话页模型/思考等级弹窗无法点击的问题（`coverFromCatalog` 正确挂载 cover、统一 `applyCascaderPick` 并在首条消息透传 `model` 与 `thought_level`）。
+- 修复 Codex 等未配置模型、鉴权失败、就绪无模型或加载超时时一直转圈的问题，改为展示明确原因/登录提示与「去配置」「重试」操作按钮，并修复 beta.14 下 cover 生命周期自动续启。
+
 ## 2.6.29
 
 - 修复左侧「消息」栏最新摘要可能显示 `[[next:...]]`、内部协作笔记或 `channel_mcp` 消息的问题（SQL 过滤 + 摘要清理）。

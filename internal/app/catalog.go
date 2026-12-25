@@ -7,6 +7,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
+	"github.com/codebay-labs/codebay-go/internal/launch"
 )
 
 // agentCatalog is the menu config a cover session learned, kept on disk so a
@@ -158,11 +159,35 @@ func (a *App) coverFromCatalog(tab *Tab, remote, kind, dir string) bool {
 	if !ok {
 		return false
 	}
+	agentName := kind
+	if agent, err := launch.Builtin(launch.Kind(kind)); err == nil && agent.Name != "" {
+		agentName = agent.Name
+	}
+	// Preserve any draft composed before the cover was attached, matching startACPSessionOn.
+	if !tab.IsAgent() && tab.ID == a.activeTab {
+		tab.agentDraft += a.draft
+		tab.agentAttachments = append(tab.agentAttachments, a.draftImages...)
+		tab.agentPasted = append(tab.agentPasted, a.draftPasted...)
+		a.agentAddFiles(tab, a.draftAttachments)
+		a.draft, a.draftAttachments, a.draftImages, a.draftPasted = "", nil, nil, nil
+	}
+	if a.runs != nil {
+		a.runs.AttachCover(tab, kind, agentName)
+	} else {
+		tab.kind = tabKindAgent
+		tab.AgentKind = kind
+		tab.AgentName = agentName
+		tab.cover = true
+	}
+	tab.remote = remote
+	tab.WorkspacePath = dir
 	tab.agentConfig = c.Config
 	tab.agentModes = c.Modes
 	tab.agentCurrentMode = c.CurrentMode
 	tab.agentCommands = c.Commands
 	tab.agentStatus = acpservice.StatusReady
+	a.coverError = ""
+	a.coverStartedAt = time.Time{}
 	a.applyPermissionPrefToCover(tab, remote, kind)
 	return true
 }

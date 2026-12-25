@@ -521,6 +521,7 @@ func (a *App) commitProjectSettings() bool {
 			}
 			a.replaceScan[id] = true
 			a.coverStartKey = ""
+			a.coverError = ""
 			a.remoteCache.Delete("sessions", id)
 			a.remoteCache.Delete("panels", id)
 			a.remoteCache.DeletePrefix("file", id+":")

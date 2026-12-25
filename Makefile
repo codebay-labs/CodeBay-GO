@@ -23,8 +23,9 @@ test:
 
 # build packages the current platform into build/<os>-<arch>/: one binary carries
 # both the window and the daemon. The linux daemon rides along xz-compressed so
-# a remote project can install its server side over SSH on first connect.
-build: resources/codebay-linux.xz resources/codebay-linux-arm64.xz resources/cbvfsagent-linux-amd64 resources/cbvfsagent-linux-arm64
+# a remote project can install its server side (including --vfs-agent) over SSH
+# on first connect.
+build: resources/codebay-linux.xz resources/codebay-linux-arm64.xz
 	$(GO) tool mygo build
 
 # The remote package is the daemon half alone (cmd/codebayd): no window, no
@@ -43,15 +44,6 @@ resources/codebay-linux-arm64.xz: $(LINUX_XZ_STALE) mygo.json version.go
 	GOOS=linux GOARCH=arm64 $(GO) build -trimpath -buildvcs=false -ldflags '-s -w' -o .build-helpers/codebay-linux-arm64 ./cmd/codebayd
 	xz -6 -c .build-helpers/codebay-linux-arm64 > $@
 	sha256sum .build-helpers/codebay-linux-arm64 | cut -d' ' -f1 > resources/codebay-linux-arm64.sha256
-
-# The remote FUSE agent: pure Go, CGO0, static; deployed over SSH on first mount
-# like the linux daemon. /dev/fuse is 0666 and fusermount3 setuid on mainstream
-# distros, so the mount needs no root and no package install on the server.
-CBVFS_STALE := $(shell find cmd/cbvfsagent -name '*.go' -newer resources/cbvfsagent-linux-amd64 2>/dev/null)
-resources/cbvfsagent-linux-amd64: $(CBVFS_STALE) go.mod
-	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false -ldflags '-s -w' -o $@ ./cmd/cbvfsagent
-resources/cbvfsagent-linux-arm64: $(CBVFS_STALE) go.mod
-	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false -ldflags '-s -w' -o $@ ./cmd/cbvfsagent
 
 # render writes the headless screenshots to /tmp/codebay-go-*.png.
 # One instance at a time: concurrent runs once saturated the machine and froze

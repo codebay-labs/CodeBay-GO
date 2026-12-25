@@ -3,7 +3,6 @@ package app
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net"
@@ -54,54 +53,25 @@ type vfsMount struct {
 // cbvfsagent, but bulk reads still cost one ssh RTT per request. Upgrade path:
 // run rg/git on the server side if traversal ever becomes the bottleneck.
 
-// bundledVFSAgent locates the static linux agent in the bundle, then the repo.
-func bundledVFSAgent(arch string) string {
-	name := "cbvfsagent-linux-" + arch
-	if exe, err := os.Executable(); err == nil {
-		p := filepath.Join(filepath.Dir(exe), "..", "Resources", name)
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
-	}
-	for _, rel := range []string{"resources/" + name, "../../resources/" + name} {
-		if _, err := os.Stat(rel); err == nil {
-			return rel
-		}
-	}
-	return ""
-}
-
-// installVFSAgent ships the agent once per binary version (sha-checked), the
-// same trick installRemoteDaemon uses for the server daemon. No root, no package
-// manager: /dev/fuse is 0666 and fusermount3 setuid on mainstream distros.
+// installVFSAgent ensures the remote linux daemon (which carries --vfs-agent)
+// matches the bundled version, and returns the invocation prefix for mounting.
 func (a *App) installVFSAgent(ctx context.Context, host string) (string, error) {
 	out, err := sshOutput(ctx, host, "uname -m")
 	if err != nil {
 		return "", err
 	}
 	arch := linuxArchFromUname(out)
-	local := bundledVFSAgent(arch)
-	if local == "" {
-		return "", fmt.Errorf("%s", t("安装包里缺少 cbvfsagent，请先 make build", "the bundle carries no cbvfsagent; run make build first"))
+	localSHA := remoteDaemonSHA(arch)
+	if localSHA == "" {
+		return "", fmt.Errorf("%s", t("安装包里缺少 linux 组件，请先 make build", "the bundle carries no linux component; run make build first"))
 	}
-	data, err := os.ReadFile(local)
-	if err != nil {
-		return "", err
+	const bin = "~/.codebay/codebay-go"
+	if remote, err := remoteFileSHA(ctx, host, bin); err != nil || remote != localSHA {
+		if err := a.installRemoteDaemon(host, arch); err != nil {
+			return "", err
+		}
 	}
-	sum := fmt.Sprintf("%x", sha256.Sum256(data))
-	const bin = "~/.codebay/cbvfsagent"
-	if remote, err := remoteFileSHA(ctx, host, bin); err == nil && remote == sum {
-		return bin, nil
-	}
-	const tmp = "/tmp/cbvfsagent-install"
-	if err := scpRemoteFile(ctx, host, local, tmp); err != nil {
-		return "", err
-	}
-	out, err = sshOutputUntil(ctx, host, `mkdir -p "$HOME/.codebay" && mv -f /tmp/cbvfsagent-install "$HOME/.codebay/cbvfsagent" && chmod +x "$HOME/.codebay/cbvfsagent" && echo INSTALLED`, "INSTALLED")
-	if err != nil || !strings.Contains(out, "INSTALLED") {
-		return "", fmt.Errorf("%s%v (out=%q)", t("服务器安装 cbvfsagent 失败：", "the server failed to install cbvfsagent: "), err, out)
-	}
-	return bin, nil
+	return bin + " --vfs-agent", nil
 }
 
 func (a *App) projectVFSLock(id string) *sync.Mutex {

@@ -533,21 +533,19 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 		}
 		argv = append([]string{path}, argv[1:]...)
 	}
-	client, err := acp.Start(ctx, acp.Config{
-		Argv: argv, Env: p.Env, Dir: procDir,
-		OnUpdate:      func(u acp.Update) { s.onUpdate(sess, u) },
-		OnPermission:  func(req acp.PermissionRequest) (string, bool) { return s.onPermission(ctx, sess, req) },
-		OnElicitation: func(req acp.ElicitationRequest) acp.ElicitationAnswer { return s.onElicitation(ctx, sess, req) },
-		OnExit:        func(code int, err error) { s.onExit(sess, code, err) },
-		OnStderr:      func(line string) { s.onStderr(sess, line) },
-	})
-	if err != nil {
-		s.fail(sess, fmt.Sprintf("cannot start the agent: %v", err))
-		return
+	isNPX := isNPXArgv(argv)
+	var unlockNPX func()
+	if isNPX {
+		unlockNPX = acquireNPXInitLock(argv)
+		cleanBrokenNPXDirs(p.Env)
 	}
-	sess.mu.Lock()
-	sess.client = client
-	sess.mu.Unlock()
+	releaseNPX := func() {
+		if unlockNPX != nil {
+			unlockNPX()
+			unlockNPX = nil
+		}
+	}
+	defer releaseNPX()
 
 	version := p.Version
 	if version == "" {
@@ -555,15 +553,94 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	}
 	initCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	init, err := client.Initialize(initCtx, version)
-	if err != nil {
+
+	var (
+		client    *acp.Client
+		init      acp.InitializeResult
+		err       error
+		active    atomic.Pointer[acp.Client]
+		initReady atomic.Bool
+	)
+	for attempt := 0; attempt < 2; attempt++ {
+		var cur *acp.Client
+		var stderrMu sync.Mutex
+		var stderrLines []string
+		// Defer OnExit during the first npx Initialize attempt so an ENOENT exit
+		// cannot race ahead and fail the session before auto-heal retries once.
+		suppressExit := isNPX && attempt == 0
+		cur, err = acp.Start(ctx, acp.Config{
+			Argv: argv, Env: p.Env, Dir: procDir,
+			OnUpdate:      func(u acp.Update) { s.onUpdate(sess, u) },
+			OnPermission:  func(req acp.PermissionRequest) (string, bool) { return s.onPermission(ctx, sess, req) },
+			OnElicitation: func(req acp.ElicitationRequest) acp.ElicitationAnswer { return s.onElicitation(ctx, sess, req) },
+			OnExit: func(code int, exitErr error) {
+				if suppressExit && !initReady.Load() {
+					return
+				}
+				if active.Load() == cur {
+					s.onExit(sess, code, exitErr)
+				}
+			},
+			OnStderr: func(line string) {
+				stderrMu.Lock()
+				stderrLines = append(stderrLines, line)
+				stderrMu.Unlock()
+				s.onStderr(sess, line)
+			},
+		})
+		if err != nil {
+			s.fail(sess, fmt.Sprintf("cannot start the agent: %v", err))
+			return
+		}
+		active.Store(cur)
+		sess.mu.Lock()
+		sess.client = cur
+		sess.mu.Unlock()
+
+		init, err = cur.Initialize(initCtx, version)
+		if err == nil {
+			initReady.Store(true)
+			client = cur
+			break
+		}
+		stderr := cur.Stderr()
+		if attempt == 0 && isNPX {
+			// Give stderrLoop a brief moment to drain lines emitted right before EOF.
+			for wait := 0; wait < 10; wait++ {
+				if extractBrokenNPXDir(stderr) != "" {
+					break
+				}
+				time.Sleep(15 * time.Millisecond)
+				stderrMu.Lock()
+				joined := strings.Join(stderrLines, "\n")
+				stderrMu.Unlock()
+				if curStr := cur.Stderr(); len(curStr) > len(joined) {
+					stderr = curStr
+				} else {
+					stderr = joined
+				}
+			}
+			if badDir := extractBrokenNPXDir(stderr); badDir != "" {
+				active.Store(nil)
+				sess.mu.Lock()
+				if sess.client == cur {
+					sess.client = nil
+				}
+				sess.mu.Unlock()
+				cur.Close()
+				s.onStderr(sess, fmt.Sprintf("detected corrupted npx cache %s; removing and retrying once", badDir))
+				_ = os.RemoveAll(badDir)
+				continue
+			}
+		}
 		message := "the agent did not answer initialize: " + err.Error()
-		if stderr := client.Stderr(); stderr != "" {
+		if stderr != "" {
 			message += ": " + stderr
 		}
 		s.fail(sess, message)
 		return
 	}
+	releaseNPX()
 	var servers []map[string]any
 	if p.ChannelTurn > 0 && sess.channelMember() {
 		servers, err = s.MCP.Open(ctx, p.ID, p.Cwd, !sess.ownsChannel, sess.channelTurn.Load, s.emit)

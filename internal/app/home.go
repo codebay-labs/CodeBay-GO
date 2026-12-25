@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -122,6 +123,7 @@ func (a *App) homeEmpty() {
 				a.homeProjectPicker(tk)
 				ui.Text(a.activeProjectPath()).Style(s.Font(homeMonoFont), s.FontSize(homePathSize), s.TextColor(tk.Path), s.Padding(homePathPadY, 0, homePathPadY, 0))
 				ui.Box().Style(s.Height(homeCardGap))
+				a.watchCoverSession()
 				a.homeComposer()
 				project, ok := a.project(a.activeProject)
 				if !ok {
@@ -341,6 +343,8 @@ func (a *App) retargetCover() {
 	a.runs.Retarget(tab, project.ID, project.Path)
 	a.coverStartKey = ""
 	a.coverFails = 0
+	a.coverError = ""
+	a.coverStartedAt = time.Time{}
 }
 
 // ensureCoverSession pre-starts the ACP session the cover composes into, so
@@ -382,6 +386,8 @@ func (a *App) ensureCoverSession() {
 	if a.coverStartKey != key {
 		a.coverStartKey = key
 		a.coverFails = 0
+		a.coverError = ""
+		a.coverStartedAt = time.Time{}
 	}
 	if a.coverFails >= 3 {
 		return // a persistently refused start must not respawn every frame
@@ -417,8 +423,12 @@ func (a *App) syncCoverSession() {
 	// An explicit agent or workspace choice deserves a fresh try even when a
 	// failed pre-start left no cover behind to restart.
 	a.coverFails = 0
+	a.coverError = ""
+	a.coverStartedAt = time.Time{}
+	a.coverStartKey = ""
 	tab := a.coverTab()
 	if tab == nil {
+		a.ensureCoverSession()
 		return
 	}
 	project, ok := a.project(tab.ProjectID)
@@ -436,17 +446,71 @@ func (a *App) syncCoverSession() {
 	if kind == "" || (kind == tab.AgentKind && dir == tab.WorkspacePath) {
 		return
 	}
-	a.coverStartKey = ""
 	a.agentClose(tab)
 	a.runs.RevertBlank(tab)
 	tab.agentConfig = nil
 	tab.agentModes = nil
 	tab.agentCommands = nil
 	tab.agentCurrentMode = ""
+	tab.pendingConfig = nil
 	if a.coverFromCatalog(tab, project.Remote, kind, dir) {
 		return
 	}
 	a.startACPSessionOn(tab, project, launch.Kind(kind), dir, "", "", false)
+}
+
+// retryCoverSession forces a clean cover pre-start for the active agent.
+func (a *App) retryCoverSession() {
+	a.coverFails = 0
+	a.coverError = ""
+	a.coverStartKey = ""
+	a.coverStartedAt = time.Time{}
+	a.coverPreClosed = ""
+	if tab := a.coverTab(); tab != nil {
+		a.agentClose(tab)
+		a.runs.RevertBlank(tab)
+		tab.agentConfig = nil
+		tab.agentModes = nil
+		tab.agentCommands = nil
+		tab.agentCurrentMode = ""
+		tab.pendingConfig = nil
+	}
+	a.ensureCoverSession()
+	a.refreshModel()
+}
+
+// watchCoverSession re-runs ensureCoverSession whenever cover lifecycle state
+// changes (e.g. close ack landed, remote settings became ready, or a transient
+// start failure reverted the cover) without remounting the composer input.
+func (a *App) watchCoverSession() {
+	type coverWakeKey struct {
+		tabID      string
+		projectID  string
+		agentKind  string
+		workspace  string
+		closing    bool
+		fails      int
+		scopeReady bool
+		hasCover   bool
+	}
+	watchUI(func() coverWakeKey {
+		remote := ""
+		if p, ok := a.project(a.activeProject); ok {
+			remote = p.Remote
+		}
+		return coverWakeKey{
+			tabID:      a.activeTab,
+			projectID:  a.activeProject,
+			agentKind:  a.draftAgentKind(),
+			workspace:  a.draftWorkspace,
+			closing:    a.coverClosing,
+			fails:      a.coverFails,
+			scopeReady: a.settingsScopeReady(remote),
+			hasCover:   a.coverTab() != nil,
+		}
+	}, func(coverWakeKey) {
+		a.ensureCoverSession()
+	})
 }
 
 // sendCover hands the cover's draft to its pre-started session; the first

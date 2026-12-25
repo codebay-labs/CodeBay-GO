@@ -77,20 +77,30 @@ func loadAgentIcon(kind string) *ui.SVG {
 	return svg
 }
 
-// FileIcon is the drawing for a file or folder; nil when the set has none.
+// FileIcon is the drawing for a file or folder; falls back to the default file
+// or folder icon when the pruned catalog has no specific match.
 func FileIcon(path string, isDir, isOpen, isDark bool) *ui.SVG {
 	if isDir {
-		return loadIcon(folderIconResource(filepath.Base(path), isOpen))
+		if svg := loadIcon(folderIconResource(filepath.Base(path), isOpen)); svg != nil {
+			return svg
+		}
+		if isOpen {
+			return loadIcon("default_folder_opened")
+		}
+		return loadIcon("default_folder")
 	}
 	base := filepath.Base(path)
 	if icon, ok := iconNameOverrides[strings.ToLower(base)]; ok {
-		return loadIcon("file_type_" + icon)
+		if svg := loadIcon("file_type_" + icon); svg != nil {
+			return svg
+		}
 	}
 	if resource := fileIconResource(base, isDark); resource != "" {
-		return loadIcon(resource)
+		if svg := loadIcon(resource); svg != nil {
+			return svg
+		}
 	}
-	return nil
-
+	return loadIcon("file_type_text")
 }
 
 // AgentIcon is the mark of one of the built-in agents; nil when unknown.

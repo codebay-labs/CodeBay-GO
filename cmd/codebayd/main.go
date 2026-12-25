@@ -3,13 +3,22 @@
 package main
 
 import (
+	"fmt"
 	"os"
 
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/daemoncmd"
+	"github.com/codebay-labs/codebay-go/internal/vfsagent"
 )
 
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "--vfs-agent" {
+		if err := vfsagent.Run(os.Args[2], os.Args[3]); err != nil {
+			fmt.Fprintln(os.Stderr, "cbvfsagent:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 3 && os.Args[1] == "--channel-mcp" {
 		channelmcp.Serve(os.Args[2], os.Stdin, os.Stdout)
 		return

@@ -65,6 +65,15 @@ func (a *App) startACPSession(p projects.Project, kind launch.Kind, directory, p
 // the cover pre-starts into the blank page's own tab so sending turns that
 // tab into the conversation instead of opening a second one.
 func (a *App) startACPSessionOn(tab *Tab, p projects.Project, kind launch.Kind, directory, prompt, resume string, restore bool, atts ...agentAttachment) {
+	coverPreStart := tab != nil && prompt == "" && resume == "" && !restore
+	setCoverErr := func(msg string) {
+		if coverPreStart {
+			a.coverError = msg
+			a.coverFails = 3
+			a.coverStartedAt = time.Time{}
+		}
+		a.err = msg
+	}
 	var client *agentClient
 	var backend *remoteBackend
 	if p.Remote != "" {
@@ -74,7 +83,7 @@ func (a *App) startACPSessionOn(tab *Tab, p projects.Project, kind launch.Kind, 
 			// retry once the tunnel is up.
 			go func() {
 				if _, err := a.ensureRemoteBackend(p.Remote); err != nil {
-					a.post(func() { a.err = err.Error() })
+					a.post(func() { setCoverErr(err.Error()) })
 					return
 				}
 				a.post(func() { a.startACPSessionOn(tab, p, kind, directory, prompt, resume, restore, atts...) })
@@ -92,11 +101,11 @@ func (a *App) startACPSessionOn(tab *Tab, p projects.Project, kind launch.Kind, 
 	}
 	agent, err := launch.Builtin(kind)
 	if err != nil {
-		a.err = err.Error()
+		setCoverErr(err.Error())
 		return
 	}
 	if !a.agentEnabledFor(p, string(kind)) {
-		a.err = agent.Name + t(" 没有启用，去设置里打开它。", " is not enabled; turn it on in Settings.")
+		setCoverErr(agent.Name + t(" 没有启用，去设置里打开它。", " is not enabled; turn it on in Settings."))
 		return
 	}
 	settings := a.agentSettingsFor(p, string(kind))
@@ -110,7 +119,7 @@ func (a *App) startACPSessionOn(tab *Tab, p projects.Project, kind launch.Kind, 
 	if p.Remote == "" {
 		argv, err = agent.ACPCommand(settings)
 		if err != nil {
-			a.err = err.Error()
+			setCoverErr(err.Error())
 			return
 		}
 		localEnv = a.proxyEnvironment()
@@ -139,6 +148,10 @@ func (a *App) startACPSessionOn(tab *Tab, p projects.Project, kind launch.Kind, 
 		}
 		a.runs.AttachCover(tab, string(kind), agent.Name)
 		tab.WorkspacePath = directory
+		if coverPreStart {
+			a.coverStartedAt = time.Now()
+			a.coverError = ""
+		}
 	}
 	tab.remote = p.Remote
 	tab.agentSession = resume
@@ -154,6 +167,7 @@ func (a *App) startACPSessionOn(tab *Tab, p projects.Project, kind launch.Kind, 
 	if initialPerm != nil && initialPerm.Kind == "auto_approve" {
 		tab.agentAutoApprove = initialPerm.Enabled
 	}
+	initialModel, initialThought := resolveInitialModelAndThought(tab)
 
 	id := tab.ID
 	go func() {
@@ -182,6 +196,12 @@ func (a *App) startACPSessionOn(tab *Tab, p projects.Project, kind launch.Kind, 
 		}
 		if initialPerm != nil {
 			params["initial_permission"] = initialPerm
+		}
+		if initialModel != "" {
+			params["model"] = initialModel
+		}
+		if initialThought != "" {
+			params["thought_level"] = initialThought
 		}
 		if p.Remote == "" {
 			params["env"] = localEnv
@@ -231,6 +251,61 @@ func permissionFromConfig(tab *Tab, configID, value string) (acpservice.PendingP
 	return acpservice.PendingPermission{}, false
 }
 
+// resolveInitialModelAndThought extracts cover-selected model and thinking
+// level picks from pendingConfig so agent.start applies them directly.
+func resolveInitialModelAndThought(tab *Tab) (model, thought string) {
+	if tab == nil || len(tab.pendingConfig) == 0 {
+		return "", ""
+	}
+	for id, val := range tab.pendingConfig {
+		if val == "" {
+			continue
+		}
+		cat := ""
+		for _, opt := range tab.agentConfig {
+			if opt.ID == id {
+				cat = opt.Category
+				break
+			}
+		}
+		switch {
+		case cat == "model" || id == "model":
+			model = val
+			delete(tab.pendingConfig, id)
+		case cat == "thought_level" || id == "thought_level" || id == "effort":
+			thought = val
+			delete(tab.pendingConfig, id)
+		}
+	}
+	return model, thought
+}
+
+// isCoverConfigError reports whether a cover startup error is clearly a
+// configuration, auth, or installation problem that should not be silently
+// retried three times.
+func isCoverConfigError(msg string) bool {
+	lower := strings.ToLower(msg)
+	for _, kw := range []string{
+		"authentication required",
+		"(-32000)",
+		"not logged in",
+		"unauthorized",
+		"api key",
+		"api_key",
+		"executable file not found",
+		"command not found",
+		"not enabled",
+		"没有启用",
+		"no such file",
+		"not configured",
+	} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
 // failAgentTab marks a session failed; a launch-time restore that cannot
 // reopen closes its tab instead of leaving an empty shell behind.
 func (a *App) failAgentTab(tab *Tab, message string) {
@@ -241,9 +316,15 @@ func (a *App) failAgentTab(tab *Tab, message string) {
 		// sleep killed the tunnel): close it or the retry answers busy. The
 		// retry waits for the ack, not just the send.
 		a.closeCoverSession(tab)
-		a.coverFails++
+		a.coverStartedAt = time.Time{}
+		if isCoverConfigError(message) {
+			a.coverFails = 3
+		} else {
+			a.coverFails++
+		}
 		if a.coverFails >= 3 {
 			a.err = message // transient refusals heal silently; say why only when stuck
+			a.coverError = message
 		}
 		a.runs.RevertBlank(tab)
 		return
@@ -1115,9 +1196,9 @@ func (a *App) agentSetConfig(tab *Tab, configID, value string) {
 	if isPerm {
 		a.savePermissionPref(tab.remote, tab.AgentKind, perm)
 	}
-	if tab.cover && tab.agentSession == "" {
-		// Catalog-only cover: no session to set yet; keep the pick local and
-		// apply it when the first send starts the session.
+	if (tab.cover || tab.agentStatus == acpservice.StatusStarting) && tab.agentSession == "" {
+		// Catalog-only or starting cover: no session to set yet; keep the pick
+		// local and apply it when the session becomes ready or starts.
 		if configID == "mode" && len(tab.agentModes) > 0 {
 			tab.agentCurrentMode = value
 		}
@@ -2169,6 +2250,10 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 		tab.agentJobs = e.Jobs
 		tab.agentAgents = e.Agents
 		if tab.cover {
+			if opt, ok := acp.FindConfig(e.Config, "model"); ok && len(opt.Options) > 0 {
+				a.coverError = ""
+				a.coverStartedAt = time.Time{}
+			}
 			a.saveCatalog(tab, e)
 		}
 	case protocol.EventAgentChanges:
@@ -2215,6 +2300,12 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 		tab.agentRequestPending = 0
 		tab.agentElicit = nil
 		tab.agentElicitPending = 0
+		if tab.cover && !tab.restore {
+			if opt, ok := acp.FindConfig(tab.agentConfig, "model"); e.Error != "" || !ok || len(opt.Options) == 0 {
+				a.failAgentTab(tab, fallback(e.Error, fmt.Sprintf("agent exited (%d)", e.Code), "agent exited"))
+				return
+			}
+		}
 		if e.Error != "" {
 			prevStatus := tab.agentStatus
 			tab.agentStatus = acpservice.StatusFailed

@@ -310,6 +310,7 @@ func (a *App) persistSettings(patch map[string]any, writeErr *string) {
 		}
 		*writeErr = ""
 		a.coverStartKey = ""
+		a.coverError = ""
 		if a.settingsWin != nil {
 			a.settingsWin.Invalidate()
 		}
@@ -326,6 +327,7 @@ func (a *App) persistSettings(patch map[string]any, writeErr *string) {
 	// An agent enabled here must re-arm the empty page's pre-start, whose key
 	// may still hold an earlier refusal.
 	a.coverStartKey = ""
+	a.coverError = ""
 	// The language servers are part of these values: a page that edits the
 	// list has to reach the resolver and the open files before the next frame.
 	// A running server holds the executable, arguments and environment it was

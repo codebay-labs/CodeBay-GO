@@ -45,6 +45,9 @@ func (a *App) openEditChannelModalTab(ch channels.Channel, tab int) {
 	st := a.channels
 	st.chModalOpen = true
 	st.chModalEditID = ch.ID
+	st.chModalAvatar = ch.Avatar
+	st.chModalAvatarReq++
+	st.chModalAvatarOpen = false
 	if tab < 0 || tab > 3 {
 		tab = 0
 	}
@@ -77,6 +80,7 @@ func (a *App) channelSettingsModal(open *ui.Signal[bool], panel ui.Element) {
 	p := a.palette
 	closeModal := func() {
 		st.chModalOpen = false
+		st.chModalAvatarOpen = false
 		st.chRouteAddOpen = false
 		open.Set(false)
 	}
@@ -88,9 +92,10 @@ func (a *App) channelSettingsModal(open *ui.Signal[bool], panel ui.Element) {
 	panel.Children(func() {
 		ui.Column().Style(s.Width(modalW), s.Height(modalH), s.Gap(0), s.Background(p.Surface)).Children(func() {
 			// Header.
-			ui.Row().Style(s.Width(s.Fill), s.Padding(16, 20, 10, 20), s.Gap(10), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Padding(16, 20, 10, 20), s.Gap(12), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				a.groupAvatarPicker(st, true)
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-					ui.Text(t("编辑频道设置", "Channel settings")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+					ui.Text(t("编辑群聊设置", "Group settings")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
 					channelRegion(a, func() uint64 { return st.revision }, func() {
 						if ch, ok := a.channelSettingsTarget(st); ok {
 							ui.Text("# "+ch.Name).Style(s.FontSize(12), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…"))
@@ -199,7 +204,7 @@ func (a *App) channelSettingsGeneralTab(st *channelsState, modalW float32) {
 			ui.TextInput(bindUI(&st.chModalProject)).Placeholder(t("例如：CodeBay-GO", "e.g. CodeBay-GO")).Style(s.Width(s.Fill))
 		})
 		ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(4)).Children(func() {
-			ui.Text(t("频道名称", "Channel name")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+			ui.Text(t("群聊名称", "Group name")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
 			ui.TextInput(bindUI(&st.chModalName)).Placeholder(t("例如：客伴开发、主开发群", "e.g. main-dev")).Style(s.Width(s.Fill))
 		})
 	})
@@ -374,7 +379,7 @@ func (a *App) channelSettingsGeneralTab(st *channelsState, modalW float32) {
 
 	// Stable channel instructions textarea outside st.revision region.
 	ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-		ui.Text(t("频道说明与协作约定（可选）", "Channel description & instructions (optional)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+		ui.Text(t("群聊说明与协作约定（可选）", "Group description & instructions (optional)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
 		ui.TextArea(bindUI(&st.chModalCollab.Instructions)).Placeholder(t("例如：远端负责写代码，本机编译验证；先核实日志，汇报区分事实与推测。", "e.g. Remote edits code, local builds; check logs first and separate facts from hypotheses.")).Style(s.Height(84), s.Width(s.Fill), s.FontSize(12))
 		ui.Text(t("所有成员共用。修改后点击下方「保存」生效。", "Shared by all members. Click Save below to apply.")).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.Width(s.Fill))
 	})

@@ -253,14 +253,14 @@ func TestFeishuNativeChannelDockSync(t *testing.T) {
 	if err := tt.Click("确认绑定"); err != nil {
 		t.Fatal(err)
 	}
-	waitForCondition(t, tt, func() bool { return tt.HasText("保存频道配置") && tt.HasText("oc_123") }, "bound channel controls")
+	waitForCondition(t, tt, func() bool { return tt.HasText("保存群聊配置") && tt.HasText("oc_123") }, "bound channel controls")
 
 	tt.Scroll(ui.Point{X: 360, Y: 450}, 0, 600)
 	tt.Frame()
-	if err := tt.Click("保存频道配置"); err != nil {
+	if err := tt.Click("保存群聊配置"); err != nil {
 		t.Fatal(err)
 	}
-	waitForCondition(t, tt, func() bool { return savedOpts.Enabled && tt.HasText("频道飞书配置已保存") }, "channel saved")
+	waitForCondition(t, tt, func() bool { return savedOpts.Enabled && tt.HasText("群聊飞书配置已保存") }, "channel saved")
 }
 
 func TestFeishuNativeTopicModal(t *testing.T) {
@@ -357,7 +357,7 @@ func TestFeishuNativeTopicModal(t *testing.T) {
 	if err := tt.Click("恢复继承"); err != nil {
 		t.Fatal(err)
 	}
-	waitForCondition(t, tt, func() bool { return tt.HasText("已恢复继承频道配置") }, "inherit reset")
+	waitForCondition(t, tt, func() bool { return tt.HasText("已恢复继承群聊配置") }, "inherit reset")
 
 	if err := tt.Click("解除绑定"); err != nil {
 		t.Fatal(err)

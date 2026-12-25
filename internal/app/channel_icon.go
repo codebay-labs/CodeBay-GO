@@ -55,7 +55,7 @@ func (a *App) settingsChannelIcons(writeErr *string) {
 	p := a.settingsPalette()
 	current := a.channelIcon()
 	ui.Row().Style(s.Align(s.Center)).Children(func() {
-		ui.Text(t("频道图标", "Channel icon")).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(p.Ink))
+		ui.Text(t("群聊图标", "Group icon")).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(p.Ink))
 		ui.Spacer()
 		ui.Text(t(current.zh, current.en)).Style(s.FontSize(11.5), s.TextColor(p.Muted))
 	})

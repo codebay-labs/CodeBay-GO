@@ -20,7 +20,7 @@ func (a *App) topicActionCard(ch channels.Channel, top channels.Topic) {
 		return
 	}
 	p := a.palette
-	tint, glyph, title := p.Amber, "lock", t("被频道策略拦下", "Refused by a channel rule")
+	tint, glyph, title := p.Amber, "lock", t("被群聊策略拦下", "Refused by a group rule")
 	if act.Kind == "fix" {
 		tint, glyph, title = p.Red, "alert", t("验收未通过", "Acceptance failed")
 	}

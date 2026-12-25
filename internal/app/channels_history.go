@@ -148,7 +148,7 @@ func (a *App) openChannelLink(text string) bool {
 		a.jumpToChannelMessage(fields[1], id)
 		return true
 	}
-	a.err = t("本机未找到该消息所属的频道或话题。", "Channel or topic not found on this device.")
+	a.err = t("本机未找到该消息所属的群聊或话题。", "Group or topic not found on this device.")
 	return true
 }
 
@@ -231,7 +231,7 @@ func (a *App) channelMessageLinkButton(msg channels.Message) {
 	label := fmt.Sprintf(t("复制消息链接 #%d", "Copy message link #%d"), msg.ID)
 	a.channelFooterIconButton("link", label, label, func() {
 		c.WriteClipboard(channelMessageLink(msg))
-		c.AddToast(ui.Toast{ID: "channel-copy-link", Title: t("链接已复制，粘贴到频道输入框即可跳转。", "Link copied. Paste into a channel composer to open."), Type: "success"})
+		c.AddToast(ui.Toast{ID: "channel-copy-link", Title: t("链接已复制，粘贴到群聊输入框即可跳转。", "Link copied. Paste into a group composer to open."), Type: "success"})
 	})
 }
 

@@ -48,36 +48,35 @@ func TestWindowDragChannelsTopBars(tst *testing.T) {
 	a.dockCollapsed = false
 	a.dockWidth = dockMinWidth
 	a.dockSt().widthRestored = true
-	top := ch.Topics[0]
 
 	tt := ui.NewTester(a.View, 1400, 900)
 	tt.Frame()
 
-	// 1. Left drawer collectionHeader ("频道").
-	leftTitle, ok := findInTopBar(tt, t("频道", "Channels"), activityRailWidth)
+	// 1. Left drawer IM header ("消息").
+	leftTitle, ok := findInTopBar(tt, t("消息", "Messages"), activityRailWidth)
 	if !ok {
 		tst.Fatalf("channels drawer header missing: %v", tt.Texts())
 	}
 	assertDragAndDoubleClick(tst, tt, rectCenter(leftTitle), "channels left drawer header")
 
-	// Clicking the left drawer "+" button must not drag the window.
+	// Clicking the left drawer "+" button must open its menu without dragging the window.
 	dragsBefore := tt.WindowDrags()
-	if err := tt.Click(t("新建频道", "New channel")); err != nil {
-		tst.Fatalf("click new channel button: %v", err)
+	if err := tt.Click(t("新建群聊或私聊", "New chat")); err != nil {
+		tst.Fatalf("click new chat button: %v", err)
 	}
 	tt.Frame()
 	if got := tt.WindowDrags(); got != dragsBefore {
-		tst.Fatalf("new channel button triggered window drag: got=%d want=%d", got, dragsBefore)
+		tst.Fatalf("new chat button triggered window drag: got=%d want=%d", got, dragsBefore)
 	}
-	a.channels.chModalOpen = false
+	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 
-	// 2. Center top bar topic title (has Tooltip).
-	centerTitle, ok := findInTopBar(tt, top.Title, activityRailWidth+railMinWidth)
+	// 2. Center top bar group title (has Tooltip).
+	centerTitle, ok := findInTopBar(tt, "# "+ch.Name, activityRailWidth+railMinWidth)
 	if !ok {
-		tst.Fatalf("channels center topic title %q missing: %v", top.Title, tt.Texts())
+		tst.Fatalf("channels center group title %q missing: %v", ch.Name, tt.Texts())
 	}
-	assertDragAndDoubleClick(tst, tt, rectCenter(centerTitle), "channels center topic title")
+	assertDragAndDoubleClick(tst, tt, rectCenter(centerTitle), "channels center group title")
 
 	// 3. Right dock default header ("# <channel>").
 	dockTitle, ok := findInTopBar(tt, "# "+ch.Name, activityRailWidth+railMinWidth)
@@ -111,7 +110,7 @@ func TestWindowDragChannelsTopBars(tst *testing.T) {
 
 	// Clicking center top bar panel toggle must reopen dock without dragging.
 	dragsBefore = tt.WindowDrags()
-	if err := tt.Click(t("切换成员与频道设置", "Toggle members & settings")); err != nil {
+	if err := tt.Click(t("切换成员与群聊设置", "Toggle members & settings")); err != nil {
 		tst.Fatalf("click center dock toggle button: %v", err)
 	}
 	tt.Frame()

@@ -32,11 +32,11 @@ func TestChannelWorkspaceDock(tst *testing.T) {
 	if !tt.HasText("共享记录") || !tt.HasText("记录A") {
 		tst.Fatalf("workspace: %v", tt.Texts())
 	}
-	if err := tt.Click("返回频道"); err != nil {
+	if err := tt.Click("返回群聊"); err != nil {
 		tst.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("频道协作"); err != nil {
+	if err := tt.Click("群聊协作"); err != nil {
 		tst.Fatal(err)
 	}
 	tt.Frame()
@@ -200,7 +200,7 @@ func TestChannelDockTopicCard(tst *testing.T) {
 	if tt.HasText("自动接力上限") || tt.HasText("共享文件") {
 		tst.Fatal("inline settings controls should not clutter the dock")
 	}
-	click("频道协作")
+	click("群聊协作")
 	if !a.channels.chModalOpen || a.channels.chModalTab != 0 {
 		tst.Fatal("settings modal did not open on general tab")
 	}
@@ -413,7 +413,7 @@ func TestChannelContextUsageAndThreshold(tst *testing.T) {
 		tt.Frame()
 	}
 	// Channel-level collaboration settings must no longer expose auto-compaction.
-	click(t("频道协作", "Collaboration"))
+	click(t("群聊协作", "Collaboration"))
 	if tt.HasText(t("自动压缩上下文", "Auto-compact context")) {
 		tst.Fatalf("channel settings modal should not show auto-compact; texts = %v", tt.Texts())
 	}

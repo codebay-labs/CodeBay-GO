@@ -97,7 +97,7 @@ func (a *App) projectGuide() {
 			}
 			section(t("添加机器", "Add a machine"), t("本机可直接使用。点击机器列表的 ＋，填写 SSH 别名或 user@host。首次连接会在远程安装并启动 CodeBay 服务。", "Use this Mac directly. To add a remote, click + and enter an SSH alias or user@host. The first connection installs and starts the CodeBay service."))
 			section(t("添加项目", "Add a project"), t("先选中机器，再添加项目。本机选择仓库根目录，远程填写服务器上的绝对路径。项目保存在各自机器下。", "Select a machine first. Choose a local repository root or enter an absolute path on the remote host."))
-			section(t("多台机器如何协作？", "How do machines collaborate?"), t("频道不会自动同步代码。独立仓库使用分支推送和拉取提交。共享挂载的改动会彼此可见，建议使用不同工作树，避免同时改写同一文件。", "Channels do not sync code. Push and pull branches between clones. For shared mounts use separate worktrees to avoid concurrent edits."))
+			section(t("多台机器如何协作？", "How do machines collaborate?"), t("群聊不会自动同步代码。独立仓库使用分支推送和拉取提交。共享挂载的改动会彼此可见，建议使用不同工作树，避免同时改写同一文件。", "Groups do not sync code. Push and pull branches between clones. For shared mounts use separate worktrees to avoid concurrent edits."))
 			ui.Button(t("关闭", "Close")).OnClick(func() {
 				st.projectGuideOpen = false
 			})

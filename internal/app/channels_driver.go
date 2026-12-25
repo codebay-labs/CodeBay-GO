@@ -163,6 +163,15 @@ type channelsState struct {
 	collapsedChannels    map[string]bool
 	showResolvedTopics   map[string]bool
 	search               string
+	sidebarFilter        string                                      // "" / "group" / "dm"
+	pinnedGridCollapsed  bool                                        // collapse top Feishu pinned/quick avatar grid
+	groupViewTab         map[string]string                           // channelID -> "main" | "topics"
+	threadTopicID        string                                      // topic currently open in right slide-over drawer
+	threadSummaries      map[string]map[int64]channels.ThreadSummary // channelID -> parentMsgID -> summary
+	channelPreviews      map[string]channels.ChannelPreview          // channelID -> latest non-system message
+	profilesModalOpen    bool
+	profilesModalQuery   string
+	dmCreateErr          string
 	drafts               map[string]*string // topicID -> draft buffer
 	draftEditor          *ui.TextAreaElement
 	draftEditorTopic     string
@@ -245,6 +254,9 @@ type channelsState struct {
 	// Create / Edit channel modal.
 	chModalOpen        bool
 	chModalEditID      string
+	chModalAvatar      string
+	chModalAvatarReq   int
+	chModalAvatarOpen  bool
 	chModalTab         int
 	chModalScroll      map[int]*ui.ScrollState
 	chModalProject     string
@@ -937,6 +949,9 @@ func (a *App) refreshChannelsCache(channelID, topicID string) {
 		return
 	}
 	st.list = list
+	if previews, pErr := st.store.ListChannelPreviews(); pErr == nil {
+		st.channelPreviews = previews
+	}
 	st.revision++
 	a.notifyChannelsUI()
 	defer func() {
@@ -1018,6 +1033,23 @@ func (a *App) refreshChannelsCache(channelID, topicID string) {
 	}
 	if targetTopic != "" && !isDraftTopicID(targetTopic) {
 		a.refreshTopicMessages(targetTopic)
+	}
+	if activeCh != nil && !activeCh.IsDM() {
+		if sums, sErr := st.store.ListThreadSummaries(activeCh.ID); sErr == nil {
+			if st.threadSummaries == nil {
+				st.threadSummaries = map[string]map[int64]channels.ThreadSummary{}
+			}
+			st.threadSummaries[activeCh.ID] = sums
+		}
+		if st.threadTopicID != "" && st.threadTopicID != targetTopic {
+			if _, ok := activeCh.TopicByID(st.threadTopicID); ok {
+				a.refreshTopicMessages(st.threadTopicID)
+			} else {
+				st.threadTopicID = ""
+			}
+		}
+	} else if activeCh != nil && activeCh.IsDM() {
+		st.threadTopicID = ""
 	}
 }
 
@@ -1369,18 +1401,50 @@ func (a *App) selectChannel(channelID string) {
 	if a.channels == nil {
 		return
 	}
-	a.channels.activeID = channelID
-	a.channels.draftTopicChannelID = ""
-	a.channels.activeTopicID = a.channels.activeTopicByChannel[channelID]
-	a.channels.mentionIdx = 0
-	a.channels.notePopMsgID = 0
-	a.channels.notePopKind = ""
-	a.channels.postPopMsgID = 0
-	a.channels.highlightMsgID = 0
-	a.channels.clearChannelFind()
-	a.channels.history = channelHistory{}
-	a.channels.scrollTarget = 0
-	a.refreshChannelsCache(channelID, a.channels.activeTopicID)
+	st := a.channels
+	st.activeID = channelID
+	st.draftTopicChannelID = ""
+	st.threadTopicID = ""
+	if st.groupViewTab == nil {
+		st.groupViewTab = map[string]string{}
+	}
+	st.groupViewTab[channelID] = "main"
+	// Prefer the channel's main feed topic when switching channels in IM mode.
+	var targetTopicID string
+	for _, ch := range st.list {
+		if ch.ID != channelID {
+			continue
+		}
+		if main, ok := ch.MainTopic(); ok {
+			targetTopicID = main.ID
+		} else if !ch.IsDM() && st.store != nil {
+			if ensured, err := st.store.EnsureMainTopic(ch.ID); err == nil {
+				targetTopicID = ensured.ID
+			}
+		} else if len(ch.Topics) > 0 {
+			targetTopicID = ch.Topics[0].ID
+		}
+		break
+	}
+	if targetTopicID == "" {
+		targetTopicID = st.activeTopicByChannel[channelID]
+	}
+	st.activeTopicID = targetTopicID
+	if targetTopicID != "" {
+		if st.activeTopicByChannel == nil {
+			st.activeTopicByChannel = map[string]string{}
+		}
+		st.activeTopicByChannel[channelID] = targetTopicID
+	}
+	st.mentionIdx = 0
+	st.notePopMsgID = 0
+	st.notePopKind = ""
+	st.postPopMsgID = 0
+	st.highlightMsgID = 0
+	st.clearChannelFind()
+	st.history = channelHistory{}
+	st.scrollTarget = 0
+	a.refreshChannelsCache(channelID, targetTopicID)
 }
 
 func (a *App) selectTopic(channelID, topicID string) {
@@ -1393,6 +1457,13 @@ func (a *App) selectTopic(channelID, topicID string) {
 	a.channels.activeID = channelID
 	a.channels.draftTopicChannelID = ""
 	a.channels.activeTopicID = topicID
+	if a.channels.groupViewTab == nil {
+		a.channels.groupViewTab = map[string]string{}
+	}
+	a.channels.groupViewTab[channelID] = "main"
+	if a.channels.threadTopicID == topicID {
+		a.channels.threadTopicID = ""
+	}
 	if a.channels.activeTopicByChannel == nil {
 		a.channels.activeTopicByChannel = map[string]string{}
 	}
@@ -2557,9 +2628,9 @@ func (a *App) notifyChannelApproval(chID, topicID, memID string, reqID int64, bo
 			}
 		}
 	}
-	title := fmt.Sprintf(t("频道需要审批：#%s", "Channel approval needed: #%s"), chName)
+	title := fmt.Sprintf(t("群聊需要审批：#%s", "Group approval needed: #%s"), chName)
 	if topicTitle != "" {
-		title = fmt.Sprintf(t("频道需要审批：#%s / %s", "Channel approval needed: #%s / %s"), chName, topicTitle)
+		title = fmt.Sprintf(t("群聊需要审批：#%s / %s", "Group approval needed: #%s / %s"), chName, topicTitle)
 	}
 	a.notifyDetailed(title, memName, body, "", true)
 }

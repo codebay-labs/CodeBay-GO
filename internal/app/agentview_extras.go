@@ -249,9 +249,9 @@ func (a *App) approvalSnackbars() {
 		if req := it.Request; req != nil {
 			pending := max(1, it.PendingCount)
 			if pending > 1 {
-				item.heading = fmt.Sprintf(t("频道成员需要审批 (%d)", "Channel member needs approval (%d)"), pending)
+				item.heading = fmt.Sprintf(t("群聊成员需要审批 (%d)", "Group member needs approval (%d)"), pending)
 			} else {
-				item.heading = t("频道成员需要审批", "Channel member needs approval")
+				item.heading = t("群聊成员需要审批", "Group member needs approval")
 			}
 			item.summary = agentApprovalSummary(req.Request)
 			if allow, ok := approvalAllowChoice(req.Request); ok {
@@ -265,7 +265,7 @@ func (a *App) approvalSnackbars() {
 			item.onReject = func() { a.channelApprove(channelID, topicID, memberID, optionID) }
 			item.viewLabel = t("查看", "View")
 		} else if elicit := it.Elicit; elicit != nil {
-			item.heading = t("频道成员等待回答", "Channel member needs response")
+			item.heading = t("群聊成员等待回答", "Group member needs response")
 			item.summary = agentElicitSummary(elicit.Request)
 			item.viewLabel = t("查看并回答", "View & answer")
 		} else {

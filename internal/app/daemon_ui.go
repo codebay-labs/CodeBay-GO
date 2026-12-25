@@ -721,7 +721,7 @@ func (a *App) daemonPopoverHeader(st *daemonUIState) {
 		}{
 			{t("终端", "Terminals"), snap.TerminalSessions},
 			{t("Agent", "Agents"), snap.AgentSessions},
-			{t("运行中频道", "Active channels"), snap.ChannelRunning},
+			{t("运行中群聊", "Active groups"), snap.ChannelRunning},
 		} {
 			if i > 0 {
 				ui.Box().Style(style.Width(1), style.Height(26), style.Background(p.Hairline))

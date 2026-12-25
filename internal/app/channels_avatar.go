@@ -96,6 +96,37 @@ func (a *App) memberMark(m channels.Member, size float32, ink s.Color) {
 	}
 }
 
+func (a *App) drawMemberPortraitCircle(key string, size float32) bool {
+	if key == "" {
+		return false
+	}
+	src := a.channels.avatarSource(key)
+	if src == nil {
+		return false
+	}
+	ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(s.Width(size), s.Height(size), s.Radius(size/2), s.NoShrink(true))
+	return true
+}
+
+func (a *App) memberCircleMark(m channels.Member, size float32, ink s.Color) {
+	if a.drawMemberPortraitCircle(m.Avatar, size) {
+		return
+	}
+	p := a.palette
+	tint := feishuGroupColor(m.Label() + "|" + m.AgentKind)
+	ui.Box().Style(s.Width(size), s.Height(size), s.Radius(size/2), s.Background(hexaAlpha(tint, 0.14)), s.BorderWidth(1.5), s.BorderColor(hexaAlpha(tint, 0.42)), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+		if AgentIcon(m.AgentKind) != nil {
+			AgentMark(m.AgentKind, size*0.56, ink)
+			return
+		}
+		initial := "?"
+		if r := []rune(strings.TrimSpace(m.Label())); len(r) > 0 {
+			initial = strings.ToUpper(string(r[0]))
+		}
+		ui.Text(initial).Style(s.FontSize(size*0.38), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+	})
+}
+
 const avatarSide = 160
 
 // Persist only a small square thumbnail, without source metadata or paths.

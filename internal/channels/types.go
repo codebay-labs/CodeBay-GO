@@ -93,11 +93,33 @@ func NormalizeIsolationMode(m IsolationMode) IsolationMode {
 	}
 }
 
-// Channel is one project-scoped collaboration team. It owns the shared ACP
-// member roster and hosts multiple isolated Topics.
+// ChannelKind distinguishes group collaboration channels from 1v1 bot DMs.
+type ChannelKind string
+
+const (
+	ChannelGroup ChannelKind = "group"
+	ChannelDM    ChannelKind = "dm"
+)
+
+// NormalizeChannelKind coerces empty or unknown kinds to ChannelGroup.
+func NormalizeChannelKind(k ChannelKind) ChannelKind {
+	switch k {
+	case ChannelDM:
+		return ChannelDM
+	default:
+		return ChannelGroup
+	}
+}
+
+// Channel is one project-scoped collaboration team or a 1v1 bot DM. It owns
+// the shared ACP member roster and hosts multiple isolated Topics.
 type Channel struct {
 	Collaboration  Collaboration `json:"collaboration"`
 	ID             string        `json:"id"`
+	Kind           ChannelKind   `json:"kind,omitempty"`
+	DMProfileID    string        `json:"dm_profile_id,omitempty"`
+	Avatar         string        `json:"avatar,omitempty"`
+	Pinned         bool          `json:"pinned,omitempty"`
 	ProjectKey     string        `json:"project_key"`
 	Name           string        `json:"name"`
 	Description    string        `json:"description,omitempty"`
@@ -115,6 +137,24 @@ type Channel struct {
 	UpdatedAt        time.Time         `json:"updated_at"`
 }
 
+// ThreadSummary summarizes replies inside a message-anchored topic thread.
+type ThreadSummary struct {
+	TopicID      string    `json:"topic_id"`
+	ParentMsgID  int64     `json:"parent_msg_id"`
+	Title        string    `json:"title"`
+	ReplyCount   int       `json:"reply_count"`
+	Participants []string  `json:"participants,omitempty"`
+	LastReplyAt  time.Time `json:"last_reply_at"`
+}
+
+// ChannelPreview holds the latest non-system message summary for a sidebar row.
+type ChannelPreview struct {
+	ChannelID  string    `json:"channel_id"`
+	Text       string    `json:"text"`
+	SenderName string    `json:"sender_name"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
 // Topic is one isolated workstream (feature, bug, investigation, or general
 // thread) inside a channel. Messages and per-member ACP sessions are scoped to
 // one topic while sharing the parent channel's member roster.
@@ -124,6 +164,8 @@ type Topic struct {
 	Title       string      `json:"title"`
 	Kind        TopicKind   `json:"kind"`
 	Status      TopicStatus `json:"status"`
+	IsMain      bool        `json:"is_main,omitempty"`
+	ParentMsgID int64       `json:"parent_msg_id,omitempty"`
 	Description string      `json:"description,omitempty"`
 	// DoneMeans is what "finished" means, in the owner's words. A topic without
 	// it never ends, it is only forgotten.
@@ -225,6 +267,89 @@ func (c Channel) MemberByHandle(handle string) (Member, bool) {
 		}
 	}
 	return Member{}, false
+}
+
+// IsDM reports whether c is a 1v1 direct-message conversation with one bot.
+func (c Channel) IsDM() bool {
+	return NormalizeChannelKind(c.Kind) == ChannelDM
+}
+
+// DMMember returns the single bot participant for a DM channel.
+func (c Channel) DMMember() (Member, bool) {
+	if c.LeadMemberID != "" {
+		if m, ok := c.MemberByID(c.LeadMemberID); ok && m.Enabled {
+			return m, true
+		}
+	}
+	for _, m := range c.Members {
+		if m.Enabled {
+			return m, true
+		}
+	}
+	if len(c.Members) > 0 {
+		return c.Members[0], true
+	}
+	return Member{}, false
+}
+
+// MainTopic returns the channel's main feed topic. For legacy channels created
+// before is_main existed, it falls back to the "默认对话" topic or the oldest
+// open general topic.
+func (c Channel) MainTopic() (Topic, bool) {
+	for _, t := range c.Topics {
+		if t.IsMain {
+			return t, true
+		}
+	}
+	for _, t := range c.Topics {
+		if t.ParentMsgID == 0 && t.Title == "默认对话" {
+			return t, true
+		}
+	}
+	var fallback Topic
+	var found bool
+	for _, t := range c.Topics {
+		if t.ParentMsgID == 0 && t.Status == TopicOpen && t.Kind == TopicGeneral {
+			if !found || t.CreatedAt.Before(fallback.CreatedAt) {
+				fallback = t
+				found = true
+			}
+		}
+	}
+	if found {
+		return fallback, true
+	}
+	return Topic{}, false
+}
+
+// NonMainTopics returns all standalone or message-anchored topics excluding the
+// channel's main feed topic.
+func (c Channel) NonMainTopics() []Topic {
+	main, hasMain := c.MainTopic()
+	var out []Topic
+	for _, t := range c.Topics {
+		if hasMain && t.ID == main.ID {
+			continue
+		}
+		if t.IsMain {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+// ThreadForMessage returns the topic anchored to parentMsgID, if any.
+func (c Channel) ThreadForMessage(parentMsgID int64) (Topic, bool) {
+	if parentMsgID <= 0 {
+		return Topic{}, false
+	}
+	for _, t := range c.Topics {
+		if t.ParentMsgID == parentMsgID {
+			return t, true
+		}
+	}
+	return Topic{}, false
 }
 
 // TopicByID returns the topic with id and whether it exists.

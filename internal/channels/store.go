@@ -68,6 +68,8 @@ func Open(path string) (*Store, error) {
 		"exec_mode":              "TEXT NOT NULL DEFAULT ''",
 		"next_hint":              "TEXT NOT NULL DEFAULT ''",
 		"workdir_overrides_json": "TEXT NOT NULL DEFAULT '{}'",
+		"is_main":                "INTEGER NOT NULL DEFAULT 0",
+		"parent_msg_id":          "INTEGER NOT NULL DEFAULT 0",
 	}); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -75,6 +77,10 @@ func Open(path string) (*Store, error) {
 	if err := migrateColumns(db, "channels", map[string]string{
 		"collaboration_json": "TEXT NOT NULL DEFAULT '{}'",
 		"isolation_mode":     "TEXT NOT NULL DEFAULT ''",
+		"kind":               "TEXT NOT NULL DEFAULT 'group'",
+		"dm_profile_id":      "TEXT NOT NULL DEFAULT ''",
+		"avatar":             "TEXT NOT NULL DEFAULT ''",
+		"pinned":             "INTEGER NOT NULL DEFAULT 0",
 	}); err != nil {
 		db.Close()
 		return nil, err
@@ -399,9 +405,11 @@ func newID(prefix string) string {
 // CreateChannel inserts a new project-scoped channel, any initial members, and
 // a default topic if none were provided.
 func (s *Store) CreateChannel(ch Channel) (Channel, error) {
+	ch.Kind = NormalizeChannelKind(ch.Kind)
+	ch.DMProfileID = strings.TrimSpace(ch.DMProfileID)
 	ch.ProjectKey = strings.TrimSpace(ch.ProjectKey)
 	ch.Name = strings.TrimSpace(ch.Name)
-	if ch.ProjectKey == "" {
+	if ch.Kind == ChannelGroup && ch.ProjectKey == "" {
 		return Channel{}, errors.New("channels: project_key is required")
 	}
 	if ch.Name == "" {
@@ -409,6 +417,9 @@ func (s *Store) CreateChannel(ch Channel) (Channel, error) {
 	}
 	if ch.ID == "" {
 		ch.ID = newID("ch")
+	}
+	if ch.Kind == ChannelDM {
+		ch.Collaboration.Mode = "direct"
 	}
 	if err := ch.Collaboration.ValidateRoutes(); err != nil {
 		return Channel{}, err
@@ -420,9 +431,9 @@ func (s *Store) CreateChannel(ch Channel) (Channel, error) {
 	ch.UpdatedAt = ch.CreatedAt
 
 	_, err := s.db.Exec(
-		`INSERT INTO channels(id, project_key, name, description, lead_member_id, max_auto_hops, collaboration_json, isolation_mode, roster_version, created_at, updated_at)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-		ch.ID, ch.ProjectKey, ch.Name, strings.TrimSpace(ch.Description), ch.LeadMemberID, ch.MaxAutoHops, ch.Collaboration, string(ch.IsolationMode), now, now,
+		`INSERT INTO channels(id, kind, dm_profile_id, avatar, pinned, project_key, name, description, lead_member_id, max_auto_hops, collaboration_json, isolation_mode, roster_version, created_at, updated_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+		ch.ID, string(ch.Kind), ch.DMProfileID, strings.TrimSpace(ch.Avatar), boolInt(ch.Pinned), ch.ProjectKey, ch.Name, strings.TrimSpace(ch.Description), ch.LeadMemberID, ch.MaxAutoHops, ch.Collaboration, string(ch.IsolationMode), now, now,
 	)
 	if err != nil {
 		return Channel{}, fmt.Errorf("channels: insert channel: %w", err)
@@ -441,6 +452,7 @@ func (s *Store) CreateChannel(ch Channel) (Channel, error) {
 			Title:     "默认对话",
 			Kind:      TopicGeneral,
 			Status:    TopicOpen,
+			IsMain:    true,
 		}); err != nil {
 			return Channel{}, err
 		}
@@ -458,13 +470,18 @@ func (s *Store) CreateChannel(ch Channel) (Channel, error) {
 // UpdateChannel updates a channel's metadata and bumps roster_version so active
 // member sessions re-inject updated channel context on their next turn.
 func (s *Store) UpdateChannel(ch Channel) (Channel, error) {
+	ch.Kind = NormalizeChannelKind(ch.Kind)
+	ch.DMProfileID = strings.TrimSpace(ch.DMProfileID)
 	ch.ProjectKey = strings.TrimSpace(ch.ProjectKey)
 	ch.Name = strings.TrimSpace(ch.Name)
 	if ch.ID == "" {
 		return Channel{}, errors.New("channels: id is required")
 	}
-	if ch.ProjectKey == "" || ch.Name == "" {
+	if (ch.Kind == ChannelGroup && ch.ProjectKey == "") || ch.Name == "" {
 		return Channel{}, errors.New("channels: project_key and name are required")
+	}
+	if ch.Kind == ChannelDM {
+		ch.Collaboration.Mode = "direct"
 	}
 	if err := ch.Collaboration.ValidateRoutes(); err != nil {
 		return Channel{}, err
@@ -474,9 +491,9 @@ func (s *Store) UpdateChannel(ch Channel) (Channel, error) {
 	now := time.Now().UnixMilli()
 	res, err := s.db.Exec(
 		`UPDATE channels
-		 SET project_key=?, name=?, description=?, lead_member_id=?, max_auto_hops=?, collaboration_json=?, isolation_mode=?, roster_version=roster_version+1, updated_at=?
+		 SET kind=?, dm_profile_id=?, avatar=?, pinned=?, project_key=?, name=?, description=?, lead_member_id=?, max_auto_hops=?, collaboration_json=?, isolation_mode=?, roster_version=roster_version+1, updated_at=?
 		 WHERE id=?`,
-		ch.ProjectKey, ch.Name, strings.TrimSpace(ch.Description), ch.LeadMemberID, ch.MaxAutoHops, ch.Collaboration, string(ch.IsolationMode), now, ch.ID,
+		string(ch.Kind), ch.DMProfileID, strings.TrimSpace(ch.Avatar), boolInt(ch.Pinned), ch.ProjectKey, ch.Name, strings.TrimSpace(ch.Description), ch.LeadMemberID, ch.MaxAutoHops, ch.Collaboration, string(ch.IsolationMode), now, ch.ID,
 	)
 	if err != nil {
 		return Channel{}, fmt.Errorf("channels: update channel: %w", err)
@@ -485,6 +502,38 @@ func (s *Store) UpdateChannel(ch Channel) (Channel, error) {
 		return Channel{}, ErrNotFound
 	}
 	return s.GetChannel(ch.ID)
+}
+
+// SetChannelAvatar updates only the channel avatar without bumping updated_at
+// or roster_version so message ordering and active sessions stay untouched.
+func (s *Store) SetChannelAvatar(id, avatar string) error {
+	if strings.TrimSpace(id) == "" {
+		return errors.New("channels: id is required")
+	}
+	res, err := s.db.Exec(`UPDATE channels SET avatar=? WHERE id=?`, strings.TrimSpace(avatar), id)
+	if err != nil {
+		return fmt.Errorf("channels: set channel avatar: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SetChannelPinned toggles the pinned flag without bumping updated_at or
+// roster_version so message ordering and active sessions stay untouched.
+func (s *Store) SetChannelPinned(id string, pinned bool) error {
+	if strings.TrimSpace(id) == "" {
+		return errors.New("channels: id is required")
+	}
+	res, err := s.db.Exec(`UPDATE channels SET pinned=? WHERE id=?`, boolInt(pinned), id)
+	if err != nil {
+		return fmt.Errorf("channels: set channel pinned: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // DeleteChannel deletes a channel along with its topics, members, messages, and bindings.
@@ -503,13 +552,15 @@ func (s *Store) DeleteChannel(id string) error {
 func (s *Store) GetChannel(id string) (Channel, error) {
 	var ch Channel
 	var created, updated int64
-	var rosterVer int
-	var isoMode string
+	var rosterVer, pinned int
+	var isoMode, kind string
 	err := s.db.QueryRow(
-		`SELECT id, project_key, name, description, lead_member_id, max_auto_hops, collaboration_json, isolation_mode, roster_version, created_at, updated_at,
+		`SELECT id, kind, dm_profile_id, avatar, pinned, project_key, name, description, lead_member_id, max_auto_hops, collaboration_json, isolation_mode, roster_version, created_at, updated_at,
              (SELECT COUNT(*) FROM channel_knowledge k WHERE k.channel_id=channels.id)
 		 FROM channels WHERE id=?`, id,
-	).Scan(&ch.ID, &ch.ProjectKey, &ch.Name, &ch.Description, &ch.LeadMemberID, &ch.MaxAutoHops, &ch.Collaboration, &isoMode, &rosterVer, &created, &updated, &ch.KnowledgeCount)
+	).Scan(&ch.ID, &kind, &ch.DMProfileID, &ch.Avatar, &pinned, &ch.ProjectKey, &ch.Name, &ch.Description, &ch.LeadMemberID, &ch.MaxAutoHops, &ch.Collaboration, &isoMode, &rosterVer, &created, &updated, &ch.KnowledgeCount)
+	ch.Pinned = pinned != 0
+	ch.Kind = NormalizeChannelKind(ChannelKind(kind))
 	ch.IsolationMode = NormalizeIsolationMode(IsolationMode(isoMode))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Channel{}, ErrNotFound
@@ -558,7 +609,7 @@ func (s *Store) ChannelRosterVersion(channelID string) int {
 // Child collections are loaded in bulk (5 queries total) to avoid N+1 scans.
 func (s *Store) ListChannels() ([]Channel, error) {
 	rows, err := s.db.Query(
-		`SELECT id, project_key, name, description, lead_member_id, max_auto_hops, collaboration_json, isolation_mode, created_at, updated_at,
+		`SELECT id, kind, dm_profile_id, avatar, pinned, project_key, name, description, lead_member_id, max_auto_hops, collaboration_json, isolation_mode, created_at, updated_at,
              (SELECT COUNT(*) FROM channel_knowledge k WHERE k.channel_id=channels.id)
 		 FROM channels ORDER BY LOWER(project_key) ASC, LOWER(name) ASC, created_at ASC`,
 	)
@@ -571,11 +622,14 @@ func (s *Store) ListChannels() ([]Channel, error) {
 	index := map[string]int{}
 	for rows.Next() {
 		var ch Channel
-		var isoMode string
+		var kind, isoMode string
+		var pinned int
 		var created, updated int64
-		if err := rows.Scan(&ch.ID, &ch.ProjectKey, &ch.Name, &ch.Description, &ch.LeadMemberID, &ch.MaxAutoHops, &ch.Collaboration, &isoMode, &created, &updated, &ch.KnowledgeCount); err != nil {
+		if err := rows.Scan(&ch.ID, &kind, &ch.DMProfileID, &ch.Avatar, &pinned, &ch.ProjectKey, &ch.Name, &ch.Description, &ch.LeadMemberID, &ch.MaxAutoHops, &ch.Collaboration, &isoMode, &created, &updated, &ch.KnowledgeCount); err != nil {
 			return nil, fmt.Errorf("channels: scan channel: %w", err)
 		}
+		ch.Pinned = pinned != 0
+		ch.Kind = NormalizeChannelKind(ChannelKind(kind))
 		ch.IsolationMode = NormalizeIsolationMode(IsolationMode(isoMode))
 		ch.CreatedAt = time.UnixMilli(created)
 		ch.UpdatedAt = time.UnixMilli(updated)
@@ -667,7 +721,7 @@ func (s *Store) ListChannels() ([]Channel, error) {
 
 	// Bulk-load topics.
 	tRows, err := s.db.Query(
-		`SELECT id, channel_id, title, kind, status, description, done_means, verify_command, verify_remote, verify_workdir, verify_json, isolation_mode, exec_mode, next_hint, workdir_overrides_json, created_at, updated_at
+		`SELECT id, channel_id, title, kind, status, is_main, parent_msg_id, description, done_means, verify_command, verify_remote, verify_workdir, verify_json, isolation_mode, exec_mode, next_hint, workdir_overrides_json, created_at, updated_at
 		 FROM channel_topics
 		 ORDER BY CASE WHEN status='open' THEN 0 ELSE 1 END ASC, updated_at DESC, created_at ASC`,
 	)
@@ -677,13 +731,15 @@ func (s *Store) ListChannels() ([]Channel, error) {
 	for tRows.Next() {
 		var t Topic
 		var kind, status, verifyJSON, isoMode, overridesJSON string
+		var isMain int
 		var created, updated int64
-		if err := tRows.Scan(&t.ID, &t.ChannelID, &t.Title, &kind, &status, &t.Description,
+		if err := tRows.Scan(&t.ID, &t.ChannelID, &t.Title, &kind, &status, &isMain, &t.ParentMsgID, &t.Description,
 			&t.DoneMeans, &t.VerifyCommand, &t.VerifyRemote, &t.VerifyWorkDir, &verifyJSON,
 			&isoMode, &t.ExecMode, &t.NextHint, &overridesJSON, &created, &updated); err != nil {
 			tRows.Close()
 			return nil, fmt.Errorf("channels: scan topic bulk: %w", err)
 		}
+		t.IsMain = isMain != 0
 		t.Kind = NormalizeTopicKind(TopicKind(kind))
 		t.Status = TopicStatus(status)
 		t.IsolationMode = NormalizeIsolationMode(IsolationMode(isoMode))
@@ -758,10 +814,10 @@ func (s *Store) CreateTopic(t Topic) (Topic, error) {
 	t.UpdatedAt = t.CreatedAt
 
 	_, err := s.db.Exec(
-		`INSERT INTO channel_topics(id, channel_id, title, kind, status, description,
+		`INSERT INTO channel_topics(id, channel_id, title, kind, status, is_main, parent_msg_id, description,
 		 done_means, verify_command, verify_remote, verify_workdir, verify_json, isolation_mode, exec_mode, workdir_overrides_json, created_at, updated_at)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.ChannelID, t.Title, string(t.Kind), string(t.Status), t.Description,
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.ChannelID, t.Title, string(t.Kind), string(t.Status), boolInt(t.IsMain), t.ParentMsgID, t.Description,
 		t.DoneMeans, t.VerifyCommand, t.VerifyRemote, t.VerifyWorkDir, encodeVerify(t.Verify),
 		string(t.IsolationMode), t.ExecMode, encodeWorkDirOverrides(t.WorkDirOverrides), now, now,
 	)
@@ -788,9 +844,9 @@ func (s *Store) UpdateTopic(t Topic) (Topic, error) {
 	}
 	now := time.Now().UnixMilli()
 	res, err := s.db.Exec(
-		`UPDATE channel_topics SET title=?, kind=?, status=?, description=?,
+		`UPDATE channel_topics SET title=?, kind=?, status=?, is_main=?, parent_msg_id=?, description=?,
 		 done_means=?, verify_command=?, verify_remote=?, verify_workdir=?, isolation_mode=?, exec_mode=?, workdir_overrides_json=?, updated_at=? WHERE id=?`,
-		t.Title, string(t.Kind), string(t.Status), t.Description,
+		t.Title, string(t.Kind), string(t.Status), boolInt(t.IsMain), t.ParentMsgID, t.Description,
 		t.DoneMeans, t.VerifyCommand, t.VerifyRemote, t.VerifyWorkDir,
 		string(t.IsolationMode), t.ExecMode, encodeWorkDirOverrides(t.WorkDirOverrides), now, t.ID,
 	)
@@ -831,17 +887,19 @@ func (s *Store) GetTopic(topicID string) (Topic, error) {
 	var t Topic
 	var kind, status string
 	var verifyJSON, isoMode, overridesJSON string
+	var isMain int
 	var created, updated int64
 	err := s.db.QueryRow(
-		`SELECT id, channel_id, title, kind, status, description, done_means, verify_command, verify_remote, verify_workdir, verify_json, isolation_mode, exec_mode, next_hint, workdir_overrides_json, created_at, updated_at
+		`SELECT id, channel_id, title, kind, status, is_main, parent_msg_id, description, done_means, verify_command, verify_remote, verify_workdir, verify_json, isolation_mode, exec_mode, next_hint, workdir_overrides_json, created_at, updated_at
 		 FROM channel_topics WHERE id=?`, topicID,
-	).Scan(&t.ID, &t.ChannelID, &t.Title, &kind, &status, &t.Description, &t.DoneMeans, &t.VerifyCommand, &t.VerifyRemote, &t.VerifyWorkDir, &verifyJSON, &isoMode, &t.ExecMode, &t.NextHint, &overridesJSON, &created, &updated)
+	).Scan(&t.ID, &t.ChannelID, &t.Title, &kind, &status, &isMain, &t.ParentMsgID, &t.Description, &t.DoneMeans, &t.VerifyCommand, &t.VerifyRemote, &t.VerifyWorkDir, &verifyJSON, &isoMode, &t.ExecMode, &t.NextHint, &overridesJSON, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Topic{}, ErrNotFound
 	}
 	if err != nil {
 		return Topic{}, fmt.Errorf("channels: get topic: %w", err)
 	}
+	t.IsMain = isMain != 0
 	t.Kind = NormalizeTopicKind(TopicKind(kind))
 	t.Status = TopicStatus(status)
 	t.IsolationMode = NormalizeIsolationMode(IsolationMode(isoMode))
@@ -856,7 +914,7 @@ func (s *Store) GetTopic(topicID string) (Topic, error) {
 // active first), followed by resolved topics.
 func (s *Store) ListTopics(channelID string) ([]Topic, error) {
 	rows, err := s.db.Query(
-		`SELECT id, channel_id, title, kind, status, description, done_means, verify_command, verify_remote, verify_workdir, verify_json, isolation_mode, exec_mode, next_hint, workdir_overrides_json, created_at, updated_at
+		`SELECT id, channel_id, title, kind, status, is_main, parent_msg_id, description, done_means, verify_command, verify_remote, verify_workdir, verify_json, isolation_mode, exec_mode, next_hint, workdir_overrides_json, created_at, updated_at
 		 FROM channel_topics
 		 WHERE channel_id=?
 		 ORDER BY CASE WHEN status='open' THEN 0 ELSE 1 END ASC, updated_at DESC, created_at ASC`,
@@ -871,12 +929,14 @@ func (s *Store) ListTopics(channelID string) ([]Topic, error) {
 		var t Topic
 		var kind, status string
 		var verifyJSON, isoMode, overridesJSON string
+		var isMain int
 		var created, updated int64
-		if err := rows.Scan(&t.ID, &t.ChannelID, &t.Title, &kind, &status, &t.Description,
+		if err := rows.Scan(&t.ID, &t.ChannelID, &t.Title, &kind, &status, &isMain, &t.ParentMsgID, &t.Description,
 			&t.DoneMeans, &t.VerifyCommand, &t.VerifyRemote, &t.VerifyWorkDir, &verifyJSON,
 			&isoMode, &t.ExecMode, &t.NextHint, &overridesJSON, &created, &updated); err != nil {
 			return nil, fmt.Errorf("channels: scan topic: %w", err)
 		}
+		t.IsMain = isMain != 0
 		t.Kind = NormalizeTopicKind(TopicKind(kind))
 		t.Status = TopicStatus(status)
 		t.IsolationMode = NormalizeIsolationMode(IsolationMode(isoMode))
@@ -889,12 +949,17 @@ func (s *Store) ListTopics(channelID string) ([]Topic, error) {
 	return out, rows.Err()
 }
 
-// DefaultTopicID returns the first open topic (or any topic) in channelID,
+// DefaultTopicID returns the main topic (or first open topic) in channelID,
 // creating a default topic if the channel currently has none.
 func (s *Store) DefaultTopicID(channelID string) (string, error) {
 	topics, err := s.ListTopics(channelID)
 	if err != nil {
 		return "", err
+	}
+	for _, t := range topics {
+		if t.IsMain {
+			return t.ID, nil
+		}
 	}
 	if len(topics) > 0 {
 		return topics[0].ID, nil
@@ -904,11 +969,303 @@ func (s *Store) DefaultTopicID(channelID string) (string, error) {
 		Title:     "默认对话",
 		Kind:      TopicGeneral,
 		Status:    TopicOpen,
+		IsMain:    true,
 	})
 	if err != nil {
 		return "", err
 	}
 	return created.ID, nil
+}
+
+// EnsureMainTopic returns the explicit is_main topic for channelID, creating a
+// new main feed topic if legacy data only has standalone topics.
+func (s *Store) EnsureMainTopic(channelID string) (Topic, error) {
+	topics, err := s.ListTopics(channelID)
+	if err != nil {
+		return Topic{}, err
+	}
+	for _, t := range topics {
+		if t.IsMain {
+			return t, nil
+		}
+	}
+	return s.CreateTopic(Topic{
+		ChannelID: channelID,
+		Title:     "群消息",
+		Kind:      TopicGeneral,
+		Status:    TopicOpen,
+		IsMain:    true,
+	})
+}
+
+// GetMessage loads a single persisted message by primary key.
+func (s *Store) GetMessage(id int64) (Message, error) {
+	rows, err := s.db.Query(
+		`SELECT id, channel_id, topic_id, sender_type, sender_id, sender_name, sender_handle,
+		        sender_kind, sender_remote, source, text, mentions_json, tools_json, images_json,
+		        status, error, hop, created_at, trigger_id, work_json
+		 FROM channel_messages WHERE id=?`, id,
+	)
+	if err != nil {
+		return Message{}, fmt.Errorf("channels: get message: %w", err)
+	}
+	defer rows.Close()
+	msgs, err := scanMessages(rows)
+	if err != nil {
+		return Message{}, err
+	}
+	if len(msgs) == 0 {
+		return Message{}, ErrNotFound
+	}
+	return msgs[0], nil
+}
+
+// FindOrCreateMessageThread returns the topic anchored to parentMsg.ID inside
+// channelID, creating one if it does not yet exist.
+func (s *Store) FindOrCreateMessageThread(channelID string, parentMsg Message) (Topic, error) {
+	if channelID == "" || parentMsg.ID <= 0 {
+		return Topic{}, errors.New("channels: channel_id and parent_msg.id are required")
+	}
+	topics, err := s.ListTopics(channelID)
+	if err != nil {
+		return Topic{}, err
+	}
+	for _, t := range topics {
+		if t.ParentMsgID == parentMsg.ID {
+			return t, nil
+		}
+	}
+	title := strings.TrimSpace(strings.ReplaceAll(parentMsg.Text, "\n", " "))
+	runes := []rune(title)
+	if len(runes) > 36 {
+		title = string(runes[:36]) + "…"
+	}
+	if title == "" {
+		title = fmt.Sprintf("消息 #%d 的话题", parentMsg.ID)
+	}
+	return s.CreateTopic(Topic{
+		ChannelID:   channelID,
+		Title:       title,
+		Kind:        TopicGeneral,
+		Status:      TopicOpen,
+		ParentMsgID: parentMsg.ID,
+	})
+}
+
+// ListThreadSummaries aggregates reply counts and participant names for every
+// message-anchored topic inside channelID.
+func (s *Store) ListThreadSummaries(channelID string) (map[int64]ThreadSummary, error) {
+	rows, err := s.db.Query(
+		`SELECT id, title, parent_msg_id, updated_at
+		 FROM channel_topics
+		 WHERE channel_id=? AND parent_msg_id>0`,
+		channelID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("channels: list thread topics: %w", err)
+	}
+	defer rows.Close()
+
+	out := map[int64]ThreadSummary{}
+	byTopic := map[string]int64{}
+	for rows.Next() {
+		var sum ThreadSummary
+		var updated int64
+		if err := rows.Scan(&sum.TopicID, &sum.Title, &sum.ParentMsgID, &updated); err != nil {
+			return nil, fmt.Errorf("channels: scan thread topic: %w", err)
+		}
+		sum.LastReplyAt = time.UnixMilli(updated)
+		out[sum.ParentMsgID] = sum
+		byTopic[sum.TopicID] = sum.ParentMsgID
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(byTopic) == 0 {
+		return out, nil
+	}
+
+	mRows, err := s.db.Query(
+		`SELECT m.topic_id, m.sender_type, m.sender_name, m.created_at
+		 FROM channel_messages m
+		 JOIN channel_topics t ON t.id = m.topic_id
+		 WHERE t.channel_id=? AND t.parent_msg_id>0 AND m.sender_type<>'system'
+		 ORDER BY m.id ASC`,
+		channelID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("channels: list thread replies: %w", err)
+	}
+	defer mRows.Close()
+
+	seenNames := map[int64]map[string]bool{}
+	for mRows.Next() {
+		var topicID, senderType, senderName string
+		var created int64
+		if err := mRows.Scan(&topicID, &senderType, &senderName, &created); err != nil {
+			return nil, fmt.Errorf("channels: scan thread reply: %w", err)
+		}
+		parentID, ok := byTopic[topicID]
+		if !ok {
+			continue
+		}
+		sum := out[parentID]
+		sum.ReplyCount++
+		if ts := time.UnixMilli(created); ts.After(sum.LastReplyAt) {
+			sum.LastReplyAt = ts
+		}
+		name := strings.TrimSpace(senderName)
+		if name == "" && SenderType(senderType) == SenderUser {
+			name = "你"
+		}
+		if name != "" {
+			if seenNames[parentID] == nil {
+				seenNames[parentID] = map[string]bool{}
+			}
+			if !seenNames[parentID][name] && len(sum.Participants) < 3 {
+				seenNames[parentID][name] = true
+				sum.Participants = append(sum.Participants, name)
+			}
+		}
+		out[parentID] = sum
+	}
+	return out, mRows.Err()
+}
+
+// ListChannelPreviews returns the latest non-system message per channel for
+// sidebar preview rows.
+func (s *Store) ListChannelPreviews() (map[string]ChannelPreview, error) {
+	rows, err := s.db.Query(
+		`SELECT m.channel_id, m.sender_name, m.sender_type, m.text, m.created_at
+		 FROM channel_messages m
+		 JOIN (
+		   SELECT channel_id, MAX(id) AS max_id
+		   FROM channel_messages
+		   WHERE sender_type<>'system'
+		   GROUP BY channel_id
+		 ) latest ON latest.max_id = m.id`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("channels: list channel previews: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]ChannelPreview{}
+	for rows.Next() {
+		var pv ChannelPreview
+		var senderType string
+		var created int64
+		if err := rows.Scan(&pv.ChannelID, &pv.SenderName, &senderType, &pv.Text, &created); err != nil {
+			return nil, fmt.Errorf("channels: scan channel preview: %w", err)
+		}
+		if strings.TrimSpace(pv.SenderName) == "" && SenderType(senderType) == SenderUser {
+			pv.SenderName = "你"
+		}
+		pv.Text = strings.TrimSpace(strings.ReplaceAll(pv.Text, "\n", " "))
+		pv.CreatedAt = time.UnixMilli(created)
+		out[pv.ChannelID] = pv
+	}
+	return out, rows.Err()
+}
+
+// FindOrCreateDMByProfile reuses an existing DM bound to profile.ID or creates
+// a new 1v1 DM channel with a single enabled member linked to the profile.
+func (s *Store) FindOrCreateDMByProfile(profile MemberProfile) (Channel, error) {
+	profile.ID = strings.TrimSpace(profile.ID)
+	profile.Name = strings.TrimSpace(profile.Name)
+	if profile.Name == "" {
+		return Channel{}, errors.New("channels: profile name is required")
+	}
+	if profile.ID != "" {
+		channels, err := s.ListChannels()
+		if err != nil {
+			return Channel{}, err
+		}
+		for _, ch := range channels {
+			if ch.IsDM() && ch.DMProfileID == profile.ID {
+				return ch, nil
+			}
+		}
+	}
+	handle := NormalizeHandle(profile.Name)
+	if handle == "" {
+		handle = "bot"
+	}
+	member := Member{
+		Handle:         handle,
+		DisplayName:    profile.Name,
+		Avatar:         profile.Avatar,
+		AgentKind:      profile.AgentKind,
+		Model:          profile.Model,
+		ThoughtLevel:   profile.ThoughtLevel,
+		PermissionMode: profile.PermissionMode,
+		Kind:           profile.Kind,
+		RoleKind:       profile.RoleKind,
+		Remote:         profile.Remote,
+		WorkDir:        profile.WorkDir,
+		Role:           profile.Role,
+		Persona:        profile.Persona,
+		SkillMode:      profile.SkillMode,
+		Skills:         append([]string(nil), profile.Skills...),
+		AutoApprove:    profile.AutoApprove,
+		CompactPercent: profile.CompactPercent,
+		Enabled:        true,
+		ProfileID:      profile.ID,
+	}
+	return s.CreateDMChannel(member, profile.ID)
+}
+
+// CreateDMChannel reuses a matching existing 1v1 DM or creates a new one for
+// member with direct (no-relay) collaboration mode.
+func (s *Store) CreateDMChannel(member Member, profileID string) (Channel, error) {
+	profileID = strings.TrimSpace(profileID)
+	existing, err := s.ListChannels()
+	if err != nil {
+		return Channel{}, err
+	}
+	for _, ch := range existing {
+		if !ch.IsDM() {
+			continue
+		}
+		if profileID != "" && ch.DMProfileID == profileID {
+			return ch, nil
+		}
+		if m, ok := ch.DMMember(); ok {
+			if strings.EqualFold(NormalizeHandle(m.Handle), NormalizeHandle(member.Handle)) &&
+				strings.EqualFold(strings.TrimSpace(m.AgentKind), strings.TrimSpace(member.AgentKind)) &&
+				strings.TrimSpace(m.Remote) == strings.TrimSpace(member.Remote) &&
+				strings.TrimSpace(m.WorkDir) == strings.TrimSpace(member.WorkDir) {
+				return ch, nil
+			}
+		}
+	}
+	member.ID = newID("mem")
+	member.ChannelID = ""
+	member.Enabled = true
+	if strings.TrimSpace(member.ProfileID) == "" {
+		member.ProfileID = profileID
+	}
+	if strings.TrimSpace(member.Handle) == "" {
+		member.Handle = NormalizeHandle(member.Label())
+		if member.Handle == "" {
+			member.Handle = "bot"
+		}
+	}
+	name := strings.TrimSpace(member.Label())
+	if name == "" {
+		name = member.Handle
+	}
+	ch, err := s.CreateChannel(Channel{
+		Kind:          ChannelDM,
+		DMProfileID:   profileID,
+		Name:          name,
+		LeadMemberID:  member.ID,
+		Collaboration: Collaboration{Mode: "direct"},
+		Members:       []Member{member},
+	})
+	if err != nil {
+		return Channel{}, err
+	}
+	return ch, nil
 }
 
 // GetTopicMemberState returns the persisted ACP session_id and read cursor for

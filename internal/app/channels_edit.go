@@ -161,7 +161,7 @@ func (a *App) submitChannelEdit(e *channelEdit, done func(error)) {
 	if st.daemonBacked {
 		client := a.agentRPC
 		if client == nil {
-			done(fmt.Errorf("%s", t("频道服务未连接", "Channel service disconnected")))
+			done(fmt.Errorf("%s", t("群聊服务未连接", "Group service disconnected")))
 			return
 		}
 		go func() {

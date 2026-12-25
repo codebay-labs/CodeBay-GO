@@ -295,7 +295,7 @@ func appMenuTemplate(act menuActions) []*mygo.MenuItem {
 			{Label: t("显示/隐藏右栏", "Show/Hide Dock"), Accelerator: "Alt+Cmd+R", Click: click(act.toggleDock)},
 			mygo.Separator(),
 			{Label: t("Git 模式", "Git Mode"), Accelerator: "Alt+Cmd+G", Click: click(act.gitMode)},
-			{Label: t("频道协作", "Channels"), Accelerator: "Alt+Cmd+C", Click: click(act.channelsMode)},
+			{Label: t("群聊消息", "Messages"), Accelerator: "Alt+Cmd+C", Click: click(act.channelsMode)},
 			{Label: t("终端面", "Terminal"), Accelerator: "Alt+Cmd+T", Click: click(act.terminalFace)},
 			mygo.Separator(),
 			{Label: t("切换外观", "Toggle Appearance"), Accelerator: "Shift+Cmd+D", Click: click(act.toggleLook)},

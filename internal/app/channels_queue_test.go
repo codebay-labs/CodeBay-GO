@@ -106,7 +106,7 @@ func TestChannelMemberQueueComposerFlow(tst *testing.T) {
 	if !tt.HasText("执行中 · 队列 1") {
 		tst.Fatalf("member detail missing live queue badge; texts = %v", tt.Texts())
 	}
-	if err := tt.Click("返回频道"); err != nil {
+	if err := tt.Click("返回群聊"); err != nil {
 		tst.Fatal(err)
 	}
 	tt.Frame()

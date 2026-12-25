@@ -213,12 +213,16 @@ func buildTurnPrompt(ch Channel, topic Topic, self Member, delta []Message, stat
 
 	if includeRoster {
 		b.WriteString(PromptContextHeader + "\n")
-		fmt.Fprintf(&b, "频道: #%s (所属项目: %s)\n", ch.Name, ch.ProjectKey)
-		if topic.Title != "" {
-			fmt.Fprintf(&b, "当前话题: [%s] %s\n", formatTopicKind(topic.Kind), topic.Title)
-		}
-		if tdesc := strings.TrimSpace(topic.Description); tdesc != "" {
-			fmt.Fprintf(&b, "话题背景: %s\n", tdesc)
+		if ch.IsDM() {
+			fmt.Fprintf(&b, "会话模式: 1v1 私聊 (%s)\n", ch.Name)
+		} else {
+			fmt.Fprintf(&b, "频道: #%s (所属项目: %s)\n", ch.Name, ch.ProjectKey)
+			if topic.Title != "" {
+				fmt.Fprintf(&b, "当前话题: [%s] %s\n", formatTopicKind(topic.Kind), topic.Title)
+			}
+			if tdesc := strings.TrimSpace(topic.Description); tdesc != "" {
+				fmt.Fprintf(&b, "话题背景: %s\n", tdesc)
+			}
 		}
 
 		b.WriteString("\n[你的身份与职责 / Your Identity]\n")

@@ -151,8 +151,8 @@ func (a *App) modeGlyph(mode workspace.Mode, colour style.Color, size float32) {
 // Keep mode names accessible without putting captions under the icons.
 func (a *App) modeButtons() {
 	p := a.palette
-	labels := []string{t("频道", "Channels"), t("编辑器", "Editor"), "Git", t("项目管理", "Projects")}
-	tips := []string{t("频道协作", "Channels"), t("代码编辑器", "Code editor"), t("Git 工作台", "Git workbench"), t("项目管理", "Projects")}
+	labels := []string{t("消息", "Messages"), t("编辑器", "Editor"), "Git", t("项目管理", "Projects")}
+	tips := []string{t("群聊消息", "Messages"), t("代码编辑器", "Code editor"), t("Git 工作台", "Git workbench"), t("项目管理", "Projects")}
 	_, pendingApprovals := a.pendingApprovalSummary()
 	agentBadge := a.agentRunningCount()
 	if pendingApprovals > 0 {
@@ -173,7 +173,7 @@ func (a *App) modeButtons() {
 				tip += fmt.Sprintf(t("（%d 个等待审批）", " (%d awaiting approval)"), pendingApprovals)
 			}
 			if i == 0 && channelPending > 0 {
-				tip += fmt.Sprintf(t("（%d 个频道等待审批）", " (%d channel approvals pending)"), channelPending)
+				tip += fmt.Sprintf(t("（%d 个群聊等待审批）", " (%d group approvals pending)"), channelPending)
 			}
 			button := ui.ButtonBase().Key(fmt.Sprintf("mode:%d", i)).Style(style.Width(railModeSize), style.Height(railModeSize), style.Radius(10), style.Justify(style.Center), style.Align(style.Center), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Colors: true, Shadow: true})).Label(label)
 

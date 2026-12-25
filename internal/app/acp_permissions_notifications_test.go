@@ -282,7 +282,7 @@ func TestChannelApprovalSnackbarDirectApprove(t *testing.T) {
 	tt := ui.NewTester(func() { a.appNotifications() }, 980, 600)
 	tt.Frame()
 	joined := strings.Join(tt.Texts(), "\n")
-	for _, want := range []string{"频道成员需要审批", "开发", "#研发频道 / 新增报表导出", "$ make test", "允许一次", "拒绝", "查看"} {
+	for _, want := range []string{"群聊成员需要审批", "开发", "#研发频道 / 新增报表导出", "$ make test", "允许一次", "拒绝", "查看"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("channel approval snackbar missing %q: %q", want, joined)
 		}

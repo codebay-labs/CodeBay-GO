@@ -402,13 +402,13 @@ func (a *App) channelFeishuSettings(ch channels.Channel) {
 				a.settingsInput(&draft.editors, "ou_…", 0).Style(s.Width(s.Fill))
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
-				a.settingsSmallButton(t("保存频道配置", "Save channel"), "primary").OnClick(func() {
+				a.settingsSmallButton(t("保存群聊配置", "Save group"), "primary").OnClick(func() {
 					a.feishuCall("channel", map[string]any{
 						"cid":     ch.ID,
 						"options": draft.options,
 						"admins":  strings.TrimSpace(draft.admins),
 						"editors": strings.TrimSpace(draft.editors),
-					}, t("频道飞书配置已保存", "Channel Feishu settings saved"), nil)
+					}, t("群聊飞书配置已保存", "Group Feishu settings saved"), nil)
 				})
 				a.settingsSmallButton(t("机器人配置…", "Bot settings…"), "ghost").OnClick(func() {
 					a.openFeishuSettings()
@@ -462,7 +462,7 @@ func (a *App) feishuTopicModal() {
 			statusLabel, statusTone := t("未同步", "Not synced"), ""
 			switch {
 			case !bound:
-				statusLabel, statusTone = t("频道未绑定", "Channel unlinked"), "amber"
+				statusLabel, statusTone = t("群聊未绑定", "Group unlinked"), "amber"
 			case l != nil && l.Root != "" && l.Paused:
 				statusLabel, statusTone = t("已暂停", "Paused"), "amber"
 			case l != nil && l.Root != "" && !l.Detached:
@@ -486,11 +486,11 @@ func (a *App) feishuTopicModal() {
 				}
 
 				if !bound {
-					ui.Text(t("当前频道尚未绑定飞书会话，请先前往右侧「频道设置 → 飞书同步」完成绑定。",
+					ui.Text(t("当前群聊尚未绑定飞书会话，请先前往右侧「群聊设置 → 飞书同步」完成绑定。",
 						"This channel is not linked to a Feishu chat yet. Link it in Channel settings → Feishu sync first.")).
 						Style(s.FontSize(12), s.TextColor(p.Muted), s.MaxLines(3))
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
-						a.settingsSmallButton(t("前往频道设置", "Open channel settings"), "primary").OnClick(func() {
+						a.settingsSmallButton(t("前往群聊设置", "Open group settings"), "primary").OnClick(func() {
 							a.closeFeishuTopicModal()
 							a.selectTopic(cid, tid)
 							if ch, ok := a.activeChannel(); ok && ch.ID == cid {
@@ -571,7 +571,7 @@ func (a *App) feishuTopicModal() {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 					ui.Text(t("配置模式", "Config mode")).Style(s.FontSize(12), s.TextColor(p.Muted), s.Grow(1))
 					a.settingsSegmented([]settingsChoice{
-						{t("继承频道配置", "Inherit channel"), "inherit"},
+						{t("继承群聊配置", "Inherit group"), "inherit"},
 						{t("话题独立配置", "Topic override"), "override"},
 					}, modeVal, func(next string) {
 						draft.override = next == "override"
@@ -590,7 +590,7 @@ func (a *App) feishuTopicModal() {
 						})
 					})
 				} else {
-					ui.Text(t("当前继承频道飞书同步配置，修改频道设置将同步生效。",
+					ui.Text(t("当前继承群聊飞书同步配置，修改群聊设置将同步生效。",
 						"Currently inheriting channel Feishu settings.")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
 				}
 
@@ -601,7 +601,7 @@ func (a *App) feishuTopicModal() {
 				ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
 					if draft.override {
 						a.settingsSmallButton(t("恢复继承", "Inherit"), "plain").OnClick(func() {
-							a.feishuCall("inherit", map[string]any{"cid": cid, "tid": tid}, t("已恢复继承频道配置", "Reset to channel settings"), func(json.RawMessage) {
+							a.feishuCall("inherit", map[string]any{"cid": cid, "tid": tid}, t("已恢复继承群聊配置", "Reset to group settings"), func(json.RawMessage) {
 								delete(f.topicDrafts, tid)
 							})
 						})
@@ -612,7 +612,7 @@ func (a *App) feishuTopicModal() {
 						})
 					} else if l != nil && l.Override != nil {
 						a.settingsSmallButton(t("恢复继承", "Inherit"), "primary").OnClick(func() {
-							a.feishuCall("inherit", map[string]any{"cid": cid, "tid": tid}, t("已恢复继承频道配置", "Reset to channel settings"), func(json.RawMessage) {
+							a.feishuCall("inherit", map[string]any{"cid": cid, "tid": tid}, t("已恢复继承群聊配置", "Reset to group settings"), func(json.RawMessage) {
 								delete(f.topicDrafts, tid)
 							})
 						})

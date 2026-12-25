@@ -51,12 +51,14 @@ func (a *App) channelsDock() {
 	a.ensureChannelsLoaded()
 	st := a.channels
 	type dockShellKey struct {
-		side      bool
-		channelID string
-		topicID   string
-		memberID  string
-		ok        bool
-		workOpen  bool
+		side          bool
+		channelID     string
+		topicID       string
+		memberID      string
+		ok            bool
+		workOpen      bool
+		isDM          bool
+		threadTopicID string
 	}
 	type dockKey struct {
 		rev                             uint64
@@ -79,16 +81,36 @@ func (a *App) channelsDock() {
 				memberID = ""
 				d.memberID = ""
 			}
+			threadID := st.threadTopicID
+			if threadID != "" {
+				if ch.IsDM() {
+					threadID = ""
+				} else if _, hasT := ch.TopicByID(threadID); !hasT {
+					threadID = ""
+				}
+			}
 			return dockShellKey{
 				side: st.sideDialog != nil && st.sideDialog.topic == top.ID && !st.sideDialog.collapsed, channelID: ch.ID,
-				topicID:  top.ID,
-				memberID: memberID,
-				ok:       ok,
-				workOpen: d.workOpen,
+				topicID:       top.ID,
+				memberID:      memberID,
+				ok:            ok,
+				workOpen:      d.workOpen,
+				isDM:          ch.IsDM(),
+				threadTopicID: threadID,
 			}
-		}, func(dockShellKey) {
+		}, func(sk dockShellKey) {
 			ch, top, ok := a.activeTopic()
 			d := &st.dock
+			if ok && !ch.IsDM() && sk.threadTopicID != "" {
+				if threadTop, hasT := ch.TopicByID(sk.threadTopicID); hasT {
+					a.channelThreadDrawer(ch, threadTop)
+					return
+				}
+			}
+			if ok && ch.IsDM() {
+				a.channelDMDock(ch, top)
+				return
+			}
 			if ok && d.workOpen {
 				a.channelWorkspaceDock(top.ID)
 				return
@@ -163,7 +185,7 @@ func (a *App) channelsDockMainSections() {
 		ui.DynamicOn(a.channelUIRev.Get, func(uint64) { a.channelDockTopic(ch, top) })
 		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(7), s.Align(s.Center)).Children(func() {
-				ui.Text(t("频道成员", "Members")).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+				ui.Text(t("群聊成员", "Members")).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(p.Ink))
 				enabledCount := 0
 				for _, m := range ch.Members {
 					if m.Enabled {
@@ -178,7 +200,7 @@ func (a *App) channelsDockMainSections() {
 			ui.DynamicOn(a.channelUIRev.Get, func(uint64) {
 				a.channelLeadSwitcher(ch)
 				if len(ch.Members) == 0 {
-					ui.Text(t("添加成员后，频道内的所有话题都能使用。", "Members are shared across all topics in this channel.")).Style(s.FontSize(metaFont), s.TextColor(p.Muted))
+					ui.Text(t("添加成员后，群聊内的所有话题都能使用。", "Members are shared across all topics in this group.")).Style(s.FontSize(metaFont), s.TextColor(p.Muted))
 				}
 				a.channelRoster(ch, top)
 			})
@@ -191,8 +213,8 @@ func (a *App) channelsDockMainSections() {
 				if a.resolvedDockWidth() < 300 || ch.Collaboration.Mode == "direct" || ch.Collaboration.Mode == "once" {
 					summary = channelModeLabel(ch.Collaboration.Mode)
 				}
-				a.channelTopicLink("settings-2", t("频道协作", "Collaboration"), summary, t("频道协作", "Collaboration"),
-					t("管理基础信息、协作模式、隔离策略与频道约定", "Manage general info, collaboration mode, isolation and instructions"),
+				a.channelTopicLink("settings-2", t("群聊协作", "Collaboration"), summary, t("群聊协作", "Collaboration"),
+					t("管理基础信息、协作模式、隔离策略与群聊约定", "Manage general info, collaboration mode, isolation and instructions"),
 					func() { a.openEditChannelModalTab(ch, 0) })
 				routeSummary := fmt.Sprintf(t("%d 类", "%d routes"), len(ch.Collaboration.EffectiveRoutes()))
 				if ch.Collaboration.Mode == "direct" {
@@ -209,7 +231,7 @@ func (a *App) channelsDockMainSections() {
 					t("管理各主机的硬禁令与自动改派规则", "Manage host prohibitions and automatic reroute rules"),
 					func() { a.openEditChannelModalTab(ch, 3) })
 				a.channelDockDivider()
-				a.channelDisclosure("sparkles", t("频道知识库", "Channel knowledge"), fmt.Sprintf(t("%d 条", "%d items"), ch.KnowledgeCount), &st.knowledgeOpen)
+				a.channelDisclosure("sparkles", t("群聊知识库", "Group knowledge"), fmt.Sprintf(t("%d 条", "%d items"), ch.KnowledgeCount), &st.knowledgeOpen)
 				if st.knowledgeOpen {
 					a.channelKnowledgeSection(ch)
 				}
@@ -224,7 +246,7 @@ func (a *App) channelWorkspaceDock(topicID string) {
 	d := &a.channels.dock
 	p := a.channelDockPalette()
 	ui.Row().Style(s.Width(s.Fill), s.Height(topBarHeight), s.Padding(0, 10), s.Align(s.Center), s.Gap(6)).DragWindow().Children(func() {
-		a.headerButton("chevron-left", t("返回频道", "Back to channel"), false, func() { d.workOpen = false })
+		a.headerButton("chevron-left", t("返回群聊", "Back to group"), false, func() { d.workOpen = false })
 		ui.Text(t("话题工作区", "Topic workspace")).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.Grow(1))
 		a.dockCloseButton()
 	})
@@ -268,7 +290,7 @@ func (a *App) channelsDockContent() {
 	ui.Row().Style(s.Width(s.Fill), s.Height(topBarHeight), s.Padding(0, 10), s.Align(s.Center), s.Gap(6)).DragWindow().Children(func() {
 		switch {
 		case !ok:
-			ui.Text(t("频道详情", "Channel details")).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.Grow(1))
+			ui.Text(t("群聊详情", "Group details")).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.Grow(1))
 		case detail:
 
 			ui.Text(t("成员详情", "Member details")).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.Grow(1))
@@ -284,14 +306,14 @@ func (a *App) channelsDockContent() {
 		a.dockCloseButton()
 	})
 	if !ok {
-		ui.Text(t("选择或创建一个频道后，在这里管理话题与共享成员。", "Select or create a channel to manage topics and shared members.")).Style(s.FontSize(actionFont), s.TextColor(p.Muted), s.Padding(8, 14))
+		ui.Text(t("选择或创建一个群聊后，在这里管理话题与共享成员。", "Select or create a group to manage topics and shared members.")).Style(s.FontSize(actionFont), s.TextColor(p.Muted), s.Padding(8, 14))
 		return
 	}
 	ui.Box().Style(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(p.Hairline))
 	ui.ScrollView().Key(fmt.Sprintf("ch-dock:%s:%s:%t", top.ID, st.memberID, st.workOpen)).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(10, 14, 12, 14), s.Gap(10)).Children(func() {
 		if detail {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-				a.headerButton("chevron-left", t("返回频道", "Back to channel"), false, func() { st.memberID = "" })
+				a.headerButton("chevron-left", t("返回群聊", "Back to group"), false, func() { st.memberID = "" })
 			})
 			a.channelMemberDetails(ch, top, member)
 			return
@@ -988,6 +1010,19 @@ func (a *App) channelMemberRow(ch channels.Channel, top channels.Topic, m channe
 			})
 		}
 	})
+	if !detail {
+		row.ContextMenu(func(menu *ui.Menu) {
+			menu.Item(t("发起私聊", "Direct message")).OnClick(func() {
+				a.openOrCreateDMFromMember(m)
+			})
+			menu.Item(t("查看成员详情", "Member details")).OnClick(func() {
+				a.channels.dock.memberID = m.ID
+			})
+			menu.Item(t("编辑成员", "Edit member")).OnClick(func() {
+				a.openEditMemberModal(m)
+			})
+		})
+	}
 	row.OnClick(func() {
 		if !detail && !actionClicked {
 			a.channels.dock.memberID = m.ID

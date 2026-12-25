@@ -19,6 +19,9 @@ func (a *App) openCreateChannelModal(projectKey string) {
 	st := a.channels
 	st.chModalOpen = true
 	st.chModalEditID = ""
+	st.chModalAvatar = ""
+	st.chModalAvatarReq++
+	st.chModalAvatarOpen = false
 	st.chModalProject = strings.TrimSpace(projectKey)
 	if st.chModalProject == "" {
 		st.chModalProject = a.defaultChannelProjectKey()
@@ -191,6 +194,7 @@ func (a *App) channelsModals() {
 		return
 	}
 	a.channelEditDialog()
+	a.channelProfilesDMModal()
 	type modalKey struct {
 		channel, topic, member                                                                         bool
 		channelEditID                                                                                  string
@@ -256,12 +260,19 @@ func (a *App) channelsModalContent() {
 					return
 				}
 				st.chModalOpen = false
+				st.chModalAvatarOpen = false
 				st.chRouteAddOpen = false
 			})
 		} else {
 			ui.Dialog(open, func(panel ui.Element) {
 				ui.Column().Style(s.Width(460), s.Gap(10)).Children(func() {
-					ui.Text(t("新建项目频道", "New Project Channel")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+					ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
+						a.groupAvatarPicker(st, false)
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Text(t("新建群聊", "New group chat")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+							ui.Text(t("点击左侧头像可选择预设、用群名生成或上传图片", "Click the avatar to pick a preset, generate from name, or upload")).Style(s.FontSize(10.5), s.TextColor(p.Muted))
+						})
+					})
 
 					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 						ui.Text(t("所属项目分组", "Project group")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
@@ -289,7 +300,7 @@ func (a *App) channelsModalContent() {
 					})
 
 					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-						ui.Text(t("频道名称", "Channel name")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+						ui.Text(t("群聊名称", "Group name")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
 						ui.TextInput(bindUI(&st.chModalName)).Placeholder(t("例如：客伴开发、主开发群", "e.g. main-dev")).AutoFocus().Style(s.Width(s.Fill))
 					})
 
@@ -299,9 +310,9 @@ func (a *App) channelsModalContent() {
 					})
 
 					ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-						ui.Text(t("频道说明与协作约定（可选）", "Channel description & instructions (optional)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+						ui.Text(t("群聊说明与协作约定（可选）", "Group description & instructions (optional)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
 						ui.TextArea(bindUI(&st.chModalCollab.Instructions)).Placeholder(t("例如：远端负责写代码，本机编译验证；先核实日志，汇报区分事实与推测。", "e.g. Remote edits code, local builds; check logs first and separate facts from hypotheses.")).Style(s.Height(76), s.Width(s.Fill), s.FontSize(12))
-						ui.Text(t("所有成员共用。负责人和接力方式可在频道设置中调整。", "Shared by all members. Set owners and relay behavior in channel settings.")).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.Width(s.Fill))
+						ui.Text(t("所有成员共用。负责人和接力方式可在群聊设置中调整。", "Shared by all members. Set owners and relay behavior in group settings.")).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.Width(s.Fill))
 					})
 					if st.chModalErr != "" {
 						ui.Text(st.chModalErr).Style(s.FontSize(11), s.TextColor(p.Red))
@@ -310,11 +321,13 @@ func (a *App) channelsModalContent() {
 					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End)).Children(func() {
 						ui.Button(t("取消", "Cancel")).OnClick(func() {
 							st.chModalOpen = false
+							st.chModalAvatarOpen = false
 							open.Set(false)
 						})
-						ui.PrimaryButton(t("创建频道", "Create")).OnClick(func() {
+						ui.PrimaryButton(t("创建群聊", "Create group")).OnClick(func() {
 							if a.commitChannelModal() {
 								st.chModalOpen = false
+								st.chModalAvatarOpen = false
 								open.Set(false)
 							}
 						})
@@ -340,7 +353,7 @@ func (a *App) channelsModalContent() {
 			}
 			ui.Column().Style(s.Width(460), s.Gap(10)).Children(func() {
 				ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
-				ui.Text(t("每个话题拥有独立的消息时间线和 Agent 会话上下文，同时复用本频道的全部共享成员。", "Each topic has its own isolated message timeline and agent sessions while sharing this channel's member roster.")).
+				ui.Text(t("每个话题拥有独立的消息时间线和 Agent 会话上下文，同时复用本群聊的全部共享成员。", "Each topic has its own isolated message timeline and agent sessions while sharing this group's member roster.")).
 					Style(s.FontSize(11), s.TextColor(p.Faint))
 
 				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
@@ -461,8 +474,8 @@ func (a *App) channelsModalContent() {
 		open := ui.NewSignal(true)
 		ui.Dialog(open, func(panel ui.Element) {
 			ui.Column().Style(s.Width(380), s.Gap(10)).Children(func() {
-				ui.Text(t("删除频道", "Delete Channel")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
-				ui.Textf(t("确认删除频道「#%s」？该频道下的全部话题、成员配置与聊天记录将被清除，但不会影响项目文件。", "Delete channel \"#%s\"? All topics, member roster, and message history will be removed; project files stay untouched."), st.confirmDeleteName).Style(s.FontSize(12), s.TextColor(p.Muted))
+				ui.Text(t("删除群聊", "Delete group")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+				ui.Textf(t("确认删除群聊「#%s」？该群聊下的全部话题、成员配置与聊天记录将被清除，但不会影响项目文件。", "Delete group \"#%s\"? All topics, member roster, and message history will be removed; project files stay untouched."), st.confirmDeleteName).Style(s.FontSize(12), s.TextColor(p.Muted))
 				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End)).Children(func() {
 					ui.Button(t("取消", "Cancel")).OnClick(func() {
 						st.confirmDeleteID = ""
@@ -491,7 +504,7 @@ func (a *App) channelsModalContent() {
 		ui.Dialog(open, func(panel ui.Element) {
 			ui.Column().Style(s.Width(380), s.Gap(10)).Children(func() {
 				ui.Text(t("删除话题", "Delete Topic")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
-				ui.Textf(t("确认删除话题「%s」？仅清除该话题的聊天记录与会话上下文，频道成员与其他话题不受影响。", "Delete topic \"%s\"? Only this topic's messages and sessions will be removed; channel members and other topics stay untouched."), st.confirmDeleteTopicTitle).Style(s.FontSize(12), s.TextColor(p.Muted))
+				ui.Textf(t("确认删除话题「%s」？仅清除该话题的聊天记录与会话上下文，群聊成员与其他话题不受影响。", "Delete topic \"%s\"? Only this topic's messages and sessions will be removed; group members and other topics stay untouched."), st.confirmDeleteTopicTitle).Style(s.FontSize(12), s.TextColor(p.Muted))
 				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End)).Children(func() {
 					ui.Button(t("取消", "Cancel")).OnClick(func() {
 						st.confirmDeleteTopicID = ""
@@ -518,7 +531,7 @@ func (a *App) channelsModalContent() {
 func (a *App) commitChannelModal() bool {
 	st := a.channels
 	if st == nil || st.store == nil {
-		st.chModalErr = t("频道存储尚未就绪。", "Channel store is not ready.")
+		st.chModalErr = t("群聊存储尚未就绪。", "Group store is not ready.")
 		return false
 	}
 	projectKey := strings.TrimSpace(st.chModalProject)
@@ -528,7 +541,7 @@ func (a *App) commitChannelModal() bool {
 		return false
 	}
 	if name == "" {
-		st.chModalErr = t("请填写频道名称。", "Channel name is required.")
+		st.chModalErr = t("请填写群聊名称。", "Group name is required.")
 		return false
 	}
 	hops, err := strconv.Atoi(strings.TrimSpace(st.chModalMaxHops))
@@ -540,6 +553,7 @@ func (a *App) commitChannelModal() bool {
 		created, err := st.store.CreateChannel(channels.Channel{
 			ProjectKey:    projectKey,
 			Name:          name,
+			Avatar:        st.chModalAvatar,
 			Description:   "",
 			MaxAutoHops:   hops,
 			IsolationMode: st.chModalIsolation,
@@ -565,6 +579,7 @@ func (a *App) commitChannelModal() bool {
 	}
 	existing.ProjectKey = projectKey
 	existing.Name = name
+	existing.Avatar = st.chModalAvatar
 	existing.Description = ""
 	existing.Collaboration.Instructions = st.chModalCollab.Instructions
 	if _, err := st.store.UpdateChannel(existing); err != nil {
@@ -578,7 +593,7 @@ func (a *App) commitChannelModal() bool {
 func (a *App) commitTopicModal() bool {
 	st := a.channels
 	if st == nil || st.store == nil {
-		st.topicModalErr = t("频道存储尚未就绪。", "Channel store is not ready.")
+		st.topicModalErr = t("群聊存储尚未就绪。", "Group store is not ready.")
 		return false
 	}
 	title := strings.TrimSpace(st.topicModalTitle)
@@ -741,7 +756,7 @@ func memberModelLabel(v acp.ConfigValue) string {
 func (a *App) commitMemberModal() bool {
 	st := a.channels
 	if st == nil || st.store == nil {
-		st.memModalErr = t("频道存储尚未就绪。", "Channel store is not ready.")
+		st.memModalErr = t("群聊存储尚未就绪。", "Group store is not ready.")
 		return false
 	}
 	handle := channels.NormalizeHandle(st.memModalHandle)

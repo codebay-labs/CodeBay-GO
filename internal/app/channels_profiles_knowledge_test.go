@@ -90,7 +90,7 @@ func TestPhase5MergedInstructionsUnifiedPermissionAndKnowledge(tst *testing.T) {
 	if err != nil || len(items) != 1 || items[0].Content != "接口采用幂等键" {
 		tst.Fatalf("knowledge not persisted: %+v %v", items, err)
 	}
-	if err := view.Click("返回频道"); err != nil {
+	if err := view.Click("返回群聊"); err != nil {
 		tst.Fatal(err)
 	}
 	view.Frame()
@@ -104,7 +104,7 @@ func TestPhase5MergedInstructionsUnifiedPermissionAndKnowledge(tst *testing.T) {
 	if !view.HasText("1 条") {
 		tst.Fatalf("collapsed knowledge count lost after topic change: %v", view.Texts())
 	}
-	if err := view.Click("频道知识库"); err != nil {
+	if err := view.Click("群聊知识库"); err != nil {
 		tst.Fatal(err)
 	}
 	view.Frame()

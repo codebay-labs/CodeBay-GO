@@ -57,7 +57,7 @@ func (a *App) settingsGeneralPage(writeErr *string) {
 	})
 
 	a.settingsSection(t("基础行为", "Basics"), "", func() {
-		a.settingsRow(t("我的头像", "My avatar"), t("显示在所有频道中自己发送的消息旁。", "Shown next to your messages in all channels."), func() { a.personalAvatar(true) })
+		a.settingsRow(t("我的头像", "My avatar"), t("显示在所有群聊中自己发送的消息旁。", "Shown next to your messages in all group chats."), func() { a.personalAvatar(true) })
 		languages := []settingsChoice{
 			{t("跟随系统", "Follow System"), ""},
 			{t("简体中文", "Simplified Chinese"), "zh-Hans"},

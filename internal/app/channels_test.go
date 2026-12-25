@@ -236,7 +236,7 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 	tt.Frame()
 
 	// The roster shows the endpoint and engine, leaving paths and roles for details.
-	if !tt.HasText("频道成员") || !tt.HasText("vm121 · Claude Code") || !tt.HasText("Dev") || !tt.HasText("Mac") ||
+	if !tt.HasText("群聊成员") || !tt.HasText("vm121 · Claude Code") || !tt.HasText("Dev") || !tt.HasText("Mac") ||
 		tt.HasText("/home/wu/project-a") || tt.HasText("职责：核心代码开发") {
 		t.Fatalf("roster should show compact member rows; texts = %v", tt.Texts())
 	}
@@ -266,7 +266,7 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 	state.channels.memModalOpen = false
 	state.notifyChannelsUI()
 	tt.Frame()
-	if err := tt.Click("返回频道"); err != nil {
+	if err := tt.Click("返回群聊"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -301,7 +301,7 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 	state.channels.memModalOpen = false
 	state.notifyChannelsUI()
 	tt.Frame()
-	if err := tt.Click("返回频道"); err != nil {
+	if err := tt.Click("返回群聊"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -644,7 +644,7 @@ func TestChannelMemberDockOpensProfileDialog(tst *testing.T) {
 	tt := ui.NewTester(state.View, 1400, 860)
 	tt.Frame()
 
-	for _, want := range []string{"频道成员", "Alpha", "Beta", "添加", "本地 · Claude Code"} {
+	for _, want := range []string{"群聊成员", "Alpha", "Beta", "添加", "本地 · Claude Code"} {
 		if !tt.HasText(want) {
 			tst.Fatalf("member list missing %q; texts = %v", want, tt.Texts())
 		}
@@ -1886,7 +1886,7 @@ func TestChannelDockControls(tst *testing.T) {
 		}
 		tt.Frame()
 	}
-	if tt.HasText("自动接力上限") || tt.HasText("外部机器人通道") || !tt.HasText("自动分工") || !tt.HasText("频道协作") || !tt.HasText("任务分派") || !tt.HasText("飞书同步") || !tt.HasText("执行规则") {
+	if tt.HasText("自动接力上限") || tt.HasText("外部机器人通道") || !tt.HasText("自动分工") || !tt.HasText("群聊协作") || !tt.HasText("任务分派") || !tt.HasText("飞书同步") || !tt.HasText("执行规则") {
 		tst.Fatalf("unexpected default dock: %v", tt.Texts())
 	}
 	click("话题分类")
@@ -1895,7 +1895,7 @@ func TestChannelDockControls(tst *testing.T) {
 	if err != nil || topic.Kind != channels.TopicBug {
 		tst.Fatalf("category not saved: %v, %v", topic.Kind, err)
 	}
-	click("频道协作")
+	click("群聊协作")
 	if !state.channels.chModalOpen || state.channels.chModalTab != 0 {
 		tst.Fatalf("channel settings modal did not open on tab 0")
 	}
@@ -1926,7 +1926,7 @@ func TestChannelDockControls(tst *testing.T) {
 	state.refreshChannelsCache(ch.ID, topic.ID)
 	tt.Frame()
 	tt.Frame()
-	if tt.HasText("成员详情") || !tt.HasText("频道成员") || !tt.HasText("频道协作") {
+	if tt.HasText("成员详情") || !tt.HasText("群聊成员") || !tt.HasText("群聊协作") {
 		tst.Fatalf("stale member details or lost dock state: %v", tt.Texts())
 	}
 	if _, ok := tt.Find("频道操作"); ok {
@@ -1935,12 +1935,12 @@ func TestChannelDockControls(tst *testing.T) {
 	if err := tt.RightClick(ch.Name); err != nil {
 		tst.Fatal(err)
 	}
-	for _, item := range []string{"在编辑器中打开项目", "查看项目 Git 变更", "编辑频道", "删除频道…"} {
+	for _, item := range []string{"在编辑器中打开项目", "查看项目 Git 变更", "编辑群聊", "删除群聊…"} {
 		if !slices.Contains(tt.Menu(), item) {
 			tst.Fatal(item, tt.Menu())
 		}
 	}
-	if err := tt.ChooseMenuItem("编辑频道"); err != nil {
+	if err := tt.ChooseMenuItem("编辑群聊"); err != nil {
 		tst.Fatal(err)
 	}
 	tt.Frame()
@@ -2050,7 +2050,7 @@ func TestChannelToolbarFitsNarrowPane(tst *testing.T) {
 	if _, ok := tt.Find("话题操作"); ok {
 		tst.Fatal("duplicate topic menu")
 	}
-	if b, ok := tt.Find("切换成员与频道设置"); !ok || b.X < 0 || b.X+b.W > 340 {
+	if b, ok := tt.Find("切换成员与群聊设置"); !ok || b.X < 0 || b.X+b.W > 340 {
 		tst.Errorf("settings outside narrow pane: %v", b)
 	}
 }

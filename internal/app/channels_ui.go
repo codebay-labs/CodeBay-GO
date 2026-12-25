@@ -106,101 +106,353 @@ func channelRoundResponded(msgs []channels.Message) map[string]bool {
 	return responded
 }
 
-// channelsSidebar renders the left drawer in Channels mode: project groups ->
-// channels (shared teams) -> isolated topics (features, bugs, investigations).
+// channelsSidebar renders the left drawer in Channels mode: Feishu-style
+// unified "Messages" list containing both group chats and 1v1 bot DMs.
 func (a *App) channelsSidebar() {
 	a.ensureChannelsLoaded()
 	channelRegion(a, func() uint64 { return a.channels.revision }, a.channelsSidebarContent)
 }
+
 func (a *App) channelsSidebarContent() {
 	a.ensureChannelsLoaded()
 	st := a.channels
+	p := a.palette
 	pill := ""
 	if len(st.list) > 0 {
 		pill = fmt.Sprint(len(st.list))
 	}
-	a.collectionHeader(workspace.Channels, t("频道", "Channels"), pill, t("新建频道", "New channel"), func() { a.openCreateChannelModal(a.defaultChannelProjectKey()) })
-	a.railSearchWell(t("搜索频道、话题或成员…", "Search channels, topics, or members…"), &st.search, nil, nil)
+	// Custom Feishu-style header: "消息" + count pill + "+" PopoverMenu (DM / Group).
+	ui.Row().Style(style.Height(topBarHeight), style.Padding(0, 12, 0, 16), style.Gap(8), style.Align(style.Center)).DragWindow().Children(func() {
+		ui.Text(t("消息", "Messages")).Style(style.FontSize(14.5), style.FontWeight(style.Bold), style.TextColor(p.Ink), style.SingleLine(true))
+		if pill != "" {
+			ui.Row().Style(style.Height(18), style.Padding(0, 6), style.Radius(9), style.Background(hexaAlpha(p.Brand, 0.14)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				ui.Text(pill).Style(style.FontSize(badgeFont), style.FontWeight(style.Bold), style.TextColor(p.Brand))
+			})
+		}
+		ui.Spacer()
+		addBtn := ui.ButtonBase().Key("ch-im-new-btn").Style(style.Width(controlSize+4), style.Height(controlSize+4), style.Radius(6), style.Justify(style.Center), style.Align(style.Center)).
+			Label(t("新建群聊或私聊", "New chat")).
+			Tooltip(t("发起私聊或新建群聊", "Start DM or create group"))
+		addBtn.Style(style.Hover(style.Background(p.SidebarHoverFill)))
+		addBtn.Children(func() {
+			if svg := Chrome("plus"); svg != nil {
+				ui.Icon(svg).Style(style.Width(15), style.Height(15), style.TextColor(p.Ink))
+			}
+		})
+		addBtn.PopoverMenuButton(func(menu *ui.Menu) {
+			menu.Item(t("发起私聊…", "New direct message…")).ID("ch-menu-new-dm").OnClick(func() {
+				a.openProfilesDMModal()
+			})
+			menu.Item(t("新建群聊", "New group chat")).ID("ch-menu-new-group").OnClick(func() {
+				a.openCreateChannelModal(a.defaultChannelProjectKey())
+			})
+		})
+	})
+	a.railSearchWell(t("搜索群聊、机器人或话题…", "Search groups, bots or topics…"), &st.search, nil, nil)
 	type sidebarListKey struct {
-		revision uint64
-		search   string
+		revision        uint64
+		search          string
+		filter          string
+		activeID        string
+		pinnedCollapsed bool
 	}
 	channelRegion(a, func() sidebarListKey {
-		return sidebarListKey{a.channels.revision, strings.TrimSpace(a.channels.search)}
+		return sidebarListKey{
+			revision:        a.channels.revision,
+			search:          strings.TrimSpace(a.channels.search),
+			filter:          a.channels.sidebarFilter,
+			activeID:        a.channels.activeID,
+			pinnedCollapsed: a.channels.pinnedGridCollapsed,
+		}
 	}, a.channelsSidebarList)
 }
 
-// channelsSidebarList draws the filtered tree below the search field.
+func (a *App) channelLastActivity(ch channels.Channel) time.Time {
+	ts := ch.UpdatedAt
+	if pv, ok := a.channels.channelPreviews[ch.ID]; ok && pv.CreatedAt.After(ts) {
+		ts = pv.CreatedAt
+	}
+	for _, top := range ch.Topics {
+		if top.UpdatedAt.After(ts) {
+			ts = top.UpdatedAt
+		}
+	}
+	return ts
+}
+
+// channelsSidebarList draws the Feishu-style filter pills, unified conversation
+// list (groups + bot DMs), and bottom Bot Directory link.
 func (a *App) channelsSidebarList() {
 	a.ensureChannelsLoaded()
 	st := a.channels
 	p := a.palette
 
 	query := strings.ToLower(strings.TrimSpace(st.search))
-	groups := groupChannelsByProject(st.list, query)
+	filter := st.sidebarFilter
 
-	ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.Padding(6, 10, 12, 10), style.Gap(6)).Children(func() {
+	// Filter pills: 全部 | 群聊 | 私聊.
+	ui.Row().Key("ch-im-filter-row").Style(style.Width(style.Fill), style.Padding(2, 10, 6, 10), style.Gap(5), style.Align(style.Center)).Children(func() {
+		pills := []struct {
+			id    string
+			label string
+		}{
+			{"", t("全部", "All")},
+			{"group", t("群聊", "Groups")},
+			{"dm", t("私聊", "DMs")},
+		}
+		for _, item := range pills {
+			it := item
+			selected := filter == it.id
+			bg := style.Transparent
+			ink := p.DrawerMuted
+			if selected {
+				bg = hexaAlpha(p.Brand, 0.14)
+				ink = p.Brand
+			}
+			btn := ui.ButtonBase().Key("ch-filter:"+it.id).Style(style.Height(22), style.Padding(0, 9), style.Radius(11), style.Background(bg), style.Align(style.Center)).Label(it.label)
+			if !selected {
+				btn.Style(style.Hover(style.Background(p.SidebarHoverFill)))
+			}
+			btn.Children(func() {
+				weight := style.FontWeight(500)
+				if selected {
+					weight = style.FontWeight(600)
+				}
+				ui.Text(it.label).Style(style.FontSize(11), weight, style.TextColor(ink), style.SingleLine(true))
+			})
+			btn.OnClick(func() {
+				st.sidebarFilter = it.id
+				a.notifyChannelsUI()
+			})
+		}
+	})
+
+	var visible []channels.Channel
+	for _, ch := range st.list {
+		if filter == "group" && ch.IsDM() {
+			continue
+		}
+		if filter == "dm" && !ch.IsDM() {
+			continue
+		}
+		if query != "" && !channelMatchesQuery(ch, query) {
+			if pv, ok := st.channelPreviews[ch.ID]; !ok || !strings.Contains(strings.ToLower(pv.Text), query) {
+				continue
+			}
+		}
+		visible = append(visible, ch)
+	}
+	sort.SliceStable(visible, func(i, j int) bool {
+		ti := a.channelLastActivity(visible[i])
+		tj := a.channelLastActivity(visible[j])
+		if !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		return strings.ToLower(visible[i].Name) < strings.ToLower(visible[j].Name)
+	})
+
+	// Top Feishu-style pinned / quick-access circular avatar grid.
+	if query == "" && len(st.list) > 0 {
+		a.channelFeishuQuickGrid()
+	}
+
+	ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.Padding(6, 8, 8, 8), style.Gap(2)).Children(func() {
 		if len(st.list) == 0 {
-			ui.Column().Style(style.Width(style.Fill), style.Padding(14, 8), style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(16, 10), style.Gap(8), style.Align(style.Center)).Children(func() {
 				if svg := Chrome("channels"); svg != nil {
 					ui.Icon(svg).Style(style.Width(24), style.Height(24), style.TextColor(p.DrawerFaint))
 				}
-				ui.Text(t("还没有项目频道", "No channels yet")).Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(p.DrawerMuted))
-				ui.Text(t("按项目建群，把远端 Claude/agy 与本机 Agent 拉进同一个频道，再按需求/Bug 拆话题协作。", "Create a project channel for remote & local agents, then split work into isolated feature/bug topics.")).
+				ui.Text(t("还没有群聊或私聊", "No chats yet")).Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(p.DrawerMuted))
+				ui.Text(t("创建群聊拉入多位 Agent 协作，或发起 1v1 机器人私聊。", "Create a group chat for multi-agent work, or start a 1v1 bot DM.")).
 					Style(style.FontSize(11), style.TextColor(p.DrawerFaint), style.TextAlign(style.Center))
-				ui.PrimaryButton(t("新建频道", "New channel")).Style(style.FontSize(11.5)).OnClick(func() {
+				ui.PrimaryButton(t("新建群聊", "New group chat")).Style(style.FontSize(11.5)).OnClick(func() {
 					a.openCreateChannelModal(a.defaultChannelProjectKey())
 				})
 			})
 			return
 		}
-		if len(groups) == 0 {
-			ui.Text(t("没有匹配的频道或话题。", "No matching channels or topics.")).Style(style.FontSize(11.5), style.TextColor(p.DrawerMuted), style.Padding(10))
+		if len(visible) == 0 {
+			ui.Text(t("没有匹配的会话。", "No matching conversations.")).Style(style.FontSize(11.5), style.TextColor(p.DrawerMuted), style.Padding(10))
 			return
 		}
-		for _, grp := range groups {
-			projectKey := grp.projectKey
-			collapsed := st.collapsedProjects[projectKey]
-			header := ui.Row().Key("ch-grp:"+projectKey).Style(style.Width(style.Fill), style.Height(30), style.Padding(0, 6), style.Gap(6), style.Radius(6), style.Align(style.Center))
-			header.Style(style.Hover(style.Background(p.SidebarHoverFill)))
-
-			header.Children(func() {
-				chev := "chevron-down"
-				if collapsed {
-					chev = "chevron-right"
-				}
-				if svg := Chrome(chev); svg != nil {
-					ui.Icon(svg).Style(style.Width(11), style.Height(11), style.TextColor(p.DrawerFaint), style.NoShrink(true))
-				}
-				if svg := Chrome("folder"); svg != nil {
-					ui.Icon(svg).Style(style.Width(14), style.Height(14), style.TextColor(p.DrawerMuted), style.NoShrink(true))
-				}
-				ui.Text(projectKey).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink), style.Grow(1), style.SingleLine(true), style.Ellipsis("…"))
-				ui.Text(fmt.Sprint(len(grp.channels))).Style(style.FontSize(metaFont), style.TextColor(p.DrawerFaint), style.NoShrink(true))
-				addBtn := ui.ButtonBase().Key("ch-grp-add:"+projectKey).Style(style.Width(controlSize), style.Height(controlSize), style.Radius(5), style.Justify(style.Center), style.Align(style.Center)).Label(t("在此项目新建频道", "New channel in project")).
-					Tooltip(t("在此项目新建频道", "New channel in project"))
-				addBtn.Style(style.Hover(style.Background(p.SidebarHoverFill)))
-				addBtn.Children(func() {
-					if svg := Chrome("plus"); svg != nil {
-						ui.Icon(svg).Style(style.Width(14), style.Height(14), style.TextColor(p.DrawerMuted))
-					}
-				})
-				addBtn.OnClick(func() {
-					a.openCreateChannelModal(projectKey)
-				})
-			})
-			header.OnClick(func() {
-				st.collapsedProjects[projectKey] = !collapsed
-				a.notifyChannelsUI()
-			})
-			if collapsed {
-				continue
-			}
-			for _, ch := range grp.channels {
-				a.channelSidebarTree(ch, query)
-			}
+		for _, ch := range visible {
+			a.channelIMConversationRow(ch)
 		}
 	})
+
+	// Bottom pinned Bot Directory entry.
+	ui.Box().Style(style.Width(style.Fill), style.Height(1), style.NoShrink(true), style.Background(p.Hairline))
+	botCount := a.channelBotDirectoryCount()
+	dirBtn := ui.ButtonBase().Key("ch-bot-dir-entry").Style(style.Width(style.Fill), style.Height(36), style.Padding(0, 12), style.Gap(8), style.Align(style.Center)).Label(t("机器人档案", "Bot directory"))
+	dirBtn.Style(style.Hover(style.Background(p.SidebarHoverFill)))
+	dirBtn.Children(func() {
+		if svg := Chrome("users"); svg != nil {
+			ui.Icon(svg).Style(style.Width(14), style.Height(14), style.TextColor(p.DrawerMuted), style.NoShrink(true))
+		}
+		ui.Textf(t("机器人档案 (%d)", "Bot directory (%d)"), botCount).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(p.Ink), style.Grow(1), style.SingleLine(true))
+		if svg := Chrome("chevron-right"); svg != nil {
+			ui.Icon(svg).Style(style.Width(12), style.Height(12), style.TextColor(p.DrawerFaint), style.NoShrink(true))
+		}
+	})
+	dirBtn.OnClick(func() {
+		a.openProfilesDMModal()
+	})
+}
+
+func (a *App) channelIMConversationRow(ch channels.Channel) {
+	st := a.channels
+	p := a.palette
+	active := st.activeID == ch.ID
+	pending := len(a.channelApprovalsForChannel(ch.ID))
+	running := a.channelRunningCountFor(ch.ID)
+	pv, hasPv := st.channelPreviews[ch.ID]
+
+	rowBg := style.Transparent
+	if active {
+		if p.Dark {
+			rowBg = hex(0x24344D)
+		} else {
+			rowBg = hex(0xEBF2FF)
+		}
+	}
+	tip := ch.Name
+	if !ch.IsDM() && len(ch.Members) > 0 {
+		tip = fmt.Sprintf(t("%s · %d 位成员", "%s · %d members"), ch.Name, len(ch.Members))
+	}
+	row := ui.Row().Key("ch-im-row:"+ch.ID).
+		Style(style.Width(style.Fill), style.Padding(9, 10), style.Gap(10), style.Radius(10), style.Align(style.Center), style.Background(rowBg)).
+		Tooltip(tip)
+	if !active {
+		row.Style(style.Hover(style.Background(p.SidebarHoverFill)))
+	}
+
+	row.Children(func() {
+		a.drawFeishuAvatarWithBadge(38, pending, running > 0, func() {
+			if ch.IsDM() {
+				if m, ok := ch.DMMember(); ok {
+					a.memberCircleMark(m, 38, p.Ink)
+					return
+				}
+				ui.Box().Style(style.Width(38), style.Height(38), style.Radius(19), style.Background(hexaAlpha(p.Green, 0.14)), style.BorderWidth(1.5), style.BorderColor(p.Green), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+					ui.Text("B").Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(p.Green))
+				})
+				return
+			}
+			a.drawFeishuGroupAvatar(ch, 38)
+		})
+
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+				weight := style.FontWeight(500)
+				if active {
+					weight = style.FontWeight(600)
+				}
+				ui.Text(ch.Name).Style(style.FontSize(13), weight, style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0))
+				if ch.IsDM() {
+					ui.Row().Style(style.Height(16), style.Padding(0, 5), style.Radius(4), style.Background(hexaAlpha(p.Green, 0.14)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+						ui.Text(t("私聊", "DM")).Style(style.FontSize(9.5), style.FontWeight(600), style.TextColor(p.Green), style.SingleLine(true))
+					})
+				}
+				ui.Spacer()
+				if ts := feishuTimeLabel(a.channelLastActivity(ch)); ts != "" {
+					ui.Text(ts).Style(style.FontSize(10.5), style.TextColor(p.DrawerFaint), style.SingleLine(true), style.NoShrink(true))
+				}
+			})
+
+			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+				sub := ""
+				if hasPv && pv.Text != "" {
+					if !ch.IsDM() && pv.SenderName != "" {
+						sub = pv.SenderName + ": " + pv.Text
+					} else {
+						sub = pv.Text
+					}
+				} else if ch.IsDM() {
+					if m, ok := ch.DMMember(); ok {
+						sub = channelMemberHost(m) + " · " + channelMemberEngine(m)
+					} else {
+						sub = t("开始 1v1 对话", "Start a 1v1 chat")
+					}
+				} else {
+					topicCount := len(ch.NonMainTopics())
+					if topicCount > 0 {
+						sub = fmt.Sprintf(t("%d 个话题 · %s", "%d topics · %s"), topicCount, ch.ProjectKey)
+					} else {
+						sub = ch.ProjectKey
+					}
+				}
+				ui.Text(sub).Style(style.FontSize(11.5), style.TextColor(p.DrawerMuted), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+				if ch.Pinned {
+					ui.Text(t("置顶", "Pinned")).Style(style.FontSize(9.5), style.TextColor(p.DrawerFaint), style.NoShrink(true))
+				} else if running > 0 {
+					ui.Text(t("执行中", "Live")).Style(style.FontSize(9.5), style.FontWeight(500), style.TextColor(p.Brand), style.NoShrink(true))
+				}
+			})
+		})
+	})
+
+	row.ContextMenu(func(m *ui.Menu) {
+		pinLabel := t("置顶", "Pin")
+		if ch.Pinned {
+			pinLabel = t("取消置顶", "Unpin")
+		}
+		m.Item(pinLabel).OnClick(func() {
+			a.toggleChannelPinned(ch)
+		})
+		if ch.IsDM() {
+			if dmMem, ok := ch.DMMember(); ok {
+				m.Item(t("编辑机器人", "Edit bot")).OnClick(func() {
+					a.openEditMemberModal(dmMem)
+				})
+				if main, ok := ch.MainTopic(); ok {
+					m.Item(t("重置会话", "Reset session")).OnClick(func() {
+						a.channelResetTopicMember(ch.ID, main.ID, dmMem.ID)
+					})
+				}
+			}
+			if main, ok := ch.MainTopic(); ok {
+				m.Item(t("清空聊天记录", "Clear chat")).OnClick(func() {
+					a.channelClearTopic(ch.ID, main.ID)
+				})
+			}
+			m.Item(t("删除私聊…", "Delete DM…")).Danger().OnClick(func() {
+				st.confirmDeleteID = ch.ID
+				st.confirmDeleteName = ch.Name
+			})
+			return
+		}
+		m.Item(t("新建话题", "New topic")).OnClick(func() {
+			a.selectChannel(ch.ID)
+			a.startNewTopicDraft(ch.ID)
+		})
+		m.Item(t("编辑群聊", "Edit group")).OnClick(func() {
+			a.openEditChannelModal(ch)
+		})
+		m.Item(t("飞书同步…", "Feishu sync…")).OnClick(func() {
+			a.openEditChannelModalTab(ch, 3)
+		})
+		m.Item(t("删除群聊…", "Delete group…")).Danger().OnClick(func() {
+			st.confirmDeleteID = ch.ID
+			st.confirmDeleteName = ch.Name
+		})
+	})
+	row.OnClick(func() {
+		a.selectChannel(ch.ID)
+	})
+}
+
+func (a *App) channelRunningCountFor(channelID string) int {
+	for _, ch := range a.channels.list {
+		if ch.ID != channelID {
+			continue
+		}
+		total := 0
+		for _, top := range ch.Topics {
+			total += a.channelTopicRunningCount(ch.ID, top.ID)
+		}
+		return total
+	}
+	return 0
 }
 
 type channelProjectGroup struct {
@@ -266,10 +518,10 @@ func (a *App) channelMenuActions(m *ui.Menu, ch channels.Channel) {
 		m.Separator()
 		break
 	}
-	m.Item(t("编辑频道", "Edit channel")).OnClick(func() {
+	m.Item(t("编辑群聊", "Edit group")).OnClick(func() {
 		a.openEditChannelModal(ch)
 	})
-	m.Item(t("删除频道…", "Delete channel…")).Danger().OnClick(func() {
+	m.Item(t("删除群聊…", "Delete group…")).Danger().OnClick(func() {
 		a.channels.confirmDeleteID = ch.ID
 		a.channels.confirmDeleteName = ch.Name
 	})
@@ -316,7 +568,7 @@ func (a *App) channelSidebarTree(ch channels.Channel, query string) {
 			ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(p.Brand), style.NoShrink(true))
 		}
 		addBtn := ui.ButtonBase().Key("ch-add-topic:"+ch.ID).Style(style.Width(controlSize), style.Height(controlSize), style.Radius(5), style.Justify(style.Center), style.Align(style.Center)).Label(t("新建话题（需求 / Bug）", "New topic (feature / bug)")).
-			Tooltip(t("在此频道新建话题（需求 / Bug / 排查）", "New topic in this channel"))
+			Tooltip(t("在此群聊新建话题（需求 / Bug / 排查）", "New topic in this group"))
 		addBtn.Style(style.Hover(style.Background(p.SidebarHoverFill)))
 		addBtn.Children(func() {
 			if svg := Chrome("plus"); svg != nil {
@@ -486,34 +738,123 @@ func (a *App) defaultChannelProjectKey() string {
 func (a *App) channelsTabStripContent() {
 	a.ensureChannelsLoaded()
 	type tabTitleKey struct {
-		rev   uint64
-		chID  string
-		topID string
+		rev     uint64
+		chID    string
+		topID   string
+		viewTab string
 	}
 	watchUI(func() tabTitleKey {
 		st := a.channels
-		return tabTitleKey{rev: st.revision, chID: st.activeID, topID: st.activeTopicID}
+		return tabTitleKey{
+			rev:     st.revision,
+			chID:    st.activeID,
+			topID:   st.activeTopicID,
+			viewTab: a.channelGroupViewTab(st.activeID),
+		}
 	}, func(tabTitleKey) { a.channelTabTitle() })
 }
+
 func (a *App) channelTabTitle() {
-	_, top, ok := a.activeTopic()
+	ch, top, ok := a.activeTopic()
 	p := a.palette
 	ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
 		if !ok {
-			ui.Text(t("频道协作", "Channels")).Style(style.FontSize(workspaceTitleFont), style.FontWeight(style.Bold), style.TextColor(p.Ink))
+			ui.Text(t("群聊消息", "Messages")).Style(style.FontSize(workspaceTitleFont), style.FontWeight(style.Bold), style.TextColor(p.Ink))
 			return
 		}
-		kind, tint := topicKindMeta(top.Kind, p)
-		if isDraftTopicID(top.ID) {
-			kind, tint = t("自动归类", "Auto"), p.Brand
+		if ch.IsDM() {
+			if m, hasM := ch.DMMember(); hasM {
+				a.memberMark(m, 22, p.Ink)
+			}
+			ui.Text(ch.Name).Style(style.FontSize(workspaceTitleFont), style.FontWeight(600), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…")).Tooltip(ch.Name)
+			ui.Row().Style(style.Height(badgeHeight), style.Padding(0, 6), style.Radius(5), style.Background(hexaAlpha(p.Green, 0.14)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				ui.Text(t("私聊", "DM")).Style(style.FontSize(badgeFont), style.FontWeight(600), style.TextColor(p.Green), style.SingleLine(true))
+			})
+			if m, hasM := ch.DMMember(); hasM {
+				sub := channelMemberHost(m) + " · " + channelMemberEngine(m)
+				ui.Text(sub).Style(style.FontSize(11), style.TextColor(p.Muted), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0))
+			}
+			ui.Spacer()
+			if m, hasM := ch.DMMember(); hasM {
+				a.headerButton("refresh", t("重置会话", "Reset session"), false, func() {
+					a.channelResetTopicMember(ch.ID, top.ID, m.ID)
+				})
+			}
+			return
 		}
-		if top.Status == channels.TopicResolved {
-			kind, tint = t("已完成", "Resolved"), p.Green
+
+		// Group chat header: Avatar + # Name + member count + [群消息 | 话题 (N)] switcher.
+		a.drawFeishuGroupAvatar(ch, 22)
+		ui.Text("# "+ch.Name).Style(style.FontSize(workspaceTitleFont), style.FontWeight(600), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…")).Tooltip(ch.Name)
+		if len(ch.Members) > 0 {
+			ui.Row().Style(style.Height(badgeHeight), style.Padding(0, 6), style.Radius(5), style.Background(hexaAlpha(p.Faint, 0.15)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				ui.Textf(t("%d人", "%d"), len(ch.Members)).Style(style.FontSize(badgeFont), style.TextColor(p.Muted), style.SingleLine(true))
+			})
 		}
-		ui.Row().Style(style.Height(badgeHeight), style.Padding(0, 6), style.Radius(5), style.Background(hexaAlpha(tint, 0.13)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-			ui.Text(kind).Style(style.FontSize(badgeFont), style.FontWeight(600), style.TextColor(tint), style.SingleLine(true))
+
+		viewTab := a.channelGroupViewTab(ch.ID)
+		topicCount := len(ch.NonMainTopics())
+		seg := ui.Row().Style(style.Height(26), style.Padding(2), style.Radius(7), style.Background(p.Raised), style.Gap(2), style.Align(style.Center), style.NoShrink(true))
+		seg.Children(func() {
+			addTab := func(id, label string) {
+				active := viewTab == id
+				bg := style.Transparent
+				ink := p.Muted
+				if active {
+					bg = p.Surface
+					ink = p.Ink
+				}
+				btn := ui.ButtonBase().Key("ch-view-tab:"+id).Style(style.Height(22), style.Padding(0, 9), style.Radius(5), style.Background(bg), style.Align(style.Center)).Label(label)
+				btn.Children(func() {
+					weight := style.FontWeight(500)
+					if active {
+						weight = style.FontWeight(600)
+					}
+					ui.Text(label).Style(style.FontSize(11), weight, style.TextColor(ink), style.SingleLine(true))
+				})
+				btn.OnClick(func() {
+					a.setChannelGroupViewTab(ch.ID, id)
+				})
+			}
+			addTab("main", t("群消息", "Messages"))
+			addTab("topics", fmt.Sprintf(t("话题 (%d)", "Topics (%d)"), topicCount))
 		})
-		ui.Text(top.Title).Style(style.FontSize(workspaceTitleFont), style.FontWeight(600), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…")).Tooltip(top.Title)
+
+		// When viewing a standalone/branch topic in the main pane, show its badge & title with quick return.
+		mainTop, hasMain := ch.MainTopic()
+		if viewTab == "main" && (!hasMain || top.ID != mainTop.ID) {
+			kind, tint := topicKindMeta(top.Kind, p)
+			if isDraftTopicID(top.ID) {
+				kind, tint = t("自动归类", "Auto"), p.Brand
+			} else if top.Status == channels.TopicResolved {
+				kind, tint = t("已完成", "Resolved"), p.Green
+			}
+			ui.Row().Style(style.Height(badgeHeight), style.Padding(0, 6), style.Radius(5), style.Background(hexaAlpha(tint, 0.13)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				ui.Text(kind).Style(style.FontSize(badgeFont), style.FontWeight(600), style.TextColor(tint), style.SingleLine(true))
+			})
+			ui.Text(top.Title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…")).Tooltip(top.Title)
+			if hasMain {
+				back := ui.ButtonBase().Key("ch-back-main").Style(style.Height(22), style.Padding(0, 7), style.Radius(5), style.Background(p.Raised), style.Align(style.Center), style.NoShrink(true)).Label(t("返回群消息", "Back to main"))
+				back.Children(func() {
+					ui.Text(t("返回群消息", "Main")).Style(style.FontSize(metaFont), style.TextColor(p.Muted))
+				})
+				back.OnClick(func() {
+					a.selectTopic(ch.ID, mainTop.ID)
+				})
+			}
+		} else {
+			ui.Spacer()
+		}
+
+		newBtn := ui.ButtonBase().Key("ch-top-new-topic").Style(style.Height(24), style.Padding(0, 8), style.Radius(6), style.Background(hexaAlpha(p.Brand, 0.10)), style.Align(style.Center), style.NoShrink(true)).Label(t("+ 新话题", "+ New topic"))
+		newBtn.Style(style.Hover(style.Background(hexaAlpha(p.Brand, 0.18))))
+		newBtn.Children(func() {
+			ui.Text(t("+ 新话题", "+ Topic")).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(p.Brand), style.SingleLine(true))
+		})
+		newBtn.OnClick(func() {
+			a.setChannelGroupViewTab(ch.ID, "main")
+			a.startNewTopicDraft(ch.ID)
+		})
 	})
 }
 
@@ -588,13 +929,13 @@ func (a *App) channelsEmpty() {
 		if svg := Chrome("channels"); svg != nil {
 			ui.Icon(svg).Style(style.Width(32), style.Height(32), style.TextColor(p.Brand))
 		}
-		ui.Text(t("项目协作频道", "Project Collaboration Channels")).Style(style.FontSize(16), style.FontWeight(style.Bold), style.TextColor(p.Ink))
+		ui.Text(t("项目协作群聊", "Project Group Chats")).Style(style.FontSize(16), style.FontWeight(style.Bold), style.TextColor(p.Ink))
 		ui.Text(t(
 			"按项目创建频道维护共享的远端 + 本地成员，每个需求、Bug 或排查单独开一个「话题」，聊天记录与 Agent 会话上下文完全隔离。",
 			"Create project channels with shared remote + local members, and split each feature, bug, or debug task into its own isolated topic.",
 		)).Style(style.FontSize(12), style.TextColor(p.Muted), style.TextAlign(style.Center), style.MaxWidth(480))
 		ui.Row().Style(style.Gap(8)).Children(func() {
-			ui.PrimaryButton(t("新建频道", "Create channel")).Style(style.FontSize(12)).OnClick(func() {
+			ui.PrimaryButton(t("新建群聊", "Create group")).Style(style.FontSize(12)).OnClick(func() {
 				a.openCreateChannelModal(a.defaultChannelProjectKey())
 			})
 			if pr, ok := a.project(a.activeProject); ok {
@@ -628,13 +969,16 @@ func channelRegion[K comparable](a *App, read func() K, draw func()) {
 }
 
 type channelTimelineShellKey struct {
-	hasTopic    bool
-	channelID   string
-	topicID     string
-	banner      string
-	empty       bool
-	historyMode bool
-	dark        bool
+	hasTopic      bool
+	channelID     string
+	topicID       string
+	viewTab       string
+	isDM          bool
+	threadTopicID string
+	banner        string
+	empty         bool
+	historyMode   bool
+	dark          bool
 }
 
 type channelListEntry struct {
@@ -655,6 +999,7 @@ type channelListEntry struct {
 	toolsExpanded bool
 	notesSig      string
 	codeExpand    string
+	threadSig     string
 }
 
 func (a *App) currentChannelShellKey() channelTimelineShellKey {
@@ -669,13 +1014,16 @@ func (a *App) currentChannelShellKey() channelTimelineShellKey {
 	st := a.channels
 	msgs := st.timelineMessages(top.ID)
 	return channelTimelineShellKey{
-		hasTopic:    true,
-		channelID:   ch.ID,
-		topicID:     top.ID,
-		banner:      banner,
-		empty:       len(msgs) == 0,
-		historyMode: st.history.topic == top.ID,
-		dark:        a.palette.Dark,
+		hasTopic:      true,
+		channelID:     ch.ID,
+		topicID:       top.ID,
+		viewTab:       a.channelGroupViewTab(ch.ID),
+		isDM:          ch.IsDM(),
+		threadTopicID: st.threadTopicID,
+		banner:        banner,
+		empty:         len(msgs) == 0,
+		historyMode:   st.history.topic == top.ID,
+		dark:          a.palette.Dark,
 	}
 }
 
@@ -750,6 +1098,11 @@ func (a *App) buildChannelListEntries(ch channels.Channel, top channels.Topic, r
 			ent.toolsExpanded = st.expandedTools[msg.ID]
 			ent.notesSig = channelRowNotesSig(ch, st, memberSig, row)
 			ent.codeExpand = channelCodeExpandSig(st.expandedCodeBlocks, msg.ID)
+			if byMsg := st.threadSummaries[ch.ID]; byMsg != nil {
+				if sum, ok := byMsg[msg.ID]; ok {
+					ent.threadSig = fmt.Sprintf("%s:%d:%t", sum.TopicID, sum.ReplyCount, st.threadTopicID == sum.TopicID)
+				}
+			}
 		}
 		entries[i] = ent
 	}
@@ -835,6 +1188,10 @@ func (a *App) channelTimeline() {
 	}
 	st := a.channels
 	p := a.palette
+	if !ch.IsDM() && a.channelGroupViewTab(ch.ID) == "topics" {
+		a.channelTopicsListView(ch)
+		return
+	}
 	msgs := st.timelineMessages(top.ID)
 
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0)).Children(func() {
@@ -1087,6 +1444,15 @@ func (a *App) channelMessageFooterActions(ch channels.Channel, msg channels.Mess
 		if msg.Status == channels.MessageDone {
 			add(func() { a.channelMessageLinkButton(msg) })
 		}
+		if !ch.IsDM() {
+			if mainTop, hasMain := ch.MainTopic(); hasMain && mainTop.ID == msg.TopicID {
+				add(func() {
+					a.channelFooterIconButton("channels", t("开启话题", "Start thread"), t("针对此消息开启独立话题串", "Start an isolated thread from this message"), func() {
+						a.openOrCreateMessageThread(ch, msg)
+					})
+				})
+			}
+		}
 		if msg.SenderType == channels.SenderMember {
 			if mem, ok := ch.MemberByID(msg.SenderID); ok {
 				if mem.Enabled {
@@ -1249,6 +1615,7 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 				ui.Row().Style(style.Padding(0, 4), style.Gap(6), style.Align(style.Center)).Children(func() {
 					a.channelMessageFooterActions(ch, msg)
 				})
+				a.channelMessageThreadChip(ch, top, msg)
 			})
 			if msg.SenderType == channels.SenderUser {
 				a.personalAvatar(false)
@@ -1478,6 +1845,7 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 						a.channelMessageFooterActions(ch, msg)
 
 					})
+					a.channelMessageThreadChip(ch, top, msg)
 				}
 			})
 		})
@@ -3238,7 +3606,7 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 					enabledCount++
 				}
 			}
-			if enabledCount > 0 {
+			if enabledCount > 0 && !curCh.IsDM() {
 				ui.Row().Key("ch-quick-strip:"+curTop.ID).Style(style.Width(style.Fill), style.Gap(5), style.Wrap(true), style.Align(style.Center)).Children(func() {
 					// Keep quick mentions from displacing the conversation in narrow panes.
 					if enabledCount > 6 || (width < 500 && enabledCount > 2) {
@@ -3396,6 +3764,12 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 			input.Lines(2, 8).
 				Placeholder(bindStringUI(func() string {
 					curCh, curTop := latest()
+					if curCh.IsDM() {
+						if dmMem, ok := curCh.DMMember(); ok {
+							return fmt.Sprintf(t("直接给 %s 发消息（免 @）…", "Message %s directly…"), dmMem.Label())
+						}
+						return t("发送私聊消息…", "Send a direct message…")
+					}
 					if hint := a.channelActiveNextHint(curCh.ID, curTop.ID); hint != "" {
 						return hint + "  ⇥ Tab"
 					}

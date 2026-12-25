@@ -154,10 +154,10 @@ func (a *App) notePromotionAction(channelID, topicID string) func(string, channe
 		}
 		id := channels.PromotedNote{Source: n.Source, Kind: n.KnowledgeKind(), Text: strings.TrimSpace(n.Text)}
 		if saved[id] {
-			ui.Text(t("已沉淀", "Promoted")).Style(style.FontSize(metaFont), style.TextColor(a.palette.Green), style.NoShrink(true)).Tooltip(t("已保存到频道知识库", "Saved to channel knowledge"))
+			ui.Text(t("已沉淀", "Promoted")).Style(style.FontSize(metaFont), style.TextColor(a.palette.Green), style.NoShrink(true)).Tooltip(t("已保存到群聊知识库", "Saved to group knowledge"))
 			return
 		}
-		a.workGhostAction(key, "sparkles", t("沉淀", "Promote"), t("沉淀到频道知识库，供后续话题自动复用", "Promote to channel knowledge for future topics"), false, func() {
+		a.workGhostAction(key, "sparkles", t("沉淀", "Promote"), t("沉淀到群聊知识库，供后续话题自动复用", "Promote to group knowledge for future topics"), false, func() {
 			if saved[id] {
 				return
 			}
@@ -627,7 +627,7 @@ func (a *App) channelWorkspaceFiles(top channels.Topic) {
 	enabled := ok && ch.Collaboration.SharedFilesEnabled()
 	ui.Column().Key("work-files").Style(style.Width(style.Fill), style.Gap(9)).Children(func() {
 		if !enabled {
-			ui.Text(t("频道已关闭文件共享。已存文件仍可由你另存为。", "Sharing is off. You can still save existing files.")).Style(style.Width(style.Fill), style.FontSize(metaFont), style.TextColor(p.Muted))
+			ui.Text(t("群聊已关闭文件共享。已存文件仍可由你另存为。", "Sharing is off. You can still save existing files.")).Style(style.Width(style.Fill), style.FontSize(metaFont), style.TextColor(p.Muted))
 		}
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 			ui.Text(t("共享文件与补丁", "Shared files and patches")).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink), style.Grow(1))

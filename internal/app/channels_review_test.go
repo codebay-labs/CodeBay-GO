@@ -241,7 +241,7 @@ func TestChannelSentQuote(t *testing.T) {
 }
 
 func TestChannelSidebarContextMenu(t *testing.T) {
-	for _, action := range []string{"编辑频道", "删除频道…"} {
+	for _, action := range []string{"编辑群聊", "删除群聊…"} {
 		t.Run(action, func(t *testing.T) {
 			a, ch, _, _ := policyTestApp(t, nil)
 			st := a.channels
@@ -264,12 +264,12 @@ func TestChannelSidebarContextMenu(t *testing.T) {
 			if st.activeID != ch.ID || !st.collapsedChannels[other.ID] {
 				t.Fatal("right click changed selection or expansion")
 			}
-			if action == "编辑频道" {
-				if !tt.HasText("编辑频道设置") || st.chModalEditID != other.ID || st.chModalName != other.Name {
+			if action == "编辑群聊" {
+				if !tt.HasText("编辑群聊设置") || st.chModalEditID != other.ID || st.chModalName != other.Name {
 					t.Fatal("wrong editor", tt.Texts())
 				}
 			} else {
-				if !tt.HasText("删除频道") || st.confirmDeleteID != other.ID || st.confirmDeleteName != other.Name {
+				if !tt.HasText("删除群聊") || st.confirmDeleteID != other.ID || st.confirmDeleteName != other.Name {
 					t.Fatal("wrong delete confirmation", tt.Texts())
 				}
 				if err := tt.Click("取消"); err != nil {

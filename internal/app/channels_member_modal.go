@@ -103,12 +103,12 @@ func (a *App) applyMemberReuseToModal(st *channelsState, src channels.Member, sr
 	st.memModalProjectPopover = false
 	st.memModalErr = ""
 	if strings.TrimSpace(srcChannelName) == "" {
-		srcChannelName = t("其他频道", "another channel")
+		srcChannelName = t("其他群聊", "another group")
 	} else {
 		srcChannelName = "#" + srcChannelName
 	}
 	st.memModalReuseNotice = fmt.Sprintf(
-		t("已复用 %s · @%s 的配置；保存后成为当前频道的独立成员，会话独立。",
+		t("已复用 %s · @%s 的配置；保存后成为当前群聊的独立成员，会话独立。",
 			"Reused %s · @%s; saving adds an independent member in this channel with its own sessions."),
 		srcChannelName, src.Handle)
 	st.memModalTab = 1
@@ -264,7 +264,7 @@ func (a *App) memberModalHeader(st *channelsState, closeModal func(), compact bo
 								st.memModalSkills = strings.Join(pr.Skills, ", ")
 								st.memModalAutoApprove = pr.AutoApprove
 								st.memModalCompactPercent = pr.CompactPercent
-								st.memModalReuseNotice = fmt.Sprintf(t("同步自全局档案「%s」；修改的字段将作为本频道覆写保留。", "Synced from global profile %q; edited fields become channel overrides."), pr.Name)
+								st.memModalReuseNotice = fmt.Sprintf(t("同步自全局档案「%s」；修改的字段将作为本群聊覆写保留。", "Synced from global profile %q; edited fields become group overrides."), pr.Name)
 								a.resetMemberAgentDiscovery(st)
 								a.resetMemberSkillDiscovery(st)
 							})
@@ -331,7 +331,7 @@ func (a *App) memberModalActions(st *channelsState, ch channels.Channel, m chann
 	c := ui.Current()
 	ui.PopoverMenuButton(t("复制到…", "Copy…"), func(menu *ui.Menu) {
 		menu.MaxWidth(300)
-		menu.Item(t("当前频道副本", "Duplicate in this channel")).ID("mem-copy:same").OnClick(func() {
+		menu.Item(t("当前群聊副本", "Duplicate in this group")).ID("mem-copy:same").OnClick(func() {
 			a.openMemberReuseModal(ch.ID, m)
 		})
 		menu.Separator()
@@ -836,7 +836,7 @@ func (a *App) memberModalIdentityCard(st *channelsState) {
 		memberSectionTitle(p, t("群内身份与工种", "Identity & trade"), nil)
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-				ui.Text(t("@ 标识 · 频道内唯一", "@Handle · unique in channel")).
+				ui.Text(t("@ 标识 · 群聊内唯一", "@Handle · unique in group")).
 					Style(s.FontSize(11), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…"))
 				ui.TextInput(bindUI(&st.memModalHandle)).
 					Placeholder(t("新成员留空时自动生成", "Generated for new members if blank")).AutoFocus().
@@ -1171,7 +1171,7 @@ func (a *App) memberModalDutiesCard(st *channelsState) {
 				}
 			})
 			if st.memSkillMode == channels.SkillOff {
-				ui.Text(t("频道不推荐该成员的技能。Agent 自身的工具和权限不变。", "Channel recommendations are off. Agent tools and permissions are unchanged.")).Style(s.Width(s.Fill), s.FontSize(11), s.TextColor(p.Muted))
+				ui.Text(t("群聊不推荐该成员的技能。Agent 自身的工具和权限不变。", "Group recommendations are off. Agent tools and permissions are unchanged.")).Style(s.Width(s.Fill), s.FontSize(11), s.TextColor(p.Muted))
 				return
 			}
 			a.ensureMemberSkillList(st)
@@ -1347,7 +1347,7 @@ func (a *App) memberModalDutiesCard(st *channelsState) {
 		if st.memAdvancedOpen {
 			ui.Text(t("补充指令 · 仅提供给本成员", "Additional instructions · this member only")).Style(s.FontSize(11), s.TextColor(p.Muted))
 			ui.TextArea(bindUI(&st.memModalPersona)).Placeholder(t("例如：列出原始证据，注明还未验证的推测。", "Example: Cite evidence and mark unverified assumptions.")).Style(s.Width(s.Fill), s.Height(96), s.FontSize(12))
-			ui.Text(t("保留原有自定义内容。分派和接力遵循频道规则，无需填写 @ 成员。", "Existing instructions are preserved. Channel rules govern handoffs. No mentions needed.")).Style(s.Width(s.Fill), s.FontSize(11), s.TextColor(p.Muted))
+			ui.Text(t("保留原有自定义内容。分派和接力遵循群聊规则，无需填写 @ 成员。", "Existing instructions are preserved. Group rules govern handoffs. No mentions needed.")).Style(s.Width(s.Fill), s.FontSize(11), s.TextColor(p.Muted))
 		}
 	})
 }

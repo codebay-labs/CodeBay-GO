@@ -463,6 +463,13 @@ func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, s
 		routeText = ""
 	}
 	targets, matchKind := h.withSkills(ch).ResolveUserTargets(routeText, explicitMemberIDs)
+	if ch.IsDM() {
+		targets = nil
+		if dmMem, ok := ch.DMMember(); ok && dmMem.Enabled {
+			targets = []Member{dmMem}
+			matchKind = "dm"
+		}
+	}
 	if routeText == "" && senderType == SenderExternal && len(explicitMemberIDs) > 0 && matchKind != "mention" {
 		return Message{}, ErrNotFound
 	}
@@ -498,7 +505,7 @@ func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, s
 	h.paused[topicID] = false
 	h.mu.Unlock()
 
-	if matchKind != "mention" && ch.Collaboration.Mode == "direct" {
+	if !ch.IsDM() && matchKind != "mention" && ch.Collaboration.Mode == "direct" {
 		targets = nil
 		if ch.LeadMemberID != "" {
 			if lead, ok := ch.MemberByID(ch.LeadMemberID); ok && lead.Enabled {
@@ -508,13 +515,17 @@ func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, s
 	}
 
 	if len(targets) == 0 {
+		notice := "消息已发送，但未 @ 任何成员且频道未设置默认主理人。请使用 @成员 触发对应 Agent，或在右侧设置默认主理人。"
+		if ch.IsDM() {
+			notice = "当前私聊机器人已被停用，请在右侧启用后再发送消息。"
+		}
 		_, _ = h.store.AppendMessage(Message{
 			ChannelID:  channelID,
 			TopicID:    topicID,
 			SenderType: SenderSystem,
 			SenderName: "System",
 			Source:     SourceCodeBayUI,
-			Text:       "消息已发送，但未 @ 任何成员且频道未设置默认主理人。请使用 @成员 触发对应 Agent，或在右侧设置默认主理人。",
+			Text:       notice,
 			Status:     MessageDone,
 			CreatedAt:  time.Now(),
 		})
@@ -1360,6 +1371,24 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	ch = h.withSkills(ch)
 	member, _ = ch.MemberByID(member.ID)
 	work.ID = placeholder.ID
+	if includeRoster && topic.ParentMsgID > 0 {
+		if parentMsg, pErr := h.store.GetMessage(topic.ParentMsgID); pErr == nil {
+			sender := strings.TrimSpace(parentMsg.SenderName)
+			if sender == "" && parentMsg.SenderType == SenderUser {
+				sender = "你"
+			}
+			snippet := strings.TrimSpace(parentMsg.Text)
+			if r := []rune(snippet); len(r) > 600 {
+				snippet = string(r[:600]) + "…"
+			}
+			ref := fmt.Sprintf("[话题源消息] %s (#%d): %s", sender, parentMsg.ID, snippet)
+			if strings.TrimSpace(extra) != "" {
+				extra = ref + "\n" + extra
+			} else {
+				extra = ref
+			}
+		}
+	}
 	prompt := buildTurnPrompt(ch, topic, member, filtered, h.topicMemberStates(channelID, topicID, ch.Members), includeRoster, needTopicMeta, injectProtocol, extra)
 
 	h.mu.Lock()
@@ -1760,7 +1789,11 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 	interrupted := m.interrupting
 	m.interrupting = false
 	paused := h.paused[topicID]
-	w.Mode = ch.RelayMode(w.Mode)
+	if ch.IsDM() {
+		w.Mode = "direct"
+	} else {
+		w.Mode = ch.RelayMode(w.Mode)
+	}
 	var targets []Member
 	if !interrupted {
 		if paused || topicResolved(ch, topicID) {

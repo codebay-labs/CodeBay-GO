@@ -306,11 +306,22 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 	}
 	tt.Frame()
 	joined = strings.Join(tt.Texts(), " | ")
-	for _, want := range []string{"跨端联调群", "新增报表导出", "修复登录超时", "Dev", "@Dev", "@Mac", "vm121", "允许一次 ⌘↵", "等待权限审批 (2)"} {
+	for _, want := range []string{"跨端联调群", "新增报表导出", "话题 (2)", "Dev", "@Dev", "@Mac", "vm121", "允许一次 ⌘↵", "等待权限审批 (2)"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("Channels view missing %q; texts = %v", want, tt.Texts())
 		}
 	}
+	if err := tt.Click("话题 (2)"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("修复登录超时") {
+		t.Fatalf("Topics view missing \"修复登录超时\"; texts = %v", tt.Texts())
+	}
+	if err := tt.Click("群消息"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 
 	// Verify Cmd+Enter quick approval answers the pending permission.
 	if !state.channelQuickApproveActive("allow_once") {
@@ -1453,6 +1464,9 @@ func TestCustomTradeTopicRecencyAndDelete(tst *testing.T) {
 	state.switchMode(workspace.Channels)
 	tt := ui.NewTester(state.View, 1400, 860)
 	tt.Frame()
+	if err := tt.Click(t("话题 (1)", "Topics (1)")); err != nil {
+		tst.Fatalf("open topics tab: %v", err)
+	}
 	tt.Frame()
 	recency := false
 	for _, s := range tt.Texts() {
@@ -1843,15 +1857,15 @@ func TestChannelCompactPresentation(t *testing.T) {
 	if len(state.channels.expandedCodeBlocks) != 1 {
 		t.Fatalf("expanded code state not recorded: %v", state.channels.expandedCodeBlocks)
 	}
-	// Breadcrumb now shows just [kind] title: the channel name appears once (sidebar).
+	// In IM layout, "# <group>" appears in the center header and the right dock header.
 	count := 0
 	for _, s := range tt.Texts() {
 		if s == "# "+ch.Name {
 			count++
 		}
 	}
-	if count != 1 {
-		t.Fatalf("channel name appeared %d times; breadcrumb must not repeat it", count)
+	if count != 2 {
+		t.Fatalf("channel name appeared %d times; expected center + dock headers (2)", count)
 	}
 	if !tt.HasText("主理") || !tt.HasText("已响应") {
 		t.Fatalf("quick @ chips must show lead/responded state; texts = %v", tt.Texts())

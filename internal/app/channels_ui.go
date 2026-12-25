@@ -361,11 +361,15 @@ func (a *App) channelIMConversationRow(ch channels.Channel) {
 
 			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
 				sub := ""
-				if hasPv && pv.Text != "" {
+				pvText := ""
+				if hasPv {
+					pvText = cleanChannelPreviewText(pv.Text)
+				}
+				if pvText != "" {
 					if !ch.IsDM() && pv.SenderName != "" {
-						sub = pv.SenderName + ": " + pv.Text
+						sub = pv.SenderName + ": " + pvText
 					} else {
-						sub = pv.Text
+						sub = pvText
 					}
 				} else if ch.IsDM() {
 					if m, ok := ch.DMMember(); ok {
@@ -392,53 +396,59 @@ func (a *App) channelIMConversationRow(ch channels.Channel) {
 	})
 
 	row.ContextMenu(func(m *ui.Menu) {
-		pinLabel := t("置顶", "Pin")
-		if ch.Pinned {
-			pinLabel = t("取消置顶", "Unpin")
-		}
-		m.Item(pinLabel).OnClick(func() {
-			a.toggleChannelPinned(ch)
-		})
-		if ch.IsDM() {
-			if dmMem, ok := ch.DMMember(); ok {
-				m.Item(t("编辑机器人", "Edit bot")).OnClick(func() {
-					a.openEditMemberModal(dmMem)
-				})
-				if main, ok := ch.MainTopic(); ok {
-					m.Item(t("重置会话", "Reset session")).OnClick(func() {
-						a.channelResetTopicMember(ch.ID, main.ID, dmMem.ID)
-					})
-				}
-			}
-			if main, ok := ch.MainTopic(); ok {
-				m.Item(t("清空聊天记录", "Clear chat")).OnClick(func() {
-					a.channelClearTopic(ch.ID, main.ID)
-				})
-			}
-			m.Item(t("删除私聊…", "Delete DM…")).Danger().OnClick(func() {
-				st.confirmDeleteID = ch.ID
-				st.confirmDeleteName = ch.Name
-			})
-			return
-		}
-		m.Item(t("新建话题", "New topic")).OnClick(func() {
-			a.selectChannel(ch.ID)
-			a.startNewTopicDraft(ch.ID)
-		})
-		m.Item(t("编辑群聊", "Edit group")).OnClick(func() {
-			a.openEditChannelModal(ch)
-		})
-		m.Item(t("飞书同步…", "Feishu sync…")).OnClick(func() {
-			a.openEditChannelModalTab(ch, 3)
-		})
-		m.Item(t("删除群聊…", "Delete group…")).Danger().OnClick(func() {
-			st.confirmDeleteID = ch.ID
-			st.confirmDeleteName = ch.Name
-		})
+		a.channelIMContextMenu(m, ch)
 	})
 	row.OnClick(func() {
 		a.selectChannel(ch.ID)
 	})
+}
+
+func cleanChannelPreviewText(raw string) string {
+	clean := stripChannelTopicTags(raw)
+	clean, _ = extractChannelMessageNotes(clean)
+	return strings.TrimSpace(strings.ReplaceAll(clean, "\n", " "))
+}
+
+func (a *App) channelIMContextMenu(m *ui.Menu, ch channels.Channel) {
+	st := a.channels
+	pinLabel := t("置顶", "Pin")
+	if ch.Pinned {
+		pinLabel = t("取消置顶", "Unpin")
+	}
+	m.Item(pinLabel).OnClick(func() {
+		a.toggleChannelPinned(ch)
+	})
+	if ch.IsDM() {
+		if dmMem, ok := ch.DMMember(); ok {
+			m.Item(t("编辑机器人", "Edit bot")).OnClick(func() {
+				a.openEditMemberModal(dmMem)
+			})
+			if main, ok := ch.MainTopic(); ok {
+				m.Item(t("重置会话", "Reset session")).OnClick(func() {
+					a.channelResetTopicMember(ch.ID, main.ID, dmMem.ID)
+				})
+			}
+		}
+		if main, ok := ch.MainTopic(); ok {
+			m.Item(t("清空聊天记录", "Clear chat")).OnClick(func() {
+				a.channelClearTopic(ch.ID, main.ID)
+			})
+		}
+		m.Item(t("删除私聊…", "Delete DM…")).Danger().OnClick(func() {
+			st.confirmDeleteID = ch.ID
+			st.confirmDeleteName = ch.Name
+		})
+		return
+	}
+	m.Item(t("新建话题", "New topic")).OnClick(func() {
+		a.selectChannel(ch.ID)
+		a.startNewTopicDraft(ch.ID)
+	})
+	m.Item(t("飞书同步…", "Feishu sync…")).OnClick(func() {
+		a.openEditChannelModalTab(ch, 3)
+	})
+	m.Separator()
+	a.channelMenuActions(m, ch)
 }
 
 func (a *App) channelRunningCountFor(channelID string) int {

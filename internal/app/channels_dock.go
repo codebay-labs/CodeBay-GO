@@ -416,7 +416,22 @@ func (a *App) channelDockTopic(ch channels.Channel, top channels.Topic) {
 			ui.Text(status).Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
 			a.headerButton("edit-topic", t("编辑当前话题", "Edit topic"), false, func() { a.openEditTopicModal(top) })
 		})
-		ui.Text(top.Title).Style(s.Width(s.Fill), s.FontSize(15), s.FontWeight(600), s.TextColor(p.Ink), s.MaxLines(2)).Tooltip(top.Title)
+		titleEl := ui.Text(top.Title).Style(s.Width(s.Fill), s.FontSize(15), s.FontWeight(600), s.TextColor(p.Ink), s.MaxLines(2)).Tooltip(top.Title)
+		titleEl.ContextMenu(func(m *ui.Menu) {
+			m.Item(t("编辑话题", "Edit topic")).OnClick(func() {
+				a.openEditTopicModal(top)
+			})
+			m.Item(t("飞书同步…", "Feishu sync…")).OnClick(func() {
+				a.openFeishuTopicModal(ch.ID, top.ID)
+			})
+			m.Item(t("清空消息记录", "Clear messages")).OnClick(func() {
+				a.channelClearTopic(ch.ID, top.ID)
+			})
+			m.Item(t("删除话题", "Delete topic")).Danger().OnClick(func() {
+				a.channels.confirmDeleteTopicID = top.ID
+				a.channels.confirmDeleteTopicTitle = top.Title
+			})
+		})
 		if top.Description != "" {
 			ui.Text(top.Description).Style(s.Width(s.Fill), s.FontSize(actionFont), s.TextColor(p.Muted), s.MaxLines(3)).Tooltip(top.Description)
 		}

@@ -1141,7 +1141,7 @@ func (s *Store) ListChannelPreviews() (map[string]ChannelPreview, error) {
 		 JOIN (
 		   SELECT channel_id, MAX(id) AS max_id
 		   FROM channel_messages
-		   WHERE sender_type<>'system'
+		   WHERE sender_type<>'system' AND source<>'channel_mcp'
 		   GROUP BY channel_id
 		 ) latest ON latest.max_id = m.id`,
 	)

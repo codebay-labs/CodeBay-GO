@@ -322,7 +322,8 @@ func (a *App) channelTopicsListView(ch channels.Channel) {
 								ui.Textf(t("· %d 条回复", "· %d replies"), sum.ReplyCount).Style(s.FontSize(metaFont), s.TextColor(p.Brand))
 							}
 							if ts := relativeCompact(tItem.UpdatedAt); ts != "" {
-								ui.Text("· "+ts).Style(s.FontSize(metaFont), s.TextColor(p.Muted))
+								ui.Text("·").Style(s.FontSize(metaFont), s.TextColor(p.Muted))
+								ui.Text(ts).Style(s.FontSize(metaFont), s.TextColor(p.Muted))
 							}
 						})
 					})
@@ -341,6 +342,21 @@ func (a *App) channelTopicsListView(ch channels.Channel) {
 					})
 					fullBtn.OnClick(func() {
 						a.selectTopic(ch.ID, tItem.ID)
+					})
+				})
+				card.ContextMenu(func(m *ui.Menu) {
+					m.Item(t("编辑话题", "Edit topic")).OnClick(func() {
+						a.openEditTopicModal(tItem)
+					})
+					m.Item(t("飞书同步…", "Feishu sync…")).OnClick(func() {
+						a.openFeishuTopicModal(ch.ID, tItem.ID)
+					})
+					m.Item(t("清空消息记录", "Clear messages")).OnClick(func() {
+						a.channelClearTopic(ch.ID, tItem.ID)
+					})
+					m.Item(t("删除话题", "Delete topic")).Danger().OnClick(func() {
+						st.confirmDeleteTopicID = tItem.ID
+						st.confirmDeleteTopicTitle = tItem.Title
 					})
 				})
 				card.OnClick(func() {
@@ -1165,13 +1181,7 @@ func (a *App) channelFeishuQuickGrid() {
 				})
 				if tile.hasChannel {
 					cell.ContextMenu(func(menu *ui.Menu) {
-						pinText := t("置顶", "Pin")
-						if tile.ch.Pinned {
-							pinText = t("取消置顶", "Unpin")
-						}
-						menu.Item(pinText).OnClick(func() {
-							a.toggleChannelPinned(tile.ch)
-						})
+						a.channelIMContextMenu(menu, tile.ch)
 					})
 				}
 				cell.OnClick(func() {

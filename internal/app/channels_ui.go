@@ -37,6 +37,19 @@ func topicKindMeta(kind channels.TopicKind, p Palette) (label string, tint style
 	}
 }
 
+func topicKindIcon(kind channels.TopicKind) string {
+	switch channels.NormalizeTopicKind(kind) {
+	case channels.TopicFeature:
+		return "sparkles"
+	case channels.TopicBug:
+		return "bug"
+	case channels.TopicInvestigate:
+		return "search"
+	default:
+		return "channels"
+	}
+}
+
 // relativeCompact is the topic-list time label: a shorter form that keeps the
 // right edge quiet so the topic kind badge and title stay in focus.
 func relativeCompact(at time.Time) string {
@@ -146,23 +159,29 @@ func (a *App) channelsSidebarContent() {
 			menu.Item(t("新建群聊", "New group chat")).ID("ch-menu-new-group").OnClick(func() {
 				a.openCreateChannelModal(a.defaultChannelProjectKey())
 			})
+		}, ui.PopoverMenuButtonOptions{
+			Placement: ui.Placement{Side: ui.SideBottom, Align: style.End},
 		})
 	})
 	a.railSearchWell(t("搜索群聊、机器人或话题…", "Search groups, bots or topics…"), &st.search, nil, nil)
 	type sidebarListKey struct {
-		revision        uint64
-		search          string
-		filter          string
-		activeID        string
-		pinnedCollapsed bool
+		revision            uint64
+		search              string
+		filter              string
+		activeID            string
+		activeTopicID       string
+		draftTopicChannelID string
+		pinnedCollapsed     bool
 	}
 	channelRegion(a, func() sidebarListKey {
 		return sidebarListKey{
-			revision:        a.channels.revision,
-			search:          strings.TrimSpace(a.channels.search),
-			filter:          a.channels.sidebarFilter,
-			activeID:        a.channels.activeID,
-			pinnedCollapsed: a.channels.pinnedGridCollapsed,
+			revision:            a.channels.revision,
+			search:              strings.TrimSpace(a.channels.search),
+			filter:              a.channels.sidebarFilter,
+			activeID:            a.channels.activeID,
+			activeTopicID:       a.channels.activeTopicID,
+			draftTopicChannelID: a.channels.draftTopicChannelID,
+			pinnedCollapsed:     a.channels.pinnedGridCollapsed,
 		}
 	}, a.channelsSidebarList)
 }
@@ -180,8 +199,34 @@ func (a *App) channelLastActivity(ch channels.Channel) time.Time {
 	return ts
 }
 
+func (a *App) channelGroupMainActivity(ch channels.Channel) time.Time {
+	if ch.IsDM() {
+		return a.channelLastActivity(ch)
+	}
+	if main, ok := ch.MainTopic(); ok && !main.UpdatedAt.IsZero() {
+		return main.UpdatedAt
+	}
+	if pv, ok := a.channels.channelPreviews[ch.ID]; ok && pv.CreatedAt.After(ch.UpdatedAt) {
+		return pv.CreatedAt
+	}
+	return ch.UpdatedAt
+}
+
+func channelTopicMatchesQuery(ch channels.Channel, top channels.Topic, query string) bool {
+	if query == "" {
+		return true
+	}
+	if strings.Contains(strings.ToLower(top.Title), query) ||
+		strings.Contains(strings.ToLower(top.Description), query) ||
+		strings.Contains(strings.ToLower(ch.Name), query) ||
+		strings.Contains(strings.ToLower(ch.ProjectKey), query) {
+		return true
+	}
+	return false
+}
+
 // channelsSidebarList draws the Feishu-style filter pills, unified conversation
-// list (groups + bot DMs), and bottom Bot Directory link.
+// list (groups, bot DMs, and open topics), and bottom Bot Directory link.
 func (a *App) channelsSidebarList() {
 	a.ensureChannelsLoaded()
 	st := a.channels
@@ -190,7 +235,7 @@ func (a *App) channelsSidebarList() {
 	query := strings.ToLower(strings.TrimSpace(st.search))
 	filter := st.sidebarFilter
 
-	// Filter pills: 全部 | 群聊 | 私聊.
+	// Filter pills: 全部 | 群聊 | 私聊 | 话题.
 	ui.Row().Key("ch-im-filter-row").Style(style.Width(style.Fill), style.Padding(2, 10, 6, 10), style.Gap(5), style.Align(style.Center)).Children(func() {
 		pills := []struct {
 			id    string
@@ -199,6 +244,7 @@ func (a *App) channelsSidebarList() {
 			{"", t("全部", "All")},
 			{"group", t("群聊", "Groups")},
 			{"dm", t("私聊", "DMs")},
+			{"topic", t("话题", "Topics")},
 		}
 		for _, item := range pills {
 			it := item
@@ -227,32 +273,99 @@ func (a *App) channelsSidebarList() {
 		}
 	})
 
-	var visible []channels.Channel
-	for _, ch := range st.list {
-		if filter == "group" && ch.IsDM() {
-			continue
-		}
-		if filter == "dm" && !ch.IsDM() {
-			continue
-		}
-		if query != "" && !channelMatchesQuery(ch, query) {
-			if pv, ok := st.channelPreviews[ch.ID]; !ok || !strings.Contains(strings.ToLower(pv.Text), query) {
+	type topicEntry struct {
+		ch  channels.Channel
+		top channels.Topic
+	}
+	type feedItem struct {
+		isTopic bool
+		ch      channels.Channel
+		top     channels.Topic
+		ts      time.Time
+		name    string
+	}
+
+	var openTopics, resolvedTopics []topicEntry
+	if filter == "topic" {
+		for _, ch := range st.list {
+			if ch.IsDM() {
 				continue
 			}
+			for _, top := range ch.NonMainTopics() {
+				if !channelTopicMatchesQuery(ch, top, query) {
+					continue
+				}
+				if top.Status == channels.TopicResolved {
+					resolvedTopics = append(resolvedTopics, topicEntry{ch: ch, top: top})
+				} else {
+					openTopics = append(openTopics, topicEntry{ch: ch, top: top})
+				}
+			}
 		}
-		visible = append(visible, ch)
+		sortTopicEntries := func(items []topicEntry) {
+			sort.SliceStable(items, func(i, j int) bool {
+				if !items[i].top.UpdatedAt.Equal(items[j].top.UpdatedAt) {
+					return items[i].top.UpdatedAt.After(items[j].top.UpdatedAt)
+				}
+				return strings.ToLower(items[i].top.Title) < strings.ToLower(items[j].top.Title)
+			})
+		}
+		sortTopicEntries(openTopics)
+		sortTopicEntries(resolvedTopics)
 	}
-	sort.SliceStable(visible, func(i, j int) bool {
-		ti := a.channelLastActivity(visible[i])
-		tj := a.channelLastActivity(visible[j])
-		if !ti.Equal(tj) {
-			return ti.After(tj)
+
+	var feedItems []feedItem
+	if filter != "topic" {
+		for _, ch := range st.list {
+			if filter == "group" && ch.IsDM() {
+				continue
+			}
+			if filter == "dm" && !ch.IsDM() {
+				continue
+			}
+			matchedCh := query == "" || channelMatchesQuery(ch, query)
+			if !matchedCh {
+				if pv, ok := st.channelPreviews[ch.ID]; ok && strings.Contains(strings.ToLower(pv.Text), query) {
+					matchedCh = true
+				}
+			}
+			if matchedCh {
+				ts := a.channelLastActivity(ch)
+				if !ch.IsDM() {
+					ts = a.channelGroupMainActivity(ch)
+				}
+				feedItems = append(feedItems, feedItem{ch: ch, ts: ts, name: ch.Name})
+			}
+			// In 全部 (All), show open (non-resolved) topics directly in the list;
+			// resolved topics live exclusively under the 话题 tab.
+			if filter == "" && !ch.IsDM() {
+				for _, top := range ch.NonMainTopics() {
+					if top.Status == channels.TopicResolved {
+						continue
+					}
+					if !channelTopicMatchesQuery(ch, top, query) {
+						continue
+					}
+					feedItems = append(feedItems, feedItem{
+						isTopic: true,
+						ch:      ch,
+						top:     top,
+						ts:      top.UpdatedAt,
+						name:    top.Title,
+					})
+				}
+			}
 		}
-		return strings.ToLower(visible[i].Name) < strings.ToLower(visible[j].Name)
-	})
+		sort.SliceStable(feedItems, func(i, j int) bool {
+			if !feedItems[i].ts.Equal(feedItems[j].ts) {
+				return feedItems[i].ts.After(feedItems[j].ts)
+			}
+			return strings.ToLower(feedItems[i].name) < strings.ToLower(feedItems[j].name)
+		})
+	}
 
 	// Top Feishu-style pinned / quick-access circular avatar grid.
-	if query == "" && len(st.list) > 0 {
+	if query == "" && filter != "topic" && len(st.list) > 0 {
 		a.channelFeishuQuickGrid()
 	}
 
@@ -271,12 +384,35 @@ func (a *App) channelsSidebarList() {
 			})
 			return
 		}
-		if len(visible) == 0 {
+		if filter == "topic" {
+			if len(openTopics) == 0 && len(resolvedTopics) == 0 {
+				ui.Text(t("还没有独立话题。", "No topics yet.")).Style(style.FontSize(11.5), style.TextColor(p.DrawerMuted), style.Padding(10))
+				return
+			}
+			if len(openTopics) > 0 {
+				ui.Textf(t("进行中 (%d)", "Open (%d)"), len(openTopics)).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(p.DrawerFaint), style.Padding(4, 10, 2, 10))
+				for _, ent := range openTopics {
+					a.channelIMTopicRow(ent.ch, ent.top)
+				}
+			}
+			if len(resolvedTopics) > 0 {
+				ui.Textf(t("已完成 (%d)", "Resolved (%d)"), len(resolvedTopics)).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(p.DrawerFaint), style.Padding(8, 10, 2, 10))
+				for _, ent := range resolvedTopics {
+					a.channelIMTopicRow(ent.ch, ent.top)
+				}
+			}
+			return
+		}
+		if len(feedItems) == 0 {
 			ui.Text(t("没有匹配的会话。", "No matching conversations.")).Style(style.FontSize(11.5), style.TextColor(p.DrawerMuted), style.Padding(10))
 			return
 		}
-		for _, ch := range visible {
-			a.channelIMConversationRow(ch)
+		for _, item := range feedItems {
+			if item.isTopic {
+				a.channelIMTopicRow(item.ch, item.top)
+			} else {
+				a.channelIMConversationRow(item.ch)
+			}
 		}
 	})
 
@@ -299,10 +435,153 @@ func (a *App) channelsSidebarList() {
 	})
 }
 
+func (a *App) channelIMTopicRow(ch channels.Channel, top channels.Topic) {
+	st := a.channels
+	p := a.palette
+	active := st.activeID == ch.ID && st.activeTopicID == top.ID && st.draftTopicChannelID != ch.ID
+	resolved := top.Status == channels.TopicResolved
+	pending := len(a.channelApprovalsForTopic(ch.ID, top.ID))
+	running := a.channelTopicRunningCount(ch.ID, top.ID)
+	kindLabel, kindTint := topicKindMeta(top.Kind, p)
+	iconName := topicKindIcon(top.Kind)
+	bgAlpha := float32(0.14)
+	if resolved {
+		bgAlpha = 0.10
+	}
+
+	rowBg := style.Transparent
+	if active {
+		if p.Dark {
+			rowBg = hex(0x24344D)
+		} else {
+			rowBg = hex(0xEBF2FF)
+		}
+	}
+	row := ui.Row().Key("ch-im-topic:"+top.ID).
+		Style(style.Width(style.Fill), style.Padding(9, 10), style.Gap(10), style.Radius(10), style.Align(style.Center), style.Background(rowBg)).
+		Tooltip(fmt.Sprintf("[%s] %s\n# %s", kindLabel, top.Title, ch.Name))
+	if !active {
+		row.Style(style.Hover(style.Background(p.SidebarHoverFill)))
+	}
+	hovered := hoverSignal(row)
+	actionClicked := false
+	row.Children(func() {
+		a.drawFeishuAvatarWithBadge(38, pending, running > 0, func() {
+			ui.Box().Style(style.Width(38), style.Height(38), style.Radius(10), style.Background(hexaAlpha(kindTint, bgAlpha)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+				if svg := Chrome(iconName); svg != nil {
+					ui.Icon(svg).Style(style.Width(18), style.Height(18), style.TextColor(kindTint))
+				}
+			})
+		})
+
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+			weight := style.FontWeight(500)
+			if active {
+				weight = style.FontWeight(600)
+			}
+			titleInk := p.Ink
+			if resolved {
+				titleInk = p.Muted
+			}
+			ui.Text(top.Title).Style(style.FontSize(13), weight, style.TextColor(titleInk), style.Width(style.Fill), style.SingleLine(true), style.Ellipsis("…"))
+			sub := "# " + ch.Name
+			if top.ParentMsgID > 0 {
+				sub = fmt.Sprintf(t("# %s · 来自 #%d", "# %s · from #%d"), ch.Name, top.ParentMsgID)
+			}
+			ui.Text(sub).Style(style.FontSize(11.5), style.TextColor(p.DrawerMuted), style.Width(style.Fill), style.SingleLine(true), style.Ellipsis("…"))
+		})
+
+		ui.DynamicOn(hovered.Get, func(isHovered bool) {
+			if isHovered {
+				btnLabel := t("完成话题", "Resolve topic")
+				btnIcon := "check"
+				btnHoverBg := hexaAlpha(p.Green, 0.16)
+				var iconSize float32 = 16
+				if resolved {
+					btnLabel = t("重新打开", "Reopen topic")
+					btnIcon = "rotate-back"
+					btnHoverBg = hexaAlpha(p.Brand, 0.14)
+					iconSize = 14
+				}
+				actBtn := ui.ButtonBase().Key("ch-im-topic-toggle:"+top.ID).
+					Label(btnLabel+" "+top.Title).Tooltip(btnLabel).
+					Style(style.Width(28), style.Height(28), style.Radius(7), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Hover(style.Background(btnHoverBg)))
+				actBtn.Children(func() {
+					if svg := Chrome(btnIcon); svg != nil {
+						ui.Icon(svg).Style(style.Width(iconSize), style.Height(iconSize), style.TextColor(p.Muted))
+					}
+				})
+				actBtn.OnClick(func() {
+					actionClicked = true
+					updated := top
+					if resolved {
+						updated.Status = channels.TopicOpen
+					} else {
+						updated.Status = channels.TopicResolved
+					}
+					a.saveTopicQuickUpdate(updated)
+				})
+				return
+			}
+			ts := feishuTimeLabel(top.UpdatedAt)
+			if ts != "" || resolved || running > 0 {
+				ui.Column().Style(style.Align(style.End), style.Justify(style.Center), style.Gap(4), style.NoShrink(true)).Children(func() {
+					if ts != "" {
+						ui.Text(ts).Style(style.FontSize(10.5), style.TextColor(p.DrawerFaint), style.SingleLine(true))
+					}
+					if resolved {
+						ui.Text(t("已完成", "Resolved")).Style(style.FontSize(9.5), style.FontWeight(500), style.TextColor(p.Green), style.SingleLine(true))
+					} else if running > 0 {
+						ui.Text(t("执行中", "Live")).Style(style.FontSize(9.5), style.FontWeight(500), style.TextColor(p.Brand), style.SingleLine(true))
+					}
+				})
+			}
+		})
+	})
+
+	row.ContextMenu(func(m *ui.Menu) {
+		m.Item(t("编辑话题", "Edit topic")).OnClick(func() {
+			a.openEditTopicModal(top)
+		})
+		statusLabel := t("完成话题", "Resolve topic")
+		nextStatus := channels.TopicResolved
+		if resolved {
+			statusLabel = t("重新打开", "Reopen topic")
+			nextStatus = channels.TopicOpen
+		}
+		m.Item(statusLabel).OnClick(func() {
+			updated := top
+			updated.Status = nextStatus
+			a.saveTopicQuickUpdate(updated)
+		})
+		m.Item(t("飞书同步…", "Feishu sync…")).OnClick(func() {
+			a.openFeishuTopicModal(ch.ID, top.ID)
+		})
+		m.Item(t("清空消息记录", "Clear messages")).OnClick(func() {
+			a.channelClearTopic(ch.ID, top.ID)
+		})
+		m.Item(t("删除话题", "Delete topic")).Danger().OnClick(func() {
+			st.confirmDeleteTopicID = top.ID
+			st.confirmDeleteTopicTitle = top.Title
+		})
+	})
+	row.OnClick(func() {
+		if actionClicked {
+			actionClicked = false
+			return
+		}
+		a.selectTopic(ch.ID, top.ID)
+	})
+}
+
 func (a *App) channelIMConversationRow(ch channels.Channel) {
 	st := a.channels
 	p := a.palette
 	active := st.activeID == ch.ID
+	if active && !ch.IsDM() {
+		mainTop, hasMain := ch.MainTopic()
+		active = st.draftTopicChannelID != ch.ID && (!hasMain || st.activeTopicID == "" || st.activeTopicID == mainTop.ID)
+	}
 	pending := len(a.channelApprovalsForChannel(ch.ID))
 	running := a.channelRunningCountFor(ch.ID)
 	pv, hasPv := st.channelPreviews[ch.ID]
@@ -524,18 +803,16 @@ func (a *App) defaultChannelProjectKey() string {
 func (a *App) channelsTabStripContent() {
 	a.ensureChannelsLoaded()
 	type tabTitleKey struct {
-		rev     uint64
-		chID    string
-		topID   string
-		viewTab string
+		rev   uint64
+		chID  string
+		topID string
 	}
 	watchUI(func() tabTitleKey {
 		st := a.channels
 		return tabTitleKey{
-			rev:     st.revision,
-			chID:    st.activeID,
-			topID:   st.activeTopicID,
-			viewTab: a.channelGroupViewTab(st.activeID),
+			rev:   st.revision,
+			chID:  st.activeID,
+			topID: st.activeTopicID,
 		}
 	}, func(tabTitleKey) { a.channelTabTitle() })
 }
@@ -569,46 +846,11 @@ func (a *App) channelTabTitle() {
 			return
 		}
 
-		// Group chat header: Avatar + # Name + member count + [群消息 | 话题 (N)] switcher.
-		a.drawFeishuGroupAvatar(ch, 22)
-		ui.Text("# "+ch.Name).Style(style.FontSize(workspaceTitleFont), style.FontWeight(600), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…")).Tooltip(ch.Name)
-		if len(ch.Members) > 0 {
-			ui.Row().Style(style.Height(badgeHeight), style.Padding(0, 6), style.Radius(5), style.Background(hexaAlpha(p.Faint, 0.15)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-				ui.Textf(t("%d人", "%d"), len(ch.Members)).Style(style.FontSize(badgeFont), style.TextColor(p.Muted), style.SingleLine(true))
-			})
-		}
-
-		viewTab := a.channelGroupViewTab(ch.ID)
-		topicCount := len(ch.NonMainTopics())
-		seg := ui.Row().Style(style.Height(26), style.Padding(2), style.Radius(7), style.Background(p.Raised), style.Gap(2), style.Align(style.Center), style.NoShrink(true))
-		seg.Children(func() {
-			addTab := func(id, label string) {
-				active := viewTab == id
-				bg := style.Transparent
-				ink := p.Muted
-				if active {
-					bg = p.Surface
-					ink = p.Ink
-				}
-				btn := ui.ButtonBase().Key("ch-view-tab:"+id).Style(style.Height(22), style.Padding(0, 9), style.Radius(5), style.Background(bg), style.Align(style.Center)).Label(label)
-				btn.Children(func() {
-					weight := style.FontWeight(500)
-					if active {
-						weight = style.FontWeight(600)
-					}
-					ui.Text(label).Style(style.FontSize(11), weight, style.TextColor(ink), style.SingleLine(true))
-				})
-				btn.OnClick(func() {
-					a.setChannelGroupViewTab(ch.ID, id)
-				})
-			}
-			addTab("main", t("群消息", "Messages"))
-			addTab("topics", fmt.Sprintf(t("话题 (%d)", "Topics (%d)"), topicCount))
-		})
-
-		// When viewing a standalone/branch topic in the main pane, show its badge & title with quick return.
+		// Group chat header: show either the group feed title or the standalone topic title.
+		// Main group messages and topics are navigated from the left sidebar without mutual tabs.
 		mainTop, hasMain := ch.MainTopic()
-		if viewTab == "main" && (!hasMain || top.ID != mainTop.ID) {
+		isStandaloneTopic := isDraftTopicID(top.ID) || (hasMain && top.ID != mainTop.ID)
+		if isStandaloneTopic {
 			kind, tint := topicKindMeta(top.Kind, p)
 			if isDraftTopicID(top.ID) {
 				kind, tint = t("自动归类", "Auto"), p.Brand
@@ -618,17 +860,19 @@ func (a *App) channelTabTitle() {
 			ui.Row().Style(style.Height(badgeHeight), style.Padding(0, 6), style.Radius(5), style.Background(hexaAlpha(tint, 0.13)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				ui.Text(kind).Style(style.FontSize(badgeFont), style.FontWeight(600), style.TextColor(tint), style.SingleLine(true))
 			})
-			ui.Text(top.Title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…")).Tooltip(top.Title)
-			if hasMain {
-				back := ui.ButtonBase().Key("ch-back-main").Style(style.Height(22), style.Padding(0, 7), style.Radius(5), style.Background(p.Raised), style.Align(style.Center), style.NoShrink(true)).Label(t("返回群消息", "Back to main"))
-				back.Children(func() {
-					ui.Text(t("返回群消息", "Main")).Style(style.FontSize(metaFont), style.TextColor(p.Muted))
-				})
-				back.OnClick(func() {
-					a.selectTopic(ch.ID, mainTop.ID)
+			ui.Text(top.Title).Style(style.FontSize(workspaceTitleFont), style.FontWeight(600), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0)).Tooltip(top.Title)
+			ui.Row().Style(style.Height(badgeHeight), style.Padding(0, 6), style.Radius(5), style.Background(hexaAlpha(p.Faint, 0.15)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				ui.Text("# "+ch.Name).Style(style.FontSize(badgeFont), style.TextColor(p.Muted), style.SingleLine(true))
+			})
+			ui.Spacer()
+		} else {
+			a.drawFeishuGroupAvatar(ch, 22)
+			ui.Text("# "+ch.Name).Style(style.FontSize(workspaceTitleFont), style.FontWeight(600), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…")).Tooltip(ch.Name)
+			if len(ch.Members) > 0 {
+				ui.Row().Style(style.Height(badgeHeight), style.Padding(0, 6), style.Radius(5), style.Background(hexaAlpha(p.Faint, 0.15)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					ui.Textf(t("%d人", "%d"), len(ch.Members)).Style(style.FontSize(badgeFont), style.TextColor(p.Muted), style.SingleLine(true))
 				})
 			}
-		} else {
 			ui.Spacer()
 		}
 
@@ -638,7 +882,6 @@ func (a *App) channelTabTitle() {
 			ui.Text(t("+ 新话题", "+ Topic")).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(p.Brand), style.SingleLine(true))
 		})
 		newBtn.OnClick(func() {
-			a.setChannelGroupViewTab(ch.ID, "main")
 			a.startNewTopicDraft(ch.ID)
 		})
 	})
@@ -683,7 +926,9 @@ func (a *App) channelTopicFinishAction(top channels.Topic) (label, icon string, 
 }
 
 func (a *App) channelLeadMenu(btn ui.Element, ch channels.Channel) {
-	btn.PopoverMenuButton(func(m *ui.Menu) { a.channelLeadItems(m, ch) })
+	btn.PopoverMenuButton(func(m *ui.Menu) { a.channelLeadItems(m, ch) }, ui.PopoverMenuButtonOptions{
+		Placement: ui.Placement{Side: ui.SideBottom, Align: style.End},
+	})
 }
 
 func (a *App) channelLeadItems(m *ui.Menu, ch channels.Channel) {
@@ -758,7 +1003,6 @@ type channelTimelineShellKey struct {
 	hasTopic      bool
 	channelID     string
 	topicID       string
-	viewTab       string
 	isDM          bool
 	threadTopicID string
 	banner        string
@@ -803,7 +1047,6 @@ func (a *App) currentChannelShellKey() channelTimelineShellKey {
 		hasTopic:      true,
 		channelID:     ch.ID,
 		topicID:       top.ID,
-		viewTab:       a.channelGroupViewTab(ch.ID),
 		isDM:          ch.IsDM(),
 		threadTopicID: st.threadTopicID,
 		banner:        banner,
@@ -974,10 +1217,6 @@ func (a *App) channelTimeline() {
 	}
 	st := a.channels
 	p := a.palette
-	if !ch.IsDM() && a.channelGroupViewTab(ch.ID) == "topics" {
-		a.channelTopicsListView(ch)
-		return
-	}
 	msgs := st.timelineMessages(top.ID)
 
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0)).Children(func() {

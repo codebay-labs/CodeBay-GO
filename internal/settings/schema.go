@@ -135,6 +135,7 @@ var gitFields = map[string]*field{
 	"pullMode":              {kind: kindString, def: "merge"}, // merge, rebase
 	"signOff":               {kind: kindBool, def: false},
 	"networkTimeoutSeconds": {kind: kindInteger, def: 300},
+	"scanMaxDepth":          {kind: kindInteger, def: 2},
 }
 
 var themeFields = map[string]*field{

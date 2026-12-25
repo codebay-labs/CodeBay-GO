@@ -192,9 +192,9 @@ func TestChannelIMGroupTabsAndThreadDrawer(tst *testing.T) {
 	tt := ui.NewTester(a.View, 1400, 900)
 	tt.Frame()
 
-	// Group header shows [群消息 | 话题 (0)].
-	if !tt.HasText(t("群消息", "Messages")) {
-		tst.Fatalf("expected group main feed tab; texts=%v", tt.Texts())
+	// Group header must NOT expose mutual [群消息 | 话题 (N)] tab switcher.
+	if tt.HasText(t("话题 (0)", "Topics (0)")) {
+		tst.Fatalf("expected mutual group/topics switcher removed; texts=%v", tt.Texts())
 	}
 
 	// Open an isolated thread drawer from the message.
@@ -252,12 +252,138 @@ func TestChannelIMGroupTabsAndThreadDrawer(tst *testing.T) {
 		tst.Fatalf("expected sent reply inside thread topic %s; msgs=%+v", thID, a.channels.messages[thID])
 	}
 
-	// Switch to Topics tab in the center pane.
-	if err := tt.Click(t("话题 (1)", "Topics (1)")); err != nil {
-		tst.Fatalf("click topics tab: %v", err)
+	// The open thread topic must appear directly in the left sidebar All list.
+	if tt.HasText(t("话题 (1)", "Topics (1)")) {
+		tst.Fatalf("expected mutual group/topics switcher removed; texts=%v", tt.Texts())
+	}
+	thTop, err := a.channels.store.GetTopic(thID)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	// Close the thread drawer so thTop.Title only appears in the main feed bubble
+	// and (while open) in the left sidebar All list.
+	a.channels.threadTopicID = ""
+	a.refreshChannelsCache(ch.ID, mainTop.ID)
+	tt.Frame()
+	if got := countText(tt, thTop.Title); got != 2 {
+		tst.Fatalf("expected open topic %q in both sidebar All list and main feed (2), got %d; texts=%v", thTop.Title, got, tt.Texts())
+	}
+
+	// Mark the topic resolved: it must disappear from All (leaving only the main
+	// feed bubble) and remain visible under the Topics tab.
+	thTop.Status = channels.TopicResolved
+	if _, err := a.channels.store.UpdateTopic(thTop); err != nil {
+		tst.Fatal(err)
+	}
+	a.refreshChannelsCache(ch.ID, mainTop.ID)
+	tt.Frame()
+	if got := countText(tt, thTop.Title); got != 1 {
+		tst.Fatalf("resolved topic %q should be hidden from sidebar All list (only main feed bubble left: 1), got %d; texts=%v", thTop.Title, got, tt.Texts())
+	}
+	if err := tt.Click(t("话题", "Topics")); err != nil {
+		tst.Fatalf("click sidebar topics tab: %v", err)
 	}
 	tt.Frame()
-	if a.channelGroupViewTab(ch.ID) != "topics" || !tt.HasText(t("群话题 (1)", "Topics (1)")) {
-		tst.Fatalf("expected group topics list view; tab=%q texts=%v", a.channelGroupViewTab(ch.ID), tt.Texts())
+	if !tt.HasText(t("已完成 (1)", "Resolved (1)")) || !tt.HasText(thTop.Title) {
+		tst.Fatalf("expected resolved topic under sidebar Topics tab; texts=%v", tt.Texts())
+	}
+	if err := tt.Click(thTop.Title); err != nil {
+		tst.Fatalf("open resolved topic from sidebar Topics tab: %v", err)
+	}
+	tt.Frame()
+	if a.channels.activeTopicID != thID {
+		tst.Fatalf("expected activeTopicID=%q, got %q", thID, a.channels.activeTopicID)
+	}
+}
+
+func TestChannelIMTopicRowHoverQuickResolve(tst *testing.T) {
+	a, ch, _, _ := policyTestApp(tst, nil)
+	mainTop, err := a.channels.store.EnsureMainTopic(ch.ID)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	top, err := a.channels.store.CreateTopic(channels.Topic{
+		ChannelID: ch.ID,
+		Title:     "排查 hover 快捷完成",
+		Kind:      channels.TopicInvestigate,
+		Status:    channels.TopicOpen,
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	a.selectTopic(ch.ID, mainTop.ID)
+	a.switchMode(workspace.Channels)
+	a.railCollapsed = false
+	a.dockCollapsed = false
+	a.refreshChannelsCache(ch.ID, mainTop.ID)
+
+	tt := ui.NewTester(a.View, 1400, 900)
+	tt.Frame()
+
+	resolveLabel := t("完成话题", "Resolve topic") + " " + top.Title
+	reopenLabel := t("重新打开", "Reopen topic") + " " + top.Title
+
+	if _, found := tt.Find(resolveLabel); found {
+		tst.Fatalf("expected resolve button hidden before hover")
+	}
+
+	rect, ok := tt.Find(top.Title)
+	if !ok {
+		tst.Fatalf("expected open topic %q in sidebar All list; texts=%v", top.Title, tt.Texts())
+	}
+	tt.MoveTo(ui.Point{X: rect.X + rect.W/2, Y: rect.Y + rect.H/2})
+	tt.Frame()
+
+	if _, found := tt.Find(resolveLabel); !found {
+		tst.Fatalf("expected resolve button visible on hover; texts=%v", tt.Texts())
+	}
+	if err := tt.Click(resolveLabel); err != nil {
+		tst.Fatalf("click resolve button: %v", err)
+	}
+	tt.Frame()
+
+	got, err := a.channels.store.GetTopic(top.ID)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	if got.Status != channels.TopicResolved {
+		tst.Fatalf("expected topic resolved, got %q", got.Status)
+	}
+	if a.channels.activeTopicID != mainTop.ID {
+		tst.Fatalf("expected activeTopicID to stay %q, got %q", mainTop.ID, a.channels.activeTopicID)
+	}
+	if tt.HasText(top.Title) {
+		tst.Fatalf("expected resolved topic %q removed from sidebar All list; texts=%v", top.Title, tt.Texts())
+	}
+
+	if err := tt.Click(t("话题", "Topics")); err != nil {
+		tst.Fatalf("click sidebar topics tab: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText(t("已完成 (1)", "Resolved (1)")) || !tt.HasText(top.Title) {
+		tst.Fatalf("expected resolved topic under Topics tab; texts=%v", tt.Texts())
+	}
+
+	rect, ok = tt.Find(top.Title)
+	if !ok {
+		tst.Fatalf("expected resolved topic %q under Topics tab", top.Title)
+	}
+	tt.MoveTo(ui.Point{X: rect.X + rect.W/2, Y: rect.Y + rect.H/2})
+	tt.Frame()
+
+	if err := tt.Click(reopenLabel); err != nil {
+		tst.Fatalf("click reopen button: %v", err)
+	}
+	tt.Frame()
+
+	got, err = a.channels.store.GetTopic(top.ID)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	if got.Status != channels.TopicOpen {
+		tst.Fatalf("expected topic reopened, got %q", got.Status)
+	}
+	if a.channels.activeTopicID != mainTop.ID {
+		tst.Fatalf("expected activeTopicID to stay %q after reopen, got %q", mainTop.ID, a.channels.activeTopicID)
 	}
 }

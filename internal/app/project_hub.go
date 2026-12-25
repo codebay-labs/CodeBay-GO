@@ -54,14 +54,14 @@ func (a *App) projectTile(pr projects.Project, latest string) {
 				m.Item(t("重命名", "Rename")).OnClick(func() {
 					a.beginRename(pr)
 				})
-				if pr.Remote != "" {
-					m.Item(t("项目设置", "Project settings")).OnClick(func() {
-						a.beginProjectSettings(pr)
-					})
-				}
+				m.Item(t("项目设置", "Project settings")).OnClick(func() {
+					a.beginProjectSettings(pr)
+				})
 				m.Item(t("移除项目…", "Remove project…")).Danger().OnClick(func() {
 					a.uiSt().removeID, a.uiSt().removeName = pr.ID, pr.Name
 				})
+			}, ui.PopoverMenuButtonOptions{
+				Placement: ui.Placement{Side: ui.SideBottom, Align: style.End},
 			})
 		})
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(7)).Children(func() {

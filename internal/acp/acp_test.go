@@ -214,3 +214,34 @@ func TestUsageSince(t *testing.T) {
 		t.Fatalf("nil usage: %d %+v", tokens, cost)
 	}
 }
+
+func TestSessionParamsMetaSerialization(t *testing.T) {
+	raw, err := json.Marshal(sessionParams{Cwd: "/tmp", McpServers: []map[string]any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := m["_meta"]; exists {
+		t.Fatalf("expected _meta omitted when empty, got %s", raw)
+	}
+
+	raw, err = json.Marshal(loadSessionParams{
+		SessionID:  "s1",
+		Cwd:        "/tmp",
+		McpServers: []map[string]any{},
+		Meta:       map[string]any{"claudeCode": map[string]any{"options": map[string]any{"settings": map[string]any{"env": map[string]string{"ANTHROPIC_BASE_URL": "http://127.0.0.1:9999/bili/http://127.0.0.1:3425"}}}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = nil
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := m["_meta"]; !exists {
+		t.Fatalf("expected _meta present when set, got %s", raw)
+	}
+}

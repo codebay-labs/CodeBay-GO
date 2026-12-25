@@ -536,9 +536,10 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	// initialize timeout so first-time Node/bili installation on bare hosts
 	// can finish cleanly and expose the freshly installed npx/node in PATH.
 	argv := p.Argv
+	var sessionMeta map[string]any
 	if p.BillionContext && s.bili != nil {
 		prepCtx, prepCancel := context.WithTimeout(ctx, 10*time.Minute)
-		newArgv, newEnv, cleanup, err := s.bili.PrepareAgent(prepCtx, p.ID, p.Agent, p.Cwd, argv, p.Env, func(msg string) {
+		prep, err := s.bili.PrepareAgent(prepCtx, p.ID, p.Agent, p.Cwd, argv, p.Env, func(msg string) {
 			s.onStderr(sess, "[billion-context] "+msg)
 		})
 		prepCancel()
@@ -546,18 +547,19 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			s.fail(sess, "billion-context: "+err.Error())
 			return
 		}
-		if cleanup != nil {
+		if prep.Cleanup != nil {
 			sess.mu.Lock()
 			if sess.closed {
 				sess.mu.Unlock()
-				cleanup()
+				prep.Cleanup()
 				return
 			}
-			sess.biliCleanup = cleanup
+			sess.biliCleanup = prep.Cleanup
 			sess.mu.Unlock()
 		}
-		argv = newArgv
-		p.Env = newEnv
+		argv = prep.Argv
+		p.Env = prep.Env
+		sessionMeta = prep.SessionMeta
 	}
 	// A bare program name dies on the daemon's inherited PATH: neither a GUI
 	// launch nor an SSH bootstrap loads the user's shell profile. Resolve it
@@ -585,7 +587,10 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	}
 	isNPX := isNPXArgv(argv)
 	if isNPX {
-		if reg := bilicontext.NPMRegistryForMirror(s.loadMirror()); reg != "" {
+		probeCtx, probeCancel := context.WithTimeout(ctx, 4*time.Second)
+		reg := bilicontext.ResolveNPMRegistryForMirror(probeCtx, s.loadMirror())
+		probeCancel()
+		if reg != "" {
 			hasReg := false
 			for _, kv := range p.Env {
 				if k, _, ok := strings.Cut(kv, "="); ok && strings.EqualFold(k, "npm_config_registry") {
@@ -618,7 +623,11 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	if version == "" {
 		version = "0"
 	}
-	initCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	initTimeout := 60 * time.Second
+	if isNPX {
+		initTimeout = 180 * time.Second
+	}
+	initCtx, cancel := context.WithTimeout(ctx, initTimeout)
 	defer cancel()
 
 	var (
@@ -725,10 +734,10 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 		sess.mu.Lock()
 		sess.replaying = true
 		sess.mu.Unlock()
-		info, err = client.LoadSession(initCtx, p.Resume, p.Cwd, servers, init.AgentCapabilities)
+		info, err = client.LoadSessionWithMeta(initCtx, p.Resume, p.Cwd, servers, init.AgentCapabilities, sessionMeta)
 		if err != nil && len(servers) > 0 && strings.Contains(strings.ToLower(err.Error()), "mcp") {
 			servers = nil
-			info, err = client.LoadSession(initCtx, p.Resume, p.Cwd, nil, init.AgentCapabilities)
+			info, err = client.LoadSessionWithMeta(initCtx, p.Resume, p.Cwd, nil, init.AgentCapabilities, sessionMeta)
 		}
 		switch {
 		case err == nil:
@@ -812,11 +821,11 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			s.fail(sess, message)
 			return
 		}
-		info, err = client.NewSession(initCtx, p.Cwd, servers)
+		info, err = client.NewSessionWithMeta(initCtx, p.Cwd, servers, sessionMeta)
 		if err != nil && len(servers) > 0 && strings.Contains(strings.ToLower(err.Error()), "mcp") {
 			s.onStderr(sess, "Agent rejected channel MCP: "+err.Error())
 			servers = nil
-			info, err = client.NewSession(initCtx, p.Cwd, nil)
+			info, err = client.NewSessionWithMeta(initCtx, p.Cwd, nil, sessionMeta)
 		}
 		if err != nil {
 			message := "the agent did not open a session: " + err.Error()

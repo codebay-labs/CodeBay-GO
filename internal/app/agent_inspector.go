@@ -530,6 +530,8 @@ func (a *App) agentInspectorFileFace(tab *Tab, expanded bool) {
 						a.agentOpenInspectorFile(tab, rp, 0)
 					})
 				}
+			}, ui.PopoverMenuButtonOptions{
+				Placement: ui.Placement{Side: ui.SideBottom, Align: s.End},
 			})
 		}
 		ui.Spacer()

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 )
 
@@ -43,7 +45,7 @@ func (a *App) commitRename() {
 
 func (a *App) beginRemoteProject() {
 	st := a.uiSt()
-	st.setName, st.setHost, st.setPath, st.setMirror = "", "", "", ""
+	st.setName, st.setHost, st.setPath, st.setMirror, st.setGitRepos = "", "", "", "", ""
 	st.setShared = false
 	st.machineProject = false
 	st.remoteOpen = true
@@ -149,7 +151,9 @@ func (a *App) projectDialogsView() {
 		modalUI(&settingsOpen, func() {
 			ui.Text(t("项目设置", "Project Settings")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
 			input := a.projectForm()
-			ui.Text(t("改 SSH 目标会断开旧服务器、关掉本项目标签页并重连。", "Changing the SSH destination disconnects the old server, closes this project's tabs and reconnects.")).Style(s.FontSize(11), s.TextColor(p.Faint))
+			if strings.TrimSpace(st.setHost) != "" {
+				ui.Text(t("改 SSH 目标会断开旧服务器、关掉本项目标签页并重连。", "Changing the SSH destination disconnects the old server, closes this project's tabs and reconnects.")).Style(s.FontSize(11), s.TextColor(p.Faint))
+			}
 			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
 				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					st.settingsID = ""
@@ -198,60 +202,74 @@ func (a *App) projectDialogsView() {
 func (a *App) projectForm() *ui.TextInputElement {
 	st := a.uiSt()
 	p := a.palette
+	isLocalEdit := st.settingsID != "" && strings.TrimSpace(st.setHost) == ""
 	ui.Text(t("名称", "Name")).Style(s.FontSize(12))
 	ui.TextInput(bindUI(&st.setName)).AutoFocus().Style(s.Width(s.Fill))
-	if st.remoteOpen && st.machineProject {
-		ui.Text("SSH  ·  "+st.setHost).Style(s.FontSize(12), s.TextColor(p.Muted))
+	var pathInput *ui.TextInputElement
+	if isLocalEdit {
+		ui.Text(t("项目目录（绝对路径）", "Project directory (absolute path)")).Style(s.FontSize(12))
+		pathInput = ui.TextInput(bindUI(&st.setPath))
+		pathInput.Style(s.Width(s.Fill))
 	} else {
-		ui.Text(t("SSH 目标（user@host，可带 :端口，或用 ~/.ssh/config 的 Host 别名）", "SSH destination (user@host, optional :port, or a ~/.ssh/config alias)")).Style(s.FontSize(12))
-		ui.TextInput(bindUI(&st.setHost)).Style(s.Width(s.Fill))
-	}
-	ui.Text(t("服务器上的项目绝对路径（开启共享时也是挂载点）", "Absolute project path on the server (also the mount point when sharing is on)")).Style(s.FontSize(12))
-	pathInput := ui.TextInput(bindUI(&st.setPath))
-	pathInput.Style(s.Width(s.Fill))
-	ui.Row().Style(s.Gap(8)).Children(func() {
-		a.switchControl(&st.setShared)
-		ui.Text(t("共享目录：把 Mac 文件夹挂载到上面的服务器路径，按需读写、不复制、无首传", "Shared directory: mount a Mac folder at the server path above; on-demand reads/writes, no copy, no first transfer")).Style(s.FontSize(12))
-	})
-	if st.setShared {
-		ui.Text(t("Mac 本地文件夹（你平时编辑的地方）", "Mac folder (where you edit)")).Style(s.FontSize(12))
-		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-			ui.TextInput(bindUI(&st.setMirror)).Style(s.Grow(1))
-			ui.Button(t("选择…", "Choose…")).Style(s.NoShrink(true)).OnClick(func() {
-				a.pickMirrorFolder()
-			})
+		if st.remoteOpen && st.machineProject {
+			ui.Text("SSH  ·  "+st.setHost).Style(s.FontSize(12), s.TextColor(p.Muted))
+		} else {
+			ui.Text(t("SSH 目标（user@host，可带 :端口，或用 ~/.ssh/config 的 Host 别名）", "SSH destination (user@host, optional :port, or a ~/.ssh/config alias)")).Style(s.FontSize(12))
+			ui.TextInput(bindUI(&st.setHost)).Style(s.Width(s.Fill))
+		}
+		ui.Text(t("服务器上的项目绝对路径（开启共享时也是挂载点）", "Absolute project path on the server (also the mount point when sharing is on)")).Style(s.FontSize(12))
+		pathInput = ui.TextInput(bindUI(&st.setPath))
+		pathInput.Style(s.Width(s.Fill))
+		ui.Row().Style(s.Gap(8)).Children(func() {
+			a.switchControl(&st.setShared)
+			ui.Text(t("共享目录：把 Mac 文件夹挂载到上面的服务器路径，按需读写、不复制、无首传", "Shared directory: mount a Mac folder at the server path above; on-demand reads/writes, no copy, no first transfer")).Style(s.FontSize(12))
 		})
-		// An empty (or missing) Mac folder mounts as an empty server
-		// folder; say so, because "saved but nothing on the server"
-		// reads as a broken mount when it mirrors nothing correctly.
-		watchUI(func() string { return st.setMirror + "\x00" + st.setName + "\x00" + st.settingsID }, func(string) {
-			if hint, warn := a.mirrorPreviewHint(strings.TrimSpace(st.setMirror), strings.TrimSpace(st.setName), st.settingsID); hint != "" {
-				color := p.Faint
-				if warn {
-					color = p.Amber
-				}
-				ui.Text(hint).Style(s.FontSize(11), s.TextColor(color))
-			}
-		})
-		ui.Text(t("服务器上的目标目录必须为空或尚不存在；已有文件时挂载会被拒绝，避免覆盖服务器文件。", "The server target must be empty or missing; existing files make the mount refuse, so server files are never shadowed.")).Style(s.FontSize(11), s.TextColor(p.Faint))
-	}
-	if st.settingsID != "" {
-		if pr, ok := a.project(st.settingsID); ok && pr.Remote != "" && pr.Shared {
-			watchUI(func() string {
-				label, detail, tint := a.projectVFSStatusText(pr)
-				return fmt.Sprint(label, "|", detail, "|", tint)
-			}, func(string) {
-				label, detail, tint := a.projectVFSStatusText(pr)
-				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(tint), s.NoShrink(true))
-					ui.Text(label+" · "+detail).Style(s.FontSize(11), s.TextColor(p.Muted), s.Grow(1), s.MaxLines(2)).Tooltip(label + " · " + detail)
-					ui.Button(t("重新挂载", "Remount")).Style(s.NoShrink(true)).OnClick(func() {
-						a.remountProjectVFS(pr)
-					})
+		if st.setShared {
+			ui.Text(t("Mac 本地文件夹（你平时编辑的地方）", "Mac folder (where you edit)")).Style(s.FontSize(12))
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.TextInput(bindUI(&st.setMirror)).Style(s.Grow(1))
+				ui.Button(t("选择…", "Choose…")).Style(s.NoShrink(true)).OnClick(func() {
+					a.pickMirrorFolder()
 				})
 			})
+			// An empty (or missing) Mac folder mounts as an empty server
+			// folder; say so, because "saved but nothing on the server"
+			// reads as a broken mount when it mirrors nothing correctly.
+			watchUI(func() string { return st.setMirror + "\x00" + st.setName + "\x00" + st.settingsID }, func(string) {
+				if hint, warn := a.mirrorPreviewHint(strings.TrimSpace(st.setMirror), strings.TrimSpace(st.setName), st.settingsID); hint != "" {
+					color := p.Faint
+					if warn {
+						color = p.Amber
+					}
+					ui.Text(hint).Style(s.FontSize(11), s.TextColor(color))
+				}
+			})
+			ui.Text(t("服务器上的目标目录必须为空或尚不存在；已有文件时挂载会被拒绝，避免覆盖服务器文件。", "The server target must be empty or missing; existing files make the mount refuse, so server files are never shadowed.")).Style(s.FontSize(11), s.TextColor(p.Faint))
+		}
+		if st.settingsID != "" {
+			if pr, ok := a.project(st.settingsID); ok && pr.Remote != "" && pr.Shared {
+				watchUI(func() string {
+					label, detail, tint := a.projectVFSStatusText(pr)
+					return fmt.Sprint(label, "|", detail, "|", tint)
+				}, func(string) {
+					label, detail, tint := a.projectVFSStatusText(pr)
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(tint), s.NoShrink(true))
+						ui.Text(label+" · "+detail).Style(s.FontSize(11), s.TextColor(p.Muted), s.Grow(1), s.MaxLines(2)).Tooltip(label + " · " + detail)
+						ui.Button(t("重新挂载", "Remount")).Style(s.NoShrink(true)).OnClick(func() {
+							a.remountProjectVFS(pr)
+						})
+					})
+				})
+			}
 		}
 	}
+	ui.Text(t("Git 仓库路径（可选，留空自动扫描）", "Git repository paths (optional; empty to auto-scan)")).Style(s.FontSize(12))
+	ui.TextArea(bindUI(&st.setGitRepos)).
+		Placeholder(t("每行一个相对路径或绝对路径，例如：\nbackend/reminder\nfrontend/app", "One relative or absolute path per line, e.g.:\nbackend/reminder\nfrontend/app")).
+		Style(s.Width(s.Fill), s.Height(64), s.FontSize(12))
+	ui.Textf(t("留空时自动扫描最多 %d 层子目录；填写后仅使用指定仓库。", "When empty, auto-scans up to %d folder levels; when set, only uses the listed repos."), a.gitScanMaxDepth()).
+		Style(s.FontSize(11), s.TextColor(p.Faint))
 	return pathInput
 }
 
@@ -390,6 +408,7 @@ func (a *App) commitRemoteProject() bool {
 		Remote:      host,
 		Shared:      shared,
 		LocalMirror: mirror,
+		GitRepos:    gitread.ParseCustomRepos(st.setGitRepos),
 		CreatedAt:   time.Now().UTC(),
 	}
 	if err := a.projectsStore.Add(project); err != nil {
@@ -407,8 +426,9 @@ func (a *App) commitRemoteProject() bool {
 	return true
 }
 
-// beginProjectSettings opens the one settings dialog for a remote project:
-// name, SSH destination, server path and the per-project sharing switch.
+// beginProjectSettings opens the one settings dialog for a project:
+// name, path, optional custom Git repos, and for remote projects the SSH
+// destination and per-project sharing switch.
 func (a *App) beginProjectSettings(p projects.Project) {
 	st := a.uiSt()
 	st.settingsID = p.ID
@@ -417,7 +437,8 @@ func (a *App) beginProjectSettings(p projects.Project) {
 	st.setPath = p.Path
 	st.setShared = p.Shared
 	st.setMirror = p.LocalMirror
-	if st.setMirror == "" {
+	st.setGitRepos = strings.Join(p.GitRepos, "\n")
+	if p.Remote != "" && st.setMirror == "" {
 		st.setMirror = a.uniqueDefaultMirror(p.Name, p.ID)
 	}
 }
@@ -454,13 +475,70 @@ func (a *App) commitProjectSettings() bool {
 	id := st.settingsID
 	name, host, path := strings.TrimSpace(st.setName), strings.TrimSpace(st.setHost), strings.TrimSpace(st.setPath)
 	mirror, shared := strings.TrimSpace(st.setMirror), st.setShared
-	if id == "" || name == "" || host == "" || !filepath.IsAbs(path) {
-		a.err = t("设置需要名称、SSH 目标和服务器绝对路径；开启共享还要 Mac 绝对目录", "Settings need a name, an SSH destination and an absolute server path; sharing also needs an absolute Mac folder")
+	gitRepos := gitread.ParseCustomRepos(st.setGitRepos)
+	current, ok := a.project(id)
+	if id == "" || !ok {
+		a.err = t("项目已不存在", "The project no longer exists")
 		return false
 	}
-	current, ok := a.project(id)
-	if !ok {
-		a.err = t("项目已不存在", "The project no longer exists")
+	if current.Remote == "" {
+		if name == "" || !filepath.IsAbs(path) {
+			a.err = t("项目设置需要名称和绝对路径", "Project settings need a name and an absolute path")
+			return false
+		}
+		if name != current.Name && a.projectNameTaken(name, id) {
+			a.err = fmt.Sprintf(t("已存在同名项目：%s，请换一个名称", "A project named %s already exists; choose another name"), name)
+			return false
+		}
+		for _, other := range a.projectList {
+			if other.ID != id && other.Remote == "" && filepath.Clean(other.Path) == filepath.Clean(path) {
+				a.err = fmt.Sprintf(t("该项目已存在：%s", "That project already exists: %s"), other.Name)
+				return false
+			}
+		}
+		st.settingsID = ""
+		a.post(func() {
+			p, ok := a.project(id)
+			if !ok {
+				return
+			}
+			pathChanged := filepath.Clean(p.Path) != filepath.Clean(path)
+			gitReposChanged := !slices.Equal(p.GitRepos, gitRepos)
+			if name != p.Name {
+				if err := a.projectsStore.Rename(id, name); err != nil {
+					a.err = err.Error()
+					return
+				}
+			}
+			if pathChanged {
+				if err := a.projectsStore.Relocate(id, path); err != nil {
+					a.err = err.Error()
+					return
+				}
+			}
+			if gitReposChanged {
+				if err := a.projectsStore.SetGitRepos(id, gitRepos); err != nil {
+					a.err = err.Error()
+					return
+				}
+			}
+			if pathChanged || gitReposChanged {
+				delete(a.panels, id)
+			}
+			a.reload()
+			if a.activeProject == id && (pathChanged || gitReposChanged) {
+				if np, ok := a.project(id); ok {
+					a.ensurePanels(np)
+				}
+				if a.workbench != nil {
+					a.refreshWorkbench()
+				}
+			}
+		})
+		return true
+	}
+	if name == "" || host == "" || !filepath.IsAbs(path) {
+		a.err = t("设置需要名称、SSH 目标和服务器绝对路径；开启共享还要 Mac 绝对目录", "Settings need a name, an SSH destination and an absolute server path; sharing also needs an absolute Mac folder")
 		return false
 	}
 	if name != current.Name && a.projectNameTaken(name, id) {
@@ -490,6 +568,7 @@ func (a *App) commitProjectSettings() bool {
 		hostChanged := p.Remote != host
 		pathChanged := filepath.Clean(p.Path) != filepath.Clean(path)
 		shareChanged := p.Shared != shared || p.LocalMirror != mirror
+		gitReposChanged := !slices.Equal(p.GitRepos, gitRepos)
 		if name != p.Name {
 			if err := a.projectsStore.Rename(id, name); err != nil {
 				a.err = err.Error()
@@ -553,13 +632,20 @@ func (a *App) commitProjectSettings() bool {
 				return
 			}
 		}
+		if gitReposChanged {
+			if err := a.projectsStore.SetGitRepos(id, gitRepos); err != nil {
+				a.err = err.Error()
+				return
+			}
+			delete(a.panels, id)
+		}
 		a.reload()
 		np, ok := a.project(id)
 		if !ok || np.Remote == "" {
 			return
 		}
 		if a.activeProject == id {
-			if hostChanged || pathChanged {
+			if hostChanged || pathChanged || gitReposChanged {
 				if st := a.workbench; st != nil {
 					st.active = filepath.Clean(np.Path)
 					st.log = nil

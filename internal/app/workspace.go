@@ -158,7 +158,7 @@ func (a *App) switchProject(id string) {
 	a.draftNewWorktree = false
 	previous := a.mode()
 	a.restoreWorkspace(id)
-	if previous == workspace.Projects || previous == workspace.Code {
+	if previous == workspace.Projects || previous == workspace.Code || previous == workspace.Git || previous == workspace.Channels {
 		a.switchMode(previous)
 	}
 	// The workbench follows the project in front: its repositories, its log and
@@ -217,8 +217,12 @@ func (a *App) restoreWorkspace(id string) {
 	}
 	state, ok := a.workspaces[id]
 	if ok && state.Mode.Valid() {
-		a.activeMode = state.Mode
-		if state.Mode == workspace.Git {
+		mode := state.Mode
+		if mode == workspace.Agent {
+			mode = workspace.Code
+		}
+		a.activeMode = mode
+		if mode == workspace.Git {
 			a.workbenchOpen = true
 		}
 	}

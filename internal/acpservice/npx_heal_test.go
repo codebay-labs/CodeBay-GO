@@ -65,8 +65,15 @@ func TestCleanBrokenNPXDirs(t *testing.T) {
 	cache := t.TempDir()
 	npxRoot := filepath.Join(cache, "_npx")
 	broken := filepath.Join(npxRoot, "502fb7e2473feb34")
+	lockedIncomplete := filepath.Join(npxRoot, "deadbeef01234567")
 	healthy := filepath.Join(npxRoot, "0123456789abcdef")
 	if err := os.MkdirAll(broken, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(lockedIncomplete, "concurrency.lock"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lockedIncomplete, "package.json"), []byte(`{}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(healthy, 0o755); err != nil {
@@ -77,11 +84,14 @@ func TestCleanBrokenNPXDirs(t *testing.T) {
 	}
 
 	removed := cleanBrokenNPXDirs([]string{"npm_config_cache=" + cache})
-	if removed != 1 {
-		t.Fatalf("removed = %d, want 1", removed)
+	if removed != 2 {
+		t.Fatalf("removed = %d, want 2", removed)
 	}
 	if _, err := os.Stat(broken); !os.IsNotExist(err) {
 		t.Fatalf("expected broken dir removed, stat err = %v", err)
+	}
+	if _, err := os.Stat(lockedIncomplete); !os.IsNotExist(err) {
+		t.Fatalf("expected locked incomplete dir removed, stat err = %v", err)
 	}
 	if _, err := os.Stat(healthy); err != nil {
 		t.Fatalf("expected healthy dir preserved, stat err = %v", err)

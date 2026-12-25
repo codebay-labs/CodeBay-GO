@@ -474,6 +474,7 @@ func (a *App) channelLeadSwitcher(ch channels.Channel) {
 	p := a.channelDockPalette()
 	ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 		ui.Text(t("默认主理人", "Default lead")).Style(s.FontSize(12), s.TextColor(p.Muted), s.NoShrink(true))
+		ui.Spacer()
 		label := t("无（仅 @ 触发）", "None (@ only)")
 		leadInk := p.Ink
 		if m, ok := ch.MemberByID(ch.LeadMemberID); ok {
@@ -483,7 +484,7 @@ func (a *App) channelLeadSwitcher(ch channels.Channel) {
 				leadInk = p.Muted
 			}
 		}
-		btn := ui.Row().Style(s.Height(toolButtonSize), s.Grow(1), s.MinWidth(0), s.Padding(0, 6), s.Gap(4), s.Align(s.Center), s.Radius(6), s.Justify(s.End), s.Hover(s.Background(p.Raised))).Label(t("切换主理人", "Change lead")).Tooltip(label)
+		btn := ui.Row().Style(s.Height(toolButtonSize), s.MinWidth(0), s.MaxWidth(s.Percent(65)), s.Padding(0, 6), s.Gap(4), s.Align(s.Center), s.Radius(6), s.Hover(s.Background(p.Raised))).Label(t("切换主理人", "Change lead")).Tooltip(label)
 		btn.Children(func() {
 			ui.Text(label).Style(s.FontSize(13), s.TextColor(leadInk), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
 			ui.Icon(Chrome("chevron-down")).Style(s.Width(12), s.Height(12), s.TextColor(p.Muted), s.NoShrink(true))
@@ -1255,26 +1256,45 @@ func (a *App) channelMemberDetails(ch channels.Channel, top channels.Topic, m ch
 	compactTitle := t("自动压缩上下文", "Auto-compact context")
 	curCompact := channels.NormalizeCompactPercent(m.CompactPercent)
 	compactDisplay := channelCompactPercentLabel(curCompact)
+	compactSubtitle := t("超过阈值后自动执行 /compact", "Auto-run /compact above threshold")
 	if m.BillionContext {
 		compactDisplay = t("由 billion-context 接管", "Managed by billion-context")
+		compactSubtitle = t("已由 billion-context 接管，自动停用 /compact", "Managed by billion-context; /compact is disabled")
 	}
-	compactRow := ui.Row().Key("ch-mem-detail-compact:"+m.ID).Label(compactTitle).Tooltip(compactDisplay).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))
-	compactRow.Children(func() {
+	ui.Row().Key("ch-mem-detail-compact:"+m.ID).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 			ui.Text(compactTitle).Style(s.FontSize(actionFont), s.FontWeight(500), s.TextColor(p.Ink))
-			ui.Text(t("超过阈值后自动执行 /compact", "Auto-run /compact above threshold")).
+			ui.Text(compactSubtitle).
 				Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.Width(s.Fill))
 		})
-		ui.Row().Style(s.Height(24), s.Padding(0, 8), s.Gap(4), s.Radius(6), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-			ui.Text(compactDisplay).Style(s.FontSize(actionFont), s.TextColor(p.Ink), s.SingleLine(true))
-			ui.Icon(Chrome("chevron-down")).Style(s.Width(12), s.Height(12), s.TextColor(p.Muted), s.NoShrink(true))
-		})
-	})
-	compactRow.PopoverMenuButton(func(menu *ui.Menu) {
-		for _, percent := range channelCompactPercentOptions {
-			pct := percent
-			menu.Item(channelCompactPercentLabel(pct)).Checked(curCompact == pct).OnClick(func() {
-				a.channelSetMemberCompactPercent(ch.ID, m, pct)
+		if m.BillionContext {
+			ui.Row().
+				Key("ch-mem-detail-compact-disabled:"+m.ID).
+				Label(compactTitle).
+				Tooltip(t("已开启超长上下文，自动压缩由 billion-context 接管，无法修改阈值", "Billion Context is enabled; auto-compaction threshold cannot be changed")).
+				Style(s.Height(24), s.Padding(0, 8), s.Radius(6), s.Background(p.Raised), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Align(s.Center), s.NoShrink(true)).
+				Children(func() {
+					ui.Text(compactDisplay).Style(s.FontSize(actionFont), s.TextColor(p.Muted), s.SingleLine(true))
+				})
+		} else {
+			compactBtn := ui.Row().
+				Key("ch-mem-detail-compact-btn:"+m.ID).
+				Label(compactTitle).
+				Tooltip(compactDisplay).
+				Style(s.Height(24), s.Padding(0, 8), s.Gap(4), s.Radius(6), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Align(s.Center), s.NoShrink(true), s.Hover(s.Background(p.Hover)))
+			compactBtn.Children(func() {
+				ui.Text(compactDisplay).Style(s.FontSize(actionFont), s.TextColor(p.Ink), s.SingleLine(true))
+				ui.Icon(Chrome("chevron-down")).Style(s.Width(12), s.Height(12), s.TextColor(p.Muted), s.NoShrink(true))
+			})
+			compactBtn.PopoverMenuButton(func(menu *ui.Menu) {
+				for _, percent := range channelCompactPercentOptions {
+					pct := percent
+					menu.Item(channelCompactPercentLabel(pct)).Checked(curCompact == pct).OnClick(func() {
+						a.channelSetMemberCompactPercent(ch.ID, m, pct)
+					})
+				}
+			}, ui.PopoverMenuButtonOptions{
+				Placement: ui.Placement{Side: ui.SideBottom, Align: s.End},
 			})
 		}
 	})

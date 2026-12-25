@@ -3,7 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"os"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -95,18 +95,44 @@ func (a *App) gitLog() (*gitlog.Reader, error) {
 	return &gitlog.Reader{Runner: r}, nil
 }
 
-// wbDiscoverRepos lists the checkouts under a project directory: itself when
-// it is one, else its immediate repo children — one folder, many projects,
-// each with its own git. Locally by stat, remotely by the server's git.repos.
+func (a *App) gitScanMaxDepth() int {
+	return gitread.NormalizeRepoScanDepth(settingsInt(a.settingsValues, gitread.DefaultRepoScanDepth, "git", "scanMaxDepth"))
+}
+
+func gitReposCacheKey(host, path string, maxDepth int, custom []string) string {
+	return fmt.Sprintf("%s:%s:d=%d:r=%s", host, path, maxDepth, strings.Join(custom, ","))
+}
+
+func gitReposRPCParams(directory string, maxDepth int, custom, ignore []string) map[string]any {
+	params := map[string]any{
+		"directory": directory,
+		"maxDepth":  maxDepth,
+	}
+	if len(custom) > 0 {
+		params["repos"] = custom
+	}
+	if len(ignore) > 0 {
+		params["ignore"] = ignore
+	}
+	return params
+}
+
+// wbDiscoverRepos lists the checkouts under a project directory: explicit
+// user-specified repos when configured, else itself when it is a checkout, or
+// nested checkouts up to git.scanMaxDepth (default 2). Locally via
+// gitread.DiscoverRepos, remotely by the server's git.repos.
 func (a *App) wbDiscoverRepos(ctx context.Context, project projects.Project) ([]projects.Project, error) {
+	maxDepth := a.gitScanMaxDepth()
+	ignore := settingsRuleList(a.settingsValues)
+	custom := project.GitRepos
 	if host := a.remoteRoots.hostFor(project.Path); host != "" {
 		// The cached list answers at once, so a reopened folder does not wait
 		// on a round trip; the live query below replaces it either way.
-		key := host + ":" + project.Path
+		key := gitReposCacheKey(host, project.Path, maxDepth, custom)
 		if raw, ok := a.remoteCache.Get("repos", key); ok {
 			var cached []projects.Project
 			if json.Unmarshal([]byte(raw), &cached) == nil && len(cached) > 0 {
-				go a.refreshRemoteRepos(host, project, key)
+				go a.refreshRemoteRepos(host, project, key, maxDepth, custom, ignore)
 				return cached, nil
 			}
 		}
@@ -115,44 +141,28 @@ func (a *App) wbDiscoverRepos(ctx context.Context, project projects.Project) ([]
 			return nil, err
 		}
 		var out struct {
-			Repos []struct {
-				Path string `json:"path"`
-				Name string `json:"name"`
-			} `json:"repos"`
+			Repos []gitread.DiscoveredRepo `json:"repos"`
 		}
-		if err := b.transport.rpc(ctx, "git.repos", map[string]any{"directory": project.Path}, &out); err != nil {
+		if err := b.transport.rpc(ctx, "git.repos", gitReposRPCParams(project.Path, maxDepth, custom, ignore), &out); err != nil {
 			return nil, err
 		}
 		list := make([]projects.Project, 0, len(out.Repos))
 		for _, r := range out.Repos {
 			list = append(list, projects.Project{ID: project.ID, Name: r.Name, Path: r.Path, Remote: host})
 		}
-		a.putRemoteRepos(host+":"+project.Path, list)
+		a.putRemoteRepos(key, list)
 		return list, nil
 	}
-	isRepo := func(dir string) bool {
-		_, err := os.Stat(filepath.Join(dir, ".git"))
-		return err == nil
-	}
-	if isRepo(project.Path) {
-		return []projects.Project{project}, nil
-	}
-	list := []projects.Project{}
-	// ponytail: one level deep, like openidea's workspace folder; a recursive
-	// scan is the upgrade if nested groups ever matter.
-	if kids, err := os.ReadDir(project.Path); err == nil {
-		for _, k := range kids {
-			if !k.IsDir() || strings.HasPrefix(k.Name(), ".") {
-				continue
-			}
-			child := filepath.Join(project.Path, k.Name())
-			if isRepo(child) {
-				list = append(list, projects.Project{ID: project.ID, Name: k.Name(), Path: child})
-			}
+	found := gitread.DiscoverRepos(project.Path, maxDepth, custom, ignore)
+	if len(found) == 0 {
+		if len(custom) > 0 {
+			return []projects.Project{}, nil
 		}
-	}
-	if len(list) == 0 {
 		return []projects.Project{project}, nil
+	}
+	list := make([]projects.Project, 0, len(found))
+	for _, r := range found {
+		list = append(list, projects.Project{ID: project.ID, Name: r.Name, Path: r.Path})
 	}
 	return list, nil
 }
@@ -170,7 +180,7 @@ func (a *App) putRemoteRepos(key string, list []projects.Project) {
 
 // refreshRemoteRepos rewrites the cache in the background after a cached
 // answer was used, so the next open is current.
-func (a *App) refreshRemoteRepos(host string, project projects.Project, key string) {
+func (a *App) refreshRemoteRepos(host string, project projects.Project, key string, maxDepth int, custom, ignore []string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	b, err := a.ensureRemoteBackend(host)
@@ -178,12 +188,9 @@ func (a *App) refreshRemoteRepos(host string, project projects.Project, key stri
 		return
 	}
 	var out struct {
-		Repos []struct {
-			Path string `json:"path"`
-			Name string `json:"name"`
-		} `json:"repos"`
+		Repos []gitread.DiscoveredRepo `json:"repos"`
 	}
-	if err := b.transport.rpc(ctx, "git.repos", map[string]any{"directory": project.Path}, &out); err != nil {
+	if err := b.transport.rpc(ctx, "git.repos", gitReposRPCParams(project.Path, maxDepth, custom, ignore), &out); err != nil {
 		return
 	}
 	list := make([]projects.Project, 0, len(out.Repos))

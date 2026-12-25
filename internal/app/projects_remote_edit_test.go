@@ -298,3 +298,33 @@ func TestProjectSettingsPathChangeResetsSessionsAndCaches(t *testing.T) {
 		t.Fatal("remoteCache sessions for unrelated project p10 was clobbered")
 	}
 }
+
+func TestLocalProjectSettingsSavesGitRepos(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CODEBAY_DATA_DIR", dir)
+	a := &App{
+		projectsStore: projects.Open(filepath.Join(dir, "projects.json")),
+		settingsStore: settings.Open(filepath.Join(dir, "settings.json")),
+		started:       true,
+		activeProject: "other",
+		panels:        map[string]*panelData{"loc": {loaded: true}},
+	}
+	p := projects.Project{ID: "loc", Name: "ws", Path: dir}
+	if err := a.projectsStore.Add(p); err != nil {
+		t.Fatal(err)
+	}
+	a.projectList = []projects.Project{p}
+
+	a.beginProjectSettings(p)
+	a.uiSt().setGitRepos = "backend/reminder\nfrontend/app\n"
+	if !a.commitProjectSettings() {
+		t.Fatalf("commitProjectSettings failed for local project: %s", a.err)
+	}
+	got, ok := a.project("loc")
+	if !ok || len(got.GitRepos) != 2 || got.GitRepos[0] != "backend/reminder" || got.GitRepos[1] != "frontend/app" {
+		t.Fatalf("local gitRepos not saved: %+v", got)
+	}
+	if _, exists := a.panels["loc"]; exists {
+		t.Fatal("expected cached panel cleared after gitRepos update")
+	}
+}

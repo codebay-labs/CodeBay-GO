@@ -653,6 +653,22 @@ func (a *App) wbScopeHeader() {
 						a.wbSetScope(sc.id)
 					})
 				}
+				if pr, ok := a.project(a.activeProject); ok {
+					ui.Box().Style(s.Height(1), s.Width(s.Fill), s.Background(p.Hairline))
+					sub := fmt.Sprintf(t("当前自动扫描最多 %d 层子目录", "Auto-scanning up to %d levels"), a.gitScanMaxDepth())
+					if len(pr.GitRepos) > 0 {
+						sub = fmt.Sprintf(t("当前项目已指定 %d 个仓库", "%d custom repos configured"), len(pr.GitRepos))
+					}
+					cfgRow := ui.Column().Style(s.Padding(5, 8), s.Gap(1), s.Radius(6), s.Hover(s.Background(p.Hover))).Label(t("指定 Git 仓库…", "Configure Git repos…"))
+					cfgRow.Children(func() {
+						ui.Text(t("指定 Git 仓库 / 扫描设置…", "Configure Git repos…")).Style(s.FontSize(11.5), s.FontWeight(s.Bold), s.TextColor(p.Brand))
+						ui.Text(sub).Style(s.FontSize(9.5), s.TextColor(p.Faint))
+					})
+					cfgRow.OnClick(func() {
+						st.scopeMenuOpen = false
+						a.beginProjectSettings(pr)
+					})
+				}
 			})
 		})
 	})

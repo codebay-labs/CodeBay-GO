@@ -14,6 +14,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+const biliRepoURL = "https://github.com/ranxianglei/billion-context"
+
 type biliHostState struct {
 	status     bilicontext.Status
 	loaded     bool
@@ -340,6 +342,14 @@ func (a *App) settingsBiliCard(writeErr *string) {
 				}
 				ui.Text(t("同时用于本机器安装 billion-context 与 npx 启动的 Agent。", "Used on this machine for installing billion-context and running npx-based agents.")).
 					Style(s.FontSize(10.5), s.TextColor(p.Faint), s.MaxLines(2))
+			})
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(p.Hairline))
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Text(t("超长上下文能力由开源项目 billion-context 提供（MIT + Attribution）", "Long-context folding is powered by billion-context (MIT + Attribution)")).
+					Style(s.FontSize(10.5), s.TextColor(p.Faint), s.Grow(1), s.MinWidth(0), s.MaxLines(2))
+				a.settingsSmallButton("GitHub ↗", "plain").Tooltip(biliRepoURL).OnClick(func() {
+					a.openExternal(biliRepoURL)
+				})
 			})
 		})
 	})

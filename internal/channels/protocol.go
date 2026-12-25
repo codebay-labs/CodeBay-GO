@@ -277,6 +277,16 @@ func buildTurnPrompt(ch Channel, topic Topic, self Member, delta []Message, stat
 		}
 
 		b.WriteString("\n[群内其他成员 / Channel Roster]\n")
+		enabledCount := 0
+		disabledCount := 0
+		for _, m := range ch.Members {
+			if m.Enabled {
+				enabledCount++
+			} else {
+				disabledCount++
+			}
+		}
+		fmt.Fprintf(&b, "- 当前频道共 %d 位成员（含你本人，已启用 %d / 已停用 %d）；以下为当前完整且唯一的成员名单，优先于历史消息或旧职责文案：\n", len(ch.Members), enabledCount, disabledCount)
 		otherCount := 0
 		for _, m := range ch.Members {
 			if m.ID == self.ID || !m.Enabled {
@@ -319,7 +329,10 @@ func buildTurnPrompt(ch Channel, topic Topic, self Member, delta []Message, stat
 		}
 		if len(disabledNames) > 0 {
 			fmt.Fprintf(&b, "- 已停用成员（请勿 @ 或分派任务，相关任务请改派给其他在岗成员）：%s\n", strings.Join(disabledNames, "、"))
+		} else {
+			b.WriteString("- 已停用成员：无。\n")
 		}
+		b.WriteString("- 任何在历史消息、旧对话或角色文案中出现过、但不在上述当前名单里的成员均已从频道删除（不再存在，并非停用），请勿再提及他们或声称他们处于停用状态。\n")
 
 		b.WriteString("\n[协作规则 / Handoff Rules]\n")
 		b.WriteString("1. 你正在一个跨端项目协作频道中工作，所有回复都会发到频道供用户和其他成员阅读。\n")

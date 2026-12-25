@@ -306,19 +306,22 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 	}
 	tt.Frame()
 	joined = strings.Join(tt.Texts(), " | ")
-	for _, want := range []string{"跨端联调群", "新增报表导出", "话题 (2)", "Dev", "@Dev", "@Mac", "vm121", "允许一次 ⌘↵", "等待权限审批 (2)"} {
+	for _, want := range []string{"跨端联调群", "新增报表导出", "修复登录超时", "Dev", "@Dev", "@Mac", "vm121", "允许一次 ⌘↵", "等待权限审批 (2)"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("Channels view missing %q; texts = %v", want, tt.Texts())
 		}
 	}
-	if err := tt.Click("话题 (2)"); err != nil {
+	if tt.HasText("话题 (2)") {
+		t.Fatalf("group/topics mutual tab switcher should be removed; texts = %v", tt.Texts())
+	}
+	if err := tt.Click("话题"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if !tt.HasText("修复登录超时") {
-		t.Fatalf("Topics view missing \"修复登录超时\"; texts = %v", tt.Texts())
+		t.Fatalf("Topics sidebar tab missing \"修复登录超时\"; texts = %v", tt.Texts())
 	}
-	if err := tt.Click("群消息"); err != nil {
+	if err := tt.Click("全部"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -1461,16 +1464,24 @@ func TestCustomTradeTopicRecencyAndDelete(tst *testing.T) {
 		tst.Fatal("a saved custom trade is not offered to the next member")
 	}
 
+	if _, err := state.channels.store.AppendMessage(channels.Message{
+		ChannelID: ch.ID, TopicID: ch.Topics[0].ID, SenderType: channels.SenderUser,
+		Text: "主群消息", Status: channels.MessageDone, CreatedAt: time.Now(),
+	}); err != nil {
+		tst.Fatal(err)
+	}
+	state.refreshChannelsCache(ch.ID, ch.Topics[0].ID)
+
 	state.switchMode(workspace.Channels)
 	tt := ui.NewTester(state.View, 1400, 860)
 	tt.Frame()
-	if err := tt.Click(t("话题 (1)", "Topics (1)")); err != nil {
-		tst.Fatalf("open topics tab: %v", err)
+	if err := tt.Click(t("话题", "Topics")); err != nil {
+		tst.Fatalf("open topics sidebar tab: %v", err)
 	}
 	tt.Frame()
 	recency := false
 	for _, s := range tt.Texts() {
-		if s == t("刚刚", "just now") {
+		if s == t("刚刚", "just now") || s == "0m" || s == feishuTimeLabel(other.UpdatedAt) {
 			recency = true
 		}
 	}
@@ -1857,15 +1868,16 @@ func TestChannelCompactPresentation(t *testing.T) {
 	if len(state.channels.expandedCodeBlocks) != 1 {
 		t.Fatalf("expanded code state not recorded: %v", state.channels.expandedCodeBlocks)
 	}
-	// In IM layout, "# <group>" appears in the center header and the right dock header.
+	// In IM layout, "# <group>" appears in the left sidebar open topic row, the
+	// center header, and the right dock header.
 	count := 0
 	for _, s := range tt.Texts() {
 		if s == "# "+ch.Name {
 			count++
 		}
 	}
-	if count != 2 {
-		t.Fatalf("channel name appeared %d times; expected center + dock headers (2)", count)
+	if count != 3 {
+		t.Fatalf("channel name appeared %d times; expected sidebar topic + center + dock headers (3)", count)
 	}
 	if !tt.HasText("主理") || !tt.HasText("已响应") {
 		t.Fatalf("quick @ chips must show lead/responded state; texts = %v", tt.Texts())

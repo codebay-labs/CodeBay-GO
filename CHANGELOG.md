@@ -1,5 +1,14 @@
 # 更新日志
 
+## 2.6.32
+
+- 修复 Claude Code 开启 `billion-context` 时被 `~/.claude/settings.json` 覆盖代理环境变量的问题（通过 ACP `_meta.claudeCode.options.settings.env` 注入），将 `api.deepseek.com` 加入默认 MITM 列表，并在 README 与「设置 → 关于 / Agents」补齐 `billion-context` 开源署名与仓库链接。
+- 修复群聊侧栏下拉菜单右对齐错位，开启 `billion-context` 后锁定并自动停用 `/compact` 压缩阈值配置。
+- 群聊协作协议明确区分已删除成员与已停用成员，避免模型误判已删除成员仍处于停用状态。
+- 升级飞书式群聊侧栏与话题体验：新增「话题」筛选页签，「全部」直接展示进行中话题并默认隐藏已完成话题；移除顶栏「群消息 | 话题」互切；话题图标按类型（需求 / Bug / 排查 / 常规）区分并移除文字角标；话题行新增类飞书 hover 快捷完成（`✓`）与重新打开按钮。
+- 修复从旧工作区状态恢复或切换项目时编辑器侧栏误入 Agent 会话列表的问题，并优化远端 `npx` 镜像源自动测速、损坏缓存清理与初始化超时（180s）。
+- Git 仓库扫描默认支持最多 2 层子目录（可在「设置 → 项目」配置 1–5 层），并在项目设置与 Git 工作台作用域菜单支持本地/远端项目手动指定 Git 仓库路径。
+
 ## 2.6.31
 
 - 新增机器级超长上下文引擎（`billion-context`）集成：在「设置 → Agents」按机器（本机 / 远端 SSH）检测与一键零 `sudo` 安装 Node.js ≥ 22 与 `billion-context`，支持 6 大 ACP 引擎（Claude / Codex / OpenCode / DeepSeek / Antigravity / OMP）无侵入路由、回环 HTTP provider（如本机 Magpie）重写与防双重压缩；群聊成员仅在对应机器安装就绪后可开启。

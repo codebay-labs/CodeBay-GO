@@ -6,8 +6,6 @@ package gitapi
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/codebay-labs/codebay-go/internal/gitread"
@@ -123,41 +121,25 @@ func (s *Service) Run(ctx context.Context, raw json.RawMessage) (any, error) {
 	return s.reader.Runner.Run(ctx, opts)
 }
 
-// Repos answers git.repos: the directory itself when it is a checkout, plus
-// its immediate children that are checkouts — one folder, many projects.
+type reposParams struct {
+	Directory string   `json:"directory"`
+	MaxDepth  int      `json:"maxDepth,omitempty"`
+	Repos     []string `json:"repos,omitempty"`
+	Ignore    []string `json:"ignore,omitempty"`
+}
+
+// Repos answers git.repos: explicit user-configured repositories when supplied,
+// else the directory itself when it is a checkout, or nested checkouts up to
+// maxDepth (default 2).
 func (s *Service) Repos(ctx context.Context, raw json.RawMessage) (any, error) {
-	var p directoryParams
+	var p reposParams
 	if err := decode(raw, &p); err != nil {
 		return nil, err
 	}
 	if p.Directory == "" {
 		return nil, protocol.Errorf(protocol.CodeInvalidParams, "directory is required")
 	}
-	isRepo := func(dir string) bool {
-		_, err := os.Stat(filepath.Join(dir, ".git"))
-		return err == nil
-	}
-	type repo struct {
-		Path string `json:"path"`
-		Name string `json:"name"`
-	}
-	repos := []repo{}
-	if isRepo(p.Directory) {
-		repos = append(repos, repo{Path: p.Directory, Name: filepath.Base(p.Directory)})
-	}
-	// ponytail: one level deep, like openidea's workspace folder; a recursive
-	// scan is the upgrade if nested groups ever matter.
-	if kids, err := os.ReadDir(p.Directory); err == nil {
-		for _, k := range kids {
-			if !k.IsDir() || strings.HasPrefix(k.Name(), ".") {
-				continue
-			}
-			child := filepath.Join(p.Directory, k.Name())
-			if isRepo(child) {
-				repos = append(repos, repo{Path: child, Name: k.Name()})
-			}
-		}
-	}
+	repos := gitread.DiscoverRepos(p.Directory, p.MaxDepth, p.Repos, p.Ignore)
 	return map[string]any{"repos": repos}, nil
 }
 

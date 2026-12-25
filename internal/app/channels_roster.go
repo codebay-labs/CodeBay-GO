@@ -85,6 +85,8 @@ func (a *App) channelRosterMenu(ch channels.Channel) {
 				a.triggerChannelRemoteAction(host)
 			}
 		})
+	}, ui.PopoverMenuButtonOptions{
+		Placement: ui.Placement{Side: ui.SideBottom, Align: s.End},
 	})
 }
 

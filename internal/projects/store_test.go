@@ -198,3 +198,32 @@ func TestSetSharing(t *testing.T) {
 		t.Fatalf("clear failed: %+v", got[0])
 	}
 }
+
+func TestSetGitRepos(t *testing.T) {
+	s := openStore(t)
+	p := makeProject("55555555-5555-5555-5555-555555555555", "ws")
+	if err := s.Add(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetGitRepos(p.ID, []string{" backend/a ", "frontend/b", "backend/a", ""}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || len(got[0].GitRepos) != 2 || got[0].GitRepos[0] != "backend/a" || got[0].GitRepos[1] != "frontend/b" {
+		t.Fatalf("gitRepos lost or not cleaned: %+v", got)
+	}
+	data, _ := os.ReadFile(s.Path())
+	if !strings.Contains(string(data), `"gitRepos"`) {
+		t.Fatalf("missing gitRepos key in:\n%s", data)
+	}
+	if err := s.SetGitRepos(p.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.Load()
+	if len(got[0].GitRepos) != 0 {
+		t.Fatalf("clearing gitRepos failed: %+v", got[0].GitRepos)
+	}
+}

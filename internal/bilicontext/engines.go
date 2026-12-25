@@ -19,9 +19,19 @@ const (
 	loopbackNoProxy            = "localhost,127.0.0.1,::1"
 )
 
+// PreparedAgent holds the rewritten process arguments, environment, optional
+// ACP session _meta overrides, and per-session cleanup callback.
+type PreparedAgent struct {
+	Argv        []string
+	Env         []string
+	SessionMeta map[string]any
+	Cleanup     func()
+}
+
 // PrepareAgent ensures Node >= 22, billion-context, and a live managed proxy
-// are running, then returns the rewritten argv, environment, and optional
-// per-session cleanup callback for agentKind.
+// are running, then returns the rewritten argv, environment, optional ACP
+// session _meta overrides, and optional per-session cleanup callback for
+// agentKind.
 func (m *Manager) PrepareAgent(
 	ctx context.Context,
 	sessionID string,
@@ -30,11 +40,10 @@ func (m *Manager) PrepareAgent(
 	argv []string,
 	baseEnv []string,
 	onProgress ProgressFn,
-) ([]string, []string, func(), error) {
-	_ = cwd
+) (PreparedAgent, error) {
 	rt, err := m.EnsureRunning(ctx, baseEnv, onProgress)
 	if err != nil {
-		return nil, nil, nil, err
+		return PreparedAgent{}, err
 	}
 	// Seed from the current process environment when baseEnv is empty (common on
 	// remote daemons) so HOME, PATH, USER, and credentials are never wiped.
@@ -44,28 +53,32 @@ func (m *Manager) PrepareAgent(
 	envMap["BILI_MCP_PROXY"] = rt.Origin
 
 	outArgv := append([]string(nil), argv...)
+	var sessionMeta map[string]any
 	var cleanup func()
 
 	switch launch.Kind(agentKind) {
 	case launch.Claude:
-		upstream := strings.TrimSpace(envMap["ANTHROPIC_BASE_URL"])
-		claudeSettings := m.readClaudeSettingsEnv()
+		// Claude Code applies env values from user/project/local settings.json
+		// after process env, so resolve the effective upstream in that same
+		// precedence order and inject overrides via _meta.claudeCode.options.settings.
+		claudeSettings := m.readClaudeSettingsEnv(cwd, strings.TrimSpace(envMap["CLAUDE_CONFIG_DIR"]))
+		upstream := strings.TrimSpace(claudeSettings["ANTHROPIC_BASE_URL"])
 		if upstream == "" {
-			upstream = strings.TrimSpace(claudeSettings["ANTHROPIC_BASE_URL"])
+			upstream = strings.TrimSpace(envMap["ANTHROPIC_BASE_URL"])
 		}
 		if upstream == "" {
 			upstream = defaultAnthropicUpstream
 		}
 		envMap["ANTHROPIC_BASE_URL"] = wrapBiliURL(rt.Origin, upstream, "")
 
-		useVertex := strings.TrimSpace(envMap["CLAUDE_CODE_USE_VERTEX"])
+		useVertex := strings.TrimSpace(claudeSettings["CLAUDE_CODE_USE_VERTEX"])
 		if useVertex == "" {
-			useVertex = strings.TrimSpace(claudeSettings["CLAUDE_CODE_USE_VERTEX"])
+			useVertex = strings.TrimSpace(envMap["CLAUDE_CODE_USE_VERTEX"])
 		}
 		if useVertex == "1" || strings.EqualFold(useVertex, "true") {
-			vertexUpstream := strings.TrimSpace(envMap["ANTHROPIC_VERTEX_BASE_URL"])
+			vertexUpstream := strings.TrimSpace(claudeSettings["ANTHROPIC_VERTEX_BASE_URL"])
 			if vertexUpstream == "" {
-				vertexUpstream = strings.TrimSpace(claudeSettings["ANTHROPIC_VERTEX_BASE_URL"])
+				vertexUpstream = strings.TrimSpace(envMap["ANTHROPIC_VERTEX_BASE_URL"])
 			}
 			if vertexUpstream != "" {
 				envMap["ANTHROPIC_VERTEX_BASE_URL"] = wrapBiliURL(rt.Origin, vertexUpstream, "anthropic")
@@ -77,6 +90,27 @@ func (m *Manager) PrepareAgent(
 		envMap["BILI_NATIVE_CLAUDE"] = "0"
 		mergeLoopbackNoProxy(envMap)
 
+		claudeEnv := map[string]string{
+			"ANTHROPIC_BASE_URL":               envMap["ANTHROPIC_BASE_URL"],
+			"DISABLE_AUTO_COMPACT":             "1",
+			"CLAUDE_CODE_GATEWAY_HINT_HEADERS": "1",
+			"BILI_NATIVE_CLAUDE":               "0",
+			"NO_PROXY":                         envMap["NO_PROXY"],
+			"no_proxy":                         envMap["no_proxy"],
+		}
+		if v := envMap["ANTHROPIC_VERTEX_BASE_URL"]; v != "" {
+			claudeEnv["ANTHROPIC_VERTEX_BASE_URL"] = v
+		}
+		sessionMeta = map[string]any{
+			"claudeCode": map[string]any{
+				"options": map[string]any{
+					"settings": map[string]any{
+						"env": claudeEnv,
+					},
+				},
+			},
+		}
+
 	case launch.Codex:
 		applyProxyMITMEnv(envMap, rt)
 		mergeLoopbackNoProxy(envMap)
@@ -87,7 +121,7 @@ func (m *Manager) PrepareAgent(
 		mergeLoopbackNoProxy(envMap)
 		overlayPath, err := m.writeOpenCodeOverlay(sessionID, rt.Origin)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("prepare opencode overlay: %w", err)
+			return PreparedAgent{}, fmt.Errorf("prepare opencode overlay: %w", err)
 		}
 		envMap["OPENCODE_CONFIG"] = overlayPath
 		cleanup = func() { _ = os.Remove(overlayPath) }
@@ -98,7 +132,7 @@ func (m *Manager) PrepareAgent(
 		mergeLoopbackNoProxy(envMap)
 		patchPath, err := m.writeDSHOverlayPatch(sessionID, rt.Origin, outArgv, envMap["DSH_HOME"])
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("prepare dsh overlay patch: %w", err)
+			return PreparedAgent{}, fmt.Errorf("prepare dsh overlay patch: %w", err)
 		}
 		if !argvHasPatch(outArgv, patchPath) {
 			outArgv = append(outArgv, "--patch", patchPath)
@@ -124,7 +158,12 @@ func (m *Manager) PrepareAgent(
 		mergeLoopbackNoProxy(envMap)
 	}
 
-	return outArgv, mapToEnv(envMap, order), cleanup, nil
+	return PreparedAgent{
+		Argv:        outArgv,
+		Env:         mapToEnv(envMap, order),
+		SessionMeta: sessionMeta,
+		Cleanup:     cleanup,
+	}, nil
 }
 
 func applyProxyMITMEnv(envMap map[string]string, rt RuntimeInfo) {
@@ -195,23 +234,33 @@ func wrapBiliURL(origin, upstream, protocol string) string {
 	return base + clean
 }
 
-func (m *Manager) readClaudeSettingsEnv() map[string]string {
-	home := m.userHome()
-	if home == "" {
-		return nil
+func (m *Manager) readClaudeSettingsEnv(cwd, claudeConfigDir string) map[string]string {
+	var paths []string
+	if claudeConfigDir != "" {
+		paths = append(paths, filepath.Join(claudeConfigDir, "settings.json"))
+	} else if home := m.userHome(); home != "" {
+		paths = append(paths, filepath.Join(home, ".claude", "settings.json"))
 	}
-	doc, err := readJSONMap(filepath.Join(home, ".claude", "settings.json"))
-	if err != nil {
-		return nil
+	if cwd != "" {
+		paths = append(paths,
+			filepath.Join(cwd, ".claude", "settings.json"),
+			filepath.Join(cwd, ".claude", "settings.local.json"),
+		)
 	}
-	envObj, ok := doc["env"].(map[string]any)
-	if !ok {
-		return nil
-	}
-	out := make(map[string]string, len(envObj))
-	for k, v := range envObj {
-		if s, ok := v.(string); ok {
-			out[k] = s
+	out := map[string]string{}
+	for _, p := range paths {
+		doc, err := readJSONMap(p)
+		if err != nil {
+			continue
+		}
+		envObj, ok := doc["env"].(map[string]any)
+		if !ok {
+			continue
+		}
+		for k, v := range envObj {
+			if s, ok := v.(string); ok {
+				out[k] = s
+			}
 		}
 	}
 	return out

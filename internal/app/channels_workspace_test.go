@@ -488,9 +488,27 @@ func TestChannelContextUsageAndThreshold(tst *testing.T) {
 	if !tt.HasText(t("由 billion-context 接管", "Managed by billion-context")) {
 		tst.Fatalf("expected auto-compact row to show managed label when BillionContext is enabled; texts = %v", tt.Texts())
 	}
+	// Clicking the disabled auto-compact pill must not open the dropdown menu.
+	click(t("自动压缩上下文", "Auto-compact context"))
+	if tt.HasText(t("超过 80%", "Above 80%")) {
+		tst.Fatalf("auto-compact menu should not open when BillionContext is enabled; texts = %v", tt.Texts())
+	}
+	// Backend setter must also refuse changing CompactPercent while BillionContext is enabled.
+	a.channelSetMemberCompactPercent(ch.ID, saved, 80)
+	if saved, err = a.channels.store.GetMember(mac.ID); err != nil || saved.CompactPercent != 75 {
+		tst.Fatalf("CompactPercent should stay 75 when BillionContext is enabled: %+v err=%v", saved, err)
+	}
 	a.openEditMemberModal(saved)
+	tt.Frame()
 	if !a.channels.memModalBillionContext {
 		tst.Fatal("edit modal did not load BillionContext=true")
+	}
+	if !tt.HasText(t("由 billion-context 接管", "Managed by billion-context")) {
+		tst.Fatalf("edit modal should show managed label when BillionContext is enabled; texts = %v", tt.Texts())
+	}
+	click(t("自动压缩上下文", "Auto-compact context"))
+	if tt.HasText(t("超过 80%", "Above 80%")) {
+		tst.Fatalf("edit modal auto-compact menu should not open when BillionContext is enabled; texts = %v", tt.Texts())
 	}
 	a.channels.memModalBillionContext = false
 	if !a.commitMemberModal() {

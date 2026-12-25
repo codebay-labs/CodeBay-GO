@@ -3,6 +3,8 @@ package app
 import (
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
 	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
@@ -111,5 +113,22 @@ func TestProjectSwitchDropsAnotherProjectsPatch(t *testing.T) {
 	a.restoreWorkspace("p")
 	if a.diffTitle != "" || a.diffPending || a.diffStage != nil {
 		t.Fatalf("the patch survived the switch: %q pending=%v", a.diffTitle, a.diffPending)
+	}
+}
+
+func TestRestoreLegacyAgentModeMigratesToCodeAndShowsFiles(tst *testing.T) {
+	root, project := dockTestRepo(tst)
+	a := dockTestApp(tst, project, root)
+	a.workspaces = map[string]workspace.State{
+		project.ID: {Mode: workspace.Agent},
+	}
+	a.restoreWorkspace(project.ID)
+	if a.mode() != workspace.Code {
+		tst.Fatalf("expected legacy workspace.Agent to migrate to Code, got %v", a.mode())
+	}
+	tt := ui.NewTester(a.drawer, 260, 640)
+	tt.Frame()
+	if !tt.HasText(t("搜索文件", "Search files")) || tt.HasText(t("Agent 会话", "Agent sessions")) {
+		tst.Fatalf("expected file sidebar in Code mode; texts = %v", tt.Texts())
 	}
 }

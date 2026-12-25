@@ -17,6 +17,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/ai"
 	"github.com/codebay-labs/codebay-go/internal/completion"
+	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/proxyconfig"
 	"github.com/codebay-labs/codebay-go/internal/updateproxy"
@@ -171,6 +172,17 @@ func (a *App) settingsGeneralPage(writeErr *string) {
 				}
 			})
 		}
+	})
+
+	a.settingsSection(t("关于与致谢", "About & Acknowledgements"), "", func() {
+		a.settingsRow("billion-context",
+			t("CodeBay Go 使用了开源项目 billion-context 提供超长上下文增量折叠能力（MIT + 产品出处署名条款）",
+				"CodeBay Go uses billion-context for incremental long-context folding (MIT + Attribution)"),
+			func() {
+				a.settingsSmallButton(t("访问仓库 ↗", "Repository ↗"), "plain").Tooltip(biliRepoURL).OnClick(func() {
+					a.openExternal(biliRepoURL)
+				})
+			})
 	})
 }
 
@@ -703,6 +715,10 @@ func (a *App) settingsProjectsPage(writeErr *string) {
 				})
 			})
 		a.settingsIgnoreRulesField(writeErr)
+		a.settingsIntStepper(t("Git 仓库扫描深度", "Git Repo Scan Depth"),
+			t("自动发现子仓库时的最大目录层级（默认 2 层）", "Max folder depth when auto-discovering Git repositories (default 2)"),
+			[]string{"git", "scanMaxDepth"}, gitread.DefaultRepoScanDepth,
+			gitread.MinRepoScanDepth, gitread.MaxRepoScanDepth, 1, t(" 层", " levels"), writeErr)
 	})
 
 	a.settingsSection(t("远程 SSH", "Remote SSH"), "", func() {

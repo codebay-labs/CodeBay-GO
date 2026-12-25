@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func buildFakeNodeTarGz(t *testing.T, version string) []byte {
@@ -168,11 +169,11 @@ func TestPrepareAgentAllSixEngines(t *testing.T) {
 	}`), 0o644)
 
 	// 1. Claude
-	_, env, _, err := mgr.PrepareAgent(context.Background(), "chan:1", "claudeCode", base, []string{"npx", "-y", "claude-acp"}, []string{"NO_PROXY=corp.local", "HOME=" + home}, nil)
+	prep, err := mgr.PrepareAgent(context.Background(), "chan:1", "claudeCode", base, []string{"npx", "-y", "claude-acp"}, []string{"NO_PROXY=corp.local", "HOME=" + home}, nil)
 	if err != nil {
 		t.Fatalf("claude PrepareAgent: %v", err)
 	}
-	em, _ := envToMap(env)
+	em, _ := envToMap(prep.Env)
 	if want := health.URL + "/bili/https://custom.anthropic.example"; em["ANTHROPIC_BASE_URL"] != want {
 		t.Fatalf("claude ANTHROPIC_BASE_URL = %q, want %q", em["ANTHROPIC_BASE_URL"], want)
 	}
@@ -188,23 +189,48 @@ func TestPrepareAgentAllSixEngines(t *testing.T) {
 	if !strings.HasPrefix(em["PATH"], filepath.Dir(nodeBin)) {
 		t.Fatalf("PATH did not prepend managed node dir: %q", em["PATH"])
 	}
+	ccMeta, ok := prep.SessionMeta["claudeCode"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected claudeCode _meta, got %#v", prep.SessionMeta)
+	}
+	ccOpts := ccMeta["options"].(map[string]any)
+	ccSettings := ccOpts["settings"].(map[string]any)
+	ccEnv := ccSettings["env"].(map[string]string)
+	if want := health.URL + "/bili/https://custom.anthropic.example"; ccEnv["ANTHROPIC_BASE_URL"] != want {
+		t.Fatalf("claude _meta ANTHROPIC_BASE_URL = %q, want %q", ccEnv["ANTHROPIC_BASE_URL"], want)
+	}
+	if want := health.URL + "/bili/anthropic/https://vertex.example"; ccEnv["ANTHROPIC_VERTEX_BASE_URL"] != want {
+		t.Fatalf("claude _meta ANTHROPIC_VERTEX_BASE_URL = %q, want %q", ccEnv["ANTHROPIC_VERTEX_BASE_URL"], want)
+	}
+	if ccEnv["DISABLE_AUTO_COMPACT"] != "1" || ccEnv["CLAUDE_CODE_GATEWAY_HINT_HEADERS"] != "1" || ccEnv["BILI_NATIVE_CLAUDE"] != "0" {
+		t.Fatalf("unexpected claude _meta flags: %+v", ccEnv)
+	}
+	if ccEnv["NO_PROXY"] != em["NO_PROXY"] || ccEnv["no_proxy"] != em["no_proxy"] {
+		t.Fatalf("claude _meta NO_PROXY mismatch: %+v vs %+v", ccEnv, em)
+	}
 
 	// 2. Codex
-	_, env, _, err = mgr.PrepareAgent(context.Background(), "chan:2", "codex", base, []string{"npx", "-y", "codex-acp"}, nil, nil)
+	prep, err = mgr.PrepareAgent(context.Background(), "chan:2", "codex", base, []string{"npx", "-y", "codex-acp"}, nil, nil)
 	if err != nil {
 		t.Fatalf("codex PrepareAgent: %v", err)
 	}
-	em, _ = envToMap(env)
+	if prep.SessionMeta != nil {
+		t.Fatalf("codex SessionMeta should be nil, got %#v", prep.SessionMeta)
+	}
+	em, _ = envToMap(prep.Env)
 	if em["HTTPS_PROXY"] != health.URL || em["SSL_CERT_FILE"] != combinedCA || em["NODE_EXTRA_CA_CERTS"] != rootCA || em["HOME"] == "" {
 		t.Fatalf("unexpected codex env: HTTPS_PROXY=%q SSL=%q CA=%q HOME=%q", em["HTTPS_PROXY"], em["SSL_CERT_FILE"], em["NODE_EXTRA_CA_CERTS"], em["HOME"])
 	}
 
 	// 3. OpenCode
-	_, env, cleanup, err := mgr.PrepareAgent(context.Background(), "chan:3/a", "openCode", base, []string{"opencode", "acp"}, []string{"HOME=" + home}, nil)
+	prep, err = mgr.PrepareAgent(context.Background(), "chan:3/a", "openCode", base, []string{"opencode", "acp"}, []string{"HOME=" + home}, nil)
 	if err != nil {
 		t.Fatalf("openCode PrepareAgent: %v", err)
 	}
-	em, _ = envToMap(env)
+	if prep.SessionMeta != nil {
+		t.Fatalf("openCode SessionMeta should be nil, got %#v", prep.SessionMeta)
+	}
+	em, _ = envToMap(prep.Env)
 	if em["HTTPS_PROXY"] != health.URL || em["BILI_NATIVE_OPENCODE"] != "0" || em["OPENCODE_CONFIG"] == "" {
 		t.Fatalf("unexpected opencode env: %+v", em)
 	}
@@ -227,7 +253,7 @@ func TestPrepareAgentAllSixEngines(t *testing.T) {
 	if remoteURL != "https://api.example.com/v1" {
 		t.Fatalf("opencode https baseURL should stay untouched, got %q", remoteURL)
 	}
-	cleanup()
+	prep.Cleanup()
 	if isRegularFile(em["OPENCODE_CONFIG"]) {
 		t.Fatal("cleanup did not remove opencode overlay")
 	}
@@ -250,11 +276,15 @@ func TestPrepareAgentAllSixEngines(t *testing.T) {
   config:
     provider: magpie
 `), 0o644)
-	argv, env, dshCleanup, err := mgr.PrepareAgent(context.Background(), "chan:4", "deepSeek", base, []string{"dsh", "--profile", "acp"}, []string{"HOME=" + home}, nil)
+	prep, err = mgr.PrepareAgent(context.Background(), "chan:4", "deepSeek", base, []string{"dsh", "--profile", "acp"}, []string{"HOME=" + home}, nil)
 	if err != nil {
 		t.Fatalf("deepseek PrepareAgent: %v", err)
 	}
-	em, _ = envToMap(env)
+	if prep.SessionMeta != nil {
+		t.Fatalf("deepseek SessionMeta should be nil, got %#v", prep.SessionMeta)
+	}
+	argv := prep.Argv
+	em, _ = envToMap(prep.Env)
 	if em["HTTPS_PROXY"] != health.URL || em["BILI_NATIVE_DSH"] != "0" {
 		t.Fatalf("unexpected deepseek env: %+v", em)
 	}
@@ -267,20 +297,23 @@ func TestPrepareAgentAllSixEngines(t *testing.T) {
 	if !strings.Contains(patchStr, "compaction-basic") || !strings.Contains(patchStr, "auto: false") || !strings.Contains(patchStr, wantMagpie) || strings.Contains(patchStr, "xiaoduo") {
 		t.Fatalf("unexpected dsh patch content:\n%s", patchStr)
 	}
-	if dshCleanup == nil {
+	if prep.Cleanup == nil {
 		t.Fatal("expected cleanup callback for dsh overlay patch")
 	}
-	dshCleanup()
+	prep.Cleanup()
 	if isRegularFile(argv[4]) {
 		t.Fatal("cleanup did not remove dsh overlay patch")
 	}
 
 	// 5. Antigravity
-	_, env, _, err = mgr.PrepareAgent(context.Background(), "chan:5", "antigravity", base, []string{"agy", "acp"}, []string{"HOME=" + home}, nil)
+	prep, err = mgr.PrepareAgent(context.Background(), "chan:5", "antigravity", base, []string{"agy", "acp"}, []string{"HOME=" + home}, nil)
 	if err != nil {
 		t.Fatalf("antigravity PrepareAgent: %v", err)
 	}
-	em, _ = envToMap(env)
+	if prep.SessionMeta != nil {
+		t.Fatalf("antigravity SessionMeta should be nil, got %#v", prep.SessionMeta)
+	}
+	em, _ = envToMap(prep.Env)
 	if want := health.URL + "/bili/" + defaultAntigravityUpstream; em["CLOUD_CODE_URL"] != want {
 		t.Fatalf("antigravity CLOUD_CODE_URL = %q, want %q", em["CLOUD_CODE_URL"], want)
 	}
@@ -289,11 +322,14 @@ func TestPrepareAgentAllSixEngines(t *testing.T) {
 	}
 
 	// 6. OMP
-	_, env, _, err = mgr.PrepareAgent(context.Background(), "chan:6", "omp", base, []string{"omp", "acp"}, []string{"HOME=" + home}, nil)
+	prep, err = mgr.PrepareAgent(context.Background(), "chan:6", "omp", base, []string{"omp", "acp"}, []string{"HOME=" + home}, nil)
 	if err != nil {
 		t.Fatalf("omp PrepareAgent: %v", err)
 	}
-	em, _ = envToMap(env)
+	if prep.SessionMeta != nil {
+		t.Fatalf("omp SessionMeta should be nil, got %#v", prep.SessionMeta)
+	}
+	em, _ = envToMap(prep.Env)
 	if em["HTTPS_PROXY"] != health.URL || em["SSL_CERT_FILE"] != combinedCA || em["BILI_NATIVE_OMP"] != "0" || em["BILI_NATIVE_PI"] != "0" {
 		t.Fatalf("unexpected omp env: %+v", em)
 	}
@@ -467,5 +503,114 @@ func TestMirrorConfigAndFastestProbe(t *testing.T) {
 	defer good.Close()
 	if winner := pickFastestMirror(context.Background(), good.Client(), bad.URL, good.URL); winner != 1 {
 		t.Fatalf("expected healthy mirror index 1 to win, got %d", winner)
+	}
+}
+
+func TestResolveNPMRegistryForMirrorAutoCachesChinaWinner(t *testing.T) {
+	prevClient := autoNPMClient
+	prevProbes := autoNPMProbeURL
+	defer func() {
+		autoNPMClient = prevClient
+		autoNPMProbeURL = prevProbes
+		autoNPMMu.Lock()
+		autoNPMRegistry = ""
+		autoNPMExpires = time.Time{}
+		autoNPMMu.Unlock()
+	}()
+
+	var officialHits, cnHits atomic.Int32
+	official := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		officialHits.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer official.Close()
+	cn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cnHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer cn.Close()
+
+	autoNPMMu.Lock()
+	autoNPMRegistry = ""
+	autoNPMExpires = time.Time{}
+	autoNPMMu.Unlock()
+	autoNPMClient = cn.Client()
+	autoNPMProbeURL = [2]string{official.URL, cn.URL}
+
+	if got := ResolveNPMRegistryForMirror(context.Background(), MirrorConfig{Mode: MirrorAuto}); got != DefaultChinaNPMReg {
+		t.Fatalf("expected DefaultChinaNPMReg when CN probe wins, got %q", got)
+	}
+	hitsAfterFirst := cnHits.Load()
+	if got := ResolveNPMRegistryForMirror(context.Background(), MirrorConfig{Mode: MirrorAuto}); got != DefaultChinaNPMReg {
+		t.Fatalf("expected cached DefaultChinaNPMReg, got %q", got)
+	}
+	if cnHits.Load() != hitsAfterFirst {
+		t.Fatalf("expected cached lookup without re-probing: before=%d after=%d", hitsAfterFirst, cnHits.Load())
+	}
+}
+
+func TestClaudeSettingsPrecedenceAndDefaultMITMDomains(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fake node script")
+	}
+	base := t.TempDir()
+	home := t.TempDir()
+	cwd := t.TempDir()
+	mgr := NewManager(base)
+	mgr.homeDirFn = func() (string, error) { return home, nil }
+
+	foundDeepSeek := false
+	for _, d := range mgr.discoverMITMDomains() {
+		if d == "api.deepseek.com" {
+			foundDeepSeek = true
+			break
+		}
+	}
+	if !foundDeepSeek {
+		t.Fatalf("expected api.deepseek.com in default MITM domains, got %v", mgr.discoverMITMDomains())
+	}
+
+	nodeBin := managedNodePath(mgr.nodeDir(), runtime.GOOS)
+	_ = os.MkdirAll(filepath.Dir(nodeBin), 0o755)
+	_ = os.WriteFile(nodeBin, []byte("#!/bin/sh\necho v22.14.0\n"), 0o755)
+	_ = os.WriteFile(managedNPMPath(mgr.nodeDir(), runtime.GOOS), []byte("#!/bin/sh\nexit 0\n"), 0o755)
+	_, entryJS := managedBiliEntry(mgr.npmDir(), runtime.GOOS)
+	_ = os.MkdirAll(filepath.Dir(entryJS), 0o755)
+	_ = os.WriteFile(entryJS, []byte("// fake bili\n"), 0o644)
+
+	ca := filepath.Join(base, "ca.pem")
+	_ = os.WriteFile(ca, []byte("CA"), 0o644)
+	health := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer health.Close()
+	mgr.ensureCAFn = func(context.Context, RuntimeInfo, []string) (string, string, error) { return ca, ca, nil }
+	mgr.startProxyFn = func(context.Context, RuntimeInfo, []string) (string, int, func(), error) {
+		return health.URL, 18997, func() {}, nil
+	}
+
+	// User settings, project settings, project local settings, and process env all differ.
+	// Precedence: settings.local.json > project settings.json > user settings.json > process env.
+	_ = os.MkdirAll(filepath.Join(home, ".claude"), 0o755)
+	_ = os.WriteFile(filepath.Join(home, ".claude", "settings.json"), []byte(`{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:3425"}}`), 0o644)
+	_ = os.MkdirAll(filepath.Join(cwd, ".claude"), 0o755)
+	_ = os.WriteFile(filepath.Join(cwd, ".claude", "settings.json"), []byte(`{"env":{"ANTHROPIC_BASE_URL":"https://project.example"}}`), 0o644)
+	_ = os.WriteFile(filepath.Join(cwd, ".claude", "settings.local.json"), []byte(`{"env":{"ANTHROPIC_BASE_URL":"https://local.example"}}`), 0o644)
+
+	prep, err := mgr.PrepareAgent(context.Background(), "chan:prec", "claudeCode", cwd, []string{"npx", "-y", "claude-acp"}, []string{
+		"HOME=" + home,
+		"ANTHROPIC_BASE_URL=https://proc.example",
+	}, nil)
+	if err != nil {
+		t.Fatalf("PrepareAgent: %v", err)
+	}
+	want := health.URL + "/bili/https://local.example"
+	em, _ := envToMap(prep.Env)
+	if em["ANTHROPIC_BASE_URL"] != want {
+		t.Fatalf("env ANTHROPIC_BASE_URL = %q, want %q", em["ANTHROPIC_BASE_URL"], want)
+	}
+	ccEnv := prep.SessionMeta["claudeCode"].(map[string]any)["options"].(map[string]any)["settings"].(map[string]any)["env"].(map[string]string)
+	if ccEnv["ANTHROPIC_BASE_URL"] != want {
+		t.Fatalf("sessionMeta ANTHROPIC_BASE_URL = %q, want %q", ccEnv["ANTHROPIC_BASE_URL"], want)
 	}
 }

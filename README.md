@@ -169,6 +169,10 @@ make build
 - [ACP 交互设计](docs/acp-interaction-design.md)
 - [GitHub Releases](https://github.com/codebay-labs/CodeBay-GO/releases)
 
+## 致谢
+
+CodeBay Go 的超长上下文增量折叠能力使用了开源项目 [billion-context](https://github.com/ranxianglei/billion-context)（MIT License + 产品出处署名附加条款）：`https://github.com/ranxianglei/billion-context`。
+
 ---
 
 <p align="center">如果 CodeBay Go 让你的 Agent 工作流更顺手，欢迎 Star 支持。</p>

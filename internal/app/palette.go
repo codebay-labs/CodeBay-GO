@@ -68,13 +68,14 @@ type uiState struct {
 	projectGuideOpen                                       bool
 	machineHost, machineDraft, machineError, machineSearch string
 	machineOpen, machineProject                            bool
-	// Project settings dialog: name, SSH destination, path and sharing.
-	settingsID string
-	setName    string
-	setHost    string
-	setPath    string
-	setShared  bool
-	setMirror  string
+	// Project settings dialog: name, SSH destination, path, sharing and custom Git repos.
+	settingsID  string
+	setName     string
+	setHost     string
+	setPath     string
+	setShared   bool
+	setMirror   string
+	setGitRepos string
 }
 
 // uiSt returns the shared overlay state, creating it on first use.

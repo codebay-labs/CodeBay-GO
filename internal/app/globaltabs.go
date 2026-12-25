@@ -106,7 +106,7 @@ func (a *App) globalTabStripKey() string {
 		fmt.Fprintf(&b, "%p;", tab)
 	}
 	if ch := a.channels; ch != nil {
-		fmt.Fprintf(&b, "ch:%d:%s:%s:%t:%s:%s", ch.revision, ch.activeID, ch.activeTopicID, ch.findOpen, ch.groupViewTab[ch.activeID], ch.threadTopicID)
+		fmt.Fprintf(&b, "ch:%d:%s:%s:%t:%s", ch.revision, ch.activeID, ch.activeTopicID, ch.findOpen, ch.threadTopicID)
 	}
 	return b.String()
 }

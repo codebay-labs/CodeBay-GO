@@ -156,12 +156,14 @@ type SessionRef struct {
 type sessionParams struct {
 	Cwd        string           `json:"cwd"`
 	McpServers []map[string]any `json:"mcpServers"`
+	Meta       map[string]any   `json:"_meta,omitempty"`
 }
 
 type loadSessionParams struct {
 	SessionID  string           `json:"sessionId"`
 	Cwd        string           `json:"cwd"`
 	McpServers []map[string]any `json:"mcpServers"`
+	Meta       map[string]any   `json:"_meta,omitempty"`
 }
 
 type promptParams struct {
@@ -530,11 +532,21 @@ func (c *Client) Initialize(ctx context.Context, version string) (InitializeResu
 // NewSession opens a conversation in dir, with the MCP servers the agent gets,
 // and reports the settings and modes the session starts with.
 func (c *Client) NewSession(ctx context.Context, dir string, mcp []map[string]any) (SessionInfo, error) {
+	return c.NewSessionWithMeta(ctx, dir, mcp, nil)
+}
+
+// NewSessionWithMeta opens a conversation in dir with optional ACP _meta
+// parameters attached to session/new.
+func (c *Client) NewSessionWithMeta(ctx context.Context, dir string, mcp []map[string]any, meta map[string]any) (SessionInfo, error) {
 	var out rawSessionResult
 	if mcp == nil {
 		mcp = []map[string]any{}
 	}
-	if err := c.Call(ctx, "session/new", sessionParams{Cwd: dir, McpServers: mcp}, &out); err != nil {
+	params := sessionParams{Cwd: dir, McpServers: mcp}
+	if len(meta) > 0 {
+		params.Meta = meta
+	}
+	if err := c.Call(ctx, "session/new", params, &out); err != nil {
 		return SessionInfo{}, err
 	}
 	if out.SessionID == "" {
@@ -546,6 +558,12 @@ func (c *Client) NewSession(ctx context.Context, dir string, mcp []map[string]an
 // LoadSession reopens a saved conversation, through session/load or the
 // session/resume the agent advertised instead.
 func (c *Client) LoadSession(ctx context.Context, id, dir string, mcp []map[string]any, caps AgentCapabilities) (SessionInfo, error) {
+	return c.LoadSessionWithMeta(ctx, id, dir, mcp, caps, nil)
+}
+
+// LoadSessionWithMeta reopens a saved conversation with optional ACP _meta
+// parameters attached to session/load or session/resume.
+func (c *Client) LoadSessionWithMeta(ctx context.Context, id, dir string, mcp []map[string]any, caps AgentCapabilities, meta map[string]any) (SessionInfo, error) {
 	if mcp == nil {
 		mcp = []map[string]any{}
 	}
@@ -553,8 +571,12 @@ func (c *Client) LoadSession(ctx context.Context, id, dir string, mcp []map[stri
 	if caps.ResumeInsteadOfLoad() {
 		method = "session/resume"
 	}
+	params := loadSessionParams{SessionID: id, Cwd: dir, McpServers: mcp}
+	if len(meta) > 0 {
+		params.Meta = meta
+	}
 	var out rawSessionResult
-	if err := c.Call(ctx, method, loadSessionParams{SessionID: id, Cwd: dir, McpServers: mcp}, &out); err != nil {
+	if err := c.Call(ctx, method, params, &out); err != nil {
 		return SessionInfo{}, err
 	}
 	info := out.info()

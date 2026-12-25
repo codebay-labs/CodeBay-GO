@@ -33,6 +33,10 @@ type Project struct {
 	// switching sharing off, so turning it back on restores the choice.
 	LocalMirror string `json:"localMirror,omitempty"`
 	Shared      bool   `json:"shared,omitempty"`
+	// GitRepos holds optional user-specified Git repository paths (relative to
+	// Path or absolute). When non-empty, Git discovery uses these instead of
+	// scanning subdirectories.
+	GitRepos []string `json:"gitRepos,omitempty"`
 }
 
 // Store reads and writes one projects.json. Every mutation is a read-modify-write
@@ -140,6 +144,22 @@ func (s *Store) SetSharing(id string, shared bool, localMirror string) error {
 	})
 }
 
+// SetGitRepos replaces a project's explicit Git repository list. Passing an
+// empty slice clears it and restores automatic directory scanning.
+func (s *Store) SetGitRepos(id string, repos []string) error {
+	cleaned := make([]string, 0, len(repos))
+	seen := map[string]bool{}
+	for _, r := range repos {
+		r = strings.TrimSpace(r)
+		if r == "" || seen[r] {
+			continue
+		}
+		seen[r] = true
+		cleaned = append(cleaned, r)
+	}
+	return s.update(id, func(p *Project) { p.GitRepos = cleaned })
+}
+
 // SetRemote repoints a project at another SSH destination; the old server's
 // daemon keeps its sessions, exactly like a removed project.
 func (s *Store) SetRemote(id, remote string) error {
@@ -208,6 +228,9 @@ func (s *Store) saveLocked(list []Project) error {
 		}
 		if p.Shared {
 			row["shared"] = true
+		}
+		if len(p.GitRepos) > 0 {
+			row["gitRepos"] = p.GitRepos
 		}
 		rows = append(rows, row)
 	}

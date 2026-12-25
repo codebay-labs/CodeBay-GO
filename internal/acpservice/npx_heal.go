@@ -138,7 +138,11 @@ func cleanBrokenNPXDirs(env []string) int {
 			continue
 		}
 		pkg := filepath.Join(dir, "package.json")
-		if _, err := os.Stat(pkg); os.IsNotExist(err) {
+		_, pkgErr := os.Stat(pkg)
+		_, lockErr := os.Stat(filepath.Join(dir, "concurrency.lock"))
+		_, binErr := os.Stat(filepath.Join(dir, "node_modules", ".bin"))
+		incompleteLocked := lockErr == nil && os.IsNotExist(binErr)
+		if os.IsNotExist(pkgErr) || incompleteLocked {
 			if os.RemoveAll(dir) == nil {
 				removed++
 			}

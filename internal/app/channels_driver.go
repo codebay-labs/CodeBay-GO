@@ -164,9 +164,8 @@ type channelsState struct {
 	collapsedChannels    map[string]bool
 	showResolvedTopics   map[string]bool
 	search               string
-	sidebarFilter        string                                      // "" / "group" / "dm"
+	sidebarFilter        string                                      // "" / "group" / "dm" / "topic"
 	pinnedGridCollapsed  bool                                        // collapse top Feishu pinned/quick avatar grid
-	groupViewTab         map[string]string                           // channelID -> "main" | "topics"
 	threadTopicID        string                                      // topic currently open in right slide-over drawer
 	threadSummaries      map[string]map[int64]channels.ThreadSummary // channelID -> parentMsgID -> summary
 	channelPreviews      map[string]channels.ChannelPreview          // channelID -> latest non-system message
@@ -1407,10 +1406,6 @@ func (a *App) selectChannel(channelID string) {
 	st.activeID = channelID
 	st.draftTopicChannelID = ""
 	st.threadTopicID = ""
-	if st.groupViewTab == nil {
-		st.groupViewTab = map[string]string{}
-	}
-	st.groupViewTab[channelID] = "main"
 	// Prefer the channel's main feed topic when switching channels in IM mode.
 	var targetTopicID string
 	for _, ch := range st.list {
@@ -1459,10 +1454,6 @@ func (a *App) selectTopic(channelID, topicID string) {
 	a.channels.activeID = channelID
 	a.channels.draftTopicChannelID = ""
 	a.channels.activeTopicID = topicID
-	if a.channels.groupViewTab == nil {
-		a.channels.groupViewTab = map[string]string{}
-	}
-	a.channels.groupViewTab[channelID] = "main"
 	if a.channels.threadTopicID == topicID {
 		a.channels.threadTopicID = ""
 	}
@@ -2673,6 +2664,9 @@ func (a *App) channelSetMemberCompactPercent(chID string, m channels.Member, per
 	cur := m
 	if fresh, err := st.store.GetMember(m.ID); err == nil {
 		cur = fresh
+	}
+	if cur.BillionContext {
+		return
 	}
 	if cur.CompactPercent == percent {
 		return

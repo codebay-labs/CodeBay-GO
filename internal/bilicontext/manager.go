@@ -23,6 +23,7 @@ import (
 // discovered best-effort from the user's local agent configs.
 var DefaultMITMDomains = []string{
 	"api.anthropic.com",
+	"api.deepseek.com",
 	"api.openai.com",
 	"chatgpt.com",
 	"daily-cloudcode-pa.googleapis.com",

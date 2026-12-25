@@ -350,15 +350,23 @@ func (a *App) memberOptionsSection(st *channelsState, width float32) {
 				displayLabel := channelCompactPercentLabel(curCompact)
 				if st.memModalBillionContext {
 					displayLabel = t("由 billion-context 接管", "Managed by billion-context")
-				}
-				memberOptionButtonWithLabel(p, compactTitle, displayLabel, func(menu *ui.Menu) {
-					for _, percent := range channelCompactPercentOptions {
-						pct := percent
-						menu.Item(channelCompactPercentLabel(pct)).ID(fmt.Sprintf("member-compact:%d", pct)).Checked(curCompact == pct).OnClick(func() {
-							st.memModalCompactPercent = pct
+					ui.Row().
+						Label(compactTitle).
+						Tooltip(t("已开启超长上下文，自动压缩由 billion-context 接管，无法修改阈值", "Billion Context is enabled; auto-compaction threshold cannot be changed")).
+						Style(style.Height(30), style.Width(style.Fill), style.Padding(0, 9), style.Radius(7), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.Hairline), style.Align(style.Center)).
+						Children(func() {
+							ui.Text(displayLabel).Style(style.FontSize(11.5), style.TextColor(p.Muted), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 						})
-					}
-				})
+				} else {
+					memberOptionButtonWithLabel(p, compactTitle, displayLabel, func(menu *ui.Menu) {
+						for _, percent := range channelCompactPercentOptions {
+							pct := percent
+							menu.Item(channelCompactPercentLabel(pct)).ID(fmt.Sprintf("member-compact:%d", pct)).Checked(curCompact == pct).OnClick(func() {
+								st.memModalCompactPercent = pct
+							})
+						}
+					})
+				}
 			})
 		})
 		biliHost := strings.TrimSpace(st.memModalRemote)

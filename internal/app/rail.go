@@ -619,12 +619,10 @@ func (a *App) projectMenuRow(pr projects.Project, grouped bool) {
 			a.projectMenuOpen = false
 			a.beginRename(pr)
 		})
-		if pr.Remote != "" {
-			m.Item(t("设置…", "Settings…")).OnClick(func() {
-				a.projectMenuOpen = false
-				a.beginProjectSettings(pr)
-			})
-		}
+		m.Item(t("设置…", "Settings…")).OnClick(func() {
+			a.projectMenuOpen = false
+			a.beginProjectSettings(pr)
+		})
 		m.Item(t("移除项目…", "Remove project…")).OnClick(func() {
 			a.projectMenuOpen = false
 			st := a.uiSt()

@@ -23,6 +23,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/launch"
@@ -125,6 +126,44 @@ func NPMRegistryForMirror(cfg MirrorConfig) string {
 		}
 	}
 	return ""
+}
+
+var (
+	autoNPMMu       sync.Mutex
+	autoNPMRegistry string
+	autoNPMExpires  time.Time
+	autoNPMClient   = &http.Client{Timeout: 3 * time.Second}
+	autoNPMProbeURL = [2]string{DefaultOfficialNPMReg, DefaultChinaNPMReg}
+)
+
+// ResolveNPMRegistryForMirror returns the explicit npm registry URL for cfg.
+// For MirrorAuto it concurrently probes the official and China registries
+// (cached for 30 minutes) and returns DefaultChinaNPMReg when it responds faster.
+func ResolveNPMRegistryForMirror(ctx context.Context, cfg MirrorConfig) string {
+	if explicit := NPMRegistryForMirror(cfg); explicit != "" {
+		return explicit
+	}
+	now := time.Now()
+	autoNPMMu.Lock()
+	if now.Before(autoNPMExpires) {
+		cached := autoNPMRegistry
+		autoNPMMu.Unlock()
+		return cached
+	}
+	client := autoNPMClient
+	probes := autoNPMProbeURL
+	autoNPMMu.Unlock()
+
+	winner := pickFastestMirror(ctx, client, probes[0], probes[1])
+	chosen := ""
+	if winner == 1 {
+		chosen = DefaultChinaNPMReg
+	}
+	autoNPMMu.Lock()
+	autoNPMRegistry = chosen
+	autoNPMExpires = time.Now().Add(30 * time.Minute)
+	autoNPMMu.Unlock()
+	return chosen
 }
 
 func appendUnique(out []string, seen map[string]bool, items ...string) []string {

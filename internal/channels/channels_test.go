@@ -1246,6 +1246,52 @@ func TestDisabledMemberCancelAllTopicsAndRoutingFailover(t *testing.T) {
 	}
 }
 
+func TestDeletedMemberNotTreatedAsDisabledInPrompt(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "channels.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ch, err := st.CreateChannel(Channel{ProjectKey: "demo", Name: "跟单开发", MaxAutoHops: 6})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead, err := st.AddMember(Member{ChannelID: ch.ID, Handle: "mac", DisplayName: "Mac", AgentKind: "claudeCode", WorkDir: t.TempDir(), Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := st.AddMember(Member{ChannelID: ch.ID, Handle: "orb-01", DisplayName: "BUG排查", AgentKind: "deepSeek", WorkDir: t.TempDir(), Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed, err := st.AddMember(Member{ChannelID: ch.ID, Handle: "mid-dev", DisplayName: "中台开发", AgentKind: "codex", WorkDir: t.TempDir(), Enabled: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DeleteMember(removed.ID); err != nil {
+		t.Fatal(err)
+	}
+	ch, err = st.GetChannel(ch.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	top, err := st.CreateTopic(Topic{ChannelID: ch.ID, Title: "常规", Kind: TopicGeneral})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := BuildPrompt(ch, top, lead, []Message{{ID: 1, SenderType: SenderUser, SenderName: "你", Text: "你好"}}, map[string]MemberState{other.ID: MemberIdle}, true, false)
+	rosterSection, _, _ := strings.Cut(prompt, PromptRecentHeader)
+	if !strings.Contains(rosterSection, "当前频道共 2 位成员") || !strings.Contains(rosterSection, "已停用成员：无。") {
+		t.Fatalf("expected authoritative 2-member roster with no disabled members:\n%s", rosterSection)
+	}
+	if !strings.Contains(rosterSection, "均已从频道删除（不再存在，并非停用）") {
+		t.Fatalf("expected deleted-member clarification in roster:\n%s", rosterSection)
+	}
+	if strings.Contains(rosterSection, "中台开发") || strings.Contains(rosterSection, "mid-dev") {
+		t.Fatalf("deleted member should not appear in roster:\n%s", rosterSection)
+	}
+}
+
 func TestMultiDirectiveSingleLineInterpret(t *testing.T) {
 	ch := Channel{
 		ID:            "ch-1",

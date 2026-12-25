@@ -140,63 +140,62 @@ func (a *App) machineStatus(host string) (string, style.Color) {
 }
 
 func (a *App) machineSidebar() {
-	st := a.uiSt()
-	type sidebarKey struct {
-		host, query, machines string
-	}
-	watchUI(func() sidebarKey {
-		return sidebarKey{st.machineHost, st.machineSearch, fmt.Sprint(a.machines())}
-	}, func(sidebarKey) { a.machineSidebarBody() })
-}
-
-func (a *App) machineSidebarBody() {
 	p, st := a.palette, a.uiSt()
-	machines := a.machines()
 	openMachine := func() { st.machineOpen = true; st.machineDraft = ""; st.machineError = "" }
 
-	a.collectionHeader(workspace.Projects, t("机器列表", "Machines"), fmt.Sprint(len(machines)), t("添加机器", "Add machine"), openMachine)
+	watchUI(func() int { return len(a.machines()) }, func(count int) {
+		a.collectionHeader(workspace.Projects, t("机器列表", "Machines"), fmt.Sprint(count), t("添加机器", "Add machine"), openMachine)
+	})
 	a.railSearchWell(t("搜索机器…", "Search machines…"), &st.machineSearch, nil, nil)
-	query := strings.ToLower(strings.TrimSpace(st.machineSearch))
-	ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.Padding(6, 10, 12, 10), style.Gap(2)).Children(func() {
-		shown := false
-		for _, g := range machines {
-			if !strings.Contains(strings.ToLower(g.title()), query) {
-				continue
-			}
-			shown = true
-			label, tint := a.machineStatus(g.host)
-			row := ui.ButtonBase().Key("machine:"+g.host).Style(style.Width(style.Fill), style.Height(40), style.Radius(7), style.Padding(0, 9)).Label(g.title()).Tooltip(g.title())
-			ink := p.DrawerMuted
-			if st.machineHost == g.host {
-				ink = p.Ink
-				row.Style(style.Background(p.DrawerSelected), style.BorderWidth(1), style.BorderColor(p.DrawerSelectedEdge))
-			} else {
-				row.Style(style.Hover(style.Background(p.DrawerHover)))
-			}
-			row.Children(func() {
-				ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
-					icon := "machine-remote"
-					if g.host == "" {
-						icon = "machine-local"
-					}
-					ui.Icon(Chrome(icon)).Style(style.Width(16), style.Height(16), style.TextColor(p.DrawerMuted))
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-						ui.Text(g.title()).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(ink), style.SingleLine(true), style.Ellipsis("…"))
-						ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
-							ui.Box().Style(style.Width(5), style.Height(5), style.Radius(3), style.Background(tint))
-							ui.Text(label).Style(style.FontSize(metaFont), style.TextColor(p.DrawerMuted))
+	type sidebarListKey struct {
+		host, query, machines string
+	}
+	watchUI(func() sidebarListKey {
+		return sidebarListKey{st.machineHost, strings.ToLower(strings.TrimSpace(st.machineSearch)), fmt.Sprint(a.machines())}
+	}, func(k sidebarListKey) {
+		machines := a.machines()
+		query := k.query
+		ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.Padding(6, 10, 12, 10), style.Gap(2)).Children(func() {
+			shown := false
+			for _, g := range machines {
+				if !strings.Contains(strings.ToLower(g.title()), query) {
+					continue
+				}
+				shown = true
+				label, tint := a.machineStatus(g.host)
+				row := ui.ButtonBase().Key("machine:"+g.host).Style(style.Width(style.Fill), style.Height(40), style.Radius(7), style.Padding(0, 9)).Label(g.title()).Tooltip(g.title())
+				ink := p.DrawerMuted
+				if st.machineHost == g.host {
+					ink = p.Ink
+					row.Style(style.Background(p.DrawerSelected), style.BorderWidth(1), style.BorderColor(p.DrawerSelectedEdge))
+				} else {
+					row.Style(style.Hover(style.Background(p.DrawerHover)))
+				}
+				row.Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+						icon := "machine-remote"
+						if g.host == "" {
+							icon = "machine-local"
+						}
+						ui.Icon(Chrome(icon)).Style(style.Width(16), style.Height(16), style.TextColor(p.DrawerMuted))
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+							ui.Text(g.title()).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(ink), style.SingleLine(true), style.Ellipsis("…"))
+							ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+								ui.Box().Style(style.Width(5), style.Height(5), style.Radius(3), style.Background(tint))
+								ui.Text(label).Style(style.FontSize(metaFont), style.TextColor(p.DrawerMuted))
+							})
 						})
+						ui.Text(fmt.Sprint(len(g.items))).Style(style.FontSize(metaFont), style.TextColor(p.DrawerFaint))
 					})
-					ui.Text(fmt.Sprint(len(g.items))).Style(style.FontSize(metaFont), style.TextColor(p.DrawerFaint))
 				})
-			})
-			row.OnClick(func() {
-				st.machineHost = g.host
-			})
-		}
-		if !shown {
-			ui.Text(t("没有匹配的机器", "No matching machines")).Style(style.FontSize(metaFont), style.TextColor(p.DrawerMuted), style.Padding(8))
-		}
+				row.OnClick(func() {
+					st.machineHost = g.host
+				})
+			}
+			if !shown {
+				ui.Text(t("没有匹配的机器", "No matching machines")).Style(style.FontSize(metaFont), style.TextColor(p.DrawerMuted), style.Padding(8))
+			}
+		})
 	})
 }
 

@@ -766,7 +766,6 @@ func (a *App) wbBranchesCapsule() {
 func (a *App) wbBranchesPopoverBody() {
 	st := a.workbench
 	p := a.palette
-	q := strings.ToLower(strings.TrimSpace(st.branchesQuery))
 
 	// Collect branch panels for every visible repo.
 	panels := make([]*branchPanel, len(st.repos))
@@ -789,95 +788,97 @@ func (a *App) wbBranchesPopoverBody() {
 
 		ui.TextInput(bindUI(&st.branchesQuery)).Placeholder(t("搜索本地 / 远程分支…", "Search local / remote branches…")).Style(style.FontSize(11), style.Width(style.Fill))
 
-		ui.ScrollView().Style(style.MaxHeight(380), style.Gap(6)).Children(func() {
-			// Synchronous Common Branches (when >1 repo)
-			if len(st.repos) > 1 {
-				common := wbCommonLocalBranches(panels)
-				var matched []string
-				for _, name := range common {
-					if q == "" || strings.Contains(strings.ToLower(name), q) {
-						matched = append(matched, name)
+		watchUI(func() string { return strings.ToLower(strings.TrimSpace(st.branchesQuery)) }, func(q string) {
+			ui.ScrollView().Style(style.MaxHeight(380), style.Gap(6)).Children(func() {
+				// Synchronous Common Branches (when >1 repo)
+				if len(st.repos) > 1 {
+					common := wbCommonLocalBranches(panels)
+					var matched []string
+					for _, name := range common {
+						if q == "" || strings.Contains(strings.ToLower(name), q) {
+							matched = append(matched, name)
+						}
 					}
-				}
-				if len(matched) > 0 {
-					ui.Text(t("公共分支（一键同步全部仓库）", "Common Branches (Sync All Repos)")).Style(style.FontSize(9.5), style.FontWeight(style.Bold), style.TextColor(p.Muted))
-					for _, name := range matched {
-						name := name
-						allCurrent := true
-						for _, r := range st.repos {
-							if r.branch != name {
-								allCurrent = false
-								break
+					if len(matched) > 0 {
+						ui.Text(t("公共分支（一键同步全部仓库）", "Common Branches (Sync All Repos)")).Style(style.FontSize(9.5), style.FontWeight(style.Bold), style.TextColor(p.Muted))
+						for _, name := range matched {
+							name := name
+							allCurrent := true
+							for _, r := range st.repos {
+								if r.branch != name {
+									allCurrent = false
+									break
+								}
 							}
-						}
-						row := ui.Row().Key("cbr:"+name).Style(style.Height(26), style.Padding(0, 8), style.Gap(6), style.Radius(5), style.Align(style.Center))
-						if allCurrent {
-							row.Style(style.Background(p.SelectedRow))
-						} else {
-							row.Style(style.Hover(style.Background(p.Hover)))
-						}
-						row.Children(func() {
-							dot := p.Faint
+							row := ui.Row().Key("cbr:"+name).Style(style.Height(26), style.Padding(0, 8), style.Gap(6), style.Radius(5), style.Align(style.Center))
 							if allCurrent {
-								dot = p.Green
-							}
-							ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(dot))
-							ui.Text(name).Style(style.Font(homeMonoFont), style.FontSize(11), style.TextColor(p.Ink), style.Grow(1), style.MaxLines(1), style.Ellipsis("…"))
-							if allCurrent {
-								ui.Text(t("全部当前", "All current")).Style(style.FontSize(9), style.TextColor(p.Green))
+								row.Style(style.Background(p.SelectedRow))
 							} else {
-								ui.Button(t("全部检出", "Checkout All")).Style(style.FontSize(9), style.Height(18)).OnClick(func() {
-									st.branchesMenuOpen = false
-									a.wbCheckoutAllRepos(name)
-								})
+								row.Style(style.Hover(style.Background(p.Hover)))
 							}
-						})
+							row.Children(func() {
+								dot := p.Faint
+								if allCurrent {
+									dot = p.Green
+								}
+								ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(dot))
+								ui.Text(name).Style(style.Font(homeMonoFont), style.FontSize(11), style.TextColor(p.Ink), style.Grow(1), style.MaxLines(1), style.Ellipsis("…"))
+								if allCurrent {
+									ui.Text(t("全部当前", "All current")).Style(style.FontSize(9), style.TextColor(p.Green))
+								} else {
+									ui.Button(t("全部检出", "Checkout All")).Style(style.FontSize(9), style.Height(18)).OnClick(func() {
+										st.branchesMenuOpen = false
+										a.wbCheckoutAllRepos(name)
+									})
+								}
+							})
+						}
+						ui.Box().Style(style.Height(1), style.Background(p.Separator))
 					}
-					ui.Box().Style(style.Height(1), style.Background(p.Separator))
 				}
-			}
 
-			// Per-repository branches
-			for i, repo := range st.repos {
-				repo := repo
-				panel := panels[i]
-				ui.Column().Style(style.Gap(2)).Children(func() {
-					if len(st.repos) > 1 {
-						ui.Row().Style(style.Height(22), style.Gap(5), style.Align(style.Center)).Children(func() {
-							ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(repo.repoColor(p)))
-							ui.Text(repo.displayName()).Style(style.FontSize(10.5), style.FontWeight(style.Bold), style.TextColor(p.Ink), style.Grow(1), style.MaxLines(1), style.Ellipsis("…"))
-							ui.Text("⎇ "+repo.branchLabel()).Style(style.Font(homeMonoFont), style.FontSize(9.5), style.TextColor(p.Brand))
-						})
-					}
-					if panel.loading {
-						ui.Text(t("读取分支…", "Loading branches…")).Style(style.FontSize(10), style.TextColor(p.Faint), style.Padding(2, 6))
-						return
-					}
-					locals := localBranches(panel.branches)
-					remotes := remoteBranches(panel.branches)
-					branchData := &panelData{root: repo.root, branch: repo.branch}
-					if len(locals) > 0 {
-						if len(st.repos) == 1 {
-							ui.Text(t("本地分支", "Local")).Style(style.FontSize(9.5), style.FontWeight(style.Bold), style.TextColor(p.Faint), style.Padding(2, 4))
+				// Per-repository branches
+				for i, repo := range st.repos {
+					repo := repo
+					panel := panels[i]
+					ui.Column().Style(style.Gap(2)).Children(func() {
+						if len(st.repos) > 1 {
+							ui.Row().Style(style.Height(22), style.Gap(5), style.Align(style.Center)).Children(func() {
+								ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(repo.repoColor(p)))
+								ui.Text(repo.displayName()).Style(style.FontSize(10.5), style.FontWeight(style.Bold), style.TextColor(p.Ink), style.Grow(1), style.MaxLines(1), style.Ellipsis("…"))
+								ui.Text("⎇ "+repo.branchLabel()).Style(style.Font(homeMonoFont), style.FontSize(9.5), style.TextColor(p.Brand))
+							})
 						}
-						for _, b := range locals {
-							if q != "" && !strings.Contains(strings.ToLower(b.Name), q) {
-								continue
+						if panel.loading {
+							ui.Text(t("读取分支…", "Loading branches…")).Style(style.FontSize(10), style.TextColor(p.Faint), style.Padding(2, 6))
+							return
+						}
+						locals := localBranches(panel.branches)
+						remotes := remoteBranches(panel.branches)
+						branchData := &panelData{root: repo.root, branch: repo.branch}
+						if len(locals) > 0 {
+							if len(st.repos) == 1 {
+								ui.Text(t("本地分支", "Local")).Style(style.FontSize(9.5), style.FontWeight(style.Bold), style.TextColor(p.Faint), style.Padding(2, 4))
 							}
-							a.branchRow(repo.project, b, branchData)
-						}
-					}
-					if len(remotes) > 0 {
-						ui.Text(t("远程分支", "Remote")).Style(style.FontSize(9.5), style.FontWeight(style.Bold), style.TextColor(p.Faint), style.Padding(4, 4, 2, 4))
-						for _, b := range remotes {
-							if q != "" && !strings.Contains(strings.ToLower(b.Name), q) {
-								continue
+							for _, b := range locals {
+								if q != "" && !strings.Contains(strings.ToLower(b.Name), q) {
+									continue
+								}
+								a.branchRow(repo.project, b, branchData)
 							}
-							a.branchRow(repo.project, b, branchData)
 						}
-					}
-				})
-			}
+						if len(remotes) > 0 {
+							ui.Text(t("远程分支", "Remote")).Style(style.FontSize(9.5), style.FontWeight(style.Bold), style.TextColor(p.Faint), style.Padding(4, 4, 2, 4))
+							for _, b := range remotes {
+								if q != "" && !strings.Contains(strings.ToLower(b.Name), q) {
+									continue
+								}
+								a.branchRow(repo.project, b, branchData)
+							}
+						}
+					})
+				}
+			})
 		})
 	})
 }

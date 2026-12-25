@@ -2828,3 +2828,63 @@ func TestChannelDockMemberStatusRenderAndDetailCard(tst *testing.T) {
 		}
 	}
 }
+
+func TestMemberModalInputsKeepFocusWhileTyping(tst *testing.T) {
+	a, _, _, member := policyTestApp(tst, nil)
+	st := a.channels
+	a.openEditMemberModal(member)
+	st.memModalTab = 1
+	tt := ui.NewTester(a.channelsModals, 860, 720)
+	tt.Frame()
+
+	origDisplay := st.memModalDisplay
+	origHandle := st.memModalHandle
+	if err := tt.Click(t("显示名", "Display name")); err != nil {
+		tst.Fatalf("click display name input: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	for _, ch := range "XYZ" {
+		tt.Type(string(ch))
+		tt.Frame()
+	}
+	if !strings.Contains(st.memModalDisplay, "XYZ") || len(st.memModalDisplay) != len(origDisplay)+3 {
+		tst.Fatalf("display name lost focus while typing: got %q (orig %q)", st.memModalDisplay, origDisplay)
+	}
+	if st.memModalHandle != origHandle {
+		tst.Fatalf("typing display name jumped to handle: got %q, want %q", st.memModalHandle, origHandle)
+	}
+
+	// Switch to Tab 0 (Environment & Agent) and verify both SSH host and Project directory keep focus.
+	if err := tt.Click(t("环境与 Agent", "Environment & Agent")); err != nil {
+		tst.Fatalf("click env tab: %v", err)
+	}
+	tt.Frame()
+	origRemote := st.memModalRemote
+	origWorkDir := st.memModalWorkDir
+	if err := tt.Click(t("项目目录", "Project directory")); err != nil {
+		tst.Fatalf("click project dir input: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	for _, ch := range "/sub" {
+		tt.Type(string(ch))
+		tt.Frame()
+	}
+	if !strings.Contains(st.memModalWorkDir, "/sub") || len(st.memModalWorkDir) != len(origWorkDir)+4 {
+		tst.Fatalf("project dir lost focus while typing: got %q (orig %q)", st.memModalWorkDir, origWorkDir)
+	}
+	if st.memModalRemote != origRemote {
+		tst.Fatalf("typing project dir jumped to remote: got %q, want %q", st.memModalRemote, origRemote)
+	}
+
+	if err := tt.Click(t("SSH 主机", "SSH host")); err != nil {
+		tst.Fatalf("click SSH host input: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	for _, ch := range "dev" {
+		tt.Type(string(ch))
+		tt.Frame()
+	}
+	if !strings.Contains(st.memModalRemote, "dev") || len(st.memModalRemote) != len(origRemote)+3 {
+		tst.Fatalf("SSH host lost focus while typing: got %q (orig %q)", st.memModalRemote, origRemote)
+	}
+}

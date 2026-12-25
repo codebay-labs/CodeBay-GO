@@ -384,12 +384,11 @@ func (a *App) channelPolicyModals() {
 		return
 	}
 	type policyModalKey struct {
-		open, verifyOpen                        bool
-		editID, remote, reroute, err, verifyErr string
-		deny                                    policy.Capability
+		open, verifyOpen bool
+		editID           string
 	}
 	channelRegion(a, func() policyModalKey {
-		return policyModalKey{st.polModalOpen, st.verModalOpen, st.polModalEditID, st.polModalRemote, st.polModalReroute, st.polModalErr, st.verModalErr, st.polModalDeny}
+		return policyModalKey{st.polModalOpen, st.verModalOpen, st.polModalEditID}
 	}, a.channelPolicyModalsView)
 }
 
@@ -417,54 +416,58 @@ func (a *App) channelPolicyModalsView() {
 
 				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 					ui.Text(t("哪台机器", "Which machine")).Style(s.FontSize(11), s.TextColor(p.Muted))
-					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
-						for _, host := range a.policyHostChoices() {
-							h := host
-							label := policy.HostLabel(h)
-							chip := ui.ButtonBase().Key("pol-host:"+h).Style(s.Height(23), s.Padding(0, 8), s.Radius(6)).Label(label)
-							if st.polModalRemote == h {
-								chip.Style(s.Background(hexaAlpha(p.Brand, 0.16)), s.BorderWidth(1), s.BorderColor(p.Brand))
-							} else {
-								chip.Style(s.Background(p.Chip))
-								chip.Style(s.Hover(s.Background(p.ChipHover)))
-							}
-							chip.Children(func() {
-								col := p.Ink
-								if st.polModalRemote == h {
-									col = p.Brand
+					watchUI(func() string { return st.polModalRemote }, func(curRemote string) {
+						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
+							for _, host := range a.policyHostChoices() {
+								h := host
+								label := policy.HostLabel(h)
+								chip := ui.ButtonBase().Key("pol-host:"+h).Style(s.Height(23), s.Padding(0, 8), s.Radius(6)).Label(label)
+								if curRemote == h {
+									chip.Style(s.Background(hexaAlpha(p.Brand, 0.16)), s.BorderWidth(1), s.BorderColor(p.Brand))
+								} else {
+									chip.Style(s.Background(p.Chip))
+									chip.Style(s.Hover(s.Background(p.ChipHover)))
 								}
-								ui.Text(label).Style(s.FontSize(10.5), s.TextColor(col))
-							})
-							chip.OnClick(func() {
-								st.polModalRemote = h
-							})
-						}
+								chip.Children(func() {
+									col := p.Ink
+									if curRemote == h {
+										col = p.Brand
+									}
+									ui.Text(label).Style(s.FontSize(10.5), s.TextColor(col))
+								})
+								chip.OnClick(func() {
+									st.polModalRemote = h
+								})
+							}
+						})
 					})
 				})
 
 				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 					ui.Text(t("禁止什么", "What is forbidden")).Style(s.FontSize(11), s.TextColor(p.Muted))
-					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
-						for _, cap := range policy.Capabilities {
-							cp := cap
-							chip := ui.ButtonBase().Key("pol-cap:"+string(cp)).Style(s.Height(23), s.Padding(0, 8), s.Radius(6)).Label(cp.Label())
-							if st.polModalDeny == cp {
-								chip.Style(s.Background(hexaAlpha(p.Amber, 0.16)), s.BorderWidth(1), s.BorderColor(p.Amber))
-							} else {
-								chip.Style(s.Background(p.Chip))
-								chip.Style(s.Hover(s.Background(p.ChipHover)))
-							}
-							chip.Children(func() {
-								col := p.Ink
-								if st.polModalDeny == cp {
-									col = p.Amber
+					watchUI(func() policy.Capability { return st.polModalDeny }, func(curDeny policy.Capability) {
+						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
+							for _, cap := range policy.Capabilities {
+								cp := cap
+								chip := ui.ButtonBase().Key("pol-cap:"+string(cp)).Style(s.Height(23), s.Padding(0, 8), s.Radius(6)).Label(cp.Label())
+								if curDeny == cp {
+									chip.Style(s.Background(hexaAlpha(p.Amber, 0.16)), s.BorderWidth(1), s.BorderColor(p.Amber))
+								} else {
+									chip.Style(s.Background(p.Chip))
+									chip.Style(s.Hover(s.Background(p.ChipHover)))
 								}
-								ui.Text(cp.Label()).Style(s.FontSize(10.5), s.TextColor(col))
-							})
-							chip.OnClick(func() {
-								st.polModalDeny = cp
-							})
-						}
+								chip.Children(func() {
+									col := p.Ink
+									if curDeny == cp {
+										col = p.Amber
+									}
+									ui.Text(cp.Label()).Style(s.FontSize(10.5), s.TextColor(col))
+								})
+								chip.OnClick(func() {
+									st.polModalDeny = cp
+								})
+							}
+						})
 					})
 				})
 
@@ -485,12 +488,16 @@ func (a *App) channelPolicyModalsView() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
 					ui.Text(t("改派给谁（留空则由系统按可解释的优先序推荐）", "Hand to (empty lets the system propose by its readable order)")).
 						Style(s.FontSize(11), s.TextColor(p.Muted))
-					a.policyReroutePicker(st)
+					watchUI(func() string { return st.polModalReroute }, func(string) {
+						a.policyReroutePicker(st)
+					})
 				})
 
-				if st.polModalErr != "" {
-					ui.Text(st.polModalErr).Style(s.FontSize(11), s.TextColor(p.Red), s.MaxLines(2))
-				}
+				watchUI(func() string { return st.polModalErr }, func(errText string) {
+					if errText != "" {
+						ui.Text(errText).Style(s.FontSize(11), s.TextColor(p.Red), s.MaxLines(2))
+					}
+				})
 				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End)).Children(func() {
 					ui.Button(t("取消", "Cancel")).OnClick(func() {
 						st.polModalOpen = false
@@ -546,9 +553,11 @@ func (a *App) channelPolicyModalsView() {
 						ui.TextInput(bindUI(&st.verModalDir)).Placeholder("/Users/... or /home/...").Style(s.Width(s.Fill))
 					})
 				})
-				if st.verModalErr != "" {
-					ui.Text(st.verModalErr).Style(s.FontSize(11), s.TextColor(p.Red), s.MaxLines(2))
-				}
+				watchUI(func() string { return st.verModalErr }, func(errText string) {
+					if errText != "" {
+						ui.Text(errText).Style(s.FontSize(11), s.TextColor(p.Red), s.MaxLines(2))
+					}
+				})
 				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End)).Children(func() {
 					ui.Button(t("取消", "Cancel")).OnClick(func() {
 						st.verModalOpen = false

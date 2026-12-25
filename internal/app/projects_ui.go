@@ -54,16 +54,15 @@ func (a *App) beginRemoteProject() {
 func (a *App) projectDialogs() {
 	st := a.uiSt()
 	type dialogsKey struct {
-		renameID                      string
-		remoteOpen, machineProject    bool
-		setHost, settingsID           string
-		removeID, removeName          string
-		addChoiceOpen, settingsShared bool
+		renameID                   string
+		remoteOpen, machineProject bool
+		settingsID                 string
+		removeID, removeName       string
+		addChoiceOpen              bool
 	}
 	read := func() dialogsKey {
 		return dialogsKey{st.renameID, st.remoteOpen, st.machineProject,
-			st.setHost, st.settingsID, st.removeID, st.removeName, st.addChoiceOpen,
-			st.setShared}
+			st.settingsID, st.removeID, st.removeName, st.addChoiceOpen}
 	}
 	watchUI(read, func(dialogsKey) { a.projectDialogsView() })
 }
@@ -151,9 +150,11 @@ func (a *App) projectDialogsView() {
 		modalUI(&settingsOpen, func() {
 			ui.Text(t("项目设置", "Project Settings")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
 			input := a.projectForm()
-			if strings.TrimSpace(st.setHost) != "" {
-				ui.Text(t("改 SSH 目标会断开旧服务器、关掉本项目标签页并重连。", "Changing the SSH destination disconnects the old server, closes this project's tabs and reconnects.")).Style(s.FontSize(11), s.TextColor(p.Faint))
-			}
+			watchUI(func() bool { return strings.TrimSpace(st.setHost) != "" }, func(hasHost bool) {
+				if hasHost {
+					ui.Text(t("改 SSH 目标会断开旧服务器、关掉本项目标签页并重连。", "Changing the SSH destination disconnects the old server, closes this project's tabs and reconnects.")).Style(s.FontSize(11), s.TextColor(p.Faint))
+				}
+			})
 			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
 				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					st.settingsID = ""
@@ -202,29 +203,35 @@ func (a *App) projectDialogsView() {
 func (a *App) projectForm() *ui.TextInputElement {
 	st := a.uiSt()
 	p := a.palette
-	isLocalEdit := st.settingsID != "" && strings.TrimSpace(st.setHost) == ""
+	savedPr, hasSaved := a.project(st.settingsID)
+	isLocalEdit := st.settingsID != "" && hasSaved && strings.TrimSpace(savedPr.Remote) == ""
 	ui.Text(t("名称", "Name")).Style(s.FontSize(12))
-	ui.TextInput(bindUI(&st.setName)).AutoFocus().Style(s.Width(s.Fill))
+	ui.TextInput(bindUI(&st.setName)).Label(t("名称", "Name")).AutoFocus().Style(s.Width(s.Fill))
 	var pathInput *ui.TextInputElement
 	if isLocalEdit {
 		ui.Text(t("项目目录（绝对路径）", "Project directory (absolute path)")).Style(s.FontSize(12))
 		pathInput = ui.TextInput(bindUI(&st.setPath))
+		pathInput.Label(t("项目目录", "Project directory"))
 		pathInput.Style(s.Width(s.Fill))
 	} else {
 		if st.remoteOpen && st.machineProject {
 			ui.Text("SSH  ·  "+st.setHost).Style(s.FontSize(12), s.TextColor(p.Muted))
 		} else {
 			ui.Text(t("SSH 目标（user@host，可带 :端口，或用 ~/.ssh/config 的 Host 别名）", "SSH destination (user@host, optional :port, or a ~/.ssh/config alias)")).Style(s.FontSize(12))
-			ui.TextInput(bindUI(&st.setHost)).Style(s.Width(s.Fill))
+			ui.TextInput(bindUI(&st.setHost)).Label(t("SSH 目标", "SSH destination")).Style(s.Width(s.Fill))
 		}
 		ui.Text(t("服务器上的项目绝对路径（开启共享时也是挂载点）", "Absolute project path on the server (also the mount point when sharing is on)")).Style(s.FontSize(12))
 		pathInput = ui.TextInput(bindUI(&st.setPath))
+		pathInput.Label(t("项目路径", "Project path"))
 		pathInput.Style(s.Width(s.Fill))
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			a.switchControl(&st.setShared)
 			ui.Text(t("共享目录：把 Mac 文件夹挂载到上面的服务器路径，按需读写、不复制、无首传", "Shared directory: mount a Mac folder at the server path above; on-demand reads/writes, no copy, no first transfer")).Style(s.FontSize(12))
 		})
-		if st.setShared {
+		watchUI(func() bool { return st.setShared }, func(shared bool) {
+			if !shared {
+				return
+			}
 			ui.Text(t("Mac 本地文件夹（你平时编辑的地方）", "Mac folder (where you edit)")).Style(s.FontSize(12))
 			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 				ui.TextInput(bindUI(&st.setMirror)).Style(s.Grow(1))
@@ -245,7 +252,7 @@ func (a *App) projectForm() *ui.TextInputElement {
 				}
 			})
 			ui.Text(t("服务器上的目标目录必须为空或尚不存在；已有文件时挂载会被拒绝，避免覆盖服务器文件。", "The server target must be empty or missing; existing files make the mount refuse, so server files are never shadowed.")).Style(s.FontSize(11), s.TextColor(p.Faint))
-		}
+		})
 		if st.settingsID != "" {
 			if pr, ok := a.project(st.settingsID); ok && pr.Remote != "" && pr.Shared {
 				watchUI(func() string {

@@ -387,3 +387,33 @@ func TestChannelIMTopicRowHoverQuickResolve(tst *testing.T) {
 		tst.Fatalf("expected activeTopicID to stay %q after reopen, got %q", mainTop.ID, a.channels.activeTopicID)
 	}
 }
+
+func TestBotDirectorySearchKeepsFocusWhileTyping(tst *testing.T) {
+	a, ch, _, member := policyTestApp(tst, nil)
+	if _, err := a.channels.store.CreateMemberProfile(channels.MemberProfile{
+		Name:      "SoloBot",
+		AgentKind: "claude",
+		WorkDir:   member.WorkDir,
+	}); err != nil {
+		tst.Fatal(err)
+	}
+	a.refreshChannelsCache(ch.ID, ch.Topics[0].ID)
+	a.openProfilesDMModal()
+	tt := ui.NewTester(a.channelsModals, 860, 720)
+	tt.Frame()
+
+	if err := tt.Click(t("筛选机器人", "Filter bots")); err != nil {
+		tst.Fatalf("click bot dir search: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	for _, r := range "Solo" {
+		tt.Type(string(r))
+		tt.Frame()
+	}
+	if a.channels.profilesModalQuery != "Solo" {
+		tst.Fatalf("bot dir search lost focus while typing: got %q, want %q", a.channels.profilesModalQuery, "Solo")
+	}
+	if !tt.HasText("SoloBot") {
+		tst.Fatalf("expected SoloBot visible after filtering; texts=%v", tt.Texts())
+	}
+}

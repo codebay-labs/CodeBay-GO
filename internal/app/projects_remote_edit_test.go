@@ -328,3 +328,67 @@ func TestLocalProjectSettingsSavesGitRepos(t *testing.T) {
 		t.Fatal("expected cached panel cleared after gitRepos update")
 	}
 }
+
+func TestProjectSettingsHostInputKeepsFocusWhileTyping(tst *testing.T) {
+	dir := tst.TempDir()
+	tst.Setenv("CODEBAY_DATA_DIR", dir)
+	a := &App{
+		projectList:   []projects.Project{{ID: "p1", Name: "srv", Path: "/home/u/proj", Remote: "host"}},
+		sessions:      map[string][]agentsession.AgentSession{},
+		expanded:      map[string]bool{},
+		loading:       map[string]bool{},
+		panels:        map[string]*panelData{},
+		appearance:    "system",
+		projectsStore: projects.Open(filepath.Join(dir, "projects.json")),
+		settingsStore: settings.Open(filepath.Join(dir, "settings.json")),
+		started:       true,
+	}
+	a.runs = NewSessions(a.post, a.terminalOptions)
+	a.palette = PaletteFor(a.appearance, false)
+	a.beginProjectSettings(a.projectList[0])
+	tt := ui.NewTester(a.View, 1000, 800)
+	tt.Frame()
+
+	origName := a.uiSt().setName
+	if err := tt.Click(t("SSH 目标", "SSH destination")); err != nil {
+		tst.Fatalf("click SSH host field: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	for _, r := range "prod" {
+		tt.Type(string(r))
+		tt.Frame()
+	}
+	if !strings.HasSuffix(a.uiSt().setHost, "prod") {
+		tst.Fatalf("SSH host input lost focus while typing: got %q", a.uiSt().setHost)
+	}
+	if a.uiSt().setName != origName {
+		tst.Fatalf("typing SSH host jumped to Name: got %q, want %q", a.uiSt().setName, origName)
+	}
+}
+
+func TestMachineSidebarSearchKeepsFocusWhileTyping(tst *testing.T) {
+	dir := tst.TempDir()
+	tst.Setenv("CODEBAY_DATA_DIR", dir)
+	a := &App{
+		projectList: []projects.Project{
+			{ID: "p1", Name: "local", Path: dir},
+			{ID: "p2", Name: "remote", Path: "/home/u/app", Remote: "vm121"},
+		},
+		settingsStore: settings.Open(filepath.Join(dir, "settings.json")),
+		palette:       Light(),
+	}
+	tt := ui.NewTester(a.machineSidebar, 280, 640)
+	tt.Frame()
+
+	if err := tt.Click(t("搜索机器…", "Search machines…")); err != nil {
+		tst.Fatalf("click machine search: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	for _, r := range "vm" {
+		tt.Type(string(r))
+		tt.Frame()
+	}
+	if a.uiSt().machineSearch != "vm" {
+		tst.Fatalf("machine search lost focus while typing: got %q, want %q", a.uiSt().machineSearch, "vm")
+	}
+}

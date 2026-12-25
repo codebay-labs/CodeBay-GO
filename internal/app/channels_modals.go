@@ -1,8 +1,6 @@
 package app
 
 import (
-	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -198,45 +196,21 @@ func (a *App) channelsModals() {
 	a.channelEditDialog()
 	a.channelProfilesDMModal()
 	type modalKey struct {
-		channel, topic, member                                                                         bool
-		channelEditID                                                                                  string
-		deleteChannel, deleteTopic, channelError, topicError, memberError, agent, model, thought, mode string
-		skills, remote, workDir, handle, display, avatar, reuseNotice, profileID                       string
-		topicKind                                                                                      channels.TopicKind
-		tab                                                                                            int
-		kind                                                                                           channels.MemberKind
-		role                                                                                           channels.RoleKind
-		avatarLoading, skillsOpen, advanced, loading, enabled, autoApprove, billionContext             bool
-		compactPercent                                                                                 int
-		skillsLoading                                                                                  bool
-		skillsErr, skillsHost, agentsErr, agentsHost, agentNotice                                      string
-		agentInstalls                                                                                  string
-		skillMode                                                                                      channels.SkillMode
+		channel, topic, member     bool
+		channelEditID, topicEditID string
+		memberEditID               string
+		deleteChannel, deleteTopic string
 	}
 	channelRegion(a, func() modalKey {
-		var installs strings.Builder
-		kinds := make([]string, 0, len(st.memModalAgentInstalls))
-		for kind := range st.memModalAgentInstalls {
-			kinds = append(kinds, kind)
-		}
-		sort.Strings(kinds)
-		for _, kind := range kinds {
-			fmt.Fprintf(&installs, "%s=%s;", kind, st.memModalAgentInstalls[kind])
-		}
 		return modalKey{
-			channel: st.chModalOpen, topic: st.topicModalOpen, member: st.memModalOpen,
+			channel:       st.chModalOpen,
+			topic:         st.topicModalOpen,
+			member:        st.memModalOpen,
 			channelEditID: st.chModalEditID,
-			deleteChannel: st.confirmDeleteID, deleteTopic: st.confirmDeleteTopicID,
-			channelError: st.chModalErr, topicError: st.topicModalErr, memberError: st.memModalErr,
-			agent: st.memModalAgent, model: st.memModalModel, thought: st.memModalThought, mode: st.memModalMode, skills: st.memModalSkills,
-			remote: st.memModalRemote, workDir: st.memModalWorkDir, handle: st.memModalHandle, display: st.memModalDisplay, avatar: st.memModalAvatar, avatarLoading: st.avatarLoading,
-			topicKind: st.topicModalKind, reuseNotice: st.memModalReuseNotice, profileID: st.memModalProfileID,
-			tab: st.memModalTab, kind: st.memModalKind, role: st.memModalRoleKind,
-			skillsOpen: st.memSkillsOpen, advanced: st.memAdvancedOpen, loading: st.memModalAgentsLoading,
-			enabled: st.memModalEnabled, autoApprove: st.memModalAutoApprove, billionContext: st.memModalBillionContext, compactPercent: st.memModalCompactPercent,
-			skillsLoading: st.memModalSkillsLoading, skillsErr: st.memModalSkillsErr, skillsHost: st.memModalSkillsHost,
-			agentsErr: st.memModalAgentsErr, agentsHost: st.memModalAgentsHost, agentNotice: st.memModalAgentNotice,
-			agentInstalls: installs.String(), skillMode: st.memSkillMode,
+			topicEditID:   st.topicModalEditID,
+			memberEditID:  st.memModalEditID,
+			deleteChannel: st.confirmDeleteID,
+			deleteTopic:   st.confirmDeleteTopicID,
 		}
 	}, a.channelsModalContent)
 	a.feishuTopicModal()
@@ -316,9 +290,11 @@ func (a *App) channelsModalContent() {
 						ui.TextArea(bindUI(&st.chModalCollab.Instructions)).Placeholder(t("例如：远端负责写代码，本机编译验证；先核实日志，汇报区分事实与推测。", "e.g. Remote edits code, local builds; check logs first and separate facts from hypotheses.")).Style(s.Height(76), s.Width(s.Fill), s.FontSize(12))
 						ui.Text(t("所有成员共用。负责人和接力方式可在群聊设置中调整。", "Shared by all members. Set owners and relay behavior in group settings.")).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.Width(s.Fill))
 					})
-					if st.chModalErr != "" {
-						ui.Text(st.chModalErr).Style(s.FontSize(11), s.TextColor(p.Red))
-					}
+					watchUI(func() string { return st.chModalErr }, func(errText string) {
+						if errText != "" {
+							ui.Text(errText).Style(s.FontSize(11), s.TextColor(p.Red))
+						}
+					})
 
 					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End)).Children(func() {
 						ui.Button(t("取消", "Cancel")).OnClick(func() {
@@ -360,28 +336,30 @@ func (a *App) channelsModalContent() {
 
 				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 					ui.Text(t("话题类型", "Topic type")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
-					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
-						for _, k := range []channels.TopicKind{channels.TopicFeature, channels.TopicBug, channels.TopicInvestigate, channels.TopicGeneral} {
-							label, tint := topicKindMeta(k, p)
-							active := st.topicModalKind == k
-							btn := ui.ButtonBase().Key("modal-top-kind:"+string(k)).Style(s.Height(26), s.Padding(0, 10), s.Radius(6)).Label(label)
-							if active {
-								btn.Style(s.Background(hexaAlpha(tint, 0.16)), s.BorderWidth(1), s.BorderColor(tint))
-							} else {
-								btn.Style(s.Background(p.Chip))
-								btn.Style(s.Hover(s.Background(p.ChipHover)))
-							}
-							btn.Children(func() {
-								col := p.Ink
+					watchUI(func() channels.TopicKind { return st.topicModalKind }, func(activeKind channels.TopicKind) {
+						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
+							for _, k := range []channels.TopicKind{channels.TopicFeature, channels.TopicBug, channels.TopicInvestigate, channels.TopicGeneral} {
+								label, tint := topicKindMeta(k, p)
+								active := activeKind == k
+								btn := ui.ButtonBase().Key("modal-top-kind:"+string(k)).Style(s.Height(26), s.Padding(0, 10), s.Radius(6)).Label(label)
 								if active {
-									col = tint
+									btn.Style(s.Background(hexaAlpha(tint, 0.16)), s.BorderWidth(1), s.BorderColor(tint))
+								} else {
+									btn.Style(s.Background(p.Chip))
+									btn.Style(s.Hover(s.Background(p.ChipHover)))
 								}
-								ui.Text(label).Style(s.FontSize(11), s.FontWeight(600), s.TextColor(col))
-							})
-							btn.OnClick(func() {
-								st.topicModalKind = k
-							})
-						}
+								btn.Children(func() {
+									col := p.Ink
+									if active {
+										col = tint
+									}
+									ui.Text(label).Style(s.FontSize(11), s.FontWeight(600), s.TextColor(col))
+								})
+								btn.OnClick(func() {
+									st.topicModalKind = k
+								})
+							}
+						})
 					})
 				})
 
@@ -422,9 +400,11 @@ func (a *App) channelsModalContent() {
 					}
 				}
 
-				if st.topicModalErr != "" {
-					ui.Text(st.topicModalErr).Style(s.FontSize(11), s.TextColor(p.Red))
-				}
+				watchUI(func() string { return st.topicModalErr }, func(errText string) {
+					if errText != "" {
+						ui.Text(errText).Style(s.FontSize(11), s.TextColor(p.Red))
+					}
+				})
 
 				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End)).Children(func() {
 					ui.Button(t("取消", "Cancel")).OnClick(func() {

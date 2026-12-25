@@ -233,36 +233,13 @@ func (a *App) channelProfilesDMModal() {
 	if st == nil {
 		return
 	}
-	type modalKey struct {
-		open  bool
-		rev   uint64
-		query string
-		err   string
-	}
-	channelRegion(a, func() modalKey {
-		return modalKey{
-			open:  st.profilesModalOpen,
-			rev:   st.revision,
-			query: strings.TrimSpace(st.profilesModalQuery),
-			err:   st.dmCreateErr,
-		}
+	channelRegion(a, func() bool {
+		return st.profilesModalOpen
 	}, func() {
 		if !st.profilesModalOpen {
 			return
 		}
 		p := a.palette
-		entries := a.collectBotDirectoryEntries()
-		query := strings.ToLower(strings.TrimSpace(st.profilesModalQuery))
-		var filtered []botDirectoryEntry
-		for _, e := range entries {
-			if query == "" ||
-				strings.Contains(strings.ToLower(e.name), query) ||
-				strings.Contains(strings.ToLower(e.agentKind), query) ||
-				strings.Contains(strings.ToLower(e.remote), query) ||
-				strings.Contains(strings.ToLower(e.role), query) {
-				filtered = append(filtered, e)
-			}
-		}
 
 		ui.Box().Key("ch-profiles-dm-backdrop").Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0), s.Background(hexaAlpha(hex(0x000000), 0.35)), s.Justify(s.Center), s.Align(s.Center)).Children(func() {
 			ui.Column().Key("ch-profiles-dm-modal").Style(s.Width(480), s.MaxWidth(s.Percent(92)), s.MaxHeight(540), s.Radius(12), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Edge), s.Padding(16), s.Gap(12)).Children(func() {
@@ -276,62 +253,85 @@ func (a *App) channelProfilesDMModal() {
 				})
 				ui.Text(t("选择任意机器人开启 1v1 私聊（免 @ 直聊，独立上下文），或管理全局机器人档案。", "Pick any bot to open a 1v1 DM (no @ needed, isolated context).")).
 					Style(s.FontSize(11.5), s.TextColor(p.Muted))
-				if st.dmCreateErr != "" {
-					ui.Text(st.dmCreateErr).Style(s.FontSize(11.5), s.TextColor(p.Red))
-				}
+				channelRegion(a, func() string { return st.dmCreateErr }, func() {
+					if st.dmCreateErr != "" {
+						ui.Text(st.dmCreateErr).Style(s.FontSize(11.5), s.TextColor(p.Red))
+					}
+				})
 				searchIn := ui.TextInputBase(bindUI(&st.profilesModalQuery))
 				searchIn.Placeholder(t("筛选机器人名称、引擎或主机…", "Filter by bot name, engine or host…")).
+					Label(t("筛选机器人", "Filter bots")).
 					Key("ch-profiles-dm-search").
 					Style(s.Width(s.Fill), s.Height(32), s.Padding(0, 10), s.Radius(7), s.Background(p.Canvas), s.BorderWidth(1), s.BorderColor(p.Hairline), s.FontSize(12), s.TextColor(p.Ink), s.PlaceholderColor(p.Faint))
-				ui.ScrollView().Style(s.Grow(1), s.MinHeight(120), s.MaxHeight(340), s.Width(s.Fill), s.Gap(6)).Children(func() {
-					if len(filtered) == 0 {
-						ui.Column().Style(s.Width(s.Fill), s.Padding(28, 12), s.Gap(6), s.Align(s.Center)).Children(func() {
-							ui.Text(t("没有找到可用机器人。", "No bots found.")).Style(s.FontSize(12), s.TextColor(p.Muted))
-							ui.Text(t("先在任意群聊中添加成员，或创建一个新群聊。", "Add a member in any group chat first.")).Style(s.FontSize(11), s.TextColor(p.Faint))
-						})
-						return
+				type listKey struct {
+					rev   uint64
+					query string
+				}
+				channelRegion(a, func() listKey {
+					return listKey{rev: st.revision, query: strings.TrimSpace(st.profilesModalQuery)}
+				}, func() {
+					entries := a.collectBotDirectoryEntries()
+					query := strings.ToLower(strings.TrimSpace(st.profilesModalQuery))
+					var filtered []botDirectoryEntry
+					for _, e := range entries {
+						if query == "" ||
+							strings.Contains(strings.ToLower(e.name), query) ||
+							strings.Contains(strings.ToLower(e.agentKind), query) ||
+							strings.Contains(strings.ToLower(e.remote), query) ||
+							strings.Contains(strings.ToLower(e.role), query) {
+							filtered = append(filtered, e)
+						}
 					}
-					for _, e := range filtered {
-						item := e
-						loc := t("本地", "Local")
-						if strings.TrimSpace(item.remote) != "" {
-							loc = item.remote
+					ui.ScrollView().Style(s.Grow(1), s.MinHeight(120), s.MaxHeight(340), s.Width(s.Fill), s.Gap(6)).Children(func() {
+						if len(filtered) == 0 {
+							ui.Column().Style(s.Width(s.Fill), s.Padding(28, 12), s.Gap(6), s.Align(s.Center)).Children(func() {
+								ui.Text(t("没有找到可用机器人。", "No bots found.")).Style(s.FontSize(12), s.TextColor(p.Muted))
+								ui.Text(t("先在任意群聊中添加成员，或创建一个新群聊。", "Add a member in any group chat first.")).Style(s.FontSize(11), s.TextColor(p.Faint))
+							})
+							return
 						}
-						engine := channelMemberEngine(channels.Member{AgentKind: item.agentKind})
-						if engine == "" {
-							engine = item.agentKind
-						}
-						ui.Row().Key("ch-bot-dir:"+item.key).Style(s.Width(s.Fill), s.Padding(9, 10), s.Radius(9), s.Gap(10), s.Align(s.Center), s.Background(p.Canvas), s.BorderWidth(1), s.BorderColor(p.Hairline)).Children(func() {
-							a.botDirectoryAvatar(item, 32)
-							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-								ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-									ui.Text(item.name).Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…"))
-									if item.hasProfile {
-										a.imBadge(t("档案", "Profile"), p.Brand)
+						for _, e := range filtered {
+							item := e
+							loc := t("本地", "Local")
+							if strings.TrimSpace(item.remote) != "" {
+								loc = item.remote
+							}
+							engine := channelMemberEngine(channels.Member{AgentKind: item.agentKind})
+							if engine == "" {
+								engine = item.agentKind
+							}
+							ui.Row().Key("ch-bot-dir:"+item.key).Style(s.Width(s.Fill), s.Padding(9, 10), s.Radius(9), s.Gap(10), s.Align(s.Center), s.Background(p.Canvas), s.BorderWidth(1), s.BorderColor(p.Hairline)).Children(func() {
+								a.botDirectoryAvatar(item, 32)
+								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+									ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+										ui.Text(item.name).Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…"))
+										if item.hasProfile {
+											a.imBadge(t("档案", "Profile"), p.Brand)
+										}
+										if item.hasDM {
+											a.imBadge(t("已有私聊", "Active DM"), p.Green)
+										}
+									})
+									meta := loc + " · " + engine
+									if strings.TrimSpace(item.role) != "" {
+										meta += " · " + item.role
 									}
-									if item.hasDM {
-										a.imBadge(t("已有私聊", "Active DM"), p.Green)
+									ui.Text(meta).Style(s.FontSize(11), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…"))
+								})
+								btnLabel := t("发私聊", "Message")
+								if item.hasDM {
+									btnLabel = t("打开私聊", "Open DM")
+								}
+								ui.PrimaryButton(btnLabel).Style(s.FontSize(11.5)).OnClick(func() {
+									if item.hasProfile {
+										a.openOrCreateDMWithProfile(item.profile)
+									} else {
+										a.openOrCreateDMFromMember(item.member)
 									}
 								})
-								meta := loc + " · " + engine
-								if strings.TrimSpace(item.role) != "" {
-									meta += " · " + item.role
-								}
-								ui.Text(meta).Style(s.FontSize(11), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…"))
 							})
-							btnLabel := t("发私聊", "Message")
-							if item.hasDM {
-								btnLabel = t("打开私聊", "Open DM")
-							}
-							ui.PrimaryButton(btnLabel).Style(s.FontSize(11.5)).OnClick(func() {
-								if item.hasProfile {
-									a.openOrCreateDMWithProfile(item.profile)
-								} else {
-									a.openOrCreateDMFromMember(item.member)
-								}
-							})
-						})
-					}
+						}
+					})
 				})
 			})
 		})

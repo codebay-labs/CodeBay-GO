@@ -4,9 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
@@ -193,4 +198,66 @@ func TestRefreshRetainsOpenLazyLevels(t *testing.T) {
 		}
 		return false
 	}, "open level never re-fetched")
+}
+
+// TestLocalExplorerLazyLoadsAllSiblingsAndHiddenEntries proves local projects
+// browse lazily level-by-level: all sibling repos, empty directories, and
+// dotfiles/dot-dirs appear while .git and .DS_Store stay hidden.
+func TestLocalExplorerLazyLoadsAllSiblingsAndHiddenEntries(t *testing.T) {
+	root := t.TempDir()
+	front := filepath.Join(root, "xiaoduo-front")
+	for _, dir := range []string{
+		".config",
+		".docs",
+		".idea",
+		".git",
+		"empty-dir",
+		"fe-client-ipa",
+		"front-xd-keban",
+		"xiaoduo-front-ums",
+	} {
+		if err := os.MkdirAll(filepath.Join(front, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{".DS_Store", "AGENTS.md", "fe-client-ipa/package.json"} {
+		if err := os.WriteFile(filepath.Join(front, f), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &App{palette: Light(), openDirs: map[string]bool{}}
+	project := projects.Project{ID: "local-p", Path: root}
+	data := a.panelsFor(project.ID)
+	a.ensurePanels(project)
+	waitFor(t, func() bool {
+		a.stateMu.Lock()
+		defer a.stateMu.Unlock()
+		return data.loaded && data.lazy[""] != nil
+	}, "local root lazy listing never arrived")
+
+	tt := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill)).Children(func() {
+			a.fileRows(project, data)
+		})
+	}, 360, 600)
+	tt.Frame()
+	if err := tt.Click("xiaoduo-front"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		a.stateMu.Lock()
+		defer a.stateMu.Unlock()
+		return data.lazy["xiaoduo-front"] != nil
+	}, "xiaoduo-front level never loaded")
+	tt.Frame()
+	for _, want := range []string{".config", ".docs", ".idea", "empty-dir", "fe-client-ipa", "front-xd-keban", "xiaoduo-front-ums", "AGENTS.md"} {
+		if !tt.HasText(want) {
+			t.Fatalf("missing entry %q; texts = %v", want, tt.Texts())
+		}
+	}
+	for _, noise := range []string{".git", ".DS_Store"} {
+		if tt.HasText(noise) {
+			t.Fatalf("noise entry %q should stay hidden; texts = %v", noise, tt.Texts())
+		}
+	}
 }

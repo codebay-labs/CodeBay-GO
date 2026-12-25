@@ -62,12 +62,13 @@ func (a *App) channelsDock() {
 	}
 	type dockKey struct {
 		rev                             uint64
+		biliGen                         int
 		member                          string
 		sorting, compact, knowledgeOpen bool
 	}
 	readDockKey := func() dockKey {
 		d := &st.dock
-		return dockKey{st.revision, d.memberID, d.sorting, a.resolvedDockWidth() < 300, d.knowledgeOpen}
+		return dockKey{st.revision, a.biliGen, d.memberID, d.sorting, a.resolvedDockWidth() < 300, d.knowledgeOpen}
 	}
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(0)).Children(func() {
 		watchUI(func() dockShellKey {
@@ -1224,9 +1225,40 @@ func (a *App) channelMemberDetails(ch channels.Channel, top channels.Topic, m ch
 			a.channelSetMemberEnabled(ch.ID, m, !m.Enabled)
 		})
 	})
+	a.ensureBiliStatus(m.Remote, false)
+	biliReady := a.biliHostReady(m.Remote)
+	biliEnabled := m.BillionContext
+	ui.Row().Key("ch-mem-detail-bili:"+m.ID).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			ui.Text(t("超长上下文 (billion-context)", "Billion Context")).Style(s.FontSize(actionFont), s.FontWeight(500), s.TextColor(p.Ink))
+			subtitle := t("使用该机器已安装的 billion-context 代理增量折叠历史", "Uses billion-context installed on this machine for incremental folding")
+			subColor := p.Muted
+			if !biliReady {
+				subtitle = t("请先在对应机器上安装 billion-context", "Install billion-context on this machine first")
+				if m.BillionContext {
+					subColor = p.Amber
+				}
+			}
+			ui.Text(subtitle).Style(s.FontSize(metaFont), s.TextColor(subColor), s.Width(s.Fill))
+		})
+		if biliReady || m.BillionContext {
+			a.switchControl(&biliEnabled).Label(t("切换超长上下文", "Toggle Billion Context")).OnChange(func() {
+				a.channelSetMemberBillionContext(ch.ID, m, !m.BillionContext)
+			})
+		}
+		if !biliReady {
+			a.settingsSmallButton(t("前往机器安装", "Install on machine"), "plain").OnClick(func() {
+				a.openAgentSettingsFor(m.Remote)
+			})
+		}
+	})
 	compactTitle := t("自动压缩上下文", "Auto-compact context")
 	curCompact := channels.NormalizeCompactPercent(m.CompactPercent)
-	compactRow := ui.Row().Key("ch-mem-detail-compact:"+m.ID).Label(compactTitle).Tooltip(channelCompactPercentLabel(curCompact)).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))
+	compactDisplay := channelCompactPercentLabel(curCompact)
+	if m.BillionContext {
+		compactDisplay = t("由 billion-context 接管", "Managed by billion-context")
+	}
+	compactRow := ui.Row().Key("ch-mem-detail-compact:"+m.ID).Label(compactTitle).Tooltip(compactDisplay).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))
 	compactRow.Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 			ui.Text(compactTitle).Style(s.FontSize(actionFont), s.FontWeight(500), s.TextColor(p.Ink))
@@ -1234,7 +1266,7 @@ func (a *App) channelMemberDetails(ch channels.Channel, top channels.Topic, m ch
 				Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.Width(s.Fill))
 		})
 		ui.Row().Style(s.Height(24), s.Padding(0, 8), s.Gap(4), s.Radius(6), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-			ui.Text(channelCompactPercentLabel(curCompact)).Style(s.FontSize(actionFont), s.TextColor(p.Ink), s.SingleLine(true))
+			ui.Text(compactDisplay).Style(s.FontSize(actionFont), s.TextColor(p.Ink), s.SingleLine(true))
 			ui.Icon(Chrome("chevron-down")).Style(s.Width(12), s.Height(12), s.TextColor(p.Muted), s.NoShrink(true))
 		})
 	})

@@ -41,10 +41,10 @@ jobs:
           brew install coreutils xz
           echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
 
-      # The remote linux daemon and the FUSE agents ride along in both apps,
-      # so the Windows job needs them too: saved as the artifact below.
+      # The remote linux daemon (including --vfs-agent) rides along in both apps,
+      # so the Windows job needs it too: saved as the artifact below.
       - name: Build bundled linux components
-        run: make resources/codebay-linux.xz resources/codebay-linux-arm64.xz resources/cbvfsagent-linux-amd64 resources/cbvfsagent-linux-arm64
+        run: make resources/codebay-linux.xz resources/codebay-linux-arm64.xz
 
       - name: Share the bundled linux components
         uses: actions/upload-artifact@v4

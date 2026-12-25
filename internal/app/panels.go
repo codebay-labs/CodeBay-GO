@@ -110,16 +110,10 @@ func (a *App) ensurePanels(project projects.Project) {
 		defer cancel()
 
 		result := &panelData{loaded: true}
-		if project.Remote != "" {
-			// One level at a time: the root ships now, each folder ships when
-			// the user opens it, so a huge workspace costs one ReadDir.
-			if entries, err := filesService.ListDir(ctx, project.Path, ""); err == nil {
-				result.lazy = map[string][]files.Entry{"": entries}
-			} else {
-				result.err = err.Error()
-			}
-		} else if tree, err := filesService.List(ctx, project.Path); err == nil {
-			result.files = tree.Paths
+		// One level at a time for both local and remote projects: large
+		// multi-repo workspaces never get truncated and empty dirs stay visible.
+		if entries, err := filesService.ListDir(ctx, project.Path, ""); err == nil {
+			result.lazy = map[string][]files.Entry{"": entries}
 		} else {
 			result.err = err.Error()
 		}
@@ -183,7 +177,7 @@ func (a *App) ensurePanels(project projects.Project) {
 			// openDirs is app-wide, so only levels this project already holds
 			// qualify.
 			old := data
-			if old != nil && project.Remote != "" && result.lazy != nil {
+			if old != nil && result.lazy != nil {
 				for dir, entries := range old.lazy {
 					if dir != "" && entries != nil && a.openDirs[dir] {
 						result.lazy[dir] = entries
@@ -241,10 +235,10 @@ func (a *App) refreshRemoteExplorer(project projects.Project) {
 	}()
 }
 
-// ensureLazyDir fetches one remote directory level once, when a folder opens.
+// ensureLazyDir fetches one directory level once, when a folder opens.
 // An unreadable level reads as empty until a refresh asks again.
 func (a *App) ensureLazyDir(project projects.Project, data *panelData, dir string) {
-	if project.Remote == "" || data.lazy[dir] != nil || data.lazyBusy[dir] {
+	if data.lazy[dir] != nil || data.lazyBusy[dir] {
 		return
 	}
 	a.fetchLazyDir(project, data, dir)
@@ -262,11 +256,14 @@ func (a *App) fetchLazyDir(project projects.Project, data *panelData, dir string
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		var entries []files.Entry
-		if _, err := a.ensureRemoteBackend(project.Remote); err == nil {
+		var err error
+		if project.Remote == "" {
 			entries, err = a.filesForProject(project).ListDir(ctx, project.Path, dir)
-			if err != nil {
-				entries = nil
-			}
+		} else if _, err = a.ensureRemoteBackend(project.Remote); err == nil {
+			entries, err = a.filesForProject(project).ListDir(ctx, project.Path, dir)
+		}
+		if err != nil {
+			entries = nil
 		}
 		a.post(func() {
 			// A panel refresh replaces both maps while a request can still be in flight.
@@ -290,7 +287,7 @@ func (a *App) fetchLazyDir(project projects.Project, data *panelData, dir string
 // The loading guard lets a silent refresh finish first: the picker waits one
 // reload rather than racing it, and retries on the next frame.
 func (a *App) ensureFullFiles(project projects.Project, data *panelData) {
-	if project.Remote == "" || data.files != nil || data.fullBusy || data.loading {
+	if data.files != nil || data.fullBusy || data.loading {
 		return
 	}
 	data.fullBusy = true

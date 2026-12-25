@@ -101,6 +101,7 @@ func (a *App) openAddMemberModal(channelID string) {
 	st.memModalSkills = ""
 	st.memModalAutoApprove = false
 	st.memModalCompactPercent = 0
+	st.memModalBillionContext = false
 	st.memModalEnabled = true
 	st.memModalProjectPopover = false
 	st.memModalErr = ""
@@ -150,6 +151,7 @@ func (a *App) openEditMemberModal(m channels.Member) {
 	st.memModalSkills = strings.Join(m.Skills, ", ")
 	st.memModalAutoApprove = m.AutoApprove
 	st.memModalCompactPercent = m.CompactPercent
+	st.memModalBillionContext = m.BillionContext
 	st.memModalEnabled = m.Enabled
 	st.memModalProjectPopover = false
 	st.memModalErr = ""
@@ -204,7 +206,7 @@ func (a *App) channelsModals() {
 		tab                                                                                            int
 		kind                                                                                           channels.MemberKind
 		role                                                                                           channels.RoleKind
-		avatarLoading, skillsOpen, advanced, loading, enabled, autoApprove                             bool
+		avatarLoading, skillsOpen, advanced, loading, enabled, autoApprove, billionContext             bool
 		compactPercent                                                                                 int
 		skillsLoading                                                                                  bool
 		skillsErr, skillsHost, agentsErr, agentsHost, agentNotice                                      string
@@ -231,7 +233,7 @@ func (a *App) channelsModals() {
 			topicKind: st.topicModalKind, reuseNotice: st.memModalReuseNotice, profileID: st.memModalProfileID,
 			tab: st.memModalTab, kind: st.memModalKind, role: st.memModalRoleKind,
 			skillsOpen: st.memSkillsOpen, advanced: st.memAdvancedOpen, loading: st.memModalAgentsLoading,
-			enabled: st.memModalEnabled, autoApprove: st.memModalAutoApprove, compactPercent: st.memModalCompactPercent,
+			enabled: st.memModalEnabled, autoApprove: st.memModalAutoApprove, billionContext: st.memModalBillionContext, compactPercent: st.memModalCompactPercent,
 			skillsLoading: st.memModalSkillsLoading, skillsErr: st.memModalSkillsErr, skillsHost: st.memModalSkillsHost,
 			agentsErr: st.memModalAgentsErr, agentsHost: st.memModalAgentsHost, agentNotice: st.memModalAgentNotice,
 			agentInstalls: installs.String(), skillMode: st.memSkillMode,
@@ -807,6 +809,7 @@ func (a *App) commitMemberModal() bool {
 		ProfileID:      st.memModalProfileID,
 		AutoApprove:    st.memModalAutoApprove,
 		CompactPercent: st.memModalCompactPercent,
+		BillionContext: st.memModalBillionContext,
 		Enabled:        st.memModalEnabled,
 	}
 	if mem.ProfileID != "" {
@@ -816,6 +819,10 @@ func (a *App) commitMemberModal() bool {
 	}
 
 	if st.memModalEditID == "" {
+		if mem.BillionContext && !a.biliHostReady(mem.Remote) {
+			st.memModalErr = t("请先在对应机器设置中安装 billion-context", "Install billion-context on this machine first")
+			return false
+		}
 		if _, err := st.store.AddMember(mem); err != nil {
 			st.memModalErr = err.Error()
 			return false
@@ -825,6 +832,10 @@ func (a *App) commitMemberModal() bool {
 	}
 
 	old, _ := st.store.GetMember(mem.ID)
+	if mem.BillionContext && !a.biliHostReady(mem.Remote) && (!old.BillionContext || strings.TrimSpace(old.Remote) != strings.TrimSpace(mem.Remote)) {
+		st.memModalErr = t("请先在对应机器设置中安装 billion-context", "Install billion-context on this machine first")
+		return false
+	}
 	updated, endpointChanged, err := st.store.UpdateMember(mem)
 	if err != nil {
 		st.memModalErr = err.Error()

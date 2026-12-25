@@ -38,6 +38,7 @@ type channelMemberSession struct {
 	remote         string
 	cwd            string
 	started        bool
+	billionContext bool
 	lastStatus     string
 	lastError      string
 	sessionID      string
@@ -315,6 +316,7 @@ type channelsState struct {
 	memSkillSearch                 string
 	memModalAutoApprove            bool
 	memModalCompactPercent         int
+	memModalBillionContext         bool
 	memModalEnabled                bool
 	memModalProjectPopover         bool
 	memModalErr                    string
@@ -1799,12 +1801,17 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 	sess := a.channelSession(req.Channel.ID, req.Topic.ID, req.Member.ID, req.Member.Remote)
 	st.sessMu.Lock()
 	cwdChanged := sess.started && sess.cwd != "" && filepath.Clean(sess.cwd) != filepath.Clean(effectiveCwd)
+	biliChanged := sess.started && sess.billionContext != req.Member.BillionContext
 	sess.attempt = req.Attempt
 	sess.agentKind = req.Member.AgentKind
 	sess.lastError = ""
 	st.sessMu.Unlock()
 
-	resetSession := req.ResetSession || cwdChanged
+	resetSession := req.ResetSession || cwdChanged || biliChanged
+	compactPercent := req.Member.CompactPercent
+	if req.Member.BillionContext {
+		compactPercent = 0
+	}
 
 	// Inline base64 rides the RPC to local and remote daemons alike; the daemon
 	// falls back to a temp resource_link when the agent lacks image capability.
@@ -1842,7 +1849,7 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 				"text":                req.Prompt,
 				"channel_attempt":     req.Attempt,
 				"channel_turn":        req.MessageID,
-				"compact_percent":     req.Member.CompactPercent,
+				"compact_percent":     compactPercent,
 				"attachments":         atts,
 				"member_auto_approve": req.Member.AutoApprove,
 			}
@@ -1900,6 +1907,7 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 		sess.turnBase = 0
 		sess.started = true
 		sess.cwd = effectiveCwd
+		sess.billionContext = req.Member.BillionContext
 		sess.lastStatus = acpservice.StatusStarting
 		sess.usageUsed, sess.usageSize, sess.compactions = 0, 0, 0
 		sess.usageCost = nil
@@ -1929,7 +1937,8 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 			"prompt":          req.Prompt,
 			"channel_attempt": req.Attempt,
 			"channel_turn":    req.MessageID,
-			"compact_percent": req.Member.CompactPercent,
+			"compact_percent": compactPercent,
+			"billion_context": req.Member.BillionContext,
 			"remote_channel":  req.Member.Remote != "",
 			"attachments":     atts,
 			"resume":          req.ResumeSessionID,
@@ -2677,6 +2686,42 @@ func (a *App) channelSetMemberCompactPercent(chID string, m channels.Member, per
 	if _, _, err := st.store.UpdateMember(cur); err != nil {
 		a.err = err.Error()
 		return
+	}
+	a.refreshChannelsCache(chID, st.activeTopicID)
+}
+
+// channelSetMemberBillionContext toggles managed billion-context routing for a
+// member, records a profile override when linked to a profile, and resets
+// active member sessions so the next turn launches with the updated proxy mode.
+func (a *App) channelSetMemberBillionContext(chID string, m channels.Member, enabled bool) {
+	st := a.channels
+	if st == nil || st.store == nil {
+		return
+	}
+	cur := m
+	if fresh, err := st.store.GetMember(m.ID); err == nil {
+		cur = fresh
+	}
+	if enabled && !a.biliHostReady(cur.Remote) {
+		a.err = t("请先在对应机器设置中安装 billion-context", "Install billion-context on this machine first")
+		return
+	}
+	if cur.BillionContext == enabled {
+		return
+	}
+	cur.BillionContext = enabled
+	if cur.ProfileID != "" {
+		if prof, err := st.store.GetMemberProfile(cur.ProfileID); err == nil {
+			cur.ProfileOverrides = channels.ComputeProfileOverrides(cur, prof)
+		}
+	}
+	updated, endpointChanged, err := st.store.UpdateMember(cur)
+	if err != nil {
+		a.err = err.Error()
+		return
+	}
+	if endpointChanged && st.hub != nil {
+		st.hub.NotifyMemberEndpointChanged(updated.ChannelID, updated.ID)
 	}
 	a.refreshChannelsCache(chID, st.activeTopicID)
 }

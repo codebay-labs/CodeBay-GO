@@ -12,6 +12,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/codebay-labs/codebay-go/internal/bilicontext"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/projects"
@@ -99,6 +100,7 @@ func (a *App) applyMemberReuseToModal(st *channelsState, src channels.Member, sr
 	st.memModalSkills = strings.Join(src.Skills, ", ")
 	st.memModalAutoApprove = src.AutoApprove
 	st.memModalCompactPercent = src.CompactPercent
+	st.memModalBillionContext = src.BillionContext
 	st.memModalEnabled = src.Enabled
 	st.memModalProjectPopover = false
 	st.memModalErr = ""
@@ -264,6 +266,7 @@ func (a *App) memberModalHeader(st *channelsState, closeModal func(), compact bo
 								st.memModalSkills = strings.Join(pr.Skills, ", ")
 								st.memModalAutoApprove = pr.AutoApprove
 								st.memModalCompactPercent = pr.CompactPercent
+								st.memModalBillionContext = pr.BillionContext
 								st.memModalReuseNotice = fmt.Sprintf(t("同步自全局档案「%s」；修改的字段将作为本群聊覆写保留。", "Synced from global profile %q; edited fields become group overrides."), pr.Name)
 								a.resetMemberAgentDiscovery(st)
 								a.resetMemberSkillDiscovery(st)
@@ -635,6 +638,7 @@ func (a *App) ensureMemberAgentList(st *channelsState) {
 	if remote == "" {
 		st.memModalAgentsLoading = false
 		st.memModalAgentInstalls = settingsAgentInstalls(a.settingsValues)
+		a.ensureBiliStatus("", false)
 		a.syncMemberAgentSelection(st)
 		return
 	}
@@ -660,7 +664,8 @@ func (a *App) fetchRemoteMemberAgents(st *channelsState, remote, key string, seq
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		var out struct {
-			Installed map[string]string `json:"installed"`
+			Installed map[string]string   `json:"installed"`
+			Bili      *bilicontext.Status `json:"bili,omitempty"`
 		}
 		err := func() error {
 			b, err := a.ensureRemoteBackend(remote)
@@ -682,6 +687,9 @@ func (a *App) fetchRemoteMemberAgents(st *channelsState, remote, key string, seq
 				st.memModalAgentInstalls = map[string]string{}
 			} else {
 				st.memModalAgentInstalls = out.Installed
+			}
+			if out.Bili != nil {
+				a.setBiliHostStatus(remote, *out.Bili)
 			}
 			a.cacheRemoteMemberAgents(key, st.memModalAgentInstalls)
 			a.syncMemberAgentSelection(st)
@@ -1462,6 +1470,7 @@ func (a *App) channelMemberModal(open *ui.Signal[bool], panel ui.Element) {
 						prof.Skills = splitSkillsInput(st.memModalSkills)
 						prof.AutoApprove = st.memModalAutoApprove
 						prof.CompactPercent = st.memModalCompactPercent
+						prof.BillionContext = st.memModalBillionContext
 						if _, err := st.store.UpdateMemberProfile(prof); err != nil {
 							st.memModalErr = err.Error()
 							return

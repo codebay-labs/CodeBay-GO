@@ -36,4 +36,3 @@ func TestResolveACPUsesServerAgentCommand(t *testing.T) {
 		t.Fatalf("argv = %#v, want /bin/sh ...", out)
 	}
 }
-

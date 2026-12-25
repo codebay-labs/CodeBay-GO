@@ -58,16 +58,24 @@ func TestListUsesGitignoreWhenGitAnswers(t *testing.T) {
 
 func TestListFallsBackToWalking(t *testing.T) {
 	root := project(t, false)
+	write(t, filepath.Join(root, ".DS_Store"), "ds")
+	write(t, filepath.Join(root, "node_modules", "pkg", "index.js"), "module.exports = {}\n")
+	write(t, filepath.Join(root, ".git", "HEAD"), "ref: refs/heads/main\n")
 	service := &Service{}
 	tree, err := service.List(context.Background(), root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if contains(tree.Paths, ".hidden/secret.txt") {
-		t.Fatalf("hidden directory leaked: %v", tree.Paths)
+	if !contains(tree.Paths, ".hidden/secret.txt") || !contains(tree.Paths, ".gitignore") {
+		t.Fatalf("hidden entries should be listed: %v", tree.Paths)
+	}
+	for _, noise := range []string{".git/HEAD", ".DS_Store", "node_modules/pkg/index.js"} {
+		if contains(tree.Paths, noise) {
+			t.Fatalf("noise entry leaked into walk: %q in %v", noise, tree.Paths)
+		}
 	}
 	// Without git there is no ignore semantics: the fallback walk lists what is on
-	// disk, hidden entries aside, which is the same answer the Swift reader gives.
+	// disk, noise directories aside.
 	if !contains(tree.Paths, "ignored.txt") {
 		t.Fatalf("fallback should list every visible file: %v", tree.Paths)
 	}
@@ -202,9 +210,18 @@ func TestWalkCeilingCutsLeavesNotTopLevelDirs(t *testing.T) {
 }
 
 // TestListDirShipsOneLevel pins the lazy browser's unit: one ReadDir, hidden
-// names skipped, and a path that escapes the root refused.
+// entries kept, VCS/OS noise skipped, symlinks resolved, and escaping paths refused.
 func TestListDirShipsOneLevel(t *testing.T) {
 	root := project(t, false)
+	write(t, filepath.Join(root, ".DS_Store"), "ds")
+	write(t, filepath.Join(root, ".git", "HEAD"), "ref: refs/heads/main\n")
+	realDir := filepath.Join(t.TempDir(), "linked-target")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realDir, filepath.Join(root, "linkdir")); err != nil {
+		t.Fatal(err)
+	}
 	service := New()
 	entries, err := service.ListDir(context.Background(), root, "")
 	if err != nil {
@@ -216,13 +233,16 @@ func TestListDirShipsOneLevel(t *testing.T) {
 		if e.Name == "src" && !e.Dir {
 			t.Fatal("src not marked as a directory")
 		}
+		if e.Name == "linkdir" && !e.Dir {
+			t.Fatal("symlink to directory not marked as a directory")
+		}
 		if e.Name == "README.md" && e.Dir {
 			t.Fatal("README.md marked as a directory")
 		}
 	}
-	want := []string{"README.md", "ignored.txt", "src"}
+	want := []string{".gitignore", ".hidden", "README.md", "ignored.txt", "linkdir", "src"}
 	if len(names) != len(want) {
-		t.Fatalf("names = %v, want %v (hidden skipped, one level only)", names, want)
+		t.Fatalf("names = %v, want %v (hidden kept, .git/.DS_Store skipped)", names, want)
 	}
 	for i := range want {
 		if names[i] != want[i] {

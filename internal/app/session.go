@@ -264,6 +264,9 @@ type Sessions struct {
 
 // UseRemoteDaemon routes one destination's sessions to its server daemon.
 func (s *Sessions) UseRemoteDaemon(host string, daemon *daemonTransport) {
+	if s == nil {
+		return
+	}
 	s.mu.Lock()
 	if s.remotes == nil {
 		s.remotes = map[string]*daemonTransport{}

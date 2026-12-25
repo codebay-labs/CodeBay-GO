@@ -18,6 +18,9 @@ func (sess *Session) finishChannelContextLocked(p PromptParams, completed bool) 
 	}
 	snapshot := &acp.TurnContext{Used: before.Used, Size: before.Size}
 	sess.turnContext = snapshot
+	if sess.billionContext {
+		return
+	}
 	if !completed || sess.cancelling || p.ChannelTurn <= 0 || p.CompactPercent <= 0 || p.CompactPercent >= 100 ||
 		float64(before.Used)*100 <= float64(before.Size)*float64(p.CompactPercent) {
 		return

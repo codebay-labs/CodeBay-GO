@@ -347,7 +347,11 @@ func (a *App) memberOptionsSection(st *channelsState, width float32) {
 				compactTitle := t("自动压缩上下文", "Auto-compact context")
 				ui.Text(compactTitle).Style(style.FontSize(11), style.TextColor(p.Muted))
 				curCompact := channels.NormalizeCompactPercent(st.memModalCompactPercent)
-				memberOptionButtonWithLabel(p, compactTitle, channelCompactPercentLabel(curCompact), func(menu *ui.Menu) {
+				displayLabel := channelCompactPercentLabel(curCompact)
+				if st.memModalBillionContext {
+					displayLabel = t("由 billion-context 接管", "Managed by billion-context")
+				}
+				memberOptionButtonWithLabel(p, compactTitle, displayLabel, func(menu *ui.Menu) {
 					for _, percent := range channelCompactPercentOptions {
 						pct := percent
 						menu.Item(channelCompactPercentLabel(pct)).ID(fmt.Sprintf("member-compact:%d", pct)).Checked(curCompact == pct).OnClick(func() {
@@ -355,6 +359,42 @@ func (a *App) memberOptionsSection(st *channelsState, width float32) {
 						})
 					}
 				})
+			})
+		})
+		biliHost := strings.TrimSpace(st.memModalRemote)
+		a.ensureBiliStatus(biliHost, false)
+		watchUI(func() string {
+			return fmt.Sprintf("%d|%s|%t", a.biliGen, strings.TrimSpace(st.memModalRemote), st.memModalBillionContext)
+		}, func(string) {
+			curHost := strings.TrimSpace(st.memModalRemote)
+			biliReady := a.biliHostReady(curHost)
+			biliEnabled := st.memModalBillionContext
+			ui.Row().Key("member-opt-bili-context").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(2, 0)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(t("超长上下文 (billion-context)", "Billion Context")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(p.Ink))
+					subtitle := t("使用该机器已安装的 billion-context 代理增量折叠历史（启用后自动停用 /compact）", "Uses billion-context installed on this machine for incremental folding (disables /compact)")
+					subColor := p.Muted
+					if !biliReady {
+						subtitle = t("需先在对应机器上安装 billion-context 后才能开启", "Install billion-context on this machine before enabling")
+						if st.memModalBillionContext {
+							subColor = p.Amber
+						}
+					}
+					ui.Text(subtitle).Style(style.FontSize(10.5), style.TextColor(subColor), style.Width(style.Fill))
+				})
+				if biliReady || st.memModalBillionContext {
+					a.switchControl(&biliEnabled).Label(t("切换超长上下文", "Toggle Billion Context")).OnChange(func() {
+						if !st.memModalBillionContext && !a.biliHostReady(curHost) {
+							return
+						}
+						st.memModalBillionContext = !st.memModalBillionContext
+					})
+				}
+				if !biliReady {
+					a.settingsSmallButton(t("前往机器安装", "Install on machine"), "plain").OnClick(func() {
+						a.openAgentSettingsFor(curHost)
+					})
+				}
 			})
 		})
 		hint := t("保存后更新成员配置，运行中的权限变更在下轮生效。", "Save to apply. Permission changes during a turn take effect next turn.")

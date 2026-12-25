@@ -77,3 +77,20 @@ func TestChannelAutoCompact(t *testing.T) {
 		})
 	}
 }
+
+func TestChannelAutoCompactSkippedForBillionContext(t *testing.T) {
+	sess := &Session{
+		id:             "chan:c:t:bili",
+		project:        "ch:c",
+		billionContext: true,
+		usage:          &acp.Usage{Used: 90, Size: 100},
+		commands:       []acp.Command{{Name: "compact"}},
+	}
+	sess.mu.Lock()
+	sess.finishChannelContextLocked(PromptParams{ChannelTurn: 1, CompactPercent: 50}, true)
+	snap := sess.turnContext
+	sess.mu.Unlock()
+	if snap == nil || snap.Used != 90 || snap.Size != 100 || snap.Compact != "" {
+		t.Fatalf("expected usage snapshot without /compact when billionContext=true, got %+v", snap)
+	}
+}

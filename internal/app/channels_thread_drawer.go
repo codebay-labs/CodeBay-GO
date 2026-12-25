@@ -336,7 +336,9 @@ func (a *App) channelDMDock(ch channels.Channel, top channels.Topic) {
 						thought = t("默认", "Default")
 					}
 					compact := t("关闭", "Off")
-					if m.CompactPercent > 0 {
+					if m.BillionContext {
+						compact = "billion-context"
+					} else if m.CompactPercent > 0 {
 						compact = fmt.Sprintf("%d%%", m.CompactPercent)
 					}
 					approve := t("需要审批", "Ask")

@@ -47,12 +47,14 @@ type connectFlight struct {
 }
 
 type remoteSession struct {
-	host         string
-	topicID      string
-	cwd          string
-	attempt      string
-	requests     []acpservice.PendingInput
-	elicitations []acpservice.PendingInput
+	host           string
+	topicID        string
+	cwd            string
+	started        bool
+	billionContext bool
+	attempt        string
+	requests       []acpservice.PendingInput
+	elicitations   []acpservice.PendingInput
 }
 
 // Bridge keeps per-host SSH daemon links alive inside the local daemon and
@@ -565,6 +567,7 @@ func (b *Bridge) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 	}
 	sess := b.ensureSessionLocked(req.SessionKey, host, req.Topic.ID)
 	cwdChanged := sess.cwd != "" && path.Clean(sess.cwd) != path.Clean(effectiveCwd)
+	biliChanged := sess.started && sess.billionContext != req.Member.BillionContext
 	if sess.attempt != req.Attempt {
 		sess.requests = nil
 		sess.elicitations = nil
@@ -578,12 +581,16 @@ func (b *Bridge) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 		atts = append(atts, acpservice.Attachment{MimeType: img.MimeType, Data: img.Data})
 	}
 	auto := req.Member.AutoApprove
+	compactPercent := req.Member.CompactPercent
+	if req.Member.BillionContext {
+		compactPercent = 0
+	}
 	var turnPolicies []policy.Rule
 	if req.ReadOnly {
 		turnPolicies = channels.ReadOnlyTurnPolicies(host)
 	}
 
-	if !req.ResetSession && !cwdChanged {
+	if !req.ResetSession && !cwdChanged && !biliChanged {
 		promptParams := acpservice.PromptParams{
 			ID:                req.SessionKey,
 			ChannelAttempt:    req.Attempt,
@@ -592,11 +599,13 @@ func (b *Bridge) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 			Attachments:       atts,
 			MemberAutoApprove: &auto,
 			TurnPolicies:      turnPolicies,
-			CompactPercent:    req.Member.CompactPercent,
+			CompactPercent:    compactPercent,
 		}
 		if err := link.callRPC(protocol.MethodAgentPrompt, promptParams, nil); err == nil {
 			b.mu.Lock()
 			sess.cwd = effectiveCwd
+			sess.started = true
+			sess.billionContext = req.Member.BillionContext
 			b.mu.Unlock()
 			return nil
 		} else if !missingRemoteSession(err) {
@@ -627,6 +636,8 @@ func (b *Bridge) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 
 	b.mu.Lock()
 	sess.cwd = effectiveCwd
+	sess.started = true
+	sess.billionContext = req.Member.BillionContext
 	sess.requests = nil
 	sess.elicitations = nil
 	b.mu.Unlock()
@@ -650,7 +661,8 @@ func (b *Bridge) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 		ThoughtLevel:   req.Member.ThoughtLevel,
 		Policies:       channels.MemberEffectivePolicies(req.Channel, req.Member),
 		TurnPolicies:   turnPolicies,
-		CompactPercent: req.Member.CompactPercent,
+		CompactPercent: compactPercent,
+		BillionContext: req.Member.BillionContext,
 		PolicyHost:     host,
 		Version:        "1",
 	}

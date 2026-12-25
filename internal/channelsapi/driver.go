@@ -93,12 +93,14 @@ type LocalAgentRunner interface {
 }
 
 type daemonSession struct {
-	cwd         string
-	entries     []acp.Entry
-	turnBase    int
-	turnRunning bool
-	lastStatus  string
-	attempt     string
+	cwd            string
+	billionContext bool
+	started        bool
+	entries        []acp.Entry
+	turnBase       int
+	turnRunning    bool
+	lastStatus     string
+	attempt        string
 }
 
 type daemonDriver struct {
@@ -153,10 +155,13 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 			d.sess[req.SessionKey] = s
 		}
 		cwdChanged := s.cwd != "" && strings.TrimRight(s.cwd, "/") != strings.TrimRight(effectiveCwd, "/")
+		biliChanged := s.started && s.billionContext != req.Member.BillionContext
 		s.attempt = req.Attempt
 		s.cwd = effectiveCwd
+		s.started = true
+		s.billionContext = req.Member.BillionContext
 		s.turnRunning = false
-		if req.ResetSession || cwdChanged {
+		if req.ResetSession || cwdChanged || biliChanged {
 			s.entries = nil
 			s.turnBase = 0
 			s.lastStatus = acpservice.StatusStarting
@@ -182,6 +187,7 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 		d.sess[req.SessionKey] = s
 	}
 	cwdChanged := s.cwd != "" && filepath.Clean(s.cwd) != filepath.Clean(effectiveCwd)
+	biliChanged := s.started && s.billionContext != req.Member.BillionContext
 	s.attempt = req.Attempt
 	d.mu.Unlock()
 
@@ -190,12 +196,16 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 		atts = append(atts, acpservice.Attachment{MimeType: img.MimeType, Data: img.Data})
 	}
 	auto := req.Member.AutoApprove
+	compactPercent := req.Member.CompactPercent
+	if req.Member.BillionContext {
+		compactPercent = 0
+	}
 
 	var turnPolicies []policy.Rule
 	if req.ReadOnly {
 		turnPolicies = channels.ReadOnlyTurnPolicies(req.Member.Remote)
 	}
-	if !req.ResetSession && !cwdChanged {
+	if !req.ResetSession && !cwdChanged && !biliChanged {
 		d.mu.Lock()
 		s.turnBase = len(s.entries)
 		s.turnRunning = false
@@ -208,7 +218,7 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 			Attachments:       atts,
 			MemberAutoApprove: &auto,
 			TurnPolicies:      turnPolicies,
-			CompactPercent:    req.Member.CompactPercent,
+			CompactPercent:    compactPercent,
 		})
 		if e, ok := err.(*protocol.Error); ok && e.Code == protocol.CodeBusy {
 			return err
@@ -216,6 +226,8 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 		if err == nil {
 			d.mu.Lock()
 			s.cwd = effectiveCwd
+			s.started = true
+			s.billionContext = req.Member.BillionContext
 			d.mu.Unlock()
 			return nil
 		}
@@ -243,6 +255,8 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 	s.turnBase = 0
 	s.turnRunning = false
 	s.cwd = effectiveCwd
+	s.started = true
+	s.billionContext = req.Member.BillionContext
 	s.lastStatus = acpservice.StatusStarting
 	d.mu.Unlock()
 
@@ -264,7 +278,8 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 		ThoughtLevel:   req.Member.ThoughtLevel,
 		Policies:       channels.MemberEffectivePolicies(req.Channel, req.Member),
 		TurnPolicies:   turnPolicies,
-		CompactPercent: req.Member.CompactPercent,
+		CompactPercent: compactPercent,
+		BillionContext: req.Member.BillionContext,
 		PolicyHost:     req.Member.Remote,
 		Version:        "1",
 	}

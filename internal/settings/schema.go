@@ -61,6 +61,7 @@ var known = map[string]*field{
 	"git":                                    {kind: kindObject, fields: gitFields, def: groupDefaults(gitFields)},
 	"quit":                                   {kind: kindObject, fields: quitFields, def: groupDefaults(quitFields)},
 	"proxy":                                  {kind: kindObject, fields: proxyFields, def: groupDefaults(proxyFields)},
+	"packageMirror":                          {kind: kindObject, fields: packageMirrorFields, def: groupDefaults(packageMirrorFields)},
 	"updates":                                {kind: kindObject, fields: updatesFields, def: groupDefaults(updatesFields)},
 	"notifications":                          {kind: kindObject, fields: notificationFields, def: groupDefaults(notificationFields)},
 	"ai":                                     {kind: kindObject, fields: aiFields, def: groupDefaults(aiFields)},
@@ -161,6 +162,15 @@ var updatesFields = map[string]*field{
 var proxyFields = map[string]*field{
 	"mode": {kind: kindString, def: "system"},
 	"url":  {kind: kindString, def: ""},
+}
+
+// packageMirrorFields selects the per-machine Node.js and npm download source:
+// "auto" probes official and npmmirror concurrently, "cn" prefers npmmirror,
+// "official" prefers nodejs.org/npmjs.org, and "custom" uses the supplied URLs.
+var packageMirrorFields = map[string]*field{
+	"mode":        {kind: kindString, def: "auto"},
+	"npmRegistry": {kind: kindString, def: ""},
+	"nodeMirror":  {kind: kindString, def: ""},
 }
 
 var notificationFields = map[string]*field{

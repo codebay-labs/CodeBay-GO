@@ -22,9 +22,11 @@ import (
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
+	"github.com/codebay-labs/codebay-go/internal/bilicontext"
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/launch"
+	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/policy"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
@@ -50,7 +52,8 @@ const (
 
 // StartParams is the body of agent.start.
 type StartParams struct {
-	CompactPercent int `json:"compact_percent,omitempty"`
+	CompactPercent int  `json:"compact_percent,omitempty"`
+	BillionContext bool `json:"billion_context,omitempty"`
 	// Kept on the wire for older executors. New executors infer ownership from the entry point.
 	RemoteChannel  bool   `json:"remote_channel,omitempty"`
 	ChannelAttempt string `json:"channel_attempt,omitempty"`
@@ -388,16 +391,20 @@ type Session struct {
 	turnRemoved int
 	// turnUsage is the usage snapshot at the turn's start; the turn's own
 	// consumption is what grew past it.
-	turnUsage   *acp.Usage
-	turnContext *acp.TurnContext
-	compacting  bool
-	retired     bool // A dead compacting client cannot accept another prompt.
+	turnUsage      *acp.Usage
+	turnContext    *acp.TurnContext
+	compacting     bool
+	retired        bool // A dead compacting client cannot accept another prompt.
+	billionContext bool
+	biliCleanup    func()
 }
 
 // Service owns every ACP session in the daemon.
 type Service struct {
-	MCP  channelmcp.Broker
-	emit func(kind string, payload any)
+	MCP          channelmcp.Broker
+	emit         func(kind string, payload any)
+	bili         *bilicontext.Manager
+	mirrorLoader func() bilicontext.MirrorConfig
 
 	mu       sync.Mutex
 	sessions map[string]*Session
@@ -410,7 +417,11 @@ type Service struct {
 // New returns a service publishing through emit.
 func New(emit func(kind string, payload any)) *Service {
 	go sweepAttachmentTemps()
-	return &Service{emit: emit, sessions: map[string]*Session{}}
+	return &Service{
+		emit:     emit,
+		sessions: map[string]*Session{},
+		bili:     bilicontext.NewManager(filepath.Join(paths.DataDir(), "bili")),
+	}
 }
 
 // attachmentTempDir holds pictures landed for agents that cannot take image
@@ -497,7 +508,7 @@ func (s *Service) start(p StartParams, ownsChannel bool) (any, error) {
 	sess := &Session{channelAttempt: p.ChannelAttempt, ownsChannel: ownsChannel,
 		id: p.ID, project: p.ProjectID, agent: p.Agent, cwd: p.Cwd, title: p.Title,
 		status: StatusStarting, timeline: acp.NewTimeline(), cancel: cancel,
-		started: time.Now(), autoApprove: p.AutoApprove,
+		started: time.Now(), autoApprove: p.AutoApprove, billionContext: p.BillionContext,
 		policies: p.Policies, policyHost: p.PolicyHost, policyHits: map[string]string{},
 	}
 	s.sessions[p.ID] = sess
@@ -521,19 +532,75 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			procDir = "."
 		}
 	}
+	// Prepare billion-context before resolving argv[0] or starting the 60s
+	// initialize timeout so first-time Node/bili installation on bare hosts
+	// can finish cleanly and expose the freshly installed npx/node in PATH.
+	argv := p.Argv
+	if p.BillionContext && s.bili != nil {
+		prepCtx, prepCancel := context.WithTimeout(ctx, 10*time.Minute)
+		newArgv, newEnv, cleanup, err := s.bili.PrepareAgent(prepCtx, p.ID, p.Agent, p.Cwd, argv, p.Env, func(msg string) {
+			s.onStderr(sess, "[billion-context] "+msg)
+		})
+		prepCancel()
+		if err != nil {
+			s.fail(sess, "billion-context: "+err.Error())
+			return
+		}
+		if cleanup != nil {
+			sess.mu.Lock()
+			if sess.closed {
+				sess.mu.Unlock()
+				cleanup()
+				return
+			}
+			sess.biliCleanup = cleanup
+			sess.mu.Unlock()
+		}
+		argv = newArgv
+		p.Env = newEnv
+	}
 	// A bare program name dies on the daemon's inherited PATH: neither a GUI
 	// launch nor an SSH bootstrap loads the user's shell profile. Resolve it
 	// the way terminal launches do — PATH first, then the install directories.
-	argv := p.Argv
 	if len(argv) > 0 && !strings.ContainsAny(argv[0], "/\\") {
-		path, err := (launch.Machine{}).Resolver().Resolve(argv[0])
+		var resolved string
+		var err error
+		if len(p.Env) > 0 {
+			envMap := make(map[string]string, len(p.Env))
+			for _, kv := range p.Env {
+				if k, v, ok := strings.Cut(kv, "="); ok {
+					envMap[k] = v
+				}
+			}
+			resolved, err = (launch.Machine{Env: envMap}).Resolver().Resolve(argv[0])
+		}
+		if resolved == "" {
+			resolved, err = (launch.Machine{}).Resolver().Resolve(argv[0])
+		}
 		if err != nil {
 			s.fail(sess, fmt.Sprintf("cannot start the agent: %v", err))
 			return
 		}
-		argv = append([]string{path}, argv[1:]...)
+		argv = append([]string{resolved}, argv[1:]...)
 	}
 	isNPX := isNPXArgv(argv)
+	if isNPX {
+		if reg := bilicontext.NPMRegistryForMirror(s.loadMirror()); reg != "" {
+			hasReg := false
+			for _, kv := range p.Env {
+				if k, _, ok := strings.Cut(kv, "="); ok && strings.EqualFold(k, "npm_config_registry") {
+					hasReg = true
+					break
+				}
+			}
+			if !hasReg {
+				if len(p.Env) == 0 {
+					p.Env = os.Environ()
+				}
+				p.Env = append(append([]string(nil), p.Env...), "npm_config_registry="+reg)
+			}
+		}
+	}
 	var unlockNPX func()
 	if isNPX {
 		unlockNPX = acquireNPXInitLock(argv)
@@ -1254,7 +1321,12 @@ func (s *Service) onExit(sess *Session, code int, err error) {
 		message = fmt.Sprintf("the agent exited with code %d", code)
 	}
 	sess.err = message
+	biliCleanup := sess.biliCleanup
+	sess.biliCleanup = nil
 	sess.mu.Unlock()
+	if biliCleanup != nil {
+		biliCleanup()
+	}
 	for _, r := range reqs {
 		select {
 		case r.answer <- "":
@@ -1291,12 +1363,17 @@ func (s *Service) failLocked(sess *Session, message string) {
 	entryIndex := sess.timeline.PushError(message)
 	entry := sess.timeline.Entries[entryIndex]
 	cancel, client := sess.cancel, sess.client
+	biliCleanup := sess.biliCleanup
+	sess.biliCleanup = nil
 	sess.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
 	if client != nil {
 		client.Close()
+	}
+	if biliCleanup != nil {
+		biliCleanup()
 	}
 	s.emit(protocol.EventAgentEntry, EntryEvent{ChannelAttempt: sess.currentAttempt(), ID: sess.id, Index: entryIndex, Entry: entry})
 	s.emitStatus(sess, message)
@@ -2468,6 +2545,8 @@ func (s *Service) Close(_ context.Context, raw json.RawMessage) (any, error) {
 	sess.elicitations = nil
 	abandoned := sess.created && sess.provider != "" && len(sess.timeline.Entries) == 0
 	provider := sess.provider
+	biliCleanup := sess.biliCleanup
+	sess.biliCleanup = nil
 	sess.mu.Unlock()
 	for _, r := range reqs {
 		select {
@@ -2494,6 +2573,9 @@ func (s *Service) Close(_ context.Context, raw json.RawMessage) (any, error) {
 	}
 	if client != nil {
 		client.Close()
+	}
+	if biliCleanup != nil {
+		biliCleanup()
 	}
 	// A replacement reuses the channel key. A late exit from its predecessor
 	// would otherwise fail the new turn in the window.
@@ -2543,6 +2625,58 @@ func (s *Service) List(context.Context, json.RawMessage) (any, error) {
 	return map[string]any{"sessions": out}, nil
 }
 
+// BiliStatus reports Node.js (>= 22) and billion-context status for this daemon host.
+func (s *Service) BiliStatus(ctx context.Context, _ json.RawMessage) (any, error) {
+	if s.bili == nil {
+		return bilicontext.Status{}, nil
+	}
+	return s.bili.Status(ctx), nil
+}
+
+// SetMirrorLoader supplies this daemon host's Node.js/npm mirror configuration
+// for both billion-context installs and npx-based ACP launches.
+func (s *Service) SetMirrorLoader(fn func() bilicontext.MirrorConfig) {
+	s.mu.Lock()
+	s.mirrorLoader = fn
+	s.mu.Unlock()
+}
+
+func (s *Service) loadMirror() bilicontext.MirrorConfig {
+	s.mu.Lock()
+	fn := s.mirrorLoader
+	s.mu.Unlock()
+	if fn == nil {
+		return bilicontext.MirrorConfig{}
+	}
+	return fn()
+}
+
+// BiliInstall installs Node.js (>= 22) and billion-context into this daemon host's managed dir.
+func (s *Service) BiliInstall(ctx context.Context, raw json.RawMessage) (any, error) {
+	if s.bili == nil {
+		return nil, protocol.Errorf(protocol.CodeInternal, "billion-context manager is unavailable")
+	}
+	var opts bilicontext.InstallOptions
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &opts); err != nil {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
+		}
+	}
+	if strings.TrimSpace(opts.Mirror.Mode) == "" {
+		opts.Mirror = s.loadMirror()
+	}
+	installCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	var logs []string
+	st, err := s.bili.InstallWithOptions(installCtx, opts, func(msg string) {
+		logs = append(logs, msg)
+	})
+	if err != nil {
+		return nil, protocol.Errorf(protocol.CodeInternal, "%v", err)
+	}
+	return map[string]any{"status": st, "logs": logs}, nil
+}
+
 // CloseAll ends every session; the daemon calls it while shutting down.
 func (s *Service) CloseAll() {
 	s.mu.Lock()
@@ -2559,6 +2693,8 @@ func (s *Service) CloseAll() {
 		cancel, client := sess.cancel, sess.client
 		abandoned := sess.created && sess.provider != "" && len(sess.timeline.Entries) == 0
 		provider := sess.provider
+		biliCleanup := sess.biliCleanup
+		sess.biliCleanup = nil
 		sess.mu.Unlock()
 		if abandoned && client != nil {
 			dctx, done := context.WithTimeout(context.Background(), 2*time.Second)
@@ -2571,6 +2707,12 @@ func (s *Service) CloseAll() {
 		if client != nil {
 			client.Close()
 		}
+		if biliCleanup != nil {
+			biliCleanup()
+		}
+	}
+	if s.bili != nil {
+		s.bili.Close()
 	}
 }
 

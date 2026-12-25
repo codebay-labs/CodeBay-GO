@@ -133,7 +133,19 @@ type Entry struct {
 	Dir  bool   `json:"dir"`
 }
 
-// ListDir returns one directory level, hidden entries skipped like walk. path
+// skipDirEntry skips VCS internals and OS metadata that add noise to a project
+// browser while keeping dotfiles and dot-directories (.config, .env, .idea…).
+func skipDirEntry(name string) bool {
+	return name == ".git" || name == ".DS_Store"
+}
+
+// skipWalkEntry additionally skips node_modules during full-tree fallback walks
+// so a single frontend checkout cannot exhaust MaxEntries and hide siblings.
+func skipWalkEntry(name string, isDir bool) bool {
+	return skipDirEntry(name) || (isDir && name == "node_modules")
+}
+
+// ListDir returns one directory level, skipping only .git and .DS_Store. path
 // is relative to directory, empty for the root level.
 func (s *Service) ListDir(ctx context.Context, directory, path string) ([]Entry, error) {
 	root, err := directoryRoot(directory)
@@ -151,10 +163,17 @@ func (s *Service) ListDir(ctx context.Context, directory, path string) ([]Entry,
 	}
 	out := make([]Entry, 0, len(entries))
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), ".") {
+		name := entry.Name()
+		if skipDirEntry(name) {
 			continue
 		}
-		out = append(out, Entry{Name: entry.Name(), Dir: entry.IsDir()})
+		isDir := entry.IsDir()
+		if entry.Type()&fs.ModeSymlink != 0 {
+			if info, statErr := os.Stat(filepath.Join(root, name)); statErr == nil {
+				isDir = info.IsDir()
+			}
+		}
+		out = append(out, Entry{Name: name, Dir: isDir})
 	}
 	return out, nil
 }
@@ -194,12 +213,11 @@ func (s *Service) listWithGit(ctx context.Context, root string) ([]string, bool)
 	return paths, truncated
 }
 
-// walk is the filesystem fallback: hidden entries and their descendants are
-// skipped by name, so a build directory the machine happens to hide cannot
-// reappear depending on a per-machine flag. Breadth-first, so the ceiling cuts
-// the deepest leaves: a depth-first walk let one huge early-alphabet repository
-// swallow every top-level sibling after it, and the sidebar drew only half the
-// workspace.
+// walk is the filesystem fallback: VCS internals, OS metadata, and
+// node_modules are skipped while hidden configuration files remain searchable.
+// Breadth-first, so the ceiling cuts the deepest leaves: a depth-first walk let
+// one huge early-alphabet repository swallow every top-level sibling after it,
+// and the sidebar drew only half the workspace.
 func walk(root string, limit int) ([]string, bool) {
 	var paths []string
 	truncated := false
@@ -212,7 +230,7 @@ func walk(root string, limit int) ([]string, bool) {
 			continue
 		}
 		for _, entry := range entries {
-			if strings.HasPrefix(entry.Name(), ".") {
+			if skipWalkEntry(entry.Name(), entry.IsDir()) {
 				continue
 			}
 			full := filepath.Join(dir, entry.Name())

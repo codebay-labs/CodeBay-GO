@@ -12,9 +12,11 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/agentadapters"
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
+	"github.com/codebay-labs/codebay-go/internal/bilicontext"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/indexdb"
 	"github.com/codebay-labs/codebay-go/internal/launch"
+	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
@@ -204,7 +206,7 @@ type KindsParams struct {
 // Kinds is the built-in order every client shows, for a picker that must not
 // guess it. When asked, it also reports which built-ins resolve to an
 // executable on this host, so pickers can offer only what can actually run.
-func (s *Service) Kinds(_ context.Context, raw json.RawMessage) (any, error) {
+func (s *Service) Kinds(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p KindsParams
 	if len(raw) > 0 && string(raw) != "null" {
 		if err := json.Unmarshal(raw, &p); err != nil {
@@ -230,7 +232,8 @@ func (s *Service) Kinds(_ context.Context, raw json.RawMessage) (any, error) {
 		}
 	}
 
-	return map[string]any{"kinds": kinds, "count": len(kinds), "installed": installed}, nil
+	bili := bilicontext.NewManager(filepath.Join(paths.DataDir(), "bili")).Status(ctx)
+	return map[string]any{"kinds": kinds, "count": len(kinds), "installed": installed, "bili": bili}, nil
 }
 
 // trim is the one normalization this package applies to ids: a stray newline

@@ -400,6 +400,7 @@ type Member struct {
 	ProfileOverrides map[string]bool   `json:"profile_overrides,omitempty"`
 	AutoApprove      bool              `json:"auto_approve,omitempty"`
 	CompactPercent   int               `json:"compact_percent,omitempty"` // Zero disables automatic compaction.
+	BillionContext   bool              `json:"billion_context,omitempty"` // Manages context via billion-context proxy.
 	Enabled          bool              `json:"enabled"`
 	SessionID        string            `json:"session_id,omitempty"`
 	ConfigVersion    int               `json:"config_version"`
@@ -425,11 +426,12 @@ func (m Member) Label() string {
 }
 
 // EndpointChanged reports whether updating m to next requires recreating the
-// backing ACP session (agent binary, host, or working directory changed).
+// backing ACP session (agent binary, host, working directory, or context proxy changed).
 func (m Member) EndpointChanged(next Member) bool {
 	return m.AgentKind != next.AgentKind ||
 		strings.TrimSpace(m.Remote) != strings.TrimSpace(next.Remote) ||
-		strings.TrimSpace(m.WorkDir) != strings.TrimSpace(next.WorkDir)
+		strings.TrimSpace(m.WorkDir) != strings.TrimSpace(next.WorkDir) ||
+		m.BillionContext != next.BillionContext
 }
 
 // ToolSummary records a compact ACP-aligned view of one tool call executed

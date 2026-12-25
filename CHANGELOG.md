@@ -1,5 +1,12 @@
 # 更新日志
 
+## 2.6.31
+
+- 新增机器级超长上下文引擎（`billion-context`）集成：在「设置 → Agents」按机器（本机 / 远端 SSH）检测与一键零 `sudo` 安装 Node.js ≥ 22 与 `billion-context`，支持 6 大 ACP 引擎（Claude / Codex / OpenCode / DeepSeek / Antigravity / OMP）无侵入路由、回环 HTTP provider（如本机 Magpie）重写与防双重压缩；群聊成员仅在对应机器安装就绪后可开启。
+- 新增按机器配置的 Node / npm 镜像源（自动并发测速 / 国内镜像 `npmmirror` / 官方源 / 自定义），同时用于安装 `billion-context` 与加速 `npx` 启动的 ACP Agent。
+- 本地与远端项目文件树统一改为按需懒加载，保留点文件/隐藏目录展示（弱化颜色）并过滤 `.git`、`.DS_Store` 与 `node_modules`。
+- 修复 Release 工作流仍构建已合并移除的 `cbvfsagent` 独立目标导致 `v2.6.30` 发版失败的问题。
+
 ## 2.6.30
 
 - 合并 `cbvfsagent` 至 `codebayd --vfs-agent`、精简内置文件图标至 220 款常用 SVG 并清理旧频道侧栏死代码，大幅缩减安装包体积（`CodeBay Go.app` 约 63.3 MB → 53.5 MB）。

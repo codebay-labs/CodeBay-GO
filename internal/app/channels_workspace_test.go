@@ -8,6 +8,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
+	"github.com/codebay-labs/codebay-go/internal/bilicontext"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
@@ -457,5 +458,45 @@ func TestChannelContextUsageAndThreshold(tst *testing.T) {
 	}
 	if saved, err = a.channels.store.GetMember(mac.ID); err != nil || saved.CompactPercent != 75 {
 		tst.Fatalf("edit modal did not save CompactPercent=75: %+v err=%v", saved, err)
+	}
+	// Gate BillionContext when not yet installed on the member's machine.
+	a.biliHosts = map[string]*biliHostState{
+		"": {loaded: true, status: bilicontext.Status{Ready: false}},
+	}
+	a.biliGen++
+	tt.Frame()
+	if !tt.HasText(t("前往机器安装", "Install on machine")) {
+		tst.Fatalf("expected machine install button when bili not installed; texts = %v", tt.Texts())
+	}
+	a.channelSetMemberBillionContext(ch.ID, saved, true)
+	if saved, err = a.channels.store.GetMember(mac.ID); err != nil || saved.BillionContext {
+		tst.Fatalf("should refuse enabling BillionContext when machine is not ready: %+v err=%v", saved, err)
+	}
+	a.openEditMemberModal(saved)
+	a.channels.memModalBillionContext = true
+	if a.commitMemberModal() {
+		tst.Fatal("commitMemberModal should reject enabling BillionContext when machine is not ready")
+	}
+	a.channels.memModalOpen = false
+	// Once installed on the machine, toggle BillionContext in member dock and edit modal.
+	a.setBiliHostStatus("", bilicontext.Status{Ready: true, NodeInstalled: true, NodeVersion: "v22.14.0", BiliInstalled: true, BiliVersion: "0.1.219"})
+	tt.Frame()
+	click(t("切换超长上下文", "Toggle Billion Context"))
+	if saved, err = a.channels.store.GetMember(mac.ID); err != nil || !saved.BillionContext {
+		tst.Fatalf("dock toggle did not enable BillionContext: %+v err=%v", saved, err)
+	}
+	if !tt.HasText(t("由 billion-context 接管", "Managed by billion-context")) {
+		tst.Fatalf("expected auto-compact row to show managed label when BillionContext is enabled; texts = %v", tt.Texts())
+	}
+	a.openEditMemberModal(saved)
+	if !a.channels.memModalBillionContext {
+		tst.Fatal("edit modal did not load BillionContext=true")
+	}
+	a.channels.memModalBillionContext = false
+	if !a.commitMemberModal() {
+		tst.Fatalf("commitMemberModal failed: %s", a.channels.memModalErr)
+	}
+	if saved, err = a.channels.store.GetMember(mac.ID); err != nil || saved.BillionContext {
+		tst.Fatalf("edit modal did not save BillionContext=false: %+v err=%v", saved, err)
 	}
 }

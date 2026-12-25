@@ -77,6 +77,9 @@ func (a *App) readFolderPanel() {
 	files := make([]folderEntry, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
+		if name == ".git" || name == ".DS_Store" {
+			continue
+		}
 		if len(dirs)+len(files) >= folderRowLimit {
 			break
 		}

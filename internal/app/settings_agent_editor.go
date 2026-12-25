@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/codebay-labs/codebay-go/internal/bilicontext"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	s "github.com/egoist/mygo/style"
@@ -34,6 +35,7 @@ func (a *App) selectAgentMachine(host string) {
 	a.agentEditor = agentEditorState{host: host}
 	a.agentInstallGen++
 	if host == "" {
+		a.ensureBiliStatus("", false)
 		return
 	}
 	a.agentEditor.loading = true
@@ -41,7 +43,8 @@ func (a *App) selectAgentMachine(host string) {
 	go func() {
 		b, err := a.ensureRemoteBackend(host)
 		var out struct {
-			Installed map[string]string `json:"installed"`
+			Installed map[string]string   `json:"installed"`
+			Bili      *bilicontext.Status `json:"bili,omitempty"`
 		}
 		if err == nil {
 			values, loadErr := b.cachedSettings()
@@ -66,6 +69,11 @@ func (a *App) selectAgentMachine(host string) {
 				a.agentEditor.failure = err.Error()
 			}
 			a.agentEditor.installs = out.Installed
+			if out.Bili != nil {
+				a.setBiliHostStatus(host, *out.Bili)
+			} else if err == nil {
+				a.ensureBiliStatus(host, false)
+			}
 			a.agentInstallGen++
 			if a.settingsWin != nil {
 				a.settingsWin.Invalidate()
@@ -125,12 +133,20 @@ func (a *App) agentMachineSelector(writeErr *string) bool {
 				ui.Icon(Chrome("chevron-down")).Style(s.Width(10), s.Height(10), s.TextColor(p.Muted), s.NoShrink(true))
 			})
 			row.PopoverMenuButton(func(m *ui.Menu) {
-				for _, machine := range a.machines() {
+				machines := a.machines()
+				hasCurrent := e.host == ""
+				for _, machine := range machines {
+					if machine.host == e.host {
+						hasCurrent = true
+					}
 					m.Item(machine.title()).Checked(machine.host == e.host).OnClick(func() {
 						if machine.host != e.host {
 							selectHost(machine.host)
 						}
 					})
+				}
+				if !hasCurrent {
+					m.Item(e.host).Checked(true).OnClick(func() {})
 				}
 			}, ui.PopoverMenuButtonOptions{Panel: s.Of(s.Width(machineWidth), s.Background(p.PopoverGround), s.Radius(8))})
 			ui.Text(t("此处的设置适用于这台机器上的所有项目。", "These settings apply to all projects on this machine.")).Style(s.FontSize(10.5), s.TextColor(p.Faint), s.MaxLines(2))

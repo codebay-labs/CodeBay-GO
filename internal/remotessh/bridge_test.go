@@ -382,6 +382,38 @@ func TestBridgeRemoteTurnMCPApprovalWorktreeAndReconnect(t *testing.T) {
 		t.Fatalf("expected 1 start and 1 prompt, got starts=%d prompts=%d", starts, prompts)
 	}
 
+	// 2b. Enabling BillionContext restarts the remote session with BillionContext=true and CompactPercent=0.
+	mem.BillionContext = true
+	if _, _, err := svc.Store().UpdateMember(mem); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Hub().SendUserMessageWithMentions(context.Background(), ch.ID, topID, "bili-turn", []string{mem.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "remote restart for billion-context", func() bool {
+		fake.mu.Lock()
+		ok := fake.startCount == 2 && fake.lastStart.BillionContext
+		fake.mu.Unlock()
+		if !ok {
+			return false
+		}
+		msgs, _ := svc.Store().ListTopicMessages(topID, 20)
+		doneCount := 0
+		for _, m := range msgs {
+			if m.SenderType == channels.SenderMember && m.Status == channels.MessageDone {
+				doneCount++
+			}
+		}
+		return doneCount >= 3
+	})
+	fake.mu.Lock()
+	biliStart := fake.lastStart
+	fake.mu.Unlock()
+	if !biliStart.BillionContext || biliStart.CompactPercent != 0 {
+		t.Fatalf("expected remote start with BillionContext=true CompactPercent=0, got %+v", biliStart)
+	}
+	lastStart = biliStart
+
 	// 3. Remote MCP exchange routes through bridge -> hub.ChannelTool -> remote RPC.
 	fake.emit(channelmcp.Event, channelmcp.Ticket{
 		ID:   lastStart.ID,

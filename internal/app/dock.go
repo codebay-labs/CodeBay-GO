@@ -983,7 +983,7 @@ func (a *App) fileRows(project projects.Project, data *panelData) {
 		if !a.pickSt().open {
 			hits = strings.Join(a.fileHits, "\x00")
 		}
-		return fmt.Sprintf("%p|%t|%t|%s|%s|%s|%s", data, a.pickSt().open, data.loading, data.root, a.fileQuery, strings.Join(data.files, "\x00"), hits)
+		return fmt.Sprintf("%p|%t|%t|%t|%d|%s|%s|%s|%s", data, a.pickSt().open, data.loading, data.lazy != nil, data.lazyGeneration, data.root, a.fileQuery, strings.Join(data.files, "\x00"), hits)
 	}, func(string) { a.fileRowsView(project, data) })
 }
 
@@ -1009,7 +1009,7 @@ func (a *App) fileRowsView(project projects.Project, data *panelData) {
 		tree.ContextMenu(func(m *ui.Menu) { a.fileTreeMenu(m, project, "", false) })
 	}
 	tree.Children(func() {
-		if project.Remote != "" && strings.TrimSpace(a.fileQuery) == "" && !a.pickSt().open {
+		if strings.TrimSpace(a.fileQuery) == "" && !a.pickSt().open && (data.lazy != nil || len(data.files) == 0) {
 			a.fileLazyRows(project, data, "", 0)
 			return
 		}
@@ -1179,7 +1179,11 @@ func (a *App) fileTreeLevel(project projects.Project, folders []fileFolder, file
 			if svg := FileIcon(entry.name, true, opened, p.Dark); svg != nil {
 				ui.Image(svg).Style(s.Width(14), s.Height(14))
 			}
-			ui.Text(entry.name).Style(s.FontSize(listItemFont), s.TextColor(p.Ink), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
+			labelColor := p.Ink
+			if strings.HasPrefix(entry.name, ".") {
+				labelColor = p.Muted
+			}
+			ui.Text(entry.name).Style(s.FontSize(listItemFont), s.TextColor(labelColor), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
 			// A top-level checkout wears its branch; counts are gone entirely,
 			// so a checkout whose branch read failed shows air, not a number.
 			if depth == 0 {
@@ -1271,7 +1275,12 @@ func (a *App) fileRow(project projects.Project, path string, left float32, selec
 		if icon := FileIcon(path, false, false, p.Dark); icon != nil {
 			ui.Image(icon).Style(s.Width(14), s.Height(14))
 		}
-		nameTxt := ui.Text(filepath.Base(path)).Style(s.FontSize(listItemFont), s.TextColor(p.Ink), s.Grow(1), s.Ellipsis("…"))
+		baseName := filepath.Base(path)
+		labelColor := p.Ink
+		if strings.HasPrefix(baseName, ".") {
+			labelColor = p.Muted
+		}
+		nameTxt := ui.Text(baseName).Style(s.FontSize(listItemFont), s.TextColor(labelColor), s.Grow(1), s.Ellipsis("…"))
 		if inDrawer {
 			nameTxt.Style(s.FontWeight(func() s.Weight {
 				if selected.Get() == path {

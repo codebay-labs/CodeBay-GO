@@ -104,3 +104,49 @@ func TestMemberProfilesSyncOverrideAndDeleteFreeze(t *testing.T) {
 		t.Fatalf("frozen1 not found in ListChannels")
 	}
 }
+
+func TestMemberBillionContextPersistenceProfileAndEndpointChanged(t *testing.T) {
+	st := openTestStore(t)
+	ch1, err := st.CreateChannel(Channel{ProjectKey: "p1", Name: "群一"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch2, err := st.CreateChannel(Channel{ProjectKey: "p2", Name: "群二"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m1, err := st.AddMember(Member{
+		ChannelID: ch1.ID, Handle: "dev", AgentKind: "claudeCode",
+		WorkDir: "/repo-1", BillionContext: true, Enabled: true,
+	})
+	if err != nil || !m1.BillionContext {
+		t.Fatalf("AddMember BillionContext failed: %+v err=%v", m1, err)
+	}
+	if !m1.EndpointChanged(Member{AgentKind: m1.AgentKind, Remote: m1.Remote, WorkDir: m1.WorkDir, BillionContext: false}) {
+		t.Fatal("expected toggling BillionContext to trigger EndpointChanged")
+	}
+	prof, _, err := st.PromoteMemberToProfile(m1.ID, "长上下文开发")
+	if err != nil || !prof.BillionContext {
+		t.Fatalf("PromoteMemberToProfile lost BillionContext: %+v err=%v", prof, err)
+	}
+	m2, err := st.AddMember(Member{
+		ChannelID: ch2.ID, Handle: "dev", AgentKind: "claudeCode",
+		WorkDir: "/repo-2", BillionContext: false, ProfileID: prof.ID,
+		ProfileOverrides: map[string]bool{"billion_context": true},
+		Enabled:          true,
+	})
+	if err != nil || m2.BillionContext {
+		t.Fatalf("expected local BillionContext override=false, got %+v err=%v", m2, err)
+	}
+	if ov := ComputeProfileOverrides(m2, prof); !ov["billion_context"] {
+		t.Fatalf("expected billion_context override, got %+v", ov)
+	}
+	if err := st.DeleteMemberProfile(prof.ID); err != nil {
+		t.Fatal(err)
+	}
+	got1, _ := st.GetMember(m1.ID)
+	got2, _ := st.GetMember(m2.ID)
+	if !got1.BillionContext || got2.BillionContext {
+		t.Fatalf("freeze broken: got1=%v got2=%v", got1.BillionContext, got2.BillionContext)
+	}
+}

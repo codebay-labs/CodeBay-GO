@@ -22,6 +22,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
+	"github.com/codebay-labs/codebay-go/internal/bilicontext"
 	"github.com/codebay-labs/codebay-go/internal/completion"
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/gitdiff"
@@ -272,6 +273,10 @@ type App struct {
 	settingsThemeDark bool
 	agentInstallGen   int
 	agentEditor       agentEditorState
+	biliGen           int
+	biliHosts         map[string]*biliHostState
+	biliLocalCheck    func(context.Context) bilicontext.Status
+	biliLocalInst     func(context.Context, []string, bilicontext.ProgressFn) (bilicontext.Status, error)
 
 	// pick is the remote file picker dialog; nil until first asked for.
 	pick *filePickState
@@ -1629,6 +1634,20 @@ func (a *App) OpenFirstFileForRender() bool {
 	if len(data.files) > 0 {
 		a.openPreview(a.activeProject, data.files[0])
 		return true
+	}
+	if root := data.lazy[""]; len(root) > 0 {
+		for _, entry := range root {
+			if !entry.Dir && (strings.HasSuffix(entry.Name, ".md") || strings.HasSuffix(entry.Name, ".go")) {
+				a.openPreview(a.activeProject, entry.Name)
+				return true
+			}
+		}
+		for _, entry := range root {
+			if !entry.Dir {
+				a.openPreview(a.activeProject, entry.Name)
+				return true
+			}
+		}
 	}
 	return false
 }

@@ -485,6 +485,7 @@ func (a *App) settingsAgentsPage(writeErr *string) {
 		return a.editorInstalls()
 	})
 	root.Children(func() {
+		a.settingsBiliCard(writeErr)
 		a.settingsAgentFilters()
 		watchUI(func() string {
 			var b strings.Builder
@@ -522,6 +523,7 @@ func (a *App) settingsAgentsHeader() {
 			a.settingsPill(fmt.Sprintf("%d / %d %s", enabled, len(launch.BuiltinKinds()), t("已启用", "enabled")), "accent")
 			a.settingsSmallButton(t("重新检测", "Rescan"), "plain").OnClick(func() {
 				if a.agentEditor.host != "" {
+					a.ensureBiliStatus(a.agentEditor.host, true)
 					a.selectAgentMachine(a.agentEditor.host)
 					return
 				}
@@ -529,6 +531,7 @@ func (a *App) settingsAgentsHeader() {
 					agentVersionCache.Delete(key)
 					return true
 				})
+				a.ensureBiliStatus("", true)
 				a.agentInstallGen++
 				if a.settingsWin != nil {
 					a.settingsWin.Invalidate()

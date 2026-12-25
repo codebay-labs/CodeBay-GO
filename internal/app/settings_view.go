@@ -203,12 +203,12 @@ func (a *App) settingsWindowView() {
 		skin, detail, language, err string
 		install, versions           string
 		json                        bool
-		draft, installs, revision   int
+		draft, installs, bili, rev  int
 	}
 	revision := 0
 	read := func() layout {
 		install := fmt.Sprintf("%p|%t|%t|%s", a.lspInstallSpec, a.lspInstallBusy, a.lspInstallFailed, a.lspInstallStatus)
-		return layout{a.settingsSkin(), a.agentDetail, a.lspSelected, *writeErr, install, a.agentVersionsKey(), a.settingsJSONOpen, a.lspDraftGen, a.agentInstallGen, revision}
+		return layout{a.settingsSkin(), a.agentDetail, a.lspSelected, *writeErr, install, a.agentVersionsKey(), a.settingsJSONOpen, a.lspDraftGen, a.agentInstallGen, a.biliGen, revision}
 	}
 	state := ui.NewSignal(read())
 	refresh := settingsLocal(a, "settings-refresh", func() func() { return nil })
@@ -300,7 +300,7 @@ func (a *App) refreshSettings() {
 // Keep the active text editor mounted while it is composing or typing.
 func (a *App) persistSettings(patch map[string]any, writeErr *string) {
 	host := ""
-	if settingsPages[a.settingsPage].key == "agents" && (patch["agents"] != nil || patch["defaultSessionAgent"] != nil) {
+	if settingsPages[a.settingsPage].key == "agents" && (patch["agents"] != nil || patch["defaultSessionAgent"] != nil || patch["packageMirror"] != nil) {
 		host = a.agentEditor.host
 	}
 	if host != "" {

@@ -20,6 +20,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/agentsapi"
 	"github.com/codebay-labs/codebay-go/internal/aiapi"
 	"github.com/codebay-labs/codebay-go/internal/attention"
+	"github.com/codebay-labs/codebay-go/internal/bilicontext"
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/channelsapi"
 	"github.com/codebay-labs/codebay-go/internal/daemon"
@@ -264,6 +265,18 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		}
 		h.broadcast(kind, payload)
 	})
+	h.agents.SetMirrorLoader(func() bilicontext.MirrorConfig {
+		if settingsStore == nil {
+			return bilicontext.MirrorConfig{}
+		}
+		doc, err := settingsStore.Load()
+		if err != nil {
+			return bilicontext.MirrorConfig{}
+		}
+		return bilicontext.MirrorConfigFromValues(doc.Values)
+	})
+	h.rpc.Register(protocol.MethodBiliStatus, h.agents.BiliStatus)
+	h.rpc.Register(protocol.MethodBiliInstall, h.agents.BiliInstall)
 	h.rpc.Register(channelmcp.Method, h.agents.MCP.Exchange)
 	h.rpc.Register(protocol.MethodAgentStart, h.agents.Start)
 	h.rpc.Register(protocol.MethodAgentPrompt, h.agents.Prompt)

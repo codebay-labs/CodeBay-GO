@@ -266,8 +266,8 @@ func ClassifyTool(title, kind string, rawInput []byte, locations []string) ([]Ca
 		return []Capability{CapWrite}, text
 	}
 	caps := []Capability{CapExec}
-	// Channel notes describe work, including commands, without running it.
-	if strings.TrimSpace(title) == "mcp__codebay-channel__workspace_note" && normKind == "other" {
+	// Task reports describe work, including commands, without running it.
+	if strings.TrimSpace(title) == "mcp__codebay-channel__task_report" && normKind == "other" {
 		return caps, text
 	}
 	if buildWords.MatchString(text) {

@@ -1,12 +1,15 @@
 package app
 
 import (
+	"bytes"
 	"fmt"
+	"image"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -22,7 +25,14 @@ func (a *App) loadTopicWork(id string) {
 		a.err = err.Error()
 		return
 	}
+	if a.channels.dock.topicID != id {
+		a.channels.dock = channelDockState{topicID: id}
+	}
 	a.channels.dock.work = w
+	if a.channels.pendingByTopic == nil {
+		a.channels.pendingByTopic = map[string]int{}
+	}
+	a.channels.pendingByTopic[id] = len(workspacePendingNotes(w))
 	files, err := a.channels.store.Artifacts(id, false)
 	if err != nil {
 		a.err = err.Error()
@@ -42,22 +52,17 @@ func (a *App) loadTopicWork(id string) {
 		a.channels.memberSync[id] = syncMap
 		a.channels.topicPubLatest[id] = latestMsgID
 	}
+	a.channels.revision++
 	a.notifyChannelsUI()
 }
 
 func workLabel(v string) string {
 	labels := map[string]string{
-		"等待响应": "Awaiting response", "执行中": "Running", "进行中": "In progress", "失败": "Failed", "中断": "Interrupted",
+		"已回复": "Answered", "等待响应": "Awaiting response", "执行中": "Running", "进行中": "In progress", "失败": "Failed", "中断": "Interrupted",
 		"成员不可用": "Member unavailable",
-		"事实":    "Fact",
-		"证据":    "Evidence",
 		"待决":    "Decision",
 		"已处理":   "Handled",
-		"假设":    "Hypothesis",
-		"排除":    "Ruled out",
-		"已撤销":   "Superseded",
 		"完成":    "Complete",
-		"结论":    "Conclusion",
 		"阻塞":    "Blocked",
 		"暂停":    "Paused",
 		"重复":    "Duplicate",
@@ -73,13 +78,13 @@ func workLabel(v string) string {
 
 func workKindColor(kind string, p Palette) style.Color {
 	switch kind {
-	case "结论", "完成":
+	case "完成":
 		return p.Green
-	case "事实", "证据":
+	case "已回复":
 		return p.Brand
 	case "待决", "阻塞", "暂停", "上限":
 		return p.Amber
-	case "排除", "成员不可用":
+	case "成员不可用":
 		return p.Red
 	default:
 		return p.Muted
@@ -137,38 +142,6 @@ func (a *App) workGhostAction(key, icon, label, tooltip string, accent bool, onC
 	btn.OnClick(func() {
 		onClick()
 	})
-}
-
-// Build one lookup for the visible notes, never one query per card.
-func (a *App) notePromotionAction(channelID, topicID string) func(string, channels.Note) {
-	saved := map[channels.PromotedNote]bool{}
-	store := a.channels.store
-	if ch, ok := a.activeChannel(); ok && ch.ID == channelID && ch.KnowledgeCount > 0 && store != nil {
-		if keys, err := store.PromotedNotes(channelID, topicID); err == nil {
-			saved = keys
-		}
-	}
-	return func(key string, n channels.Note) {
-		if store == nil || channelID == "" || topicID == "" || (n.Kind != "结论" && n.Kind != "事实" && n.Kind != "证据") {
-			return
-		}
-		id := channels.PromotedNote{Source: n.Source, Kind: n.KnowledgeKind(), Text: strings.TrimSpace(n.Text)}
-		if saved[id] {
-			ui.Text(t("已沉淀", "Promoted")).Style(style.FontSize(metaFont), style.TextColor(a.palette.Green), style.NoShrink(true)).Tooltip(t("已保存到群聊知识库", "Saved to group knowledge"))
-			return
-		}
-		a.workGhostAction(key, "sparkles", t("沉淀", "Promote"), t("沉淀到群聊知识库，供后续话题自动复用", "Promote to group knowledge for future topics"), false, func() {
-			if saved[id] {
-				return
-			}
-			if _, err := store.PromoteNoteToKnowledge(channelID, topicID, n, ""); err != nil {
-				a.err = err.Error()
-				return
-			}
-			saved[id] = true
-			a.refreshChannelsCache(channelID, topicID)
-		})
-	}
 }
 
 func (a *App) workKindBadge(text string, tint style.Color) {
@@ -262,7 +235,7 @@ func (a *App) channelWorkspaceTabs() {
 	turns := workspaceTurnCount(st.work)
 	pendingCount := len(workspacePendingNotes(st.work))
 	a.channelDockTabs("work", st.workTab, []channelDockTab{
-		{"sparkles", t("概览", "Overview"), 0, false, pendingCount > 0},
+		{"sparkles", t("任务", "Tasks"), 0, false, pendingCount > 0},
 		{"folder", t("文件", "Files"), len(st.artifacts), len(st.artifacts) > 0, false},
 		{"list", t("历史", "History"), turns, turns > 0, false},
 	}, func(idx int) { st.workTab = idx })
@@ -342,13 +315,8 @@ func (a *App) workAuthorAvatar(memberID, author string) {
 }
 
 func (a *App) channelWorkspaceOverview(top channels.Topic, pending []channels.Note) {
-	c := ui.Current()
-	st := &a.channels.dock
-	w := st.work
-	promote := a.notePromotionAction(top.ChannelID, top.ID)
 	p := a.palette
-
-	// 1. Attention tray: unresolved decisions / blockers surfaced at the very top.
+	// Put decisions and blockers before the task list.
 	if len(pending) > 0 {
 		ui.Column().Key("work-pending").Style(style.Width(style.Fill), style.Gap(7)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
@@ -366,7 +334,7 @@ func (a *App) channelWorkspaceOverview(top channels.Topic, pending []channels.No
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(6)).Children(func() {
 							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 								a.workKindBadge(workLabel(note.Kind), p.Amber)
-								a.workRefTag(fmt.Sprintf("#%d", note.Source))
+								a.workRefJumpTag(fmt.Sprintf("pending-source:%d:%d", note.Source, i), top.ID, note.Source)
 								ui.Box().Style(style.Grow(1))
 								a.workGhostAction(fmt.Sprintf("p-cite:%d:%d", note.Source, i), "", t("引用", "Cite"), "", false, func() {
 									draft := a.channels.draftPtr(top.ID)
@@ -390,233 +358,7 @@ func (a *App) channelWorkspaceOverview(top channels.Topic, pending []channels.No
 		})
 	}
 
-	// 1b. Topic Auto-Summary: Goal / Progress / Blockers / Conclusions / Next Steps.
-	a.channelWorkspaceAutoSummary(top, w)
-
-	// 1c. Task Relations: Initiator -> Assignees -> Verifiers -> Result.
-	a.channelWorkspaceTaskRelations(top, w)
-
-	// 2. Current round digest: clean section header + recessed tray + elevated member cards.
-	digestRows := w.Digest()
-	var digestLines []string
-	for _, r := range digestRows {
-		digestLines = append(digestLines, fmt.Sprintf("%s · #%d  %s", r.Author, r.ID, r.Summary))
-	}
-	ui.Column().Key("work-digest").Style(style.Width(style.Fill), style.Gap(7)).Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
-			ui.Text(t("本轮结论", "Current digest")).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink), style.Grow(1))
-			if w.Running > 0 {
-				a.workKindBadge(fmt.Sprintf(t("%d 执行中", "%d running"), w.Running), p.Brand)
-			}
-			if len(digestLines) > 0 {
-				a.workGhostAction("copy-digest", "copy", t("复制汇总", "Copy"), "", false, func() {
-					c.WriteClipboard(strings.Join(digestLines, "\n\n"))
-				})
-			}
-		})
-		ui.Column().Style(style.Width(style.Fill), style.Padding(6), style.Radius(12), style.Gap(6), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Children(func() {
-			if len(digestRows) == 0 {
-				ui.Text(t("暂无已完成的回复", "No completed replies yet")).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.Padding(6, 6))
-			} else {
-				for i, r := range digestRows {
-					a.workCardSurface(ui.Column().Key(fmt.Sprintf("digest:%d:%d", r.ID, i)).Style(style.Width(style.Fill), style.Padding(10, 11), style.Gap(6)), 9).Children(func() {
-						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(7)).Children(func() {
-							a.workAuthorAvatar(r.Member, r.Author)
-							ui.Text(r.Author).Style(style.FontSize(listItemFont), style.FontWeight(600), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
-							a.workRefTag(fmt.Sprintf("#%d", r.ID))
-						})
-						ui.Text(r.Summary).Style(style.Width(style.Fill), style.FontSize(actionFont), style.TextColor(p.Ink), style.MaxLines(4)).Tooltip(r.Summary)
-					})
-				}
-			}
-		})
-	})
-
-	// 3. Shared notes: segmented filter strip + elevated cards with clean left accent bar.
-	ui.Column().Key("work-notes").Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
-			ui.Text(t("共享记录", "Shared notes")).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink))
-			ui.Row().Style(style.Height(18), style.Padding(0, 6), style.Radius(9), style.Align(style.Center), style.Background(p.Chip)).Children(func() {
-				ui.Text(fmt.Sprint(len(w.Notes))).Style(style.FontSize(badgeFont), style.FontWeight(600), style.TextColor(p.Muted))
-			})
-			ui.Box().Style(style.Grow(1))
-		})
-		if len(w.Notes) == 0 {
-			ui.Column().Style(style.Width(style.Fill), style.Padding(12), style.Radius(11), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Children(func() {
-				ui.Text(t("成员沉淀的结论、事实、证据和待决事项会按类别展示在这里。", "Conclusions, facts, evidence and decisions from members appear here.")).
-					Style(style.Width(style.Fill), style.FontSize(metaFont), style.TextColor(p.Muted))
-			})
-		} else {
-			// Segmented filter control matching native macOS craft.
-			ui.Row().Key("work-note-filters").Style(style.Width(style.Fill), style.Padding(3), style.Radius(9), style.Gap(2), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Children(func() {
-				filters := []struct {
-					id    string
-					label string
-				}{
-					{"", t("全部", "All")},
-					{"conclusion", t("结论", "Done")},
-					{"fact", t("事实与证据", "Facts")},
-					{"pending", t("待决", "Pending")},
-				}
-				for _, f := range filters {
-					active := st.workNoteFilter == f.id
-					seg := ui.ButtonBase().Key("nf:"+f.id).Style(style.Height(24), style.Grow(1), style.MinWidth(0), style.Padding(0, 6), style.Radius(6), style.Align(style.Center), style.Justify(style.Center)).Label(f.label)
-					if active {
-						if p.Dark {
-							seg.Style(style.Background(p.DrawerSelected), style.BorderWidth(1), style.BorderColor(p.DrawerSelectedEdge))
-						} else {
-							seg.Style(style.Background(p.Surface), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: p.CardShadow}))
-						}
-					} else {
-						seg.Style(style.Hover(style.Background(p.Hover)))
-					}
-					seg.Children(func() {
-						fg := p.Muted
-						weight := 500
-						if active {
-							fg = p.Ink
-							weight = 600
-						}
-						ui.Row().Style(style.Align(style.Center), style.Gap(4)).Children(func() {
-							ui.Text(f.label).Style(style.FontSize(metaFont), style.FontWeight(style.Weight(weight)), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"))
-							if f.id == "pending" && len(pending) > 0 {
-								ui.Box().Style(style.Width(5), style.Height(5), style.Radius(3), style.NoShrink(true), style.Background(p.Amber))
-							}
-						})
-					})
-					seg.OnClick(func() {
-						st.workNoteFilter = f.id
-						st.workNotesAll = false
-					})
-				}
-			})
-
-			var filtered []channels.Note
-			for i := len(w.Notes) - 1; i >= 0; i-- {
-				n := w.Notes[i]
-				switch st.workNoteFilter {
-				case "conclusion":
-					if n.Kind != "结论" && n.Kind != "完成" {
-						continue
-					}
-				case "fact":
-					if n.Kind != "事实" && n.Kind != "证据" {
-						continue
-					}
-				case "pending":
-					if n.Kind != "待决" && n.Kind != "阻塞" {
-						continue
-					}
-				}
-				filtered = append(filtered, n)
-			}
-
-			if len(filtered) == 0 {
-				ui.Column().Style(style.Width(style.Fill), style.Padding(12), style.Radius(10), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge), style.Align(style.Center)).Children(func() {
-					ui.Text(t("当前筛选下暂无记录", "No notes match this filter")).Style(style.FontSize(metaFont), style.TextColor(p.Muted))
-				})
-			} else {
-				const initialNoteLimit = 6
-				limit := len(filtered)
-				if !st.workNotesAll && limit > initialNoteLimit {
-					limit = initialNoteLimit
-				}
-				ui.Column().Style(style.Width(style.Fill), style.Padding(6), style.Radius(12), style.Gap(6), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Children(func() {
-					for i := 0; i < limit; i++ {
-						n := filtered[i]
-						tint := workKindColor(n.Kind, p)
-						dimmed := n.Kind == "已撤销" || n.Kind == "已处理"
-						a.workCardSurface(ui.Row().Key(fmt.Sprintf("work-note:%d:%d", n.Source, i)).Style(style.Width(style.Fill), style.Padding(10, 11), style.Gap(9)), 9).Children(func() {
-							ui.Box().Style(style.Width(3), style.Height(style.Fill), style.Radius(2), style.NoShrink(true), style.Background(hexaAlpha(tint, 0.78)))
-							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(6)).Children(func() {
-								ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
-									a.workKindBadge(workLabel(n.Kind), tint)
-									a.workRefTag(fmt.Sprintf("#%d", n.Source))
-									ui.Box().Style(style.Grow(1))
-									a.workGhostAction(fmt.Sprintf("n-cite:%d:%d", n.Source, i), "", t("引用", "Cite"), "", false, func() {
-										draft := a.channels.draftPtr(top.ID)
-										*draft += fmt.Sprintf(" #%d ", n.Source)
-										a.channels.refocus = true
-									})
-									promote(fmt.Sprintf("n-promote:%d:%d", n.Source, i), n)
-									if n.Kind == "待决" || n.Kind == "阻塞" {
-										a.workGhostAction(fmt.Sprintf("n-close:%d:%d", n.Source, i), "check", t("标为已处理", "Handled"),
-											t("不会授权或启动任务", "Does not authorize or start work"), true, func() {
-												if err := a.channels.store.CloseNote(top.ID, n); err != nil {
-													a.err = err.Error()
-												} else {
-													a.loadTopicWork(top.ID)
-												}
-											})
-									}
-								})
-								textColor := p.Ink
-								if dimmed {
-									textColor = p.Muted
-								}
-								ui.Text(n.Text).Style(style.Width(style.Fill), style.FontSize(actionFont), style.TextColor(textColor), style.MaxLines(4)).Tooltip(n.Text)
-							})
-						})
-					}
-				})
-				if len(filtered) > initialNoteLimit {
-					moreLabel := fmt.Sprintf(t("展开剩余 %d 条记录", "Show %d more notes"), len(filtered)-initialNoteLimit)
-					if st.workNotesAll {
-						moreLabel = t("收起记录", "Show fewer notes")
-					}
-					moreBtn := ui.ButtonBase().Key("work-notes-more").Style(style.Width(style.Fill), style.Height(30), style.Radius(9), style.Align(style.Center), style.Justify(style.Center), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Label(moreLabel)
-					moreBtn.Style(style.Hover(style.Background(p.Hover)))
-					moreBtn.Children(func() {
-						ui.Text(moreLabel).Style(style.FontSize(metaFont), style.FontWeight(500), style.TextColor(p.Muted))
-					})
-					moreBtn.OnClick(func() {
-						st.workNotesAll = !st.workNotesAll
-					})
-				}
-			}
-		}
-	})
-
-	// 4. Collapsible topic goal & collaboration summary at the bottom.
-	ui.Column().Key("work-goal-card").Style(style.Width(style.Fill), style.Padding(10, 11), style.Radius(11), style.Gap(6), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Children(func() {
-		modeText := ""
-		if ch, ok := a.activeChannel(); ok {
-			modeText = channelModeLabel(ch.RelayMode(w.Mode))
-		}
-		hdr := ui.Row().Key("work-goal-toggle").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).
-			Label(t("话题目标与协作", "Topic goal and mode"))
-		hdr.Children(func() {
-			ui.Text(t("话题目标", "Topic goal")).Style(style.FontSize(listItemFont), style.FontWeight(600), style.TextColor(p.Ink), style.Grow(1))
-			if modeText != "" {
-				ui.Row().Style(style.Height(18), style.Padding(0, 6), style.Radius(5), style.Align(style.Center), style.Background(p.Chip)).Children(func() {
-					ui.Text(modeText).Style(style.FontSize(badgeFont), style.TextColor(p.Muted))
-				})
-			}
-			chev := "chevron-right"
-			if st.workGoalOpen {
-				chev = "chevron-down"
-			}
-			ui.Icon(Chrome(chev)).Style(style.Width(12), style.Height(12), style.TextColor(p.Muted), style.NoShrink(true))
-		})
-		hdr.OnClick(func() {
-			st.workGoalOpen = !st.workGoalOpen
-		})
-		if !st.workGoalOpen {
-			if w.GoalID > 0 {
-				ui.Textf("#%d  %s", w.GoalID, w.Goal).Style(style.Width(style.Fill), style.FontSize(metaFont), style.TextColor(p.Muted), style.MaxLines(2)).Tooltip(w.Goal)
-			}
-		} else {
-			if w.GoalID > 0 {
-				a.workCardSurface(ui.Column().Style(style.Width(style.Fill), style.Padding(9, 10), style.Gap(4)), 8).Children(func() {
-					ui.Textf("#%d  %s", w.GoalID, w.Goal).Style(style.Width(style.Fill), style.FontSize(actionFont), style.TextColor(p.Ink), style.MaxLines(6)).Tooltip(w.Goal)
-					if w.LatestID != w.GoalID {
-						ui.Textf(t("最新指示 #%d  %s", "Latest #%d  %s"), w.LatestID, w.Latest).
-							Style(style.Width(style.Fill), style.FontSize(metaFont), style.TextColor(p.Muted), style.MaxLines(4)).Tooltip(w.Latest)
-					}
-				})
-			}
-		}
-	})
+	a.channelWorkspaceTaskRelations(top, a.channels.dock.work)
 }
 
 func (a *App) channelWorkspaceFiles(top channels.Topic) {
@@ -666,8 +408,11 @@ func (a *App) channelWorkspaceFiles(top channels.Topic) {
 					ui.Textf("%s · %s · %s", ref, file.Author, formatArtifactSize(file.Size)).
 						Style(style.FontSize(metaFont), style.TextColor(p.Muted))
 					ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(4)).Children(func() {
+						a.workGhostAction(fmt.Sprintf("art-preview:%d", file.Message), "expand", t("预览", "Preview"), "", true, func() {
+							a.openArtifactPreview(top.ID, file)
+						})
 						if enabled {
-							a.workGhostAction(fmt.Sprintf("art-cite:%d", file.Message), "", t("引用", "Cite"), "", true, func() {
+							a.workGhostAction(fmt.Sprintf("art-cite:%d", file.Message), "", t("引用", "Cite"), "", false, func() {
 								draft := a.channels.draftPtr(top.ID)
 								*draft += fmt.Sprintf(" #%d (%s) ", file.Message, ref)
 								a.channels.refocus = true
@@ -678,6 +423,7 @@ func (a *App) channelWorkspaceFiles(top channels.Topic) {
 						})
 						a.workGhostAction(fmt.Sprintf("art-sha:%d", file.Message), "copy", "SHA-256", file.Digest, false, func() {
 							c.WriteClipboard(file.Digest)
+							c.AddToast(ui.Toast{ID: "artifact-copy-sha", Title: t("SHA-256 已复制", "SHA-256 copied"), Type: "success"})
 						})
 					})
 				})
@@ -790,6 +536,7 @@ func (a *App) channelWorkspaceHistory(top channels.Topic, turns int) {
 					ui.Text(st.result).Style(style.Width(style.Fill), style.FontSize(actionFont), style.TextColor(p.Ink))
 					a.workGhostAction("copy-search", "copy", t("复制结果", "Copy results"), "", false, func() {
 						c.WriteClipboard(st.result)
+						c.AddToast(ui.Toast{ID: "channel-copy-search", Title: t("搜索结果已复制", "Results copied"), Type: "success"})
 					})
 				})
 			}
@@ -864,10 +611,46 @@ func (a *App) channelWorkspaceHistory(top channels.Topic, turns int) {
 	})
 }
 
+func cleanArtifactFilename(filename string) string {
+	name := strings.ReplaceAll(strings.TrimSpace(filename), "\\", "/")
+	name = filepath.Base(name)
+	name = strings.ReplaceAll(name, "\x00", "")
+	name = strings.ReplaceAll(name, "/", "_")
+	name = strings.ReplaceAll(name, ":", "_")
+	if name == "" || name == "." || name == ".." {
+		return "file"
+	}
+	return name
+}
+
+// defaultSavePath returns an absolute path in an existing writable directory.
+// Passing a bare filename to mygo.Dialog.Save on macOS turns into directoryURL
+// "." which can hang SavePanelService when the .app cwd is "/".
+func defaultSavePath(filename string) string {
+	name := cleanArtifactFilename(filename)
+	dir := ""
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		downloads := filepath.Join(home, "Downloads")
+		if info, err := os.Stat(downloads); err == nil && info.IsDir() {
+			dir = downloads
+		} else if info, err := os.Stat(home); err == nil && info.IsDir() {
+			dir = home
+		}
+	}
+	if dir == "" {
+		dir = os.TempDir()
+	}
+	candidate := filepath.Join(dir, name)
+	if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+		candidate += ".file"
+	}
+	return filepath.Clean(candidate)
+}
+
 func (a *App) pickTopicArtifact(topic string) {
 	hub := a.channels.hub
 	go func() {
-		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: t("共享给本话题的成员", "Share with members of this topic"), ButtonLabel: t("共享", "Share")})
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: t("共享给本话题的成员", "Share with members of this topic"), ButtonLabel: t("共享", "Share")})
 		if err == nil && len(paths) > 0 {
 			var f *os.File
 			f, err = os.Open(paths[0])
@@ -890,14 +673,28 @@ func (a *App) pickTopicArtifact(topic string) {
 }
 
 func (a *App) saveTopicArtifact(topic string, f channels.Artifact) {
+	if !a.artifactSaveBusy.CompareAndSwap(false, true) {
+		return
+	}
 	store := a.channels.store
+	defaultPath := defaultSavePath(f.Name)
 	go func() {
-		dest, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: a.win, Title: t("另存为", "Save as"), DefaultPath: filepath.Base(f.Name), ButtonLabel: t("保存", "Save")})
+		defer a.artifactSaveBusy.Store(false)
+		dest, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+			Title:             t("另存为", "Save as"),
+			DefaultPath:       defaultPath,
+			ButtonLabel:       t("保存", "Save"),
+			CreateDirectories: true,
+		})
 		if err == nil && dest != "" {
 			var data []byte
 			_, data, err = store.Artifact(topic, f.ID, f.Version)
 			if err == nil {
-				err = os.WriteFile(dest, data, 0600)
+				err = os.WriteFile(dest, data, 0o600)
+			}
+			if err == nil {
+				a.post(func() { a.status = t("已保存到 ", "Saved to ") + dest })
+				return
 			}
 		}
 		if err != nil {
@@ -906,60 +703,308 @@ func (a *App) saveTopicArtifact(topic string, f channels.Artifact) {
 	}()
 }
 
-func (a *App) channelWorkspaceAutoSummary(top channels.Topic, w channels.Workspace) {
-	c := ui.Current()
-	p := a.palette
-	sum := w.LocalizedSummary(top, t)
-	if sum.Goal == "" && len(sum.Progress) == 0 && len(sum.Blockers) == 0 && len(sum.Conclusions) == 0 {
+func (a *App) openTopicArtifactExternal(topic string, f channels.Artifact) {
+	store := a.channels.store
+	go func() {
+		_, data, err := store.Artifact(topic, f.ID, f.Version)
+		if err != nil {
+			a.post(func() { a.err = err.Error() })
+			return
+		}
+		dir, err := os.MkdirTemp("", "codebay-artifact-*")
+		if err != nil {
+			a.post(func() { a.err = err.Error() })
+			return
+		}
+		tmpPath := filepath.Join(dir, cleanArtifactFilename(f.Name))
+		if err := os.WriteFile(tmpPath, data, 0o600); err != nil {
+			a.post(func() { a.err = err.Error() })
+			return
+		}
+		if err := mygo.Shell.OpenPath(tmpPath); err != nil {
+			a.post(func() { a.err = err.Error() })
+		}
+	}()
+}
+
+const maxArtifactPreviewBytes = 256 << 10
+
+func isArtifactPatch(f channels.Artifact) bool {
+	if f.Kind == "patch" {
+		return true
+	}
+	ext := strings.ToLower(filepath.Ext(f.Name))
+	return ext == ".patch" || ext == ".diff"
+}
+
+func isArtifactImage(f channels.Artifact) bool {
+	if strings.HasPrefix(strings.ToLower(f.Mime), "image/") {
+		return true
+	}
+	_, ok := imageMime(f.Name)
+	return ok
+}
+
+func isArtifactText(f channels.Artifact, data []byte) bool {
+	if isArtifactPatch(f) {
+		return true
+	}
+	mime := strings.ToLower(f.Mime)
+	if strings.HasPrefix(mime, "text/") || strings.Contains(mime, "json") || strings.Contains(mime, "xml") || strings.Contains(mime, "javascript") || strings.Contains(mime, "yaml") {
+		if !bytes.ContainsRune(data, 0) && utf8.Valid(data) {
+			return true
+		}
+	}
+	if len(data) == 0 {
+		return true
+	}
+	return !bytes.ContainsRune(data, 0) && utf8.Valid(data)
+}
+
+func (a *App) openArtifactPreview(topicID string, f channels.Artifact) {
+	if a.channels == nil {
 		return
 	}
-	ui.Column().Key("work-auto-summary").Style(style.Width(style.Fill), style.Gap(7)).Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
-			ui.Text(t("话题摘要", "Topic summary")).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink), style.Grow(1))
-			if txt := sum.FormatText(); txt != "" {
-				a.workGhostAction("copy-summary", "copy", t("复制摘要", "Copy"), "", false, func() {
-					c.WriteClipboard(txt)
-				})
+	d := &a.channels.dock
+	d.previewTopic = topicID
+	d.previewArtifact = f
+	d.previewText = ""
+	d.previewTruncated = false
+	d.previewImageSrc = nil
+	d.previewImageRaw = nil
+	d.previewImageW = 0
+	d.previewImageH = 0
+	d.previewBinary = false
+	d.previewErr = ""
+	d.previewOpen = true
+
+	file, data, err := a.channels.store.Artifact(topicID, f.ID, f.Version)
+	if err != nil {
+		d.previewErr = err.Error()
+		a.notifyChannelsUI()
+		return
+	}
+	d.previewArtifact = file
+	if isArtifactImage(file) {
+		if cfg, _, cfgErr := image.DecodeConfig(bytes.NewReader(data)); cfgErr == nil {
+			if src, srcErr := ui.DecodeImage(data); srcErr == nil {
+				d.previewImageSrc = src
+				d.previewImageRaw = data
+				d.previewImageW = cfg.Width
+				d.previewImageH = cfg.Height
+				a.notifyChannelsUI()
+				return
 			}
-		})
-		ui.Column().Style(style.Width(style.Fill), style.Padding(6), style.Radius(12), style.Gap(6), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Children(func() {
-			a.workCardSurface(ui.Column().Style(style.Width(style.Fill), style.Padding(10, 11), style.Gap(8)), 9).Children(func() {
-				if sum.Goal != "" {
-					ui.Column().Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
-						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
-							a.workKindBadge(t("目标", "Goal"), p.Brand)
-							if sum.GoalID > 0 {
-								a.workRefJumpTag(fmt.Sprintf("sum-goal:%d", sum.GoalID), top.ID, sum.GoalID)
-							}
-						})
-						ui.Text(sum.Goal).Style(style.Width(style.Fill), style.FontSize(actionFont), style.TextColor(p.Ink), style.MaxLines(3)).Tooltip(sum.Goal)
+		}
+	}
+	if isArtifactText(file, data) {
+		if len(data) > maxArtifactPreviewBytes {
+			cut := maxArtifactPreviewBytes
+			for cut > 0 && !utf8.RuneStart(data[cut]) {
+				cut--
+			}
+			d.previewText = string(data[:cut])
+			d.previewTruncated = true
+		} else {
+			d.previewText = string(data)
+		}
+	} else {
+		d.previewBinary = true
+	}
+	a.notifyChannelsUI()
+}
+
+func (a *App) closeArtifactPreview() {
+	if a.channels == nil {
+		return
+	}
+	d := &a.channels.dock
+	d.previewOpen = false
+	d.previewText = ""
+	d.previewTruncated = false
+	d.previewImageSrc = nil
+	d.previewImageRaw = nil
+	d.previewImageW = 0
+	d.previewImageH = 0
+	d.previewBinary = false
+	d.previewErr = ""
+	a.notifyChannelsUI()
+}
+
+func (a *App) channelArtifactPreviewModal() {
+	if a.channels == nil || !a.channels.dock.previewOpen {
+		return
+	}
+	c := ui.Current()
+	p := a.palette
+	d := &a.channels.dock
+	f := d.previewArtifact
+	topicID := d.previewTopic
+	sz := c.Size().Peek()
+	modalW := min(max(float32(360), sz.Width-96), float32(780))
+	bodyH := min(max(float32(220), sz.Height-220), float32(520))
+
+	open := ui.NewSignal(true)
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(style.RGBA(15, 23, 42, 0.45)))
+		panel.Label(t("共享文件预览弹窗", "Shared file preview dialog")).Style(
+			style.Width(modalW),
+			style.Padding(14),
+			style.Radius(14),
+			style.Background(p.Surface),
+			style.BorderWidth(1),
+			style.BorderColor(p.Edge),
+			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.28)}),
+			style.Overflow(style.Clip),
+		)
+		panel.Children(func() {
+			pillText := t("文件", "File")
+			pillTint := p.Brand
+			if f.Kind == "patch" {
+				pillText = t("补丁", "Patch")
+				pillTint = p.Amber
+			}
+			ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+				// Header bar.
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+					a.workKindBadge(pillText, pillTint)
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						ui.Text(f.Name).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…")).Tooltip(f.Name)
+						meta := fmt.Sprintf("E%d v%d · %s · %s", f.ID, f.Version, f.Author, formatArtifactSize(f.Size))
+						if d.previewImageW > 0 && d.previewImageH > 0 {
+							meta += fmt.Sprintf(" · %d × %d", d.previewImageW, d.previewImageH)
+						}
+						ui.Text(meta).Style(style.FontSize(11), style.TextColor(p.Muted), style.SingleLine(true), style.Ellipsis("…"))
 					})
-				}
-				renderGroup := func(key, label string, tint style.Color, items []string) {
-					if len(items) == 0 {
-						return
+					if d.previewImageSrc != nil {
+						a.workGhostAction("art-prev-copy-img", "copy", t("复制图片", "Copy image"), "", false, func() {
+							a.copyPreviewImage(c, d.previewImageRaw)
+						})
+					} else if d.previewErr == "" && !d.previewBinary {
+						a.workGhostAction("art-prev-copy-text", "copy", t("复制内容", "Copy"), "", false, func() {
+							c.WriteClipboard(d.previewText)
+							c.AddToast(ui.Toast{ID: "artifact-copy", Title: t("已复制内容", "Copied"), Type: "success"})
+						})
 					}
-					ui.Column().Key("sum:"+key).Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
-						a.workKindBadge(label, tint)
-						for i, item := range items {
-							ui.Text("• "+item).Key(fmt.Sprintf("sum:%s:%d", key, i)).Style(style.Width(style.Fill), style.FontSize(metaFont), style.TextColor(p.Ink), style.MaxLines(3)).Tooltip(item)
+					if d.previewErr == "" {
+						a.workGhostAction("art-prev-open", "folder-open", t("用系统打开", "Open externally"), "", false, func() {
+							a.openTopicArtifactExternal(topicID, f)
+						})
+						a.workGhostAction("art-prev-save", "save", t("另存为", "Save as"), "", true, func() {
+							a.saveTopicArtifact(topicID, f)
+						})
+					}
+					a.iconButton("x", t("关闭", "Close"), func() { open.Set(false) })
+				})
+				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(p.Hairline))
+
+				// Body content.
+				switch {
+				case d.previewErr != "":
+					ui.Column().Style(style.Width(style.Fill), style.Padding(20), style.Gap(6), style.Align(style.Center)).Children(func() {
+						ui.Text(t("无法预览该文件", "Could not preview this file")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(p.Red))
+						ui.Text(d.previewErr).Style(style.FontSize(12), style.TextColor(p.Muted))
+					})
+				case d.previewImageSrc != nil:
+					drawW, drawH := imagePreviewSize(float32(d.previewImageW), float32(d.previewImageH), modalW, bodyH+120)
+					ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Align(style.Center), style.Padding(8)).Children(func() {
+						ui.Box().Style(style.Width(drawW), style.Height(drawH), style.Radius(8), style.BorderWidth(1), style.BorderColor(p.Hairline), style.Background(p.Raised), style.Overflow(style.Clip)).Children(func() {
+							ui.Image(func() ui.ImageSource { return d.previewImageSrc }).Fit(ui.Contain).Label(t("预览图片", "Preview image")).Style(style.Width(style.Fill), style.Height(style.Fill))
+						})
+					})
+				case d.previewBinary:
+					ui.Column().Style(style.Width(style.Fill), style.Padding(18), style.Radius(10), style.Gap(8), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Children(func() {
+						ui.Text(t("二进制文件，暂不支持直接预览。", "Binary file; inline preview is not available.")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(p.Ink))
+						infoRow := func(k, v string) {
+							if v == "" {
+								return
+							}
+							ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+								ui.Text(k).Style(style.Width(72), style.FontSize(11.5), style.TextColor(p.Muted), style.NoShrink(true))
+								ui.Text(v).Style(style.Grow(1), style.MinWidth(0), style.Font(homeMonoFont), style.FontSize(11), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…")).Tooltip(v)
+							})
+						}
+						infoRow(t("文件名", "Name"), f.Name)
+						infoRow(t("MIME 类型", "MIME"), f.Mime)
+						infoRow(t("文件大小", "Size"), formatArtifactSize(f.Size))
+						infoRow("SHA-256", f.Digest)
+						ui.Row().Style(style.Gap(8), style.Padding(6, 0, 0, 0)).Children(func() {
+							ui.Button(t("用系统打开", "Open externally")).OnClick(func() { a.openTopicArtifactExternal(topicID, f) })
+							ui.PrimaryButton(t("另存为", "Save as")).OnClick(func() { a.saveTopicArtifact(topicID, f) })
+						})
+					})
+				default:
+					if d.previewTruncated {
+						ui.Row().Style(style.Width(style.Fill), style.Padding(6, 10), style.Radius(7), style.Background(hexaAlpha(p.Amber, 0.10)), style.Align(style.Center)).Children(func() {
+							ui.Text(t("文件较大，仅展示前 256 KB 内容。可点击「另存为」或「用系统打开」查看完整文件。", "Large file; showing first 256 KB. Use Save as or Open externally for the full file.")).Style(style.FontSize(11.5), style.TextColor(p.Amber))
+						})
+					}
+					patch := isArtifactPatch(f)
+					lines := strings.Split(d.previewText, "\n")
+					if d.previewText == "" {
+						lines = []string{t("（空文件）", "(empty file)")}
+					}
+					ui.ScrollView().Key(fmt.Sprintf("art-prev-scroll:%d:%d", f.Message, f.Version)).Style(style.Width(style.Fill), style.Height(bodyH), style.Padding(10, 12), style.Radius(9), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge), style.Gap(1)).Children(func() {
+						for _, ln := range lines {
+							fg := p.Ink
+							var bg style.Color
+							hasBg := false
+							if patch {
+								switch {
+								case strings.HasPrefix(ln, "+++") || strings.HasPrefix(ln, "---") || strings.HasPrefix(ln, "diff ") || strings.HasPrefix(ln, "index "):
+									fg = p.Muted
+								case strings.HasPrefix(ln, "@@"):
+									fg = p.Brand
+									bg = hexaAlpha(p.Brand, 0.08)
+									hasBg = true
+								case strings.HasPrefix(ln, "+"):
+									fg = p.Green
+									bg = hexaAlpha(p.Green, 0.10)
+									hasBg = true
+								case strings.HasPrefix(ln, "-"):
+									fg = p.Red
+									bg = hexaAlpha(p.Red, 0.10)
+									hasBg = true
+								}
+							}
+							row := ui.Row().Style(style.Width(style.Fill), style.Padding(0, 4), style.Radius(3))
+							if hasBg {
+								row.Style(style.Background(bg))
+							}
+							row.Children(func() {
+								ui.Text(ln).Style(style.Font(homeMonoFont), style.FontSize(11.5), style.TextColor(fg), style.Width(style.Fill))
+							})
 						}
 					})
 				}
-				renderGroup("progress", t("进展", "Progress"), p.Brand, sum.Progress)
-				renderGroup("blockers", t("阻塞", "Blockers"), p.Amber, sum.Blockers)
-				renderGroup("conclusions", t("结论", "Conclusions"), p.Green, sum.Conclusions)
-				renderGroup("next", t("下一步", "Next steps"), p.Muted, sum.NextSteps)
 			})
 		})
+	})
+	ui.Watch(open.Get, func(shown, _ bool) {
+		if !shown {
+			a.closeArtifactPreview()
+		}
 	})
 }
 
 func (a *App) channelWorkspaceTaskRelations(top channels.Topic, w channels.Workspace) {
 	rels := w.TaskRelations()
 	if len(rels) == 0 {
+		ui.Text(t("暂无任务。向成员发送消息后，可在这里查看进度和结果。", "No tasks yet. Send a message to see progress and results here.")).Style(style.Width(style.Fill), style.FontSize(actionFont), style.TextColor(a.palette.Muted))
 		return
 	}
+	// Keep work that needs attention ahead of answered requests.
+	priority := func(status string) int {
+		switch status {
+		case "待决", "阻塞", "失败":
+			return 0
+		case "进行中", "执行中", "等待响应":
+			return 1
+		default:
+			return 2
+		}
+	}
+	sort.SliceStable(rels, func(i, j int) bool { return priority(rels[i].Status) < priority(rels[j].Status) })
 	st := &a.channels.dock
 	p := a.palette
 	const initialRelLimit = 4
@@ -969,7 +1014,7 @@ func (a *App) channelWorkspaceTaskRelations(top channels.Topic, w channels.Works
 	}
 	ui.Column().Key("work-task-relations").Style(style.Width(style.Fill), style.Gap(7)).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
-			ui.Text(t("任务关系", "Task lineage")).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink))
+			ui.Text(t("当前任务", "Current tasks")).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink))
 			ui.Row().Style(style.Height(18), style.Padding(0, 6), style.Radius(9), style.Align(style.Center), style.Background(p.Chip)).Children(func() {
 				ui.Text(fmt.Sprint(len(rels))).Style(style.FontSize(badgeFont), style.FontWeight(600), style.TextColor(p.Muted))
 			})
@@ -980,18 +1025,15 @@ func (a *App) channelWorkspaceTaskRelations(top channels.Topic, w channels.Works
 				rel := rels[i]
 				tint := taskRelationStatusColor(rel.Status, p)
 				a.workCardSurface(ui.Column().Key(fmt.Sprintf("task-rel:%d:%d", rel.RootID, i)).Style(style.Width(style.Fill), style.Padding(10, 11), style.Gap(6)), 9).Children(func() {
+					taskText := cleanChannelPreviewText(rel.Task)
 					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 						a.workRefJumpTag(fmt.Sprintf("rel-root:%d:%d", rel.RootID, i), top.ID, rel.RootID)
-						ui.Text(rel.Task).Style(style.FontSize(listItemFont), style.FontWeight(600), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…")).Tooltip(rel.Task)
+						ui.Text(taskText).Style(style.FontSize(listItemFont), style.FontWeight(600), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…")).Tooltip(taskText)
 						a.workKindBadge(workLabel(rel.Status), tint)
 					})
-					if rel.Initiator == "你" || rel.Initiator == "我" {
-						rel.Initiator = t(rel.Initiator, "You")
-					}
 					var chain []string
-					chain = append(chain, fmt.Sprintf(t("发起 %s", "By %s"), rel.Initiator))
 					if len(rel.Assignees) > 0 {
-						chain = append(chain, fmt.Sprintf(t("接手 %s", "Handled %s"), strings.Join(rel.Assignees, "、")))
+						chain = append(chain, fmt.Sprintf(t("负责人 %s", "Owner %s"), strings.Join(rel.Assignees, "、")))
 					}
 					if len(rel.Verifiers) > 0 {
 						verText := strings.Join(rel.Verifiers, "、")
@@ -1000,22 +1042,41 @@ func (a *App) channelWorkspaceTaskRelations(top channels.Topic, w channels.Works
 						}
 						chain = append(chain, fmt.Sprintf(t("验证 %s", "Verified %s"), verText))
 					}
-					ui.Text(strings.Join(chain, " → ")).Style(style.Width(style.Fill), style.FontSize(metaFont), style.TextColor(p.Muted), style.MaxLines(2)).Tooltip(strings.Join(chain, " → "))
+					open := st.workDetailRoot == rel.RootID
+					ui.Row().Style(style.Width(style.Fill), style.Gap(4), style.Align(style.Center)).Children(func() {
+						label := strings.Join(chain, " → ")
+						ui.Text(label).Style(style.Grow(1), style.MinWidth(0), style.FontSize(metaFont), style.TextColor(p.Muted), style.MaxLines(2)).Tooltip(label)
+						more := t("任务详情", "Task details")
+						if open {
+							more = t("收起详情", "Hide details")
+						}
+						a.workGhostAction(fmt.Sprintf("task-details:%d", rel.RootID), "", more, "", false, func() {
+							if open {
+								st.workDetailRoot = 0
+							} else {
+								st.workDetailRoot = rel.RootID
+							}
+						})
+					})
 					if rel.Result != "" {
+						resultText := cleanChannelPreviewText(rel.Result)
 						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
-							ui.Text(t("结果：", "Result: ")+rel.Result).Style(style.FontSize(metaFont), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.MaxLines(2), style.Ellipsis("…")).Tooltip(rel.Result)
+							ui.Text(t("结果：", "Result: ")+resultText).Style(style.FontSize(metaFont), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.MaxLines(2), style.Ellipsis("…")).Tooltip(resultText)
 							if rel.LatestID > 0 && rel.LatestID != rel.RootID {
 								a.workRefJumpTag(fmt.Sprintf("rel-last:%d:%d", rel.LatestID, i), top.ID, rel.LatestID)
 							}
 						})
 					}
+					if open {
+						a.channelTaskDetails(top, w, rel)
+					}
 				})
 			}
 		})
 		if len(rels) > initialRelLimit {
-			moreLabel := fmt.Sprintf(t("展开剩余 %d 条任务链", "Show %d more chains"), len(rels)-initialRelLimit)
+			moreLabel := fmt.Sprintf(t("展开剩余 %d 个任务", "Show %d more tasks"), len(rels)-initialRelLimit)
 			if st.workRelationsAll {
-				moreLabel = t("收起任务关系", "Show fewer chains")
+				moreLabel = t("收起任务", "Show fewer tasks")
 			}
 			moreBtn := ui.ButtonBase().Key("work-rels-more").Style(style.Width(style.Fill), style.Height(30), style.Radius(9), style.Align(style.Center), style.Justify(style.Center), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Label(moreLabel)
 			moreBtn.Style(style.Hover(style.Background(p.Hover)))
@@ -1027,6 +1088,116 @@ func (a *App) channelWorkspaceTaskRelations(top channels.Topic, w channels.Works
 			})
 		}
 	})
+}
+
+// Expand only the selected task, keeping the overview independent of history size.
+func (a *App) channelTaskDetails(top channels.Topic, w channels.Workspace, rel channels.TaskRelation) {
+	p := a.palette
+	st := &a.channels.dock
+	files := map[int64]channels.Artifact{}
+	for _, file := range st.artifacts {
+		files[file.Message] = file
+	}
+	type taskStep struct {
+		turn      channels.WorkTurn
+		line      string
+		badge     string
+		badgeTint style.Color
+		file      channels.Artifact
+		hasFile   bool
+	}
+	var steps []taskStep
+	for _, turn := range w.Turns {
+		if turn.Root != rel.RootID {
+			continue
+		}
+		line := cleanChannelPreviewText(turn.Summary)
+		badge := ""
+		badgeTint := p.Muted
+		switch turn.Status {
+		case channels.MessageStreaming:
+			line = t("执行中", "Running")
+			badge = t("执行中", "Running")
+			badgeTint = p.Brand
+		case channels.MessageError:
+			line = t("执行失败", "Failed")
+			badge = t("失败", "Failed")
+			badgeTint = p.Red
+		case channels.MessageCancelled:
+			line = t("已取消", "Cancelled")
+			badge = t("已取消", "Cancelled")
+			badgeTint = p.Amber
+		default:
+			switch {
+			case turn.Action == "verify_report" && turn.Verdict == "pass":
+				badge = t("验收通过", "Verified pass")
+				badgeTint = p.Green
+			case turn.Action == "verify_report" && turn.Verdict == "fail":
+				badge = t("验收未通过", "Verification failed")
+				badgeTint = p.Red
+			case turn.Action == "verify_report" && turn.Verdict == "blocked":
+				badge = t("验收阻塞", "Verification blocked")
+				badgeTint = p.Amber
+			case turn.Action == "verify_request":
+				badge = t("等待验收", "Pending verify")
+				badgeTint = p.Amber
+			case turn.Action == "member_assign" || turn.Action == "member_ask":
+				badge = t("派发", "Dispatch")
+				badgeTint = p.Brand
+			case turn.Action == "task_complete" || turn.Stop == "完成":
+				badge = t("已完成", "Completed")
+				badgeTint = p.Green
+			case turn.Action == "task_block" || turn.Stop == "阻塞":
+				badge = t("阻塞", "Blocked")
+				badgeTint = p.Amber
+			case turn.Action == "task_request_decision" || turn.Stop == "待决":
+				badge = t("待决", "Decision")
+				badgeTint = p.Amber
+			}
+		}
+		file, hasFile := files[turn.ID]
+		if hasFile {
+			line = fmt.Sprintf("%s · v%d", file.Name, file.Version)
+			if badge == "" {
+				badge = t("交付物", "Artifact")
+				badgeTint = p.Brand
+			}
+		}
+		if line == "" {
+			continue
+		}
+		steps = append(steps, taskStep{
+			turn:      turn,
+			line:      line,
+			badge:     badge,
+			badgeTint: badgeTint,
+			file:      file,
+			hasFile:   hasFile,
+		})
+	}
+	if len(steps) == 0 {
+		return
+	}
+	ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(p.Hairline))
+	for i, step := range steps {
+		branch := "├─"
+		if i == len(steps)-1 {
+			branch = "└─"
+		}
+		ui.Row().Style(style.Width(style.Fill), style.Gap(5), style.Align(style.Center)).Children(func() {
+			ui.Text(branch).Style(style.Font(homeMonoFont), style.FontSize(10), style.TextColor(p.Faint), style.NoShrink(true))
+			a.workRefJumpTag(fmt.Sprintf("task-step:%d", step.turn.ID), top.ID, step.turn.ID)
+			label := step.turn.Author + " · " + step.line
+			ui.Text(label).Style(style.Grow(1), style.MinWidth(0), style.FontSize(metaFont), style.TextColor(p.Ink), style.MaxLines(3)).Tooltip(label)
+			if step.badge != "" {
+				a.workKindBadge(step.badge, step.badgeTint)
+			}
+			if step.hasFile {
+				a.workGhostAction(fmt.Sprintf("task-file-prev:%d", step.turn.ID), "expand", t("预览", "Preview"), step.file.Name, true, func() { a.openArtifactPreview(top.ID, step.file) })
+				a.workGhostAction(fmt.Sprintf("task-file:%d", step.turn.ID), "folder", t("另存为", "Save as"), step.file.Name, false, func() { a.saveTopicArtifact(top.ID, step.file) })
+			}
+		})
+	}
 }
 
 func (a *App) channelWorkspaceContextPanel(top channels.Topic, w channels.Workspace) {

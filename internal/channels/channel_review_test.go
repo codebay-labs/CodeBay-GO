@@ -57,22 +57,22 @@ func TestChannelUnreadScopeParity(t *testing.T) {
 		t.Fatal(sync, err)
 	}
 	ticket := channelmcp.Ticket{ID: SessionKey(ch.ID, top.ID, m.ID)}
-	for _, method := range []string{"channel_get_unread", "workspace_get"} {
-		res := h.ChannelTool(m.Remote, ticket, channelmcp.Call{Name: method})
-		var data struct {
-			Scope  MessageScope
-			Events []sharedEvent
-		}
-		if err := json.Unmarshal([]byte(res.Text), &data); err != nil {
-			t.Fatal(err, res.Error)
-		}
-		if method == "channel_get_unread" && (len(data.Events) != 1 || data.Events[0].Text != "visible") {
-			t.Fatal(data.Events)
-		}
-		if method == "workspace_get" && data.Scope.UnreadRemaining != 1 {
-			t.Fatal(data.Scope)
-		}
+	res := h.ChannelTool(m.Remote, ticket, channelmcp.Call{Name: "channel_messages", Args: channelmcp.Args{Mode: "unread"}})
+	var data struct {
+		Scope  MessageScope
+		Events []sharedEvent
 	}
+	if err := json.Unmarshal([]byte(res.Text), &data); err != nil {
+		t.Fatal(err, res.Error)
+	}
+	if len(data.Events) != 1 || data.Events[0].Text != "visible" || data.Scope.UnreadRemaining != 0 {
+		t.Fatal(data)
+	}
+	scope, err := h.store.messageScope(top.ID, m.ID, ch.Collaboration, 0, 0)
+	if err != nil || scope.UnreadRemaining != sync[m.ID].UnreadCount {
+		t.Fatal(scope, err)
+	}
+
 }
 
 func TestChannelTaskOutcome(t *testing.T) {
@@ -82,7 +82,7 @@ func TestChannelTaskOutcome(t *testing.T) {
 	}{
 		{WorkTurn{Action: "member_ask", Requests: []Request{{Member: "qa"}}}, "等待响应"},
 		{WorkTurn{Action: "verify_report", Verdict: "blocked"}, "阻塞"},
-		{WorkTurn{Summary: "checking", Notes: []Note{{Kind: "结论", Text: "checking"}}}, "进行中"},
+		{WorkTurn{Summary: "checking"}, "已回复"},
 		{WorkTurn{Action: "task_complete"}, "完成"},
 		{WorkTurn{Action: "verify_report", Verdict: "fail"}, "失败"},
 		{WorkTurn{Action: "verify_report", Verdict: "pass"}, "完成"},

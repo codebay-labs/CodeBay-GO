@@ -54,6 +54,8 @@ func (a *App) settingsGeneralPage(writeErr *string) {
 			a.settingsChannelIcons(writeErr)
 			ui.Box().Style(s.Height(1), s.Background(p.Hairline))
 			a.settingsTrayIcons(writeErr)
+			ui.Box().Style(s.Height(1), s.Background(p.Hairline))
+			a.settingsChannelFooterStyle(writeErr)
 		})
 	})
 

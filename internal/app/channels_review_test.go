@@ -135,7 +135,25 @@ func TestChannelRosterManage(t *testing.T) {
 }
 
 func TestChannelIndependentMCPPosts(t *testing.T) {
-	for _, action := range []string{"artifact_publish", "change_publish", "member_notify", "task_complete", "task_block", "verify_report", "task_request_decision"} {
+	// Same-turn artifact/patch publications fold under their owning member bubble.
+	for _, action := range []string{"artifact_publish", "change_publish"} {
+		m := channels.Message{ID: 1, TriggerID: 9, SenderID: "m", SenderType: channels.SenderMember, Status: channels.MessageDone}
+		post := m
+		post.ID = 2
+		post.Source = "channel_mcp"
+		post.WorkAction = action
+		post.Text = "E2 v1 · sample.patch · 120 B"
+		rows := buildChannelDisplayRows([]channels.Message{m, post})
+		if len(rows) != 1 || len(rows[0].extraFiles) != 1 || rows[0].extraFiles[0].ID != 2 {
+			t.Fatalf("expected %s to fold into extraFiles, got %+v", action, rows)
+		}
+		// Without an owning member message, keep the file row visible on its own.
+		if orphan := buildChannelDisplayRows([]channels.Message{post}); len(orphan) != 1 || len(orphan[0].extraFiles) != 0 {
+			t.Fatalf("expected orphan %s to stay standalone, got %+v", action, orphan)
+		}
+	}
+	// Other collaboration events remain standalone status rows.
+	for _, action := range []string{"member_notify", "task_complete", "task_block", "verify_report", "task_request_decision"} {
 		m := channels.Message{ID: 1, TriggerID: 9, SenderID: "m", SenderType: channels.SenderMember, Status: channels.MessageDone}
 		post := m
 		post.ID = 2

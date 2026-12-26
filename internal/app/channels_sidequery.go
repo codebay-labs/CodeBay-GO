@@ -439,7 +439,10 @@ func (a *App) channelSideQueryPanel(channelID, topicID string) {
 				}
 				ui.Spacer()
 				if d.result != "" {
-					action(t("复制", "Copy"), func() { c.WriteClipboard(d.result) })
+					action(t("复制", "Copy"), func() {
+						c.WriteClipboard(d.result)
+						c.AddToast(ui.Toast{ID: "channel-copy-sidequery", Title: t("内容已复制", "Copied"), Type: "success"})
+					})
 					action(t("清空", "Clear"), func() {
 						d.history = nil
 						d.previous = nil

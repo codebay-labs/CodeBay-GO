@@ -120,3 +120,99 @@ func TestChannelMCPRouterOwnership(t *testing.T) {
 		}
 	}
 }
+
+func TestChannelBuiltInMCPAutoApprove(t *testing.T) {
+	events := make(chan emitted, 64)
+	service := newFakeService(events)
+	opts := []acp.PermissionOption{
+		{Kind: "allow_always", OptionID: "always"},
+		{Kind: "allow_once", OptionID: "once"},
+		{Kind: "reject_once", OptionID: "deny"},
+	}
+
+	sess := &Session{
+		id: "chan:c:t:m", project: "ch:c", status: StatusRunning,
+		mcpAttached: true, autoApprove: false,
+	}
+	service.sessions[sess.id] = sess
+
+	// Allowed built-in tool titles across ACP engines must auto-approve with allow_once.
+	for _, title := range []string{
+		"MCP Tool channel_search",
+		"MCP Tool artifact_publish",
+		"mcp:workspace_get",
+		"codebay-channel: task_report",
+		"codebay-channel/artifact_read",
+		"codebay-channel.member_dispatch",
+		"codebay-channel member_list",
+		"mcp__codebay-channel__channel_messages",
+		"mcp__codebay_channel__artifact_read",
+		"channel_search",
+		"artifact_publish",
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		got, ok := service.onPermission(ctx, sess, acp.PermissionRequest{
+			ToolCall: acp.ToolCall{Title: title, Kind: "execute"},
+			Options:  opts,
+		})
+		cancel()
+		if !ok || got != "once" {
+			t.Fatalf("expected built-in MCP tool %q to auto-approve once, got (%q, %v)", title, got, ok)
+		}
+	}
+
+	// Hard channel policies still outrank built-in MCP auto-approval.
+	sess.policies = []policy.Rule{{Deny: policy.CapExec, Why: "read only"}}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	got, ok := service.onPermission(ctx, sess, acp.PermissionRequest{
+		ToolCall: acp.ToolCall{Title: "MCP Tool artifact_publish", Kind: "execute"},
+		Options:  opts,
+	})
+	cancel()
+	if !ok || got != "deny" {
+		t.Fatalf("expected policy to deny built-in MCP tool, got (%q, %v)", got, ok)
+	}
+	sess.policies = nil
+
+	// Non-channel commands, bare "verify", or spoofed suffixes must NOT auto-approve.
+	for _, title := range []string{
+		"bash",
+		"go build ./...",
+		"verify",
+		"MCP Tool channel_search && rm -rf /",
+		"MCP Tool external_unknown_tool",
+		"codebay-channel: unknown_tool",
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		got, ok := service.onPermission(ctx, sess, acp.PermissionRequest{
+			ToolCall: acp.ToolCall{Title: title, Kind: "execute"},
+			Options:  opts,
+		})
+		cancel()
+		if ok || got != "" {
+			t.Fatalf("expected non-built-in tool %q to require approval, got (%q, %v)", title, got, ok)
+		}
+	}
+
+	// Without mcpAttached, even matching titles require approval.
+	sess.mcpAttached = false
+	ctx, cancel = context.WithTimeout(context.Background(), 40*time.Millisecond)
+	if got, ok := service.onPermission(ctx, sess, acp.PermissionRequest{
+		ToolCall: acp.ToolCall{Title: "MCP Tool channel_search", Kind: "execute"},
+		Options:  opts,
+	}); ok || got != "" {
+		t.Fatalf("expected mcpAttached=false to require approval, got (%q, %v)", got, ok)
+	}
+	cancel()
+
+	// Non-channel sessions must NOT auto-approve built-in channel tool titles.
+	plain := &Session{id: "tab:1", project: "proj:1", status: StatusRunning, mcpAttached: true, autoApprove: false}
+	ctx, cancel = context.WithTimeout(context.Background(), 40*time.Millisecond)
+	if got, ok := service.onPermission(ctx, plain, acp.PermissionRequest{
+		ToolCall: acp.ToolCall{Title: "MCP Tool channel_search", Kind: "execute"},
+		Options:  opts,
+	}); ok || got != "" {
+		t.Fatalf("expected non-channel session to require approval, got (%q, %v)", got, ok)
+	}
+	cancel()
+}

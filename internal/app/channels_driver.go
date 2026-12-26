@@ -88,24 +88,12 @@ type channelPendingApproval struct {
 	PendingCount int
 }
 
-// channelMessageNote is one structured collaboration note (evidence,
-// conclusion, fact, etc.) extracted from a member message for display in the
-// card footer popover instead of inline body text.
-type channelMessageNote struct {
-	Kind     string
-	Text     string
-	SourceID int64
-}
-
-// channelRenderedMsg caches the regex-stripped text, extracted notes, and
-// mention-rewritten markdown for one channel message so frames never re-run
-// regex/mention scans.
+// Cache cleaned text and mention markup between frames.
 type channelRenderedMsg struct {
 	rawText     string
 	memberSig   string
 	cleanText   string
 	markdownSrc string
-	notes       []channelMessageNote
 	hasMarkdown bool
 }
 
@@ -125,12 +113,14 @@ type channelStreamSignals struct {
 	done     *ui.Signal[bool]
 	toolsRev *ui.Signal[uint64]
 	toolsSig string
-	notesRev *ui.Signal[uint64]
-	notesSig string
+	postsRev *ui.Signal[uint64]
+	postsSig string
 }
 
 // channelsState owns the Channels mode's hub, cached view state, and dialogs.
 type channelsState struct {
+	pendingByTopic    map[string]int
+	savedMessages     map[int64]bool
 	edit              *channelEdit
 	sideDialog        *channelSideDialog
 	sideEngine        *sidequery.Engine
@@ -231,9 +221,8 @@ type channelsState struct {
 	// the top.
 	lists          map[string]*listStateUI      // topicID -> virtualized timeline state
 	msgRenderCache map[int64]channelRenderedMsg // msgID -> cached cleaned/mention text
-	notePopMsgID   int64                        // message whose footer note popover is open
-	notePopKind    string                       // active note kind filter in popover ("" = all)
 	postPopMsgID   int64                        // message whose folded MCP process popover is open
+	filePopMsgID   int64                        // message whose folded shared files popover is open
 	history        channelHistory
 	older          map[string]bool
 	quotes         map[string]channelQuote
@@ -1035,7 +1024,11 @@ func (a *App) refreshChannelsCache(channelID, topicID string) {
 	if targetTopic != "" && !isDraftTopicID(targetTopic) {
 		a.refreshTopicMessages(targetTopic)
 	}
+	st.savedMessages = nil
 	if activeCh != nil && !activeCh.IsDM() {
+		if activeCh.KnowledgeCount > 0 {
+			st.savedMessages, _ = st.store.SavedMessageIDs(activeCh.ID)
+		}
 		if sums, sErr := st.store.ListThreadSummaries(activeCh.ID); sErr == nil {
 			if st.threadSummaries == nil {
 				st.threadSummaries = map[string]map[int64]channels.ThreadSummary{}
@@ -1167,14 +1160,14 @@ func (st *channelsState) ensureStreamSignals(ch channels.Channel, memberSig stri
 	}
 	sig := st.streamSigs[msg.ID]
 	if sig == nil {
-		_, src, _ := st.cachedMessageMarkdown(ch, memberSig, msg)
+		_, src := st.cachedMessageMarkdown(ch, memberSig, msg)
 		sig = &channelStreamSignals{
 			text:     ui.NewSignal(src),
 			hasBody:  ui.NewSignal(strings.TrimSpace(src) != ""),
 			done:     ui.NewSignal(msg.Status != channels.MessageStreaming),
 			toolsRev: ui.NewSignal(uint64(0)),
 			toolsSig: channelToolsSig(msg.Tools),
-			notesRev: ui.NewSignal(uint64(0)),
+			postsRev: ui.NewSignal(uint64(0)),
 		}
 		st.streamSigs[msg.ID] = sig
 		return sig
@@ -1191,7 +1184,7 @@ func (st *channelsState) syncStreamSignals(ch channels.Channel, memberSig string
 	if sig == nil {
 		return false
 	}
-	_, src, _ := st.cachedMessageMarkdown(ch, memberSig, msg)
+	_, src := st.cachedMessageMarkdown(ch, memberSig, msg)
 	if sig.text.Peek() != src {
 		sig.text.Set(src)
 	}
@@ -1288,6 +1281,10 @@ func (a *App) refreshTopicMessages(targetTopic string) {
 	if st == nil || st.store == nil || targetTopic == "" || isDraftTopicID(targetTopic) {
 		return
 	}
+	if st.pendingByTopic == nil {
+		st.pendingByTopic = map[string]int{}
+	}
+	st.pendingByTopic[targetTopic], _ = st.store.PendingCount(targetTopic)
 	if syncMap, _, latestMsgID, err := st.store.ListTopicMemberSync(targetTopic); err == nil {
 		if st.memberSync == nil {
 			st.memberSync = map[string]map[string]channels.TopicMemberSync{}
@@ -1310,9 +1307,9 @@ func (a *App) refreshTopicMessages(targetTopic string) {
 			st.clearHistory(targetTopic)
 		}
 
-		if st.dock.workOpen && st.dock.topicID == targetTopic {
+		if targetTopic == st.activeTopicID {
 			old := st.messages[targetTopic]
-			changed := len(old) != len(msgs)
+			changed := st.dock.topicID != targetTopic || len(old) != len(msgs)
 			if !changed {
 				for i, m := range msgs {
 					if m.ID != old[i].ID || m.Status != old[i].Status {
@@ -1363,9 +1360,8 @@ func (a *App) startNewTopicDraft(channelID string) {
 	st.activeTopicID = ""
 	st.collapsedChannels[channelID] = false
 	st.mentionIdx = 0
-	st.notePopMsgID = 0
-	st.notePopKind = ""
 	st.postPopMsgID = 0
+	st.filePopMsgID = 0
 	st.highlightMsgID = 0
 	st.clearChannelFind()
 	st.refocus = true
@@ -1434,9 +1430,8 @@ func (a *App) selectChannel(channelID string) {
 		st.activeTopicByChannel[channelID] = targetTopicID
 	}
 	st.mentionIdx = 0
-	st.notePopMsgID = 0
-	st.notePopKind = ""
 	st.postPopMsgID = 0
+	st.filePopMsgID = 0
 	st.highlightMsgID = 0
 	st.clearChannelFind()
 	st.history = channelHistory{}
@@ -1462,9 +1457,8 @@ func (a *App) selectTopic(channelID, topicID string) {
 	}
 	a.channels.activeTopicByChannel[channelID] = topicID
 	a.channels.mentionIdx = 0
-	a.channels.notePopMsgID = 0
-	a.channels.notePopKind = ""
 	a.channels.postPopMsgID = 0
+	a.channels.filePopMsgID = 0
 	a.channels.highlightMsgID = 0
 	a.channels.clearChannelFind()
 	a.channels.history = channelHistory{}

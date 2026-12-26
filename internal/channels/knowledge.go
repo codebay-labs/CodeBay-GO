@@ -130,8 +130,7 @@ func (s *Store) insertKnowledge(item KnowledgeItem, promote bool) (KnowledgeItem
 	args := []any{item.ID, item.ChannelID, item.TopicID, item.SourceMsgID,
 		string(item.Kind), item.Title, item.Content, string(item.Status), boolInt(item.Pinned),
 		strings.TrimSpace(item.CreatedBy), strings.TrimSpace(item.SupersededBy), now, now}
-	// The workspace and message popover can promote the same note. Check and
-	// insert in a single statement, including when two windows race.
+	// Two windows may save the same message. Check and insert atomically.
 	const existing = `SELECT id FROM channel_knowledge WHERE channel_id=? AND topic_id=? AND source_msg_id=? AND kind=? AND content=?`
 	if promote {
 		query += " WHERE NOT EXISTS (" + existing + ")"
@@ -282,58 +281,35 @@ func (s *Store) SearchChannelKnowledge(channelID, query string, limit int) ([]Kn
 	return out, nil
 }
 
-// KnowledgeKind maps a shared note to its durable channel category.
-func (note Note) KnowledgeKind() KnowledgeKind {
-	switch note.Kind {
-	case "结论":
-		return KnowledgeDecision
-	case "架构":
-		return KnowledgeArchitecture
-	case "约定":
-		return KnowledgeConvention
-	default:
-		return KnowledgeFact
+// SaveMessageToKnowledge only accepts an existing, finished message in the
+// selected group. The saved text is an explicit snapshot, not a live link.
+func (s *Store) SaveMessageToKnowledge(channelID, topicID string, id int64) (KnowledgeItem, error) {
+	var text, author string
+	err := s.db.QueryRow(`SELECT m.text,m.sender_name FROM channel_messages m JOIN channels c ON c.id=m.channel_id
+        WHERE m.id=? AND m.topic_id=? AND m.channel_id=? AND c.kind!='dm' AND m.status='done' AND m.sender_type!='system'`, id, topicID, channelID).Scan(&text, &author)
+	if err != nil {
+		return KnowledgeItem{}, err
 	}
+	return s.insertKnowledge(KnowledgeItem{ChannelID: channelID, TopicID: topicID, SourceMsgID: id, Content: text, CreatedBy: author, Kind: KnowledgeFact}, true)
 }
 
-type PromotedNote struct {
-	Source int64
-	Kind   KnowledgeKind
-	Text   string
-}
-
-// PromotedNotes loads only the keys needed by the topic and message cards.
-func (s *Store) PromotedNotes(channelID, topicID string) (map[PromotedNote]bool, error) {
-	rows, err := s.db.Query(`SELECT source_msg_id,kind,content FROM channel_knowledge
- WHERE channel_id=? AND topic_id=? AND source_msg_id>0`, channelID, topicID)
+// SavedMessageIDs excludes edited messages whose saved snapshot differs.
+func (s *Store) SavedMessageIDs(channelID string) (map[int64]bool, error) {
+	rows, err := s.db.Query(`SELECT k.source_msg_id FROM channel_knowledge k JOIN channel_messages m ON m.id=k.source_msg_id
+        WHERE k.channel_id=? AND k.topic_id=m.topic_id AND k.content=trim(m.text)`, channelID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	saved := make(map[PromotedNote]bool)
+	out := map[int64]bool{}
 	for rows.Next() {
-		var n PromotedNote
-		if err := rows.Scan(&n.Source, &n.Kind, &n.Text); err != nil {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		saved[n] = true
+		out[id] = true
 	}
-	return saved, rows.Err()
-}
-
-// PromoteNoteToKnowledge promotes a topic workspace note into channel-wide
-// durable knowledge so future topics inherit it automatically.
-func (s *Store) PromoteNoteToKnowledge(channelID, topicID string, note Note, author string) (KnowledgeItem, error) {
-	return s.insertKnowledge(KnowledgeItem{
-		ChannelID:   channelID,
-		TopicID:     topicID,
-		SourceMsgID: note.Source,
-		Kind:        note.KnowledgeKind(),
-		Title:       brief(note.Text, 36),
-		Content:     note.Text,
-		Status:      KnowledgeActive,
-		CreatedBy:   author,
-	}, note.Source > 0)
+	return out, rows.Err()
 }
 
 // FormatKnowledgePrompt renders active knowledge entries into a bounded prompt

@@ -53,7 +53,7 @@ func (s *Store) messageScope(topic, member string, prefs Collaboration, cursor i
 		SharedWorkspace:  prefs.SharedWorkspaceEnabled(),
 		SharedFiles:      prefs.SharedFilesEnabled(),
 	}
-	if err := s.db.QueryRow("SELECT c.name, t.title FROM channel_topics t JOIN channels c ON c.id=t.channel_id WHERE t.id=?", topic).Scan(&sc.Channel, &sc.Topic); err != nil {
+	if err := s.db.QueryRow("SELECT c.name, CASE WHEN t.parent_msg_id>0 AND ? THEN '' ELSE t.title END FROM channel_topics t JOIN channels c ON c.id=t.channel_id WHERE t.id=?", prefs.DisableSharedChat, topic).Scan(&sc.Channel, &sc.Topic); err != nil {
 		return sc, err
 	}
 	if !prefs.SharedChatEnabled() {
@@ -84,7 +84,7 @@ func (sc MessageScope) promptNote(deltaCount int) string {
 	fmt.Fprintf(&b, "\n[消息可见范围] 频道 #%s / 话题「%s」（按话题隔离）。%s\n", sc.Channel, sc.Topic, sc.IDNote)
 	if sc.SharedChat {
 		if sc.TopicTotal > 0 {
-			fmt.Fprintf(&b, "本话题可见历史 %d 条（#%d ~ #%d），本轮展示 %d 条增量；未读剩余 %d 条（需要更早上下文可调用 channel_read 或 channel_search）。\n", sc.TopicTotal, sc.OldestID, sc.NewestID, deltaCount, sc.UnreadRemaining)
+			fmt.Fprintf(&b, "本话题可见历史 %d 条（#%d ~ #%d），本轮展示 %d 条增量；未读剩余 %d 条（需要更早上下文可调用 channel_messages 或 channel_search）。\n", sc.TopicTotal, sc.OldestID, sc.NewestID, deltaCount, sc.UnreadRemaining)
 		} else {
 			fmt.Fprintf(&b, "本话题暂无更早历史消息，本轮展示 %d 条触发消息。\n", deltaCount)
 		}
@@ -101,12 +101,12 @@ func (s *Store) events(topic, member, method string, a channelmcp.Args) (channel
 		limit = 30
 	}
 	after := a.After
-	if method == "channel_get_unread" {
+	if method == "unread" {
 		if err := s.db.QueryRow("SELECT coalesce(max(read_seq),0) FROM channel_topic_member_state WHERE topic_id=? AND member_id=?", topic, member).Scan(&after); err != nil {
 			return channelmcp.Result{}, err
 		}
 	}
-	recent := method == "channel_read" && after == 0
+	recent := (method == "" || method == "recent") && after == 0
 	order := "ASC"
 	if recent {
 		order = "DESC"
@@ -122,7 +122,7 @@ func (s *Store) events(topic, member, method string, a channelmcp.Args) (channel
 		}
 		rows, err := s.db.Query(`SELECT p.seq,m.id,m.trigger_id,m.sender_name,m.sender_handle,m.text,m.source,coalesce(json_array_length(m.images_json),0),m.work_json
  FROM channel_publications p JOIN channel_messages m ON m.id=p.message
- WHERE p.topic=? AND m.status='done' AND p.seq>? AND (?=0 OR m.id=?) AND (?=0 OR NOT(m.sender_type='member' AND m.sender_id=?)) `+prefs.historyFilter()+` ORDER BY p.seq `+order+" LIMIT ?", topic, after, a.ID, a.ID, method == "channel_get_unread", member, limit+1)
+ WHERE p.topic=? AND m.status='done' AND p.seq>? AND (?=0 OR m.id=?) AND (?=0 OR NOT(m.sender_type='member' AND m.sender_id=?)) `+prefs.historyFilter()+` ORDER BY p.seq `+order+" LIMIT ?", topic, after, a.ID, a.ID, method == "unread", member, limit+1)
 		if err != nil {
 			return channelmcp.Result{}, err
 		}
@@ -202,12 +202,14 @@ func (h *Hub) ChannelTool(remote string, t channelmcp.Ticket, c channelmcp.Call)
 
 func (h *Hub) channelTool(remote string, t channelmcp.Ticket, c channelmcp.Call) (channelmcp.Result, error) {
 	var zero channelmcp.Result
-	preflight := c.Name == "check.artifact_publish" || c.Name == "check.change_publish"
+	preflight := c.Name == "check.artifact_publish"
 	if preflight {
 		c.Name = strings.TrimPrefix(c.Name, "check.")
 	}
-	if err := channelmcp.Validate(c); err != nil {
-		return zero, err
+	if c.Name != "_capabilities" {
+		if err := channelmcp.Validate(c); err != nil {
+			return zero, err
+		}
 	}
 	cid, topic, mid, ok := ParseSessionKey(t.ID)
 	if !ok {
@@ -226,68 +228,59 @@ func (h *Hub) channelTool(remote string, t channelmcp.Ticket, c channelmcp.Call)
 	if err := ch.Collaboration.allowTool(c.Name); err != nil {
 		return zero, err
 	}
-	if c.Name == "_capabilities" {
-		return jsonResult(map[string]bool{
-			"shared_chat":      ch.Collaboration.SharedChatEnabled(),
-			"shared_workspace": ch.Collaboration.SharedWorkspaceEnabled(),
-			"shared_files":     ch.Collaboration.SharedFilesEnabled(),
-			"relay":            ch.Collaboration.Mode != "direct",
-		})
+	if c.Name == "_capabilities" || c.Name == "member_dispatch" {
+		var mode string
+		if err := s.db.QueryRow("SELECT coalesce((SELECT mode FROM channel_stop WHERE topic=?),'normal')", topic).Scan(&mode); err != nil {
+			return zero, err
+		}
+		relay := !ch.IsDM() && top.Status != TopicResolved && ch.RelayMode(mode) != "direct"
+		if c.Name == "member_dispatch" && !relay {
+			return zero, errors.New("relay disabled")
+		}
+		if c.Name == "_capabilities" {
+			return jsonResult(map[string]bool{
+				"shared_chat":      ch.Collaboration.SharedChatEnabled(),
+				"shared_workspace": ch.Collaboration.SharedWorkspaceEnabled(),
+				"shared_files":     ch.Collaboration.SharedFilesEnabled(),
+				"relay":            relay,
+			})
+		}
 	}
-	// Normalize consolidated 12-tool calls onto existing internal handlers.
+	// Translate validated public operations into journal actions.
 	deferTurnEnd := false
 	switch c.Name {
 	case "channel_messages":
-		switch strings.ToLower(strings.TrimSpace(c.Args.Mode)) {
-		case "unread":
-			c.Name = "channel_get_unread"
-		case "sync":
-			c.Name = "channel_sync"
-		case "get":
-			c.Name = "channel_get_message"
-		default:
-			c.Name = "channel_read"
+		if c.Args.Mode == "reply" {
+			c.Name = "channel_reply"
+		} else {
+			return s.events(topic, mid, c.Args.Mode, c.Args)
 		}
-	case "workspace_get":
-		switch strings.ToLower(strings.TrimSpace(c.Args.Section)) {
-		case "conclusion":
-			c.Name = "workspace_get_conclusion"
-		case "tasks":
-			c.Name = "task_list"
-		}
-	case "workspace_note":
-		switch strings.ToLower(strings.TrimSpace(c.Args.Kind)) {
-		case "fact":
-			c.Name = "workspace_add_fact"
-		case "hypothesis":
-			c.Name = "workspace_add_hypothesis"
-		case "invalidate":
-			c.Name = "workspace_invalidate"
-		case "conclusion":
-			c.Name = "workspace_add_evidence"
-			c.Args.Text = "结论：" + c.Args.Text
-		default:
-			c.Name = "workspace_add_evidence"
+	case "member_list":
+		if c.Args.Target != "" {
+			c.Name = "member_skills"
 		}
 	case "member_dispatch":
-		switch strings.ToLower(strings.TrimSpace(c.Args.Mode)) {
+		deferTurnEnd = !c.Args.Immediate
+		switch c.Args.Mode {
 		case "notify":
 			c.Name = "member_notify"
+		case "verify":
+			c.Name = "verify_request"
 		case "assign":
 			c.Name = "member_assign"
-			deferTurnEnd = !c.Args.Immediate
 		default:
 			c.Name = "member_ask"
-			deferTurnEnd = !c.Args.Immediate
 		}
 	case "task_report":
-		switch strings.ToLower(strings.TrimSpace(c.Args.Status)) {
+		switch c.Args.Status {
 		case "complete":
 			c.Name = "task_complete"
 		case "block":
 			c.Name = "task_block"
 		case "decision":
 			c.Name = "task_request_decision"
+		case "pass", "fail", "blocked":
+			c.Name = "verify_report"
 		default:
 			c.Name = "task_update"
 		}
@@ -312,56 +305,21 @@ func (h *Hub) channelTool(remote string, t channelmcp.Ticket, c channelmcp.Call)
 		default:
 			c.Name = "artifact_read"
 		}
-	case "verify":
-		if strings.EqualFold(strings.TrimSpace(c.Args.Action), "report") {
-			c.Name = "verify_report"
-		} else {
-			c.Name = "verify_request"
-		}
 	}
 	if err := ch.Collaboration.allowTool(c.Name); err != nil {
 		return zero, err
 	}
 	a := c.Args
 	switch c.Name {
-	case "channel_read", "channel_sync", "channel_get_unread", "channel_get_message":
-		return s.events(topic, mid, c.Name, a)
 	case "channel_search":
 		if strings.EqualFold(strings.TrimSpace(a.Scope), "channel") {
 			var parts []string
-			if items, err := s.SearchChannelKnowledge(ch.ID, a.Text, 20); err == nil {
-				for _, it := range items {
-					parts = append(parts, fmt.Sprintf("[知识·%s] %s: %s", it.Kind.Label(), it.Title, it.Content))
-				}
+			items, err := s.SearchChannelKnowledge(ch.ID, a.Text, 20)
+			if err != nil {
+				return zero, err
 			}
-			q := strings.ToLower(strings.TrimSpace(a.Text))
-			rows, err := s.db.Query(
-				`SELECT t.title, m.id, m.work_json FROM channel_messages m
-				 JOIN channel_topics t ON t.id = m.topic_id
-				 WHERE m.channel_id=? AND m.status='done' AND m.work_json<>''
-				 ORDER BY m.id DESC LIMIT 200`, ch.ID,
-			)
-			if err == nil {
-				for rows.Next() {
-					var title, raw string
-					var id int64
-					if rows.Scan(&title, &id, &raw) != nil {
-						continue
-					}
-					var wt WorkTurn
-					if json.Unmarshal([]byte(raw), &wt) != nil {
-						continue
-					}
-					for _, n := range wt.Notes {
-						if n.Kind != "结论" {
-							continue
-						}
-						if q == "" || strings.Contains(strings.ToLower(title+" "+n.Text), q) {
-							parts = append(parts, fmt.Sprintf("[话题:%s #%d 结论] %s", title, id, n.Text))
-						}
-					}
-				}
-				rows.Close()
+			for _, it := range items {
+				parts = append(parts, fmt.Sprintf("[知识·%s] %s: %s", it.Kind.Label(), it.Title, brief(it.Content, 1200)))
 			}
 			return channelmcp.Result{Text: strings.Join(parts, "\n")}, nil
 		}
@@ -369,7 +327,7 @@ func (h *Hub) channelTool(remote string, t channelmcp.Ticket, c channelmcp.Call)
 		return channelmcp.Result{Text: text}, err
 	case "image_read":
 		var raw string
-		if err = s.db.QueryRow("SELECT images_json FROM channel_messages WHERE topic_id=? AND id=? AND status='done'", topic, a.ID).Scan(&raw); err != nil {
+		if err = s.db.QueryRow("SELECT images_json FROM channel_messages WHERE topic_id=? AND id=? AND status='done'"+ch.Collaboration.historyFilter(), topic, a.ID).Scan(&raw); err != nil {
 			return zero, err
 		}
 		var imgs []acp.Image
@@ -412,7 +370,7 @@ func (h *Hub) channelTool(remote string, t channelmcp.Ticket, c channelmcp.Call)
 			return channelmcp.Result{Text: text}, err
 		}
 		if len(data) > 1<<20 {
-			return zero, errors.New("use artifact_download for files above 1 MiB")
+			return zero, errors.New("use artifact_read(action=download) for files above 1 MiB")
 		}
 		if utf8.Valid(data) && !strings.Contains(string(data), "\x00") {
 			return channelmcp.Result{Text: string(data)}, nil
@@ -432,7 +390,7 @@ func (h *Hub) channelTool(remote string, t channelmcp.Ticket, c channelmcp.Call)
 			}
 		}
 		return jsonResult(map[string]any{"mode": p.EffectiveSkillMode(), "handle": p.Handle, "skills": skills})
-	case "member_list", "member_status":
+	case "member_list":
 		ch = h.withSkills(ch)
 		var people []map[string]any
 		for _, p := range ch.Members {
@@ -443,33 +401,32 @@ func (h *Hub) channelTool(remote string, t channelmcp.Ticket, c channelmcp.Call)
 			people = append(people, map[string]any{"id": p.ID, "name": p.Label(), "handle": p.Handle, "role": p.Role, "skill_count": len(p.RecommendedSkills()), "skill_mode": p.EffectiveSkillMode(), "state": state.State, "queued": state.Queued, "unavailable_until": state.UnavailableUntil})
 		}
 		return jsonResult(people)
-	case "workspace_get", "workspace_get_conclusion", "task_list":
+	case "workspace_get":
 		w, err := s.Workspace(topic)
 		if err != nil {
 			return zero, err
 		}
 		w = w.shared(ch.Collaboration)
-		w.Mode = ch.RelayMode(w.Mode)
-		if c.Name == "task_list" {
-			return jsonResult(w.Tasks())
+		limit := a.Limit
+		if limit <= 0 {
+			limit = 12
 		}
-		if c.Name == "workspace_get_conclusion" {
-			return jsonResult(map[string]any{"digest": w.Digest(), "notes": w.Notes})
-		}
-		var files []Artifact
-		if ch.Collaboration.SharedFilesEnabled() {
-			files, err = s.Artifacts(topic, false)
-			if err != nil {
-				return zero, err
+		limit = min(limit, 50)
+		tasks := w.TaskRelations()
+		assignments := w.Tasks()
+		pending := []Note{}
+		for i := len(w.Notes) - 1; i >= 0 && len(pending) < limit; i-- {
+			n := w.Notes[i]
+			if n.Kind == "待决" || n.Kind == "阻塞" {
+				n.Text = brief(n.Text, 240)
+				pending = append(pending, n)
 			}
 		}
-		var readSeq int64
-		_ = s.db.QueryRow("SELECT coalesce(max(read_seq),0) FROM channel_topic_member_state WHERE topic_id=? AND member_id=?", topic, mid).Scan(&readSeq)
-		scope, err := s.messageScope(topic, mid, ch.Collaboration, readSeq, 0)
-		if err != nil {
-			return zero, err
-		}
-		return jsonResult(map[string]any{"workspace": w, "collaboration": ch.Collaboration, "scope": scope, "tasks": w.Tasks(), "digest": w.Digest(), "files": files, "my_turn": w.Turn(t.Turn)})
+		return jsonResult(map[string]any{
+			"tasks":       tasks[:min(limit, len(tasks))],
+			"assignments": assignments[max(0, len(assignments)-limit):],
+			"pending":     pending,
+		})
 	}
 	if top.Status == TopicResolved {
 		return zero, errors.New("topic resolved")
@@ -477,7 +434,7 @@ func (h *Hub) channelTool(remote string, t channelmcp.Ticket, c channelmcp.Call)
 	return h.postTool(ch, top, m, t, c, preflight, deferTurnEnd)
 }
 
-var noteKinds = map[string]string{"workspace_add_fact": "事实", "workspace_add_hypothesis": "假设", "workspace_invalidate": "排除", "workspace_add_evidence": "证据", "task_request_decision": "待决", "task_block": "阻塞", "verify_report": "证据"}
+var noteKinds = map[string]string{"task_request_decision": "待决", "task_block": "阻塞"}
 
 func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c channelmcp.Call, preflight, deferTurnEnd bool) (channelmcp.Result, error) {
 	var zero channelmcp.Result
@@ -546,7 +503,7 @@ func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c c
 		file = &f
 	case "channel_reply":
 		var source string
-		if err = h.store.db.QueryRow("SELECT m.source FROM channel_publications p JOIN channel_messages m ON m.id=p.message WHERE p.topic=? AND p.message=?", top.ID, a.ID).Scan(&source); err != nil {
+		if err = h.store.db.QueryRow("SELECT m.source FROM channel_publications p JOIN channel_messages m ON m.id=p.message WHERE p.topic=? AND p.message=? AND m.status='done'"+ch.Collaboration.historyFilter(), top.ID, a.ID).Scan(&source); err != nil {
 			return zero, ErrNotFound
 		}
 		if source == "feishu" && a.ID == parent.Trigger {
@@ -556,7 +513,7 @@ func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c c
 	case "member_notify":
 		text = target.Label() + " · " + text
 		target = Member{}
-	case "verify_request", "member_ask", "member_assign", "task_create":
+	case "verify_request", "member_ask", "member_assign":
 		if h.IsTopicPaused(top.ID) || (ch.Collaboration.DecisionPauseEnabled() && w.stopped(parent.Root)) {
 			return zero, errors.New("relay paused")
 		}
@@ -581,6 +538,9 @@ func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c c
 		if len(assignment.Requests) != 1 || w.assignmentOwner(assignment) != m.ID || assignment.Root != parent.Root {
 			return zero, errors.New("not your assignment: use the dispatch message ID assigned to you; answer direct user requests in final text")
 		}
+		if assignment.PatchID != 0 && c.Name == "task_complete" {
+			return zero, errors.New("verification requires pass, fail or blocked")
+		}
 		r.Trigger = a.ID
 		if c.Name == "verify_report" {
 			if assignment.PatchID == 0 || !m.Executes() || !(a.Status == "pass" || a.Status == "fail" || a.Status == "blocked") {
@@ -593,28 +553,27 @@ func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c c
 			r.PatchID, r.PatchVersion = assignment.PatchID, assignment.PatchVersion
 			text = fmt.Sprintf("E%d v%d · %s · %s", r.PatchID, r.PatchVersion, a.Status, text)
 		}
-	case "workspace_invalidate":
-		found := false
-		for _, n := range w.Notes {
-			if n.Source == a.ID && (n.Kind == "假设" || n.Kind == "事实") {
-				found = true
-			}
-		}
-		if !found {
-			return zero, ErrNotFound
-		}
-		text = fmt.Sprintf("#%d %s", a.ID, text)
 	case "task_request_decision", "task_block":
+		if a.ID > 0 {
+			assignment := w.Turn(a.ID)
+			if w.assignmentOwner(assignment) != m.ID || assignment.Root != parent.Root {
+				return zero, errors.New("not your assignment")
+			}
+			r.Trigger = a.ID
+		}
 		if ch.Collaboration.DecisionPauseEnabled() {
 			r.Stop = noteKinds[c.Name]
 		}
-	case "workspace_add_fact", "workspace_add_hypothesis", "workspace_add_evidence":
 	default:
 		return zero, ErrNotFound
 	}
-	if kind := noteKinds[c.Name]; kind != "" && ch.Collaboration.SharedWorkspaceEnabled() {
+	kind := noteKinds[c.Name]
+	if r.Verdict == "blocked" {
+		kind = "阻塞"
+	}
+	if kind != "" {
 		for _, n := range w.Notes {
-			if ch.Collaboration.DuplicateDetectEnabled() && n.Kind == kind && n.Text == text && c.Name != "verify_report" {
+			if ch.Collaboration.DuplicateDetectEnabled() && n.Kind == kind && n.Text == text && c.Name != "verify_report" && w.Turn(n.Source).Root == r.Root {
 				return jsonResult(map[string]any{"id": n.Source, "duplicate": true})
 			}
 		}
@@ -666,7 +625,7 @@ func (w Workspace) Tasks() []SharedTask {
 	for _, r := range w.Turns {
 		if len(r.Requests) == 1 && r.Action != "" {
 			index[r.ID] = len(tasks)
-			tasks = append(tasks, SharedTask{ID: r.ID, Root: r.Root, PatchID: r.PatchID, PatchVersion: r.PatchVersion, Owner: w.assignmentOwner(r), Task: r.Requests[0].Text, Status: "assigned"})
+			tasks = append(tasks, SharedTask{ID: r.ID, Root: r.Root, PatchID: r.PatchID, PatchVersion: r.PatchVersion, Owner: w.assignmentOwner(r), Task: brief(r.Requests[0].Text, 240), Status: "assigned"})
 		}
 	}
 	for _, r := range w.Turns {
@@ -697,7 +656,7 @@ func (w Workspace) Tasks() []SharedTask {
 		default:
 			continue
 		}
-		p.Latest = r.Summary
+		p.Latest = brief(r.Summary, 180)
 	}
 	return tasks
 }

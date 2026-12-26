@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
@@ -23,21 +26,28 @@ func TestChannelWorkspaceDock(tst *testing.T) {
 	a.dockSt().widthRestored = true
 	id := ch.Topics[0].ID
 	a.channels.hub.SendUserMessage(context.Background(), ch.ID, id, "@dev 排查")
-	a.channels.hub.OnTurnDone(context.Background(), ch.ID, id, vm.ID, "[[证据:记录A]]\n[[结论:有新发现]]")
+	a.channels.hub.OnTurnDone(context.Background(), ch.ID, id, vm.ID, "有新发现")
 	tt := ui.NewTester(a.View, 1400, 1120)
 	tt.Frame()
-	if err := tt.Click("话题工作区"); err != nil {
+	if err := tt.Click("当前任务"); err != nil {
 		tst.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("共享记录") || !tt.HasText("记录A") {
+	if tt.HasText("共享记录") || tt.HasText("本轮结论") || !tt.HasText("已回复") || !tt.HasText("当前任务") {
 		tst.Fatalf("workspace: %v", tt.Texts())
+	}
+	if err := tt.Click("任务详情"); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("收起详情") || !tt.HasText("开发主力 · 有新发现") {
+		tst.Fatal("missing task details", tt.Texts())
 	}
 	if err := tt.Click("返回群聊"); err != nil {
 		tst.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("群聊协作"); err != nil {
+	if err := tt.Click("群聊设置"); err != nil {
 		tst.Fatal(err)
 	}
 	tt.Frame()
@@ -150,6 +160,7 @@ func TestChannelCustomRouteEditor(tst *testing.T) {
 		}
 		tt.Frame()
 	}
+	click("群聊设置")
 	click("任务分派")
 	if !a.channels.chModalOpen || a.channels.chModalTab != 1 {
 		tst.Fatal("expected channel settings modal on routing tab")
@@ -198,10 +209,10 @@ func TestChannelDockTopicCard(tst *testing.T) {
 		}
 		tt.Frame()
 	}
-	if tt.HasText("自动接力上限") || tt.HasText("共享文件") {
+	if tt.HasText("自动接力上限") || !tt.HasText("共享文件") {
 		tst.Fatal("inline settings controls should not clutter the dock")
 	}
-	click("群聊协作")
+	click("群聊设置")
 	if !a.channels.chModalOpen || a.channels.chModalTab != 0 {
 		tst.Fatal("settings modal did not open on general tab")
 	}
@@ -249,7 +260,7 @@ func TestChannelWorkspacePhase4Features(tst *testing.T) {
 	topID := ch.Topics[0].ID
 
 	a.channels.hub.SendUserMessage(context.Background(), ch.ID, topID, "@dev 排查内存占用")
-	a.channels.hub.CompleteTurn(context.Background(), ch.ID, topID, vm.ID, "[[结论:定位到缓存未清理]]\n[[待决:是否将上限调整为 256MB？]]", 2400, nil)
+	a.channels.hub.CompleteTurn(context.Background(), ch.ID, topID, vm.ID, "定位到缓存未清理\n[[待决:是否将上限调整为 256MB？]]", 2400, nil)
 
 	// Simulate two ACP MetaEvent usage updates where context shrinks (compaction).
 	sessKey := channels.SessionKey(ch.ID, topID, vm.ID)
@@ -272,16 +283,28 @@ func TestChannelWorkspacePhase4Features(tst *testing.T) {
 
 	tt := ui.NewTester(a.View, 1400, 1200)
 	tt.Frame()
-	if err := tt.Click("话题工作区"); err != nil {
+	if err := tt.Click("当前任务"); err != nil {
 		tst.Fatal(err)
 	}
 	tt.Frame()
-	for _, want := range []string{"话题摘要", "任务关系", "目标", "结论", "下一步"} {
+	for _, want := range []string{"待你处理", "当前任务", "已处理", "待决"} {
 		if !tt.HasText(want) {
 			tst.Fatalf("overview missing %q: %v", want, tt.Texts())
 		}
 	}
 
+	for _, obsolete := range []string{"共享记录", "本轮结论", "话题摘要", "事实与证据", "话题目标与协作"} {
+		if tt.HasText(obsolete) {
+			tst.Fatal(obsolete)
+		}
+	}
+	if err := tt.Click("已处理"); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if tt.HasText("待你处理") {
+		tst.Fatal("decision not cleared")
+	}
 	// Switch to History tab and verify Context Management panel.
 	a.channels.dock.workTab = 2
 	tt.Frame()
@@ -309,7 +332,7 @@ func TestChannelWorkspaceKeepsScroll(tst *testing.T) {
 	d.topicID = ch.Topics[0].ID
 	d.workOpen = true
 	for i := 1; i <= 12; i++ {
-		d.work.Notes = append(d.work.Notes, channels.Note{Source: int64(i), Kind: "证据", Text: fmt.Sprintf("记录 %02d", i)})
+		d.work.Turns = append(d.work.Turns, channels.WorkTurn{ID: int64(100 + i), Root: int64(i), Task: fmt.Sprintf("任务 %02d", i), Author: "Mac", Summary: "处理结果", Status: channels.MessageDone})
 	}
 	tt := ui.NewTester(bindTestView(a, a.channelsDock), 420, 380)
 	tt.Frame()
@@ -328,23 +351,23 @@ func TestChannelWorkspaceKeepsScroll(tst *testing.T) {
 		}
 		tt.Frame()
 	}
-	more := fmt.Sprintf(t("展开剩余 %d 条记录", "Show %d more notes"), 6)
-	before := pos("记录 07")
+	more := fmt.Sprintf(t("展开剩余 %d 个任务", "Show %d more tasks"), 8)
+	before := pos("任务 09")
 	tt.Scroll(ui.Point{X: 210, Y: 260}, 0, 2000)
 	tt.Frame()
-	after := pos("记录 07")
+	after := pos("任务 09")
 	if after < 80 || after > 320 || before-after < 100 {
-		tst.Fatalf("expected a scrolled note: %v -> %v", before, after)
+		tst.Fatalf("expected a scrolled task: %v -> %v", before, after)
 	}
 	assertPosition := func(action string) {
 		tst.Helper()
-		if got := pos("记录 07"); got < after-1 || got > after+1 {
-			tst.Errorf("%s moved note from %v to %v", action, after, got)
+		if got := pos("任务 09"); got < after-1 || got > after+1 {
+			tst.Errorf("%s moved task from %v to %v", action, after, got)
 		}
 	}
 	click(more)
-	if !tt.HasText("记录 01") {
-		tst.Fatal("notes did not expand")
+	if !tt.HasText("任务 01") {
+		tst.Fatal("tasks did not expand")
 	}
 	assertPosition("expand")
 	a.notifyChannelsUI()
@@ -354,28 +377,18 @@ func TestChannelWorkspaceKeepsScroll(tst *testing.T) {
 	if !tt.HasText(t("共享文件与补丁", "Shared files and patches")) {
 		tst.Fatal("files missing")
 	}
-	click(t("概览", "Overview"))
+	click(t("任务", "Tasks"))
 	assertPosition("tab switch")
-	filter := t("事实与证据", "Facts")
-	tt.Scroll(ui.Point{X: 210, Y: 260}, 0, pos(filter)-160)
-	tt.Frame()
-	y := pos(filter)
-	click(filter)
-	if d.workNoteFilter != "fact" || d.workNotesAll || pos(filter) != y {
-		tst.Fatalf("filter moved from %v to %v", y, pos(filter))
-	}
 	a.channels.revision++
 	tt.Frame()
-	if pos(filter) != y {
-		tst.Fatal("channel revision reset workspace scroll")
-	}
+	assertPosition("revision")
 	click(t("历史", "History"))
 	d.query = "missing-test-query"
 	tt.Frame()
-	tt.Scroll(ui.Point{X: 210, Y: 260}, 0, 2000)
-	tt.Frame()
 	search := t("查找", "Search")
-	y = pos(search)
+	tt.Scroll(ui.Point{X: 210, Y: 260}, 0, pos(search)-180)
+	tt.Frame()
+	y := pos(search)
 	click(search)
 	if !tt.HasText(t("没有匹配记录", "No matches")) || pos(search) != y {
 		tst.Fatalf("history search did not refresh in place: %v -> %v", y, pos(search))
@@ -414,7 +427,7 @@ func TestChannelContextUsageAndThreshold(tst *testing.T) {
 		tt.Frame()
 	}
 	// Channel-level collaboration settings must no longer expose auto-compaction.
-	click(t("群聊协作", "Collaboration"))
+	click(t("群聊设置", "Group settings"))
 	if tt.HasText(t("自动压缩上下文", "Auto-compact context")) {
 		tst.Fatalf("channel settings modal should not show auto-compact; texts = %v", tt.Texts())
 	}
@@ -516,5 +529,470 @@ func TestChannelContextUsageAndThreshold(tst *testing.T) {
 	}
 	if saved, err = a.channels.store.GetMember(mac.ID); err != nil || saved.BillionContext {
 		tst.Fatalf("edit modal did not save BillionContext=false: %+v err=%v", saved, err)
+	}
+}
+
+func TestChannelTimelineCollabStatusRows(tst *testing.T) {
+	a, ch, vm, mac := policyTestApp(tst, nil)
+	top := ch.Topics[0]
+	uMsg, err := a.channels.store.AppendMessage(channels.Message{
+		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser,
+		Text: "修复订单导出并让 Mac 验收", Status: channels.MessageDone,
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	msgs := []channels.Message{
+		{
+			ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: vm.ID,
+			SenderName: vm.Label(), SenderHandle: vm.Handle, Source: "channel_mcp",
+			WorkAction: "verify_request", TriggerID: uMsg.ID, Mentions: []string{mac.Handle},
+			HasRequests: true, Status: channels.MessageDone, Text: "请编译并验证订单导出补丁",
+		},
+		{
+			ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: mac.ID,
+			SenderName: mac.Label(), SenderHandle: mac.Handle, Source: "channel_mcp",
+			WorkAction: "verify_report", TriggerID: uMsg.ID,
+			Status: channels.MessageDone, Text: "E1 v1 · pass · 12 个测试全部通过",
+		},
+		{
+			ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: vm.ID,
+			SenderName: vm.Label(), SenderHandle: vm.Handle, Source: "channel_mcp",
+			WorkAction: "task_request_decision", TriggerID: uMsg.ID,
+			Status: channels.MessageDone, Text: "是否允许修改数据库索引？",
+		},
+	}
+	var seeded []channels.Message
+	for _, m := range msgs {
+		saved, err := a.channels.store.AppendMessage(m)
+		if err != nil {
+			tst.Fatal(err)
+		}
+		saved.WorkAction = m.WorkAction
+		seeded = append(seeded, saved)
+	}
+	all := append([]channels.Message{uMsg}, seeded...)
+	if rows := buildChannelDisplayRows(all); len(rows) != 4 {
+		tst.Fatalf("expected all 4 messages preserved in display rows, got %d", len(rows))
+	}
+
+	a.selectTopic(ch.ID, top.ID)
+	a.refreshChannelsCache(ch.ID, top.ID)
+	a.switchMode(workspace.Channels)
+	// Inject WorkAction onto cached messages (production postShared writes work_json).
+	actionByID := map[int64]string{}
+	for _, sm := range seeded {
+		actionByID[sm.ID] = sm.WorkAction
+	}
+	for i := range a.channels.messages[top.ID] {
+		if act := actionByID[a.channels.messages[top.ID][i].ID]; act != "" {
+			a.channels.messages[top.ID][i].WorkAction = act
+		}
+	}
+	a.syncChannelTimeline()
+	tt := ui.NewTester(a.View, 1400, 900)
+	tt.Frame()
+	for _, want := range []string{
+		fmt.Sprintf(t("派发给 @%s · 等待验收", "Verify by @%s"), mac.Label()),
+		t("验收通过", "Verified pass"),
+		t("需要你处理", "Needs decision"),
+		"请编译并验证订单导出补丁",
+		"12 个测试全部通过",
+		"是否允许修改数据库索引？",
+	} {
+		found := false
+		for _, got := range tt.Texts() {
+			if got == want || (len(want) > 0 && len(got) >= len(want) && (got == want || containsSubstr(got, want))) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			tst.Fatalf("timeline missing inline status row text %q; texts=%v", want, tt.Texts())
+		}
+	}
+}
+
+func containsSubstr(s, sub string) bool {
+	return len(sub) > 0 && len(s) >= len(sub) && indexOf(s, sub) >= 0
+}
+
+func indexOf(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestChannelDockFlatOverviewAndTaskTree(tst *testing.T) {
+	a, ch, vm, mac := policyTestApp(tst, nil)
+	top := ch.Topics[0]
+	a.switchMode(workspace.Channels)
+	a.dockCollapsed = false
+	a.dockWidth = 360
+	a.dockSt().widthRestored = true
+
+	ctx := context.Background()
+	a.channels.hub.SendUserMessage(ctx, ch.ID, top.ID, "@dev 修复订单导出问题")
+	a.channels.hub.CompleteTurn(ctx, ch.ID, top.ID, vm.ID, "已修复分页参数错误\n[[待决:是否允许修改数据库结构？]]", 1200, nil)
+	// Publish a patch artifact on this topic.
+	if err := a.channels.hub.PublishFile(top.ID, "order-fix.patch", []byte("diff --git a/a b/a\n")); err != nil {
+		tst.Fatal(err)
+	}
+	// Seed a verify_report turn so the task tree renders a verdict badge.
+	w, err := a.channels.store.Workspace(top.ID)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	rootID := w.Turns[0].Root
+	if _, err := a.channels.store.AppendMessage(channels.Message{
+		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: mac.ID,
+		SenderName: mac.Label(), SenderHandle: mac.Handle, Source: "channel_mcp",
+		WorkAction: "verify_report", TriggerID: rootID, Status: channels.MessageDone,
+		Text: "E1 v1 · pass · 12 个测试通过",
+	}); err != nil {
+		tst.Fatal(err)
+	}
+	a.refreshChannelsCache(ch.ID, top.ID)
+	a.loadTopicWork(top.ID)
+
+	tt := ui.NewTester(a.View, 1400, 1200)
+	tt.Frame()
+
+	// Main right dock (workOpen=false) must surface tasks, pending decisions, and files inline.
+	if a.channels.dock.workOpen {
+		tst.Fatal("expected main right dock (workOpen=false)")
+	}
+	for _, want := range []string{
+		t("当前任务", "Current tasks"),
+		t("需要你处理", "Needs your input"),
+		"是否允许修改数据库结构？",
+		t("共享文件", "Shared files"),
+		"order-fix.patch",
+	} {
+		if !tt.HasText(want) {
+			tst.Fatalf("main dock missing inline overview item %q; texts=%v", want, tt.Texts())
+		}
+	}
+
+	// Clicking the inline task row opens the workspace with that task tree expanded.
+	rels := a.channels.dock.work.TaskRelations()
+	if len(rels) == 0 {
+		tst.Fatal("expected at least one task relation")
+	}
+	if err := tt.Click(t("查看任务：", "Open task: ") + rels[0].Task); err != nil {
+		tst.Fatalf("click inline task row %q: %v; texts=%v", rels[0].Task, err, tt.Texts())
+	}
+	tt.Frame()
+	if !a.channels.dock.workOpen || a.channels.dock.workDetailRoot != rels[0].RootID {
+		tst.Fatalf("expected workOpen=true and workDetailRoot=%d, got open=%v detail=%d", rels[0].RootID, a.channels.dock.workOpen, a.channels.dock.workDetailRoot)
+	}
+	if !tt.HasText("└─") {
+		tst.Fatalf("expected hierarchical tree connector in task details; texts=%v", tt.Texts())
+	}
+}
+
+func TestChannelDefaultSavePath(tst *testing.T) {
+	for _, name := range []string{"", ".", "..", "共享文件测试", "nested/dir/patch.diff", `bad\name.txt`} {
+		got := defaultSavePath(name)
+		if !filepath.IsAbs(got) {
+			tst.Fatalf("defaultSavePath(%q) = %q, expected absolute path", name, got)
+		}
+		dir := filepath.Dir(got)
+		info, err := os.Stat(dir)
+		if err != nil || !info.IsDir() {
+			tst.Fatalf("defaultSavePath(%q) dir %q missing or not a directory: %v", name, dir, err)
+		}
+		base := filepath.Base(got)
+		if base == "" || base == "." || base == ".." {
+			tst.Fatalf("defaultSavePath(%q) invalid base %q", name, base)
+		}
+	}
+	// If Downloads contains a directory with the same name, defaultSavePath appends .file.
+	home := tst.TempDir()
+	tst.Setenv("HOME", home)
+	dl := filepath.Join(home, "Downloads")
+	if err := os.MkdirAll(filepath.Join(dl, "collision"), 0o755); err != nil {
+		tst.Fatal(err)
+	}
+	got := defaultSavePath("collision")
+	if got != filepath.Join(dl, "collision.file") {
+		tst.Fatalf("expected collision fallback, got %q", got)
+	}
+}
+
+func TestChannelDockAlignmentAndArtifactPreview(tst *testing.T) {
+	a, ch, _, _ := policyTestApp(tst, nil)
+	a.switchMode(workspace.Channels)
+	a.dockCollapsed = false
+	a.dockWidth = dockMinWidth
+	a.dockSt().widthRestored = true
+	top := ch.Topics[0]
+	if err := a.channels.hub.PublishFile(top.ID, "order-fix.patch", []byte("@@ -1 +1 @@\n-old\n+new\n")); err != nil {
+		tst.Fatal(err)
+	}
+	if err := a.channels.hub.PublishFile(top.ID, "blob.bin", []byte{0x00, 0x01, 0x02, 0xff}); err != nil {
+		tst.Fatal(err)
+	}
+	a.loadTopicWork(top.ID)
+
+	tt := ui.NewTester(a.View, 1400, 1200)
+	tt.Frame()
+
+	// Verify section headers share the same left edge on the main right dock.
+	filesRect, okF := tt.Find(t("共享文件", "Shared files"))
+	knRect, okK := tt.Find(t("群聊知识库", "Group knowledge"))
+	setRect, okS := tt.Find(t("群聊设置", "Group settings"))
+	if !okF || !okK || !okS {
+		tst.Fatalf("missing dock headers: files=%v knowledge=%v settings=%v; texts=%v", okF, okK, okS, tt.Texts())
+	}
+	if math.Abs(float64(filesRect.X-knRect.X)) > 1.5 || math.Abs(float64(filesRect.X-setRect.X)) > 1.5 {
+		tst.Fatalf("misaligned section headers: files.X=%.1f knowledge.X=%.1f settings.X=%.1f", filesRect.X, knRect.X, setRect.X)
+	}
+
+	// Clicking the shared file row opens the inline preview dialog.
+	if err := tt.Click("order-fix.patch"); err != nil {
+		tst.Fatalf("click dock file row: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	if !a.channels.dock.previewOpen {
+		tst.Fatal("expected artifact preview to open")
+	}
+	if !tt.HasText("@@ -1 +1 @@") || !tt.HasText("+new") || !tt.HasText(t("另存为", "Save as")) {
+		tst.Fatalf("expected patch preview contents; texts=%v", tt.Texts())
+	}
+	if err := tt.Click(t("关闭", "Close")); err != nil {
+		tst.Fatalf("close preview: %v", err)
+	}
+	tt.Frame()
+	if a.channels.dock.previewOpen {
+		tst.Fatal("expected artifact preview to close")
+	}
+
+	// Opening the Files workspace tab allows previewing binary artifacts.
+	if err := tt.Click(t("共享文件", "Shared files")); err != nil {
+		tst.Fatalf("open files tab: %v", err)
+	}
+	tt.Frame()
+	files := a.channels.dock.artifacts
+	var binFile channels.Artifact
+	for _, f := range files {
+		if f.Name == "blob.bin" {
+			binFile = f
+			break
+		}
+	}
+	if binFile.Name == "" {
+		tst.Fatalf("missing blob.bin artifact in %+v", files)
+	}
+	a.openArtifactPreview(top.ID, binFile)
+	tt.Frame()
+	if !tt.HasText(t("二进制文件，暂不支持直接预览。", "Binary file; inline preview is not available.")) {
+		tst.Fatalf("expected binary preview message; texts=%v", tt.Texts())
+	}
+	a.closeArtifactPreview()
+	tt.Frame()
+	if a.channels.dock.previewOpen {
+		tst.Fatal("expected binary preview to close")
+	}
+}
+
+func TestChannelFoldedFilesPopoverAndPreview(tst *testing.T) {
+	a, ch, vm, _ := policyTestApp(tst, nil)
+	top := ch.Topics[0]
+	uMsg, err := a.channels.store.AppendMessage(channels.Message{
+		ChannelID: ch.ID, TopicID: top.ID,
+		SenderType: channels.SenderUser, Source: "codebay_ui",
+		Status: channels.MessageDone, Text: "@dev 测试多个共享文件",
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	replyMsg, err := a.channels.store.AppendMessage(channels.Message{
+		ChannelID: ch.ID, TopicID: top.ID,
+		SenderType: channels.SenderMember, SenderID: vm.ID, SenderName: vm.Label(), SenderHandle: vm.Handle,
+		Source: "codebay_ui", TriggerID: uMsg.ID, Status: channels.MessageDone,
+		Text: "已上传 2 个测试文件。",
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	// Publish two real artifacts linked to this topic so the popover resolves metadata and preview works.
+	if err := a.channels.hub.PublishFile(top.ID, "sample_preview.go", []byte("package sample\n\nfunc Hello() {}\n")); err != nil {
+		tst.Fatal(err)
+	}
+	if err := a.channels.hub.PublishFile(top.ID, "sample_fix.patch", []byte("@@ -1 +1 @@\n-old\n+new\n")); err != nil {
+		tst.Fatal(err)
+	}
+	arts, err := a.channels.store.Artifacts(top.ID, false)
+	if err != nil || len(arts) != 2 {
+		tst.Fatalf("expected 2 artifacts, got %d (err=%v)", len(arts), err)
+	}
+	a.selectTopic(ch.ID, top.ID)
+	a.refreshChannelsCache(ch.ID, top.ID)
+	a.switchMode(workspace.Channels)
+	// Attach TriggerID and WorkAction to the cached artifact messages as postShared does in production.
+	actionByID := map[int64]string{}
+	for _, art := range arts {
+		if art.Name == "sample_fix.patch" {
+			actionByID[art.Message] = "change_publish"
+		} else {
+			actionByID[art.Message] = "artifact_publish"
+		}
+	}
+	for i := range a.channels.messages[top.ID] {
+		m := &a.channels.messages[top.ID][i]
+		if act, ok := actionByID[m.ID]; ok {
+			m.SenderType = channels.SenderMember
+			m.SenderID = vm.ID
+			m.SenderName = vm.Label()
+			m.SenderHandle = vm.Handle
+			m.Source = "channel_mcp"
+			m.TriggerID = uMsg.ID
+			m.WorkAction = act
+		}
+	}
+	rows := buildChannelDisplayRows(a.channels.messages[top.ID])
+	if len(rows) != 2 || len(rows[1].extraFiles) != 2 {
+		tst.Fatalf("expected 2 rows with 2 folded files on reply bubble, got %d rows (extraFiles=%d)", len(rows), len(rows[1].extraFiles))
+	}
+	for _, art := range arts {
+		if !channelRowContainsMessage(rows[1], art.Message) {
+			tst.Fatalf("expected folded row to contain artifact message #%d", art.Message)
+		}
+	}
+	if matched, _ := channelRowMatches(ch, rows[1], "sample_preview.go"); !matched {
+		tst.Fatal("expected topic find to match folded file message")
+	}
+
+	a.syncChannelTimeline()
+	tt := ui.NewTester(a.View, 1400, 900)
+	tt.Frame()
+
+	// The pill button appears in the reply bubble footer.
+	if err := tt.Click(t("共享文件 2", "Shared files 2")); err != nil {
+		tst.Fatalf("click folded files pill: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	if a.channels.filePopMsgID != replyMsg.ID {
+		tst.Fatalf("expected filePopMsgID=%d, got %d", replyMsg.ID, a.channels.filePopMsgID)
+	}
+	if !tt.HasText(t("本轮共享文件", "Shared files in this turn")) || !tt.HasText(t("共享补丁", "Shared patch")) {
+		tst.Fatalf("expected folded files popover details; texts=%v", tt.Texts())
+	}
+	// Clicking Preview inside the popover closes it and opens the inline preview modal.
+	if err := tt.Click(t("预览", "Preview")); err != nil {
+		tst.Fatalf("click preview in popover: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	if a.channels.filePopMsgID != 0 {
+		tst.Fatalf("expected files popover to close when opening preview, got %d", a.channels.filePopMsgID)
+	}
+	if !a.channels.dock.previewOpen || !tt.HasText(t("共享文件预览弹窗", "Shared file preview dialog")) {
+		tst.Fatalf("expected preview dialog to open; previewOpen=%v texts=%v", a.channels.dock.previewOpen, tt.Texts())
+	}
+}
+
+func TestChannelFooterStylesMinimalAndDeliverables(tst *testing.T) {
+	a, ch, vm, _ := policyTestApp(tst, nil)
+	top := ch.Topics[0]
+	uMsg, err := a.channels.store.AppendMessage(channels.Message{
+		ChannelID: ch.ID, TopicID: top.ID,
+		SenderType: channels.SenderUser, Source: "codebay_ui",
+		Status: channels.MessageDone, Text: "@dev 测试底栏两种样式",
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	if _, err := a.channels.store.AppendMessage(channels.Message{
+		ChannelID: ch.ID, TopicID: top.ID,
+		SenderType: channels.SenderMember, SenderID: vm.ID, SenderName: vm.Label(), SenderHandle: vm.Handle,
+		Source: "codebay_ui", TriggerID: uMsg.ID, Status: channels.MessageDone,
+		Text: "已发布 3 个交付物。",
+	}); err != nil {
+		tst.Fatal(err)
+	}
+	for _, item := range []struct {
+		name string
+		body string
+	}{
+		{"sample_preview.go", "package sample\nfunc Hello() {}\n"},
+		{"sample_fix.patch", "@@ -1 +1 @@\n-old\n+new\n"},
+		{"sample_notes.md", "# notes\n"},
+	} {
+		if err := a.channels.hub.PublishFile(top.ID, item.name, []byte(item.body)); err != nil {
+			tst.Fatal(err)
+		}
+	}
+	arts, err := a.channels.store.Artifacts(top.ID, false)
+	if err != nil || len(arts) != 3 {
+		tst.Fatalf("expected 3 artifacts, got %d (err=%v)", len(arts), err)
+	}
+	a.selectTopic(ch.ID, top.ID)
+	a.refreshChannelsCache(ch.ID, top.ID)
+	a.switchMode(workspace.Channels)
+	actionByID := map[int64]string{}
+	for _, art := range arts {
+		if art.Name == "sample_fix.patch" {
+			actionByID[art.Message] = "change_publish"
+		} else {
+			actionByID[art.Message] = "artifact_publish"
+		}
+	}
+	for i := range a.channels.messages[top.ID] {
+		m := &a.channels.messages[top.ID][i]
+		if act, ok := actionByID[m.ID]; ok {
+			m.SenderType = channels.SenderMember
+			m.SenderID = vm.ID
+			m.SenderName = vm.Label()
+			m.SenderHandle = vm.Handle
+			m.Source = "channel_mcp"
+			m.TriggerID = uMsg.ID
+			m.WorkAction = act
+		}
+	}
+	// Default style is Scheme C (minimal).
+	a.settingsValues = map[string]any{}
+	a.syncChannelTimeline()
+	tt := ui.NewTester(a.View, 1400, 900)
+	tt.Frame()
+	if !tt.HasText(t("3 个共享文件", "3 files")) {
+		tst.Fatalf("expected minimal footer summary text; texts=%v", tt.Texts())
+	}
+	if err := tt.Click(t("共享文件 3", "Shared files 3")); err != nil {
+		tst.Fatalf("click minimal files link: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText(t("本轮共享文件", "Shared files in this turn")) {
+		tst.Fatalf("expected files popover in minimal mode; texts=%v", tt.Texts())
+	}
+	a.channels.filePopMsgID = 0
+
+	// Switch to Scheme B (deliverables + hover bar).
+	a.settingsValues = map[string]any{"channelFooterStyle": channelFooterStyleDeliverables}
+	a.syncChannelTimeline()
+	tt.Frame()
+	if !tt.HasText("sample_preview.go") || !tt.HasText("+1") {
+		tst.Fatalf("expected inline deliverable chips and +1 pill; texts=%v", tt.Texts())
+	}
+	// Clicking a chip previews the file in a single click.
+	if err := tt.Click("sample_preview.go"); err != nil {
+		tst.Fatalf("click inline deliverable chip: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	if !a.channels.dock.previewOpen || !tt.HasText(t("共享文件预览弹窗", "Shared file preview dialog")) {
+		tst.Fatalf("expected one-click preview modal from deliverable chip; texts=%v", tt.Texts())
+	}
+	a.closeArtifactPreview()
+	tt.Frame()
+	// Clicking +1 (labeled "共享文件 3") opens the full list popover.
+	if err := tt.Click(t("共享文件 3", "Shared files 3")); err != nil {
+		tst.Fatalf("click +1 pill: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText(t("本轮共享文件", "Shared files in this turn")) {
+		tst.Fatalf("expected files popover from +1 pill; texts=%v", tt.Texts())
 	}
 }

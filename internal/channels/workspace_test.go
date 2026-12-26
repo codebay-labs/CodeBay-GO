@@ -35,13 +35,13 @@ func TestWorkspaceParallelLatePublication(t *testing.T) {
 	if !ok || first.MessageID >= second.MessageID {
 		t.Fatal("expected both members")
 	}
-	h.CompleteTurn(ctx, c.ID, top.ID, b.ID, "[[假设:出队重复]]\n[[结论:初步分析]]", 47, &acp.Cost{Amount: 0.01, Currency: "USD"})
-	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, fmt.Sprintf("[[证据:晚到日志]]\n[[排除:#%d 新证据]]\n[[通知:@qa 已更新]]", second.MessageID))
+	h.CompleteTurn(ctx, c.ID, top.ID, b.ID, "初步分析出队重复", 47, &acp.Cost{Amount: 0.01, Currency: "USD"})
+	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, fmt.Sprintf("晚到日志，已排除 #%d\n[[通知:@qa 已更新]]", second.MessageID))
 	if _, ok := d.pop(); ok {
 		t.Fatal("notification triggered work")
 	}
 	w, err := h.store.Workspace(top.ID)
-	if err != nil || len(w.Digest()) != 2 || w.Turn(first.MessageID).Root != msg.ID || w.Notes[0].Kind != "已撤销" || w.Tokens != 47 || w.Costs["USD"] != 0.01 {
+	if err != nil || len(w.Digest()) != 2 || w.Turn(first.MessageID).Root != msg.ID || len(w.Notes) != 0 || w.Tokens != 47 || w.Costs["USD"] != 0.01 {
 		t.Fatalf("digest %+v %v", w, err)
 	}
 	h.SendUserMessage(ctx, c.ID, top.ID, "@qa 继续")
@@ -246,7 +246,7 @@ func TestWorkspaceRepeatedReportPreservesNewEvidence(t *testing.T) {
 	first, _ := d.pop()
 	second, _ := d.pop()
 	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, report)
-	h.OnTurnDone(ctx, c.ID, top.ID, b.ID, report+"\n\n[[证据:全新发现]]")
+	h.OnTurnDone(ctx, c.ID, top.ID, b.ID, report+"\n\n全新发现")
 	found, err := h.store.Search(top.ID, fmt.Sprintf("#%d", second.MessageID))
 	if err != nil || strings.Contains(found, report) || !strings.Contains(found, "全新发现") || !strings.Contains(found, fmt.Sprintf("同 #%d", first.MessageID)) {
 		t.Fatal(found, err)
@@ -277,7 +277,7 @@ func TestWorkspaceTaskRelationsAutoSummaryAndMemberSync(t *testing.T) {
 	if !ok {
 		t.Fatal("expected first dispatch")
 	}
-	h.CompleteTurn(ctx, c.ID, top.ID, a.ID, "[[结论:已修复超时逻辑]]\n[[请求:@qa 验收编译]]", 1200, nil)
+	h.CompleteTurn(ctx, c.ID, top.ID, a.ID, "已修复超时逻辑\n[[请求:@qa 验收编译]]", 1200, nil)
 	second, ok := d.pop()
 	if !ok || second.Member.ID != b.ID {
 		t.Fatalf("expected qa relay, got %+v %v", second, ok)
@@ -295,7 +295,7 @@ func TestWorkspaceTaskRelationsAutoSummaryAndMemberSync(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	h.OnTurnDone(ctx, c.ID, top.ID, b.ID, "[[待决:是否立即发布热修？]]\n[[结论:验收通过]]")
+	h.OnTurnDone(ctx, c.ID, top.ID, b.ID, "[[待决:是否立即发布热修？]]\n验收通过")
 
 	// Send one more message that only a hasn't read yet to verify unread sync delta.
 	followMsg, err := h.SendUserMessage(ctx, c.ID, top.ID, "@qa 准备发布")

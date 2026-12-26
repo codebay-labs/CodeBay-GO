@@ -1213,8 +1213,19 @@ func TestDisabledMemberCancelAllTopicsAndRoutingFailover(t *testing.T) {
 		t.Fatalf("canceledCount = %d, want 2 across top1 and top2", canceledCount)
 	}
 
-	// User explicitly @dev-a: must NOT trigger devA; falls back to lead because no enabled mention matched.
-	if _, err := hub.SendUserMessage(ctx, ch.ID, top1.ID, "@dev-a 请继续"); err != nil {
+	// Explicitly addressing a disabled member must never reroute the request.
+	for _, text := range []string{"@dev-a 请继续", "请@开发A 继续"} {
+		if _, err := hub.SendUserMessage(ctx, ch.ID, top1.ID, text); err == nil || !strings.Contains(err.Error(), "停用") {
+			t.Fatalf("missing disabled notice: %v", err)
+		}
+	}
+	if _, err := hub.SendUserMessageWithMentions(ctx, ch.ID, top1.ID, "请继续", []string{devA.ID}, nil); err == nil {
+		t.Fatal("disabled explicit target accepted")
+	}
+	if req, ok := drv.pop(); ok {
+		t.Fatalf("misrouted to %s", req.Member.Handle)
+	}
+	if _, err := hub.SendUserMessage(ctx, ch.ID, top1.ID, "请继续"); err != nil {
 		t.Fatal(err)
 	}
 	reqLead, ok := drv.pop()
@@ -1293,42 +1304,46 @@ func TestDeletedMemberNotTreatedAsDisabledInPrompt(t *testing.T) {
 }
 
 func TestMultiDirectiveSingleLineInterpret(t *testing.T) {
-	ch := Channel{
-		ID:            "ch-1",
-		Collaboration: Collaboration{},
-	}
-	self := Member{ID: "m1", Handle: "mac", Enabled: true}
 	w := Workspace{}
 	r := &WorkTurn{ID: 427}
-	body := "正文说明\n[[证据:4 个服务 test 提交与预期一致，go build ./... 全部 exit 0]] [[证据:base 9999522 的 go build 失败，exit 1]] [[结论:4 个服务编译全部通过]]"
+	out, _ := w.interpret(Channel{}, Member{ID: "m1", Handle: "mac", Enabled: true}, r, "正文说明\n[[阻塞:环境离线]] [[待决:是否改派]]")
+	if len(r.Notes) != 2 || r.Notes[0].Kind != "阻塞" || r.Notes[1].Kind != "待决" || strings.Contains(out, "[[") {
+		t.Fatal(out, r.Notes)
+	}
+}
 
-	out, _ := w.interpret(ch, self, r, body)
-	if len(r.Notes) != 3 {
-		t.Fatalf("notes = %+v, want 3", r.Notes)
+func TestChannelResultWithoutNoteProtocol(t *testing.T) {
+	h, d, c, top, a, _ := team(t)
+	for _, attached := range []bool{true, false} {
+		h.SetMemberMCPAttached(c.ID, top.ID, a.ID, attached)
+		if _, err := h.SendUserMessage(context.Background(), c.ID, top.ID, "检查日志"); err != nil {
+			t.Fatal(err)
+		}
+		req, ok := d.pop()
+		if !ok {
+			t.Fatal("no turn")
+		}
+		for _, old := range []string{"workspace_note", "[[证据:", "[[结论:", "记录新增证据", "member_skills", "channel_read"} {
+			if strings.Contains(req.Prompt, old) {
+				t.Fatal("stale instruction", old)
+			}
+		}
+		h.OnTurnDone(context.Background(), c.ID, top.ID, a.ID, "发现缓存未释放")
+		w, err := h.store.Workspace(top.ID)
+		if err != nil || len(w.Notes) != 0 || w.Turn(req.MessageID).Summary != "发现缓存未释放" {
+			t.Fatal(err, w)
+		}
 	}
-	if r.Notes[0].Kind != "证据" || !strings.Contains(r.Notes[0].Text, "exit 0") {
-		t.Fatalf("note[0] = %+v", r.Notes[0])
-	}
-	if r.Notes[1].Kind != "证据" || !strings.Contains(r.Notes[1].Text, "exit 1") {
-		t.Fatalf("note[1] = %+v", r.Notes[1])
-	}
-	if r.Notes[2].Kind != "结论" || r.Notes[2].Text != "4 个服务编译全部通过" {
-		t.Fatalf("note[2] = %+v", r.Notes[2])
-	}
-	if r.Summary != "4 个服务编译全部通过" {
-		t.Fatalf("summary = %q", r.Summary)
-	}
-	if strings.Contains(out, "[[证据:") || strings.Contains(out, "[[结论:") {
-		t.Fatalf("raw directives remained in output: %q", out)
-	}
-	wantLines := []string{
-		"正文说明",
-		"证据 · 4 个服务 test 提交与预期一致，go build ./... 全部 exit 0",
-		"证据 · base 9999522 的 go build 失败，exit 1",
-		"结论 · 4 个服务编译全部通过",
-	}
-	if out != strings.Join(wantLines, "\n") {
-		t.Fatalf("out = %q, want %q", out, strings.Join(wantLines, "\n"))
+	for _, k := range []string{"证据", "结论", "事实", "假设", "排除"} {
+		w := Workspace{Notes: []Note{{Kind: k, Text: "do-not-inject"}}}
+		if strings.Contains(w.context(c, WorkTurn{}, nil, true, true), "do-not-inject") {
+			t.Fatal(k)
+		}
+		r := WorkTurn{}
+		w.interpret(c, a, &r, "[["+k+":old]]")
+		if len(r.Notes) != 0 {
+			t.Fatal("created obsolete note", k)
+		}
 	}
 }
 

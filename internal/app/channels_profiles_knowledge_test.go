@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"testing"
 
 	"github.com/codebay-labs/codebay-go/internal/channels"
@@ -67,33 +66,26 @@ func TestPhase5MergedInstructionsUnifiedPermissionAndKnowledge(tst *testing.T) {
 		tst.Fatalf("saved member permission wrong: %+v", savedVM)
 	}
 
-	// Promote note from topic workspace into channel knowledge base and view in dock.
+	// Save the reply to group knowledge and verify it remains accessible in another topic.
 	a.switchMode(workspace.Channels)
 	a.dockCollapsed = false
 	a.dockWidth = dockMinWidth
 	a.dockSt().widthRestored = true
 	top := updatedCh.Topics[0]
-	a.channels.hub.SendUserMessage(context.Background(), ch.ID, top.ID, "@dev 总结方案")
-	a.channels.hub.OnTurnDone(context.Background(), ch.ID, top.ID, vm.ID, "[[结论:接口采用幂等键]]")
-	a.loadTopicWork(top.ID)
-	view := ui.NewTester(a.View, 1400, 1120)
-	view.Frame()
-	if err := view.Click("话题工作区"); err != nil {
+	if _, err := a.channels.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: vm.ID, SenderName: vm.Label(), Text: "接口采用幂等键", Status: channels.MessageDone}); err != nil {
 		tst.Fatal(err)
 	}
+	a.selectTopic(ch.ID, top.ID)
+	view := ui.NewTester(a.View, 1400, 1120)
 	view.Frame()
-	if err := view.Click("沉淀"); err != nil {
-		tst.Fatalf("click promote: %v; %v", err, view.Texts())
+	if err := view.Click("保存到群聊知识库"); err != nil {
+		tst.Fatal(err, view.Texts())
 	}
 	view.Frame()
 	items, err := a.channels.store.ListChannelKnowledge(ch.ID, true)
 	if err != nil || len(items) != 1 || items[0].Content != "接口采用幂等键" {
 		tst.Fatalf("knowledge not persisted: %+v %v", items, err)
 	}
-	if err := view.Click("返回群聊"); err != nil {
-		tst.Fatal(err)
-	}
-	view.Frame()
 	other, err := a.channels.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "后续话题"})
 	if err != nil {
 		tst.Fatal(err)
@@ -108,8 +100,8 @@ func TestPhase5MergedInstructionsUnifiedPermissionAndKnowledge(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	view.Frame()
-	if !view.HasText("接口采用幂等键") {
-		tst.Fatalf("dock knowledge list missing item: %v", view.Texts())
+	if !a.channels.dock.knowledgeOpen || !view.HasText("接口采用幂等键") {
+		tst.Fatalf("dock knowledge list missing item: open=%v topic=%q active=%q texts=%v", a.channels.dock.knowledgeOpen, a.channels.dock.topicID, a.channels.activeTopicID, view.Texts())
 	}
 
 	empty, err := a.channels.store.CreateChannel(channels.Channel{ProjectKey: ch.ProjectKey, Name: "空知识库"})
@@ -119,7 +111,15 @@ func TestPhase5MergedInstructionsUnifiedPermissionAndKnowledge(tst *testing.T) {
 	a.selectTopic(empty.ID, empty.Topics[0].ID)
 	view.Frame()
 	view.Frame()
-	if !view.HasText("0 条") || view.HasText("接口采用幂等键") {
-		tst.Fatal("knowledge leaked across channels", view.Texts())
+	if a.channels.dock.knowledgeOpen {
+		tst.Fatal("knowledge drawer should reset when switching channels")
+	}
+	// The previous group's sidebar preview still includes its last message.
+	if err := view.Click("群聊知识库"); err != nil {
+		tst.Fatal(err)
+	}
+	view.Frame()
+	if !a.channels.dock.knowledgeOpen || !view.HasText("0 条") || !view.HasText("点击消息下方的「保存到群聊知识库」，让其他话题复用这条消息。") || len(a.channels.savedMessages) != 0 {
+		tst.Fatalf("knowledge leaked across channels: open=%v topic=%q active=%q saved=%v texts=%v", a.channels.dock.knowledgeOpen, a.channels.dock.topicID, a.channels.activeTopicID, a.channels.savedMessages, view.Texts())
 	}
 }

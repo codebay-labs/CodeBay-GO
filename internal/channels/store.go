@@ -99,6 +99,12 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("channels: init worktrees table: %w", err)
 	}
+	if err := migrateColumns(db, "channel_topic_worktrees", map[string]string{
+		"base_dir": "TEXT NOT NULL DEFAULT ''",
+	}); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if err := migrateColumns(db, "channel_members", map[string]string{
 		"avatar":          "TEXT NOT NULL DEFAULT ''",
 		"skill_mode":      "TEXT NOT NULL DEFAULT ''",

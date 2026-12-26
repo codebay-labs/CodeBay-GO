@@ -41,16 +41,16 @@ for line in sys.stdin:
   cfg=q["params"]["mcpServers"][0]
   proc=subprocess.Popen([cfg["command"]]+cfg["args"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
   rpc("initialize",dict(protocolVersion="2025-06-18",clientInfo=dict(name="cb-test",version="1"),capabilities={}))
-  assert any(t["name"]=="channel_sync" for t in rpc("tools/list",{})["tools"])
+  assert any(t["name"]=="channel_messages" for t in rpc("tools/list",{})["tools"])
   rpc("resources/subscribe",{"uri":"codebay://topic/events"})
   result=dict(sessionId="fixture")
  elif method=="session/prompt":
   call=json.loads(q["params"]["prompt"][0]["text"])
-  if call["name"]=="artifact_publish":
+  if call["name"]=="artifact_publish" and call["arguments"].get("kind")!="patch":
    with open("fixture.bin","wb") as f:f.write(call["arguments"]["text"].encode()*1048576)
-  if call["name"]=="change_publish":
+  if call["name"]=="artifact_publish" and call["arguments"].get("kind")=="patch":
    with open("verify.patch","w") as f:f.write("--- a/fixture.txt\n+++ b/fixture.txt\n@@ -1 +1 @@\n-old\n+new\n")
-  if call["name"]=="verify_report":
+  if call["name"]=="task_report" and call["arguments"].get("status")=="pass":
    with open("fixture.txt","w") as f:f.write("old\n")
    subprocess.run(["git","apply","--check","codebay-inbox/verify.patch"],check=True)
   if call["name"]=="wait_for_notification":
@@ -62,7 +62,7 @@ for line in sys.stdin:
   else:answer=rpc("tools/call",call)
   text=answer["content"][0]["text"]
   if answer["isError"]:text="ERROR "+text
-  elif call["name"]=="artifact_download":
+  elif call["name"]=="artifact_read" and call["arguments"].get("action")=="download":
    with open("codebay-inbox/"+call["arguments"]["path"],"rb") as f:text=hashlib.sha256(f.read()).hexdigest()
   send(method="session/update",params=dict(sessionId="fixture",update=dict(sessionUpdate="agent_message_chunk",content=dict(type="text",text=text))))
   result=dict(stopReason="end_turn")
@@ -176,50 +176,50 @@ func TestChannelMCPOverSSH(t *testing.T) {
 	mac, linux := start("mac", ""), start("linux", host)
 	type args = map[string]any
 	linux.call("wait_for_notification", args{})
-	mac.call("workspace_add_fact", args{"text": "subscription-probe"})
+	mac.call("member_dispatch", args{"mode": "notify", "target": "linux", "text": "subscription-probe"})
 	if !strings.Contains(linux.call("wait_for_notification", args{}), "subscription-probe") {
-		t.Fatal("subscription missed fact")
+		t.Fatal("subscription missed notification")
 	}
-	t.Log("Linux received resources/updated and read the Mac fact")
+	t.Log("Linux received resources/updated and read the Mac notification")
 	for i, p := range []peer{mac, linux} {
 		other := []peer{linux, mac}[i]
 		marker := fmt.Sprintf("side%d", i)
-		p.call("workspace_add_evidence", args{"text": marker})
-		if got := other.call("channel_read", args{}); !strings.Contains(got, marker) || !strings.Contains(got, "shared prompt") {
+		p.call("member_dispatch", args{"mode": "notify", "target": []string{"linux", "mac"}[i], "text": marker})
+		if got := other.call("channel_messages", args{}); !strings.Contains(got, marker) || !strings.Contains(got, "shared prompt") {
 			t.Fatal(got)
 		}
-		if got := other.call("workspace_get", args{}); !strings.Contains(got, marker) {
-			t.Fatal("missing evidence")
+		if got := other.call("workspace_get", args{}); !strings.Contains(got, "tasks") {
+			t.Fatal("missing task state")
 		}
 		var file channels.Artifact
 		if err := json.Unmarshal([]byte(p.call("artifact_publish", args{"path": "fixture.bin", "text": marker})), &file); err != nil {
 			t.Fatal(err)
 		}
-		got := other.call("artifact_download", args{"id": file.ID, "path": marker + ".bin"})
+		got := other.call("artifact_read", args{"action": "download", "id": file.ID, "path": marker + ".bin"})
 		if got != file.Digest || file.Size != len(marker)<<20 {
 			t.Fatal("byte mismatch", got, file)
 		}
-		t.Logf("side %d -> peer: chat + evidence + %d bytes, SHA256 %s", i, file.Size, got)
+		t.Logf("side %d -> peer: chat + tasks + %d bytes, SHA256 %s", i, file.Size, got)
 	}
 	h.OnTurnDone(context.Background(), ch.ID, top.ID, linux.member, "ready for patch")
 	var patch channels.Artifact
-	if err = json.Unmarshal([]byte(mac.call("change_publish", args{"path": "verify.patch"})), &patch); err != nil {
+	if err = json.Unmarshal([]byte(mac.call("artifact_publish", args{"kind": "patch", "path": "verify.patch"})), &patch); err != nil {
 		t.Fatal(err)
 	}
 	var task struct{ ID int64 }
-	if err = json.Unmarshal([]byte(mac.call("verify_request", args{"target": "linux", "id": patch.ID, "text": "git apply --check"})), &task); err != nil {
+	if err = json.Unmarshal([]byte(mac.call("member_dispatch", args{"mode": "verify", "immediate": true, "target": "linux", "id": patch.ID, "text": "git apply --check"})), &task); err != nil {
 		t.Fatal(err)
 	}
-	if digest := linux.call("artifact_download", args{"id": patch.ID, "version": patch.Version, "path": "verify.patch"}); digest != patch.Digest {
+	if digest := linux.call("artifact_read", args{"action": "download", "id": patch.ID, "version": patch.Version, "path": "verify.patch"}); digest != patch.Digest {
 		t.Fatal("patch mismatch")
 	}
-	linux.call("verify_report", args{"id": task.ID, "status": "pass", "text": "git apply --check"})
-	if !strings.Contains(mac.call("channel_read", args{}), "v1 · pass") {
+	linux.call("task_report", args{"id": task.ID, "status": "pass", "text": "git apply --check"})
+	if !strings.Contains(mac.call("channel_messages", args{}), "v1 · pass") {
 		t.Fatal("verification report missing")
 	}
 	t.Log("Mac patch verified by Linux git apply --check; report received by Mac")
 	var before struct{ Cursor int64 }
-	if err = json.Unmarshal([]byte(linux.call("channel_read", args{})), &before); err != nil || before.Cursor == 0 {
+	if err = json.Unmarshal([]byte(linux.call("channel_messages", args{})), &before); err != nil || before.Cursor == 0 {
 		t.Fatal(err)
 	}
 	linux.client.connMu.Lock()
@@ -232,11 +232,11 @@ func TestChannelMCPOverSSH(t *testing.T) {
 	if linux.client.Connected() {
 		t.Fatal("event connection did not drop")
 	}
-	mac.call("workspace_add_fact", args{"text": "after-drop"})
+	mac.call("member_dispatch", args{"mode": "notify", "target": "linux", "text": "after-drop"})
 	for !linux.client.Connected() && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if got := linux.call("channel_sync", args{"after": before.Cursor}); !strings.Contains(got, "after-drop") || strings.Contains(got, "subscription-probe") {
+	if got := linux.call("channel_messages", args{"mode": "sync", "after": before.Cursor}); !strings.Contains(got, "after-drop") || strings.Contains(got, "subscription-probe") {
 		t.Fatal(got)
 	}
 }

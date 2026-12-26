@@ -67,7 +67,8 @@ type uiState struct {
 	addChoiceOpen                                          bool
 	projectGuideOpen                                       bool
 	machineHost, machineDraft, machineError, machineSearch string
-	machineOpen, machineProject                            bool
+	machineEditHost, machineNameDraft                      string
+	machineOpen, machineProject, machineEnabledDraft       bool
 	// Project settings dialog: name, SSH destination, path, sharing and custom Git repos.
 	settingsID  string
 	setName     string

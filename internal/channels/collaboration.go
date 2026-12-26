@@ -19,21 +19,21 @@ func (c Collaboration) protocol(mcpAttached bool) string {
 			tools = append(tools, "channel_messages/channel_search")
 		}
 		if c.SharedWorkspaceEnabled() {
-			tools = append(tools, "workspace_get/workspace_note")
+			tools = append(tools, "workspace_get")
 		}
 		if c.SharedFilesEnabled() {
 			tools = append(tools, "artifact_publish/artifact_read")
-			if c.Mode != "direct" {
-				tools = append(tools, "verify")
-			}
 		}
-		tools = append(tools, "member_list/member_skills")
+		tools = append(tools, "member_list", "task_report")
 		if c.Mode != "direct" {
-			tools = append(tools, "member_dispatch/task_report")
+			tools = append(tools, "member_dispatch")
 		}
 		b.WriteString(strings.Join(tools, "、") + "。\n")
 		if c.Mode != "direct" {
 			b.WriteString("member_dispatch 默认在本轮结束后触发下游（immediate=true 可立即触发）；普通 @ 仅通知。\n")
+			if c.SharedFilesEnabled() {
+				b.WriteString("补丁验收使用 member_dispatch(mode=verify, id=补丁号)，验收人使用 task_report(id=派单消息号, status=pass/fail/blocked)。\n")
+			}
 			b.WriteString("仅本人接到的派单可用 task_report(status=update 或 complete, id=派单消息号)，用户直接提问只需最终答复。阻塞用 task_report(status=block)，需用户决定用 task_report(status=decision)。")
 		}
 	} else {
@@ -41,13 +41,10 @@ func (c Collaboration) protocol(mcpAttached bool) string {
 		if c.SharedChatEnabled() {
 			b.WriteString("[[查阅:#消息号]] / [[查阅:关键词]]；")
 		}
-		if c.SharedWorkspaceEnabled() {
-			b.WriteString("[[事实:..]] / [[证据:..]] / [[假设:..]] / [[排除:#来源号 原因]] / [[结论:..]]；")
-		}
 		if c.Mode != "direct" {
 			b.WriteString("[[请求:@成员 任务]] / [[请求:role:任务类型 任务]]；")
 		}
-		b.WriteString("[[阻塞:缺什么]] / [[待决:问题]] / [[完成:结论]]。")
+		b.WriteString("[[阻塞:缺什么]] / [[待决:问题]] / [[完成:结果]]。")
 	}
 	if c.DecisionPauseEnabled() {
 		b.WriteString("阻塞与待决会停止自动接力。")
@@ -58,7 +55,7 @@ func (c Collaboration) protocol(mcpAttached bool) string {
 		b.WriteString("避免重复派发或重复汇报。")
 	}
 	if c.IncrementalReportEnabled() {
-		b.WriteString("只汇报新增证据与变化。\n")
+		b.WriteString("直接回复结果和新增变化，不要重复汇报。\n")
 	} else {
 		b.WriteString("按需提供完整报告。\n")
 	}
@@ -124,9 +121,11 @@ func (w Workspace) context(ch Channel, r WorkTurn, delta []Message, mcpAttached,
 		b.WriteString("本轮仅限只读调查，不要修改或派发修改。\n")
 	}
 	if ch.Collaboration.SharedWorkspaceEnabled() {
-		for _, n := range w.Notes[max(0, len(w.Notes)-32):] {
-			if n.Kind != "已撤销" && !included[n.Source] {
-				fmt.Fprintf(&b, "%s #%d %s\n", n.Kind, n.Source, brief(n.Text, 260))
+		for i, left := len(w.Notes)-1, 4; i >= 0 && left > 0; i-- {
+			n := w.Notes[i]
+			if (n.Kind == "阻塞" || n.Kind == "待决") && !included[n.Source] && w.Turn(n.Source).Root == r.Root {
+				fmt.Fprintf(&b, "%s #%d %s\n", n.Kind, n.Source, brief(n.Text, 180))
+				left--
 			}
 		}
 	}
@@ -292,14 +291,16 @@ func (w Workspace) interpret(ch Channel, self Member, r *WorkTurn, body string) 
 				matchedAny = true
 				r.addRequest(self, "查阅 "+value)
 				rewritten = append(rewritten, kind+" · "+value)
-			case "事实", "证据", "假设", "排除", "结论", "完成", "阻塞", "待决":
+			case "完成", "阻塞", "待决":
 				explicit = true
 				matchedAny = true
 				if ((kind == "待决" || kind == "阻塞") && ch.Collaboration.DecisionPauseEnabled()) || (kind == "完成" && r.Stop == "") {
 					r.Stop = kind
 				}
-				if kind == "结论" || kind == "完成" {
-					r.Summary = brief(value, 300)
+				if kind == "完成" {
+					r.Summary = brief(value, 160)
+					rewritten = append(rewritten, value)
+					continue
 				}
 				if !ch.Collaboration.SharedWorkspaceEnabled() {
 					rewritten = append(rewritten, kind+" · "+value)

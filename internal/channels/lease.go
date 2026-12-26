@@ -76,10 +76,10 @@ func (s *Store) GetTopicWorktree(topicID, memberID string) (TopicWorktree, bool,
 	var wt TopicWorktree
 	var created int64
 	err := s.db.QueryRow(
-		`SELECT topic_id, member_id, remote, repo_root, worktree_path, branch, status, created_at
+		`SELECT topic_id, member_id, remote, base_dir, repo_root, worktree_path, branch, status, created_at
 		 FROM channel_topic_worktrees WHERE topic_id=? AND member_id=?`,
 		topicID, memberID,
-	).Scan(&wt.TopicID, &wt.MemberID, &wt.Remote, &wt.RepoRoot, &wt.WorktreePath, &wt.Branch, &wt.Status, &created)
+	).Scan(&wt.TopicID, &wt.MemberID, &wt.Remote, &wt.BaseDir, &wt.RepoRoot, &wt.WorktreePath, &wt.Branch, &wt.Status, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TopicWorktree{}, false, nil
 	}
@@ -103,12 +103,12 @@ func (s *Store) UpsertTopicWorktree(wt TopicWorktree) error {
 		now = wt.CreatedAt.UnixMilli()
 	}
 	_, err := s.db.Exec(
-		`INSERT INTO channel_topic_worktrees(topic_id, member_id, remote, repo_root, worktree_path, branch, status, created_at)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO channel_topic_worktrees(topic_id, member_id, remote, base_dir, repo_root, worktree_path, branch, status, created_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(topic_id, member_id) DO UPDATE SET
-		   remote=excluded.remote, repo_root=excluded.repo_root,
+		   remote=excluded.remote, base_dir=excluded.base_dir, repo_root=excluded.repo_root,
 		   worktree_path=excluded.worktree_path, branch=excluded.branch, status=excluded.status`,
-		wt.TopicID, wt.MemberID, strings.TrimSpace(wt.Remote), wt.RepoRoot, wt.WorktreePath, wt.Branch, wt.Status, now,
+		wt.TopicID, wt.MemberID, strings.TrimSpace(wt.Remote), wt.BaseDir, wt.RepoRoot, wt.WorktreePath, wt.Branch, wt.Status, now,
 	)
 	return err
 }
@@ -116,7 +116,7 @@ func (s *Store) UpsertTopicWorktree(wt TopicWorktree) error {
 // ListTopicWorktrees returns all tracked worktrees for topicID.
 func (s *Store) ListTopicWorktrees(topicID string) ([]TopicWorktree, error) {
 	rows, err := s.db.Query(
-		`SELECT topic_id, member_id, remote, repo_root, worktree_path, branch, status, created_at
+		`SELECT topic_id, member_id, remote, base_dir, repo_root, worktree_path, branch, status, created_at
 		 FROM channel_topic_worktrees WHERE topic_id=? ORDER BY created_at ASC`,
 		topicID,
 	)
@@ -128,7 +128,7 @@ func (s *Store) ListTopicWorktrees(topicID string) ([]TopicWorktree, error) {
 	for rows.Next() {
 		var wt TopicWorktree
 		var created int64
-		if err := rows.Scan(&wt.TopicID, &wt.MemberID, &wt.Remote, &wt.RepoRoot, &wt.WorktreePath, &wt.Branch, &wt.Status, &created); err != nil {
+		if err := rows.Scan(&wt.TopicID, &wt.MemberID, &wt.Remote, &wt.BaseDir, &wt.RepoRoot, &wt.WorktreePath, &wt.Branch, &wt.Status, &created); err != nil {
 			return nil, err
 		}
 		wt.CreatedAt = time.UnixMilli(created)
@@ -149,12 +149,11 @@ type dirLease struct {
 }
 
 type dirWaiter struct {
-	channelID  string
-	topicID    string
-	memberID   string
-	hop        int
-	msg        *Message
-	reuseMsgID int64
+	channelID string
+	topicID   string
+	memberID  string
+	leaseKey  string
+	item      *queuedTrigger
 }
 
 func hostDirKey(remote, dir string) string {
@@ -207,11 +206,11 @@ func (h *Hub) RemoveTopicWorktree(ctx context.Context, topicID, memberID string,
 
 // workspaceClaim describes the directory resolved for a single turn.
 type workspaceClaim struct {
-	dir        string
-	branch     string
-	leaseKey   string
-	waitHolder string
-	waiting    bool
+	err      error
+	dir      string
+	branch   string
+	leaseKey string
+	waiting  bool
 }
 
 func (h *Hub) acquireWorkspace(ctx context.Context, ch Channel, topic Topic, member Member, sessionKey string, readOnly bool) workspaceClaim {
@@ -223,9 +222,21 @@ func (h *Hub) acquireWorkspace(ctx context.Context, ch Channel, topic Topic, mem
 		return workspaceClaim{dir: baseDir}
 	}
 
-	// Reuse an already provisioned worktree for this (topic, member).
+	// A member may move to another host or checkout while retaining its ID.
+	// Preserve old files; only reuse an assignment for the same endpoint.
 	if wt, ok, err := h.store.GetTopicWorktree(topic.ID, member.ID); err == nil && ok && wt.WorktreePath != "" {
-		return workspaceClaim{dir: wt.WorktreePath, branch: wt.Branch}
+		original := wt.BaseDir
+		if original == "" {
+			original = wt.RepoRoot // Legacy assignments did not record subdirectories.
+		}
+		if wt.Remote == member.Remote && sameDir(original, baseDir) {
+			return workspaceClaim{dir: wt.WorktreePath, branch: wt.Branch}
+		}
+		if err := h.store.DeleteTopicWorktree(topic.ID, member.ID); err != nil {
+			return workspaceClaim{err: err}
+		}
+	} else if err != nil {
+		return workspaceClaim{err: err}
 	}
 
 	key := hostDirKey(member.Remote, baseDir)
@@ -255,15 +266,18 @@ func (h *Hub) acquireWorkspace(ctx context.Context, ch Channel, topic Topic, mem
 			return workspaceClaim{dir: baseDir}
 		}
 		if err == nil && wtPath != "" {
-			_ = h.store.UpsertTopicWorktree(TopicWorktree{
+			if err := h.store.UpsertTopicWorktree(TopicWorktree{
 				TopicID:      topic.ID,
 				MemberID:     member.ID,
 				Remote:       member.Remote,
+				BaseDir:      baseDir,
 				RepoRoot:     repoRoot,
 				WorktreePath: wtPath,
 				Branch:       branch,
 				Status:       "active",
-			})
+			}); err != nil {
+				return workspaceClaim{err: err}
+			}
 			return workspaceClaim{dir: wtPath, branch: branch}
 		}
 		// Preserve isolation on Git or transport failures.
@@ -281,7 +295,7 @@ func (h *Hub) acquireWorkspace(ctx context.Context, ch Channel, topic Topic, mem
 		return workspaceClaim{dir: baseDir, leaseKey: key}
 	}
 	h.mu.Unlock()
-	return workspaceClaim{dir: baseDir, leaseKey: key, waitHolder: owner.holder, waiting: true}
+	return workspaceClaim{dir: baseDir, leaseKey: key, waiting: true}
 }
 
 func (h *Hub) releaseWorkspaceLocked(sessionKey string) []dirWaiter {
@@ -294,17 +308,22 @@ func (h *Hub) releaseWorkspaceLocked(sessionKey string) []dirWaiter {
 			continue
 		}
 		delete(h.dirOwners, key)
-		if q := h.dirWaiters[key]; len(q) > 0 {
-			next := q[0]
-			if len(q) == 1 {
-				delete(h.dirWaiters, key)
-			} else {
-				h.dirWaiters[key] = q[1:]
-			}
-			wake = append(wake, next)
-		}
+		wake = append(wake, h.popWaiterLocked(key)...)
 	}
 	return wake
+}
+
+func (h *Hub) popWaiterLocked(key string) []dirWaiter {
+	q := h.dirWaiters[key]
+	if len(q) == 0 {
+		return nil
+	}
+	if len(q) == 1 {
+		delete(h.dirWaiters, key)
+	} else {
+		h.dirWaiters[key] = q[1:]
+	}
+	return q[:1:1]
 }
 
 func (h *Hub) removeWaitersLocked(match func(dirWaiter) bool) {
@@ -331,15 +350,39 @@ func (h *Hub) enqueueDirWaiterLocked(leaseKey string, w dirWaiter) {
 }
 
 func (h *Hub) wakeDirWaiters(waiters []dirWaiter) {
-	for _, w := range waiters {
+	for len(waiters) > 0 {
+		w := waiters[0]
+		waiters = waiters[1:]
 		key := SessionKey(w.channelID, w.topicID, w.memberID)
+		ch, chErr := h.store.GetChannel(w.channelID)
+		workspace, workErr := h.store.Workspace(w.topicID)
+		var next *queuedTrigger
 		h.mu.Lock()
-		if live := h.live[key]; live != nil && live.state == MemberWaitingLock {
+		if live := h.live[key]; live != nil && live.state == MemberWaitingLock && live.waiting == w.item {
 			live.state = MemberIdle
 			live.lockHolder = ""
+			live.waiting = nil
+			live.queue = append([]queuedTrigger{*w.item}, live.queue...)
+			if chErr == nil && workErr == nil {
+				next = live.nextQueued(ch, w.topicID, w.memberID, workspace, h.paused[w.topicID], WorkTurn{})
+			} else {
+				live.state = MemberError
+				live.lastError = "无法读取话题，队列未发送"
+			}
 		}
 		h.mu.Unlock()
-		_ = h.triggerMemberWithMessage(context.Background(), w.channelID, w.topicID, w.memberID, w.hop, w.msg, false, w.reuseMsgID)
+		if next != nil {
+			h.runQueued(context.Background(), w.channelID, w.topicID, w.memberID, *next)
+		} else {
+			h.notify(w.channelID, w.topicID)
+		}
+		// A cancelled or suppressed waiter never acquires the lease. Pass
+		// the wakeup on, including when the member moved to another checkout.
+		h.mu.Lock()
+		if _, busy := h.dirOwners[w.leaseKey]; !busy {
+			waiters = append(waiters, h.popWaiterLocked(w.leaseKey)...)
+		}
+		h.mu.Unlock()
 	}
 }
 

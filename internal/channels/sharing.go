@@ -22,7 +22,7 @@ var errWorkspaceOff = errors.New("shared workspace is disabled for this channel"
 
 func (c Collaboration) allowTool(name string) error {
 	switch name {
-	case "channel_read", "channel_get_message", "channel_get_unread", "channel_sync", "channel_search", "channel_reply":
+	case "channel_messages", "channel_search":
 		if c.DisableSharedChat {
 			return errChatOff
 		}
@@ -37,7 +37,7 @@ func (c Collaboration) allowTool(name string) error {
 		if c.DisableSharedFiles {
 			return errFilesOff
 		}
-	case "workspace_get", "workspace_get_conclusion", "workspace_add_fact", "workspace_add_hypothesis", "workspace_add_evidence", "workspace_invalidate", "task_list":
+	case "workspace_get":
 		if c.DisableSharedWorkspace {
 			return errWorkspaceOff
 		}
@@ -47,9 +47,10 @@ func (c Collaboration) allowTool(name string) error {
 
 // Only use on member-facing queries. The owner retains the original timeline.
 func (c Collaboration) historyFilter() string {
-	var filters string
+	// Retired workspace posts must not re-enter prompts as ordinary messages.
+	filters := ` AND (source!='channel_mcp' OR coalesce(json_extract(nullif(work_json,''),'$.Action'),'') NOT GLOB 'workspace_*')`
 	if c.DisableSharedWorkspace {
-		filters += ` AND (work_json='' OR (coalesce(json_array_length(work_json,'$.Notes'),0)=0 AND coalesce(json_extract(work_json,'$.Action'),'') NOT LIKE 'workspace_%'))`
+		filters += ` AND (work_json='' OR coalesce(json_array_length(work_json,'$.Notes'),0)=0)`
 	}
 	if c.DisableSharedFiles {
 		filters += ` AND source!='channel_file' AND (work_json='' OR coalesce(json_extract(work_json,'$.Action'),'') NOT IN ('artifact_publish','change_publish','verify_request','verify_report'))`
@@ -90,7 +91,7 @@ func (w Workspace) shared(c Collaboration) Workspace {
 		if c.DisableSharedFiles && fileAction(r.Action) {
 			continue
 		}
-		if c.DisableSharedWorkspace && (len(r.Notes) > 0 || strings.HasPrefix(r.Action, "workspace_")) {
+		if strings.HasPrefix(r.Action, "workspace_") || c.DisableSharedWorkspace && len(r.Notes) > 0 {
 			continue
 		}
 		if c.DisableSharedChat {

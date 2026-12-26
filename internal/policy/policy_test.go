@@ -132,7 +132,7 @@ func TestToolPolicyCommandBoundaries(t *testing.T) {
 	for _, tc := range []struct{ title, raw string }{
 		{"bash", `{"command":"git status --porcelain=v1","description":"Confirm master gap and branch naming conventions"}`},
 		{"bash", `{"command":"grep 'makeMessage' task.go","description":"check go build prerequisites"}`},
-		{"mcp__codebay-channel__workspace_note", `{"text":"makeRmdMessage, go build and rm test"}`},
+		{"mcp__codebay-channel__task_report", `{"text":"makeRmdMessage, go build and rm test"}`},
 		{"grep makeRmdMessage sender.go", ""},
 	} {
 		caps, _ := Classify(tc.title, "other", []byte(tc.raw))

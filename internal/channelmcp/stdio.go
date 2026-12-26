@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -14,52 +15,25 @@ import (
 
 type spec struct{ name, desc, fields, cap string }
 
-// specs is the compact 12-tool orthogonal surface exposed in tools/list.
+// The advertised surface is also the complete public allowlist.
 var specs = []spec{
-	{"channel_messages", "Read topic messages. mode: recent|unread|sync|get. Use wait (max 20s) for sync long polling.", "mode? id? after? limit? wait?", "chat"},
-	{"channel_search", "Search messages or channel knowledge by keyword or #ID. scope: topic|channel.", "text scope?", "chat"},
-	{"channel_reply", "Quote a different message for a separate update. Your final answer is already delivered to the requester. Never repeat it here.", "id text", "chat"},
-	{"workspace_get", "Read shared findings, scope, digest and tasks. section: all|conclusion|tasks.", "section?", "workspace"},
-	{"workspace_note", "Record or withdraw a workspace note. kind: fact|hypothesis|evidence|invalidate|conclusion.", "kind text id?", "workspace"},
-	{"member_list", "List enabled members with status, queue counts and capabilities.", "", ""},
-	{"member_skills", "Look up one member's recommended skills and descriptions by handle.", "target text?", ""},
-	{"member_dispatch", "Send a request/assignment/notification to another member. mode: ask|assign|notify. Defaults to turn-end commit unless immediate=true.", "target text mode? immediate?", "relay"},
-	{"task_report", "update|complete require id of a dispatch assigned to you. Answer direct user requests in final text. block|decision stop relay.", "status text id?", ""},
-	{"artifact_publish", "Publish a project file or unified patch (up to 16 MiB). kind: file|patch.", "path kind? name? text?", "files"},
-	{"artifact_read", "List, read, diff, download or fetch image artifacts. action: list|read|diff|download|image.", "action? id? version? path? patches_only?", "files"},
-	{"verify", "Request or report patch verification. action: request|report.", "action id target? version? status? text", "files"},
+	{"channel_messages", "Read recent messages, get by id, fetch unread, sync after a cursor (wait up to 20s), or reply to a different message with id and text. Final answers are delivered automatically.", "mode? id? after? limit? wait? text?", "chat"},
+	{"channel_search", "Search this topic by keyword or #ID, or search user-saved group knowledge with scope=channel.", "text scope?", "chat"},
+	{"workspace_get", "Get task owners, status, results and unresolved blockers or decisions. Default 12, max 50 per section.", "limit?", "workspace"},
+	{"member_list", "List enabled members and availability. Supply target handle for skills, optionally filtered by text.", "target? text?", ""},
+	{"member_dispatch", "Ask or assign a member, notify without waking, or verify a patch by id and optional version. Dispatch waits for turn end unless immediate=true.", "target text mode? immediate? id? version?", "relay"},
+	{"task_report", "Report update/complete for your assignment id, block/decision for missing input, or pass/fail/blocked for a verification assignment id. Direct questions only need a final answer.", "status text id?", ""},
+	{"artifact_publish", "Share a project file or unified patch up to 16 MiB.", "path kind? name? text?", "files"},
+	{"artifact_read", "List files or read by id. Download requires a destination filename. For image use message id and 1-based version.", "action? id? version? path? patches_only?", "files"},
 }
 
-// legacySpecs retains validation for the pre-consolidation tool names without
-// advertising them in tools/list.
-var legacySpecs = []spec{
-	{"channel_read", "", "after? limit?", "chat"},
-	{"channel_get_unread", "", "limit?", "chat"},
-	{"channel_get_message", "", "id", "chat"},
-	{"channel_sync", "", "after? limit? wait?", "chat"},
-	{"workspace_add_fact", "", "text", "workspace"},
-	{"workspace_add_hypothesis", "", "text", "workspace"},
-	{"workspace_invalidate", "", "id text", "workspace"},
-	{"workspace_add_evidence", "", "text", "workspace"},
-	{"workspace_get_conclusion", "", "", "workspace"},
-	{"member_status", "", "", ""},
-	{"member_notify", "", "target text", "relay"},
-	{"member_ask", "", "target text", "relay"},
-	{"member_assign", "", "target text", "relay"},
-	{"task_list", "", "", "workspace"},
-	{"task_create", "", "target text", "relay"},
-	{"task_update", "", "id text", ""},
-	{"task_complete", "", "id text", ""},
-	{"task_block", "", "text", ""},
-	{"task_request_decision", "", "text", ""},
-	{"artifact_list", "", "", "files"},
-	{"artifact_download", "", "id path version?", "files"},
-	{"artifact_diff", "", "id version?", "files"},
-	{"change_publish", "", "path name? text?", "files"},
-	{"change_list", "", "", "files"},
-	{"verify_request", "", "target id version? text", "files"},
-	{"verify_report", "", "id status text", "files"},
-	{"image_read", "", "id version?", "files"},
+var choices = map[string][]string{
+	"channel_messages.mode": {"recent", "unread", "sync", "get", "reply"},
+	"channel_search.scope":  {"topic", "channel"},
+	"member_dispatch.mode":  {"ask", "assign", "notify", "verify"},
+	"task_report.status":    {"update", "complete", "block", "decision", "pass", "fail", "blocked"},
+	"artifact_publish.kind": {"file", "patch"},
+	"artifact_read.action":  {"list", "read", "diff", "download", "image"},
 }
 
 type capabilities struct {
@@ -106,7 +80,23 @@ func toolsFor(caps *capabilities) []any {
 			case "immediate", "patches_only":
 				typ = "boolean"
 			}
-			props[k] = map[string]any{"type": typ}
+			prop := map[string]any{"type": typ}
+			key := s.name + "." + k
+			if values := choices[key]; values != nil {
+				if caps != nil && !caps.SharedFiles {
+					if key == "member_dispatch.mode" {
+						values = values[:3]
+					}
+					if key == "task_report.status" {
+						values = values[:4]
+					}
+				}
+				if caps != nil && !caps.SharedChat && key == "artifact_read.action" {
+					values = values[:4]
+				}
+				prop["enum"] = values
+			}
+			props[k] = prop
 		}
 		out = append(out, map[string]any{"name": s.name, "description": s.desc, "inputSchema": map[string]any{"type": "object", "properties": props, "required": required, "additionalProperties": false}})
 	}
@@ -114,24 +104,11 @@ func toolsFor(caps *capabilities) []any {
 }
 
 func Validate(c Call) error {
-	if c.Name == "_capabilities" {
-		return nil
-	}
-	lookup := func(list []spec) (spec, bool) {
-		for _, s := range list {
-			if s.name == c.Name {
-				return s, true
-			}
-		}
-		return spec{}, false
-	}
-	s, ok := lookup(specs)
-	if !ok {
-		s, ok = lookup(legacySpecs)
-	}
-	if !ok {
+	idx := slices.IndexFunc(specs, func(s spec) bool { return s.name == c.Name })
+	if idx < 0 {
 		return fmt.Errorf("unknown tool %q", c.Name)
 	}
+	s := specs[idx]
 	raw, _ := json.Marshal(c.Args)
 	var args map[string]any
 	_ = json.Unmarshal(raw, &args)
@@ -142,10 +119,54 @@ func Validate(c Call) error {
 		if !strings.HasSuffix(field, "?") && args[field] == nil {
 			return fmt.Errorf("missing %s", field)
 		}
-		delete(args, strings.TrimSuffix(field, "?"))
+		key := strings.TrimSuffix(field, "?")
+		if v, ok := args[key]; ok {
+			if options := choices[c.Name+"."+key]; options != nil && !slices.Contains(options, fmt.Sprint(v)) {
+				return fmt.Errorf("invalid %s", key)
+			}
+		}
+		delete(args, key)
 	}
-	if len(args) > 0 || c.Args.ID < 0 || c.Args.After < 0 || c.Args.Version < 0 || c.Args.Wait < 0 || len(c.Args.Text) > 32768 || len(c.Args.Name) > 256 {
+	if len(args) > 0 || c.Args.ID < 0 || c.Args.After < 0 || c.Args.Version < 0 || c.Args.Wait < 0 || c.Args.Limit < 0 || len(c.Args.Text) > 32768 || len(c.Args.Name) > 256 {
 		return fmt.Errorf("invalid arguments")
+	}
+	a := c.Args
+	switch c.Name {
+	case "channel_messages":
+		if a.Mode == "reply" && (a.ID <= 0 || strings.TrimSpace(a.Text) == "") {
+			return fmt.Errorf("reply requires id and text")
+		}
+		if a.Mode == "get" && a.ID <= 0 {
+			return fmt.Errorf("get requires id")
+		}
+		if a.Mode != "reply" && a.Text != "" {
+			return fmt.Errorf("text requires mode=reply")
+		}
+		if a.Mode != "reply" && a.Mode != "get" && a.ID != 0 {
+			return fmt.Errorf("id requires mode=get or reply")
+		}
+	case "member_list":
+		if a.Text != "" && a.Target == "" {
+			return fmt.Errorf("skill filtering requires target")
+		}
+	case "member_dispatch":
+		if a.Mode == "verify" && a.ID <= 0 {
+			return fmt.Errorf("verification requires patch id")
+		}
+		if a.Mode != "verify" && (a.ID != 0 || a.Version != 0) {
+			return fmt.Errorf("patch fields require mode=verify")
+		}
+	case "task_report":
+		if a.Status != "decision" && a.Status != "block" && a.ID <= 0 {
+			return fmt.Errorf("assignment id required")
+		}
+	case "artifact_read":
+		if a.Action != "list" && a.ID <= 0 {
+			return fmt.Errorf("id required")
+		}
+		if a.Action == "download" && a.Path == "" {
+			return fmt.Errorf("download filename required")
+		}
 	}
 	return nil
 }
@@ -219,7 +240,7 @@ func Serve(socket string, in io.Reader, out io.Writer) {
 				break
 			}
 			if p.Method == "resources/read" {
-				r := localCall(socket, Call{Name: "channel_read", Args: Args{Limit: 50}})
+				r := localCall(socket, Call{Name: "channel_messages", Args: Args{Mode: "recent", Limit: 50}})
 				if r.Error != "" {
 					answer["error"] = obj{"code": -32603, "message": r.Error}
 				} else {
@@ -237,7 +258,7 @@ func Serve(socket string, in io.Reader, out io.Writer) {
 						defer stop()
 						var cursor int64
 						for sub.Err() == nil {
-							r := localCall(socket, Call{Name: "channel_sync", Args: Args{After: cursor, Wait: 15}})
+							r := localCall(socket, Call{Name: "channel_messages", Args: Args{Mode: "sync", After: cursor, Wait: 15}})
 							if sub.Err() != nil {
 								return
 							}

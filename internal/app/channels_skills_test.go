@@ -112,11 +112,11 @@ func TestRosterUsesSkillLookup(tst *testing.T) {
 	}
 	other := ch.Members[0]
 	prompt := channels.BuildPrompt(filled, ch.Topics[0], other, nil, nil, true, false)
-	if strings.Contains(prompt, "要查正式环境日志") || !strings.Contains(prompt, "member_skills") {
+	if strings.Contains(prompt, "要查正式环境日志") || !strings.Contains(prompt, "member_list") {
 		tst.Fatal(prompt)
 	}
 	state.channels.hub.SetSkillNotes(state.fillSkillNotes)
-	lookup := state.channels.hub.ChannelTool(other.Remote, channelmcp.Ticket{ID: channels.SessionKey(ch.ID, ch.Topics[0].ID, other.ID)}, channelmcp.Call{Name: "member_skills", Args: channelmcp.Args{Target: m.Handle, Text: "正式"}})
+	lookup := state.channels.hub.ChannelTool(other.Remote, channelmcp.Ticket{ID: channels.SessionKey(ch.ID, ch.Topics[0].ID, other.ID)}, channelmcp.Call{Name: "member_list", Args: channelmcp.Args{Target: m.Handle, Text: "正式"}})
 	if lookup.Error != "" || !strings.Contains(lookup.Text, "要查正式环境日志") || strings.Contains(lookup.Text, "mock-dialog") {
 		tst.Fatal(lookup)
 	}

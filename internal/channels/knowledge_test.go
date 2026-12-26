@@ -16,9 +16,16 @@ func TestChannelKnowledgeCRUDCrossTopicSearchAndBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Promote a conclusion note from top1 to channel knowledge.
-	kn, err := h.store.PromoteNoteToKnowledge(ch.ID, top1.ID, Note{Kind: "结论", Text: "鉴权统一走 JWT RS256", Source: 1}, "dev")
-	if err != nil || kn.Kind != KnowledgeDecision {
+	// Save an ordinary message and preserve its source.
+	msg, err := h.store.AppendMessage(Message{ChannelID: ch.ID, TopicID: top1.ID, Text: "鉴权统一走 JWT RS256", SenderType: SenderUser, Status: MessageDone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.SaveMessageToKnowledge(ch.ID, top2.ID, msg.ID); err == nil {
+		t.Fatal("accepted unrelated message")
+	}
+	kn, err := h.store.SaveMessageToKnowledge(ch.ID, top1.ID, msg.ID)
+	if err != nil || kn.SourceMsgID != msg.ID || kn.Kind != KnowledgeFact {
 		t.Fatalf("promote failed: %+v %v", kn, err)
 	}
 	kn.Pinned = true
@@ -26,7 +33,7 @@ func TestChannelKnowledgeCRUDCrossTopicSearchAndBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	again, err := h.store.PromoteNoteToKnowledge(ch.ID, top1.ID, Note{Kind: "结论", Text: "鉴权统一走 JWT RS256", Source: 1}, "dev")
+	again, err := h.store.SaveMessageToKnowledge(ch.ID, top1.ID, msg.ID)
 	if err != nil || again.ID != kn.ID || !again.Pinned {
 		t.Fatalf("repeat promotion: %+v %v", again, err)
 	}
@@ -59,7 +66,7 @@ func TestChannelKnowledgeCRUDCrossTopicSearchAndBudget(t *testing.T) {
 		t.Fatalf("formatted knowledge exceeded budget: %d runes", len([]rune(formatted)))
 	}
 
-	// channel_search(scope="channel") retrieves channel knowledge and cross-topic conclusions.
+	// channel_search(scope="channel") retrieves only explicitly saved channel knowledge.
 	ticket := channelmcp.Ticket{ID: SessionKey(ch.ID, top2.ID, a.ID), Turn: h.MemberStatus(ch.ID, top2.ID, a.ID).ActiveMsgID}
 	res := h.ChannelTool("", ticket, channelmcp.Call{Name: "channel_search", Args: channelmcp.Args{Text: "RS256", Scope: "channel"}})
 	if res.Error != "" || !strings.Contains(res.Text, "JWT RS256") {

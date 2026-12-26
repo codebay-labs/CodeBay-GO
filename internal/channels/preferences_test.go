@@ -46,7 +46,7 @@ func TestChannelRulePersistenceAndDispatch(t *testing.T) {
 	if !strings.Contains(first.Prompt, ch.Collaboration.Instructions) || strings.Contains(first.Prompt, "验收附带日志") || strings.Contains(first.Prompt, promptLeadWarmHint) {
 		t.Fatal("stale rules", first.Prompt)
 	}
-	call := channelmcp.Call{Name: "member_ask", Args: channelmcp.Args{Target: "role:build", Text: "编译"}}
+	call := channelmcp.Call{Name: "member_dispatch", Args: channelmcp.Args{Target: "role:build", Text: "编译"}}
 	result := h.ChannelTool(lead.Remote, channelmcp.Ticket{ID: first.SessionKey, Turn: first.MessageID}, call)
 	if result.Error == "" {
 		t.Fatal("MCP bypassed channel limit")
@@ -124,13 +124,13 @@ func TestChannelCollaborationFeatureToggles(t *testing.T) {
 		t.Fatal("missing first turn")
 	}
 	ticket := channelmcp.Ticket{ID: first.SessionKey, Turn: first.MessageID}
-	if res := h.ChannelTool(lead.Remote, ticket, channelmcp.Call{Name: "channel_read"}); res.Error == "" {
+	if res := h.ChannelTool(lead.Remote, ticket, channelmcp.Call{Name: "channel_messages"}); res.Error == "" {
 		t.Fatal("expected shared chat disabled error")
 	}
 	if res := h.ChannelTool(lead.Remote, ticket, channelmcp.Call{Name: "workspace_get"}); res.Error == "" {
 		t.Fatal("expected shared workspace disabled error")
 	}
-	if res := h.ChannelTool(lead.Remote, ticket, channelmcp.Call{Name: "artifact_list"}); res.Error == "" {
+	if res := h.ChannelTool(lead.Remote, ticket, channelmcp.Call{Name: "artifact_read", Args: channelmcp.Args{Action: "list"}}); res.Error == "" {
 		t.Fatal("expected shared files disabled error")
 	}
 }

@@ -165,8 +165,13 @@ func (a *App) remoteConnection(host string) (bool, string) {
 	return false, ""
 }
 
+var errMachineDisabled = errors.New("machine is disabled")
+
 // kickRemoteConnect starts one bootstrap off the render thread.
 func (a *App) kickRemoteConnect(host string) {
+	if a.isMachineDisabled(host) {
+		return
+	}
 	a.remotesMu.Lock()
 	a.remoteMaps()
 	if a.remotes[host] != nil || a.remoteBoots[host] != nil {
@@ -208,6 +213,13 @@ func (a *App) retryRemoteConnect(host string) {
 // be installed; the error carries the one-time command.
 func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 	a.remotesMu.Lock()
+	if a.isMachineDisabled(host) {
+		if st := a.remoteStates[host]; st != nil {
+			st.connecting = false
+		}
+		a.remotesMu.Unlock()
+		return nil, errMachineDisabled
+	}
 	if b := a.remotes[host]; b != nil {
 		a.remotesMu.Unlock()
 		// A daemon that outlived its replacement on disk keeps serving old
@@ -267,9 +279,25 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 	}
 	a.noteRemoteAuthFailure(host, err)
 
+	disabled := a.isMachineDisabled(host)
+	if disabled && b != nil {
+		b.closePipes()
+		b = nil
+	}
+
 	a.remotesMu.Lock()
 	delete(a.remoteBoots, host)
 	st.connecting = false
+	if disabled {
+		boot.b = nil
+		boot.err = errMachineDisabled
+		close(boot.done)
+		a.remotesMu.Unlock()
+		if a.win != nil {
+			a.win.Invalidate()
+		}
+		return nil, errMachineDisabled
+	}
 	boot.b = b
 	boot.err = err
 	if err != nil {
@@ -623,6 +651,9 @@ func (a *App) watchRemotePulse() {
 		}
 		a.remotesMu.Unlock()
 		for _, h := range hosts {
+			if a.isMachineDisabled(h) {
+				continue
+			}
 			if b := a.remoteBackendFor(h); b != nil && !b.alive() {
 				go a.reconnectRemote(h)
 			}

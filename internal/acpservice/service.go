@@ -1051,6 +1051,48 @@ func (sess *Session) channelMember() bool {
 	return strings.HasPrefix(sess.id, "chan:") && strings.HasPrefix(sess.project, "ch:")
 }
 
+var builtInChannelMCPTools = map[string]bool{
+	"channel_messages": true,
+	"channel_search":   true,
+	"workspace_get":    true,
+	"member_list":      true,
+	"member_dispatch":  true,
+	"task_report":      true,
+	"artifact_publish": true,
+	"artifact_read":    true,
+	"channel_reply":    true,
+	"workspace_note":   true,
+	"member_skills":    true,
+	"verify":           true,
+}
+
+var builtInChannelMCPPrefixes = []string{
+	"mcp tool ",
+	"mcp:",
+	"codebay-channel: ",
+	"codebay-channel/",
+	"codebay-channel.",
+	"codebay-channel ",
+	"mcp__codebay-channel__",
+	"mcp__codebay_channel__",
+}
+
+// isBuiltInChannelMCPTool matches only exact built-in codebay-channel tool
+// titles emitted by ACP engines so shell commands cannot spoof auto-approval.
+func isBuiltInChannelMCPTool(tc acp.ToolCall) bool {
+	title := strings.ToLower(strings.TrimSpace(tc.Title))
+	if title == "" {
+		return false
+	}
+	for _, prefix := range builtInChannelMCPPrefixes {
+		if rest, ok := strings.CutPrefix(title, prefix); ok {
+			return builtInChannelMCPTools[strings.TrimSpace(rest)]
+		}
+	}
+	// Allow bare exact names only for underscored channel tools, never bare "verify".
+	return title != "verify" && builtInChannelMCPTools[title]
+}
+
 func memberAllowOnce(req acp.PermissionRequest) string {
 	for _, o := range req.Options {
 		if o.Kind == "allow_once" && o.OptionID != "" {
@@ -1167,6 +1209,12 @@ func (s *Service) onPermission(ctx context.Context, sess *Session, req acp.Permi
 	if sess.closed || sess.compacting {
 		sess.mu.Unlock()
 		return "", false
+	}
+	if sess.channelMember() && sess.mcpAttached && isBuiltInChannelMCPTool(req.ToolCall) {
+		if id := memberAllowOnce(req); id != "" {
+			sess.mu.Unlock()
+			return id, true
+		}
 	}
 	if sess.autoApprove {
 		if sess.channelMember() {

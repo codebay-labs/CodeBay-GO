@@ -166,3 +166,87 @@ func TestProjectHubRecentSessions(tst *testing.T) {
 		a.uiSt().machineHost = ""
 	}
 }
+
+func TestProjectHubEditAndDisableMachine(tst *testing.T) {
+	root, pr := dockTestRepo(tst)
+	a := dockTestApp(tst, pr, root)
+	store := settings.Open(filepath.Join(tst.TempDir(), "settings.json"))
+	a.settingsStore = store
+	doc, err := store.Load()
+	if err != nil {
+		tst.Fatal(err)
+	}
+	a.settingsValues = doc.Values
+	a.projectList = append(a.projectList, projects.Project{
+		ID: "rem-1", Name: "Remote App", Remote: "cem", Path: "/srv/app",
+	})
+	if err := a.addMachine("cem"); err != nil {
+		tst.Fatal(err)
+	}
+	if err := a.addMachine("vm121"); err != nil {
+		tst.Fatal(err)
+	}
+	// Duplicate host must be rejected when editing.
+	if err := a.editMachine("cem", "vm121", "Dup", true); err == nil {
+		tst.Fatal("expected duplicate SSH target error")
+	}
+	// Renaming display name & host migrates project Remote and settings.
+	if err := a.editMachine("cem", "cem-new", "生产排查机", true); err != nil {
+		tst.Fatal(err)
+	}
+	if a.machineDisplayName("cem-new") != "生产排查机" {
+		tst.Fatalf("display name not saved: %q", a.machineDisplayName("cem-new"))
+	}
+	if got := a.projectList[len(a.projectList)-1].Remote; got != "cem-new" {
+		tst.Fatalf("project Remote not migrated: %q", got)
+	}
+	// Disabling clears connecting state and blocks ensureRemoteBackend.
+	a.remoteMaps()
+	a.remoteStates["cem-new"] = &remoteConnState{connecting: true}
+	if err := a.setMachineEnabled("cem-new", false); err != nil {
+		tst.Fatal(err)
+	}
+	if !a.isMachineDisabled("cem-new") {
+		tst.Fatal("expected machine to be disabled")
+	}
+	if busy, _ := a.remoteConnection("cem-new"); busy {
+		tst.Fatal("expected connecting flag to be cleared on disable")
+	}
+	if label, _ := a.machineStatus("cem-new"); label != t("已停用", "Disabled") {
+		tst.Fatalf("unexpected disabled status: %q", label)
+	}
+	if _, err := a.ensureRemoteBackend("cem-new"); err != errMachineDisabled {
+		tst.Fatalf("expected errMachineDisabled, got %v", err)
+	}
+
+	// Verify UI shows disabled state, enable toggle, and edit dialog.
+	a.uiSt().machineHost = "cem-new"
+	a.navigate(workspace.Projects)
+	tt := ui.NewTester(a.View, 1280, 820)
+	tt.Frame()
+	if !tt.HasText("生产排查机") || !tt.HasText(t("已停用", "Disabled")) {
+		tst.Fatalf("expected disabled machine UI; texts=%v", tt.Texts())
+	}
+	if err := tt.Click(t("编辑机器", "Edit machine")); err != nil {
+		tst.Fatalf("open edit machine dialog: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	if !a.uiSt().machineOpen || a.uiSt().machineEditHost != "cem-new" || !tt.HasText(t("编辑远程机器", "Edit remote machine")) {
+		tst.Fatalf("edit machine dialog did not open properly: open=%v editHost=%q texts=%v", a.uiSt().machineOpen, a.uiSt().machineEditHost, tt.Texts())
+	}
+	if err := tt.Click(t("保存", "Save")); err != nil {
+		tst.Fatalf("save edit machine dialog: %v", err)
+	}
+	tt.Frame()
+	if a.uiSt().machineOpen {
+		tst.Fatal("expected edit machine dialog to close after save")
+	}
+	// Re-enable via button on connection row.
+	if err := tt.Click(t("启用", "Enable")); err != nil {
+		tst.Fatalf("click enable button: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	if a.isMachineDisabled("cem-new") {
+		tst.Fatal("expected machine to be re-enabled")
+	}
+}

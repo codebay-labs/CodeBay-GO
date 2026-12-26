@@ -146,6 +146,16 @@ func (s *Store) SetStopMode(topic, mode string) error {
 	return err
 }
 
+// PendingCount is the small dock projection; the full task history is
+// loaded only when the user opens the workspace.
+func (s *Store) PendingCount(topic string) (int, error) {
+	var count int
+	err := s.db.QueryRow(`SELECT count(*) FROM channel_messages m,
+        json_each(nullif(m.work_json,''),'$.Notes') n WHERE m.topic_id=? AND m.status='done'
+        AND json_extract(n.value,'$.Kind') IN ('待决','阻塞')`, topic).Scan(&count)
+	return count, err
+}
+
 // Workspace reads only compact metadata, never tool outputs or image payloads.
 func (s *Store) Workspace(topic string) (Workspace, error) {
 	var prefs Collaboration
@@ -190,6 +200,9 @@ func (s *Store) Workspace(topic string) (Workspace, error) {
 				return w, err
 			}
 			r.Status = status
+			if strings.HasPrefix(r.Action, "workspace_") {
+				continue
+			}
 		}
 		if r.Status == MessageStreaming {
 			w.Running++
@@ -220,10 +233,10 @@ func (s *Store) Workspace(topic string) (Workspace, error) {
 }
 
 func (w *Workspace) merge(n Note, dedup bool) {
-	for i, p := range w.Notes {
-		if n.Kind == "排除" && (p.Kind == "假设" || p.Kind == "事实") && (sameWork(p.Text, n.Text) || strings.HasPrefix(n.Text+" ", fmt.Sprintf("#%d ", p.Source))) {
-			w.Notes[i].Kind = "已撤销"
-		}
+	if n.Kind != "待决" && n.Kind != "阻塞" && n.Kind != "已处理" {
+		return
+	}
+	for _, p := range w.Notes {
 		if dedup && p.Kind == n.Kind && (p.Text == n.Text || n.Kind == "待决" && sameWork(p.Text, n.Text)) {
 			return
 		}
@@ -289,16 +302,26 @@ func (s *Store) memberDelta(topic, member string, trigger, goal int64, c Collabo
 	if err := s.db.QueryRow("SELECT coalesce(max(seq),0) FROM channel_publications WHERE topic=?", topic).Scan(&seq); err != nil {
 		return nil, 0, err
 	}
-	// On a provider switch, replay recent publications independently of the
-	// old provider's cursor. Always include the triggering message and its root.
-	rows, err := s.db.Query(`SELECT m.id,channel_id,topic_id,sender_type,sender_id,sender_name,sender_handle,sender_kind,sender_remote,source,text,mentions_json,'[]',images_json,status,error,hop,created_at,trigger_id,work_json
+	// Limit background history before loading payloads. Trigger and root stay
+	// intact even for a retry outside the window. Older images are available
+	// via image_read, without sending every previous attachment on a cold start.
+	// Provider handoff needs both ends of each diagnostic for redaction and
+	// excerpting. Other history only needs one rune past the truncation point.
+	const recentPublications = 24
+	rows, err := s.db.Query(`SELECT m.id,channel_id,topic_id,sender_type,sender_id,sender_name,sender_handle,sender_kind,sender_remote,source,
+ CASE WHEN :replay OR m.id IN (:trigger,:root) THEN text
+      WHEN :files AND images_json NOT IN ('','[]','null') THEN substr(text,1,:cap) || ' [历史图片，可按消息编号查阅]'
+      ELSE substr(text,1,:cap) END,mentions_json,'[]',
+ CASE WHEN m.id=:trigger OR (m.id=:root AND :files) THEN images_json ELSE '[]' END,
+ status,error,hop,created_at,trigger_id,work_json
  FROM channel_publications p JOIN channel_messages m ON p.message=m.id
- WHERE p.topic=? AND p.seq<=? AND m.status='done' `+c.historyFilter()+`
- AND (m.id IN (?,?) OR (NOT (sender_type='member' AND sender_id=?)
- AND p.seq>coalesce(CASE WHEN ? THEN
- (SELECT seq FROM channel_publications WHERE topic=? AND seq<=? ORDER BY seq DESC LIMIT 1 OFFSET 24)
- ELSE (SELECT read_seq FROM channel_topic_member_state WHERE topic_id=? AND member_id=?) END,0)))
- ORDER BY p.seq`, topic, seq, trigger, goal, member, replay, topic, seq, topic, member)
+ WHERE p.topic=:topic AND p.seq<=:seq AND m.status='done' `+c.historyFilter()+`
+ AND (m.id IN (:trigger,:root) OR (NOT (sender_type='member' AND sender_id=:member)
+ AND p.seq>coalesce((SELECT seq FROM channel_publications WHERE topic=:topic AND seq<=:seq ORDER BY seq DESC LIMIT 1 OFFSET :recent),0)
+ AND (:replay OR p.seq>coalesce((SELECT read_seq FROM channel_topic_member_state WHERE topic_id=:topic AND member_id=:member),0))))
+ ORDER BY p.seq`, sql.Named("trigger", trigger), sql.Named("root", goal), sql.Named("files", c.SharedFilesEnabled()),
+		sql.Named("topic", topic), sql.Named("seq", seq), sql.Named("member", member), sql.Named("replay", replay),
+		sql.Named("cap", historyMessageRunes+1), sql.Named("recent", recentPublications))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -548,16 +571,9 @@ func (w Workspace) TaskRelations() []TaskRelation {
 				hasRunning = true
 			}
 			if r.Status == MessageDone {
-				for _, n := range r.Notes {
-					if n.Kind == "结论" || n.Kind == "完成" {
-						if n.Kind == "完成" {
-							hasComplete = true
-							delete(progress, key)
-						}
-						if strings.TrimSpace(n.Text) != "" {
-							conclusionResult = n.Text
-						}
-					}
+				if r.Action == "task_complete" || r.Stop == "完成" {
+					delete(progress, key)
+					conclusionResult = r.Summary
 				}
 				if r.Action == "" && strings.TrimSpace(r.Summary) != "" {
 					doneResult = r.Summary
@@ -600,6 +616,8 @@ func (w Workspace) TaskRelations() []TaskRelation {
 			rel.Status = "进行中"
 		case hasComplete:
 			rel.Status = "完成"
+		case doneResult != "":
+			rel.Status = "已回复"
 		default:
 			rel.Status = "进行中"
 		}
@@ -626,7 +644,7 @@ func (w Workspace) AutoSummary(topic Topic) TopicSummary {
 
 func (w Workspace) LocalizedSummary(topic Topic, t func(string, string) string) TopicSummary {
 	s := TopicSummary{GoalID: w.GoalID, english: t("zh", "en") == "en"}
-	statusNames := map[string]string{"执行中": "Running", "等待响应": "Awaiting response", "进行中": "In progress", "中断": "Interrupted", "失败": "Failed", "完成": "Completed", "待决": "Decision needed", "阻塞": "Blocked", "结论": "Conclusion"}
+	statusNames := map[string]string{"已回复": "Answered", "执行中": "Running", "等待响应": "Awaiting response", "进行中": "In progress", "中断": "Interrupted", "失败": "Failed", "完成": "Completed", "待决": "Decision needed", "阻塞": "Blocked", "结论": "Conclusion"}
 	local := func(v string) string {
 		if en := statusNames[v]; en != "" {
 			return t(v, en)
@@ -689,10 +707,11 @@ func (w Workspace) LocalizedSummary(topic Topic, t func(string, string) string) 
 			if len(s.Blockers) < 4 {
 				s.Blockers = appendUniqueStr(s.Blockers, fmt.Sprintf("[%s #%d] %s", local(n.Kind), n.Source, brief(n.Text, 100)))
 			}
-		case "结论", "完成":
-			if len(s.Conclusions) < 4 {
-				s.Conclusions = appendUniqueStr(s.Conclusions, fmt.Sprintf("[#%d] %s", n.Source, brief(n.Text, 110)))
-			}
+		}
+	}
+	for _, rel := range rels {
+		if (rel.Status == "完成" || rel.Status == "已回复") && rel.Result != "" && len(s.Conclusions) < 4 {
+			s.Conclusions = appendUniqueStr(s.Conclusions, fmt.Sprintf("[#%d] %s", rel.LatestID, brief(rel.Result, 110)))
 		}
 	}
 	switch topic.Verify.State {

@@ -198,7 +198,11 @@ func (c Channel) ResolveUserTargets(text string, explicitIDs []string) ([]Member
 			targets = append(targets, m)
 		}
 	}
-	for _, m := range ExtractMentions(text, c.Members, "") {
+	// Match the entire roster before filtering so a disabled addressee
+	// cannot fall through to a shorter alias, keyword route or lead.
+	hits := mentionRanges(text, c.Members, "", true)
+	for _, hit := range hits {
+		m := c.Members[hit.MemberIndex]
 		if m.Enabled && !seen[m.ID] {
 			seen[m.ID] = true
 			targets = append(targets, m)
@@ -206,6 +210,9 @@ func (c Channel) ResolveUserTargets(text string, explicitIDs []string) ([]Member
 	}
 	if len(targets) > 0 {
 		return targets, "mention"
+	}
+	if len(hits) > 0 || len(explicitIDs) > 0 {
+		return nil, "unavailable"
 	}
 	if c.Collaboration.Mode != "direct" && len(c.Collaboration.EffectiveRoutes()) > 0 {
 		if owner, name, ok := c.matchTaskNamed(text); ok {
@@ -403,6 +410,6 @@ func (c Channel) rulesText() string {
 	if v := c.EffectiveInstructions(); v != "" {
 		fmt.Fprintf(&b, "频道约定：%s\n", v)
 	}
-	b.WriteString("技能详情按需用 member_skills 查询，target 传成员标识。未推荐技能不代表没有技能。\n")
+	b.WriteString("技能详情按需用 member_list 查询，target 传成员标识。未推荐技能不代表没有技能。\n")
 	return b.String()
 }

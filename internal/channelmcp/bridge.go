@@ -43,7 +43,6 @@ type Args struct {
 	Mode        string `json:"mode,omitempty"`
 	Scope       string `json:"scope,omitempty"`
 	Kind        string `json:"kind,omitempty"`
-	Section     string `json:"section,omitempty"`
 	Action      string `json:"action,omitempty"`
 	Immediate   bool   `json:"immediate,omitempty"`
 	PatchesOnly bool   `json:"patches_only,omitempty"`

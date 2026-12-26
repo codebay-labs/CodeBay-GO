@@ -13,9 +13,6 @@ var trayIconOutlinePNG []byte
 //go:embed assets/menubaricon-wave@2x.png
 var trayIconWavePNG []byte
 
-//go:embed assets/menubaricon-bay@2x.png
-var trayIconBayPNG []byte
-
 type trayIconStyle struct {
 	id, zh, en string
 	uiIcon     string
@@ -24,7 +21,6 @@ type trayIconStyle struct {
 var trayIconStyles = [...]trayIconStyle{
 	{"outline", "线框三点", "Outline", "tray-outline"},
 	{"wave", "双阶海浪", "Wave", "tray-wave"},
-	{"bay", "浪尖海湾", "Bay", "tray-bay"},
 }
 
 func (a *App) trayIcon() *trayIconStyle {
@@ -41,8 +37,6 @@ func (c trayIconStyle) pngBytes() []byte {
 	switch c.id {
 	case "wave":
 		return trayIconWavePNG
-	case "bay":
-		return trayIconBayPNG
 	default:
 		return trayIconOutlinePNG
 	}

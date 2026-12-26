@@ -162,6 +162,7 @@ type App struct {
 	imagePreviewRaw  []byte
 	imageCopySeq     uint64
 	imagePreviewName string
+	artifactSaveBusy atomic.Bool
 	// draftPasted carries over-size pastes as send-time blocks, not editor text.
 	draftPasted []string
 
@@ -2129,8 +2130,21 @@ func (a *App) windowNotificationsView(approvals bool) {
 		case "error":
 			ink, icon = p.Red, "alert"
 		}
-		tb.Root.Style(style.Direction(style.Horizontal), style.Gap(10), style.Padding(10, 12), style.Radius(12), style.MinWidth(240), style.MaxWidth(380), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(mixColor(p.Hairline, ink, 0.28)), style.Shadow(style.BoxShadow{Y: 12, Blur: 32, Color: p.CardShadow}), style.Align(style.Start)).Children(func() {
-			ui.Row().Style(style.Width(24), style.Height(24), style.Radius(7), style.Justify(style.Center), style.Align(style.Center), style.Background(mixColor(p.Surface, ink, 0.14))).Children(func() {
+		bg := p.Surface
+		shadow := style.Shadow(
+			style.BoxShadow{Y: 8, Blur: 24, Color: hexa(0x181B22, 0.12)},
+			style.BoxShadow{Y: 2, Blur: 6, Color: hexa(0x181B22, 0.06)},
+		)
+		if p.Dark {
+			bg = p.PopoverGround
+			shadow = style.Shadow(style.BoxShadow{Y: 10, Blur: 28, Color: hexa(0x000000, 0.45)})
+		}
+		align := style.Center
+		if ts.Description != "" {
+			align = style.Start
+		}
+		tb.Root.Style(style.Direction(style.Horizontal), style.Gap(10), style.Padding(10, 12), style.Radius(12), style.MinWidth(240), style.MaxWidth(380), style.Background(bg), shadow, style.Align(align)).Children(func() {
+			ui.Row().Style(style.Width(24), style.Height(24), style.Radius(7), style.Justify(style.Center), style.Align(style.Center), style.Background(mixColor(bg, ink, 0.14))).Children(func() {
 				if svg := Chrome(icon); svg != nil {
 					ui.Icon(svg).Style(style.Width(12), style.Height(12), style.TextColor(ink))
 				}

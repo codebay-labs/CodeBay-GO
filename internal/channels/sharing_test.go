@@ -53,27 +53,27 @@ func TestChannelSharingIndependentFilters(t *testing.T) {
 	call := func(name string, args channelmcp.Args, data string) channelmcp.Result {
 		return h.ChannelTool(a.Remote, ticket, channelmcp.Call{Name: name, Args: args, Data: []byte(data)})
 	}
-	if res := call("change_publish", channelmcp.Args{Path: "private-change.patch"}, "--- a/x\n+++ b/x\n"); res.Error != "" {
+	if res := call("artifact_publish", channelmcp.Args{Kind: "patch", Path: "private-change.patch"}, "--- a/x\n+++ b/x\n"); res.Error != "" {
 		t.Fatal(res.Error)
 	}
 	files, err := h.store.Artifacts(top.ID, true)
 	if err != nil || len(files) != 1 {
 		t.Fatal(err)
 	}
-	if res := call("workspace_add_evidence", channelmcp.Args{Text: "sensitive-record"}, ""); res.Error != "" {
+	if res := call("task_report", channelmcp.Args{Status: "decision", Text: "sensitive-record"}, ""); res.Error != "" {
 		t.Fatal(res.Error)
 	}
 	c.Collaboration.DisableSharedFiles = true
 	if _, err = h.store.UpdateChannel(c); err != nil {
 		t.Fatal(err)
 	}
-	if res := call("verify_request", channelmcp.Args{Target: b.Handle, ID: files[0].ID, Text: "verify"}, ""); res.Error == "" {
+	if res := call("member_dispatch", channelmcp.Args{Mode: "verify", Target: b.Handle, ID: files[0].ID, Text: "verify"}, ""); res.Error == "" {
 		t.Fatal("requested disabled file")
 	}
 	if _, ok := d.pop(); ok {
 		t.Fatal("started blocked verification")
 	}
-	for _, name := range []string{"workspace_get", "channel_read"} {
+	for _, name := range []string{"workspace_get", "channel_messages"} {
 		r := call(name, channelmcp.Args{}, "")
 		if r.Error != "" || strings.Contains(r.Text, "private-change.patch") || !strings.Contains(r.Text, "sensitive-record") {
 			t.Fatalf("%s %v", name, r)
@@ -83,7 +83,7 @@ func TestChannelSharingIndependentFilters(t *testing.T) {
 	if _, err = h.store.UpdateChannel(c); err != nil {
 		t.Fatal(err)
 	}
-	r := call("channel_read", channelmcp.Args{}, "")
+	r := call("channel_messages", channelmcp.Args{}, "")
 	if r.Error != "" || strings.Contains(r.Text, "sensitive-record") || !strings.Contains(r.Text, "user-data") {
 		t.Fatal(r)
 	}

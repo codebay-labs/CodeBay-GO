@@ -10,6 +10,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/launch"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 func (a *App) openCreateChannelModal(projectKey string) {
@@ -195,6 +196,23 @@ func (a *App) channelsModals() {
 	}
 	a.channelEditDialog()
 	a.channelProfilesDMModal()
+	type previewKey struct {
+		open    bool
+		topic   string
+		message int64
+		version int
+		err     string
+	}
+	channelRegion(a, func() previewKey {
+		d := &st.dock
+		return previewKey{
+			open:    d.previewOpen,
+			topic:   d.previewTopic,
+			message: d.previewArtifact.Message,
+			version: d.previewArtifact.Version,
+			err:     d.previewErr,
+		}
+	}, a.channelArtifactPreviewModal)
 	type modalKey struct {
 		channel, topic, member     bool
 		channelEditID, topicEditID string
@@ -837,26 +855,48 @@ func (a *App) commitMemberModal() bool {
 	return true
 }
 
+// Only the process owning the live sessions may delete their records.
+func (a *App) deleteViaChannelDaemon(method string, params map[string]string) bool {
+	if a.agentRPC == nil {
+		a.err = t("群聊服务未连接，删除失败", "Group service disconnected. Deletion failed.")
+		return false
+	}
+	if err := a.agentRPC.callRPC(method, params, nil); err != nil {
+		a.err = err.Error()
+		return false
+	}
+	return true
+}
+
 func (a *App) deleteChannel(channelID string) {
 	st := a.channels
 	if st == nil || st.store == nil {
 		return
 	}
-	if ch, err := st.store.GetChannel(channelID); err == nil {
-		for _, top := range ch.Topics {
-			st.clearHistory(top.ID)
-			delete(st.messages, top.ID)
-			delete(st.drafts, top.ID)
-			delete(st.draftMentions, top.ID)
-			delete(st.mentionEsc, top.ID)
-			if st.hub != nil {
-				st.hub.NotifyTopicDeleted(channelID, top.ID)
-			}
-		}
-	}
-	if err := st.store.DeleteChannel(channelID); err != nil {
+	ch, err := st.store.GetChannel(channelID)
+	if err != nil {
 		a.err = err.Error()
 		return
+	}
+	if st.daemonBacked {
+		if !a.deleteViaChannelDaemon(protocol.MethodChannelsDelete, map[string]string{"id": channelID}) {
+			return
+		}
+	} else {
+		if st.hub != nil {
+			st.hub.NotifyChannelDeleted(ch)
+		}
+		if err := st.store.DeleteChannel(channelID); err != nil {
+			a.err = err.Error()
+			return
+		}
+	}
+	for _, top := range ch.Topics {
+		st.clearHistory(top.ID)
+		delete(st.messages, top.ID)
+		delete(st.drafts, top.ID)
+		delete(st.draftMentions, top.ID)
+		delete(st.mentionEsc, top.ID)
 	}
 	delete(st.activeTopicByChannel, channelID)
 	if st.activeID == channelID {
@@ -871,13 +911,27 @@ func (a *App) deleteTopic(topicID string) {
 	if st == nil || st.store == nil {
 		return
 	}
-	chID, err := st.store.DeleteTopic(topicID)
-	if err != nil {
-		a.err = err.Error()
-		return
-	}
-	if st.hub != nil {
-		st.hub.NotifyTopicDeleted(chID, topicID)
+	var chID string
+	if st.daemonBacked {
+		top, err := st.store.GetTopic(topicID)
+		if err != nil {
+			a.err = err.Error()
+			return
+		}
+		chID = top.ChannelID
+		if !a.deleteViaChannelDaemon(protocol.MethodChannelsTopicDelete, map[string]string{"topic_id": topicID}) {
+			return
+		}
+	} else {
+		var err error
+		chID, err = st.store.DeleteTopic(topicID)
+		if err != nil {
+			a.err = err.Error()
+			return
+		}
+		if st.hub != nil {
+			st.hub.NotifyTopicDeleted(chID, topicID)
+		}
 	}
 	st.clearHistory(topicID)
 	delete(st.messages, topicID)

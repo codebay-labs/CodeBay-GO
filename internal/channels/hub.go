@@ -92,9 +92,10 @@ type Driver interface {
 }
 
 type queuedTrigger struct {
-	id  string
-	hop int
-	msg *Message
+	reuseMsgID int64
+	id         string
+	hop        int
+	msg        *Message
 }
 
 type deferredDispatch struct {
@@ -123,10 +124,12 @@ type memberLive struct {
 	lastEventAt      time.Time
 	lastError        string
 	queue            []queuedTrigger
+	waiting          *queuedTrigger
 	deferred         []deferredDispatch
 	injectedRoster   int
 	injectedMember   int
 	sessionAgent     string
+	sessionEndpoint  string
 	rewound          bool
 	mcpAttached      bool
 	mcpInjected      bool
@@ -470,6 +473,9 @@ func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, s
 			matchKind = "dm"
 		}
 	}
+	if !ch.IsDM() && matchKind == "unavailable" && senderType == SenderUser {
+		return Message{}, fmt.Errorf("指定成员已停用或不存在，请重新选择成员")
+	}
 	if routeText == "" && senderType == SenderExternal && len(explicitMemberIDs) > 0 && matchKind != "mention" {
 		return Message{}, ErrNotFound
 	}
@@ -505,17 +511,11 @@ func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, s
 	h.paused[topicID] = false
 	h.mu.Unlock()
 
-	if !ch.IsDM() && matchKind != "mention" && ch.Collaboration.Mode == "direct" {
-		targets = nil
-		if ch.LeadMemberID != "" {
-			if lead, ok := ch.MemberByID(ch.LeadMemberID); ok && lead.Enabled {
-				targets = []Member{lead}
-			}
-		}
-	}
-
 	if len(targets) == 0 {
 		notice := "消息已发送，但未 @ 任何成员且频道未设置默认主理人。请使用 @成员 触发对应 Agent，或在右侧设置默认主理人。"
+		if matchKind == "unavailable" {
+			notice = "指定成员已停用或不存在，请重新选择成员。"
+		}
 		if ch.IsDM() {
 			notice = "当前私聊机器人已被停用，请在右侧启用后再发送消息。"
 		}
@@ -598,6 +598,11 @@ func cancelLiveLocked(m *memberLive) (msgID int64, running bool) {
 	markQueuedSkippedLocked(m, m.queue)
 	m.queue = nil
 	m.deferred = nil
+	m.interrupting = false
+	if m.waiting != nil {
+		markQueuedSkippedLocked(m, []queuedTrigger{*m.waiting})
+		m.waiting = nil
+	}
 	if m.state == MemberWaitingLock {
 		m.state = MemberIdle
 		m.lockHolder = ""
@@ -962,25 +967,40 @@ func (h *Hub) ClearTopic(channelID, topicID string) error {
 
 // NotifyTopicDeleted closes all live ACP sessions belonging to topicID.
 func (h *Hub) NotifyTopicDeleted(channelID, topicID string) {
-	prefix := "chan:" + channelID + ":" + topicID + ":"
+	h.closeTopicSessions(channelID, []string{topicID}, "chan:"+channelID+":"+topicID+":")
+}
+
+// NotifyChannelDeleted removes all sibling waiters before releasing any lease.
+func (h *Hub) NotifyChannelDeleted(ch Channel) {
+	ids := make([]string, 0, len(ch.Topics))
+	for _, top := range ch.Topics {
+		ids = append(ids, top.ID)
+	}
+	h.closeTopicSessions(ch.ID, ids, "chan:"+ch.ID+":")
+}
+
+func (h *Hub) closeTopicSessions(channelID string, topics []string, prefix string) {
 	var toClose []string
 	var wake []dirWaiter
 	h.mu.Lock()
-	delete(h.paused, topicID)
-	h.removeWaitersLocked(func(w dirWaiter) bool { return w.topicID == topicID })
+	for _, id := range topics {
+		delete(h.paused, id)
+		delete(h.autoTitles, id)
+	}
+	h.removeWaitersLocked(func(w dirWaiter) bool {
+		return strings.HasPrefix(SessionKey(w.channelID, w.topicID, w.memberID), prefix)
+	})
 	for key := range h.live {
 		if strings.HasPrefix(key, prefix) {
 			stopStreamFlushLocked(h.live[key])
 			wake = append(wake, h.releaseWorkspaceLocked(key)...)
-			if _, _, memID, ok := ParseSessionKey(key); ok {
-				toClose = append(toClose, memID)
-			}
+			toClose = append(toClose, key)
 			delete(h.live, key)
 		}
 	}
 	h.mu.Unlock()
-	for _, memID := range toClose {
-		if h.driver != nil {
+	for _, key := range toClose {
+		if _, topicID, memID, ok := ParseSessionKey(key); ok && h.driver != nil {
 			h.driver.CloseMember(channelID, topicID, memID)
 		}
 	}
@@ -1043,6 +1063,17 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	}
 	if topic.ChannelID != channelID {
 		return ErrNotFound
+	}
+	// Thread titles are generated from the parent body.
+	if !ch.Collaboration.SharedChatEnabled() {
+		if topic.ParentMsgID != 0 {
+			topic.Title = ""
+		}
+		for i := range ch.Topics {
+			if ch.Topics[i].ParentMsgID != 0 {
+				ch.Topics[i].Title = ""
+			}
+		}
 	}
 	member, ok := ch.MemberByID(memberID)
 	if !ok || !member.Enabled {
@@ -1112,16 +1143,8 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 			h.mu.Unlock()
 			return fmt.Errorf("channels: member %s is still running", memberID)
 		}
-		h.queueSeq++
-		item := queuedTrigger{id: fmt.Sprintf("q%d", h.queueSeq), hop: hop, msg: queuedMsg}
-		needInterrupt := false
-		if immediate {
-			live.queue = append([]queuedTrigger{item}, live.queue...)
-			live.interrupting = true
-			needInterrupt = true
-		} else {
-			live.queue = append(live.queue, item)
-		}
+		item := h.newTriggerLocked(hop, queuedMsg, 0)
+		needInterrupt := live.enqueue(item, immediate)
 		h.mu.Unlock()
 		if needInterrupt {
 			h.interruptMember(channelID, topicID, memberID)
@@ -1136,7 +1159,9 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 
 	scope := ch.Collaboration.scope()
 	rewound := live.rewound
-	reset := rewound || scope.tighterThan(live.scope) || !live.hasActiveSession && scope != (sharingScope{})
+	endpoint := hostDirKey(member.Remote, topic.EffectiveWorkDir(member))
+	moved := live.sessionEndpoint != "" && live.sessionEndpoint != endpoint
+	reset := moved || rewound || scope.tighterThan(live.scope) || !live.hasActiveSession && scope != (sharingScope{})
 	previousAgent := live.sessionAgent
 	includeRoster := reset || !live.hasActiveSession || live.injectedRoster != rosterVer || live.injectedMember != member.ConfigVersion
 	mcpAttached := live.mcpAttached
@@ -1238,17 +1263,18 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 				msg.Text = brief(msg.Text, 900)
 			}
 		}
-		if !ch.Collaboration.SharedFilesEnabled() && msg.ID != work.Trigger {
-			msg.Images = nil
-		}
 		filtered = append(filtered, msg)
 		images = append(images, msg.Images...)
 		maxSeen = max(maxSeen, msg.ID)
 	}
+	filtered = boundedTurnHistory(filtered, work)
+	if skipped[w.GoalID] {
+		w.GoalID, w.Goal = 0, ""
+	}
 	ch.Collaboration.Mode = ch.RelayMode(w.Mode)
 	extra := w.shared(ch.Collaboration).context(ch, work, filtered, mcpAttached, injectProtocol) + handoff
 	if queuedMsg != nil && queuedMsg.Source == "feishu" && queuedMsg.SenderType == SenderExternal {
-		extra += "飞书会自动同步最终答复。只在最终答复中回答一次，禁止用 channel_reply 重发当前请求的答复。仅询问状态时依据已有记录简答，不修改环境或派发任务。\n"
+		extra += "飞书会自动同步最终答复。只在最终答复中回答一次，禁止用 channel_messages(mode=reply) 重发当前请求的答复。仅询问状态时依据已有记录简答，不修改环境或派发任务。\n"
 	}
 	if queuedMsg != nil && queuedMsg.quotaHandoff != nil {
 		extra += queuedMsg.quotaHandoff.prompt()
@@ -1313,32 +1339,34 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		claimTopic.IsolationMode = IsolationLease
 	}
 	claim := h.acquireWorkspace(ctx, ch, claimTopic, member, key, work.ReadOnly)
-	if claim.waiting {
-		h.mu.Lock()
-		if cur := h.live[key]; cur == live && cur.attempt == attempt {
-			cur.state = MemberWaitingLock
-			cur.attempt = ""
-			cur.lockHolder = claim.waitHolder
-			cur.effectiveWorkDir = claim.dir
-			cur.worktreeBranch = ""
-			h.enqueueDirWaiterLocked(claim.leaseKey, dirWaiter{
-				channelID:  channelID,
-				topicID:    topicID,
-				memberID:   memberID,
-				hop:        hop,
-				msg:        queuedMsg,
-				reuseMsgID: reuseMsgID,
-			})
-		}
-		h.mu.Unlock()
-		h.emitEvent(ChangeEvent{Kind: ChangeMemberState, ChannelID: channelID, TopicID: topicID, MemberID: memberID})
-		return nil
+	if claim.err != nil {
+		h.FailAttempt(channelID, topicID, memberID, attempt, claim.err.Error())
+		return claim.err
 	}
-	// Do not recreate a discarded turn after asynchronous worktree setup.
+	// Validate ownership and register the waiter under the same lock. The
+	// previous writer may have finished during worktree provisioning.
 	h.mu.Lock()
 	if h.live[key] != live || live.attempt != attempt {
 		h.mu.Unlock()
 		return nil
+	}
+	if claim.waiting {
+		if owner, ok := h.dirOwners[claim.leaseKey]; ok && owner.sessionKey != key {
+			live.state = MemberWaitingLock
+			live.attempt = ""
+			live.lockHolder = owner.holder
+			live.effectiveWorkDir = claim.dir
+			live.worktreeBranch = ""
+			item := h.newTriggerLocked(hop, queuedMsg, reuseMsgID)
+			live.waiting = &item
+			h.enqueueDirWaiterLocked(claim.leaseKey, dirWaiter{
+				channelID: channelID, topicID: topicID, memberID: memberID, leaseKey: claim.leaseKey, item: live.waiting,
+			})
+			h.mu.Unlock()
+			h.emitEvent(ChangeEvent{Kind: ChangeMemberState, ChannelID: channelID, TopicID: topicID, MemberID: memberID})
+			return nil
+		}
+		h.dirOwners[claim.leaseKey] = dirLease{sessionKey: key, holder: member.Label()}
 	}
 	if reuseMsgID > 0 {
 		placeholder = Message{ID: reuseMsgID, Status: MessageStreaming}
@@ -1371,8 +1399,10 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	ch = h.withSkills(ch)
 	member, _ = ch.MemberByID(member.ID)
 	work.ID = placeholder.ID
-	if includeRoster && topic.ParentMsgID > 0 {
-		if parentMsg, pErr := h.store.GetMessage(topic.ParentMsgID); pErr == nil {
+	if includeRoster && topic.ParentMsgID > 0 && ch.Collaboration.SharedChatEnabled() {
+		var parentMsg Message
+		if pErr := h.store.db.QueryRow(`SELECT id,sender_type,sender_name,substr(text,1,601) FROM channel_messages
+            WHERE id=? AND channel_id=? AND status='done'`+ch.Collaboration.historyFilter(), topic.ParentMsgID, channelID).Scan(&parentMsg.ID, &parentMsg.SenderType, &parentMsg.SenderName, &parentMsg.Text); pErr == nil {
 			sender := strings.TrimSpace(parentMsg.SenderName)
 			if sender == "" && parentMsg.SenderType == SenderUser {
 				sender = "你"
@@ -1405,6 +1435,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		cur.lastEventAt = cur.started
 		cur.injectedRoster = rosterVer
 		cur.injectedMember = member.ConfigVersion
+		cur.sessionEndpoint = endpoint
 		cur.sessionAgent = member.AgentKind
 		cur.rewound = false
 		cur.mcpInjected = true
@@ -1441,6 +1472,9 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		WorktreeBranch:   claim.branch,
 		ReadOnly:         work.ReadOnly,
 	}
+	if !h.IsActiveAttempt(key, attempt) {
+		return nil
+	}
 	if err := h.driver.SendTurn(ctx, req); err != nil {
 		h.FailAttempt(channelID, topicID, memberID, attempt, err.Error())
 	}
@@ -1458,6 +1492,35 @@ func (h *Hub) interruptMember(channelID, topicID, memberID string) {
 		return
 	}
 	h.driver.CancelMember(channelID, topicID, memberID)
+}
+
+func (h *Hub) newTriggerLocked(hop int, msg *Message, reuseMsgID int64) queuedTrigger {
+	h.queueSeq++
+	return queuedTrigger{id: fmt.Sprintf("q%d", h.queueSeq), hop: hop, msg: msg, reuseMsgID: reuseMsgID}
+}
+
+// enqueue returns whether a live driver turn must be interrupted. A lease
+// waiter has no driver turn yet: change its payload without losing its place.
+func (m *memberLive) enqueue(item queuedTrigger, immediate bool) bool {
+	if !immediate {
+		m.queue = append(m.queue, item)
+		return false
+	}
+	if m.waiting != nil {
+		item, *m.waiting = *m.waiting, item
+	}
+	m.queue = append([]queuedTrigger{item}, m.queue...)
+	if m.state == MemberWaitingLock {
+		return false
+	}
+	m.interrupting = true
+	return true
+}
+
+func (h *Hub) runQueued(ctx context.Context, channelID, topicID, memberID string, item queuedTrigger) {
+	if err := h.triggerMemberWithMessage(ctx, channelID, topicID, memberID, item.hop, item.msg, false, item.reuseMsgID); err != nil {
+		h.PostSystemNote(channelID, topicID, "队列消息发送失败："+err.Error())
+	}
 }
 
 // PromoteQueued moves one queued follow-up to the front and, if the member is
@@ -1478,9 +1541,7 @@ func (h *Hub) PromoteQueued(channelID, topicID, memberID, itemID string) {
 			item = q
 			live.queue = append(live.queue[:i], live.queue[i+1:]...)
 			if live.state == MemberRunning || live.state == MemberNeedsInput || live.state == MemberWaitingLock {
-				live.queue = append([]queuedTrigger{item}, live.queue...)
-				live.interrupting = true
-				interrupt = true
+				interrupt = live.enqueue(item, true)
 			} else {
 				runNow = true
 			}
@@ -1493,9 +1554,9 @@ func (h *Hub) PromoteQueued(channelID, topicID, memberID, itemID string) {
 		h.interruptMember(channelID, topicID, memberID)
 	}
 	if runNow {
-		h.triggerMemberWith(context.Background(), channelID, topicID, memberID, item.hop, item.msg, false)
+		h.runQueued(context.Background(), channelID, topicID, memberID, item)
 	}
-	if interrupt || runNow {
+	if item.id != "" {
 		h.notify(channelID, topicID)
 	}
 }
@@ -1850,24 +1911,7 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 	m.lastEventAt = time.Time{}
 	wake := h.releaseWorkspaceLocked(key)
 	adapters := append([]ChannelAdapter(nil), h.adapters...)
-	var nextQueued *queuedTrigger
-	for len(m.queue) > 0 {
-		q := m.queue[0]
-		m.queue = m.queue[1:]
-		if q.hop > 0 && q.msg != nil {
-			source := w.Turn(q.msg.ID)
-			if ch.Collaboration.DisableSharedFiles && fileAction(source.Action) || ch.Collaboration.DisableSharedChat && source.Member == memberID {
-				continue
-			}
-			root := source.Root
-			decisionStopped := ch.Collaboration.DecisionPauseEnabled() && (w.stopped(root) || (root == work.Root && (work.Stop == "待决" || work.Stop == "阻塞")))
-			if paused || topicResolved(ch, topicID) || w.Mode == "direct" || w.Mode == "once" && q.hop > 1 || q.hop > ch.EffectiveMaxAutoHops() || decisionStopped {
-				continue
-			}
-		}
-		nextQueued = &q
-		break
-	}
+	nextQueued := m.nextQueued(ch, topicID, memberID, w, paused, work)
 	h.mu.Unlock()
 	h.finishMu.Unlock()
 	if !interrupted && len(targets) == 0 && len(deferred) == 0 {
@@ -1882,7 +1926,7 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 		_ = adapter.Push(ctx, OutboundEvent{ChannelID: channelID, TopicID: topicID, Message: doneMsg})
 	}
 	if nextQueued != nil {
-		h.triggerMemberWith(ctx, channelID, topicID, memberID, nextQueued.hop, nextQueued.msg, false)
+		h.runQueued(ctx, channelID, topicID, memberID, *nextQueued)
 	}
 	if work.Stop == "上限" {
 		h.PostSystemNote(channelID, topicID, fmt.Sprintf("已达到本频道最大自动接力轮次（%d 轮），本次接力已停止。", ch.EffectiveMaxAutoHops()))
@@ -1899,6 +1943,29 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 	}
 	h.wakeDirWaiters(wake)
 	h.notify(channelID, topicID)
+}
+
+// Recheck autonomous requests on both member and directory queue exits.
+// Manual sends and explicit retries remain available while relay is paused.
+func (m *memberLive) nextQueued(ch Channel, topicID, memberID string, w Workspace, paused bool, completed WorkTurn) *queuedTrigger {
+	mode := ch.RelayMode(w.Mode)
+	for len(m.queue) > 0 {
+		q := m.queue[0]
+		m.queue = m.queue[1:]
+		if q.hop > 0 && q.reuseMsgID == 0 && q.msg != nil {
+			source := w.Turn(q.msg.ID)
+			if ch.Collaboration.DisableSharedFiles && fileAction(source.Action) || ch.Collaboration.DisableSharedChat && source.Member == memberID {
+				continue
+			}
+			root := source.Root
+			decisionStopped := ch.Collaboration.DecisionPauseEnabled() && (w.stopped(root) || (root == completed.Root && (completed.Stop == "待决" || completed.Stop == "阻塞")))
+			if paused || topicResolved(ch, topicID) || mode == "direct" || mode == "once" && q.hop > 1 || q.hop > ch.EffectiveMaxAutoHops() || decisionStopped {
+				continue
+			}
+		}
+		return &q
+	}
+	return nil
 }
 
 // PostSystemNote records something the system decided — a prohibition that
@@ -1976,8 +2043,35 @@ func (h *Hub) failAttempt(channelID, topicID, memberID, attempt, errMsg string, 
 	m.plan = nil
 	m.lastThought = ""
 	m.lastEventAt = time.Time{}
-	markQueuedSkippedLocked(m, m.queue)
-	m.queue = nil
+	var next *queuedTrigger
+	if isQuota {
+		markQueuedSkippedLocked(m, m.queue)
+		m.queue = nil
+	} else {
+		// Stop the failed branch, but every owner follow-up is a separate
+		// request. Leave later requests queued so their text stays isolated.
+		kept := m.queue[:0]
+		for _, q := range m.queue {
+			if q.hop == 0 || q.reuseMsgID != 0 {
+				kept = append(kept, q)
+			} else {
+				markQueuedSkippedLocked(m, []queuedTrigger{q})
+			}
+		}
+		m.queue = kept
+		if len(m.queue) > 0 {
+			// The failed request remains retryable on its own card.
+			if failed.Trigger != 0 {
+				if m.skippedMsgIDs == nil {
+					m.skippedMsgIDs = map[int64]bool{}
+				}
+				m.skippedMsgIDs[failed.Trigger] = true
+			}
+			q := m.queue[0]
+			m.queue = m.queue[1:]
+			next = &q
+		}
+	}
 	m.deferred = nil
 	m.interrupting = false
 	wake := h.releaseWorkspaceLocked(key)
@@ -2006,6 +2100,9 @@ func (h *Hub) failAttempt(channelID, topicID, memberID, attempt, errMsg string, 
 		})
 	}
 	h.wakeDirWaiters(wake)
+	if next != nil {
+		h.runQueued(context.Background(), channelID, topicID, memberID, *next)
+	}
 	if isQuota {
 		ch, chErr := h.store.GetChannel(channelID)
 		topic, topicErr := h.store.GetTopic(topicID)
@@ -2017,7 +2114,7 @@ func (h *Hub) failAttempt(channelID, topicID, memberID, attempt, errMsg string, 
 			ctx := context.Background()
 			h.tryQuotaHandoff(ctx, ch, topic, from, failed, msg, msgID, dir, partial, tools, deferred)
 			for _, q := range queued {
-				h.triggerMemberWith(ctx, channelID, topicID, memberID, q.hop, q.msg, false)
+				h.runQueued(ctx, channelID, topicID, memberID, q)
 			}
 		}
 		h.notify(channelID, "")

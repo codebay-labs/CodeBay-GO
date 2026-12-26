@@ -187,7 +187,7 @@ func TestChannelEditImageOnlyRefreshAndEmptyDisabled(tst *testing.T) {
 	}
 }
 
-func TestChannelMessageFooterPillMatchesNoteBadge(tst *testing.T) {
+func TestChannelMessageFooterKnowledgeAction(tst *testing.T) {
 	a, ch, _, mac := policyTestApp(tst, nil)
 	st := a.channels
 	topic := ch.Topics[0].ID
@@ -200,7 +200,7 @@ func TestChannelMessageFooterPillMatchesNoteBadge(tst *testing.T) {
 		SenderHandle: mac.Handle,
 		SenderKind:   mac.AgentKind,
 		Status:       channels.MessageDone,
-		Text:         "排查结论如下。\n\n[[证据:日志无异常]]",
+		Text:         "日志无异常。",
 	}); err != nil {
 		tst.Fatal(err)
 	}
@@ -223,38 +223,29 @@ func TestChannelMessageFooterPillMatchesNoteBadge(tst *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	noteRect, ok := tt.Find(t("证据 1", "Evidence 1"))
-	if !ok {
-		tst.Fatalf("evidence pill not found; texts=%v", tt.Texts())
+	save, ok := tt.Find(t("保存到群聊知识库", "Save to group knowledge"))
+	if !ok || save.H != 24 {
+		tst.Fatal("missing knowledge action", save, tt.Texts())
 	}
 	quoteRect, qOK := tt.Find(t("引用", "Quote"))
 	copyRect, cOK := tt.Find(t("复制", "Copy"))
 	if !qOK || !cOK {
 		tst.Fatalf("footer icons missing: quote=%v copy=%v texts=%v", qOK, cOK, tt.Texts())
 	}
-	if noteRect.H != 22 {
-		tst.Fatalf("expected evidence pill height 22, got %v", noteRect.H)
-	}
-	if quoteRect.H != 20 || copyRect.H != 20 {
-		tst.Fatalf("expected footer icon height 20 inside 26pt pill, got quote=%v copy=%v", quoteRect, copyRect)
+	if quoteRect.H != 24 || copyRect.H != 24 {
+		tst.Fatalf("expected footer icon height 24, got quote=%v copy=%v", quoteRect, copyRect)
 	}
 	if copyRect.X <= quoteRect.X+quoteRect.W {
-		tst.Fatalf("expected divider gap between footer icons: quote=%v copy=%v", quoteRect, copyRect)
+		tst.Fatalf("expected gap between footer icons: quote=%v copy=%v", quoteRect, copyRect)
 	}
-	noteMidY := noteRect.Y + noteRect.H/2
-	quoteMidY := quoteRect.Y + quoteRect.H/2
-	if d := noteMidY - quoteMidY; d < -1 || d > 1 {
-		tst.Fatalf("footer icons should vertically align with evidence pill: note=%v quote=%v", noteRect, quoteRect)
+	if save.X <= copyRect.X || save.Y != copyRect.Y {
+		tst.Fatal("misaligned knowledge action", save, copyRect)
 	}
-	if quoteRect.X <= noteRect.X+noteRect.W {
-		tst.Fatalf("footer icons should sit to the right of evidence pill: note=%v quote=%v", noteRect, quoteRect)
-	}
-
 	resendRect, rOK := tt.Find(t("重新发送", "Resend"))
 	if !rOK {
 		tst.Fatalf("resend icon button not found; texts=%v", tt.Texts())
 	}
-	if resendRect.H != 20 {
-		tst.Fatalf("expected resend icon height 20 inside 26pt pill, got %v", resendRect)
+	if resendRect.H != 24 {
+		tst.Fatalf("expected resend icon height 24, got %v", resendRect)
 	}
 }

@@ -33,6 +33,10 @@ type MentionRange struct {
 
 // MentionRanges keeps repeated mentions in source order for inline editing.
 func MentionRanges(text string, members []Member, selfHandle string) []MentionRange {
+	return mentionRanges(text, members, selfHandle, false)
+}
+
+func mentionRanges(text string, members []Member, selfHandle string, includeDisabled bool) []MentionRange {
 	if !strings.Contains(text, "@") {
 		return nil
 	}
@@ -56,9 +60,6 @@ func MentionRanges(text string, members []Member, selfHandle string) []MentionRa
 	}
 	cands := make([]candidate, 0, len(members)*2)
 	for idx, m := range members {
-		if !m.Enabled {
-			continue
-		}
 		if selfID != "" && m.ID == selfID {
 			continue
 		}
@@ -82,7 +83,11 @@ func MentionRanges(text string, members []Member, selfHandle string) []MentionRa
 		if len(cands[i].lower) != len(cands[j].lower) {
 			return len(cands[i].lower) > len(cands[j].lower)
 		}
-		return members[cands[i].index].ID < members[cands[j].index].ID
+		a, b := members[cands[i].index], members[cands[j].index]
+		if a.Enabled != b.Enabled {
+			return a.Enabled
+		}
+		return a.ID < b.ID
 	})
 
 	var out []MentionRange
@@ -109,7 +114,11 @@ func MentionRanges(text string, members []Member, selfHandle string) []MentionRa
 			if end == 0 || (end < len(text) && isHandlePart(rune(text[end]))) {
 				continue
 			}
-			out = append(out, MentionRange{Start: i, End: end, MemberIndex: cand.index})
+			// A longer disabled alias still consumes the token. Do not turn
+			// it into a mention of a different member sharing its prefix.
+			if includeDisabled || members[cand.index].Enabled {
+				out = append(out, MentionRange{Start: i, End: end, MemberIndex: cand.index})
+			}
 			i = end - 1
 			break
 		}
@@ -207,6 +216,33 @@ func BuildPrompt(ch Channel, topic Topic, self Member, delta []Message, states m
 	return buildTurnPrompt(ch, topic, self, delta, states, includeRoster, requestTopicMeta, true, "")
 }
 
+const historyMessageRunes = 2000
+
+// Bound only incidental history. Recent messages get first use of the
+// budget, then the selected messages are emitted in publication order.
+func boundedTurnHistory(msgs []Message, work WorkTurn) []Message {
+	remaining := 12000
+	start := len(msgs)
+	for i := len(msgs) - 1; i >= 0; i-- {
+		msg := msgs[i]
+		if msg.ID != work.Trigger && msg.ID != work.Root {
+			if remaining <= 0 {
+				continue
+			}
+			limit := min(remaining, historyMessageRunes)
+			n := utf8.RuneCountInString(msg.Text)
+			if n > limit {
+				msg.Text = string([]rune(msg.Text)[:limit-1]) + "…"
+				n = limit
+			}
+			remaining -= n
+		}
+		start--
+		msgs[start] = msg
+	}
+	return msgs[start:]
+}
+
 func buildTurnPrompt(ch Channel, topic Topic, self Member, delta []Message, states map[string]MemberState, includeRoster, requestTopicMeta, includeRules bool, workspace string) string {
 	var b strings.Builder
 	isLead := ch.LeadMemberID != "" && self.ID == ch.LeadMemberID && ch.Collaboration.Mode != "direct"
@@ -217,7 +253,7 @@ func buildTurnPrompt(ch Channel, topic Topic, self Member, delta []Message, stat
 			fmt.Fprintf(&b, "会话模式: 1v1 私聊 (%s)\n", ch.Name)
 		} else {
 			fmt.Fprintf(&b, "频道: #%s (所属项目: %s)\n", ch.Name, ch.ProjectKey)
-			if topic.Title != "" {
+			if topic.Title != "" && (topic.ParentMsgID == 0 || ch.Collaboration.SharedChatEnabled()) {
 				fmt.Fprintf(&b, "当前话题: [%s] %s\n", formatTopicKind(topic.Kind), topic.Title)
 			}
 			if tdesc := strings.TrimSpace(topic.Description); tdesc != "" {
@@ -395,7 +431,7 @@ func buildTurnPrompt(ch Channel, topic Topic, self Member, delta []Message, stat
 		fmt.Fprintf(&b, "%s:\n%s\n\n", who, text)
 	}
 	if workspace != "" && ch.Collaboration.SharedWorkspaceEnabled() && ch.Collaboration.IncrementalReportEnabled() {
-		fmt.Fprintf(&b, "请以 %s 的身份只处理本轮触发任务，其他消息仅供参考。涉及调查时请按协作协议记录新增证据并用单独一行 [[结论:一句话]] 汇总。", self.Label())
+		fmt.Fprintf(&b, "请以 %s 的身份只处理本轮触发任务，其他消息仅供参考。直接说明结果、验证情况和仍需处理的问题。", self.Label())
 	} else {
 		fmt.Fprintf(&b, "请以 %s 的身份响应本轮任务。", self.Label())
 	}

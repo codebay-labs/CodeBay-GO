@@ -321,12 +321,12 @@ func (s *Service) delete(_ context.Context, raw json.RawMessage) (any, error) {
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
-	if ch, err := s.store.GetChannel(p.ID); err == nil {
-		for _, top := range ch.Topics {
-			s.hub.NotifyTopicDeleted(ch.ID, top.ID)
-		}
+	ch, err := s.store.GetChannel(p.ID)
+	if err != nil {
+		return nil, err
 	}
-	err := s.store.DeleteChannel(p.ID)
+	s.hub.NotifyChannelDeleted(ch)
+	err = s.store.DeleteChannel(p.ID)
 	if err == nil {
 		s.emitMeta(p.ID, "")
 	}
@@ -430,8 +430,15 @@ func (s *Service) memberDelete(_ context.Context, raw json.RawMessage) (any, err
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
-	s.hub.NotifyMemberEndpointChanged(p.ChannelID, p.MemberID)
-	chID, err := s.store.DeleteMember(p.MemberID)
+	m, err := s.store.GetMember(p.MemberID)
+	if err != nil {
+		return nil, err
+	}
+	if p.ChannelID != "" && p.ChannelID != m.ChannelID {
+		return nil, channels.ErrNotFound
+	}
+	s.hub.NotifyMemberEndpointChanged(m.ChannelID, m.ID)
+	chID, err := s.store.DeleteMember(m.ID)
 	if err == nil {
 		s.emitMeta(chID, "")
 	}

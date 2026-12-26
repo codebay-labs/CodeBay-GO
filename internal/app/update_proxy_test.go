@@ -103,7 +103,7 @@ func TestSettingsGeneralUpdatesSection(t *testing.T) {
 		}
 	}
 
-	st.Scroll(ui.Point{X: 500, Y: 450}, 0, 300)
+	st.Scroll(ui.Point{X: 500, Y: 450}, 0, 480)
 	st.Frame()
 	if err := st.Click("立即检查"); err != nil {
 		t.Fatal(err)

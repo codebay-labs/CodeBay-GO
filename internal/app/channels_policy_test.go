@@ -285,7 +285,11 @@ func TestPolicyEditorRequiresAReason(tst *testing.T) {
 	if tt.HasText("共享 VM") {
 		tst.Fatal("rule details must start collapsed")
 	}
-	if err := tt.Click(t("执行规则", "Execution rules")); err != nil {
+	if err := tt.Click(t("群聊设置", "Group settings")); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click(t("飞书与规则", "Feishu & rules")); err != nil {
 		tst.Fatal(err)
 	}
 	tt.Frame()

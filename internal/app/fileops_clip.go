@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -98,35 +99,34 @@ func (a *App) copyEntryFile(project projects.Project, rel string) {
 	}()
 }
 
-// downloadEntry saves one file to a place the user picks: a local file is
-// copied by the dialog itself, a remote one is fetched straight to the target.
+// downloadEntry saves one file to a place the user picks. Always pass an
+// absolute DefaultPath and nil Parent so macOS presents a modal save panel
+// instead of hanging SavePanelService on a relative "." directory URL.
 func (a *App) downloadEntry(project projects.Project, rel string) {
 	a.status = t("正在下载…", "Downloading…")
 	go func() {
-		if project.Remote == "" {
-			local := filepath.Join(project.Path, filepath.FromSlash(rel))
-			saved, err := mygo.Dialog.SaveCopy(local, filepath.Base(rel))
-			a.post(func() {
-				if err != nil {
-					a.dockFinish(t("下载失败：", "Could not download it: ")+err.Error(), true)
-					return
-				}
-				if saved != "" {
-					a.dockFinish(t("已保存到 ", "Saved to ")+saved, false)
-				}
-			})
-			return
-		}
 		saved, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
-			Parent:      a.win,
-			Title:       t("另存为", "Save As"),
-			DefaultPath: filepath.Base(rel),
-			ButtonLabel: t("保存", "Save"),
+			Title:             t("另存为", "Save As"),
+			DefaultPath:       defaultSavePath(filepath.Base(rel)),
+			ButtonLabel:       t("保存", "Save"),
+			CreateDirectories: true,
 		})
 		if err != nil || saved == "" {
 			if err != nil {
 				a.post(func() { a.dockFinish(t("下载失败：", "Could not download it: ")+err.Error(), true) })
 			}
+			return
+		}
+		if project.Remote == "" {
+			local := filepath.Join(project.Path, filepath.FromSlash(rel))
+			err = copyLocalFile(local, saved)
+			a.post(func() {
+				if err != nil {
+					a.dockFinish(t("下载失败：", "Could not download it: ")+err.Error(), true)
+					return
+				}
+				a.dockFinish(t("已保存到 ", "Saved to ")+saved, false)
+			})
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -140,6 +140,27 @@ func (a *App) downloadEntry(project projects.Project, rel string) {
 			a.dockFinish(t("已保存到 ", "Saved to ")+saved, false)
 		})
 	}()
+}
+
+func copyLocalFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
 }
 
 // openEntryExternal hands one file to the OS default app; a remote file is

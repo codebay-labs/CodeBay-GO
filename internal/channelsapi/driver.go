@@ -93,6 +93,7 @@ type LocalAgentRunner interface {
 }
 
 type daemonSession struct {
+	remote         string
 	cwd            string
 	billionContext bool
 	started        bool
@@ -156,6 +157,7 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 		}
 		cwdChanged := s.cwd != "" && strings.TrimRight(s.cwd, "/") != strings.TrimRight(effectiveCwd, "/")
 		biliChanged := s.started && s.billionContext != req.Member.BillionContext
+		s.remote = req.Member.Remote
 		s.attempt = req.Attempt
 		s.cwd = effectiveCwd
 		s.started = true
@@ -188,6 +190,7 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 	}
 	cwdChanged := s.cwd != "" && filepath.Clean(s.cwd) != filepath.Clean(effectiveCwd)
 	biliChanged := s.started && s.billionContext != req.Member.BillionContext
+	s.remote = ""
 	s.attempt = req.Attempt
 	d.mu.Unlock()
 
@@ -289,15 +292,33 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 	return agents.StartOwnedChannel(startParams)
 }
 
+// A member can be moved or deleted while the previous host is still
+// executing. Address the host that accepted this session.
+func (d *daemonDriver) sessionHost(channelID, memberID, key string, closing bool) string {
+	d.mu.Lock()
+	sess := d.sess[key]
+	if closing {
+		delete(d.sess, key)
+	}
+	if sess != nil && sess.attempt != "" {
+		remote := sess.remote
+		d.mu.Unlock()
+		return remote
+	}
+	d.mu.Unlock()
+	if m, err := d.svc.store.GetMember(memberID); err == nil && m.ChannelID == channelID {
+		return m.Remote
+	}
+	return ""
+}
+
 func (d *daemonDriver) CancelMember(channelID, topicID, memberID string) {
 	key := channels.SessionKey(channelID, topicID, memberID)
-	if ch, err := d.svc.store.GetChannel(channelID); err == nil {
-		if m, ok := ch.MemberByID(memberID); ok && strings.TrimSpace(m.Remote) != "" {
-			if rb := d.getRemote(); rb != nil {
-				rb.CancelMember(m.Remote, key)
-			}
-			return
+	if remote := d.sessionHost(channelID, memberID, key, false); remote != "" {
+		if rb := d.getRemote(); rb != nil {
+			rb.CancelMember(remote, key)
 		}
+		return
 	}
 	if d.svc.agents != nil {
 		_ = d.callJSON(context.Background(), d.svc.agents.Cancel, map[string]any{"id": key})
@@ -306,16 +327,11 @@ func (d *daemonDriver) CancelMember(channelID, topicID, memberID string) {
 
 func (d *daemonDriver) CloseMember(channelID, topicID, memberID string) {
 	key := channels.SessionKey(channelID, topicID, memberID)
-	d.mu.Lock()
-	delete(d.sess, key)
-	d.mu.Unlock()
-	if ch, err := d.svc.store.GetChannel(channelID); err == nil {
-		if m, ok := ch.MemberByID(memberID); ok && strings.TrimSpace(m.Remote) != "" {
-			if rb := d.getRemote(); rb != nil {
-				rb.CloseMember(m.Remote, key)
-			}
-			return
+	if remote := d.sessionHost(channelID, memberID, key, true); remote != "" {
+		if rb := d.getRemote(); rb != nil {
+			rb.CloseMember(remote, key)
 		}
+		return
 	}
 	if d.svc.agents != nil {
 		_ = d.callJSON(context.Background(), d.svc.agents.Close, map[string]any{"id": key})

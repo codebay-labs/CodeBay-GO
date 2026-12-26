@@ -120,6 +120,11 @@ func TestHubResendQueuedPicturesUsesOriginalSource(t *testing.T) {
 		t.Fatal("queued request lost images")
 	}
 	h.OnTurnError(ch.ID, top.ID, m.ID, "timeout")
+	later, ok := drv.pop()
+	if !ok || !strings.Contains(later.Prompt, "later request") || len(later.Images) != 0 {
+		t.Fatal("the independent follow-up must run without replaying failed attachments")
+	}
+	h.OnTurnDone(ctx, ch.ID, top.ID, m.ID, "later answer")
 	if err := h.ResendMessage(ctx, ch.ID, top.ID, queued.MessageID); err != nil {
 		t.Fatal(err)
 	}

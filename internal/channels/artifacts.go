@@ -115,7 +115,6 @@ func (s *Store) postShared(topic string, m Member, r WorkTurn, body string, file
 		}
 		body = fmt.Sprintf("E%d v%d · %s · %d B %s", file.ID, file.Version, file.Name, file.Size, file.Description)
 		msg.Text = body
-		r.Notes = []Note{{Kind: "证据", Text: body}}
 	}
 	for i := range r.Notes {
 		r.Notes[i].Source = msg.ID

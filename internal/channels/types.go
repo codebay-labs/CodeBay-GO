@@ -201,6 +201,7 @@ type TopicWorktree struct {
 	TopicID      string    `json:"topic_id"`
 	MemberID     string    `json:"member_id"`
 	Remote       string    `json:"remote,omitempty"`
+	BaseDir      string    `json:"base_dir,omitempty"`
 	RepoRoot     string    `json:"repo_root"`
 	WorktreePath string    `json:"worktree_path"`
 	Branch       string    `json:"branch"`

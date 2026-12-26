@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -36,15 +37,24 @@ type channelDockState struct {
 	workOpen          bool
 	workTab           int
 	workScroll        [3]*ui.ScrollState
-	workNoteFilter    string
-	workNotesAll      bool
 	workRelationsAll  bool
-	workGoalOpen      bool
+	workDetailRoot    int64
 	work              channels.Workspace
 	artifacts         []channels.Artifact
 	worktrees         []channels.TopicWorktree
 	knowledgeOpen     bool
 	query, result     string
+	previewOpen       bool
+	previewTopic      string
+	previewArtifact   channels.Artifact
+	previewText       string
+	previewTruncated  bool
+	previewImageSrc   ui.ImageSource
+	previewImageRaw   []byte
+	previewImageW     int
+	previewImageH     int
+	previewBinary     bool
+	previewErr        string
 }
 
 func (a *App) channelsDock() {
@@ -181,12 +191,12 @@ func (a *App) channelsDockMainSections() {
 		return
 	}
 	st := &a.channels.dock
-	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 		// Keep the roster menu mounted while background updates refresh adjacent controls.
 		ui.DynamicOn(a.channelUIRev.Get, func(uint64) { a.channelDockTopic(ch, top) })
-		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(7), s.Align(s.Center)).Children(func() {
-				ui.Text(t("群聊成员", "Members")).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Text(t("群聊成员", "Members")).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.SingleLine(true))
 				enabledCount := 0
 				for _, m := range ch.Members {
 					if m.Enabled {
@@ -199,44 +209,257 @@ func (a *App) channelsDockMainSections() {
 				a.channelDockAdd(t("添加成员", "Add member"), func() { a.openAddMemberModal(ch.ID) })
 			})
 			ui.DynamicOn(a.channelUIRev.Get, func(uint64) {
-				a.channelLeadSwitcher(ch)
-				if len(ch.Members) == 0 {
-					ui.Text(t("添加成员后，群聊内的所有话题都能使用。", "Members are shared across all topics in this group.")).Style(s.FontSize(metaFont), s.TextColor(p.Muted))
-				}
-				a.channelRoster(ch, top)
+				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					a.channelLeadSwitcher(ch)
+					if len(ch.Members) == 0 {
+						ui.Text(t("添加成员后，群聊内的所有话题都能使用。", "Members are shared across all topics in this group.")).Style(s.FontSize(metaFont), s.TextColor(p.Muted))
+					}
+					a.channelRoster(ch, top)
+				})
 			})
+		})
+		ui.DynamicOn(a.channelUIRev.Get, func(uint64) {
+			a.channelDockOverviewSections(ch, top)
 		})
 		a.channelDockDivider()
 		ui.DynamicOn(a.channelUIRev.Get, func(uint64) {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-				hops := ch.EffectiveMaxAutoHops()
-				summary := fmt.Sprintf(t("%s · %d 轮", "%s · %d hops"), channelModeLabel(ch.Collaboration.Mode), hops)
-				if a.resolvedDockWidth() < 300 || ch.Collaboration.Mode == "direct" || ch.Collaboration.Mode == "once" {
-					summary = channelModeLabel(ch.Collaboration.Mode)
-				}
-				a.channelTopicLink("settings-2", t("群聊协作", "Collaboration"), summary, t("群聊协作", "Collaboration"),
-					t("管理基础信息、协作模式、隔离策略与群聊约定", "Manage general info, collaboration mode, isolation and instructions"),
-					func() { a.openEditChannelModalTab(ch, 0) })
-				routeSummary := fmt.Sprintf(t("%d 类", "%d routes"), len(ch.Collaboration.EffectiveRoutes()))
-				if ch.Collaboration.Mode == "direct" {
-					routeSummary = t("已跳过", "Skipped")
-				}
-				a.channelTopicLink("workflow", t("任务分派", "Task routing"), routeSummary, t("任务分派", "Task routing"),
-					t("配置任务类型、匹配关键词与默认负责人", "Configure task types, keywords and default owners"),
-					func() { a.openEditChannelModalTab(ch, 1) })
-				feishuSummary := a.feishuChannelSummary(ch.ID)
-				a.channelTopicLink("bell", t("飞书同步", "Feishu sync"), feishuSummary, t("飞书同步", "Feishu sync"),
-					t("绑定飞书会话并管理通知与权限", "Link a Feishu chat and manage notifications and permissions"),
-					func() { a.openEditChannelModalTab(ch, 3) })
-				a.channelTopicLink("shield-check", t("执行规则", "Execution rules"), fmt.Sprintf(t("%d 条", "%d rules"), len(ch.Policies)), t("执行规则", "Execution rules"),
-					t("管理各主机的硬禁令与自动改派规则", "Manage host prohibitions and automatic reroute rules"),
-					func() { a.openEditChannelModalTab(ch, 3) })
-				a.channelDockDivider()
-				a.channelDisclosure("sparkles", t("群聊知识库", "Group knowledge"), fmt.Sprintf(t("%d 条", "%d items"), ch.KnowledgeCount), &st.knowledgeOpen)
+			// Group knowledge (unified bold section title + count + expandable list).
+			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				knRow := ui.Row().Key("ch-dock:sparkles").Style(s.Width(s.Fill), s.Height(24), s.Padding(0), s.Gap(6), s.Radius(6), s.Align(s.Center)).
+					Label(t("群聊知识库", "Group knowledge")).
+					Tooltip(t("查看或管理本群聊沉淀的知识条目", "View or manage group knowledge entries"))
+				knRow.Style(s.Hover(s.Background(p.Hover)))
+				knRow.Children(func() {
+					ui.Text(t("群聊知识库", "Group knowledge")).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.SingleLine(true))
+					ui.Text(fmt.Sprintf(t("%d 条", "%d items"), ch.KnowledgeCount)).Style(s.FontSize(12), s.TextColor(p.Muted), s.SingleLine(true))
+					ui.Spacer()
+					chevron := "chevron-right"
+					if st.knowledgeOpen {
+						chevron = "chevron-down"
+					}
+					ui.Row().Style(s.Height(24), s.Padding(0, 4), s.Align(s.Center)).Children(func() {
+						ui.Icon(Chrome(chevron)).Style(s.Width(12), s.Height(12), s.TextColor(p.Muted), s.NoShrink(true))
+					})
+				})
+				knRow.OnClick(func() {
+					st.knowledgeOpen = !st.knowledgeOpen
+					a.notifyChannelsUI()
+				})
 				if st.knowledgeOpen {
 					a.channelKnowledgeSection(ch)
 				}
 			})
+		})
+		a.channelDockDivider()
+		ui.DynamicOn(a.channelUIRev.Get, func(uint64) {
+			// 4-in-1 merged Group Settings section matching the unified title + card hierarchy.
+			var parts []string
+			parts = append(parts, channelModeLabel(ch.Collaboration.Mode))
+			if ch.Collaboration.Mode != "direct" {
+				parts = append(parts, fmt.Sprintf(t("%d 类分派", "%d routes"), len(ch.Collaboration.EffectiveRoutes())))
+			}
+			if len(ch.Policies) > 0 {
+				parts = append(parts, fmt.Sprintf(t("%d 条规则", "%d rules"), len(ch.Policies)))
+			}
+			if fs := a.feishuChannelSummary(ch.ID); fs != "" {
+				parts = append(parts, fs)
+			}
+			settingsSummary := strings.Join(parts, " · ")
+			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				a.channelDockSectionHeader(t("群聊设置", "Group settings"), "", t("配置", "Configure"), t("打开群聊设置", "Open group settings"),
+					t("管理群聊协作、任务分派、飞书同步与执行规则", "Manage collaboration, task routing, Feishu sync and execution rules"), nil, func() {
+						a.openEditChannelModalTab(ch, 0)
+					})
+				settingsBtn := ui.Row().Key("ch-dock-group-settings").
+					Style(s.Width(s.Fill), s.Padding(8, 9), s.Radius(8), s.Background(p.DrawerWell), s.Gap(6), s.Align(s.Center)).
+					Label(t("群聊设置", "Group settings")).
+					Tooltip(t("管理群聊协作、任务分派、飞书同步与执行规则", "Manage collaboration, task routing, Feishu sync and execution rules"))
+				settingsBtn.Style(s.Hover(s.Background(p.Hover)))
+				settingsBtn.Children(func() {
+					ui.Icon(Chrome("settings-2")).Style(s.Width(13), s.Height(13), s.TextColor(p.Muted), s.NoShrink(true))
+					ui.Text(settingsSummary).Style(s.FontSize(11.5), s.TextColor(p.Muted), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+					ui.Icon(Chrome("chevron-right")).Style(s.Width(12), s.Height(12), s.TextColor(p.Muted), s.NoShrink(true))
+				})
+				settingsBtn.OnClick(func() {
+					a.openEditChannelModalTab(ch, 0)
+				})
+			})
+		})
+	})
+}
+
+func (a *App) channelDockSectionHeader(title, count, actionLabel, a11yLabel, tip string, dotColor *s.Color, onAction func()) {
+	p := a.channelDockPalette()
+	ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Gap(6), s.Align(s.Center)).Children(func() {
+		if dotColor != nil {
+			ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Background(*dotColor))
+		}
+		ui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.SingleLine(true))
+		if count != "" {
+			if dotColor != nil {
+				ui.Row().Style(s.Height(18), s.Padding(0, 6), s.Radius(9), s.Align(s.Center), s.Background(hexaAlpha(*dotColor, 0.14))).Children(func() {
+					ui.Text(count).Style(s.FontSize(badgeFont), s.FontWeight(600), s.TextColor(*dotColor), s.SingleLine(true))
+				})
+			} else {
+				ui.Text(count).Style(s.FontSize(12), s.TextColor(p.Muted), s.SingleLine(true))
+			}
+		}
+		ui.Spacer()
+		if onAction != nil {
+			btn := ui.Row().Style(s.Height(24), s.Padding(0, 4), s.Gap(2), s.Radius(6), s.Align(s.Center)).
+				Label(a11yLabel).Tooltip(tip)
+			btn.Style(s.Hover(s.Background(p.Hover)))
+			btn.Children(func() {
+				if actionLabel != "" {
+					ui.Text(actionLabel).Style(s.FontSize(11.5), s.TextColor(p.Muted), s.SingleLine(true))
+				}
+				ui.Icon(Chrome("chevron-right")).Style(s.Width(12), s.Height(12), s.TextColor(p.Muted), s.NoShrink(true))
+			})
+			btn.OnClick(onAction)
+		}
+	})
+}
+
+// channelDockOverviewSections surfaces pending user decisions/blockers,
+// current tasks, and shared files directly on the main right dock with the
+// same title + list hierarchy and uniform 12px section spacing as Members.
+func (a *App) channelDockOverviewSections(ch channels.Channel, top channels.Topic) {
+	p := a.channelDockPalette()
+	st := &a.channels.dock
+	open := func(tab int) {
+		st.topicID = top.ID
+		st.workTab = tab
+		st.workOpen = true
+		a.loadTopicWork(top.ID)
+	}
+	var rels []channels.TaskRelation
+	var pending []channels.Note
+	var files []channels.Artifact
+	if st.topicID == top.ID {
+		rels = st.work.TaskRelations()
+		pending = workspacePendingNotes(st.work)
+		files = st.artifacts
+	}
+	priority := func(status string) int {
+		switch status {
+		case "待决", "阻塞", "失败":
+			return 0
+		case "执行中", "进行中", "等待响应":
+			return 1
+		default:
+			return 2
+		}
+	}
+	sort.SliceStable(rels, func(i, j int) bool { return priority(rels[i].Status) < priority(rels[j].Status) })
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+		// 1. Needs your input (shown directly when unresolved decisions/blockers exist).
+		if len(pending) > 0 {
+			a.channelDockDivider()
+			amber := p.Amber
+			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				a.channelDockSectionHeader(t("需要你处理", "Needs your input"), fmt.Sprint(len(pending)), "", "", "", &amber, nil)
+				shown := min(len(pending), 3)
+				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					for i := 0; i < shown; i++ {
+						note := pending[i]
+						ui.Column().Key(fmt.Sprintf("dock-pending:%d:%d", note.Source, i)).
+							Style(s.Width(s.Fill), s.Padding(8, 10), s.Gap(5), s.Radius(8), s.Background(hexaAlpha(p.Amber, 0.08)), s.BorderWidth(1), s.BorderColor(hexaAlpha(p.Amber, 0.22))).
+							Children(func() {
+								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5)).Children(func() {
+									a.workKindBadge(workLabel(note.Kind), p.Amber)
+									a.workRefJumpTag(fmt.Sprintf("dock-pending-src:%d:%d", note.Source, i), top.ID, note.Source)
+									ui.Spacer()
+									a.workGhostAction(fmt.Sprintf("dock-pending-done:%d:%d", note.Source, i), "check", t("已处理", "Done"),
+										t("仅标记已处理，不会授权或启动任务", "Marks handled without authorizing work"), true, func() {
+											if err := a.channels.store.CloseNote(top.ID, note); err != nil {
+												a.err = err.Error()
+											} else {
+												a.loadTopicWork(top.ID)
+											}
+										})
+								})
+								ui.Text(note.Text).Style(s.Width(s.Fill), s.FontSize(11), s.TextColor(p.Ink), s.MaxLines(2), s.Ellipsis("…")).Tooltip(note.Text)
+							})
+					}
+				})
+			})
+		}
+
+		// 2. Current tasks (inline preview up to 3 rows).
+		a.channelDockDivider()
+		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+			taskCount := ""
+			if len(rels) > 0 {
+				taskCount = fmt.Sprint(len(rels))
+			}
+			if running := a.channelTopicRunningCount(ch.ID, top.ID); running > 0 {
+				taskCount = fmt.Sprintf(t("%d 执行中", "%d running"), running)
+			}
+			taskAction := t("全部", "All")
+			if len(rels) == 0 {
+				taskAction = t("打开", "Open")
+			}
+			a.channelDockSectionHeader(t("当前任务", "Current tasks"), taskCount, taskAction, t("当前任务", "Current tasks"),
+				t("查看负责人、阻塞和验收结果", "See owners, blockers and verification"), nil, func() { open(0) })
+			if len(rels) > 0 {
+				shown := min(len(rels), 3)
+				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					for i := 0; i < shown; i++ {
+						rel := rels[i]
+						taskText := cleanChannelPreviewText(rel.Task)
+						tint := taskRelationStatusColor(rel.Status, p)
+						row := ui.Row().Key(fmt.Sprintf("dock-task:%d", rel.RootID)).
+							Style(s.Width(s.Fill), s.Padding(7, 9), s.Gap(6), s.Radius(8), s.Background(p.DrawerWell), s.Align(s.Center)).
+							Label(t("查看任务：", "Open task: ") + taskText).Tooltip(taskText)
+						row.Style(s.Hover(s.Background(p.Hover)))
+						row.Children(func() {
+							ui.Text(taskText).Style(s.FontSize(11.5), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+							a.workKindBadge(workLabel(rel.Status), tint)
+						})
+						row.OnClick(func() {
+							st.workDetailRoot = rel.RootID
+							open(0)
+						})
+					}
+				})
+			}
+		})
+
+		// 3. Shared files (inline preview up to 3 items).
+		a.channelDockDivider()
+		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+			fileCount := ""
+			fileAction := t("上传", "Share")
+			if len(files) > 0 {
+				fileCount = fmt.Sprint(len(files))
+				fileAction = t("全部", "All")
+			}
+			a.channelDockSectionHeader(t("共享文件", "Shared files"), fileCount, fileAction, t("共享文件", "Shared files"),
+				t("查看文件与补丁", "View files and patches"), nil, func() { open(1) })
+			if len(files) > 0 {
+				shown := min(len(files), 3)
+				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					for i := 0; i < shown; i++ {
+						file := files[i]
+						pillText := t("文件", "File")
+						pillTint := p.Brand
+						if file.Kind == "patch" {
+							pillText = t("补丁", "Patch")
+							pillTint = p.Amber
+						}
+						row := ui.Row().Key(fmt.Sprintf("dock-file:%d", file.Message)).
+							Style(s.Width(s.Fill), s.Padding(6, 9), s.Gap(6), s.Radius(8), s.Background(p.DrawerWell), s.Align(s.Center)).
+							Label(file.Name).Tooltip(t("点击预览：", "Click to preview: ") + file.Name)
+						row.Style(s.Hover(s.Background(p.Hover)))
+						row.Children(func() {
+							ui.Text(file.Name).Style(s.FontSize(11.5), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+							a.workKindBadge(pillText, pillTint)
+						})
+						row.OnClick(func() { a.openArtifactPreview(top.ID, file) })
+					}
+				})
+			}
 		})
 	})
 }
@@ -252,9 +475,10 @@ func (a *App) channelWorkspaceDock(topicID string) {
 		a.dockCloseButton()
 	})
 	type contentKey struct {
-		rev                             uint64
-		filter, result                  string
-		notes, relations, goal, compact bool
+		rev                uint64
+		result             string
+		relations, compact bool
+		detail             int64
 	}
 	watchUI(func() int { return d.workTab }, func(tab int) {
 		ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Gap(0)).Children(func() {
@@ -266,7 +490,7 @@ func (a *App) channelWorkspaceDock(topicID string) {
 		}
 		ui.ScrollView().Key(fmt.Sprintf("ch-dock-work:%s:%d", topicID, tab)).TrackScroll(d.workScroll[tab]).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(12, 14, 14, 14), s.Gap(12)).Children(func() {
 			channelRegion(a, func() contentKey {
-				return contentKey{a.channels.revision, d.workNoteFilter, d.result, d.workNotesAll, d.workRelationsAll, d.workGoalOpen, a.resolvedDockWidth() < 300}
+				return contentKey{a.channels.revision, d.result, d.workRelationsAll, a.resolvedDockWidth() < 300, d.workDetailRoot}
 			}, func() {
 				if _, top, ok := a.activeTopic(); ok && top.ID == topicID {
 					a.channelWorkspace(top)
@@ -445,15 +669,6 @@ func (a *App) channelDockTopic(ch channels.Channel, top channels.Topic) {
 		a.channelDockDivider()
 		ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 			a.topicVerifyRow(ch, top)
-			workspace := t("话题工作区", "Topic workspace")
-			summary := t("摘要 · 关系 · 上下文", "Summary · Tasks · Context")
-			if a.resolvedDockWidth() < 300 {
-				summary = ""
-			}
-			a.channelTopicLink("panels-top-left", workspace, summary, workspace, t("查看当前话题的自动摘要、任务关系、上下文管理与共享文件", "Open summary, task relations, context and shared files"), func() {
-				a.channels.dock.workOpen = true
-				a.loadTopicWork(top.ID)
-			})
 		})
 	})
 }
@@ -1355,7 +1570,7 @@ func (a *App) channelKnowledgeSection(ch channels.Channel) {
 	reload := func() { a.refreshChannelsCache(ch.ID, a.channels.activeTopicID) }
 	ui.Column().Key("ch-knowledge-sec").Style(s.Width(s.Fill), s.Gap(6), s.Padding(6, 8), s.Radius(8), s.Background(p.DrawerWell)).Children(func() {
 		if len(items) == 0 {
-			ui.Text(t("暂无知识条目。点击消息下方的「结论」「事实」或「证据」，再点卡片中的「沉淀」即可添加。", "No entries yet. Open a conclusion, fact or piece of evidence below a message and click Promote.")).
+			ui.Text(t("点击消息下方的「保存到群聊知识库」，让其他话题复用这条消息。", "Choose Save to group knowledge below a message to reuse it in other topics.")).
 				Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.Width(s.Fill), s.MaxLines(4))
 			return
 		}
@@ -1364,6 +1579,9 @@ func (a *App) channelKnowledgeSection(ch channels.Channel) {
 			ui.Column().Key("ch-kn:"+item.ID).Style(s.Width(s.Fill), s.Gap(4), s.Padding(7, 8), s.Radius(7), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Hairline)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5)).Children(func() {
 					label := item.Kind.Label()
+					if item.SourceMsgID > 0 {
+						label = fmt.Sprintf(t("消息 #%d", "Message #%d"), item.SourceMsgID)
+					}
 					if item.Pinned {
 						label = t("置顶·", "Pinned·") + label
 					}

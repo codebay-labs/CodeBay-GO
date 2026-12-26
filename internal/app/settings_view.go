@@ -340,6 +340,10 @@ func (a *App) persistSettings(patch map[string]any, writeErr *string) {
 	if _, touched := patch["editor"]; touched {
 		a.retryReaderLSP()
 	}
+	if _, touched := patch["channelFooterStyle"]; touched {
+		a.syncChannelTimeline()
+		a.notifyChannelsUI()
+	}
 	a.applyLanguage()
 	a.applyUpdateProxy()
 	if appearance, ok := doc.Values["appearance"].(string); ok {

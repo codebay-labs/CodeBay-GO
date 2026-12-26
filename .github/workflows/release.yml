@@ -1,7 +1,7 @@
 # Tag-triggered release: prepare the bundled linux daemon once on Ubuntu, then
-# run tests and build macOS arm64 + Windows amd64 in parallel on a single macOS
-# runner (avoiding duplicate macos-latest contention with ci.yml), upload both
-# signed builds to the draft GitHub release, and publish it.
+# run tests and cross-build macOS arm64 (on macos-26-intel to avoid
+# macos-latest / macos-26-arm64 capacity queue timeouts) and Windows amd64 in
+# parallel, upload both signed builds to the draft GitHub release, and publish it.
 #
 #   1. bump "version" in mygo.json and add a "## <version>" section to CHANGELOG.md
 #   2. git tag v<version> && git push origin v<version>
@@ -63,9 +63,12 @@ jobs:
               --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
           fi
 
+  # GitHub-hosted macos-latest (macos-26-arm64) frequently times out after 15m
+  # waiting for runner capacity; macos-26-intel runs the macOS test suite and
+  # cross-compiles pure-Go darwin/arm64 (CGO_ENABLED=0) via mygo build.
   macos:
     name: macOS arm64
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     needs: prepare
     timeout-minutes: 45
     steps:

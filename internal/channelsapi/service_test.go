@@ -145,8 +145,8 @@ func TestDaemonHostedRelayDirectMCPAndSnapshot(t *testing.T) {
 
 	// Direct in-process MCP call succeeds without any window Router.
 	res := svc.hub.ChannelTool("", channelmcp.Ticket{ID: r1.SessionKey, Turn: r1.MessageID}, channelmcp.Call{
-		Name: "workspace_add_evidence",
-		Args: channelmcp.Args{Text: "daemon-direct-mcp-evidence"},
+		Name: "member_dispatch",
+		Args: channelmcp.Args{Mode: "notify", Target: qa.Handle, Text: "daemon-direct-mcp-update"},
 	})
 	if res.Error != "" {
 		t.Fatalf("direct MCP call failed: %s", res.Error)
@@ -158,8 +158,8 @@ func TestDaemonHostedRelayDirectMCPAndSnapshot(t *testing.T) {
 	if !ok || r2.Member.ID != qa.ID {
 		t.Fatalf("expected qa relay turn, got ok=%v req=%+v", ok, r2)
 	}
-	if !strings.Contains(r2.Prompt, "daemon-direct-mcp-evidence") {
-		t.Fatalf("qa prompt missing MCP evidence: %s", r2.Prompt)
+	if !strings.Contains(r2.Prompt, "daemon-direct-mcp-update") {
+		t.Fatalf("qa prompt missing MCP update: %s", r2.Prompt)
 	}
 
 	evMu.Lock()

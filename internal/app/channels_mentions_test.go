@@ -206,3 +206,34 @@ func TestChannelInlineMentions(t *testing.T) {
 		t.Fatalf("command = %q", got)
 	}
 }
+
+func TestChannelDisabledMentionKeepsDraft(tst *testing.T) {
+	a := &App{}
+	a.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
+	defer a.closeChannels()
+	st := a.channels
+	d := &stubChannelDriver{}
+	st.hub = channels.NewHub(st.store, d, nil)
+	ch, err := st.store.CreateChannel(channels.Channel{ProjectKey: "p", Name: "test"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	for _, name := range []string{"开发", "开发主力"} {
+		m, err := st.store.AddMember(channels.Member{ChannelID: ch.ID, Handle: name, AgentKind: "codex", WorkDir: "/repo", Enabled: true})
+		if err != nil {
+			tst.Fatal(err)
+		}
+		if name == "开发主力" {
+			if err := st.store.SetMemberEnabled(ch.ID, m.ID, false); err != nil {
+				tst.Fatal(err)
+			}
+		}
+	}
+	top := ch.Topics[0]
+	draft := st.draftPtr(top.ID)
+	*draft = "请@开发主力 处理"
+	a.sendChannelDraft(ch.ID, top.ID)
+	if len(d.turns) != 0 || *draft != "请@开发主力 处理" || a.err == "" {
+		tst.Fatalf("turns=%d draft=%q err=%q", len(d.turns), *draft, a.err)
+	}
+}

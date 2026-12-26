@@ -112,17 +112,20 @@ func channelRowMatches(ch channels.Channel, row channelDisplayRow, q string) (ma
 	m, only := channelMessageMatches(ch, row.msg, q)
 	textHit := m && !only
 	toolHit := m && only
-	for _, n := range row.extraNotes {
-		if strings.Contains(strings.ToLower(n.Kind), q) ||
-			strings.Contains(strings.ToLower(n.Text), q) {
-			textHit = true
-			break
-		}
-	}
 	for _, p := range row.extraPosts {
 		pm, pOnly := channelMessageMatches(ch, p, q)
 		if pm {
 			if pOnly {
+				toolHit = true
+			} else {
+				textHit = true
+			}
+		}
+	}
+	for _, f := range row.extraFiles {
+		fm, fOnly := channelMessageMatches(ch, f, q)
+		if fm {
+			if fOnly {
 				toolHit = true
 			} else {
 				textHit = true

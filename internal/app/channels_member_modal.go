@@ -1418,7 +1418,7 @@ func (a *App) memberModalDutiesCard(st *channelsState) {
 			})
 			for _, cap := range []string{
 				t("共享聊天记录", "Shared chat history"),
-				t("共享事实与证据", "Shared facts and evidence"),
+				t("共享任务状态", "Shared task status"),
 				t("跨机器文件交换", "Cross-machine file exchange"),
 				t("成员发现与任务分派", "Member discovery and task dispatch"),
 				t("重复任务检测", "Duplicate task detection"),

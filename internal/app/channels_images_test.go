@@ -224,6 +224,10 @@ func TestChannelCopySentMessage(tst *testing.T) {
 	if got := tt.Clipboard(); got != body {
 		tst.Fatalf("clipboard = %q, want %q", got, body)
 	}
+	tt.Frame()
+	if !tt.HasText(t("消息已复制", "Message copied")) {
+		tst.Fatalf("missing copy toast: %v", tt.Texts())
+	}
 	if err := tt.Click(t("引用", "Quote")); err != nil {
 		tst.Fatal(err)
 	}

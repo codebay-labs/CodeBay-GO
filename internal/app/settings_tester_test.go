@@ -154,29 +154,32 @@ func TestSettingsChannelIcons(tst *testing.T) {
 	state := New()
 	st := ui.NewTester(state.settingsWindowView, 720, 640)
 	st.Frame()
-	if state.channelIcon().id != "A1" || len(channelIcons) != 6 {
-		tst.Fatal("expected six variants with A1 selected")
+	if state.channelIcon().id != "A1" || len(channelIcons) != 4 {
+		tst.Fatal("expected four variants with A1 selected")
 	}
 	for _, icon := range channelIcons {
-		if icon.svg() == nil || icon.svg() == Chrome("channels") || !st.HasText(icon.id) {
-			tst.Fatalf("missing preview for %s", icon.id)
+		label := t(icon.zh, icon.en)
+		if icon.svg() == nil || icon.svg() == Chrome("channels") || !st.HasText(label) || st.HasText(icon.id) {
+			tst.Fatalf("unexpected preview for %s: texts=%v", icon.id, st.Texts())
 		}
-		if err := st.Click(icon.id + " · " + t(icon.zh, icon.en)); err != nil {
+		if err := st.Click(label); err != nil {
 			tst.Fatal(err)
 		}
 		st.Frame()
-		if state.channelIcon().id != icon.id || !st.HasText(t(icon.zh, icon.en)) {
+		if state.channelIcon().id != icon.id || !st.HasText(label) {
 			tst.Fatalf("selection %s not applied: %v", icon.id, st.Texts())
 		}
 	}
 	reopened := New()
 	reopened.settingsLoadOnce()
-	if reopened.channelIcon().id != "A6" {
+	if reopened.channelIcon().id != "A5" {
 		tst.Fatal("channel icon selection did not persist")
 	}
-	reopened.settingsValues["channelIcon"] = "unknown"
-	if reopened.channelIcon().id != "A1" {
-		tst.Fatal("invalid selection should fall back to A1")
+	for _, invalid := range []string{"A2", "unknown"} {
+		reopened.settingsValues["channelIcon"] = invalid
+		if reopened.channelIcon().id != "A1" {
+			tst.Fatalf("selection %q should fall back to A1", invalid)
+		}
 	}
 }
 
@@ -185,8 +188,8 @@ func TestSettingsTrayIcons(tst *testing.T) {
 	state := New()
 	st := ui.NewTester(state.settingsWindowView, 720, 640)
 	st.Frame()
-	if state.trayIcon().id != "outline" || len(trayIconStyles) != 3 {
-		tst.Fatal("expected three variants with outline selected")
+	if state.trayIcon().id != "outline" || len(trayIconStyles) != 2 {
+		tst.Fatal("expected two variants with outline selected")
 	}
 	for _, icon := range trayIconStyles {
 		if icon.svg() == nil || len(icon.pngBytes()) == 0 {
@@ -206,11 +209,39 @@ func TestSettingsTrayIcons(tst *testing.T) {
 	}
 	reopened := New()
 	reopened.settingsLoadOnce()
-	if reopened.trayIcon().id != "bay" {
+	if reopened.trayIcon().id != "wave" {
 		tst.Fatal("tray icon selection did not persist")
 	}
-	reopened.settingsValues["trayIcon"] = "unknown"
-	if reopened.trayIcon().id != "outline" {
-		tst.Fatal("invalid selection should fall back to outline")
+	for _, invalid := range []string{"bay", "unknown"} {
+		reopened.settingsValues["trayIcon"] = invalid
+		if reopened.trayIcon().id != "outline" {
+			tst.Fatalf("selection %q should fall back to outline", invalid)
+		}
+	}
+}
+
+func TestSettingsChannelFooterStyle(tst *testing.T) {
+	settingsTestHome(tst)
+	state := New()
+	st := ui.NewTester(state.settingsWindowView, 720, 760)
+	st.Frame()
+	if state.channelFooterStyle() != channelFooterStyleMinimal {
+		tst.Fatalf("expected default minimal style, got %q", state.channelFooterStyle())
+	}
+	if err := st.Click(t("产物芯片 + 悬停操作", "Deliverables + hover bar")); err != nil {
+		tst.Fatalf("click deliverables option: %v; texts=%v", err, st.Texts())
+	}
+	st.Frame()
+	if state.channelFooterStyle() != channelFooterStyleDeliverables {
+		tst.Fatalf("selection not applied: got %q", state.channelFooterStyle())
+	}
+	reopened := New()
+	reopened.settingsLoadOnce()
+	if reopened.channelFooterStyle() != channelFooterStyleDeliverables {
+		tst.Fatalf("footer style did not persist: got %q", reopened.channelFooterStyle())
+	}
+	reopened.settingsValues["channelFooterStyle"] = "unknown"
+	if reopened.channelFooterStyle() != channelFooterStyleMinimal {
+		tst.Fatalf("invalid selection should fall back to minimal, got %q", reopened.channelFooterStyle())
 	}
 }

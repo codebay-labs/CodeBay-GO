@@ -172,6 +172,9 @@ func (a *App) channelThreadMessageItem(ch channels.Channel, top channels.Topic, 
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 			ui.Text(who).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…"))
 			ui.Textf("#%d · %s", msg.ID, msg.CreatedAt.Format("15:04")).Style(s.FontSize(metaFont), s.TextColor(p.Muted))
+			if msg.Status == channels.MessageDone && strings.TrimSpace(msg.Text) != "" {
+				a.channelKnowledgeButton(msg)
+			}
 			if msg.Status == channels.MessageStreaming {
 				ui.Text(t("输入中…", "Typing…")).Style(s.FontSize(metaFont), s.TextColor(p.Brand))
 			} else if msg.Status == channels.MessageError {

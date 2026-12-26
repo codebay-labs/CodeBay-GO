@@ -1912,7 +1912,7 @@ func TestChannelDockControls(tst *testing.T) {
 		}
 		tt.Frame()
 	}
-	if tt.HasText("自动接力上限") || tt.HasText("外部机器人通道") || !tt.HasText("自动分工") || !tt.HasText("群聊协作") || !tt.HasText("任务分派") || !tt.HasText("飞书同步") || !tt.HasText("执行规则") {
+	if tt.HasText("自动接力上限") || tt.HasText("外部机器人通道") || !tt.HasText("群聊设置") || !strings.Contains(strings.Join(tt.Texts(), " "), "自动分工") || tt.HasText("群聊协作") || tt.HasText("飞书同步") {
 		tst.Fatalf("unexpected default dock: %v", tt.Texts())
 	}
 	click("话题分类")
@@ -1921,7 +1921,7 @@ func TestChannelDockControls(tst *testing.T) {
 	if err != nil || topic.Kind != channels.TopicBug {
 		tst.Fatalf("category not saved: %v, %v", topic.Kind, err)
 	}
-	click("群聊协作")
+	click("群聊设置")
 	if !state.channels.chModalOpen || state.channels.chModalTab != 0 {
 		tst.Fatalf("channel settings modal did not open on tab 0")
 	}
@@ -1952,7 +1952,7 @@ func TestChannelDockControls(tst *testing.T) {
 	state.refreshChannelsCache(ch.ID, topic.ID)
 	tt.Frame()
 	tt.Frame()
-	if tt.HasText("成员详情") || !tt.HasText("群聊成员") || !tt.HasText("群聊协作") {
+	if tt.HasText("成员详情") || !tt.HasText("群聊成员") || !tt.HasText("群聊设置") {
 		tst.Fatalf("stale member details or lost dock state: %v", tt.Texts())
 	}
 	if _, ok := tt.Find("频道操作"); ok {
@@ -2224,260 +2224,35 @@ func TestChannelMemberToggleDisablesAndHidesMentions(tst *testing.T) {
 	}
 }
 
-func TestChannelMessageNoteFooterPopover(tst *testing.T) {
-	// 1. Parser unit check: raw multi-directive, interpreted lines, and fenced code safety.
-	raw := strings.Join([]string{
-		"正文第一段",
-		"```txt",
-		"[[证据:代码块里不要提取]]",
-		"证据 · 代码块里也不要提取",
-		"```",
-		"[[证据:4 个服务 test 编译全部 exit 0]] [[证据:base 9999522 构建失败]] [[结论:4 个服务通过，base 阻塞]]",
-		"事实 · 已有 16 份泳道配置",
-	}, "\n")
-	body, notes := extractChannelMessageNotes(raw)
-	if strings.Contains(body, "4 个服务 test 编译全部") || strings.Contains(body, "已有 16 份泳道配置") {
-		tst.Fatalf("notes leaked into body: %q", body)
+func TestChannelSavePlainMessageToKnowledge(tst *testing.T) {
+	for _, sender := range []channels.SenderType{channels.SenderMember, channels.SenderUser, channels.SenderExternal} {
+		tst.Run(string(sender), func(tst *testing.T) {
+			a, ch, vm, _ := policyTestApp(tst, nil)
+			top := ch.Topics[0]
+			msg, err := a.channels.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: sender, SenderID: vm.ID, SenderName: vm.Label(), Status: channels.MessageDone, Text: "接口采用幂等键"})
+			if err != nil {
+				tst.Fatal(err)
+			}
+			a.selectTopic(ch.ID, top.ID)
+			a.switchMode(workspace.Channels)
+			tt := ui.NewTester(a.View, 1400, 1000)
+			tt.Frame()
+			if items, err := a.channels.store.ListChannelKnowledge(ch.ID, true); err != nil || len(items) != 0 {
+				tst.Fatal("automatic knowledge write", err)
+			}
+			if err := tt.Click(t("保存到群聊知识库", "Save to group knowledge")); err != nil {
+				tst.Fatal(err, tt.Texts())
+			}
+			tt.Frame()
+			items, err := a.channels.store.ListChannelKnowledge(ch.ID, true)
+			if err != nil || len(items) != 1 || items[0].SourceMsgID != msg.ID || items[0].Content != msg.Text {
+				tst.Fatal(items, err)
+			}
+			if _, ok := tt.Find(t("已保存到群聊知识库", "Saved to group knowledge")); !ok {
+				tst.Fatal("missing saved indicator", tt.Texts())
+			}
+		})
 	}
-	if !strings.Contains(body, "[[证据:代码块里不要提取]]") || !strings.Contains(body, "证据 · 代码块里也不要提取") {
-		tst.Fatalf("fenced code block was modified: %q", body)
-	}
-	if len(notes) != 4 {
-		tst.Fatalf("notes = %+v, want 4", notes)
-	}
-
-	// 2. UI render + footer reaction pills + popover with multiple items.
-	root, project := dockTestRepo(tst)
-	state := dockTestApp(tst, project, root)
-	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
-	tst.Cleanup(func() { state.closeChannels() })
-
-	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "证据卡片群"})
-	if err != nil {
-		tst.Fatal(err)
-	}
-	mac, err := state.channels.store.AddMember(channels.Member{
-		ChannelID: ch.ID, Handle: "mac", DisplayName: "Mac",
-		AgentKind: "claudeCode", WorkDir: root, Enabled: true,
-	})
-	if err != nil {
-		tst.Fatal(err)
-	}
-	top := ch.Topics[0]
-	msg1, err := state.channels.store.AppendMessage(channels.Message{
-		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: mac.ID, SenderName: "Mac",
-		Text:   "4 个服务一起编译通过了。\n\n[[证据:4 个服务 test 提交与预期一致，go build exit 0]] [[证据:base 9999522 的 custom_order 被 etcd 冲突阻塞]] [[结论:4 个服务编译通过，base 仍阻塞]]",
-		Status: channels.MessageDone, CreatedAt: time.Now().Add(-time.Minute),
-	})
-	if err != nil {
-		tst.Fatal(err)
-	}
-	if _, err := state.channels.store.AppendMessage(channels.Message{
-		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: mac.ID, SenderName: "Mac",
-		Text:   "证据 · #427：已在频道回报编译结果",
-		Status: channels.MessageDone, CreatedAt: time.Now(),
-	}); err != nil {
-		tst.Fatal(err)
-	}
-
-	state.selectTopic(ch.ID, top.ID)
-	state.switchMode(workspace.Channels)
-	tt := ui.NewTester(state.View, 1400, 900)
-	tt.Frame()
-	tt.Frame()
-
-	// Raw directives and note bodies must not be dumped directly into the bubble.
-	if !tt.HasText("4 个服务一起编译通过了。") {
-		tst.Fatalf("expected body text visible; texts = %v", tt.Texts())
-	}
-	for _, hidden := range []string{"[[证据:", "[[结论:", "go build exit 0", "已在频道回报编译结果"} {
-		if tt.HasText(hidden) {
-			tst.Fatalf("note text %q should not be rendered inline in bubble; texts = %v", hidden, tt.Texts())
-		}
-	}
-	// Note-only message renders a quiet summary instead of an empty bubble.
-	if !tt.HasText("已记录 1 条证据，点击下方按钮查看详情") {
-		tst.Fatalf("note-only message missing quiet summary; texts = %v", tt.Texts())
-	}
-
-	// Click the "证据 2" footer reaction pill -> popover opens showing both evidence items.
-	if err := tt.Click("证据 2"); err != nil {
-		tst.Fatalf("footer reaction pill '证据 2' not found: %v; texts = %v", err, tt.Texts())
-	}
-	tt.Frame()
-	if state.channels.notePopMsgID != msg1.ID || state.channels.notePopKind != "证据" {
-		tst.Fatalf("popover state = (%d, %q), want (%d, 证据)", state.channels.notePopMsgID, state.channels.notePopKind, msg1.ID)
-	}
-	popTexts := strings.Join(tt.Texts(), " | ")
-	for _, want := range []string{
-		"4 个服务 test 提交与预期一致，go build exit 0",
-		"base 9999522 的 custom_order 被 etcd 冲突阻塞",
-		"全部 3",
-		"复制全部",
-	} {
-		if !strings.Contains(popTexts, want) {
-			tst.Fatalf("popover missing %q; texts = %v", want, tt.Texts())
-		}
-	}
-
-	if err := tt.Click("沉淀"); err != nil {
-		tst.Fatal(err, tt.Texts())
-	}
-	tt.Frame()
-	tt.Frame()
-	if !tt.HasText("已沉淀") || !tt.HasText("复制全部") || state.channels.notePopMsgID != msg1.ID {
-		tst.Fatal("promotion lost popover state", tt.Texts())
-	}
-	items, err := state.channels.store.ListChannelKnowledge(ch.ID, false)
-	if err != nil || len(items) != 1 || items[0].SourceMsgID != msg1.ID || items[0].TopicID != top.ID || items[0].Kind != channels.KnowledgeFact {
-		tst.Fatalf("saved note: %+v %v", items, err)
-	}
-	if err := tt.Click("沉淀"); err != nil {
-		tst.Fatal(err)
-	}
-	tt.Frame()
-	tt.Frame()
-	items, err = state.channels.store.ListChannelKnowledge(ch.ID, false)
-	if err != nil || len(items) != 2 || items[0].Content == items[1].Content {
-		tst.Fatalf("second note: %+v %v", items, err)
-	}
-	// Switch to "全部 3" tab inside the popover -> conclusion also appears.
-	if err := tt.Click("全部 3"); err != nil {
-		tst.Fatalf("popover '全部 3' tab not clickable: %v", err)
-	}
-	tt.Frame()
-	if !tt.HasText("4 个服务编译通过，base 仍阻塞") {
-		tst.Fatalf("all-notes tab did not show conclusion; texts = %v", tt.Texts())
-	}
-	if !tt.HasText("已沉淀") {
-		tst.Fatal("lost state after filtering")
-	}
-	if err := tt.Click("沉淀"); err != nil {
-		tst.Fatal(err)
-	}
-	tt.Frame()
-	items, err = state.channels.store.ListChannelKnowledge(ch.ID, false)
-	if err != nil || len(items) != 3 {
-		tst.Fatalf("all notes: %+v %v", items, err)
-	}
-	for _, item := range items {
-		if item.Kind == channels.KnowledgeDecision && item.Content == "4 个服务编译通过，base 仍阻塞" {
-			return
-		}
-	}
-	tst.Fatal("missing promoted conclusion")
-
-}
-
-func TestChannelMCPNotePostsFoldIntoTurnCard(tst *testing.T) {
-	// 1. Same-turn channel_mcp note posts fold into the member's reply card,
-	// while standalone consecutive MCP note posts collapse into a single card.
-	now := time.Now()
-	rawMsgs := []channels.Message{
-		{ID: 407, SenderType: channels.SenderUser, Text: "请排查", Status: channels.MessageDone, CreatedAt: now.Add(-2 * time.Minute)},
-		{ID: 412, SenderType: channels.SenderMember, SenderID: "mac", SenderName: "Mac", TriggerID: 407, Hop: 1, Status: channels.MessageDone, Text: "排查完成。\n\n[[结论:4 个服务均通过]]", CreatedAt: now.Add(-time.Minute)},
-		{ID: 413, SenderType: channels.SenderMember, SenderID: "mac", SenderName: "Mac", Source: "channel_mcp", TriggerID: 407, Hop: 1, Status: channels.MessageDone, Text: "证据 · task-worker 编译通过", CreatedAt: now.Add(-59 * time.Second)},
-		{ID: 414, SenderType: channels.SenderMember, SenderID: "mac", SenderName: "Mac", Source: "channel_mcp", TriggerID: 407, Hop: 1, Status: channels.MessageDone, Text: "证据 · keban-admin 编译通过", CreatedAt: now.Add(-58 * time.Second)},
-		{ID: 415, SenderType: channels.SenderMember, SenderID: "mac", SenderName: "Mac", Source: "channel_mcp", TriggerID: 407, Hop: 1, Status: channels.MessageDone, Text: "事实 · base 已升至 v1.1.80", CreatedAt: now.Add(-57 * time.Second)},
-		{ID: 416, SenderType: channels.SenderMember, SenderID: "mac", SenderName: "Mac", Source: "channel_mcp", TriggerID: 407, Hop: 1, Status: channels.MessageDone, Text: "事实 · base 已升至 v1.1.80", CreatedAt: now.Add(-56 * time.Second)},
-		// Standalone MCP notes from another trigger (no formal reply card present).
-		{ID: 420, SenderType: channels.SenderMember, SenderID: "mac", SenderName: "Mac", Source: "channel_mcp", TriggerID: 419, Hop: 1, Status: channels.MessageDone, Text: "证据 · 独立证据 A", CreatedAt: now.Add(-10 * time.Second)},
-		{ID: 421, SenderType: channels.SenderMember, SenderID: "mac", SenderName: "Mac", Source: "channel_mcp", TriggerID: 419, Hop: 1, Status: channels.MessageDone, Text: "事实 · 独立事实 B", CreatedAt: now.Add(-9 * time.Second)},
-	}
-	rows := buildChannelDisplayRows(rawMsgs)
-	if len(rows) != 3 {
-		tst.Fatalf("display rows = %d, want 3 (user + reply with folded notes + 1 merged standalone card)", len(rows))
-	}
-	if rows[1].msg.ID != 412 || len(rows[1].extraNotes) != 4 {
-		tst.Fatalf("reply row = id %d extraNotes %d, want id 412 with 4 extra notes", rows[1].msg.ID, len(rows[1].extraNotes))
-	}
-	if rows[2].msg.ID != 420 || len(rows[2].extraNotes) != 1 {
-		tst.Fatalf("standalone merged row = id %d extraNotes %d, want id 420 with 1 extra note", rows[2].msg.ID, len(rows[2].extraNotes))
-	}
-
-	// 2. End-to-end UI check: folded notes appear in the reply card's footer
-	// pills and popover with their original #SourceID, without stacked empty cards.
-	root, project := dockTestRepo(tst)
-	state := dockTestApp(tst, project, root)
-	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
-	tst.Cleanup(func() { state.closeChannels() })
-
-	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "聚合测试群"})
-	if err != nil {
-		tst.Fatal(err)
-	}
-	mac, err := state.channels.store.AddMember(channels.Member{
-		ChannelID: ch.ID, Handle: "mac", DisplayName: "Mac",
-		AgentKind: "claudeCode", WorkDir: root, Enabled: true,
-	})
-	if err != nil {
-		tst.Fatal(err)
-	}
-	top := ch.Topics[0]
-	userMsg, err := state.channels.store.AppendMessage(channels.Message{
-		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser,
-		Text: "请验证编译", Status: channels.MessageDone, CreatedAt: now.Add(-2 * time.Minute),
-	})
-	if err != nil {
-		tst.Fatal(err)
-	}
-	replyMsg, err := state.channels.store.AppendMessage(channels.Message{
-		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: mac.ID, SenderName: "Mac",
-		TriggerID: userMsg.ID, Hop: 1, Status: channels.MessageDone,
-		Text: "全部验证完成。\n\n[[结论:编译全部通过]]", CreatedAt: now.Add(-time.Minute),
-	})
-	if err != nil {
-		tst.Fatal(err)
-	}
-	for _, noteText := range []string{
-		"证据 · task-worker exit 0",
-		"证据 · keban-admin exit 0",
-		"事实 · 4 个服务已升级依赖",
-	} {
-		if _, err := state.channels.store.AppendMessage(channels.Message{
-			ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: mac.ID, SenderName: "Mac",
-			Source: "channel_mcp", TriggerID: userMsg.ID, Hop: 1, Status: channels.MessageDone,
-			Text: noteText, CreatedAt: now.Add(-30 * time.Second),
-		}); err != nil {
-			tst.Fatal(err)
-		}
-	}
-
-	state.selectTopic(ch.ID, top.ID)
-	state.switchMode(workspace.Channels)
-	tt := ui.NewTester(state.View, 1400, 900)
-	tt.Frame()
-	tt.Frame()
-
-	// No stacked "已记录 1 条证据..." placeholder cards should be rendered.
-	if tt.HasText("已记录 1 条证据，点击下方按钮查看详情") {
-		tst.Fatalf("MCP note posts should be folded into the reply card, not stacked; texts = %v", tt.Texts())
-	}
-	if !tt.HasText("全部验证完成。") || !tt.HasText("证据") || !tt.HasText("事实") || !tt.HasText("结论") {
-		tst.Fatalf("expected reply card with aggregated footer pills; texts = %v", tt.Texts())
-	}
-	if err := tt.Click("证据 2"); err != nil {
-		tst.Fatalf("aggregated '证据 2' pill not clickable: %v", err)
-	}
-	tt.Frame()
-	if state.channels.notePopMsgID != replyMsg.ID {
-		tst.Fatalf("popover opened on msg %d, want reply %d", state.channels.notePopMsgID, replyMsg.ID)
-	}
-	popTexts := strings.Join(tt.Texts(), " | ")
-	for _, want := range []string{"task-worker exit 0", "keban-admin exit 0", "全部 4"} {
-		if !strings.Contains(popTexts, want) {
-			tst.Fatalf("popover missing %q; texts = %v", want, tt.Texts())
-		}
-	}
-	if err := tt.Click("沉淀"); err != nil {
-		tst.Fatal(err)
-	}
-	tt.Frame()
-	items, err := state.channels.store.ListChannelKnowledge(ch.ID, false)
-	if err != nil || len(items) != 1 || items[0].SourceMsgID <= replyMsg.ID {
-		tst.Fatalf("folded note source: %+v %v", items, err)
-	}
-
 }
 
 func TestChannelPartialFailureAndLateEvents(tst *testing.T) {
@@ -2525,14 +2300,13 @@ func TestChannelPhase2FoldRepliesHeaderRefsAndJump(tst *testing.T) {
 		{ID: 468, SenderType: channels.SenderUser, Text: "测试跨机器交互", Status: channels.MessageDone, CreatedAt: now.Add(-2 * time.Minute)},
 		{ID: 469, SenderType: channels.SenderMember, SenderID: "mac", SenderName: "Mac", Source: "channel_mcp", WorkAction: "member_ask", Mentions: []string{"bug"}, HasRequests: true, TriggerID: 468, Hop: 1, Status: channels.MessageDone, Text: "@bug 请确认收到", CreatedAt: now.Add(-90 * time.Second)},
 		{ID: 470, SenderType: channels.SenderMember, SenderID: "bug", SenderName: "BUG排查", Source: "channel_mcp", WorkAction: "channel_reply", TriggerID: 469, Hop: 2, Status: channels.MessageDone, Text: "已收到请求，正在核查", CreatedAt: now.Add(-85 * time.Second)},
-		{ID: 471, SenderType: channels.SenderMember, SenderID: "bug", SenderName: "BUG排查", Source: "channel_mcp", TriggerID: 469, Hop: 2, Status: channels.MessageDone, Text: "证据 · 交互链路校验通过", CreatedAt: now.Add(-82 * time.Second)},
 		{ID: 472, SenderType: channels.SenderMember, SenderID: "bug", SenderName: "BUG排查", TriggerID: 469, Hop: 2, Status: channels.MessageDone, DurationMs: 8700, Text: "正式回应：链路正常，详见 #469。", CreatedAt: now.Add(-80 * time.Second)},
 	}
 	rows := buildChannelDisplayRows(raw)
 	if len(rows) != 3 {
 		tst.Fatalf("display rows = %d, want 3 (#468 user, #469 dispatch, #472 main reply)", len(rows))
 	}
-	if rows[2].msg.ID != 472 || len(rows[2].extraPosts) != 1 || rows[2].extraPosts[0].ID != 470 || len(rows[2].extraNotes) != 1 || rows[2].extraNotes[0].SourceID != 471 {
+	if rows[2].msg.ID != 472 || len(rows[2].extraPosts) != 1 || rows[2].extraPosts[0].ID != 470 {
 		tst.Fatalf("folded row = %+v", rows[2])
 	}
 	if idx := channelRowIndexForMessage(rows, 470); idx != 2 {

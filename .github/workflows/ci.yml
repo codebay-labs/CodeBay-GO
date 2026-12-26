@@ -1,9 +1,10 @@
 name: ci
 
 # Manual verification workflow for the two release targets: macOS arm64 (runs
-# the window/core tests) and Windows amd64 (proves the release target compiles).
-# Tag pushes run these checks inside release.yml so only one macos-latest runner
-# is requested per release.
+# the window/core tests on macos-26-intel to avoid macos-latest arm64 capacity
+# queue timeouts and cross-builds darwin/arm64) and Windows amd64 (proves the
+# release target compiles). Tag pushes run these checks inside release.yml so
+# only one macOS runner is requested per release.
 on:
   workflow_dispatch:
 
@@ -14,7 +15,7 @@ env:
 jobs:
   test-macos:
     name: Test macOS arm64
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -23,6 +24,12 @@ jobs:
           cache: true
       - name: Build
         run: go build ./...
+      - name: Build darwin/arm64
+        run: go build ./...
+        env:
+          CGO_ENABLED: "0"
+          GOOS: darwin
+          GOARCH: arm64
       - name: Vet
         run: go vet ./...
       - name: Test core

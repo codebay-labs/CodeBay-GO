@@ -995,4 +995,33 @@ func TestChannelFooterStylesMinimalAndDeliverables(tst *testing.T) {
 	if !tt.HasText(t("本轮共享文件", "Shared files in this turn")) {
 		tst.Fatalf("expected files popover from +1 pill; texts=%v", tt.Texts())
 	}
+
+	// Verify all updated footer icons parse cleanly.
+	for _, name := range []string{"refresh", "trash", "quote", "copy", "reply", "edit-topic", "link"} {
+		if Chrome(name) == nil {
+			tst.Fatalf("footer icon %q failed to parse", name)
+		}
+	}
+
+	// User card matches member card footer behavior in both modes.
+	editLabel := fmt.Sprintf(t("编辑消息 #%d", "Edit message #%d"), uMsg.ID)
+	if _, ok := tt.Find(editLabel); ok {
+		tst.Fatalf("expected user message edit button hidden before hover in deliverables mode; texts=%v", tt.Texts())
+	}
+	if err := tt.Hover(t("测试底栏两种样式", "测试底栏两种样式")); err != nil {
+		if err2 := tt.Hover(uMsg.Text); err2 != nil {
+			tst.Fatalf("hover user message: %v / %v; texts=%v", err, err2, tt.Texts())
+		}
+	}
+	tt.Frame()
+	if _, ok := tt.Find(editLabel); !ok {
+		tst.Fatalf("expected floating user message edit button on hover in deliverables mode; texts=%v", tt.Texts())
+	}
+	a.settingsValues = map[string]any{}
+	a.syncChannelTimeline()
+	tt.Frame()
+	editRect, ok := tt.Find(editLabel)
+	if !ok || editRect.H != 24 {
+		tst.Fatalf("expected user message edit button (24pt) inside minimal card footer; ok=%v rect=%+v texts=%v", ok, editRect, tt.Texts())
+	}
 }

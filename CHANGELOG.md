@@ -1,5 +1,10 @@
 # 更新日志
 
+## 2.6.35
+
+- 优化群聊消息底栏图标（复制、引用、回复、编辑话题、链接、刷新、删除）的尺寸与线条样式，并统一底栏图标大小。
+- 「交付物」底栏样式下，用户消息操作按钮改为悬停时悬浮显示在气泡右上角，与成员消息卡片保持一致；「极简」样式保持底部操作栏。
+
 ## 2.6.34
 
 - 优化 GitHub Actions 发版与 CI 流程：仅保留 macOS arm64 与 Windows amd64 两个目标，去掉 macOS Intel 与 Linux CI 构建；将随包 Linux daemon 构建与 draft release 创建前置到 Ubuntu，macOS arm64（测试 + 打包）与 Windows amd64（构建校验 + 打包）并行执行，并消除推 tag 时双 `macos-latest` runner 抢占与 Node.js 20 弃用告警。

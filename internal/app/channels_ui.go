@@ -1495,7 +1495,7 @@ func (a *App) channelFooterIconButton(name, label, tip string, run func()) ui.El
 	button.Style(style.Hover(style.Background(p.Hover)))
 	button.Children(func() {
 		if svg := Chrome(name); svg != nil {
-			ui.Icon(svg).Style(style.Width(13.5), style.Height(13.5), style.TextColor(p.Muted))
+			ui.Icon(svg).Style(style.Width(14), style.Height(14), style.TextColor(p.Muted))
 		}
 	})
 	button.OnClick(func() {
@@ -1735,7 +1735,13 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 			}
 			who += " · " + msg.Source
 		}
-		ui.Row().Key(fmt.Sprintf("ch-msg:%d", msg.ID)).Style(style.Width(style.Fill), style.Justify(style.End), style.Align(style.Start), style.Gap(10)).Children(func() {
+		deliverablesMode := a.channelFooterStyle() == channelFooterStyleDeliverables
+		cardHovered := ui.NewSignal(false)
+		outerRow := ui.Row().Key(fmt.Sprintf("ch-msg:%d", msg.ID)).Style(style.Width(style.Fill), style.Justify(style.End), style.Align(style.Start), style.Gap(10))
+		if deliverablesMode {
+			outerRow.OnHover(cardHovered.Set)
+		}
+		outerRow.Children(func() {
 			ui.Column().Style(style.MaxWidth(580), style.MinWidth(0), style.Align(style.End), style.Gap(4)).Children(func() {
 				// Subtle meta row above bubble.
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
@@ -1757,18 +1763,35 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 					bubbleBorderW = 2
 				}
 				userText := a.channels.cachedCleanText(msg)
-				ui.Column().Style(style.MaxWidth(style.Percent(100)), style.Padding(11, 14), style.Radius(12), style.Gap(8), style.Background(bubbleBg), style.BorderWidth(bubbleBorderW), style.BorderColor(bubbleBorder)).Children(func() {
-					a.channelSentQuote(ch, msg)
-					a.channelMessageImages(msg, false)
-					if strings.TrimSpace(userText) != "" || len(msg.Mentions) > 0 {
-						ui.Spans(channelUserSpans(ch, userText, msg.Mentions,
-							ui.Span{Style: style.Of(style.FontSize(agentBodyFont), style.TextColor(p.Ink))},
-							ui.Span{Style: style.Of(style.FontSize(agentBodyFont), style.TextColor(p.Brand), style.FontWeight(600))})).
-							Style(style.MaxWidth(style.Percent(100)), style.LineHeight(conversationLineHeight)).Selectable()
+				// Non-clipping wrapper so the hover action island can float over the top-right corner.
+				ui.Box().Style(style.MaxWidth(style.Percent(100)), style.MinWidth(0)).Children(func() {
+					ui.Column().Style(style.MaxWidth(style.Percent(100)), style.Radius(12), style.Background(bubbleBg), style.BorderWidth(bubbleBorderW), style.BorderColor(bubbleBorder), style.Overflow(style.Clip)).Children(func() {
+						ui.Column().Style(style.Padding(11, 14), style.Gap(8)).Children(func() {
+							a.channelSentQuote(ch, msg)
+							a.channelMessageImages(msg, false)
+							if strings.TrimSpace(userText) != "" || len(msg.Mentions) > 0 {
+								ui.Spans(channelUserSpans(ch, userText, msg.Mentions,
+									ui.Span{Style: style.Of(style.FontSize(agentBodyFont), style.TextColor(p.Ink))},
+									ui.Span{Style: style.Of(style.FontSize(agentBodyFont), style.TextColor(p.Brand), style.FontWeight(600))})).
+									Style(style.MaxWidth(style.Percent(100)), style.LineHeight(conversationLineHeight)).Selectable()
+							}
+						})
+						if !deliverablesMode {
+							ui.Box().Style(style.Height(1), style.Background(hexaAlpha(p.Brand, 0.12)))
+							ui.Row().Style(style.Padding(5, 8, 5, 10), style.Justify(style.End), style.Align(style.Center)).Children(func() {
+								a.channelMessageFooterActions(ch, msg, false)
+							})
+						}
+					})
+					if deliverablesMode {
+						ui.Box().Style(style.Position(style.Absolute), style.Top(-14), style.Right(10)).Children(func() {
+							ui.DynamicOn(cardHovered.Get, func(show bool) {
+								if show {
+									a.channelMessageFooterActions(ch, msg, true)
+								}
+							})
+						})
 					}
-				})
-				ui.Row().Style(style.Padding(0, 4), style.Gap(6), style.Align(style.Center)).Children(func() {
-					a.channelMessageFooterActions(ch, msg, false)
 				})
 				a.channelMessageThreadChip(ch, top, msg)
 			})

@@ -1,5 +1,9 @@
 # 更新日志
 
+## 2.6.34
+
+- 优化 GitHub Actions 发版与 CI 流程：仅保留 macOS arm64 与 Windows amd64 两个目标，去掉 macOS Intel 与 Linux CI 构建；将随包 Linux daemon 构建与 draft release 创建前置到 Ubuntu，macOS arm64（测试 + 打包）与 Windows amd64（构建校验 + 打包）并行执行，并消除推 tag 时双 `macos-latest` runner 抢占与 Node.js 20 弃用告警。
+
 ## 2.6.33
 
 - 修复群聊机器人目录筛选、机器侧栏搜索、成员编辑、项目设置、Git 工作台分支搜索以及群聊 / 话题 / 策略弹窗中输入时逐字掉焦或焦点跳转的问题：将动态区域改为局部响应式刷新，输入框不再随状态变化整体重建，并为相关输入框补齐可访问标签。

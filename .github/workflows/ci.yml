@@ -1,13 +1,11 @@
 name: ci
 
-# Each release target builds on its own OS: an arm64 Mac, an Intel Mac, Windows
-# and Linux. The window tests drive macOS API and are written for macOS, so they
-# run on both Macs; Windows and Linux prove that their release targets compile.
-# The remote side is a Linux server, so the FUSE agent stays Linux-only.
-# Only version tags trigger CI; ordinary pushes and pull requests stay quiet.
+# Manual verification workflow for the two release targets: macOS arm64 (runs
+# the window/core tests) and Windows amd64 (proves the release target compiles).
+# Tag pushes run these checks inside release.yml so only one macos-latest runner
+# is requested per release.
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
 
 env:
   # The tests are written against the zh-Hans interface strings.
@@ -15,19 +13,11 @@ env:
 
 jobs:
   test-macos:
-    name: ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-latest
-            name: Test macOS arm64
-          - runner: macos-26-intel
-            name: Test macOS amd64
-    runs-on: ${{ matrix.runner }}
+    name: Test macOS arm64
+    runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -38,20 +28,12 @@ jobs:
       - name: Test core
         run: go test ./internal/...
 
-  build:
-    name: ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: windows-latest
-            name: Build Windows amd64
-          - runner: ubuntu-22.04
-            name: Build Linux amd64
-    runs-on: ${{ matrix.runner }}
+  build-windows:
+    name: Build Windows amd64
+    runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true

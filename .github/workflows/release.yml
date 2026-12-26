@@ -1,7 +1,7 @@
-# Tag-triggered release: build a macOS arm64/amd64 app on a Mac and a Windows
-# installer on Windows, sign the updates with the MyGo key, upload everything to
-# a draft GitHub release, then publish it. Installed apps read the manifests of
-# the latest release and update themselves.
+# Tag-triggered release: prepare the bundled linux daemon once on Ubuntu, then
+# run tests and build macOS arm64 + Windows amd64 in parallel on a single macOS
+# runner (avoiding duplicate macos-latest contention with ci.yml), upload both
+# signed builds to the draft GitHub release, and publish it.
 #
 #   1. bump "version" in mygo.json and add a "## <version>" section to CHANGELOG.md
 #   2. git tag v<version> && git push origin v<version>
@@ -10,6 +10,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -18,42 +19,41 @@ concurrency:
   group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
-jobs:
-  macos:
-    name: macOS arm64 and amd64
-    runs-on: macos-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
+env:
+  # The tests are written against the zh-Hans interface strings.
+  CODEBAY_LANG: zh-Hans
 
-      - uses: actions/setup-go@v5
+jobs:
+  prepare:
+    name: Prepare release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: true
 
       # A tag that disagrees with mygo.json would publish the build under
       # another version, so stop before anything is built.
       - name: Check the version
         run: test "$GITHUB_REF_NAME" = "v$(jq -r .version mygo.json)"
 
-      # The Makefile's linux components use GNU sha256sum and xz.
-      - name: Install build tools
-        run: |
-          brew install coreutils xz
-          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
-
-      # The remote linux daemon (including --vfs-agent) rides along in both apps,
-      # so the Windows job needs it too: saved as the artifact below.
+      # Build the bundled linux daemon (including --vfs-agent) on Ubuntu where
+      # xz and sha256sum are pre-installed, keeping macOS runner time minimal.
       - name: Build bundled linux components
         run: make resources/codebay-linux.xz resources/codebay-linux-arm64.xz
 
       - name: Share the bundled linux components
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: linux-resources
           path: resources
 
-      # mygo build uploads into the draft of the configured version, so it
-      # must exist first. Re-running keeps the draft and replaces its files.
+      # Create the draft release once before macOS and Windows upload in
+      # parallel so neither job races to create it.
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -63,42 +63,72 @@ jobs:
               --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
           fi
 
-      - name: Build and upload
-        env:
-          GH_TOKEN: ${{ github.token }}
-          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
-        run: go tool mygo build -platform darwin/arm64,darwin/amd64 -upload
-
-  windows:
-    name: Windows amd64
-    runs-on: windows-latest
-    needs: macos
-    timeout-minutes: 60
+  macos:
+    name: macOS arm64
+    runs-on: macos-latest
+    needs: prepare
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: true
 
-      - name: Check the version
-        shell: pwsh
-        run: |
-          $version = (Get-Content mygo.json | ConvertFrom-Json).version
-          if ("v$version" -ne "$env:GITHUB_REF_NAME") {
-            throw "tag $env:GITHUB_REF_NAME does not match mygo.json v$version"
-          }
-
-      # The app carries the linux daemon and FUSE agents for remote projects.
-      # upload-artifact stores the files relative to resources/, so download
-      # into resources/ to put them back where mygo copies them from.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: linux-resources
           path: resources
 
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test core
+        run: go test ./internal/...
+
+      - name: Build and upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: go tool mygo build -platform darwin/arm64 -upload
+
+  windows:
+    name: Windows amd64
+    runs-on: windows-latest
+    needs: prepare
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # The app carries the linux daemon and FUSE agents for remote projects.
+      # upload-artifact stores the files relative to resources/, so download
+      # into resources/ to put them back where mygo copies them from.
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-resources
+          path: resources
+
+      - name: Build
+        run: go build ./...
+        env:
+          CGO_ENABLED: "0"
+
+      - name: Vet
+        run: go vet ./...
+        env:
+          CGO_ENABLED: "0"
+
       # mygo downloads its pinned NSIS on Windows when none is installed.
-      # The draft release was made by the macOS job.
+      # The draft release was made by the prepare job.
       - name: Build and upload
         env:
           GH_TOKEN: ${{ github.token }}

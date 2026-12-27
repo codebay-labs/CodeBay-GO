@@ -171,6 +171,20 @@ func ValidateLocalTailscale(status TailscaleStatus, addr netip.Addr) error {
 	return nil
 }
 
+// LocalTailscaleIPv4 returns the first local Tailscale IPv4 address from a
+// running status snapshot.
+func LocalTailscaleIPv4(status TailscaleStatus) (netip.Addr, error) {
+	if !status.Running {
+		return netip.Addr{}, ErrNotTailscaleNode
+	}
+	for _, addr := range status.SelfIPs {
+		if IsTailscaleIPv4(addr) {
+			return addr, nil
+		}
+	}
+	return netip.Addr{}, ErrNotTailscaleNode
+}
+
 func containsAddr(addrs []netip.Addr, want netip.Addr) bool {
 	for _, addr := range addrs {
 		if addr == want {

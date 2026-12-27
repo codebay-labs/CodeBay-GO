@@ -56,6 +56,10 @@ type okResponse struct {
 	OK bool `json:"ok"`
 }
 
+type pairResponse struct {
+	Token string `json:"token"`
+}
+
 type errorResponse struct {
 	Error string `json:"error"`
 }

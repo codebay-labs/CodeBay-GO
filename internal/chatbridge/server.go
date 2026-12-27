@@ -38,6 +38,7 @@ type Config struct {
 	Backend          Backend
 	Tailscale        TailscaleClient
 	Token            string
+	Pairing          *Pairing
 	UpstreamTimeout  time.Duration
 	TailscaleTimeout time.Duration
 	MaxBodyBytes     int64
@@ -50,6 +51,7 @@ type Server struct {
 	backend          Backend
 	tailscale        TailscaleClient
 	token            string
+	pairing          *Pairing
 	upstreamTimeout  time.Duration
 	tailscaleTimeout time.Duration
 	maxBodyBytes     int64
@@ -62,8 +64,13 @@ func NewServer(cfg Config) (*Server, error) {
 	if cfg.Backend == nil {
 		return nil, errors.New("chatbridge: backend is required")
 	}
-	if err := ValidateToken(cfg.Token); err != nil {
-		return nil, err
+	switch {
+	case cfg.Token != "":
+		if err := ValidateToken(cfg.Token); err != nil {
+			return nil, err
+		}
+	case cfg.Pairing == nil:
+		return nil, ErrWeakToken
 	}
 	if cfg.Tailscale == nil {
 		return nil, errors.New("chatbridge: tailscale client is required")
@@ -72,6 +79,7 @@ func NewServer(cfg Config) (*Server, error) {
 		backend:          cfg.Backend,
 		tailscale:        cfg.Tailscale,
 		token:            cfg.Token,
+		pairing:          cfg.Pairing,
 		upstreamTimeout:  cfg.UpstreamTimeout,
 		tailscaleTimeout: cfg.TailscaleTimeout,
 		maxBodyBytes:     cfg.MaxBodyBytes,
@@ -143,21 +151,40 @@ func IsTailscaleRemote(remoteAddr string) bool {
 	return ok
 }
 
-func authorized(r *http.Request, token string) bool {
+func bearerToken(r *http.Request) (string, bool) {
 	values := r.Header.Values("Authorization")
 	if len(values) != 1 {
-		return false
+		return "", false
 	}
 	value := values[0]
 	const prefix = "Bearer "
 	if len(value) <= len(prefix) || !strings.EqualFold(value[:len(prefix)], prefix) {
+		return "", false
+	}
+	return value[len(prefix):], true
+}
+
+func equalSecret(a, b string) bool {
+	if len(a) != len(b) || len(a) == 0 {
 		return false
 	}
-	provided := value[len(prefix):]
-	if len(provided) != len(token) {
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+func (s *Server) authorizedRequest(r *http.Request) bool {
+	provided, ok := bearerToken(r)
+	if !ok {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(provided), []byte(token)) == 1
+	if s.token != "" && equalSecret(provided, s.token) {
+		return true
+	}
+	return s.pairing != nil && s.pairing.ValidSession(provided)
+}
+
+func (s *Server) unauthorized(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", "Bearer")
+	writeError(w, http.StatusUnauthorized, "unauthorized")
 }
 
 // ServeHTTP enforces peer, bearer auth, whitelist routing, and limits.
@@ -184,9 +211,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request")
 		return
 	}
-	if !authorized(r, s.token) {
-		w.Header().Set("WWW-Authenticate", "Bearer")
-		writeError(w, http.StatusUnauthorized, "unauthorized")
+	if r.URL.Path == "/v1/pair" {
+		s.handlePair(w, r)
+		return
+	}
+	if !s.authorizedRequest(r) {
+		s.unauthorized(w)
 		return
 	}
 
@@ -218,6 +248,36 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeError(w, http.StatusNotFound, "not found")
 	}
+}
+
+func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
+	code, ok := bearerToken(r)
+	if !ok || s.pairing == nil || !s.pairing.CheckPairCode(code) {
+		s.unauthorized(w)
+		return
+	}
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, "POST")
+		return
+	}
+	if _, err := parseQuery(r.URL.RawQuery, map[string]bool{}); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid query")
+		return
+	}
+	var req struct{}
+	if !s.decodeJSON(w, r, &req) {
+		return
+	}
+	token, consumed, err := s.pairing.ConsumePairCode(code)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if !consumed {
+		s.unauthorized(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, pairResponse{Token: token})
 }
 
 func (s *Server) upstreamContext(r *http.Request) (context.Context, context.CancelFunc) {

@@ -38,6 +38,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 	switch args[0] {
 	case "serve":
 		return runServe(args[1:], stderr, nil)
+	case "pair":
+		return runPair(args[1:], stderr, nil)
 	case "token":
 		return runToken(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
@@ -54,6 +56,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  chatbridge token generate [--token-file PATH] [--force]")
 	fmt.Fprintln(w, "  chatbridge token show [--token-file PATH]")
 	fmt.Fprintln(w, "  chatbridge serve --listen TAILSCALE_IP:PORT [--socket PATH] [--token-file PATH] [--tailscale-bin PATH] [--upstream-timeout DURATION]")
+	fmt.Fprintln(w, "  chatbridge pair [--port PORT] [--listen TAILSCALE_IP:PORT] [--socket PATH] [--tailscale-bin PATH] [--upstream-timeout DURATION]")
 }
 
 func runToken(args []string, stdout, stderr io.Writer) error {
@@ -164,14 +167,7 @@ func runServe(args []string, stderr io.Writer, ts chatbridge.TailscaleClient) er
 	}
 	defer ln.Close()
 
-	srv := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      *upstreamTimeout + 10*time.Second,
-		IdleTimeout:       60 * time.Second,
-		MaxHeaderBytes:    16 << 10,
-	}
+	srv := newHTTPServer(handler, *upstreamTimeout)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	serveErr := make(chan error, 1)

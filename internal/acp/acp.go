@@ -285,29 +285,58 @@ func Start(ctx context.Context, cfg Config) (*Client, error) {
 		"npm_config_progress=false", "npm_config_loglevel=error",
 		"npm_config_fund=false", "npm_config_audit=false")
 	configureProcess(cmd)
-	stdin, err := cmd.StdinPipe()
+	// Use explicit pipes instead of StdoutPipe/StderrPipe: cmd.Wait closes the
+	// pipes that Std*Pipe returned as soon as the child exits, which can make
+	// a concurrent reader lose buffered stderr or fail with "file already
+	// closed" before it sees EOF. Owning the read ends lets Wait run at any
+	// time while the readers drain every line.
+	childIn, parentIn, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
+	parentOut, childOut, err := os.Pipe()
 	if err != nil {
+		_ = parentIn.Close()
+		_ = childIn.Close()
 		return nil, err
 	}
-	stderr, err := cmd.StderrPipe()
+	parentErr, childErr, err := os.Pipe()
 	if err != nil {
+		_ = parentIn.Close()
+		_ = childIn.Close()
+		_ = childOut.Close()
+		_ = parentOut.Close()
 		return nil, err
 	}
+	cmd.Stdin = childIn
+	cmd.Stdout = childOut
+	cmd.Stderr = childErr
 	if err := cmd.Start(); err != nil {
+		_ = parentIn.Close()
+		_ = childIn.Close()
+		_ = childOut.Close()
+		_ = parentOut.Close()
+		_ = childErr.Close()
+		_ = parentErr.Close()
 		return nil, err
 	}
+	_ = childIn.Close()
+	_ = childOut.Close()
+	_ = childErr.Close()
 	c := &Client{
-		cmd: cmd, stdin: stdin, pending: map[int64]chan response{},
+		cmd: cmd, stdin: parentIn, pending: map[int64]chan response{},
 		closed: make(chan struct{}), onExit: cfg.OnExit,
 		onUpdate: cfg.OnUpdate, onPermission: cfg.OnPermission,
 		onElicitation: cfg.OnElicitation, onStderr: cfg.OnStderr,
 	}
-	go c.readLoop(bufio.NewReaderSize(stdout, 1<<20))
-	go c.stderrLoop(stderr)
+	go func() {
+		defer parentOut.Close()
+		c.readLoop(bufio.NewReaderSize(parentOut, 1<<20))
+	}()
+	go func() {
+		defer parentErr.Close()
+		c.stderrLoop(parentErr)
+	}()
 	go func() {
 		err := cmd.Wait()
 		code := cmd.ProcessState.ExitCode()

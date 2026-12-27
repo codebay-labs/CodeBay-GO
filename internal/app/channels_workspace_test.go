@@ -414,6 +414,12 @@ func TestChannelDurationFormat(tst *testing.T) {
 
 func TestChannelContextUsageAndThreshold(tst *testing.T) {
 	a, ch, _, mac := policyTestApp(tst, nil)
+	// Seed the local billion-context probe before the member dock mounts so
+	// ensureBiliStatus never launches a real background scan that can overwrite
+	// the synthetic status below and remount the dock mid-interaction.
+	a.biliHosts = map[string]*biliHostState{
+		"": {loaded: true, status: bilicontext.Status{Ready: false}},
+	}
 	top := ch.Topics[0]
 	a.switchMode(workspace.Channels)
 	a.dockCollapsed = false

@@ -1,6 +1,6 @@
 # 手机扫码配对与 ChatBridge（daemon 内置）
 
-手机扫码配对已经并入 CodeBay Go 主 App 与本机后台 daemon。`internal/chatbridge` 作为 daemon 内部库运行，在本机回环 Unix socket 上调用 CodeBay Go daemon 的 `channels.*` RPC，只把**已有群聊**的阅读与发言能力转换成固定 `/v1` JSON 接口，供 Android 客户端经 Tailscale 使用。仓库不再构建或分发独立的 `chatbridge` 可执行程序，也不提供独立配对窗口、静态令牌或手动输入地址、令牌的入口。
+手机扫码配对已经并入 CodeBay Go 主 App 与本机后台 daemon。`internal/chatbridge` 作为 daemon 内部库运行，在本机回环 Unix socket 上调用 CodeBay Go daemon 的 `channels.*` RPC，把**已有群聊、群内话题与一对一私聊**的阅读与发言能力转换成固定 `/v1` JSON 接口，供 Android（Kotlin）客户端经 Tailscale 使用。仓库不再构建或分发独立的 `chatbridge` 可执行程序，也不提供独立配对窗口、静态令牌或手动输入地址、令牌的入口。
 
 ## 使用方式（主 App）
 
@@ -11,7 +11,7 @@
 - daemon 退出时同样关闭 listener，并清空进程内的配对码与会话令牌。
 - 仅本机 App 管理的本机 daemon 可以提供配对服务。远端 SSH daemon、stdio daemon 和独立 `codebayd` 不启动 Tailscale HTTP listener；对这些 daemon 调用控制 RPC 会返回错误或空快照。
 - 即使本机 daemon 启用了可选的本地回环 TCP（`CODEBAY_RPC_ADDR`）或 WebSocket（`CODEBAY_WS_ADDR`）监听，它们也不能调用四个配对 RPC 或读取二维码载荷；即使已通过普通 IPC 认证，服务端也会在分派前拒绝。其他 RPC 与 Unix 本地 IPC 不受影响。
-- 扫码后手机进入原有群列表流程；同一会话内断线自动重连继续使用会话令牌，退出连接或 daemon 重启后需要重新扫码。
+- 扫码后手机进入“消息”首页，合并展示群聊、私聊、话题与最近消息预览；同一会话内断线自动重连继续使用会话令牌，退出连接或 daemon 重启后需要重新扫码。
 
 ## 安全边界
 
@@ -41,7 +41,7 @@
 ```
 
 - `endpoint` 必须是 `100.64.0.0/10` 内的 Tailscale IPv4 与端口；`type`、`v`、字段、长度和 `code` 编码均严格校验。手机端扫描后只向该地址 `POST /v1/pair`，不自动重试写入；失败时由桌面端刷新二维码后重新扫码。
-- 配对成功后，手机进入原有群列表会话；同一会话内断线自动重连继续使用该会话令牌；退出连接或 daemon 重启后需要重新扫码。
+- 配对成功后，手机进入“消息”首页（群聊/私聊/话题）；同一会话内断线自动重连继续使用该会话令牌；退出连接或 daemon 重启后需要重新扫码。
 
 ### 平台支持边界
 
@@ -54,22 +54,31 @@
 
 - daemon 与主 App 使用同一份数据目录下的 `daemon.sock`；配对服务不额外监听 Web 端口。
 - 群聊桥接只调用以下白名单 RPC，并只发送白名单参数：
-  - `channels.list`：无参数
-  - `channels.get`：`{"id":"<group_id>"}`
-  - `channels.topic.create`：`{"channel_id":"<group_id>","title":"<title>"}`
-  - `channels.messages.page`：`{"topic_id":"<topic_id>","anchor":<before-1 或 int64 最大值>,"forward":false,"limit":50}`
-  - `channels.send`：`{"channel_id":"<group_id>","topic_id":"<topic_id>","text":"<text>"}`
-- 写入只调用一次，不自动重试；失败时由手机端保留草稿并提示用户。
+  - `channels.list`：`{"mobile":true}`
+  - `channels.previews`：`{}`（仅 `/v1/inbox` 使用）
+  - `channels.get`：`{"id":"<group_id 或 dm_id>"}`
+  - `channels.topic.create`：`{"channel_id":"<group_id>","title":"<title>"}`（仅群聊，私聊返回 `403`）
+  - `channels.messages.page`：`{"topic_id":"<topic_id>","anchor":<before-1 或 int64 最大值>,"mobile":true,"forward":false,"limit":50}`；续传文本片段时发送 `{"topic_id":"<topic_id>","mobile":true,"part":"<part>"}`
+  - `channels.open_dm`：`{"group_id":"<group_id>","member_id":"<member_id>"}`（仅 `/v1/dm` 使用）
+  - `channels.send`：`{"channel_id":"<group_id 或 dm_id>","topic_id":"<topic_id>","text":"<text>"}`
+- 写入（发送消息、新建话题、打开私聊）只调用一次，不自动重试；失败时由手机端保留草稿并提示用户。
+- 私聊只能由桌面端按群组与成员 ID 解析已启用成员并复用或创建，手机不能提交工作目录、模型、策略或提示词。
 
 ### 数据过滤
 
-桥接端独立解码桌面 RPC 结果，只保留固定 DTO 字段，不透传 `work_dir`、`session_id`、`model`、`persona`、`policies`、`context`、`tools`、`images`、`error` 等任何内部或敏感字段。
+桥接端独立解码桌面 RPC 结果，只保留固定 DTO 字段，不透传 `work_dir`、`session_id`、`model`、`persona`、`policies`、`context`、`tools` 原始项、`images`、`error` 等任何内部或敏感字段。
 
 | 桌面字段 | `/v1` 输出 |
 |---|---|
+| 频道 | `avatar`、`id`、`kind`（`dm` 或 `group`）、`pinned`、`name`、`members`、`topics`（仅话题接口） |
+| 成员 | `profile_id`、`avatar`、`id`、`handle`、`name`、`remote`、`agent_kind`、`model` |
+| 话题 | `id`、`title`、`is_main`、`parent_msg_id`、`done_means`、`verify_state`（仅白名单 `running`/`pass`/`fail`/`error`）；不透传 `verify` 详情、命令、输出、远程主机或工作目录 |
+| 头像 | 仅内置键 `portrait:1..16`、`group:1..16`、`text:solid:0..6`、`text:ring:0..6`，或 `photo:` 前缀的 160×160 JPEG（解码后不超过 128 KiB）；其他值丢弃为空字符串 |
 | `sender_type` | `kind`：`user`、`member` 保持；`external` 及其他值映射为 `system` |
-| `status` | `streaming`→`running`；`error`→`failed`；`cancelled`→`canceled`；`done`/空/未知→`done` |
-| `sender_name` / `sender_handle` | `sender`：取非空 `sender_name`，否则退回 `sender_handle` |
+| `status` | `streaming`/`running`→`running`；`error`/`failed`→`failed`；`cancelled`/`canceled`→`canceled`；`done`/空/未知→`done` |
+| `sender_name` / `sender_handle` / `sender_id` / `sender_remote` | `sender` 取非空 `sender_name` 否则 `sender_handle`；另输出 `sender_id`、`sender_remote` |
+| 消息元数据 | `id`、`text`、`created_at`（桌面时间转 Unix 毫秒，零值省略）；`tools[]` 仅输出最多 20 个非空 `name` 到 `tool_names`，原始命令、输出、调用 ID 等不透传 |
+| 最新预览 | `/v1/inbox` 的 `previews[topic_id]` 仅含 `id`、`text`（桌面数据库截取最新可见消息前 120 字符）、`created_at` |
 
 当前状态映射用于手机端展示：`running` 可在前台轮询时更新为最终状态，`failed`/`canceled` 为终态。
 
@@ -130,25 +139,38 @@ Content-Type: application/json
 
 ### `GET /v1/groups`
 
-返回：
+返回全部可见频道（含 `kind:"dm"` 的私聊，不含 `topics`）：
 
 ```json
-{"groups":[{"id":"g","name":"Group","members":[{"handle":"dev","name":"Dev"}]}]}
+{"groups":[{"id":"g","kind":"group","name":"Group","avatar":"group:2","pinned":true,"members":[{"handle":"dev","name":"Dev","profile_id":"p1","avatar":"portrait:3","remote":"devbox","agent_kind":"claude-code","model":"claude-sonnet"}]}]}
 ```
 
-- 过滤掉 `dm` 频道。
+- 成员保留 `profile_id`、`avatar`、`id`、`handle`、`name`、`remote`、`agent_kind`、`model`，不透传工作目录、会话 ID、策略等字段。
 - 没有成员时 `members` 为 `[]` 而不是 `null`。
+
+### `GET /v1/inbox`
+
+一次返回首页所需的频道、话题与预览：
+
+```json
+{"self_avatar":"portrait:1","groups":[...],"topics":{"g":[{"id":"t","title":"Topic","verify_state":"pass"}]},"previews":{"t":{"id":122,"text":"latest text","created_at":1767225600000}}}
+```
+
+- `groups` 与 `/v1/groups` 相同；`topics` 按频道 ID 分组；`previews` 只包含当前可见话题的最新消息预览（正文最多 120 字符）。
+- `self_avatar` 可能省略；无预览时 `previews` 为空对象，无话题时对应值为 `[]`。
+- 手机端在旧服务返回 `404` 时回退到分开的 `/v1/groups` 与 `/v1/topics` 请求。
 
 ### `GET /v1/topics?group_id=g`
 
 返回：
 
 ```json
-{"topics":[{"id":"t","title":"Topic"}]}
+{"topics":[{"id":"t","title":"Topic","is_main":false,"parent_msg_id":0,"done_means":"tests pass","verify_state":"pass"}]}
 ```
 
 - `group_id` 缺失、重复或为空返回 `400`。
-- 私聊或跨群请求返回 `403`/`404`（私聊 `403`，未知群 `404`）。
+- 群或私聊频道必须存在且 ID 一致：未知频道 `404`，跨频道请求 `403`。
+- 话题字段 `is_main`、`parent_msg_id`、`done_means`、`verify_state` 均可能省略。
 
 ### `POST /v1/topics`
 
@@ -165,21 +187,58 @@ Content-Type: application/json
 ```
 
 - `title` 去除首尾空白后不能为空，最长 512 字节。
-- 会在创建前确认群存在、不是私聊。
+- 会在创建前确认群存在、不是私聊（私聊 `403`）。
 
 ### `GET /v1/messages?group_id=g&topic_id=t&before=123`
 
 返回：
 
 ```json
-{"messages":[{"id":122,"sender":"Dev","kind":"member","text":"hello","status":"done"}],"has_more":false}
+{"messages":[{"id":122,"sender":"Dev","sender_id":"m1","sender_remote":"devbox","kind":"member","text":"hello","status":"done","created_at":1767225600000,"tool_names":["Read"]}],"has_more":false}
 ```
 
 - `before` 可省略；存在时必须为正整数，表示严格小于该 ID（对应桌面分页 `anchor=before-1`）。
 - 返回按 ID 升序排列的最近 50 条；`has_more=true` 表示还有更早消息可用相同的 `before` 继续向前分页。
-- 话题必须属于该群，否则 `404`；私聊 `403`。
+- 大消息分页会返回 `split:true` 与 `next_part`；使用同一路径加 `part=<next_part>`（不能同时带 `before`）取回后续片段 `{"id":122,"text":"...","next_part":"..."}`。
+- 话题必须属于该频道，否则 `404`；`group_id` 必须与频道 ID 一致，否则 `403`。
 - `kind` 只会是 `user`、`member`、`system`；`status` 只会是 `running`、`done`、`failed`、`canceled`。
 - 没有消息时 `messages` 为 `[]` 而不是 `null`。
+
+### `POST /v1/dm`
+
+请求：
+
+```json
+{"group_id":"g","member_id":"m"}
+```
+
+成功返回 `200`：
+
+```json
+{"id":"d"}
+```
+
+- 只接受 `group_id` 与 `member_id` 两个字段，拒绝未知字段、查询参数和非法 ID。
+- 桌面端按该群成员解析已启用成员并复用或创建一对一私聊；不存在的群/成员映射为 `400`/`404`，上游错误沿用 `502`/`503`/`504`。
+- 写入不自动重试。
+
+### `POST /v1/unpair`
+
+请求头携带当前会话令牌，正文为 `{}`：
+
+```json
+{}
+```
+
+成功返回 `200`：
+
+```json
+{"ok":true}
+```
+
+- 只撤销当前会话令牌对应的已配对设备，不影响其他已配对设备；未知或已撤销令牌返回 `401`。
+- 会话撤销后该令牌立即失效，后续请求返回 `401`；静态令牌不能通过该路由撤销会话。
+- 该路由不调用桌面 IPC，不自动重试。
 
 ### `POST /v1/messages`
 
@@ -207,7 +266,7 @@ Content-Type: application/json
 {"error":"简短安全说明"}
 ```
 
-常见状态码：`400` 请求/查询无效，`401` 认证失败（`/v1/pair` 的无效/过期/已用/已撤销配对码也统一为 `401`），`403` 私聊、来源不在 Tailscale 网段或对端不是本机/在线 Tailscale 节点，`404` 未知路径/群/话题，`405` 方法不允许，`413` 请求体过大，`415` 内容类型不是 JSON，`502` 上游错误，`503` Tailscale 状态不可用或上游离线/不可用，`504` 上游超时。错误文本不包含上游原始错误、Tailscale 节点身份、令牌、配对码或内部路径。
+常见状态码：`400` 请求/查询无效，`401` 认证失败（`/v1/pair` 的无效/过期/已用/已撤销配对码也统一为 `401`），`403` 跨频道请求、来源不在 Tailscale 网段或对端不是本机/在线 Tailscale 节点，`404` 未知路径/群/话题，`405` 方法不允许，`413` 请求体过大，`415` 内容类型不是 JSON，`502` 上游错误，`503` Tailscale 状态不可用或上游离线/不可用，`504` 上游超时。错误文本不包含上游原始错误、Tailscale 节点身份、令牌、配对码或内部路径。
 
 ## 尺寸与超时限制
 
@@ -219,11 +278,12 @@ Content-Type: application/json
 
 ## 验证
 
-定向测试覆盖扫码配对协议与二维码契约、配对码有效期/刷新/撤销、并发只成功一次、鉴权隔离、重启后会话与码失效、非 Tailscale 来源、离线对端、Tailscale 未运行/失联/超时、监听前本机节点核验、非法监听地址、越权私聊与跨群话题、分页、发送消息、上游离线/超时、写入不重试、敏感字段过滤和错误脱敏；daemon 侧另有配对生命周期、`Serve` 异常退出清理、可选 TCP/WebSocket 内存帧拒绝与 Connector 保持的 RPC 定向测试：
+定向测试覆盖扫码配对协议与二维码契约、配对码有效期/刷新/撤销、并发只成功一次、鉴权隔离、重启后会话与码失效、非 Tailscale 来源、离线对端、Tailscale 未运行/失联/超时、监听前本机节点核验、非法监听地址、越权跨群话题、分页与文本续传、发送消息、打开私聊、首页 inbox 聚合预览、会话级取消配对、上游离线/超时、写入不重试、头像白名单、敏感字段过滤和错误脱敏；daemon 侧另有配对生命周期、`Serve` 异常退出清理、可选 TCP/WebSocket 内存帧拒绝与 Connector 保持的 RPC 定向测试：
 
 ```sh
 GOTOOLCHAIN=auto go test ./internal/chatbridge/ -count=1 -run 'Test(CLITailscaleStatusParsingAndErrors|ValidateLocalTailscale|NewServerRequiresTailscaleClient|TailscalePeerVerification|AuthorizationAndPeerChecks|ListenAndRemoteValidation|GroupsThroughFakeIPC|TopicsAndCreateThroughFakeIPC|MessagesPaginationThroughFakeIPC|SendMessageThroughFakeIPC|UpstreamOfflineReturns503|UpstreamTimeoutReturns504Once|IPCBackendMapsWhitelistedCalls|IPCBackendErrorMappingAndNoRetry|IPCBackendOfflineAndTimeout|IPCBackendRejectsMissingSocket|TokenValidation|WriteAndLoadTokenFile|LoadTokenFileRejectsUnsafeFiles|GenerateTokenDistinct|NewServerRejectsWeakToken|PairingCodeAndPayloadContract|PairingRefreshExpiryAndRevoke|PairingConsumeIsAtomicAndSingleUse|PairingSessionLimitAndRestartInvalidation|LocalTailscaleIPv4Discovery|PairRouteAuthIsolationAndErrors|PairRouteConcurrentSingleSuccess|PairRouteExpiryRevokeRestartAndSessionAuth|NewServerPairingRequirements|PairRouteTailscaleChecksAndErrorSanitization|PairRouteRequiresJSONObjectAndContentType)'
-GOTOOLCHAIN=auto go test ./internal/daemoncmd/ -count=1 -run 'TestPairing(Controller|RPC)'
+GOTOOLCHAIN=auto go test ./internal/chatbridge/ -count=1 -run 'TestMobile(OpenDM|Inbox|MessageContinuation)|TestMobileAvatarAllowlist'
+GOTOOLCHAIN=auto go test ./internal/daemoncmd/ -count=1 -run 'TestPairing(Controller|RPC|UnpairRPC)'
 ```
 
-不运行全量测试和 `make render`。集成时另需在真实 Tailscale 网络和手机端验证扫码配对、群聊收发、`@` 回复、断线重连与向前分页；未做真机或真实网络验证时，应在交付说明中明确标注为未验。
+不运行全量测试和 `make render`。集成时另需在真实 Tailscale 网络和真机验证扫码配对、群聊/私聊/话题收发、`@` 回复、断线重连、向前分页与取消配对；未做真机或真实网络验证时，应在交付说明中明确标注为未验。

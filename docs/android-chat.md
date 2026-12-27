@@ -61,8 +61,10 @@ daemon 仍持有 Store、Hub 与执行状态；手机端不运行 daemon，也�
 - 每次请求带 `Authorization: Bearer <token>` 头；令牌只接受 32–512 位可打印
   ASCII 字符，不进入 URL、日志或错误提示（错误信息中对令牌做脱敏）。
 - 响应体大小、错误文本长度均有限制（见 `internal/mobilechat/dto.go`）。
-- HTTP 仅在已加密的 Tailscale 隧道内传输；应用配置不申请额外权限，仅保留 MyGo
-  自动声明的 `INTERNET`、`ACCESS_NETWORK_STATE`、`POST_NOTIFICATIONS`。
+- HTTP 仅在已加密的 Tailscale 隧道内传输；实测 APK 声明 `INTERNET`、`ACCESS_NETWORK_STATE`、
+  `POST_NOTIFICATIONS`、`FOREGROUND_SERVICE` 和签名级权限
+  `com.codebay.chat.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`。
+  Android 13 及以上版本将通知权限列为运行时权限。群聊客户端不主动请求通知权限。
 
 ## 构建
 
@@ -90,14 +92,13 @@ GOTOOLCHAIN=auto GOFLAGS=-modfile=$PWD/android.mod go tool mygo build -platform 
 产物位于 `cmd/android/dist/android/codebay-chat-0.1.0.apk`（同目录还会生成 `.aab`）。
 未配置签名 keystore 时 MyGo 使用调试密钥签名。
 
-脚本只做本地工具链检查：缺 SDK/NDK 时会给出提示并退出，不会安装组件、接受许可
-或修改全局设置。
+脚本在缺少 SDK 或 NDK 时提示并退出。首次构建时，Gradle 可能下载依赖，并根据已有许可向共享 SDK 补装 Build-Tools 35.0.0。
 
 ### 测试
 
 ```bash
 GOTOOLCHAIN=auto GOFLAGS=-modfile=$PWD/cmd/android/android.mod \
-  go test ./internal/mobilechat ./cmd/android -count=1
+  go test ./internal/mobilechat ./cmd/android -run '^Test' -count=1
 ```
 
 - `internal/mobilechat`：端点/令牌校验、HTTP 客户端（`httptest` 假服务覆盖鉴权头、
@@ -123,6 +124,6 @@ GOTOOLCHAIN=auto GOFLAGS=-modfile=$PWD/cmd/android/android.mod \
 
 - 已通过：`internal/mobilechat` 与 `cmd/android` 的定向单测（假服务 + 假
   `chatAPI`，不依赖真实网络/设备）。
-- 未验证：本机缺少 Android NDK，尚未产出并核验 arm64 APK（包名、权限、ABI）；
-  未在模拟器或真机上运行；未与桌面端真实桥接进程联调；未验证真实 Tailscale
+- 使用 NDK r28c 和 JDK 17 构建的调试 APK 已通过包名、权限、arm64-v8a、v2 签名和 16 KB 对齐检查。
+- 未在模拟器或真机上运行；未与桌面端真实桥接进程联调；未验证真实 Tailscale
   网络下的群聊收发、@回复、重连与分页；未进行真机验收。

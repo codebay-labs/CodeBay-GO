@@ -144,6 +144,7 @@ func (s *Store) DeleteTopicWorktree(topicID, memberID string) error {
 }
 
 type dirLease struct {
+	restoring  bool
 	sessionKey string
 	holder     string
 }
@@ -213,9 +214,19 @@ type workspaceClaim struct {
 	waiting  bool
 }
 
+func (h *Hub) restoreWait(remote, dir string) (workspaceClaim, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	key := hostDirKey(remote, dir)
+	return workspaceClaim{dir: dir, leaseKey: key, waiting: true}, h.dirOwners[key].restoring
+}
+
 func (h *Hub) acquireWorkspace(ctx context.Context, ch Channel, topic Topic, member Member, sessionKey string, readOnly bool) workspaceClaim {
 	baseDir := topic.EffectiveWorkDir(member)
 	mode := effectiveIsolationMode(ch, topic)
+	if claim, ok := h.restoreWait(member.Remote, baseDir); ok {
+		return claim
+	}
 	// Read-only turns, judge/design members, or explicitly shared channels never
 	// take write locks or provision worktrees.
 	if !member.Executes() || readOnly || mode == IsolationShared || baseDir == "" {
@@ -230,6 +241,9 @@ func (h *Hub) acquireWorkspace(ctx context.Context, ch Channel, topic Topic, mem
 			original = wt.RepoRoot // Legacy assignments did not record subdirectories.
 		}
 		if wt.Remote == member.Remote && sameDir(original, baseDir) {
+			if claim, ok := h.restoreWait(member.Remote, wt.WorktreePath); ok {
+				return claim
+			}
 			return workspaceClaim{dir: wt.WorktreePath, branch: wt.Branch}
 		}
 		if err := h.store.DeleteTopicWorktree(topic.ID, member.ID); err != nil {
@@ -365,6 +379,9 @@ func (h *Hub) wakeDirWaiters(waiters []dirWaiter) {
 			live.queue = append([]queuedTrigger{*w.item}, live.queue...)
 			if chErr == nil && workErr == nil {
 				next = live.nextQueued(ch, w.topicID, w.memberID, workspace, h.paused[w.topicID], WorkTurn{})
+				if next != nil {
+					defer h.holdRunLocked(next.msg.scheduledRun())()
+				}
 			} else {
 				live.state = MemberError
 				live.lastError = "无法读取话题，队列未发送"

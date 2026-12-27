@@ -43,7 +43,6 @@ func (a *App) terminalView() {
 			// An ACP conversation draws its own timeline and composer; the
 			// strip above stays the app's, as it is for embedded sessions.
 			a.agentTabView(tab)
-			a.terminalFooter(tab)
 			return
 		}
 		if tab == nil || tab.Term() == nil {
@@ -52,7 +51,6 @@ func (a *App) terminalView() {
 			// commands and the agent's menus work before the first message.
 			a.ensureCoverSession()
 			a.homeEmpty()
-			a.terminalFooter(nil)
 			return
 		}
 		exited, code := tab.Exited()
@@ -90,7 +88,6 @@ func (a *App) terminalView() {
 				})
 			})
 		}
-		a.terminalFooter(tab)
 	})
 }
 
@@ -109,21 +106,28 @@ func (a *App) findBarView(tab *Tab) {
 		return
 	}
 	p := a.palette
-	changed := ui.TextInput(bindUI(&a.findQuery))
-	changed.Placeholder(t("在终端里搜索", "Search the terminal")).AutoFocus().
-		Style(s.Width(s.Fill), s.MaxWidth(320))
-	changed.OnSubmit(func() {
-		tab.Term().SearchNext()
-	})
-	changed.OnChange(func() {
-		if a.findQuery == "" {
-			tab.Term().EndSearch()
-			a.findStatus = ""
-		} else {
-			tab.Term().Search(a.findQuery)
-		}
-	})
 	ui.Row().Style(s.Height(32), s.Padding(0, 14), s.Gap(8), s.Align(s.Center)).Children(func() {
+		changed := ui.TextInput(bindUI(&a.findQuery))
+		changed.Placeholder(t("在终端里搜索", "Search the terminal")).AutoFocus().
+			Style(s.Width(s.Fill), s.MaxWidth(320))
+		changed.OnSubmit(func() {
+			tab.Term().SearchNext()
+		})
+		changed.OnChange(func() {
+			if a.findQuery == "" {
+				tab.Term().EndSearch()
+				a.findStatus = ""
+			} else {
+				tab.Term().Search(a.findQuery)
+			}
+		})
+		changed.OnTextKey(func(k ui.TextKey) bool {
+			if k.Key == ui.KeyEscape && k.Mods == 0 {
+				a.closeFind(tab)
+				return true
+			}
+			return false
+		})
 		watchUI(func() string { return a.findStatus }, func(status string) {
 			ui.Text(status).Style(s.FontSize(11), s.TextColor(p.Muted))
 		})
@@ -153,9 +157,29 @@ func (a *App) closeFind(tab *Tab) {
 	a.focusedTerm = nil
 }
 
-// terminalFooter is the card's status line: where the session runs, and on the
-// right the workspace branch plus on-demand ACP diagnostic log chip.
-func (a *App) terminalFooter(tab *Tab) {
+// terminalFooterLeftItems draws where the session runs inline in the workspace
+// footer: the project and the shortened workspace path.
+func (a *App) terminalFooterLeftItems(tab *Tab) {
+	p := a.palette
+	project, _ := a.project(a.activeProject)
+	path := project.Path
+	if tab != nil && (tab.Term() != nil || tab.IsAgent()) && tab.WorkspacePath != "" {
+		path = tab.WorkspacePath
+	}
+	ui.Row().Style(s.Gap(homeFooterGap), s.Align(s.Center), s.Shrink(1), s.MinWidth(0)).Children(func() {
+		if project.Name != "" {
+			ui.Text(project.Name).Style(s.FontSize(homeFooterFont), s.TextColor(p.Muted), s.SingleLine(true), s.NoShrink(true))
+			ui.Text("·").Style(s.FontSize(homeFooterFont), s.TextColor(p.Faint), s.NoShrink(true))
+		}
+		if path != "" {
+			ui.Text(shorten(path)).Style(s.FontSize(homeFooterFont), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Shrink(1))
+		}
+	})
+}
+
+// terminalFooterRightItems draws the branch, the on-demand ACP diagnostic log
+// chip, and remote reconnect progress inline in the workspace footer.
+func (a *App) terminalFooterRightItems(tab *Tab) {
 	p := a.palette
 	project, _ := a.project(a.activeProject)
 	path := project.Path
@@ -168,60 +192,62 @@ func (a *App) terminalFooter(tab *Tab) {
 	} else if path != "" {
 		branch, _ = gitread.CurrentBranch(path)
 	}
-	ui.Box().Style(s.Height(homeFooterRule), s.Background(p.FooterRule))
-	ui.Row().Style(s.Height(statusBarHeight), s.Padding(0, homeFooterPadX), s.Gap(homeFooterGap), s.Align(s.Center)).Children(func() {
-		if project.Name != "" {
-			ui.Text(project.Name).Style(s.FontSize(homeFooterFont), s.TextColor(p.Muted))
-			ui.Text("·").Style(s.FontSize(homeFooterFont), s.TextColor(p.Faint))
-		}
-		ui.Text(shorten(path)).Style(s.FontSize(homeFooterFont), s.TextColor(p.Muted), s.MaxLines(1), s.Ellipsis("…"))
-		ui.Spacer()
-		if tab != nil && tab.IsAgent() && !tab.cover {
-			watchUI(func() string {
-				return fmt.Sprintf("%t|%d", tab.agentStderrOpen, len(tab.agentStderr))
-			}, func(string) {
-				if len(tab.agentStderr) == 0 && !tab.agentStderrOpen {
-					return
-				}
-				stderrBtn := ui.ButtonBase().Style(s.Height(20), s.Padding(0, 7), s.Gap(4), s.Radius(6), s.NoShrink(true)).
-					Label(t("诊断日志 stderr", "Stderr diagnostic log")).
-					Tooltip(t("切换查看 Agent 诊断日志 stderr", "Toggle Agent stderr diagnostic log"))
-				switch {
-				case tab.agentStderrOpen:
-					stderrBtn.Style(s.Background(p.SelectedRow))
-				default:
-					stderrBtn.Style(s.Hover(s.Background(p.Hover)))
-				}
-				stderrBtn.Children(func() {
-					dot := p.Amber
-					if len(tab.agentStderr) == 0 {
-						dot = p.Faint
-					}
-					ui.Box().Style(s.Width(5), s.Height(5), s.Radius(2.5), s.Background(dot))
-					lbl := "stderr"
-					if len(tab.agentStderr) > 0 {
-						lbl = fmt.Sprintf("stderr · %d", len(tab.agentStderr))
-					}
-					ui.Text(lbl).Style(s.Font(homeMonoFont), s.FontSize(10), s.TextColor(p.Muted))
-				})
-				stderrBtn.OnClick(func() {
-					tab.agentStderrOpen = !tab.agentStderrOpen
-				})
-			})
-		}
-		if branch != "" {
-			ui.Text(branch).Style(s.FontSize(homeFooterFont), s.TextColor(p.Muted))
-		}
-		remote := project.Remote
+	if tab != nil && tab.IsAgent() && !tab.cover {
 		watchUI(func() string {
-			frac, step, on := a.remoteProgressFor(remote)
-			return fmt.Sprintf("%t|%.3f|%s", on, frac, step)
+			return fmt.Sprintf("%t|%d", tab.agentStderrOpen, len(tab.agentStderr))
 		}, func(string) {
-			if frac, step, on := a.remoteProgressFor(remote); on {
-				ui.Text(step).Style(s.FontSize(homeFooterFont), s.TextColor(p.Muted))
-				ui.ProgressBar(frac).Style(s.Width(96), s.Height(4))
+			if len(tab.agentStderr) == 0 && !tab.agentStderrOpen {
+				return
 			}
+			stderrBtn := ui.ButtonBase().Style(s.Height(20), s.Padding(0, 7), s.Gap(4), s.Radius(6), s.NoShrink(true)).
+				Label(t("诊断日志 stderr", "Stderr diagnostic log")).
+				Tooltip(t("切换查看 Agent 诊断日志 stderr", "Toggle Agent stderr diagnostic log"))
+			switch {
+			case tab.agentStderrOpen:
+				stderrBtn.Style(s.Background(p.SelectedRow))
+			default:
+				stderrBtn.Style(s.Hover(s.Background(p.Hover)))
+			}
+			stderrBtn.Children(func() {
+				dot := p.Amber
+				if len(tab.agentStderr) == 0 {
+					dot = p.Faint
+				}
+				ui.Box().Style(s.Width(5), s.Height(5), s.Radius(2.5), s.Background(dot))
+				lbl := "stderr"
+				if len(tab.agentStderr) > 0 {
+					lbl = fmt.Sprintf("stderr · %d", len(tab.agentStderr))
+				}
+				ui.Text(lbl).Style(s.Font(homeMonoFont), s.FontSize(badgeFont), s.TextColor(p.Muted))
+			})
+			stderrBtn.OnClick(func() {
+				tab.agentStderrOpen = !tab.agentStderrOpen
+			})
 		})
+	}
+	if branch != "" {
+		ui.Text(branch).Style(s.FontSize(homeFooterFont), s.TextColor(p.Muted), s.SingleLine(true), s.NoShrink(true))
+	}
+	a.remoteProgressFooterItemFor(project.Remote)
+}
+
+// remoteProgressFooterItem draws the reconnect progress of the active
+// project's remote, keeping it visible behind every workspace mode.
+func (a *App) remoteProgressFooterItem() {
+	project, _ := a.project(a.activeProject)
+	a.remoteProgressFooterItemFor(project.Remote)
+}
+
+func (a *App) remoteProgressFooterItemFor(remote string) {
+	p := a.palette
+	watchUI(func() string {
+		frac, step, on := a.remoteProgressFor(remote)
+		return fmt.Sprintf("%t|%.3f|%s", on, frac, step)
+	}, func(string) {
+		if frac, step, on := a.remoteProgressFor(remote); on {
+			ui.Text(step).Style(s.FontSize(homeFooterFont), s.TextColor(p.Muted), s.SingleLine(true), s.NoShrink(true))
+			ui.ProgressBar(frac).Style(s.Width(96), s.Height(4), s.NoShrink(true))
+		}
 	})
 }
 
@@ -234,7 +260,7 @@ func (a *App) tabStrip() {
 		tabs = append(tabs, tab)
 	}
 	ui.Row().Style(s.Height(topBarHeight), s.PaddingStart(12), s.PaddingEnd(12), s.Gap(6), s.Align(s.Center)).DragWindow().Children(func() {
-		ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.NoShrink(true)).Children(func() {
+		ui.ScrollView().TrackScroll(a.scrollState("terminal-tab-strip:"+a.activeProject)).Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.NoShrink(true)).Children(func() {
 			ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
 				for _, tab := range tabs {
 					a.tabItem(tab)
@@ -278,15 +304,9 @@ func (a *App) tabItem(tab *Tab) {
 	if title == "" {
 		title = tab.AgentName
 	}
-	row := ui.Row().Key(tab.ID).Style(s.Height(tabHeight), s.MinWidth(tabMinWidth), s.MaxWidth(tabMaxWidth), s.Padding(0, 10), s.Gap(6), s.Align(s.Center), s.Radius(itemRadius))
+	row := panelTab(p, active).Key(tab.ID)
 	if embedded {
 		row.Style(s.MinWidth(94), s.MaxWidth(142), s.Padding(0, 7), s.Gap(4))
-	}
-	switch {
-	case active:
-		row.Style(s.Background(p.SelectedRow))
-	default:
-		row.Style(s.Hover(s.Background(p.Hover)))
 	}
 	row.Children(func() {
 		switch {
@@ -527,16 +547,22 @@ func (a *App) closeConfirm() {
 			pendingCloseOthers = false
 		}
 	})
-	ui.Dialog(open, func(ui.Element) {
+	panelDialog(open, func(ui.Element) {
 		p := a.palette
-		ui.Column().Style(s.Width(360), s.Gap(10)).Children(func() {
-			ui.Text(t("关闭标签？", "Close the tab?")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
-			ui.Text(t("这会结束正在运行的会话。", "This ends the session that is running.")).Style(s.FontSize(12), s.TextColor(p.Muted))
-			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+		title := t("关闭标签？", "Close the tab?")
+		body := t("这会结束正在运行的会话。", "This ends the session that is running.")
+		if pendingCloseOthers {
+			title = t("关闭其他标签？", "Close other tabs?")
+			body = t("这会结束其他标签里正在运行的会话。", "This ends the sessions running in other tabs.")
+		}
+		panelForm(360).Children(func() {
+			ui.Text(title).Style(panelTitle(p.Ink))
+			ui.Text(body).Style(s.FontSize(12), s.TextColor(p.Muted))
+			panelActions().Children(func() {
 				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					open.Set(false)
 				})
-				ui.Button(t("关闭并结束", "Close and End")).Style(s.Background(p.Red), s.TextColor(hex(0xFFFFFF))).OnClick(func() {
+				dangerButton(t("关闭并结束", "Close and End")).OnClick(func() {
 					a.confirmClose()
 				})
 			})
@@ -888,16 +914,16 @@ func (a *App) draftAttachmentsRowView() {
 			})
 		}
 		for _, path := range a.draftAttachments {
-			chip := ui.Row().Key("draft-attachment:"+path).Style(s.Gap(4), s.Height(20), s.Padding(0, 6), s.Radius(6), s.Align(s.Center), s.Background(p.Chip)).Tooltip(path)
+			chip := ui.Row().Key("draft-attachment:"+path).Style(s.Gap(4), s.Height(panelCompactHeight), s.Padding(0, 8), s.Radius(panelControlRadius), s.Align(s.Center), s.Background(p.Chip)).Tooltip(path)
 			chip.Style(s.Hover(s.Background(p.ChipHover)))
 			chip.Children(func() {
-				ui.Text(filepath.Base(path)).Style(s.FontSize(10), s.TextColor(p.Muted), s.MaxWidth(160), s.Ellipsis("…"))
-				close := ui.Row().Style(s.Width(12), s.Height(12), s.Radius(6), s.NoShrink(true)).
+				ui.Text(filepath.Base(path)).Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.MaxWidth(160), s.Ellipsis("…"))
+				close := ui.Row().Style(s.Width(18), s.Height(18), s.Radius(9), s.NoShrink(true)).
 					Label(t("移除附件", "Remove attachment"))
 				close.Style(s.Hover(s.Background(p.Hover)))
 				close.Children(func() {
 					if svg := Chrome("x"); svg != nil {
-						ui.Icon(svg).Style(s.Width(9), s.Height(9), s.TextColor(p.Faint))
+						ui.Icon(svg).Style(s.Width(11), s.Height(11), s.TextColor(p.Faint))
 					}
 				})
 				close.OnClick(func() {

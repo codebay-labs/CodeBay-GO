@@ -30,22 +30,48 @@ type Call struct {
 	Data []byte
 }
 type Args struct {
-	ID          int64  `json:"id,omitempty"`
-	After       int64  `json:"after,omitempty"`
-	Version     int    `json:"version,omitempty"`
-	Limit       int    `json:"limit,omitempty"`
-	Wait        int    `json:"wait,omitempty"`
-	Target      string `json:"target,omitempty"`
-	Text        string `json:"text,omitempty"`
-	Path        string `json:"path,omitempty"`
-	Name        string `json:"name,omitempty"`
-	Status      string `json:"status,omitempty"`
-	Mode        string `json:"mode,omitempty"`
-	Scope       string `json:"scope,omitempty"`
-	Kind        string `json:"kind,omitempty"`
-	Action      string `json:"action,omitempty"`
-	Immediate   bool   `json:"immediate,omitempty"`
-	PatchesOnly bool   `json:"patches_only,omitempty"`
+	ID             int64     `json:"id,omitempty"`
+	After          int64     `json:"after,omitempty"`
+	Version        int       `json:"version,omitempty"`
+	Limit          int       `json:"limit,omitempty"`
+	Wait           int       `json:"wait,omitempty"`
+	Target         string    `json:"target,omitempty"`
+	Text           string    `json:"text,omitempty"`
+	Path           string    `json:"path,omitempty"`
+	Name           string    `json:"name,omitempty"`
+	Status         string    `json:"status,omitempty"`
+	Mode           string    `json:"mode,omitempty"`
+	Scope          string    `json:"scope,omitempty"`
+	Kind           string    `json:"kind,omitempty"`
+	Action         string    `json:"action,omitempty"`
+	JobID          string    `json:"job_id,omitempty"`
+	Schedule       string    `json:"schedule,omitempty"`
+	Timezone       string    `json:"timezone,omitempty"`
+	Overlap        string    `json:"overlap,omitempty"`
+	Enabled        *bool     `json:"enabled,omitempty"`
+	Immediate      bool      `json:"immediate,omitempty"`
+	PatchesOnly    bool      `json:"patches_only,omitempty"`
+	MemberID       string    `json:"member_id,omitempty"`
+	ProfileID      string    `json:"profile_id,omitempty"`
+	Handle         string    `json:"handle,omitempty"`
+	DisplayName    string    `json:"display_name,omitempty"`
+	AgentKind      string    `json:"agent_kind,omitempty"`
+	Model          *string   `json:"model,omitempty"`
+	ThoughtLevel   *string   `json:"thought_level,omitempty"`
+	MemberKind     string    `json:"member_kind,omitempty"`
+	RoleKind       *string   `json:"role_kind,omitempty"`
+	Remote         *string   `json:"remote,omitempty"`
+	WorkDir        string    `json:"work_dir,omitempty"`
+	Role           *string   `json:"role,omitempty"`
+	Persona        *string   `json:"persona,omitempty"`
+	SkillMode      string    `json:"skill_mode,omitempty"`
+	Skills         *[]string `json:"skills,omitempty"`
+	CompactPercent *int      `json:"compact_percent,omitempty"`
+	TopicID        string    `json:"topic_id,omitempty"`
+	Title          string    `json:"title,omitempty"`
+	Description    *string   `json:"description,omitempty"`
+	DoneMeans      *string   `json:"done_means,omitempty"`
+	Targets        *[]string `json:"targets,omitempty"`
 }
 type Result struct {
 	Text   string
@@ -56,6 +82,7 @@ type Result struct {
 	Mime   string
 }
 type Ticket struct {
+	Attempt string `json:",omitempty"`
 	ID, Key string
 	Turn    int64
 }
@@ -124,18 +151,19 @@ func (b *Broker) Exchange(_ context.Context, raw json.RawMessage) (any, error) {
 	return true, nil
 }
 
-func (b *Broker) call(ctx context.Context, id string, turn int64, remoteChannel bool, req Call, emit func(string, any)) Result {
+func (b *Broker) call(ctx context.Context, ticket Ticket, remoteChannel bool, req Call, emit func(string, any)) Result {
 	b.directMu.RLock()
 	direct := b.direct
 	b.directMu.RUnlock()
 	if !remoteChannel && direct != nil {
-		return direct(Ticket{ID: id, Turn: turn}, req)
+		return direct(ticket, req)
 	}
 	raw, err := json.Marshal(req)
 	if err != nil || len(raw) > maxEnvelope {
 		return Result{Error: "request too large"}
 	}
-	p := &pending{t: Ticket{id, rand.Text(), turn}, request: raw, ready: make(chan struct{})}
+	ticket.Key = rand.Text()
+	p := &pending{t: ticket, request: raw, ready: make(chan struct{})}
 	b.mu.Lock()
 	if b.calls == nil {
 		b.calls = make(map[string]*pending)
@@ -163,7 +191,7 @@ func (b *Broker) call(ctx context.Context, id string, turn int64, remoteChannel 
 
 // Open creates one private local socket per ACP session on the executing
 // machine. The helper receives no database path or selectable member ID.
-func (b *Broker) Open(ctx context.Context, id, cwd string, remoteChannel bool, turn func() int64, emit func(string, any)) ([]map[string]any, error) {
+func (b *Broker) Open(ctx context.Context, id, cwd string, remoteChannel bool, turn func() (int64, string), emit func(string, any)) ([]map[string]any, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -188,14 +216,16 @@ func (b *Broker) Open(ctx context.Context, id, cwd string, remoteChannel bool, t
 			go func() {
 				defer conn.Close()
 				conn.SetDeadline(time.Now().Add(100 * time.Second))
+				// Bind once before reading the body, including file preflight and replay.
+				current, attempt := turn()
+				ticket := Ticket{ID: id, Turn: current, Attempt: attempt}
 				var req Call
 				if json.NewDecoder(io.LimitReader(conn, maxEnvelope)).Decode(&req) != nil {
 					return
 				}
 				c, cancel := context.WithTimeout(ctx, 90*time.Second)
 				defer cancel()
-				current := turn()
-				res := withFiles(cwd, req, func(in Call) Result { return b.call(c, id, current, remoteChannel, in, emit) })
+				res := withFiles(cwd, req, func(in Call) Result { return b.call(c, ticket, remoteChannel, in, emit) })
 				json.NewEncoder(conn).Encode(res)
 			}()
 		}

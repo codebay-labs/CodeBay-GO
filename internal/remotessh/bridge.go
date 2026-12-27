@@ -74,16 +74,56 @@ type Bridge struct {
 	knownHosts map[string]struct{}
 	hosts      map[string]*hostLink
 	// Keep bindings and unacknowledged MCP results across tunnel replacements.
-	routers      map[string]*channelmcp.Router
-	hostErrs     map[string]string
-	connecting   map[string]*connectFlight
-	reconnecting map[string]bool
-	retryCount   map[string]int
-	nextRetry    map[string]time.Time
-	sessions     map[string]*remoteSession
+	routers       map[string]*channelmcp.Router
+	disabledHosts map[string]bool
+	hostErrs      map[string]string
+	connecting    map[string]*connectFlight
+	reconnecting  map[string]bool
+	retryCount    map[string]int
+	nextRetry     map[string]time.Time
+	sessions      map[string]*remoteSession
 }
 
-const defaultRemoteInputTTL = 30 * time.Minute
+const (
+	defaultRemoteInputTTL          = 30 * time.Minute
+	disabledMachineHostsSettingKey = "projectDisabledMachineHosts"
+)
+
+func disabledHostsFromSettings(store *settings.Store) []string {
+	if store == nil {
+		return nil
+	}
+	doc, err := store.Load()
+	if err != nil {
+		return nil
+	}
+	raw, ok := doc.Values[disabledMachineHostsSettingKey]
+	if !ok || raw == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	add := func(s string) {
+		h := strings.TrimSpace(s)
+		if h != "" && !seen[h] {
+			seen[h] = true
+			out = append(out, h)
+		}
+	}
+	switch v := raw.(type) {
+	case []string:
+		for _, s := range v {
+			add(s)
+		}
+	case []any:
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				add(s)
+			}
+		}
+	}
+	return out
+}
 
 // NewBridge creates and starts the background pulse loop of a Bridge.
 func NewBridge(opts Options) *Bridge {
@@ -93,27 +133,61 @@ func NewBridge(opts Options) *Bridge {
 	if opts.ReconnectDelay == 0 {
 		opts.ReconnectDelay = 1500 * time.Millisecond
 	}
+	disabled := map[string]bool{}
+	for _, h := range disabledHostsFromSettings(opts.Settings) {
+		disabled[h] = true
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &Bridge{
-		opts:         opts,
-		askpass:      newAskpassBroker(),
-		ctx:          ctx,
-		cancel:       cancel,
-		knownHosts:   map[string]struct{}{},
-		hosts:        map[string]*hostLink{},
-		routers:      map[string]*channelmcp.Router{},
-		hostErrs:     map[string]string{},
-		connecting:   map[string]*connectFlight{},
-		reconnecting: map[string]bool{},
-		retryCount:   map[string]int{},
-		nextRetry:    map[string]time.Time{},
-		sessions:     map[string]*remoteSession{},
+		opts:          opts,
+		askpass:       newAskpassBroker(),
+		ctx:           ctx,
+		cancel:        cancel,
+		knownHosts:    map[string]struct{}{},
+		hosts:         map[string]*hostLink{},
+		routers:       map[string]*channelmcp.Router{},
+		disabledHosts: disabled,
+		hostErrs:      map[string]string{},
+		connecting:    map[string]*connectFlight{},
+		reconnecting:  map[string]bool{},
+		retryCount:    map[string]int{},
+		nextRetry:     map[string]time.Time{},
+		sessions:      map[string]*remoteSession{},
 	}
 	if opts.PulseInterval > 0 {
 		b.wg.Add(1)
 		go b.pulseLoop()
 	}
 	return b
+}
+
+// SyncDisabledHosts updates the disabled host set, drops any active SSH links
+// for newly disabled hosts, and clears their retry/error state.
+func (b *Bridge) SyncDisabledHosts(hosts []string) {
+	next := make(map[string]bool, len(hosts))
+	for _, h := range hosts {
+		if trimmed := strings.TrimSpace(h); trimmed != "" {
+			next[trimmed] = true
+		}
+	}
+	var toClose []*hostLink
+	b.mu.Lock()
+	b.disabledHosts = next
+	for h := range next {
+		delete(b.knownHosts, h)
+		delete(b.hostErrs, h)
+		delete(b.retryCount, h)
+		delete(b.nextRetry, h)
+		delete(b.reconnecting, h)
+		if l := b.hosts[h]; l != nil {
+			toClose = append(toClose, l)
+			delete(b.hosts, h)
+		}
+	}
+	b.mu.Unlock()
+	for _, l := range toClose {
+		l.Close()
+	}
 }
 
 // Close shuts down every SSH tunnel, askpass broker, and background goroutine.
@@ -153,6 +227,9 @@ func (b *Bridge) pulseLoop() {
 			now := time.Now()
 			var dueHosts []string
 			for h := range b.knownHosts {
+				if b.disabledHosts[h] {
+					continue
+				}
 				if _, ok := b.hosts[h]; ok {
 					continue
 				}
@@ -212,7 +289,7 @@ func (b *Bridge) reconnectBackoff(attempt int) time.Duration {
 
 func (b *Bridge) scheduleReconnect(host string) {
 	b.mu.Lock()
-	if b.closed || b.reconnecting[host] || b.connecting[host] != nil {
+	if b.closed || b.disabledHosts[host] || b.reconnecting[host] || b.connecting[host] != nil {
 		b.mu.Unlock()
 		return
 	}
@@ -254,8 +331,10 @@ func (b *Bridge) onLinkDead(host string, link *hostLink) {
 	b.mu.Lock()
 	if b.hosts[host] == link {
 		delete(b.hosts, host)
-		b.hostErrs[host] = "disconnected"
-		shouldReconnect = !b.closed && b.opts.PulseInterval > 0
+		if !b.disabledHosts[host] {
+			b.hostErrs[host] = "disconnected"
+			shouldReconnect = !b.closed && b.opts.PulseInterval > 0
+		}
 	}
 	b.mu.Unlock()
 	link.Close()
@@ -283,6 +362,10 @@ func (b *Bridge) ensureLink(ctx context.Context, host string) (*hostLink, error)
 		if b.closed {
 			b.mu.Unlock()
 			return nil, fmt.Errorf("remote bridge closed")
+		}
+		if b.disabledHosts[host] {
+			b.mu.Unlock()
+			return nil, fmt.Errorf("remote host %s is disabled", host)
 		}
 		b.knownHosts[host] = struct{}{}
 		if l := b.hosts[host]; l != nil && !l.dead.Load() {
@@ -371,6 +454,10 @@ func (b *Bridge) Prewarm(hosts []string) {
 			b.mu.Unlock()
 			return
 		}
+		if b.disabledHosts[h] {
+			b.mu.Unlock()
+			continue
+		}
 		b.knownHosts[h] = struct{}{}
 		b.wg.Add(1)
 		b.mu.Unlock()
@@ -403,6 +490,9 @@ func (b *Bridge) Status() any {
 	}
 	out := make(map[string]HostStatus, len(all))
 	for h := range all {
+		if b.disabledHosts[h] {
+			continue
+		}
 		if l := b.hosts[h]; l != nil && !l.dead.Load() {
 			out[h] = HostStatus{Host: h, Connected: true}
 			continue
@@ -926,4 +1016,49 @@ func (b *Bridge) Elicit(ctx context.Context, raw json.RawMessage) (bool, any, er
 		res = map[string]bool{"ok": true}
 	}
 	return true, res, nil
+}
+
+// CaptureSnapshot captures a git-tree checkpoint on the remote host.
+func (b *Bridge) CaptureSnapshot(ctx context.Context, remote, dir string) string {
+	link, err := b.ensureLink(ctx, remote)
+	if err != nil || link == nil {
+		return ""
+	}
+	var res struct {
+		Tree string `json:"tree"`
+	}
+	if err := link.callRPC(protocol.MethodSnapshotCapture, map[string]any{"directory": dir}, &res); err != nil {
+		return ""
+	}
+	return res.Tree
+}
+
+// RevertSnapshot restores a git-tree checkpoint on the remote host.
+func (b *Bridge) RevertSnapshot(ctx context.Context, remote, dir, treeHash string) (string, error) {
+	link, err := b.ensureLink(ctx, remote)
+	if err != nil {
+		return "", err
+	}
+	var res struct {
+		UndoTree string `json:"undo_tree"`
+	}
+	if err := link.callRPC(protocol.MethodSnapshotRevert, map[string]any{"directory": dir, "tree": treeHash}, &res); err != nil {
+		return "", err
+	}
+	return res.UndoTree, nil
+}
+
+// DiffSnapshot computes a unified diff between snapshots on the remote host.
+func (b *Bridge) DiffSnapshot(ctx context.Context, remote, dir, fromTree, toTree string) (string, error) {
+	link, err := b.ensureLink(ctx, remote)
+	if err != nil {
+		return "", err
+	}
+	var res struct {
+		Patch string `json:"patch"`
+	}
+	if err := link.callRPC(protocol.MethodSnapshotDiff, map[string]any{"directory": dir, "from_tree": fromTree, "to_tree": toTree}, &res); err != nil {
+		return "", err
+	}
+	return res.Patch, nil
 }

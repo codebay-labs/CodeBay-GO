@@ -245,3 +245,16 @@ func TestSettingsChannelFooterStyle(tst *testing.T) {
 		tst.Fatalf("invalid selection should fall back to minimal, got %q", reopened.channelFooterStyle())
 	}
 }
+
+func TestSettingsWindowCmdWClosesSettings(tst *testing.T) {
+	settingsTestHome(tst)
+	state := New()
+	state.settingsOpen = true
+	st := ui.NewTester(state.settingsWindowView, 720, 640)
+	st.Frame()
+	st.Key(ui.Cmd, ui.KeyW)
+	st.Frame()
+	if state.settingsOpen {
+		tst.Fatal("expected Cmd+W to close settings window")
+	}
+}

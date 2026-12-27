@@ -15,6 +15,7 @@ import (
 // field overrides.
 type MemberProfile struct {
 	ID             string     `json:"id"`
+	Handle         string     `json:"handle,omitempty"`
 	Name           string     `json:"name"`
 	Avatar         string     `json:"avatar,omitempty"`
 	AgentKind      string     `json:"agent_kind"`
@@ -39,6 +40,7 @@ type MemberProfile struct {
 func initProfilesSchema(db *sql.DB) error {
 	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS member_profiles (
 		id TEXT PRIMARY KEY,
+		handle TEXT NOT NULL DEFAULT '',
 		name TEXT NOT NULL,
 		avatar TEXT NOT NULL DEFAULT '',
 		agent_kind TEXT NOT NULL,
@@ -63,6 +65,7 @@ func initProfilesSchema(db *sql.DB) error {
 		return fmt.Errorf("channels: init member_profiles: %w", err)
 	}
 	if err := migrateColumns(db, "member_profiles", map[string]string{
+		"handle":          "TEXT NOT NULL DEFAULT ''",
 		"compact_percent": "INTEGER NOT NULL DEFAULT 0",
 		"billion_context": "INTEGER NOT NULL DEFAULT 0",
 	}); err != nil {
@@ -235,6 +238,10 @@ func (s *Store) CreateMemberProfile(p MemberProfile) (MemberProfile, error) {
 	if p.ID == "" {
 		p.ID = newID("prof")
 	}
+	p.Handle = NormalizeHandle(p.Handle)
+	if p.Handle == "" {
+		p.Handle = NormalizeHandle(p.Name)
+	}
 	p.Kind = NormalizeMemberKind(p.Kind)
 	p.RoleKind = NormalizeRoleKind(p.RoleKind)
 	p.Model = strings.TrimSpace(p.Model)
@@ -251,10 +258,10 @@ func (s *Store) CreateMemberProfile(p MemberProfile) (MemberProfile, error) {
 
 	_, err := s.db.Exec(
 		`INSERT INTO member_profiles(
-			id, name, avatar, agent_kind, model, thought_level, permission_mode, kind, role_kind, remote, work_dir,
+			id, handle, name, avatar, agent_kind, model, thought_level, permission_mode, kind, role_kind, remote, work_dir,
 			role, persona, skill_mode, skills_json, auto_approve, compact_percent, billion_context, created_at, updated_at
-		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, p.Name, p.Avatar, p.AgentKind, p.Model, p.ThoughtLevel, p.PermissionMode,
+		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, p.Handle, p.Name, p.Avatar, p.AgentKind, p.Model, p.ThoughtLevel, p.PermissionMode,
 		string(p.Kind), string(p.RoleKind), p.Remote, p.WorkDir, p.Role, p.Persona,
 		string(p.SkillMode), string(skillsJSON), boolInt(p.AutoApprove), p.CompactPercent, boolInt(p.BillionContext), now, now,
 	)
@@ -272,6 +279,10 @@ func (s *Store) UpdateMemberProfile(p MemberProfile) (MemberProfile, error) {
 	p.AgentKind = strings.TrimSpace(p.AgentKind)
 	if p.ID == "" || p.Name == "" || p.AgentKind == "" {
 		return MemberProfile{}, errors.New("channels: profile id, name and agent_kind are required")
+	}
+	p.Handle = NormalizeHandle(p.Handle)
+	if p.Handle == "" {
+		p.Handle = NormalizeHandle(p.Name)
 	}
 	p.Kind = NormalizeMemberKind(p.Kind)
 	p.RoleKind = NormalizeRoleKind(p.RoleKind)
@@ -292,10 +303,10 @@ func (s *Store) UpdateMemberProfile(p MemberProfile) (MemberProfile, error) {
 	defer tx.Rollback()
 	res, err := tx.Exec(
 		`UPDATE member_profiles
-		 SET name=?, avatar=?, agent_kind=?, model=?, thought_level=?, permission_mode=?, kind=?, role_kind=?, remote=?, work_dir=?,
+		 SET handle=?, name=?, avatar=?, agent_kind=?, model=?, thought_level=?, permission_mode=?, kind=?, role_kind=?, remote=?, work_dir=?,
 		     role=?, persona=?, skill_mode=?, skills_json=?, auto_approve=?, compact_percent=?, billion_context=?, updated_at=?
 		 WHERE id=?`,
-		p.Name, p.Avatar, p.AgentKind, p.Model, p.ThoughtLevel, p.PermissionMode,
+		p.Handle, p.Name, p.Avatar, p.AgentKind, p.Model, p.ThoughtLevel, p.PermissionMode,
 		string(p.Kind), string(p.RoleKind), p.Remote, p.WorkDir, p.Role, p.Persona,
 		string(p.SkillMode), string(skillsJSON), boolInt(p.AutoApprove), p.CompactPercent, boolInt(p.BillionContext), now, p.ID,
 	)
@@ -393,11 +404,11 @@ func (s *Store) GetMemberProfile(id string) (MemberProfile, error) {
 	var autoApprove, biliCtx int
 	var created, updated int64
 	err := s.db.QueryRow(
-		`SELECT id, name, avatar, agent_kind, model, thought_level, permission_mode, kind, role_kind, remote, work_dir,
+		`SELECT id, handle, name, avatar, agent_kind, model, thought_level, permission_mode, kind, role_kind, remote, work_dir,
 		        role, persona, skill_mode, skills_json, auto_approve, compact_percent, billion_context, created_at, updated_at
 		 FROM member_profiles WHERE id=?`, id,
 	).Scan(
-		&p.ID, &p.Name, &p.Avatar, &p.AgentKind, &p.Model, &p.ThoughtLevel, &p.PermissionMode,
+		&p.ID, &p.Handle, &p.Name, &p.Avatar, &p.AgentKind, &p.Model, &p.ThoughtLevel, &p.PermissionMode,
 		&memberKind, &roleKind, &p.Remote, &p.WorkDir, &p.Role, &p.Persona, &skillMode, &skillsJSON, &autoApprove, &p.CompactPercent, &biliCtx, &created, &updated,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -421,7 +432,7 @@ func (s *Store) GetMemberProfile(id string) (MemberProfile, error) {
 // ListMemberProfiles returns all global member profiles ordered by name.
 func (s *Store) ListMemberProfiles() ([]MemberProfile, error) {
 	rows, err := s.db.Query(
-		`SELECT id, name, avatar, agent_kind, model, thought_level, permission_mode, kind, role_kind, remote, work_dir,
+		`SELECT id, handle, name, avatar, agent_kind, model, thought_level, permission_mode, kind, role_kind, remote, work_dir,
 		        role, persona, skill_mode, skills_json, auto_approve, compact_percent, billion_context, created_at, updated_at
 		 FROM member_profiles ORDER BY LOWER(name) ASC, created_at ASC`,
 	)
@@ -436,7 +447,7 @@ func (s *Store) ListMemberProfiles() ([]MemberProfile, error) {
 		var autoApprove, biliCtx int
 		var created, updated int64
 		if err := rows.Scan(
-			&p.ID, &p.Name, &p.Avatar, &p.AgentKind, &p.Model, &p.ThoughtLevel, &p.PermissionMode,
+			&p.ID, &p.Handle, &p.Name, &p.Avatar, &p.AgentKind, &p.Model, &p.ThoughtLevel, &p.PermissionMode,
 			&memberKind, &roleKind, &p.Remote, &p.WorkDir, &p.Role, &p.Persona, &skillMode, &skillsJSON, &autoApprove, &p.CompactPercent, &biliCtx, &created, &updated,
 		); err != nil {
 			return nil, fmt.Errorf("channels: scan member profile: %w", err)
@@ -478,6 +489,7 @@ func (s *Store) PromoteMemberToProfile(memberID, name string) (MemberProfile, Me
 		name = m.Label()
 	}
 	prof, err := s.CreateMemberProfile(MemberProfile{
+		Handle:         m.Handle,
 		Name:           name,
 		Avatar:         m.Avatar,
 		AgentKind:      m.AgentKind,
@@ -506,4 +518,133 @@ func (s *Store) PromoteMemberToProfile(memberID, name string) (MemberProfile, Me
 		return MemberProfile{}, Member{}, err
 	}
 	return prof, updated, nil
+}
+
+// EnsureAllMembersHaveProfiles upgrades any channel or DM member without a
+// profile_id into a global MemberProfile (reusing an existing matching profile
+// when available) and links dm_profile_id on DM channels.
+func (s *Store) EnsureAllMembersHaveProfiles() error {
+	profiles, err := s.ListMemberProfiles()
+	if err != nil {
+		return err
+	}
+	sigOf := func(handle, agent, remote, workDir string) string {
+		return strings.ToLower(strings.TrimSpace(NormalizeHandle(handle)) + "|" +
+			strings.TrimSpace(agent) + "|" + strings.TrimSpace(remote) + "|" + strings.TrimSpace(workDir))
+	}
+	bySig := make(map[string]string, len(profiles)*2)
+	for _, p := range profiles {
+		if h := NormalizeHandle(p.Handle); h != "" {
+			bySig[sigOf(h, p.AgentKind, p.Remote, p.WorkDir)] = p.ID
+		}
+		if n := NormalizeHandle(p.Name); n != "" {
+			bySig[sigOf(n, p.AgentKind, p.Remote, p.WorkDir)] = p.ID
+		}
+	}
+
+	rows, err := s.db.Query(
+		`SELECT m.id, m.channel_id, c.kind, c.dm_profile_id, m.handle, m.display_name, m.avatar, m.agent_kind, m.model,
+		        m.thought_level, m.permission_mode, m.kind, m.role_kind, m.remote, m.work_dir, m.role, m.persona,
+		        m.skills_json, m.skill_mode, m.auto_approve, m.compact_percent, m.billion_context
+		 FROM channel_members m
+		 JOIN channels c ON c.id = m.channel_id
+		 WHERE m.profile_id = ''`,
+	)
+	if err != nil {
+		return fmt.Errorf("channels: list unlinked members: %w", err)
+	}
+	type unlinked struct {
+		mem         Member
+		channelKind ChannelKind
+		dmProfileID string
+	}
+	var list []unlinked
+	for rows.Next() {
+		var u unlinked
+		var chKind, memberKind, roleKind, skillsJSON, skillMode string
+		var autoApprove, biliCtx int
+		if err := rows.Scan(
+			&u.mem.ID, &u.mem.ChannelID, &chKind, &u.dmProfileID, &u.mem.Handle, &u.mem.DisplayName, &u.mem.Avatar,
+			&u.mem.AgentKind, &u.mem.Model, &u.mem.ThoughtLevel, &u.mem.PermissionMode, &memberKind, &roleKind,
+			&u.mem.Remote, &u.mem.WorkDir, &u.mem.Role, &u.mem.Persona, &skillsJSON, &skillMode,
+			&autoApprove, &u.mem.CompactPercent, &biliCtx,
+		); err != nil {
+			rows.Close()
+			return fmt.Errorf("channels: scan unlinked member: %w", err)
+		}
+		_ = json.Unmarshal([]byte(skillsJSON), &u.mem.Skills)
+		u.channelKind = ChannelKind(chKind)
+		u.mem.Kind = NormalizeMemberKind(MemberKind(memberKind))
+		u.mem.RoleKind = NormalizeRoleKind(RoleKind(roleKind))
+		u.mem.SkillMode = SkillMode(skillMode)
+		u.mem.AutoApprove = autoApprove != 0
+		u.mem.CompactPercent = NormalizeCompactPercent(u.mem.CompactPercent)
+		u.mem.BillionContext = biliCtx != 0
+		list = append(list, u)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(list) == 0 {
+		return nil
+	}
+
+	now := time.Now().UnixMilli()
+	for _, u := range list {
+		m := u.mem
+		sigH := sigOf(m.Handle, m.AgentKind, m.Remote, m.WorkDir)
+		sigN := sigOf(m.Label(), m.AgentKind, m.Remote, m.WorkDir)
+		profID := bySig[sigH]
+		if profID == "" {
+			profID = bySig[sigN]
+		}
+		if profID == "" {
+			name := strings.TrimSpace(m.Label())
+			if name == "" {
+				name = m.Handle
+			}
+			prof, err := s.CreateMemberProfile(MemberProfile{
+				Handle:         m.Handle,
+				Name:           name,
+				Avatar:         m.Avatar,
+				AgentKind:      m.AgentKind,
+				Model:          m.Model,
+				ThoughtLevel:   m.ThoughtLevel,
+				PermissionMode: m.PermissionMode,
+				Kind:           m.Kind,
+				RoleKind:       m.RoleKind,
+				Remote:         m.Remote,
+				WorkDir:        m.WorkDir,
+				Role:           m.Role,
+				Persona:        m.Persona,
+				SkillMode:      m.EffectiveSkillMode(),
+				Skills:         append([]string(nil), m.Skills...),
+				AutoApprove:    m.AutoApprove,
+				CompactPercent: m.CompactPercent,
+				BillionContext: m.BillionContext,
+			})
+			if err != nil {
+				return err
+			}
+			profID = prof.ID
+			bySig[sigH] = profID
+			bySig[sigN] = profID
+		}
+		if _, err := s.db.Exec(
+			`UPDATE channel_members SET profile_id=?, overrides_json='{}', updated_at=? WHERE id=?`,
+			profID, now, m.ID,
+		); err != nil {
+			return fmt.Errorf("channels: link member profile: %w", err)
+		}
+		if u.channelKind == ChannelDM && strings.TrimSpace(u.dmProfileID) == "" {
+			if _, err := s.db.Exec(
+				`UPDATE channels SET dm_profile_id=?, updated_at=? WHERE id=?`,
+				profID, now, m.ChannelID,
+			); err != nil {
+				return fmt.Errorf("channels: link dm profile: %w", err)
+			}
+		}
+	}
+	return nil
 }

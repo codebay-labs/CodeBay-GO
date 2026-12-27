@@ -204,7 +204,7 @@ func (a *App) modeButtons() {
 					}
 					badge := ui.Row().Style(style.Position(style.Absolute), style.Right(-4), style.Top(-4))
 					badge.Style(style.Height(16), style.MinWidth(minw), style.Padding(0, 4), style.Radius(8), style.Background(fill), style.BorderWidth(1.5), style.BorderColor(p.Rail), style.Justify(style.Center), style.Align(style.Center)).Children(func() {
-						ui.Text(fmt.Sprint(n)).Style(style.FontSize(8.5), style.FontWeight(style.Bold), style.TextColor(hex(0xFFFFFF)))
+						ui.Text(fmt.Sprint(n)).Style(style.FontSize(10), style.FontWeight(style.Bold), style.TextColor(hex(0xFFFFFF)))
 					})
 				}
 			})
@@ -343,15 +343,7 @@ func (a *App) railSearchWell(placeholder string, bound *string, onClick func(), 
 	p := a.palette
 	clear := hexa(0x000000, 0)
 	ui.Row().Style(style.Height(36), style.Padding(2, 12), style.Align(style.Center)).Children(func() {
-		well := ui.Row().Style(style.Height(30), style.PaddingStart(9), style.PaddingEnd(7), style.Gap(6), style.Radius(rowRadius), style.Background(p.DrawerWell), style.BorderWidth(1), style.BorderColor(p.DrawerWellEdge), style.Width(style.Fill), style.Align(style.Center))
-		if onClick != nil {
-			well.Label(placeholder)
-			well.Style(style.Hover(style.Background(p.DrawerWellHover)))
-		}
-		well.Children(func() {
-			if svg := Chrome("search"); svg != nil {
-				ui.Icon(svg).Style(style.Width(14), style.Height(14), style.TextColor(p.DrawerFaint))
-			}
+		well := panelSearchRow(p, func() {
 			if bound != nil {
 				input := ui.TextInput(bindUI(bound))
 				input.Placeholder(placeholder).
@@ -372,12 +364,12 @@ func (a *App) railSearchWell(placeholder string, bound *string, onClick func(), 
 			if trailing != nil {
 				trailing()
 			}
-		})
-		well.OnClick(func() {
-			if onClick != nil {
-				onClick()
-			}
-		})
+		}).Style(style.Width(style.Fill))
+		if onClick != nil {
+			well.OnClick(onClick).Label(placeholder)
+			well.Style(style.Hover(style.Background(p.DrawerWellHover)))
+		}
+
 	})
 }
 
@@ -385,7 +377,7 @@ func (a *App) railSearchWell(placeholder string, bound *string, onClick func(), 
 // a blue pill, its tools as 22px glyphs, and the session filter below.
 func (a *App) sessionList() {
 	a.agentHeader()
-	ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.Padding(6, 10, 10, 10), style.Gap(2)).Children(func() {
+	ui.ScrollView().TrackScroll(a.scrollState("session-list:"+a.activeProject)).Style(style.Grow(1), style.MinHeight(0), style.Padding(6, 10, 10, 10), style.Gap(2)).Children(func() {
 		project, ok := a.project(a.activeProject)
 		if !ok {
 			ui.Text(t("还没有项目。", "No projects yet.")).Style(style.FontSize(12), style.TextColor(a.palette.DrawerMuted), style.Padding(10))
@@ -446,7 +438,7 @@ func (a *App) projectSwitchRow() {
 			if hasProject && project.Remote != "" {
 				if project.Shared {
 					label, _, tint := a.projectVFSStatusText(project)
-					ui.Text("共享").Style(style.FontSize(9), style.TextColor(tint)).Tooltip(label)
+					ui.Text(t("共享", "Shared")).Style(style.FontSize(badgeFont), style.TextColor(tint)).Tooltip(label)
 				} else {
 					ui.Text("SSH").Style(style.FontSize(badgeFont), style.TextColor(p.DrawerFaint))
 				}
@@ -458,6 +450,7 @@ func (a *App) projectSwitchRow() {
 		opened := bindUI(&a.projectMenuOpen)
 		button.OnClick(func() { opened.Set(!opened.Peek()) })
 		ui.Popover(button, opened, func(_ ui.Element) {
+			p := a.popoverPalette()
 			ui.Column().Style(style.Padding(4), style.Gap(2), style.MinWidth(200)).Children(func() {
 				// Local projects form one group and each SSH host another, so a
 				// long list reads by where the files live. A lone group needs
@@ -472,7 +465,7 @@ func (a *App) projectSwitchRow() {
 						if gi > 0 {
 							ui.Box().Style(style.Height(4))
 						}
-						ui.Text(hostLabel(host)).Style(style.FontSize(10), style.FontWeight(style.Bold), style.TextColor(p.Faint), style.Padding(2, 6, 2, 6), style.MaxLines(1), style.Ellipsis("…"))
+						ui.Text(hostLabel(host)).Style(style.FontSize(metaFont), style.FontWeight(style.Bold), style.TextColor(p.Faint), style.Padding(2, 6, 2, 6), style.MaxLines(1), style.Ellipsis("…"))
 					}
 					for _, item := range a.projectList {
 						if item.Remote != host {
@@ -560,7 +553,7 @@ func hostLabel(host string) string {
 // projectMenuRow is one project of the switcher's popover. Inside a host group
 // the host is the heading, so the row drops its own SSH tag.
 func (a *App) projectMenuRow(pr projects.Project, grouped bool) {
-	p := a.palette
+	p := a.popoverPalette()
 	row := ui.Row().Style(style.Height(28), style.Padding(0, 6), style.Gap(8), style.Radius(6), style.Align(style.Center)).Label(pr.Name)
 	switch {
 	case pr.ID == a.activeProject:
@@ -574,22 +567,22 @@ func (a *App) projectMenuRow(pr projects.Project, grouped bool) {
 		if pr.Remote != "" && !grouped {
 			if pr.Shared {
 				label, detail, tint := a.projectVFSStatusText(pr)
-				ui.Text("共享").Style(style.FontSize(9), style.TextColor(tint)).Tooltip(label + " · " + detail)
+				ui.Text(t("共享", "Shared")).Style(style.FontSize(badgeFont), style.TextColor(tint)).Tooltip(label + " · " + detail)
 			} else {
 				ui.Text("SSH").Style(style.FontSize(badgeFont), style.TextColor(p.Faint))
 			}
 		} else if pr.Remote != "" && pr.Shared {
 			label, detail, tint := a.projectVFSStatusText(pr)
-			ui.Text("共享").Style(style.FontSize(9), style.TextColor(tint)).Tooltip(label + " · " + detail)
+			ui.Text(t("共享", "Shared")).Style(style.FontSize(badgeFont), style.TextColor(tint)).Tooltip(label + " · " + detail)
 		}
 		// A visible rename affordance for every project, local or SSH: the
 		// context menu alone is easy to miss.
 		ui.Show(hoverSignal(row), func() {
-			edit := ui.Row().Key("proj-rename:"+pr.ID).Style(style.Width(18), style.Height(18), style.Radius(4), style.NoShrink(true)).
+			edit := ui.Row().Key("proj-rename:"+pr.ID).Style(style.Width(24), style.Height(24), style.Radius(panelControlRadius), style.NoShrink(true)).
 				Label(t("重命名", "Rename")).Tooltip(t("重命名", "Rename"))
 			edit.Style(style.Hover(style.Background(p.ChipHover)))
 			edit.Children(func() {
-				ui.Box().Style(style.Width(18), style.Height(18), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Box().Style(style.Width(24), style.Height(24), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 					if svg := Chrome("pencil"); svg != nil {
 						ui.Icon(svg).Style(style.Width(11), style.Height(11), style.TextColor(p.Muted))
 					}
@@ -779,13 +772,7 @@ func (a *App) sessionRow(project projects.Project, session agentsession.AgentSes
 	if held {
 		row.Tooltip(leaseHint())
 	}
-	switch {
-	case selected:
-		row.Style(style.Background(p.DrawerSelected), style.BorderWidth(1), style.BorderColor(p.DrawerSelectedEdge), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: p.DrawerSelectedShadow}))
-	default:
-		row.Style(style.BorderWidth(1), style.BorderColor(hexa(0x000000, 0)))
-		row.Style(style.Hover(style.Background(p.DrawerHover), style.BorderWidth(1), style.BorderColor(hexa(0x000000, 0))))
-	}
+	styleDrawerRow(row, p, selected)
 	row.Children(func() {
 		AgentMark(string(session.Agent), 13, mark)
 		titleTxt := ui.Text(title).Style(style.FontSize(listItemFont), style.TextColor(ink), style.Grow(1), style.MaxLines(1), style.Ellipsis("…"))
@@ -888,13 +875,7 @@ func (a *App) runningSessionRow(tab *Tab) {
 	}
 	selected := tab.ID == a.activeTab
 	row := ui.Row().Key("r:"+tab.ID).Style(style.Height(sessionRowHeight), style.PaddingStart(8), style.PaddingEnd(8), style.Gap(8), style.Align(style.Center), style.Radius(itemRadius))
-	switch {
-	case selected:
-		row.Style(style.Background(p.DrawerSelected), style.BorderWidth(1), style.BorderColor(p.DrawerSelectedEdge), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: p.DrawerSelectedShadow}))
-	default:
-		row.Style(style.BorderWidth(1), style.BorderColor(hexa(0x000000, 0)))
-		row.Style(style.Hover(style.Background(p.DrawerHover), style.BorderWidth(1), style.BorderColor(hexa(0x000000, 0))))
-	}
+	styleDrawerRow(row, p, selected)
 	row.Children(func() {
 		ui.Box().Style(style.Width(13), style.Height(13), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 			runningDot(p.Green)
@@ -1014,7 +995,7 @@ func relative(at time.Time) string {
 }
 
 // railGroup is one row of the rail: a workspace directory and the projects
-// inside it, so a keban workspace is one row rather than thirteen.
+// inside it, so a multi-repo workspace is one row rather than thirteen.
 type railGroup struct {
 	key      string
 	name     string
@@ -1155,7 +1136,7 @@ const headerIconSize float32 = 14
 // headerButton is a section header's control: a 24pt hit area with a 14pt glyph.
 func (a *App) headerButton(name, label string, on bool, run func()) ui.Element {
 	p := a.palette
-	button := ui.Row().Style(style.Width(24), style.Height(24), style.Radius(6), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).Label(label)
+	button := ui.Row().Style(style.Width(24), style.Height(24), style.Radius(panelControlRadius), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).Label(label).Tooltip(label)
 	switch {
 	case on:
 		button.Style(style.Background(p.DrawerWell))

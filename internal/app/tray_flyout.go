@@ -373,7 +373,7 @@ func (a *App) trayFlyoutOptions(tray *mygo.Tray) mygo.FlyoutOptions {
 		Gap:             6,
 		Focusable:       true,
 		Shadow:          true,
-		CornerRadius:    18,
+		CornerRadius:    panelCardRadius,
 		Width:           trayFlyoutWidth,
 		Height:          380,
 		FitContent:      true,
@@ -556,43 +556,14 @@ func (a *App) trayFlyoutContent(snap trayFlyoutSnapshot) {
 	coralInk := quotaToneInk(p, quotaLevelCritical)
 	amber := quotaToneColor(p, quotaLevelWarning)
 	amberInk := quotaToneInk(p, quotaLevelWarning)
-	passColor := hex(0x4E9F76)
-	if p.Dark {
-		passColor = hex(0x6EC196)
-	}
-
-	cardEdge := hexa(0x0F172A, 0.055)
-	tileBg := hex(0xF6F7F9)
-	tileEdge := hexa(0x0F172A, 0.045)
-	if p.Dark {
-		cardEdge = hexa(0xFFFFFF, 0.065)
-		tileBg = mixColor(statusCardColor(p), hex(0xFFFFFF), 0.035)
-		tileEdge = hexa(0xFFFFFF, 0.05)
-	}
-
-	cardStyle := func(radius float32) style.Attr {
-		base := style.Of(
-			style.Width(style.Fill),
-			style.Radius(radius),
-			style.Background(statusCardColor(p)),
-			style.BorderWidth(1),
-			style.BorderColor(cardEdge),
-		)
-		if p.Dark {
-			return base
-		}
-		return style.Of(base, style.Shadow(
-			style.BoxShadow{X: 0, Y: 1, Blur: 2, Color: hexa(0x0F172A, 0.035)},
-			style.BoxShadow{X: 0, Y: 4, Blur: 14, Spread: -6, Color: hexa(0x0F172A, 0.05)},
-		))
-	}
-
+	passColor := p.Green
+	cardEdge, tileBg, tileEdge := p.Hairline, p.Raised, p.Hairline
 	ui.Column().Style(style.Width(trayFlyoutWidth), style.Padding(12), style.Gap(10), style.Background(p.PopoverGround)).Children(func() {
 		// Header bar
 		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Padding(2, 2, 0, 2), style.Align(style.Center)).Children(func() {
 			ui.Row().Style(style.Gap(7), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
 				// Brand glyph chip
-				ui.Box().Style(style.Width(22), style.Height(22), style.Radius(6), style.Background(hexaAlpha(teal, 0.12)), style.BorderWidth(1), style.BorderColor(hexaAlpha(teal, 0.22)), style.NoShrink(true)).Draw(func(pt *ui.Painter, r ui.Rect) {
+				ui.Box().Style(style.Width(22), style.Height(22), style.Radius(panelControlRadius), style.Background(hexaAlpha(teal, 0.12)), style.BorderWidth(1), style.BorderColor(hexaAlpha(teal, 0.22)), style.NoShrink(true)).Draw(func(pt *ui.Painter, r ui.Rect) {
 					cx, cy := r.X+r.W/2, r.Y+r.H/2
 					ring := new(ui.Path).Circle(cx, cy, 4.6)
 					pt.StrokePath(ring, 1.4, tealInk)
@@ -607,7 +578,7 @@ func (a *App) trayFlyoutContent(snap trayFlyoutSnapshot) {
 				}
 			})
 
-			newBtn := ui.ButtonBase().Style(style.Height(24), style.Padding(0, 8), style.Radius(7), style.Gap(4), style.Align(style.Center), style.Background(hexaAlpha(teal, 0.11)), style.BorderWidth(1), style.BorderColor(hexaAlpha(teal, 0.22)), style.NoShrink(true)).Label(t("新话题", "New Topic"))
+			newBtn := ui.ButtonBase().Style(style.Height(24), style.Padding(0, 8), style.Radius(panelControlRadius), style.Gap(4), style.Align(style.Center), style.Background(hexaAlpha(teal, 0.11)), style.BorderWidth(1), style.BorderColor(hexaAlpha(teal, 0.22)), style.NoShrink(true)).Label(t("新话题", "New Topic"))
 			newBtn.Style(style.Hover(style.Background(hexaAlpha(teal, 0.18))))
 			newBtn.Children(func() {
 				if svg := Chrome("plus"); svg != nil {
@@ -617,7 +588,7 @@ func (a *App) trayFlyoutContent(snap trayFlyoutSnapshot) {
 			})
 			newBtn.OnClick(a.openNewTopicFromTray)
 
-			winBtn := ui.ButtonBase().Style(style.Width(24), style.Height(24), style.Radius(7), style.Align(style.Center), style.Justify(style.Center), style.Background(statusCardColor(p)), style.BorderWidth(1), style.BorderColor(cardEdge), style.NoShrink(true)).Label(t("打开主窗口", "Open Window"))
+			winBtn := ui.ButtonBase().Style(style.Width(24), style.Height(24), style.Radius(panelControlRadius), style.Align(style.Center), style.Justify(style.Center), style.Background(statusCardColor(p)), style.BorderWidth(1), style.BorderColor(cardEdge), style.NoShrink(true)).Label(t("打开主窗口", "Open Window"))
 			winBtn.Style(style.Hover(style.Background(tileBg)))
 			winBtn.Tooltip(t("打开主窗口", "Open main window"))
 			winBtn.Children(func() {
@@ -633,11 +604,11 @@ func (a *App) trayFlyoutContent(snap trayFlyoutSnapshot) {
 
 		// Needs-you approval section
 		if len(snap.Approvals) > 0 {
-			attBg := hex(0xFDF2F1)
+			attBg := mixColor(p.Surface, p.Red, 0.08)
 			if p.Dark {
 				attBg = mixColor(p.PopoverGround, coral, 0.12)
 			}
-			ui.Column().Style(style.Width(style.Fill), style.Padding(10, 11), style.Radius(14), style.Gap(7), style.Background(attBg), style.BorderWidth(1), style.BorderColor(hexaAlpha(coral, 0.22))).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(10, 11), style.Radius(panelCardRadius), style.Gap(7), style.Background(attBg), style.BorderWidth(1), style.BorderColor(hexaAlpha(coral, 0.22))).Children(func() {
 				ui.Text(fmt.Sprintf(t("需要你处理 · %d", "Needs your attention · %d"), len(snap.Approvals))).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(coralInk))
 				limit := len(snap.Approvals)
 				if limit > trayMaxVisibleApprovals {
@@ -645,9 +616,9 @@ func (a *App) trayFlyoutContent(snap trayFlyoutSnapshot) {
 				}
 				for _, ap := range snap.Approvals[:limit] {
 					item := ap
-					ui.Row().Style(style.Width(style.Fill), style.Padding(8, 9), style.Radius(10), style.Gap(9), style.Align(style.Center), style.Background(statusCardColor(p)), style.BorderWidth(1), style.BorderColor(hexaAlpha(coral, 0.22))).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Padding(8, 9), style.Radius(panelRowRadius), style.Gap(9), style.Align(style.Center), style.Background(statusCardColor(p)), style.BorderWidth(1), style.BorderColor(hexaAlpha(coral, 0.22))).Children(func() {
 						c := agentColor(p, agentsession.AgentKind(item.AgentKind))
-						ui.Box().Style(style.Width(24), style.Height(24), style.Radius(7), style.Background(hexaAlpha(c, 0.10)), style.BorderWidth(1), style.BorderColor(hexaAlpha(c, 0.18)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+						ui.Box().Style(style.Width(24), style.Height(24), style.Radius(panelControlRadius), style.Background(hexaAlpha(c, 0.10)), style.BorderWidth(1), style.BorderColor(hexaAlpha(c, 0.18)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
 							AgentMark(item.AgentKind, 14, c)
 						})
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
@@ -658,7 +629,7 @@ func (a *App) trayFlyoutContent(snap trayFlyoutSnapshot) {
 							}
 							ui.Text(sub).Style(style.FontSize(10.5), style.TextColor(p.Muted), style.SingleLine(true), style.Ellipsis("…"))
 						})
-						goBtn := ui.ButtonBase().Style(style.Height(24), style.Padding(0, 9), style.Radius(7), style.Align(style.Center), style.Background(attBg), style.BorderWidth(1), style.BorderColor(hexaAlpha(coral, 0.26)), style.NoShrink(true)).Label(t("去处理", "Review"))
+						goBtn := ui.ButtonBase().Style(style.Height(24), style.Padding(0, 9), style.Radius(panelControlRadius), style.Align(style.Center), style.Background(attBg), style.BorderWidth(1), style.BorderColor(hexaAlpha(coral, 0.26)), style.NoShrink(true)).Label(t("去处理", "Review"))
 						goBtn.Style(style.Hover(style.Background(hexaAlpha(coral, 0.18))))
 						goBtn.Children(func() {
 							ui.Text(t("去处理 →", "Review →")).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(coralInk))
@@ -672,10 +643,10 @@ func (a *App) trayFlyoutContent(snap trayFlyoutSnapshot) {
 		}
 
 		// Active topics card
-		ui.Column().Style(cardStyle(14)).Children(func() {
+		panelCard(ui.Column(), p).Style(style.Width(style.Fill)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Padding(9, 12, 5, 12), style.Align(style.Center)).Children(func() {
 				ui.Text(fmt.Sprintf(t("活跃话题 · %d", "Active topics · %d"), snap.TotalOpenTopics)).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(p.Muted), style.Grow(1))
-				allBtn := ui.ButtonBase().Style(style.Height(18), style.Padding(0, 4), style.Radius(4), style.Align(style.Center)).Label(t("查看全部", "View all"))
+				allBtn := ui.ButtonBase().Style(style.Height(18), style.Padding(0, 4), style.Radius(panelBadgeRadius), style.Align(style.Center)).Label(t("查看全部", "View all"))
 				allBtn.Style(style.Hover(style.Background(tileBg)))
 				allBtn.Children(func() {
 					ui.Text(t("查看全部", "View all")).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(p.Muted))
@@ -686,7 +657,7 @@ func (a *App) trayFlyoutContent(snap trayFlyoutSnapshot) {
 			if len(snap.Topics) == 0 {
 				ui.Column().Style(style.Width(style.Fill), style.Padding(18, 12, 20, 12), style.Gap(8), style.Align(style.Center)).Children(func() {
 					ui.Text(t("还没有活跃话题", "No active topics yet")).Style(style.FontSize(12), style.TextColor(p.Muted))
-					startBtn := ui.ButtonBase().Style(style.Height(26), style.Padding(0, 10), style.Radius(8), style.Align(style.Center), style.Background(hexaAlpha(teal, 0.11)), style.BorderWidth(1), style.BorderColor(hexaAlpha(teal, 0.22))).Label(t("发起第一个话题", "Start your first topic"))
+					startBtn := ui.ButtonBase().Style(style.Height(26), style.Padding(0, 10), style.Radius(panelRowRadius), style.Align(style.Center), style.Background(hexaAlpha(teal, 0.11)), style.BorderWidth(1), style.BorderColor(hexaAlpha(teal, 0.22))).Label(t("发起第一个话题", "Start your first topic"))
 					startBtn.Style(style.Hover(style.Background(hexaAlpha(teal, 0.18))))
 					startBtn.Children(func() {
 						ui.Text(t("发起第一个话题", "Start your first topic")).Style(style.FontSize(11), style.FontWeight(550), style.TextColor(tealInk))
@@ -707,8 +678,8 @@ func (a *App) trayFlyoutContent(snap trayFlyoutSnapshot) {
 		})
 
 		// Compact status strip: quota + standalone terminals
-		ui.Row().Style(style.Width(style.Fill), style.Padding(7, 10), style.Radius(11), style.Gap(8), style.Align(style.Center), style.Background(statusCardColor(p)), style.BorderWidth(1), style.BorderColor(cardEdge)).Children(func() {
-			quotaBtn := ui.ButtonBase().Style(style.Grow(1), style.MinWidth(0), style.Gap(7), style.Align(style.Center), style.Radius(6), style.Padding(2, 3)).Label(t("额度", "Quota"))
+		ui.Row().Style(style.Width(style.Fill), style.Padding(7, 10), style.Radius(panelCardRadius), style.Gap(8), style.Align(style.Center), style.Background(statusCardColor(p)), style.BorderWidth(1), style.BorderColor(cardEdge)).Children(func() {
+			quotaBtn := ui.ButtonBase().Style(style.Grow(1), style.MinWidth(0), style.Gap(7), style.Align(style.Center), style.Radius(panelControlRadius), style.Padding(2, 3)).Label(t("额度", "Quota"))
 			quotaBtn.Style(style.Hover(style.Background(tileBg)))
 			quotaBtn.Tooltip(t("点击打开额度面板", "Click to open quota panel"))
 			quotaBtn.Children(func() {
@@ -753,20 +724,20 @@ func (a *App) trayFlyoutContent(snap trayFlyoutSnapshot) {
 			if snap.TerminalCount > 0 {
 				termLabel = fmt.Sprintf(t("终端 · %d", "Terminals · %d"), snap.TerminalCount)
 			}
-			termBtn := ui.ButtonBase().Style(style.Height(20), style.Padding(0, 7), style.Radius(6), style.Gap(4), style.Align(style.Center), style.Background(tileBg), style.BorderWidth(1), style.BorderColor(tileEdge), style.NoShrink(true)).Label(termLabel)
+			termBtn := ui.ButtonBase().Style(style.Height(20), style.Padding(0, 7), style.Radius(panelControlRadius), style.Gap(4), style.Align(style.Center), style.Background(tileBg), style.BorderWidth(1), style.BorderColor(tileEdge), style.NoShrink(true)).Label(termLabel)
 			termBtn.Style(style.Hover(style.Background(p.Hover)))
 			termBtn.Children(func() {
 				if svg := Chrome("terminal"); svg != nil {
 					ui.Icon(svg).Style(style.Width(11), style.Height(11), style.TextColor(p.Muted))
 				}
-				ui.Text(termLabel).Style(style.FontSize(10), style.FontWeight(550), style.TextColor(p.Ink))
+				ui.Text(termLabel).Style(style.FontSize(metaFont), style.FontWeight(550), style.TextColor(p.Ink))
 			})
 			termBtn.OnClick(a.openTerminalsFromTray)
 		})
 
 		// Bottom footer row
 		ui.Row().Style(style.Width(style.Fill), style.Padding(1, 4, 0, 4), style.Align(style.Center)).Children(func() {
-			setBtn := ui.ButtonBase().Style(style.Height(22), style.Padding(0, 6), style.Radius(6), style.Gap(4), style.Align(style.Center)).Label(t("设置", "Settings"))
+			setBtn := ui.ButtonBase().Style(style.Height(22), style.Padding(0, 6), style.Radius(panelControlRadius), style.Gap(4), style.Align(style.Center)).Label(t("设置", "Settings"))
 			setBtn.Style(style.Hover(style.Background(tileBg)))
 			setBtn.Children(func() {
 				if svg := Chrome("gear"); svg != nil {
@@ -782,7 +753,7 @@ func (a *App) trayFlyoutContent(snap trayFlyoutSnapshot) {
 
 			ui.Spacer()
 
-			openBtn := ui.ButtonBase().Style(style.Height(22), style.Padding(0, 6), style.Radius(6), style.Align(style.Center)).Label(t("打开主窗口", "Open Window"))
+			openBtn := ui.ButtonBase().Style(style.Height(22), style.Padding(0, 6), style.Radius(panelControlRadius), style.Align(style.Center)).Label(t("打开主窗口", "Open Window"))
 			openBtn.Style(style.Hover(style.Background(tileBg)))
 			openBtn.Children(func() {
 				ui.Text(t("打开主窗口", "Open Window")).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(p.Muted))
@@ -792,7 +763,7 @@ func (a *App) trayFlyoutContent(snap trayFlyoutSnapshot) {
 				a.showWindow()
 			})
 
-			quitBtn := ui.ButtonBase().Style(style.Height(22), style.Padding(0, 6), style.Radius(6), style.Align(style.Center)).Label(t("退出", "Quit"))
+			quitBtn := ui.ButtonBase().Style(style.Height(22), style.Padding(0, 6), style.Radius(panelControlRadius), style.Align(style.Center)).Label(t("退出", "Quit"))
 			quitBtn.Style(style.Hover(style.Background(tileBg)))
 			quitBtn.Children(func() {
 				ui.Text(t("退出", "Quit")).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(p.Muted))
@@ -807,7 +778,7 @@ func (a *App) trayFlyoutContent(snap trayFlyoutSnapshot) {
 
 func (a *App) trayTopicRowView(item trayTopicItem, teal, tealInk, coral, coralInk, amber, amberInk, passColor, tileBg, cardEdge style.Color) {
 	p := a.palette
-	row := ui.Row().Style(style.Width(style.Fill), style.Padding(8), style.Radius(10), style.Gap(9), style.Align(style.Center))
+	row := ui.Row().Style(style.Width(style.Fill), style.Padding(8), style.Radius(panelRowRadius), style.Gap(9), style.Align(style.Center))
 	row.Style(style.Hover(style.Background(tileBg)))
 	hovered := hoverSignal(row)
 	row.OnClick(func() {
@@ -838,8 +809,8 @@ func (a *App) trayTopicRowView(item trayTopicItem, teal, tealInk, coral, coralIn
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Gap(5), style.Align(style.Center)).Children(func() {
 				kLabel, kFg, kBg := trayKindStyle(item.Kind, p, teal, tealInk, coral, coralInk, amber, amberInk)
-				ui.Row().Style(style.Height(15), style.Padding(0, 4.5), style.Radius(4), style.Background(kBg), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-					ui.Text(kLabel).Style(style.FontSize(9.5), style.FontWeight(600), style.TextColor(kFg))
+				ui.Row().Style(style.Height(15), style.Padding(0, 4.5), style.Radius(panelBadgeRadius), style.Background(kBg), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					ui.Text(kLabel).Style(style.FontSize(badgeFont), style.FontWeight(600), style.TextColor(kFg))
 				})
 				ui.Text(item.Title).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 			})
@@ -859,7 +830,7 @@ func (a *App) trayTopicRowView(item trayTopicItem, teal, tealInk, coral, coralIn
 					ui.Row().Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 						for _, kind := range item.MemberKinds {
 							c := agentColor(p, agentsession.AgentKind(kind))
-							ui.Box().Style(style.Width(15), style.Height(15), style.Radius(4.5), style.Background(statusCardColor(p)), style.BorderWidth(1), style.BorderColor(cardEdge), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+							ui.Box().Style(style.Width(15), style.Height(15), style.Radius(panelBadgeRadius), style.Background(statusCardColor(p)), style.BorderWidth(1), style.BorderColor(cardEdge), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 								AgentMark(kind, 10, c)
 							})
 						}
@@ -887,7 +858,7 @@ func (a *App) trayTopicRowView(item trayTopicItem, teal, tealInk, coral, coralIn
 							pauseIcon = "play"
 							pauseTip = t("继续话题", "Resume topic")
 						}
-						pauseBtn := ui.ButtonBase().Style(style.Width(22), style.Height(22), style.Radius(6), style.Background(statusCardColor(p)), style.BorderWidth(1), style.BorderColor(cardEdge), style.Align(style.Center), style.Justify(style.Center)).Label(pauseTip)
+						pauseBtn := ui.ButtonBase().Style(style.Width(22), style.Height(22), style.Radius(panelControlRadius), style.Background(statusCardColor(p)), style.BorderWidth(1), style.BorderColor(cardEdge), style.Align(style.Center), style.Justify(style.Center)).Label(pauseTip)
 						pauseBtn.Style(style.Hover(style.Background(p.Hover)))
 						pauseBtn.Tooltip(pauseTip)
 						pauseBtn.Children(func() {
@@ -900,7 +871,7 @@ func (a *App) trayTopicRowView(item trayTopicItem, teal, tealInk, coral, coralIn
 							a.refreshTrayFlyout()
 						})
 
-						stopBtn := ui.ButtonBase().Style(style.Width(22), style.Height(22), style.Radius(6), style.Background(statusCardColor(p)), style.BorderWidth(1), style.BorderColor(cardEdge), style.Align(style.Center), style.Justify(style.Center)).Label(t("停止运行", "Stop"))
+						stopBtn := ui.ButtonBase().Style(style.Width(22), style.Height(22), style.Radius(panelControlRadius), style.Background(statusCardColor(p)), style.BorderWidth(1), style.BorderColor(cardEdge), style.Align(style.Center), style.Justify(style.Center)).Label(t("停止运行", "Stop"))
 						stopBtn.Style(style.Hover(style.Background(hexaAlpha(coral, 0.14)), style.BorderColor(hexaAlpha(coral, 0.28))))
 						stopBtn.Tooltip(t("停止运行", "Stop running"))
 						stopBtn.Children(func() {
@@ -913,10 +884,10 @@ func (a *App) trayTopicRowView(item trayTopicItem, teal, tealInk, coral, coralIn
 					})
 					return
 				}
-				enterBtn := ui.ButtonBase().Style(style.Height(22), style.Padding(0, 6), style.Radius(6), style.Background(statusCardColor(p)), style.BorderWidth(1), style.BorderColor(cardEdge), style.Align(style.Center)).Label(t("进入", "Open"))
+				enterBtn := ui.ButtonBase().Style(style.Height(22), style.Padding(0, 6), style.Radius(panelControlRadius), style.Background(statusCardColor(p)), style.BorderWidth(1), style.BorderColor(cardEdge), style.Align(style.Center)).Label(t("进入", "Open"))
 				enterBtn.Style(style.Hover(style.Background(p.Hover)))
 				enterBtn.Children(func() {
-					ui.Text(t("进入 →", "Open →")).Style(style.FontSize(10), style.FontWeight(550), style.TextColor(p.Ink))
+					ui.Text(t("进入 →", "Open →")).Style(style.FontSize(metaFont), style.FontWeight(550), style.TextColor(p.Ink))
 				})
 				enterBtn.OnClick(func() {
 					a.openTopicFromTray(item.ChannelID, item.TopicID)

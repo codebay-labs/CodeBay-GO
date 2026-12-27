@@ -399,7 +399,7 @@ func TestBotDirectorySearchKeepsFocusWhileTyping(tst *testing.T) {
 	}
 	a.refreshChannelsCache(ch.ID, ch.Topics[0].ID)
 	a.openProfilesDMModal()
-	tt := ui.NewTester(a.channelsModals, 860, 720)
+	tt := ui.NewTester(a.botDirectoryView, 860, 720)
 	tt.Frame()
 
 	if err := tt.Click(t("筛选机器人", "Filter bots")); err != nil {

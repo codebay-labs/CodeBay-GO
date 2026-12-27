@@ -12,9 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// The new-session page keeps its own colours: it is the app's cover, a sheet of
-// paper rather than a piece of chrome, so its palette is not the window's. The
-// two sets are the only place its colours live.
+// The cover keeps its artwork while sharing the panel and composer colours.
 type homeTokens struct {
 	// Window is the desk the panels float on; Text and Muted the type;
 	// Border the rules.
@@ -32,7 +30,7 @@ type homeTokens struct {
 	// ProjectBorder is the rule around the selected project in the rail;
 	// FooterRule the line over the column's status bar.
 	ProjectBorder, FooterRule s.Color
-	// Send is the round button: idle when nothing is typed, inked when the
+	// Send is the round button: idle when nothing is typed, blue when the
 	// draft is ready to start.
 	SendIdleFill, SendIdleGlyph, SendFill, SendGlyph s.Color
 	// SessionDot marks a conversation in "Continue".
@@ -41,55 +39,17 @@ type homeTokens struct {
 
 // homeTokensFor resolves the page's colours for an appearance.
 func homeTokensFor(dark bool) homeTokens {
+	p := PaletteFor("", dark)
+	near, far := hexa(0x181B22, 0.035), hexa(0x181B22, 0.025)
 	if dark {
-		return homeTokens{
-			Window:     hex(0x0F0F0F),
-			Text:       hex(0xECECEC),
-			Muted:      hex(0x9A9A9A),
-			Border:     hex(0x2A2A2A),
-			Chip:       hex(0x232323),
-			Hover:      hex(0x1E1E1E),
-			Card:       s.RGBA(30, 30, 30, 0.7),
-			CardBorder: hex(0x2A2A2A),
-			// On a dark sheet a shadow can only be deeper darkness; kept
-			// faint so it reads as air, not as a second rule.
-			CardShadowNear: hexa(0x000000, 0.30),
-			CardShadowFar:  hexa(0x000000, 0.24),
-			Mark:           hex(0x1A1A1A),
-			MarkGlyph:      hex(0xFFFFFF),
-			Path:           hex(0xA8A8A8),
-			Placeholder:    hex(0x8A8A8A),
-			ProjectBorder:  hexa(0xFFFFFF, 0.08),
-			FooterRule:     hex(0x232323),
-			SendIdleFill:   hex(0x2A2A2A),
-			SendIdleGlyph:  hex(0x8A8A8A),
-			SendFill:       hex(0xECECEC),
-			SendGlyph:      hex(0x161616),
-			SessionDot:     hex(0x4F6BED),
-		}
+		near, far = hexa(0, 0.22), hexa(0, 0.16)
 	}
 	return homeTokens{
-		Window:         hex(0xEFEFEF),
-		Text:           hex(0x1A1A1A),
-		Muted:          hex(0x6B6B6B),
-		Border:         hex(0xE6E6E6),
-		Chip:           hex(0xF2F2F2),
-		Hover:          hex(0xF4F4F4),
-		Card:           s.RGBA(255, 255, 255, 0.82),
-		CardBorder:     hex(0xE6E6E6),
-		CardShadowNear: hexa(0x000000, 0.04),
-		CardShadowFar:  hexa(0x000000, 0.04),
-		Mark:           hex(0x1A1A1A),
-		MarkGlyph:      hex(0xFFFFFF),
-		Path:           hex(0x555555),
-		Placeholder:    hex(0x6B6B6B),
-		ProjectBorder:  hex(0xE2E2E2),
-		FooterRule:     hex(0xF0F0F0),
-		SendIdleFill:   hex(0xE5E5E5),
-		SendIdleGlyph:  hex(0x595959),
-		SendFill:       hex(0x1A1A1A),
-		SendGlyph:      hex(0xFFFFFF),
-		SessionDot:     hex(0x4F6BED),
+		Window: p.Canvas, Text: p.Ink, Muted: p.Muted, Border: p.Hairline,
+		Chip: p.Raised, Hover: p.DrawerWellHover, Card: p.Surface, CardBorder: p.Hairline,
+		CardShadowNear: near, CardShadowFar: far, Mark: hex(0x1A1A1A), MarkGlyph: hex(0xFFFFFF),
+		Path: p.DrawerMuted, Placeholder: p.Muted, ProjectBorder: p.Hairline, FooterRule: p.Hairline,
+		SendIdleFill: p.Raised, SendIdleGlyph: p.Muted, SendFill: p.Brand, SendGlyph: p.OnInk, SessionDot: p.Brand,
 	}
 }
 

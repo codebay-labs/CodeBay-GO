@@ -171,14 +171,20 @@ func (a *App) SettingsWindowSize() (int, int) {
 	return int(settingsWindowWidth), int(settingsWindowHeight)
 }
 
+func (a *App) closeSettings() {
+	a.settingsOpen = false
+	a.syncSettingsWindow()
+}
+
+func (a *App) settingsWindowFocused() bool {
+	return a.settingsOpen && a.settingsShown && a.settingsWin != nil && a.settingsWin.IsFocused()
+}
+
 // settingsWindowView is the settings window's content: sidebar, page, search
-// dropdown and the settings.json drawer.
+// dropdown and the settings.json dialog.
 func (a *App) settingsWindowView() {
-	ui.Shortcut(ui.Cmd, ui.KeyComma, func() {
-		a.settingsOpen = false
-		a.syncSettingsWindow()
-		return
-	})
+	ui.Shortcut(ui.Cmd, ui.KeyComma, a.closeSettings)
+	ui.Shortcut(ui.Cmd, ui.KeyW, a.closeSettings)
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		switch {
 		case a.settingsJSONOpen:
@@ -237,14 +243,14 @@ func (a *App) settingsContent(writeErr *string) {
 					// The language servers page is a master-detail view: the list and
 					// the detail pane scroll on their own, so the page itself must not
 					// sit inside the page-wide scroll.
-					ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Padding(0, 0, 22, 0), s.PaddingStart(settingsPagePadding), s.PaddingEnd(settingsPagePadding), s.Gap(14)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Padding(0, 0, 22, 0), s.PaddingStart(settingsPagePadding), s.PaddingEnd(settingsPagePadding), s.Gap(panelBlockGap)).Children(func() {
 						a.settingsLSPPage(writeErr)
 					})
 					return
 				}
 				scroll := settingsLocal(a, "settings-scroll:"+settingsPages[a.settingsPage].key, ui.NewScrollState)
 				ui.ScrollView().TrackScroll(*scroll).Style(s.Width(s.Fill), s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Padding(0, 0, 22, 0), s.PaddingStart(settingsPagePadding), s.PaddingEnd(settingsPagePadding)).Children(func() {
-					ui.Column().Style(s.MaxWidth(settingsPageMaxWidth), s.Gap(16)).Children(func() {
+					ui.Column().Style(s.MaxWidth(settingsPageMaxWidth), s.Gap(panelBlockGap)).Children(func() {
 						a.settingsPageBody(writeErr)
 					})
 				})
@@ -255,7 +261,7 @@ func (a *App) settingsContent(writeErr *string) {
 		}
 	})
 	ui.DynamicOn(search.Get, a.settingsSearchOverlay)
-	a.settingsJSONDrawer(writeErr)
+	a.settingsJSONDialog()
 	a.errorToasts()
 }
 
@@ -381,11 +387,7 @@ func (a *App) settingsNav(writeErr *string, query *ui.Signal[string]) {
 			ui.Text("CodeBay Go").Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(p.Muted))
 		})
 		ui.Column().Style(s.Padding(0, 12, 0, 12)).Children(func() {
-			search := ui.Row().Style(s.Height(30), s.Padding(0, 8, 0, 8), s.Radius(8), s.Gap(6), s.Align(s.Center), s.Background(p.PopoverGround), s.BorderWidth(1), s.BorderColor(p.Edge))
-			search.Children(func() {
-				if svg := Chrome("search"); svg != nil {
-					ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.Faint))
-				}
+			panelSearchRow(p, func() {
 				ui.TextInputBase(query).Placeholder(t("搜索设置...", "Search settings...")).Style(s.FontSize(12), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0))
 			})
 		})
@@ -397,7 +399,7 @@ func (a *App) settingsNav(writeErr *string, query *ui.Signal[string]) {
 				switch {
 				case i == a.settingsPage:
 					row.Style(s.Background(p.Selection))
-					ink = p.Ink
+					ink = p.Brand
 				default:
 					row.Style(s.Hover(s.Background(p.Hover)))
 				}
@@ -471,7 +473,7 @@ func settingsPageIcon(key string) string {
 func (a *App) settingsValueMenu(current string, choices []settingsChoice, pick func(value string)) {
 	p := a.settingsPalette()
 	labels := settingsChoiceLabels(choices)
-	row := ui.Row().Style(s.Height(30), s.PaddingStart(9), s.PaddingEnd(9), s.Radius(7), s.Gap(6), s.Align(s.Center), s.Background(p.PopoverGround), s.BorderWidth(1), s.BorderColor(p.Edge))
+	row := ui.Row().Style(s.Height(panelControlHeight), s.PaddingStart(9), s.PaddingEnd(9), panelFieldStyle(p), s.Gap(6), s.Align(s.Center))
 	row.Style(s.Hover(s.BorderWidth(1), s.BorderColor(p.Ring)))
 	row.Children(func() {
 		ui.Text(settingsChoiceLabel(choices, current)).Style(s.FontSize(12.5), s.TextColor(p.Ink), s.SingleLine(true))
@@ -528,7 +530,7 @@ func (a *App) settingsRow(label, detail string, control func()) ui.Element {
 		ui.Box().Style(s.Height(1), s.Background(p.Hairline))
 	}
 	a.settingsRows++
-	row := ui.Row().Style(s.Padding(9, 16), s.MinHeight(48), s.Gap(16), s.Align(s.Center))
+	row := ui.Row().Style(s.Padding(9, 16), s.MinHeight(panelRowMinHeight), s.Gap(panelBlockGap), s.Align(s.Center))
 	row.Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 			ui.Text(label).Style(s.FontSize(13), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…")).Tooltip(label)
@@ -612,7 +614,7 @@ func (a *App) settingsIntStepper(label, detail string, path []string, def, lo, h
 
 // settingsSectionTitle heads a group that sits outside any container.
 func (a *App) settingsSectionTitle(title string) {
-	ui.Text(title).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(a.settingsPalette().Muted))
+	ui.Text(title).Style(panelSection(a.settingsPalette().Ink))
 }
 
 // settingsFooter is the note under a group, in the design's footnote style.
@@ -659,7 +661,7 @@ func (a *App) openExternal(url string) {
 // chevron and a word in one hit area, both centred on the row.
 func (a *App) settingsBackButton(label string, run func()) {
 	p := a.settingsPalette()
-	button := ui.Row().Style(s.Height(26), s.PaddingStart(7), s.PaddingEnd(10), s.Radius(7), s.Gap(4), s.Align(s.Center)).Label(t("返回", "Back"))
+	button := ui.Row().Style(s.Height(26), s.PaddingStart(7), s.PaddingEnd(10), s.Radius(panelControlRadius), s.Gap(4), s.Align(s.Center)).Label(t("返回", "Back"))
 	button.Style(s.Hover(s.Background(p.Hover)))
 	button.Children(func() {
 		if svg := Chrome("chevron-left"); svg != nil {

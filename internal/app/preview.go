@@ -350,7 +350,7 @@ func (a *App) previewMarkdownBody() {
 		// Unsaved edits show at once: the page follows the text being typed.
 		text = a.reader.Buffer.String()
 	}
-	ui.ScrollView().Style(s.Grow(1)).Children(func() {
+	ui.ScrollView().TrackScroll(a.scrollState("preview-markdown:" + a.previewPath)).Style(s.Grow(1)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(20, 28)).Children(func() {
 			markdown.View(text, &markdown.Options{
 				Theme:     a.markdownTheme(),
@@ -698,45 +698,36 @@ func (a *App) previewFooterAfterConflict() {
 				}
 			})
 		}
-		a.readerStatusBar()
 	})
 }
 
-// readerStatusHeight is the strip under the editor: the path on the left,
-// and what the language server knows on the right.
-const readerStatusHeight float32 = 24
-
-// readerStatusBar draws the footer: where the file sits, then its language,
-// whether its server is up, and the server's problems. Language state belongs
-// together at the bottom, so a Cmd+click that does nothing points there.
-func (a *App) readerStatusBar() {
-	tab := a.readerActive
+// readerStatusItems draws the reader footer inline: where the file sits, then
+// its completion hint and language server status. The workspace footer bar
+// owns the row, separator and height.
+func (a *App) readerStatusItems(tab *readerTab) {
 	if tab == nil {
 		return
 	}
 	p := a.palette
-	ui.Box().Style(s.Height(1), s.Background(p.Separator))
-	ui.Row().Style(s.Height(readerStatusHeight), s.Padding(0, 10), s.Gap(10), s.Align(s.Center)).Children(func() {
-		path := ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Shrink(1), s.MinWidth(0))
-		path.Children(func() {
-			a.readerBreadcrumb(tab)
-		})
-		// The card may browse into a folder the file's own path never reaches,
-		// so no piece hangs there; the path stands in for a piece that is gone,
-		// and the card stays on screen instead of vanishing mid-browse.
-		if a.folderOpen && !a.folderAnchor.Valid() {
-			a.folderAnchor = path
-		}
-		ui.Box().Style(s.Grow(1))
-		if hint, warn := a.completionHint(tab); hint != "" {
-			color := p.Muted
-			if warn {
-				color = p.Amber
-			}
-			ui.Text(hint).Style(s.FontSize(10), s.TextColor(color), s.MaxWidth(420), s.MaxLines(1), s.Ellipsis("…"))
-		}
-		a.readerLanguageStatus(tab)
+	path := ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Shrink(1), s.MinWidth(0))
+	path.Children(func() {
+		a.readerBreadcrumb(tab)
 	})
+	// The card may browse into a folder the file's own path never reaches,
+	// so no piece hangs there; the path stands in for a piece that is gone,
+	// and the card stays on screen instead of vanishing mid-browse.
+	if a.folderOpen && !a.folderAnchor.Valid() {
+		a.folderAnchor = path
+	}
+	ui.Box().Style(s.Grow(1), s.MinWidth(0))
+	if hint, warn := a.completionHint(tab); hint != "" {
+		color := p.Muted
+		if warn {
+			color = p.Amber
+		}
+		ui.Text(hint).Style(s.FontSize(10), s.TextColor(color), s.MaxWidth(420), s.MaxLines(1), s.Ellipsis("…"))
+	}
+	a.readerLanguageStatus(tab)
 }
 
 // readerCrumb is one piece of the footer's path: a folder that opens its
@@ -965,17 +956,11 @@ func (a *App) readerTabChip(tab *readerTab) {
 	p := a.palette
 	active := a.readerActive == tab && a.frontKind() == "reader"
 	name := filepath.Base(tab.path)
-	chip := ui.Row().Style(s.Height(26), s.Padding(0, 10), s.Gap(6), s.Radius(itemRadius), s.MinWidth(96), s.MaxWidth(tabMaxWidth), s.Align(s.Center))
+	chip := panelTab(p, active).Style(s.MinWidth(96))
 	if a.readerTabReveal == tab {
 		// Keep the file just chosen on screen: the strip scrolls to show it.
 		chip.ScrollIntoView(ui.ScrollIntoViewOptions{})
 		a.readerTabReveal = nil
-	}
-	switch {
-	case active:
-		chip.Style(s.Background(p.Hover))
-	default:
-		chip.Style(s.Hover(s.Background(p.Hover)))
 	}
 	hovered := ui.NewSignal(false)
 	chip.Children(func() {

@@ -1584,14 +1584,8 @@ func imagePreviewSize(imgW, imgH, winW, winH float32) (float32, float32) {
 // imagePreviewDialog shows the clicked picture near full size over a dimmed
 // window; clicking outside, clicking Close, or Escape closes it.
 func (a *App) imagePreviewDialog() {
-	c := ui.Current()
 	watchUI(func() string {
-		w, h := 0, 0
-		if a.imagePreviewOpen && a.imagePreviewSrc != nil {
-			sz := c.Size().Peek()
-			w, h = int(sz.Width), int(sz.Height)
-		}
-		return fmt.Sprintf("%p|%s|%t|%d|%d", a.imagePreviewSrc, a.imagePreviewName, a.imagePreviewOpen, w, h)
+		return fmt.Sprintf("%p|%s|%t", a.imagePreviewSrc, a.imagePreviewName, a.imagePreviewOpen)
 	}, func(string) { a.imagePreviewDialogView() })
 }
 
@@ -1605,12 +1599,21 @@ func (a *App) imagePreviewDialogView() {
 	}
 	c := ui.Current()
 	p := a.palette
-	sz := c.Size().Peek()
+	size := c.Size()
 	origW, origH := ui.ImageSize(a.imagePreviewSrc)
-	drawW, drawH := imagePreviewSize(origW, origH, sz.Width, sz.Height)
-	panelContentW := drawW
-	if minW := min(max(float32(160), sz.Width-88), float32(260)); panelContentW < minW {
-		panelContentW = minW
+	imgW, imgH := max(float32(1), origW), max(float32(1), origH)
+	maxW := dialogWidth(1040, 88)
+	maxH := dialogHeight(760, 136)
+	scale := func() float32 {
+		limitW := max(float32(160), min(float32(1040), maxW()))
+		limitH := max(float32(120), min(float32(760), maxH()))
+		return min(float32(1), limitW/imgW, limitH/imgH)
+	}
+	drawW := func() float32 { return max(float32(1), imgW*scale()) }
+	drawH := func() float32 { return max(float32(1), imgH*scale()) }
+	panelContentW := func() float32 {
+		minW := min(max(float32(160), size.Get().Width-88), float32(260))
+		return max(drawW(), minW)
 	}
 	title := strings.TrimSpace(a.imagePreviewName)
 	if title == "" {
@@ -1633,22 +1636,17 @@ func (a *App) imagePreviewDialogView() {
 		a.imagePreviewRaw = nil
 		open.Set(false)
 	}
-	ui.DialogBase(open, func(backdrop, panel ui.Element) {
-		backdrop.Style(style.Background(style.RGBA(15, 23, 42, 0.45)))
+	panelDialog(open, func(panel ui.Element) {
 		panel.OverlayShortcut(ui.Cmd, ui.KeyC, copyImage)
 		panel.Label(t("图片预览弹窗", "Image preview dialog")).Style(
 			style.Padding(12),
-			style.Radius(14),
-			style.Background(p.Surface),
-			style.BorderWidth(1),
-			style.BorderColor(p.Edge),
-			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.28)}),
+			style.MaxWidth(style.Percent(100)),
 			style.Overflow(style.Clip),
 		)
 		panel.Children(func() {
 			ui.Column().Style(style.Width(panelContentW), style.Gap(10)).Children(func() {
 				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
-					ui.Text(title).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…")).Tooltip(title)
+					ui.Text(title).Style(panelTitle(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…")).Tooltip(title)
 					if dims != "" {
 						ui.Text(dims).Style(style.Font(homeMonoFont), style.FontSize(10.5), style.TextColor(p.Muted), style.NoShrink(true))
 					}
@@ -2277,6 +2275,8 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 			if p.Remote != "" {
 				a.remoteCache.DeletePrefix("file", p.ID+":")
 				a.remoteCache.DeletePrefix("panels", p.ID)
+				a.remoteCache.DeletePrefix("dir", p.ID+":")
+				a.remoteCache.Delete("files_list", p.ID)
 			}
 			a.refreshPanels(p)
 			for _, rt := range a.readerTabs {

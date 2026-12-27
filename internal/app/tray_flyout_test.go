@@ -253,7 +253,7 @@ func TestTrayFlyoutOptionsNonActivating(tst *testing.T) {
 	if opts.Popover {
 		tst.Fatalf("Popover must be false so macOS does not activate the main window")
 	}
-	if !opts.Focusable || opts.Gap <= 0 || !opts.Shadow || opts.CornerRadius != 18 || !opts.FitContent {
+	if !opts.Focusable || opts.Gap <= 0 || !opts.Shadow || opts.CornerRadius != panelCardRadius || !opts.FitContent {
 		tst.Fatalf("unexpected flyout options: %+v", opts)
 	}
 }

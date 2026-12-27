@@ -121,7 +121,15 @@ func (a *App) copyEntryPath(project projects.Project, rel string, relative bool)
 	c := ui.Current()
 	text := rel
 	if !relative {
-		text = filepath.Join(project.Path, filepath.FromSlash(rel))
+		if project.Remote != "" {
+			if strings.TrimSpace(rel) == "" {
+				text = project.Path
+			} else {
+				text = path.Join(project.Path, strings.TrimPrefix(rel, "/"))
+			}
+		} else {
+			text = filepath.Join(project.Path, filepath.FromSlash(rel))
+		}
 	}
 	c.WriteClipboard(text)
 	a.status = t("路径已复制。", "The path is on the clipboard.")
@@ -129,6 +137,9 @@ func (a *App) copyEntryPath(project projects.Project, rel string, relative bool)
 
 // revealEntry shows an entry in the Finder, selected.
 func (a *App) revealEntry(project projects.Project, rel string) {
+	if project.Remote != "" {
+		return
+	}
 	abs := filepath.Join(project.Path, filepath.FromSlash(rel))
 	if err := exec.Command("open", "-R", abs).Start(); err != nil {
 		a.dockFinish(t("无法在访达中显示：", "Could not reveal it: ")+err.Error(), true)
@@ -196,9 +207,9 @@ func (a *App) fileOpDialog() {
 		}
 	}
 	modalUI(&st.fileOpen, func() {
-		ui.Column().Style(s.Width(380), s.Gap(10)).Children(func() {
-			ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
-			ui.Text(hint).Style(s.FontSize(10), s.TextColor(p.Faint), s.MaxLines(2), s.Ellipsis("…"))
+		panelForm(380).Children(func() {
+			ui.Text(title).Style(panelTitle(p.Ink))
+			ui.Text(hint).Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.MaxLines(2), s.Ellipsis("…"))
 
 			if st.fileForm != fileFormDelete {
 				ui.TextInput(draft).OnSubmit(commit).Placeholder(placeholder).AutoFocus().Style(s.Width(s.Fill))
@@ -207,7 +218,7 @@ func (a *App) fileOpDialog() {
 				ui.Text(t("删除后不会进入废纸篓，也无法撤销。", "Deleted files do not go to the trash and cannot be restored.")).
 					Style(s.FontSize(11), s.TextColor(p.Red))
 			}
-			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+			panelActions().Children(func() {
 				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					st.fileOpen = false
 				})
@@ -216,9 +227,9 @@ func (a *App) fileOpDialog() {
 				// drawn and the click landing on nothing.
 
 				if st.fileForm == fileFormDelete {
-					ui.Button(action).Style(s.Background(p.Red), s.TextColor(hex(0xFFFFFF))).Disabled(disabled).OnClick(commit)
+					dangerButton(action).Disabled(disabled).OnClick(commit)
 				} else {
-					ui.PrimaryButton(action).Disabled(disabled).OnClick(commit)
+					panelPrimaryButton(action).Disabled(disabled).OnClick(commit)
 				}
 
 			})
@@ -259,19 +270,49 @@ func (a *App) fileOp(project projects.Project, failure, success string,
 	if !a.dockBegin(t("正在执行…", "Working…")) {
 		return
 	}
+	isRemote := project.Remote != ""
+	var taskID string
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	if isRemote {
+		taskID = a.startBgTask(t("远程文件操作", "Remote file operation"), project.Name, 0, cancel, withBgTaskQuietDone())
+		a.notifyProgressToast("remote-file-op", t("正在执行远程文件操作…", "Running remote file operation…"), project.Name)
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		if project.Remote != "" {
+		finish := func(err error) {
+			if !isRemote {
+				return
+			}
+			status := bgTaskDone
+			summary, errText := "", ""
+			switch {
+			case ctx.Err() == context.Canceled:
+				status = bgTaskCanceled
+				summary = t("已取消。", "Canceled.")
+			case err != nil:
+				status = bgTaskFailed
+				errText = err.Error()
+			}
+			a.finishBgTask(taskID, status, summary, errText)
+		}
+		if isRemote {
 			if _, err := a.ensureRemoteBackend(project.Remote); err != nil {
-				a.post(func() { a.dockFinish(failure+err.Error(), true) })
+				finish(err)
+				a.post(func() {
+					a.dockFinish(failure+err.Error(), true)
+					a.notifyToast(ui.Toast{ID: "remote-file-op", Title: strings.TrimRight(failure, "：: "), Description: err.Error(), Type: "error", Timeout: 6 * time.Second})
+				})
 				return
 			}
 		}
 		err := run(ctx, a.filesForProject(project))
+		finish(err)
 		a.post(func() {
 			if err != nil {
 				a.dockFinish(failure+err.Error(), true)
+				if isRemote {
+					a.notifyToast(ui.Toast{ID: "remote-file-op", Title: strings.TrimRight(failure, "：: "), Description: err.Error(), Type: "error", Timeout: 6 * time.Second})
+				}
 				return
 			}
 			if after != nil {
@@ -280,6 +321,11 @@ func (a *App) fileOp(project projects.Project, failure, success string,
 			a.refreshPanels(project)
 			if success != "" {
 				a.dockFinish(success, false)
+				if isRemote {
+					a.notifyToast(ui.Toast{ID: "remote-file-op", Title: success, Type: "success", Timeout: 3 * time.Second})
+				}
+			} else if isRemote {
+				a.dismissToast("remote-file-op")
 			}
 		})
 	}()

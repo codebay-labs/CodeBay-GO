@@ -100,11 +100,11 @@ func TestMultiRepoCommitAndPushDialog(t *testing.T) {
 		// The commit finishes on a worker goroutine: the state can flip to the
 		// loaded push dialog after this frame rendered, so wait for a frame that
 		// actually shows the dialog rather than trusting the state alone.
-		return tt.HasText("推送提交 (Push Commits)") && state.workbench.push != nil && len(state.workbench.push.entries) == 2 &&
+		return tt.HasText("推送提交") && state.workbench.push != nil && len(state.workbench.push.entries) == 2 &&
 			!state.workbench.push.entries[0].loading && !state.workbench.push.entries[1].loading
 	})
 
-	if !tt.HasText("推送提交 (Push Commits)") {
+	if !tt.HasText("推送提交") {
 		t.Fatalf("push dialog did not render; texts = %v", tt.Texts())
 	}
 	for _, entry := range state.workbench.push.entries {
@@ -204,7 +204,7 @@ func TestWideGitLogAndUpdateModal(t *testing.T) {
 	// Open Update Project dialog.
 	state.openWBUpdateModal()
 	tt.Frame()
-	if !tt.HasText("更新项目 (Update Project)") {
+	if !tt.HasText("更新项目") {
 		t.Fatalf("Update Project dialog missing; texts = %v", tt.Texts())
 	}
 	state.workbench.update.open = false
@@ -213,7 +213,7 @@ func TestWideGitLogAndUpdateModal(t *testing.T) {
 	// Switch to Stash view.
 	state.workbench.mainView = wbViewStash
 	tt.Frame()
-	if !tt.HasText("Stash 贮藏管理") {
+	if !tt.HasText("贮藏管理") {
 		t.Fatalf("Stash manager view missing; texts = %v", tt.Texts())
 	}
 }
@@ -446,5 +446,73 @@ func TestGitLogFilterMenusOpenOnLeftClick(t *testing.T) {
 		if tt.HasText(tc.expect) {
 			t.Fatalf("Escape did not close the popover opened by %q", tc.button)
 		}
+	}
+}
+
+func TestGitLogClickSelectsCommitAndInlineDiff(t *testing.T) {
+	root, p := dockTestRepo(t)
+	old := strings.TrimSpace(dockGit(t, root, "rev-parse", "HEAD"))
+	if err := os.WriteFile(filepath.Join(root, "next.txt"), []byte("new\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	dockGit(t, root, "add", "next.txt")
+	dockGit(t, root, "commit", "-m", "newer")
+	head := strings.TrimSpace(dockGit(t, root, "rev-parse", "HEAD"))
+	for _, multi := range []bool{true, false} {
+		name := "single"
+		if multi {
+			name = "all"
+		}
+		t.Run(name, func(t *testing.T) {
+			state := New()
+			state.palette = Light()
+			state.projectList = []projects.Project{p}
+			state.activeProject = p.ID
+			repo := &wbRepo{project: p, root: root, branch: "main", loaded: true}
+			log := &wbLog{multi: multi, loaded: true, selected: 0, showDetails: true, showBranches: true, graphWidth: 32, entries: []wbLogEntry{
+				{repo: repo, commit: gitlog.Commit{Hash: head, Subject: "newer"}},
+				{repo: repo, commit: gitlog.Commit{Hash: old, Subject: "older", Refs: []string{"feature/example"}, AuthorName: "author-two"}},
+			}}
+			if !multi {
+				log.repo = root
+				log.repoKey = repo.key()
+			}
+			state.workbench = &workbench{loaded: true, repos: []*wbRepo{repo}, log: log, detailsWidth: 320}
+			state.switchMode(workspace.Git)
+			state.openWorkbenchTab()
+			tt := ui.NewTester(state.View, 1360, 830)
+			tt.Frame()
+			for _, step := range []struct {
+				label string
+				index int
+				path  string
+			}{{"older", 1, "README.md"}, {"newer", 0, "next.txt"}, {"feature/example", 1, "README.md"}} {
+				if err := tt.Click(step.label); err != nil {
+					t.Fatal(err)
+				}
+				tt.Frame()
+				hash := log.entries[step.index].commit.Hash
+				if log.selected != step.index || log.detail == nil || log.detail.hash != hash {
+					t.Fatalf("clicked %q selected=%d detail=%+v", step.label, log.selected, log.detail)
+				}
+				waitForCondition(t, tt, func() bool {
+					return log.detail.inlineDiff != nil && log.detail.inlinePath == step.path && tt.HasText(wbShortHash(hash)) && tt.HasText(step.path)
+				}, "commit files and inline diff")
+			}
+			if state.commitActive != nil {
+				t.Fatal("single click opened a commit tab")
+			}
+			tab := state.commitTabFor(p, old)
+			tab.meta = &log.entries[1].commit
+			author, ok := tt.Find("author-two")
+			if !ok {
+				t.Fatal("missing author cell")
+			}
+			tt.ClickCount(ui.Point{X: author.X + 5, Y: author.Y + author.H/2}, 2)
+			tt.Frame()
+			if state.commitActive != tab {
+				t.Fatal("double click did not open the selected commit")
+			}
+		})
 	}
 }

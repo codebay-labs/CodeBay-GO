@@ -233,7 +233,7 @@ func (a *App) usagesDialogView() {
 		title = a.usagesName + t(" 的用法", " usages")
 	}
 	ui.PopoverBase(a.usagesAnchor, bindUI(&a.usagesOpen), func(panel ui.Element) {
-		panel.Style(style.Width(640), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Separator), style.Radius(8), style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.16)}), style.Margin(6, 0, 0, 0), style.Overflow(style.Clip))
+		panel.Style(style.Width(dialogWidth(640, dialogFrame)), style.MaxHeight(dialogHeight(620, dialogFrame)), floatingPanel(p), style.Margin(6, 0, 0, 0), style.Overflow(style.Clip))
 		ui.Row().Style(style.Padding(8, 10), style.Gap(8), style.Align(style.Center)).Children(func() {
 			ui.Text(title).Style(style.FontSize(12.5), style.TextColor(p.Ink))
 			detail := fmt.Sprintf(t("找到 %d 项", "%d usages"), len(a.usages))
@@ -289,7 +289,7 @@ func (a *App) usagesDialogView() {
 					a.usagesOpen = false
 					a.openUsage(u)
 				})
-			}).Style(style.Height(float32(rows)*26 + 6)).AutoFocus()
+			}).Style(style.Height(dialogHeight(float32(rows)*26+6, dialogFrame+96))).AutoFocus()
 			list.OnShortcut(0, ui.KeyEnter, func() {
 				if a.usagesIndex >= 0 && a.usagesIndex < len(a.usages) {
 					usage := a.usages[a.usagesIndex]
@@ -381,17 +381,17 @@ func usageLines(usages []readerUsage, name string) {
 // row it would open.
 func usageSelection(p Palette) style.Color {
 	if p.Dark {
-		return style.RGBA(96, 128, 255, 0.26)
+		return hexaAlpha(p.Brand, 0.26)
 	}
-	return style.RGBA(46, 91, 255, 0.12)
+	return hexaAlpha(p.Brand, 0.12)
 }
 
 // usageMatch is the mark on the name inside the row's line of code.
 func usageMatch(p Palette) style.Color {
 	if p.Dark {
-		return style.RGBA(255, 176, 32, 0.30)
+		return hexaAlpha(p.Amber, 0.30)
 	}
-	return style.RGBA(255, 176, 32, 0.40)
+	return hexaAlpha(p.Amber, 0.40)
 }
 
 // usageLabel shows a usage's path relative to the project when it is inside it.
@@ -445,10 +445,10 @@ func (a *App) renameSymbolDialogView() {
 	}
 	p := a.palette
 	modalUI(&a.renameOpen, func() {
-		ui.Column().Style(style.Width(420), style.Gap(10)).Children(func() {
-			ui.Text(t("重命名符号", "Rename symbol")).Style(style.FontSize(15), style.FontWeight(style.Bold), style.TextColor(p.Ink))
+		panelForm(420).Children(func() {
+			ui.Text(t("重命名符号", "Rename symbol")).Style(panelTitle(p.Ink))
 			ui.Text(t("输入新的名称。", "Enter the new name.")).Style(style.FontSize(11), style.TextColor(p.Muted))
-			ui.TextInput(bindUI(&a.renameDraft)).OnSubmit(func() {
+			ui.TextInput(bindUI(&a.renameDraft)).Placeholder(t("例如：newName", "e.g. newName")).OnSubmit(func() {
 				if !a.renameBusy {
 					a.commitSymbolRename()
 				}
@@ -461,7 +461,7 @@ func (a *App) renameSymbolDialogView() {
 				}
 				ui.Text(a.renameStatus).Style(style.FontSize(11), style.TextColor(color))
 			}
-			ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
+			panelActions().Children(func() {
 				if a.renameBusy {
 					ui.Text(t("正在重命名…", "Renaming…")).Style(style.FontSize(11), style.TextColor(p.Muted))
 					return
@@ -469,7 +469,7 @@ func (a *App) renameSymbolDialogView() {
 				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					a.renameOpen = false
 				})
-				ui.PrimaryButton(t("重命名", "Rename")).OnClick(a.commitSymbolRename)
+				panelPrimaryButton(t("重命名", "Rename")).OnClick(a.commitSymbolRename)
 			})
 		})
 	})

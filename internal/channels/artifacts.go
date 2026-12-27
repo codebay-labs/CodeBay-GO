@@ -101,6 +101,12 @@ func (s *Store) postShared(topic string, m Member, r WorkTurn, body string, file
 		return msg, err
 	}
 	r.ID = msg.ID
+	if r.Root == 0 && len(r.Requests) > 0 {
+		r.Root = msg.ID
+		if r.Group == "" {
+			r.Group = fmt.Sprint(msg.ID)
+		}
+	}
 	r.Status = MessageDone
 	r.Member = m.ID
 	r.Author = m.Label()

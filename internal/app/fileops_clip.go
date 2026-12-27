@@ -73,17 +73,67 @@ func (a *App) copyEntryContent(project projects.Project, rel string) {
 // clipboard needs a real local path.
 func (a *App) copyEntryFile(project projects.Project, rel string) {
 	a.status = t("正在准备文件副本…", "Preparing the file copy…")
+	isRemote := project.Remote != ""
+	var taskID string
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if isRemote {
+		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Minute)
+		taskID = a.startBgTask(t("传输远程文件", "Transfer remote file"), filepath.Base(rel), 0, cancel, withBgTaskQuietDone())
+		a.notifyProgressToast("remote-transfer", t("正在传输远程文件…", "Transferring remote file…"), filepath.Base(rel))
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		defer cancel()
 		local := filepath.Join(project.Path, filepath.FromSlash(rel))
-		if project.Remote != "" {
+		if isRemote {
+			defer cancel()
 			var err error
 			local, err = a.fetchRemoteToStaging(ctx, project, rel)
 			if err != nil {
-				a.post(func() { a.dockFinish(t("复制失败：", "Could not copy it: ")+err.Error(), true) })
+				status := bgTaskFailed
+				summary, errText := "", err.Error()
+				if ctx.Err() == context.Canceled {
+					status = bgTaskCanceled
+					summary, errText = t("已取消。", "Canceled."), ""
+				}
+				a.finishBgTask(taskID, status, summary, errText)
+				a.post(func() {
+					a.dockFinish(t("复制失败：", "Could not copy it: ")+err.Error(), true)
+					a.notifyToast(ui.Toast{ID: "remote-transfer", Title: t("复制远程文件失败", "Could not copy remote file"), Description: err.Error(), Type: "error", Timeout: 6 * time.Second})
+				})
 				return
 			}
+		}
+		if isRemote {
+			done := make(chan error, 1)
+			a.post(func() {
+				data, err := transfer.FileData(local)
+				if err == nil {
+					ui.Current().Clipboard().SetData(data)
+				}
+				done <- err
+			})
+			fileErr := <-done
+			status := bgTaskDone
+			summary, errText := "", ""
+			if ctx.Err() == context.Canceled {
+				status = bgTaskCanceled
+				summary = t("已取消。", "Canceled.")
+			} else if fileErr != nil {
+				status = bgTaskFailed
+				errText = fileErr.Error()
+			}
+			a.finishBgTask(taskID, status, summary, errText)
+			a.post(func() {
+				if fileErr != nil {
+					a.dockFinish(t("复制失败：", "Could not copy it: ")+fileErr.Error(), true)
+					a.notifyToast(ui.Toast{ID: "remote-transfer", Title: t("复制远程文件失败", "Could not copy remote file"), Description: fileErr.Error(), Type: "error", Timeout: 6 * time.Second})
+					return
+				}
+				msg := t("文件已复制，可粘贴到访达等应用。", "The file is on the clipboard; paste it in Finder or another app.")
+				a.dockFinish(msg, false)
+				a.notifyToast(ui.Toast{ID: "remote-transfer", Title: msg, Type: "success", Timeout: 3 * time.Second})
+			})
+			return
 		}
 		a.post(func() {
 			data, err := transfer.FileData(local)
@@ -94,7 +144,8 @@ func (a *App) copyEntryFile(project projects.Project, rel string) {
 				a.dockFinish(t("复制失败：", "Could not copy it: ")+err.Error(), true)
 				return
 			}
-			a.dockFinish(t("文件已复制，可粘贴到访达等应用。", "The file is on the clipboard; paste it in Finder or another app."), false)
+			msg := t("文件已复制，可粘贴到访达等应用。", "The file is on the clipboard; paste it in Finder or another app.")
+			a.dockFinish(msg, false)
 		})
 	}()
 }
@@ -131,13 +182,34 @@ func (a *App) downloadEntry(project projects.Project, rel string) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
+		var taskID string
+		started := make(chan struct{})
+		a.post(func() {
+			a.notifyProgressToast("remote-transfer", t("正在下载远程文件…", "Downloading remote file…"), filepath.Base(rel))
+			taskID = a.startBgTask(t("下载远程文件", "Download remote file"), filepath.Base(rel), 0, cancel, withBgTaskQuietDone())
+			close(started)
+		})
+		<-started
 		err = scpFetchFile(ctx, project.Remote, filepath.Join(project.Path, filepath.FromSlash(rel)), saved)
+		status := bgTaskDone
+		summary, errText := "", ""
+		switch {
+		case ctx.Err() == context.Canceled:
+			status = bgTaskCanceled
+			summary = t("已取消下载。", "Download canceled.")
+		case err != nil:
+			status = bgTaskFailed
+			errText = err.Error()
+		}
+		a.finishBgTask(taskID, status, summary, errText)
 		a.post(func() {
 			if err != nil {
 				a.dockFinish(t("下载失败：", "Could not download it: ")+err.Error(), true)
+				a.notifyToast(ui.Toast{ID: "remote-transfer", Title: t("下载失败", "Download failed"), Description: err.Error(), Type: "error", Timeout: 6 * time.Second})
 				return
 			}
 			a.dockFinish(t("已保存到 ", "Saved to ")+saved, false)
+			a.notifyToast(ui.Toast{ID: "remote-transfer", Title: t("已保存到 ", "Saved to ") + filepath.Base(saved), Type: "success", Timeout: 3 * time.Second})
 		})
 	}()
 }
@@ -166,20 +238,63 @@ func copyLocalFile(src, dst string) error {
 // openEntryExternal hands one file to the OS default app; a remote file is
 // downloaded to staging first so the app opens real bytes.
 func (a *App) openEntryExternal(project projects.Project, rel string) {
+	isRemote := project.Remote != ""
+	var taskID string
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if isRemote {
+		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Minute)
+		taskID = a.startBgTask(t("拉取远程文件", "Fetch remote file"), filepath.Base(rel), 0, cancel, withBgTaskQuietDone())
+		a.notifyProgressToast("remote-transfer", t("正在拉取远程文件…", "Fetching remote file…"), filepath.Base(rel))
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		defer cancel()
 		local := filepath.Join(project.Path, filepath.FromSlash(rel))
-		if project.Remote != "" {
+		if isRemote {
+			defer cancel()
 			var err error
 			local, err = a.fetchRemoteToStaging(ctx, project, rel)
 			if err != nil {
-				a.post(func() { a.dockFinish(t("打开失败：", "Could not open it: ")+err.Error(), true) })
+				status := bgTaskFailed
+				summary, errText := "", err.Error()
+				if ctx.Err() == context.Canceled {
+					status = bgTaskCanceled
+					summary, errText = t("已取消。", "Canceled."), ""
+				}
+				a.finishBgTask(taskID, status, summary, errText)
+				a.post(func() {
+					a.dockFinish(t("打开失败：", "Could not open it: ")+err.Error(), true)
+					a.notifyToast(ui.Toast{ID: "remote-transfer", Title: t("打开失败", "Could not open"), Description: err.Error(), Type: "error", Timeout: 6 * time.Second})
+				})
 				return
 			}
 		}
 		if err := exec.Command("open", local).Start(); err != nil {
-			a.post(func() { a.dockFinish(t("打开失败：", "Could not open it: ")+err.Error(), true) })
+			if isRemote {
+				status := bgTaskFailed
+				summary, errText := "", err.Error()
+				if ctx.Err() == context.Canceled {
+					status = bgTaskCanceled
+					summary, errText = t("已取消。", "Canceled."), ""
+				}
+				a.finishBgTask(taskID, status, summary, errText)
+			}
+			a.post(func() {
+				a.dockFinish(t("打开失败：", "Could not open it: ")+err.Error(), true)
+				if isRemote {
+					a.notifyToast(ui.Toast{ID: "remote-transfer", Title: t("打开失败", "Could not open"), Description: err.Error(), Type: "error", Timeout: 6 * time.Second})
+				}
+			})
+			return
+		}
+		if isRemote {
+			status := bgTaskDone
+			summary, errText := "", ""
+			if ctx.Err() == context.Canceled {
+				status = bgTaskCanceled
+				summary = t("已取消。", "Canceled.")
+			}
+			a.finishBgTask(taskID, status, summary, errText)
+			a.post(func() { a.dismissToast("remote-transfer") })
 		}
 	}()
 }

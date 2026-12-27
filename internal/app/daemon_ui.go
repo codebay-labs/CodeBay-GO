@@ -222,10 +222,60 @@ func (a *App) refreshDaemonStatus(clearNotices bool) {
 			snap = a.probeLocalDaemonSnapshot(ctx, socket)
 		}
 		a.post(func() {
+			snap.RemoteHosts = a.mergeWindowRemoteHosts(snap.RemoteHosts)
 			st.loading = false
 			st.snap = snap
 		})
 	}()
+}
+
+// mergeWindowRemoteHosts hides hosts disabled in settings (even when talking
+// to an older daemon) and includes active or connecting window-level SSH hosts
+// that do not have a channel member attached (such as project-only machines).
+func (a *App) mergeWindowRemoteHosts(daemonHosts []daemonRemoteHostStatus) []daemonRemoteHostStatus {
+	merged := make(map[string]daemonRemoteHostStatus, len(daemonHosts))
+	for _, h := range daemonHosts {
+		host := strings.TrimSpace(h.Host)
+		if host == "" || a.isMachineDisabled(host) {
+			continue
+		}
+		h.Host = host
+		merged[host] = h
+	}
+	a.remotesMu.Lock()
+	for host, backend := range a.remotes {
+		h := strings.TrimSpace(host)
+		if h == "" || backend == nil || a.isMachineDisabled(h) {
+			continue
+		}
+		merged[h] = daemonRemoteHostStatus{Host: h, Connected: true}
+	}
+	for host, rs := range a.remoteStates {
+		h := strings.TrimSpace(host)
+		if h == "" || rs == nil || a.isMachineDisabled(h) {
+			continue
+		}
+		if cur, ok := merged[h]; ok && cur.Connected {
+			continue
+		}
+		if rs.connecting {
+			merged[h] = daemonRemoteHostStatus{Host: h, Connected: false, Reconnecting: true}
+		} else if rs.err != "" {
+			if _, ok := merged[h]; !ok {
+				merged[h] = daemonRemoteHostStatus{Host: h, Connected: false, Error: rs.err}
+			}
+		}
+	}
+	a.remotesMu.Unlock()
+	if len(merged) == 0 {
+		return nil
+	}
+	out := make([]daemonRemoteHostStatus, 0, len(merged))
+	for _, hs := range merged {
+		out = append(out, hs)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Host < out[j].Host })
+	return out
 }
 
 func (a *App) requestDaemonRestart() {
@@ -571,6 +621,36 @@ func (a *App) daemonPopover() {
 	})
 }
 
+func (a *App) daemonPopoverView(st *daemonUIState) {
+	p := a.palette
+	ui.Overlay(func() {
+		panel := ui.Column().Key("daemon-popover").Style(
+			style.Position(style.Absolute),
+			style.Left(activityRailWidth+10), style.Bottom(14),
+			style.Width(dialogWidth(daemonPopoverWidth, activityRailWidth+24)),
+			style.MaxHeight(dialogHeight(daemonPopoverMaxH, 28)),
+			floatingPanel(p),
+			style.Background(p.PopoverGround),
+			style.Overflow(style.Clip),
+		)
+		// Make the panel itself a hit target in gaps between interactive children.
+		panel.OnHover(func(bool) {})
+		panel.OverlayShortcut(0, ui.KeyEscape, func() {
+			st.open = false
+			st.confirmRestart = false
+		})
+		panel.Children(func() {
+			a.daemonPopoverBody(st)
+			a.daemonRestartConfirm(st)
+			a.daemonPopoverFooter(st)
+		})
+		panel.OnPressOutside(func() {
+			st.open = false
+			st.confirmRestart = false
+		})
+	})
+}
+
 func (a *App) daemonPopoverKey() string {
 	st := a.daemonState()
 	if !st.open {
@@ -586,35 +666,6 @@ func (a *App) daemonPopoverKey() string {
 		st.snap.PID, st.snap.StartedAt,
 		st.snap.TerminalSessions, st.snap.AgentSessions, st.snap.ChannelRunning,
 		remotes, a.palette.Dark, st.details, a.agentDisconnected, st.snap.Err, st.snap.Socket)
-}
-
-func (a *App) daemonPopoverView(st *daemonUIState) {
-	p := a.palette
-	shadow := hexa(0x000000, 0.22)
-	if p.Dark {
-		shadow = hexa(0x000000, 0.52)
-	}
-	ui.Overlay(func() {
-		panel := ui.Column().Style(
-			style.Position(style.Absolute),
-			style.Left(activityRailWidth+10), style.Bottom(14),
-			style.Width(daemonPopoverWidth), style.MaxHeight(daemonPopoverMaxH),
-			style.Radius(21), style.Background(p.PopoverGround),
-			style.BorderWidth(1), style.BorderColor(p.CardEdge),
-			style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 34, Spread: 0, Color: shadow}),
-			style.Overflow(style.Clip),
-		)
-		// Make the panel itself a hit target in gaps between interactive children.
-		panel.OnHover(func(bool) {})
-		panel.Children(func() {
-			a.daemonPopoverBody(st)
-			a.daemonPopoverFooter(st)
-		})
-		panel.OnPressOutside(func() {
-			st.open = false
-			st.confirmRestart = false
-		})
-	})
 }
 
 func (a *App) daemonStatusPill(st *daemonUIState) (label string, color style.Color) {
@@ -644,12 +695,7 @@ func daemonTint(c style.Color, alpha float32) style.Color {
 	return style.RGBA(c.R, c.G, c.B, alpha)
 }
 
-func statusCardColor(p Palette) style.Color {
-	if p.Dark {
-		return p.Chip
-	}
-	return p.Surface
-}
+func statusCardColor(p Palette) style.Color { return p.Surface }
 
 func daemonClock(start int64) string {
 	seconds := max(int64(0), time.Now().Unix()-start)
@@ -660,16 +706,13 @@ func (a *App) daemonPopoverHeader(st *daemonUIState) {
 	p, snap := a.palette, st.snap
 	label, color := a.daemonStatusPill(st)
 	bg := statusCardColor(p)
-	accent := hex(0x2386F7)
-	if p.Dark {
-		accent = p.Brand
-	}
-	ui.Row().Style(style.Width(style.Fill), style.Height(114), style.Padding(14, 20, 14, 16), style.Background(bg), style.Radius(16), style.Overflow(style.Clip), style.Align(style.Center)).Children(func() {
+	accent := p.Brand
+	ui.Row().Style(style.Width(style.Fill), style.MinHeight(114), style.Padding(14, 16), panelCardStyle(p), style.Background(bg), style.Overflow(style.Clip), style.Align(style.Center)).Children(func() {
 		badge := Chrome("daemon-badge")
 		ui.Icon(badge).Style(style.Position(style.Absolute), style.Right(-40), style.Top(-39), style.Width(176), style.Height(176), style.TextColor(mixColor(bg, accent, 0.12)))
 		ui.Column().Style(style.Grow(1), style.Gap(6)).Children(func() {
 			ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-				ui.Text(t("后台服务", "Daemon")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(p.Ink))
+				ui.Text(t("后台服务", "Daemon")).Style(panelTitle(p.Ink))
 				ink := color
 				if !p.Dark {
 					ink = mixColor(color, hex(0), 0.32)
@@ -698,14 +741,13 @@ func (a *App) daemonPopoverHeader(st *daemonUIState) {
 			}
 			ui.Text(caption).Style(style.FontSize(11), style.TextColor(p.Muted))
 		})
-		btn := ui.ButtonBase().Style(style.Width(54), style.Height(54), style.Align(style.Center), style.Justify(style.Center), style.Radius(27), style.Background(accent), style.Shadow(style.BoxShadow{Y: 4, Blur: 12, Color: daemonTint(accent, 0.28)})).Label(t("刷新状态", "Refresh status")).Tooltip(t("重新检测 Daemon 状态", "Re-check daemon status"))
+		btn := ui.ButtonBase().Style(style.Width(34), style.Height(34), style.Align(style.Center), style.Justify(style.Center), panelPrimaryStyle(p)).Label(t("刷新状态", "Refresh status")).Tooltip(t("重新检测 Daemon 状态", "Re-check daemon status"))
 		btn.Children(func() {
-			ui.Icon(badge).Style(style.Position(style.Absolute), style.Left(-3), style.Top(-3), style.Width(60), style.Height(60), style.TextColor(accent))
 			watchUI(func() bool { return st.loading || st.restarting }, func(busy bool) {
 				if busy {
-					ui.Spinner().Style(style.FontSize(18), style.TextColor(hex(0xffffff)))
+					ui.Spinner().Style(style.FontSize(18), style.TextColor(p.primaryInk()))
 				} else {
-					ui.Icon(Chrome("refresh")).Style(style.Width(21), style.Height(21), style.TextColor(hex(0xffffff)))
+					ui.Icon(Chrome("refresh")).Style(style.Width(21), style.Height(21), style.TextColor(p.primaryInk()))
 				}
 			})
 		})
@@ -714,7 +756,7 @@ func (a *App) daemonPopoverHeader(st *daemonUIState) {
 	if !snap.Running {
 		return
 	}
-	ui.Row().Style(style.Width(style.Fill), style.Padding(12, 0), style.Background(bg), style.Radius(15), style.Align(style.Center)).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Padding(12, 0), panelCardStyle(p), style.Background(bg), style.Align(style.Center)).Children(func() {
 		for i, item := range []struct {
 			label string
 			count int
@@ -762,7 +804,13 @@ func (a *App) daemonInfoRow(label, value string, valueColor style.Color, tip str
 func (a *App) daemonPopoverBody(st *daemonUIState) {
 	p := a.palette
 	snap := st.snap
-	ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(daemonPopoverMaxH-58)).Children(func() {
+	maxH := daemonPopoverMaxH - 58
+	reserved := float32(28 + 58)
+	if st.confirmRestart {
+		maxH -= 132
+		reserved += 132
+	}
+	ui.ScrollView().TrackScroll(a.scrollState("daemon-popover")).Style(style.Width(style.Fill), style.MaxHeight(dialogHeight(maxH, reserved))).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(12, 12, 0, 12), style.Gap(9)).Children(func() {
 			a.daemonPopoverHeader(st)
 			if st.actionErr != "" {
@@ -777,47 +825,11 @@ func (a *App) daemonPopoverBody(st *daemonUIState) {
 				a.daemonBanner(snap.StaleReason, p.Amber)
 			}
 
-			// Inline confirmation before interrupting active sessions.
-			if st.confirmRestart {
-				active := snap.TerminalSessions + snap.AgentSessions + snap.ChannelRunning
-				ui.Column().Style(
-					style.Width(style.Fill), style.Padding(10, 12), style.Gap(8),
-					style.Radius(12), style.Background(daemonTint(p.Amber, 0.10)),
-					style.BorderWidth(1), style.BorderColor(daemonTint(p.Amber, 0.30)),
-				).Children(func() {
-					msg := fmt.Sprintf(t("当前有 %d 个活跃会话或运行中任务，重启会中断它们，是否继续？", "%d active sessions or running tasks will be interrupted. Restart anyway?"), active)
-					ui.Text(msg).Style(style.FontSize(11.5), style.TextColor(p.Ink))
-					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Justify(style.End)).Children(func() {
-						cancelBtn := ui.ButtonBase().Style(
-							style.Height(26), style.Padding(0, 10), style.Radius(7),
-							style.Background(p.Chip), style.Justify(style.Center), style.Align(style.Center),
-						).Label(t("取消", "Cancel"))
-						cancelBtn.Style(style.Hover(style.Background(p.ChipHover)))
-						cancelBtn.Children(func() {
-							ui.Text(t("取消", "Cancel")).Style(style.FontSize(11.5), style.TextColor(p.Ink))
-						})
-						cancelBtn.OnClick(func() {
-							st.confirmRestart = false
-						})
-
-						confirmBtn := ui.ButtonBase().Style(
-							style.Height(26), style.Padding(0, 12), style.Radius(7),
-							style.Background(p.Amber), style.Justify(style.Center), style.Align(style.Center),
-						).Label(t("确认重启", "Confirm restart"))
-						confirmBtn.Children(func() {
-							ui.Text(t("确认重启", "Confirm restart")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(hex(0xFFFFFF)))
-						})
-						confirmBtn.OnClick(func() {
-							a.executeDaemonRestart(false)
-						})
-					})
-				})
-			}
 			// Remote SSH bridge status card.
 			if len(snap.RemoteHosts) > 0 {
 				ui.Column().Style(
-					style.Width(style.Fill), style.Padding(13, 15), style.Gap(10),
-					style.Radius(15), style.Background(statusCardColor(p)),
+					style.Width(style.Fill), style.Padding(panelCardPadY, panelCardPadX), style.Gap(10),
+					panelCardStyle(p),
 				).Children(func() {
 					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(7)).Children(func() {
 						ui.Icon(Chrome("terminal")).Style(style.Width(14), style.Height(14), style.TextColor(p.Muted))
@@ -855,8 +867,8 @@ func (a *App) daemonPopoverBody(st *daemonUIState) {
 
 			// Process & version card.
 			ui.Column().Style(
-				style.Width(style.Fill), style.Padding(10, 12), style.Gap(7),
-				style.Radius(15), style.Background(statusCardColor(p)),
+				style.Width(style.Fill), style.Padding(panelCardPadY, panelCardPadX), style.Gap(7),
+				panelCardStyle(p),
 			).Children(func() {
 				daemonVer := t("未运行", "Stopped")
 				daemonVerColor := p.Red
@@ -927,15 +939,41 @@ func (a *App) daemonPopoverBody(st *daemonUIState) {
 	})
 }
 
+// daemonRestartConfirm sits above the sticky footer so the confirmation is
+// visible even when the scrollable body is scrolled.
+func (a *App) daemonRestartConfirm(st *daemonUIState) {
+	if !st.confirmRestart {
+		return
+	}
+	p := a.palette
+	snap := st.snap
+	active := snap.TerminalSessions + snap.AgentSessions + snap.ChannelRunning
+	ui.Column().Style(style.Width(style.Fill), style.Padding(0, 12, 0, 12)).Children(func() {
+		ui.Column().Style(
+			style.Width(style.Fill), style.Padding(panelCardPadY, panelCardPadX), style.Gap(8),
+			panelCardStyle(p), style.Background(daemonTint(p.Amber, 0.10)),
+			style.BorderColor(daemonTint(p.Amber, 0.30)),
+		).Children(func() {
+			msg := fmt.Sprintf(t("当前有 %d 个活跃会话或运行中任务，重启会中断它们，是否继续？", "%d active sessions or running tasks will be interrupted. Restart anyway?"), active)
+			ui.Text(msg).Style(style.FontSize(actionFont), style.TextColor(p.Ink))
+			panelActions().Children(func() {
+				ui.Button(t("取消", "Cancel")).Style(style.FontSize(actionFont)).OnClick(func() { st.confirmRestart = false })
+				confirmBtn := dangerButton(t("确认重启", "Confirm restart")).Style(style.FontSize(actionFont))
+				confirmBtn.OnClick(func() {
+					a.executeDaemonRestart(false)
+				})
+			})
+		})
+	})
+}
+
 func (a *App) daemonPopoverFooter(st *daemonUIState) {
 	p := a.palette
 	snap := st.snap
-	ui.Row().Style(style.Width(style.Fill), style.Padding(12, 14), style.NoShrink(true), style.Gap(8), style.Align(style.Center)).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Padding(12, 14), style.NoShrink(true), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 		logBtn := ui.ButtonBase().Style(
-			style.Height(31), style.Padding(0, 11), style.Radius(16), style.Gap(5),
-			style.Background(p.Chip), style.Justify(style.Center), style.Align(style.Center),
+			style.Height(panelControlHeight), style.Padding(0, 11), style.Gap(5), panelPlainStyle(p), style.Justify(style.Center), style.Align(style.Center),
 		).Label(t("查看日志", "View log"))
-		logBtn.Style(style.Hover(style.Background(p.ChipHover)))
 		logBtn.Children(func() {
 			ui.Icon(Chrome("note")).Style(style.Width(13), style.Height(13), style.TextColor(p.Muted))
 			ui.Text(t("查看日志", "View log")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(p.Ink))
@@ -952,30 +990,17 @@ func (a *App) daemonPopoverFooter(st *daemonUIState) {
 			ui.Spacer()
 		}
 		actionLabel := t("重启 Daemon", "Restart daemon")
-		bg := daemonTint(p.Brand, 0.12)
-		fg := p.Brand
 		if st.restarting {
 			actionLabel = t("正在重启…", "Restarting…")
 		} else if snap.Probed && !snap.Running {
 			actionLabel = t("启动 Daemon", "Start daemon")
-			bg = p.Accent
-			fg = p.OnInk
-		} else if snap.NeedsRestart {
-			bg = p.Amber
-			fg = hex(0xFFFFFF)
 		}
-		actionBtn := ui.ButtonBase().Style(
-			style.Height(31), style.Padding(0, 13), style.Gap(6), style.Radius(16),
-			style.Background(bg), style.Justify(style.Center), style.Align(style.Center),
-		).Label(actionLabel)
-		if !st.restarting && fg == p.Brand {
-			actionBtn.Style(style.Hover(style.Background(daemonTint(p.Brand, 0.2))))
-		}
+		actionBtn := ui.ButtonBase().Style(style.Height(panelControlHeight), style.Padding(0, 12), style.Gap(6), panelPrimaryStyle(p), style.Justify(style.Center), style.Align(style.Center)).Label(actionLabel).Disabled(st.restarting)
 		actionBtn.Children(func() {
 			if st.restarting {
-				ui.Spinner().Style(style.FontSize(11))
+				ui.Spinner().Style(style.FontSize(11), style.TextColor(p.primaryInk()))
 			}
-			ui.Text(actionLabel).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(fg))
+			ui.Text(actionLabel).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.primaryInk()))
 		})
 		actionBtn.OnClick(func() {
 			if !st.restarting {

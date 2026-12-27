@@ -319,17 +319,11 @@ func (a *App) channelFindOverlay(ch channels.Channel, top channels.Topic) {
 			return
 		}
 		p := a.palette
-		shadow := s.RGBA(15, 23, 42, 0.14)
-		if p.Dark {
-			shadow = s.RGBA(0, 0, 0, 0.42)
-		}
 		ui.Row().Key(fmt.Sprintf("ch-find-bar:%s:%d", top.ID, st.findFocusSeq)).
 			Style(
 				s.Position(s.Absolute), s.Top(10), s.Right(16),
 				s.Width(340), s.MaxWidth(s.Percent(92)),
-				s.Padding(5, 8), s.Radius(10), s.Gap(5), s.Align(s.Center),
-				s.Background(p.PopoverGround), s.BorderWidth(1), s.BorderColor(p.Edge),
-				s.Shadow(s.BoxShadow{X: 0, Y: 6, Blur: 18, Spread: 0, Color: shadow}),
+				s.Padding(5, 8), s.Gap(5), s.Align(s.Center), floatingPanel(p),
 			).Children(func() {
 			if svg := Chrome("search"); svg != nil {
 				ui.Icon(svg).Style(s.Width(13), s.Height(13), s.TextColor(p.Muted), s.NoShrink(true))

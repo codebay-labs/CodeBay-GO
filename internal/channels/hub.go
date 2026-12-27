@@ -10,6 +10,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/policy"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // MemberState reports live runtime status for one channel member in a topic.
@@ -106,6 +107,9 @@ type deferredDispatch struct {
 }
 
 type memberLive struct {
+	cronRun          *cronRun
+	createdTopics    int
+	finishing        bool
 	attempt          string
 	lastAttempt      string
 	state            MemberState
@@ -146,13 +150,16 @@ type memberLive struct {
 // Hub coordinates channel persistence, per-topic member state machines,
 // @mention relay routing, and optional external ChannelAdapters.
 type Hub struct {
-	store    *Store
-	driver   Driver
-	onChange func(channelID, topicID string)
-	onEvent  func(ChangeEvent)
+	transferring map[*cronRun]int
+	store        *Store
+	driver       Driver
+	onChange     func(channelID, topicID string)
+	onEvent      func(ChangeEvent)
 	// skillNotes fills the roster's skill descriptions; guarded by mu.
-	skillNotes func(Channel) Channel
-	isolator   WorkspaceIsolator
+	skillNotes  func(Channel) Channel
+	isolator    WorkspaceIsolator
+	snapshotter Snapshotter
+	cron        CronManager
 
 	finishMu   sync.Mutex
 	mu         sync.Mutex
@@ -505,6 +512,10 @@ func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, s
 		return Message{}, err
 	}
 
+	if source == "cron" && senderType == SenderExternal && strings.HasPrefix(senderID, "cron:") {
+		msg.cronRun = &cronRun{jobID: strings.TrimPrefix(senderID, "cron:")}
+	}
+
 	// A new user message unpauses auto-relay for this topic's new chain.
 	_ = h.store.UpdateTopicNextHint(topicID, "")
 	h.mu.Lock()
@@ -588,7 +599,7 @@ func (h *Hub) CancelTopic(channelID, topicID string) {
 		h.finalizeCancelledMessage(topicID, cm.id)
 	}
 	h.wakeDirWaiters(wake)
-	h.notify(channelID, topicID)
+	h.notifyReason(channelID, topicID, protocol.ReasonTurnCancelled)
 }
 
 // cancelLiveLocked clears m's queue and, if it is running or waiting for
@@ -733,7 +744,7 @@ func (h *Hub) CancelMember(channelID, topicID, memberID string) {
 		h.finalizeCancelledMessage(topicID, msgID)
 	}
 	h.wakeDirWaiters(wake)
-	h.notify(channelID, topicID)
+	h.notifyReason(channelID, topicID, protocol.ReasonTurnCancelled)
 }
 
 // CancelMemberAllTopics stops one member's running turns and clears its queued
@@ -787,7 +798,7 @@ func (h *Hub) CancelMemberAllTopics(channelID, memberID string) {
 	}
 	h.wakeDirWaiters(wake)
 	if changed {
-		h.notify(channelID, "")
+		h.notifyReason(channelID, "", protocol.ReasonTurnCancelled)
 	}
 }
 
@@ -929,16 +940,16 @@ func (h *Hub) ResetTopicMember(channelID, topicID, memberID string) error {
 	}
 	err := h.store.ResetTopicMemberSession(topicID, memberID)
 	h.wakeDirWaiters(wake)
-	h.notify(channelID, topicID)
+	h.notifyReason(channelID, topicID, protocol.ReasonReset)
 	return err
 }
 
-// ClearTopic clears all messages in topicID and resets every member's live ACP
-// session for this topic only (other topics in the channel remain untouched).
-func (h *Hub) ClearTopic(channelID, topicID string) error {
+// teardownTopicForClear stops live sessions, queued waiters, and workspace
+// leases belonging to topicID before its messages are cleared or archived.
+func (h *Hub) teardownTopicForClear(channelID, topicID string) ([]dirWaiter, error) {
 	ch, err := h.store.GetChannel(channelID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var wake []dirWaiter
 	h.mu.Lock()
@@ -956,13 +967,40 @@ func (h *Hub) ClearTopic(channelID, topicID string) error {
 			h.driver.CloseMember(channelID, topicID, m.ID)
 		}
 	}
+	return wake, nil
+}
+
+// ClearTopic clears all messages in topicID and resets every member's live ACP
+// session for this topic only (other topics in the channel remain untouched).
+func (h *Hub) ClearTopic(channelID, topicID string) error {
+	wake, err := h.teardownTopicForClear(channelID, topicID)
+	if err != nil {
+		return err
+	}
 	if err := h.store.ClearTopicMessages(topicID); err != nil {
 		h.wakeDirWaiters(wake)
 		return err
 	}
 	h.wakeDirWaiters(wake)
-	h.notify(channelID, topicID)
+	h.notifyReason(channelID, topicID, protocol.ReasonReset)
 	return nil
+}
+
+// ArchiveAndClearTopic snapshots topicID's messages into an archive and clears
+// the topic and its member sessions in one store transaction.
+func (h *Hub) ArchiveAndClearTopic(channelID, topicID, title string) (TopicArchive, error) {
+	wake, err := h.teardownTopicForClear(channelID, topicID)
+	if err != nil {
+		return TopicArchive{}, err
+	}
+	arc, err := h.store.ArchiveAndClearTopic(channelID, topicID, title)
+	h.wakeDirWaiters(wake)
+	if err != nil {
+		return arc, err
+	}
+	h.notifyReason(channelID, topicID, protocol.ReasonReset)
+	h.emitEvent(ChangeEvent{Kind: ChangeMeta, ChannelID: channelID, TopicID: topicID})
+	return arc, nil
 }
 
 // NotifyTopicDeleted closes all live ACP sessions belonging to topicID.
@@ -1005,7 +1043,7 @@ func (h *Hub) closeTopicSessions(channelID string, topics []string, prefix strin
 		}
 	}
 	h.wakeDirWaiters(wake)
-	h.notify(channelID, "")
+	h.notifyReason(channelID, "", protocol.ReasonReset)
 }
 
 // NotifyMemberEndpointChanged closes all live ACP sessions for memberID across
@@ -1042,7 +1080,7 @@ func (h *Hub) NotifyMemberEndpointChanged(channelID, memberID string) {
 		}
 	}
 	h.wakeDirWaiters(wake)
-	h.notify(channelID, "")
+	h.notifyReason(channelID, "", protocol.ReasonReset)
 }
 
 func (h *Hub) triggerMemberWith(ctx context.Context, channelID, topicID, memberID string, hop int, queuedMsg *Message, immediate bool) {
@@ -1182,6 +1220,9 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	}
 	attempt := newID("turn")
 	live.attempt = attempt
+	live.finishing = false
+	live.cronRun = queuedMsg.scheduledRun()
+	live.createdTopics = 0
 	live.lastAttempt = attempt
 	live.state = MemberRunning
 	live.activeHop = hop
@@ -1475,6 +1516,29 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	if !h.IsActiveAttempt(key, attempt) {
 		return nil
 	}
+	if snapper := h.getSnapshotter(); snapper != nil && strings.TrimSpace(claim.dir) != "" {
+		if tree := snapper.Capture(ctx, member.Remote, claim.dir); tree != "" {
+			h.mu.Lock()
+			if h.live[key] != live || live.attempt != attempt || live.activeMsgID != placeholder.ID {
+				h.mu.Unlock()
+				return nil
+			}
+			_ = h.store.SaveTurnSnapshot(TurnSnapshot{
+				MessageID:  placeholder.ID,
+				ChannelID:  channelID,
+				TopicID:    topicID,
+				MemberID:   member.ID,
+				Remote:     member.Remote,
+				WorkDir:    claim.dir,
+				BeforeTree: tree,
+				CreatedAt:  time.Now(),
+			})
+			h.mu.Unlock()
+		}
+	}
+	if !h.IsActiveAttempt(key, attempt) {
+		return nil
+	}
 	if err := h.driver.SendTurn(ctx, req); err != nil {
 		h.FailAttempt(channelID, topicID, memberID, attempt, err.Error())
 	}
@@ -1543,6 +1607,7 @@ func (h *Hub) PromoteQueued(channelID, topicID, memberID, itemID string) {
 			if live.state == MemberRunning || live.state == MemberNeedsInput || live.state == MemberWaitingLock {
 				interrupt = live.enqueue(item, true)
 			} else {
+				defer h.holdRunLocked(item.msg.scheduledRun())()
 				runNow = true
 			}
 			break
@@ -1785,7 +1850,7 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 	key := SessionKey(channelID, topicID, memberID)
 	h.mu.Lock()
 	m := h.live[key]
-	if m == nil || m.activeMsgID == 0 || (expected != "" && expected != m.attempt) {
+	if m == nil || m.finishing || m.activeMsgID == 0 || (expected != "" && expected != m.attempt) {
 
 		h.mu.Unlock()
 		h.notify(channelID, topicID)
@@ -1810,6 +1875,8 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 	work, seq, seen := m.work, m.seq, m.seen
 	work.Millis = time.Since(m.started).Milliseconds()
 	work.Tokens, work.Cost, work.Tools = tokens, cost, len(tools)
+	m.finishing = true
+	snapDir, snapper := m.effectiveWorkDir, h.snapshotter
 	h.mu.Unlock()
 
 	if foundMeta {
@@ -1831,6 +1898,12 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 	if !ok {
 		h.FailAttempt(channelID, topicID, memberID, attempt, "member removed")
 		return
+	}
+	// Capture while the turn still owns its write lease. Never hold the
+	// hub or publication mutex during local Git or remote I/O.
+	var afterTree string
+	if snapper != nil && strings.TrimSpace(snapDir) != "" {
+		afterTree = snapper.Capture(ctx, self.Remote, snapDir)
 	}
 	ch = h.withSkills(ch)
 	// Serialize deduplication and publication across parallel completions.
@@ -1897,6 +1970,11 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 		h.FailAttempt(channelID, topicID, memberID, attempt, err.Error())
 		return
 	}
+	if afterTree != "" {
+		_ = h.store.UpdateTurnSnapshotAfter(msgID, afterTree)
+	}
+	doneMsg.cronRun = m.cronRun
+	defer h.holdRunLocked(m.cronRun)()
 	stopStreamFlushLocked(m)
 	deferred := m.deferred
 	m.deferred = nil
@@ -1912,6 +1990,9 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 	wake := h.releaseWorkspaceLocked(key)
 	adapters := append([]ChannelAdapter(nil), h.adapters...)
 	nextQueued := m.nextQueued(ch, topicID, memberID, w, paused, work)
+	if nextQueued != nil {
+		defer h.holdRunLocked(nextQueued.msg.scheduledRun())()
+	}
 	h.mu.Unlock()
 	h.finishMu.Unlock()
 	if !interrupted && len(targets) == 0 && len(deferred) == 0 {
@@ -1942,7 +2023,11 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 		}
 	}
 	h.wakeDirWaiters(wake)
-	h.notify(channelID, topicID)
+	reason := protocol.ReasonTurnComplete
+	if interrupted {
+		reason = protocol.ReasonTurnCancelled
+	}
+	h.notifyEvent(ChangeEvent{Kind: ChangeMessage, ChannelID: channelID, TopicID: topicID, MemberID: memberID, MessageID: msgID, Reason: reason})
 }
 
 // Recheck autonomous requests on both member and directory queue exits.
@@ -2026,8 +2111,13 @@ func (h *Hub) failAttempt(channelID, topicID, memberID, attempt, errMsg string, 
 	}
 	var queued []queuedTrigger
 	var deferred []deferredDispatch
+	run := m.cronRun
+	defer h.holdRunLocked(run)()
 	dir := m.effectiveWorkDir
 	if isQuota {
+		for _, q := range m.queue {
+			defer h.holdRunLocked(q.msg.scheduledRun())()
+		}
 		h.store.setQuotaCooldown(memberID, errMsg)
 		queued = append(queued, m.queue...)
 		deferred = append(deferred, m.deferred...)
@@ -2070,6 +2160,7 @@ func (h *Hub) failAttempt(channelID, topicID, memberID, attempt, errMsg string, 
 			q := m.queue[0]
 			m.queue = m.queue[1:]
 			next = &q
+			defer h.holdRunLocked(q.msg.scheduledRun())()
 		}
 	}
 	m.deferred = nil
@@ -2109,7 +2200,7 @@ func (h *Hub) failAttempt(channelID, topicID, memberID, attempt, errMsg string, 
 		if from, ok := ch.MemberByID(memberID); ok && chErr == nil && topicErr == nil {
 			var msg *Message
 			if msgID > 0 {
-				msg = &Message{ID: msgID, ChannelID: channelID, TopicID: topicID, SenderType: SenderMember, SenderID: memberID, SenderName: from.Label(), Status: MessageError, Text: partial, Hop: failed.Hop}
+				msg = &Message{cronRun: run, ID: msgID, ChannelID: channelID, TopicID: topicID, SenderType: SenderMember, SenderID: memberID, SenderName: from.Label(), Status: MessageError, Text: partial, Hop: failed.Hop}
 			}
 			ctx := context.Background()
 			h.tryQuotaHandoff(ctx, ch, topic, from, failed, msg, msgID, dir, partial, tools, deferred)
@@ -2117,9 +2208,9 @@ func (h *Hub) failAttempt(channelID, topicID, memberID, attempt, errMsg string, 
 				h.runQueued(ctx, channelID, topicID, memberID, q)
 			}
 		}
-		h.notify(channelID, "")
+		h.notifyReason(channelID, "", protocol.ReasonTurnFailed)
 	}
-	h.notify(channelID, topicID)
+	h.notifyEvent(ChangeEvent{Kind: ChangeMessage, ChannelID: channelID, TopicID: topicID, MemberID: memberID, MessageID: msgID, Reason: protocol.ReasonTurnFailed})
 }
 
 func (h *Hub) applyAgentTopicMeta(topicID, title string, kind TopicKind) {
@@ -2165,19 +2256,27 @@ func (h *Hub) emitEvent(ev ChangeEvent) {
 }
 
 func (h *Hub) notify(channelID, topicID string) {
+	h.notifyReason(channelID, topicID, protocol.ReasonUserAction)
+}
+
+func (h *Hub) notifyReason(channelID, topicID string, reason protocol.EventReason) {
+	kind := ChangeMessage
+	if topicID == "" {
+		kind = ChangeMeta
+	}
+	h.notifyEvent(ChangeEvent{Kind: kind, ChannelID: channelID, TopicID: topicID, Reason: reason})
+}
+
+func (h *Hub) notifyEvent(ev ChangeEvent) {
 	h.mu.Lock()
 	onEvent := h.onEvent
 	onChange := h.onChange
 	h.mu.Unlock()
 	if onEvent != nil {
-		kind := ChangeMessage
-		if topicID == "" {
-			kind = ChangeMeta
-		}
-		onEvent(ChangeEvent{Kind: kind, ChannelID: channelID, TopicID: topicID})
+		onEvent(ev)
 	}
 	if onChange != nil {
-		onChange(channelID, topicID)
+		onChange(ev.ChannelID, ev.TopicID)
 	}
 }
 
@@ -2207,12 +2306,16 @@ func (h *Hub) SetMemberMCPAttached(channelID, topicID, memberID string, attached
 }
 
 func (h *Hub) enqueueDeferredDispatch(channelID, topicID, memberID, targetID string, msg Message) {
-	key := SessionKey(channelID, topicID, memberID)
+	h.enqueueDeferredDispatchForTopic(channelID, topicID, topicID, memberID, targetID, msg)
+}
+
+func (h *Hub) enqueueDeferredDispatchForTopic(channelID, sourceTopicID, targetTopicID, memberID, targetID string, msg Message) {
+	key := SessionKey(channelID, sourceTopicID, memberID)
 	h.mu.Lock()
 	if m := h.live[key]; m != nil && m.activeMsgID != 0 {
 		m.deferred = append(m.deferred, deferredDispatch{
 			channelID: channelID,
-			topicID:   topicID,
+			topicID:   targetTopicID,
 			targetID:  targetID,
 			msg:       msg,
 		})

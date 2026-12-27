@@ -232,7 +232,7 @@ func (a *App) gutterMenuView() {
 	p := a.palette
 	tab := a.gutterMenuTab
 	ui.PopoverBase(a.gutterAnchor, bindUI(&a.gutterMenuOpen), func(panel ui.Element) {
-		panel.Style(s.Width(190), s.Padding(4), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Separator), s.Radius(8), s.Shadow(s.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: s.RGBA(0, 0, 0, 0.16)}), s.Margin(2, 0, 0, 6), s.Overflow(s.Clip))
+		panel.Style(s.Width(190), s.Padding(4), floatingPanel(p), s.Margin(2, 0, 0, 6), s.Overflow(s.Clip))
 		item := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(26), s.Radius(5), s.Padding(0, 8), s.Gap(8), s.Align(s.Center))
 		item.Style(s.Hover(s.Background(p.Hover)))
 		item.Children(func() {

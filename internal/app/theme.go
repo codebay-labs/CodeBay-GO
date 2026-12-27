@@ -25,11 +25,11 @@ type Palette struct {
 	RailToolGlyph, RailToolGlyphHover, RailToolHover s.Color
 	// Drawer..DrawerFaint style the frosted floating sidebar card (Agent
 	// sessions, Code explorer, Git commit tree) hovering over the backdrop.
-	Drawer, DrawerEdge, DrawerShadow, DrawerDivider          s.Color
-	DrawerWell, DrawerWellHover, DrawerWellEdge              s.Color
-	DrawerSelected, DrawerSelectedEdge, DrawerSelectedShadow s.Color
-	DrawerHover, DrawerPressed, DrawerMuted, DrawerFaint     s.Color
-	Chip, ChipHover                                          s.Color
+	Drawer, DrawerEdge, DrawerShadow, DrawerDivider s.Color
+	DrawerWell, DrawerWellHover, DrawerWellEdge     s.Color
+
+	DrawerHover, DrawerPressed, DrawerMuted, DrawerFaint s.Color
+	Chip, ChipHover                                      s.Color
 	// SidebarHoverFill and SidebarPressedFill are the rail's pointer states,
 	// a step under the selected row's plate.
 	SidebarHoverFill, SidebarPressedFill s.Color
@@ -45,6 +45,9 @@ type Palette struct {
 	Hover, Selection                      s.Color
 	Accent, Brand                         s.Color
 	Red, Amber, Green, Purple, Cyan, Gold s.Color
+
+	// Semantic danger ink/border and the shadow under floating dialogs.
+	DangerInk, DangerBorder, FloatingShadow s.Color
 }
 
 func hex(v uint32) s.Color {
@@ -61,11 +64,11 @@ func Light() Palette {
 		Canvas:         hex(0xEFEFF2),
 		SettingsGround: hex(0xEFEFF0),
 		SettingsSide:   hex(0xF5F5F7),
-		PopoverGround:  hex(0xF6F7FA),
+		PopoverGround:  hex(0xFCFCFD),
 		Surface:        hex(0xFFFFFF),
-		Raised:         hex(0xF5F5F7),
+		Raised:         hex(0xF0F2F6),
 		Rail:           hex(0xF4F4F6),
-		SideFill:       hex(0xF4F4F5),
+		SideFill:       hex(0xFCFCFD),
 		Chip:           hex(0xF2F3F6),
 		ChipHover:      hex(0xEAECEF),
 
@@ -82,33 +85,31 @@ func Light() Palette {
 		RailToolGlyphHover: hex(0x18181B),
 		RailToolHover:      hexa(0x000000, 0.05),
 
-		Drawer:               hex(0xF9F9FB),
-		DrawerEdge:           hexa(0x181B22, 0.06),
-		DrawerShadow:         hexa(0x181B22, 0.05),
-		DrawerDivider:        hexa(0x181B22, 0.06),
-		DrawerWell:           hex(0xFFFFFF),
-		DrawerWellHover:      hex(0xF1F2F6),
-		DrawerWellEdge:       hexa(0x181B22, 0.08),
-		DrawerSelected:       hex(0xFFFFFF),
-		DrawerSelectedEdge:   hexa(0x181B22, 0.08),
-		DrawerSelectedShadow: hexa(0x181B22, 0.06),
-		DrawerHover:          hexa(0x181B22, 0.045),
-		DrawerPressed:        hexa(0x181B22, 0.08),
-		DrawerMuted:          hex(0x5C6270),
-		DrawerFaint:          hex(0x888E9B),
+		Drawer:          hex(0xF9F9FB),
+		DrawerEdge:      hexa(0x181B22, 0.06),
+		DrawerShadow:    hexa(0x181B22, 0.05),
+		DrawerDivider:   hexa(0x181B22, 0.06),
+		DrawerWell:      hex(0xFFFFFF),
+		DrawerWellHover: hex(0xF1F2F6),
+		DrawerWellEdge:  hexa(0x181B22, 0.08),
+
+		DrawerHover:   hexa(0x181B22, 0.045),
+		DrawerPressed: hexa(0x181B22, 0.08),
+		DrawerMuted:   hex(0x5C6270),
+		DrawerFaint:   hex(0x888E9B),
 
 		SidebarHoverFill:   hexa(0x000000, 0.06),
 		SidebarPressedFill: hexa(0x000000, 0.09),
-		SelectedRow:        hex(0xEBF0FA),
+		SelectedRow:        hex(0xEAF3FF),
 		Tile:               hex(0xFFFFFF),
 		OnInk:              hex(0xFFFFFF),
 		CardShadow:         hexa(0x181B22, 0.06),
-		Ink:                hex(0x242424),
-		Muted:              hex(0x777777),
+		Ink:                hex(0x212329),
+		Muted:              hex(0x71757F),
 		Label:              hex(0x8E8E93),
 		Faint:              hex(0xA0A0A0),
-		Hairline:           hexa(0x000000, 0.08),
-		Separator:          hex(0xECEEF2),
+		Hairline:           hex(0xE6E7EB),
+		Separator:          hex(0xE6E7EB),
 		Edge:               hexa(0x000000, 0.14),
 		CardEdge:           hexa(0x181B22, 0.07),
 		ProjectBorder:      hex(0xE2E2E2),
@@ -117,13 +118,16 @@ func Light() Palette {
 		Hover:              hexa(0x000000, 0.05),
 		Selection:          hexa(0x000000, 0.07),
 		Accent:             hex(0x3A3A40),
-		Brand:              hex(0x2878C8),
+		Brand:              hex(0x176ECD),
 		Red:                hex(0xFF3B30),
 		Amber:              hex(0xD97757),
-		Green:              hex(0x2F9E44),
+		Green:              hex(0x23864D),
 		Purple:             hex(0xAF52DE),
 		Cyan:               hex(0x0E8A8A),
 		Gold:               hex(0xD9A227),
+		DangerInk:          hex(0xB42318),
+		DangerBorder:       hexaAlpha(hex(0xB42318), 0.55),
+		FloatingShadow:     hexa(0x181B22, 0.14),
 	}
 }
 
@@ -134,11 +138,11 @@ func Dark() Palette {
 		Canvas:         hex(0x090A0D),
 		SettingsGround: hex(0x0D0D0F),
 		SettingsSide:   hex(0x1C1C1E),
-		PopoverGround:  hex(0x1C1D22),
-		Surface:        hex(0x161616),
-		Raised:         hex(0x1E1E1E),
+		PopoverGround:  hex(0x202125),
+		Surface:        hex(0x2A2B30),
+		Raised:         hex(0x34363E),
 		Rail:           hex(0x161618),
-		SideFill:       hex(0x161616),
+		SideFill:       hex(0x202125),
 		Chip:           hex(0x222328),
 		ChipHover:      hex(0x2B2D34),
 
@@ -155,33 +159,31 @@ func Dark() Palette {
 		RailToolGlyphHover: hex(0xF4F4F5),
 		RailToolHover:      hexa(0xFFFFFF, 0.07),
 
-		Drawer:               hex(0x1C1C1F),
-		DrawerEdge:           hexa(0xFFFFFF, 0.08),
-		DrawerShadow:         hexa(0x000000, 0.36),
-		DrawerDivider:        hexa(0xFFFFFF, 0.06),
-		DrawerWell:           hex(0x1F2127),
-		DrawerWellHover:      hex(0x262931),
-		DrawerWellEdge:       hexa(0xFFFFFF, 0.07),
-		DrawerSelected:       hex(0x242730),
-		DrawerSelectedEdge:   hexa(0xFFFFFF, 0.10),
-		DrawerSelectedShadow: hexa(0x000000, 0.24),
-		DrawerHover:          hexa(0xFFFFFF, 0.05),
-		DrawerPressed:        hexa(0xFFFFFF, 0.09),
-		DrawerMuted:          hex(0x9FA5B2),
-		DrawerFaint:          hex(0x767C89),
+		Drawer:          hex(0x1C1C1F),
+		DrawerEdge:      hexa(0xFFFFFF, 0.08),
+		DrawerShadow:    hexa(0x000000, 0.36),
+		DrawerDivider:   hexa(0xFFFFFF, 0.06),
+		DrawerWell:      hex(0x1F2127),
+		DrawerWellHover: hex(0x262931),
+		DrawerWellEdge:  hexa(0xFFFFFF, 0.07),
+
+		DrawerHover:   hexa(0xFFFFFF, 0.05),
+		DrawerPressed: hexa(0xFFFFFF, 0.09),
+		DrawerMuted:   hex(0x9FA5B2),
+		DrawerFaint:   hex(0x767C89),
 
 		SidebarHoverFill:   hexa(0xFFFFFF, 0.07),
 		SidebarPressedFill: hexa(0xFFFFFF, 0.10),
-		SelectedRow:        hexa(0x3B8BFF, 0.20),
+		SelectedRow:        hex(0x263B52),
 		Tile:               hex(0x2E313A),
 		OnInk:              hex(0x0D0D0F),
 		CardShadow:         hexa(0x000000, 0.40),
-		Ink:                hex(0xECECEC),
-		Muted:              hex(0x9A9A9A),
+		Ink:                hex(0xF2F2F4),
+		Muted:              hex(0xA6A9B2),
 		Label:              hex(0x8E8E93),
 		Faint:              hex(0x8A8A90),
-		Hairline:           hexa(0xFFFFFF, 0.10),
-		Separator:          hex(0x262830),
+		Hairline:           hex(0x393A40),
+		Separator:          hex(0x393A40),
 		Edge:               hexa(0xFFFFFF, 0.16),
 		CardEdge:           hexa(0xFFFFFF, 0.08),
 		ProjectBorder:      hexa(0xFFFFFF, 0.08),
@@ -190,13 +192,16 @@ func Dark() Palette {
 		Hover:              hexa(0xFFFFFF, 0.06),
 		Selection:          hexa(0xFFFFFF, 0.09),
 		Accent:             hex(0xD8D8DE),
-		Brand:              hex(0x3B8BFF),
+		Brand:              hex(0x75B6FF),
 		Red:                hex(0xFF453A),
 		Amber:              hex(0xF0A25C),
-		Green:              hex(0x30D158),
+		Green:              hex(0x6CDA97),
 		Purple:             hex(0xBF5AF2),
 		Cyan:               hex(0x4CD4D4),
 		Gold:               hex(0xE5B544),
+		DangerInk:          hex(0xFF928B),
+		DangerBorder:       hexaAlpha(hex(0xFF928B), 0.55),
+		FloatingShadow:     hexa(0x000000, 0.36),
 	}
 }
 
@@ -321,7 +326,7 @@ func (p Palette) Theme() *ui.Theme {
 	t.Inverse = p.Ink
 	t.InverseText = p.Surface
 	t.Scrollbar = p.Hairline
-	t.Radius = 8
+	t.Radius = panelControlRadius
 	t.Spacing = 4
 	t.FontSize = 13
 	return &t

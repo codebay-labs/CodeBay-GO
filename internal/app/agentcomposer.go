@@ -285,20 +285,20 @@ func (a *App) agentComposerView(tab *Tab) {
 									Tooltip(t("加入跟进队列 (Enter) · ⌘↵ 立即打断纠正", "Queue follow-up (Enter) · ⌘↵ interrupt & steer"))
 								queueBtn.Children(func() {
 									if status.tiny {
-										ui.Icon(Chrome("list")).Style(style.Width(12), style.Height(12), style.TextColor(style.RGB(255, 255, 255)))
+										ui.Icon(Chrome("list")).Style(style.Width(12), style.Height(12), style.TextColor(p.OnInk))
 										return
 									}
-									ui.Text(t("排队", "Queue")).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(style.RGB(255, 255, 255)))
+									ui.Text(t("排队", "Queue")).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(p.OnInk))
 								})
 								queueBtn.OnClick(func() {
 									a.agentQueueAdd(tab)
 								})
-								ui.Box().Style(style.Width(1), style.Height(14), style.Background(style.RGBA(255, 255, 255, 0.28)))
+								ui.Box().Style(style.Width(1), style.Height(14), style.Background(hexaAlpha(p.OnInk, 0.28)))
 								more := ui.ButtonBase().Style(style.Height(sendSize), style.Padding(0, 7, 0, 5), style.NoShrink(true)).
 									Label(t("发送方式", "Send mode")).Tooltip(t("选择排队或打断发送", "Queue or interrupt & steer"))
 								more.Children(func() {
 									if svg := Chrome("chevron-down"); svg != nil {
-										ui.Icon(svg).Style(style.Width(10), style.Height(10), style.TextColor(style.RGBA(255, 255, 255, 0.9)))
+										ui.Icon(svg).Style(style.Width(10), style.Height(10), style.TextColor(p.OnInk))
 									}
 								})
 								more.PopoverMenuButton(func(m *ui.Menu) {
@@ -674,6 +674,7 @@ func (a *App) composerIdentityCapsule(tk homeTokens, tab *Tab, card ui.Element, 
 
 func (a *App) composerIdentityCapsuleView(tk homeTokens, tab *Tab, card ui.Element, size int) {
 	c := ui.Current()
+	p := a.palette
 	kind, label := a.draftAgentKind(), a.draftAgentName()
 	if tab != nil && !tab.cover {
 		kind, label = tab.AgentKind, tab.AgentName
@@ -684,14 +685,17 @@ func (a *App) composerIdentityCapsuleView(tk homeTokens, tab *Tab, card ui.Eleme
 	} else if size < 3 {
 		button.Style(style.Grow(1), style.MaxWidth(225))
 	}
+	ink, chevronInk := tk.Text, tk.Muted
+	markInk := agentColor(p, agentsession.AgentKind(kind))
 	if a.cascaderOpen {
-		button.Style(style.Background(tk.Card), style.BorderWidth(1), style.BorderColor(style.RGBA(24, 24, 27, 0.14)), style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 6, Spread: 0, Color: style.RGBA(15, 23, 42, 0.05)}))
+		button.Style(panelPrimaryStyle(p))
+		ink, chevronInk, markInk = p.primaryInk(), p.primaryInk(), p.primaryInk()
 	} else {
 		button.Style(style.Background(tk.Chip))
 		button.Style(style.Hover(style.Background(tk.Hover)))
 	}
 	button.Children(func() {
-		AgentMark(kind, 14, agentColor(a.palette, agentsession.AgentKind(kind)))
+		AgentMark(kind, 14, markInk)
 		summary := label
 		cfg := []acp.ConfigOption(nil)
 		if tab != nil {
@@ -714,13 +718,13 @@ func (a *App) composerIdentityCapsuleView(tk homeTokens, tab *Tab, card ui.Eleme
 		if size == 1 {
 			summary = strings.TrimPrefix(summary, "Gemini ")
 		}
-		ui.Text(summary).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(tk.Text), style.Shrink(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+		ui.Text(summary).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(ink), style.Shrink(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 		chev := "chevron-down"
 		if a.cascaderOpen {
 			chev = "chevron-up"
 		}
 		if svg := Chrome(chev); svg != nil {
-			ui.Icon(svg).Style(style.Width(14), style.Height(14), style.TextColor(tk.Muted))
+			ui.Icon(svg).Style(style.Width(14), style.Height(14), style.TextColor(chevronInk))
 		}
 	})
 	button.OnClick(func() {
@@ -748,7 +752,17 @@ func composerPopoverWidth(card, window float32) float32 {
 	return max(1, min(560, card, window-16))
 }
 
-// modelDisplayName drops the provider prefix ("xiaoduo/...") agents put in model
+// composerMenuWidth keeps the slash and mention menus usable inside narrow
+// docks while never overflowing the window.
+func composerMenuWidth(card, window float32) float32 {
+	w := min(480, max(240, composerPopoverWidth(card, window)))
+	if window > 0 {
+		w = min(w, max(float32(160), window-24))
+	}
+	return w
+}
+
+// modelDisplayName drops the provider prefix ("provider/...") agents put in model
 // ids; the capsule and the menu show the model alone, tooltip carries all.
 func modelDisplayName(s string) string {
 	if i := strings.LastIndex(s, "/"); i >= 0 && i+1 < len(s) {
@@ -819,12 +833,7 @@ func (a *App) composerCascader(tab *Tab, card ui.Element) bool {
 func (a *App) composerCascaderView(tab *Tab, card ui.Element) bool {
 	c := ui.Current()
 	p := a.popoverPalette()
-	// The reference's selection is a 5% ink wash, not the theme chip plate;
-	// dark grounds take the same wash in white.
-	sel, hov := style.RGBA(24, 24, 27, 0.05), style.RGBA(24, 24, 27, 0.035)
-	if p.Dark {
-		sel, hov = style.RGBA(255, 255, 255, 0.10), style.RGBA(255, 255, 255, 0.06)
-	}
+	sel, hov := p.SelectedRow, p.Hover
 	cfg := []acp.ConfigOption(nil)
 	if tab != nil {
 		cfg = tab.agentConfig
@@ -905,9 +914,9 @@ func (a *App) composerCascaderView(tab *Tab, card ui.Element) bool {
 			})
 			ui.Text(detail).Style(style.FontSize(11), style.TextColor(p.Muted), style.MaxLines(2)).Tooltip(detail)
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-				cfgBtn := ui.ButtonBase().Label(t("去配置", "Configure")).Style(style.Height(26), style.Padding(0, 10), style.Radius(7), style.Background(p.SelectedRow), style.Hover(style.Background(p.Hover)))
+				cfgBtn := ui.ButtonBase().Label(t("去配置", "Configure")).Style(style.Height(26), style.Padding(0, 10), panelPrimaryStyle(p))
 				cfgBtn.Children(func() {
-					ui.Text(t("去配置", "Configure")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.Brand))
+					ui.Text(t("去配置", "Configure")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.primaryInk()))
 				})
 				cfgBtn.OnClick(func() {
 					a.cascaderOpen = false
@@ -972,14 +981,8 @@ func (a *App) composerCascaderView(tab *Tab, card ui.Element) bool {
 	}
 	divider := func() { ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(p.Hairline)) }
 	segment := func(agentID, label, tip string, on bool, click func()) {
-		b := ui.ButtonBase().Label(label).Tooltip(tip).Style(style.Height(28), style.Grow(1), style.MinWidth(52), style.Padding(0, 4), style.Radius(6), style.Justify(style.Center))
-		ink := p.Muted
-		if on {
-			b.Style(style.Background(p.SelectedRow))
-			ink = p.Brand
-		} else {
-			b.Style(style.Hover(style.Background(p.Hover)))
-		}
+		b, ink := panelSegment(p, on, label)
+		b.Tooltip(tip).Style(style.Height(28), style.Grow(1), style.MinWidth(52), style.Padding(0, 4))
 		b.Children(func() {
 			if agentID != "" {
 				AgentMark(agentID, 14, agentColor(a.palette, agentsession.AgentKind(agentID)))
@@ -989,7 +992,7 @@ func (a *App) composerCascaderView(tab *Tab, card ui.Element) bool {
 		})
 		b.OnClick(click)
 	}
-	ui.Column().Style(style.Width(style.Fill), style.Background(p.Surface), style.Radius(13), style.Overflow(style.Clip), style.BorderWidth(1), style.BorderColor(p.Hairline), style.Shadow(style.BoxShadow{Y: 8, Blur: 24, Color: style.RGBA(15, 23, 42, 0.12)})).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Overflow(style.Clip), floatingPanel(p)).Children(func() {
 		if withAgent {
 			ui.Row().Style(style.Width(style.Fill), style.Padding(7, 9), style.Gap(4), style.Align(style.Center)).Children(func() {
 				enabled := a.enabledBuiltinKinds()
@@ -1029,7 +1032,7 @@ func (a *App) composerCascaderView(tab *Tab, card ui.Element) bool {
 		if n := len(thought.Options); n > perRow {
 			chrome += 30 * float32((n-1)/perRow)
 		}
-		ui.ScrollView().Style(style.MaxHeight(cascaderBodyH(win.Height, bounds.Y, bounds.H, chrome)), style.Width(style.Fill)).Children(func() {
+		ui.ScrollView().TrackScroll(a.scrollState("composer-cascader:"+key)).Style(style.MaxHeight(cascaderBodyH(win.Height, bounds.Y, bounds.H, chrome)), style.Width(style.Fill)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Padding(6), style.Gap(2)).Children(func() {
 				if !loaded {
 					loadState()
@@ -1279,7 +1282,13 @@ func (a *App) agentSlashMenu(tab *Tab, anchor ui.Element) {
 	// A floating panel over the field: an inline list stretched the input card.
 	open := ui.NewSignal(true)
 	ui.PopoverBase(anchor, open, func(panel ui.Element) {
-		panel.Style(style.Width(480), style.Padding(4), style.Radius(8), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Edge), style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.28)}), style.Overflow(style.Clip))
+		c := ui.Current()
+		width := ui.NewSignal(composerMenuWidth(anchor.Bounds().W, c.Size().Peek().Width))
+		ui.OnFrame(func(ui.Frame) bool {
+			width.Set(composerMenuWidth(anchor.Bounds().W, c.Size().Peek().Width))
+			return true
+		})
+		panel.Style(style.Width(width.Get), style.Padding(4), floatingPanel(p), style.Overflow(style.Clip))
 		ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
 			// A plain input, not SearchField: the field box swallows OnTextKey, and
 			// the menu must answer arrows and Enter from its search box too.
@@ -1293,7 +1302,7 @@ func (a *App) agentSlashMenu(tab *Tab, anchor ui.Element) {
 					Label(t("搜索命令", "Search commands"))
 				in.OnTextKey(func(k ui.TextKey) bool { return a.agentMenuKey(tab, k) })
 			})
-			ui.ScrollView().Style(style.MaxHeight(264), style.Width(style.Fill), style.Padding(4), style.Gap(2)).Children(func() {
+			ui.ScrollView().TrackScroll(a.scrollState("agent-slash-menu:"+tab.ID)).Style(style.MaxHeight(264), style.Width(style.Fill), style.Padding(4), style.Gap(2)).Children(func() {
 				watchUI(func() string {
 					matches, query := a.slashMatches(tab)
 					if key := query + "\x00" + tab.slashSearch; tab.agentSlashQuery != key {
@@ -1312,7 +1321,7 @@ func (a *App) agentSlashMenu(tab *Tab, anchor ui.Element) {
 						row := ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Padding(4, 6), style.Radius(6), style.Align(style.Center)).Label(cmd.Name)
 						switch {
 						case i == tab.agentSlashSel:
-							row.Style(style.Background(p.Selection))
+							row.Style(style.Background(p.SelectedRow))
 						default:
 							row.Style(style.Hover(style.Background(p.Hover)))
 						}
@@ -1455,7 +1464,13 @@ func (a *App) agentMentionMenu(tab *Tab, anchor ui.Element) {
 	p := a.palette
 	open := ui.NewSignal(true)
 	ui.PopoverBase(anchor, open, func(panel ui.Element) {
-		panel.Style(style.Width(480), style.Padding(4), style.Radius(8), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Edge), style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.28)}), style.Overflow(style.Clip))
+		c := ui.Current()
+		width := ui.NewSignal(composerMenuWidth(anchor.Bounds().W, c.Size().Peek().Width))
+		ui.OnFrame(func(ui.Frame) bool {
+			width.Set(composerMenuWidth(anchor.Bounds().W, c.Size().Peek().Width))
+			return true
+		})
+		panel.Style(style.Width(width.Get), style.Padding(4), floatingPanel(p), style.Overflow(style.Clip))
 		ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Padding(4, 6), style.Radius(6), style.Background(p.Chip), style.Align(style.Center)).Children(func() {
 				if svg := Chrome("search"); svg != nil {
@@ -1467,7 +1482,7 @@ func (a *App) agentMentionMenu(tab *Tab, anchor ui.Element) {
 					Label(t("搜索文件", "Search files"))
 				in.OnTextKey(func(k ui.TextKey) bool { return a.agentMenuKey(tab, k) })
 			})
-			ui.ScrollView().Style(style.MaxHeight(264), style.Width(style.Fill), style.Padding(4), style.Gap(2)).Children(func() {
+			ui.ScrollView().TrackScroll(a.scrollState("agent-mention-menu:"+tab.ID)).Style(style.MaxHeight(264), style.Width(style.Fill), style.Padding(4), style.Gap(2)).Children(func() {
 				watchUI(func() string {
 					matches, at := a.mentionMatches(tab)
 					if len(matches) == 0 {
@@ -1520,7 +1535,7 @@ func (a *App) agentMentionMenu(tab *Tab, anchor ui.Element) {
 							row := ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Padding(4, 6), style.PaddingStart(indent), style.Radius(6), style.Align(style.Center)).Label(n.rel)
 							switch {
 							case matches[tab.agentMentionSel] == n.rel:
-								row.Style(style.Background(p.Selection))
+								row.Style(style.Background(p.SelectedRow))
 							default:
 								row.Style(style.Hover(style.Background(p.Hover)))
 							}
@@ -1995,7 +2010,7 @@ func (a *App) agentComposerApprovalBarView(tab *Tab) {
 			ui.Text(heading).Style(style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(p.Amber), style.NoShrink(true))
 			ui.Text(req.ToolCall.Title).Style(style.FontSize(12), style.TextColor(p.Ink), style.Grow(1), style.SingleLine(true), style.Ellipsis("…")).Tooltip(req.ToolCall.Title)
 			if req.ToolCall.Kind != "" {
-				ui.Text(toolKindLabel(req.ToolCall.Kind)).Style(style.FontSize(10), style.TextColor(p.Faint), style.NoShrink(true))
+				ui.Text(toolKindLabel(req.ToolCall.Kind)).Style(style.FontSize(metaFont), style.TextColor(p.Faint), style.NoShrink(true))
 			}
 		})
 		if cmd := requestCommand(req); cmd != "" {
@@ -2061,21 +2076,20 @@ func (a *App) agentApprovalActionButton(label, shortcut string, primary bool, on
 	p := a.palette
 	btn := ui.ButtonBase().Style(style.Height(26), style.Padding(0, 10), style.Gap(6), style.Radius(7)).Label(label)
 	if primary {
-		btn.Style(style.Background(p.Brand))
+		btn.Style(panelPrimaryStyle(p))
 	} else {
-		btn.Style(style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Hairline))
-		btn.Style(style.Hover(style.Background(p.ChipHover)))
+		btn.Style(panelPlainStyle(p))
 	}
 	btn.Children(func() {
 		ink := p.Ink
 		keyInk := p.Faint
 		if primary {
-			ink = style.RGB(255, 255, 255)
-			keyInk = style.RGBA(255, 255, 255, 0.72)
+			ink = p.primaryInk()
+			keyInk = p.primaryInk()
 		}
 		ui.Text(label).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(ink))
 		if shortcut != "" {
-			ui.Text(shortcut).Style(style.FontSize(10), style.TextColor(keyInk))
+			ui.Text(shortcut).Style(style.FontSize(metaFont), style.TextColor(keyInk))
 		}
 	})
 	btn.OnClick(func() {
@@ -2137,20 +2151,7 @@ func (a *App) agentComposerElicitBarView(tab *Tab) {
 							ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(6)).Children(func() {
 								for _, opt := range f.Enum {
 									selected := cur == opt
-									chip := ui.ButtonBase().Style(style.Height(26), style.Padding(0, 10), style.Radius(7)).Label(opt)
-									if selected {
-										chip.Style(style.Background(p.Brand))
-									} else {
-										chip.Style(style.Hover(style.Background(p.ChipHover)))
-										chip.Style(style.Background(p.Chip))
-									}
-									chip.Children(func() {
-										ink := p.Ink
-										if selected {
-											ink = style.RGB(255, 255, 255)
-										}
-										ui.Text(opt).Style(style.FontSize(11.5), style.TextColor(ink))
-									})
+									chip := panelChoice(p, opt, selected, regularChoice)
 									chip.OnClick(func() {
 										tab.agentElicitDraft[f.Key] = opt
 									})
@@ -2168,7 +2169,7 @@ func (a *App) agentComposerElicitBarView(tab *Tab) {
 			}
 		}
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-			submit := ui.Button(t("提交回复", "Submit")).Style(style.FontSize(11), style.Background(p.Brand), style.TextColor(style.RGB(255, 255, 255)))
+			submit := panelPrimaryButton(t("提交回复", "Submit")).Style(style.FontSize(11))
 			submit.OnClick(func() {
 				content := map[string]any{}
 				for k, v := range tab.agentElicitDraft {
@@ -2237,13 +2238,13 @@ func (a *App) agentComposerQueueBarView(tab *Tab) {
 			ui.Textf(t("跟进队列 · %d 条待发送", "Queued follow-ups · %d"), len(tab.agentQueue)).
 				Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(p.Ink), style.NoShrink(true))
 			ui.Text(t("本轮结束后依次发送", "Sends automatically in order")).
-				Style(style.FontSize(10), style.TextColor(p.Faint), style.Grow(1), style.SingleLine(true), style.Ellipsis("…"))
+				Style(style.FontSize(metaFont), style.TextColor(p.Faint), style.Grow(1), style.SingleLine(true), style.Ellipsis("…"))
 			if len(tab.agentQueue) > 1 {
 				clearBtn := ui.ButtonBase().Style(style.Height(20), style.Padding(0, 7), style.Radius(5)).
 					Label(t("全部取消", "Clear all")).Tooltip(t("清空所有排队消息", "Remove all queued messages"))
 				clearBtn.Style(style.Hover(style.Background(p.Hover)))
 				clearBtn.Children(func() {
-					ui.Text(t("全部取消", "Clear all")).Style(style.FontSize(10), style.TextColor(p.Muted))
+					ui.Text(t("全部取消", "Clear all")).Style(style.FontSize(metaFont), style.TextColor(p.Muted))
 				})
 				clearBtn.OnClick(func() {
 					a.agentQueueClear(tab)
@@ -2260,19 +2261,19 @@ func (a *App) agentComposerQueueBarView(tab *Tab) {
 				row := ui.Row().Key(fmt.Sprintf("q:%d", item.ID)).Style(style.Width(style.Fill), style.Gap(6), style.Padding(4, 6), style.Radius(8), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Hairline), style.Align(style.Center))
 				row.Children(func() {
 					ui.Box().Style(style.Width(18), style.Height(18), style.Radius(5), style.Background(p.Chip), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
-						ui.Textf("%d", idx+1).Style(style.Font(homeMonoFont), style.FontSize(9.5), style.FontWeight(style.Bold), style.TextColor(p.Muted))
+						ui.Textf("%d", idx+1).Style(style.Font(homeMonoFont), style.FontSize(badgeFont), style.FontWeight(style.Bold), style.TextColor(p.Muted))
 					})
 					ui.Text(preview).Style(style.FontSize(11.5), style.TextColor(p.Ink), style.Grow(1), style.SingleLine(true), style.Ellipsis("…")).Tooltip(item.Text)
 					if len(item.Attachments) > 0 && strings.TrimSpace(item.Text) != "" {
 						ui.Row().Style(style.Height(18), style.Padding(0, 5), style.Radius(4), style.Background(p.Chip), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-							ui.Textf(t("%d 附件", "%d files"), len(item.Attachments)).Style(style.FontSize(9.5), style.TextColor(p.Muted))
+							ui.Textf(t("%d 附件", "%d files"), len(item.Attachments)).Style(style.FontSize(badgeFont), style.TextColor(p.Muted))
 						})
 					}
-					nowBtn := ui.ButtonBase().Style(style.Height(22), style.Padding(0, 7), style.Radius(6), style.Background(hexaAlpha(p.Brand, 0.12)), style.NoShrink(true)).
+					nowBtn := ui.ButtonBase().Style(style.Height(22), style.Padding(0, 7), panelPrimaryStyle(p), style.NoShrink(true)).
 						Label(t("立即发送", "Send now")).Tooltip(t("打断当前轮次并立即发送这条消息", "Interrupt current turn and send now"))
-					nowBtn.Style(style.Hover(style.Background(hexaAlpha(p.Brand, 0.20))))
+
 					nowBtn.Children(func() {
-						ui.Text(t("立即发送", "Send now")).Style(style.FontSize(10), style.FontWeight(500), style.TextColor(p.Brand))
+						ui.Text(t("立即发送", "Send now")).Style(style.FontSize(metaFont), style.FontWeight(500), style.TextColor(p.primaryInk()))
 					})
 					nowBtn.OnClick(func() {
 						a.agentQueuePromote(tab, item.ID)
@@ -2281,7 +2282,7 @@ func (a *App) agentComposerQueueBarView(tab *Tab) {
 						Label(t("重新编辑", "Edit")).Tooltip(t("放回输入框重新编辑", "Move back to composer to edit"))
 					editBtn.Style(style.Hover(style.Background(p.Hover)))
 					editBtn.Children(func() {
-						ui.Text(t("编辑", "Edit")).Style(style.FontSize(10), style.TextColor(p.Muted))
+						ui.Text(t("编辑", "Edit")).Style(style.FontSize(metaFont), style.TextColor(p.Muted))
 					})
 					editBtn.OnClick(func() {
 						a.agentQueueEdit(tab, item)
@@ -2293,7 +2294,7 @@ func (a *App) agentComposerQueueBarView(tab *Tab) {
 						delBtn.Style(style.Hover(style.Background(hexaAlpha(p.Red, 0.12))))
 					}
 					delBtn.Children(func() {
-						ui.Text(t("取消", "Cancel")).Style(style.FontSize(10), style.TextColor(delColor))
+						ui.Text(t("取消", "Cancel")).Style(style.FontSize(metaFont), style.TextColor(delColor))
 					})
 					delBtn.OnClick(func() {
 						a.agentQueueRemove(tab, item.ID)
@@ -2302,7 +2303,7 @@ func (a *App) agentComposerQueueBarView(tab *Tab) {
 			}
 		}
 		if len(tab.agentQueue) > 4 {
-			ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(156), style.Gap(4)).Children(renderRows)
+			ui.ScrollView().TrackScroll(a.scrollState("agent-queue:"+tab.ID)).Style(style.Width(style.Fill), style.MaxHeight(156), style.Gap(4)).Children(renderRows)
 		} else {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(renderRows)
 		}

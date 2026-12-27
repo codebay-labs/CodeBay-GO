@@ -415,7 +415,7 @@ func (a *App) codeSidebarView() {
 			ui.Text("⌘P").Style(s.Font(homeMonoFont), s.FontSize(10), s.TextColor(p.DrawerFaint))
 		})
 	}
-	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Padding(6, 10, 10, 10)).Children(func() {
+	ui.ScrollView().TrackScroll(a.scrollState("code-sidebar:"+a.activeProject)).Style(s.Grow(1), s.MinHeight(0), s.Padding(6, 10, 10, 10)).Children(func() {
 		if !ok {
 			ui.Text(t("先添加一个项目。", "Add a project first.")).Style(s.FontSize(11), s.TextColor(p.DrawerFaint), s.Padding(6))
 			return
@@ -440,7 +440,7 @@ func (a *App) gitSidebar() {
 	st := a.workbench
 	watchModel(a, st.sidebarKey, func(wbSidebarKey) {
 		a.wbScopeHeader()
-		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Padding(6, 8)).Children(func() {
+		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Padding(6, 8)).TrackScroll(&st.treeScroll).Children(func() {
 			type treeKey struct {
 				query    string
 				revision int
@@ -457,28 +457,18 @@ func (a *App) gitSidebar() {
 }
 
 // gitFaceTabs is the Git list's own three-way switch under the workspace
-// header: a segmented well, one segment raised in front, not three lists
-// stacked. It only swaps the content below it.
+// header. It only swaps the content below it.
 func (a *App) gitFaceTabs() {
 	p := a.palette
 	labels := []string{t("变更", "Changes"), t("提交", "Commits"), t("分支", "Branches")}
 	tips := []string{t("工作区更改", "Working tree changes"), t("提交历史", "Commit history"), t("分支管理", "Branch management")}
 	count := a.wbChangeCount()
 	ui.Row().Style(s.Height(32), s.Padding(2, railGutter), s.Width(s.Fill)).Children(func() {
-		ui.Row().Style(s.Grow(1), s.Padding(2), s.Gap(2), s.Radius(8), s.Background(p.Chip)).Children(func() {
+		panelSegmentGroup(p).Style(s.Grow(1)).Children(func() {
 			for i, label := range labels {
 				on := a.gitPane == i
-				button := ui.ButtonBase().Style(s.Height(24), s.Grow(1), s.Justify(s.Center), s.Radius(6)).Label(tips[i]).Tooltip(tips[i])
-				switch {
-				case on:
-					button.Style(s.Background(p.Tile))
-				default:
-					button.Style(s.Hover(s.Background(p.Hover)))
-				}
-				text := p.Muted
-				if on {
-					text = p.Ink
-				}
+				button, text := panelSegment(p, on, tips[i])
+				button.Style(s.Height(24), s.Grow(1)).Tooltip(tips[i])
 				button.Children(func() {
 					ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
 						ui.Text(label).Style(s.FontSize(11), s.TextColor(text), s.MaxLines(1))
@@ -494,35 +484,6 @@ func (a *App) gitFaceTabs() {
 			}
 		})
 	})
-}
-
-// workspaceContentGround is the group chat message-area ground: dark themes
-// sit on the canvas, light themes lift the canvas toward the surface. Non-code
-// pages inherit it for their whole main card so headers, panes and docks match
-// the group chat body.
-func workspaceContentGround(p Palette) s.Color {
-	if p.Dark {
-		return p.Canvas
-	}
-	return mixColor(p.Canvas, p.Surface, 0.42)
-}
-
-// workspaceCardGround is the single source of truth for the main rounded
-// content card's background (header, middle pane, and right dock). Coding
-// workspaces keep their own grounds (terminal ground plus the ink wash painted
-// inside the editor panes); every other mode shares the group chat message
-// ground. Sub-views inside workspace-card-surface inherit this ground
-// transparently instead of painting competing full-pane fills (see Postmortem
-// 013).
-func (a *App) workspaceCardGround() s.Color {
-	if a.mode() == workspace.Code || a.mode() == workspace.Agent {
-		switch a.frontKind() {
-		case "workbench", "commit", "branch":
-			return a.palette.SideFill
-		}
-		return a.terminalGround()
-	}
-	return workspaceContentGround(a.palette)
 }
 
 // workspaceMain draws the middle column for the current mode. In agent mode
@@ -581,10 +542,25 @@ func (a *App) workspacePageKey() string {
 }
 
 func (a *App) workspacePageView() {
+	front := a.frontKind()
+	if front == "workbench" || front == "commit" || front == "branch" {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
+			a.globalTabStrip()
+			switch front {
+			case "commit":
+				a.commitTabView()
+			case "branch":
+				a.branchTabView()
+			case "workbench":
+				a.gitMain()
+			}
+		})
+		return
+	}
 	// One strip for every kind of tab, in every mode: switching modes changes
 	// the sidebar, never what the middle column shows.
 	a.globalTabStrip()
-	switch a.frontKind() {
+	switch front {
 	case "reader":
 		a.previewView()
 	case "diff":
@@ -771,30 +747,14 @@ func (a *App) gitTopBar() {
 		}{
 			{wbViewLog, t("日志", "Log")},
 			{wbViewPreviewDiff, t("差异", "Diff")},
-			{wbViewStash, fmt.Sprintf("Stash (%d)", stashes)},
+			{wbViewStash, fmt.Sprintf(t("贮藏 (%d)", "Stash (%d)"), stashes)},
 			{wbViewBranches, t("分支", "Branches")},
 		}
-		ui.Row().Style(s.Padding(2), s.Gap(2), s.Radius(7), s.Background(p.Chip), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+		panelSegmentGroup(p).Style(s.NoShrink(true)).Children(func() {
 			for _, v := range views {
 				v := v
 				on := st.mainView == v.id
-				btn := ui.ButtonBase().Style(s.Height(toolButtonSize-4), s.Padding(0, 9), s.Radius(5), s.Justify(s.Center), s.Align(s.Center), s.NoShrink(true)).Label(v.label)
-				switch {
-				case on:
-					btn.Style(s.Background(p.Tile))
-				default:
-					btn.Style(s.Hover(s.Background(p.Hover)))
-				}
-				ink := p.Muted
-				if on {
-					ink = p.Ink
-				}
-				btn.Children(func() {
-					txt := ui.Text(v.label).Style(s.FontSize(actionFont), s.TextColor(ink), s.SingleLine(true))
-					if on {
-						txt.Style(s.FontWeight(s.Bold))
-					}
-				})
+				btn := panelChoice(p, v.label, on, compactChoice).Style(s.NoShrink(true))
 				btn.OnClick(func() {
 					st.mainView = v.id
 					a.refreshModel()
@@ -831,7 +791,7 @@ func (a *App) gitTopBar() {
 			}).Style(s.NoShrink(true))
 		}
 
-		a.iconButton("refresh", t("刷新全部仓库 (⌘R)", "Refresh all repositories (⌘R)"), a.refreshWorkbench)
+		a.iconButton("refresh", t("刷新全部仓库 (⌘R)", "Refresh all repositories (⌘R)"), a.refreshWorkbench).Tooltip(t("刷新全部仓库 (⌘R)", "Refresh all repositories (⌘R)"))
 	})
 }
 
@@ -847,7 +807,7 @@ func (a *App) remoteConnectionView(host, root string) {
 		ui.Box().Style(s.Width(s.Fill), s.Height(topBarHeight), s.NoShrink(true)).DragWindow()
 		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Center), s.Justify(s.Center), s.Gap(10), s.Padding(0, 24, 0, 24)).Children(func() {
 			ui.Text(t("远程项目", "Remote project")).Style(s.FontSize(11), s.TextColor(p.Faint))
-			ui.Text(host).Style(s.FontSize(20), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+			ui.Text(host).Style(panelTitle(p.Ink))
 			ui.Text(root).Style(s.FontSize(11), s.TextColor(p.Muted), s.MaxWidth(620), s.MaxLines(1), s.Ellipsis("…"))
 			if failure == "" || connecting {
 				ui.Textf(t("正在连接 %s…", "Connecting to %s…"), host).
@@ -855,12 +815,12 @@ func (a *App) remoteConnectionView(host, root string) {
 				ui.Text(t("首次连接会自动安装远程服务，可能需要一分钟。", "The first connect installs the remote service and can take a minute.")).
 					Style(s.FontSize(11), s.TextColor(p.Faint), s.TextAlign(s.Center), s.MaxWidth(520))
 			} else {
-				ui.Text(t("连接失败", "Connection failed")).Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.Padding(0, 8, 0, 0))
+				ui.Text(t("连接失败", "Connection failed")).Style(panelSection(p.Ink), s.Padding(0, 8, 0, 0))
 				ui.Text(t("远程内容已隐藏，请检查网络或 SSH 配置后重试。", "Remote content is hidden; check the network or SSH config, then retry.")).
 					Style(s.FontSize(11), s.TextColor(p.Muted), s.TextAlign(s.Center), s.MaxWidth(520))
 				ui.Text(failure).Style(s.FontSize(10.5), s.TextColor(p.Faint), s.TextAlign(s.Center), s.MaxWidth(680), s.MaxLines(10))
 				ui.Row().Style(s.Gap(8), s.Padding(0, 8, 0, 0)).Children(func() {
-					ui.Button(t("重试", "Retry")).Style(s.FontSize(11)).OnClick(func() {
+					panelPrimaryButton(t("重试", "Retry")).Style(s.FontSize(11)).OnClick(func() {
 						a.retryRemoteConnect(host)
 					})
 					if a.remotePasswordPrompt(host) {
@@ -990,73 +950,107 @@ func (a *App) workspaceBody() {
 				}
 				return true
 			})
-			card := a.card(ui.Row().Key("workspace-card-surface"), cardGround.Peek()).
-				Style(s.Background(cardGround.Get), s.Grow(1), s.MinWidth(0), s.Align(s.Stretch))
-			if a.mode() == workspace.Projects {
-				card.Children(func() {
-					a.projectHub(func() float32 {
-						return body.Bounds().W - activityRailWidth - railWidth.Get()*railOpen.Get() - gapW() - cardInset
-					})
-				})
-				return
-			}
-			if a.mode() == workspace.Code {
-				card.Children(func() { a.codePanes(card) })
-				return
-			}
-			dockHiddenNow := func() bool {
-				hidden := a.dockCollapsed || a.frontKind() == "workbench" || a.activeExpandedInspectorTab() != nil
-				if a.mode() == workspace.Agent && a.editorExpanded && a.activeInspectorTab() == nil {
-					hidden = true
-				}
-				return hidden
-			}
-			dockPtr, dockMin, dockMax, dockReset, persistDock := a.dockWidthSpec()
-			dockInitial := float32(1)
-			if dockHiddenNow() {
-				dockInitial = 0
-			}
-			dockTarget := ui.NewSignal[float32](dockInitial)
-			dockWidth := ui.NewSignal(*dockPtr)
-			ui.OnFrame(func(ui.Frame) bool {
-				target := float32(1)
-				if dockHiddenNow() {
-					target = 0
-				}
-				dockTarget.Set(target)
-				dockWidth.Set(*dockPtr)
-				return true
-			})
-			dockOpen := ui.AnimateTo(dockTarget.Get, ui.Animation{Duration: paneSlideDuration})
-
+			card := a.card(ui.Column().Key("workspace-card-surface"), cardGround.Peek()).
+				Style(s.Background(cardGround.Get), s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Align(s.Stretch))
 			card.Children(func() {
-				ui.Column().Key("workspace-main-pane").Direction(ui.LeftToRight).Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0)).Children(func() {
-					a.workspaceMain()
-				})
-				a.dockResizeDivider(dockPtr, dockMin, dockMax, dockReset, dockOpen.Get, func() bool { return !dockHiddenNow() && dockOpen.Get() >= 0.999 }, func() float32 { return card.Bounds().W })
-
-				dockSlot := ui.Box().Key("dock-pane-slot").Style(s.Width(func() float32 { return dockWidth.Get() * dockOpen.Get() }), s.Height(s.Fill), s.NoShrink(true), s.Overflow(s.Clip))
-				dockSlot.Children(func() {
-					inner := ui.Row().Key("dock-pane-inner").Style(s.Width(func() float32 { return dockWidth.Get() }), s.Height(s.Fill), s.Align(s.Stretch), s.X(func() float32 { return dockWidth.Get()*dockOpen.Get() - dockWidth.Get() })).Style(ui.LiveOpacity(func() float32 {
-						v := dockOpen.Get()
-						if v >= 0.999 {
-							return 1
-						}
-						return 0.15 + 0.85*v
-					}))
-					inner.Children(func() {
-						a.dockBody()
+				bodyRow := ui.Row().Key("workspace-card-body").Style(s.Grow(1), s.Width(s.Fill), s.MinWidth(0), s.MinHeight(0), s.Align(s.Stretch))
+				switch a.mode() {
+				case workspace.Projects:
+					bodyRow.Children(func() {
+						a.projectHub(func() float32 {
+							return body.Bounds().W - activityRailWidth - railWidth.Get()*railOpen.Get() - gapW() - cardInset
+						})
 					})
-				})
+				case workspace.Code:
+					bodyRow.Children(func() { a.codePanes(card) })
+				default:
+					dockHiddenNow := func() bool {
+						hidden := a.dockCollapsed || a.frontKind() == "workbench" || a.activeExpandedInspectorTab() != nil
+						if a.mode() == workspace.Agent && a.editorExpanded && a.activeInspectorTab() == nil {
+							hidden = true
+						}
+						if a.mode() == workspace.Channels && a.channels != nil && (a.channels.cronOpen || a.channels.profilesModalOpen) {
+							hidden = true
+						}
+						return hidden
+					}
+					dockPtr, dockMin, dockMax, dockReset, persistDock := a.dockWidthSpec()
+					dockInitial := float32(1)
+					if dockHiddenNow() {
+						dockInitial = 0
+					}
+					dockTarget := ui.NewSignal[float32](dockInitial)
+					dockWidth := ui.NewSignal(*dockPtr)
+					ui.OnFrame(func(ui.Frame) bool {
+						target := float32(1)
+						if dockHiddenNow() {
+							target = 0
+						}
+						dockTarget.Set(target)
+						dockWidth.Set(*dockPtr)
+						return true
+					})
+					dockOpen := ui.AnimateTo(dockTarget.Get, ui.Animation{Duration: paneSlideDuration})
+					bodyRow.Children(func() {
+						ui.Column().Key("workspace-main-pane").Direction(ui.LeftToRight).Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0)).Children(func() {
+							a.workspaceMain()
+						})
+						a.dockResizeDivider(dockPtr, dockMin, dockMax, dockReset, dockOpen.Get, func() bool { return !dockHiddenNow() && dockOpen.Get() >= 0.999 }, func() float32 { return card.Bounds().W })
+
+						dockSlot := ui.Box().Key("dock-pane-slot").Style(s.Width(func() float32 { return dockWidth.Get() * dockOpen.Get() }), s.Height(s.Fill), s.NoShrink(true), s.Overflow(s.Clip))
+						dockSlot.Children(func() {
+							inner := ui.Row().Key("dock-pane-inner").Style(s.Width(func() float32 { return dockWidth.Get() }), s.Height(s.Fill), s.Align(s.Stretch), s.X(func() float32 { return dockWidth.Get()*dockOpen.Get() - dockWidth.Get() })).Style(ui.LiveOpacity(func() float32 {
+								v := dockOpen.Get()
+								if v >= 0.999 {
+									return 1
+								}
+								return 0.15 + 0.85*v
+							}))
+							inner.Children(func() {
+								a.dockBody()
+							})
+						})
+					})
+					if persistDock && !dockHiddenNow() {
+						a.saveSettledDockWidth()
+					}
+				}
+				a.workspaceFooterBar()
 			})
-			if persistDock && !dockHiddenNow() {
-				a.saveSettledDockWidth()
-			}
 		})
 		if !a.railCollapsed {
 			a.saveSettledRailWidth()
 		}
 	})
+}
+
+// workspaceContentGround is the group chat message-area ground: dark themes
+// sit on the canvas, light themes lift the canvas toward the surface. Non-code
+// pages inherit it for their whole main card so headers, panes, docks and
+// footers match the group chat body.
+func workspaceContentGround(p Palette) s.Color {
+	if p.Dark {
+		return p.Canvas
+	}
+	return mixColor(p.Canvas, p.Surface, 0.42)
+}
+
+// workspaceCardGround is the single source of truth for the main rounded
+// content card's background (header, middle pane, right dock, and footer).
+// Coding workspaces keep their own grounds (terminal ground plus the ink wash
+// painted inside the editor panes); every other mode shares the group chat
+// message ground. Sub-views inside workspace-card-surface inherit this ground
+// transparently instead of painting competing full-pane fills (see Postmortem
+// 013).
+func (a *App) workspaceCardGround() s.Color {
+	if a.mode() == workspace.Code || a.mode() == workspace.Agent {
+		switch a.frontKind() {
+		case "workbench", "commit", "branch":
+			return a.palette.SideFill
+		}
+		return a.terminalGround()
+	}
+	return workspaceContentGround(a.palette)
 }
 
 // railResizeGap is the neutral desk gap between the floating sidebar drawer and

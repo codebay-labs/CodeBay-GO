@@ -145,6 +145,23 @@ const (
 	MethodChannelsKnowledgeSave   = "channels.knowledge.save"
 	MethodChannelsKnowledgeDelete = "channels.knowledge.delete"
 	MethodChannelsKnowledgeSearch = "channels.knowledge.search"
+	MethodChannelsArchivesList    = "channels.archives.list"
+	MethodChannelsArchiveGet      = "channels.archives.get"
+	MethodChannelsArchiveDelete   = "channels.archives.delete"
+	MethodChannelsSnapshotList    = "channels.snapshot.list"
+	MethodChannelsSnapshotDiff    = "channels.snapshot.diff"
+	MethodChannelsSnapshotRevert  = "channels.snapshot.revert"
+
+	MethodSnapshotCapture = "snapshot.capture"
+	MethodSnapshotRevert  = "snapshot.revert"
+	MethodSnapshotDiff    = "snapshot.diff"
+
+	MethodCronList   = "cron.list"
+	MethodCronSave   = "cron.save"
+	MethodCronDelete = "cron.delete"
+	MethodCronToggle = "cron.toggle"
+	MethodCronRunNow = "cron.runNow"
+	MethodCronRuns   = "cron.runs"
 
 	MethodAttentionAck = "attention.ack"
 )

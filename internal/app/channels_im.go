@@ -70,6 +70,7 @@ func (a *App) openOrCreateDMWithProfile(prof channels.MemberProfile) {
 		return
 	}
 	st.profilesModalOpen = false
+	st.cronOpen = false
 	st.dmCreateErr = ""
 	st.activeID = ch.ID
 	st.threadTopicID = ""
@@ -81,6 +82,7 @@ func (a *App) openOrCreateDMWithProfile(prof channels.MemberProfile) {
 		st.activeTopicByChannel[ch.ID] = main.ID
 	}
 	a.refreshChannelsCache(ch.ID, st.activeTopicID)
+	a.syncChannelTimeline()
 }
 
 func (a *App) openOrCreateDMFromMember(m channels.Member) {
@@ -96,6 +98,7 @@ func (a *App) openOrCreateDMFromMember(m channels.Member) {
 		return
 	}
 	st.profilesModalOpen = false
+	st.cronOpen = false
 	st.dmCreateErr = ""
 	st.activeID = ch.ID
 	st.threadTopicID = ""
@@ -107,43 +110,53 @@ func (a *App) openOrCreateDMFromMember(m channels.Member) {
 		st.activeTopicByChannel[ch.ID] = main.ID
 	}
 	a.refreshChannelsCache(ch.ID, st.activeTopicID)
+	a.syncChannelTimeline()
 }
 
 func (a *App) openProfilesDMModal() {
 	a.ensureChannelsLoaded()
 	st := a.channels
+	st.cronOpen = false
 	st.profilesModalOpen = true
 	st.profilesModalQuery = ""
 	st.dmCreateErr = ""
+	st.botDir.err = ""
+	st.botDir.rev++
+	st.revision++
 	a.notifyChannelsUI()
+	a.syncChannelTimeline()
 }
 
 type botDirectoryEntry struct {
-	key        string
-	name       string
-	avatar     string
-	agentKind  string
-	remote     string
-	workDir    string
-	role       string
-	hasProfile bool
-	profile    channels.MemberProfile
-	member     channels.Member
-	hasDM      bool
+	key            string
+	handle         string
+	name           string
+	avatar         string
+	agentKind      string
+	kind           channels.MemberKind
+	model          string
+	thoughtLevel   string
+	remote         string
+	workDir        string
+	role           string
+	persona        string
+	skillMode      channels.SkillMode
+	skills         []string
+	autoApprove    bool
+	compactPercent int
+	billionContext bool
+	profile        channels.MemberProfile
+	hasDM          bool
 }
 
 func (a *App) collectBotDirectoryEntries() []botDirectoryEntry {
 	st := a.channels
-	if st == nil {
+	if st == nil || st.store == nil {
 		return nil
 	}
 	var out []botDirectoryEntry
 	seen := map[string]bool{}
 	dmByProfile := map[string]bool{}
-	dmBySig := map[string]bool{}
-	sigOf := func(handle, agent, remote, workDir string) string {
-		return strings.ToLower(strings.TrimSpace(channels.NormalizeHandle(handle)) + "|" + strings.TrimSpace(agent) + "|" + strings.TrimSpace(remote) + "|" + strings.TrimSpace(workDir))
-	}
 	for _, ch := range st.list {
 		if !ch.IsDM() {
 			continue
@@ -151,66 +164,41 @@ func (a *App) collectBotDirectoryEntries() []botDirectoryEntry {
 		if ch.DMProfileID != "" {
 			dmByProfile[ch.DMProfileID] = true
 		}
-		if m, ok := ch.DMMember(); ok {
-			dmBySig[sigOf(m.Handle, m.AgentKind, m.Remote, m.WorkDir)] = true
+		if m, ok := ch.DMMember(); ok && m.ProfileID != "" {
+			dmByProfile[m.ProfileID] = true
 		}
 	}
-	if st.store != nil {
-		if profs, err := st.store.ListMemberProfiles(); err == nil {
-			for _, prof := range profs {
-				handle := channels.NormalizeHandle(prof.Name)
-				sig := sigOf(handle, prof.AgentKind, prof.Remote, prof.WorkDir)
-				key := "prof:" + prof.ID
-				if seen[key] {
-					continue
-				}
-				seen[key] = true
-				seen[sig] = true
-				out = append(out, botDirectoryEntry{
-					key:        key,
-					name:       prof.Name,
-					avatar:     prof.Avatar,
-					agentKind:  prof.AgentKind,
-					remote:     prof.Remote,
-					workDir:    prof.WorkDir,
-					role:       prof.Role,
-					hasProfile: true,
-					profile:    prof,
-					hasDM:      dmByProfile[prof.ID] || dmBySig[sig],
-				})
-			}
-		}
-	}
-	for _, ch := range st.list {
-		if ch.IsDM() {
-			continue
-		}
-		for _, m := range ch.Members {
-			if m.ProfileID != "" && seen["prof:"+m.ProfileID] {
+	if profs, err := st.store.ListMemberProfiles(); err == nil {
+		for _, prof := range profs {
+			key := "prof:" + prof.ID
+			if seen[key] {
 				continue
 			}
-			sig := sigOf(m.Handle, m.AgentKind, m.Remote, m.WorkDir)
-			if seen[sig] {
-				continue
-			}
-			seen[sig] = true
+			seen[key] = true
 			out = append(out, botDirectoryEntry{
-				key:       "mem:" + m.ID,
-				name:      m.Label(),
-				avatar:    m.Avatar,
-				agentKind: m.AgentKind,
-				remote:    m.Remote,
-				workDir:   m.WorkDir,
-				role:      m.Role,
-				member:    m,
-				hasDM:     dmBySig[sig],
+				key:            key,
+				handle:         prof.Handle,
+				name:           prof.Name,
+				avatar:         prof.Avatar,
+				agentKind:      prof.AgentKind,
+				kind:           channels.NormalizeMemberKind(prof.Kind),
+				model:          prof.Model,
+				thoughtLevel:   prof.ThoughtLevel,
+				remote:         prof.Remote,
+				workDir:        prof.WorkDir,
+				role:           prof.Role,
+				persona:        prof.Persona,
+				skillMode:      prof.SkillMode,
+				skills:         append([]string(nil), prof.Skills...),
+				autoApprove:    prof.AutoApprove,
+				compactPercent: prof.CompactPercent,
+				billionContext: prof.BillionContext,
+				profile:        prof,
+				hasDM:          dmByProfile[prof.ID],
 			})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].hasProfile != out[j].hasProfile {
-			return out[i].hasProfile
-		}
 		return strings.ToLower(out[i].name) < strings.ToLower(out[j].name)
 	})
 	return out
@@ -223,118 +211,6 @@ func (a *App) channelBotDirectoryCount() int {
 func (a *App) imBadge(label string, tint s.Color) {
 	ui.Row().Style(s.Height(badgeHeight), s.Padding(0, 6), s.Radius(5), s.Background(hexaAlpha(tint, 0.14)), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		ui.Text(label).Style(s.FontSize(badgeFont), s.FontWeight(600), s.TextColor(tint), s.SingleLine(true))
-	})
-}
-
-// channelProfilesDMModal lists reusable bot profiles and existing group bots so
-// users can start or jump to a 1v1 DM in one click.
-func (a *App) channelProfilesDMModal() {
-	st := a.channels
-	if st == nil {
-		return
-	}
-	channelRegion(a, func() bool {
-		return st.profilesModalOpen
-	}, func() {
-		if !st.profilesModalOpen {
-			return
-		}
-		p := a.palette
-
-		ui.Box().Key("ch-profiles-dm-backdrop").Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0), s.Background(hexaAlpha(hex(0x000000), 0.35)), s.Justify(s.Center), s.Align(s.Center)).Children(func() {
-			ui.Column().Key("ch-profiles-dm-modal").Style(s.Width(480), s.MaxWidth(s.Percent(92)), s.MaxHeight(540), s.Radius(12), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Edge), s.Padding(16), s.Gap(12)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-					ui.Text(t("机器人档案 · 发起私聊", "Bot directory · Start DM")).Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.Grow(1))
-					a.headerButton("x", t("关闭", "Close"), false, func() {
-						st.profilesModalOpen = false
-						st.dmCreateErr = ""
-						a.notifyChannelsUI()
-					})
-				})
-				ui.Text(t("选择任意机器人开启 1v1 私聊（免 @ 直聊，独立上下文），或管理全局机器人档案。", "Pick any bot to open a 1v1 DM (no @ needed, isolated context).")).
-					Style(s.FontSize(11.5), s.TextColor(p.Muted))
-				channelRegion(a, func() string { return st.dmCreateErr }, func() {
-					if st.dmCreateErr != "" {
-						ui.Text(st.dmCreateErr).Style(s.FontSize(11.5), s.TextColor(p.Red))
-					}
-				})
-				searchIn := ui.TextInputBase(bindUI(&st.profilesModalQuery))
-				searchIn.Placeholder(t("筛选机器人名称、引擎或主机…", "Filter by bot name, engine or host…")).
-					Label(t("筛选机器人", "Filter bots")).
-					Key("ch-profiles-dm-search").
-					Style(s.Width(s.Fill), s.Height(32), s.Padding(0, 10), s.Radius(7), s.Background(p.Canvas), s.BorderWidth(1), s.BorderColor(p.Hairline), s.FontSize(12), s.TextColor(p.Ink), s.PlaceholderColor(p.Faint))
-				type listKey struct {
-					rev   uint64
-					query string
-				}
-				channelRegion(a, func() listKey {
-					return listKey{rev: st.revision, query: strings.TrimSpace(st.profilesModalQuery)}
-				}, func() {
-					entries := a.collectBotDirectoryEntries()
-					query := strings.ToLower(strings.TrimSpace(st.profilesModalQuery))
-					var filtered []botDirectoryEntry
-					for _, e := range entries {
-						if query == "" ||
-							strings.Contains(strings.ToLower(e.name), query) ||
-							strings.Contains(strings.ToLower(e.agentKind), query) ||
-							strings.Contains(strings.ToLower(e.remote), query) ||
-							strings.Contains(strings.ToLower(e.role), query) {
-							filtered = append(filtered, e)
-						}
-					}
-					ui.ScrollView().Style(s.Grow(1), s.MinHeight(120), s.MaxHeight(340), s.Width(s.Fill), s.Gap(6)).Children(func() {
-						if len(filtered) == 0 {
-							ui.Column().Style(s.Width(s.Fill), s.Padding(28, 12), s.Gap(6), s.Align(s.Center)).Children(func() {
-								ui.Text(t("没有找到可用机器人。", "No bots found.")).Style(s.FontSize(12), s.TextColor(p.Muted))
-								ui.Text(t("先在任意群聊中添加成员，或创建一个新群聊。", "Add a member in any group chat first.")).Style(s.FontSize(11), s.TextColor(p.Faint))
-							})
-							return
-						}
-						for _, e := range filtered {
-							item := e
-							loc := t("本地", "Local")
-							if strings.TrimSpace(item.remote) != "" {
-								loc = item.remote
-							}
-							engine := channelMemberEngine(channels.Member{AgentKind: item.agentKind})
-							if engine == "" {
-								engine = item.agentKind
-							}
-							ui.Row().Key("ch-bot-dir:"+item.key).Style(s.Width(s.Fill), s.Padding(9, 10), s.Radius(9), s.Gap(10), s.Align(s.Center), s.Background(p.Canvas), s.BorderWidth(1), s.BorderColor(p.Hairline)).Children(func() {
-								a.botDirectoryAvatar(item, 32)
-								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-									ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-										ui.Text(item.name).Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…"))
-										if item.hasProfile {
-											a.imBadge(t("档案", "Profile"), p.Brand)
-										}
-										if item.hasDM {
-											a.imBadge(t("已有私聊", "Active DM"), p.Green)
-										}
-									})
-									meta := loc + " · " + engine
-									if strings.TrimSpace(item.role) != "" {
-										meta += " · " + item.role
-									}
-									ui.Text(meta).Style(s.FontSize(11), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…"))
-								})
-								btnLabel := t("发私聊", "Message")
-								if item.hasDM {
-									btnLabel = t("打开私聊", "Open DM")
-								}
-								ui.PrimaryButton(btnLabel).Style(s.FontSize(11.5)).OnClick(func() {
-									if item.hasProfile {
-										a.openOrCreateDMWithProfile(item.profile)
-									} else {
-										a.openOrCreateDMFromMember(item.member)
-									}
-								})
-							})
-						}
-					})
-				})
-			})
-		})
 	})
 }
 
@@ -661,7 +537,6 @@ func (a *App) groupAvatarPicker(st *channelsState, instantSave bool) {
 }
 
 func (a *App) groupAvatarMenu(btn ui.Element, st *channelsState, save func(string)) {
-	p := a.palette
 	open := ui.NewSignal(st.chModalAvatarOpen)
 	btn.OnClick(func() {
 		next := !open.Peek()
@@ -672,6 +547,7 @@ func (a *App) groupAvatarMenu(btn ui.Element, st *channelsState, save func(strin
 		st.chModalAvatarOpen = v
 	})
 	ui.Popover(btn, open, func(ui.Element) {
+		pp := a.popoverPalette()
 		choose := func(key string) {
 			st.chModalAvatarOpen = false
 			open.Set(false)
@@ -688,8 +564,8 @@ func (a *App) groupAvatarMenu(btn ui.Element, st *channelsState, save func(strin
 			}
 			return
 		}
-		ui.Column().Style(s.Padding(12), s.Gap(10), s.Width(288)).Children(func() {
-			ui.Text(t("群聊头像", "Group avatar")).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(p.Ink))
+		ui.Column().Style(s.Padding(10), s.Gap(10), s.Width(288)).Children(func() {
+			ui.Text(t("群聊头像", "Group avatar")).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(pp.Ink))
 			// 4x4 built-in presets (always mounted; selection border reacts via channelRegion).
 			for r := range 4 {
 				ui.Row().Style(s.Gap(10), s.Justify(s.Center)).Children(func() {
@@ -698,14 +574,14 @@ func (a *App) groupAvatarMenu(btn ui.Element, st *channelsState, save func(strin
 						preset := groupAvatarPresets[idx]
 						tile := ui.ButtonBase().Key("grp-av-preset:"+preset.id).
 							Label(fmt.Sprintf(t("群头像 %d", "Group avatar %d"), idx+1)).
-							Style(s.Width(54), s.Height(54), s.Radius(12), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(p.SelectedRow)))
+							Style(s.Width(54), s.Height(54), s.Radius(12), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(pp.SelectedRow)))
 						tile.Style(s.BorderWidth(func() float32 {
 							a.channelUIRev.Get()
 							if st.chModalAvatar == preset.id {
 								return 2
 							}
 							return 0
-						}), s.BorderColor(p.Brand))
+						}), s.BorderColor(pp.Brand))
 						tile.Children(func() {
 							a.drawFeishuGroupAvatarKey(preset.id, "", previewName, 40)
 						})
@@ -714,7 +590,7 @@ func (a *App) groupAvatarMenu(btn ui.Element, st *channelsState, save func(strin
 				})
 			}
 
-			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(p.Hairline))
+			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(pp.Hairline))
 
 			// Name-generated text avatar controls (buttons stay mounted across clicks).
 			ui.Column().Style(s.Width(s.Fill), s.Gap(7)).Children(func() {
@@ -724,8 +600,8 @@ func (a *App) groupAvatarMenu(btn ui.Element, st *channelsState, save func(strin
 						a.drawFeishuGroupAvatarKey(formatGroupTextAvatar(solid, colorIdx), "", previewName, 34)
 					})
 					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-						ui.Text(t("文字头像", "Name avatar")).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(p.Ink))
-						ui.Text(t("根据群名自动生成", "Generated from name")).Style(s.FontSize(10), s.TextColor(p.Muted))
+						ui.Text(t("文字头像", "Name avatar")).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(pp.Ink))
+						ui.Text(t("根据群名自动生成", "Generated from name")).Style(s.FontSize(11), s.TextColor(pp.Muted))
 					})
 					ui.Button(t("用群名生成", "Generate")).Key("grp-av-gen-btn").Style(s.FontSize(11)).OnClick(func() {
 						save(nextGroupNameAvatar(st.chModalAvatar, previewName))
@@ -744,7 +620,7 @@ func (a *App) groupAvatarMenu(btn ui.Element, st *channelsState, save func(strin
 								return 2
 							}
 							return 0
-						}), s.BorderColor(p.Ink))
+						}), s.BorderColor(pp.Ink))
 						dot.OnClick(func() {
 							solid, _, _ := curAvatar()
 							save(formatGroupTextAvatar(solid, ci))
@@ -752,22 +628,22 @@ func (a *App) groupAvatarMenu(btn ui.Element, st *channelsState, save func(strin
 					}
 					ui.Spacer()
 					toggleStyle := func(solid bool, label string) {
-						b := ui.ButtonBase().Key("grp-av-style:"+label).Style(s.Height(20), s.Padding(0, 6), s.Radius(5), s.Align(s.Center), s.NoShrink(true), s.Background(func() s.Color {
+						b := ui.ButtonBase().Key("grp-av-style:"+label).Style(s.Height(22), s.Padding(0, 6), s.Radius(5), s.Align(s.Center), s.NoShrink(true), s.Background(func() s.Color {
 							a.channelUIRev.Get()
 							curSolid, _, isText := curAvatar()
 							if isText && curSolid == solid {
-								return hexaAlpha(p.Brand, 0.14)
+								return hexaAlpha(pp.Brand, 0.14)
 							}
 							return s.Transparent
 						})).Label(label)
 						b.Children(func() {
-							ui.Text(label).Style(s.FontSize(10), s.FontWeight(500), s.SingleLine(true), s.TextColor(func() s.Color {
+							ui.Text(label).Style(s.FontSize(11), s.FontWeight(500), s.SingleLine(true), s.TextColor(func() s.Color {
 								a.channelUIRev.Get()
 								curSolid, _, isText := curAvatar()
 								if isText && curSolid == solid {
-									return p.Brand
+									return pp.Brand
 								}
-								return p.Muted
+								return pp.Muted
 							}))
 						})
 						b.OnClick(func() {
@@ -806,11 +682,11 @@ func (a *App) drawFeishuAvatarWithBadge(size float32, badgeCount int, running bo
 			if badgeCount > 99 {
 				label = "99+"
 			}
-			ui.Row().Style(s.Position(s.Absolute), s.Top(-3), s.Right(-4), s.Height(16), s.MinWidth(16), s.Padding(0, 4), s.Radius(8), s.Background(hex(0xF54A45)), s.BorderWidth(1.5), s.BorderColor(ringColor), s.Justify(s.Center), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-				ui.Text(label).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(hex(0xFFFFFF)), s.SingleLine(true))
+			ui.Row().Style(s.Position(s.Absolute), s.Top(-3), s.Right(-4), s.Height(16), s.MinWidth(16), s.Padding(0, 4), s.Radius(8), s.Background(p.Red), s.BorderWidth(1.5), s.BorderColor(ringColor), s.Justify(s.Center), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				ui.Text(label).Style(s.FontSize(badgeFont), s.FontWeight(s.Bold), s.TextColor(hex(0xFFFFFF)), s.SingleLine(true))
 			})
 		} else if running {
-			ui.Box().Style(s.Position(s.Absolute), s.Bottom(0), s.Right(0), s.Width(10), s.Height(10), s.Radius(5), s.Background(hex(0x3370FF)), s.BorderWidth(1.5), s.BorderColor(ringColor), s.NoShrink(true))
+			ui.Box().Style(s.Position(s.Absolute), s.Bottom(0), s.Right(0), s.Width(10), s.Height(10), s.Radius(5), s.Background(p.Brand), s.BorderWidth(1.5), s.BorderColor(ringColor), s.NoShrink(true))
 		}
 	})
 }
@@ -952,7 +828,7 @@ func (a *App) channelFeishuQuickGrid() {
 
 	ui.Column().Key("ch-feishu-quick-grid").Style(s.Width(s.Fill), s.Padding(2, 10, 8, 10), s.Gap(4)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(0, 2)).Children(func() {
-			ui.Text(title).Style(s.FontSize(10.5), s.FontWeight(500), s.TextColor(p.DrawerFaint), s.Grow(1))
+			ui.Text(title).Style(s.FontSize(11), s.FontWeight(500), s.TextColor(p.DrawerFaint), s.Grow(1))
 			toggleLabel := t("收起", "Hide")
 			if st.pinnedGridCollapsed {
 				toggleLabel = t("展开", "Show")
@@ -981,11 +857,7 @@ func (a *App) channelFeishuQuickGrid() {
 				tile := item
 				tileBg := s.Transparent
 				if tile.active {
-					if p.Dark {
-						tileBg = hex(0x24344D)
-					} else {
-						tileBg = hex(0xEBF2FF)
-					}
+					tileBg = p.SelectedRow
 				}
 				cell := ui.ButtonBase().Key("ch-qtile:"+tile.key).
 					Style(s.Width(54), s.Padding(5, 2, 4, 2), s.Radius(9), s.Background(tileBg), s.Align(s.Center), s.Justify(s.Start)).
@@ -1026,7 +898,7 @@ func (a *App) channelFeishuQuickGrid() {
 						if tile.active {
 							ink = p.Ink
 						}
-						ui.Text(tile.name).Style(s.Width(s.Fill), s.FontSize(10.5), s.TextColor(ink), s.TextAlign(s.Center), s.SingleLine(true), s.Ellipsis("…"))
+						ui.Text(tile.name).Style(s.Width(s.Fill), s.FontSize(11), s.TextColor(ink), s.TextAlign(s.Center), s.SingleLine(true), s.Ellipsis("…"))
 					})
 				})
 				if tile.hasChannel {
@@ -1039,11 +911,7 @@ func (a *App) channelFeishuQuickGrid() {
 						a.selectChannel(tile.ch.ID)
 						return
 					}
-					if tile.bot.hasProfile {
-						a.openOrCreateDMWithProfile(tile.bot.profile)
-					} else {
-						a.openOrCreateDMFromMember(tile.bot.member)
-					}
+					a.openOrCreateDMWithProfile(tile.bot.profile)
 				})
 			}
 		})

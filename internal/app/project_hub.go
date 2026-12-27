@@ -45,7 +45,7 @@ func projectMachines(list []projects.Project, hosts ...string) []projectMachine 
 
 func (a *App) projectTile(pr projects.Project, latest string) {
 	p := a.palette
-	card := ui.Column().Key(pr.ID).Style(style.Width(0), style.Grow(1), style.MinWidth(0), style.Padding(10, 12), style.Gap(7), style.Radius(10), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.CardEdge))
+	card := panelCard(ui.Column().Key(pr.ID), p).Style(style.Width(0), style.Grow(1), style.MinWidth(0), style.Padding(12, 14), style.Gap(7))
 	card.Style(style.Hover(style.BorderWidth(1), style.BorderColor(hexaAlpha(p.Brand, 0.42))))
 	card.Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(7)).Children(func() {
@@ -90,17 +90,19 @@ func (a *App) projectTile(pr projects.Project, latest string) {
 func (a *App) projectGuide() {
 	st := a.uiSt()
 	modalUI(&st.projectGuideOpen, func() {
-		ui.Column().Style(style.Width(430), style.Gap(12)).Children(func() {
-			ui.Text(t("配置指南", "Setup guide")).Style(style.FontSize(19), style.FontWeight(style.Bold), style.TextColor(a.palette.Ink))
+		panelForm(430).Children(func() {
+			ui.Text(t("配置指南", "Setup guide")).Style(panelTitle(a.palette.Ink))
 			section := func(title, detail string) {
-				ui.Text(title).Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(a.palette.Ink))
+				ui.Text(title).Style(panelSection(a.palette.Ink))
 				ui.Text(detail).Style(style.FontSize(13), style.TextColor(a.palette.Muted))
 			}
 			section(t("添加机器", "Add a machine"), t("本机可直接使用。点击机器列表的 ＋，填写 SSH 别名或 user@host。首次连接会在远程安装并启动 CodeBay 服务。", "Use this Mac directly. To add a remote, click + and enter an SSH alias or user@host. The first connection installs and starts the CodeBay service."))
 			section(t("添加项目", "Add a project"), t("先选中机器，再添加项目。本机选择仓库根目录，远程填写服务器上的绝对路径。项目保存在各自机器下。", "Select a machine first. Choose a local repository root or enter an absolute path on the remote host."))
 			section(t("多台机器如何协作？", "How do machines collaborate?"), t("群聊不会自动同步代码。独立仓库使用分支推送和拉取提交。共享挂载的改动会彼此可见，建议使用不同工作树，避免同时改写同一文件。", "Groups do not sync code. Push and pull branches between clones. For shared mounts use separate worktrees to avoid concurrent edits."))
-			ui.Button(t("关闭", "Close")).OnClick(func() {
-				st.projectGuideOpen = false
+			panelActions().Children(func() {
+				ui.Button(t("关闭", "Close")).OnClick(func() {
+					st.projectGuideOpen = false
+				})
 			})
 		})
 	})
@@ -223,6 +225,9 @@ func (a *App) setMachineEnabled(host string, enabled bool) error {
 	}
 	if !enabled {
 		a.disconnectMachine(host)
+		if a.daemonState().open {
+			a.refreshDaemonStatus(false)
+		}
 		return nil
 	}
 	a.remotesMu.Lock()
@@ -234,6 +239,9 @@ func (a *App) setMachineEnabled(host string, enabled bool) error {
 	if a.win != nil {
 		a.connectMachine(host)
 		a.win.Invalidate()
+	}
+	if a.daemonState().open {
+		a.refreshDaemonStatus(false)
 	}
 	return nil
 }
@@ -449,7 +457,7 @@ func (a *App) machineSidebar() {
 	}, func(k sidebarListKey) {
 		machines := a.machines()
 		query := k.query
-		ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.Padding(6, 10, 12, 10), style.Gap(2)).Children(func() {
+		ui.ScrollView().TrackScroll(a.scrollState("machines-sidebar")).Style(style.Grow(1), style.MinHeight(0), style.Padding(6, 10, 12, 10), style.Gap(2)).Children(func() {
 			shown := false
 			for _, g := range machines {
 				displayName := a.machineDisplayName(g.host)
@@ -463,18 +471,14 @@ func (a *App) machineSidebar() {
 				if g.host != "" && displayName != g.host {
 					tip += "\n" + g.host
 				}
-				row := ui.ButtonBase().Key("machine:"+g.host).Style(style.Width(style.Fill), style.Height(40), style.Radius(7), style.Padding(0, 9)).Label(displayName).Tooltip(tip)
+				row := ui.ButtonBase().Key("machine:"+g.host).Style(style.Width(style.Fill), style.Height(40), style.Radius(panelRowRadius), style.Padding(0, 9)).Label(displayName).Tooltip(tip)
 				ink := p.DrawerMuted
 				if disabled {
 					ink = p.DrawerFaint
 				} else if st.machineHost == g.host {
 					ink = p.Ink
 				}
-				if st.machineHost == g.host {
-					row.Style(style.Background(p.DrawerSelected), style.BorderWidth(1), style.BorderColor(p.DrawerSelectedEdge))
-				} else {
-					row.Style(style.Hover(style.Background(p.DrawerHover)))
-				}
+				styleDrawerRow(row, p, st.machineHost == g.host)
 				row.Children(func() {
 					ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 						icon := "machine-remote"
@@ -530,17 +534,24 @@ func (a *App) addMachine(host string) error {
 func (a *App) machineDialog() {
 	st := a.uiSt()
 	editing := st.machineEditHost != ""
+	hosts := readSSHConfigHosts()
 	modalUI(&st.machineOpen, func() {
-		ui.Column().Style(style.Width(390), style.Gap(12)).Children(func() {
+		panelForm(390).Children(func() {
 			title := t("添加远程机器", "Add remote machine")
 			submitLabel := t("添加并连接", "Add and connect")
 			if editing {
 				title = t("编辑远程机器", "Edit remote machine")
 				submitLabel = t("保存", "Save")
 			}
-			ui.Text(title).Style(style.FontSize(18), style.FontWeight(style.Bold))
+			ui.Text(title).Style(panelTitle(a.palette.Ink))
 
+			nameSig := bindUI(&st.machineNameDraft)
+			hostSig := bindUI(&st.machineDraft)
 			submit := func() {
+				st.machineDraft, st.machineNameDraft = hostSig.Get(), nameSig.Get()
+				if strings.TrimSpace(st.machineDraft) == "" {
+					return
+				}
 				if editing {
 					if err := a.editMachine(st.machineEditHost, st.machineDraft, st.machineNameDraft, st.machineEnabledDraft); err != nil {
 						st.machineError = err.Error()
@@ -563,16 +574,8 @@ func (a *App) machineDialog() {
 			}
 
 			ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
-				ui.Text(t("显示名称（可选）", "Display name (optional)")).Style(style.FontSize(13))
-				ui.TextInput(bindUI(&st.machineNameDraft)).
-					Label(t("显示名称", "Display name")).
-					Placeholder(t("例如：生产排查机", "e.g. Prod debug host")).
-					Style(style.Width(style.Fill))
-			})
-
-			ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
 				ui.Text(t("SSH 目标", "SSH destination")).Style(style.FontSize(13))
-				input := ui.TextInput(bindUI(&st.machineDraft)).
+				input := ui.TextInput(hostSig).
 					Placeholder(t("用户名@主机:端口 或 SSH 别名", "user@host:port or SSH alias"))
 				input.Label(t("SSH 目标", "SSH destination"))
 				input.AutoFocus()
@@ -580,16 +583,28 @@ func (a *App) machineDialog() {
 				input.OnSubmit(submit)
 			})
 
+			a.sshConfigHostChips(hosts, hostSig.Get, func(h string) {
+				hostSig.Set(h)
+				st.machineDraft = h
+			}, a.scrollState("machine-dialog-ssh-hosts"))
+
+			ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
+				ui.Text(t("显示名称（可选）", "Display name (optional)")).Style(style.FontSize(13))
+				nameInput := ui.TextInput(nameSig).
+					Placeholder(t("例如：生产排查机", "e.g. Prod debug host"))
+				nameInput.Label(t("显示名称", "Display name"))
+				nameInput.Style(style.Width(style.Fill))
+				nameInput.OnSubmit(submit)
+			})
+
 			if editing {
 				ui.Text(t("修改 SSH 目标会自动更新这台机器下所有项目的连接地址。", "Changing the SSH destination updates all projects under this machine.")).Style(style.FontSize(12), style.TextColor(a.palette.Muted))
-				watchUI(func() bool { return st.machineEnabledDraft }, func(bool) {
-					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
-						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-							ui.Text(t("启用此机器", "Enable this machine")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(a.palette.Ink))
-							ui.Text(t("停用后会立即断开，且不再自动发起 SSH 连接。", "Disabling disconnects immediately and prevents automatic SSH connections.")).Style(style.FontSize(11.5), style.TextColor(a.palette.Muted))
-						})
-						a.switchControl(&st.machineEnabledDraft)
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						ui.Text(t("启用此机器", "Enable this machine")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(a.palette.Ink))
+						ui.Text(t("停用后会立即断开，且不再自动发起 SSH 连接。", "Disabling disconnects immediately and prevents automatic SSH connections.")).Style(style.FontSize(actionFont), style.TextColor(a.palette.Muted))
 					})
+					a.switchControl(&st.machineEnabledDraft)
 				})
 			} else {
 				ui.Text(t("也可以填写 ~/.ssh/config 中的别名。首次连接会在远程安装并启动 CodeBay 服务。", "You can use an alias from ~/.ssh/config. The first connection installs and starts the CodeBay service.")).Style(style.FontSize(12), style.TextColor(a.palette.Muted))
@@ -601,11 +616,13 @@ func (a *App) machineDialog() {
 				}
 			})
 
-			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Justify(style.End)).Children(func() {
+			panelActions().Children(func() {
 				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					st.machineOpen = false
 				})
-				ui.PrimaryButton(submitLabel).OnClick(submit)
+				panelPrimaryButton(submitLabel).Disabled(func() bool {
+					return strings.TrimSpace(hostSig.Get()) == ""
+				}).OnClick(submit)
 			})
 		})
 	})
@@ -660,7 +677,7 @@ func (a *App) projectHubBody(width float32) {
 	displayName := a.machineDisplayName(g.host)
 	disabled := a.isMachineDisabled(g.host)
 	cols := min(3, max(1, int((width-20)/270)))
-	recent, latest := a.machineRecent(g.items)
+	_, latest := a.machineRecent(g.items)
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Height(topBarHeight), style.Padding(0, 14), style.Gap(8), style.Align(style.Center)).DragWindow().Children(func() {
 			ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
@@ -694,33 +711,16 @@ func (a *App) projectHubBody(width float32) {
 					ui.Text(t("已连接", "Connected")).Style(style.FontSize(metaFont), style.TextColor(p.Muted))
 				}
 			})
-			if g.host != "" {
-				enabled := !disabled
-				a.switchControl(&enabled, func() {
-					if err := a.setMachineEnabled(g.host, enabled); err != nil {
-						a.err = err.Error()
-					}
-				}).Label(t("启用机器", "Enable machine")).Tooltip(t("停用后会立即断开，且不再自动发起 SSH 连接", "Disable to disconnect and prevent automatic SSH connections"))
-				editTip := t("编辑机器", "Edit machine")
-				a.iconButton("pencil", editTip, func() { a.openEditMachineDialog(g.host) }).Tooltip(editTip)
-				actionsTip := t("机器操作", "Machine actions")
-				a.chromeButton("ellipsis", controlSize, actionsTip, false, nil).Tooltip(actionsTip).PopoverMenuButton(func(m *ui.Menu) {
-					a.machineActionMenu(m, g)
-				}, ui.PopoverMenuButtonOptions{
-					Placement: ui.Placement{Side: ui.SideBottom, Align: style.End},
-				})
-			}
 			agents := t("机器 Agent 设置", "Machine agent settings")
 			a.iconButton("cpu", agents, func() { a.openAgentSettingsFor(g.host) }).Tooltip(agents)
 			guide := t("配置指南", "Setup guide")
 			a.iconButton("help", guide, func() { st.projectGuideOpen = true }).Tooltip(guide)
 			label := t("添加项目", "Add project")
-			add := ui.ButtonBase().Style(style.Height(26), style.Padding(0, 9), style.Radius(7), style.Align(style.Center), style.Justify(style.Center), style.Background(hexaAlpha(p.Brand, 0.09))).Label(label)
-			add.Style(style.Hover(style.Background(hexaAlpha(p.Brand, 0.16))))
+			add := ui.ButtonBase().Style(style.Height(panelToolHeight), style.Padding(0, 9), style.Align(style.Center), style.Justify(style.Center), panelPrimaryStyle(p)).Label(label)
 			add.Children(func() {
 				ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
-					ui.Icon(Chrome("plus")).Style(style.Width(12), style.Height(12), style.TextColor(p.Brand))
-					ui.Text(label).Style(style.FontSize(listItemFont), style.FontWeight(500), style.TextColor(p.Brand))
+					ui.Icon(Chrome("plus")).Style(style.Width(12), style.Height(12), style.TextColor(p.primaryInk()))
+					ui.Text(label).Style(style.FontSize(listItemFont), style.FontWeight(500), style.TextColor(p.primaryInk()))
 				})
 			})
 			add.OnClick(func() {
@@ -734,7 +734,7 @@ func (a *App) projectHubBody(width float32) {
 			})
 		})
 		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(p.DrawerDivider))
-		ui.ScrollView().Key("projects:"+g.host).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Padding(16), style.Gap(10)).Children(func() {
+		ui.ScrollView().TrackScroll(a.scrollState("projects:"+g.host)).Key("projects:"+g.host).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Padding(16), style.Gap(10)).Children(func() {
 			if g.host != "" && (disabled || a.remoteBackendFor(g.host) == nil || len(g.items) == 0) {
 				a.machineConnectionRow(g)
 			}
@@ -745,7 +745,7 @@ func (a *App) projectHubBody(width float32) {
 				})
 			}
 			if len(g.items) == 0 {
-				ui.Column().Style(style.Width(style.Fill), style.Height(132), style.Align(style.Center), style.Justify(style.Center), style.Gap(6), style.Radius(rowRadius), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(132), style.Align(style.Center), style.Justify(style.Center), style.Gap(6), panelCardStyle(p)).Children(func() {
 					ui.Icon(Chrome("folder-plus")).Style(style.Width(22), style.Height(22), style.TextColor(p.Brand))
 					ui.Text(t("还没有项目", "No projects yet")).Style(style.FontSize(workspaceTitleFont), style.FontWeight(600), style.TextColor(p.Ink))
 					hint := t("点击「添加项目」选择本机上的仓库目录。", "Choose Add project to select a local repository.")
@@ -768,9 +768,6 @@ func (a *App) projectHubBody(width float32) {
 					})
 				}
 			})
-			if len(recent) > 0 {
-				a.machineRecentList(recent)
-			}
 		})
 	})
 	if st.machineOpen {
@@ -786,7 +783,7 @@ func (a *App) machineConnectionRow(g projectMachine) {
 	disabled := a.isMachineDisabled(g.host)
 	label, tint := a.machineStatus(g.host)
 	busy, errText := a.remoteConnection(g.host)
-	ui.Row().Style(style.Width(style.Fill), style.Padding(5, 10), style.Radius(rowRadius), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.CardEdge), style.Gap(8), style.Align(style.Center)).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Padding(8, 12), panelCardStyle(p), style.Gap(8), style.Align(style.Center)).Children(func() {
 		ui.Box().Style(style.Width(5), style.Height(5), style.Radius(3), style.Background(tint))
 		ui.Text(label).Style(style.FontSize(listItemFont), style.FontWeight(500), style.TextColor(p.Ink))
 		if disabled {
@@ -796,19 +793,19 @@ func (a *App) machineConnectionRow(g projectMachine) {
 		}
 		ui.Text(errText).Style(style.Grow(1), style.MinWidth(0), style.MaxLines(2), style.FontSize(metaFont), style.TextColor(p.Muted)).Tooltip(errText)
 		if disabled {
-			ui.Button(t("启用", "Enable")).Style(style.Height(controlSize), style.FontSize(metaFont)).OnClick(func() {
+			ui.Button(t("启用", "Enable")).Style(style.Height(panelToolHeight), style.FontSize(metaFont)).OnClick(func() {
 				if err := a.setMachineEnabled(g.host, true); err != nil {
 					a.err = err.Error()
 				}
 			})
-			ui.Button(t("编辑", "Edit")).Style(style.Height(controlSize), style.FontSize(metaFont)).OnClick(func() {
+			ui.Button(t("编辑", "Edit")).Style(style.Height(panelToolHeight), style.FontSize(metaFont)).OnClick(func() {
 				a.openEditMachineDialog(g.host)
 			})
 		} else if busy {
-			ui.Button(t("取消", "Cancel")).Style(style.Height(controlSize), style.FontSize(metaFont)).OnClick(func() {
+			ui.Button(t("取消", "Cancel")).Style(style.Height(panelToolHeight), style.FontSize(metaFont)).OnClick(func() {
 				a.disconnectMachine(g.host)
 			})
-			ui.Button(t("停用", "Disable")).Style(style.Height(controlSize), style.FontSize(metaFont)).OnClick(func() {
+			ui.Button(t("停用", "Disable")).Style(style.Height(panelToolHeight), style.FontSize(metaFont)).OnClick(func() {
 				if err := a.setMachineEnabled(g.host, false); err != nil {
 					a.err = err.Error()
 				}
@@ -821,17 +818,17 @@ func (a *App) machineConnectionRow(g projectMachine) {
 			if a.remotePasswordPrompt(g.host) {
 				action = t("输入密码…", "Password…")
 			}
-			ui.Button(action).Style(style.Height(controlSize), style.FontSize(metaFont)).OnClick(func() {
+			ui.Button(action).Style(style.Height(panelToolHeight), style.FontSize(metaFont)).OnClick(func() {
 				a.connectMachine(g.host)
 			})
-			ui.Button(t("停用", "Disable")).Style(style.Height(controlSize), style.FontSize(metaFont)).OnClick(func() {
+			ui.Button(t("停用", "Disable")).Style(style.Height(panelToolHeight), style.FontSize(metaFont)).OnClick(func() {
 				if err := a.setMachineEnabled(g.host, false); err != nil {
 					a.err = err.Error()
 				}
 			})
 		}
 		if !busy && len(g.items) == 0 {
-			ui.Button(t("移除机器", "Remove machine")).Style(style.Height(controlSize), style.FontSize(metaFont)).OnClick(func() {
+			dangerButton(t("移除机器", "Remove machine")).Style(style.Height(panelToolHeight), style.FontSize(metaFont)).OnClick(func() {
 				if err := a.removeMachine(g.host); err != nil {
 					a.err = err.Error()
 				}
@@ -880,26 +877,4 @@ func (a *App) machineRecent(items []projects.Project) ([]projectRecent, map[stri
 		}
 	}
 	return rows, latest
-}
-
-func (a *App) machineRecentList(rows []projectRecent) {
-	p := a.palette
-	ui.Text(t("最近话题", "Recent topics")).Style(style.Padding(12, 0, 0, 0), style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink))
-	ui.Column().Style(style.Width(style.Fill), style.Padding(4), style.Radius(10), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Children(func() {
-		for _, r := range rows {
-			row := ui.Row().Key(r.project.ID+":"+r.session.StableIdentity()).Style(style.Width(style.Fill), style.Height(36), style.Padding(0, 9), style.Align(style.Center), style.Radius(6), style.Gap(9), style.Cursor(style.CursorPointer)).Tooltip(t("双击继续会话", "Double-click to resume"))
-			row.Style(style.Hover(style.Background(p.Hover)))
-			row.Children(func() {
-				AgentMark(string(r.session.Agent), 15, agentColor(p, r.session.Agent))
-				ui.Text(r.title).Style(style.FontSize(listItemFont), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
-				ui.Text(r.project.Name).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.Width(96), style.SingleLine(true), style.Ellipsis("…"))
-				ui.Text(relative(r.session.LastActiveAt)).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.Width(74), style.TextAlign(style.End))
-			})
-			row.OnPointer(func(ev ui.PointerEvent) {
-				if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks == 2 {
-					a.openSession(r.project, r.session)
-				}
-			})
-		}
-	})
 }

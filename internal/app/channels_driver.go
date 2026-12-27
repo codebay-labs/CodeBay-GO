@@ -187,6 +187,9 @@ type channelsState struct {
 	findHighlight        bool
 	findCacheRev         uint64
 	loaded               bool
+	cronOpen             bool
+	cron                 cronUIState
+	botDir               botDirUIState
 
 	actMu   sync.Mutex
 	actions map[string]pendingAction // topicID -> prepared hand-off awaiting one click
@@ -279,6 +282,7 @@ type channelsState struct {
 	memModalChannelID              string
 	memModalEditID                 string
 	memModalProfileID              string
+	memModalProfileOnly            bool
 	memModalHandle                 string
 	memModalDisplay                string
 	memModalAvatar                 string
@@ -329,6 +333,23 @@ type channelsState struct {
 	confirmDeleteName       string
 	confirmDeleteTopicID    string
 	confirmDeleteTopicTitle string
+
+	// Backup-and-clear confirmation and read-only archive viewer.
+	confirmClearChannelID   string
+	confirmClearTopicID     string
+	confirmClearTopicTitle  string
+	confirmClearBackupTitle string
+	archiveModalOpen        bool
+	archiveModalChannelID   string
+	archiveModalChannelName string
+	archiveModalQuery       string
+	archiveModalLoading     bool
+	archiveModalErr         string
+	archiveModalList        []channels.TopicArchive
+	archiveModalSelectedID  string
+	archiveModalDetail      *channels.TopicArchive
+	archiveModalDetailLoad  bool
+	archiveConfirmDeleteID  string
 }
 
 // appChannelDriver bridges channels.Hub to CodeBay's local and remote ACP daemons.
@@ -444,6 +465,7 @@ func (a *App) probeDaemonChannels(client *agentClient) {
 		a.channels.daemonSideQuery = sideSupported
 		a.channels.daemonRuntime = snap
 		a.refreshChannelsCache("", "")
+		a.refreshCronJobs()
 	})
 }
 
@@ -737,6 +759,284 @@ func (a *App) channelClearTopic(channelID, topicID string) {
 	}
 }
 
+func (a *App) openConfirmArchiveClear(ch channels.Channel, top channels.Topic) {
+	a.ensureChannelsLoaded()
+	st := a.channels
+	if st == nil {
+		return
+	}
+	st.confirmClearChannelID = ch.ID
+	st.confirmClearTopicID = top.ID
+	st.confirmClearTopicTitle = top.Title
+	st.confirmClearBackupTitle = ""
+	a.notifyChannelsUI()
+}
+
+func (a *App) archiveClearToast(arc channels.TopicArchive, err error) {
+	if err != nil {
+		a.notifyToast(ui.Toast{
+			ID:          "ch-archive-clear",
+			Title:       t("备份并清空失败", "Backup & clear failed"),
+			Description: err.Error(),
+			Type:        "error",
+			Timeout:     6 * time.Second,
+		})
+		return
+	}
+	title := t("当前无消息，已重置会话", "No messages to back up; session reset")
+	if arc.MessageCount > 0 {
+		title = fmt.Sprintf(t("已备份 %d 条消息并清空当前记录", "Backed up %d messages and cleared the chat"), arc.MessageCount)
+	}
+	a.notifyToast(ui.Toast{ID: "ch-archive-clear", Title: title, Type: "success", Timeout: 3 * time.Second})
+}
+
+func (a *App) channelArchiveAndClearTopic(channelID, topicID, title string) {
+	st := a.channels
+	if st == nil {
+		return
+	}
+	title = strings.TrimSpace(title)
+	if st.daemonBacked && a.agentRPC != nil {
+		client := a.agentRPC
+		go func() {
+			var out struct {
+				Archive channels.TopicArchive `json:"archive"`
+			}
+			err := client.callRPC(protocol.MethodChannelsTopicClear, map[string]any{
+				"channel_id": channelID,
+				"topic_id":   topicID,
+				"backup":     true,
+				"title":      title,
+			}, &out)
+			a.post(func() {
+				if a.channels != st {
+					return
+				}
+				if err == nil {
+					a.refreshDaemonRuntime()
+					a.refreshChannelsCache(channelID, topicID)
+				}
+				a.archiveClearToast(out.Archive, err)
+			})
+		}()
+		return
+	}
+	if st.hub == nil {
+		a.archiveClearToast(channels.TopicArchive{}, fmt.Errorf("channel store is not ready"))
+		return
+	}
+	arc, err := st.hub.ArchiveAndClearTopic(channelID, topicID, title)
+	if err == nil {
+		a.refreshChannelsCache(channelID, topicID)
+	}
+	a.archiveClearToast(arc, err)
+}
+
+func (a *App) openChannelArchivesModal(ch channels.Channel) {
+	a.ensureChannelsLoaded()
+	st := a.channels
+	if st == nil {
+		return
+	}
+	st.archiveModalOpen = true
+	st.archiveModalChannelID = ch.ID
+	st.archiveModalChannelName = ch.Name
+	st.archiveModalQuery = ""
+	st.archiveModalLoading = true
+	st.archiveModalErr = ""
+	st.archiveModalList = nil
+	st.archiveModalSelectedID = ""
+	st.archiveModalDetail = nil
+	st.archiveModalDetailLoad = false
+	st.archiveConfirmDeleteID = ""
+	a.resetScrollState("ch-archive-list")
+	a.resetScrollState("ch-archive-detail")
+	a.notifyChannelsUI()
+	a.loadChannelArchiveList(ch.ID, true)
+}
+
+func (a *App) loadChannelArchiveList(channelID string, autoSelect bool) {
+	st := a.channels
+	if st == nil || channelID == "" {
+		return
+	}
+	apply := func(list []channels.TopicArchive, err error) {
+		if st.archiveModalChannelID != channelID || !st.archiveModalOpen {
+			return
+		}
+		st.archiveModalLoading = false
+		if err != nil {
+			st.archiveModalErr = err.Error()
+			a.notifyChannelsUI()
+			return
+		}
+		st.archiveModalErr = ""
+		st.archiveModalList = list
+		if len(list) == 0 {
+			st.archiveModalSelectedID = ""
+			st.archiveModalDetail = nil
+			a.notifyChannelsUI()
+			return
+		}
+		if autoSelect || st.archiveModalSelectedID == "" {
+			st.archiveModalSelectedID = list[0].ID
+			st.archiveModalDetail = nil
+		} else {
+			found := false
+			for _, arc := range list {
+				if arc.ID == st.archiveModalSelectedID {
+					found = true
+					break
+				}
+			}
+			if !found {
+				st.archiveModalSelectedID = list[0].ID
+				st.archiveModalDetail = nil
+			}
+		}
+		a.notifyChannelsUI()
+		if st.archiveModalSelectedID != "" {
+			a.loadChannelArchiveDetail(st.archiveModalSelectedID)
+		}
+	}
+	if st.daemonBacked && a.agentRPC != nil {
+		client := a.agentRPC
+		go func() {
+			var list []channels.TopicArchive
+			err := client.callRPC(protocol.MethodChannelsArchivesList, map[string]any{"channel_id": channelID}, &list)
+			a.post(func() { apply(list, err) })
+		}()
+		return
+	}
+	if st.store == nil {
+		apply(nil, fmt.Errorf("channel store is not ready"))
+		return
+	}
+	list, err := st.store.ListTopicArchives(channelID)
+	apply(list, err)
+}
+
+func (a *App) loadChannelArchiveDetail(archiveID string) {
+	st := a.channels
+	if st == nil || archiveID == "" {
+		return
+	}
+	channelID := st.archiveModalChannelID
+	st.archiveModalDetailLoad = true
+	if st.daemonBacked && a.agentRPC != nil {
+		a.notifyChannelsUI()
+		client := a.agentRPC
+		go func() {
+			var arc channels.TopicArchive
+			err := client.callRPC(protocol.MethodChannelsArchiveGet, map[string]any{"archive_id": archiveID}, &arc)
+			a.post(func() {
+				if a.channels != st || st.archiveModalChannelID != channelID || st.archiveModalSelectedID != archiveID {
+					return
+				}
+				st.archiveModalDetailLoad = false
+				if err != nil {
+					st.archiveModalErr = err.Error()
+					st.archiveModalDetail = nil
+				} else {
+					st.archiveModalErr = ""
+					st.archiveModalDetail = &arc
+				}
+				a.notifyChannelsUI()
+			})
+		}()
+		return
+	}
+	st.archiveModalDetailLoad = false
+	if st.store == nil {
+		st.archiveModalErr = t("群聊存储尚未就绪。", "Group store is not ready.")
+		st.archiveModalDetail = nil
+		a.notifyChannelsUI()
+		return
+	}
+	arc, err := st.store.GetTopicArchive(archiveID)
+	if err != nil {
+		st.archiveModalErr = err.Error()
+		st.archiveModalDetail = nil
+	} else {
+		st.archiveModalErr = ""
+		st.archiveModalDetail = &arc
+	}
+	a.notifyChannelsUI()
+}
+
+func (a *App) applyChannelArchiveDeleted(channelID, archiveID string) {
+	st := a.channels
+	if st == nil {
+		return
+	}
+	st.archiveModalErr = ""
+	st.archiveConfirmDeleteID = ""
+	kept := make([]channels.TopicArchive, 0, len(st.archiveModalList))
+	for _, arc := range st.archiveModalList {
+		if arc.ID != archiveID {
+			kept = append(kept, arc)
+		}
+	}
+	st.archiveModalList = kept
+	if st.archiveModalSelectedID == archiveID {
+		st.archiveModalDetail = nil
+		if len(kept) > 0 {
+			st.archiveModalSelectedID = kept[0].ID
+		} else {
+			st.archiveModalSelectedID = ""
+		}
+	}
+	a.refreshChannelsCache(channelID, st.activeTopicID)
+	if st.archiveModalSelectedID != "" && (st.archiveModalDetail == nil || st.archiveModalDetail.ID != st.archiveModalSelectedID) {
+		a.loadChannelArchiveDetail(st.archiveModalSelectedID)
+	}
+	a.notifyChannelsUI()
+}
+
+func (a *App) deleteChannelArchive(archiveID string) {
+	st := a.channels
+	if st == nil || archiveID == "" {
+		return
+	}
+	channelID := st.archiveModalChannelID
+	if st.daemonBacked && a.agentRPC != nil {
+		client := a.agentRPC
+		go func() {
+			err := client.callRPC(protocol.MethodChannelsArchiveDelete, map[string]any{"archive_id": archiveID}, nil)
+			a.post(func() {
+				if a.channels != st {
+					return
+				}
+				if err != nil {
+					st.archiveModalErr = err.Error()
+					st.archiveConfirmDeleteID = ""
+					a.notifyChannelsUI()
+					return
+				}
+				a.applyChannelArchiveDeleted(channelID, archiveID)
+			})
+		}()
+		return
+	}
+	if st.store == nil {
+		st.archiveModalErr = t("群聊存储尚未就绪。", "Group store is not ready.")
+		st.archiveConfirmDeleteID = ""
+		a.notifyChannelsUI()
+		return
+	}
+	deletedChannelID, err := st.store.DeleteTopicArchive(archiveID)
+	if err != nil {
+		st.archiveModalErr = err.Error()
+		st.archiveConfirmDeleteID = ""
+		a.notifyChannelsUI()
+		return
+	}
+	if deletedChannelID != "" {
+		channelID = deletedChannelID
+	}
+	a.applyChannelArchiveDeleted(channelID, archiveID)
+}
+
 func (a *App) channelDeleteMessage(channelID, topicID string, msgID int64) error {
 	st := a.channels
 	if st == nil {
@@ -926,6 +1226,9 @@ func (a *App) ensureChannelsLoaded() {
 		return
 	}
 	a.channels.loaded = true
+	if a.channels.store != nil {
+		_ = a.channels.store.EnsureAllMembersHaveProfiles()
+	}
 	a.refreshChannelsCache("", "")
 }
 
@@ -1356,6 +1659,8 @@ func (a *App) startNewTopicDraft(channelID string) {
 	a.ensureChannelsLoaded()
 	st := a.channels
 	st.activeID = channelID
+	st.cronOpen = false
+	st.profilesModalOpen = false
 	st.draftTopicChannelID = channelID
 	st.activeTopicID = ""
 	st.collapsedChannels[channelID] = false
@@ -1400,6 +1705,8 @@ func (a *App) selectChannel(channelID string) {
 	}
 	st := a.channels
 	st.activeID = channelID
+	st.cronOpen = false
+	st.profilesModalOpen = false
 	st.draftTopicChannelID = ""
 	st.threadTopicID = ""
 	// Prefer the channel's main feed topic when switching channels in IM mode.
@@ -1447,6 +1754,8 @@ func (a *App) selectTopic(channelID, topicID string) {
 		a.closeChannelSideQuery()
 	}
 	a.channels.activeID = channelID
+	a.channels.cronOpen = false
+	a.channels.profilesModalOpen = false
 	a.channels.draftTopicChannelID = ""
 	a.channels.activeTopicID = topicID
 	if a.channels.threadTopicID == topicID {
@@ -2122,6 +2431,14 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 		if json.Unmarshal(ev.Payload, &ce) == nil {
 			a.onChannelHubEvent(ce)
 		}
+		return true
+	}
+	if ev.Type == protocol.EventCronRun {
+		a.handleCronRunEvent(ev.Payload)
+		return true
+	}
+	if ev.Type == protocol.EventCronChanged {
+		a.post(func() { a.refreshCronJobs() })
 		return true
 	}
 	var head struct {

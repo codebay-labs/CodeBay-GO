@@ -769,6 +769,11 @@ func TestChannelDockAlignmentAndArtifactPreview(tst *testing.T) {
 	if !tt.HasText("@@ -1 +1 @@") || !tt.HasText("+new") || !tt.HasText(t("另存为", "Save as")) {
 		tst.Fatalf("expected patch preview contents; texts=%v", tt.Texts())
 	}
+	tt.Resize(620, 460)
+	tt.Frame()
+	assertDialogControlVisible(tst, tt, t("共享文件预览弹窗", "Shared file preview dialog"), 620, 460)
+	tt.Resize(1280, 820)
+	tt.Frame()
 	if err := tt.Click(t("关闭", "Close")); err != nil {
 		tst.Fatalf("close preview: %v", err)
 	}

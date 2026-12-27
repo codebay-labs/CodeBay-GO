@@ -75,7 +75,6 @@ func (a *App) openEditChannelModalTab(ch channels.Channel, tab int) {
 }
 
 func (a *App) channelSettingsModal(open *ui.Signal[bool], panel ui.Element) {
-	c := ui.Current()
 	st := a.channels
 	p := a.palette
 	closeModal := func() {
@@ -84,18 +83,15 @@ func (a *App) channelSettingsModal(open *ui.Signal[bool], panel ui.Element) {
 		st.chRouteAddOpen = false
 		open.Set(false)
 	}
-	sz := c.Size().Peek()
-	w, h := sz.Width, sz.Height
-	modalW := min(float32(600), max(float32(340), w-40))
-	modalH := min(float32(580), max(float32(360), h-40))
+	modalW := dialogWidth(600, dialogFrame)
 
 	panel.Children(func() {
-		ui.Column().Style(s.Width(modalW), s.Height(modalH), s.Gap(0), s.Background(p.Surface)).Children(func() {
+		ui.Column().Style(s.Width(dialogWidth(600, dialogFrame)), s.Height(dialogHeight(580, dialogFrame)), s.Gap(0), s.Background(p.Surface)).Children(func() {
 			// Header.
 			ui.Row().Style(s.Width(s.Fill), s.Padding(16, 20, 10, 20), s.Gap(12), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 				a.groupAvatarPicker(st, true)
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-					ui.Text(t("编辑群聊设置", "Group settings")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+					ui.Text(t("编辑群聊设置", "Group settings")).Style(panelTitle(p.Ink))
 					channelRegion(a, func() uint64 { return st.revision }, func() {
 						if ch, ok := a.channelSettingsTarget(st); ok {
 							ui.Text("# "+ch.Name).Style(s.FontSize(12), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…"))
@@ -107,7 +103,8 @@ func (a *App) channelSettingsModal(open *ui.Signal[bool], panel ui.Element) {
 
 			// Tab bar.
 			watchUI(func() int { return st.chModalTab }, func(activeTab int) {
-				compact := modalW < 490
+				currentW := modalW()
+				compact := currentW < 490
 				gap := float32(20)
 				if compact {
 					gap = 10
@@ -158,11 +155,11 @@ func (a *App) channelSettingsModal(open *ui.Signal[bool], panel ui.Element) {
 						case 1:
 							a.channelSettingsRoutingTab(st)
 						case 2:
-							a.channelSettingsSharingTab(st, modalW)
+							a.channelSettingsSharingTab(st, currentW)
 						case 3:
 							a.channelSettingsIntegrationsTab(st)
 						default:
-							a.channelSettingsGeneralTab(st, modalW)
+							a.channelSettingsGeneralTab(st, currentW)
 						}
 					})
 				})
@@ -177,13 +174,13 @@ func (a *App) channelSettingsModal(open *ui.Signal[bool], panel ui.Element) {
 					ui.Text(hint).Style(s.FontSize(11), s.TextColor(p.Muted), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…")).Tooltip(hint)
 					if activeTab == 0 {
 						ui.Button(t("取消", "Cancel")).OnClick(closeModal)
-						ui.PrimaryButton(t("保存", "Save")).OnClick(func() {
+						panelPrimaryButton(t("保存", "Save")).OnClick(func() {
 							if a.commitChannelModal() {
 								closeModal()
 							}
 						})
 					} else {
-						ui.PrimaryButton(t("完成", "Done")).OnClick(closeModal)
+						panelPrimaryButton(t("完成", "Done")).OnClick(closeModal)
 					}
 				})
 			})
@@ -205,7 +202,7 @@ func (a *App) channelSettingsGeneralTab(st *channelsState, modalW float32) {
 		})
 		ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(4)).Children(func() {
 			ui.Text(t("群聊名称", "Group name")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
-			ui.TextInput(bindUI(&st.chModalName)).Placeholder(t("例如：客伴开发、主开发群", "e.g. main-dev")).Style(s.Width(s.Fill))
+			ui.TextInput(bindUI(&st.chModalName)).Placeholder(t("例如：后端研发、主开发群", "e.g. main-dev")).Style(s.Width(s.Fill))
 		})
 	})
 	if len(a.projectList) > 0 {
@@ -217,10 +214,10 @@ func (a *App) channelSettingsGeneralTab(st *channelsState, modalW float32) {
 				}
 				seen[pr.Name] = true
 				name := pr.Name
-				chip := ui.ButtonBase().Key("ch-set-proj:"+name).Style(s.Height(20), s.Padding(0, 7), s.Radius(5), s.Background(p.Chip)).Label(name)
+				chip := ui.ButtonBase().Key("ch-set-proj:"+name).Style(s.Height(22), s.Padding(0, 7), s.Radius(5), s.Background(p.Chip)).Label(name)
 				chip.Style(s.Hover(s.Background(p.ChipHover)))
 				chip.Children(func() {
-					ui.Text(name).Style(s.FontSize(10), s.TextColor(p.Muted))
+					ui.Text(name).Style(s.FontSize(11), s.TextColor(p.Muted))
 				})
 				chip.OnClick(func() {
 					st.chModalProject = name
@@ -240,28 +237,11 @@ func (a *App) channelSettingsGeneralTab(st *channelsState, modalW float32) {
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 			ui.Text(t("协作模式", "Collaboration mode")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
-			ui.Row().Style(s.Width(s.Fill), s.Padding(3), s.Radius(8), s.Gap(4), s.Background(p.DrawerWell), s.BorderWidth(1), s.BorderColor(p.Hairline)).Children(func() {
+			panelSegmentGroup(p).Style(s.Width(s.Fill)).Children(func() {
 				for _, mode := range []string{"normal", "once", "direct"} {
 					m := mode
 					active := ch.RelayMode("") == m
-					btn := ui.ButtonBase().Key("ch-set-mode:"+m).Style(s.Height(28), s.Grow(1), s.MinWidth(0), s.Basis(0), s.Radius(6), s.Align(s.Center), s.Justify(s.Center)).Label(channelModeLabel(m))
-					if active {
-						btn.Style(s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Brand))
-					} else {
-						btn.Style(s.Hover(s.Background(p.Hover)))
-					}
-					ink := p.Muted
-					if active {
-						ink = p.Ink
-					}
-					btn.Children(func() {
-						ui.Text(channelModeLabel(m)).Style(s.FontSize(12), s.FontWeight(s.Weight(func() int {
-							if active {
-								return 600
-							}
-							return 400
-						}())), s.TextColor(ink), s.SingleLine(true))
-					})
+					btn := panelChoice(p, channelModeLabel(m), active, regularChoice).Key("ch-set-mode:"+m).Style(s.Grow(1), s.MinWidth(0), s.Basis(0))
 					btn.OnClick(func() {
 						pref.Mode = m
 						a.saveChannelQuickUpdate(ch)
@@ -288,7 +268,7 @@ func (a *App) channelSettingsGeneralTab(st *channelsState, modalW float32) {
 				ui.Text(t("自动接力上限", "Auto-relay limit")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
 				ui.Row().Style(s.Height(30), s.Width(s.Fill), s.Padding(0, 6), s.Radius(7), s.Background(p.DrawerWell), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Align(s.Center)).Children(func() {
 					stepBtn := func(key, glyph, label string, disabled bool, run func()) {
-						btn := ui.ButtonBase().Key(key).Style(s.Width(22), s.Height(22), s.Radius(5), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Hairline)).Label(label).Tooltip(label)
+						btn := ui.ButtonBase().Key(key).Style(s.Width(26), s.Height(26), s.Radius(7), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Hairline)).Label(label).Tooltip(label)
 						if disabled {
 							btn.Style(ui.LiveOpacity(0.4))
 						} else {
@@ -381,7 +361,7 @@ func (a *App) channelSettingsGeneralTab(st *channelsState, modalW float32) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 		ui.Text(t("群聊说明与协作约定（可选）", "Group description & instructions (optional)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
 		ui.TextArea(bindUI(&st.chModalCollab.Instructions)).Placeholder(t("例如：远端负责写代码，本机编译验证；先核实日志，汇报区分事实与推测。", "e.g. Remote edits code, local builds; check logs first and separate facts from hypotheses.")).Style(s.Height(84), s.Width(s.Fill), s.FontSize(12))
-		ui.Text(t("所有成员共用。修改后点击下方「保存」生效。", "Shared by all members. Click Save below to apply.")).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.Width(s.Fill))
+		ui.Text(t("所有成员共用。修改后点击下方「保存」生效。", "Shared by all members. Click Save below to apply.")).Style(s.FontSize(11), s.TextColor(p.Muted), s.Width(s.Fill))
 	})
 
 	watchUI(func() string { return st.chModalErr }, func(errText string) {
@@ -408,11 +388,11 @@ func (a *App) channelSettingsRoutingTab(st *channelsState) {
 		}
 		pref := &ch.Collaboration
 		if pref.Mode == "direct" {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(14), s.Radius(10), s.Gap(10), s.Background(p.DrawerWell), s.BorderWidth(1), s.BorderColor(p.Hairline)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(14), s.Gap(10), panelCardStyle(p)).Children(func() {
 				ui.Text(t("当前为「仅直接响应」模式，任务分派已跳过。", "Task routing is skipped in Direct-only mode.")).Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(p.Ink))
 				ui.Text(t("切换到「自动分工」后，未 @ 成员的消息会按关键词和默认负责人自动分派。", "Switch to Auto mode to route unmentioned messages by keywords and default owners.")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
 				ui.Row().Children(func() {
-					ui.PrimaryButton(t("切换为自动分工", "Switch to Auto")).OnClick(func() {
+					panelPrimaryButton(t("切换为自动分工", "Switch to Auto")).OnClick(func() {
 						pref.Mode = "normal"
 						a.saveChannelQuickUpdate(ch)
 					})
@@ -491,7 +471,7 @@ func (a *App) channelSettingsRoutingTab(st *channelsState) {
 				ui.TextInput(bindUI(&st.chRouteAddName)).Placeholder(t("任务名称，如数据分析", "Task name, e.g. Data analysis")).Style(s.Width(s.Fill)).Label(t("任务名称", "Task name"))
 				ui.TextInput(bindUI(&st.chRouteDescription)).Placeholder(t("描述工作范围（可选）", "Optional description")).Style(s.Width(s.Fill)).Label(t("任务描述", "Task description"))
 				ui.TextInput(bindUI(&st.chRouteKeywords)).Placeholder(t("关键词，用逗号分隔", "Comma-separated keywords")).Style(s.Width(s.Fill)).Label(t("匹配关键词", "Keywords"))
-				ui.Text(t("未点名时按命中关键词数分派，并列或无匹配时交给主理人。", "Without mentions, most keyword matches wins. Ties and misses go to the lead.")).Style(s.FontSize(10.5), s.Width(s.Fill), s.TextColor(p.Muted))
+				ui.Text(t("未点名时按命中关键词数分派，并列或无匹配时交给主理人。", "Without mentions, most keyword matches wins. Ties and misses go to the lead.")).Style(s.FontSize(11), s.Width(s.Fill), s.TextColor(p.Muted))
 				if st.chRouteError != "" {
 					ui.Text(st.chRouteError).Style(s.FontSize(11), s.TextColor(p.Red), s.Width(s.Fill))
 				}
@@ -499,7 +479,7 @@ func (a *App) channelSettingsRoutingTab(st *channelsState) {
 					ui.Button(t("取消", "Cancel")).Style(s.Height(26)).OnClick(func() {
 						st.chRouteAddOpen = false
 					})
-					ui.PrimaryButton(t("保存类型", "Save type")).Style(s.Height(26)).OnClick(func() {
+					panelPrimaryButton(t("保存类型", "Save type")).Style(s.Height(26)).OnClick(func() {
 						commitRoute()
 					})
 				})
@@ -544,10 +524,10 @@ func (a *App) channelSettingsRoutingTab(st *channelsState) {
 							ui.Row().Style(s.Wrap(true), s.Gap(4), s.Align(s.Center)).Tooltip(strings.Join(r.Keywords, ", ")).Children(func() {
 								shown := min(len(r.Keywords), 3)
 								for _, kw := range r.Keywords[:shown] {
-									ui.Text(kw).Style(s.FontSize(10), s.TextColor(p.Muted), s.Padding(1, 6), s.Radius(4), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Hairline), s.SingleLine(true))
+									ui.Text(kw).Style(s.FontSize(11), s.TextColor(p.Muted), s.Padding(1, 6), s.Radius(4), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Hairline), s.SingleLine(true))
 								}
 								if len(r.Keywords) > shown {
-									ui.Textf("+%d", len(r.Keywords)-shown).Style(s.FontSize(10), s.TextColor(p.Faint), s.Padding(1, 5), s.Radius(4), s.Background(p.Surface))
+									ui.Textf("+%d", len(r.Keywords)-shown).Style(s.FontSize(11), s.TextColor(p.Faint), s.Padding(1, 5), s.Radius(4), s.Background(p.Surface))
 								}
 							})
 						} else if strings.TrimSpace(r.Description) != "" {
@@ -632,10 +612,10 @@ func (a *App) channelSettingsSharingTab(st *channelsState, modalW float32) {
 			cols = 1
 		}
 		ui.Box().Style(s.Width(s.Fill), s.Columns(styleRepeatOrSingle(cols)), s.Gap(12)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(12, 14), s.Radius(10), s.Gap(8), s.Background(p.DrawerWell), s.BorderWidth(1), s.BorderColor(p.Hairline)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(12, 14), s.Gap(8), panelCardStyle(p)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 					ui.Text(t("数据共享", "Data sharing")).Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(p.Ink), s.NoShrink(true))
-					ui.Text(t("关闭后下轮重建会话", "New session on restriction")).Style(s.FontSize(10), s.TextColor(p.Muted), s.Grow(1), s.MinWidth(0), s.TextAlign(s.End), s.SingleLine(true), s.Ellipsis("…")).
+					ui.Text(t("关闭后下轮重建会话", "New session on restriction")).Style(s.FontSize(11), s.TextColor(p.Muted), s.Grow(1), s.MinWidth(0), s.TextAlign(s.End), s.SingleLine(true), s.Ellipsis("…")).
 						Tooltip(t("本地记录保留，已发送内容无法撤回。关闭后会在下一轮重新建立成员会话。", "Stored records remain. Delivered content cannot be recalled. Restrictions start a fresh session next turn."))
 				})
 				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(p.Hairline))
@@ -643,10 +623,10 @@ func (a *App) channelSettingsSharingTab(st *channelsState, modalW float32) {
 				toggleRow("workspace", t("共享工作区", "Shared workspace"), &pref.DisableSharedWorkspace)
 				toggleRow("files", t("共享文件", "Shared files"), &pref.DisableSharedFiles)
 			})
-			ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(12, 14), s.Radius(10), s.Gap(8), s.Background(p.DrawerWell), s.BorderWidth(1), s.BorderColor(p.Hairline)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(12, 14), s.Gap(8), panelCardStyle(p)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 					ui.Text(t("协作行为", "Behavior")).Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(p.Ink), s.NoShrink(true))
-					ui.Text(t("实时生效", "Immediate")).Style(s.FontSize(10), s.TextColor(p.Muted), s.Grow(1), s.TextAlign(s.End))
+					ui.Text(t("实时生效", "Immediate")).Style(s.FontSize(11), s.TextColor(p.Muted), s.Grow(1), s.TextAlign(s.End))
 				})
 				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(p.Hairline))
 				toggleRow("dup", t("重复工作检测", "Duplicate detection"), &pref.DisableDuplicateDetect)

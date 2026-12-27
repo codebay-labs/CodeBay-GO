@@ -397,3 +397,19 @@ func TestDaemonRailTracksSSHRecovery(tst *testing.T) {
 		tst.Fatal("disconnected daemon still looks healthy")
 	}
 }
+
+func TestMergeWindowRemoteHostsFiltersDisabledAndIncludesConnected(tst *testing.T) {
+	a := New()
+	a.settingsValues = map[string]any{
+		disabledMachineHostsKey: []any{"cem"},
+	}
+	a.remotes = map[string]*remoteBackend{
+		"vm121": {host: "vm121"},
+	}
+	got := a.mergeWindowRemoteHosts([]daemonRemoteHostStatus{
+		{Host: "cem", Connected: false, Reconnecting: true, Error: "timeout"},
+	})
+	if len(got) != 1 || got[0].Host != "vm121" || !got[0].Connected {
+		tst.Fatalf("expected only connected vm121, got %+v", got)
+	}
+}

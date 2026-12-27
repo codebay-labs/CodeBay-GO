@@ -289,28 +289,29 @@ func (a *App) remotePasswordModalView() {
 		a.pwModalAsked[host] = true
 		a.pwModalHost = host
 	}
-	open := a.pwModalHost == host
+	open := ui.NewSignal(true)
 	p := a.palette
-	modalUI(&open, func() {
-		ui.Column().Style(s.Width(380), s.Gap(10)).Children(func() {
-			ui.Text(t("SSH 密码", "SSH password")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
-			ui.Text(host).Style(s.FontSize(11), s.TextColor(p.Muted), s.Ellipsis("…"))
+	panelDialog(open, func(panel ui.Element) {
+		panelForm(380).Children(func() {
+			ui.Text(t("SSH 密码", "SSH password")).Style(panelTitle(p.Ink))
+			ui.Text(host).Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.Ellipsis("…"))
 			password := bindUI(a.remotePasswordDraft(host))
-			input := ui.TextInput(password).Password(true)
+			input := ui.TextInput(password).Placeholder(t("输入 SSH 密码", "Enter SSH password"))
+			input.Password(true)
 			input.AutoFocus()
 			input.Style(s.Width(s.Fill))
 
 			ui.Text(t("服务器只接受密码登录。密码存入系统钥匙串，下次自动使用。", "The server only accepts password login. The password is kept in the system keychain and reused next time.")).
-				Style(s.FontSize(10.5), s.TextColor(p.Faint))
-			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				Style(s.FontSize(metaFont), s.TextColor(p.Faint))
+			panelActions().Children(func() {
 				ui.Button(t("取消", "Cancel")).OnClick(func() {
-					a.pwModalHost = ""
+					open.Set(false)
 				})
 
-				connect := ui.PrimaryButton(t("连接", "Connect")).Disabled(func() bool { return password.Get() == "" })
+				connect := panelPrimaryButton(t("连接", "Connect")).Disabled(func() bool { return password.Get() == "" })
 				submit := func() {
 					if pw := password.Get(); pw != "" {
-						a.pwModalHost = ""
+						open.Set(false)
 						a.submitRemotePassword(host, pw)
 					}
 				}
@@ -319,7 +320,9 @@ func (a *App) remotePasswordModalView() {
 			})
 		})
 	})
-	if !open {
-		a.pwModalHost = ""
-	}
+	ui.Watch(open.Get, func(shown, _ bool) {
+		if !shown && a.pwModalHost == host {
+			a.pwModalHost = ""
+		}
+	})
 }

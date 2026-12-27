@@ -225,12 +225,12 @@ func (a *App) inlineEditDialogView() {
 	p := a.palette
 	font := a.editorFont()
 	modalUI(&ie.open, func() {
-		ui.Column().Style(style.Width(560), style.Gap(10)).Children(func() {
+		panelForm(560).Children(func() {
 			ui.Row().Style(style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
-				ui.Text(t("AI 行内编辑", "AI Inline Edit")).Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(p.Ink))
+				ui.Text(t("AI 行内编辑", "AI Inline Edit")).Style(panelTitle(p.Ink))
 				ui.Text("⌘I").Style(style.Font(font.Family), style.FontSize(11), style.TextColor(p.Faint))
 			})
-			ui.TextInput(bindUI(&ie.prompt)).
+			promptInput := ui.TextInput(bindUI(&ie.prompt)).
 				Placeholder(t("描述想做的修改，回车生成预览…", "Describe the change, press Enter to preview…")).
 				OnSubmit(func() {
 					if ie.hasDiff {
@@ -239,6 +239,13 @@ func (a *App) inlineEditDialogView() {
 						a.submitInlineEdit()
 					}
 				}).AutoFocus().Style(style.Width(style.Fill))
+			promptInput.OnChange(func() {
+				if ie.hasDiff {
+					ie.hasDiff = false
+					ie.result = ""
+					ie.err = ""
+				}
+			})
 
 			if ie.err != "" {
 				ui.Text(ie.err).Style(style.FontSize(11), style.TextColor(p.Red), style.MaxLines(3))
@@ -247,7 +254,7 @@ func (a *App) inlineEditDialogView() {
 			if ie.hasDiff {
 				ui.Column().Style(
 					style.Width(style.Fill),
-					style.MaxHeight(260),
+					style.MaxHeight(dialogHeight(260, dialogInsets+154)),
 					style.Padding(8, 10),
 					style.Background(p.Surface),
 					style.BorderWidth(1),
@@ -264,7 +271,7 @@ func (a *App) inlineEditDialogView() {
 				})
 			}
 
-			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Align(style.Center)).Children(func() {
+			panelActions().Children(func() {
 				if ie.busy {
 					ui.Text(t("正在生成修改…", "Generating edit…")).Style(style.FontSize(11.5), style.TextColor(p.Muted))
 					ui.Button(t("取消", "Cancel")).OnClick(a.closeInlineEdit)
@@ -273,9 +280,9 @@ func (a *App) inlineEditDialogView() {
 				ui.Button(t("放弃", "Discard")).OnClick(a.closeInlineEdit)
 				if ie.hasDiff {
 					ui.Button(t("重新生成", "Regenerate")).OnClick(a.submitInlineEdit)
-					ui.PrimaryButton(t("应用修改", "Apply")).OnClick(a.applyInlineEdit)
+					panelPrimaryButton(t("应用修改", "Apply")).OnClick(a.applyInlineEdit)
 				} else {
-					ui.PrimaryButton(t("生成预览", "Preview")).OnClick(a.submitInlineEdit)
+					panelPrimaryButton(t("生成预览", "Preview")).OnClick(a.submitInlineEdit)
 				}
 			})
 		})

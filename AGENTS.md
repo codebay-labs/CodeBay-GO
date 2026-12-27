@@ -5,6 +5,12 @@
 - 回复、提交信息、文档：中文。
 - 代码注释：英文；界面文案走 `t("中文", "English")`。
 
+## 文案与示例脱敏（硬性）
+
+- 界面文案、Placeholder、提示说明、示例、代码注释、文档与渲染夹具中，严禁出现个人本地路径（如 `/Users/<用户名>`）、公司名、业务项目名或内部代号、私有主机名。
+- 所有示例统一使用通用中性占位名（如 `backend/api`、`frontend/web`、`my-app`、`dev-server`）。
+- 修改文案或新增示例时注意扫描非测试源码确认无泄漏。
+
 ## 编译（硬性）
 
 - **每次改动之后都要把 app 编译好**：执行 `make build`，确认 `build/<os>-<arch>/` 里的包是最新的。
@@ -29,9 +35,16 @@
 - 同一时刻只允许一个 render 实例：Makefile 已加 `/tmp/codebay-render.lock` 锁，第二个实例直接退出；不得绕锁、不得后台并发、失败一次就停、不自动重试。
 - 跑任何 render 前先看内存余量：OrbStack、DataGrip 等大内存常驻在跑时最容易把 24GB 顶满。
 
-## CI 高发错误（2026-12-18 复盘）
+## 故障复盘（Postmortem，强制）
 
-- **主内容卡片背景单一真相源（见复盘 013）**：非编码页面（私聊、群聊、项目、Git 等）以群聊为基准分左右两区：①左侧列表=`p.Drawer`、②右侧主内容=群聊消息区 `workspaceContentGround(p)`（亮 `mixColor(Canvas,Surface,.42)` / 暗 `Canvas`）；②内 header/正文/分栏/右侧 dock 同属 `workspace-card-surface` 整体透明继承，仅由 `a.workspaceCardGround()` 在卡片根部响应式绘制。设置窗口导航用 ①（`SettingsSide=p.Drawer`）、内容根用 ②（`SettingsGround=workspaceContentGround(p)`）。编码工作区（`Code`/`Agent`）整体保留原样（终端/山水背景、编辑器、终端等不改不套群聊配色）。严禁子页面/分栏/dock 各自硬编码 `Background(p.SideFill)` / `Background(p.Drawer)` / `Background(p.Surface)` / `Background(p.Canvas)` 作为整页/整栏底色（局部卡片、气泡、输入框等小组件除外）。
+- **改前必查**：修改 `internal/app`、`internal/channels`、`internal/acpservice`、`internal/remotessh`、`cmd/render` 等核心模块前，必须先查阅 [docs/postmortem/INDEX.md](docs/postmortem/INDEX.md) 并阅读对应领域的复盘文档，避免重复引入历史事故。
+- **修后必写**：凡修复 P0/P1 竞态、状态丢失、崩溃或 CI 随机失败（flake），提交前必须按 [docs/postmortem/TEMPLATE.md](docs/postmortem/TEMPLATE.md) 新增或更新复盘文档并登记到 `INDEX.md`。
+- **禁止重复造组件或功能（见复盘 `011`）**：新增 UI 入口、弹窗、表单或业务流程前，必须先检索仓库里是否已有同类实现；优先通过模式/配置参数扩展复用单一实现，避免同一能力出现两套 UI 或两套状态路径。
+
+## CI 高发错误（详见 `docs/postmortem/INDEX.md`）
+
+- **主内容卡片背景单一真相源（见复盘 013）**：非编码页面（私聊、群聊、项目、Git、档案、定时任务等）以群聊为基准分左右两区：①左侧列表=`p.Drawer`、②右侧主内容=群聊消息区 `workspaceContentGround(p)`（亮 `mixColor(Canvas,Surface,.42)` / 暗 `Canvas`）；②内 header/正文/分栏/右侧 dock/footer 同属 `workspace-card-surface` 整体透明继承，仅由 `a.workspaceCardGround()` 在卡片根部响应式绘制。设置窗口导航用 ①（`SettingsSide=p.Drawer`）、内容根用 ②（`SettingsGround=workspaceContentGround(p)`）。编码工作区（`Code`/`Agent`）整体保留原样（终端/山水背景、编辑器、终端等不改不套群聊配色）。严禁子页面/分栏/dock/footer 各自硬编码 `Background(p.SideFill)` / `Background(p.Drawer)` / `Background(p.Surface)` / `Background(p.Canvas)` 作为整页/整栏底色（局部卡片、气泡、输入框等小组件除外）。
+- **所有响应式子树内的 ScrollView 必须绑定持久化 ScrollState（见复盘 012）**：凡位于 `watchModel` / `watchUI` / `Dynamic` 内的 `ui.ScrollView()`，必须通过 `.TrackScroll(a.scrollState("<稳定key>"))` 绑定持久化 `*ui.ScrollState`（共享封装 `panelDialogList` / `panelFormScroll` 已强制要求传入 `*ui.ScrollState`）；严禁在视图构建里裸建无状态 `ui.ScrollView()` 或传递零值 `ui.ScrollState{}`。
 - **mygo beta.14 的 UI/reactive Context 栈是全局的，不能跨 goroutine 写 UI**：后台回调（频道 hub、SSH/LSP/补全、文件监听等）禁止直接修改视图状态、写 `ui.Signal` 或调用 `ui.OnFrame`/`ui.AfterFrame`/`ui.Current`；统一走 `a.post(func(){...})` 回到 UI 线程（窗口模式走 `win.Update`，headless Tester 走 `modelContext.Post`）。有 UI 上下文（窗口或 Tester）时测试里的桩回调同样必须走 `state.post`，否则会随机出现 `ui.OnFrame called outside a window`、`slice bounds out of range` 或输入/点击丢事件；无 UI 的纯逻辑测试不要在桩回调里再嵌套 post（`a.post` 的同步路径已持有 `stateMu`）。
 - **视图只构建一次**：beta.14 下普通字段、`if`/`for` 在挂载时只求值一次；交互状态必须绑定 signal / `watchUI` / `refreshModel`，并在真实事件入口加测试。只改普通字段后 `tt.Frame()` 不会自动刷新，测试直接挂子视图时尤其容易漏掉响应式包装。
 - **测试要适应当前 Tester 语义并保持独立**：窗口内弹层/菜单用 `Tester.Click` 点窗口内元素，不要用只读系统菜单的 `ChooseMenuItem`；`Tester.CloseMenu` 只清系统原生菜单，窗口内绘制的菜单必须用 `Escape` 关闭并断言已消失；`ClickAt` 默认单次点击，双击用整手势的 `ClickCount(p, 2)`，不要 `PressButton`/`ReleaseButton` 分帧；动画用 `Advance(duration)` 等结束，不要只数 `Frame()`；`View` 构建函数里不要调用剪贴板等主线程阻塞 API。测试结束不要留下仍会写 UI 状态的后台 goroutine；不要只靠固定次数的 `tt.Frame()` 等异步回调，也不要依赖本机已装的 LSP、SSH、剪贴板或平台路径。

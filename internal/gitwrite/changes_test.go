@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -266,5 +267,99 @@ func TestDiscardNeedsACommitAndAPath(t *testing.T) {
 	committed := newRepo(t)
 	if _, err := writer.PlanDiscard(context.Background(), committed.root, nil); !errors.Is(err, ErrNoPaths) {
 		t.Errorf("err = %v, want ErrNoPaths", err)
+	}
+}
+
+func TestCleanUntrackedDeletesFilesAndDirs(t *testing.T) {
+	writer := newWriter(t)
+	repo := newRepo(t)
+	repo.write("scratch.txt", "temp\n")
+	repo.write("docs/new-note.md", "draft\n")
+	repo.write("keep.txt", "modified tracked\n")
+
+	plan, err := writer.PlanCleanUntracked(context.Background(), repo.root, []string{"scratch.txt", "docs/"})
+	if err != nil {
+		t.Fatalf("PlanCleanUntracked failed: %v", err)
+	}
+	if plan.Action != ActionClean || len(plan.Commands) != 1 {
+		t.Fatalf("unexpected plan: %+v", plan)
+	}
+	if _, err := writer.Apply(context.Background(), plan.Token); err != nil {
+		t.Fatalf("Apply failed: %v", err)
+	}
+	if repo.exists("scratch.txt") {
+		t.Error("scratch.txt should be deleted")
+	}
+	if repo.exists("docs/new-note.md") {
+		t.Error("docs/new-note.md should be deleted")
+	}
+	if got := repo.read("keep.txt"); got != "modified tracked\n" {
+		t.Errorf("tracked keep.txt should be untouched, got %q", got)
+	}
+}
+
+func TestCleanUntrackedRefusesTrackedAndConflicted(t *testing.T) {
+	writer := newWriter(t)
+	repo := newRepo(t)
+	repo.write("keep.txt", "edited\n")
+	if _, err := writer.PlanCleanUntracked(context.Background(), repo.root, []string{"keep.txt"}); !errors.Is(err, ErrInvalidPath) {
+		t.Errorf("tracked path err = %v, want ErrInvalidPath", err)
+	}
+
+	conflict := newRepo(t)
+	conflict.git("checkout", "-q", "-b", "side")
+	conflict.write("keep.txt", "side\n")
+	conflict.git("commit", "-qam", "side")
+	conflict.git("checkout", "-q", "main")
+	conflict.write("keep.txt", "main\n")
+	conflict.git("commit", "-qam", "main")
+	if _, err := conflict.gitErr("merge", "side"); err == nil {
+		t.Fatal("the merge should have conflicted")
+	}
+	if _, err := writer.PlanCleanUntracked(context.Background(), conflict.root, []string{"keep.txt"}); !errors.Is(err, ErrConflicted) {
+		t.Errorf("conflicted path err = %v, want ErrConflicted", err)
+	}
+}
+
+func TestCleanUntrackedWorksWithoutHead(t *testing.T) {
+	writer := newWriter(t)
+	repo := newEmptyRepo(t)
+	repo.write("first.txt", "one\n")
+	plan, err := writer.PlanCleanUntracked(context.Background(), repo.root, []string{"first.txt"})
+	if err != nil {
+		t.Fatalf("PlanCleanUntracked without HEAD failed: %v", err)
+	}
+	if _, err := writer.Apply(context.Background(), plan.Token); err != nil {
+		t.Fatalf("Apply failed: %v", err)
+	}
+	if repo.exists("first.txt") {
+		t.Error("first.txt should be deleted")
+	}
+}
+
+func TestCleanUntrackedDeletesNestedGitRepo(t *testing.T) {
+	writer := newWriter(t)
+	repo := newRepo(t)
+	sub := repo.root + "/chatbot-client"
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	subCmd := exec.Command("git", "-C", sub, "init", "-q")
+	if out, err := subCmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init nested: %v %s", err, out)
+	}
+	if err := os.WriteFile(sub+"/README.md", []byte("nested\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := writer.PlanCleanUntracked(context.Background(), repo.root, []string{"chatbot-client/"})
+	if err != nil {
+		t.Fatalf("PlanCleanUntracked nested repo failed: %v", err)
+	}
+	if _, err := writer.Apply(context.Background(), plan.Token); err != nil {
+		t.Fatalf("Apply nested repo failed: %v", err)
+	}
+	if repo.exists("chatbot-client") {
+		t.Fatal("nested untracked git repository should be deleted with -ffd")
 	}
 }

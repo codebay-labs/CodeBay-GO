@@ -406,18 +406,19 @@ func (a *App) wbHunkActions(bar ui.Element, actions *editor.DiffHunkActions) {
 	if info == nil {
 		return
 	}
+	p := a.palette
 	label := t("暂存此块", "Stage Hunk")
 	if info.change.Area == gitread.Staged {
 		label = t("取消暂存此块", "Unstage Hunk")
 	}
 	bar.Style(s.Direction(s.Horizontal), s.Gap(4), s.Align(s.Center))
 	bar.Children(func() {
-		button := ui.Button(label).Style(s.FontSize(10), s.Height(20)).Disabled(a.diffBusy)
+		button := ui.Button(label).Style(s.FontSize(metaFont), s.Height(panelCompactHeight), s.Radius(panelControlRadius)).Disabled(a.diffBusy)
 		button.OnClick(func() {
 			a.stageDiffHunk(actions.Index)
 		})
 		if info.change.Area == gitread.Unstaged {
-			revBtn := ui.Button(t("撤销此块", "Revert Hunk")).Style(s.FontSize(10), s.Height(20)).Disabled(a.diffBusy)
+			revBtn := ui.Button(t("撤销此块", "Revert Hunk")).Style(s.FontSize(metaFont), s.Height(panelCompactHeight), panelDangerStyle(p)).Disabled(a.diffBusy)
 			revBtn.OnClick(func() {
 				a.revertDiffHunk(actions.Index)
 			})
@@ -705,18 +706,18 @@ func (a *App) diffViewBody(previewMode bool) {
 				})
 				if a.diffStage != nil {
 					a.chromeButton("code", toolButtonSize, t("跳转源文件", "Jump to source"), false, func() {
-						a.openPreviewAt(a.diffStage.project.ID, a.diffStage.change.Path, 0)
+						a.openPreviewAt(a.diffStage.project.ID, a.projectRelPath(a.diffStage.project, a.diffStage.change.Path), 0)
 					})
 				}
 				notes := diffNotesFor(a.diffTitle)
 				a.toggleButton("note", t("批注", "Notes"), diffNotesShown, func() { diffNotesShown = !diffNotesShown })
 				if len(notes) > 0 {
 					ui.Textf("%d", len(notes)).Style(s.FontSize(metaFont), s.TextColor(p.Faint))
-					sendNotes := ui.ButtonBase().Style(s.Height(toolButtonSize), s.Padding(0, 8), s.Radius(6), s.Background(p.Brand)).Label(t("发给 Agent", "Send to Agent")).
+					sendNotes := ui.ButtonBase().Style(s.Height(toolButtonSize), s.Padding(0, 8), panelPrimaryStyle(p)).Label(t("发给 Agent", "Send to Agent")).
 						Tooltip(t("将批注打包发送给当前 ACP 会话修改", "Send review notes to the active ACP session"))
 					sendNotes.Children(func() {
 						ui.Textf(t("发给 Agent (%d)", "Send (%d)"), len(notes)).
-							Style(s.FontSize(10.5), s.FontWeight(500), s.TextColor(s.RGB(255, 255, 255)))
+							Style(s.FontSize(actionFont), s.FontWeight(500), s.TextColor(p.primaryInk()))
 					})
 					sendNotes.OnClick(func() {
 						projectID := a.activeProject
@@ -752,8 +753,8 @@ func (a *App) diffViewBody(previewMode bool) {
 		})
 		ui.Box().Style(s.Height(1), s.Background(p.Separator))
 		if a.diffNotice != "" {
-			ui.Row().Style(s.Height(22), s.Padding(0, 10), s.Align(s.Center), s.Background(p.Raised)).Children(func() {
-				ui.Text(a.diffNotice).Style(s.FontSize(10), s.TextColor(p.Amber), s.MaxLines(1), s.Ellipsis("…"))
+			ui.Row().Style(s.Height(panelToolHeight), s.Padding(0, 10), s.Align(s.Center), s.Background(p.Raised)).Children(func() {
+				ui.Text(a.diffNotice).Style(s.FontSize(metaFont), s.TextColor(p.Amber), s.MaxLines(1), s.Ellipsis("…"))
 			})
 		}
 		switch {
@@ -787,7 +788,7 @@ func hexaAlpha(c s.Color, alpha float32) s.Color {
 // diffToggle is one option in the viewer's header: a chip when it is on.
 func (a *App) diffToggle(label string, on bool, run func()) {
 	p := a.palette
-	button := ui.Button(label).Style(s.FontSize(11), s.Padding(2, 6))
+	button := ui.Button(label).Style(s.FontSize(actionFont), s.Height(panelToolHeight), s.Radius(panelControlRadius), s.Padding(0, 8))
 	if on {
 		button.Style(s.Background(p.Chip))
 	}
@@ -1004,10 +1005,10 @@ func (a *App) diffNoteCard(annotation editor.DiffAnnotation) {
 		return
 	}
 	ui.Row().Style(s.Width(s.Fill), s.Padding(4, 6)).Children(func() {
-		ui.Row().Style(s.Grow(1), s.Padding(6, 8), s.Gap(8), s.Radius(6), s.Align(s.Center), s.Background(p.Raised), s.BorderWidth(1), s.BorderColor(p.Hairline)).Children(func() {
+		ui.Row().Style(s.Grow(1), s.Padding(8, 12), s.Gap(8), s.Radius(panelRowRadius), s.Align(s.Center), s.Background(p.Raised), s.BorderWidth(1), s.BorderColor(p.Hairline)).Children(func() {
 			ui.Box().Style(s.Width(2.5), s.Height(16), s.Radius(1.5), s.Background(p.Brand), s.NoShrink(true))
-			ui.Text(key.text).Style(s.FontSize(11), s.TextColor(p.Ink), s.Grow(1), s.MaxLines(3), s.Ellipsis("…"))
-			a.chromeButton("x", 18, t("删除批注", "Delete note"), false, func() {
+			ui.Text(key.text).Style(s.FontSize(listItemFont), s.TextColor(p.Ink), s.Grow(1), s.MaxLines(3), s.Ellipsis("…"))
+			a.chromeButton("x", panelCompactHeight, t("删除批注", "Delete note"), false, func() {
 				if err := diffNoteDelete(a.diffTitle, key.index); err != nil {
 					a.err = err.Error()
 				}
@@ -1050,22 +1051,22 @@ func (a *App) saveDiffNote() {
 func (a *App) diffNoteDialog() {
 	p := a.palette
 	modalUI(&diffNoteEditor.open, func() {
-		ui.Column().Style(s.Width(480), s.Gap(10)).Children(func() {
-			ui.Text(t("添加批注", "Add note")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+		panelForm(480).Children(func() {
+			ui.Text(t("添加批注", "Add note")).Style(panelTitle(p.Ink))
 			ui.Textf(t("%s 第 %d 行", "%s line %d"), diffNoteEditor.path, diffNoteEditor.line+1).
-				Style(s.FontSize(10), s.TextColor(p.Faint), s.MaxLines(1), s.Ellipsis("…"))
+				Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.MaxLines(1), s.Ellipsis("…"))
 			draft := bindUI(&diffNoteEditor.draft)
-			ui.TextArea(draft).Style(s.FontSize(12), s.Height(90), s.Width(s.Fill)).AutoFocus()
+			ui.TextArea(draft).Placeholder(t("写下这条代码的说明…", "Write a note for this line…")).Style(s.FontSize(12), s.Height(90), s.Width(s.Fill)).AutoFocus()
 			watchUI(func() string { return diffNoteEditor.err }, func(err string) {
 				if err != "" {
 					ui.Text(err).Style(s.FontSize(11), s.TextColor(p.Red), s.MaxLines(2))
 				}
 			})
-			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+			panelActions().Children(func() {
 				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					diffNoteEditor.open = false
 				})
-				ui.PrimaryButton(t("保存", "Save")).Disabled(func() bool { return strings.TrimSpace(draft.Get()) == "" }).OnClick(func() {
+				panelPrimaryButton(t("保存", "Save")).Disabled(func() bool { return strings.TrimSpace(draft.Get()) == "" }).OnClick(func() {
 					a.saveDiffNote()
 				})
 			})

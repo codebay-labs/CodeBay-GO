@@ -12,7 +12,32 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
+	"github.com/codebay-labs/codebay-go/internal/cron"
+	"github.com/codebay-labs/codebay-go/internal/launch"
 )
+
+// CronManager exposes daemon-backed scheduled tasks scoped to channels.
+type CronManager interface {
+	ListJobs() []cron.Job
+	SaveJob(cron.Job) (cron.Job, error)
+	DeleteJob(id string) error
+	ToggleJob(id string, enabled bool) (cron.Job, error)
+	RunNow(ctx context.Context, id string) (cron.RunRecord, error)
+	ListRuns(jobID string, limit int) []cron.RunRecord
+}
+
+// SetCronManager attaches the daemon cron scheduler to Hub for MCP tools.
+func (h *Hub) SetCronManager(m CronManager) {
+	h.mu.Lock()
+	h.cron = m
+	h.mu.Unlock()
+}
+
+func (h *Hub) getCronManager() CronManager {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.cron
+}
 
 type sharedEvent struct {
 	Cursor, ID, ReplyTo          int64
@@ -243,8 +268,47 @@ func (h *Hub) channelTool(remote string, t channelmcp.Ticket, c channelmcp.Call)
 				"shared_workspace": ch.Collaboration.SharedWorkspaceEnabled(),
 				"shared_files":     ch.Collaboration.SharedFilesEnabled(),
 				"relay":            relay,
+				"cron":             h.getCronManager() != nil,
 			})
 		}
+	}
+	if c.Name == "cron_manage" {
+		if top.Status == TopicResolved {
+			return zero, errors.New("topic resolved")
+		}
+		if !h.isActiveMCPTurn(t) {
+			return zero, errors.New("expired or inactive turn")
+		}
+		return h.handleCronManage(ch, top, c.Args)
+	}
+	if c.Name == "member_manage" {
+		switch strings.TrimSpace(c.Args.Action) {
+		case "get", "profiles":
+			return h.handleMemberManage(ch, top, m, c.Args)
+		default:
+			if top.Status == TopicResolved {
+				return zero, errors.New("topic resolved")
+			}
+			if !h.isActiveMCPTurn(t) {
+				return zero, errors.New("expired or inactive turn")
+			}
+			return h.handleMemberManage(ch, top, m, c.Args)
+		}
+	}
+	if c.Name == "topic_manage" {
+		if strings.TrimSpace(c.Args.Action) == "list" {
+			return h.handleTopicManage(ch, top, m, t, c.Args)
+		}
+		if ch.IsDM() {
+			return zero, errors.New("topic management is only available in group channels")
+		}
+		if top.Status == TopicResolved {
+			return zero, errors.New("topic resolved")
+		}
+		if !h.isActiveMCPTurn(t) {
+			return zero, errors.New("expired or inactive turn")
+		}
+		return h.handleTopicManage(ch, top, m, t, c.Args)
 	}
 	// Translate validated public operations into journal actions.
 	deferTurnEnd := false
@@ -439,6 +503,963 @@ func (h *Hub) channelTool(remote string, t channelmcp.Ticket, c channelmcp.Call)
 
 var noteKinds = map[string]string{"task_request_decision": "待决", "task_block": "阻塞"}
 
+func (h *Hub) isActiveMCPTurn(t channelmcp.Ticket) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	live := h.live[t.ID]
+	return t.Turn > 0 && live != nil && t.Attempt != "" && live.attempt == t.Attempt && !live.finishing && live.activeMsgID == t.Turn && live.state == MemberRunning && !live.interrupting
+}
+
+func validMemberAgentKind(kind string) error {
+	kind = strings.TrimSpace(kind)
+	if kind == "" {
+		return errors.New("agent_kind is required")
+	}
+	if _, err := launch.Builtin(launch.Kind(kind)); err != nil {
+		return fmt.Errorf("invalid agent_kind %q", kind)
+	}
+	return nil
+}
+
+func memberSnapshot(m Member) map[string]any {
+	skills := m.Skills
+	if skills == nil {
+		skills = []string{}
+	}
+	discovered := m.DiscoveredSkills
+	if discovered == nil {
+		discovered = []string{}
+	}
+	return map[string]any{
+		"id":                m.ID,
+		"channel_id":        m.ChannelID,
+		"handle":            m.Handle,
+		"display_name":      m.DisplayName,
+		"agent_kind":        m.AgentKind,
+		"model":             m.Model,
+		"thought_level":     m.ThoughtLevel,
+		"permission_mode":   m.PermissionMode,
+		"auto_approve":      m.AutoApprove,
+		"member_kind":       string(NormalizeMemberKind(m.Kind)),
+		"role_kind":         string(NormalizeRoleKind(m.RoleKind)),
+		"remote":            m.Remote,
+		"work_dir":          m.WorkDir,
+		"role":              m.Role,
+		"persona":           m.Persona,
+		"skill_mode":        string(m.EffectiveSkillMode()),
+		"skills":            skills,
+		"discovered_skills": discovered,
+		"profile_id":        m.ProfileID,
+		"enabled":           m.Enabled,
+		"compact_percent":   m.CompactPercent,
+		"config_version":    m.ConfigVersion,
+	}
+}
+
+func profileSnapshot(p MemberProfile) map[string]any {
+	skills := p.Skills
+	if skills == nil {
+		skills = []string{}
+	}
+	return map[string]any{
+		"id":              p.ID,
+		"handle":          p.Handle,
+		"name":            p.Name,
+		"agent_kind":      p.AgentKind,
+		"model":           p.Model,
+		"thought_level":   p.ThoughtLevel,
+		"permission_mode": p.PermissionMode,
+		"auto_approve":    p.AutoApprove,
+		"member_kind":     string(NormalizeMemberKind(p.Kind)),
+		"role_kind":       string(NormalizeRoleKind(p.RoleKind)),
+		"remote":          p.Remote,
+		"work_dir":        p.WorkDir,
+		"role":            p.Role,
+		"persona":         p.Persona,
+		"skill_mode":      string(p.SkillMode),
+		"skills":          skills,
+		"compact_percent": p.CompactPercent,
+	}
+}
+
+func resolveMemberInChannel(ch Channel, memberID, target string) (Member, bool) {
+	if id := strings.TrimSpace(memberID); id != "" {
+		if m, ok := ch.MemberByID(id); ok {
+			return m, true
+		}
+	}
+	if t := strings.TrimSpace(target); t != "" {
+		if m, ok := ch.MemberByHandle(t); ok {
+			return m, true
+		}
+	}
+	return Member{}, false
+}
+
+func (h *Hub) handleMemberManage(ch Channel, top Topic, caller Member, a channelmcp.Args) (channelmcp.Result, error) {
+	var zero channelmcp.Result
+	action := strings.TrimSpace(a.Action)
+	switch action {
+	case "get":
+		ch = h.withSkills(ch)
+		found, ok := resolveMemberInChannel(ch, a.MemberID, a.Target)
+		if !ok {
+			return zero, ErrNotFound
+		}
+		return jsonResult(map[string]any{"member": memberSnapshot(found)})
+
+	case "profiles":
+		list, err := h.store.ListMemberProfiles()
+		if err != nil {
+			return zero, err
+		}
+		needle := strings.ToLower(strings.TrimSpace(a.Text))
+		out := []map[string]any{}
+		for _, p := range list {
+			if needle != "" {
+				haystack := strings.ToLower(strings.Join([]string{p.Name, p.Handle, p.Role, p.AgentKind}, "\n"))
+				if !strings.Contains(haystack, needle) {
+					continue
+				}
+			}
+			out = append(out, profileSnapshot(p))
+		}
+		return jsonResult(map[string]any{"profiles": out})
+
+	case "create":
+		if ch.IsDM() {
+			return zero, errors.New("cannot add members to a direct message channel")
+		}
+		m := Member{ChannelID: ch.ID, Enabled: true}
+		var prof MemberProfile
+		hasProfile := false
+		if pid := strings.TrimSpace(a.ProfileID); pid != "" {
+			loaded, err := h.store.GetMemberProfile(pid)
+			if err != nil {
+				return zero, err
+			}
+			prof, hasProfile = loaded, true
+			m.Handle = prof.Handle
+			m.DisplayName = prof.Name
+			m.Avatar = prof.Avatar
+			m.AgentKind = prof.AgentKind
+			m.Model = prof.Model
+			m.ThoughtLevel = prof.ThoughtLevel
+			m.Kind = prof.Kind
+			m.RoleKind = prof.RoleKind
+			m.Remote = prof.Remote
+			m.WorkDir = prof.WorkDir
+			m.Role = prof.Role
+			m.Persona = prof.Persona
+			m.SkillMode = prof.SkillMode
+			m.Skills = append([]string(nil), prof.Skills...)
+			m.CompactPercent = prof.CompactPercent
+			m.BillionContext = prof.BillionContext
+			m.ProfileID = prof.ID
+			// Never inherit AutoApprove or PermissionMode from a profile.
+		}
+		if v := strings.TrimSpace(a.Handle); v != "" {
+			m.Handle = NormalizeHandle(v)
+		}
+		if a.Model != nil {
+			m.Model = strings.TrimSpace(*a.Model)
+		}
+		if a.ThoughtLevel != nil {
+			m.ThoughtLevel = strings.TrimSpace(*a.ThoughtLevel)
+		}
+		if v := strings.TrimSpace(a.AgentKind); v != "" {
+			m.AgentKind = v
+		}
+		if v := strings.TrimSpace(a.MemberKind); v != "" {
+			m.Kind = MemberKind(v)
+		}
+		if a.RoleKind != nil {
+			m.RoleKind = RoleKind(strings.TrimSpace(*a.RoleKind))
+		}
+		if a.Remote != nil {
+			m.Remote = strings.TrimSpace(*a.Remote)
+		}
+		if v := strings.TrimSpace(a.WorkDir); v != "" {
+			m.WorkDir = v
+		}
+		if a.Role != nil {
+			m.Role = strings.TrimSpace(*a.Role)
+		}
+		if a.Persona != nil {
+			m.Persona = *a.Persona
+		}
+		if v := strings.TrimSpace(a.SkillMode); v != "" {
+			m.SkillMode = SkillMode(v)
+		}
+		if a.Skills != nil {
+			m.Skills = CleanSkills(*a.Skills)
+		}
+		if a.CompactPercent != nil {
+			m.CompactPercent = *a.CompactPercent
+		}
+		if strings.TrimSpace(m.AgentKind) == "" {
+			m.AgentKind = caller.AgentKind
+		}
+		if strings.TrimSpace(m.Remote) == "" {
+			m.Remote = caller.Remote
+		}
+		if strings.TrimSpace(m.WorkDir) == "" {
+			m.WorkDir = caller.WorkDir
+		}
+		if m.Handle == "" && hasProfile {
+			m.Handle = NormalizeHandle(prof.Name)
+		}
+		if v := strings.TrimSpace(a.DisplayName); v != "" {
+			m.DisplayName = v
+		} else if v := strings.TrimSpace(a.Name); v != "" {
+			m.DisplayName = v
+		}
+		if m.DisplayName == "" {
+			m.DisplayName = m.Handle
+		}
+		if a.Enabled != nil {
+			m.Enabled = *a.Enabled
+		}
+		if err := validMemberAgentKind(m.AgentKind); err != nil {
+			return zero, err
+		}
+		if hasProfile {
+			m.ProfileOverrides = ComputeProfileOverrides(m, prof)
+		}
+		created, err := h.store.AddMember(m)
+		if err != nil {
+			return zero, err
+		}
+		h.emitEvent(ChangeEvent{Kind: ChangeMeta, ChannelID: ch.ID, TopicID: top.ID})
+		return jsonResult(map[string]any{"member": memberSnapshot(created)})
+
+	case "update":
+		found, ok := resolveMemberInChannel(ch, a.MemberID, a.Target)
+		if !ok {
+			return zero, ErrNotFound
+		}
+		target, err := h.store.GetMember(found.ID)
+		if err != nil {
+			return zero, err
+		}
+		if target.ID == caller.ID {
+			if a.Enabled != nil && !*a.Enabled {
+				return zero, errors.New("cannot disable yourself during an active turn")
+			}
+			agentChanged := a.AgentKind != "" && strings.TrimSpace(a.AgentKind) != target.AgentKind
+			remoteChanged := a.Remote != nil && strings.TrimSpace(*a.Remote) != strings.TrimSpace(target.Remote)
+			workDirChanged := strings.TrimSpace(a.WorkDir) != "" && strings.TrimSpace(a.WorkDir) != strings.TrimSpace(target.WorkDir)
+			if agentChanged || remoteChanged || workDirChanged {
+				return zero, errors.New("cannot change your own agent_kind, remote, or work_dir during an active turn")
+			}
+		}
+		if ch.IsDM() && a.Enabled != nil && !*a.Enabled {
+			return zero, errors.New("cannot disable the bot in a direct message channel")
+		}
+		if v := strings.TrimSpace(a.Handle); v != "" {
+			target.Handle = NormalizeHandle(v)
+		}
+		if v := strings.TrimSpace(a.DisplayName); v != "" {
+			target.DisplayName = v
+		} else if v := strings.TrimSpace(a.Name); v != "" {
+			target.DisplayName = v
+		}
+		if v := strings.TrimSpace(a.AgentKind); v != "" {
+			if err := validMemberAgentKind(v); err != nil {
+				return zero, err
+			}
+			target.AgentKind = v
+		}
+		if a.Model != nil {
+			target.Model = strings.TrimSpace(*a.Model)
+		}
+		if a.ThoughtLevel != nil {
+			target.ThoughtLevel = strings.TrimSpace(*a.ThoughtLevel)
+		}
+		if v := strings.TrimSpace(a.MemberKind); v != "" {
+			target.Kind = MemberKind(v)
+		}
+		if a.RoleKind != nil {
+			target.RoleKind = RoleKind(strings.TrimSpace(*a.RoleKind))
+		}
+		if a.Remote != nil {
+			target.Remote = strings.TrimSpace(*a.Remote)
+		}
+		if v := strings.TrimSpace(a.WorkDir); v != "" {
+			target.WorkDir = v
+		}
+		if a.Role != nil {
+			target.Role = strings.TrimSpace(*a.Role)
+		}
+		if a.Persona != nil {
+			target.Persona = *a.Persona
+		}
+		if v := strings.TrimSpace(a.SkillMode); v != "" {
+			target.SkillMode = SkillMode(v)
+		}
+		if a.Skills != nil {
+			target.Skills = CleanSkills(*a.Skills)
+		}
+		if a.CompactPercent != nil {
+			target.CompactPercent = *a.CompactPercent
+		}
+		if a.Enabled != nil {
+			target.Enabled = *a.Enabled
+		}
+		// AutoApprove and PermissionMode are read-only and intentionally untouched.
+		if target.ProfileID != "" {
+			if prof, perr := h.store.GetMemberProfile(target.ProfileID); perr == nil {
+				target.ProfileOverrides = ComputeProfileOverrides(target, prof)
+			}
+		}
+		updated, endpointChanged, err := h.store.UpdateMember(target)
+		if err != nil {
+			return zero, err
+		}
+		if endpointChanged {
+			h.NotifyMemberEndpointChanged(ch.ID, updated.ID)
+		}
+		h.emitEvent(ChangeEvent{Kind: ChangeMeta, ChannelID: ch.ID, TopicID: top.ID})
+		return jsonResult(map[string]any{"member": memberSnapshot(updated), "endpoint_changed": endpointChanged})
+
+	case "create_profile":
+		name := strings.TrimSpace(a.Name)
+		if name == "" {
+			name = strings.TrimSpace(a.DisplayName)
+		}
+		agentKind := strings.TrimSpace(a.AgentKind)
+		if agentKind == "" {
+			agentKind = caller.AgentKind
+		}
+		if err := validMemberAgentKind(agentKind); err != nil {
+			return zero, err
+		}
+		remote := caller.Remote
+		if a.Remote != nil {
+			remote = strings.TrimSpace(*a.Remote)
+		}
+		prof := MemberProfile{
+			Name:      name,
+			AgentKind: agentKind,
+			Remote:    remote,
+			Handle:    strings.TrimSpace(a.Handle),
+			WorkDir:   strings.TrimSpace(a.WorkDir),
+			SkillMode: SkillMode(strings.TrimSpace(a.SkillMode)),
+		}
+		if a.Model != nil {
+			prof.Model = strings.TrimSpace(*a.Model)
+		}
+		if a.ThoughtLevel != nil {
+			prof.ThoughtLevel = strings.TrimSpace(*a.ThoughtLevel)
+		}
+		if v := strings.TrimSpace(a.MemberKind); v != "" {
+			prof.Kind = MemberKind(v)
+		}
+		if a.RoleKind != nil {
+			prof.RoleKind = RoleKind(strings.TrimSpace(*a.RoleKind))
+		}
+		if a.Role != nil {
+			prof.Role = strings.TrimSpace(*a.Role)
+		}
+		if a.Persona != nil {
+			prof.Persona = *a.Persona
+		}
+		if a.Skills != nil {
+			prof.Skills = CleanSkills(*a.Skills)
+		}
+		if a.CompactPercent != nil {
+			prof.CompactPercent = *a.CompactPercent
+		}
+		// AutoApprove and PermissionMode stay false/empty for MCP-created profiles.
+		created, err := h.store.CreateMemberProfile(prof)
+		if err != nil {
+			return zero, err
+		}
+		h.emitEvent(ChangeEvent{Kind: ChangeMeta, ChannelID: ch.ID, TopicID: top.ID})
+		return jsonResult(map[string]any{"profile": profileSnapshot(created)})
+
+	case "update_profile":
+		prof, err := h.store.GetMemberProfile(strings.TrimSpace(a.ProfileID))
+		if err != nil {
+			return zero, err
+		}
+		oldAgent, oldRemote, oldWorkDir := prof.AgentKind, prof.Remote, prof.WorkDir
+		if v := strings.TrimSpace(a.Name); v != "" {
+			prof.Name = v
+		} else if v := strings.TrimSpace(a.DisplayName); v != "" {
+			prof.Name = v
+		}
+		if v := strings.TrimSpace(a.Handle); v != "" {
+			prof.Handle = v
+		}
+		if v := strings.TrimSpace(a.AgentKind); v != "" {
+			if err := validMemberAgentKind(v); err != nil {
+				return zero, err
+			}
+			prof.AgentKind = v
+		}
+		if a.Model != nil {
+			prof.Model = strings.TrimSpace(*a.Model)
+		}
+		if a.ThoughtLevel != nil {
+			prof.ThoughtLevel = strings.TrimSpace(*a.ThoughtLevel)
+		}
+		if v := strings.TrimSpace(a.MemberKind); v != "" {
+			prof.Kind = MemberKind(v)
+		}
+		if a.RoleKind != nil {
+			prof.RoleKind = RoleKind(strings.TrimSpace(*a.RoleKind))
+		}
+		if a.Remote != nil {
+			prof.Remote = strings.TrimSpace(*a.Remote)
+		}
+		if v := strings.TrimSpace(a.WorkDir); v != "" {
+			prof.WorkDir = v
+		}
+		if a.Role != nil {
+			prof.Role = strings.TrimSpace(*a.Role)
+		}
+		if a.Persona != nil {
+			prof.Persona = *a.Persona
+		}
+		if v := strings.TrimSpace(a.SkillMode); v != "" {
+			prof.SkillMode = SkillMode(v)
+		}
+		if a.Skills != nil {
+			prof.Skills = CleanSkills(*a.Skills)
+		}
+		if a.CompactPercent != nil {
+			prof.CompactPercent = *a.CompactPercent
+		}
+		// AutoApprove and PermissionMode are read-only and intentionally untouched.
+		if caller.ProfileID == prof.ID {
+			if (strings.TrimSpace(prof.AgentKind) != strings.TrimSpace(oldAgent) && !caller.ProfileOverrides["agent_kind"]) ||
+				(strings.TrimSpace(prof.Remote) != strings.TrimSpace(oldRemote) && !caller.ProfileOverrides["remote"]) ||
+				(strings.TrimSpace(prof.WorkDir) != strings.TrimSpace(oldWorkDir) && !caller.ProfileOverrides["work_dir"]) {
+				return zero, errors.New("cannot change the runtime endpoint of your own linked profile during an active turn")
+			}
+		}
+		updated, err := h.store.UpdateMemberProfile(prof)
+		if err != nil {
+			return zero, err
+		}
+		agentChanged := strings.TrimSpace(updated.AgentKind) != strings.TrimSpace(oldAgent)
+		remoteChanged := strings.TrimSpace(updated.Remote) != strings.TrimSpace(oldRemote)
+		workDirChanged := strings.TrimSpace(updated.WorkDir) != strings.TrimSpace(oldWorkDir)
+		type linkedMember struct {
+			id        string
+			channelID string
+			overrides map[string]bool
+		}
+		rows, err := h.store.db.Query(`SELECT id, channel_id, overrides_json FROM channel_members WHERE profile_id=?`, updated.ID)
+		if err != nil {
+			return zero, err
+		}
+		linked := []linkedMember{}
+		for rows.Next() {
+			var lm linkedMember
+			var overridesJSON string
+			if err := rows.Scan(&lm.id, &lm.channelID, &overridesJSON); err != nil {
+				rows.Close()
+				return zero, err
+			}
+			lm.overrides = decodeProfileOverrides(overridesJSON)
+			linked = append(linked, lm)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return zero, err
+		}
+		affected := []string{ch.ID}
+		seen := map[string]bool{ch.ID: true}
+		addAffected := func(id string) {
+			if id != "" && !seen[id] {
+				seen[id] = true
+				affected = append(affected, id)
+			}
+		}
+		for _, lm := range linked {
+			addAffected(lm.channelID)
+			notify := (agentChanged && !lm.overrides["agent_kind"]) ||
+				(remoteChanged && !lm.overrides["remote"]) ||
+				(workDirChanged && !lm.overrides["work_dir"])
+			if notify {
+				h.NotifyMemberEndpointChanged(lm.channelID, lm.id)
+			}
+		}
+		for _, channelID := range affected {
+			topicID := ""
+			if channelID == ch.ID {
+				topicID = top.ID
+			}
+			h.emitEvent(ChangeEvent{Kind: ChangeMeta, ChannelID: channelID, TopicID: topicID})
+		}
+		return jsonResult(map[string]any{"profile": profileSnapshot(updated)})
+
+	default:
+		return zero, fmt.Errorf("unsupported member_manage action %q", action)
+	}
+}
+
+const maxTopicsPerTurn = 5
+
+func topicSnapshot(top Topic) map[string]any {
+	return map[string]any{
+		"id":          top.ID,
+		"channel_id":  top.ChannelID,
+		"title":       top.Title,
+		"kind":        string(top.Kind),
+		"status":      string(top.Status),
+		"is_main":     top.IsMain,
+		"description": top.Description,
+		"done_means":  top.DoneMeans,
+		"created_at":  top.CreatedAt,
+		"updated_at":  top.UpdatedAt,
+	}
+}
+
+func (h *Hub) resolveTopicTargets(ch Channel, caller Member, targetTopicID, sourceTopicID, rawTarget string, rawTargets *[]string) ([]Member, error) {
+	ch = h.withSkills(ch)
+	raws := []string{}
+	if v := strings.TrimSpace(rawTarget); v != "" {
+		raws = append(raws, v)
+	}
+	if rawTargets != nil {
+		for _, v := range *rawTargets {
+			if s := strings.TrimSpace(v); s != "" {
+				raws = append(raws, s)
+			}
+		}
+	}
+	targets := []Member{}
+	seen := map[string]bool{}
+	for _, raw := range raws {
+		var found Member
+		if strings.HasPrefix(raw, "role:") {
+			owner, ok := ch.RouteDuty(RoleKind(strings.TrimSpace(strings.TrimPrefix(raw, "role:"))))
+			if !ok {
+				return nil, errors.New("no unique eligible owner, use a member handle")
+			}
+			found = owner
+		} else {
+			label := strings.TrimPrefix(raw, "@")
+			handle := NormalizeHandle(raw)
+			matched := false
+			for _, p := range ch.Members {
+				if !p.Enabled {
+					continue
+				}
+				if p.ID == raw || (handle != "" && strings.EqualFold(p.Handle, handle)) || (label != "" && strings.EqualFold(p.Label(), label)) {
+					if found.ID != "" && found.ID != p.ID {
+						return nil, errors.New("ambiguous target; use handle")
+					}
+					found = p
+					matched = true
+				}
+			}
+			if !matched {
+				return nil, errors.New("unknown or unavailable member")
+			}
+		}
+		if found.ID == caller.ID && targetTopicID == sourceTopicID {
+			return nil, errors.New("cannot assign to yourself in the same topic")
+		}
+		if seen[found.ID] {
+			continue
+		}
+		seen[found.ID] = true
+		targets = append(targets, found)
+	}
+	if len(targets) == 0 {
+		return nil, errors.New("no targets specified")
+	}
+	return targets, nil
+}
+
+func (h *Hub) validateTopicDispatch(ch Channel, sourceTop, targetTop Topic, t channelmcp.Ticket) (parentHop int, callerCron *cronRun, err error) {
+	if targetTop.Status == TopicResolved {
+		return 0, nil, errors.New("target topic is resolved")
+	}
+	if h.IsTopicPaused(targetTop.ID) {
+		return 0, nil, errors.New("target topic relay is paused")
+	}
+	srcW, err := h.store.Workspace(sourceTop.ID)
+	if err != nil {
+		return 0, nil, err
+	}
+	parent := srcW.Turn(t.Turn)
+	parentHop = parent.Hop
+	dstW, err := h.store.Workspace(targetTop.ID)
+	if err != nil {
+		return 0, nil, err
+	}
+	mode := ch.RelayMode(dstW.Mode)
+	if mode == "direct" {
+		return 0, nil, errors.New("relay disabled")
+	}
+	nextHop := parentHop + 1
+	if nextHop > ch.EffectiveMaxAutoHops() || (mode == "once" && nextHop > 1) {
+		return 0, nil, errors.New("relay hop limit reached")
+	}
+	h.mu.Lock()
+	live := h.live[t.ID]
+	if live == nil || t.Turn <= 0 || live.activeMsgID != t.Turn {
+		h.mu.Unlock()
+		return 0, nil, errors.New("expired or inactive turn")
+	}
+	callerCron = live.cronRun
+	h.mu.Unlock()
+	return parentHop, callerCron, nil
+}
+
+func (h *Hub) dispatchTopicAssignments(ch Channel, sourceTop, targetTop Topic, caller Member, targets []Member, taskText string, parentHop int, callerCron *cronRun, immediate bool) ([]map[string]any, error) {
+	assignments := []map[string]any{}
+	for _, target := range targets {
+		r := WorkTurn{Hop: parentHop, Action: "member_assign"}
+		r.addRequest(target, taskText)
+		body := target.Label() + " · " + taskText
+		post, err := h.store.postShared(targetTop.ID, caller, r, body, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		post.cronRun = callerCron
+		woke := immediate && target.ID != caller.ID
+		if woke {
+			h.triggerMemberWith(context.Background(), ch.ID, targetTop.ID, target.ID, parentHop+1, &post, false)
+		} else {
+			h.enqueueDeferredDispatchForTopic(ch.ID, sourceTop.ID, targetTop.ID, caller.ID, target.ID, post)
+		}
+		assignments = append(assignments, map[string]any{
+			"id":                    post.ID,
+			"target_id":             target.ID,
+			"handle":                target.Handle,
+			"name":                  target.Label(),
+			"queued_until_turn_end": !woke,
+		})
+	}
+	h.notify(ch.ID, targetTop.ID)
+	return assignments, nil
+}
+
+func (h *Hub) handleTopicManage(ch Channel, top Topic, caller Member, t channelmcp.Ticket, a channelmcp.Args) (channelmcp.Result, error) {
+	var zero channelmcp.Result
+	action := strings.TrimSpace(a.Action)
+	switch action {
+	case "list":
+		list, err := h.store.ListTopics(ch.ID)
+		if err != nil {
+			return zero, err
+		}
+		limit := a.Limit
+		if limit <= 0 {
+			limit = 20
+		}
+		if limit > 50 {
+			limit = 50
+		}
+		status := strings.TrimSpace(a.Status)
+		needle := strings.ToLower(strings.TrimSpace(a.Text))
+		out := []map[string]any{}
+		for _, tp := range list {
+			if status != "" && string(tp.Status) != status {
+				continue
+			}
+			if needle != "" &&
+				!strings.Contains(strings.ToLower(tp.Title), needle) &&
+				!strings.Contains(strings.ToLower(tp.Description), needle) {
+				continue
+			}
+			out = append(out, topicSnapshot(tp))
+			if len(out) >= limit {
+				break
+			}
+		}
+		return jsonResult(map[string]any{"topics": out})
+
+	case "create":
+		h.mu.Lock()
+		live := h.live[t.ID]
+		if live == nil {
+			h.mu.Unlock()
+			return zero, errors.New("expired or inactive turn")
+		}
+		if live.createdTopics >= maxTopicsPerTurn {
+			h.mu.Unlock()
+			return zero, errors.New("too many topics created in this turn")
+		}
+		h.mu.Unlock()
+
+		hasTargets := strings.TrimSpace(a.Target) != "" || (a.Targets != nil && len(*a.Targets) > 0)
+		taskText := strings.TrimSpace(a.Text)
+		var targets []Member
+		parentHop := 0
+		var callerCron *cronRun
+		if hasTargets {
+			if taskText == "" {
+				return zero, errors.New("text required when assigning targets")
+			}
+			placeholderID := "__new_topic__"
+			if placeholderID == top.ID {
+				placeholderID = "__new_topic_pending__"
+			}
+			resolved, err := h.resolveTopicTargets(ch, caller, placeholderID, top.ID, a.Target, a.Targets)
+			if err != nil {
+				return zero, err
+			}
+			targets = resolved
+			parentHop, callerCron, err = h.validateTopicDispatch(ch, top, Topic{ID: placeholderID, ChannelID: ch.ID, Status: TopicOpen}, t)
+			if err != nil {
+				return zero, err
+			}
+		}
+		var description, doneMeans string
+		if a.Description != nil {
+			description = strings.TrimSpace(*a.Description)
+		}
+		if a.DoneMeans != nil {
+			doneMeans = strings.TrimSpace(*a.DoneMeans)
+		}
+		created, err := h.store.CreateTopic(Topic{
+			ChannelID:   ch.ID,
+			Title:       strings.TrimSpace(a.Title),
+			Kind:        NormalizeTopicKind(TopicKind(strings.TrimSpace(a.Kind))),
+			Status:      TopicOpen,
+			Description: description,
+			DoneMeans:   doneMeans,
+		})
+		if err != nil {
+			return zero, err
+		}
+		h.mu.Lock()
+		if live := h.live[t.ID]; live != nil {
+			live.createdTopics++
+		}
+		h.mu.Unlock()
+
+		assignments := []map[string]any{}
+		if hasTargets {
+			assignments, err = h.dispatchTopicAssignments(ch, top, created, caller, targets, taskText, parentHop, callerCron, a.Immediate)
+			if err != nil {
+				return zero, err
+			}
+		}
+		h.emitEvent(ChangeEvent{Kind: ChangeMeta, ChannelID: ch.ID, TopicID: created.ID})
+		h.notify(ch.ID, created.ID)
+		note := fmt.Sprintf("已创建「%s」话题「%s」", strings.ToUpper(string(created.Kind)), created.Title)
+		if len(targets) > 0 {
+			handles := make([]string, 0, len(targets))
+			for _, m := range targets {
+				handles = append(handles, "@"+m.Handle)
+			}
+			note += "，已分配给 " + strings.Join(handles, "、")
+		}
+		h.PostSystemNote(ch.ID, top.ID, note)
+		return jsonResult(map[string]any{"topic": topicSnapshot(created), "assignments": assignments})
+
+	case "assign":
+		targetTop, err := h.store.GetTopic(strings.TrimSpace(a.TopicID))
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return zero, ErrNotFound
+			}
+			return zero, err
+		}
+		if targetTop.ChannelID != ch.ID {
+			return zero, ErrNotFound
+		}
+		targets, err := h.resolveTopicTargets(ch, caller, targetTop.ID, top.ID, a.Target, a.Targets)
+		if err != nil {
+			return zero, err
+		}
+		parentHop, callerCron, err := h.validateTopicDispatch(ch, top, targetTop, t)
+		if err != nil {
+			return zero, err
+		}
+		assignments, err := h.dispatchTopicAssignments(ch, top, targetTop, caller, targets, strings.TrimSpace(a.Text), parentHop, callerCron, a.Immediate)
+		if err != nil {
+			return zero, err
+		}
+		return jsonResult(map[string]any{"topic_id": targetTop.ID, "assignments": assignments})
+
+	case "update":
+		targetTop, err := h.store.GetTopic(strings.TrimSpace(a.TopicID))
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return zero, ErrNotFound
+			}
+			return zero, err
+		}
+		if targetTop.ChannelID != ch.ID {
+			return zero, ErrNotFound
+		}
+		if v := strings.TrimSpace(a.Title); v != "" {
+			targetTop.Title = v
+		}
+		if v := strings.TrimSpace(a.Kind); v != "" {
+			targetTop.Kind = NormalizeTopicKind(TopicKind(v))
+		}
+		if a.Description != nil {
+			targetTop.Description = strings.TrimSpace(*a.Description)
+		}
+		if a.DoneMeans != nil {
+			targetTop.DoneMeans = strings.TrimSpace(*a.DoneMeans)
+		}
+		if v := strings.TrimSpace(a.Status); v != "" {
+			targetTop.Status = TopicStatus(v)
+		}
+		if targetTop.IsMain && targetTop.Status == TopicResolved {
+			return zero, errors.New("cannot resolve the main channel feed topic")
+		}
+		updated, err := h.store.UpdateTopic(targetTop)
+		if err != nil {
+			return zero, err
+		}
+		h.emitEvent(ChangeEvent{Kind: ChangeMeta, ChannelID: ch.ID, TopicID: updated.ID})
+		return jsonResult(map[string]any{"topic": topicSnapshot(updated)})
+
+	default:
+		return zero, fmt.Errorf("unsupported topic_manage action %q", action)
+	}
+}
+
+func (h *Hub) handleCronManage(ch Channel, _ Topic, a channelmcp.Args) (channelmcp.Result, error) {
+	var zero channelmcp.Result
+	mgr := h.getCronManager()
+	if mgr == nil {
+		return zero, errors.New("scheduled tasks (cron) manager is unavailable")
+	}
+	findScoped := func(jobID string) (cron.Job, error) {
+		for _, j := range mgr.ListJobs() {
+			if j.ID == jobID && j.ChannelID == ch.ID {
+				return j, nil
+			}
+		}
+		return cron.Job{}, ErrNotFound
+	}
+	switch a.Action {
+	case "list":
+		out := []cron.Job{}
+		for _, j := range mgr.ListJobs() {
+			if j.ChannelID == ch.ID {
+				out = append(out, j)
+			}
+		}
+		return jsonResult(map[string]any{"jobs": out})
+	case "create":
+		enabled := true
+		if a.Enabled != nil {
+			enabled = *a.Enabled
+		}
+		mode := strings.TrimSpace(a.Mode)
+		if mode == "" {
+			if ch.IsDM() {
+				mode = cron.ModeMain
+			} else {
+				mode = cron.ModeIsolated
+			}
+		}
+		saved, err := mgr.SaveJob(cron.Job{
+			Name:          strings.TrimSpace(a.Name),
+			Enabled:       enabled,
+			Schedule:      strings.TrimSpace(a.Schedule),
+			Timezone:      strings.TrimSpace(a.Timezone),
+			ChannelID:     ch.ID,
+			Mode:          mode,
+			Prompt:        strings.TrimSpace(a.Text),
+			OverlapPolicy: strings.TrimSpace(a.Overlap),
+		})
+		if err != nil {
+			return zero, err
+		}
+		return jsonResult(map[string]any{"job": saved})
+	case "update":
+		j, err := findScoped(a.JobID)
+		if err != nil {
+			return zero, err
+		}
+		if v := strings.TrimSpace(a.Name); v != "" {
+			j.Name = v
+		}
+		if v := strings.TrimSpace(a.Schedule); v != "" {
+			j.Schedule = v
+		}
+		if v := strings.TrimSpace(a.Timezone); v != "" {
+			j.Timezone = v
+		}
+		if v := strings.TrimSpace(a.Text); v != "" {
+			j.Prompt = v
+		}
+		if v := strings.TrimSpace(a.Mode); v != "" {
+			j.Mode = v
+		}
+		if v := strings.TrimSpace(a.Overlap); v != "" {
+			j.OverlapPolicy = v
+		}
+		if a.Enabled != nil {
+			j.Enabled = *a.Enabled
+		}
+		saved, err := mgr.SaveJob(j)
+		if err != nil {
+			return zero, err
+		}
+		return jsonResult(map[string]any{"job": saved})
+	case "toggle":
+		if _, err := findScoped(a.JobID); err != nil {
+			return zero, err
+		}
+		job, err := mgr.ToggleJob(a.JobID, *a.Enabled)
+		if err != nil {
+			return zero, err
+		}
+		return jsonResult(map[string]any{"job": job})
+	case "delete":
+		if _, err := findScoped(a.JobID); err != nil {
+			return zero, err
+		}
+		if err := mgr.DeleteJob(a.JobID); err != nil {
+			return zero, err
+		}
+		return jsonResult(map[string]any{"id": a.JobID, "deleted": true})
+	case "run_now":
+		if _, err := findScoped(a.JobID); err != nil {
+			return zero, err
+		}
+		rec, err := mgr.RunNow(context.Background(), a.JobID)
+		if err != nil {
+			return zero, err
+		}
+		return jsonResult(map[string]any{"run": rec})
+	case "runs":
+		limit := a.Limit
+		if limit <= 0 || limit > 100 {
+			limit = 20
+		}
+		if strings.TrimSpace(a.JobID) != "" {
+			if _, err := findScoped(a.JobID); err != nil {
+				return zero, err
+			}
+			runs := mgr.ListRuns(a.JobID, limit)
+			if runs == nil {
+				runs = []cron.RunRecord{}
+			}
+			return jsonResult(map[string]any{"runs": runs})
+		}
+		all := mgr.ListRuns("", max(limit, 50))
+		out := []cron.RunRecord{}
+		for _, r := range all {
+			if r.ChannelID == ch.ID {
+				out = append(out, r)
+				if len(out) >= limit {
+					break
+				}
+			}
+		}
+		return jsonResult(map[string]any{"runs": out})
+	default:
+		return zero, fmt.Errorf("unsupported cron_manage action %q", a.Action)
+	}
+}
+
 func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c channelmcp.Call, preflight, deferTurnEnd bool) (result channelmcp.Result, resultErr error) {
 	var zero channelmcp.Result
 	h.finishMu.Lock()
@@ -463,9 +1484,15 @@ func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c c
 			h.notify(ch.ID, top.ID)
 		}
 	}()
-	if t.Turn <= 0 || h.MemberStatus(ch.ID, top.ID, m.ID).ActiveMsgID != t.Turn {
+	h.mu.Lock()
+	live := h.live[t.ID]
+	if live != nil && t.Turn > 0 && live.activeMsgID == t.Turn && !live.finishing && (t.Attempt == "" || live.attempt == t.Attempt) {
+		msg.cronRun = live.cronRun
+	} else {
+		h.mu.Unlock()
 		return zero, errors.New("expired or inactive turn")
 	}
+	h.mu.Unlock()
 	w, err := h.store.Workspace(top.ID)
 	if err != nil {
 		return zero, err
@@ -597,6 +1624,7 @@ func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c c
 	if err != nil {
 		return zero, err
 	}
+	post.cronRun = msg.cronRun
 	msg = post
 	if file != nil {
 		return jsonResult(file)

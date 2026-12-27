@@ -72,6 +72,7 @@ func New(opts Options) (*Service, error) {
 	svc.driver = newDaemonDriver(svc)
 	svc.hub = channels.NewHub(store, svc.driver, nil)
 	svc.hub.SetWorkspaceIsolator(svc.driver)
+	svc.hub.SetSnapshotter(svc.driver)
 	engine := sidequery.New(store, svc.hub, opts.Settings)
 	svc.sideJobs = sidequery.NewJobs(engine)
 	svc.sideEngine = engine
@@ -84,7 +85,9 @@ func New(opts Options) (*Service, error) {
 		}
 	}
 	svc.hub.SetOnEvent(func(ev channels.ChangeEvent) {
-		if svc.feishu != nil && ev.Kind != channels.ChangeStreamDelta {
+		// Never fire external IM sync notifications on pure state-sync/reset/rewind
+		// broadcasts; only real message/turn updates should wake Feishu.
+		if svc.feishu != nil && ev.Kind != channels.ChangeStreamDelta && !protocol.IsStateSync(ev.Reason) {
 			svc.feishu.Notify(ev.TopicID)
 		}
 		if svc.broadcast != nil {
@@ -142,6 +145,23 @@ func (s *Service) PrewarmRemotes() {
 	if !ok || rp == nil || s.store == nil {
 		return
 	}
+	disabled := map[string]bool{}
+	if s.settings != nil {
+		if doc, err := s.settings.Load(); err == nil {
+			switch v := doc.Values["projectDisabledMachineHosts"].(type) {
+			case []string:
+				for _, h := range v {
+					disabled[strings.TrimSpace(h)] = true
+				}
+			case []any:
+				for _, item := range v {
+					if h, ok := item.(string); ok {
+						disabled[strings.TrimSpace(h)] = true
+					}
+				}
+			}
+		}
+	}
 	chs, err := s.store.ListChannels()
 	if err != nil {
 		return
@@ -153,7 +173,7 @@ func (s *Service) PrewarmRemotes() {
 			if !m.Enabled {
 				continue
 			}
-			if h := strings.TrimSpace(m.Remote); h != "" && !seen[h] {
+			if h := strings.TrimSpace(m.Remote); h != "" && !disabled[h] && !seen[h] {
 				seen[h] = true
 				hosts = append(hosts, h)
 			}
@@ -251,6 +271,12 @@ func (s *Service) Register(reg *rpc.Registry) {
 	reg.Register(protocol.MethodChannelsKnowledgeSave, s.knowledgeSave)
 	reg.Register(protocol.MethodChannelsKnowledgeDelete, s.knowledgeDelete)
 	reg.Register(protocol.MethodChannelsKnowledgeSearch, s.knowledgeSearch)
+	reg.Register(protocol.MethodChannelsArchivesList, s.archivesList)
+	reg.Register(protocol.MethodChannelsArchiveGet, s.archiveGet)
+	reg.Register(protocol.MethodChannelsArchiveDelete, s.archiveDelete)
+	reg.Register(protocol.MethodChannelsSnapshotList, s.snapshotList)
+	reg.Register(protocol.MethodChannelsSnapshotDiff, s.snapshotDiff)
+	reg.Register(protocol.MethodChannelsSnapshotRevert, s.snapshotRevert)
 }
 
 func decodeParams(raw json.RawMessage, dst any) error {
@@ -377,9 +403,18 @@ func (s *Service) topicClear(_ context.Context, raw json.RawMessage) (any, error
 	var p struct {
 		ChannelID string `json:"channel_id"`
 		TopicID   string `json:"topic_id"`
+		Backup    bool   `json:"backup,omitempty"`
+		Title     string `json:"title,omitempty"`
 	}
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
+	}
+	if p.Backup {
+		arc, err := s.hub.ArchiveAndClearTopic(p.ChannelID, p.TopicID, p.Title)
+		if err == nil {
+			s.emitMeta(p.ChannelID, p.TopicID)
+		}
+		return map[string]any{"ok": err == nil, "archive": arc}, err
 	}
 	err := s.hub.ClearTopic(p.ChannelID, p.TopicID)
 	return map[string]bool{"ok": err == nil}, err
@@ -884,6 +919,40 @@ func (s *Service) knowledgeSearch(_ context.Context, raw json.RawMessage) (any, 
 	return s.store.SearchChannelKnowledge(p.ChannelID, p.Query, p.Limit)
 }
 
+func (s *Service) archivesList(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ChannelID string `json:"channel_id"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	return s.store.ListTopicArchives(p.ChannelID)
+}
+
+func (s *Service) archiveGet(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ArchiveID string `json:"archive_id"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	return s.store.GetTopicArchive(p.ArchiveID)
+}
+
+func (s *Service) archiveDelete(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ArchiveID string `json:"archive_id"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	channelID, err := s.store.DeleteTopicArchive(p.ArchiveID)
+	if err == nil {
+		s.emitMeta(channelID, "")
+	}
+	return map[string]bool{"ok": err == nil}, err
+}
+
 // RuntimeSnapshot builds the current live snapshot across all channels/topics.
 func (s *Service) RuntimeSnapshot() (RuntimeSnapshot, error) {
 	list, err := s.store.ListChannels()
@@ -937,4 +1006,51 @@ func (s *Service) sideCancel(_ context.Context, raw json.RawMessage) (any, error
 	}
 	s.sideJobs.Cancel(sidequery.Principal{Key: "desktop"}, p.RequestID)
 	return struct{}{}, nil
+}
+
+func (s *Service) snapshotList(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		TopicID string `json:"topic_id"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil || p.TopicID == "" {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "topic_id is required")
+	}
+	snaps, err := s.hub.ListTopicSnapshots(p.TopicID)
+	if err != nil {
+		return nil, err
+	}
+	if snaps == nil {
+		snaps = []channels.TurnSnapshot{}
+	}
+	return map[string]any{"snapshots": snaps}, nil
+}
+
+func (s *Service) snapshotDiff(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		MessageID int64 `json:"message_id"`
+		ToCurrent bool  `json:"to_current,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil || p.MessageID <= 0 {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "message_id is required")
+	}
+	patch, err := s.hub.SnapshotDiff(ctx, p.MessageID, p.ToCurrent)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"message_id": p.MessageID, "patch": patch}, nil
+}
+
+func (s *Service) snapshotRevert(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		MessageID int64 `json:"message_id"`
+		ToAfter   bool  `json:"to_after,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil || p.MessageID <= 0 {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "message_id is required")
+	}
+	undoTree, err := s.hub.RevertSnapshot(ctx, p.MessageID, p.ToAfter)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"message_id": p.MessageID, "undo_tree": undoTree}, nil
 }

@@ -1,5 +1,19 @@
 # 故障复盘索引（Postmortem Index）
 
+> **强制规则**：修改下列领域代码前，必须先查阅对应编号的复盘文档，避免重复引入历史事故。修复 P0/P1 竞态、状态丢失、崩溃或 CI 随机失败后，必须按 [TEMPLATE.md](TEMPLATE.md) 新增复盘并登记到本表。
+
 | 编号 | 标题 | 领域标签 | 涉及模块 | 一句话教训 |
 |---|---|---|---|---|
-| [013](013-workspace-card-inconsistent-pane-backgrounds.md) | 主内容卡片内子页面与右侧栏各自硬编码背景色导致 header / body / dock 色差割裂 | `mygo-ui` | `internal/app` | 非编码页面按群聊双区对齐：①左列表=`p.Drawer`、②主内容=`workspaceContentGround(p)`，由 `workspaceCardGround()`/`SettingsGround`/`SettingsSide` 在根部响应式绘制，子区域透明继承；编码工作区保留原终端/山水/编辑器样式 |
+| [001](001-render-oom-concurrent-lock.md) | `cmd/render` 并发执行引发 24GB 内存 OOM 与桌面卡死 | `render-oom`, `ci-flaky` | `cmd/render`, `Makefile` | 日常验证禁止全量 `make render`，仅按帧运行且严格串行加锁 |
+| [002](002-mygo-beta14-goroutine-ui-context.md) | 后台回调跨 goroutine 写 UI 引发 panic 与事件丢失 | `mygo-ui`, `ci-flaky` | `internal/app` | `mygo beta.14` Context 栈非线程安全，后台回调一律走 `a.post` 回 UI 线程 |
+| [003](003-mygo-reactive-key-remount-focus-loss.md) | 响应式 Key 含临时加载标志导致整页重挂载、掉焦与滚动丢失 | `mygo-ui`, `channels-hub` | `internal/app` | 响应式 Key 只放可见内容，输入框与滚动容器避免随后台扫描重建 |
+| [004](004-acp-fail-close-race.md) | ACP 失败路径提前关闭子进程导致 `onExit` 吞掉失败态 | `acp-lifecycle`, `ci-flaky` | `internal/acpservice` | 终止路径必须先置终态并广播失败，再关闭子进程 |
+| [005](005-remotessh-subscribe-and-late-callback.md) | 远端 SSH 订阅竞态与晚到回调污染成员状态 | `ssh-remote`, `channels-hub` | `internal/remotessh`, `internal/channels` | 必须等待 `events.subscribe` 确认后再派发，按 `attempt` 过滤晚到回调，广播状态带显式 `Reason` |
+| [006](006-cron-mcp-ticket.md) | 过期的群聊回合仍能创建定时任务 | `channels-hub`、`acp-lifecycle` | `internal/channels/mcp.go`、`internal/channelmcp/bridge.go`、`internal/acpservice/service.go` | 定时任务操作必须同时校验成员、话题、消息编号和执行 ID。 |
+| [007](007-snapshot-cancel.md) | 开始快照采集期间取消仍然派发 | `channels-hub`、`ssh-remote` | `internal/channels/hub.go` | 阻塞操作返回后重新检查执行 ID。 |
+| [008](008-rewind-restore-failure.md) | 回滚失败后仍清除历史并重跑 | `channels-hub`、`ssh-remote` | `internal/channels/edit.go`、`internal/channels/lease.go` | 工作区恢复成功后才能提交消息回退并重跑。 |
+| [009](009-cron-overlap.md) | 定时任务只在投递期间防重叠 | `channels-hub`、`cron` | `internal/cron/scheduler.go`、`internal/daemoncmd/run.go`、`internal/channels/cron_activity.go`、`internal/channels/hub.go`、`internal/channels/lease.go`、`internal/channels/mcp.go`、`internal/channels/types.go` | 防重叠要覆盖一次投递所触发的完整协作。 |
+| [010](010-snapshot-write-lease.md) | 结束快照混入下一位成员的改动 | `channels-hub`、`ssh-remote` | `internal/channels/hub.go` | 在释放写入权之前采集并记录结束快照。 |
+| [011](011-duplicate-ui-editor-component.md) | 机器人档案另写简化编辑弹窗，未复用已有成员配置组件 | `mygo-ui`、`channels-hub` | `internal/app` | 新增入口前先排查现有组件，禁止重复造弹窗/表单/功能；通过模式参数扩展复用唯一实现 |
+| [012](012-scrollview-reset-on-reactive-rebuild.md) | 响应式重建下无状态 ScrollView 导致状态更新时滚动条回跳顶部 | `mygo-ui`, `ci-flaky` | `internal/app` | 响应式子树内的 `ui.ScrollView()` 必须通过 `.TrackScroll(a.scrollState("<稳定key>"))` 绑定持久化 `*ui.ScrollState` |
+| [013](013-workspace-card-inconsistent-pane-backgrounds.md) | 主内容卡片内子页面与右侧栏各自硬编码背景色导致 header / body / dock / footer 色差割裂 | `mygo-ui` | `internal/app` | 非编码页面按群聊双区对齐：①左列表=`p.Drawer`、②主内容=`workspaceContentGround(p)`，由 `workspaceCardGround()`/`SettingsGround`/`SettingsSide` 在根部响应式绘制，子区域透明继承；编码工作区保留原终端/山水/编辑器样式 |

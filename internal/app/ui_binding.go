@@ -47,7 +47,11 @@ func bindBoolUI(read func() bool) *ui.Signal[bool] {
 
 func modalUI(open *bool, body func()) {
 	shown := bindUI(open)
-	ui.Dialog(shown, func(ui.Element) { body() })
+	panelDialog(shown, func(panel ui.Element) {
+		// Allow wide workbench layouts to use the space inside the standard backdrop.
+		panel.Style(style.MaxWidth(style.Percent(100)))
+		body()
+	})
 }
 
 type listHandle interface {
@@ -59,6 +63,8 @@ type listHandle interface {
 
 type listStateUI struct {
 	Selected        *int
+	OnSelect        func(int)
+	OnActivate      func(int)
 	Key             func(int) any
 	FollowEnd       bool
 	FollowAnimation *ui.Animation
@@ -123,8 +129,14 @@ func listUI(state *listStateUI, count int, row func(int)) ui.Element {
 		ui.Watch(selection.Get, func(k, _ any) {
 			if i, ok := indices[k]; ok {
 				*p = i
+				if state.OnSelect != nil {
+					state.OnSelect(i)
+				}
 			}
 		})
+	}
+	if state.OnActivate != nil {
+		l.OnActivate(state.OnActivate)
 	}
 	return l.Element
 }

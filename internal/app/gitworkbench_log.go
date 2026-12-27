@@ -198,6 +198,43 @@ func (a *App) loadWorkbenchLog(keepSelection bool) {
 	}
 	st.log = log
 
+	isDefaultLog := strings.TrimSpace(filter) == "" &&
+		strings.TrimSpace(revision) == "" &&
+		strings.TrimSpace(author) == "" &&
+		strings.TrimSpace(datePreset) == "" &&
+		!noMerges && !topo
+	hasRemoteTargets := wbTargetsHaveRemote(targets)
+	logCacheKey := wbLogCacheKey(wbScopeWorkspace, repoKey, targets)
+	if isDefaultLog && hasRemoteTargets {
+		if old != nil && old.loaded && len(old.entries) > 0 && old.repoKey == repoKey && old.multi == multi {
+			byKey := make(map[string]*wbRepo, len(targets))
+			for _, r := range targets {
+				byKey[r.key()] = r
+			}
+			remapped := make([]wbLogEntry, 0, len(old.entries))
+			for _, e := range old.entries {
+				if e.repo != nil {
+					if nr := byKey[e.repo.key()]; nr != nil {
+						remapped = append(remapped, wbLogEntry{repo: nr, commit: e.commit})
+					}
+				}
+			}
+			if len(remapped) > 0 {
+				log.entries = remapped
+				log.branches = old.branches
+				log.tags = old.tags
+				log.hasMore = old.hasMore
+				log.trunc = old.trunc
+				log.commits = old.commits
+				log.rows = old.rows
+				log.graphWidth = old.graphWidth
+				log.loaded = true
+			}
+		} else {
+			a.wbLoadCachedLog(logCacheKey, targets, log)
+		}
+	}
+
 	since := wbSinceForPreset(datePreset)
 	opts := gitlog.Options{
 		Limit:      limit,
@@ -240,13 +277,14 @@ func (a *App) loadWorkbenchLog(keepSelection bool) {
 					tags, _ = gitReader.Tags(ctx, r.root)
 				}
 			} else {
-				// Multi-repo aggregated log: read in parallel and merge by timestamp desc.
+				// Multi-repo aggregated log: read in parallel with bounded concurrency and merge by timestamp desc.
 				perRepoLimit := limit
 				if perRepoLimit > 100 {
 					perRepoLimit = 100
 				}
 				mOpts := opts
 				mOpts.Limit = perRepoLimit
+				sem := make(chan struct{}, 6)
 				var mu sync.Mutex
 				var wg sync.WaitGroup
 				var firstErr error
@@ -254,6 +292,8 @@ func (a *App) loadWorkbenchLog(keepSelection bool) {
 					wg.Add(1)
 					go func(r *wbRepo) {
 						defer wg.Done()
+						sem <- struct{}{}
+						defer func() { <-sem }()
 						page, lerr := reader.Log(ctx, r.root, mOpts)
 						mu.Lock()
 						defer mu.Unlock()
@@ -320,6 +360,9 @@ func (a *App) loadWorkbenchLog(keepSelection bool) {
 				log.commits = commits
 				log.rows = gitgraph.Lanes(commits)
 				log.graphWidth = wbGraphWidth(log.rows)
+			}
+			if isDefaultLog && hasRemoteTargets {
+				a.wbSaveCachedLog(logCacheKey, log)
 			}
 
 			if len(entries) > 0 {
@@ -500,13 +543,13 @@ func (a *App) wbLogFilterBar(log *wbLog) {
 	p := a.palette
 	ui.Row().Style(s.Height(36), s.Padding(0, 10), s.Gap(6), s.Align(s.Center)).Children(func() {
 		// Text / Hash search with Cc and .* toggles
-		well := ui.Row().Style(s.Height(toolButtonSize), s.Width(210), s.PaddingStart(8), s.PaddingEnd(4), s.Gap(4), s.Radius(6), s.Background(p.Chip), s.Align(s.Center))
+		well := ui.Row().Style(s.Height(panelControlHeight), s.Width(240), s.PaddingStart(8), s.PaddingEnd(4), s.Gap(4), panelFieldStyle(p), s.Align(s.Center))
 		well.Children(func() {
 			if svg := Chrome("search"); svg != nil {
 				ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.Faint))
 			}
-			input := ui.TextInput(bindUI(&log.filter)).Placeholder(t("搜索文本或 Hash…", "Text or hash…"))
-			input.Style(s.FontSize(listItemFont), s.Width(s.Fill), s.Background(p.Chip), s.BorderWidth(1), s.BorderColor(p.Chip))
+			input := ui.TextInput(bindUI(&log.filter)).Placeholder(t("搜索文本或哈希…", "Text or hash…"))
+			input.Style(s.FontSize(listItemFont), s.Width(s.Fill), s.Background(p.DrawerWell), s.BorderWidth(1), s.BorderColor(p.DrawerWell))
 			input.OnSubmit(func() {
 				a.reloadWorkbenchLog()
 			})
@@ -515,7 +558,7 @@ func (a *App) wbLogFilterBar(log *wbLog) {
 					a.reloadWorkbenchLog()
 				}
 			})
-			ccBtn := ui.Button("Cc").Style(s.FontSize(badgeFont), s.Height(controlSize-2))
+			ccBtn := ui.Button("Cc").Tooltip(t("区分大小写", "Case sensitive")).Style(s.FontSize(metaFont), s.Height(panelCompactHeight), s.Radius(panelControlRadius))
 			if log.caseSensitive {
 				ccBtn.Style(s.Background(p.SelectedRow))
 			}
@@ -523,7 +566,7 @@ func (a *App) wbLogFilterBar(log *wbLog) {
 				log.caseSensitive = !log.caseSensitive
 				a.reloadWorkbenchLog()
 			})
-			rxBtn := ui.Button(".*").Style(s.FontSize(badgeFont), s.Height(controlSize-2))
+			rxBtn := ui.Button(".*").Tooltip(t("正则表达式", "Regular expression")).Style(s.FontSize(metaFont), s.Height(panelCompactHeight), s.Radius(panelControlRadius))
 			if log.regex {
 				rxBtn.Style(s.Background(p.SelectedRow))
 			}
@@ -544,7 +587,7 @@ func (a *App) wbLogFilterBar(log *wbLog) {
 					}
 				}
 			}
-			rBtn := ui.Button(repoLabel+" ▾").Style(s.FontSize(actionFont), s.Height(toolButtonSize))
+			rBtn := ui.Button(repoLabel+" ▾").Style(s.FontSize(actionFont), s.Height(panelToolHeight), s.Radius(panelControlRadius))
 			rBtn.PopoverMenuButton(func(m *ui.Menu) {
 				m.Item(fmt.Sprintf(t("全部仓库 (%d)", "All Repositories (%d)"), len(st.repos))).Checked(log.repoKey == "").OnClick(func() {
 					log.repoKey = ""
@@ -569,7 +612,7 @@ func (a *App) wbLogFilterBar(log *wbLog) {
 		if log.author != "" {
 			authorLabel = t("作者: ", "User: ") + log.author + " ▾"
 		}
-		aBtn := ui.Button(authorLabel).Style(s.FontSize(actionFont), s.Height(toolButtonSize))
+		aBtn := ui.Button(authorLabel).Style(s.FontSize(actionFont), s.Height(panelToolHeight), s.Radius(panelControlRadius))
 		aBtn.PopoverMenuButton(func(m *ui.Menu) {
 			m.Item(t("全部作者", "All Authors")).Checked(log.author == "").OnClick(func() {
 				log.author = ""
@@ -598,7 +641,7 @@ func (a *App) wbLogFilterBar(log *wbLog) {
 		case "30d":
 			dateLabel = t("近 30 天 ▾", "30 days ▾")
 		}
-		dBtn := ui.Button(dateLabel).Style(s.FontSize(actionFont), s.Height(toolButtonSize))
+		dBtn := ui.Button(dateLabel).Style(s.FontSize(actionFont), s.Height(panelToolHeight), s.Radius(panelControlRadius))
 		dBtn.PopoverMenuButton(func(m *ui.Menu) {
 			presets := []struct{ k, l string }{
 				{"", t("全部时间", "Any time")},
@@ -652,23 +695,23 @@ func (a *App) wbLogBranchesTree(log *wbLog) {
 		a.wbLogTreeItem(log, "--all", t("全部分支", "All Branches"), p.Brand, false)
 		a.wbLogTreeItem(log, "", t("HEAD (当前)", "HEAD (Current)"), p.Green, false)
 
-		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Gap(1)).Children(func() {
+		ui.ScrollView().TrackScroll(a.scrollState("wb-log-branches:"+log.repoKey)).Style(s.Grow(1), s.MinHeight(0), s.Gap(1)).Children(func() {
 			locals := localBranches(log.branches)
 			remotes := remoteBranches(log.branches)
 			if len(locals) > 0 {
-				ui.Textf(t("本地 (%d)", "Local (%d)"), len(locals)).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(p.Faint), s.Padding(6, 6, 2, 6))
+				ui.Textf(t("本地 (%d)", "Local (%d)"), len(locals)).Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(p.Faint), s.Padding(6, 6, 2, 6))
 				for _, b := range locals {
 					a.wbLogTreeItem(log, b.Name, b.Name, p.Ink, true)
 				}
 			}
 			if len(remotes) > 0 {
-				ui.Textf(t("远程 (%d)", "Remote (%d)"), len(remotes)).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(p.Faint), s.Padding(6, 6, 2, 6))
+				ui.Textf(t("远程 (%d)", "Remote (%d)"), len(remotes)).Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(p.Faint), s.Padding(6, 6, 2, 6))
 				for _, b := range remotes {
 					a.wbLogTreeItem(log, b.Name, b.Name, p.Cyan, true)
 				}
 			}
 			if len(log.tags) > 0 {
-				ui.Textf(t("标签 (%d)", "Tags (%d)"), len(log.tags)).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(p.Faint), s.Padding(6, 6, 2, 6))
+				ui.Textf(t("标签 (%d)", "Tags (%d)"), len(log.tags)).Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(p.Faint), s.Padding(6, 6, 2, 6))
 				for _, tg := range log.tags {
 					a.wbLogTreeItem(log, tg.Name, tg.Name, p.Gold, true)
 				}
@@ -680,7 +723,7 @@ func (a *App) wbLogBranchesTree(log *wbLog) {
 func (a *App) wbLogTreeItem(log *wbLog, rev, label string, ink s.Color, mono bool) {
 	p := a.palette
 	active := log.revision == rev
-	row := ui.Row().Key("lt:"+rev).Style(s.Height(24), s.Padding(0, 8), s.Gap(5), s.Radius(5), s.Align(s.Center))
+	row := ui.Row().Key("lt:"+rev).Style(s.Height(panelToolHeight), s.Padding(0, 8), s.Gap(5), s.Radius(panelRowRadius), s.Align(s.Center))
 	switch {
 	case active:
 		row.Style(s.Background(p.SelectedRow))
@@ -688,9 +731,9 @@ func (a *App) wbLogTreeItem(log *wbLog, rev, label string, ink s.Color, mono boo
 		row.Style(s.Hover(s.Background(p.Hover)))
 	}
 	row.Children(func() {
-		txt := ui.Text(label).Style(s.FontSize(10.5), s.TextColor(ink), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
+		txt := ui.Text(label).Style(s.FontSize(listItemFont), s.TextColor(ink), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
 		if mono {
-			txt.Style(s.Font(homeMonoFont), s.FontSize(10))
+			txt.Style(s.Font(homeMonoFont), s.FontSize(listItemFont))
 		}
 		if active {
 			txt.Style(s.FontWeight(s.Bold))
@@ -711,13 +754,13 @@ func (a *App) wbBranchPicker(log *wbLog) {
 	case "--all":
 		label = t("全部分支", "All")
 	}
-	button := ui.Button("").Style(s.Padding(2, 8), s.Height(26), s.Radius(6))
+	button := ui.Button("").Tooltip(t("选择分支 / 修订", "Select branch / revision")).Style(s.Padding(2, 8), s.Height(panelToolHeight), s.Radius(panelControlRadius))
 	button.Children(func() {
 		ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
 			if svg := Chrome("git-branch"); svg != nil {
 				ui.Icon(svg).Style(s.Width(11), s.Height(11), s.TextColor(p.Muted))
 			}
-			ui.Text(label).Style(s.FontSize(10), s.TextColor(p.Muted), s.MaxWidth(100), s.Ellipsis("…"))
+			ui.Text(label).Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.MaxWidth(100), s.Ellipsis("…"))
 			if svg := Chrome("chevron-down"); svg != nil {
 				ui.Icon(svg).Style(s.Width(9), s.Height(9), s.TextColor(p.Faint))
 			}
@@ -754,7 +797,7 @@ func (a *App) wbLogTable(log *wbLog) {
 	if log.loading && len(log.entries) == 0 {
 		ui.Column().Style(s.Grow(1), s.Padding(12, 16), s.Gap(8)).Children(func() {
 			for i := 0; i < 8; i++ {
-				ui.Box().Style(s.Height(16), s.Radius(4), s.Background(p.Raised))
+				ui.Box().Style(s.Height(16), s.Radius(panelBadgeRadius), s.Background(p.Raised))
 			}
 		})
 		return
@@ -772,7 +815,7 @@ func (a *App) wbLogTable(log *wbLog) {
 		ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
 			ui.Text(t("没有匹配的提交。", "No commits match.")).Style(s.FontSize(11), s.TextColor(p.Muted))
 			if strings.TrimSpace(log.filter) != "" || log.author != "" || log.datePreset != "" || log.revision != "" {
-				ui.Button(t("清除过滤", "Clear filter")).Style(s.FontSize(10)).OnClick(func() {
+				ui.Button(t("清除过滤", "Clear filter")).Style(s.FontSize(actionFont), s.Height(panelToolHeight), s.Radius(panelControlRadius)).OnClick(func() {
 					log.filter, log.author, log.datePreset, log.revision = "", "", "", ""
 					a.reloadWorkbenchLog()
 				})
@@ -782,21 +825,30 @@ func (a *App) wbLogTable(log *wbLog) {
 	}
 
 	// Column headers
-	ui.Row().Style(s.Height(26), s.Padding(0, 10), s.Gap(8), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.Height(panelToolHeight), s.Padding(0, 10), s.Gap(8), s.Align(s.Center)).Children(func() {
 		if log.multi {
-			ui.Text(t("仓库", "Repo")).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(p.Faint), s.Width(92), s.NoShrink(true), s.SingleLine(true))
+			ui.Text(t("仓库", "Repo")).Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(p.Faint), s.Width(92), s.NoShrink(true), s.SingleLine(true))
 		} else {
-			ui.Text(t("图谱", "Graph")).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(p.Faint), s.Width(log.graphWidth), s.NoShrink(true), s.SingleLine(true))
+			ui.Text(t("图谱", "Graph")).Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(p.Faint), s.Width(log.graphWidth), s.NoShrink(true), s.SingleLine(true))
 		}
-		ui.Text(t("提交信息", "Commit Message")).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(p.Faint), s.Grow(1), s.MinWidth(100), s.SingleLine(true))
-		ui.Text(t("作者", "Author")).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(p.Faint), s.Width(78), s.NoShrink(true), s.SingleLine(true))
-		ui.Text(t("时间", "Date")).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(p.Faint), s.Width(76), s.TextAlign(s.End), s.NoShrink(true), s.SingleLine(true))
+		ui.Text(t("提交信息", "Commit Message")).Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(p.Faint), s.Grow(1), s.MinWidth(100), s.SingleLine(true))
+		ui.Text(t("作者", "Author")).Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(p.Faint), s.Width(78), s.NoShrink(true), s.SingleLine(true))
+		ui.Text(t("时间", "Date")).Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(p.Faint), s.Width(76), s.TextAlign(s.End), s.NoShrink(true), s.SingleLine(true))
 	})
 	ui.Box().Style(s.Height(1), s.Background(p.Separator))
 
 	if log.listState == nil {
 		log.listState = &listStateUI{
 			Selected: &log.selected,
+			// Let the list own both click gestures so row content cannot steal selection.
+			OnSelect: func(i int) {
+				e := log.entries[i]
+				a.loadWorkbenchCommit(log, e.repo, e.commit.Hash)
+			},
+			OnActivate: func(i int) {
+				e := log.entries[i]
+				a.openCommitTab(e.repo.project, e.commit.Hash)
+			},
 			Key: func(i int) any {
 				if i < 0 || i >= len(log.entries) {
 					return i
@@ -809,33 +861,37 @@ func (a *App) wbLogTable(log *wbLog) {
 	listTheme.Background = s.Transparent
 	listTheme.Accent, listTheme.AccentText = p.SelectedRow, p.Ink
 	listTheme.SurfaceHover = p.Hover
-	listTheme.Radius = 4
+	listTheme.Radius = panelRowRadius
 	ui.Themed(&listTheme).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-		list := listUI(log.listState, len(log.entries), func(i int) {
+		listUI(log.listState, len(log.entries), func(i int) {
 			a.wbLogRow(log, i)
 		}).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
-		list.OnChange(func() {
-			if log.selected >= 0 && log.selected < len(log.entries) {
-				e := log.entries[log.selected]
-				a.loadWorkbenchCommit(log, e.repo, e.commit.Hash)
-			}
-		})
 	})
 
-	ui.Box().Style(s.Height(1), s.Background(p.Separator))
-	ui.Row().Style(s.Height(28), s.Padding(0, 10), s.Gap(8), s.Align(s.Center)).Children(func() {
-		ui.Textf(t("已加载 %d 条提交", "%d commits loaded"), len(log.entries)).Style(s.FontSize(9.5), s.TextColor(p.Faint))
-		if log.trunc {
-			ui.Text(t("（已截断）", "(truncated)")).Style(s.FontSize(9.5), s.TextColor(p.Amber))
-		}
-		ui.Spacer()
-		if log.hasMore {
-			ui.Button(t("加载更多", "Load more")).Style(s.FontSize(10), s.Height(20)).OnClick(func() {
-				log.limit += a.wbLogPageSize()
-				a.reloadWorkbenchLog()
-			})
-		}
-	})
+}
+
+// wbLogFooterItems renders the log summary inline in the workspace footer:
+// loaded count, truncation notice, and Load more action.
+func (a *App) wbLogFooterItems() {
+	if a.workbench == nil || a.workbench.mainView != wbViewLog || a.workbench.log == nil || !a.workbench.log.loaded {
+		return
+	}
+	log := a.workbench.log
+	p := a.palette
+	ui.Textf(t("已加载 %d 条提交", "%d commits loaded"), len(log.entries)).Style(
+		s.FontSize(metaFont), s.TextColor(p.Faint), s.SingleLine(true), s.NoShrink(true))
+	if log.trunc {
+		ui.Text(t("（已截断）", "(truncated)")).Style(
+			s.FontSize(metaFont), s.TextColor(p.Amber), s.SingleLine(true), s.NoShrink(true))
+	}
+	if log.hasMore {
+		ui.Button(t("加载更多", "Load more")).Style(
+			s.FontSize(metaFont), s.Height(20), s.Padding(0, 8), s.Radius(panelControlRadius), s.NoShrink(true),
+		).OnClick(func() {
+			log.limit += a.wbLogPageSize()
+			a.reloadWorkbenchLog()
+		})
+	}
 }
 
 func (a *App) wbLogRow(log *wbLog, i int) {
@@ -849,7 +905,7 @@ func (a *App) wbLogRow(log *wbLog, i int) {
 		if log.multi {
 			ui.Row().Style(s.Width(92), s.Gap(5), s.Align(s.Center), s.NoShrink(true), s.Overflow(s.Clip)).Children(func() {
 				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(entry.repo.repoColor(p)), s.NoShrink(true))
-				ui.Text(entry.repo.displayName()).Style(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(p.Muted), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
+				ui.Text(entry.repo.displayName()).Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(p.Muted), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
 			})
 		} else if i < len(log.rows) {
 			graphRow := log.rows[i]
@@ -865,22 +921,17 @@ func (a *App) wbLogRow(log *wbLog, i int) {
 			shown := 0
 			for _, ref := range commit.Refs {
 				if shown >= 2 {
-					ui.Textf("+%d", len(commit.Refs)-shown).Style(s.FontSize(9), s.TextColor(p.Faint), s.NoShrink(true))
+					ui.Textf("+%d", len(commit.Refs)-shown).Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.NoShrink(true))
 					break
 				}
 				a.wbRefPill(ref)
 				shown++
 			}
-			ui.Text(commit.Subject).Style(s.FontSize(11), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+			ui.Text(commit.Subject).Style(s.FontSize(listItemFont), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
 		})
 
-		ui.Text(commit.AuthorName).Style(s.FontSize(10), s.TextColor(p.Muted), s.Width(78), s.SingleLine(true), s.Ellipsis("…"), s.NoShrink(true))
-		ui.Text(wbCommitDate(commit)).Style(s.Font(homeMonoFont), s.FontSize(9.5), s.TextColor(p.Faint), s.Width(76), s.TextAlign(s.End), s.SingleLine(true), s.NoShrink(true))
-	})
-	row.OnPointer(func(ev ui.PointerEvent) {
-		if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks == 2 {
-			a.openCommitTab(entry.repo.project, commit.Hash)
-		}
+		ui.Text(commit.AuthorName).Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.Width(78), s.SingleLine(true), s.Ellipsis("…"), s.NoShrink(true))
+		ui.Text(wbCommitDate(commit)).Style(s.Font(homeMonoFont), s.FontSize(metaFont), s.TextColor(p.Faint), s.Width(76), s.TextAlign(s.End), s.SingleLine(true), s.NoShrink(true))
 	})
 }
 
@@ -895,8 +946,8 @@ func (a *App) wbRefPill(ref string) {
 	case strings.HasPrefix(ref, "v") && len(ref) > 1 && ref[1] >= '0' && ref[1] <= '9':
 		bg, ink = hexaAlpha(p.Gold, 0.18), p.Gold
 	}
-	ui.Row().Style(s.Height(16), s.Padding(0, 5), s.Radius(4), s.Background(bg), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-		ui.Text(ref).Style(s.Font(homeMonoFont), s.FontSize(9), s.TextColor(ink), s.MaxWidth(110), s.MaxLines(1), s.Ellipsis("…"))
+	ui.Row().Style(s.Height(badgeHeight), s.Padding(0, 6), s.Radius(panelBadgeRadius), s.Background(bg), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+		ui.Text(ref).Style(s.Font(homeMonoFont), s.FontSize(badgeFont), s.TextColor(ink), s.MaxWidth(110), s.MaxLines(1), s.Ellipsis("…"))
 	})
 }
 
@@ -944,7 +995,7 @@ func (a *App) drawWBGraphRow(p *ui.Painter, r ui.Rect, row gitgraph.Row) {
 	radius := float32(3.2)
 	p.Fill(ui.Rect{X: x - radius, Y: midY - radius, W: radius * 2, H: radius * 2}, color, radius)
 	if row.Overflow > 0 {
-		p.Text(p.ShapeText(fmt.Sprintf("+%d", row.Overflow), s.FontSize(9), 14), r.X+r.W-14, midY-5, pal.Faint)
+		p.Text(p.ShapeText(fmt.Sprintf("+%d", row.Overflow), s.FontSize(metaFont), 16), r.X+r.W-14, midY-6, pal.Faint)
 	}
 }
 
@@ -968,29 +1019,29 @@ func (a *App) wbLogDetailsColumn(log *wbLog) {
 		ui.Column().Style(s.Padding(10, 12), s.Gap(5), s.NoShrink(true)).Children(func() {
 			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(entry.repo.repoColor(p)))
-				ui.Text(entry.repo.displayName()).Style(s.FontSize(10.5), s.FontWeight(s.Bold), s.TextColor(p.Muted), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
-				hashBtn := ui.Row().Style(s.Height(20), s.Padding(0, 6), s.Gap(4), s.Radius(4), s.Background(p.Chip), s.Align(s.Center)).Label(t("复制 Hash", "Copy Hash"))
+				ui.Text(entry.repo.displayName()).Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(p.Muted), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
+				hashBtn := ui.Row().Style(s.Height(panelCompactHeight), s.Padding(0, 8), s.Gap(4), s.Radius(panelBadgeRadius), s.Background(p.Chip), s.Align(s.Center)).Label(t("复制哈希", "Copy Hash")).Tooltip(t("复制完整哈希", "Copy full hash"))
 				hashBtn.Style(s.Hover(s.Background(p.ChipHover)))
 				hashBtn.Children(func() {
-					ui.Text(wbShortHash(commit.Hash)).Style(s.Font(homeMonoFont), s.FontSize(10), s.TextColor(p.Ink))
+					ui.Text(wbShortHash(commit.Hash)).Style(s.Font(homeMonoFont), s.FontSize(metaFont), s.TextColor(p.Ink))
 					if svg := Chrome("copy"); svg != nil {
-						ui.Icon(svg).Style(s.Width(10), s.Height(10), s.TextColor(p.Faint))
+						ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.Faint))
 					}
 				})
 				hashBtn.OnClick(func() {
 					c.WriteClipboard(commit.Hash)
-					a.workbench.status = t("已复制 Hash：", "Copied hash: ") + wbShortHash(commit.Hash)
+					a.workbench.status = t("已复制哈希：", "Copied hash: ") + wbShortHash(commit.Hash)
 					a.workbench.statusErr = false
 				})
 			})
 			ui.Text(commit.Subject).Style(s.FontSize(12.5), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.MaxLines(3))
 			if strings.TrimSpace(commit.Body) != "" {
-				ui.Text(strings.TrimSpace(commit.Body)).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.MaxLines(6), s.Ellipsis("…"))
+				ui.Text(strings.TrimSpace(commit.Body)).Style(s.FontSize(listItemFont), s.TextColor(p.Muted), s.MaxLines(6), s.Ellipsis("…"))
 			}
 			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-				ui.Text(commit.AuthorName).Style(s.FontSize(10), s.TextColor(p.Muted), s.MaxLines(1), s.Ellipsis("…"))
-				ui.Text("·").Style(s.FontSize(10), s.TextColor(p.Faint))
-				ui.Text(wbCommitDate(commit)).Style(s.Font(homeMonoFont), s.FontSize(9.5), s.TextColor(p.Faint))
+				ui.Text(commit.AuthorName).Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.MaxLines(1), s.Ellipsis("…"))
+				ui.Text("·").Style(s.FontSize(metaFont), s.TextColor(p.Faint))
+				ui.Text(wbCommitDate(commit)).Style(s.Font(homeMonoFont), s.FontSize(metaFont), s.TextColor(p.Faint))
 			})
 			if len(commit.Refs) > 0 {
 				ui.Row().Style(s.Gap(4)).Children(func() {
@@ -1008,33 +1059,33 @@ func (a *App) wbLogDetailsColumn(log *wbLog) {
 		// Changed files list
 		ui.Column().Style(s.MaxHeight(200), s.NoShrink(true), s.Padding(6, 10), s.Gap(3)).Children(func() {
 			if detail == nil || detail.loading {
-				ui.Text(t("读取变更文件…", "Reading changed files…")).Style(s.FontSize(10), s.TextColor(p.Faint), s.Padding(4))
+				ui.Text(t("读取变更文件…", "Reading changed files…")).Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.Padding(4))
 				return
 			}
 			if detail.err != "" {
-				ui.Text(detail.err).Style(s.FontSize(10), s.TextColor(p.Red), s.MaxLines(3))
+				ui.Text(detail.err).Style(s.FontSize(metaFont), s.TextColor(p.Red), s.MaxLines(3))
 				return
 			}
-			ui.Textf(t("变更文件 %d", "Changed Files (%d)"), len(detail.files)).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(p.Muted))
-			ui.ScrollView().Style(s.MaxHeight(168), s.Gap(1)).Children(func() {
+			ui.Textf(t("变更文件 %d", "Changed Files (%d)"), len(detail.files)).Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(p.Muted))
+			ui.ScrollView().TrackScroll(a.scrollState("wb-log-detail-files:"+log.repoKey+":"+commit.Hash)).Style(s.MaxHeight(168), s.Gap(1)).Children(func() {
 				for idx, file := range detail.files {
 					idx := idx
 					file := file
 					sel := detail.selected == idx
-					row := ui.Row().Key("cf:"+commit.Hash+":"+file.Path).Style(s.Height(22), s.Padding(0, 4), s.Gap(5), s.Radius(4), s.Align(s.Center))
+					row := ui.Row().Key("cf:"+commit.Hash+":"+file.Path).Style(s.Height(26), s.Padding(0, 6), s.Gap(5), s.Radius(panelRowRadius), s.Align(s.Center))
 					if sel {
 						row.Style(s.Background(p.SelectedRow))
 					} else {
 						row.Style(s.Hover(s.Background(p.Hover)))
 					}
 					row.Children(func() {
-						ui.Text(wbCommitMark(file.Status)).Style(s.FontSize(9), s.FontWeight(s.Bold), s.TextColor(wbCommitColor(p, file.Status)), s.Width(11), s.TextAlign(s.Center))
+						ui.Text(wbCommitMark(file.Status)).Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(wbCommitColor(p, file.Status)), s.Width(12), s.TextAlign(s.Center))
 						if svg := FileIcon(file.Path, false, false, p.Dark); svg != nil {
 							ui.Image(svg).Style(s.Width(12), s.Height(12))
 						}
-						ui.Text(filepath.Base(file.Path)).Style(s.FontSize(10.5), s.TextColor(p.Ink), s.MaxLines(1), s.Ellipsis("…")).Tooltip(file.Path)
+						ui.Text(filepath.Base(file.Path)).Style(s.FontSize(listItemFont), s.TextColor(p.Ink), s.MaxLines(1), s.Ellipsis("…")).Tooltip(file.Path)
 						if dir := filepath.Dir(file.Path); dir != "." && dir != "" {
-							ui.Text(dir).Style(s.FontSize(9.5), s.TextColor(p.Faint), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"))
+							ui.Text(dir).Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…"))
 						} else {
 							ui.Spacer()
 						}
@@ -1046,7 +1097,7 @@ func (a *App) wbLogDetailsColumn(log *wbLog) {
 							if file.Removed != nil {
 								removed = *file.Removed
 							}
-							ui.Textf("+%d −%d", added, removed).Style(s.FontSize(9), s.TextColor(p.Faint))
+							ui.Textf("+%d −%d", added, removed).Style(s.FontSize(metaFont), s.TextColor(p.Faint))
 						}
 					})
 					row.OnPointer(func(ev ui.PointerEvent) {
@@ -1068,24 +1119,24 @@ func (a *App) wbLogDetailsColumn(log *wbLog) {
 		ui.Column().Style(s.Grow(1), s.MinHeight(120), s.Overflow(s.Clip)).Children(func() {
 			if detail == nil || detail.inlinePath == "" {
 				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-					ui.Text(t("点击文件查看内嵌差异。", "Click a file to preview its diff.")).Style(s.FontSize(10), s.TextColor(p.Faint))
+					ui.Text(t("点击文件查看内嵌差异。", "Click a file to preview its diff.")).Style(s.FontSize(metaFont), s.TextColor(p.Faint))
 				})
 				return
 			}
 			ui.Row().Style(s.Height(28), s.Padding(0, 10), s.Gap(6), s.Align(s.Center), s.Background(p.Raised)).Children(func() {
-				ui.Text(filepath.Base(detail.inlinePath)).Style(s.Font(homeMonoFont), s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
-				ui.Button(t("全屏 Diff ↗", "Full Diff ↗")).Style(s.FontSize(9.5), s.Height(20)).OnClick(func() {
+				ui.Text(filepath.Base(detail.inlinePath)).Style(s.Font(homeMonoFont), s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
+				ui.Button(t("全屏差异 ↗", "Full Diff ↗")).Style(s.FontSize(metaFont), s.Height(panelCompactHeight), s.Radius(panelControlRadius)).OnClick(func() {
 					a.openCommitDiffWithChain(entry.repo.project, commit.Hash, detail.files, detail.selected)
 				})
 			})
 			ui.Box().Style(s.Height(1), s.Background(p.Separator))
 			switch {
 			case detail.inlineLoading:
-				ui.Text(t("读取差异…", "Loading diff…")).Style(s.FontSize(10.5), s.TextColor(p.Faint), s.Padding(10))
+				ui.Text(t("读取差异…", "Loading diff…")).Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.Padding(10))
 			case detail.inlineErr != "":
-				ui.Text(detail.inlineErr).Style(s.FontSize(10.5), s.TextColor(p.Red), s.Padding(10), s.MaxLines(3))
+				ui.Text(detail.inlineErr).Style(s.FontSize(metaFont), s.TextColor(p.Red), s.Padding(10), s.MaxLines(3))
 			case detail.inlinePatch != nil && detail.inlinePatch.Binary:
-				ui.Text(t("二进制文件，无文本差异。", "Binary file, no textual diff.")).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.Padding(10))
+				ui.Text(t("二进制文件，无文本差异。", "Binary file, no textual diff.")).Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.Padding(10))
 			case detail.inlineDiff != nil:
 				detail.inlineDiff.Theme = a.readOnlyEditorTheme()
 				detail.inlineDiff.Font = a.editorFont()
@@ -1106,14 +1157,14 @@ func (a *App) wbCommitDetails(log *wbLog) bool {
 
 func (a *App) wbCommitFileRow(project projects.Project, commit gitlog.Commit, file gitread.CommitFile) {
 	p := a.palette
-	row := ui.Row().Style(s.Height(22), s.Padding(0, 2), s.Gap(5), s.Radius(4), s.Align(s.Center))
+	row := ui.Row().Style(s.Height(26), s.Padding(0, 6), s.Gap(5), s.Radius(panelRowRadius), s.Align(s.Center))
 	row.Style(s.Hover(s.Background(p.Hover)))
 	row.Children(func() {
-		ui.Text(wbCommitMark(file.Status)).Style(s.FontSize(9), s.FontWeight(s.Bold), s.TextColor(wbCommitColor(p, file.Status)), s.Width(11), s.TextAlign(s.Center))
+		ui.Text(wbCommitMark(file.Status)).Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(wbCommitColor(p, file.Status)), s.Width(12), s.TextAlign(s.Center))
 		if dir := filepath.Dir(file.Path); dir != "." && dir != "" {
-			ui.Text(dir+"/").Style(s.FontSize(10), s.TextColor(p.Faint), s.MaxLines(1), s.Ellipsis("…"), s.MaxWidth(110))
+			ui.Text(dir+"/").Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.MaxLines(1), s.Ellipsis("…"), s.MaxWidth(110))
 		}
-		ui.Text(filepath.Base(file.Path)).Style(s.FontSize(10.5), s.TextColor(p.Ink), s.MaxLines(1), s.Ellipsis("…"))
+		ui.Text(filepath.Base(file.Path)).Style(s.FontSize(listItemFont), s.TextColor(p.Ink), s.MaxLines(1), s.Ellipsis("…"))
 		ui.Spacer()
 		if file.Added != nil || file.Removed != nil {
 			added, removed := 0, 0
@@ -1123,7 +1174,7 @@ func (a *App) wbCommitFileRow(project projects.Project, commit gitlog.Commit, fi
 			if file.Removed != nil {
 				removed = *file.Removed
 			}
-			ui.Textf("+%d −%d", added, removed).Style(s.FontSize(9), s.TextColor(p.Faint))
+			ui.Textf("+%d −%d", added, removed).Style(s.FontSize(metaFont), s.TextColor(p.Faint))
 		}
 	})
 	row.OnClick(func() {

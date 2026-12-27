@@ -37,7 +37,7 @@ func (a *App) editorWelcome(tab *Tab) {
 	}
 	p := a.palette
 	file := a.readerActive
-	ui.ScrollView().Key("welcome:"+tab.ID).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+	ui.ScrollView().TrackScroll(a.scrollState("welcome:"+tab.ID)).Key("welcome:"+tab.ID).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(18, 14, 12, 14), s.Gap(14)).Children(func() {
 			hero := ui.Column().Style(s.Width(s.Fill), s.Padding(14), s.Gap(7), s.Radius(12), s.Overflow(s.Clip), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.CardEdge))
 			hero.Draw(func(painter *ui.Painter, r ui.Rect) {
@@ -57,7 +57,7 @@ func (a *App) editorWelcome(tab *Tab) {
 					title = filepath.Base(file.path)
 					detail = t("选中代码后按 ⌘L 引用选区，未选中时引用整个文件。", "Use ⌘L to quote a selection or attach the file.")
 				}
-				ui.Text(title).Style(s.FontSize(17), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…"))
+				ui.Text(title).Style(panelTitle(p.Ink), s.SingleLine(true), s.Ellipsis("…"))
 				ui.Text(detail).Style(s.FontSize(metaFont), s.TextColor(p.Muted))
 			})
 			ui.Column().Style(s.Width(s.Fill), s.Gap(7)).Children(func() {

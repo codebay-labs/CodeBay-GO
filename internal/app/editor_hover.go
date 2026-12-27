@@ -21,7 +21,7 @@ func (a *App) ideaHover(panel ui.Element, h *editor.HoverCard) {
 	c := ui.Current()
 	t := c.Theme()
 	et := h.Theme()
-	panel.Style(s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(8), s.Shadow(s.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: s.RGBA(0, 0, 0, 0.16)}), s.Padding(10, 14), s.MaxWidth(620)).Selectable()
+	panel.Style(floatingPanel(a.palette), s.Padding(10, 14), s.MaxWidth(620)).Selectable()
 	// Attached cards are not clamped to the window by the engine: a card
 	// taller than the window would hang off its bottom edge. IDEA keeps the
 	// card on screen and scrolls the rest, which ScrollY already allows.

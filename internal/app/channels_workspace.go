@@ -102,16 +102,6 @@ func formatArtifactSize(n int) string {
 	}
 }
 
-// workCardSurface applies tactile elevation (lifted surface, hairline edge,
-// soft shadow in light mode; rim highlight + deep shadow in dark mode).
-func (a *App) workCardSurface(el ui.Element, radius float32) ui.Element {
-	p := a.palette
-	if p.Dark {
-		return el.Style(style.Radius(radius), style.Background(p.DrawerSelected), style.BorderWidth(1), style.BorderColor(p.DrawerSelectedEdge), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 0, Spread: 0, Color: hexa(0xFFFFFF, 0.04), Inset: true}, style.BoxShadow{X: 0, Y: 2, Blur: 6, Spread: 0, Color: hexa(0x000000, 0.24)}))
-	}
-	return el.Style(style.Radius(radius), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.CardEdge), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: p.CardShadow}, style.BoxShadow{X: 0, Y: 2, Blur: 6, Spread: 0, Color: hexa(0x181B22, 0.03)}))
-}
-
 // workGhostAction renders a quiet inline action that stays subtle at rest
 // and reveals a soft hover pill so cards stay uncluttered.
 func (a *App) workGhostAction(key, icon, label, tooltip string, accent bool, onClick func()) {
@@ -123,9 +113,8 @@ func (a *App) workGhostAction(key, icon, label, tooltip string, accent bool, onC
 
 	fg := p.Muted
 	if accent {
-		fg = p.Brand
-		btn.Style(style.Background(hexaAlpha(p.Brand, 0.10)))
-		btn.Style(style.Hover(style.Background(hexaAlpha(p.Brand, 0.18))))
+		fg = p.primaryInk()
+		btn.Style(panelPrimaryStyle(p))
 	} else {
 		btn.Style(style.Hover(style.Background(p.Hover)))
 	}
@@ -145,7 +134,7 @@ func (a *App) workGhostAction(key, icon, label, tooltip string, accent bool, onC
 }
 
 func (a *App) workKindBadge(text string, tint style.Color) {
-	ui.Row().Style(style.Height(19), style.Padding(0, 7), style.Radius(5), style.NoShrink(true), style.Align(style.Center), style.Gap(4), style.Background(hexaAlpha(tint, 0.11))).Children(func() {
+	ui.Row().Style(style.Height(22), style.Padding(0, 7), style.Radius(panelBadgeRadius), style.NoShrink(true), style.Align(style.Center), style.Gap(4), style.Background(hexaAlpha(tint, 0.11))).Children(func() {
 		ui.Box().Style(style.Width(5), style.Height(5), style.Radius(3), style.NoShrink(true), style.Background(tint))
 		ui.Text(text).Style(style.FontSize(badgeFont), style.FontWeight(600), style.TextColor(tint), style.SingleLine(true))
 	})
@@ -153,8 +142,8 @@ func (a *App) workKindBadge(text string, tint style.Color) {
 
 func (a *App) workRefTag(ref string) {
 	p := a.palette
-	ui.Row().Style(style.Height(18), style.Padding(0, 5), style.Radius(4), style.NoShrink(true), style.Align(style.Center), style.Background(p.Chip)).Children(func() {
-		ui.Text(ref).Style(style.Font(homeMonoFont), style.FontSize(10), style.TextColor(p.Muted), style.SingleLine(true))
+	ui.Row().Style(style.Height(22), style.Padding(0, 6), style.Radius(panelBadgeRadius), style.NoShrink(true), style.Align(style.Center), style.Background(p.Chip)).Children(func() {
+		ui.Text(ref).Style(style.Font(homeMonoFont), style.FontSize(11), style.TextColor(p.Muted), style.SingleLine(true))
 	})
 }
 
@@ -164,10 +153,10 @@ func (a *App) workRefJumpTag(key, topicID string, msgID int64) {
 	}
 	p := a.palette
 	ref := fmt.Sprintf("#%d", msgID)
-	btn := ui.ButtonBase().Key(key).Style(style.Height(18), style.Padding(0, 5), style.Radius(4), style.NoShrink(true), style.Align(style.Center), style.Background(p.Chip)).Label(t("跳转到 ", "Jump to ") + ref).Tooltip(t("跳转到消息 ", "Jump to message ") + ref)
+	btn := ui.ButtonBase().Key(key).Style(style.Height(22), style.Padding(0, 6), style.Radius(panelBadgeRadius), style.NoShrink(true), style.Align(style.Center), style.Background(p.Chip)).Label(t("跳转到 ", "Jump to ") + ref).Tooltip(t("跳转到消息 ", "Jump to message ") + ref)
 	btn.Style(style.Hover(style.Background(hexaAlpha(p.Brand, 0.16))))
 	btn.Children(func() {
-		ui.Text(ref).Style(style.Font(homeMonoFont), style.FontSize(10), style.TextColor(p.Brand), style.SingleLine(true))
+		ui.Text(ref).Style(style.Font(homeMonoFont), style.FontSize(11), style.TextColor(p.Brand), style.SingleLine(true))
 	})
 	btn.OnClick(func() {
 		a.jumpToChannelMessage(topicID, msgID)
@@ -310,7 +299,7 @@ func (a *App) workAuthorAvatar(memberID, author string) {
 		initial = strings.ToUpper(string(r[0]))
 	}
 	ui.Box().Style(style.Width(20), style.Height(20), style.Radius(6), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center), style.Background(hexaAlpha(p.Brand, 0.12))).Children(func() {
-		ui.Text(initial).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(p.Brand))
+		ui.Text(initial).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(p.Brand))
 	})
 }
 
@@ -322,14 +311,14 @@ func (a *App) channelWorkspaceOverview(top channels.Topic, pending []channels.No
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 				ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.NoShrink(true), style.Background(p.Amber))
 				ui.Text(t("待你处理", "Needs attention")).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink))
-				ui.Row().Style(style.Height(18), style.Padding(0, 6), style.Radius(9), style.Align(style.Center), style.Background(hexaAlpha(p.Amber, 0.14))).Children(func() {
+				ui.Row().Style(style.Height(22), style.Padding(0, 7), style.Radius(11), style.Align(style.Center), style.Background(hexaAlpha(p.Amber, 0.14))).Children(func() {
 					ui.Text(fmt.Sprint(len(pending))).Style(style.FontSize(badgeFont), style.FontWeight(600), style.TextColor(p.Amber))
 				})
 			})
 			ui.Column().Style(style.Width(style.Fill), style.Padding(6), style.Radius(12), style.Gap(6), style.Background(hexaAlpha(p.Amber, 0.08)), style.BorderWidth(1), style.BorderColor(hexaAlpha(p.Amber, 0.22))).Children(func() {
 				for i, n := range pending {
 					note := n
-					a.workCardSurface(ui.Row().Key(fmt.Sprintf("pending-item:%d:%d", note.Source, i)).Style(style.Width(style.Fill), style.Padding(10, 11), style.Gap(9)), 9).Children(func() {
+					ui.Row().Key(fmt.Sprintf("pending-item:%d:%d", note.Source, i)).Style(style.Width(style.Fill), style.Padding(10, 11), style.Gap(9), style.Radius(panelRowRadius), style.Background(p.DrawerWell)).Children(func() {
 						ui.Box().Style(style.Width(3), style.Height(style.Fill), style.Radius(2), style.NoShrink(true), style.Background(p.Amber))
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(6)).Children(func() {
 							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
@@ -374,7 +363,7 @@ func (a *App) channelWorkspaceFiles(top channels.Topic) {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 			ui.Text(t("共享文件与补丁", "Shared files and patches")).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink), style.Grow(1))
 			if enabled && top.Status != channels.TopicResolved {
-				ui.PrimaryButton(t("共享文件…", "Share file…")).Style(style.Height(26), style.FontSize(metaFont)).OnClick(func() {
+				panelPrimaryButton(t("共享文件…", "Share file…")).Style(style.Height(26), style.FontSize(metaFont)).OnClick(func() {
 					a.pickTopicArtifact(top.ID)
 				})
 			}
@@ -383,14 +372,14 @@ func (a *App) channelWorkspaceFiles(top channels.Topic) {
 			return
 		}
 		if len(st.artifacts) == 0 {
-			ui.Column().Style(style.Width(style.Fill), style.Padding(16, 14), style.Radius(12), style.Gap(5), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(16, 14), style.Gap(5), panelCardStyle(p)).Children(func() {
 				ui.Text(t("还没有共享文件", "No shared files yet")).Style(style.FontSize(listItemFont), style.FontWeight(600), style.TextColor(p.Ink))
 				ui.Text(t("仅本话题成员可通过 MCP 读取。每个文件最多 16 MiB，同名更新保留历史版本。", "Available via MCP to this topic. Up to 16 MiB per file. Reusing a name preserves previous versions.")).
 					Style(style.Width(style.Fill), style.FontSize(metaFont), style.TextColor(p.Muted))
 			})
 			return
 		}
-		ui.Column().Style(style.Width(style.Fill), style.Padding(6), style.Radius(12), style.Gap(6), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(6), style.Gap(6), panelCardStyle(p)).Children(func() {
 			for _, f := range st.artifacts {
 				file := f
 				ref := fmt.Sprintf("E%d v%d", file.ID, file.Version)
@@ -400,7 +389,7 @@ func (a *App) channelWorkspaceFiles(top channels.Topic) {
 					pillText = t("补丁", "Patch")
 					pillTint = p.Amber
 				}
-				a.workCardSurface(ui.Column().Key(fmt.Sprintf("artifact:%d", file.Message)).Style(style.Width(style.Fill), style.Padding(10, 11), style.Gap(6)), 9).Children(func() {
+				ui.Column().Key(fmt.Sprintf("artifact:%d", file.Message)).Style(style.Width(style.Fill), style.Padding(10, 11), style.Gap(6), style.Radius(panelRowRadius), style.Background(p.DrawerWell)).Children(func() {
 					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 						a.workKindBadge(pillText, pillTint)
 						ui.Text(file.Name).Style(style.FontSize(listItemFont), style.FontWeight(600), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…")).Tooltip(file.Name)
@@ -439,7 +428,7 @@ func (a *App) channelWorkspaceFiles(top channels.Topic) {
 				ui.Text(t("隔离 Worktree", "Isolated worktrees")).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink))
 				for _, wt := range st.worktrees {
 					item := wt
-					a.workCardSurface(ui.Column().Key("wt:"+item.MemberID).Style(style.Width(style.Fill), style.Padding(8, 10), style.Gap(4)), 8).Children(func() {
+					panelCard(ui.Column().Key("wt:"+item.MemberID).Style(style.Width(style.Fill), style.Padding(8, 10), style.Gap(4)), a.palette).Children(func() {
 						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 							a.workKindBadge(item.Branch, p.Brand)
 							ui.Box().Style(style.Grow(1))
@@ -451,7 +440,7 @@ func (a *App) channelWorkspaceFiles(top channels.Topic) {
 								}
 							})
 						})
-						ui.Text(item.WorktreePath).Style(style.Font(homeMonoFont), style.FontSize(10), style.TextColor(p.Muted), style.MaxLines(2)).Tooltip(item.WorktreePath)
+						ui.Text(item.WorktreePath).Style(style.Font(homeMonoFont), style.FontSize(11), style.TextColor(p.Muted), style.MaxLines(2)).Tooltip(item.WorktreePath)
 					})
 				}
 			})
@@ -468,10 +457,10 @@ func (a *App) channelWorkspaceHistory(top channels.Topic, turns int) {
 	// 1. Usage summary tray with elevated metric cards.
 	ui.Column().Key("work-usage").Style(style.Width(style.Fill), style.Gap(7)).Children(func() {
 		ui.Text(t("调用与用量", "Calls and usage")).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink))
-		ui.Column().Style(style.Width(style.Fill), style.Padding(8), style.Radius(12), style.Gap(8), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(8), style.Gap(8), panelCardStyle(p)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 				metric := func(val, label string) {
-					a.workCardSurface(ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Padding(8, 6), style.Align(style.Center), style.Gap(2)), 8).Children(func() {
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Padding(8, 6), style.Align(style.Center), style.Gap(2), style.Radius(panelRowRadius), style.Background(p.DrawerWell)).Children(func() {
 						ui.Text(val).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(p.Ink), style.SingleLine(true))
 						ui.Text(label).Style(style.FontSize(badgeFont), style.TextColor(p.Muted), style.SingleLine(true))
 					})
@@ -501,7 +490,7 @@ func (a *App) channelWorkspaceHistory(top channels.Topic, turns int) {
 	// 2. Topic history search card.
 	ui.Column().Key("work-search").Style(style.Width(style.Fill), style.Gap(7)).Children(func() {
 		ui.Text(t("查阅话题历史", "Search topic history")).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink))
-		ui.Column().Style(style.Width(style.Fill), style.Padding(8), style.Radius(12), style.Gap(7), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(8), style.Gap(7), panelCardStyle(p)).Children(func() {
 			runSearch := func() {
 				q := strings.TrimSpace(st.query)
 				if q == "" {
@@ -532,7 +521,7 @@ func (a *App) channelWorkspaceHistory(top channels.Topic, turns int) {
 				})
 			})
 			if st.result != "" {
-				a.workCardSurface(ui.Column().Style(style.Width(style.Fill), style.Padding(9, 10), style.Gap(6)), 8).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Padding(9, 10), style.Gap(6), style.Radius(panelRowRadius), style.Background(p.DrawerWell)).Children(func() {
 					ui.Text(st.result).Style(style.Width(style.Fill), style.FontSize(actionFont), style.TextColor(p.Ink))
 					a.workGhostAction("copy-search", "copy", t("复制结果", "Copy results"), "", false, func() {
 						c.WriteClipboard(st.result)
@@ -547,17 +536,17 @@ func (a *App) channelWorkspaceHistory(top channels.Topic, turns int) {
 	ui.Column().Key("work-turns").Style(style.Width(style.Fill), style.Gap(7)).Children(func() {
 		ui.Text(t("任务记录", "Task history")).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink))
 		if len(w.Turns) == 0 {
-			ui.Column().Style(style.Width(style.Fill), style.Padding(12), style.Radius(11), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(12), panelCardStyle(p)).Children(func() {
 				ui.Text(t("暂无任务记录", "No task history yet")).Style(style.FontSize(metaFont), style.TextColor(p.Muted))
 			})
 			return
 		}
-		ui.Column().Style(style.Width(style.Fill), style.Padding(6), style.Radius(12), style.Gap(6), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(6), style.Gap(6), panelCardStyle(p)).Children(func() {
 			for i := len(w.Turns) - 1; i >= 0; i-- {
 				r := w.Turns[i]
 				if r.Action != "" {
 					if len(r.Requests) > 0 || r.Action == "task_update" || r.Action == "task_complete" || r.Action == "verify_report" {
-						a.workCardSurface(ui.Column().Key(fmt.Sprintf("turn-act:%d:%d", r.ID, i)).Style(style.Width(style.Fill), style.Padding(9, 10), style.Gap(4)), 8).Children(func() {
+						ui.Column().Key(fmt.Sprintf("turn-act:%d:%d", r.ID, i)).Style(style.Width(style.Fill), style.Padding(9, 10), style.Gap(4), style.Radius(panelRowRadius), style.Background(p.DrawerWell)).Children(func() {
 							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 								ui.Text(r.Author).Style(style.FontSize(listItemFont), style.FontWeight(600), style.TextColor(p.Ink))
 								a.workRefTag(fmt.Sprintf("#%d", r.ID))
@@ -590,7 +579,7 @@ func (a *App) channelWorkspaceHistory(top channels.Topic, turns int) {
 				if r.Skipped != "" {
 					status += " · " + t("跳过", "Skipped ") + workLabel(r.Skipped)
 				}
-				a.workCardSurface(ui.Column().Key(fmt.Sprintf("turn:%d:%d", r.ID, i)).Style(style.Width(style.Fill), style.Padding(9, 10), style.Gap(5)), 8).Children(func() {
+				ui.Column().Key(fmt.Sprintf("turn:%d:%d", r.ID, i)).Style(style.Width(style.Fill), style.Padding(9, 10), style.Gap(5), style.Radius(panelRowRadius), style.Background(p.DrawerWell)).Children(func() {
 					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 						a.workAuthorAvatar(r.Member, r.Author)
 						ui.Text(r.Author).Style(style.FontSize(listItemFont), style.FontWeight(600), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"))
@@ -840,21 +829,15 @@ func (a *App) channelArtifactPreviewModal() {
 	d := &a.channels.dock
 	f := d.previewArtifact
 	topicID := d.previewTopic
-	sz := c.Size().Peek()
-	modalW := min(max(float32(360), sz.Width-96), float32(780))
-	bodyH := min(max(float32(220), sz.Height-220), float32(520))
+	modalW := dialogWidth(780, 96)
+	bodyH := dialogHeight(520, 220)
 
 	open := ui.NewSignal(true)
-	ui.DialogBase(open, func(backdrop, panel ui.Element) {
-		backdrop.Style(style.Background(style.RGBA(15, 23, 42, 0.45)))
+	panelDialog(open, func(panel ui.Element) {
 		panel.Label(t("共享文件预览弹窗", "Shared file preview dialog")).Style(
 			style.Width(modalW),
 			style.Padding(14),
-			style.Radius(14),
-			style.Background(p.Surface),
-			style.BorderWidth(1),
-			style.BorderColor(p.Edge),
-			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.28)}),
+			style.MaxWidth(style.Percent(100)),
 			style.Overflow(style.Clip),
 		)
 		panel.Children(func() {
@@ -866,10 +849,10 @@ func (a *App) channelArtifactPreviewModal() {
 			}
 			ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
 				// Header bar.
-				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 					a.workKindBadge(pillText, pillTint)
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Text(f.Name).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…")).Tooltip(f.Name)
+					ui.Column().Style(style.Grow(1), style.MinWidth(180), style.Gap(2)).Children(func() {
+						ui.Text(f.Name).Style(panelTitle(p.Ink), style.SingleLine(true), style.Ellipsis("…")).Tooltip(f.Name)
 						meta := fmt.Sprintf("E%d v%d · %s · %s", f.ID, f.Version, f.Author, formatArtifactSize(f.Size))
 						if d.previewImageW > 0 && d.previewImageH > 0 {
 							meta += fmt.Sprintf(" · %d × %d", d.previewImageW, d.previewImageH)
@@ -906,14 +889,16 @@ func (a *App) channelArtifactPreviewModal() {
 						ui.Text(d.previewErr).Style(style.FontSize(12), style.TextColor(p.Muted))
 					})
 				case d.previewImageSrc != nil:
-					drawW, drawH := imagePreviewSize(float32(d.previewImageW), float32(d.previewImageH), modalW, bodyH+120)
+					imgW, imgH := float32(d.previewImageW), float32(d.previewImageH)
+					drawW := func() float32 { w, _ := imagePreviewSize(imgW, imgH, modalW(), bodyH()+120); return w }
+					drawH := func() float32 { _, h := imagePreviewSize(imgW, imgH, modalW(), bodyH()+120); return h }
 					ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Align(style.Center), style.Padding(8)).Children(func() {
 						ui.Box().Style(style.Width(drawW), style.Height(drawH), style.Radius(8), style.BorderWidth(1), style.BorderColor(p.Hairline), style.Background(p.Raised), style.Overflow(style.Clip)).Children(func() {
 							ui.Image(func() ui.ImageSource { return d.previewImageSrc }).Fit(ui.Contain).Label(t("预览图片", "Preview image")).Style(style.Width(style.Fill), style.Height(style.Fill))
 						})
 					})
 				case d.previewBinary:
-					ui.Column().Style(style.Width(style.Fill), style.Padding(18), style.Radius(10), style.Gap(8), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Padding(18), style.Gap(8), panelCardStyle(p)).Children(func() {
 						ui.Text(t("二进制文件，暂不支持直接预览。", "Binary file; inline preview is not available.")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(p.Ink))
 						infoRow := func(k, v string) {
 							if v == "" {
@@ -930,7 +915,7 @@ func (a *App) channelArtifactPreviewModal() {
 						infoRow("SHA-256", f.Digest)
 						ui.Row().Style(style.Gap(8), style.Padding(6, 0, 0, 0)).Children(func() {
 							ui.Button(t("用系统打开", "Open externally")).OnClick(func() { a.openTopicArtifactExternal(topicID, f) })
-							ui.PrimaryButton(t("另存为", "Save as")).OnClick(func() { a.saveTopicArtifact(topicID, f) })
+							panelPrimaryButton(t("另存为", "Save as")).OnClick(func() { a.saveTopicArtifact(topicID, f) })
 						})
 					})
 				default:
@@ -944,7 +929,7 @@ func (a *App) channelArtifactPreviewModal() {
 					if d.previewText == "" {
 						lines = []string{t("（空文件）", "(empty file)")}
 					}
-					ui.ScrollView().Key(fmt.Sprintf("art-prev-scroll:%d:%d", f.Message, f.Version)).Style(style.Width(style.Fill), style.Height(bodyH), style.Padding(10, 12), style.Radius(9), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge), style.Gap(1)).Children(func() {
+					ui.ScrollView().TrackScroll(a.scrollState(fmt.Sprintf("art-prev-scroll:%d:%d", f.Message, f.Version))).Key(fmt.Sprintf("art-prev-scroll:%d:%d", f.Message, f.Version)).Style(style.Width(style.Fill), style.Height(bodyH), style.Padding(10, 12), style.Radius(9), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge), style.Gap(1)).Children(func() {
 						for _, ln := range lines {
 							fg := p.Ink
 							var bg style.Color
@@ -1015,16 +1000,16 @@ func (a *App) channelWorkspaceTaskRelations(top channels.Topic, w channels.Works
 	ui.Column().Key("work-task-relations").Style(style.Width(style.Fill), style.Gap(7)).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 			ui.Text(t("当前任务", "Current tasks")).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink))
-			ui.Row().Style(style.Height(18), style.Padding(0, 6), style.Radius(9), style.Align(style.Center), style.Background(p.Chip)).Children(func() {
-				ui.Text(fmt.Sprint(len(rels))).Style(style.FontSize(badgeFont), style.FontWeight(600), style.TextColor(p.Muted))
+			ui.Row().Style(style.Height(22), style.Padding(0, 7), style.Radius(11), style.Align(style.Center), style.Background(p.Chip)).Children(func() {
+				ui.Text(fmt.Sprint(len(rels))).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(p.Muted))
 			})
 			ui.Box().Style(style.Grow(1))
 		})
-		ui.Column().Style(style.Width(style.Fill), style.Padding(6), style.Radius(12), style.Gap(6), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(6), style.Gap(6), panelCardStyle(p)).Children(func() {
 			for i := 0; i < limit; i++ {
 				rel := rels[i]
 				tint := taskRelationStatusColor(rel.Status, p)
-				a.workCardSurface(ui.Column().Key(fmt.Sprintf("task-rel:%d:%d", rel.RootID, i)).Style(style.Width(style.Fill), style.Padding(10, 11), style.Gap(6)), 9).Children(func() {
+				ui.Column().Key(fmt.Sprintf("task-rel:%d:%d", rel.RootID, i)).Style(style.Width(style.Fill), style.Padding(10, 11), style.Gap(6), style.Radius(panelRowRadius), style.Background(p.DrawerWell)).Children(func() {
 					taskText := cleanChannelPreviewText(rel.Task)
 					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 						a.workRefJumpTag(fmt.Sprintf("rel-root:%d:%d", rel.RootID, i), top.ID, rel.RootID)
@@ -1185,7 +1170,7 @@ func (a *App) channelTaskDetails(top channels.Topic, w channels.Workspace, rel c
 			branch = "└─"
 		}
 		ui.Row().Style(style.Width(style.Fill), style.Gap(5), style.Align(style.Center)).Children(func() {
-			ui.Text(branch).Style(style.Font(homeMonoFont), style.FontSize(10), style.TextColor(p.Faint), style.NoShrink(true))
+			ui.Text(branch).Style(style.Font(homeMonoFont), style.FontSize(11), style.TextColor(p.Faint), style.NoShrink(true))
 			a.workRefJumpTag(fmt.Sprintf("task-step:%d", step.turn.ID), top.ID, step.turn.ID)
 			label := step.turn.Author + " · " + step.line
 			ui.Text(label).Style(style.Grow(1), style.MinWidth(0), style.FontSize(metaFont), style.TextColor(p.Ink), style.MaxLines(3)).Tooltip(label)
@@ -1219,7 +1204,7 @@ func (a *App) channelWorkspaceContextPanel(top channels.Topic, w channels.Worksp
 				a.workRefTag(fmt.Sprintf(t("最新 #%d", "Latest #%d"), latestMsgID))
 			}
 		})
-		ui.Column().Style(style.Width(style.Fill), style.Padding(6), style.Radius(12), style.Gap(6), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(6), style.Gap(6), panelCardStyle(p)).Children(func() {
 			for _, m := range ch.Members {
 				if !m.Enabled {
 					continue
@@ -1227,7 +1212,7 @@ func (a *App) channelWorkspaceContextPanel(top channels.Topic, w channels.Worksp
 				mem := m
 				snap := a.channelSessionSnapshot(ch.ID, top.ID, mem.ID)
 				sy, hasSync := syncMap[mem.ID]
-				a.workCardSurface(ui.Column().Key("ctx-mem:"+mem.ID).Style(style.Width(style.Fill), style.Padding(10, 11), style.Gap(6)), 9).Children(func() {
+				ui.Column().Key("ctx-mem:"+mem.ID).Style(style.Width(style.Fill), style.Padding(10, 11), style.Gap(6), style.Radius(panelRowRadius), style.Background(p.DrawerWell)).Children(func() {
 					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 						a.workAuthorAvatar(mem.ID, mem.Label())
 						ui.Text(mem.Label()).Style(style.FontSize(listItemFont), style.FontWeight(600), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))

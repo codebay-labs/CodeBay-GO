@@ -18,6 +18,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/policy"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/settings"
+	"github.com/codebay-labs/codebay-go/internal/snapshot"
 )
 
 // RemoteBridge lets a daemon-hosted Hub delegate turns and worktree actions for
@@ -45,6 +46,19 @@ type RemoteInputBridge interface {
 type RemoteStatusProvider interface {
 	Status() any
 	Prewarm(hosts []string)
+}
+
+// RemoteDisabledHostSyncer notifies a remote bridge when machines are disabled
+// or re-enabled in settings so background reconnect loops stay in sync.
+type RemoteDisabledHostSyncer interface {
+	SyncDisabledHosts(hosts []string)
+}
+
+// RemoteSnapshotBridge forwards workspace snapshot RPCs to a remote SSH daemon.
+type RemoteSnapshotBridge interface {
+	CaptureSnapshot(ctx context.Context, remote, dir string) string
+	RevertSnapshot(ctx context.Context, remote, dir, treeHash string) (string, error)
+	DiffSnapshot(ctx context.Context, remote, dir, fromTree, toTree string) (string, error)
 }
 
 type combinedInputService struct {
@@ -712,3 +726,39 @@ var (
 	_ *gitwriteapi.Service
 	_ *settings.Store
 )
+
+func (d *daemonDriver) Capture(ctx context.Context, remote, dir string) string {
+	if strings.TrimSpace(remote) != "" {
+		if rb, ok := d.getRemote().(RemoteSnapshotBridge); ok && rb != nil {
+			return rb.CaptureSnapshot(ctx, remote, dir)
+		}
+		return ""
+	}
+	return snapshot.CaptureBestEffort(ctx, dir)
+}
+
+func (d *daemonDriver) Revert(ctx context.Context, remote, dir, treeHash string) (string, error) {
+	if strings.TrimSpace(remote) != "" {
+		rb, ok := d.getRemote().(RemoteSnapshotBridge)
+		if !ok || rb == nil {
+			return "", fmt.Errorf("remote host %s snapshot bridge is unavailable", remote)
+		}
+		return rb.RevertSnapshot(ctx, remote, dir, treeHash)
+	}
+	res, err := snapshot.Revert(ctx, dir, treeHash)
+	if err != nil {
+		return "", err
+	}
+	return res.UndoTree, nil
+}
+
+func (d *daemonDriver) Diff(ctx context.Context, remote, dir, fromTree, toTree string) (string, error) {
+	if strings.TrimSpace(remote) != "" {
+		rb, ok := d.getRemote().(RemoteSnapshotBridge)
+		if !ok || rb == nil {
+			return "", fmt.Errorf("remote host %s snapshot bridge is unavailable", remote)
+		}
+		return rb.DiffSnapshot(ctx, remote, dir, fromTree, toTree)
+	}
+	return snapshot.Diff(ctx, dir, fromTree, toTree)
+}

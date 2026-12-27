@@ -82,7 +82,7 @@ func main() {
 		shot("rail-inuse", 300*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	}
 	state.ClearLeasesForRender()
-	state.SeedAttachmentsForRender("/Users/wu/VibeCodeProjects/CodeBay/README.md", "/tmp/libghostty-vt.dylib")
+	state.SeedAttachmentsForRender("/tmp/codebay-demo/README.md", "/tmp/libghostty-vt.dylib")
 	shot("attachments", 200*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	state.ClearAttachmentsForRender()
 
@@ -286,7 +286,7 @@ func main() {
 	state.OpenPaletteForRender()
 	shot("palette", 700*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
 	// The dock's grouped worktrees, on a project that has a group.
-	if state.SelectProjectForRender("keban") {
+	if state.SelectProjectForRender("demo-workspace") {
 		state.ClosePaletteForRender()
 		state.SetDockFaceForRender(0)
 		shot("groups", 2500*time.Millisecond, func() *image.RGBA { return ui.Render(state.View, 1280, 820, 2) })
@@ -337,9 +337,9 @@ func main() {
 	_ = ui.Render(state.View, 1280, 820, 2)
 	time.Sleep(1500 * time.Millisecond)
 	if state.ShowLSPServersForRender(
-		"/Users/wu/VibeCodeProjects/base",
-		"/Users/wu/VibeCodeProjects/zhike",
-		"/Users/wu/VibeCodeProjects/keban-pro",
+		"/tmp/codebay-demo/api",
+		"/tmp/codebay-demo/web",
+		"/tmp/codebay-demo/worker",
 	) {
 		// The chip that carries the card is built with the frame after it.
 		_ = ui.Render(state.View, 1280, 820, 2)

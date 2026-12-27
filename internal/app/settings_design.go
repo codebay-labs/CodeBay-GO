@@ -10,73 +10,23 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// settingsPalette overlays the settings design tokens on the live palette:
-// the settings window uses its own neutral ground, card and blue emphasis
-// rather than the editor chrome's palette.
+// Settings use the inspector's surfaces and the navigation drawer's states.
+// Its content ground matches the group chat message area and its navigation
+// sidebar matches the group chat list drawer.
 func (a *App) settingsPalette() Palette {
 	p := a.palette
-	// Settings follows the group chat split: navigation uses the drawer ground
-	// and content inherits the group chat message ground.
 	p.SettingsGround, p.SettingsSide = workspaceContentGround(p), p.Drawer
-	if p.Dark {
-		p.Surface = hex(0x1C1E22)
-		p.Raised = hex(0x2A2D34)
-		p.PopoverGround = hex(0x141518)
-		p.Chip = hex(0x25272D)
-		p.ChipHover = hex(0x2F323A)
-		p.Ink = hex(0xF3F4F6)
-		p.Muted = hex(0x9CA3AF)
-		p.Label = hex(0x9CA3AF)
-		p.Faint = hex(0x6B7280)
-		p.Hairline = hexa(0xFFFFFF, 0.075)
-		p.Separator = hexa(0xFFFFFF, 0.075)
-		p.Edge = hexa(0xFFFFFF, 0.125)
-		p.Ring = hexa(0x3B82F6, 0.5)
-		p.Hover = hexa(0xFFFFFF, 0.055)
-		p.Selection = hexa(0xFFFFFF, 0.09)
-		p.Accent = hex(0x3B82F6)
-		p.Brand = hex(0x3B82F6)
-		p.Green = hex(0x22C55E)
-		p.Amber = hex(0xF59E0B)
-		p.Red = hex(0xEF4444)
-		p.OnInk = hex(0xFFFFFF)
-		return p
-	}
-	p.Surface = hex(0xFFFFFF)
-	p.Raised = hex(0xFFFFFF)
-	p.PopoverGround = hex(0xFFFFFF)
-	p.Chip = hex(0xEFEFF2)
-	p.ChipHover = hex(0xE7E8EC)
-	p.Ink = hex(0x18181B)
-	p.Muted = hex(0x6B7280)
-	p.Label = hex(0x6B7280)
-	p.Faint = hex(0x9CA3AF)
-	p.Hairline = hexa(0x000000, 0.075)
-	p.Separator = hexa(0x000000, 0.075)
-	p.Edge = hexa(0x000000, 0.125)
-	p.Ring = hexa(0x2563EB, 0.45)
-	p.Hover = hexa(0x000000, 0.035)
-	p.Selection = hexa(0x000000, 0.065)
-	p.Accent = hex(0x2563EB)
-	p.Brand = hex(0x2563EB)
-	p.Green = hex(0x16A34A)
-	p.Amber = hex(0xD97706)
-	p.Red = hex(0xDC2626)
-	p.OnInk = hex(0xFFFFFF)
+	p.PopoverGround, p.Chip = p.Surface, p.Raised
+	p.Label, p.Faint = p.Muted, p.DrawerFaint
+	p.Edge, p.Separator = p.Hairline, p.Hairline
+	p.Hover, p.Selection = p.DrawerHover, p.SelectedRow
+	p.Ring, p.Accent = hexaAlpha(p.Brand, 0.5), p.Brand
 	return p
 }
 
 // settingsSwitch is a Switch painted with the settings accent.
 func (a *App) settingsSwitch(on *bool) ui.Element {
-	th := *a.palette.Theme()
-	th.Background = s.Transparent
-	th.Accent = a.settingsPalette().Brand
-	var sw ui.Element
-	ui.Themed(&th).Style(s.NoShrink(true)).Children(func() {
-		v := bindUI(on)
-		sw = ui.Switch(v, "").OnChange(func() { *on = v.Peek() })
-	})
-	return sw
+	return a.switchControl(on)
 }
 
 // settingsPageHeader is the title block every settings page opens with.
@@ -84,7 +34,7 @@ func (a *App) settingsPageHeader(title, subtitle string, trailing func()) {
 	p := a.settingsPalette()
 	ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-			ui.Text(title).Style(s.FontSize(20), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…"))
+			ui.Text(title).Style(panelTitle(p.Ink), s.SingleLine(true), s.Ellipsis("…"))
 			if subtitle != "" {
 				ui.Text(subtitle).Style(s.FontSize(12.5), s.TextColor(p.Muted), s.MaxLines(2))
 			}
@@ -99,7 +49,7 @@ func (a *App) settingsPageHeader(title, subtitle string, trailing func()) {
 func (a *App) settingsSectionHead(title string, trailing func()) {
 	p := a.settingsPalette()
 	ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Padding(0, 2)).Children(func() {
-		ui.Text(title).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(p.Muted), s.Grow(1))
+		ui.Text(title).Style(panelSection(p.Ink), s.Grow(1))
 		if trailing != nil {
 			trailing()
 		}
@@ -110,7 +60,7 @@ func (a *App) settingsSectionHead(title string, trailing func()) {
 func (a *App) settingsCard(children func()) {
 	p := a.settingsPalette()
 	a.settingsRows = 0
-	ui.Column().Style(s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Radius(12), s.Overflow(s.Clip)).Children(children)
+	panelCard(ui.Column(), p).Style(s.Overflow(s.Clip)).Children(children)
 }
 
 // settingsSection pairs a section title, a card and an optional footnote.
@@ -147,20 +97,20 @@ func (a *App) settingsPill(label, tone string) {
 // danger style; it reports whether it was clicked.
 func (a *App) settingsButtonImpl(icon, label, kind string, small bool) ui.Element {
 	p := a.settingsPalette()
-	bg, fg, border := p.Surface, p.Ink, p.Edge
+	look, fg := panelPlainStyle(p), p.Ink
 	switch kind {
 	case "primary":
-		bg, fg, border = p.Brand, p.OnInk, s.Transparent
+		look, fg = panelPrimaryStyle(p), p.primaryInk()
 	case "ghost":
-		bg, fg, border = s.Transparent, p.Muted, s.Transparent
+		look, fg = s.Of(s.Radius(panelControlRadius), s.Hover(s.Background(p.DrawerHover))), p.Muted
 	case "danger":
-		bg, fg, border = s.Transparent, p.Red, s.Transparent
+		look, fg = panelDangerStyle(p), p.dangerInk()
 	}
-	h := float32(30)
+	h := float32(panelControlHeight)
 	if small {
 		h = 26
 	}
-	btn := ui.Row().Style(s.Height(h), s.Padding(0, 12, 0, 12), s.Radius(7), s.Gap(5), s.Align(s.Center), s.Background(bg), s.BorderWidth(1), s.BorderColor(border)).Label(label).Children(func() {
+	btn := ui.Row().Style(s.Height(h), s.Padding(0, 12, 0, 12), look, s.Gap(5), s.Align(s.Center)).Label(label).Children(func() {
 		if icon != "" {
 			for _, svg := range uiIconPair(icon) {
 				if svg != nil {
@@ -172,18 +122,6 @@ func (a *App) settingsButtonImpl(icon, label, kind string, small bool) ui.Elemen
 			ui.Text(label).Style(s.FontSize(12), s.TextColor(fg), s.SingleLine(true))
 		}
 	})
-	hoverBg := bg
-	switch kind {
-	case "primary":
-		hoverBg = mixColor(p.Brand, p.OnInk, 0.12)
-	case "ghost":
-		hoverBg = p.Hover
-	case "danger":
-		hoverBg = hexaAlpha(p.Red, 0.12)
-	default:
-		hoverBg = p.Chip
-	}
-	btn.Style(s.Hover(s.Background(hoverBg)))
 	return btn
 }
 
@@ -213,7 +151,7 @@ func (a *App) settingsInput(value *string, placeholder string, width float32) *u
 	p := a.settingsPalette()
 	v := bindUI(value)
 	in := ui.TextInput(v).OnChange(func() { *value = v.Peek() })
-	in.Placeholder(placeholder).Style(s.FontSize(12.5), s.Background(p.PopoverGround), s.BorderWidth(1), s.BorderColor(p.Edge), s.Radius(7), s.Padding(5, 10), s.TextColor(p.Ink))
+	in.Placeholder(placeholder).Style(s.FontSize(12.5), panelFieldStyle(p), s.Padding(5, 10))
 	if width > 0 {
 		in.Style(s.Width(width))
 	}
@@ -223,21 +161,9 @@ func (a *App) settingsInput(value *string, placeholder string, width float32) *u
 // settingsSegmented is the design's segmented control; pick receives the value.
 func (a *App) settingsSegmented(choices []settingsChoice, current string, pick func(string)) {
 	p := a.settingsPalette()
-	ui.Row().Style(s.Background(p.Chip), s.Radius(8), s.Padding(2), s.Gap(2), s.Align(s.Center)).Children(func() {
+	panelSegmentGroup(p).Children(func() {
 		for _, choice := range choices {
-			active := choice.value == current
-			fg := p.Muted
-			if active {
-				fg = p.Ink
-			}
-			item := ui.Row().Style(s.Height(26), s.Padding(0, 10, 0, 10), s.Radius(6), s.Align(s.Center)).Label(choice.label).Children(func() {
-				ui.Text(choice.label).Style(s.FontSize(12), s.TextColor(fg), s.SingleLine(true))
-			})
-			if active {
-				item.Style(s.Background(p.Raised))
-			} else {
-				item.Style(s.Hover(s.Background(p.Hover)))
-			}
+			item := panelChoice(p, choice.label, choice.value == current, regularChoice)
 			item.OnClick(func() {
 				pick(choice.value)
 			})
@@ -263,7 +189,7 @@ func (a *App) settingsAppearanceCard(label, mode, current string, writeErr *stri
 		border, width = p.Brand, 1.5
 	}
 	card := ui.Column().Style(s.Grow(1), s.Basis(0), s.Padding(8), s.Gap(8), s.Radius(10), s.Background(p.Surface), s.BorderWidth(width), s.BorderColor(border)).Label(label).Children(func() {
-		ui.Row().Style(s.Height(52), s.Radius(7), s.Overflow(s.Clip), s.BorderWidth(1), s.BorderColor(p.Hairline)).Children(func() {
+		ui.Row().Style(s.Height(52), s.Radius(panelControlRadius), s.Overflow(s.Clip), s.BorderWidth(1), s.BorderColor(p.Hairline)).Children(func() {
 			preview := func(dark bool) {
 				ground, side, cardBg := hex(0xFFFFFF), hex(0xF0F1F4), hex(0xFFFFFF)
 				line := hexa(0x000000, 0.08)
@@ -366,31 +292,33 @@ func (a *App) settingsSearchOverlay(query string) {
 		return
 	}
 	ui.Overlay(func() {
-		panel := ui.Column().Style(s.Position(s.Absolute), s.Left(10), s.Top(88), s.Width(200), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Edge), s.Radius(10), s.Shadow(s.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: hexa(0x000000, 0.18)}), s.Overflow(s.Clip), s.Padding(4), s.Gap(1))
+		panel := ui.Column().Style(s.Position(s.Absolute), s.Left(10), s.Top(88), s.Width(200), floatingPanel(p), s.Overflow(s.Clip), s.Padding(4), s.Gap(1))
 		panel.Children(func() {
 			if len(results) == 0 {
 				ui.Text(t("没有匹配的设置", "No matching settings")).Style(s.FontSize(11.5), s.TextColor(p.Faint), s.Padding(6, 8))
 				return
 			}
-			for _, entry := range results {
-				row := ui.Column().Style(s.Padding(6, 8), s.Radius(7), s.Gap(1)).Label(entry.title).Children(func() {
-					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-						ui.Text(entry.title).Style(s.FontSize(12), s.TextColor(p.Ink), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
-						ui.Text(settingsPages[entry.page].title()).Style(s.FontSize(10), s.TextColor(p.Faint))
+			ui.ScrollView().TrackScroll(a.scrollState("settings-search-overlay")).Style(s.Width(s.Fill), s.MaxHeight(320)).Children(func() {
+				for _, entry := range results {
+					row := ui.Column().Style(s.Padding(6, 8), s.Radius(panelControlRadius), s.Gap(1)).Label(entry.title).Children(func() {
+						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+							ui.Text(entry.title).Style(s.FontSize(12), s.TextColor(p.Ink), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
+							ui.Text(settingsPages[entry.page].title()).Style(s.FontSize(metaFont), s.TextColor(p.Faint))
+						})
+						ui.Text(entry.desc).Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…"))
 					})
-					ui.Text(entry.desc).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…"))
-				})
-				row.Style(s.Hover(s.Background(p.Hover)))
-				row.OnClick(func() {
-					a.navigateSettingsPage(entry.page)
-				})
-			}
+					row.Style(s.Hover(s.Background(p.Hover)))
+					row.OnClick(func() {
+						a.navigateSettingsPage(entry.page)
+					})
+				}
+			})
 		})
 	})
 }
 
-// settingsJSONDrawer is the settings.json side panel.
-func (a *App) settingsJSONDrawer(writeErr *string) {
+// settingsJSONDialog shows the current configuration in a scrollable dialog.
+func (a *App) settingsJSONDialog() {
 	c := ui.Current()
 	if !a.settingsJSONOpen {
 		return
@@ -401,15 +329,11 @@ func (a *App) settingsJSONDrawer(writeErr *string) {
 		data = []byte(fmt.Sprintf("// %v", err))
 	}
 	body := string(data)
-	ui.Overlay(func() {
-		backdrop := ui.Column().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0), s.Background(hexa(0x000000, 0.22))).Label(t("关闭设置 JSON", "Close settings JSON"))
-		backdrop.OnClick(func() {
-			a.settingsJSONOpen = false
-		})
-		panel := ui.Column().Style(s.Position(s.Absolute), s.Right(0), s.Top(0), s.Bottom(0), s.Width(400), s.MaxWidth(s.Percent(90)), s.Background(p.SettingsSide), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Shadow(s.BoxShadow{X: -8, Y: 0, Blur: 28, Spread: 0, Color: hexa(0x000000, 0.22)}))
+	panelDialog(bindUI(&a.settingsJSONOpen), func(panel ui.Element) {
+		panel.Style(s.Width(dialogWidth(560, dialogFrame)), s.MaxWidth(s.Percent(100)), s.Height(s.Percent(90)), s.Padding(0), s.Gap(0), s.Overflow(s.Clip))
 		panel.Children(func() {
 			ui.Row().Style(s.Height(46), s.Padding(0, 14, 0, 14), s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Text("settings.json").Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+				ui.Text("settings.json").Style(panelTitle(p.Ink))
 				a.settingsPill(t("实时配置", "Live"), "accent")
 				ui.Spacer().Style(s.Grow(1))
 				a.settingsIconButton("copy", t("复制", "Copy"), "ghost").OnClick(func() {
@@ -420,7 +344,7 @@ func (a *App) settingsJSONDrawer(writeErr *string) {
 				})
 			})
 			ui.Box().Style(s.Height(1), s.Background(p.Hairline))
-			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Padding(12, 14)).Children(func() {
+			ui.ScrollView().TrackScroll(a.scrollState("settings-json-dialog")).Style(s.Grow(1), s.MinHeight(0), s.Padding(12, 14)).Children(func() {
 				ui.Text(body).Style(s.FontSize(11.5), s.TextColor(p.Ink)).PreserveSpaces()
 			})
 		})

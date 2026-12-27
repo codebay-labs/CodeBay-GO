@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -45,7 +46,7 @@ type branchTab struct {
 
 func (a *App) commitTabFor(project projects.Project, hash string) *commitTab {
 	for _, t := range a.commitTabs {
-		if t.projectID == project.ID && t.hash == hash {
+		if wbSameProjectRepo(t.project, project) && t.hash == hash {
 			return t
 		}
 	}
@@ -143,7 +144,7 @@ func (a *App) loadCommitTab(t *commitTab) {
 
 func (a *App) branchTabFor(project projects.Project, branch gitread.Branch) *branchTab {
 	for _, t := range a.branchTabs {
-		if t.projectID == project.ID && t.name == branch.Name {
+		if wbSameProjectRepo(t.project, project) && t.name == branch.Name {
 			return t
 		}
 	}
@@ -162,6 +163,7 @@ func (a *App) branchTabFor(project projects.Project, branch gitread.Branch) *bra
 // openBranchTab puts one branch in front, reading its log once.
 func (a *App) openBranchTab(project projects.Project, branch gitread.Branch) {
 	t := a.branchTabFor(project, branch)
+	t.branch = branch
 	a.branchActive = t
 	a.front = "branch"
 	if len(t.commits) == 0 && !t.loading && t.err == "" {
@@ -247,14 +249,8 @@ func (a *App) OpenBranchForRender(name string) {
 func (a *App) workbenchTabChip() {
 	p := a.palette
 	active := a.frontKind() == "workbench"
-	chip := ui.Row().Style(s.Height(tabHeight), s.MinWidth(tabMinWidth), s.MaxWidth(tabMaxWidth), s.Padding(0, 10), s.Gap(6), s.Align(s.Center), s.Radius(itemRadius)).
+	chip := panelTab(p, active).
 		Label(t("工作台标签页", "Workbench tab"))
-	switch {
-	case active:
-		chip.Style(s.Background(p.SelectedRow))
-	default:
-		chip.Style(s.Hover(s.Background(p.Hover)))
-	}
 	hover := ui.NewSignal(false)
 	chip.OnHover(func(in bool) { hover.Set(in) })
 	chip.Children(func() {
@@ -295,13 +291,7 @@ func (a *App) workbenchTabChip() {
 func (a *App) commitTabChip(tab *commitTab) {
 	p := a.palette
 	active := a.commitActive == tab && a.frontKind() == "commit"
-	chip := ui.Row().Style(s.Height(tabHeight), s.MinWidth(tabMinWidth), s.MaxWidth(tabMaxWidth), s.Padding(0, 10), s.Gap(6), s.Align(s.Center), s.Radius(itemRadius))
-	switch {
-	case active:
-		chip.Style(s.Background(p.SelectedRow))
-	default:
-		chip.Style(s.Hover(s.Background(p.Hover)))
-	}
+	chip := panelTab(p, active)
 	hover := ui.NewSignal(false)
 	chip.OnHover(func(in bool) { hover.Set(in) })
 	chip.Children(func() {
@@ -339,17 +329,33 @@ func (a *App) commitTabChip(tab *commitTab) {
 	})
 }
 
+// branchTabRepoName names the repository a branch tab belongs to.
+func (a *App) branchTabRepoName(tab *branchTab) string {
+	if tab == nil {
+		return ""
+	}
+	if tab.project.Name != "" {
+		return tab.project.Name
+	}
+	return filepath.Base(tab.project.Path)
+}
+
+// branchTabHasDuplicateName reports whether another open tab shows the same
+// branch name, so multi-repo tabs must show their repository too.
+func (a *App) branchTabHasDuplicateName(tab *branchTab) bool {
+	for _, other := range a.branchTabs {
+		if other != tab && other.name == tab.name {
+			return true
+		}
+	}
+	return false
+}
+
 // branchTabChip draws one open branch as a tab in the global strip.
 func (a *App) branchTabChip(tab *branchTab) {
 	p := a.palette
 	active := a.branchActive == tab && a.frontKind() == "branch"
-	chip := ui.Row().Style(s.Height(tabHeight), s.MinWidth(tabMinWidth), s.MaxWidth(tabMaxWidth), s.Padding(0, 10), s.Gap(6), s.Align(s.Center), s.Radius(itemRadius))
-	switch {
-	case active:
-		chip.Style(s.Background(p.SelectedRow))
-	default:
-		chip.Style(s.Hover(s.Background(p.Hover)))
-	}
+	chip := panelTab(p, active)
 	hover := ui.NewSignal(false)
 	chip.OnHover(func(in bool) { hover.Set(in) })
 	chip.Children(func() {
@@ -360,7 +366,15 @@ func (a *App) branchTabChip(tab *branchTab) {
 		if active {
 			ink = p.Ink
 		}
-		ui.Text(tab.name).Style(s.FontSize(12), s.TextColor(ink), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
+		repo := a.branchTabRepoName(tab)
+		label := tab.name
+		if a.branchTabHasDuplicateName(tab) && repo != "" {
+			label = repo + " · " + tab.name
+		}
+		nameText := ui.Text(label).Style(s.FontSize(12), s.TextColor(ink), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
+		if repo != "" {
+			nameText.Tooltip(repo + " · " + tab.name)
+		}
 		ui.Dynamic(func() {
 			if active || hover.Get() {
 				close := ui.Row().Style(s.Width(16), s.Height(16), s.Radius(4), s.NoShrink(true)).Label(t("关闭分支", "Close branch"))
@@ -404,7 +418,7 @@ func (a *App) commitTabView() {
 			ui.Text(t("没有这个提交。", "No such commit.")).Style(s.FontSize(12), s.TextColor(p.Muted), s.Padding(16))
 		default:
 			commit := *tab.meta
-			ui.ScrollView().Style(s.Grow(1), s.Padding(10, 12)).Children(func() {
+			ui.ScrollView().TrackScroll(a.scrollState("commit-tab:"+tab.projectID+":"+filepath.Clean(tab.project.Path)+":"+tab.hash)).Style(s.Grow(1), s.Padding(10, 12)).Children(func() {
 				ui.Column().Style(s.Gap(8)).Children(func() {
 					ui.Text(commit.Subject).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.MaxLines(3))
 					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
@@ -444,15 +458,22 @@ func (a *App) branchTabView() {
 	if tab == nil {
 		return
 	}
-	current := tab.name == a.panelsFor(tab.project.ID).branch
+	current := tab.name == a.projectCurrentBranch(tab.project)
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Row().Style(s.Height(tabStripHeight), s.Padding(0, 10), s.Gap(8), s.Align(s.Center)).Children(func() {
 			if svg := Chrome("git-branch"); svg != nil {
 				ui.Icon(svg).Style(s.Width(13), s.Height(13), s.TextColor(p.Muted))
 			}
 			ui.Text(tab.name).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
-			a.tintButton("git-branch", t("检出", "Check out"), p.Brand, current, func() {
-				a.checkoutBranch(tab.project, tab.branch)
+			if a.workbench != nil && (len(a.workbench.allRepos) > 1 || len(a.workbench.repos) > 1) {
+				if repoName := a.branchTabRepoName(tab); repoName != "" {
+					panelPill(p, repoName, p.Muted)
+				}
+			}
+			watchModel(a, func() string { return a.projectCurrentBranch(tab.project) }, func(currentBranch string) {
+				a.tintButton("git-branch", t("检出", "Check out"), p.Brand, tab.name == currentBranch, func() {
+					a.checkoutBranch(tab.project, tab.branch)
+				})
 			})
 			a.chromeButton("x", toolButtonSize, t("关闭", "Close"), false, func() {
 				a.closeBranchTab(tab)
@@ -465,7 +486,7 @@ func (a *App) branchTabView() {
 		case tab.err != "":
 			ui.Text(tab.err).Style(s.FontSize(12), s.TextColor(p.Red), s.Padding(16), s.MaxLines(4))
 		default:
-			ui.ScrollView().Style(s.Grow(1), s.Padding(6, 10)).Children(func() {
+			ui.ScrollView().TrackScroll(a.scrollState("branch-tab:"+tab.projectID+":"+filepath.Clean(tab.project.Path)+":"+tab.name)).Style(s.Grow(1), s.Padding(6, 10)).Children(func() {
 				ui.Column().Style(s.Gap(2)).Children(func() {
 					if meta := branchMeta(tab.branch, current); meta != "" {
 						ui.Text(meta).Style(s.FontSize(10), s.TextColor(p.Faint), s.Padding(0, 2, 4, 2))
@@ -510,7 +531,7 @@ func (a *App) commitBranchFace(tab *commitTab) {
 		case tab.err != "" && tab.meta == nil:
 			ui.Text(tab.err).Style(s.FontSize(11), s.TextColor(p.Red), s.MaxLines(3), s.Padding(8))
 		default:
-			ui.ScrollView().Style(s.Grow(1), s.Gap(1)).Children(func() {
+			ui.ScrollView().TrackScroll(a.scrollState("commit-branch-face:"+tab.projectID+":"+filepath.Clean(tab.project.Path)+":"+tab.hash)).Style(s.Grow(1), s.Gap(1)).Children(func() {
 				ui.Text(t("包含此提交的分支", "Branches containing this commit")).Style(s.FontSize(9), s.LetterSpacing(0.3), s.TextColor(p.Muted), s.Padding(2, 8, 0, 8))
 				for _, name := range tab.branches {
 					row := ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Padding(0, 6), s.Gap(6), s.Align(s.Center), s.Radius(6))
@@ -567,7 +588,7 @@ func (a *App) branchLogFace(tab *branchTab) {
 			ui.Text(t("这个分支还没有提交。", "No commits on this branch yet.")).
 				Style(s.FontSize(11), s.TextColor(p.Faint), s.Padding(8))
 		default:
-			ui.ScrollView().Style(s.Grow(1), s.Gap(1)).Children(func() {
+			ui.ScrollView().TrackScroll(a.scrollState("branch-log-face:"+tab.projectID+":"+filepath.Clean(tab.project.Path)+":"+tab.name)).Style(s.Grow(1), s.Gap(1)).Children(func() {
 				for _, commit := range tab.commits {
 					a.gitLogRow(tab.project, commit)
 				}

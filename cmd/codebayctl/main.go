@@ -28,6 +28,10 @@ func main() {
 		cmdKill(os.Args[2:])
 	case "rpc":
 		cmdRPC(os.Args[2:])
+	case "channel":
+		cmdChannel(os.Args[2:])
+	case "cron":
+		cmdCron(os.Args[2:])
 	default:
 		usage()
 		os.Exit(2)
@@ -44,6 +48,9 @@ func usage() {
                                                        replay output, then follow
   kill <id>                                            SIGTERM, then SIGKILL the group
   rpc <method> [json]                                  send one control-plane request
+  channel <list|topics|send|messages|status|cancel|snapshots>
+                                                       collaborate with channel agents
+  cron <list|add|toggle|run|runs|rm>                   manage scheduled daemon jobs
 
 Common flag: --socket PATH (default: the daemon's socket).
 `)

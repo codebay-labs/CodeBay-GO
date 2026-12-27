@@ -355,7 +355,7 @@ func (a *App) quickFixDialogView() {
 	}
 	p := a.palette
 	ui.PopoverBase(a.usagesAnchor, bindUI(&a.quickFixOpen), func(panel ui.Element) {
-		panel.Style(style.Width(420), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Separator), style.Radius(8), style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.16)}), style.Margin(6, 0, 0, 0), style.Overflow(style.Clip))
+		panel.Style(style.Width(420), floatingPanel(p), style.Margin(6, 0, 0, 0), style.Overflow(style.Clip))
 		ui.Row().Style(style.Padding(7, 10), style.Gap(8), style.Align(style.Center)).Children(func() {
 			ui.Text(t("快速修复", "Quick Fix")).Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(p.Ink))
 			if a.quickFixError != "" {

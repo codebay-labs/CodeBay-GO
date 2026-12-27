@@ -338,7 +338,7 @@ func (a *App) agentInspectorSwitcher(tab *Tab) {
 		row.DragWindow()
 	}
 	row.Children(func() {
-		ui.Row().Style(s.Padding(2), s.Gap(2), s.Radius(7), s.Background(p.Chip), s.Align(s.Center)).Children(func() {
+		panelSegmentGroup(p).Children(func() {
 			type seg struct {
 				id    string
 				label string
@@ -357,23 +357,7 @@ func (a *App) agentInspectorSwitcher(tab *Tab) {
 			for _, sg := range segs {
 				sg := sg
 				active := kind == sg.id
-				btn := ui.ButtonBase().Style(s.Height(22), s.Padding(0, 8), s.Radius(5)).Label(sg.label)
-				switch {
-				case active:
-					btn.Style(s.Background(p.Tile))
-				default:
-					btn.Style(s.Hover(s.Background(p.Hover)))
-				}
-				ink := p.Muted
-				if active {
-					ink = p.Ink
-				}
-				btn.Children(func() {
-					txt := ui.Text(sg.label).Style(s.FontSize(10.5), s.TextColor(ink), s.SingleLine(true))
-					if active {
-						txt.Style(s.FontWeight(500))
-					}
-				})
+				btn := panelChoice(p, sg.label, active, compactChoice)
 				btn.OnClick(func() {
 					switch sg.id {
 					case agentInspectorOverview:
@@ -428,7 +412,7 @@ func (a *App) agentExpandedInspectorView(tab *Tab) {
 						ui.Icon(svg).Style(s.Width(11), s.Height(11), s.TextColor(p.Brand))
 					}
 					ui.Text(t("返回「", "Back to \"")+title+t("」", "\"")).Style(s.FontSize(11.5), s.FontWeight(500), s.TextColor(p.Brand), s.MaxWidth(220), s.SingleLine(true), s.Ellipsis("…"))
-					ui.Text("Esc").Style(s.Font(homeMonoFont), s.FontSize(9.5), s.TextColor(p.Faint))
+					ui.Text("Esc").Style(s.Font(homeMonoFont), s.FontSize(metaFont), s.TextColor(p.Faint))
 				})
 			})
 			back.OnClick(func() {
@@ -439,26 +423,14 @@ func (a *App) agentExpandedInspectorView(tab *Tab) {
 			hasDiff := len(tab.agentChanges) > 0 || tab.agentSplitDiffPath != ""
 			hasFile := tab.agentPreviewPath != ""
 			if hasDiff && hasFile {
-				ui.Row().Style(s.Padding(2), s.Gap(2), s.Radius(7), s.Background(p.Chip), s.Align(s.Center)).Children(func() {
+				panelSegmentGroup(p).Children(func() {
 					for _, sg := range []struct{ id, label string }{
 						{agentInspectorDiff, "Diff"},
 						{agentInspectorFile, t("文件预览", "File Preview")},
 					} {
 						sg := sg
 						active := kind == sg.id
-						b := ui.ButtonBase().Style(s.Height(22), s.Padding(0, 8), s.Radius(5)).Label(sg.label)
-						if active {
-							b.Style(s.Background(p.Tile))
-						} else {
-							b.Style(s.Hover(s.Background(p.Hover)))
-						}
-						ink := p.Muted
-						if active {
-							ink = p.Ink
-						}
-						b.Children(func() {
-							ui.Text(sg.label).Style(s.FontSize(10.5), s.TextColor(ink))
-						})
+						b := panelChoice(p, sg.label, active, compactChoice)
 						b.OnClick(func() {
 							tab.agentInspectorMode = sg.id
 							if sg.id == agentInspectorDiff && tab.agentSplitDiffPath == "" && len(tab.agentChanges) > 0 {
@@ -510,18 +482,18 @@ func (a *App) agentInspectorFileFace(tab *Tab, expanded bool) {
 		ui.Text(title).Style(s.FontSize(12.5), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…")).Tooltip(displayPath)
 		if tab.agentPreviewLine > 0 {
 			ui.Row().Style(s.Height(18), s.Padding(0, 5), s.Radius(4), s.Background(p.Chip), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-				ui.Textf(":%d", tab.agentPreviewLine).Style(s.Font(homeMonoFont), s.FontSize(9.5), s.TextColor(p.Brand))
+				ui.Textf(":%d", tab.agentPreviewLine).Style(s.Font(homeMonoFont), s.FontSize(badgeFont), s.TextColor(p.Brand))
 			})
 		}
 		ui.Row().Style(s.Height(18), s.Padding(0, 5), s.Radius(4), s.Background(p.Chip), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-			ui.Text(t("只读", "Read-only")).Style(s.FontSize(9.5), s.TextColor(p.Faint))
+			ui.Text(t("只读", "Read-only")).Style(s.FontSize(badgeFont), s.TextColor(p.Faint))
 		})
 		if len(tab.agentPreviewRecent) > 1 {
 			recBtn := ui.ButtonBase().Style(s.Height(22), s.Padding(0, 6), s.Radius(5), s.NoShrink(true)).
 				Label(t("最近预览", "Recent previews")).Tooltip(t("切换最近预览的文件", "Switch recently previewed files"))
 			recBtn.Style(s.Hover(s.Background(p.Hover)))
 			recBtn.Children(func() {
-				ui.Textf("%d ▾", len(tab.agentPreviewRecent)).Style(s.FontSize(10), s.TextColor(p.Muted))
+				ui.Textf("%d ▾", len(tab.agentPreviewRecent)).Style(s.FontSize(metaFont), s.TextColor(p.Muted))
 			})
 			recBtn.PopoverMenuButton(func(m *ui.Menu) {
 				for _, rp := range tab.agentPreviewRecent {
@@ -540,7 +512,7 @@ func (a *App) agentInspectorFileFace(tab *Tab, expanded bool) {
 			if !tab.agentPreviewMD {
 				mdLbl = t("渲染", "Preview")
 			}
-			ui.Button(mdLbl).Style(s.FontSize(10), s.Height(22)).OnClick(func() {
+			ui.Button(mdLbl).Style(s.FontSize(metaFont), s.Height(22)).OnClick(func() {
 				tab.agentPreviewMD = !tab.agentPreviewMD
 			})
 		}
@@ -566,7 +538,7 @@ func (a *App) agentInspectorFileFace(tab *Tab, expanded bool) {
 		case isCSVPath(displayPath) && tab.agentPreviewText.Text != "":
 			csvTable(displayPath, tab.agentPreviewText.Text)
 		case isMarkdownPath(displayPath) && tab.agentPreviewMD && tab.agentPreviewText.Text != "":
-			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.ScrollView().TrackScroll(a.scrollState("agent-preview-md:"+tab.ID+":"+displayPath)).Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(14, 18)).Children(func() {
 					markdown.View(tab.agentPreviewText.Text, &markdown.Options{
 						Theme: a.markdownTheme(),
@@ -585,9 +557,9 @@ func (a *App) agentInspectorFileFace(tab *Tab, expanded bool) {
 	// Compact footer path & stats.
 	ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(p.Hairline))
 	ui.Row().Style(s.Height(22), s.Align(s.Center), s.Gap(8)).Children(func() {
-		ui.Text(displayPath).Style(s.Font(homeMonoFont), s.FontSize(9.5), s.TextColor(p.Faint), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
+		ui.Text(displayPath).Style(s.Font(homeMonoFont), s.FontSize(metaFont), s.TextColor(p.Faint), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
 		if tab.agentPreviewText.Lines > 0 {
-			ui.Textf(t("%d 行", "%d lines"), tab.agentPreviewText.Lines).Style(s.FontSize(9.5), s.TextColor(p.Faint), s.NoShrink(true))
+			ui.Textf(t("%d 行", "%d lines"), tab.agentPreviewText.Lines).Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.NoShrink(true))
 		}
 	})
 	_ = expanded

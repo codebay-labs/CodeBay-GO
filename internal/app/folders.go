@@ -135,7 +135,7 @@ func (a *App) folderPanelView() {
 	p := a.palette
 	root := a.folderRoot
 	ui.PopoverBase(a.folderAnchor, bindUI(&a.folderOpen), func(panel ui.Element) {
-		panel.Style(s.Width(300), s.Padding(4), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Separator), s.Radius(10), s.Shadow(s.BoxShadow{X: 0, Y: 10, Blur: 28, Spread: 0, Color: s.RGBA(0, 0, 0, 0.18)}), s.Margin(4, 0, 0, 0), s.Overflow(s.Clip))
+		panel.Style(s.Width(300), s.Padding(4), floatingPanel(p), s.Margin(4, 0, 0, 0), s.Overflow(s.Clip))
 		ui.Row().Style(s.Padding(4, 8)).Children(func() {
 			ui.Text(filepath.Base(a.folderDir)).Style(s.FontSize(10.5), s.TextColor(p.Faint), s.MaxLines(1), s.Ellipsis("…"))
 		})
@@ -143,7 +143,7 @@ func (a *App) folderPanelView() {
 			ui.Text(a.folderErr).Style(s.FontSize(11), s.TextColor(p.Red), s.Padding(2, 8, 6, 8), s.MaxLines(2), s.Ellipsis("…"))
 			return
 		}
-		ui.ScrollView().Style(s.MaxHeight(folderPanelHeight)).Children(func() {
+		ui.ScrollView().TrackScroll(a.scrollState("folder-panel:" + a.folderDir)).Style(s.MaxHeight(folderPanelHeight)).Children(func() {
 			ui.Column().Style(s.Gap(1)).Children(func() {
 				parent := filepath.Dir(a.folderDir)
 				if a.folderDir != root && folderWithin(root, parent) {

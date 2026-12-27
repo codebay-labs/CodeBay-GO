@@ -80,11 +80,11 @@ func TestQuitDialogRendersItsParts(t *testing.T) {
 		}
 	}
 	w, h := quitDialogSize()
-	// The window has no backdrop of its own: the card and its shadow are all it
-	// paints, so the corners of the frame stay transparent.
-	frame := ui.Render(state.QuitDialogForRender(1, true, false), w, h, 1)
-	if px := frame.RGBAAt(2, 2); px.A != 0 {
-		t.Errorf("the window paints a backdrop: corner = %v, want transparent", px)
+	// The dialog now owns a dimmed modal layer inside the main window.
+	tt.ClickAt(ui.Point{X: 2, Y: 2})
+	tt.Frame()
+	if state.quit.open || state.readyToQuit {
+		t.Fatal("backdrop did not cancel the quit prompt")
 	}
 	renderPanel(t, "/tmp/codebay-go-quit-dialog-test.png", state.QuitDialogForRender(1, true, false), w, h)
 	dark := state.QuitDialogDarkForRender(state.QuitDialogForRender(1, true, false))
@@ -251,25 +251,26 @@ func TestQuitPrefs(t *testing.T) {
 // rather than a disabled one.
 func TestQuitDialogContrast(t *testing.T) {
 	for _, dark := range []bool{false, true} {
-		look := quitLookFor(dark)
+		look := PaletteFor("", dark)
 		pairs := []struct {
 			name string
 			fg   s.Color
 			bg   s.Color
 		}{
-			{"title", look.title, look.card},
-			{"body", look.body, look.card},
-			{"destructive", look.dangerText, look.card},
-			{"primary", look.onAccent, look.accent},
-			{"cancel", look.cancelText, look.cancelBg},
+			{"title", look.Ink, look.PopoverGround},
+			{"body", look.DrawerMuted, look.PopoverGround},
+			{"destructive", look.dangerInk(), look.PopoverGround},
+			{"primary", look.primaryInk(), look.primaryFill()},
+			{"primary keycap", look.primaryInk(), compositeOver(hexaAlpha(hex(0x000000), 0.22), look.primaryFill())},
+			{"cancel", look.Ink, look.Surface},
 		}
 		for _, pair := range pairs {
 			if got := contrastRatio(pair.fg, pair.bg); got < 4.5 {
 				t.Errorf("dark=%v: %s contrast %.2f, want at least 4.5", dark, pair.name, got)
 			}
 		}
-		edge := compositeOver(look.dangerBorder, look.card)
-		if got := contrastRatio(edge, look.card); got < 1.6 {
+		edge := compositeOver(look.dangerBorder(), look.PopoverGround)
+		if got := contrastRatio(edge, look.PopoverGround); got < 1.6 {
 			t.Errorf("dark=%v: the destructive edge is invisible (contrast %.2f)", dark, got)
 		}
 	}

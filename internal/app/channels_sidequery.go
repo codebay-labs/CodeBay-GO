@@ -382,7 +382,7 @@ func (a *App) channelSideQueryPanel(channelID, topicID string) {
 			})
 		})
 		ui.Text(t("提问不会打断当前任务", "Questions won’t interrupt the task")).Style(style.FontSize(11.5), style.TextColor(p.Muted))
-		ui.ScrollView().Key("ch-side-res:"+topicID).FollowEnd().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Gap(10)).Children(func() {
+		ui.ScrollView().Key("ch-side-res:"+topicID).FollowEnd().TrackScroll(a.scrollState("ch-side-res:"+topicID)).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Gap(10)).Children(func() {
 			watchUI(func() string { return d.requestID + d.result }, func(_ string) {
 				for _, item := range d.history {
 					ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(0, 0, 0, 24), style.Justify(style.End)).Children(func() {

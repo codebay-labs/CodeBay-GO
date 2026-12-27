@@ -35,11 +35,7 @@ func (a *App) signatureHelpPopoverView() {
 		panel.Style(
 			style.MaxWidth(520),
 			style.Padding(6, 10),
-			style.Background(p.Surface),
-			style.BorderWidth(1),
-			style.BorderColor(p.Separator),
-			style.Radius(7),
-			style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 18, Spread: 0, Color: style.RGBA(0, 0, 0, 0.14)}),
+			floatingPanel(p),
 			style.Margin(4, 0, 0, 0),
 			style.Gap(4),
 		)
@@ -255,9 +251,9 @@ func (a *App) symbolsDialogView() {
 		a.symbolsIndex = max(len(items)-1, 0)
 	}
 	modalUI(&a.symbolsOpen, func() {
-		ui.Column().Style(style.Width(560), style.Gap(8)).Children(func() {
+		panelForm(560).Children(func() {
 			ui.Row().Style(style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
-				ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(style.Bold), style.TextColor(p.Ink))
+				ui.Text(title).Style(panelTitle(p.Ink))
 				status := fmt.Sprintf(t("%d 项", "%d items"), len(items))
 				if a.symbolsBusy {
 					status = t("正在查询…", "Searching…")
@@ -272,13 +268,28 @@ func (a *App) symbolsDialogView() {
 				if a.symbolsIndex >= 0 && a.symbolsIndex < len(items) {
 					a.jumpToSymbol(items[a.symbolsIndex])
 				}
-			}).AutoFocus().Style(style.Width(style.Fill))
+			})
+			input.AutoFocus().Style(style.Width(style.Fill))
 			input.OnChange(func() {
 				q := query.Get()
 				a.symbolsQuery = q
 				if a.symbolsWorkspace && q != prevQuery {
 					a.queryWorkspaceSymbols(q)
 				}
+			})
+			input.OnTextKey(func(k ui.TextKey) bool {
+				if k.Mods != 0 || len(items) == 0 {
+					return false
+				}
+				switch k.Key {
+				case ui.KeyUp:
+					a.symbolsIndex = (a.symbolsIndex - 1 + len(items)) % len(items)
+					return true
+				case ui.KeyDown:
+					a.symbolsIndex = (a.symbolsIndex + 1) % len(items)
+					return true
+				}
+				return false
 			})
 			if len(items) == 0 {
 				msg := t("没有匹配的符号。", "No matching symbols.")
@@ -324,7 +335,7 @@ func (a *App) symbolsDialogView() {
 					row.OnClick(func() {
 						a.jumpToSymbol(sym)
 					})
-				}).Style(style.Height(float32(rows)*26 + 4))
+				}).Style(style.Height(dialogHeight(float32(rows)*26+4, dialogInsets+72)))
 				list.OnShortcut(0, ui.KeyEnter, func() {
 					if a.symbolsIndex >= 0 && a.symbolsIndex < len(items) {
 						a.jumpToSymbol(items[a.symbolsIndex])

@@ -107,7 +107,7 @@ func homeInkVeil(dark bool, width float32) float32 {
 // homeEmpty is what the middle column shows when no tab is open: the cover.
 func (a *App) homeEmpty() {
 	tk := homeTokensFor(a.palette.Dark)
-	ui.ScrollView().Style(s.Grow(1)).Children(func() {
+	ui.ScrollView().TrackScroll(a.scrollState("home-empty")).Style(s.Grow(1)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(homeTopInset, homeSideInset, homeSideInset, homeSideInset), s.Align(s.Center)).Children(func() {
 			// The column is a fixed measure, centred in a wider card: the wash
 			// stays a full-width backdrop while the type keeps its line length.

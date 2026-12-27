@@ -342,7 +342,7 @@ func (a *App) agentProcessGroup(tab *Tab, start int, group []acp.Entry, conclude
 				if !isOpen && len(diffs) > 0 {
 					for idx, d := range diffs {
 						if idx >= 2 {
-							ui.Textf("+%d", len(diffs)-2).Style(style.FontSize(10), style.TextColor(p.Faint))
+							ui.Textf("+%d", len(diffs)-2).Style(style.FontSize(badgeFont), style.TextColor(p.Faint))
 							break
 						}
 						a.agentDiffChip(tab, d)
@@ -579,7 +579,7 @@ func agentGroupSpan(group []acp.Entry) int64 {
 func (a *App) agentEmptyState(tab *Tab) {
 	p := a.palette
 	ui.Column().Style(style.Width(style.Fill), style.Gap(6), style.Padding(24, 0)).Children(func() {
-		ui.Text(tab.AgentName).Style(style.FontSize(16), style.FontWeight(style.Bold), style.TextColor(p.Ink))
+		ui.Text(tab.AgentName).Style(panelTitle(p.Ink))
 		ui.Text(t("描述一个任务开始对话。输入 / 选择命令，附上文件或图片，随时切换模型与思考强度。",
 			"Describe a task to begin. Type / for commands, attach files or images, and switch model or effort any time.")).
 			Style(style.FontSize(12.5), style.TextColor(p.Muted))
@@ -678,7 +678,8 @@ func (a *App) agentUserCard(tab *Tab, index int, entry acp.Entry) {
 				// MaxWidthPercent caps the shrink-to-fit floor: an unbreakable
 				// word (a long URL) otherwise widens the card past the column
 				// via its min-content width.
-				ui.Column().Style(style.MaxWidth(style.Percent(100)), style.Padding(8, 12), style.Radius(agentCardRadius), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.Hairline)).Children(func() {
+				fill, edge := p.outgoingBubble()
+				ui.Column().Style(style.MaxWidth(style.Percent(100)), style.Padding(8, 12), style.Radius(messageRadius), style.Background(fill), style.BorderWidth(1), style.BorderColor(edge)).Children(func() {
 					ui.Text(userText).Style(style.MaxWidth(style.Percent(100)), style.FontSize(agentBodyFont), style.TextColor(p.Ink)).Selectable()
 				})
 			}
@@ -1074,7 +1075,7 @@ func (a *App) agentTurnFooter(tab *Tab, index int, entry acp.Entry) {
 	ui.Column().Style(style.Width(style.Fill), style.Gap(6), style.Padding(4, 0, 0, 0)).Children(func() {
 		ui.Divider()
 		ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
-			button := ui.ButtonBase().Style(style.Height(20), style.Padding(0, 6), style.Radius(6)).
+			button := ui.ButtonBase().Style(style.Height(controlSize), style.Padding(0, 6), style.Radius(6)).
 				Label(t("复制回复", "Copy reply")).Tooltip(t("复制回复", "Copy reply"))
 			button.Style(style.Hover(style.Background(p.ChipHover)))
 			button.Children(func() {
@@ -1288,7 +1289,7 @@ func (a *App) agentToolCard(tab *Tab, index int, tool *acp.Tool) {
 	a.agentStepDrawer(func() {
 		if tool.Command != "" {
 			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
-				ui.Text(t("完整执行命令", "Full command")).Style(style.FontSize(10), style.TextColor(p.Faint), style.Grow(1))
+				ui.Text(t("完整执行命令", "Full command")).Style(style.FontSize(metaFont), style.TextColor(p.Faint), style.Grow(1))
 				a.agentCopyButton(tab, t("复制命令", "Copy command"), tool.Command)
 			})
 			ui.Row().Style(style.Width(style.Fill), style.Padding(4, 8), style.Gap(6), style.Radius(6), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.Hairline), style.Align(style.Center)).Children(func() {
@@ -1343,12 +1344,12 @@ func (a *App) agentToolCard(tab *Tab, index int, tool *acp.Tool) {
 				truncated = true
 			}
 			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
-				ui.Textf(t("输出 (%d 行)", "Output (%d lines)"), len(lines)).Style(style.FontSize(10), style.TextColor(p.Faint), style.Grow(1))
+				ui.Textf(t("输出 (%d 行)", "Output (%d lines)"), len(lines)).Style(style.FontSize(metaFont), style.TextColor(p.Faint), style.Grow(1))
 				if truncated {
 					more := ui.ButtonBase().Style(style.Height(18), style.Padding(0, 6), style.Radius(5)).Label(t("展开全部", "Show all"))
 					more.Style(style.Hover(style.Background(p.ChipHover)))
 					more.Children(func() {
-						ui.Text(t("展开全部", "Show all")).Style(style.FontSize(10), style.TextColor(p.Brand))
+						ui.Text(t("展开全部", "Show all")).Style(style.FontSize(metaFont), style.TextColor(p.Brand))
 					})
 					more.OnClick(func() {
 						if tab.agentToolOutputFull == nil {
@@ -1365,7 +1366,7 @@ func (a *App) agentToolCard(tab *Tab, index int, tool *acp.Tool) {
 			if truncated {
 				body = fmt.Sprintf("… (%d %s)\n%s", len(lines)-tailLimit, t("行已折叠", "earlier lines hidden"), body)
 			}
-			ui.ScrollView().Style(style.MaxHeight(196), style.Width(style.Fill)).Children(func() {
+			ui.ScrollView().TrackScroll(a.scrollState(fmt.Sprintf("agent-tool-output:%s:%d", tab.ID, index))).Style(style.MaxHeight(196), style.Width(style.Fill)).Children(func() {
 				ui.Column().Style(style.Width(style.Fill), style.Padding(4, 8), style.Radius(6), style.Background(p.Raised)).Children(func() {
 					ui.Text(body).Style(style.Font(homeMonoFont), style.FontSize(10.5), style.TextColor(p.Muted)).Selectable()
 				})
@@ -1418,7 +1419,7 @@ func (a *App) agentStepRow(open bool, toggle func(), marker style.Color, ring bo
 func (a *App) agentStepDrawer(body func()) {
 	p := a.palette
 	ui.Column().Style(style.Width(style.Fill), style.Padding(2, 0, 6, 24)).Children(func() {
-		ui.Column().Style(style.Width(style.Fill), style.Padding(8, 10), style.Gap(6), style.Radius(8), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Hairline), style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 12, Spread: 0, Color: p.CardShadow})).Children(body)
+		ui.Column().Style(style.Width(style.Fill), style.Padding(8, 10), style.Gap(6), panelCardStyle(p)).Children(body)
 	})
 }
 
@@ -1429,7 +1430,7 @@ func (a *App) agentCopyButton(tab *Tab, label, text string) {
 	button := ui.ButtonBase().Style(style.Height(18), style.Padding(0, 6), style.Radius(5)).Label(label)
 	button.Style(style.Hover(style.Background(p.ChipHover)))
 	button.Children(func() {
-		ui.Text(label).Style(style.FontSize(10), style.TextColor(p.Muted))
+		ui.Text(label).Style(style.FontSize(metaFont), style.TextColor(p.Muted))
 	})
 	button.OnClick(func() {
 		c.WriteClipboard(text)
@@ -1455,9 +1456,9 @@ func (a *App) agentDiffChip(tab *Tab, d acp.ToolDiff) {
 	chip := ui.Row().Style(style.Height(20), style.Padding(0, 6), style.Gap(4), style.Radius(6), style.Align(style.Center)).Label(t("查看改动", "View change")).Tooltip(d.Path)
 	chip.Style(style.Hover(style.Background(p.ChipHover)))
 	chip.Children(func() {
-		ui.Text(shortPath(d.Path)).Style(style.FontSize(10), style.TextColor(p.Muted), style.MaxWidth(180), style.SingleLine(true), style.Ellipsis("…"))
-		ui.Textf("+%d", d.Added).Style(style.FontSize(10), style.TextColor(p.Green))
-		ui.Textf("−%d", d.Removed).Style(style.FontSize(10), style.TextColor(p.Red))
+		ui.Text(shortPath(d.Path)).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.MaxWidth(180), style.SingleLine(true), style.Ellipsis("…"))
+		ui.Textf("+%d", d.Added).Style(style.FontSize(metaFont), style.TextColor(p.Green))
+		ui.Textf("−%d", d.Removed).Style(style.FontSize(metaFont), style.TextColor(p.Red))
 	})
 	chip.OnClick(func() {
 		a.agentOpenSplitDiffWithPatch(tab, d.Path, "unstaged", d.Patch)
@@ -1554,7 +1555,7 @@ func (a *App) agentErrorCard(tab *Tab, entry acp.Entry) {
 		ui.Text(entry.Text).Style(style.FontSize(12), style.TextColor(p.Muted)).Selectable()
 		ui.Row().Style(style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
 			if last := agentLastUserPrompt(tab); last != "" {
-				ui.Button(t("重试上一轮", "Retry last turn")).Style(style.FontSize(11), style.Background(p.Brand), style.TextColor(style.RGB(255, 255, 255))).OnClick(func() {
+				panelPrimaryButton(t("重试上一轮", "Retry last turn")).Style(style.FontSize(11)).OnClick(func() {
 					a.agentRetryPrompt(tab, last)
 				})
 			}
@@ -1590,7 +1591,7 @@ func (a *App) agentRequestCard(tab *Tab) {
 			}
 			ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(style.Bold), style.TextColor(p.Amber), style.Grow(1))
 			if request.ToolCall.Kind != "" {
-				ui.Text(toolKindLabel(request.ToolCall.Kind)).Style(style.FontSize(10), style.TextColor(p.Faint))
+				ui.Text(toolKindLabel(request.ToolCall.Kind)).Style(style.FontSize(metaFont), style.TextColor(p.Faint))
 			}
 		})
 		ui.Text(request.ToolCall.Title).Style(style.FontSize(13), style.TextColor(p.Ink))
@@ -1619,7 +1620,7 @@ func (a *App) agentRequestCard(tab *Tab) {
 				}
 				button := ui.Button(permissionOptionLabel(option)).Style(style.FontSize(11))
 				if primary {
-					button.Style(style.Background(p.Brand), style.TextColor(style.RGB(255, 255, 255)))
+					button.Style(panelPrimaryStyle(p), style.TextColor(p.primaryInk()))
 				}
 				button.OnClick(func() {
 					a.agentApprove(tab, option.OptionID)

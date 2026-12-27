@@ -90,18 +90,18 @@ func (a *App) filePickDialogBody() {
 	}
 	p := a.palette
 	modalUI(&st.open, func() {
-		ui.Column().Style(s.Width(420), s.Height(520), s.Gap(10)).Children(func() {
-			ui.Text(t("选择远程文件", "Pick remote files")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
-			ui.Text(st.project.Path).Style(s.FontSize(10), s.TextColor(p.Faint), s.Ellipsis("…"))
+		ui.Column().Style(s.Width(dialogWidth(420, dialogInsets)), s.Height(dialogHeight(520, dialogInsets)), s.Gap(10)).Children(func() {
+			ui.Text(t("选择远程文件", "Pick remote files")).Style(panelTitle(p.Ink))
+			ui.Text(st.project.Path).Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.Ellipsis("…"))
 			data := a.panelsFor(st.project.ID)
 			if data.err != "" {
-				ui.Text(data.err).Style(s.FontSize(11), s.TextColor(p.Faint), s.Padding(6))
+				ui.Text(data.err).Style(s.FontSize(metaFont), s.TextColor(p.Red), s.Padding(6))
 			}
-			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.ScrollView().TrackScroll(a.scrollState("filepick-list:"+st.project.ID)).Style(s.Grow(1), s.MinHeight(0), panelCardStyle(p), s.Padding(4, 6)).Children(func() {
 				a.ensurePanels(st.project)
 				a.fileRows(st.project, data)
 			})
-			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+			panelActions().Children(func() {
 				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					st.open = false
 				})
@@ -111,7 +111,7 @@ func (a *App) filePickDialogBody() {
 						n++
 					}
 				}
-				add := ui.PrimaryButton(fmt.Sprintf(t("附加 %d 个文件", "Add %d files"), n)).Disabled(n == 0)
+				add := panelPrimaryButton(fmt.Sprintf(t("附加 %d 个文件", "Add %d files"), n)).Disabled(n == 0)
 				add.OnClick(func() {
 					if n > 0 {
 						a.filePickAdd()

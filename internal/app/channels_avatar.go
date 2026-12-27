@@ -217,21 +217,22 @@ func (a *App) memberAvatarPicker(st *channelsState) {
 	}, func() { a.pickMemberPhoto(st) })
 }
 
-func (a *App) avatarMenu(btn ui.Element, p Palette, title, current string, save func(string), pick func()) {
+func (a *App) avatarMenu(btn ui.Element, _ Palette, title, current string, save func(string), pick func()) {
 	open := ui.NewSignal(false)
 	btn.OnClick(func() { open.Set(!open.Peek()) })
 	ui.Popover(btn, open, func(ui.Element) {
+		pp := a.popoverPalette()
 		choose := func(key string) { open.Set(false); save(key) }
 		ui.Column().Style(s.Padding(10), s.Gap(6)).Children(func() {
-			ui.Text(title).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(p.Ink))
+			ui.Text(title).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(pp.Ink))
 			for r := range 4 {
 				ui.Row().Style(s.Gap(6)).Children(func() {
 					for c := range 4 {
 						n := r*4 + c + 1
 						id := "portrait:" + strconv.Itoa(n)
-						tile := ui.ButtonBase().Label(fmt.Sprintf(t("头像 %d", "Portrait %d"), n)).Style(s.Width(52), s.Height(52), s.Radius(14), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(p.SelectedRow)))
+						tile := ui.ButtonBase().Label(fmt.Sprintf(t("头像 %d", "Portrait %d"), n)).Style(s.Width(52), s.Height(52), s.Radius(12), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(pp.SelectedRow)))
 						if current == id {
-							tile.Style(s.BorderWidth(2), s.BorderColor(p.Brand))
+							tile.Style(s.BorderWidth(2), s.BorderColor(pp.Brand))
 						}
 						tile.Children(func() { a.drawMemberPortrait(id, 44) })
 						tile.OnClick(func() { choose(id) })
@@ -239,9 +240,9 @@ func (a *App) avatarMenu(btn ui.Element, p Palette, title, current string, save 
 				})
 			}
 			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-				ui.Button(t("使用默认", "Default")).Style(s.FontSize(11)).OnClick(func() { choose("") })
+				ui.Button(t("使用默认", "Default")).Style(s.FontSize(11.5)).OnClick(func() { choose("") })
 				ui.Spacer()
-				ui.Button(t("本地图片…", "Choose image…")).Style(s.FontSize(11)).OnClick(func() { open.Set(false); pick() })
+				ui.Button(t("本地图片…", "Choose image…")).Style(s.FontSize(11.5)).OnClick(func() { open.Set(false); pick() })
 			})
 		})
 	})

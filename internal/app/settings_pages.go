@@ -295,15 +295,12 @@ func (a *App) settingsTerminalPreview() {
 
 func (a *App) settingsNotificationsPage(writeErr *string) {
 	p := a.settingsPalette()
-	root := ui.Column().Style(s.Gap(20))
+	root := ui.Column().Style(s.Gap(panelBlockGap))
 	testNote := settingsLocal(a, "settings-notify-test", func() string { return "" })
 	root.Children(func() {
 		a.settingsPageHeader(t("通知", "Notifications"),
 			t("会话需要你审批、提问、完成或出错时如何提醒", "How sessions alert you when they need approval, ask, finish or fail"), nil)
 		a.settingsCard(func() {
-			a.settingsRow(t("IM 设置", "IM Settings"), t("在飞书中接收通知、处理审批和追问", "Receive notifications and respond to approvals and questions in Feishu"), func() {
-				a.settingsSmallButton(t("前往设置", "Open IM settings"), "plain").OnClick(func() { a.navigateSettingsPage(settingsPageIndex("im")) })
-			})
 			a.settingsToggle(t("启用通知", "Enable Notifications"),
 				t("会话在后台需要审批、提问、完成或出错时提醒", "Alerts when a background session needs approval, asks a question, finishes, or fails"),
 				[]string{"notifications", "isEnabled"}, true, writeErr)
@@ -333,7 +330,7 @@ func (a *App) settingsNotificationsPage(writeErr *string) {
 
 func (a *App) settingsAIPage(writeErr *string) {
 	p := a.settingsPalette()
-	root := ui.Column().Style(s.Gap(20))
+	root := ui.Column().Style(s.Gap(panelBlockGap))
 	keyReady := settingsLocal(a, "settings-ai-key", func() bool {
 		return ai.NewKeyStore().Load() != ""
 	})
@@ -481,7 +478,7 @@ func (a *App) settingsAIPage(writeErr *string) {
 
 func (a *App) settingsAgentsPage(writeErr *string) {
 	ready := false
-	ui.Column().Style(s.Gap(12)).Children(func() {
+	ui.Column().Style(s.Gap(panelBlockGap)).Children(func() {
 		if a.agentDetail == "" {
 			a.settingsAgentsHeader()
 		}
@@ -494,7 +491,7 @@ func (a *App) settingsAgentsPage(writeErr *string) {
 		a.settingsAgentDetailPage(writeErr)
 		return
 	}
-	root := ui.Column().Style(s.Gap(14))
+	root := ui.Column().Style(s.Gap(panelBlockGap))
 	installs := settingsLocal(a, "settings-agent-installs-"+strconv.Itoa(a.agentInstallGen), func() map[string]string {
 		return a.editorInstalls()
 	})
@@ -558,13 +555,9 @@ func (a *App) settingsAgentsHeader() {
 func (a *App) settingsAgentFilters() {
 	p := a.settingsPalette()
 	ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-		search := ui.Row().Style(s.Height(30), s.Width(300), s.Padding(0, 8, 0, 8), s.Radius(8), s.Gap(6), s.Align(s.Center), s.Background(p.PopoverGround), s.BorderWidth(1), s.BorderColor(p.Edge))
-		search.Children(func() {
-			if svg := Chrome("search"); svg != nil {
-				ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.Faint))
-			}
+		panelSearchRow(p, func() {
 			ui.TextInputBase(bindUI(&a.agentQuery)).Placeholder(t("搜索 Agent…", "Search agents…")).Style(s.FontSize(12), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0))
-		})
+		}).Style(s.Width(300))
 		ui.Spacer()
 		watchUI(func() string { return a.agentFilter }, func(string) {
 			a.settingsSegmented([]settingsChoice{
@@ -940,7 +933,7 @@ func (a *App) settingsAgentDetailPage(writeErr *string) {
 	}
 	installs := a.editorInstalls()
 	path, installed := installs[string(kind)]
-	ui.Column().Style(s.Gap(14)).Children(func() {
+	ui.Column().Style(s.Gap(panelBlockGap)).Children(func() {
 		ui.Row().Style(s.Height(26), s.Gap(6), s.Align(s.Center)).Children(func() {
 			a.settingsBackButton("Agents", func() { a.agentDetail = "" })
 			ui.Text("/").Style(s.FontSize(12), s.TextColor(p.Faint))
@@ -958,7 +951,7 @@ func (a *App) settingsAgentDetailPage(writeErr *string) {
 					a.agentMarkChip(string(kind), 36)
 					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
 						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-							ui.Text(name).Style(s.FontSize(18), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+							ui.Text(name).Style(panelTitle(p.Ink))
 							if installed {
 								a.settingsPill(t("已安装", "Installed"), "green")
 							} else {
@@ -1101,17 +1094,7 @@ func (a *App) settingsFontChip(path []string, current, fallback, name string, wr
 		label = t("系统默认（", "System (") + fallback + t("）", ")")
 	}
 	selected := strings.EqualFold(current, name) || (current == "" && name == "")
-	chip := ui.Row().Style(s.Height(24), s.Padding(0, 8), s.Radius(rowRadius), s.Gap(4), s.Align(s.Center))
-	switch {
-	case selected:
-		chip.Style(s.Background(p.Selection), s.BorderWidth(1), s.BorderColor(p.Edge))
-	default:
-		chip.Style(s.Background(p.Chip))
-		chip.Style(s.Hover(s.Background(p.Hover)))
-	}
-	chip.Children(func() {
-		ui.Text(label).Style(s.FontSize(11), s.TextColor(p.Ink), s.MaxLines(1))
-	})
+	chip := panelChoice(p, label, selected, compactChoice)
 	chip.OnClick(func() {
 		if !selected {
 			var stored any = name

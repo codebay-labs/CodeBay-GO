@@ -29,7 +29,6 @@ const (
 	// paletteTitleLimit caps a row's title, in runes.
 	paletteTitleLimit          = 110
 	paletteGroupHeight float32 = 28
-	paletteRadius      float32 = 16
 )
 
 // What a query keeps per group: enough to fill the panel, few enough to read.
@@ -747,7 +746,7 @@ func (a *App) paletteOverlay() {
 				a.paletteRevision = nil
 			}
 		})
-		a.palettePanel(revision)
+		a.palettePanel(visible, revision)
 	})
 }
 
@@ -764,38 +763,30 @@ func (a *App) refreshPalette() {
 	}
 }
 
-func (a *App) palettePanel(revision *ui.Signal[int]) {
+func (a *App) palettePanel(visible *ui.Signal[bool], revision *ui.Signal[int]) {
 	p := a.palette
-	ui.Overlay(func() {
-		backdrop := ui.Row().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0), s.Background(s.RGBA(15, 23, 42, 0.24)), s.Align(s.Start), s.Justify(s.Center), s.Padding(92, 0, 0, 0))
-		backdrop.Children(func() {
-			panel := ui.Column().Style(s.Width(paletteWidth), s.Radius(paletteRadius), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Edge), s.Shadow(s.BoxShadow{X: 0, Y: 24, Blur: 64, Spread: 0, Color: s.RGBA(15, 23, 42, 0.22)}), s.Overflow(s.Clip))
-			panel.Children(func() {
-				a.paletteHeader()
-				ui.DynamicOn(func() [2]int { return [2]int{revision.Get(), a.modelRevision.Get()} }, func([2]int) {
-					st := a.uiSt()
-					base := a.paletteBasePlan()
-					plan := filterPalettePlan(base, st.category)
-					if len(plan.hits) == 0 {
-						a.paletteIndex = 0
-					} else if a.paletteIndex < 0 {
-						a.paletteIndex = 0
-					} else if a.paletteIndex >= len(plan.hits) {
-						a.paletteIndex = len(plan.hits) - 1
-					}
-					counts := paletteCategoryCounts(base)
+	panelDialog(visible, func(panel ui.Element) {
+		panel.Style(s.Width(dialogWidth(paletteWidth, dialogFrame)), s.MaxWidth(s.Percent(100)), s.Padding(0), s.Gap(0), s.Overflow(s.Clip))
+		a.paletteHeader()
+		ui.DynamicOn(func() [2]int { return [2]int{revision.Get(), a.modelRevision.Get()} }, func([2]int) {
+			st := a.uiSt()
+			base := a.paletteBasePlan()
+			plan := filterPalettePlan(base, st.category)
+			if len(plan.hits) == 0 {
+				a.paletteIndex = 0
+			} else if a.paletteIndex < 0 {
+				a.paletteIndex = 0
+			} else if a.paletteIndex >= len(plan.hits) {
+				a.paletteIndex = len(plan.hits) - 1
+			}
+			counts := paletteCategoryCounts(base)
 
-					ui.Box().Style(s.Height(1), s.Background(p.Separator))
-					a.paletteTabs(counts, st)
-					ui.Box().Style(s.Height(1), s.Background(p.Separator))
-					a.paletteBody(plan, st)
-					ui.Box().Style(s.Height(1), s.Background(p.Separator))
-					a.paletteFooter()
-				})
-			})
-			panel.OnPressOutside(func() {
-				a.closePalette()
-			})
+			ui.Box().Style(s.Height(1), s.Background(p.Separator))
+			a.paletteTabs(counts, st)
+			ui.Box().Style(s.Height(1), s.Background(p.Separator))
+			a.paletteBody(plan, st)
+			ui.Box().Style(s.Height(1), s.Background(p.Separator))
+			a.paletteFooter()
 		})
 	})
 }
@@ -878,7 +869,7 @@ func (a *App) paletteHeader() {
 		esc := ui.Row().Key("palette-esc").Style(s.Height(20), s.Padding(0, 6), s.Radius(5), s.Background(p.Chip), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Label(t("关闭弹窗 (Esc)", "Close palette (Esc)"))
 		esc.Style(s.Hover(s.Background(p.Hover)))
 		esc.Children(func() {
-			ui.Text("esc").Style(s.Font(homeMonoFont), s.FontSize(10), s.TextColor(p.Muted), s.SingleLine(true))
+			ui.Text("esc").Style(s.Font(homeMonoFont), s.FontSize(metaFont), s.TextColor(p.Muted), s.SingleLine(true))
 		})
 		esc.OnClick(func() {
 			a.closePalette()
@@ -888,22 +879,14 @@ func (a *App) paletteHeader() {
 
 func (a *App) paletteTabs(counts map[string]int, st *uiState) {
 	p := a.palette
-	clear := hexa(0x000000, 0)
-	ui.Row().Style(s.Height(paletteTabsHeight), s.Width(s.Fill), s.Padding(0, 14), s.Gap(4), s.Align(s.Center), s.Background(p.Raised)).Children(func() {
+	ui.Row().Style(s.MinHeight(paletteTabsHeight), s.Width(s.Fill), s.Padding(4, 14), s.Gap(4), s.Align(s.Center), s.Wrap(true), s.Background(p.Raised)).Children(func() {
 		for _, cat := range paletteCategories {
 			active := st.category == cat.id
 			count := counts[cat.id]
-			tab := ui.Row().Key("palette-tab:"+cat.id).Style(s.Height(26), s.Padding(0, 9), s.Gap(5), s.Radius(7), s.Align(s.Center), s.BorderWidth(1), s.BorderColor(clear)).Label(cat.title())
-			switch {
-			case active:
-				tab.Style(s.Background(hexaAlpha(p.Ink, 0.08)))
-			default:
-				tab.Style(s.Hover(s.Background(hexaAlpha(p.Ink, 0.04))))
-			}
-			titleColor := p.Muted
+			tab, titleColor := panelSegment(p, active, cat.title())
+			tab.Key("palette-tab:"+cat.id).Style(s.Height(26), s.Padding(0, 9), s.Gap(5))
 			countColor := p.Faint
 			if active {
-				titleColor = p.Ink
 				countColor = p.Muted
 			}
 			tab.Children(func() {
@@ -930,8 +913,8 @@ func (a *App) paletteTabs(counts map[string]int, st *uiState) {
 
 func (a *App) paletteBody(plan palettePlan, st *uiState) {
 	p := a.palette
-	ui.Column().Style(s.Height(paletteBodyHeight), s.Width(s.Fill), s.MinHeight(0), s.Background(p.Surface)).Children(func() {
-		ui.ScrollView().Key("palette-results:"+st.category).Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Padding(6, 8, 8, 8), s.Gap(2)).Children(func() {
+	ui.Column().Style(s.Height(dialogHeight(paletteBodyHeight, dialogFrame+paletteHeaderHeight+paletteTabsHeight+paletteFooterHeight+3)), s.Width(s.Fill), s.MinHeight(0), s.Background(p.Surface)).Children(func() {
+		ui.ScrollView().TrackScroll(a.scrollState("palette-results:"+st.category)).Key("palette-results:"+st.category).Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Padding(6, 8, 8, 8), s.Gap(2)).Children(func() {
 			if len(plan.hits) == 0 {
 				a.paletteEmpty()
 				return
@@ -994,7 +977,7 @@ func (a *App) paletteRow(hit paletteHit, index int, reveal bool) {
 	row := ui.Row().Key("palette:"+hit.id).Style(s.Height(paletteRowHeight), s.Width(s.Fill), s.Padding(0, 10), s.Gap(8), s.Align(s.Center), s.Radius(8), s.BorderWidth(1), s.BorderColor(clear))
 	switch {
 	case selected:
-		row.Style(s.Background(hexaAlpha(p.Ink, 0.055)))
+		row.Style(s.Background(p.SelectedRow))
 	default:
 		row.Style(s.Hover(s.Background(p.Hover)))
 	}
@@ -1014,7 +997,7 @@ func (a *App) paletteRow(hit paletteHit, index int, reveal bool) {
 		})
 		if selected {
 			ui.Row().Style(s.Height(20), s.Padding(0, 7), s.Gap(4), s.Radius(5), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.CardEdge), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-				ui.Text("↵").Style(s.Font(homeMonoFont), s.FontSize(10), s.TextColor(p.Muted), s.SingleLine(true))
+				ui.Text("↵").Style(s.Font(homeMonoFont), s.FontSize(metaFont), s.TextColor(p.Muted), s.SingleLine(true))
 				ui.Text(t("打开", "Open")).Style(s.FontSize(11), s.TextColor(p.Muted), s.SingleLine(true))
 			})
 		} else if right := paletteLine(a.paletteRightMeta(hit)); right != "" {
@@ -1174,7 +1157,7 @@ func (a *App) paletteFooter() {
 			scopeLabel = t("当前项目 · ", "Project · ") + pr.Name
 		}
 	}
-	ui.Row().Style(s.Height(paletteFooterHeight), s.Width(s.Fill), s.Padding(0, 14), s.Gap(12), s.Align(s.Center), s.Background(p.Raised)).Children(func() {
+	ui.Row().Style(s.MinHeight(paletteFooterHeight), s.Width(s.Fill), s.Padding(4, 14), s.Gap(12), s.Align(s.Center), s.Wrap(true), s.Background(p.Raised)).Children(func() {
 		scope := ui.Row().Key("palette-scope").Style(s.Height(26), s.Padding(0, 7), s.Gap(5), s.Radius(7), s.Align(s.Center)).Label(t("切换检索范围", "Toggle search scope"))
 		scope.Style(s.Hover(s.Background(hexaAlpha(p.Ink, 0.05))))
 		scope.Children(func() {
@@ -1211,13 +1194,13 @@ func (a *App) paletteFooter() {
 func paletteFooterHint(p Palette, key, label string) {
 	ui.Row().Style(s.Gap(5), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		paletteKeycap(p, key)
-		ui.Text(label).Style(s.FontSize(10.5), s.TextColor(p.Faint), s.SingleLine(true))
+		ui.Text(label).Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.SingleLine(true))
 	})
 }
 
 func paletteKeycap(p Palette, label string) {
 	ui.Row().Style(s.Height(20), s.Padding(0, 6), s.Radius(5), s.Background(p.Chip), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
-		ui.Text(label).Style(s.Font(homeMonoFont), s.FontSize(10), s.TextColor(p.Muted), s.SingleLine(true))
+		ui.Text(label).Style(s.Font(homeMonoFont), s.FontSize(metaFont), s.TextColor(p.Muted), s.SingleLine(true))
 	})
 }
 

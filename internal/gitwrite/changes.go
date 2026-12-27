@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/codebay-labs/codebay-go/internal/gitread"
@@ -62,6 +63,92 @@ func unstageArgs(revision string, paths []string) []string {
 func discardArgs(paths []string) []string {
 	args := []string{"--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--"}
 	return append(args, paths...)
+}
+
+// cleanArgs deletes untracked files and directories permanently, including
+// nested untracked git repositories (which plain -fd silently skips with exit 0).
+func cleanArgs(paths []string) []string {
+	args := []string{"--literal-pathspecs", "clean", "-ffd", "--"}
+	return append(args, paths...)
+}
+
+// PlanCleanUntracked plans permanently deleting untracked files or directories.
+// Tracked and conflicted paths are refused.
+func (w *Writer) PlanCleanUntracked(ctx context.Context, directory string, paths []string) (Plan, error) {
+	if len(paths) == 0 {
+		return Plan{}, ErrNoPaths
+	}
+	repo, err := w.repository(ctx, directory)
+	if err != nil {
+		return Plan{}, err
+	}
+	return w.cleanUntrackedPlan(ctx, repo, paths)
+}
+
+func normCleanPath(p string) string {
+	return filepath.ToSlash(filepath.Clean(strings.TrimRight(p, "/")))
+}
+
+// cleanUntrackedTargets keeps only paths currently reported as untracked.
+// Directory inputs match untracked entries reported beneath them (for example
+// when git status runs with --untracked-files=all). Conflicted and tracked
+// paths are rejected; already-missing paths are skipped.
+func cleanUntrackedTargets(changes []gitread.FileChange, paths []string) ([]string, error) {
+	byPath := make(map[string][]gitread.FileChange, len(changes))
+	keys := make([]string, 0, len(changes))
+	for _, change := range changes {
+		k := normCleanPath(change.Path)
+		if _, exists := byPath[k]; !exists {
+			keys = append(keys, k)
+		}
+		byPath[k] = append(byPath[k], change)
+	}
+	var targets []string
+	seen := make(map[string]bool, len(paths))
+	checkRows := func(origPath string, rows []gitread.FileChange) (bool, error) {
+		untracked := false
+		for _, row := range rows {
+			switch row.Area {
+			case gitread.Conflicted:
+				return false, fmt.Errorf("%w: %q", ErrConflicted, origPath)
+			case gitread.UntrackedArea:
+				untracked = true
+			default:
+				return false, fmt.Errorf("%w: %q is tracked", ErrInvalidPath, origPath)
+			}
+		}
+		return untracked, nil
+	}
+	for _, path := range paths {
+		norm := normCleanPath(path)
+		if rows := byPath[norm]; len(rows) > 0 {
+			ok, err := checkRows(path, rows)
+			if err != nil {
+				return nil, err
+			}
+			if ok && !seen[norm] {
+				seen[norm] = true
+				targets = append(targets, norm)
+			}
+			continue
+		}
+		// Match untracked entries beneath a directory path.
+		prefix := norm + "/"
+		for _, k := range keys {
+			if !strings.HasPrefix(k, prefix) {
+				continue
+			}
+			ok, err := checkRows(path, byPath[k])
+			if err != nil {
+				return nil, err
+			}
+			if ok && !seen[k] {
+				seen[k] = true
+				targets = append(targets, k)
+			}
+		}
+	}
+	return targets, nil
 }
 
 // PlanDiscard plans throwing paths away. Only tracked paths are accepted: an

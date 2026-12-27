@@ -106,7 +106,7 @@ func (a *App) globalTabStripKey() string {
 		fmt.Fprintf(&b, "%p;", tab)
 	}
 	if ch := a.channels; ch != nil {
-		fmt.Fprintf(&b, "ch:%d:%s:%s:%t:%s", ch.revision, ch.activeID, ch.activeTopicID, ch.findOpen, ch.threadTopicID)
+		fmt.Fprintf(&b, "ch:%d:%s:%s:%t:%s:%t:%t", ch.revision, ch.activeID, ch.activeTopicID, ch.findOpen, ch.threadTopicID, ch.profilesModalOpen, ch.cronOpen)
 	}
 	return b.String()
 }
@@ -120,11 +120,13 @@ func (a *App) globalTabStripView() {
 		}
 		if mode == workspace.Channels {
 			a.channelsTabStripContent()
-			a.toggleButton("search", t("搜索当前话题 (⌘F)", "Search in topic (⌘F)"), a.channels != nil && a.channels.findOpen, func() { a.toggleChannelFind() })
+			if a.channels != nil && a.frontKind() == "channels" && !a.channels.profilesModalOpen && !a.channels.cronOpen {
+				a.toggleButton("search", t("搜索当前话题 (⌘F)", "Search in topic (⌘F)"), a.channels.findOpen, func() { a.toggleChannelFind() })
+			}
 			a.toggleButton("panels", t("切换成员与群聊设置", "Toggle members & settings"), !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
 			return
 		}
-		scroll := ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.NoShrink(true))
+		scroll := ui.ScrollView().TrackScroll(a.scrollState(fmt.Sprintf("global-tabs:%d", mode))).Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.NoShrink(true))
 		scroll.Children(func() {
 			ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
 				switch mode {
@@ -236,13 +238,7 @@ func (a *App) returnAnchorPill() {
 func (a *App) diffTabChip(tab *diffTab) {
 	p := a.palette
 	active := a.diffActive == tab && a.frontKind() == "diff"
-	chip := ui.Row().Style(s.Height(tabHeight), s.MinWidth(tabMinWidth), s.MaxWidth(tabMaxWidth), s.Padding(0, 10), s.Gap(6), s.Align(s.Center), s.Radius(itemRadius))
-	switch {
-	case active:
-		chip.Style(s.Background(p.SelectedRow))
-	default:
-		chip.Style(s.Hover(s.Background(p.Hover)))
-	}
+	chip := panelTab(p, active)
 	hovered := ui.NewSignal(false)
 	chip.Children(func() {
 		if svg := Chrome("git-branch"); svg != nil {

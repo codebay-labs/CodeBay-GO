@@ -49,7 +49,7 @@ func (a *App) channelThreadDrawer(ch channels.Channel, threadTop channels.Topic)
 		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(p.Hairline))
 
 		// Reactive message timeline inside the drawer.
-		ui.ScrollView().Key("ch-thread-scroll:"+threadTop.ID).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(12, 12, 10, 12), s.Gap(10)).Children(func() {
+		ui.ScrollView().TrackScroll(a.scrollState("ch-thread-scroll:"+threadTop.ID)).Key("ch-thread-scroll:"+threadTop.ID).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(12, 12, 10, 12), s.Gap(10)).Children(func() {
 			channelRegion(a, func() uint64 { return st.revision }, func() {
 				curCh, curTop := latest()
 				a.channelThreadOriginCard(curCh, curTop)
@@ -149,7 +149,7 @@ func (a *App) channelThreadMessageItem(ch channels.Channel, top channels.Topic, 
 	p := a.channelDockPalette()
 	if msg.SenderType == channels.SenderSystem {
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
-			ui.Text(msg.Text).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.Padding(2, 8), s.Radius(8), s.Background(hexaAlpha(p.Faint, 0.14)))
+			ui.Text(msg.Text).Style(s.FontSize(11), s.TextColor(p.Muted), s.Padding(2, 8), s.Radius(8), s.Background(hexaAlpha(p.Faint, 0.14)))
 		})
 		return
 	}
@@ -157,8 +157,7 @@ func (a *App) channelThreadMessageItem(ch channels.Channel, top channels.Topic, 
 	bg := p.Surface
 	border := p.Hairline
 	if isUser {
-		bg = mixColor(p.Surface, p.Brand, 0.08)
-		border = hexaAlpha(p.Brand, 0.20)
+		bg, border = p.outgoingBubble()
 	}
 	who := msg.SenderName
 	if isUser && who == "" {
@@ -168,7 +167,7 @@ func (a *App) channelThreadMessageItem(ch channels.Channel, top channels.Topic, 
 			who = m.Label()
 		}
 	}
-	ui.Column().Key(fmt.Sprintf("ch-th-msg:%d", msg.ID)).Style(s.Width(s.Fill), s.Padding(9, 11), s.Radius(9), s.Gap(4), s.Background(bg), s.BorderWidth(1), s.BorderColor(border)).Children(func() {
+	ui.Column().Key(fmt.Sprintf("ch-th-msg:%d", msg.ID)).Style(s.Width(s.Fill), s.Padding(9, 11), s.Radius(messageRadius), s.Gap(4), s.Background(bg), s.BorderWidth(1), s.BorderColor(border)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 			ui.Text(who).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…"))
 			ui.Textf("#%d · %s", msg.ID, msg.CreatedAt.Format("15:04")).Style(s.FontSize(metaFont), s.TextColor(p.Muted))
@@ -225,9 +224,9 @@ func (a *App) channelThreadComposer(ch channels.Channel, threadTop channels.Topi
 						bg = hexaAlpha(p.Brand, 0.14)
 						ink = p.Brand
 					}
-					chip := ui.ButtonBase().Key("ch-th-qm:"+mem.ID).Style(s.Height(22), s.Padding(0, 7), s.Radius(11), s.Background(bg), s.Align(s.Center)).Label("@" + mem.Label())
+					chip := ui.ButtonBase().Key("ch-th-qm:"+mem.ID).Style(s.Height(24), s.Padding(0, 7), s.Radius(12), s.Background(bg), s.Align(s.Center)).Label("@" + mem.Label())
 					chip.Children(func() {
-						ui.Text("@"+mem.Label()).Style(s.FontSize(10.5), s.FontWeight(500), s.TextColor(ink), s.SingleLine(true))
+						ui.Text("@"+mem.Label()).Style(s.FontSize(11), s.FontWeight(500), s.TextColor(ink), s.SingleLine(true))
 					})
 					chip.OnClick(func() {
 						a.toggleChannelDraftMention(curTop.ID, mem.ID)
@@ -243,11 +242,18 @@ func (a *App) channelThreadComposer(ch channels.Channel, threadTop channels.Topi
 				Placeholder(t("在话题中回复…", "Reply in thread…")).
 				Key("ch-th-draft:"+threadTop.ID).
 				Style(s.FontSize(12), s.Width(s.Fill), s.TextColor(p.Ink), s.PlaceholderColor(p.Faint))
+			input.OnTextKey(func(k ui.TextKey) bool {
+				if k.Key == ui.KeyEnter && (k.Mods == ui.Cmd || k.Mods == ui.Ctrl) {
+					a.sendChannelDraftWithMode(ch.ID, threadTop.ID, false)
+					return true
+				}
+				return false
+			})
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-				ui.Text(t("Cmd/Ctrl+Enter 或点发送", "Click send to reply")).Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.Grow(1))
-				sendBtn := ui.ButtonBase().Key("ch-th-send:"+threadTop.ID).Style(s.Height(26), s.Padding(0, 11), s.Radius(6), s.Background(p.Brand), s.Align(s.Center)).Label(t("发送话题回复", "Send thread reply"))
+				ui.Text(t("Cmd/Ctrl+Enter 或点发送", "Cmd/Ctrl+Enter or click send")).Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.Grow(1))
+				sendBtn := ui.ButtonBase().Key("ch-th-send:"+threadTop.ID).Style(s.Height(26), s.Padding(0, 11), panelPrimaryStyle(p), s.Align(s.Center)).Label(t("发送话题回复", "Send thread reply"))
 				sendBtn.Children(func() {
-					ui.Text(t("发送", "Send")).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(hex(0xFFFFFF)))
+					ui.Text(t("发送", "Send")).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(p.primaryInk()))
 				})
 				sendBtn.OnClick(func() {
 					a.sendChannelDraftWithMode(ch.ID, threadTop.ID, false)
@@ -267,7 +273,7 @@ func (a *App) channelDMDock(ch channels.Channel, top channels.Topic) {
 			a.dockCloseButton()
 		})
 		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(p.Hairline))
-		ui.ScrollView().Key("ch-dm-dock-scroll:"+ch.ID).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(12, 14), s.Gap(12)).Children(func() {
+		ui.ScrollView().TrackScroll(a.scrollState("ch-dm-dock-scroll:"+ch.ID)).Key("ch-dm-dock-scroll:"+ch.ID).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(12, 14), s.Gap(12)).Children(func() {
 			channelRegion(a, func() uint64 { return st.revision }, func() {
 				curCh, curTop, ok := a.activeTopic()
 				if !ok || !curCh.IsDM() {
@@ -299,7 +305,7 @@ func (a *App) channelDMDock(ch channels.Channel, top channels.Topic) {
 						})
 					})
 					if strings.TrimSpace(m.WorkDir) != "" {
-						ui.Text(m.WorkDir).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.MaxLines(2))
+						ui.Text(m.WorkDir).Style(s.FontSize(11), s.TextColor(p.Muted), s.MaxLines(2))
 					}
 					statusText := t("空闲", "Idle")
 					statusColor := p.Green
@@ -330,11 +336,11 @@ func (a *App) channelDMDock(ch channels.Channel, top channels.Topic) {
 							ui.Text(value).Style(s.FontSize(11.5), s.TextColor(p.Ink), s.Grow(1), s.TextAlign(s.End), s.SingleLine(true), s.Ellipsis("…"))
 						})
 					}
-					model := m.Model
+					model := formatModelDisplay(m.Model)
 					if model == "" {
 						model = t("默认", "Default")
 					}
-					thought := m.ThoughtLevel
+					thought := formatThoughtDisplay(m.ThoughtLevel)
 					if thought == "" {
 						thought = t("默认", "Default")
 					}
@@ -356,14 +362,14 @@ func (a *App) channelDMDock(ch channels.Channel, top channels.Topic) {
 
 				// Actions.
 				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-					ui.PrimaryButton(t("编辑机器人设置", "Edit bot settings")).Style(s.Width(s.Fill), s.FontSize(12)).OnClick(func() {
-						a.openEditMemberModal(m)
+					panelPrimaryButton(t("编辑机器人设置", "Edit bot settings")).Style(s.Width(s.Fill), s.FontSize(12)).OnClick(func() {
+						a.openEditBotFromMember(m)
 					})
 					ui.Row().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 						a.channelDockActionButton("ch-dm-reset", "refresh", t("重置会话", "Reset session"), p.Muted, false, func() {
 							a.channelResetTopicMember(curCh.ID, curTop.ID, m.ID)
 						})
-						a.channelDockActionButton("ch-dm-clear", "trash", t("清空记录", "Clear chat"), p.Red, false, func() {
+						a.channelDockActionButton("ch-dm-clear", "trash", t("清空记录", "Clear history"), p.Red, false, func() {
 							a.channelClearTopic(curCh.ID, curTop.ID)
 						})
 					})

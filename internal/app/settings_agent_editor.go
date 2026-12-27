@@ -123,8 +123,8 @@ func (a *App) agentMachineSelector(writeErr *string) bool {
 		ui.Column().Style(s.Gap(6), s.Padding(12, 14)).Children(func() {
 			const machineWidth = 270
 			row := ui.Row().Label(label).Tooltip(label+" · "+value).Style(
-				s.Height(30), s.Width(machineWidth), s.Gap(7), s.Padding(0, 10), s.Align(s.Center),
-				s.Radius(8), s.Background(p.PopoverGround), s.BorderWidth(1), s.BorderColor(p.Edge),
+				s.Height(panelControlHeight), s.Width(machineWidth), s.Gap(7), s.Padding(0, 10), s.Align(s.Center),
+				panelFieldStyle(p),
 				s.Hover(s.BorderColor(p.Ring)),
 			)
 			row.Children(func() {

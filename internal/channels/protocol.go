@@ -53,7 +53,7 @@ func mentionRanges(text string, members []Member, selfHandle string, includeDisa
 	}
 
 	// Sort all candidate tokens (both Handle and DisplayName) longest-first so
-	// "@远端-keban-杂役" matches before "@远端-keban" and "@Dev" matches DisplayName.
+	// "@remote-api-helper" matches before "@remote-api" and "@Dev" matches DisplayName.
 	type candidate struct {
 		index int
 		lower string

@@ -488,6 +488,85 @@ func TestCommitAndBranchTabs(t *testing.T) {
 	}
 }
 
+// TestMultiRepoSameBranchNameIndependentTabsAndCheckout keeps same-name branch
+// tabs independent when discovered sub-repositories share a parent project ID.
+func TestMultiRepoSameBranchNameIndependentTabsAndCheckout(t *testing.T) {
+	base := t.TempDir()
+	pathA := filepath.Join(base, "service-a")
+	pathB := filepath.Join(base, "service-b")
+	for _, dir := range []string{pathA, pathB} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repoA := &wbRepo{
+		project: projects.Project{ID: "ws-1", Name: "service-a", Path: pathA},
+		root:    pathA,
+		branch:  "main",
+		loaded:  true,
+	}
+	repoB := &wbRepo{
+		project: projects.Project{ID: "ws-1", Name: "service-b", Path: pathB},
+		root:    pathB,
+		branch:  "feat/login",
+		loaded:  true,
+	}
+	a := &App{
+		palette: Light(),
+		panels:  map[string]*panelData{},
+		workbench: &workbench{
+			loaded:   true,
+			allRepos: []*wbRepo{repoA, repoB},
+			repos:    []*wbRepo{repoA, repoB},
+		},
+	}
+	// Simulate service-a having just checked out main while service-b stays on
+	// its own branch; panels only know the workspace group's shared branch.
+	a.panelsFor("ws-1").branch = "main"
+
+	a.openBranchTab(repoA.project, gitread.Branch{Name: "main"})
+	a.openBranchTab(repoB.project, gitread.Branch{Name: "main"})
+	dockWait(t, "the branch tab loads", func() bool {
+		return len(a.branchTabs) == 2 && !a.branchTabs[0].loading && !a.branchTabs[1].loading
+	})
+	if len(a.branchTabs) != 2 {
+		t.Fatalf("branch tabs = %d, want 2 independent tabs", len(a.branchTabs))
+	}
+	if a.branchActive == nil || a.branchActive.project.Path != repoB.project.Path {
+		t.Fatalf("active branch tab = %+v, want service-b", a.branchActive)
+	}
+	if got := a.projectCurrentBranch(repoA.project); got != "main" {
+		t.Fatalf("service-a current branch = %q, want main", got)
+	}
+	if got := a.projectCurrentBranch(repoB.project); got != "feat/login" {
+		t.Fatalf("service-b current branch = %q, want feat/login", got)
+	}
+
+	tt := ui.NewTester(func() {
+		ui.Current().SetTheme(a.palette.Theme())
+		a.bindUIContext()
+		a.branchTabView()
+	}, 900, 600)
+	tt.Frame()
+	tt.Frame()
+	checkoutLabel := tr("检出", "Check out")
+	if _, ok := tt.Find(checkoutLabel); !ok {
+		t.Fatalf("checkout button missing; texts = %v", tt.Texts())
+	}
+	found := false
+	for _, info := range tt.AccessAll() {
+		if info.Name == checkoutLabel {
+			found = true
+			if info.Disabled {
+				t.Fatal("service-b's main tab disabled checkout because service-a is on main")
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("checkout button not accessible; access = %+v", tt.AccessAll())
+	}
+}
+
 // TestWorkbenchIsATab checks the Git workbench wears a tab like any other: the
 // chip brings it back, its cross closes it, and the empty page reopens it.
 func TestWorkbenchIsATab(t *testing.T) {

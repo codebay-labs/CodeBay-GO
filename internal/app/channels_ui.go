@@ -24,6 +24,13 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
+// channelPopoverWidth clamps a floating popover to the live window width so narrow
+// windows never clip its content.
+func channelPopoverWidth(limit float32) func() float32 {
+	size := ui.Current().Size()
+	return func() float32 { return min(limit, max(240, size.Get().Width-24)) }
+}
+
 func topicKindMeta(kind channels.TopicKind, p Palette) (label string, tint style.Color) {
 	switch channels.NormalizeTopicKind(kind) {
 	case channels.TopicFeature:
@@ -138,7 +145,7 @@ func (a *App) channelsSidebarContent() {
 	ui.Row().Style(style.Height(topBarHeight), style.Padding(0, 12, 0, 16), style.Gap(8), style.Align(style.Center)).DragWindow().Children(func() {
 		ui.Text(t("消息", "Messages")).Style(style.FontSize(14.5), style.FontWeight(style.Bold), style.TextColor(p.Ink), style.SingleLine(true))
 		if pill != "" {
-			ui.Row().Style(style.Height(18), style.Padding(0, 6), style.Radius(9), style.Background(hexaAlpha(p.Brand, 0.14)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			ui.Row().Style(style.Height(20), style.Padding(0, 6), style.Radius(10), style.Background(hexaAlpha(p.Brand, 0.14)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				ui.Text(pill).Style(style.FontSize(badgeFont), style.FontWeight(style.Bold), style.TextColor(p.Brand))
 			})
 		}
@@ -172,6 +179,10 @@ func (a *App) channelsSidebarContent() {
 		activeTopicID       string
 		draftTopicChannelID string
 		pinnedCollapsed     bool
+		botDirOpen          bool
+		botDirRev           uint64
+		cronOpen            bool
+		cronRev             uint64
 	}
 	channelRegion(a, func() sidebarListKey {
 		return sidebarListKey{
@@ -182,6 +193,10 @@ func (a *App) channelsSidebarContent() {
 			activeTopicID:       a.channels.activeTopicID,
 			draftTopicChannelID: a.channels.draftTopicChannelID,
 			pinnedCollapsed:     a.channels.pinnedGridCollapsed,
+			botDirOpen:          a.channels.profilesModalOpen,
+			botDirRev:           a.channels.botDir.rev,
+			cronOpen:            a.channels.cronOpen,
+			cronRev:             a.channels.cron.rev,
 		}
 	}, a.channelsSidebarList)
 }
@@ -369,7 +384,7 @@ func (a *App) channelsSidebarList() {
 		a.channelFeishuQuickGrid()
 	}
 
-	ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.Padding(6, 8, 8, 8), style.Gap(2)).Children(func() {
+	ui.ScrollView().TrackScroll(a.scrollState("channels-sidebar-list")).Style(style.Grow(1), style.MinHeight(0), style.Padding(6, 8, 8, 8), style.Gap(2)).Children(func() {
 		if len(st.list) == 0 {
 			ui.Column().Style(style.Width(style.Fill), style.Padding(16, 10), style.Gap(8), style.Align(style.Center)).Children(func() {
 				if svg := Chrome("channels"); svg != nil {
@@ -378,7 +393,7 @@ func (a *App) channelsSidebarList() {
 				ui.Text(t("还没有群聊或私聊", "No chats yet")).Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(p.DrawerMuted))
 				ui.Text(t("创建群聊拉入多位 Agent 协作，或发起 1v1 机器人私聊。", "Create a group chat for multi-agent work, or start a 1v1 bot DM.")).
 					Style(style.FontSize(11), style.TextColor(p.DrawerFaint), style.TextAlign(style.Center))
-				ui.PrimaryButton(t("新建群聊", "New group chat")).Style(style.FontSize(11.5)).OnClick(func() {
+				panelPrimaryButton(t("新建群聊", "New group chat")).Style(style.FontSize(11.5)).OnClick(func() {
 					a.openCreateChannelModal(a.defaultChannelProjectKey())
 				})
 			})
@@ -419,13 +434,23 @@ func (a *App) channelsSidebarList() {
 	// Bottom pinned Bot Directory entry.
 	ui.Box().Style(style.Width(style.Fill), style.Height(1), style.NoShrink(true), style.Background(p.Hairline))
 	botCount := a.channelBotDirectoryCount()
-	dirBtn := ui.ButtonBase().Key("ch-bot-dir-entry").Style(style.Width(style.Fill), style.Height(36), style.Padding(0, 12), style.Gap(8), style.Align(style.Center)).Label(t("机器人档案", "Bot directory"))
-	dirBtn.Style(style.Hover(style.Background(p.SidebarHoverFill)))
+	botBg := style.Transparent
+	botIconColor := p.DrawerMuted
+	botTextColor := p.Ink
+	if st.profilesModalOpen {
+		botBg = p.SelectedRow
+		botIconColor = p.Brand
+		botTextColor = p.Brand
+	}
+	dirBtn := ui.ButtonBase().Key("ch-bot-dir-entry").Style(style.Width(style.Fill), style.Height(36), style.Padding(0, 12), style.Gap(8), style.Align(style.Center), style.Background(botBg)).Label(t("机器人档案", "Bot directory"))
+	if !st.profilesModalOpen {
+		dirBtn.Style(style.Hover(style.Background(p.SidebarHoverFill)))
+	}
 	dirBtn.Children(func() {
-		if svg := Chrome("users"); svg != nil {
-			ui.Icon(svg).Style(style.Width(14), style.Height(14), style.TextColor(p.DrawerMuted), style.NoShrink(true))
+		if svg := Chrome("user"); svg != nil {
+			ui.Icon(svg).Style(style.Width(14), style.Height(14), style.TextColor(botIconColor), style.NoShrink(true))
 		}
-		ui.Textf(t("机器人档案 (%d)", "Bot directory (%d)"), botCount).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(p.Ink), style.Grow(1), style.SingleLine(true))
+		ui.Textf(t("机器人档案 (%d)", "Bot directory (%d)"), botCount).Style(style.FontSize(12), style.FontWeight(400), style.TextColor(botTextColor), style.Grow(1), style.SingleLine(true))
 		if svg := Chrome("chevron-right"); svg != nil {
 			ui.Icon(svg).Style(style.Width(12), style.Height(12), style.TextColor(p.DrawerFaint), style.NoShrink(true))
 		}
@@ -433,17 +458,50 @@ func (a *App) channelsSidebarList() {
 	dirBtn.OnClick(func() {
 		a.openProfilesDMModal()
 	})
+
+	// Bottom pinned Scheduled Tasks (Cron) entry.
+	ui.Box().Style(style.Width(style.Fill), style.Height(1), style.NoShrink(true), style.Background(p.Hairline))
+	cronCount := a.cronTotalJobCount()
+	cronBg := style.Transparent
+	cronIconColor := p.DrawerMuted
+	cronTextColor := p.Ink
+	if st.cronOpen {
+		cronBg = p.SelectedRow
+		cronIconColor = p.Brand
+		cronTextColor = p.Brand
+	}
+	cronBtn := ui.ButtonBase().Key("ch-cron-entry").Style(style.Width(style.Fill), style.Height(36), style.Padding(0, 12), style.Gap(8), style.Align(style.Center), style.Background(cronBg)).Label(t("定时任务", "Scheduled tasks"))
+	if !st.cronOpen {
+		cronBtn.Style(style.Hover(style.Background(p.SidebarHoverFill)))
+	}
+	cronBtn.Children(func() {
+		if svg := Chrome("clock"); svg != nil {
+			ui.Icon(svg).Style(style.Width(14), style.Height(14), style.TextColor(cronIconColor), style.NoShrink(true))
+		}
+		ui.Textf(t("定时任务 (%d)", "Scheduled tasks (%d)"), cronCount).Style(style.FontSize(12), style.FontWeight(400), style.TextColor(cronTextColor), style.Grow(1), style.SingleLine(true))
+		if svg := Chrome("chevron-right"); svg != nil {
+			ui.Icon(svg).Style(style.Width(12), style.Height(12), style.TextColor(p.DrawerFaint), style.NoShrink(true))
+		}
+	})
+	cronBtn.OnClick(func() {
+		a.openCronDashboard("")
+	})
 }
 
 func (a *App) channelIMTopicRow(ch channels.Channel, top channels.Topic) {
 	st := a.channels
 	p := a.palette
-	active := st.activeID == ch.ID && st.activeTopicID == top.ID && st.draftTopicChannelID != ch.ID
+	active := !st.cronOpen && !st.profilesModalOpen && st.activeID == ch.ID && st.activeTopicID == top.ID && st.draftTopicChannelID != ch.ID
 	resolved := top.Status == channels.TopicResolved
 	pending := len(a.channelApprovalsForTopic(ch.ID, top.ID))
 	running := a.channelTopicRunningCount(ch.ID, top.ID)
 	kindLabel, kindTint := topicKindMeta(top.Kind, p)
 	iconName := topicKindIcon(top.Kind)
+	if strings.HasPrefix(top.Title, "[定时]") {
+		iconName = "clock"
+		kindTint = p.Brand
+		kindLabel = t("定时", "Cron")
+	}
 	bgAlpha := float32(0.14)
 	if resolved {
 		bgAlpha = 0.10
@@ -451,11 +509,7 @@ func (a *App) channelIMTopicRow(ch channels.Channel, top channels.Topic) {
 
 	rowBg := style.Transparent
 	if active {
-		if p.Dark {
-			rowBg = hex(0x24344D)
-		} else {
-			rowBg = hex(0xEBF2FF)
-		}
+		rowBg = p.SelectedRow
 	}
 	row := ui.Row().Key("ch-im-topic:"+top.ID).
 		Style(style.Width(style.Fill), style.Padding(9, 10), style.Gap(10), style.Radius(10), style.Align(style.Center), style.Background(rowBg)).
@@ -467,7 +521,7 @@ func (a *App) channelIMTopicRow(ch channels.Channel, top channels.Topic) {
 	actionClicked := false
 	row.Children(func() {
 		a.drawFeishuAvatarWithBadge(38, pending, running > 0, func() {
-			ui.Box().Style(style.Width(38), style.Height(38), style.Radius(10), style.Background(hexaAlpha(kindTint, bgAlpha)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+			ui.Box().Style(style.Width(38), style.Height(38), style.Radius(19), style.Background(hexaAlpha(kindTint, bgAlpha)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
 				if svg := Chrome(iconName); svg != nil {
 					ui.Icon(svg).Style(style.Width(18), style.Height(18), style.TextColor(kindTint))
 				}
@@ -530,9 +584,9 @@ func (a *App) channelIMTopicRow(ch channels.Channel, top channels.Topic) {
 						ui.Text(ts).Style(style.FontSize(10.5), style.TextColor(p.DrawerFaint), style.SingleLine(true))
 					}
 					if resolved {
-						ui.Text(t("已完成", "Resolved")).Style(style.FontSize(9.5), style.FontWeight(500), style.TextColor(p.Green), style.SingleLine(true))
+						ui.Text(t("已完成", "Resolved")).Style(style.FontSize(badgeFont), style.FontWeight(500), style.TextColor(p.Green), style.SingleLine(true))
 					} else if running > 0 {
-						ui.Text(t("执行中", "Live")).Style(style.FontSize(9.5), style.FontWeight(500), style.TextColor(p.Brand), style.SingleLine(true))
+						ui.Text(t("执行中", "Live")).Style(style.FontSize(badgeFont), style.FontWeight(500), style.TextColor(p.Brand), style.SingleLine(true))
 					}
 				})
 			}
@@ -558,7 +612,7 @@ func (a *App) channelIMTopicRow(ch channels.Channel, top channels.Topic) {
 			a.openFeishuTopicModal(ch.ID, top.ID)
 		})
 		m.Item(t("清空消息记录", "Clear messages")).OnClick(func() {
-			a.channelClearTopic(ch.ID, top.ID)
+			a.openConfirmArchiveClear(ch, top)
 		})
 		m.Item(t("删除话题", "Delete topic")).Danger().OnClick(func() {
 			st.confirmDeleteTopicID = top.ID
@@ -577,7 +631,7 @@ func (a *App) channelIMTopicRow(ch channels.Channel, top channels.Topic) {
 func (a *App) channelIMConversationRow(ch channels.Channel) {
 	st := a.channels
 	p := a.palette
-	active := st.activeID == ch.ID
+	active := !st.cronOpen && !st.profilesModalOpen && st.activeID == ch.ID
 	if active && !ch.IsDM() {
 		mainTop, hasMain := ch.MainTopic()
 		active = st.draftTopicChannelID != ch.ID && (!hasMain || st.activeTopicID == "" || st.activeTopicID == mainTop.ID)
@@ -588,11 +642,7 @@ func (a *App) channelIMConversationRow(ch channels.Channel) {
 
 	rowBg := style.Transparent
 	if active {
-		if p.Dark {
-			rowBg = hex(0x24344D)
-		} else {
-			rowBg = hex(0xEBF2FF)
-		}
+		rowBg = p.SelectedRow
 	}
 	tip := ch.Name
 	if !ch.IsDM() && len(ch.Members) > 0 {
@@ -628,8 +678,8 @@ func (a *App) channelIMConversationRow(ch channels.Channel) {
 				}
 				ui.Text(ch.Name).Style(style.FontSize(13), weight, style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0))
 				if ch.IsDM() {
-					ui.Row().Style(style.Height(16), style.Padding(0, 5), style.Radius(4), style.Background(hexaAlpha(p.Green, 0.14)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-						ui.Text(t("私聊", "DM")).Style(style.FontSize(9.5), style.FontWeight(600), style.TextColor(p.Green), style.SingleLine(true))
+					ui.Row().Style(style.Height(20), style.Padding(0, 6), style.Radius(panelBadgeRadius), style.Background(hexaAlpha(p.Green, 0.14)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+						ui.Text(t("私聊", "DM")).Style(style.FontSize(badgeFont), style.FontWeight(600), style.TextColor(p.Green), style.SingleLine(true))
 					})
 				}
 				ui.Spacer()
@@ -666,9 +716,9 @@ func (a *App) channelIMConversationRow(ch channels.Channel) {
 				}
 				ui.Text(sub).Style(style.FontSize(11.5), style.TextColor(p.DrawerMuted), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 				if ch.Pinned {
-					ui.Text(t("置顶", "Pinned")).Style(style.FontSize(9.5), style.TextColor(p.DrawerFaint), style.NoShrink(true))
+					ui.Text(t("置顶", "Pinned")).Style(style.FontSize(badgeFont), style.TextColor(p.DrawerFaint), style.NoShrink(true))
 				} else if running > 0 {
-					ui.Text(t("执行中", "Live")).Style(style.FontSize(9.5), style.FontWeight(500), style.TextColor(p.Brand), style.NoShrink(true))
+					ui.Text(t("执行中", "Live")).Style(style.FontSize(badgeFont), style.FontWeight(500), style.TextColor(p.Brand), style.NoShrink(true))
 				}
 			})
 		})
@@ -699,7 +749,7 @@ func (a *App) channelIMContextMenu(m *ui.Menu, ch channels.Channel) {
 	if ch.IsDM() {
 		if dmMem, ok := ch.DMMember(); ok {
 			m.Item(t("编辑机器人", "Edit bot")).OnClick(func() {
-				a.openEditMemberModal(dmMem)
+				a.openEditBotFromMember(dmMem)
 			})
 			if main, ok := ch.MainTopic(); ok {
 				m.Item(t("重置会话", "Reset session")).OnClick(func() {
@@ -724,6 +774,17 @@ func (a *App) channelIMContextMenu(m *ui.Menu, ch channels.Channel) {
 	})
 	m.Item(t("飞书同步…", "Feishu sync…")).OnClick(func() {
 		a.openEditChannelModalTab(ch, 3)
+	})
+	m.Item(t("本群定时任务…", "Scheduled tasks…")).OnClick(func() {
+		a.openCronDashboard(ch.ID)
+	})
+	if main, ok := ch.MainTopic(); ok {
+		m.Item(t("清空主群消息（自动备份）…", "Clear main chat (backup)…")).OnClick(func() {
+			a.openConfirmArchiveClear(ch, main)
+		})
+	}
+	m.Item(t("查看历史备份…", "View archived backups…")).OnClick(func() {
+		a.openChannelArchivesModal(ch)
 	})
 	m.Separator()
 	a.channelMenuActions(m, ch)
@@ -802,21 +863,37 @@ func (a *App) defaultChannelProjectKey() string {
 func (a *App) channelsTabStripContent() {
 	a.ensureChannelsLoaded()
 	type tabTitleKey struct {
-		rev   uint64
-		chID  string
-		topID string
+		rev        uint64
+		chID       string
+		topID      string
+		botDirOpen bool
+		botDirRev  uint64
+		cronOpen   bool
+		cronRev    uint64
 	}
 	watchUI(func() tabTitleKey {
 		st := a.channels
 		return tabTitleKey{
-			rev:   st.revision,
-			chID:  st.activeID,
-			topID: st.activeTopicID,
+			rev:        st.revision,
+			chID:       st.activeID,
+			topID:      st.activeTopicID,
+			botDirOpen: st.profilesModalOpen,
+			botDirRev:  st.botDir.rev,
+			cronOpen:   st.cronOpen,
+			cronRev:    st.cron.rev,
 		}
 	}, func(tabTitleKey) { a.channelTabTitle() })
 }
 
 func (a *App) channelTabTitle() {
+	if a.channels != nil && a.channels.profilesModalOpen {
+		a.botDirTabTitle()
+		return
+	}
+	if a.channels != nil && a.channels.cronOpen {
+		a.cronTabTitle()
+		return
+	}
 	ch, top, ok := a.activeTopic()
 	p := a.palette
 	ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
@@ -875,10 +952,10 @@ func (a *App) channelTabTitle() {
 			ui.Spacer()
 		}
 
-		newBtn := ui.ButtonBase().Key("ch-top-new-topic").Style(style.Height(24), style.Padding(0, 8), style.Radius(6), style.Background(hexaAlpha(p.Brand, 0.10)), style.Align(style.Center), style.NoShrink(true)).Label(t("+ 新话题", "+ New topic"))
-		newBtn.Style(style.Hover(style.Background(hexaAlpha(p.Brand, 0.18))))
+		newBtn := ui.ButtonBase().Key("ch-top-new-topic").Style(style.Height(24), style.Padding(0, 8), panelPrimaryStyle(p), style.Align(style.Center), style.NoShrink(true)).Label(t("+ 新话题", "+ New topic"))
+
 		newBtn.Children(func() {
-			ui.Text(t("+ 新话题", "+ Topic")).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(p.Brand), style.SingleLine(true))
+			ui.Text(t("+ 新话题", "+ Topic")).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(p.primaryInk()), style.SingleLine(true))
 		})
 		newBtn.OnClick(func() {
 			a.startNewTopicDraft(ch.ID)
@@ -959,13 +1036,13 @@ func (a *App) channelsEmpty() {
 		if svg := Chrome("channels"); svg != nil {
 			ui.Icon(svg).Style(style.Width(32), style.Height(32), style.TextColor(p.Brand))
 		}
-		ui.Text(t("项目协作群聊", "Project Group Chats")).Style(style.FontSize(16), style.FontWeight(style.Bold), style.TextColor(p.Ink))
+		ui.Text(t("项目协作群聊", "Project Group Chats")).Style(panelTitle(p.Ink))
 		ui.Text(t(
 			"按项目创建频道维护共享的远端 + 本地成员，每个需求、Bug 或排查单独开一个「话题」，聊天记录与 Agent 会话上下文完全隔离。",
 			"Create project channels with shared remote + local members, and split each feature, bug, or debug task into its own isolated topic.",
 		)).Style(style.FontSize(12), style.TextColor(p.Muted), style.TextAlign(style.Center), style.MaxWidth(480))
 		ui.Row().Style(style.Gap(8)).Children(func() {
-			ui.PrimaryButton(t("新建群聊", "Create group")).Style(style.FontSize(12)).OnClick(func() {
+			panelPrimaryButton(t("新建群聊", "Create group")).Style(style.FontSize(12)).OnClick(func() {
 				a.openCreateChannelModal(a.defaultChannelProjectKey())
 			})
 			if pr, ok := a.project(a.activeProject); ok {
@@ -999,6 +1076,8 @@ func channelRegion[K comparable](a *App, read func() K, draw func()) {
 }
 
 type channelTimelineShellKey struct {
+	cronOpen      bool
+	botDirOpen    bool
 	hasTopic      bool
 	channelID     string
 	topicID       string
@@ -1121,7 +1200,7 @@ func (a *App) settingsChannelFooterStyle(writeErr *string) {
 						}
 						ui.Text(item.label).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(ink), style.SingleLine(true))
 						if item.id == channelFooterStyleMinimal {
-							ui.Text(t("默认", "Default")).Style(style.FontSize(10), style.TextColor(p.Muted))
+							ui.Text(t("默认", "Default")).Style(style.FontSize(11), style.TextColor(p.Muted))
 						}
 					})
 				})
@@ -1134,9 +1213,11 @@ func (a *App) settingsChannelFooterStyle(writeErr *string) {
 }
 
 func (a *App) currentChannelShellKey() channelTimelineShellKey {
+	cronOpen := a.channels != nil && a.channels.cronOpen
+	botDirOpen := a.channels != nil && a.channels.profilesModalOpen
 	ch, top, ok := a.activeTopic()
 	if !ok {
-		return channelTimelineShellKey{dark: a.palette.Dark}
+		return channelTimelineShellKey{cronOpen: cronOpen, botDirOpen: botDirOpen, dark: a.palette.Dark}
 	}
 	banner := strings.TrimSpace(top.Description)
 	if banner == "" {
@@ -1145,6 +1226,8 @@ func (a *App) currentChannelShellKey() channelTimelineShellKey {
 	st := a.channels
 	msgs := st.timelineMessages(top.ID)
 	return channelTimelineShellKey{
+		cronOpen:      cronOpen,
+		botDirOpen:    botDirOpen,
 		hasTopic:      true,
 		channelID:     ch.ID,
 		topicID:       top.ID,
@@ -1313,6 +1396,14 @@ func (a *App) channelsMain() {
 
 func (a *App) channelTimeline() {
 	a.ensureChannelsLoaded()
+	if a.channels != nil && a.channels.profilesModalOpen {
+		a.botDirectoryView()
+		return
+	}
+	if a.channels != nil && a.channels.cronOpen {
+		a.cronDashboardView()
+		return
+	}
 	ch, top, ok := a.activeTopic()
 	if !ok {
 		a.channelsEmpty()
@@ -1342,7 +1433,7 @@ func (a *App) channelTimeline() {
 		ui.Box().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Overflow(style.Clip)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0)).Children(func() {
 				if len(msgs) == 0 {
-					ui.ScrollView().Key("ch-empty:"+top.ID).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Padding(16, 18), style.Gap(agentGap)).Children(func() {
+					ui.ScrollView().TrackScroll(a.scrollState("ch-empty:"+top.ID)).Key("ch-empty:"+top.ID).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Padding(16, 18), style.Gap(agentGap)).Children(func() {
 						draftMode := isDraftTopicID(top.ID)
 						kindLabel, kindTint := topicKindMeta(top.Kind, p)
 						ui.Column().Style(style.Width(style.Fill), style.Padding(36, 16), style.Gap(8), style.Align(style.Center)).Children(func() {
@@ -1351,18 +1442,18 @@ func (a *App) channelTimeline() {
 									if svg := Chrome("sparkles"); svg != nil {
 										ui.Icon(svg).Style(style.Width(18), style.Height(18), style.TextColor(p.Brand))
 									}
-									ui.Text(t("发起新话题", "Start a new topic")).Style(style.FontSize(15), style.FontWeight(style.Bold), style.TextColor(p.Ink))
+									ui.Text(t("发起新话题", "Start a new topic")).Style(panelTitle(p.Ink))
 								} else {
 									ui.Row().Style(style.Height(20), style.Padding(0, 7), style.Radius(5), style.Background(hexaAlpha(kindTint, 0.14)), style.Align(style.Center)).Children(func() {
 										ui.Text(kindLabel).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(kindTint))
 									})
-									ui.Text(top.Title).Style(style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(p.Ink))
+									ui.Text(top.Title).Style(panelTitle(p.Ink))
 								}
 							})
 							if len(ch.Members) == 0 {
 								ui.Text(t("先在右侧添加本地和远端成员，配置好各自的项目地址与职责，就可以开始 @协作 了。", "Add local and remote members on the right with their project paths and roles to start collaborating.")).
 									Style(style.FontSize(11.5), style.TextColor(p.Muted), style.TextAlign(style.Center), style.MaxWidth(420))
-								ui.PrimaryButton(t("添加第一位成员", "Add first member")).Style(style.FontSize(11.5)).OnClick(func() {
+								panelPrimaryButton(t("添加第一位成员", "Add first member")).Style(style.FontSize(11.5)).OnClick(func() {
 									a.dockCollapsed = false
 									a.openAddMemberModal(ch.ID)
 								})
@@ -1528,7 +1619,7 @@ func (a *App) channelMessageFooterActions(ch channels.Channel, msg channels.Mess
 	p := a.palette
 	bar := ui.Row().Key(fmt.Sprintf("ch-actions:%d", msg.ID)).Style(style.NoShrink(true), style.Align(style.Center), style.Gap(2))
 	if floating {
-		bar.Style(style.Height(28), style.Padding(0, 4), style.Radius(8), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Edge), style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 14, Spread: 0, Color: hexa(0x000000, 0.14)}))
+		bar.Style(style.Height(28), style.Padding(0, 4), floatingPanel(p))
 	} else {
 		bar.Style(style.Height(24))
 	}
@@ -1723,8 +1814,14 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 
 	case channels.SenderUser, channels.SenderExternal:
 		// Right-aligned Feishu / WeChat outgoing bubble with user avatar on the right.
+		isCron := msg.SenderType == channels.SenderExternal && msg.Source == "cron"
 		who := ""
-		if msg.SenderType == channels.SenderExternal {
+		if isCron {
+			who = strings.TrimSpace(msg.SenderName)
+			if who == "" {
+				who = t("定时任务", "Scheduled task")
+			}
+		} else if msg.SenderType == channels.SenderExternal {
 			who = msg.SenderName
 			if who == "" {
 				who = t("你", "Me")
@@ -1745,13 +1842,25 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 					if who != "" {
 						ui.Text(who).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(p.Muted))
 					}
+					if isCron {
+						badge := ui.ButtonBase().Key(fmt.Sprintf("ch-msg-cron:%d", msg.ID)).Style(style.Height(20), style.Padding(0, 6), style.Radius(panelBadgeRadius), style.Background(hexaAlpha(p.Brand, 0.12)), style.Align(style.Center), style.Gap(3)).Label(t("定时任务", "Scheduled task")).Tooltip(t("点击打开定时任务控制台", "Open scheduled tasks console"))
+						badge.Style(style.Hover(style.Background(hexaAlpha(p.Brand, 0.20))))
+						badge.Children(func() {
+							if svg := Chrome("clock"); svg != nil {
+								ui.Icon(svg).Style(style.Width(10), style.Height(10), style.TextColor(p.Brand))
+							}
+							ui.Text(t("定时任务", "Cron")).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(p.Brand))
+						})
+						badge.OnClick(func() {
+							a.openCronDashboard(ch.ID)
+						})
+					}
 				})
 				// Unified soft brand-tinted outgoing bubble containing right-aligned
 				// images above optional @mentions and text. MaxWidthPercent caps the
 				// shrink-to-fit floor: an unbreakable word (a long URL) otherwise
 				// widens the bubble past the column via its min-content width.
-				bubbleBg := mixColor(p.Surface, p.Brand, 0.09)
-				bubbleBorder := hexaAlpha(p.Brand, 0.16)
+				bubbleBg, bubbleBorder := p.outgoingBubble()
 				bubbleBorderW := 1
 				if a.channels.highlightMsgID == msg.ID {
 					bubbleBg = mixColor(p.Surface, p.Brand, 0.16)
@@ -1761,7 +1870,7 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 				userText := a.channels.cachedCleanText(msg)
 				// Non-clipping wrapper so the hover action island can float over the top-right corner.
 				ui.Box().Style(style.MaxWidth(style.Percent(100)), style.MinWidth(0)).Children(func() {
-					ui.Column().Style(style.MaxWidth(style.Percent(100)), style.Radius(12), style.Background(bubbleBg), style.BorderWidth(bubbleBorderW), style.BorderColor(bubbleBorder), style.Overflow(style.Clip)).Children(func() {
+					ui.Column().Style(style.MaxWidth(style.Percent(100)), style.Radius(messageRadius), style.Background(bubbleBg), style.BorderWidth(bubbleBorderW), style.BorderColor(bubbleBorder), style.Overflow(style.Clip)).Children(func() {
 						ui.Column().Style(style.Padding(11, 14), style.Gap(8)).Children(func() {
 							a.channelSentQuote(ch, msg)
 							a.channelMessageImages(msg, false)
@@ -1795,7 +1904,13 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 				a.personalAvatar(false)
 				return
 			}
-			ui.Box().Style(style.Width(34), style.Height(34), style.Radius(10), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center), style.Background(hexaAlpha(p.Brand, 0.16)), style.BorderWidth(1), style.BorderColor(hexaAlpha(p.Brand, 0.32))).Children(func() {
+			ui.Box().Style(style.Width(34), style.Height(34), style.Radius(17), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center), style.Background(hexaAlpha(p.Brand, 0.16)), style.BorderWidth(1), style.BorderColor(hexaAlpha(p.Brand, 0.32))).Children(func() {
+				if isCron {
+					if svg := Chrome("clock"); svg != nil {
+						ui.Icon(svg).Style(style.Width(16), style.Height(16), style.TextColor(p.Brand))
+					}
+					return
+				}
 				ui.Text("IM").Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(p.Brand))
 			})
 		})
@@ -2534,7 +2649,7 @@ func (a *App) channelToolCard(msgID int64, idx int, tl channels.ToolSummary) {
 					})
 					ui.Row().Style(style.Width(style.Fill), style.Padding(4, 8), style.Gap(6), style.Radius(6), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.Hairline), style.Align(style.Start)).Children(func() {
 						ui.Text("$").Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(p.Faint), style.NoShrink(true))
-						ui.ScrollView().Key("ch-cmd:"+itemKey).Style(style.MaxHeight(100), style.Grow(1), style.MinWidth(0)).Children(func() {
+						ui.ScrollView().TrackScroll(a.scrollState("ch-cmd:"+itemKey)).Key("ch-cmd:"+itemKey).Style(style.MaxHeight(100), style.Grow(1), style.MinWidth(0)).Children(func() {
 							ui.Text(cmd).Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(p.Muted)).Selectable()
 						})
 					})
@@ -2548,7 +2663,7 @@ func (a *App) channelToolCard(msgID int64, idx int, tl channels.ToolSummary) {
 							c.AddToast(ui.Toast{ID: "channel-copy-output", Title: t("输出已复制", "Output copied"), Type: "success"})
 						})
 					})
-					ui.ScrollView().Key("ch-out:"+itemKey).Style(style.MaxHeight(160), style.Width(style.Fill)).Children(func() {
+					ui.ScrollView().TrackScroll(a.scrollState("ch-out:"+itemKey)).Key("ch-out:"+itemKey).Style(style.MaxHeight(160), style.Width(style.Fill)).Children(func() {
 						ui.Column().Style(style.Width(style.Fill), style.Padding(4, 8), style.Radius(6), style.Background(p.Raised)).Children(func() {
 							ui.Text(out).Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(p.Muted)).Selectable()
 						})
@@ -2695,7 +2810,7 @@ func (a *App) channelCodeBlock(b *markdown.CodeBlockView, index int, msgID int64
 		})
 		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(p.Hairline))
 		if tall && !expanded {
-			ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(channelCodeBlockMaxHeight)).Children(func() {
+			ui.ScrollView().TrackScroll(a.scrollState("ch-code-scroll:"+key)).Style(style.Width(style.Fill), style.MaxHeight(channelCodeBlockMaxHeight)).Children(func() {
 				b.Body()
 			})
 		} else {
@@ -2802,7 +2917,7 @@ func (a *App) channelApprovalCards(channelID, topicID string) {
 								}
 							}
 							if strings.Contains(strings.ToLower(opt.Kind), "allow") {
-								ui.PrimaryButton(label).Style(style.Height(toolButtonSize), style.FontSize(actionFont)).OnClick(func() {
+								panelPrimaryButton(label).Style(style.Height(toolButtonSize), style.FontSize(actionFont)).OnClick(func() {
 									a.channelApprove(item.ChannelID, item.TopicID, item.MemberID, optID)
 								})
 							} else {
@@ -2818,7 +2933,7 @@ func (a *App) channelApprovalCards(channelID, topicID string) {
 								allowLbl += " ⌘↵"
 								denyLbl += " ⌘⌫"
 							}
-							ui.PrimaryButton(allowLbl).Style(style.Height(toolButtonSize), style.FontSize(actionFont)).OnClick(func() {
+							panelPrimaryButton(allowLbl).Style(style.Height(toolButtonSize), style.FontSize(actionFont)).OnClick(func() {
 								a.channelApprove(item.ChannelID, item.TopicID, item.MemberID, "allow_once")
 							})
 							ui.Button(denyLbl).Style(style.Height(toolButtonSize), style.FontSize(actionFont)).OnClick(func() {
@@ -2850,7 +2965,7 @@ func (a *App) channelApprovalCards(channelID, topicID string) {
 						if item.ElicitDraft != nil {
 							item.ElicitDraft["answer"] = draft
 						}
-						ui.PrimaryButton(t("提交", "Submit")).Style(style.Height(toolButtonSize), style.FontSize(actionFont)).OnClick(func() {
+						panelPrimaryButton(t("提交", "Submit")).Style(style.Height(toolButtonSize), style.FontSize(actionFont)).OnClick(func() {
 							a.channelElicitAnswer(item.ChannelID, item.TopicID, item.MemberID, "accept", map[string]any{"answer": draft})
 						})
 						ui.Button(t("跳过", "Decline")).Style(style.Height(toolButtonSize), style.FontSize(actionFont)).OnClick(func() {
@@ -3229,11 +3344,11 @@ func (a *App) channelFoldedPostsPopover(anchor ui.Element, msgID int64, posts []
 	open := ui.NewSignal(true)
 	ui.PopoverBase(anchor, open, func(panel ui.Element) {
 		panel.Key(fmt.Sprintf("ch-posts-pop:%d", msgID))
-		panel.Style(style.Width(420), style.Padding(12, 14), style.Radius(12), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Edge), style.Shadow(style.BoxShadow{X: 0, Y: 14, Blur: 36, Spread: 0, Color: style.RGBA(0, 0, 0, 0.20)}), style.Overflow(style.Clip))
+		panel.Style(style.Width(channelPopoverWidth(420)), style.Padding(12, 14), floatingPanel(p), style.Overflow(style.Clip))
 		ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
 				ui.Text(t("本轮过程消息", "Same-turn process posts")).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink))
-				ui.Row().Style(style.Height(18), style.Padding(0, 6), style.Radius(9), style.Background(hexaAlpha(p.Brand, 0.14)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				ui.Row().Style(style.Height(20), style.Padding(0, 6), style.Radius(10), style.Background(hexaAlpha(p.Brand, 0.14)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 					ui.Textf(t("%d 条", "%d"), len(posts)).Style(style.FontSize(badgeFont), style.FontWeight(600), style.TextColor(p.Brand))
 				})
 				ui.Spacer()
@@ -3248,7 +3363,7 @@ func (a *App) channelFoldedPostsPopover(anchor ui.Element, msgID int64, posts []
 					open.Set(false)
 				})
 			})
-			ui.ScrollView().Key(fmt.Sprintf("ch-posts-scroll:%d", msgID)).Style(style.Width(style.Fill), style.MaxHeight(320)).Children(func() {
+			ui.ScrollView().TrackScroll(a.scrollState(fmt.Sprintf("ch-posts-scroll:%d", msgID))).Key(fmt.Sprintf("ch-posts-scroll:%d", msgID)).Style(style.Width(style.Fill), style.MaxHeight(320)).Children(func() {
 				ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 					for i, item := range posts {
 						pm := item
@@ -3439,11 +3554,11 @@ func (a *App) channelFoldedFilesPopover(anchor ui.Element, top channels.Topic, m
 	ui.PopoverBase(anchor, open, func(panel ui.Element) {
 		panel.Key(fmt.Sprintf("ch-files-pop:%d", msgID))
 		panel.Label(t("本轮共享文件弹窗", "Turn shared files popover"))
-		panel.Style(style.Width(460), style.Padding(12, 14), style.Radius(12), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Edge), style.Shadow(style.BoxShadow{X: 0, Y: 14, Blur: 36, Spread: 0, Color: style.RGBA(0, 0, 0, 0.20)}), style.Overflow(style.Clip))
+		panel.Style(style.Width(channelPopoverWidth(460)), style.Padding(12, 14), floatingPanel(p), style.Overflow(style.Clip))
 		ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
 				ui.Text(t("本轮共享文件", "Shared files in this turn")).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink))
-				ui.Row().Style(style.Height(18), style.Padding(0, 6), style.Radius(9), style.Background(hexaAlpha(p.Brand, 0.14)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				ui.Row().Style(style.Height(20), style.Padding(0, 6), style.Radius(10), style.Background(hexaAlpha(p.Brand, 0.14)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 					ui.Textf(t("%d 个", "%d"), len(files)).Style(style.FontSize(badgeFont), style.FontWeight(600), style.TextColor(p.Brand))
 				})
 				ui.Spacer()
@@ -3468,7 +3583,7 @@ func (a *App) channelFoldedFilesPopover(anchor ui.Element, top channels.Topic, m
 					open.Set(false)
 				})
 			})
-			ui.ScrollView().Key(fmt.Sprintf("ch-files-scroll:%d", msgID)).Style(style.Width(style.Fill), style.MaxHeight(340)).Children(func() {
+			ui.ScrollView().TrackScroll(a.scrollState(fmt.Sprintf("ch-files-scroll:%d", msgID))).Key(fmt.Sprintf("ch-files-scroll:%d", msgID)).Style(style.Width(style.Fill), style.MaxHeight(340)).Children(func() {
 				ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 					for i, item := range files {
 						fm := item
@@ -3608,7 +3723,7 @@ func (a *App) channelMentionCompletion(popKey string, input *ui.TextAreaElement,
 		open := ui.NewSignal(true)
 		ui.PopoverBase(input.Element, open, func(panel ui.Element) {
 			panel.Key("ch-mention-pop:" + popKey)
-			panel.Style(style.Width(460), style.Padding(5), style.Radius(10), style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Edge), style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: style.RGBA(0, 0, 0, 0.22)}), style.Overflow(style.Clip))
+			panel.Style(style.Width(channelPopoverWidth(460)), style.Padding(5), floatingPanel(p), style.Overflow(style.Clip))
 			ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
 				for i, m := range matches {
 					selected := i == *selection
@@ -4009,7 +4124,7 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 					}
 					if _, ok, _ := channels.ParseSideCommand(body); ok {
 						ui.Text(t("只读查询 · 不加入任务队列", "Read-only query · No queue")).Style(style.Grow(1), style.FontSize(metaFont), style.TextColor(p.Muted))
-						ui.PrimaryButton(t("查询", "Query")).OnClick(func() { a.sendChannelDraftWithMode(curCh.ID, curTop.ID, false) })
+						panelPrimaryButton(t("查询", "Query")).OnClick(func() { a.sendChannelDraftWithMode(curCh.ID, curTop.ID, false) })
 						return
 					}
 					canSend := body != "" || len(st.draftImages[curTop.ID]) > 0
@@ -4084,7 +4199,7 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 						})
 					}
 					if busy > 0 && width >= 390 {
-						ui.PrimaryButton(t("等待发送", "Wait")).Style(style.Height(toolButtonSize), style.FontSize(actionFont), style.Radius(14)).Tooltip(hint).OnClick(func() { a.sendChannelDraftWithMode(curCh.ID, curTop.ID, false) })
+						panelPrimaryButton(t("等待发送", "Wait")).Style(style.Height(toolButtonSize), style.FontSize(actionFont), style.Radius(14)).Tooltip(hint).OnClick(func() { a.sendChannelDraftWithMode(curCh.ID, curTop.ID, false) })
 						return
 					}
 					sendLabel := t("发送", "Send")

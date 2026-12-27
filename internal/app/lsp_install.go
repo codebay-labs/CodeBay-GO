@@ -105,10 +105,24 @@ func (a *App) installLSP() {
 	a.lspInstallOpen = false
 	a.lspInstallStatus = t("正在后台安装 ", "Installing in the background: ") + spec.Name
 	a.status = a.lspInstallStatus
+	ctx, cancel := context.WithTimeout(context.Background(), lspInstallTimeout)
+	taskID := a.startBgTask(t("安装语言服务", "Install language server"), spec.Name, 0, cancel, withBgTaskLog(strings.Join(argv, " ")))
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), lspInstallTimeout)
 		defer cancel()
 		err := lsp.Install(ctx, argv)
+		status := bgTaskDone
+		summary, errText := t("语言服务已安装。", "Language server installed."), ""
+		switch {
+		case ctx.Err() == context.Canceled:
+			status = bgTaskCanceled
+			summary = t("已取消安装。", "Install canceled.")
+		case err != nil:
+			status = bgTaskFailed
+			summary, errText = "", err.Error()
+		}
+		// finishBgTask posts its own UI update, so calling it outside the
+		// callback below avoids a nested post lock.
+		a.finishBgTask(taskID, status, summary, errText)
 		a.post(func() { a.finishLSPInstall(tab, spec, err) })
 	}()
 }
@@ -226,19 +240,26 @@ func (a *App) lspInstallDialogView() {
 	p := a.palette
 	spec := a.lspInstallSpec
 	modalUI(&a.lspInstallOpen, func() {
-		ui.Column().Style(s.Width(480), s.Gap(10)).Children(func() {
+		panelForm(480).Children(func() {
 			title := t("安装语言服务", "Install language server")
 			if spec != nil {
 				title = fmt.Sprintf(t("安装 %s", "Install %s"), spec.Name)
 			}
-			ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+			ui.Text(title).Style(panelTitle(p.Ink))
 			if spec != nil {
 				ui.Textf(t("当前文件需要 %s，但它还没有安装。", "This file needs %s, but it is not installed."),
 					spec.Name).Style(s.FontSize(12), s.TextColor(p.Muted), s.MaxLines(2))
 			}
 			if len(a.lspInstallCommand) > 0 {
-				ui.Text(t("将运行以下命令：", "This will run:")).Style(s.FontSize(10), s.TextColor(p.Faint))
-				ui.Text(strings.Join(a.lspInstallCommand, " ")).Style(s.FontSize(10), s.TextColor(p.Muted), s.MaxLines(2), s.Ellipsis("…"))
+				ui.Text(t("将运行以下命令：", "This will run:")).Style(s.FontSize(metaFont), s.TextColor(p.Faint))
+				command := strings.Join(a.lspInstallCommand, " ")
+				ui.Column().Style(
+					s.Width(s.Fill), s.Padding(8, 10),
+					s.Radius(panelControlRadius), s.Background(p.DrawerWell),
+					s.BorderWidth(1), s.BorderColor(p.DrawerWellEdge),
+				).Children(func() {
+					ui.Text(command).Style(s.Font(homeMonoFont), s.FontSize(actionFont), s.TextColor(p.Ink), s.MaxLines(2), s.Ellipsis("…")).Tooltip(command).Selectable()
+				})
 			}
 			if a.lspInstallStatus != "" {
 				color := p.Muted
@@ -253,12 +274,12 @@ func (a *App) lspInstallDialogView() {
 				ui.Text(t("安装方法：", "Install with: ")+lsp.InstallHint(spec)).
 					Style(s.FontSize(11), s.TextColor(p.Muted), s.MaxLines(3))
 			}
-			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+			panelActions().Children(func() {
 				ui.Button(t("稍后", "Later")).OnClick(func() {
 					a.lspInstallOpen = false
 				})
 				if len(a.lspInstallCommand) == 0 {
-					ui.PrimaryButton(t("复制安装方法", "Copy Instructions")).OnClick(func() {
+					panelPrimaryButton(t("复制安装方法", "Copy Instructions")).OnClick(func() {
 						c.WriteClipboard(lsp.InstallHint(spec))
 						a.status = t("安装方法已复制。", "The install instructions are on the clipboard.")
 						a.lspInstallOpen = false
@@ -269,7 +290,7 @@ func (a *App) lspInstallDialogView() {
 				if a.lspInstallFailed {
 					label = t("重试", "Retry")
 				}
-				ui.PrimaryButton(label).OnClick(func() {
+				panelPrimaryButton(label).OnClick(func() {
 					a.installLSP()
 				})
 			})

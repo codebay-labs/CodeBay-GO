@@ -70,7 +70,7 @@ func (a *App) lspServersPanelView() {
 	p := a.palette
 	rows := a.lspServerRows()
 	ui.PopoverBase(a.lspCardAnchor, bindUI(&a.lspCardOpen), func(panel ui.Element) {
-		panel.Style(s.Width(340), s.Padding(4), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Separator), s.Radius(10), s.Shadow(s.BoxShadow{X: 0, Y: 10, Blur: 28, Spread: 0, Color: s.RGBA(0, 0, 0, 0.18)}), s.Margin(4, 0, 0, 0), s.Overflow(s.Clip))
+		panel.Style(s.Width(340), s.Padding(4), floatingPanel(p), s.Margin(4, 0, 0, 0), s.Overflow(s.Clip))
 		ui.Row().Style(s.Padding(4, 8)).Children(func() {
 			ui.Text(t("语言服务器", "Language Servers")).Style(s.FontSize(10.5), s.TextColor(p.Faint))
 		})

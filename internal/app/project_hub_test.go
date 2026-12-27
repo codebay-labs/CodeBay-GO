@@ -1,6 +1,7 @@
 package app
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -153,15 +154,18 @@ func TestProjectHubRecentSessions(tst *testing.T) {
 		tt := ui.NewTester(a.View, float32(w), 820)
 		tt.Frame()
 		tt.Frame()
-		if !tt.HasText("最近话题") || tt.HasText("Remote only") || tt.HasText("Hidden topic") {
-			tst.Fatalf("wrong machine history: %v", tt.Texts())
+		if tt.HasExactText("最近话题") || tt.HasExactText("Recent topics") || tt.HasText("Remote only") || tt.HasText("Hidden topic") {
+			tst.Fatalf("recent topics section should not render: %v", tt.Texts())
+		}
+		if !tt.HasText("最近话题 · ") && !tt.HasText("Last topic · ") {
+			tst.Fatalf("missing project card last activity: %v", tt.Texts())
 		}
 		if err := tt.Click("box"); err != nil {
 			tst.Fatal(err)
 		}
 		tt.Frame()
-		if !tt.HasText("Remote only") || tt.HasText("Review") {
-			tst.Fatal("history did not follow selected machine")
+		if !tt.HasText("Server") || tt.HasText("Remote only") || tt.HasText("Review") {
+			tst.Fatal("project cards did not follow selected machine")
 		}
 		a.uiSt().machineHost = ""
 	}
@@ -227,8 +231,11 @@ func TestProjectHubEditAndDisableMachine(tst *testing.T) {
 	if !tt.HasText("生产排查机") || !tt.HasText(t("已停用", "Disabled")) {
 		tst.Fatalf("expected disabled machine UI; texts=%v", tt.Texts())
 	}
-	if err := tt.Click(t("编辑机器", "Edit machine")); err != nil {
-		tst.Fatalf("open edit machine dialog: %v; texts=%v", err, tt.Texts())
+	if err := tt.RightClick("生产排查机"); err != nil {
+		tst.Fatalf("machine list has no context menu: %v; texts=%v", err, tt.Texts())
+	}
+	if err := tt.ChooseMenuItem(t("编辑机器", "Edit machine")); err != nil {
+		tst.Fatalf("open edit machine dialog: %v; menu=%v", err, tt.Menu())
 	}
 	tt.Frame()
 	if !a.uiSt().machineOpen || a.uiSt().machineEditHost != "cem-new" || !tt.HasText(t("编辑远程机器", "Edit remote machine")) {
@@ -248,5 +255,85 @@ func TestProjectHubEditAndDisableMachine(tst *testing.T) {
 	tt.Frame()
 	if a.isMachineDisabled("cem-new") {
 		tst.Fatal("expected machine to be re-enabled")
+	}
+}
+
+func TestParseSSHConfigHosts(tst *testing.T) {
+	sshDir := filepath.Join(tst.TempDir(), ".ssh")
+	if err := os.MkdirAll(filepath.Join(sshDir, "conf.d"), 0o755); err != nil {
+		tst.Fatal(err)
+	}
+	config := strings.Join([]string{
+		"# Host commented-out",
+		"Host cc cem  # primary aliases",
+		"    HostName 10.0.0.1",
+		"",
+		"Host *",
+		"    HostName wildcard",
+		"",
+		"Host=vm121",
+		"    HostName 10.0.0.2",
+		"",
+		`Include "conf.d/extra"`,
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte(config), 0o644); err != nil {
+		tst.Fatal(err)
+	}
+	extra := strings.Join([]string{
+		"Host extra cc",
+		"Include ../config",
+		"Host *.internal !jump",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(sshDir, "conf.d", "extra"), []byte(extra), 0o644); err != nil {
+		tst.Fatal(err)
+	}
+	want := []string{"cc", "cem", "extra", "vm121"}
+	if got := parseSSHConfigHosts(filepath.Join(sshDir, "config")); !slices.Equal(got, want) {
+		tst.Fatalf("parseSSHConfigHosts = %v, want %v", got, want)
+	}
+}
+
+func TestMachineDialogSSHConfigChips(tst *testing.T) {
+	home := tst.TempDir()
+	tst.Setenv("HOME", home)
+	tst.Setenv("USERPROFILE", home)
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o755); err != nil {
+		tst.Fatal(err)
+	}
+	config := "Host cc cem\nHost vm121\nHost *\n"
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte(config), 0o644); err != nil {
+		tst.Fatal(err)
+	}
+	root, pr := dockTestRepo(tst)
+	a := dockTestApp(tst, pr, root)
+	a.navigate(workspace.Projects)
+	tt := ui.NewTester(a.View, 1280, 820)
+	tt.Frame()
+	if err := tt.Click(t("添加机器", "Add machine")); err != nil {
+		tst.Fatalf("open add machine dialog: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	if !a.uiSt().machineOpen {
+		tst.Fatal("add machine dialog did not open")
+	}
+	for _, host := range []string{"cc", "cem", "vm121"} {
+		if !tt.HasExactText(host) {
+			tst.Fatalf("missing SSH config chip %q; texts=%v", host, tt.Texts())
+		}
+	}
+	if tt.HasExactText("*") {
+		tst.Fatal("wildcard Host must not render as a chip")
+	}
+	if err := tt.Click("vm121"); err != nil {
+		tst.Fatalf("click vm121 chip: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	if a.uiSt().machineDraft != "vm121" {
+		tst.Fatalf("machineDraft = %q, want vm121", a.uiSt().machineDraft)
+	}
+	btn, ok := tt.AccessNamed(t("添加并连接", "Add and connect"))
+	if !ok || btn.Disabled {
+		tst.Fatalf("submit button not enabled: ok=%v disabled=%v", ok, btn.Disabled)
 	}
 }

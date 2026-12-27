@@ -335,7 +335,7 @@ func (a *App) settingsLSPPage(writeErr *string) {
 		a.settingsLSPHeader(writeErr)
 		ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Gap(16), s.Align(s.Stretch)).Children(func() {
 			a.settingsLSPList(groups, servers, query, writeErr)
-			ui.ScrollView().Key("lsp-detail-scroll:"+a.lspSelected).Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.PaddingEnd(6)).Children(func() {
+			ui.ScrollView().TrackScroll(a.scrollState("lsp-detail:"+a.lspSelected)).Key("lsp-detail-scroll:"+a.lspSelected).Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.PaddingEnd(6)).Children(func() {
 				a.settingsLSPDetail(writeErr)
 			})
 		})
@@ -397,7 +397,7 @@ func (a *App) settingsLSPHeader(writeErr *string) {
 	row.Style(s.PaddingY(3), s.PaddingStart(8), s.PaddingEnd(4), s.Radius(8))
 	row.Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-			ui.Text(t("语言服务", "Language Servers")).Style(s.FontSize(20), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+			ui.Text(t("语言服务", "Language Servers")).Style(panelTitle(p.Ink))
 			ui.Text(t("补全、跳转、诊断和格式化都来自语言服务器。认识的服务器装好即用，其它语言可以自己加一个。",
 				"Completion, navigation, diagnostics and formatting come from a language server. The ones below start once installed; for anything else, add your own.")).
 				Style(s.FontSize(12.5), s.TextColor(p.Muted), s.MaxLines(1), s.Ellipsis("…"))
@@ -424,16 +424,12 @@ func (a *App) settingsLSPList(groups []lsp.LanguageGroup, servers []lspServerSet
 	p := a.settingsPalette()
 	enabled := settingsBool(a.settingsValues, true, "editor", "lsp")
 	ui.Column().Style(s.Width(settingsLSPListWidth), s.NoShrink(true), s.Gap(10)).Children(func() {
-		ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Radius(12), s.Overflow(s.Clip)).Children(func() {
-			ui.Row().Style(s.Padding(8), s.Gap(6), s.Align(s.Center)).Children(func() {
-				if svg := Chrome("search"); svg != nil {
-					ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.Muted))
-				}
-				ui.TextInput(bindUI(query)).Placeholder(t("搜索语言或服务器", "Search languages or servers")).
-					Style(s.FontSize(12), s.Height(28), s.Grow(1), s.MinWidth(0), s.Background(p.Chip), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Radius(7), s.Padding(0, 8, 0, 8))
-			})
-			ui.Box().Style(s.Height(0.5), s.Background(p.Separator))
-			ui.ScrollView().Key("lsp-list-scroll").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
+		panelCard(ui.Column(), p).Style(s.Grow(1), s.MinHeight(0), s.Overflow(s.Clip)).Children(func() {
+			panelSearchRow(p, func() {
+				ui.TextInputBase(bindUI(query)).Placeholder(t("搜索语言或服务器", "Search languages or servers")).Style(s.FontSize(12), s.Grow(1), s.MinWidth(0), s.TextColor(p.Ink))
+			}).Style(s.Margin(8))
+			ui.Box().Style(s.Height(1), s.Background(p.Hairline))
+			ui.ScrollView().TrackScroll(a.scrollState("lsp-list")).Key("lsp-list-scroll").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 				watchUI(func() string { return *query }, func(q string) {
 					q = strings.ToLower(strings.TrimSpace(q))
 					match := func(parts ...string) bool {
@@ -489,7 +485,7 @@ func (a *App) settingsLSPList(groups []lsp.LanguageGroup, servers []lspServerSet
 					})
 				})
 			})
-			ui.Box().Style(s.Height(0.5), s.Background(p.Separator))
+			ui.Box().Style(s.Height(1), s.Background(p.Hairline))
 			a.settingsLSPListAddRow(writeErr)
 		})
 		a.settingsLSPManualCard()
@@ -502,11 +498,7 @@ func (a *App) settingsLSPListLanguageRow(group lsp.LanguageGroup, enabled bool, 
 	p := a.settingsPalette()
 	selected := a.lspSelected == "lang:"+group.Key
 	row := ui.Row().Style(s.Padding(6, 0, 6, 0), s.PaddingStart(8), s.PaddingEnd(8), s.Radius(8), s.Gap(8), s.Align(s.Center))
-	if selected {
-		row.Style(s.Background(p.Selection))
-	} else {
-		row.Style(s.Hover(s.Background(p.Hover)))
-	}
+	row.Style(panelRowState(p, selected))
 	settings := lsp.SettingsForLanguage(group.Key)
 	badge, tone := a.lspLanguageBadge(group, settings, enabled)
 	row.Children(func() {
@@ -546,11 +538,7 @@ func (a *App) settingsLSPListServerRow(server lspServerSetting, writeErr *string
 	p := a.settingsPalette()
 	selected := a.lspSelected == "server:"+server.ID
 	row := ui.Row().Style(s.Padding(6, 0, 6, 0), s.PaddingStart(8), s.PaddingEnd(8), s.Radius(8), s.Gap(8), s.Align(s.Center))
-	if selected {
-		row.Style(s.Background(p.Selection))
-	} else {
-		row.Style(s.Hover(s.Background(p.Hover)))
-	}
+	row.Style(panelRowState(p, selected))
 	row.Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
 			ui.Text(server.Name).Style(s.FontSize(12.5), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…")).Tooltip(server.Name)
@@ -576,11 +564,7 @@ func (a *App) settingsLSPListAddRow(writeErr *string) {
 	p := a.settingsPalette()
 	selected := a.lspSelected == "new"
 	row := ui.Row().Style(s.Padding(7, 0, 7, 0), s.PaddingStart(8), s.PaddingEnd(8), s.Radius(8), s.Gap(6), s.Align(s.Center))
-	if selected {
-		row.Style(s.Background(p.Selection))
-	} else {
-		row.Style(s.Hover(s.Background(p.Hover)))
-	}
+	row.Style(panelRowState(p, selected))
 	row.Children(func() {
 		if svg := Chrome("plus"); svg != nil {
 			ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.Muted))
@@ -606,7 +590,7 @@ func (a *App) settingsLSPListAddRow(writeErr *string) {
 func (a *App) settingsLSPManualCard() {
 	c := ui.Current()
 	p := a.settingsPalette()
-	ui.Column().Style(s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Radius(12), s.Padding(10), s.Gap(4)).Children(func() {
+	panelCard(ui.Column(), p).Style(s.Padding(10), s.Gap(4)).Children(func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Text(t("手动安装", "Install By Hand")).Style(s.FontSize(12), s.TextColor(p.Ink), s.Grow(1), s.SingleLine(true))
 			a.settingsSmallButton(t("复制说明", "Copy Instructions"), "ghost").OnClick(func() {
@@ -644,9 +628,9 @@ func (a *App) settingsLSPLanguageDetail(group lsp.LanguageGroup, draft *lspLangu
 	dirty := settingsLocal(a, "lsp-language-draft:"+draft.key+":"+strconv.Itoa(a.lspDraftGen), func() lspLanguageDraft { return *draft })
 	form := *dirty
 	settings := lsp.SettingsForLanguage(draft.key)
-	root.Style(s.Gap(10)).Children(func() {
+	root.Style(s.Gap(14)).Children(func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(group.Name).Style(s.FontSize(20), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…"), s.NoShrink(true))
+			ui.Text(group.Name).Style(panelTitle(p.Ink), s.SingleLine(true), s.Ellipsis("…"), s.NoShrink(true))
 			ui.Text(strings.Join(group.Extensions, "  ")).Style(s.FontSize(12), s.TextColor(p.Faint), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0))
 			badge, tone := a.lspLanguageBadge(group, settings, settingsBool(a.settingsValues, true, "editor", "lsp"))
 			a.settingsPill(badge, tone)
@@ -678,7 +662,7 @@ func (a *App) settingsLSPLanguageDetail(group lsp.LanguageGroup, draft *lspLangu
 				t("每行一个 NAME=VALUE，GOROOT、GOPATH 这类 SDK 路径写在这里", "One NAME=VALUE per line; an SDK's GOROOT or GOPATH goes here"), func() {
 					env := form.env
 					field := bindUI(&env)
-					ui.TextArea(field).OnChange(func() { env = field.Peek() }).Placeholder("GOROOT=/usr/local/go").Style(s.Height(70), s.Width(lspFieldWidth), s.FontSize(12), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Edge), s.Radius(7), s.Padding(8)).OnChange(func() {
+					ui.TextArea(field).OnChange(func() { env = field.Peek() }).Placeholder("GOROOT=/usr/local/go").Style(s.Height(70), s.Width(lspFieldWidth), s.FontSize(12), panelFieldStyle(p), s.Padding(8)).OnChange(func() {
 						dirty.env = env
 					})
 				})
@@ -721,7 +705,7 @@ func (a *App) settingsLSPLanguageDetail(group lsp.LanguageGroup, draft *lspLangu
 // settingsRow counter so the first row of a group has none.
 func (a *App) lspRowSeparator() {
 	if a.settingsRows > 0 {
-		ui.Box().Style(s.Height(0.5), s.Background(a.settingsPalette().Separator))
+		ui.Box().Style(s.Height(1), s.Background(a.settingsPalette().Hairline))
 	}
 	a.settingsRows++
 }
@@ -794,7 +778,7 @@ func (a *App) settingsLSPServerActions(spec *lsp.ServerSpec) {
 	}
 	ui.Row().Style(s.NoShrink(true), s.Gap(6), s.Align(s.Center)).Children(func() {
 		if a.lspInstallSpec == spec && a.lspInstallFailed {
-			ui.Text(a.lspInstallStatus).Style(s.FontSize(10), s.TextColor(p.Red), s.NoShrink(true))
+			ui.Text(a.lspInstallStatus).Style(s.FontSize(metaFont), s.TextColor(p.Red))
 		} else {
 			ui.Text(t("未安装", "Not installed")).Style(s.FontSize(10.5), s.TextColor(p.Amber), s.NoShrink(true))
 		}
@@ -836,9 +820,9 @@ func (a *App) settingsLSPCustomDetail(draft *lspServerSetting, isNew bool, write
 	}
 	dirty := settingsLocal(a, key, func() lspServerSetting { return *draft })
 	server := *dirty
-	root.Style(s.Gap(10)).Children(func() {
+	root.Style(s.Gap(14)).Children(func() {
 		ui.Column().Style(s.Gap(2)).Children(func() {
-			ui.Text(title).Style(s.FontSize(20), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…"))
+			ui.Text(title).Style(panelTitle(p.Ink), s.SingleLine(true), s.Ellipsis("…"))
 			ui.Text(t("CodeBay 以 stdio 启动这个命令，把它回的话当作语言服务画进编辑器。",
 				"CodeBay starts this command over stdio and treats its answers as a language server.")).
 				Style(s.FontSize(12), s.TextColor(p.Muted), s.MaxLines(2))

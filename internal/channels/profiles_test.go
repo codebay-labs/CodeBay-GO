@@ -150,3 +150,58 @@ func TestMemberBillionContextPersistenceProfileAndEndpointChanged(t *testing.T) 
 		t.Fatalf("freeze broken: got1=%v got2=%v", got1.BillionContext, got2.BillionContext)
 	}
 }
+
+func TestMemberProfileHandleAndEnsureAllMembersHaveProfiles(t *testing.T) {
+	st := openTestStore(t)
+	ch, err := st.CreateChannel(Channel{ProjectKey: "p1", Name: "群一"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := st.AddMember(Member{
+		ChannelID: ch.ID, Handle: "codex-boss", DisplayName: "大佬", AgentKind: "codex",
+		WorkDir: "/repo-1", Role: "评审", Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dm, err := st.CreateDMChannel(Member{
+		Handle: "codex-boss", DisplayName: "大佬", AgentKind: "codex",
+		WorkDir: "/repo-1", Role: "评审", Enabled: true,
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EnsureAllMembersHaveProfiles(); err != nil {
+		t.Fatalf("EnsureAllMembersHaveProfiles failed: %v", err)
+	}
+	profs, err := st.ListMemberProfiles()
+	if err != nil || len(profs) != 1 {
+		t.Fatalf("expected 1 unified profile, got %+v err=%v", profs, err)
+	}
+	if profs[0].Handle != "codex-boss" || profs[0].Name != "大佬" {
+		t.Fatalf("unexpected profile handle/name: %+v", profs[0])
+	}
+	gotM, err := st.GetMember(m.ID)
+	if err != nil || gotM.ProfileID != profs[0].ID {
+		t.Fatalf("expected group member linked to %s, got %+v err=%v", profs[0].ID, gotM, err)
+	}
+	gotDM, err := st.GetChannel(dm.ID)
+	if err != nil || gotDM.DMProfileID != profs[0].ID {
+		t.Fatalf("expected DM channel linked to %s, got dm_profile_id=%q err=%v", profs[0].ID, gotDM.DMProfileID, err)
+	}
+	dmMem, _ := gotDM.DMMember()
+	if dmMem.ProfileID != profs[0].ID {
+		t.Fatalf("expected DM member linked to %s, got %+v", profs[0].ID, dmMem)
+	}
+
+	// Updating handle persists cleanly.
+	profs[0].Handle = "boss-handle"
+	updated, err := st.UpdateMemberProfile(profs[0])
+	if err != nil || updated.Handle != "boss-handle" {
+		t.Fatalf("UpdateMemberProfile handle failed: %+v err=%v", updated, err)
+	}
+	dm2, err := st.FindOrCreateDMByProfile(updated)
+	if err != nil || dm2.ID != dm.ID {
+		t.Fatalf("expected FindOrCreateDMByProfile to reuse DM %s, got %s err=%v", dm.ID, dm2.ID, err)
+	}
+}

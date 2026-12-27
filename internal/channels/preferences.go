@@ -411,5 +411,7 @@ func (c Channel) rulesText() string {
 		fmt.Fprintf(&b, "频道约定：%s\n", v)
 	}
 	b.WriteString("技能详情按需用 member_list 查询，target 传成员标识。未推荐技能不代表没有技能。\n")
+	b.WriteString("用户要求创建、调整成员或全局机器人档案（职责、人设、技能、模型、工作目录等）时，可用 member_manage（不支持删除，auto_approve 与 permission_mode 仅只读）。\n")
+	b.WriteString("发现需要独立跟进的 BUG/需求/调研时，可用 topic_manage(action=create/assign/list/update) 创建专属话题并将任务分配给对应成员在该话题内处理。\n")
 	return b.String()
 }

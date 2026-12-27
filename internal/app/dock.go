@@ -89,10 +89,15 @@ type dockConfirm struct {
 	warning string
 	token   string
 	writer  *gitwrite.Writer
-	project projects.Project
-	done    string
-	failure string
-	after   func()
+	// run executes a deferred plan+apply after confirmation so opening the
+	// dialog never blocks on remote SSH round trips.
+	run           func(ctx context.Context, w *gitwrite.Writer) (string, error)
+	progressTitle string
+	progressDesc  string
+	project       projects.Project
+	done          string
+	failure       string
+	after         func()
 }
 
 // dockSt returns the dock state, creating it on first use.
@@ -349,7 +354,7 @@ func (a *App) fileHistoryFace(project projects.Project) {
 				ui.Text(t("没有匹配的提交。", "No matching commits.")).
 					Style(s.FontSize(11), s.TextColor(p.Faint), s.Padding(8))
 			default:
-				ui.ScrollView().Style(s.Grow(1), s.Gap(1)).Children(func() {
+				ui.ScrollView().TrackScroll(a.scrollState("file-history:"+project.ID+":"+path)).Style(s.Grow(1), s.Gap(1)).Children(func() {
 					for _, commit := range commits {
 						row := ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(0, 6), s.Gap(6), s.Align(s.Center), s.Radius(6))
 						row.Style(s.Hover(s.Background(p.Hover)))
@@ -426,7 +431,7 @@ func (a *App) agentGitFace(tab *Tab, project projects.Project, data *panelData) 
 			return
 		}
 		a.dockHeader(t("Git", "Git"), fmt.Sprintf(t("本轮 %d 个文件", "%d files this turn"), len(tab.agentChanges)))
-		ui.ScrollView().Style(s.Grow(1), s.Gap(1)).Children(func() {
+		ui.ScrollView().TrackScroll(a.scrollState("agent-git-changes:"+tab.ID)).Style(s.Grow(1), s.Gap(1)).Children(func() {
 			for _, f := range tab.agentChanges {
 				row := ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Padding(0, 6), s.Gap(6), s.Align(s.Center), s.Radius(6))
 				hovered := hoverSignal(row)
@@ -493,7 +498,7 @@ func (a *App) codeGitFaceView(data *panelData) {
 				Style(s.FontSize(11), s.TextColor(p.Faint), s.Padding(8))
 			return
 		}
-		ui.ScrollView().Style(s.Grow(1), s.Gap(2)).Children(func() {
+		ui.ScrollView().TrackScroll(a.scrollState("code-git-face:"+a.activeProject)).Style(s.Grow(1), s.Gap(2)).Children(func() {
 			for _, repo := range wb.repos {
 				key := filepath.Clean(repo.project.Path)
 				open := st.codeGitOpen[key]
@@ -650,8 +655,8 @@ func (a *App) confirmDialog() {
 	}
 	p := a.palette
 	modalUI(&confirm.open, func() {
-		ui.Column().Style(s.Width(400), s.Gap(10)).Children(func() {
-			ui.Text(confirm.title).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+		panelForm(400).Children(func() {
+			ui.Text(confirm.title).Style(panelTitle(p.Ink))
 			ui.Column().Style(s.Gap(2)).Children(func() {
 				for _, line := range confirm.details {
 					ui.Text(line).Style(s.FontSize(11), s.TextColor(p.Muted), s.MaxLines(2))
@@ -660,7 +665,7 @@ func (a *App) confirmDialog() {
 			if confirm.warning != "" {
 				ui.Text(confirm.warning).Style(s.FontSize(11), s.TextColor(p.Amber), s.MaxLines(3))
 			}
-			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+			panelActions().Children(func() {
 				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					confirm.open = false
 				})
@@ -668,7 +673,7 @@ func (a *App) confirmDialog() {
 				if action == "" {
 					action = t("确认", "Confirm")
 				}
-				ui.Button(action).Style(s.Background(p.Red), s.TextColor(hex(0xFFFFFF))).OnClick(func() {
+				dangerButton(action).OnClick(func() {
 					a.applyDockConfirm()
 				})
 			})
@@ -739,16 +744,70 @@ func (a *App) applyDockConfirm() {
 	st := a.dockSt()
 	confirm := st.confirm
 	st.confirm = dockConfirm{}
-	if confirm.writer == nil || confirm.token == "" || !a.dockBegin(t("正在执行…", "Working…")) {
+	progressTitle := strings.TrimSpace(confirm.progressTitle)
+	if progressTitle == "" {
+		progressTitle = t("正在执行…", "Working…")
+	}
+	if confirm.run != nil {
+		if !a.dockBegin(progressTitle) {
+			return
+		}
+		a.notifyProgressToast("git-confirm", progressTitle, confirm.progressDesc)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			writer, err := a.gitWriter()
+			var detail string
+			if err == nil {
+				detail, err = confirm.run(ctx, writer)
+			}
+			if err != nil {
+				errText := dockPlanError(err)
+				msg := confirm.failure + t("：", ": ") + errText
+				a.post(func() {
+					a.dockFinish(msg, true)
+					if a.workbench != nil {
+						a.workbench.status, a.workbench.statusErr = "", false
+					}
+					a.notifyToast(ui.Toast{ID: "git-confirm", Title: confirm.failure, Description: errText, Type: "error", Timeout: 6 * time.Second})
+					a.refreshDock(confirm.project)
+				})
+				return
+			}
+			done := confirm.done
+			if trimmed := strings.TrimSpace(detail); trimmed != "" {
+				done += " " + trimmed
+			}
+			a.post(func() {
+				a.dockFinish(done, false)
+				if a.workbench != nil {
+					a.workbench.status, a.workbench.statusErr = "", false
+				}
+				a.notifyToast(ui.Toast{ID: "git-confirm", Title: done, Type: "success", Timeout: 3 * time.Second})
+				if confirm.after != nil {
+					confirm.after()
+				}
+				a.refreshDock(confirm.project)
+			})
+		}()
 		return
 	}
+	if confirm.writer == nil || confirm.token == "" || !a.dockBegin(progressTitle) {
+		return
+	}
+	a.notifyProgressToast("git-confirm", progressTitle, confirm.progressDesc)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		result, err := confirm.writer.Apply(ctx, confirm.token)
 		if err != nil {
+			errText := dockPlanError(err)
 			a.post(func() {
-				a.dockFinish(confirm.failure+t("：", ": ")+dockPlanError(err), true)
+				a.dockFinish(confirm.failure+t("：", ": ")+errText, true)
+				if a.workbench != nil {
+					a.workbench.status, a.workbench.statusErr = "", false
+				}
+				a.notifyToast(ui.Toast{ID: "git-confirm", Title: confirm.failure, Description: errText, Type: "error", Timeout: 6 * time.Second})
 				a.refreshDock(confirm.project)
 			})
 			return
@@ -759,6 +818,10 @@ func (a *App) applyDockConfirm() {
 		}
 		a.post(func() {
 			a.dockFinish(done, false)
+			if a.workbench != nil {
+				a.workbench.status, a.workbench.statusErr = "", false
+			}
+			a.notifyToast(ui.Toast{ID: "git-confirm", Title: done, Type: "success", Timeout: 3 * time.Second})
 			if confirm.after != nil {
 				confirm.after()
 			}
@@ -1252,14 +1315,9 @@ func (a *App) fileRow(project projects.Project, path string, left float32, selec
 	inDrawer := !a.pickSt().open
 	row := ui.Row().Key("f:"+path).Style(s.Height(treeRowHeight), s.Padding(0, 6), s.Gap(6), s.Radius(rowRadius), s.Align(s.Center), s.PaddingStart(left+fileTreeChevronRoom))
 	if inDrawer {
-		row.Style(s.BorderWidth(1), s.BorderColor(func() s.Color {
+		row.Style(s.BorderWidth(1), s.BorderColor(s.Transparent), s.Background(func() s.Color {
 			if selected.Get() == path {
-				return p.DrawerSelectedEdge
-			}
-			return s.Color{}
-		}), s.Background(func() s.Color {
-			if selected.Get() == path {
-				return p.DrawerSelected
+				return p.SelectedRow
 			}
 			return s.Color{}
 		}), s.Hover(s.Background(p.DrawerHover)))
@@ -1360,15 +1418,15 @@ func (a *App) fileCreateDialog() {
 	}
 	modalUI(&st.createOpen, func() {
 		draft := bindUI(&st.createName)
-		ui.Column().Style(s.Width(360), s.Gap(10)).Children(func() {
-			ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+		panelForm(360).Children(func() {
+			ui.Text(title).Style(panelTitle(p.Ink))
 			ui.Text(where).Style(s.FontSize(10), s.TextColor(p.Faint), s.Ellipsis("…"))
 			ui.TextInput(draft).Placeholder(t("名称", "Name")).AutoFocus().Style(s.Width(s.Fill))
-			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+			panelActions().Children(func() {
 				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					st.createOpen = false
 				})
-				create := ui.PrimaryButton(t("创建", "Create")).Disabled(func() bool { return strings.TrimSpace(draft.Get()) == "" })
+				create := panelPrimaryButton(t("创建", "Create")).Disabled(func() bool { return strings.TrimSpace(draft.Get()) == "" })
 				create.OnClick(func() {
 					name := strings.TrimSpace(draft.Get())
 					if name != "" {

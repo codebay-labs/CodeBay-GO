@@ -128,6 +128,7 @@ type Channel struct {
 	IsolationMode  IsolationMode `json:"isolation_mode,omitempty"`
 	Members        []Member      `json:"members,omitempty"`
 	KnowledgeCount int           `json:"-"` // Includes superseded entries shown in the channel dock.
+	ArchiveCount   int           `json:"archive_count,omitempty"`
 	// Policies are the channel's hard prohibitions per machine. They outrank a
 	// member's persona, memory, auto-approve and model judgement.
 	Policies         []policy.Rule     `json:"policies,omitempty"`
@@ -453,6 +454,7 @@ type ToolSummary struct {
 
 // Message is one timeline entry inside a channel topic.
 type Message struct {
+	cronRun      *cronRun
 	Context      *acp.TurnContext `json:"context,omitempty"`
 	quotaHandoff *quotaHandoff    // Runtime-only handoff context; persisted by the receiving WorkTurn.
 	// TriggerID links a reply to the exact message that started the turn.

@@ -367,7 +367,7 @@ func (a *App) testQuotaCustomSource(src quota.CustomSource) {
 	}()
 }
 
-// quotaPopover renders the floating bottom-left subscription & balance card.
+// quotaPopover renders the floating bottom-left subscription & balance popover.
 func (a *App) quotaPopover() {
 	watchUI(a.quotaPopoverKey, func(string) {
 		st := a.quotaState()
@@ -375,6 +375,42 @@ func (a *App) quotaPopover() {
 			return
 		}
 		a.quotaPopoverView(st)
+	})
+}
+
+func (a *App) quotaPopoverView(st *quotaUIState) {
+	p := a.palette
+	ui.Overlay(func() {
+		panel := ui.Column().Key("quota-popover").Style(
+			style.Position(style.Absolute),
+			style.Left(activityRailWidth+10), style.Bottom(14),
+			style.Width(dialogWidth(quotaPopoverWidth, activityRailWidth+24)),
+			style.MaxHeight(dialogHeight(quotaPopoverMaxH, 28)),
+			floatingPanel(p),
+			style.Background(p.PopoverGround),
+			style.Overflow(style.Clip),
+		)
+		// Make the panel itself a hit target in gaps between interactive children.
+		panel.OnHover(func(bool) {})
+		panel.OverlayShortcut(0, ui.KeyEscape, func() {
+			if st.editing {
+				st.editing = false
+				return
+			}
+			st.open = false
+			st.editing = false
+		})
+		panel.Children(func() {
+			if st.editing {
+				a.quotaEditorView(st)
+				return
+			}
+			a.quotaOverviewView(st)
+		})
+		panel.OnPressOutside(func() {
+			st.open = false
+			st.editing = false
+		})
 	})
 }
 
@@ -396,31 +432,6 @@ func (a *App) quotaPopoverKey() string {
 		st.fetchErr[host], snapshot, sources, testResult, periods,
 		st.formErr, st.draftProtocol, st.testBusy, st.draftCurrency,
 		st.editHasSecret, st.editID, st.draftHost, expanded, a.palette.Dark)
-}
-
-func (a *App) quotaPopoverView(st *quotaUIState) {
-	p := a.palette
-
-	shadow := hexa(0x000000, 0.22)
-	if p.Dark {
-		shadow = hexa(0x000000, 0.52)
-	}
-	ui.Overlay(func() {
-		panel := ui.Column().Style(style.Position(style.Absolute), style.Left(activityRailWidth+10), style.Bottom(14), style.Width(quotaPopoverWidth), style.MaxHeight(quotaPopoverMaxH), style.Radius(21), style.Background(p.PopoverGround), style.BorderWidth(1), style.BorderColor(p.CardEdge), style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 34, Spread: 0, Color: shadow}), style.Overflow(style.Clip))
-		// Make the panel itself a hit target in gaps between interactive children.
-		panel.OnHover(func(bool) {})
-		panel.Children(func() {
-			if st.editing {
-				a.quotaEditorView(st)
-				return
-			}
-			a.quotaOverviewView(st)
-		})
-		panel.OnPressOutside(func() {
-			st.open = false
-			st.editing = false
-		})
-	})
 }
 
 func (a *App) quotaOverviewView(st *quotaUIState) {
@@ -454,7 +465,7 @@ func (a *App) quotaOverviewView(st *quotaUIState) {
 		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					ui.Text(t("订阅与额度", "Subscriptions & Quota")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(p.Ink))
+					ui.Text(t("订阅与额度", "Subscriptions & Quota")).Style(panelTitle(p.Ink))
 					if peak, ok := quotaPeak(snap); ok {
 						lv := quotaLevel(peak)
 						a.quotaPill(fmt.Sprintf(t("最高已用 %.0f%%", "Peak %.0f%%"), peak), quotaToneColor(p, lv), quotaToneInk(p, lv))
@@ -476,10 +487,10 @@ func (a *App) quotaOverviewView(st *quotaUIState) {
 				if st.fetchErr[host] != "" {
 					subColor = p.Red
 				}
-				ui.Text(sub).Style(style.FontSize(10.5), style.TextColor(subColor), style.SingleLine(true), style.Ellipsis("…")).Tooltip(sub)
+				ui.Text(sub).Style(style.FontSize(metaFont), style.TextColor(subColor), style.SingleLine(true), style.Ellipsis("…")).Tooltip(sub)
 			})
 			// Refresh icon button
-			refreshBtn := ui.ButtonBase().Style(style.Width(30), style.Height(30), style.Radius(15), style.Background(statusCardColor(p)), style.Justify(style.Center), style.Align(style.Center)).
+			refreshBtn := ui.ButtonBase().Style(style.Width(30), style.Height(30), style.Radius(panelControlRadius), style.Background(statusCardColor(p)), style.Justify(style.Center), style.Align(style.Center)).
 				Label(t("刷新额度", "Refresh quota")).Tooltip(t("立即刷新（5 秒冷却防限流）", "Refresh now (5s cooldown)"))
 			refreshBtn.Style(style.Hover(style.Background(p.Hover)))
 			refreshBtn.Children(func() {
@@ -495,11 +506,11 @@ func (a *App) quotaOverviewView(st *quotaUIState) {
 				}
 			})
 			// Add custom source button
-			addBtn := ui.ButtonBase().Style(style.Width(30), style.Height(30), style.Radius(15), style.Background(p.Brand), style.Justify(style.Center), style.Align(style.Center)).
+			addBtn := ui.ButtonBase().Style(style.Width(panelControlHeight), style.Height(panelControlHeight), panelPrimaryStyle(p), style.Justify(style.Center), style.Align(style.Center)).
 				Label(t("添加自定义额度", "Add custom quota")).Tooltip(t("添加 New-API 或自定义中转站", "Add New-API or custom relay"))
-			addBtn.Style(style.Hover(style.Background(mixColor(p.Brand, p.Ink, 0.12))))
+
 			addBtn.Children(func() {
-				ui.Icon(Chrome("plus")).Style(style.Width(15), style.Height(15), style.TextColor(hex(0xFFFFFF)))
+				ui.Icon(Chrome("plus")).Style(style.Width(15), style.Height(15), style.TextColor(p.primaryInk()))
 			})
 			addBtn.OnClick(func() {
 				a.openQuotaEditor(nil)
@@ -508,7 +519,7 @@ func (a *App) quotaOverviewView(st *quotaUIState) {
 
 		// Scope switcher (only shown when SSH remote projects exist).
 		if len(hosts) > 1 {
-			ui.Row().Style(style.Width(style.Fill), style.Padding(3), style.Gap(2), style.Radius(16), style.Background(hexaAlpha(p.Ink, 0.055)), style.Align(style.Center)).Children(func() {
+			panelSegmentGroup(p).Style(style.Width(style.Fill)).Children(func() {
 				for _, h := range hosts {
 					h := h
 					label := t("本机", "Local")
@@ -516,22 +527,7 @@ func (a *App) quotaOverviewView(st *quotaUIState) {
 						label = h
 					}
 					on := st.scopeHost == h
-					seg := ui.ButtonBase().Style(style.Height(25), style.Width(0), style.MinWidth(0), style.Grow(1), style.Padding(0, 5), style.Radius(13), style.Justify(style.Center), style.Align(style.Center)).Label(label).Tooltip(label)
-					if on {
-						seg.Style(style.Background(statusCardColor(p)), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: hexa(0x000000, 0.08)}))
-					} else {
-						seg.Style(style.Hover(style.Background(p.Hover)))
-					}
-					ink := p.Muted
-					if on {
-						ink = p.Brand
-					}
-					seg.Children(func() {
-						txt := ui.Text(label).Style(style.FontSize(11.5), style.TextColor(ink), style.SingleLine(true), style.Ellipsis("…"))
-						if on {
-							txt.Style(style.FontWeight(600))
-						}
-					})
+					seg := panelChoice(p, label, on, regularChoice).Style(style.Width(0), style.MinWidth(0), style.Grow(1)).Tooltip(label)
 					seg.OnClick(func() {
 						if !on {
 							st.scopeHost = h
@@ -544,7 +540,7 @@ func (a *App) quotaOverviewView(st *quotaUIState) {
 	})
 
 	// Scrollable body
-	ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(quotaPopoverMaxH-106)).Children(func() {
+	ui.ScrollView().TrackScroll(a.scrollState("quota-overview:"+st.scopeHost)).Style(style.Width(style.Fill), style.MaxHeight(dialogHeight(quotaPopoverMaxH-106, 28+106))).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(0, 12, 12, 12), style.Gap(9)).Children(func() {
 			var activeBuiltins, unconfiguredBuiltins, customCards []quota.ProviderSnapshot
 			for _, prov := range snap.Providers {
@@ -671,7 +667,7 @@ func (a *App) quotaProviderCard(st *quotaUIState, prov quota.ProviderSnapshot) {
 				more := ui.ButtonBase().Style(style.Height(20), style.Padding(0, 4), style.Radius(5)).Label(toggleLabel)
 				more.Style(style.Hover(style.Background(p.Hover)))
 				more.Children(func() {
-					ui.Text(toggleLabel).Style(style.FontSize(10.5), style.TextColor(p.Muted))
+					ui.Text(toggleLabel).Style(style.FontSize(metaFont), style.TextColor(p.Muted))
 				})
 				more.OnClick(func() {
 					st.agyExpanded = !st.agyExpanded
@@ -690,7 +686,7 @@ func (a *App) quotaProviderCard(st *quotaUIState, prov quota.ProviderSnapshot) {
 				if prov.Plan == "Setup Token" {
 					hint = t("额度暂不可用，费用与用量来自会话日志", "Quota unavailable. Cost and usage are from session logs.")
 				}
-				ui.Text(hint).Style(style.FontSize(10), style.TextColor(p.Muted), style.SingleLine(true), style.Ellipsis("…")).Tooltip(hint)
+				ui.Text(hint).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.SingleLine(true), style.Ellipsis("…")).Tooltip(hint)
 			}
 		}
 
@@ -829,14 +825,14 @@ func (a *App) quotaWindowGroupView(g quotaWindowGroup, now time.Time) {
 		summary := strings.Join(parts, " · ") + "  " + t("未使用", "Unused")
 		ui.Row().Style(style.Width(style.Fill), style.Height(34), style.Radius(10), style.Padding(0, 12), style.Align(style.Center), style.Gap(10), style.Background(bg), style.BorderWidth(1), style.BorderColor(edge)).Children(func() {
 			ui.Text(title).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(p.Muted), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
-			ui.Text(summary).Style(style.FontSize(10.5), style.TextColor(p.Muted), style.NoShrink(true))
+			ui.Text(summary).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.NoShrink(true))
 		})
 		return
 	}
 
 	ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 		if g.Title != "" {
-			ui.Text(g.Title).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(p.Muted), style.LetterSpacing(0.2))
+			ui.Text(g.Title).Style(style.FontSize(metaFont), style.FontWeight(600), style.TextColor(p.Muted), style.LetterSpacing(0.2))
 		}
 		for i := 0; i < len(g.Windows); i += 2 {
 			ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
@@ -884,7 +880,7 @@ func (a *App) quotaWindowTile(w quota.QuotaWindow, tag string, now time.Time) {
 			ui.Text(quotaWindowDisplayLabel(tag)).Style(style.FontSize(11), style.TextColor(p.Muted), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 			switch {
 			case unused:
-				ui.Text(t("未使用", "Unused")).Style(style.FontSize(10.5), style.TextColor(p.Muted), style.NoShrink(true))
+				ui.Text(t("未使用", "Unused")).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.NoShrink(true))
 			case w.ResetAt > 0:
 				short := quotaResetShort(w.ResetAt, now)
 				full := quota.FormatReset(w.ResetAt, now, isChinese())
@@ -896,7 +892,7 @@ func (a *App) quotaWindowTile(w quota.QuotaWindow, tag string, now time.Time) {
 					if svg := Chrome("clock"); svg != nil {
 						ui.Icon(svg).Style(style.Width(10), style.Height(10), style.TextColor(p.Muted))
 					}
-					ui.Text(short).Style(style.FontSize(10.5), style.TextColor(p.Muted))
+					ui.Text(short).Style(style.FontSize(metaFont), style.TextColor(p.Muted))
 				})
 			}
 		})
@@ -904,7 +900,7 @@ func (a *App) quotaWindowTile(w quota.QuotaWindow, tag string, now time.Time) {
 		ui.Spans([]ui.Span{
 			{Text: fmt.Sprintf("%.0f", pct), Style: style.Of(style.FontSize(22), style.FontWeight(600), style.LetterSpacing(-0.44), style.TextColor(num))},
 			{Text: "%", Style: style.Of(style.FontSize(13), style.FontWeight(500), style.TextColor(hexaAlpha(num, 0.7)))},
-			{Text: " " + t("已用", "used"), Style: style.Of(style.FontSize(10), style.FontWeight(400), style.TextColor(p.Muted))},
+			{Text: " " + t("已用", "used"), Style: style.Of(style.FontSize(metaFont), style.FontWeight(400), style.TextColor(p.Muted))},
 		})
 
 		a.quotaTileBar(pct, tone, track, bg, pace, hasPace)
@@ -1009,26 +1005,11 @@ func (a *App) quotaPeriodTabs(st *quotaUIState, prov quota.ProviderSnapshot) {
 		{"7d", t("7天", "7d")},
 		{"30d", t("30天", "30d")},
 	}
-	ui.Row().Style(style.Padding(2), style.Gap(2), style.Radius(12), style.Background(hexaAlpha(p.Ink, 0.055)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+	panelSegmentGroup(p).Style(style.NoShrink(true)).Children(func() {
 		for _, item := range periods {
 			id, lbl := item[0], item[1]
 			on := active == id
-			btn := ui.ButtonBase().Style(style.Height(20), style.Padding(0, 7), style.Radius(10), style.Justify(style.Center), style.Align(style.Center)).Label(lbl)
-			if on {
-				btn.Style(style.Background(statusCardColor(p)))
-			} else {
-				btn.Style(style.Hover(style.Background(p.Hover)))
-			}
-			ink := p.Muted
-			if on {
-				ink = quotaToneInk(p, quotaLevelNormal)
-			}
-			btn.Children(func() {
-				txt := ui.Text(lbl).Style(style.FontSize(10.5), style.TextColor(ink))
-				if on {
-					txt.Style(style.FontWeight(600))
-				}
-			})
+			btn := panelChoice(p, lbl, on, compactChoice)
 			btn.OnClick(func() {
 				if st.tokenPeriods == nil {
 					st.tokenPeriods = map[string]string{}
@@ -1047,7 +1028,7 @@ func (a *App) quotaTokenSummaryView(st *quotaUIState, prov quota.ProviderSnapsho
 	ui.Row().Style(style.Width(style.Fill), style.Gap(7), style.Align(style.Center)).Children(func() {
 		ui.Textf("$%.2f", sum.TotalCostUSD).Style(style.FontSize(21), style.FontWeight(600), style.TextColor(p.Ink))
 		if prov.Kind == quota.KindClaude && prov.Plan == "Local" {
-			ui.Text(t("预估", "Est.")).Style(style.FontSize(10.5), style.TextColor(p.Muted)).Tooltip(t("来自本地会话日志估算", "Estimated from local session transcripts"))
+			ui.Text(t("预估", "Est.")).Style(style.FontSize(metaFont), style.TextColor(p.Muted)).Tooltip(t("来自本地会话日志估算", "Estimated from local session transcripts"))
 		}
 		ui.Textf(t("%d 次回复", "%d replies"), sum.Messages).Style(style.FontSize(11), style.TextColor(p.Muted))
 		ui.Spacer()
@@ -1085,7 +1066,7 @@ func (a *App) quotaTokenSummaryView(st *quotaUIState, prov quota.ProviderSnapsho
 			}
 			ui.Column().Style(style.Width(0), style.Grow(1), style.Align(style.Center), style.Gap(2)).Tooltip(fmt.Sprintf("%s · %d tokens", item.label, item.n)).Children(func() {
 				ui.Text(formatCompactTokens(item.n)).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(p.Ink))
-				ui.Text(item.label).Style(style.FontSize(10.5), style.TextColor(p.Muted))
+				ui.Text(item.label).Style(style.FontSize(metaFont), style.TextColor(p.Muted))
 			})
 		}
 	})
@@ -1111,15 +1092,15 @@ func (a *App) quotaSubBalanceRow(bal *quota.BalanceInfo) {
 		if label == "" {
 			label = t("余额", "Balance")
 		}
-		ui.Text(label).Style(style.FontSize(10.5), style.TextColor(p.Faint), style.Grow(1))
+		ui.Text(label).Style(style.FontSize(metaFont), style.TextColor(p.Faint), style.Grow(1))
 		if bal.Unlimited {
-			ui.Text(t("无限额度", "Unlimited")).Style(style.FontSize(10.5), style.TextColor(p.Green))
+			ui.Text(t("无限额度", "Unlimited")).Style(style.FontSize(metaFont), style.TextColor(p.Green))
 		} else if bal.Total > 0 {
 			ui.Textf("%s%.2f / %s%.2f", bal.Currency, bal.Used, bal.Currency, bal.Total).
-				Style(style.Font(homeMonoFont), style.FontSize(10.5), style.TextColor(p.Muted))
+				Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(p.Muted))
 		} else {
 			ui.Textf("%s%.2f", bal.Currency, bal.Remaining).
-				Style(style.Font(homeMonoFont), style.FontSize(10.5), style.TextColor(p.Ink))
+				Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(p.Ink))
 		}
 	})
 }
@@ -1144,7 +1125,7 @@ func (a *App) quotaCustomSection(st *quotaUIState, cards []quota.ProviderSnapsho
 
 	ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Padding(2, 2, 0, 2), style.Align(style.Center)).Children(func() {
-			ui.Text(t("自定义中转站", "Custom Relays")).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(p.Faint), style.Grow(1))
+			ui.Text(t("自定义中转站", "Custom Relays")).Style(style.FontSize(metaFont), style.FontWeight(600), style.TextColor(p.Faint), style.Grow(1))
 		})
 		for _, src := range scoped {
 			src := src
@@ -1181,28 +1162,40 @@ func (a *App) quotaCustomCard(st *quotaUIState, src quota.CustomSource, card quo
 					a.quotaPill(proto, p.Muted, p.Muted)
 				})
 				if card.Subtitle != "" {
-					ui.Text(card.Subtitle).Style(style.FontSize(10), style.TextColor(p.Faint), style.SingleLine(true), style.Ellipsis("…"))
+					ui.Text(card.Subtitle).Style(style.FontSize(metaFont), style.TextColor(p.Faint), style.SingleLine(true), style.Ellipsis("…"))
 				}
 			})
 			ui.Show(hovered, func() {
 				editBtn := ui.ButtonBase().Style(style.Height(22), style.Padding(0, 6), style.Radius(6)).Label(t("编辑", "Edit"))
 				editBtn.Style(style.Hover(style.Background(p.Hover)))
 				editBtn.Children(func() {
-					ui.Text(t("编辑", "Edit")).Style(style.FontSize(10.5), style.TextColor(p.Muted))
+					ui.Text(t("编辑", "Edit")).Style(style.FontSize(metaFont), style.TextColor(p.Muted))
 				})
 				editBtn.OnClick(func() {
 					copySrc := src
 					a.openQuotaEditor(&copySrc)
 				})
-				delBtn := ui.ButtonBase().Style(style.Width(22), style.Height(22), style.Radius(6), style.Justify(style.Center), style.Align(style.Center)).Label(t("删除", "Delete"))
-				delBtn.Style(style.Hover(style.Background(p.Hover)))
-				delBtn.Children(func() {
-					if svg := Chrome("x"); svg != nil {
-						ui.Icon(svg).Style(style.Width(11), style.Height(11), style.TextColor(p.Faint))
-					}
-				})
-				delBtn.OnClick(func() {
-					a.deleteQuotaSource(src.ID)
+				confirming := ui.NewSignal(false)
+				ui.Show(func() bool { return !confirming.Get() }, func() {
+					delBtn := ui.ButtonBase().Style(style.Width(24), style.Height(24), style.Radius(panelControlRadius), style.Justify(style.Center), style.Align(style.Center)).Label(t("删除", "Delete")).Tooltip(t("删除自定义中转站", "Delete custom relay"))
+					delBtn.Style(style.Hover(style.Background(p.Hover)))
+					delBtn.Children(func() {
+						if svg := Chrome("x"); svg != nil {
+							ui.Icon(svg).Style(style.Width(11), style.Height(11), style.TextColor(p.Faint))
+						}
+					})
+					delBtn.OnClick(func() {
+						confirming.Set(true)
+					})
+				}, func() {
+					confirmBtn := ui.ButtonBase().Style(style.Height(24), style.Padding(0, 8), style.Radius(panelControlRadius)).Label(t("确认删除", "Confirm delete")).Tooltip(t("再次点击确认删除", "Click again to confirm delete"))
+					confirmBtn.Style(style.Hover(style.Background(p.Hover)))
+					confirmBtn.Children(func() {
+						ui.Text(t("确认删除", "Confirm delete")).Style(style.FontSize(metaFont), style.TextColor(p.Red))
+					})
+					confirmBtn.OnClick(func() {
+						a.deleteQuotaSource(src.ID)
+					})
 				})
 			})
 		})
@@ -1218,13 +1211,13 @@ func (a *App) quotaCustomCard(st *quotaUIState, src quota.CustomSource, card quo
 				} else {
 					ui.Textf("%s%.2f", bal.Currency, bal.Remaining).
 						Style(style.Font(homeMonoFont), style.FontSize(16), style.FontWeight(style.Bold), style.TextColor(p.Ink))
-					ui.Text(t("剩余", "left")).Style(style.FontSize(10.5), style.TextColor(p.Faint))
+					ui.Text(t("剩余", "left")).Style(style.FontSize(metaFont), style.TextColor(p.Faint))
 				}
 				ui.Spacer()
 				if bal.Total > 0 && !bal.Unlimited {
 					ui.Textf(t("已用 %s%.2f / %s%.2f", "Used %s%.2f / %s%.2f"),
 						bal.Currency, bal.Used, bal.Currency, bal.Total).
-						Style(style.Font(homeMonoFont), style.FontSize(10.5), style.TextColor(p.Muted))
+						Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(p.Muted))
 				}
 			})
 			if bal.Total > 0 && !bal.Unlimited {
@@ -1239,7 +1232,7 @@ func (a *App) quotaCustomCard(st *quotaUIState, src quota.CustomSource, card quo
 				metaParts = append(metaParts, fmt.Sprintf(t("%d 次请求", "%d requests"), bal.RequestCount))
 			}
 			if len(metaParts) > 0 {
-				ui.Text(strings.Join(metaParts, " · ")).Style(style.FontSize(10), style.TextColor(p.Faint))
+				ui.Text(strings.Join(metaParts, " · ")).Style(style.FontSize(metaFont), style.TextColor(p.Faint))
 			}
 		}
 	})
@@ -1248,7 +1241,7 @@ func (a *App) quotaCustomCard(st *quotaUIState, src quota.CustomSource, card quo
 func (a *App) quotaUnconfiguredRow(list []quota.ProviderSnapshot) {
 	p := a.palette
 	ui.Column().Style(style.Width(style.Fill), style.Padding(4, 2, 0, 2), style.Gap(5)).Children(func() {
-		ui.Text(t("未登录 / 未检测到的内置订阅", "Not signed in")).Style(style.FontSize(10), style.TextColor(p.Faint))
+		ui.Text(t("未登录 / 未检测到的内置订阅", "Not signed in")).Style(style.FontSize(metaFont), style.TextColor(p.Faint))
 		ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(6)).Children(func() {
 			for _, prov := range list {
 				tip := prov.Name
@@ -1257,7 +1250,7 @@ func (a *App) quotaUnconfiguredRow(list []quota.ProviderSnapshot) {
 				}
 				ui.Row().Style(style.Height(24), style.Padding(0, 8), style.Gap(5), style.Radius(7), style.Background(p.Chip), style.Align(style.Center)).Tooltip(tip).Children(func() {
 					AgentMark(prov.Kind, 12, agentColor(p, agentsession.AgentKind(prov.Kind)))
-					ui.Text(prov.Name).Style(style.FontSize(10.5), style.TextColor(p.Muted))
+					ui.Text(prov.Name).Style(style.FontSize(metaFont), style.TextColor(p.Muted))
 				})
 			}
 		})
@@ -1391,16 +1384,16 @@ func (a *App) quotaEditorView(st *quotaUIState) {
 		back.OnClick(func() {
 			st.editing = false
 		})
-		ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(style.Bold), style.TextColor(p.Ink), style.Grow(1))
+		ui.Text(title).Style(panelTitle(p.Ink), style.Grow(1))
 	})
 	ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(p.Hairline))
 
-	ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(quotaPopoverMaxH-110)).Children(func() {
+	ui.ScrollView().TrackScroll(a.scrollState("quota-editor:"+st.editID)).Style(style.Width(style.Fill), style.MaxHeight(dialogHeight(quotaPopoverMaxH-110, 28+110))).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(12, 16), style.Gap(10)).Children(func() {
 			// Protocol switch
 			ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
 				ui.Text(t("接入协议", "Protocol")).Style(style.FontSize(11), style.TextColor(p.Muted))
-				ui.Row().Style(style.Width(style.Fill), style.Padding(2), style.Gap(2), style.Radius(9), style.Background(p.Chip)).Children(func() {
+				panelSegmentGroup(p).Style(style.Width(style.Fill)).Children(func() {
 					opts := [][2]string{
 						{quota.KindNewAPI, t("New-API 系统令牌", "New-API Token")},
 						{quota.KindAPIKey, t("API Key 余额", "API Key Balance")},
@@ -1408,22 +1401,7 @@ func (a *App) quotaEditorView(st *quotaUIState) {
 					for _, opt := range opts {
 						id, lbl := opt[0], opt[1]
 						on := st.draftProtocol == id
-						seg := ui.ButtonBase().Style(style.Height(26), style.Grow(1), style.Radius(7), style.Justify(style.Center), style.Align(style.Center)).Label(lbl)
-						if on {
-							seg.Style(style.Background(p.Surface))
-						} else {
-							seg.Style(style.Hover(style.Background(p.Hover)))
-						}
-						ink := p.Muted
-						if on {
-							ink = p.Ink
-						}
-						seg.Children(func() {
-							txt := ui.Text(lbl).Style(style.FontSize(11), style.TextColor(ink))
-							if on {
-								txt.Style(style.FontWeight(600))
-							}
-						})
+						seg := panelChoice(p, lbl, on, regularChoice).Style(style.Grow(1))
 						seg.OnClick(func() {
 							st.draftProtocol = id
 							st.testResult = nil
@@ -1433,8 +1411,8 @@ func (a *App) quotaEditorView(st *quotaUIState) {
 				})
 			})
 
-			a.quotaInputField(t("名称", "Name"), t("例如：公司 New-API", "e.g. Company New-API"), &st.draftName, false)
-			a.quotaInputField("Base URL", "https://api.example.com", &st.draftBaseURL, false)
+			a.quotaInputField(t("名称", "Name"), t("例如：公司 New-API", "e.g. Company New-API"), &st.draftName, false, a.saveQuotaEditor)
+			a.quotaInputField("Base URL", "https://api.example.com", &st.draftBaseURL, false, a.saveQuotaEditor)
 
 			secretLabel := t("系统访问令牌（System Access Token）", "System Access Token")
 			secretHint := t("个人设置中生成的系统令牌", "Generated in personal settings")
@@ -1445,17 +1423,17 @@ func (a *App) quotaEditorView(st *quotaUIState) {
 			if st.editHasSecret {
 				secretHint = t("留空则保持已保存密钥不变", "Leave blank to keep existing token")
 			}
-			a.quotaInputField(secretLabel, secretHint, &st.draftSecret, true)
+			a.quotaInputField(secretLabel, secretHint, &st.draftSecret, true, a.saveQuotaEditor)
 
 			if st.draftProtocol == quota.KindNewAPI {
 				ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 					ui.Column().Style(style.Grow(1), style.Gap(4)).Children(func() {
 						ui.Text("User ID (New-Api-User)").Style(style.FontSize(11), style.TextColor(p.Muted))
-						ui.TextInput(bindUI(&st.draftUserID)).Placeholder("1").Style(style.Width(style.Fill))
+						ui.TextInput(bindUI(&st.draftUserID)).Placeholder("1").OnSubmit(a.saveQuotaEditor).Style(style.Width(style.Fill))
 					})
 					ui.Column().Style(style.Grow(1), style.Gap(4)).Children(func() {
 						ui.Text(t("额度倍率（每 1 单位）", "Quota per unit")).Style(style.FontSize(11), style.TextColor(p.Muted))
-						ui.TextInput(bindUI(&st.draftQuotaUnit)).Placeholder("500000").Style(style.Width(style.Fill))
+						ui.TextInput(bindUI(&st.draftQuotaUnit)).Placeholder("500000").OnSubmit(a.saveQuotaEditor).Style(style.Width(style.Fill))
 					})
 				})
 			}
@@ -1464,17 +1442,11 @@ func (a *App) quotaEditorView(st *quotaUIState) {
 			ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
 				ui.Column().Style(style.Gap(4)).Children(func() {
 					ui.Text(t("货币符号", "Currency")).Style(style.FontSize(11), style.TextColor(p.Muted))
-					ui.Row().Style(style.Padding(2), style.Gap(2), style.Radius(8), style.Background(p.Chip)).Children(func() {
+					panelSegmentGroup(p).Children(func() {
 						for _, cur := range []string{"$", "¥"} {
 							cur := cur
 							on := st.draftCurrency == cur
-							b := ui.ButtonBase().Style(style.Width(36), style.Height(24), style.Radius(6), style.Justify(style.Center), style.Align(style.Center)).Label(cur)
-							if on {
-								b.Style(style.Background(p.Surface))
-							}
-							b.Children(func() {
-								ui.Text(cur).Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(p.Ink))
-							})
+							b := panelChoice(p, cur, on, compactChoice).Style(style.Width(36))
 							b.OnClick(func() {
 								st.draftCurrency = cur
 							})
@@ -1485,7 +1457,7 @@ func (a *App) quotaEditorView(st *quotaUIState) {
 				if len(hosts) > 1 {
 					ui.Column().Style(style.Grow(1), style.Gap(4)).Children(func() {
 						ui.Text(t("请求位置", "Fetch via")).Style(style.FontSize(11), style.TextColor(p.Muted))
-						ui.Row().Style(style.Padding(2), style.Gap(2), style.Radius(8), style.Background(p.Chip)).Children(func() {
+						panelSegmentGroup(p).Style(style.Width(style.Fill)).Children(func() {
 							for _, h := range hosts {
 								h := h
 								lbl := t("本机", "Local")
@@ -1493,13 +1465,7 @@ func (a *App) quotaEditorView(st *quotaUIState) {
 									lbl = h
 								}
 								on := st.draftHost == h
-								b := ui.ButtonBase().Style(style.Height(24), style.Grow(1), style.Padding(0, 6), style.Radius(6), style.Justify(style.Center), style.Align(style.Center)).Label(lbl)
-								if on {
-									b.Style(style.Background(p.Surface))
-								}
-								b.Children(func() {
-									ui.Text(lbl).Style(style.FontSize(10.5), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"))
-								})
+								b := panelChoice(p, lbl, on, compactChoice).Style(style.Grow(1), style.MinWidth(0))
 								b.OnClick(func() {
 									st.draftHost = h
 								})
@@ -1551,17 +1517,14 @@ func (a *App) quotaEditorView(st *quotaUIState) {
 		ui.Button(t("取消", "Cancel")).Style(style.FontSize(11.5)).OnClick(func() {
 			st.editing = false
 		})
-		saveBtn := ui.ButtonBase().Style(style.Height(28), style.Padding(0, 14), style.Radius(8), style.Background(p.Brand), style.Justify(style.Center), style.Align(style.Center)).Label(t("保存", "Save"))
-		saveBtn.Children(func() {
-			ui.Text(t("保存", "Save")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(style.RGB(255, 255, 255)))
-		})
+		saveBtn := panelPrimaryButton(t("保存", "Save")).Style(style.FontSize(11.5))
 		saveBtn.OnClick(func() {
 			a.saveQuotaEditor()
 		})
 	})
 }
 
-func (a *App) quotaInputField(label, placeholder string, value *string, password bool) {
+func (a *App) quotaInputField(label, placeholder string, value *string, password bool, onSubmit ...func()) {
 	p := a.palette
 	ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
 		ui.Text(label).Style(style.FontSize(11), style.TextColor(p.Muted))
@@ -1569,6 +1532,9 @@ func (a *App) quotaInputField(label, placeholder string, value *string, password
 		inp.Placeholder(placeholder).Style(style.Width(style.Fill))
 		if password {
 			inp.Password(true)
+		}
+		if len(onSubmit) > 0 && onSubmit[0] != nil {
+			inp.OnSubmit(onSubmit[0])
 		}
 	})
 }
@@ -1646,29 +1612,7 @@ func quotaTileColors(p Palette, level int) (bg, edge style.Color) {
 }
 
 func quotaCardStyle(p Palette) style.Attr {
-	edge := hexa(0x0F172A, 0.05)
-	if p.Dark {
-		edge = hexa(0xFFFFFF, 0.06)
-	}
-	base := style.Of(
-		style.Width(style.Fill),
-		style.Padding(14, 16),
-		style.Radius(16),
-		style.Gap(12),
-		style.Background(statusCardColor(p)),
-		style.BorderWidth(1),
-		style.BorderColor(edge),
-	)
-	if p.Dark {
-		return base
-	}
-	return style.Of(
-		base,
-		style.Shadow(
-			style.BoxShadow{X: 0, Y: 1, Blur: 2, Color: hexa(0x0F172A, 0.04)},
-			style.BoxShadow{X: 0, Y: 6, Blur: 16, Spread: -6, Color: hexa(0x0F172A, 0.06)},
-		),
-	)
+	return style.Of(panelCardStyle(p), style.Width(style.Fill), style.Padding(14, 16), style.Gap(12))
 }
 
 func quotaMarkChip(p Palette, kind string) {
@@ -1699,7 +1643,7 @@ func (a *App) quotaPill(label string, tone, fg style.Color) {
 		bgAlpha, edgeAlpha = 0.12, 0.22
 	}
 	ui.Row().Style(style.Height(18), style.Padding(0, 7), style.Radius(9), style.Background(hexaAlpha(tone, bgAlpha)), style.BorderWidth(1), style.BorderColor(hexaAlpha(tone, edgeAlpha)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-		ui.Text(label).Style(style.FontSize(10), style.FontWeight(550), style.TextColor(fg))
+		ui.Text(label).Style(style.FontSize(badgeFont), style.FontWeight(550), style.TextColor(fg))
 	})
 }
 
@@ -1710,7 +1654,7 @@ func (a *App) quotaPillTooltip(label string, tone, fg style.Color, tip string) {
 		bgAlpha, edgeAlpha = 0.12, 0.22
 	}
 	ui.Row().Style(style.Height(18), style.Padding(0, 7), style.Radius(9), style.Background(hexaAlpha(tone, bgAlpha)), style.BorderWidth(1), style.BorderColor(hexaAlpha(tone, edgeAlpha)), style.Align(style.Center), style.NoShrink(true)).Tooltip(tip).Children(func() {
-		ui.Text(label).Style(style.FontSize(10), style.FontWeight(550), style.TextColor(fg))
+		ui.Text(label).Style(style.FontSize(badgeFont), style.FontWeight(550), style.TextColor(fg))
 	})
 }
 

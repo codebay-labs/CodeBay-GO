@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // EditRequest identifies a single local user message. Original prevents a stale
@@ -20,6 +22,7 @@ type EditRequest struct {
 	ConfirmedThrough int64       `json:"confirmed_through,omitempty"`
 	Text             string      `json:"text"`
 	Images           []acp.Image `json:"images"`
+	RevertWorkspace  bool        `json:"revert_workspace,omitempty"`
 }
 
 // EditPreview counts the entire suffix, including messages outside the UI page.
@@ -33,7 +36,7 @@ func (m Message) Editable() bool {
 }
 
 // EditAndRerun replaces the request in place and dispatches from a clean
-// session. No repository, worktree or external provider history is modified.
+// session. Only an explicit rollback request may restore workspace files.
 func (h *Hub) EditAndRerun(ctx context.Context, p EditRequest) (Message, error) {
 	text := strings.TrimSpace(p.Text)
 	if p.MessageID <= 0 {
@@ -76,19 +79,107 @@ func (h *Hub) EditAndRerun(ctx context.Context, p EditRequest) (Message, error) 
 			msg.Mentions = append(msg.Mentions, target.Handle)
 		}
 	}
-	wake, err := h.rewindTopic(ch, msg, p)
+	var wake []dirWaiter
+	if p.RevertWorkspace {
+		wake, err = h.restoreAndRewind(ctx, ch, msg, p)
+	} else {
+		wake, err = h.rewindTopic(ch, msg, p)
+	}
 	if err != nil {
 		return Message{}, err
 	}
-	for _, m := range ch.Members {
-		h.driver.CloseMember(ch.ID, msg.TopicID, m.ID)
+	if !p.RevertWorkspace {
+		for _, m := range ch.Members {
+			h.driver.CloseMember(ch.ID, msg.TopicID, m.ID)
+		}
 	}
 	h.wakeDirWaiters(wake)
 	for _, target := range targets {
 		h.triggerMemberWith(ctx, ch.ID, msg.TopicID, target.ID, 0, &msg, false)
 	}
-	h.notify(ch.ID, msg.TopicID)
+	h.notifyReason(ch.ID, msg.TopicID, protocol.ReasonRewind)
 	return msg, nil
+}
+
+// Keep the original history and snapshots until every restore succeeds.
+// Git and SSH operations must run outside the hub and database locks.
+func (h *Hub) restoreAndRewind(ctx context.Context, ch Channel, msg Message, p EditRequest) ([]dirWaiter, error) {
+	snapper := h.getSnapshotter()
+	if snapper == nil {
+		return nil, errors.New("工作区快照服务不可用，未重新运行")
+	}
+	targets, err := h.store.earliestSnapshotsAfter(msg.TopicID, msg.ID)
+	if err != nil {
+		return nil, err
+	}
+	if len(targets) == 0 {
+		return nil, errors.New("没有可用的工作区快照，未重新运行")
+	}
+	if p.ConfirmedThrough > 0 {
+		var newer bool
+		err = h.store.db.QueryRow("SELECT EXISTS(SELECT 1 FROM channel_messages WHERE topic_id=? AND id>? AND sender_type IN ('user','external'))", msg.TopicID, p.ConfirmedThrough).Scan(&newer)
+		if err != nil {
+			return nil, err
+		}
+		if newer {
+			return nil, errors.New("话题收到新消息，请核对后重新确认")
+		}
+	}
+	// Transfer the topic's leases before cancellation so queued writers
+	// cannot start in a directory being restored.
+	token := newID("revert")
+	h.mu.Lock()
+	if h.dirOwners == nil {
+		h.dirOwners = map[string]dirLease{}
+	}
+	for _, snap := range targets {
+		key := hostDirKey(snap.Remote, snap.WorkDir)
+		if owner, ok := h.dirOwners[key]; ok && !strings.HasPrefix(owner.sessionKey, "chan:"+ch.ID+":"+msg.TopicID+":") {
+			h.mu.Unlock()
+			return nil, fmt.Errorf("工作区 %s 正在使用，未重新运行", snap.WorkDir)
+		}
+	}
+	for _, snap := range targets {
+		h.dirOwners[hostDirKey(snap.Remote, snap.WorkDir)] = dirLease{sessionKey: token, holder: "工作区回滚", restoring: true}
+	}
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		wake := h.releaseWorkspaceLocked(token)
+		h.mu.Unlock()
+		h.wakeDirWaiters(wake)
+	}()
+	h.CancelTopic(ch.ID, msg.TopicID)
+	for _, m := range ch.Members {
+		h.driver.CloseMember(ch.ID, msg.TopicID, m.ID)
+	}
+	var restored []TurnSnapshot
+	undo := func(cause error) error {
+		for i := len(restored) - 1; i >= 0; i-- {
+			snap := restored[i]
+			if snap.AfterTree == "" {
+				cause = errors.Join(cause, fmt.Errorf("%s 缺少撤销快照", snap.WorkDir))
+				continue
+			}
+			if _, err := snapper.Revert(context.WithoutCancel(ctx), snap.Remote, snap.WorkDir, snap.AfterTree); err != nil {
+				cause = errors.Join(cause, fmt.Errorf("撤销 %s 的回滚失败: %w", snap.WorkDir, err))
+			}
+		}
+		return cause
+	}
+	for _, snap := range targets {
+		tree, err := snapper.Revert(ctx, snap.Remote, snap.WorkDir, snap.BeforeTree)
+		if err != nil {
+			return nil, undo(fmt.Errorf("工作区 %s 回滚失败，未重新运行: %w", snap.WorkDir, err))
+		}
+		snap.AfterTree = tree
+		restored = append(restored, snap)
+	}
+	wake, err := h.rewindTopic(ch, msg, p)
+	if err != nil {
+		return nil, undo(err)
+	}
+	return wake, nil
 }
 
 // Serialize with ACP completion and MCP publication. Invalidate live attempts
@@ -159,6 +250,9 @@ func (h *Hub) rewindTopic(ch Channel, msg Message, edit EditRequest) ([]dirWaite
 		return nil, err
 	}
 	if _, err = tx.Exec(`DELETE FROM channel_messages WHERE topic_id=? AND id>? AND status!='archived'`, topic, msg.ID); err != nil {
+		return nil, err
+	}
+	if _, err = tx.Exec(`DELETE FROM channel_turn_snapshots WHERE topic_id=? AND message_id>?`, topic, msg.ID); err != nil {
 		return nil, err
 	}
 	if _, err = tx.Exec("DELETE FROM channel_topic_member_state WHERE topic_id=?", topic); err != nil {

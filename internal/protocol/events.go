@@ -31,7 +31,44 @@ const (
 	EventChannelApproval    = "channel.approval"
 	EventChannelInputClosed = "channel.input_closed"
 	EventChannelPolicy      = "channel.policy"
+
+	// Scheduled cron job lifecycle events broadcast by the local daemon.
+	EventCronRun     = "cron.run"
+	EventCronChanged = "cron.changed"
 )
+
+// EventReason distinguishes genuine turn transitions from state resets,
+// reconnect syncs, rewinds, and interrupted-turn recovery so downstream
+// consumers never fire completion side effects on non-completion broadcasts.
+type EventReason string
+
+const (
+	ReasonTurnComplete       EventReason = "turn_complete"
+	ReasonTurnFailed         EventReason = "turn_failed"
+	ReasonTurnCancelled      EventReason = "turn_cancelled"
+	ReasonReset              EventReason = "reset"
+	ReasonReconnectSync      EventReason = "reconnect_sync"
+	ReasonRewind             EventReason = "rewind"
+	ReasonRecoverInterrupted EventReason = "recover_interrupted"
+	ReasonUserAction         EventReason = "user_action"
+)
+
+// IsTurnTransition reports whether reason represents a real turn ending
+// (completed or failed) rather than a reset/sync/cancel broadcast.
+func IsTurnTransition(reason EventReason) bool {
+	return reason == ReasonTurnComplete || reason == ReasonTurnFailed
+}
+
+// IsStateSync reports whether reason represents a state synchronization,
+// reset, rewind, or crash-recovery event that must not trigger completion
+// notifications, auto-compaction, or follow-up side effects.
+func IsStateSync(reason EventReason) bool {
+	switch reason {
+	case ReasonReset, ReasonReconnectSync, ReasonRewind, ReasonRecoverInterrupted:
+		return true
+	}
+	return false
+}
 
 // SubscribeParams is the body of events.subscribe. An empty Kinds list means
 // every event: a browser client has no reason to enumerate them.

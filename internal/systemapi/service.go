@@ -74,6 +74,8 @@ var Events = []string{
 	protocol.EventChannelApproval,
 	protocol.EventChannelInputClosed,
 	protocol.EventChannelPolicy,
+	protocol.EventCronRun,
+	protocol.EventCronChanged,
 	channelmcp.Event,
 }
 

@@ -25,15 +25,28 @@ var specs = []spec{
 	{"task_report", "Report update/complete for your assignment id, block/decision for missing input, or pass/fail/blocked for a verification assignment id. Direct questions only need a final answer.", "status text id?", ""},
 	{"artifact_publish", "Share a project file or unified patch up to 16 MiB.", "path kind? name? text?", "files"},
 	{"artifact_read", "List files or read by id. Download requires a destination filename. For image use message id and 1-based version.", "action? id? version? path? patches_only?", "files"},
+	{"cron_manage", "Manage CodeBay Go persistent daemon scheduled tasks (cron jobs) for this channel that survive window close and restart. Actions: list, create, update, toggle, delete, run_now, runs. Schedule supports 5-field cron or @hourly/@daily/@weekly/@monthly/@every 30m.", "action job_id? name? schedule? text? mode? timezone? enabled? overlap? limit?", "cron"},
+	{"member_manage", "Inspect, create, or update channel members and global bot profiles (roles, persona, skills, engine, model, workdir). Actions: get, create, update, profiles, create_profile, update_profile. Permission settings (auto_approve, permission_mode) are read-only and deletion is disabled.", "action member_id? target? profile_id? handle? display_name? name? agent_kind? model? thought_level? member_kind? role_kind? remote? work_dir? role? persona? skill_mode? skills? enabled? compact_percent? text?", ""},
+	{"topic_manage", "List, create, update, or assign tasks inside isolated topics of this channel (e.g. spin up a dedicated bug/feature/investigate topic and assign members to work there). Actions: list, create, assign, update.", "action topic_id? title? kind? description? done_means? status? target? targets? text? immediate? limit?", ""},
 }
 
 var choices = map[string][]string{
-	"channel_messages.mode": {"recent", "unread", "sync", "get", "reply"},
-	"channel_search.scope":  {"topic", "channel"},
-	"member_dispatch.mode":  {"ask", "assign", "notify", "followup", "assign_review", "verify"},
-	"task_report.status":    {"update", "complete", "block", "decision", "pass", "fail", "blocked"},
-	"artifact_publish.kind": {"file", "patch"},
-	"artifact_read.action":  {"list", "read", "diff", "download", "image"},
+	"channel_messages.mode":     {"recent", "unread", "sync", "get", "reply"},
+	"channel_search.scope":      {"topic", "channel"},
+	"member_dispatch.mode":      {"ask", "assign", "notify", "followup", "assign_review", "verify"},
+	"task_report.status":        {"update", "complete", "block", "decision", "pass", "fail", "blocked"},
+	"artifact_publish.kind":     {"file", "patch"},
+	"artifact_read.action":      {"list", "read", "diff", "download", "image"},
+	"cron_manage.action":        {"list", "create", "update", "toggle", "delete", "run_now", "runs"},
+	"cron_manage.mode":          {"main", "isolated"},
+	"cron_manage.overlap":       {"skip", "allow"},
+	"member_manage.action":      {"get", "create", "update", "profiles", "create_profile", "update_profile"},
+	"member_manage.agent_kind":  {"claudeCode", "codex", "openCode", "deepSeek", "antigravity", "omp"},
+	"member_manage.member_kind": {"exec", "design", "judge"},
+	"member_manage.skill_mode":  {"auto", "manual", "off"},
+	"topic_manage.action":       {"list", "create", "assign", "update"},
+	"topic_manage.kind":         {"general", "feature", "bug", "investigate"},
+	"topic_manage.status":       {"open", "resolved"},
 }
 
 type capabilities struct {
@@ -41,6 +54,7 @@ type capabilities struct {
 	SharedWorkspace bool `json:"shared_workspace"`
 	SharedFiles     bool `json:"shared_files"`
 	Relay           bool `json:"relay"`
+	Cron            bool `json:"cron"`
 }
 
 func toolsFor(caps *capabilities) []any {
@@ -64,6 +78,10 @@ func toolsFor(caps *capabilities) []any {
 				if !caps.Relay {
 					continue
 				}
+			case "cron":
+				if !caps.Cron {
+					continue
+				}
 			}
 		}
 		props := map[string]any{}
@@ -77,10 +95,15 @@ func toolsFor(caps *capabilities) []any {
 			switch k {
 			case "id", "version", "limit", "after", "wait":
 				typ = "integer"
-			case "immediate", "patches_only":
+			case "compact_percent":
+				typ = "integer"
+			case "immediate", "patches_only", "enabled":
 				typ = "boolean"
 			}
 			prop := map[string]any{"type": typ}
+			if k == "skills" || k == "targets" {
+				prop = map[string]any{"type": "array", "items": map[string]any{"type": "string"}}
+			}
 			key := s.name + "." + k
 			if values := choices[key]; values != nil {
 				if caps != nil && !caps.SharedFiles {
@@ -131,6 +154,59 @@ func Validate(c Call) error {
 		return fmt.Errorf("invalid arguments")
 	}
 	a := c.Args
+	if len(a.Handle) > 128 || len(a.DisplayName) > 256 || len(a.WorkDir) > 512 {
+		return fmt.Errorf("invalid arguments")
+	}
+	if a.Model != nil && len(*a.Model) > 256 {
+		return fmt.Errorf("invalid model")
+	}
+	if a.ThoughtLevel != nil && len(*a.ThoughtLevel) > 128 {
+		return fmt.Errorf("invalid thought_level")
+	}
+	if a.RoleKind != nil && len(*a.RoleKind) > 128 {
+		return fmt.Errorf("invalid role_kind")
+	}
+	if a.Remote != nil && len(*a.Remote) > 256 {
+		return fmt.Errorf("invalid remote")
+	}
+	if a.Role != nil && len(*a.Role) > 4096 {
+		return fmt.Errorf("invalid role")
+	}
+	if a.Persona != nil && len(*a.Persona) > 16384 {
+		return fmt.Errorf("invalid persona")
+	}
+	if a.CompactPercent != nil && (*a.CompactPercent < 0 || *a.CompactPercent > 99) {
+		return fmt.Errorf("invalid compact_percent")
+	}
+	if a.Skills != nil {
+		if len(*a.Skills) > 100 {
+			return fmt.Errorf("too many skills")
+		}
+		for _, skill := range *a.Skills {
+			if len(skill) > 128 {
+				return fmt.Errorf("invalid skill")
+			}
+		}
+	}
+	if len(a.Title) > 256 {
+		return fmt.Errorf("invalid title")
+	}
+	if a.Description != nil && len(*a.Description) > 4096 {
+		return fmt.Errorf("invalid description")
+	}
+	if a.DoneMeans != nil && len(*a.DoneMeans) > 2048 {
+		return fmt.Errorf("invalid done_means")
+	}
+	if a.Targets != nil {
+		if len(*a.Targets) > 20 {
+			return fmt.Errorf("too many targets")
+		}
+		for _, target := range *a.Targets {
+			if len(target) > 128 {
+				return fmt.Errorf("invalid target")
+			}
+		}
+	}
 	switch c.Name {
 	case "channel_messages":
 		if a.Mode == "reply" && (a.ID <= 0 || strings.TrimSpace(a.Text) == "") {
@@ -166,6 +242,70 @@ func Validate(c Call) error {
 		}
 		if a.Action == "download" && a.Path == "" {
 			return fmt.Errorf("download filename required")
+		}
+	case "cron_manage":
+		switch a.Action {
+		case "create":
+			if strings.TrimSpace(a.Name) == "" || strings.TrimSpace(a.Schedule) == "" || strings.TrimSpace(a.Text) == "" {
+				return fmt.Errorf("create requires name, schedule, and text")
+			}
+		case "update":
+			if strings.TrimSpace(a.JobID) == "" {
+				return fmt.Errorf("update requires job_id")
+			}
+		case "toggle":
+			if strings.TrimSpace(a.JobID) == "" || a.Enabled == nil {
+				return fmt.Errorf("toggle requires job_id and enabled")
+			}
+		case "delete", "run_now":
+			if strings.TrimSpace(a.JobID) == "" {
+				return fmt.Errorf("%s requires job_id", a.Action)
+			}
+		}
+	case "member_manage":
+		switch a.Action {
+		case "get":
+			if strings.TrimSpace(a.MemberID) == "" && strings.TrimSpace(a.Target) == "" {
+				return fmt.Errorf("get requires member_id or target")
+			}
+		case "create":
+			if strings.TrimSpace(a.Handle) == "" && strings.TrimSpace(a.ProfileID) == "" {
+				return fmt.Errorf("create requires handle or profile_id")
+			}
+		case "update":
+			if strings.TrimSpace(a.MemberID) == "" && strings.TrimSpace(a.Target) == "" {
+				return fmt.Errorf("update requires member_id or target")
+			}
+		case "create_profile":
+			if strings.TrimSpace(a.Name) == "" && strings.TrimSpace(a.DisplayName) == "" {
+				return fmt.Errorf("create_profile requires name or display_name")
+			}
+		case "update_profile":
+			if strings.TrimSpace(a.ProfileID) == "" {
+				return fmt.Errorf("update_profile requires profile_id")
+			}
+		}
+	case "topic_manage":
+		switch a.Action {
+		case "list":
+		case "create":
+			if strings.TrimSpace(a.Title) == "" {
+				return fmt.Errorf("create requires title")
+			}
+			if strings.TrimSpace(a.Target) != "" || (a.Targets != nil && len(*a.Targets) > 0) {
+				if strings.TrimSpace(a.Text) == "" {
+					return fmt.Errorf("create with targets requires text")
+				}
+			}
+		case "assign":
+			if strings.TrimSpace(a.TopicID) == "" || strings.TrimSpace(a.Text) == "" ||
+				(strings.TrimSpace(a.Target) == "" && (a.Targets == nil || len(*a.Targets) == 0)) {
+				return fmt.Errorf("assign requires topic_id, text, and target or targets")
+			}
+		case "update":
+			if strings.TrimSpace(a.TopicID) == "" {
+				return fmt.Errorf("update requires topic_id")
+			}
 		}
 	}
 	return nil

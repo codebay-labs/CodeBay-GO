@@ -84,6 +84,23 @@ func (r Reader) ReadStatus(ctx context.Context, directory string) (Status, error
 	return status, nil
 }
 
+// ReadStatusFast reads branch and change entries from an already-resolved
+// repository root in a single git status call, skipping duplicate rev-parse and
+// numstat calls when line counts are not needed.
+func (r Reader) ReadStatusFast(ctx context.Context, root string) (Status, error) {
+	output, err := r.Runner.Query(ctx, root, gitx.TierRead,
+		"status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all")
+	if err != nil {
+		return Status{}, err
+	}
+	if output.Status != 0 {
+		return Status{}, gitError("status", output)
+	}
+	status := ParseStatus(output.Stdout)
+	status.RepositoryRoot = root
+	return status, nil
+}
+
 // RepositoryRoot is the working tree's top level, which differs from directory
 // when the project is a subdirectory of a monorepo.
 func (r Reader) RepositoryRoot(ctx context.Context, directory string) (string, error) {

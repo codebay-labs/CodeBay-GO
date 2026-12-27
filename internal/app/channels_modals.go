@@ -81,6 +81,7 @@ func (a *App) openAddMemberModal(channelID string) {
 	st.memModalChannelID = channelID
 	st.memModalEditID = ""
 	st.memModalProfileID = ""
+	st.memModalProfileOnly = false
 	st.memModalHandle = ""
 	st.memModalDisplay = ""
 	st.memModalAvatar = ""
@@ -131,6 +132,7 @@ func (a *App) openEditMemberModal(m channels.Member) {
 	st.memModalChannelID = m.ChannelID
 	st.memModalEditID = m.ID
 	st.memModalProfileID = m.ProfileID
+	st.memModalProfileOnly = false
 	st.memModalHandle = m.Handle
 	st.memModalDisplay = m.DisplayName
 	st.memModalAvatar = m.Avatar
@@ -152,6 +154,79 @@ func (a *App) openEditMemberModal(m channels.Member) {
 	st.memModalCompactPercent = m.CompactPercent
 	st.memModalBillionContext = m.BillionContext
 	st.memModalEnabled = m.Enabled
+	st.memModalProjectPopover = false
+	st.memModalErr = ""
+	st.memModalReuseNotice = ""
+	st.memModalTab = 0
+	a.resetMemberAgentDiscovery(st)
+	a.resetMemberSkillDiscovery(st)
+	a.notifyChannelsUI()
+}
+
+// openEditBotFromMember opens the global profile editor when the member is
+// linked to a profile, falling back to the member editor otherwise.
+func (a *App) openEditBotFromMember(m channels.Member) {
+	a.ensureChannelsLoaded()
+	if m.ProfileID != "" && a.channels != nil && a.channels.store != nil {
+		if prof, err := a.channels.store.GetMemberProfile(m.ProfileID); err == nil {
+			a.openEditProfileModal(botDirectoryEntry{profile: prof})
+			return
+		}
+	}
+	a.openEditMemberModal(m)
+}
+
+// openCreateProfileModal reuses the full member editor in global-profile mode.
+func (a *App) openCreateProfileModal() {
+	a.openAddMemberModal("")
+	st := a.channels
+	st.memModalProfileOnly = true
+	st.memModalWorkDir = a.defaultBotWorkDir("")
+	a.notifyChannelsUI()
+}
+
+// openEditProfileModal opens the unified full member editor for a global bot profile.
+func (a *App) openEditProfileModal(e botDirectoryEntry) {
+	a.ensureChannelsLoaded()
+	st := a.channels
+	st.memberOptions.stop()
+	st.memberOptions = memberOptionsState{}
+	prof := e.profile
+	st.memModalOpen = true
+	st.memModalProfileOnly = true
+	st.memModalProfileID = prof.ID
+	st.memModalChannelID = ""
+	st.memModalEditID = ""
+	st.avatarRequest++
+	st.avatarLoading = false
+	handle := channels.NormalizeHandle(prof.Handle)
+	if handle == "" {
+		handle = channels.NormalizeHandle(prof.Name)
+	}
+	st.memModalHandle = handle
+	st.memModalDisplay = prof.Name
+	st.memModalAvatar = prof.Avatar
+	st.memModalAgent = prof.AgentKind
+	if strings.TrimSpace(st.memModalAgent) == "" {
+		st.memModalAgent = string(launch.Claude)
+	}
+	st.memModalModel = prof.Model
+	st.memModalThought = prof.ThoughtLevel
+	st.memModalMode = prof.PermissionMode
+	st.memModalScroll = nil
+	st.memModalRoleKind = channels.NormalizeRoleKind(prof.RoleKind)
+	st.memModalRoleCustom = ""
+	st.memModalKind = channels.NormalizeMemberKind(prof.Kind)
+	st.memModalRemote = prof.Remote
+	st.memModalWorkDir = prof.WorkDir
+	st.memModalRole = prof.Role
+	st.memModalPersona = prof.Persona
+	st.resetMemberPreferences(prof.SkillMode)
+	st.memModalSkills = strings.Join(prof.Skills, ", ")
+	st.memModalAutoApprove = prof.AutoApprove
+	st.memModalCompactPercent = prof.CompactPercent
+	st.memModalBillionContext = prof.BillionContext
+	st.memModalEnabled = true
 	st.memModalProjectPopover = false
 	st.memModalErr = ""
 	st.memModalReuseNotice = ""
@@ -195,7 +270,7 @@ func (a *App) channelsModals() {
 		return
 	}
 	a.channelEditDialog()
-	a.channelProfilesDMModal()
+	a.botDirModals()
 	type previewKey struct {
 		open    bool
 		topic   string
@@ -215,23 +290,29 @@ func (a *App) channelsModals() {
 	}, a.channelArtifactPreviewModal)
 	type modalKey struct {
 		channel, topic, member     bool
+		memberProfileOnly          bool
+		memberProfileID            string
 		channelEditID, topicEditID string
 		memberEditID               string
 		deleteChannel, deleteTopic string
 	}
 	channelRegion(a, func() modalKey {
 		return modalKey{
-			channel:       st.chModalOpen,
-			topic:         st.topicModalOpen,
-			member:        st.memModalOpen,
-			channelEditID: st.chModalEditID,
-			topicEditID:   st.topicModalEditID,
-			memberEditID:  st.memModalEditID,
-			deleteChannel: st.confirmDeleteID,
-			deleteTopic:   st.confirmDeleteTopicID,
+			channel:           st.chModalOpen,
+			topic:             st.topicModalOpen,
+			member:            st.memModalOpen,
+			memberProfileOnly: st.memModalProfileOnly,
+			memberProfileID:   st.memModalProfileID,
+			channelEditID:     st.chModalEditID,
+			topicEditID:       st.topicModalEditID,
+			memberEditID:      st.memModalEditID,
+			deleteChannel:     st.confirmDeleteID,
+			deleteTopic:       st.confirmDeleteTopicID,
 		}
 	}, a.channelsModalContent)
 	a.feishuTopicModal()
+	a.cronJobModal()
+	a.channelArchiveModals()
 }
 func (a *App) channelsModalContent() {
 	st := a.channels
@@ -244,9 +325,8 @@ func (a *App) channelsModalContent() {
 	if st.chModalOpen {
 		open := ui.NewSignal(true)
 		if st.chModalEditID != "" {
-			ui.DialogBase(open, func(backdrop, panel ui.Element) {
-				backdrop.Style(s.Background(s.RGBA(15, 23, 42, 0.38)))
-				panel.Style(s.Padding(0), s.Radius(14), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Edge), s.Shadow(s.BoxShadow{X: 0, Y: 20, Blur: 50, Spread: 0, Color: s.RGBA(0, 0, 0, 0.28)}), s.Overflow(s.Clip))
+			panelDialog(open, func(panel ui.Element) {
+				panel.Style(s.Padding(0), s.MaxWidth(s.Percent(100)), s.Overflow(s.Clip))
 				a.channelSettingsModal(open, panel)
 			})
 			ui.Watch(open.Get, func(shown, _ bool) {
@@ -258,55 +338,67 @@ func (a *App) channelsModalContent() {
 				st.chRouteAddOpen = false
 			})
 		} else {
-			ui.Dialog(open, func(panel ui.Element) {
-				ui.Column().Style(s.Width(460), s.Gap(10)).Children(func() {
+			panelDialog(open, func(panel ui.Element) {
+				submit := func() {
+					if a.commitChannelModal() {
+						st.chModalOpen = false
+						st.chModalAvatarOpen = false
+						open.Set(false)
+					}
+				}
+				panelForm(460).Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
 						a.groupAvatarPicker(st, false)
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-							ui.Text(t("新建群聊", "New group chat")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
-							ui.Text(t("点击左侧头像可选择预设、用群名生成或上传图片", "Click the avatar to pick a preset, generate from name, or upload")).Style(s.FontSize(10.5), s.TextColor(p.Muted))
+							ui.Text(t("新建群聊", "New group chat")).Style(panelTitle(p.Ink))
+							ui.Text(t("点击左侧头像可选择预设、用群名生成或上传图片", "Click the avatar to pick a preset, generate from name, or upload")).Style(s.FontSize(11), s.TextColor(p.Muted))
 						})
 					})
 
-					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-						ui.Text(t("所属项目分组", "Project group")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
-						ui.TextInput(bindUI(&st.chModalProject)).Placeholder(t("例如：CodeBay-GO", "e.g. CodeBay-GO")).Style(s.Width(s.Fill))
-						if len(a.projectList) > 0 {
-							ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
-								seen := map[string]bool{}
-								for _, pr := range a.projectList {
-									if seen[pr.Name] {
-										continue
+					panelFormScroll(a.scrollState("ch-channel-modal-form"), 360, 170, func() {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+							ui.Text(t("所属项目分组", "Project group")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+							ui.TextInput(bindUI(&st.chModalProject)).Placeholder(t("例如：CodeBay-GO", "e.g. CodeBay-GO")).OnSubmit(submit).Style(s.Width(s.Fill))
+							if len(a.projectList) > 0 {
+								ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
+									seen := map[string]bool{}
+									for _, pr := range a.projectList {
+										if seen[pr.Name] {
+											continue
+										}
+										seen[pr.Name] = true
+										name := pr.Name
+										chip := ui.ButtonBase().Key("ch-pick-proj:"+name).Style(s.Height(22), s.Padding(0, 7), s.Radius(5), s.Background(p.Chip)).Label(name)
+										chip.Style(s.Hover(s.Background(p.ChipHover)))
+										chip.Children(func() {
+											ui.Text(name).Style(s.FontSize(11), s.TextColor(p.Muted))
+										})
+										chip.OnClick(func() {
+											st.chModalProject = name
+										})
 									}
-									seen[pr.Name] = true
-									name := pr.Name
-									chip := ui.ButtonBase().Key("ch-pick-proj:"+name).Style(s.Height(20), s.Padding(0, 7), s.Radius(5), s.Background(p.Chip)).Label(name)
-									chip.Style(s.Hover(s.Background(p.ChipHover)))
-									chip.Children(func() {
-										ui.Text(name).Style(s.FontSize(10), s.TextColor(p.Muted))
-									})
-									chip.OnClick(func() {
-										st.chModalProject = name
-									})
-								}
-							})
-						}
-					})
+								})
+							}
+						})
 
-					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-						ui.Text(t("群聊名称", "Group name")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
-						ui.TextInput(bindUI(&st.chModalName)).Placeholder(t("例如：客伴开发、主开发群", "e.g. main-dev")).AutoFocus().Style(s.Width(s.Fill))
-					})
+						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+							ui.Text(t("群聊名称", "Group name")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+							nameInput := ui.TextInput(bindUI(&st.chModalName)).Placeholder(t("例如：后端研发、主开发群", "e.g. main-dev"))
+							nameInput.AutoFocus()
+							nameInput.OnSubmit(submit)
+							nameInput.Style(s.Width(s.Fill))
+						})
 
-					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-						ui.Text(t("最大自动接力轮次（1–20，防死循环）", "Max auto-relay hops (1–20)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
-						ui.TextInput(bindUI(&st.chModalMaxHops)).Style(s.Width(s.Fill))
-					})
+						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+							ui.Text(t("最大自动接力轮次（1–20，防死循环）", "Max auto-relay hops (1–20)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+							ui.TextInput(bindUI(&st.chModalMaxHops)).Placeholder(t("1–20（默认 6）", "1–20 (default 6)")).OnSubmit(submit).Style(s.Width(s.Fill))
+						})
 
-					ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-						ui.Text(t("群聊说明与协作约定（可选）", "Group description & instructions (optional)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
-						ui.TextArea(bindUI(&st.chModalCollab.Instructions)).Placeholder(t("例如：远端负责写代码，本机编译验证；先核实日志，汇报区分事实与推测。", "e.g. Remote edits code, local builds; check logs first and separate facts from hypotheses.")).Style(s.Height(76), s.Width(s.Fill), s.FontSize(12))
-						ui.Text(t("所有成员共用。负责人和接力方式可在群聊设置中调整。", "Shared by all members. Set owners and relay behavior in group settings.")).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.Width(s.Fill))
+						ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+							ui.Text(t("群聊说明与协作约定（可选）", "Group description & instructions (optional)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+							ui.TextArea(bindUI(&st.chModalCollab.Instructions)).Placeholder(t("例如：远端负责写代码，本机编译验证；先核实日志，汇报区分事实与推测。", "e.g. Remote edits code, local builds; check logs first and separate facts from hypotheses.")).Style(s.Height(76), s.Width(s.Fill), s.FontSize(12))
+							ui.Text(t("所有成员共用。负责人和接力方式可在群聊设置中调整。", "Shared by all members. Set owners and relay behavior in group settings.")).Style(s.FontSize(11), s.TextColor(p.Muted), s.Width(s.Fill))
+						})
 					})
 					watchUI(func() string { return st.chModalErr }, func(errText string) {
 						if errText != "" {
@@ -314,19 +406,13 @@ func (a *App) channelsModalContent() {
 						}
 					})
 
-					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End)).Children(func() {
+					panelActions().Children(func() {
 						ui.Button(t("取消", "Cancel")).OnClick(func() {
 							st.chModalOpen = false
 							st.chModalAvatarOpen = false
 							open.Set(false)
 						})
-						ui.PrimaryButton(t("创建群聊", "Create group")).OnClick(func() {
-							if a.commitChannelModal() {
-								st.chModalOpen = false
-								st.chModalAvatarOpen = false
-								open.Set(false)
-							}
-						})
+						panelPrimaryButton(t("创建群聊", "Create group")).OnClick(submit)
 					})
 				})
 			})
@@ -335,6 +421,7 @@ func (a *App) channelsModalContent() {
 					return
 				}
 				st.chModalOpen = false
+				st.chModalAvatarOpen = false
 			})
 		}
 	}
@@ -342,81 +429,78 @@ func (a *App) channelsModalContent() {
 	// 2. Create / Edit Topic Modal.
 	if st.topicModalOpen {
 		open := ui.NewSignal(true)
-		ui.Dialog(open, func(panel ui.Element) {
+		panelDialog(open, func(panel ui.Element) {
+			submit := func() {
+				if a.commitTopicModal() {
+					st.topicModalOpen = false
+					open.Set(false)
+				}
+			}
 			title := t("新建话题", "New Topic")
 			if st.topicModalEditID != "" {
 				title = t("编辑话题", "Edit Topic")
 			}
-			ui.Column().Style(s.Width(460), s.Gap(10)).Children(func() {
-				ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+			panelForm(460).Children(func() {
+				ui.Text(title).Style(panelTitle(p.Ink))
 				ui.Text(t("每个话题拥有独立的消息时间线和 Agent 会话上下文，同时复用本群聊的全部共享成员。", "Each topic has its own isolated message timeline and agent sessions while sharing this group's member roster.")).
 					Style(s.FontSize(11), s.TextColor(p.Faint))
 
-				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-					ui.Text(t("话题类型", "Topic type")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
-					watchUI(func() channels.TopicKind { return st.topicModalKind }, func(activeKind channels.TopicKind) {
-						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
-							for _, k := range []channels.TopicKind{channels.TopicFeature, channels.TopicBug, channels.TopicInvestigate, channels.TopicGeneral} {
-								label, tint := topicKindMeta(k, p)
-								active := activeKind == k
-								btn := ui.ButtonBase().Key("modal-top-kind:"+string(k)).Style(s.Height(26), s.Padding(0, 10), s.Radius(6)).Label(label)
-								if active {
-									btn.Style(s.Background(hexaAlpha(tint, 0.16)), s.BorderWidth(1), s.BorderColor(tint))
-								} else {
-									btn.Style(s.Background(p.Chip))
-									btn.Style(s.Hover(s.Background(p.ChipHover)))
+				panelFormScroll(a.scrollState("ch-topic-modal-form"), 320, 190, func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						ui.Text(t("话题类型", "Topic type")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+						watchUI(func() channels.TopicKind { return st.topicModalKind }, func(activeKind channels.TopicKind) {
+							ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
+								for _, k := range []channels.TopicKind{channels.TopicFeature, channels.TopicBug, channels.TopicInvestigate, channels.TopicGeneral} {
+									label, tint := topicKindMeta(k, p)
+									active := activeKind == k
+									btn := panelTintedChoice(p, label, active, tint).Key("modal-top-kind:" + string(k))
+									btn.OnClick(func() {
+										st.topicModalKind = k
+									})
 								}
-								btn.Children(func() {
-									col := p.Ink
-									if active {
-										col = tint
-									}
-									ui.Text(label).Style(s.FontSize(11), s.FontWeight(600), s.TextColor(col))
-								})
-								btn.OnClick(func() {
-									st.topicModalKind = k
-								})
-							}
+							})
 						})
 					})
-				})
 
-				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-					ui.Text(t("话题标题", "Title")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
-					ui.TextInput(bindUI(&st.topicModalTitle)).
-						Placeholder(t("例如：导出订单支持分批、修复登录超时 504", "e.g. Add batch export, Fix login timeout 504")).AutoFocus().
-						Style(s.Width(s.Fill))
-				})
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						ui.Text(t("话题标题", "Title")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+						titleInput := ui.TextInput(bindUI(&st.topicModalTitle)).
+							Placeholder(t("例如：导出订单支持分批、修复登录超时 504", "e.g. Add batch export, Fix login timeout 504"))
+						titleInput.AutoFocus()
+						titleInput.OnSubmit(submit)
+						titleInput.Style(s.Width(s.Fill))
+					})
 
-				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-					ui.Text(t("背景说明（可选，会注入给本话题内所有成员）", "Context / Goal (optional, shared with members in this topic)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
-					ui.TextInput(bindUI(&st.topicModalDesc)).Placeholder(t("补充需求背景、复现路径或验收标准…", "Optional background, repro steps, or acceptance criteria…")).Style(s.Width(s.Fill))
-				})
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						ui.Text(t("背景说明（可选，会注入给本话题内所有成员）", "Context / Goal (optional, shared with members in this topic)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+						ui.TextInput(bindUI(&st.topicModalDesc)).Placeholder(t("补充需求背景、复现路径或验收标准…", "Optional background, repro steps, or acceptance criteria…")).OnSubmit(submit).Style(s.Width(s.Fill))
+					})
 
-				if st.topicModalEditID != "" {
-					if ch, err := st.store.GetChannel(st.topicModalChannelID); err == nil && len(ch.Members) > 0 {
-						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-							ui.Text(t("成员目录覆写（可选，留空使用成员默认目录）", "Member directory overrides (optional)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
-							if st.topicModalOverrides == nil {
-								st.topicModalOverrides = map[string]string{}
-							}
-							for _, mem := range ch.Members {
-								if !mem.Executes() {
-									continue
+					if st.topicModalEditID != "" {
+						if ch, err := st.store.GetChannel(st.topicModalChannelID); err == nil && len(ch.Members) > 0 {
+							ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+								ui.Text(t("成员目录覆写（可选，留空使用成员默认目录）", "Member directory overrides (optional)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+								if st.topicModalOverrides == nil {
+									st.topicModalOverrides = map[string]string{}
 								}
-								sig := ui.NewSignal(st.topicModalOverrides[mem.ID])
-								mID := mem.ID
-								ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-									ui.Text("@"+mem.Label()).Style(s.FontSize(11), s.TextColor(p.Ink), s.Width(96), s.SingleLine(true), s.Ellipsis("…"))
-									inp := ui.TextInput(sig).Placeholder(mem.WorkDir).Style(s.Grow(1), s.MinWidth(0))
-									inp.OnChange(func() {
-										st.topicModalOverrides[mID] = strings.TrimSpace(sig.Peek())
+								for _, mem := range ch.Members {
+									if !mem.Executes() {
+										continue
+									}
+									sig := ui.NewSignal(st.topicModalOverrides[mem.ID])
+									mID := mem.ID
+									ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+										ui.Text("@"+mem.Label()).Style(s.FontSize(11), s.TextColor(p.Ink), s.Width(96), s.SingleLine(true), s.Ellipsis("…"))
+										inp := ui.TextInput(sig).Placeholder(mem.WorkDir).Style(s.Grow(1), s.MinWidth(0))
+										inp.OnChange(func() {
+											st.topicModalOverrides[mID] = strings.TrimSpace(sig.Peek())
+										})
 									})
-								})
-							}
-						})
+								}
+							})
+						}
 					}
-				}
+				})
 
 				watchUI(func() string { return st.topicModalErr }, func(errText string) {
 					if errText != "" {
@@ -424,7 +508,7 @@ func (a *App) channelsModalContent() {
 					}
 				})
 
-				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End)).Children(func() {
+				panelActions().Children(func() {
 					ui.Button(t("取消", "Cancel")).OnClick(func() {
 						st.topicModalOpen = false
 						open.Set(false)
@@ -433,12 +517,7 @@ func (a *App) channelsModalContent() {
 					if st.topicModalEditID != "" {
 						saveLabel = t("保存", "Save")
 					}
-					ui.PrimaryButton(saveLabel).OnClick(func() {
-						if a.commitTopicModal() {
-							st.topicModalOpen = false
-							open.Set(false)
-						}
-					})
+					panelPrimaryButton(saveLabel).OnClick(submit)
 				})
 			})
 		})
@@ -453,9 +532,8 @@ func (a *App) channelsModalContent() {
 	// 3. Add / Edit Member Modal.
 	if st.memModalOpen {
 		open := ui.NewSignal(true)
-		ui.DialogBase(open, func(backdrop, panel ui.Element) {
-			backdrop.Style(s.Background(s.RGBA(15, 23, 42, 0.38)))
-			panel.Style(s.Padding(0), s.Radius(14), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Edge), s.Shadow(s.BoxShadow{X: 0, Y: 20, Blur: 50, Spread: 0, Color: s.RGBA(0, 0, 0, 0.28)}), s.Overflow(s.Clip))
+		panelDialog(open, func(panel ui.Element) {
+			panel.Style(s.Padding(0), s.MaxWidth(s.Percent(100)), s.Overflow(s.Clip))
 			a.channelMemberModal(open, panel)
 		})
 		ui.Watch(open.Get, func(shown, _ bool) {
@@ -463,6 +541,8 @@ func (a *App) channelsModalContent() {
 				return
 			}
 			st.memModalOpen = false
+			st.memModalProfileOnly = false
+			st.memModalProjectPopover = false
 			st.memberOptions.stop()
 			a.resetMemberAgentDiscovery(st)
 			a.resetMemberSkillDiscovery(st)
@@ -472,16 +552,16 @@ func (a *App) channelsModalContent() {
 	// 4. Delete channel confirmation modal.
 	if st.confirmDeleteID != "" {
 		open := ui.NewSignal(true)
-		ui.Dialog(open, func(panel ui.Element) {
-			ui.Column().Style(s.Width(380), s.Gap(10)).Children(func() {
-				ui.Text(t("删除群聊", "Delete group")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+		panelDialog(open, func(panel ui.Element) {
+			panelForm(380).Children(func() {
+				ui.Text(t("删除群聊", "Delete group")).Style(panelTitle(p.Ink))
 				ui.Textf(t("确认删除群聊「#%s」？该群聊下的全部话题、成员配置与聊天记录将被清除，但不会影响项目文件。", "Delete group \"#%s\"? All topics, member roster, and message history will be removed; project files stay untouched."), st.confirmDeleteName).Style(s.FontSize(12), s.TextColor(p.Muted))
-				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End)).Children(func() {
+				panelActions().Children(func() {
 					ui.Button(t("取消", "Cancel")).OnClick(func() {
 						st.confirmDeleteID = ""
 						open.Set(false)
 					})
-					ui.PrimaryButton(t("删除", "Delete")).OnClick(func() {
+					dangerButton(t("删除", "Delete")).OnClick(func() {
 						id := st.confirmDeleteID
 						st.confirmDeleteID = ""
 						open.Set(false)
@@ -501,16 +581,16 @@ func (a *App) channelsModalContent() {
 	// 5. Delete topic confirmation modal.
 	if st.confirmDeleteTopicID != "" {
 		open := ui.NewSignal(true)
-		ui.Dialog(open, func(panel ui.Element) {
-			ui.Column().Style(s.Width(380), s.Gap(10)).Children(func() {
-				ui.Text(t("删除话题", "Delete Topic")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+		panelDialog(open, func(panel ui.Element) {
+			panelForm(380).Children(func() {
+				ui.Text(t("删除话题", "Delete Topic")).Style(panelTitle(p.Ink))
 				ui.Textf(t("确认删除话题「%s」？仅清除该话题的聊天记录与会话上下文，群聊成员与其他话题不受影响。", "Delete topic \"%s\"? Only this topic's messages and sessions will be removed; group members and other topics stay untouched."), st.confirmDeleteTopicTitle).Style(s.FontSize(12), s.TextColor(p.Muted))
-				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End)).Children(func() {
+				panelActions().Children(func() {
 					ui.Button(t("取消", "Cancel")).OnClick(func() {
 						st.confirmDeleteTopicID = ""
 						open.Set(false)
 					})
-					ui.PrimaryButton(t("删除", "Delete")).OnClick(func() {
+					dangerButton(t("删除", "Delete")).OnClick(func() {
 						id := st.confirmDeleteTopicID
 						st.confirmDeleteTopicID = ""
 						open.Set(false)
@@ -753,11 +833,103 @@ func memberModelLabel(v acp.ConfigValue) string {
 	return modelDisplayName(acp.HumanValue(v.Value))
 }
 
+// formatModelDisplay strips JSON quotes/provider prefixes and uppercases the
+// model id for read-only summary labels.
+func formatModelDisplay(raw string) string {
+	v := strings.TrimSpace(modelDisplayName(acp.HumanValue(strings.TrimSpace(raw))))
+	if v == "" {
+		return ""
+	}
+	return strings.ToUpper(v)
+}
+
+// formatThoughtDisplay strips JSON quotes and uppercases the thinking level
+// for read-only summary labels.
+func formatThoughtDisplay(raw string) string {
+	v := strings.TrimSpace(acp.HumanValue(strings.TrimSpace(raw)))
+	if v == "" {
+		return ""
+	}
+	return strings.ToUpper(v)
+}
+
 func (a *App) commitMemberModal() bool {
 	st := a.channels
 	if st == nil || st.store == nil {
 		st.memModalErr = t("群聊存储尚未就绪。", "Group store is not ready.")
 		return false
+	}
+	if st.memModalProfileOnly {
+		name := strings.TrimSpace(st.memModalDisplay)
+		if name == "" {
+			name = strings.TrimSpace(st.memModalHandle)
+		}
+		if name == "" {
+			st.memModalErr = t("请填写机器人名称。", "Bot name is required.")
+			if st.memModalIsEditing() {
+				st.memModalTab = 1
+			} else {
+				st.memModalTab = 0
+			}
+			return false
+		}
+		agentKind := strings.TrimSpace(st.memModalAgent)
+		if agentKind == "" {
+			agentKind = string(launch.Claude)
+		}
+		remote := strings.TrimSpace(st.memModalRemote)
+		handle := channels.NormalizeHandle(st.memModalHandle)
+		if handle == "" {
+			handle = channels.NormalizeHandle(name)
+		}
+		prof := channels.MemberProfile{
+			ID:             st.memModalProfileID,
+			Handle:         handle,
+			Name:           name,
+			Avatar:         st.memModalAvatar,
+			AgentKind:      agentKind,
+			Model:          strings.TrimSpace(st.memModalModel),
+			ThoughtLevel:   strings.TrimSpace(st.memModalThought),
+			PermissionMode: st.memModalMode,
+			Kind:           st.memModalKind,
+			RoleKind:       st.memModalRoleKind,
+			Remote:         remote,
+			WorkDir:        strings.TrimSpace(st.memModalWorkDir),
+			Role:           strings.TrimSpace(st.memModalRole),
+			Persona:        st.memModalPersona,
+			SkillMode:      st.memSkillMode,
+			Skills:         splitSkillsInput(st.memModalSkills),
+			AutoApprove:    st.memModalAutoApprove,
+			CompactPercent: st.memModalCompactPercent,
+			BillionContext: st.memModalBillionContext,
+		}
+		var saved channels.MemberProfile
+		var err error
+		if prof.ID == "" {
+			if prof.BillionContext && !a.biliHostReady(prof.Remote) {
+				st.memModalErr = t("请先在对应机器设置中安装 billion-context", "Install billion-context on this machine first")
+				return false
+			}
+			saved, err = st.store.CreateMemberProfile(prof)
+		} else {
+			old, _ := st.store.GetMemberProfile(prof.ID)
+			if prof.BillionContext && !a.biliHostReady(prof.Remote) && (!old.BillionContext || strings.TrimSpace(old.Remote) != prof.Remote) {
+				st.memModalErr = t("请先在对应机器设置中安装 billion-context", "Install billion-context on this machine first")
+				return false
+			}
+			saved, err = st.store.UpdateMemberProfile(prof)
+		}
+		if err != nil {
+			st.memModalErr = err.Error()
+			return false
+		}
+		st.memModalProfileOnly = false
+		st.botDir.selectedKey = "prof:" + saved.ID
+		st.botDir.err = ""
+		st.botDir.rev++
+		st.revision++
+		a.refreshChannelsCache(st.activeID, st.activeTopicID)
+		return true
 	}
 	handle := channels.NormalizeHandle(st.memModalHandle)
 	workDir := strings.TrimSpace(st.memModalWorkDir)
@@ -820,6 +992,38 @@ func (a *App) commitMemberModal() bool {
 		if mem.BillionContext && !a.biliHostReady(mem.Remote) {
 			st.memModalErr = t("请先在对应机器设置中安装 billion-context", "Install billion-context on this machine first")
 			return false
+		}
+		if mem.ProfileID == "" {
+			profName := mem.Label()
+			if profName == "" {
+				profName = mem.Handle
+			}
+			prof, err := st.store.CreateMemberProfile(channels.MemberProfile{
+				Handle:         mem.Handle,
+				Name:           profName,
+				Avatar:         mem.Avatar,
+				AgentKind:      mem.AgentKind,
+				Model:          mem.Model,
+				ThoughtLevel:   mem.ThoughtLevel,
+				PermissionMode: mem.PermissionMode,
+				Kind:           mem.Kind,
+				RoleKind:       mem.RoleKind,
+				Remote:         mem.Remote,
+				WorkDir:        mem.WorkDir,
+				Role:           mem.Role,
+				Persona:        mem.Persona,
+				SkillMode:      mem.SkillMode,
+				Skills:         append([]string(nil), mem.Skills...),
+				AutoApprove:    mem.AutoApprove,
+				CompactPercent: mem.CompactPercent,
+				BillionContext: mem.BillionContext,
+			})
+			if err != nil {
+				st.memModalErr = err.Error()
+				return false
+			}
+			mem.ProfileID = prof.ID
+			mem.ProfileOverrides = nil
 		}
 		if _, err := st.store.AddMember(mem); err != nil {
 			st.memModalErr = err.Error()

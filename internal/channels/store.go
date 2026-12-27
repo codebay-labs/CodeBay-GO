@@ -291,11 +291,26 @@ func initSchema(db *sql.DB) error {
 			session_id TEXT PRIMARY KEY,
 			created_at INTEGER NOT NULL
 		);`,
+		`CREATE TABLE IF NOT EXISTS channel_turn_snapshots (
+			message_id INTEGER PRIMARY KEY,
+			channel_id TEXT NOT NULL,
+			topic_id TEXT NOT NULL,
+			member_id TEXT NOT NULL,
+			remote TEXT NOT NULL DEFAULT '',
+			work_dir TEXT NOT NULL DEFAULT '',
+			before_tree TEXT NOT NULL,
+			after_tree TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_channel_turn_snapshots_topic ON channel_turn_snapshots(topic_id, message_id);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := db.Exec(stmt); err != nil {
 			return fmt.Errorf("channels: init schema: %w", err)
 		}
+	}
+	if err := initArchivesSchema(db); err != nil {
+		return err
 	}
 	return nil
 }
@@ -578,6 +593,7 @@ func (s *Store) GetChannel(id string) (Channel, error) {
 	}
 	ch.CreatedAt = time.UnixMilli(created)
 	ch.UpdatedAt = time.UnixMilli(updated)
+	ch.ArchiveCount = s.CountTopicArchives(ch.ID)
 
 	members, err := s.listMembers(ch.ID)
 	if err != nil {
@@ -646,6 +662,9 @@ func (s *Store) ListChannels() ([]Channel, error) {
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	for i := range out {
+		out[i].ArchiveCount = s.CountTopicArchives(out[i].ID)
 	}
 	if len(out) == 0 {
 		return out, nil
@@ -1195,7 +1214,10 @@ func (s *Store) FindOrCreateDMByProfile(profile MemberProfile) (Channel, error) 
 			}
 		}
 	}
-	handle := NormalizeHandle(profile.Name)
+	handle := NormalizeHandle(profile.Handle)
+	if handle == "" {
+		handle = NormalizeHandle(profile.Name)
+	}
 	if handle == "" {
 		handle = "bot"
 	}

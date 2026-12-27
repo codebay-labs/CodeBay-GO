@@ -69,9 +69,9 @@ func (a *App) channelEditDialog() {
 				st.edit = nil
 			}
 		})
-		ui.Dialog(open, func(ui.Element) {
-			ui.Column().Style(s.Width(490), s.Gap(12)).Children(func() {
-				ui.Textf(t("编辑消息 #%d", "Edit message #%d"), e.request.MessageID).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(p.Ink))
+		panelDialog(open, func(ui.Element) {
+			panelForm(490).Children(func() {
+				ui.Textf(t("编辑消息 #%d", "Edit message #%d"), e.request.MessageID).Style(panelTitle(p.Ink))
 				type editState struct {
 					confirm, saving bool
 				}
@@ -88,10 +88,19 @@ func (a *App) channelEditDialog() {
 						if strings.TrimSpace(e.request.Text) != "" {
 							ui.Text(e.request.Text).Style(s.Width(s.Fill), s.MaxLines(5), s.FontSize(13), s.TextColor(p.Ink))
 						}
-						ui.Textf(t("将停止本话题正在运行的任务，永久清除 #%d 之后的所有消息、工具记录和执行进度，再按修改后的内容重新运行。代码和文件保持现状，已执行的操作不会撤销。", "This stops running tasks in this topic and permanently removes all messages, tool records and progress after #%d before rerunning. Code, files and prior actions will not be rolled back."), e.request.MessageID).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(p.Amber))
-						ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End)).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+							a.switchControl(&e.request.RevertWorkspace).Label(t("同时回滚工作区文件（如已记录快照）", "Also revert workspace files (if snapshot exists)"))
+						})
+						watchUI(func() bool { return e.request.RevertWorkspace }, func(revert bool) {
+							if revert {
+								ui.Textf(t("将停止本话题正在运行的任务，永久清除 #%d 之后的所有消息、工具记录和执行进度，并将该消息之后改动过的工作区恢复到首次改动前的快照（回滚前会自动保留安全撤销快照）。", "This stops running tasks in this topic, permanently removes all messages, tool records and progress after #%d, and reverts modified workspaces back to their pre-turn snapshot (a safety undo snapshot is captured first)."), e.request.MessageID).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(p.Amber))
+								return
+							}
+							ui.Textf(t("将停止本话题正在运行的任务，永久清除 #%d 之后的所有消息、工具记录和执行进度，再按修改后的内容重新运行。代码和文件保持现状，已执行的操作不会撤销。", "This stops running tasks in this topic and permanently removes all messages, tool records and progress after #%d before rerunning. Code, files and prior actions will not be rolled back."), e.request.MessageID).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(p.Amber))
+						})
+						panelActions().Children(func() {
 							ui.Button(t("返回编辑", "Back to edit")).OnClick(func() { e.confirm = false })
-							ui.PrimaryButton(t("确认重新运行", "Confirm rerun")).OnClick(func() {
+							dangerButton(t("确认重新运行", "Confirm rerun")).OnClick(func() {
 								if !e.confirm || e.saving || st.edit != e {
 									return
 								}
@@ -121,12 +130,12 @@ func (a *App) channelEditDialog() {
 							ui.Text(problem).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(p.Red))
 						}
 					})
-					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End)).Children(func() {
+					panelActions().Children(func() {
 						ui.Button(t("取消", "Cancel")).OnClick(closeEditor)
 						disabled := bindBoolUI(func() bool {
 							return e.pending > 0 || (strings.TrimSpace(e.request.Text) == "" && len(e.images) == 0)
 						})
-						ui.PrimaryButton(t("保存并重新运行", "Save and rerun")).Disabled(disabled).OnClick(func() {
+						panelPrimaryButton(t("保存并重新运行", "Save and rerun")).Disabled(disabled).OnClick(func() {
 							if e.pending > 0 {
 								return
 							}
@@ -236,7 +245,7 @@ func (a *App) channelEditInput(e *channelEdit) {
 			if len(e.images) == 0 {
 				return
 			}
-			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(136)).Children(func() {
+			ui.ScrollView().TrackScroll(a.scrollState(fmt.Sprintf("ch-edit-images:%d", e.request.MessageID))).Style(s.Width(s.Fill), s.MaxHeight(136)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
 					for i, att := range e.images {
 						a.channelImageChip(fmt.Sprintf("ch-edit-img:%d:%d", e.request.MessageID, i), att.Name, att.Data, att.MimeType, func() {

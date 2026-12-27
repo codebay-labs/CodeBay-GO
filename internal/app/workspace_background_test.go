@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/channels"
+	"github.com/codebay-labs/codebay-go/internal/cron"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
@@ -225,6 +226,46 @@ func TestWorkspaceCardMatchesGroupChatAcrossPages(tst *testing.T) {
 				})
 			})
 
+			tst.Run("bot-directory", func(tst *testing.T) {
+				a, _, _ := newWorkspaceCardChannelsApp(tst, dark)
+				a.channels.profilesModalOpen = true
+				a.channels.cronOpen = false
+				a.channels.revision++
+				tt := renderWorkspaceTester(tst, a)
+				check("bot-directory", tt, []cardGroundPoint{
+					{"header", 800, 26},
+					{"left master", 420, 700},
+					{"right detail", 1200, 700},
+					{"footer", 800, 800},
+				})
+			})
+
+			tst.Run("cron", func(tst *testing.T) {
+				a, group, _ := newWorkspaceCardChannelsApp(tst, dark)
+				st := a.channels
+				st.profilesModalOpen = false
+				st.cronOpen = true
+				st.cron.loaded = true
+				st.cron.selectedID = "job-1"
+				st.cron.jobs = []cron.Job{{
+					ID:        "job-1",
+					Name:      "demo",
+					Enabled:   true,
+					Schedule:  "0 9 * * *",
+					ChannelID: group.ID,
+					Mode:      cron.ModeMain,
+					Prompt:    "Summarize service-a",
+				}}
+				st.cron.rev++
+				st.revision++
+				tt := renderWorkspaceTester(tst, a)
+				check("cron", tt, []cardGroundPoint{
+					{"header", 800, 26},
+					{"body", 450, 700},
+					{"footer", 800, 800},
+				})
+			})
+
 			tst.Run("project-hub", func(tst *testing.T) {
 				a, _, _ := newWorkspaceCardChannelsApp(tst, dark)
 				a.switchMode(workspace.Projects)
@@ -400,10 +441,12 @@ func TestCodingWorkspaceKeepsItsOwnGround(tst *testing.T) {
 
 func TestNoCompetingWorkspacePaneGrounds(tst *testing.T) {
 	files := []string{
-		"channels_dock.go",
+		"bot_directory_ui.go",
+		"cron_ui.go",
 		"dock.go",
 		"channels_thread_drawer.go",
 		"project_hub.go",
+		"bg_tasks.go",
 		"channels_ui.go",
 	}
 	forbidden := []string{

@@ -43,9 +43,9 @@ func (a *App) wbCommitMenu(m *ui.Menu, log *wbLog, index int) {
 	repo := entry.repo
 	commit := entry.commit
 
-	m.Item(t("复制 Revision Hash", "Copy Revision Hash")).OnClick(func() {
+	m.Item(t("复制提交哈希", "Copy Revision Hash")).OnClick(func() {
 		c.WriteClipboard(commit.Hash)
-		a.workbench.status = t("已复制 Hash：", "Copied hash: ") + wbShortHash(commit.Hash)
+		a.workbench.status = t("已复制哈希：", "Copied hash: ") + wbShortHash(commit.Hash)
 		a.workbench.statusErr = false
 	})
 	m.Item(t("复制提交信息", "Copy Commit Message")).OnClick(func() {
@@ -64,7 +64,7 @@ func (a *App) wbCommitMenu(m *ui.Menu, log *wbLog, index int) {
 	m.Item(t("从此处新建分支…", "New Branch from Here…")).OnClick(func() {
 		a.openWBNewBranchModal([]*wbRepo{repo}, commit.Hash)
 	})
-	m.Item(t("新建标签 (New Tag)…", "New Tag…")).OnClick(func() {
+	m.Item(t("新建标签…", "New Tag…")).OnClick(func() {
 		a.openWBNewTagModal(repo, commit.Hash)
 	})
 	m.Separator()
@@ -133,16 +133,16 @@ func (a *App) wbRebaseModal() {
 	}
 	p := a.palette
 	modalUI(&plan.open, func() {
-		ui.Column().Style(s.Width(740), s.Gap(10)).Children(func() {
+		panelForm(740).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Text(t("交互式变基 (Interactive Rebase)", "Interactive Rebase")).Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.Grow(1))
-				ui.Textf(t("%d 个提交", "%d commits"), len(plan.entries)).Style(s.FontSize(10.5), s.TextColor(p.Faint))
+				ui.Text(t("交互式变基", "Interactive Rebase")).Style(panelTitle(p.Ink), s.Grow(1))
+				ui.Textf(t("%d 个提交", "%d commits"), len(plan.entries)).Style(s.FontSize(metaFont), s.TextColor(p.Faint))
 			})
 			ui.Text(t("从旧到新重放选中的提交到 HEAD；支持调整顺序、改信息、合并与丢弃。",
 				"Replays commits from oldest to newest; reorder, reword, squash, fixup, or drop before starting.")).
-				Style(s.FontSize(10), s.TextColor(p.Faint), s.MaxLines(2))
+				Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.MaxLines(2))
 			ui.Box().Style(s.Height(1), s.Background(p.Separator))
-			ui.ScrollView().Style(s.MaxHeight(300)).Children(func() {
+			ui.ScrollView().TrackScroll(a.scrollState("wb-rebase-entries")).Style(s.MaxHeight(dialogHeight(300, dialogInsets+220))).Children(func() {
 				for i := range plan.entries {
 					a.wbRebaseRow(plan, i)
 				}
@@ -150,11 +150,11 @@ func (a *App) wbRebaseModal() {
 			if plan.selected >= 0 && plan.selected < len(plan.entries) {
 				entry := &plan.entries[plan.selected]
 				if wbRebaseNeedsMessage(entry.Action) {
-					ui.Text(t("新提交信息", "New commit message")).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(p.Muted))
-					ui.TextArea(bindUI(&entry.Message)).Placeholder(t("提交信息", "Commit message")).Style(s.Width(s.Fill), s.Height(64), s.FontSize(11))
+					ui.Text(t("新提交信息", "New commit message")).Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(p.Muted))
+					ui.TextArea(bindUI(&entry.Message)).Placeholder(t("提交信息", "Commit message")).Style(s.Width(s.Fill), s.Height(64), s.FontSize(listItemFont))
 				} else {
-					ui.Text(t("选择 reword 或 squash 后可编辑提交信息。", "Choose reword or squash to edit the commit message.")).
-						Style(s.FontSize(10), s.TextColor(p.Faint))
+					ui.Text(t("选择改信息或合并后可编辑提交信息。", "Choose reword or squash to edit the commit message.")).
+						Style(s.FontSize(metaFont), s.TextColor(p.Faint))
 				}
 			}
 			if plan.showTodo {
@@ -162,22 +162,22 @@ func (a *App) wbRebaseModal() {
 				for _, e := range plan.entries {
 					lines = append(lines, fmt.Sprintf("%s %s %s", e.Action, wbShortHash(e.Hash), e.Subject))
 				}
-				ui.Column().Style(s.Padding(8, 10), s.Radius(6), s.Background(p.Raised), s.BorderWidth(1), s.BorderColor(p.Separator)).Children(func() {
-					ui.Text(strings.Join(lines, "\n")).Style(s.Font(homeMonoFont), s.FontSize(10), s.TextColor(p.Muted))
+				ui.Column().Style(s.Padding(8, 10), s.Radius(panelRowRadius), s.Background(p.Raised), s.BorderWidth(1), s.BorderColor(p.Separator)).Children(func() {
+					ui.Text(strings.Join(lines, "\n")).Style(s.Font(homeMonoFont), s.FontSize(metaFont), s.TextColor(p.Muted))
 				})
 			}
 			if plan.err != "" {
-				ui.Text(plan.err).Style(s.FontSize(10), s.TextColor(p.Red), s.MaxLines(3))
+				ui.Text(plan.err).Style(s.FontSize(metaFont), s.TextColor(p.Red), s.MaxLines(3))
 			}
-			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				todoLabel := t("查看 Git Todo", "View Git Todo")
+			panelActions().Children(func() {
+				todoLabel := t("查看待办列表", "View Git Todo")
 				if plan.showTodo {
-					todoLabel = t("隐藏 Git Todo", "Hide Git Todo")
+					todoLabel = t("隐藏待办列表", "Hide Git Todo")
 				}
-				ui.Button(todoLabel).Style(s.FontSize(10)).OnClick(func() {
+				ui.Button(todoLabel).Style(s.FontSize(actionFont)).OnClick(func() {
 					plan.showTodo = !plan.showTodo
 				})
-				ui.Button(t("重置", "Reset")).Style(s.FontSize(10)).OnClick(func() {
+				ui.Button(t("重置", "Reset")).Style(s.FontSize(actionFont)).OnClick(func() {
 					plan.entries = append([]wbRebaseEntry(nil), plan.initial...)
 					plan.selected = 0
 					plan.err = ""
@@ -187,7 +187,7 @@ func (a *App) wbRebaseModal() {
 					plan.open = false
 					st.rebase = nil
 				})
-				ui.PrimaryButton(t("开始变基", "Start Rebase")).Disabled(st.busy).OnClick(func() {
+				panelPrimaryButton(t("开始变基", "Start Rebase")).Disabled(st.busy).OnClick(func() {
 					if err := wbRebasePlanError(plan); err != "" {
 						plan.err = err
 						return
@@ -204,14 +204,15 @@ func (a *App) wbRebaseModal() {
 func (a *App) wbRebaseRow(plan *wbRebasePlan, i int) {
 	p := a.palette
 	entry := &plan.entries[i]
-	row := ui.Row().Key(entry.Hash).Style(s.Height(28), s.Padding(0, 4), s.Gap(6), s.Radius(4), s.Align(s.Center))
+	row := ui.Row().Key(entry.Hash).Style(s.Height(32), s.Padding(0, 8), s.Gap(6), s.Radius(panelRowRadius), s.Align(s.Center))
 	if plan.selected == i {
 		row.Style(s.Background(p.SelectedRow))
 	} else {
 		row.Style(s.Hover(s.Background(p.Hover)))
 	}
+	moved := false
 	row.Children(func() {
-		button := ui.Button(wbRebaseActionLabel(entry.Action)).Style(s.FontSize(9.5), s.Height(20), s.Width(84))
+		button := ui.Button(wbRebaseActionLabel(entry.Action)).Style(s.FontSize(metaFont), s.Height(panelCompactHeight), s.Width(104), s.Radius(panelControlRadius))
 		button.PopoverMenuButton(func(m *ui.Menu) {
 			for _, action := range wbRebaseActions {
 				m.Item(wbRebaseActionLabel(action)).Checked(entry.Action == action).OnClick(func() {
@@ -224,16 +225,17 @@ func (a *App) wbRebaseRow(plan *wbRebasePlan, i int) {
 				})
 			}
 		})
-		ui.Text(wbShortHash(entry.Hash)).Style(s.Font(homeMonoFont), s.FontSize(9.5), s.TextColor(p.Faint), s.Width(58))
+		ui.Text(wbShortHash(entry.Hash)).Style(s.Font(homeMonoFont), s.FontSize(metaFont), s.TextColor(p.Faint), s.Width(58))
 		subjColor := p.Ink
 		if entry.Action == "drop" {
 			subjColor = p.Red
 		}
-		ui.Text(entry.Subject).Style(s.FontSize(11), s.TextColor(subjColor), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
+		ui.Text(entry.Subject).Style(s.FontSize(listItemFont), s.TextColor(subjColor), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
 		if entry.Action == "drop" {
-			ui.Text(t("丢弃", "dropped")).Style(s.FontSize(9), s.TextColor(p.Red))
+			ui.Text(t("丢弃", "dropped")).Style(s.FontSize(metaFont), s.TextColor(p.Red))
 		}
 		a.iconButton("chevron-up", t("上移", "Move up"), func() {
+			moved = true
 			if i > 0 {
 				plan.entries[i-1], plan.entries[i] = plan.entries[i], plan.entries[i-1]
 				plan.selected = i - 1
@@ -241,6 +243,7 @@ func (a *App) wbRebaseRow(plan *wbRebasePlan, i int) {
 			}
 		})
 		a.iconButton("chevron-down", t("下移", "Move down"), func() {
+			moved = true
 			if i+1 < len(plan.entries) {
 				plan.entries[i+1], plan.entries[i] = plan.entries[i], plan.entries[i+1]
 				plan.selected = i + 1
@@ -249,7 +252,16 @@ func (a *App) wbRebaseRow(plan *wbRebasePlan, i int) {
 		})
 	})
 	row.OnClick(func() {
+		if moved {
+			moved = false
+			return
+		}
 		plan.selected = i
+	})
+	row.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind == ui.PointerPress && ev.Button == 0 {
+			moved = false
+		}
 	})
 }
 
@@ -260,7 +272,7 @@ func wbRebaseNeedsMessage(action string) bool {
 func wbRebaseActionLabel(action string) string {
 	switch action {
 	case "pick":
-		return t("保留 (pick)", "Pick")
+		return t("保留", "Pick")
 	case "reword":
 		return t("改信息", "Reword")
 	case "edit":

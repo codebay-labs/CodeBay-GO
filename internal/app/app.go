@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	pathpkg "path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -171,6 +172,9 @@ type App struct {
 	// outlives the tab, the dock's Git panes read it either way.
 	workbench     *workbench
 	workbenchOpen bool
+	// bgTasks is the unified background task manager shown as a bottom-right
+	// progress pill and an expandable task list.
+	bgTasks *bgTaskManager
 
 	// Settings workstream.
 	// agentRPC is the control-plane link to the daemon's ACP sessions. Nil
@@ -212,6 +216,10 @@ type App struct {
 	remoteLogScroll ui.ScrollState
 	remoteLogHost   string
 	remoteLogSeen   int
+	// scrollStates keeps persistent scroll state per view so reactive subtree
+	// rebuilds restore their position instead of jumping back to the top.
+	scrollStates     map[string]*ui.ScrollState
+	scrollStateOrder []string
 	// remoteCache is the local stale-while-revalidate copy of remote reads:
 	// panels, history and file text open from it at once, then refresh.
 	remoteCache *remotecache.Store
@@ -511,9 +519,12 @@ type App struct {
 	findQuery  string
 	findStatus string
 
-	status  string
-	err     string
-	started bool
+	status               string
+	err                  string
+	pendingToasts        []ui.Toast
+	pendingDismissToasts []string
+	toastSeq             uint64
+	started              bool
 
 	// Quit flow: readyToQuit lets the second pass through, and keepSessions
 	// decides whether the sessions are ended or left to a daemon. quit is the
@@ -581,6 +592,45 @@ func New() *App {
 		return ""
 	}
 	return a
+}
+
+const scrollStateCap = 512
+
+// scrollState returns a persistent *ui.ScrollState for key, lazily initialized
+// via ui.NewScrollState so reactive rebuilds preserve scroll position and
+// zero-value ScrollState panics cannot occur.
+func (a *App) scrollState(key string) *ui.ScrollState {
+	if a == nil || key == "" {
+		return ui.NewScrollState()
+	}
+	if a.scrollStates == nil {
+		a.scrollStates = make(map[string]*ui.ScrollState)
+	}
+	if st, ok := a.scrollStates[key]; ok && st != nil {
+		return st
+	}
+	st := ui.NewScrollState()
+	a.scrollStates[key] = st
+	a.scrollStateOrder = append(a.scrollStateOrder, key)
+	if len(a.scrollStateOrder) > scrollStateCap {
+		oldest := a.scrollStateOrder[0]
+		a.scrollStateOrder = a.scrollStateOrder[1:]
+		delete(a.scrollStates, oldest)
+	}
+	return st
+}
+
+func (a *App) resetScrollState(key string) {
+	if a == nil || a.scrollStates == nil {
+		return
+	}
+	delete(a.scrollStates, key)
+	for i, k := range a.scrollStateOrder {
+		if k == key {
+			a.scrollStateOrder = append(a.scrollStateOrder[:i], a.scrollStateOrder[i+1:]...)
+			break
+		}
+	}
 }
 
 func (a *App) currentModelContext() *ui.Context {
@@ -1671,6 +1721,9 @@ func (a *App) OpenShellForRender(dir string) { a.openShell(dir) }
 // openTerminalLink opens a path printed in the terminal in the reader; URLs and
 // paths outside the project go to the system.
 func (a *App) openTerminalLink(link string) bool {
+	if strings.Contains(link, "://") || strings.HasPrefix(link, "mailto:") {
+		return false
+	}
 	project, ok := a.project(a.activeProject)
 	if !ok {
 		return false
@@ -1678,6 +1731,25 @@ func (a *App) openTerminalLink(link string) bool {
 	path, line := splitLineAndColumn(link)
 	if path == "" {
 		return false
+	}
+	if project.Remote != "" {
+		clean := pathpkg.Clean(path)
+		if !strings.HasPrefix(clean, "/") {
+			clean = pathpkg.Join(pathpkg.Clean(project.Path), clean)
+		}
+		base := pathpkg.Clean(project.Path)
+		if !strings.HasPrefix(clean, base+"/") {
+			return false
+		}
+		relative := strings.TrimPrefix(clean, base+"/")
+		if relative == "" || relative == "." || strings.HasPrefix(relative, "..") {
+			return false
+		}
+		if !strings.Contains(relative, "/") && pathpkg.Ext(relative) == "" {
+			return false
+		}
+		a.post(func() { a.openPreviewAt(project.ID, relative, line) })
+		return true
 	}
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(project.Path, path)
@@ -1788,6 +1860,7 @@ func (a *App) View() {
 	a.bindUIContext()
 	a.applyWindowTheme(c)
 	a.closeConfirm()
+	a.quitDialogView(false)
 	// Remount the workspace and its scoped shortcuts only on navigation or theme changes.
 	type route struct {
 		mode         workspace.Mode
@@ -2055,6 +2128,7 @@ func (a *App) workspaceView(dark bool) {
 	a.paletteOverlay()
 	a.daemonPopover()
 	a.quotaPopover()
+	a.bgTasksOverlay()
 	a.imagePreviewDialog()
 	a.filePickDialog()
 	a.lspInstallDialog()
@@ -2089,10 +2163,35 @@ func (a *App) appNotifications() { a.windowNotifications(true) }
 // window's toasts. The viewport lets the pointer through, so the page stays
 // clickable while a notification shows, and ordinary toasts leave on their own
 // timer instead of waiting for a close click.
+// notifyToast queues a top-right notification rendered by windowNotifications.
+func (a *App) notifyToast(toast ui.Toast) {
+	if toast.Type == "error" {
+		a.recordBgEvent(bgEventError, t("系统", "System"), toast.Title, toast.Description)
+	}
+	a.pendingToasts = append(a.pendingToasts, toast)
+	a.toastSeq++
+}
+
+// notifyProgressToast shows a persistent spinning toast until replaced with the
+// same ID (success/error) or closed via dismissToast.
+func (a *App) notifyProgressToast(id, title, desc string) {
+	a.notifyToast(ui.Toast{ID: id, Title: title, Description: desc, Type: "loading", Timeout: -1})
+}
+
+// dismissToast closes an active toast by ID on the next notification frame.
+func (a *App) dismissToast(id string) {
+	if id == "" {
+		return
+	}
+	a.pendingDismissToasts = append(a.pendingDismissToasts, id)
+	a.toastSeq++
+}
+
 func (a *App) windowNotifications(approvals bool) {
 	watchUI(func() string {
 		var b strings.Builder
 		b.WriteString(a.err)
+		fmt.Fprintf(&b, "|t:%d", a.toastSeq)
 		b.WriteByte(0)
 		if approvals {
 			fmt.Fprintf(&b, "%v:%s:%v", a.mode(), a.activeTab, a.showsAgent())
@@ -2117,6 +2216,24 @@ func (a *App) windowNotificationsView(approvals bool) {
 			title, desc = head, strings.TrimSpace(rest)
 		}
 		c.AddToast(ui.Toast{ID: "app-error", Title: title, Description: desc, Type: "error", Timeout: 8 * time.Second})
+		a.recordBgEvent(bgEventError, t("系统", "System"), title, desc)
+		if a.window != nil || a.currentModelContext() != nil {
+			ui.AfterFrame(a.refreshModel)
+		}
+	}
+	if len(a.pendingDismissToasts) > 0 {
+		dismiss := a.pendingDismissToasts
+		a.pendingDismissToasts = nil
+		for _, id := range dismiss {
+			c.CloseToast(id)
+		}
+	}
+	if len(a.pendingToasts) > 0 {
+		batch := a.pendingToasts
+		a.pendingToasts = nil
+		for _, ts := range batch {
+			c.AddToast(ts)
+		}
 	}
 	p := a.palette
 	ui.ToastViewportBase(func(viewport ui.Element) {
@@ -2143,9 +2260,12 @@ func (a *App) windowNotificationsView(approvals bool) {
 		if ts.Description != "" {
 			align = style.Start
 		}
+		loading := ts.Type == "loading"
 		tb.Root.Style(style.Direction(style.Horizontal), style.Gap(10), style.Padding(10, 12), style.Radius(12), style.MinWidth(240), style.MaxWidth(380), style.Background(bg), shadow, style.Align(align)).Children(func() {
 			ui.Row().Style(style.Width(24), style.Height(24), style.Radius(7), style.Justify(style.Center), style.Align(style.Center), style.Background(mixColor(bg, ink, 0.14))).Children(func() {
-				if svg := Chrome(icon); svg != nil {
+				if loading {
+					ui.Spinner().Style(style.FontSize(12), style.TextColor(p.Brand))
+				} else if svg := Chrome(icon); svg != nil {
 					ui.Icon(svg).Style(style.Width(12), style.Height(12), style.TextColor(ink))
 				}
 			})
@@ -2155,11 +2275,13 @@ func (a *App) windowNotificationsView(approvals bool) {
 					ui.Text(ts.Description).Style(style.FontSize(11), style.TextColor(p.Muted), style.MaxLines(4))
 				}
 			})
-			tb.CloseButton().Label(t("关闭", "Close")).Style(style.Width(18), style.Height(18), style.Radius(9), style.Shrink(0)).Children(func() {
-				if svg := Chrome("x"); svg != nil {
-					ui.Icon(svg).Style(style.Width(9), style.Height(9), style.TextColor(p.Faint))
-				}
-			})
+			if !loading {
+				tb.CloseButton().Label(t("关闭", "Close")).Style(style.Width(18), style.Height(18), style.Radius(9), style.Shrink(0)).Children(func() {
+					if svg := Chrome("x"); svg != nil {
+						ui.Icon(svg).Style(style.Width(9), style.Height(9), style.TextColor(p.Faint))
+					}
+				})
+			}
 		})
 	})
 	if approvals {

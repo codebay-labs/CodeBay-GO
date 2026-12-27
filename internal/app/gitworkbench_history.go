@@ -45,23 +45,29 @@ func (a *App) wbConfirmModal() {
 		return
 	}
 	confirm := st.confirm
+	if !confirm.open {
+		st.confirm = nil
+		return
+	}
 	p := a.palette
 	modalUI(&confirm.open, func() {
-		ui.Column().Style(s.Width(440), s.Gap(10)).Children(func() {
+		panelForm(440).Children(func() {
 			color := p.Ink
 			if confirm.danger {
 				color = p.Red
 			}
-			ui.Text(confirm.title).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(color))
+			ui.Text(confirm.title).Style(panelTitle(color))
 			ui.Text(confirm.body).Style(s.FontSize(11), s.TextColor(p.Muted), s.MaxLines(6))
-			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+			panelActions().Children(func() {
 				ui.Button(t("取消", "Cancel")).OnClick(func() {
 					confirm.open = false
 					st.confirm = nil
 				})
-				button := ui.Button(confirm.action)
+				var button ui.Element
 				if confirm.danger {
-					button.Style(s.Background(p.Red), s.TextColor(p.Canvas))
+					button = dangerButton(confirm.action)
+				} else {
+					button = panelPrimaryButton(confirm.action)
 				}
 				button.Disabled(st.busy).OnClick(func() {
 					confirm.open = false

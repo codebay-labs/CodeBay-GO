@@ -709,3 +709,48 @@ func TestBridgeMCPReplayAcrossReconnect(t *testing.T) {
 		t.Fatalf("operation executed %d times", calls.Load())
 	}
 }
+
+func TestBridgeSkipsAndDisconnectsDisabledHost(t *testing.T) {
+	fake := newFakeRemoteDaemon()
+	var dials atomic.Int32
+	bridge := NewBridge(Options{
+		DialHost: func(context.Context, string) (func() (*ipc.Client, error), func(), error) {
+			dials.Add(1)
+			return fake.dial, nil, nil
+		},
+		PulseInterval:  time.Second,
+		ReconnectDelay: 20 * time.Millisecond,
+	})
+	defer bridge.Close()
+
+	// Disable cem before connecting -> ensureLink & Prewarm must skip it.
+	bridge.SyncDisabledHosts([]string{"cem"})
+	if _, err := bridge.ensureLink(context.Background(), "cem"); err == nil {
+		t.Fatal("expected disabled host ensureLink to fail")
+	}
+	bridge.Prewarm([]string{"cem"})
+	time.Sleep(40 * time.Millisecond)
+	if dials.Load() != 0 {
+		t.Fatalf("expected 0 dials for disabled host, got %d", dials.Load())
+	}
+	stMap := bridge.Status().(map[string]HostStatus)
+	if _, ok := stMap["cem"]; ok {
+		t.Fatalf("disabled host appeared in Status: %+v", stMap)
+	}
+
+	// Re-enable vm121, connect it, then disable it -> tunnel must be dropped & hidden.
+	if _, err := bridge.ensureLink(context.Background(), "vm121"); err != nil {
+		t.Fatalf("connect vm121: %v", err)
+	}
+	if bridge.getLink("vm121") == nil {
+		t.Fatal("expected active link for vm121")
+	}
+	bridge.SyncDisabledHosts([]string{"cem", "vm121"})
+	if bridge.getLink("vm121") != nil {
+		t.Fatal("expected vm121 link closed after disabling")
+	}
+	stMap = bridge.Status().(map[string]HostStatus)
+	if _, ok := stMap["vm121"]; ok {
+		t.Fatalf("disabled vm121 still present in Status: %+v", stMap)
+	}
+}

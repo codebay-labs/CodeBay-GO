@@ -21,6 +21,8 @@ type Action string
 const (
 	// ActionDiscard restores paths to HEAD, throwing uncommitted work away.
 	ActionDiscard Action = "discard"
+	// ActionClean deletes untracked files and directories from disk.
+	ActionClean Action = "clean"
 	// ActionWorktreeRemove deletes a worktree's directory and admin entry.
 	ActionWorktreeRemove Action = "worktree.remove"
 	// ActionWorktreeGroupAdd creates one worktree per repository, all or nothing.
@@ -253,7 +255,7 @@ func (w *Writer) discardPlan(ctx context.Context, repo repository, paths []strin
 	if _, ok := w.head(ctx, repo.root); !ok {
 		return Plan{}, fmt.Errorf("%w: %s", ErrNoHead, repo.root)
 	}
-	status, err := w.Reader().ReadStatus(ctx, repo.root)
+	status, err := w.Reader().ReadStatusFast(ctx, repo.root)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -278,6 +280,48 @@ func (w *Writer) discardPlan(ctx context.Context, repo repository, paths []strin
 			return Result{}, err
 		}
 		return Result{Action: ActionDiscard, Paths: targets}, nil
+	})
+}
+
+// cleanUntrackedPlan describes permanently deleting untracked paths and
+// registers the apply callback that runs git clean -fd.
+func (w *Writer) cleanUntrackedPlan(ctx context.Context, repo repository, paths []string) (Plan, error) {
+	cleaned, err := cleanPaths(paths)
+	if err != nil {
+		return Plan{}, err
+	}
+	if len(cleaned) == 0 {
+		return Plan{}, ErrNoPaths
+	}
+	status, err := w.Reader().ReadStatusFast(ctx, repo.root)
+	if err != nil {
+		return Plan{}, err
+	}
+	targets, err := cleanUntrackedTargets(status.Changes, cleaned)
+	if err != nil {
+		return Plan{}, err
+	}
+	impact := impactOf(status)
+	impact.Paths = targets
+	commands := []Command{}
+	if len(targets) > 0 {
+		commands = append(commands, Command{Dir: repo.root, Args: cleanArgs(targets)})
+	}
+	root := repo.root
+	return w.newPlan([]string{repo.key}, Plan{
+		Action: ActionClean, RepositoryRoot: root, Impact: impact, Commands: commands,
+	}, func(ctx context.Context) (Result, error) {
+		if len(targets) == 0 {
+			return Result{Action: ActionClean}, nil
+		}
+		out, err := w.write(ctx, root, cleanArgs(targets)...)
+		if err != nil {
+			return Result{}, err
+		}
+		if strings.Contains(out.Stdout+"\n"+out.Stderr, "Skipping repository") {
+			return Result{}, fmt.Errorf("%w: target contains a nested git repository and was not removed", ErrInvalidPath)
+		}
+		return Result{Action: ActionClean, Paths: targets}, nil
 	})
 }
 

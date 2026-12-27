@@ -183,14 +183,15 @@ type SnapshotEvent struct {
 }
 
 type StatusEvent struct {
-	Context        *acp.TurnContext `json:"context,omitempty"`
-	ChannelAttempt string           `json:"channel_attempt,omitempty"`
-	ID             string           `json:"id"`
-	Status         string           `json:"status"`
-	Error          string           `json:"error,omitempty"`
-	Title          string           `json:"title,omitempty"`
-	SessionID      string           `json:"session_id,omitempty"`
-	Agent          string           `json:"agent,omitempty"`
+	Context        *acp.TurnContext     `json:"context,omitempty"`
+	ChannelAttempt string               `json:"channel_attempt,omitempty"`
+	ID             string               `json:"id"`
+	Status         string               `json:"status"`
+	Error          string               `json:"error,omitempty"`
+	Title          string               `json:"title,omitempty"`
+	SessionID      string               `json:"session_id,omitempty"`
+	Agent          string               `json:"agent,omitempty"`
+	Reason         protocol.EventReason `json:"reason,omitempty"`
 }
 
 type RequestEvent struct {
@@ -719,7 +720,11 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	releaseNPX()
 	var servers []map[string]any
 	if p.ChannelTurn > 0 && sess.channelMember() {
-		servers, err = s.MCP.Open(ctx, p.ID, p.Cwd, !sess.ownsChannel, sess.channelTurn.Load, s.emit)
+		servers, err = s.MCP.Open(ctx, p.ID, p.Cwd, !sess.ownsChannel, func() (int64, string) {
+			sess.mu.Lock()
+			defer sess.mu.Unlock()
+			return sess.channelTurn.Load(), sess.channelAttempt
+		}, s.emit)
 		if err != nil {
 			s.onStderr(sess, "Channel MCP unavailable: "+err.Error())
 		}
@@ -857,11 +862,11 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			}
 		}
 	}
-	s.emitStatus(sess, "")
+	s.emitStatusWithReason(sess, "", protocol.ReasonReset)
 	if loadWarning != "" {
 		// The tab lives on a new provider session; say why the history is gone
 		// without failing the page. The next prompt clears the line.
-		s.emitStatus(sess, loadWarning)
+		s.emitStatusWithReason(sess, loadWarning, protocol.ReasonReset)
 	}
 	s.emitMeta(sess)
 
@@ -1060,6 +1065,7 @@ var builtInChannelMCPTools = map[string]bool{
 	"task_report":      true,
 	"artifact_publish": true,
 	"artifact_read":    true,
+	"cron_manage":      true,
 	"channel_reply":    true,
 	"workspace_note":   true,
 	"member_skills":    true,
@@ -1398,7 +1404,7 @@ func (s *Service) onExit(sess *Session, code int, err error) {
 	}
 	s.emit(protocol.EventAgentExit, ExitEvent{ChannelAttempt: sess.currentAttempt(), ID: sess.id, Code: code, Error: message})
 	if message != "" {
-		s.emitStatus(sess, message)
+		s.emitStatusWithReason(sess, message, protocol.ReasonTurnFailed)
 	}
 }
 
@@ -1433,7 +1439,7 @@ func (s *Service) failLocked(sess *Session, message string) {
 		biliCleanup()
 	}
 	s.emit(protocol.EventAgentEntry, EntryEvent{ChannelAttempt: sess.currentAttempt(), ID: sess.id, Index: entryIndex, Entry: entry})
-	s.emitStatus(sess, message)
+	s.emitStatusWithReason(sess, message, protocol.ReasonTurnFailed)
 	s.emit(protocol.EventAgentExit, ExitEvent{ChannelAttempt: sess.currentAttempt(), ID: sess.id, Code: -1, Error: message})
 }
 
@@ -1593,7 +1599,7 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 			sess.err = message
 			sess.mu.Unlock()
 			s.emit(protocol.EventAgentEntry, EntryEvent{ChannelAttempt: p.ChannelAttempt, ID: sess.id, Index: i, Entry: e})
-			s.emitAttemptStatus(sess, p.ChannelAttempt, message)
+			s.emitAttemptStatusWithReason(sess, p.ChannelAttempt, message, protocol.ReasonTurnFailed)
 			s.applyPendingPermission(sess)
 			s.drainQueue(sess)
 			return
@@ -1648,7 +1654,11 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 		}
 		s.reportChanges(sess)
 		s.applyPendingPermission(sess)
-		s.emitAttemptStatus(sess, p.ChannelAttempt, "")
+		reason := protocol.ReasonTurnComplete
+		if wasCancelling {
+			reason = protocol.ReasonTurnCancelled
+		}
+		s.emitAttemptStatusWithReason(sess, p.ChannelAttempt, "", reason)
 		s.drainQueue(sess)
 	}()
 	return nil
@@ -2785,10 +2795,35 @@ func (sess *Session) currentAttempt() string {
 	return sess.channelAttempt
 }
 
-func (s *Service) emitStatus(sess *Session, message string) {
-	s.emitAttemptStatus(sess, "", message)
+// RunningCount reports how many ACP sessions are currently executing or
+// waiting for user input.
+func (s *Service) RunningCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, sess := range s.sessions {
+		sess.mu.Lock()
+		if !sess.closed && (sess.status == StatusRunning || sess.status == StatusNeedsInput || sess.status == StatusStarting) {
+			n++
+		}
+		sess.mu.Unlock()
+	}
+	return n
 }
+
+func (s *Service) emitStatus(sess *Session, message string) {
+	s.emitAttemptStatusWithReason(sess, "", message, "")
+}
+
+func (s *Service) emitStatusWithReason(sess *Session, message string, reason protocol.EventReason) {
+	s.emitAttemptStatusWithReason(sess, "", message, reason)
+}
+
 func (s *Service) emitAttemptStatus(sess *Session, expected, message string) {
+	s.emitAttemptStatusWithReason(sess, expected, message, "")
+}
+
+func (s *Service) emitAttemptStatusWithReason(sess *Session, expected, message string, reason protocol.EventReason) {
 	sess.mu.Lock()
 	if expected != "" && expected != sess.channelAttempt {
 		sess.mu.Unlock()
@@ -2797,6 +2832,7 @@ func (s *Service) emitAttemptStatus(sess *Session, expected, message string) {
 	status := StatusEvent{ChannelAttempt: sess.channelAttempt,
 		ID: sess.id, Status: sess.status, Error: sess.err,
 		Title: sess.title, SessionID: sess.provider, Agent: sess.agent,
+		Reason: reason,
 	}
 	if sess.status == StatusReady {
 		status.Context = sess.turnContext

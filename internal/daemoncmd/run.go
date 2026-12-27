@@ -22,7 +22,9 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/attention"
 	"github.com/codebay-labs/codebay-go/internal/bilicontext"
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
+	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/channelsapi"
+	"github.com/codebay-labs/codebay-go/internal/cron"
 	"github.com/codebay-labs/codebay-go/internal/daemon"
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/filesapi"
@@ -32,6 +34,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/lock"
 	"github.com/codebay-labs/codebay-go/internal/paths"
+	"github.com/codebay-labs/codebay-go/internal/power"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/projectsapi"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
@@ -44,6 +47,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/settingsapi"
 	"github.com/codebay-labs/codebay-go/internal/shellenv"
 	"github.com/codebay-labs/codebay-go/internal/skillsapi"
+	"github.com/codebay-labs/codebay-go/internal/snapshot"
 	"github.com/codebay-labs/codebay-go/internal/systemapi"
 	"github.com/codebay-labs/codebay-go/internal/tabs"
 	"github.com/codebay-labs/codebay-go/internal/tabsapi"
@@ -134,8 +138,13 @@ func Run(socket string) {
 		defer webSocket.Close()
 	}
 
+	cronCtx, cronCancel := context.WithCancel(context.Background())
+	if daemonHandler.cron != nil {
+		daemonHandler.cron.Start(cronCtx)
+	}
+
 	stop := make(chan struct{})
-	go tickLoop(reg, stop)
+	go tickLoop(reg, daemonHandler, stop)
 
 	var stopOnce sync.Once
 	stopDaemon := make(chan struct{})
@@ -145,6 +154,13 @@ func Run(socket string) {
 	case <-stopDaemon:
 	}
 	close(stop)
+	cronCancel()
+	if daemonHandler.cron != nil {
+		daemonHandler.cron.Stop()
+	}
+	if daemonHandler.power != nil {
+		daemonHandler.power.Close()
+	}
 	// Ending the agents before the socket lets clients still read the last
 	// status and exit events.
 	daemonHandler.agents.CloseAll()
@@ -156,7 +172,7 @@ func Run(socket string) {
 	srv.Close()
 }
 
-func tickLoop(reg *daemon.Registry, stop <-chan struct{}) {
+func tickLoop(reg *daemon.Registry, h *handler, stop <-chan struct{}) {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
 	for {
@@ -165,20 +181,73 @@ func tickLoop(reg *daemon.Registry, stop <-chan struct{}) {
 			return
 		case <-t.C:
 			daemon.Tick(reg.All(), time.Now(), daemon.DefaultQuiet)
+			if h != nil && h.power != nil {
+				if h.agents != nil {
+					h.power.SetActive("acp", h.agents.RunningCount())
+				}
+				if h.channels != nil && h.channels.Hub() != nil {
+					h.power.SetActive("channels", h.channels.Hub().RunningCount())
+				}
+				if h.cron != nil {
+					h.power.SetActive("cron", h.cron.RunningCount())
+				}
+			}
 		}
 	}
+}
+
+func preventSleepEnabled(store *settings.Store) bool {
+	if store == nil {
+		return true
+	}
+	doc, err := store.Load()
+	if err != nil {
+		return true
+	}
+	if raw, ok := doc.Values["general.preventSleepWhileAgentRunning"]; ok {
+		if b, ok := raw.(bool); ok {
+			return b
+		}
+	}
+	return true
+}
+
+func disabledMachineHosts(store *settings.Store) []string {
+	if store == nil {
+		return nil
+	}
+	doc, err := store.Load()
+	if err != nil {
+		return nil
+	}
+	switch v := doc.Values["projectDisabledMachineHosts"].(type) {
+	case []string:
+		return v
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 // handler speaks the daemon's protocol: JSON for control, raw bytes for the
 // data plane.
 type handler struct {
-	reg      *daemon.Registry
-	host     *daemon.Host
-	rpc      *rpc.Registry
-	hub      *rpc.Hub
-	agents   *acpservice.Service
-	channels *channelsapi.Service
-	stop     func()
+	reg          *daemon.Registry
+	host         *daemon.Host
+	rpc          *rpc.Registry
+	hub          *rpc.Hub
+	agents       *acpservice.Service
+	channels     *channelsapi.Service
+	remoteBridge *remotessh.Bridge
+	cron         *cron.Scheduler
+	power        *power.Guard
+	stop         func()
 
 	mu    sync.Mutex
 	conns map[string]*connState
@@ -205,7 +274,8 @@ type connState struct {
 
 func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, projectStore *projects.Store, tabStore *tabs.Store, settingsStore *settings.Store) *handler {
 	h := &handler{reg: reg, host: host, conns: map[string]*connState{},
-		rpc: rpc.NewRegistry(), hub: rpc.NewHub()}
+		rpc: rpc.NewRegistry(), hub: rpc.NewHub(), power: power.NewGuard("CodeBay Go agent turn running")}
+	h.power.SetEnabled(preventSleepEnabled(settingsStore))
 	system := systemapi.New(h.rpc, h.hub, ipc.ProtocolVersion)
 	h.rpc.Register("describe", system.Describe)
 	h.rpc.Register(protocol.MethodPing, func(context.Context, json.RawMessage) (any, error) {
@@ -213,6 +283,9 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	})
 	h.rpc.Register(protocol.MethodVersion, func(context.Context, json.RawMessage) (any, error) {
 		return map[string]any{"protocol": ipc.ProtocolVersion, "epoch": reg.Epoch()}, nil
+	})
+	h.rpc.Register("daemon.power", func(context.Context, json.RawMessage) (any, error) {
+		return h.power.Status(), nil
 	})
 	// daemon.shutdown lets a newer build retire this one once it is idle: a
 	// daemon has no owner to outlive, so nothing else would ever stop it.
@@ -230,6 +303,45 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 
 	verifyAPI := verifyapi.New()
 	h.rpc.Register(protocol.MethodVerifyRun, verifyAPI.Run)
+
+	h.rpc.Register(protocol.MethodSnapshotCapture, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			Directory string `json:"directory"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil || strings.TrimSpace(p.Directory) == "" {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "directory is required")
+		}
+		tree, err := snapshot.Capture(ctx, p.Directory)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"tree": tree}, nil
+	})
+	h.rpc.Register(protocol.MethodSnapshotRevert, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			Directory string `json:"directory"`
+			Tree      string `json:"tree"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil || strings.TrimSpace(p.Directory) == "" || strings.TrimSpace(p.Tree) == "" {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "directory and tree are required")
+		}
+		return snapshot.Revert(ctx, p.Directory, p.Tree)
+	})
+	h.rpc.Register(protocol.MethodSnapshotDiff, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			Directory string `json:"directory"`
+			FromTree  string `json:"from_tree"`
+			ToTree    string `json:"to_tree,omitempty"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil || strings.TrimSpace(p.Directory) == "" || strings.TrimSpace(p.FromTree) == "" {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "directory and from_tree are required")
+		}
+		patch, err := snapshot.Diff(ctx, p.Directory, p.FromTree, p.ToTree)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"patch": patch}, nil
+	})
 
 	sessions := sessionapi.New(index)
 	h.rpc.Register(protocol.MethodSessionsList, sessions.List)
@@ -321,10 +433,33 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	h.rpc.Register(protocol.MethodFilesMkdir, filesAPI.Mkdir)
 	h.rpc.Register(protocol.MethodFilesCopy, filesAPI.Copy)
 
+	syncSettingsSideEffects := func() {
+		if h.power != nil {
+			h.power.SetEnabled(preventSleepEnabled(settingsStore))
+		}
+		if h.remoteBridge != nil {
+			h.remoteBridge.SyncDisabledHosts(disabledMachineHosts(settingsStore))
+		}
+		if h.channels != nil {
+			go h.channels.PrewarmRemotes()
+		}
+	}
 	settingsAPI := settingsapi.New(settingsStore)
 	h.rpc.Register(protocol.MethodSettingsGet, settingsAPI.Get)
-	h.rpc.Register(protocol.MethodSettingsPatch, settingsAPI.Patch)
-	h.rpc.Register(protocol.MethodSettingsReplace, settingsAPI.Replace)
+	h.rpc.Register(protocol.MethodSettingsPatch, func(ctx context.Context, params json.RawMessage) (any, error) {
+		res, err := settingsAPI.Patch(ctx, params)
+		if err == nil {
+			syncSettingsSideEffects()
+		}
+		return res, err
+	})
+	h.rpc.Register(protocol.MethodSettingsReplace, func(ctx context.Context, params json.RawMessage) (any, error) {
+		res, err := settingsAPI.Replace(ctx, params)
+		if err == nil {
+			syncSettingsSideEffects()
+		}
+		return res, err
+	})
 	h.rpc.Register(settingsapi.MethodMarkMigrated, settingsAPI.MarkMigrated)
 
 	aiService := aiapi.New()
@@ -468,11 +603,28 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 			OnTool:         chSvc.Hub().ChannelTool,
 			OnInputChanged: chSvc.NotifyTopic,
 		})
+		h.remoteBridge = remoteBridge
+		remoteBridge.SyncDisabledHosts(disabledMachineHosts(settingsStore))
 		chSvc.SetRemoteBridge(remoteBridge)
 		chSvc.Register(h.rpc)
 		go chSvc.PrewarmRemotes()
 	} else {
 		fmt.Fprintln(os.Stderr, "daemon: channels service disabled:", err)
+	}
+
+	if cronStore, err := cron.OpenStore(paths.DataDir()); err == nil {
+		h.cron = cron.NewScheduler(cronStore, channelCronDeliverer{h: h}, func(rec cron.RunRecord) {
+			h.broadcast(protocol.EventCronRun, rec)
+		})
+		h.cron.SetOnChange(func() {
+			h.broadcast(protocol.EventCronChanged, map[string]any{})
+		})
+		if h.channels != nil && h.channels.Hub() != nil {
+			h.channels.Hub().SetCronManager(h.cron)
+		}
+		h.registerCronRPCs()
+	} else {
+		fmt.Fprintln(os.Stderr, "daemon: cron scheduler disabled:", err)
 	}
 	return h
 }
@@ -821,4 +973,131 @@ func loopbackListener(h ipc.Handler) (*ipc.Server, error) {
 	}
 	fmt.Fprintln(os.Stderr, "daemon: listening on", addr, "(token in", ipc.TokenFileName+")")
 	return srv, nil
+}
+
+type channelCronDeliverer struct {
+	h *handler
+}
+
+func (d channelCronDeliverer) ActiveCronRuns() map[string]int {
+	if d.h == nil || d.h.channels == nil || d.h.channels.Hub() == nil {
+		return nil
+	}
+	return d.h.channels.Hub().ActiveCronRuns()
+}
+
+func (d channelCronDeliverer) DeliverCronJob(ctx context.Context, job cron.Job, now time.Time) (cron.DeliveryResult, error) {
+	if d.h == nil || d.h.channels == nil || d.h.channels.Hub() == nil || d.h.channels.Store() == nil {
+		return cron.DeliveryResult{}, errors.New("channels service is unavailable")
+	}
+	hub := d.h.channels.Hub()
+	store := d.h.channels.Store()
+	topicID := strings.TrimSpace(job.TopicID)
+	if job.Mode == cron.ModeIsolated {
+		title := fmt.Sprintf("[定时] %s · %s", job.Name, now.Format("01-02 15:04"))
+		top, err := store.CreateTopic(channels.Topic{
+			ChannelID: job.ChannelID,
+			Title:     title,
+			Kind:      channels.TopicGeneral,
+		})
+		if err != nil {
+			return cron.DeliveryResult{}, err
+		}
+		topicID = top.ID
+	} else if topicID == "" {
+		tid, err := store.DefaultTopicID(job.ChannelID)
+		if err != nil {
+			return cron.DeliveryResult{}, err
+		}
+		topicID = tid
+	}
+	msg, err := hub.SendExternalMessage(ctx, channels.InboundMessage{
+		ChannelID:  job.ChannelID,
+		TopicID:    topicID,
+		SenderID:   "cron:" + job.ID,
+		SenderName: "定时任务 · " + job.Name,
+		Source:     "cron",
+		Text:       job.Prompt,
+		Members:    job.Members,
+	})
+	if err != nil {
+		return cron.DeliveryResult{}, err
+	}
+	return cron.DeliveryResult{TopicID: msg.TopicID, MessageID: msg.ID}, nil
+}
+
+func (h *handler) registerCronRPCs() {
+	h.rpc.Register(protocol.MethodCronList, func(context.Context, json.RawMessage) (any, error) {
+		jobs := h.cron.ListJobs()
+		if jobs == nil {
+			jobs = []cron.Job{}
+		}
+		return map[string]any{"jobs": jobs}, nil
+	})
+	h.rpc.Register(protocol.MethodCronSave, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			Job cron.Job `json:"job"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
+		}
+		saved, err := h.cron.SaveJob(p.Job)
+		if err != nil {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "%v", err)
+		}
+		return map[string]any{"job": saved}, nil
+	})
+	h.rpc.Register(protocol.MethodCronDelete, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil || p.ID == "" {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "id is required")
+		}
+		if err := h.cron.DeleteJob(p.ID); err != nil {
+			return nil, err
+		}
+		return map[string]any{"id": p.ID, "deleted": true}, nil
+	})
+	h.rpc.Register(protocol.MethodCronToggle, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			ID      string `json:"id"`
+			Enabled bool   `json:"enabled"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil || p.ID == "" {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "id is required")
+		}
+		job, err := h.cron.ToggleJob(p.ID, p.Enabled)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"job": job}, nil
+	})
+	h.rpc.Register(protocol.MethodCronRunNow, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil || p.ID == "" {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "id is required")
+		}
+		rec, err := h.cron.RunNow(ctx, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"run": rec}, nil
+	})
+	h.rpc.Register(protocol.MethodCronRuns, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			JobID string `json:"job_id,omitempty"`
+			Limit int    `json:"limit,omitempty"`
+		}
+		if len(raw) > 0 && string(raw) != "null" {
+			_ = json.Unmarshal(raw, &p)
+		}
+		runs := h.cron.ListRuns(p.JobID, p.Limit)
+		if runs == nil {
+			runs = []cron.RunRecord{}
+		}
+		return map[string]any{"runs": runs}, nil
+	})
 }

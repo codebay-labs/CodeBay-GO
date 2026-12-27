@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -68,6 +68,9 @@ type wbRepo struct {
 	loading     bool
 	loaded      bool
 	err         string
+	// stageSeq bumps on every optimistic stage/unstage for this repo; a
+	// background status read only replaces changes while its sequence matches.
+	stageSeq uint64
 }
 
 // key uniquely identifies a checkout across local and remote machines.
@@ -135,13 +138,18 @@ func (r *wbRepo) hasConflicts() bool {
 type workbench struct {
 	scope         int
 	scopeMenuOpen bool
-	repos         []*wbRepo
-	active        string
-	repoMenuOpen  bool
+	// allRepos is every checkout discovered in the active workspace project;
+	// repos is the slice after applying folderGroup.
+	allRepos     []*wbRepo
+	folderGroup  string // "" = all repos, or a second-level folder under the workspace root
+	repos        []*wbRepo
+	active       string
+	repoMenuOpen bool
 
 	// Tree display state for the left Commit panel.
 	treeRevision    int
 	treeMode        bool
+	treeScroll      ui.ScrollState
 	collapsedGroups map[string]bool
 	collapsedRepos  map[string]bool
 	collapsedDirs   map[string]bool
@@ -162,6 +170,7 @@ type workbench struct {
 	status      string
 	statusErr   bool
 	busy        bool
+	stageMu     sync.Mutex
 	abortAt     string
 	failedRepos []*wbRepo
 	failedMsg   string
@@ -179,6 +188,10 @@ type workbench struct {
 	// Popovers & dialogs.
 	branchesMenuOpen bool
 	branchesQuery    string
+	// Project filter keys for the Branches popover and Stash Manager; empty
+	// means all repositories.
+	branchesRepoFilter string
+	stashRepoFilter    string
 
 	// Log & modals.
 	log           *wbLog
@@ -194,21 +207,16 @@ type workbench struct {
 	newTag        *wbNewTagDialog
 	stashFiles    map[string][]string
 	stashSelected string
+	stashDrop     string
 }
 
 // openWorkbench shows the workbench, or brings it back to the front.
 func (a *App) openWorkbench() {
 	if a.workbench == nil {
-		scope := wbScopeWorkspace
-		switch settingsString(a.settingsValues, "git", "scope") {
-		case "group":
-			scope = wbScopeGroup
-		case "all":
-			scope = wbScopeAll
-		}
 		a.workbench = &workbench{
-			scope:           scope,
+			folderGroup:     settingsString(a.settingsValues, "git", "folderGroup"),
 			treeMode:        true,
+			treeScroll:      *ui.NewScrollState(),
 			collapsedGroups: map[string]bool{},
 			collapsedRepos:  map[string]bool{},
 			collapsedDirs:   map[string]bool{},
@@ -327,81 +335,159 @@ func (a *App) wbPullRebases() bool {
 	return settingsString(a.settingsValues, "git", "pullMode") == "rebase"
 }
 
-// wbSetScope switches between workspace, workspace group, and all projects.
-func (a *App) wbSetScope(scope int) {
+// wbRepoFolderGroup returns the second-level folder under workspaceRoot that
+// holds repoPath, or "" when the repository is not inside a child folder.
+// A repo directly under the workspace root (workspace/solo) has no group;
+// workspace/backend/api-service belongs to "backend".
+func wbRepoFolderGroup(workspaceRoot, repoPath string) string {
+	if strings.TrimSpace(workspaceRoot) == "" || strings.TrimSpace(repoPath) == "" {
+		return ""
+	}
+	rel, err := filepath.Rel(filepath.Clean(workspaceRoot), filepath.Clean(repoPath))
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return ""
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) >= 2 && parts[0] != "" && parts[0] != "." && parts[0] != ".." {
+		return parts[0]
+	}
+	return ""
+}
+
+// wbFolderGroupInfo is one second-level folder group in the workbench's
+// repository switcher, with its aggregate state.
+type wbFolderGroupInfo struct {
+	name    string
+	repos   int
+	changes int
+	ahead   int
+	behind  int
+}
+
+// wbWorkspaceRoot is the active project's root, the anchor for folder groups.
+func (a *App) wbWorkspaceRoot() string {
+	if project, ok := a.project(a.activeProject); ok {
+		return filepath.Clean(project.Path)
+	}
+	return ""
+}
+
+// wbFolderGroups collects the unique second-level folder groups in allRepos,
+// sorted case-insensitively.
+func (a *App) wbFolderGroups() []wbFolderGroupInfo {
 	st := a.workbench
-	if st == nil || st.scope == scope {
+	if st == nil {
+		return nil
+	}
+	root := a.wbWorkspaceRoot()
+	byName := map[string]*wbFolderGroupInfo{}
+	for _, repo := range st.allRepos {
+		if repo == nil {
+			continue
+		}
+		name := wbRepoFolderGroup(root, repo.project.Path)
+		if name == "" {
+			continue
+		}
+		info := byName[name]
+		if info == nil {
+			info = &wbFolderGroupInfo{name: name}
+			byName[name] = info
+		}
+		info.repos++
+		info.changes += len(repo.changes)
+		info.ahead += repo.ahead
+		info.behind += repo.behind
+	}
+	out := make([]wbFolderGroupInfo, 0, len(byName))
+	for _, info := range byName {
+		out = append(out, *info)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		li, lj := strings.ToLower(out[i].name), strings.ToLower(out[j].name)
+		if li == lj {
+			return out[i].name < out[j].name
+		}
+		return li < lj
+	})
+	return out
+}
+
+// wbApplyFolderGroup filters allRepos into repos for the selected folder group
+// without touching disk. A group that no longer exists falls back to all repos.
+func (a *App) wbApplyFolderGroup() {
+	st := a.workbench
+	if st == nil {
 		return
 	}
-	st.scope = scope
-	st.scopeMenuOpen = false
-	name := "workspace"
-	switch scope {
-	case wbScopeGroup:
-		name = "group"
-	case wbScopeAll:
-		name = "all"
+	if st.allRepos == nil && len(st.repos) > 0 {
+		st.allRepos = st.repos
 	}
-	a.persistGitSettings(map[string]any{"scope": name})
+	if st.folderGroup == "" {
+		st.repos = st.allRepos
+	} else {
+		root := a.wbWorkspaceRoot()
+		filtered := make([]*wbRepo, 0, len(st.allRepos))
+		for _, repo := range st.allRepos {
+			if repo != nil && wbRepoFolderGroup(root, repo.project.Path) == st.folderGroup {
+				filtered = append(filtered, repo)
+			}
+		}
+		if len(filtered) == 0 {
+			st.folderGroup = ""
+			st.repos = st.allRepos
+		} else {
+			st.repos = filtered
+		}
+	}
+	if len(st.repos) == 0 {
+		return
+	}
+	for _, repo := range st.repos {
+		if repo != nil && filepath.Clean(repo.project.Path) == st.active {
+			return
+		}
+	}
+	for _, repo := range st.repos {
+		if repo != nil {
+			st.active = filepath.Clean(repo.project.Path)
+			return
+		}
+	}
+}
+
+// wbSetFolderGroup switches the visible repository set to one second-level
+// folder group (or all repos when group is ""), instantly and without a rescan.
+func (a *App) wbSetFolderGroup(group string) {
+	st := a.workbench
+	if st == nil {
+		return
+	}
+	st.folderGroup = group
+	st.scopeMenuOpen = false
+	a.wbApplyFolderGroup()
+	a.persistGitSettings(map[string]any{"folderGroup": st.folderGroup})
 	st.log = nil
 	st.logGeneration++
-	a.refreshWorkbench()
-}
-
-func wbScopeLabel(scope int) string {
-	switch scope {
-	case wbScopeGroup:
-		return t("工作区组", "Workspace group")
-	case wbScopeAll:
-		return t("全部项目", "All projects")
-	default:
-		return t("当前工作区", "Current workspace")
+	st.generation++
+	st.treeRevision++
+	a.refreshModel()
+	if st.loaded && len(st.repos) > 0 {
+		a.ensureWorkbenchLog()
 	}
 }
 
-// wbRepoProjects lists the seed projects for the active workbench scope.
+// wbRepoProjects lists the seed projects for the active workspace project:
+// its worktree group children when it has them, otherwise the project itself.
 func (a *App) wbRepoProjects() []projects.Project {
-	scope := wbScopeWorkspace
-	if a.workbench != nil {
-		scope = a.workbench.scope
+	project, ok := a.project(a.activeProject)
+	if !ok {
+		return nil
 	}
-	switch scope {
-	case wbScopeAll:
-		out := make([]projects.Project, len(a.projectList))
-		copy(out, a.projectList)
-		return out
-	case wbScopeGroup:
-		project, ok := a.project(a.activeProject)
-		if !ok {
-			return nil
-		}
-		if children := a.worktreeGroupChildren(project); len(children) > 0 {
-			return children
-		}
-		if project.GroupPath != nil && strings.TrimSpace(*project.GroupPath) != "" {
-			groupClean := filepath.Clean(*project.GroupPath)
-			var out []projects.Project
-			for _, candidate := range a.projectList {
-				if filepath.Clean(candidate.Path) == groupClean ||
-					(candidate.GroupPath != nil && filepath.Clean(*candidate.GroupPath) == groupClean) {
-					out = append(out, candidate)
-				}
-			}
-			if len(out) > 0 {
-				return out
-			}
-		}
-		return []projects.Project{project}
-	default:
-		project, ok := a.project(a.activeProject)
-		if !ok {
-			return nil
-		}
-		if children := a.worktreeGroupChildren(project); len(children) > 0 {
-			return children
-		}
-		return []projects.Project{project}
+	if children := a.worktreeGroupChildren(project); len(children) > 0 {
+		return children
 	}
+	return []projects.Project{project}
 }
 
 // refreshWorkbench rereads every repository the scope covers, off the main
@@ -414,21 +500,54 @@ func (a *App) refreshWorkbench() {
 	seeds := a.wbRepoProjects()
 	st.generation++
 	generation := st.generation
+	hasRemote := wbSeedsHaveRemote(seeds)
+	reposCacheKey := wbReposCacheKey(wbScopeWorkspace, seeds)
 	st.loading = true
 	a.refreshModel()
 	if !st.loaded {
-		st.repos = make([]*wbRepo, 0, len(seeds))
-		for _, project := range seeds {
-			st.repos = append(st.repos, &wbRepo{project: project, loading: true})
+		if hasRemote {
+			if cachedRepos, ok := a.wbLoadCachedRepos(reposCacheKey); ok {
+				st.allRepos = cachedRepos
+				st.loaded = true
+				a.wbApplyFolderGroup()
+				if st.log == nil {
+					a.ensureWorkbenchLog()
+				}
+			}
+		}
+		if !st.loaded {
+			st.allRepos = make([]*wbRepo, 0, len(seeds))
+			for _, project := range seeds {
+				st.allRepos = append(st.allRepos, &wbRepo{project: project, loading: true})
+			}
+			st.repos = st.allRepos
 		}
 	}
 	if st.active == "" && len(seeds) > 0 {
 		st.active = filepath.Clean(seeds[0].Path)
 	}
-	scope := st.scope
-	go func(seeds []projects.Project, scope int) {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	taskID := a.startBgTask(
+		t("扫描 Git 仓库", "Scanning Git repositories"),
+		fmt.Sprintf(t("正在扫描 %d 个目录", "Scanning %d folders"), len(seeds)),
+		len(seeds), cancel,
+		withBgTaskQuietDone(),
+	)
+	go func(seeds []projects.Project) {
 		defer cancel()
+		var progressDone atomic.Int64
+		var scanErrMu sync.Mutex
+		var scanErr error
+		recordScanErr := func(err error) {
+			if err == nil {
+				return
+			}
+			scanErrMu.Lock()
+			if scanErr == nil {
+				scanErr = err
+			}
+			scanErrMu.Unlock()
+		}
 
 		// Expand each seed folder into its checkouts, deduplicating by remote+path.
 		seen := map[string]bool{}
@@ -465,9 +584,27 @@ func (a *App) refreshWorkbench() {
 				sem <- struct{}{}
 				defer func() { <-sem }()
 				repo := &wbRepo{project: project, loaded: true}
-				defer func() { out[i] = repo }()
+				repoName := project.Name
+				if repoName == "" {
+					repoName = filepath.Base(project.Path)
+				}
+				var repoErr error
+				defer func() {
+					out[i] = repo
+					if repo != nil && repo.root != "" {
+						repoName = filepath.Base(repo.root)
+					}
+					n := int(progressDone.Add(1))
+					line := fmt.Sprintf("[%s] ✓ %s", repoName, t("已扫描", "Scanned"))
+					if repoErr != nil {
+						line = fmt.Sprintf("[%s] ✗ %s", repoName, repoErr.Error())
+					}
+					a.updateBgTask(taskID, repoName, n, len(seeds), line)
+				}()
 				if readErr != nil {
 					repo.err = readErr.Error()
+					repoErr = readErr
+					recordScanErr(readErr)
 					return
 				}
 				status, err := reader.ReadStatus(ctx, project.Path)
@@ -476,6 +613,8 @@ func (a *App) refreshWorkbench() {
 						repo = nil
 					} else {
 						repo.err = err.Error()
+						repoErr = err
+						recordScanErr(err)
 					}
 					return
 				}
@@ -509,27 +648,36 @@ func (a *App) refreshWorkbench() {
 		}
 		out = kept
 		// Deduplicate by repository root+checkout path in case two projects pointed to the same checkout.
+		if hasRemote && len(out) > 0 {
+			a.wbSaveCachedRepos(reposCacheKey, out)
+		}
+		scanErrMu.Lock()
+		firstScanErr := scanErr
+		scanErrMu.Unlock()
+		status := bgTaskDone
+		summary, errText := "", ""
+		switch {
+		case ctx.Err() == context.Canceled:
+			status = bgTaskCanceled
+			summary = t("已取消扫描。", "Scan canceled.")
+		case ctx.Err() != nil:
+			status = bgTaskFailed
+			errText = ctx.Err().Error()
+		case firstScanErr != nil:
+			status = bgTaskFailed
+			errText = firstScanErr.Error()
+		default:
+			summary = fmt.Sprintf(t("已扫描 %d 个仓库", "Scanned %d repositories"), len(out))
+		}
+		a.finishBgTask(taskID, status, summary, errText)
 		a.post(func() {
 			if a.workbench != st || st.generation != generation {
 				return
 			}
-			st.repos = out
+			st.allRepos = out
 			st.loading = false
 			st.loaded = true
-			if st.active != "" {
-				found := false
-				for _, repo := range out {
-					if filepath.Clean(repo.project.Path) == st.active {
-						found = true
-						break
-					}
-				}
-				if !found && len(out) > 0 {
-					st.active = filepath.Clean(out[0].project.Path)
-				}
-			} else if len(out) > 0 {
-				st.active = filepath.Clean(out[0].project.Path)
-			}
+			a.wbApplyFolderGroup()
 			// Reload log to stay in sync after writes/refreshes.
 			if st.log == nil {
 				a.ensureWorkbenchLog()
@@ -537,7 +685,7 @@ func (a *App) refreshWorkbench() {
 				a.reloadWorkbenchLog()
 			}
 		})
-	}(seeds, scope)
+	}(seeds)
 }
 
 func (a *App) ensureWorkbench() {
@@ -553,6 +701,7 @@ func (a *App) wbInitMaps() {
 	}
 	if st.collapsedGroups == nil {
 		st.collapsedGroups = map[string]bool{}
+		st.treeScroll = *ui.NewScrollState()
 	}
 	if st.collapsedRepos == nil {
 		st.collapsedRepos = map[string]bool{}
@@ -600,10 +749,18 @@ func (a *App) wbScopeHeader() {
 		a.headerButton("refresh", t("刷新全部仓库 (⌘R)", "Refresh all repositories (⌘R)"), st.loading, a.refreshWorkbench)
 	})
 
-	// Scope selector capsule (Current Workspace / Workspace Group / All Projects)
+	// Repository group capsule: All repos or one second-level folder group.
 	ui.Row().Style(s.Padding(2, railGutter)).Children(func() {
-		label := fmt.Sprintf("%s (%d)", wbScopeLabel(st.scope), len(st.repos))
-		btn := ui.Row().Style(s.Height(toolButtonSize), s.Width(s.Fill), s.MinWidth(0), s.Padding(0, 8), s.Gap(6), s.Radius(rowRadius), s.Align(s.Center), s.Background(p.DrawerWell), s.BorderWidth(1), s.BorderColor(p.DrawerWellEdge)).Label(label)
+		label := fmt.Sprintf("%s (%d)", t("全部仓库", "All repos"), len(st.repos))
+		if st.folderGroup != "" {
+			label = fmt.Sprintf("%s (%d)", st.folderGroup, len(st.repos))
+		} else if st.allRepos == nil {
+			// Directly injected workbench fixtures seed repos without allRepos;
+			// omit the count so the capsule does not shadow the log filter's
+			// "All Repositories (N)" menu item.
+			label = t("全部仓库", "All repos")
+		}
+		btn := ui.Row().Style(s.Height(toolButtonSize), s.Width(s.Fill), s.MinWidth(0), s.Padding(0, 8), s.Gap(6), s.Radius(rowRadius), s.Align(s.Center), s.Background(p.DrawerWell), s.BorderWidth(1), s.BorderColor(p.DrawerWellEdge)).Label(label).Tooltip(t("按二级目录切换仓库分组", "Group repositories by second-level folder"))
 		btn.Style(s.Hover(s.Background(p.DrawerWellHover)))
 		btn.Children(func() {
 			if svg := Chrome("folder"); svg != nil {
@@ -612,10 +769,10 @@ func (a *App) wbScopeHeader() {
 			ui.Text(label).Style(s.FontSize(listItemFont), s.TextColor(p.Ink), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
 			if ahead, behind := a.wbTotalDrift(); ahead > 0 || behind > 0 {
 				if ahead > 0 {
-					ui.Textf("↑%d", ahead).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(p.Brand))
+					ui.Textf("↑%d", ahead).Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(p.Brand))
 				}
 				if behind > 0 {
-					ui.Textf("↓%d", behind).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(p.Amber))
+					ui.Textf("↓%d", behind).Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(p.Amber))
 				}
 			}
 			if svg := Chrome("chevron-down"); svg != nil {
@@ -626,43 +783,83 @@ func (a *App) wbScopeHeader() {
 			st.scopeMenuOpen = !st.scopeMenuOpen
 		})
 		ui.Popover(btn, bindUI(&st.scopeMenuOpen), func(ui.Element) {
-			ui.Column().Style(s.Padding(4), s.Gap(2), s.MinWidth(210)).Children(func() {
-				scopes := []struct {
-					id   int
-					name string
-					desc string
-				}{
-					{wbScopeWorkspace, t("当前工作区", "Current Workspace"), t("当前项目及自动发现的子仓库", "Active project and discovered sub-repos")},
-					{wbScopeGroup, t("当前工作区组", "Workspace Group"), t("同组工作树与子项目", "Grouped worktrees and sub-projects")},
-					{wbScopeAll, t("全部项目", "All Projects"), t("聚合所有已添加项目的 Git 仓库", "All added projects' Git repositories")},
+			pp := a.popoverPalette()
+			allRepos := st.allRepos
+			if allRepos == nil {
+				allRepos = st.repos
+			}
+			totalChanges := 0
+			for _, repo := range allRepos {
+				if repo != nil {
+					totalChanges += len(repo.changes)
 				}
-				for _, sc := range scopes {
-					sc := sc
-					row := ui.Column().Style(s.Padding(5, 8), s.Gap(1), s.Radius(6)).Label(sc.name)
-					switch {
-					case st.scope == sc.id:
-						row.Style(s.Background(p.SelectedRow))
-					default:
-						row.Style(s.Hover(s.Background(p.Hover)))
+			}
+			scopeRow := func(name, subtitle string, selected bool, ahead, behind int, onClick func()) {
+				row := ui.Row().Style(s.Height(panelToolHeight), s.Padding(0, 8), s.Gap(6), s.Radius(panelRowRadius), s.Align(s.Center)).Label(name)
+				switch {
+				case selected:
+					row.Style(s.Background(pp.SelectedRow))
+				default:
+					row.Style(s.Hover(s.Background(pp.Hover)))
+				}
+				row.Children(func() {
+					if svg := Chrome("folder"); svg != nil {
+						ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(pp.Brand))
 					}
-					row.Children(func() {
-						ui.Text(sc.name).Style(s.FontSize(11.5), s.FontWeight(s.Bold), s.TextColor(p.Ink))
-						ui.Text(sc.desc).Style(s.FontSize(9.5), s.TextColor(p.Faint))
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+						ui.Text(name).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(pp.Ink), s.MaxLines(1), s.Ellipsis("…"))
+						if subtitle != "" {
+							ui.Text(subtitle).Style(s.FontSize(metaFont), s.TextColor(pp.Faint), s.MaxLines(1), s.Ellipsis("…"))
+						}
 					})
-					row.OnClick(func() {
-						a.wbSetScope(sc.id)
+					if ahead > 0 {
+						ui.Textf("↑%d", ahead).Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(pp.Brand))
+					}
+					if behind > 0 {
+						ui.Textf("↓%d", behind).Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(pp.Amber))
+					}
+				})
+				row.OnClick(onClick)
+			}
+			ui.Column().Style(s.Padding(6), s.Gap(2), s.MinWidth(210)).Children(func() {
+				ui.ScrollView().TrackScroll(a.scrollState("wb-scope-menu")).Style(s.MaxHeight(320)).Children(func() {
+					ui.Column().Style(s.Gap(2)).Children(func() {
+						allSubtitle := fmt.Sprintf(t("%d 个仓库", "%d repos"), len(allRepos))
+						if totalChanges > 0 {
+							allSubtitle += " · " + fmt.Sprintf(t("%d 处改动", "%d changes"), totalChanges)
+						}
+						allAhead, allBehind := 0, 0
+						for _, repo := range allRepos {
+							if repo != nil {
+								allAhead += repo.ahead
+								allBehind += repo.behind
+							}
+						}
+						scopeRow(t("全部仓库", "All repos"), allSubtitle, st.folderGroup == "", allAhead, allBehind, func() {
+							a.wbSetFolderGroup("")
+						})
+						for _, group := range a.wbFolderGroups() {
+							group := group
+							subtitle := fmt.Sprintf(t("%d 个仓库", "%d repos"), group.repos)
+							if group.changes > 0 {
+								subtitle += " · " + fmt.Sprintf(t("%d 处改动", "%d changes"), group.changes)
+							}
+							scopeRow(group.name, subtitle, st.folderGroup == group.name, group.ahead, group.behind, func() {
+								a.wbSetFolderGroup(group.name)
+							})
+						}
 					})
-				}
+				})
 				if pr, ok := a.project(a.activeProject); ok {
-					ui.Box().Style(s.Height(1), s.Width(s.Fill), s.Background(p.Hairline))
+					ui.Box().Style(s.Height(1), s.Width(s.Fill), s.Background(pp.Hairline))
 					sub := fmt.Sprintf(t("当前自动扫描最多 %d 层子目录", "Auto-scanning up to %d levels"), a.gitScanMaxDepth())
 					if len(pr.GitRepos) > 0 {
 						sub = fmt.Sprintf(t("当前项目已指定 %d 个仓库", "%d custom repos configured"), len(pr.GitRepos))
 					}
-					cfgRow := ui.Column().Style(s.Padding(5, 8), s.Gap(1), s.Radius(6), s.Hover(s.Background(p.Hover))).Label(t("指定 Git 仓库…", "Configure Git repos…"))
+					cfgRow := ui.Column().Style(s.Padding(6, 8), s.Gap(1), s.Radius(panelRowRadius), s.Hover(s.Background(pp.Hover))).Label(t("指定 Git 仓库…", "Configure Git repos…"))
 					cfgRow.Children(func() {
-						ui.Text(t("指定 Git 仓库 / 扫描设置…", "Configure Git repos…")).Style(s.FontSize(11.5), s.FontWeight(s.Bold), s.TextColor(p.Brand))
-						ui.Text(sub).Style(s.FontSize(9.5), s.TextColor(p.Faint))
+						ui.Text(t("指定 Git 仓库 / 扫描设置…", "Configure Git repos…")).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(pp.Brand))
+						ui.Text(sub).Style(s.FontSize(metaFont), s.TextColor(pp.Faint))
 					})
 					cfgRow.OnClick(func() {
 						st.scopeMenuOpen = false
@@ -750,7 +947,7 @@ func (a *App) wbCommitTree() {
 		if !repo.op.InProgress && len(conflicts) == 0 {
 			continue
 		}
-		ui.Column().Style(s.Padding(4), s.Gap(3), s.Radius(6), s.Background(p.Raised), s.BorderWidth(1), s.BorderColor(hexaAlpha(p.Red, 0.30))).Children(func() {
+		ui.Column().Style(s.Padding(4), s.Gap(3), s.Radius(panelRowRadius), s.Background(p.Raised), s.BorderWidth(1), s.BorderColor(hexaAlpha(p.Red, 0.30))).Children(func() {
 			if repo.op.InProgress {
 				a.wbOperationBanner(repo)
 			}
@@ -764,9 +961,9 @@ func (a *App) wbCommitTree() {
 	// 2. Errors on individual repositories (never block other repos).
 	for _, repo := range st.repos {
 		if repo.err != "" {
-			ui.Row().Style(s.Padding(4, 6), s.Gap(6), s.Radius(5), s.Background(p.Raised), s.Align(s.Center)).Children(func() {
-				ui.Text("!").Style(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(p.Red))
-				ui.Text(repo.displayName()+": "+repo.err).Style(s.FontSize(10), s.TextColor(p.Red), s.Grow(1), s.MaxLines(2), s.Ellipsis("…"))
+			ui.Row().Style(s.Padding(4, 6), s.Gap(6), s.Radius(panelRowRadius), s.Background(p.Raised), s.Align(s.Center)).Children(func() {
+				ui.Text("!").Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(p.Red))
+				ui.Text(repo.displayName()+": "+repo.err).Style(s.FontSize(metaFont), s.TextColor(p.Red), s.Grow(1), s.MaxLines(2), s.Ellipsis("…"))
 			})
 		}
 	}
@@ -811,7 +1008,7 @@ func (a *App) wbTreeChevron(collapsed bool, label string, onToggle func()) {
 	if collapsed {
 		chev = "chevron-right"
 	}
-	btn := ui.Row().Style(s.Width(wbTreeChevronWidth), s.Height(wbTreeChevronWidth), s.Radius(4), s.NoShrink(true), s.Justify(s.Center), s.Align(s.Center)).Label(label)
+	btn := ui.Row().Style(s.Width(wbTreeChevronWidth), s.Height(wbTreeChevronWidth), s.Radius(panelBadgeRadius), s.NoShrink(true), s.Justify(s.Center), s.Align(s.Center)).Label(label)
 	btn.Style(s.Hover(s.Background(p.DrawerHover)))
 	btn.Children(func() {
 		if svg := Chrome(chev); svg != nil {
@@ -857,14 +1054,14 @@ func (a *App) wbStagingGroup(groupKey, title string, isStaged, multiRepo bool, q
 
 	collapsed := st.collapsedGroups[groupKey]
 	// Depth 0: Group header row
-	ui.Row().Style(s.Height(wbSectionHeight), s.PaddingStart(wbTreePad(0)), s.PaddingEnd(4), s.Gap(wbTreeGap), s.Radius(5), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.Height(wbSectionHeight), s.PaddingStart(wbTreePad(0)), s.PaddingEnd(4), s.Gap(wbTreeGap), s.Radius(panelRowRadius), s.Align(s.Center)).Children(func() {
 		a.wbTreeChevron(collapsed, title, func() {
 			st.treeRevision++
 			a.refreshModel()
 			st.collapsedGroups[groupKey] = !collapsed
 		})
 		checked := isStaged && totalFiles > 0
-		box := ui.Checkbox(bindUI(&checked), "")
+		box := ui.Checkbox(ui.NewSignal(checked), "")
 		box.OnChange(func() {
 			if totalFiles > 0 {
 				if isStaged {
@@ -879,11 +1076,11 @@ func (a *App) wbStagingGroup(groupKey, title string, isStaged, multiRepo bool, q
 		ui.Spacer()
 		if totalFiles > 0 {
 			if isStaged {
-				ui.Button(t("全部取消", "Unstage All")).Style(s.FontSize(metaFont), s.Height(controlSize)).Disabled(st.busy).OnClick(func() {
+				ui.Button(t("全部取消", "Unstage All")).Style(s.FontSize(metaFont), s.Height(panelCompactHeight), s.Radius(panelControlRadius)).Disabled(st.busy).OnClick(func() {
 					a.wbUnstageAllRepos()
 				})
 			} else {
-				ui.Button(t("全部暂存", "Stage All")).Style(s.FontSize(metaFont), s.Height(controlSize)).Disabled(st.busy).OnClick(func() {
+				ui.Button(t("全部暂存", "Stage All")).Style(s.FontSize(metaFont), s.Height(panelCompactHeight), s.Radius(panelControlRadius)).Disabled(st.busy).OnClick(func() {
 					a.wbStageAllRepos()
 				})
 			}
@@ -915,7 +1112,7 @@ func (a *App) wbStagingGroup(groupKey, title string, isStaged, multiRepo bool, q
 
 		if showRepoHeader {
 			// Depth 1: Repository header row
-			hdr := ui.Row().Key("wbrepo:"+rKey).Style(s.Height(wbRowHeight), s.PaddingStart(wbTreePad(1)), s.PaddingEnd(4), s.Gap(wbTreeGap), s.Radius(6), s.Align(s.Center))
+			hdr := ui.Row().Key("wbrepo:"+rKey).Style(s.Height(wbRowHeight), s.PaddingStart(wbTreePad(1)), s.PaddingEnd(4), s.Gap(wbTreeGap), s.Radius(panelRowRadius), s.Align(s.Center))
 			hdr.Style(s.Hover(s.Background(p.DrawerHover)))
 			toggled := false
 			hdr.Children(func() {
@@ -926,8 +1123,7 @@ func (a *App) wbStagingGroup(groupKey, title string, isStaged, multiRepo bool, q
 					toggled = true
 				})
 
-				checked := isStaged
-				box := ui.Checkbox(bindUI(&checked), "")
+				box := ui.Checkbox(ui.NewSignal(isStaged), "")
 				box.OnChange(func() {
 					toggled = true
 					if isStaged {
@@ -952,8 +1148,15 @@ func (a *App) wbStagingGroup(groupKey, title string, isStaged, multiRepo bool, q
 				ui.Textf("%d", len(files)).Style(s.FontSize(badgeFont), s.TextColor(p.Faint))
 			})
 			hdr.OnClick(func() {
-				if !toggled {
-					a.wbSelectRepo(repo)
+				if toggled {
+					toggled = false
+					return
+				}
+				a.wbSelectRepo(repo)
+			})
+			hdr.OnPointer(func(ev ui.PointerEvent) {
+				if ev.Kind == ui.PointerPress && ev.Button == 0 {
+					toggled = false
 				}
 			})
 			if rCollapsed {
@@ -1001,7 +1204,7 @@ func (a *App) wbRenderFilesByDir(repo *wbRepo, rKey string, files []gitread.File
 		}
 		dKey := rKey + ":" + dir
 		dCollapsed := st.collapsedDirs[dKey]
-		dRow := ui.Row().Key("wbdir:"+dKey).Style(s.Height(wbRowHeight), s.PaddingStart(wbTreePad(depth)), s.PaddingEnd(4), s.Gap(wbTreeGap), s.Radius(6), s.Align(s.Center))
+		dRow := ui.Row().Key("wbdir:"+dKey).Style(s.Height(wbRowHeight), s.PaddingStart(wbTreePad(depth)), s.PaddingEnd(4), s.Gap(wbTreeGap), s.Radius(panelRowRadius), s.Align(s.Center))
 		dRow.Style(s.Hover(s.Background(p.DrawerHover)))
 		boxChanged := false
 		dRow.Children(func() {
@@ -1011,8 +1214,7 @@ func (a *App) wbRenderFilesByDir(repo *wbRepo, rKey string, files []gitread.File
 				st.collapsedDirs[dKey] = !dCollapsed
 				boxChanged = true
 			})
-			checked := isStaged
-			box := ui.Checkbox(bindUI(&checked), "")
+			box := ui.Checkbox(ui.NewSignal(isStaged), "")
 			box.OnChange(func() {
 				boxChanged = true
 				paths := wbPathsOf(groupFiles)
@@ -1029,10 +1231,17 @@ func (a *App) wbRenderFilesByDir(repo *wbRepo, rKey string, files []gitread.File
 			ui.Textf("%d", len(groupFiles)).Style(s.FontSize(badgeFont), s.TextColor(p.Faint))
 		})
 		dRow.OnClick(func() {
-			if !boxChanged {
-				st.treeRevision++
-				a.refreshModel()
-				st.collapsedDirs[dKey] = !dCollapsed
+			if boxChanged {
+				boxChanged = false
+				return
+			}
+			st.treeRevision++
+			a.refreshModel()
+			st.collapsedDirs[dKey] = !dCollapsed
+		})
+		dRow.OnPointer(func(ev ui.PointerEvent) {
+			if ev.Kind == ui.PointerPress && ev.Button == 0 {
+				boxChanged = false
 			}
 		})
 		if !dCollapsed {
@@ -1060,33 +1269,74 @@ func (a *App) wbSelectRepo(repo *wbRepo) {
 // wbConflictRow draws one conflicted file with inline IDEA resolution actions.
 func (a *App) wbConflictRow(repo *wbRepo, change gitread.FileChange) {
 	p := a.palette
-	ui.Column().Style(s.Padding(2, 4), s.Gap(3), s.Radius(4)).Children(func() {
-		row := ui.Row().Style(s.Height(22), s.Gap(5), s.Align(s.Center))
+	ui.Column().Style(s.Padding(2, 4), s.Gap(3), s.Radius(panelRowRadius)).Children(func() {
+		row := ui.Row().Style(s.Height(panelCompactHeight), s.Gap(5), s.Align(s.Center))
 		row.Style(s.Hover(s.Background(p.Hover)))
 		row.Children(func() {
-			ui.Text("!").Style(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(p.Red), s.Width(12), s.TextAlign(s.Center))
-			ui.Text(repo.displayName()).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(p.Muted), s.MaxLines(1))
-			ui.Text(change.Path).Style(s.FontSize(10.5), s.TextColor(p.Ink), s.Grow(1), s.MaxLines(1), s.Ellipsis("…")).Tooltip(change.Path)
+			ui.Text("!").Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(p.Red), s.Width(12), s.TextAlign(s.Center))
+			ui.Text(repo.displayName()).Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(p.Muted), s.MaxLines(1))
+			ui.Text(change.Path).Style(s.FontSize(listItemFont), s.TextColor(p.Ink), s.Grow(1), s.MaxLines(1), s.Ellipsis("…")).Tooltip(change.Path)
 		})
 		row.ContextMenu(func(m *ui.Menu) { a.wbChangeMenu(m, repo, change) })
 		row.OnClick(func() {
 			a.openWBConflictModal(repo, change)
 		})
-		ui.Row().Style(s.PaddingStart(16), s.Gap(4), s.Align(s.Center)).Children(func() {
-			ui.Button(t("我方", "Ours")).Style(s.FontSize(9), s.Height(18)).Disabled(a.workbench.busy).OnClick(func() {
+		ui.Row().Style(s.PaddingStart(16), s.Gap(4), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Button(t("我方", "Ours")).Style(s.FontSize(metaFont), s.Height(panelCompactHeight), s.Radius(panelControlRadius)).Disabled(a.workbench.busy).OnClick(func() {
 				a.wbResolve(repo, change, gitwrite.Ours)
 			})
-			ui.Button(t("对方", "Theirs")).Style(s.FontSize(9), s.Height(18)).Disabled(a.workbench.busy).OnClick(func() {
+			ui.Button(t("对方", "Theirs")).Style(s.FontSize(metaFont), s.Height(panelCompactHeight), s.Radius(panelControlRadius)).Disabled(a.workbench.busy).OnClick(func() {
 				a.wbResolve(repo, change, gitwrite.Theirs)
 			})
-			ui.Button(t("三方合并…", "3-Way Merge…")).Style(s.FontSize(9), s.Height(18)).Disabled(a.workbench.busy).OnClick(func() {
+			ui.Button(t("三方合并…", "3-Way Merge…")).Style(s.FontSize(metaFont), s.Height(panelCompactHeight), s.Radius(panelControlRadius)).Disabled(a.workbench.busy).OnClick(func() {
 				a.openWBConflictModal(repo, change)
 			})
-			ui.Button(t("标记解决", "Mark Resolved")).Style(s.FontSize(9), s.Height(18)).Disabled(a.workbench.busy).OnClick(func() {
+			ui.Button(t("标记解决", "Mark Resolved")).Style(s.FontSize(metaFont), s.Height(panelCompactHeight), s.Radius(panelControlRadius)).Disabled(a.workbench.busy).OnClick(func() {
 				a.wbStage(repo, change)
 			})
 		})
 	})
+}
+
+type wbCommitFormState struct {
+	revision    int
+	stagedFiles int
+	repos       int
+	hasConflict bool
+	draft       string
+	busy        bool
+	amend       bool
+}
+
+type wbCommitAIState struct {
+	revision int
+	staged   int
+	aiBusy   bool
+}
+
+func (a *App) wbCommitStagedFacts() (stagedFiles, repos int, hasConflict bool) {
+	targets := a.wbCommitTargets()
+	repos = len(targets)
+	for _, repo := range targets {
+		stagedFiles += len(wbPathsInArea(repo.changes, gitread.Staged))
+		if repo.hasConflicts() {
+			hasConflict = true
+		}
+	}
+	return stagedFiles, repos, hasConflict
+}
+
+func (a *App) wbCommitFormSnapshot(st *workbench) wbCommitFormState {
+	stagedFiles, repos, hasConflict := a.wbCommitStagedFacts()
+	return wbCommitFormState{
+		revision:    st.treeRevision,
+		stagedFiles: stagedFiles,
+		repos:       repos,
+		hasConflict: hasConflict,
+		draft:       st.draft,
+		busy:        st.busy,
+		amend:       st.amend,
+	}
 }
 
 // wbCommitForm is the IDEA-style commit box: AI message generation, history,
@@ -1097,27 +1347,18 @@ func (a *App) wbCommitForm() {
 		return
 	}
 	p := a.palette
-	targets := a.wbCommitTargets()
-	stagedFiles := 0
-	hasConflict := false
-	for _, repo := range targets {
-		stagedFiles += len(wbPathsInArea(repo.changes, gitread.Staged))
-		if repo.hasConflicts() {
-			hasConflict = true
-		}
-	}
 
-	ui.Column().Style(s.Width(s.Fill), s.Padding(8, 10), s.Gap(6)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Padding(10, 12), s.Gap(8)).Children(func() {
 		// Partial failure banner with retry button
 		if len(st.failedRepos) > 0 && st.failedMsg != "" {
-			ui.Column().Style(s.Padding(6, 8), s.Gap(4), s.Radius(6), s.Background(hexaAlpha(p.Red, 0.12)), s.BorderWidth(1), s.BorderColor(hexaAlpha(p.Red, 0.35))).Children(func() {
-				ui.Text(st.failedMsg).Style(s.FontSize(10), s.TextColor(p.Red), s.MaxLines(3), s.Ellipsis("…"))
-				ui.Row().Style(s.Gap(6), s.Justify(s.End)).Children(func() {
-					ui.Button(t("关闭", "Dismiss")).Style(s.FontSize(9), s.Height(18)).OnClick(func() {
+			ui.Column().Style(s.Padding(8, 10), s.Gap(6), s.Radius(panelRowRadius), s.Background(hexaAlpha(p.Red, 0.12)), s.BorderWidth(1), s.BorderColor(hexaAlpha(p.Red, 0.35))).Children(func() {
+				ui.Text(st.failedMsg).Style(s.FontSize(metaFont), s.TextColor(p.Red), s.MaxLines(3), s.Ellipsis("…"))
+				ui.Row().Style(s.Gap(6), s.Justify(s.End), s.Wrap(true)).Children(func() {
+					ui.Button(t("关闭", "Dismiss")).Style(s.FontSize(metaFont), s.Height(panelCompactHeight), s.Radius(panelControlRadius)).OnClick(func() {
 						st.failedRepos = nil
 						st.failedMsg = ""
 					})
-					ui.Button(t("重试失败仓库", "Retry Failed")).Style(s.FontSize(9), s.Height(18), s.Background(p.Red), s.TextColor(hex(0xFFFFFF))).OnClick(func() {
+					dangerButton(t("重试失败仓库", "Retry Failed")).Style(s.FontSize(metaFont), s.Height(panelCompactHeight)).OnClick(func() {
 						a.wbCommitRepos(st.failedRepos, false)
 					})
 				})
@@ -1126,12 +1367,17 @@ func (a *App) wbCommitForm() {
 
 		// Mini toolbar: ✨ AI generate, History, subject len, ⚙ options
 		ui.Row().Style(s.Height(toolButtonSize), s.Gap(4), s.Align(s.Center)).Children(func() {
-			aiLabel := t("AI 生成", "AI")
-			if st.aiBusy {
-				aiLabel = t("生成中…", "Generating…")
-			}
-			a.tintButton("sparkles", aiLabel, p.Brand, st.aiBusy || stagedFiles == 0, func() {
-				a.wbGenerateCommitMessage()
+			watchModel(a, func() wbCommitAIState {
+				staged, _, _ := a.wbCommitStagedFacts()
+				return wbCommitAIState{revision: st.treeRevision, staged: staged, aiBusy: st.aiBusy}
+			}, func(state wbCommitAIState) {
+				aiLabel := t("AI 生成", "AI")
+				if state.aiBusy {
+					aiLabel = t("生成中…", "Generating…")
+				}
+				a.tintButton("sparkles", aiLabel, p.Brand, state.aiBusy || state.staged == 0, func() {
+					a.wbGenerateCommitMessage()
+				})
 			})
 
 			histBtn := ui.Button(t("历史 ▾", "History ▾")).Style(s.FontSize(actionFont), s.Height(toolButtonSize)).Disabled(len(st.commitHistory) == 0)
@@ -1139,16 +1385,17 @@ func (a *App) wbCommitForm() {
 				st.historyMenuOpen = !st.historyMenuOpen
 			})
 			ui.Popover(histBtn, bindUI(&st.historyMenuOpen), func(ui.Element) {
-				ui.ScrollView().Style(s.MaxHeight(220)).Children(func() {
-					ui.Column().Style(s.Padding(4), s.Gap(2), s.Width(250)).Children(func() {
-						ui.Text(t("最近提交信息", "Recent commit messages")).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(p.Muted), s.Padding(2, 6))
+				pp := a.popoverPalette()
+				ui.ScrollView().TrackScroll(a.scrollState("wb-commit-history")).Style(s.MaxHeight(220)).Children(func() {
+					ui.Column().Style(s.Padding(6), s.Gap(2), s.Width(250)).Children(func() {
+						ui.Text(t("最近提交信息", "Recent commit messages")).Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(pp.Muted), s.Padding(2, 6))
 						for _, msg := range st.commitHistory {
 							msg := msg
 							first, _, _ := strings.Cut(msg, "\n")
-							row := ui.Row().Style(s.Height(24), s.Padding(0, 6), s.Radius(4), s.Align(s.Center))
-							row.Style(s.Hover(s.Background(p.Hover)))
+							row := ui.Row().Style(s.Height(panelCompactHeight), s.Padding(0, 6), s.Radius(panelRowRadius), s.Align(s.Center))
+							row.Style(s.Hover(s.Background(pp.Hover)))
 							row.Children(func() {
-								ui.Text(first).Style(s.FontSize(10.5), s.TextColor(p.Ink), s.MaxLines(1), s.Ellipsis("…"))
+								ui.Text(first).Style(s.FontSize(listItemFont), s.TextColor(pp.Ink), s.MaxLines(1), s.Ellipsis("…"))
 							})
 							row.OnClick(func() {
 								st.draft = msg
@@ -1168,7 +1415,7 @@ func (a *App) wbCommitForm() {
 					if n > 72 {
 						col = p.Amber
 					}
-					ui.Textf("%d/72", n).Style(s.Font(homeMonoFont), s.FontSize(9), s.TextColor(col))
+					ui.Textf("%d/72", n).Style(s.Font(homeMonoFont), s.FontSize(metaFont), s.TextColor(col))
 				}
 			})
 
@@ -1176,16 +1423,17 @@ func (a *App) wbCommitForm() {
 				st.commitOptsOpen = !st.commitOptsOpen
 			})
 			ui.Popover(optsBtn, bindUI(&st.commitOptsOpen), func(ui.Element) {
-				ui.Column().Style(s.Padding(8, 10), s.Gap(8), s.Width(240)).Children(func() {
-					ui.Text(t("提交选项", "Commit Options")).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(p.Ink))
-					amendBox := ui.Checkbox(bindUI(&st.amend), t("修补上次提交 (Amend)", "Amend last commit")).Style(s.FontSize(10.5))
+				pp := a.popoverPalette()
+				ui.Column().Style(s.Padding(6), s.Gap(2), s.Width(240)).Children(func() {
+					ui.Text(t("提交选项", "Commit Options")).Style(s.FontSize(listItemFont), s.FontWeight(s.Bold), s.TextColor(pp.Ink), s.Padding(2, 4))
+					amendBox := ui.Checkbox(bindUI(&st.amend), t("修补上次提交 (Amend)", "Amend last commit")).Style(s.FontSize(actionFont), s.TextColor(pp.Ink))
 					amendBox.OnChange(func() {
 						a.wbOnToggleAmend()
 					})
-					if len(targets) > 1 {
-						ui.Text(t("多仓库同时暂存时不支持 Amend。", "Amend is disabled when multiple repos are staged.")).Style(s.FontSize(9.5), s.TextColor(p.Amber), s.MaxLines(2))
+					if len(a.wbCommitTargets()) > 1 {
+						ui.Text(t("多仓库同时暂存时不支持修补提交。", "Amend is disabled when multiple repos are staged.")).Style(s.FontSize(metaFont), s.TextColor(pp.Amber), s.MaxLines(2), s.Padding(2, 4))
 					}
-					ui.Checkbox(bindUI(&st.signOff), t("添加签名 (Sign-off)", "Sign-off")).Style(s.FontSize(10.5)).OnChange(func() {
+					ui.Checkbox(bindUI(&st.signOff), t("添加签名 (Sign-off)", "Sign-off")).Style(s.FontSize(actionFont), s.TextColor(pp.Ink)).OnChange(func() {
 						a.persistGitSettings(map[string]any{"signOff": st.signOff})
 					})
 				})
@@ -1205,52 +1453,56 @@ func (a *App) wbCommitForm() {
 			} else if st.busy {
 				color = p.Faint
 			}
-			ui.Text(st.status).Style(s.FontSize(10), s.TextColor(color), s.MaxLines(2), s.Ellipsis("…"))
+			ui.Text(st.status).Style(s.FontSize(metaFont), s.TextColor(color), s.MaxLines(2), s.Ellipsis("…"))
 		}
 
-		// Summary & inline Amend checkbox
-		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-			summary := t("还没有暂存任何内容", "Nothing staged yet")
-			summaryColor := p.Faint
-			switch {
-			case hasConflict:
-				summary = t("目标仓库存在未解决冲突", "Target repo has unresolved conflicts")
-				summaryColor = p.Red
-			case stagedFiles > 0:
-				if len(targets) > 1 {
-					summary = fmt.Sprintf(t("已暂存 %d 文件 · %d 仓库", "%d files · %d repos staged"), stagedFiles, len(targets))
-				} else {
-					summary = fmt.Sprintf(t("已暂存 %d 个文件", "%d files staged"), stagedFiles)
+		// Summary, inline Amend checkbox, and Commit / Commit & Push buttons
+		// follow the staged count without remounting the TextArea above.
+		watchModel(a, func() wbCommitFormState {
+			return a.wbCommitFormSnapshot(st)
+		}, func(state wbCommitFormState) {
+			// Summary & inline Amend checkbox
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				summary := t("还没有暂存任何内容", "Nothing staged yet")
+				summaryColor := p.Faint
+				switch {
+				case state.hasConflict:
+					summary = t("目标仓库存在未解决冲突", "Target repo has unresolved conflicts")
+					summaryColor = p.Red
+				case state.stagedFiles > 0:
+					if state.repos > 1 {
+						summary = fmt.Sprintf(t("已暂存 %d 文件 · %d 仓库", "%d files · %d repos staged"), state.stagedFiles, state.repos)
+					} else {
+						summary = fmt.Sprintf(t("已暂存 %d 个文件", "%d files staged"), state.stagedFiles)
+					}
+					summaryColor = p.Muted
+				case state.amend:
+					summary = t("将修补当前仓库上次提交", "Will amend active repo's HEAD")
+					summaryColor = p.Brand
 				}
-				summaryColor = p.Muted
-			case st.amend:
-				summary = t("将修补当前仓库上次提交", "Will amend active repo's HEAD")
-				summaryColor = p.Brand
-			}
-			ui.Text(summary).Style(s.FontSize(metaFont), s.TextColor(summaryColor), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
-			ui.Checkbox(bindUI(&st.amend), "Amend").Style(s.FontSize(metaFont)).OnChange(func() {
-				a.wbOnToggleAmend()
+				ui.Text(summary).Style(s.FontSize(metaFont), s.TextColor(summaryColor), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
+				ui.Checkbox(bindUI(&st.amend), t("修补提交", "Amend")).Style(s.FontSize(metaFont)).OnChange(func() {
+					a.wbOnToggleAmend()
+				})
 			})
-		})
 
-		// Commit + Commit and Push buttons
-		blocked := func() bool {
-			return (stagedFiles == 0 && !st.amend) || st.busy || strings.TrimSpace(draft.Get()) == "" || hasConflict
-		}
-		commitLabel := t("提交", "Commit")
-		if st.amend {
-			commitLabel = t("修补提交", "Amend")
-		} else if len(targets) > 1 {
-			commitLabel = fmt.Sprintf(t("提交 %d 仓库", "Commit %d Repos"), len(targets))
-		} else if stagedFiles > 0 {
-			commitLabel = fmt.Sprintf("%s (%d)", commitLabel, stagedFiles)
-		}
-		ui.Row().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
-			ui.PrimaryButton(commitLabel).Style(s.FontSize(actionFont), s.Height(toolButtonSize), s.Grow(1)).Disabled(blocked).OnClick(func() {
-				a.wbCommit(false)
-			})
-			ui.Button(t("提交并推送…", "Commit & Push…")).Style(s.FontSize(actionFont), s.Height(toolButtonSize), s.Grow(1)).Disabled(blocked).OnClick(func() {
-				a.wbCommit(true)
+			// Commit + Commit and Push buttons
+			blocked := (state.stagedFiles == 0 && !state.amend) || state.busy || strings.TrimSpace(state.draft) == "" || state.hasConflict
+			commitLabel := t("提交", "Commit")
+			if state.amend {
+				commitLabel = t("修补提交", "Amend")
+			} else if state.repos > 1 {
+				commitLabel = fmt.Sprintf(t("提交 %d 仓库", "Commit %d Repos"), state.repos)
+			} else if state.stagedFiles > 0 {
+				commitLabel = fmt.Sprintf("%s (%d)", commitLabel, state.stagedFiles)
+			}
+			ui.Row().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
+				panelPrimaryButton(commitLabel).Style(s.FontSize(actionFont), s.Height(toolButtonSize), s.Grow(1)).Disabled(blocked).OnClick(func() {
+					a.wbCommit(false)
+				})
+				ui.Button(t("提交并推送…", "Commit & Push…")).Style(s.FontSize(actionFont), s.Height(toolButtonSize), s.Grow(1)).Disabled(blocked).OnClick(func() {
+					a.wbCommit(true)
+				})
 			})
 		})
 	})
@@ -1267,7 +1519,7 @@ func (a *App) wbOnToggleAmend() {
 	targets := a.wbStagedRepos()
 	if len(targets) > 1 {
 		st.amend = false
-		st.status = t("Amend 仅支持单仓库，当前有多个仓库包含暂存文件。", "Amend only supports one repository; multiple repositories have staged files.")
+		st.status = t("修补提交仅支持单仓库，当前有多个仓库包含暂存文件。", "Amend only supports one repository; multiple repositories have staged files.")
 		st.statusErr = true
 		return
 	}
@@ -1336,8 +1588,9 @@ func (a *App) wbGenerateCommitMessage() {
 			}
 			st.aiBusy = false
 			if err != nil {
-				st.status = t("AI 生成失败：", "AI generation failed: ") + err.Error()
-				st.statusErr = true
+				a.logBgEventNow(bgEventError, "Git", t("AI 生成提交信息", "AI commit message"), err.Error())
+				st.status = ""
+				st.statusErr = false
 				return
 			}
 			text := strings.TrimSpace(result.Text)
@@ -1363,16 +1616,16 @@ func (a *App) wbRepoSection(repo *wbRepo) {
 func (a *App) wbRepoSectionView(repo *wbRepo) {
 	p := a.palette
 	if len(a.workbench.repos) > 1 || repo.project.ID != a.activeProject {
-		header := ui.Row().Style(s.Height(wbSectionHeight), s.Padding(0, 4), s.Gap(5), s.Radius(5), s.Align(s.Center))
+		header := ui.Row().Style(s.Height(wbSectionHeight), s.Padding(0, 4), s.Gap(5), s.Radius(panelRowRadius), s.Align(s.Center))
 		header.Style(s.Hover(s.Background(p.Hover)))
 		header.Children(func() {
 			ui.Text(repo.displayName()).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.MaxLines(1), s.Ellipsis("…"))
 			if repo.branch != "" {
-				ui.Text("⎇ "+repo.branch).Style(s.FontSize(9), s.TextColor(p.Faint), s.MaxLines(1), s.Ellipsis("…"))
+				ui.Text("⎇ "+repo.branch).Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.MaxLines(1), s.Ellipsis("…"))
 			}
 			ui.Spacer()
 			if len(repo.changes) > 0 {
-				ui.Textf("%d", len(repo.changes)).Style(s.FontSize(9), s.TextColor(p.Faint))
+				ui.Textf("%d", len(repo.changes)).Style(s.FontSize(metaFont), s.TextColor(p.Faint))
 			}
 		})
 		header.OnClick(func() {
@@ -1383,11 +1636,11 @@ func (a *App) wbRepoSectionView(repo *wbRepo) {
 		a.wbOperationBanner(repo)
 	}
 	if repo.loading {
-		ui.Text(t("读取中…", "Loading…")).Style(s.FontSize(10), s.TextColor(p.Faint), s.Padding(0, 8))
+		ui.Text(t("读取中…", "Loading…")).Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.Padding(0, 8))
 		return
 	}
 	if repo.err != "" {
-		ui.Text(repo.err).Style(s.FontSize(10), s.TextColor(p.Red), s.Padding(0, 8), s.MaxLines(3), s.Ellipsis("…"))
+		ui.Text(repo.err).Style(s.FontSize(metaFont), s.TextColor(p.Red), s.Padding(0, 8), s.MaxLines(3), s.Ellipsis("…"))
 		return
 	}
 	all := wbFilterChanges(repo.changes, repo.displayName(), a.gitQuery())
@@ -1396,7 +1649,7 @@ func (a *App) wbRepoSectionView(repo *wbRepo) {
 		if a.gitQuery() != "" {
 			msg = t("没有匹配的文件。", "No matching files.")
 		}
-		ui.Text(msg).Style(s.FontSize(10), s.TextColor(p.Faint), s.Padding(0, 8))
+		ui.Text(msg).Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.Padding(0, 8))
 		return
 	}
 	for _, area := range gitAreaOrder {
@@ -1404,7 +1657,7 @@ func (a *App) wbRepoSectionView(repo *wbRepo) {
 		if len(changes) == 0 {
 			continue
 		}
-		ui.Row().Style(s.Height(20), s.Padding(0, 4), s.Gap(5), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Height(panelToolHeight), s.Padding(0, 4), s.Gap(5), s.Align(s.Center)).Children(func() {
 			if area != gitread.Conflicted {
 				box := ui.Checkbox(ui.NewSignal(area == gitread.Staged), "")
 				box.OnChange(func() {
@@ -1415,16 +1668,16 @@ func (a *App) wbRepoSectionView(repo *wbRepo) {
 					}
 				})
 			}
-			ui.Text(gitAreaTitle(area)).Style(s.FontSize(9), s.LetterSpacing(0.3), s.TextColor(p.Muted))
-			ui.Textf("%d", len(changes)).Style(s.FontSize(9), s.TextColor(p.Faint), s.PaddingStart(4))
+			ui.Text(gitAreaTitle(area)).Style(s.FontSize(metaFont), s.LetterSpacing(0.3), s.TextColor(p.Muted))
+			ui.Textf("%d", len(changes)).Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.PaddingStart(4))
 			ui.Spacer()
 			switch area {
 			case gitread.Staged:
-				ui.Button(t("全部取消", "Unstage All")).Style(s.FontSize(9), s.Height(18)).OnClick(func() {
+				ui.Button(t("全部取消", "Unstage All")).Style(s.FontSize(metaFont), s.Height(panelCompactHeight), s.Radius(panelControlRadius)).OnClick(func() {
 					a.wbUnstageAll(repo)
 				})
 			case gitread.Unstaged, gitread.UntrackedArea:
-				ui.Button(t("全部暂存", "Stage All")).Style(s.FontSize(9), s.Height(18)).OnClick(func() {
+				ui.Button(t("全部暂存", "Stage All")).Style(s.FontSize(metaFont), s.Height(panelCompactHeight), s.Radius(panelControlRadius)).OnClick(func() {
 					a.wbStageAll(repo, area)
 				})
 			}
@@ -1451,22 +1704,15 @@ func (a *App) wbChangeRowAt(repo *wbRepo, change gitread.FileChange, depth int, 
 		filepath.Clean(a.diffStage.project.Path) == filepath.Clean(repo.project.Path)
 
 	row := ui.Row().Key("wb:"+repo.key()+":"+fmt.Sprintf("%d:%s", change.Area, change.Path)).
-		Style(s.Height(wbRowHeight), s.PaddingStart(wbTreePad(depth)), s.PaddingEnd(4), s.Gap(wbTreeGap), s.Radius(6), s.Align(s.Center))
+		Style(s.Height(wbRowHeight), s.PaddingStart(wbTreePad(depth)), s.PaddingEnd(4), s.Gap(wbTreeGap), s.Radius(panelRowRadius), s.Align(s.Center))
 	hovered := ui.NewSignal(false)
 	row.OnHover(func(in bool) { hovered.Set(in) })
-	switch {
-	case selected:
-		row.Style(s.Background(p.DrawerSelected), s.BorderWidth(1), s.BorderColor(p.DrawerSelectedEdge), s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: p.DrawerSelectedShadow}))
-	default:
-		row.Style(s.Hover(s.Background(p.DrawerHover)))
-
-		row.Style(s.BorderWidth(1), s.BorderColor(hexa(0x000000, 0)))
-	}
+	styleDrawerRow(row, p, selected)
 	actionClicked := false
 	row.Children(func() {
 		wbTreeLeafSpacer()
 		if change.Area == gitread.Conflicted {
-			ui.Text("!").Style(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(p.Red), s.Width(16), s.TextAlign(s.Center))
+			ui.Text("!").Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(p.Red), s.Width(16), s.TextAlign(s.Center))
 		} else {
 			box := ui.Checkbox(ui.NewSignal(staged), "")
 			box.OnChange(func() {
@@ -1494,12 +1740,14 @@ func (a *App) wbChangeRowAt(repo *wbRepo, change gitread.FileChange, depth int, 
 		}
 		ui.Dynamic(func() {
 			if hovered.Get() && change.Area != gitread.Conflicted {
-				if change.Area != gitread.UntrackedArea {
-					a.iconButton("trash", t("回滚改动…", "Rollback…"), func() {
-						actionClicked = true
-						a.discardOne(repo.project, change)
-					})
+				tip := t("丢弃改动…", "Discard…")
+				if change.Area == gitread.UntrackedArea {
+					tip = t("删除未跟踪文件…", "Delete untracked…")
 				}
+				a.iconButton("trash", tip, func() {
+					actionClicked = true
+					a.discardOne(repo.project, change)
+				})
 				a.iconButton("columns", t("在新标签打开全屏差异", "Open full diff tab"), func() {
 					actionClicked = true
 					a.wbSelectRepo(repo)
@@ -1515,9 +1763,11 @@ func (a *App) wbChangeRowAt(repo *wbRepo, change gitread.FileChange, depth int, 
 		if ev.Kind != ui.PointerPress || ev.Button != 0 {
 			return
 		}
-		// Child actions suppress only the current gesture.
-		actionClicked = ev.Clicks == 2
-		if actionClicked {
+		// A primary press starts a fresh gesture; child actions (checkbox or
+		// hover buttons) mark it clicked during this same gesture.
+		actionClicked = false
+		if ev.Clicks == 2 {
+			actionClicked = true
 			a.wbSelectRepo(repo)
 			a.openDiffWithChain(repo.project, change)
 			return
@@ -1535,6 +1785,10 @@ func (a *App) wbChangeRowAt(repo *wbRepo, change gitread.FileChange, depth int, 
 func (a *App) wbDetailsPane() {
 	p := a.palette
 	repo := a.wbActiveRepo()
+	detailsScrollKey := "wb-details"
+	if repo != nil {
+		detailsScrollKey += ":" + repo.key()
+	}
 	if log := a.workbench.log; log != nil && log.selected >= 0 && log.selected < len(log.entries) {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			ui.Row().Style(s.Height(34), s.Padding(0, 10), s.Gap(6), s.Align(s.Center)).Children(func() {
@@ -1552,13 +1806,13 @@ func (a *App) wbDetailsPane() {
 			ui.Spacer()
 		})
 		ui.Box().Style(s.Height(1), s.Background(p.Separator))
-		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Padding(10, 12)).Children(func() {
+		ui.ScrollView().TrackScroll(a.scrollState(detailsScrollKey)).Style(s.Grow(1), s.MinHeight(0), s.Padding(10, 12)).Children(func() {
 			if repo == nil {
 				ui.Text(t("选一个仓库。", "Choose a repository.")).Style(s.FontSize(11), s.TextColor(p.Faint))
 				return
 			}
 			ui.Column().Style(s.Gap(10)).Children(func() {
-				ui.Text(repo.displayName()).Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.MaxLines(2))
+				ui.Text(repo.displayName()).Style(panelTitle(p.Ink), s.MaxLines(2))
 				if repo.branch != "" {
 					ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
 						if svg := Chrome("git-branch"); svg != nil {
@@ -1567,21 +1821,21 @@ func (a *App) wbDetailsPane() {
 						ui.Text(repo.branch).Style(s.FontSize(11), s.TextColor(p.Muted))
 					})
 				}
-				ui.Text(shorten(repo.project.Path)).Style(s.FontSize(10), s.TextColor(p.Faint), s.MaxLines(3), s.Ellipsis("…"))
+				ui.Text(shorten(repo.project.Path)).Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.MaxLines(3), s.Ellipsis("…"))
 				ui.Box().Style(s.Height(1), s.Background(p.Separator))
 				staged, changed, untracked := wbAreaCounts(repo.changes)
 				ui.Column().Style(s.Gap(4)).Children(func() {
-					ui.Text(t("变更", "Changes")).Style(s.FontSize(10), s.LetterSpacing(0.4), s.TextColor(p.Muted))
+					ui.Text(t("变更", "Changes")).Style(s.FontSize(metaFont), s.LetterSpacing(0.4), s.TextColor(p.Muted))
 					a.wbCountRow(t("已暂存", "Staged"), staged, p.Green)
 					a.wbCountRow(t("未暂存", "Changes"), changed, p.Amber)
 					a.wbCountRow(t("未跟踪", "Untracked"), untracked, p.Cyan)
 				})
 				ui.Box().Style(s.Height(1), s.Background(p.Separator))
-				ui.Text(t("快捷键", "Shortcuts")).Style(s.FontSize(10), s.LetterSpacing(0.4), s.TextColor(p.Muted))
-				ui.Text("⌘Enter  "+t("提交已暂存更改", "Commit staged changes")).Style(s.FontSize(10), s.TextColor(p.Faint))
-				ui.Text("⌘⇧Enter  "+t("提交并推送", "Commit and Push")).Style(s.FontSize(10), s.TextColor(p.Faint))
-				ui.Text("⌘⇧K  "+t("推送预览弹窗", "Push Commits dialog")).Style(s.FontSize(10), s.TextColor(p.Faint))
-				ui.Text("⌘T  "+t("更新项目 (多仓拉取)", "Update Project (Pull)")).Style(s.FontSize(10), s.TextColor(p.Faint))
+				ui.Text(t("快捷键", "Shortcuts")).Style(s.FontSize(metaFont), s.LetterSpacing(0.4), s.TextColor(p.Muted))
+				ui.Text("⌘Enter  "+t("提交已暂存更改", "Commit staged changes")).Style(s.FontSize(metaFont), s.TextColor(p.Faint))
+				ui.Text("⌘⇧Enter  "+t("提交并推送", "Commit and Push")).Style(s.FontSize(metaFont), s.TextColor(p.Faint))
+				ui.Text("⌘⇧K  "+t("推送预览弹窗", "Push Commits dialog")).Style(s.FontSize(metaFont), s.TextColor(p.Faint))
+				ui.Text("⌘T  "+t("更新项目 (多仓拉取)", "Update Project (Pull)")).Style(s.FontSize(metaFont), s.TextColor(p.Faint))
 			})
 		})
 	})
@@ -1658,7 +1912,7 @@ func (a *App) wbRepoPicker() {
 func (a *App) wbRepoPickerRow(name, branch string) {
 	p := a.palette
 	st := a.workbench
-	button := ui.Row().Style(s.Height(24), s.Width(s.Fill), s.MinWidth(0), s.Padding(0, 8), s.Gap(6), s.Radius(6), s.Align(s.Center), s.Background(p.Chip)).Label(name)
+	button := ui.Row().Style(s.Height(panelToolHeight), s.Width(s.Fill), s.MinWidth(0), s.Padding(0, 8), s.Gap(6), s.Radius(panelRowRadius), s.Align(s.Center), s.Background(p.Chip)).Label(name)
 	button.Style(s.Hover(s.Background(p.ChipHover)))
 	button.Children(func() {
 		if svg := Chrome("git-branch"); svg != nil {
@@ -1679,24 +1933,25 @@ func (a *App) wbRepoPickerRow(name, branch string) {
 		st.repoMenuOpen = !st.repoMenuOpen
 	})
 	ui.Popover(button, bindUI(&st.repoMenuOpen), func(ui.Element) {
-		ui.ScrollView().Style(s.MaxHeight(320)).Children(func() {
-			ui.Column().Style(s.Padding(4), s.Gap(2), s.MinWidth(220)).Children(func() {
+		pp := a.popoverPalette()
+		ui.ScrollView().TrackScroll(a.scrollState("wb-repo-picker")).Style(s.MaxHeight(320)).Children(func() {
+			ui.Column().Style(s.Padding(6), s.Gap(2), s.MinWidth(220)).Children(func() {
 				for _, item := range st.repos {
 					r := item
-					row := ui.Row().Style(s.Height(28), s.Padding(0, 6), s.Gap(6), s.Radius(6), s.Align(s.Center)).Label(r.displayName())
+					row := ui.Row().Style(s.Height(panelToolHeight), s.Padding(0, 6), s.Gap(6), s.Radius(panelRowRadius), s.Align(s.Center)).Label(r.displayName())
 					switch {
 					case filepath.Clean(r.project.Path) == st.active:
-						row.Style(s.Background(p.SelectedRow))
+						row.Style(s.Background(pp.SelectedRow))
 					default:
-						row.Style(s.Hover(s.Background(p.Hover)))
+						row.Style(s.Hover(s.Background(pp.Hover)))
 					}
 					row.Children(func() {
-						ui.Text(r.displayName()).Style(s.FontSize(12), s.TextColor(p.Ink), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
+						ui.Text(r.displayName()).Style(s.FontSize(listItemFont), s.TextColor(pp.Ink), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
 						if r.branch != "" {
-							ui.Text(r.branch).Style(s.FontSize(10), s.TextColor(p.Faint), s.MaxLines(1), s.Ellipsis("…"))
+							ui.Text(r.branch).Style(s.FontSize(metaFont), s.TextColor(pp.Faint), s.MaxLines(1), s.Ellipsis("…"))
 						}
 						if n := len(r.changes); n > 0 {
-							ui.Textf("%d", n).Style(s.FontSize(10), s.TextColor(p.Muted))
+							ui.Textf("%d", n).Style(s.FontSize(metaFont), s.TextColor(pp.Muted))
 						}
 					})
 					row.OnClick(func() {
@@ -1747,6 +2002,84 @@ func wbPathsOf(changes []gitread.FileChange) []string {
 	return paths
 }
 
+func wbChangePathKey(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	return filepath.ToSlash(filepath.Clean(p))
+}
+
+// wbApplyOptimisticStage optimistically stages (stage=true) or unstages (stage=false)
+// the matching paths in a repository's change list without touching git, so
+// checkbox clicks render immediately while the serialized write catches up.
+func wbApplyOptimisticStage(changes []gitread.FileChange, paths []string, stage bool) []gitread.FileChange {
+	if len(changes) == 0 || len(paths) == 0 {
+		return changes
+	}
+	wanted := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		if key := wbChangePathKey(p); key != "" {
+			wanted[key] = true
+		}
+	}
+	if len(wanted) == 0 {
+		return changes
+	}
+	out := make([]gitread.FileChange, 0, len(changes))
+	if stage {
+		staged := make(map[string]bool)
+		for _, ch := range changes {
+			if ch.Area == gitread.Staged {
+				staged[wbChangePathKey(ch.Path)] = true
+			}
+		}
+		for _, ch := range changes {
+			key := wbChangePathKey(ch.Path)
+			if !wanted[key] || ch.Area == gitread.Conflicted || ch.Area == gitread.Staged {
+				out = append(out, ch)
+				continue
+			}
+			if staged[key] {
+				// The path already has a staged row (partially staged file):
+				// staging the remainder collapses into that single row.
+				continue
+			}
+			moved := ch
+			moved.Area = gitread.Staged
+			if moved.Kind == gitread.Untracked {
+				moved.Kind = gitread.Added
+			}
+			staged[key] = true
+			out = append(out, moved)
+		}
+		return out
+	}
+	unstaged := make(map[string]bool)
+	for _, ch := range changes {
+		if ch.Area == gitread.Unstaged {
+			unstaged[wbChangePathKey(ch.Path)] = true
+		}
+	}
+	for _, ch := range changes {
+		key := wbChangePathKey(ch.Path)
+		if ch.Area != gitread.Staged || !wanted[key] {
+			out = append(out, ch)
+			continue
+		}
+		if unstaged[key] {
+			// An unstaged row for the path already exists; drop the staged
+			// duplicate rather than drawing the same path twice.
+			continue
+		}
+		moved := ch
+		moved.Area = gitread.Unstaged
+		unstaged[key] = true
+		out = append(out, moved)
+	}
+	return out
+}
+
 func (a *App) wbStage(repo *wbRepo, change gitread.FileChange) {
 	a.wbStagePaths(repo, []string{change.Path})
 }
@@ -1759,18 +2092,14 @@ func (a *App) wbStagePaths(repo *wbRepo, paths []string) {
 	if len(paths) == 0 {
 		return
 	}
-	a.wbWrite(repo, t("暂存失败", "Staging failed"), func(ctx context.Context, writer *gitwrite.Writer) error {
-		return writer.Stage(ctx, repo.project.Path, paths)
-	})
+	a.wbStageOp(repo, paths, true)
 }
 
 func (a *App) wbUnstagePaths(repo *wbRepo, paths []string) {
 	if len(paths) == 0 {
 		return
 	}
-	a.wbWrite(repo, t("取消暂存失败", "Unstaging failed"), func(ctx context.Context, writer *gitwrite.Writer) error {
-		return writer.Unstage(ctx, repo.project.Path, paths)
-	})
+	a.wbStageOp(repo, paths, false)
 }
 
 func (a *App) wbStageAll(repo *wbRepo, area gitread.Area) {
@@ -1783,107 +2112,164 @@ func (a *App) wbUnstageAll(repo *wbRepo) {
 	a.wbUnstagePaths(repo, paths)
 }
 
-// wbStageAllRepos stages all unstaged and untracked files across every repo in scope.
-func (a *App) wbStageAllRepos() {
-	st := a.workbench
-	if st == nil || st.busy {
+type wbStageTask struct {
+	repo  *wbRepo
+	paths []string
+	seq   uint64
+}
+
+type wbStageResult struct {
+	repo    *wbRepo
+	seq     uint64
+	status  gitread.Status
+	readErr error
+	opErr   error
+}
+
+// wbStartStageTask applies an optimistic stage/unstage on the UI thread and
+// reserves the repo's next sequence number.
+func wbStartStageTask(repo *wbRepo, paths []string, stage bool) wbStageTask {
+	opPaths := append([]string(nil), paths...)
+	repo.changes = wbApplyOptimisticStage(repo.changes, opPaths, stage)
+	repo.stageSeq++
+	return wbStageTask{repo: repo, paths: opPaths, seq: repo.stageSeq}
+}
+
+// wbExecStageTask runs the write and the single-repo status re-read while the
+// workbench stageMu serializes background index operations.
+func (a *App) wbExecStageTask(task wbStageTask, stage bool) wbStageResult {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	res := wbStageResult{repo: task.repo, seq: task.seq}
+	writer, err := a.gitWriter()
+	if err == nil {
+		if stage {
+			err = writer.Stage(ctx, task.repo.project.Path, task.paths)
+		} else {
+			err = writer.Unstage(ctx, task.repo.project.Path, task.paths)
+		}
+	}
+	res.opErr = err
+	reader, readErr := a.gitReader()
+	if readErr != nil {
+		res.readErr = readErr
+		return res
+	}
+	res.status, res.readErr = reader.ReadStatus(ctx, task.repo.project.Path)
+	return res
+}
+
+func (a *App) wbApplyStageResults(st *workbench, results []wbStageResult, stage bool) {
+	var firstErr error
+	for _, res := range results {
+		if res.repo == nil {
+			continue
+		}
+		if res.readErr == nil {
+			if res.seq == res.repo.stageSeq {
+				res.repo.changes = res.status.Changes
+			}
+			res.repo.branch = res.status.Branch
+			res.repo.root = res.status.RepositoryRoot
+		}
+		if res.opErr != nil && firstErr == nil {
+			firstErr = res.opErr
+		}
+	}
+	if firstErr != nil {
+		failure := t("暂存失败", "Staging failed")
+		if !stage {
+			failure = t("取消暂存失败", "Unstaging failed")
+		}
+		a.logBgEventNow(bgEventError, "Git", failure, firstErr.Error())
+		st.status = ""
+		st.statusErr = false
 		return
 	}
-	type task struct {
-		path  string
-		files []string
+	st.status = ""
+	st.statusErr = false
+}
+
+// wbStageOp optimistically toggles one repository's rows on the UI thread and
+// serializes the real git write plus single-repo status re-read in the
+// background, never setting st.busy or rescanning the whole workbench.
+func (a *App) wbStageOp(repo *wbRepo, paths []string, stage bool) {
+	st := a.workbench
+	if st == nil || repo == nil || len(paths) == 0 {
+		return
 	}
-	var tasks []task
+	task := wbStartStageTask(repo, paths, stage)
+	st.treeRevision++
+	st.status = ""
+	st.statusErr = false
+	a.refreshModel()
+	go func(task wbStageTask) {
+		st.stageMu.Lock()
+		defer st.stageMu.Unlock()
+		res := a.wbExecStageTask(task, stage)
+		a.post(func() {
+			if a.workbench != st {
+				return
+			}
+			a.wbApplyStageResults(st, []wbStageResult{res}, stage)
+			st.treeRevision++
+			a.refreshModel()
+		})
+	}(task)
+}
+
+func (a *App) wbStageAllReposOp(stage bool) {
+	st := a.workbench
+	if st == nil {
+		return
+	}
+	var tasks []wbStageTask
 	for _, repo := range st.repos {
 		var paths []string
-		paths = append(paths, wbPathsInArea(repo.changes, gitread.Unstaged)...)
-		paths = append(paths, wbPathsInArea(repo.changes, gitread.UntrackedArea)...)
-		if len(paths) > 0 {
-			tasks = append(tasks, task{path: repo.project.Path, files: paths})
+		if stage {
+			paths = append(paths, wbPathsInArea(repo.changes, gitread.Unstaged)...)
+			paths = append(paths, wbPathsInArea(repo.changes, gitread.UntrackedArea)...)
+		} else {
+			paths = wbPathsInArea(repo.changes, gitread.Staged)
 		}
+		if len(paths) == 0 {
+			continue
+		}
+		tasks = append(tasks, wbStartStageTask(repo, paths, stage))
 	}
 	if len(tasks) == 0 {
 		return
 	}
-	st.busy = true
-	st.status = t("正在全部暂存…", "Staging all…")
+	st.treeRevision++
+	st.status = ""
 	st.statusErr = false
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
-		writer, err := a.gitWriter()
-		if err == nil {
-			for _, tk := range tasks {
-				if e := writer.Stage(ctx, tk.path, tk.files); e != nil && err == nil {
-					err = e
-				}
-			}
+	a.refreshModel()
+	go func(tasks []wbStageTask) {
+		st.stageMu.Lock()
+		defer st.stageMu.Unlock()
+		results := make([]wbStageResult, 0, len(tasks))
+		for _, task := range tasks {
+			results = append(results, a.wbExecStageTask(task, stage))
 		}
 		a.post(func() {
 			if a.workbench != st {
 				return
 			}
-			st.busy = false
-			if err != nil {
-				st.status = t("暂存失败：", "Staging failed: ") + err.Error()
-				st.statusErr = true
-			} else {
-				st.status = ""
-				st.statusErr = false
-			}
-			a.refreshWorkbench()
+			a.wbApplyStageResults(st, results, stage)
+			st.treeRevision++
+			a.refreshModel()
 		})
-	}()
+	}(tasks)
+}
+
+// wbStageAllRepos stages all unstaged and untracked files across every repo in scope.
+func (a *App) wbStageAllRepos() {
+	a.wbStageAllReposOp(true)
 }
 
 // wbUnstageAllRepos unstages all staged files across every repo in scope.
 func (a *App) wbUnstageAllRepos() {
-	st := a.workbench
-	if st == nil || st.busy {
-		return
-	}
-	type task struct {
-		path  string
-		files []string
-	}
-	var tasks []task
-	for _, repo := range st.repos {
-		if paths := wbPathsInArea(repo.changes, gitread.Staged); len(paths) > 0 {
-			tasks = append(tasks, task{path: repo.project.Path, files: paths})
-		}
-	}
-	if len(tasks) == 0 {
-		return
-	}
-	st.busy = true
-	st.status = t("正在取消全部暂存…", "Unstaging all…")
-	st.statusErr = false
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
-		writer, err := a.gitWriter()
-		if err == nil {
-			for _, tk := range tasks {
-				if e := writer.Unstage(ctx, tk.path, tk.files); e != nil && err == nil {
-					err = e
-				}
-			}
-		}
-		a.post(func() {
-			if a.workbench != st {
-				return
-			}
-			st.busy = false
-			if err != nil {
-				st.status = t("取消暂存失败：", "Unstaging failed: ") + err.Error()
-				st.statusErr = true
-			} else {
-				st.status = ""
-				st.statusErr = false
-			}
-			a.refreshWorkbench()
-		})
-	}()
+	a.wbStageAllReposOp(false)
 }
 
 // wbOperationBanner is the strip a paused merge, rebase, cherry-pick or revert
@@ -1891,15 +2277,15 @@ func (a *App) wbUnstageAllRepos() {
 func (a *App) wbOperationBanner(repo *wbRepo) {
 	p := a.palette
 	op := repo.op
-	ui.Row().Style(s.Height(26), s.Padding(0, 6), s.Gap(4), s.Radius(4), s.Background(hexaAlpha(p.Amber, 0.14)), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.MinHeight(32), s.Padding(4, 8), s.Gap(6), s.Wrap(true), s.Radius(panelControlRadius), s.Background(hexaAlpha(p.Amber, 0.14)), s.Align(s.Center)).Children(func() {
 		title := repo.displayName() + " · " + wbOperationTitle(op)
-		ui.Text(title).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(p.Amber), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
-		ui.Button(t("继续", "Continue")).Style(s.FontSize(9), s.Height(18)).OnClick(func() {
+		ui.Text(title).Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(p.Amber), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
+		ui.Button(t("继续", "Continue")).Style(s.FontSize(metaFont), s.Height(panelCompactHeight), s.Radius(panelControlRadius)).OnClick(func() {
 			a.workbench.abortAt = ""
 			a.wbOperation(repo, "continue")
 		})
 		if op.Kind != gitread.OperationMerge {
-			ui.Button(t("跳过", "Skip")).Style(s.FontSize(9), s.Height(18)).OnClick(func() {
+			ui.Button(t("跳过", "Skip")).Style(s.FontSize(metaFont), s.Height(panelCompactHeight), s.Radius(panelControlRadius)).OnClick(func() {
 				a.workbench.abortAt = ""
 				a.wbOperation(repo, "skip")
 			})
@@ -1909,7 +2295,7 @@ func (a *App) wbOperationBanner(repo *wbRepo) {
 		if a.workbench.abortAt == key {
 			label = t("确认中止", "Confirm")
 		}
-		ui.Button(label).Style(s.FontSize(9), s.Height(18)).OnClick(func() {
+		ui.Button(label).Style(s.FontSize(metaFont), s.Height(panelCompactHeight), s.Radius(panelControlRadius)).OnClick(func() {
 			if a.workbench.abortAt != key {
 				a.workbench.abortAt = key
 				a.workbench.status = t("再点一次中止，操作中的进度会丢失。", "Click Abort again; the operation's progress will be lost.")
@@ -1987,15 +2373,20 @@ func (a *App) wbChangeMenu(m *ui.Menu, repo *wbRepo, change gitread.FileChange) 
 		a.wbSelectRepo(repo)
 		a.openDiffWithChain(repo.project, change)
 	})
-	full := filepath.Join(repo.project.Path, change.Path)
-	if info, err := os.Stat(full); err == nil && !info.IsDir() {
+	if canOpenChangeSource(repo.project, change) {
 		m.Item(t("跳转源文件", "Jump to Source")).OnClick(func() {
-			a.openPreviewAt(repo.project.ID, change.Path, 0)
+			a.openPreviewAt(repo.project.ID, a.projectRelPath(repo.project, change.Path), 0)
 		})
 	}
-	m.Item(t("在文件管理器中显示", "Reveal in File Manager")).OnClick(func() {
-		mygo.Shell.ShowItemInFolder(full)
+	m.Item(t("复制路径", "Copy Path")).OnClick(func() {
+		a.copyEntryPath(repo.project, change.Path, false)
 	})
+	if repo.project.Remote == "" {
+		full := filepath.Join(repo.project.Path, change.Path)
+		m.Item(t("在文件管理器中显示", "Reveal in File Manager")).OnClick(func() {
+			mygo.Shell.ShowItemInFolder(full)
+		})
+	}
 	m.Separator()
 	if change.Area == gitread.Staged {
 		m.Item(t("取消暂存", "Unstage")).OnClick(func() {
@@ -2009,13 +2400,18 @@ func (a *App) wbChangeMenu(m *ui.Menu, repo *wbRepo, change gitread.FileChange) 
 	m.Item(t("贮藏此仓库改动…", "Stash Repo Changes…")).OnClick(func() {
 		a.openWBStashModalFor(repo)
 	})
-	if change.Area != gitread.UntrackedArea {
-		m.Separator()
-		label := t("回滚改动…", "Rollback Changes…")
-		if change.Area == gitread.Staged {
-			label = t("丢弃暂存的改动…", "Discard Staged Changes…")
-		}
-		m.Item(label).OnClick(func() {
+	m.Separator()
+	switch change.Area {
+	case gitread.UntrackedArea:
+		m.Item(t("删除未跟踪文件…", "Delete Untracked File…")).Danger().OnClick(func() {
+			a.discardOne(repo.project, change)
+		})
+	case gitread.Staged:
+		m.Item(t("丢弃暂存的改动…", "Discard Staged Changes…")).Danger().OnClick(func() {
+			a.discardOne(repo.project, change)
+		})
+	default:
+		m.Item(t("丢弃改动…", "Discard Changes…")).Danger().OnClick(func() {
 			a.discardOne(repo.project, change)
 		})
 	}
@@ -2035,11 +2431,18 @@ func (a *App) wbFetchAllRepos() {
 	}
 	repos := append([]*wbRepo(nil), st.repos...)
 	st.busy = true
-	st.status = fmt.Sprintf(t("正在抓取 %d 个仓库…", "Fetching %d repositories…"), len(repos))
+	st.status = ""
 	st.statusErr = false
+	total := len(repos)
+	a.notifyProgressToast("wb-fetch", fmt.Sprintf(t("正在抓取仓库 (0/%d)…", "Fetching repositories (0/%d)…"), total), "")
 	timeout := a.wbNetworkTimeout()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	taskID := a.startBgTask(
+		t("抓取全部仓库", "Fetch All Repositories"),
+		fmt.Sprintf(t("准备抓取 %d 个仓库", "Preparing to fetch %d repositories"), total),
+		total, cancel,
+	)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		writer, err := a.gitWriter()
 		var failed []string
@@ -2050,38 +2453,72 @@ func (a *App) wbFetchAllRepos() {
 			sem := make(chan struct{}, 4)
 			var mu sync.Mutex
 			var wg sync.WaitGroup
+			doneCount := 0
 			for _, repo := range repos {
 				wg.Add(1)
 				go func(r *wbRepo) {
 					defer wg.Done()
 					sem <- struct{}{}
 					defer func() { <-sem }()
-					if ferr := writer.FetchAll(ctx, r.project.Path); ferr != nil {
-						mu.Lock()
+					ferr := writer.FetchAll(ctx, r.project.Path)
+					mu.Lock()
+					if ferr != nil {
 						failed = append(failed, r.displayName())
 						if firstErr == nil {
 							firstErr = ferr
 						}
-						mu.Unlock()
 					}
+					doneCount++
+					cur := doneCount
+					mu.Unlock()
+					name := r.displayName()
+					if ferr != nil {
+						a.updateBgTask(taskID, name, cur, total, fmt.Sprintf("[%s] ✗ %s", name, wbNetworkError(ferr)))
+					} else {
+						a.updateBgTask(taskID, name, cur, total, fmt.Sprintf("[%s] ✓ %s", name, t("已抓取", "Fetched")))
+					}
+					a.post(func() {
+						if a.workbench != st {
+							return
+						}
+						a.notifyProgressToast("wb-fetch", fmt.Sprintf(t("正在抓取仓库 (%d/%d)…", "Fetching repositories (%d/%d)…"), cur, total), name)
+					})
 				}(repo)
 			}
 			wg.Wait()
 		}
+		status := bgTaskDone
+		summary, errText := "", ""
+		switch {
+		case ctx.Err() == context.Canceled:
+			status = bgTaskCanceled
+			summary = t("已取消抓取。", "Fetch canceled.")
+		case firstErr != nil:
+			status = bgTaskFailed
+			desc := wbNetworkError(firstErr)
+			if len(failed) > 0 {
+				desc += " (" + strings.Join(failed, ", ") + ")"
+			}
+			errText = desc
+		default:
+			summary = fmt.Sprintf(t("已完成 %d 个仓库的抓取", "Fetched %d repositories"), total)
+		}
+		a.finishBgTask(taskID, status, summary, errText)
 		a.post(func() {
 			if a.workbench != st {
 				return
 			}
 			st.busy = false
+			st.status = ""
+			st.statusErr = false
 			if firstErr != nil {
-				st.status = t("抓取失败：", "Fetch failed: ") + wbNetworkError(firstErr)
+				desc := wbNetworkError(firstErr)
 				if len(failed) > 0 {
-					st.status += " (" + strings.Join(failed, ", ") + ")"
+					desc += " (" + strings.Join(failed, ", ") + ")"
 				}
-				st.statusErr = true
+				a.notifyToast(ui.Toast{ID: "wb-fetch", Title: t("抓取失败", "Fetch failed"), Description: desc, Type: "error", Timeout: 6 * time.Second})
 			} else {
-				st.status = fmt.Sprintf(t("已完成 %d 个仓库的抓取。", "Fetched %d repositories."), len(repos))
-				st.statusErr = false
+				a.notifyToast(ui.Toast{ID: "wb-fetch", Title: fmt.Sprintf(t("已完成 %d 个仓库的抓取", "Fetched %d repositories"), total), Type: "success", Timeout: 3 * time.Second})
 			}
 			a.refreshWorkbench()
 		})
@@ -2126,6 +2563,110 @@ func wbPathsInArea(changes []gitread.FileChange, area gitread.Area) []string {
 	return paths
 }
 
+// refreshWorkbenchAfterChange optimistically drops the changed path from the
+// matching workbench repo and refreshes only that repository in the background
+// instead of rescanning all 64+ repos.
+func (a *App) refreshWorkbenchAfterChange(project projects.Project, changedPath string) {
+	st := a.workbench
+	if st == nil {
+		return
+	}
+	targetKey := filepath.Clean(project.Path)
+	if project.Remote != "" {
+		targetKey = project.Remote + ":" + targetKey
+	}
+	var target *wbRepo
+	for _, r := range st.repos {
+		if r != nil && r.key() == targetKey {
+			target = r
+			break
+		}
+	}
+	if target == nil {
+		a.refreshWorkbench()
+		return
+	}
+	norm := func(p string) string {
+		return strings.TrimRight(filepath.ToSlash(filepath.Clean(strings.TrimSpace(p))), "/")
+	}
+	want := norm(changedPath)
+	kept := make([]gitread.FileChange, 0, len(target.changes))
+	for _, ch := range target.changes {
+		got := norm(ch.Path)
+		if got == want || (want != "" && strings.HasPrefix(got, want+"/")) {
+			continue
+		}
+		kept = append(kept, ch)
+	}
+	target.changes = kept
+	if a.diffStage != nil && st.mainView == wbViewPreviewDiff {
+		dp := norm(a.diffStage.change.Path)
+		if a.diffStage.project.Remote == project.Remote &&
+			filepath.Clean(a.diffStage.project.Path) == filepath.Clean(project.Path) &&
+			(dp == want || (want != "" && strings.HasPrefix(dp, want+"/"))) {
+			a.diffStage = nil
+			st.mainView = wbViewLog
+		}
+	}
+	seeds := a.wbRepoProjects()
+	hasRemote := wbSeedsHaveRemote(seeds)
+	reposCacheKey := wbReposCacheKey(wbScopeWorkspace, seeds)
+	if hasRemote {
+		source := st.allRepos
+		if source == nil {
+			source = st.repos
+		}
+		a.wbSaveCachedRepos(reposCacheKey, source)
+	}
+	a.refreshModel()
+
+	go func(repo *wbRepo, proj projects.Project) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		reader, readErr := a.gitReader()
+		if readErr != nil {
+			return
+		}
+		status, err := reader.ReadStatus(ctx, proj.Path)
+		if err != nil {
+			return
+		}
+		op, opErr := reader.Operation(ctx, proj.Path)
+		remotes, remErr := reader.Remotes(ctx, status.RepositoryRoot)
+		var stashes []gitwrite.Stash
+		var sErr error
+		if writer, wErr := a.gitWriter(); wErr == nil {
+			stashes, sErr = writer.StashList(ctx, status.RepositoryRoot)
+		}
+		a.post(func() {
+			if a.workbench != st {
+				return
+			}
+			repo.root = status.RepositoryRoot
+			repo.branch = status.Branch
+			repo.detachedOID = status.DetachedOID
+			repo.upstream = status.Upstream
+			repo.ahead = status.Ahead
+			repo.behind = status.Behind
+			repo.changes = status.Changes
+			if opErr == nil {
+				repo.op = op
+			}
+			if remErr == nil {
+				repo.remotes = remotes
+			}
+			if sErr == nil {
+				repo.stashes = stashes
+			}
+			repo.err = ""
+			if hasRemote {
+				a.wbSaveCachedRepos(reposCacheKey, st.repos)
+			}
+			a.refreshModel()
+		})
+	}(target, project)
+}
+
 func (a *App) wbWrite(repo *wbRepo, failure string, run func(context.Context, *gitwrite.Writer) error) {
 	st := a.workbench
 	if st == nil || st.busy {
@@ -2147,8 +2688,9 @@ func (a *App) wbWrite(repo *wbRepo, failure string, run func(context.Context, *g
 			}
 			st.busy = false
 			if err != nil {
-				st.status = failure + t("：", ": ") + err.Error()
-				st.statusErr = true
+				a.logBgEventNow(bgEventError, "Git", failure, err.Error())
+				st.status = ""
+				st.statusErr = false
 				return
 			}
 			st.status = ""
@@ -2264,15 +2806,17 @@ func (a *App) wbCommitRepos(targets []*wbRepo, andPush bool) {
 				st.status = t("已提交：", "Committed: ") + strings.Join(committedLabels, " · ")
 				st.statusErr = false
 			case len(committedKeys) == 0:
-				st.status = t("提交失败：", "Commit failed: ") + firstErr.Error()
-				st.statusErr = true
+				a.logBgEventNow(bgEventError, "Git", t("提交失败", "Commit failed"), firstErr.Error())
+				st.status = ""
+				st.statusErr = false
 			default:
 				st.failedRepos = failed
 				st.failedMsg = fmt.Sprintf(t("%d 个仓库已提交，%d 个失败（%s）：%s",
 					"%d committed, %d failed (%s): %s"),
 					len(committedKeys), len(failed), strings.Join(failedNames, ", "), firstErr.Error())
 				st.status = ""
-				st.statusErr = true
+				st.statusErr = false
+				a.logBgEventNow(bgEventError, "Git", t("部分提交失败", "Partial commit failure"), st.failedMsg)
 			}
 			a.refreshWorkbench()
 			if andPush && len(committedKeys) > 0 {
@@ -2285,18 +2829,33 @@ func (a *App) wbCommitRepos(targets []*wbRepo, andPush bool) {
 // Track independent surfaces so a log selection does not reset the commit editor.
 type wbSidebarKey struct {
 	generation, scope                             int
+	folderGroup                                   string
 	loading, busy, tree, amend, aiBusy, statusErr bool
 	status, active, abortAt, failedMsg            string
 }
 
 func (st *workbench) sidebarKey() wbSidebarKey {
-	return wbSidebarKey{st.generation, st.scope, st.loading, st.busy, st.treeMode, st.amend, st.aiBusy, st.statusErr, st.status, st.active, st.abortAt, st.failedMsg}
+	return wbSidebarKey{
+		generation:  st.generation,
+		scope:       st.scope,
+		folderGroup: st.folderGroup,
+		loading:     st.loading,
+		busy:        st.busy,
+		tree:        st.treeMode,
+		amend:       st.amend,
+		aiBusy:      st.aiBusy,
+		statusErr:   st.statusErr,
+		status:      st.status,
+		active:      st.active,
+		abortAt:     st.abortAt,
+		failedMsg:   st.failedMsg,
+	}
 }
 
 type wbMainKey struct {
 	view, generation, logGeneration, stashCount                    int
 	loading, busy, logLoading, branches, details, regex, matchCase bool
-	active, stash                                                  string
+	active, stash, stashDrop, folderGroup                          string
 	log                                                            *wbLog
 }
 
@@ -2305,7 +2864,7 @@ func (a *App) wbMainKey() wbMainKey {
 	if st == nil {
 		return wbMainKey{}
 	}
-	k := wbMainKey{view: st.mainView, generation: st.generation, logGeneration: st.logGeneration, loading: st.loading, busy: st.busy, active: st.active, stash: st.stashSelected, stashCount: len(st.stashFiles), log: st.log}
+	k := wbMainKey{view: st.mainView, generation: st.generation, logGeneration: st.logGeneration, loading: st.loading, busy: st.busy, active: st.active, stash: st.stashSelected, stashDrop: st.stashDrop, folderGroup: st.folderGroup, stashCount: len(st.stashFiles), log: st.log}
 	if log := st.log; log != nil {
 		k.logLoading = log.loading
 		k.branches = log.showBranches

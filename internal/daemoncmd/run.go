@@ -139,7 +139,11 @@ func serve(socket string, localPairing bool) {
 	// The loopback listener is opt-in: binding a port is a decision the user makes,
 	// not one the daemon makes for them. CODEBAY_RPC_ADDR="127.0.0.1:7100" turns it
 	// on, and the token file is created on first use.
-	loopback, err := loopbackListener(daemonHandler)
+	// Only the Unix IPC socket may manage pairing or read its QR payload. The
+	// optional TCP and WebSocket listeners share this handler for everything
+	// else, but refuse the four pairing RPCs even after normal authentication.
+	restrictedOptionalHandler := restrictPairingRPCs(daemonHandler)
+	loopback, err := loopbackListener(restrictedOptionalHandler)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "daemon:", err)
 		os.Exit(1)
@@ -149,7 +153,7 @@ func serve(socket string, localPairing bool) {
 	}
 	// A browser cannot open a TCP socket, so a web client needs this one; it
 	// carries the same binary frames over a WebSocket on the same port range.
-	webSocket, err := webSocketListener(daemonHandler)
+	webSocket, err := webSocketListener(restrictedOptionalHandler)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "daemon:", err)
 		os.Exit(1)

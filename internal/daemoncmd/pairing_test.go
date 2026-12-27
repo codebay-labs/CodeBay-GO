@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/chatbridge"
+	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/rpc"
 )
@@ -702,4 +703,422 @@ func bytesEqualJSON(a, b json.RawMessage) bool {
 	aj, _ := json.Marshal(av)
 	bj, _ := json.Marshal(bv)
 	return string(aj) == string(bj)
+}
+
+type fakeServeListener struct {
+	addr       net.Addr
+	accepting  chan struct{}
+	acceptOnce sync.Once
+	fail       chan struct{}
+	failOnce   sync.Once
+	closed     chan struct{}
+	closeOnce  sync.Once
+	acceptErr  error
+
+	mu     sync.Mutex
+	closes int
+}
+
+func newFakeServeListener(addr net.Addr) *fakeServeListener {
+	return &fakeServeListener{
+		addr:      addr,
+		accepting: make(chan struct{}),
+		fail:      make(chan struct{}),
+		closed:    make(chan struct{}),
+		acceptErr: errors.New("secret accept failure"),
+	}
+}
+
+func (l *fakeServeListener) Accept() (net.Conn, error) {
+	l.acceptOnce.Do(func() { close(l.accepting) })
+	select {
+	case <-l.closed:
+		return nil, net.ErrClosed
+	case <-l.fail:
+		return nil, l.acceptErr
+	}
+}
+
+func (l *fakeServeListener) Addr() net.Addr { return l.addr }
+
+func (l *fakeServeListener) Close() error {
+	l.closeOnce.Do(func() { close(l.closed) })
+	l.mu.Lock()
+	l.closes++
+	l.mu.Unlock()
+	return nil
+}
+
+func (l *fakeServeListener) failNow() {
+	l.failOnce.Do(func() { close(l.fail) })
+}
+
+func (l *fakeServeListener) waitAccepting(t *testing.T) {
+	t.Helper()
+	select {
+	case <-l.accepting:
+	case <-time.After(2 * time.Second):
+		t.Fatal("pairing Serve did not start accepting")
+	}
+}
+
+func (l *fakeServeListener) waitClosed(t *testing.T) {
+	t.Helper()
+	select {
+	case <-l.closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("pairing listener was not closed")
+	}
+}
+
+type scriptedPairingListener struct {
+	mu        sync.Mutex
+	listeners []*fakeServeListener
+	requests  []string
+}
+
+func (f *scriptedPairingListener) listen(network, address string) (net.Listener, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requests = append(f.requests, network+" "+address)
+	ap, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return nil, err
+	}
+	ln := newFakeServeListener(&net.TCPAddr{IP: net.IP(ap.Addr().AsSlice()), Port: int(ap.Port())})
+	f.listeners = append(f.listeners, ln)
+	return ln, nil
+}
+
+func (f *scriptedPairingListener) requestCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.requests)
+}
+
+func (f *scriptedPairingListener) current() *fakeServeListener {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.listeners) == 0 {
+		return nil
+	}
+	return f.listeners[len(f.listeners)-1]
+}
+
+func waitPairingRunCleared(t *testing.T, ctrl *pairingController) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		ctrl.mu.Lock()
+		running := ctrl.running
+		run := ctrl.run
+		ctrl.mu.Unlock()
+		if !running && run == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("pairing controller did not clear the exited listener")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestPairingControllerServeExitCleansInstance(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	ts := &fakePairingTailscale{status: testTailscaleStatus()}
+	factory := &scriptedPairingListener{}
+	ctrl := newPairingController(pairingDeps{
+		enabled:          true,
+		listen:           factory.listen,
+		tailscale:        ts,
+		backend:          fakePairingBackend{},
+		now:              func() time.Time { return now },
+		ttl:              chatbridge.PairCodeTTL,
+		upstreamTimeout:  time.Second,
+		tailscaleTimeout: time.Second,
+	})
+	defer ctrl.Shutdown()
+
+	active, err := ctrl.Start(8787)
+	if err != nil || active.State != "active" || !active.Running {
+		t.Fatalf("start = %+v, %v", active, err)
+	}
+	oldQR := decodePairingPayload(t, active.Payload)
+	first := factory.current()
+	first.waitAccepting(t)
+	ctrl.mu.Lock()
+	oldRun := ctrl.run
+	ctrl.mu.Unlock()
+	if oldRun == nil {
+		t.Fatal("start did not record a listener instance")
+	}
+
+	// A Serve failure must revoke the unused code and clear the active state
+	// without requiring Snapshot or Stop to notice the dead instance first.
+	first.failNow()
+	waitPairingRunCleared(t, ctrl)
+	first.waitClosed(t)
+	failed := ctrl.Snapshot()
+	if failed != (pairingSnapshot{State: "empty"}) {
+		t.Fatalf("snapshot after Serve failure = %+v", failed)
+	}
+	ctrl.mu.Lock()
+	pairing := ctrl.pairing
+	ctrl.mu.Unlock()
+	if pairing == nil || pairing.CheckPairCode(oldQR.Code) {
+		t.Fatal("unused code survived a Serve failure")
+	}
+	if _, err := ctrl.Refresh(); err == nil {
+		t.Fatal("refresh succeeded after Serve failure")
+	} else {
+		assertPairingError(t, err, protocol.CodeInvalidRequest)
+	}
+
+	restarted, err := ctrl.Start(8787)
+	if err != nil || restarted.State != "active" || restarted.Payload == "" {
+		t.Fatalf("restart = %+v, %v", restarted, err)
+	}
+	newQR := decodePairingPayload(t, restarted.Payload)
+	second := factory.current()
+	if second == first {
+		t.Fatal("restart reused the failed listener instance")
+	}
+	second.waitAccepting(t)
+
+	// A delayed cleanup callback from the old instance must not touch the new
+	// listener's code or running state.
+	ctrl.serveExited(oldRun)
+	afterStale := ctrl.Snapshot()
+	if !afterStale.Running || afterStale.State != "active" || afterStale.Payload != restarted.Payload {
+		t.Fatalf("stale cleanup changed new snapshot = %+v", afterStale)
+	}
+	if !pairing.CheckPairCode(newQR.Code) {
+		t.Fatal("stale cleanup revoked the new code")
+	}
+
+	// Stop must not deadlock against a live Serve goroutine.
+	stopDone := make(chan struct{})
+	go func() {
+		ctrl.Stop()
+		close(stopDone)
+	}()
+	select {
+	case <-stopDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop blocked on the live listener")
+	}
+	second.waitClosed(t)
+	if snap := ctrl.Snapshot(); snap.Running || snap.State != "empty" {
+		t.Fatalf("snapshot after Stop = %+v", snap)
+	}
+
+	// Stop after a dead Serve also returns without waiting forever.
+	if _, err := ctrl.Start(8787); err != nil {
+		t.Fatalf("second restart: %v", err)
+	}
+	third := factory.current()
+	third.waitAccepting(t)
+	third.failNow()
+	waitPairingRunCleared(t, ctrl)
+	deadStop := make(chan struct{})
+	go func() {
+		ctrl.Stop()
+		close(deadStop)
+	}()
+	select {
+	case <-deadStop:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop blocked after Serve had already exited")
+	}
+	if factory.requestCount() != 3 {
+		t.Fatalf("listen count = %d, want 3", factory.requestCount())
+	}
+}
+
+func callFramedRPC(t *testing.T, from string, h ipc.Handler, id any, method string, params any) (pairRPCResult, []byte) {
+	t.Helper()
+	req := map[string]any{"id": id, "method": method}
+	if params != nil {
+		req["params"] = params
+	}
+	payload, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal request: %v", err)
+	}
+	frames, err := h.Handle(from, ipc.Frame{Type: ipc.TypeRPC, Payload: payload})
+	if err != nil {
+		t.Fatalf("handle %s: %v", method, err)
+	}
+	if len(frames) != 1 || frames[0].Type != ipc.TypeRPC {
+		t.Fatalf("handle %s frames = %+v", method, frames)
+	}
+	var env struct {
+		ID     json.RawMessage `json:"id"`
+		Result json.RawMessage `json:"result"`
+		Error  *protocol.Error `json:"error"`
+	}
+	if err := json.Unmarshal(frames[0].Payload, &env); err != nil {
+		t.Fatalf("decode response %s: %v", frames[0].Payload, err)
+	}
+	return pairRPCResult{ok: env.Error == nil, result: env.Result, err: env.Error}, frames[0].Payload
+}
+
+func TestPairingRPCGuardAllowsOnlyLocalIPC(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	ts := &fakePairingTailscale{status: testTailscaleStatus()}
+	factory := &scriptedPairingListener{}
+	ctrl := newPairingController(pairingDeps{
+		enabled:          true,
+		listen:           factory.listen,
+		tailscale:        ts,
+		backend:          fakePairingBackend{},
+		now:              func() time.Time { return now },
+		ttl:              chatbridge.PairCodeTTL,
+		upstreamTimeout:  time.Second,
+		tailscaleTimeout: time.Second,
+	})
+	defer ctrl.Shutdown()
+
+	h := &handler{rpc: rpc.NewRegistry(), pairing: ctrl}
+	h.registerPairingRPCs()
+	h.rpc.Register(protocol.MethodPing, func(context.Context, json.RawMessage) (any, error) {
+		return map[string]bool{"pong": true}, nil
+	})
+	optional := restrictPairingRPCs(h)
+
+	pairMethods := []string{
+		protocol.MethodChatPairStart,
+		protocol.MethodChatPairSnapshot,
+		protocol.MethodChatPairRefresh,
+		protocol.MethodChatPairStop,
+	}
+	for i, method := range pairMethods {
+		res, raw := callFramedRPC(t, "optional-client", optional, 100+i, method, map[string]any{"port": 8787})
+		if res.ok || res.err == nil {
+			t.Fatalf("optional transport %s succeeded: %s", method, raw)
+		}
+		if res.err.Code != protocol.CodeInvalidRequest {
+			t.Fatalf("optional transport %s code = %q, want %q", method, res.err.Code, protocol.CodeInvalidRequest)
+		}
+		if len(res.result) != 0 {
+			t.Fatalf("optional transport %s returned result: %s", method, res.result)
+		}
+		if !strings.Contains(res.err.Message, "local IPC") {
+			t.Fatalf("optional transport %s message = %q", method, res.err.Message)
+		}
+	}
+	if factory.requestCount() != 0 {
+		t.Fatalf("blocked optional request bound %d listeners", factory.requestCount())
+	}
+	if snap := ctrl.Snapshot(); snap != (pairingSnapshot{State: "empty"}) {
+		t.Fatalf("blocked optional requests changed snapshot = %+v", snap)
+	}
+
+	// The local Unix IPC handler can still start pairing and read the payload.
+	startRes, raw := callFramedRPC(t, "unix-client", h, 7, protocol.MethodChatPairStart, map[string]any{"port": 8787})
+	if !startRes.ok {
+		t.Fatalf("local start failed: %s", raw)
+	}
+	var started pairingSnapshot
+	if err := json.Unmarshal(startRes.result, &started); err != nil {
+		t.Fatalf("decode local start: %v", err)
+	}
+	if started.State != "active" || !started.Running || started.Payload == "" {
+		t.Fatalf("local start snapshot = %+v", started)
+	}
+	localListener := factory.current()
+	localListener.waitAccepting(t)
+
+	// Even with an active code, optional transports cannot read it or stop it.
+	for _, method := range pairMethods[1:] {
+		res, response := callFramedRPC(t, "optional-client", optional, 9, method, map[string]any{})
+		if res.ok || res.err == nil || res.err.Code != protocol.CodeInvalidRequest {
+			t.Fatalf("active optional %s = %+v, %s", method, res.err, response)
+		}
+		if strings.Contains(string(response), started.Payload) || strings.Contains(string(response), decodePairingPayload(t, started.Payload).Code) {
+			t.Fatalf("active optional %s leaked pairing data: %s", method, response)
+		}
+	}
+	if snap := ctrl.Snapshot(); !snap.Running || snap.Payload != started.Payload {
+		t.Fatalf("optional transport changed active pairing = %+v", snap)
+	}
+
+	// Other RPCs keep working on the optional transports.
+	pingRes, pingRaw := callFramedRPC(t, "optional-client", optional, 12, protocol.MethodPing, nil)
+	if !pingRes.ok || !bytesEqualJSON(pingRes.result, json.RawMessage(`{"pong":true}`)) {
+		t.Fatalf("optional ping = %+v, %s", pingRes, pingRaw)
+	}
+
+	// Local IPC snapshot keeps returning the payload.
+	localSnapRes, localSnapRaw := callFramedRPC(t, "unix-client", h, 13, protocol.MethodChatPairSnapshot, map[string]any{})
+	if !localSnapRes.ok {
+		t.Fatalf("local snapshot failed: %s", localSnapRaw)
+	}
+	var localSnap pairingSnapshot
+	if err := json.Unmarshal(localSnapRes.result, &localSnap); err != nil || localSnap.Payload != started.Payload {
+		t.Fatalf("local snapshot = %+v, err = %v", localSnap, err)
+	}
+
+	stopRes, stopRaw := callFramedRPC(t, "unix-client", h, 14, protocol.MethodChatPairStop, map[string]any{})
+	if !stopRes.ok {
+		t.Fatalf("local stop failed: %s", stopRaw)
+	}
+	var stopped pairingSnapshot
+	if err := json.Unmarshal(stopRes.result, &stopped); err != nil || stopped.Running || stopped.State != "empty" {
+		t.Fatalf("local stop snapshot = %+v, err = %v", stopped, err)
+	}
+}
+
+type fakeConnectorHandler struct {
+	handled int
+	opened  int
+	closed  bool
+}
+
+func (f *fakeConnectorHandler) Handle(string, ipc.Frame) ([]ipc.Frame, error) {
+	f.handled++
+	return nil, nil
+}
+
+func (f *fakeConnectorHandler) Open(ipc.Conn) func() {
+	f.opened++
+	return func() { f.closed = true }
+}
+
+type frameFuncHandler func(string, ipc.Frame) ([]ipc.Frame, error)
+
+func (f frameFuncHandler) Handle(from string, frame ipc.Frame) ([]ipc.Frame, error) {
+	return f(from, frame)
+}
+
+func TestPairingRPCGuardPreservesConnector(t *testing.T) {
+	base := &fakeConnectorHandler{}
+	wrapped := restrictPairingRPCs(base)
+	connector, ok := wrapped.(ipc.Connector)
+	if !ok {
+		t.Fatal("guarded handler dropped ipc.Connector")
+	}
+	closeFn := connector.Open(ipc.Conn{ID: "optional", Send: func(ipc.Frame) bool { return true }})
+	if base.opened != 1 {
+		t.Fatalf("Open calls = %d, want 1", base.opened)
+	}
+	if closeFn != nil {
+		closeFn()
+	}
+	if !base.closed {
+		t.Fatal("Open close callback was not preserved")
+	}
+
+	frames, err := wrapped.Handle("optional", ipc.Frame{Type: ipc.TypeHello, Payload: []byte("hello")})
+	if err != nil || frames != nil {
+		t.Fatalf("non-RPC frame = %+v, %v", frames, err)
+	}
+	if base.handled != 1 {
+		t.Fatalf("delegated frames = %d, want 1", base.handled)
+	}
+
+	var plain ipc.Handler = frameFuncHandler(func(string, ipc.Frame) ([]ipc.Frame, error) { return nil, nil })
+	if _, ok := restrictPairingRPCs(plain).(ipc.Connector); ok {
+		t.Fatal("guard invented a Connector for a plain handler")
+	}
 }

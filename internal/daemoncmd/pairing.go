@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/chatbridge"
+	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
@@ -45,6 +46,15 @@ type pairingDeps struct {
 	tailscaleTimeout time.Duration
 }
 
+// pairingRun is one bound listener instance. Cleanup is keyed by this pointer
+// so a late Serve exit can never revoke a newer instance reusing the endpoint.
+type pairingRun struct {
+	pairing  *chatbridge.Pairing
+	listener net.Listener
+	server   *http.Server
+	done     chan struct{}
+}
+
 // pairingController owns the single Tailscale HTTP pairing listener of the
 // local daemon. The listener is created on demand and revoked on stop.
 type pairingController struct {
@@ -65,9 +75,7 @@ type pairingController struct {
 	port     int
 	endpoint string
 	pairing  *chatbridge.Pairing
-	listener net.Listener
-	server   *http.Server
-	done     chan struct{}
+	run      *pairingRun
 }
 
 func newPairingController(deps pairingDeps) *pairingController {
@@ -132,6 +140,7 @@ func (c *pairingController) Start(port int) (pairingSnapshot, error) {
 		return pairingSnapshot{}, pairingInternalError("tailscale")
 	}
 	endpoint := netip.AddrPortFrom(ip, uint16(port)).String()
+	c.cleanupExitedLocked()
 
 	if c.running && c.port == port && c.endpoint == endpoint {
 		snap := c.pairing.Snapshot()
@@ -183,16 +192,21 @@ func (c *pairingController) Start(port int) (pairingSnapshot, error) {
 	}
 	httpSrv := newPairingHTTPServer(srv, c.upstreamTimeout)
 	done := make(chan struct{})
+	run := &pairingRun{
+		pairing:  next,
+		listener: ln,
+		server:   httpSrv,
+		done:     done,
+	}
 	c.pairing = next
 	c.port = port
 	c.endpoint = endpoint
 	c.running = true
-	c.listener = ln
-	c.server = httpSrv
-	c.done = done
+	c.run = run
 	go func() {
 		_ = httpSrv.Serve(ln)
 		close(done)
+		c.serveExited(run)
 	}()
 	return c.snapshotLocked(), nil
 }
@@ -204,6 +218,7 @@ func (c *pairingController) Refresh() (pairingSnapshot, error) {
 	if !c.enabled {
 		return pairingSnapshot{}, pairingUnavailableError()
 	}
+	c.cleanupExitedLocked()
 	if c.closed || !c.running || c.pairing == nil {
 		return pairingSnapshot{}, pairingNotRunningError()
 	}
@@ -226,25 +241,58 @@ func (c *pairingController) stopLocked() {
 	if c.pairing != nil {
 		c.pairing.Revoke()
 	}
-	if c.server != nil {
-		_ = c.server.Close()
-	}
-	if c.listener != nil {
-		_ = c.listener.Close()
-	}
-	if c.done != nil {
-		<-c.done
+	if c.run != nil {
+		_ = c.run.server.Close()
+		_ = c.run.listener.Close()
+		<-c.run.done
 	}
 	c.running = false
-	c.listener = nil
-	c.server = nil
-	c.done = nil
+	c.run = nil
+}
+
+// cleanupExitedLocked reconciles a listener whose Serve loop already returned.
+// It never waits on done, so a controller method cannot deadlock with its own
+// Serve goroutine.
+func (c *pairingController) cleanupExitedLocked() {
+	run := c.run
+	if run == nil {
+		return
+	}
+	select {
+	case <-run.done:
+		c.cleanupRunLocked(run)
+	default:
+	}
+}
+
+// cleanupRunLocked revokes the dead instance's unused code and clears only the
+// controller state that still points at that instance.
+func (c *pairingController) cleanupRunLocked(run *pairingRun) {
+	if run.pairing != nil {
+		run.pairing.Revoke()
+	}
+	_ = run.server.Close()
+	_ = run.listener.Close()
+	c.running = false
+	c.run = nil
+}
+
+// serveExited runs after Serve returns in the listener goroutine. A stale run
+// must be a no-op: stop or start may already have installed a new run.
+func (c *pairingController) serveExited(run *pairingRun) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.run != run {
+		return
+	}
+	c.cleanupRunLocked(run)
 }
 
 // Snapshot reports the current state without side effects visible to callers.
 func (c *pairingController) Snapshot() pairingSnapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.cleanupExitedLocked()
 	return c.snapshotLocked()
 }
 
@@ -344,4 +392,60 @@ func (h *handler) registerPairingRPCs() {
 		}
 		return h.pairing.Stop(), nil
 	})
+}
+
+var pairingRPCMethods = map[string]struct{}{
+	protocol.MethodChatPairStart:    {},
+	protocol.MethodChatPairSnapshot: {},
+	protocol.MethodChatPairRefresh:  {},
+	protocol.MethodChatPairStop:     {},
+}
+
+func pairingTransportError() error {
+	return protocol.Errorf(protocol.CodeInvalidRequest, "pairing is only available over the local IPC socket")
+}
+
+// pairingRPCGuard rejects the four pairing RPCs on transports that share the
+// local handler but are reachable through an optional TCP or WebSocket
+// listener. Every other frame and method is passed through unchanged.
+type pairingRPCGuard struct {
+	next ipc.Handler
+}
+
+func (g pairingRPCGuard) Handle(from string, f ipc.Frame) ([]ipc.Frame, error) {
+	if f.Type == ipc.TypeRPC {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if err := json.Unmarshal(f.Payload, &req); err == nil {
+			if _, ok := pairingRPCMethods[req.Method]; ok {
+				payload := protocol.EncodeResponse(req.ID, nil, pairingTransportError())
+				return []ipc.Frame{{Type: ipc.TypeRPC, Payload: payload}}, nil
+			}
+		}
+	}
+	return g.next.Handle(from, f)
+}
+
+// pairingRPCGuardConnector preserves Open so the optional listeners keep their
+// connection lifecycle callbacks (subscriptions and broadcasts) intact.
+type pairingRPCGuardConnector struct {
+	pairingRPCGuard
+	open func(ipc.Conn) func()
+}
+
+func (g pairingRPCGuardConnector) Open(c ipc.Conn) func() {
+	return g.open(c)
+}
+
+// restrictPairingRPCs wraps a local daemon handler for the optional loopback
+// TCP and WebSocket listeners. The Unix IPC listener keeps the unwrapped
+// handler, so only the local IPC socket can manage pairing or read its QR code.
+func restrictPairingRPCs(h ipc.Handler) ipc.Handler {
+	guard := pairingRPCGuard{next: h}
+	if connector, ok := h.(ipc.Connector); ok {
+		return pairingRPCGuardConnector{pairingRPCGuard: guard, open: connector.Open}
+	}
+	return guard
 }

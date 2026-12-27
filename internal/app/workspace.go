@@ -639,7 +639,7 @@ func (a *App) codePanes(card ui.Element) {
 	})
 	watchUI(func() bool { return target() == 0 }, func(split bool) {
 		if split {
-			a.dockResizeDivider(ptr, minW, maxW, reset, func() float32 { return 1 }, func() bool { return true }, func() float32 { return card.Bounds().W })
+			a.dockResizeDivider(ptr, minW, maxW, reset, func() float32 { return 1 }, true, func() float32 { return card.Bounds().W })
 		}
 	})
 	pane := ui.Column().Key("dock-pane-slot").Style(s.Width(func() float32 { return width.Get() * (1 + min(0, amount.Get())) }), s.Grow(full), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip))
@@ -995,7 +995,10 @@ func (a *App) workspaceBody() {
 						ui.Column().Key("workspace-main-pane").Direction(ui.LeftToRight).Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0)).Children(func() {
 							a.workspaceMain()
 						})
-						a.dockResizeDivider(dockPtr, dockMin, dockMax, dockReset, dockOpen.Get, func() bool { return !dockHiddenNow() && dockOpen.Get() >= 0.999 }, func() float32 { return card.Bounds().W })
+						// Rebind only the splitter when the dock settles, keeping both panes mounted.
+						ui.DynamicOn(func() bool { return dockTarget.Get() > 0 && dockOpen.Get() >= 0.999 }, func(active bool) {
+							a.dockResizeDivider(dockPtr, dockMin, dockMax, dockReset, dockOpen.Get, active, func() float32 { return card.Bounds().W })
+						})
 
 						dockSlot := ui.Box().Key("dock-pane-slot").Style(s.Width(func() float32 { return dockWidth.Get() * dockOpen.Get() }), s.Height(s.Fill), s.NoShrink(true), s.Overflow(s.Clip))
 						dockSlot.Children(func() {
@@ -1102,14 +1105,19 @@ func (a *App) railResizeGap(gapW func() float32, active func() bool, bodyW float
 
 // dockResizeDivider renders the 1px hairline between the main workspace and the
 // right dock, plus an invisible 7px drag handle when the dock is settled open.
-func (a *App) dockResizeDivider(dockPtr *float32, minW, maxW, resetW float32, dockOpen func() float32, active func() bool, cardW func() float32) {
+func (a *App) dockResizeDivider(dockPtr *float32, minW, maxW, resetW float32, dockOpen func() float32, active bool, cardW func() float32) {
 	div := ui.Box().Key("dock-divider").Style(s.Width(func() float32 {
 		if dockOpen() > 0.001 {
 			return 1
 		}
 		return 0
 	}), s.Height(s.Fill), s.NoShrink(true))
-	if !active() {
+	if !active {
+		div.Style(s.Background(func() s.Color {
+			line := a.palette.Separator
+			line.A = uint8(float32(line.A) * dockOpen())
+			return line
+		}))
 		return
 	}
 	clamp := func(v float32) float32 {
@@ -1125,30 +1133,24 @@ func (a *App) dockResizeDivider(dockPtr *float32, minW, maxW, resetW float32, do
 		}
 		return v
 	}
-	held := ui.NewSignal(false)
-	hovered := hoverSignal(div)
-	if active() {
-		div.Focusable().Role(ui.RoleSplitter).Label(t("调整右侧栏宽度", "Resize dock"))
-		div.Children(func() {
-			handle := ui.Box().Key("dock-divider-handle").Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Left(-3), s.Width(7), s.Cursor(s.CursorResizeEW))
-			hovered = hoverSignal(handle)
-			held = paneDrag(handle, div, dockPtr, resetW, -1, clamp)
-		})
-		div.OnShortcut(0, ui.KeyLeft, func() {
-			*dockPtr = clamp(*dockPtr + paneResizeStep)
-		})
-		div.OnShortcut(0, ui.KeyRight, func() {
-			*dockPtr = clamp(*dockPtr - paneResizeStep)
-		})
-	}
+	var held, hovered *ui.Signal[bool]
+	div.Focusable().Role(ui.RoleSplitter).Label(t("调整右侧栏宽度", "Resize dock"))
+	div.Children(func() {
+		handle := ui.Box().Key("dock-divider-handle").Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Left(-3), s.Width(7), s.Cursor(s.CursorResizeEW))
+		hovered = hoverSignal(handle)
+		held = paneDrag(handle, div, dockPtr, resetW, -1, clamp)
+	})
+	div.OnShortcut(0, ui.KeyLeft, func() {
+		*dockPtr = clamp(*dockPtr + paneResizeStep)
+	})
+	div.OnShortcut(0, ui.KeyRight, func() {
+		*dockPtr = clamp(*dockPtr - paneResizeStep)
+	})
 	div.Style(s.Background(func() s.Color {
-		lineColor := a.palette.Separator
-		if active() && (held.Get() || hovered.Get()) {
-			lineColor = a.palette.Brand
-		} else if v := dockOpen(); v < 0.999 {
-			lineColor.A = uint8(float32(lineColor.A) * v)
+		if held.Get() || hovered.Get() {
+			return a.palette.Brand
 		}
-		return lineColor
+		return a.palette.Separator
 	}))
 }
 

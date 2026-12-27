@@ -495,3 +495,48 @@ func TestNoCompetingWorkspacePaneGrounds(tst *testing.T) {
 		tst.Error("settings_view.go must paint its content root with the group chat message ground")
 	}
 }
+
+func TestChannelDockDividerAfterOpening(tst *testing.T) {
+	for _, dark := range []bool{false, true} {
+		tst.Run(themeLabel(dark), func(tst *testing.T) {
+			a, group, dm := newWorkspaceCardChannelsApp(tst, dark)
+			main, _ := dm.MainTopic()
+			a.selectTopic(dm.ID, main.ID)
+			a.dockCollapsed = true
+			tt := renderWorkspaceTester(tst, a)
+			click := func(label string) {
+				tst.Helper()
+				if err := tt.Click(label); err != nil {
+					tst.Fatal(err)
+				}
+				tt.Frame()
+				tt.Advance(2 * paneSlideDuration)
+				tt.Frame()
+			}
+			for i := 0; i < 2; i++ {
+				if _, ok := tt.Find(t("调整右侧栏宽度", "Resize dock")); ok {
+					tst.Fatal("hidden splitter is still active")
+				}
+				click(t("切换成员与群聊设置", "Toggle members & settings"))
+				before := a.dockWidth
+				edge := homeDockEdge(before)
+				if homeLineAt(tt.Image(), int(edge), 400, a.palette.Separator) < 0 {
+					tst.Errorf("missing divider at %v", edge)
+				}
+				tt.Press(ui.Point{X: edge, Y: 400}, 0)
+				tt.MoveTo(ui.Point{X: edge - 32, Y: 400})
+				tt.Release(ui.Point{X: edge - 32, Y: 400})
+				tt.Frame()
+				if a.dockWidth != before+32 {
+					tst.Fatalf("drag changed dock width from %v to %v, want %v", before, a.dockWidth, before+32)
+				}
+				if i == 0 {
+					click(t("收起右栏", "Collapse the dock"))
+					topic, _ := group.MainTopic()
+					a.selectTopic(group.ID, topic.ID)
+					tt.Frame()
+				}
+			}
+		})
+	}
+}

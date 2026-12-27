@@ -11,6 +11,148 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/channels"
 )
 
+// channelFindHighlightState is the reactive snapshot read by mounted
+// TextHighlighters. CurrentID is derived from the same findMatches/findIdx
+// used by the counter and navigation so the orange mark never drifts from the
+// "N/M" status.
+type channelFindHighlightState struct {
+	Active    bool
+	Query     string
+	CurrentID int64
+}
+
+func (st *channelsState) channelFindHighlightState() channelFindHighlightState {
+	if st == nil || !st.findOpen || !st.findHighlight {
+		return channelFindHighlightState{}
+	}
+	q := strings.TrimSpace(st.findLastQuery)
+	if q == "" {
+		q = strings.TrimSpace(st.findQuery)
+	}
+	if q == "" || len(st.findMatches) == 0 || st.findIdx < 0 || st.findIdx >= len(st.findMatches) {
+		return channelFindHighlightState{}
+	}
+	return channelFindHighlightState{
+		Active:    true,
+		Query:     q,
+		CurrentID: st.findMatches[st.findIdx],
+	}
+}
+
+// publishChannelFindHighlight updates the mounted highlight signal only when
+// the derived snapshot changes, so typing and navigation repaint existing
+// cards without remounting the timeline.
+func (st *channelsState) publishChannelFindHighlight() {
+	if st == nil || st.findHLSig == nil {
+		return
+	}
+	next := st.channelFindHighlightState()
+	if st.findHLSig.Peek() != next {
+		st.findHLSig.Set(next)
+	}
+}
+
+func (a *App) channelFindHighlighter(msgID int64) *ui.TextHighlight {
+	st := a.channels
+	if st == nil || st.findHLSig == nil {
+		return nil
+	}
+	sig := st.findHLSig
+	return &ui.TextHighlight{
+		Terms: func() []string {
+			state := sig.Get()
+			if !state.Active || state.Query == "" {
+				return nil
+			}
+			return []string{state.Query}
+		},
+		Current: func() int {
+			state := sig.Get()
+			if state.Active && state.CurrentID == msgID {
+				return 0
+			}
+			return -1
+		},
+	}
+}
+
+func (a *App) highlightChannelText(el ui.Element, msgID int64) ui.Element {
+	if hl := a.channelFindHighlighter(msgID); hl != nil {
+		return el.HighlightText(hl)
+	}
+	return el
+}
+
+// channelFindHighlightSlots coordinates the separate highlighters mounted for
+// one message (header, tools, markdown body, error, footer). The first mounted
+// container with a visible match marks its first match as current; later
+// containers render ordinary highlights so a message never shows two oranges.
+type channelFindHighlightSlots struct {
+	msgID int64
+	slots []*channelFindHighlightSlot
+}
+
+type channelFindHighlightSlot struct {
+	order int
+	hl    *ui.TextHighlight
+}
+
+func newChannelFindHighlightSlots(msgID int64) *channelFindHighlightSlots {
+	return &channelFindHighlightSlots{msgID: msgID}
+}
+
+func (s *channelFindHighlightSlots) highlighter(a *App, order int) *ui.TextHighlight {
+	if s == nil {
+		return nil
+	}
+	st := a.channels
+	if st == nil || st.findHLSig == nil {
+		return nil
+	}
+	sig := st.findHLSig
+	slot := &channelFindHighlightSlot{order: order}
+	slot.hl = &ui.TextHighlight{
+		Terms: func() []string {
+			state := sig.Get()
+			if !state.Active || state.Query == "" {
+				return nil
+			}
+			return []string{state.Query}
+		},
+		Current: func() int {
+			state := sig.Get()
+			if !state.Active || state.CurrentID != s.msgID {
+				return -1
+			}
+			for _, prev := range s.slots {
+				if prev.order < order && prev.hl != nil && prev.hl.Count() > 0 {
+					return -1
+				}
+			}
+			return 0
+		},
+	}
+	s.slots = append(s.slots, slot)
+	st.findHLSlotsDirty = true
+	ui.OnCleanup(func() {
+		for i, prev := range s.slots {
+			if prev == slot {
+				s.slots = append(s.slots[:i], s.slots[i+1:]...)
+				st.findHLSlotsDirty = true
+				return
+			}
+		}
+	})
+	return slot.hl
+}
+
+func (a *App) highlightChannelElWithSlots(el ui.Element, slots *channelFindHighlightSlots, order int) ui.Element {
+	if hl := slots.highlighter(a, order); hl != nil {
+		return el.HighlightText(hl)
+	}
+	return el
+}
+
 func (st *channelsState) clearChannelFind() {
 	st.findOpen = false
 	st.findQuery = ""
@@ -20,6 +162,7 @@ func (st *channelsState) clearChannelFind() {
 	st.findIdx = 0
 	st.findHighlight = false
 	st.findCacheRev = 0
+	st.publishChannelFindHighlight()
 }
 
 func (a *App) channelModalBlockingFind() bool {
@@ -53,6 +196,7 @@ func (a *App) openChannelFind() {
 	st.findOpen = true
 	st.findTopicID = top.ID
 	st.findFocusSeq++
+	st.publishChannelFindHighlight()
 	a.notifyChannelsUI()
 }
 
@@ -232,6 +376,7 @@ func (a *App) focusChannelFindMatch(topicID string) {
 		st.expandedTools[targetID] = true
 	}
 	st.findHighlight = true
+	st.publishChannelFindHighlight()
 	a.jumpToChannelMessage(topicID, targetID)
 }
 
@@ -252,6 +397,7 @@ func (a *App) onChannelFindQueryChanged(topicID, next string) {
 			a.redrawChannelTimeline(0)
 		}
 		st.findCacheRev = st.revision
+		st.publishChannelFindHighlight()
 		return
 	}
 	ch, _ := a.activeChannel()
@@ -265,6 +411,7 @@ func (a *App) onChannelFindQueryChanged(topicID, next string) {
 			a.redrawChannelTimeline(0)
 		}
 		st.findCacheRev = st.revision
+		st.publishChannelFindHighlight()
 		return
 	}
 	st.findIdx = len(matches) - 1
@@ -389,6 +536,22 @@ func (a *App) channelFindOverlay(ch channels.Channel, top channels.Topic) {
 						st.findIdx = len(st.findMatches) - 1
 					}
 				}
+				if q != "" {
+					if len(st.findMatches) > 0 {
+						if st.findIdx < 0 || st.findIdx >= len(st.findMatches) {
+							st.findIdx = len(st.findMatches) - 1
+						}
+						// Matches may appear later from streaming text even when the
+						// query first had none; keep the highlight state and focus id
+						// aligned with the current match list.
+						st.findHighlight = true
+						st.highlightMsgID = st.findMatches[st.findIdx]
+					} else if st.findHighlight {
+						st.findHighlight = false
+						st.highlightMsgID = 0
+					}
+				}
+				st.publishChannelFindHighlight()
 				if q != "" {
 					if len(st.findMatches) == 0 {
 						ui.Text(t("无匹配", "No matches")).Style(s.FontSize(10.5), s.TextColor(p.Amber), s.NoShrink(true), s.SingleLine(true))

@@ -1412,6 +1412,22 @@ func (a *App) channelTimeline() {
 	st := a.channels
 	p := a.palette
 	msgs := st.timelineMessages(top.ID)
+	hlState := ui.NewSignal(st.channelFindHighlightState())
+	st.findHLSig = hlState
+	ui.AfterFrame(func() {
+		if st.findHLSlotsDirty {
+			st.findHLSlotsDirty = false
+			if st.findHLSig != nil {
+				st.findHLSig.Notify()
+			}
+		}
+	})
+	ui.OnCleanup(func() {
+		if st.findHLSig == hlState {
+			st.findHLSig = nil
+			st.findHLSlotsDirty = false
+		}
+	})
 
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0)).Children(func() {
 		// Subtle topic / channel description banner when present.
@@ -1804,7 +1820,7 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 				bg = mixColor(p.Surface, p.Red, 0.12)
 				ink = p.Red
 			}
-			ui.Row().Style(style.Padding(4, 12), style.Radius(12), style.Background(bg), style.MaxWidth(580)).Children(func() {
+			a.highlightChannelText(ui.Row().Style(style.Padding(4, 12), style.Radius(12), style.Background(bg), style.MaxWidth(580)), msg.ID).Children(func() {
 				ui.Text(msg.Text).Style(style.FontSize(11), style.TextColor(ink))
 			})
 			if msg.Status == channels.MessageError {
@@ -1835,7 +1851,7 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 			outerRow.OnHover(cardHovered.Set)
 		}
 		outerRow.Children(func() {
-			ui.Column().Style(style.MaxWidth(580), style.MinWidth(0), style.Align(style.End), style.Gap(4)).Children(func() {
+			a.highlightChannelText(ui.Column().Style(style.MaxWidth(580), style.MinWidth(0), style.Align(style.End), style.Gap(4)), msg.ID).Children(func() {
 				// Subtle meta row above bubble.
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 					ui.Textf("#%d · %s", msg.ID, msg.CreatedAt.Format("15:04")).Style(style.FontSize(metaFont), style.TextColor(p.Muted))
@@ -1937,6 +1953,7 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 		highlighted := a.channels.highlightMsgID > 0 && channelRowContainsMessage(row, a.channels.highlightMsgID)
 		deliverablesMode := a.channelFooterStyle() == channelFooterStyleDeliverables
 		cardHovered := ui.NewSignal(false)
+		hlSlots := newChannelFindHighlightSlots(msg.ID)
 		outerRow := ui.Row().Key(fmt.Sprintf("ch-msg:%d", msg.ID)).Style(style.Width(style.Fill), style.Align(style.Start), style.Gap(10))
 		if deliverablesMode {
 			outerRow.OnHover(cardHovered.Set)
@@ -1944,7 +1961,7 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 		outerRow.Children(func() {
 			a.memberAgentAvatar(mem.Avatar, msg.SenderKind, 34, true)
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.MaxWidth(agentColumnWidth), style.Gap(5)).Children(func() {
-				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				a.highlightChannelElWithSlots(ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true)), hlSlots, 10).Children(func() {
 					name := ui.Text(senderLabel).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink), style.SingleLine(true), style.MaxWidth(170), style.Ellipsis("…"))
 					if hasMem && mem.Role != "" {
 						name.Tooltip(senderLabel + " · " + mem.Role)
@@ -2045,34 +2062,40 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 										latest = msg
 									}
 									if len(latest.Tools) > 0 {
-										a.channelToolGroup(latest)
+										a.channelToolGroup(latest, hlSlots)
 									}
 								})
 								ui.DynamicOn(sig.hasBody.Get, func(hasBody bool) {
 									if hasBody {
 										opts := a.channelMarkdownOptions(ch, top, msg.ID)
-										markdown.Stream(sig.text, sig.done, opts)
+										md := markdown.Stream(sig.text, sig.done, opts)
+										if hl := hlSlots.highlighter(a, 30); hl != nil {
+											md.HighlightText(hl)
+										}
 										return
 									}
-									ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+									a.highlightChannelElWithSlots(ui.Row().Style(style.Gap(6), style.Align(style.Center)), hlSlots, 30).Children(func() {
 										ui.Text(t("思考处理中…", "Thinking…")).Style(style.FontSize(listItemFont), style.TextColor(p.Muted))
 									})
 								})
 							} else {
 								if len(msg.Tools) > 0 {
-									a.channelToolGroup(msg)
+									a.channelToolGroup(msg, hlSlots)
 								}
 
 								if strings.TrimSpace(bodyText) != "" {
 									opts := a.channelMarkdownOptions(ch, top, msg.ID)
-									markdown.View(src, opts)
+									md := markdown.View(src, opts)
+									if hl := hlSlots.highlighter(a, 30); hl != nil {
+										md.HighlightText(hl)
+									}
 								}
 							}
 							if msg.Status == channels.MessageCancelled && strings.TrimSpace(bodyText) == "" && len(msg.Tools) == 0 {
-								ui.Text(t("本轮已中断，可用原消息和图片重新发送。", "Interrupted. Resend the original message and images.")).Style(style.FontSize(listItemFont), style.TextColor(p.Muted))
+								a.highlightChannelElWithSlots(ui.Text(t("本轮已中断，可用原消息和图片重新发送。", "Interrupted. Resend the original message and images.")).Style(style.FontSize(listItemFont), style.TextColor(p.Muted)), hlSlots, 40)
 							}
 							if msg.Status == channels.MessageError && msg.Error != "" {
-								ui.Row().Style(style.Width(style.Fill), style.Padding(6, 10), style.Radius(7), style.Gap(6), style.Align(style.Center), style.Background(mixColor(p.Surface, p.Red, 0.10))).Children(func() {
+								a.highlightChannelElWithSlots(ui.Row().Style(style.Width(style.Fill), style.Padding(6, 10), style.Radius(7), style.Gap(6), style.Align(style.Center), style.Background(mixColor(p.Surface, p.Red, 0.10))), hlSlots, 40).Children(func() {
 									if svg := Chrome("alert"); svg != nil {
 										ui.Icon(svg).Style(style.Width(12), style.Height(12), style.TextColor(p.Red), style.NoShrink(true))
 									}
@@ -2110,7 +2133,7 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 								}
 								ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(p.Hairline))
 								if deliverablesMode {
-									a.channelDeliverablesStrip(ch, top, msg, curRow.extraFiles, curRow.extraPosts)
+									a.channelDeliverablesStrip(ch, top, msg, curRow.extraFiles, curRow.extraPosts, hlSlots)
 								} else {
 									ui.Row().Style(style.Width(style.Fill), style.Padding(6, 10, 6, 14), style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
 										if len(curRow.extraFiles) > 0 {
@@ -2125,12 +2148,12 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 						} else if deliverablesMode {
 							if len(row.extraFiles) > 0 || len(row.extraPosts) > 0 || len(msg.Mentions) > 0 {
 								ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(p.Hairline))
-								a.channelDeliverablesStrip(ch, top, msg, row.extraFiles, row.extraPosts)
+								a.channelDeliverablesStrip(ch, top, msg, row.extraFiles, row.extraPosts, hlSlots)
 							}
 						} else {
 							// Scheme C (minimal): whisper-light divider + borderless left summary + right quiet icons.
 							ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(p.Hairline))
-							ui.Row().Style(style.Width(style.Fill), style.Padding(6, 10, 6, 14), style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
+							a.highlightChannelElWithSlots(ui.Row().Style(style.Width(style.Fill), style.Padding(6, 10, 6, 14), style.Gap(8), style.Wrap(true), style.Align(style.Center)), hlSlots, 60).Children(func() {
 								if len(row.extraFiles) > 0 {
 									a.channelMessageFoldedFiles(top, msg.ID, row.extraFiles, false)
 								}
@@ -2282,13 +2305,13 @@ func (a *App) channelStatusRowCard(ch channels.Channel, top channels.Topic, row 
 	ui.Row().Key(fmt.Sprintf("ch-msg:%d", msg.ID)).
 		Style(style.Width(style.Fill), style.PaddingStart(44)).
 		Children(func() {
-			ui.Row().Style(
+			a.highlightChannelText(ui.Row().Style(
 				style.Grow(1), style.MinWidth(0), style.MaxWidth(agentColumnWidth),
 				style.Padding(6, 10), style.Gap(7), style.Radius(9),
 				style.Background(hexaAlpha(tint, 0.07)),
 				style.BorderWidth(1), style.BorderColor(borderColor),
 				style.Align(style.Center),
-			).Children(func() {
+			), msg.ID).Children(func() {
 				if svg := Chrome(icon); svg != nil {
 					ui.Icon(svg).Style(style.Width(12), style.Height(12), style.TextColor(tint), style.NoShrink(true))
 				}
@@ -2390,7 +2413,7 @@ func channelBuildToolPhases(tools []channels.ToolSummary) ([]channelToolPhase, b
 // channelToolGroup renders a member turn's tool calls using the Option A
 // phased vertical timeline when intermediate narrations exist, or the flat
 // agentStepRow / agentStepDrawer layout for legacy / single-phase turns.
-func (a *App) channelToolGroup(msg channels.Message) {
+func (a *App) channelToolGroup(msg channels.Message, hlSlots *channelFindHighlightSlots) {
 	p := a.palette
 	tools := msg.Tools
 	if len(tools) == 0 {
@@ -2437,7 +2460,7 @@ func (a *App) channelToolGroup(msg channels.Message) {
 		dur = agentDuration(endMs - startMs)
 	}
 
-	ui.Column().Key(fmt.Sprintf("ch-tools:%d", msg.ID)).Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+	a.highlightChannelElWithSlots(ui.Column().Key(fmt.Sprintf("ch-tools:%d", msg.ID)).Style(style.Width(style.Fill), style.Gap(2)), hlSlots, 20).Children(func() {
 		ui.DynamicOn(expandedSig.Get, func(expanded bool) {
 			a.agentStepRow(expanded, func() {
 				next := !expanded
@@ -2572,6 +2595,9 @@ func (a *App) channelToolGroup(msg channels.Message) {
 
 func (a *App) channelToolCard(msgID int64, idx int, tl channels.ToolSummary) {
 	p := a.palette
+	if tl.SavedTokens > 0 {
+		ui.Textf(t("已压缩上下文，节省约 %s tokens", "Context compressed · ~%s tokens saved"), formatCompactTokens(tl.SavedTokens)).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.Padding(3, 8))
+	}
 	if a.channels.expandedToolItems == nil {
 		a.channels.expandedToolItems = map[string]bool{}
 	}
@@ -3364,7 +3390,7 @@ func (a *App) channelFoldedPostsPopover(anchor ui.Element, msgID int64, posts []
 				})
 			})
 			ui.ScrollView().TrackScroll(a.scrollState(fmt.Sprintf("ch-posts-scroll:%d", msgID))).Key(fmt.Sprintf("ch-posts-scroll:%d", msgID)).Style(style.Width(style.Fill), style.MaxHeight(320)).Children(func() {
-				ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+				a.highlightChannelText(ui.Column().Style(style.Width(style.Fill), style.Gap(6)), msgID).Children(func() {
 					for i, item := range posts {
 						pm := item
 						ui.Column().Key(fmt.Sprintf("ch-post-item:%d:%d", msgID, pm.ID)).Style(style.Width(style.Fill), style.Padding(8, 10), style.Radius(8), style.Gap(5), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.Hairline)).Children(func() {
@@ -3402,7 +3428,7 @@ func (a *App) channelFoldedPostsPopover(anchor ui.Element, msgID int64, posts []
 	})
 }
 
-func (a *App) channelDeliverablesStrip(ch channels.Channel, top channels.Topic, msg channels.Message, files []channels.Message, posts []channels.Message) {
+func (a *App) channelDeliverablesStrip(ch channels.Channel, top channels.Topic, msg channels.Message, files []channels.Message, posts []channels.Message, hlSlots *channelFindHighlightSlots) {
 	st := a.channels
 	p := a.palette
 	byMsg := map[int64]channels.Artifact{}
@@ -3413,7 +3439,7 @@ func (a *App) channelDeliverablesStrip(ch channels.Channel, top channels.Topic, 
 			}
 		}
 	}
-	ui.Row().Style(style.Width(style.Fill), style.Padding(8, 12, 9, 14), style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
+	a.highlightChannelElWithSlots(ui.Row().Style(style.Width(style.Fill), style.Padding(8, 12, 9, 14), style.Gap(6), style.Wrap(true), style.Align(style.Center)), hlSlots, 50).Children(func() {
 		if len(files) > 0 {
 			shown := min(len(files), 2)
 			for i := 0; i < shown; i++ {
@@ -3584,7 +3610,7 @@ func (a *App) channelFoldedFilesPopover(anchor ui.Element, top channels.Topic, m
 				})
 			})
 			ui.ScrollView().TrackScroll(a.scrollState(fmt.Sprintf("ch-files-scroll:%d", msgID))).Key(fmt.Sprintf("ch-files-scroll:%d", msgID)).Style(style.Width(style.Fill), style.MaxHeight(340)).Children(func() {
-				ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+				a.highlightChannelText(ui.Column().Style(style.Width(style.Fill), style.Gap(6)), msgID).Children(func() {
 					for i, item := range files {
 						fm := item
 						art, hasArt := byMsg[fm.ID]

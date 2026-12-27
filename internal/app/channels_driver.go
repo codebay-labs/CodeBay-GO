@@ -186,6 +186,8 @@ type channelsState struct {
 	findFocusSeq         uint64
 	findHighlight        bool
 	findCacheRev         uint64
+	findHLSig            *ui.Signal[channelFindHighlightState]
+	findHLSlotsDirty     bool
 	loaded               bool
 	cronOpen             bool
 	cron                 cronUIState
@@ -1452,7 +1454,7 @@ func channelToolsSig(tools []channels.ToolSummary) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d|", len(tools))
 	for _, tl := range tools {
-		fmt.Fprintf(&b, "%s:%s:%s:%d:%d:%d:%d:%d|", tl.CallID, tl.Name, tl.Status, len(tl.Output), tl.StartedMs, tl.EndedMs, tl.PhaseIdx, len(tl.Phase))
+		fmt.Fprintf(&b, "%s:%s:%s:%d:%d:%d:%d:%d:%d|", tl.CallID, tl.Name, tl.Status, len(tl.Output), tl.StartedMs, tl.EndedMs, tl.PhaseIdx, len(tl.Phase), tl.SavedTokens)
 	}
 	return b.String()
 }
@@ -1479,17 +1481,18 @@ func (st *channelsState) ensureStreamSignals(ch channels.Channel, memberSig stri
 	return sig
 }
 
-func (st *channelsState) syncStreamSignals(ch channels.Channel, memberSig string, msg channels.Message) (toolsChanged bool) {
+func (st *channelsState) syncStreamSignals(ch channels.Channel, memberSig string, msg channels.Message) (toolsChanged, textChanged bool) {
 	if st.streamSigs == nil {
-		return false
+		return false, false
 	}
 	sig := st.streamSigs[msg.ID]
 	if sig == nil {
-		return false
+		return false, false
 	}
 	_, src := st.cachedMessageMarkdown(ch, memberSig, msg)
 	if sig.text.Peek() != src {
 		sig.text.Set(src)
+		textChanged = true
 	}
 	hasBody := strings.TrimSpace(src) != ""
 	if sig.hasBody.Peek() != hasBody {
@@ -1505,7 +1508,7 @@ func (st *channelsState) syncStreamSignals(ch channels.Channel, memberSig string
 		sig.toolsRev.Set(sig.toolsRev.Peek() + 1)
 		toolsChanged = true
 	}
-	return toolsChanged
+	return toolsChanged, textChanged
 }
 
 func (a *App) applyChannelStreamDeltas(batch []channels.ChangeEvent) {
@@ -1559,8 +1562,14 @@ func (a *App) applyChannelStreamDeltas(batch []channels.ChangeEvent) {
 			st.currentRows[updated.ID] = row
 		}
 		if hasActive && ev.TopicID == activeTop.ID {
-			if st.syncStreamSignals(activeCh, memberSig, updated) {
+			toolsChangedNow, textChanged := st.syncStreamSignals(activeCh, memberSig, updated)
+			if toolsChangedNow {
 				toolsChanged = true
+			}
+			if textChanged && st.findOpen && st.findTopicID == activeTop.ID {
+				// Stream text is not stored in the row key; bump the revision only
+				// while find is open so match counts and highlights stay current.
+				st.revision++
 			}
 		}
 	}
@@ -2613,16 +2622,16 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 			if len(output) > 32*1024 {
 				output = output[len(output)-32*1024:]
 			}
-			phaseIdx, phaseText := channels.ExtractToolPhase(sess.entries, sess.turnBase, e.Index)
+			phaseIdx, phaseText, saved := channels.ExtractToolPhaseDetails(sess.entries, sess.turnBase, e.Index)
 			toolUpdate = &channels.ToolSummary{
-				CallID:    tool.ID,
-				Name:      name,
-				Kind:      tool.Kind,
-				Status:    tool.Status,
-				Detail:    detail,
-				Command:   cmd,
-				Output:    output,
-				PhaseIdx:  phaseIdx,
+				CallID:      tool.ID,
+				Name:        name,
+				Kind:        tool.Kind,
+				Status:      tool.Status,
+				Detail:      detail,
+				Command:     cmd,
+				Output:      output,
+				SavedTokens: saved, PhaseIdx: phaseIdx,
 				Phase:     phaseText,
 				StartedMs: tool.StartedMs,
 				EndedMs:   tool.EndedMs,

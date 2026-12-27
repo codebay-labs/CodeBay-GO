@@ -73,3 +73,29 @@ func TestExtractTurnTextAndToolPhase(t *testing.T) {
 		t.Fatalf("text-only = %q", got)
 	}
 }
+
+func TestCompressionDoesNotSplitToolPhase(t *testing.T) {
+	const note = "📦 [ACP] Compressed m01266–m01504 → 1 block(s), ~39581 tokens saved.] folded at 2026-12-27 10:32:14"
+	entries := []acp.Entry{{Kind: acp.EntryAgent, Text: "检查代码"}, {Kind: acp.EntryTool}, {Kind: acp.EntryAgent, Text: note}, {Kind: acp.EntryTool}, {Kind: acp.EntryTool}}
+	if phase, title, saved := ExtractToolPhaseDetails(entries, 0, 3); phase != 1 || title != "检查代码" || saved != 39581 {
+		t.Fatalf("unexpected compression %d %q %d", phase, title, saved)
+	}
+	if _, _, saved := ExtractToolPhaseDetails(entries, 0, 4); saved != 0 {
+		t.Fatal("repeated compression notice")
+	}
+	if text, saved := splitCompression(note + "\n\n正常进度"); text != "正常进度" || saved != 39581 {
+		t.Fatalf("mixed narration: %q %d", text, saved)
+	}
+	if text, saved := splitCompression("示例：" + note); text != "示例："+note || saved != 0 {
+		t.Fatal("stripped quoted notice")
+	}
+	if phase, title := ExtractToolPhase(entries, 0, 4); phase != 1 || title != "检查代码" {
+		t.Fatalf("phase=%d title=%q", phase, title)
+	}
+	if got := ExtractTurnText(entries, 0, true); got != "检查代码" {
+		t.Fatal(got)
+	}
+	if got := ExtractTurnText(entries[:3], 0, false); got != "" {
+		t.Fatal(got)
+	}
+}

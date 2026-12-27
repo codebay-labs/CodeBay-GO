@@ -625,7 +625,7 @@ func systemNoteIsEvidence(text string) bool {
 func (a *App) channelEvidenceCard(msg channels.Message) {
 	p := a.palette
 	ui.Row().Key(fmt.Sprintf("ch-msg:%d", msg.ID)).Style(s.Width(s.Fill), s.Justify(s.Start)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(720), s.Padding(9, 11), s.Gap(5), panelCardStyle(p)).Children(func() {
+		a.highlightChannelText(ui.Column().Style(s.Width(s.Fill), s.MaxWidth(720), s.Padding(9, 11), s.Gap(5), panelCardStyle(p)), msg.ID).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 				ui.Text(t("系统记录", "System")).Style(s.FontSize(11), s.FontWeight(600), s.TextColor(p.Faint), s.Grow(1))
 				ui.Text(msg.CreatedAt.Format("15:04")).Style(s.FontSize(11), s.TextColor(p.Faint))

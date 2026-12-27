@@ -1917,6 +1917,7 @@ func scanMessages(rows *sql.Rows) ([]Message, error) {
 		msg.Status = MessageStatus(status)
 		_ = json.Unmarshal([]byte(mentionsJSON), &msg.Mentions)
 		_ = json.Unmarshal([]byte(toolsJSON), &msg.Tools)
+		normalizeCompressionHistory(msg.Tools)
 		_ = json.Unmarshal([]byte(imagesJSON), &msg.Images)
 		if workJSON != "" {
 			var wt WorkTurn

@@ -1152,7 +1152,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 			return err
 		}
 		work := turnWork(topic, w, member, hop, queuedMsg, "")
-		if !h.tryQuotaHandoff(ctx, ch, topic, member, work, queuedMsg, 0, "", "", nil, nil) {
+		if (queuedMsg != nil && queuedMsg.failureTask != "") || !h.tryQuotaHandoff(ctx, ch, topic, member, work, queuedMsg, 0, "", "", nil, nil) {
 			// No candidate: persist a retryable failure instead of leaving the
 			// owner's assignment indefinitely waiting for a response.
 			if queuedMsg != nil {
@@ -1160,13 +1160,14 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 				if err != nil {
 					return err
 				}
-				work.ID, work.Status, work.Summary = failed.ID, MessageError, brief(cooldown.reason, 160)
+				work.ID, work.Status, work.Summary = failed.ID, MessageError, dispatchFailureReason(cooldown.reason)
 				_ = h.store.startWork(work)
 				failed.Status, failed.Error = MessageError, cooldown.reason
 				if err := h.store.UpdateMessage(failed); err != nil {
 					return err
 				}
 				h.notify(channelID, topicID)
+				h.returnDispatchFailure(channelID, topicID, work, cooldown.reason, queuedMsg.scheduledRun())
 			}
 		}
 		return nil
@@ -1226,6 +1227,9 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	live.lastAttempt = attempt
 	live.state = MemberRunning
 	live.activeHop = hop
+	// Never attribute a startup error to the previous turn.
+	live.work = WorkTurn{}
+	live.started = time.Now()
 	live.streamText.Reset()
 	live.lastCleaned = ""
 	live.tools = nil
@@ -1247,6 +1251,13 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		return err
 	}
 	work := turnWork(topic, w, member, hop, queuedMsg, attempt)
+	h.mu.Lock()
+	if h.live[key] != live || live.attempt != attempt {
+		h.mu.Unlock()
+		return nil
+	}
+	live.work = work
+	h.mu.Unlock()
 	if reuseMsgID > 0 {
 		prior := w.Turn(reuseMsgID)
 		if prior.ReassignedFrom != "" {
@@ -2102,12 +2113,13 @@ func (h *Hub) failAttempt(channelID, topicID, memberID, attempt, errMsg string, 
 	failed.Millis = time.Since(m.started).Milliseconds()
 	failed.Tools = len(m.tools)
 	partial = m.streamText.String()
-	isQuota := quotaFailure(errMsg) && !m.interrupting
+	interrupted := m.interrupting
+	isQuota := quotaFailure(errMsg) && !interrupted
 	if finalText != nil {
 		partial = strings.TrimSpace(strings.TrimSuffix(*finalText, errMsg))
 	}
 	if isQuota {
-		failed.Summary = brief(errMsg, 160)
+		failed.Summary = dispatchFailureReason(errMsg)
 	}
 	var queued []queuedTrigger
 	var deferred []deferredDispatch
@@ -2168,6 +2180,13 @@ func (h *Hub) failAttempt(channelID, topicID, memberID, attempt, errMsg string, 
 	wake := h.releaseWorkspaceLocked(key)
 	h.mu.Unlock()
 
+	// A startup failure can precede creation of the normal reply card.
+	if msgID == 0 && failed.Hop > 0 && failed.Trigger != 0 && !interrupted {
+		card, err := h.store.AppendMessage(Message{ChannelID: channelID, TopicID: topicID, SenderType: SenderMember, SenderID: memberID, SenderName: failed.Author, TriggerID: failed.Trigger, Hop: failed.Hop, Status: MessageStreaming})
+		if err == nil {
+			msgID, failed.ID = card.ID, card.ID
+		}
+	}
 	if msgID > 0 {
 		_ = h.store.startWork(failed)
 		_ = h.store.UpdateMessage(Message{
@@ -2194,6 +2213,7 @@ func (h *Hub) failAttempt(channelID, topicID, memberID, attempt, errMsg string, 
 	if next != nil {
 		h.runQueued(context.Background(), channelID, topicID, memberID, *next)
 	}
+	handedOff := false
 	if isQuota {
 		ch, chErr := h.store.GetChannel(channelID)
 		topic, topicErr := h.store.GetTopic(topicID)
@@ -2203,12 +2223,15 @@ func (h *Hub) failAttempt(channelID, topicID, memberID, attempt, errMsg string, 
 				msg = &Message{cronRun: run, ID: msgID, ChannelID: channelID, TopicID: topicID, SenderType: SenderMember, SenderID: memberID, SenderName: from.Label(), Status: MessageError, Text: partial, Hop: failed.Hop}
 			}
 			ctx := context.Background()
-			h.tryQuotaHandoff(ctx, ch, topic, from, failed, msg, msgID, dir, partial, tools, deferred)
+			handedOff = h.tryQuotaHandoff(ctx, ch, topic, from, failed, msg, msgID, dir, partial, tools, deferred)
 			for _, q := range queued {
 				h.runQueued(ctx, channelID, topicID, memberID, q)
 			}
 		}
 		h.notifyReason(channelID, "", protocol.ReasonTurnFailed)
+	}
+	if !interrupted && !handedOff && msgID > 0 {
+		h.returnDispatchFailure(channelID, topicID, failed, errMsg, run)
 	}
 	h.notifyEvent(ChangeEvent{Kind: ChangeMessage, ChannelID: channelID, TopicID: topicID, MemberID: memberID, MessageID: msgID, Reason: protocol.ReasonTurnFailed})
 }

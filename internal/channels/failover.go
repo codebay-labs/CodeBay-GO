@@ -124,6 +124,9 @@ func turnWork(topic Topic, w Workspace, member Member, hop int, msg *Message, at
 				}
 			}
 		}
+		if msg.failureTask != "" {
+			work.Task = msg.failureTask
+		}
 		if q := msg.quotaHandoff; q != nil {
 			work.Root, work.Task = q.work.Root, q.work.Task
 			work.Trigger = q.work.Trigger

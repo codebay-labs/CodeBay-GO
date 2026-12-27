@@ -543,11 +543,11 @@ func (d *daemonDriver) OnAgentEvent(kind string, payload any) {
 			if len(out) > 32*1024 {
 				out = out[len(out)-32*1024:]
 			}
-			phaseIdx, phaseText := channels.ExtractToolPhase(s.entries, s.turnBase, e.Index)
+			phaseIdx, phaseText, saved := channels.ExtractToolPhaseDetails(s.entries, s.turnBase, e.Index)
 			toolUpdate = &channels.ToolSummary{
 				CallID: tl.ID, Name: name, Kind: tl.Kind, Status: tl.Status,
 				Detail: cmd, Command: cmd, Output: out,
-				PhaseIdx: phaseIdx, Phase: phaseText,
+				SavedTokens: saved, PhaseIdx: phaseIdx, Phase: phaseText,
 				StartedMs: tl.StartedMs, EndedMs: tl.EndedMs,
 			}
 		}

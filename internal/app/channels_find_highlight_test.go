@@ -1,0 +1,584 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"image"
+	"image/color"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/codebay-labs/codebay-go/internal/channels"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
+)
+
+// highlightColors counts pixels inside r that look like the find bar's
+// ordinary (yellow) or current (orange) TextHighlight marks. The native
+// defaults are translucent yellow/orange; blending them over either the light
+// or dark card ground leaves R > G > B with a much wider R-G gap on the
+// current orange mark than on an ordinary yellow mark.
+func highlightColors(img *image.RGBA, r ui.Rect) (yellow, orange int) {
+	x0 := max(int(r.X)-1, 0)
+	y0 := max(int(r.Y)-1, 0)
+	x1 := min(int(r.X+r.W)+2, img.Rect.Max.X)
+	y1 := min(int(r.Y+r.H)+2, img.Rect.Max.Y)
+	isOrange := func(c color.RGBA) bool {
+		if !(c.R > c.G && c.G > c.B) {
+			return false
+		}
+		rg := int(c.R) - int(c.G)
+		gb := int(c.G) - int(c.B)
+		return rg >= 40 && gb >= 20
+	}
+	isYellow := func(c color.RGBA) bool {
+		if !(c.R > c.G && c.G > c.B) {
+			return false
+		}
+		rg := int(c.R) - int(c.G)
+		gb := int(c.G) - int(c.B)
+		return gb-rg >= 15 && gb >= 15
+	}
+	for y := y0; y < y1; y++ {
+		orun, yrun := 0, 0
+		flushOrange := func() {
+			// The current-match mark is a translucent background band, so it
+			// forms long horizontal runs. Red error glyphs can blend into the
+			// same hue pixel-by-pixel, but never produce a band like this.
+			if orun >= 6 {
+				orange += orun
+			}
+			orun = 0
+		}
+		flushYellow := func() {
+			if yrun >= 4 {
+				yellow += yrun
+			}
+			yrun = 0
+		}
+		for x := x0; x < x1; x++ {
+			c := img.RGBAAt(x, y)
+			if isOrange(c) {
+				orun++
+				flushYellow()
+				continue
+			}
+			flushOrange()
+			if isYellow(c) {
+				yrun++
+				continue
+			}
+			flushYellow()
+		}
+		flushOrange()
+		flushYellow()
+	}
+	return yellow, orange
+}
+
+func assertHighlightMark(t *testing.T, img *image.RGBA, r ui.Rect, where string, wantYellow, wantOrange bool) {
+	t.Helper()
+	yellow, orange := highlightColors(img, r)
+	if wantYellow && yellow < 12 {
+		t.Errorf("%s: yellow (ordinary) highlight pixels = %d, want >= 12", where, yellow)
+	}
+	if !wantYellow && yellow != 0 {
+		t.Errorf("%s: unexpected yellow (ordinary) highlight pixels = %d", where, yellow)
+	}
+	if wantOrange && orange < 12 {
+		t.Errorf("%s: orange (current) highlight pixels = %d, want >= 12; yellow=%d", where, orange, yellow)
+	}
+	if !wantOrange && orange != 0 {
+		t.Errorf("%s: unexpected orange (current) highlight pixels = %d", where, orange)
+	}
+}
+
+func TestChannelFindHighlightsTextAcrossMessagesAndThemes(tst *testing.T) {
+	for _, dark := range []bool{false, true} {
+		dark := dark
+		tst.Run(themeLabel(dark), func(tst *testing.T) {
+			settingsTestHome(tst)
+			a, ch, _, mac := policyTestApp(tst, nil)
+			setTestAppearance(a, dark)
+			a.palette = PaletteFor("", dark).onGround(a.terminalGround())
+			top := ch.Topics[0]
+			now := time.Now().Add(-10 * time.Minute)
+
+			userText := "排查 AlphaToken 告警：alphatoken 重复出现"
+			memberText := "日志 AlphaToken 已核查，另见 alphatoken 记录"
+			toolOut := "found alphatoken and AlphaToken in handler.go"
+			mUser, err := a.channels.store.AppendMessage(channels.Message{
+				ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser,
+				Text: userText, Status: channels.MessageDone, CreatedAt: now,
+			})
+			if err != nil {
+				tst.Fatal(err)
+			}
+			mMember, err := a.channels.store.AppendMessage(channels.Message{
+				ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember,
+				SenderID: mac.ID, SenderName: mac.Label(),
+				Text: memberText, Status: channels.MessageDone, CreatedAt: now.Add(time.Minute),
+			})
+			if err != nil {
+				tst.Fatal(err)
+			}
+			mTool, err := a.channels.store.AppendMessage(channels.Message{
+				ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember,
+				SenderID: mac.ID, SenderName: mac.Label(),
+				Text: "工具调用完毕",
+				Tools: []channels.ToolSummary{{
+					Name: "bash", Command: "inspect handler.go", Output: toolOut,
+					Status: "completed", EndedMs: 20, StartedMs: 10,
+				}},
+				Status: channels.MessageDone, CreatedAt: now.Add(2 * time.Minute),
+			})
+			if err != nil {
+				tst.Fatal(err)
+			}
+
+			a.selectTopic(ch.ID, top.ID)
+			a.switchMode(workspace.Channels)
+			a.dockCollapsed = false
+			a.refreshChannelsCache(ch.ID, top.ID)
+			tt := ui.NewTester(a.View, 1280, 900)
+			if dark {
+				tt.SetDark(true)
+			}
+			tt.Frame()
+			tt.Frame()
+
+			findRect := func(text string) ui.Rect {
+				tst.Helper()
+				r, ok := tt.Find(text)
+				if !ok {
+					tst.Fatalf("text %q not rendered; texts = %v", text, tt.Texts())
+				}
+				return r
+			}
+			userRect := findRect(userText)
+			memberRect := findRect(memberText)
+			assertHighlightMark(tst, tt.Image(), userRect, "before search user", false, false)
+			assertHighlightMark(tst, tt.Image(), memberRect, "before search member", false, false)
+
+			tt.Key(ui.Cmd, ui.KeyF)
+			tt.Frame()
+			tt.Type("AlphaToken")
+			tt.Frame()
+			tt.Frame()
+			if !tt.HasText("3/3") {
+				tst.Fatalf("expected 3 matches, texts = %v", tt.Texts())
+			}
+			if a.channels.highlightMsgID != mTool.ID || !a.channels.expandedTools[mTool.ID] {
+				tst.Fatalf("expected newest tool match #%d focused and expanded; highlight=#%d expanded=%v",
+					mTool.ID, a.channels.highlightMsgID, a.channels.expandedTools[mTool.ID])
+			}
+			// Expand the nested tool item so its output detail is visible. The
+			// clickable tool header itself is a control and stays unmarked.
+			if err := tt.Click("inspect handler.go"); err != nil {
+				tst.Fatalf("expand tool detail: %v; texts = %v", err, tt.Texts())
+			}
+			tt.Frame()
+			toolRect := findRect(toolOut)
+			img := tt.Image()
+			assertHighlightMark(tst, img, findRect("inspect handler.go"), "tool header control", false, false)
+			assertHighlightMark(tst, img, toolRect, fmt.Sprintf("%s current tool output", themeLabel(dark)), true, true)
+			assertHighlightMark(tst, img, userRect, "ordinary user message", true, false)
+			assertHighlightMark(tst, img, memberRect, "ordinary member message", true, false)
+
+			// Find input and counter are chrome, not message content.
+			inRect := findRect(t("搜索当前话题内容", "Search in this topic"))
+			assertHighlightMark(tst, img, inRect, "find input", false, false)
+			assertHighlightMark(tst, img, findRect("3/3"), "find counter", false, false)
+
+			// Previous 3/3 -> 2/3: the member message becomes current (first
+			// occurrence orange, second yellow); the tool output turns all yellow.
+			if err := tt.Click(t("上一处", "Previous match")); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+			if !tt.HasText("2/3") || a.channels.highlightMsgID != mMember.ID {
+				tst.Fatalf("expected 2/3 focused on member #%d, got highlight=#%d texts=%v", mMember.ID, a.channels.highlightMsgID, tt.Texts())
+			}
+			img = tt.Image()
+			assertHighlightMark(tst, img, memberRect, "current member (first orange, rest yellow)", true, true)
+			assertHighlightMark(tst, img, toolRect, "previous tool output now ordinary", true, false)
+			assertHighlightMark(tst, img, userRect, "ordinary user message", true, false)
+
+			// Previous 2/3 -> 1/3: user message becomes current; member goes all yellow.
+			if err := tt.Click(t("上一处", "Previous match")); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+			if !tt.HasText("1/3") || a.channels.highlightMsgID != mUser.ID {
+				tst.Fatalf("expected 1/3 focused on user #%d, got highlight=#%d texts=%v", mUser.ID, a.channels.highlightMsgID, tt.Texts())
+			}
+			img = tt.Image()
+			assertHighlightMark(tst, img, userRect, "current user (first orange, rest yellow)", true, true)
+			assertHighlightMark(tst, img, memberRect, "previous member now ordinary", true, false)
+			assertHighlightMark(tst, img, toolRect, "ordinary tool output", true, false)
+
+			// Next cycles back to 2/3 and moves the orange mark with it.
+			if err := tt.Click(t("下一处", "Next match")); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+			if !tt.HasText("2/3") || a.channels.highlightMsgID != mMember.ID {
+				tst.Fatalf("expected wrap navigation to 2/3 on member #%d, got #%d", mMember.ID, a.channels.highlightMsgID)
+			}
+			img = tt.Image()
+			assertHighlightMark(tst, img, memberRect, "wrapped current member", true, true)
+			assertHighlightMark(tst, img, userRect, "user ordinary after wrap", true, false)
+
+			// Clearing the query removes all marks while leaving the bar open.
+			tt.Click(t("搜索当前话题内容", "Search in this topic"))
+			tt.Frame()
+			tt.Key(ui.Cmd, ui.KeyA)
+			tt.Key(0, ui.KeyBackspace)
+			tt.Frame()
+			tt.Frame()
+			img = tt.Image()
+			if _, ok := tt.Find("2/3"); ok {
+				tst.Fatalf("expected counter cleared after empty query; texts = %v", tt.Texts())
+			}
+			assertHighlightMark(tst, img, userRect, "cleared user", false, false)
+			assertHighlightMark(tst, img, memberRect, "cleared member", false, false)
+			assertHighlightMark(tst, img, toolRect, "cleared tool", false, false)
+
+			// Type an uppercase query to confirm case-insensitive marking again.
+			tt.Type("ALPHATOKEN")
+			tt.Frame()
+			tt.Frame()
+			if !tt.HasText("3/3") {
+				tst.Fatalf("expected uppercase query to match 3 messages; texts = %v", tt.Texts())
+			}
+			img = tt.Image()
+			assertHighlightMark(tst, img, memberRect, "ordinary member uppercase query", true, false)
+			assertHighlightMark(tst, img, userRect, "ordinary user uppercase query", true, false)
+
+			// A Chinese query marks the matching message without touching the
+			// other message that has no Chinese hit.
+			tt.Click(t("搜索当前话题内容", "Search in this topic"))
+			tt.Frame()
+			tt.Key(ui.Cmd, ui.KeyA)
+			tt.Type("告警")
+			tt.Frame()
+			tt.Frame()
+			if !tt.HasText("1/1") {
+				tst.Fatalf("expected one Chinese match, texts = %v", tt.Texts())
+			}
+			img = tt.Image()
+			assertHighlightMark(tst, img, findRect(userText), "current Chinese user query", false, true)
+			assertHighlightMark(tst, img, findRect(memberText), "member without Chinese hit", false, false)
+
+			// Switching to another topic drops the old marks and does not carry
+			// the query's orange/yellow state into the new topic.
+			other, err := a.channels.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "另一个话题"})
+			if err != nil {
+				tst.Fatal(err)
+			}
+			otherText := "另一个话题里也有 AlphaToken"
+			if _, err := a.channels.store.AppendMessage(channels.Message{
+				ChannelID: ch.ID, TopicID: other.ID, SenderType: channels.SenderUser,
+				Text: otherText, Status: channels.MessageDone, CreatedAt: now.Add(3 * time.Minute),
+			}); err != nil {
+				tst.Fatal(err)
+			}
+			a.selectTopic(ch.ID, other.ID)
+			tt.Frame()
+			tt.Frame()
+			if a.channels.findOpen {
+				tst.Fatalf("expected switching topics to close find")
+			}
+			otherRect := findRect(otherText)
+			assertHighlightMark(tst, tt.Image(), otherRect, "new topic after switch", false, false)
+
+			// Return to the original topic: no query, no residual marks.
+			a.selectTopic(ch.ID, top.ID)
+			tt.Frame()
+			tt.Frame()
+			assertHighlightMark(tst, tt.Image(), findRect(userText), "returned topic user", false, false)
+			assertHighlightMark(tst, tt.Image(), findRect(memberText), "returned topic member", false, false)
+
+			// Reopen, search, then close with Escape: marks disappear.
+			tt.Key(ui.Cmd, ui.KeyF)
+			tt.Frame()
+			tt.Type("alphatoken")
+			tt.Frame()
+			tt.Frame()
+			assertHighlightMark(tst, tt.Image(), findRect(memberText), "before Escape", true, false)
+			tt.Key(0, ui.KeyEscape)
+			tt.Frame()
+			if a.channels.findOpen {
+				tst.Fatalf("expected Escape to close find")
+			}
+			assertHighlightMark(tst, tt.Image(), findRect(memberText), "after Escape", false, false)
+			assertHighlightMark(tst, tt.Image(), findRect(userText), "after Escape user", false, false)
+		})
+	}
+}
+
+func TestChannelFindHighlightsSenderIDAndError(tst *testing.T) {
+	settingsTestHome(tst)
+	a, ch, _, _ := policyTestApp(tst, nil)
+	top := ch.Topics[0]
+	now := time.Now().Add(-5 * time.Minute)
+	nova, err := a.channels.store.AddMember(channels.Member{
+		ChannelID: ch.ID, Handle: "nova", DisplayName: "NovaAgent", AgentKind: "claudeCode",
+		WorkDir: tst.TempDir(), Enabled: true,
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	bodyText := "AlphaToken 处理中断"
+	errorText := "AlphaToken timeout while calling API"
+	msg, err := a.channels.store.AppendMessage(channels.Message{
+		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember,
+		SenderID: nova.ID, SenderName: nova.Label(),
+		Text: bodyText, Error: errorText, Status: channels.MessageError, CreatedAt: now,
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+
+	a.selectTopic(ch.ID, top.ID)
+	a.dockCollapsed = false
+	a.refreshChannelsCache(ch.ID, top.ID)
+
+	// Mount only the timeline so member labels are not ambiguous with the
+	// channel sidebar's roster.
+	tt := ui.NewTester(bindTestView(a, func() { a.channelsMain() }), 1040, 820)
+	tt.Frame()
+	tt.Frame()
+	findRect := func(text string) ui.Rect {
+		tst.Helper()
+		r, ok := tt.Find(text)
+		if !ok {
+			tst.Fatalf("text %q not rendered; texts = %v", text, tt.Texts())
+		}
+		return r
+	}
+
+	a.openChannelFind()
+	a.onChannelFindQueryChanged(top.ID, "NovaAgent")
+	tt.Frame()
+	tt.Frame()
+	tt.Frame()
+	tt.Frame()
+	senderRect := findRect("NovaAgent")
+	assertHighlightMark(tst, tt.Image(), senderRect, "sender label current", false, true)
+
+	metaText := fmt.Sprintf("#%d · %s", msg.ID, msg.CreatedAt.Format("15:04"))
+	a.onChannelFindQueryChanged(top.ID, fmt.Sprintf("#%d", msg.ID))
+	tt.Frame()
+	tt.Frame()
+	tt.Frame()
+	tt.Frame()
+	assertHighlightMark(tst, tt.Image(), findRect(metaText), "message id current", false, true)
+
+	// Body appears before the error block, so the current (first) match marks
+	// the body orange and the later error match yellow.
+	a.onChannelFindQueryChanged(top.ID, "AlphaToken")
+	tt.Frame()
+	tt.Frame()
+	tt.Frame()
+	tt.Frame()
+	img := tt.Image()
+	assertHighlightMark(tst, img, findRect(bodyText), "error message body current", false, true)
+	assertHighlightMark(tst, img, findRect(errorText), "error detail later match ordinary", true, false)
+
+	// Closing clears both marks.
+	a.closeChannelFind()
+	tt.Frame()
+	tt.Frame()
+	img = tt.Image()
+	assertHighlightMark(tst, img, findRect(bodyText), "closed body", false, false)
+	assertHighlightMark(tst, img, findRect(errorText), "closed error", false, false)
+}
+
+func TestChannelFindHighlightsChineseQueryAndDirectMessage(tst *testing.T) {
+	settingsTestHome(tst)
+	a, _, _, _ := policyTestApp(tst, nil)
+	dm, err := a.channels.store.CreateDMChannel(channels.Member{
+		Handle: "helper", DisplayName: "Helper", AgentKind: "claudeCode",
+		WorkDir: tst.TempDir(), Enabled: true,
+	}, "")
+	if err != nil {
+		tst.Fatal(err)
+	}
+	if !dm.IsDM() || len(dm.Members) != 1 || len(dm.Topics) == 0 {
+		tst.Fatalf("expected a direct-message channel with a member and topic, got %+v", dm)
+	}
+	top := dm.Topics[0]
+	helper := dm.Members[0]
+	now := time.Now().Add(-3 * time.Minute)
+	userText := "请排查告警：夜间告警重复触发"
+	memberText := "已确认告警来自测试环境，后续告警已静音"
+	if _, err := a.channels.store.AppendMessage(channels.Message{
+		ChannelID: dm.ID, TopicID: top.ID, SenderType: channels.SenderUser,
+		Text: userText, Status: channels.MessageDone, CreatedAt: now,
+	}); err != nil {
+		tst.Fatal(err)
+	}
+	if _, err := a.channels.store.AppendMessage(channels.Message{
+		ChannelID: dm.ID, TopicID: top.ID, SenderType: channels.SenderMember,
+		SenderID: helper.ID, SenderName: helper.Label(),
+		Text: memberText, Status: channels.MessageDone, CreatedAt: now.Add(time.Minute),
+	}); err != nil {
+		tst.Fatal(err)
+	}
+
+	a.selectTopic(dm.ID, top.ID)
+	a.dockCollapsed = false
+	a.refreshChannelsCache(dm.ID, top.ID)
+	tt := ui.NewTester(bindTestView(a, func() { a.channelsMain() }), 1000, 760)
+	tt.Frame()
+	tt.Frame()
+	findRect := func(text string) ui.Rect {
+		tst.Helper()
+		r, ok := tt.Find(text)
+		if !ok {
+			tst.Fatalf("text %q not rendered; texts = %v", text, tt.Texts())
+		}
+		return r
+	}
+
+	// Leading/trailing spaces are trimmed, and the newest matching DM message
+	// is current.
+	a.openChannelFind()
+	a.onChannelFindQueryChanged(top.ID, "  告警  ")
+	tt.Frame()
+	tt.Frame()
+	tt.Frame()
+	tt.Frame()
+	if a.channels.findLastQuery != "告警" || len(a.channels.findMatches) != 2 {
+		tst.Fatalf("expected two Chinese DM matches, query=%q matches=%v", a.channels.findLastQuery, a.channels.findMatches)
+	}
+	img := tt.Image()
+	assertHighlightMark(tst, img, findRect(memberText), "DM current member Chinese match", true, true)
+	assertHighlightMark(tst, img, findRect(userText), "DM ordinary user Chinese match", true, false)
+
+	// Replacing the query drops the old marks and highlights only the new word.
+	a.onChannelFindQueryChanged(top.ID, "测试环境")
+	tt.Frame()
+	tt.Frame()
+	tt.Frame()
+	tt.Frame()
+	img = tt.Image()
+	assertHighlightMark(tst, img, findRect(memberText), "DM replaced query current", false, true)
+	assertHighlightMark(tst, img, findRect(userText), "DM replaced query no hit", false, false)
+
+	a.closeChannelFind()
+	tt.Frame()
+	tt.Frame()
+	assertHighlightMark(tst, tt.Image(), findRect(memberText), "DM closed query", false, false)
+}
+
+func TestChannelFindHighlightsStreamingBody(tst *testing.T) {
+	settingsTestHome(tst)
+	a := New()
+	a.closeChannels()
+	tst.Cleanup(a.closeChannels)
+	a.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
+	a.channels.hub = channels.NewHub(a.channels.store, noopChannelDriver{}, nil)
+	a.channels.hub.SetOnEvent(a.onChannelHubEvent)
+
+	ch, err := a.channels.store.CreateChannel(channels.Channel{ProjectKey: "CodeBay-GO", Name: "stream-find"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	m, err := a.channels.store.AddMember(channels.Member{
+		ChannelID: ch.ID, Handle: "dev", DisplayName: "Streamer", AgentKind: "codex",
+		WorkDir: tst.TempDir(), Enabled: true,
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	topID := ch.Topics[0].ID
+	a.selectTopic(ch.ID, topID)
+	if _, err := a.channels.hub.SendUserMessageWithMentions(context.Background(), ch.ID, topID, "start", []string{m.ID}, nil); err != nil {
+		tst.Fatal(err)
+	}
+	msgs, err := a.channels.store.ListTopicMessages(topID, 50)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	var msgID int64
+	for _, mm := range msgs {
+		if mm.SenderType == channels.SenderMember {
+			msgID = mm.ID
+		}
+	}
+	if msgID == 0 {
+		tst.Fatalf("expected a streaming member message, got %+v", msgs)
+	}
+
+	tt := ui.NewTester(bindTestView(a, func() { a.channelsMain() }), 1000, 760)
+	tt.Frame()
+	tt.Frame()
+
+	a.openChannelFind()
+	a.channels.findQuery = "Needle"
+	a.onChannelFindQueryChanged(topID, "Needle")
+	tt.Frame()
+	if !tt.HasText(t("无匹配", "No matches")) {
+		tst.Fatalf("expected no matches before stream text; texts = %v", tt.Texts())
+	}
+
+	a.channels.hub.OnStreamText(ch.ID, topID, m.ID, "streaming Needle appears ", false)
+	waitForCondition(tst, tt, func() bool { return tt.HasText("1/1") }, "stream match count")
+	tt.Advance(2 * time.Second)
+	tt.Frame()
+	bodyRect := func() ui.Rect {
+		// The streaming markdown paragraph combines chunk text into one node.
+		for _, candidate := range []string{"streaming Needle appears", "streaming Needle appears and needle again"} {
+			if r, ok := tt.Find(candidate); ok {
+				return r
+			}
+		}
+		tst.Fatalf("streaming body not found; texts = %v", tt.Texts())
+		return ui.Rect{}
+	}
+	assertHighlightMark(tst, tt.Image(), bodyRect(), "streaming current match", false, true)
+
+	a.channels.hub.OnStreamText(ch.ID, topID, m.ID, "and needle again", false)
+	tt.Advance(2 * time.Second)
+	waitForCondition(tst, tt, func() bool { return tt.HasText("1/1") && tt.HasText("streaming Needle appears and needle again") }, "second stream chunk")
+	tt.Frame()
+	img := tt.Image()
+	assertHighlightMark(tst, img, bodyRect(), "streaming current plus ordinary match", true, true)
+
+	// A tool detail that mounts while the body is already highlighted takes
+	// over the single orange current mark; the body matches fall back to yellow.
+	if a.channels.expandedTools == nil {
+		a.channels.expandedTools = map[int64]bool{}
+	}
+	if a.channels.expandedToolItems == nil {
+		a.channels.expandedToolItems = map[string]bool{}
+	}
+	a.channels.expandedTools[msgID] = true
+	a.channels.expandedToolItems[fmt.Sprintf("%d:0", msgID)] = true
+	a.channels.hub.OnToolUpdate(ch.ID, topID, m.ID, channels.ToolSummary{
+		CallID: "call-1", Name: "bash", Command: "echo data", Output: "Needle tool detail",
+		Status: "completed", StartedMs: 10, EndedMs: 20,
+	})
+	waitForCondition(tst, tt, func() bool { return tt.HasText("Needle tool detail") }, "streaming tool detail")
+	tt.Advance(2 * time.Second)
+	tt.Frame()
+	tt.Frame()
+	tt.Frame()
+	detailRect, ok := tt.Find("Needle tool detail")
+	if !ok {
+		tst.Fatalf("tool detail not rendered; texts = %v", tt.Texts())
+	}
+	img = tt.Image()
+	assertHighlightMark(tst, img, detailRect, "tool detail current", false, true)
+	assertHighlightMark(tst, img, bodyRect(), "body after tool mount ordinary", true, false)
+
+	a.channels.hub.OnTurnDone(context.Background(), ch.ID, topID, m.ID, "streaming Needle appears and needle again")
+	tt.Frame()
+	tt.Frame()
+	tt.Frame()
+	assertHighlightMark(tst, tt.Image(), bodyRect(), "completed markdown after stream ordinary", true, false)
+}

@@ -135,3 +135,27 @@ func TestAgentTimelinePhasedProcessAndConclusionOnly(tst *testing.T) {
 		tst.Fatalf("expected both phase narrations after expand; texts=%v", tt.Texts())
 	}
 }
+
+func TestChannelCompressionHistory(tst *testing.T) {
+	a, ch, _, m := policyTestApp(tst, nil)
+	top := ch.Topics[0]
+	const note = "📦 [ACP] Compressed m001–m003, m006–m009 → 2 block(s), ~39581 tokens saved. Excluded 1 protected message(s) m004.] folded at 2026-12-27 10:32:14"
+	msg, err := a.channels.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: m.ID, SenderName: m.Label(), Status: channels.MessageDone, Text: "完成", Tools: []channels.ToolSummary{
+		{Name: "read a.go", PhaseIdx: 1, Phase: "核查实现"},
+		{Name: "read b.go", PhaseIdx: 2, Phase: note},
+		{Name: "read c.go", PhaseIdx: 2, Phase: note},
+		{Name: "read d.go", PhaseIdx: 3, Phase: "验证结果"},
+	}})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	a.selectTopic(ch.ID, top.ID)
+	a.switchMode(workspace.Channels)
+	a.refreshChannelsCache(ch.ID, top.ID)
+	a.channels.expandedTools = map[int64]bool{msg.ID: true}
+	tt := ui.NewTester(a.View, 1280, 860)
+	tt.Frame()
+	if tt.HasText("[ACP]") || !tt.HasText(t("2 个阶段", "2 phases")) || !tt.HasText("核查实现") || !tt.HasText("验证结果") || countText(tt, t("已压缩上下文，节省约 39.6K tokens", "Context compressed · ~39.6K tokens saved")) != 1 {
+		tst.Fatalf("unexpected timeline: %v", tt.Texts())
+	}
+}

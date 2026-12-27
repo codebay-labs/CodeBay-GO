@@ -383,8 +383,9 @@ func (a *App) sessionList() {
 			ui.Text(t("还没有项目。", "No projects yet.")).Style(style.FontSize(12), style.TextColor(a.palette.DrawerMuted), style.Padding(10))
 			return
 		}
-		a.groupSessions(railGroup{key: "p:" + project.ID, name: project.Name + map[bool]string{true: t(" · 远程", " · remote"), false: ""}[project.Remote != ""],
-			path: project.Path, projects: []projects.Project{project}})
+		group := railGroup{key: "p:" + project.ID, name: project.Name + map[bool]string{true: t(" · 远程", " · remote"), false: ""}[project.Remote != ""],
+			path: project.Path, projects: []projects.Project{project}}
+		watchUI(func() int { return a.shownOf(group) }, func(extra int) { a.groupSessions(group, extra) })
 	})
 }
 
@@ -1054,7 +1055,7 @@ func (a *App) railGroups() []railGroup {
 // groupSessions lists the group's sessions, newest first, with what is running
 // merged into the history row it belongs to: one conversation is one row, never
 // a running row over the row of the same conversation.
-func (a *App) groupSessions(group railGroup) {
+func (a *App) groupSessions(group railGroup, extra int) {
 	p := a.palette
 	query := a.railQuery()
 	running := a.liveTabs(group.projects)
@@ -1070,7 +1071,7 @@ func (a *App) groupSessions(group railGroup) {
 	sort.Slice(history, func(i, j int) bool {
 		return history[i].LastActiveAt.After(history[j].LastActiveAt)
 	})
-	limit := sessionsShown + a.shownOf(group)
+	limit := sessionsShown + extra
 	// A query draws the matches alone, with the running state of each: no rows
 	// of their own for what runs and no fold.
 	plan := planRailSessions(running, history, 0)

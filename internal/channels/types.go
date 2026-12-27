@@ -439,21 +439,23 @@ func (m Member) EndpointChanged(next Member) bool {
 // ToolSummary records a compact ACP-aligned view of one tool call executed
 // during a member turn.
 type ToolSummary struct {
-	CallID    string `json:"call_id,omitempty"`
-	Name      string `json:"name"`
-	Kind      string `json:"kind,omitempty"`
-	Status    string `json:"status,omitempty"`
-	Detail    string `json:"detail,omitempty"`
-	Command   string `json:"command,omitempty"`
-	Output    string `json:"output,omitempty"`
-	PhaseIdx  int    `json:"phase_idx,omitempty"`
-	Phase     string `json:"phase,omitempty"`
-	StartedMs int64  `json:"started_ms,omitempty"`
-	EndedMs   int64  `json:"ended_ms,omitempty"`
+	SavedTokens int64  `json:"saved_tokens,omitempty"`
+	CallID      string `json:"call_id,omitempty"`
+	Name        string `json:"name"`
+	Kind        string `json:"kind,omitempty"`
+	Status      string `json:"status,omitempty"`
+	Detail      string `json:"detail,omitempty"`
+	Command     string `json:"command,omitempty"`
+	Output      string `json:"output,omitempty"`
+	PhaseIdx    int    `json:"phase_idx,omitempty"`
+	Phase       string `json:"phase,omitempty"`
+	StartedMs   int64  `json:"started_ms,omitempty"`
+	EndedMs     int64  `json:"ended_ms,omitempty"`
 }
 
 // Message is one timeline entry inside a channel topic.
 type Message struct {
+	failureTask  string // Runtime-only failure feedback to the dispatching member.
 	cronRun      *cronRun
 	Context      *acp.TurnContext `json:"context,omitempty"`
 	quotaHandoff *quotaHandoff    // Runtime-only handoff context; persisted by the receiving WorkTurn.

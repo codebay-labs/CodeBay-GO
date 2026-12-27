@@ -31,7 +31,7 @@ func ExtractTurnText(entries []acp.Entry, turnBase int, final bool) string {
 	var parts []string
 	for i := start; i < len(entries); i++ {
 		if entries[i].Kind == acp.EntryAgent {
-			if s := strings.TrimSpace(entries[i].Text); s != "" {
+			if s, _ := splitCompression(entries[i].Text); s != "" {
 				parts = append(parts, s)
 			}
 		}
@@ -44,7 +44,7 @@ func ExtractTurnText(entries []acp.Entry, turnBase int, final bool) string {
 	}
 	for i := len(entries) - 1; i >= turnBase; i-- {
 		if entries[i].Kind == acp.EntryAgent {
-			if s := strings.TrimSpace(entries[i].Text); s != "" {
+			if s, _ := splitCompression(entries[i].Text); s != "" {
 				return s
 			}
 		}
@@ -55,11 +55,17 @@ func ExtractTurnText(entries []acp.Entry, turnBase int, final bool) string {
 // ExtractToolPhase returns the 1-based phase index and preceding narration text
 // for the tool call at toolIdx within the turn starting at turnBase.
 func ExtractToolPhase(entries []acp.Entry, turnBase int, toolIdx int) (phaseIdx int, narration string) {
+	phaseIdx, narration, _ = ExtractToolPhaseDetails(entries, turnBase, toolIdx)
+	return phaseIdx, narration
+}
+
+// ExtractToolPhaseDetails attaches savings only to the next tool, not the whole batch.
+func ExtractToolPhaseDetails(entries []acp.Entry, turnBase, toolIdx int) (phaseIdx int, narration string, saved int64) {
 	if turnBase < 0 {
 		turnBase = 0
 	}
 	if toolIdx < turnBase || toolIdx >= len(entries) {
-		return 0, ""
+		return 0, "", 0
 	}
 	curPhase := 0
 	curNarration := ""
@@ -68,7 +74,9 @@ func ExtractToolPhase(entries []acp.Entry, turnBase int, toolIdx int) (phaseIdx 
 	for i := turnBase; i <= toolIdx; i++ {
 		switch entries[i].Kind {
 		case acp.EntryAgent:
-			if s := strings.TrimSpace(entries[i].Text); s != "" {
+			s, n := splitCompression(entries[i].Text)
+			saved += n
+			if s != "" {
 				if inToolBatch {
 					inToolBatch = false
 					pending = pending[:0]
@@ -76,6 +84,9 @@ func ExtractToolPhase(entries []acp.Entry, turnBase int, toolIdx int) (phaseIdx 
 				pending = append(pending, s)
 			}
 		case acp.EntryTool:
+			if i != toolIdx {
+				saved = 0
+			}
 			if !inToolBatch {
 				curPhase++
 				curNarration = strings.Join(pending, "\n\n")
@@ -84,5 +95,5 @@ func ExtractToolPhase(entries []acp.Entry, turnBase int, toolIdx int) (phaseIdx 
 			}
 		}
 	}
-	return curPhase, curNarration
+	return curPhase, curNarration, saved
 }

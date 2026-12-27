@@ -59,6 +59,65 @@ func (c *Chat) ApplyLatest(resp MessagesResponse) {
 	}
 }
 
+// ApplyLatestWithCatchUp merges a latest window together with older pages
+// fetched to bridge the gap back to the newest message already loaded.
+// olderPages is ordered newest first: each page was fetched with
+// before=<lowest ID of the previous page>, and the last page reached at or
+// below the previously known newest ID (or the start of the thread).
+//
+// Overlapping IDs are deduplicated and the latest window wins so streaming
+// status updates are reflected. HasMore is only moved by the catch-up when
+// no older page was ever applied (pagedBack) and the oldest catch-up page
+// reached at or below the earliest message already loaded; otherwise the
+// existing bottom boundary is preserved.
+func (c *Chat) ApplyLatestWithCatchUp(latest MessagesResponse, olderPages []MessagesResponse) {
+	if len(olderPages) == 0 {
+		c.ApplyLatest(latest)
+		return
+	}
+	var oldEarliest int64
+	if len(c.Messages) > 0 {
+		oldEarliest = c.Messages[0].ID
+	}
+	// Merge from oldest to newest, then the latest window last so its newer
+	// state wins on any overlapping ID.
+	for i := len(olderPages) - 1; i >= 0; i-- {
+		c.merge(olderPages[i].Messages)
+	}
+	c.merge(latest.Messages)
+	c.Loaded = true
+	if c.pagedBack {
+		// Older paging owns the bottom boundary and in-flight flags.
+		return
+	}
+	oldest := olderPages[len(olderPages)-1]
+	oldestID := minMessageID(oldest.Messages)
+	if oldestID > 0 && (oldEarliest == 0 || oldestID <= oldEarliest) {
+		c.HasMore = oldest.HasMore
+	}
+}
+
+// MaxID returns the newest message ID held, or 0 when there are none.
+func (c *Chat) MaxID() int64 {
+	if len(c.Messages) == 0 {
+		return 0
+	}
+	return c.Messages[len(c.Messages)-1].ID
+}
+
+func minMessageID(list []Message) int64 {
+	var minID int64
+	for _, m := range list {
+		if m.ID <= 0 {
+			continue
+		}
+		if minID == 0 || m.ID < minID {
+			minID = m.ID
+		}
+	}
+	return minID
+}
+
 // ApplyOlder merges a page fetched with before=<oldest ID>.
 func (c *Chat) ApplyOlder(resp MessagesResponse) {
 	c.merge(resp.Messages)

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -62,6 +63,9 @@ type pollSession struct {
 	vm     *chatVM
 	seq    int
 	cancel context.CancelFunc
+	// boundary is the newest message ID applied to the chat. The poll
+	// goroutine reads it to know how far back a gap has to be backfilled.
+	boundary atomic.Int64
 }
 
 // app is the single UI-thread owner of all client state.
@@ -539,35 +543,99 @@ func (a *app) startPoll(vm *chatVM) {
 	gen := a.gen
 	pctx, cancel := context.WithCancel(a.ctx)
 	seq := a.pollSeq
-	a.poll = &pollSession{vm: vm, seq: seq, cancel: cancel}
+	ps := &pollSession{vm: vm, seq: seq, cancel: cancel}
+	ps.boundary.Store(vm.chat.MaxID())
+	a.poll = ps
 	a.connErr.Set("")
 	a.connState.Set(stateConnecting)
 	a.bg.Add(1)
 	go func() {
 		defer a.bg.Done()
 		var latest mobilechat.MessagesResponse
+		var olderPages []mobilechat.MessagesResponse
 		opts := a.pollOptions()
 		mobilechat.RunPoll(pctx, opts,
 			func(fctx context.Context) error {
-				rctx, rcancel := context.WithTimeout(fctx, 15*time.Second)
-				resp, err := api.Messages(rctx, vm.chat.GroupID, vm.chat.TopicID, 0)
-				rcancel()
+				boundary := ps.boundary.Load()
+				resp, older, err := fetchLatestWithCatchUp(fctx, api, vm.chat.GroupID, vm.chat.TopicID, boundary)
 				if err == nil {
-					latest = resp
+					latest, olderPages = resp, older
 				}
 				return err
 			},
 			func(err error) {
-				resp := latest
+				resp, older := latest, olderPages
 				a.post(func() {
-					a.onPollResult(seq, gen, vm, resp, err)
+					a.onPollResult(seq, gen, vm, resp, older, err)
 				})
 			},
 		)
 	}()
 }
 
-func (a *app) onPollResult(seq, gen int, vm *chatVM, resp mobilechat.MessagesResponse, err error) {
+// fetchLatestWithCatchUp fetches the latest window and, when it starts above
+// the newest message already known (boundary), walks backwards with before
+// until a page reaches the boundary or the start of the thread. Without this
+// a burst larger than one page (for example messages arriving while the app
+// was in the background) would leave a permanent hole between the old and
+// new windows. olderPages is returned newest first. Any failure discards the
+// whole result so the next poll retries without applying a partial catch-up.
+func fetchLatestWithCatchUp(ctx context.Context, api chatAPI, groupID, topicID string, boundary int64) (mobilechat.MessagesResponse, []mobilechat.MessagesResponse, error) {
+	rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	resp, err := api.Messages(rctx, groupID, topicID, 0)
+	cancel()
+	if err != nil {
+		return mobilechat.MessagesResponse{}, nil, err
+	}
+	if boundary <= 0 || !resp.HasMore || len(resp.Messages) == 0 {
+		return resp, nil, nil
+	}
+	cursor := minMessageID(resp.Messages)
+	if cursor <= 0 || cursor <= boundary {
+		return resp, nil, nil
+	}
+	var older []mobilechat.MessagesResponse
+	for cursor > boundary {
+		if err := ctx.Err(); err != nil {
+			return mobilechat.MessagesResponse{}, nil, err
+		}
+		rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		page, err := api.Messages(rctx, groupID, topicID, cursor)
+		cancel()
+		if err != nil {
+			return mobilechat.MessagesResponse{}, nil, err
+		}
+		if len(page.Messages) == 0 {
+			break
+		}
+		older = append(older, page)
+		next := minMessageID(page.Messages)
+		if next <= 0 || next >= cursor {
+			// No progress: stop instead of looping forever.
+			break
+		}
+		cursor = next
+		if cursor <= boundary || !page.HasMore {
+			break
+		}
+	}
+	return resp, older, nil
+}
+
+func minMessageID(list []mobilechat.Message) int64 {
+	var minID int64
+	for _, m := range list {
+		if m.ID <= 0 {
+			continue
+		}
+		if minID == 0 || m.ID < minID {
+			minID = m.ID
+		}
+	}
+	return minID
+}
+
+func (a *app) onPollResult(seq, gen int, vm *chatVM, resp mobilechat.MessagesResponse, older []mobilechat.MessagesResponse, err error) {
 	if gen != a.gen || a.poll == nil || a.poll.seq != seq || a.poll.vm != vm {
 		// A stale response from an earlier session or topic: drop it.
 		return
@@ -591,8 +659,11 @@ func (a *app) onPollResult(seq, gen int, vm *chatVM, resp mobilechat.MessagesRes
 	wasLoaded := vm.chat.Loaded
 	before := len(vm.chat.Messages)
 	atBottom := !wasLoaded || vm.scroll.MaxY() <= 0 || vm.scroll.Y() >= vm.scroll.MaxY()-80
-	vm.chat.ApplyLatest(resp)
+	vm.chat.ApplyLatestWithCatchUp(resp, older)
 	a.syncVM(vm)
+	if a.poll != nil && a.poll.seq == seq {
+		a.poll.boundary.Store(vm.chat.MaxID())
+	}
 	if !wasLoaded || (len(vm.chat.Messages) > before && atBottom) {
 		ui.AfterFrame(func() {
 			vm.scroll.ScrollTo(0, math.MaxFloat32)

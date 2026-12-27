@@ -226,3 +226,121 @@ func TestManagerGroupsTopicsMembers(t *testing.T) {
 		t.Fatal("AddTopic duplicated existing topic")
 	}
 }
+
+func TestApplyLatestWithCatchUpFillsGap(t *testing.T) {
+	c := &Chat{}
+	c.ApplyLatest(MessagesResponse{Messages: msgs(10, 15, 20), HasMore: false})
+	if got := c.MaxID(); got != 20 {
+		t.Fatalf("MaxID() = %d, want 20", got)
+	}
+	// Messages arriving while backgrounded exceeded one page (50), so the
+	// latest window starts at 40 and the catch-up walks back with before.
+	latest := MessagesResponse{Messages: msgs(40, 45, 52), HasMore: true}
+	older := []MessagesResponse{
+		{Messages: msgs(22, 25, 30, 35), HasMore: true},
+		{Messages: msgs(5, 8, 12, 18), HasMore: false},
+	}
+	c.ApplyLatestWithCatchUp(latest, older)
+	equalIDs(t, c.Messages, []int64{5, 8, 10, 12, 15, 18, 20, 22, 25, 30, 35, 40, 45, 52})
+	if !c.Loaded {
+		t.Fatal("Loaded should be true")
+	}
+	// The catch-up reached below the old earliest ID (10), so the page's
+	// has_more now describes the true bottom of the thread.
+	if c.HasMore {
+		t.Fatal("HasMore should follow the oldest catch-up page that reached the known bottom")
+	}
+	if got := c.MaxID(); got != 52 {
+		t.Fatalf("MaxID() = %d, want 52", got)
+	}
+}
+
+func TestApplyLatestWithCatchUpDedupesAndLatestWins(t *testing.T) {
+	c := &Chat{}
+	c.ApplyLatest(MessagesResponse{Messages: []Message{
+		{ID: 50, Sender: "Dev", Kind: KindMember, Text: "partial", Status: StatusRunning},
+	}, HasMore: true})
+	latest := MessagesResponse{Messages: []Message{
+		{ID: 60, Sender: "Dev", Kind: KindMember, Text: "new", Status: StatusRunning},
+		{ID: 50, Sender: "Dev", Kind: KindMember, Text: "final", Status: StatusDone},
+	}, HasMore: true}
+	older := []MessagesResponse{{
+		Messages: []Message{
+			{ID: 45, Sender: "Dev", Kind: KindMember, Text: "old", Status: StatusDone},
+			{ID: 50, Sender: "Dev", Kind: KindMember, Text: "partial", Status: StatusRunning},
+			{ID: 55, Sender: "Dev", Kind: KindMember, Text: "mid", Status: StatusDone},
+		},
+		HasMore: false,
+	}}
+	c.ApplyLatestWithCatchUp(latest, older)
+	equalIDs(t, c.Messages, []int64{45, 50, 55, 60})
+	if c.Messages[1].Text != "final" || c.Messages[1].Status != StatusDone {
+		t.Fatalf("latest window must win on duplicate ID 50: %+v", c.Messages[1])
+	}
+	// Old earliest was 50 and the oldest catch-up page reached 45 <= 50.
+	if c.HasMore {
+		t.Fatal("HasMore should come from the oldest catch-up page")
+	}
+}
+
+func TestApplyLatestWithCatchUpPreservesBoundaryWhenNotReached(t *testing.T) {
+	c := &Chat{}
+	c.ApplyLatest(MessagesResponse{Messages: msgs(10, 11), HasMore: false})
+	// An out-of-order/partial catch-up that stops above the old earliest ID
+	// must not claim the bottom boundary belongs to that page.
+	c.ApplyLatestWithCatchUp(
+		MessagesResponse{Messages: msgs(40), HasMore: true},
+		[]MessagesResponse{{Messages: msgs(20, 30), HasMore: true}},
+	)
+	equalIDs(t, c.Messages, []int64{10, 11, 20, 30, 40})
+	if c.HasMore {
+		t.Fatal("HasMore must stay false when catch-up did not reach the known bottom")
+	}
+}
+
+func TestApplyLatestWithCatchUpKeepsOlderPagingState(t *testing.T) {
+	c := &Chat{}
+	c.ApplyLatest(MessagesResponse{Messages: msgs(10, 11), HasMore: true})
+	before, err := c.BeginOlder()
+	if err != nil || before != 10 {
+		t.Fatalf("BeginOlder() = %d, %v", before, err)
+	}
+	c.ApplyOlder(MessagesResponse{Messages: msgs(8, 9), HasMore: true})
+	// Start another older page so LoadingOlder is in flight while a poll
+	// catch-up lands; neither HasMore nor the in-flight flag may change.
+	if before, err := c.BeginOlder(); err != nil || before != 8 {
+		t.Fatalf("second BeginOlder() = %d, %v", before, err)
+	}
+	c.ApplyLatestWithCatchUp(
+		MessagesResponse{Messages: msgs(40), HasMore: true},
+		[]MessagesResponse{{Messages: msgs(5, 20, 30), HasMore: false}},
+	)
+	equalIDs(t, c.Messages, []int64{5, 8, 9, 10, 11, 20, 30, 40})
+	if !c.HasMore {
+		t.Fatal("catch-up must not overwrite HasMore owned by older paging")
+	}
+	if !c.LoadingOlder {
+		t.Fatal("catch-up must not clear an in-flight older request")
+	}
+	if c.OlderErr != nil {
+		t.Fatalf("OlderErr changed: %v", c.OlderErr)
+	}
+	// The deferred older response still resolves cleanly.
+	c.ApplyOlder(MessagesResponse{Messages: msgs(4), HasMore: false})
+	equalIDs(t, c.Messages, []int64{4, 5, 8, 9, 10, 11, 20, 30, 40})
+	if c.HasMore || c.LoadingOlder {
+		t.Fatalf("final older page: HasMore=%v LoadingOlder=%v", c.HasMore, c.LoadingOlder)
+	}
+}
+
+func TestApplyLatestWithCatchUpWithoutOlderDelegatesLatest(t *testing.T) {
+	c := &Chat{}
+	c.ApplyLatestWithCatchUp(MessagesResponse{Messages: msgs(1, 2), HasMore: true}, nil)
+	equalIDs(t, c.Messages, []int64{1, 2})
+	if !c.HasMore {
+		t.Fatal("HasMore should follow latest when there is no catch-up")
+	}
+	if (&Chat{}).MaxID() != 0 {
+		t.Fatal("empty chat MaxID must be 0")
+	}
+}

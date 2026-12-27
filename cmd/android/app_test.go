@@ -31,10 +31,12 @@ type fakeAPI struct {
 	topics    map[string][]mobilechat.Topic
 	topicsErr map[string]error
 
-	msgs     map[string][]mobilechat.Message
-	msgErr   map[string]error
-	msgGate  map[string]chan struct{}
-	msgCalls map[string]int
+	msgs       map[string][]mobilechat.Message
+	msgErr     map[string]error
+	msgGate    map[string]chan struct{}
+	msgCalls   map[string]int
+	msgBefores map[string][]int64
+	msgHook    func(ctx context.Context, groupID, topicID string, before int64) error
 
 	sendErr   error
 	sendGate  chan struct{}
@@ -52,12 +54,13 @@ type fakeSend struct {
 
 func newFakeAPI() *fakeAPI {
 	return &fakeAPI{
-		topics:    map[string][]mobilechat.Topic{},
-		topicsErr: map[string]error{},
-		msgs:      map[string][]mobilechat.Message{},
-		msgErr:    map[string]error{},
-		msgGate:   map[string]chan struct{}{},
-		msgCalls:  map[string]int{},
+		topics:     map[string][]mobilechat.Topic{},
+		topicsErr:  map[string]error{},
+		msgs:       map[string][]mobilechat.Message{},
+		msgErr:     map[string]error{},
+		msgGate:    map[string]chan struct{}{},
+		msgCalls:   map[string]int{},
+		msgBefores: map[string][]int64{},
 	}
 }
 
@@ -98,13 +101,20 @@ func (f *fakeAPI) Messages(ctx context.Context, groupID, topicID string, before 
 	key := fakeKey(groupID, topicID)
 	f.mu.Lock()
 	f.msgCalls[key]++
+	f.msgBefores[key] = append(f.msgBefores[key], before)
 	gate := f.msgGate[key]
+	hook := f.msgHook
 	f.mu.Unlock()
 	if gate != nil {
 		select {
 		case <-gate:
 		case <-ctx.Done():
 			return mobilechat.MessagesResponse{}, ctx.Err()
+		}
+	}
+	if hook != nil {
+		if err := hook(ctx, groupID, topicID, before); err != nil {
+			return mobilechat.MessagesResponse{}, err
 		}
 	}
 	f.mu.Lock()
@@ -205,6 +215,18 @@ func (f *fakeAPI) setMsgGate(group, topic string, gate chan struct{}) {
 		return
 	}
 	f.msgGate[key] = gate
+}
+
+func (f *fakeAPI) messageBefores(group, topic string) []int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]int64(nil), f.msgBefores[fakeKey(group, topic)]...)
+}
+
+func (f *fakeAPI) setMsgHook(hook func(ctx context.Context, groupID, topicID string, before int64) error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.msgHook = hook
 }
 
 func (f *fakeAPI) messagesCalls(group, topic string) int {
@@ -767,3 +789,267 @@ func TestMentionRanges(t *testing.T) {
 // Ensure errors.Is works with the fake's error plumbing.
 var _ = errors.Is
 var _ = strings.Contains
+
+func msgIDs(list []mobilechat.Message) []int64 {
+	out := make([]int64, len(list))
+	for i, m := range list {
+		out[i] = m.ID
+	}
+	return out
+}
+
+func TestFetchLatestWithCatchUpNonContiguous(t *testing.T) {
+	f := newFakeAPI()
+	f.pageSize = 4
+	for _, id := range []int64{10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120} {
+		f.addMessage("g1", "t1", mobilechat.Message{ID: id, Text: fmt.Sprintf("m%d", id)})
+	}
+	resp, older, err := fetchLatestWithCatchUp(context.Background(), f, "g1", "t1", 30)
+	if err != nil {
+		t.Fatalf("fetchLatestWithCatchUp: %v", err)
+	}
+	if got := msgIDs(resp.Messages); fmt.Sprint(got) != "[90 100 110 120]" {
+		t.Fatalf("latest ids = %v", got)
+	}
+	if len(older) != 2 {
+		t.Fatalf("older pages = %d, want 2", len(older))
+	}
+	if got := msgIDs(older[0].Messages); fmt.Sprint(got) != "[50 60 70 80]" {
+		t.Fatalf("older[0] ids = %v", got)
+	}
+	if got := msgIDs(older[1].Messages); fmt.Sprint(got) != "[10 20 30 40]" {
+		t.Fatalf("older[1] ids = %v", got)
+	}
+	if got := fmt.Sprint(f.messageBefores("g1", "t1")); got != "[0 90 50]" {
+		t.Fatalf("before sequence = %s, want [0 90 50]", got)
+	}
+
+	// A latest window that already overlaps the known boundary needs no walk.
+	f2 := newFakeAPI()
+	f2.pageSize = 4
+	for id := int64(1); id <= 10; id++ {
+		f2.addMessage("g1", "t1", mobilechat.Message{ID: id})
+	}
+	resp, older, err = fetchLatestWithCatchUp(context.Background(), f2, "g1", "t1", 9)
+	if err != nil || len(older) != 0 || len(resp.Messages) != 4 {
+		t.Fatalf("overlap fetch: resp=%d older=%d err=%v", len(resp.Messages), len(older), err)
+	}
+	if got := fmt.Sprint(f2.messageBefores("g1", "t1")); got != "[0]" {
+		t.Fatalf("overlap before sequence = %s, want [0]", got)
+	}
+}
+
+func TestFetchLatestWithCatchUpFailureAndRetry(t *testing.T) {
+	f := newFakeAPI()
+	f.pageSize = 4
+	for id := int64(1); id <= 12; id++ {
+		f.addMessage("g1", "t1", mobilechat.Message{ID: id})
+	}
+	boom := &mobilechat.APIError{StatusCode: 503, Message: "bridge unavailable"}
+	f.setMsgHook(func(ctx context.Context, groupID, topicID string, before int64) error {
+		if before == 5 {
+			return boom
+		}
+		return nil
+	})
+	resp, older, err := fetchLatestWithCatchUp(context.Background(), f, "g1", "t1", 3)
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want %v", err, boom)
+	}
+	if len(resp.Messages) != 0 || len(older) != 0 {
+		t.Fatalf("failed catch-up must be discarded: resp=%d older=%d", len(resp.Messages), len(older))
+	}
+	// Retry from the unchanged boundary succeeds with the full chain.
+	f.setMsgHook(nil)
+	resp, older, err = fetchLatestWithCatchUp(context.Background(), f, "g1", "t1", 3)
+	if err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if len(older) != 2 || len(resp.Messages) != 4 {
+		t.Fatalf("retry got resp=%d older=%d, want 4 and 2", len(resp.Messages), len(older))
+	}
+	if got := fmt.Sprint(f.messageBefores("g1", "t1")); got != "[0 9 5 0 9 5]" {
+		t.Fatalf("before sequence = %s", got)
+	}
+}
+
+func TestFetchLatestWithCatchUpCanceled(t *testing.T) {
+	f := newFakeAPI()
+	f.pageSize = 4
+	for id := int64(1); id <= 12; id++ {
+		f.addMessage("g1", "t1", mobilechat.Message{ID: id})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.setMsgHook(func(hctx context.Context, groupID, topicID string, before int64) error {
+		if before == 5 {
+			cancel()
+			<-hctx.Done()
+			return hctx.Err()
+		}
+		return nil
+	})
+	resp, older, err := fetchLatestWithCatchUp(ctx, f, "g1", "t1", 3)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if len(resp.Messages) != 0 || len(older) != 0 {
+		t.Fatalf("canceled catch-up must be discarded")
+	}
+}
+
+func TestResumeCatchUpFillsPageGap(t *testing.T) {
+	f := basicFake()
+	f.mu.Lock()
+	f.msgs = map[string][]mobilechat.Message{}
+	f.mu.Unlock()
+	for i := 1; i <= 50; i++ {
+		f.addMessage("g1", "t1", mobilechat.Message{
+			ID:     int64(i),
+			Sender: "Dev",
+			Kind:   mobilechat.KindMember,
+			Text:   fmt.Sprintf("旧消息%03d", i),
+			Status: mobilechat.StatusDone,
+		})
+	}
+	a := newTestApp(f)
+	tt := ui.NewTester(a.View, 390, 800)
+	defer a.Close()
+	tt.Frame()
+	connectViaUI(t, tt, fakeEndpoint, fakeToken)
+	waitUntil(t, tt, "groups page", func() bool { return tt.HasText("研发群") })
+	openChat(t, tt, "研发群", "发布计划")
+	vm := a.chats[mobilechat.ChatKey{GroupID: "g1", TopicID: "t1"}]
+	waitUntil(t, tt, "initial page", func() bool {
+		return tt.HasText("旧消息050") && len(vm.msgs.Peek()) == 50
+	})
+
+	// 60 messages arrive while the app is in the background: more than one
+	// 50-message page, so a plain latest fetch would return 61..110 only.
+	a.PostSuspend()
+	waitUntil(t, tt, "paused notice", func() bool { return tt.HasText("已暂停刷新，回到前台后自动恢复") })
+	for i := 51; i <= 110; i++ {
+		f.addMessage("g1", "t1", mobilechat.Message{
+			ID:     int64(i),
+			Sender: "Dev",
+			Kind:   mobilechat.KindMember,
+			Text:   fmt.Sprintf("新消息%03d", i),
+			Status: mobilechat.StatusDone,
+		})
+	}
+	a.PostResume()
+	waitUntil(t, tt, "catch-up completes", func() bool {
+		return len(vm.msgs.Peek()) == 110 && tt.HasText("新消息110")
+	})
+	msgs := vm.msgs.Peek()
+	for i, m := range msgs {
+		if m.ID != int64(i+1) {
+			t.Fatalf("gap in merged messages at %d: id=%d", i, m.ID)
+		}
+	}
+	if !tt.HasText("新消息110") {
+		t.Fatalf("newest message missing; texts=%q", tt.Texts())
+	}
+	var seen61 int
+	var found51 bool
+	for _, m := range msgs {
+		if m.ID == 51 && m.Text == "新消息051" {
+			found51 = true
+		}
+	}
+	if !found51 {
+		t.Fatal("message 51 was skipped during catch-up")
+	}
+	for _, before := range f.messageBefores("g1", "t1") {
+		if before == 61 {
+			seen61++
+		}
+	}
+	if seen61 != 1 {
+		t.Fatalf("expected exactly one catch-up request before=61, got %d (befores=%v)", seen61, f.messageBefores("g1", "t1"))
+	}
+	if vm.chat.HasMore {
+		t.Fatal("HasMore must stay false: catch-up did not reach the oldest loaded message")
+	}
+}
+
+func TestForbiddenRecoversAndKeepsDraft(t *testing.T) {
+	f := basicFake()
+	a := newTestApp(f)
+	tt := ui.NewTester(a.View, 390, 800)
+	defer a.Close()
+	tt.Frame()
+	connectViaUI(t, tt, fakeEndpoint, fakeToken)
+	waitUntil(t, tt, "groups page", func() bool { return tt.HasText("研发群") })
+	openChat(t, tt, "研发群", "发布计划")
+	vm := a.chats[mobilechat.ChatKey{GroupID: "g1", TopicID: "t1"}]
+	waitUntil(t, tt, "messages", func() bool { return tt.HasText("大家好") })
+	if err := tt.Focus("消息"); err != nil {
+		t.Fatalf("focus composer: %v; texts=%q", err, tt.Texts())
+	}
+	tt.Type("草稿不丢")
+	waitUntil(t, tt, "draft typed", func() bool { return vm.draft.Peek() == "草稿不丢" })
+
+	// 403 from the bridge (peer node temporarily offline) is recoverable.
+	f.setMsgErr("g1", "t1", &mobilechat.APIError{StatusCode: 403, Message: "对端节点暂时离线"})
+	waitUntil(t, tt, "offline banner for 403", func() bool {
+		return tt.HasText("连接中断：对端节点暂时离线")
+	})
+	if tt.HasText("令牌无效或已过期，请重新连接") {
+		t.Fatalf("403 must not be reported as an invalid token; texts=%q", tt.Texts())
+	}
+	if a.connState.Peek() == stateUnauthorized {
+		t.Fatal("403 must not mark the session unauthorized")
+	}
+	if a.poll == nil || a.api == nil {
+		t.Fatal("403 must not stop polling or clear the session")
+	}
+	if got := vm.draft.Peek(); got != "草稿不丢" {
+		t.Fatalf("draft after 403 poll = %q", got)
+	}
+
+	// Bridge recovers: next poll returns 200 and resumes normal updates.
+	f.setMsgErr("g1", "t1", nil)
+	f.addMessage("g1", "t1", mobilechat.Message{ID: 3, Sender: "Dev", Kind: mobilechat.KindMember, Text: "403 恢复后的消息", Status: mobilechat.StatusDone})
+	waitUntil(t, tt, "recovered after 403", func() bool {
+		return tt.HasText("403 恢复后的消息") && !tt.HasText("连接中断：对端节点暂时离线")
+	})
+	if a.connState.Peek() != stateOnline {
+		t.Fatalf("connState = %q, want online", a.connState.Peek())
+	}
+	if got := vm.draft.Peek(); got != "草稿不丢" {
+		t.Fatalf("draft after recovery = %q", got)
+	}
+
+	// A 403 on send keeps the draft, allows a manual retry, and does not
+	// stop polling or mark the token invalid.
+	f.mu.Lock()
+	f.sendErr = &mobilechat.APIError{StatusCode: 403, Message: "对端节点暂时不可达"}
+	f.mu.Unlock()
+	if err := tt.Click("发送"); err != nil {
+		t.Fatalf("click send: %v; texts=%q", err, tt.Texts())
+	}
+	waitUntil(t, tt, "send 403 shown", func() bool {
+		return tt.HasText("对端节点暂时不可达") && !tt.HasText("发送中…")
+	})
+	if f.calls() != 1 {
+		t.Fatalf("SendMessage calls = %d, want 1 (no automatic retry)", f.calls())
+	}
+	if got := vm.draft.Peek(); got != "草稿不丢" {
+		t.Fatalf("draft after send 403 = %q", got)
+	}
+	if a.connState.Peek() == stateUnauthorized || a.poll == nil {
+		t.Fatal("send 403 must not turn the session unauthorized")
+	}
+	f.mu.Lock()
+	f.sendErr = nil
+	f.mu.Unlock()
+	if err := tt.Click("发送"); err != nil {
+		t.Fatalf("click retry send: %v; texts=%q", err, tt.Texts())
+	}
+	waitUntil(t, tt, "send retry succeeds", func() bool { return len(f.sentTexts()) == 1 })
+	if got := f.sentTexts()[0]; got != "草稿不丢" {
+		t.Fatalf("sent text = %q", got)
+	}
+	waitUntil(t, tt, "draft cleared", func() bool { return vm.draft.Peek() == "" })
+}

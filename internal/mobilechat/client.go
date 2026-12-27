@@ -33,8 +33,19 @@ func (e *APIError) Error() string {
 }
 
 // Unauthorized reports whether the bridge rejected the bearer token.
+// Only HTTP 401 means the token itself is bad. A 403 comes from the bridge's
+// peer check (for example the desktop node is temporarily unreachable or a
+// Tailscale status lookup failed) and is transient: callers must keep polling
+// and must not treat it as an invalid token.
 func (e *APIError) Unauthorized() bool {
-	return e.StatusCode == http.StatusUnauthorized || e.StatusCode == http.StatusForbidden
+	return e.StatusCode == http.StatusUnauthorized
+}
+
+// Forbidden reports whether the bridge refused the request for a reason
+// other than the bearer token, such as a temporarily unreachable peer node.
+// It is safe to retry later.
+func (e *APIError) Forbidden() bool {
+	return e.StatusCode == http.StatusForbidden
 }
 
 // Option configures a Client.

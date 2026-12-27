@@ -413,3 +413,32 @@ func TestContextCancellation(t *testing.T) {
 		t.Fatal("expected canceled request to fail")
 	}
 }
+
+func TestForbiddenIsRecoverableNotUnauthorized(t *testing.T) {
+	calls := 0
+	c, _ := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			w.WriteHeader(http.StatusForbidden)
+			io.WriteString(w, `{"error":"peer node temporarily offline"}`)
+			return
+		}
+		io.WriteString(w, `{"groups":[]}`)
+	})
+	_, err := c.Groups(context.Background())
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("error type = %T (%v), want *APIError", err, err)
+	}
+	if apiErr.StatusCode != http.StatusForbidden || apiErr.Unauthorized() || !apiErr.Forbidden() {
+		t.Fatalf("403 must be forbidden but not unauthorized: %+v", apiErr)
+	}
+	if apiErr.Message != "peer node temporarily offline" {
+		t.Fatalf("message = %q", apiErr.Message)
+	}
+	// The same bridge request succeeds once the peer is reachable again.
+	groups, err := c.Groups(context.Background())
+	if err != nil || len(groups) != 0 || calls != 2 {
+		t.Fatalf("after 403->200: groups=%v err=%v calls=%d", groups, err, calls)
+	}
+}

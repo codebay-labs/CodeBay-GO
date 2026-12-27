@@ -406,7 +406,7 @@ func TestGroupsThroughFakeIPC(t *testing.T) {
 				"remote":   map[string]any{"host": "secret-host"},
 				"lead_id":  "secret-lead",
 				"members":  []map[string]any{{"handle": "dev", "name": "Dev", "display_name": "Dev", "work_dir": "/secret/dev", "session_id": "secret-session", "model": "secret-model"}},
-				"topics":   []map[string]any{{"id": "t1", "title": "Topic", "verify": "secret-verify"}},
+				"topics":   []map[string]any{{"id": "t1", "title": "Topic", "verify": map[string]any{"state": "pass", "output": "secret-verify"}}},
 			},
 			{"id": "d1", "kind": "dm", "name": "Private", "members": []map[string]any{{"handle": "u1", "name": "User"}}},
 			{"id": "g2", "kind": "group", "name": "Empty"},
@@ -486,7 +486,10 @@ func TestTopicsAndCreateThroughFakeIPC(t *testing.T) {
 					"name":     "Group",
 					"work_dir": "/secret/work",
 					"topics": []map[string]any{
-						{"id": "t1", "channel_id": "g1", "title": "Topic", "verify": "secret-verify", "work_dir_overrides": map[string]string{"dev": "/secret"}},
+						{"id": "t1", "channel_id": "g1", "title": "Topic", "status": "open", "is_main": true, "parent_msg_id": 77,
+							"done_means": "done when green", "verify_command": "go test ./...",
+							"verify":             map[string]any{"state": "pass", "command": "go test ./...", "at": "2026-01-02T03:04:05Z", "output": "secret-output", "remote": "/secret"},
+							"work_dir_overrides": map[string]string{"dev": "/secret"}},
 					},
 				}, nil
 			case "g2":
@@ -501,7 +504,8 @@ func TestTopicsAndCreateThroughFakeIPC(t *testing.T) {
 				"id":                 "t9",
 				"channel_id":         "g1",
 				"title":              "New topic",
-				"verify":             "secret-verify",
+				"done_means":         "done when shipped",
+				"verify":             map[string]any{"state": "running", "command": "go vet ./...", "output": "secret-output"},
 				"work_dir_overrides": map[string]string{"dev": "/secret"},
 			}, nil
 		default:
@@ -525,10 +529,20 @@ func TestTopicsAndCreateThroughFakeIPC(t *testing.T) {
 	if err := json.Unmarshal(top["topics"], &topics); err != nil {
 		t.Fatal(err)
 	}
-	if len(topics) != 1 || len(topics[0]) != 2 || topics[0]["id"] != "t1" || topics[0]["title"] != "Topic" {
+	if len(topics) != 1 || topics[0]["id"] != "t1" || topics[0]["title"] != "Topic" ||
+		topics[0]["status"] != "open" || topics[0]["is_main"] != true || topics[0]["done_means"] != "done when green" {
 		t.Fatalf("topics = %#v", topics)
 	}
-	for _, leaked := range []string{"secret", "/secret", "verify", "work_dir", "channel_id"} {
+	verify, _ := topics[0]["verify"].(map[string]any)
+	if len(verify) != 3 || verify["state"] != "pass" || verify["command"] != "go test ./..." || verify["at"] != "2026-01-02T03:04:05Z" {
+		t.Fatalf("topic verify = %#v", verify)
+	}
+	for _, key := range []string{"channel_id", "work_dir", "work_dir_overrides", "verify_command"} {
+		if _, ok := topics[0][key]; ok {
+			t.Fatalf("topics leaked key %q: %#v", key, topics[0])
+		}
+	}
+	for _, leaked := range []string{"secret", "/secret", "output", "remote", "exit_code", "work_dir"} {
 		if strings.Contains(rec.Body.String(), leaked) {
 			t.Fatalf("topics leaked %q: %s", leaked, rec.Body.String())
 		}
@@ -553,10 +567,14 @@ func TestTopicsAndCreateThroughFakeIPC(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
 		t.Fatal(err)
 	}
-	if len(created) != 2 || created["id"] != "t9" || created["title"] != "New topic" {
+	if created["id"] != "t9" || created["title"] != "New topic" || created["done_means"] != "done when shipped" {
 		t.Fatalf("created = %#v", created)
 	}
-	if strings.Contains(rec.Body.String(), "secret") {
+	cv, _ := created["verify"].(map[string]any)
+	if len(cv) != 2 || cv["state"] != "running" || cv["command"] != "go vet ./..." {
+		t.Fatalf("created verify = %#v", cv)
+	}
+	if strings.Contains(rec.Body.String(), "secret") || strings.Contains(rec.Body.String(), "output") {
 		t.Fatalf("create response leaked sensitive fields: %s", rec.Body.String())
 	}
 	var createCalls []recordedIPCCall
@@ -659,7 +677,10 @@ func TestMessagesPaginationThroughFakeIPC(t *testing.T) {
 					{
 						"id": 119, "sender_type": "member", "sender_name": "Dev", "sender_handle": "dev",
 						"text": "first", "status": "streaming", "context": "secret-context",
-						"tools": []string{"secret-tool"}, "images": []string{"secret-image"},
+						"created_at": "2026-01-02T03:04:05Z", "duration_ms": 1500,
+						"tools": []map[string]any{{"name": "read_file", "kind": "file", "status": "done", "started_ms": 100, "ended_ms": 600,
+							"command": "secret-command", "output": "secret-tool", "detail": "secret-detail", "call_id": "secret-call"}},
+						"images":        []string{"secret-image"},
 						"sender_remote": "secret-remote", "error": "secret-error",
 					},
 					{"id": 120, "sender_type": "user", "sender_name": "你", "sender_handle": "u1", "text": "second", "status": "done"},
@@ -700,9 +721,6 @@ func TestMessagesPaginationThroughFakeIPC(t *testing.T) {
 	ids := make([]float64, 0, len(msgs))
 	for _, m := range msgs {
 		ids = append(ids, m["id"].(float64))
-		if len(m) != 5 {
-			t.Fatalf("message keys = %v", m)
-		}
 		for _, key := range []string{"id", "sender", "kind", "text", "status"} {
 			if _, ok := m[key]; !ok {
 				t.Fatalf("message missing %q: %v", key, m)
@@ -712,8 +730,17 @@ func TestMessagesPaginationThroughFakeIPC(t *testing.T) {
 	if !sort.SliceIsSorted(ids, func(i, j int) bool { return ids[i] < ids[j] }) {
 		t.Fatalf("message ids not ascending: %v", ids)
 	}
-	if msgs[0]["sender"] != "Dev" || msgs[0]["kind"] != "member" || msgs[0]["status"] != "running" {
+	if msgs[0]["sender"] != "Dev" || msgs[0]["kind"] != "member" || msgs[0]["status"] != "running" ||
+		msgs[0]["sender_handle"] != "dev" || msgs[0]["created_at"] != "2026-01-02T03:04:05Z" || msgs[0]["duration_ms"] != float64(1500) {
 		t.Fatalf("first message = %v", msgs[0])
+	}
+	mt, _ := msgs[0]["tools"].([]any)
+	if len(mt) != 1 {
+		t.Fatalf("first message tools = %v", msgs[0]["tools"])
+	}
+	mt0, _ := mt[0].(map[string]any)
+	if len(mt0) != 4 || mt0["name"] != "read_file" || mt0["kind"] != "file" || mt0["status"] != "done" || mt0["duration_ms"] != float64(500) {
+		t.Fatalf("tool summary = %#v", mt0)
 	}
 	if msgs[1]["kind"] != "user" || msgs[1]["status"] != "done" || msgs[1]["sender"] != "你" {
 		t.Fatalf("second message = %v", msgs[1])
@@ -727,7 +754,8 @@ func TestMessagesPaginationThroughFakeIPC(t *testing.T) {
 	if msgs[4]["sender"] != "ext" || msgs[4]["kind"] != "system" || msgs[4]["status"] != "done" {
 		t.Fatalf("fifth message = %v", msgs[4])
 	}
-	for _, leaked := range []string{"secret", "/secret", "context", "tools", "images", "sender_remote", "error", "work_dir"} {
+	for _, leaked := range []string{"secret", "/secret", "context", "secret-tool", "secret-command", "secret-detail", "secret-call",
+		"images", "sender_remote", "error", "work_dir", "call_id", "phase", "saved_tokens"} {
 		if strings.Contains(rec.Body.String(), leaked) {
 			t.Fatalf("messages leaked %q: %s", leaked, rec.Body.String())
 		}

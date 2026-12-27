@@ -351,6 +351,41 @@ func (s *Server) handleGroups(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, groupsResponse{Groups: out})
 }
 
+// publicTopic projects the sanitized topic metadata into the public JSON
+// shape. Verify is copied so callers cannot alias backend memory.
+func publicTopic(t TopicInfo) Topic {
+	out := Topic{
+		ID:          t.ID,
+		Title:       t.Title,
+		Status:      t.Status,
+		IsMain:      t.IsMain,
+		ParentMsgID: t.ParentMsgID,
+		DoneMeans:   t.DoneMeans,
+	}
+	if t.Verify != nil {
+		v := *t.Verify
+		out.Verify = &v
+	}
+	return out
+}
+
+func publicMessage(m MessageInfo) Message {
+	out := Message{
+		ID:           m.ID,
+		Sender:       m.Sender,
+		SenderHandle: m.SenderHandle,
+		Kind:         m.Kind,
+		Text:         m.Text,
+		Status:       m.Status,
+		CreatedAt:    m.CreatedAt,
+		DurationMs:   m.DurationMs,
+	}
+	if len(m.Tools) > 0 {
+		out.Tools = append([]Tool(nil), m.Tools...)
+	}
+	return out
+}
+
 func (s *Server) handleTopics(w http.ResponseWriter, r *http.Request) {
 	q, err := parseQuery(r.URL.RawQuery, map[string]bool{"group_id": true})
 	if err != nil {
@@ -373,7 +408,7 @@ func (s *Server) handleTopics(w http.ResponseWriter, r *http.Request) {
 	}
 	topics := make([]Topic, 0, len(ch.Topics))
 	for _, t := range ch.Topics {
-		topics = append(topics, Topic{ID: t.ID, Title: t.Title})
+		topics = append(topics, publicTopic(t))
 	}
 	writeJSON(w, http.StatusOK, topicsResponse{Topics: topics})
 }
@@ -417,7 +452,7 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 	if topic.Title == "" {
 		topic.Title = title
 	}
-	writeJSON(w, http.StatusOK, Topic{ID: topic.ID, Title: topic.Title})
+	writeJSON(w, http.StatusOK, publicTopic(topic))
 }
 
 func dmFromChannel(ch ChannelInfo) (DM, bool) {
@@ -572,13 +607,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	messages := make([]Message, 0, len(page.Messages))
 	for _, m := range page.Messages {
-		messages = append(messages, Message{
-			ID:     m.ID,
-			Sender: m.Sender,
-			Kind:   m.Kind,
-			Text:   m.Text,
-			Status: m.Status,
-		})
+		messages = append(messages, publicMessage(m))
 	}
 	writeJSON(w, http.StatusOK, messagesResponse{Messages: messages, HasMore: page.HasMore})
 }

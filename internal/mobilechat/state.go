@@ -229,8 +229,23 @@ func (c *Chat) SetDraft(text string) { c.Draft = text }
 // ClearSendError drops a previous send error.
 func (c *Chat) ClearSendError() { c.SendErr = nil }
 
-// EqualMessages reports whether two message slices are identical.
-func EqualMessages(a, b []Message) bool { return slices.Equal(a, b) }
+// EqualMessages reports whether two message slices are identical, including
+// tool-call summaries and timing metadata.
+func EqualMessages(a, b []Message) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		ma, mb := a[i], b[i]
+		if ma.ID != mb.ID || ma.Sender != mb.Sender || ma.SenderHandle != mb.SenderHandle ||
+			ma.Kind != mb.Kind || ma.Text != mb.Text || ma.Status != mb.Status ||
+			ma.CreatedAt != mb.CreatedAt || ma.DurationMs != mb.DurationMs ||
+			!slices.Equal(ma.Tools, mb.Tools) {
+			return false
+		}
+	}
+	return true
+}
 
 // Manager is the in-memory client model: groups, topics and per-topic
 // conversations. It is not safe for concurrent use; only the UI thread

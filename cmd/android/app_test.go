@@ -1839,3 +1839,91 @@ func TestForbiddenRecoversAndKeepsDraft(t *testing.T) {
 	}
 	waitUntil(t, tt, "draft cleared", func() bool { return vm.draft.Peek() == "" })
 }
+
+func TestTopicsFilterVerifySheetToolsAndThreads(t *testing.T) {
+	f := newFakeAPI()
+	f.groups = []mobilechat.Group{{ID: "g1", Name: "研发群", Members: []mobilechat.Member{{Handle: "dev", Name: "Dev"}}}}
+	f.topics["g1"] = []mobilechat.Topic{
+		{ID: "t1", Title: "发布计划", Status: "open", DoneMeans: "完成标准：全部通过",
+			Verify: mobilechat.Verify{State: "fail", Command: "go test ./...", At: "2026-01-02T03:04:05Z"}},
+		{ID: "t2", Title: "回归检查", Status: "resolved", DoneMeans: "回归通过",
+			Verify: mobilechat.Verify{State: "pass", Command: "make build"}},
+		{ID: "t3", Title: "正在验收", Verify: mobilechat.Verify{State: "running"}},
+		{ID: "t4", Title: "根因复核", ParentMsgID: 10},
+	}
+	f.addMessage("g1", "t1", mobilechat.Message{
+		ID: 10, Sender: "Dev", SenderHandle: "dev", Kind: mobilechat.KindMember,
+		Text: "回归用例已补全", Status: mobilechat.StatusDone, CreatedAt: "2026-01-02T03:04:05Z", DurationMs: 1500,
+		Tools: []mobilechat.Tool{
+			{Name: "run_tests", Kind: "shell", Status: "done", DurationMs: 500},
+			{Name: "read_file", Kind: "file", Status: "done", DurationMs: 300},
+		},
+	})
+	h := newHarness(f)
+	a := h.app
+	tt := ui.NewTester(a.View, 390, 800)
+	defer a.Close()
+	tt.Frame()
+	h.connectViaUI(t, tt, fakeEndpoint)
+	waitUntil(t, tt, "groups page", func() bool { return tt.HasText("研发群") })
+	if err := tt.Click("研发群"); err != nil {
+		t.Fatalf("click group: %v; texts=%q", err, tt.Texts())
+	}
+	waitUntil(t, tt, "topics page", func() bool { return tt.HasText("发布计划") && tt.HasText("FAIL 1") })
+	for _, label := range []string{"全部 4", "PASS 1", "验收中 1", "FAIL 1"} {
+		if !tt.HasText(label) {
+			t.Fatalf("missing filter chip %q; texts=%q", label, tt.Texts())
+		}
+	}
+	if err := tt.Click("FAIL 1"); err != nil {
+		t.Fatalf("click fail filter: %v; texts=%q", err, tt.Texts())
+	}
+	waitUntil(t, tt, "fail filter", func() bool {
+		return tt.HasText("发布计划") && !tt.HasText("回归检查") && !tt.HasText("正在验收")
+	})
+	if err := tt.Click("全部 4"); err != nil {
+		t.Fatalf("click all filter: %v; texts=%q", err, tt.Texts())
+	}
+	waitUntil(t, tt, "all filter", func() bool { return tt.HasText("回归检查") && tt.HasText("正在验收") })
+	if err := tt.Click("发布计划"); err != nil {
+		t.Fatalf("open topic: %v; texts=%q", err, tt.Texts())
+	}
+	waitUntil(t, tt, "chat page", func() bool {
+		return tt.HasText("回归用例已补全")
+	})
+	for _, want := range []string{"完成标准：全部通过", "@dev", "▸ 已调用 2 项工具 · 1.5s", "关联话题：根因复核"} {
+		if !tt.HasText(want) {
+			t.Fatalf("chat missing %q; texts=%q", want, tt.Texts())
+		}
+	}
+	if tt.HasText("完成标准：完成标准") {
+		t.Fatalf("done-means prefix duplicated; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("▸ 已调用 2 项工具 · 1.5s"); err != nil {
+		t.Fatalf("expand tools: %v; texts=%q", err, tt.Texts())
+	}
+	waitUntil(t, tt, "tools expanded", func() bool {
+		return tt.HasText("· run_tests · shell · done · 500ms") && tt.HasText("· read_file · file · done · 300ms")
+	})
+	if err := tt.Click("▾ 已调用 2 项工具 · 1.5s"); err != nil {
+		t.Fatalf("collapse tools: %v; texts=%q", err, tt.Texts())
+	}
+	waitUntil(t, tt, "tools collapsed", func() bool { return !tt.HasText("· run_tests · shell · done · 500ms") })
+
+	if err := tt.Click("验收详情"); err != nil {
+		t.Fatalf("open verify: %v; texts=%q", err, tt.Texts())
+	}
+	waitUntil(t, tt, "verify sheet", func() bool {
+		return tt.HasText("FAIL · 验收未通过") && tt.HasText("机器验收") &&
+			tt.HasText("go test ./...") && tt.HasText("完成标准")
+	})
+	if err := tt.Click("关闭"); err != nil {
+		t.Fatalf("close verify: %v; texts=%q", err, tt.Texts())
+	}
+	waitUntil(t, tt, "verify closed", func() bool { return !tt.HasText("FAIL · 验收未通过") })
+
+	if err := tt.Click("关联话题：根因复核"); err != nil {
+		t.Fatalf("open thread: %v; texts=%q", err, tt.Texts())
+	}
+	waitUntil(t, tt, "thread chat", func() bool { return tt.HasText("还没有消息，发一条开始对话。") })
+}

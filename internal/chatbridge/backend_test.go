@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"sync/atomic"
@@ -31,7 +32,12 @@ func TestIPCBackendMapsWhitelistedCalls(t *testing.T) {
 						{"handle": "qa"},
 					},
 					"topics": []map[string]any{
-						{"id": "t1", "channel_id": "g1", "title": "Topic", "verify": "secret verify", "work_dir_overrides": map[string]string{"dev": "/secret"}},
+						{
+							"id": "t1", "channel_id": "g1", "title": "Topic", "status": "resolved", "is_main": true, "parent_msg_id": 0,
+							"done_means": "done when tests pass", "verify_command": "go test ./...",
+							"verify":             map[string]any{"state": "pass", "command": "go test ./...", "at": "2026-01-02T03:04:05Z", "output": "secret verify output", "remote": "/secret", "exit_code": 1, "workdir": "/secret/work"},
+							"work_dir_overrides": map[string]string{"dev": "/secret"},
+						},
 					},
 				},
 				{"id": "d1", "kind": "dm", "name": "DM", "members": []map[string]any{{"handle": "u1", "display_name": "User"}}},
@@ -43,7 +49,10 @@ func TestIPCBackendMapsWhitelistedCalls(t *testing.T) {
 				"name":     "Team",
 				"work_dir": "/secret/project",
 				"members":  []map[string]any{{"handle": "dev", "display_name": "Dev", "work_dir": "/secret/dev"}},
-				"topics":   []map[string]any{{"id": "t1", "channel_id": "g1", "title": "Topic", "verify": "secret verify"}},
+				"topics": []map[string]any{{
+					"id": "t1", "channel_id": "g1", "title": "Topic",
+					"verify": map[string]any{"state": "fail", "command": "make check", "output": "secret verify output"},
+				}},
 				"secret":   "secret-channel-field",
 				"remote":   map[string]any{"addr": "secret-remote"},
 				"lead_id":  "secret-lead",
@@ -55,7 +64,9 @@ func TestIPCBackendMapsWhitelistedCalls(t *testing.T) {
 				"id":                 "t9",
 				"channel_id":         "g1",
 				"title":              "New topic",
-				"verify":             "secret-verify",
+				"done_means":         "done when shipped",
+				"verify_command":     "go vet ./...",
+				"verify":             map[string]any{"state": "running", "output": "secret-verify", "remote": "/secret"},
 				"work_dir_overrides": map[string]string{"dev": "/secret/path"},
 			}, nil
 		case protocol.MethodChannelsMessagesPage:
@@ -68,8 +79,13 @@ func TestIPCBackendMapsWhitelistedCalls(t *testing.T) {
 						"sender_handle": "u1",
 						"text":          "hello",
 						"status":        "done",
+						"created_at":    "2026-01-02T03:04:05Z",
+						"duration_ms":   1200,
 						"context":       "secret-context",
-						"tools":         []string{"secret-tool"},
+						"tools": []map[string]any{
+							{"name": "run_tests", "kind": "shell", "status": "done", "started_ms": 100, "ended_ms": 900,
+								"detail": "secret-detail", "command": "secret-command", "output": "secret-tool", "call_id": "secret-call", "phase": "secret-phase", "saved_tokens": 99},
+						},
 						"images":        []string{"secret-image"},
 						"error":         "secret-error",
 						"sender_remote": "secret-sender-remote",
@@ -123,8 +139,15 @@ func TestIPCBackendMapsWhitelistedCalls(t *testing.T) {
 	if len(g.Members) != 2 || g.Members[0] != (MemberInfo{Handle: "dev", Name: "Dev"}) || g.Members[1] != (MemberInfo{Handle: "qa", Name: "qa"}) {
 		t.Fatalf("members = %+v", g.Members)
 	}
-	if len(g.Topics) != 1 || g.Topics[0] != (TopicInfo{ID: "t1", Title: "Topic"}) {
+	if len(g.Topics) != 1 {
 		t.Fatalf("topics = %+v", g.Topics)
+	}
+	tp := g.Topics[0]
+	if tp.ID != "t1" || tp.Title != "Topic" || tp.Status != "resolved" || !tp.IsMain || tp.DoneMeans != "done when tests pass" {
+		t.Fatalf("topic = %+v", tp)
+	}
+	if tp.Verify == nil || tp.Verify.State != "pass" || tp.Verify.Command != "go test ./..." || tp.Verify.At != "2026-01-02T03:04:05Z" {
+		t.Fatalf("topic verify = %+v", tp.Verify)
 	}
 	if channels[1].Kind != "dm" {
 		t.Fatalf("dm channel kind = %q", channels[1].Kind)
@@ -151,8 +174,11 @@ func TestIPCBackendMapsWhitelistedCalls(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTopic: %v", err)
 	}
-	if topic != (TopicInfo{ID: "t9", Title: "New topic"}) {
+	if topic.ID != "t9" || topic.Title != "New topic" || topic.DoneMeans != "done when shipped" {
 		t.Fatalf("topic = %+v", topic)
+	}
+	if topic.Verify == nil || topic.Verify.State != "running" || topic.Verify.Command != "go vet ./..." {
+		t.Fatalf("topic verify = %+v", topic.Verify)
 	}
 	createCall := fake.Calls()[2]
 	if createCall.Method != protocol.MethodChannelsTopicCreate {
@@ -170,8 +196,13 @@ func TestIPCBackendMapsWhitelistedCalls(t *testing.T) {
 	if !page.HasMore || len(page.Messages) != 4 {
 		t.Fatalf("page = %+v", page)
 	}
-	if page.Messages[0] != (MessageInfo{ID: 10, Sender: "你", Kind: "user", Text: "hello", Status: "done"}) {
-		t.Fatalf("message 0 = %+v", page.Messages[0])
+	m0 := page.Messages[0]
+	if m0.ID != 10 || m0.Sender != "你" || m0.SenderHandle != "u1" || m0.Kind != "user" || m0.Text != "hello" || m0.Status != "done" ||
+		m0.CreatedAt != "2026-01-02T03:04:05Z" || m0.DurationMs != 1200 {
+		t.Fatalf("message 0 = %+v", m0)
+	}
+	if len(m0.Tools) != 1 || m0.Tools[0] != (Tool{Name: "run_tests", Kind: "shell", Status: "done", DurationMs: 800}) {
+		t.Fatalf("message 0 tools = %+v", m0.Tools)
 	}
 	if page.Messages[1].Kind != "member" || page.Messages[1].Status != "running" {
 		t.Fatalf("message 1 = %+v", page.Messages[1])
@@ -446,5 +477,81 @@ func TestIPCBackendProfilesAndCreateDM(t *testing.T) {
 	}
 	if fake.Count(protocol.MethodChannelsCreate) != before {
 		t.Fatalf("failed CreateDM reached channels.create")
+	}
+}
+
+func TestSanitizeTopicAndMessageWhitelist(t *testing.T) {
+	raw := `{
+		"id":"t1","title":" Topic \n title ","status":"weird","done_means":"  line1\nline2  ",
+		"verify_command":"  go test ./...  ",
+		"verify":{"state":"PASS","output":"secret-output","remote":"secret-remote","exit_code":7,"workdir":"/secret"},
+		"work_dir_overrides":{"dev":"/secret"}
+	}`
+	var wt wireTopic
+	if err := json.Unmarshal([]byte(raw), &wt); err != nil {
+		t.Fatal(err)
+	}
+	tp := sanitizeTopic(wt)
+	if tp.Title != "Topic title" || tp.Status != "" || tp.DoneMeans != "line1\nline2" {
+		t.Fatalf("topic = %+v", tp)
+	}
+	if tp.Verify == nil || tp.Verify.State != "pass" || tp.Verify.Command != "go test ./..." || tp.Verify.At != "" {
+		t.Fatalf("verify = %+v", tp.Verify)
+	}
+
+	wt.Verify = wireVerify{State: "bogus", At: time.Date(2026, 1, 2, 3, 4, 5, 0, time.FixedZone("x", 3600))}
+	tp = sanitizeTopic(wt)
+	if tp.Verify == nil || tp.Verify.State != "" || tp.Verify.Command != "go test ./..." || tp.Verify.At != "2026-01-02T02:04:05Z" {
+		t.Fatalf("fallback verify = %+v", tp.Verify)
+	}
+	wt.Verify = wireVerify{}
+	wt.VerifyCommand = ""
+	if tp = sanitizeTopic(wt); tp.Verify != nil {
+		t.Fatalf("empty verify should be nil: %+v", tp.Verify)
+	}
+
+	tools := make([]wireTool, 0, 25)
+	for i := 0; i < 23; i++ {
+		tools = append(tools, wireTool{Name: fmt.Sprintf("tool_%d", i), Kind: "shell", Status: "done", StartedMs: 100, EndedMs: 350})
+	}
+	tools = append(tools, wireTool{Name: "  \n  "}, wireTool{Name: "bad_time", StartedMs: 500, EndedMs: 100})
+	mraw, err := json.Marshal(map[string]any{
+		"id": 7, "sender_type": "member", "sender_name": "Dev", "sender_handle": "  dev\nhandle  ",
+		"text": "hi", "status": "done", "created_at": "2026-01-02T03:04:05+01:00", "duration_ms": -5,
+		"tools":  tools,
+		"secret": "x",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// wireTool decodes only whitelisted keys; inject sensitive fields too.
+	var wm wireMessage
+	if err := json.Unmarshal(mraw, &wm); err != nil {
+		t.Fatal(err)
+	}
+	msg := sanitizeMessage(wm)
+	if msg.SenderHandle != "dev handle" || msg.CreatedAt != "2026-01-02T02:04:05Z" || msg.DurationMs != 0 {
+		t.Fatalf("message = %+v", msg)
+	}
+	if len(msg.Tools) != maxPublicTools {
+		t.Fatalf("tools = %d, want %d", len(msg.Tools), maxPublicTools)
+	}
+	if msg.Tools[0] != (Tool{Name: "tool_0", Kind: "shell", Status: "done", DurationMs: 250}) {
+		t.Fatalf("tool 0 = %+v", msg.Tools[0])
+	}
+
+	pub, err := json.Marshal(publicTopic(TopicInfo{ID: "t1", Title: "T"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(pub), "verify") || strings.Contains(string(pub), "tools") {
+		t.Fatalf("optional fields should be omitted: %s", pub)
+	}
+	pubMsg, err := json.Marshal(publicMessage(MessageInfo{ID: 1, Sender: "Dev", Kind: "member", Text: "hi", Status: "done"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(pubMsg), "tools") || strings.Contains(string(pubMsg), "created_at") {
+		t.Fatalf("optional message fields should be omitted: %s", pubMsg)
 	}
 }

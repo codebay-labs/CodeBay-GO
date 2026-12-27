@@ -65,13 +65,18 @@
 
 ### 数据过滤
 
-桥接端独立解码桌面 RPC 结果，只保留固定 DTO 字段，不透传 `work_dir`、`session_id`、`model`、`persona`、`policies`、`context`、`tools`、`images`、`error` 等任何内部或敏感字段。
+桥接端独立解码桌面 RPC 结果，只保留固定 DTO 字段，不透传 `work_dir`、`session_id`、`model`、`persona`、`policies`、`context`、`images`、`error` 等任何内部或敏感字段。话题验收与工具调用只按白名单摘要输出，原始输出、命令详情、远程主机、工作目录与调用 ID 等均不进入 `/v1`。
 
 | 桌面字段 | `/v1` 输出 |
 |---|---|
 | `sender_type` | `kind`：`user`、`member` 保持；`external` 及其他值映射为 `system` |
 | `status` | `streaming`→`running`；`error`→`failed`；`cancelled`→`canceled`；`done`/空/未知→`done` |
-| `sender_name` / `sender_handle` | `sender`：取非空 `sender_name`，否则退回 `sender_handle` |
+| `sender_name` / `sender_handle` | `sender`：取非空 `sender_name`，否则退回 `sender_handle`；`sender_handle` 另行输出（去控制字符、截断 64 字符） |
+| 消息元数据 | `created_at`（非零时 RFC3339 UTC）、`duration_ms`（负数归零） |
+| 消息 `tools[]` | 仅输出 `name`、`kind`、`status`、`duration_ms`（由 `started_ms`/`ended_ms` 计算），最多 20 项；`command`、`output`、`detail`、`call_id`、`phase`、`saved_tokens` 等不透传 |
+| 话题元数据 | `status` 仅 `open`/`resolved`；`is_main`、`parent_msg_id`；`done_means` 去控制字符并截断 280 字 |
+| 话题 `verify` | 仅输出 `state`（`pass`/`fail`/`error`/`running` 白名单）、`command`（优先 `verify.command`，缺失回退 `verify_command`，截断 200 字）、`at`（非零时 RFC3339 UTC）；`output`、`remote`、`exit_code`、`workdir` 均不透传 |
+| 话题标题 | 去控制字符/折叠空白并截断 200 字 |
 | 私聊 channel / profile | `/v1/dms` 仅输出 `id`、`peer{handle,name}`、`topic_id`、`title`；`/v1/contacts` 仅输出去重后的 `handle`、`name` |
 
 当前状态映射用于手机端展示：`running` 可在前台轮询时更新为最终状态，`failed`/`canceled` 为终态。
@@ -187,9 +192,10 @@ Content-Type: application/json
 返回：
 
 ```json
-{"topics":[{"id":"t","title":"Topic"}]}
+{"topics":[{"id":"t","title":"Topic","status":"open","is_main":true,"parent_msg_id":0,"done_means":"done when tests pass","verify":{"state":"pass","command":"go test ./...","at":"2026-01-02T03:04:05Z"}}]}
 ```
 
+- `status`、`is_main`、`parent_msg_id`、`done_means`、`verify` 均为可选字段：上游缺失或为空时省略，`verify` 仅在至少有一个白名单字段时出现，且只包含 `state`、`command`、`at`。
 - `group_id` 缺失、重复或为空返回 `400`。
 - 跨会话或未知群返回 `403`/`404`（`group_id` 与 `channels.get` 返回的 channel ID 不一致返回 `403`，未知群 `404`）；私聊的默认话题可按其 `id` 正常读取。
 
@@ -204,10 +210,10 @@ Content-Type: application/json
 成功返回 `200`：
 
 ```json
-{"id":"t","title":"Topic"}
+{"id":"t","title":"Topic","done_means":"done when shipped","verify":{"state":"running","command":"go vet ./..."}}
 ```
 
-- `title` 去除首尾空白后不能为空，最长 512 字节。
+- 回复同样只包含话题公开字段与白名单 `verify` 摘要；`title` 去除首尾空白后不能为空，最长 512 字节。
 - 会在创建前确认群存在、不是私聊；私聊返回 `403`。
 
 ### `GET /v1/messages?group_id=g&topic_id=t&before=123`
@@ -215,9 +221,10 @@ Content-Type: application/json
 返回：
 
 ```json
-{"messages":[{"id":122,"sender":"Dev","kind":"member","text":"hello","status":"done"}],"has_more":false}
+{"messages":[{"id":122,"sender":"Dev","sender_handle":"dev","kind":"member","text":"hello","status":"done","created_at":"2026-01-02T03:04:05Z","duration_ms":1500,"tools":[{"name":"run_tests","kind":"shell","status":"done","duration_ms":500}]}],"has_more":false}
 ```
 
+- `sender_handle`、`created_at`、`duration_ms`、`tools` 为可选字段，缺失或为空时省略；`tools` 最多 20 项且只包含 `name`、`kind`、`status`、`duration_ms`。
 - `before` 可省略；存在时必须为正整数，表示严格小于该 ID（对应桌面分页 `anchor=before-1`）。
 - 返回按 ID 升序排列的最近 50 条；`has_more=true` 表示还有更早消息可用相同的 `before` 继续向前分页。
 - 话题必须属于该会话（群聊或私聊），否则 `404`。
@@ -265,7 +272,7 @@ Content-Type: application/json
 定向测试覆盖扫码配对协议与二维码契约、配对码有效期/刷新/撤销、并发只成功一次、鉴权隔离、重启后会话与码失效、非 Tailscale 来源、离线对端、Tailscale 未运行/失联/超时、监听前本机节点核验、非法监听地址、越权私聊与跨群话题、群聊/私聊列表与发起私聊（复用已有会话、profile 匹配、白名单字段、不重试）、通讯录去重、分页、发送消息、上游离线/超时、写入不重试、敏感字段过滤和错误脱敏；daemon 侧另有配对生命周期、`Serve` 异常退出清理、可选 TCP/WebSocket 内存帧拒绝与 Connector 保持的 RPC 定向测试：
 
 ```sh
-GOTOOLCHAIN=auto go test ./internal/chatbridge/ -count=1 -run 'Test(CLITailscaleStatusParsingAndErrors|ValidateLocalTailscale|NewServerRequiresTailscaleClient|TailscalePeerVerification|AuthorizationAndPeerChecks|ListenAndRemoteValidation|GroupsThroughFakeIPC|TopicsAndCreateThroughFakeIPC|MessagesPaginationThroughFakeIPC|SendMessageThroughFakeIPC|UpstreamOfflineReturns503|UpstreamTimeoutReturns504Once|IPCBackendMapsWhitelistedCalls|IPCBackendErrorMappingAndNoRetry|IPCBackendOfflineAndTimeout|IPCBackendRejectsMissingSocket|TokenValidation|WriteAndLoadTokenFile|LoadTokenFileRejectsUnsafeFiles|GenerateTokenDistinct|NewServerRejectsWeakToken|PairingCodeAndPayloadContract|PairingRefreshExpiryAndRevoke|PairingConsumeIsAtomicAndSingleUse|PairingSessionLimitAndRestartInvalidation|LocalTailscaleIPv4Discovery|PairRouteAuthIsolationAndErrors|PairRouteConcurrentSingleSuccess|PairRouteExpiryRevokeRestartAndSessionAuth|NewServerPairingRequirements|PairRouteTailscaleChecksAndErrorSanitization|PairRouteRequiresJSONObjectAndContentType)'
+GOTOOLCHAIN=auto go test ./internal/chatbridge/ -count=1 -run 'Test(CLITailscaleStatusParsingAndErrors|ValidateLocalTailscale|NewServerRequiresTailscaleClient|TailscalePeerVerification|AuthorizationAndPeerChecks|ListenAndRemoteValidation|GroupsThroughFakeIPC|TopicsAndCreateThroughFakeIPC|MessagesPaginationThroughFakeIPC|SendMessageThroughFakeIPC|UpstreamOfflineReturns503|UpstreamTimeoutReturns504Once|SanitizeTopicAndMessageWhitelist|IPCBackendMapsWhitelistedCalls|IPCBackendErrorMappingAndNoRetry|IPCBackendOfflineAndTimeout|IPCBackendRejectsMissingSocket|TokenValidation|WriteAndLoadTokenFile|LoadTokenFileRejectsUnsafeFiles|GenerateTokenDistinct|NewServerRejectsWeakToken|PairingCodeAndPayloadContract|PairingRefreshExpiryAndRevoke|PairingConsumeIsAtomicAndSingleUse|PairingSessionLimitAndRestartInvalidation|LocalTailscaleIPv4Discovery|PairRouteAuthIsolationAndErrors|PairRouteConcurrentSingleSuccess|PairRouteExpiryRevokeRestartAndSessionAuth|NewServerPairingRequirements|PairRouteTailscaleChecksAndErrorSanitization|PairRouteRequiresJSONObjectAndContentType)'
 GOTOOLCHAIN=auto go test ./internal/daemoncmd/ -count=1 -run 'TestPairing(Controller|RPC)'
 ```
 

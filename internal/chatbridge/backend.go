@@ -57,10 +57,22 @@ type wireMember struct {
 	DisplayName string `json:"display_name"`
 }
 
+type wireVerify struct {
+	State   string    `json:"state"`
+	Command string    `json:"command"`
+	At      time.Time `json:"at"`
+}
+
 type wireTopic struct {
-	ID        string `json:"id"`
-	ChannelID string `json:"channel_id"`
-	Title     string `json:"title"`
+	ID            string     `json:"id"`
+	ChannelID     string     `json:"channel_id"`
+	Title         string     `json:"title"`
+	Status        string     `json:"status"`
+	IsMain        bool       `json:"is_main"`
+	ParentMsgID   int64      `json:"parent_msg_id"`
+	DoneMeans     string     `json:"done_means"`
+	VerifyCommand string     `json:"verify_command"`
+	Verify        wireVerify `json:"verify"`
 }
 
 // wireChannel deliberately decodes only whitelisted fields. Sensitive upstream
@@ -73,14 +85,27 @@ type wireChannel struct {
 	Topics  []wireTopic  `json:"topics"`
 }
 
+// wireTool decodes only the whitelisted tool summary fields; command, output,
+// detail and remote/workdir fields are deliberately absent.
+type wireTool struct {
+	Name      string `json:"name"`
+	Kind      string `json:"kind"`
+	Status    string `json:"status"`
+	StartedMs int64  `json:"started_ms"`
+	EndedMs   int64  `json:"ended_ms"`
+}
+
 // wireMessage decodes only the message fields exposed to the phone.
 type wireMessage struct {
-	ID           int64  `json:"id"`
-	SenderType   string `json:"sender_type"`
-	SenderName   string `json:"sender_name"`
-	SenderHandle string `json:"sender_handle"`
-	Text         string `json:"text"`
-	Status       string `json:"status"`
+	ID           int64      `json:"id"`
+	SenderType   string     `json:"sender_type"`
+	SenderName   string     `json:"sender_name"`
+	SenderHandle string     `json:"sender_handle"`
+	Text         string     `json:"text"`
+	Status       string     `json:"status"`
+	CreatedAt    time.Time  `json:"created_at"`
+	DurationMs   int64      `json:"duration_ms"`
+	Tools        []wireTool `json:"tools"`
 }
 
 type wireMessagePage struct {
@@ -206,14 +231,124 @@ func sanitizeChannel(w wireChannel) ChannelInfo {
 	}
 	out.Topics = make([]TopicInfo, 0, len(w.Topics))
 	for _, t := range w.Topics {
-		out.Topics = append(out.Topics, TopicInfo{ID: t.ID, Title: t.Title})
+		out.Topics = append(out.Topics, sanitizeTopic(t))
 	}
 	return out
 }
 
-func sanitizeTopic(w wireTopic) TopicInfo {
-	return TopicInfo{ID: w.ID, Title: w.Title}
+// cleanLine collapses control characters and whitespace into single spaces and
+// truncates to maxRunes so hostile or unbounded upstream text cannot reach the
+// phone UI.
+func cleanLine(raw string, maxRunes int) string {
+	cleaned := strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, raw)), " ")
+	if maxRunes <= 0 {
+		return cleaned
+	}
+	runes := []rune(cleaned)
+	if len(runes) <= maxRunes {
+		return cleaned
+	}
+	return string(runes[:maxRunes]) + "…"
 }
+
+// cleanBlock keeps line breaks for multi-line completion criteria while
+// stripping other control characters.
+func cleanBlock(raw string, maxRunes int) string {
+	cleaned := strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n':
+			return r
+		case r == '\t' || r == '\r':
+			return ' '
+		case r < 0x20 || r == 0x7f:
+			return -1
+		}
+		return r
+	}, raw)
+	cleaned = strings.TrimSpace(cleaned)
+	if maxRunes <= 0 {
+		return cleaned
+	}
+	runes := []rune(cleaned)
+	if len(runes) <= maxRunes {
+		return cleaned
+	}
+	return string(runes[:maxRunes]) + "…"
+}
+
+func sanitizeVerifyState(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "pass", "fail", "error", "running":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}
+
+func sanitizeTopic(w wireTopic) TopicInfo {
+	out := TopicInfo{
+		ID:          w.ID,
+		Title:       cleanLine(w.Title, 200),
+		ParentMsgID: w.ParentMsgID,
+		IsMain:      w.IsMain,
+		DoneMeans:   cleanBlock(w.DoneMeans, 280),
+	}
+	switch strings.ToLower(strings.TrimSpace(w.Status)) {
+	case "open", "resolved":
+		out.Status = strings.ToLower(strings.TrimSpace(w.Status))
+	}
+	state := sanitizeVerifyState(w.Verify.State)
+	command := cleanLine(w.Verify.Command, 200)
+	if command == "" {
+		command = cleanLine(w.VerifyCommand, 200)
+	}
+	at := ""
+	if !w.Verify.At.IsZero() {
+		at = w.Verify.At.UTC().Format(time.RFC3339)
+	}
+	if state != "" || command != "" || at != "" {
+		out.Verify = &Verify{State: state, Command: command, At: at}
+	}
+	return out
+}
+
+func sanitizeTools(tools []wireTool) []Tool {
+	if len(tools) == 0 {
+		return nil
+	}
+	out := make([]Tool, 0, min(len(tools), maxPublicTools))
+	for _, t := range tools {
+		if len(out) >= maxPublicTools {
+			break
+		}
+		name := cleanLine(t.Name, 80)
+		if name == "" {
+			continue
+		}
+		var duration int64
+		if t.EndedMs > t.StartedMs && t.StartedMs > 0 {
+			duration = t.EndedMs - t.StartedMs
+		}
+		out = append(out, Tool{
+			Name:       name,
+			Kind:       cleanLine(t.Kind, 40),
+			Status:     cleanLine(t.Status, 40),
+			DurationMs: duration,
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// maxPublicTools bounds the number of tool summaries sent per message.
+const maxPublicTools = 20
 
 func mapMessageKind(kind string) string {
 	switch kind {
@@ -244,12 +379,24 @@ func sanitizeMessage(w wireMessage) MessageInfo {
 	if sender == "" {
 		sender = strings.TrimSpace(w.SenderHandle)
 	}
+	createdAt := ""
+	if !w.CreatedAt.IsZero() {
+		createdAt = w.CreatedAt.UTC().Format(time.RFC3339)
+	}
+	duration := w.DurationMs
+	if duration < 0 {
+		duration = 0
+	}
 	return MessageInfo{
-		ID:     w.ID,
-		Sender: sender,
-		Kind:   mapMessageKind(w.SenderType),
-		Text:   w.Text,
-		Status: mapMessageStatus(w.Status),
+		ID:           w.ID,
+		Sender:       sender,
+		SenderHandle: cleanLine(w.SenderHandle, 64),
+		Kind:         mapMessageKind(w.SenderType),
+		Text:         w.Text,
+		Status:       mapMessageStatus(w.Status),
+		CreatedAt:    createdAt,
+		DurationMs:   duration,
+		Tools:        sanitizeTools(w.Tools),
 	}
 }
 

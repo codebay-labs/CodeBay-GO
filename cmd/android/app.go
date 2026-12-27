@@ -131,15 +131,22 @@ type app struct {
 	groupsErr     *ui.Signal[string]
 
 	// Directory and private chat state (Feishu-style home, contacts, me).
-	dms          *ui.Signal[[]mobilechat.DM]
-	dmsErr       *ui.Signal[string]
-	contacts     *ui.Signal[[]mobilechat.Contact]
-	contactsErr  *ui.Signal[string]
-	homeFilter   *ui.Signal[string]
-	homeRows     *ui.Signal[[]homeRow]
-	dmOpening    *ui.Signal[string]
-	dmErr        *ui.Signal[string]
-	topicsLoaded map[string]bool
+	dms            *ui.Signal[[]mobilechat.DM]
+	dmsErr         *ui.Signal[string]
+	contacts       *ui.Signal[[]mobilechat.Contact]
+	contactsErr    *ui.Signal[string]
+	homeFilter     *ui.Signal[string]
+	homeRows       *ui.Signal[[]homeRow]
+	topicFilter    *ui.Signal[string]
+	topicsFiltered *ui.Signal[[]mobilechat.Topic]
+	verifyOpen     *ui.Signal[bool]
+	verifyGroup    string
+	verifyTopic    string
+	toolsOpen      map[int64]bool
+	toolRev        *ui.Signal[int]
+	dmOpening      *ui.Signal[string]
+	dmErr          *ui.Signal[string]
+	topicsLoaded   map[string]bool
 
 	topicsGroup   string
 	topicsSeq     int
@@ -201,6 +208,11 @@ func NewApp(opts Options) *app {
 		contactsErr:      ui.NewSignal(""),
 		homeFilter:       ui.NewSignal("all"),
 		homeRows:         ui.NewSignalFunc([]homeRow(nil), homeRowSliceEqual),
+		topicFilter:      ui.NewSignal("all"),
+		topicsFiltered:   sigTopics(nil),
+		verifyOpen:       ui.NewSignal(false),
+		toolsOpen:        map[int64]bool{},
+		toolRev:          ui.NewSignal(0),
 		dmOpening:        ui.NewSignal(""),
 		dmErr:            ui.NewSignal(""),
 		topicsLoaded:     map[string]bool{},
@@ -509,6 +521,7 @@ func (a *app) establishSession(api chatAPI, token string, groups []mobilechat.Gr
 	a.dmErr.Set("")
 	a.topicsLoaded = map[string]bool{}
 	a.homeFilter.Set("all")
+	a.resetChatUI()
 	a.refreshHome()
 	a.connected.Set(true)
 	a.connErr.Set("")
@@ -589,6 +602,7 @@ func (a *app) disconnect() {
 	a.dmErr.Set("")
 	a.topicsLoaded = map[string]bool{}
 	a.homeFilter.Set("all")
+	a.resetChatUI()
 	a.refreshHome()
 	a.pairErr.Set("")
 	a.connErr.Set("")
@@ -636,13 +650,14 @@ func (a *app) loadGroups() {
 
 // homeRow is one row in the Feishu-style 消息 feed.
 type homeRow struct {
-	Key      string
-	Kind     string // group, dm, topic
-	ID       string
-	TopicID  string
-	Title    string
-	Subtitle string
-	Tag      string
+	Key         string
+	Kind        string // group, dm, topic
+	ID          string
+	TopicID     string
+	Title       string
+	Subtitle    string
+	Tag         string
+	VerifyState string
 }
 
 func (a *app) refreshHome() {
@@ -674,6 +689,7 @@ func (a *app) refreshHome() {
 				rows = append(rows, homeRow{
 					Key: "t:" + g.ID + ":" + tp.ID, Kind: "topic", ID: g.ID, TopicID: tp.ID,
 					Title: tp.Title, Subtitle: g.Name, Tag: t(a.zh, "话题", "Topic"),
+					VerifyState: topicVerifyState(tp),
 				})
 			}
 		}
@@ -850,12 +866,145 @@ func (a *app) openDMConversation(dm mobilechat.DM) {
 	a.router.Push("/dm/" + url.PathEscape(dm.ID) + "/t/" + url.PathEscape(dm.TopicID))
 }
 
+// resetChatUI clears transient view state that must not survive a session
+// change or reconnect: topic filters, open verify sheet and tool expansion.
+func (a *app) resetChatUI() {
+	a.topicFilter.Set("all")
+	a.topicsFiltered.Set(nil)
+	a.verifyOpen.Set(false)
+	a.verifyGroup, a.verifyTopic = "", ""
+	a.toolsOpen = map[int64]bool{}
+	a.toolRev.Set(a.toolRev.Peek() + 1)
+}
+
+// topicVerifyState normalizes the bridge's verify conclusion into the states
+// the UI styles: pass, fail (including error), running, or empty/pending.
+func topicVerifyState(tp mobilechat.Topic) string {
+	switch strings.ToLower(strings.TrimSpace(tp.Verify.State)) {
+	case "pass":
+		return "pass"
+	case "fail", "error":
+		return "fail"
+	case "running":
+		return "running"
+	default:
+		return ""
+	}
+}
+
+func topicHasMeta(tp mobilechat.Topic) bool {
+	return strings.TrimSpace(tp.DoneMeans) != "" ||
+		strings.TrimSpace(tp.Verify.Command) != "" ||
+		topicVerifyState(tp) != ""
+}
+
+// doneMeansText strips a leading "完成标准：" label (and its ASCII variant) so
+// the UI never shows the prefix twice.
+func doneMeansText(raw string) string {
+	text := strings.TrimSpace(raw)
+	for _, prefix := range []string{"完成标准：", "完成标准:", "完成标准"} {
+		if strings.HasPrefix(text, prefix) {
+			text = strings.TrimSpace(strings.TrimPrefix(text, prefix))
+			break
+		}
+	}
+	return text
+}
+
+func topicCounts(topics []mobilechat.Topic) (all, pass, running, fail int) {
+	all = len(topics)
+	for _, tp := range topics {
+		switch topicVerifyState(tp) {
+		case "pass":
+			pass++
+		case "running":
+			running++
+		case "fail":
+			fail++
+		}
+	}
+	return
+}
+
+func filterTopics(topics []mobilechat.Topic, filter string) []mobilechat.Topic {
+	if filter == "" || filter == "all" {
+		return topics
+	}
+	out := make([]mobilechat.Topic, 0, len(topics))
+	for _, tp := range topics {
+		state := topicVerifyState(tp)
+		switch filter {
+		case "pass":
+			if state == "pass" {
+				out = append(out, tp)
+			}
+		case "running":
+			if state == "running" {
+				out = append(out, tp)
+			}
+		case "fail":
+			if state == "fail" {
+				out = append(out, tp)
+			}
+		}
+	}
+	return out
+}
+
+func (a *app) refreshTopicsView() {
+	a.topicsFiltered.Set(filterTopics(a.topics.Peek(), a.topicFilter.Peek()))
+}
+
+func (a *app) setTopicFilter(filter string) {
+	a.topicFilter.Set(filter)
+	a.refreshTopicsView()
+}
+
+func (a *app) openVerify(groupID, topicID string) {
+	a.verifyGroup, a.verifyTopic = groupID, topicID
+	a.verifyOpen.Set(true)
+}
+
+func (a *app) closeVerify() {
+	a.verifyOpen.Set(false)
+	a.verifyGroup, a.verifyTopic = "", ""
+}
+
+func (a *app) toolsExpanded(id int64) bool {
+	_ = a.toolRev.Get()
+	return a.toolsOpen[id]
+}
+
+func (a *app) toggleTools(id int64) {
+	if a.toolsOpen[id] {
+		delete(a.toolsOpen, id)
+	} else {
+		a.toolsOpen[id] = true
+	}
+	a.toolRev.Set(a.toolRev.Peek() + 1)
+}
+
+// anchoredTopic finds a non-main topic whose parent message is msgID.
+func (a *app) anchoredTopic(groupID, topicID string, msgID int64) (mobilechat.Topic, bool) {
+	if msgID <= 0 {
+		return mobilechat.Topic{}, false
+	}
+	for _, tp := range a.manager.Topics(groupID) {
+		if tp.ParentMsgID == msgID && tp.ID != topicID {
+			return tp, true
+		}
+	}
+	return mobilechat.Topic{}, false
+}
+
 // --- topics ---------------------------------------------------------------
 
 func (a *app) openGroup(groupID string) {
 	a.topicsGroup = groupID
 	a.topicsSeq++
+	a.topicFilter.Set("all")
 	a.topics.Set(a.manager.Topics(groupID))
+	a.refreshTopicsView()
 	a.topicsErr.Set("")
 	a.loadTopics(groupID)
 	a.router.Push("/g/" + url.PathEscape(groupID) + "/topics")
@@ -892,6 +1041,7 @@ func (a *app) loadTopics(groupID string) {
 			a.manager.SetTopics(groupID, topics)
 			a.topicsLoaded[groupID] = true
 			a.topics.Set(a.manager.Topics(groupID))
+			a.refreshTopicsView()
 			a.refreshHome()
 		})
 	}()
@@ -942,6 +1092,7 @@ func (a *app) createTopic(groupID string) {
 			a.topicsLoaded[groupID] = true
 			if a.topicsGroup == groupID {
 				a.topics.Set(a.manager.Topics(groupID))
+				a.refreshTopicsView()
 			}
 			a.refreshHome()
 			a.newTopicTitle.Set("")
@@ -971,6 +1122,9 @@ func (a *app) enterChat(vm *chatVM) {
 func (a *app) leaveChat(vm *chatVM) {
 	if a.activeChat == vm {
 		a.activeChat = nil
+	}
+	if a.verifyGroup == vm.chat.GroupID && a.verifyTopic == vm.chat.TopicID {
+		a.closeVerify()
 	}
 	if a.poll != nil && a.poll.vm == vm {
 		a.stopPoll()

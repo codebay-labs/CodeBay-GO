@@ -442,3 +442,57 @@ func TestForbiddenIsRecoverableNotUnauthorized(t *testing.T) {
 		t.Fatalf("after 403->200: groups=%v err=%v calls=%d", groups, err, calls)
 	}
 }
+
+func TestTopicsAndMessagesDecodeMetadata(t *testing.T) {
+	c, _ := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/topics":
+			io.WriteString(w, `{"topics":[{"id":"t1","title":"Topic","status":"resolved","is_main":true,"parent_msg_id":7,"done_means":"done when green","verify":{"state":"pass","command":"go test ./...","at":"2026-01-02T03:04:05Z"}}]}`)
+		case "/v1/messages":
+			io.WriteString(w, `{"messages":[{"id":1,"sender":"Dev","sender_handle":"dev","kind":"member","text":"hi","status":"done","created_at":"2026-01-02T03:04:05Z","duration_ms":1500,"tools":[{"name":"run_tests","kind":"shell","status":"done","duration_ms":500}]}],"has_more":false}`)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	})
+	topics, err := c.Topics(context.Background(), "g1")
+	if err != nil {
+		t.Fatalf("Topics() error = %v", err)
+	}
+	if len(topics) != 1 || topics[0].Status != "resolved" || !topics[0].IsMain || topics[0].ParentMsgID != 7 ||
+		topics[0].DoneMeans != "done when green" || topics[0].Verify.State != "pass" ||
+		topics[0].Verify.Command != "go test ./..." || topics[0].Verify.At != "2026-01-02T03:04:05Z" {
+		t.Fatalf("Topics() = %+v", topics)
+	}
+	page, err := c.Messages(context.Background(), "g1", "t1", 0)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	m := page.Messages[0]
+	if m.SenderHandle != "dev" || m.CreatedAt != "2026-01-02T03:04:05Z" || m.DurationMs != 1500 ||
+		len(m.Tools) != 1 || m.Tools[0] != (Tool{Name: "run_tests", Kind: "shell", Status: "done", DurationMs: 500}) {
+		t.Fatalf("message = %+v", m)
+	}
+}
+
+func TestEqualMessagesIncludesMetadata(t *testing.T) {
+	base := Message{ID: 1, Sender: "Dev", Kind: KindMember, Text: "hi", Status: StatusDone,
+		Tools: []Tool{{Name: "run_tests", Kind: "shell", Status: "done", DurationMs: 500}}}
+	if !EqualMessages([]Message{base}, []Message{base}) {
+		t.Fatal("identical messages should be equal")
+	}
+	changed := base
+	changed.SenderHandle = "dev"
+	if EqualMessages([]Message{base}, []Message{changed}) {
+		t.Fatal("sender handle change must trigger a UI update")
+	}
+	changed = base
+	changed.CreatedAt = "2026-01-02T03:04:05Z"
+	if EqualMessages([]Message{base}, []Message{changed}) {
+		t.Fatal("created_at change must trigger a UI update")
+	}
+	changed = base
+	changed.Tools = []Tool{{Name: "run_tests", Kind: "shell", Status: "running", DurationMs: 500}}
+	if EqualMessages([]Message{base}, []Message{changed}) {
+		t.Fatal("tool status change must trigger a UI update")
+	}
+}

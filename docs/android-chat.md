@@ -13,6 +13,10 @@ daemon 仍持有 Store、Hub 与执行状态；手机端不运行 daemon，也�
 - 飞书式单栏界面，底部三栏为消息 / 通讯录 / 我的：
   - 消息：扫码配对、合并展示群聊与私聊会话及群内话题，支持全部/群聊/私聊/话题筛选；
     群聊进入话题列表，可切换/新建话题；私聊直接进入一对一对话；话题行可直达讨论。
+  - 话题验收：话题列表展示机器验收徽章并支持全部/PASS/验收中/FAIL 筛选；对话顶部展示
+    完成标准与验收结论，可打开“验收详情”底部面板查看脱敏后的结论、命令与时间。
+  - 消息详情：展示发送者 `@handle` 与时间；工具调用摘要可折叠/展开查看工具名、类型、
+    状态与耗时；消息锚定的话题显示“关联话题”入口，可直接进入对应话题。
   - 通讯录：列出群组（点击进入群聊）与成员（点击发起或打开私聊）；同一成员已有私聊时
     复用已有会话，不重复创建。
   - 我的：连接状态、会话说明、群聊/私聊/成员计数、刷新通讯录与断开连接。
@@ -29,7 +33,7 @@ daemon 仍持有 Store、Hub 与执行状态；手机端不运行 daemon，也�
 | `cmd/android/main.go` | Android 入口：创建隐藏窗口视图并注册前后台事件 |
 | `cmd/android/app.go` | 扫码配对、会话、轮询生命周期、发送与翻页状态机（单 UI 线程） |
 | `cmd/android/scan_camera.go` | 相机权限与 MyGo `plugins/camera` 预览会话封装 |
-| `cmd/android/view.go` | 飞书式单栏界面：底部消息/通讯录/我的、扫码入口/扫码页、首页筛选列表、群聊话题、新建话题、群聊/私聊对话与消息气泡 |
+| `cmd/android/view.go` | 飞书式单栏界面：底部消息/通讯录/我的、扫码入口/扫码页、首页筛选列表、群聊话题（验收筛选）、新建话题、群聊/私聊对话（验收条、验收详情面板、工具摘要、关联话题）与消息气泡 |
 | `cmd/android/mygo.json` | 独立 MyGo 应用配置（包名 `com.codebay.chat`，ABI `arm64`） |
 | `cmd/android/android.mod` / `android.sum` | 独立的 Go 模块文件，固定 MyGo `v1.0.0-beta.17` |
 | `internal/mobilechat` | 纯逻辑包：端点校验、配对二维码解析与兑换、HTTP 客户端、聊天状态合并、轮询退避 |
@@ -110,10 +114,18 @@ daemon 仍持有 Store、Hub 与执行状态；手机端不运行 daemon，也�
 - 单栏路由栈（`ui.Router` + `SystemStack`）：扫码页 → 消息/通讯录/我的 → 话题 → 对话，
   或通讯录 → 私聊对话；系统返回键/手势逐层返回。在非系统栈环境（如桌面测试）下显示自绘
   返回按钮。
-- 对话页：顶部状态条（离线/重试、暂停刷新、令牌失效、刷新中），消息气泡区带圆角头像与
-  气泡（`user` 靠右、`member` 靠左、`system` 居中），流式状态徽标
-  （`running` 显示“回复中…/Replying…”，`failed`、`canceled` 各有提示）。群聊/私聊复用同一
-  对话页，标题分别显示“群名 · 话题”或“成员名 · 私聊”。
+- 话题列表：标题行显示机器验收徽章（PASS/FAIL/验收中，无结论时不显示），下方按
+      全部/PASS/验收中/FAIL 显示计数并支持筛选；筛选无结果时给出空态与“查看全部”，会话切换、
+      断开或重新配对会重置筛选与面板状态。验收徽章与计数来自桥接白名单摘要，不包含原始日志。
+- 对话页：顶部状态条（离线/重试、暂停刷新、令牌失效、刷新中），话题有完成标准/验收
+  信息时显示验收条（完成标准去重前缀、验收徽章与“验收详情”按钮）；验收详情面板只展示
+  脱敏结论、完成标准、机器验收命令与时间，底部固定“返回话题讨论”“关闭”按钮，
+  面板内滚动绑定持久化 `ScrollState`。消息气泡区带圆角头像与
+  气泡（`user` 靠右、`member` 靠左、`system` 居中），非用户消息显示 `@handle` 与本地时间；
+  工具调用显示“已调用 N 项工具 · 耗时”折叠按钮，展开后只列出工具名、类型、状态与耗时，
+  不展示命令、输出、调用 ID 或日志；消息锚定的话题显示“关联话题：<标题>”按钮可直接跳转。
+  流式状态徽标（`running` 显示“回复中…/Replying…”，`failed`、`canceled` 各有提示）。
+  群聊/私聊复用同一对话页，标题分别显示“群名 · 话题”或“成员名 · 私聊”。
 - 输入区：群聊显示成员快捷 `@handle` 按钮，点击在草稿末尾追加 `@handle `，多行输入框
   高亮已输入的 `@handle`；私聊不显示成员快捷按钮，但发送流程与防重复提交一致；发送按钮在
   请求进行中禁用并显示“发送中…/Sending…”。
@@ -236,7 +248,7 @@ GOTOOLCHAIN=auto GOFLAGS=-modfile=$PWD/cmd/android/android.mod \
 
 GOTOOLCHAIN=auto GOFLAGS=-modfile=$PWD/cmd/android/android.mod \
   go test ./cmd/android \
-  -run 'TestPairing|TestCamera|TestSuspendCancels|TestChatFlow|TestOlderPaging|TestSendFailure|TestSessionUnauthorized|TestOfflineReconnect|TestSuspendResume|TestSwitchTopics|TestNewTopicFlow|TestDisconnect|TestEnglish|TestMention|TestFetchLatest|TestResumeCatchUp|TestForbidden|TestHomeAggregates|TestContactsOpens|TestOpenDM|TestMeTab|TestHomeRefresh|TestDMHelper' \
+  -run 'TestPairing|TestCamera|TestSuspendCancels|TestChatFlow|TestOlderPaging|TestSendFailure|TestSessionUnauthorized|TestOfflineReconnect|TestSuspendResume|TestSwitchTopics|TestNewTopicFlow|TestDisconnect|TestEnglish|TestMention|TestFetchLatest|TestResumeCatchUp|TestForbidden|TestHomeAggregates|TestContactsOpens|TestOpenDM|TestMeTab|TestHomeRefresh|TestDMHelper|TestTopicsFilterVerifySheetToolsAndThreads' \
   -count=3
 ```
 
@@ -255,7 +267,9 @@ GOTOOLCHAIN=auto GOFLAGS=-modfile=$PWD/cmd/android/android.mod \
   断档补齐与非连续 ID、失败重试、取消）、跨话题防串话、新建话题、断开清除令牌、
   英文语言与深色主题、@高亮范围；本次新增 `feishu_test.go` 覆盖首页聚合与四类筛选、
   通讯录打开私聊并发送（复用已有 DM 不再 POST）、在途重复点击只写一次、私聊入口失败
-  脱敏且不自动重试、我的页统计与断开、断开时丢弃在途 OpenDM 响应、目录刷新失败保留会话。
+  脱敏且不自动重试、我的页统计与断开、断开时丢弃在途 OpenDM 响应、目录刷新失败保留会话；
+  `TestTopicsFilterVerifySheetToolsAndThreads` 覆盖话题验收筛选、完成标准去重、`@handle`/时间、
+  工具摘要折叠展开、验收详情面板与关联话题跳转。
 
 ## 安装与使用
 
@@ -278,7 +292,14 @@ GOTOOLCHAIN=auto GOFLAGS=-modfile=$PWD/cmd/android/android.mod \
 - 上一轮群聊版本已验证（本地定向测试，假服务/假设备）：`internal/mobilechat` 与
   `cmd/android` 原用例连续三轮全部通过；`gofmt` 无差异；Android 独立模块与根模块
   `go build` / `go vet` 通过；`make build` 通过。
-- 本次群聊+话题+私聊改造已通过（本地定向，单轮）：`go test ./cmd/android -count=1`
+- 话题验收、工具摘要与关联话题改造已通过（本地定向）：`internal/chatbridge` 新增
+  `TestSanitizeTopicAndMessageWhitelist` 并更新话题/消息白名单用例；`internal/mobilechat`
+  新增 `TestTopicsAndMessagesDecodeMetadata` 与 `TestEqualMessagesIncludesMetadata`；
+  `cmd/android` 新增 `TestTopicsFilterVerifySheetToolsAndThreads`；三者对应定向用例均
+  `-count=3` 通过，根模块 `go build ./...` / `go vet ./...` / `make build` 通过，
+  `gofmt -l` 无输出；APK 用 NDK r28c + JDK 17 + MyGo beta.17 重新构建成功并核对权限/签名
+  （见下）。
+- 上一轮群聊+话题+私聊改造已通过（本地定向，单轮）：`go test ./cmd/android -count=1`
   （原有 29 项 + 新增 7 项）、`go test ./internal/mobilechat -count=1`（含新增 6 项 DM/联系人
   用例）、`go test ./internal/chatbridge -count=1`；`gofmt` 无差异；APK 用 NDK r28c + JDK 17
   + MyGo beta.17 重新构建成功（见下）。
@@ -289,7 +310,7 @@ GOTOOLCHAIN=auto GOFLAGS=-modfile=$PWD/cmd/android/android.mod \
   `internal/settings` 覆盖 `pairing.port` 默认 8787、写入与类型校验；上述用例均以
   `-count=3` 通过，`go build` / `go vet` / `make build` 通过。
 - 已构建并核验 APK（本地 NDK r28c + JDK 17 + MyGo beta.17）：
-  - 文件：`cmd/android/dist/android/codebay-chat-0.1.0.apk`（约 16.6 MB，未提交）
+  - 文件：`cmd/android/dist/android/codebay-chat-0.1.0.apk`（约 16.8 MB，未提交）
   - 包名 `com.codebay.chat`，版本 0.1.0（versionCode 1），minSdk 26
   - ABI：`arm64-v8a`（`libmygoapp.so`、AndroidX 相机 JNI 库）
   - 权限：见上方“Android 权限说明”

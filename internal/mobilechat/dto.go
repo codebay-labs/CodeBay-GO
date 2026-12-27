@@ -92,19 +92,43 @@ type OpenDMRequest struct {
 	Handle string `json:"handle"`
 }
 
+// Verify is the sanitized machine-verify conclusion of a topic.
+type Verify struct {
+	State   string `json:"state,omitempty"`
+	Command string `json:"command,omitempty"`
+	At      string `json:"at,omitempty"`
+}
+
 // Topic is one topic inside a group.
 type Topic struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Status      string `json:"status,omitempty"`
+	IsMain      bool   `json:"is_main,omitempty"`
+	ParentMsgID int64  `json:"parent_msg_id,omitempty"`
+	DoneMeans   string `json:"done_means,omitempty"`
+	Verify      Verify `json:"verify"`
+}
+
+// Tool is one whitelisted tool-call summary attached to a message.
+type Tool struct {
+	Name       string `json:"name"`
+	Kind       string `json:"kind,omitempty"`
+	Status     string `json:"status,omitempty"`
+	DurationMs int64  `json:"duration_ms,omitempty"`
 }
 
 // Message is one chat message.
 type Message struct {
-	ID     int64  `json:"id"`
-	Sender string `json:"sender"`
-	Kind   string `json:"kind"`
-	Text   string `json:"text"`
-	Status string `json:"status"`
+	ID           int64  `json:"id"`
+	Sender       string `json:"sender"`
+	SenderHandle string `json:"sender_handle,omitempty"`
+	Kind         string `json:"kind"`
+	Text         string `json:"text"`
+	Status       string `json:"status"`
+	CreatedAt    string `json:"created_at,omitempty"`
+	DurationMs   int64  `json:"duration_ms,omitempty"`
+	Tools        []Tool `json:"tools,omitempty"`
 }
 
 // GroupsResponse is the body of GET /v1/groups.

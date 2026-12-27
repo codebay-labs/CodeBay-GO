@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	s "github.com/egoist/mygo/style"
@@ -314,6 +315,42 @@ func (a *app) scanView(r *ui.Route) {
 
 // --- home (消息) -----------------------------------------------------------
 
+// verifyPill renders the machine-verify badge: PASS, FAIL, 验收中 or 待验收.
+func (a *app) verifyPill(state string) ui.Element {
+	label := t(a.zh, "待验收", "Pending")
+	style := s.Of(s.FontSize(11), s.FontWeight(s.Medium), s.Padding(2, 7), s.Radius(8),
+		s.Background(s.Palette.Background), s.TextColor(s.Palette.TextMuted))
+	switch state {
+	case "pass":
+		label = "PASS"
+		style = s.Of(style,
+			s.Background(s.LightDark(s.RGBA(232, 247, 239, 1), s.RGBA(27, 68, 48, 1))),
+			s.TextColor(s.Palette.Success))
+	case "fail":
+		label = "FAIL"
+		style = s.Of(style,
+			s.Background(s.LightDark(s.RGBA(254, 236, 236, 1), s.RGBA(76, 34, 34, 1))),
+			s.TextColor(s.Palette.Danger))
+	case "running":
+		label = t(a.zh, "验收中", "Verifying")
+		style = s.Of(style, vAccent)
+	}
+	return ui.Text(label).Style(style)
+}
+
+// topicFilterChip renders one verify-state filter with its count.
+func (a *app) topicFilterChip(value, label string, count int) ui.Element {
+	return ui.Box().Style(func() s.Attr {
+		st := s.Of(vChip, s.Padding(4, 10), s.FontSize(12))
+		if a.topicFilter.Get() == value {
+			return s.Of(st, vAccent)
+		}
+		return s.Of(st, vPlain, s.BorderWidth(1), s.BorderColor(s.Palette.Border))
+	}()).OnClick(func() { a.setTopicFilter(value) }).Children(func() {
+		ui.Text(fmt.Sprintf("%s %d", label, count))
+	})
+}
+
 func (a *app) filterChip(value, label string) ui.Element {
 	active := func() bool { return a.homeFilter.Peek() == value }
 	return ui.Box().Style(func() s.Attr {
@@ -393,8 +430,13 @@ func (a *app) homeRowView(row homeRow) {
 	accent := row.Kind == "dm" || row.Kind == "topic"
 	leading := func() { avatarBox(row.Title, 40, accent) }
 	trailing := func() {
-		ui.Text(row.Tag).Style(s.Of(s.FontSize(11), s.Padding(2, 7), s.Radius(8),
-			s.Background(s.Palette.Background), s.TextColor(s.Palette.TextMuted)))
+		ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4)).Children(func() {
+			if row.Kind == "topic" {
+				a.verifyPill(row.VerifyState)
+			}
+			ui.Text(row.Tag).Style(s.Of(s.FontSize(11), s.Padding(2, 7), s.Radius(8),
+				s.Background(s.Palette.Background), s.TextColor(s.Palette.TextMuted)))
+		})
 	}
 	o := mobile.RowOptions{
 		Title:      row.Title,
@@ -586,6 +628,13 @@ func (a *app) topicsView(groupID, title string) {
 					}).Style(s.Of(s.Padding(4, 12), s.Radius(14), s.Background(s.Palette.Surface), s.FontWeight(s.Bold)))
 				})
 				ui.PrimaryButton(t(a.zh, "新建话题", "New topic")).Style(s.AlignSelf(s.Start)).OnClick(func() { a.openNewTopic(groupID) })
+				ui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Overflow(s.ScrollX)).Children(func() {
+					all, pass, running, fail := topicCounts(a.topics.Get())
+					a.topicFilterChip("all", t(a.zh, "全部", "All"), all)
+					a.topicFilterChip("pass", "PASS", pass)
+					a.topicFilterChip("running", t(a.zh, "验收中", "Verifying"), running)
+					a.topicFilterChip("fail", "FAIL", fail)
+				})
 				ui.Show(func() bool { return a.topicsLoading.Get() && len(a.topics.Get()) == 0 }, func() {
 					ui.Text(t(a.zh, "加载中…", "Loading…")).Style(vMuted)
 				})
@@ -595,17 +644,27 @@ func (a *app) topicsView(groupID, title string) {
 						ui.Button(t(a.zh, "重试", "Retry")).OnClick(func() { a.loadTopics(groupID) })
 					})
 				})
-				ui.Show(func() bool { return len(a.topics.Get()) > 0 }, func() {
+				ui.Show(func() bool { return len(a.topicsFiltered.Get()) > 0 }, func() {
 					ui.Column().Style(vCard).Children(func() {
-						ui.For(a.topics, func(tp mobilechat.Topic) string { return tp.ID }, func(tp mobilechat.Topic) {
+						ui.For(a.topicsFiltered, func(tp mobilechat.Topic) string { return tp.ID }, func(tp mobilechat.Topic) {
+							state := topicVerifyState(tp)
 							vRow(mobile.RowOptions{
 								Title:      tp.Title,
 								Subtitle:   t(a.zh, "群内话题 · 点击进入讨论", "Topic · open discussion"),
 								Leading:    func() { avatarBox("#", 36, false) },
+								Trailing:   func() { a.verifyPill(state) },
 								Disclosure: true,
 							}, func() { a.openTopic(groupID, tp.ID) })
 							ui.Divider()
 						})
+					})
+				})
+				ui.Show(func() bool {
+					return len(a.topics.Get()) > 0 && len(a.topicsFiltered.Get()) == 0
+				}, func() {
+					ui.Column().Style(s.Gap(8)).Children(func() {
+						ui.Text(t(a.zh, "没有符合筛选条件的话题。", "No topics match this filter.")).Style(vMuted)
+						ui.Button(t(a.zh, "查看全部", "Show all")).Style(s.AlignSelf(s.Start)).OnClick(func() { a.setTopicFilter("all") })
 					})
 				})
 				ui.Show(func() bool {
@@ -668,6 +727,7 @@ func (a *app) chatView(r *ui.Route, groupID, topicID string) {
 
 	ui.Column().Style(vFill).Children(func() {
 		a.chatBanner()
+		a.topicMetaBar(groupID, topicID)
 		ui.ScrollView().Style(s.Grow(1)).TrackScroll(vm.scroll).Children(func() {
 			ui.Column().Style(s.Padding(12), s.Gap(12)).Children(func() {
 				ui.Show(func() bool { return vm.loaded.Get() && len(vm.msgs.Get()) > 0 }, func() {
@@ -698,11 +758,103 @@ func (a *app) chatView(r *ui.Route, groupID, topicID string) {
 					ui.Text(t(a.zh, "还没有消息，发一条开始对话。", "No messages yet. Send one to start.")).Style(s.Of(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.AlignSelf(s.Center), s.Padding(24, 12)))
 				})
 				ui.For(vm.msgs, func(m mobilechat.Message) int64 { return m.ID }, func(m mobilechat.Message) {
-					a.messageRow(m)
+					a.messageRow(groupID, topicID, m)
 				})
 			})
 		})
 		a.composer(groupID, vm)
+		mobile.Sheet(a.verifyOpen, mobile.SheetOptions{Detents: []float32{0.92}, Label: t(a.zh, "验收详情", "Verify details")}, a.verifySheet)
+	})
+}
+
+// topicMetaBar shows the completion criteria and machine-verify conclusion
+// above the conversation. It is hidden for topics without any verify metadata.
+func (a *app) topicMetaBar(groupID, topicID string) {
+	tp, ok := a.manager.Topic(groupID, topicID)
+	if !ok || !topicHasMeta(tp) {
+		return
+	}
+	goal := doneMeansText(tp.DoneMeans)
+	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(8, 12), s.Gap(8), s.Align(s.Center),
+		s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
+		text := t(a.zh, "完成标准：", "Done means: ")
+		if goal == "" {
+			text = t(a.zh, "验收状态", "Verification")
+		} else {
+			text += goal
+		}
+		ui.Text(text).Style(s.Grow(1), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+		a.verifyPill(topicVerifyState(tp))
+		ui.Button(t(a.zh, "验收详情", "Verify details")).
+			Style(s.Padding(2, 8), s.FontSize(12), s.Radius(8)).
+			OnClick(func() { a.openVerify(groupID, topicID) })
+	})
+}
+
+// verifySheet is the sanitized verify-details panel. It shows only the
+// conclusion, the configured/sanitized command and timestamp; raw logs,
+// outputs, remote hosts and workdirs are never part of the /v1 contract.
+func (a *app) verifySheet() {
+	tp, ok := a.manager.Topic(a.verifyGroup, a.verifyTopic)
+	if !ok {
+		tp = mobilechat.Topic{ID: a.verifyTopic}
+	}
+	groupName := a.verifyGroup
+	if g, ok := a.manager.Group(a.verifyGroup); ok && g.Name != "" {
+		groupName = g.Name
+	}
+	state := topicVerifyState(tp)
+	headline := t(a.zh, "待验收 · 尚未运行", "Pending · not run yet")
+	switch state {
+	case "pass":
+		headline = t(a.zh, "PASS · 验收通过", "PASS · Verified")
+	case "fail":
+		headline = t(a.zh, "FAIL · 验收未通过", "FAIL · Not verified")
+	case "running":
+		headline = t(a.zh, "验收中 · 正在验收", "Verifying · in progress")
+	}
+	goal := doneMeansText(tp.DoneMeans)
+	ui.Column().Style(s.Grow(1), s.Padding(16), s.Gap(12)).Children(func() {
+		ui.ScrollView().Style(s.Grow(1)).TrackScroll(a.scroll("verify-sheet")).Children(func() {
+			ui.Column().Style(s.Gap(12)).Children(func() {
+				ui.Column().Style(s.Gap(4)).Children(func() {
+					ui.Text(t(a.zh, "验收详情", "Verify details")).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted))
+					ui.Text(headline).Style(s.FontSize(19), s.FontWeight(s.Bold))
+					ui.Text(tp.Title + " · " + groupName).Style(vMuted)
+				})
+				ui.Column().Style(vCard).Children(func() {
+					ui.Text(t(a.zh, "完成标准", "Done means")).Style(vMuted)
+					if goal != "" {
+						ui.Text(goal).Style(s.FontSize(14))
+					} else {
+						ui.Text(t(a.zh, "未设置完成标准。", "No completion criteria set.")).Style(vMuted)
+					}
+				})
+				ui.Column().Style(vCard).Children(func() {
+					ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
+						ui.Text(t(a.zh, "机器验收", "Machine verify")).Style(s.Grow(1), s.FontSize(14), s.FontWeight(s.Medium))
+						a.verifyPill(state)
+					})
+					command := strings.TrimSpace(tp.Verify.Command)
+					if command != "" {
+						ui.Text(command).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+					} else {
+						ui.Text(t(a.zh, "尚未配置机器验收命令。", "No machine verify command configured.")).Style(vMuted)
+					}
+					if tp.Verify.At != "" {
+						if ts := formatMsgTime(tp.Verify.At); ts != "" {
+							ui.Text(t(a.zh, "最近验收：", "Last verified: ") + ts).Style(vMuted)
+						}
+					}
+				})
+				ui.Text(t(a.zh,
+					"仅展示脱敏后的验收结论与命令，不包含原始日志与输出。",
+					"Only the sanitized verdict and command are shown; raw logs and output are never included.")).
+					Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			})
+		})
+		ui.Button(t(a.zh, "返回话题讨论", "Back to discussion")).OnClick(a.closeVerify)
+		ui.Button(t(a.zh, "关闭", "Close")).OnClick(a.closeVerify)
 	})
 }
 
@@ -760,7 +912,7 @@ func (a *app) unauthorizedBanner() {
 	})
 }
 
-func (a *app) messageRow(m mobilechat.Message) {
+func (a *app) messageRow(groupID, topicID string, m mobilechat.Message) {
 	if m.Kind == mobilechat.KindSystem {
 		ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(2, 12)).Children(func() {
 			ui.Text(m.Text).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
@@ -792,19 +944,117 @@ func (a *app) messageRow(m mobilechat.Message) {
 	if user {
 		row = ui.Row().Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Justify(s.End))
 	}
+	meta := messageMeta(m)
 	row.Children(func() {
 		if !user {
 			avatarBox(sender, 32, false)
 		}
 		ui.Column().Style(s.MaxWidth(s.Percent(84)), s.Gap(3)).Children(func() {
 			if !user {
-				ui.Text(sender).Style(nameStyle)
+				ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Text(sender).Style(nameStyle)
+					if meta != "" {
+						ui.Text(meta).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+					}
+				})
 			}
 			ui.Column().Style(bubble).Children(func() {
 				ui.Text(m.Text).Style(textColor)
 				ui.Row().Style(s.Direction(s.Horizontal), s.Gap(6), s.Align(s.Center)).Children(func() {
 					a.statusBadge(m, user)
 				})
+			})
+			a.toolsBlock(m)
+			if tp, ok := a.anchoredTopic(groupID, topicID, m.ID); ok {
+				ui.Button(t(a.zh, "关联话题：", "Thread: ")+tp.Title).
+					Style(s.AlignSelf(s.Start), s.Padding(3, 8), s.FontSize(12), s.Radius(8),
+						s.Background(s.Palette.Background), s.TextColor(s.Palette.Accent)).
+					OnClick(func() { a.openTopic(groupID, tp.ID) })
+			}
+		})
+	})
+}
+
+// messageMeta formats the sender handle and message time as a compact label.
+func messageMeta(m mobilechat.Message) string {
+	parts := make([]string, 0, 2)
+	if h := strings.TrimSpace(m.SenderHandle); h != "" {
+		parts = append(parts, "@"+h)
+	}
+	if ts := formatMsgTime(m.CreatedAt); ts != "" {
+		parts = append(parts, ts)
+	}
+	return strings.Join(parts, " · ")
+}
+
+// formatMsgTime formats an RFC3339 timestamp in local time as HH:MM, or
+// returns "" when the value is absent or malformed.
+func formatMsgTime(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	tm, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return ""
+	}
+	return tm.Local().Format("15:04")
+}
+
+// formatDuration renders a millisecond duration compactly.
+func formatDuration(ms int64) string {
+	if ms <= 0 {
+		return ""
+	}
+	if ms < 1000 {
+		return fmt.Sprintf("%dms", ms)
+	}
+	return fmt.Sprintf("%.1fs", float64(ms)/1000)
+}
+
+// toolsBlock renders a collapsible tool-call summary under a message bubble.
+func (a *app) toolsBlock(m mobilechat.Message) {
+	if len(m.Tools) == 0 {
+		return
+	}
+	total := m.DurationMs
+	if total <= 0 {
+		for _, tl := range m.Tools {
+			total += tl.DurationMs
+		}
+	}
+	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		ui.Button(func() string {
+			arrow := "▸"
+			if a.toolsExpanded(m.ID) {
+				arrow = "▾"
+			}
+			label := fmt.Sprintf("%s %s", arrow, t(a.zh,
+				fmt.Sprintf("已调用 %d 项工具", len(m.Tools)),
+				fmt.Sprintf("%d tool calls", len(m.Tools))))
+			if d := formatDuration(total); d != "" {
+				label += " · " + d
+			}
+			return label
+		}).Style(s.AlignSelf(s.Start), s.Padding(3, 8), s.FontSize(12), s.Radius(8),
+			s.Background(s.Palette.Background), s.TextColor(s.Palette.TextMuted)).
+			OnClick(func() { a.toggleTools(m.ID) })
+		ui.Show(func() bool { return a.toolsExpanded(m.ID) }, func() {
+			ui.Column().Style(s.Padding(8, 10), s.Radius(10), s.Gap(4),
+				s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
+				for _, tl := range m.Tools {
+					parts := []string{tl.Name}
+					if tl.Kind != "" {
+						parts = append(parts, tl.Kind)
+					}
+					if tl.Status != "" {
+						parts = append(parts, tl.Status)
+					}
+					if d := formatDuration(tl.DurationMs); d != "" {
+						parts = append(parts, d)
+					}
+					ui.Text("· "+strings.Join(parts, " · ")).
+						Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+				}
 			})
 		})
 	})

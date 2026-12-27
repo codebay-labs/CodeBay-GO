@@ -500,6 +500,7 @@ func (a *App) toggleDaemonPopover() {
 		a.quota.open = false
 		a.quota.editing = false
 	}
+	a.closePairingPopover()
 	st.open = true
 	st.details = false
 	st.confirmRestart = false

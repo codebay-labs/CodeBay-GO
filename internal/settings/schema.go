@@ -69,7 +69,9 @@ var known = map[string]*field{
 	"completion":                             {kind: kindObject, fields: completionFields, def: groupDefaults(completionFields)},
 	// Remote SSH: how long one bootstrap may take, and what ssh does with a
 	// host key it has never seen.
-	"remote":                {kind: kindObject, fields: remoteFields, def: groupDefaults(remoteFields)},
+	"remote": {kind: kindObject, fields: remoteFields, def: groupDefaults(remoteFields)},
+	// Local phone pairing: only the non-sensitive listening port is stored.
+	"pairing":               {kind: kindObject, fields: pairingFields, def: groupDefaults(pairingFields)},
 	"externalEditorCommand": {kind: kindString},
 	"agentSetupOffered":     {kind: kindBool, def: false},
 	"sidePanelWidth":        {kind: kindNumber, def: 300.0},
@@ -89,6 +91,10 @@ var remoteFields = map[string]*field{
 	// changed key; yes trusts anything; ask hands the decision to ssh, which a
 	// windowed app has no terminal for.
 	"hostKeyPolicy": {kind: kindString, def: "accept-new"},
+}
+
+var pairingFields = map[string]*field{
+	"port": {kind: kindInteger, def: 8787},
 }
 
 var terminalFields = map[string]*field{

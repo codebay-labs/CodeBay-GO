@@ -491,6 +491,8 @@ type App struct {
 	quota *quotaUIState
 	// Daemon management popover workstream.
 	daemonUI *daemonUIState
+	// Phone pairing popover workstream (local daemon QR pairing).
+	pairingUI *pairingUIState
 
 	// Platform workstream.
 	platformReady bool
@@ -2005,6 +2007,10 @@ func (a *App) workspaceView(dark bool) {
 		a.jumpToPendingApproval(-1)
 	})
 	ui.Shortcut(0, ui.KeyEscape, func() {
+		if st := a.pairingUI; st != nil && st.open {
+			a.closePairingPopover()
+			return
+		}
 		if a.daemonUI != nil && a.daemonUI.open {
 			a.daemonUI.open = false
 			a.daemonUI.confirmRestart = false
@@ -2128,6 +2134,7 @@ func (a *App) workspaceView(dark bool) {
 	a.paletteOverlay()
 	a.daemonPopover()
 	a.quotaPopover()
+	a.pairingPopover()
 	a.bgTasksOverlay()
 	a.imagePreviewDialog()
 	a.filePickDialog()

@@ -1,0 +1,229 @@
+# 手机扫码配对与 ChatBridge（daemon 内置）
+
+手机扫码配对已经并入 CodeBay Go 主 App 与本机后台 daemon。`internal/chatbridge` 作为 daemon 内部库运行，在本机回环 Unix socket 上调用 CodeBay Go daemon 的 `channels.*` RPC，只把**已有群聊**的阅读与发言能力转换成固定 `/v1` JSON 接口，供 Android 客户端经 Tailscale 使用。仓库不再构建或分发独立的 `chatbridge` 可执行程序，也不提供独立配对窗口、静态令牌或手动输入地址、令牌的入口。
+
+## 使用方式（主 App）
+
+- 在左侧栏点击手机配对图标，打开与“后台服务”同款的侧栏浮动面板。
+- 面板按设置中的监听端口（默认 `8787`，范围 `1–65535`）通过本地 IPC 调用 `chat.pair.start`。daemon 自动读取本机 `tailscale status --json`，校验并取得运行节点的 Tailscale IPv4，启动 HTTP listener 并生成一次性二维码；无需输入地址、端口或令牌。
+- 面板只在内存中展示 daemon 返回的二维码载荷、剩余有效期、服务状态、过期/已配对状态和已配对设备数。刷新调用 `chat.pair.refresh`，立即废止旧码并生成新码。
+- 关闭面板（包括点击外部、按 Esc、切换浮层或退出 App）立即调用 `chat.pair.stop`，撤销尚未使用的二维码并关闭 HTTP listener。
+- daemon 退出时同样关闭 listener，并清空进程内的配对码与会话令牌。
+- 仅本机 App 管理的本机 daemon 可以提供配对服务。远端 SSH daemon、stdio daemon 和独立 `codebayd` 不启动 Tailscale HTTP listener；对这些 daemon 调用控制 RPC 会返回错误或空快照。
+- 即使本机 daemon 启用了可选的本地回环 TCP（`CODEBAY_RPC_ADDR`）或 WebSocket（`CODEBAY_WS_ADDR`）监听，它们也不能调用四个配对 RPC 或读取二维码载荷；即使已通过普通 IPC 认证，服务端也会在分派前拒绝。其他 RPC 与 Unix 本地 IPC 不受影响。
+- 扫码后手机进入原有群列表流程；同一会话内断线自动重连继续使用会话令牌，退出连接或 daemon 重启后需要重新扫码。
+
+## 安全边界
+
+### 网络
+
+- 监听地址必须是本机 Tailscale IPv4 字面量与端口的组合，位于 `100.64.0.0/10` 内，例如 `100.100.1.2:8787`。daemon 拒绝 `0.0.0.0`、`::`、`127.0.0.1`、`localhost`、IPv6、非 Tailscale 地址和缺少端口的写法。
+- 启动监听前会读取本机 `tailscale status --json`，确认 Tailscale 处于 `Running` 且目标地址确实是本机 Tailscale 节点的 IPv4 地址；CLI 缺失、未运行、状态超时、输出异常或地址不符时启动失败，**不会降级为仅检查网段或监听通配地址**。
+- 每个请求的远端来源必须同时在 `100.64.0.0/10` 内，并且能在同一份本机 Tailscale 状态中匹配为本机 Tailscale IPv4 或在线（`Online=true`）的对端节点 IPv4；同网段的非 Tailscale 地址、离线对端、查不到的对端一律返回 `403`，且不会访问桌面 IPC。不信任 `X-Forwarded-For` 等转发头，也不接受代理降级。
+- Tailscale 状态读取默认超时 3 秒；读取失败或超时返回 `503`，不继续处理请求。错误响应和日志不包含 Tailscale 节点名、主机名、账号或完整状态内容。
+- 拒绝代理形式的绝对请求 URI，所有响应都不做重定向。
+- 手机端直接连接 `http://<桌面 Tailscale IPv4>:<端口>`，禁用系统/环境代理并禁用 HTTP 重定向；daemon 不终止 TLS，依赖 Tailscale 隧道的加密与身份隔离。
+
+### 鉴权与令牌
+
+- 所有 `/v1/*` 请求都必须携带 `Authorization: Bearer <credential>`（恰好一个请求头）；错误响应不会回显凭据、二维码内容、上游错误文本或节点身份；daemon 日志不记录配对载荷、配对码或会话令牌。
+- **配对码**：32 字节 `crypto/rand` 随机数经 `base64.RawURLEncoding` 无填充编码的 43 字符，只用于 `POST /v1/pair`，有效期 120 秒，一次核销即失效。配对码不能访问任何群聊路由。
+- **会话令牌**：配对成功后签发的 32 字节随机数小写十六进制文本（64 字符），仅保存在 daemon 和手机进程内存中，daemon 重启即全部失效；默认最多保留 8 个已配对设备，超过上限时淘汰最早签发的会话；会话令牌不能用于 `/v1/pair` 换取新码。
+- 主 App 不提供静态令牌配置或管理命令；内部库保留的静态令牌认证路径不通过 App 暴露，且静态令牌和会话令牌都不能兑换配对码。
+- 配对码、二维码原文和二维码图片禁止进入 URL、日志、剪贴板、普通文件、仓库或交付回报；禁止在线生成二维码。daemon 只通过本地 IPC 把当前有效二维码载荷返回给主 App 内存展示，手机端令牌和配对码只保存在进程内存中，不落盘。
+
+### 扫码配对契约（A2）
+
+- 手机端扫描的二维码内容是 UTF-8 纯 JSON（最长 512 字节），格式固定为：
+
+```json
+{"type":"codebay.chat.pair","v":1,"endpoint":"100.64.0.1:8787","code":"<43 字符一次性码>"}
+```
+
+- `endpoint` 必须是 `100.64.0.0/10` 内的 Tailscale IPv4 与端口；`type`、`v`、字段、长度和 `code` 编码均严格校验。手机端扫描后只向该地址 `POST /v1/pair`，不自动重试写入；失败时由桌面端刷新二维码后重新扫码。
+- 配对成功后，手机进入原有群列表会话；同一会话内断线自动重连继续使用该会话令牌；退出连接或 daemon 重启后需要重新扫码。
+
+### 平台支持边界
+
+- 首版在 macOS 上开发与构建（`darwin-arm64`），真实 Tailscale 网络仍需集成验收。
+- Linux 复用相同 Unix 逻辑，但首版未做实机验证；需要按本说明重新核验 Tailscale CLI、Unix socket 和权限行为。
+- 首版**不支持**将 Windows 作为配对服务端，不应在 Windows 上启用。
+- 本机必须安装可用的 Tailscale CLI（从 `PATH` 查找 `tailscale`），且 `tailscale status --json` 能正常返回运行中节点；daemon 不会自动启动 Tailscale，也不提供关闭节点/对端核验的选项。
+
+### 本地 IPC
+
+- daemon 与主 App 使用同一份数据目录下的 `daemon.sock`；配对服务不额外监听 Web 端口。
+- 群聊桥接只调用以下白名单 RPC，并只发送白名单参数：
+  - `channels.list`：无参数
+  - `channels.get`：`{"id":"<group_id>"}`
+  - `channels.topic.create`：`{"channel_id":"<group_id>","title":"<title>"}`
+  - `channels.messages.page`：`{"topic_id":"<topic_id>","anchor":<before-1 或 int64 最大值>,"forward":false,"limit":50}`
+  - `channels.send`：`{"channel_id":"<group_id>","topic_id":"<topic_id>","text":"<text>"}`
+- 写入只调用一次，不自动重试；失败时由手机端保留草稿并提示用户。
+
+### 数据过滤
+
+桥接端独立解码桌面 RPC 结果，只保留固定 DTO 字段，不透传 `work_dir`、`session_id`、`model`、`persona`、`policies`、`context`、`tools`、`images`、`error` 等任何内部或敏感字段。
+
+| 桌面字段 | `/v1` 输出 |
+|---|---|
+| `sender_type` | `kind`：`user`、`member` 保持；`external` 及其他值映射为 `system` |
+| `status` | `streaming`→`running`；`error`→`failed`；`cancelled`→`canceled`；`done`/空/未知→`done` |
+| `sender_name` / `sender_handle` | `sender`：取非空 `sender_name`，否则退回 `sender_handle` |
+
+当前状态映射用于手机端展示：`running` 可在前台轮询时更新为最终状态，`failed`/`canceled` 为终态。
+
+## daemon 配对 RPC
+
+最小控制接口注册在本机 daemon 的本地 IPC 上，供主 App 面板调用：
+
+| 方法 | 参数 | 行为 |
+|---|---|---|
+| `chat.pair.start` | `{"port":8787}`（可省略，默认 8787；显式端口必须是 1–65535 整数） | 启动或确认当前配对服务，返回快照。同一端口运行中幂等；同端口已过期/已配对会生成新码；切换端口会停止旧服务并用新端口重启（旧会话令牌失效）；Tailscale 校验或监听失败不留下活动状态与旧码。 |
+| `chat.pair.snapshot` | `{}` | 返回当前快照；未启动或非本机 daemon 返回空快照；不产生错误。 |
+| `chat.pair.refresh` | `{}` | 仅在服务运行中可用，废止旧码并生成新码，返回活动快照。 |
+| `chat.pair.stop` | `{}` | 撤销未使用码并关闭 HTTP listener，保持幂等；返回停止快照。 |
+
+成功结果直接是快照对象：
+
+```json
+{"state":"active","running":true,"endpoint":"100.64.0.1:8787","payload":"<二维码 JSON>","expires_at":"2026-01-01T00:00:00Z","remaining_ms":119000,"paired_devices":0}
+```
+
+- `state` 为 `empty`、`active`、`expired` 或 `paired`。
+- 仅在 `running=true` 时返回 `endpoint`；仅 `state=active` 时返回 `payload`、`expires_at`、`remaining_ms`。
+- 未启动、已停止或非本机 daemon 的快照只包含 `{"state":"empty","running":false,"endpoint":"","paired_devices":0}`，省略活动字段。
+- `paired_devices` 是 daemon 内存中当前有效会话的数量。`stop` 只关闭 listener 并撤销未使用码，不注销已配对会话；在同一端点重新启动后已有手机会话可继续重连；daemon 退出会清空会话令牌。
+- 非本机 daemon（远端 SSH、stdio、独立 `codebayd`）的 `start`/`refresh`/`stop` 返回 `invalid_request`，`snapshot` 返回空快照；错误信息经过脱敏，不包含配对码、载荷、令牌或节点身份。
+- 只有 Unix 本地 IPC 可以控制配对或读取二维码。可选的回环 TCP 和 WebSocket 监听复用同一 handler 时，会在分派前明确拒绝 `chat.pair.start`、`chat.pair.snapshot`、`chat.pair.refresh`、`chat.pair.stop`，统一返回 `invalid_request`，不启动/停止 listener、不返回载荷，也不改变已有配对状态；即使这些连接已通过普通认证也一样。其他 RPC 保持原行为。
+- HTTP 监听异常退出（`Serve` 返回错误）时，daemon 按该监听实例撤销未使用配对码、关闭 listener 并清除运行状态；随后快照为 `empty`、`running=false`，`refresh` 返回 `invalid_request`，旧码不能再核销。清理只作用于对应实例，迟到的旧实例清理不会撤销新启动实例的码或状态，且 `stop`/重启不会与已退出或运行中的 `Serve` 互相等待死锁。已配对的内存会话仍按原规则只在 daemon 退出时清空。
+- 参数错误返回 `invalid_params`；Tailscale 不可用、监听失败或内部错误返回 `internal`；服务未运行或当前 daemon 不可用返回 `invalid_request`。错误详情只用于服务端日志，且日志不含敏感内容。
+
+## HTTP 契约
+
+所有路径统一前缀 `/v1`，请求和响应均为 UTF-8 JSON，响应带 `Cache-Control: no-store` 与 `X-Content-Type-Options: nosniff`。
+
+### `POST /v1/pair`
+
+用于一次性扫码配对，必须通过原有的本机/对端 Tailscale 节点核验；**只接受有效配对码**，静态令牌和会话令牌均返回 `401`。手机端扫描二维码后只发这一个请求，不自动重试。
+
+请求：
+
+```http
+POST /v1/pair HTTP/1.1
+Authorization: Bearer <43 字符一次性码>
+Content-Type: application/json
+
+{}
+```
+
+- 只允许 `POST`，不接受查询参数或其他字段；必须携带 `Content-Type: application/json`（允许标准 `charset` 参数和空白），正文必须严格为 JSON 对象 `{}`（允许空白，拒绝 `null`、数组或其他字段），并受全局请求体 64 KiB 上限约束。缺少或非法 `Content-Type` 返回 `415`，非对象正文返回 `400`；拒绝的请求不会消耗配对码。
+- 原子核销，单次成功；并发请求同一配对码最多一个成功。过期、已使用、被刷新/撤销、格式错误或伪造码统一返回 `401 {"error":"unauthorized"}`。
+- 成功返回 `200`，响应头 `Cache-Control: no-store`，正文只包含会话令牌：
+
+```json
+{"token":"<64 字符小写十六进制会话令牌>"}
+```
+
+- 配对码有效期 120 秒；刷新二维码会废止旧码，停止配对服务会撤销未使用码。成功核销后旧码立即失效；已签发会话继续可用于群聊路由，直到 daemon 重启或退出。
+- 该路由不调用桌面 IPC；失败请求不消耗配对码，敏感错误不返回给手机。
+
+### `GET /v1/groups`
+
+返回：
+
+```json
+{"groups":[{"id":"g","name":"Group","members":[{"handle":"dev","name":"Dev"}]}]}
+```
+
+- 过滤掉 `dm` 频道。
+- 没有成员时 `members` 为 `[]` 而不是 `null`。
+
+### `GET /v1/topics?group_id=g`
+
+返回：
+
+```json
+{"topics":[{"id":"t","title":"Topic"}]}
+```
+
+- `group_id` 缺失、重复或为空返回 `400`。
+- 私聊或跨群请求返回 `403`/`404`（私聊 `403`，未知群 `404`）。
+
+### `POST /v1/topics`
+
+请求：
+
+```json
+{"group_id":"g","title":"Topic"}
+```
+
+成功返回 `200`：
+
+```json
+{"id":"t","title":"Topic"}
+```
+
+- `title` 去除首尾空白后不能为空，最长 512 字节。
+- 会在创建前确认群存在、不是私聊。
+
+### `GET /v1/messages?group_id=g&topic_id=t&before=123`
+
+返回：
+
+```json
+{"messages":[{"id":122,"sender":"Dev","kind":"member","text":"hello","status":"done"}],"has_more":false}
+```
+
+- `before` 可省略；存在时必须为正整数，表示严格小于该 ID（对应桌面分页 `anchor=before-1`）。
+- 返回按 ID 升序排列的最近 50 条；`has_more=true` 表示还有更早消息可用相同的 `before` 继续向前分页。
+- 话题必须属于该群，否则 `404`；私聊 `403`。
+- `kind` 只会是 `user`、`member`、`system`；`status` 只会是 `running`、`done`、`failed`、`canceled`。
+- 没有消息时 `messages` 为 `[]` 而不是 `null`。
+
+### `POST /v1/messages`
+
+请求：
+
+```json
+{"group_id":"g","topic_id":"t","text":"@dev hello"}
+```
+
+成功返回 `200`：
+
+```json
+{"ok":true}
+```
+
+- `text` 去除首尾空白后不能为空，最长 16 KiB；`@` 解析和成员派发沿用桌面 daemon 语义。
+- 只转发上述三个字段；出现 `members`、`images`、`immediate`、`reply_to` 等额外字段会被 `400` 拒绝。
+- 写入不会自动重试；超时或上游失败时手机端应保留草稿，由用户决定是否重发。
+
+### 错误
+
+所有非 2xx 响应：
+
+```json
+{"error":"简短安全说明"}
+```
+
+常见状态码：`400` 请求/查询无效，`401` 认证失败（`/v1/pair` 的无效/过期/已用/已撤销配对码也统一为 `401`），`403` 私聊、来源不在 Tailscale 网段或对端不是本机/在线 Tailscale 节点，`404` 未知路径/群/话题，`405` 方法不允许，`413` 请求体过大，`415` 内容类型不是 JSON，`502` 上游错误，`503` Tailscale 状态不可用或上游离线/不可用，`504` 上游超时。错误文本不包含上游原始错误、Tailscale 节点身份、令牌、配对码或内部路径。
+
+## 尺寸与超时限制
+
+- 请求体最大 64 KiB；文本最大 16 KiB；标题最大 512 字节；各类 ID 最长 200 字节，不能含控制字符或首尾空白。
+- JSON 请求必须为单个对象，拒绝未知字段；`Content-Type` 如提供必须为 `application/json`。
+- 查询参数拒绝未知键、重复键和非法转义。
+- 单次上游 IPC 调用默认 10s 超时；每个请求内的多次 IPC 调用各自计超时。HTTP 服务设置读头 5s、读 15s、写 `upstream-timeout + 10s`、空闲 60s，请求头最大 16 KiB。
+- 本地 Tailscale 状态查询默认 3s 超时（启动前核验一次，每个请求核验一次）；必须使用成功且结构有效的状态，任何错误或超时都不降级放行。
+
+## 验证
+
+定向测试覆盖扫码配对协议与二维码契约、配对码有效期/刷新/撤销、并发只成功一次、鉴权隔离、重启后会话与码失效、非 Tailscale 来源、离线对端、Tailscale 未运行/失联/超时、监听前本机节点核验、非法监听地址、越权私聊与跨群话题、分页、发送消息、上游离线/超时、写入不重试、敏感字段过滤和错误脱敏；daemon 侧另有配对生命周期、`Serve` 异常退出清理、可选 TCP/WebSocket 内存帧拒绝与 Connector 保持的 RPC 定向测试：
+
+```sh
+GOTOOLCHAIN=auto go test ./internal/chatbridge/ -count=1 -run 'Test(CLITailscaleStatusParsingAndErrors|ValidateLocalTailscale|NewServerRequiresTailscaleClient|TailscalePeerVerification|AuthorizationAndPeerChecks|ListenAndRemoteValidation|GroupsThroughFakeIPC|TopicsAndCreateThroughFakeIPC|MessagesPaginationThroughFakeIPC|SendMessageThroughFakeIPC|UpstreamOfflineReturns503|UpstreamTimeoutReturns504Once|IPCBackendMapsWhitelistedCalls|IPCBackendErrorMappingAndNoRetry|IPCBackendOfflineAndTimeout|IPCBackendRejectsMissingSocket|TokenValidation|WriteAndLoadTokenFile|LoadTokenFileRejectsUnsafeFiles|GenerateTokenDistinct|NewServerRejectsWeakToken|PairingCodeAndPayloadContract|PairingRefreshExpiryAndRevoke|PairingConsumeIsAtomicAndSingleUse|PairingSessionLimitAndRestartInvalidation|LocalTailscaleIPv4Discovery|PairRouteAuthIsolationAndErrors|PairRouteConcurrentSingleSuccess|PairRouteExpiryRevokeRestartAndSessionAuth|NewServerPairingRequirements|PairRouteTailscaleChecksAndErrorSanitization|PairRouteRequiresJSONObjectAndContentType)'
+GOTOOLCHAIN=auto go test ./internal/daemoncmd/ -count=1 -run 'TestPairing(Controller|RPC)'
+```
+
+不运行全量测试和 `make render`。集成时另需在真实 Tailscale 网络和手机端验证扫码配对、群聊收发、`@` 回复、断线重连与向前分页；未做真机或真实网络验证时，应在交付说明中明确标注为未验。

@@ -1,0 +1,817 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/codebay-labs/codebay-go/internal/ipc"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/codebay-labs/codebay-go/internal/settings"
+)
+
+func newPairingTestApp(t *testing.T) *App {
+	t.Helper()
+	a := New()
+	a.palette = Light()
+	a.settingsStore = settings.Open(filepath.Join(t.TempDir(), "settings.json"))
+	return a
+}
+
+func newPairingTester(a *App) *ui.Tester {
+	tt := ui.NewTester(func() {
+		a.activityRail()
+		a.pairingPopover()
+	}, 1280, 820)
+	tt.Frame()
+	return tt
+}
+
+func testPairPayload(code string) string {
+	if len(code) > 43 {
+		code = code[:43]
+	}
+	if len(code) < 43 {
+		code += strings.Repeat("x", 43-len(code))
+	}
+	return fmt.Sprintf(`{"type":"codebay.chat.pair","v":1,"endpoint":"100.64.10.20:8787","code":%q}`, code)
+}
+
+func activePairSnapshot(payload string, remainingMS int64, devices int) daemonPairingSnapshot {
+	return daemonPairingSnapshot{
+		State:         "active",
+		Running:       true,
+		Endpoint:      "100.64.10.20:8787",
+		Payload:       payload,
+		ExpiresAt:     time.Now().Add(time.Duration(remainingMS) * time.Millisecond).UTC().Format(time.RFC3339),
+		RemainingMS:   remainingMS,
+		PairedDevices: devices,
+	}
+}
+
+type pairingRPCCall struct {
+	method string
+	params map[string]any
+}
+
+type pairingRPCServer struct {
+	mu    sync.Mutex
+	calls []pairingRPCCall
+	reply func(method string, params map[string]any) (any, error)
+}
+
+func (s *pairingRPCServer) Handle(_ string, f ipc.Frame) ([]ipc.Frame, error) {
+	switch f.Type {
+	case ipc.TypeHello:
+		body, _ := json.Marshal(map[string]any{"version": ipc.ProtocolVersion, "epoch": 1})
+		return []ipc.Frame{{Type: ipc.TypeWelcome, Payload: body}}, nil
+	case ipc.TypeRPC:
+		var req protocol.Request
+		if err := json.Unmarshal(f.Payload, &req); err != nil {
+			return nil, nil
+		}
+		params := map[string]any{}
+		if len(req.Params) > 0 {
+			_ = json.Unmarshal(req.Params, &params)
+		}
+		s.mu.Lock()
+		s.calls = append(s.calls, pairingRPCCall{method: req.Method, params: params})
+		s.mu.Unlock()
+		result, err := s.reply(req.Method, params)
+		return []ipc.Frame{{Type: ipc.TypeRPC, Payload: protocol.EncodeResponse(req.ID, result, err)}}, nil
+	}
+	return nil, nil
+}
+
+func TestPairingRPCContractWrappers(t *testing.T) {
+	a := newPairingTestApp(t)
+	socket := testSocket(t)
+	payload := testPairPayload("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+	server := &pairingRPCServer{reply: func(method string, params map[string]any) (any, error) {
+		switch method {
+		case pairingMethodStart:
+			return activePairSnapshot(payload, 119000, 2), nil
+		case pairingMethodSnapshot:
+			return daemonPairingSnapshot{State: "paired", Running: true, Endpoint: "100.64.10.20:9000", PairedDevices: 2}, nil
+		case pairingMethodRefresh:
+			return activePairSnapshot(payload, 120000, 2), nil
+		case pairingMethodStop:
+			return daemonPairingSnapshot{State: "empty", Running: false}, nil
+		}
+		return nil, protocol.Errorf(protocol.CodeMethodNotFound, "unknown")
+	}}
+	listener, err := ipc.Listen(socket, server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	a.daemonSocket = socket
+	ctx := context.Background()
+
+	started, err := a.pairingStartRPC(ctx, 9000)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if started.State != "active" || !started.Running || started.Payload != payload || started.RemainingMS != 119000 || started.PairedDevices != 2 {
+		t.Fatalf("start snapshot = %+v", started)
+	}
+	snap, err := a.pairingSnapshotRPC(ctx)
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if snap.State != "paired" || !snap.Running || snap.PairedDevices != 2 {
+		t.Fatalf("snapshot = %+v", snap)
+	}
+	refreshed, err := a.pairingRefreshRPC(ctx)
+	if err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	if refreshed.State != "active" || refreshed.Payload != payload || refreshed.RemainingMS != 120000 {
+		t.Fatalf("refresh snapshot = %+v", refreshed)
+	}
+	if err := a.pairingStopRPC(ctx); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+
+	server.mu.Lock()
+	calls := append([]pairingRPCCall(nil), server.calls...)
+	server.mu.Unlock()
+	if len(calls) != 4 {
+		t.Fatalf("calls = %+v, want 4", calls)
+	}
+	for i, want := range []string{pairingMethodStart, pairingMethodSnapshot, pairingMethodRefresh, pairingMethodStop} {
+		if calls[i].method != want {
+			t.Fatalf("call %d method = %q, want %q", i, calls[i].method, want)
+		}
+	}
+	if got, ok := calls[0].params["port"].(float64); !ok || int(got) != 9000 {
+		t.Fatalf("start params = %+v, want port 9000", calls[0].params)
+	}
+	for i := 1; i < len(calls); i++ {
+		if len(calls[i].params) != 0 {
+			t.Fatalf("%s params = %+v, want {}", calls[i].method, calls[i].params)
+		}
+	}
+
+	server.mu.Lock()
+	server.reply = func(string, map[string]any) (any, error) {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "invalid port; payload=%s token=secret /opt/example/a", payload)
+	}
+	server.mu.Unlock()
+	if _, err := a.pairingStartRPC(ctx, 0); err == nil || pairingErrorCode(err) != protocol.CodeInvalidParams {
+		t.Fatalf("start error = %v, want invalid_params", err)
+	}
+}
+
+func TestPairingErrorMessageSanitizesDaemonText(tst *testing.T) {
+	const secret = "secret payload /opt/example/code token=abc"
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"invalid_params", protocol.Errorf(protocol.CodeInvalidParams, secret), t("1–65535", "1 and 65535")},
+		{"invalid_request", protocol.Errorf(protocol.CodeInvalidRequest, secret), t("仅本机", "local daemon")},
+		{"internal", protocol.Errorf(protocol.CodeInternal, secret), "Tailscale"},
+		{"busy", protocol.Errorf(protocol.CodeBusy, secret), "Tailscale"},
+		{"timeout", protocol.Errorf(protocol.CodeTimeout, secret), "Tailscale"},
+		{"method_not_found", protocol.Errorf(protocol.CodeMethodNotFound, secret), t("不支持", "support")},
+		{"plain", errors.New(secret), t("无法连接", "Cannot reach")},
+	}
+	for _, tc := range cases {
+		tst.Run(tc.name, func(tst *testing.T) {
+			got := pairingErrorMessage(tc.err)
+			if !strings.Contains(got, tc.want) {
+				tst.Fatalf("message = %q, want it to contain %q", got, tc.want)
+			}
+			for _, forbidden := range []string{"secret", "payload", "token", "/opt/example"} {
+				if strings.Contains(got, forbidden) {
+					tst.Fatalf("message leaked %q: %q", forbidden, got)
+				}
+			}
+		})
+	}
+}
+
+func TestPairingPortSettingDefaultBoundsAndPersistence(t *testing.T) {
+	a := newPairingTestApp(t)
+	if got := a.configuredPairingPort(); got != defaultPairingPort {
+		t.Fatalf("default port = %d, want %d", got, defaultPairingPort)
+	}
+	for _, bad := range []any{0, -1, 65536, "9000", 8787.5} {
+		a.settingsValues = map[string]any{"pairing": map[string]any{"port": bad}}
+		if got := a.configuredPairingPort(); got != defaultPairingPort {
+			t.Fatalf("configured port from %v = %d, want default %d", bad, got, defaultPairingPort)
+		}
+	}
+	a.settingsValues = map[string]any{"pairing": map[string]any{"port": 9123}}
+	if got := a.configuredPairingPort(); got != 9123 {
+		t.Fatalf("configured port = %d, want 9123", got)
+	}
+	if err := a.savePairingPortSetting(9123); err != nil {
+		t.Fatalf("save port: %v", err)
+	}
+	raw, err := json.Marshal(a.settingsValues)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := settings.Open(a.settingsStore.Path()).Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := settingsInt(doc.Values, 0, "pairing", "port"); got != 9123 {
+		t.Fatalf("persisted pairing.port = %d, want 9123", got)
+	}
+	stored := string(raw)
+	for _, forbidden := range []string{"payload", "codebay.chat.pair", "token", "endpoint", "100.64."} {
+		if strings.Contains(stored, forbidden) {
+			t.Fatalf("settings leaked %q: %s", forbidden, stored)
+		}
+	}
+}
+
+func TestPairingPopoverStartsWithConfiguredPortShowsQRAndStopsOnEscape(tst *testing.T) {
+	a := newPairingTestApp(tst)
+	if err := a.savePairingPortSetting(9123); err != nil {
+		tst.Fatal(err)
+	}
+	doc, err := a.settingsStore.Load()
+	if err != nil {
+		tst.Fatal(err)
+	}
+	a.settingsValues = doc.Values
+
+	st := a.pairingState()
+	st.pollInterval = time.Hour
+	payload := testPairPayload("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+	startedPort := make(chan int, 1)
+	st.startFn = func(_ context.Context, port int) (daemonPairingSnapshot, error) {
+		startedPort <- port
+		return activePairSnapshot(payload, 119000, 1), nil
+	}
+	var stops atomic.Int32
+	st.stopFn = func(context.Context) error {
+		stops.Add(1)
+		return nil
+	}
+	tt := newPairingTester(a)
+	if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
+		tst.Fatal(err)
+	}
+	waitUntil(tst, tt, func() bool { return st.open && !st.loading && st.qr != nil }, "pairing QR active")
+	select {
+	case port := <-startedPort:
+		if port != 9123 {
+			tst.Fatalf("start port = %d, want configured 9123", port)
+		}
+	default:
+		tst.Fatal("start RPC was not called with the configured port")
+	}
+	if st.qrPayload != payload {
+		tst.Fatal("QR payload not kept transiently for dedupe")
+	}
+	if st.snap.Payload != "" {
+		tst.Fatal("raw payload must be dropped from the snapshot after rendering")
+	}
+	joined := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{
+		t("手机配对", "Phone pairing"),
+		t("请用手机扫码配对", "Scan with your phone to pair"),
+		t("监听地址", "Listen address"),
+		"100.64.10.20:8787",
+		t("已配对设备", "Paired devices"),
+		t("有效期剩余", "Expires in"),
+	} {
+		if !strings.Contains(joined, want) {
+			tst.Errorf("pairing popover missing %q; texts = %q", want, joined)
+		}
+	}
+	for _, forbidden := range []string{payload, "codebay.chat.pair", "AAAA"} {
+		if strings.Contains(joined, forbidden) {
+			tst.Fatalf("pairing UI leaked %q; texts = %q", forbidden, joined)
+		}
+	}
+
+	tt.Key(0, ui.KeyEscape)
+	waitUntil(tst, tt, func() bool { return stops.Load() >= 1 }, "stop after Escape")
+	if st.open {
+		tst.Fatal("Escape must close the pairing popover")
+	}
+	if st.qr != nil || st.qrPayload != "" || st.snap.Payload != "" || st.snap.Running {
+		tst.Fatalf("close must clear QR/payload/snapshot: %+v", st)
+	}
+	tt.Frame()
+	if strings.Contains(strings.Join(tt.Texts(), "\n"), t("请用手机扫码配对", "Scan with your phone to pair")) {
+		tst.Fatal("pairing popover remained visible after Escape")
+	}
+}
+
+func TestPairingPopoverClosePathsStopService(tst *testing.T) {
+	cases := []struct {
+		name  string
+		close func(tst *testing.T, tt *ui.Tester, a *App)
+	}{
+		{
+			name: "close button",
+			close: func(tst *testing.T, tt *ui.Tester, a *App) {
+				if err := tt.Click(t("关闭", "Close")); err != nil {
+					tst.Fatalf("click close: %v", err)
+				}
+			},
+		},
+		{
+			name: "click outside",
+			close: func(_ *testing.T, tt *ui.Tester, _ *App) {
+				tt.ClickAt(ui.Point{X: 900, Y: 400})
+			},
+		},
+	}
+	for _, tc := range cases {
+		tst.Run(tc.name, func(tst *testing.T) {
+			a := newPairingTestApp(tst)
+			st := a.pairingState()
+			st.pollInterval = time.Hour
+			payload := testPairPayload("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+			st.startFn = func(context.Context, int) (daemonPairingSnapshot, error) {
+				return activePairSnapshot(payload, 120000, 0), nil
+			}
+			var stops atomic.Int32
+			st.stopFn = func(context.Context) error {
+				stops.Add(1)
+				return nil
+			}
+			tt := newPairingTester(a)
+			if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
+				tst.Fatal(err)
+			}
+			waitUntil(tst, tt, func() bool { return st.open && !st.loading && st.qr != nil }, "pairing QR active")
+			tc.close(tst, tt, a)
+			waitUntil(tst, tt, func() bool { return stops.Load() >= 1 }, "stop RPC")
+			if st.open || st.qr != nil || st.qrPayload != "" {
+				tst.Fatalf("close path %q left state open or QR retained: %+v", tc.name, st)
+			}
+		})
+	}
+}
+
+func TestPairingPopoverMutualExclusionWithDaemonAndQuota(tst *testing.T) {
+	a := newPairingTestApp(tst)
+	st := a.pairingState()
+	st.pollInterval = time.Hour
+	payload := testPairPayload("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+	var starts atomic.Int32
+	st.startFn = func(context.Context, int) (daemonPairingSnapshot, error) {
+		starts.Add(1)
+		return activePairSnapshot(payload, 120000, 0), nil
+	}
+	var stops atomic.Int32
+	st.stopFn = func(context.Context) error {
+		stops.Add(1)
+		return nil
+	}
+	ds := a.daemonState()
+	ds.probeFn = func(context.Context) daemonSnapshot {
+		return daemonSnapshot{Probed: true, Running: true}
+	}
+	qs := a.quotaState()
+	qs.loading[""] = true
+	tt := newPairingTester(a)
+
+	if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
+		tst.Fatal(err)
+	}
+	waitUntil(tst, tt, func() bool { return st.open && !st.loading && st.qr != nil }, "pairing active")
+
+	a.toggleDaemonPopover()
+	waitUntil(tst, tt, func() bool { return stops.Load() >= 1 && !st.open && ds.open }, "daemon opens and pairing stops")
+	if st.qr != nil {
+		tst.Fatal("switching to daemon must clear pairing QR")
+	}
+
+	a.togglePairingPopover()
+	waitUntil(tst, tt, func() bool { return ds.open == false && st.open && !st.loading && st.qr != nil }, "pairing reopens after daemon")
+	if starts.Load() < 2 {
+		tst.Fatalf("reopening pairing should start again, starts=%d", starts.Load())
+	}
+
+	a.toggleQuotaPopover()
+	waitUntil(tst, tt, func() bool { return stops.Load() >= 2 && !st.open && qs.open }, "quota opens and pairing stops")
+
+	a.openPairingPopover()
+	waitUntil(tst, tt, func() bool { return !qs.open && st.open && !st.loading && st.qr != nil }, "pairing opens over quota")
+}
+
+func TestPairingStaleStartDoesNotOverwriteNewQR(tst *testing.T) {
+	a := newPairingTestApp(tst)
+	st := a.pairingState()
+	st.pollInterval = time.Hour
+	oldPayload := testPairPayload("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+	newPayload := testPairPayload("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB")
+	firstEntered := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseFirst) }) }
+	tst.Cleanup(release)
+	var starts atomic.Int32
+	var eventsMu sync.Mutex
+	var events []string
+	record := func(event string) {
+		eventsMu.Lock()
+		events = append(events, event)
+		eventsMu.Unlock()
+	}
+	st.startFn = func(ctx context.Context, port int) (daemonPairingSnapshot, error) {
+		n := starts.Add(1)
+		if n == 1 {
+			record("start1")
+			close(firstEntered)
+			select {
+			case <-releaseFirst:
+			case <-ctx.Done():
+				return daemonPairingSnapshot{}, ctx.Err()
+			}
+			return activePairSnapshot(oldPayload, 120000, 0), nil
+		}
+		record("start2")
+		return activePairSnapshot(newPayload, 119000, 1), nil
+	}
+	st.stopFn = func(context.Context) error {
+		record("stop")
+		return nil
+	}
+	tt := newPairingTester(a)
+	if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
+		tst.Fatal(err)
+	}
+	waitUntil(tst, tt, func() bool {
+		select {
+		case <-firstEntered:
+			return true
+		default:
+			return false
+		}
+	}, "first start in flight")
+	a.closePairingPopover()
+	a.openPairingPopover()
+	release()
+	waitUntil(tst, tt, func() bool {
+		return st.open && !st.loading && st.qr != nil && st.qrPayload == newPayload && st.snap.PairedDevices == 1
+	}, "new QR after stale start")
+	if st.qrPayload == oldPayload {
+		tst.Fatal("stale start callback overwrote the new QR")
+	}
+	eventsMu.Lock()
+	order := strings.Join(events, ">")
+	eventsMu.Unlock()
+	if order != "start1>stop>start2" {
+		tst.Fatalf("RPC order = %q, want start1>stop>start2", order)
+	}
+	joined := strings.Join(tt.Texts(), "\n")
+	if strings.Contains(joined, oldPayload) || strings.Contains(joined, newPayload) {
+		tst.Fatalf("QR payload leaked into rendered text: %q", joined)
+	}
+}
+
+func TestPairingStaleRefreshDoesNotOverwriteNewQR(tst *testing.T) {
+	a := newPairingTestApp(tst)
+	st := a.pairingState()
+	st.pollInterval = time.Hour
+	oldPayload := testPairPayload("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+	newPayload := testPairPayload("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB")
+	refreshEntered := make(chan struct{})
+	releaseRefresh := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseRefresh) }) }
+	tst.Cleanup(release)
+	var starts atomic.Int32
+	var eventsMu sync.Mutex
+	var events []string
+	record := func(event string) {
+		eventsMu.Lock()
+		events = append(events, event)
+		eventsMu.Unlock()
+	}
+	st.startFn = func(context.Context, int) (daemonPairingSnapshot, error) {
+		n := starts.Add(1)
+		record(fmt.Sprintf("start%d", n))
+		if n == 1 {
+			return activePairSnapshot(oldPayload, 120000, 0), nil
+		}
+		return activePairSnapshot(newPayload, 119000, 0), nil
+	}
+	st.refreshFn = func(ctx context.Context) (daemonPairingSnapshot, error) {
+		record("refresh")
+		close(refreshEntered)
+		select {
+		case <-releaseRefresh:
+		case <-ctx.Done():
+			return daemonPairingSnapshot{}, ctx.Err()
+		}
+		return activePairSnapshot(oldPayload, 120000, 0), nil
+	}
+	st.stopFn = func(context.Context) error {
+		record("stop")
+		return nil
+	}
+	tt := newPairingTester(a)
+	if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
+		tst.Fatal(err)
+	}
+	waitUntil(tst, tt, func() bool { return st.open && !st.loading && st.qrPayload == oldPayload }, "initial QR")
+	if err := tt.Click(t("刷新二维码", "Refresh QR")); err != nil {
+		tst.Fatal(err)
+	}
+	waitUntil(tst, tt, func() bool {
+		select {
+		case <-refreshEntered:
+			return true
+		default:
+			return false
+		}
+	}, "refresh in flight")
+	if st.qr != nil || st.qrPayload != "" {
+		tst.Fatal("refresh must clear the old QR while in flight")
+	}
+	a.closePairingPopover()
+	a.openPairingPopover()
+	release()
+	waitUntil(tst, tt, func() bool {
+		return st.open && !st.loading && st.qrPayload == newPayload && st.qr != nil
+	}, "new QR after stale refresh")
+	if st.qrPayload == oldPayload {
+		tst.Fatal("stale refresh callback overwrote the new QR")
+	}
+	eventsMu.Lock()
+	order := strings.Join(events, ">")
+	eventsMu.Unlock()
+	if order != "start1>refresh>stop>start2" {
+		tst.Fatalf("RPC order = %q, want start1>refresh>stop>start2", order)
+	}
+}
+
+func TestPairingPopoverPollingTransitions(tst *testing.T) {
+	a := newPairingTestApp(tst)
+	st := a.pairingState()
+	st.pollInterval = 15 * time.Millisecond
+	payload := testPairPayload("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+	var phase atomic.Int32
+	var snapshots atomic.Int32
+	st.startFn = func(context.Context, int) (daemonPairingSnapshot, error) {
+		return activePairSnapshot(payload, 5000, 0), nil
+	}
+	st.snapshotFn = func(context.Context) (daemonPairingSnapshot, error) {
+		snapshots.Add(1)
+		switch phase.Load() {
+		case 0:
+			return activePairSnapshot(payload, 4000, 1), nil
+		case 1:
+			return daemonPairingSnapshot{State: "expired", Running: true, Endpoint: "100.64.10.20:8787"}, nil
+		case 2:
+			return daemonPairingSnapshot{State: "paired", Running: true, Endpoint: "100.64.10.20:8787", PairedDevices: 2}, nil
+		default:
+			return daemonPairingSnapshot{State: "empty", Running: false}, nil
+		}
+	}
+	tt := newPairingTester(a)
+	if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
+		tst.Fatal(err)
+	}
+	waitUntil(tst, tt, func() bool { return snapshots.Load() >= 1 && st.snap.PairedDevices == 1 && st.qr != nil }, "active snapshot poll")
+	joined := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(joined, t("有效期剩余", "Expires in")) {
+		tst.Fatalf("active countdown missing: %q", joined)
+	}
+
+	phase.Store(1)
+	waitUntil(tst, tt, func() bool { return st.snap.State == "expired" && st.qr == nil && st.qrPayload == "" }, "expired snapshot")
+	tt.Frame()
+	joined = strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(joined, t("二维码已过期", "QR code expired")) {
+		tst.Fatalf("expired copy missing: %q", joined)
+	}
+	if st.snap.Payload != "" {
+		tst.Fatal("expired snapshot must not carry a payload")
+	}
+
+	phase.Store(2)
+	waitUntil(tst, tt, func() bool { return st.snap.State == "paired" && st.snap.PairedDevices == 2 }, "paired snapshot")
+	tt.Frame()
+	joined = strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(joined, t("已配对", "Paired")) || !strings.Contains(joined, "100.64.10.20:8787") {
+		tst.Fatalf("paired copy/endpoint missing: %q", joined)
+	}
+
+	phase.Store(3)
+	waitUntil(tst, tt, func() bool { return !st.snap.Running && st.snap.Endpoint == "" && st.qr == nil }, "stopped snapshot")
+	tt.Frame()
+	joined = strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(joined, t("配对服务未启动", "Pairing stopped")) {
+		tst.Fatalf("stopped copy missing: %q", joined)
+	}
+}
+
+func TestPairingPopoverPortValidationAndApply(tst *testing.T) {
+	a := newPairingTestApp(tst)
+	st := a.pairingState()
+	st.pollInterval = time.Hour
+	payloadA := testPairPayload("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+	payloadB := testPairPayload("CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC")
+	var portsMu sync.Mutex
+	var ports []int
+	st.startFn = func(_ context.Context, port int) (daemonPairingSnapshot, error) {
+		portsMu.Lock()
+		ports = append(ports, port)
+		n := len(ports)
+		portsMu.Unlock()
+		payload := payloadA
+		if n > 1 {
+			payload = payloadB
+		}
+		return activePairSnapshot(payload, 120000, 0), nil
+	}
+	tt := newPairingTester(a)
+	if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
+		tst.Fatal(err)
+	}
+	waitUntil(tst, tt, func() bool { return st.open && !st.loading && st.qrPayload == payloadA }, "initial default-port QR")
+
+	portsMu.Lock()
+	gotPorts := append([]int(nil), ports...)
+	portsMu.Unlock()
+	if len(gotPorts) != 1 || gotPorts[0] != 8787 {
+		tst.Fatalf("initial start ports = %v, want [8787]", gotPorts)
+	}
+
+	scrollToPort := func() {
+		tt.Scroll(ui.Point{X: 260, Y: 500}, 0, 600)
+		tt.Frame()
+	}
+	for _, bad := range []string{"0", "70000"} {
+		scrollToPort()
+		clickTesterTextField(tst, tt, "8787")
+		tt.Key(ui.Cmd, ui.KeyA)
+		tt.Type(bad)
+		tt.Frame()
+		if err := tt.Click(t("应用", "Apply")); err != nil {
+			tst.Fatalf("click apply for %q: %v", bad, err)
+		}
+		waitUntil(tst, tt, func() bool { return st.portErr != "" }, "invalid port error")
+		tt.Frame()
+		if !strings.Contains(strings.Join(tt.Texts(), "\n"), t("端口需为 1–65535 之间的整数", "Port must be an integer between 1 and 65535")) {
+			tst.Fatalf("invalid port %q did not show the localized error: %q", bad, tt.Texts())
+		}
+		portsMu.Lock()
+		n := len(ports)
+		portsMu.Unlock()
+		if n != 1 {
+			tst.Fatalf("invalid port %q triggered start RPC (ports=%d)", bad, n)
+		}
+	}
+
+	scrollToPort()
+	clickTesterTextField(tst, tt, "8787")
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("9123")
+	tt.Frame()
+	if err := tt.Click(t("应用", "Apply")); err != nil {
+		tst.Fatalf("click apply for valid port: %v", err)
+	}
+	waitUntil(tst, tt, func() bool {
+		return st.port == 9123 && !st.loading && st.portErr == "" && st.qrPayload == payloadB && st.qr != nil
+	}, "QR regenerated on new port")
+	portsMu.Lock()
+	gotPorts = append([]int(nil), ports...)
+	portsMu.Unlock()
+	if len(gotPorts) != 2 || gotPorts[0] != 8787 || gotPorts[1] != 9123 {
+		tst.Fatalf("start ports = %v, want [8787 9123]", gotPorts)
+	}
+	doc, err := settings.Open(a.settingsStore.Path()).Load()
+	if err != nil {
+		tst.Fatal(err)
+	}
+	if got := settingsInt(doc.Values, 0, "pairing", "port"); got != 9123 {
+		tst.Fatalf("persisted pairing.port = %d, want 9123", got)
+	}
+	raw, err := json.Marshal(doc.Values)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	for _, forbidden := range []string{payloadA, payloadB, "codebay.chat.pair", "100.64.10.20", "token"} {
+		if strings.Contains(string(raw), forbidden) {
+			tst.Fatalf("settings leaked pairing secret %q: %s", forbidden, raw)
+		}
+	}
+}
+
+func TestPairingRefreshFallsBackToStart(tst *testing.T) {
+	a := newPairingTestApp(tst)
+	st := a.pairingState()
+	st.pollInterval = time.Hour
+	payloadA := testPairPayload("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+	payloadB := testPairPayload("CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC")
+	var starts atomic.Int32
+	var refreshes atomic.Int32
+	st.startFn = func(context.Context, int) (daemonPairingSnapshot, error) {
+		if starts.Add(1) == 1 {
+			return activePairSnapshot(payloadA, 120000, 0), nil
+		}
+		return activePairSnapshot(payloadB, 119000, 0), nil
+	}
+	st.refreshFn = func(context.Context) (daemonPairingSnapshot, error) {
+		refreshes.Add(1)
+		return daemonPairingSnapshot{}, protocol.Errorf(protocol.CodeInvalidRequest, "pairing not running")
+	}
+	tt := newPairingTester(a)
+	if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
+		tst.Fatal(err)
+	}
+	waitUntil(tst, tt, func() bool { return st.open && !st.loading && st.qrPayload == payloadA }, "initial QR")
+	if err := tt.Click(t("刷新二维码", "Refresh QR")); err != nil {
+		tst.Fatal(err)
+	}
+	waitUntil(tst, tt, func() bool {
+		return !st.refreshing && !st.loading && st.errMsg == "" && st.qrPayload == payloadB && st.qr != nil
+	}, "refresh fallback to start")
+	if refreshes.Load() != 1 || starts.Load() != 2 {
+		tst.Fatalf("refresh=%d starts=%d, want 1 and 2", refreshes.Load(), starts.Load())
+	}
+}
+
+func TestPairingPopoverSanitizesStartError(tst *testing.T) {
+	a := newPairingTestApp(tst)
+	st := a.pairingState()
+	st.pollInterval = time.Hour
+	payload := testPairPayload("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+	st.startFn = func(context.Context, int) (daemonPairingSnapshot, error) {
+		return daemonPairingSnapshot{}, protocol.Errorf(protocol.CodeInternal, "secret payload=%s /opt/example/code token=abc", payload)
+	}
+	tt := newPairingTester(a)
+	if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
+		tst.Fatal(err)
+	}
+	waitUntil(tst, tt, func() bool { return st.open && !st.loading && st.errMsg != "" }, "start error")
+	tt.Frame()
+	if st.qr != nil || st.qrPayload != "" {
+		tst.Fatal("failed start must not show a QR")
+	}
+	joined := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(joined, t("配对服务暂时不可用，请检查本机 Tailscale 与端口后重试", "Pairing is unavailable; check Tailscale and the port, then retry")) {
+		tst.Fatalf("localized error missing: %q", joined)
+	}
+	for _, forbidden := range []string{"secret", payload, "/opt/example", "token=abc"} {
+		if strings.Contains(joined, forbidden) {
+			tst.Fatalf("error banner leaked %q: %q", forbidden, joined)
+		}
+	}
+}
+
+func TestPairingQuitStopsAndWaitsForStop(tst *testing.T) {
+	a := newPairingTestApp(tst)
+	st := a.pairingState()
+	st.pollInterval = time.Hour
+	payload := testPairPayload("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+	st.startFn = func(context.Context, int) (daemonPairingSnapshot, error) {
+		return activePairSnapshot(payload, 120000, 0), nil
+	}
+	var stops atomic.Int32
+	st.stopFn = func(context.Context) error {
+		stops.Add(1)
+		return nil
+	}
+	tt := newPairingTester(a)
+	a.openPairingPopover()
+	waitUntil(tst, tt, func() bool { return st.open && !st.loading && st.qr != nil }, "pairing active")
+	var quits atomic.Int32
+	a.quitApp = func() {
+		if stops.Load() < 1 {
+			tst.Errorf("stop RPC must complete before the quit hook; stops=%d", stops.Load())
+		}
+		quits.Add(1)
+	}
+	a.requestAppQuit()
+	if quits.Load() != 1 {
+		tst.Fatalf("quit hook calls = %d, want 1", quits.Load())
+	}
+	if stops.Load() != 1 {
+		tst.Fatalf("stop calls at quit = %d, want 1", stops.Load())
+	}
+	if st.open || st.qr != nil || st.qrPayload != "" || st.snap.Payload != "" {
+		tst.Fatalf("quit left pairing state behind: %+v", st)
+	}
+
+	never := newPairingTestApp(tst)
+	never.quitApp = func() {}
+	never.requestAppQuit()
+	if never.pairingUI != nil {
+		tst.Fatal("quitting an app that never opened pairing must not create pairing state")
+	}
+}

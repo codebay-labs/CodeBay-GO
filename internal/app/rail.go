@@ -116,6 +116,7 @@ func (a *App) activityRailView() {
 			ui.Column().Style(style.Padding(0, 0, 10, 0), style.Gap(4), style.Align(style.Center)).Children(func() {
 				a.daemonRailButton()
 				a.quotaRailButton()
+				a.pairingRailButton()
 				appearance := "moon"
 				if p.Dark {
 					appearance = "sun"

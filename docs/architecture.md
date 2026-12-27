@@ -53,6 +53,12 @@ internal/{launch,agents*,git*,projects,tabs,settings,indexdb,files,ai,attention,
   起不来就退回本地进程。daemon 在时，退出可以「保留会话」，下次启动按
   `terminal-tabs.json` 里的 daemon 会话 id 直接 attach 回原屏。旧版 daemon 只做存在性检测与
   提示（共享数据文件时提醒你），不参与任何连接。
+- **手机扫码配对**：仅本机 App 管理的本机 daemon（`cmd/codebay --daemon`）可启动 daemon 内置的
+  Tailscale HTTP 配对与群聊桥接服务；主 App 经本地 IPC 的 `chat.pair.{start,snapshot,refresh,stop}`
+  控制，默认端口 8787；可选的回环 TCP/WebSocket 监听即使通过普通认证也拒绝这四个 RPC，
+  只有本地 IPC 能管理配对或读取二维码。远端 SSH daemon、stdio daemon 和独立 `codebayd`
+  不启动该监听。停止配对、`Serve` 异常退出或 daemon 退出都会撤销未使用配对码并关闭 listener，
+  daemon 退出还会清空内存会话令牌。协议与安全细节见 [chatbridge.md](chatbridge.md)。
 - **数据**：文件格式与旧版一致（`settings.json` / `projects.json` / `session-index.sqlite` /
   `terminal-tabs.json`），但落在本应用自己的目录：macOS `~/Library/Application Support/CodeBay Go`、
   Linux `~/.local/share/codebay-go`、Windows `%LOCALAPPDATA%\CodeBayGo`，单写者

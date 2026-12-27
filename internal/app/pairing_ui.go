@@ -1,0 +1,875 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	qrcode "github.com/skip2/go-qrcode"
+
+	"github.com/codebay-labs/codebay-go/internal/protocol"
+)
+
+const (
+	// Pairing RPC method names are part of the local daemon contract.
+	pairingMethodStart    = "chat.pair.start"
+	pairingMethodSnapshot = "chat.pair.snapshot"
+	pairingMethodRefresh  = "chat.pair.refresh"
+	pairingMethodStop     = "chat.pair.stop"
+
+	defaultPairingPort = 8787
+	minPairingPort     = 1
+	maxPairingPort     = 65535
+
+	pairingPopoverWidth float32 = 392
+	pairingPopoverMaxH  float32 = 520
+	pairingQRSize       float32 = 200
+
+	pairingRPCStartTimeout    = 3 * time.Second
+	pairingRPCRefreshTimeout  = 2 * time.Second
+	pairingRPCSnapshotTimeout = 1200 * time.Millisecond
+	pairingRPCStopTimeout     = 800 * time.Millisecond
+	pairingQuitWaitTimeout    = 4 * time.Second
+)
+
+// daemonPairingSnapshot mirrors the snake_case snapshot returned by the local
+// daemon's chat.pair.* RPC methods. Payload is transient: it is decoded into a
+// QR bitmap and never logged, persisted, or rendered as text.
+type daemonPairingSnapshot struct {
+	State         string `json:"state"`
+	Running       bool   `json:"running"`
+	Endpoint      string `json:"endpoint"`
+	Payload       string `json:"payload"`
+	ExpiresAt     string `json:"expires_at"`
+	RemainingMS   int64  `json:"remaining_ms"`
+	PairedDevices int    `json:"paired_devices"`
+}
+
+type pairingUIState struct {
+	open       bool
+	loading    bool
+	refreshing bool
+	port       int
+	portDraft  string
+	portErr    string
+	errMsg     string
+
+	snap      daemonPairingSnapshot
+	deadline  time.Time
+	qr        *ui.Bitmap
+	qrPayload string
+	qrGen     int
+
+	// everEngaged records whether this App has ever opened the pairing panel,
+	// so quitting can always issue a final idempotent stop.
+	everEngaged bool
+
+	// epoch invalidates in-flight callbacks when the panel closes, reopens,
+	// refreshes, or changes port.
+	epoch atomic.Uint64
+
+	// pollInterval lets tests shorten the snapshot poll delay.
+	pollInterval time.Duration
+
+	// Test hooks. When nil, the real local daemon RPC wrapper is used.
+	startFn    func(context.Context, int) (daemonPairingSnapshot, error)
+	snapshotFn func(context.Context) (daemonPairingSnapshot, error)
+	refreshFn  func(context.Context) (daemonPairingSnapshot, error)
+	stopFn     func(context.Context) error
+
+	// qmu serializes start/stop/snapshot RPC calls in FIFO order so a close
+	// stop always runs before a reopen start.
+	qmu      sync.Mutex
+	queue    []func()
+	draining bool
+}
+
+func (st *pairingUIState) enqueue(fn func()) {
+	st.qmu.Lock()
+	st.queue = append(st.queue, fn)
+	if st.draining {
+		st.qmu.Unlock()
+		return
+	}
+	st.draining = true
+	st.qmu.Unlock()
+	go st.drain()
+}
+
+func (st *pairingUIState) drain() {
+	for {
+		st.qmu.Lock()
+		if len(st.queue) == 0 {
+			st.draining = false
+			st.qmu.Unlock()
+			return
+		}
+		fn := st.queue[0]
+		st.queue[0] = nil
+		st.queue = st.queue[1:]
+		st.qmu.Unlock()
+		fn()
+	}
+}
+
+func (a *App) pairingState() *pairingUIState {
+	if a.pairingUI == nil {
+		a.pairingUI = &pairingUIState{port: defaultPairingPort, portDraft: strconv.Itoa(defaultPairingPort)}
+	}
+	return a.pairingUI
+}
+
+func pairingErrorCode(err error) string {
+	var pe *protocol.Error
+	if errors.As(err, &pe) {
+		return pe.Code
+	}
+	return ""
+}
+
+// pairingErrorMessage maps a daemon error to local copy by code only. Raw
+// daemon messages may carry paths or payloads and are never displayed.
+func pairingErrorMessage(err error) string {
+	switch pairingErrorCode(err) {
+	case protocol.CodeInvalidParams:
+		return t("端口需为 1–65535 之间的整数", "Port must be an integer between 1 and 65535")
+	case protocol.CodeInvalidRequest:
+		return t("仅本机 App 管理的后台服务支持手机配对", "Phone pairing requires the local daemon managed by this app")
+	case protocol.CodeMethodNotFound:
+		return t("当前后台服务不支持手机配对，请重启或更新后台服务", "This daemon does not support phone pairing; restart or update it")
+	case protocol.CodeInternal, protocol.CodeBusy, protocol.CodeTimeout:
+		return t("配对服务暂时不可用，请检查本机 Tailscale 与端口后重试", "Pairing is unavailable; check Tailscale and the port, then retry")
+	default:
+		return t("无法连接本机后台服务，请确认后台服务正在运行", "Cannot reach the local daemon; make sure it is running")
+	}
+}
+
+// pairingCall runs one chat.pair.* RPC against the local daemon socket.
+func (a *App) pairingCall(ctx context.Context, method string, params any, out any) error {
+	client, err := dialDaemon(ctx, a.socket())
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	return client.rpc(ctx, method, params, out)
+}
+
+func (a *App) pairingStartRPC(ctx context.Context, port int) (daemonPairingSnapshot, error) {
+	var snap daemonPairingSnapshot
+	err := a.pairingCall(ctx, pairingMethodStart, map[string]any{"port": port}, &snap)
+	return snap, err
+}
+
+func (a *App) pairingSnapshotRPC(ctx context.Context) (daemonPairingSnapshot, error) {
+	var snap daemonPairingSnapshot
+	err := a.pairingCall(ctx, pairingMethodSnapshot, map[string]any{}, &snap)
+	return snap, err
+}
+
+func (a *App) pairingRefreshRPC(ctx context.Context) (daemonPairingSnapshot, error) {
+	var snap daemonPairingSnapshot
+	err := a.pairingCall(ctx, pairingMethodRefresh, map[string]any{}, &snap)
+	return snap, err
+}
+
+func (a *App) pairingStopRPC(ctx context.Context) error {
+	return a.pairingCall(ctx, pairingMethodStop, map[string]any{}, nil)
+}
+
+func (a *App) configuredPairingPort() int {
+	port := settingsInt(a.settingsValues, defaultPairingPort, "pairing", "port")
+	if port < minPairingPort || port > maxPairingPort {
+		return defaultPairingPort
+	}
+	return port
+}
+
+func (a *App) savePairingPortSetting(port int) error {
+	patch := settingsPatch([]string{"pairing", "port"}, port)
+	if a.settingsStore == nil {
+		values := map[string]any{}
+		for k, v := range a.settingsValues {
+			values[k] = v
+		}
+		pairing := map[string]any{}
+		if existing, ok := a.settingsValues["pairing"].(map[string]any); ok {
+			for k, v := range existing {
+				pairing[k] = v
+			}
+		}
+		pairing["port"] = port
+		values["pairing"] = pairing
+		a.settingsValues = values
+		return nil
+	}
+	doc, err := a.settingsStore.Patch(patch)
+	if err != nil {
+		return err
+	}
+	a.settingsValues = doc.Values
+	currentRemoteSettings = doc.Values
+	return nil
+}
+
+func (a *App) clearPairingQR(st *pairingUIState) {
+	if st.qr != nil || st.qrPayload != "" {
+		st.qrGen++
+	}
+	st.qr = nil
+	st.qrPayload = ""
+}
+
+func renderPairingQR(payload string) (*ui.Bitmap, error) {
+	code, err := qrcode.New(payload, qrcode.Medium)
+	if err != nil {
+		return nil, errors.New("render pairing QR")
+	}
+	return ui.NewBitmap(code.Image(int(pairingQRSize))), nil
+}
+
+// applyPairingSnapshot stores a sanitized snapshot and rebuilds the QR bitmap.
+// Only an active snapshot keeps its payload, and only in memory.
+func (a *App) applyPairingSnapshot(st *pairingUIState, snap daemonPairingSnapshot) {
+	st.loading = false
+	st.refreshing = false
+	st.errMsg = ""
+	if !snap.Running {
+		snap.State = "empty"
+		snap.Endpoint = ""
+		snap.PairedDevices = 0
+	}
+	if snap.State == "" {
+		snap.State = "empty"
+	}
+	if !snap.Running || snap.State != "active" {
+		snap.Payload = ""
+		snap.ExpiresAt = ""
+		snap.RemainingMS = 0
+	}
+	if snap.Running && snap.State == "active" {
+		if snap.RemainingMS < 0 {
+			snap.RemainingMS = 0
+		}
+		st.deadline = time.Now().Add(time.Duration(snap.RemainingMS) * time.Millisecond)
+		switch {
+		case snap.Payload == "":
+			a.clearPairingQR(st)
+			st.errMsg = t("配对服务未返回二维码，请刷新重试", "Pairing returned no QR code; refresh to retry")
+		case snap.Payload != st.qrPayload || st.qr == nil:
+			bmp, err := renderPairingQR(snap.Payload)
+			if err != nil {
+				a.clearPairingQR(st)
+				st.errMsg = t("二维码生成失败，请刷新重试", "Could not build the QR code; refresh to retry")
+			} else {
+				st.qr = bmp
+				st.qrPayload = snap.Payload
+				st.qrGen++
+			}
+		}
+	} else {
+		st.deadline = time.Time{}
+		a.clearPairingQR(st)
+	}
+	// Drop the raw payload after encoding; qrPayload keeps only a dedupe key
+	// while the QR is on screen and is cleared with the QR.
+	snap.Payload = ""
+	st.snap = snap
+}
+
+func (a *App) failPairingRequest(st *pairingUIState, err error) {
+	st.loading = false
+	st.refreshing = false
+	st.deadline = time.Time{}
+	a.clearPairingQR(st)
+	st.snap = daemonPairingSnapshot{}
+	st.errMsg = pairingErrorMessage(err)
+}
+
+func (a *App) openPairingPopover() {
+	st := a.pairingState()
+	if st.open {
+		return
+	}
+	if a.daemonUI != nil {
+		a.daemonUI.open = false
+		a.daemonUI.confirmRestart = false
+	}
+	if a.quota != nil {
+		a.quota.open = false
+		a.quota.editing = false
+	}
+	port := a.configuredPairingPort()
+	st.open = true
+	st.everEngaged = true
+	st.port = port
+	st.portDraft = strconv.Itoa(port)
+	st.portErr = ""
+	st.errMsg = ""
+	st.loading = true
+	st.refreshing = false
+	st.deadline = time.Time{}
+	st.snap = daemonPairingSnapshot{}
+	a.clearPairingQR(st)
+	epoch := st.epoch.Add(1)
+	st.enqueue(func() {
+		a.runPairingStart(st, epoch, port)
+	})
+}
+
+func (a *App) runPairingStart(st *pairingUIState, epoch uint64, port int) {
+	if st.epoch.Load() != epoch {
+		return
+	}
+	fn := st.startFn
+	if fn == nil {
+		fn = a.pairingStartRPC
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), pairingRPCStartTimeout)
+	defer cancel()
+	snap, err := fn(ctx, port)
+	a.post(func() {
+		if !st.open || st.epoch.Load() != epoch {
+			return
+		}
+		if err != nil {
+			a.failPairingRequest(st, err)
+			return
+		}
+		a.applyPairingSnapshot(st, snap)
+	})
+}
+
+func (a *App) refreshPairingCode() {
+	st := a.pairingState()
+	if !st.open || st.loading || st.refreshing {
+		return
+	}
+	epoch := st.epoch.Add(1)
+	st.refreshing = true
+	st.errMsg = ""
+	st.portErr = ""
+	st.snap = daemonPairingSnapshot{}
+	st.deadline = time.Time{}
+	a.clearPairingQR(st)
+	port := st.port
+	st.enqueue(func() {
+		a.runPairingRefresh(st, epoch, port)
+	})
+}
+
+func (a *App) runPairingRefresh(st *pairingUIState, epoch uint64, port int) {
+	if st.epoch.Load() != epoch {
+		return
+	}
+	refreshFn := st.refreshFn
+	if refreshFn == nil {
+		refreshFn = a.pairingRefreshRPC
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), pairingRPCRefreshTimeout)
+	snap, err := refreshFn(ctx)
+	cancel()
+	if err != nil && pairingErrorCode(err) == protocol.CodeInvalidRequest && st.epoch.Load() == epoch {
+		// The daemon may have restarted or pairing may have stopped while the
+		// panel stayed open; refresh falls back to a fresh start.
+		startFn := st.startFn
+		if startFn == nil {
+			startFn = a.pairingStartRPC
+		}
+		startCtx, startCancel := context.WithTimeout(context.Background(), pairingRPCStartTimeout)
+		snap, err = startFn(startCtx, port)
+		startCancel()
+	}
+	a.post(func() {
+		if !st.open || st.epoch.Load() != epoch {
+			return
+		}
+		if err != nil {
+			a.failPairingRequest(st, err)
+			return
+		}
+		a.applyPairingSnapshot(st, snap)
+	})
+}
+
+func (a *App) pollPairingSnapshot() {
+	st := a.pairingState()
+	if !st.open || st.loading || st.refreshing {
+		return
+	}
+	epoch := st.epoch.Load()
+	st.enqueue(func() {
+		if st.epoch.Load() != epoch {
+			return
+		}
+		fn := st.snapshotFn
+		if fn == nil {
+			fn = a.pairingSnapshotRPC
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), pairingRPCSnapshotTimeout)
+		snap, err := fn(ctx)
+		cancel()
+		a.post(func() {
+			if !st.open || st.epoch.Load() != epoch || st.loading || st.refreshing {
+				return
+			}
+			if err != nil {
+				a.failPairingRequest(st, err)
+				return
+			}
+			a.applyPairingSnapshot(st, snap)
+		})
+	})
+}
+
+// closePairingPopover hides the panel immediately, clears any QR payload from
+// UI memory, and queues a stop that revokes unused codes and closes the
+// listener.
+func (a *App) closePairingPopover() {
+	st := a.pairingUI
+	if st == nil || !st.open {
+		return
+	}
+	st.epoch.Add(1)
+	st.open = false
+	st.loading = false
+	st.refreshing = false
+	st.errMsg = ""
+	st.portErr = ""
+	st.deadline = time.Time{}
+	st.snap = daemonPairingSnapshot{}
+	a.clearPairingQR(st)
+	a.enqueuePairingStop(st)
+}
+
+func (a *App) enqueuePairingStop(st *pairingUIState) {
+	st.enqueue(func() {
+		fn := st.stopFn
+		if fn == nil {
+			fn = a.pairingStopRPC
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), pairingRPCStopTimeout)
+		defer cancel()
+		_ = fn(ctx)
+	})
+}
+
+// stopPairingForQuit queues a final idempotent stop and waits briefly for the
+// local daemon to revoke the code and close the listener before the app exits.
+func (a *App) stopPairingForQuit() {
+	st := a.pairingUI
+	if st == nil || !st.everEngaged {
+		return
+	}
+	st.epoch.Add(1)
+	st.open = false
+	st.loading = false
+	st.refreshing = false
+	st.deadline = time.Time{}
+	st.snap = daemonPairingSnapshot{}
+	a.clearPairingQR(st)
+
+	done := make(chan struct{})
+	st.enqueue(func() {
+		defer close(done)
+		fn := st.stopFn
+		if fn == nil {
+			fn = a.pairingStopRPC
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), pairingRPCStopTimeout)
+		defer cancel()
+		_ = fn(ctx)
+	})
+	timer := time.NewTimer(pairingQuitWaitTimeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
+func (a *App) applyPairingPort() {
+	st := a.pairingState()
+	if !st.open || st.loading || st.refreshing {
+		return
+	}
+	raw := strings.TrimSpace(st.portDraft)
+	port, err := strconv.Atoi(raw)
+	if err != nil || port < minPairingPort || port > maxPairingPort {
+		st.portErr = t("端口需为 1–65535 之间的整数", "Port must be an integer between 1 and 65535")
+		return
+	}
+	if err := a.savePairingPortSetting(port); err != nil {
+		st.portErr = t("保存端口设置失败", "Could not save the port")
+		return
+	}
+	st.portErr = ""
+	st.port = port
+	st.portDraft = strconv.Itoa(port)
+	st.errMsg = ""
+	st.loading = true
+	st.refreshing = false
+	st.deadline = time.Time{}
+	st.snap = daemonPairingSnapshot{}
+	a.clearPairingQR(st)
+	epoch := st.epoch.Add(1)
+	st.enqueue(func() {
+		a.runPairingStart(st, epoch, port)
+	})
+}
+
+func (a *App) togglePairingPopover() {
+	st := a.pairingState()
+	if st.open {
+		a.closePairingPopover()
+		return
+	}
+	a.openPairingPopover()
+}
+
+func (a *App) pairingRailButton() {
+	type railState struct {
+		open, dark bool
+	}
+	watchUI(func() railState {
+		return railState{a.pairingState().open, a.palette.Dark}
+	}, func(railState) { a.pairingRailButtonView() })
+}
+
+func (a *App) pairingRailButtonView() {
+	st := a.pairingState()
+	p := a.palette
+	btn := ui.ButtonBase().Style(
+		style.Width(36), style.Height(32), style.Radius(8), style.NoShrink(true),
+		style.Justify(style.Center), style.Align(style.Center),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Colors: true, Shadow: true}),
+	).Label(t("手机配对", "Phone pairing"))
+	a.railTooltip(btn, t("手机配对", "Phone pairing"))
+	if st.open {
+		btn.Style(style.Background(p.RailToolHover))
+	}
+	btn.Style(style.Hover(style.Background(p.RailToolHover)))
+	btn.Children(func() {
+		if svg := Chrome("smartphone"); svg != nil {
+			ui.Icon(svg).Style(style.Width(20), style.Height(20), style.TextColor(p.RailToolGlyph))
+		}
+	})
+	btn.OnClick(func() {
+		a.togglePairingPopover()
+	})
+}
+
+func (a *App) pairingPopover() {
+	a.bindUIContext()
+	watchUI(func() time.Duration {
+		st := a.pairingState()
+		if !st.open || st.loading || st.refreshing {
+			return 0
+		}
+		if st.pollInterval > 0 {
+			return st.pollInterval
+		}
+		if st.snap.Running && st.snap.State == "active" {
+			return time.Second
+		}
+		return 2 * time.Second
+	}, func(delay time.Duration) {
+		if delay == 0 {
+			return
+		}
+		ctx := ui.Current()
+		var cancel func()
+		var poll func()
+		poll = func() {
+			a.pollPairingSnapshot()
+			cancel = ctx.After(delay, poll)
+		}
+		cancel = ctx.After(delay, poll)
+		ui.OnCleanup(func() { cancel() })
+	})
+	watchUI(a.pairingPopoverKey, func(string) {
+		st := a.pairingState()
+		if !st.open {
+			return
+		}
+		a.pairingPopoverView(st)
+	})
+}
+
+func (a *App) pairingPopoverKey() string {
+	st := a.pairingState()
+	if !st.open {
+		return "closed"
+	}
+	return fmt.Sprintf("%t|%t|%t|%d|%t|%s|%s|%d|%s|%s|%t",
+		st.open, st.loading, st.refreshing, st.qrGen,
+		st.snap.Running, st.snap.State, st.snap.Endpoint, st.snap.PairedDevices,
+		st.errMsg, st.portErr, a.palette.Dark)
+}
+
+func (a *App) pairingPopoverView(st *pairingUIState) {
+	p := a.palette
+	ui.Overlay(func() {
+		panel := ui.Column().Key("pairing-popover").Style(
+			style.Position(style.Absolute),
+			style.Left(activityRailWidth+10), style.Bottom(14),
+			style.Width(dialogWidth(pairingPopoverWidth, activityRailWidth+24)),
+			style.MaxHeight(dialogHeight(pairingPopoverMaxH, 28)),
+			floatingPanel(p),
+			style.Background(p.PopoverGround),
+			style.Overflow(style.Clip),
+		)
+		panel.OnHover(func(bool) {})
+		panel.OverlayShortcut(0, ui.KeyEscape, func() {
+			a.closePairingPopover()
+		})
+		panel.Children(func() {
+			a.pairingPopoverBody(st)
+			a.pairingPopoverFooter(st)
+		})
+		panel.OnPressOutside(func() {
+			a.closePairingPopover()
+		})
+	})
+}
+
+func (a *App) pairingStatusPill(st *pairingUIState) (string, style.Color) {
+	p := a.palette
+	switch {
+	case st.loading || st.refreshing:
+		return t("处理中…", "Working…"), p.Amber
+	case st.errMsg != "":
+		return t("不可用", "Unavailable"), p.Red
+	case !st.snap.Running:
+		return t("未启动", "Stopped"), p.Muted
+	case st.snap.State == "active":
+		return t("等待扫码", "Waiting for scan"), p.Green
+	case st.snap.State == "expired":
+		return t("已过期", "Expired"), p.Amber
+	case st.snap.State == "paired":
+		return t("已配对", "Paired"), p.Green
+	default:
+		return t("未启动", "Stopped"), p.Muted
+	}
+}
+
+func (a *App) pairingPopoverHeader(st *pairingUIState) {
+	p := a.palette
+	label, color := a.pairingStatusPill(st)
+	ui.Row().Style(
+		style.Width(style.Fill), style.Padding(14, 16), style.Gap(10),
+		panelCardStyle(p), style.Background(statusCardColor(p)), style.Align(style.Center),
+	).Children(func() {
+		ui.Icon(Chrome("smartphone")).Style(style.Width(18), style.Height(18), style.TextColor(p.Ink))
+		ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
+			ui.Text(t("手机配对", "Phone pairing")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(p.Ink))
+			ui.Text(t("本机后台服务提供一次性二维码", "One-time QR code from the local daemon")).Style(style.FontSize(11), style.TextColor(p.Muted))
+		})
+		ui.Row().Style(
+			style.Padding(4, 8), style.Radius(999), style.Background(daemonTint(color, 0.14)), style.Align(style.Center),
+		).Children(func() {
+			ui.Text(label).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(color))
+		})
+	})
+}
+
+func (a *App) pairingStateCopy(st *pairingUIState) (string, string) {
+	switch {
+	case st.loading:
+		return t("正在启动配对服务…", "Starting pairing…"),
+			t("正在发现本机 Tailscale 地址并生成一次性二维码。", "Finding this computer's Tailscale address and creating a one-time QR code.")
+	case st.refreshing:
+		return t("正在刷新二维码…", "Refreshing QR code…"),
+			t("旧二维码已废止，正在生成新的一次性码。", "The old code is revoked; creating a new one.")
+	case st.snap.Running && st.snap.State == "active":
+		return t("请用手机扫码配对", "Scan with your phone to pair"),
+			t("打开手机 CodeBay Chat，点击“扫码配对”扫描上方二维码。", "Open CodeBay Chat on your phone, tap Scan to Pair, and scan the code above.")
+	case st.snap.Running && st.snap.State == "expired":
+		return t("二维码已过期", "QR code expired"),
+			t("请点击刷新二维码后重新扫码。", "Refresh the QR code and scan again.")
+	case st.snap.Running && st.snap.State == "paired":
+		return t("已配对", "Paired"),
+			t("手机已进入群列表；需要配对另一台设备时请刷新二维码。", "The phone can enter its groups; refresh to pair another device.")
+	case st.errMsg != "":
+		return t("配对服务不可用", "Pairing unavailable"),
+			t("请确认本机后台服务与 Tailscale 状态后重试。", "Check the local daemon and Tailscale, then try again.")
+	default:
+		return t("配对服务未启动", "Pairing stopped"),
+			t("点击刷新二维码重新启动配对服务。", "Refresh the QR code to start pairing again.")
+	}
+}
+
+func pairingRemainingSeconds(st *pairingUIState) int {
+	if st.snap.State != "active" || st.deadline.IsZero() {
+		return 0
+	}
+	remaining := time.Until(st.deadline)
+	if remaining <= 0 {
+		return 0
+	}
+	return int((remaining + time.Second - 1) / time.Second)
+}
+
+func (a *App) pairingQRCard(st *pairingUIState) {
+	p := a.palette
+	title, detail := a.pairingStateCopy(st)
+	active := st.snap.Running && st.snap.State == "active" && st.qr != nil
+	ui.Column().Style(
+		style.Width(style.Fill), style.Padding(12), style.Gap(8), style.Align(style.Center), panelCardStyle(p),
+	).Children(func() {
+		ui.Column().Style(
+			style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center),
+		).Children(func() {
+			if active {
+				bmp := st.qr
+				ui.Image(func() ui.ImageSource { return bmp }).Fit(ui.Contain).Style(
+					style.Width(pairingQRSize), style.Height(pairingQRSize),
+					style.Padding(8), style.Radius(12), style.Background(hex(0xFFFFFF)),
+				)
+				return
+			}
+			placeholder := "smartphone"
+			iconColor := p.Muted
+			switch {
+			case st.loading || st.refreshing:
+			case st.errMsg != "":
+				placeholder, iconColor = "alert", p.Red
+			case st.snap.Running && st.snap.State == "expired":
+				placeholder, iconColor = "clock", p.Amber
+			case st.snap.Running && st.snap.State == "paired":
+				placeholder, iconColor = "check", p.Green
+			}
+			ui.Column().Style(
+				style.Width(pairingQRSize), style.Height(pairingQRSize), style.Radius(12),
+				style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Hairline),
+				style.Align(style.Center), style.Justify(style.Center), style.Gap(8),
+			).Children(func() {
+				if st.loading || st.refreshing {
+					ui.Spinner().Style(style.FontSize(20), style.TextColor(p.Muted))
+					return
+				}
+				if svg := Chrome(placeholder); svg != nil {
+					ui.Icon(svg).Style(style.Width(28), style.Height(28), style.TextColor(iconColor))
+				}
+			})
+		})
+		ui.Text(title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(p.Ink), style.TextAlign(style.Center))
+		ui.Text(detail).Style(style.FontSize(11.5), style.TextColor(p.Muted), style.TextAlign(style.Center), style.MaxWidth(280))
+		if st.snap.Running && st.snap.State == "active" {
+			watchUI(func() int { return pairingRemainingSeconds(st) }, func(seconds int) {
+				ui.Text(fmt.Sprintf(t("有效期剩余 %d 秒", "Expires in %ds"), seconds)).Style(
+					style.FontSize(12), style.FontWeight(600), style.TextColor(p.Ink),
+				)
+			})
+		}
+		if st.snap.Running && st.snap.Endpoint != "" {
+			a.daemonInfoRow(t("监听地址", "Listen address"), st.snap.Endpoint, p.Ink, st.snap.Endpoint)
+		}
+		a.daemonInfoRow(t("已配对设备", "Paired devices"), fmt.Sprintf("%d", st.snap.PairedDevices), p.Ink, "")
+	})
+}
+
+func (a *App) pairingPortCard(st *pairingUIState) {
+	p := a.palette
+	busy := st.loading || st.refreshing
+	ui.Column().Style(
+		style.Width(style.Fill), style.Padding(12, 14), style.Gap(8), panelCardStyle(p),
+	).Children(func() {
+		ui.Text(t("监听端口", "Listen port")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Ink))
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+			v := bindUI(&st.portDraft)
+			input := ui.TextInput(v).OnChange(func() { st.portDraft = v.Peek() })
+			input.Placeholder("8787").Style(style.FontSize(12.5), panelFieldStyle(p), style.Padding(5, 10), style.Grow(1))
+			input.OnSubmit(func() {
+				a.applyPairingPort()
+			})
+			label := t("应用", "Apply")
+			btn := ui.ButtonBase().Style(
+				style.Height(panelControlHeight), style.Padding(0, 12), style.Gap(5), panelPlainStyle(p),
+				style.Justify(style.Center), style.Align(style.Center),
+			).Label(label).Disabled(busy)
+			btn.Children(func() {
+				ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(p.Ink))
+			})
+			btn.OnClick(func() {
+				if !busy {
+					a.applyPairingPort()
+				}
+			})
+		})
+		if st.portErr != "" {
+			ui.Text(st.portErr).Style(style.FontSize(11), style.TextColor(p.Red))
+		} else {
+			ui.Text(t("默认 8787，范围 1–65535；修改后点击应用会重新启动配对服务。", "Default 8787, range 1–65535; applying restarts pairing.")).Style(
+				style.FontSize(10.5), style.TextColor(p.Muted),
+			)
+		}
+	})
+}
+
+func (a *App) pairingPopoverBody(st *pairingUIState) {
+	p := a.palette
+	maxH := pairingPopoverMaxH - 76
+	reserved := float32(28 + 76)
+	ui.ScrollView().TrackScroll(a.scrollState("pairing-popover")).Style(style.Width(style.Fill), style.MaxHeight(dialogHeight(maxH, reserved))).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(12, 12, 0, 12), style.Gap(8)).Children(func() {
+			a.pairingPopoverHeader(st)
+			if st.errMsg != "" {
+				a.daemonBanner(st.errMsg, p.Red)
+			}
+			a.pairingQRCard(st)
+			a.pairingPortCard(st)
+		})
+	})
+}
+
+func (a *App) pairingPopoverFooter(st *pairingUIState) {
+	p := a.palette
+	busy := st.loading || st.refreshing
+	ui.Column().Style(style.Width(style.Fill), style.Padding(12, 12, 12, 12), style.NoShrink(true), style.Gap(8)).Children(func() {
+		ui.Text(t("关闭面板将停止配对服务并撤销未使用的二维码。", "Closing this panel stops pairing and revokes any unused code.")).Style(
+			style.FontSize(10.5), style.TextColor(p.Muted),
+		)
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+			closeLabel := t("关闭", "Close")
+			closeBtn := ui.ButtonBase().Style(
+				style.Height(panelControlHeight), style.Padding(0, 11), style.Gap(5), panelPlainStyle(p),
+				style.Justify(style.Center), style.Align(style.Center),
+			).Label(closeLabel)
+			closeBtn.Children(func() {
+				ui.Text(closeLabel).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(p.Ink))
+			})
+			closeBtn.OnClick(func() {
+				a.closePairingPopover()
+			})
+			ui.Spacer()
+			refreshLabel := t("刷新二维码", "Refresh QR")
+			if st.refreshing {
+				refreshLabel = t("刷新中…", "Refreshing…")
+			}
+			refreshBtn := ui.ButtonBase().Style(
+				style.Height(panelControlHeight), style.Padding(0, 12), style.Gap(6), panelPrimaryStyle(p),
+				style.Justify(style.Center), style.Align(style.Center),
+			).Label(refreshLabel).Disabled(busy)
+			refreshBtn.Children(func() {
+				if st.refreshing {
+					ui.Spinner().Style(style.FontSize(11), style.TextColor(p.primaryInk()))
+				} else if svg := Chrome("refresh"); svg != nil {
+					ui.Icon(svg).Style(style.Width(13), style.Height(13), style.TextColor(p.primaryInk()))
+				}
+				ui.Text(refreshLabel).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.primaryInk()))
+			})
+			refreshBtn.OnClick(func() {
+				if !busy {
+					a.refreshPairingCode()
+				}
+			})
+		})
+	})
+}

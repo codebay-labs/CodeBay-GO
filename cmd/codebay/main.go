@@ -70,7 +70,7 @@ func main() {
 	// The daemon is this binary in a process of its own: branch before any
 	// window lock, state or platform setup exists.
 	if daemonRequested(os.Args[1:]) {
-		daemoncmd.Run(daemonSocketArg(os.Args[1:]))
+		daemoncmd.RunLocal(daemonSocketArg(os.Args[1:]))
 		return
 	}
 

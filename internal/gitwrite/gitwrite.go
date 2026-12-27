@@ -31,26 +31,27 @@ const (
 
 // Errors a caller decides on rather than reports verbatim.
 var (
-	ErrNoDirectory     = errors.New("gitwrite: a directory is required")
-	ErrInvalidPath     = errors.New("gitwrite: a path must stay inside the repository")
-	ErrInvalidOption   = errors.New("gitwrite: invalid option")
-	ErrInvalidBranch   = errors.New("gitwrite: git rejects this branch name")
-	ErrUnknownRevision = errors.New("gitwrite: the revision does not exist")
-	ErrEmptyMessage    = errors.New("gitwrite: a commit needs a message")
-	ErrNoIdentity      = errors.New("gitwrite: git has no commit identity")
-	ErrNoHead          = errors.New("gitwrite: the repository has no commit to go back to")
-	ErrConflicted      = errors.New("gitwrite: a conflicted path has no single earlier version")
-	ErrUntracked       = errors.New("gitwrite: an untracked path has nothing to restore")
-	ErrNoPaths         = errors.New("gitwrite: no paths given")
-	ErrDirtyWorktree   = errors.New("gitwrite: the worktree has uncommitted changes")
-	ErrMainWorktree    = errors.New("gitwrite: the main worktree cannot be removed")
-	ErrNotAWorktree    = errors.New("gitwrite: not a registered worktree")
-	ErrPathExists      = errors.New("gitwrite: the path already exists")
-	ErrBranchNotMerged = errors.New("gitwrite: the branch is not fully merged")
-	ErrNotFastForward  = errors.New("gitwrite: the branch cannot be fast-forwarded")
-	ErrFetchFailed     = errors.New("gitwrite: the fetch failed")
-	ErrTokenUnknown    = errors.New("gitwrite: unknown or already used plan token")
-	ErrTokenExpired    = errors.New("gitwrite: the plan token has expired")
+	ErrNoDirectory          = errors.New("gitwrite: a directory is required")
+	ErrInvalidPath          = errors.New("gitwrite: a path must stay inside the repository")
+	ErrInvalidOption        = errors.New("gitwrite: invalid option")
+	ErrInvalidBranch        = errors.New("gitwrite: git rejects this branch name")
+	ErrUnknownRevision      = errors.New("gitwrite: the revision does not exist")
+	ErrEmptyMessage         = errors.New("gitwrite: a commit needs a message")
+	ErrNoIdentity           = errors.New("gitwrite: git has no commit identity")
+	ErrNoHead               = errors.New("gitwrite: the repository has no commit to go back to")
+	ErrConflicted           = errors.New("gitwrite: a conflicted path has no single earlier version")
+	ErrUntracked            = errors.New("gitwrite: an untracked path has nothing to restore")
+	ErrNoPaths              = errors.New("gitwrite: no paths given")
+	ErrDirtyWorktree        = errors.New("gitwrite: the worktree has uncommitted changes")
+	ErrMainWorktree         = errors.New("gitwrite: the main worktree cannot be removed")
+	ErrNotAWorktree         = errors.New("gitwrite: not a registered worktree")
+	ErrPathExists           = errors.New("gitwrite: the path already exists")
+	ErrManagedWorktreeLimit = errors.New("gitwrite: managed worktree limit reached")
+	ErrBranchNotMerged      = errors.New("gitwrite: the branch is not fully merged")
+	ErrNotFastForward       = errors.New("gitwrite: the branch cannot be fast-forwarded")
+	ErrFetchFailed          = errors.New("gitwrite: the fetch failed")
+	ErrTokenUnknown         = errors.New("gitwrite: unknown or already used plan token")
+	ErrTokenExpired         = errors.New("gitwrite: the plan token has expired")
 
 	// ErrNoUpstream reports that git has no destination to push to.
 	ErrNoUpstream = errors.New("gitwrite: the branch has no upstream")
@@ -98,6 +99,9 @@ type Writer struct {
 	// Sessions counts the sessions still running in a worktree. Only the caller
 	// knows; a plan reports the number so a confirmation can say it.
 	Sessions func(repositoryRoot, worktreePath string) int
+	// ManagedWorktreeLimit caps the managed worktrees kept under
+	// .codebay-worktrees per repository. Zero uses DefaultManagedWorktreeLimit.
+	ManagedWorktreeLimit int
 
 	gates gateTable
 	plans planTable

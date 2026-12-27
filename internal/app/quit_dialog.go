@@ -133,6 +133,9 @@ func (a *App) requestAppQuit() {
 	// The tick writes the tabs once a second; a quit right after a close or
 	// an open must not leave the previous set behind for the next launch.
 	a.persistTabsIfChanged()
+	// Phone pairing must revoke any unused code and close its listener before
+	// the app process exits; the local daemon keeps running.
+	a.stopPairingForQuit()
 	if a.quitApp != nil {
 		a.quitApp()
 		return

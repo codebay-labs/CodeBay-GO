@@ -14,6 +14,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
+	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/policy"
@@ -835,7 +836,8 @@ func (b *Bridge) EnsureWorktree(ctx context.Context, remote, repoDir, topicID, h
 	}
 	var wtList struct {
 		Worktrees []struct {
-			Path string `json:"path"`
+			Path   string `json:"path"`
+			Branch string `json:"branch"`
 		} `json:"worktrees"`
 	}
 	if err := link.callRPC(protocol.MethodWorkspacesList, map[string]any{"directory": repoDir}, &wtList); err != nil {
@@ -851,8 +853,27 @@ func (b *Bridge) EnsureWorktree(ctx context.Context, remote, repoDir, topicID, h
 	wtPath, branch := remoteWorktreePath(repoRoot, topicID, handle)
 	for _, existing := range wtList.Worktrees {
 		if path.Clean(existing.Path) == path.Clean(wtPath) {
+			if existing.Branch != branch {
+				return "", "", "", fmt.Errorf("%w: %s is checked out on %q, want %q", gitwrite.ErrPathExists, wtPath, existing.Branch, branch)
+			}
 			return repoRoot, wtPath, branch, nil
 		}
+	}
+	managedRoot := path.Join(path.Clean(repoRoot), gitwrite.ManagedWorktreeDir)
+	managedCount := 0
+	for _, existing := range wtList.Worktrees {
+		target := path.Clean(existing.Path)
+		if target == path.Clean(repoRoot) {
+			continue
+		}
+		if strings.HasPrefix(target, managedRoot+"/") {
+			managedCount++
+		}
+	}
+	if managedCount >= gitwrite.DefaultManagedWorktreeLimit {
+		return "", "", "", fmt.Errorf("%w: remote repository %s has %d managed worktrees under %s (limit %d); reuse or remove one explicitly",
+			gitwrite.ErrManagedWorktreeLimit, repoRoot, managedCount,
+			gitwrite.ManagedWorktreeDir, gitwrite.DefaultManagedWorktreeLimit)
 	}
 	var added struct {
 		RepositoryRoot string `json:"RepositoryRoot"`

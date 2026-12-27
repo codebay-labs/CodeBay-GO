@@ -35,6 +35,13 @@
 - 同一时刻只允许一个 render 实例：Makefile 已加 `/tmp/codebay-render.lock` 锁，第二个实例直接退出；不得绕锁、不得后台并发、失败一次就停、不自动重试。
 - 跑任何 render 前先看内存余量：OrbStack、DataGrip 等大内存常驻在跑时最容易把 24GB 顶满。
 
+## 工作树与磁盘限制
+
+- 每仓库 `.codebay-worktrees/` 下由 CodeBay 管理的受管工作树默认最多 3 棵（以同仓库主树目录为基准，不计主树及用户自建的普通工作树；从普通/受管附加工作树或嵌套目录调用也按主树判定）。由 `internal/gitwrite` 的 `AddWorktree` 在公共创建路径按仓库串行计数与创建，超限直接报错且不自动删除已有工作树；远端 daemon 与本机走同一限制。
+- 默认复用已有受管工作树与验收树，禁止通过换后缀等方式另建树绕过上限；同一验收树上的构建/测试必须串行执行；磁盘不足时先停下回报。
+- 不得自动清理用户共享的 Go 构建缓存（如 `GOCACHE` / `go-build`），也不得自动删除其他成员的工作树。
+- 该限制只约束 CodeBay 自动创建工作树的产品路径，不覆盖手动 `git worktree add` 等 git 命令。
+
 ## 故障复盘（Postmortem，强制）
 
 - **改前必查**：修改 `internal/app`、`internal/channels`、`internal/acpservice`、`internal/remotessh`、`cmd/render` 等核心模块前，必须先查阅 [docs/postmortem/INDEX.md](docs/postmortem/INDEX.md) 并阅读对应领域的复盘文档，避免重复引入历史事故。

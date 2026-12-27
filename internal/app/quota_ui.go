@@ -151,6 +151,7 @@ func (a *App) toggleQuotaPopover() {
 		a.daemonUI.open = false
 		a.daemonUI.confirmRestart = false
 	}
+	a.closePairingPopover()
 	st.open = true
 	st.editing = false
 	st.scopeHost = ""

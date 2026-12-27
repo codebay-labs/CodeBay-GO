@@ -13,6 +13,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/gitapi"
+	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/gitwriteapi"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/policy"
@@ -384,7 +385,8 @@ func (d *daemonDriver) EnsureWorktree(ctx context.Context, remote, repoDir, topi
 	b, _ := json.Marshal(out)
 	var list struct {
 		Worktrees []struct {
-			Path string `json:"path"`
+			Path   string `json:"path"`
+			Branch string `json:"branch"`
 		} `json:"worktrees"`
 	}
 	if json.Unmarshal(b, &list) != nil || len(list.Worktrees) == 0 {
@@ -400,6 +402,9 @@ func (d *daemonDriver) EnsureWorktree(ctx context.Context, remote, repoDir, topi
 	branch := "cb/" + shortTopic + "/" + token
 	for _, existing := range list.Worktrees {
 		if filepath.Clean(existing.Path) == filepath.Clean(wtPath) {
+			if existing.Branch != branch {
+				return "", "", "", fmt.Errorf("%w: %s is checked out on %q, want %q", gitwrite.ErrPathExists, wtPath, existing.Branch, branch)
+			}
 			return repoRoot, wtPath, branch, nil
 		}
 	}

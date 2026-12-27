@@ -17,6 +17,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/channelsapi"
+	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
@@ -64,25 +65,30 @@ func TestRemoteHelpers(t *testing.T) {
 }
 
 type fakeRemoteDaemon struct {
-	mu          sync.Mutex
-	methods     []string
-	startCount  int
-	promptCount int
-	holdReady   bool
-	sessions    map[string]bool
-	approved    acpservice.ApproveParams
-	mcpResp     string
-	worktrees   []string
-	removed     bool
-	evClients   []*ipc.Client
-	allConns    []net.Conn
-	connSeq     atomic.Int64
-	lastStart   acpservice.StartParams
-	lastPrompt  acpservice.PromptParams
+	mu               sync.Mutex
+	methods          []string
+	startCount       int
+	promptCount      int
+	holdReady        bool
+	sessions         map[string]bool
+	approved         acpservice.ApproveParams
+	mcpResp          string
+	worktrees        []string
+	worktreeBranches map[string]string
+	removed          bool
+	evClients        []*ipc.Client
+	allConns         []net.Conn
+	connSeq          atomic.Int64
+	lastStart        acpservice.StartParams
+	lastPrompt       acpservice.PromptParams
 }
 
 func newFakeRemoteDaemon() *fakeRemoteDaemon {
-	return &fakeRemoteDaemon{worktrees: []string{"/srv/app"}, sessions: map[string]bool{}}
+	return &fakeRemoteDaemon{
+		worktrees:        []string{"/srv/app"},
+		worktreeBranches: map[string]string{},
+		sessions:         map[string]bool{},
+	}
 }
 
 func (f *fakeRemoteDaemon) dial() (*ipc.Client, error) {
@@ -231,7 +237,7 @@ func (f *fakeRemoteDaemon) serve(c *ipc.Client) {
 			var list []map[string]string
 			f.mu.Lock()
 			for _, w := range f.worktrees {
-				list = append(list, map[string]string{"path": w})
+				list = append(list, map[string]string{"path": w, "branch": f.worktreeBranches[w]})
 			}
 			f.mu.Unlock()
 			res = map[string]any{"worktrees": list}
@@ -244,6 +250,10 @@ func (f *fakeRemoteDaemon) serve(c *ipc.Client) {
 			_ = json.Unmarshal(req.Params, &p)
 			f.mu.Lock()
 			f.worktrees = append(f.worktrees, p.Path)
+			if f.worktreeBranches == nil {
+				f.worktreeBranches = map[string]string{}
+			}
+			f.worktreeBranches[p.Path] = p.Branch
 			f.mu.Unlock()
 			res = map[string]string{"RepositoryRoot": p.RepositoryRoot, "Path": p.Path, "Branch": p.Branch}
 		case "workspaces.remove.plan":
@@ -752,5 +762,83 @@ func TestBridgeSkipsAndDisconnectsDisabledHost(t *testing.T) {
 	stMap = bridge.Status().(map[string]HostStatus)
 	if _, ok := stMap["vm121"]; ok {
 		t.Fatalf("disabled vm121 still present in Status: %+v", stMap)
+	}
+}
+
+func TestBridgeEnsureWorktreeManagedLimitAndReuse(t *testing.T) {
+	fake := newFakeRemoteDaemon()
+	fake.worktrees = []string{
+		"/srv/app",
+		"/srv/app/.codebay-worktrees/top-x-dev",
+		"/srv/app/.codebay-worktrees/t-a",
+		"/srv/app/.codebay-worktrees/t-b",
+		"/srv/app/.worktrees/user-ordinary",
+	}
+	fake.worktreeBranches["/srv/app/.codebay-worktrees/top-x-dev"] = "cb/top-x/dev"
+	bridge := NewBridge(Options{
+		DialHost: func(_ context.Context, _ string) (func() (*ipc.Client, error), func(), error) {
+			return fake.dial, nil, nil
+		},
+		PulseInterval: -1,
+	})
+	defer bridge.Close()
+	ctx := context.Background()
+
+	root, wt, br, err := bridge.EnsureWorktree(ctx, "devbox", "/srv/app", "top-x", "dev")
+	if err != nil {
+		t.Fatalf("reuse EnsureWorktree: %v", err)
+	}
+	if root != "/srv/app" || wt != "/srv/app/.codebay-worktrees/top-x-dev" || br != "cb/top-x/dev" {
+		t.Fatalf("reuse result = (%q, %q, %q)", root, wt, br)
+	}
+	fake.mu.Lock()
+	for _, method := range fake.methods {
+		if method == "workspaces.create" {
+			fake.mu.Unlock()
+			t.Fatal("reused worktree called workspaces.create")
+		}
+	}
+	fake.mu.Unlock()
+
+	if _, _, _, err := bridge.EnsureWorktree(ctx, "devbox", "/srv/app", "top-new", "dev"); !errors.Is(err, gitwrite.ErrManagedWorktreeLimit) {
+		t.Fatalf("new managed worktree error = %v, want ErrManagedWorktreeLimit", err)
+	}
+	fake.mu.Lock()
+	creates := 0
+	for _, method := range fake.methods {
+		if method == "workspaces.create" {
+			creates++
+		}
+	}
+	fake.mu.Unlock()
+	if creates != 0 {
+		t.Fatalf("refused worktree still called workspaces.create %d times", creates)
+	}
+}
+
+func TestBridgeEnsureWorktreeRejectsBranchMismatch(t *testing.T) {
+	fake := newFakeRemoteDaemon()
+	fake.worktrees = []string{
+		"/srv/app",
+		"/srv/app/.codebay-worktrees/top-x-dev",
+	}
+	fake.worktreeBranches["/srv/app/.codebay-worktrees/top-x-dev"] = "cb/other/dev"
+	bridge := NewBridge(Options{
+		DialHost: func(_ context.Context, _ string) (func() (*ipc.Client, error), func(), error) {
+			return fake.dial, nil, nil
+		},
+		PulseInterval: -1,
+	})
+	defer bridge.Close()
+
+	if _, _, _, err := bridge.EnsureWorktree(context.Background(), "devbox", "/srv/app", "top-x", "dev"); !errors.Is(err, gitwrite.ErrPathExists) {
+		t.Fatalf("branch mismatch error = %v, want ErrPathExists", err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	for _, method := range fake.methods {
+		if method == "workspaces.create" {
+			t.Fatal("branch mismatch called workspaces.create")
+		}
 	}
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/channelsapi"
+	"github.com/codebay-labs/codebay-go/internal/chatbridge"
 	"github.com/codebay-labs/codebay-go/internal/cron"
 	"github.com/codebay-labs/codebay-go/internal/daemon"
 	"github.com/codebay-labs/codebay-go/internal/files"
@@ -54,9 +55,19 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/verifyapi"
 )
 
-// Run serves the daemon on socket until SIGINT/SIGTERM and never returns
-// normally. An empty socket serves the default one.
+// Run serves the remote/standalone daemon on socket until SIGINT/SIGTERM and
+// never returns normally. It never starts the Tailscale QR pairing listener.
 func Run(socket string) {
+	serve(socket, false)
+}
+
+// RunLocal serves the app-managed local daemon on socket until SIGINT/SIGTERM.
+// Only this local daemon can host the Android QR pairing listener on demand.
+func RunLocal(socket string) {
+	serve(socket, true)
+}
+
+func serve(socket string, localPairing bool) {
 	if socket == "" {
 		socket = paths.DaemonSocket()
 	}
@@ -98,6 +109,15 @@ func Run(socket string) {
 
 	settingsStore := settings.Open(paths.SettingsFile())
 	daemonHandler := newHandler(reg, host, index, projectStore, tabStore, settingsStore)
+	if localPairing {
+		daemonHandler.pairing = newPairingController(pairingDeps{
+			enabled:          true,
+			tailscale:        chatbridge.NewCLITailscale(),
+			backend:          chatbridge.NewIPCBackend(socket, chatbridge.DefaultUpstreamTimeout),
+			upstreamTimeout:  chatbridge.DefaultUpstreamTimeout,
+			tailscaleTimeout: chatbridge.DefaultTailscaleTimeout,
+		})
+	}
 	reg.OnAttention = func(info daemon.Info, sig attention.Signal) {
 		daemonHandler.broadcast(protocol.EventSessionAttention, map[string]any{
 			"session": info, "reason": sig.Reason,
@@ -152,6 +172,9 @@ func Run(socket string) {
 	select {
 	case <-shutdownSignal():
 	case <-stopDaemon:
+	}
+	if daemonHandler.pairing != nil {
+		daemonHandler.pairing.Shutdown()
 	}
 	close(stop)
 	cronCancel()
@@ -247,6 +270,7 @@ type handler struct {
 	remoteBridge *remotessh.Bridge
 	cron         *cron.Scheduler
 	power        *power.Guard
+	pairing      *pairingController
 	stop         func()
 
 	mu    sync.Mutex
@@ -626,6 +650,7 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	} else {
 		fmt.Fprintln(os.Stderr, "daemon: cron scheduler disabled:", err)
 	}
+	h.registerPairingRPCs()
 	return h
 }
 

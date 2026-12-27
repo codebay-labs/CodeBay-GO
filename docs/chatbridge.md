@@ -1,57 +1,58 @@
-# ChatBridge（Android 群聊桥接进程）
+# 手机扫码配对与 ChatBridge（daemon 内置）
 
-`cmd/chatbridge` 是桌面端的独立、可选桥接进程：它在本机回环 Unix socket 上调用 CodeBay Go 桌面 daemon 的 `channels.*` RPC，只把**已有群聊**的阅读与发言能力转换成固定 `/v1` JSON 接口，供 Android 客户端经 Tailscale 使用。Android 端默认使用 `chatbridge pair` 扫码配对；旧版 `chatbridge serve` 静态令牌方式仍保留兼容。
+手机扫码配对已经并入 CodeBay Go 主 App 与本机后台 daemon。`internal/chatbridge` 作为 daemon 内部库运行，在本机回环 Unix socket 上调用 CodeBay Go daemon 的 `channels.*` RPC，只把**已有群聊**的阅读与发言能力转换成固定 `/v1` JSON 接口，供 Android 客户端经 Tailscale 使用。仓库不再构建或分发独立的 `chatbridge` 可执行程序，也不提供独立配对窗口、静态令牌或手动输入地址、令牌的入口。
 
-- 不改桌面 daemon 的默认监听，不新增全局配置，不允许多实例共用同一端口。
-- 不运行第二个 daemon，不直接读写 `Store`/数据库；群聊派发、`@` 解析、话题归属和流式状态仍由桌面 daemon 负责。
-- 仅支持群聊：私聊（`dm`）不会出现在群列表里，针对私聊的读写请求会被拒绝。
-- 不提供私聊、终端、Git、项目管理、机器人配置或通用 RPC 代理。
+## 使用方式（主 App）
+
+- 在左侧栏点击手机配对图标，打开与“后台服务”同款的侧栏浮动面板。
+- 面板按设置中的监听端口（默认 `8787`，范围 `1–65535`）通过本地 IPC 调用 `chat.pair.start`。daemon 自动读取本机 `tailscale status --json`，校验并取得运行节点的 Tailscale IPv4，启动 HTTP listener 并生成一次性二维码；无需输入地址、端口或令牌。
+- 面板只在内存中展示 daemon 返回的二维码载荷、剩余有效期、服务状态、过期/已配对状态和已配对设备数。刷新调用 `chat.pair.refresh`，立即废止旧码并生成新码。
+- 关闭面板（包括点击外部、按 Esc、切换浮层或退出 App）立即调用 `chat.pair.stop`，撤销尚未使用的二维码并关闭 HTTP listener。
+- daemon 退出时同样关闭 listener，并清空进程内的配对码与会话令牌。
+- 仅本机 App 管理的本机 daemon 可以提供配对服务。远端 SSH daemon、stdio daemon 和独立 `codebayd` 不启动 Tailscale HTTP listener；对这些 daemon 调用控制 RPC 会返回错误或空快照。
+- 扫码后手机进入原有群列表流程；同一会话内断线自动重连继续使用会话令牌，退出连接或 daemon 重启后需要重新扫码。
 
 ## 安全边界
 
 ### 网络
 
-- 监听地址必须位于 `100.64.0.0/10` 且必须是本机 Tailscale IPv4 字面量，例如 `100.100.1.2:8787`。`pair` 模式自动从本机 Tailscale 状态取首个 IPv4（默认端口 8787），也可用 `--listen` 显式指定；`serve` 模式必须显式指定 `--listen`。两种模式都拒绝 `0.0.0.0`、`::`、`127.0.0.1`、`localhost`、IPv6、非 Tailscale 地址和缺少端口的写法。
-- 启动监听前会读取本机 `tailscale status --json`，确认 Tailscale 处于 `Running` 且指定监听地址确实是本机 Tailscale 节点的 IPv4 地址；CLI 缺失、未运行、状态超时、输出异常或地址不符都会直接退出，**不会降级为仅检查网段或监听通配地址**。
+- 监听地址必须是本机 Tailscale IPv4 字面量与端口的组合，位于 `100.64.0.0/10` 内，例如 `100.100.1.2:8787`。daemon 拒绝 `0.0.0.0`、`::`、`127.0.0.1`、`localhost`、IPv6、非 Tailscale 地址和缺少端口的写法。
+- 启动监听前会读取本机 `tailscale status --json`，确认 Tailscale 处于 `Running` 且目标地址确实是本机 Tailscale 节点的 IPv4 地址；CLI 缺失、未运行、状态超时、输出异常或地址不符时启动失败，**不会降级为仅检查网段或监听通配地址**。
 - 每个请求的远端来源必须同时在 `100.64.0.0/10` 内，并且能在同一份本机 Tailscale 状态中匹配为本机 Tailscale IPv4 或在线（`Online=true`）的对端节点 IPv4；同网段的非 Tailscale 地址、离线对端、查不到的对端一律返回 `403`，且不会访问桌面 IPC。不信任 `X-Forwarded-For` 等转发头，也不接受代理降级。
 - Tailscale 状态读取默认超时 3 秒；读取失败或超时返回 `503`，不继续处理请求。错误响应和日志不包含 Tailscale 节点名、主机名、账号或完整状态内容。
 - 拒绝代理形式的绝对请求 URI，所有响应都不做重定向。
-- 手机端应直接连接 `http://<桌面 Tailscale IPv4>:<端口>`，禁用系统/环境代理并禁用 HTTP 重定向；桥接进程本身不终止 TLS，依赖 Tailscale 隧道的加密与身份隔离。
+- 手机端直接连接 `http://<桌面 Tailscale IPv4>:<端口>`，禁用系统/环境代理并禁用 HTTP 重定向；daemon 不终止 TLS，依赖 Tailscale 隧道的加密与身份隔离。
 
 ### 鉴权与令牌
 
-- 所有 `/v1/*` 请求都必须携带 `Authorization: Bearer <credential>`（恰好一个请求头）；错误响应不会回显凭据、二维码内容、上游错误文本或节点身份；桥接进程日志只记录监听地址和 upstream socket 路径。
-- **配对码**（仅 `chatbridge pair` 模式）：32 字节 `crypto/rand` 随机数经 `base64.RawURLEncoding` 无填充编码的 43 字符，只用于 `POST /v1/pair`，有效期 120 秒，一次核销即失效。配对码不能访问任何群聊路由。
-- **会话令牌**（仅 `chatbridge pair` 模式）：配对成功后签发的 32 字节随机数小写十六进制文本（64 字符），只保存在桌面桥接进程和手机进程内存中，桥接重启即全部失效；默认最多保留 8 个已配对设备，超过上限时淘汰最早签发的会话；会话令牌不能用于 `/v1/pair` 换取新码。
-- **旧版静态令牌**（`chatbridge serve` 模式）：从 `--token-file` 读取，要求至少 32 字节、至少 8 种不同字节、不能含空白；默认 `token generate` 生成 32 字节随机数的十六进制文本（64 字符）。令牌文件必须归当前用户所有、为普通文件（拒绝符号链接）、权限为 `0600`（平台差异见“平台支持边界”）。静态令牌只能访问群聊路由，不能调用 `/v1/pair`，也不能换取配对码。桥接进程只在启动时读取一次令牌；运行中覆盖令牌文件不会让进程内旧令牌立即失效。
-- 配对码、二维码原文和二维码图片禁止进入 URL、日志、剪贴板、普通文件（除桥接本地运行必需的内存状态外）、仓库或交付回报；禁止在线生成二维码。手机端令牌和配对码只保存在进程内存中，不落盘。
+- 所有 `/v1/*` 请求都必须携带 `Authorization: Bearer <credential>`（恰好一个请求头）；错误响应不会回显凭据、二维码内容、上游错误文本或节点身份；daemon 日志不记录配对载荷、配对码或会话令牌。
+- **配对码**：32 字节 `crypto/rand` 随机数经 `base64.RawURLEncoding` 无填充编码的 43 字符，只用于 `POST /v1/pair`，有效期 120 秒，一次核销即失效。配对码不能访问任何群聊路由。
+- **会话令牌**：配对成功后签发的 32 字节随机数小写十六进制文本（64 字符），仅保存在 daemon 和手机进程内存中，daemon 重启即全部失效；默认最多保留 8 个已配对设备，超过上限时淘汰最早签发的会话；会话令牌不能用于 `/v1/pair` 换取新码。
+- 主 App 不提供静态令牌配置或管理命令；内部库保留的静态令牌认证路径不通过 App 暴露，且静态令牌和会话令牌都不能兑换配对码。
+- 配对码、二维码原文和二维码图片禁止进入 URL、日志、剪贴板、普通文件、仓库或交付回报；禁止在线生成二维码。daemon 只通过本地 IPC 把当前有效二维码载荷返回给主 App 内存展示，手机端令牌和配对码只保存在进程内存中，不落盘。
 
-### 扫码配对（A2）
+### 扫码配对契约（A2）
 
-- 桌面端显式执行 `chatbridge pair`。启动时自动读取本机 `tailscale status --json`，取本机运行节点的首个 Tailscale IPv4，默认监听 `100.64.0.0/10` 内该地址的 `8787` 端口；无需手动生成令牌、输入地址端口或粘贴任何参数即可启动服务并显示本机桌面窗口二维码。
-- 配对窗口优先使用 MyGo 本地原生窗口，在**内存**中用 `go-qrcode` 生成二维码图片；不会额外开启 Web 监听，也不会在终端打印二维码、配对码或会话令牌。
-- 窗口文案跟随系统语言（可用 `CODEBAY_LANG=zh-Hans` 或 `CODEBAY_LANG=en` 固定），同一界面只显示中文或英文，不混排双语。
-- 窗口显示当前二维码、过期倒计时、过期/已配对/已撤销状态，并提供“刷新二维码”。刷新会立即废止旧码；码过期或被刷新后，手机重新扫码即可。关闭窗口会停止桥接服务并撤销尚未使用的二维码。
-- 二维码内容是 UTF-8 纯 JSON（最长 512 字节），格式固定为：
+- 手机端扫描的二维码内容是 UTF-8 纯 JSON（最长 512 字节），格式固定为：
 
 ```json
 {"type":"codebay.chat.pair","v":1,"endpoint":"100.64.0.1:8787","code":"<43 字符一次性码>"}
 ```
 
 - `endpoint` 必须是 `100.64.0.0/10` 内的 Tailscale IPv4 与端口；`type`、`v`、字段、长度和 `code` 编码均严格校验。手机端扫描后只向该地址 `POST /v1/pair`，不自动重试写入；失败时由桌面端刷新二维码后重新扫码。
-- 配对成功后，手机进入原有群列表会话；同一会话内断线自动重连继续使用该会话令牌；退出连接或桥接重启后需要重新扫码。旧版 `serve` 不提供 `/v1/pair`，只保留静态令牌供兼容使用。
+- 配对成功后，手机进入原有群列表会话；同一会话内断线自动重连继续使用该会话令牌；退出连接或 daemon 重启后需要重新扫码。
 
 ### 平台支持边界
 
-- 首版在 macOS 上开发与构建（`darwin-arm64`），真实 Tailscale 网络仍需集成验收。macOS/Linux 使用 Unix 所有者与权限位校验：令牌文件必须是当前用户所有的普通文件且权限为 `0600`。
-- Linux 复用相同 Unix 校验逻辑，但首版未做实机验证；需要按本说明重新核验 Tailscale CLI、Unix socket 和权限行为。
-- Windows 版本不校验令牌文件所有者，且跳过 `0600` 权限位检查；首版**不支持**将 Windows 作为桥接端，不应在 Windows 上部署。
-- 本机必须安装可用的 Tailscale CLI（默认从 `PATH` 查找 `tailscale`，也可用 `--tailscale-bin` 指定路径），且 `tailscale status --json` 能正常返回运行中节点；桥接进程不会自动启动 Tailscale，也不提供关闭节点/对端核验的选项。
+- 首版在 macOS 上开发与构建（`darwin-arm64`），真实 Tailscale 网络仍需集成验收。
+- Linux 复用相同 Unix 逻辑，但首版未做实机验证；需要按本说明重新核验 Tailscale CLI、Unix socket 和权限行为。
+- 首版**不支持**将 Windows 作为配对服务端，不应在 Windows 上启用。
+- 本机必须安装可用的 Tailscale CLI（从 `PATH` 查找 `tailscale`），且 `tailscale status --json` 能正常返回运行中节点；daemon 不会自动启动 Tailscale，也不提供关闭节点/对端核验的选项。
 
 ### 本地 IPC
 
-- 默认连接与桌面相同的 `daemon.sock`（受 `CODEBAY_DATA_DIR` 影响），也可以通过 `--socket` 显式指定。
-- 只调用以下白名单 RPC，并只发送白名单参数：
+- daemon 与主 App 使用同一份数据目录下的 `daemon.sock`；配对服务不额外监听 Web 端口。
+- 群聊桥接只调用以下白名单 RPC，并只发送白名单参数：
   - `channels.list`：无参数
   - `channels.get`：`{"id":"<group_id>"}`
   - `channels.topic.create`：`{"channel_id":"<group_id>","title":"<title>"}`
@@ -71,64 +72,29 @@
 
 当前状态映射用于手机端展示：`running` 可在前台轮询时更新为最终状态，`failed`/`canceled` 为终态。
 
-## 构建
+## daemon 配对 RPC
 
-在仓库根目录执行（不覆盖桌面端 MyGo 适配）：
+最小控制接口注册在本机 daemon 的本地 IPC 上，供主 App 面板调用：
 
-```sh
-GOTOOLCHAIN=auto go build -trimpath -o build/darwin-arm64/chatbridge ./cmd/chatbridge
+| 方法 | 参数 | 行为 |
+|---|---|---|
+| `chat.pair.start` | `{"port":8787}`（可省略，默认 8787；显式端口必须是 1–65535 整数） | 启动或确认当前配对服务，返回快照。同一端口运行中幂等；同端口已过期/已配对会生成新码；切换端口会停止旧服务并用新端口重启（旧会话令牌失效）；Tailscale 校验或监听失败不留下活动状态与旧码。 |
+| `chat.pair.snapshot` | `{}` | 返回当前快照；未启动或非本机 daemon 返回空快照；不产生错误。 |
+| `chat.pair.refresh` | `{}` | 仅在服务运行中可用，废止旧码并生成新码，返回活动快照。 |
+| `chat.pair.stop` | `{}` | 撤销未使用码并关闭 HTTP listener，保持幂等；返回停止快照。 |
+
+成功结果直接是快照对象：
+
+```json
+{"state":"active","running":true,"endpoint":"100.64.0.1:8787","payload":"<二维码 JSON>","expires_at":"2026-01-01T00:00:00Z","remaining_ms":119000,"paired_devices":0}
 ```
 
-如需其他平台/架构，替换输出路径中的 `darwin-arm64`，例如 `linux-amd64`。`make build` 构建的是桌面应用，并且会清空 `build/darwin-arm64/` 下的旧产物；因此若刚执行过 `make build`，必须在最后重新执行上面的 `go build` 命令生成桥接程序。桥接程序按需单独构建和分发。
-
-## 扫码配对启动与停止
-
-先确认桌面 daemon 和本机 Tailscale 正在运行，然后显式启动配对模式：
-
-```sh
-./build/darwin-arm64/chatbridge pair
-```
-
-默认会自动发现本机 Tailscale IPv4 并监听其 `8787` 端口，然后弹出本机 MyGo 配对窗口显示二维码。可选参数：
-
-```sh
---listen <本机 Tailscale IPv4>:<端口>  # 可选；显式指定监听地址，必须属于本机 Tailscale 节点
---port 8787                           # 可选；自动发现地址时使用的端口，默认 8787
---socket <daemon.sock 路径>           # 默认使用当前数据目录下的 runtime/daemon.sock
---tailscale-bin <Tailscale CLI 路径>   # 默认从 PATH 查找 tailscale
---upstream-timeout 10s                 # 单次 IPC 调用超时，默认 10s
-```
-
-`pair` 不接受令牌文件、配对码、地址端口输入或其他手动连接凭据参数。启动前会校验 Tailscale 节点状态、监听地址和上游参数；失败时直接退出且不监听端口。日志只输出监听地址和 upstream socket 路径，不输出二维码内容、配对码或会话令牌。
-
-停止：关闭配对窗口，或在终端按 `Ctrl+C`。关闭窗口会停止 HTTP 服务并撤销尚未使用的二维码；所有内存会话随进程退出失效。不要在未确认用途的情况下用 `kill -9`；不要将桥接进程加入登录项或设置为默认常驻，首版为显式启动。
-
-## 旧版静态令牌模式（兼容）
-
-旧版 `chatbridge serve` 继续可用，但手机端 A2 已不再使用手动输入地址/端口/令牌。仅在需要兼容旧客户端或排查问题时使用。
-
-默认令牌文件位于当前用户的 CodeBay Go 数据目录（macOS 为 `~/Library/Application Support/CodeBay Go/chatbridge.token`；设置 `CODEBAY_DATA_DIR` 时位于该目录下）。
-
-```sh
-# 生成新令牌文件（已存在时拒绝覆盖；文件权限 0600）
-./build/darwin-arm64/chatbridge token generate
-
-# 指定路径并覆盖旧令牌文件（仅改磁盘文件，不会使运行中进程的旧令牌立即失效）
-./build/darwin-arm64/chatbridge token generate --token-file <路径> --force
-
-# 查看现有令牌（仅在本地终端显示，勿粘贴到聊天、日志、工单或仓库）
-./build/darwin-arm64/chatbridge token show
-```
-
-`token generate` 只打印令牌文件路径；`token show` 是唯一会输出令牌内容的命令。
-
-```sh
-./build/darwin-arm64/chatbridge serve \
-  --listen <本机 Tailscale IPv4>:8787 \
-  --token-file <令牌文件路径>
-```
-
-`serve` 可选参数与 `pair` 相同（`--socket`、`--tailscale-bin`、`--upstream-timeout`）。前置检查会在监听前执行：地址不是合法 Tailscale IPv4 监听、令牌文件缺失/权限不对/强度不足、本机 Tailscale 未运行或指定地址不是本机 Tailscale 节点 IPv4、`tailscale status --json` 超时/失败、或无法监听时，进程直接退出且不对外开端口。每个请求在进入认证路由和桌面 IPC 前还会核验对端是否为该状态中的在线 Tailscale 节点；核验失败返回 `403`/`503`。停止方式为 `Ctrl+C` 或 `SIGTERM`。旧版 `serve` 不提供 `/v1/pair`。
+- `state` 为 `empty`、`active`、`expired` 或 `paired`。
+- 仅在 `running=true` 时返回 `endpoint`；仅 `state=active` 时返回 `payload`、`expires_at`、`remaining_ms`。
+- 未启动、已停止或非本机 daemon 的快照只包含 `{"state":"empty","running":false,"endpoint":"","paired_devices":0}`，省略活动字段。
+- `paired_devices` 是 daemon 内存中当前有效会话的数量。`stop` 只关闭 listener 并撤销未使用码，不注销已配对会话；在同一端点重新启动后已有手机会话可继续重连；daemon 退出会清空会话令牌。
+- 非本机 daemon（远端 SSH、stdio、独立 `codebayd`）的 `start`/`refresh`/`stop` 返回 `invalid_request`，`snapshot` 返回空快照；错误信息经过脱敏，不包含配对码、载荷、令牌或节点身份。
+- 参数错误返回 `invalid_params`；Tailscale 不可用、监听失败或内部错误返回 `internal`；服务未运行或当前 daemon 不可用返回 `invalid_request`。错误详情只用于服务端日志，且日志不含敏感内容。
 
 ## HTTP 契约
 
@@ -136,7 +102,7 @@ GOTOOLCHAIN=auto go build -trimpath -o build/darwin-arm64/chatbridge ./cmd/chatb
 
 ### `POST /v1/pair`
 
-仅 `pair` 模式提供。用于一次性扫码配对，必须通过原有的本机/对端 Tailscale 节点核验；**只接受有效配对码**，静态令牌和会话令牌均返回 `401`。手机端扫描二维码后只发这一个请求，不自动重试。
+用于一次性扫码配对，必须通过原有的本机/对端 Tailscale 节点核验；**只接受有效配对码**，静态令牌和会话令牌均返回 `401`。手机端扫描二维码后只发这一个请求，不自动重试。
 
 请求：
 
@@ -156,7 +122,7 @@ Content-Type: application/json
 {"token":"<64 字符小写十六进制会话令牌>"}
 ```
 
-- 配对码有效期 120 秒；桌面刷新二维码会废止旧码，关闭窗口会撤销未使用码。成功核销后旧码立即失效；已签发会话继续可用于群聊路由，直到桥接重启或进程退出。
+- 配对码有效期 120 秒；刷新二维码会废止旧码，停止配对服务会撤销未使用码。成功核销后旧码立即失效；已签发会话继续可用于群聊路由，直到 daemon 重启或退出。
 - 该路由不调用桌面 IPC；失败请求不消耗配对码，敏感错误不返回给手机。
 
 ### `GET /v1/groups`
@@ -248,13 +214,13 @@ Content-Type: application/json
 - 单次上游 IPC 调用默认 10s 超时；每个请求内的多次 IPC 调用各自计超时。HTTP 服务设置读头 5s、读 15s、写 `upstream-timeout + 10s`、空闲 60s，请求头最大 16 KiB。
 - 本地 Tailscale 状态查询默认 3s 超时（启动前核验一次，每个请求核验一次）；必须使用成功且结构有效的状态，任何错误或超时都不降级放行。
 
-## 测试
+## 验证
 
-定向测试覆盖扫码配对协议与二维码契约、配对码有效期/刷新/撤销、并发只成功一次、鉴权隔离（配对码不能访问群聊、静态/会话令牌不能换码）、重启后会话与码失效、非 Tailscale 来源、同网段非 Tailscale 节点、离线对端、Tailscale 未运行/失联/超时、监听前本机节点核验、通配/非法监听地址、配对模式自动发现与窗口状态、越权私聊与跨群话题、分页、新建话题、发送消息、上游离线/超时、写入不重试、敏感字段过滤、错误脱敏和令牌文件权限：
+定向测试覆盖扫码配对协议与二维码契约、配对码有效期/刷新/撤销、并发只成功一次、鉴权隔离、重启后会话与码失效、非 Tailscale 来源、离线对端、Tailscale 未运行/失联/超时、监听前本机节点核验、非法监听地址、越权私聊与跨群话题、分页、发送消息、上游离线/超时、写入不重试、敏感字段过滤和错误脱敏；daemon 侧另有配对生命周期与 RPC 定向测试：
 
 ```sh
 GOTOOLCHAIN=auto go test ./internal/chatbridge/ -count=1 -run 'Test(CLITailscaleStatusParsingAndErrors|ValidateLocalTailscale|NewServerRequiresTailscaleClient|TailscalePeerVerification|AuthorizationAndPeerChecks|ListenAndRemoteValidation|GroupsThroughFakeIPC|TopicsAndCreateThroughFakeIPC|MessagesPaginationThroughFakeIPC|SendMessageThroughFakeIPC|UpstreamOfflineReturns503|UpstreamTimeoutReturns504Once|IPCBackendMapsWhitelistedCalls|IPCBackendErrorMappingAndNoRetry|IPCBackendOfflineAndTimeout|IPCBackendRejectsMissingSocket|TokenValidation|WriteAndLoadTokenFile|LoadTokenFileRejectsUnsafeFiles|GenerateTokenDistinct|NewServerRejectsWeakToken|PairingCodeAndPayloadContract|PairingRefreshExpiryAndRevoke|PairingConsumeIsAtomicAndSingleUse|PairingSessionLimitAndRestartInvalidation|LocalTailscaleIPv4Discovery|PairRouteAuthIsolationAndErrors|PairRouteConcurrentSingleSuccess|PairRouteExpiryRevokeRestartAndSessionAuth|NewServerPairingRequirements|PairRouteTailscaleChecksAndErrorSanitization|PairRouteRequiresJSONObjectAndContentType)'
-GOTOOLCHAIN=auto go test ./cmd/chatbridge/ -count=1 -run 'Test(TokenGenerateAndShow|ServeRejectsUnsafeConfigurationBeforeListening|ServeVerifiesLocalTailscaleBeforeListening|PairRejectsUnsafeConfigurationBeforePreparing|PairAutoDiscoversLocalAddressAndShowsQRWindow|PairExplicitAddressAndPairedState|PairListenFailureRevokesPreparedCode|PairWindowTextsSingleLanguage|PairLanguageFromEnvOverride)'
+GOTOOLCHAIN=auto go test ./internal/daemoncmd/ -count=1 -run 'TestPairing(Controller|RPC)'
 ```
 
-不运行全量测试和 `make render`。集成时另需在真实 Tailscale 网络和手机端验证群聊收发、`@` 回复、断线重连与向前分页；未做真机或真实网络验证时，应在交付说明中明确标注为未验。
+不运行全量测试和 `make render`。集成时另需在真实 Tailscale 网络和手机端验证扫码配对、群聊收发、`@` 回复、断线重连与向前分页；未做真机或真实网络验证时，应在交付说明中明确标注为未验。

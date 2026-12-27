@@ -164,4 +164,10 @@ const (
 	MethodCronRuns   = "cron.runs"
 
 	MethodAttentionAck = "attention.ack"
+
+	// Android QR pairing lifecycle RPCs hosted by the app-managed local daemon.
+	MethodChatPairStart    = "chat.pair.start"
+	MethodChatPairSnapshot = "chat.pair.snapshot"
+	MethodChatPairRefresh  = "chat.pair.refresh"
+	MethodChatPairStop     = "chat.pair.stop"
 )

@@ -1,0 +1,705 @@
+package daemoncmd
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/codebay-labs/codebay-go/internal/chatbridge"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/codebay-labs/codebay-go/internal/rpc"
+)
+
+type fakePairingTailscale struct {
+	mu     sync.Mutex
+	status chatbridge.TailscaleStatus
+	err    error
+	calls  int
+}
+
+func (f *fakePairingTailscale) Status(context.Context) (chatbridge.TailscaleStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	return f.status, f.err
+}
+
+func (f *fakePairingTailscale) setStatus(status chatbridge.TailscaleStatus) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.status = status
+}
+
+func (f *fakePairingTailscale) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+type fakePairingBackend struct{}
+
+func (fakePairingBackend) ListChannels(context.Context) ([]chatbridge.ChannelInfo, error) {
+	return nil, nil
+}
+
+func (fakePairingBackend) GetChannel(context.Context, string) (chatbridge.ChannelInfo, error) {
+	return chatbridge.ChannelInfo{}, chatbridge.ErrNotFound
+}
+
+func (fakePairingBackend) CreateTopic(context.Context, string, string) (chatbridge.TopicInfo, error) {
+	return chatbridge.TopicInfo{}, chatbridge.ErrInvalid
+}
+
+func (fakePairingBackend) PageMessages(context.Context, string, int64, int) (chatbridge.MessagePage, error) {
+	return chatbridge.MessagePage{}, nil
+}
+
+func (fakePairingBackend) SendMessage(context.Context, string, string, string) error {
+	return nil
+}
+
+type addrOverrideListener struct {
+	net.Listener
+	remote net.Addr
+
+	mu     sync.Mutex
+	closes int
+}
+
+func (l *addrOverrideListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &addrOverrideConn{Conn: conn, remote: l.remote}, nil
+}
+
+func (l *addrOverrideListener) Close() error {
+	l.mu.Lock()
+	l.closes++
+	l.mu.Unlock()
+	return l.Listener.Close()
+}
+
+func (l *addrOverrideListener) closeCount() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.closes
+}
+
+type addrOverrideConn struct {
+	net.Conn
+	remote net.Addr
+}
+
+func (c *addrOverrideConn) RemoteAddr() net.Addr { return c.remote }
+
+func testTailscaleStatus() chatbridge.TailscaleStatus {
+	return chatbridge.TailscaleStatus{
+		Running: true,
+		SelfIPs: []netip.Addr{netip.MustParseAddr("100.64.0.1")},
+		Peers: []chatbridge.TailscalePeer{{
+			IPs:    []netip.Addr{netip.MustParseAddr("100.64.0.2")},
+			Online: true,
+		}},
+	}
+}
+
+type testPairingListener struct {
+	mu       sync.Mutex
+	listener *addrOverrideListener
+	requests []string
+	failErr  error
+}
+
+func (f *testPairingListener) listen(network, address string) (net.Listener, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requests = append(f.requests, network+" "+address)
+	if f.failErr != nil {
+		return nil, f.failErr
+	}
+	base, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	f.listener = &addrOverrideListener{
+		Listener: base,
+		remote:   &net.TCPAddr{IP: net.ParseIP("100.64.0.2"), Port: 40000},
+	}
+	return f.listener, nil
+}
+
+func (f *testPairingListener) lastRequest() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.requests) == 0 {
+		return ""
+	}
+	return f.requests[len(f.requests)-1]
+}
+
+func (f *testPairingListener) requestCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.requests)
+}
+
+func (f *testPairingListener) current() *addrOverrideListener {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.listener
+}
+
+func newTestController(t *testing.T, enabled bool, ts *fakePairingTailscale, ln *testPairingListener, now *time.Time) *pairingController {
+	t.Helper()
+	return newPairingController(pairingDeps{
+		enabled:          enabled,
+		listen:           ln.listen,
+		tailscale:        ts,
+		backend:          fakePairingBackend{},
+		now:              func() time.Time { return *now },
+		ttl:              chatbridge.PairCodeTTL,
+		upstreamTimeout:  time.Second,
+		tailscaleTimeout: time.Second,
+	})
+}
+
+type pairingQR struct {
+	Type     string `json:"type"`
+	Version  int    `json:"v"`
+	Endpoint string `json:"endpoint"`
+	Code     string `json:"code"`
+}
+
+func decodePairingPayload(t *testing.T, payload string) pairingQR {
+	t.Helper()
+	if len(payload) == 0 || len(payload) > chatbridge.MaxPairPayloadBytes {
+		t.Fatalf("payload length = %d", len(payload))
+	}
+	var qr pairingQR
+	if err := json.Unmarshal([]byte(payload), &qr); err != nil {
+		t.Fatalf("decode payload: %v", err)
+	}
+	if qr.Type != chatbridge.PairProtocolType || qr.Version != chatbridge.PairProtocolVersion {
+		t.Fatalf("unexpected payload type/version: %+v", qr)
+	}
+	if err := chatbridge.ValidatePairCode(qr.Code); err != nil {
+		t.Fatalf("invalid pair code: %v", err)
+	}
+	return qr
+}
+
+func pairingHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout: 2 * time.Second,
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+		},
+	}
+}
+
+func postPairCode(baseURL, code, contentType, body string) (*http.Response, []byte, error) {
+	req, err := http.NewRequest(http.MethodPost, baseURL+"/v1/pair", strings.NewReader(body))
+	if err != nil {
+		return nil, nil, err
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	req.Header.Set("Authorization", "Bearer "+code)
+	resp, err := pairingHTTPClient().Do(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	return resp, data, nil
+}
+
+func getWithSession(baseURL, token string) (*http.Response, error) {
+	req, err := http.NewRequest(http.MethodGet, baseURL+"/v1/groups", nil)
+	if err != nil {
+		return nil, err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := pairingHTTPClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp, nil
+}
+
+func TestPairingControllerStartRefreshStopAndRestart(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	ts := &fakePairingTailscale{status: testTailscaleStatus()}
+	ln := &testPairingListener{}
+	ctrl := newTestController(t, true, ts, ln, &now)
+	defer ctrl.Shutdown()
+
+	initial := ctrl.Snapshot()
+	if initial.State != "empty" || initial.Running || initial.Endpoint != "" || initial.Payload != "" || initial.PairedDevices != 0 {
+		t.Fatalf("initial snapshot = %+v", initial)
+	}
+
+	active, err := ctrl.Start(8787)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if ln.lastRequest() != "tcp4 100.64.0.1:8787" {
+		t.Fatalf("listen request = %q", ln.lastRequest())
+	}
+	if active.State != "active" || !active.Running || active.Endpoint != "100.64.0.1:8787" || active.PairedDevices != 0 {
+		t.Fatalf("active snapshot = %+v", active)
+	}
+	if active.RemainingMS <= 0 || active.RemainingMS > 120000 {
+		t.Fatalf("remaining_ms = %d", active.RemainingMS)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, active.ExpiresAt); err != nil {
+		t.Fatalf("expires_at = %q: %v", active.ExpiresAt, err)
+	}
+	qr := decodePairingPayload(t, active.Payload)
+	if qr.Endpoint != active.Endpoint {
+		t.Fatalf("payload endpoint = %q, snapshot endpoint = %q", qr.Endpoint, active.Endpoint)
+	}
+
+	// Same port while active is idempotent and does not rebind.
+	again, err := ctrl.Start(8787)
+	if err != nil || again.Payload != active.Payload {
+		t.Fatalf("idempotent start = %+v, %v", again, err)
+	}
+	if ln.requestCount() != 1 {
+		t.Fatalf("listen count = %d, want 1", ln.requestCount())
+	}
+
+	refreshed, err := ctrl.Refresh()
+	if err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	if refreshed.State != "active" || refreshed.Payload == active.Payload {
+		t.Fatalf("refresh snapshot = %+v", refreshed)
+	}
+	newQR := decodePairingPayload(t, refreshed.Payload)
+	baseURL := "http://" + ln.current().Addr().String()
+
+	if resp, _, err := postPairCode(baseURL, qr.Code, "application/json", "{}"); err != nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("old code status = %v, err = %v", respStatus(resp), err)
+	}
+	resp, body, err := postPairCode(baseURL, newQR.Code, "application/json", "{}")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("new code status = %v, body = %s, err = %v", respStatus(resp), body, err)
+	}
+	if got := resp.Header.Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q", got)
+	}
+	var pairResp struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(body, &pairResp); err != nil {
+		t.Fatalf("decode pair response: %v", err)
+	}
+	if len(pairResp.Token) != chatbridge.SessionTokenLength {
+		t.Fatalf("session token length = %d", len(pairResp.Token))
+	}
+	sessionToken := pairResp.Token
+
+	paired := ctrl.Snapshot()
+	if paired.State != "paired" || !paired.Running || paired.Endpoint != "100.64.0.1:8787" || paired.Payload != "" || paired.ExpiresAt != "" || paired.RemainingMS != 0 || paired.PairedDevices != 1 {
+		t.Fatalf("paired snapshot = %+v", paired)
+	}
+	if resp, _, err := postPairCode(baseURL, newQR.Code, "application/json", "{}"); err != nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("replayed code status = %v, err = %v", respStatus(resp), err)
+	}
+	if resp, err := getWithSession(baseURL, sessionToken); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("session auth status = %v, err = %v", respStatus(resp), err)
+	}
+	if resp, err := getWithSession(baseURL, ""); err != nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("anonymous group status = %v, err = %v", respStatus(resp), err)
+	}
+
+	// Starting again after a pair reuses the listener and issues a new code.
+	reissued, err := ctrl.Start(8787)
+	if err != nil || reissued.State != "active" || reissued.Payload == "" || reissued.PairedDevices != 1 {
+		t.Fatalf("reissued snapshot = %+v, %v", reissued, err)
+	}
+	if ln.requestCount() != 1 {
+		t.Fatalf("listen count = %d, want 1", ln.requestCount())
+	}
+	reissuedQR := decodePairingPayload(t, reissued.Payload)
+	refreshed2, err := ctrl.Refresh()
+	if err != nil || refreshed2.Payload == reissued.Payload {
+		t.Fatalf("second refresh = %+v, %v", refreshed2, err)
+	}
+	unused := decodePairingPayload(t, refreshed2.Payload)
+
+	stopped := ctrl.Stop()
+	if stopped.State != "empty" || stopped.Running || stopped.Endpoint != "" || stopped.Payload != "" || stopped.PairedDevices != 1 {
+		t.Fatalf("stopped snapshot = %+v", stopped)
+	}
+	if ln.current().closeCount() == 0 {
+		t.Fatal("listener was not closed")
+	}
+	if ctrl.pairing.CheckPairCode(unused.Code) {
+		t.Fatal("unused code survived stop")
+	}
+	if ctrl.pairing.CheckPairCode(reissuedQR.Code) {
+		t.Fatal("previous code survived stop")
+	}
+	if _, _, err := postPairCode(baseURL, unused.Code, "application/json", "{}"); err == nil {
+		t.Fatal("HTTP listener still accepted after stop")
+	}
+	stoppedAgain := ctrl.Stop()
+	if stoppedAgain != stopped {
+		t.Fatalf("repeated stop = %+v, want %+v", stoppedAgain, stopped)
+	}
+
+	// Restarting the same port keeps paired sessions in memory.
+	restarted, err := ctrl.Start(8787)
+	if err != nil || restarted.State != "active" || restarted.PairedDevices != 1 || restarted.Endpoint != "100.64.0.1:8787" {
+		t.Fatalf("restarted snapshot = %+v, %v", restarted, err)
+	}
+	restartURL := "http://" + ln.current().Addr().String()
+	if resp, err := getWithSession(restartURL, sessionToken); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("session after restart status = %v, err = %v", respStatus(resp), err)
+	}
+	restartedQR := decodePairingPayload(t, restarted.Payload)
+	if restartedQR.Code == unused.Code || restartedQR.Code == reissuedQR.Code {
+		t.Fatal("restart reused an old code")
+	}
+
+	// A different port replaces the endpoint and drops old sessions.
+	changed, err := ctrl.Start(8788)
+	if err != nil || changed.Endpoint != "100.64.0.1:8788" || changed.PairedDevices != 0 || changed.State != "active" {
+		t.Fatalf("changed port snapshot = %+v, %v", changed, err)
+	}
+	if ln.requestCount() != 3 {
+		t.Fatalf("listen count after port change = %d, want 3", ln.requestCount())
+	}
+	changedURL := "http://" + ln.current().Addr().String()
+	if resp, err := getWithSession(changedURL, sessionToken); err != nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("old session after port change status = %v, err = %v", respStatus(resp), err)
+	}
+
+	ctrl.Shutdown()
+	afterShutdown := ctrl.Snapshot()
+	if afterShutdown != (pairingSnapshot{State: "empty"}) {
+		t.Fatalf("shutdown snapshot = %+v", afterShutdown)
+	}
+	if _, err := ctrl.Start(8787); err == nil {
+		t.Fatal("start succeeded after shutdown")
+	} else {
+		assertPairingError(t, err, protocol.CodeInternal)
+	}
+}
+
+func respStatus(resp *http.Response) int {
+	if resp == nil {
+		return 0
+	}
+	return resp.StatusCode
+}
+
+func assertPairingError(t *testing.T, err error, code string) *protocol.Error {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected error %q, got nil", code)
+	}
+	var pe *protocol.Error
+	if !errors.As(err, &pe) {
+		t.Fatalf("error %T %v is not a protocol error", err, err)
+	}
+	if pe.Code != code {
+		t.Fatalf("error code = %q, want %q (%v)", pe.Code, code, err)
+	}
+	return pe
+}
+
+func TestPairingControllerExpiryAndFailures(t *testing.T) {
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+	ts := &fakePairingTailscale{status: testTailscaleStatus()}
+	ln := &testPairingListener{}
+	ctrl := newPairingController(pairingDeps{
+		enabled:          true,
+		listen:           ln.listen,
+		tailscale:        ts,
+		backend:          fakePairingBackend{},
+		now:              clock,
+		ttl:              chatbridge.PairCodeTTL,
+		upstreamTimeout:  time.Second,
+		tailscaleTimeout: time.Second,
+	})
+	defer ctrl.Shutdown()
+
+	active, err := ctrl.Start(8787)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	qr := decodePairingPayload(t, active.Payload)
+	advance(121 * time.Second)
+
+	expired := ctrl.Snapshot()
+	if expired.State != "expired" || !expired.Running || expired.Endpoint != "100.64.0.1:8787" || expired.Payload != "" || expired.ExpiresAt != "" || expired.RemainingMS != 0 {
+		t.Fatalf("expired snapshot = %+v", expired)
+	}
+	baseURL := "http://" + ln.current().Addr().String()
+	if resp, _, err := postPairCode(baseURL, qr.Code, "application/json", "{}"); err != nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expired code status = %v, err = %v", respStatus(resp), err)
+	}
+	refreshed, err := ctrl.Refresh()
+	if err != nil || refreshed.State != "active" || refreshed.Payload == "" {
+		t.Fatalf("refresh after expiry = %+v, %v", refreshed, err)
+	}
+	if qr2 := decodePairingPayload(t, refreshed.Payload); qr2.Code == qr.Code {
+		t.Fatal("refresh after expiry reused the expired code")
+	}
+	ctrl.Stop()
+	if _, err := ctrl.Refresh(); err == nil {
+		t.Fatal("refresh while stopped succeeded")
+	} else {
+		assertPairingError(t, err, protocol.CodeInvalidRequest)
+	}
+
+	for _, port := range []int{-1, 0, 65536} {
+		if _, err := ctrl.Start(port); err == nil {
+			t.Fatalf("port %d accepted", port)
+		} else {
+			assertPairingError(t, err, protocol.CodeInvalidParams)
+		}
+	}
+
+	// A binding failure never echoes the underlying error or leaks active state.
+	failTS := &fakePairingTailscale{status: testTailscaleStatus()}
+	failLN := &testPairingListener{failErr: errors.New("secret bind detail")}
+	failCtrl := newPairingController(pairingDeps{
+		enabled:   true,
+		listen:    failLN.listen,
+		tailscale: failTS,
+		backend:   fakePairingBackend{},
+		now:       clock,
+	})
+	defer failCtrl.Shutdown()
+	_, err = failCtrl.Start(8787)
+	pe := assertPairingError(t, err, protocol.CodeInternal)
+	if strings.Contains(pe.Message, "secret") {
+		t.Fatalf("bind error leaked detail: %q", pe.Message)
+	}
+	snap := failCtrl.Snapshot()
+	if snap.Running || snap.State != "empty" || snap.Endpoint != "" || snap.Payload != "" || snap.PairedDevices != 0 {
+		t.Fatalf("snapshot after bind failure = %+v", snap)
+	}
+
+	// A Tailscale failure is sanitized and never binds a listener.
+	tsErr := &fakePairingTailscale{err: errors.New("secret tailscale detail")}
+	tsErrLN := &testPairingListener{}
+	tsErrCtrl := newPairingController(pairingDeps{
+		enabled:   true,
+		listen:    tsErrLN.listen,
+		tailscale: tsErr,
+		backend:   fakePairingBackend{},
+	})
+	defer tsErrCtrl.Shutdown()
+	_, err = tsErrCtrl.Start(8787)
+	pe = assertPairingError(t, err, protocol.CodeInternal)
+	if strings.Contains(pe.Message, "secret") {
+		t.Fatalf("tailscale error leaked detail: %q", pe.Message)
+	}
+	if tsErrLN.requestCount() != 0 {
+		t.Fatalf("listener bound %d times despite tailscale error", tsErrLN.requestCount())
+	}
+	if tsErr.callCount() == 0 {
+		t.Fatal("tailscale status was not consulted")
+	}
+
+	// Stopped Tailscale nodes are rejected as unavailable.
+	offTS := &fakePairingTailscale{status: chatbridge.TailscaleStatus{Running: false}}
+	offLN := &testPairingListener{}
+	offCtrl := newPairingController(pairingDeps{
+		enabled:   true,
+		listen:    offLN.listen,
+		tailscale: offTS,
+		backend:   fakePairingBackend{},
+	})
+	defer offCtrl.Shutdown()
+	_, err = offCtrl.Start(8787)
+	assertPairingError(t, err, protocol.CodeInternal)
+	if offCtrl.Snapshot().Running || offLN.requestCount() != 0 {
+		t.Fatalf("offline Tailscale leaked state or listener")
+	}
+}
+
+func TestPairingRPCHandlersContract(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	ts := &fakePairingTailscale{status: testTailscaleStatus()}
+	ln := &testPairingListener{}
+	ctrl := newTestController(t, true, ts, ln, &now)
+	// The RPC clock must also be controllable for expiry-free lifecycle tests.
+	ctrl.now = func() time.Time { return time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC) }
+	defer ctrl.Shutdown()
+
+	h := &handler{rpc: rpc.NewRegistry(), pairing: ctrl}
+	h.registerPairingRPCs()
+
+	res := callPairRPC(t, h, protocol.MethodChatPairStart, map[string]any{"port": 8787})
+	var started pairingSnapshot
+	if err := json.Unmarshal(res.result, &started); err != nil {
+		t.Fatalf("decode start result: %v", err)
+	}
+	if started.State != "active" || !started.Running || started.Endpoint != "100.64.0.1:8787" || started.Payload == "" || started.PairedDevices != 0 {
+		t.Fatalf("start result = %+v", started)
+	}
+	if ln.lastRequest() != "tcp4 100.64.0.1:8787" {
+		t.Fatalf("listen request = %q", ln.lastRequest())
+	}
+
+	var snap pairingSnapshot
+	if err := json.Unmarshal(callPairRPC(t, h, protocol.MethodChatPairSnapshot, nil).result, &snap); err != nil {
+		t.Fatalf("decode snapshot result: %v", err)
+	}
+	if snap.State != "active" || !snap.Running || snap.Payload != started.Payload {
+		t.Fatalf("snapshot result = %+v", snap)
+	}
+
+	var refreshed pairingSnapshot
+	if err := json.Unmarshal(callPairRPC(t, h, protocol.MethodChatPairRefresh, map[string]any{}).result, &refreshed); err != nil {
+		t.Fatalf("decode refresh result: %v", err)
+	}
+	if refreshed.State != "active" || refreshed.Payload == "" || refreshed.Payload == started.Payload {
+		t.Fatalf("refresh result = %+v", refreshed)
+	}
+
+	var stopped pairingSnapshot
+	if err := json.Unmarshal(callPairRPC(t, h, protocol.MethodChatPairStop, map[string]any{}).result, &stopped); err != nil {
+		t.Fatalf("decode stop result: %v", err)
+	}
+	if stopped.State != "empty" || stopped.Running || stopped.Endpoint != "" || stopped.Payload != "" || stopped.PairedDevices != 0 {
+		t.Fatalf("stop result = %+v", stopped)
+	}
+	if repeat := callPairRPC(t, h, protocol.MethodChatPairStop, map[string]any{}); !repeat.ok || !bytesEqualJSON(repeat.result, callPairRPC(t, h, protocol.MethodChatPairSnapshot, map[string]any{}).result) {
+		t.Fatalf("repeated stop = %s", repeat.result)
+	}
+
+	// An omitted port defaults to 8787.
+	if err := json.Unmarshal(callPairRPC(t, h, protocol.MethodChatPairStart, nil).result, &snap); err != nil {
+		t.Fatalf("decode default-port start: %v", err)
+	}
+	if ln.lastRequest() != "tcp4 100.64.0.1:8787" || snap.State != "active" {
+		t.Fatalf("default-port start request = %q, snapshot = %+v", ln.lastRequest(), snap)
+	}
+
+	for _, params := range []map[string]any{
+		{"port": 0},
+		{"port": 65536},
+		{"port": "8787"},
+		{"port": 8787.5},
+	} {
+		res := callPairRPC(t, h, protocol.MethodChatPairStart, params)
+		if res.err == nil || res.err.Code != protocol.CodeInvalidParams {
+			t.Fatalf("start %v error = %+v", params, res.err)
+		}
+	}
+
+	// Refresh and stop report not-running after stop; snapshot never errors.
+	callPairRPC(t, h, protocol.MethodChatPairStop, map[string]any{})
+	if res := callPairRPC(t, h, protocol.MethodChatPairRefresh, map[string]any{}); res.err == nil || res.err.Code != protocol.CodeInvalidRequest {
+		t.Fatalf("refresh while stopped error = %+v", res.err)
+	}
+	if res := callPairRPC(t, h, protocol.MethodChatPairSnapshot, map[string]any{}); res.err != nil {
+		t.Fatalf("snapshot error = %+v", res.err)
+	}
+
+	// Remote/standalone daemons (no pairing controller) reject actions safely.
+	disabled := &handler{rpc: rpc.NewRegistry()}
+	disabled.registerPairingRPCs()
+	if res := callPairRPC(t, disabled, protocol.MethodChatPairSnapshot, map[string]any{}); res.err != nil {
+		t.Fatalf("disabled snapshot error = %+v", res.err)
+	} else if err := json.Unmarshal(res.result, &snap); err != nil || snap.State != "empty" || snap.Running || snap.Endpoint != "" || snap.PairedDevices != 0 {
+		t.Fatalf("disabled snapshot = %s", res.result)
+	}
+	for _, method := range []string{protocol.MethodChatPairStart, protocol.MethodChatPairRefresh, protocol.MethodChatPairStop} {
+		res := callPairRPC(t, disabled, method, map[string]any{"port": 8787})
+		if res.err == nil || res.err.Code != protocol.CodeInvalidRequest {
+			t.Fatalf("disabled %s error = %+v", method, res.err)
+		}
+		if strings.Contains(res.err.Message, "secret") {
+			t.Fatalf("disabled %s leaked detail: %q", method, res.err.Message)
+		}
+	}
+
+	// A failing controller error stays sanitized at the RPC boundary.
+	failTS := &fakePairingTailscale{err: errors.New("secret rpc tailscale")}
+	failLN := &testPairingListener{}
+	failCtrl := newPairingController(pairingDeps{
+		enabled:   true,
+		listen:    failLN.listen,
+		tailscale: failTS,
+		backend:   fakePairingBackend{},
+	})
+	defer failCtrl.Shutdown()
+	failH := &handler{rpc: rpc.NewRegistry(), pairing: failCtrl}
+	failH.registerPairingRPCs()
+	res = callPairRPC(t, failH, protocol.MethodChatPairStart, map[string]any{})
+	if res.err == nil || res.err.Code != protocol.CodeInternal || strings.Contains(res.err.Message, "secret") {
+		t.Fatalf("failing start error = %+v", res.err)
+	}
+}
+
+type pairRPCResult struct {
+	ok     bool
+	result json.RawMessage
+	err    *protocol.Error
+}
+
+func callPairRPC(t *testing.T, h *handler, method string, params any) pairRPCResult {
+	t.Helper()
+	req := map[string]any{"id": 1, "method": method}
+	if params != nil {
+		req["params"] = params
+	}
+	payload, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal request: %v", err)
+	}
+	out := h.rpc.Handle(context.Background(), payload)
+	var env struct {
+		ID     json.RawMessage `json:"id"`
+		Result json.RawMessage `json:"result"`
+		Error  *protocol.Error `json:"error"`
+	}
+	if err := json.Unmarshal(out, &env); err != nil {
+		t.Fatalf("decode response %s: %v", out, err)
+	}
+	return pairRPCResult{ok: env.Error == nil, result: env.Result, err: env.Error}
+}
+
+func bytesEqualJSON(a, b json.RawMessage) bool {
+	var av, bv any
+	if json.Unmarshal(a, &av) != nil || json.Unmarshal(b, &bv) != nil {
+		return false
+	}
+	aj, _ := json.Marshal(av)
+	bj, _ := json.Marshal(bv)
+	return string(aj) == string(bj)
+}

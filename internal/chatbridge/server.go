@@ -35,22 +35,26 @@ const (
 
 // Config holds the bridge handler dependencies and safety limits.
 type Config struct {
-	Backend         Backend
-	Token           string
-	UpstreamTimeout time.Duration
-	MaxBodyBytes    int64
-	MaxTextBytes    int
-	MaxTitleBytes   int
+	Backend          Backend
+	Tailscale        TailscaleClient
+	Token            string
+	UpstreamTimeout  time.Duration
+	TailscaleTimeout time.Duration
+	MaxBodyBytes     int64
+	MaxTextBytes     int
+	MaxTitleBytes    int
 }
 
 // Server is the channel-only HTTP bridge handler.
 type Server struct {
-	backend         Backend
-	token           string
-	upstreamTimeout time.Duration
-	maxBodyBytes    int64
-	maxTextBytes    int
-	maxTitleBytes   int
+	backend          Backend
+	tailscale        TailscaleClient
+	token            string
+	upstreamTimeout  time.Duration
+	tailscaleTimeout time.Duration
+	maxBodyBytes     int64
+	maxTextBytes     int
+	maxTitleBytes    int
 }
 
 // NewServer validates configuration and applies safe defaults.
@@ -61,16 +65,24 @@ func NewServer(cfg Config) (*Server, error) {
 	if err := ValidateToken(cfg.Token); err != nil {
 		return nil, err
 	}
+	if cfg.Tailscale == nil {
+		return nil, errors.New("chatbridge: tailscale client is required")
+	}
 	s := &Server{
-		backend:         cfg.Backend,
-		token:           cfg.Token,
-		upstreamTimeout: cfg.UpstreamTimeout,
-		maxBodyBytes:    cfg.MaxBodyBytes,
-		maxTextBytes:    cfg.MaxTextBytes,
-		maxTitleBytes:   cfg.MaxTitleBytes,
+		backend:          cfg.Backend,
+		tailscale:        cfg.Tailscale,
+		token:            cfg.Token,
+		upstreamTimeout:  cfg.UpstreamTimeout,
+		tailscaleTimeout: cfg.TailscaleTimeout,
+		maxBodyBytes:     cfg.MaxBodyBytes,
+		maxTextBytes:     cfg.MaxTextBytes,
+		maxTitleBytes:    cfg.MaxTitleBytes,
 	}
 	if s.upstreamTimeout <= 0 {
 		s.upstreamTimeout = DefaultUpstreamTimeout
+	}
+	if s.tailscaleTimeout <= 0 {
+		s.tailscaleTimeout = DefaultTailscaleTimeout
 	}
 	if s.maxBodyBytes <= 0 {
 		s.maxBodyBytes = DefaultMaxBodyBytes
@@ -113,14 +125,22 @@ func ValidateListenAddr(addr string) (netip.AddrPort, error) {
 	return netip.AddrPortFrom(ip, uint16(port)), nil
 }
 
-// IsTailscaleRemote reports whether a host:port remote address is on the tailnet.
-func IsTailscaleRemote(remoteAddr string) bool {
+func tailscaleRemoteIP(remoteAddr string) (netip.Addr, bool) {
 	host, _, err := net.SplitHostPort(remoteAddr)
 	if err != nil {
-		return false
+		return netip.Addr{}, false
 	}
 	ip, err := netip.ParseAddr(host)
-	return err == nil && IsTailscaleIPv4(ip)
+	if err != nil || !IsTailscaleIPv4(ip) {
+		return netip.Addr{}, false
+	}
+	return ip, true
+}
+
+// IsTailscaleRemote reports whether a host:port remote address is on the tailnet.
+func IsTailscaleRemote(remoteAddr string) bool {
+	_, ok := tailscaleRemoteIP(remoteAddr)
+	return ok
 }
 
 func authorized(r *http.Request, token string) bool {
@@ -142,7 +162,21 @@ func authorized(r *http.Request, token string) bool {
 
 // ServeHTTP enforces peer, bearer auth, whitelist routing, and limits.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if !IsTailscaleRemote(r.RemoteAddr) {
+	peerIP, ok := tailscaleRemoteIP(r.RemoteAddr)
+	if !ok {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	// The numeric range is only a precondition. Every request must also match
+	// this device's live Tailscale state before any authentication or IPC.
+	statusCtx, cancelStatus := context.WithTimeout(r.Context(), s.tailscaleTimeout)
+	status, statusErr := s.tailscale.Status(statusCtx)
+	cancelStatus()
+	if statusErr != nil {
+		writeError(w, http.StatusServiceUnavailable, "tailscale unavailable")
+		return
+	}
+	if !tailscaleAllowsPeer(status, peerIP) {
 		writeError(w, http.StatusForbidden, "forbidden")
 		return
 	}

@@ -13,7 +13,9 @@
 
 - 监听地址**必须显式指定**为本机 Tailscale IPv4 字面量，且位于 `100.64.0.0/10`，例如 `--listen 100.100.1.2:8787`。
   拒绝 `0.0.0.0`、`::`、`127.0.0.1`、`localhost`、IPv6、非 Tailscale 地址和缺少端口的写法。
-- 每个请求的远端来源也必须在 `100.64.0.0/10` 内，否则返回 `403`；不信任 `X-Forwarded-For` 等转发头。
+- 启动监听前会读取本机 `tailscale status --json`，确认 Tailscale 处于 `Running` 且指定监听地址确实是本机 Tailscale 节点的 IPv4 地址；CLI 缺失、未运行、状态超时、输出异常或地址不符都会直接退出，**不会降级为仅检查网段或监听通配地址**。
+- 每个请求的远端来源必须同时在 `100.64.0.0/10` 内，并且能在同一份本机 Tailscale 状态中匹配为本机 Tailscale IPv4 或在线（`Online=true`）的对端节点 IPv4；同网段的非 Tailscale 地址、离线对端、查不到的对端一律返回 `403`，且不会访问桌面 IPC。不信任 `X-Forwarded-For` 等转发头，也不接受代理降级。
+- Tailscale 状态读取默认超时 3 秒；读取失败或超时返回 `503`，不继续处理请求。错误响应和日志不包含 Tailscale 节点名、主机名、账号或完整状态内容。
 - 拒绝代理形式的绝对请求 URI，所有响应都不做重定向。
 - 手机端应直接连接 `http://<桌面 Tailscale IPv4>:<端口>`，禁用系统/环境代理并禁用 HTTP 重定向；桥接进程本身不终止 TLS，依赖 Tailscale 隧道的加密与身份隔离。
 
@@ -21,9 +23,16 @@
 
 - 每次请求都必须携带 `Authorization: Bearer <token>`；令牌只从 `--token-file` 读取，不放在命令行参数、URL、日志或仓库里。
 - 令牌要求至少 32 字节、至少 8 种不同字节、不能含空白；默认 `token generate` 生成 32 字节随机数的十六进制文本（64 字符）。
-- 令牌文件必须归当前用户所有、为普通文件（拒绝符号链接）、权限为 `0600`。启动和读取时会校验权限与强度。
+- 令牌文件必须归当前用户所有、为普通文件（拒绝符号链接）、权限为 `0600`。启动和读取时会校验权限与强度（平台差异见下文“平台支持边界”）。
 - 错误响应不会回显令牌或上游错误文本；桥接进程日志只记录监听地址和 upstream socket 路径。
-- 首版手机端令牌仅保存在进程内存中，不落盘；需要轮换时在桌面重新生成令牌并重启桥接进程，然后在手机端重新输入。
+- 首版手机端令牌仅保存在进程内存中，不落盘。桥接进程只在**启动时**读取一次令牌；运行中覆盖令牌文件不会让进程内旧令牌立即失效。轮换时必须先停止桥接进程，再生成新令牌并重新启动，最后在手机端重新输入新令牌。
+
+### 平台支持边界
+
+- 首版在 macOS 上开发与构建（`darwin-arm64`），真实 Tailscale 网络仍需集成验收。macOS/Linux 使用 Unix 所有者与权限位校验：令牌文件必须是当前用户所有的普通文件且权限为 `0600`。
+- Linux 复用相同 Unix 校验逻辑，但首版未做实机验证；需要按本说明重新核验 Tailscale CLI、Unix socket 和权限行为。
+- Windows 版本不校验令牌文件所有者，且跳过 `0600` 权限位检查；首版**不支持**将 Windows 作为桥接端，不应在 Windows 上部署。
+- 本机必须安装可用的 Tailscale CLI（默认从 `PATH` 查找 `tailscale`，也可用 `--tailscale-bin` 指定路径），且 `tailscale status --json` 能正常返回运行中节点；桥接进程不会自动启动 Tailscale，也不提供关闭节点/对端核验的选项。
 
 ### 本地 IPC
 
@@ -56,7 +65,7 @@
 GOTOOLCHAIN=auto go build -trimpath -o build/darwin-arm64/chatbridge ./cmd/chatbridge
 ```
 
-如需其他平台/架构，替换输出路径中的 `darwin-arm64`，例如 `linux-amd64`。`make build` 构建的是桌面应用，不会替代本命令；桥接程序按需单独构建和分发。
+如需其他平台/架构，替换输出路径中的 `darwin-arm64`，例如 `linux-amd64`。`make build` 构建的是桌面应用，并且会清空 `build/darwin-arm64/` 下的旧产物；因此若刚执行过 `make build`，必须在最后重新执行上面的 `go build` 命令生成桥接程序。桥接程序按需单独构建和分发。
 
 ## 生成与查看令牌
 
@@ -66,7 +75,8 @@ GOTOOLCHAIN=auto go build -trimpath -o build/darwin-arm64/chatbridge ./cmd/chatb
 # 生成新令牌文件（已存在时拒绝覆盖；文件权限 0600）
 ./build/darwin-arm64/chatbridge token generate
 
-# 指定路径；--force 覆盖旧令牌（会令旧令牌立即失效）
+# 指定路径并覆盖旧令牌文件（仅改磁盘文件，不会使运行中进程的旧令牌立即失效）
+# 轮换前先停止 chatbridge；生成后再重启 chatbridge 并在手机端重新输入
 ./build/darwin-arm64/chatbridge token generate --token-file <路径> --force
 
 # 查看现有令牌（仅在本地终端显示，勿粘贴到聊天、日志、工单或仓库）
@@ -89,10 +99,11 @@ GOTOOLCHAIN=auto go build -trimpath -o build/darwin-arm64/chatbridge ./cmd/chatb
 
 ```sh
 --socket <daemon.sock 路径>   # 默认使用当前数据目录下的 runtime/daemon.sock
+--tailscale-bin <Tailscale CLI 路径>  # 默认从 PATH 查找 tailscale
 --upstream-timeout 10s        # 单次 IPC 调用超时，默认 10s
 ```
 
-前置检查会在监听前执行：地址不是合法 Tailscale IPv4 监听、令牌文件缺失/权限不对/强度不足、或无法监听时，进程直接退出且不对外开端口。启动成功后日志只包含监听地址和 upstream socket 路径。
+前置检查会在监听前执行：地址不是合法 Tailscale IPv4 监听、令牌文件缺失/权限不对/强度不足、本机 Tailscale 未运行或指定地址不是本机 Tailscale 节点 IPv4、`tailscale status --json` 超时/失败、或无法监听时，进程直接退出且不对外开端口。每个请求在进入认证路由和桌面 IPC 前还会核验对端是否为该状态中的在线 Tailscale 节点；核验失败返回 `403`/`503`。启动成功后日志只包含监听地址和 upstream socket 路径。
 
 停止：在终端按 `Ctrl+C` 或向前台进程发送 `SIGTERM`，进程会优雅关闭 HTTP 监听后退出。不要在未确认用途的情况下用 `kill -9`；不要将桥接进程加入登录项或设置为默认常驻，首版为显式启动。
 
@@ -179,7 +190,7 @@ GOTOOLCHAIN=auto go build -trimpath -o build/darwin-arm64/chatbridge ./cmd/chatb
 {"error":"简短安全说明"}
 ```
 
-常见状态码：`400` 请求/查询无效，`401` 认证失败，`403` 私聊或来源不在 Tailscale 网段，`404` 未知路径/群/话题，`405` 方法不允许，`413` 请求体过大，`415` 内容类型不是 JSON，`502` 上游错误，`503` 上游离线/不可用，`504` 上游超时。错误文本不包含上游原始错误、令牌或内部路径。
+常见状态码：`400` 请求/查询无效，`401` 认证失败，`403` 私聊、来源不在 Tailscale 网段或对端不是本机/在线 Tailscale 节点，`404` 未知路径/群/话题，`405` 方法不允许，`413` 请求体过大，`415` 内容类型不是 JSON，`502` 上游错误，`503` Tailscale 状态不可用或上游离线/不可用，`504` 上游超时。错误文本不包含上游原始错误、Tailscale 节点身份、令牌或内部路径。
 
 ## 尺寸与超时限制
 
@@ -187,14 +198,15 @@ GOTOOLCHAIN=auto go build -trimpath -o build/darwin-arm64/chatbridge ./cmd/chatb
 - JSON 请求必须为单个对象，拒绝未知字段；`Content-Type` 如提供必须为 `application/json`。
 - 查询参数拒绝未知键、重复键和非法转义。
 - 单次上游 IPC 调用默认 10s 超时；每个请求内的多次 IPC 调用各自计超时。HTTP 服务设置读头 5s、读 15s、写 `upstream-timeout + 10s`、空闲 60s，请求头最大 16 KiB。
+- 本地 Tailscale 状态查询默认 3s 超时（启动前核验一次，每个请求核验一次）；必须使用成功且结构有效的状态，任何错误或超时都不降级放行。
 
 ## 测试
 
-定向测试覆盖授权失败、非 Tailscale 来源、通配/非法监听地址、越权私聊与跨群话题、分页、新建话题、发送消息、上游离线/超时、写入不重试、敏感字段过滤和令牌文件权限：
+定向测试覆盖授权失败、非 Tailscale 来源、同网段非 Tailscale 节点、离线对端、Tailscale 未运行/失联/超时、监听前本机节点核验、通配/非法监听地址、越权私聊与跨群话题、分页、新建话题、发送消息、上游离线/超时、写入不重试、敏感字段过滤和令牌文件权限：
 
 ```sh
-GOTOOLCHAIN=auto go test ./internal/chatbridge/ -count=1
-GOTOOLCHAIN=auto go test ./cmd/chatbridge/ -count=1
+GOTOOLCHAIN=auto go test ./internal/chatbridge/ -count=1 -run 'Test(CLITailscaleStatusParsingAndErrors|ValidateLocalTailscale|NewServerRequiresTailscaleClient|TailscalePeerVerification|AuthorizationAndPeerChecks|ListenAndRemoteValidation|GroupsThroughFakeIPC|TopicsAndCreateThroughFakeIPC|MessagesPaginationThroughFakeIPC|SendMessageThroughFakeIPC|UpstreamOfflineReturns503|UpstreamTimeoutReturns504Once|IPCBackendMapsWhitelistedCalls|IPCBackendErrorMappingAndNoRetry|IPCBackendOfflineAndTimeout|IPCBackendRejectsMissingSocket|TokenValidation|WriteAndLoadTokenFile|LoadTokenFileRejectsUnsafeFiles|GenerateTokenDistinct|NewServerRejectsWeakToken)'
+GOTOOLCHAIN=auto go test ./cmd/chatbridge/ -count=1 -run 'Test(TokenGenerateAndShow|ServeRejectsUnsafeConfigurationBeforeListening|ServeVerifiesLocalTailscaleBeforeListening)'
 ```
 
 不运行全量测试和 `make render`。集成时另需在真实 Tailscale 网络和手机端验证群聊收发、`@` 回复、断线重连与向前分页；未做真机或真实网络验证时，应在交付说明中明确标注为未验。

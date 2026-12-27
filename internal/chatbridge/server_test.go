@@ -155,7 +155,18 @@ func (f *fakeBackend) counts() (gets, creates, pages, sends int) {
 
 func newTestServer(t *testing.T, backend Backend) *Server {
 	t.Helper()
-	s, err := NewServer(Config{Backend: backend, Token: testToken, UpstreamTimeout: 2 * time.Second})
+	return newTestServerWithTailscale(t, backend, newFakeTailscale(), 0)
+}
+
+func newTestServerWithTailscale(t *testing.T, backend Backend, ts TailscaleClient, tailscaleTimeout time.Duration) *Server {
+	t.Helper()
+	s, err := NewServer(Config{
+		Backend:          backend,
+		Tailscale:        ts,
+		Token:            testToken,
+		UpstreamTimeout:  2 * time.Second,
+		TailscaleTimeout: tailscaleTimeout,
+	})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -166,7 +177,12 @@ func newBridgeWithIPC(t *testing.T, respond func(method string, params json.RawM
 	t.Helper()
 	fake := newFakeIPC(t, respond)
 	backend := NewIPCBackend(fake.socket, 2*time.Second)
-	server, err := NewServer(Config{Backend: backend, Token: testToken, UpstreamTimeout: 2 * time.Second})
+	server, err := NewServer(Config{
+		Backend:         backend,
+		Tailscale:       newFakeTailscale(),
+		Token:           testToken,
+		UpstreamTimeout: 2 * time.Second,
+	})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -885,7 +901,7 @@ func TestUpstreamOfflineReturns503(t *testing.T) {
 		return nil, errors.New("unexpected call")
 	})
 	backend := NewIPCBackend(fake.socket, time.Second)
-	server, err := NewServer(Config{Backend: backend, Token: testToken})
+	server, err := NewServer(Config{Backend: backend, Tailscale: newFakeTailscale(), Token: testToken})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -932,7 +948,12 @@ func TestUpstreamTimeoutReturns504Once(t *testing.T) {
 	})
 	// Rebuild with a short upstream deadline while keeping the fake IPC socket.
 	backend := NewIPCBackend(fake.socket, 30*time.Millisecond)
-	short, err := NewServer(Config{Backend: backend, Token: testToken, UpstreamTimeout: 30 * time.Millisecond})
+	short, err := NewServer(Config{
+		Backend:         backend,
+		Tailscale:       newFakeTailscale(),
+		Token:           testToken,
+		UpstreamTimeout: 30 * time.Millisecond,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

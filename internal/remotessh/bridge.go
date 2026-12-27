@@ -836,7 +836,8 @@ func (b *Bridge) EnsureWorktree(ctx context.Context, remote, repoDir, topicID, h
 	}
 	var wtList struct {
 		Worktrees []struct {
-			Path string `json:"path"`
+			Path   string `json:"path"`
+			Branch string `json:"branch"`
 		} `json:"worktrees"`
 	}
 	if err := link.callRPC(protocol.MethodWorkspacesList, map[string]any{"directory": repoDir}, &wtList); err != nil {
@@ -852,6 +853,9 @@ func (b *Bridge) EnsureWorktree(ctx context.Context, remote, repoDir, topicID, h
 	wtPath, branch := remoteWorktreePath(repoRoot, topicID, handle)
 	for _, existing := range wtList.Worktrees {
 		if path.Clean(existing.Path) == path.Clean(wtPath) {
+			if existing.Branch != branch {
+				return "", "", "", fmt.Errorf("%w: %s is checked out on %q, want %q", gitwrite.ErrPathExists, wtPath, existing.Branch, branch)
+			}
 			return repoRoot, wtPath, branch, nil
 		}
 	}

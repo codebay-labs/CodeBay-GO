@@ -17,6 +17,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
+	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/policy"
@@ -2016,7 +2017,8 @@ func (d *appChannelDriver) EnsureWorktree(_ context.Context, remote, repoDir, to
 	}
 	var wtList struct {
 		Worktrees []struct {
-			Path string `json:"path"`
+			Path   string `json:"path"`
+			Branch string `json:"branch"`
 		} `json:"worktrees"`
 	}
 	if err := client.callRPC(protocol.MethodWorkspacesList, map[string]any{"directory": repoDir}, &wtList); err != nil {
@@ -2035,6 +2037,9 @@ func (d *appChannelDriver) EnsureWorktree(_ context.Context, remote, repoDir, to
 	branch := "cb/" + shortTopic + "/" + token
 	for _, existing := range wtList.Worktrees {
 		if filepath.Clean(existing.Path) == filepath.Clean(wtPath) {
+			if existing.Branch != branch {
+				return "", "", "", fmt.Errorf("%w: %s is checked out on %q, want %q", gitwrite.ErrPathExists, wtPath, existing.Branch, branch)
+			}
 			return repoRoot, wtPath, branch, nil
 		}
 	}

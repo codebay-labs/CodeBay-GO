@@ -102,6 +102,21 @@ func (w *Writer) AddWorktree(
 	return added, err
 }
 
+// mainWorktreeRoot returns the repository's main working tree root. repo.root
+// is only the checkout that was addressed, which may be a linked worktree or a
+// nested directory; managed worktrees always live under the main tree's
+// .codebay-worktrees directory.
+func (w *Writer) mainWorktreeRoot(ctx context.Context, repo repository) (string, error) {
+	table, err := w.Reader().Worktrees(ctx, repo.root)
+	if err != nil {
+		return "", err
+	}
+	if len(table) > 0 && !table[0].Bare && strings.TrimSpace(table[0].Path) != "" {
+		return resolveExisting(table[0].Path), nil
+	}
+	return repo.root, nil
+}
+
 func (w *Writer) addWorktree(
 	ctx context.Context, repo repository, options AddWorktreeOptions,
 ) (AddedWorktree, error) {
@@ -109,14 +124,18 @@ func (w *Writer) addWorktree(
 		return AddedWorktree{}, checkPathError(options.Path)
 	}
 	cleaned := filepath.Clean(options.Path)
-	managed := isManagedWorktreePath(repo.root, cleaned)
+	mainRoot, err := w.mainWorktreeRoot(ctx, repo)
+	if err != nil {
+		return AddedWorktree{}, err
+	}
+	managed := isManagedWorktreePath(mainRoot, cleaned)
 	if managed {
 		release, err := managedWorktreeGates.hold(ctx, repo.key)
 		if err != nil {
 			return AddedWorktree{}, err
 		}
 		defer release()
-		table, err := w.Reader().Worktrees(ctx, repo.root)
+		table, err := w.Reader().Worktrees(ctx, mainRoot)
 		if err != nil {
 			return AddedWorktree{}, err
 		}
@@ -125,13 +144,13 @@ func (w *Writer) addWorktree(
 				return AddedWorktree{}, fmt.Errorf("%w: %s is checked out on %q",
 					ErrPathExists, entry.Path, entry.Branch)
 			}
-			return AddedWorktree{RepositoryRoot: repo.root, Path: entry.Path,
+			return AddedWorktree{RepositoryRoot: mainRoot, Path: entry.Path,
 				Branch: entry.Branch, Reused: true}, nil
 		}
 		limit := w.managedWorktreeLimit()
-		if count := countManagedWorktrees(repo.root, table); count >= limit {
+		if count := countManagedWorktrees(mainRoot, table); count >= limit {
 			return AddedWorktree{}, fmt.Errorf("%w: %s has %d managed worktrees under %s (limit %d); reuse or remove one explicitly",
-				ErrManagedWorktreeLimit, repo.root, count, ManagedWorktreeDir, limit)
+				ErrManagedWorktreeLimit, mainRoot, count, ManagedWorktreeDir, limit)
 		}
 	}
 	path, err := checkNewPath(options.Path)
@@ -141,8 +160,12 @@ func (w *Writer) addWorktree(
 	if err := w.checkBranchName(ctx, repo.root, options.Branch); err != nil {
 		return AddedWorktree{}, err
 	}
+	resultRoot := repo.root
+	if managed {
+		resultRoot = mainRoot
+	}
 	added := AddedWorktree{
-		RepositoryRoot: repo.root, Path: path, Branch: options.Branch,
+		RepositoryRoot: resultRoot, Path: path, Branch: options.Branch,
 		CreatedBranch: !w.branchExists(ctx, repo.root, options.Branch),
 	}
 	if added.CreatedBranch && options.StartPoint != "" &&

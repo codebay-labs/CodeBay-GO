@@ -198,3 +198,180 @@ func TestManagedWorktreeConcurrentSamePathReusesOneTree(t *testing.T) {
 		t.Fatalf("worktrees = %+v (err=%v), want main + shared", table, err)
 	}
 }
+
+func TestManagedWorktreeLimitUsesMainRootFromLinkedRepositoryRoot(t *testing.T) {
+	writer := newWriter(t)
+	repo := newRepo(t)
+	ordinary, err := writer.AddWorktree(context.Background(), AddWorktreeOptions{
+		RepositoryRoot: repo.root,
+		Path:           filepath.Join(repo.root, ".worktrees", "ordinary"),
+		Branch:         "ordinary",
+		StartPoint:     "main",
+	})
+	if err != nil {
+		t.Fatalf("ordinary worktree: %v", err)
+	}
+	for _, name := range []string{"topic-a", "topic-b", "topic-c"} {
+		if _, err := addManaged(t, writer, repo.root, name); err != nil {
+			t.Fatalf("managed %s: %v", name, err)
+		}
+	}
+	managedA := filepath.Join(repo.root, ManagedWorktreeDir, "topic-a")
+	nestedOrdinary := filepath.Join(ordinary.Path, "nested")
+	nestedManaged := filepath.Join(managedA, "nested")
+	for _, dir := range []string{nestedOrdinary, nestedManaged} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	linkedRoots := []string{ordinary.Path, managedA, nestedOrdinary, nestedManaged}
+	for index, root := range linkedRoots {
+		target := filepath.Join(repo.root, ManagedWorktreeDir, "over-limit-"+string(rune('a'+index)))
+		_, err := writer.AddWorktree(context.Background(), AddWorktreeOptions{
+			RepositoryRoot: root,
+			Path:           target,
+			Branch:         "bad branch",
+		})
+		if !errors.Is(err, ErrManagedWorktreeLimit) {
+			t.Fatalf("linked root %q over-limit error = %v, want ErrManagedWorktreeLimit", root, err)
+		}
+		if _, statErr := os.Stat(target); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("linked root %q refused target was created: %v", root, statErr)
+		}
+		if branchExistsIn(t, repo.root, "bad branch") {
+			t.Fatalf("linked root %q refused target left a branch", root)
+		}
+		reused, err := writer.AddWorktree(context.Background(), AddWorktreeOptions{
+			RepositoryRoot: root,
+			Path:           managedA,
+			Branch:         "topic-a",
+		})
+		if err != nil {
+			t.Fatalf("linked root %q reuse: %v", root, err)
+		}
+		if !reused.Reused || !samePath(reused.Path, managedA) || !samePath(reused.RepositoryRoot, repo.root) {
+			t.Fatalf("linked root %q reused = %+v", root, reused)
+		}
+		if _, err := writer.AddWorktree(context.Background(), AddWorktreeOptions{
+			RepositoryRoot: root,
+			Path:           managedA,
+			Branch:         "other-branch",
+		}); !errors.Is(err, ErrPathExists) {
+			t.Fatalf("linked root %q branch mismatch error = %v, want ErrPathExists", root, err)
+		}
+		if branchExistsIn(t, repo.root, "other-branch") {
+			t.Fatalf("linked root %q branch mismatch left a branch", root)
+		}
+	}
+	nestedTarget := filepath.Join(repo.root, ManagedWorktreeDir, "nested-dir", "deep")
+	if _, err := writer.AddWorktree(context.Background(), AddWorktreeOptions{
+		RepositoryRoot: nestedOrdinary,
+		Path:           nestedTarget,
+		Branch:         "bad branch",
+	}); !errors.Is(err, ErrManagedWorktreeLimit) {
+		t.Fatalf("nested managed target error = %v, want ErrManagedWorktreeLimit", err)
+	}
+	if _, err := os.Stat(filepath.Join(repo.root, ManagedWorktreeDir, "nested-dir")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refused nested managed target was created: %v", err)
+	}
+	ordinaryTarget := filepath.Join(repo.root, ".worktrees", "after-limit")
+	addedOrdinary, err := writer.AddWorktree(context.Background(), AddWorktreeOptions{
+		RepositoryRoot: ordinary.Path,
+		Path:           ordinaryTarget,
+		Branch:         "after-limit",
+		StartPoint:     "main",
+	})
+	if err != nil {
+		t.Fatalf("ordinary worktree from linked root at limit: %v", err)
+	}
+	if addedOrdinary.Reused {
+		t.Fatalf("ordinary worktree from linked root = %+v", addedOrdinary)
+	}
+	table, err := writer.ListWorktrees(context.Background(), repo.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := countManagedWorktrees(repo.root, table); got != DefaultManagedWorktreeLimit {
+		t.Fatalf("managed worktrees = %d, want %d", got, DefaultManagedWorktreeLimit)
+	}
+}
+
+func TestManagedWorktreeBranchMismatchLeavesNoDirectoryOrBranch(t *testing.T) {
+	writer := newWriter(t)
+	repo := newRepo(t)
+	target := filepath.Join(repo.root, ManagedWorktreeDir, "branch-mismatch")
+	if _, err := writer.AddWorktree(context.Background(), AddWorktreeOptions{
+		RepositoryRoot: repo.root,
+		Path:           target,
+		Branch:         "existing-branch",
+		StartPoint:     "main",
+	}); err != nil {
+		t.Fatalf("create existing worktree: %v", err)
+	}
+	if _, err := writer.AddWorktree(context.Background(), AddWorktreeOptions{
+		RepositoryRoot: repo.root,
+		Path:           target,
+		Branch:         "other-branch",
+	}); !errors.Is(err, ErrPathExists) {
+		t.Fatalf("branch mismatch error = %v, want ErrPathExists", err)
+	}
+	if branchExistsIn(t, repo.root, "other-branch") {
+		t.Fatal("branch mismatch left other-branch behind")
+	}
+	table, err := writer.ListWorktrees(context.Background(), repo.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := findWorktree(table, target)
+	if !ok || entry.Branch != "existing-branch" {
+		t.Fatalf("existing worktree changed after mismatch: %+v", entry)
+	}
+	invalidTarget := filepath.Join(repo.root, ManagedWorktreeDir, "invalid-branch")
+	if _, err := writer.AddWorktree(context.Background(), AddWorktreeOptions{
+		RepositoryRoot: repo.root,
+		Path:           invalidTarget,
+		Branch:         "bad branch",
+	}); !errors.Is(err, ErrInvalidBranch) {
+		t.Fatalf("invalid branch error = %v, want ErrInvalidBranch", err)
+	}
+	if _, err := os.Stat(invalidTarget); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("invalid branch target was created: %v", err)
+	}
+	if branchExistsIn(t, repo.root, "bad branch") {
+		t.Fatal("invalid branch left a ref behind")
+	}
+}
+
+func TestManagedWorktreeLimitCountsOverLimitFromLinkedRoot(t *testing.T) {
+	writer := newWriter(t)
+	repo := newRepo(t)
+	for index := 0; index < 6; index++ {
+		name := "seed-" + string(rune('a'+index))
+		repo.git("worktree", "add", "-q", "-b", name,
+			filepath.Join(repo.root, ManagedWorktreeDir, name), "main")
+	}
+	linked := filepath.Join(t.TempDir(), "ordinary-linked")
+	repo.git("worktree", "add", "-q", "-b", "linked-branch", linked, "main")
+	target := filepath.Join(repo.root, ManagedWorktreeDir, "over-six")
+	_, err := writer.AddWorktree(context.Background(), AddWorktreeOptions{
+		RepositoryRoot: linked,
+		Path:           target,
+		Branch:         "bad branch",
+	})
+	if !errors.Is(err, ErrManagedWorktreeLimit) {
+		t.Fatalf("over-six linked-root error = %v, want ErrManagedWorktreeLimit", err)
+	}
+	if _, statErr := os.Stat(target); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("refused over-six target was created: %v", statErr)
+	}
+	if branchExistsIn(t, repo.root, "bad branch") {
+		t.Fatal("refused over-six target left a branch")
+	}
+	table, err := writer.ListWorktrees(context.Background(), repo.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := countManagedWorktrees(repo.root, table); got != 6 {
+		t.Fatalf("managed worktrees = %d, want 6", got)
+	}
+}

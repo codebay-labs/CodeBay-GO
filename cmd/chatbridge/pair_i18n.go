@@ -71,7 +71,7 @@ func setPairUILanguage(language string) {
 	case pairLangEnglish:
 		lang := pairLangEnglish
 		pairLangOverride.Store(&lang)
-	case "zh", pairLangChinese:
+	case "zh", "zh-hans":
 		lang := pairLangChinese
 		pairLangOverride.Store(&lang)
 	default:

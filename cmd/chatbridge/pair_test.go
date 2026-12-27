@@ -369,6 +369,9 @@ func TestPairWindowTextsSingleLanguage(t *testing.T) {
 	for _, lang := range []string{"zh-Hans", "en"} {
 		t.Run(lang, func(t *testing.T) {
 			setPairUILanguage(lang)
+			if pairLangOverride.Load() == nil {
+				t.Fatal("language override was not applied")
+			}
 			t.Cleanup(func() { setPairUILanguage("") })
 
 			all := []string{

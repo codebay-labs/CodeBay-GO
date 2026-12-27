@@ -34,15 +34,15 @@ func renderPairQR(payload string) (*ui.Bitmap, error) {
 func pairStateTitle(state chatbridge.PairState) string {
 	switch state {
 	case chatbridge.PairStateActive:
-		return "请用手机扫码 / Scan with your phone"
+		return t("请用手机扫码配对", "Scan with your phone to pair")
 	case chatbridge.PairStateExpired:
-		return "二维码已过期 / QR code expired"
+		return t("二维码已过期", "QR code expired")
 	case chatbridge.PairStatePaired:
-		return "已配对 / Paired"
+		return t("已配对", "Paired")
 	case chatbridge.PairStateRevoked:
-		return "二维码已撤销 / Code revoked"
+		return t("二维码已撤销", "Code revoked")
 	default:
-		return "准备中 / Preparing"
+		return t("准备中", "Preparing")
 	}
 }
 
@@ -53,20 +53,36 @@ func pairStateDetail(state chatbridge.PairState, remainingSeconds int) string {
 			remainingSeconds = 0
 		}
 		seconds := strconv.Itoa(remainingSeconds)
-		return "有效期剩余 " + seconds + " 秒 · Expires in " + seconds + "s"
+		return t("有效期剩余 "+seconds+" 秒", "Expires in "+seconds+"s")
 	case chatbridge.PairStateExpired:
-		return "请点击刷新，然后在手机上重新扫码。\nRefresh, then scan again on the phone."
+		return t("请点击刷新，然后在手机上重新扫码。", "Refresh, then scan again on the phone.")
 	case chatbridge.PairStatePaired:
-		return "手机将自动进入群列表；需要配对另一台设备时请刷新二维码。\nThe phone enters the group list; refresh to pair another device."
+		return t("手机将自动进入群列表；需要配对另一台设备时请刷新二维码。", "The phone enters the group list; refresh to pair another device.")
 	case chatbridge.PairStateRevoked:
-		return "请点击刷新后重新扫码。\nRefresh and scan again."
+		return t("请点击刷新后重新扫码。", "Refresh and scan again.")
 	default:
-		return "正在准备一次性二维码…\nPreparing a one-time QR code…"
+		return t("正在准备一次性二维码…", "Preparing a one-time QR code…")
 	}
 }
 
+func pairAppName() string {
+	return t("CodeBay Chat 桥接", "CodeBay Chat Bridge")
+}
+
+func pairWindowTitle() string {
+	return t("CodeBay Chat · 扫码配对", "CodeBay Chat · Pairing")
+}
+
+func pairRefreshLabel() string {
+	return t("刷新二维码", "Refresh QR")
+}
+
+func pairCloseHint() string {
+	return t("关闭窗口将停止桥接服务并撤销未使用的二维码。", "Closing this window stops the bridge service and revokes any unused code.")
+}
+
 func runMyGoPairWindow(window *pairWindow) error {
-	mygo.App.SetName("CodeBay Chat Bridge")
+	mygo.App.SetName(pairAppName())
 
 	stopTicker := make(chan struct{})
 	var stopOnce sync.Once
@@ -113,13 +129,12 @@ func runMyGoPairWindow(window *pairWindow) error {
 		update()
 
 		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:  "CodeBay Chat · Pairing / 扫码配对",
+			Title:  pairWindowTitle(),
 			Width:  440,
 			Height: 660,
 			Content: ui.View(func() {
 				ui.Column().Style(pairPage).Children(func() {
 					ui.Text("CodeBay Chat").Style(pairTitle)
-					ui.Text("手机扫码配对 / Scan with your phone").Style(pairSub)
 					ui.Text(func() string { return endpoint.Get() }).Style(pairMuted)
 					ui.Show(func() bool { return qr.Get() != nil }, func() {
 						ui.Image(func() ui.ImageSource {
@@ -133,8 +148,8 @@ func runMyGoPairWindow(window *pairWindow) error {
 					ui.Text(func() string {
 						return pairStateDetail(state.Get(), remaining.Get())
 					}).Style(pairMuted)
-					ui.PrimaryButton("刷新二维码 / Refresh QR").OnClick(refresh)
-					ui.Text("关闭窗口将停止桥接服务并撤销未使用的二维码。\nClosing this window stops the bridge service and revokes any unused code.").Style(pairHint)
+					ui.PrimaryButton(pairRefreshLabel()).OnClick(refresh)
+					ui.Text(pairCloseHint()).Style(pairHint)
 				})
 			}),
 		})

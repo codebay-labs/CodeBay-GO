@@ -30,6 +30,7 @@
 
 - 桌面端显式执行 `chatbridge pair`。启动时自动读取本机 `tailscale status --json`，取本机运行节点的首个 Tailscale IPv4，默认监听 `100.64.0.0/10` 内该地址的 `8787` 端口；无需手动生成令牌、输入地址端口或粘贴任何参数即可启动服务并显示本机桌面窗口二维码。
 - 配对窗口优先使用 MyGo 本地原生窗口，在**内存**中用 `go-qrcode` 生成二维码图片；不会额外开启 Web 监听，也不会在终端打印二维码、配对码或会话令牌。
+- 窗口文案跟随系统语言（可用 `CODEBAY_LANG=zh-Hans` 或 `CODEBAY_LANG=en` 固定），同一界面只显示中文或英文，不混排双语。
 - 窗口显示当前二维码、过期倒计时、过期/已配对/已撤销状态，并提供“刷新二维码”。刷新会立即废止旧码；码过期或被刷新后，手机重新扫码即可。关闭窗口会停止桥接服务并撤销尚未使用的二维码。
 - 二维码内容是 UTF-8 纯 JSON（最长 512 字节），格式固定为：
 
@@ -147,7 +148,7 @@ Content-Type: application/json
 {}
 ```
 
-- 只允许 `POST`，不接受查询参数或其他字段；正文必须严格为 `{}`，并受全局请求体 64 KiB 上限约束。
+- 只允许 `POST`，不接受查询参数或其他字段；必须携带 `Content-Type: application/json`（允许标准 `charset` 参数和空白），正文必须严格为 JSON 对象 `{}`（允许空白，拒绝 `null`、数组或其他字段），并受全局请求体 64 KiB 上限约束。缺少或非法 `Content-Type` 返回 `415`，非对象正文返回 `400`；拒绝的请求不会消耗配对码。
 - 原子核销，单次成功；并发请求同一配对码最多一个成功。过期、已使用、被刷新/撤销、格式错误或伪造码统一返回 `401 {"error":"unauthorized"}`。
 - 成功返回 `200`，响应头 `Cache-Control: no-store`，正文只包含会话令牌：
 
@@ -252,8 +253,8 @@ Content-Type: application/json
 定向测试覆盖扫码配对协议与二维码契约、配对码有效期/刷新/撤销、并发只成功一次、鉴权隔离（配对码不能访问群聊、静态/会话令牌不能换码）、重启后会话与码失效、非 Tailscale 来源、同网段非 Tailscale 节点、离线对端、Tailscale 未运行/失联/超时、监听前本机节点核验、通配/非法监听地址、配对模式自动发现与窗口状态、越权私聊与跨群话题、分页、新建话题、发送消息、上游离线/超时、写入不重试、敏感字段过滤、错误脱敏和令牌文件权限：
 
 ```sh
-GOTOOLCHAIN=auto go test ./internal/chatbridge/ -count=1 -run 'Test(CLITailscaleStatusParsingAndErrors|ValidateLocalTailscale|NewServerRequiresTailscaleClient|TailscalePeerVerification|AuthorizationAndPeerChecks|ListenAndRemoteValidation|GroupsThroughFakeIPC|TopicsAndCreateThroughFakeIPC|MessagesPaginationThroughFakeIPC|SendMessageThroughFakeIPC|UpstreamOfflineReturns503|UpstreamTimeoutReturns504Once|IPCBackendMapsWhitelistedCalls|IPCBackendErrorMappingAndNoRetry|IPCBackendOfflineAndTimeout|IPCBackendRejectsMissingSocket|TokenValidation|WriteAndLoadTokenFile|LoadTokenFileRejectsUnsafeFiles|GenerateTokenDistinct|NewServerRejectsWeakToken|PairingCodeAndPayloadContract|PairingRefreshExpiryAndRevoke|PairingConsumeIsAtomicAndSingleUse|PairingSessionLimitAndRestartInvalidation|LocalTailscaleIPv4Discovery|PairRouteAuthIsolationAndErrors|PairRouteConcurrentSingleSuccess|PairRouteExpiryRevokeRestartAndSessionAuth|NewServerPairingRequirements|PairRouteTailscaleChecksAndErrorSanitization)'
-GOTOOLCHAIN=auto go test ./cmd/chatbridge/ -count=1 -run 'Test(TokenGenerateAndShow|ServeRejectsUnsafeConfigurationBeforeListening|ServeVerifiesLocalTailscaleBeforeListening|PairRejectsUnsafeConfigurationBeforePreparing|PairAutoDiscoversLocalAddressAndShowsQRWindow|PairExplicitAddressAndPairedState|PairListenFailureRevokesPreparedCode)'
+GOTOOLCHAIN=auto go test ./internal/chatbridge/ -count=1 -run 'Test(CLITailscaleStatusParsingAndErrors|ValidateLocalTailscale|NewServerRequiresTailscaleClient|TailscalePeerVerification|AuthorizationAndPeerChecks|ListenAndRemoteValidation|GroupsThroughFakeIPC|TopicsAndCreateThroughFakeIPC|MessagesPaginationThroughFakeIPC|SendMessageThroughFakeIPC|UpstreamOfflineReturns503|UpstreamTimeoutReturns504Once|IPCBackendMapsWhitelistedCalls|IPCBackendErrorMappingAndNoRetry|IPCBackendOfflineAndTimeout|IPCBackendRejectsMissingSocket|TokenValidation|WriteAndLoadTokenFile|LoadTokenFileRejectsUnsafeFiles|GenerateTokenDistinct|NewServerRejectsWeakToken|PairingCodeAndPayloadContract|PairingRefreshExpiryAndRevoke|PairingConsumeIsAtomicAndSingleUse|PairingSessionLimitAndRestartInvalidation|LocalTailscaleIPv4Discovery|PairRouteAuthIsolationAndErrors|PairRouteConcurrentSingleSuccess|PairRouteExpiryRevokeRestartAndSessionAuth|NewServerPairingRequirements|PairRouteTailscaleChecksAndErrorSanitization|PairRouteRequiresJSONObjectAndContentType)'
+GOTOOLCHAIN=auto go test ./cmd/chatbridge/ -count=1 -run 'Test(TokenGenerateAndShow|ServeRejectsUnsafeConfigurationBeforeListening|ServeVerifiesLocalTailscaleBeforeListening|PairRejectsUnsafeConfigurationBeforePreparing|PairAutoDiscoversLocalAddressAndShowsQRWindow|PairExplicitAddressAndPairedState|PairListenFailureRevokesPreparedCode|PairWindowTextsSingleLanguage|PairLanguageFromEnvOverride)'
 ```
 
 不运行全量测试和 `make render`。集成时另需在真实 Tailscale 网络和手机端验证群聊收发、`@` 回复、断线重连与向前分页；未做真机或真实网络验证时，应在交付说明中明确标注为未验。

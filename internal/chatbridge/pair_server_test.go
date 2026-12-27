@@ -148,7 +148,9 @@ func TestPairRouteAuthIsolationAndErrors(t *testing.T) {
 	}{
 		{"wrong method", http.MethodGet, "/v1/pair", "", nil, http.StatusMethodNotAllowed},
 		{"query", http.MethodPost, "/v1/pair?x=1", `{}`, nil, http.StatusBadRequest},
-		{"empty body", http.MethodPost, "/v1/pair", "", nil, http.StatusBadRequest},
+		{"empty body", http.MethodPost, "/v1/pair", "", func(r *http.Request) {
+			r.Header.Set("Content-Type", "application/json")
+		}, http.StatusBadRequest},
 		{"bad json", http.MethodPost, "/v1/pair", "not-json", nil, http.StatusBadRequest},
 		{"unknown field", http.MethodPost, "/v1/pair", `{"x":1}`, nil, http.StatusBadRequest},
 		{"trailing json", http.MethodPost, "/v1/pair", `{} {}`, nil, http.StatusBadRequest},
@@ -458,5 +460,108 @@ func TestPairRouteTailscaleChecksAndErrorSanitization(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), "secret") || strings.Contains(rec.Body.String(), token) {
 		t.Fatalf("upstream error leaked details: %s", rec.Body.String())
+	}
+}
+
+func TestPairRouteRequiresJSONObjectAndContentType(t *testing.T) {
+	backend := newFakeBackend()
+	server, pairing, _, code := newPairTestServer(t, backend, "")
+	auth := "Bearer " + code
+
+	rejected := []struct {
+		name   string
+		body   string
+		mutate func(*http.Request)
+		want   int
+	}{
+		{
+			name: "null body",
+			body: `null`,
+			want: http.StatusBadRequest,
+		},
+		{
+			name: "array body",
+			body: `[]`,
+			want: http.StatusBadRequest,
+		},
+		{
+			name: "string body",
+			body: `"{}"`,
+			want: http.StatusBadRequest,
+		},
+		{
+			name: "object with field",
+			body: `{"x":1}`,
+			want: http.StatusBadRequest,
+		},
+		{
+			name: "missing content type",
+			body: `{}`,
+			mutate: func(r *http.Request) {
+				r.Header.Del("Content-Type")
+			},
+			want: http.StatusUnsupportedMediaType,
+		},
+		{
+			name: "empty content type",
+			body: `{}`,
+			mutate: func(r *http.Request) {
+				r.Header.Set("Content-Type", "")
+			},
+			want: http.StatusUnsupportedMediaType,
+		},
+		{
+			name: "text content type",
+			body: `{}`,
+			mutate: func(r *http.Request) {
+				r.Header.Set("Content-Type", "text/plain")
+			},
+			want: http.StatusUnsupportedMediaType,
+		},
+		{
+			name: "invalid content type parameter",
+			body: `{}`,
+			mutate: func(r *http.Request) {
+				r.Header.Set("Content-Type", "application/json; charset=")
+			},
+			want: http.StatusUnsupportedMediaType,
+		},
+		{
+			name: "duplicate content type",
+			body: `{}`,
+			mutate: func(r *http.Request) {
+				r.Header.Add("Content-Type", "application/json")
+			},
+			want: http.StatusUnsupportedMediaType,
+		},
+	}
+	for _, tc := range rejected {
+		rec := pairRequestWith(server, http.MethodPost, "/v1/pair", tc.body, auth, tc.mutate)
+		msg := assertError(t, rec, tc.want)
+		if strings.Contains(rec.Body.String(), code) || strings.Contains(msg, code) {
+			t.Fatalf("%s leaked code", tc.name)
+		}
+		if !pairing.CheckPairCode(code) {
+			t.Fatalf("%s consumed the pair code", tc.name)
+		}
+		if snap := pairing.Snapshot(); snap.State != PairStateActive {
+			t.Fatalf("%s changed state to %q", tc.name, snap.State)
+		}
+	}
+
+	// Standard JSON charset parameters and insignificant whitespace still pass.
+	rec := pairRequestWith(server, http.MethodPost, "/v1/pair", " \n{ } \t", auth, func(r *http.Request) {
+		r.Header.Set("Content-Type", " Application/JSON ; charset=UTF-8 ")
+	})
+	token := decodePairToken(t, rec)
+	if pairing.CheckPairCode(code) {
+		t.Fatal("successful pair did not consume the code")
+	}
+	if token == code {
+		t.Fatal("session token reused pair code")
+	}
+	gets, creates, pages, sends := backend.counts()
+	if gets != 0 || creates != 0 || pages != 0 || sends != 0 {
+		t.Fatalf("pair route reached backend: gets=%d creates=%d pages=%d sends=%d", gets, creates, pages, sends)
 	}
 }

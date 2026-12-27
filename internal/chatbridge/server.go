@@ -265,7 +265,7 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct{}
-	if !s.decodeJSON(w, r, &req) {
+	if !s.decodePairJSON(w, r, &req) {
 		return
 	}
 	token, consumed, err := s.pairing.ConsumePairCode(code)
@@ -498,11 +498,33 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
-	if ct := r.Header.Get("Content-Type"); ct != "" {
-		mediaType, _, err := mime.ParseMediaType(ct)
-		if err != nil || mediaType != "application/json" {
-			writeError(w, http.StatusUnsupportedMediaType, "content type must be application/json")
-			return false
+	return s.decodeJSONBody(w, r, dst, false)
+}
+
+// decodePairJSON tightens the pairing body contract without changing group
+// routes: Content-Type is mandatory and the JSON value must be an object.
+func (s *Server) decodePairJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	values := r.Header.Values("Content-Type")
+	if len(values) != 1 {
+		writeError(w, http.StatusUnsupportedMediaType, "content type must be application/json")
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(strings.TrimSpace(values[0]))
+	if err != nil || mediaType != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "content type must be application/json")
+		return false
+	}
+	return s.decodeJSONBody(w, r, dst, true)
+}
+
+func (s *Server) decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any, requireObject bool) bool {
+	if !requireObject {
+		if ct := r.Header.Get("Content-Type"); ct != "" {
+			mediaType, _, err := mime.ParseMediaType(ct)
+			if err != nil || mediaType != "application/json" {
+				writeError(w, http.StatusUnsupportedMediaType, "content type must be application/json")
+				return false
+			}
 		}
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, s.maxBodyBytes)
@@ -516,7 +538,8 @@ func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, dst any) boo
 		writeError(w, http.StatusBadRequest, "invalid body")
 		return false
 	}
-	if len(bytes.TrimSpace(body)) == 0 || !utf8.Valid(body) {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || !utf8.Valid(body) || (requireObject && trimmed[0] != '{') {
 		writeError(w, http.StatusBadRequest, "invalid body")
 		return false
 	}

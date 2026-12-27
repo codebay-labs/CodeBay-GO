@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode"
 
 	"github.com/codebay-labs/codebay-go/internal/chatbridge"
 )
@@ -320,5 +321,134 @@ func TestPairListenFailureRevokesPreparedCode(t *testing.T) {
 	}
 	if strings.Contains(errOut.String(), "secret") {
 		t.Fatal("listen failure leaked node details")
+	}
+}
+
+func containsHan(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsASCIILetter(s string) bool {
+	for _, r := range s {
+		if r < unicode.MaxASCII && unicode.IsLetter(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestPairWindowTextsSingleLanguage(t *testing.T) {
+	states := []chatbridge.PairState{
+		chatbridge.PairStateEmpty,
+		chatbridge.PairStateActive,
+		chatbridge.PairStateExpired,
+		chatbridge.PairStatePaired,
+		chatbridge.PairStateRevoked,
+	}
+	wantTitles := map[string]map[chatbridge.PairState]string{
+		"zh-Hans": {
+			chatbridge.PairStateEmpty:   "准备中",
+			chatbridge.PairStateActive:  "请用手机扫码配对",
+			chatbridge.PairStateExpired: "二维码已过期",
+			chatbridge.PairStatePaired:  "已配对",
+			chatbridge.PairStateRevoked: "二维码已撤销",
+		},
+		"en": {
+			chatbridge.PairStateEmpty:   "Preparing",
+			chatbridge.PairStateActive:  "Scan with your phone to pair",
+			chatbridge.PairStateExpired: "QR code expired",
+			chatbridge.PairStatePaired:  "Paired",
+			chatbridge.PairStateRevoked: "Code revoked",
+		},
+	}
+	for _, lang := range []string{"zh-Hans", "en"} {
+		t.Run(lang, func(t *testing.T) {
+			setPairUILanguage(lang)
+			t.Cleanup(func() { setPairUILanguage("") })
+
+			all := []string{
+				pairAppName(),
+				pairWindowTitle(),
+				pairRefreshLabel(),
+				pairCloseHint(),
+			}
+			for _, state := range states {
+				title := pairStateTitle(state)
+				if title != wantTitles[lang][state] {
+					t.Fatalf("%s title %q, want %q", state, title, wantTitles[lang][state])
+				}
+				detail := pairStateDetail(state, 12)
+				all = append(all, title, detail)
+				if title == "" || detail == "" {
+					t.Fatalf("%s has empty UI text", state)
+				}
+				if strings.Contains(title+detail, " / ") {
+					t.Fatalf("%s mixed languages: %q / %q", state, title, detail)
+				}
+				if lang == "en" && containsHan(title+detail) {
+					t.Fatalf("%s English state contains Chinese: %q / %q", state, title, detail)
+				}
+				if lang == "zh-Hans" && (containsASCIILetter(title) || containsASCIILetter(detail)) {
+					t.Fatalf("%s Chinese state contains English letters: %q / %q", state, title, detail)
+				}
+			}
+			for _, text := range all {
+				if strings.Contains(text, " / ") {
+					t.Fatalf("mixed bilingual text: %q", text)
+				}
+				if lang == "en" && containsHan(text) {
+					t.Fatalf("English text contains Chinese: %q", text)
+				}
+				if lang == "zh-Hans" && !containsHan(text) {
+					t.Fatalf("Chinese text missing Chinese: %q", text)
+				}
+			}
+			if lang == "en" {
+				if got := pairStateDetail(chatbridge.PairStateActive, 42); got != "Expires in 42s" {
+					t.Fatalf("English countdown = %q", got)
+				}
+				if pairWindowTitle() != "CodeBay Chat · Pairing" || pairRefreshLabel() != "Refresh QR" ||
+					pairAppName() != "CodeBay Chat Bridge" {
+					t.Fatalf("English chrome texts = %q / %q / %q", pairWindowTitle(), pairRefreshLabel(), pairAppName())
+				}
+			} else {
+				if got := pairStateDetail(chatbridge.PairStateActive, 42); got != "有效期剩余 42 秒" {
+					t.Fatalf("Chinese countdown = %q", got)
+				}
+				if pairWindowTitle() != "CodeBay Chat · 扫码配对" || pairRefreshLabel() != "刷新二维码" ||
+					pairAppName() != "CodeBay Chat 桥接" {
+					t.Fatalf("Chinese chrome texts = %q / %q / %q", pairWindowTitle(), pairRefreshLabel(), pairAppName())
+				}
+			}
+			// The active body shows the scan instruction exactly once.
+			body := strings.Join([]string{
+				pairStateTitle(chatbridge.PairStateActive),
+				pairStateDetail(chatbridge.PairStateActive, 42),
+				pairRefreshLabel(),
+				pairCloseHint(),
+			}, "\n")
+			if strings.Count(body, "扫码") > 1 || (lang == "zh-Hans" && strings.Count(body, "扫码") != 1) {
+				t.Fatalf("Chinese scan instruction duplicated or missing: %q", body)
+			}
+			if lang == "en" && strings.Count(body, "Scan") != 1 {
+				t.Fatalf("English scan instruction duplicated or missing: %q", body)
+			}
+		})
+	}
+}
+
+func TestPairLanguageFromEnvOverride(t *testing.T) {
+	t.Setenv("CODEBAY_LANG", "en")
+	if got := detectPairLanguage(); got != "en" {
+		t.Fatalf("CODEBAY_LANG=en resolved to %q", got)
+	}
+	t.Setenv("CODEBAY_LANG", "zh-Hans")
+	if got := detectPairLanguage(); got != "zh-Hans" {
+		t.Fatalf("CODEBAY_LANG=zh-Hans resolved to %q", got)
 	}
 }

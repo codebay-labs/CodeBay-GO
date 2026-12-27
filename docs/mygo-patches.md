@@ -1,6 +1,6 @@
 # `mygo` 补丁治理与同源问题映射
 
-CodeBay Go 与 `yetone/alma` 同源使用 `github.com/egoist/mygo`（当前 `go.mod` 版本 `v1.0.0-beta.14`）作为跨平台原生桌面引擎。本文档用于统一沉淀 `mygo` 已知坑点、Alma `third_party/mygo` 同源补丁对照以及本地 vendor 触发门槛，避免重复踩坑。
+CodeBay Go 与 `yetone/alma` 同源使用 `github.com/egoist/mygo`（版本以 `go.mod` 为准）作为跨平台原生桌面引擎。本文档用于统一沉淀 `mygo` 已知坑点、Alma `third_party/mygo` 同源补丁对照以及本地 vendor 触发门槛，避免重复踩坑。
 
 ---
 
@@ -15,7 +15,7 @@ CodeBay Go 与 `yetone/alma` 同源使用 `github.com/egoist/mygo`（当前 `go.
 
 ---
 
-## 二、当前已知 `mygo v1.0.0-beta.14` 问题与对策
+## 二、曾在 `mygo v1.0.0-beta.14` 中遇到的问题与对策
 
 | 问题域 | 现象 / 风险 | CodeBay Go 当前对策 | 关联复盘 | Alma `third_party/mygo` 对照参考 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -43,7 +43,7 @@ CodeBay Go 与 `yetone/alma` 同源使用 `github.com/egoist/mygo`（当前 `go.
 
 ## 四、补丁登记表
 
-> 当前状态：**0 个本地补丁**（直接使用上游 `github.com/egoist/mygo v1.0.0-beta.14`）。
+> 当前状态：**0 个本地补丁**（直接使用上游 `github.com/egoist/mygo v1.0.0-beta.17`）。
 
 | 补丁编号 | 影响文件 | 根因与修复摘要 | 关联 Postmortem | 上游状态 / 回撤条件 |
 | :--- | :--- | :--- | :--- | :--- |

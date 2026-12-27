@@ -221,7 +221,28 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch r.URL.Path {
-	case "/v1/groups":
+	case "/v1/unpair":
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w, "POST")
+			return
+		}
+		if r.URL.RawQuery != "" {
+			writeError(w, http.StatusBadRequest, "unexpected query")
+			return
+		}
+		var req struct{}
+		if !s.decodePairJSON(w, r, &req) {
+			return
+		}
+		token, _ := bearerToken(r)
+		if s.pairing == nil || !s.pairing.unpairToken(token) {
+			s.unauthorized(w)
+			return
+		}
+		writeJSON(w, http.StatusOK, okResponse{OK: true})
+	case "/v1/dm":
+		s.handleOpenDM(w, r)
+	case "/v1/groups", "/v1/inbox":
 		if r.Method != http.MethodGet {
 			methodNotAllowed(w, "GET")
 			return
@@ -268,7 +289,8 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 	if !s.decodePairJSON(w, r, &req) {
 		return
 	}
-	token, consumed, err := s.pairing.ConsumePairCode(code)
+	peer, _ := tailscaleRemoteIP(r.RemoteAddr)
+	token, consumed, err := s.pairing.consumeFrom(code, peer.String())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -324,14 +346,31 @@ func (s *Server) handleGroups(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]Group, 0, len(channels))
 	for _, ch := range channels {
-		if strings.EqualFold(ch.Kind, "dm") {
-			continue
-		}
 		members := make([]Member, 0, len(ch.Members))
 		for _, m := range ch.Members {
-			members = append(members, Member{Handle: m.Handle, Name: m.Name})
+			members = append(members, Member{
+				ProfileID: m.ProfileID,
+				Avatar:    m.Avatar,
+				ID:        m.ID,
+				Handle:    m.Handle,
+				Name:      m.Name,
+				Remote:    m.Remote,
+				AgentKind: m.AgentKind,
+				Model:     m.Model,
+			})
 		}
-		out = append(out, Group{ID: ch.ID, Name: ch.Name, Members: members})
+		out = append(out, Group{
+			Avatar:  ch.Avatar,
+			ID:      ch.ID,
+			Kind:    normalizeChannelKind(ch.Kind),
+			Pinned:  ch.Pinned,
+			Name:    ch.Name,
+			Members: members,
+		})
+	}
+	if r.URL.Path == "/v1/inbox" {
+		s.writeInbox(w, r, channels, out)
+		return
 	}
 	writeJSON(w, http.StatusOK, groupsResponse{Groups: out})
 }
@@ -352,15 +391,26 @@ func (s *Server) handleTopics(w http.ResponseWriter, r *http.Request) {
 		writeBackendError(w, err)
 		return
 	}
-	if strings.EqualFold(ch.Kind, "dm") || ch.ID != groupID {
+	if ch.ID != groupID {
 		writeError(w, http.StatusForbidden, "forbidden")
 		return
 	}
+	writeJSON(w, http.StatusOK, topicsResponse{Topics: publicTopics(ch)})
+}
+
+func publicTopics(ch ChannelInfo) []Topic {
 	topics := make([]Topic, 0, len(ch.Topics))
 	for _, t := range ch.Topics {
-		topics = append(topics, Topic{ID: t.ID, Title: t.Title})
+		topics = append(topics, Topic{
+			ID:          t.ID,
+			Title:       t.Title,
+			IsMain:      t.IsMain,
+			ParentMsgID: t.ParentMsgID,
+			DoneMeans:   t.DoneMeans,
+			VerifyState: t.VerifyState,
+		})
 	}
-	writeJSON(w, http.StatusOK, topicsResponse{Topics: topics})
+	return topics
 }
 
 func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
@@ -402,7 +452,14 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 	if topic.Title == "" {
 		topic.Title = title
 	}
-	writeJSON(w, http.StatusOK, Topic{ID: topic.ID, Title: topic.Title})
+	writeJSON(w, http.StatusOK, Topic{
+		ID:          topic.ID,
+		Title:       topic.Title,
+		IsMain:      topic.IsMain,
+		ParentMsgID: topic.ParentMsgID,
+		DoneMeans:   topic.DoneMeans,
+		VerifyState: topic.VerifyState,
+	})
 }
 
 func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
@@ -410,6 +467,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		"group_id": true,
 		"topic_id": true,
 		"before":   true,
+		"part":     true,
 	})
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid query")
@@ -434,12 +492,34 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		writeBackendError(w, err)
 		return
 	}
-	if strings.EqualFold(ch.Kind, "dm") || ch.ID != groupID {
+	if ch.ID != groupID {
 		writeError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 	if !channelHasTopic(ch, topicID) {
 		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if part, ok := q["part"]; ok {
+		if before != 0 || !validID(part) {
+			writeError(w, http.StatusBadRequest, "invalid continuation")
+			return
+		}
+		backend, ok := s.backend.(interface {
+			messagePart(context.Context, string, string) (textPart, error)
+		})
+		if !ok {
+			writeBackendError(w, ErrUnavailable)
+			return
+		}
+		ctx, cancel := s.upstreamContext(r)
+		defer cancel()
+		data, err := backend.messagePart(ctx, topicID, part)
+		if err != nil {
+			writeBackendError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, data)
 		return
 	}
 	page, err := s.callPageMessages(r, topicID, before)
@@ -450,14 +530,18 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	messages := make([]Message, 0, len(page.Messages))
 	for _, m := range page.Messages {
 		messages = append(messages, Message{
-			ID:     m.ID,
-			Sender: m.Sender,
-			Kind:   m.Kind,
-			Text:   m.Text,
-			Status: m.Status,
+			SenderID:     m.SenderID,
+			ID:           m.ID,
+			Sender:       m.Sender,
+			SenderRemote: m.SenderRemote,
+			Kind:         m.Kind,
+			Text:         m.Text,
+			Status:       m.Status,
+			CreatedAt:    m.CreatedAt,
+			ToolNames:    m.ToolNames,
 		})
 	}
-	writeJSON(w, http.StatusOK, messagesResponse{Messages: messages, HasMore: page.HasMore})
+	writeJSON(w, http.StatusOK, messagesResponse{Messages: messages, HasMore: page.HasMore, Split: page.Split, NextPart: page.NextPart})
 }
 
 func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
@@ -482,7 +566,7 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		writeBackendError(w, err)
 		return
 	}
-	if strings.EqualFold(ch.Kind, "dm") || ch.ID != req.GroupID {
+	if ch.ID != req.GroupID {
 		writeError(w, http.StatusForbidden, "forbidden")
 		return
 	}

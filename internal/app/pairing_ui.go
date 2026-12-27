@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	qrcode "github.com/skip2/go-qrcode"
 
+	"github.com/codebay-labs/codebay-go/internal/chatbridge"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
@@ -43,16 +44,21 @@ const (
 // daemon's chat.pair.* RPC methods. Payload is transient: it is decoded into a
 // QR bitmap and never logged, persisted, or rendered as text.
 type daemonPairingSnapshot struct {
-	State         string `json:"state"`
-	Running       bool   `json:"running"`
-	Endpoint      string `json:"endpoint"`
-	Payload       string `json:"payload"`
-	ExpiresAt     string `json:"expires_at"`
-	RemainingMS   int64  `json:"remaining_ms"`
-	PairedDevices int    `json:"paired_devices"`
+	Devices       []chatbridge.PairedDevice `json:"devices,omitempty"`
+	State         string                    `json:"state"`
+	Running       bool                      `json:"running"`
+	Endpoint      string                    `json:"endpoint"`
+	Payload       string                    `json:"payload"`
+	ExpiresAt     string                    `json:"expires_at"`
+	RemainingMS   int64                     `json:"remaining_ms"`
+	PairedDevices int                       `json:"paired_devices"`
 }
 
 type pairingUIState struct {
+	confirmID  string
+	removingID string
+	removeErr  string
+	unpairFn   func(context.Context, string) (daemonPairingSnapshot, error)
 	open       bool
 	loading    bool
 	refreshing bool
@@ -243,7 +249,7 @@ func (a *App) applyPairingSnapshot(st *pairingUIState, snap daemonPairingSnapsho
 	if !snap.Running {
 		snap.State = "empty"
 		snap.Endpoint = ""
-		snap.PairedDevices = 0
+		snap.PairedDevices = len(snap.Devices)
 	}
 	if snap.State == "" {
 		snap.State = "empty"
@@ -307,6 +313,7 @@ func (a *App) openPairingPopover() {
 	}
 	port := a.configuredPairingPort()
 	st.open = true
+	st.confirmID, st.removingID, st.removeErr = "", "", ""
 	st.everEngaged = true
 	st.port = port
 	st.portDraft = strconv.Itoa(port)
@@ -334,12 +341,20 @@ func (a *App) runPairingStart(st *pairingUIState, epoch uint64, port int) {
 	ctx, cancel := context.WithTimeout(context.Background(), pairingRPCStartTimeout)
 	defer cancel()
 	snap, err := fn(ctx, port)
+	// A local device can still be revoked when Tailscale cannot bind.
+	if err != nil && st.startFn == nil {
+		fallback, stop := context.WithTimeout(context.Background(), pairingRPCSnapshotTimeout)
+		snap, _ = a.pairingSnapshotRPC(fallback)
+		stop()
+	}
 	a.post(func() {
 		if !st.open || st.epoch.Load() != epoch {
 			return
 		}
 		if err != nil {
 			a.failPairingRequest(st, err)
+			st.snap.Devices = snap.Devices
+			st.snap.PairedDevices = len(snap.Devices)
 			return
 		}
 		a.applyPairingSnapshot(st, snap)
@@ -429,8 +444,7 @@ func (a *App) pollPairingSnapshot() {
 }
 
 // closePairingPopover hides the panel immediately, clears any QR payload from
-// UI memory, and queues a stop that revokes unused codes and closes the
-// listener.
+// UI memory, and revokes unused codes without disconnecting paired phones.
 func (a *App) closePairingPopover() {
 	st := a.pairingUI
 	if st == nil || !st.open {
@@ -452,7 +466,9 @@ func (a *App) enqueuePairingStop(st *pairingUIState) {
 	st.enqueue(func() {
 		fn := st.stopFn
 		if fn == nil {
-			fn = a.pairingStopRPC
+			fn = func(ctx context.Context) error {
+				return a.pairingCall(ctx, pairingMethodStop, map[string]any{"keep_paired": true}, nil)
+			}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), pairingRPCStopTimeout)
 		defer cancel()
@@ -607,7 +623,11 @@ func (a *App) pairingPopoverKey() string {
 	if !st.open {
 		return "closed"
 	}
-	return fmt.Sprintf("%t|%t|%t|%d|%t|%s|%s|%d|%s|%s|%t",
+	var devices strings.Builder
+	for _, d := range st.snap.Devices {
+		devices.WriteString(d.ID + "|" + d.LastSeen.Local().Format("01-02 15:04"))
+	}
+	return devices.String() + "|" + st.confirmID + "|" + st.removingID + "|" + st.removeErr + "|" + fmt.Sprintf("%t|%t|%t|%d|%t|%s|%s|%d|%s|%s|%t",
 		st.open, st.loading, st.refreshing, st.qrGen,
 		st.snap.Running, st.snap.State, st.snap.Endpoint, st.snap.PairedDevices,
 		st.errMsg, st.portErr, a.palette.Dark)
@@ -648,6 +668,10 @@ func (a *App) pairingStatusPill(st *pairingUIState) (string, style.Color) {
 		return t("不可用", "Unavailable"), p.Red
 	case !st.snap.Running:
 		return t("未启动", "Stopped"), p.Muted
+	case st.snap.PairedDevices > 0:
+		return fmt.Sprintf(t("已配对 %d 台", "%d paired"), st.snap.PairedDevices), p.Green
+	case st.snap.State == "revoked":
+		return t("未配对", "Not paired"), p.Muted
 	case st.snap.State == "active":
 		return t("等待扫码", "Waiting for scan"), p.Green
 	case st.snap.State == "expired":
@@ -687,15 +711,19 @@ func (a *App) pairingStateCopy(st *pairingUIState) (string, string) {
 	case st.refreshing:
 		return t("正在刷新二维码…", "Refreshing QR code…"),
 			t("旧二维码已废止，正在生成新的一次性码。", "The old code is revoked; creating a new one.")
+	case st.snap.Running && st.snap.State == "revoked":
+		return t("已取消配对", "Unpaired"), t("刷新二维码即可重新配对。", "Refresh the code to pair again.")
+	case st.snap.Running && st.snap.State == "active" && len(st.snap.Devices) > 0:
+		return t("添加新设备", "Add a device"), t("已连接的手机无需重扫。手机提示配对失效时，请重新扫码。", "Connected phones need no scan. Scan again if your phone reports an expired pairing.")
 	case st.snap.Running && st.snap.State == "active":
 		return t("请用手机扫码配对", "Scan with your phone to pair"),
 			t("打开手机 CodeBay Chat，点击“扫码配对”扫描上方二维码。", "Open CodeBay Chat on your phone, tap Scan to Pair, and scan the code above.")
 	case st.snap.Running && st.snap.State == "expired":
 		return t("二维码已过期", "QR code expired"),
-			t("请点击刷新二维码后重新扫码。", "Refresh the QR code and scan again.")
+			t("已配对的手机不受影响。添加设备时请刷新二维码。", "Paired phones are unaffected. Refresh the code to add a device.")
 	case st.snap.Running && st.snap.State == "paired":
 		return t("已配对", "Paired"),
-			t("手机已进入群列表；需要配对另一台设备时请刷新二维码。", "The phone can enter its groups; refresh to pair another device.")
+			t("可以关闭面板继续聊天。添加设备时请刷新二维码。", "Close this panel to keep chatting. Refresh to add a device.")
 	case st.errMsg != "":
 		return t("配对服务不可用", "Pairing unavailable"),
 			t("请确认本机后台服务与 Tailscale 状态后重试。", "Check the local daemon and Tailscale, then try again.")
@@ -771,7 +799,76 @@ func (a *App) pairingQRCard(st *pairingUIState) {
 		if st.snap.Running && st.snap.Endpoint != "" {
 			a.daemonInfoRow(t("监听地址", "Listen address"), st.snap.Endpoint, p.Ink, st.snap.Endpoint)
 		}
-		a.daemonInfoRow(t("已配对设备", "Paired devices"), fmt.Sprintf("%d", st.snap.PairedDevices), p.Ink, "")
+		if len(st.snap.Devices) == 0 {
+			a.daemonInfoRow(t("已配对设备", "Paired devices"), fmt.Sprintf("%d", st.snap.PairedDevices), p.Ink, "")
+		}
+	})
+}
+
+func (a *App) pairingDevicesCard(st *pairingUIState) {
+	if len(st.snap.Devices) == 0 {
+		return
+	}
+	p := a.palette
+	ui.Column().Style(style.Width(style.Fill), style.Padding(12), style.Gap(8), panelCardStyle(p)).Children(func() {
+		ui.Text(t("已配对设备", "Paired devices")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(p.Ink))
+		for _, device := range st.snap.Devices {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.Gap(3)).Children(func() {
+					ui.Text(device.Peer).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Ink))
+					ui.Text(t("配对 ", "Paired ")+device.PairedAt.Local().Format("01-02 15:04:05")).Style(style.FontSize(11), style.TextColor(p.Muted))
+					ui.Text(t("最近访问 ", "Last seen ")+device.LastSeen.Local().Format("01-02 15:04")).Style(style.FontSize(11), style.TextColor(p.Muted))
+				})
+				id := device.ID
+				switch {
+				case st.removingID == id:
+					ui.Spinner().Style(style.FontSize(14))
+				case st.confirmID == id:
+					a.settingsSmallButton(t("取消", "Cancel"), "ghost").OnClick(func() { st.confirmID = "" })
+					a.settingsSmallButton(t("确认解除", "Confirm"), "danger").OnClick(func() { a.unpairDevice(st, id) })
+				default:
+					a.settingsSmallButton(t("取消配对", "Unpair"), "plain").OnClick(func() { st.confirmID = id; st.removeErr = "" })
+				}
+			})
+		}
+		if st.removeErr != "" {
+			ui.Text(st.removeErr).Style(style.TextColor(p.Red), style.FontSize(11))
+		}
+	})
+}
+
+func (a *App) unpairDevice(st *pairingUIState, id string) {
+	if !st.open || id == "" || st.removingID != "" {
+		return
+	}
+	st.confirmID = ""
+	st.removingID = id
+	epoch := st.epoch.Load()
+	fn := st.unpairFn
+	st.enqueue(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), pairingRPCSnapshotTimeout)
+		defer cancel()
+		var snap daemonPairingSnapshot
+		var err error
+		if fn != nil {
+			snap, err = fn(ctx, id)
+		} else {
+			err = a.pairingCall(ctx, protocol.MethodChatPairUnpair, map[string]string{"id": id}, &snap)
+		}
+		a.post(func() {
+			if !st.open || st.removingID != id {
+				return
+			}
+			st.removingID = ""
+			if st.epoch.Load() != epoch {
+				return
+			}
+			if err != nil {
+				st.removeErr = t("取消配对失败，请重试。", "Could not unpair. Try again.")
+				return
+			}
+			a.applyPairingSnapshot(st, snap)
+		})
 	})
 }
 
@@ -823,6 +920,7 @@ func (a *App) pairingPopoverBody(st *pairingUIState) {
 			if st.errMsg != "" {
 				a.daemonBanner(st.errMsg, p.Red)
 			}
+			a.pairingDevicesCard(st)
 			a.pairingQRCard(st)
 			a.pairingPortCard(st)
 		})
@@ -833,7 +931,7 @@ func (a *App) pairingPopoverFooter(st *pairingUIState) {
 	p := a.palette
 	busy := st.loading || st.refreshing
 	ui.Column().Style(style.Width(style.Fill), style.Padding(12, 12, 12, 12), style.NoShrink(true), style.Gap(8)).Children(func() {
-		ui.Text(t("关闭面板将停止配对服务并撤销未使用的二维码。", "Closing this panel stops pairing and revokes any unused code.")).Style(
+		ui.Text(t("关闭面板后二维码失效，已配对手机仍可聊天。", "Closing the panel invalidates the code. Paired phones stay connected.")).Style(
 			style.FontSize(10.5), style.TextColor(p.Muted),
 		)
 		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {

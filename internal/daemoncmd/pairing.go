@@ -22,13 +22,14 @@ const defaultPairingPort = 8787
 // its expiry are only present while a code is active; nothing here is ever
 // written to disk or logged.
 type pairingSnapshot struct {
-	State         string `json:"state"`
-	Running       bool   `json:"running"`
-	Endpoint      string `json:"endpoint"`
-	Payload       string `json:"payload,omitempty"`
-	ExpiresAt     string `json:"expires_at,omitempty"`
-	RemainingMS   int64  `json:"remaining_ms,omitempty"`
-	PairedDevices int    `json:"paired_devices"`
+	Devices       []chatbridge.PairedDevice `json:"devices,omitempty"`
+	State         string                    `json:"state"`
+	Running       bool                      `json:"running"`
+	Endpoint      string                    `json:"endpoint"`
+	Payload       string                    `json:"payload,omitempty"`
+	ExpiresAt     string                    `json:"expires_at,omitempty"`
+	RemainingMS   int64                     `json:"remaining_ms,omitempty"`
+	PairedDevices int                       `json:"paired_devices"`
 }
 
 // pairingDeps are the side effects a pairing controller needs. Tests inject a
@@ -228,6 +229,22 @@ func (c *pairingController) Refresh() (pairingSnapshot, error) {
 	return c.snapshotLocked(), nil
 }
 
+// ClosePanel revokes before checking the count, so a concurrent redemption
+// either completed and keeps its listener or cannot use the closed code.
+func (c *pairingController) ClosePanel() pairingSnapshot {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cleanupExitedLocked()
+	if c.pairing != nil {
+		c.pairing.Revoke()
+		if c.pairing.Snapshot().PairedDevices > 0 {
+			return c.snapshotLocked()
+		}
+	}
+	c.stopLocked()
+	return c.snapshotLocked()
+}
+
 // Stop revokes any unused code, closes the listener, and keeps paired
 // sessions in memory for an existing phone to reconnect on the same port.
 func (c *pairingController) Stop() pairingSnapshot {
@@ -301,6 +318,7 @@ func (c *pairingController) snapshotLocked() pairingSnapshot {
 	if c.pairing != nil {
 		snap := c.pairing.Snapshot()
 		out.PairedDevices = snap.PairedDevices
+		out.Devices = snap.Devices
 		if c.running {
 			out.State = string(snap.State)
 			out.Endpoint = snap.Endpoint
@@ -386,9 +404,36 @@ func (h *handler) registerPairingRPCs() {
 		}
 		return h.pairing.Refresh()
 	})
-	h.rpc.Register(protocol.MethodChatPairStop, func(context.Context, json.RawMessage) (any, error) {
+	h.rpc.Register(protocol.MethodChatPairUnpair, func(_ context.Context, raw json.RawMessage) (any, error) {
 		if h.pairing == nil {
 			return nil, pairingUnavailableError()
+		}
+		var req struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(raw, &req) != nil || req.ID == "" {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "missing device id")
+		}
+		c := h.pairing
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.pairing != nil {
+			c.pairing.Unpair(req.ID)
+		}
+		return c.snapshotLocked(), nil
+	})
+	h.rpc.Register(protocol.MethodChatPairStop, func(_ context.Context, raw json.RawMessage) (any, error) {
+		if h.pairing == nil {
+			return nil, pairingUnavailableError()
+		}
+		var p struct {
+			KeepPaired bool `json:"keep_paired"`
+		}
+		if len(raw) > 0 && json.Unmarshal(raw, &p) != nil {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "invalid stop options")
+		}
+		if p.KeepPaired {
+			return h.pairing.ClosePanel(), nil
 		}
 		return h.pairing.Stop(), nil
 	})
@@ -399,13 +444,14 @@ var pairingRPCMethods = map[string]struct{}{
 	protocol.MethodChatPairSnapshot: {},
 	protocol.MethodChatPairRefresh:  {},
 	protocol.MethodChatPairStop:     {},
+	protocol.MethodChatPairUnpair:   {},
 }
 
 func pairingTransportError() error {
 	return protocol.Errorf(protocol.CodeInvalidRequest, "pairing is only available over the local IPC socket")
 }
 
-// pairingRPCGuard rejects the four pairing RPCs on transports that share the
+// pairingRPCGuard rejects the pairing RPCs on transports that share the
 // local handler but are reachable through an optional TCP or WebSocket
 // listener. Every other frame and method is passed through unchanged.
 type pairingRPCGuard struct {

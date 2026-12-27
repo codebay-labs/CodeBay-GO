@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
@@ -37,6 +38,7 @@ type Options struct {
 
 // Service owns the daemon-side channels Store, Hub and RPC handlers.
 type Service struct {
+	dmMu       sync.Mutex
 	feishu     *feishu.Service
 	sideJobs   *sidequery.Jobs
 	sideEngine *sidequery.Engine
@@ -224,7 +226,11 @@ func (s *Service) Register(reg *rpc.Registry) {
 		reg.Register(protocol.MethodFeishuRPCV4, s.feishu.RPC)
 	}
 	reg.Register(protocol.MethodChannelsList, s.list)
+	reg.Register(protocol.MethodChannelsPreviews, func(ctx context.Context, _ json.RawMessage) (any, error) {
+		return s.store.TopicPreviews(ctx)
+	})
 	reg.Register(protocol.MethodChannelsGet, s.get)
+	reg.Register(protocol.MethodChannelsOpenDM, s.openDM)
 	reg.Register(protocol.MethodChannelsCreate, s.create)
 	reg.Register(protocol.MethodChannelsUpdate, s.update)
 	reg.Register(protocol.MethodChannelsDelete, s.delete)
@@ -302,8 +308,18 @@ func (s *Service) emitMeta(chID, topicID string) {
 	}
 }
 
-func (s *Service) list(context.Context, json.RawMessage) (any, error) {
-	return s.store.ListChannels()
+func (s *Service) list(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		Mobile bool `json:"mobile"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	list, err := s.store.ListChannels()
+	if err != nil || !p.Mobile {
+		return list, err
+	}
+	return mobileChannels(list), nil
 }
 
 func (s *Service) get(_ context.Context, raw json.RawMessage) (any, error) {
@@ -357,6 +373,33 @@ func (s *Service) delete(_ context.Context, raw json.RawMessage) (any, error) {
 		s.emitMeta(p.ID, "")
 	}
 	return map[string]bool{"ok": err == nil}, err
+}
+
+// Resolve the member locally. Never accept agent settings from a phone.
+func (s *Service) openDM(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		GroupID  string `json:"group_id"`
+		MemberID string `json:"member_id"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	s.dmMu.Lock()
+	defer s.dmMu.Unlock()
+	ch, err := s.store.GetChannel(p.GroupID)
+	if err != nil {
+		return nil, err
+	}
+	member, ok := ch.MemberByID(p.MemberID)
+	if ch.IsDM() || !ok || !member.Enabled {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "invalid group member")
+	}
+	dm, err := s.store.CreateDMChannel(member, member.ProfileID)
+	if err != nil {
+		return nil, err
+	}
+	s.emitMeta(dm.ID, "")
+	return map[string]string{"id": dm.ID}, nil
 }
 
 func (s *Service) topicCreate(_ context.Context, raw json.RawMessage) (any, error) {
@@ -534,15 +577,36 @@ func (s *Service) messagesPage(_ context.Context, raw json.RawMessage) (any, err
 	var p struct {
 		TopicID string `json:"topic_id"`
 		Anchor  int64  `json:"anchor"`
+		Mobile  bool   `json:"mobile"`
+		Part    string `json:"part"`
 		Forward bool   `json:"forward"`
 		Limit   int    `json:"limit"`
 	}
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
+	if p.Mobile && p.Part != "" {
+		var id int64
+		var offset int
+		var revision string
+		if n, err := fmt.Sscanf(p.Part, "%d:%d:%s", &id, &offset, &revision); err != nil || n != 3 || id <= 0 || offset <= 0 || len(revision) != 64 {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "invalid continuation")
+		}
+		msgs, _, _, err := s.store.TopicPage(p.TopicID, id, false, 1)
+		if err != nil {
+			return nil, err
+		}
+		if len(msgs) != 1 || msgs[0].ID != id {
+			return nil, protocol.Errorf(protocol.CodeNotFound, "message unavailable")
+		}
+		return mobileTextPart(msgs[0], offset, revision)
+	}
 	msgs, older, newer, err := s.store.TopicPage(p.TopicID, p.Anchor, p.Forward, p.Limit)
 	if err != nil {
 		return nil, err
+	}
+	if p.Mobile {
+		return mobilePage(msgs, older)
 	}
 	return map[string]any{"messages": msgs, "older": older, "newer": newer}, nil
 }

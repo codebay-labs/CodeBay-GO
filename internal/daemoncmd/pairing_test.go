@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -385,6 +386,16 @@ func TestPairingControllerStartRefreshStopAndRestart(t *testing.T) {
 	}
 	unused := decodePairingPayload(t, refreshed2.Payload)
 
+	closed := ctrl.ClosePanel()
+	if !closed.Running || closed.Payload != "" || closed.PairedDevices != 1 || ln.current().closeCount() != 0 {
+		t.Fatalf("panel close: %s", safeSnapshotSummary(closed))
+	}
+	if resp, err := getWithSession(baseURL, sessionToken); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatal("paired session disconnected when panel closed")
+	}
+	if resp, _, err := postPairCode(baseURL, unused.Code, "application/json", "{}"); err != nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatal("unused code survived panel close")
+	}
 	stopped := ctrl.Stop()
 	if stopped.State != "empty" || stopped.Running || stopped.Endpoint != "" || stopped.Payload != "" || stopped.PairedDevices != 1 {
 		t.Fatalf("stopped snapshot: %s", safeSnapshotSummary(stopped))
@@ -402,7 +413,7 @@ func TestPairingControllerStartRefreshStopAndRestart(t *testing.T) {
 		t.Fatal("HTTP listener still accepted after stop")
 	}
 	stoppedAgain := ctrl.Stop()
-	if stoppedAgain != stopped {
+	if !reflect.DeepEqual(stoppedAgain, stopped) {
 		t.Fatalf("repeated stop: got %s want %s", safeSnapshotSummary(stoppedAgain), safeSnapshotSummary(stopped))
 	}
 
@@ -435,7 +446,7 @@ func TestPairingControllerStartRefreshStopAndRestart(t *testing.T) {
 
 	ctrl.Shutdown()
 	afterShutdown := ctrl.Snapshot()
-	if afterShutdown != (pairingSnapshot{State: "empty"}) {
+	if !reflect.DeepEqual(afterShutdown, pairingSnapshot{State: "empty"}) {
 		t.Fatalf("shutdown snapshot: %s", safeSnapshotSummary(afterShutdown))
 	}
 	if _, err := ctrl.Start(8787); err == nil {
@@ -899,7 +910,7 @@ func TestPairingControllerServeExitCleansInstance(t *testing.T) {
 	waitPairingRunCleared(t, ctrl)
 	first.waitClosed(t)
 	failed := ctrl.Snapshot()
-	if failed != (pairingSnapshot{State: "empty"}) {
+	if !reflect.DeepEqual(failed, pairingSnapshot{State: "empty"}) {
 		t.Fatalf("snapshot after Serve failure: %s", safeSnapshotSummary(failed))
 	}
 	ctrl.mu.Lock()
@@ -1031,6 +1042,7 @@ func TestPairingRPCGuardAllowsOnlyLocalIPC(t *testing.T) {
 		protocol.MethodChatPairSnapshot,
 		protocol.MethodChatPairRefresh,
 		protocol.MethodChatPairStop,
+		protocol.MethodChatPairUnpair,
 	}
 	for i, method := range pairMethods {
 		res, raw := callFramedRPC(t, "optional-client", optional, 100+i, method, map[string]any{"port": 8787})
@@ -1050,7 +1062,7 @@ func TestPairingRPCGuardAllowsOnlyLocalIPC(t *testing.T) {
 	if factory.requestCount() != 0 {
 		t.Fatalf("blocked optional request bound %d listeners", factory.requestCount())
 	}
-	if snap := ctrl.Snapshot(); snap != (pairingSnapshot{State: "empty"}) {
+	if snap := ctrl.Snapshot(); !reflect.DeepEqual(snap, pairingSnapshot{State: "empty"}) {
 		t.Fatalf("blocked optional requests changed snapshot: %s", safeSnapshotSummary(snap))
 	}
 
@@ -1160,5 +1172,38 @@ func TestPairingRPCGuardPreservesConnector(t *testing.T) {
 	var plain ipc.Handler = frameFuncHandler(func(string, ipc.Frame) ([]ipc.Frame, error) { return nil, nil })
 	if _, ok := restrictPairingRPCs(plain).(ipc.Connector); ok {
 		t.Fatal("guard invented a Connector for a plain handler")
+	}
+}
+
+func TestPairingUnpairRPC(t *testing.T) {
+	now := time.Now()
+	ctrl := newTestController(t, true, &fakePairingTailscale{status: testTailscaleStatus()}, &testPairingListener{}, &now)
+	defer ctrl.Shutdown()
+	h := &handler{rpc: rpc.NewRegistry(), pairing: ctrl}
+	h.registerPairingRPCs()
+	active, err := ctrl.Start(8787)
+	if err != nil {
+		t.Fatal(err)
+	}
+	qr := decodePairingPayload(t, active.Payload)
+	token, ok, err := ctrl.pairing.ConsumePairCode(qr.Code)
+	if !ok || err != nil {
+		t.Fatal("pair failed")
+	}
+	res := callPairRPC(t, h, protocol.MethodChatPairSnapshot, nil)
+	var snapshot pairingSnapshot
+	if !res.ok || json.Unmarshal(res.result, &snapshot) != nil || len(snapshot.Devices) != 1 || strings.Contains(string(res.result), token) {
+		t.Fatal("invalid device snapshot")
+	}
+	id := snapshot.Devices[0].ID
+	if id == "" {
+		t.Fatal("missing management id")
+	}
+	for i := 0; i < 2; i++ {
+		result := callPairRPC(t, h, protocol.MethodChatPairUnpair, map[string]string{"id": id})
+		var after pairingSnapshot
+		if !result.ok || json.Unmarshal(result.result, &after) != nil || after.PairedDevices != 0 || ctrl.pairing.ValidSession(token) {
+			t.Fatal("revocation failed")
+		}
 	}
 }

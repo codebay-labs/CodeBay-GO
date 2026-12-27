@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -76,10 +77,20 @@ type PairingSnapshot struct {
 	ExpiresAt     time.Time
 	Remaining     time.Duration
 	PairedDevices int
+	Devices       []PairedDevice
+}
+
+// PairedDevice contains only display data and an independent management ID.
+type PairedDevice struct {
+	ID       string    `json:"id"`
+	Peer     string    `json:"peer"`
+	PairedAt time.Time `json:"paired_at"`
+	LastSeen time.Time `json:"last_seen"`
 }
 
 type sessionEntry struct {
-	order uint64
+	device PairedDevice
+	order  uint64
 }
 
 // Pairing owns the one-time pairing code and in-memory session tokens. Nothing
@@ -260,6 +271,16 @@ func (p *Pairing) Snapshot() PairingSnapshot {
 		Endpoint:      p.endpoint,
 		PairedDevices: len(p.sessions),
 	}
+	for _, entry := range p.sessions {
+		snap.Devices = append(snap.Devices, entry.device)
+	}
+	sort.Slice(snap.Devices, func(i, j int) bool {
+		a, b := snap.Devices[i], snap.Devices[j]
+		if a.PairedAt.Equal(b.PairedAt) {
+			return a.ID < b.ID
+		}
+		return a.PairedAt.After(b.PairedAt)
+	})
 	if p.state == PairStateActive {
 		payload, err := buildPairPayload(p.endpoint, p.code)
 		if err == nil {
@@ -290,6 +311,10 @@ func (p *Pairing) CheckPairCode(code string) bool {
 // ConsumePairCode atomically validates and consumes code, then issues a
 // session token. Concurrent calls with the same code yield at most one true.
 func (p *Pairing) ConsumePairCode(code string) (string, bool, error) {
+	return p.consumeFrom(code, "")
+}
+
+func (p *Pairing) consumeFrom(code, peer string) (string, bool, error) {
 	if ValidatePairCode(code) != nil {
 		return "", false, nil
 	}
@@ -310,11 +335,11 @@ func (p *Pairing) ConsumePairCode(code string) (string, bool, error) {
 	p.code = ""
 	p.expiresAt = time.Time{}
 	p.state = PairStatePaired
-	p.storeSessionLocked(token)
+	p.storeSessionLocked(token, PairedDevice{ID: rand.Text(), Peer: peer, PairedAt: now, LastSeen: now})
 	return token, true, nil
 }
 
-func (p *Pairing) storeSessionLocked(token string) {
+func (p *Pairing) storeSessionLocked(token string, device PairedDevice) {
 	key := sha256.Sum256([]byte(token))
 	if len(p.sessions) >= p.maxSessions {
 		var oldestKey [sha256.Size]byte
@@ -332,7 +357,7 @@ func (p *Pairing) storeSessionLocked(token string) {
 		}
 	}
 	p.nextOrder++
-	p.sessions[key] = sessionEntry{order: p.nextOrder}
+	p.sessions[key] = sessionEntry{order: p.nextOrder, device: device}
 }
 
 // ValidSession reports whether token is one of the issued in-memory session
@@ -344,8 +369,41 @@ func (p *Pairing) ValidSession(token string) bool {
 	key := sha256.Sum256([]byte(token))
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	_, ok := p.sessions[key]
+	entry, ok := p.sessions[key]
+	if ok {
+		entry.device.LastSeen = p.now()
+		p.sessions[key] = entry
+	}
 	return ok
+}
+
+// Unpair removes exactly one session. A stale UI ID cannot revoke a new pairing.
+func (p *Pairing) Unpair(id string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for key, entry := range p.sessions {
+		if id != "" && entry.device.ID == id {
+			return p.removeLocked(key)
+		}
+	}
+	return false
+}
+
+func (p *Pairing) unpairToken(token string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.removeLocked(sha256.Sum256([]byte(token)))
+}
+
+func (p *Pairing) removeLocked(key [sha256.Size]byte) bool {
+	if _, ok := p.sessions[key]; !ok {
+		return false
+	}
+	delete(p.sessions, key)
+	if len(p.sessions) == 0 && p.state == PairStatePaired {
+		p.state = PairStateRevoked
+	}
+	return true
 }
 
 // TrimPairCode validates and trims outer whitespace from a pairing code.

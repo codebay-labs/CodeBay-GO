@@ -3,7 +3,6 @@ package app
 import (
 	"net/http"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
 
 	"github.com/codebay-labs/codebay-go/internal/proxyconfig"
@@ -13,7 +12,7 @@ import (
 // Replaced by tests so headless suites can observe updater wiring without a
 // running mygo event loop or registered updater plugin.
 var (
-	setUpdaterHTTPClient = func(c *http.Client) { mygo.Updater.SetHTTPClient(c) }
+	setUpdaterHTTPClient = updater.SetHTTPClient
 	checkForUpdatesFunc  = updater.CheckForUpdates
 )
 

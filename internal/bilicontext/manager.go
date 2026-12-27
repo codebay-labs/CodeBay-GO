@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -13,9 +14,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 // DefaultMITMDomains are always whitelisted for TLS interception inside the
@@ -29,17 +33,27 @@ var DefaultMITMDomains = []string{
 	"daily-cloudcode-pa.googleapis.com",
 }
 
+// DefaultLauncherModelMaxOutputs seeds known max output token ceilings for
+// models absent from billion-context's bundled registry so dsh output-budget
+// restore works from the very first turn.
+var DefaultLauncherModelMaxOutputs = map[string]int{
+	"deepseek-flash":    256000,
+	"deepseek-v4-flash": 256000,
+	"deepseek-v4-pro":   256000,
+}
+
 // RuntimeInfo describes a running managed billion-context proxy instance.
 type RuntimeInfo struct {
-	Origin      string
-	Port        int
-	NodeBin     string
-	NPMBin      string
-	PkgRoot     string
-	EntryJS     string
-	RootCA      string
-	CombinedCA  string
-	MITMDomains []string
+	Origin          string
+	Port            int
+	NodeBin         string
+	NPMBin          string
+	PkgRoot         string
+	EntryJS         string
+	RootCA          string
+	CombinedCA      string
+	MITMDomains     []string
+	ModelMaxOutputs map[string]int
 }
 
 // Manager supervises one loopback billion-context proxy daemon per CodeBay
@@ -47,19 +61,20 @@ type RuntimeInfo struct {
 type Manager struct {
 	baseDir string
 
-	mu          sync.Mutex
-	origin      string
-	port        int
-	cmd         *exec.Cmd
-	done        chan struct{}
-	nodeBin     string
-	npmBin      string
-	pkgRoot     string
-	entryJS     string
-	rootCA      string
-	combinedCA  string
-	mitmDomains []string
-	stderr      *ringBuffer
+	mu              sync.Mutex
+	origin          string
+	port            int
+	cmd             *exec.Cmd
+	done            chan struct{}
+	nodeBin         string
+	npmBin          string
+	pkgRoot         string
+	entryJS         string
+	rootCA          string
+	combinedCA      string
+	mitmDomains     []string
+	modelMaxOutputs map[string]int
+	stderr          *ringBuffer
 
 	// Test hooks.
 	testGOOS      string
@@ -140,15 +155,16 @@ func probeHealth(ctx context.Context, origin string) bool {
 func (m *Manager) EnsureRunning(ctx context.Context, extraEnv []string, onProgress ProgressFn) (RuntimeInfo, error) {
 	m.mu.Lock()
 	cached := RuntimeInfo{
-		Origin:      m.origin,
-		Port:        m.port,
-		NodeBin:     m.nodeBin,
-		NPMBin:      m.npmBin,
-		PkgRoot:     m.pkgRoot,
-		EntryJS:     m.entryJS,
-		RootCA:      m.rootCA,
-		CombinedCA:  m.combinedCA,
-		MITMDomains: append([]string(nil), m.mitmDomains...),
+		Origin:          m.origin,
+		Port:            m.port,
+		NodeBin:         m.nodeBin,
+		NPMBin:          m.npmBin,
+		PkgRoot:         m.pkgRoot,
+		EntryJS:         m.entryJS,
+		RootCA:          m.rootCA,
+		CombinedCA:      m.combinedCA,
+		MITMDomains:     append([]string(nil), m.mitmDomains...),
+		ModelMaxOutputs: cloneIntMap(m.modelMaxOutputs),
 	}
 	m.mu.Unlock()
 
@@ -171,15 +187,16 @@ func (m *Manager) EnsureRunning(ctx context.Context, extraEnv []string, onProgre
 	// Re-check health under mutex in case another goroutine started the proxy.
 	if m.origin != "" && probeHealth(ctx, m.origin) && m.rootCA != "" {
 		return RuntimeInfo{
-			Origin:      m.origin,
-			Port:        m.port,
-			NodeBin:     m.nodeBin,
-			NPMBin:      m.npmBin,
-			PkgRoot:     m.pkgRoot,
-			EntryJS:     m.entryJS,
-			RootCA:      m.rootCA,
-			CombinedCA:  m.combinedCA,
-			MITMDomains: append([]string(nil), m.mitmDomains...),
+			Origin:          m.origin,
+			Port:            m.port,
+			NodeBin:         m.nodeBin,
+			NPMBin:          m.npmBin,
+			PkgRoot:         m.pkgRoot,
+			EntryJS:         m.entryJS,
+			RootCA:          m.rootCA,
+			CombinedCA:      m.combinedCA,
+			MITMDomains:     append([]string(nil), m.mitmDomains...),
+			ModelMaxOutputs: cloneIntMap(m.modelMaxOutputs),
 		}, nil
 	}
 
@@ -195,17 +212,24 @@ func (m *Manager) EnsureRunning(ctx context.Context, extraEnv []string, onProgre
 		return RuntimeInfo{}, err
 	}
 
-	domains := m.discoverMITMDomains()
+	domains := m.discoverMITMDomainsWithEnv(extraEnv)
+	modelMaxOutputs := m.discoverLauncherModelMaxOutputs(extraEnv)
 	xdgMap := m.xdgEnvOverrides()
 	xdgMap["BILI_MITM_DOMAINS"] = strings.Join(domains, ",")
+	if len(modelMaxOutputs) > 0 {
+		if raw, err := json.Marshal(modelMaxOutputs); err == nil {
+			xdgMap["BILI_LAUNCHER_MODEL_MAX_OUTPUTS"] = string(raw)
+		}
+	}
 	proxyEnv := prependPath(mergeEnv(baseEnvOrProcess(extraEnv), xdgMap), filepath.Dir(nodeBin))
 
 	rt := RuntimeInfo{
-		NodeBin:     nodeBin,
-		NPMBin:      npmBin,
-		PkgRoot:     pkgRoot,
-		EntryJS:     entryJS,
-		MITMDomains: domains,
+		NodeBin:         nodeBin,
+		NPMBin:          npmBin,
+		PkgRoot:         pkgRoot,
+		EntryJS:         entryJS,
+		MITMDomains:     domains,
+		ModelMaxOutputs: cloneIntMap(modelMaxOutputs),
 	}
 
 	if m.ensureCAFn != nil {
@@ -252,6 +276,7 @@ func (m *Manager) EnsureRunning(ctx context.Context, extraEnv []string, onProgre
 	m.rootCA = rt.RootCA
 	m.combinedCA = rt.CombinedCA
 	m.mitmDomains = append([]string(nil), rt.MITMDomains...)
+	m.modelMaxOutputs = cloneIntMap(rt.ModelMaxOutputs)
 	return rt, nil
 }
 
@@ -417,7 +442,26 @@ func (m *Manager) Close() {
 
 var httpsURLRe = regexp.MustCompile(`https://[A-Za-z0-9._-]+(?::\d+)?`)
 
+func (m *Manager) dshHomeDir(extraEnv []string) string {
+	if v, ok := envLookup(extraEnv, "DSH_HOME"); ok && strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v)
+	}
+	if m.homeDirFn == nil {
+		if v := strings.TrimSpace(os.Getenv("DSH_HOME")); v != "" {
+			return v
+		}
+	}
+	if home := m.userHome(); home != "" {
+		return filepath.Join(home, ".dsh")
+	}
+	return ""
+}
+
 func (m *Manager) discoverMITMDomains() []string {
+	return m.discoverMITMDomainsWithEnv(nil)
+}
+
+func (m *Manager) discoverMITMDomainsWithEnv(extraEnv []string) []string {
 	seen := map[string]bool{}
 	var out []string
 	add := func(host string) {
@@ -432,28 +476,33 @@ func (m *Manager) discoverMITMDomains() []string {
 		add(d)
 	}
 	home := m.userHome()
-	if home == "" {
+	dshHome := m.dshHomeDir(extraEnv)
+	if home == "" && dshHome == "" {
 		sort.Strings(out)
 		return out
 	}
 
 	var configFiles []string
-	if codexHome := strings.TrimSpace(os.Getenv("CODEX_HOME")); codexHome != "" {
-		configFiles = append(configFiles, filepath.Join(codexHome, "config.toml"))
-	} else {
-		configFiles = append(configFiles, filepath.Join(home, ".codex", "config.toml"))
+	if home != "" {
+		if codexHome := strings.TrimSpace(os.Getenv("CODEX_HOME")); codexHome != "" {
+			configFiles = append(configFiles, filepath.Join(codexHome, "config.toml"))
+		} else {
+			configFiles = append(configFiles, filepath.Join(home, ".codex", "config.toml"))
+		}
+		configFiles = append(configFiles,
+			filepath.Join(home, ".config", "opencode", "opencode.json"),
+			filepath.Join(home, ".config", "opencode", "opencode.jsonc"),
+			filepath.Join(home, ".omp", "agent", "models.yml"),
+			filepath.Join(home, ".omp", "agent", "config.yml"),
+		)
 	}
-	configFiles = append(configFiles,
-		filepath.Join(home, ".config", "opencode", "opencode.json"),
-		filepath.Join(home, ".config", "opencode", "opencode.jsonc"),
-		filepath.Join(home, ".omp", "agent", "models.yml"),
-		filepath.Join(home, ".omp", "agent", "config.yml"),
-		filepath.Join(home, ".dsh", "settings.yaml"),
-	)
-	if entries, err := os.ReadDir(filepath.Join(home, ".dsh", "profiles")); err == nil {
-		for _, e := range entries {
-			if e.IsDir() {
-				configFiles = append(configFiles, filepath.Join(home, ".dsh", "profiles", e.Name(), "cordis.patch.yml"))
+	if dshHome != "" {
+		configFiles = append(configFiles, filepath.Join(dshHome, "settings.yaml"))
+		if entries, err := os.ReadDir(filepath.Join(dshHome, "profiles")); err == nil {
+			for _, e := range entries {
+				if e.IsDir() {
+					configFiles = append(configFiles, filepath.Join(dshHome, "profiles", e.Name(), "cordis.patch.yml"))
+				}
 			}
 		}
 	}
@@ -471,6 +520,173 @@ func (m *Manager) discoverMITMDomains() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func (m *Manager) discoverLauncherModelMaxOutputs(extraEnv []string) map[string]int {
+	out := cloneIntMap(DefaultLauncherModelMaxOutputs)
+	if out == nil {
+		out = map[string]int{}
+	}
+	if dshHome := m.dshHomeDir(extraEnv); dshHome != "" {
+		profilesDir := filepath.Join(dshHome, "profiles")
+		if entries, err := os.ReadDir(profilesDir); err == nil {
+			var files []string
+			for _, e := range entries {
+				if e.IsDir() {
+					files = append(files, filepath.Join(profilesDir, e.Name(), "cordis.patch.yml"))
+				}
+			}
+			sort.Strings(files)
+			for _, f := range files {
+				data, err := os.ReadFile(f)
+				if err != nil {
+					continue
+				}
+				collectModelMaxOutputsFromYAML(data, out)
+			}
+		}
+	}
+
+	var rawOverride string
+	if len(extraEnv) > 0 {
+		rawOverride, _ = envLookup(extraEnv, "BILI_LAUNCHER_MODEL_MAX_OUTPUTS")
+	} else if m.homeDirFn == nil {
+		rawOverride, _ = envLookup(os.Environ(), "BILI_LAUNCHER_MODEL_MAX_OUTPUTS")
+	}
+	if strings.TrimSpace(rawOverride) != "" {
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(rawOverride), &parsed); err == nil {
+			for k, v := range parsed {
+				modelID := strings.TrimSpace(k)
+				if modelID == "" {
+					continue
+				}
+				n, ok := jsonPositiveInt(v)
+				if ok {
+					out[modelID] = n
+				}
+			}
+		}
+	}
+	return out
+}
+
+func collectModelMaxOutputsFromYAML(data []byte, out map[string]int) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return
+	}
+	seq := yamlRootSequence(&doc)
+	if seq == nil {
+		return
+	}
+	for _, entry := range seq.Content {
+		if entry == nil || entry.Kind != yaml.MappingNode {
+			continue
+		}
+		id := yamlString(mappingValue(entry, "id"))
+		cfg := mappingValue(entry, "config")
+		if cfg == nil || cfg.Kind != yaml.MappingNode {
+			continue
+		}
+		switch id {
+		case "llm-pi-ai":
+			provs := mappingValue(cfg, "providers")
+			if provs == nil || provs.Kind != yaml.MappingNode {
+				continue
+			}
+			for i := 0; i+1 < len(provs.Content); i += 2 {
+				provNode := provs.Content[i+1]
+				if provNode == nil || provNode.Kind != yaml.MappingNode {
+					continue
+				}
+				defaultMax := yamlPositiveInt(mappingValue(provNode, "defaultMaxTokens"))
+				models := mappingValue(provNode, "models")
+				if models == nil || models.Kind != yaml.SequenceNode {
+					continue
+				}
+				for _, mNode := range models.Content {
+					if mNode == nil || mNode.Kind != yaml.MappingNode {
+						continue
+					}
+					modelID := yamlString(mappingValue(mNode, "id"))
+					maxOut := yamlPositiveInt(mappingValue(mNode, "maxTokens"))
+					if maxOut <= 0 {
+						maxOut = defaultMax
+					}
+					if modelID != "" && maxOut > 0 {
+						out[modelID] = maxOut
+					}
+				}
+			}
+		case "llm-deepseek", "llm-deepseek-account":
+			defaultMax := yamlPositiveInt(mappingValue(cfg, "maxTokens"))
+			models := mappingValue(cfg, "models")
+			if models != nil && models.Kind == yaml.SequenceNode && len(models.Content) > 0 {
+				for _, mNode := range models.Content {
+					if mNode == nil || mNode.Kind != yaml.MappingNode {
+						continue
+					}
+					modelID := yamlString(mappingValue(mNode, "id"))
+					maxOut := yamlPositiveInt(mappingValue(mNode, "maxTokens"))
+					if maxOut <= 0 {
+						maxOut = defaultMax
+					}
+					if modelID != "" && maxOut > 0 {
+						out[modelID] = maxOut
+					}
+				}
+			} else if defaultMax > 0 {
+				for modelID := range DefaultLauncherModelMaxOutputs {
+					out[modelID] = defaultMax
+				}
+			}
+		}
+	}
+}
+
+func cloneIntMap(src map[string]int) map[string]int {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[string]int, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+func jsonPositiveInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) || n <= 0 || n != math.Trunc(n) {
+			return 0, false
+		}
+		if n > float64(math.MaxInt) {
+			return 0, false
+		}
+		return int(n), true
+	case int:
+		return n, n > 0
+	case string:
+		p, err := strconv.Atoi(strings.TrimSpace(n))
+		return p, err == nil && p > 0
+	default:
+		return 0, false
+	}
+}
+
+func envLookup(env []string, key string) (string, bool) {
+	var val string
+	found := false
+	for _, kv := range env {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok && k == key {
+			val = v
+			found = true
+		}
+	}
+	return val, found
 }
 
 type ringBuffer struct {

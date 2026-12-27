@@ -7,10 +7,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/codebay-labs/codebay-go/internal/launch"
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -128,9 +129,36 @@ func (m *Manager) PrepareAgent(
 
 	case launch.DeepSeek:
 		applyProxyMITMEnv(envMap, rt)
-		envMap["BILI_NATIVE_DSH"] = "0"
 		mergeLoopbackNoProxy(envMap)
-		patchPath, err := m.writeDSHOverlayPatch(sessionID, rt.Origin, outArgv, envMap["DSH_HOME"])
+		dshHome := m.dshHomeDir(baseEnv)
+		profile := dshProfileFromArgv(outArgv)
+		nativeJS := filepath.Join(rt.PkgRoot, "dist", "agent", "dsh-native.js")
+		gateJS := filepath.Join(rt.PkgRoot, "dist", "agent", "dsh-compaction-gate.js")
+		hasNativeFile := rt.PkgRoot != "" && isRegularFile(nativeJS)
+		hasGateFile := hasNativeFile && isRegularFile(gateJS)
+		patchFiles := collectDSHPatchFiles(dshHome, profile, outArgv)
+		mountedNative, mountedGate := dshNativeAlreadyMounted(dshHome, profile, patchFiles)
+		nativeActive := hasNativeFile || mountedNative
+		if nativeActive {
+			// Attach the native dsh plugin to the managed proxy so requests
+			// carry x-bili-plugin identity and model max-output headers.
+			envMap["BILLION_CONTEXT_ATTACH"] = rt.Origin
+			delete(envMap, "BILI_NATIVE_DSH")
+			delete(envMap, "BILLION_CONTEXT_PLUGIN")
+			delete(envMap, "BILI_PROVIDER_REWRITES")
+		} else {
+			envMap["BILI_NATIVE_DSH"] = "0"
+		}
+		patchPath, err := m.writeDSHOverlayPatch(sessionID, rt.Origin, dshOverlayOptions{
+			nativeActive:  nativeActive,
+			hasNativeFile: hasNativeFile,
+			hasGateFile:   hasGateFile,
+			mountedNative: mountedNative,
+			mountedGate:   mountedGate,
+			nativeJS:      nativeJS,
+			gateJS:        gateJS,
+			patchFiles:    patchFiles,
+		})
 		if err != nil {
 			return PreparedAgent{}, fmt.Errorf("prepare dsh overlay patch: %w", err)
 		}
@@ -339,53 +367,86 @@ func (m *Manager) writeOpenCodeOverlay(sessionID, origin string) (string, error)
 	return outPath, nil
 }
 
-func (m *Manager) writeDSHOverlayPatch(sessionID, origin string, argv []string, dshHomeEnv string) (string, error) {
+type dshOverlayOptions struct {
+	nativeActive  bool
+	hasNativeFile bool
+	hasGateFile   bool
+	mountedNative bool
+	mountedGate   bool
+	nativeJS      string
+	gateJS        string
+	patchFiles    []string
+}
+
+var dshWebPresetIDs = []string{
+	"preset-standard",
+	"preset-ptc",
+	"preset-minimal",
+	"preset-cordis",
+}
+
+func (m *Manager) writeDSHOverlayPatch(sessionID, origin string, opts dshOverlayOptions) (string, error) {
 	if err := os.MkdirAll(m.overlaysDir(), 0o755); err != nil {
 		return "", err
 	}
 	var b strings.Builder
-	b.WriteString(`# Managed by CodeBay: disable dsh native auto-compaction and route loopback HTTP providers via billion-context.
-- id: compaction-basic
-  name: "@deepseek-ai/dsh-compaction-basic"
+	b.WriteString("# Managed by CodeBay: configure billion-context for dsh and disable native auto-compaction.\n")
+
+	// Block A: insert native plugin entries only when not already mounted.
+	if opts.hasNativeFile && !opts.mountedNative {
+		b.WriteString("- insert:\n")
+		fmt.Fprintf(&b, "    - id: bili-native\n      name: %s\n", strconv.Quote(fileURLFromPath(opts.nativeJS)))
+		if opts.hasGateFile && !opts.mountedGate {
+			fmt.Fprintf(&b, "    - id: bili-compaction-gate\n      name: %s\n", strconv.Quote(fileURLFromPath(opts.gateJS)))
+		}
+	}
+
+	// Block B: always disable host-plane auto-compaction.
+	b.WriteString(`- id: compaction-basic
   config:
     auto: false
 `)
 
-	var patchFiles []string
-	dshHome := strings.TrimSpace(dshHomeEnv)
-	if dshHome == "" {
-		if home := m.userHome(); home != "" {
-			dshHome = filepath.Join(home, ".dsh")
-		}
+	// Block C: disable /compact when bili owns the dsh lane (#7154).
+	if opts.nativeActive {
+		b.WriteString(`- id: command-compact
+  disabled: true
+`)
 	}
-	if dshHome != "" {
-		patchFiles = append(patchFiles, filepath.Join(dshHome, "profiles", "acp", "cordis.patch.yml"))
-	}
-	for i := 0; i+1 < len(argv); i++ {
-		if argv[i] == "--patch" && strings.TrimSpace(argv[i+1]) != "" {
-			patchFiles = append(patchFiles, argv[i+1])
+
+	// Block D: gate web presets only when bili-compaction-gate is available (#3354/#3662).
+	if opts.hasGateFile || opts.mountedGate {
+		for _, presetID := range dshWebPresetIDs {
+			fmt.Fprintf(&b, "- id: %s\n  inject: [biliBasicCompactionPolicy]\n", presetID)
 		}
 	}
 
-	rewrites := map[string]string{}
-	for _, f := range patchFiles {
-		data, err := os.ReadFile(f)
-		if err != nil {
-			continue
-		}
-		for provName, rawURL := range extractDSHLoopbackProviders(string(data)) {
-			rewrites[provName] = wrapBiliURL(origin, rawURL, "")
+	// Block E: keep MALFORMED_RESPONSE retryable without clobbering user configs (#2605).
+	if opts.nativeActive {
+		for _, id := range []string{"llm-deepseek", "llm-deepseek-account"} {
+			if patchFilesTouchID(opts.patchFiles, id) {
+				continue
+			}
+			fmt.Fprintf(&b, `- id: %s
+  config:
+    retryPolicy:
+      mode: normal
+      retryableCodes: [EMPTY_RESPONSE, RATE_LIMIT, SERVER, TIMEOUT, TRANSPORT, MALFORMED_RESPONSE]
+`, id)
 		}
 	}
-	if len(rewrites) > 0 {
-		names := make([]string, 0, len(rewrites))
-		for k := range rewrites {
-			names = append(names, k)
-		}
-		sort.Strings(names)
-		b.WriteString("- id: llm-pi-ai\n  config:\n    providers:\n")
-		for _, name := range names {
-			fmt.Fprintf(&b, "      %s:\n        baseURL: %s\n", name, rewrites[name])
+
+	// Block F: in fallback non-native mode, rewrite loopback HTTP providers by
+	// cloning the full llm-pi-ai config node so dsh's whole-config patch
+	// semantics do not drop user fields (api, apiKeyEnv, models, etc.).
+	if !opts.nativeActive {
+		if entry := buildDSHLoopbackFallbackPatch(opts.patchFiles, origin); entry != nil {
+			seq := &yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{entry}}
+			raw, err := yaml.Marshal(seq)
+			if err != nil {
+				return "", fmt.Errorf("marshal dsh llm-pi-ai overlay: %w", err)
+			}
+			b.Write(raw)
 		}
 	}
 
@@ -396,89 +457,298 @@ func (m *Manager) writeDSHOverlayPatch(sessionID, origin string, argv []string, 
 	return patchPath, nil
 }
 
-// extractDSHLoopbackProviders scans a cordis patch YAML for llm-pi-ai provider
-// entries whose baseURL uses plain HTTP on a loopback host (bypassed by dsh's
-// fetch proxy stack).
-func extractDSHLoopbackProviders(yamlText string) map[string]string {
-	out := map[string]string{}
-	inLLM := false
-	inProviders := false
-	providersIndent := -1
-	currentProv := ""
-	currentProvIndent := -1
-
-	stripComment := func(s string) string {
-		inSingle, inDouble := false, false
-		for i := 0; i < len(s); i++ {
-			c := s[i]
-			if c == '\'' && !inDouble {
-				inSingle = !inSingle
-			} else if c == '"' && !inSingle {
-				inDouble = !inDouble
-			} else if c == '#' && !inSingle && !inDouble {
-				return s[:i]
+func dshProfileFromArgv(argv []string) string {
+	for i := 0; i < len(argv); i++ {
+		arg := argv[i]
+		if arg == "--profile" && i+1 < len(argv) {
+			if p := strings.TrimSpace(argv[i+1]); p != "" {
+				return p
+			}
+		} else if strings.HasPrefix(arg, "--profile=") {
+			if p := strings.TrimSpace(strings.TrimPrefix(arg, "--profile=")); p != "" {
+				return p
 			}
 		}
-		return s
 	}
+	return "acp"
+}
 
-	for _, rawLine := range strings.Split(yamlText, "\n") {
-		noComment := stripComment(rawLine)
-		trimmed := strings.TrimSpace(noComment)
-		if trimmed == "" {
-			continue
+func collectDSHPatchFiles(dshHome, profile string, argv []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
 		}
-		indent := len(noComment) - len(strings.TrimLeft(noComment, " \t"))
-		if strings.HasPrefix(trimmed, "- id:") {
-			id := strings.TrimSpace(strings.TrimPrefix(trimmed, "- id:"))
-			id = strings.Trim(id, `"'`)
-			inLLM = id == "llm-pi-ai"
-			inProviders = false
-			providersIndent = -1
-			currentProv = ""
-			currentProvIndent = -1
-			continue
+		clean := filepath.Clean(p)
+		if seen[clean] {
+			return
 		}
-		if !inLLM {
-			continue
-		}
-		if trimmed == "providers:" {
-			inProviders = true
-			providersIndent = indent
-			currentProv = ""
-			currentProvIndent = -1
-			continue
-		}
-		if !inProviders {
-			continue
-		}
-		if indent <= providersIndent {
-			inProviders = false
-			currentProv = ""
-			currentProvIndent = -1
-			continue
-		}
-		if currentProv == "" || indent <= currentProvIndent {
-			if strings.HasSuffix(trimmed, ":") && !strings.HasPrefix(trimmed, "-") {
-				key := strings.TrimSpace(strings.TrimSuffix(trimmed, ":"))
-				key = strings.Trim(key, `"'`)
-				if key != "" {
-					currentProv = key
-					currentProvIndent = indent
-				}
-			}
-			continue
-		}
-		if strings.HasPrefix(trimmed, "baseURL:") && indent > currentProvIndent {
-			val := strings.TrimSpace(strings.TrimPrefix(trimmed, "baseURL:"))
-			val = strings.Trim(val, `"'`)
-			clean := unwrapBiliUpstream(val)
-			if isLoopbackHTTPURL(clean) {
-				out[currentProv] = clean
-			}
+		seen[clean] = true
+		out = append(out, p)
+	}
+	if dshHome != "" && profile != "" {
+		add(filepath.Join(dshHome, "profiles", profile, "cordis.patch.yml"))
+	}
+	for i := 0; i < len(argv); i++ {
+		arg := argv[i]
+		if arg == "--patch" && i+1 < len(argv) {
+			add(argv[i+1])
+		} else if strings.HasPrefix(arg, "--patch=") {
+			add(strings.TrimPrefix(arg, "--patch="))
 		}
 	}
 	return out
+}
+
+func dshNativeAlreadyMounted(dshHome, profile string, patchFiles []string) (mountedNative, mountedGate bool) {
+	if dshHome != "" && profile != "" {
+		pkgPath := filepath.Join(dshHome, "profiles", profile, "package.json")
+		if data, err := os.ReadFile(pkgPath); err == nil {
+			var manifest struct {
+				DSH struct {
+					Profile struct {
+						Bundles []string `json:"bundles"`
+					} `json:"profile"`
+				} `json:"dsh"`
+			}
+			if json.Unmarshal(data, &manifest) == nil {
+				for _, b := range manifest.DSH.Profile.Bundles {
+					if b == DefaultBiliPackage {
+						mountedNative = true
+						mountedGate = true
+						break
+					}
+				}
+			}
+		}
+	}
+	if mountedNative && mountedGate {
+		return true, true
+	}
+	for _, f := range patchFiles {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		if patchDataTouchesID(data, "bili-native") {
+			mountedNative = true
+		}
+		if patchDataTouchesID(data, "bili-compaction-gate") {
+			mountedGate = true
+		}
+	}
+	return mountedNative, mountedGate
+}
+
+func patchFilesTouchID(patchFiles []string, targetID string) bool {
+	for _, f := range patchFiles {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		if patchDataTouchesID(data, targetID) {
+			return true
+		}
+	}
+	return false
+}
+
+func patchDataTouchesID(data []byte, targetID string) bool {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err == nil {
+		if seq := yamlRootSequence(&doc); seq != nil {
+			return yamlSequenceHasID(seq, targetID)
+		}
+	}
+	return patchLinesTouchID(string(data), targetID)
+}
+
+func yamlSequenceHasID(seq *yaml.Node, targetID string) bool {
+	for _, entry := range seq.Content {
+		if entry == nil || entry.Kind != yaml.MappingNode {
+			continue
+		}
+		if yamlString(mappingValue(entry, "id")) == targetID {
+			return true
+		}
+		if ins := mappingValue(entry, "insert"); ins != nil && ins.Kind == yaml.SequenceNode {
+			if yamlSequenceHasID(ins, targetID) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func patchLinesTouchID(text, targetID string) bool {
+	for _, rawLine := range strings.Split(text, "\n") {
+		line := strings.TrimSpace(stripYAMLLineComment(rawLine))
+		line = strings.TrimSpace(strings.TrimPrefix(line, "-"))
+		if !strings.HasPrefix(line, "id:") {
+			continue
+		}
+		val := strings.TrimSpace(strings.TrimPrefix(line, "id:"))
+		val = strings.Trim(val, `"'`)
+		if val == targetID {
+			return true
+		}
+	}
+	return false
+}
+
+func stripYAMLLineComment(s string) string {
+	inSingle, inDouble := false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '\'' && !inDouble {
+			inSingle = !inSingle
+		} else if c == '"' && !inSingle {
+			inDouble = !inDouble
+		} else if c == '#' && !inSingle && !inDouble {
+			return s[:i]
+		}
+	}
+	return s
+}
+
+func buildDSHLoopbackFallbackPatch(patchFiles []string, origin string) *yaml.Node {
+	var lastEntry *yaml.Node
+	for _, f := range patchFiles {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		var doc yaml.Node
+		if err := yaml.Unmarshal(data, &doc); err != nil {
+			continue
+		}
+		seq := yamlRootSequence(&doc)
+		if seq == nil {
+			continue
+		}
+		for _, entry := range seq.Content {
+			if entry == nil || entry.Kind != yaml.MappingNode {
+				continue
+			}
+			if yamlString(mappingValue(entry, "id")) == "llm-pi-ai" {
+				lastEntry = entry
+			}
+		}
+	}
+	if lastEntry == nil {
+		return nil
+	}
+	cfg := mappingValue(lastEntry, "config")
+	if cfg == nil || cfg.Kind != yaml.MappingNode {
+		return nil
+	}
+	clonedCfg := cloneYAMLNode(cfg)
+	provs := mappingValue(clonedCfg, "providers")
+	if provs == nil || provs.Kind != yaml.MappingNode {
+		return nil
+	}
+	rewritten := false
+	for i := 0; i+1 < len(provs.Content); i += 2 {
+		provNode := provs.Content[i+1]
+		if provNode == nil || provNode.Kind != yaml.MappingNode {
+			continue
+		}
+		baseNode := mappingValue(provNode, "baseURL")
+		if baseNode == nil || baseNode.Kind != yaml.ScalarNode {
+			continue
+		}
+		clean := unwrapBiliUpstream(strings.TrimSpace(baseNode.Value))
+		if isLoopbackHTTPURL(clean) {
+			baseNode.Tag = "!!str"
+			baseNode.Style = 0
+			baseNode.Value = wrapBiliURL(origin, clean, "")
+			rewritten = true
+		}
+	}
+	if !rewritten {
+		return nil
+	}
+	out := &yaml.Node{Kind: yaml.MappingNode}
+	out.Content = append(out.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "id"},
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "llm-pi-ai"},
+	)
+	if nameNode := mappingValue(lastEntry, "name"); nameNode != nil {
+		out.Content = append(out.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "name"},
+			cloneYAMLNode(nameNode),
+		)
+	}
+	out.Content = append(out.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "config"},
+		clonedCfg,
+	)
+	return out
+}
+
+func yamlRootSequence(doc *yaml.Node) *yaml.Node {
+	if doc == nil {
+		return nil
+	}
+	if doc.Kind == yaml.DocumentNode {
+		if len(doc.Content) == 0 {
+			return nil
+		}
+		doc = doc.Content[0]
+	}
+	if doc.Kind == yaml.SequenceNode {
+		return doc
+	}
+	return nil
+}
+
+func mappingValue(m *yaml.Node, key string) *yaml.Node {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return m.Content[i+1]
+		}
+	}
+	return nil
+}
+
+func yamlString(n *yaml.Node) string {
+	if n == nil || n.Kind != yaml.ScalarNode {
+		return ""
+	}
+	return strings.TrimSpace(n.Value)
+}
+
+func yamlPositiveInt(n *yaml.Node) int {
+	if n == nil || n.Kind != yaml.ScalarNode {
+		return 0
+	}
+	if n.Tag == "!!js" {
+		return 0
+	}
+	v, err := strconv.Atoi(strings.TrimSpace(n.Value))
+	if err != nil || v <= 0 {
+		return 0
+	}
+	return v
+}
+
+func cloneYAMLNode(n *yaml.Node) *yaml.Node {
+	if n == nil {
+		return nil
+	}
+	cp := *n
+	if len(n.Content) > 0 {
+		cp.Content = make([]*yaml.Node, len(n.Content))
+		for i, c := range n.Content {
+			cp.Content[i] = cloneYAMLNode(c)
+		}
+	}
+	return &cp
 }
 
 func isLoopbackHTTPURL(raw string) bool {

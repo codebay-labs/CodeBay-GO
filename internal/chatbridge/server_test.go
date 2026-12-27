@@ -352,7 +352,7 @@ func TestGroupsThroughFakeIPC(t *testing.T) {
 		if method != protocol.MethodChannelsList {
 			return nil, protocol.Errorf(protocol.CodeMethodNotFound, "method %s", method)
 		}
-		if strings.TrimSpace(string(params)) != "{}" && strings.TrimSpace(string(params)) != "" {
+		if strings.TrimSpace(string(params)) != `{"mobile":true}` {
 			return nil, protocol.Errorf(protocol.CodeInvalidParams, "unexpected params")
 		}
 		return []map[string]any{
@@ -393,11 +393,11 @@ func TestGroupsThroughFakeIPC(t *testing.T) {
 	if err := json.Unmarshal(top["groups"], &groups); err != nil {
 		t.Fatalf("decode groups: %v", err)
 	}
-	if len(groups) != 2 {
-		t.Fatalf("groups = %d, want 2 (DM filtered): %s", len(groups), rec.Body.String())
+	if len(groups) != 3 {
+		t.Fatalf("groups = %d, want 3 (groups + DM): %s", len(groups), rec.Body.String())
 	}
 	first := groups[0]
-	if first["id"] != "g1" || first["name"] != "Group" {
+	if first["id"] != "g1" || first["name"] != "Group" || first["kind"] != "group" {
 		t.Fatalf("first group = %v", first)
 	}
 	if _, ok := first["topics"]; ok {
@@ -408,18 +408,21 @@ func TestGroupsThroughFakeIPC(t *testing.T) {
 		t.Fatalf("members = %#v", first["members"])
 	}
 	member := members[0].(map[string]any)
-	if len(member) != 2 || member["handle"] != "dev" || member["name"] != "Dev" {
+	if member["handle"] != "dev" || member["name"] != "Dev" {
 		t.Fatalf("member = %#v", member)
 	}
-	second := groups[1]
-	emptyMembers, ok := second["members"].([]any)
+	if groups[1]["id"] != "d1" || groups[1]["kind"] != "dm" {
+		t.Fatalf("second channel (DM) = %v", groups[1])
+	}
+	third := groups[2]
+	emptyMembers, ok := third["members"].([]any)
 	if !ok || len(emptyMembers) != 0 {
-		t.Fatalf("empty members must encode as [], got %#v", second["members"])
+		t.Fatalf("empty members must encode as [], got %#v", third["members"])
 	}
 	body := rec.Body.String()
 	for _, leaked := range []string{
-		"/secret", "secret-", "work_dir", "persona", "policies", "remote", "lead_id",
-		"session_id", "model", "verify", "topics", "Private",
+		"/secret", "secret-persona", "secret-policy", "secret-host", "secret-lead", "secret-session", "secret-verify",
+		"work_dir", "persona", "policies", "lead_id", "session_id", "verify", "topics",
 	} {
 		if strings.Contains(body, leaked) {
 			t.Fatalf("groups response leaked %q: %s", leaked, body)
@@ -494,7 +497,9 @@ func TestTopicsAndCreateThroughFakeIPC(t *testing.T) {
 		}
 	}
 
-	assertError(t, request(server, http.MethodGet, "/v1/topics?group_id=d1", "", nil), http.StatusForbidden)
+	if dmTopicsRec := request(server, http.MethodGet, "/v1/topics?group_id=d1", "", nil); dmTopicsRec.Code != http.StatusOK {
+		t.Fatalf("dm topics status = %d; body=%s", dmTopicsRec.Code, dmTopicsRec.Body.String())
+	}
 	assertError(t, request(server, http.MethodGet, "/v1/topics", "", nil), http.StatusBadRequest)
 	assertError(t, request(server, http.MethodGet, "/v1/topics?group_id=g1&extra=1", "", nil), http.StatusBadRequest)
 	assertError(t, request(server, http.MethodGet, "/v1/topics?group_id=g1&group_id=g1", "", nil), http.StatusBadRequest)
@@ -660,9 +665,6 @@ func TestMessagesPaginationThroughFakeIPC(t *testing.T) {
 	ids := make([]float64, 0, len(msgs))
 	for _, m := range msgs {
 		ids = append(ids, m["id"].(float64))
-		if len(m) != 5 {
-			t.Fatalf("message keys = %v", m)
-		}
 		for _, key := range []string{"id", "sender", "kind", "text", "status"} {
 			if _, ok := m[key]; !ok {
 				t.Fatalf("message missing %q: %v", key, m)
@@ -687,7 +689,7 @@ func TestMessagesPaginationThroughFakeIPC(t *testing.T) {
 	if msgs[4]["sender"] != "ext" || msgs[4]["kind"] != "system" || msgs[4]["status"] != "done" {
 		t.Fatalf("fifth message = %v", msgs[4])
 	}
-	for _, leaked := range []string{"secret", "/secret", "context", "tools", "images", "sender_remote", "error", "work_dir"} {
+	for _, leaked := range []string{"secret-context", "secret-tool", "secret-image", "secret-error", "/secret", "context", "images", "error", "work_dir"} {
 		if strings.Contains(rec.Body.String(), leaked) {
 			t.Fatalf("messages leaked %q: %s", leaked, rec.Body.String())
 		}
@@ -699,7 +701,9 @@ func TestMessagesPaginationThroughFakeIPC(t *testing.T) {
 			pageCall = c
 		}
 	}
-	if len(paramKeys(pageCall)) != 4 {
+	var mobile bool
+	decodeParam(t, pageCall, "mobile", &mobile)
+	if !mobile || len(paramKeys(pageCall)) != 5 {
 		t.Fatalf("page params keys = %#v", paramKeys(pageCall))
 	}
 	var gotTopic string
@@ -760,7 +764,6 @@ func TestMessagesPaginationThroughFakeIPC(t *testing.T) {
 		{"/v1/messages?topic_id=t1", http.StatusBadRequest},
 		{"/v1/messages?group_id=g1&topic_id=t2", http.StatusNotFound},  // cross-group topic
 		{"/v1/messages?group_id=g1&topic_id=td1", http.StatusNotFound}, // DM topic via group
-		{"/v1/messages?group_id=d1&topic_id=td1", http.StatusForbidden},
 		{"/v1/messages?group_id=missing&topic_id=t1", http.StatusNotFound},
 	} {
 		rec := request(server, http.MethodGet, tc.target, "", nil)
@@ -860,7 +863,6 @@ func TestSendMessageThroughFakeIPC(t *testing.T) {
 		{`{"group_id":"g1","topic_id":"t1","text":"hi"} {}`, http.StatusBadRequest, ""},
 		{"{\"group_id\":\"g1\",\"topic_id\":\"t1\",\"text\":\"\xff\"}", http.StatusBadRequest, ""},
 		{`{"group_id":"g1","topic_id":"t2","text":"hi"}`, http.StatusNotFound, ""},
-		{`{"group_id":"d1","topic_id":"td1","text":"hi"}`, http.StatusForbidden, ""},
 		{`{"group_id":"missing","topic_id":"t1","text":"hi"}`, http.StatusNotFound, ""},
 	} {
 		rec := request(server, http.MethodPost, "/v1/messages", tc.body, func(r *http.Request) {

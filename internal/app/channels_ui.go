@@ -2856,26 +2856,28 @@ func (a *App) channelMarkdownOptions(ch channels.Channel, top channels.Topic, ms
 			a.channelCodeBlock(b, index, msgID, p)
 			index++
 		},
-		OnLink: func(url string) {
+		OnLink: func(url string) bool {
 			if a.openChannelLink(url) {
-				return
+				return true
 			}
 			if handle, ok := strings.CutPrefix(url, mentionScheme); ok {
 				// Clicking an @member answers them, as the footer's reply does.
 				if m, ok := ch.MemberByHandle(handle); ok && m.Enabled {
 					a.addChannelDraftMention(top.ID, m.ID)
 				}
-				return
+				return true
 			}
 			if idStr, ok := strings.CutPrefix(url, msgRefScheme); ok {
 				if id, err := strconv.ParseInt(idStr, 10, 64); err == nil && id > 0 {
 					a.jumpToChannelMessage(top.ID, id)
 				}
-				return
+				return true
 			}
 			if strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://") || strings.HasPrefix(url, "mailto:") {
 				a.openPreviewLink(url)
 			}
+
+			return true
 		},
 	}
 }

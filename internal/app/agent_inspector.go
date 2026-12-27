@@ -542,8 +542,10 @@ func (a *App) agentInspectorFileFace(tab *Tab, expanded bool) {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(14, 18)).Children(func() {
 					markdown.View(tab.agentPreviewText.Text, &markdown.Options{
 						Theme: a.markdownTheme(),
-						OnLink: func(url string) {
+						OnLink: func(url string) bool {
 							a.agentOpenInspectorLink(tab, url)
+
+							return true
 						},
 					})
 				})

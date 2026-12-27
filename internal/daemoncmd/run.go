@@ -110,10 +110,20 @@ func serve(socket string, localPairing bool) {
 	settingsStore := settings.Open(paths.SettingsFile())
 	daemonHandler := newHandler(reg, host, index, projectStore, tabStore, settingsStore)
 	if localPairing {
+		backend := chatbridge.NewIPCBackend(socket, chatbridge.DefaultUpstreamTimeout)
+		backend.SelfAvatar = func() string {
+			doc, err := settingsStore.Load()
+			if err != nil {
+				return ""
+			}
+			ui, _ := doc.Values["ui"].(map[string]any)
+			key, _ := ui["channelAvatar"].(string)
+			return key
+		}
 		daemonHandler.pairing = newPairingController(pairingDeps{
 			enabled:          true,
 			tailscale:        chatbridge.NewCLITailscale(),
-			backend:          chatbridge.NewIPCBackend(socket, chatbridge.DefaultUpstreamTimeout),
+			backend:          backend,
 			upstreamTimeout:  chatbridge.DefaultUpstreamTimeout,
 			tailscaleTimeout: chatbridge.DefaultTailscaleTimeout,
 		})
@@ -141,7 +151,7 @@ func serve(socket string, localPairing bool) {
 	// on, and the token file is created on first use.
 	// Only the Unix IPC socket may manage pairing or read its QR payload. The
 	// optional TCP and WebSocket listeners share this handler for everything
-	// else, but refuse the four pairing RPCs even after normal authentication.
+	// else, but refuse the pairing RPCs even after normal authentication.
 	restrictedOptionalHandler := restrictPairingRPCs(daemonHandler)
 	loopback, err := loopbackListener(restrictedOptionalHandler)
 	if err != nil {

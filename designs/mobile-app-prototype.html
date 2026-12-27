@@ -1,0 +1,1695 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>CodeBay Mobile — 素笺通讯原型</title>
+<style>
+  :root, [data-theme="light"] {
+    --stage-bg: #EAE7E0;
+    --bg: #F6F4EF;
+    --surface: #FCFBF8;
+    --surface-2: #EFECE5;
+    --surface-hover: #E7E3DA;
+    --ink: #1B1B19;
+    --ink-2: #57544E;
+    --ink-3: #8F8B82;
+    --hairline: rgba(27, 27, 25, 0.08);
+    --hairline-strong: rgba(27, 27, 25, 0.14);
+    --accent: #2B4C7E;        /* 靛青：克制的主功能色 */
+    --accent-soft: rgba(43, 76, 126, 0.09);
+    --accent-ink: #FCFBF8;
+    --signal: #C4532E;        /* 朱砂：仅用于 @我 / 未读提醒 / Claude */
+    --signal-soft: rgba(196, 83, 46, 0.10);
+    --ok: #2D7A4F;            /* 松绿：Tailscale 在线 / Verify PASS */
+    --ok-soft: rgba(45, 122, 79, 0.10);
+    --warn: #B57614;
+    --warn-soft: rgba(181, 118, 20, 0.11);
+    --user-bubble: #EAE6DC;
+    --user-ink: #1B1B19;
+    --agent-claude: #C86442;
+    --agent-deepseek: #3F5BD8;
+    --agent-codex: #188B6B;
+    --agent-opencode: #3D3D3A;
+    --shadow-frame: 0 24px 64px rgba(27, 27, 25, 0.14), 0 2px 10px rgba(27, 27, 25, 0.06);
+    --shadow-sheet: 0 -10px 30px rgba(27, 27, 25, 0.10);
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --font-mono: "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+  }
+
+  [data-theme="dark"] {
+    --stage-bg: #0A0A09;
+    --bg: #131312;
+    --surface: #1A1A18;
+    --surface-2: #242320;
+    --surface-hover: #2E2D29;
+    --ink: #EBE7DF;
+    --ink-2: #A39E94;
+    --ink-3: #706C64;
+    --hairline: rgba(235, 231, 223, 0.08);
+    --hairline-strong: rgba(235, 231, 223, 0.15);
+    --accent: #6B94D4;
+    --accent-soft: rgba(107, 148, 212, 0.14);
+    --accent-ink: #111316;
+    --signal: #E06B47;
+    --signal-soft: rgba(224, 107, 71, 0.15);
+    --ok: #42A86E;
+    --ok-soft: rgba(66, 168, 110, 0.14);
+    --warn: #D99B38;
+    --warn-soft: rgba(217, 155, 56, 0.14);
+    --user-bubble: #292824;
+    --user-ink: #F2EFE9;
+    --agent-claude: #DF7B57;
+    --agent-deepseek: #6C86FF;
+    --agent-codex: #2EC296;
+    --agent-opencode: #D4D1C8;
+    --shadow-frame: 0 28px 72px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255,255,255,0.06);
+    --shadow-sheet: 0 -12px 32px rgba(0, 0, 0, 0.45);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+
+  body {
+    font-family: var(--font-sans);
+    background: var(--stage-bg);
+    color: var(--ink);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 20px 16px 28px;
+    gap: 16px;
+    transition: background 0.2s ease, color 0.2s ease;
+  }
+
+  /* 顶部预览控制台（仅原型外框使用） */
+  .stage-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    max-width: 720px;
+  }
+  .stage-chip {
+    appearance: none;
+    border: 1px solid var(--hairline-strong);
+    background: var(--surface);
+    color: var(--ink-2);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .stage-chip:hover { color: var(--ink); border-color: var(--ink-3); }
+  .stage-chip.active {
+    background: var(--ink);
+    color: var(--surface);
+    border-color: var(--ink);
+  }
+  .stage-divider {
+    width: 1px;
+    height: 16px;
+    background: var(--hairline-strong);
+    margin: 0 2px;
+  }
+
+  /* 手机外壳 */
+  .phone {
+    width: 390px;
+    height: 820px;
+    max-height: calc(100vh - 96px);
+    background: var(--bg);
+    border-radius: 40px;
+    box-shadow: var(--shadow-frame);
+    border: 1px solid var(--hairline-strong);
+    overflow: hidden;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* 状态栏 */
+  .status-bar {
+    height: 44px;
+    padding: 0 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink);
+    background: var(--surface);
+    flex-shrink: 0;
+    user-select: none;
+  }
+  .status-bar.transparent { background: var(--bg); }
+  .status-icons { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--ink-2); }
+
+  /* 视图容器 */
+  .screen {
+    flex: 1;
+    display: none;
+    flex-direction: column;
+    min-height: 0;
+    position: relative;
+    background: var(--bg);
+  }
+  .screen.active { display: flex; }
+
+  /* 通用图标 */
+  .icon { width: 18px; height: 18px; display: inline-block; flex-shrink: 0; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+  .icon-sm { width: 14px; height: 14px; }
+  .icon-lg { width: 22px; height: 22px; }
+
+  /* ==================== 1. 扫码配对页 ==================== */
+  .pair-body {
+    flex: 1;
+    padding: 28px 24px 24px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .brand-head {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .brand-seal {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    background: var(--ink);
+    color: var(--surface);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-mono);
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.5px;
+  }
+  .brand-title {
+    font-size: 24px;
+    font-weight: 600;
+    letter-spacing: -0.4px;
+    color: var(--ink);
+  }
+  .brand-sub {
+    font-size: 13.5px;
+    line-height: 1.6;
+    color: var(--ink-2);
+  }
+
+  .scanner-card {
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    border-radius: 20px;
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+  }
+  .viewfinder {
+    width: 210px;
+    height: 210px;
+    border-radius: 14px;
+    background: var(--bg);
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    overflow: hidden;
+  }
+  .vf-corner {
+    position: absolute;
+    width: 20px;
+    height: 20px;
+    border-color: var(--ink);
+    border-style: solid;
+    border-width: 0;
+    opacity: 0.7;
+  }
+  .vf-tl { top: 14px; left: 14px; border-top-width: 2px; border-left-width: 2px; border-top-left-radius: 4px; }
+  .vf-tr { top: 14px; right: 14px; border-top-width: 2px; border-right-width: 2px; border-top-right-radius: 4px; }
+  .vf-bl { bottom: 14px; left: 14px; border-bottom-width: 2px; border-left-width: 2px; border-bottom-left-radius: 4px; }
+  .vf-br { bottom: 14px; right: 14px; border-bottom-width: 2px; border-right-width: 2px; border-bottom-right-radius: 4px; }
+  .vf-line {
+    position: absolute;
+    left: 22px;
+    right: 22px;
+    height: 1.5px;
+    background: var(--accent);
+    opacity: 0.65;
+    animation: scanSweep 2.8s ease-in-out infinite;
+  }
+  @keyframes scanSweep {
+    0%, 100% { top: 28px; opacity: 0.25; }
+    50% { top: 180px; opacity: 0.85; }
+  }
+  .vf-label {
+    font-size: 12px;
+    color: var(--ink-3);
+    font-family: var(--font-mono);
+    z-index: 1;
+  }
+  .pair-hint {
+    font-size: 12.5px;
+    color: var(--ink-2);
+    text-align: center;
+    line-height: 1.5;
+  }
+  .btn-primary {
+    width: 100%;
+    height: 46px;
+    border: none;
+    border-radius: 12px;
+    background: var(--ink);
+    color: var(--surface);
+    font-family: var(--font-sans);
+    font-size: 14.5px;
+    font-weight: 500;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    transition: opacity 0.15s ease, transform 0.1s ease;
+  }
+  .btn-primary:active { transform: scale(0.985); opacity: 0.9; }
+  .pair-foot {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 12px;
+    border-top: 1px solid var(--hairline);
+  }
+  .pair-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    display: inline-block;
+    flex-shrink: 0;
+  }
+  .dot-ok { background: var(--ok); }
+  .dot-signal { background: var(--signal); }
+  .dot-accent { background: var(--accent); }
+  .dot-warn { background: var(--warn); }
+  .dot-muted { background: var(--ink-3); }
+
+  /* ==================== 顶部栏 ==================== */
+  .topbar {
+    background: var(--surface);
+    padding: 8px 16px 10px;
+    border-bottom: 1px solid var(--hairline);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+  .topbar-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 32px;
+  }
+  .topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
+  }
+  .topbar-title {
+    font-size: 18px;
+    font-weight: 600;
+    letter-spacing: -0.3px;
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .topbar-sub {
+    font-size: 11.5px;
+    color: var(--ink-3);
+    font-family: var(--font-mono);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .host-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--ink-2);
+    font-size: 11.5px;
+    font-family: var(--font-mono);
+    border: none;
+    cursor: pointer;
+  }
+  .host-pill:hover { background: var(--surface-hover); }
+  .icon-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    border: none;
+    background: transparent;
+    color: var(--ink-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+  .icon-btn:hover { background: var(--surface-2); color: var(--ink); }
+  .pill-btn {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: 1px solid var(--hairline-strong);
+    background: var(--surface);
+    color: var(--ink-2);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .pill-btn:hover { background: var(--surface-2); color: var(--ink); }
+  .pill-btn .count {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  /* 筛选条（类飞书轻量分段） */
+  .filter-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .filter-bar::-webkit-scrollbar { display: none; }
+  .filter-pill {
+    border: none;
+    background: transparent;
+    color: var(--ink-2);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    padding: 5px 11px;
+    border-radius: 8px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.15s ease;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .filter-pill:hover { background: var(--surface-2); }
+  .filter-pill.active {
+    background: var(--ink);
+    color: var(--surface);
+    font-weight: 500;
+  }
+  .filter-badge {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--signal-soft);
+    color: var(--signal);
+  }
+  .filter-pill.active .filter-badge {
+    background: rgba(255,255,255,0.2);
+    color: var(--surface);
+  }
+
+  /* 搜索框 */
+  .search-wrap {
+    display: none;
+    align-items: center;
+    gap: 8px;
+    background: var(--surface-2);
+    border-radius: 10px;
+    padding: 0 10px;
+    height: 34px;
+  }
+  .search-wrap.open { display: flex; }
+  .search-wrap input {
+    flex: 1;
+    border: none;
+    background: transparent;
+    color: var(--ink);
+    font-size: 13.5px;
+    outline: none;
+    font-family: var(--font-sans);
+  }
+
+  /* 列表滚动区 */
+  .scroll-area {
+    flex: 1;
+    overflow-y: auto;
+    min-height: 0;
+  }
+  .scroll-area::-webkit-scrollbar { width: 4px; }
+  .scroll-area::-webkit-scrollbar-thumb { background: var(--hairline-strong); border-radius: 2px; }
+
+  .section-label {
+    padding: 12px 16px 6px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.4px;
+    color: var(--ink-3);
+    text-transform: uppercase;
+  }
+
+  /* 会话列表行 */
+  .conv-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 11px 16px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--hairline);
+    cursor: pointer;
+    transition: background 0.12s ease;
+  }
+  .conv-item:hover { background: var(--bg); }
+  .conv-item.pinned { background: var(--surface); }
+
+  .avatar {
+    width: 42px;
+    height: 42px;
+    border-radius: 11px;
+    background: var(--surface-2);
+    color: var(--ink);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    font-weight: 600;
+    flex-shrink: 0;
+    position: relative;
+    border: 1px solid var(--hairline);
+  }
+  .avatar.dm { border-radius: 50%; }
+  .avatar-dot {
+    position: absolute;
+    right: -1px;
+    bottom: -1px;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    border: 2px solid var(--surface);
+  }
+  .conv-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .conv-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .conv-name-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .conv-name {
+    font-size: 14.5px;
+    font-weight: 600;
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tag-mono {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--ink-3);
+    background: var(--surface-2);
+    padding: 1px 5px;
+    border-radius: 4px;
+    flex-shrink: 0;
+  }
+  .conv-time {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--ink-3);
+    flex-shrink: 0;
+  }
+  .conv-bottom {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .conv-preview {
+    font-size: 13px;
+    color: var(--ink-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mention-tag {
+    color: var(--signal);
+    font-weight: 600;
+    margin-right: 4px;
+  }
+  .typing-tag {
+    color: var(--accent);
+    font-weight: 500;
+  }
+  .unread-dot {
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--signal);
+    color: #fff;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .unread-dot.muted {
+    background: var(--surface-2);
+    color: var(--ink-2);
+  }
+
+  /* 话题列表卡片（全局话题 Tab / 抽屉共用） */
+  .topic-card {
+    background: var(--surface);
+    border-bottom: 1px solid var(--hairline);
+    padding: 13px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    cursor: pointer;
+    transition: background 0.12s ease;
+  }
+  .topic-card:hover { background: var(--bg); }
+  .topic-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .topic-title {
+    font-size: 14.5px;
+    font-weight: 600;
+    color: var(--ink);
+    flex: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .verify-badge {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 6px;
+    border-radius: 5px;
+    flex-shrink: 0;
+  }
+  .verify-pass { background: var(--ok-soft); color: var(--ok); }
+  .verify-fail { background: var(--signal-soft); color: var(--signal); }
+  .verify-run { background: var(--accent-soft); color: var(--accent); }
+  .topic-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--ink-3);
+    gap: 8px;
+  }
+  .topic-done {
+    font-size: 12.5px;
+    color: var(--ink-2);
+    line-height: 1.45;
+  }
+
+  /* 成员列表（通讯录 Tab） */
+  .member-item {
+    background: var(--surface);
+    border-bottom: 1px solid var(--hairline);
+    padding: 12px 16px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .member-info { flex: 1; min-width: 0; }
+  .member-name { font-size: 14.5px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+  .member-sub { font-size: 12px; color: var(--ink-3); font-family: var(--font-mono); margin-top: 2px; }
+
+  /* ==================== 底部导航（克制 3 Tab） ==================== */
+  .tabbar {
+    height: 58px;
+    background: var(--surface);
+    border-top: 1px solid var(--hairline);
+    display: flex;
+    align-items: center;
+    justify-content: space-around;
+    padding-bottom: 6px;
+    flex-shrink: 0;
+  }
+  .tab-item {
+    flex: 1;
+    height: 100%;
+    border: none;
+    background: transparent;
+    color: var(--ink-3);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    cursor: pointer;
+    font-family: var(--font-sans);
+    font-size: 10.5px;
+    font-weight: 500;
+    position: relative;
+  }
+  .tab-item.active { color: var(--ink); font-weight: 600; }
+
+  /* ==================== 对话流（素笺无冗余气泡风格） ==================== */
+  .chat-feed {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-height: 0;
+  }
+  .date-sep {
+    text-align: center;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--ink-3);
+    padding: 4px 0;
+  }
+  .sys-note {
+    text-align: center;
+    font-size: 12px;
+    color: var(--ink-3);
+    padding: 2px 12px;
+  }
+
+  /* 用户消息：右侧温润石色胶囊 */
+  .msg-user-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+  }
+  .msg-user-bubble {
+    max-width: 82%;
+    background: var(--user-bubble);
+    color: var(--user-ink);
+    padding: 9px 13px;
+    border-radius: 14px 14px 4px 14px;
+    font-size: 14px;
+    line-height: 1.55;
+    word-break: break-word;
+  }
+  .msg-time-mini {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--ink-3);
+  }
+  .mention-inline {
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  /* Agent 消息：左侧素笺编辑流（无重边框气泡，极高可读性） */
+  .msg-agent {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-left: 10px;
+    border-left: 2px solid var(--hairline-strong);
+  }
+  .msg-agent-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12.5px;
+  }
+  .msg-agent-name {
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .msg-agent-host {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--ink-3);
+  }
+  .msg-agent-status {
+    font-size: 11px;
+    color: var(--accent);
+    font-family: var(--font-mono);
+  }
+  .msg-agent-body {
+    font-size: 14px;
+    line-height: 1.62;
+    color: var(--ink);
+    word-break: break-word;
+  }
+  .msg-agent-body code {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    background: var(--surface-2);
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+
+  /* 折叠式工具调用条 */
+  .tool-pill {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 9px;
+    border-radius: 7px;
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    color: var(--ink-2);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .tool-pill:hover { background: var(--surface-2); }
+  .tool-detail {
+    display: none;
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--ink-2);
+    line-height: 1.55;
+  }
+  .tool-detail.open { display: block; }
+
+  /* 飞书式内联话题回复条 */
+  .thread-bar {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    margin-top: 2px;
+    padding: 5px 10px;
+    border-radius: 8px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 500;
+    border: none;
+    cursor: pointer;
+  }
+  .thread-bar:hover { filter: brightness(0.96); }
+  .thread-bar-sub {
+    color: var(--ink-2);
+    font-weight: 400;
+    font-size: 11.5px;
+  }
+
+  /* 话题顶部上下文卡 */
+  .topic-banner {
+    background: var(--surface);
+    border-bottom: 1px solid var(--hairline);
+    padding: 10px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .topic-banner-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--ink-2);
+  }
+  .verify-strip {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: var(--ok-soft);
+    color: var(--ok);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+  }
+  .quote-parent {
+    border-left: 2px solid var(--accent);
+    padding: 4px 10px;
+    background: var(--bg);
+    border-radius: 0 6px 6px 0;
+    font-size: 12.5px;
+    color: var(--ink-2);
+  }
+
+  /* 底部输入区 */
+  .composer {
+    background: var(--surface);
+    border-top: 1px solid var(--hairline);
+    padding: 8px 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .mention-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .mention-bar::-webkit-scrollbar { display: none; }
+  .mention-chip {
+    border: 1px solid var(--hairline);
+    background: var(--bg);
+    color: var(--ink-2);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    cursor: pointer;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .mention-chip:hover { border-color: var(--accent); color: var(--accent); }
+  .composer-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+  }
+  .composer-input {
+    flex: 1;
+    min-height: 38px;
+    max-height: 100px;
+    padding: 9px 12px;
+    border-radius: 12px;
+    border: 1px solid var(--hairline-strong);
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.4;
+    resize: none;
+    outline: none;
+  }
+  .composer-input:focus { border-color: var(--accent); }
+  .send-btn {
+    height: 38px;
+    padding: 0 14px;
+    border-radius: 11px;
+    border: none;
+    background: var(--ink);
+    color: var(--surface);
+    font-family: var(--font-sans);
+    font-size: 13.5px;
+    font-weight: 500;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .send-btn:active { opacity: 0.85; }
+
+  /* 抽屉 / 弹层 */
+  .sheet-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.34);
+    display: none;
+    align-items: flex-end;
+    z-index: 30;
+  }
+  .sheet-backdrop.open { display: flex; }
+  .sheet {
+    width: 100%;
+    max-height: 72%;
+    background: var(--surface);
+    border-radius: 20px 20px 0 0;
+    box-shadow: var(--shadow-sheet);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .sheet-handle {
+    width: 36px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--hairline-strong);
+    margin: 10px auto 4px;
+  }
+  .sheet-head {
+    padding: 8px 16px 12px;
+    border-bottom: 1px solid var(--hairline);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .sheet-title { font-size: 15.5px; font-weight: 600; }
+  .sheet-body { overflow-y: auto; flex: 1; }
+  .sheet-foot {
+    padding: 12px 16px 20px;
+    border-top: 1px solid var(--hairline);
+  }
+  .btn-danger-ghost {
+    width: 100%;
+    height: 42px;
+    border-radius: 10px;
+    border: 1px solid var(--signal-soft);
+    background: var(--signal-soft);
+    color: var(--signal);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  /* 轻提示 */
+  .toast {
+    position: absolute;
+    top: 56px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: var(--ink);
+    color: var(--surface);
+    font-size: 12.5px;
+    padding: 7px 14px;
+    border-radius: 999px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease;
+    z-index: 50;
+    white-space: nowrap;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+
+  <!-- 原型外部控制条 -->
+  <div class="stage-bar">
+    <button class="stage-chip active" data-jump="screen-pair">1. 扫码配对</button>
+    <button class="stage-chip" data-jump="screen-home">2. 消息首页</button>
+    <button class="stage-chip" data-jump="screen-group">3. 群聊（含话题）</button>
+    <button class="stage-chip" data-jump="screen-dm">4. 1v1 私聊</button>
+    <button class="stage-chip" data-jump="screen-topic">5. 话题详情</button>
+    <span class="stage-divider"></span>
+    <button class="stage-chip" id="themeToggle">切换钛黑深色</button>
+  </div>
+
+  <!-- 手机画布 -->
+  <div class="phone">
+    <div class="toast" id="toast">已连接 MacBook Pro</div>
+
+    <!-- 顶部系统状态栏 -->
+    <div class="status-bar" id="sysStatusBar">
+      <span>22:30</span>
+      <div class="status-icons">
+        <span>Tailscale</span>
+        <span>5G</span>
+        <span>94%</span>
+      </div>
+    </div>
+
+    <!-- ==================== SCREEN 1: 扫码配对 ==================== -->
+    <section class="screen active" id="screen-pair">
+      <div class="pair-body">
+        <div class="brand-head">
+          <div class="brand-seal">CB</div>
+          <div class="brand-title">CodeBay 移动台</div>
+          <div class="brand-sub">连接你电脑上的多 Agent 协作频道，随时在手机上与群组、私聊和话题同步。</div>
+        </div>
+
+        <div class="scanner-card">
+          <div class="viewfinder" id="viewfinder">
+            <span class="vf-corner vf-tl"></span>
+            <span class="vf-corner vf-tr"></span>
+            <span class="vf-corner vf-bl"></span>
+            <span class="vf-corner vf-br"></span>
+            <div class="vf-line"></div>
+            <svg class="icon icon-lg" style="color:var(--ink-3)" viewBox="0 0 24 24">
+              <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+              <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+              <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+              <path d="M14 14h3v3h-3zM19 14h2v2M14 19h2v2M19 19h2v2"></path>
+            </svg>
+            <span class="vf-label" id="vfStatus">等待扫描桌面端配对码</span>
+          </div>
+          <div class="pair-hint">打开桌面端 CodeBay → 移动端配对窗口，对准一次性二维码即可直连。</div>
+          <button class="btn-primary" id="btnSimulateScan">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/></svg>
+            <span>扫码连接（点击模拟配对）</span>
+          </button>
+        </div>
+
+        <div class="pair-foot">
+          <div class="pair-meta"><span class="dot dot-ok"></span><span>仅经由私有 Tailscale 链路直连，无中转服务器</span></div>
+          <div class="pair-meta"><span class="dot dot-muted"></span><span>一次性配对令牌仅驻留内存，断开即销毁</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SCREEN 2: 主框架（消息 / 话题 / 成员） ==================== -->
+    <section class="screen" id="screen-home">
+      <!-- 顶部栏 -->
+      <div class="topbar">
+        <div class="topbar-row">
+          <div class="topbar-left">
+            <span class="topbar-title" id="homeTitle">消息</span>
+            <button class="host-pill" id="btnHostSheet" title="查看连接状态">
+              <span class="dot dot-ok"></span>
+              <span>MacBook Pro</span>
+            </button>
+          </div>
+          <div style="display:flex;gap:4px;">
+            <button class="icon-btn" id="btnToggleSearch" title="搜索">
+              <svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            </button>
+            <button class="icon-btn" id="btnQuickNew" title="新建话题">
+              <svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- 搜索输入框 -->
+        <div class="search-wrap" id="searchWrap">
+          <svg class="icon icon-sm" style="color:var(--ink-3)" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input type="text" id="searchInput" placeholder="搜索群聊、私聊或话题…" />
+        </div>
+
+        <!-- 飞书式轻量筛选（仅在消息 Tab 显示） -->
+        <div class="filter-bar" id="msgFilterBar">
+          <button class="filter-pill active" data-filter="all">全部</button>
+          <button class="filter-pill" data-filter="group">群聊</button>
+          <button class="filter-pill" data-filter="dm">私聊</button>
+          <button class="filter-pill" data-filter="unread">未读 <span class="filter-badge">3</span></button>
+        </div>
+      </div>
+
+      <!-- TAB 1: 消息列表 -->
+      <div class="scroll-area" id="tab-messages">
+        <div class="section-label">置顶</div>
+        <div id="convListPinned"></div>
+        <div class="section-label">最近</div>
+        <div id="convListRecent"></div>
+      </div>
+
+      <!-- TAB 2: 全局话题看板 -->
+      <div class="scroll-area" id="tab-topics" style="display:none;">
+        <div class="section-label">进行中 · 3</div>
+        <div id="globalTopicsOpen"></div>
+        <div class="section-label">已解决 · 1</div>
+        <div id="globalTopicsResolved"></div>
+      </div>
+
+      <!-- TAB 3: 成员 / 节点（通讯录） -->
+      <div class="scroll-area" id="tab-members" style="display:none;">
+        <div class="section-label">vm121 · 远程开发机</div>
+        <div class="member-item">
+          <div class="avatar dm">开<span class="avatar-dot" style="background:var(--agent-claude)"></span></div>
+          <div class="member-info">
+            <div class="member-name">开发主力 <span class="tag-mono">claude</span></div>
+            <div class="member-sub">空闲 · /srv/codebay-go</div>
+          </div>
+          <button class="pill-btn" onclick="openDM()">私聊</button>
+        </div>
+        <div class="section-label">orb · 排查节点</div>
+        <div class="member-item">
+          <div class="avatar dm">排<span class="avatar-dot" style="background:var(--agent-deepseek)"></span></div>
+          <div class="member-info">
+            <div class="member-name">BUG排查 <span class="tag-mono">deepseek</span></div>
+            <div class="member-sub">运行中 · 日志分析</div>
+          </div>
+          <button class="pill-btn" onclick="openDM()">私聊</button>
+        </div>
+        <div class="section-label">Mac · 本地工作站</div>
+        <div class="member-item">
+          <div class="avatar dm">M<span class="avatar-dot" style="background:var(--agent-codex)"></span></div>
+          <div class="member-info">
+            <div class="member-name">Mac <span class="tag-mono">codex</span></div>
+            <div class="member-sub">空闲 · ~/VibeCodeProjects/CodeBay-GO</div>
+          </div>
+          <button class="pill-btn" onclick="openDM()">私聊</button>
+        </div>
+      </div>
+
+      <!-- 底部 3 Tab -->
+      <nav class="tabbar">
+        <button class="tab-item active" data-tab="messages">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M21 12a8.5 8.5 0 0 1-12.5 7.5L3 21l1.6-4.8A8.5 8.5 0 1 1 21 12z"/></svg>
+          <span>消息</span>
+        </button>
+        <button class="tab-item" data-tab="topics">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/></svg>
+          <span>话题</span>
+        </button>
+        <button class="tab-item" data-tab="members">
+          <svg class="icon" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M3 19a6 6 0 0 1 12 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.5a4.5 4.5 0 0 1 5 4.5"/></svg>
+          <span>成员</span>
+        </button>
+      </nav>
+    </section>
+
+    <!-- ==================== SCREEN 3: 群聊对话页（主消息流 + 话题） ==================== -->
+    <section class="screen" id="screen-group">
+      <div class="topbar">
+        <div class="topbar-row">
+          <div class="topbar-left">
+            <button class="icon-btn" onclick="showScreen('screen-home')" title="返回">
+              <svg class="icon" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
+            </button>
+            <div style="min-width:0;">
+              <div class="topbar-title" style="font-size:16px;">CodeBay 核心研发群</div>
+              <div class="topbar-sub">3 成员 · vm121 / orb / Mac</div>
+            </div>
+          </div>
+          <button class="pill-btn" id="btnOpenTopicsDrawer">
+            <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/></svg>
+            <span>话题</span>
+            <span class="count">3</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="chat-feed" id="groupFeed">
+        <div class="date-sep">今天 21:48</div>
+
+        <div class="msg-user-wrap">
+          <div class="msg-user-bubble"><span class="mention-inline">@BUG排查</span> 查一下移动端断网重连后，消息空洞回补有没有重复拉取的问题。</div>
+          <span class="msg-time-mini">21:48</span>
+        </div>
+
+        <div class="msg-agent" style="border-left-color: var(--agent-deepseek);">
+          <div class="msg-agent-head">
+            <span class="dot" style="background:var(--agent-deepseek)"></span>
+            <span class="msg-agent-name">BUG排查</span>
+            <span class="msg-agent-host">orb · 21:49</span>
+          </div>
+          <button class="tool-pill" onclick="toggleTool(this)">
+            <span>▸ 已调用 2 项工具 · 1.2s</span>
+          </button>
+          <div class="tool-detail">
+            1. read_file cmd/android/app.go (L480-L530)<br/>
+            2. grep "fetchLatestWithCatchUp" internal/mobilechat/
+          </div>
+          <div class="msg-agent-body">
+            确认过 <code>fetchLatestWithCatchUp</code> 的游标边界：当 <code>cursor &lt;= boundary</code> 时会立即终止回补，不会重复覆盖已落库消息。不过在 <code>401</code> 失效后若切回前台，建议给用户明确的重连横幅。
+          </div>
+          <button class="thread-bar" onclick="openTopicDetail()">
+            <span>↳ 4 条话题回复</span>
+            <span class="thread-bar-sub">开发主力, Mac · 12 分钟前 ›</span>
+          </button>
+        </div>
+
+        <div class="msg-agent" style="border-left-color: var(--agent-claude);">
+          <div class="msg-agent-head">
+            <span class="dot" style="background:var(--agent-claude)"></span>
+            <span class="msg-agent-name">开发主力</span>
+            <span class="msg-agent-host">vm121 · 22:15</span>
+          </div>
+          <div class="msg-agent-body">
+            我把 <code>chatbridge</code> 的 <code>/v1/groups</code> 扩展方案理好了：透出 <code>kind</code>（群/私聊）、<code>pinned</code>、<code>main_topic_id</code> 和最新预览，保持零敏感字段暴露。需要我现在起一个独立话题评审吗？
+          </div>
+        </div>
+      </div>
+
+      <div class="composer">
+        <div class="mention-bar">
+          <button class="mention-chip" onclick="insertMention('groupInput','开发主力')"><span class="dot" style="background:var(--agent-claude)"></span>@开发主力</button>
+          <button class="mention-chip" onclick="insertMention('groupInput','BUG排查')"><span class="dot" style="background:var(--agent-deepseek)"></span>@BUG排查</button>
+          <button class="mention-chip" onclick="insertMention('groupInput','Mac')"><span class="dot" style="background:var(--agent-codex)"></span>@Mac</button>
+        </div>
+        <div class="composer-row">
+          <textarea class="composer-input" id="groupInput" rows="1" placeholder="在主消息流发言，或 @ 指定成员…"></textarea>
+          <button class="send-btn" onclick="sendGroupMessage()">发送</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SCREEN 4: 1v1 私聊页 ==================== -->
+    <section class="screen" id="screen-dm">
+      <div class="topbar">
+        <div class="topbar-row">
+          <div class="topbar-left">
+            <button class="icon-btn" onclick="showScreen('screen-home')" title="返回">
+              <svg class="icon" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
+            </button>
+            <div class="avatar dm" style="width:32px;height:32px;font-size:12px;">
+              开<span class="avatar-dot" style="width:9px;height:9px;background:var(--agent-claude)"></span>
+            </div>
+            <div style="min-width:0;">
+              <div class="topbar-title" style="font-size:15.5px;">开发主力</div>
+              <div class="topbar-sub">vm121 · Claude Code · 空闲</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="chat-feed" id="dmFeed">
+        <div class="date-sep">今天 22:05</div>
+        <div class="msg-user-wrap">
+          <div class="msg-user-bubble">帮我看下 <code>internal/channels/types.go</code> 里私聊和话题的数据结构是不是都已经齐了？</div>
+          <span class="msg-time-mini">22:05</span>
+        </div>
+        <div class="msg-agent" style="border-left-color: var(--agent-claude);">
+          <div class="msg-agent-head">
+            <span class="dot" style="background:var(--agent-claude)"></span>
+            <span class="msg-agent-name">开发主力</span>
+            <span class="msg-agent-host">22:06</span>
+          </div>
+          <button class="tool-pill" onclick="toggleTool(this)">
+            <span>▸ 读取 internal/channels/types.go · 0.3s</span>
+          </button>
+          <div class="tool-detail">
+            • Channel.Kind = "group" | "dm"<br/>
+            • Topic.IsMain + Topic.ParentMsgID<br/>
+            • ThreadSummary (reply_count, participants)
+          </div>
+          <div class="msg-agent-body">
+            桌面端核心模型已经非常完整：<code>ChannelDM</code>、<code>MainTopic()</code>、<code>ParentMsgID</code> 锚定话题和 <code>Verify</code> 机器验收状态都有。移动端只需要在 <code>chatbridge</code> 层按白名单透出即可。
+          </div>
+        </div>
+      </div>
+
+      <div class="composer">
+        <div class="composer-row">
+          <textarea class="composer-input" id="dmInput" rows="1" placeholder="直接发给 开发主力…"></textarea>
+          <button class="send-btn" onclick="sendDMMessage()">发送</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SCREEN 5: 独立话题详情页 ==================== -->
+    <section class="screen" id="screen-topic">
+      <div class="topbar">
+        <div class="topbar-row">
+          <div class="topbar-left">
+            <button class="icon-btn" onclick="showScreen('screen-group')" title="返回">
+              <svg class="icon" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
+            </button>
+            <div style="min-width:0;">
+              <div class="topbar-title" style="font-size:15.5px;">移动端断网回补与 401 处理</div>
+              <div class="topbar-sub">CodeBay 核心研发群 · 话题</div>
+            </div>
+          </div>
+          <span class="verify-badge verify-pass">PASS</span>
+        </div>
+      </div>
+
+      <!-- 话题摘要 & 验收条 -->
+      <div class="topic-banner">
+        <div class="topic-banner-row">
+          <span><span class="dot dot-signal" style="margin-right:6px;"></span>缺陷排查 · 进行中</span>
+          <span style="font-family:var(--font-mono);font-size:11px;">完成标准：回补无重复</span>
+        </div>
+        <div class="verify-strip">
+          <span>✓</span>
+          <span>go test ./internal/mobilechat/... (exit 0)</span>
+        </div>
+        <div class="quote-parent">
+          原消息 · BUG排查：确认过 <code>fetchLatestWithCatchUp</code> 的游标边界，建议补齐 401 重连横幅…
+        </div>
+      </div>
+
+      <div class="chat-feed" id="topicFeed">
+        <div class="msg-agent" style="border-left-color: var(--agent-claude);">
+          <div class="msg-agent-head">
+            <span class="dot" style="background:var(--agent-claude)"></span>
+            <span class="msg-agent-name">开发主力</span>
+            <span class="msg-agent-host">vm121 · 21:55</span>
+          </div>
+          <div class="msg-agent-body">
+            已在 <code>cmd/android/app.go</code> 确认：收到 <code>401</code> 后轮询会立刻停表，不会在切回前台时死循环重试。
+          </div>
+        </div>
+        <div class="msg-agent" style="border-left-color: var(--agent-codex);">
+          <div class="msg-agent-head">
+            <span class="dot" style="background:var(--agent-codex)"></span>
+            <span class="msg-agent-name">Mac</span>
+            <span class="msg-agent-host">local · 22:01</span>
+          </div>
+          <div class="msg-agent-body">
+            本地跑完 <code>app_test.go</code> 全部 18 个用例通过，可以安全合并。
+          </div>
+        </div>
+      </div>
+
+      <div class="composer">
+        <div class="mention-bar">
+          <button class="mention-chip" onclick="insertMention('topicInput','开发主力')"><span class="dot" style="background:var(--agent-claude)"></span>@开发主力</button>
+          <button class="mention-chip" onclick="insertMention('topicInput','BUG排查')"><span class="dot" style="background:var(--agent-deepseek)"></span>@BUG排查</button>
+        </div>
+        <div class="composer-row">
+          <textarea class="composer-input" id="topicInput" rows="1" placeholder="在当前话题内回复…"></textarea>
+          <button class="send-btn" onclick="sendTopicMessage()">回复</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 抽屉 1: 群内话题列表 ==================== -->
+    <div class="sheet-backdrop" id="topicsDrawer" onclick="if(event.target===this) closeSheet('topicsDrawer')">
+      <div class="sheet">
+        <div class="sheet-handle"></div>
+        <div class="sheet-head">
+          <span class="sheet-title">群内话题 · 3</span>
+          <button class="pill-btn" onclick="createNewTopicDemo()">+ 新建话题</button>
+        </div>
+        <div class="sheet-body" id="drawerTopicsList"></div>
+      </div>
+    </div>
+
+    <!-- ==================== 抽屉 2: 连接状态与断开 ==================== -->
+    <div class="sheet-backdrop" id="hostSheet" onclick="if(event.target===this) closeSheet('hostSheet')">
+      <div class="sheet">
+        <div class="sheet-handle"></div>
+        <div class="sheet-head">
+          <span class="sheet-title">连接状态</span>
+          <span class="verify-badge verify-pass">已连接</span>
+        </div>
+        <div class="sheet-body" style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;font-size:13px;">
+          <div style="display:flex;justify-content:space-between;"><span style="color:var(--ink-3)">桌面主机</span><span style="font-family:var(--font-mono)">MacBook Pro</span></div>
+          <div style="display:flex;justify-content:space-between;"><span style="color:var(--ink-3)">网络通道</span><span style="font-family:var(--font-mono)">Tailscale 直连</span></div>
+          <div style="display:flex;justify-content:space-between;"><span style="color:var(--ink-3)">会话令牌</span><span style="font-family:var(--font-mono)">仅内存驻留</span></div>
+        </div>
+        <div class="sheet-foot">
+          <button class="btn-danger-ghost" onclick="disconnectDemo()">断开连接并清除会话</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+  const conversations = [
+    {
+      id: 'g-core', kind: 'group', pinned: true, name: 'CodeBay 核心研发群', badge: 'CB',
+      hostTag: '3 成员', preview: '开发主力: 我把 chatbridge 的 /v1/groups 扩展方案理好了…',
+      time: '22:15', unread: 2, mention: true, target: 'screen-group'
+    },
+    {
+      id: 'dm-dev', kind: 'dm', pinned: true, name: '开发主力', badge: '开',
+      color: 'var(--agent-claude)', hostTag: 'vm121', preview: '桌面端核心模型已经非常完整：ChannelDM、MainTopic…',
+      time: '22:06', unread: 0, mention: false, target: 'screen-dm'
+    },
+    {
+      id: 'g-ops', kind: 'group', pinned: false, name: '线上告警与巡检', badge: '巡',
+      hostTag: '2 成员', preview: 'BUG排查 正在回复…', typing: true,
+      time: '21:52', unread: 1, mention: false, target: 'screen-group'
+    },
+    {
+      id: 'dm-bug', kind: 'dm', pinned: false, name: 'BUG排查', badge: '排',
+      color: 'var(--agent-deepseek)', hostTag: 'orb', preview: '日志拉取完成，未发现新的 goroutine 泄漏。',
+      time: '昨天', unread: 0, mention: false, target: 'screen-dm'
+    },
+    {
+      id: 'dm-mac', kind: 'dm', pinned: false, name: 'Mac', badge: 'M',
+      color: 'var(--agent-codex)', hostTag: 'local', preview: 'make build 产物已就绪（53.1 MB）。',
+      time: '昨天', unread: 0, mention: false, target: 'screen-dm'
+    }
+  ];
+
+  const topics = [
+    {
+      id: 't1', status: 'open', kindDot: 'dot-signal', group: 'CodeBay 核心研发群',
+      title: '移动端断网回补与 401 处理', done: '完成标准：弱网回补不重复，401 停表提示重连',
+      verify: 'PASS', verifyClass: 'verify-pass', replies: 4, time: '12 分钟前'
+    },
+    {
+      id: 't2', status: 'open', kindDot: 'dot-accent', group: 'CodeBay 核心研发群',
+      title: 'chatbridge /v1 扩展私聊与话题字段', done: '完成标准：白名单透出 kind / pinned / thread_summary',
+      verify: '运行中', verifyClass: 'verify-run', replies: 2, time: '38 分钟前'
+    },
+    {
+      id: 't3', status: 'open', kindDot: 'dot-warn', group: '线上告警与巡检',
+      title: 'Cron 定时巡检飞书同步去重', done: '完成标准：同一摘要不重复推送',
+      verify: 'FAIL', verifyClass: 'verify-fail', replies: 7, time: '2 小时前'
+    },
+    {
+      id: 't4', status: 'resolved', kindDot: 'dot-ok', group: 'CodeBay 核心研发群',
+      title: '桌面端频道右侧栏 Segmented Control 改版', done: '已完成并合入主干',
+      verify: 'PASS', verifyClass: 'verify-pass', replies: 11, time: '12-18'
+    }
+  ];
+
+  let currentFilter = 'all';
+  let searchQuery = '';
+
+  function showToast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.remove('show'), 1800);
+  }
+
+  function showScreen(id) {
+    document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+    document.getElementById(id).classList.add('active');
+    document.getElementById('sysStatusBar').classList.toggle('transparent', id === 'screen-pair');
+    document.querySelectorAll('.stage-chip[data-jump]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.jump === id);
+    });
+  }
+
+  function openDM() { showScreen('screen-dm'); }
+  function openTopicDetail() { closeSheet('topicsDrawer'); showScreen('screen-topic'); }
+  function openSheet(id) { document.getElementById(id).classList.add('open'); }
+  function closeSheet(id) { document.getElementById(id).classList.remove('open'); }
+
+  function renderConversations() {
+    const q = searchQuery.trim().toLowerCase();
+    const list = conversations.filter(c => {
+      if (currentFilter === 'group' && c.kind !== 'group') return false;
+      if (currentFilter === 'dm' && c.kind !== 'dm') return false;
+      if (currentFilter === 'unread' && c.unread === 0) return false;
+      if (q && !c.name.toLowerCase().includes(q) && !c.preview.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    const rowHTML = c => `
+      <div class="conv-item ${c.pinned ? 'pinned' : ''}" onclick="showScreen('${c.target}')">
+        <div class="avatar ${c.kind === 'dm' ? 'dm' : ''}">
+          ${c.badge}
+          ${c.color ? `<span class="avatar-dot" style="background:${c.color}"></span>` : ''}
+        </div>
+        <div class="conv-main">
+          <div class="conv-top">
+            <div class="conv-name-wrap">
+              <span class="conv-name">${c.name}</span>
+              <span class="tag-mono">${c.hostTag}</span>
+            </div>
+            <span class="conv-time">${c.time}</span>
+          </div>
+          <div class="conv-bottom">
+            <div class="conv-preview ${c.typing ? 'typing-tag' : ''}">
+              ${c.mention ? '<span class="mention-tag">[@我]</span>' : ''}${c.preview}
+            </div>
+            ${c.unread > 0 ? `<span class="unread-dot ${c.mention ? '' : 'muted'}">${c.unread}</span>` : ''}
+          </div>
+        </div>
+      </div>
+    `;
+
+    const pinned = list.filter(c => c.pinned);
+    const recent = list.filter(c => !c.pinned);
+    document.getElementById('convListPinned').innerHTML = pinned.length ? pinned.map(rowHTML).join('') : '<div class="sys-note" style="padding:12px">无置顶会话</div>';
+    document.getElementById('convListRecent').innerHTML = recent.length ? recent.map(rowHTML).join('') : '<div class="sys-note" style="padding:12px">无匹配会话</div>';
+  }
+
+  function renderTopics() {
+    const cardHTML = tp => `
+      <div class="topic-card" onclick="openTopicDetail()">
+        <div class="topic-head">
+          <span class="dot ${tp.kindDot}"></span>
+          <span class="topic-title">${tp.title}</span>
+          <span class="verify-badge ${tp.verifyClass}">${tp.verify}</span>
+        </div>
+        <div class="topic-done">${tp.done}</div>
+        <div class="topic-meta">
+          <span>${tp.group}</span>
+          <span style="font-family:var(--font-mono)">${tp.replies} 回复 · ${tp.time}</span>
+        </div>
+      </div>
+    `;
+    document.getElementById('globalTopicsOpen').innerHTML = topics.filter(t => t.status === 'open').map(cardHTML).join('');
+    document.getElementById('globalTopicsResolved').innerHTML = topics.filter(t => t.status === 'resolved').map(cardHTML).join('');
+    document.getElementById('drawerTopicsList').innerHTML = topics.filter(t => t.group === 'CodeBay 核心研发群').map(cardHTML).join('');
+  }
+
+  function toggleTool(btn) {
+    const detail = btn.nextElementSibling;
+    detail.classList.toggle('open');
+    btn.firstElementChild.textContent = (detail.classList.contains('open') ? '▾ ' : '▸ ') + btn.firstElementChild.textContent.slice(2);
+  }
+
+  function insertMention(inputId, handle) {
+    const el = document.getElementById(inputId);
+    const v = el.value;
+    el.value = (v && !v.endsWith(' ') ? v + ' ' : v) + '@' + handle + ' ';
+    el.focus();
+  }
+
+  function appendUserAndReply(feedId, inputId, replyAuthor, replyHost, replyColor, replyText) {
+    const input = document.getElementById(inputId);
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = '';
+    const feed = document.getElementById(feedId);
+    const formatted = text.replace(/(@[^\s]+)/g, '<span class="mention-inline">$1</span>');
+    const userNode = document.createElement('div');
+    userNode.className = 'msg-user-wrap';
+    userNode.innerHTML = `<div class="msg-user-bubble">${formatted}</div><span class="msg-time-mini">刚刚</span>`;
+    feed.appendChild(userNode);
+    feed.scrollTop = feed.scrollHeight;
+
+    setTimeout(() => {
+      const agentNode = document.createElement('div');
+      agentNode.className = 'msg-agent';
+      agentNode.style.borderLeftColor = replyColor;
+      agentNode.innerHTML = `
+        <div class="msg-agent-head">
+          <span class="dot" style="background:${replyColor}"></span>
+          <span class="msg-agent-name">${replyAuthor}</span>
+          <span class="msg-agent-host">${replyHost} · 刚刚</span>
+        </div>
+        <div class="msg-agent-body">${replyText}</div>
+      `;
+      feed.appendChild(agentNode);
+      feed.scrollTop = feed.scrollHeight;
+    }, 550);
+  }
+
+  function sendGroupMessage() {
+    appendUserAndReply('groupFeed', 'groupInput', '开发主力', 'vm121', 'var(--agent-claude)',
+      '收到，我已记录到当前主消息流。如果需要独立追踪验收，可以直接点右上角「话题」建一条专门的分支。');
+  }
+  function sendDMMessage() {
+    appendUserAndReply('dmFeed', 'dmInput', '开发主力', 'vm121', 'var(--agent-claude)',
+      '明白，已按你的要求整理到当前私聊上下文，随时可以进入实现阶段。');
+  }
+  function sendTopicMessage() {
+    appendUserAndReply('topicFeed', 'topicInput', 'BUG排查', 'orb', 'var(--agent-deepseek)',
+      '已收到回复，我会在本话题下继续跟踪回归测试结果。');
+  }
+
+  function createNewTopicDemo() {
+    closeSheet('topicsDrawer');
+    showToast('已创建新话题并进入对话');
+    showScreen('screen-topic');
+  }
+
+  function disconnectDemo() {
+    closeSheet('hostSheet');
+    showScreen('screen-pair');
+    showToast('已断开连接，会话令牌已清除');
+  }
+
+  // 事件绑定
+  document.getElementById('btnSimulateScan').addEventListener('click', () => {
+    const label = document.getElementById('vfStatus');
+    label.textContent = '正在通过 Tailscale 配对…';
+    setTimeout(() => {
+      label.textContent = '等待扫描桌面端配对码';
+      showScreen('screen-home');
+      showToast('配对成功 · 已连接 MacBook Pro');
+    }, 650);
+  });
+
+  document.querySelectorAll('.stage-chip[data-jump]').forEach(btn => {
+    btn.addEventListener('click', () => showScreen(btn.dataset.jump));
+  });
+
+  document.getElementById('themeToggle').addEventListener('click', (e) => {
+    const root = document.documentElement;
+    const dark = root.getAttribute('data-theme') === 'dark';
+    root.setAttribute('data-theme', dark ? 'light' : 'dark');
+    e.target.textContent = dark ? '切换钛黑深色' : '切换素笺浅色';
+  });
+
+  document.querySelectorAll('.filter-pill').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.filter-pill').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      currentFilter = btn.dataset.filter;
+      renderConversations();
+    });
+  });
+
+  document.querySelectorAll('.tab-item').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tab-item').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      const tab = btn.dataset.tab;
+      document.getElementById('tab-messages').style.display = tab === 'messages' ? 'block' : 'none';
+      document.getElementById('tab-topics').style.display = tab === 'topics' ? 'block' : 'none';
+      document.getElementById('tab-members').style.display = tab === 'members' ? 'block' : 'none';
+      document.getElementById('msgFilterBar').style.display = tab === 'messages' ? 'flex' : 'none';
+      document.getElementById('homeTitle').textContent = tab === 'messages' ? '消息' : tab === 'topics' ? '话题' : '成员';
+    });
+  });
+
+  document.getElementById('btnToggleSearch').addEventListener('click', () => {
+    const wrap = document.getElementById('searchWrap');
+    wrap.classList.toggle('open');
+    if (wrap.classList.contains('open')) document.getElementById('searchInput').focus();
+    else { searchQuery = ''; document.getElementById('searchInput').value = ''; renderConversations(); }
+  });
+
+  document.getElementById('searchInput').addEventListener('input', (e) => {
+    searchQuery = e.target.value;
+    renderConversations();
+  });
+
+  document.getElementById('btnOpenTopicsDrawer').addEventListener('click', () => openSheet('topicsDrawer'));
+  document.getElementById('btnHostSheet').addEventListener('click', () => openSheet('hostSheet'));
+  document.getElementById('btnQuickNew').addEventListener('click', () => openSheet('topicsDrawer'));
+
+  renderConversations();
+  renderTopics();
+</script>
+</body>
+</html>

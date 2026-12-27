@@ -119,7 +119,7 @@ func TestIPCBackendMapsWhitelistedCalls(t *testing.T) {
 	if g.ID != "g1" || g.Kind != "group" || g.Name != "Team" {
 		t.Fatalf("unexpected group: %+v", g)
 	}
-	if len(g.Members) != 2 || g.Members[0] != (MemberInfo{Handle: "dev", Name: "Dev"}) || g.Members[1] != (MemberInfo{Handle: "qa", Name: "qa"}) {
+	if len(g.Members) != 2 || g.Members[0].Handle != "dev" || g.Members[0].Name != "Dev" || g.Members[1] != (MemberInfo{Handle: "qa", Name: "qa"}) {
 		t.Fatalf("members = %+v", g.Members)
 	}
 	if len(g.Topics) != 1 || g.Topics[0] != (TopicInfo{ID: "t1", Title: "Topic"}) {
@@ -169,8 +169,9 @@ func TestIPCBackendMapsWhitelistedCalls(t *testing.T) {
 	if !page.HasMore || len(page.Messages) != 4 {
 		t.Fatalf("page = %+v", page)
 	}
-	if page.Messages[0] != (MessageInfo{ID: 10, Sender: "你", Kind: "user", Text: "hello", Status: "done"}) {
-		t.Fatalf("message 0 = %+v", page.Messages[0])
+	m0 := page.Messages[0]
+	if m0.ID != 10 || m0.Sender != "你" || m0.Kind != "user" || m0.Text != "hello" || m0.Status != "done" {
+		t.Fatalf("message 0 = %+v", m0)
 	}
 	if page.Messages[1].Kind != "member" || page.Messages[1].Status != "running" {
 		t.Fatalf("message 1 = %+v", page.Messages[1])
@@ -193,7 +194,9 @@ func TestIPCBackendMapsWhitelistedCalls(t *testing.T) {
 	if gotTopic != "t1" || gotAnchor != 122 || gotLimit != PageLimit || gotForward {
 		t.Fatalf("page params = topic %q anchor %d limit %d forward %v", gotTopic, gotAnchor, gotLimit, gotForward)
 	}
-	if len(paramKeys(pageCall)) != 4 {
+	var mobile bool
+	decodeParam(t, pageCall, "mobile", &mobile)
+	if !mobile || len(paramKeys(pageCall)) != 5 {
 		t.Fatalf("page params keys = %#v", paramKeys(pageCall))
 	}
 

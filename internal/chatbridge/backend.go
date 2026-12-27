@@ -38,8 +38,9 @@ type Backend interface {
 
 // IPCBackend talks to the desktop daemon over its local unix socket.
 type IPCBackend struct {
-	Socket  string
-	Timeout time.Duration
+	SelfAvatar func() string
+	Socket     string
+	Timeout    time.Duration
 }
 
 // NewIPCBackend builds a backend with a per-call deadline.
@@ -51,44 +52,99 @@ func NewIPCBackend(socket string, timeout time.Duration) *IPCBackend {
 }
 
 type wireMember struct {
+	ProfileID   string `json:"profile_id,omitempty"`
+	Avatar      string `json:"avatar"`
+	ID          string `json:"id"`
 	Handle      string `json:"handle"`
 	DisplayName string `json:"display_name"`
+	Remote      string `json:"remote"`
+	AgentKind   string `json:"agent_kind"`
+	Model       string `json:"model"`
+}
+
+type wireVerify struct {
+	State string `json:"state"`
 }
 
 type wireTopic struct {
-	ID        string `json:"id"`
-	ChannelID string `json:"channel_id"`
-	Title     string `json:"title"`
+	ID          string          `json:"id"`
+	ChannelID   string          `json:"channel_id"`
+	Title       string          `json:"title"`
+	IsMain      bool            `json:"is_main"`
+	ParentMsgID int64           `json:"parent_msg_id"`
+	DoneMeans   string          `json:"done_means"`
+	Verify      json.RawMessage `json:"verify"`
 }
 
 // wireChannel deliberately decodes only whitelisted fields. Sensitive upstream
 // fields (paths, persona, policies, session ids, bindings, ...) are dropped.
 type wireChannel struct {
+	Avatar  string       `json:"avatar"`
 	ID      string       `json:"id"`
 	Kind    string       `json:"kind"`
+	Pinned  bool         `json:"pinned"`
 	Name    string       `json:"name"`
 	Members []wireMember `json:"members"`
 	Topics  []wireTopic  `json:"topics"`
 }
 
+type wireTool struct {
+	Name string `json:"name"`
+}
+
 // wireMessage decodes only the message fields exposed to the phone.
 type wireMessage struct {
-	ID           int64  `json:"id"`
-	SenderType   string `json:"sender_type"`
-	SenderName   string `json:"sender_name"`
-	SenderHandle string `json:"sender_handle"`
-	Text         string `json:"text"`
-	Status       string `json:"status"`
+	SenderID     string            `json:"sender_id"`
+	ID           int64             `json:"id"`
+	SenderType   string            `json:"sender_type"`
+	SenderName   string            `json:"sender_name"`
+	SenderHandle string            `json:"sender_handle"`
+	SenderRemote string            `json:"sender_remote"`
+	Text         string            `json:"text"`
+	Status       string            `json:"status"`
+	CreatedAt    time.Time         `json:"created_at"`
+	Tools        []json.RawMessage `json:"tools"`
 }
 
 type wireMessagePage struct {
+	Split    bool          `json:"split,omitempty"`
+	NextPart string        `json:"next_part,omitempty"`
 	Messages []wireMessage `json:"messages"`
 	Older    bool          `json:"older"`
 	Newer    bool          `json:"newer"`
 }
 
+func normalizeChannelKind(kind string) string {
+	if strings.EqualFold(strings.TrimSpace(kind), "dm") {
+		return "dm"
+	}
+	return "group"
+}
+
+func sanitizeVerifyState(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var v wireVerify
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(v.State)) {
+	case "running", "pass", "fail", "error":
+		return strings.ToLower(strings.TrimSpace(v.State))
+	default:
+		return ""
+	}
+}
+
 func sanitizeChannel(w wireChannel) ChannelInfo {
-	out := ChannelInfo{ID: w.ID, Kind: w.Kind, Name: w.Name}
+	out := ChannelInfo{
+		Avatar: safeAvatar(w.Avatar),
+		ID:     w.ID,
+		Kind:   normalizeChannelKind(w.Kind),
+		Pinned: w.Pinned,
+		Name:   w.Name,
+	}
 	out.Members = make([]MemberInfo, 0, len(w.Members))
 	for _, m := range w.Members {
 		handle := strings.TrimSpace(m.Handle)
@@ -96,17 +152,33 @@ func sanitizeChannel(w wireChannel) ChannelInfo {
 		if name == "" {
 			name = handle
 		}
-		out.Members = append(out.Members, MemberInfo{Handle: handle, Name: name})
+		out.Members = append(out.Members, MemberInfo{
+			ProfileID: m.ProfileID,
+			Avatar:    safeAvatar(m.Avatar),
+			ID:        m.ID,
+			Handle:    handle,
+			Name:      name,
+			Remote:    strings.TrimSpace(m.Remote),
+			AgentKind: strings.TrimSpace(m.AgentKind),
+			Model:     strings.TrimSpace(m.Model),
+		})
 	}
 	out.Topics = make([]TopicInfo, 0, len(w.Topics))
 	for _, t := range w.Topics {
-		out.Topics = append(out.Topics, TopicInfo{ID: t.ID, Title: t.Title})
+		out.Topics = append(out.Topics, sanitizeTopic(t))
 	}
 	return out
 }
 
 func sanitizeTopic(w wireTopic) TopicInfo {
-	return TopicInfo{ID: w.ID, Title: w.Title}
+	return TopicInfo{
+		ID:          w.ID,
+		Title:       w.Title,
+		IsMain:      w.IsMain,
+		ParentMsgID: w.ParentMsgID,
+		DoneMeans:   strings.TrimSpace(w.DoneMeans),
+		VerifyState: sanitizeVerifyState(w.Verify),
+	}
 }
 
 func mapMessageKind(kind string) string {
@@ -133,17 +205,50 @@ func mapMessageStatus(status string) string {
 	}
 }
 
+func sanitizeToolNames(raw []json.RawMessage) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	const maxTools = 20
+	out := make([]string, 0, min(len(raw), maxTools))
+	for _, item := range raw {
+		if len(out) >= maxTools {
+			break
+		}
+		var wt wireTool
+		if err := json.Unmarshal(item, &wt); err != nil {
+			continue
+		}
+		name := strings.TrimSpace(wt.Name)
+		if name != "" {
+			out = append(out, name)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func sanitizeMessage(w wireMessage) MessageInfo {
 	sender := strings.TrimSpace(w.SenderName)
 	if sender == "" {
 		sender = strings.TrimSpace(w.SenderHandle)
 	}
+	var createdAt int64
+	if !w.CreatedAt.IsZero() {
+		createdAt = w.CreatedAt.UnixMilli()
+	}
 	return MessageInfo{
-		ID:     w.ID,
-		Sender: sender,
-		Kind:   mapMessageKind(w.SenderType),
-		Text:   w.Text,
-		Status: mapMessageStatus(w.Status),
+		SenderID:     w.SenderID,
+		ID:           w.ID,
+		Sender:       sender,
+		SenderRemote: strings.TrimSpace(w.SenderRemote),
+		Kind:         mapMessageKind(w.SenderType),
+		Text:         w.Text,
+		Status:       mapMessageStatus(w.Status),
+		CreatedAt:    createdAt,
+		ToolNames:    sanitizeToolNames(w.Tools),
 	}
 }
 
@@ -265,7 +370,7 @@ func classifyRPCError(rawCode json.RawMessage, message string) error {
 // ListChannels maps channels.list to sanitized group metadata.
 func (b *IPCBackend) ListChannels(ctx context.Context) ([]ChannelInfo, error) {
 	var wire []wireChannel
-	if err := b.call(ctx, protocol.MethodChannelsList, map[string]any{}, &wire); err != nil {
+	if err := b.call(ctx, protocol.MethodChannelsList, map[string]any{"mobile": true}, &wire); err != nil {
 		return nil, err
 	}
 	out := make([]ChannelInfo, 0, len(wire))
@@ -303,18 +408,31 @@ func (b *IPCBackend) PageMessages(ctx context.Context, topicID string, before in
 	params := struct {
 		TopicID string `json:"topic_id"`
 		Anchor  int64  `json:"anchor"`
+		Mobile  bool   `json:"mobile"`
 		Forward bool   `json:"forward"`
 		Limit   int    `json:"limit"`
-	}{TopicID: topicID, Anchor: anchor, Forward: false, Limit: limit}
+	}{TopicID: topicID, Anchor: anchor, Mobile: true, Forward: false, Limit: limit}
 	var wire wireMessagePage
 	if err := b.call(ctx, protocol.MethodChannelsMessagesPage, params, &wire); err != nil {
 		return MessagePage{}, err
 	}
-	out := MessagePage{Messages: make([]MessageInfo, 0, len(wire.Messages)), HasMore: wire.Older}
+	out := MessagePage{Split: wire.Split, NextPart: wire.NextPart, Messages: make([]MessageInfo, 0, len(wire.Messages)), HasMore: wire.Older}
 	for _, m := range wire.Messages {
 		out.Messages = append(out.Messages, sanitizeMessage(m))
 	}
 	return out, nil
+}
+
+type textPart struct {
+	ID       int64  `json:"id"`
+	Text     string `json:"text"`
+	NextPart string `json:"next_part,omitempty"`
+}
+
+func (b *IPCBackend) messagePart(ctx context.Context, topic, part string) (textPart, error) {
+	var out textPart
+	err := b.call(ctx, protocol.MethodChannelsMessagesPage, map[string]any{"topic_id": topic, "mobile": true, "part": part}, &out)
+	return out, err
 }
 
 // SendMessage maps channels.send exactly once; callers must not retry writes.

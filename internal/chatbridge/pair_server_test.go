@@ -565,3 +565,34 @@ func TestPairRouteRequiresJSONObjectAndContentType(t *testing.T) {
 		t.Fatalf("pair route reached backend: gets=%d creates=%d pages=%d sends=%d", gets, creates, pages, sends)
 	}
 }
+
+func TestPairDeviceRevocation(t *testing.T) {
+	server, p, clock, code := newPairTestServer(t, newFakeBackend(), "")
+	issue := func(code string) string {
+		return decodePairToken(t, pairRequestWith(server, "POST", "/v1/pair", "{}", "Bearer "+code, nil))
+	}
+	first := issue(code)
+	device := p.Snapshot().Devices[0]
+	if device.Peer != "100.64.0.10" || device.ID == "" || device.ID == first {
+		t.Fatal("missing independent device identity")
+	}
+	clock.Advance(time.Minute)
+	payload, err := p.Refresh()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, code = decodePairPayload(t, payload)
+	second := issue(code)
+	if !p.Unpair(device.ID) || p.Unpair(device.ID) || p.ValidSession(first) || !p.ValidSession(second) {
+		t.Fatal("desktop revocation was not selective")
+	}
+	assertError(t, pairRequestWith(server, "POST", "/v1/unpair", "{}", "Bearer "+first, nil), 401)
+	assertError(t, pairRequestWith(server, "POST", "/v1/unpair", `{"id":"other"}`, "Bearer "+second, nil), 400)
+	if rec := pairRequestWith(server, "POST", "/v1/unpair", "{}", "Bearer "+second, nil); rec.Code != 200 {
+		t.Fatal(rec.Code)
+	}
+	assertError(t, pairRequestWith(server, "GET", "/v1/groups", "", "Bearer "+second, nil), 401)
+	if snap := p.Snapshot(); snap.PairedDevices != 0 || len(snap.Devices) != 0 || snap.State == PairStatePaired {
+		t.Fatal("device still paired")
+	}
+}

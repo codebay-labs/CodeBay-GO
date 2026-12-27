@@ -370,20 +370,22 @@ func (a *App) markdownTheme() *markdown.Theme {
 
 // openPreviewLink sends a page's relative link to the reader, so a note's
 // links open in the app rather than in a browser.
-func (a *App) openPreviewLink(url string) {
+func (a *App) openPreviewLink(url string) bool {
 	if strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://") || strings.HasPrefix(url, "mailto:") {
 		_ = mygo.Shell.OpenExternal(url)
-		return
+		return true
 	}
 	if url == "" || strings.HasPrefix(url, "#") {
-		return
+		return true
 	}
 	base := filepath.Dir(a.previewPath)
 	path := filepath.Clean(filepath.Join(base, url))
 	if strings.HasPrefix(path, "..") {
-		return
+		return true
 	}
 	a.openPreview(a.activeProject, path)
+	return true
+
 }
 
 // loadPreviewImageForMarkdown serves a page's images from the file's folder.

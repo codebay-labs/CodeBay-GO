@@ -14,6 +14,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/codebay-labs/codebay-go/internal/chatbridge"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/settings"
@@ -814,4 +815,41 @@ func TestPairingQuitStopsAndWaitsForStop(tst *testing.T) {
 	if never.pairingUI != nil {
 		tst.Fatal("quitting an app that never opened pairing must not create pairing state")
 	}
+}
+
+func TestPairingPopoverUnpairDevice(tst *testing.T) {
+	a := newPairingTestApp(tst)
+	st := a.pairingState()
+	st.pollInterval = time.Hour
+	st.startFn = func(context.Context, int) (daemonPairingSnapshot, error) {
+		return daemonPairingSnapshot{Running: true, State: "paired", PairedDevices: 1, Devices: []chatbridge.PairedDevice{{ID: "device", Peer: "100.64.0.10", PairedAt: time.Now(), LastSeen: time.Now()}}}, nil
+	}
+	st.stopFn = func(context.Context) error { return nil }
+	st.unpairFn = func(_ context.Context, id string) (daemonPairingSnapshot, error) {
+		if id != "device" {
+			return daemonPairingSnapshot{}, errors.New("wrong device")
+		}
+		return daemonPairingSnapshot{State: "revoked", Running: true}, nil
+	}
+	tt := newPairingTester(a)
+	click := func(label string) {
+		tst.Helper()
+		if err := tt.Click(label); err != nil {
+			tst.Fatal(err)
+		}
+	}
+	click(t("手机配对", "Phone pairing"))
+	waitUntil(tst, tt, func() bool { return st.open && !st.loading && st.snap.PairedDevices == 1 }, "paired device")
+	tt.Frame()
+	click(t("取消配对", "Unpair"))
+	tt.Frame()
+	click(t("取消", "Cancel"))
+	tt.Frame()
+	if st.snap.PairedDevices != 1 || st.confirmID != "" {
+		tst.Fatal("cancel removed device")
+	}
+	click(t("取消配对", "Unpair"))
+	tt.Frame()
+	click(t("确认解除", "Confirm"))
+	waitUntil(tst, tt, func() bool { return st.snap.PairedDevices == 0 && st.removingID == "" }, "unpaired device")
 }

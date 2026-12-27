@@ -727,18 +727,20 @@ func (a *App) agentMessageView(tab *Tab, index int, entry acp.Entry) {
 		CodeLink: func(code string) (string, bool) {
 			return a.resolveAgentCodeLink(tab, code)
 		},
-		OnLink: func(url string) {
+		OnLink: func(url string) bool {
 			if rest, ok := strings.CutPrefix(url, "codebay-file://"); ok {
 				a.openAgentCodeLink(tab, rest)
-				return
+				return true
 			}
 			if strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://") || strings.HasPrefix(url, "mailto:") {
 				a.openPreviewLink(url)
-				return
+				return true
 			}
 			if url != "" && !strings.HasPrefix(url, "#") {
 				a.openAgentCodeLink(tab, strings.TrimPrefix(url, "file://"))
 			}
+
+			return true
 		},
 	}
 

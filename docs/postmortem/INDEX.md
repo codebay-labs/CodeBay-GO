@@ -17,3 +17,5 @@
 | [011](011-duplicate-ui-editor-component.md) | 机器人档案另写简化编辑弹窗，未复用已有成员配置组件 | `mygo-ui`、`channels-hub` | `internal/app` | 新增入口前先排查现有组件，禁止重复造弹窗/表单/功能；通过模式参数扩展复用唯一实现 |
 | [012](012-scrollview-reset-on-reactive-rebuild.md) | 响应式重建下无状态 ScrollView 导致状态更新时滚动条回跳顶部 | `mygo-ui`, `ci-flaky` | `internal/app` | 响应式子树内的 `ui.ScrollView()` 必须通过 `.TrackScroll(a.scrollState("<稳定key>"))` 绑定持久化 `*ui.ScrollState` |
 | [013](013-workspace-card-inconsistent-pane-backgrounds.md) | 主内容卡片内子页面与右侧栏各自硬编码背景色导致 header / body / dock / footer 色差割裂 | `mygo-ui` | `internal/app` | 非编码页面按群聊双区对齐：①左列表=`p.Drawer`、②主内容=`workspaceContentGround(p)`，由 `workspaceCardGround()`/`SettingsGround`/`SettingsSide` 在根部响应式绘制，子区域透明继承；编码工作区保留原终端/山水/编辑器样式 |
+| [014](014-dsh-bili-output-budget-collapse.md) | `dsh` 开启 `billion-context` 后输出预算塌缩至 1024 及 `llm-pi-ai` 补丁整块覆盖 | `acp-lifecycle` | `internal/bilicontext` | 托管代理注入 `BILI_LAUNCHER_MODEL_MAX_OUTPUTS`，`dsh` 优先走 `BILLION_CONTEXT_ATTACH` 原生插件并避免重复挂载/覆盖用户配置，降级路径完整克隆 `llm-pi-ai` `yaml.Node` |
+| [015](015-mobile-chat-ipc-frame.md) | 手机话题消息超过 IPC 帧上限 | `channels-hub`、`chatbridge` | `internal/channelsapi`、`internal/chatbridge` | 手机分页在 IPC 编码前精简字段，关面板只撤销未用码并保留已配对连接 |

@@ -4,29 +4,57 @@
 daemon 仍持有 Store、Hub 与执行状态；手机端不运行 daemon，也不做数据库同步，
 所有请求经 Tailscale 加密隧道访问桌面端独立启动的聊天桥接进程（`cmd/chatbridge`）。
 
+连接采用**扫码配对**：电脑端配对窗口展示一次性二维码，手机扫码后自动完成配对并
+进入群列表。手机端不提供地址、端口或令牌的输入/粘贴入口，也没有手输后备。
+
 ## 范围
 
-- 仅群聊：连接、群列表、话题切换/新建、消息阅读与向前分页、@成员选择与文本发送、
-  流式状态、错误提示与重连。
+- 仅群聊：扫码配对、群列表、话题切换/新建、消息阅读与向前分页、@成员选择与文本
+  发送、流式状态、错误提示与断线重连。
 - 不包含私聊、终端、Git、项目管理、机器人配置或远程通用 RPC。
 - 手机端只使用 MyGo、Go 标准库与轻量 DTO（`internal/mobilechat`）。
-- 令牌仅保存在内存中；断开连接即清除，不写入任何存储。
+- 会话令牌与一次性配对码仅保存在进程内存中；断开连接或进程退出即丢失，需要重扫。
 
 ## 代码结构
 
 | 路径 | 说明 |
 | --- | --- |
 | `cmd/android/main.go` | Android 入口：创建隐藏窗口视图并注册前后台事件 |
-| `cmd/android/app.go` | 连接、会话、轮询生命周期、发送与翻页状态机（单 UI 线程） |
-| `cmd/android/view.go` | 单栏逐层返回的界面：连接、群聊、话题、新建话题、对话 |
+| `cmd/android/app.go` | 扫码配对、会话、轮询生命周期、发送与翻页状态机（单 UI 线程） |
+| `cmd/android/scan_camera.go` | 相机权限与 MyGo `plugins/camera` 预览会话封装 |
+| `cmd/android/view.go` | 单栏逐层返回的界面：扫码入口/扫码页、群聊、话题、新建话题、对话 |
 | `cmd/android/mygo.json` | 独立 MyGo 应用配置（包名 `com.codebay.chat`，ABI `arm64`） |
 | `cmd/android/android.mod` / `android.sum` | 独立的 Go 模块文件，固定 MyGo `v1.0.0-beta.17` |
-| `internal/mobilechat` | 纯逻辑包：端点/令牌校验、HTTP 客户端、聊天状态合并、轮询退避 |
+| `internal/mobilechat` | 纯逻辑包：端点校验、配对二维码解析与兑换、HTTP 客户端、聊天状态合并、轮询退避 |
 | `scripts/build-android.sh` | 构建 arm64 APK，并检查本机 Android 工具链 |
+
+## 扫码配对流程
+
+1. 在电脑端显式启动桥接配对模式（见桥接端使用说明），窗口显示本机一次性二维码。
+2. 手机与电脑端加入同一 Tailscale 网络；打开 CodeBay Chat，点击“扫码配对”。
+3. 首次进入扫码页会请求相机权限；授权后显示取景预览。
+4. 将电脑端二维码放入取景框。识别成功后立即关闭相机并展示“正在配对…”，
+   自动向二维码中的 Tailscale 地址兑换会话令牌，成功即直接进入群列表。
+5. 若二维码无效、过期或已被使用，配对失败并提示重新扫码；电脑端可刷新二维码，
+   手机点“重新扫码”再扫。写入类请求（配对、发送消息）均不会自动重试。
+6. 扫码页可随时“取消扫码”返回；取消、拒权、切到后台或离开页面都会及时释放相机。
+
+失效与重扫规则：
+
+- 一次性码默认有效期 120 秒；电脑端刷新或关闭配对窗口会使旧码失效。
+- 已配对会话内网络中断/桥接暂时不可达（如 HTTP 403）时继续退避轮询并自动重连，
+  **不需要重新扫码**，草稿和已加载消息保留。
+- 已配对会话收到 HTTP 401（令牌失效，例如桥接进程重启）时停止轮询并提示重新连接，
+  点击后断开并清除内存令牌，回到根页重新扫码。
+- 用户主动“退出连接”或手机进程结束后，内存令牌丢失，需要重新扫码配对。
 
 ## 界面与交互
 
-- 单栏路由栈（`ui.Router` + `SystemStack`）：连接 → 群聊 → 话题 → 对话；
+- 根页面只有“扫码配对”入口与说明，无地址/端口/令牌输入框或粘贴入口。
+- 相机权限：未决定时请求；被拒绝时展示“打开系统设置”“重试”；
+  系统受限时提示无法扫码并提供“重试”；相机启动失败或权限查询不可用时展示通用
+  错误与“重试”。所有失败状态均有明确文案，不展示二维码原文或凭据。
+- 单栏路由栈（`ui.Router` + `SystemStack`）：扫码页 → 群列表 → 话题 → 对话；
   系统返回键/手势逐层返回。在非系统栈环境（如桌面测试）下显示自绘返回按钮。
 - 对话页：顶部状态条（离线/重试、暂停刷新、令牌失效、刷新中），消息气泡区
   （`user` 靠右、`member` 靠左、`system` 居中），流式状态徽标
@@ -38,33 +66,67 @@ daemon 仍持有 Store、Hub 与执行状态；手机端不运行 daemon，也�
 - 断档补齐：每次刷新除取最近一页外，若新页最早 ID 仍高于本地已知最新 ID（例如后台
   期间新增超过 50 条），会用 `before` 向前逐页补拉到已知边界，再按 ID 去重合并；
   已向前翻页的底部边界状态保持不变。任一分页失败或请求被取消则整批丢弃，下次轮询
-  从头重试，不留下部分缺口，也不改变已知边界。
-- 排序与防串话：消息按 ID 合并；每个话题单独的状态视图模型，旧请求/旧话题的
-  响应通过会话代次与轮询序号丢弃，不会串到当前对话。
+  从头重试，不留下部分缺口，也不改变已知边界。后续最新窗口不会因自身的
+  `has_more=true` 重新打开已确认到底的底部边界。
+- 排序与防串话：消息按 ID 合并；每个话题单独的状态视图模型，旧请求/旧话题/旧扫码
+  回调通过会话代次、轮询序号与扫码代次丢弃，不会串到当前对话或新会话。
 - 发送保护：写入不自动重试；同一时间只允许一个发送请求在途；失败时保留草稿并
   显示错误，再次点击发送即重试同一文本；成功后仅当草稿未被改动才清空。
-- 错误区分：仅 HTTP 401 视为令牌无效，停止轮询并提示重新连接；HTTP 403（例如
-  桥接进程暂时查不到对端 Tailscale 节点）属于可恢复错误，继续按退避轮询、显示
-  连接中断与“重试”，不清空草稿也不清除会话。
+- 错误区分：配对接口 401 统一提示配对码无效/过期/已用并重新扫码；已配对会话内
+  仅 HTTP 401 视为令牌失效并停止轮询，HTTP 403（例如桥接暂时查不到对端 Tailscale
+  节点）属于可恢复错误，继续按退避轮询、显示连接中断与“重试”，不清空草稿。
 - 刷新：前台约 2 秒轮询（`DefaultPollInterval`），失败按 1x/2x/4x… 退避至 16 秒
   （`DefaultMaxBackoff`），恢复成功后重置；后台（`Power.OnSuspend`）停止轮询并
-  显示“已暂停刷新”，回到前台（`Power.OnResume`）立即补拉一次。
+  释放相机、显示“已暂停刷新”，回到前台（`Power.OnResume`）立即补拉一次。
 - 布局：单栏布局，窗口自动避让状态栏、挖孔与软键盘（Android `adjustResize`）；
   所有滚动区绑定持久化 `ScrollState`，切换页面后保留滚动位置；颜色取自
   `style.Palette`，跟随系统深浅色。
 
-## 安全边界
+## 配对契约与安全边界
 
+- 二维码内容为 UTF-8 纯 JSON，最长 512 字节：
+
+  ```json
+  {"type":"codebay.chat.pair","v":1,"endpoint":"100.64.0.1:8787","code":"<43 字符一次性码>"}
+  ```
+
+  手机端严格校验：单对象、恰好四个字段、无重复/未知字段/尾随数据；`type` 精确为
+  `codebay.chat.pair`；`v` 必须为整数 `1`；`endpoint` 只接受 Tailscale IPv4
+  （`100.64.0.0/10`）+ 端口；`code` 为 `crypto/rand` 32 字节的无填充
+  base64url 编码（恰好 43 字符）。任何不符合的二维码都按无效处理，错误不包含原文。
+- 扫码后只向该地址发送一次 `POST /v1/pair`：`Authorization: Bearer <一次性码>`、
+  `Content-Type: application/json`、正文 `{}`；不自动重试、不改用其他地址。
+- 成功响应必须为 HTTP 200、`Cache-Control` 含 `no-store`（大小写不敏感），
+  响应体为仅含 `token` 字段的 JSON 对象，且 `token` 为 64 字符小写十六进制
+  （独立随机 32 字节会话令牌）。其他状态码、缺失 `no-store`、多余/重复字段、
+  非 64 位小写 hex 均拒绝。
+- 配对码/会话令牌/二维码原文均不进入 URL、日志、剪贴板、文件、仓库或错误提示；
+  错误信息会脱敏一次性码与会话令牌，并限制长度。
 - 地址只接受 `ip:port` 形式的 Tailscale IPv4（`100.64.0.0/10`）加端口；拒绝域名、
   路径、查询串、IPv6、端口 0 或越界。
 - 禁用系统代理（`Proxy: nil`），不跟随重定向（3xx 直接作为错误返回）。
-- 每次请求带 `Authorization: Bearer <token>` 头；令牌只接受 32–512 位可打印
-  ASCII 字符，不进入 URL、日志或错误提示（错误信息中对令牌做脱敏）。
+- 聊天请求使用会话令牌作为 `Authorization: Bearer <token>`，令牌只接受 32–512 位
+  可打印 ASCII 字符；配对接口只接受一次性码，二者不能互换使用。
 - 响应体大小、错误文本长度均有限制（见 `internal/mobilechat/dto.go`）。
-- HTTP 仅在已加密的 Tailscale 隧道内传输；实测 APK 声明 `INTERNET`、`ACCESS_NETWORK_STATE`、
-  `POST_NOTIFICATIONS`、`FOREGROUND_SERVICE` 和签名级权限
-  `com.codebay.chat.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`。
-  Android 13 及以上版本将通知权限列为运行时权限。群聊客户端不主动请求通知权限。
+- 相机权限由 MyGo `plugins/camera` 插件声明并合并到 Android Manifest；应用只在扫码页
+  前台持有相机，识别成功、取消、离开扫码页、后台挂起或应用关闭时调用 `Destroy()`
+  释放。扫码回调带代次校验，多帧重复识别只提交一次。
+
+## Android 权限说明（以当前构建实测为准）
+
+对 `codebay-chat-0.1.0.apk` 执行 `aapt2 dump permissions/badging` 实测声明：
+
+| 权限 | 来源/用途 |
+| --- | --- |
+| `INTERNET` | 通过 Tailscale 访问桥接 HTTP 接口 |
+| `ACCESS_NETWORK_STATE` | MyGo 运行时网络状态 |
+| `POST_NOTIFICATIONS` | MyGo 运行时声明 |
+| `CAMERA` | MyGo `plugins/camera` 扫码预览与识别（仅扫码页使用，运行时请求授权） |
+| `FOREGROUND_SERVICE` | MyGo 相机插件/AndroidX Camera 依赖声明 |
+| `com.codebay.chat.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` | AndroidX 自动生成的签名级内部权限（非运行时授权） |
+
+未声明存储、位置、通讯录、麦克风等额外权限；通知/相机拒绝不影响其他权限说明，
+但拒绝相机权限将无法扫码配对。
 
 ## 构建
 
@@ -73,13 +135,17 @@ daemon 仍持有 Store、Hub 与执行状态；手机端不运行 daemon，也�
 - Go 1.27.3+（`GOTOOLCHAIN=auto` 可自动切换工具链）。
 - 已验证的 MyGo `v1.0.0-beta.17`（已写入 `cmd/android/android.mod`，不修改桌面
   端 `go.mod`）。
-- Android SDK（Platform 36、Build-Tools）、Android NDK（含 LLVM 工具链）、JDK 17。
-  可用 `ANDROID_HOME` / `ANDROID_NDK_HOME` 指定位置，默认查找
+- Android SDK（Platform 36、Build-Tools 35.0.0）、Android NDK r28c
+  （`28.2.13676358`，含 LLVM/clang 19.0.1）、JDK 17。
+  可用 `ANDROID_HOME` / `ANDROID_NDK_HOME` / `JAVA_HOME` 指定位置，默认查找
   `$HOME/Library/Android/sdk` 下的 `platforms` 与 `ndk/*`。
 
 ### 构建命令
 
 ```bash
+JAVA_HOME=<JDK 17 目录> \
+ANDROID_HOME=<Android SDK 目录> \
+ANDROID_NDK_HOME=<Android NDK r28c 目录> \
 ./scripts/build-android.sh
 ```
 
@@ -89,41 +155,68 @@ daemon 仍持有 Store、Hub 与执行状态；手机端不运行 daemon，也�
 GOTOOLCHAIN=auto GOFLAGS=-modfile=$PWD/android.mod go tool mygo build -platform android/arm64
 ```
 
-产物位于 `cmd/android/dist/android/codebay-chat-0.1.0.apk`（同目录还会生成 `.aab`）。
-未配置签名 keystore 时 MyGo 使用调试密钥签名。
+产物位于 `cmd/android/dist/android/codebay-chat-0.1.0.apk`（同目录还会生成 `.aab`）；
+`.mygo/` 与 `dist/` 均为本地产物，不提交到仓库。未配置签名 keystore 时 MyGo 使用
+调试密钥签名（当前核验为 APK Signature Scheme v2 调试签名）。
 
-脚本在缺少 SDK 或 NDK 时提示并退出。首次构建时，Gradle 可能下载依赖，并根据已有许可向共享 SDK 补装 Build-Tools 35.0.0。
+脚本缺少 SDK 或 NDK 时会退出。首次构建时，Gradle 可能下载依赖，并根据已有许可向共享 SDK 补装 Build-Tools 35.0.0。
+
+用 MyGo `plugins/camera` 后根模块（beta.14）与 Android 独立模块（beta.17）的
+`permissionflow.Status` 常量存在差异；`cmd/android/scan_camera.go` 通过状态的
+字符串表示做兼容映射，使两个模块都能编译。
 
 ### 测试
 
 ```bash
 GOTOOLCHAIN=auto GOFLAGS=-modfile=$PWD/cmd/android/android.mod \
-  go test ./internal/mobilechat ./cmd/android -run '^Test' -count=1
+  go test ./internal/mobilechat \
+  -run 'TestParsePairQR|TestValidatePairCode|TestPair|TestNewClient|TestGroupsRequest|TestApplyLatest|TestOlderPaging' \
+  -count=3
+
+GOTOOLCHAIN=auto GOFLAGS=-modfile=$PWD/cmd/android/android.mod \
+  go test ./cmd/android \
+  -run 'TestPairing|TestCamera|TestSuspendCancels|TestChatFlow|TestOlderPaging|TestSendFailure|TestSessionUnauthorized|TestOfflineReconnect|TestSuspendResume|TestSwitchTopics|TestNewTopicFlow|TestDisconnect|TestEnglish|TestMention|TestFetchLatest|TestResumeCatchUp|TestForbidden' \
+  -count=3
 ```
 
-- `internal/mobilechat`：端点/令牌校验、HTTP 客户端（`httptest` 假服务覆盖鉴权头、
-  重定向拒绝、错误脱敏、分页参数）、状态合并、轮询退避。
-- `cmd/android`：`ui.Tester` + 假 `chatAPI`，覆盖连接校验、群聊/话题切换、消息阅读、
-  流式状态更新、@选择与发送、向前分页、失败保稿与防重复提交、401、403 可恢复
-  与保稿、离线自动重连与手动重试、前后台暂停/恢复补拉（含超过一页的断档补齐与
-  非连续 ID、失败重试、取消）、跨话题防串话、新建话题、断开清除令牌、
+- `internal/mobilechat`：端点校验、配对二维码严格解析与非法输入拒绝、配对请求
+  鉴权头/正文/不跟随重定向/`Cache-Control: no-store`/会话令牌格式/错误脱敏、
+  HTTP 客户端分页参数、状态合并与底部边界、轮询退避。
+- `cmd/android`：`ui.Tester` + 假 `chatAPI`/假配对驱动/假相机/假权限，覆盖扫码入口
+  无手输控件、相机权限拒绝/受限/授权/启动失败、有效二维码自动配对进入群列表、
+  无效二维码需重扫、配对失败不自动重试且可重扫、多帧重复与旧扫码回调丢弃、
+  非法会话令牌拒绝、错误脱敏、配对后群列表 401 清理会话、相机在取消/返回/后台
+  及时释放、挂起取消在途配对；以及原有群聊回归：群聊/话题切换、消息阅读、流式
+  状态更新、@选择与发送、向前分页、失败保稿与防重复提交、会话内 401 提示重连、
+  403 可恢复与保稿、离线自动重连与手动重试、前后台暂停/恢复补拉（含超过一页的
+  断档补齐与非连续 ID、失败重试、取消）、跨话题防串话、新建话题、断开清除令牌、
   英文语言与深色主题、@高亮范围。
 
 ## 安装与使用
 
-1. 在桌面端启动聊天桥接进程（见桥接端使用说明文档），记下它绑定的 Tailscale
-   地址与一次性生成的访问令牌。
-2. 手机与桌面端加入同一 Tailscale 网络。
+1. 电脑端显式启动 `chatbridge` 配对模式，窗口显示本机一次性二维码（详见桥接端
+   使用说明文档）。无需手动生成或输入令牌。
+2. 手机与电脑端加入同一 Tailscale 网络。
 3. 安装 APK（例如 `adb install cmd/android/dist/android/codebay-chat-0.1.0.apk`），
    打开 CodeBay Chat。
-4. 在连接页输入桥接地址（如 `100.x.x.x:8787`）与访问令牌，点击“连接”。
-5. 选择群聊 → 选择或新建话题 → 阅读消息、点成员按钮插入 `@handle`、输入内容后
-   点击“发送”。断网时顶部显示连接中断，恢复后自动重连，也可点击“重试”。
+4. 点击“扫码配对”，首次使用时允许相机权限，扫描电脑端窗口中的二维码。
+5. 配对成功后自动进入群列表；选择群聊 → 选择或新建话题 → 阅读消息、点成员按钮
+   插入 `@handle`、输入内容后点击“发送”。
+6. 电脑端二维码过期可在窗口刷新后重新扫码；断网时对话页顶部显示连接中断，恢复后
+   自动重连，也可点击“重试”。**不要在电脑端或手机端打印、截图或转发二维码/令牌。**
 
 ## 验证状态与已知限制
 
-- 已通过：`internal/mobilechat` 与 `cmd/android` 的定向单测（假服务 + 假
-  `chatAPI`，不依赖真实网络/设备）。
-- 使用 NDK r28c 和 JDK 17 构建的调试 APK 已通过包名、权限、arm64-v8a、v2 签名和 16 KB 对齐检查。
-- 未在模拟器或真机上运行；未与桌面端真实桥接进程联调；未验证真实 Tailscale
-  网络下的群聊收发、@回复、重连与分页；未进行真机验收。
+- 已通过（本地定向测试，假服务/假设备）：`internal/mobilechat` 与 `cmd/android`
+  上述用例连续三轮全部通过；`gofmt` 无差异；Android 独立模块与根模块
+  `go build` / `go vet` 通过；`make build` 通过。
+- 已构建并核验 APK（本地 NDK r28c + JDK 17 + MyGo beta.17）：
+  - 文件：`cmd/android/dist/android/codebay-chat-0.1.0.apk`（16.4 MB，未提交）
+  - 包名 `com.codebay.chat`，版本 0.1.0（versionCode 1），minSdk 26
+  - ABI：`arm64-v8a`（`libmygoapp.so`、AndroidX 相机 JNI 库）
+  - 权限：见上方“Android 权限说明”
+  - 签名：APK Signature Scheme v2，Android Debug 证书
+- 已通过 USB 覆盖安装扫码调试包并核对安装包摘要。
+- 尚未验证（需真机/模拟器与真实网络）：相机扫码权限流程、真实 Tailscale
+  跨设备连接、真实 `chatbridge` 桥接进程联调、群聊收发/@回复/重连/分页的真机
+  验收、真实二维码失效/刷新/撤销场景、进程退出后重扫。

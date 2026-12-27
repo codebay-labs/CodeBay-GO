@@ -65,6 +65,30 @@ func TestApplyLatestMergesAndUpdatesStatus(t *testing.T) {
 	}
 }
 
+func TestApplyLatestKeepsBottomBoundaryAfterCatchUp(t *testing.T) {
+	c := &Chat{}
+	// Catch-up filled the whole thread (1..4), so there is nothing older.
+	c.ApplyLatestWithCatchUp(
+		MessagesResponse{Messages: msgs(3, 4), HasMore: true},
+		[]MessagesResponse{{Messages: msgs(1, 2), HasMore: false}},
+	)
+	if c.HasMore {
+		t.Fatal("HasMore should be false after catch-up reached thread start")
+	}
+	// A later latest poll returns a newer window whose has_more=true only
+	// refers to messages 1..2 that are already held locally.
+	c.ApplyLatest(MessagesResponse{Messages: msgs(3, 4, 5), HasMore: true})
+	equalIDs(t, c.Messages, []int64{1, 2, 3, 4, 5})
+	if c.HasMore {
+		t.Fatal("later latest poll must not resurrect HasMore for already loaded history")
+	}
+	// A window that does include the oldest local message owns the boundary.
+	c.ApplyLatest(MessagesResponse{Messages: msgs(1, 2, 3, 4, 5), HasMore: true})
+	if !c.HasMore {
+		t.Fatal("window covering the oldest local message should update HasMore")
+	}
+}
+
 func TestOlderPagingAndHasMore(t *testing.T) {
 	c := &Chat{}
 	c.ApplyLatest(MessagesResponse{Messages: msgs(10, 11), HasMore: true})

@@ -92,6 +92,17 @@ func NewClient(endpoint Endpoint, token string, opts ...Option) (*Client, error)
 	if err := ValidateToken(token); err != nil {
 		return nil, err
 	}
+	hc, err := newHTTPClient(token, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{endpoint: endpoint, token: token, http: hc}, nil
+}
+
+// newHTTPClient builds the shared transport policy: no proxy, no redirects,
+// bounded timeouts. bearer is attached by callers per request, not here.
+func newHTTPClient(bearer string, opts []Option) (*http.Client, error) {
+	_ = bearer
 	cfg := clientConfig{timeout: defaultTimeout}
 	for _, opt := range opts {
 		if opt != nil {
@@ -124,7 +135,7 @@ func NewClient(endpoint Endpoint, token string, opts ...Option) (*Client, error)
 			return http.ErrUseLastResponse
 		},
 	}
-	return &Client{endpoint: endpoint, token: token, http: hc}, nil
+	return hc, nil
 }
 
 // Endpoint returns the validated bridge endpoint.
@@ -321,8 +332,12 @@ func (c *Client) responseError(resp *http.Response, method, path string) error {
 // sanitize makes untrusted error text safe for display and guarantees the
 // bearer token never appears in it.
 func (c *Client) sanitize(s string) string {
-	if c.token != "" {
-		s = strings.ReplaceAll(s, c.token, "***")
+	return sanitizeWithSecret(s, c.token)
+}
+
+func sanitizeWithSecret(s, secret string) string {
+	if secret != "" {
+		s = strings.ReplaceAll(s, secret, "***")
 	}
 	s = strings.Map(func(r rune) rune {
 		if r == '\n' || r == '\t' || r == '\r' {

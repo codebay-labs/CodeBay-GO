@@ -19,8 +19,9 @@ func main() {
 			Hidden:  true,
 			Content: ui.View(a.View),
 		})
-		// Polling stops in the background and resumes with a catch-up
-		// fetch when the app returns to the foreground.
+		a.SetWindow(win)
+		// Polling stops in the background, the camera is released, and polling
+		// resumes with a catch-up fetch when the app returns to the foreground.
 		mygo.Power.OnSuspend(func() { a.PostSuspend() })
 		mygo.Power.OnResume(func() { a.PostResume() })
 		mygo.App.OnActivate(func(visible bool) {

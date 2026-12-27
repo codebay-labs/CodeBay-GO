@@ -251,11 +251,270 @@ func (f *fakeAPI) calls() int {
 	return f.sendCalls
 }
 
+var (
+	testPairCode     = strings.Repeat("A", 43)
+	pairSessionToken = strings.Repeat("ab", 32)
+)
+
+func testPairQR(endpoint, code string) string {
+	return fmt.Sprintf(`{"type":"codebay.chat.pair","v":1,"endpoint":%q,"code":%q}`, endpoint, code)
+}
+
+// fakePairDriver stands in for POST /v1/pair. It records how many times the
+// app redeemed a scanned code so tests can assert no automatic retries and no
+// duplicate submissions.
+type fakePairDriver struct {
+	mu           sync.Mutex
+	calls        int
+	lastEndpoint string
+	token        string
+	err          error
+	gate         chan struct{}
+	hook         func(ctx context.Context, invite mobilechat.PairInvite) (string, error)
+}
+
+func (p *fakePairDriver) pair(ctx context.Context, invite mobilechat.PairInvite) (string, error) {
+	p.mu.Lock()
+	p.calls++
+	p.lastEndpoint = invite.Endpoint.String()
+	gate, hook, token, err := p.gate, p.hook, p.token, p.err
+	p.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	if hook != nil {
+		return hook(ctx, invite)
+	}
+	if err != nil {
+		return "", err
+	}
+	if token == "" {
+		return pairSessionToken, nil
+	}
+	return token, nil
+}
+
+func (p *fakePairDriver) callsCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.calls
+}
+
+func (p *fakePairDriver) setErr(err error) {
+	p.mu.Lock()
+	p.err = err
+	p.mu.Unlock()
+}
+
+func (p *fakePairDriver) setGate(gate chan struct{}) {
+	p.mu.Lock()
+	p.gate = gate
+	p.mu.Unlock()
+}
+
+func (p *fakePairDriver) setHook(hook func(ctx context.Context, invite mobilechat.PairInvite) (string, error)) {
+	p.mu.Lock()
+	p.hook = hook
+	p.mu.Unlock()
+}
+
+func (p *fakePairDriver) endpoint() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.lastEndpoint
+}
+
+// fakeCamera serves the scanner session interface without touching real
+// hardware, and tracks open/close calls and late callbacks.
+type fakeCamera struct {
+	mu      sync.Mutex
+	seq     int
+	current int
+	opens   int
+	closes  int
+	active  bool
+	onCode  func(string)
+	fail    error
+}
+
+func (c *fakeCamera) newScanner(onCode func(string)) (*scannerSession, error) {
+	c.mu.Lock()
+	if c.fail != nil {
+		err := c.fail
+		c.mu.Unlock()
+		return nil, err
+	}
+	c.seq++
+	id := c.seq
+	c.current = id
+	c.opens++
+	c.active = true
+	c.onCode = onCode
+	c.mu.Unlock()
+	return &scannerSession{
+		view: &ui.TestWebView{},
+		closeFn: func() {
+			c.mu.Lock()
+			if c.current == id && c.active {
+				c.active = false
+				c.closes++
+			}
+			c.mu.Unlock()
+		},
+	}, nil
+}
+
+func (c *fakeCamera) setFail(err error) {
+	c.mu.Lock()
+	c.fail = err
+	c.mu.Unlock()
+}
+
+func (c *fakeCamera) emit(text string) bool {
+	c.mu.Lock()
+	fn, active := c.onCode, c.active
+	c.mu.Unlock()
+	if fn == nil || !active {
+		return false
+	}
+	fn(text)
+	return true
+}
+
+func (c *fakeCamera) callback() func(string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.onCode
+}
+
+func (c *fakeCamera) stats() (opens, closes int, active bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.opens, c.closes, c.active
+}
+
+// fakePermissions drives the injectable camera permission hooks.
+type fakePermissions struct {
+	mu            sync.Mutex
+	checkStatus   cameraPermission
+	requestStatus cameraPermission
+	checkErr      error
+	requestErr    error
+	checks        int
+	requests      int
+	requestGate   chan struct{}
+}
+
+func newFakePermissions() *fakePermissions {
+	return &fakePermissions{checkStatus: camGranted, requestStatus: camGranted}
+}
+
+func (p *fakePermissions) check() (cameraPermission, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.checks++
+	return p.checkStatus, p.checkErr
+}
+
+func (p *fakePermissions) request(ctx context.Context) (cameraPermission, error) {
+	p.mu.Lock()
+	p.requests++
+	st, err, gate := p.requestStatus, p.requestErr, p.requestGate
+	p.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return camUnknown, ctx.Err()
+		}
+	}
+	return st, err
+}
+
+func (p *fakePermissions) setCheck(st cameraPermission) {
+	p.mu.Lock()
+	p.checkStatus = st
+	p.mu.Unlock()
+}
+
+func (p *fakePermissions) setRequest(st cameraPermission) {
+	p.mu.Lock()
+	p.requestStatus = st
+	p.mu.Unlock()
+}
+
+func (p *fakePermissions) setRequestGate(gate chan struct{}) {
+	p.mu.Lock()
+	p.requestGate = gate
+	p.mu.Unlock()
+}
+
+func (p *fakePermissions) counts() (checks, requests int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.checks, p.requests
+}
+
+type fakeSettings struct {
+	mu    sync.Mutex
+	calls int
+	err   error
+}
+
+func (s *fakeSettings) open() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls++
+	return s.err
+}
+
+func (s *fakeSettings) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls
+}
+
+// testHarness bundles the app with its fake pairing backend, camera and
+// permission hooks.
+type testHarness struct {
+	f        *fakeAPI
+	app      *app
+	pair     *fakePairDriver
+	cam      *fakeCamera
+	perms    *fakePermissions
+	settings *fakeSettings
+}
+
+func newHarness(f *fakeAPI, mutate ...func(*Options)) *testHarness {
+	h := &testHarness{
+		f:        f,
+		pair:     &fakePairDriver{},
+		cam:      &fakeCamera{},
+		perms:    newFakePermissions(),
+		settings: &fakeSettings{},
+	}
+	opts := Options{
+		NewAPI:             func(ep mobilechat.Endpoint, token string) (chatAPI, error) { return f, nil },
+		Pair:               h.pair.pair,
+		NewScanner:         h.cam.newScanner,
+		CheckCamera:        h.perms.check,
+		RequestCamera:      h.perms.request,
+		OpenCameraSettings: h.settings.open,
+		Poll:               mobilechat.PollOptions{Interval: 15 * time.Millisecond, MaxBackoff: 40 * time.Millisecond},
+	}
+	for _, m := range mutate {
+		m(&opts)
+	}
+	h.app = NewApp(opts)
+	return h
+}
+
 func newTestApp(f *fakeAPI) *app {
-	return NewApp(Options{
-		NewAPI: func(ep mobilechat.Endpoint, token string) (chatAPI, error) { return f, nil },
-		Poll:   mobilechat.PollOptions{Interval: 15 * time.Millisecond, MaxBackoff: 40 * time.Millisecond},
-	})
+	return newHarness(f).app
 }
 
 // waitUntil pumps frames until cond holds, so posted UI updates land.
@@ -287,18 +546,39 @@ func pumpFor(tt *ui.Tester, d time.Duration) {
 	tt.Frame()
 }
 
-func connectViaUI(t *testing.T, tt *ui.Tester, endpoint, token string) {
+// scanOnRoot taps the root scan button, waits for the camera and emits qr.
+func (h *testHarness) scanOnRoot(t *testing.T, tt *ui.Tester, qr string) {
 	t.Helper()
-	if err := tt.Focus("桥接地址"); err != nil {
-		t.Fatalf("focus address: %v; texts=%q", err, tt.Texts())
+	if err := tt.Click("扫码配对"); err != nil {
+		t.Fatalf("click scan to pair: %v; texts=%q", err, tt.Texts())
 	}
-	tt.Type(endpoint)
-	if err := tt.Focus("访问令牌"); err != nil {
-		t.Fatalf("focus token: %v; texts=%q", err, tt.Texts())
+	waitUntil(t, tt, "camera scanning", func() bool {
+		_, _, active := h.cam.stats()
+		return active
+	})
+	if !h.cam.emit(qr) {
+		t.Fatal("camera was not active for emit")
 	}
-	tt.Type(token)
-	if err := tt.Click("连接"); err != nil {
-		t.Fatalf("click connect: %v; texts=%q", err, tt.Texts())
+}
+
+func (h *testHarness) connectViaUI(t *testing.T, tt *ui.Tester, endpoint string) {
+	t.Helper()
+	h.scanOnRoot(t, tt, testPairQR(endpoint, testPairCode))
+	waitUntil(t, tt, "connected", func() bool { return h.app.connected.Peek() })
+}
+
+// rescan taps the failed-scan retry button, waits for the camera and emits qr.
+func (h *testHarness) rescan(t *testing.T, tt *ui.Tester, qr string) {
+	t.Helper()
+	if err := tt.Click("重新扫码"); err != nil {
+		t.Fatalf("click scan again: %v; texts=%q", err, tt.Texts())
+	}
+	waitUntil(t, tt, "camera scanning again", func() bool {
+		_, _, active := h.cam.stats()
+		return active
+	})
+	if !h.cam.emit(qr) {
+		t.Fatal("camera was not active for rescan emit")
 	}
 }
 
@@ -330,72 +610,484 @@ func basicFake() *fakeAPI {
 	return f
 }
 
-func TestConnectValidation(t *testing.T) {
-	t.Run("non-tailscale address rejected", func(t *testing.T) {
-		f := newFakeAPI()
-		calls := 0
-		a := NewApp(Options{
-			NewAPI: func(ep mobilechat.Endpoint, token string) (chatAPI, error) {
-				calls++
-				return f, nil
-			},
-			Poll: mobilechat.PollOptions{Interval: 15 * time.Millisecond, MaxBackoff: 40 * time.Millisecond},
-		})
-		tt := ui.NewTester(a.View, 390, 800)
-		defer a.Close()
-		tt.Frame()
-		connectViaUI(t, tt, "192.168.1.20:8787", fakeToken)
-		waitUntil(t, tt, "address error", func() bool {
-			return tt.HasText("地址必须是 Tailscale IPv4 加端口，例如 100.x.x.x:8787")
-		})
-		if calls != 0 {
-			t.Fatalf("NewAPI called %d times for invalid address", calls)
+func TestPairingRootHasNoManualInputs(t *testing.T) {
+	f := basicFake()
+	h := newHarness(f)
+	tt := ui.NewTester(h.app.View, 390, 800)
+	defer h.app.Close()
+	tt.Frame()
+	if !tt.HasText("扫码配对") {
+		t.Fatalf("scan-to-pair button missing; texts=%q", tt.Texts())
+	}
+	for _, manual := range []string{"桥接地址", "访问令牌", "Tailscale 地址", "令牌仅保存于内存"} {
+		if tt.HasText(manual) {
+			t.Fatalf("manual input UI still present (%s); texts=%q", manual, tt.Texts())
 		}
+		if err := tt.Focus(manual); err == nil {
+			t.Fatalf("unexpected focusable manual input %q", manual)
+		}
+	}
+}
+
+func TestPairingInvalidQRRequiresRescan(t *testing.T) {
+	f := basicFake()
+	h := newHarness(f)
+	tt := ui.NewTester(h.app.View, 390, 800)
+	defer h.app.Close()
+	tt.Frame()
+
+	if err := tt.Click("扫码配对"); err != nil {
+		t.Fatalf("click scan to pair: %v; texts=%q", err, tt.Texts())
+	}
+	waitUntil(t, tt, "camera scanning", func() bool {
+		_, _, active := h.cam.stats()
+		return active
+	})
+	// Private-range endpoint is not a Tailscale IPv4 and must be rejected
+	// before any network call.
+	if !h.cam.emit(testPairQR("192.168.1.20:8787", testPairCode)) {
+		t.Fatal("camera was not active")
+	}
+	waitUntil(t, tt, "invalid qr message", func() bool {
+		return tt.HasText("二维码无效，请在电脑端刷新二维码后重新扫码。")
+	})
+	if n := h.pair.callsCount(); n != 0 {
+		t.Fatalf("Pair called %d times for an invalid QR", n)
+	}
+	if _, _, active := h.cam.stats(); active {
+		t.Fatal("camera must be released after a QR frame is handled")
+	}
+	if h.app.connected.Peek() {
+		t.Fatal("must not connect after an invalid QR")
+	}
+
+	// A fresh scan succeeds.
+	h.rescan(t, tt, testPairQR(fakeEndpoint, testPairCode))
+	waitUntil(t, tt, "groups page", func() bool { return tt.HasText("研发群") })
+	if n := h.pair.callsCount(); n != 1 {
+		t.Fatalf("Pair calls = %d, want 1", n)
+	}
+	if got := h.pair.endpoint(); got != fakeEndpoint {
+		t.Fatalf("paired endpoint = %q, want %q", got, fakeEndpoint)
+	}
+}
+
+func TestPairingRejectedCodeNoAutoRetryAndRescan(t *testing.T) {
+	f := basicFake()
+	h := newHarness(f)
+	h.pair.setErr(&mobilechat.APIError{StatusCode: 401, Message: "pairing code rejected"})
+	tt := ui.NewTester(h.app.View, 390, 800)
+	defer h.app.Close()
+	tt.Frame()
+
+	h.scanOnRoot(t, tt, testPairQR(fakeEndpoint, testPairCode))
+	waitUntil(t, tt, "rejected code message", func() bool {
+		return tt.HasText("配对码无效、已过期或已被使用，请在电脑端刷新二维码后重新扫码。")
+	})
+	pumpFor(tt, 120*time.Millisecond)
+	if n := h.pair.callsCount(); n != 1 {
+		t.Fatalf("Pair calls = %d, want 1 (no automatic retry)", n)
+	}
+	if h.app.connected.Peek() {
+		t.Fatal("must not connect on rejected code")
+	}
+	if _, _, active := h.cam.stats(); active {
+		t.Fatal("camera must stay released after pairing rejection")
+	}
+
+	// The desktop refreshes the QR code; rescanning with a fresh code works.
+	h.pair.setErr(nil)
+	h.rescan(t, tt, testPairQR(fakeEndpoint, testPairCode))
+	waitUntil(t, tt, "groups page", func() bool { return tt.HasText("研发群") })
+	if n := h.pair.callsCount(); n != 2 {
+		t.Fatalf("Pair calls = %d, want 2 after rescan", n)
+	}
+}
+
+func TestPairingSingleSubmissionAndStaleCallbacks(t *testing.T) {
+	f := basicFake()
+	h := newHarness(f)
+	gate := make(chan struct{})
+	h.pair.setGate(gate)
+	tt := ui.NewTester(h.app.View, 390, 800)
+	defer h.app.Close()
+	tt.Frame()
+
+	h.scanOnRoot(t, tt, testPairQR(fakeEndpoint, testPairCode))
+	waitUntil(t, tt, "pairing in flight", func() bool {
+		return h.pair.callsCount() == 1 && tt.HasText("正在配对…")
+	})
+	oldCB := h.cam.callback()
+	if oldCB == nil {
+		t.Fatal("camera callback missing")
+	}
+	// A second frame while the first redemption is in flight must be dropped.
+	if h.cam.emit(testPairQR(fakeEndpoint, testPairCode)) {
+		t.Fatal("camera should have been released once the first frame was accepted")
+	}
+	oldCB(testPairQR(fakeEndpoint, testPairCode))
+	oldCB(testPairQR(fakeEndpoint, testPairCode))
+	pumpFor(tt, 50*time.Millisecond)
+	if n := h.pair.callsCount(); n != 1 {
+		t.Fatalf("Pair calls = %d while one was in flight, want 1", n)
+	}
+	close(gate)
+	waitUntil(t, tt, "groups page", func() bool { return tt.HasText("研发群") })
+
+	// Late callback from the old camera must not cross into the new session.
+	oldCB(testPairQR(fakeEndpoint, testPairCode))
+	pumpFor(tt, 60*time.Millisecond)
+	if n := h.pair.callsCount(); n != 1 {
+		t.Fatalf("stale callback triggered another Pair: calls=%d", n)
+	}
+	if !h.app.connected.Peek() || !tt.HasText("研发群") {
+		t.Fatal("stale callback disturbed the established session")
+	}
+
+	// A brand-new scan after disconnecting uses a fresh generation; the old
+	// callback still must not pair or replace the new session.
+	if err := tt.Click("断开连接"); err != nil {
+		t.Fatalf("disconnect: %v; texts=%q", err, tt.Texts())
+	}
+	waitUntil(t, tt, "root page", func() bool { return tt.HasText("扫码配对") })
+	h.scanOnRoot(t, tt, testPairQR(fakeEndpoint, testPairCode))
+	waitUntil(t, tt, "reconnected", func() bool { return h.app.connected.Peek() })
+	if n := h.pair.callsCount(); n != 2 {
+		t.Fatalf("Pair calls after reconnect = %d, want 2", n)
+	}
+	oldCB(testPairQR(fakeEndpoint, testPairCode))
+	pumpFor(tt, 60*time.Millisecond)
+	if n := h.pair.callsCount(); n != 2 {
+		t.Fatalf("stale pre-disconnect callback triggered Pair: calls=%d", n)
+	}
+}
+
+func TestPairingInvalidSessionTokenRejected(t *testing.T) {
+	f := basicFake()
+	h := newHarness(f)
+	h.pair.mu.Lock()
+	h.pair.token = "not-a-valid-session-token"
+	h.pair.mu.Unlock()
+	tt := ui.NewTester(h.app.View, 390, 800)
+	defer h.app.Close()
+	tt.Frame()
+
+	h.scanOnRoot(t, tt, testPairQR(fakeEndpoint, testPairCode))
+	waitUntil(t, tt, "invalid response message", func() bool {
+		return tt.HasText("配对响应无效，请在电脑端刷新二维码后重新扫码。")
+	})
+	if h.app.connected.Peek() || h.app.api != nil || h.app.token != "" {
+		t.Fatal("invalid session token must not establish a session")
+	}
+	if n := h.pair.callsCount(); n != 1 {
+		t.Fatalf("Pair calls = %d, want 1", n)
+	}
+	// The bad token value must never appear in UI text.
+	for _, text := range tt.Texts() {
+		if strings.Contains(text, "not-a-valid-session-token") {
+			t.Fatalf("invalid token value leaked into UI: %q", text)
+		}
+	}
+
+	h.pair.mu.Lock()
+	h.pair.token = pairSessionToken
+	h.pair.mu.Unlock()
+	h.rescan(t, tt, testPairQR(fakeEndpoint, testPairCode))
+	waitUntil(t, tt, "groups after valid rescan", func() bool { return tt.HasText("研发群") })
+	if h.app.token != pairSessionToken {
+		t.Fatal("valid session token was not installed after rescan")
+	}
+}
+
+func TestPairingErrorsSanitized(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"expired or used", &mobilechat.APIError{StatusCode: 401, Message: "pairing code rejected"}, "配对码无效、已过期或已被使用，请在电脑端刷新二维码后重新扫码。"},
+		{"tailscale offline", &mobilechat.APIError{StatusCode: 403, Message: "peer offline"}, "当前 Tailscale 连接不可用，请确认两端 Tailscale 在线后重新扫码。"},
+		{"timeout", context.DeadlineExceeded, "请求超时，请检查 Tailscale 连接后重新扫码。"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeAPI()
+			h := newHarness(f)
+			h.pair.setErr(tc.err)
+			tt := ui.NewTester(h.app.View, 390, 800)
+			defer h.app.Close()
+			tt.Frame()
+			h.scanOnRoot(t, tt, testPairQR(fakeEndpoint, testPairCode))
+			waitUntil(t, tt, tc.name+" message", func() bool { return tt.HasText(tc.want) })
+			if n := h.pair.callsCount(); n != 1 {
+				t.Fatalf("Pair calls = %d, want 1", n)
+			}
+		})
+	}
+
+	t.Run("upstream error cannot echo code or qr", func(t *testing.T) {
+		f := newFakeAPI()
+		h := newHarness(f)
+		qr := testPairQR(fakeEndpoint, testPairCode)
+		h.pair.setErr(&mobilechat.APIError{StatusCode: 500, Message: "rejected " + testPairCode + " " + qr})
+		tt := ui.NewTester(h.app.View, 390, 800)
+		defer h.app.Close()
+		tt.Frame()
+		h.scanOnRoot(t, tt, qr)
+		waitUntil(t, tt, "sanitized error", func() bool {
+			return tt.HasText("rejected *** ***")
+		})
+		for _, text := range tt.Texts() {
+			if strings.Contains(text, testPairCode) || strings.Contains(text, `"codebay.chat.pair"`) {
+				t.Fatalf("secret leaked into UI text: %q", text)
+			}
+		}
+	})
+}
+
+func TestPairingGroupsUnauthorizedDropsSession(t *testing.T) {
+	f := newFakeAPI()
+	f.groupsErr = &mobilechat.APIError{StatusCode: 401, Message: "unauthorized"}
+	h := newHarness(f)
+	tt := ui.NewTester(h.app.View, 390, 800)
+	defer h.app.Close()
+	tt.Frame()
+
+	h.scanOnRoot(t, tt, testPairQR(fakeEndpoint, testPairCode))
+	waitUntil(t, tt, "paired session rejected", func() bool {
+		return tt.HasText("配对后的会话已失效，请重新扫码。")
+	})
+	if tt.HasText("断开连接") {
+		t.Fatal("should stay on the scan page after a rejected session")
+	}
+	if h.app.connected.Peek() || h.app.api != nil || h.app.token != "" {
+		t.Fatal("rejected session must be cleared")
+	}
+	if n := h.pair.callsCount(); n != 1 {
+		t.Fatalf("Pair calls = %d, want 1 (no automatic retry)", n)
+	}
+	if _, _, active := h.cam.stats(); active {
+		t.Fatal("camera must be released after the session is dropped")
+	}
+}
+
+func TestCameraPermissionDeniedAndSettings(t *testing.T) {
+	f := basicFake()
+	h := newHarness(f)
+	h.perms.setCheck(camNotDetermined)
+	h.perms.setRequest(camDenied)
+	tt := ui.NewTester(h.app.View, 390, 800)
+	defer h.app.Close()
+	tt.Frame()
+
+	if err := tt.Click("扫码配对"); err != nil {
+		t.Fatalf("click scan: %v; texts=%q", err, tt.Texts())
+	}
+	waitUntil(t, tt, "permission denied message", func() bool {
+		return tt.HasText("需要相机权限才能扫码。请在系统设置中允许相机权限后重试。")
+	})
+	if opens, _, _ := h.cam.stats(); opens != 0 {
+		t.Fatalf("camera opened %d times without permission", opens)
+	}
+	if checks, requests := h.perms.counts(); checks != 1 || requests != 1 {
+		t.Fatalf("permission calls check=%d request=%d, want 1/1", checks, requests)
+	}
+	if n := h.pair.callsCount(); n != 0 {
+		t.Fatalf("Pair called %d times without camera", n)
+	}
+
+	if err := tt.Click("打开系统设置"); err != nil {
+		t.Fatalf("open settings: %v; texts=%q", err, tt.Texts())
+	}
+	waitUntil(t, tt, "settings opened", func() bool { return h.settings.count() == 1 })
+
+	// Returning from settings with permission granted succeeds on retry.
+	h.perms.setRequest(camGranted)
+	if err := tt.Click("重试"); err != nil {
+		t.Fatalf("retry permission: %v; texts=%q", err, tt.Texts())
+	}
+	waitUntil(t, tt, "camera scanning after grant", func() bool {
+		_, _, active := h.cam.stats()
+		return active
+	})
+	if !h.cam.emit(testPairQR(fakeEndpoint, testPairCode)) {
+		t.Fatal("camera not active after permission grant")
+	}
+	waitUntil(t, tt, "groups page", func() bool { return tt.HasText("研发群") })
+}
+
+func TestCameraPermissionGrantedSkipsPrompt(t *testing.T) {
+	f := basicFake()
+	h := newHarness(f)
+	tt := ui.NewTester(h.app.View, 390, 800)
+	defer h.app.Close()
+	tt.Frame()
+	if err := tt.Click("扫码配对"); err != nil {
+		t.Fatalf("click scan: %v", err)
+	}
+	waitUntil(t, tt, "camera scanning", func() bool {
+		_, _, active := h.cam.stats()
+		return active
+	})
+	if checks, requests := h.perms.counts(); checks != 1 || requests != 0 {
+		t.Fatalf("permission calls check=%d request=%d, want 1/0", checks, requests)
+	}
+}
+
+func TestCameraRestrictedShowsRetry(t *testing.T) {
+	f := basicFake()
+	h := newHarness(f)
+	h.perms.setCheck(camRestricted)
+	tt := ui.NewTester(h.app.View, 390, 800)
+	defer h.app.Close()
+	tt.Frame()
+	if err := tt.Click("扫码配对"); err != nil {
+		t.Fatalf("click scan: %v", err)
+	}
+	waitUntil(t, tt, "restricted message", func() bool {
+		return tt.HasText("系统限制了相机权限，无法扫码配对。")
+	})
+	if opens, _, _ := h.cam.stats(); opens != 0 {
+		t.Fatalf("camera opened %d times when restricted", opens)
+	}
+	h.perms.setCheck(camGranted)
+	if err := tt.Click("重试"); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	waitUntil(t, tt, "camera scanning", func() bool {
+		_, _, active := h.cam.stats()
+		return active
+	})
+}
+
+func TestCameraStartFailureCanRetry(t *testing.T) {
+	f := basicFake()
+	h := newHarness(f)
+	h.cam.setFail(errors.New("camera hardware busy"))
+	tt := ui.NewTester(h.app.View, 390, 800)
+	defer h.app.Close()
+	tt.Frame()
+	if err := tt.Click("扫码配对"); err != nil {
+		t.Fatalf("click scan: %v", err)
+	}
+	waitUntil(t, tt, "camera start error", func() bool {
+		return tt.HasText("无法启动相机，请检查相机权限后重试。")
+	})
+	if opens, _, active := h.cam.stats(); opens != 0 || active {
+		t.Fatalf("unexpected camera state opens=%d active=%v", opens, active)
+	}
+	h.cam.setFail(nil)
+	if err := tt.Click("重试"); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	waitUntil(t, tt, "camera scanning", func() bool {
+		_, _, active := h.cam.stats()
+		return active
+	})
+}
+
+func TestCameraReleasedOnSuspendAndBack(t *testing.T) {
+	f := basicFake()
+	h := newHarness(f)
+	a := h.app
+	tt := ui.NewTester(a.View, 390, 800)
+	defer a.Close()
+	tt.Frame()
+
+	if err := tt.Click("扫码配对"); err != nil {
+		t.Fatalf("click scan: %v", err)
+	}
+	waitUntil(t, tt, "camera active", func() bool {
+		_, _, active := h.cam.stats()
+		return active
+	})
+	opens, closes, active := h.cam.stats()
+	if opens != 1 || closes != 0 || !active {
+		t.Fatalf("camera stats before suspend opens=%d closes=%d active=%v", opens, closes, active)
+	}
+
+	// Backgrounding must release the camera promptly and require a new scan.
+	a.PostSuspend()
+	waitUntil(t, tt, "camera released on suspend", func() bool {
+		_, closes, active := h.cam.stats()
+		return !active && closes == 1
+	})
+	if a.scanState.Peek() != scanIdle {
+		t.Fatalf("scanState after suspend = %q, want idle", a.scanState.Peek())
+	}
+	a.PostResume()
+	pumpFor(tt, 60*time.Millisecond)
+	if _, _, active := h.cam.stats(); active {
+		t.Fatal("camera must not reopen automatically on resume")
+	}
+	if err := tt.Click("开始扫码"); err != nil {
+		t.Fatalf("start scanning after resume: %v; texts=%q", err, tt.Texts())
+	}
+	waitUntil(t, tt, "camera active again", func() bool {
+		opens, _, active := h.cam.stats()
+		return active && opens == 2
 	})
 
-	t.Run("weak token rejected", func(t *testing.T) {
-		f := newFakeAPI()
-		calls := 0
-		a := NewApp(Options{
-			NewAPI: func(ep mobilechat.Endpoint, token string) (chatAPI, error) {
-				calls++
-				return f, nil
-			},
-			Poll: mobilechat.PollOptions{Interval: 15 * time.Millisecond, MaxBackoff: 40 * time.Millisecond},
-		})
-		tt := ui.NewTester(a.View, 390, 800)
-		defer a.Close()
-		tt.Frame()
-		connectViaUI(t, tt, fakeEndpoint, "short-token")
-		waitUntil(t, tt, "token error", func() bool {
-			return tt.HasText("令牌格式无效（需要 32–512 位可打印字符）")
-		})
-		if calls != 0 {
-			t.Fatalf("NewAPI called %d times for weak token", calls)
-		}
+	// Leaving the scan page through the system back button releases it too.
+	if err := tt.Click("‹ 返回"); err != nil {
+		t.Fatalf("back from scan: %v; texts=%q", err, tt.Texts())
+	}
+	waitUntil(t, tt, "root page after back", func() bool {
+		_, closes, active := h.cam.stats()
+		return !active && closes == 2 && tt.HasText("扫码配对")
 	})
+	if n := h.pair.callsCount(); n != 0 {
+		t.Fatalf("Pair called %d times during cancelled scans", n)
+	}
+}
+
+func TestSuspendCancelsInFlightPairing(t *testing.T) {
+	f := basicFake()
+	h := newHarness(f)
+	gate := make(chan struct{})
+	h.pair.setGate(gate)
+	tt := ui.NewTester(h.app.View, 390, 800)
+	defer h.app.Close()
+	tt.Frame()
+
+	h.scanOnRoot(t, tt, testPairQR(fakeEndpoint, testPairCode))
+	waitUntil(t, tt, "pairing in flight", func() bool {
+		return h.pair.callsCount() == 1 && tt.HasText("正在配对…")
+	})
+	h.app.PostSuspend()
+	waitUntil(t, tt, "scan cancelled by suspend", func() bool {
+		return h.app.scanState.Peek() == scanIdle
+	})
+	close(gate)
+	pumpFor(tt, 80*time.Millisecond)
+	if h.app.connected.Peek() {
+		t.Fatal("cancelled pairing must not establish a session after resume")
+	}
+	if !tt.HasText("开始扫码") {
+		t.Fatalf("scan page should offer a fresh scan; texts=%q", tt.Texts())
+	}
 }
 
 func TestChatFlowAndStreaming(t *testing.T) {
 	f := basicFake()
 	var gotEP string
 	var gotToken string
-	a := NewApp(Options{
-		NewAPI: func(ep mobilechat.Endpoint, token string) (chatAPI, error) {
+	h := newHarness(f, func(o *Options) {
+		o.NewAPI = func(ep mobilechat.Endpoint, token string) (chatAPI, error) {
 			gotEP = ep.String()
 			gotToken = token
 			return f, nil
-		},
-		Poll: mobilechat.PollOptions{Interval: 15 * time.Millisecond, MaxBackoff: 40 * time.Millisecond},
+		}
 	})
+	a := h.app
 	tt := ui.NewTester(a.View, 390, 800)
 	defer a.Close()
 	tt.Frame()
 
-	connectViaUI(t, tt, fakeEndpoint, fakeToken)
+	h.connectViaUI(t, tt, fakeEndpoint)
 	waitUntil(t, tt, "groups page", func() bool { return tt.HasText("研发群") })
-	if gotEP != fakeEndpoint || gotToken != fakeToken {
-		t.Fatalf("NewAPI got endpoint=%q token match=%v", gotEP, gotToken == fakeToken)
+	if gotEP != fakeEndpoint || gotToken != pairSessionToken {
+		t.Fatalf("NewAPI got endpoint=%q token match=%v", gotEP, gotToken == pairSessionToken)
 	}
 	if !tt.HasText("2 位成员 · Dev, Ops") {
 		t.Fatalf("group subtitle missing; texts=%q", tt.Texts())
@@ -462,11 +1154,12 @@ func TestOlderPaging(t *testing.T) {
 			Status: mobilechat.StatusDone,
 		})
 	}
-	a := newTestApp(f)
+	h := newHarness(f)
+	a := h.app
 	tt := ui.NewTester(a.View, 390, 800)
 	defer a.Close()
 	tt.Frame()
-	connectViaUI(t, tt, fakeEndpoint, fakeToken)
+	h.connectViaUI(t, tt, fakeEndpoint)
 	waitUntil(t, tt, "groups page", func() bool { return tt.HasText("研发群") })
 	openChat(t, tt, "研发群", "发布计划")
 
@@ -497,11 +1190,12 @@ func TestSendFailureKeepsDraftAndBlocksDuplicates(t *testing.T) {
 	gate := make(chan struct{})
 	f.sendGate = gate
 	f.sendErr = &mobilechat.APIError{StatusCode: 503, Message: "bridge unavailable"}
-	a := newTestApp(f)
+	h := newHarness(f)
+	a := h.app
 	tt := ui.NewTester(a.View, 390, 800)
 	defer a.Close()
 	tt.Frame()
-	connectViaUI(t, tt, fakeEndpoint, fakeToken)
+	h.connectViaUI(t, tt, fakeEndpoint)
 	waitUntil(t, tt, "groups page", func() bool { return tt.HasText("研发群") })
 	openChat(t, tt, "研发群", "发布计划")
 	vm := a.chats[mobilechat.ChatKey{GroupID: "g1", TopicID: "t1"}]
@@ -545,29 +1239,41 @@ func TestSendFailureKeepsDraftAndBlocksDuplicates(t *testing.T) {
 	waitUntil(t, tt, "send error cleared", func() bool { return !tt.HasText("bridge unavailable") })
 }
 
-func TestConnectUnauthorized(t *testing.T) {
-	f := newFakeAPI()
-	f.groupsErr = &mobilechat.APIError{StatusCode: 401, Message: "unauthorized"}
-	a := newTestApp(f)
+func TestSessionUnauthorizedPromptsRescan(t *testing.T) {
+	f := basicFake()
+	h := newHarness(f)
+	a := h.app
 	tt := ui.NewTester(a.View, 390, 800)
 	defer a.Close()
 	tt.Frame()
-	connectViaUI(t, tt, fakeEndpoint, fakeToken)
-	waitUntil(t, tt, "unauthorized message", func() bool {
+	h.connectViaUI(t, tt, fakeEndpoint)
+	waitUntil(t, tt, "groups page", func() bool { return tt.HasText("研发群") })
+	openChat(t, tt, "研发群", "发布计划")
+	waitUntil(t, tt, "messages", func() bool { return tt.HasText("大家好") })
+
+	f.setMsgErr("g1", "t1", &mobilechat.APIError{StatusCode: 401, Message: "unauthorized"})
+	waitUntil(t, tt, "unauthorized banner", func() bool {
 		return tt.HasText("令牌无效或已过期，请重新连接")
 	})
-	if tt.HasText("断开连接") {
-		t.Fatalf("should stay on the connect page after 401")
+	if err := tt.Click("重新连接"); err != nil {
+		t.Fatalf("click reconnect: %v; texts=%q", err, tt.Texts())
+	}
+	waitUntil(t, tt, "root scan page after 401", func() bool {
+		return tt.HasText("扫码配对") && a.token == "" && !a.connected.Peek()
+	})
+	if a.api != nil {
+		t.Fatal("api still set after reconnect reset")
 	}
 }
 
 func TestOfflineReconnectAndRetry(t *testing.T) {
 	f := basicFake()
-	a := newTestApp(f)
+	h := newHarness(f)
+	a := h.app
 	tt := ui.NewTester(a.View, 390, 800)
 	defer a.Close()
 	tt.Frame()
-	connectViaUI(t, tt, fakeEndpoint, fakeToken)
+	h.connectViaUI(t, tt, fakeEndpoint)
 	waitUntil(t, tt, "groups page", func() bool { return tt.HasText("研发群") })
 	openChat(t, tt, "研发群", "发布计划")
 	waitUntil(t, tt, "messages", func() bool { return tt.HasText("大家好") })
@@ -598,11 +1304,12 @@ func TestOfflineReconnectAndRetry(t *testing.T) {
 
 func TestSuspendResumeCatchUp(t *testing.T) {
 	f := basicFake()
-	a := newTestApp(f)
+	h := newHarness(f)
+	a := h.app
 	tt := ui.NewTester(a.View, 390, 800)
 	defer a.Close()
 	tt.Frame()
-	connectViaUI(t, tt, fakeEndpoint, fakeToken)
+	h.connectViaUI(t, tt, fakeEndpoint)
 	waitUntil(t, tt, "groups page", func() bool { return tt.HasText("研发群") })
 	openChat(t, tt, "研发群", "发布计划")
 	waitUntil(t, tt, "messages", func() bool { return tt.HasText("大家好") })
@@ -632,11 +1339,12 @@ func TestSwitchTopicsNoCrossTalk(t *testing.T) {
 	f.topics["g1"] = []mobilechat.Topic{{ID: "t1", Title: "话题一"}, {ID: "t2", Title: "话题二"}}
 	f.addMessage("g1", "t1", mobilechat.Message{ID: 1, Sender: "Dev", Kind: mobilechat.KindMember, Text: "话题一的内容", Status: mobilechat.StatusDone})
 	f.addMessage("g1", "t2", mobilechat.Message{ID: 1, Sender: "Ops", Kind: mobilechat.KindMember, Text: "话题二的内容", Status: mobilechat.StatusDone})
-	a := newTestApp(f)
+	h := newHarness(f)
+	a := h.app
 	tt := ui.NewTester(a.View, 390, 800)
 	defer a.Close()
 	tt.Frame()
-	connectViaUI(t, tt, fakeEndpoint, fakeToken)
+	h.connectViaUI(t, tt, fakeEndpoint)
 	waitUntil(t, tt, "groups page", func() bool { return tt.HasText("研发群") })
 	if err := tt.Click("研发群"); err != nil {
 		t.Fatalf("click group: %v", err)
@@ -687,11 +1395,12 @@ func TestSwitchTopicsNoCrossTalk(t *testing.T) {
 
 func TestNewTopicFlow(t *testing.T) {
 	f := basicFake()
-	a := newTestApp(f)
+	h := newHarness(f)
+	a := h.app
 	tt := ui.NewTester(a.View, 390, 800)
 	defer a.Close()
 	tt.Frame()
-	connectViaUI(t, tt, fakeEndpoint, fakeToken)
+	h.connectViaUI(t, tt, fakeEndpoint)
 	waitUntil(t, tt, "groups page", func() bool { return tt.HasText("研发群") })
 	if err := tt.Click("研发群"); err != nil {
 		t.Fatalf("click group: %v", err)
@@ -718,44 +1427,55 @@ func TestNewTopicFlow(t *testing.T) {
 
 func TestDisconnectClearsToken(t *testing.T) {
 	f := basicFake()
-	a := newTestApp(f)
+	h := newHarness(f)
+	a := h.app
 	tt := ui.NewTester(a.View, 390, 800)
 	defer a.Close()
 	tt.Frame()
-	connectViaUI(t, tt, fakeEndpoint, fakeToken)
+	h.connectViaUI(t, tt, fakeEndpoint)
 	waitUntil(t, tt, "groups page", func() bool { return tt.HasText("研发群") })
 	if err := tt.Click("断开连接"); err != nil {
 		t.Fatalf("click disconnect: %v; texts=%q", err, tt.Texts())
 	}
-	waitUntil(t, tt, "back on connect page", func() bool { return !tt.HasText("研发群") && tt.HasText("连接") })
-	if tok := a.token.Peek(); tok != "" {
+	waitUntil(t, tt, "back on scan-to-pair page", func() bool {
+		return !tt.HasText("研发群") && tt.HasText("扫码配对")
+	})
+	if tok := a.token; tok != "" {
 		t.Fatalf("token still in memory after disconnect (len=%d)", len(tok))
 	}
 	if a.api != nil || a.connected.Peek() {
 		t.Fatalf("session not cleared after disconnect")
 	}
+	if _, _, active := h.cam.stats(); active {
+		t.Fatal("camera active after disconnect")
+	}
 }
 
 func TestEnglishLocaleAndDarkTheme(t *testing.T) {
 	f := basicFake()
-	a := newTestApp(f)
+	h := newHarness(f)
+	a := h.app
 	tt := ui.NewTesterWith(a.View, 390, 800, ui.TesterOptions{Dark: true})
 	defer a.Close()
 	tt.SetLocale("en-US")
 	tt.Frame()
-	if !tt.HasText("Connect") || !tt.HasText("Bridge address") {
-		t.Fatalf("english labels missing; texts=%q", tt.Texts())
+	if !tt.HasText("Scan to pair") {
+		t.Fatalf("english scan button missing; texts=%q", tt.Texts())
 	}
-	if err := tt.Focus("Bridge address"); err != nil {
-		t.Fatalf("focus bridge address: %v", err)
+	for _, manual := range []string{"Bridge address", "Access token", "Tailscale address"} {
+		if tt.HasText(manual) {
+			t.Fatalf("manual input label %q present in A2 UI; texts=%q", manual, tt.Texts())
+		}
 	}
-	tt.Type(fakeEndpoint)
-	if err := tt.Focus("Access token"); err != nil {
-		t.Fatalf("focus access token: %v", err)
+	if err := tt.Click("Scan to pair"); err != nil {
+		t.Fatalf("click scan to pair: %v; texts=%q", err, tt.Texts())
 	}
-	tt.Type(fakeToken)
-	if err := tt.Click("Connect"); err != nil {
-		t.Fatalf("click connect: %v", err)
+	waitUntil(t, tt, "english camera scanning", func() bool {
+		_, _, active := h.cam.stats()
+		return active
+	})
+	if !h.cam.emit(testPairQR(fakeEndpoint, testPairCode)) {
+		t.Fatal("camera not active (english locale)")
 	}
 	waitUntil(t, tt, "english groups page", func() bool { return tt.HasText("Groups") && tt.HasText("Disconnect") })
 	if err := tt.Click("研发群"); err != nil {
@@ -912,11 +1632,12 @@ func TestResumeCatchUpFillsPageGap(t *testing.T) {
 			Status: mobilechat.StatusDone,
 		})
 	}
-	a := newTestApp(f)
+	h := newHarness(f)
+	a := h.app
 	tt := ui.NewTester(a.View, 390, 800)
 	defer a.Close()
 	tt.Frame()
-	connectViaUI(t, tt, fakeEndpoint, fakeToken)
+	h.connectViaUI(t, tt, fakeEndpoint)
 	waitUntil(t, tt, "groups page", func() bool { return tt.HasText("研发群") })
 	openChat(t, tt, "研发群", "发布计划")
 	vm := a.chats[mobilechat.ChatKey{GroupID: "g1", TopicID: "t1"}]
@@ -975,11 +1696,12 @@ func TestResumeCatchUpFillsPageGap(t *testing.T) {
 
 func TestForbiddenRecoversAndKeepsDraft(t *testing.T) {
 	f := basicFake()
-	a := newTestApp(f)
+	h := newHarness(f)
+	a := h.app
 	tt := ui.NewTester(a.View, 390, 800)
 	defer a.Close()
 	tt.Frame()
-	connectViaUI(t, tt, fakeEndpoint, fakeToken)
+	h.connectViaUI(t, tt, fakeEndpoint)
 	waitUntil(t, tt, "groups page", func() bool { return tt.HasText("研发群") })
 	openChat(t, tt, "研发群", "发布计划")
 	vm := a.chats[mobilechat.ChatKey{GroupID: "g1", TopicID: "t1"}]

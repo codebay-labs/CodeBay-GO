@@ -52,10 +52,33 @@ func (c *Chat) MessagesCopy() []Message {
 // present in the window replace earlier versions by ID, so streaming status
 // and text updates are reflected.
 func (c *Chat) ApplyLatest(resp MessagesResponse) {
+	var oldEarliest int64
+	if len(c.Messages) > 0 {
+		oldEarliest = c.Messages[0].ID
+	}
 	c.merge(resp.Messages)
 	c.Loaded = true
-	if !c.pagedBack {
+	if c.pagedBack {
+		return
+	}
+	if oldEarliest == 0 {
 		c.HasMore = resp.HasMore
+		return
+	}
+	// The latest window's has_more describes what lies before the window's
+	// earliest message. When that window starts after messages already held
+	// locally (for example after a catch-up filled the whole thread), a
+	// has_more=true only refers to those local messages and must not resurrect
+	// the older-paging boundary. has_more=false still proves there is nothing
+	// older than the oldest known message.
+	if len(resp.Messages) == 0 {
+		return
+	}
+	windowEarliest := minMessageID(resp.Messages)
+	if windowEarliest > 0 && windowEarliest <= oldEarliest {
+		c.HasMore = resp.HasMore
+	} else if !resp.HasMore {
+		c.HasMore = false
 	}
 }
 

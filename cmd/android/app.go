@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/mobilechat"
@@ -30,9 +31,35 @@ type chatAPI interface {
 type Options struct {
 	// NewAPI builds the bridge client from a validated endpoint and token.
 	NewAPI func(ep mobilechat.Endpoint, token string) (chatAPI, error)
+	// Pair redeems a scanned pairing invite for a session token. It is called
+	// at most once per scan and never retried automatically.
+	Pair func(ctx context.Context, invite mobilechat.PairInvite) (string, error)
+	// NewScanner opens the camera preview and delivers raw QR payloads. The
+	// callback may be invoked from any goroutine.
+	NewScanner func(onCode func(text string)) (*scannerSession, error)
+	// Camera permission hooks, injectable for tests.
+	CheckCamera        func() (cameraPermission, error)
+	RequestCamera      func(ctx context.Context) (cameraPermission, error)
+	OpenCameraSettings func() error
 	// Poll tunes the foreground refresh loop (tests use short intervals).
 	Poll mobilechat.PollOptions
 }
+
+// Scan page states. Only one is active at a time.
+const (
+	scanIdle        = "idle"
+	scanRequesting  = "requesting"
+	scanActive      = "active"
+	scanPairing     = "pairing"
+	scanDenied      = "denied"
+	scanRestricted  = "restricted"
+	scanUnavailable = "unavailable"
+	scanFailed      = "failed"
+)
+
+// errInvalidPairResponse marks a pairing response that failed the app's own
+// session token format check; the raw value is never shown.
+var errInvalidPairResponse = errors.New("mobilechat: invalid pairing response")
 
 // Connection states shown by the chat banner.
 const (
@@ -77,16 +104,20 @@ type app struct {
 	bg     sync.WaitGroup
 	ui     *ui.Context
 
+	win    *mygo.Window
 	router *ui.Router
 
-	// Connect form.
-	endpoint   *ui.Signal[string]
-	token      *ui.Signal[string]
-	connecting *ui.Signal[bool]
-	connectErr *ui.Signal[string]
+	// Pairing flow. The QR payload and one-time code are never stored; only
+	// the resulting session token stays in memory.
+	scanState *ui.Signal[string]
+	pairErr   *ui.Signal[string]
+	scanner   *scannerSession
+	scanGen   int
+	scanAbort context.CancelFunc
 
 	// Session state, mutated on the UI thread only.
 	api       chatAPI
+	token     string
 	gen       int
 	connected *ui.Signal[bool]
 	manager   *mobilechat.Manager
@@ -137,15 +168,13 @@ func NewApp(opts Options) *app {
 	sigTopics := func(v []mobilechat.Topic) *ui.Signal[[]mobilechat.Topic] {
 		return ui.NewSignalFunc(v, topicSliceEqual)
 	}
-	return &app{
+	a := &app{
 		opts:             opts,
 		ctx:              ctx,
 		cancel:           cancel,
 		router:           router,
-		endpoint:         ui.NewSignal(""),
-		token:            ui.NewSignal(""),
-		connecting:       ui.NewSignal(false),
-		connectErr:       ui.NewSignal(""),
+		scanState:        ui.NewSignal(scanIdle),
+		pairErr:          ui.NewSignal(""),
 		connected:        ui.NewSignal(false),
 		manager:          mobilechat.NewManager(),
 		groups:           sigGroups(nil),
@@ -163,6 +192,30 @@ func NewApp(opts Options) *app {
 		connState:        ui.NewSignal(stateIdle),
 		connErr:          ui.NewSignal(""),
 	}
+	if a.opts.Pair == nil {
+		a.opts.Pair = func(ctx context.Context, invite mobilechat.PairInvite) (string, error) {
+			return invite.Redeem(ctx)
+		}
+	}
+	if a.opts.NewScanner == nil {
+		a.opts.NewScanner = a.platformNewScanner
+	}
+	if a.opts.CheckCamera == nil {
+		a.opts.CheckCamera = platformCheckCamera
+	}
+	if a.opts.RequestCamera == nil {
+		a.opts.RequestCamera = platformRequestCamera
+	}
+	if a.opts.OpenCameraSettings == nil {
+		a.opts.OpenCameraSettings = platformOpenCameraSettings
+	}
+	return a
+}
+
+// SetWindow hands the native window to the app so the camera plugin can
+// attach its preview once ready.
+func (a *app) SetWindow(win *mygo.Window) {
+	a.win = win
 }
 
 // Close cancels in-flight work and waits for background goroutines. Tests
@@ -246,75 +299,242 @@ func (a *app) syncVM(vm *chatVM) {
 	}
 }
 
-// --- connect / disconnect -------------------------------------------------
+// --- scan pairing / disconnect --------------------------------------------
 
-func (a *app) connect() {
-	if a.connecting.Peek() {
+// openScan opens the single-column scanner page and asks for the camera.
+func (a *app) openScan() {
+	if a.scanBusy() {
 		return
 	}
-	ep, err := mobilechat.ParseEndpoint(a.endpoint.Peek())
-	if err != nil {
-		a.connectErr.Set(t(a.zh,
-			"地址必须是 Tailscale IPv4 加端口，例如 100.x.x.x:8787",
-			"Address must be a Tailscale IPv4 with a port, e.g. 100.x.x.x:8787"))
+	a.router.Push("/scan")
+	a.beginScan()
+}
+
+func (a *app) scanBusy() bool {
+	switch a.scanState.Peek() {
+	case scanRequesting, scanActive, scanPairing:
+		return true
+	}
+	return false
+}
+
+// beginScan checks and, when needed, requests camera permission off the UI
+// thread and then opens the camera preview. Permission denial never opens the
+// camera and shows settings guidance instead.
+func (a *app) beginScan() {
+	if a.scanBusy() {
 		return
 	}
-	token := a.token.Peek()
-	if err := mobilechat.ValidateToken(token); err != nil {
-		a.connectErr.Set(t(a.zh,
-			"令牌格式无效（需要 32–512 位可打印字符）",
-			"Invalid token format (32–512 printable characters required)"))
-		return
-	}
-	a.connectErr.Set("")
-	a.connecting.Set(true)
+	a.cancelScan()
+	gen := a.scanGen
+	a.pairErr.Set("")
+	a.scanState.Set(scanRequesting)
+	pctx, cancel := context.WithCancel(a.ctx)
+	a.scanAbort = cancel
 	a.bg.Add(1)
-	gen := a.gen
-	ctor := a.opts.NewAPI
 	go func() {
 		defer a.bg.Done()
-		api, err := ctor(ep, token)
+		st, err := a.opts.CheckCamera()
+		if err == nil && st == camNotDetermined {
+			st, err = a.opts.RequestCamera(pctx)
+		}
+		cancel()
+		a.post(func() {
+			if gen != a.scanGen {
+				return
+			}
+			a.scanAbort = nil
+			if err != nil {
+				a.scanState.Set(scanUnavailable)
+				a.pairErr.Set(t(a.zh,
+					"无法使用相机，请检查系统相机权限后重试。",
+					"Camera unavailable. Check the camera permission and try again."))
+				return
+			}
+			switch st {
+			case camGranted, camUnknown:
+				a.startScanner(gen)
+			case camDenied:
+				a.scanState.Set(scanDenied)
+			case camRestricted:
+				a.scanState.Set(scanRestricted)
+			default:
+				a.scanState.Set(scanDenied)
+			}
+		})
+	}()
+}
+
+// startScanner opens the camera preview on the UI thread. onCode is guarded
+// by the scan generation and state so late frames from a released camera or
+// an old session are ignored.
+func (a *app) startScanner(gen int) {
+	if gen != a.scanGen {
+		return
+	}
+	s, err := a.opts.NewScanner(func(text string) {
+		a.post(func() { a.onScanCode(gen, text) })
+	})
+	if err != nil {
+		if gen == a.scanGen {
+			a.scanState.Set(scanUnavailable)
+			a.pairErr.Set(t(a.zh,
+				"无法启动相机，请检查相机权限后重试。",
+				"Could not start the camera. Check the camera permission and try again."))
+		}
+		return
+	}
+	a.scanner = s
+	a.pairErr.Set("")
+	a.scanState.Set(scanActive)
+}
+
+// onScanCode handles one QR payload. The first frame immediately releases the
+// camera and locks the scan into the pairing state, so repeated frames and
+// late callbacks cannot submit the code twice.
+func (a *app) onScanCode(gen int, raw string) {
+	if gen != a.scanGen || a.scanState.Peek() != scanActive || a.scanner == nil {
+		return
+	}
+	a.releaseScanner()
+	a.scanState.Set(scanPairing)
+	a.pairErr.Set("")
+	invite, err := mobilechat.ParsePairQR(raw)
+	if err != nil {
+		a.scanState.Set(scanFailed)
+		a.pairErr.Set(t(a.zh,
+			"二维码无效，请在电脑端刷新二维码后重新扫码。",
+			"Invalid QR code. Refresh the code on desktop and scan again."))
+		return
+	}
+	pctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
+	a.scanAbort = cancel
+	a.bg.Add(1)
+	go func() {
+		defer a.bg.Done()
+		token, err := a.opts.Pair(pctx, invite)
+		paired := err == nil
+		if err == nil {
+			if mobilechat.ValidateSessionToken(token) != nil {
+				err = errInvalidPairResponse
+				paired = false
+			}
+		}
+		var api chatAPI
+		if err == nil {
+			api, err = a.opts.NewAPI(invite.Endpoint, token)
+		}
 		var groups []mobilechat.Group
 		if err == nil {
-			rctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+			rctx, rcancel := context.WithTimeout(pctx, 15*time.Second)
 			groups, err = api.Groups(rctx)
-			cancel()
+			rcancel()
 		}
+		cancel()
 		a.post(func() {
-			a.connecting.Set(false)
-			if gen != a.gen {
+			if gen != a.scanGen {
 				return
 			}
+			a.scanAbort = nil
 			if err != nil {
-				a.connectErr.Set(a.describeErrFor(err, token))
+				a.scanState.Set(scanFailed)
+				switch {
+				case paired && isUnauthorized(err):
+					a.pairErr.Set(t(a.zh,
+						"配对后的会话已失效，请重新扫码。",
+						"The paired session was rejected. Scan again."))
+				case paired:
+					a.pairErr.Set(a.describeErrFor(err, token))
+				default:
+					a.pairErr.Set(invite.Redact(a.describePairErr(err, raw)))
+				}
 				return
 			}
-			a.api = api
-			a.gen++
-			a.manager = mobilechat.NewManager()
-			a.chats = map[mobilechat.ChatKey]*chatVM{}
-			a.scrolls = map[string]*ui.ScrollState{}
-			a.manager.SetGroups(groups)
-			a.groups.Set(a.manager.Groups())
-			a.groupsErr.Set("")
-			a.groupsLoading.Set(false)
-			a.topics.Set(nil)
-			a.topicsErr.Set("")
-			a.topicsLoading.Set(false)
-			a.topicsGroup = ""
-			a.connected.Set(true)
-			a.connErr.Set("")
-			a.connState.Set(stateIdle)
+			a.establishSession(api, token, groups)
+			a.scanState.Set(scanIdle)
+			a.pairErr.Set("")
 			a.router.Reset("/groups")
 		})
 	}()
 }
 
+// establishSession installs a freshly paired session and moves to the group
+// list. All previous chat state from any earlier session is dropped.
+func (a *app) establishSession(api chatAPI, token string, groups []mobilechat.Group) {
+	a.stopPoll()
+	a.activeChat = nil
+	a.api = api
+	a.token = token
+	a.gen++
+	a.manager = mobilechat.NewManager()
+	a.chats = map[mobilechat.ChatKey]*chatVM{}
+	a.scrolls = map[string]*ui.ScrollState{}
+	a.manager.SetGroups(groups)
+	a.groups.Set(a.manager.Groups())
+	a.groupsErr.Set("")
+	a.groupsLoading.Set(false)
+	a.topics.Set(nil)
+	a.topicsErr.Set("")
+	a.topicsLoading.Set(false)
+	a.topicsGroup = ""
+	a.connected.Set(true)
+	a.connErr.Set("")
+	a.connState.Set(stateIdle)
+}
+
+// cancelScan invalidates any pending permission request, pairing attempt, and
+// late camera callbacks, then releases the camera immediately.
+func (a *app) cancelScan() {
+	a.abortScan()
+	a.scanState.Set(scanIdle)
+}
+
+// abortScan is the cleanup-safe half of cancelScan: it invalidates work and
+// releases the camera without writing UI signals.
+func (a *app) abortScan() {
+	a.scanGen++
+	if a.scanAbort != nil {
+		a.scanAbort()
+		a.scanAbort = nil
+	}
+	a.releaseScanner()
+}
+
+func (a *app) releaseScanner() {
+	if a.scanner != nil {
+		a.scanner.Close()
+		a.scanner = nil
+	}
+}
+
+func (a *app) openCameraSettings() {
+	if a.opts.OpenCameraSettings == nil {
+		return
+	}
+	gen := a.scanGen
+	a.bg.Add(1)
+	go func() {
+		defer a.bg.Done()
+		if err := a.opts.OpenCameraSettings(); err != nil {
+			a.post(func() {
+				if gen != a.scanGen {
+					return
+				}
+				a.pairErr.Set(t(a.zh,
+					"无法打开系统设置，请手动在系统设置中允许相机权限。",
+					"Could not open system settings. Allow the camera permission in system settings."))
+			})
+		}
+	}()
+}
+
 func (a *app) disconnect() {
+	a.cancelScan()
 	a.stopPoll()
 	a.activeChat = nil
 	a.gen++
 	a.api = nil
+	a.token = ""
 	a.connected.Set(false)
 	// Drop all session data, including the in-memory token.
 	a.manager = mobilechat.NewManager()
@@ -327,8 +547,7 @@ func (a *app) disconnect() {
 	a.topicsErr.Set("")
 	a.topicsLoading.Set(false)
 	a.topicsGroup = ""
-	a.token.Set("")
-	a.connectErr.Set("")
+	a.pairErr.Set("")
 	a.connErr.Set("")
 	a.connState.Set(stateIdle)
 	a.router.Reset("/")
@@ -496,6 +715,8 @@ func (a *app) suspend() {
 		return
 	}
 	a.foreground = false
+	// Release the camera as soon as the app leaves the foreground.
+	a.cancelScan()
 	if a.poll != nil {
 		a.stopPoll()
 		if a.connState.Peek() != stateUnauthorized {
@@ -535,6 +756,11 @@ func (a *app) stopPoll() {
 }
 
 func (a *app) startPoll(vm *chatVM) {
+	// A rejected session token must stay stopped until the user reconnects by
+	// scanning a new pairing code; rendering after a 401 must not restart it.
+	if a.connState.Peek() == stateUnauthorized {
+		return
+	}
 	a.stopPoll()
 	api := a.api
 	if api == nil {
@@ -814,7 +1040,51 @@ func (a *app) describeErr(err error) string {
 	return a.describeErrFor(err, "")
 }
 
-func (a *app) describeErrFor(err error, token string) string {
+func (a *app) describeErrFor(err error, secret string) string {
+	if err == nil {
+		return ""
+	}
+	var secrets []string
+	if secret != "" {
+		secrets = append(secrets, secret)
+	}
+	return a.describeErrSecrets(err, secrets...)
+}
+
+// describePairErr maps pairing failures to short safe messages. It never
+// echoes the scanned QR payload or any credential.
+func (a *app) describePairErr(err error, secret string) string {
+	if err == nil {
+		return ""
+	}
+	var apiErr *mobilechat.APIError
+	switch {
+	case errors.As(err, &apiErr) && apiErr.StatusCode == 401:
+		return t(a.zh,
+			"配对码无效、已过期或已被使用，请在电脑端刷新二维码后重新扫码。",
+			"Pairing code is invalid, expired, or already used. Refresh the QR code on desktop and scan again.")
+	case errors.As(err, &apiErr) && apiErr.StatusCode == 403:
+		return t(a.zh,
+			"当前 Tailscale 连接不可用，请确认两端 Tailscale 在线后重新扫码。",
+			"Tailscale connection is unavailable. Check both devices and scan again.")
+	case errors.Is(err, errInvalidPairResponse):
+		return t(a.zh,
+			"配对响应无效，请在电脑端刷新二维码后重新扫码。",
+			"Invalid pairing response. Refresh the QR code on desktop and scan again.")
+	case errors.Is(err, context.DeadlineExceeded):
+		return t(a.zh,
+			"请求超时，请检查 Tailscale 连接后重新扫码。",
+			"Request timed out; check the Tailscale connection and scan again.")
+	}
+	if msg := a.describeErrFor(err, secret); msg != "" {
+		return msg
+	}
+	return t(a.zh,
+		"配对失败，请在电脑端刷新二维码后重新扫码。",
+		"Pairing failed. Refresh the QR code on desktop and scan again.")
+}
+
+func (a *app) describeErrSecrets(err error, secrets ...string) string {
 	if err == nil {
 		return ""
 	}
@@ -841,8 +1111,10 @@ func (a *app) describeErrFor(err error, token string) string {
 	if errors.As(err, &apiErr) && apiErr.Message != "" {
 		msg = apiErr.Message
 	}
-	if token != "" {
-		msg = strings.ReplaceAll(msg, token, "***")
+	for _, secret := range secrets {
+		if secret != "" {
+			msg = strings.ReplaceAll(msg, secret, "***")
+		}
 	}
 	// Bridge errors are meant to be short; keep them on one line regardless.
 	msg = strings.Map(func(r rune) rune {

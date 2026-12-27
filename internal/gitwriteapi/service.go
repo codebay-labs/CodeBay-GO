@@ -340,7 +340,8 @@ func writeError(err error) error {
 		errors.Is(err, gitwrite.ErrUntracked),
 		errors.Is(err, gitwrite.ErrNoIdentity),
 		errors.Is(err, gitwrite.ErrEmptyMessage),
-		errors.Is(err, gitwrite.ErrTokenUnknown):
+		errors.Is(err, gitwrite.ErrTokenUnknown),
+		errors.Is(err, gitwrite.ErrManagedWorktreeLimit):
 		return protocol.Errorf(protocol.CodeInvalidParams, "%v", err)
 	default:
 		return err

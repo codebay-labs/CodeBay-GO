@@ -37,6 +37,12 @@ func WorktreeListError(err error) error {
 // ErrNotGitRepo permits concurrent writes directly in the base directory.
 var ErrNotGitRepo = errors.New("channels: directory is not a git repository")
 
+// ErrWorktreeIsolationUnavailable reports that forced worktree isolation could
+// not provide a worktree. Forced mode returns provisioning errors instead of
+// silently falling back to the shared base directory; ErrNotGitRepo keeps the
+// existing non-Git shared behavior.
+var ErrWorktreeIsolationUnavailable = errors.New("channels: worktree isolation required but unavailable")
+
 func encodeWorkDirOverrides(overrides map[string]string) string {
 	if len(overrides) == 0 {
 		return "{}"
@@ -274,6 +280,34 @@ func (h *Hub) acquireWorkspace(ctx context.Context, ch Channel, topic Topic, mem
 	h.mu.Unlock()
 
 	// Try git worktree isolation when conflict occurs or IsolationWorktree is forced.
+	if mode == IsolationWorktree {
+		if iso == nil {
+			return workspaceClaim{err: fmt.Errorf("%w: no worktree isolator configured", ErrWorktreeIsolationUnavailable)}
+		}
+		repoRoot, wtPath, branch, err := iso.EnsureWorktree(ctx, member.Remote, baseDir, topic.ID, member.Handle)
+		if errors.Is(err, ErrNotGitRepo) {
+			return workspaceClaim{dir: baseDir}
+		}
+		if err != nil {
+			return workspaceClaim{err: err}
+		}
+		if wtPath == "" {
+			return workspaceClaim{err: fmt.Errorf("%w: isolator returned no worktree", ErrWorktreeIsolationUnavailable)}
+		}
+		if err := h.store.UpsertTopicWorktree(TopicWorktree{
+			TopicID:      topic.ID,
+			MemberID:     member.ID,
+			Remote:       member.Remote,
+			BaseDir:      baseDir,
+			RepoRoot:     repoRoot,
+			WorktreePath: wtPath,
+			Branch:       branch,
+			Status:       "active",
+		}); err != nil {
+			return workspaceClaim{err: err}
+		}
+		return workspaceClaim{dir: wtPath, branch: branch}
+	}
 	if iso != nil && mode != IsolationLease {
 		repoRoot, wtPath, branch, err := iso.EnsureWorktree(ctx, member.Remote, baseDir, topic.ID, member.Handle)
 		if errors.Is(err, ErrNotGitRepo) {
@@ -294,7 +328,8 @@ func (h *Hub) acquireWorkspace(ctx context.Context, ch Channel, topic Topic, mem
 			}
 			return workspaceClaim{dir: wtPath, branch: branch}
 		}
-		// Preserve isolation on Git or transport failures.
+		// Auto mode keeps isolation safe by falling back to the fair directory
+		// write lease below instead of writing the main checkout concurrently.
 	}
 
 	// Fair directory write lease fallback.

@@ -267,3 +267,42 @@ func TestFetchAllRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAddWorktreeManagedLimitAndReuse(t *testing.T) {
+	dir := newRepo(t)
+	svc := newService(t)
+	ctx := context.Background()
+	create := func(name string) (gitwrite.AddedWorktree, error) {
+		t.Helper()
+		result, err := svc.AddWorktree(ctx, params(t, map[string]any{
+			"repository_root": dir,
+			"path":            filepath.Join(dir, gitwrite.ManagedWorktreeDir, name),
+			"branch":          name,
+		}))
+		if err != nil {
+			return gitwrite.AddedWorktree{}, err
+		}
+		added, ok := result.(gitwrite.AddedWorktree)
+		if !ok {
+			t.Fatalf("AddWorktree result type = %T", result)
+		}
+		return added, nil
+	}
+	for _, name := range []string{"svc-a", "svc-b", "svc-c"} {
+		if _, err := create(name); err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+	}
+	_, err := create("svc-d")
+	var coded *protocol.Error
+	if !asProtocolError(err, &coded) || coded.Code != protocol.CodeInvalidParams {
+		t.Fatalf("over-limit error = %v, want invalid_params", err)
+	}
+	reused, err := create("svc-a")
+	if err != nil {
+		t.Fatalf("reuse: %v", err)
+	}
+	if !reused.Reused {
+		t.Fatalf("reuse result = %+v", reused)
+	}
+}

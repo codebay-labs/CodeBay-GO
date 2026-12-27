@@ -148,6 +148,7 @@ func TestQuotaFailoverNoUnsafeWorktreeTakeover(t *testing.T) {
 	if _, err := h.store.UpdateChannel(ch); err != nil {
 		t.Fatal(err)
 	}
+	h.SetWorkspaceIsolator(&fakeIsolator{})
 	ctx := context.Background()
 	_, _ = h.SendUserMessage(ctx, ch.ID, top.ID, "修复任务")
 	first, _ := d.pop()

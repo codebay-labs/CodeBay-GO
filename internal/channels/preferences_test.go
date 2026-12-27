@@ -227,3 +227,19 @@ func TestResolveUserTargetsAndRouteTieBreak(t *testing.T) {
 		t.Fatalf("expected unique host a3 to win tie-break, got ok=%v owner=%+v", ok, owner)
 	}
 }
+
+func TestRulesIncludeWorktreeAndDiskLimits(t *testing.T) {
+	text := Channel{}.rulesText()
+	for _, want := range []string{
+		"默认复用已有受管工作树和验收树",
+		"禁止为绕过每仓库最多 3 棵受管工作树上限而自行换后缀新建",
+		"同一验收树上的构建与测试必须串行执行",
+		"磁盘不足时先停下并回报",
+		"不得自动清理用户共享的 Go 构建缓存",
+		"不覆盖手动 git worktree 命令",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("rulesText missing %q:\n%s", want, text)
+		}
+	}
+}

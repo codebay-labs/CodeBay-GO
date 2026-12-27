@@ -14,6 +14,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
+	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/policy"
@@ -853,6 +854,22 @@ func (b *Bridge) EnsureWorktree(ctx context.Context, remote, repoDir, topicID, h
 		if path.Clean(existing.Path) == path.Clean(wtPath) {
 			return repoRoot, wtPath, branch, nil
 		}
+	}
+	managedRoot := path.Join(path.Clean(repoRoot), gitwrite.ManagedWorktreeDir)
+	managedCount := 0
+	for _, existing := range wtList.Worktrees {
+		target := path.Clean(existing.Path)
+		if target == path.Clean(repoRoot) {
+			continue
+		}
+		if strings.HasPrefix(target, managedRoot+"/") {
+			managedCount++
+		}
+	}
+	if managedCount >= gitwrite.DefaultManagedWorktreeLimit {
+		return "", "", "", fmt.Errorf("%w: remote repository %s has %d managed worktrees under %s (limit %d); reuse or remove one explicitly",
+			gitwrite.ErrManagedWorktreeLimit, repoRoot, managedCount,
+			gitwrite.ManagedWorktreeDir, gitwrite.DefaultManagedWorktreeLimit)
 	}
 	var added struct {
 		RepositoryRoot string `json:"RepositoryRoot"`

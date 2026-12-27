@@ -475,6 +475,7 @@ type Message struct {
 	Error        string        `json:"error,omitempty"`
 	Hop          int           `json:"hop,omitempty"`
 	TurnGroup    string        `json:"-"`
+	DispatchMode string        `json:"dispatch_mode,omitempty"`
 	WorkAction   string        `json:"work_action,omitempty"`
 	DurationMs   int64         `json:"duration_ms,omitempty"`
 	HasRequests  bool          `json:"has_requests,omitempty"`

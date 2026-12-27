@@ -14,19 +14,8 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/launch"
 )
 
-// Keep the channel inspector's semantic colors local to this surface.
 func (a *App) channelDockPalette() Palette {
-	p := a.palette
-	if p.Dark {
-		p.Ink, p.Muted, p.Hairline = hex(0xf2f2f4), hex(0xa6a9b2), hex(0x393a40)
-		p.SideFill, p.Surface, p.Raised = hex(0x202125), hex(0x2a2b30), hex(0x34363e)
-		p.Brand, p.SelectedRow, p.Green = hex(0x75b6ff), hex(0x263b52), hex(0x6cda97)
-	} else {
-		p.Ink, p.Muted, p.Hairline = hex(0x212329), hex(0x71757f), hex(0xe6e7eb)
-		p.SideFill, p.Surface, p.Raised = hex(0xfcfcfd), hex(0xffffff), hex(0xf0f2f6)
-		p.Brand, p.SelectedRow, p.Green = hex(0x176ecd), hex(0xeaf3ff), hex(0x23864d)
-	}
-	return p
+	return a.palette
 }
 
 // The dock follows the active topic. Keep IDs only so a refresh or removal

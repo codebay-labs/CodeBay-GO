@@ -1,0 +1,454 @@
+package app
+
+import (
+	"image"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/codebay-labs/codebay-go/internal/channels"
+	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
+)
+
+// The two group chat grounds are the visual baseline every page aligns to:
+// left list blank matches the group chat conversation list, right main content
+// matches the group chat message body. Keep the literals independent from the
+// production palette derivation so a regression cannot drift both together.
+func groupListGroundBaseline(dark bool) s.Color {
+	if dark {
+		return hex(0x1C1C1F)
+	}
+	return hex(0xF9F9FB)
+}
+
+func groupMessageGroundBaseline(dark bool) s.Color {
+	if dark {
+		return hex(0x090A0D)
+	}
+	return hex(0xF6F6F7)
+}
+
+func themeLabel(dark bool) string {
+	if dark {
+		return "dark"
+	}
+	return "light"
+}
+
+type cardGroundPoint struct {
+	name string
+	x, y int
+}
+
+func assertWorkspaceZone(t *testing.T, img *image.RGBA, zone string, want s.Color, points []cardGroundPoint) {
+	t.Helper()
+	for _, pt := range points {
+		got := homePixel(img, pt.x, pt.y)
+		if !homeNear(got, want) {
+			t.Errorf("%s (%s) pixel (%d,%d) = %v, want %v", zone, pt.name, pt.x, pt.y, got, want)
+		}
+	}
+}
+
+func assertSplitGrounds(t *testing.T, dark bool, listPx, mainPx s.Color, where string) {
+	t.Helper()
+	if !homeNear(listPx, groupListGroundBaseline(dark)) {
+		t.Errorf("%s left list = %v, want group chat list %v", where, listPx, groupListGroundBaseline(dark))
+	}
+	if !homeNear(mainPx, groupMessageGroundBaseline(dark)) {
+		t.Errorf("%s main content = %v, want group chat message area %v", where, mainPx, groupMessageGroundBaseline(dark))
+	}
+	if homeNear(listPx, mainPx) {
+		t.Errorf("%s lost the group chat split: left list = main content = %v", where, listPx)
+	}
+	if dark && luminance(mainPx) >= luminance(listPx) {
+		t.Errorf("%s dark main content %v is not darker than left list %v", where, mainPx, listPx)
+	}
+}
+
+func setTestAppearance(a *App, dark bool) {
+	a.appearance = "light"
+	if dark {
+		a.appearance = "dark"
+		a.systemDark = true
+	}
+}
+
+func newWorkspaceCardChannelsApp(t *testing.T, dark bool) (*App, channels.Channel, channels.Channel) {
+	t.Helper()
+	settingsTestHome(t)
+	a := New()
+	a.closeChannels()
+	t.Cleanup(a.closeChannels)
+	a.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
+	setTestAppearance(a, dark)
+	p := PaletteFor("", dark)
+	a.palette = p.onGround(a.terminalGround())
+	a.railCollapsed = false
+	a.railWidth = railWidth
+	a.dockCollapsed = false
+	a.dockWidth = dockWidth
+	proj := projects.Project{ID: "p1", Name: "demo", Path: t.TempDir()}
+	a.projectList = []projects.Project{proj}
+	a.activeProject = proj.ID
+	a.activeMode = workspace.Channels
+
+	group, err := a.channels.store.CreateChannel(channels.Channel{ProjectKey: proj.Name, Name: "service-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.channels.store.AddMember(channels.Member{
+		ChannelID:   group.ID,
+		Handle:      "service-a",
+		DisplayName: "service-a",
+		AgentKind:   "claude",
+		WorkDir:     "/tmp/demo",
+		Enabled:     true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	profile, err := a.channels.store.CreateMemberProfile(channels.MemberProfile{
+		Name:      "demo-bot",
+		AgentKind: "claude",
+		WorkDir:   "/tmp/demo",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dm, err := a.channels.store.FindOrCreateDMByProfile(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.ensureChannelsLoaded()
+	a.selectTopic(group.ID, group.Topics[0].ID)
+	return a, group, dm
+}
+
+func newWorkspaceCardGitApp(t *testing.T, dark bool) *App {
+	t.Helper()
+	settingsTestHome(t)
+	a := New()
+	t.Cleanup(a.closeChannels)
+	setTestAppearance(a, dark)
+	a.palette = PaletteFor("", dark).onGround(a.terminalGround())
+	a.railCollapsed = false
+	a.railWidth = railWidth
+	proj := projects.Project{ID: "p1", Name: "demo", Path: t.TempDir()}
+	a.projectList = []projects.Project{proj}
+	a.activeProject = proj.ID
+	a.activeMode = workspace.Git
+	a.workbench = &workbench{loaded: true, mainView: wbViewLog, log: &wbLog{loaded: true}}
+	a.wbInitMaps()
+	a.openWorkbenchTab()
+	return a
+}
+
+func renderWorkspaceTester(t *testing.T, a *App) *ui.Tester {
+	t.Helper()
+	tt := ui.NewTester(a.View, 1280, 820)
+	if a.palette.Dark {
+		tt.SetDark(true)
+	}
+	tt.Frame()
+	tt.Frame()
+	return tt
+}
+
+func openGroupMain(t *testing.T, a *App, group channels.Channel) {
+	t.Helper()
+	main, ok := group.MainTopic()
+	if !ok {
+		t.Fatal("group main topic missing")
+	}
+	a.selectTopic(group.ID, main.ID)
+	a.dockCollapsed = false
+	a.dockWidth = dockWidth
+}
+
+func TestWorkspaceCardMatchesGroupChatAcrossPages(tst *testing.T) {
+	for _, dark := range []bool{false, true} {
+		dark := dark
+		tst.Run(themeLabel(dark), func(tst *testing.T) {
+			listGround := groupListGroundBaseline(dark)
+			mainGround := groupMessageGroundBaseline(dark)
+			if homeNear(listGround, mainGround) {
+				tst.Fatalf("group chat baselines collapsed: list=%v main=%v", listGround, mainGround)
+			}
+			if dark && luminance(mainGround) >= luminance(listGround) {
+				tst.Fatalf("dark group chat main %v is not darker than list %v", mainGround, listGround)
+			}
+
+			listPoints := []cardGroundPoint{{"list blank", 200, 600}}
+			check := func(label string, tt *ui.Tester, mainPoints []cardGroundPoint) {
+				tst.Helper()
+				img := tt.Image()
+				assertWorkspaceZone(tst, img, label+" left list", listGround, listPoints)
+				assertWorkspaceZone(tst, img, label+" main", mainGround, mainPoints)
+				listPx := homePixel(img, 200, 600)
+				mainPx := homePixel(img, mainPoints[0].x, mainPoints[0].y)
+				assertSplitGrounds(tst, dark, listPx, mainPx, label)
+				tst.Logf("%s %s: list=%v main=%v", themeLabel(dark), label, listPx, mainPx)
+			}
+
+			tst.Run("channels-group", func(tst *testing.T) {
+				a, group, _ := newWorkspaceCardChannelsApp(tst, dark)
+				openGroupMain(tst, a, group)
+				tt := renderWorkspaceTester(tst, a)
+				check("channels-group", tt, []cardGroundPoint{
+					{"header", 800, 26},
+					{"message body", 800, 500},
+					{"right dock", 1220, 740},
+					{"footer", 800, 800},
+				})
+			})
+
+			tst.Run("channels-dm", func(tst *testing.T) {
+				a, _, dm := newWorkspaceCardChannelsApp(tst, dark)
+				main, ok := dm.MainTopic()
+				if !ok {
+					tst.Fatal("DM main topic missing")
+				}
+				a.selectTopic(dm.ID, main.ID)
+				a.dockCollapsed = false
+				a.dockWidth = dockWidth
+				tt := renderWorkspaceTester(tst, a)
+				check("channels-dm", tt, []cardGroundPoint{
+					{"header", 800, 26},
+					{"message body", 800, 500},
+					{"right dock", 1220, 740},
+					{"footer", 800, 800},
+				})
+			})
+
+			tst.Run("project-hub", func(tst *testing.T) {
+				a, _, _ := newWorkspaceCardChannelsApp(tst, dark)
+				a.switchMode(workspace.Projects)
+				tt := renderWorkspaceTester(tst, a)
+				check("project-hub", tt, []cardGroundPoint{
+					{"header", 800, 26},
+					{"body", 800, 500},
+					{"footer", 800, 800},
+				})
+			})
+
+			tst.Run("git-workbench", func(tst *testing.T) {
+				a := newWorkspaceCardGitApp(tst, dark)
+				tt := renderWorkspaceTester(tst, a)
+				check("git-workbench", tt, []cardGroundPoint{
+					{"header", 800, 26},
+					{"body", 800, 500},
+					{"footer", 800, 800},
+				})
+			})
+		})
+	}
+}
+
+func TestWorkspaceCardGroundSwitchesWithThemeAndPage(tst *testing.T) {
+	a, group, _ := newWorkspaceCardChannelsApp(tst, false)
+	openGroupMain(tst, a, group)
+	tt := renderWorkspaceTester(tst, a)
+	listPoints := []cardGroundPoint{{"list blank", 200, 600}}
+	mainPoints := []cardGroundPoint{
+		{"header", 800, 26},
+		{"message body", 800, 500},
+		{"right dock", 1220, 740},
+		{"footer", 800, 800},
+	}
+	assertWorkspaceZone(tst, tt.Image(), "light group left list", groupListGroundBaseline(false), listPoints)
+	assertWorkspaceZone(tst, tt.Image(), "light group main", groupMessageGroundBaseline(false), mainPoints)
+
+	// Flip the theme on the same window and frame immediately.
+	a.appearance = "dark"
+	a.systemDark = true
+	a.palette = PaletteFor("dark", true).onGround(a.terminalGround())
+	tt.SetDark(true)
+	tt.Frame()
+	tt.Frame()
+	if homeNear(groupListGroundBaseline(false), groupListGroundBaseline(true)) ||
+		homeNear(groupMessageGroundBaseline(false), groupMessageGroundBaseline(true)) {
+		tst.Fatal("light and dark group chat baselines are indistinguishable")
+	}
+	assertWorkspaceZone(tst, tt.Image(), "dark group left list", groupListGroundBaseline(true), listPoints)
+	assertWorkspaceZone(tst, tt.Image(), "dark group main", groupMessageGroundBaseline(true), mainPoints)
+
+	// Switching page in the same window keeps the split and the dark ground.
+	a.switchMode(workspace.Projects)
+	tt.Frame()
+	tt.Frame()
+	projectPoints := []cardGroundPoint{
+		{"project header", 800, 26},
+		{"project body", 800, 500},
+		{"project footer", 800, 800},
+	}
+	assertWorkspaceZone(tst, tt.Image(), "dark project left list", groupListGroundBaseline(true), listPoints)
+	assertWorkspaceZone(tst, tt.Image(), "dark project main", groupMessageGroundBaseline(true), projectPoints)
+
+	a.switchMode(workspace.Channels)
+	openGroupMain(tst, a, group)
+	tt.Frame()
+	tt.Frame()
+	channelPoints := []cardGroundPoint{
+		{"channel header", 800, 26},
+		{"message body", 800, 500},
+		{"channel footer", 800, 800},
+	}
+	assertWorkspaceZone(tst, tt.Image(), "dark channel left list", groupListGroundBaseline(true), listPoints)
+	assertWorkspaceZone(tst, tt.Image(), "dark channel main", groupMessageGroundBaseline(true), channelPoints)
+}
+
+func TestSettingsWindowSplitsListAndContentGrounds(tst *testing.T) {
+	for _, dark := range []bool{false, true} {
+		dark := dark
+		tst.Run(themeLabel(dark), func(tst *testing.T) {
+			settingsTestHome(tst)
+			a := New()
+			tst.Cleanup(a.closeChannels)
+			setTestAppearance(a, dark)
+			a.palette = PaletteFor("", dark).onGround(a.terminalGround())
+			a.settingsValues = map[string]any{}
+			a.settingsPage = 0
+			tt := ui.NewTester(a.settingsWindowView, 1060, 720)
+			if dark {
+				tt.SetDark(true)
+			}
+			tt.Frame()
+			tt.Frame()
+			listPoints := []cardGroundPoint{{"nav blank", 110, 500}}
+			mainPoints := []cardGroundPoint{
+				{"top inset", 500, 10},
+				{"content right margin", 1000, 400},
+			}
+			assertSettingsSplit(tst, tt, dark, listPoints, mainPoints)
+
+			if !dark {
+				a.appearance = "dark"
+				a.systemDark = true
+				a.palette = PaletteFor("dark", true).onGround(a.terminalGround())
+				tt.SetDark(true)
+				tt.Frame()
+				tt.Frame()
+				assertSettingsSplit(tst, tt, true, listPoints, mainPoints)
+			}
+		})
+	}
+}
+
+func assertSettingsSplit(t *testing.T, tt *ui.Tester, dark bool, listPoints, mainPoints []cardGroundPoint) {
+	t.Helper()
+	img := tt.Image()
+	assertWorkspaceZone(t, img, "settings left nav", groupListGroundBaseline(dark), listPoints)
+	assertWorkspaceZone(t, img, "settings content", groupMessageGroundBaseline(dark), mainPoints)
+	listPx := homePixel(img, listPoints[0].x, listPoints[0].y)
+	mainPx := homePixel(img, mainPoints[0].x, mainPoints[0].y)
+	assertSplitGrounds(t, dark, listPx, mainPx, themeLabel(dark)+" settings")
+	t.Logf("%s settings: nav=%v content=%v", themeLabel(dark), listPx, mainPx)
+}
+
+func TestCodingWorkspaceKeepsItsOwnGround(tst *testing.T) {
+	for _, dark := range []bool{false, true} {
+		dark := dark
+		tst.Run(themeLabel(dark), func(tst *testing.T) {
+			a, group, _ := newWorkspaceCardChannelsApp(tst, dark)
+			openGroupMain(tst, a, group)
+			tt := renderWorkspaceTester(tst, a)
+			assertWorkspaceZone(tst, tt.Image(), "group main before code", groupMessageGroundBaseline(dark), []cardGroundPoint{
+				{"message body", 800, 500},
+				{"footer", 800, 800},
+			})
+
+			term := a.terminalGround()
+			if homeNear(term, groupMessageGroundBaseline(dark)) {
+				tst.Fatalf("terminal ground %v equals group chat ground; coding workspace would change", term)
+			}
+
+			for _, mode := range []workspace.Mode{workspace.Code, workspace.Agent} {
+				a.switchMode(mode)
+				tt.Frame()
+				tt.Frame()
+				if got := a.workspaceCardGround(); got != term {
+					tst.Errorf("mode %v card ground = %v, want preserved terminal ground %v", mode, got, term)
+				}
+				img := tt.Image()
+				footer := homePixel(img, 400, 800)
+				if !homeNear(footer, term) {
+					tst.Errorf("mode %v footer = %v, want preserved terminal ground %v", mode, footer, term)
+				}
+				drawer := homePixel(img, 200, 600)
+				if !homeNear(drawer, a.palette.Drawer) {
+					tst.Errorf("mode %v left drawer = %v, want preserved drawer ground %v", mode, drawer, a.palette.Drawer)
+				}
+			}
+
+			a.switchMode(workspace.Channels)
+			openGroupMain(tst, a, group)
+			tt.Frame()
+			tt.Frame()
+			assertWorkspaceZone(tst, tt.Image(), "channels main after code", groupMessageGroundBaseline(dark), []cardGroundPoint{
+				{"message body", 800, 500},
+				{"right dock", 1220, 740},
+				{"footer", 800, 800},
+			})
+		})
+	}
+}
+
+func TestNoCompetingWorkspacePaneGrounds(tst *testing.T) {
+	files := []string{
+		"channels_dock.go",
+		"dock.go",
+		"channels_thread_drawer.go",
+		"project_hub.go",
+		"channels_ui.go",
+	}
+	forbidden := []string{
+		"Background(p.SideFill)",
+		"Background(a.palette.SideFill)",
+		"Background(a.channelDockPalette().SideFill)",
+		"Background(p.Canvas)",
+		"chatBg",
+		"listBg := p.Drawer",
+		"workspaceContentGround",
+	}
+	for _, name := range files {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			tst.Fatal(err)
+		}
+		content := string(data)
+		for _, token := range forbidden {
+			if strings.Contains(content, token) {
+				tst.Errorf("%s must not contain %q; non-code sub-views inherit the workspace card ground transparently", name, token)
+			}
+		}
+	}
+	design, err := os.ReadFile("settings_design.go")
+	if err != nil {
+		tst.Fatal(err)
+	}
+	designText := string(design)
+	if !strings.Contains(designText, "workspaceContentGround(p), p.Drawer") {
+		tst.Error("settings_design.go must map SettingsGround to the group chat message ground and SettingsSide to the list drawer")
+	}
+	for _, token := range []string{"p.SideFill", "terminalGround()"} {
+		if strings.Contains(designText, token) {
+			tst.Errorf("settings_design.go must not contain %q; settings uses the group chat two-zone grounds", token)
+		}
+	}
+	nav, err := os.ReadFile("settings_view.go")
+	if err != nil {
+		tst.Fatal(err)
+	}
+	navText := string(nav)
+	if !strings.Contains(navText, "Background(p.SettingsSide)") {
+		tst.Error("settings_view.go must paint its navigation sidebar with the group chat list ground")
+	}
+	if !strings.Contains(navText, "Background(p.SettingsGround)") {
+		tst.Error("settings_view.go must paint its content root with the group chat message ground")
+	}
+}

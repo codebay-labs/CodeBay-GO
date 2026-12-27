@@ -1329,24 +1329,20 @@ func (a *App) channelTimeline() {
 			bannerText = strings.TrimSpace(ch.Description)
 		}
 		if bannerText != "" {
-			ui.Row().Style(style.Width(style.Fill), style.Padding(6, 16), style.Gap(8), style.Align(style.Center), style.Background(mixColor(p.Surface, p.Brand, 0.04))).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Padding(6, 16), style.Gap(8), style.Align(style.Center)).Children(func() {
 				ui.Text(bannerText).Style(style.FontSize(11), style.TextColor(p.Muted), style.Grow(1), style.MaxLines(2))
 			})
 			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(p.Hairline))
 		}
 
-		// Chat canvas (soft Feishu / WeChat backdrop so left white bubbles and
-		// right tinted bubbles have clear figure-ground separation).
-		chatBg := mixColor(p.Canvas, p.Surface, 0.42)
-		if p.Dark {
-			chatBg = p.Canvas
-		}
-		// Chat canvas wrapped in a relative container so the Cmd+F find bar
-		// floats at the top-right corner of the message area.
+		// The message area inherits the card ground so the whole card reads as
+		// one surface; message bubbles and local cards carry their own fills.
+		// Wrapped in a relative container so the Cmd+F find bar floats at the
+		// top-right corner of the message area.
 		ui.Box().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Overflow(style.Clip)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0)).Children(func() {
 				if len(msgs) == 0 {
-					ui.ScrollView().Key("ch-empty:"+top.ID).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Background(chatBg), style.Padding(16, 18), style.Gap(agentGap)).Children(func() {
+					ui.ScrollView().Key("ch-empty:"+top.ID).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Padding(16, 18), style.Gap(agentGap)).Children(func() {
 						draftMode := isDraftTopicID(top.ID)
 						kindLabel, kindTint := topicKindMeta(top.Kind, p)
 						ui.Column().Style(style.Width(style.Fill), style.Padding(36, 16), style.Gap(8), style.Align(style.Center)).Children(func() {
@@ -1439,7 +1435,7 @@ func (a *App) channelTimeline() {
 						l.FollowAnimation(*list.FollowAnimation)
 					}
 					l.Key("ch-list:"+top.ID).
-						Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Background(chatBg), style.Padding(16, 18), style.Gap(agentGap))
+						Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Padding(16, 18), style.Gap(agentGap))
 					if target := st.scrollTarget; target != 0 {
 						st.scrollTarget = 0
 						idx := channelRowIndexForMessage(rows, target)
@@ -2100,10 +2096,16 @@ func channelStatusRowMeta(ch channels.Channel, msg channels.Message, p Palette) 
 		if targetLabel != "" {
 			badge = fmt.Sprintf(t("派发给 @%s", "Assigned to @%s"), targetLabel)
 		}
+		switch msg.DispatchMode {
+		case "followup":
+			badge = t("追加指令 · 忙时排队", "Follow-up · Queues if busy")
+		case "assign_review":
+			badge = t("派单 · 回复后自动验收", "Assignment · Review on reply")
+		}
 	case "member_notify":
 		icon = "bell"
 		tint = p.Muted
-		badge = t("通知", "Notify")
+		badge = t("仅通知 · 不唤醒", "Notification only · No wake-up")
 	case "verify_report":
 		switch {
 		case strings.Contains(detail, " · fail · "):

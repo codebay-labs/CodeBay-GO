@@ -66,6 +66,7 @@ type Note struct {
 }
 type Request struct{ Member, Text string }
 type WorkTurn struct {
+	DispatchMode         string           `json:",omitempty"`
 	Context              *acp.TurnContext `json:"context,omitempty"`
 	HandoffPlan          string           `json:",omitempty"`
 	ReassignedFrom       string           `json:",omitempty"` // Original assignee of an automatically reassigned task.

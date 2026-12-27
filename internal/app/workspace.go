@@ -496,6 +496,35 @@ func (a *App) gitFaceTabs() {
 	})
 }
 
+// workspaceContentGround is the group chat message-area ground: dark themes
+// sit on the canvas, light themes lift the canvas toward the surface. Non-code
+// pages inherit it for their whole main card so headers, panes and docks match
+// the group chat body.
+func workspaceContentGround(p Palette) s.Color {
+	if p.Dark {
+		return p.Canvas
+	}
+	return mixColor(p.Canvas, p.Surface, 0.42)
+}
+
+// workspaceCardGround is the single source of truth for the main rounded
+// content card's background (header, middle pane, and right dock). Coding
+// workspaces keep their own grounds (terminal ground plus the ink wash painted
+// inside the editor panes); every other mode shares the group chat message
+// ground. Sub-views inside workspace-card-surface inherit this ground
+// transparently instead of painting competing full-pane fills (see Postmortem
+// 013).
+func (a *App) workspaceCardGround() s.Color {
+	if a.mode() == workspace.Code || a.mode() == workspace.Agent {
+		switch a.frontKind() {
+		case "workbench", "commit", "branch":
+			return a.palette.SideFill
+		}
+		return a.terminalGround()
+	}
+	return workspaceContentGround(a.palette)
+}
+
 // workspaceMain draws the middle column for the current mode. In agent mode
 // the wash is painted here, under the tab strip included: the strip moved out
 // of the session column when it became global, and the wash must follow it.
@@ -954,7 +983,15 @@ func (a *App) workspaceBody() {
 		})
 
 		ui.Row().Key("workspace-main-card").Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0), s.Align(s.Stretch), s.Padding(cardInset, 0, cardInset, 0), s.PaddingEnd(cardInset)).Children(func() {
-			card := a.card(ui.Row().Key("workspace-card-surface"), a.terminalGround()).Style(s.Grow(1), s.MinWidth(0), s.Align(s.Stretch))
+			cardGround := ui.NewSignal(a.workspaceCardGround())
+			ui.OnFrame(func(ui.Frame) bool {
+				if next := a.workspaceCardGround(); next != cardGround.Peek() {
+					cardGround.Set(next)
+				}
+				return true
+			})
+			card := a.card(ui.Row().Key("workspace-card-surface"), cardGround.Peek()).
+				Style(s.Background(cardGround.Get), s.Grow(1), s.MinWidth(0), s.Align(s.Stretch))
 			if a.mode() == workspace.Projects {
 				card.Children(func() {
 					a.projectHub(func() float32 {

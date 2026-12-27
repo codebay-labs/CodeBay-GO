@@ -30,7 +30,7 @@ func (a *App) channelThreadDrawer(ch channels.Channel, threadTop channels.Topic)
 		return ch, threadTop
 	}
 
-	ui.Column().Key("ch-thread-drawer:"+threadTop.ID).Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(0), s.Background(p.SideFill)).Children(func() {
+	ui.Column().Key("ch-thread-drawer:"+threadTop.ID).Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(0)).Children(func() {
 		// Header.
 		ui.Row().Style(s.Width(s.Fill), s.Height(topBarHeight), s.Padding(0, 10), s.Align(s.Center), s.Gap(6)).DragWindow().Children(func() {
 			if svg := Chrome("channels"); svg != nil {
@@ -206,7 +206,7 @@ func (a *App) channelThreadComposer(ch channels.Channel, threadTop channels.Topi
 	draftPtr := st.draftPtr(threadTop.ID)
 
 	ui.Box().Style(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(p.Hairline))
-	ui.Column().Key("ch-th-composer:"+threadTop.ID).Style(s.Width(s.Fill), s.Padding(8, 10, 10, 10), s.Gap(6), s.Background(p.SideFill)).Children(func() {
+	ui.Column().Key("ch-th-composer:"+threadTop.ID).Style(s.Width(s.Fill), s.Padding(8, 10, 10, 10), s.Gap(6)).Children(func() {
 		// Compact quick @mention chips.
 		channelRegion(a, func() string {
 			return fmt.Sprintf("%d:%s", st.revision, strings.Join(st.draftMentions[threadTop.ID], ","))

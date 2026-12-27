@@ -1901,6 +1901,7 @@ func scanMessages(rows *sql.Rows) ([]Message, error) {
 			if json.Unmarshal([]byte(workJSON), &wt) == nil {
 				msg.TurnGroup = wt.Group
 				msg.WorkAction = wt.Action
+				msg.DispatchMode = wt.DispatchMode
 				msg.DurationMs = wt.Millis
 				msg.Context = wt.Context
 				msg.HasRequests = len(wt.Requests) > 0

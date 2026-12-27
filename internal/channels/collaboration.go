@@ -30,7 +30,7 @@ func (c Collaboration) protocol(mcpAttached bool) string {
 		}
 		b.WriteString(strings.Join(tools, "、") + "。\n")
 		if c.Mode != "direct" {
-			b.WriteString("member_dispatch 默认在本轮结束后触发下游（immediate=true 可立即触发）；普通 @ 仅通知。\n")
+			b.WriteString("member_dispatch 默认在本轮结束后触发下游（immediate=true 可立即触发）；notify 和普通 @ 仅发布，不唤醒。追加指令用 followup，忙时排队，不打断。需要完成后自动回到自己验收时用 assign_review，接收方无需再反向派单。\n")
 			if c.SharedFilesEnabled() {
 				b.WriteString("补丁验收使用 member_dispatch(mode=verify, id=补丁号)，验收人使用 task_report(id=派单消息号, status=pass/fail/blocked)。\n")
 			}
@@ -221,7 +221,8 @@ func (w Workspace) interpret(ch Channel, self Member, r *WorkTurn, body string) 
 		if r.RepeatOf != 0 {
 			r.Skipped = "重复"
 			r.Summary = body
-			return body, nil
+			w.requestReview(ch, self, r)
+			return body, w.allowRequests(ch, r)
 		}
 	}
 	var lines []string
@@ -352,7 +353,38 @@ func (w Workspace) interpret(ch Channel, self Member, r *WorkTurn, body string) 
 	if r.Summary == "" {
 		r.Summary = brief(strings.Join(lines, " "), 160)
 	}
+	w.requestReview(ch, self, r)
 	return strings.Join(lines, "\n"), w.allowRequests(ch, r)
+}
+
+// Only a direct reply to an opted-in assignment can schedule acceptance.
+func (w Workspace) requestReview(ch Channel, self Member, r *WorkTurn) {
+	if r.Stop != "" || r.Trigger == 0 || ch.IsDM() || w.Mode == "direct" {
+		return
+	}
+	assignment := w.Turn(r.Trigger)
+	if assignment.DispatchMode != "assign_review" || assignment.Action != "member_assign" || assignment.Root != r.Root || assignment.Member == self.ID || w.assignmentOwner(assignment) != self.ID {
+		return
+	}
+	owner, ok := ch.MemberByID(assignment.Member)
+	if !ok || !owner.Enabled {
+		return
+	}
+	for _, req := range r.Requests {
+		if req.Member == owner.ID {
+			return
+		}
+	}
+	for _, turn := range w.Turns {
+		if turn.Group == r.Group && r.Group != "" && turn.Member == self.ID {
+			for _, req := range turn.Requests {
+				if req.Member == owner.ID {
+					return
+				}
+			}
+		}
+	}
+	r.addRequest(owner, fmt.Sprintf("请验收派单 #%d 的回复 #%d，独立核对结果并报告未完成项。", assignment.ID, r.ID))
 }
 
 func (w Workspace) allowRequests(ch Channel, r *WorkTurn) []Member {

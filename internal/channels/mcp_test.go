@@ -368,3 +368,78 @@ func TestChannelMCPPendingAndMessageModes(t *testing.T) {
 		t.Fatal("unexpected relay")
 	}
 }
+
+func TestChannelMCPFollowupReview(t *testing.T) {
+	h, d, ch, top, a, b := team(t)
+	ctx := context.Background()
+	h.SendUserMessageWithMentions(ctx, ch.ID, top.ID, "并行", []string{a.ID, b.ID}, nil)
+	d.pop()
+	d.pop()
+	ticket := channelmcp.Ticket{ID: SessionKey(ch.ID, top.ID, a.ID), Turn: h.MemberStatus(ch.ID, top.ID, a.ID).ActiveMsgID}
+	send := func(mode, text, status string) {
+		t.Helper()
+		res := h.ChannelTool("", ticket, channelmcp.Call{Name: "member_dispatch", Args: channelmcp.Args{Target: b.Handle, Mode: mode, Text: text, Immediate: mode != "followup"}})
+		if res.Error != "" || !strings.Contains(res.Text, `"delivery":"`+status+`"`) {
+			t.Fatalf("%s: %+v", mode, res)
+		}
+	}
+	send("notify", "仅供参考", "published_only")
+	send("followup", "补充检查", "queued")
+	send("assign_review", "汇总结果", "queued")
+	if _, ok := d.pop(); ok {
+		t.Fatal("busy member interrupted")
+	}
+	h.OnTurnDone(ctx, ch.ID, top.ID, a.ID, "已安排")
+	for _, want := range []string{"补充检查", "汇总结果"} {
+		h.OnTurnDone(ctx, ch.ID, top.ID, b.ID, "上一项结束")
+		req, ok := d.pop()
+		if !ok || req.Member.ID != b.ID || !strings.Contains(req.Prompt, "分工 "+want) {
+			t.Fatalf("missing followup %s: %s", want, req.Prompt)
+		}
+	}
+	h.OnTurnDone(ctx, ch.ID, top.ID, b.ID, "已汇总")
+	req, ok := d.pop()
+	if !ok || req.Member.ID != a.ID || !strings.Contains(req.Prompt, "请验收派单") {
+		t.Fatalf("missing review: %s", req.Prompt)
+	}
+	h.OnTurnDone(ctx, ch.ID, top.ID, a.ID, "验收通过")
+	if _, ok := d.pop(); ok {
+		t.Fatal("review loop")
+	}
+}
+
+func TestReviewRelayGuards(t *testing.T) {
+	_, _, ch, _, a, b := team(t)
+	assignment := WorkTurn{ID: 2, Root: 1, Member: a.ID, Action: "member_assign", DispatchMode: "assign_review", Requests: []Request{{Member: b.ID, Text: "检查"}}}
+	for _, tc := range []string{"paused", "limit", "once", "manual", "ordinary", "wrongRoot", "disabled", "normal"} {
+		t.Run(tc, func(t *testing.T) {
+			c := ch
+			w := Workspace{Turns: []WorkTurn{assignment}}
+			reply := WorkTurn{ID: 3, Trigger: 2, Root: 1, Group: "reply", Hop: 1, Member: b.ID}
+			switch tc {
+			case "paused":
+				reply.Stop = "暂停"
+			case "limit":
+				c.MaxAutoHops = 1
+			case "once":
+				w.Mode = "once"
+			case "manual":
+				w.Turns = append(w.Turns, WorkTurn{Group: "reply", Member: b.ID, Requests: []Request{{Member: a.ID}}})
+			case "ordinary":
+				w.Turns[0].DispatchMode = "assign"
+			case "wrongRoot":
+				reply.Root = 9
+			case "disabled":
+				c.Members = []Member{b}
+			}
+			_, targets := w.interpret(c, b, &reply, "检查完成")
+			if tc == "normal" {
+				if len(targets) != 1 || targets[0].ID != a.ID {
+					t.Fatal("missing reviewer")
+				}
+			} else if len(targets) != 0 {
+				t.Fatal("unexpected callback")
+			}
+		})
+	}
+}

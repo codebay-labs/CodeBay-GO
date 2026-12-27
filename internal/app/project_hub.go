@@ -734,7 +734,7 @@ func (a *App) projectHubBody(width float32) {
 			})
 		})
 		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(p.DrawerDivider))
-		ui.ScrollView().Key("projects:"+g.host).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Background(mixColor(p.Surface, p.Rail, 0.58)), style.Padding(16), style.Gap(10)).Children(func() {
+		ui.ScrollView().Key("projects:"+g.host).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Padding(16), style.Gap(10)).Children(func() {
 			if g.host != "" && (disabled || a.remoteBackendFor(g.host) == nil || len(g.items) == 0) {
 				a.machineConnectionRow(g)
 			}

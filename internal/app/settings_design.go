@@ -15,9 +15,10 @@ import (
 // rather than the editor chrome's palette.
 func (a *App) settingsPalette() Palette {
 	p := a.palette
+	// Settings follows the group chat split: navigation uses the drawer ground
+	// and content inherits the group chat message ground.
+	p.SettingsGround, p.SettingsSide = workspaceContentGround(p), p.Drawer
 	if p.Dark {
-		p.SettingsGround = hex(0x141518)
-		p.SettingsSide = hex(0x18191D)
 		p.Surface = hex(0x1C1E22)
 		p.Raised = hex(0x2A2D34)
 		p.PopoverGround = hex(0x141518)
@@ -41,8 +42,6 @@ func (a *App) settingsPalette() Palette {
 		p.OnInk = hex(0xFFFFFF)
 		return p
 	}
-	p.SettingsGround = hex(0xFAFAFB)
-	p.SettingsSide = hex(0xF3F4F6)
 	p.Surface = hex(0xFFFFFF)
 	p.Raised = hex(0xFFFFFF)
 	p.PopoverGround = hex(0xFFFFFF)

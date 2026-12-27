@@ -21,7 +21,7 @@ var specs = []spec{
 	{"channel_search", "Search this topic by keyword or #ID, or search user-saved group knowledge with scope=channel.", "text scope?", "chat"},
 	{"workspace_get", "Get task owners, status, results and unresolved blockers or decisions. Default 12, max 50 per section.", "limit?", "workspace"},
 	{"member_list", "List enabled members and availability. Supply target handle for skills, optionally filtered by text.", "target? text?", ""},
-	{"member_dispatch", "Ask or assign a member, notify without waking, or verify a patch by id and optional version. Dispatch waits for turn end unless immediate=true.", "target text mode? immediate? id? version?", "relay"},
+	{"member_dispatch", "Use assign_review to wake the sender for acceptance after the assignee replies. followup queues instructions immediately for the next available turn without interrupting. notify only publishes, even with immediate=true. ask, assign and verify (patch id) wait for sender turn end unless immediate=true.", "target text mode? immediate? id? version?", "relay"},
 	{"task_report", "Report update/complete for your assignment id, block/decision for missing input, or pass/fail/blocked for a verification assignment id. Direct questions only need a final answer.", "status text id?", ""},
 	{"artifact_publish", "Share a project file or unified patch up to 16 MiB.", "path kind? name? text?", "files"},
 	{"artifact_read", "List files or read by id. Download requires a destination filename. For image use message id and 1-based version.", "action? id? version? path? patches_only?", "files"},
@@ -30,7 +30,7 @@ var specs = []spec{
 var choices = map[string][]string{
 	"channel_messages.mode": {"recent", "unread", "sync", "get", "reply"},
 	"channel_search.scope":  {"topic", "channel"},
-	"member_dispatch.mode":  {"ask", "assign", "notify", "verify"},
+	"member_dispatch.mode":  {"ask", "assign", "notify", "followup", "assign_review", "verify"},
 	"task_report.status":    {"update", "complete", "block", "decision", "pass", "fail", "blocked"},
 	"artifact_publish.kind": {"file", "patch"},
 	"artifact_read.action":  {"list", "read", "diff", "download", "image"},
@@ -85,7 +85,7 @@ func toolsFor(caps *capabilities) []any {
 			if values := choices[key]; values != nil {
 				if caps != nil && !caps.SharedFiles {
 					if key == "member_dispatch.mode" {
-						values = values[:3]
+						values = values[:len(values)-1]
 					}
 					if key == "task_report.status" {
 						values = values[:4]

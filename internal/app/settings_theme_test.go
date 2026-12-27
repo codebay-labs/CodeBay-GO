@@ -50,4 +50,17 @@ func TestWindowBackgroundFollowsTheTheme(t *testing.T) {
 			t.Fatalf("background %q is not a hex colour a window takes", c)
 		}
 	}
+
+	// Settings content inherits the group chat message area ground; keep the
+	// baseline literal so the window pre-paint colour tracks the page itself.
+	state.appearance = "light"
+	state.palette = PaletteFor("light", false).onGround(state.terminalGround())
+	if got, want := state.settingsBackground(), "#F6F6F7"; got != want {
+		t.Fatalf("settings background = %q, want group chat ground %q", got, want)
+	}
+	state.appearance = "dark"
+	state.palette = PaletteFor("dark", false).onGround(state.terminalGround())
+	if got, want := state.settingsBackground(), "#090A0D"; got != want {
+		t.Fatalf("dark settings background = %q, want group chat ground %q", got, want)
+	}
 }

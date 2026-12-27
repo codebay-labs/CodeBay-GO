@@ -301,3 +301,16 @@ func TestChannelSidebarContextMenu(t *testing.T) {
 		})
 	}
 }
+
+func TestChannelDispatchBadges(tst *testing.T) {
+	for _, tc := range []struct{ action, mode, want string }{
+		{"member_notify", "notify", t("仅通知 · 不唤醒", "Notification only · No wake-up")},
+		{"member_ask", "followup", t("追加指令 · 忙时排队", "Follow-up · Queues if busy")},
+		{"member_assign", "assign_review", t("派单 · 回复后自动验收", "Assignment · Review on reply")},
+	} {
+		_, badge, _, _ := channelStatusRowMeta(channels.Channel{}, channels.Message{WorkAction: tc.action, DispatchMode: tc.mode}, Palette{})
+		if badge != tc.want {
+			tst.Errorf("%s = %q", tc.mode, badge)
+		}
+	}
+}

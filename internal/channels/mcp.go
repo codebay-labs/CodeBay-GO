@@ -266,7 +266,10 @@ func (h *Hub) channelTool(remote string, t channelmcp.Ticket, c channelmcp.Call)
 			c.Name = "member_notify"
 		case "verify":
 			c.Name = "verify_request"
-		case "assign":
+		case "followup":
+			deferTurnEnd = false
+			c.Name = "member_ask"
+		case "assign", "assign_review":
 			c.Name = "member_assign"
 		default:
 			c.Name = "member_ask"
@@ -436,20 +439,26 @@ func (h *Hub) channelTool(remote string, t channelmcp.Ticket, c channelmcp.Call)
 
 var noteKinds = map[string]string{"task_request_decision": "待决", "task_block": "阻塞"}
 
-func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c channelmcp.Call, preflight, deferTurnEnd bool) (channelmcp.Result, error) {
+func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c channelmcp.Call, preflight, deferTurnEnd bool) (result channelmcp.Result, resultErr error) {
 	var zero channelmcp.Result
 	h.finishMu.Lock()
 	var target Member
 	var msg Message
 	defer func() {
+		if msg.ID > 0 && target.ID != "" && deferTurnEnd {
+			h.enqueueDeferredDispatch(ch.ID, top.ID, m.ID, target.ID, msg)
+		}
 		h.finishMu.Unlock()
 		if msg.ID > 0 {
-			if target.ID != "" {
-				if deferTurnEnd {
-					h.enqueueDeferredDispatch(ch.ID, top.ID, m.ID, target.ID, msg)
+			if target.ID != "" && !deferTurnEnd {
+				receipt := map[string]any{"id": msg.ID, "published": true}
+				if err := h.triggerMemberWithMessage(context.Background(), ch.ID, top.ID, target.ID, msg.Hop+1, &msg, false, 0); err != nil {
+					receipt["delivery"] = "failed"
+					receipt["reason"] = err.Error()
 				} else {
-					h.triggerMemberWith(context.Background(), ch.ID, top.ID, target.ID, msg.Hop+1, &msg, false)
+					receipt["delivery"] = h.dispatchState(SessionKey(ch.ID, top.ID, target.ID), msg.ID)
 				}
+				result, resultErr = jsonResult(receipt)
 			}
 			h.notify(ch.ID, top.ID)
 		}
@@ -514,6 +523,10 @@ func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c c
 		text = target.Label() + " · " + text
 		target = Member{}
 	case "verify_request", "member_ask", "member_assign":
+		r.DispatchMode = a.Mode
+		if r.DispatchMode == "assign_review" && (ch.RelayMode(w.Mode) == "once" || r.Hop+2 > ch.EffectiveMaxAutoHops()) {
+			return zero, errors.New("relay policy does not allow a return turn for review")
+		}
 		if h.IsTopicPaused(top.ID) || (ch.Collaboration.DecisionPauseEnabled() && w.stopped(parent.Root)) {
 			return zero, errors.New("relay paused")
 		}
@@ -588,8 +601,11 @@ func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c c
 	if file != nil {
 		return jsonResult(file)
 	}
+	if c.Name == "member_notify" {
+		return jsonResult(map[string]any{"id": msg.ID, "published": true, "delivery": "published_only", "wakes_member": false})
+	}
 	if deferTurnEnd && target.ID != "" {
-		return jsonResult(map[string]any{"id": msg.ID, "published": true, "queued_until_turn_end": true})
+		return jsonResult(map[string]any{"id": msg.ID, "published": true, "queued_until_turn_end": true, "delivery": "deferred"})
 	}
 	return jsonResult(map[string]any{"id": msg.ID, "published": true})
 }
@@ -659,4 +675,24 @@ func (w Workspace) Tasks() []SharedTask {
 		p.Latest = brief(r.Summary, 180)
 	}
 	return tasks
+}
+
+// dispatchState reports a queue snapshot, never a read receipt.
+func (h *Hub) dispatchState(key string, id int64) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if m := h.live[key]; m != nil {
+		for _, q := range m.queue {
+			if q.msg != nil && q.msg.ID == id {
+				return "queued"
+			}
+		}
+		if m.waiting != nil && m.waiting.msg != nil && m.waiting.msg.ID == id {
+			return "waiting_lock"
+		}
+		if m.activeMsgID != 0 && m.work.Trigger == id {
+			return "started"
+		}
+	}
+	return "dispatched"
 }

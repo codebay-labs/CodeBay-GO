@@ -1,18 +1,24 @@
 # CodeBay Chat Android 客户端
 
-基于 MyGo（beta.17）的 Android 群聊客户端，仅实现群聊的日常对话闭环。桌面端
+基于 MyGo（beta.17）的 Android 聊天客户端，覆盖群聊、群内话题与一对一私聊。桌面端
 daemon 仍持有 Store、Hub 与执行状态；手机端不运行 daemon，也不做数据库同步，
 所有请求经 Tailscale 加密隧道访问桌面端主 App 管理的本机后台服务（daemon）。
 
 连接采用**扫码配对**：主 App 左侧栏的手机配对入口打开悬浮面板并展示一次性二维码，
-手机扫码后自动完成配对并进入群列表。手机端不提供地址、端口或令牌的输入/粘贴入口，
+手机扫码后自动完成配对并进入“消息”首页。手机端不提供地址、端口或令牌的输入/粘贴入口，
 也没有手输后备。
 
 ## 范围
 
-- 仅群聊：扫码配对、群列表、话题切换/新建、消息阅读与向前分页、@成员选择与文本
-  发送、流式状态、错误提示与断线重连。
-- 不包含私聊、终端、Git、项目管理、机器人配置或远程通用 RPC。
+- 飞书式单栏界面，底部三栏为消息 / 通讯录 / 我的：
+  - 消息：扫码配对、合并展示群聊与私聊会话及群内话题，支持全部/群聊/私聊/话题筛选；
+    群聊进入话题列表，可切换/新建话题；私聊直接进入一对一对话；话题行可直达讨论。
+  - 通讯录：列出群组（点击进入群聊）与成员（点击发起或打开私聊）；同一成员已有私聊时
+    复用已有会话，不重复创建。
+  - 我的：连接状态、会话说明、群聊/私聊/成员计数、刷新通讯录与断开连接。
+  - 对话：消息阅读与向前分页、群聊 @成员快捷选择与文本发送、流式状态、错误提示与断线重连；
+    私聊不显示成员 @ 快捷按钮。
+- 不包含终端、Git、项目管理、机器人配置、群成员管理或远程通用 RPC。
 - 手机端只使用 MyGo、Go 标准库与轻量 DTO（`internal/mobilechat`）。
 - 会话令牌与一次性配对码仅保存在进程内存中；断开连接或进程退出即丢失，需要重扫。
 
@@ -23,7 +29,7 @@ daemon 仍持有 Store、Hub 与执行状态；手机端不运行 daemon，也�
 | `cmd/android/main.go` | Android 入口：创建隐藏窗口视图并注册前后台事件 |
 | `cmd/android/app.go` | 扫码配对、会话、轮询生命周期、发送与翻页状态机（单 UI 线程） |
 | `cmd/android/scan_camera.go` | 相机权限与 MyGo `plugins/camera` 预览会话封装 |
-| `cmd/android/view.go` | 单栏逐层返回的界面：扫码入口/扫码页、群聊、话题、新建话题、对话 |
+| `cmd/android/view.go` | 飞书式单栏界面：底部消息/通讯录/我的、扫码入口/扫码页、首页筛选列表、群聊话题、新建话题、群聊/私聊对话与消息气泡 |
 | `cmd/android/mygo.json` | 独立 MyGo 应用配置（包名 `com.codebay.chat`，ABI `arm64`） |
 | `cmd/android/android.mod` / `android.sum` | 独立的 Go 模块文件，固定 MyGo `v1.0.0-beta.17` |
 | `internal/mobilechat` | 纯逻辑包：端点校验、配对二维码解析与兑换、HTTP 客户端、聊天状态合并、轮询退避 |
@@ -91,16 +97,26 @@ daemon 仍持有 Store、Hub 与执行状态；手机端不运行 daemon，也�
 ## 界面与交互
 
 - 根页面只有“扫码配对”入口与说明，无地址/端口/令牌输入框或粘贴入口。
+- 配对成功后默认进入“消息”首页（`/groups`）：可一键刷新群聊、私聊、通讯录与话题；顶部
+  筛选 chips 为全部/群聊/私聊/话题；会话卡片采用圆角头像 + 标题/副标题/标签。底部导航
+  切换消息、通讯录、我的，切换标签会重置到该栏根页面。
+- 通讯录页（`/contacts`）分为群组与成员两段；点击成员调用 `POST /v1/dms`，在途期间忽略
+  重复点击并显示“正在打开私聊…”，失败保留在当前页并展示脱敏错误，不自动重试；已有私聊
+  直接打开缓存会话。
+- 我的页（`/me`）显示连接状态与统计，提供刷新通讯录与断开连接。
 - 相机权限：未决定时请求；被拒绝时展示“打开系统设置”“重试”；
   系统受限时提示无法扫码并提供“重试”；相机启动失败或权限查询不可用时展示通用
   错误与“重试”。所有失败状态均有明确文案，不展示二维码原文或凭据。
-- 单栏路由栈（`ui.Router` + `SystemStack`）：扫码页 → 群列表 → 话题 → 对话；
-  系统返回键/手势逐层返回。在非系统栈环境（如桌面测试）下显示自绘返回按钮。
-- 对话页：顶部状态条（离线/重试、暂停刷新、令牌失效、刷新中），消息气泡区
-  （`user` 靠右、`member` 靠左、`system` 居中），流式状态徽标
-  （`running` 显示“回复中…/Replying…”，`failed`、`canceled` 各有提示）。
-- 输入区：成员快捷 `@handle` 按钮，点击在草稿末尾追加 `@handle `；多行输入框
-  高亮已输入的 `@handle`；发送按钮在请求进行中禁用并显示“发送中…/Sending…”。
+- 单栏路由栈（`ui.Router` + `SystemStack`）：扫码页 → 消息/通讯录/我的 → 话题 → 对话，
+  或通讯录 → 私聊对话；系统返回键/手势逐层返回。在非系统栈环境（如桌面测试）下显示自绘
+  返回按钮。
+- 对话页：顶部状态条（离线/重试、暂停刷新、令牌失效、刷新中），消息气泡区带圆角头像与
+  气泡（`user` 靠右、`member` 靠左、`system` 居中），流式状态徽标
+  （`running` 显示“回复中…/Replying…”，`failed`、`canceled` 各有提示）。群聊/私聊复用同一
+  对话页，标题分别显示“群名 · 话题”或“成员名 · 私聊”。
+- 输入区：群聊显示成员快捷 `@handle` 按钮，点击在草稿末尾追加 `@handle `，多行输入框
+  高亮已输入的 `@handle`；私聊不显示成员快捷按钮，但发送流程与防重复提交一致；发送按钮在
+  请求进行中禁用并显示“发送中…/Sending…”。
 - 翻页：消息按 ID 升序展示最近 50 条；`has_more` 为真时顶部显示“加载更早消息”，
   加载后保持当前视口位置。
 - 断档补齐：每次刷新除取最近一页外，若新页最早 ID 仍高于本地已知最新 ID（例如后台
@@ -144,7 +160,8 @@ daemon 仍持有 Store、Hub 与执行状态；手机端不运行 daemon，也�
   （独立随机 32 字节会话令牌）。其他状态码、缺失 `no-store`、多余/重复字段、
   非 64 位小写 hex 均拒绝。
 - 配对码/会话令牌/二维码原文均不进入 URL、日志、剪贴板、文件、仓库或错误提示；
-  错误信息会脱敏一次性码与会话令牌，并限制长度。
+  错误信息会脱敏当前会话令牌、显式传入的配对码、`Bearer` 凭据及 64 位 hex / 43 字符
+  token 形态串，并限制长度。
 - 地址只接受 `ip:port` 形式的 Tailscale IPv4（`100.64.0.0/10`）加端口；拒绝域名、
   路径、查询串、IPv6、端口 0 或越界。
 - 禁用系统代理（`Proxy: nil`），不跟随重定向（3xx 直接作为错误返回）。
@@ -157,7 +174,8 @@ daemon 仍持有 Store、Hub 与执行状态；手机端不运行 daemon，也�
 
 ## Android 权限说明（以当前构建实测为准）
 
-对 `codebay-chat-0.1.0.apk` 执行 `aapt2 dump permissions/badging` 实测声明：
+对最新构建的 `codebay-chat-0.1.0.apk` 执行 `aapt2 dump permissions` 实测声明（与上一版
+权限集合一致）：
 
 | 权限 | 来源/用途 |
 | --- | --- |
@@ -213,18 +231,20 @@ GOTOOLCHAIN=auto GOFLAGS=-modfile=$PWD/android.mod go tool mygo build -platform 
 ```bash
 GOTOOLCHAIN=auto GOFLAGS=-modfile=$PWD/cmd/android/android.mod \
   go test ./internal/mobilechat \
-  -run 'TestParsePairQR|TestValidatePairCode|TestPair|TestNewClient|TestGroupsRequest|TestApplyLatest|TestOlderPaging' \
+  -run 'TestParsePairQR|TestValidatePairCode|TestPair|TestNewClient|TestGroupsRequest|TestApplyLatest|TestOlderPaging|TestDMs|TestContacts|TestOpenDM|TestManageDMs' \
   -count=3
 
 GOTOOLCHAIN=auto GOFLAGS=-modfile=$PWD/cmd/android/android.mod \
   go test ./cmd/android \
-  -run 'TestPairing|TestCamera|TestSuspendCancels|TestChatFlow|TestOlderPaging|TestSendFailure|TestSessionUnauthorized|TestOfflineReconnect|TestSuspendResume|TestSwitchTopics|TestNewTopicFlow|TestDisconnect|TestEnglish|TestMention|TestFetchLatest|TestResumeCatchUp|TestForbidden' \
+  -run 'TestPairing|TestCamera|TestSuspendCancels|TestChatFlow|TestOlderPaging|TestSendFailure|TestSessionUnauthorized|TestOfflineReconnect|TestSuspendResume|TestSwitchTopics|TestNewTopicFlow|TestDisconnect|TestEnglish|TestMention|TestFetchLatest|TestResumeCatchUp|TestForbidden|TestHomeAggregates|TestContactsOpens|TestOpenDM|TestMeTab|TestHomeRefresh|TestDMHelper' \
   -count=3
 ```
 
 - `internal/mobilechat`：端点校验、配对二维码严格解析与非法输入拒绝、配对请求
   鉴权头/正文/不跟随重定向/`Cache-Control: no-store`/会话令牌格式/错误脱敏、
-  HTTP 客户端分页参数、状态合并与底部边界、轮询退避。
+  HTTP 客户端分页参数、状态合并与底部边界、轮询退避；`dm_test.go` 覆盖
+  `GET /v1/dms`、`GET /v1/contacts`、`POST /v1/dms`（handle 不进入 URL、校验先于网络、
+  失败不重试、非法响应拒绝）与 Manager 的 DM/联系人副本隔离。
 - `cmd/android`：`ui.Tester` + 假 `chatAPI`/假配对驱动/假相机/假权限，覆盖扫码入口
   无手输控件、相机权限拒绝/受限/授权/启动失败、有效二维码自动配对进入群列表、
   无效二维码需重扫、配对失败不自动重试且可重扫、多帧重复与旧扫码回调丢弃、
@@ -233,7 +253,9 @@ GOTOOLCHAIN=auto GOFLAGS=-modfile=$PWD/cmd/android/android.mod \
   状态更新、@选择与发送、向前分页、失败保稿与防重复提交、会话内 401 提示重连、
   403 可恢复与保稿、离线自动重连与手动重试、前后台暂停/恢复补拉（含超过一页的
   断档补齐与非连续 ID、失败重试、取消）、跨话题防串话、新建话题、断开清除令牌、
-  英文语言与深色主题、@高亮范围。
+  英文语言与深色主题、@高亮范围；本次新增 `feishu_test.go` 覆盖首页聚合与四类筛选、
+  通讯录打开私聊并发送（复用已有 DM 不再 POST）、在途重复点击只写一次、私聊入口失败
+  脱敏且不自动重试、我的页统计与断开、断开时丢弃在途 OpenDM 响应、目录刷新失败保留会话。
 
 ## 安装与使用
 
@@ -244,17 +266,22 @@ GOTOOLCHAIN=auto GOFLAGS=-modfile=$PWD/cmd/android/android.mod \
 3. 安装 APK（例如 `adb install cmd/android/dist/android/codebay-chat-0.1.0.apk`），
    打开 CodeBay Chat。
 4. 点击“扫码配对”，首次使用时允许相机权限，扫描电脑端主 App 面板中的二维码。
-5. 配对成功后自动进入群列表；选择群聊 → 选择或新建话题 → 阅读消息、点成员按钮
-   插入 `@handle`、输入内容后点击“发送”。
+5. 配对成功后自动进入“消息”首页：选择群聊 → 选择或新建话题 → 阅读消息、点成员按钮
+   插入 `@handle`、输入内容后点击“发送”；或点底部“通讯录” → 点击成员发起私聊 →
+   输入内容发送。点“我的”可查看连接状态、统计并断开连接。
 6. 电脑端二维码过期可在面板点击“刷新二维码”后重新扫码；关闭面板会停止配对并
    撤销未用码。断网时对话页顶部显示连接中断，恢复后自动重连，也可点击“重试”。
    **不要在电脑端或手机端打印、截图或转发二维码/令牌。**
 
 ## 验证状态与已知限制
 
-- 已通过（本地定向测试，假服务/假设备）：`internal/mobilechat` 与 `cmd/android`
-  上述用例连续三轮全部通过；`gofmt` 无差异；Android 独立模块与根模块
+- 上一轮群聊版本已验证（本地定向测试，假服务/假设备）：`internal/mobilechat` 与
+  `cmd/android` 原用例连续三轮全部通过；`gofmt` 无差异；Android 独立模块与根模块
   `go build` / `go vet` 通过；`make build` 通过。
+- 本次群聊+话题+私聊改造已通过（本地定向，单轮）：`go test ./cmd/android -count=1`
+  （原有 29 项 + 新增 7 项）、`go test ./internal/mobilechat -count=1`（含新增 6 项 DM/联系人
+  用例）、`go test ./internal/chatbridge -count=1`；`gofmt` 无差异；APK 用 NDK r28c + JDK 17
+  + MyGo beta.17 重新构建成功（见下）。
 - 桌面端主 App 配对入口（本地定向测试，假 daemon/假时钟）：`internal/app` 的
   `TestPairing*` 覆盖 RPC 包装与参数、端口默认/边界与持久化、打开即按配置端口启动、
   二维码/倒计时/状态/设备数展示、刷新替换与旧回调代次丢弃、轮询状态转换、端口校验
@@ -262,13 +289,13 @@ GOTOOLCHAIN=auto GOFLAGS=-modfile=$PWD/cmd/android/android.mod \
   `internal/settings` 覆盖 `pairing.port` 默认 8787、写入与类型校验；上述用例均以
   `-count=3` 通过，`go build` / `go vet` / `make build` 通过。
 - 已构建并核验 APK（本地 NDK r28c + JDK 17 + MyGo beta.17）：
-  - 文件：`cmd/android/dist/android/codebay-chat-0.1.0.apk`（16.4 MB，未提交）
+  - 文件：`cmd/android/dist/android/codebay-chat-0.1.0.apk`（约 16.6 MB，未提交）
   - 包名 `com.codebay.chat`，版本 0.1.0（versionCode 1），minSdk 26
   - ABI：`arm64-v8a`（`libmygoapp.so`、AndroidX 相机 JNI 库）
   - 权限：见上方“Android 权限说明”
   - 签名：APK Signature Scheme v2，Android Debug 证书
 - 已通过 USB 覆盖安装扫码调试包并核对安装包摘要。
 - 尚未验证（需真机/模拟器与真实网络）：相机扫码权限流程、真实 Tailscale
-  跨设备连接、主 App 面板 + daemon pairing listener 与手机的真实扫码联调、群聊
-  收发/@回复/重连/分页的真机验收、真实二维码失效/刷新/撤销场景、进程退出后重扫、
+  跨设备连接、主 App 面板 + daemon pairing listener 与手机的真实扫码联调、群聊与私聊
+  收发/@回复/重连/分页的真机验收、通讯录/发起私聊的真机验收、真实二维码失效/刷新/撤销场景、进程退出后重扫、
   真实原生窗口交互。

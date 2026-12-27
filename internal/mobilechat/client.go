@@ -165,6 +165,87 @@ func (c *Client) Groups(ctx context.Context) ([]Group, error) {
 	return groups, nil
 }
 
+// DMs calls GET /v1/dms and validates every direct conversation.
+func (c *Client) DMs(ctx context.Context) ([]DM, error) {
+	var resp DMsResponse
+	if err := c.do(ctx, http.MethodGet, "/dms", nil, nil, &resp); err != nil {
+		return nil, err
+	}
+	out := make([]DM, 0, len(resp.DMs))
+	for _, dm := range resp.DMs {
+		if err := ValidateGroupID(dm.ID); err != nil {
+			return nil, fmt.Errorf("mobilechat: GET /v1/dms: invalid conversation: %w", err)
+		}
+		if err := ValidateTopicID(dm.TopicID); err != nil {
+			return nil, fmt.Errorf("mobilechat: GET /v1/dms: invalid topic: %w", err)
+		}
+		handle, err := ValidateContactHandle(dm.Peer.Handle)
+		if err != nil {
+			return nil, fmt.Errorf("mobilechat: GET /v1/dms: invalid peer: %w", err)
+		}
+		dm.Peer.Handle = handle
+		if strings.TrimSpace(dm.Peer.Name) == "" {
+			dm.Peer.Name = handle
+		}
+		if strings.TrimSpace(dm.Title) == "" {
+			dm.Title = dm.Peer.Name
+		}
+		out = append(out, dm)
+	}
+	return out, nil
+}
+
+// Contacts calls GET /v1/contacts.
+func (c *Client) Contacts(ctx context.Context) ([]Contact, error) {
+	var resp ContactsResponse
+	if err := c.do(ctx, http.MethodGet, "/contacts", nil, nil, &resp); err != nil {
+		return nil, err
+	}
+	out := make([]Contact, 0, len(resp.Contacts))
+	for _, contact := range resp.Contacts {
+		handle, err := ValidateContactHandle(contact.Handle)
+		if err != nil {
+			continue
+		}
+		contact.Handle = handle
+		if strings.TrimSpace(contact.Name) == "" {
+			contact.Name = handle
+		}
+		out = append(out, contact)
+	}
+	return out, nil
+}
+
+// OpenDM calls POST /v1/dms. It never retries automatically.
+func (c *Client) OpenDM(ctx context.Context, handle string) (DM, error) {
+	clean, err := ValidateContactHandle(handle)
+	if err != nil {
+		return DM{}, err
+	}
+	var dm DM
+	if err := c.do(ctx, http.MethodPost, "/dms", nil, OpenDMRequest{Handle: clean}, &dm); err != nil {
+		return DM{}, err
+	}
+	if err := ValidateGroupID(dm.ID); err != nil {
+		return DM{}, fmt.Errorf("mobilechat: POST /v1/dms: invalid conversation: %w", err)
+	}
+	if err := ValidateTopicID(dm.TopicID); err != nil {
+		return DM{}, fmt.Errorf("mobilechat: POST /v1/dms: invalid topic: %w", err)
+	}
+	peer, err := ValidateContactHandle(dm.Peer.Handle)
+	if err != nil {
+		return DM{}, fmt.Errorf("mobilechat: POST /v1/dms: invalid peer: %w", err)
+	}
+	dm.Peer.Handle = peer
+	if strings.TrimSpace(dm.Peer.Name) == "" {
+		dm.Peer.Name = peer
+	}
+	if strings.TrimSpace(dm.Title) == "" {
+		dm.Title = dm.Peer.Name
+	}
+	return dm, nil
+}
+
 // Topics calls GET /v1/topics?group_id=.
 func (c *Client) Topics(ctx context.Context, groupID string) ([]Topic, error) {
 	if err := ValidateGroupID(groupID); err != nil {

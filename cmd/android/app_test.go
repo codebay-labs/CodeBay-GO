@@ -46,6 +46,15 @@ type fakeAPI struct {
 
 	// pageSize overrides the server's 50-message page for paging tests.
 	pageSize int
+
+	dms          []mobilechat.DM
+	dmsErr       error
+	contacts     []mobilechat.Contact
+	contactsErr  error
+	openDMCalls  []string
+	openDMErr    error
+	openDMGate   chan struct{}
+	openDMResult *mobilechat.DM
 }
 
 type fakeSend struct {
@@ -141,6 +150,61 @@ func (f *fakeAPI) Messages(ctx context.Context, groupID, topicID string, before 
 	}
 	page := append([]mobilechat.Message(nil), all[start:end]...)
 	return mobilechat.MessagesResponse{Messages: page, HasMore: start > 0}, nil
+}
+
+func (f *fakeAPI) DMs(ctx context.Context) ([]mobilechat.DM, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.dmsErr != nil {
+		return nil, f.dmsErr
+	}
+	out := make([]mobilechat.DM, len(f.dms))
+	copy(out, f.dms)
+	return out, nil
+}
+
+func (f *fakeAPI) Contacts(ctx context.Context) ([]mobilechat.Contact, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.contactsErr != nil {
+		return nil, f.contactsErr
+	}
+	out := make([]mobilechat.Contact, len(f.contacts))
+	copy(out, f.contacts)
+	return out, nil
+}
+
+func (f *fakeAPI) OpenDM(ctx context.Context, handle string) (mobilechat.DM, error) {
+	f.mu.Lock()
+	f.openDMCalls = append(f.openDMCalls, handle)
+	gate := f.openDMGate
+	f.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return mobilechat.DM{}, ctx.Err()
+		}
+	}
+	f.mu.Lock()
+	res, err := f.openDMResult, f.openDMErr
+	f.mu.Unlock()
+	if err != nil {
+		return mobilechat.DM{}, err
+	}
+	if res != nil {
+		return *res, nil
+	}
+	dm := mobilechat.DM{
+		ID:      "dm-" + handle,
+		TopicID: "tdm-" + handle,
+		Peer:    mobilechat.Member{Handle: handle, Name: handle},
+		Title:   handle,
+	}
+	f.mu.Lock()
+	f.dms = append(f.dms, dm)
+	f.mu.Unlock()
+	return dm, nil
 }
 
 func (f *fakeAPI) SendMessage(ctx context.Context, groupID, topicID, text string) error {

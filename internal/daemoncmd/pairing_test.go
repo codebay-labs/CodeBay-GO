@@ -68,6 +68,14 @@ func (fakePairingBackend) SendMessage(context.Context, string, string, string) e
 	return nil
 }
 
+func (fakePairingBackend) ListProfiles(context.Context) ([]chatbridge.MemberInfo, error) {
+	return nil, nil
+}
+
+func (fakePairingBackend) CreateDM(context.Context, string) (chatbridge.ChannelInfo, error) {
+	return chatbridge.ChannelInfo{}, chatbridge.ErrNotFound
+}
+
 type addrOverrideListener struct {
 	net.Listener
 	remote net.Addr

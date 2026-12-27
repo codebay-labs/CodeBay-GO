@@ -34,6 +34,8 @@ type Backend interface {
 	CreateTopic(ctx context.Context, channelID, title string) (TopicInfo, error)
 	PageMessages(ctx context.Context, topicID string, before int64, limit int) (MessagePage, error)
 	SendMessage(ctx context.Context, channelID, topicID, text string) error
+	ListProfiles(ctx context.Context) ([]MemberInfo, error)
+	CreateDM(ctx context.Context, handle string) (ChannelInfo, error)
 }
 
 // IPCBackend talks to the desktop daemon over its local unix socket.
@@ -85,6 +87,110 @@ type wireMessagePage struct {
 	Messages []wireMessage `json:"messages"`
 	Older    bool          `json:"older"`
 	Newer    bool          `json:"newer"`
+}
+
+// wireProfile decodes the profile fields needed to create a DM locally. None
+// of these fields are ever returned to the phone; the public contact shape is
+// only handle and display name.
+type wireProfile struct {
+	ID             string   `json:"id"`
+	Handle         string   `json:"handle"`
+	Name           string   `json:"name"`
+	Avatar         string   `json:"avatar"`
+	AgentKind      string   `json:"agent_kind"`
+	Model          string   `json:"model"`
+	ThoughtLevel   string   `json:"thought_level"`
+	PermissionMode string   `json:"permission_mode"`
+	Kind           string   `json:"kind"`
+	RoleKind       string   `json:"role_kind"`
+	Remote         string   `json:"remote"`
+	WorkDir        string   `json:"work_dir"`
+	Role           string   `json:"role"`
+	Persona        string   `json:"persona"`
+	SkillMode      string   `json:"skill_mode"`
+	Skills         []string `json:"skills"`
+	AutoApprove    bool     `json:"auto_approve"`
+	CompactPercent int      `json:"compact_percent"`
+	BillionContext bool     `json:"billion_context"`
+}
+
+// normalizeContactHandle mirrors channels.NormalizeHandle so contact handles
+// round-trip between the address book and DM creation.
+func normalizeContactHandle(raw string) string {
+	s := strings.TrimSpace(raw)
+	for strings.HasPrefix(s, "@") {
+		s = strings.TrimPrefix(s, "@")
+	}
+	s = strings.TrimSpace(s)
+	return strings.Join(strings.Fields(s), "-")
+}
+
+func contactHandle(p wireProfile) string {
+	h := normalizeContactHandle(p.Handle)
+	if h == "" {
+		h = normalizeContactHandle(p.Name)
+	}
+	if h == "" {
+		h = "bot"
+	}
+	return h
+}
+
+func contactName(p wireProfile) string {
+	if name := strings.TrimSpace(p.Name); name != "" {
+		return name
+	}
+	return contactHandle(p)
+}
+
+// dmMember converts a profile to the channels.create member payload. The
+// values stay local to the daemon socket and are never echoed to the phone.
+type dmMemberPayload struct {
+	Handle         string   `json:"handle"`
+	DisplayName    string   `json:"display_name"`
+	Avatar         string   `json:"avatar,omitempty"`
+	AgentKind      string   `json:"agent_kind"`
+	Model          string   `json:"model,omitempty"`
+	ThoughtLevel   string   `json:"thought_level,omitempty"`
+	PermissionMode string   `json:"permission_mode,omitempty"`
+	Kind           string   `json:"kind,omitempty"`
+	RoleKind       string   `json:"role_kind,omitempty"`
+	Remote         string   `json:"remote,omitempty"`
+	WorkDir        string   `json:"work_dir"`
+	Role           string   `json:"role,omitempty"`
+	Persona        string   `json:"persona,omitempty"`
+	SkillMode      string   `json:"skill_mode,omitempty"`
+	Skills         []string `json:"skills,omitempty"`
+	AutoApprove    bool     `json:"auto_approve,omitempty"`
+	CompactPercent int      `json:"compact_percent,omitempty"`
+	BillionContext bool     `json:"billion_context,omitempty"`
+	Enabled        bool     `json:"enabled"`
+	ProfileID      string   `json:"profile_id,omitempty"`
+}
+
+func dmMemberFromProfile(p wireProfile) dmMemberPayload {
+	return dmMemberPayload{
+		Handle:         contactHandle(p),
+		DisplayName:    contactName(p),
+		Avatar:         p.Avatar,
+		AgentKind:      strings.TrimSpace(p.AgentKind),
+		Model:          p.Model,
+		ThoughtLevel:   p.ThoughtLevel,
+		PermissionMode: p.PermissionMode,
+		Kind:           p.Kind,
+		RoleKind:       p.RoleKind,
+		Remote:         p.Remote,
+		WorkDir:        p.WorkDir,
+		Role:           p.Role,
+		Persona:        p.Persona,
+		SkillMode:      p.SkillMode,
+		Skills:         p.Skills,
+		AutoApprove:    p.AutoApprove,
+		CompactPercent: p.CompactPercent,
+		BillionContext: p.BillionContext,
+		Enabled:        true,
+		ProfileID:      p.ID,
+	}
 }
 
 func sanitizeChannel(w wireChannel) ChannelInfo {
@@ -328,4 +434,86 @@ func (b *IPCBackend) SendMessage(ctx context.Context, channelID, topicID, text s
 		return fmt.Errorf("send message: %w", err)
 	}
 	return nil
+}
+
+// ListProfiles maps channels.profiles.list to public contacts (handle and
+// name only), deduplicated by normalized handle.
+func (b *IPCBackend) ListProfiles(ctx context.Context) ([]MemberInfo, error) {
+	var wire []wireProfile
+	if err := b.call(ctx, protocol.MethodChannelsProfilesList, map[string]any{}, &wire); err != nil {
+		return nil, err
+	}
+	out := make([]MemberInfo, 0, len(wire))
+	seen := make(map[string]bool, len(wire))
+	for _, p := range wire {
+		handle := contactHandle(p)
+		key := strings.ToLower(handle)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, MemberInfo{Handle: handle, Name: contactName(p)})
+	}
+	return out, nil
+}
+
+// CreateDM reuses an existing 1v1 conversation for handle or asks the desktop
+// to create one from the matching member profile. Only whitelisted fields are
+// sent upstream and only the sanitized channel is returned.
+func (b *IPCBackend) CreateDM(ctx context.Context, handle string) (ChannelInfo, error) {
+	want := normalizeContactHandle(handle)
+	if want == "" {
+		return ChannelInfo{}, ErrInvalid
+	}
+	channels, err := b.ListChannels(ctx)
+	if err != nil {
+		return ChannelInfo{}, err
+	}
+	for _, ch := range channels {
+		if !strings.EqualFold(ch.Kind, "dm") {
+			continue
+		}
+		for _, m := range ch.Members {
+			if strings.EqualFold(normalizeContactHandle(m.Handle), want) {
+				return ch, nil
+			}
+		}
+	}
+	var profiles []wireProfile
+	if err := b.call(ctx, protocol.MethodChannelsProfilesList, map[string]any{}, &profiles); err != nil {
+		return ChannelInfo{}, err
+	}
+	var match *wireProfile
+	for i := range profiles {
+		if strings.EqualFold(contactHandle(profiles[i]), want) {
+			match = &profiles[i]
+			break
+		}
+	}
+	if match == nil {
+		return ChannelInfo{}, ErrNotFound
+	}
+	member := dmMemberFromProfile(*match)
+	params := struct {
+		Kind          string            `json:"kind"`
+		DMProfileID   string            `json:"dm_profile_id,omitempty"`
+		Name          string            `json:"name"`
+		Collaboration map[string]string `json:"collaboration"`
+		Members       []dmMemberPayload `json:"members"`
+	}{
+		Kind:          "dm",
+		DMProfileID:   match.ID,
+		Name:          member.DisplayName,
+		Collaboration: map[string]string{"mode": "direct"},
+		Members:       []dmMemberPayload{member},
+	}
+	var created wireChannel
+	if err := b.call(ctx, protocol.MethodChannelsCreate, params, &created); err != nil {
+		return ChannelInfo{}, err
+	}
+	out := sanitizeChannel(created)
+	if out.ID == "" {
+		return ChannelInfo{}, ErrUpstream
+	}
+	return out, nil
 }

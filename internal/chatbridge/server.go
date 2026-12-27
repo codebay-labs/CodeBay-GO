@@ -245,6 +245,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		default:
 			methodNotAllowed(w, "GET, POST")
 		}
+	case "/v1/dms":
+		switch r.Method {
+		case http.MethodGet:
+			s.handleListDMs(w, r)
+		case http.MethodPost:
+			s.handleOpenDM(w, r)
+		default:
+			methodNotAllowed(w, "GET, POST")
+		}
+	case "/v1/contacts":
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w, "GET")
+			return
+		}
+		s.handleContacts(w, r)
 	default:
 		writeError(w, http.StatusNotFound, "not found")
 	}
@@ -405,6 +420,114 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, Topic{ID: topic.ID, Title: topic.Title})
 }
 
+func dmFromChannel(ch ChannelInfo) (DM, bool) {
+	if !strings.EqualFold(ch.Kind, "dm") || ch.ID == "" {
+		return DM{}, false
+	}
+	peer := Member{Handle: "bot", Name: ch.Name}
+	if len(ch.Members) > 0 {
+		peer = Member{Handle: ch.Members[0].Handle, Name: ch.Members[0].Name}
+		if peer.Name == "" {
+			peer.Name = peer.Handle
+		}
+	}
+	if peer.Name == "" {
+		peer.Name = ch.Name
+	}
+	title := ch.Name
+	if title == "" {
+		title = peer.Name
+	}
+	topicID := ""
+	for _, t := range ch.Topics {
+		if t.ID != "" {
+			topicID = t.ID
+			break
+		}
+	}
+	if topicID == "" {
+		return DM{}, false
+	}
+	return DM{ID: ch.ID, Peer: peer, TopicID: topicID, Title: title}, true
+}
+
+func (s *Server) handleListDMs(w http.ResponseWriter, r *http.Request) {
+	if _, err := parseQuery(r.URL.RawQuery, map[string]bool{}); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid query")
+		return
+	}
+	ctx, cancel := s.upstreamContext(r)
+	defer cancel()
+	channels, err := s.backend.ListChannels(ctx)
+	if err != nil {
+		writeBackendError(w, err)
+		return
+	}
+	out := make([]DM, 0, len(channels))
+	for _, ch := range channels {
+		if dm, ok := dmFromChannel(ch); ok {
+			out = append(out, dm)
+		}
+	}
+	writeJSON(w, http.StatusOK, dmsResponse{DMs: out})
+}
+
+func (s *Server) handleContacts(w http.ResponseWriter, r *http.Request) {
+	if _, err := parseQuery(r.URL.RawQuery, map[string]bool{}); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid query")
+		return
+	}
+	ctx, cancel := s.upstreamContext(r)
+	defer cancel()
+	profiles, err := s.backend.ListProfiles(ctx)
+	if err != nil {
+		writeBackendError(w, err)
+		return
+	}
+	out := make([]Contact, 0, len(profiles))
+	for _, p := range profiles {
+		handle := normalizeContactHandle(p.Handle)
+		name := strings.TrimSpace(p.Name)
+		if handle == "" {
+			continue
+		}
+		if name == "" {
+			name = handle
+		}
+		out = append(out, Contact{Handle: handle, Name: name})
+	}
+	writeJSON(w, http.StatusOK, contactsResponse{Contacts: out})
+}
+
+func (s *Server) handleOpenDM(w http.ResponseWriter, r *http.Request) {
+	if _, err := parseQuery(r.URL.RawQuery, map[string]bool{}); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid query")
+		return
+	}
+	var req openDMRequest
+	if !s.decodeJSON(w, r, &req) {
+		return
+	}
+	handle := normalizeContactHandle(req.Handle)
+	if handle == "" || !validID(handle) {
+		writeError(w, http.StatusBadRequest, "invalid handle")
+		return
+	}
+	ctx, cancel := s.upstreamContext(r)
+	defer cancel()
+	ch, err := s.backend.CreateDM(ctx, handle)
+	if err != nil {
+		writeBackendError(w, err)
+		return
+	}
+	dm, ok := dmFromChannel(ch)
+	if !ok {
+		writeError(w, http.StatusBadGateway, "upstream error")
+		return
+	}
+	writeJSON(w, http.StatusOK, dm)
+}
+
 func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	q, err := parseQuery(r.URL.RawQuery, map[string]bool{
 		"group_id": true,
@@ -434,7 +557,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		writeBackendError(w, err)
 		return
 	}
-	if strings.EqualFold(ch.Kind, "dm") || ch.ID != groupID {
+	if ch.ID != groupID {
 		writeError(w, http.StatusForbidden, "forbidden")
 		return
 	}
@@ -482,7 +605,7 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		writeBackendError(w, err)
 		return
 	}
-	if strings.EqualFold(ch.Kind, "dm") || ch.ID != req.GroupID {
+	if ch.ID != req.GroupID {
 		writeError(w, http.StatusForbidden, "forbidden")
 		return
 	}

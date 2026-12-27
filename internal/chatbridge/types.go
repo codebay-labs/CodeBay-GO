@@ -19,6 +19,21 @@ type Topic struct {
 	Title string `json:"title"`
 }
 
+// DM is the public direct-message conversation shape. Only the peer and the
+// default topic are exposed; no profile settings or workspace paths leak.
+type DM struct {
+	ID      string `json:"id"`
+	Peer    Member `json:"peer"`
+	TopicID string `json:"topic_id"`
+	Title   string `json:"title"`
+}
+
+// Contact is one person shown in the phone address book.
+type Contact struct {
+	Handle string `json:"handle"`
+	Name   string `json:"name"`
+}
+
 // Message is the public message shape. Only whitelisted fields are exposed.
 type Message struct {
 	ID     int64  `json:"id"`
@@ -34,6 +49,18 @@ type groupsResponse struct {
 
 type topicsResponse struct {
 	Topics []Topic `json:"topics"`
+}
+
+type dmsResponse struct {
+	DMs []DM `json:"dms"`
+}
+
+type contactsResponse struct {
+	Contacts []Contact `json:"contacts"`
+}
+
+type openDMRequest struct {
+	Handle string `json:"handle"`
 }
 
 type messagesResponse struct {

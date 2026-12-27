@@ -236,9 +236,11 @@ func EqualMessages(a, b []Message) bool { return slices.Equal(a, b) }
 // conversations. It is not safe for concurrent use; only the UI thread
 // mutates it, while network results are applied through posted callbacks.
 type Manager struct {
-	groups []Group
-	topics map[string][]Topic
-	chats  map[ChatKey]*Chat
+	groups   []Group
+	dms      []DM
+	contacts []Contact
+	topics   map[string][]Topic
+	chats    map[ChatKey]*Chat
 }
 
 // NewManager returns an empty model.
@@ -268,6 +270,43 @@ func (m *Manager) Groups() []Group {
 	}
 	return out
 }
+
+// SetDMs replaces the direct conversation list.
+func (m *Manager) SetDMs(dms []DM) {
+	m.dms = append([]DM(nil), dms...)
+}
+
+// DMs returns a copy of the direct conversations.
+func (m *Manager) DMs() []DM { return append([]DM(nil), m.dms...) }
+
+// DM finds a direct conversation by channel ID.
+func (m *Manager) DM(id string) (DM, bool) {
+	for _, dm := range m.dms {
+		if dm.ID == id {
+			return dm, true
+		}
+	}
+	return DM{}, false
+}
+
+// AddDM inserts or replaces a direct conversation.
+func (m *Manager) AddDM(dm DM) {
+	for i, existing := range m.dms {
+		if existing.ID == dm.ID {
+			m.dms[i] = dm
+			return
+		}
+	}
+	m.dms = append([]DM{dm}, m.dms...)
+}
+
+// SetContacts replaces the address book.
+func (m *Manager) SetContacts(contacts []Contact) {
+	m.contacts = append([]Contact(nil), contacts...)
+}
+
+// Contacts returns a copy of the address book.
+func (m *Manager) Contacts() []Contact { return append([]Contact(nil), m.contacts...) }
 
 // Group finds a group by ID.
 func (m *Manager) Group(id string) (Group, bool) {

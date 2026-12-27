@@ -45,6 +45,9 @@ var (
 	ErrTopicTitleTooLong = errors.New("mobilechat: topic title is too long")
 	ErrEmptyMessage      = errors.New("mobilechat: message text is empty")
 	ErrMessageTooLong    = errors.New("mobilechat: message text is too long")
+	ErrEmptyHandle       = errors.New("mobilechat: contact handle is empty")
+	ErrHandleTooLong     = errors.New("mobilechat: contact handle is too long")
+	ErrInvalidHandle     = errors.New("mobilechat: contact handle contains invalid characters")
 )
 
 // Member is one member of a group.
@@ -58,6 +61,35 @@ type Group struct {
 	ID      string   `json:"id"`
 	Name    string   `json:"name"`
 	Members []Member `json:"members"`
+}
+
+// DM is one direct conversation with a single contact.
+type DM struct {
+	ID      string `json:"id"`
+	Peer    Member `json:"peer"`
+	TopicID string `json:"topic_id"`
+	Title   string `json:"title"`
+}
+
+// Contact is one person in the address book.
+type Contact struct {
+	Handle string `json:"handle"`
+	Name   string `json:"name"`
+}
+
+// DMsResponse is the body of GET /v1/dms.
+type DMsResponse struct {
+	DMs []DM `json:"dms"`
+}
+
+// ContactsResponse is the body of GET /v1/contacts.
+type ContactsResponse struct {
+	Contacts []Contact `json:"contacts"`
+}
+
+// OpenDMRequest is the body of POST /v1/dms.
+type OpenDMRequest struct {
+	Handle string `json:"handle"`
 }
 
 // Topic is one topic inside a group.
@@ -112,6 +144,35 @@ type OKResponse struct {
 // ErrorResponse is the body of any non-2xx response.
 type ErrorResponse struct {
 	Error string `json:"error"`
+}
+
+// NormalizeContactHandle mirrors the bridge normalization: trim, strip a
+// leading @, and join whitespace-separated fields with "-".
+func NormalizeContactHandle(raw string) string {
+	s := strings.TrimSpace(raw)
+	for strings.HasPrefix(s, "@") {
+		s = strings.TrimPrefix(s, "@")
+	}
+	s = strings.TrimSpace(s)
+	return strings.Join(strings.Fields(s), "-")
+}
+
+// ValidateContactHandle normalizes and validates a contact handle before a
+// POST /v1/dms request.
+func ValidateContactHandle(raw string) (string, error) {
+	handle := NormalizeContactHandle(raw)
+	if handle == "" {
+		return "", ErrEmptyHandle
+	}
+	if len(handle) > MaxIDBytes {
+		return "", ErrHandleTooLong
+	}
+	for _, r := range handle {
+		if r < 0x20 || r == 0x7f {
+			return "", ErrInvalidHandle
+		}
+	}
+	return handle, nil
 }
 
 // ValidateID checks an opaque group or topic identifier.

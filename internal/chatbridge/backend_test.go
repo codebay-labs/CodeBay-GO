@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -317,5 +318,133 @@ func TestIPCBackendRejectsMissingSocket(t *testing.T) {
 	backend := NewIPCBackend("", time.Second)
 	if _, err := backend.ListChannels(context.Background()); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("missing socket err = %v", err)
+	}
+}
+
+func TestIPCBackendProfilesAndCreateDM(t *testing.T) {
+	fake := newFakeIPC(t, func(method string, params json.RawMessage) (any, error) {
+		switch method {
+		case protocol.MethodChannelsList:
+			return []map[string]any{
+				{"id": "g1", "kind": "group", "name": "Team", "topics": []map[string]any{{"id": "t1", "title": "T"}}},
+				{"id": "d1", "kind": "dm", "dm_profile_id": "p1", "name": "User", "members": []map[string]any{{"handle": "u1", "display_name": "User"}}, "topics": []map[string]any{{"id": "td1", "title": "DM"}}},
+			}, nil
+		case protocol.MethodChannelsProfilesList:
+			return []map[string]any{
+				{"id": "p1", "handle": "u1", "name": "User", "work_dir": "/secret/u1", "persona": "secret persona", "auto_approve": true},
+				{"id": "p2", "handle": "@Dev", "name": "Dev", "agent_kind": "codex", "model": "m1", "work_dir": "/secret/dev", "skills": []string{"s1"}, "billion_context": true},
+				{"id": "p3", "handle": "dev", "name": "Duplicate"},
+				{"id": "p4", "name": "NoHandle"},
+			}, nil
+		case protocol.MethodChannelsCreate:
+			var p struct {
+				Kind          string            `json:"kind"`
+				DMProfileID   string            `json:"dm_profile_id"`
+				Name          string            `json:"name"`
+				Collaboration map[string]string `json:"collaboration"`
+				Members       []map[string]any  `json:"members"`
+			}
+			if err := json.Unmarshal(params, &p); err != nil {
+				return nil, err
+			}
+			return map[string]any{
+				"id": "d2", "kind": p.Kind, "dm_profile_id": p.DMProfileID, "name": p.Name,
+				"secret":  "secret-upstream-field",
+				"members": p.Members,
+				"topics":  []map[string]any{{"id": "td2", "title": "DM"}},
+			}, nil
+		default:
+			return nil, protocol.Errorf(protocol.CodeMethodNotFound, "method %s", method)
+		}
+	})
+	backend := NewIPCBackend(fake.socket, 2*time.Second)
+	ctx := context.Background()
+
+	profiles, err := backend.ListProfiles(ctx)
+	if err != nil {
+		t.Fatalf("ListProfiles: %v", err)
+	}
+	if len(profiles) != 3 {
+		t.Fatalf("profiles = %+v", profiles)
+	}
+	want := []MemberInfo{{Handle: "u1", Name: "User"}, {Handle: "Dev", Name: "Dev"}, {Handle: "NoHandle", Name: "NoHandle"}}
+	for i, w := range want {
+		if profiles[i] != w {
+			t.Fatalf("profiles[%d] = %+v, want %+v", i, profiles[i], w)
+		}
+	}
+	raw, _ := json.Marshal(profiles)
+	if strings.Contains(string(raw), "secret") {
+		t.Fatalf("profiles leaked secrets: %s", raw)
+	}
+	if fake.Count(protocol.MethodChannelsProfilesList) != 1 {
+		t.Fatalf("profiles.list calls = %d", fake.Count(protocol.MethodChannelsProfilesList))
+	}
+
+	reused, err := backend.CreateDM(ctx, "@u1")
+	if err != nil {
+		t.Fatalf("CreateDM existing: %v", err)
+	}
+	if reused.ID != "d1" || reused.Kind != "dm" || len(reused.Members) != 1 || reused.Members[0].Handle != "u1" {
+		t.Fatalf("reused = %+v", reused)
+	}
+	if fake.Count(protocol.MethodChannelsCreate) != 0 {
+		t.Fatalf("existing DM must not call channels.create")
+	}
+
+	created, err := backend.CreateDM(ctx, "dev")
+	if err != nil {
+		t.Fatalf("CreateDM new: %v", err)
+	}
+	if created.ID != "d2" || created.Kind != "dm" || created.Name != "Dev" || len(created.Members) != 1 || created.Members[0].Handle != "Dev" {
+		t.Fatalf("created = %+v", created)
+	}
+	raw, _ = json.Marshal(created)
+	if strings.Contains(string(raw), "secret") || strings.Contains(string(raw), "/secret") {
+		t.Fatalf("created DM leaked secrets: %s", raw)
+	}
+	var createCall recordedIPCCall
+	for _, c := range fake.Calls() {
+		if c.Method == protocol.MethodChannelsCreate {
+			createCall = c
+		}
+	}
+	if fake.Count(protocol.MethodChannelsCreate) != 1 {
+		t.Fatalf("channels.create calls = %d", fake.Count(protocol.MethodChannelsCreate))
+	}
+	var params struct {
+		Kind          string            `json:"kind"`
+		DMProfileID   string            `json:"dm_profile_id"`
+		Name          string            `json:"name"`
+		Collaboration map[string]string `json:"collaboration"`
+		Members       []map[string]any  `json:"members"`
+	}
+	rawParams, _ := json.Marshal(createCall.Params)
+	if err := json.Unmarshal(rawParams, &params); err != nil {
+		t.Fatal(err)
+	}
+	if params.Kind != "dm" || params.DMProfileID != "p2" || params.Name != "Dev" || params.Collaboration["mode"] != "direct" {
+		t.Fatalf("create params = %+v", params)
+	}
+	if len(params.Members) != 1 {
+		t.Fatalf("create members = %+v", params.Members)
+	}
+	m := params.Members[0]
+	if m["handle"] != "Dev" || m["display_name"] != "Dev" || m["agent_kind"] != "codex" || m["work_dir"] != "/secret/dev" || m["profile_id"] != "p2" || m["enabled"] != true {
+		t.Fatalf("create member = %+v", m)
+	}
+	if _, ok := m["name"]; ok {
+		t.Fatalf("member must send display_name, not name: %+v", m)
+	}
+
+	before := fake.Count(protocol.MethodChannelsCreate)
+	if _, err := backend.CreateDM(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing profile err = %v", err)
+	}
+	if _, err := backend.CreateDM(ctx, "  "); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("empty handle err = %v", err)
+	}
+	if fake.Count(protocol.MethodChannelsCreate) != before {
+		t.Fatalf("failed CreateDM reached channels.create")
 	}
 }

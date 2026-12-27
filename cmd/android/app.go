@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +26,9 @@ type chatAPI interface {
 	CreateTopic(ctx context.Context, groupID, title string) (mobilechat.Topic, error)
 	Messages(ctx context.Context, groupID, topicID string, before int64) (mobilechat.MessagesResponse, error)
 	SendMessage(ctx context.Context, groupID, topicID, text string) error
+	DMs(ctx context.Context) ([]mobilechat.DM, error)
+	Contacts(ctx context.Context) ([]mobilechat.Contact, error)
+	OpenDM(ctx context.Context, handle string) (mobilechat.DM, error)
 }
 
 // Options configures NewApp. Zero values use the production defaults.
@@ -126,6 +130,17 @@ type app struct {
 	groupsLoading *ui.Signal[bool]
 	groupsErr     *ui.Signal[string]
 
+	// Directory and private chat state (Feishu-style home, contacts, me).
+	dms          *ui.Signal[[]mobilechat.DM]
+	dmsErr       *ui.Signal[string]
+	contacts     *ui.Signal[[]mobilechat.Contact]
+	contactsErr  *ui.Signal[string]
+	homeFilter   *ui.Signal[string]
+	homeRows     *ui.Signal[[]homeRow]
+	dmOpening    *ui.Signal[string]
+	dmErr        *ui.Signal[string]
+	topicsLoaded map[string]bool
+
 	topicsGroup   string
 	topicsSeq     int
 	topics        *ui.Signal[[]mobilechat.Topic]
@@ -180,6 +195,15 @@ func NewApp(opts Options) *app {
 		groups:           sigGroups(nil),
 		groupsLoading:    ui.NewSignal(false),
 		groupsErr:        ui.NewSignal(""),
+		dms:              ui.NewSignalFunc([]mobilechat.DM(nil), dmSliceEqual),
+		dmsErr:           ui.NewSignal(""),
+		contacts:         ui.NewSignalFunc([]mobilechat.Contact(nil), contactSliceEqual),
+		contactsErr:      ui.NewSignal(""),
+		homeFilter:       ui.NewSignal("all"),
+		homeRows:         ui.NewSignalFunc([]homeRow(nil), homeRowSliceEqual),
+		dmOpening:        ui.NewSignal(""),
+		dmErr:            ui.NewSignal(""),
+		topicsLoaded:     map[string]bool{},
 		topics:           sigTopics(nil),
 		topicsLoading:    ui.NewSignal(false),
 		topicsErr:        ui.NewSignal(""),
@@ -477,9 +501,19 @@ func (a *app) establishSession(api chatAPI, token string, groups []mobilechat.Gr
 	a.topicsErr.Set("")
 	a.topicsLoading.Set(false)
 	a.topicsGroup = ""
+	a.dms.Set(nil)
+	a.dmsErr.Set("")
+	a.contacts.Set(nil)
+	a.contactsErr.Set("")
+	a.dmOpening.Set("")
+	a.dmErr.Set("")
+	a.topicsLoaded = map[string]bool{}
+	a.homeFilter.Set("all")
+	a.refreshHome()
 	a.connected.Set(true)
 	a.connErr.Set("")
 	a.connState.Set(stateIdle)
+	a.loadDirectory()
 }
 
 // cancelScan invalidates any pending permission request, pairing attempt, and
@@ -547,6 +581,15 @@ func (a *app) disconnect() {
 	a.topicsErr.Set("")
 	a.topicsLoading.Set(false)
 	a.topicsGroup = ""
+	a.dms.Set(nil)
+	a.dmsErr.Set("")
+	a.contacts.Set(nil)
+	a.contactsErr.Set("")
+	a.dmOpening.Set("")
+	a.dmErr.Set("")
+	a.topicsLoaded = map[string]bool{}
+	a.homeFilter.Set("all")
+	a.refreshHome()
 	a.pairErr.Set("")
 	a.connErr.Set("")
 	a.connState.Set(stateIdle)
@@ -583,8 +626,228 @@ func (a *app) loadGroups() {
 			}
 			a.manager.SetGroups(groups)
 			a.groups.Set(a.manager.Groups())
+			a.refreshHome()
+			a.prefetchTopics()
 		})
 	}()
+}
+
+// --- directory, private chats, home feed --------------------------------
+
+// homeRow is one row in the Feishu-style 消息 feed.
+type homeRow struct {
+	Key      string
+	Kind     string // group, dm, topic
+	ID       string
+	TopicID  string
+	Title    string
+	Subtitle string
+	Tag      string
+}
+
+func (a *app) refreshHome() {
+	filter := a.homeFilter.Peek()
+	rows := make([]homeRow, 0)
+	if filter == "" || filter == "all" || filter == "group" {
+		for _, g := range a.groups.Peek() {
+			rows = append(rows, homeRow{
+				Key: "g:" + g.ID, Kind: "group", ID: g.ID,
+				Title: g.Name, Subtitle: a.groupSub(g), Tag: t(a.zh, "群聊", "Group"),
+			})
+		}
+	}
+	if filter == "" || filter == "all" || filter == "dm" {
+		for _, dm := range a.dms.Peek() {
+			title := dm.Title
+			if title == "" {
+				title = dm.Peer.Name
+			}
+			rows = append(rows, homeRow{
+				Key: "d:" + dm.ID, Kind: "dm", ID: dm.ID, TopicID: dm.TopicID,
+				Title: title, Subtitle: "@" + dm.Peer.Handle, Tag: t(a.zh, "私聊", "DM"),
+			})
+		}
+	}
+	if filter == "" || filter == "all" || filter == "topic" {
+		for _, g := range a.groups.Peek() {
+			for _, tp := range a.manager.Topics(g.ID) {
+				rows = append(rows, homeRow{
+					Key: "t:" + g.ID + ":" + tp.ID, Kind: "topic", ID: g.ID, TopicID: tp.ID,
+					Title: tp.Title, Subtitle: g.Name, Tag: t(a.zh, "话题", "Topic"),
+				})
+			}
+		}
+	}
+	a.homeRows.Set(rows)
+}
+
+func (a *app) loadDirectory() {
+	a.loadDMs()
+	a.loadContacts()
+	a.prefetchTopics()
+}
+
+func (a *app) loadDMs() {
+	api := a.api
+	if api == nil {
+		return
+	}
+	gen := a.gen
+	a.bg.Add(1)
+	go func() {
+		defer a.bg.Done()
+		rctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+		dms, err := api.DMs(rctx)
+		cancel()
+		a.post(func() {
+			if gen != a.gen {
+				return
+			}
+			if err != nil {
+				if isUnauthorized(err) {
+					a.handleUnauthorized()
+				}
+				// Keep the conversations already loaded; still surface the
+				// refresh failure.
+				a.dmsErr.Set(a.describeErr(err))
+				return
+			}
+			a.dmsErr.Set("")
+			a.manager.SetDMs(dms)
+			a.dms.Set(dms)
+			a.refreshHome()
+		})
+	}()
+}
+
+func (a *app) loadContacts() {
+	api := a.api
+	if api == nil {
+		return
+	}
+	gen := a.gen
+	a.bg.Add(1)
+	go func() {
+		defer a.bg.Done()
+		rctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+		contacts, err := api.Contacts(rctx)
+		cancel()
+		a.post(func() {
+			if gen != a.gen {
+				return
+			}
+			if err != nil {
+				if isUnauthorized(err) {
+					a.handleUnauthorized()
+				}
+				a.contactsErr.Set(a.describeErr(err))
+				return
+			}
+			a.contactsErr.Set("")
+			a.manager.SetContacts(contacts)
+			a.contacts.Set(contacts)
+		})
+	}()
+}
+
+// prefetchTopics loads topics for every group so the home feed can show
+// topic rows. Each request is independent and bounded; failures are left for
+// the group page to surface when opened.
+func (a *app) prefetchTopics() {
+	api := a.api
+	if api == nil {
+		return
+	}
+	gen := a.gen
+	groups := a.manager.Groups()
+	for _, g := range groups {
+		if a.topicsLoaded[g.ID] {
+			continue
+		}
+		a.topicsLoaded[g.ID] = true
+		groupID := g.ID
+		a.bg.Add(1)
+		go func() {
+			defer a.bg.Done()
+			rctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
+			topics, err := api.Topics(rctx, groupID)
+			cancel()
+			a.post(func() {
+				if gen != a.gen {
+					return
+				}
+				if err != nil {
+					// Allow a later refresh to retry this group's topics.
+					a.topicsLoaded[groupID] = false
+					return
+				}
+				a.manager.SetTopics(groupID, topics)
+				if a.topicsGroup == groupID {
+					a.topics.Set(a.manager.Topics(groupID))
+				}
+				a.refreshHome()
+			})
+		}()
+	}
+}
+
+// openDM opens (or reuses) the 1v1 conversation for a contact handle. Writes
+// are never retried automatically and duplicate taps are ignored.
+func (a *app) openDM(handle string) {
+	api := a.api
+	if api == nil {
+		return
+	}
+	clean, err := mobilechat.ValidateContactHandle(handle)
+	if err != nil {
+		a.dmErr.Set(a.describeErr(err))
+		return
+	}
+	if a.dmOpening.Peek() != "" {
+		return
+	}
+	for _, dm := range a.dms.Peek() {
+		if strings.EqualFold(mobilechat.NormalizeContactHandle(dm.Peer.Handle), clean) {
+			a.openDMConversation(dm)
+			return
+		}
+	}
+	gen := a.gen
+	a.dmOpening.Set(clean)
+	a.dmErr.Set("")
+	a.bg.Add(1)
+	go func() {
+		defer a.bg.Done()
+		rctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+		dm, err := api.OpenDM(rctx, clean)
+		cancel()
+		a.post(func() {
+			if gen != a.gen {
+				return
+			}
+			a.dmOpening.Set("")
+			if err != nil {
+				if isUnauthorized(err) {
+					a.handleUnauthorized()
+				}
+				a.dmErr.Set(a.describeErr(err))
+				return
+			}
+			a.manager.AddDM(dm)
+			a.dms.Set(a.manager.DMs())
+			a.dmErr.Set("")
+			a.refreshHome()
+			a.openDMConversation(dm)
+		})
+	}()
+}
+
+func (a *app) openDMConversation(dm mobilechat.DM) {
+	if dm.ID == "" || dm.TopicID == "" {
+		return
+	}
+	a.dmErr.Set("")
+	a.router.Push("/dm/" + url.PathEscape(dm.ID) + "/t/" + url.PathEscape(dm.TopicID))
 }
 
 // --- topics ---------------------------------------------------------------
@@ -627,7 +890,9 @@ func (a *app) loadTopics(groupID string) {
 				return
 			}
 			a.manager.SetTopics(groupID, topics)
+			a.topicsLoaded[groupID] = true
 			a.topics.Set(a.manager.Topics(groupID))
+			a.refreshHome()
 		})
 	}()
 }
@@ -674,9 +939,11 @@ func (a *app) createTopic(groupID string) {
 				return
 			}
 			a.manager.AddTopic(groupID, topic)
+			a.topicsLoaded[groupID] = true
 			if a.topicsGroup == groupID {
 				a.topics.Set(a.manager.Topics(groupID))
 			}
+			a.refreshHome()
 			a.newTopicTitle.Set("")
 			// Replace the form so Back returns to the topic list.
 			a.router.Replace("/g/" + url.PathEscape(groupID) + "/t/" + url.PathEscape(topic.ID))
@@ -1037,7 +1304,7 @@ func isUnauthorized(err error) bool {
 }
 
 func (a *app) describeErr(err error) string {
-	return a.describeErrFor(err, "")
+	return a.describeErrFor(err, a.token)
 }
 
 func (a *app) describeErrFor(err error, secret string) string {
@@ -1084,6 +1351,8 @@ func (a *app) describePairErr(err error, secret string) string {
 		"Pairing failed. Refresh the QR code on desktop and scan again.")
 }
 
+var tokenLikeRE = regexp.MustCompile(`(?i)(bearer\s+\S+|\b[0-9a-f]{64}\b|[A-Za-z0-9_-]{43})`)
+
 func (a *app) describeErrSecrets(err error, secrets ...string) string {
 	if err == nil {
 		return ""
@@ -1097,6 +1366,8 @@ func (a *app) describeErrSecrets(err error, secrets ...string) string {
 		return t(a.zh, "消息不能为空", "Message cannot be empty")
 	case errors.Is(err, mobilechat.ErrMessageTooLong):
 		return t(a.zh, fmt.Sprintf("消息过长（最多 %d 字）", mobilechat.MaxMessageRunes), "Message is too long")
+	case errors.Is(err, mobilechat.ErrEmptyHandle), errors.Is(err, mobilechat.ErrHandleTooLong), errors.Is(err, mobilechat.ErrInvalidHandle):
+		return t(a.zh, "联系人标识无效，无法发起私聊", "Invalid contact handle")
 	case errors.Is(err, mobilechat.ErrNoOlder):
 		return t(a.zh, "没有更早的消息了", "No older messages")
 	case errors.Is(err, mobilechat.ErrOlderInFlight), errors.Is(err, mobilechat.ErrSendInFlight):
@@ -1116,6 +1387,8 @@ func (a *app) describeErrSecrets(err error, secrets ...string) string {
 			msg = strings.ReplaceAll(msg, secret, "***")
 		}
 	}
+	// Never echo bearer credentials or token-shaped strings from upstream.
+	msg = tokenLikeRE.ReplaceAllString(msg, "***")
 	// Bridge errors are meant to be short; keep them on one line regardless.
 	msg = strings.Map(func(r rune) rune {
 		if r == '\n' || r == '\r' || r == '\t' {
@@ -1150,6 +1423,42 @@ func groupSliceEqual(a, b []mobilechat.Group) bool {
 }
 
 func topicSliceEqual(a, b []mobilechat.Topic) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func dmSliceEqual(a, b []mobilechat.DM) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func contactSliceEqual(a, b []mobilechat.Contact) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func homeRowSliceEqual(a, b []homeRow) bool {
 	if len(a) != len(b) {
 		return false
 	}

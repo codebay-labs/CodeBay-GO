@@ -52,6 +52,11 @@ type fakeBackend struct {
 	page        MessagePage
 	pageErr     error
 	sendErr     error
+	profiles    []MemberInfo
+	profilesErr error
+	createDM    ChannelInfo
+	createDMErr error
+	dmHandles   []string
 	gets        []string
 	creates     []createTopicCall
 	pages       []pageCall
@@ -84,6 +89,7 @@ func newFakeBackend() *fakeBackend {
 		list:        []ChannelInfo{group, dm, other},
 		channels:    map[string]ChannelInfo{group.ID: group, other.ID: other, dm.ID: dm},
 		getErr:      map[string]error{},
+		profiles:    []MemberInfo{{Handle: "u1", Name: "User"}, {Handle: "dev", Name: "Dev"}},
 		createTopic: TopicInfo{ID: "t9", Title: "New topic"},
 		page: MessagePage{
 			Messages: []MessageInfo{
@@ -145,6 +151,40 @@ func (f *fakeBackend) SendMessage(_ context.Context, channelID, topicID, text st
 	defer f.mu.Unlock()
 	f.sends = append(f.sends, sendCall{ChannelID: channelID, TopicID: topicID, Text: text})
 	return f.sendErr
+}
+
+func (f *fakeBackend) ListProfiles(context.Context) ([]MemberInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.profilesErr != nil {
+		return nil, f.profilesErr
+	}
+	out := make([]MemberInfo, len(f.profiles))
+	copy(out, f.profiles)
+	return out, nil
+}
+
+func (f *fakeBackend) CreateDM(_ context.Context, handle string) (ChannelInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.dmHandles = append(f.dmHandles, handle)
+	if f.createDMErr != nil {
+		return ChannelInfo{}, f.createDMErr
+	}
+	if f.createDM.ID != "" {
+		return f.createDM, nil
+	}
+	for _, ch := range f.list {
+		if ch.Kind != "dm" {
+			continue
+		}
+		for _, m := range ch.Members {
+			if strings.EqualFold(normalizeContactHandle(m.Handle), normalizeContactHandle(handle)) {
+				return ch, nil
+			}
+		}
+	}
+	return ChannelInfo{}, ErrNotFound
 }
 
 func (f *fakeBackend) counts() (gets, creates, pages, sends int) {
@@ -744,6 +784,10 @@ func TestMessagesPaginationThroughFakeIPC(t *testing.T) {
 		t.Fatalf("empty page body = %s", rec.Body.String())
 	}
 
+	rec = request(server, http.MethodGet, "/v1/messages?group_id=d1&topic_id=td1", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DM messages status = %d; body=%s", rec.Code, rec.Body.String())
+	}
 	beforePages := fake.Count(protocol.MethodChannelsMessagesPage)
 	for _, tc := range []struct {
 		target string
@@ -760,7 +804,6 @@ func TestMessagesPaginationThroughFakeIPC(t *testing.T) {
 		{"/v1/messages?topic_id=t1", http.StatusBadRequest},
 		{"/v1/messages?group_id=g1&topic_id=t2", http.StatusNotFound},  // cross-group topic
 		{"/v1/messages?group_id=g1&topic_id=td1", http.StatusNotFound}, // DM topic via group
-		{"/v1/messages?group_id=d1&topic_id=td1", http.StatusForbidden},
 		{"/v1/messages?group_id=missing&topic_id=t1", http.StatusNotFound},
 	} {
 		rec := request(server, http.MethodGet, tc.target, "", nil)
@@ -839,6 +882,10 @@ func TestSendMessageThroughFakeIPC(t *testing.T) {
 		t.Fatalf("send params = %q %q %q", gotChannel, gotTopic, gotText)
 	}
 
+	rec = request(server, http.MethodPost, "/v1/messages", `{"group_id":"d1","topic_id":"td1","text":"hi"}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DM send status = %d; body=%s", rec.Code, rec.Body.String())
+	}
 	beforeSends := fake.Count(protocol.MethodChannelsSend)
 	for _, tc := range []struct {
 		body string
@@ -860,7 +907,6 @@ func TestSendMessageThroughFakeIPC(t *testing.T) {
 		{`{"group_id":"g1","topic_id":"t1","text":"hi"} {}`, http.StatusBadRequest, ""},
 		{"{\"group_id\":\"g1\",\"topic_id\":\"t1\",\"text\":\"\xff\"}", http.StatusBadRequest, ""},
 		{`{"group_id":"g1","topic_id":"t2","text":"hi"}`, http.StatusNotFound, ""},
-		{`{"group_id":"d1","topic_id":"td1","text":"hi"}`, http.StatusForbidden, ""},
 		{`{"group_id":"missing","topic_id":"t1","text":"hi"}`, http.StatusNotFound, ""},
 	} {
 		rec := request(server, http.MethodPost, "/v1/messages", tc.body, func(r *http.Request) {
@@ -873,7 +919,7 @@ func TestSendMessageThroughFakeIPC(t *testing.T) {
 	if after := fake.Count(protocol.MethodChannelsSend); after != beforeSends {
 		t.Fatalf("rejected sends reached upstream: %d -> %d", beforeSends, after)
 	}
-	if fake.Count(protocol.MethodChannelsSend) != 1 {
+	if fake.Count(protocol.MethodChannelsSend) != 2 {
 		t.Fatalf("send calls changed: %d", fake.Count(protocol.MethodChannelsSend))
 	}
 
@@ -894,6 +940,141 @@ func TestSendMessageThroughFakeIPC(t *testing.T) {
 	}
 	assertError(t, request(server, http.MethodPost, "/v1/messages", `{"group_id":"g1","topic_id":"t1","text":"fail-notfound"}`, nil), http.StatusNotFound)
 	assertError(t, request(server, http.MethodDelete, "/v1/messages", "", nil), http.StatusMethodNotAllowed)
+}
+
+func TestDMsAndContactsThroughFakeIPC(t *testing.T) {
+	backend := newFakeBackend()
+	backend.profiles = []MemberInfo{{Handle: "u1", Name: "User"}, {Handle: "@Dev", Name: "Dev"}, {Handle: "", Name: ""}}
+	server := newTestServer(t, backend)
+
+	noAuth := func(r *http.Request) { r.Header.Del("Authorization") }
+	assertError(t, request(server, http.MethodGet, "/v1/dms", "", noAuth), http.StatusUnauthorized)
+	assertError(t, request(server, http.MethodGet, "/v1/contacts", "", noAuth), http.StatusUnauthorized)
+	assertError(t, request(server, http.MethodPost, "/v1/dms", `{"handle":"u1"}`, noAuth), http.StatusUnauthorized)
+
+	rec := authedRequest(server, http.MethodGet, "/v1/dms", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("dms status = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	var dms map[string][]DM
+	if err := json.Unmarshal(rec.Body.Bytes(), &dms); err != nil {
+		t.Fatalf("decode dms: %v", err)
+	}
+	if len(dms["dms"]) != 1 {
+		t.Fatalf("dms = %+v", dms["dms"])
+	}
+	dm := dms["dms"][0]
+	if dm.ID != "d1" || dm.Peer.Handle != "u1" || dm.Peer.Name != "User" || dm.TopicID != "td1" || dm.Title != "Private" {
+		t.Fatalf("dm = %+v", dm)
+	}
+	for _, leaked := range []string{"DM topic", "work_dir", "/secret"} {
+		if strings.Contains(rec.Body.String(), leaked) {
+			t.Fatalf("dms leaked %q: %s", leaked, rec.Body.String())
+		}
+	}
+
+	rec = authedRequest(server, http.MethodGet, "/v1/contacts", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("contacts status = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	var contacts map[string][]Contact
+	if err := json.Unmarshal(rec.Body.Bytes(), &contacts); err != nil {
+		t.Fatalf("decode contacts: %v", err)
+	}
+	if len(contacts["contacts"]) != 2 {
+		t.Fatalf("contacts = %+v", contacts["contacts"])
+	}
+	if contacts["contacts"][1].Handle != "Dev" || contacts["contacts"][1].Name != "Dev" {
+		t.Fatalf("normalized contact = %+v", contacts["contacts"][1])
+	}
+
+	for _, tc := range []struct {
+		method string
+		target string
+		body   string
+		want   int
+	}{
+		{http.MethodGet, "/v1/dms?group_id=d1", "", http.StatusBadRequest},
+		{http.MethodGet, "/v1/contacts?x=1", "", http.StatusBadRequest},
+		{http.MethodPut, "/v1/dms", `{"handle":"u1"}`, http.StatusMethodNotAllowed},
+		{http.MethodPost, "/v1/dms", `{"handle":"   "}`, http.StatusBadRequest},
+		{http.MethodPost, "/v1/dms", `{"handle":"@"}`, http.StatusBadRequest},
+		{http.MethodPost, "/v1/dms", `{"handle":"u1","extra":1}`, http.StatusBadRequest},
+		{http.MethodPost, "/v1/dms", `{"handle":"u1"} {}`, http.StatusBadRequest},
+		{http.MethodPost, "/v1/dms", `{"handle":"u1"}`, http.StatusUnsupportedMediaType},
+	} {
+		rec := request(server, http.MethodPost, tc.target, tc.body, func(r *http.Request) {
+			if tc.method == http.MethodPost && tc.want == http.StatusUnsupportedMediaType {
+				r.Header.Set("Content-Type", "text/plain")
+			}
+			r.Header.Set("Authorization", "Bearer "+testToken)
+			r.Method = tc.method
+		})
+		if tc.method != http.MethodPost {
+			rec = authedRequest(server, tc.method, tc.target, tc.body, nil)
+		}
+		assertError(t, rec, tc.want)
+	}
+	backend.mu.Lock()
+	dmCalls := len(backend.dmHandles)
+	backend.mu.Unlock()
+	if dmCalls != 0 {
+		t.Fatalf("rejected DM requests reached backend: %d", dmCalls)
+	}
+	assertError(t, authedRequest(server, http.MethodPost, "/v1/dms", `{"handle":"missing"}`, nil), http.StatusNotFound)
+
+	rec = authedRequest(server, http.MethodPost, "/v1/dms", `{"handle":"@u1"}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("open existing DM status = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	var opened DM
+	if err := json.Unmarshal(rec.Body.Bytes(), &opened); err != nil {
+		t.Fatal(err)
+	}
+	if opened.ID != "d1" || opened.Peer.Handle != "u1" || opened.TopicID != "td1" {
+		t.Fatalf("opened = %+v", opened)
+	}
+
+	created := ChannelInfo{
+		ID: "d2", Kind: "dm", Name: "Dev",
+		Members: []MemberInfo{{Handle: "dev", Name: "Dev"}},
+		Topics:  []TopicInfo{{ID: "td2", Title: "DM"}},
+	}
+	backend.mu.Lock()
+	backend.createDM = created
+	backend.mu.Unlock()
+	rec = authedRequest(server, http.MethodPost, "/v1/dms", `{"handle":"dev"}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create DM status = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &opened); err != nil {
+		t.Fatal(err)
+	}
+	if opened.ID != "d2" || opened.Peer.Handle != "dev" || opened.TopicID != "td2" || opened.Title != "Dev" {
+		t.Fatalf("created dm = %+v", opened)
+	}
+
+	backend.mu.Lock()
+	backend.createDM = ChannelInfo{ID: "d3", Kind: "dm", Name: "Dev", Members: []MemberInfo{{Handle: "dev", Name: "Dev"}}}
+	backend.mu.Unlock()
+	assertError(t, authedRequest(server, http.MethodPost, "/v1/dms", `{"handle":"dev"}`, nil), http.StatusBadGateway)
+
+	backend.mu.Lock()
+	backend.profilesErr = ErrUnavailable
+	backend.mu.Unlock()
+	assertError(t, authedRequest(server, http.MethodGet, "/v1/contacts", "", nil), http.StatusServiceUnavailable)
+	if rec := authedRequest(server, http.MethodGet, "/v1/dms", "", nil); rec.Code != http.StatusOK {
+		t.Fatalf("dms should not depend on profiles: %d", rec.Code)
+	}
+}
+
+func authedRequest(server *Server, method, target, body string, mutate func(*http.Request)) *httptest.ResponseRecorder {
+	return request(server, method, target, body, func(r *http.Request) {
+		r.Header.Set("Authorization", "Bearer "+testToken)
+		if mutate != nil {
+			mutate(r)
+		}
+	})
 }
 
 func TestUpstreamOfflineReturns503(t *testing.T) {

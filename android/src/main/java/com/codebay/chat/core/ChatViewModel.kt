@@ -39,6 +39,7 @@ class ChatViewModel(
     private var retryAt = 0L
     private var ticks = 0
     private var toastSeq = 0L
+    private var localMessageSeq = 0L
     private val focusedInputs = HashSet<String>()
 
     private val repository = ChatRepository { action, args ->
@@ -522,6 +523,9 @@ class ChatViewModel(
                 keep.forEach { merged[it.id] = it }
                 incoming.forEach { merged[it.id] = it }
                 val sorted = merged.values.sortedBy { it.id }
+                val knownIds = state.pages[key]?.list?.map { it.id }?.toSet().orEmpty()
+                val freshServer = if (older) emptyList() else sorted.filter { it.id !in knownIds }
+                val pendingAfter = reconcilePending(state.pendingMessages[key].orEmpty(), freshServer)
                 val more = if (older || keep.isEmpty()) {
                     data.hasMore && incoming.isNotEmpty()
                 } else {
@@ -529,6 +533,11 @@ class ChatViewModel(
                 }
                 state = state.copy(
                     pages = state.pages + (key to currentPage.copy(list = sorted, hasMore = more, loaded = true)),
+                    pendingMessages = if (pendingAfter.isEmpty()) {
+                        state.pendingMessages - key
+                    } else {
+                        state.pendingMessages + (key to pendingAfter)
+                    },
                 )
                 applyPreviewForKey(key)
                 if (key == ChatHelpers.currentChatKey(state)) {
@@ -591,33 +600,67 @@ class ChatViewModel(
         val draft = state.drafts[key] ?: ""
         val quote = state.quotes[key]
         val gen = generation
-        state = state.copy(sending = state.sending + key)
+        val localId = --localMessageSeq
+        val pending = MessageDto(
+            id = localId,
+            kind = "user",
+            text = text,
+            status = "sending",
+            createdAt = System.currentTimeMillis(),
+            images = images.map { MessageImageDto(it.mimeType, it.data) },
+            triggerId = quote?.id ?: 0L,
+        )
+        state = state.copy(
+            sending = state.sending + key,
+            pendingMessages = state.pendingMessages + (key to (state.pendingMessages[key].orEmpty() + pending)),
+            drafts = state.drafts - key,
+            draftImages = state.draftImages - key,
+            quotes = state.quotes - key,
+        )
+        fun restoreDraft() {
+            val currentDraft = state.drafts[key] ?: ""
+            val currentImages = state.draftImages[key].orEmpty()
+            val pendingLeft = state.pendingMessages[key].orEmpty().filterNot { it.id == localId }
+            state = state.copy(
+                pendingMessages = if (pendingLeft.isEmpty()) {
+                    state.pendingMessages - key
+                } else {
+                    state.pendingMessages + (key to pendingLeft)
+                },
+                drafts = if (currentDraft.isEmpty()) state.drafts + (key to draft) else state.drafts,
+                draftImages = if (currentImages.isEmpty()) state.draftImages + (key to images) else state.draftImages,
+                quotes = if (quote != null && state.quotes[key] == null) {
+                    state.quotes + (key to quote)
+                } else {
+                    state.quotes
+                },
+            )
+        }
         viewModelScope.launch {
             try {
                 repository.send(route, text, images, quote?.id ?: 0L)
                 if (gen != generation) return@launch
-                if ((state.drafts[key] ?: "") == draft) {
-                    state = state.copy(drafts = state.drafts - key)
+                val pendingSent = state.pendingMessages[key].orEmpty().map {
+                    if (it.id == localId) it.copy(status = "sent") else it
                 }
-                if (state.draftImages[key].orEmpty() == images) {
-                    state = state.copy(draftImages = state.draftImages - key)
+                if (pendingSent.isNotEmpty()) {
+                    state = state.copy(pendingMessages = state.pendingMessages + (key to pendingSent))
                 }
-                if (state.quotes[key]?.id == quote?.id) {
-                    state = state.copy(quotes = state.quotes - key)
-                }
-                if (state.failedKey == key) state = state.copy(failedKey = "")
                 if (ChatHelpers.currentChatKey(state) == key) loadMessages(false, true)
             } catch (failure: HttpFailure) {
                 if (failure.status == 401) {
+                    if (gen == generation) restoreDraft()
                     handleUnauthorized(ChatHelpers.showingMessages(state))
                     return@launch
                 }
                 if (gen == generation) {
+                    restoreDraft()
                     state = state.copy(failedKey = key)
                     toast(Loc.t("发送未确认，草稿已保留", "Send unconfirmed. Draft kept."))
                 }
             } catch (_: Exception) {
                 if (gen == generation) {
+                    restoreDraft()
                     state = state.copy(failedKey = key)
                     toast(Loc.t("发送未确认，草稿已保留", "Send unconfirmed. Draft kept."))
                 }
@@ -627,6 +670,21 @@ class ChatViewModel(
                 }
             }
         }
+    }
+
+    private fun reconcilePending(pending: List<MessageDto>, server: List<MessageDto>): List<MessageDto> {
+        if (pending.isEmpty()) return pending
+        val available = server.filter { it.kind == "user" }.toMutableList()
+        val remaining = mutableListOf<MessageDto>()
+        for (item in pending) {
+            val match = available.indexOfFirst { message ->
+                message.text == item.text &&
+                    message.images.size == item.images.size &&
+                    message.triggerId == item.triggerId
+            }
+            if (match >= 0) available.removeAt(match) else remaining += item
+        }
+        return remaining
     }
 
     fun createTopic() {

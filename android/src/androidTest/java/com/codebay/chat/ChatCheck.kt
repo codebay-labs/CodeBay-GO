@@ -69,6 +69,7 @@ private object FakeServer {
     @Volatile var withImage = false
     @Volatile var holdInbox: CountDownLatch? = null
     @Volatile var holdMessages: CountDownLatch? = null
+    @Volatile var holdSend: CountDownLatch? = null
     @Volatile var emptyChat = false
     @Volatile var status = 200
     val inboxFailures = AtomicInteger(0)
@@ -76,6 +77,7 @@ private object FakeServer {
     @Volatile var sent = ""
     @Volatile var sentImages = 0
     @Volatile var sentReplyTo = 0L
+    val sentTexts = java.util.concurrent.CopyOnWriteArrayList<String>()
 
     private val modelJson = com.codebay.chat.core.Json.stringify("[\"deepseek-official\",\"deepseek-v4.1-flash\"]")
     private val group: String
@@ -93,6 +95,7 @@ private object FakeServer {
         withImage = false
         holdInbox = null
         holdMessages = null
+        holdSend = null
         emptyChat = false
         status = 200
         inboxFailures.set(0)
@@ -100,6 +103,7 @@ private object FakeServer {
         sent = ""
         sentImages = 0
         sentReplyTo = 0L
+        sentTexts.clear()
     }
 
     private class Fixture(url: URL) : HttpURLConnection(url) {
@@ -141,6 +145,8 @@ private object FakeServer {
                     sent = json.string("text")
                     sentImages = (json.get("images") as? com.codebay.chat.core.JValue.Arr)?.items?.size ?: 0
                     sentReplyTo = json.optLong("reply_to", 0L)
+                    holdSend?.await(30, TimeUnit.SECONDS)
+                    sentTexts.add(sent)
                     """{"ok":true}"""
                 } else if (url.query.contains("part=next")) {
                     """{"id":3,"text":"body"}"""
@@ -152,6 +158,13 @@ private object FakeServer {
                     """{"split":true,"has_more":true,"next_part":"next","messages":[{"id":3,"kind":"member","sender":"Other","sender_id":"m","text":"<img src=x>","tools":$toolsJson,"duration_ms":1500,"hop":2,"mentions":["dev"],"context":{"used":100000,"size":128000,"proxy_input":100000,"proxy_output":8900,"compact":"compacted","after_used":85000,"after_size":128000},"created_at":1700000000000}]}"""
                 } else if (withImage) {
                     """{"split":true,"has_more":true,"next_part":"next","messages":[{"id":3,"kind":"member","sender":"Other","sender_id":"m","text":"<img src=x>","images":[{"mime_type":"image/png","data":"$IMAGE_PNG"}],"tools":$toolsJson,"duration_ms":1500,"mentions":["dev"],"context":{"used":1200,"size":4000},"created_at":1700000000000}]}"""
+                } else if (sentTexts.isNotEmpty()) {
+                    val extra = sentTexts.mapIndexed { index, text ->
+                        val escaped = text.replace("\\", "\\\\").replace("\"", "\\\"")
+                        """{"id":${10 + index},"kind":"user","sender":"你","text":"$escaped","status":"done","created_at":${1700000001000L + index}}"""
+                    }.joinToString(",")
+                    val separator = if (extra.isEmpty()) "" else ","
+                    """{"has_more":false,"messages":[{"id":3,"kind":"member","sender":"Other","sender_id":"m","text":"<img src=x>body","tools":$toolsJson,"duration_ms":1500,"mentions":["dev"],"context":{"used":1200,"size":4000},"created_at":1700000000000}$separator$extra]}"""
                 } else {
                     """{"split":true,"has_more":true,"next_part":"next","messages":[{"id":3,"kind":"member","sender":"Other","sender_id":"m","text":"<img src=x>","tools":$toolsJson,"duration_ms":1500,"mentions":["dev"],"context":{"used":1200,"size":4000},"created_at":1700000000000}]}"""
                 }
@@ -316,6 +329,54 @@ class ChatCheck {
             inbox.countDown()
             chat.countDown()
             refresh.countDown()
+            FakeServer.reset()
+        }
+    }
+
+    @Test
+    fun sentMessageEchoesBeforeServerConfirms() {
+        val hold = CountDownLatch(1)
+        FakeServer.holdSend = hold
+        try {
+            rule.runOnIdle {
+                vm.openScan()
+                vm.submitQr(FakeServer.QR)
+            }
+            waitTag("screen-home")
+            waitText("hello")
+            rule.onNodeWithTag("conv-group-g").performClick()
+            waitTag("screen-group")
+            waitText("batch")
+            rule.onNodeWithTag("composer-input").performTextInput("optimistic echo")
+            rule.onNodeWithTag("send-btn").performClick()
+            waitText("optimistic echo")
+            try {
+                rule.waitUntil(1500) {
+                    vm.state.pendingMessages["group:g"].orEmpty().isNotEmpty()
+                }
+            } catch (failure: Throwable) {
+                val s = vm.state
+                throw AssertionError(
+                    "pending missing; drafts=${s.drafts} failed=${s.failedKey} toast=${s.toast} " +
+                        "sending=${s.sending} pending=${s.pendingMessages} screen=${s.screen} " +
+                        "routes=${s.routes.keys} sentTexts=${FakeServer.sentTexts}",
+                    failure,
+                )
+            }
+            check(vm.state.drafts["group:g"].isNullOrEmpty())
+            waitText(Loc.t("发送中…", "Sending…"))
+            hold.countDown()
+            rule.waitUntil(8000) {
+                FakeServer.sentTexts.contains("optimistic echo") &&
+                    vm.state.pendingMessages["group:g"].orEmpty().isEmpty()
+            }
+            rule.waitUntil(8000) {
+                rule.onAllNodesWithText("optimistic echo").fetchSemanticsNodes().isNotEmpty()
+            }
+            rule.onAllNodesWithText("optimistic echo").assertCountEquals(1)
+            rule.onAllNodesWithText(Loc.t("发送中…", "Sending…")).assertCountEquals(0)
+        } finally {
+            hold.countDown()
             FakeServer.reset()
         }
     }

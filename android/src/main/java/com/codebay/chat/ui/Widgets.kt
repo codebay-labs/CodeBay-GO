@@ -930,12 +930,21 @@ private fun MessageItem(
                                                         vm.notify(Loc.t("消息已复制", "Message copied"))
                                                     }
                                                 }
-                                                FooterIconAction(
-                                                    "quote",
-                                                    Loc.t("引用", "Quote"),
-                                                    "msg-quote-${message.id}",
-                                                    palette.bubbleMeText.copy(alpha = 0.62f),
-                                                ) { vm.quoteMessage(message) }
+                                                if (message.id > 0L) {
+                                                    FooterIconAction(
+                                                        "quote",
+                                                        Loc.t("引用", "Quote"),
+                                                        "msg-quote-${message.id}",
+                                                        palette.bubbleMeText.copy(alpha = 0.62f),
+                                                    ) { vm.quoteMessage(message) }
+                                                }
+                                                if (message.status == "sending") {
+                                                    AppText(
+                                                        Loc.t("发送中…", "Sending…"),
+                                                        color = palette.bubbleMeText.copy(alpha = 0.62f),
+                                                        size = 11.sp,
+                                                    )
+                                                }
                                             }
                                         }
                                     },
@@ -1145,7 +1154,8 @@ fun MessageArea(
 ) {
     val palette = LocalPalette.current
     val page = state.pages[chatKey]
-    val messages = page?.list ?: emptyList()
+    val pending = state.pendingMessages[chatKey].orEmpty()
+    val messages = remember(page?.list, pending) { page?.list.orEmpty() + pending }
     val items = remember(messages, state.members, state.topics, route.groupId, chatKey) {
         buildDisplayItems(state, route, chatKey, messages)
     }

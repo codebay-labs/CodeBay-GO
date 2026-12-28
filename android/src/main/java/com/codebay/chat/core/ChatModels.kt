@@ -124,6 +124,7 @@ data class ChatUiState(
     val convs: List<Conversation> = emptyList(),
     val routes: Map<String, Route> = emptyMap(),
     val pages: Map<String, PageState> = emptyMap(),
+    val pendingMessages: Map<String, List<MessageDto>> = emptyMap(),
     val drafts: Map<String, String> = emptyMap(),
     val draftImages: Map<String, List<DraftImage>> = emptyMap(),
     val quotes: Map<String, QuoteTarget> = emptyMap(),

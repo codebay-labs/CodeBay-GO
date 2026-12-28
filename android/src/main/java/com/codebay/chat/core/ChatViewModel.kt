@@ -220,6 +220,11 @@ class ChatViewModel(
                 if (state.inboxLoaded && !state.showInboxRefresh && state.variant == Variant.Normal && focusedInputs.isNotEmpty()) return@launch
                 applyIndex(inbox)
                 if (gen != generation) return@launch
+                if (state.screen == Screen.Group && state.groupTab == GroupTab.Messages &&
+                    !state.routes.containsKey("group:${state.groupId}")
+                ) {
+                    state = state.copy(groupTab = GroupTab.Topics)
+                }
                 val key = ChatHelpers.currentChatKey(state)
                 val missingRoute = key.isNotEmpty() && !state.routes.containsKey(key) &&
                     !(state.screen == Screen.Group && state.topics.containsKey(state.groupId))
@@ -465,8 +470,12 @@ class ChatViewModel(
 
     fun loadMessages(older: Boolean = false, force: Boolean = false) {
         val key = ChatHelpers.currentChatKey(state)
+        if (!state.active || !ChatHelpers.showingMessages(state)) return
         val route = state.routes[key]
-        if (!state.active || route == null || !ChatHelpers.showingMessages(state)) return
+        if (route == null) {
+            refresh(manual = true)
+            return
+        }
         val page = state.pages[key] ?: PageState()
         if (page.busy) {
             if (force) {
@@ -762,10 +771,16 @@ class ChatViewModel(
         if (guardUnauthorized()) return
         val found = ChatHelpers.findTopic(state, topicKey) ?: return
         val group = found.second ?: return
+        val fromHome = when (state.screen) {
+            Screen.Home -> true
+            Screen.TopicChat -> state.topicFromHome
+            else -> false
+        }
         state = state.copy(
             topicId = topicKey,
             groupId = group.id,
             screen = Screen.TopicChat,
+            topicFromHome = fromHome,
             overlay = Overlay.None,
         )
         if (ChatHelpers.showingMessages(state)) loadMessages()
@@ -1029,9 +1044,12 @@ class ChatViewModel(
             openScreen(Screen.Connect)
             return true
         }
-        if (current.screen == Screen.TopicChat || current.screen == Screen.NewTopic) {
-            val group = if (current.screen == Screen.NewTopic) current.newTopicGroup else current.groupId
-            openGroupTopics(group)
+        if (current.screen == Screen.TopicChat) {
+            if (current.topicFromHome) openScreen(Screen.Home) else openGroupTopics(current.groupId)
+            return true
+        }
+        if (current.screen == Screen.NewTopic) {
+            openGroupTopics(current.newTopicGroup)
             return true
         }
         openScreen(Screen.Home)

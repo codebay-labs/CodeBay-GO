@@ -90,9 +90,9 @@ private fun Modifier.glass(elevation: Dp): Modifier {
 }
 
 @Composable
-internal fun GlassAction(icon: String, busy: Boolean = false, onClick: () -> Unit) {
+internal fun GlassAction(icon: String, busy: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val palette = LocalPalette.current
-    Box(Modifier.size(44.dp).clip(CircleShape).tap(onClick = onClick), contentAlignment = Alignment.Center) {
+    Box(modifier.size(44.dp).clip(CircleShape).tap(onClick = onClick), contentAlignment = Alignment.Center) {
         Box(Modifier.size(34.dp).glass(2.dp), contentAlignment = Alignment.Center) {
             if (busy) {
                 androidx.compose.material3.CircularProgressIndicator(

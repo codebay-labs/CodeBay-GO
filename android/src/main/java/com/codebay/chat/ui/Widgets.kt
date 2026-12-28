@@ -57,6 +57,8 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
@@ -1149,10 +1151,13 @@ fun MessageArea(
     }
     val messagesById = remember(messages) { messages.associateBy { it.id } }
     if (messages.isEmpty()) {
-        if (page?.loaded != true && (page?.busy == true || state.variant == Variant.Normal)) {
-            LoadingMessages(modifier)
-        } else if (state.variant != Variant.Normal) {
-            Box(modifier.fillMaxSize().background(palette.chatBg))
+        if (page?.loaded != true) {
+            val label = if (state.variant == Variant.Offline && page?.busy != true) {
+                Loc.t("连接中断，正在重连…", "Reconnecting…")
+            } else {
+                null
+            }
+            LoadingMessages(modifier, label)
         } else {
             ChatEmpty(mode, modifier)
         }
@@ -1242,7 +1247,7 @@ private fun buildDisplayItems(
 }
 
 @Composable
-internal fun LoadingMessages(modifier: Modifier) {
+internal fun LoadingMessages(modifier: Modifier, label: String? = null) {
     val palette = LocalPalette.current
     Column(
         modifier.fillMaxSize().testTag("loading-messages"),
@@ -1250,7 +1255,7 @@ internal fun LoadingMessages(modifier: Modifier) {
         verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
     ) {
         androidx.compose.material3.CircularProgressIndicator(Modifier.size(22.dp), color = palette.primary, strokeWidth = 2.dp)
-        AppText(Loc.t("正在加载消息…", "Loading messages…"), color = palette.text2, size = 13.sp)
+        AppText(label ?: Loc.t("正在加载消息…", "Loading messages…"), color = palette.text2, size = 13.sp)
     }
 }
 
@@ -1616,7 +1621,11 @@ fun NavBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        GlassAction(backIcon, onClick = onBack)
+        GlassAction(
+            backIcon,
+            onClick = onBack,
+            modifier = Modifier.semantics { contentDescription = backLabel },
+        )
         Column(
             modifier = Modifier.weight(1f),
             horizontalAlignment = Alignment.CenterHorizontally,

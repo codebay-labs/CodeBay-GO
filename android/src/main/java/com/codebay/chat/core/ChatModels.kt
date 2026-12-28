@@ -134,6 +134,7 @@ data class ChatUiState(
     val seen: Map<String, Long> = emptyMap(),
     val groupId: String = "",
     val topicId: String = "",
+    val topicFromHome: Boolean = false,
     val dmKey: String = "",
     val newTopicGroup: String = "",
     val newTopicDraft: String = "",

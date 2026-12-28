@@ -646,9 +646,13 @@ fun HomeScreen(state: ChatUiState, vm: ChatViewModel) {
                 }
             }
         }
-        if (!state.inboxLoaded && state.showInboxRefresh) {
-            LoadingMessages(Modifier.weight(1f))
-        } else if (filtered.isEmpty() && state.variant != Variant.Offline) {
+        if (!state.inboxLoaded) {
+            LoadingMessages(
+                Modifier.weight(1f),
+                if (state.variant == Variant.Offline) Loc.t("正在重新连接…", "Reconnecting…")
+                else Loc.t("正在加载会话…", "Loading chats…"),
+            )
+        } else if (filtered.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                 EmptyListCard(
                     Loc.t("没有找到匹配的会话", "No matching chats"),
@@ -784,8 +788,12 @@ fun ContactsScreen(state: ChatUiState, vm: ChatViewModel) {
                 vm = vm,
             )
         }
-        if (!state.inboxLoaded && state.showInboxRefresh) {
-            LoadingMessages(Modifier.weight(1f))
+        if (!state.inboxLoaded) {
+            LoadingMessages(
+                Modifier.weight(1f),
+                if (state.variant == Variant.Offline) Loc.t("正在重新连接…", "Reconnecting…")
+                else Loc.t("正在加载会话…", "Loading chats…"),
+            )
             return@Column
         }
         LazyColumn(
@@ -1037,7 +1045,12 @@ fun GroupScreen(state: ChatUiState, vm: ChatViewModel) {
     val palette = LocalPalette.current
     val group = ChatHelpers.findGroup(state, state.groupId)
     if (group == null) {
-        Box(Modifier.fillMaxSize().background(palette.bg))
+        Column(Modifier.fillMaxSize().background(palette.chatBg).testTag("screen-group")) {
+            if (state.variant == Variant.Offline) {
+                ChatBanner(Variant.Offline, state.pageError, vm::retryConnection, vm::openConnect)
+            }
+            LoadingMessages(Modifier.weight(1f), Loc.t("正在加载群聊…", "Loading group…"))
+        }
         return
     }
     val tabMessages = state.groupTab == GroupTab.Messages
@@ -1066,7 +1079,11 @@ fun GroupScreen(state: ChatUiState, vm: ChatViewModel) {
                 MessageArea(state, vm, route, key, "group", Modifier.weight(1f))
                 Composer(state, vm, key, "group", group)
             } else {
-                Box(Modifier.weight(1f).fillMaxWidth())
+                LoadingMessages(
+                    Modifier.weight(1f),
+                    if (state.variant == Variant.Offline) Loc.t("正在重新连接…", "Reconnecting…")
+                    else Loc.t("正在加载消息…", "Loading messages…"),
+                )
             }
         }
     }
@@ -1080,6 +1097,10 @@ private fun GroupTopics(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPalette.current
+    if (!state.inboxLoaded) {
+        LoadingMessages(modifier, Loc.t("正在加载话题…", "Loading topics…"))
+        return
+    }
     val topics = state.topics[group.id] ?: emptyList()
     LazyColumn(
         modifier = modifier.fillMaxWidth().background(palette.chatBg),
@@ -1215,7 +1236,7 @@ fun TopicChatScreen(state: ChatUiState, vm: ChatViewModel) {
         NavBar(
             title = topic?.title?.ifEmpty { Loc.t("话题", "Topic") } ?: Loc.t("话题", "Topic"),
             subtitle = "${group?.name ?: ""} · ${Loc.t("话题", "Topic")}",
-            onBack = { vm.openGroupTopics(state.groupId) },
+            onBack = { vm.goBack() },
             onMenu = { vm.openOverlay(Overlay.GroupInfo) },
         )
         if (topic != null && (topic.doneMeans.isNotEmpty() || topic.verify.isNotEmpty())) {
@@ -1248,7 +1269,11 @@ fun TopicChatScreen(state: ChatUiState, vm: ChatViewModel) {
             MessageArea(state, vm, route, key, "group", Modifier.weight(1f))
             Composer(state, vm, key, "group", group)
         } else {
-            Box(Modifier.weight(1f).fillMaxWidth())
+            LoadingMessages(
+                Modifier.weight(1f),
+                if (state.variant == Variant.Offline) Loc.t("正在重新连接…", "Reconnecting…")
+                else Loc.t("正在加载消息…", "Loading messages…"),
+            )
         }
     }
 }
@@ -1272,7 +1297,11 @@ fun DmChatScreen(state: ChatUiState, vm: ChatViewModel) {
             MessageArea(state, vm, route, chatKey, "dm", Modifier.weight(1f))
             Composer(state, vm, chatKey, "dm", null)
         } else {
-            Box(Modifier.weight(1f).fillMaxWidth())
+            LoadingMessages(
+                Modifier.weight(1f),
+                if (state.variant == Variant.Offline) Loc.t("正在重新连接…", "Reconnecting…")
+                else Loc.t("正在加载消息…", "Loading messages…"),
+            )
         }
     }
 }

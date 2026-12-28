@@ -14,6 +14,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -25,10 +26,12 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.codebay.chat.core.ChatViewModel
 import com.codebay.chat.core.DraftImage
+import com.codebay.chat.core.GroupTab
 import com.codebay.chat.core.Loc
 import com.codebay.chat.core.Overlay
 import com.codebay.chat.core.Screen
 import com.codebay.chat.core.ThemeMode
+import com.codebay.chat.core.Variant
 import com.codebay.chat.ui.decodeQr
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
@@ -51,6 +54,7 @@ import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 private object FakeServer {
     const val CODE = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
@@ -58,12 +62,17 @@ private object FakeServer {
     const val QR = """{"type":"codebay.chat.pair","v":1,"endpoint":"100.64.0.1:8787","code":"$CODE"}"""
     const val LONG_NAME = "跨端协作开发负责人 Alexander Chen"
     const val LONG_HOST = "dev-workstation-01.local"
+    const val IMAGE_PNG =
+        "iVBORw0KGgoAAAANSUhEUgAAADwAAAB4CAIAAAAhVwZfAAAAhElEQVR42u3OIREAIBAAsE+HRpOJJIRA0wWNJ8W/2t0CLO7oSfq6SUJaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpauiQ9zkzydksiLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLV2S/skqIvd1JVD1AAAAAElFTkSuQmCC"
 
     @Volatile var longHeader = false
+    @Volatile var withImage = false
     @Volatile var holdInbox: CountDownLatch? = null
     @Volatile var holdMessages: CountDownLatch? = null
     @Volatile var emptyChat = false
     @Volatile var status = 200
+    val inboxFailures = AtomicInteger(0)
+    val messagesFailures = AtomicInteger(0)
     @Volatile var sent = ""
     @Volatile var sentImages = 0
     @Volatile var sentReplyTo = 0L
@@ -81,10 +90,13 @@ private object FakeServer {
 
     fun reset() {
         longHeader = false
+        withImage = false
         holdInbox = null
         holdMessages = null
         emptyChat = false
         status = 200
+        inboxFailures.set(0)
+        messagesFailures.set(0)
         sent = ""
         sentImages = 0
         sentReplyTo = 0L
@@ -95,7 +107,13 @@ private object FakeServer {
         override fun usingProxy() = false
         override fun disconnect() {}
         override fun connect() {}
-        override fun getResponseCode() = status
+        override fun getResponseCode(): Int {
+            if (status != 200) return status
+            val op = url.path.removePrefix("/v1/")
+            if (op == "inbox" && consume(inboxFailures)) return 503
+            if (op == "messages" && requestMethod == "GET" && consume(messagesFailures)) return 503
+            return 200
+        }
         override fun getHeaderField(name: String) = if (name == "Cache-Control") "no-store" else null
         override fun getOutputStream() = body
         override fun getInputStream(): InputStream {
@@ -132,6 +150,8 @@ private object FakeServer {
                     """{"messages":[{"id":1,"kind":"member","sender":"Mac1","sender_id":"m2","text":"older","work_action":"member_assign","dispatch_mode":"assign_review","mentions":["dev"],"created_at":1699999990000}]}"""
                 } else if (longHeader) {
                     """{"split":true,"has_more":true,"next_part":"next","messages":[{"id":3,"kind":"member","sender":"Other","sender_id":"m","text":"<img src=x>","tools":$toolsJson,"duration_ms":1500,"hop":2,"mentions":["dev"],"context":{"used":100000,"size":128000,"proxy_input":100000,"proxy_output":8900,"compact":"compacted","after_used":85000,"after_size":128000},"created_at":1700000000000}]}"""
+                } else if (withImage) {
+                    """{"split":true,"has_more":true,"next_part":"next","messages":[{"id":3,"kind":"member","sender":"Other","sender_id":"m","text":"<img src=x>","images":[{"mime_type":"image/png","data":"$IMAGE_PNG"}],"tools":$toolsJson,"duration_ms":1500,"mentions":["dev"],"context":{"used":1200,"size":4000},"created_at":1700000000000}]}"""
                 } else {
                     """{"split":true,"has_more":true,"next_part":"next","messages":[{"id":3,"kind":"member","sender":"Other","sender_id":"m","text":"<img src=x>","tools":$toolsJson,"duration_ms":1500,"mentions":["dev"],"context":{"used":1200,"size":4000},"created_at":1700000000000}]}"""
                 }
@@ -149,6 +169,14 @@ private object FakeServer {
                 else -> error("unexpected endpoint")
             }
             return result.byteInputStream()
+        }
+    }
+
+    private fun consume(counter: AtomicInteger): Boolean {
+        while (true) {
+            val current = counter.get()
+            if (current <= 0) return false
+            if (counter.compareAndSet(current, current - 1)) return true
         }
     }
 
@@ -288,6 +316,159 @@ class ChatCheck {
             inbox.countDown()
             chat.countDown()
             refresh.countDown()
+            FakeServer.reset()
+        }
+    }
+
+    @Test
+    fun initialInboxFailureKeepsLoading() {
+        FakeServer.inboxFailures.set(1)
+        try {
+            rule.runOnIdle {
+                vm.openScan()
+                vm.submitQr(FakeServer.QR)
+            }
+            rule.waitUntil(8000) {
+                vm.state.screen == Screen.Home && vm.state.variant == Variant.Offline && !vm.state.inboxLoaded
+            }
+            waitTag("loading-messages")
+            waitText(Loc.t("正在重新连接…", "Reconnecting…"))
+            val empty = Loc.t("没有找到匹配的会话", "No matching chats")
+            rule.onAllNodesWithText(empty).assertCountEquals(0)
+            capture("home-reconnecting")
+            waitText("hello")
+            rule.waitUntil(8000) { vm.state.inboxLoaded && vm.state.variant == Variant.Normal }
+            rule.onAllNodesWithTag("loading-messages").assertCountEquals(0)
+        } finally {
+            FakeServer.inboxFailures.set(0)
+            FakeServer.reset()
+        }
+    }
+
+    @Test
+    fun topicLoadShowsSpinnerInsteadOfBlank() {
+        val chat = CountDownLatch(1)
+        try {
+            rule.runOnIdle {
+                vm.openScan()
+                vm.submitQr(FakeServer.QR)
+            }
+            waitTag("screen-home")
+            waitText("hello")
+            FakeServer.holdMessages = chat
+            rule.onNodeWithTag("conv-topic-1:g|2:t0").performClick()
+            waitTag("screen-topic-chat")
+            waitTag("loading-messages")
+            val empty = Loc.t("还没有消息", "No messages yet")
+            rule.onAllNodesWithText(empty).assertCountEquals(0)
+            capture("topic-loading")
+            chat.countDown()
+            waitText("<img src=x>body")
+            rule.waitUntil(5000) {
+                rule.onAllNodesWithTag("loading-messages").fetchSemanticsNodes().isEmpty()
+            }
+        } finally {
+            chat.countDown()
+            FakeServer.holdMessages = null
+            FakeServer.reset()
+        }
+    }
+
+    @Test
+    fun messageFailureShowsReconnectThenRecovers() {
+        try {
+            rule.runOnIdle {
+                vm.openScan()
+                vm.submitQr(FakeServer.QR)
+            }
+            waitTag("screen-home")
+            waitText("hello")
+            FakeServer.messagesFailures.set(1)
+            rule.onNodeWithTag("conv-group-g").performClick()
+            waitTag("screen-group")
+            rule.waitUntil(8000) { vm.state.variant == Variant.Offline }
+            waitTag("loading-messages")
+            waitText(Loc.t("连接中断，正在重连…", "Reconnecting…"))
+            val empty = Loc.t("还没有消息", "No messages yet")
+            rule.onAllNodesWithText(empty).assertCountEquals(0)
+            capture("group-reconnecting")
+            waitText("<img src=x>body")
+            rule.waitUntil(8000) { vm.state.variant == Variant.Normal }
+            rule.onAllNodesWithTag("loading-messages").assertCountEquals(0)
+        } finally {
+            FakeServer.messagesFailures.set(0)
+            FakeServer.reset()
+        }
+    }
+
+    @Test
+    fun imagePreviewFillsScreen() {
+        FakeServer.withImage = true
+        try {
+            rule.runOnIdle {
+                vm.openScan()
+                vm.submitQr(FakeServer.QR)
+            }
+            waitTag("screen-home")
+            waitText("hello")
+            rule.onNodeWithTag("conv-group-g").performClick()
+            waitTag("screen-group")
+            waitText("<img src=x>body")
+            rule.onNodeWithTag("message-list").performScrollToKey("m-3")
+            rule.onNodeWithTag("msg-image-3-0").performScrollTo().performClick()
+            waitTag("image-preview")
+            rule.waitUntil(8000) {
+                rule.onAllNodesWithTag("image-preview-image", useUnmergedTree = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            rule.waitForIdle()
+            val metrics = rule.activity.resources.displayMetrics
+            val preview = rule.onNodeWithTag("image-preview").fetchSemanticsNode().boundsInRoot
+            check(preview.width >= metrics.widthPixels - 1f && preview.height >= metrics.heightPixels - 1f) {
+                "image preview not fullscreen: $preview vs ${metrics.widthPixels}x${metrics.heightPixels}"
+            }
+            val image = rule.onNodeWithTag("image-preview-image", useUnmergedTree = true)
+                .fetchSemanticsNode().boundsInRoot
+            check(image.width >= metrics.widthPixels - 1f) { "image too small: $image" }
+            check(image.height > image.width) { "image aspect ratio not kept: $image" }
+            Thread.sleep(300)
+            rule.waitForIdle()
+            capture("image-preview")
+            rule.onNodeWithTag("image-preview").performClick()
+            rule.waitForIdle()
+            rule.onAllNodesWithTag("image-preview").assertCountEquals(0)
+        } finally {
+            FakeServer.withImage = false
+            FakeServer.reset()
+        }
+    }
+
+    @Test
+    fun topicBackReturnsToOrigin() {
+        try {
+            rule.runOnIdle {
+                vm.openScan()
+                vm.submitQr(FakeServer.QR)
+            }
+            waitTag("screen-home")
+            waitText("hello")
+            rule.onNodeWithTag("conv-topic-1:g|2:t0").performClick()
+            waitTag("screen-topic-chat")
+            rule.onNodeWithContentDescription(Loc.t("返回消息", "Back to chats")).performClick()
+            waitTag("screen-home")
+
+            rule.onNodeWithTag("conv-group-g").performClick()
+            waitTag("screen-group")
+            rule.runOnIdle { vm.switchGroupTab(GroupTab.Topics) }
+            waitText("Feature topic")
+            rule.onNodeWithText("Feature topic").performClick()
+            waitTag("screen-topic-chat")
+            rule.onNodeWithContentDescription(Loc.t("返回消息", "Back to chats")).performClick()
+            waitTag("screen-group")
+            rule.runOnIdle {
+                check(vm.state.groupTab == GroupTab.Topics) { "expected topics tab, got ${vm.state.groupTab}" }
+            }
+        } finally {
             FakeServer.reset()
         }
     }

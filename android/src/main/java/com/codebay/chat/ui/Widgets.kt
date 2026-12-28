@@ -973,8 +973,8 @@ private fun MessageItem(
     val toolKey = "$chatKey:${message.id}"
     val opened = state.openTools[toolKey] == true
     val showBubbleOrStatus = hasText || message.status == "running" || message.status == "failed" ||
-        message.status == "canceled" || tools.isNotEmpty() || images.isNotEmpty() || item.thread != null ||
-        quoted != null
+        message.status == "canceled" || tools.isNotEmpty() || message.toolCount > 0 || images.isNotEmpty() ||
+        item.thread != null || quoted != null
     if (!showBubbleOrStatus) return
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val maxColumn = maxWidth * 0.9f
@@ -1041,6 +1041,9 @@ private fun MessageItem(
                                 copyText(context, text)
                                 vm.notify(messageText)
                             },
+                            totalCount = message.toolCount,
+                            loadingOlder = state.loadingTools.contains(toolKey),
+                            onLoadOlder = { vm.loadOlderTools(message.id) },
                         )
                     }
                     if (quoted != null) {

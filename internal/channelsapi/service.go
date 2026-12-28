@@ -246,6 +246,7 @@ func (s *Service) Register(reg *rpc.Registry) {
 	reg.Register(protocol.MethodChannelsPolicyRemove, s.policyRemove)
 	reg.Register(protocol.MethodChannelsMessagesList, s.messagesList)
 	reg.Register(protocol.MethodChannelsMessagesPage, s.messagesPage)
+	reg.Register(protocol.MethodChannelsMessageTools, s.messagesTools)
 	reg.Register(protocol.MethodChannelsSend, s.send)
 	reg.Register(protocol.MethodChannelsSideStart, s.sideStart)
 	reg.Register(protocol.MethodChannelsSidePoll, s.sidePoll)
@@ -609,6 +610,27 @@ func (s *Service) messagesPage(_ context.Context, raw json.RawMessage) (any, err
 		return mobilePage(msgs, older)
 	}
 	return map[string]any{"messages": msgs, "older": older, "newer": newer}, nil
+}
+
+func (s *Service) messagesTools(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		TopicID   string `json:"topic_id"`
+		MessageID int64  `json:"message_id"`
+		Before    int    `json:"before"`
+		Limit     int    `json:"limit"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(p.TopicID) == "" || p.MessageID <= 0 || p.Before < 0 || p.Limit < 0 || p.Limit > mobileMaxTools {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "invalid params")
+	}
+	msg, err := s.store.TopicMessage(p.TopicID, p.MessageID)
+	if err != nil {
+		return nil, err
+	}
+	rows, total, start := mobileToolPage(msg.Tools, p.Before, p.Limit)
+	return map[string]any{"tools": rows, "total": total, "start": start, "older": start > 0}, nil
 }
 
 func (s *Service) send(ctx context.Context, raw json.RawMessage) (any, error) {

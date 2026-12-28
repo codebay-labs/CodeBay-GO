@@ -77,53 +77,107 @@ func clipMobileText(raw string, limit int, tail bool) string {
 	return s[:end] + "…"
 }
 
-func mobileTools(tools []channels.ToolSummary) []map[string]any {
-	if len(tools) == 0 {
-		return nil
+func mobileToolName(tool channels.ToolSummary) string {
+	return strings.TrimSpace(clipMobileText(tool.Name, 2048, false))
+}
+
+func mobileToolRow(tool channels.ToolSummary) (map[string]any, bool) {
+	name := mobileToolName(tool)
+	if name == "" {
+		return nil, false
 	}
-	out := make([]map[string]any, 0, min(len(tools), mobileMaxTools))
+	row := map[string]any{"name": name}
+	if v := strings.TrimSpace(tool.Kind); v != "" {
+		row["kind"] = clipMobileText(v, 64, false)
+	}
+	if v := strings.TrimSpace(tool.Status); v != "" {
+		row["status"] = clipMobileText(v, 64, false)
+	}
+	if v := strings.TrimSpace(tool.Detail); v != "" {
+		row["detail"] = clipMobileText(v, mobileDetailLimit, false)
+	}
+	if v := strings.TrimSpace(tool.Command); v != "" {
+		row["command"] = clipMobileText(v, mobileCommandLimit, false)
+	}
+	if v := strings.TrimSpace(tool.Output); v != "" {
+		row["output"] = clipMobileText(v, mobileOutputLimit, true)
+	}
+	if tool.PhaseIdx > 0 {
+		row["phase_idx"] = tool.PhaseIdx
+	}
+	if v := strings.TrimSpace(tool.Phase); v != "" {
+		row["phase"] = clipMobileText(v, mobilePhaseLimit, false)
+	}
+	if tool.StartedMs > 0 {
+		row["started_ms"] = tool.StartedMs
+	}
+	if tool.EndedMs > 0 {
+		row["ended_ms"] = tool.EndedMs
+	}
+	if tool.SavedTokens > 0 {
+		row["saved_tokens"] = tool.SavedTokens
+	}
+	return row, true
+}
+
+// mobileTools returns the newest valid tool rows plus the total valid count so
+// streaming messages show real progress while keeping every row bounded.
+func mobileTools(tools []channels.ToolSummary) ([]map[string]any, int) {
+	if len(tools) == 0 {
+		return nil, 0
+	}
+	total := 0
 	for _, tool := range tools {
-		if len(out) >= mobileMaxTools {
-			break
+		if mobileToolName(tool) != "" {
+			total++
 		}
-		name := strings.TrimSpace(clipMobileText(tool.Name, 2048, false))
-		if name == "" {
+	}
+	if total == 0 {
+		return nil, 0
+	}
+	out := make([]map[string]any, 0, min(total, mobileMaxTools))
+	for i := len(tools) - 1; i >= 0 && len(out) < mobileMaxTools; i-- {
+		row, ok := mobileToolRow(tools[i])
+		if !ok {
 			continue
-		}
-		row := map[string]any{"name": name}
-		if v := strings.TrimSpace(tool.Kind); v != "" {
-			row["kind"] = clipMobileText(v, 64, false)
-		}
-		if v := strings.TrimSpace(tool.Status); v != "" {
-			row["status"] = clipMobileText(v, 64, false)
-		}
-		if v := strings.TrimSpace(tool.Detail); v != "" {
-			row["detail"] = clipMobileText(v, mobileDetailLimit, false)
-		}
-		if v := strings.TrimSpace(tool.Command); v != "" {
-			row["command"] = clipMobileText(v, mobileCommandLimit, false)
-		}
-		if v := strings.TrimSpace(tool.Output); v != "" {
-			row["output"] = clipMobileText(v, mobileOutputLimit, true)
-		}
-		if tool.PhaseIdx > 0 {
-			row["phase_idx"] = tool.PhaseIdx
-		}
-		if v := strings.TrimSpace(tool.Phase); v != "" {
-			row["phase"] = clipMobileText(v, mobilePhaseLimit, false)
-		}
-		if tool.StartedMs > 0 {
-			row["started_ms"] = tool.StartedMs
-		}
-		if tool.EndedMs > 0 {
-			row["ended_ms"] = tool.EndedMs
-		}
-		if tool.SavedTokens > 0 {
-			row["saved_tokens"] = tool.SavedTokens
 		}
 		out = append(out, row)
 	}
-	return out
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, total
+}
+
+// mobileToolPage selects the valid-tool window [start,before); before <= 0
+// requests the newest window.
+func mobileToolPage(tools []channels.ToolSummary, before, limit int) ([]map[string]any, int, int) {
+	if limit <= 0 || limit > mobileMaxTools {
+		limit = mobileMaxTools
+	}
+	valid := make([]channels.ToolSummary, 0, len(tools))
+	for _, tool := range tools {
+		if mobileToolName(tool) != "" {
+			valid = append(valid, tool)
+		}
+	}
+	total := len(valid)
+	if total == 0 {
+		return []map[string]any{}, 0, 0
+	}
+	if before <= 0 || before > total {
+		before = total
+	}
+	start := max(0, before-limit)
+	out := make([]map[string]any, 0, before-start)
+	for _, tool := range valid[start:before] {
+		row, ok := mobileToolRow(tool)
+		if !ok {
+			continue
+		}
+		out = append(out, row)
+	}
+	return out, total, start
 }
 
 type mobileImage struct {
@@ -315,8 +369,9 @@ func mobileMessageFields(m channels.Message) map[string]any {
 		"sender_name": m.SenderName, "sender_handle": m.SenderHandle, "sender_remote": m.SenderRemote,
 		"text": m.Text, "status": m.Status, "created_at": m.CreatedAt,
 	}
-	if tools := mobileTools(m.Tools); len(tools) > 0 {
+	if tools, total := mobileTools(m.Tools); total > 0 {
 		fields["tools"] = tools
+		fields["tool_count"] = total
 	}
 	if images := mobileImages(m.Images); len(images) > 0 {
 		fields["images"] = images

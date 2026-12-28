@@ -58,6 +58,7 @@ data class ToolDto(
     val startedMs: Long = 0L,
     val endedMs: Long = 0L,
     val savedTokens: Long = 0L,
+    val seq: Int = -1,
 )
 
 data class MessageImageDto(
@@ -87,6 +88,8 @@ data class MessageDto(
     val createdAt: Long = 0L,
     val toolNames: List<String> = emptyList(),
     val tools: List<ToolDto> = emptyList(),
+    val toolCount: Int = 0,
+    val toolHistory: Boolean = false,
     val images: List<MessageImageDto> = emptyList(),
     val mentions: List<String> = emptyList(),
     val triggerId: Long = 0L,
@@ -108,6 +111,13 @@ data class MessagePartDto(
     val id: Long,
     val text: String,
     val nextPart: String = "",
+)
+
+data class MessageToolPageDto(
+    val tools: List<ToolDto> = emptyList(),
+    val total: Int = 0,
+    val start: Int = 0,
+    val hasMore: Boolean = false,
 )
 
 data class TopicCreateDto(val id: String, val title: String = "")

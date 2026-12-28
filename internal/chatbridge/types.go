@@ -80,6 +80,7 @@ type Message struct {
 	CreatedAt    int64         `json:"created_at,omitempty"`
 	ToolNames    []string      `json:"tool_names,omitempty"`
 	Tools        []Tool        `json:"tools,omitempty"`
+	ToolCount    int           `json:"tool_count,omitempty"`
 	Images       []Image       `json:"images,omitempty"`
 	Mentions     []string      `json:"mentions,omitempty"`
 	TriggerID    int64         `json:"trigger_id,omitempty"`
@@ -177,6 +178,7 @@ type MessageInfo struct {
 	CreatedAt    int64
 	ToolNames    []string
 	Tools        []Tool
+	ToolCount    int
 	Images       []Image
 	Mentions     []string
 	TriggerID    int64
@@ -193,4 +195,19 @@ type MessagePage struct {
 	NextPart string `json:"next_part,omitempty"`
 	Messages []MessageInfo
 	HasMore  bool
+}
+
+// MessageToolPage is one ascending page of older sanitized tools.
+type MessageToolPage struct {
+	Tools   []Tool
+	Total   int
+	Start   int
+	HasMore bool
+}
+
+type toolPageResponse struct {
+	Tools   []Tool `json:"tools"`
+	Total   int    `json:"total"`
+	Start   int    `json:"start"`
+	HasMore bool   `json:"has_more"`
 }

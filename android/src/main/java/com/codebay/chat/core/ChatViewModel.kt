@@ -1249,7 +1249,10 @@ class ChatViewModel(
                 }
                 val merged = LinkedHashMap<Long, MessageDto>()
                 keep.forEach { merged[it.id] = it }
-                incoming.forEach { merged[it.id] = it }
+                incoming.forEach { message ->
+                    val old = merged[message.id]
+                    merged[message.id] = if (old != null) ToolWindows.reconcile(old, message) else message
+                }
                 val sorted = merged.values.sortedBy { it.id }
                 val knownIds = state.pages[key]?.list?.map { it.id }?.toSet().orEmpty()
                 val freshServer = if (older) emptyList() else sorted.filter { it.id !in knownIds }
@@ -1700,6 +1703,57 @@ class ChatViewModel(
         if (guardUnauthorized()) return
         val current = state.openTools[toolKey] ?: false
         state = state.copy(openTools = state.openTools + (toolKey to !current))
+    }
+
+    fun loadOlderTools(messageId: Long) {
+        if (!state.active || messageId <= 0L) return
+        val key = ChatHelpers.currentChatKey(state)
+        val route = state.routes[key] ?: return
+        val loadKey = "$key:$messageId"
+        if (state.loadingTools.contains(loadKey)) return
+        val currentPage = state.pages[key] ?: return
+        val message = currentPage.list.firstOrNull { it.id == messageId } ?: return
+        val loaded = ToolWindows.normalize(message.tools)
+        if (loaded.isEmpty()) return
+        val before = ToolWindows.loadCursor(loaded)
+        val total = maxOf(message.toolCount, loaded.size)
+        if (before <= 0 || total <= loaded.size) return
+        state = state.copy(loadingTools = state.loadingTools + loadKey)
+        val gen = generation
+        viewModelScope.launch {
+            try {
+                val isCurrent = { gen == generation && ChatHelpers.currentChatKey(state) == key }
+                val page = repository.fetchTools(route, messageId, before, isCurrent) ?: return@launch
+                if (gen != generation || ChatHelpers.currentChatKey(state) != key) return@launch
+                val latestPage = state.pages[key] ?: return@launch
+                val updated = latestPage.list.map { item ->
+                    if (item.id != messageId) {
+                        item
+                    } else {
+                        val merged = ToolWindows.mergeOlder(item.tools, page.tools)
+                        item.copy(
+                            tools = merged,
+                            toolNames = merged.map { it.name },
+                            toolCount = maxOf(item.toolCount, page.total, merged.size),
+                            toolHistory = true,
+                        )
+                    }
+                }
+                state = state.copy(pages = state.pages + (key to latestPage.copy(list = updated)))
+            } catch (failure: HttpFailure) {
+                if (failure.status == 401) {
+                    handleUnauthorized(ChatHelpers.showingMessages(state))
+                    return@launch
+                }
+                if (gen == generation) toast(Loc.t("加载更早工具记录失败", "Failed to load earlier tool calls"))
+            } catch (_: Exception) {
+                if (gen == generation) toast(Loc.t("加载更早工具记录失败", "Failed to load earlier tool calls"))
+            } finally {
+                if (gen == generation && state.loadingTools.contains(loadKey)) {
+                    state = state.copy(loadingTools = state.loadingTools - loadKey)
+                }
+            }
+        }
     }
 
     fun setFilter(filter: HomeFilter) {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -210,5 +211,146 @@ func TestMobileLargeMessageParts(t *testing.T) {
 	}
 	if _, err := mobileTextPart(msg, 3, "obsolete"); err == nil {
 		t.Fatal("accepted stale revision")
+	}
+}
+
+func TestMobileToolsCountAndWindow(t *testing.T) {
+	store, err := channels.Open(filepath.Join(t.TempDir(), "chat.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	svc := &Service{store: store}
+	ch, err := store.CreateChannel(channels.Channel{ProjectKey: "demo", Name: "team"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic := ch.Topics[0].ID
+	appendWithTools := func(count int, extra ...channels.ToolSummary) channels.Message {
+		tools := make([]channels.ToolSummary, 0, count+len(extra))
+		for i := 0; i < 5; i++ {
+			tools = append(tools, extra...)
+		}
+		for i := 0; i < count; i++ {
+			tool := channels.ToolSummary{Name: fmt.Sprintf("t%d", i), Status: "completed", Output: strings.Repeat("x", 16<<10)}
+			tools = append(tools, tool)
+		}
+		msg, err := store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: topic, SenderType: "member", SenderID: "m", Status: channels.MessageStreaming, Tools: tools})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return msg
+	}
+	pageJSON := func(msg channels.Message) (string, int) {
+		args, _ := json.Marshal(map[string]any{"topic_id": topic, "mobile": true, "anchor": msg.ID, "limit": 1})
+		page, err := svc.messagesPage(context.Background(), args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded struct {
+			Messages []struct {
+				Tools     []map[string]any `json:"tools"`
+				ToolCount int              `json:"tool_count"`
+			} `json:"messages"`
+		}
+		if err := json.Unmarshal(raw, &decoded); err != nil || len(decoded.Messages) != 1 {
+			t.Fatalf("decode page: %v %s", err, raw)
+		}
+		names := make([]string, 0, len(decoded.Messages[0].Tools))
+		for _, row := range decoded.Messages[0].Tools {
+			names = append(names, row["name"].(string))
+		}
+		return strings.Join(names, ",") + fmt.Sprintf("|%d", decoded.Messages[0].ToolCount), len(raw)
+	}
+	nameWindow := func(prefix string, start, count int) string {
+		names := make([]string, 0, count)
+		for i := start; i < start+count; i++ {
+			names = append(names, fmt.Sprintf("%s%d", prefix, i))
+		}
+		return strings.Join(names, ",")
+	}
+	invalid := []channels.ToolSummary{{Name: "  "}, {Name: ""}}
+	for _, tc := range []struct {
+		count int
+		total int
+		first int
+		extra []channels.ToolSummary
+	}{
+		{20, 20, 0, nil},
+		{21, 21, 1, invalid},
+		{300, 300, 280, invalid},
+	} {
+		msg := appendWithTools(tc.count, tc.extra...)
+		got, size := pageJSON(msg)
+		want := nameWindow("t", tc.first, 20) + fmt.Sprintf("|%d", tc.total)
+		if got != want {
+			t.Fatalf("count %d: got %s want %s", tc.count, got, want)
+		}
+		if size > 320<<10 {
+			t.Fatalf("count %d: response too large: %d", tc.count, size)
+		}
+	}
+
+	msg := appendWithTools(300, invalid...)
+	call := func(params map[string]any) (map[string]any, error) {
+		args, _ := json.Marshal(params)
+		out, err := svc.messagesTools(context.Background(), args)
+		if err != nil {
+			return nil, err
+		}
+		return out.(map[string]any), nil
+	}
+	latest, err := call(map[string]any{"topic_id": topic, "message_id": msg.ID, "limit": 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if latest["total"] != 300 || latest["start"] != 280 || latest["older"] != true {
+		t.Fatalf("latest page meta = %#v", latest)
+	}
+	rows := latest["tools"].([]map[string]any)
+	if len(rows) != 20 || rows[0]["name"] != "t280" || rows[19]["name"] != "t299" {
+		t.Fatalf("latest rows = %d %v", len(rows), rows[0])
+	}
+	older, err := call(map[string]any{"topic_id": topic, "message_id": msg.ID, "before": 280, "limit": 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if older["total"] != 300 || older["start"] != 260 || older["older"] != true {
+		t.Fatalf("older page meta = %#v", older)
+	}
+	olderRows := older["tools"].([]map[string]any)
+	if len(olderRows) != 20 || olderRows[0]["name"] != "t260" || olderRows[19]["name"] != "t279" {
+		t.Fatalf("older rows first = %v", olderRows[0])
+	}
+	first, err := call(map[string]any{"topic_id": topic, "message_id": msg.ID, "before": 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first["total"] != 300 || first["start"] != 0 || first["older"] != false {
+		t.Fatalf("first page meta = %#v", first)
+	}
+	short, err := call(map[string]any{"topic_id": topic, "message_id": msg.ID, "before": 7, "limit": 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if short["start"] != 0 || len(short["tools"].([]map[string]any)) != 7 {
+		t.Fatalf("short page = %d start=%v", len(short["tools"].([]map[string]any)), short["start"])
+	}
+	for _, bad := range []map[string]any{
+		{"topic_id": topic, "message_id": msg.ID, "limit": 21},
+		{"topic_id": topic, "message_id": msg.ID, "before": -1},
+		{"topic_id": topic, "message_id": 0},
+		{"topic_id": "", "message_id": msg.ID},
+	} {
+		if _, err := call(bad); err == nil {
+			t.Fatalf("accepted invalid params %#v", bad)
+		}
+	}
+	if _, err := call(map[string]any{"topic_id": topic, "message_id": msg.ID + 999}); err == nil {
+		t.Fatal("accepted missing message")
 	}
 }

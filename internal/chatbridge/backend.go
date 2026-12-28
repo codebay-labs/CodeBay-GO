@@ -134,6 +134,7 @@ type wireMessage struct {
 	Status       string            `json:"status"`
 	CreatedAt    time.Time         `json:"created_at"`
 	Tools        []json.RawMessage `json:"tools"`
+	ToolCount    int               `json:"tool_count"`
 	Images       []json.RawMessage `json:"images"`
 	Mentions     []string          `json:"mentions"`
 	TriggerID    int64             `json:"trigger_id"`
@@ -150,6 +151,13 @@ type wireMessagePage struct {
 	Messages []wireMessage `json:"messages"`
 	Older    bool          `json:"older"`
 	Newer    bool          `json:"newer"`
+}
+
+type wireToolPage struct {
+	Tools []json.RawMessage `json:"tools"`
+	Total int               `json:"total"`
+	Start int               `json:"start"`
+	Older bool              `json:"older"`
 }
 
 func normalizeChannelKind(kind string) string {
@@ -322,45 +330,64 @@ func mapMessageStatus(status string) string {
 	}
 }
 
-func sanitizeTools(raw []json.RawMessage) ([]Tool, []string) {
-	if len(raw) == 0 {
-		return nil, nil
+const maxMessageTools = 20
+
+func sanitizeTool(wt wireTool) (Tool, bool) {
+	name := strings.TrimSpace(clipChatText(wt.Name, 2048, false))
+	if name == "" {
+		return Tool{}, false
 	}
-	const maxTools = 20
-	tools := make([]Tool, 0, min(len(raw), maxTools))
-	names := make([]string, 0, min(len(raw), maxTools))
+	return Tool{
+		Name:        name,
+		Kind:        strings.TrimSpace(clipChatText(wt.Kind, 64, false)),
+		Status:      strings.TrimSpace(clipChatText(wt.Status, 64, false)),
+		Detail:      strings.TrimSpace(clipChatText(wt.Detail, 2<<10, false)),
+		Command:     strings.TrimSpace(clipChatText(wt.Command, 4<<10, false)),
+		Output:      strings.TrimSpace(clipChatText(wt.Output, 8<<10, true)),
+		PhaseIdx:    max(0, wt.PhaseIdx),
+		Phase:       strings.TrimSpace(clipChatText(wt.Phase, 512, false)),
+		StartedMs:   max(0, wt.StartedMs),
+		EndedMs:     max(0, wt.EndedMs),
+		SavedTokens: max(0, wt.SavedTokens),
+	}, true
+}
+
+// sanitizeTools keeps the newest valid tools and the total valid count declared
+// by mobile projection. Old upstreams omit the count; their tools are used as-is.
+func sanitizeTools(raw []json.RawMessage, declaredTotal int) ([]Tool, []string, int) {
+	total := 0
+	var tools []Tool
+	if len(raw) > 0 {
+		tools = make([]Tool, 0, min(len(raw), maxMessageTools))
+	}
 	for _, item := range raw {
-		if len(tools) >= maxTools {
-			break
-		}
 		var wt wireTool
 		if err := json.Unmarshal(item, &wt); err != nil {
 			continue
 		}
-		name := strings.TrimSpace(clipChatText(wt.Name, 2048, false))
-		if name == "" {
+		tool, ok := sanitizeTool(wt)
+		if !ok {
 			continue
 		}
-		tool := Tool{
-			Name:        name,
-			Kind:        strings.TrimSpace(clipChatText(wt.Kind, 64, false)),
-			Status:      strings.TrimSpace(clipChatText(wt.Status, 64, false)),
-			Detail:      strings.TrimSpace(clipChatText(wt.Detail, 2<<10, false)),
-			Command:     strings.TrimSpace(clipChatText(wt.Command, 4<<10, false)),
-			Output:      strings.TrimSpace(clipChatText(wt.Output, 8<<10, true)),
-			PhaseIdx:    max(0, wt.PhaseIdx),
-			Phase:       strings.TrimSpace(clipChatText(wt.Phase, 512, false)),
-			StartedMs:   max(0, wt.StartedMs),
-			EndedMs:     max(0, wt.EndedMs),
-			SavedTokens: max(0, wt.SavedTokens),
+		total++
+		if len(tools) == maxMessageTools {
+			copy(tools, tools[1:])
+			tools[len(tools)-1] = tool
+		} else {
+			tools = append(tools, tool)
 		}
-		tools = append(tools, tool)
-		names = append(names, tool.Name)
+	}
+	if declaredTotal > total {
+		total = declaredTotal
 	}
 	if len(tools) == 0 {
-		return nil, nil
+		return nil, nil, total
 	}
-	return tools, names
+	names := make([]string, len(tools))
+	for i, tool := range tools {
+		names[i] = tool.Name
+	}
+	return tools, names, total
 }
 
 func sanitizeImages(raw []json.RawMessage) []Image {
@@ -481,7 +508,7 @@ func sanitizeMessage(w wireMessage) MessageInfo {
 	if !w.CreatedAt.IsZero() {
 		createdAt = w.CreatedAt.UnixMilli()
 	}
-	tools, toolNames := sanitizeTools(w.Tools)
+	tools, toolNames, toolCount := sanitizeTools(w.Tools, w.ToolCount)
 	images := sanitizeImages(w.Images)
 	mentions := sanitizeMentions(w.Mentions)
 	context := sanitizeContext(w.Context)
@@ -505,6 +532,7 @@ func sanitizeMessage(w wireMessage) MessageInfo {
 		CreatedAt:    createdAt,
 		ToolNames:    toolNames,
 		Tools:        tools,
+		ToolCount:    toolCount,
 		Images:       images,
 		Mentions:     mentions,
 		TriggerID:    triggerID,
@@ -691,6 +719,39 @@ type textPart struct {
 	ID       int64  `json:"id"`
 	Text     string `json:"text"`
 	NextPart string `json:"next_part,omitempty"`
+}
+
+// PageMessageTools maps channels.messages.tools; before <= 0 requests the newest window.
+func (b *IPCBackend) PageMessageTools(ctx context.Context, topicID string, messageID int64, before int) (MessageToolPage, error) {
+	params := struct {
+		TopicID   string `json:"topic_id"`
+		MessageID int64  `json:"message_id"`
+		Before    int    `json:"before,omitempty"`
+		Limit     int    `json:"limit"`
+	}{TopicID: topicID, MessageID: messageID, Before: max(0, before), Limit: maxMessageTools}
+	var wire wireToolPage
+	if err := b.call(ctx, protocol.MethodChannelsMessageTools, params, &wire); err != nil {
+		return MessageToolPage{}, err
+	}
+	out := MessageToolPage{
+		Tools:   make([]Tool, 0, len(wire.Tools)),
+		Total:   max(0, wire.Total),
+		Start:   max(0, wire.Start),
+		HasMore: wire.Older,
+	}
+	for _, item := range wire.Tools {
+		var wt wireTool
+		if err := json.Unmarshal(item, &wt); err != nil {
+			continue
+		}
+		if tool, ok := sanitizeTool(wt); ok {
+			out.Tools = append(out.Tools, tool)
+		}
+	}
+	if out.Total < out.Start+len(out.Tools) {
+		out.Total = out.Start + len(out.Tools)
+	}
+	return out, nil
 }
 
 func (b *IPCBackend) messagePart(ctx context.Context, topic, part string) (textPart, error) {

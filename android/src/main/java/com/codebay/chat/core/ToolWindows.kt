@@ -1,0 +1,66 @@
+package com.codebay.chat.core
+
+// Tool windows only carry the newest tools plus an absolute sequence number in
+// the full valid list. Helpers here keep identities stable across streaming
+// refreshes, sliding windows, and older-page loads.
+object ToolWindows {
+    fun normalize(tools: List<ToolDto>): List<ToolDto> {
+        if (tools.isEmpty()) return tools
+        if (tools.all { it.seq >= 0 }) return tools
+        return tools.mapIndexed { index, tool ->
+            if (tool.seq >= 0) tool else tool.copy(seq = index)
+        }
+    }
+
+    fun reconcile(existing: MessageDto, incoming: MessageDto): MessageDto {
+        val incomingTools = normalize(incoming.tools)
+        val existingTools = normalize(existing.tools)
+        val total = maxOf(incoming.toolCount, existing.toolCount, incomingTools.size, existingTools.size)
+        if (incomingTools.isEmpty()) {
+            // A status-only or legacy refresh must not wipe locally loaded history.
+            return incoming.copy(
+                tools = existingTools,
+                toolNames = if (existingTools.isNotEmpty()) existingTools.map { it.name } else incoming.toolNames,
+                toolCount = total,
+                toolHistory = existing.toolHistory,
+            )
+        }
+        // Fresh windows replace the default view so streaming refreshes stay
+        // bounded to the newest page. Only history the user explicitly loaded
+        // is carried forward; disconnected history stays available for paging.
+        val merged = if (existing.toolHistory) {
+            val bySeq = LinkedHashMap<Int, ToolDto>()
+            existingTools.filter { it.seq < incomingTools.minOf { tool -> tool.seq } }.forEach { bySeq[it.seq] = it }
+            incomingTools.forEach { bySeq[it.seq] = it }
+            bySeq.values.sortedBy { it.seq }
+        } else {
+            incomingTools
+        }
+        return incoming.copy(
+            tools = merged,
+            toolNames = merged.map { it.name },
+            toolCount = maxOf(total, merged.size),
+            toolHistory = existing.toolHistory,
+        )
+    }
+
+    fun mergeOlder(current: List<ToolDto>, older: List<ToolDto>): List<ToolDto> {
+        val bySeq = LinkedHashMap<Int, ToolDto>()
+        normalize(older).forEach { bySeq[it.seq] = it }
+        normalize(current).forEach { bySeq[it.seq] = it }
+        return bySeq.values.sortedBy { it.seq }
+    }
+
+    // loadCursor returns the lowest sequence number of the contiguous newest
+    // run, so older pages can bridge any gap left by a window jump.
+    fun loadCursor(tools: List<ToolDto>): Int {
+        val seqs = normalize(tools).map { it.seq }.sorted()
+        if (seqs.isEmpty()) return 0
+        var start = seqs.last()
+        for (i in seqs.size - 2 downTo 0) {
+            if (seqs[i] != start - 1) break
+            start = seqs[i]
+        }
+        return start
+    }
+}

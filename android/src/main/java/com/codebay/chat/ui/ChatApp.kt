@@ -1,0 +1,105 @@
+package com.codebay.chat.ui
+
+import android.app.Activity
+import android.graphics.drawable.ColorDrawable
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.core.view.WindowCompat
+import com.codebay.chat.core.ChatHelpers
+import com.codebay.chat.core.ChatViewModel
+import com.codebay.chat.core.Screen
+import com.codebay.chat.core.ThemeMode
+import com.codebay.chat.core.Variant
+
+@Composable
+fun ChatApp(vm: ChatViewModel, activity: ComponentActivity) {
+    val state = vm.state
+    val dark = state.themeMode.isDark(isSystemInDarkTheme())
+    val palette = if (dark) DarkPalette else LightPalette
+    val darkSystemBars = dark || state.screen == Screen.Scan || state.screen == Screen.Denied
+    val view = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    SideEffect {
+        WindowCompat.setDecorFitsSystemWindows(activity.window, false)
+        val controller = WindowCompat.getInsetsController(activity.window, view)
+        controller.isAppearanceLightStatusBars = !darkSystemBars
+        controller.isAppearanceLightNavigationBars = !darkSystemBars
+        val background = if (state.screen == Screen.Scan || state.screen == Screen.Denied) {
+            Color(0xFF0B0B0D)
+        } else {
+            palette.bg
+        }
+        activity.window.setBackgroundDrawable(ColorDrawable(background.toArgb()))
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> vm.onForegroundChanged(true)
+                Lifecycle.Event.ON_STOP -> vm.onForegroundChanged(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            vm.onForegroundChanged(true)
+        }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            vm.onForegroundChanged(false)
+        }
+    }
+
+    BackHandler(enabled = true) {
+        if (!vm.goBack()) activity.moveTaskToBack(true)
+    }
+
+    CodeBayTheme(state.themeMode) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    if (state.screen == Screen.Scan || state.screen == Screen.Denied) Color(0xFF0B0B0D)
+                    else palette.bg,
+                )
+                .windowInsetsPadding(WindowInsets.safeDrawing),
+        ) {
+            when (state.screen) {
+                Screen.Connect -> ConnectScreen(state, vm)
+                Screen.Scan -> ScanScreen(vm)
+                Screen.Pairing -> PairingScreen(vm)
+                Screen.Denied -> DeniedScreen(vm)
+                Screen.Failed -> FailedScreen(vm)
+                Screen.Home -> HomeScreen(state, vm)
+                Screen.Contacts -> ContactsScreen(state, vm)
+                Screen.Me -> MeScreen(state, vm)
+                Screen.Group -> GroupScreen(state, vm)
+                Screen.TopicChat -> TopicChatScreen(state, vm)
+                Screen.DmChat -> DmChatScreen(state, vm)
+                Screen.NewTopic -> NewTopicScreen(state, vm)
+            }
+            OverlayHost(state, vm)
+            ToastHost(state, vm)
+        }
+    }
+}

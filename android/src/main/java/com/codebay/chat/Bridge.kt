@@ -1,11 +1,8 @@
 package com.codebay.chat
 
-import android.net.Uri
-import android.util.JsonReader
-import android.util.JsonToken
-import org.json.JSONObject
+import com.codebay.chat.core.JValue
+import com.codebay.chat.core.Json
 import java.io.ByteArrayOutputStream
-import java.io.StringReader
 import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
@@ -13,86 +10,144 @@ import java.util.Base64
 
 class HttpFailure(val status: Int) : Exception()
 
-// Credentials never cross the WebView boundary.
+data class PairingInvite(val endpoint: String, val code: String)
+
+/** Credentials stay in process memory and never reach UI state or storage. */
 class Bridge private constructor(val address: String, private val token: String) {
     companion object {
-        private fun fields(text: String): Map<String, String> {
-            val result = mutableMapOf<String, String>()
-            JsonReader(StringReader(text)).use { reader ->
-                reader.beginObject()
-                while (reader.hasNext()) {
-                    val name = reader.nextName()
-                    require(name !in result)
-                    require(reader.peek() == if (name == "v") JsonToken.NUMBER else JsonToken.STRING)
-                    result[name] = reader.nextString()
-                }
-                reader.endObject()
-                require(reader.peek() == JsonToken.END_DOCUMENT)
-            }
-            return result
+        private val pairFields = setOf("type", "v", "endpoint", "code")
+
+        fun parseInvite(qr: String): PairingInvite {
+            require(qr.toByteArray(Charsets.UTF_8).size <= 512)
+            val root = try {
+                Json.parse(qr)
+            } catch (_: Exception) {
+                throw IllegalArgumentException("invite")
+            } as? JValue.Obj ?: throw IllegalArgumentException("invite")
+            require(root.fields.size == 4 && root.fields.map { it.first }.toSet() == pairFields)
+            require(root.string("type") == "codebay.chat.pair")
+            require((root.get("v") as? JValue.Num)?.raw == "1")
+            val endpoint = root.string("endpoint")
+            val parts = endpoint.split('.', ':')
+            require(parts.size == 5 && parts.all { part ->
+                part.isNotEmpty() && part.all { it in '0'..'9' } &&
+                    (part == "0" || !part.startsWith('0'))
+            })
+            val numbers = parts.map { it.toIntOrNull() ?: throw IllegalArgumentException("endpoint") }
+            require(
+                numbers[0] == 100 && numbers[1] in 64..127 &&
+                    numbers[2] in 0..255 && numbers[3] in 0..255 && numbers[4] in 1..65535
+            )
+            val code = root.string("code")
+            require(code.matches(Regex("[A-Za-z0-9_-]{43}")))
+            val bytes = Base64.getUrlDecoder().decode(code)
+            require(bytes.size == 32 && Base64.getUrlEncoder().withoutPadding().encodeToString(bytes) == code)
+            return PairingInvite(endpoint, code)
         }
 
         fun pair(qr: String): Bridge {
-            require(qr.toByteArray().size <= 512)
-            val invite = fields(qr)
-            require(invite.size == 4 && invite["type"] == "codebay.chat.pair" && invite["v"] == "1")
-            val endpoint = invite.getValue("endpoint")
-            val parts = endpoint.split('.', ':')
-            require(parts.size == 5 && parts.all { it.toInt().toString() == it })
-            val n = parts.map(String::toInt)
-            require(n[0] == 100 && n[1] in 64..127 && n[2] in 0..255 &&
-                n[3] in 0..255 && n[4] in 1..65535)
-            val code = invite.getValue("code")
-            val bytes = Base64.getUrlDecoder().decode(code)
-            require(bytes.size == 32 && Base64.getUrlEncoder().withoutPadding().encodeToString(bytes) == code)
-            val response = fields(Bridge(endpoint, code).request("pair", JSONObject()))
-            val token = response.getValue("token")
-            require(response.size == 1 && token.matches(Regex("[a-f0-9]{64}")))
-            return Bridge(endpoint, token)
+            val invite = parseInvite(qr)
+            val response = Bridge(invite.endpoint, invite.code).request("pair", emptyMap())
+            val token = parsePairResponse(response)
+            return Bridge(invite.endpoint, token)
+        }
+
+        internal fun parsePairResponse(response: JValue): String {
+            val root = response as? JValue.Obj ?: throw IllegalArgumentException("response")
+            require(root.fields.size == 1 && root.get("token") != null)
+            val token = root.string("token")
+            require(token.matches(Regex("[a-f0-9]{64}")))
+            return token
+        }
+
+        private fun encodeQuery(value: String): String {
+            val bytes = value.toByteArray(Charsets.UTF_8)
+            val out = StringBuilder(bytes.size)
+            for (byte in bytes) {
+                val unsigned = byte.toInt() and 0xff
+                val ch = unsigned.toChar()
+                if (ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' ||
+                    ch == '-' || ch == '.' || ch == '_' || ch == '~'
+                ) {
+                    out.append(ch)
+                } else {
+                    out.append('%')
+                    out.append(unsigned.toString(16).uppercase().padStart(2, '0'))
+                }
+            }
+            return out.toString()
         }
     }
 
-    fun call(action: String, args: JSONObject): JSONObject {
-        fun id(key: String): String {
-            val value = args.getString(key)
-            require(value.toByteArray().size in 1..200 && value.none { it.isISOControl() })
-            return Uri.encode(value)
-        }
-        val result = when (action) {
-            "unpair" -> request("unpair", JSONObject())
+    private fun checkedId(args: Map<String, Any?>, key: String): String {
+        val value = args[key] as? String ?: throw IllegalArgumentException("id")
+        val bytes = value.toByteArray(Charsets.UTF_8)
+        require(bytes.size in 1..200 && value.none { it.isISOControl() })
+        return encodeQuery(value)
+    }
+
+    fun call(action: String, args: Map<String, Any?> = emptyMap()): JValue {
+        val response = when (action) {
+            "unpair" -> request("unpair", emptyMap())
             "dm" -> {
-                id("group_id")
-                id("member_id")
-                request("dm", args)
+                val group = args["group_id"] as? String ?: throw IllegalArgumentException("group")
+                val member = args["member_id"] as? String ?: throw IllegalArgumentException("member")
+                checkedId(args, "group_id")
+                checkedId(args, "member_id")
+                request("dm", linkedMapOf("group_id" to group, "member_id" to member))
             }
             "inbox" -> request("inbox")
             "groups" -> request("groups")
-            "topics" -> request("topics?group_id=" + id("group_id"))
+            "topics" -> request("topics?group_id=" + checkedId(args, "group_id"))
             "messages" -> {
-                val cursor = args.optLong("before")
-                val query = "group_id=" + id("group_id") + "&topic_id=" + id("topic_id")
+                val group = checkedId(args, "group_id")
+                val topic = checkedId(args, "topic_id")
+                val before = (args["before"] as? Number)?.toLong() ?: 0L
                 val suffix = when {
-                    args.has("part") -> "&part=" + id("part")
-                    cursor > 0 -> "&before=$cursor"
+                    args.containsKey("part") -> "&part=" + checkedId(args, "part")
+                    before > 0 -> "&before=$before"
                     else -> ""
                 }
-                request("messages?$query$suffix")
+                request("messages?group_id=$group&topic_id=$topic$suffix")
             }
             "create", "send" -> {
-                id("group_id")
-                val send = action == "send"
-                if (send) id("topic_id")
-                val text = args.getString(if (send) "text" else "title").trim()
+                val group = args["group_id"] as? String ?: throw IllegalArgumentException("group")
+                val raw = args[if (action == "send") "text" else "title"] as? String
+                    ?: throw IllegalArgumentException("text")
+                val text = raw.trim()
                 require(text.isNotEmpty() && '\u0000' !in text)
-                require(text.codePointCount(0, text.length) <= if (send) 16000 else 200)
-                request(if (send) "messages" else "topics", args)
+                if (action == "send") {
+                    require(text.codePointCount(0, text.length) <= 16000)
+                    require(text.toByteArray(Charsets.UTF_8).size <= 16384)
+                    val topic = args["topic_id"] as? String ?: throw IllegalArgumentException("topic")
+                    val payload = linkedMapOf<String, Any?>(
+                        "group_id" to group,
+                        "topic_id" to topic,
+                        "text" to text,
+                    )
+                    // Validate ids exactly like the read paths before sending.
+                    payload["group_id"] = args["group_id"]
+                    payload["topic_id"] = args["topic_id"]
+                    checkedId(payload, "group_id")
+                    checkedId(payload, "topic_id")
+                    request("messages", payload)
+                } else {
+                    require(text.codePointCount(0, text.length) <= 200)
+                    require(text.toByteArray(Charsets.UTF_8).size <= 512)
+                    val payload = linkedMapOf<String, Any?>(
+                        "group_id" to group,
+                        "title" to text,
+                    )
+                    checkedId(payload, "group_id")
+                    request("topics", payload)
+                }
             }
-            else -> error("Unknown operation")
+            else -> throw IllegalArgumentException("operation")
         }
-        return JSONObject(result)
+        return response
     }
 
-    private fun request(path: String, payload: JSONObject? = null): String {
+    private fun request(path: String, payload: Map<String, Any?>? = null): JValue {
         val conn = URL("http://$address/v1/$path").openConnection(Proxy.NO_PROXY) as HttpURLConnection
         try {
             conn.instanceFollowRedirects = false
@@ -102,19 +157,21 @@ class Bridge private constructor(val address: String, private val token: String)
             conn.setRequestProperty("Authorization", "Bearer $token")
             conn.setRequestProperty("Accept", "application/json")
             if (payload != null) {
-                val data = payload.toString().toByteArray()
+                val data = Json.stringify(payload).toByteArray(Charsets.UTF_8)
                 conn.requestMethod = "POST"
                 conn.doOutput = true
                 conn.setFixedLengthStreamingMode(data.size)
                 conn.setRequestProperty("Content-Type", "application/json")
                 conn.outputStream.use { it.write(data) }
             }
-            if (conn.responseCode !in 200..299) throw HttpFailure(conn.responseCode)
+            val status = conn.responseCode
+            if (status !in 200..299) throw HttpFailure(status)
             if (path == "pair") {
-                require(conn.responseCode == 200)
-                require(conn.getHeaderField("Cache-Control")?.split(',')?.any {
+                require(status == 200)
+                val cacheControl = conn.getHeaderField("Cache-Control")
+                require(cacheControl != null && cacheControl.split(',').any {
                     it.trim().equals("no-store", ignoreCase = true)
-                } == true)
+                })
             }
             val out = ByteArrayOutputStream()
             conn.inputStream.use { input ->
@@ -126,7 +183,8 @@ class Bridge private constructor(val address: String, private val token: String)
                     out.write(buffer, 0, len)
                 }
             }
-            return out.toString("UTF-8")
+            val text = out.toString("UTF-8")
+            return Json.parse(text)
         } finally {
             conn.disconnect()
         }

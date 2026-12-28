@@ -1,0 +1,170 @@
+package com.codebay.chat.ui
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import java.io.ByteArrayInputStream
+
+object AppAssets {
+    @Volatile
+    private var appContext: Context? = null
+    private val svgCache = HashMap<String, SvgGraphic?>()
+    private val iconCache = HashMap<String, SvgGraphic?>()
+    private val portraitTiles = HashMap<Int, Bitmap?>()
+    private val photoCache = object : LinkedHashMap<String, Bitmap?>(24, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap?>?): Boolean =
+            size > 24
+    }
+
+    @Volatile
+    private var people: Bitmap? = null
+
+    fun init(context: Context) {
+        if (appContext == null) appContext = context.applicationContext
+    }
+
+    private fun context(): Context? = appContext
+
+    fun assetSvg(path: String, monochrome: Boolean = path.startsWith("uiicons/")): SvgGraphic? {
+        val cacheKey = "$monochrome:$path"
+        synchronized(svgCache) {
+            if (svgCache.containsKey(cacheKey)) return svgCache[cacheKey]
+        }
+        val graphic = try {
+            context()?.assets?.open(path)?.use { SvgParser.parse(it, monochrome) }
+        } catch (_: Exception) {
+            null
+        } ?: fallbackGraphic()
+        synchronized(svgCache) { svgCache[cacheKey] = graphic }
+        return graphic
+    }
+
+    private fun fallbackGraphic(): SvgGraphic =
+        SvgParser.parse(
+            ByteArrayInputStream(
+                """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75"><circle cx="12" cy="12" r="8"/></svg>""".toByteArray(),
+            ),
+            true,
+        ) ?: SvgGraphic(android.graphics.RectF(0f, 0f, 24f, 24f), emptyList(), emptyMap())
+
+    fun uiIcon(name: String): SvgGraphic? = synchronized(iconCache) {
+        iconCache.getOrPut(name) {
+            val inner = UI_ICONS[name] ?: return@getOrPut fallbackGraphic()
+            val xml = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">$inner</svg>"""
+            SvgParser.parse(ByteArrayInputStream(xml.toByteArray()), true) ?: fallbackGraphic()
+        }
+    }
+
+    fun portraitTile(ordinal: Int): Bitmap? {
+        if (ordinal !in 0..15) return null
+        synchronized(portraitTiles) {
+            portraitTiles[ordinal]?.let { return it }
+        }
+        val source = synchronized(this) {
+            if (people == null) {
+                people = try {
+                    context()?.assets?.open("avatars/people.jpg")?.use {
+                        BitmapFactory.decodeStream(it)
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            people
+        } ?: return null
+        val col = ordinal % 4
+        val row = ordinal / 4
+        val tileSize = source.width / 4
+        val inset = (tileSize * 2f / 256f).toInt()
+        val tile = try {
+            Bitmap.createBitmap(
+                source,
+                col * tileSize + inset,
+                row * tileSize + inset,
+                tileSize - inset * 2,
+                tileSize - inset * 2,
+            )
+        } catch (_: Exception) {
+            null
+        }
+        synchronized(portraitTiles) { portraitTiles[ordinal] = tile }
+        return tile
+    }
+
+    fun photoBitmap(base64: String): Bitmap? {
+        synchronized(photoCache) {
+            if (photoCache.containsKey(base64)) return photoCache[base64]
+        }
+        val bitmap = try {
+            val bytes = Base64.decode(base64, Base64.DEFAULT)
+            if (bytes.size > 2 * 1024 * 1024) null else BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } catch (_: Exception) {
+            null
+        }
+        synchronized(photoCache) { photoCache[base64] = bitmap }
+        return bitmap
+    }
+
+    private val UI_ICONS = mapOf(
+        "system" to """<rect x="2.5" y="4" width="19" height="13" rx="3"/><path d="M12 17v3m-4 0h8"/>""",
+        "sun" to """<circle cx="12" cy="12" r="4.3"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>""",
+        "moon" to """<path d="M20.8 14.2A9.1 9.1 0 0 1 9.8 3.1a9.1 9.1 0 1 0 11 11.1Z"/>""",
+        "qr" to """<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 14h3v3h-3z"/><path d="M20 14v3M14 20h.01M17 20h.01M20 20h.01"/>""",
+        "xmark" to """<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>""",
+        "chevron-left" to """<path d="M14.5 5.5L8 12l6.5 6.5"/>""",
+        "chevron-right" to """<path d="M9.5 5.5L16 12l-6.5 6.5"/>""",
+        "chevron-down" to """<path d="M6 9.5l6 6 6-6"/>""",
+        "plus" to """<path d="M12 5v14M5 12h14"/>""",
+        "refresh" to """<path d="M20 9a8.4 8.4 0 1 0-.4 7M20 4v5h-5"/>""",
+        "ellipsis" to """<circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/>""",
+        "search" to """<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>""",
+        "camera-off" to """<path d="M4 8.8A2.8 2.8 0 0 1 6.8 6h1.5l1.2-2h5l1.2 2h1.5A2.8 2.8 0 0 1 20 8.8v7.4a2.8 2.8 0 0 1-2.8 2.8H6.8A2.8 2.8 0 0 1 4 16.2z"/><circle cx="12" cy="12.5" r="3.3"/><path d="M3 3l18 18"/>""",
+        "arrow-up" to """<path d="M12 19V5M6 11l6-6 6 6"/>""",
+        "logout" to """<path d="M10 5H6.5A2.5 2.5 0 0 0 4 7.5v9A2.5 2.5 0 0 0 6.5 19H10M15 8l4 4-4 4M19 12H9"/>""",
+        "shield" to """<path d="M12 3l7.5 3v5.2c0 4.6-3.1 8.1-7.5 10-4.4-1.9-7.5-5.4-7.5-10V6z"/><path d="M9 12l2.2 2.2L15.2 10"/>""",
+        "alert" to """<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5M12 16.5v.01"/>""",
+        "message" to """<path d="M20.8 11.5c0 4.6-3.9 8.2-8.8 8.2-1.4 0-2.7-.3-3.9-.8L3.5 20l1.2-4.1a7.7 7.7 0 0 1-1.5-4.4C3.2 7 7.1 3.4 12 3.4s8.8 3.6 8.8 8.1Z"/><path d="M8.4 10h7.2m-7.2 3.5H13"/>""",
+        "lock" to """<rect x="5" y="10.5" width="14" height="9.5" rx="2.2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>""",
+        "users" to """<circle cx="9" cy="8" r="3"/><path d="M3.5 19v-1.3A3.7 3.7 0 0 1 7.2 14h3.6a3.7 3.7 0 0 1 3.7 3.7V19"/><path d="M16 5.2a3 3 0 0 1 0 5.6M17.6 14.2a3.7 3.7 0 0 1 2.9 3.6V19"/>""",
+        "contacts" to """<circle cx="9.5" cy="8" r="3.7"/><path d="M2.7 19.5c.1-3.5 3-5.3 6.8-5.3s6.7 1.8 6.8 5.3M16 4.6a3.6 3.6 0 0 1 0 6.8m2 3.3c2.1.7 3.2 2.3 3.3 4.6"/>""",
+        "user" to """<circle cx="12" cy="7.6" r="4"/><path d="M4.5 19c0-3.2 3.3-5.1 7.5-5.1s7.5 1.9 7.5 5.1c0 1-1 1.5-2.1 1.5H6.6c-1.1 0-2.1-.5-2.1-1.5Z"/>""",
+        "hash" to """<path d="M9.8 4 6.9 20M17 4l-2.9 16M5 9h15M4 15h15"/>""",
+    )
+}
+
+@Composable
+fun UiIcon(
+    name: String,
+    size: androidx.compose.ui.unit.Dp,
+    tint: Color,
+    modifier: Modifier = Modifier,
+    strokeWidth: Float? = null,
+) {
+    val graphic = remember(name) { AppAssets.uiIcon(name) }
+    val scale = if (strokeWidth != null) strokeWidth / 1.75f else 1f
+    if (graphic == null) return
+    Canvas(modifier.then(Modifier.size(size))) {
+        drawSvg(graphic, tint, scale)
+    }
+}
+
+@Composable
+fun AssetIcon(
+    path: String,
+    size: androidx.compose.ui.unit.Dp,
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    val graphic = remember(path) { AppAssets.assetSvg(path) }
+    if (graphic == null) return
+    Canvas(modifier.then(Modifier.size(size))) {
+        drawSvg(graphic, tint, 1f)
+    }
+}

@@ -1,30 +1,56 @@
 package com.codebay.chat
 
-import android.app.Activity
-import android.app.Instrumentation
-import android.content.Intent
-import android.os.Bundle
-import android.webkit.WebView
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.codebay.chat.core.ChatViewModel
+import com.codebay.chat.core.Loc
+import com.codebay.chat.core.Overlay
+import com.codebay.chat.core.ThemeMode
+import com.codebay.chat.ui.decodeQr
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
-import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Before
+import org.junit.BeforeClass
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
 import java.io.ByteArrayOutputStream
-import java.net.*
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.TimeUnit
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.Proxy
+import java.net.URL
+import java.net.URLStreamHandler
+import java.util.concurrent.atomic.AtomicBoolean
 
-// Exercise the installed WebView and Kotlin bridge without a real account or network.
-class ChatCheck : Instrumentation() {
-    private lateinit var web: WebView
-    private val code = "A".repeat(43)
-    private val token = "a".repeat(64)
-    @Volatile private var sent = ""
-    @Volatile private var status = 200
+private object FakeServer {
+    const val CODE = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    const val TOKEN = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    const val QR = """{"type":"codebay.chat.pair","v":1,"endpoint":"100.64.0.1:8787","code":"$CODE"}"""
+
+    @Volatile var status = 200
+    @Volatile var sent = ""
+
     private val group = """{"id":"g","name":"Team","avatar":"group:9","members":[{"id":"m","profile_id":"agent1","name":"Dev","avatar":"portrait:12","handle":"dev"}]}"""
     private val second = """{"id":"g2","name":"Review","members":[{"id":"m2","profile_id":"agent1","name":"Dev","handle":"review"}]}"""
     private val dm = """{"id":"d","kind":"dm","members":[{"id":"p","profile_id":"agent1","name":"Dev","avatar":"portrait:12","handle":"dev"}]}"""
 
-    private inner class Fixture(url: URL) : HttpURLConnection(url) {
+    fun reset() {
+        status = 200
+        sent = ""
+    }
+
+    private class Fixture(url: URL) : HttpURLConnection(url) {
         val body = ByteArrayOutputStream()
         override fun usingProxy() = false
         override fun disconnect() {}
@@ -32,40 +58,43 @@ class ChatCheck : Instrumentation() {
         override fun getResponseCode() = status
         override fun getHeaderField(name: String) = if (name == "Cache-Control") "no-store" else null
         override fun getOutputStream() = body
-        override fun getInputStream(): java.io.InputStream {
+        override fun getInputStream(): InputStream {
             val op = url.path.removePrefix("/v1/")
             check(url.host == "100.64.0.1" && url.port == 8787)
-            check(getRequestProperty("Authorization") == "Bearer " + if (op == "pair") code else token)
+            check(getRequestProperty("Authorization") == "Bearer " + if (op == "pair") CODE else TOKEN)
             val payload = body.toString("UTF-8")
             val result = when (op) {
                 "pair" -> {
                     check(payload == "{}" && requestMethod == "POST")
-                    """{"token":"$token"}"""
+                    """{"token":"$TOKEN"}"""
                 }
                 "unpair" -> {
                     check(payload == "{}" && requestMethod == "POST")
                     """{"ok":true}"""
                 }
-                "inbox" -> """{"groups":[$group,$second],"topics":{"g":[{"id":"a","is_main":true}]},"previews":{"a":{"id":1,"text":"hello"}}}"""
+                "inbox" -> """{"self_avatar":"portrait:14","groups":[$group,$second],"topics":{"g":[{"id":"a","is_main":true}]},"previews":{"a":{"id":1,"text":"hello","created_at":1700000000000}}}"""
                 "messages" -> if (requestMethod == "POST") {
-                    sent = JSONObject(payload).getString("text")
+                    val json = com.codebay.chat.core.Json.parse(payload) as com.codebay.chat.core.JValue.Obj
+                    sent = json.string("text")
                     """{"ok":true}"""
                 } else if (url.query.contains("part=next")) {
                     """{"id":3,"text":"body"}"""
                 } else if (url.query.contains("before=3")) {
-                    """{"has_more":true,"messages":[{"id":2,"kind":"user","text":"batch"}]}"""
+                    """{"has_more":true,"messages":[{"id":2,"kind":"user","text":"batch","created_at":1700000000000}]}"""
                 } else if (url.query.contains("before=2")) {
-                    """{"messages":[{"id":1,"kind":"user","text":"older"}]}"""
+                    """{"messages":[{"id":1,"kind":"user","text":"older","created_at":1699999990000}]}"""
                 } else {
-                    """{"split":true,"has_more":true,"next_part":"next","messages":[{"id":3,"kind":"member","sender":"Other","sender_id":"m","text":"<img src=x>","tool_names":["read"]}]}"""
+                    """{"split":true,"has_more":true,"next_part":"next","messages":[{"id":3,"kind":"member","sender":"Other","sender_id":"m","text":"<img src=x>","tool_names":["read"],"created_at":1700000000000}]}"""
                 }
                 "topics" -> if (requestMethod == "POST") {
-                    check(JSONObject(payload).getString("title") == "Test")
+                    val json = com.codebay.chat.core.Json.parse(payload) as com.codebay.chat.core.JValue.Obj
+                    check(json.string("title") == "Test")
                     """{"id":"t","title":"Test"}"""
                 } else """{"topics":[{"id":"b","is_main":true}]}"""
                 "groups" -> """{"groups":[$group,$dm]}"""
                 "dm" -> {
-                    check(JSONObject(payload).getString("member_id") == "m")
+                    val json = com.codebay.chat.core.Json.parse(payload) as com.codebay.chat.core.JValue.Obj
+                    check(json.string("member_id") == "m")
                     """{"id":"d"}"""
                 }
                 else -> error("unexpected endpoint")
@@ -74,125 +103,173 @@ class ChatCheck : Instrumentation() {
         }
     }
 
-    private fun eval(script: String): String {
-        val result = CompletableFuture<String>()
-        runOnMainSync { web.evaluateJavascript(script) { result.complete(it) } }
-        return result.get(4, TimeUnit.SECONDS)
-    }
+    fun connection(url: URL): HttpURLConnection = Fixture(url)
+}
 
-    private fun await(condition: String) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-        while (eval("Boolean($condition)") != "true") {
-            check(System.nanoTime() < deadline) { "Timed out waiting for $condition" }
-            Thread.sleep(80)
-        }
-    }
+@RunWith(AndroidJUnit4::class)
+class ChatCheck {
+    @get:Rule
+    val rule = createAndroidComposeRule<MainActivity>()
 
-    private fun click(selector: String) {
-        val element = "document.querySelector('$selector')"
-        await(element)
-        eval("$element.click()")
-    }
+    private val vm: ChatViewModel
+        get() = ViewModelProvider(rule.activity)[ChatViewModel::class.java]
 
-    override fun onCreate(arguments: Bundle?) {
-        super.onCreate(arguments)
-        start()
-    }
+    companion object {
+        private val installed = AtomicBoolean(false)
 
-    override fun onStart() {
-        val result = runCatching { exercise() }
-        finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
-            putString("stream", result.exceptionOrNull()?.stackTraceToString() ?: "ChatCheck passed")
-        })
-    }
-
-    private fun exercise() {
-        URL.setURLStreamHandlerFactory { protocol ->
-            if (protocol != "http") null else object : URLStreamHandler() {
-                override fun openConnection(url: URL) = Fixture(url)
-                override fun openConnection(url: URL, proxy: Proxy) = Fixture(url)
+        @JvmStatic
+        @BeforeClass
+        fun installTransport() {
+            if (!installed.compareAndSet(false, true)) return
+            URL.setURLStreamHandlerFactory { protocol ->
+                if (protocol != "http") null else object : URLStreamHandler() {
+                    override fun openConnection(url: URL) = FakeServer.connection(url)
+                    override fun openConnection(url: URL, proxy: Proxy) = FakeServer.connection(url)
+                }
             }
         }
-        val activity = startActivitySync(Intent(targetContext, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
-        web = MainActivity::class.java.getDeclaredField("web").apply { isAccessible = true }.get(activity) as WebView
-        await("document.querySelector('.welcome')")
-        val qr = """{"type":"codebay.chat.pair","v":1,"endpoint":"100.64.0.1:8787","code":"$code"}"""
-        for (invalid in listOf(qr.replace("100.64", "127.0"), qr.replace("1,", "1,\"v\":1,"), qr.replace(code, "x"))) {
-            check(runCatching { Bridge.pair(invalid) }.isFailure)
+    }
+
+    @Before
+    fun setUp() {
+        FakeServer.reset()
+        rule.waitForIdle()
+    }
+
+    private fun waitTag(tag: String) {
+        try {
+            rule.waitUntil(8000) {
+                rule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+            }
+        } catch (failure: Throwable) {
+            val s = vm.state
+            throw AssertionError(
+                "waiting $tag; screen=${s.screen} active=${s.active} variant=${s.variant} toast=${s.toast}",
+                failure,
+            )
+        }
+    }
+
+    private fun waitText(text: String) {
+        try {
+            rule.waitUntil(8000) {
+                rule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+        } catch (failure: Throwable) {
+            val s = vm.state
+            throw AssertionError(
+                "waiting text=$text; screen=${s.screen} active=${s.active} variant=${s.variant} " +
+                    "drafts=${s.drafts} failedKey=${s.failedKey} sending=${s.sending} toast=${s.toast}",
+                failure,
+            )
+        }
+    }
+
+    @Test
+    fun exercise() {
+        val qr = FakeServer.QR
+        for (invalid in listOf(
+            qr.replace("100.64", "127.0"),
+            qr.replace("1,", "1,\"v\":1,"),
+            qr.replace(FakeServer.CODE, "x"),
+        )) {
+            assertThrows(IllegalArgumentException::class.java) { Bridge.parseInvite(invalid) }
         }
         val matrix = QRCodeWriter().encode(qr, BarcodeFormat.QR_CODE, 480, 480)
         val frame = ByteArray(512 * 480) { i ->
             if (i % 512 < 480 && matrix[i % 512, i / 512]) 0 else -1
         }
-        val decoded = decodeQr(frame, 512, 480, 480)
-        check(decoded == qr)
-        runOnMainSync {
-            MainActivity::class.java.getDeclaredMethod("pair", String::class.java)
-                .apply { isAccessible = true }.invoke(activity, decoded)
+        assertEquals(qr, decodeQr(frame, 512, 480, 480))
+
+        waitTag("screen-connect")
+        rule.runOnIdle {
+            vm.openScan()
+            vm.submitQr(qr)
         }
-        await("document.querySelector('.conv-preview')?.innerText==='hello'")
-        await("document.querySelector('.conv-avatar .desktop-avatar svg')")
-        check(eval("""(() => {
-            const probe=document.createElement('div');
-            probe.innerHTML=fmt('- **分支**：`feature/demo`\n- **状态**：完成\n\n```js\n@dev\n```\n\n<img src=x>\n\n|A|B|\n|-|-|\n|1|2|');
-            return probe.querySelectorAll('li strong').length===2 && probe.querySelector('li code').textContent==='feature/demo'
-                && !!probe.querySelector('pre code') && !probe.querySelector('pre .mention,img') && !!probe.querySelector('table');
-        })()""") == "true")
-        click("[data-nav=me]")
-        await("document.body.innerText.includes('100.64.0.1:8787')")
-        click("[data-action=open-confirm]")
-        click(".dialog [data-action=close-overlay]")
-        await("state.active && !state.overlay")
-        for (mode in listOf("dark", "light", "system")) {
-            click("[data-mode=$mode]")
-            await("Native.themeMode()==='$mode' && document.querySelector('[data-mode=$mode]').getAttribute('aria-pressed')==='true'")
-            if (mode != "system") await("document.querySelector('.theme-$mode')")
+        waitTag("screen-home")
+        waitText("hello")
+
+        rule.onNodeWithTag("tab-me").performClick()
+        waitTag("screen-me")
+        waitText("100.64.0.1:8787")
+        for (mode in listOf(ThemeMode.Dark, ThemeMode.Light, ThemeMode.System)) {
+            rule.onNodeWithTag("theme-${mode.key}").performClick()
+            rule.waitForIdle()
+            assertEquals(mode, vm.state.themeMode)
         }
-        click("[data-nav=home]")
-        click(".conv-item")
-        await("document.body.innerText.includes('batch') && document.body.innerText.includes('<img src=x>body')")
-        await("document.querySelector('.msg-other .portrait')")
-        click(".tool-toggle")
-        await("document.querySelector('.tool-box.open') && !document.querySelector('img')")
-        click(".more")
-        await("document.body.innerText.includes('older')")
-        click(".mention-chip")
-        click(".send-btn")
-        await("!document.querySelector('.composer-input').innerText.trim()")
-        check(sent == "@dev")
-        click("[data-tab=topics]")
-        click(".new-topic")
-        eval("document.querySelector('#topic-input').value='Test'")
-        eval("createTopic()")
-        await("document.querySelector('.screen-topic-chat')")
-        eval("goBack();goBack()")
-        click("[data-nav=contacts]")
-        await("document.querySelectorAll('[data-nav=dm-chat]').length===1")
-        click("[data-nav=dm-chat]")
-        await("document.querySelector('.screen-dm-chat')")
-        await("state.memberList.length===1 && state.memberList[0].dm==='d'")
-        status = 503
-        eval("document.querySelector('.composer-input').innerText='draft';sendMessage()")
-        await("document.querySelector('.send-error') && document.querySelector('.composer-input').innerText==='draft'")
-        eval("goBack()")
-        click("[data-nav=me]")
-        click("[data-action=open-confirm]")
-        click(".dialog [data-action=confirm-disconnect]")
-        await("state.unpairFailed && state.active")
-        status=200
-        click(".dialog [data-action=confirm-disconnect]")
-        await("document.querySelector('.welcome') && !Native.pairedBefore()")
-        runOnMainSync {
-            MainActivity::class.java.getDeclaredMethod("pair", String::class.java)
-                .apply { isAccessible = true }.invoke(activity, decoded)
+        rule.onNodeWithText(Loc.t("重新配对", "Pair again")).performScrollTo().performClick()
+        waitText(Loc.t("更换配对电脑？", "Change computer?"))
+        rule.onNodeWithTag("dialog-cancel").performClick()
+        rule.waitForIdle()
+        assertEquals(Overlay.None, vm.state.overlay)
+
+        rule.onNodeWithTag("tab-messages").performClick()
+        waitTag("screen-home")
+        rule.onNodeWithText("Team").performClick()
+        waitTag("screen-group")
+        waitText("batch")
+        waitText("<img src=x>body")
+        rule.onNodeWithTag("tool-toggle").performClick()
+        waitTag("tool-box")
+        waitText("read")
+        rule.onNodeWithTag("load-older").performClick()
+        waitText("older")
+        rule.onNodeWithTag("mention-dev").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("send-btn").performClick()
+        rule.waitUntil(5000) { FakeServer.sent == "@dev" }
+
+        rule.onNodeWithText(Loc.t("话题", "Topic")).performClick()
+        waitText(Loc.t("新建话题", "New topic"))
+        rule.onNodeWithText(Loc.t("新建话题", "New topic")).performClick()
+        waitTag("screen-new-topic")
+        rule.onNodeWithTag("topic-input").performTextInput("Test")
+        rule.onNodeWithText(Loc.t("创建", "Create")).performClick()
+        waitTag("screen-topic-chat")
+        waitText("Test")
+
+        rule.runOnIdle { vm.openHome() }
+        waitTag("screen-home")
+        rule.onNodeWithTag("tab-contacts").performClick()
+        waitTag("screen-contacts")
+        rule.onNodeWithText("Dev").performClick()
+        waitTag("screen-dm-chat")
+        FakeServer.status = 503
+        rule.onNodeWithTag("composer-input").performTextInput("draft")
+        rule.onNodeWithTag("send-btn").performClick()
+        waitText(Loc.t("发送失败，草稿已保留", "Send failed. Draft saved."))
+        check(vm.state.drafts.values.any { it == "draft" })
+        FakeServer.status = 200
+        rule.runOnIdle { vm.openHome() }
+        waitTag("screen-home")
+        rule.onNodeWithTag("tab-me").performClick()
+        waitTag("screen-me")
+        rule.onNodeWithText(Loc.t("取消配对", "Unpair")).performScrollTo().performClick()
+        waitText(Loc.t("取消配对？", "Unpair this phone?"))
+        FakeServer.status = 503
+        rule.onNodeWithTag("confirm-unpair").performClick()
+        waitText(Loc.t("电脑未确认解除", "The computer did not confirm"))
+        waitTag("forget-local")
+        FakeServer.status = 200
+        rule.onNodeWithTag("confirm-unpair").performClick()
+        waitTag("screen-connect")
+        check(!vm.state.pairedBefore)
+
+        FakeServer.reset()
+        rule.runOnIdle {
+            vm.openScan()
+            vm.submitQr(qr)
         }
-        click(".conv-item")
-        await("document.querySelector('.msg-other') && !state.pages[currentChatKey()].busy")
-        status = 401
-        eval("loadMessages()")
-        await("document.querySelector('.banner-danger')")
-        click(".banner-action")
-        await("document.querySelector('.welcome')")
+        waitTag("screen-home")
+        waitText("hello")
+        rule.onNodeWithText("Team").performClick()
+        waitTag("screen-group")
+        waitText("batch")
+        FakeServer.status = 401
+        rule.runOnIdle { vm.loadMessages(false, true) }
+        waitText(Loc.t("会话已失效，需要重新扫码配对", "Session expired. Pair again."))
+        rule.onNodeWithText(Loc.t("重新配对", "Pair again")).performClick()
+        waitTag("screen-connect")
+        rule.onAllNodesWithTag("screen-connect").assertCountEquals(1)
     }
 }

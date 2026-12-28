@@ -1,20 +1,22 @@
 # CodeBay Android 客户端
 
-Android 主构建入口为 `scripts/build-android.sh`。应用名与桌面端一致为 `CodeBay`，启动图标复用桌面端的 `resources/icon.png`（居中放入自适应图标安全区）。Kotlin 负责 CameraX 扫码、配对、HTTP 请求、系统返回和键盘避让。WebView 只渲染 APK 内的 HTML、CSS 和 JavaScript，禁止网络加载、文件访问与外部导航。页面样式和图标取自 `designs/codebay-mobile-prototype.html`，状态栏、导航栏和相机画面由设备提供。
+Android 主构建入口为 `scripts/build-android.sh`。应用名与桌面端一致为 `CodeBay`，启动图标复用桌面端的 `resources/icon.png`（居中放入自适应图标安全区）。客户端为原生 Kotlin + Jetpack Compose 实现：CameraX 扫码、配对校验、HTTP 请求、页面、Markdown、头像与主题均由 Kotlin 原生绘制，APK 不再包含 WebView、HTML/CSS/JS 或 markdown-it。设计取自 `designs/codebay-mobile-prototype.html`，状态栏、导航栏和相机画面由设备提供。
 
 ## 代码结构
 
 | 路径 | 说明 |
 | --- | --- |
-| `android/src/main/java/com/codebay/chat/MainActivity.kt` | 系统权限、相机、窗口与页面通信 |
+| `android/src/main/java/com/codebay/chat/MainActivity.kt` | 原生 Compose 入口与窗口配置 |
 | `android/src/main/java/com/codebay/chat/Bridge.kt` | 配对校验、内存令牌与受限 HTTP 客户端 |
-| `android/src/main/assets/` | 页面模板、主题、导航和会话状态 |
-| `android/src/androidTest/` | 模拟 HTTP 响应的设备端交互测试 |
+| `android/src/main/java/com/codebay/chat/core/` | JSON 严格解析、模型、聊天仓库、状态机与 ViewModel |
+| `android/src/main/java/com/codebay/chat/ui/` | Compose 页面、组件、主题、SVG 渲染、头像与相机预览 |
+| `android/src/androidTest/` | 模拟 HTTP 响应的设备端 Compose 交互测试 |
+| `android/src/test/` | 纯 JVM 单元测试（JSON、二维码、Markdown、头像规则） |
 | `internal/chatbridge/` | 桌面端配对和聊天接口 |
 
 ## 构建与安装
 
-准备 JDK 17 或 21、Android SDK Platform 36 和对应的构建工具。可使用 Android Studio 自带的 JDK。首次构建需下载 Gradle 及依赖。最低支持 Android 8.0，建议更新 Android System WebView。
+准备 JDK 17 或 21、Android SDK Platform 36 和对应的构建工具。可使用 Android Studio 自带的 JDK。首次构建需下载 Gradle 及 Compose 依赖。最低支持 Android 8.0。
 
 ```bash
 scripts/build-android.sh
@@ -31,10 +33,10 @@ adb install -r build/android/CodeBay.apk
 scripts/build-android.sh assembleDebugAndroidTest
 adb install -r build/android/CodeBay.apk
 adb install -r android/build/outputs/apk/androidTest/debug/*apk
-adb shell am instrument -w com.codebay.chat.test/com.codebay.chat.ChatCheck
+adb shell am instrument -w -e class com.codebay.chat.ChatCheck com.codebay.chat.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-通过时输出 `ChatCheck passed`。测试从程序生成的二维码图像开始，不验证真实相机对焦或跨设备 Tailscale 网络。
+通过时输出 `OK (1 test)`。测试从程序生成的二维码图像开始，使用假 HTTP 响应驱动配对、群聊、话题、私聊、发送失败保留草稿、取消配对与 401，不验证真实相机对焦或跨设备 Tailscale 网络。纯逻辑回归可运行 `cd android && ./gradlew testDebugUnitTest`。
 
 ## 桌面端配对入口（主 App）
 
@@ -89,17 +91,17 @@ adb shell am instrument -w com.codebay.chat.test/com.codebay.chat.ChatCheck
 
 ## 界面与交互
 
-- 聊天气泡通过随包的 markdown-it 14.4.0 渲染标题、列表、引用、粗体、行内代码、代码块和表格。消息中的原始 HTML 不执行，外部图片只显示替代文字，链接不触发外部导航。代码块与宽表格可以横向滚动。
+- 聊天气泡由 Kotlin 原生受限 Markdown 渲染器绘制标题、列表、引用、粗体/斜体、行内代码、围栏代码块和表格。消息中的原始 HTML 作为普通文本显示，外部图片只显示替代文字，链接仅显示样式、不可点击也不触发外部导航。代码块与宽表格可以横向滚动，解析结果带条数和体积上限缓存。
 
 - 消息页支持置顶、搜索、群聊、私聊和话题筛选。首页数字表示本次会话中有新消息的会话数，未读标记仅在手机内存中维护，不同步桌面已读状态。
 - 在「我的 → 外观」中选择跟随系统、浅色或深色，重启后保留选择。
 - 通讯录和私聊选择器按档案 ID 合并同一个 Agent，优先进入已有私聊。各群保留自己的提及名称。
 - 通讯录可进入群聊或选择已有成员发起私聊。桌面端按群组与成员 ID 查找已启用的成员，调用现有私聊创建逻辑，匹配时复用旧会话。手机无法指定工作目录、模型或权限。
 - 群内可切换主消息和话题列表，查看验收状态、新建话题、查看工具名称、插入成员提及和发送文字。输入框旁的加号打开当前会话信息。服务端限制消息为 16 KiB，标题为 512 字节，手机还会限制消息 16000 字、标题 200 字。
-- 成员头像使用电脑端的头像编号、照片或引擎图标，优先按发送者 ID 匹配。群头像支持图标、文字和照片。构建时从桌面资源目录复制预设头像与图标。
+- 成员头像使用电脑端的头像编号、照片或引擎图标，优先按发送者 ID 匹配。群头像支持图标、文字和照片。构建时从桌面资源目录复制预设头像与 SVG 图标，由原生 SVG 渲染器与 `people.jpg` 裁切显示。
 - 手机端分页在桌面端序列化前只保留消息正文、发送者、状态、时间及工具名称。大页从最新消息开始按 900 KiB 预算拆批，手机按游标自动取齐一页。单条正文超限时按 UTF-8 边界拆成最多 128 KiB 的片段，续传时校验消息 ID 和正文版本，防止拼接不同版本。工具输出和附件不随正文传输。
 - 对话按 ID 合并。每页最多 50 条，可向前加载。恢复连接时按游标补齐断档。发送与创建请求不会自动重试，发送未确认时保留草稿。
-- 前台聊天约每 2.5 秒轮询，列表约每 15 秒更新，断线时退避。HTTP 403 可恢复，HTTP 401 清除会话令牌并提示重新配对。退出连接或结束进程后需重新扫码。
+- 前台聊天约每 2.5 秒轮询，列表约每 15 秒更新，断线时退避。HTTP 403 可恢复，HTTP 401 清除会话令牌并提示重新配对。退出连接或结束进程后需重新扫码。App 进入后台时暂停轮询，相机随生命周期解绑并释放。
 - `GET /v1/inbox` 批量返回群组、话题及每个话题最新可见消息的前 120 个字符与时间。旧服务返回 404 时回退到分开的群组和话题请求。
 - `POST /v1/dm` 仅接受 `group_id` 和 `member_id`，成功返回私聊频道 ID。其他聊天请求沿用 `/v1/groups`、`/v1/topics` 和 `/v1/messages`。
 

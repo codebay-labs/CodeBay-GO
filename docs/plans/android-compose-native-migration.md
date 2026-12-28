@@ -1,6 +1,6 @@
 # Android 客户端 Jetpack Compose 原生迁移方案
 
-> 状态：待确认，尚未实施。当前客户端为 Kotlin 外壳加 WebView 单页应用；本方案计划用 Compose 完全替换 WebView 渲染层，保留现有 Kotlin 配对、安全与相机逻辑。
+> 状态：已实施。WebView 渲染层已替换为 Jetpack Compose，配对、安全与相机逻辑保留在 Kotlin 层；以下为原迁移方案归档，当前实现见 `docs/android-chat.md`。
 
 ## 1. 现状与目标
 

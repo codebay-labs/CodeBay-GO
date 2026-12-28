@@ -127,7 +127,11 @@ object ApiParsing {
             val base = total - parsedTools.size
             parsedTools.mapIndexed { index, tool -> tool.copy(seq = base + index) }
         } else {
-            toolNames.mapIndexed { index, name -> ToolDto(name = name, seq = index) }
+            // Cached rows and legacy payloads carry only the newest tool names.
+            // When the total is declared, the names occupy the newest window;
+            // old payloads without tool_count start at sequence zero.
+            val base = maxOf(0, declaredCount - toolNames.size)
+            toolNames.mapIndexed { index, name -> ToolDto(name = name, seq = base + index) }
         }
         val toolCount = maxOf(declaredCount, tools.size)
         val names = if (tools.isNotEmpty()) tools.map { it.name } else toolNames

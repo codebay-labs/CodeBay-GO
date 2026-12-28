@@ -3,6 +3,7 @@ package com.codebay.chat
 import com.codebay.chat.core.ApiException
 import com.codebay.chat.core.ApiParsing
 import com.codebay.chat.core.ChatRepository
+import com.codebay.chat.core.JValue
 import com.codebay.chat.core.Json
 import com.codebay.chat.core.MessageDto
 import com.codebay.chat.core.Route
@@ -248,5 +249,83 @@ class ToolWindowsTest {
         assertEquals(21, clamped.total)
         assertEquals(20, clamped.tools.single().seq)
         assertFalse(repo.fetchTools(route, 42L, 0) { false } != null)
+    }
+
+    private fun cachedMessageRow(tools: Int, start: Int, total: Int?, withDetails: Boolean): String {
+        val toolsJson = (start until start + tools).joinToString(",") { seq ->
+            """{"name":"tool-$seq","kind":"execute","status":"completed","started_ms":${seq * 10},"ended_ms":${seq * 10 + 5}}"""
+        }
+        val names = (start until start + tools).joinToString(",") { seq -> "\"tool-$seq\"" }
+        val declared = if (total != null) ""","tool_count":$total""" else ""
+        val body = if (withDetails) ""","tools":[$toolsJson]""" else ""
+        return """{"id":42,"kind":"member","sender":"Dev","text":"working","status":"running","tool_names":[$names]$declared$body,"images":[{"mime_type":"image/png","data":"abc"}]}"""
+    }
+
+    @Test
+    fun cachedRowStripsDetailsButKeepsCountAndNameWindow() = runBlocking {
+        val row = cachedMessageRow(20, 281, 301, withDetails = true)
+        val repo = ChatRepository { action, _ ->
+            assertEquals("messages", action)
+            Json.parse("""{"messages":[$row],"has_more":false}""")
+        }
+        val load = repo.fetchPageWithRaw(Route("g", "t"), 0L) { true }
+        assertNotNull(load)
+        val raw = load!!.rawMessages!!
+        assertEquals(1, raw.size)
+        val cachedFields = (raw.single() as JValue.Obj).fields.associate { it.first to it.second }
+        assertFalse(cachedFields.containsKey("tools"))
+        assertFalse(cachedFields.containsKey("images"))
+        assertTrue(cachedFields.containsKey("tool_names"))
+        assertEquals(301L, (cachedFields["tool_count"] as JValue.Num).raw.toLong())
+
+        // Restored cache keeps the real total and places the name window at 281..300.
+        val cached = ApiParsing.parseStoredMessages(Json.parse(Json.stringify(raw))).single()
+        assertEquals(301, cached.toolCount)
+        assertEquals((281..300).toList(), cached.tools.map { it.seq })
+        assertEquals("tool-281", cached.tools.first().name)
+        assertEquals("tool-300", cached.tools.last().name)
+        assertEquals(0L, cached.tools.last().startedMs)
+        assertEquals(281, ToolWindows.loadCursor(cached.tools))
+        assertFalse(cached.toolHistory)
+
+        // Old protocol rows without tool_count still start at zero.
+        val legacyRow = cachedMessageRow(2, 0, null, withDetails = false)
+        val legacy = ApiParsing.parseStoredMessages(Json.parse("[$legacyRow]")).single()
+        assertEquals(2, legacy.toolCount)
+        assertEquals(listOf(0, 1), legacy.tools.map { it.seq })
+    }
+
+    @Test
+    fun cacheToPagingToOnlineReplacesPlaceholders() {
+        val cached = ApiParsing.parseStoredMessages(
+            Json.parse("[${cachedMessageRow(20, 281, 301, withDetails = false)}]"),
+        ).single()
+        assertEquals(301, cached.toolCount)
+        assertEquals((281..300).toList(), cached.tools.map { it.seq })
+
+        // Clicking load history from a cache-restored card advances from 281.
+        var loaded = loadOlder(cached, ToolWindows.loadCursor(cached.tools), serverPage(281, 301), 301)
+        assertEquals((261..300).toList(), loaded.tools.map { it.seq })
+        assertEquals(301, loaded.toolCount)
+        assertTrue(loaded.toolHistory)
+
+        // A live refresh replaces the cached placeholders with real details while
+        // keeping the older page the user already loaded.
+        val live = parseMessage(toolJson(20, 281, 301))
+        val merged = ToolWindows.reconcile(loaded, live)
+        assertEquals(301, merged.toolCount)
+        assertEquals((261..300).toList(), merged.tools.map { it.seq })
+        assertEquals(40, merged.tools.size)
+        val newest = merged.tools.last()
+        assertEquals("tool-300", newest.name)
+        assertEquals(3000L, newest.startedMs)
+        assertEquals("completed", newest.status)
+        assertTrue(merged.toolHistory)
+
+        // Without loaded history the live window replaces the cache placeholders.
+        val direct = ToolWindows.reconcile(cached, live)
+        assertEquals(301, direct.toolCount)
+        assertEquals((281..300).toList(), direct.tools.map { it.seq })
+        assertEquals(3000L, direct.tools.last().startedMs)
     }
 }

@@ -1,5 +1,6 @@
 package com.codebay.chat
 
+import android.content.Context
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -14,6 +15,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.codebay.chat.core.ChatViewModel
 import com.codebay.chat.core.Loc
 import com.codebay.chat.core.Overlay
+import com.codebay.chat.core.Screen
 import com.codebay.chat.core.ThemeMode
 import com.codebay.chat.ui.decodeQr
 import com.google.zxing.BarcodeFormat
@@ -133,6 +135,10 @@ class ChatCheck {
     @Before
     fun setUp() {
         FakeServer.reset()
+        rule.runOnIdle {
+            KeystoreSessionStore(rule.activity.applicationContext).clear()
+            vm.openConnect()
+        }
         rule.waitForIdle()
     }
 
@@ -188,6 +194,12 @@ class ChatCheck {
         }
         waitTag("screen-home")
         waitText("hello")
+        val store = KeystoreSessionStore(rule.activity.applicationContext)
+        val saved = store.load()
+        check(saved?.endpoint == "100.64.0.1:8787" && saved.token == FakeServer.TOKEN)
+        val encrypted = rule.activity.getSharedPreferences("session", Context.MODE_PRIVATE)
+            .getString("session_v1", null)
+        check(encrypted != null && FakeServer.TOKEN !in encrypted && "100.64.0.1" !in encrypted)
 
         rule.onNodeWithTag("tab-me").performClick()
         waitTag("screen-me")
@@ -254,6 +266,7 @@ class ChatCheck {
         rule.onNodeWithTag("confirm-unpair").performClick()
         waitTag("screen-connect")
         check(!vm.state.pairedBefore)
+        check(store.load() == null)
 
         FakeServer.reset()
         rule.runOnIdle {
@@ -271,5 +284,24 @@ class ChatCheck {
         rule.onNodeWithText(Loc.t("重新配对", "Pair again")).performClick()
         waitTag("screen-connect")
         rule.onAllNodesWithTag("screen-connect").assertCountEquals(1)
+        check(store.load() == null)
+
+        FakeServer.reset()
+        rule.activity.getSharedPreferences("session", Context.MODE_PRIVATE)
+            .edit().putString("session_v1", "corrupt").commit()
+        check(store.load() == null)
+        check(store.save("100.64.0.1:8787", FakeServer.TOKEN))
+        val prefs = rule.activity.getSharedPreferences("appearance", Context.MODE_PRIVATE)
+        var restored: ChatViewModel? = null
+        rule.runOnIdle {
+            restored = ChatViewModel(prefs, store)
+        }
+        rule.waitUntil(8000) {
+            val model = restored
+            model != null && model.state.screen == Screen.Home && model.state.active &&
+                model.state.computer == "100.64.0.1:8787" && model.state.groups.isNotEmpty()
+        }
+        store.clear()
+        check(store.load() == null)
     }
 }

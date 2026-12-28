@@ -160,6 +160,16 @@ class CoreTest {
     }
 
     @Test
+    fun restoreValidatesEndpointAndToken() {
+        val token = "a".repeat(64)
+        assertEquals("100.64.0.1:8787", Bridge.restore("100.64.0.1:8787", token).address)
+        assertThrows(IllegalArgumentException::class.java) { Bridge.restore("127.0.0.1:8787", token) }
+        assertThrows(IllegalArgumentException::class.java) { Bridge.restore("100.64.0.1:0", token) }
+        assertThrows(IllegalArgumentException::class.java) { Bridge.restore("100.64.0.1:8787", token.dropLast(1) + "A") }
+        assertThrows(IllegalArgumentException::class.java) { Bridge.restore("100.64.0.1:8787", "") }
+    }
+
+    @Test
     fun repositoryFallsBackAndValidatesPagination() = runBlocking {
         val calls = mutableListOf<String>()
         val repo = ChatRepository { action, args ->

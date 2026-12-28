@@ -13,7 +13,10 @@ class MainActivity : ComponentActivity() {
     private val vm: ChatViewModel by lazy {
         ViewModelProvider(
             this,
-            ChatViewModel.Factory(getSharedPreferences("appearance", MODE_PRIVATE)),
+            ChatViewModel.Factory(
+                getSharedPreferences("appearance", MODE_PRIVATE),
+                KeystoreSessionStore(applicationContext),
+            ),
         )[ChatViewModel::class.java]
     }
 

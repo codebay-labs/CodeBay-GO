@@ -16,10 +16,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.min
 
-class ChatViewModel(private val prefs: SharedPreferences) : ViewModel() {
-    class Factory(private val prefs: SharedPreferences) : ViewModelProvider.Factory {
+class ChatViewModel(
+    private val prefs: SharedPreferences,
+    private val sessions: SessionStore,
+) : ViewModel() {
+    class Factory(
+        private val prefs: SharedPreferences,
+        private val sessions: SessionStore,
+    ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T = ChatViewModel(prefs) as T
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = ChatViewModel(prefs, sessions) as T
     }
 
     @Volatile
@@ -51,12 +57,33 @@ class ChatViewModel(private val prefs: SharedPreferences) : ViewModel() {
         private set
 
     init {
+        restoreSession()
         viewModelScope.launch {
             while (isActive) {
                 delay(2500)
                 poll()
             }
         }
+    }
+
+    private fun restoreSession() {
+        val saved = sessions.load() ?: return
+        val restored = runCatching { Bridge.restore(saved.endpoint, saved.token) }.getOrNull()
+        if (restored == null) {
+            sessions.clear()
+            return
+        }
+        bridge = restored
+        prefs.edit().putBoolean("pairedBefore", true).apply()
+        state = state.copy(
+            screen = Screen.Home,
+            overlay = Overlay.None,
+            variant = Variant.Normal,
+            active = true,
+            computer = restored.address,
+            pairedBefore = true,
+        )
+        refresh()
     }
 
     private fun now(): Long = System.currentTimeMillis()
@@ -90,6 +117,7 @@ class ChatViewModel(private val prefs: SharedPreferences) : ViewModel() {
     private fun resetSession(screen: Screen) {
         generation++
         bridge = null
+        sessions.clear()
         refreshing = false
         creating = false
         opening = false
@@ -160,6 +188,8 @@ class ChatViewModel(private val prefs: SharedPreferences) : ViewModel() {
                 return@launch
             }
             bridge = paired
+            val credential = paired.credential()
+            sessions.save(credential.first, credential.second)
             prefs.edit().putBoolean("pairedBefore", true).apply()
             state = state.copy(pairedBefore = true, computer = paired.address, active = true)
             openScreen(Screen.Home)
@@ -413,6 +443,7 @@ class ChatViewModel(private val prefs: SharedPreferences) : ViewModel() {
     }
 
     private fun handleUnauthorized(showingMessages: Boolean) {
+        sessions.clear()
         if (showingMessages) {
             generation++
             bridge = null
@@ -801,6 +832,7 @@ class ChatViewModel(private val prefs: SharedPreferences) : ViewModel() {
             try {
                 repository.unpair()
                 if (gen != generation) return@launch
+                sessions.clear()
                 prefs.edit().remove("pairedBefore").apply()
                 state = state.copy(pairedBefore = false)
                 if (repair) {
@@ -824,6 +856,7 @@ class ChatViewModel(private val prefs: SharedPreferences) : ViewModel() {
     }
 
     fun forgetLocal() {
+        sessions.clear()
         prefs.edit().remove("pairedBefore").apply()
         state = state.copy(pairedBefore = false)
         openScreen(Screen.Connect)

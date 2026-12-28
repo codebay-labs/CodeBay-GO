@@ -7,7 +7,8 @@ Android 主构建入口为 `scripts/build-android.sh`。应用名与桌面端一
 | 路径 | 说明 |
 | --- | --- |
 | `android/src/main/java/com/codebay/chat/MainActivity.kt` | 原生 Compose 入口与窗口配置 |
-| `android/src/main/java/com/codebay/chat/Bridge.kt` | 配对校验、内存令牌与受限 HTTP 客户端 |
+| `android/src/main/java/com/codebay/chat/Bridge.kt` | 配对校验、会话恢复校验与受限 HTTP 客户端 |
+| `android/src/main/java/com/codebay/chat/KeystoreSessionStore.kt` | Android Keystore AES-GCM 加密保存会话凭据 |
 | `android/src/main/java/com/codebay/chat/core/` | JSON 严格解析、模型、聊天仓库、状态机与 ViewModel |
 | `android/src/main/java/com/codebay/chat/ui/` | Compose 页面、组件、主题、SVG 渲染、头像与相机预览 |
 | `android/src/androidTest/` | 模拟 HTTP 响应的设备端 Compose 交互测试 |
@@ -74,7 +75,7 @@ adb shell am instrument -w -e class com.codebay.chat.ChatCheck com.codebay.chat.
 
 ## 查看与取消配对
 
-- 手机「我的」显示当前电脑地址、配对和连接状态。短时断网时等待自动重连即可。手机进程退出、电脑后台重启或凭据被撤销时需重新扫码。手机只额外保存一个是否曾配对的标记，不能用它恢复会话。
+- 手机「我的」显示当前电脑地址、配对和连接状态。短时断网时等待自动重连即可。配对成功后手机会用 Android Keystore AES-GCM 加密保存会话端点与令牌，应用进程重新打开时自动恢复并尝试重连，无需重新扫码；电脑后台重启、凭据被撤销或取消配对后仍会失效并提示重新扫码。
 - 电脑「手机配对」按授权记录列出手机地址、配对时间和最近访问时间。记录代表后台仍接受该会话，不能证明手机当前在线。每次扫码有独立的管理编号。同一手机重扫后可以按配对时间清理旧记录。
 - 电脑可逐条点击「取消配对」并确认。手机「我的 → 取消配对」通过 `POST /v1/unpair` 仅撤销本机当前会话。电脑不可达时，选择「仅清除此手机」会丢弃本地凭据，仍需在电脑上撤销原记录。
 
@@ -101,7 +102,7 @@ adb shell am instrument -w -e class com.codebay.chat.ChatCheck com.codebay.chat.
 - 成员头像使用电脑端的头像编号、照片或引擎图标，优先按发送者 ID 匹配。群头像支持图标、文字和照片。构建时从桌面资源目录复制预设头像与 SVG 图标，由原生 SVG 渲染器与 `people.jpg` 裁切显示。
 - 手机端分页在桌面端序列化前只保留消息正文、发送者、状态、时间及工具名称。大页从最新消息开始按 900 KiB 预算拆批，手机按游标自动取齐一页。单条正文超限时按 UTF-8 边界拆成最多 128 KiB 的片段，续传时校验消息 ID 和正文版本，防止拼接不同版本。工具输出和附件不随正文传输。
 - 对话按 ID 合并。每页最多 50 条，可向前加载。恢复连接时按游标补齐断档。发送与创建请求不会自动重试，发送未确认时保留草稿。
-- 前台聊天约每 2.5 秒轮询，列表约每 15 秒更新，断线时退避。HTTP 403 可恢复，HTTP 401 清除会话令牌并提示重新配对。退出连接或结束进程后需重新扫码。App 进入后台时暂停轮询，相机随生命周期解绑并释放。
+- 前台聊天约每 2.5 秒轮询，列表约每 15 秒更新，断线时退避。HTTP 403 可恢复，HTTP 401 清除本机加密会话凭据并提示重新配对。应用进程重启会从加密存储恢复会话；退出连接或取消配对后需重新扫码。App 进入后台时暂停轮询，相机随生命周期解绑并释放。
 - `GET /v1/inbox` 批量返回群组、话题及每个话题最新可见消息的前 120 个字符与时间。旧服务返回 404 时回退到分开的群组和话题请求。
 - `POST /v1/dm` 仅接受 `group_id` 和 `member_id`，成功返回私聊频道 ID。其他聊天请求沿用 `/v1/groups`、`/v1/topics` 和 `/v1/messages`。
 
@@ -126,8 +127,10 @@ adb shell am instrument -w -e class com.codebay.chat.ChatCheck com.codebay.chat.
   响应体为仅含 `token` 字段的 JSON 对象，且 `token` 为 64 字符小写十六进制
   （独立随机 32 字节会话令牌）。其他状态码、缺失 `no-store`、多余/重复字段、
   非 64 位小写 hex 均拒绝。
-- 配对码/会话令牌/二维码原文均不进入 URL、日志、剪贴板、文件、仓库或错误提示；
-  错误信息会脱敏一次性码与会话令牌，并限制长度。
+- 配对码、二维码原文与二维码图片不进入 URL、日志、剪贴板、普通文件、仓库或错误提示；
+  会话令牌仅通过 Android Keystore AES-GCM 加密后保存在应用私有 SharedPreferences
+  （`allowBackup=false`），明文只存在于两端进程内存；取消配对、清除本机、HTTP 401
+  或重新进入扫码流程时立即删除。错误信息会脱敏一次性码与会话令牌，并限制长度。
 - 地址只接受 `ip:port` 形式的 Tailscale IPv4（`100.64.0.0/10`）加端口；拒绝域名、
   路径、查询串、IPv6、端口 0 或越界。
 - 客户端禁用系统代理和重定向，响应体最大 1 MiB。一次性码和会话令牌只在 Kotlin 层处理，页面不能读取凭据或直接指定网络地址。

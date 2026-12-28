@@ -950,7 +950,10 @@ fun MeScreen(state: ChatUiState, vm: ChatViewModel) {
                         )
                     }
                     AppText(
-                        Loc.t("手机进程退出或电脑后台重启后需重新扫码。", "Scan again after the app process exits or the desktop service restarts."),
+                        Loc.t(
+                            "凭据加密保存，应用重开后自动重连；电脑后台重启或取消配对后需重新扫码。",
+                            "Credentials are encrypted on device and reconnect after reopening; scan again after the desktop service restarts or you unpair.",
+                        ),
                         color = palette.text3,
                         size = 11.5.sp,
                         lineHeight = 17.sp,
@@ -971,7 +974,10 @@ fun MeScreen(state: ChatUiState, vm: ChatViewModel) {
                     dot = true,
                 )
                 InsetDivider(start = 14.dp)
-                InfoRow(Loc.t("凭据保存", "Credentials"), Loc.t("仅内存 · 退出即清除", "In memory until disconnect"))
+                InfoRow(
+                    Loc.t("凭据保存", "Credentials"),
+                    Loc.t("系统密钥库加密保存", "Encrypted in system keystore"),
+                )
             }
             SectionLabel(Loc.t("操作", "Actions"))
             ListCard {

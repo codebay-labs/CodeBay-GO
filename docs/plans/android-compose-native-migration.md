@@ -49,7 +49,7 @@ com.codebay.chat/
 - 用 `ViewModel` 持有一份不可变 `ChatUiState`，全部状态变更只在主线程 `viewModelScope` 内完成，后台请求走 `Dispatchers.IO`。
 - 用递增的 `generation` 或 `sessionId` 丢弃旧会话回调，替代当前 WebView 中的 `generation` 和 `owner !== state` 防护，避免取消或重连后旧响应串到新会话。
 - 轮询、退避（1.25s 起翻倍至 16s）、前后台切换、分页拼接全部迁入 Kotlin，纯逻辑可做 JVM 单测。
-- 凭据仍只保存在内存中的 `Bridge` 实例里，不写入 `SavedStateHandle`、DataStore 或文件；仅保留 `pairedBefore` 与 `theme` 两个普通 SharedPreferences 项。
+- 凭据明文只保存在内存中的 `Bridge` 实例里；已实施版本通过 Android Keystore AES-GCM 加密后保存在应用私有 SharedPreferences 以支持应用重开自动重连，不写入 `SavedStateHandle` 或 DataStore；普通配置仅保留 `pairedBefore` 与 `theme`。
 - `values/strings.xml` + `values-zh/strings.xml` 替代 JS 的 `navigator.language` 判断。
 
 ## 3. 关键模块迁移要点

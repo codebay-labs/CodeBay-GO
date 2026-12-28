@@ -12,10 +12,24 @@ class HttpFailure(val status: Int) : Exception()
 
 data class PairingInvite(val endpoint: String, val code: String)
 
-/** Credentials stay in process memory and never reach UI state or storage. */
+/** Credentials stay in process memory; persistence is encrypted by the caller. */
 class Bridge private constructor(val address: String, private val token: String) {
     companion object {
         private val pairFields = setOf("type", "v", "endpoint", "code")
+        private val tokenPattern = Regex("[a-f0-9]{64}")
+
+        private fun validateEndpoint(endpoint: String) {
+            val parts = endpoint.split('.', ':')
+            require(parts.size == 5 && parts.all { part ->
+                part.isNotEmpty() && part.all { it in '0'..'9' } &&
+                    (part == "0" || !part.startsWith('0'))
+            })
+            val numbers = parts.map { it.toIntOrNull() ?: throw IllegalArgumentException("endpoint") }
+            require(
+                numbers[0] == 100 && numbers[1] in 64..127 &&
+                    numbers[2] in 0..255 && numbers[3] in 0..255 && numbers[4] in 1..65535
+            )
+        }
 
         fun parseInvite(qr: String): PairingInvite {
             require(qr.toByteArray(Charsets.UTF_8).size <= 512)
@@ -28,16 +42,7 @@ class Bridge private constructor(val address: String, private val token: String)
             require(root.string("type") == "codebay.chat.pair")
             require((root.get("v") as? JValue.Num)?.raw == "1")
             val endpoint = root.string("endpoint")
-            val parts = endpoint.split('.', ':')
-            require(parts.size == 5 && parts.all { part ->
-                part.isNotEmpty() && part.all { it in '0'..'9' } &&
-                    (part == "0" || !part.startsWith('0'))
-            })
-            val numbers = parts.map { it.toIntOrNull() ?: throw IllegalArgumentException("endpoint") }
-            require(
-                numbers[0] == 100 && numbers[1] in 64..127 &&
-                    numbers[2] in 0..255 && numbers[3] in 0..255 && numbers[4] in 1..65535
-            )
+            validateEndpoint(endpoint)
             val code = root.string("code")
             require(code.matches(Regex("[A-Za-z0-9_-]{43}")))
             val bytes = Base64.getUrlDecoder().decode(code)
@@ -52,11 +57,17 @@ class Bridge private constructor(val address: String, private val token: String)
             return Bridge(invite.endpoint, token)
         }
 
+        fun restore(endpoint: String, token: String): Bridge {
+            validateEndpoint(endpoint)
+            require(token.matches(tokenPattern))
+            return Bridge(endpoint, token)
+        }
+
         internal fun parsePairResponse(response: JValue): String {
             val root = response as? JValue.Obj ?: throw IllegalArgumentException("response")
             require(root.fields.size == 1 && root.get("token") != null)
             val token = root.string("token")
-            require(token.matches(Regex("[a-f0-9]{64}")))
+            require(token.matches(tokenPattern))
             return token
         }
 
@@ -78,6 +89,8 @@ class Bridge private constructor(val address: String, private val token: String)
             return out.toString()
         }
     }
+
+    internal fun credential(): Pair<String, String> = address to token
 
     private fun checkedId(args: Map<String, Any?>, key: String): String {
         val value = args[key] as? String ?: throw IllegalArgumentException("id")

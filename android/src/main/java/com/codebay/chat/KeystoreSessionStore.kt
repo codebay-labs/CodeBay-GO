@@ -4,9 +4,9 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import com.codebay.chat.core.JValue
-import com.codebay.chat.core.Json
 import com.codebay.chat.core.SavedSession
+import com.codebay.chat.core.SessionCodec
+import com.codebay.chat.core.SessionLoadResult
 import com.codebay.chat.core.SessionStore
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -23,24 +23,30 @@ class KeystoreSessionStore(context: Context) : SessionStore {
     private val prefs = context.applicationContext
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    override fun save(endpoint: String, token: String): Boolean = synchronized(this) {
-        try {
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-            val payload = Json.stringify(
-                linkedMapOf("endpoint" to endpoint, "token" to token),
-            ).toByteArray(Charsets.UTF_8)
-            val ciphertext = cipher.doFinal(payload)
-            val encoded = Base64.encodeToString(cipher.iv, Base64.NO_WRAP) +
-                "." + Base64.encodeToString(ciphertext, Base64.NO_WRAP)
-            prefs.edit().putString(KEY_SESSION, encoded).commit()
-        } catch (_: Exception) {
-            false
+    override fun save(endpoint: String, token: String, tlsFingerprint: String?): Boolean =
+        synchronized(this) {
+            try {
+                val cipher = Cipher.getInstance(TRANSFORMATION)
+                cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+                val payload = SessionCodec.encode(
+                    SavedSession(endpoint, token, tlsFingerprint),
+                ).toByteArray(Charsets.UTF_8)
+                val ciphertext = cipher.doFinal(payload)
+                val encoded = Base64.encodeToString(cipher.iv, Base64.NO_WRAP) +
+                    "." + Base64.encodeToString(ciphertext, Base64.NO_WRAP)
+                prefs.edit().putString(KEY_SESSION, encoded).commit()
+            } catch (_: Exception) {
+                false
+            }
         }
+
+    override fun load(): SavedSession? = when (val result = loadForRestore()) {
+        is SessionLoadResult.Loaded -> result.session
+        SessionLoadResult.Empty, SessionLoadResult.Corrupt -> null
     }
 
-    override fun load(): SavedSession? = synchronized(this) {
-        val encoded = prefs.getString(KEY_SESSION, null) ?: return null
+    override fun loadForRestore(): SessionLoadResult = synchronized(this) {
+        val encoded = prefs.getString(KEY_SESSION, null) ?: return SessionLoadResult.Empty
         try {
             val separator = encoded.indexOf('.')
             if (separator <= 0 || separator == encoded.length - 1) throw IllegalStateException()
@@ -49,14 +55,11 @@ class KeystoreSessionStore(context: Context) : SessionStore {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
             val plain = cipher.doFinal(ciphertext).toString(Charsets.UTF_8)
-            val root = Json.parse(plain) as? JValue.Obj ?: throw IllegalStateException()
-            if (root.fields.size != 2) throw IllegalStateException()
-            val endpoint = root.optString("endpoint") ?: throw IllegalStateException()
-            val token = root.optString("token") ?: throw IllegalStateException()
-            SavedSession(endpoint, token)
+            val session = SessionCodec.decode(plain) ?: throw IllegalStateException()
+            SessionLoadResult.Loaded(session)
         } catch (_: Exception) {
             prefs.edit().remove(KEY_SESSION).commit()
-            null
+            SessionLoadResult.Corrupt
         }
     }
 

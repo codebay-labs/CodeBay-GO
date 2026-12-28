@@ -174,4 +174,6 @@ const (
 	MethodChatPairRefresh  = "chat.pair.refresh"
 	MethodChatPairUnpair   = "chat.pair.unpair"
 	MethodChatPairStop     = "chat.pair.stop"
+	MethodChatPairLAN      = "chat.pair.lan"
+	MethodChatPairRelay    = "chat.pair.relay"
 )

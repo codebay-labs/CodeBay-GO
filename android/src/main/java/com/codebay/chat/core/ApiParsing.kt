@@ -176,6 +176,9 @@ object ApiParsing {
         )
     }
 
+    fun parseStoredMessages(value: JValue): List<MessageDto> =
+        arr(value).items.map(::parseMessage)
+
     fun parseMessagePart(value: JValue): MessagePartDto {
         val root = obj(value)
         return MessagePartDto(
@@ -202,5 +205,21 @@ object ApiParsing {
     fun parseOk(value: JValue) {
         val root = obj(value)
         if (!root.bool("ok")) throw ApiException("not ok")
+    }
+
+    /** Parses the authenticated desktop direct-capability response. */
+    fun parseDirectInfo(value: JValue): DirectInfo {
+        val root = obj(value)
+        val version = (root.get("v") as? JValue.Num)?.longOrNull()
+        if (version != 1L) throw ApiException("direct version")
+        val direct = root.optBool("direct", false)
+        val id = root.optString("id") ?: ""
+        if (!direct) return DirectInfo(id = id, direct = false, tlsPort = 0, tlsFingerprint = "")
+        if (!id.matches(Regex("[A-Za-z0-9_-]{8,64}"))) throw ApiException("direct id")
+        val port = (root.get("tls_port") as? JValue.Num)?.longOrNull()
+        if (port == null || port !in 1..65535) throw ApiException("direct port")
+        val fingerprint = root.optString("tls_fingerprint") ?: ""
+        if (!fingerprint.matches(Regex("[a-f0-9]{64}"))) throw ApiException("direct fingerprint")
+        return DirectInfo(id, true, port.toInt(), fingerprint)
     }
 }

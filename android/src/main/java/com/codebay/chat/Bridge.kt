@@ -7,28 +7,173 @@ import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
 import java.util.Base64
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.HttpsURLConnection
 
 class HttpFailure(val status: Int) : Exception()
 
 data class PairingInvite(val endpoint: String, val code: String)
 
 /** Credentials stay in process memory; persistence is encrypted by the caller. */
-class Bridge private constructor(val address: String, private val token: String) {
+class Bridge private constructor(
+    val address: String,
+    private val token: String,
+    private val tlsFingerprint: String? = null,
+    private val connectTimeoutMs: Int = 6000,
+    private val readTimeoutMs: Int = 20000,
+) {
     companion object {
         private val pairFields = setOf("type", "v", "endpoint", "code")
         private val tokenPattern = Regex("[a-f0-9]{64}")
+        private val fingerprintPattern = Regex("[a-f0-9]{64}")
+        private val deviceIdPattern = Regex("[A-Za-z0-9_-]{8,64}")
+        private val codePattern = Regex("[A-Za-z0-9_-]{43}")
+        private val relayPattern = Regex(
+            "https://([A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)(?::([0-9]{1,5}))?/r/([A-Za-z0-9_-]{8,64})",
+        )
+        private val relayServerPattern = Regex(
+            "https://([A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)(?::([0-9]{1,5}))?/?",
+        )
+        private val localHostPattern = Regex(
+            "(?i)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.local",
+        )
+
+        private fun parseIPv4(host: String): IntArray? {
+            val parts = host.split('.')
+            if (parts.size != 4) return null
+            val numbers = IntArray(4)
+            for ((index, part) in parts.withIndex()) {
+                if (part.isEmpty() || part.length > 3 || part.any { it !in '0'..'9' }) return null
+                if (part.length > 1 && part[0] == '0') return null
+                val value = part.toIntOrNull() ?: return null
+                if (value !in 0..255) return null
+                numbers[index] = value
+            }
+            return numbers
+        }
+
+        private fun splitHostPort(endpoint: String): Pair<String, Int>? {
+            if (endpoint.isEmpty() || endpoint.any { it.isWhitespace() || it.isISOControl() }) return null
+            if (endpoint.any { it == '/' || it == '@' || it == '?' || it == '#' }) return null
+            val index = endpoint.lastIndexOf(':')
+            if (index <= 0 || endpoint.indexOf(':') != index) return null
+            val host = endpoint.substring(0, index)
+            val portText = endpoint.substring(index + 1)
+            if (portText.isEmpty() || portText.length > 5 || portText.any { it !in '0'..'9' }) return null
+            val port = portText.toIntOrNull() ?: return null
+            if (port !in 1..65535 || port.toString() != portText) return null
+            return host to port
+        }
+
+        private fun isTailscale(ip: IntArray): Boolean = ip[0] == 100 && ip[1] in 64..127
+
+        private fun isLanIPv4(ip: IntArray): Boolean =
+            ip[0] == 10 ||
+                (ip[0] == 172 && ip[1] in 16..31) ||
+                (ip[0] == 192 && ip[1] == 168) ||
+                (ip[0] == 169 && ip[1] == 254)
+
+        private fun isLanHost(host: String): Boolean {
+            if (host.endsWith(".local")) return localHostPattern.matches(host)
+            return parseIPv4(host)?.let(::isLanIPv4) == true
+        }
+
+        /** LAN endpoints must always use TLS with a persisted certificate fingerprint. */
+        fun requiresFingerprint(endpoint: String): Boolean {
+            if (endpoint.startsWith("https://")) return false
+            val host = splitHostPort(endpoint)?.first ?: return false
+            return isLanHost(host)
+        }
+
+        private fun validateRelayUrl(endpoint: String) {
+            val match = relayPattern.matchEntire(endpoint) ?: throw IllegalArgumentException("endpoint")
+            val host = match.groupValues[1]
+            val port = match.groupValues[2]
+            require(host.split('.').all { it.isNotEmpty() && it.length <= 63 })
+            if (port.isNotEmpty()) {
+                val value = port.toIntOrNull() ?: throw IllegalArgumentException("endpoint")
+                require(value in 1..65535 && value.toString() == port)
+            }
+        }
+
+        private fun validateRelayServer(server: String) {
+            val match = relayServerPattern.matchEntire(server) ?: throw IllegalArgumentException("endpoint")
+            val host = match.groupValues[1]
+            val port = match.groupValues[2]
+            require(host.split('.').all { it.isNotEmpty() && it.length <= 63 })
+            if (port.isNotEmpty()) {
+                val value = port.toIntOrNull() ?: throw IllegalArgumentException("endpoint")
+                require(value in 1..65535 && value.toString() == port)
+            }
+        }
+
+        /** Builds `https://server/r/<deviceId>` from a relay server root and device id. */
+        fun composeRelayEndpoint(server: String, deviceId: String): String {
+            val normalized = server.trim().trimEnd('/')
+            validateRelayServer(normalized)
+            require(deviceId.matches(deviceIdPattern))
+            return "$normalized/r/$deviceId"
+        }
+
+        /** Validates and normalizes a manually entered relay target. */
+        fun manualInvite(
+            relayInput: String,
+            deviceId: String,
+            code: String,
+        ): PairingInvite {
+            val raw = relayInput.trim()
+            val endpoint = if (raw.contains("/r/")) {
+                validateRelayUrl(raw)
+                raw
+            } else {
+                composeRelayEndpoint(raw, deviceId.trim())
+            }
+            validatePairingCode(code)
+            return PairingInvite(endpoint, code)
+        }
+
+        private fun validatePairingCode(code: String) {
+            require(code.matches(codePattern))
+            val bytes = Base64.getUrlDecoder().decode(code)
+            require(bytes.size == 32 && Base64.getUrlEncoder().withoutPadding().encodeToString(bytes) == code)
+        }
 
         private fun validateEndpoint(endpoint: String) {
-            val parts = endpoint.split('.', ':')
-            require(parts.size == 5 && parts.all { part ->
-                part.isNotEmpty() && part.all { it in '0'..'9' } &&
-                    (part == "0" || !part.startsWith('0'))
-            })
-            val numbers = parts.map { it.toIntOrNull() ?: throw IllegalArgumentException("endpoint") }
-            require(
-                numbers[0] == 100 && numbers[1] in 64..127 &&
-                    numbers[2] in 0..255 && numbers[3] in 0..255 && numbers[4] in 1..65535
-            )
+            val (host, _) = splitHostPort(endpoint) ?: throw IllegalArgumentException("endpoint")
+            val ip = parseIPv4(host) ?: throw IllegalArgumentException("endpoint")
+            require(isTailscale(ip))
+        }
+
+        private fun validatePairEndpoint(endpoint: String) {
+            if (endpoint.startsWith("https://")) {
+                validateRelayUrl(endpoint)
+            } else {
+                validateEndpoint(endpoint)
+            }
+        }
+
+        private fun validateStoredEndpoint(endpoint: String) {
+            if (endpoint.startsWith("https://")) {
+                validateRelayUrl(endpoint)
+                return
+            }
+            val (host, _) = splitHostPort(endpoint) ?: throw IllegalArgumentException("endpoint")
+            if (host.endsWith(".local")) {
+                require(localHostPattern.matches(host))
+                return
+            }
+            val ip = parseIPv4(host) ?: throw IllegalArgumentException("endpoint")
+            require(isTailscale(ip) || isLanIPv4(ip))
+        }
+
+        private fun validateLanEndpoint(endpoint: String) {
+            val (host, _) = splitHostPort(endpoint) ?: throw IllegalArgumentException("endpoint")
+            if (host.endsWith(".local")) {
+                require(localHostPattern.matches(host))
+                return
+            }
+            val ip = parseIPv4(host) ?: throw IllegalArgumentException("endpoint")
+            require(isLanIPv4(ip) || isTailscale(ip))
         }
 
         fun parseInvite(qr: String): PairingInvite {
@@ -42,11 +187,9 @@ class Bridge private constructor(val address: String, private val token: String)
             require(root.string("type") == "codebay.chat.pair")
             require((root.get("v") as? JValue.Num)?.raw == "1")
             val endpoint = root.string("endpoint")
-            validateEndpoint(endpoint)
+            validatePairEndpoint(endpoint)
             val code = root.string("code")
-            require(code.matches(Regex("[A-Za-z0-9_-]{43}")))
-            val bytes = Base64.getUrlDecoder().decode(code)
-            require(bytes.size == 32 && Base64.getUrlEncoder().withoutPadding().encodeToString(bytes) == code)
+            validatePairingCode(code)
             return PairingInvite(endpoint, code)
         }
 
@@ -57,10 +200,47 @@ class Bridge private constructor(val address: String, private val token: String)
             return Bridge(invite.endpoint, token)
         }
 
-        fun restore(endpoint: String, token: String): Bridge {
-            validateEndpoint(endpoint)
+        fun restore(endpoint: String, token: String, tlsFingerprint: String? = null): Bridge {
+            validateStoredEndpoint(endpoint)
             require(token.matches(tokenPattern))
-            return Bridge(endpoint, token)
+            if (requiresFingerprint(endpoint)) {
+                require(tlsFingerprint != null && tlsFingerprint.matches(fingerprintPattern))
+            } else {
+                require(tlsFingerprint == null)
+            }
+            return Bridge(endpoint, token, tlsFingerprint)
+        }
+
+        fun pairManual(relayInput: String, deviceId: String, code: String): Bridge {
+            val invite = manualInvite(relayInput, deviceId, code)
+            val response = Bridge(invite.endpoint, invite.code).request("pair", emptyMap())
+            return Bridge(invite.endpoint, parsePairResponse(response))
+        }
+
+        fun pairLan(endpoint: String, password: String, fingerprint: String? = null): Bridge {
+            validateLanEndpoint(endpoint)
+            require(password.length in 8..128)
+            val fp = fingerprint ?: throw IllegalArgumentException("fingerprint")
+            require(fp.matches(fingerprintPattern))
+            val client = pinned(endpoint, "", fp, connectTimeoutMs = 4000, readTimeoutMs = 10000)
+            val response = client.request("lan/pair", mapOf("password" to password))
+            val token = parsePairResponse(response)
+            return Bridge(endpoint, token, fp)
+        }
+
+        /** Pinned transport for a discovered LAN endpoint; only private IPv4 or .local targets are allowed. */
+        fun pinned(
+            endpoint: String,
+            token: String,
+            fingerprint: String,
+            connectTimeoutMs: Int = 2000,
+            readTimeoutMs: Int = 3000,
+        ): Bridge {
+            val (host, _) = splitHostPort(endpoint) ?: throw IllegalArgumentException("endpoint")
+            require(isLanHost(host))
+            require(token.isEmpty() || token.matches(tokenPattern))
+            require(fingerprint.matches(fingerprintPattern))
+            return Bridge(endpoint, token, fingerprint, connectTimeoutMs, readTimeoutMs)
         }
 
         internal fun parsePairResponse(response: JValue): String {
@@ -92,6 +272,8 @@ class Bridge private constructor(val address: String, private val token: String)
 
     internal fun credential(): Pair<String, String> = address to token
 
+    internal fun fingerprint(): String? = tlsFingerprint
+
     private fun checkedId(args: Map<String, Any?>, key: String): String {
         val value = args[key] as? String ?: throw IllegalArgumentException("id")
         val bytes = value.toByteArray(Charsets.UTF_8)
@@ -111,6 +293,7 @@ class Bridge private constructor(val address: String, private val token: String)
             }
             "inbox" -> request("inbox")
             "groups" -> request("groups")
+            "direct" -> request("direct")
             "topics" -> request("topics?group_id=" + checkedId(args, "group_id"))
             "messages" -> {
                 val group = checkedId(args, "group_id")
@@ -193,12 +376,31 @@ class Bridge private constructor(val address: String, private val token: String)
     }
 
     private fun request(path: String, payload: Map<String, Any?>? = null): JValue {
-        val conn = URL("http://$address/v1/$path").openConnection(Proxy.NO_PROXY) as HttpURLConnection
+        val lanEndpoint = requiresFingerprint(address)
+        if (lanEndpoint) {
+            require(tlsFingerprint != null && tlsFingerprint.matches(Regex("[a-f0-9]{64}")))
+        } else {
+            require(tlsFingerprint == null)
+        }
+        val base = when {
+            tlsFingerprint != null -> "https://$address/v1/$path"
+            address.startsWith("https://") -> address.trimEnd('/') + "/v1/$path"
+            else -> "http://$address/v1/$path"
+        }
+        val rawConnection = URL(base).openConnection(Proxy.NO_PROXY)
+        val conn = if (tlsFingerprint != null) {
+            (rawConnection as HttpsURLConnection).apply {
+                sslSocketFactory = PinnedTls.socketFactory(tlsFingerprint)
+                hostnameVerifier = HostnameVerifier { _, _ -> true }
+            }
+        } else {
+            rawConnection as HttpURLConnection
+        }
         try {
             conn.instanceFollowRedirects = false
             conn.useCaches = false
-            conn.connectTimeout = 6000
-            conn.readTimeout = 20000
+            conn.connectTimeout = connectTimeoutMs
+            conn.readTimeout = readTimeoutMs
             conn.setRequestProperty("Authorization", "Bearer $token")
             conn.setRequestProperty("Accept", "application/json")
             if (payload != null) {
@@ -211,7 +413,7 @@ class Bridge private constructor(val address: String, private val token: String)
             }
             val status = conn.responseCode
             if (status !in 200..299) throw HttpFailure(status)
-            if (path == "pair") {
+            if (path == "pair" || path == "lan/pair") {
                 require(status == 200)
                 val cacheControl = conn.getHeaderField("Cache-Control")
                 require(cacheControl != null && cacheControl.split(',').any {

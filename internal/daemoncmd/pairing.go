@@ -24,14 +24,24 @@ const defaultPairingPort = 8787
 // pairingSnapshot is the RPC view of the local pairing service. Payload and
 // its expiry are only present while a code is active and are never persisted.
 type pairingSnapshot struct {
-	Devices       []chatbridge.PairedDevice `json:"devices,omitempty"`
-	State         string                    `json:"state"`
-	Running       bool                      `json:"running"`
-	Endpoint      string                    `json:"endpoint"`
-	Payload       string                    `json:"payload,omitempty"`
-	ExpiresAt     string                    `json:"expires_at,omitempty"`
-	RemainingMS   int64                     `json:"remaining_ms,omitempty"`
-	PairedDevices int                       `json:"paired_devices"`
+	Devices        []chatbridge.PairedDevice `json:"devices,omitempty"`
+	State          string                    `json:"state"`
+	Running        bool                      `json:"running"`
+	Endpoint       string                    `json:"endpoint"`
+	Payload        string                    `json:"payload,omitempty"`
+	Code           string                    `json:"code,omitempty"`
+	ExpiresAt      string                    `json:"expires_at,omitempty"`
+	RemainingMS    int64                     `json:"remaining_ms,omitempty"`
+	PairedDevices  int                       `json:"paired_devices"`
+	LanEnabled     bool                      `json:"lan_enabled"`
+	LanRunning     bool                      `json:"lan_running"`
+	LanPort        int                       `json:"lan_port,omitempty"`
+	LanPasswordSet bool                      `json:"lan_password_set"`
+	LanError       string                    `json:"lan_error,omitempty"`
+	RelayURL       string                    `json:"relay_url,omitempty"`
+	RelayID        string                    `json:"relay_id,omitempty"`
+	RelayConnected bool                      `json:"relay_connected"`
+	RelayError     string                    `json:"relay_error,omitempty"`
 }
 
 // pairingDeps are the side effects a pairing controller needs. Tests inject a
@@ -56,6 +66,7 @@ type pairingRun struct {
 	pairing  *chatbridge.Pairing
 	listener net.Listener
 	server   *http.Server
+	handler  http.Handler
 	done     chan struct{}
 }
 
@@ -83,6 +94,27 @@ type pairingController struct {
 	endpoint string
 	pairing  *chatbridge.Pairing
 	run      *pairingRun
+
+	// LAN/mDNS and relay extensions (see pairing_ext.go).
+	extLoaded      bool
+	lanEnabled     bool
+	lanPort        int
+	lanAuth        *chatbridge.LANAuth
+	lanConfigured  bool
+	lanSave        lanConfigFile
+	relaySave      relayConfigFile
+	relay          relayConfigFile
+	relayGen       int
+	relayCancel    context.CancelFunc
+	relayConnected bool
+	relayErr       string
+	lanRun         *lanRun
+	lanRunAuth     *chatbridge.LANAuth
+	lanActive      bool
+	lanFingerprint string
+	lanErr         string
+	mdnsCancel     context.CancelFunc
+	direct         *chatbridge.DirectDirectory
 }
 
 func newPairingController(deps pairingDeps) *pairingController {
@@ -90,7 +122,7 @@ func newPairingController(deps pairingDeps) *pairingController {
 	if listen == nil {
 		listen = net.Listen
 	}
-	return &pairingController{
+	c := &pairingController{
 		sessionFile:      deps.sessionFile,
 		enabled:          deps.enabled,
 		listen:           listen,
@@ -102,7 +134,10 @@ func newPairingController(deps pairingDeps) *pairingController {
 		maxSessions:      deps.maxSessions,
 		upstreamTimeout:  deps.upstreamTimeout,
 		tailscaleTimeout: deps.tailscaleTimeout,
+		direct:           chatbridge.NewDirectDirectory(),
 	}
+	c.loadExtensionsLocked()
+	return c
 }
 
 func pairingUnavailableError() error {
@@ -124,6 +159,7 @@ func (c *pairingController) config(endpoint string) chatbridge.PairingConfig {
 // Builds using different IPC sockets can share a data directory. Only one
 // controller may authorize devices or replace the session file at a time.
 func (c *pairingController) loadLocked() error {
+	c.loadExtensionsLocked()
 	if c.sessionFile == "" || c.owner != nil {
 		return nil
 	}
@@ -279,6 +315,7 @@ func (c *pairingController) bindLocked(port int, endpoint string, issueCode bool
 		Pairing:          next,
 		UpstreamTimeout:  c.upstreamTimeout,
 		TailscaleTimeout: c.tailscaleTimeout,
+		Direct:           c.direct,
 	})
 	if err != nil {
 		_ = ln.Close()
@@ -298,6 +335,7 @@ func (c *pairingController) bindLocked(port int, endpoint string, issueCode bool
 		pairing:  next,
 		listener: ln,
 		server:   httpSrv,
+		handler:  srv,
 		done:     done,
 	}
 	c.pairing = next
@@ -310,6 +348,8 @@ func (c *pairingController) bindLocked(port int, endpoint string, issueCode bool
 		close(done)
 		c.serveExited(run)
 	}()
+	c.startLANLocked(false)
+	c.startRelayLocked()
 	return c.snapshotLocked(), nil
 }
 
@@ -366,6 +406,8 @@ func (c *pairingController) stopLocked() {
 		c.resume.Stop()
 		c.resume = nil
 	}
+	c.stopRelayLocked()
+	c.stopLANLocked()
 	if c.pairing != nil {
 		c.pairing.Revoke()
 	}
@@ -396,6 +438,8 @@ func (c *pairingController) cleanupExitedLocked() {
 // cleanupRunLocked revokes the dead instance's unused code and clears only the
 // controller state that still points at that instance.
 func (c *pairingController) cleanupRunLocked(run *pairingRun) {
+	c.stopRelayLocked()
+	c.stopLANLocked()
 	if run.pairing != nil {
 		run.pairing.Revoke()
 	}
@@ -440,6 +484,7 @@ func (c *pairingController) snapshotLocked() pairingSnapshot {
 			out.Endpoint = snap.Endpoint
 			if snap.State == chatbridge.PairStateActive {
 				out.Payload = snap.Payload
+				out.Code = snap.Code
 				out.ExpiresAt = snap.ExpiresAt.UTC().Format(time.RFC3339Nano)
 				rem := snap.Remaining
 				if rem > 0 {
@@ -451,6 +496,7 @@ func (c *pairingController) snapshotLocked() pairingSnapshot {
 	if !c.running {
 		out.Endpoint = ""
 	}
+	c.snapshotExtensionsLocked(&out)
 	return out
 }
 
@@ -561,6 +607,32 @@ func (h *handler) registerPairingRPCs() {
 		}
 		return c.snapshotLocked(), nil
 	})
+	h.rpc.Register(protocol.MethodChatPairLAN, func(_ context.Context, raw json.RawMessage) (any, error) {
+		if h.pairing == nil {
+			return nil, pairingUnavailableError()
+		}
+		enabled, password, port, err := parseLANRPC(raw)
+		if err != nil {
+			if err.Error() == "invalid lan port" {
+				return nil, protocol.Errorf(protocol.CodeInvalidParams, "port must be between 1 and 65535")
+			}
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "invalid lan options")
+		}
+		return h.pairing.configureLAN(enabled, password, port)
+	})
+	h.rpc.Register(protocol.MethodChatPairRelay, func(_ context.Context, raw json.RawMessage) (any, error) {
+		if h.pairing == nil {
+			return nil, pairingUnavailableError()
+		}
+		var req struct {
+			URL string `json:"url"`
+			Key string `json:"key"`
+		}
+		if len(raw) == 0 || json.Unmarshal(raw, &req) != nil {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "invalid relay options")
+		}
+		return h.pairing.configureRelay(req.URL, req.Key)
+	})
 	h.rpc.Register(protocol.MethodChatPairStop, func(_ context.Context, raw json.RawMessage) (any, error) {
 		if h.pairing == nil {
 			return nil, pairingUnavailableError()
@@ -585,6 +657,8 @@ var pairingRPCMethods = map[string]struct{}{
 	protocol.MethodChatPairRefresh:  {},
 	protocol.MethodChatPairStop:     {},
 	protocol.MethodChatPairUnpair:   {},
+	protocol.MethodChatPairLAN:      {},
+	protocol.MethodChatPairRelay:    {},
 }
 
 func pairingTransportError() error {

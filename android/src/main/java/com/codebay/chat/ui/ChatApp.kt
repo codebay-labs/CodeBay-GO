@@ -1,7 +1,12 @@
 package com.codebay.chat.ui
 
 import android.app.Activity
+import android.content.Context
 import android.graphics.drawable.ColorDrawable
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -71,6 +76,28 @@ fun ChatApp(vm: ChatViewModel, activity: ComponentActivity) {
         }
     }
 
+    DisposableEffect(activity) {
+        val manager = activity.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val main = Handler(Looper.getMainLooper())
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                main.post { vm.onNetworkChanged() }
+            }
+
+            override fun onLost(network: Network) {
+                main.post { vm.onNetworkChanged() }
+            }
+        }
+        val registered = manager?.let {
+            runCatching { it.registerDefaultNetworkCallback(callback) }.isSuccess
+        } ?: false
+        onDispose {
+            if (registered) {
+                runCatching { manager?.unregisterNetworkCallback(callback) }
+            }
+        }
+    }
+
     BackHandler(enabled = true) {
         if (!vm.goBack()) activity.moveTaskToBack(true)
     }
@@ -106,6 +133,8 @@ fun ChatApp(vm: ChatViewModel, activity: ComponentActivity) {
                 Screen.TopicChat -> TopicChatScreen(state, vm)
                 Screen.DmChat -> DmChatScreen(state, vm)
                 Screen.NewTopic -> NewTopicScreen(state, vm)
+                Screen.ManualRelay -> ManualRelayScreen(state, vm)
+                Screen.UpdateProxy -> UpdateProxyScreen(state, vm)
             }
             OverlayHost(state, vm)
             ToastHost(state, vm)

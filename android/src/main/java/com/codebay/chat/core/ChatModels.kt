@@ -5,7 +5,8 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 enum class Screen {
-    Connect, Scan, Pairing, Denied, Failed, Home, Contacts, Me, Group, TopicChat, DmChat, NewTopic
+    Connect, Scan, Pairing, Denied, Failed, Home, Contacts, Me, Group, TopicChat, DmChat, NewTopic,
+    ManualRelay, UpdateProxy,
 }
 
 enum class Overlay { None, Groups, Menu, DmPicker, GroupInfo, DmInfo, Confirm }
@@ -101,6 +102,14 @@ data class QuoteTarget(
     val preview: String,
 )
 
+data class LanService(
+    val name: String,
+    val endpoint: String,
+    val deviceId: String = "",
+    val version: String = "",
+    val fingerprint: String = "",
+)
+
 data class ChatUiState(
     val inboxLoaded: Boolean = false,
     val showInboxRefresh: Boolean = false,
@@ -108,6 +117,7 @@ data class ChatUiState(
     val overlay: Overlay = Overlay.None,
     val themeMode: ThemeMode = ThemeMode.System,
     val pairedBefore: Boolean = false,
+    val restoreNotice: String = "",
     val variant: Variant = Variant.Normal,
     val pageError: Int = 0,
     val homeFilter: HomeFilter = HomeFilter.All,
@@ -142,6 +152,15 @@ data class ChatUiState(
     val repair: Boolean = false,
     val unpairing: Boolean = false,
     val unpairFailed: Boolean = false,
+    val lanScanning: Boolean = false,
+    val lanServices: List<LanService> = emptyList(),
+    val lanPairing: Boolean = false,
+    val lanPairError: String = "",
+    val route: RouteStatus = RouteStatus(),
+    val manualRelayBusy: Boolean = false,
+    val manualRelayError: String = "",
+    val update: UpdateUiState = UpdateUiState(),
+    val updateProxy: UpdateProxyConfig = UpdateProxyConfig(),
     val toast: ToastMessage? = null,
 )
 

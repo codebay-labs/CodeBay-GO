@@ -1,16 +1,285 @@
 package com.codebay.chat.core
 
+import com.codebay.chat.Bridge
 import com.codebay.chat.HttpFailure
+import java.io.IOException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class DmLookup(val group: GroupDto, val topic: TopicDto)
+data class ChannelLoad(val inbox: InboxDto, val raw: String?)
+data class PageLoad(val page: MessagePageDto, val rawMessages: List<JValue>?)
 
-class ChatRepository(private val call: suspend (String, Map<String, Any?>) -> JValue) {
-    suspend fun loadChannels(): InboxDto {
+class ChatRepository private constructor(
+    private val transport: ChatTransport?,
+    private val legacy: (suspend (String, Map<String, Any?>) -> JValue)?,
+    private val onRoute: (RouteStatus) -> Unit,
+) {
+    /** Legacy constructor used by pure-JVM repository tests. */
+    constructor(call: suspend (String, Map<String, Any?>) -> JValue) : this(null, call, {})
+
+    constructor(transport: ChatTransport, onRoute: (RouteStatus) -> Unit) :
+        this(transport, null, onRoute)
+
+    private data class Snapshot(
+        val generation: Long,
+        val primary: Bridge?,
+        val direct: Bridge?,
+        val mode: RouteMode,
+    )
+
+    private val lock = Any()
+    private val probeMutex = Mutex()
+    private var generation = 0L
+    private var primary: Bridge? = null
+    private var direct: Bridge? = null
+    private var directInfo: DirectInfo? = null
+    private var mode = RouteMode.None
+    private var reason = ""
+    private var probeFailures = 0
+    private var nextProbeAt = 0L
+
+    /** Atomically installs a new logical pairing and drops any direct route. */
+    fun updatePairing(bridge: Bridge) {
+        synchronized(lock) {
+            generation += 1
+            primary = bridge
+            direct = null
+            directInfo = null
+            probeFailures = 0
+            nextProbeAt = 0L
+            mode = classify(bridge.address)
+            reason = ""
+            publishLocked()
+        }
+    }
+
+    fun clearPairing() {
+        synchronized(lock) {
+            generation += 1
+            primary = null
+            direct = null
+            directInfo = null
+            probeFailures = 0
+            nextProbeAt = 0L
+            mode = RouteMode.None
+            reason = ""
+            publishLocked()
+        }
+    }
+
+    fun pairingGeneration(): Long = synchronized(lock) { generation }
+
+    fun routeStatus(): RouteStatus = synchronized(lock) { RouteStatus(mode, reason) }
+
+    fun currentDirectInfo(): DirectInfo? = synchronized(lock) { directInfo }
+
+    fun resetNetworkBackoff() {
+        synchronized(lock) {
+            probeFailures = 0
+            nextProbeAt = 0L
+        }
+    }
+
+    /** Resets route selection after a network change and returns to the primary pairing endpoint. */
+    fun onNetworkChanged() {
+        synchronized(lock) {
+            probeFailures = 0
+            nextProbeAt = 0L
+            direct = null
+            if (primary != null) {
+                mode = classify(primary!!.address)
+                reason = ""
+            }
+            publishLocked()
+        }
+    }
+
+    fun nextProbeWaitMs(): Long = synchronized(lock) {
+        maxOf(0L, nextProbeAt - System.currentTimeMillis())
+    }
+
+    private fun classify(address: String): RouteMode {
+        if (address.startsWith("https://")) return RouteMode.Relay
+        val host = address.substringBeforeLast(':')
+        if (host.endsWith(".local")) return RouteMode.Lan
+        val parts = host.split('.').mapNotNull { it.toIntOrNull() }
+        if (parts.size == 4 && parts[0] == 100 && parts[1] in 64..127) return RouteMode.Tailscale
+        return RouteMode.Lan
+    }
+
+    private fun publishLocked() {
+        onRoute(RouteStatus(mode, reason))
+    }
+
+    private suspend fun dispatch(action: String, args: Map<String, Any?>): JValue {
+        val legacyCall = legacy
+        if (legacyCall != null) return legacyCall(action, args)
+        val client = transport ?: throw HttpFailure(401)
+        val snapshot = synchronized(lock) {
+            Snapshot(generation, primary, direct, mode)
+        }
+        val primaryBridge = snapshot.primary ?: throw HttpFailure(401)
+        val write = action in WRITE_ACTIONS
+        val directBridge = snapshot.direct
+        if (snapshot.mode == RouteMode.LanDirect && directBridge != null) {
+            try {
+                return client.call(directBridge, action, args)
+            } catch (failure: HttpFailure) {
+                if (failure.status == 401) {
+                    val revoked = confirmRevokedViaRelay(client, primaryBridge)
+                    if (revoked == true) {
+                        clearDirectLocked(snapshot.generation, "auth_rejected")
+                        throw failure
+                    }
+                    clearDirectLocked(snapshot.generation, "auth_rejected")
+                    return client.call(primaryBridge, action, args)
+                }
+                throw failure
+            } catch (io: IOException) {
+                clearDirectLocked(snapshot.generation, "disconnected")
+                if (write) throw RouteWriteUncertainException(io)
+                return client.call(primaryBridge, action, args)
+            }
+        }
+        return client.call(primaryBridge, action, args)
+    }
+
+    private suspend fun confirmRevokedViaRelay(client: ChatTransport, primaryBridge: Bridge): Boolean? {
+        return try {
+            client.call(primaryBridge, "inbox", emptyMap())
+            false
+        } catch (failure: HttpFailure) {
+            when (failure.status) {
+                401 -> true
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun clearDirectLocked(expectedGeneration: Long, nextReason: String) {
+        synchronized(lock) {
+            if (generation != expectedGeneration) return
+            direct = null
+            mode = primary?.let { classify(it.address) } ?: RouteMode.None
+            reason = nextReason
+            if (nextReason == "disconnected") {
+                probeFailures = maxOf(probeFailures, 1)
+                nextProbeAt = System.currentTimeMillis() + 2000L
+            }
+            publishLocked()
+        }
+    }
+
+    /** Reads direct capability through the authenticated current route. */
+    suspend fun resolveDirectInfo(): DirectInfo? {
+        val (gen, bridge) = synchronized(lock) {
+            generation to primary
+        }
+        val current = bridge ?: return null
+        if (!current.address.startsWith("https://")) return null
+        val client = transport ?: return null
+        val info = try {
+            ApiParsing.parseDirectInfo(client.call(current, "direct", emptyMap()))
+        } catch (failure: HttpFailure) {
+            if (failure.status == 401) throw failure
+            if (failure.status == 404) {
+                synchronized(lock) {
+                    if (generation != gen) return null
+                    directInfo = null
+                    if (mode == RouteMode.Relay) {
+                        reason = "unsupported"
+                        publishLocked()
+                    }
+                }
+                return null
+            }
+            throw failure
+        }
+        synchronized(lock) {
+            if (generation != gen) return null
+            directInfo = info
+            if (mode == RouteMode.Relay && !info.direct) {
+                reason = "unsupported"
+                publishLocked()
+            }
+        }
+        return info
+    }
+
+    /** Probes a discovered LAN service using its pinned certificate and read-only API. */
+    suspend fun probeDirect(service: LanService): Boolean {
+        val client = transport ?: return false
+        probeMutex.withLock {
+            val candidate = synchronized(lock) {
+                val info = directInfo ?: return false
+                val currentPrimary = primary ?: return false
+                if (!DirectRouting.matches(service, info)) return false
+                if (System.currentTimeMillis() < nextProbeAt) return false
+                Triple(generation, currentPrimary, info)
+            }
+            val gen = candidate.first
+            val token = candidate.second.credential().second
+            val info = candidate.third
+            val pinned = try {
+                Bridge.pinned(service.endpoint, token, info.tlsFingerprint, connectTimeoutMs = 2000, readTimeoutMs = 3000)
+            } catch (_: Exception) {
+                noteProbeFailure(gen)
+                return false
+            }
+            val ok = try {
+                ApiParsing.parseInbox(client.call(pinned, "inbox", emptyMap()))
+                true
+            } catch (_: Exception) {
+                false
+            }
+            synchronized(lock) {
+                if (generation != gen) return false
+                if (ok) {
+                    direct = pinned
+                    mode = RouteMode.LanDirect
+                    reason = ""
+                    probeFailures = 0
+                    nextProbeAt = 0L
+                    publishLocked()
+                    return true
+                }
+                probeFailures += 1
+                val shift = minOf(probeFailures - 1, 5)
+                val delay = minOf(60_000L, 2000L shl shift)
+                nextProbeAt = System.currentTimeMillis() + delay
+                if (mode == RouteMode.Relay) reason = "probe_failed"
+                publishLocked()
+                return false
+            }
+        }
+    }
+
+    private fun noteProbeFailure(expectedGeneration: Long) {
+        synchronized(lock) {
+            if (generation != expectedGeneration) return
+            probeFailures += 1
+            val shift = minOf(probeFailures - 1, 5)
+            nextProbeAt = System.currentTimeMillis() + minOf(60_000L, 2000L shl shift)
+            if (mode == RouteMode.Relay) reason = "probe_failed"
+            publishLocked()
+        }
+    }
+
+    private suspend fun call(action: String, args: Map<String, Any?> = emptyMap()): JValue =
+        dispatch(action, args)
+
+    suspend fun loadChannels(): InboxDto = loadChannelsWithRaw().inbox
+
+    suspend fun loadChannelsWithRaw(): ChannelLoad {
         try {
-            return ApiParsing.parseInbox(call("inbox", emptyMap()))
+            val response = call("inbox", emptyMap())
+            return ChannelLoad(ApiParsing.parseInbox(response), Json.stringify(response))
         } catch (failure: HttpFailure) {
             if (failure.status != 404) throw failure
         }
@@ -27,11 +296,14 @@ class ChatRepository(private val call: suspend (String, Map<String, Any?>) -> JV
             }
             rows.forEach { (groupId, list) -> topics[groupId] = list }
         }
-        return InboxDto(
-            selfAvatar = "",
-            groups = groups,
-            topics = topics,
-            previews = emptyMap(),
+        return ChannelLoad(
+            InboxDto(
+                selfAvatar = "",
+                groups = groups,
+                topics = topics,
+                previews = emptyMap(),
+            ),
+            null,
         )
     }
 
@@ -39,8 +311,15 @@ class ChatRepository(private val call: suspend (String, Map<String, Any?>) -> JV
         route: Route,
         before: Long,
         isCurrent: () -> Boolean,
-    ): MessagePageDto? {
+    ): MessagePageDto? = fetchPageWithRaw(route, before, isCurrent)?.page
+
+    suspend fun fetchPageWithRaw(
+        route: Route,
+        before: Long,
+        isCurrent: () -> Boolean,
+    ): PageLoad? {
         val rows = mutableListOf<MessageDto>()
+        var rawRows: MutableList<JValue>? = mutableListOf()
         var cursor = before
         var more = false
         while (true) {
@@ -49,7 +328,16 @@ class ChatRepository(private val call: suspend (String, Map<String, Any?>) -> JV
                 "topic_id" to route.topicId,
             )
             if (cursor > 0) args["before"] = cursor
-            val batch = ApiParsing.parseMessagePage(call("messages", args))
+            val response = call("messages", args)
+            val batch = ApiParsing.parseMessagePage(response)
+            if (rawRows != null) {
+                if (batch.split || batch.nextPart.isNotEmpty()) {
+                    rawRows = null
+                } else {
+                    val items = ((response as? JValue.Obj)?.get("messages") as? JValue.Arr)?.items.orEmpty()
+                    rawRows.addAll(items.map(::cachedRow))
+                }
+            }
             val items = batch.messages.toMutableList()
             if (!isCurrent()) return null
             if (items.isEmpty()) {
@@ -89,11 +377,22 @@ class ChatRepository(private val call: suspend (String, Map<String, Any?>) -> JV
             if (rows.size >= 50) break
         }
         if (rows.size > 50) {
-            rows.subList(0, rows.size - 50).clear()
+            val dropped = rows.size - 50
+            rows.subList(0, dropped).clear()
+            rawRows?.let { list ->
+                if (list.size >= dropped) list.subList(0, dropped).clear()
+            }
             more = true
         }
-        return MessagePageDto(messages = rows.toList(), hasMore = more)
+        return PageLoad(MessagePageDto(messages = rows.toList(), hasMore = more), rawRows)
     }
+
+    private fun cachedRow(value: JValue): JValue =
+        if (value is JValue.Obj) {
+            JValue.Obj(value.fields.filter { it.first != "tools" && it.first != "images" })
+        } else {
+            value
+        }
 
     suspend fun send(route: Route, text: String, images: List<DraftImage> = emptyList(), replyTo: Long = 0L) {
         val args = linkedMapOf<String, Any?>(
@@ -135,5 +434,9 @@ class ChatRepository(private val call: suspend (String, Map<String, Any?>) -> JV
 
     suspend fun unpair() {
         ApiParsing.parseOk(call("unpair", emptyMap()))
+    }
+
+    private companion object {
+        val WRITE_ACTIONS = setOf("send", "create", "dm", "unpair")
     }
 }

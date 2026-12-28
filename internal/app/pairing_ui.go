@@ -24,6 +24,8 @@ const (
 	pairingMethodSnapshot = "chat.pair.snapshot"
 	pairingMethodRefresh  = "chat.pair.refresh"
 	pairingMethodStop     = "chat.pair.stop"
+	pairingMethodLAN      = "chat.pair.lan"
+	pairingMethodRelay    = "chat.pair.relay"
 
 	defaultPairingPort = 8787
 	minPairingPort     = 1
@@ -42,16 +44,26 @@ const (
 
 // daemonPairingSnapshot mirrors the snake_case snapshot returned by the local
 // daemon's chat.pair.* RPC methods. Payload is transient: it is decoded into a
-// QR bitmap and never logged, persisted, or rendered as text.
+// QR bitmap and never logged or persisted. Code is only kept while active.
 type daemonPairingSnapshot struct {
-	Devices       []chatbridge.PairedDevice `json:"devices,omitempty"`
-	State         string                    `json:"state"`
-	Running       bool                      `json:"running"`
-	Endpoint      string                    `json:"endpoint"`
-	Payload       string                    `json:"payload"`
-	ExpiresAt     string                    `json:"expires_at"`
-	RemainingMS   int64                     `json:"remaining_ms"`
-	PairedDevices int                       `json:"paired_devices"`
+	Devices        []chatbridge.PairedDevice `json:"devices,omitempty"`
+	State          string                    `json:"state"`
+	Running        bool                      `json:"running"`
+	Endpoint       string                    `json:"endpoint"`
+	Payload        string                    `json:"payload"`
+	Code           string                    `json:"code"`
+	ExpiresAt      string                    `json:"expires_at"`
+	RemainingMS    int64                     `json:"remaining_ms"`
+	PairedDevices  int                       `json:"paired_devices"`
+	LanEnabled     bool                      `json:"lan_enabled"`
+	LanRunning     bool                      `json:"lan_running"`
+	LanPort        int                       `json:"lan_port"`
+	LanPasswordSet bool                      `json:"lan_password_set"`
+	LanError       string                    `json:"lan_error"`
+	RelayURL       string                    `json:"relay_url"`
+	RelayID        string                    `json:"relay_id"`
+	RelayConnected bool                      `json:"relay_connected"`
+	RelayError     string                    `json:"relay_error"`
 }
 
 type pairingUIState struct {
@@ -66,6 +78,13 @@ type pairingUIState struct {
 	portDraft  string
 	portErr    string
 	errMsg     string
+
+	lanPasswordDraft string
+	lanErr           string
+	relayURLDraft    string
+	relayKeyDraft    string
+	relayErr         string
+	extBusy          bool
 
 	snap      daemonPairingSnapshot
 	deadline  time.Time
@@ -258,7 +277,7 @@ func renderPairingQR(payload string) (*ui.Bitmap, error) {
 }
 
 // applyPairingSnapshot stores a sanitized snapshot and rebuilds the QR bitmap.
-// Only an active snapshot keeps its payload, and only in memory.
+// Only an active snapshot keeps its payload and code, and only in memory.
 func (a *App) applyPairingSnapshot(st *pairingUIState, snap daemonPairingSnapshot) {
 	st.loading = false
 	st.refreshing = false
@@ -273,6 +292,7 @@ func (a *App) applyPairingSnapshot(st *pairingUIState, snap daemonPairingSnapsho
 	}
 	if !snap.Running || snap.State != "active" {
 		snap.Payload = ""
+		snap.Code = ""
 		snap.ExpiresAt = ""
 		snap.RemainingMS = 0
 	}
@@ -338,8 +358,11 @@ func (a *App) openPairingPopover() {
 	st.errMsg = ""
 	st.loading = true
 	st.refreshing = false
+	st.extBusy = false
 	st.deadline = time.Time{}
 	st.snap = daemonPairingSnapshot{}
+	st.lanErr, st.relayErr = "", ""
+	st.lanPasswordDraft, st.relayKeyDraft, st.relayURLDraft = "", "", ""
 	a.clearPairingQR(st)
 	epoch := st.epoch.Add(1)
 	st.enqueue(func() {
@@ -471,8 +494,11 @@ func (a *App) closePairingPopover() {
 	st.open = false
 	st.loading = false
 	st.refreshing = false
+	st.extBusy = false
 	st.errMsg = ""
 	st.portErr = ""
+	st.lanErr, st.relayErr = "", ""
+	st.lanPasswordDraft, st.relayKeyDraft, st.relayURLDraft = "", "", ""
 	st.deadline = time.Time{}
 	st.snap = daemonPairingSnapshot{}
 	a.clearPairingQR(st)
@@ -644,10 +670,13 @@ func (a *App) pairingPopoverKey() string {
 	for _, d := range st.snap.Devices {
 		devices.WriteString(d.ID + "|" + d.LastSeen.Local().Format("01-02 15:04"))
 	}
-	return devices.String() + "|" + st.confirmID + "|" + st.removingID + "|" + st.removeErr + "|" + fmt.Sprintf("%t|%t|%t|%d|%t|%s|%s|%d|%s|%s|%t",
+	return devices.String() + "|" + st.confirmID + "|" + st.removingID + "|" + st.removeErr + "|" + fmt.Sprintf("%t|%t|%t|%d|%t|%s|%s|%d|%s|%s|%t|%t|%t|%d|%t|%s|%s|%s|%t|%s|%s|%s|%t",
 		st.open, st.loading, st.refreshing, st.qrGen,
 		st.snap.Running, st.snap.State, st.snap.Endpoint, st.snap.PairedDevices,
-		st.errMsg, st.portErr, a.palette.Dark)
+		st.errMsg, st.portErr, a.palette.Dark,
+		st.snap.LanEnabled, st.snap.LanRunning, st.snap.LanPort, st.snap.LanPasswordSet, st.snap.LanError,
+		st.snap.RelayURL, st.snap.RelayID, st.snap.RelayConnected, st.snap.RelayError,
+		st.lanErr, st.relayErr, st.extBusy) + "|" + st.snap.Code
 }
 
 func (a *App) pairingPopoverView(st *pairingUIState) {
@@ -822,6 +851,55 @@ func (a *App) pairingQRCard(st *pairingUIState) {
 	})
 }
 
+func (a *App) pairingManualCopyCard(st *pairingUIState) {
+	p := a.palette
+	c := ui.Current()
+	relayURL := strings.TrimRight(strings.TrimSpace(st.snap.RelayURL), "/")
+	relayID := strings.TrimSpace(st.snap.RelayID)
+	fullRelay := ""
+	if relayURL != "" && relayID != "" {
+		fullRelay = relayURL + "/r/" + relayID
+	}
+	activeCode := ""
+	if st.snap.Running && st.snap.State == "active" {
+		activeCode = st.snap.Code
+	}
+	ui.Column().Style(style.Width(style.Fill), style.Padding(12, 14), style.Gap(8), panelCardStyle(p)).Children(func() {
+		ui.Text(t("手动复制连接信息", "Copy connection details")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Ink))
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.Gap(3)).Children(func() {
+				ui.Text(t("中继地址", "Relay address")).Style(style.FontSize(10.5), style.TextColor(p.Muted))
+				if fullRelay != "" {
+					ui.Text(fullRelay).Style(style.Font(homeMonoFont), style.FontSize(11), style.TextColor(p.Ink), style.MaxLines(2)).Tooltip(fullRelay)
+				} else {
+					ui.Text(t("尚未配置中继地址", "No relay address configured")).Style(style.FontSize(11), style.TextColor(p.Muted))
+				}
+			})
+			if fullRelay != "" {
+				addr := fullRelay
+				a.settingsSmallButton(t("复制", "Copy"), "ghost").Tooltip(t("复制中继地址", "Copy relay address")).OnClick(func() {
+					c.WriteClipboard(addr)
+				})
+			}
+		})
+		if activeCode != "" {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.Gap(3)).Children(func() {
+					ui.Text(t("一次性配对码", "One-time pairing code")).Style(style.FontSize(10.5), style.TextColor(p.Muted))
+					ui.Text(activeCode).Style(style.Font(homeMonoFont), style.FontSize(11), style.TextColor(p.Ink), style.MaxLines(2))
+				})
+				code := activeCode
+				a.settingsSmallButton(t("复制", "Copy"), "ghost").Tooltip(t("复制配对码", "Copy pairing code")).OnClick(func() {
+					c.WriteClipboard(code)
+				})
+			})
+		} else if st.snap.Running {
+			ui.Text(t("当前没有可复制的一次性配对码，请刷新二维码。", "No one-time pairing code to copy; refresh the QR code.")).Style(style.FontSize(10.5), style.TextColor(p.Muted))
+		}
+		ui.Text(t("也可在手机中手动输入中继地址与一次性配对码完成配对。", "You can also enter the relay address and one-time code manually on your phone.")).Style(style.FontSize(10.5), style.TextColor(p.Muted))
+	})
+}
+
 func (a *App) pairingDevicesCard(st *pairingUIState) {
 	if len(st.snap.Devices) == 0 {
 		return
@@ -927,6 +1005,180 @@ func (a *App) pairingPortCard(st *pairingUIState) {
 	})
 }
 
+func (a *App) runPairingExtension(st *pairingUIState, call func(context.Context) (daemonPairingSnapshot, error)) {
+	if st.extBusy {
+		return
+	}
+	st.extBusy = true
+	st.lanErr = ""
+	st.relayErr = ""
+	st.enqueue(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), pairingRPCStartTimeout)
+		defer cancel()
+		snap, err := call(ctx)
+		a.post(func() {
+			st.extBusy = false
+			if !st.open {
+				return
+			}
+			if err != nil {
+				msg := t("设置失败，请检查网络配置后重试。", "Could not apply network settings. Check them and retry.")
+				st.lanErr = msg
+				st.relayErr = msg
+				return
+			}
+			a.applyPairingSnapshot(st, snap)
+		})
+	})
+}
+
+func (a *App) savePairingLAN(st *pairingUIState, enabled bool) {
+	password := st.lanPasswordDraft
+	if enabled && password == "" && !st.snap.LanPasswordSet {
+		st.lanErr = t("请先设置 8–128 位局域网密码。", "Set an 8–128 character LAN password first.")
+		return
+	}
+	if password != "" && (len(password) < 8 || len(password) > 128) {
+		st.lanErr = t("密码长度需为 8–128 位。", "Password must be 8–128 characters.")
+		return
+	}
+	params := map[string]any{"enabled": enabled}
+	if password != "" {
+		params["password"] = password
+	}
+	a.runPairingExtension(st, func(ctx context.Context) (daemonPairingSnapshot, error) {
+		var snap daemonPairingSnapshot
+		err := a.pairingCall(ctx, pairingMethodLAN, params, &snap)
+		if err == nil {
+			a.post(func() { st.lanPasswordDraft = "" })
+		}
+		return snap, err
+	})
+}
+
+func (a *App) savePairingRelay(st *pairingUIState) {
+	urlValue := strings.TrimSpace(st.relayURLDraft)
+	keyValue := strings.TrimSpace(st.relayKeyDraft)
+	if urlValue != "" && (!strings.HasPrefix(urlValue, "https://") || keyValue == "") {
+		st.relayErr = t("请填写 https:// 中继地址与共享密钥。", "Enter an https:// relay URL and shared key.")
+		return
+	}
+	a.runPairingExtension(st, func(ctx context.Context) (daemonPairingSnapshot, error) {
+		var snap daemonPairingSnapshot
+		err := a.pairingCall(ctx, pairingMethodRelay, map[string]string{"url": urlValue, "key": keyValue}, &snap)
+		if err == nil {
+			a.post(func() { st.relayKeyDraft = "" })
+		}
+		return snap, err
+	})
+}
+
+func (a *App) pairingNetworkCard(st *pairingUIState) {
+	p := a.palette
+	busy := st.loading || st.refreshing || st.extBusy
+	ui.Column().Style(style.Width(style.Fill), style.Padding(12, 14), style.Gap(8), panelCardStyle(p)).Children(func() {
+		ui.Text(t("局域网直连（mDNS）", "LAN direct (mDNS)")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Ink))
+		lanStatus := t("未开启", "Off")
+		if st.snap.LanEnabled {
+			if st.snap.LanRunning && st.snap.LanPort > 0 {
+				lanStatus = fmt.Sprintf(t("已广播 · 端口 %d", "Advertising · port %d"), st.snap.LanPort)
+			} else if st.snap.LanError != "" {
+				lanStatus = t("启动失败，请检查端口占用", "Failed to start; check the port")
+			} else {
+				lanStatus = t("已配置，等待配对服务启动", "Configured; waiting for pairing service")
+			}
+		}
+		ui.Text(lanStatus).Style(style.FontSize(11), style.TextColor(p.Muted))
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+			v := bindUI(&st.lanPasswordDraft)
+			input := ui.TextInput(v).OnChange(func() { st.lanPasswordDraft = v.Peek() })
+			input.Placeholder(t("设置 8–128 位局域网密码", "Set an 8–128 character LAN password")).Style(style.FontSize(12.5), panelFieldStyle(p), style.Padding(5, 10), style.Grow(1))
+			input.OnSubmit(func() {
+				if !busy {
+					a.savePairingLAN(st, true)
+				}
+			})
+			label := t("保存并开启", "Save & enable")
+			btn := ui.ButtonBase().Style(style.Height(panelControlHeight), style.Padding(0, 10), style.Gap(5), panelPlainStyle(p), style.Justify(style.Center), style.Align(style.Center)).Label(label).Disabled(busy)
+			btn.Children(func() { ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(p.Ink)) })
+			btn.OnClick(func() {
+				if !busy {
+					a.savePairingLAN(st, true)
+				}
+			})
+		})
+		if st.snap.LanEnabled {
+			offLabel := t("关闭局域网广播", "Stop LAN discovery")
+			offBtn := ui.ButtonBase().Style(style.Height(panelControlHeight), style.Padding(0, 10), style.Gap(5), panelPlainStyle(p), style.Justify(style.Center), style.Align(style.Center)).Label(offLabel).Disabled(busy)
+			offBtn.Children(func() { ui.Text(offLabel).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(p.Ink)) })
+			offBtn.OnClick(func() {
+				if !busy {
+					a.savePairingLAN(st, false)
+				}
+			})
+		}
+		ui.Text(t("手机在同一 Wi-Fi 下会自动发现本机，需输入此密码配对；密码仅以加盐哈希保存在本机。", "Phones on the same Wi-Fi discover this computer and pair with this password; only a salted verifier is stored.")).Style(style.FontSize(10.5), style.TextColor(p.Muted))
+		if st.lanErr != "" {
+			ui.Text(st.lanErr).Style(style.FontSize(11), style.TextColor(p.Red))
+		}
+		ui.Divider().Style(style.Width(style.Fill), style.Background(p.Hairline))
+		ui.Text(t("中继服务器（Tailscale 不稳时使用）", "Relay server (for unstable Tailscale)")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Ink))
+		relayStatus := t("未配置", "Not configured")
+		if st.snap.RelayURL != "" {
+			if st.snap.RelayConnected {
+				relayStatus = t("已连接 · 二维码将使用中继地址", "Connected · QR uses the relay address")
+			} else if st.snap.RelayError != "" {
+				relayStatus = t("重连中…", "Reconnecting…")
+			} else {
+				relayStatus = t("等待配对服务启动", "Waiting for pairing service")
+			}
+		}
+		ui.Text(relayStatus).Style(style.FontSize(11), style.TextColor(p.Muted))
+		urlV := bindUI(&st.relayURLDraft)
+		urlInput := ui.TextInput(urlV).OnChange(func() { st.relayURLDraft = urlV.Peek() })
+		if st.relayURLDraft == "" && st.snap.RelayURL != "" {
+			st.relayURLDraft = st.snap.RelayURL
+			urlV = bindUI(&st.relayURLDraft)
+			urlInput = ui.TextInput(urlV).OnChange(func() { st.relayURLDraft = urlV.Peek() })
+		}
+		urlInput.Placeholder("https://relay.example.com").Style(style.FontSize(12.5), panelFieldStyle(p), style.Padding(5, 10), style.Width(style.Fill))
+		keyV := bindUI(&st.relayKeyDraft)
+		keyInput := ui.TextInput(keyV).OnChange(func() { st.relayKeyDraft = keyV.Peek() })
+		keyInput.Placeholder(t("中继共享密钥", "Relay shared key")).Style(style.FontSize(12.5), panelFieldStyle(p), style.Padding(5, 10), style.Width(style.Fill))
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+			saveLabel := t("保存中继", "Save relay")
+			saveBtn := ui.ButtonBase().Style(style.Height(panelControlHeight), style.Padding(0, 10), style.Gap(5), panelPlainStyle(p), style.Justify(style.Center), style.Align(style.Center)).Label(saveLabel).Disabled(busy)
+			saveBtn.Children(func() { ui.Text(saveLabel).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(p.Ink)) })
+			saveBtn.OnClick(func() {
+				if !busy {
+					a.savePairingRelay(st)
+				}
+			})
+			if st.snap.RelayURL != "" {
+				clearLabel := t("清除中继", "Clear relay")
+				clearBtn := ui.ButtonBase().Style(style.Height(panelControlHeight), style.Padding(0, 10), style.Gap(5), panelPlainStyle(p), style.Justify(style.Center), style.Align(style.Center)).Label(clearLabel).Disabled(busy)
+				clearBtn.Children(func() { ui.Text(clearLabel).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(p.Ink)) })
+				clearBtn.OnClick(func() {
+					if busy {
+						return
+					}
+					st.relayURLDraft = ""
+					st.relayKeyDraft = ""
+					a.runPairingExtension(st, func(ctx context.Context) (daemonPairingSnapshot, error) {
+						var snap daemonPairingSnapshot
+						err := a.pairingCall(ctx, pairingMethodRelay, map[string]string{"url": "", "key": ""}, &snap)
+						return snap, err
+					})
+				})
+			}
+		})
+		if st.relayErr != "" {
+			ui.Text(st.relayErr).Style(style.FontSize(11), style.TextColor(p.Red))
+		}
+		ui.Text(t("中继仅转发请求，不保存会话内容；需先运行 codebay-relay 服务。", "The relay forwards requests without storing conversation content; run codebay-relay first.")).Style(style.FontSize(10.5), style.TextColor(p.Muted))
+	})
+}
+
 func (a *App) pairingPopoverBody(st *pairingUIState) {
 	p := a.palette
 	maxH := pairingPopoverMaxH - 76
@@ -939,7 +1191,9 @@ func (a *App) pairingPopoverBody(st *pairingUIState) {
 			}
 			a.pairingDevicesCard(st)
 			a.pairingQRCard(st)
+			a.pairingManualCopyCard(st)
 			a.pairingPortCard(st)
+			a.pairingNetworkCard(st)
 		})
 	})
 }

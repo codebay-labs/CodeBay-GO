@@ -55,6 +55,32 @@ object Json {
             is String -> writeString(out, value)
             is Boolean -> out.append(if (value) "true" else "false")
             is Int, is Long, is Short, is Byte -> out.append(value.toString())
+            is JValue.Obj -> {
+                out.append('{')
+                var first = true
+                for ((key, item) in value.fields) {
+                    if (!first) out.append(',')
+                    first = false
+                    writeString(out, key)
+                    out.append(':')
+                    writeValue(out, item)
+                }
+                out.append('}')
+            }
+            is JValue.Arr -> {
+                out.append('[')
+                var first = true
+                for (item in value.items) {
+                    if (!first) out.append(',')
+                    first = false
+                    writeValue(out, item)
+                }
+                out.append(']')
+            }
+            is JValue.Str -> writeString(out, value.value)
+            is JValue.Num -> out.append(value.raw)
+            is JValue.Bool -> out.append(if (value.value) "true" else "false")
+            JValue.Null -> out.append("null")
             is Map<*, *> -> {
                 out.append('{')
                 var first = true

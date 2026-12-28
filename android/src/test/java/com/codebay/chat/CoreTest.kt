@@ -182,11 +182,28 @@ class CoreTest {
     @Test
     fun restoreValidatesEndpointAndToken() {
         val token = "a".repeat(64)
+        val fp = "b".repeat(64)
         assertEquals("100.64.0.1:8787", Bridge.restore("100.64.0.1:8787", token).address)
+        assertEquals("192.168.1.20:8788", Bridge.restore("192.168.1.20:8788", token, fp).address)
+        assertEquals("desktop.local:8788", Bridge.restore("desktop.local:8788", token, fp).address)
+        assertEquals(
+            "https://relay.example.com/r/desk-12345678",
+            Bridge.restore("https://relay.example.com/r/desk-12345678", token).address,
+        )
+        assertEquals("100.64.0.1:8787", Bridge.restore("100.64.0.1:8787", token, null).address)
         assertThrows(IllegalArgumentException::class.java) { Bridge.restore("127.0.0.1:8787", token) }
         assertThrows(IllegalArgumentException::class.java) { Bridge.restore("100.64.0.1:0", token) }
         assertThrows(IllegalArgumentException::class.java) { Bridge.restore("100.64.0.1:8787", token.dropLast(1) + "A") }
         assertThrows(IllegalArgumentException::class.java) { Bridge.restore("100.64.0.1:8787", "") }
+        // LAN sessions must carry a valid certificate fingerprint and never downgrade to plaintext.
+        assertThrows(IllegalArgumentException::class.java) { Bridge.restore("192.168.1.20:8788", token) }
+        assertThrows(IllegalArgumentException::class.java) { Bridge.restore("desktop.local:8788", token) }
+        assertThrows(IllegalArgumentException::class.java) { Bridge.restore("192.168.1.20:8788", token, "bad") }
+        assertThrows(IllegalArgumentException::class.java) { Bridge.restore("192.168.1.20:8788", token, fp.uppercase()) }
+        assertThrows(IllegalArgumentException::class.java) { Bridge.restore("100.64.0.1:8787", token, fp) }
+        assertThrows(IllegalArgumentException::class.java) {
+            Bridge.restore("https://relay.example.com/r/desk-12345678", token, fp)
+        }
     }
 
     @Test

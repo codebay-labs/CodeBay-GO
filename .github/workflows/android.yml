@@ -78,6 +78,24 @@ jobs:
           "$sdk/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk" | tee /tmp/apksigner.txt
           grep -q "Signer #1 certificate SHA-256 digest: ${expected_cert}" /tmp/apksigner.txt
           (cd dist && sha256sum "CodeBay-${version}-android.apk" | tee "CodeBay-${version}-android.apk.sha256")
+          version_code=$(jq -r '.version' mygo.json | awk -F. '{printf "%d", ($1 * 10000) + ($2 * 100) + $3}')
+          sha256=$(awk '{print $1}' "dist/CodeBay-${version}-android.apk.sha256")
+          notes=""
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            notes=$(git for-each-ref --format='%(contents)' "refs/tags/${GITHUB_REF_NAME}" 2>/dev/null || true)
+          fi
+          if [[ -z "$notes" ]]; then
+            notes="CodeBay ${version} Android release"
+          fi
+          jq -n \
+            --arg version "$version" \
+            --argjson version_code "$version_code" \
+            --arg apk "CodeBay-${version}-android.apk" \
+            --arg sha256 "$sha256" \
+            --arg notes "$notes" \
+            '{version: $version, version_code: $version_code, apk: $apk, sha256: $sha256, notes: (if ($notes | utf8bytelength) > 8000 then $notes[0:2000] else $notes end)}' \
+            > dist/android-update.json
+          jq -e '.version and .version_code and .apk and .sha256 and .notes' dist/android-update.json >/dev/null
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v7
@@ -86,6 +104,7 @@ jobs:
           path: |
             dist/CodeBay-${{ steps.version.outputs.version }}-android.apk
             dist/CodeBay-${{ steps.version.outputs.version }}-android.apk.sha256
+            dist/android-update.json
           if-no-files-found: error
 
       - name: Attach APK to GitHub Release
@@ -116,4 +135,6 @@ jobs:
           gh release upload "$tag" \
             "dist/CodeBay-${VERSION}-android.apk" \
             "dist/CodeBay-${VERSION}-android.apk.sha256" \
+            --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$tag" "dist/android-update.json" \
             --repo "$GITHUB_REPOSITORY" --clobber

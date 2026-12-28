@@ -5,9 +5,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.lifecycle.ViewModelProvider
+import com.codebay.chat.core.AndroidApkInspector
 import com.codebay.chat.core.ChatViewModel
+import com.codebay.chat.core.FileCacheStore
+import com.codebay.chat.core.LanDiscovery
 import com.codebay.chat.ui.AppAssets
 import com.codebay.chat.ui.ChatApp
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     private val vm: ChatViewModel by lazy {
@@ -16,6 +20,10 @@ class MainActivity : ComponentActivity() {
             ChatViewModel.Factory(
                 getSharedPreferences("appearance", MODE_PRIVATE),
                 KeystoreSessionStore(applicationContext),
+                FileCacheStore(applicationContext),
+                LanDiscovery(applicationContext),
+                File(applicationContext.cacheDir, "updates"),
+                AndroidApkInspector(applicationContext),
             ),
         )[ChatViewModel::class.java]
     }

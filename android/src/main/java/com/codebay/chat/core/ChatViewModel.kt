@@ -1,6 +1,8 @@
 package com.codebay.chat.core
 
 import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -8,24 +10,37 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.codebay.chat.Bridge
+import com.codebay.chat.BuildConfig
 import com.codebay.chat.HttpFailure
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.math.min
 
 class ChatViewModel(
     private val prefs: SharedPreferences,
     private val sessions: SessionStore,
+    private val cache: CacheStore? = null,
+    private val lan: LanDiscovery? = null,
+    private val updateDir: File? = null,
+    private val apkInspector: ApkInspector? = null,
+    private val updateHttp: UpdateHttpClient = HttpUpdateClient(),
 ) : ViewModel() {
     class Factory(
         private val prefs: SharedPreferences,
         private val sessions: SessionStore,
+        private val cache: CacheStore? = null,
+        private val lan: LanDiscovery? = null,
+        private val updateDir: File? = null,
+        private val apkInspector: ApkInspector? = null,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T = ChatViewModel(prefs, sessions) as T
+        override fun <T : ViewModel> create(modelClass: Class<T>): T =
+            ChatViewModel(prefs, sessions, cache, lan, updateDir, apkInspector) as T
     }
 
     @Volatile
@@ -41,11 +56,50 @@ class ChatViewModel(
     private var toastSeq = 0L
     private var localMessageSeq = 0L
     private val focusedInputs = HashSet<String>()
+    private var cacheEndpoint = ""
+    private var cachedInboxRaw: String? = null
+    private val cachedPageRaw = LinkedHashMap<String, String>()
+    private val cacheDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private var pairedDiscoveryActive = false
+    private var directProbeRunning = false
+    private var directProbingKey = ""
+    private var knownLanServices: List<LanService> = emptyList()
+    private var directRetryJob: Job? = null
+    private var updateJob: Job? = null
+    private var downloadJob: Job? = null
+    private var updateOp = 0
+    @Volatile
+    private var downloadCancelled = false
+    private val updateClient by lazy {
+        UpdateClient(updateHttp) { file, info ->
+            val inspector = apkInspector
+            if (inspector != null) ApkVerifier.verify(file, info, inspector)
+        }
+    }
+    private val initialUpdateProxy = UpdateProxyConfig(
+        source = prefs.getString("updateSource", UpdateProxy.SOURCE_AUTO) ?: UpdateProxy.SOURCE_AUTO,
+        customProxy = prefs.getString("updateCustomProxy", "") ?: "",
+    )
 
-    private val repository = ChatRepository { action, args ->
-        withContext(Dispatchers.IO) {
-            val current = bridge ?: throw HttpFailure(401)
-            current.call(action, args)
+    private val repository = ChatRepository(BridgeTransport) { status ->
+        mainHandler.post {
+            val previous = state.route
+            if (previous == status) return@post
+            state = state.copy(route = status)
+            when (
+                DirectDiscoveryPolicy.afterRouteChange(
+                    previous.mode,
+                    status.mode,
+                    foreground,
+                    bridge != null,
+                )
+            ) {
+                DirectDiscoveryAction.StopKeepServices ->
+                    stopPairedDiscovery(keepServices = true)
+                DirectDiscoveryAction.Restart -> startPairedDiscovery()
+                DirectDiscoveryAction.None -> Unit
+            }
         }
     }
 
@@ -53,6 +107,7 @@ class ChatViewModel(
         ChatUiState(
             themeMode = ThemeMode.fromKey(prefs.getString("theme", "system")),
             pairedBefore = prefs.getBoolean("pairedBefore", false),
+            updateProxy = initialUpdateProxy,
         ),
     )
         private set
@@ -68,13 +123,53 @@ class ChatViewModel(
     }
 
     private fun restoreSession() {
-        val saved = sessions.load() ?: return
-        val restored = runCatching { Bridge.restore(saved.endpoint, saved.token) }.getOrNull()
+        val saved = when (val loaded = sessions.loadForRestore()) {
+            SessionLoadResult.Empty -> return
+            SessionLoadResult.Corrupt -> {
+                sessions.clear()
+                prefs.edit().putBoolean("pairedBefore", true).apply()
+                state = state.copy(
+                    pairedBefore = true,
+                    restoreNotice = Loc.t(
+                        "配对信息已损坏，已禁止连接。请重新配对。",
+                        "Saved pairing data is damaged. Connections are blocked; pair again.",
+                    ),
+                )
+                return
+            }
+            is SessionLoadResult.Loaded -> loaded.session
+        }
+        val restored = runCatching {
+            Bridge.restore(saved.endpoint, saved.token, saved.tlsFingerprint)
+        }.getOrNull()
         if (restored == null) {
+            val wasLan = Bridge.requiresFingerprint(saved.endpoint)
             sessions.clear()
+            viewModelScope.launch(cacheDispatcher) {
+                runCatching { cache?.clear(saved.endpoint) }
+            }
+            prefs.edit().putBoolean("pairedBefore", true).apply()
+            val notice = if (wasLan) {
+                Loc.t(
+                    "局域网配对缺少安全证书指纹或指纹已损坏，已禁止明文连接。请重新配对。",
+                    "This LAN pairing is missing or has a damaged certificate fingerprint. Plaintext connections are blocked; pair again.",
+                )
+            } else {
+                Loc.t(
+                    "配对信息已失效，请在电脑端打开手机配对并重新配对。",
+                    "The saved pairing is no longer valid. Open phone pairing on your computer and pair again.",
+                )
+            }
+            state = state.copy(
+                pairedBefore = true,
+                restoreNotice = notice,
+            )
             return
         }
         bridge = restored
+        repository.updatePairing(restored)
+        cacheEndpoint = restored.address
+        restoreCache(restored.address)
         prefs.edit().putBoolean("pairedBefore", true).apply()
         state = state.copy(
             screen = Screen.Home,
@@ -83,6 +178,7 @@ class ChatViewModel(
             active = true,
             computer = restored.address,
             pairedBefore = true,
+            restoreNotice = "",
         )
         refresh()
     }
@@ -103,6 +199,10 @@ class ChatViewModel(
             ticks = 0
             retryAt = 0L
             poll()
+            startPairedDiscovery()
+            maybeAutoCheckUpdate()
+        } else {
+            stopPairedDiscovery()
         }
     }
 
@@ -118,7 +218,15 @@ class ChatViewModel(
     private fun resetSession(screen: Screen) {
         generation++
         bridge = null
+        repository.clearPairing()
         sessions.clear()
+        stopPairedDiscovery()
+        lan?.stop()
+        clearCache()
+        updateJob?.cancel()
+        downloadJob?.cancel()
+        updateOp++
+        downloadCancelled = true
         refreshing = false
         creating = false
         opening = false
@@ -128,7 +236,12 @@ class ChatViewModel(
         focusedInputs.clear()
         val theme = state.themeMode
         val paired = state.pairedBefore
-        state = ChatUiState(screen = screen, themeMode = theme, pairedBefore = paired)
+        state = ChatUiState(
+            screen = screen,
+            themeMode = theme,
+            pairedBefore = paired,
+            updateProxy = state.updateProxy,
+        )
     }
 
     private fun openScreen(screen: Screen) {
@@ -143,6 +256,284 @@ class ChatViewModel(
     fun openConnect() = openScreen(Screen.Connect)
 
     fun openScan() = openScreen(Screen.Scan)
+
+    fun startLanDiscovery() {
+        if (state.screen != Screen.Connect) return
+        val discovery = lan ?: return
+        if (state.lanScanning) return
+        val gen = generation
+        state = state.copy(lanScanning = true, lanServices = emptyList(), lanPairError = "")
+        val started = discovery.start(
+            callback = { services ->
+                mainHandler.post {
+                    if (gen == generation && state.screen == Screen.Connect && state.lanScanning) {
+                        state = state.copy(lanServices = services)
+                    }
+                }
+            },
+            onUnavailable = {
+                mainHandler.post {
+                    if (gen == generation && state.screen == Screen.Connect) {
+                        state = state.copy(lanScanning = false)
+                    }
+                }
+            },
+        )
+        if (!started) {
+            state = state.copy(lanScanning = false)
+            return
+        }
+    }
+
+    fun stopLanDiscovery() {
+        lan?.stop()
+        if (state.lanScanning || state.lanServices.isNotEmpty()) {
+            state = state.copy(lanScanning = false, lanServices = emptyList())
+        }
+    }
+
+    fun clearLanPairError() {
+        if (state.lanPairError.isNotEmpty()) state = state.copy(lanPairError = "")
+    }
+
+    fun openManualRelay() {
+        state = state.copy(
+            screen = Screen.ManualRelay,
+            overlay = Overlay.None,
+            manualRelayBusy = false,
+            manualRelayError = "",
+        )
+    }
+
+    fun clearManualRelayError() {
+        if (state.manualRelayError.isNotEmpty()) state = state.copy(manualRelayError = "")
+    }
+
+    fun submitManualRelay(relayInput: String, deviceId: String, code: String) {
+        if (state.manualRelayBusy) return
+        val trimmedCode = code.trim()
+        val invite = try {
+            Bridge.manualInvite(relayInput, deviceId, trimmedCode)
+        } catch (_: IllegalArgumentException) {
+            state = state.copy(
+                manualRelayError = Loc.t(
+                    "请填写有效的中继地址、设备 ID 与 43 位配对码",
+                    "Enter a valid relay address, device ID and 43-character code",
+                ),
+            )
+            return
+        }
+        val gen = generation
+        state = state.copy(manualRelayBusy = true, manualRelayError = "")
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { Bridge.pairManual(invite.endpoint, "", invite.code) }
+            }
+            if (gen != generation) return@launch
+            val paired = result.getOrNull()
+            if (paired == null) {
+                val failure = result.exceptionOrNull()
+                val message = when {
+                    failure is HttpFailure && failure.status in 400..404 ->
+                        Loc.t("配对码无效或已过期，请在电脑上重新生成", "Pairing code is invalid or expired. Generate a new one on the computer.")
+                    failure is HttpFailure && failure.status == 429 ->
+                        Loc.t("尝试次数过多，请稍后再试", "Too many attempts. Try again later")
+                    else -> Loc.t("无法连接中继服务器，请检查地址和网络", "Cannot reach the relay server. Check the address and network.")
+                }
+                state = state.copy(manualRelayBusy = false, manualRelayError = message)
+                return@launch
+            }
+            if (!adoptPaired(paired, clearOldCache = true)) {
+                state = state.copy(
+                    manualRelayBusy = false,
+                    manualRelayError = Loc.t(
+                        "无法保存配对信息，请重试",
+                        "Could not save the pairing. Please try again.",
+                    ),
+                )
+                return@launch
+            }
+            state = state.copy(manualRelayBusy = false, manualRelayError = "")
+            openScreen(Screen.Home)
+            refresh()
+            startPairedDiscovery()
+        }
+    }
+
+    fun onNetworkChanged() {
+        repository.onNetworkChanged()
+        if (!foreground || bridge == null) return
+        stopPairedDiscovery()
+        startPairedDiscovery()
+    }
+
+    private fun startPairedDiscovery() {
+        if (!foreground) return
+        val current = bridge ?: return
+        if (!current.address.startsWith("https://")) return
+        if (state.screen == Screen.Connect || state.screen == Screen.Scan ||
+            state.screen == Screen.Pairing || state.screen == Screen.ManualRelay
+        ) {
+            return
+        }
+        if (pairedDiscoveryActive) return
+        val gen = generation
+        viewModelScope.launch {
+            val resolved = withContext(Dispatchers.IO) {
+                runCatching { repository.resolveDirectInfo() }.getOrNull()
+            }
+            val info = resolved ?: repository.currentDirectInfo()
+            if (gen != generation || !foreground || bridge == null || info?.direct != true) return@launch
+            if (pairedDiscoveryActive) return@launch
+            val discovery = lan ?: return@launch
+            pairedDiscoveryActive = true
+            val started = discovery.start(
+                callback = { services ->
+                    mainHandler.post {
+                        if (gen != generation || !pairedDiscoveryActive || !foreground) return@post
+                        knownLanServices = services
+                        handleDirectServices(services)
+                    }
+                },
+                onUnavailable = {
+                    mainHandler.post {
+                        if (gen == generation) pairedDiscoveryActive = false
+                    }
+                },
+            )
+            if (!started) {
+                pairedDiscoveryActive = false
+                return@launch
+            }
+            // Feed retained services immediately so a fallback still retries
+            // on backoff even when mDNS emits no new service events.
+            if (knownLanServices.isNotEmpty()) handleDirectServices(knownLanServices)
+        }
+    }
+
+    private fun stopPairedDiscovery(keepServices: Boolean = false) {
+        directRetryJob?.cancel()
+        directRetryJob = null
+        if (pairedDiscoveryActive) {
+            pairedDiscoveryActive = false
+            lan?.stop()
+        }
+        if (!keepServices) knownLanServices = emptyList()
+        directProbingKey = ""
+    }
+
+    private fun handleDirectServices(services: List<LanService>) {
+        if (directProbeRunning) return
+        val decision = DirectDiscoveryPolicy.decideProbe(
+            services,
+            repository.currentDirectInfo(),
+            repository.nextProbeWaitMs(),
+        )
+        val match = when (decision) {
+            DirectProbeDecision.None -> return
+            DirectProbeDecision.Wait -> {
+                scheduleDirectRetry()
+                return
+            }
+            is DirectProbeDecision.Probe -> decision.service
+        }
+        directProbeRunning = true
+        directProbingKey = match.endpoint
+        val gen = generation
+        directRetryJob?.cancel()
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching { repository.probeDirect(match) }.getOrDefault(false)
+            }
+            directProbeRunning = false
+            if (gen != generation || !foreground || !pairedDiscoveryActive || bridge == null) return@launch
+            if (!ok) scheduleDirectRetry()
+        }
+    }
+
+    private fun scheduleDirectRetry() {
+        if (!foreground || !pairedDiscoveryActive || bridge == null) return
+        val wait = DirectDiscoveryPolicy.retryDelayMs(repository.nextProbeWaitMs())
+        directRetryJob?.cancel()
+        directRetryJob = viewModelScope.launch {
+            delay(wait)
+            if (!foreground || !pairedDiscoveryActive || bridge == null) return@launch
+            val info = repository.currentDirectInfo() ?: return@launch
+            when (val decision = DirectDiscoveryPolicy.decideProbe(
+                knownLanServices,
+                info,
+                repository.nextProbeWaitMs(),
+            )) {
+                is DirectProbeDecision.Probe -> {
+                    directProbeRunning = false
+                    handleDirectServices(listOf(decision.service))
+                }
+                DirectProbeDecision.Wait -> scheduleDirectRetry()
+                DirectProbeDecision.None -> Unit
+            }
+        }
+    }
+
+    fun pairLan(endpoint: String, password: String, fingerprint: String = "") {
+        if (state.lanPairing) return
+        if (password.length !in 8..128) {
+            state = state.copy(lanPairError = Loc.t("密码需为 8–128 位", "Password must be 8–128 characters"))
+            return
+        }
+        if (fingerprint.isBlank()) {
+            state = state.copy(
+                lanPairError = Loc.t(
+                    "该电脑未提供安全证书，请更新电脑端后重试，或使用扫码/中继配对",
+                    "This computer has no secure certificate. Update it and retry, or use QR/relay pairing.",
+                ),
+            )
+            return
+        }
+        val gen = generation
+        state = state.copy(lanPairing = true, lanPairError = "")
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    Bridge.pairLan(
+                        endpoint,
+                        password,
+                        fingerprint,
+                    )
+                }
+            }
+            if (gen != generation) return@launch
+            val paired = result.getOrNull()
+            if (paired == null) {
+                val failure = result.exceptionOrNull()
+                val message = when {
+                    failure is HttpFailure && failure.status == 401 ->
+                        Loc.t("局域网密码错误", "Wrong LAN password")
+                    failure is HttpFailure && failure.status == 429 ->
+                        Loc.t("尝试次数过多，请稍后再试", "Too many attempts. Try again later")
+                    else -> Loc.t("无法连接局域网电脑", "Cannot reach the computer on this network")
+                }
+                state = state.copy(lanPairing = false, lanPairError = message)
+                return@launch
+            }
+            if (!adoptPaired(paired, clearOldCache = true)) {
+                state = state.copy(
+                    lanPairing = false,
+                    lanPairError = Loc.t("无法保存配对信息，请重试", "Could not save the pairing. Please try again."),
+                )
+                return@launch
+            }
+            lan?.stop()
+            state = state.copy(
+                lanPairing = false,
+                lanScanning = false,
+                lanServices = emptyList(),
+                lanPairError = "",
+            )
+            openScreen(Screen.Home)
+            refresh()
+            startPairedDiscovery()
+        }
+    }
 
     fun showDenied() {
         if (state.screen == Screen.Scan) state = state.copy(screen = Screen.Denied)
@@ -188,14 +579,338 @@ class ChatViewModel(
                 state = state.copy(screen = Screen.Failed)
                 return@launch
             }
-            bridge = paired
-            val credential = paired.credential()
-            sessions.save(credential.first, credential.second)
-            prefs.edit().putBoolean("pairedBefore", true).apply()
-            state = state.copy(pairedBefore = true, computer = paired.address, active = true)
+            if (!adoptPaired(paired, clearOldCache = true)) {
+                state = state.copy(screen = Screen.Scan, overlay = Overlay.None)
+                toast(Loc.t("无法保存配对信息，请重试", "Could not save the pairing. Please try again."))
+                return@launch
+            }
             openScreen(Screen.Home)
             refresh()
+            startPairedDiscovery()
         }
+    }
+
+    private fun adoptPaired(paired: Bridge, clearOldCache: Boolean = false): Boolean {
+        val oldEndpoint = cacheEndpoint.ifEmpty { bridge?.address ?: "" }
+        return PairingSession.commit(
+            paired = paired,
+            save = { endpoint, token, fingerprint -> sessions.save(endpoint, token, fingerprint) },
+            apply = {
+                generation++
+                stopPairedDiscovery()
+                bridge = paired
+                repository.updatePairing(paired)
+                prefs.edit().putBoolean("pairedBefore", true).apply()
+                val sameEndpoint = oldEndpoint == paired.address
+                if (!sameEndpoint) {
+                    cachedInboxRaw = null
+                    cachedPageRaw.clear()
+                    cacheEndpoint = paired.address
+                    if (clearOldCache && oldEndpoint.isNotEmpty()) {
+                        val store = cache
+                        if (store != null) {
+                            viewModelScope.launch(cacheDispatcher) {
+                                runCatching { store.clear(oldEndpoint) }
+                            }
+                        }
+                    }
+                } else {
+                    cacheEndpoint = paired.address
+                }
+                state = state.copy(
+                    pairedBefore = true,
+                    computer = paired.address,
+                    active = true,
+                    route = repository.routeStatus(),
+                    restoreNotice = "",
+                )
+            },
+        )
+    }
+
+    private fun restoreCache(endpoint: String) {
+        val store = cache ?: return
+        val text = store.read(endpoint) ?: return
+        val root = runCatching { Json.parse(text) }.getOrNull() as? JValue.Obj ?: return
+        val rawPages = LinkedHashMap<String, String>()
+        val pages = LinkedHashMap<String, PageState>()
+        val pagesObj = root.get("pages") as? JValue.Obj
+        if (pagesObj != null) {
+            for ((key, value) in pagesObj.fields) {
+                val raw = (value as? JValue.Str)?.value ?: continue
+                val list = runCatching {
+                    ApiParsing.parseStoredMessages(Json.parse(raw))
+                }.getOrNull() ?: continue
+                if (list.isEmpty()) continue
+                rawPages[key] = raw
+                pages[key] = PageState(
+                    loaded = true,
+                    list = list.sortedBy { it.id },
+                    hasMore = true,
+                )
+            }
+        }
+        cachedPageRaw.clear()
+        cachedPageRaw.putAll(rawPages)
+        cachedInboxRaw = root.optString("inbox")
+        if (pages.isNotEmpty()) state = state.copy(pages = state.pages + pages)
+        val inboxRaw = cachedInboxRaw ?: return
+        val inbox = runCatching { ApiParsing.parseInbox(Json.parse(inboxRaw)) }.getOrNull() ?: return
+        applyIndex(inbox)
+    }
+
+    private fun persistCache() {
+        val store = cache ?: return
+        val endpoint = cacheEndpoint
+        if (endpoint.isEmpty()) return
+        val root = linkedMapOf<String, Any?>()
+        cachedInboxRaw?.let { root["inbox"] = it }
+        root["pages"] = LinkedHashMap(cachedPageRaw)
+        val payload = runCatching { Json.stringify(root) }.getOrNull() ?: return
+        viewModelScope.launch(cacheDispatcher) {
+            runCatching { store.write(endpoint, payload) }
+        }
+    }
+
+    private fun clearCache() {
+        val endpoint = cacheEndpoint
+        cachedInboxRaw = null
+        cachedPageRaw.clear()
+        cacheEndpoint = ""
+        val store = cache ?: return
+        viewModelScope.launch(cacheDispatcher) {
+            runCatching { store.clear(endpoint.ifEmpty { null }) }
+        }
+    }
+
+    fun openUpdateProxy() {
+        if (!guardUnauthorized()) {
+            state = state.copy(screen = Screen.UpdateProxy, overlay = Overlay.None)
+        }
+    }
+
+    fun setUpdateProxy(source: String, customProxy: String): Boolean {
+        val normalizedCustom = if (source == UpdateProxy.SOURCE_CUSTOM) {
+            try {
+                UpdateProxy.normalize(customProxy)
+            } catch (_: Exception) {
+                return false
+            }
+        } else {
+            customProxy.trim()
+        }
+        prefs.edit()
+            .putString("updateSource", source)
+            .putString("updateCustomProxy", normalizedCustom)
+            .apply()
+        state = state.copy(updateProxy = UpdateProxyConfig(source, normalizedCustom))
+        return true
+    }
+
+    private fun maybeAutoCheckUpdate() {
+        if (!foreground) return
+        if (state.update.checking || state.update.downloading) return
+        if (state.update.info != null) return
+        val last = prefs.getLong("updateLastCheckedAt", 0L)
+        if (now() - last < UPDATE_CHECK_INTERVAL_MS) return
+        checkUpdate(manual = false)
+    }
+
+    fun checkUpdate(manual: Boolean = true) {
+        if (state.update.checking || state.update.downloading) return
+        val op = ++updateOp
+        downloadCancelled = false
+        val config = state.updateProxy
+        val currentVersionCode = BuildConfig.VERSION_CODE
+        state = state.copy(
+            update = state.update.copy(
+                checking = true,
+                errorKind = "",
+                errorDetail = "",
+                ready = false,
+                verifiedPath = "",
+                installing = false,
+            ),
+        )
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { updateClient.check(UpdateConfig.MANIFEST_URL, currentVersionCode, config) }
+            }
+            prefs.edit().putLong("updateLastCheckedAt", now()).apply()
+            if (op != updateOp) return@launch
+            result.fold(
+                onSuccess = { info ->
+                    state = state.copy(
+                        update = state.update.copy(
+                            checking = false,
+                            info = info,
+                            errorKind = "",
+                            errorDetail = "",
+                            ready = false,
+                            verifiedPath = "",
+                        ),
+                    )
+                    if (info == null && manual) {
+                        toast(Loc.t("已是最新版本", "You're up to date"))
+                    }
+                },
+                onFailure = { failure ->
+                    val (kind, detail) = updateFailure(failure)
+                    state = state.copy(
+                        update = state.update.copy(
+                            checking = false,
+                            errorKind = kind,
+                            errorDetail = detail,
+                        ),
+                    )
+                },
+            )
+        }
+    }
+
+    fun downloadUpdate() {
+        val info = state.update.info ?: return
+        if (state.update.downloading) return
+        val dir = updateDir
+        if (dir == null) {
+            state = state.copy(
+                update = state.update.copy(
+                    errorKind = "download",
+                    errorDetail = "download directory unavailable",
+                ),
+            )
+            return
+        }
+        val op = ++updateOp
+        downloadCancelled = false
+        val config = state.updateProxy
+        val destination = File(dir, info.apk)
+        state = state.copy(
+            update = state.update.copy(
+                downloading = true,
+                progress = 0f,
+                ready = false,
+                verifiedPath = "",
+                installing = false,
+                errorKind = "",
+                errorDetail = "",
+            ),
+        )
+        downloadJob?.cancel()
+        downloadJob = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    dir.mkdirs()
+                    dir.listFiles()?.forEach { file ->
+                        if (file.name.endsWith(".part")) file.delete()
+                    }
+                    updateClient.download(
+                        info = info,
+                        destination = destination,
+                        config = config,
+                        onProgress = { read, total ->
+                            mainHandler.post {
+                                if (op == updateOp && state.update.downloading) {
+                                    val progress = if (total > 0L) {
+                                        (read.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                    } else {
+                                        -1f
+                                    }
+                                    state = state.copy(
+                                        update = state.update.copy(progress = progress),
+                                    )
+                                }
+                            }
+                        },
+                        isCancelled = { downloadCancelled || op != updateOp },
+                    )
+                }
+            }
+            if (op != updateOp) return@launch
+            val downloaded = result.getOrNull()
+            if (downloaded != null) {
+                state = state.copy(
+                    update = state.update.copy(
+                        downloading = false,
+                        progress = 1f,
+                        ready = true,
+                        verifiedPath = downloaded.absolutePath,
+                        installing = false,
+                        errorKind = "",
+                        errorDetail = "",
+                    ),
+                )
+            } else {
+                val (kind, detail) = updateFailure(result.exceptionOrNull())
+                if (kind == "cancelled") {
+                    state = state.copy(
+                        update = state.update.copy(
+                            downloading = false,
+                            progress = 0f,
+                            ready = false,
+                            verifiedPath = "",
+                        ),
+                    )
+                } else {
+                    state = state.copy(
+                        update = state.update.copy(
+                            downloading = false,
+                            progress = 0f,
+                            ready = false,
+                            verifiedPath = "",
+                            errorKind = kind,
+                            errorDetail = detail,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelUpdate() {
+        if (!state.update.downloading) return
+        updateOp++
+        downloadCancelled = true
+        downloadJob?.cancel()
+        val info = state.update.info
+        val dir = updateDir
+        if (info != null && dir != null) {
+            File(dir, info.apk + ".part").delete()
+        }
+        state = state.copy(
+            update = state.update.copy(
+                downloading = false,
+                progress = 0f,
+                ready = false,
+                verifiedPath = "",
+                errorKind = "",
+                errorDetail = "",
+            ),
+        )
+    }
+
+    fun setUpdateInstalling(installing: Boolean) {
+        if (state.update.installing != installing) {
+            state = state.copy(update = state.update.copy(installing = installing))
+        }
+    }
+
+    fun reportUpdateInstallFailed() {
+        state = state.copy(
+            update = state.update.copy(
+                installing = false,
+                errorKind = "packageinvalid",
+                errorDetail = "install_failed",
+            ),
+        )
+    }
+
+    private fun updateFailure(failure: Throwable?): Pair<String, String> {
+        if (failure is UpdateException) {
+            return failure.kind.name.lowercase() to (failure.message ?: "")
+        }
+        return "network" to (failure?.message ?: "")
     }
 
     private fun pageFingerprint(): String {
@@ -214,13 +929,18 @@ class ChatViewModel(
         refreshing = true
         viewModelScope.launch {
             try {
-                val inbox = repository.loadChannels()
+                val load = repository.loadChannelsWithRaw()
+                val inbox = load.inbox
                 if (gen != generation || creating || opening) return@launch
                 // The first index is shared by all tabs, even if a search started in flight.
                 if (state.inboxLoaded && pageFingerprint() != fingerprint) return@launch
                 if (state.inboxLoaded && !state.showInboxRefresh && state.variant == Variant.Normal && focusedInputs.isNotEmpty()) return@launch
                 applyIndex(inbox)
                 if (gen != generation) return@launch
+                if (load.raw != null && load.raw != cachedInboxRaw) {
+                    cachedInboxRaw = load.raw
+                    persistCache()
+                }
                 if (state.screen == Screen.Group && state.groupTab == GroupTab.Messages &&
                     !state.routes.containsKey("group:${state.groupId}")
                 ) {
@@ -459,6 +1179,9 @@ class ChatViewModel(
 
     private fun handleUnauthorized(showingMessages: Boolean) {
         sessions.clear()
+        repository.clearPairing()
+        stopPairedDiscovery()
+        clearCache()
         if (showingMessages) {
             generation++
             bridge = null
@@ -494,7 +1217,9 @@ class ChatViewModel(
                 val isCurrent = {
                     gen == generation && ChatHelpers.currentChatKey(state) == key
                 }
-                var data: MessagePageDto = repository.fetchPage(route, before, isCurrent) ?: return@launch
+                var load = repository.fetchPageWithRaw(route, before, isCurrent) ?: return@launch
+                var data: MessagePageDto = load.page
+                var rawList: MutableList<JValue>? = load.rawMessages?.toMutableList()
                 if (gen != generation || ChatHelpers.currentChatKey(state) != key) return@launch
                 val incoming = data.messages.toMutableList()
                 val currentPage = state.pages[key] ?: PageState()
@@ -505,7 +1230,10 @@ class ChatViewModel(
                         if (!foreground || gen != generation || ChatHelpers.currentChatKey(state) != key) {
                             return@launch
                         }
-                        data = repository.fetchPage(route, cursor, isCurrent) ?: return@launch
+                        load = repository.fetchPageWithRaw(route, cursor, isCurrent) ?: return@launch
+                        data = load.page
+                        val nextRaw = load.rawMessages
+                        rawList = if (rawList == null || nextRaw == null) null else (rawList + nextRaw).toMutableList()
                         if (data.messages.isEmpty()) break
                         val next = data.messages.minOf { it.id }
                         if (next >= cursor) throw ApiException("invalid pagination cursor")
@@ -540,6 +1268,13 @@ class ChatViewModel(
                     },
                 )
                 applyPreviewForKey(key)
+                if (!older && rawList != null && rawList.isNotEmpty()) {
+                    val raw = Json.stringify(rawList)
+                    if (cachedPageRaw[key] != raw) {
+                        cachedPageRaw[key] = raw
+                        persistCache()
+                    }
+                }
                 if (key == ChatHelpers.currentChatKey(state)) {
                     delayMs = 0L
                     retryAt = 0L
@@ -647,6 +1382,17 @@ class ChatViewModel(
                     state = state.copy(pendingMessages = state.pendingMessages + (key to pendingSent))
                 }
                 if (ChatHelpers.currentChatKey(state) == key) loadMessages(false, true)
+            } catch (_: RouteWriteUncertainException) {
+                if (gen == generation) {
+                    restoreDraft()
+                    state = state.copy(failedKey = key)
+                    toast(
+                        Loc.t(
+                            "线路切换，发送结果未确认，请检查后再重试",
+                            "Connection switched. Send result unconfirmed; check before retrying.",
+                        ),
+                    )
+                }
             } catch (failure: HttpFailure) {
                 if (failure.status == 401) {
                     if (gen == generation) restoreDraft()
@@ -1106,6 +1852,18 @@ class ChatViewModel(
             if (current.topicFromHome) openScreen(Screen.Home) else openGroupTopics(current.groupId)
             return true
         }
+        if (current.screen == Screen.ManualRelay) {
+            if (bridge != null) {
+                state = current.copy(screen = Screen.Me, overlay = Overlay.None, manualRelayError = "")
+            } else {
+                openScreen(Screen.Connect)
+            }
+            return true
+        }
+        if (current.screen == Screen.UpdateProxy) {
+            state = current.copy(screen = Screen.Me, overlay = Overlay.None)
+            return true
+        }
         if (current.screen == Screen.NewTopic) {
             openGroupTopics(current.newTopicGroup)
             return true
@@ -1125,5 +1883,9 @@ class ChatViewModel(
         ) {
             refresh()
         }
+    }
+
+    private companion object {
+        const val UPDATE_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
     }
 }

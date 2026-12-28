@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -76,6 +77,7 @@ type PairingSnapshot struct {
 	State         PairState
 	Endpoint      string
 	Payload       string
+	Code          string
 	ExpiresAt     time.Time
 	Remaining     time.Duration
 	PairedDevices int
@@ -97,12 +99,13 @@ type sessionEntry struct {
 
 // Pairing owns a volatile one-time code and a bounded set of session digests.
 type Pairing struct {
-	sessionFile string
-	endpoint    string
-	now         func() time.Time
-	rand        io.Reader
-	ttl         time.Duration
-	maxSessions int
+	sessionFile    string
+	endpoint       string
+	publicEndpoint string // Optional relay URL used in QR payloads instead of endpoint.
+	now            func() time.Time
+	rand           io.Reader
+	ttl            time.Duration
+	maxSessions    int
 
 	mu        sync.Mutex
 	state     PairState
@@ -171,8 +174,29 @@ func ValidatePairCode(code string) error {
 	return nil
 }
 
+func validatePublicEndpoint(endpoint string) (string, error) {
+	if addr, err := ValidateListenAddr(endpoint); err == nil {
+		return addr.String(), nil
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil ||
+		u.RawQuery != "" || u.Fragment != "" || strings.TrimRight(u.Path, "/") != u.Path {
+		return "", errors.New("invalid pairing endpoint")
+	}
+	parts := strings.Split(strings.TrimPrefix(u.Path, "/"), "/")
+	if len(parts) != 2 || parts[0] != "r" || len(parts[1]) < 8 || len(parts[1]) > 64 {
+		return "", errors.New("invalid pairing endpoint")
+	}
+	for _, c := range parts[1] {
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return "", errors.New("invalid pairing endpoint")
+		}
+	}
+	return "https://" + u.Host + "/r/" + parts[1], nil
+}
+
 func buildPairPayload(endpoint, code string) (string, error) {
-	addr, err := ValidateListenAddr(endpoint)
+	normalized, err := validatePublicEndpoint(endpoint)
 	if err != nil {
 		return "", err
 	}
@@ -187,7 +211,7 @@ func buildPairPayload(endpoint, code string) (string, error) {
 	}{
 		Type:     PairProtocolType,
 		Version:  PairProtocolVersion,
-		Endpoint: addr.String(),
+		Endpoint: normalized,
 		Code:     code,
 	})
 	if err != nil {
@@ -233,7 +257,7 @@ func (p *Pairing) Refresh() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	payload, err := buildPairPayload(p.endpoint, code)
+	payload, err := buildPairPayload(p.effectiveEndpointLocked(), code)
 	if err != nil {
 		return "", err
 	}
@@ -241,6 +265,34 @@ func (p *Pairing) Refresh() (string, error) {
 	p.state = PairStateActive
 	p.expiresAt = p.now().Add(p.ttl)
 	return payload, nil
+}
+
+// SetPublicEndpoint switches the endpoint embedded in QR payloads to a relay
+// URL (or back to the local Tailscale endpoint when empty). Existing sessions
+// and the active code are preserved; the next Snapshot encodes the new URL.
+func (p *Pairing) SetPublicEndpoint(endpoint string) error {
+	if endpoint != "" {
+		normalized, err := validatePublicEndpoint(endpoint)
+		if err != nil {
+			return err
+		}
+		if _, err := ValidateListenAddr(normalized); err == nil {
+			endpoint = ""
+		} else {
+			endpoint = normalized
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.publicEndpoint = endpoint
+	return nil
+}
+
+func (p *Pairing) effectiveEndpointLocked() string {
+	if p.publicEndpoint != "" {
+		return p.publicEndpoint
+	}
+	return p.endpoint
 }
 
 // Revoke invalidates the current unused code. Existing sessions are kept.
@@ -285,9 +337,10 @@ func (p *Pairing) Snapshot() PairingSnapshot {
 		return a.PairedAt.After(b.PairedAt)
 	})
 	if p.state == PairStateActive {
-		payload, err := buildPairPayload(p.endpoint, p.code)
+		payload, err := buildPairPayload(p.effectiveEndpointLocked(), p.code)
 		if err == nil {
 			snap.Payload = payload
+			snap.Code = p.code
 			snap.ExpiresAt = p.expiresAt
 			snap.Remaining = p.expiresAt.Sub(now)
 		}
@@ -311,6 +364,29 @@ func (p *Pairing) CheckPairCode(code string) bool {
 	return subtle.ConstantTimeCompare([]byte(code), []byte(p.code)) == 1
 }
 
+// IssueSession issues a session token for a device already authenticated by
+// another mechanism (for example the LAN password endpoint).
+func (p *Pairing) IssueSession(peer string) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.issueSessionLocked(peer)
+}
+
+func (p *Pairing) issueSessionLocked(peer string) (string, error) {
+	now := p.now()
+	token, err := generateSessionToken(p.rand)
+	if err != nil {
+		return "", err
+	}
+	previous, order := maps.Clone(p.sessions), p.nextOrder
+	p.storeSessionLocked(token, PairedDevice{ID: rand.Text(), Peer: peer, PairedAt: now, LastSeen: now})
+	if err := p.saveLocked(); err != nil {
+		p.sessions, p.nextOrder = previous, order
+		return "", err
+	}
+	return token, nil
+}
+
 // ConsumePairCode atomically validates and consumes code, then issues a
 // session token. Concurrent calls with the same code yield at most one true.
 func (p *Pairing) ConsumePairCode(code string) (string, bool, error) {
@@ -331,14 +407,8 @@ func (p *Pairing) consumeFrom(code, peer string) (string, bool, error) {
 	if subtle.ConstantTimeCompare([]byte(code), []byte(p.code)) != 1 {
 		return "", false, nil
 	}
-	token, err := generateSessionToken(p.rand)
+	token, err := p.issueSessionLocked(peer)
 	if err != nil {
-		return "", false, err
-	}
-	previous, order := maps.Clone(p.sessions), p.nextOrder
-	p.storeSessionLocked(token, PairedDevice{ID: rand.Text(), Peer: peer, PairedAt: now, LastSeen: now})
-	if err := p.saveLocked(); err != nil {
-		p.sessions, p.nextOrder = previous, order
 		return "", false, err
 	}
 	p.code = ""

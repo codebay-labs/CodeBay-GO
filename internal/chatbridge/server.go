@@ -18,6 +18,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/codebay-labs/codebay-go/internal/relay"
 )
 
 const (
@@ -50,6 +52,14 @@ type Config struct {
 	MaxSendBodyBytes int64
 	MaxTextBytes     int
 	MaxTitleBytes    int
+	// AllowLAN enables private-network requests authenticated by LANAuth
+	// instead of the Tailscale peer check. Tailscale requests keep the peer
+	// check when both transports share a handler.
+	AllowLAN bool
+	LANAuth  *LANAuth
+	// Direct holds the LAN TLS direct connection info for GET /v1/direct.
+	// Nil keeps the route disabled (404).
+	Direct *DirectDirectory
 }
 
 // Server is the channel-only HTTP bridge handler.
@@ -64,6 +74,10 @@ type Server struct {
 	maxSendBodyBytes int64
 	maxTextBytes     int
 	maxTitleBytes    int
+	allowLAN         bool
+	lanAuth          *LANAuth
+	direct           *DirectDirectory
+	lanLimiter       lanPairLimiter
 }
 
 // NewServer validates configuration and applies safe defaults.
@@ -93,6 +107,9 @@ func NewServer(cfg Config) (*Server, error) {
 		maxSendBodyBytes: cfg.MaxSendBodyBytes,
 		maxTextBytes:     cfg.MaxTextBytes,
 		maxTitleBytes:    cfg.MaxTitleBytes,
+		allowLAN:         cfg.AllowLAN,
+		lanAuth:          cfg.LANAuth,
+		direct:           cfg.Direct,
 	}
 	if s.upstreamTimeout <= 0 {
 		s.upstreamTimeout = DefaultUpstreamTimeout
@@ -203,23 +220,31 @@ func (s *Server) unauthorized(w http.ResponseWriter) {
 
 // ServeHTTP enforces peer, bearer auth, whitelist routing, and limits.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	peerIP, ok := tailscaleRemoteIP(r.RemoteAddr)
-	if !ok {
-		writeError(w, http.StatusForbidden, "forbidden")
-		return
-	}
-	// The numeric range is only a precondition. Every request must also match
-	// this device's live Tailscale state before any authentication or IPC.
-	statusCtx, cancelStatus := context.WithTimeout(r.Context(), s.tailscaleTimeout)
-	status, statusErr := s.tailscale.Status(statusCtx)
-	cancelStatus()
-	if statusErr != nil {
-		writeError(w, http.StatusServiceUnavailable, "tailscale unavailable")
-		return
-	}
-	if !tailscaleAllowsPeer(status, peerIP) {
-		writeError(w, http.StatusForbidden, "forbidden")
-		return
+	lanPeer := false
+	if _, relayed := relay.TrustedPeer(r.Context()); !relayed {
+		peerIP, ok := tailscaleRemoteIP(r.RemoteAddr)
+		if ok {
+			// The numeric range is only a precondition. Every request must also
+			// match this device's live Tailscale state before auth or IPC.
+			statusCtx, cancelStatus := context.WithTimeout(r.Context(), s.tailscaleTimeout)
+			status, statusErr := s.tailscale.Status(statusCtx)
+			cancelStatus()
+			if statusErr != nil {
+				writeError(w, http.StatusServiceUnavailable, "tailscale unavailable")
+				return
+			}
+			if !tailscaleAllowsPeer(status, peerIP) {
+				writeError(w, http.StatusForbidden, "forbidden")
+				return
+			}
+		} else {
+			lanIP, lanOK := remoteIP(r.RemoteAddr)
+			if !s.allowLAN || s.lanAuth == nil || !lanOK || !isLANPeerIP(lanIP) {
+				writeError(w, http.StatusForbidden, "forbidden")
+				return
+			}
+			lanPeer = true
+		}
 	}
 	if r.URL == nil || r.URL.IsAbs() || r.URL.Scheme != "" || r.URL.Host != "" {
 		writeError(w, http.StatusBadRequest, "invalid request")
@@ -227,6 +252,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/v1/pair" {
 		s.handlePair(w, r)
+		return
+	}
+	if lanPeer && r.URL.Path == "/v1/lan/pair" {
+		s.handleLANPair(w, r)
 		return
 	}
 	if !s.authorizedRequest(r) {
@@ -271,6 +300,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleGroups(w, r)
+	case "/v1/direct":
+		if s.direct == nil {
+			writeError(w, http.StatusNotFound, "not found")
+			return
+		}
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w, "GET")
+			return
+		}
+		if r.URL.RawQuery != "" {
+			writeError(w, http.StatusBadRequest, "unexpected query")
+			return
+		}
+		writeJSON(w, http.StatusOK, s.direct.Get())
 	case "/v1/topics":
 		switch r.Method {
 		case http.MethodGet:
@@ -312,8 +355,7 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 	if !s.decodePairJSON(w, r, &req) {
 		return
 	}
-	peer, _ := tailscaleRemoteIP(r.RemoteAddr)
-	token, consumed, err := s.pairing.consumeFrom(code, peer.String())
+	token, consumed, err := s.pairing.consumeFrom(code, s.peerID(r))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -323,6 +365,66 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, pairResponse{Token: token})
+}
+
+func (s *Server) handleLANPair(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, "POST")
+		return
+	}
+	if _, err := parseQuery(r.URL.RawQuery, map[string]bool{}); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid query")
+		return
+	}
+	peer := s.peerID(r)
+	if s.pairing == nil || s.lanAuth == nil {
+		s.unauthorized(w)
+		return
+	}
+	if !s.lanLimiter.allow(peer) {
+		writeError(w, http.StatusTooManyRequests, "too many attempts")
+		return
+	}
+	var req struct {
+		Password string `json:"password"`
+	}
+	if !s.decodeJSON(w, r, &req) {
+		return
+	}
+	if !s.lanAuth.Verify(req.Password) {
+		s.lanLimiter.fail(peer)
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	s.lanLimiter.reset(peer)
+	token, err := s.pairing.IssueSession(peer)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	writeJSON(w, http.StatusOK, pairResponse{Token: token})
+}
+
+func (s *Server) peerID(r *http.Request) string {
+	if peer, ok := relay.TrustedPeer(r.Context()); ok && peer != "" {
+		return peer
+	}
+	if ip, ok := remoteIP(r.RemoteAddr); ok {
+		return ip.String()
+	}
+	return "unknown"
+}
+
+func remoteIP(addr string) (netip.Addr, bool) {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return ip.Unmap(), true
 }
 
 func (s *Server) upstreamContext(r *http.Request) (context.Context, context.CancelFunc) {

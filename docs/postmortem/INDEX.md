@@ -21,3 +21,4 @@
 | [015](015-mobile-chat-ipc-frame.md) | 手机话题消息超过 IPC 帧上限 | `channels-hub`、`chatbridge` | `internal/channelsapi`、`internal/chatbridge` | 手机分页在 IPC 编码前精简字段，关面板只撤销未用码并保留已配对连接 |
 | [016](016-managed-context-window.md) | 超长上下文误报与 agy 窗口回退 | `acp-lifecycle`、`channels-hub` | `internal/bilicontext`、`internal/acpservice`、`internal/app` | 按会话和时间匹配最后一次主请求，保留 ACP 计量基线，声明 agy 模型窗口 |
 | [017](017-agy-parallel-fold.md) | agy 并行工具批次折叠后丢失首项签名 | `acp-lifecycle`、`bilicontext` | `internal/bilicontext` | 带签名的并行调用应整组保留或折叠，旧会话只恢复可验证的原始调用与结果 |
+| [018](018-phone-pairing-restart.md) | 后台重启后丢失手机配对 | `chatbridge`、`daemon` | `internal/chatbridge`、`internal/daemoncmd`、`internal/app` | 持久化授权摘要，在原端点恢复已配对连接，一次性码仅在内存中保留 |

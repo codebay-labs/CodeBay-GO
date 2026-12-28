@@ -73,7 +73,7 @@ type pairingUIState struct {
 	qrPayload string
 	qrGen     int
 
-	// everEngaged records whether this App has ever opened the pairing panel,
+	// everEngaged records whether this App resumed or opened phone pairing,
 	// so quitting can always issue a final idempotent stop.
 	everEngaged bool
 
@@ -165,6 +165,23 @@ func (a *App) pairingCall(ctx context.Context, method string, params any, out an
 	}
 	defer client.Close()
 	return client.rpc(ctx, method, params, out)
+}
+
+// A previous window may have stopped the listener without exiting the daemon.
+// Serialize resume with panel actions and quit, capturing the socket on the UI thread.
+func (a *App) resumePhonePairing(socket string) {
+	st := a.pairingState()
+	st.everEngaged = true
+	st.enqueue(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), pairingRPCSnapshotTimeout)
+		defer cancel()
+		client, err := dialDaemon(ctx, socket)
+		if err != nil {
+			return
+		}
+		defer client.Close()
+		_ = client.rpc(ctx, protocol.MethodChatPairResume, struct{}{}, nil)
+	})
 }
 
 func (a *App) pairingStartRPC(ctx context.Context, port int) (daemonPairingSnapshot, error) {

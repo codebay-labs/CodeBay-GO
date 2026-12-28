@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -61,6 +62,7 @@ var (
 // PairingConfig configures a Pairing manager. Now and Rand are injectable for
 // deterministic tests; their defaults are time.Now and crypto/rand.Reader.
 type PairingConfig struct {
+	SessionFile string // Optional private local store; never stores QR codes or raw tokens.
 	Endpoint    string
 	Now         func() time.Time
 	Rand        io.Reader
@@ -93,9 +95,9 @@ type sessionEntry struct {
 	order  uint64
 }
 
-// Pairing owns the one-time pairing code and in-memory session tokens. Nothing
-// is persisted, so sessions and codes disappear when the process exits.
+// Pairing owns a volatile one-time code and a bounded set of session digests.
 type Pairing struct {
+	sessionFile string
 	endpoint    string
 	now         func() time.Time
 	rand        io.Reader
@@ -134,6 +136,7 @@ func NewPairing(cfg PairingConfig) (*Pairing, error) {
 		maxSessions = DefaultMaxPairedDevices
 	}
 	return &Pairing{
+		sessionFile: cfg.SessionFile,
 		endpoint:    addr.String(),
 		now:         now,
 		rand:        r,
@@ -332,10 +335,15 @@ func (p *Pairing) consumeFrom(code, peer string) (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
+	previous, order := maps.Clone(p.sessions), p.nextOrder
+	p.storeSessionLocked(token, PairedDevice{ID: rand.Text(), Peer: peer, PairedAt: now, LastSeen: now})
+	if err := p.saveLocked(); err != nil {
+		p.sessions, p.nextOrder = previous, order
+		return "", false, err
+	}
 	p.code = ""
 	p.expiresAt = time.Time{}
 	p.state = PairStatePaired
-	p.storeSessionLocked(token, PairedDevice{ID: rand.Text(), Peer: peer, PairedAt: now, LastSeen: now})
 	return token, true, nil
 }
 
@@ -379,6 +387,12 @@ func (p *Pairing) ValidSession(token string) bool {
 
 // Unpair removes exactly one session. A stale UI ID cannot revoke a new pairing.
 func (p *Pairing) Unpair(id string) bool {
+	ok, _ := p.UnpairDevice(id)
+	return ok
+}
+
+// UnpairDevice distinguishes a stale ID from a failed durable revocation.
+func (p *Pairing) UnpairDevice(id string) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for key, entry := range p.sessions {
@@ -386,24 +400,29 @@ func (p *Pairing) Unpair(id string) bool {
 			return p.removeLocked(key)
 		}
 	}
-	return false
+	return false, nil
 }
 
-func (p *Pairing) unpairToken(token string) bool {
+func (p *Pairing) unpairToken(token string) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.removeLocked(sha256.Sum256([]byte(token)))
 }
 
-func (p *Pairing) removeLocked(key [sha256.Size]byte) bool {
-	if _, ok := p.sessions[key]; !ok {
-		return false
+func (p *Pairing) removeLocked(key [sha256.Size]byte) (bool, error) {
+	entry, ok := p.sessions[key]
+	if !ok {
+		return false, nil
 	}
 	delete(p.sessions, key)
+	if err := p.saveLocked(); err != nil {
+		p.sessions[key] = entry
+		return false, err
+	}
 	if len(p.sessions) == 0 && p.state == PairStatePaired {
 		p.state = PairStateRevoked
 	}
-	return true
+	return true, nil
 }
 
 // TrimPairCode validates and trims outer whitespace from a pairing code.

@@ -121,6 +121,7 @@ func serve(socket string, localPairing bool) {
 			return key
 		}
 		daemonHandler.pairing = newPairingController(pairingDeps{
+			sessionFile:      filepath.Join(paths.DataDir(), "phone-pairing.json"),
 			enabled:          true,
 			tailscale:        chatbridge.NewCLITailscale(),
 			backend:          backend,
@@ -145,6 +146,9 @@ func serve(socket string, localPairing bool) {
 		os.Exit(1)
 	}
 	fmt.Fprintln(os.Stderr, "daemon: listening on", socket)
+	if daemonHandler.pairing != nil {
+		daemonHandler.pairing.Resume()
+	}
 
 	// The loopback listener is opt-in: binding a port is a decision the user makes,
 	// not one the daemon makes for them. CODEBAY_RPC_ADDR="127.0.0.1:7100" turns it

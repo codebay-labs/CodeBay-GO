@@ -17,8 +17,8 @@ type Palette struct {
 	PopoverGround s.Color
 
 	Canvas, Surface, Raised, Rail, SideFill s.Color
-	// RailGlyph..RailToolHover style the activity rail's own surface, its
-	// divider, the navigation cards and the quiet tool controls at its foot.
+	// RailGlyph..RailToolHover style the activity rail's glyphs, navigation
+	// cards and quiet tool controls; the rail itself sits on the window backdrop.
 	RailGlyph, RailGlyphHover, RailGlyphActive       s.Color
 	RailHover, RailActiveFill, RailActiveEdge        s.Color
 	RailActiveShadow, RailBorder, RailRule           s.Color
@@ -372,7 +372,7 @@ const (
 	railMinWidth float32 = 220
 	railMaxWidth float32 = 440
 	// TrafficLightInset centers the native 60pt control group in the rail.
-	TrafficLightInset         = 6
+	TrafficLightInset         = 4
 	activityRailWidth float32 = 60 + 2*TrafficLightInset
 	railModeSize      float32 = 44
 	railModeGlyph     float32 = 22
@@ -401,19 +401,23 @@ const (
 	panelRadius           float32 = 10
 	rowRadius             float32 = 8
 	cardInset             float32 = 8
-	cardGap               float32 = 8
-	projectRowHeight      float32 = 36
-	railSectionHeight     float32 = 28
-	railSectionTop        float32 = 14
-	railTopInset          float32 = 2
-	navTopInset           float32 = 1
-	railSectionBottom     float32 = 0
-	cardRadius            float32 = 14
-	toolButtonSize        float32 = 28
-	topBarHeight          float32 = 40
-	itemRadius            float32 = 10
-	statusBarHeight       float32 = 32
-	controlSize           float32 = 24
+	// railCardGap is the gap between the activity rail and the floating card
+	// beside it: flush, so the sidebar sits right against the rail; the drawer
+	// and main card keep cardInset elsewhere.
+	railCardGap       float32 = 0
+	cardGap           float32 = 8
+	projectRowHeight  float32 = 36
+	railSectionHeight float32 = 28
+	railSectionTop    float32 = 14
+	railTopInset      float32 = 2
+	navTopInset       float32 = 1
+	railSectionBottom float32 = 0
+	cardRadius        float32 = 14
+	toolButtonSize    float32 = 28
+	topBarHeight      float32 = 40
+	itemRadius        float32 = 10
+	statusBarHeight   float32 = 32
+	controlSize       float32 = 24
 	// A project's "show more" row, and the rail's search field, which is one
 	// of the rail's rows.
 	showMoreRowHeight float32 = 30

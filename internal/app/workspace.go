@@ -933,7 +933,7 @@ func (a *App) workspaceBody() {
 			})
 		})
 
-		gapW := func() float32 { return cardInset + (homeColumnGap-cardInset)*railOpen.Get() }
+		gapW := func() float32 { return railCardGap + (homeColumnGap-railCardGap)*railOpen.Get() }
 		watchUI(func() bool { return !a.railCollapsed && railOpen.Get() >= 0.999 }, func(open bool) {
 			if !open {
 				ui.Box().Key("rail-gap").Style(s.Width(gapW), s.Height(s.Fill), s.NoShrink(true))

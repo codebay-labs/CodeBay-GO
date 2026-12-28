@@ -8,19 +8,21 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/chatbridge"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
+	"github.com/codebay-labs/codebay-go/internal/lock"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 const defaultPairingPort = 8787
 
 // pairingSnapshot is the RPC view of the local pairing service. Payload and
-// its expiry are only present while a code is active; nothing here is ever
-// written to disk or logged.
+// its expiry are only present while a code is active and are never persisted.
 type pairingSnapshot struct {
 	Devices       []chatbridge.PairedDevice `json:"devices,omitempty"`
 	State         string                    `json:"state"`
@@ -35,6 +37,7 @@ type pairingSnapshot struct {
 // pairingDeps are the side effects a pairing controller needs. Tests inject a
 // fake Tailscale status, clock, and listener to stay off the real tailnet.
 type pairingDeps struct {
+	sessionFile      string
 	enabled          bool
 	listen           func(network, address string) (net.Listener, error)
 	tailscale        chatbridge.TailscaleClient
@@ -59,6 +62,9 @@ type pairingRun struct {
 // pairingController owns the single Tailscale HTTP pairing listener of the
 // local daemon. The listener is created on demand and revoked on stop.
 type pairingController struct {
+	sessionFile      string
+	owner            *lock.Handle
+	resume           *time.Timer
 	enabled          bool
 	listen           func(network, address string) (net.Listener, error)
 	tailscale        chatbridge.TailscaleClient
@@ -85,6 +91,7 @@ func newPairingController(deps pairingDeps) *pairingController {
 		listen = net.Listen
 	}
 	return &pairingController{
+		sessionFile:      deps.sessionFile,
 		enabled:          deps.enabled,
 		listen:           listen,
 		tailscale:        deps.tailscale,
@@ -110,6 +117,82 @@ func pairingInternalError(reason string) error {
 	return protocol.Errorf(protocol.CodeInternal, "pairing service unavailable: %s", reason)
 }
 
+func (c *pairingController) config(endpoint string) chatbridge.PairingConfig {
+	return chatbridge.PairingConfig{SessionFile: c.sessionFile, Endpoint: endpoint, Now: c.now, Rand: c.rand, TTL: c.ttl, MaxSessions: c.maxSessions}
+}
+
+// Builds using different IPC sockets can share a data directory. Only one
+// controller may authorize devices or replace the session file at a time.
+func (c *pairingController) loadLocked() error {
+	if c.sessionFile == "" || c.owner != nil {
+		return nil
+	}
+	owner, err := lock.AcquireNamed(filepath.Dir(c.sessionFile), "phone-pairing.lock")
+	if err != nil {
+		return pairingInternalError("storage busy")
+	}
+	p, err := chatbridge.RestorePairing(c.config(""))
+	if err != nil {
+		owner.Release()
+		return pairingInternalError("storage")
+	}
+	c.owner = owner
+	if p != nil {
+		addr, _ := chatbridge.ValidateListenAddr(p.Snapshot().Endpoint)
+		c.pairing, c.endpoint, c.port = p, addr.String(), int(addr.Port())
+	}
+	return nil
+}
+
+// Resume never generates a QR code or changes the saved endpoint. Retry
+// when the local network is still starting, until an explicit stop.
+func (c *pairingController) Resume() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || !c.enabled || c.running || c.resume != nil || c.tailscale == nil || c.backend == nil {
+		return
+	}
+	if c.pairing == nil {
+		if c.sessionFile == "" {
+			return
+		}
+		if _, err := os.Lstat(c.sessionFile); os.IsNotExist(err) {
+			return
+		}
+		if err := c.loadLocked(); err != nil {
+			return
+		}
+	}
+	if c.pairing != nil && c.pairing.Snapshot().PairedDevices > 0 {
+		c.resumeLocked(0)
+	}
+}
+
+func (c *pairingController) resumeLocked(delay time.Duration) {
+	var timer *time.Timer
+	port := c.port
+	timer = time.AfterFunc(delay, func() {
+		// Network discovery must not block quit or offline device management.
+		endpoint, err := c.localEndpoint(port)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.resume != timer {
+			return
+		}
+		c.resume = nil
+		if c.closed || c.running || c.pairing == nil || c.pairing.Snapshot().PairedDevices == 0 {
+			return
+		}
+		if err == nil && endpoint == c.endpoint {
+			_, _ = c.bindLocked(port, endpoint, false)
+		}
+		if !c.running {
+			c.resumeLocked(15 * time.Second)
+		}
+	})
+	c.resume = timer
+}
+
 // Start binds the Tailscale listener and returns an active pairing code. The
 // same port with an active code is idempotent; a different port replaces the
 // listener (and drops sessions for the old endpoint).
@@ -126,6 +209,17 @@ func (c *pairingController) Start(port int) (pairingSnapshot, error) {
 		return pairingSnapshot{}, pairingUnavailableError()
 	}
 
+	if err := c.loadLocked(); err != nil {
+		return pairingSnapshot{}, err
+	}
+	endpoint, err := c.localEndpoint(port)
+	if err != nil {
+		return pairingSnapshot{}, err
+	}
+	return c.bindLocked(port, endpoint, true)
+}
+
+func (c *pairingController) localEndpoint(port int) (string, error) {
 	ctx := context.Background()
 	if c.tailscaleTimeout > 0 {
 		var cancel context.CancelFunc
@@ -134,18 +228,22 @@ func (c *pairingController) Start(port int) (pairingSnapshot, error) {
 	}
 	status, err := c.tailscale.Status(ctx)
 	if err != nil {
-		return pairingSnapshot{}, pairingInternalError("tailscale")
+		return "", pairingInternalError("tailscale")
 	}
 	ip, err := chatbridge.LocalTailscaleIPv4(status)
 	if err != nil {
-		return pairingSnapshot{}, pairingInternalError("tailscale")
+		return "", pairingInternalError("tailscale")
 	}
-	endpoint := netip.AddrPortFrom(ip, uint16(port)).String()
+	return netip.AddrPortFrom(ip, uint16(port)).String(), nil
+}
+
+func (c *pairingController) bindLocked(port int, endpoint string, issueCode bool) (pairingSnapshot, error) {
+	var err error
 	c.cleanupExitedLocked()
 
 	if c.running && c.port == port && c.endpoint == endpoint {
 		snap := c.pairing.Snapshot()
-		if snap.State != chatbridge.PairStateActive {
+		if issueCode && snap.State != chatbridge.PairStateActive {
 			if _, err := c.pairing.Refresh(); err != nil {
 				return pairingSnapshot{}, pairingInternalError("code unavailable")
 			}
@@ -158,13 +256,7 @@ func (c *pairingController) Start(port int) (pairingSnapshot, error) {
 
 	next := c.pairing
 	if next == nil || c.endpoint != endpoint {
-		next, err = chatbridge.NewPairing(chatbridge.PairingConfig{
-			Endpoint:    endpoint,
-			Now:         c.now,
-			Rand:        c.rand,
-			TTL:         c.ttl,
-			MaxSessions: c.maxSessions,
-		})
+		next, err = chatbridge.NewPairing(c.config(endpoint))
 		if err != nil {
 			return pairingSnapshot{}, pairingInternalError("endpoint")
 		}
@@ -174,10 +266,12 @@ func (c *pairingController) Start(port int) (pairingSnapshot, error) {
 	if err != nil {
 		return pairingSnapshot{}, pairingInternalError("listener")
 	}
-	if _, err := next.Refresh(); err != nil {
-		_ = ln.Close()
-		next.Revoke()
-		return pairingSnapshot{}, pairingInternalError("code unavailable")
+	if issueCode {
+		if _, err := next.Refresh(); err != nil {
+			_ = ln.Close()
+			next.Revoke()
+			return pairingSnapshot{}, pairingInternalError("code unavailable")
+		}
 	}
 	srv, err := chatbridge.NewServer(chatbridge.Config{
 		Backend:          c.backend,
@@ -190,6 +284,13 @@ func (c *pairingController) Start(port int) (pairingSnapshot, error) {
 		_ = ln.Close()
 		next.Revoke()
 		return pairingSnapshot{}, pairingInternalError("server")
+	}
+	if c.pairing != nil && c.pairing != next {
+		if err := c.pairing.Retire(true); err != nil {
+			_ = ln.Close()
+			next.Revoke()
+			return pairingSnapshot{}, pairingInternalError("storage")
+		}
 	}
 	httpSrv := newPairingHTTPServer(srv, c.upstreamTimeout)
 	done := make(chan struct{})
@@ -241,20 +342,30 @@ func (c *pairingController) ClosePanel() pairingSnapshot {
 			return c.snapshotLocked()
 		}
 	}
-	c.stopLocked()
-	return c.snapshotLocked()
+	return c.stopAndReleaseLocked()
 }
 
-// Stop revokes any unused code, closes the listener, and keeps paired
-// sessions in memory for an existing phone to reconnect on the same port.
+// Stop closes the listener without revoking paired devices.
 func (c *pairingController) Stop() pairingSnapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.stopAndReleaseLocked()
+}
+
+func (c *pairingController) stopAndReleaseLocked() pairingSnapshot {
 	c.stopLocked()
-	return c.snapshotLocked()
+	snap := c.snapshotLocked()
+	if c.owner != nil {
+		c.releaseLocked()
+	}
+	return snap
 }
 
 func (c *pairingController) stopLocked() {
+	if c.resume != nil {
+		c.resume.Stop()
+		c.resume = nil
+	}
 	if c.pairing != nil {
 		c.pairing.Revoke()
 	}
@@ -315,8 +426,13 @@ func (c *pairingController) Snapshot() pairingSnapshot {
 
 func (c *pairingController) snapshotLocked() pairingSnapshot {
 	out := pairingSnapshot{State: string(chatbridge.PairStateEmpty), Running: c.running}
-	if c.pairing != nil {
-		snap := c.pairing.Snapshot()
+	p := c.pairing
+	// Read-only snapshots need not take writer ownership after Stop.
+	if p == nil && c.enabled && !c.closed && c.sessionFile != "" {
+		p, _ = chatbridge.RestorePairing(c.config(""))
+	}
+	if p != nil {
+		snap := p.Snapshot()
 		out.PairedDevices = snap.PairedDevices
 		out.Devices = snap.Devices
 		if c.running {
@@ -344,13 +460,21 @@ func (c *pairingController) Shutdown() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.stopLocked()
+	c.releaseLocked()
+	c.closed = true
+}
+
+func (c *pairingController) releaseLocked() {
 	if c.pairing != nil {
-		c.pairing.Revoke()
+		_ = c.pairing.Retire(false)
+	}
+	if c.owner != nil {
+		c.owner.Release()
+		c.owner = nil
 	}
 	c.pairing = nil
 	c.port = 0
 	c.endpoint = ""
-	c.closed = true
 }
 
 func newPairingHTTPServer(handler http.Handler, upstreamTimeout time.Duration) *http.Server {
@@ -371,6 +495,13 @@ func newPairingHTTPServer(handler http.Handler, upstreamTimeout time.Duration) *
 // and standalone daemons register them too, but reject start/refresh/stop and
 // return an empty snapshot.
 func (h *handler) registerPairingRPCs() {
+	h.rpc.Register(protocol.MethodChatPairResume, func(context.Context, json.RawMessage) (any, error) {
+		if h.pairing == nil || !h.pairing.enabled {
+			return nil, pairingUnavailableError()
+		}
+		h.pairing.Resume()
+		return struct{}{}, nil
+	})
 	h.rpc.Register(protocol.MethodChatPairStart, func(_ context.Context, raw json.RawMessage) (any, error) {
 		port := defaultPairingPort
 		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && string(trimmed) != "null" {
@@ -417,8 +548,16 @@ func (h *handler) registerPairingRPCs() {
 		c := h.pairing
 		c.mu.Lock()
 		defer c.mu.Unlock()
+		if c.closed {
+			return nil, pairingNotRunningError()
+		}
+		if err := c.loadLocked(); err != nil {
+			return nil, err
+		}
 		if c.pairing != nil {
-			c.pairing.Unpair(req.ID)
+			if _, err := c.pairing.UnpairDevice(req.ID); err != nil {
+				return nil, pairingInternalError("storage")
+			}
 		}
 		return c.snapshotLocked(), nil
 	})
@@ -440,6 +579,7 @@ func (h *handler) registerPairingRPCs() {
 }
 
 var pairingRPCMethods = map[string]struct{}{
+	protocol.MethodChatPairResume:   {},
 	protocol.MethodChatPairStart:    {},
 	protocol.MethodChatPairSnapshot: {},
 	protocol.MethodChatPairRefresh:  {},

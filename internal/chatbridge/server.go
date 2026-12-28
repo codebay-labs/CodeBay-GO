@@ -249,7 +249,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		token, _ := bearerToken(r)
-		if s.pairing == nil || !s.pairing.unpairToken(token) {
+		if s.pairing == nil {
+			s.unauthorized(w)
+			return
+		}
+		removed, err := s.pairing.unpairToken(token)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		if !removed {
 			s.unauthorized(w)
 			return
 		}

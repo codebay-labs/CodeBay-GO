@@ -728,6 +728,7 @@ func (a *App) initDaemon() {
 // useDaemon routes every session opened from now on through the daemon.
 func (a *App) useDaemon() {
 	socket := a.socket()
+	a.resumePhonePairing(socket)
 	transport := newDaemonTransport(func(ctx context.Context) (*daemonClient, error) {
 		return dialDaemon(ctx, socket)
 	})
@@ -2123,8 +2124,8 @@ func (a *App) workspaceView(dark bool) {
 		a.switchMode(workspace.Git)
 	})
 	// The window sits on one unified atmospheric backdrop: the activity rail
-	// carries its own rail ground, while the sidebar drawer and the
-	// workspace+dock card float above the backdrop with matching rounded corners.
+	// sits directly on the backdrop, while the sidebar drawer and the
+	// workspace+dock card float above it with matching rounded corners.
 	ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(a.windowGround()), style.Align(style.Stretch)).Draw(func(p *ui.Painter, r ui.Rect) { a.drawWindowBackdrop(p, r) }).
 		Children(func() {
 			a.workspaceBody()

@@ -853,3 +853,21 @@ func TestPairingPopoverUnpairDevice(tst *testing.T) {
 	click(t("确认解除", "Confirm"))
 	waitUntil(tst, tt, func() bool { return st.snap.PairedDevices == 0 && st.removingID == "" }, "unpaired device")
 }
+
+func TestPairingWindowResumeWithoutPopover(t *testing.T) {
+	a := newPairingTestApp(t)
+	server := &pairingRPCServer{reply: func(string, map[string]any) (any, error) { return struct{}{}, nil }}
+	a.daemonSocket = testSocket(t)
+	listener, err := ipc.Listen(a.daemonSocket, server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	a.resumePhonePairing(a.daemonSocket)
+	a.stopPairingForQuit()
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	if len(server.calls) != 2 || server.calls[0].method != protocol.MethodChatPairResume || server.calls[1].method != pairingMethodStop {
+		t.Fatal("expected resume followed by stop without requesting a QR code")
+	}
+}

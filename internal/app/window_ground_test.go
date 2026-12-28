@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -80,19 +81,48 @@ func TestFloatingSidebarAndBackdropArchitecture(t *testing.T) {
 			}
 			tt.Frame()
 			img := tt.Image()
+			// The same backdrop on its own, with no panels or their shadows,
+			// gives the reference colour the rail must show through to.
+			backdrop := ui.NewTester(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(state.windowGround()), s.Align(s.Stretch)).
+					Draw(func(p *ui.Painter, r ui.Rect) { state.drawWindowBackdrop(p, r) })
+			}, 1280, 820)
+			if tc.dark {
+				backdrop.SetDark(true)
+			}
+			backdrop.Frame()
+			backdropImg := backdrop.Image()
 
 			drawerMidX := int(activityRailWidth + railWidth/2)
 			topMargin := homePixel(img, drawerMidX, 2)
 			botMargin := homePixel(img, drawerMidX, 817)
 			drawerBody := homePixel(img, drawerMidX, 600)
-			railGap := homePixel(img, int(activityRailWidth+cardInset/2), 600)
+			drawerStart := int(activityRailWidth + railCardGap)
+			if got := homePixel(img, drawerStart+2, 600); !homeNear(got, drawerBody) {
+				t.Fatalf("drawer at x=%d = %v, want its body %v", drawerStart+2, got, drawerBody)
+			}
+			if got := homePixel(img, drawerStart-1, 600); homeNear(got, drawerBody) {
+				t.Fatalf("drawer begins before x=%d: pixel there = %v matches body", drawerStart, got)
+			}
 			gapX := int(activityRailWidth + railWidth + homeColumnGap/2)
 			gapPx := homePixel(img, gapX, 600)
 			mainCard := homePixel(img, int(activityRailWidth+railWidth+homeColumnGap)+20, 600)
 
-			if homeNear(railGap, drawerBody) {
-				t.Fatalf("rail gap %v matches drawer body %v; rail and drawer are flush", railGap, drawerBody)
+			// The activity rail sits directly on the backdrop: its fill matches
+			// the ground beside it at every height, with no right border line.
+			for _, y := range []int{120, 400, 700} {
+				rail := homePixel(img, 6, y)
+				behind := homePixel(backdropImg, 6, y)
+				if !homeNear(rail, behind) {
+					t.Fatalf("rail at y=%d = %v, want backdrop behind it %v", y, rail, behind)
+				}
 			}
+			edge := homePixel(img, int(activityRailWidth)-1, 400)
+			inner := homePixel(img, int(activityRailWidth)-3, 400)
+			if !homeNear(edge, inner) {
+				t.Fatalf("rail right edge %v differs from its surface %v; divider line remains", edge, inner)
+			}
+
 			if homeNear(topMargin, drawerBody) {
 				t.Fatalf("drawer top margin %v matches drawer body %v; sidebar is not floating", topMargin, drawerBody)
 			}
@@ -234,10 +264,11 @@ func TestCollapsedRailKeepsCardInset(t *testing.T) {
 	tt := ui.NewTester(state.View, 1280, 820)
 	tt.Frame()
 	img := tt.Image()
-	gap := homePixel(img, int(activityRailWidth+cardInset/2), 400)
-	card := homePixel(img, int(activityRailWidth+cardInset+6), 400)
-	if homeNear(gap, card) {
-		t.Fatalf("collapsed drawer left no gap: gap %v, card %v", gap, card)
+	start := int(activityRailWidth + railCardGap)
+	edge := homePixel(img, start-1, 400)
+	card := homePixel(img, start+4, 400)
+	if homeNear(edge, card) {
+		t.Fatalf("collapsed card began before x=%d: edge %v matches card %v", start, edge, card)
 	}
 }
 

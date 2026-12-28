@@ -7,11 +7,11 @@
 - 在左侧栏点击手机配对图标，打开与“后台服务”同款的侧栏浮动面板。
 - 面板按设置中的监听端口（默认 `8787`，范围 `1–65535`）通过本地 IPC 调用 `chat.pair.start`。daemon 自动读取本机 `tailscale status --json`，校验并取得运行节点的 Tailscale IPv4，启动 HTTP listener 并生成一次性二维码；无需输入地址、端口或令牌。
 - 面板只在内存中展示 daemon 返回的二维码载荷、剩余有效期、服务状态、过期/已配对状态和已配对设备数。刷新调用 `chat.pair.refresh`，立即废止旧码并生成新码。
-- 关闭面板（包括点击外部、按 Esc、切换浮层或退出 App）立即调用 `chat.pair.stop`，撤销尚未使用的二维码并关闭 HTTP listener。
-- daemon 退出时同样关闭 listener，并清空进程内的配对码与会话令牌。
+- 关闭面板时撤销未使用的二维码，已有配对设备时保留监听。退出桌面应用才会停止已有设备的监听。
+- 本机后台服务启动或窗口重新连接时，按已保存的地址和端口恢复监听，不生成配对码。Tailscale 暂未就绪时每 15 秒重试。
 - 仅本机 App 管理的本机 daemon 可以提供配对服务。远端 SSH daemon、stdio daemon 和独立 `codebayd` 不启动 Tailscale HTTP listener；对这些 daemon 调用控制 RPC 会返回错误或空快照。
-- 即使本机 daemon 启用了可选的本地回环 TCP（`CODEBAY_RPC_ADDR`）或 WebSocket（`CODEBAY_WS_ADDR`）监听，它们也不能调用四个配对 RPC 或读取二维码载荷；即使已通过普通 IPC 认证，服务端也会在分派前拒绝。其他 RPC 与 Unix 本地 IPC 不受影响。
-- 扫码后手机进入“消息”首页，合并展示群聊、私聊、话题与最近消息预览；同一会话内断线自动重连继续使用会话令牌；手机端以 Android Keystore AES-GCM 加密保存会话，应用重开后自动恢复并重连，取消配对、退出连接或 daemon 重启后需要重新扫码。
+- 即使本机 daemon 启用了可选的本地回环 TCP（`CODEBAY_RPC_ADDR`）或 WebSocket（`CODEBAY_WS_ADDR`）监听，它们也不能调用配对 RPC 或读取二维码载荷；即使已通过普通 IPC 认证，服务端也会在分派前拒绝。其他 RPC 与 Unix 本地 IPC 不受影响。
+- 扫码后手机进入“消息”首页，合并展示群聊、私聊、话题与最近消息预览；同一会话内断线自动重连继续使用会话令牌；手机端以 Android Keystore AES-GCM 加密保存会话，应用重开后自动恢复并重连，取消配对、退出连接或更换监听地址后需要重新扫码。
 
 ## 安全边界
 
@@ -28,7 +28,7 @@
 
 - 所有 `/v1/*` 请求都必须携带 `Authorization: Bearer <credential>`（恰好一个请求头）；错误响应不会回显凭据、二维码内容、上游错误文本或节点身份；daemon 日志不记录配对载荷、配对码或会话令牌。
 - **配对码**：32 字节 `crypto/rand` 随机数经 `base64.RawURLEncoding` 无填充编码的 43 字符，只用于 `POST /v1/pair`，有效期 120 秒，一次核销即失效。配对码不能访问任何群聊路由。
-- **会话令牌**：配对成功后签发的 32 字节随机数小写十六进制文本（64 字符），daemon 侧仅保存在进程内存中，手机侧以 Android Keystore AES-GCM 加密后保存在应用私有存储，明文只存在于进程内存；daemon 重启即全部失效；默认最多保留 8 个已配对设备，超过上限时淘汰最早签发的会话；会话令牌不能用于 `/v1/pair` 换取新码。
+- **会话令牌**：配对成功后签发的 32 字节随机数小写十六进制文本（64 字符），本机后台在应用数据目录的 `phone-pairing.json` 中只保存令牌的 SHA-256 摘要、监听端点和设备信息，手机侧以 Android Keystore AES-GCM 加密后保存在应用私有存储，明文只存在于进程内存；后台重启后可恢复授权；默认最多保留 8 个已配对设备，超过上限时淘汰最早签发的会话；会话令牌不能用于 `/v1/pair` 换取新码。
 - 主 App 不提供静态令牌配置或管理命令；内部库保留的静态令牌认证路径不通过 App 暴露，且静态令牌和会话令牌都不能兑换配对码。
 - 配对码、二维码原文和二维码图片禁止进入 URL、日志、剪贴板、普通文件、仓库或交付回报；禁止在线生成二维码。daemon 只通过本地 IPC 把当前有效二维码载荷返回给主 App 内存展示；手机端一次性配对码只保存在进程内存中，不落盘，会话令牌仅以 Android Keystore AES-GCM 密文保存在应用私有存储。
 
@@ -41,7 +41,7 @@
 ```
 
 - `endpoint` 必须是 `100.64.0.0/10` 内的 Tailscale IPv4 与端口；`type`、`v`、字段、长度和 `code` 编码均严格校验。手机端扫描后只向该地址 `POST /v1/pair`，不自动重试写入；失败时由桌面端刷新二维码后重新扫码。
-- 配对成功后，手机进入“消息”首页（群聊/私聊/话题）；同一会话内断线自动重连继续使用该会话令牌；应用重开会从加密存储恢复并自动重连，退出连接、取消配对或 daemon 重启后需要重新扫码。
+- 配对成功后，手机进入“消息”首页（群聊/私聊/话题）；同一会话内断线自动重连继续使用该会话令牌；应用重开会从加密存储恢复并自动重连，退出连接、取消配对或更换监听地址后需要重新扫码。
 
 ### 平台支持边界
 
@@ -88,12 +88,13 @@
 
 | 方法 | 参数 | 行为 |
 |---|---|---|
+| `chat.pair.resume` | `{}` | 异步恢复已有设备的监听，不生成二维码，返回空对象 |
 | `chat.pair.start` | `{"port":8787}`（可省略，默认 8787；显式端口必须是 1–65535 整数） | 启动或确认当前配对服务，返回快照。同一端口运行中幂等；同端口已过期/已配对会生成新码；切换端口会停止旧服务并用新端口重启（旧会话令牌失效）；Tailscale 校验或监听失败不留下活动状态与旧码。 |
 | `chat.pair.snapshot` | `{}` | 返回当前快照；未启动或非本机 daemon 返回空快照；不产生错误。 |
 | `chat.pair.refresh` | `{}` | 仅在服务运行中可用，废止旧码并生成新码，返回活动快照。 |
 | `chat.pair.stop` | `{}` | 撤销未使用码并关闭 HTTP listener，保持幂等；返回停止快照。 |
 
-成功结果直接是快照对象：
+除恢复请求外，成功结果直接是快照对象：
 
 ```json
 {"state":"active","running":true,"endpoint":"100.64.0.1:8787","payload":"<二维码 JSON>","expires_at":"2026-01-01T00:00:00Z","remaining_ms":119000,"paired_devices":0}
@@ -101,11 +102,11 @@
 
 - `state` 为 `empty`、`active`、`expired` 或 `paired`。
 - 仅在 `running=true` 时返回 `endpoint`；仅 `state=active` 时返回 `payload`、`expires_at`、`remaining_ms`。
-- 未启动、已停止或非本机 daemon 的快照只包含 `{"state":"empty","running":false,"endpoint":"","paired_devices":0}`，省略活动字段。
-- `paired_devices` 是 daemon 内存中当前有效会话的数量。`stop` 只关闭 listener 并撤销未使用码，不注销已配对会话；在同一端点重新启动后已有手机会话可继续重连；daemon 退出会清空会话令牌。
+- 已停止时仍可显示已配对设备。未配对且未启动或非本机 daemon 的快照只包含 `{"state":"empty","running":false,"endpoint":"","paired_devices":0}`，省略活动字段。
+- `paired_devices` 是 当前有效会话的数量。`stop` 只关闭 listener 并撤销未使用码，不注销已配对会话；在同一端点重新启动后已有手机会话可继续重连；后台重启后保留授权。
 - 非本机 daemon（远端 SSH、stdio、独立 `codebayd`）的 `start`/`refresh`/`stop` 返回 `invalid_request`，`snapshot` 返回空快照；错误信息经过脱敏，不包含配对码、载荷、令牌或节点身份。
-- 只有 Unix 本地 IPC 可以控制配对或读取二维码。可选的回环 TCP 和 WebSocket 监听复用同一 handler 时，会在分派前明确拒绝 `chat.pair.start`、`chat.pair.snapshot`、`chat.pair.refresh`、`chat.pair.stop`，统一返回 `invalid_request`，不启动/停止 listener、不返回载荷，也不改变已有配对状态；即使这些连接已通过普通认证也一样。其他 RPC 保持原行为。
-- HTTP 监听异常退出（`Serve` 返回错误）时，daemon 按该监听实例撤销未使用配对码、关闭 listener 并清除运行状态；随后快照为 `empty`、`running=false`，`refresh` 返回 `invalid_request`，旧码不能再核销。清理只作用于对应实例，迟到的旧实例清理不会撤销新启动实例的码或状态，且 `stop`/重启不会与已退出或运行中的 `Serve` 互相等待死锁。已配对的内存会话仍按原规则只在 daemon 退出时清空。
+- 只有 Unix 本地 IPC 可以控制配对或读取二维码。可选的回环 TCP 和 WebSocket 监听复用同一 handler 时，会在分派前明确拒绝 `chat.pair.resume`、`chat.pair.unpair`、`chat.pair.start`、`chat.pair.snapshot`、`chat.pair.refresh`、`chat.pair.stop`，统一返回 `invalid_request`，不启动/停止 listener、不返回载荷，也不改变已有配对状态；即使这些连接已通过普通认证也一样。其他 RPC 保持原行为。
+- HTTP 监听异常退出（`Serve` 返回错误）时，daemon 按该监听实例撤销未使用配对码、关闭 listener 并清除运行状态；随后快照为 `empty`、`running=false`，`refresh` 返回 `invalid_request`，旧码不能再核销。清理只作用于对应实例，迟到的旧实例清理不会撤销新启动实例的码或状态，且 `stop`/重启不会与已退出或运行中的 `Serve` 互相等待死锁。已配对设备记录保留。
 - 参数错误返回 `invalid_params`；Tailscale 不可用、监听失败或内部错误返回 `internal`；服务未运行或当前 daemon 不可用返回 `invalid_request`。错误详情只用于服务端日志，且日志不含敏感内容。
 
 ## HTTP 契约
@@ -134,7 +135,7 @@ Content-Type: application/json
 {"token":"<64 字符小写十六进制会话令牌>"}
 ```
 
-- 配对码有效期 120 秒；刷新二维码会废止旧码，停止配对服务会撤销未使用码。成功核销后旧码立即失效；已签发会话继续可用于群聊路由，直到 daemon 重启或退出。
+- 配对码有效期 120 秒；刷新二维码会废止旧码，停止配对服务会撤销未使用码。成功核销后旧码立即失效；已签发会话继续可用于群聊路由，直到被撤销、淘汰或成功切换监听端点。
 - 该路由不调用桌面 IPC；失败请求不消耗配对码，敏感错误不返回给手机。
 
 ### `GET /v1/groups`
@@ -279,7 +280,7 @@ Content-Type: application/json
 
 ## 验证
 
-定向测试覆盖扫码配对协议与二维码契约、配对码有效期/刷新/撤销、并发只成功一次、鉴权隔离、重启后会话与码失效、非 Tailscale 来源、离线对端、Tailscale 未运行/失联/超时、监听前本机节点核验、非法监听地址、越权跨群话题、分页与文本续传、发送消息、打开私聊、首页 inbox 聚合预览、会话级取消配对、上游离线/超时、写入不重试、头像白名单、敏感字段过滤和错误脱敏；daemon 侧另有配对生命周期、`Serve` 异常退出清理、可选 TCP/WebSocket 内存帧拒绝与 Connector 保持的 RPC 定向测试：
+定向测试覆盖扫码配对协议与二维码契约、配对码有效期/刷新/撤销、并发只成功一次、鉴权隔离、重启后已配对会话恢复且旧码失效、非 Tailscale 来源、离线对端、Tailscale 未运行/失联/超时、监听前本机节点核验、非法监听地址、越权跨群话题、分页与文本续传、发送消息、打开私聊、首页 inbox 聚合预览、会话级取消配对、上游离线/超时、写入不重试、头像白名单、敏感字段过滤和错误脱敏；daemon 侧另有配对生命周期、`Serve` 异常退出清理、可选 TCP/WebSocket 内存帧拒绝与 Connector 保持的 RPC 定向测试：
 
 ```sh
 GOTOOLCHAIN=auto go test ./internal/chatbridge/ -count=1 -run 'Test(CLITailscaleStatusParsingAndErrors|ValidateLocalTailscale|NewServerRequiresTailscaleClient|TailscalePeerVerification|AuthorizationAndPeerChecks|ListenAndRemoteValidation|GroupsThroughFakeIPC|TopicsAndCreateThroughFakeIPC|MessagesPaginationThroughFakeIPC|SendMessageThroughFakeIPC|UpstreamOfflineReturns503|UpstreamTimeoutReturns504Once|IPCBackendMapsWhitelistedCalls|IPCBackendErrorMappingAndNoRetry|IPCBackendOfflineAndTimeout|IPCBackendRejectsMissingSocket|TokenValidation|WriteAndLoadTokenFile|LoadTokenFileRejectsUnsafeFiles|GenerateTokenDistinct|NewServerRejectsWeakToken|PairingCodeAndPayloadContract|PairingRefreshExpiryAndRevoke|PairingConsumeIsAtomicAndSingleUse|PairingSessionLimitAndRestartInvalidation|LocalTailscaleIPv4Discovery|PairRouteAuthIsolationAndErrors|PairRouteConcurrentSingleSuccess|PairRouteExpiryRevokeRestartAndSessionAuth|NewServerPairingRequirements|PairRouteTailscaleChecksAndErrorSanitization|PairRouteRequiresJSONObjectAndContentType)'

@@ -94,10 +94,10 @@ func (a *App) activityRail() {
 
 func (a *App) activityRailView() {
 	p := a.palette
-	ui.Column().Style(style.Width(activityRailWidth), style.NoShrink(true), style.Height(style.Fill), style.Align(style.Center), style.Background(p.Rail)).
-		Draw(func(painter *ui.Painter, r ui.Rect) {
-			painter.Fill(ui.Rect{X: r.X + r.W - 1, Y: r.Y, W: 1, H: r.H}, p.RailBorder, 0)
-		}).
+	// The rail has no surface of its own: it sits directly on the window
+	// backdrop, so its colour matches the ground behind it and it carries no
+	// divider line of its own.
+	ui.Column().Style(style.Width(activityRailWidth), style.NoShrink(true), style.Height(style.Fill), style.Align(style.Center)).
 		Children(func() {
 			// The native traffic lights overlay this band; dragging it moves
 			// the window, as the title bar it replaces did.
@@ -204,7 +204,7 @@ func (a *App) modeButtons() {
 						fill, minw = p.Amber, 16
 					}
 					badge := ui.Row().Style(style.Position(style.Absolute), style.Right(-4), style.Top(-4))
-					badge.Style(style.Height(16), style.MinWidth(minw), style.Padding(0, 4), style.Radius(8), style.Background(fill), style.BorderWidth(1.5), style.BorderColor(p.Rail), style.Justify(style.Center), style.Align(style.Center)).Children(func() {
+					badge.Style(style.Height(16), style.MinWidth(minw), style.Padding(0, 4), style.Radius(8), style.Background(fill), style.BorderWidth(1.5), style.BorderColor(a.windowGround()), style.Justify(style.Center), style.Align(style.Center)).Children(func() {
 						ui.Text(fmt.Sprint(n)).Style(style.FontSize(10), style.FontWeight(style.Bold), style.TextColor(hex(0xFFFFFF)))
 					})
 				}
@@ -296,7 +296,7 @@ func (a *App) saveRailWidth() {
 // inset off the activity rail, filling the width assigned by the resizable split.
 func (a *App) drawer() {
 	p := a.palette
-	ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(cardInset, 0, cardInset, 0), style.PaddingStart(cardInset)).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(cardInset, 0, cardInset, 0), style.PaddingStart(railCardGap)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Radius(cardRadius), style.Background(p.Drawer), style.BorderWidth(1), style.BorderColor(p.DrawerEdge), style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 10, Spread: 0, Color: p.DrawerShadow}), style.Overflow(style.Clip)).Children(func() {
 			if a.mode() == workspace.Projects {
 				a.machineSidebar()

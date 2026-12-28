@@ -72,11 +72,15 @@ func WriteTokenFile(path string, force bool) error {
 	if err != nil {
 		return err
 	}
+	return writePrivateFile(path, []byte(token+"\n"))
+}
+
+func writePrivateFile(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create token directory: %w", err)
 	}
-	tmp, err := os.CreateTemp(dir, ".chatbridge-token-*")
+	tmp, err := os.CreateTemp(dir, ".chatbridge-*")
 	if err != nil {
 		return fmt.Errorf("create token temp file: %w", err)
 	}
@@ -89,9 +93,13 @@ func WriteTokenFile(path string, force bool) error {
 		cleanup()
 		return fmt.Errorf("set token file mode: %w", err)
 	}
-	if _, err := io.WriteString(tmp, token+"\n"); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		cleanup()
 		return fmt.Errorf("write token file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return err
 	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpName)
@@ -109,27 +117,9 @@ func LoadTokenFile(path string) (string, error) {
 	if strings.TrimSpace(path) == "" {
 		return "", errors.New("token file path is required")
 	}
-	info, err := os.Lstat(path)
+	raw, err := readPrivateFile(path, MaxTokenBytes+2)
 	if err != nil {
-		return "", fmt.Errorf("read token file: %w", err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return "", ErrTokenFile
-	}
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
-		return "", fmt.Errorf("%w: mode %o must be 0600", ErrTokenFile, info.Mode().Perm())
-	}
-	if !tokenOwnedByCurrentUser(info) {
-		return "", fmt.Errorf("%w: owner must be the current user", ErrTokenFile)
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return "", fmt.Errorf("open token file: %w", err)
-	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, MaxTokenBytes+2))
-	if err != nil {
-		return "", fmt.Errorf("read token file: %w", err)
+		return "", err
 	}
 	if len(raw) > MaxTokenBytes+1 {
 		return "", ErrWeakToken
@@ -139,4 +129,34 @@ func LoadTokenFile(path string) (string, error) {
 		return "", err
 	}
 	return token, nil
+}
+
+func readPrivateFile(path string, limit int64) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, fmt.Errorf("read token file: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, ErrTokenFile
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("%w: mode %o must be 0600", ErrTokenFile, info.Mode().Perm())
+	}
+	if !tokenOwnedByCurrentUser(info) {
+		return nil, fmt.Errorf("%w: owner must be the current user", ErrTokenFile)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open token file: %w", err)
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return nil, ErrTokenFile
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, limit))
+	if err != nil {
+		return nil, fmt.Errorf("read token file: %w", err)
+	}
+	return raw, nil
 }

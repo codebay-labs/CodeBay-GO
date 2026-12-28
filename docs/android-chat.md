@@ -53,7 +53,7 @@ adb shell am instrument -w -e class com.codebay.chat.ChatCheck com.codebay.chat.
    端口写入普通设置项 `pairing.port`，并重新启动配对服务。非法端口在本地拦截，
    不发送 RPC。
 5. 关闭面板或切换浮层时撤销未使用的二维码。如果已有配对设备，桌面端继续监听同一端口，手机可正常收发消息。没有已配对设备时关闭监听。
-6. 退出桌面应用时停止监听。重启后台服务或更换监听地址后，手机需重新扫码。
+6. 退出桌面应用时停止监听。重新打开桌面应用或重启本机后台后，已有设备自动恢复连接。旧版未保存的配对需在新版后台启动后重新扫码一次。
 7. 仅主 App 管理的本机 daemon 支持启动配对服务；远端 SSH、独立 daemon 或非本机
    模式的方法会返回 `invalid_request`，面板显示本地化错误提示而不回显 daemon 原始
    文本。面板只按错误码本地化，不展示 daemon message。
@@ -62,20 +62,21 @@ adb shell am instrument -w -e class com.codebay.chat.ChatCheck com.codebay.chat.
 
 | 方法 | 参数 | 说明 |
 | --- | --- | --- |
+| `chat.pair.resume` | `{}` | 异步恢复已有设备的监听，不生成二维码，返回空对象 |
 | `chat.pair.start` | `{"port":8787}` | 启动监听并生成一次性码；同端口运行中幂等，换端口先停旧再启新 |
 | `chat.pair.snapshot` | `{}` | 读取当前状态与剩余时间 |
 | `chat.pair.refresh` | `{}` | 废止旧码并生成新码，仅运行中有效 |
 | `chat.pair.unpair` | `{"id":"device-id"}` | 仅通过本机 IPC 撤销指定设备的会话 |
 | `chat.pair.stop` | `{}` | 默认撤销未用码并关闭监听。关面板传 `keep_paired=true`，保留已有设备的聊天连接 |
 
-成功结果均为同一快照结构：`state`（`empty`/`active`/`expired`/`paired`）、
+除恢复请求外，成功结果均为同一快照结构：`state`（`empty`/`active`/`expired`/`paired`）、
 `running`、`endpoint`、`paired_devices`、`devices`，仅 `active` 时附带 `payload`、
 `expires_at`、`remaining_ms`。`payload` 只在 UI 内存中用于生成二维码位图，随后即
 从快照清除，不写入日志、剪贴板、设置、文件或 URL。
 
 ## 查看与取消配对
 
-- 手机「我的」显示当前电脑地址、配对和连接状态。短时断网时等待自动重连即可。配对成功后手机会用 Android Keystore AES-GCM 加密保存会话端点与令牌，应用进程重新打开时自动恢复并尝试重连，无需重新扫码；电脑后台重启、凭据被撤销或取消配对后仍会失效并提示重新扫码。
+- 手机「我的」显示当前电脑地址、配对和连接状态。短时断网时等待自动重连即可。配对成功后手机会用 Android Keystore AES-GCM 加密保存会话端点与令牌，应用进程重新打开时自动恢复并尝试重连，无需重新扫码；更换监听端点、撤销凭据或取消配对后需重新扫码。
 - 电脑「手机配对」按授权记录列出手机地址、配对时间和最近访问时间。记录代表后台仍接受该会话，不能证明手机当前在线。每次扫码有独立的管理编号。同一手机重扫后可以按配对时间清理旧记录。
 - 电脑可逐条点击「取消配对」并确认。手机「我的 → 取消配对」通过 `POST /v1/unpair` 仅撤销本机当前会话。电脑不可达时，选择「仅清除此手机」会丢弃本地凭据，仍需在电脑上撤销原记录。
 

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -1038,6 +1039,7 @@ func TestPairingRPCGuardAllowsOnlyLocalIPC(t *testing.T) {
 	optional := restrictPairingRPCs(h)
 
 	pairMethods := []string{
+		protocol.MethodChatPairResume,
 		protocol.MethodChatPairStart,
 		protocol.MethodChatPairSnapshot,
 		protocol.MethodChatPairRefresh,
@@ -1205,5 +1207,79 @@ func TestPairingUnpairRPC(t *testing.T) {
 		if !result.ok || json.Unmarshal(result.result, &after) != nil || after.PairedDevices != 0 || ctrl.pairing.ValidSession(token) {
 			t.Fatal("revocation failed")
 		}
+	}
+}
+
+func TestPairingPersistentRestart(t *testing.T) {
+	ts := &fakePairingTailscale{status: testTailscaleStatus()}
+	ln := &testPairingListener{}
+	deps := pairingDeps{enabled: true, sessionFile: filepath.Join(t.TempDir(), "phones.json"), listen: ln.listen, tailscale: ts, backend: fakePairingBackend{}}
+	c := newPairingController(deps)
+	defer func() { c.Shutdown() }()
+	c.Resume()
+	if ts.callCount() != 0 || ln.requestCount() != 0 {
+		t.Fatal("started without devices")
+	}
+	snap, err := c.Start(9876)
+	if err != nil {
+		t.Fatal(err)
+	}
+	qr := decodePairingPayload(t, snap.Payload)
+	url := func() string { return "http://" + ln.current().Addr().String() }
+	resp, raw, err := postPairCode(url(), qr.Code, "application/json", "{}")
+	var pair struct{ Token string }
+	if err != nil || resp.StatusCode != 200 || json.Unmarshal(raw, &pair) != nil || pair.Token == "" {
+		t.Fatal("pair failed")
+	}
+	device := c.Snapshot().Devices[0]
+	pending, err := c.Refresh()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldCode := decodePairingPayload(t, pending.Payload).Code
+	check := func() {
+		t.Helper()
+		c.Resume()
+		deadline := time.Now().Add(3 * time.Second)
+		for !c.Snapshot().Running && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		s := c.Snapshot()
+		if !s.Running || s.Endpoint != snap.Endpoint || s.Payload != "" || len(s.Devices) != 1 || s.Devices[0].ID != device.ID || s.Devices[0].Peer != device.Peer {
+			t.Fatal("did not restore endpoint and device")
+		}
+		if r, err := getWithSession(url(), pair.Token); err != nil || r.StatusCode != 200 {
+			t.Fatal("restored authorization failed")
+		}
+		if r, _, err := postPairCode(url(), oldCode, "application/json", "{}"); err != nil || r.StatusCode != 401 {
+			t.Fatal("restored unused code")
+		}
+	}
+	c.Shutdown()
+	c = newPairingController(deps)
+	check()
+	c.Stop()
+	if s := c.Snapshot(); s.Running || s.PairedDevices != 1 {
+		t.Fatal("window quit lost pairing")
+	}
+	check()
+	c.Shutdown()
+	ts.setStatus(chatbridge.TailscaleStatus{})
+	c = newPairingController(deps)
+	c.Resume()
+	if c.Snapshot().PairedDevices != 1 {
+		t.Fatal("offline device missing")
+	}
+	c.Stop()
+	ts.setStatus(testTailscaleStatus())
+	check()
+	if s, err := c.Start(9877); err != nil || s.PairedDevices != 0 {
+		t.Fatal("endpoint switch retained devices")
+	}
+	c.Shutdown()
+	c = newPairingController(deps)
+	c.Resume()
+	if c.Snapshot().PairedDevices != 0 || c.Snapshot().Running {
+		t.Fatal("old endpoint resurrected")
 	}
 }

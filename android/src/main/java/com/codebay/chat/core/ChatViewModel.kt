@@ -969,7 +969,7 @@ class ChatViewModel(
         val message = currentPage.list.firstOrNull { it.id == messageId } ?: return
         val loaded = ToolWindows.normalize(message.tools)
         if (loaded.isEmpty()) return
-        val before = loaded.minOf { it.seq }
+        val before = ToolWindows.loadCursor(loaded)
         val total = maxOf(message.toolCount, loaded.size)
         if (before <= 0 || total <= loaded.size) return
         state = state.copy(loadingTools = state.loadingTools + loadKey)
@@ -989,6 +989,7 @@ class ChatViewModel(
                             tools = merged,
                             toolNames = merged.map { it.name },
                             toolCount = maxOf(item.toolCount, page.total, merged.size),
+                            toolHistory = true,
                         )
                     }
                 }

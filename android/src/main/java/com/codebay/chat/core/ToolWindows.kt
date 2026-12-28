@@ -22,17 +22,25 @@ object ToolWindows {
                 tools = existingTools,
                 toolNames = if (existingTools.isNotEmpty()) existingTools.map { it.name } else incoming.toolNames,
                 toolCount = total,
+                toolHistory = existing.toolHistory,
             )
         }
-        val floor = incomingTools.minOf { it.seq }
-        val bySeq = LinkedHashMap<Int, ToolDto>()
-        existingTools.filter { it.seq < floor }.forEach { bySeq[it.seq] = it }
-        incomingTools.forEach { bySeq[it.seq] = it }
-        val merged = bySeq.values.sortedBy { it.seq }
+        // Fresh windows replace the default view so streaming refreshes stay
+        // bounded to the newest page. Only history the user explicitly loaded
+        // is carried forward; disconnected history stays available for paging.
+        val merged = if (existing.toolHistory) {
+            val bySeq = LinkedHashMap<Int, ToolDto>()
+            existingTools.filter { it.seq < incomingTools.minOf { tool -> tool.seq } }.forEach { bySeq[it.seq] = it }
+            incomingTools.forEach { bySeq[it.seq] = it }
+            bySeq.values.sortedBy { it.seq }
+        } else {
+            incomingTools
+        }
         return incoming.copy(
             tools = merged,
             toolNames = merged.map { it.name },
             toolCount = maxOf(total, merged.size),
+            toolHistory = existing.toolHistory,
         )
     }
 
@@ -41,5 +49,18 @@ object ToolWindows {
         normalize(older).forEach { bySeq[it.seq] = it }
         normalize(current).forEach { bySeq[it.seq] = it }
         return bySeq.values.sortedBy { it.seq }
+    }
+
+    // loadCursor returns the lowest sequence number of the contiguous newest
+    // run, so older pages can bridge any gap left by a window jump.
+    fun loadCursor(tools: List<ToolDto>): Int {
+        val seqs = normalize(tools).map { it.seq }.sorted()
+        if (seqs.isEmpty()) return 0
+        var start = seqs.last()
+        for (i in seqs.size - 2 downTo 0) {
+            if (seqs[i] != start - 1) break
+            start = seqs[i]
+        }
+        return start
     }
 }

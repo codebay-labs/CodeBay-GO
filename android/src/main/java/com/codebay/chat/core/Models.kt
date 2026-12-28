@@ -89,6 +89,7 @@ data class MessageDto(
     val toolNames: List<String> = emptyList(),
     val tools: List<ToolDto> = emptyList(),
     val toolCount: Int = 0,
+    val toolHistory: Boolean = false,
     val images: List<MessageImageDto> = emptyList(),
     val mentions: List<String> = emptyList(),
     val triggerId: Long = 0L,

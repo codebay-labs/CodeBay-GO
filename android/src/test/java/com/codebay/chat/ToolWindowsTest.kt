@@ -71,20 +71,19 @@ class ToolWindowsTest {
         val second = parseMessage(toolJson(20, 1, 21))
         val merged21 = ToolWindows.reconcile(first, second)
         assertEquals(21, merged21.toolCount)
-        // The previous window item stays loaded so local history only grows.
-        assertEquals(21, merged21.tools.size)
-        assertEquals((0..20).toList(), merged21.tools.map { it.seq })
-        assertEquals(listOf("tool-0", "tool-20"), listOf(merged21.tools.first().name, merged21.tools.last().name))
-        assertEquals(21, merged21.toolNames.size)
+        // Default streaming keeps only the newest window unless history was loaded.
+        assertEquals(20, merged21.tools.size)
+        assertEquals((1..20).toList(), merged21.tools.map { it.seq })
+        assertEquals(listOf("tool-1", "tool-20"), listOf(merged21.tools.first().name, merged21.tools.last().name))
+        assertEquals(20, merged21.toolNames.size)
 
-        // Same-length window sliding 280..299 -> 281..300 keeps the evicted item as
-        // loaded history and gives new entries their absolute sequence numbers.
+        // Same-length window sliding 280..299 -> 281..300 stays bounded to 20.
         val w300 = parseMessage(toolJson(20, 280, 300))
         val w301 = parseMessage(toolJson(20, 281, 301, status = "running"))
         val slid = ToolWindows.reconcile(w300, w301)
         assertEquals(301, slid.toolCount)
-        assertEquals((280..300).toList(), slid.tools.map { it.seq })
-        assertEquals("tool-280", slid.tools.first().name)
+        assertEquals((281..300).toList(), slid.tools.map { it.seq })
+        assertEquals("tool-281", slid.tools.first().name)
         assertEquals("running", slid.tools.last().status)
         assertEquals(300, slid.tools.last().seq)
     }
@@ -95,6 +94,7 @@ class ToolWindowsTest {
             id = 42,
             tools = (260..299).map { ToolDto(name = "tool-$it", seq = it) },
             toolCount = 300,
+            toolHistory = true,
         )
         val incoming = parseMessage(toolJson(20, 280, 300))
         val merged = ToolWindows.reconcile(current, incoming)
@@ -114,6 +114,103 @@ class ToolWindowsTest {
         val empty = ToolWindows.reconcile(merged, MessageDto(id = 42, text = "status only", toolCount = 300))
         assertEquals(300, empty.toolCount)
         assertEquals(40, empty.tools.size)
+        assertTrue(empty.toolHistory)
+    }
+
+    private fun serverPage(before: Int, total: Int, limit: Int = 20): List<ToolDto> {
+        var end = before
+        if (end <= 0 || end > total) end = total
+        val start = maxOf(0, end - limit)
+        return (start until end).map { ToolDto(name = "tool-$it", seq = it) }
+    }
+
+    private fun loadOlder(message: MessageDto, before: Int, page: List<ToolDto>, pageTotal: Int): MessageDto {
+        val merged = ToolWindows.mergeOlder(message.tools, page)
+        return message.copy(
+            tools = merged,
+            toolNames = merged.map { it.name },
+            toolCount = maxOf(message.toolCount, pageTotal, merged.size),
+            toolHistory = true,
+        )
+    }
+
+    @Test
+    fun streamingRefreshesStayBoundedWithoutLoadedHistory() {
+        var message = parseMessage(toolJson(20, 0, 20))
+        for (total in 21..320) {
+            message = ToolWindows.reconcile(message, parseMessage(toolJson(20, total - 20, total)))
+            assertEquals(total, message.toolCount)
+            assertEquals(20, message.tools.size)
+            assertEquals((total - 20 until total).toList(), message.tools.map { it.seq })
+            assertFalse(message.toolHistory)
+        }
+        assertEquals((320 - 20 until 320).toList(), message.tools.map { it.seq })
+    }
+
+    @Test
+    fun jumpFrom21To301RecoversAllToolsByPaging() {
+        val m20 = parseMessage(toolJson(20, 0, 20))
+        val m21 = ToolWindows.reconcile(m20, parseMessage(toolJson(20, 1, 21)))
+        assertEquals(21, m21.toolCount)
+        val jumped = ToolWindows.reconcile(m21, parseMessage(toolJson(20, 281, 301)))
+        assertEquals(301, jumped.toolCount)
+        assertEquals(20, jumped.tools.size)
+        assertEquals((281..300).toList(), jumped.tools.map { it.seq })
+        assertEquals(281, ToolWindows.loadCursor(jumped.tools))
+
+        var loaded = jumped
+        var pages = 0
+        while (true) {
+            val cursor = ToolWindows.loadCursor(loaded.tools)
+            if (cursor <= 0 || loaded.tools.size >= loaded.toolCount) break
+            loaded = loadOlder(loaded, cursor, serverPage(cursor, loaded.toolCount), loaded.toolCount)
+            pages++
+            assertTrue(pages < 40)
+        }
+        assertEquals(301, loaded.toolCount)
+        assertEquals((0..300).toList(), loaded.tools.map { it.seq })
+        assertEquals(0, ToolWindows.loadCursor(loaded.tools))
+        assertTrue(loaded.toolHistory)
+    }
+
+    @Test
+    fun jumpAfterLoadedHistoryPreservesHistoryAndFillsGap() {
+        var history = parseMessage(toolJson(20, 0, 20))
+        history = loadOlder(history, 0, serverPage(0, 20), 20)
+        assertEquals((0..19).toList(), history.tools.map { it.seq })
+        assertTrue(history.toolHistory)
+
+        val jumped = ToolWindows.reconcile(history, parseMessage(toolJson(20, 281, 301)))
+        assertEquals(301, jumped.toolCount)
+        assertEquals((0..19).toList() + (281..300).toList(), jumped.tools.map { it.seq })
+        assertEquals(281, ToolWindows.loadCursor(jumped.tools))
+
+        var loaded = jumped
+        var pages = 0
+        while (true) {
+            val cursor = ToolWindows.loadCursor(loaded.tools)
+            if (cursor <= 0 || loaded.tools.size >= loaded.toolCount) break
+            loaded = loadOlder(loaded, cursor, serverPage(cursor, loaded.toolCount), loaded.toolCount)
+            pages++
+            assertTrue(pages < 40)
+        }
+        assertEquals(301, loaded.toolCount)
+        assertEquals((0..300).toList(), loaded.tools.map { it.seq })
+    }
+
+    @Test
+    fun olderPageReturningAfterWindowSlideRecovers() {
+        val current = parseMessage(toolJson(20, 283, 303))
+        assertEquals((283..302).toList(), current.tools.map { it.seq })
+        // The in-flight page (262..281) was requested before the window slid to
+        // 283..302, so seq 282 is missing between page and window.
+        val stale = loadOlder(current, 282, serverPage(282, 303), 303)
+        assertEquals(40, stale.tools.size)
+        assertEquals(283, ToolWindows.loadCursor(stale.tools))
+
+        val next = loadOlder(stale, ToolWindows.loadCursor(stale.tools), serverPage(283, 303), 303)
+        assertEquals((262..302).toList(), next.tools.map { it.seq })
+        assertEquals(262, ToolWindows.loadCursor(next.tools))
     }
 
     @Test

@@ -1,6 +1,6 @@
 # CodeBay Android 客户端
 
-Android 主构建入口为 `scripts/build-android.sh`。应用名与桌面端一致为 `CodeBay`，启动图标复用桌面端的 `resources/icon.png`（居中放入自适应图标安全区）。客户端为原生 Kotlin + Jetpack Compose 实现：CameraX 扫码、配对校验、HTTP 请求、页面、Markdown、头像与主题均由 Kotlin 原生绘制，APK 不再包含 WebView、HTML/CSS/JS 或 markdown-it。设计取自 `designs/codebay-mobile-prototype.html`，状态栏、导航栏和相机画面由设备提供。
+Android 主构建入口为 `scripts/build-android.sh`。应用名与桌面端一致为 `CodeBay`，启动图标使用桌面端 `resources/icon.png` 的品牌图形作为自适应图标前景（去除桌面图标的白色圆角底与描边，按安全区居中缩放），背景为纯白，避免启动器上出现“图标内嵌图标”的二次白边。客户端为原生 Kotlin + Jetpack Compose 实现：CameraX 扫码、配对校验、HTTP 请求、页面、Markdown、头像与主题均由 Kotlin 原生绘制，APK 不再包含 WebView、HTML/CSS/JS 或 markdown-it。设计取自 `designs/codebay-mobile-prototype.html`，状态栏、导航栏和相机画面由设备提供。
 
 ## 代码结构
 

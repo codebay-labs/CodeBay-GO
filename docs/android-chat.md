@@ -28,7 +28,7 @@ adb install -r build/android/CodeBay.apk
 
 ### CI 打包与固定发布签名
 
-`.github/workflows/android.yml` 在推送 `v*` Tag 或手动触发时打包 Android 客户端：运行 JVM 单元测试、构建 release 签名 APK、校验包名与 `versionName`、校验签名及固定证书指纹并上传工作流产物；Tag 触发时还会把 `CodeBay-<version>-android.apk` 及 `.sha256` 附加到对应的 GitHub Release。
+`.github/workflows/android.yml` 在推送 `v*` Tag 或手动触发时打包 Android 客户端：运行 JVM 单元测试、构建 release 签名 APK、校验包名与 `versionName`、校验签名及固定证书指纹并上传工作流产物。Tag 触发时会把 `CodeBay-<version>-android.apk` 及 `.sha256` 附加到对应的 GitHub Release；手动触发时若对应的 `v<version>` Release 已存在，也会自动附加，不存在则跳过并给出提示。
 
 CI 使用固定的 release 签名证书，证书与口令保存在仓库 Actions Secrets 中：
 

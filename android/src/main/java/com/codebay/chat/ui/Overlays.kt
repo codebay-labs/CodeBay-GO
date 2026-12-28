@@ -58,12 +58,12 @@ fun OverlayHost(state: ChatUiState, vm: ChatViewModel) {
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .heightIn(max = maxSheet)
-                        .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+                        .clip(RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp))
                         .background(palette.surface)
                         .pointerInput(Unit) { detectTapGestures { } },
                 ) {
-                    Box(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp), contentAlignment = Alignment.Center) {
-                        Box(Modifier.size(34.dp, 4.dp).clip(RoundedCornerShape(2.dp)).background(palette.line))
+                    Box(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 10.dp), contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(38.dp, 5.dp).clip(RoundedCornerShape(2.dp)).background(palette.line))
                     }
                     Column(
                         modifier = Modifier
@@ -330,9 +330,9 @@ private fun ConfirmDialog(state: ChatUiState, vm: ChatViewModel) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(26.dp))
                 .background(palette.surface)
-                .border(1.dp, palette.hairline, RoundedCornerShape(20.dp))
+                .border(1.dp, palette.hairline, RoundedCornerShape(26.dp))
                 .pointerInput(Unit) { detectTapGestures { } }
                 .padding(top = 22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,

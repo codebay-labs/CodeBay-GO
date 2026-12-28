@@ -204,8 +204,10 @@ class ChatViewModel(
         }"
     }
 
-    fun refresh() {
-        if (refreshing || !state.active) return
+    private fun refresh(manual: Boolean = false) {
+        if (!state.active) return
+        if (manual || !state.inboxLoaded) state = state.copy(showInboxRefresh = true)
+        if (refreshing) return
         val gen = generation
         val fingerprint = pageFingerprint()
         refreshing = true
@@ -213,8 +215,9 @@ class ChatViewModel(
             try {
                 val inbox = repository.loadChannels()
                 if (gen != generation || creating || opening) return@launch
-                if (pageFingerprint() != fingerprint) return@launch
-                if (state.variant == Variant.Normal && focusedInputs.isNotEmpty()) return@launch
+                // The first index is shared by all tabs, even if a search started in flight.
+                if (state.inboxLoaded && pageFingerprint() != fingerprint) return@launch
+                if (state.inboxLoaded && !state.showInboxRefresh && state.variant == Variant.Normal && focusedInputs.isNotEmpty()) return@launch
                 applyIndex(inbox)
                 if (gen != generation) return@launch
                 val key = ChatHelpers.currentChatKey(state)
@@ -234,17 +237,20 @@ class ChatViewModel(
                     handleUnauthorized(ChatHelpers.showingMessages(state))
                     return@launch
                 }
-                if (gen == generation && pageFingerprint() == fingerprint) {
+                if (gen == generation && (!state.inboxLoaded || pageFingerprint() == fingerprint)) {
                     backoff()
                     state = state.copy(variant = Variant.Offline)
                 }
             } catch (_: Exception) {
-                if (gen == generation && pageFingerprint() == fingerprint) {
+                if (gen == generation && (!state.inboxLoaded || pageFingerprint() == fingerprint)) {
                     backoff()
                     state = state.copy(variant = Variant.Offline)
                 }
             } finally {
-                if (gen == generation) refreshing = false
+                if (gen == generation) {
+                    refreshing = false
+                    if (state.showInboxRefresh) state = state.copy(showInboxRefresh = false)
+                }
             }
         }
     }
@@ -379,6 +385,7 @@ class ChatViewModel(
         state = state.copy(
             groups = groups,
             members = members,
+            inboxLoaded = true,
             memberList = ChatHelpers.rebuildDirectory(members),
             topics = updatedTopics,
             convs = updatedConvs,
@@ -512,7 +519,7 @@ class ChatViewModel(
                     currentPage.hasMore
                 }
                 state = state.copy(
-                    pages = state.pages + (key to currentPage.copy(list = sorted, hasMore = more)),
+                    pages = state.pages + (key to currentPage.copy(list = sorted, hasMore = more, loaded = true)),
                 )
                 applyPreviewForKey(key)
                 if (key == ChatHelpers.currentChatKey(state)) {
@@ -809,10 +816,6 @@ class ChatViewModel(
         state = state.copy(overlay = Overlay.None)
     }
 
-    fun openComposerSheet() {
-        openOverlay(if (state.screen == Screen.DmChat) Overlay.DmInfo else Overlay.GroupInfo)
-    }
-
     fun openConfirm(repair: Boolean) {
         state = state.copy(repair = repair, unpairFailed = false, overlay = Overlay.Confirm)
     }
@@ -1006,12 +1009,12 @@ class ChatViewModel(
     fun refreshAction() {
         if (guardUnauthorized()) return
         if (state.overlay != Overlay.None) state = state.copy(overlay = Overlay.None)
-        refresh()
+        refresh(manual = true)
     }
 
     fun retryConnection() {
         if (guardUnauthorized()) return
-        if (ChatHelpers.showingMessages(state)) loadMessages(false, true) else refresh()
+        if (ChatHelpers.showingMessages(state)) loadMessages(false, true) else refresh(manual = true)
     }
 
     fun goBack(): Boolean {

@@ -2,6 +2,7 @@ package com.codebay.chat
 
 import com.codebay.chat.core.ApiParsing
 import com.codebay.chat.core.AvatarLogic
+import com.codebay.chat.core.ChatHelpers
 import com.codebay.chat.core.ChatFormat
 import com.codebay.chat.core.ChatRepository
 import com.codebay.chat.core.DraftImage
@@ -26,6 +27,21 @@ import java.util.Base64
 class CoreTest {
     private val code = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { it.toByte() })
     private val invite = """{"type":"codebay.chat.pair","v":1,"endpoint":"100.64.0.1:8787","code":"$code"}"""
+
+    @Test
+    fun chatTimeGroups() {
+        val zone = java.time.ZoneOffset.UTC
+        val today = java.time.LocalDate.of(2026, 6, 1)
+        val midnight = today.atStartOfDay(zone).toInstant().toEpochMilli()
+        fun label(prev: Long, time: Long) = ChatHelpers.chatTimeLabel(prev, time, zone, today)
+        assertEquals(null, label(0, 0))
+        assertEquals("00:00", label(0, midnight))
+        assertEquals(null, label(midnight, midnight + 299999))
+        assertEquals("00:05", label(midnight, midnight + 300000))
+        assertEquals("00:00", label(midnight - 1000, midnight))
+        assertTrue(label(0, midnight - 1000)!!.endsWith("23:59"))
+        assertEquals("5/30 00:00", label(0, midnight - 2 * 86400000L))
+    }
 
     @Test
     fun parsesStrictInvite() {

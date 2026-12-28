@@ -71,9 +71,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.codebay.chat.BuildConfig
 import com.codebay.chat.R
 import com.codebay.chat.core.ChatFormat
 import com.codebay.chat.core.ChatHelpers
@@ -308,7 +310,7 @@ fun PairingScreen(vm: ChatViewModel) {
     )
     Column(Modifier.fillMaxSize().background(palette.bg).testTag("screen-pairing")) {
         Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 4.dp)) {
-            RoundIconButton("xmark", vm::openConnect, iconSize = 18.dp)
+            GlassAction("xmark", onClick = vm::openConnect)
         }
         Column(
             modifier = Modifier.weight(1f).fillMaxWidth().padding(start = 30.dp, end = 30.dp, bottom = 44.dp),
@@ -450,13 +452,7 @@ fun FailedScreen(vm: ChatViewModel) {
     val palette = LocalPalette.current
     Column(Modifier.fillMaxSize().background(palette.grouped)) {
         Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 4.dp)) {
-            RoundIconButton(
-                "chevron-left",
-                vm::openConnect,
-                background = palette.surface2,
-                size = 36.dp,
-                iconSize = 20.dp,
-            )
+            GlassAction("chevron-left", onClick = vm::openConnect)
         }
         Column(
             modifier = Modifier.weight(1f).fillMaxWidth().padding(start = 30.dp, end = 30.dp, bottom = 46.dp),
@@ -526,18 +522,18 @@ fun HomeScreen(state: ChatUiState, vm: ChatViewModel) {
     val palette = LocalPalette.current
     val unread = ChatHelpers.unreadTotal(state)
     val filtered = ChatHelpers.filteredConvs(state, state.homeQuery)
-    Column(Modifier.fillMaxSize().background(palette.bg).testTag("screen-home")) {
+    Column(Modifier.fillMaxSize().testTag("screen-home")) {
         if (state.variant == Variant.Offline) {
             ChatBanner(Variant.Offline, state.pageError, vm::retryConnection, vm::openConnect)
         }
         Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth().height(40.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AppText(Loc.t("消息", "Chats"), size = 25.sp, weight = FontWeight.Bold, letterSpacing = (-0.4f).sp)
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AppText(Loc.t("消息", "Chats"), size = 27.sp, weight = FontWeight.Bold, letterSpacing = (-0.4f).sp)
                     if (unread > 0) {
                         Box(
                             Modifier
@@ -553,9 +549,8 @@ fun HomeScreen(state: ChatUiState, vm: ChatViewModel) {
                     }
                     Row(
                         modifier = Modifier
-                            .height(22.dp)
+                            .heightIn(min = 36.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .background(palette.surface2)
                             .tap { vm.openMe() }
                             .padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -563,25 +558,17 @@ fun HomeScreen(state: ChatUiState, vm: ChatViewModel) {
                     ) {
                         Box(Modifier.size(7.dp).clip(CircleShape).background(if (state.variant == Variant.Offline) palette.warning else palette.green))
                         AppText(
-                            if (state.variant == Variant.Offline) Loc.t("离线", "Offline") else Loc.t("电脑", "PC"),
+                            if (state.variant == Variant.Offline) Loc.t("离线", "Offline") else Loc.t("电脑在线", "PC online"),
                             color = palette.text2,
-                            size = 11.sp,
-                            fontFamily = FontFamily.Monospace,
+                            size = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    RoundIconButton("refresh", vm::refreshAction, size = 36.dp, iconSize = 19.dp)
-                    Box(
-                        Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(palette.primary)
-                            .tap { vm.openOverlay(Overlay.Menu) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        UiIcon("plus", 21.dp, palette.onPrimary)
-                    }
+                    GlassAction("refresh", onClick = vm::refreshAction, busy = state.showInboxRefresh && state.inboxLoaded)
+                    GlassAction("plus") { vm.openOverlay(Overlay.Menu) }
                 }
             }
             SearchBox(
@@ -603,23 +590,26 @@ fun HomeScreen(state: ChatUiState, vm: ChatViewModel) {
                     val active = state.homeFilter == filter
                     Box(
                         modifier = Modifier
-                            .height(30.dp)
-                            .clip(RoundedCornerShape(15.dp))
-                            .background(if (active) palette.primarySoft else Color.Transparent)
+                            .height(38.dp)
+                            .clip(CircleShape)
                             .tap { vm.setFilter(filter) }
                             .padding(horizontal = 14.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         AppText(
                             Loc.t(filter.zh, filter.en),
-                            color = if (active) palette.primary else palette.text2,
-                            size = 13.sp,
+                            color = if (active) palette.text else palette.text2,
+                            size = 15.sp,
                             weight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                         )
+                        if (active) {
+                            Box(Modifier.align(Alignment.BottomCenter).size(29.dp, 3.dp).background(palette.text, CircleShape))
+                        }
                     }
                 }
             }
         }
+        InsetDivider(16.dp, 16.dp)
         val pinned = state.convs.filter { it.pinned }
         if (pinned.isNotEmpty()) {
             Row(
@@ -642,7 +632,7 @@ fun HomeScreen(state: ChatUiState, vm: ChatViewModel) {
                         modifier = Modifier.width(58.dp).tap { openConversation(conv, vm) },
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Avatar(conv.type, conv.ref, 52.dp, state)
+                        Avatar(conv.type, conv.ref, 50.dp, state)
                         AppText(
                             shortTitle(conv.title),
                             color = palette.text2,
@@ -656,7 +646,9 @@ fun HomeScreen(state: ChatUiState, vm: ChatViewModel) {
                 }
             }
         }
-        if (filtered.isEmpty()) {
+        if (!state.inboxLoaded && state.showInboxRefresh) {
+            LoadingMessages(Modifier.weight(1f))
+        } else if (filtered.isEmpty() && state.variant != Variant.Offline) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                 EmptyListCard(
                     Loc.t("没有找到匹配的会话", "No matching chats"),
@@ -671,14 +663,13 @@ fun HomeScreen(state: ChatUiState, vm: ChatViewModel) {
                 itemsIndexed(filtered, key = { _, c -> "${c.type}:${c.ref}" }) { index, conv ->
                     Column {
                         if (index > 0) {
-                            InsetDivider(start = 58.dp, end = 10.dp)
+                            InsetDivider(start = 67.dp, end = 10.dp)
                         }
                         ConversationRow(conv, state, vm)
                     }
                 }
             }
         }
-        TabBar("messages", state, vm)
     }
 }
 
@@ -736,8 +727,8 @@ private fun ConversationRow(conv: Conversation, state: ChatUiState, vm: ChatView
             }
             AppText(
                 conv.preview,
-                color = palette.text3,
-                size = 12.5.sp,
+                color = palette.text2,
+                size = 13.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 2.dp),
@@ -753,10 +744,10 @@ private fun ConversationRow(conv: Conversation, state: ChatUiState, vm: ChatView
             }
             when {
                 conv.unread > 0 -> Box(
-                    Modifier.size(17.dp).clip(CircleShape).background(palette.red),
+                    Modifier.heightIn(min = 18.dp).widthIn(min = 18.dp).background(palette.red, CircleShape).padding(horizontal = 4.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    AppText("•", color = Color.White, size = 10.5.sp, weight = FontWeight.SemiBold)
+                    AppText("${conv.unread}", color = Color.White, size = 10.5.sp, weight = FontWeight.SemiBold)
                 }
                 conv.verify.isNotEmpty() -> VerifyBadge(conv.verify)
                 conv.pinned -> AppText(Loc.t("置顶", "Pinned"), color = palette.text3, size = 10.5.sp)
@@ -772,14 +763,14 @@ fun ContactsScreen(state: ChatUiState, vm: ChatViewModel) {
     val palette = LocalPalette.current
     val groups = ChatHelpers.contactGroups(state, state.contactQuery)
     val members = ChatHelpers.contactMembers(state, state.contactQuery)
-    Column(Modifier.fillMaxSize().background(palette.bg).testTag("screen-contacts")) {
+    Column(Modifier.fillMaxSize().testTag("screen-contacts")) {
         if (state.variant == Variant.Offline) {
             ChatBanner(Variant.Offline, state.pageError, vm::retryConnection, vm::openConnect)
         }
         Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 4.dp)) {
             AppText(
                 Loc.t("通讯录", "Contacts"),
-                size = 25.sp,
+                size = 27.sp,
                 weight = FontWeight.Bold,
                 letterSpacing = (-0.4f).sp,
                 modifier = Modifier.padding(top = 4.dp),
@@ -792,6 +783,10 @@ fun ContactsScreen(state: ChatUiState, vm: ChatViewModel) {
                 focusId = "contact-search",
                 vm = vm,
             )
+        }
+        if (!state.inboxLoaded && state.showInboxRefresh) {
+            LoadingMessages(Modifier.weight(1f))
+            return@Column
         }
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -853,7 +848,6 @@ fun ContactsScreen(state: ChatUiState, vm: ChatViewModel) {
                 }
             }
         }
-        TabBar("contacts", state, vm)
     }
 }
 
@@ -903,14 +897,14 @@ private fun MemberRow(member: MemberView, state: ChatUiState, vm: ChatViewModel)
 @Composable
 fun MeScreen(state: ChatUiState, vm: ChatViewModel) {
     val palette = LocalPalette.current
-    Column(Modifier.fillMaxSize().background(palette.bg).testTag("screen-me")) {
+    Column(Modifier.fillMaxSize().testTag("screen-me")) {
         if (state.variant == Variant.Offline) {
             ChatBanner(Variant.Offline, state.pageError, vm::retryConnection, vm::openConnect)
         }
         Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 4.dp)) {
             AppText(
                 Loc.t("我的", "Me"),
-                size = 25.sp,
+                size = 27.sp,
                 weight = FontWeight.Bold,
                 letterSpacing = (-0.4f).sp,
                 modifier = Modifier.padding(top = 4.dp),
@@ -921,9 +915,9 @@ fun MeScreen(state: ChatUiState, vm: ChatViewModel) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 12.dp, end = 12.dp, top = 16.dp)
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(20.dp))
                     .background(palette.surface)
-                    .border(1.dp, palette.hairline, RoundedCornerShape(16.dp))
+                    .border(Dp.Hairline, palette.line, RoundedCornerShape(20.dp))
                     .padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(13.dp),
@@ -954,8 +948,8 @@ fun MeScreen(state: ChatUiState, vm: ChatViewModel) {
                     }
                     AppText(
                         Loc.t(
-                            "凭据加密保存，应用重开后自动重连；电脑后台重启或取消配对后需重新扫码。",
-                            "Credentials are encrypted on device and reconnect after reopening; scan again after the desktop service restarts or you unpair.",
+                            "凭据已加密保存。电脑或手机重启后会自动重连。取消配对或更换监听地址后需重新扫码。",
+                            "Credentials are encrypted on this device. Reconnects automatically after a restart. Scan again after unpairing or changing the listening address.",
                         ),
                         color = palette.text3,
                         size = 11.5.sp,
@@ -990,7 +984,7 @@ fun MeScreen(state: ChatUiState, vm: ChatViewModel) {
             }
             SectionLabel(Loc.t("关于", "About"))
             ListCard {
-                InfoRow(Loc.t("版本", "Version"), "0.2.0")
+                InfoRow(Loc.t("版本", "Version"), BuildConfig.VERSION_NAME)
             }
             AppText(
                 Loc.t("所有群聊、话题与私聊数据均实时同步自已连接的电脑端。", "Chats and topics sync from your computer."),
@@ -1001,7 +995,6 @@ fun MeScreen(state: ChatUiState, vm: ChatViewModel) {
                 modifier = Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 16.dp, bottom = 8.dp),
             )
         }
-        TabBar("me", state, vm)
     }
 }
 
@@ -1152,9 +1145,9 @@ private fun TopicCard(topic: TopicView, state: ChatUiState, palette: Palette, vm
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(palette.surface)
-            .border(1.dp, palette.hairline, RoundedCornerShape(14.dp))
+            .border(Dp.Hairline, palette.line, RoundedCornerShape(18.dp))
             .tap { vm.openTopicChat(topic.id) }
             .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1185,10 +1178,10 @@ private fun TopicCard(topic: TopicView, state: ChatUiState, palette: Palette, vm
             }
             when {
                 topic.unread > 0 -> Box(
-                    Modifier.size(17.dp).clip(CircleShape).background(palette.red),
+                    Modifier.heightIn(min = 18.dp).widthIn(min = 18.dp).background(palette.red, CircleShape).padding(horizontal = 4.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    AppText("•", color = Color.White, size = 10.5.sp, weight = FontWeight.SemiBold)
+                    AppText("${topic.unread}", color = Color.White, size = 10.5.sp, weight = FontWeight.SemiBold)
                 }
                 topic.verify.isNotEmpty() -> VerifyBadge(topic.verify)
             }
@@ -1297,7 +1290,7 @@ fun NewTopicScreen(state: ChatUiState, vm: ChatViewModel) {
             ChatBanner(Variant.Offline, state.pageError, vm::retryConnection, vm::openConnect)
         }
         Row(
-            modifier = Modifier.fillMaxWidth().height(50.dp).background(palette.bg).padding(horizontal = 10.dp),
+            modifier = Modifier.fillMaxWidth().height(56.dp).background(palette.bg).padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -1328,9 +1321,9 @@ fun NewTopicScreen(state: ChatUiState, vm: ChatViewModel) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .background(palette.surface)
-                        .border(1.dp, palette.hairline, RoundedCornerShape(12.dp))
+                        .border(Dp.Hairline, palette.line, RoundedCornerShape(16.dp))
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1351,9 +1344,9 @@ fun NewTopicScreen(state: ChatUiState, vm: ChatViewModel) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(18.dp))
                     .background(palette.surface)
-                    .border(1.dp, palette.line, RoundedCornerShape(14.dp))
+                    .border(1.dp, palette.line, RoundedCornerShape(18.dp))
                     .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 9.dp),
             ) {
                 BasicTextField(

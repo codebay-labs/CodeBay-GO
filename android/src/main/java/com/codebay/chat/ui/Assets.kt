@@ -135,6 +135,9 @@ object AppAssets {
     }
 
     private val UI_ICONS = mapOf(
+        "message-filled" to """<path stroke="none" fill="#000" fill-rule="evenodd" d="M22 11.2c0 4.9-4.5 8.8-10 8.8-1.5 0-2.9-.3-4.2-.8L2.6 21l1.5-4.6A8 8 0 0 1 2 11.2C2 6.3 6.5 2.5 12 2.5s10 3.8 10 8.7ZM6.5 13l3.3-4 2.2 2.4 2.8-3.2 3.3 4.8Z"/>""",
+        "contacts-filled" to """<path stroke="none" fill="#000" d="M1 19c0-3.6 3.6-5.6 7.4-5.6s7.4 2 7.4 5.6q0 1.6-2 1.6H3Q1 20.6 1 19ZM14.5 13.5c4.8-.6 8.5 2.1 8.5 5.4q0 1.7-2 1.7h-4c1.2-3.3-.6-5.7-2.5-7.1Z"/><circle fill="#000" stroke="none" cx="8.4" cy="7.4" r="4.2"/><circle fill="#000" stroke="none" cx="17" cy="8.1" r="3.5"/>""",
+        "user-filled" to """<circle fill="#000" stroke="none" cx="12" cy="7.4" r="4.5"/><path fill="#000" stroke="none" d="M3.4 19.5c0-3.7 3.9-6.1 8.6-6.1s8.6 2.4 8.6 6.1q0 1.6-2.4 1.6H5.8q-2.4 0-2.4-1.6Z"/>""",
         "system" to """<rect x="2.5" y="4" width="19" height="13" rx="3"/><path d="M12 17v3m-4 0h8"/>""",
         "sun" to """<circle cx="12" cy="12" r="4.3"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>""",
         "moon" to """<path d="M20.8 14.2A9.1 9.1 0 0 1 9.8 3.1a9.1 9.1 0 1 0 11 11.1Z"/>""",

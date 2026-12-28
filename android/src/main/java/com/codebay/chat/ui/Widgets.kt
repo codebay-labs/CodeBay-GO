@@ -14,11 +14,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -53,10 +57,9 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
@@ -64,6 +67,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -82,6 +86,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -107,6 +112,7 @@ import com.codebay.chat.core.MessageDto
 import com.codebay.chat.core.Overlay
 import com.codebay.chat.core.PageState
 import com.codebay.chat.core.Route
+import com.codebay.chat.core.QuoteTarget
 import com.codebay.chat.core.Screen
 import com.codebay.chat.core.ThemeMode
 import com.codebay.chat.core.TopicView
@@ -118,7 +124,10 @@ import kotlinx.coroutines.launch
 @Composable
 fun Modifier.tap(enabled: Boolean = true, onClick: () -> Unit): Modifier {
     val interaction = remember { MutableInteractionSource() }
-    return clickable(
+    val pressed = interaction.collectIsPressedAsState()
+    return this.graphicsLayer {
+        alpha = if (pressed.value) 0.62f else 1f
+    }.clickable(
         interactionSource = interaction,
         indication = null,
         enabled = enabled,
@@ -157,7 +166,7 @@ fun AppText(
 
 @Composable
 fun HLine(color: Color = LocalPalette.current.hairline, modifier: Modifier = Modifier) {
-    Box(modifier.fillMaxWidth().height(1.dp).background(color))
+    Box(modifier.fillMaxWidth().height(with(LocalDensity.current) { 1.toDp() }).background(color))
 }
 
 @Composable
@@ -200,7 +209,7 @@ fun PrimaryButton(
     Row(
         modifier = modifier
             .height(height)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(CircleShape)
             .background(bg)
             .tap(enabled = enabled, onClick = onClick)
             .padding(horizontal = 18.dp),
@@ -228,10 +237,10 @@ fun SearchBox(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(38.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .height(40.dp)
+            .clip(CircleShape)
             .background(palette.surface2)
-            .padding(horizontal = 11.dp),
+            .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
@@ -281,8 +290,8 @@ fun Avatar(
         Box(
             modifier = modifier
                 .size(size)
-                .clip(CircleShape)
-                .background(tint.copy(alpha = 0.14f))
+                .clip(RoundedCornerShape(30))
+                .background(tint.copy(alpha = 0.12f))
                 .testTag("topic-avatar-${style.icon}"),
             contentAlignment = Alignment.Center,
         ) {
@@ -364,14 +373,13 @@ fun Avatar(
         else -> AvatarLogic.paletteColor((hash % AvatarLogic.palette.size.toUInt()).toInt())
     }
     val accent = Color((0xff000000L or colorKey).toInt())
-    val background = if (solid) accent else palette.surface
+    val background = if (solid) accent else accent.copy(alpha = 0.12f)
     val contentColor = if (solid) Color.White else accent
     Box(
         modifier = modifier
             .size(size)
-            .clip(CircleShape)
-            .background(background)
-            .then(if (solid) Modifier else Modifier.border(2.dp, accent, CircleShape)),
+            .clip(RoundedCornerShape(30))
+            .background(background),
         contentAlignment = Alignment.Center,
     ) {
         if (label) {
@@ -513,7 +521,7 @@ private fun InlineText(
                         if (range.start > position) append(value.substring(position, range.start))
                         pushStyle(
                             SpanStyle(
-                                color = if (ownBubble) Color.White else palette.mention,
+                                color = palette.mention,
                                 fontWeight = FontWeight.SemiBold,
                                 textDecoration = if (ownBubble) TextDecoration.Underline else null,
                             ),
@@ -526,7 +534,7 @@ private fun InlineText(
                 } else if (fallbackMention && mentionMembers.isEmpty()) {
                     pushStyle(
                         SpanStyle(
-                            color = if (ownBubble) Color.White else palette.mention,
+                            color = palette.mention,
                             fontWeight = FontWeight.SemiBold,
                             textDecoration = if (ownBubble) TextDecoration.Underline else null,
                         ),
@@ -556,7 +564,7 @@ private fun InlineText(
                                 SpanStyle(
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = fontSize * 0.86f,
-                                    background = if (ownBubble) Color.White.copy(alpha = 0.18f) else palette.surface2,
+                                    background = if (ownBubble) palette.bubbleMeText.copy(alpha = 0.07f) else palette.surface2,
                                 ),
                             )
                             append(node.value)
@@ -663,7 +671,7 @@ private fun MarkdownBlocks(
                     }
                 }
                 is MdBlock.CodeBlock -> {
-                    val bg = if (ownBubble) Color.Black.copy(alpha = 0.16f) else palette.surface2
+                    val bg = if (ownBubble) palette.bubbleMeText.copy(alpha = 0.06f) else palette.surface2
                     Box(
                         Modifier
                             .fillMaxWidth()
@@ -781,6 +789,52 @@ private fun ThinkingStatus(tools: Boolean) {
     }
 }
 
+private fun Modifier.messageSurface(color: Color): Modifier {
+    val shape = RoundedCornerShape(18.dp)
+    return dropShadow(shape, Shadow(radius = 5.dp, color = Color.Black.copy(alpha = 0.055f), offset = DpOffset(0.dp, 2.dp)))
+        .clip(shape)
+        .background(color)
+        .padding(start = 13.dp, end = 13.dp, top = 11.dp, bottom = 7.dp)
+}
+
+@Composable
+private fun OutgoingContent(
+    quote: QuoteTarget?,
+    body: @Composable () -> Unit,
+    actions: @Composable () -> Unit,
+) {
+    if (quote == null) {
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            body()
+            Box(Modifier.align(Alignment.End)) { actions() }
+        }
+        return
+    }
+    // Measure rich text at its full available width before deciding where the actions fit.
+    Layout(content = {
+        QuoteCard(quote.author, quote.preview, ownBubble = true)
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) { body() }
+        Box { actions() }
+    }) { children, constraints ->
+        val content = children[1].measure(constraints)
+        val buttons = children[2].measure(constraints)
+        val minWidth = maxOf(content.width, buttons.width, 196.dp.roundToPx()).coerceAtMost(constraints.maxWidth)
+        val preview = children[0].measure(constraints.copy(minWidth = minWidth))
+        val inline = content.width + 10.dp.roundToPx() + buttons.width <= preview.width
+        val top = preview.height + 5.dp.roundToPx()
+        val height = if (inline) maxOf(content.height, buttons.height)
+            else content.height + 5.dp.roundToPx() + buttons.height
+        layout(preview.width, top + height) {
+            preview.placeRelative(0, 0)
+            content.placeRelative(0, top + if (inline) (height - content.height) / 2 else 0)
+            buttons.placeRelative(
+                preview.width - buttons.width,
+                top + if (inline) (height - buttons.height) / 2 else height - buttons.height,
+            )
+        }
+    }
+}
+
 @Composable
 private fun MessageItem(
     item: DisplayItem.Message,
@@ -819,7 +873,7 @@ private fun MessageItem(
         }
         val preview = source?.let { ChatFormat.quotePreview(it.text, it.images.isNotEmpty()) }
             ?: Loc.t("原消息不可用", "Original message unavailable")
-        Triple(message.triggerId, author, preview)
+        QuoteTarget(message.triggerId, author, preview)
     } else null
     if (message.kind == "user") {
         val hasText = message.text.trim().isNotEmpty()
@@ -842,57 +896,52 @@ private fun MessageItem(
                     ) {
                         Box(
                             Modifier
-                                .clip(RoundedCornerShape(14.dp, 4.dp, 14.dp, 14.dp))
-                                .background(palette.bubbleMe)
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                .messageSurface(palette.bubbleMe),
                         ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                                if (quoted != null) {
-                                    QuoteCard(quoted.second, quoted.first, quoted.third, ownBubble = true)
-                                }
-                                if (images.isNotEmpty()) MessageImages(message.id, images)
-                                if (hasText) {
-                                    MarkdownView(
-                                        message.text,
-                                        ownBubble = true,
-                                        mentionMembers = mentionMembers,
-                                    )
-                                }
-                                if (hasText || images.isNotEmpty() || quoted != null || message.status != "running") {
-                                    Box(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .height(1.dp)
-                                            .background(Color.White.copy(alpha = 0.18f)),
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.End,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                OutgoingContent(
+                                    quote = quoted,
+                                    body = {
+                                        if (images.isNotEmpty()) MessageImages(message.id, images)
                                         if (hasText) {
-                                            FooterIconAction(
-                                                "copy",
-                                                Loc.t("复制", "Copy"),
-                                                "msg-copy-${message.id}",
-                                                Color.White.copy(alpha = 0.86f),
+                                            MarkdownView(
+                                                message.text,
+                                                ownBubble = true,
+                                                mentionMembers = mentionMembers,
+                                            )
+                                        }
+                                    },
+                                    actions = {
+                                        if (hasText || images.isNotEmpty() || quoted != null || message.status != "running") {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
                                             ) {
-                                                copyText(context, message.text)
-                                                vm.notify(Loc.t("消息已复制", "Message copied"))
+                                                if (hasText) {
+                                                    FooterIconAction(
+                                                        "copy",
+                                                        Loc.t("复制", "Copy"),
+                                                        "msg-copy-${message.id}",
+                                                        palette.bubbleMeText.copy(alpha = 0.62f),
+                                                    ) {
+                                                        copyText(context, message.text)
+                                                        vm.notify(Loc.t("消息已复制", "Message copied"))
+                                                    }
+                                                }
+                                                FooterIconAction(
+                                                    "quote",
+                                                    Loc.t("引用", "Quote"),
+                                                    "msg-quote-${message.id}",
+                                                    palette.bubbleMeText.copy(alpha = 0.62f),
+                                                ) { vm.quoteMessage(message) }
                                             }
                                         }
-                                        FooterIconAction(
-                                            "quote",
-                                            Loc.t("引用", "Quote"),
-                                            "msg-quote-${message.id}",
-                                            Color.White.copy(alpha = 0.86f),
-                                        ) { vm.quoteMessage(message) }
-                                    }
-                                }
+                                    },
+                                )
                                 if (message.status == "failed") {
                                     AppText(
                                         Loc.t("发送失败", "Send failed"),
-                                        color = Color.White.copy(alpha = 0.9f),
+                                        color = palette.red,
                                         size = 11.5.sp,
                                     )
                                 }
@@ -928,64 +977,48 @@ private fun MessageItem(
                 modifier = Modifier.widthIn(max = maxColumn - 40.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (mode != "dm") {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        AppText(item.sender.name, color = palette.text3, size = 11.5.sp)
-                        if (item.sender.host.isNotEmpty()) {
-                            Box(
-                                Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(palette.surface2)
-                                    .padding(horizontal = 4.dp, vertical = 1.dp),
-                            ) {
+                if (mode != "dm" || message.durationMs > 0 || message.context != null || message.hop > 0) {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 26.dp).testTag("message-meta-${message.id}"),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (mode != "dm") {
+                            AppText(
+                                item.sender.name, size = 13.sp, weight = FontWeight.SemiBold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (item.sender.host.isNotEmpty()) {
                                 AppText(
-                                    item.sender.host,
-                                    color = palette.text3,
-                                    size = 10.sp,
-                                    fontFamily = FontFamily.Monospace,
+                                    item.sender.host, color = palette.text2, size = 10.sp,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 56.dp)
+                                        .background(palette.text.copy(alpha = 0.055f), CircleShape)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
                                 )
                             }
                         }
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    if (message.id > 0L) {
-                        AppText(
-                            "#${message.id} · ${ChatHelpers.clock(message.createdAt)}",
-                            color = palette.text3,
-                            size = 10.5.sp,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                        )
-                    }
-                    if (message.durationMs > 0L) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                            UiIcon("clock", 11.dp, palette.text3)
-                            AppText(ChatFormat.duration(message.durationMs), color = palette.text3, size = 10.5.sp, maxLines = 1)
+                        message.context?.let { ContextBadge(it) }
+                        if (message.durationMs > 0L) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                UiIcon("clock", 11.dp, palette.text3)
+                                AppText(ChatFormat.duration(message.durationMs), color = palette.text3, size = 10.5.sp, maxLines = 1)
+                            }
                         }
-                    }
-                    message.context?.let { ctx ->
-                        ContextBadge(ctx) { detail -> vm.notify(detail) }
-                    }
-                    if (message.hop > 0) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                            UiIcon("workflow", 11.dp, palette.text3)
-                            AppText("${message.hop}", color = palette.text3, size = 10.5.sp, maxLines = 1)
+                        if (message.hop > 0) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                UiIcon("workflow", 11.dp, palette.text3)
+                                AppText("${message.hop}", color = palette.text3, size = 10.5.sp, maxLines = 1)
+                            }
                         }
                     }
                 }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(4.dp, 14.dp, 14.dp, 14.dp))
-                        .background(palette.bubbleOther)
-                        .border(1.dp, palette.hairline, RoundedCornerShape(4.dp, 14.dp, 14.dp, 14.dp))
-                        .padding(horizontal = 11.dp, vertical = 9.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                        .messageSurface(palette.bubbleOther),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (tools.isNotEmpty()) {
                         ToolGroup(
@@ -1000,7 +1033,7 @@ private fun MessageItem(
                         )
                     }
                     if (quoted != null) {
-                        QuoteCard(quoted.second, quoted.first, quoted.third, ownBubble = false)
+                        QuoteCard(quoted.author, quoted.preview, ownBubble = false)
                     }
                     if (images.isNotEmpty()) MessageImages(message.id, images)
                     if (hasText) {
@@ -1025,23 +1058,28 @@ private fun MessageItem(
                         AppText(Loc.t("回复失败", "Reply failed"), color = palette.red, size = 11.5.sp)
                     }
                     if (message.status != "running" && (tools.isNotEmpty() || hasText || images.isNotEmpty() || quoted != null)) {
-                        HLine()
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             val mentions = message.mentions.map { handle ->
                                 mentionMembers.firstOrNull { it.handle == handle || it.name == handle }?.name
                                     ?: ChatHelpers.memberLabel(handle)
                             }.filter { it.isNotBlank() }
-                            if (mentions.isNotEmpty()) {
-                                AppText("→", color = palette.text3, size = 10.5.sp)
+                            Row(
+                                Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
                                 mentions.take(3).forEach { label ->
-                                    AppText("@$label", color = palette.primary, size = 10.5.sp, weight = FontWeight.Medium, maxLines = 1)
+                                    AppText(
+                                        "@$label", color = palette.mention, size = 11.sp, weight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        modifier = Modifier.background(palette.primarySoft, CircleShape)
+                                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                                    )
                                 }
                             }
-                            Spacer(Modifier.weight(1f))
                             if (hasText) {
                                 FooterIconAction(
                                     "copy",
@@ -1106,12 +1144,14 @@ fun MessageArea(
     val palette = LocalPalette.current
     val page = state.pages[chatKey]
     val messages = page?.list ?: emptyList()
-    val items = remember(messages, state.members, state.topics, route.groupId, chatKey, state.pages[chatKey]?.busy) {
+    val items = remember(messages, state.members, state.topics, route.groupId, chatKey) {
         buildDisplayItems(state, route, chatKey, messages)
     }
     val messagesById = remember(messages) { messages.associateBy { it.id } }
     if (messages.isEmpty()) {
-        if (state.variant == Variant.Offline) {
+        if (page?.loaded != true && (page?.busy == true || state.variant == Variant.Normal)) {
+            LoadingMessages(modifier)
+        } else if (state.variant != Variant.Normal) {
             Box(modifier.fillMaxSize().background(palette.chatBg))
         } else {
             ChatEmpty(mode, modifier)
@@ -1129,7 +1169,7 @@ fun MessageArea(
         LazyColumn(
             state = listState,
             reverseLayout = true,
-            modifier = modifier.fillMaxSize().background(palette.chatBg),
+            modifier = modifier.fillMaxSize().testTag("message-list").background(palette.chatBg),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(13.dp),
         ) {
@@ -1174,10 +1214,10 @@ private fun buildDisplayItems(
     val out = mutableListOf<DisplayItem>()
     var last = 0L
     for (message in messages) {
-        if (message.createdAt - last > 300_000L) {
-            out.add(DisplayItem.Time("t-${message.id}", ChatHelpers.stamp(message.createdAt)))
+        ChatHelpers.chatTimeLabel(last, message.createdAt)?.let { label ->
+            out.add(DisplayItem.Time("t-${message.id}", label))
         }
-        last = message.createdAt
+        if (message.createdAt > 0L) last = message.createdAt
         if (message.kind == "system") {
             out.add(DisplayItem.Time("s-${message.id}", message.text))
             continue
@@ -1199,6 +1239,19 @@ private fun buildDisplayItems(
         out.add(DisplayItem.Message(message, senderKey, sender, thread))
     }
     return out
+}
+
+@Composable
+internal fun LoadingMessages(modifier: Modifier) {
+    val palette = LocalPalette.current
+    Column(
+        modifier.fillMaxSize().testTag("loading-messages"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+    ) {
+        androidx.compose.material3.CircularProgressIndicator(Modifier.size(22.dp), color = palette.primary, strokeWidth = 2.dp)
+        AppText(Loc.t("正在加载消息…", "Loading messages…"), color = palette.text2, size = 13.sp)
+    }
 }
 
 @Composable
@@ -1272,10 +1325,8 @@ fun Composer(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
             .background(palette.composerBg)
-            .drawBehind {
-                drawLine(palette.hairline, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx())
-            }
             .padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 10.dp),
     ) {
         if (state.variant == Variant.Unauthorized) {
@@ -1319,7 +1370,7 @@ fun Composer(
                 Box(Modifier.width(3.dp).height(26.dp).clip(RoundedCornerShape(2.dp)).background(palette.primary))
                 Column(Modifier.weight(1f)) {
                     AppText(
-                        Loc.t("引用 ${quote.author} · #${quote.id}", "Quoting ${quote.author} · #${quote.id}"),
+                        quoteTitle(quote.author),
                         color = palette.primary,
                         size = 11.sp,
                         weight = FontWeight.SemiBold,
@@ -1455,17 +1506,7 @@ fun Composer(
         ) {
             Box(
                 Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(palette.surface2)
-                    .tap { vm.openComposerSheet() },
-                contentAlignment = Alignment.Center,
-            ) {
-                UiIcon("plus", 20.dp, palette.text2)
-            }
-            Box(
-                Modifier
-                    .size(34.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
                     .background(palette.surface2)
                     .testTag("pick-image")
@@ -1477,7 +1518,7 @@ fun Composer(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 36.dp)
+                    .heightIn(min = 38.dp)
                     .clip(RoundedCornerShape(19.dp))
                     .background(palette.surface2)
                     .padding(start = 13.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
@@ -1505,7 +1546,7 @@ fun Composer(
                     ),
                     keyboardActions = KeyboardActions(onSend = { vm.sendMessage() }),
                     decorationBox = { inner ->
-                        Box(contentAlignment = Alignment.CenterStart) {
+                        Box(Modifier.heightIn(min = 32.dp), contentAlignment = Alignment.CenterStart) {
                             if (draft.isEmpty()) {
                                 AppText(
                                     Loc.t("发消息…", "Message…"),
@@ -1556,71 +1597,6 @@ private class MentionVisualTransformation(
 // ---------- Navigation & common chrome ----------
 
 @Composable
-fun TabBar(active: String, state: ChatUiState, vm: ChatViewModel) {
-    val palette = LocalPalette.current
-    val total = ChatHelpers.unreadTotal(state)
-    val tabs = listOf(
-        Triple("messages", "message", Loc.t("消息", "Chats")),
-        Triple("contacts", "contacts", Loc.t("通讯录", "Contacts")),
-        Triple("me", "user", Loc.t("我的", "Me")),
-    )
-    Column(Modifier.fillMaxWidth().background(palette.bg)) {
-        HLine()
-        Row(
-            modifier = Modifier.fillMaxWidth().height(64.dp).padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
-        ) {
-            tabs.forEach { (key, icon, label) ->
-                val selected = active == key
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("tab-$key")
-                        .tap {
-                            when (key) {
-                                "messages" -> vm.openHome()
-                                "contacts" -> vm.openContacts()
-                                else -> vm.openMe()
-                            }
-                        },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Box(contentAlignment = Alignment.TopEnd) {
-                        UiIcon(
-                            icon,
-                            24.dp,
-                            if (selected) palette.primary else palette.text3,
-                            strokeWidth = if (selected) 2.1f else 1.8f,
-                        )
-                        if (key == "messages" && total > 0) {
-                            Box(
-                                Modifier
-                                    .padding(top = 0.dp, end = 14.dp)
-                                    .height(16.dp)
-                                    .widthIn(min = 16.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(palette.red)
-                                    .padding(horizontal = 4.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                AppText("$total", color = Color.White, size = 10.sp, weight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-                    AppText(
-                        label,
-                        color = if (selected) palette.primary else palette.text3,
-                        size = 10.5.sp,
-                        weight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun NavBar(
     title: String,
     subtitle: String,
@@ -1634,13 +1610,13 @@ fun NavBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(50.dp)
+            .height(56.dp)
             .background(palette.bg)
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        RoundIconButton(backIcon, onBack, size = 36.dp, iconSize = 21.dp)
+        GlassAction(backIcon, onClick = onBack)
         Column(
             modifier = Modifier.weight(1f),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1664,7 +1640,7 @@ fun NavBar(
                 )
             }
         }
-        RoundIconButton("ellipsis", onMenu, size = 36.dp, iconSize = 19.dp)
+        GlassAction("ellipsis", onClick = onMenu)
     }
 }
 
@@ -1711,7 +1687,7 @@ fun SegTabs(tab: String, topicCount: Int, onSelect: (String) -> Unit) {
                             .width(22.dp)
                             .height(2.5.dp)
                             .clip(RoundedCornerShape(2.dp))
-                            .background(if (active) palette.primary else Color.Transparent),
+                            .background(if (active) palette.text else Color.Transparent),
                     )
                 }
             }
@@ -1795,9 +1771,9 @@ fun ListCard(content: @Composable () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(palette.surface)
-            .border(1.dp, palette.hairline, RoundedCornerShape(14.dp)),
+            .border(Dp.Hairline, palette.line, RoundedCornerShape(20.dp)),
     ) {
         content()
     }
@@ -1880,9 +1856,9 @@ fun EmptyListCard(title: String, subtitle: String) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 18.dp, vertical = 22.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(palette.surface)
-            .border(1.dp, palette.hairline, RoundedCornerShape(14.dp))
+            .border(Dp.Hairline, palette.line, RoundedCornerShape(20.dp))
             .padding(horizontal = 16.dp, vertical = 30.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

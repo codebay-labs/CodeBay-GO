@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawing
@@ -90,9 +91,17 @@ fun ChatApp(vm: ChatViewModel, activity: ComponentActivity) {
                 Screen.Pairing -> PairingScreen(vm)
                 Screen.Denied -> DeniedScreen(vm)
                 Screen.Failed -> FailedScreen(vm)
-                Screen.Home -> HomeScreen(state, vm)
-                Screen.Contacts -> ContactsScreen(state, vm)
-                Screen.Me -> MeScreen(state, vm)
+                Screen.Home, Screen.Contacts, Screen.Me -> Column(Modifier.fillMaxSize()) {
+                    Box(Modifier.weight(1f)) {
+                        InkHeader()
+                        when (state.screen) {
+                            Screen.Home -> HomeScreen(state, vm)
+                            Screen.Contacts -> ContactsScreen(state, vm)
+                            else -> MeScreen(state, vm)
+                        }
+                    }
+                    TabBar(state, vm)
+                }
                 Screen.Group -> GroupScreen(state, vm)
                 Screen.TopicChat -> TopicChatScreen(state, vm)
                 Screen.DmChat -> DmChatScreen(state, vm)

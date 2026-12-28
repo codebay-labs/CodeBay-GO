@@ -1,17 +1,28 @@
 package com.codebay.chat
 
 import android.content.Context
+import android.graphics.Bitmap
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.codebay.chat.core.ChatViewModel
 import com.codebay.chat.core.DraftImage
 import com.codebay.chat.core.Loc
@@ -29,31 +40,50 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
 import java.net.URLStreamHandler
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 private object FakeServer {
     const val CODE = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     const val TOKEN = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     const val QR = """{"type":"codebay.chat.pair","v":1,"endpoint":"100.64.0.1:8787","code":"$CODE"}"""
+    const val LONG_NAME = "跨端协作开发负责人 Alexander Chen"
+    const val LONG_HOST = "dev-workstation-01.local"
 
+    @Volatile var longHeader = false
+    @Volatile var holdInbox: CountDownLatch? = null
+    @Volatile var holdMessages: CountDownLatch? = null
+    @Volatile var emptyChat = false
     @Volatile var status = 200
     @Volatile var sent = ""
     @Volatile var sentImages = 0
     @Volatile var sentReplyTo = 0L
 
     private val modelJson = com.codebay.chat.core.Json.stringify("[\"deepseek-official\",\"deepseek-v4.1-flash\"]")
-    private val group = """{"id":"g","name":"Team","avatar":"group:9","members":[{"id":"m","profile_id":"agent1","name":"Dev","avatar":"portrait:12","handle":"dev"},{"id":"m2","profile_id":"agent2","name":"Mac1","avatar":"portrait:14","handle":"local-02","model":$modelJson}]}"""
+    private val group: String
+        get() = if (longHeader) {
+            """{"id":"g","name":"Team","avatar":"group:9","members":[{"id":"m","profile_id":"agent1","name":"$LONG_NAME","avatar":"portrait:12","handle":"dev","remote":"$LONG_HOST"},{"id":"m2","profile_id":"agent2","name":"Mac1","avatar":"portrait:14","handle":"local-02","model":$modelJson}]}"""
+        } else {
+            """{"id":"g","name":"Team","avatar":"group:9","members":[{"id":"m","profile_id":"agent1","name":"Dev","avatar":"portrait:12","handle":"dev"},{"id":"m2","profile_id":"agent2","name":"Mac1","avatar":"portrait:14","handle":"local-02","model":$modelJson}]}"""
+        }
     private val second = """{"id":"g2","name":"Review","members":[{"id":"r1","profile_id":"agent1","name":"Dev","handle":"review"}]}"""
     private val dm = """{"id":"d","kind":"dm","members":[{"id":"p","profile_id":"agent1","name":"Dev","avatar":"portrait:12","handle":"dev"}]}"""
     private val toolsJson = """[{"name":"bash","kind":"execute","status":"completed","command":"cd /tmp && ls -la","output":"file-a\nfile-b","started_ms":1000,"ended_ms":2500,"phase_idx":1,"phase":"检查文件"}]"""
 
     fun reset() {
+        longHeader = false
+        holdInbox = null
+        holdMessages = null
+        emptyChat = false
         status = 200
         sent = ""
         sentImages = 0
@@ -73,6 +103,11 @@ private object FakeServer {
             check(url.host == "100.64.0.1" && url.port == 8787)
             check(getRequestProperty("Authorization") == "Bearer " + if (op == "pair") CODE else TOKEN)
             val payload = body.toString("UTF-8")
+            if (op == "inbox") holdInbox?.await(6, TimeUnit.SECONDS)
+            if (op == "messages" && requestMethod == "GET") {
+                holdMessages?.await(6, TimeUnit.SECONDS)
+                if (emptyChat) return """{"messages":[]}""".byteInputStream()
+            }
             val result = when (op) {
                 "pair" -> {
                     check(payload == "{}" && requestMethod == "POST")
@@ -95,6 +130,8 @@ private object FakeServer {
                     """{"has_more":true,"messages":[{"id":2,"kind":"user","text":"batch","trigger_id":3,"created_at":1700000000000}]}"""
                 } else if (url.query.contains("before=2")) {
                     """{"messages":[{"id":1,"kind":"member","sender":"Mac1","sender_id":"m2","text":"older","work_action":"member_assign","dispatch_mode":"assign_review","mentions":["dev"],"created_at":1699999990000}]}"""
+                } else if (longHeader) {
+                    """{"split":true,"has_more":true,"next_part":"next","messages":[{"id":3,"kind":"member","sender":"Other","sender_id":"m","text":"<img src=x>","tools":$toolsJson,"duration_ms":1500,"hop":2,"mentions":["dev"],"context":{"used":100000,"size":128000,"proxy_input":100000,"proxy_output":8900,"compact":"compacted","after_used":85000,"after_size":128000},"created_at":1700000000000}]}"""
                 } else {
                     """{"split":true,"has_more":true,"next_part":"next","messages":[{"id":3,"kind":"member","sender":"Other","sender_id":"m","text":"<img src=x>","tools":$toolsJson,"duration_ms":1500,"mentions":["dev"],"context":{"used":1200,"size":4000},"created_at":1700000000000}]}"""
                 }
@@ -182,6 +219,147 @@ class ChatCheck {
     }
 
     @Test
+    fun dragTabBar() {
+        rule.runOnIdle {
+            vm.openScan()
+            vm.submitQr(FakeServer.QR)
+        }
+        waitTag("screen-home")
+        rule.onNodeWithTag("tab-messages").assertIsSelected()
+        rule.onNodeWithTag("tab-bar").performTouchInput {
+            swipe(Offset(width / 6f, center.y), center, 350)
+        }
+        waitTag("screen-contacts")
+        rule.onNodeWithTag("tab-contacts").assertIsSelected()
+        val lens = rule.onNodeWithTag("tab-lens")
+        fun lensCenter() = lens.fetchSemanticsNode().boundsInRoot.center.x
+        val start = lensCenter()
+        rule.mainClock.autoAdvance = false
+        val midway = try {
+            rule.onNodeWithTag("tab-me").performClick()
+            rule.mainClock.advanceTimeBy(96)
+            lensCenter()
+        } finally {
+            rule.mainClock.autoAdvance = true
+        }
+        waitTag("screen-me")
+        rule.waitForIdle()
+        val end = lensCenter()
+        check(midway > start && midway < end) { "Lens positions: $start, $midway, $end" }
+        rule.onNodeWithTag("tab-me").assertIsSelected()
+        rule.onNodeWithTag("tab-bar").performTouchInput {
+            swipe(Offset(width * 5f / 6f, center.y), Offset(width / 6f, center.y), 350)
+        }
+        waitTag("screen-home")
+        rule.onNodeWithTag("tab-messages").assertIsSelected()
+    }
+
+    @Test
+    fun initialLoadingAndEmptyChat() {
+        val inbox = CountDownLatch(1)
+        val chat = CountDownLatch(1)
+        val refresh = CountDownLatch(1)
+        FakeServer.holdInbox = inbox
+        FakeServer.holdMessages = chat
+        FakeServer.emptyChat = true
+        try {
+            rule.runOnIdle {
+                vm.openScan()
+                vm.submitQr(FakeServer.QR)
+            }
+            waitTag("loading-messages")
+            rule.onAllNodesWithText(Loc.t("没有找到匹配的会话", "No matching chats")).assertCountEquals(0)
+            inbox.countDown()
+            waitText("hello")
+            FakeServer.holdInbox = refresh
+            rule.runOnIdle { vm.refreshAction() }
+            waitTag("inbox-refresh")
+            waitText("hello")
+            refresh.countDown()
+            rule.waitUntil(5000) { !vm.state.showInboxRefresh }
+            rule.onNodeWithTag("conv-group-g").performClick()
+            waitTag("loading-messages")
+            val empty = Loc.t("还没有消息", "No messages yet")
+            rule.onAllNodesWithText(empty).assertCountEquals(0)
+            chat.countDown()
+            waitText(empty)
+            rule.onAllNodesWithTag("loading-messages").assertCountEquals(0)
+        } finally {
+            inbox.countDown()
+            chat.countDown()
+            refresh.countDown()
+            FakeServer.reset()
+        }
+    }
+
+    private fun capture(name: String) {
+        if (InstrumentationRegistry.getArguments().getString("screenshots") != "1") return
+        rule.waitForIdle()
+        val bitmap = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
+        val dir = File(InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null), "shots").apply { mkdirs() }
+        FileOutputStream(File(dir, "$name.png")).use { out ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        }
+        bitmap.recycle()
+    }
+
+    @Test
+    fun longSenderAndWrappedContext() {
+        FakeServer.longHeader = true
+        rule.runOnIdle {
+            vm.setThemeMode(ThemeMode.Dark)
+            vm.openScan()
+            vm.submitQr(FakeServer.QR)
+        }
+        waitTag("screen-home")
+        waitText("hello")
+        rule.onNodeWithTag("conv-group-g").performClick()
+        waitTag("screen-group")
+        waitTag("context-badge")
+        waitText("<img src=x>body")
+        rule.waitForIdle()
+
+        capture("long-name-dark")
+        val d = rule.activity.resources.displayMetrics.density
+        val root = rule.onRoot().fetchSemanticsNode().boundsInRoot
+        val meta = rule.onNodeWithTag("message-meta-3").fetchSemanticsNode().boundsInRoot
+        val inMeta = hasAnyAncestor(hasTestTag("message-meta-3"))
+        val name = rule.onNode(hasText(FakeServer.LONG_NAME, substring = true) and inMeta).fetchSemanticsNode().boundsInRoot
+        val host = rule.onNode(hasText(FakeServer.LONG_HOST, substring = true) and inMeta).fetchSemanticsNode().boundsInRoot
+        val badge = rule.onNodeWithTag("context-badge").fetchSemanticsNode().boundsInRoot
+        check(meta.height <= 42f * d) { "meta row wrapped: ${meta.height / d}dp name=$name host=$host badge=$badge" }
+        check(meta.right <= root.right + 1f) { "meta row clipped: $meta root=$root" }
+        check(name.width > 0f && name.right <= host.left + 1f) { "name=$name host=$host" }
+        check(host.width <= 46f * d + 2f) { "host chip did not ellipsize: ${host.width / d}dp" }
+        check(badge.left >= host.right - 1f) { "badge overlapped host: badge=$badge host=$host" }
+        check(badge.right <= root.right + 1f) { "badge clipped: $badge root=$root" }
+
+        rule.onNodeWithTag("context-badge").performClick()
+        waitTag("context-details")
+        waitText(Loc.t("已自动压缩", "Auto-compacted"))
+        waitText(Loc.t("代理实际输入", "Proxy input"))
+        rule.waitForIdle()
+        val menu = rule.onNodeWithTag("context-details").fetchSemanticsNode().boundsInRoot
+        check(menu.width <= 268f * d + 2f) { "menu too wide: ${menu.width / d}dp" }
+        check(menu.height > 68f * d) { "menu not multi-line: ${menu.height / d}dp" }
+        capture("long-tooltip-dark")
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        rule.waitForIdle()
+        rule.onAllNodesWithTag("context-details").assertCountEquals(0)
+
+        rule.runOnIdle { vm.setThemeMode(ThemeMode.Light) }
+        rule.waitForIdle()
+        capture("long-name-light")
+        rule.onNodeWithTag("context-badge").performClick()
+        waitTag("context-details")
+        rule.waitForIdle()
+        capture("long-tooltip-light")
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        rule.waitForIdle()
+        rule.onAllNodesWithTag("context-details").assertCountEquals(0)
+    }
+
+    @Test
     fun exercise() {
         val qr = FakeServer.QR
         for (invalid in listOf(
@@ -231,7 +409,15 @@ class ChatCheck {
         waitTag("screen-group")
         waitText("batch")
         waitText("<img src=x>body")
+        waitTag("context-badge")
+        rule.onAllNodesWithText("#3", substring = true).assertCountEquals(0)
+        rule.onNodeWithTag("context-badge").performClick()
+        waitTag("context-details")
         waitText(Loc.t("上下文 ", "Context ") + "30%")
+        check(vm.state.toast == null)
+        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        rule.waitForIdle()
+        rule.onAllNodesWithTag("context-details").assertCountEquals(0)
         waitTag("mention-dev")
         waitTag("mention-local-02")
         waitText("@Mac1")
@@ -242,13 +428,16 @@ class ChatCheck {
         rule.onNodeWithTag("tool-item-toggle-3-0").performClick()
         waitTag("tool-output")
         waitText("file-b")
+        rule.onNodeWithTag("message-list").performScrollToKey("older")
         rule.onNodeWithTag("load-older").performClick()
         waitText("older")
         waitText(Loc.t("派单 · 回复后自动验收", "Assignment · Review on reply"))
+        rule.onNodeWithTag("message-list").performScrollToKey("m-2")
         waitTag("self-avatar")
-        waitText(Loc.t("引用 Dev · #3", "Quoting Dev · #3"))
+        waitText(Loc.t("引用 Dev", "Quoting Dev"))
         rule.onNodeWithTag("mention-dev").performClick()
         rule.waitForIdle()
+        rule.onNodeWithTag("message-list").performScrollToKey("m-3")
         rule.onNodeWithTag("msg-quote-3").performClick()
         waitTag("quote-bar")
         rule.runOnIdle {

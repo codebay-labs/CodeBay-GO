@@ -4,16 +4,33 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.21"
 }
 
+val mygoVersion = Regex("\"version\"\\s*:\\s*\"([^\"]+)\"")
+    .find(rootProject.file("../mygo.json").readText())
+    ?.groupValues
+    ?.get(1)
+    ?: error("mygo.json is missing a version")
+
+fun versionCodeOf(version: String): Int {
+    val parts = version.substringBefore("-").substringBefore("+").split(".")
+    val major = parts.getOrNull(0)?.toIntOrNull() ?: error("invalid version: $version")
+    val minor = parts.getOrNull(1)?.toIntOrNull() ?: 0
+    val patch = parts.getOrNull(2)?.toIntOrNull() ?: 0
+    return major * 10000 + minor * 100 + patch
+}
+
 android {
     namespace = "com.codebay.chat"
     compileSdk = 36
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     defaultConfig {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.2.0"
+        versionCode = versionCodeOf(mygoVersion)
+        versionName = mygoVersion
     }
 }
 
@@ -52,6 +69,11 @@ android.sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("ge
 tasks.named("preBuild") { dependsOn(desktopAvatars) }
 
 val desktopBrand by tasks.registering(Sync::class) {
+    from("../internal/app/assets/home") {
+        include("ink-light.jpg", "ink-dark.jpg")
+        rename { it.replace("-", "_") }
+        into("drawable-nodpi")
+    }
     from("../resources/icon.png") {
         rename { "brand.png" }
         into("drawable-nodpi")

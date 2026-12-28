@@ -80,6 +80,7 @@ data class Conversation(
 data class Route(val groupId: String, val topicId: String)
 
 data class PageState(
+    val loaded: Boolean = false,
     val list: List<MessageDto> = emptyList(),
     val hasMore: Boolean = false,
     val busy: Boolean = false,
@@ -101,6 +102,8 @@ data class QuoteTarget(
 )
 
 data class ChatUiState(
+    val inboxLoaded: Boolean = false,
+    val showInboxRefresh: Boolean = false,
     val screen: Screen = Screen.Connect,
     val overlay: Overlay = Overlay.None,
     val themeMode: ThemeMode = ThemeMode.System,
@@ -171,10 +174,20 @@ object ChatHelpers {
         }
     }
 
-    fun clock(ms: Long): String {
-        if (ms <= 0L) return ""
-        val time = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault())
-        return "%02d:%02d".format(time.hour, time.minute)
+    fun chatTimeLabel(previous: Long, current: Long, zone: ZoneId = ZoneId.systemDefault(), today: LocalDate = LocalDate.now(zone)): String? {
+        if (current <= 0L) return null
+        val time = Instant.ofEpochMilli(current).atZone(zone)
+        val date = time.toLocalDate()
+        if (previous > 0 && current - previous in 0L until 300_000L &&
+            Instant.ofEpochMilli(previous).atZone(zone).toLocalDate() == date
+        ) return null
+        val clock = "%02d:%02d".format(time.hour, time.minute)
+        return when {
+            date == today -> clock
+            date == today.minusDays(1) -> Loc.t("昨天 $clock", "Yesterday $clock")
+            date.year == today.year -> "${date.monthValue}/${date.dayOfMonth} $clock"
+            else -> "${date.year}/${date.monthValue}/${date.dayOfMonth} $clock"
+        }
     }
 
     fun findGroup(state: ChatUiState, id: String): GroupDto? =

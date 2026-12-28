@@ -3,7 +3,12 @@ package com.codebay.chat.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,6 +16,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,6 +30,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -33,6 +40,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -60,12 +69,56 @@ fun copyText(context: Context, text: String) {
     manager.setPrimaryClip(ClipData.newPlainText("CodeBay", text))
 }
 
-private fun toolColor(status: String, palette: Palette): Color = when (status.lowercase()) {
-    "completed", "done", "success" -> palette.green
-    "failed", "error" -> palette.red
-    "pending", "running", "in_progress" -> palette.warning
-    else -> palette.text3
+// Ordered by display priority for mixed tool groups.
+private enum class ToolState(val icon: String, val label: String) {
+    Failed("xmark", Loc.t("失败", "Failed")),
+    Running("refresh", Loc.t("执行中", "Running")),
+    Pending("clock", Loc.t("等待中", "Pending")),
+    Canceled("pause", Loc.t("已取消", "Canceled")),
+    Unknown("ellipsis", Loc.t("状态未知", "Unknown")),
+    Done("check", Loc.t("已完成", "Completed"));
+
+    fun tint(p: Palette) = when (this) {
+        Failed -> p.red
+        Running -> p.primary
+        Pending -> p.warning
+        Done -> p.green
+        else -> p.text3
+    }
 }
+
+private fun ToolDto.toolState() = when (status.lowercase()) {
+    "completed", "done", "success" -> ToolState.Done
+    "failed", "error" -> ToolState.Failed
+    "running", "in_progress" -> ToolState.Running
+    "pending" -> ToolState.Pending
+    "canceled", "cancelled", "interrupted" -> ToolState.Canceled
+    else -> ToolState.Unknown
+}
+
+private fun toolIcon(kind: String) = when (kind.lowercase()) {
+    "execute" -> "terminal"
+    "read" -> "note"
+    "edit" -> "pencil"
+    "move" -> "folder"
+    "delete" -> "trash"
+    "search" -> "search"
+    "fetch" -> "link"
+    "think" -> "sparkles"
+    else -> "wrench"
+}
+
+@Composable
+private fun ToolChevron(expanded: Boolean) {
+    val angle by animateFloatAsState(if (expanded) 90f else 0f, tween(160), label = "Tool disclosure")
+    UiIcon("chevron-right", 16.dp, LocalPalette.current.text3, Modifier.rotate(angle), strokeWidth = 2f)
+}
+
+@Composable
+private fun Modifier.disclosure(expanded: Boolean, onToggle: () -> Unit): Modifier =
+    semantics {
+        stateDescription = if (expanded) Loc.t("已展开", "Expanded") else Loc.t("已折叠", "Collapsed")
+    }.tap(onClick = onToggle)
 
 private fun toolKindLabel(kind: String): String = when (kind.lowercase()) {
     "read" -> Loc.t("读取", "read")
@@ -102,7 +155,6 @@ private fun buildToolPhases(tools: List<ToolDto>): Pair<List<ToolPhase>, Boolean
     var lastRaw = 0
     val currentItems = mutableListOf<IndexedValue<ToolDto>>()
     var currentNarration = ""
-    var currentIdx = 0
     fun flush() {
         if (currentItems.isNotEmpty() || currentNarration.isNotEmpty()) {
             phases.add(ToolPhase(phases.size + 1, currentNarration, currentItems.toList()))
@@ -123,18 +175,15 @@ private fun buildToolPhases(tools: List<ToolDto>): Pair<List<ToolPhase>, Boolean
     return phases to (phases.isNotEmpty() && (hasNarration || phases.size > 1))
 }
 
-private fun toolGroupSummary(tools: List<ToolDto>): Pair<String, Boolean> {
+private fun toolGroupSummary(tools: List<ToolDto>): List<String> {
     var reads = 0
     var edits = 0
     var execs = 0
     var searches = 0
     var others = 0
     var failed = 0
-    var active = false
     for (tool in tools) {
-        val status = tool.status.lowercase()
-        if (status in setOf("failed", "error")) failed++
-        if (status in setOf("pending", "running", "in_progress")) active = true
+        if (tool.toolState() == ToolState.Failed) failed++
         when (tool.kind.lowercase()) {
             "read" -> reads++
             "edit", "delete", "move" -> edits++
@@ -143,24 +192,28 @@ private fun toolGroupSummary(tools: List<ToolDto>): Pair<String, Boolean> {
             else -> others++
         }
     }
+    if (tools.size == 1) {
+        val tool = tools.first()
+        return listOf(when (tool.kind.lowercase()) {
+            "execute" -> Loc.t("执行命令", "Run command")
+            "read" -> Loc.t("读取文件", "Read file")
+            "edit" -> Loc.t("编辑文件", "Edit file")
+            "search" -> Loc.t("搜索", "Search")
+            else -> toolKindLabel(tool.kind).ifBlank { Loc.t("工具调用", "Tool call") }
+        })
+    }
     val parts = mutableListOf<String>()
-    if (reads > 0) parts.add(Loc.t("读 $reads", "read $reads"))
-    if (edits > 0) parts.add(Loc.t("改 $edits", "edit $edits"))
+    if (reads > 0) parts.add(Loc.t("读取 $reads", "read $reads"))
+    if (edits > 0) parts.add(Loc.t("修改 $edits", "edit $edits"))
     if (execs > 0) parts.add(Loc.t("执行 $execs", "run $execs"))
     if (searches > 0) parts.add(Loc.t("搜索 $searches", "search $searches"))
     if (others > 0) parts.add(Loc.t("工具 $others", "tools $others"))
-    if (failed > 0) parts.add(Loc.t("$failed 失败", "$failed failed"))
-    val text = if (parts.isEmpty()) {
-        if (active) Loc.t("正在执行 · ${tools.size} 步", "Working · ${tools.size} steps")
-        else Loc.t("调用了 ${tools.size} 个工具", "${tools.size} tool call(s)")
-    } else {
-        (if (active) Loc.t("正在执行 · ", "Working · ") else "") + parts.joinToString(" · ")
-    }
-    return text to active
+    if (failed > 0) parts.add(0, Loc.t("$failed 项失败", "$failed failed"))
+    return parts
 }
 
 @Composable
-fun ContextBadge(ctx: TurnContextDto, onClick: (String) -> Unit) {
+fun ContextBadge(ctx: TurnContextDto) {
     val palette = LocalPalette.current
     val pct = ChatFormat.contextPercent(ctx)
     val used = ChatFormat.contextUsed(ctx)
@@ -209,31 +262,49 @@ fun ContextBadge(ctx: TurnContextDto, onClick: (String) -> Unit) {
         }
         append(extra)
     }
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(5.dp))
-            .tap { onClick(details) }
-            .padding(vertical = 1.dp, horizontal = 1.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Canvas(Modifier.size(14.dp)) {
-            val stroke = 1.9.dp.toPx()
-            drawCircle(palette.text3.copy(alpha = 0.32f), radius = size.minDimension / 2f - stroke / 2f, style = Stroke(stroke))
-            val fraction = (ringPct / 100f).coerceIn(0f, 1f)
-            if (fraction > 0f) {
-                drawArc(
-                    color = ink,
-                    startAngle = -90f,
-                    sweepAngle = 360f * fraction,
-                    useCenter = false,
-                    topLeft = Offset(stroke / 2f, stroke / 2f),
-                    size = Size(size.width - stroke, size.height - stroke),
-                    style = Stroke(stroke, cap = StrokeCap.Round),
-                )
+    var visible by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            modifier = Modifier
+                .clip(CircleShape)
+                .testTag("context-badge")
+                .semantics { contentDescription = label }
+                .tap { visible = !visible }
+                .padding(vertical = 6.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Canvas(Modifier.size(14.dp)) {
+                val stroke = 1.9.dp.toPx()
+                drawCircle(palette.text3.copy(alpha = 0.32f), radius = size.minDimension / 2f - stroke / 2f, style = Stroke(stroke))
+                val fraction = (ringPct / 100f).coerceIn(0f, 1f)
+                if (fraction > 0f) {
+                    drawArc(
+                        color = ink,
+                        startAngle = -90f,
+                        sweepAngle = 360f * fraction,
+                        useCenter = false,
+                        topLeft = Offset(stroke / 2f, stroke / 2f),
+                        size = Size(size.width - stroke, size.height - stroke),
+                        style = Stroke(stroke, cap = StrokeCap.Round),
+                    )
+                }
             }
+            AppText("${ringPct.toInt()}%", color = ink, size = 10.5.sp, maxLines = 1)
         }
-        AppText(label, color = ink, size = 10.5.sp, maxLines = 1)
+        DropdownMenu(
+            expanded = visible,
+            onDismissRequest = { visible = false },
+            modifier = Modifier.widthIn(max = 268.dp).testTag("context-details"),
+            shape = RoundedCornerShape(14.dp),
+            containerColor = palette.surface,
+            shadowElevation = 6.dp,
+        ) {
+            AppText(
+                prefix + details, color = palette.text, size = 13.sp, lineHeight = 19.sp,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+            )
+        }
     }
 }
 
@@ -248,58 +319,63 @@ fun ToolGroup(
 ) {
     val palette = LocalPalette.current
     if (tools.isEmpty()) return
-    val (summary, active) = toolGroupSummary(tools)
+    // An unfinished or failed step must never produce a success mark.
+    val status = tools.minOf { it.toolState() }
+    val summary = toolGroupSummary(tools)
     val phases = buildToolPhases(tools)
     val phased = phases.second
     val startMs = tools.filter { it.startedMs > 0L }.minOfOrNull { it.startedMs } ?: 0L
     val endMs = tools.maxOfOrNull { it.endedMs } ?: 0L
     val dur = if (startMs > 0L && endMs > startMs) ChatFormat.duration(endMs - startMs) else ""
-    val hasFailed = tools.any { it.status.lowercase() in setOf("failed", "error") }
-    val marker = when {
-        active -> palette.primary
-        hasFailed -> palette.red
-        else -> palette.green
+    val title = buildList {
+        if (status != ToolState.Done && (status != ToolState.Failed || tools.size == 1)) add(status.label)
+        if (phased && phases.first.size > 1) add(Loc.t("${phases.first.size} 个阶段", "${phases.first.size} phases"))
+        addAll(summary)
     }
-    val fullSummary = if (phased) Loc.t("${phases.first.size} 个阶段 · ", "${phases.first.size} phases · ") + summary else summary
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (palette.dark) palette.surface2 else palette.surface2.copy(alpha = 0.78f)),
+    ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(7.dp))
-                .testTag("tool-toggle")
-                .tap { onToggle() }
-                .padding(horizontal = 2.dp, vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth().testTag("tool-toggle")
+                .disclosure(expanded, onToggle)
+                .heightIn(min = 40.dp).padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            AppText(if (expanded) "▾" else "▸", color = palette.text3, size = 11.sp, fontFamily = FontFamily.Monospace)
-            AppText(fullSummary, color = palette.text2, size = 11.5.sp, weight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            Box(Modifier.size(5.dp).clip(androidx.compose.foundation.shape.CircleShape).background(marker))
-            if (dur.isNotEmpty()) {
-                AppText(dur, color = palette.text3, size = 10.5.sp, fontFamily = FontFamily.Monospace)
+            val tint = status.tint(palette)
+            Box(
+                Modifier.size(18.dp).background(tint.copy(alpha = 0.14f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                UiIcon(status.icon, 14.dp, tint, Modifier.semantics { contentDescription = status.label })
             }
+            FlowRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                title.forEach { part ->
+                    AppText(part, color = palette.text2, size = 12.sp, weight = FontWeight.SemiBold)
+                }
+            }
+            if (dur.isNotEmpty()) AppText(dur, color = palette.text3, size = 11.sp)
+            ToolChevron(expanded)
         }
         if (expanded) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(palette.surface2)
-                    .border(1.dp, palette.hairline, RoundedCornerShape(9.dp))
-                    .testTag("tool-box")
-                    .padding(horizontal = 8.dp, vertical = 7.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
+            Column(Modifier.fillMaxWidth().testTag("tool-box").padding(horizontal = 10.dp).padding(bottom = 5.dp)) {
+                HLine(palette.line)
                 if (phased) {
                     phases.first.forEach { phase ->
+                        if (phase.idx > 1) HLine(palette.line)
                         val label = phase.narration.ifBlank { Loc.t("阶段 ${phase.idx}", "Phase ${phase.idx}") }
-                        AppText(label, color = palette.text3, size = 10.5.sp, weight = FontWeight.SemiBold, modifier = Modifier.padding(top = 2.dp, bottom = 1.dp))
+                        AppText(label, color = palette.text2, size = 12.sp, weight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 9.dp, bottom = 2.dp))
                         phase.items.forEach { indexed ->
-                            ToolCard(messageId, indexed.value, indexed.index, onCopy)
+                            ToolCard(messageId, indexed.value, indexed.index, tools.size > 1, onCopy)
                         }
                     }
                 } else {
-                    tools.forEachIndexed { index, tool -> ToolCard(messageId, tool, index, onCopy) }
+                    tools.forEachIndexed { index, tool -> ToolCard(messageId, tool, index, tools.size > 1, onCopy) }
                 }
             }
         }
@@ -311,6 +387,7 @@ private fun ToolCard(
     messageId: Long,
     tool: ToolDto,
     index: Int,
+    multiple: Boolean,
     onCopy: (String, String) -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -323,41 +400,48 @@ private fun ToolCard(
     val kindLabel = toolKindLabel(tool.kind)
     val dur = if (tool.startedMs > 0L && tool.endedMs > tool.startedMs) ChatFormat.duration(tool.endedMs - tool.startedMs) else ""
     val hasDrawer = cmd.isNotEmpty() || tool.output.isNotBlank()
-    val color = toolColor(tool.status, palette)
-    Column(Modifier.fillMaxWidth().testTag("tool-item-$messageId-$index"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    val status = tool.toolState()
+    val accent = if (status == ToolState.Done || status == ToolState.Unknown) palette.text2 else status.tint(palette)
+    Column(Modifier.fillMaxWidth().testTag("tool-item-$messageId-$index")) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(5.dp))
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp))
                 .testTag("tool-item-toggle-$messageId-$index")
-                .tap(enabled = hasDrawer) { open = !open }
-                .padding(vertical = 3.dp, horizontal = 2.dp),
+                .then(if (hasDrawer) Modifier.disclosure(open) { open = !open } else Modifier)
+                .heightIn(min = 40.dp).padding(vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            if (hasDrawer) AppText(if (open) "▾" else "▸", color = palette.text3, size = 10.sp) else Box(Modifier.width(8.dp))
-            Box(Modifier.size(6.dp).clip(androidx.compose.foundation.shape.CircleShape).background(color))
-            AppText(
-                if (core.isNotEmpty()) core else headline,
-                color = palette.text,
-                size = 11.5.sp,
-                fontFamily = if (core.isNotEmpty()) FontFamily.Monospace else null,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (tool.kind.isNotBlank() && kindLabel.isNotBlank() && !headline.equals(kindLabel, ignoreCase = true)) {
-                AppText("· $kindLabel", color = palette.text3, size = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 72.dp))
+            Box(
+                Modifier.size(24.dp).background(palette.surface, RoundedCornerShape(7.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                UiIcon(toolIcon(tool.kind), 14.dp, accent, Modifier.semantics {
+                    contentDescription = listOf(kindLabel, status.label).filter { it.isNotBlank() }.joinToString(", ")
+                })
             }
-            if (dur.isNotEmpty()) {
-                AppText(dur, color = palette.text3, size = 10.sp, fontFamily = FontFamily.Monospace)
+            Column(Modifier.weight(1f)) {
+                AppText(
+                    core.ifEmpty { headline }.ifBlank { Loc.t("工具调用", "Tool call") },
+                    color = palette.text, size = 12.sp,
+                    fontFamily = if (core.isNotEmpty()) FontFamily.Monospace else null,
+                    maxLines = if (hasDrawer) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis,
+                )
+                if (multiple) {
+                    val subtitle = listOfNotNull(
+                        kindLabel.takeIf { it.isNotBlank() && !it.equals(core.ifEmpty { headline }, ignoreCase = true) },
+                        status.label.takeIf { status != ToolState.Done },
+                    )
+                    if (subtitle.isNotEmpty()) AppText(subtitle.joinToString(" · "), color = accent, size = 11.sp)
+                }
             }
+            if (multiple && dur.isNotEmpty()) AppText(dur, color = palette.text3, size = 11.sp)
+            if (hasDrawer) ToolChevron(open)
         }
         if (open && hasDrawer) {
-            Column(Modifier.fillMaxWidth().padding(start = 14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(Modifier.fillMaxWidth().padding(bottom = 5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 if (cmd.isNotEmpty()) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        AppText(Loc.t("完整执行命令", "Full command"), color = palette.text3, size = 10.sp, modifier = Modifier.weight(1f))
+                        AppText(Loc.t("完整执行命令", "Full command"), color = palette.text3, size = 11.sp, modifier = Modifier.weight(1f))
                         FooterIconAction("copy", Loc.t("复制命令", "Copy command"), "tool-copy-cmd-$messageId-$index") {
                             onCopy(cmd, Loc.t("命令已复制", "Command copied"))
                         }
@@ -366,23 +450,22 @@ private fun ToolCard(
                         Modifier
                             .fillMaxWidth()
                             .heightIn(max = 130.dp)
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(RoundedCornerShape(9.dp))
                             .background(palette.surface)
-                            .border(1.dp, palette.hairline, RoundedCornerShape(6.dp))
                             .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 6.dp, vertical = 5.dp),
+                            .padding(horizontal = 9.dp, vertical = 7.dp),
                     ) {
                         Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            AppText("$", color = palette.text3, size = 10.5.sp, fontFamily = FontFamily.Monospace)
-                            AppText(cmd, color = palette.text2, size = 10.5.sp, lineHeight = 15.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.testTag("tool-command"))
+                            AppText("$", color = palette.text3, size = 11.5.sp, fontFamily = FontFamily.Monospace)
+                            AppText(cmd, color = palette.text2, size = 11.5.sp, lineHeight = 17.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.testTag("tool-command"))
                         }
                     }
                 }
                 if (tool.output.isNotBlank()) {
                     val out = tool.output.trimEnd('\n')
-                    val lines = out.split('\n').size
+                    val lines = 1 + out.count { it == '\n' }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        AppText(Loc.t("输出 ($lines 行)", "Output ($lines lines)"), color = palette.text3, size = 10.sp, modifier = Modifier.weight(1f))
+                        AppText(Loc.t("输出 ($lines 行)", "Output ($lines lines)"), color = palette.text3, size = 11.sp, modifier = Modifier.weight(1f))
                         FooterIconAction("copy", Loc.t("复制输出", "Copy output"), "tool-copy-out-$messageId-$index") {
                             onCopy(out, Loc.t("输出已复制", "Output copied"))
                         }
@@ -391,12 +474,12 @@ private fun ToolCard(
                         Modifier
                             .fillMaxWidth()
                             .heightIn(max = 180.dp)
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(RoundedCornerShape(9.dp))
                             .background(palette.surface)
                             .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 6.dp, vertical = 5.dp),
+                            .padding(horizontal = 9.dp, vertical = 7.dp),
                     ) {
-                        AppText(out, color = palette.text2, size = 10.5.sp, lineHeight = 15.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.testTag("tool-output"))
+                        AppText(out, color = palette.text2, size = 11.5.sp, lineHeight = 17.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.testTag("tool-output"))
                     }
                 }
             }
@@ -405,8 +488,8 @@ private fun ToolCard(
             AppText(
                 Loc.t("已压缩上下文，节省约 ${ChatFormat.tokenCount(tool.savedTokens)} tokens", "Context compressed · ~${ChatFormat.tokenCount(tool.savedTokens)} tokens saved"),
                 color = palette.text3,
-                size = 10.sp,
-                modifier = Modifier.padding(start = 14.dp),
+                size = 11.sp,
+                modifier = Modifier.padding(start = 31.dp, bottom = 5.dp),
             )
         }
     }
@@ -425,6 +508,7 @@ fun FooterIconAction(
             .size(28.dp)
             .clip(RoundedCornerShape(6.dp))
             .testTag(tag)
+            .semantics { contentDescription = label }
             .tap { onClick() },
         contentAlignment = Alignment.Center,
     ) {
@@ -449,9 +533,9 @@ fun MessageImages(messageId: Long, images: List<MessageImageDto>) {
             Box(
                 modifier = Modifier
                     .size(tileW, tileH)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(13.dp))
                     .background(palette.surface2)
-                    .border(1.dp, palette.hairline, RoundedCornerShape(8.dp))
+                    .border(1.dp, palette.hairline, RoundedCornerShape(13.dp))
                     .testTag("msg-image-$messageId-$index")
                     .tap { preview = img },
                 contentAlignment = Alignment.Center,
@@ -493,37 +577,31 @@ fun MessageImages(messageId: Long, images: List<MessageImageDto>) {
     }
 }
 
+internal fun quoteTitle(author: String): String =
+    if (author.isBlank()) Loc.t("引用消息", "Quoted message") else Loc.t("引用 $author", "Quoting $author")
+
 @Composable
 fun QuoteCard(
     author: String,
-    messageId: Long,
     preview: String,
     ownBubble: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPalette.current
-    val title = if (author.isNotBlank()) {
-        Loc.t("引用 $author · #$messageId", "Quoting $author · #$messageId")
-    } else {
-        Loc.t("引用 #$messageId", "Quote #$messageId")
-    }
-    val bg = if (ownBubble) Color.White.copy(alpha = 0.16f) else palette.primary.copy(alpha = 0.08f)
-    val accent = if (ownBubble) Color.White else palette.primary
-    val ink = if (ownBubble) Color.White else palette.primary
-    val muted = if (ownBubble) Color.White.copy(alpha = 0.78f) else palette.text3
+    val title = quoteTitle(author)
+    val accent = palette.mention
     Row(
         modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(7.dp))
-            .background(bg)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (ownBubble) palette.surface.copy(alpha = 0.52f) else palette.surface2)
+            .padding(horizontal = 9.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        Box(Modifier.width(3.dp).height(28.dp).clip(RoundedCornerShape(2.dp)).background(accent))
-        Column(Modifier.weight(1f)) {
-            AppText(title, color = ink, size = 10.5.sp, weight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            AppText(preview, color = muted, size = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+        Box(Modifier.width(2.dp).height(28.dp).background(accent.copy(alpha = 0.65f), RoundedCornerShape(1.dp)))
+        Column(Modifier.weight(1f, fill = false)) {
+            AppText(title, color = accent, size = 11.sp, weight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            AppText(preview, color = palette.text2, size = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -609,9 +687,9 @@ fun StatusRowCard(message: MessageDto, senderLabel: String, targetLabel: String)
         Row(
             modifier = Modifier
                 .weight(1f)
-                .clip(RoundedCornerShape(9.dp))
+                .clip(RoundedCornerShape(14.dp))
                 .background(tint.copy(alpha = 0.07f))
-                .border(1.dp, tint.copy(alpha = 0.22f), RoundedCornerShape(9.dp))
+                .border(1.dp, tint.copy(alpha = 0.22f), RoundedCornerShape(14.dp))
                 .padding(horizontal = 9.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -626,7 +704,6 @@ fun StatusRowCard(message: MessageDto, senderLabel: String, targetLabel: String)
             } else {
                 Spacer(Modifier.weight(1f))
             }
-            AppText("#${message.id}", color = palette.text3, size = 10.sp, fontFamily = FontFamily.Monospace)
         }
     }
 }

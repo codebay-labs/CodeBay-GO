@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -999,5 +1000,191 @@ func TestUpstreamTimeoutReturns504Once(t *testing.T) {
 	assertError(t, rec, http.StatusGatewayTimeout)
 	if got := fake.Count(protocol.MethodChannelsSend); got != 1 {
 		t.Fatalf("timed out write calls = %d, want 1", got)
+	}
+}
+
+type toolPageCall struct {
+	TopicID   string
+	MessageID int64
+	Before    int
+}
+
+type toolsBackend struct {
+	*fakeBackend
+	toolsErr error
+	tools    []toolPageCall
+}
+
+func (b *toolsBackend) PageMessageTools(_ context.Context, topicID string, messageID int64, before int) (MessageToolPage, error) {
+	b.tools = append(b.tools, toolPageCall{TopicID: topicID, MessageID: messageID, Before: before})
+	if b.toolsErr != nil {
+		return MessageToolPage{}, b.toolsErr
+	}
+	total := 300
+	end := total
+	if before > 0 && before < total {
+		end = before
+	}
+	start := max(0, end-20)
+	tools := make([]Tool, 0, end-start)
+	for i := start; i < end; i++ {
+		tools = append(tools, Tool{Name: fmt.Sprintf("t%d", i), Status: "completed"})
+	}
+	return MessageToolPage{Tools: tools, Total: total, Start: start, HasMore: start > 0}, nil
+}
+
+func TestServerMessageToolsPagingAndScope(t *testing.T) {
+	backend := &toolsBackend{fakeBackend: newFakeBackend()}
+	server := newTestServer(t, backend)
+	base := "/v1/tools?group_id=g1&topic_id=t1&message_id=42"
+
+	rec := request(server, http.MethodGet, base, "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var page struct {
+		Tools   []Tool `json:"tools"`
+		Total   int    `json:"total"`
+		Start   int    `json:"start"`
+		HasMore bool   `json:"has_more"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 300 || page.Start != 280 || !page.HasMore || len(page.Tools) != 20 || page.Tools[0].Name != "t280" || page.Tools[19].Name != "t299" {
+		t.Fatalf("latest page = %+v", page)
+	}
+	if len(backend.tools) != 1 || backend.tools[0] != (toolPageCall{TopicID: "t1", MessageID: 42, Before: 0}) {
+		t.Fatalf("calls = %+v", backend.tools)
+	}
+
+	rec = request(server, http.MethodGet, base+"&before=280", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("older status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 300 || page.Start != 260 || !page.HasMore || len(page.Tools) != 20 || page.Tools[0].Name != "t260" {
+		t.Fatalf("older page = %+v", page)
+	}
+	if backend.tools[1].Before != 280 || backend.tools[1].MessageID != 42 {
+		t.Fatalf("older call = %+v", backend.tools[1])
+	}
+
+	// Unauthorized requests never reach the backend.
+	callsBefore := len(backend.tools)
+	rec = request(server, http.MethodGet, base, "", func(r *http.Request) { r.Header.Del("Authorization") })
+	assertError(t, rec, http.StatusUnauthorized)
+	if len(backend.tools) != callsBefore {
+		t.Fatal("unauthorized request reached backend")
+	}
+	assertError(t, request(server, http.MethodPost, base, "{}", nil), http.StatusMethodNotAllowed)
+
+	// Scope checks: the topic must belong to the requested channel.
+	assertError(t, request(server, http.MethodGet, "/v1/tools?group_id=g1&topic_id=t2&message_id=42", "", nil), http.StatusNotFound)
+	assertError(t, request(server, http.MethodGet, "/v1/tools?group_id=g2&topic_id=t1&message_id=42", "", nil), http.StatusNotFound)
+	assertError(t, request(server, http.MethodGet, "/v1/tools?group_id=g1&topic_id=t1&message_id=42&extra=1", "", nil), http.StatusBadRequest)
+	for _, query := range []string{
+		"/v1/tools?topic_id=t1&message_id=42",
+		"/v1/tools?group_id=g1&message_id=42",
+		"/v1/tools?group_id=g1&topic_id=t1",
+		"/v1/tools?group_id=g1&topic_id=t1&message_id=0",
+		"/v1/tools?group_id=g1&topic_id=t1&message_id=abc",
+		"/v1/tools?group_id=g1&topic_id=t1&message_id=42&before=0",
+		"/v1/tools?group_id=g1&topic_id=t1&message_id=42&before=-1",
+		"/v1/tools?group_id=g1&topic_id=t1&message_id=42&before=4294967296",
+	} {
+		assertError(t, request(server, http.MethodGet, query, "", nil), http.StatusBadRequest)
+	}
+	if len(backend.tools) != callsBefore {
+		t.Fatalf("rejected requests reached backend: %d -> %d", callsBefore, len(backend.tools))
+	}
+
+	backend.toolsErr = ErrNotFound
+	assertError(t, request(server, http.MethodGet, base, "", nil), http.StatusNotFound)
+
+	// Backends without the optional paging method report unavailable.
+	assertError(t, request(newTestServer(t, newFakeBackend()), http.MethodGet, base, "", nil), http.StatusServiceUnavailable)
+}
+
+func TestBridgeMessagesExposeToolCountAndToolsRoute(t *testing.T) {
+	server, fake := newBridgeWithIPC(t, func(method string, params json.RawMessage) (any, error) {
+		switch method {
+		case protocol.MethodChannelsGet:
+			return map[string]any{"id": "g1", "kind": "group", "name": "Group", "topics": []map[string]any{{"id": "t1", "title": "Topic"}}}, nil
+		case protocol.MethodChannelsMessagesPage:
+			rows := make([]map[string]any, 0, 20)
+			for i := 280; i < 300; i++ {
+				rows = append(rows, map[string]any{"name": fmt.Sprintf("t%d", i), "status": "completed", "call_id": "drop-me"})
+			}
+			return map[string]any{
+				"messages": []map[string]any{{"id": 7, "sender_type": "member", "sender_name": "Dev", "text": "working", "status": "running", "tools": rows, "tool_count": 300}},
+				"older":    false,
+			}, nil
+		case protocol.MethodChannelsMessageTools:
+			rows := []map[string]any{{"name": "t260", "status": "completed"}, {"name": "t261", "status": "completed"}}
+			return map[string]any{"tools": rows, "total": 300, "start": 260, "older": true}, nil
+		default:
+			return nil, protocol.Errorf(protocol.CodeMethodNotFound, "unexpected %s", method)
+		}
+	})
+
+	rec := request(server, http.MethodGet, "/v1/messages?group_id=g1&topic_id=t1", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("messages status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var messages struct {
+		Messages []struct {
+			ID        int64  `json:"id"`
+			ToolCount int    `json:"tool_count"`
+			Tools     []Tool `json:"tools"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &messages); err != nil {
+		t.Fatal(err)
+	}
+	if len(messages.Messages) != 1 || messages.Messages[0].ToolCount != 300 || len(messages.Messages[0].Tools) != 20 {
+		t.Fatalf("messages = %+v", messages.Messages)
+	}
+	if messages.Messages[0].Tools[0].Name != "t280" || messages.Messages[0].Tools[19].Name != "t299" {
+		t.Fatalf("tools window = %+v", messages.Messages[0].Tools)
+	}
+	if strings.Contains(rec.Body.String(), "call_id") || strings.Contains(rec.Body.String(), "drop-me") {
+		t.Fatalf("call_id leaked: %s", rec.Body.String())
+	}
+
+	rec = request(server, http.MethodGet, "/v1/tools?group_id=g1&topic_id=t1&message_id=7&before=280", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("tools status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var page struct {
+		Tools   []Tool `json:"tools"`
+		Total   int    `json:"total"`
+		Start   int    `json:"start"`
+		HasMore bool   `json:"has_more"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 300 || page.Start != 260 || !page.HasMore || len(page.Tools) != 2 || page.Tools[0].Name != "t260" {
+		t.Fatalf("tools page = %+v", page)
+	}
+	calls := fake.Calls()
+	last := calls[len(calls)-1]
+	if last.Method != protocol.MethodChannelsMessageTools {
+		t.Fatalf("last method = %s", last.Method)
+	}
+	var got struct {
+		TopicID   string `json:"topic_id"`
+		MessageID int64  `json:"message_id"`
+		Before    int    `json:"before"`
+		Limit     int    `json:"limit"`
+	}
+	for key, target := range map[string]any{"topic_id": &got.TopicID, "message_id": &got.MessageID, "before": &got.Before, "limit": &got.Limit} {
+		decodeParam(t, last, key, target)
+	}
+	if got.TopicID != "t1" || got.MessageID != 7 || got.Before != 280 || got.Limit != maxMessageTools {
+		t.Fatalf("upstream params = %+v", got)
 	}
 }

@@ -95,6 +95,29 @@ class ChatRepository(private val call: suspend (String, Map<String, Any?>) -> JV
         return MessagePageDto(messages = rows.toList(), hasMore = more)
     }
 
+    // fetchTools loads one page of older tools before the absolute sequence cursor.
+    suspend fun fetchTools(
+        route: Route,
+        messageId: Long,
+        before: Int,
+        isCurrent: () -> Boolean,
+    ): MessageToolPageDto? {
+        if (messageId <= 0L || before < 0) throw ApiException("invalid tool cursor")
+        val args = linkedMapOf<String, Any?>(
+            "group_id" to route.groupId,
+            "topic_id" to route.topicId,
+            "message_id" to messageId,
+        )
+        if (before > 0) args["before"] = before
+        val page = ApiParsing.parseMessageTools(call("tools", args))
+        if (!isCurrent()) return null
+        if (page.start > page.total || page.start + page.tools.size > page.total) {
+            throw ApiException("invalid tool page")
+        }
+        if (before > 0 && page.start >= before) throw ApiException("invalid tool cursor")
+        return page
+    }
+
     suspend fun send(route: Route, text: String, images: List<DraftImage> = emptyList(), replyTo: Long = 0L) {
         val args = linkedMapOf<String, Any?>(
             "group_id" to route.groupId,

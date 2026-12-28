@@ -91,31 +91,45 @@ object ApiParsing {
         )
     }
 
+    private fun parseTool(row: JValue.Obj, seq: Int): ToolDto? {
+        val name = row.optString("name")?.trim().orEmpty()
+        if (name.isEmpty()) return null
+        return ToolDto(
+            name = name,
+            kind = row.optString("kind") ?: "",
+            status = row.optString("status") ?: "",
+            detail = row.optString("detail") ?: "",
+            command = row.optString("command") ?: "",
+            output = row.optString("output") ?: "",
+            phaseIdx = row.optLong("phase_idx", 0L).toInt(),
+            phase = row.optString("phase") ?: "",
+            startedMs = row.optLong("started_ms", 0L),
+            endedMs = row.optLong("ended_ms", 0L),
+            savedTokens = row.optLong("saved_tokens", 0L),
+            seq = seq,
+        )
+    }
+
     private fun parseMessage(value: JValue): MessageDto {
         val item = obj(value)
         val id = item.optLong("id", 0L)
         if (id <= 0L) throw ApiException("message id")
         val toolNames = item.get("tool_names")?.let { runCatching { arr(it).strings() }.getOrNull() } ?: emptyList()
-        val tools = item.get("tools")?.let { raw ->
+        val parsedTools = item.get("tools")?.let { raw ->
             arr(raw).items.mapNotNull { entry ->
                 val row = entry as? JValue.Obj ?: return@mapNotNull null
-                val name = row.optString("name")?.trim().orEmpty()
-                if (name.isEmpty()) return@mapNotNull null
-                ToolDto(
-                    name = name,
-                    kind = row.optString("kind") ?: "",
-                    status = row.optString("status") ?: "",
-                    detail = row.optString("detail") ?: "",
-                    command = row.optString("command") ?: "",
-                    output = row.optString("output") ?: "",
-                    phaseIdx = row.optLong("phase_idx", 0L).toInt(),
-                    phase = row.optString("phase") ?: "",
-                    startedMs = row.optLong("started_ms", 0L),
-                    endedMs = row.optLong("ended_ms", 0L),
-                    savedTokens = row.optLong("saved_tokens", 0L),
-                )
+                parseTool(row, -1)
             }
         } ?: emptyList()
+        val declaredCount = item.optLong("tool_count", 0L).toInt().coerceAtLeast(0)
+        val tools = if (parsedTools.isNotEmpty()) {
+            val total = maxOf(declaredCount, parsedTools.size)
+            val base = total - parsedTools.size
+            parsedTools.mapIndexed { index, tool -> tool.copy(seq = base + index) }
+        } else {
+            toolNames.mapIndexed { index, name -> ToolDto(name = name, seq = index) }
+        }
+        val toolCount = maxOf(declaredCount, tools.size)
         val names = if (tools.isNotEmpty()) tools.map { it.name } else toolNames
         val images = item.get("images")?.let { raw ->
             runCatching {
@@ -154,7 +168,8 @@ object ApiParsing {
             status = item.optString("status") ?: "",
             createdAt = item.optLong("created_at", 0L),
             toolNames = names,
-            tools = if (tools.isNotEmpty()) tools else names.map { ToolDto(name = it) },
+            tools = tools,
+            toolCount = toolCount,
             images = images,
             mentions = mentions,
             triggerId = item.optLong("trigger_id", 0L),
@@ -182,6 +197,25 @@ object ApiParsing {
             id = root.optLong("id", 0L),
             text = root.optString("text") ?: "",
             nextPart = root.optString("next_part") ?: "",
+        )
+    }
+
+    fun parseMessageTools(value: JValue): MessageToolPageDto {
+        val root = obj(value)
+        val start = root.optLong("start", 0L).toInt().coerceAtLeast(0)
+        val parsed = root.get("tools")?.let { raw ->
+            arr(raw).items.mapNotNull { entry ->
+                val row = entry as? JValue.Obj ?: return@mapNotNull null
+                parseTool(row, -1)
+            }
+        } ?: emptyList()
+        val tools = parsed.mapIndexed { index, tool -> tool.copy(seq = start + index) }
+        val total = maxOf(root.optLong("total", 0L).toInt(), start + tools.size)
+        return MessageToolPageDto(
+            tools = tools,
+            total = total,
+            start = start,
+            hasMore = root.optBool("has_more", false),
         )
     }
 

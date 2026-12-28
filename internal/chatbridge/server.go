@@ -289,6 +289,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		default:
 			methodNotAllowed(w, "GET, POST")
 		}
+	case "/v1/tools":
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w, "GET")
+			return
+		}
+		s.handleMessageTools(w, r)
 	default:
 		writeError(w, http.StatusNotFound, "not found")
 	}
@@ -567,6 +573,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 			CreatedAt:    m.CreatedAt,
 			ToolNames:    m.ToolNames,
 			Tools:        m.Tools,
+			ToolCount:    m.ToolCount,
 			Images:       m.Images,
 			Mentions:     m.Mentions,
 			TriggerID:    m.TriggerID,
@@ -578,6 +585,75 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, messagesResponse{Messages: messages, HasMore: page.HasMore, Split: page.Split, NextPart: page.NextPart})
+}
+
+func (s *Server) handleMessageTools(w http.ResponseWriter, r *http.Request) {
+	q, err := parseQuery(r.URL.RawQuery, map[string]bool{
+		"group_id":   true,
+		"topic_id":   true,
+		"message_id": true,
+		"before":     true,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid query")
+		return
+	}
+	groupID, okGroup := q["group_id"]
+	topicID, okTopic := q["topic_id"]
+	if !okGroup || !validID(groupID) || !okTopic || !validID(topicID) {
+		writeError(w, http.StatusBadRequest, "invalid query")
+		return
+	}
+	messageID, err := parsePositiveInt64(q["message_id"])
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid message_id")
+		return
+	}
+	var before int64
+	if raw, ok := q["before"]; ok {
+		before, err = parsePositiveInt64(raw)
+		if err != nil || before > int64(^uint32(0)) {
+			writeError(w, http.StatusBadRequest, "invalid before")
+			return
+		}
+	}
+	ch, err := s.callGetChannel(r, groupID)
+	if err != nil {
+		writeBackendError(w, err)
+		return
+	}
+	if ch.ID != groupID {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	if !channelHasTopic(ch, topicID) {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	backend, ok := s.backend.(interface {
+		PageMessageTools(context.Context, string, int64, int) (MessageToolPage, error)
+	})
+	if !ok {
+		writeBackendError(w, ErrUnavailable)
+		return
+	}
+	ctx, cancel := s.upstreamContext(r)
+	defer cancel()
+	page, err := backend.PageMessageTools(ctx, topicID, messageID, int(before))
+	if err != nil {
+		writeBackendError(w, err)
+		return
+	}
+	tools := page.Tools
+	if tools == nil {
+		tools = []Tool{}
+	}
+	writeJSON(w, http.StatusOK, toolPageResponse{
+		Tools:   tools,
+		Total:   page.Total,
+		Start:   page.Start,
+		HasMore: page.HasMore,
+	})
 }
 
 func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {

@@ -116,6 +116,7 @@ const (
 	MethodChannelsPolicyRemove    = "channels.policy.remove"
 	MethodChannelsMessagesList    = "channels.messages.list"
 	MethodChannelsMessagesPage    = "channels.messages.page"
+	MethodChannelsMessageTools    = "channels.messages.tools"
 	MethodChannelsSend            = "channels.send"
 	MethodChannelsSideStart       = "channels.side.start"
 	MethodChannelsSidePoll        = "channels.side.poll"

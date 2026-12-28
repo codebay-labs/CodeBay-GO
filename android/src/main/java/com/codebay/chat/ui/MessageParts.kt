@@ -69,6 +69,7 @@ import com.codebay.chat.core.Loc
 import com.codebay.chat.core.MessageDto
 import com.codebay.chat.core.MessageImageDto
 import com.codebay.chat.core.ToolDto
+import com.codebay.chat.core.ToolWindows
 import com.codebay.chat.core.TurnContextDto
 
 fun copyText(context: Context, text: String) {
@@ -323,19 +324,28 @@ fun ToolGroup(
     onToggle: () -> Unit,
     onCopy: (String, String) -> Unit,
     modifier: Modifier = Modifier,
+    totalCount: Int = tools.size,
+    loadingOlder: Boolean = false,
+    onLoadOlder: (() -> Unit)? = null,
 ) {
     val palette = LocalPalette.current
     if (tools.isEmpty()) return
+    val items = ToolWindows.normalize(tools)
+    val total = maxOf(totalCount, items.size)
     // An unfinished or failed step must never produce a success mark.
-    val status = tools.minOf { it.toolState() }
-    val summary = toolGroupSummary(tools)
-    val phases = buildToolPhases(tools)
+    val status = items.minOf { it.toolState() }
+    val summary = if (total > items.size) {
+        listOf(Loc.t("共 $total 次", "$total calls"))
+    } else {
+        toolGroupSummary(items)
+    }
+    val phases = buildToolPhases(items)
     val phased = phases.second
-    val startMs = tools.filter { it.startedMs > 0L }.minOfOrNull { it.startedMs } ?: 0L
-    val endMs = tools.maxOfOrNull { it.endedMs } ?: 0L
+    val startMs = items.filter { it.startedMs > 0L }.minOfOrNull { it.startedMs } ?: 0L
+    val endMs = items.maxOfOrNull { it.endedMs } ?: 0L
     val dur = if (startMs > 0L && endMs > startMs) ChatFormat.duration(endMs - startMs) else ""
     val title = buildList {
-        if (status != ToolState.Done && (status != ToolState.Failed || tools.size == 1)) add(status.label)
+        if (status != ToolState.Done && (status != ToolState.Failed || total == 1)) add(status.label)
         if (phased && phases.first.size > 1) add(Loc.t("${phases.first.size} 个阶段", "${phases.first.size} phases"))
         addAll(summary)
     }
@@ -370,6 +380,27 @@ fun ToolGroup(
         }
         if (expanded) {
             Column(Modifier.fillMaxWidth().testTag("tool-box").padding(horizontal = 10.dp).padding(bottom = 5.dp)) {
+                if (total > items.size && onLoadOlder != null) {
+                    val remaining = total - items.size
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .testTag("tool-load-older-$messageId")
+                            .tap(enabled = !loadingOlder) { onLoadOlder() }
+                            .heightIn(min = 36.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AppText(
+                            if (loadingOlder) {
+                                Loc.t("正在加载更早记录…", "Loading earlier calls…")
+                            } else {
+                                Loc.t("加载更早记录（还有 $remaining 条）", "Load earlier calls ($remaining more)")
+                            },
+                            color = palette.primary,
+                            size = 12.sp,
+                            weight = FontWeight.SemiBold,
+                        )
+                    }
+                }
                 HLine(palette.line)
                 if (phased) {
                     phases.first.forEach { phase ->
@@ -378,11 +409,11 @@ fun ToolGroup(
                         AppText(label, color = palette.text2, size = 12.sp, weight = FontWeight.SemiBold,
                             modifier = Modifier.padding(top = 9.dp, bottom = 2.dp))
                         phase.items.forEach { indexed ->
-                            ToolCard(messageId, indexed.value, indexed.index, tools.size > 1, onCopy)
+                            ToolCard(messageId, indexed.value, indexed.value.seq, items.size > 1, onCopy)
                         }
                     }
                 } else {
-                    tools.forEachIndexed { index, tool -> ToolCard(messageId, tool, index, tools.size > 1, onCopy) }
+                    items.forEach { tool -> ToolCard(messageId, tool, tool.seq, items.size > 1, onCopy) }
                 }
             }
         }

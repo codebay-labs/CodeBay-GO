@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"sync/atomic"
@@ -415,5 +416,73 @@ func TestIPCBackendSanitizesRichMessageMetadata(t *testing.T) {
 	}
 	if len(page.Messages[1].Tools) != 0 || page.Messages[1].Context != nil {
 		t.Fatalf("malformed metadata was not dropped: %+v", page.Messages[1])
+	}
+}
+
+func TestSanitizeToolsKeepsNewestWindowAndTotal(t *testing.T) {
+	rawTools := func(start, count int) []json.RawMessage {
+		out := make([]json.RawMessage, 0, count)
+		for i := start; i < start+count; i++ {
+			row, _ := json.Marshal(map[string]any{"name": fmt.Sprintf("t%d", i), "status": "completed"})
+			out = append(out, row)
+		}
+		return out
+	}
+	tools, names, total := sanitizeTools(rawTools(0, 20), 0)
+	if len(tools) != 20 || total != 20 || names[0] != "t0" || names[19] != "t19" {
+		t.Fatalf("legacy 20: len=%d total=%d names=%v", len(tools), total, names)
+	}
+	tools, names, total = sanitizeTools(rawTools(1, 20), 21)
+	if len(tools) != 20 || total != 21 || names[0] != "t1" || names[19] != "t20" {
+		t.Fatalf("21: len=%d total=%d names=%v", len(tools), total, names)
+	}
+	tools, names, total = sanitizeTools(rawTools(280, 20), 300)
+	if len(tools) != 20 || total != 300 || names[0] != "t280" || names[19] != "t299" {
+		t.Fatalf("300: len=%d total=%d names=%v", len(tools), total, names)
+	}
+	oversized := append([]json.RawMessage{json.RawMessage(`{"name":"   "}`), json.RawMessage(`"bad"`)}, rawTools(0, 25)...)
+	tools, _, total = sanitizeTools(oversized, 0)
+	if total != 25 || len(tools) != 20 || tools[0].Name != "t5" || tools[19].Name != "t24" {
+		t.Fatalf("invalid names: len=%d total=%d first=%+v", len(tools), total, tools[0])
+	}
+	if tools, _, total := sanitizeTools(nil, 0); len(tools) != 0 || total != 0 {
+		t.Fatalf("empty: %v %d", tools, total)
+	}
+}
+
+func TestIPCBackendPageMessageTools(t *testing.T) {
+	var params map[string]any
+	fake := newFakeIPC(t, func(method string, raw json.RawMessage) (any, error) {
+		if method != protocol.MethodChannelsMessageTools {
+			return nil, protocol.Errorf(protocol.CodeMethodNotFound, "unexpected %s", method)
+		}
+		if err := json.Unmarshal(raw, &params); err != nil {
+			t.Fatal(err)
+		}
+		rows := make([]map[string]any, 0, 20)
+		for i := 260; i < 280; i++ {
+			rows = append(rows, map[string]any{"name": fmt.Sprintf("t%d", i), "status": "completed", "call_id": "drop-me"})
+		}
+		rows = append(rows, map[string]any{"name": "  "})
+		return map[string]any{"tools": rows, "total": 300, "start": 260, "older": true}, nil
+	})
+	backend := NewIPCBackend(fake.socket, time.Second)
+	page, err := backend.PageMessageTools(context.Background(), "t1", 42, 280)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if params["topic_id"] != "t1" || params["message_id"] != float64(42) || params["before"] != float64(280) || params["limit"] != float64(20) {
+		t.Fatalf("params = %#v", params)
+	}
+	if page.Total != 300 || page.Start != 260 || !page.HasMore || len(page.Tools) != 20 || page.Tools[0].Name != "t260" || page.Tools[19].Name != "t279" {
+		t.Fatalf("page = total %d start %d more %v tools %d", page.Total, page.Start, page.HasMore, len(page.Tools))
+	}
+	if _, err := backend.PageMessageTools(context.Background(), "t1", 42, 0); err != nil {
+		t.Fatal(err)
+	}
+	calls := fake.Calls()
+	last := calls[len(calls)-1]
+	if keys := paramKeys(last); keys["before"] || len(keys) != 3 {
+		t.Fatalf("before should be omitted at start: %#v", last.Params)
 	}
 }

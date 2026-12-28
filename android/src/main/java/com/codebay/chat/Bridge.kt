@@ -123,6 +123,16 @@ class Bridge private constructor(val address: String, private val token: String)
                 }
                 request("messages?group_id=$group&topic_id=$topic$suffix")
             }
+            "tools" -> {
+                val group = checkedId(args, "group_id")
+                val topic = checkedId(args, "topic_id")
+                val messageId = (args["message_id"] as? Number)?.toLong() ?: 0L
+                require(messageId > 0L)
+                val before = (args["before"] as? Number)?.toInt() ?: 0
+                require(before >= 0)
+                val suffix = if (before > 0) "&before=$before" else ""
+                request("tools?group_id=$group&topic_id=$topic&message_id=$messageId$suffix")
+            }
             "create", "send" -> {
                 val group = args["group_id"] as? String ?: throw IllegalArgumentException("group")
                 val raw = args[if (action == "send") "text" else "title"] as? String

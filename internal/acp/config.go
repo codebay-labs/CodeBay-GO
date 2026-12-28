@@ -270,9 +270,22 @@ func FindConfig(options []ConfigOption, category string) (ConfigOption, bool) {
 // TurnContext records the window at the end of a reply, before any maintenance.
 // It is independent of the incremental token count charged to the turn.
 type TurnContext struct {
-	Used      uint64 `json:"used"`
-	Size      uint64 `json:"size"`
-	Compact   string `json:"compact,omitempty"`
-	AfterUsed uint64 `json:"after_used,omitempty"`
-	AfterSize uint64 `json:"after_size,omitempty"`
+	// Keep raw ACP usage intact for accounting. The proxy reports the
+	// final model request, whose input already includes cached tokens.
+	Managed     bool   `json:"managed,omitempty"`
+	ProxyInput  uint64 `json:"proxy_input,omitempty"`
+	ProxyOutput uint64 `json:"proxy_output,omitempty"`
+	Used        uint64 `json:"used"`
+	Size        uint64 `json:"size"`
+	Compact     string `json:"compact,omitempty"`
+	AfterUsed   uint64 `json:"after_used,omitempty"`
+	AfterSize   uint64 `json:"after_size,omitempty"`
+}
+
+// WindowUsed is the occupied window, independent of cumulative turn costs.
+func (u TurnContext) WindowUsed() uint64 {
+	if u.ProxyInput > 0 {
+		return u.ProxyInput + u.ProxyOutput
+	}
+	return u.Used
 }

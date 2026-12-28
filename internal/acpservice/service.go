@@ -1566,11 +1566,22 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 	s.watchChannelPromptLocked(sess)
 	sess.mu.Unlock()
 	go func() {
+		start := time.Now().UnixMilli()
 		result, err := client.Prompt(context.Background(), sessionID, blocks)
 		sess.mu.Lock()
 		sess.stopIdleTimerLocked()
+		var reading bilicontext.Reading
+		if sess.billionContext && sess.channelMember() && s.bili != nil && err == nil && !sess.closed {
+			turn := bilicontext.Turn{Session: sessionID, Start: start, End: time.Now().UnixMilli()}
+			sess.mu.Unlock()
+			reading = s.bili.ReadTurns(context.Background(), []bilicontext.Turn{turn})[turn]
+			sess.mu.Lock()
+		}
 		tokens, cost := sess.turnDelta()
 		sess.finishChannelContextLocked(p, err == nil && result.StopReason == "end_turn")
+		if snapshot := sess.turnContext; snapshot != nil && snapshot.Managed && reading.Input > 0 {
+			snapshot.ProxyInput, snapshot.ProxyOutput = reading.Input, reading.Output
+		}
 		sess.turnPolicies = nil
 		closed := sess.closed
 		wasCancelling := sess.cancelling

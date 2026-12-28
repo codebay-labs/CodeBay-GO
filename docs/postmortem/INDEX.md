@@ -19,3 +19,5 @@
 | [013](013-workspace-card-inconsistent-pane-backgrounds.md) | 主内容卡片内子页面与右侧栏各自硬编码背景色导致 header / body / dock / footer 色差割裂 | `mygo-ui` | `internal/app` | 非编码页面按群聊双区对齐：①左列表=`p.Drawer`、②主内容=`workspaceContentGround(p)`，由 `workspaceCardGround()`/`SettingsGround`/`SettingsSide` 在根部响应式绘制，子区域透明继承；编码工作区保留原终端/山水/编辑器样式 |
 | [014](014-dsh-bili-output-budget-collapse.md) | `dsh` 开启 `billion-context` 后输出预算塌缩至 1024 及 `llm-pi-ai` 补丁整块覆盖 | `acp-lifecycle` | `internal/bilicontext` | 托管代理注入 `BILI_LAUNCHER_MODEL_MAX_OUTPUTS`，`dsh` 优先走 `BILLION_CONTEXT_ATTACH` 原生插件并避免重复挂载/覆盖用户配置，降级路径完整克隆 `llm-pi-ai` `yaml.Node` |
 | [015](015-mobile-chat-ipc-frame.md) | 手机话题消息超过 IPC 帧上限 | `channels-hub`、`chatbridge` | `internal/channelsapi`、`internal/chatbridge` | 手机分页在 IPC 编码前精简字段，关面板只撤销未用码并保留已配对连接 |
+| [016](016-managed-context-window.md) | 超长上下文误报与 agy 窗口回退 | `acp-lifecycle`、`channels-hub` | `internal/bilicontext`、`internal/acpservice`、`internal/app` | 按会话和时间匹配最后一次主请求，保留 ACP 计量基线，声明 agy 模型窗口 |
+| [017](017-agy-parallel-fold.md) | agy 并行工具批次折叠后丢失首项签名 | `acp-lifecycle`、`bilicontext` | `internal/bilicontext` | 带签名的并行调用应整组保留或折叠，旧会话只恢复可验证的原始调用与结果 |

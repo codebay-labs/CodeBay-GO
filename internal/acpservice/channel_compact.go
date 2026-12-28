@@ -16,7 +16,7 @@ func (sess *Session) finishChannelContextLocked(p PromptParams, completed bool) 
 	if !sess.channelMember() || sess.closed || before == nil || before == sess.turnUsage || before.Size == 0 {
 		return
 	}
-	snapshot := &acp.TurnContext{Used: before.Used, Size: before.Size}
+	snapshot := &acp.TurnContext{Used: before.Used, Size: before.Size, Managed: sess.billionContext}
 	sess.turnContext = snapshot
 	if sess.billionContext {
 		return

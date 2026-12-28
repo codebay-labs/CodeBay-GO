@@ -90,7 +90,7 @@ func TestChannelAutoCompactSkippedForBillionContext(t *testing.T) {
 	sess.finishChannelContextLocked(PromptParams{ChannelTurn: 1, CompactPercent: 50}, true)
 	snap := sess.turnContext
 	sess.mu.Unlock()
-	if snap == nil || snap.Used != 90 || snap.Size != 100 || snap.Compact != "" {
+	if snap == nil || !snap.Managed || snap.Used != 90 || snap.Size != 100 || snap.Compact != "" {
 		t.Fatalf("expected usage snapshot without /compact when billionContext=true, got %+v", snap)
 	}
 }

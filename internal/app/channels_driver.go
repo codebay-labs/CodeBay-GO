@@ -150,6 +150,7 @@ type channelsState struct {
 	activeTopicID        string
 	draftTopicChannelID  string
 	activeTopicByChannel map[string]string
+	biliHistory          map[int64]biliHistoryItem
 	messages             map[string][]channels.Message // topicID -> messages
 	collapsedProjects    map[string]bool
 	collapsedChannels    map[string]bool
@@ -1636,6 +1637,7 @@ func (a *App) refreshTopicMessages(targetTopic string) {
 			}
 		}
 		st.messages[targetTopic] = msgs
+		a.resolveBiliHistory(targetTopic, msgs)
 	}
 }
 

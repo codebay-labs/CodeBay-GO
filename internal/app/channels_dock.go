@@ -1469,6 +1469,10 @@ func (a *App) channelMemberDetails(ch channels.Channel, top channels.Topic, m ch
 			ui.Text(t("超长上下文 (billion-context)", "Billion Context")).Style(s.FontSize(actionFont), s.FontWeight(500), s.TextColor(p.Ink))
 			subtitle := t("使用该机器已安装的 billion-context 代理增量折叠历史", "Uses billion-context installed on this machine for incremental folding")
 			subColor := p.Muted
+			if !m.BillionContext && m.ProfileOverrides["billion_context"] {
+				subtitle = t("此群已单独关闭超长上下文，未跟随机器人档案", "This group overrides the profile and disables Billion Context")
+				subColor = p.Amber
+			}
 			if !biliReady {
 				subtitle = t("请先在对应机器上安装 billion-context", "Install billion-context on this machine first")
 				if m.BillionContext {

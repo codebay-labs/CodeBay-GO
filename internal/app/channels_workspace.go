@@ -1228,6 +1228,14 @@ func (a *App) channelWorkspaceContextPanel(top channels.Topic, w channels.Worksp
 						}
 					})
 					var usageText string
+					source := ""
+					if mem.BillionContext {
+						source = t("ACP ", "ACP ")
+						if last := latestBiliContext(a.channels.messages[top.ID], mem.ID); last != nil {
+							snap.UsageUsed, snap.UsageSize = last.WindowUsed(), last.Size
+							source = t("上轮 Bili ", "Last Bili ")
+						}
+					}
 					var pct float64
 					usageTint := p.Brand
 					switch {
@@ -1237,7 +1245,9 @@ func (a *App) channelWorkspaceContextPanel(top channels.Topic, w channels.Worksp
 							pct = 1
 						}
 						usageText = fmt.Sprintf("%s / %s (%.0f%%)", formatTokenCount(snap.UsageUsed), formatTokenCount(snap.UsageSize), pct*100)
-						if pct >= 0.90 {
+						if mem.BillionContext && source == "ACP " {
+							usageTint = p.Muted
+						} else if pct >= 0.90 {
 							usageTint = p.Red
 						} else if pct >= 0.75 {
 							usageTint = p.Amber
@@ -1251,7 +1261,7 @@ func (a *App) channelWorkspaceContextPanel(top channels.Topic, w channels.Worksp
 					}
 					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 						ui.Text(t("上下文用量", "Context")).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.NoShrink(true))
-						ui.Text(usageText).Style(style.FontSize(metaFont), style.FontWeight(500), style.TextColor(p.Ink), style.Grow(1), style.TextAlign(style.End), style.SingleLine(true), style.Ellipsis("…"))
+						ui.Text(source+usageText).Style(style.FontSize(metaFont), style.FontWeight(500), style.TextColor(p.Ink), style.Grow(1), style.TextAlign(style.End), style.SingleLine(true), style.Ellipsis("…"))
 					})
 					if snap.UsageUsed > 0 && snap.UsageSize > 0 {
 						ui.Box().Style(style.Width(style.Fill), style.Height(4), style.Radius(2), style.Background(p.Chip)).Children(func() {

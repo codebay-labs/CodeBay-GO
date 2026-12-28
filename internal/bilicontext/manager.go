@@ -216,6 +216,13 @@ func (m *Manager) EnsureRunning(ctx context.Context, extraEnv []string, onProgre
 	modelMaxOutputs := m.discoverLauncherModelMaxOutputs(extraEnv)
 	xdgMap := m.xdgEnvOverrides()
 	xdgMap["BILI_MITM_DOMAINS"] = strings.Join(domains, ",")
+	// The bundled registry does not recognize agy's internal model aliases.
+	// The proxy otherwise falls back to 200k and clamps output prematurely.
+	windows := map[string]int{"gemini-pro-orchestrator-neon": 1048576, "gemini-flash-worker-agy": 1048576}
+	mergeLauncherLimits(windows, baseEnvOrProcess(extraEnv), "BILI_LAUNCHER_MODEL_WINDOWS")
+	if raw, err := json.Marshal(windows); err == nil {
+		xdgMap["BILI_LAUNCHER_MODEL_WINDOWS"] = string(raw)
+	}
 	if len(modelMaxOutputs) > 0 {
 		if raw, err := json.Marshal(modelMaxOutputs); err == nil {
 			xdgMap["BILI_LAUNCHER_MODEL_MAX_OUTPUTS"] = string(raw)
@@ -378,7 +385,8 @@ func (m *Manager) spawnProxy(ctx context.Context, rt RuntimeInfo, env []string) 
 	}
 	origin := fmt.Sprintf("http://127.0.0.1:%d", port)
 	rb := newRingBuffer(8192)
-	cmd := exec.Command(rt.NodeBin, rt.EntryJS, "start", "--host", "127.0.0.1", "--port", fmt.Sprintf("%d", port))
+	args := append(googleFoldArgs(rt), rt.EntryJS, "start", "--host", "127.0.0.1", "--port", strconv.Itoa(port))
+	cmd := exec.Command(rt.NodeBin, args...)
 	cmd.Env = env
 	cmd.Stdout = rb
 	cmd.Stderr = rb
@@ -547,12 +555,14 @@ func (m *Manager) discoverLauncherModelMaxOutputs(extraEnv []string) map[string]
 		}
 	}
 
-	var rawOverride string
-	if len(extraEnv) > 0 {
-		rawOverride, _ = envLookup(extraEnv, "BILI_LAUNCHER_MODEL_MAX_OUTPUTS")
-	} else if m.homeDirFn == nil {
-		rawOverride, _ = envLookup(os.Environ(), "BILI_LAUNCHER_MODEL_MAX_OUTPUTS")
+	if len(extraEnv) > 0 || m.homeDirFn == nil {
+		mergeLauncherLimits(out, baseEnvOrProcess(extraEnv), "BILI_LAUNCHER_MODEL_MAX_OUTPUTS")
 	}
+	return out
+}
+
+func mergeLauncherLimits(out map[string]int, env []string, key string) {
+	rawOverride, _ := envLookup(env, key)
 	if strings.TrimSpace(rawOverride) != "" {
 		var parsed map[string]any
 		if err := json.Unmarshal([]byte(rawOverride), &parsed); err == nil {
@@ -568,7 +578,6 @@ func (m *Manager) discoverLauncherModelMaxOutputs(extraEnv []string) map[string]
 			}
 		}
 	}
-	return out
 }
 
 func collectModelMaxOutputsFromYAML(data []byte, out map[string]int) {

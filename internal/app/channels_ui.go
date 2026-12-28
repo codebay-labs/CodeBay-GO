@@ -1104,6 +1104,7 @@ type channelListEntry struct {
 	imagesSig     string
 	errText       string
 	durationMs    int64
+	contextUsage  acp.TurnContext
 	toolsState    string
 	toolsExpanded bool
 	postsSig      string
@@ -1309,6 +1310,9 @@ func (a *App) buildChannelListEntries(ch channels.Channel, top channels.Topic, r
 			ent.imagesSig = channelImagesSig(msg.Images)
 			ent.errText = msg.Error
 			ent.durationMs = msg.DurationMs
+			if msg.Context != nil {
+				ent.contextUsage = *msg.Context
+			}
 			ent.toolsState = channelToolsSig(msg.Tools)
 			ent.toolsExpanded = st.expandedTools[msg.ID]
 			ent.postsSig = channelRowPostsSig(row)
@@ -1748,7 +1752,7 @@ func channelDuration(ms int64) string {
 
 func (a *App) channelContextLabel(usage acp.TurnContext) {
 	p := a.palette
-	pct := 100 * float64(usage.Used) / float64(usage.Size)
+	pct := 100 * float64(usage.WindowUsed()) / float64(usage.Size)
 	ringPct := pct
 	ink := p.Muted
 	if pct >= 90 {
@@ -1756,7 +1760,16 @@ func (a *App) channelContextLabel(usage acp.TurnContext) {
 	} else if pct >= 75 {
 		ink = p.Amber
 	}
-	tip := fmt.Sprintf(t("上下文 %.0f%%（%s / %s tokens）", "Context %.0f%% (%s / %s tokens)"), pct, formatTokenCount(usage.Used), formatTokenCount(usage.Size))
+	tip := fmt.Sprintf(t("上下文 %.0f%%（%s / %s tokens）", "Context %.0f%% (%s / %s tokens)"), pct, formatTokenCount(usage.WindowUsed()), formatTokenCount(usage.Size))
+	prefix := ""
+	if usage.ProxyInput > 0 {
+		prefix = t("Bili ", "Bili ")
+		tip += fmt.Sprintf(t("\n代理实际输入 %d，输出 %d。客户端记录 %d tokens。", "\nProxy input %d, output %d. Client history %d tokens."), usage.ProxyInput, usage.ProxyOutput, usage.Used)
+	} else if usage.Managed {
+		prefix = t("ACP ", "ACP ")
+		ink = p.Muted
+		tip += t("\n本轮缺少代理用量，仅显示客户端记录。", "\nNo proxy sample for this turn. Showing client history.")
+	}
 	badge := ""
 	switch usage.Compact {
 	case "compacted":
@@ -1777,7 +1790,7 @@ func (a *App) channelContextLabel(usage acp.TurnContext) {
 		badge = "failed"
 		tip += t("\n/compact 执行失败，已保留本轮回复", "\n/compact failed. The reply was preserved.")
 	}
-	ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Label(fmt.Sprintf(t("上下文 %.0f%%", "Context %.0f%%"), ringPct)).Tooltip(tip).Children(func() {
+	ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Label(prefix + fmt.Sprintf(t("上下文 %.0f%%", "Context %.0f%%"), ringPct)).Tooltip(tip).Children(func() {
 		ui.Box().Style(style.Width(14), style.Height(14), style.NoShrink(true)).Draw(func(canvas *ui.Painter, r ui.Rect) {
 			ring := new(ui.Path).Circle(r.X+r.W/2, r.Y+r.H/2, 5.2)
 			canvas.StrokePath(ring, 1.9, hexaAlpha(p.Faint, 0.32))
@@ -1797,7 +1810,7 @@ func (a *App) channelContextLabel(usage acp.TurnContext) {
 				canvas.FillPath(new(ui.Path).Circle(cx, cy, 2.0), ink)
 			}
 		})
-		ui.Textf("%.0f%%", ringPct).Style(style.FontSize(metaFont), style.TextColor(ink), style.SingleLine(true))
+		ui.Textf("%s%.0f%%", prefix, ringPct).Style(style.FontSize(metaFont), style.TextColor(ink), style.SingleLine(true))
 	})
 }
 

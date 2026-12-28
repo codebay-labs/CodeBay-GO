@@ -269,7 +269,7 @@ class ChatViewModel(
                 name = member.name.ifEmpty { member.handle },
                 handle = member.handle,
                 host = member.remote.ifEmpty { Loc.t("本机", "Local") },
-                model = member.model.ifEmpty { member.agentKind.ifEmpty { "Agent" } },
+                model = ChatFormat.modelDisplay(member.model).ifEmpty { member.agentKind.ifEmpty { "Agent" } },
                 color = "c${1 + (members.size % 5)}",
             )
             members[key] = view
@@ -307,6 +307,8 @@ class ChatViewModel(
                     rawId = topic.id,
                     groupId = group.id,
                     title = topic.title,
+                    kind = topic.kind,
+                    status = topic.status,
                     doneMeans = topic.doneMeans,
                     parent = topic.parentMsgId,
                     verify = ChatKeys.verifyState(topic.verifyState),
@@ -562,22 +564,30 @@ class ChatViewModel(
         val route = state.routes[key]
         if (!state.active || route == null || state.sending.contains(key)) return
         val text = (state.drafts[key] ?: "").replace('\u00a0', ' ').trim()
-        if (text.isEmpty()) return
-        if (text.codePointCount(0, text.length) > 16000 ||
-            text.toByteArray(Charsets.UTF_8).size > 16384
+        val images = state.draftImages[key].orEmpty()
+        if (text.isEmpty() && images.isEmpty()) return
+        if (text.isNotEmpty() && (text.codePointCount(0, text.length) > 16000 ||
+                text.toByteArray(Charsets.UTF_8).size > 16384)
         ) {
             toast(Loc.t("消息过长，请分段发送", "Message too long. Split it into parts."))
             return
         }
         val draft = state.drafts[key] ?: ""
+        val quote = state.quotes[key]
         val gen = generation
         state = state.copy(sending = state.sending + key)
         viewModelScope.launch {
             try {
-                repository.send(route, text)
+                repository.send(route, text, images, quote?.id ?: 0L)
                 if (gen != generation) return@launch
                 if ((state.drafts[key] ?: "") == draft) {
                     state = state.copy(drafts = state.drafts - key)
+                }
+                if (state.draftImages[key].orEmpty() == images) {
+                    state = state.copy(draftImages = state.draftImages - key)
+                }
+                if (state.quotes[key]?.id == quote?.id) {
+                    state = state.copy(quotes = state.quotes - key)
                 }
                 if (state.failedKey == key) state = state.copy(failedKey = "")
                 if (ChatHelpers.currentChatKey(state) == key) loadMessages(false, true)
@@ -623,6 +633,8 @@ class ChatViewModel(
                     rawId = item.id,
                     groupId = groupId,
                     title = item.title,
+                    kind = item.kind,
+                    status = item.status,
                 )
                 val topicList = listOf(topic) + (state.topics[groupId] ?: emptyList())
                 val conv = Conversation(
@@ -686,7 +698,7 @@ class ChatViewModel(
                     name = peerDto.name.ifEmpty { peerDto.handle },
                     handle = peerDto.handle,
                     host = peerDto.remote.ifEmpty { Loc.t("本机", "Local") },
-                    model = peerDto.model.ifEmpty { peerDto.agentKind.ifEmpty { "Agent" } },
+                    model = ChatFormat.modelDisplay(peerDto.model).ifEmpty { peerDto.agentKind.ifEmpty { "Agent" } },
                     color = "c${1 + (state.members.size % 5)}",
                 )).copy(dmId = group.id)
                 val members = state.members + (key to peer)
@@ -892,6 +904,16 @@ class ChatViewModel(
     fun insertMention(handle: String) {
         val key = ChatHelpers.currentChatKey(state)
         if (key.isEmpty()) return
+        val route = state.routes[key]
+        val members = route?.let { ChatHelpers.membersOf(state, it.groupId) }.orEmpty()
+        val member = members.firstOrNull { it.handle == handle || it.key == handle || it.name == handle }
+        if (member != null) {
+            val current = state.drafts[key] ?: ""
+            if (MentionLogic.isMentioned(current, member, members)) return
+            val next = MentionLogic.insert(current, member, members)
+            state = state.copy(drafts = if (next.isEmpty()) state.drafts - key else state.drafts + (key to next))
+            return
+        }
         val current = state.drafts[key] ?: ""
         val next = if (current.isEmpty() || current.endsWith(" ") || current.endsWith("\n")) {
             "$current@$handle "
@@ -899,6 +921,86 @@ class ChatViewModel(
             "$current @$handle "
         }
         state = state.copy(drafts = state.drafts + (key to next))
+    }
+
+    fun toggleMention(memberKey: String) {
+        val key = ChatHelpers.currentChatKey(state)
+        if (key.isEmpty()) return
+        val route = state.routes[key] ?: return
+        val members = ChatHelpers.membersOf(state, route.groupId)
+        val member = members.firstOrNull { it.key == memberKey || it.handle == memberKey } ?: return
+        val current = state.drafts[key] ?: ""
+        val next = MentionLogic.toggle(current, member, members)
+        state = state.copy(drafts = if (next.isEmpty()) state.drafts - key else state.drafts + (key to next))
+    }
+
+    fun addDraftImage(image: DraftImage) {
+        val key = ChatHelpers.currentChatKey(state)
+        if (key.isEmpty()) return
+        val current = state.draftImages[key].orEmpty()
+        if (current.size >= 4) {
+            toast(Loc.t("最多添加 4 张图片", "Up to 4 images"))
+            return
+        }
+        val mime = image.mimeType.lowercase()
+        if (mime !in setOf("image/png", "image/jpeg", "image/webp", "image/gif")) {
+            toast(Loc.t("图片读取失败或超过大小限制", "Could not read image or image too large"))
+            return
+        }
+        val bytes = runCatching { java.util.Base64.getDecoder().decode(image.data) }.getOrNull()
+        if (bytes == null || bytes.isEmpty()) {
+            toast(Loc.t("图片读取失败或超过大小限制", "Could not read image or image too large"))
+            return
+        }
+        val existing = current.sumOf {
+            runCatching { java.util.Base64.getDecoder().decode(it.data).size }.getOrDefault(0)
+        }
+        if (existing + bytes.size > 2 * 1024 * 1024) {
+            toast(Loc.t("图片总大小超过限制", "Images are too large in total"))
+            return
+        }
+        state = state.copy(draftImages = state.draftImages + (key to (current + image)))
+    }
+
+    fun removeDraftImage(key: String, index: Int) {
+        val current = state.draftImages[key].orEmpty()
+        if (index !in current.indices) return
+        val next = current.toMutableList().also { it.removeAt(index) }
+        state = state.copy(
+            draftImages = if (next.isEmpty()) state.draftImages - key else state.draftImages + (key to next),
+        )
+    }
+
+    fun quoteMessage(message: MessageDto) {
+        val key = ChatHelpers.currentChatKey(state)
+        val route = state.routes[key] ?: return
+        val members = ChatHelpers.membersOf(state, route.groupId)
+        val sender = members.firstOrNull { it.id == message.senderId }
+            ?: members.firstOrNull { it.name == message.sender || it.handle == message.sender }
+        val author = when (message.kind) {
+            "user" -> Loc.t("你", "You")
+            "member" -> sender?.name ?: message.sender.ifEmpty { Loc.t("成员", "Member") }
+            else -> message.sender
+        }
+        val preview = ChatFormat.quotePreview(message.text, message.images.isNotEmpty())
+        state = state.copy(quotes = state.quotes + (key to QuoteTarget(message.id, author, preview)))
+        if (message.kind == "member" && sender != null && state.screen != Screen.DmChat) {
+            val draft = state.drafts[key] ?: ""
+            if (!MentionLogic.isMentioned(draft, sender, members)) {
+                val next = MentionLogic.insert(draft, sender, members)
+                state = state.copy(drafts = state.drafts + (key to next))
+            }
+        }
+    }
+
+    fun clearQuote() {
+        val key = ChatHelpers.currentChatKey(state)
+        if (key.isEmpty() || !state.quotes.containsKey(key)) return
+        state = state.copy(quotes = state.quotes - key)
+    }
+
+    fun notify(text: String) {
+        toast(text)
     }
 
     fun refreshAction() {

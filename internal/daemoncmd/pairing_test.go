@@ -65,7 +65,7 @@ func (fakePairingBackend) PageMessages(context.Context, string, int64, int) (cha
 	return chatbridge.MessagePage{}, nil
 }
 
-func (fakePairingBackend) SendMessage(context.Context, string, string, string) error {
+func (fakePairingBackend) SendMessage(context.Context, string, string, string, []chatbridge.Image, int64) error {
 	return nil
 }
 

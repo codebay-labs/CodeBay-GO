@@ -26,23 +26,68 @@ type Member struct {
 type Topic struct {
 	ID          string `json:"id"`
 	Title       string `json:"title"`
+	Kind        string `json:"kind,omitempty"`
+	Status      string `json:"status,omitempty"`
 	IsMain      bool   `json:"is_main,omitempty"`
 	ParentMsgID int64  `json:"parent_msg_id,omitempty"`
 	DoneMeans   string `json:"done_means,omitempty"`
 	VerifyState string `json:"verify_state,omitempty"`
 }
 
+// Tool is the phone-facing summary of one tool call in a member turn. The
+// desktop timeline shows the same bounded command and output.
+type Tool struct {
+	Name        string `json:"name"`
+	Kind        string `json:"kind,omitempty"`
+	Status      string `json:"status,omitempty"`
+	Detail      string `json:"detail,omitempty"`
+	Command     string `json:"command,omitempty"`
+	Output      string `json:"output,omitempty"`
+	PhaseIdx    int    `json:"phase_idx,omitempty"`
+	Phase       string `json:"phase,omitempty"`
+	StartedMs   int64  `json:"started_ms,omitempty"`
+	EndedMs     int64  `json:"ended_ms,omitempty"`
+	SavedTokens int64  `json:"saved_tokens,omitempty"`
+}
+
+// Image is one bounded, browser-friendly attachment on a message or send.
+type Image struct {
+	MimeType string `json:"mime_type"`
+	Data     string `json:"data"`
+}
+
+// ContextUsage is the numeric token-window snapshot of one reply turn.
+type ContextUsage struct {
+	Used        uint64 `json:"used"`
+	Size        uint64 `json:"size"`
+	Managed     bool   `json:"managed,omitempty"`
+	ProxyInput  uint64 `json:"proxy_input,omitempty"`
+	ProxyOutput uint64 `json:"proxy_output,omitempty"`
+	Compact     string `json:"compact,omitempty"`
+	AfterUsed   uint64 `json:"after_used,omitempty"`
+	AfterSize   uint64 `json:"after_size,omitempty"`
+}
+
 // Message is the public message shape. Only whitelisted fields are exposed.
 type Message struct {
-	SenderID     string   `json:"sender_id,omitempty"`
-	ID           int64    `json:"id"`
-	Sender       string   `json:"sender"`
-	SenderRemote string   `json:"sender_remote,omitempty"`
-	Kind         string   `json:"kind"`
-	Text         string   `json:"text"`
-	Status       string   `json:"status"`
-	CreatedAt    int64    `json:"created_at,omitempty"`
-	ToolNames    []string `json:"tool_names,omitempty"`
+	SenderID     string        `json:"sender_id,omitempty"`
+	ID           int64         `json:"id"`
+	Sender       string        `json:"sender"`
+	SenderRemote string        `json:"sender_remote,omitempty"`
+	Kind         string        `json:"kind"`
+	Text         string        `json:"text"`
+	Status       string        `json:"status"`
+	CreatedAt    int64         `json:"created_at,omitempty"`
+	ToolNames    []string      `json:"tool_names,omitempty"`
+	Tools        []Tool        `json:"tools,omitempty"`
+	Images       []Image       `json:"images,omitempty"`
+	Mentions     []string      `json:"mentions,omitempty"`
+	TriggerID    int64         `json:"trigger_id,omitempty"`
+	DurationMs   int64         `json:"duration_ms,omitempty"`
+	WorkAction   string        `json:"work_action,omitempty"`
+	DispatchMode string        `json:"dispatch_mode,omitempty"`
+	Hop          int           `json:"hop,omitempty"`
+	Context      *ContextUsage `json:"context,omitempty"`
 }
 
 type groupsResponse struct {
@@ -66,9 +111,11 @@ type createTopicRequest struct {
 }
 
 type sendMessageRequest struct {
-	GroupID string `json:"group_id"`
-	TopicID string `json:"topic_id"`
-	Text    string `json:"text"`
+	GroupID string  `json:"group_id"`
+	TopicID string  `json:"topic_id"`
+	Text    string  `json:"text"`
+	Images  []Image `json:"images,omitempty"`
+	ReplyTo int64   `json:"reply_to,omitempty"`
 }
 
 type okResponse struct {
@@ -110,6 +157,8 @@ type MemberInfo struct {
 type TopicInfo struct {
 	ID          string
 	Title       string
+	Kind        string
+	Status      string
 	IsMain      bool
 	ParentMsgID int64
 	DoneMeans   string
@@ -127,6 +176,15 @@ type MessageInfo struct {
 	Status       string
 	CreatedAt    int64
 	ToolNames    []string
+	Tools        []Tool
+	Images       []Image
+	Mentions     []string
+	TriggerID    int64
+	DurationMs   int64
+	WorkAction   string
+	DispatchMode string
+	Hop          int
+	Context      *ContextUsage
 }
 
 // MessagePage is one ascending page of sanitized messages.

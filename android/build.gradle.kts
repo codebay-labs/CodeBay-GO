@@ -44,11 +44,7 @@ kotlin.compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.J
 // Package the same portrait sheet and vector artwork used by the desktop.
 val desktopAvatars by tasks.registering(Sync::class) {
     from("../internal/app/assets") {
-        include("avatars/people.jpg", "agents/*.svg")
-        for (icon in listOf("feishu-group", "alert", "code", "sparkles", "shield-check",
-            "cpu", "workflow", "git-branch", "wrench", "list-checks", "bell", "terminal")) {
-            include("uiicons/$icon.svg")
-        }
+        include("avatars/people.jpg", "agents/*.svg", "uiicons/*.svg")
     }
     into(layout.buildDirectory.dir("generated/desktopAvatars"))
 }

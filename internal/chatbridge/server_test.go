@@ -2,6 +2,7 @@ package chatbridge
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"math"
@@ -39,6 +40,8 @@ type sendCall struct {
 	ChannelID string
 	TopicID   string
 	Text      string
+	Images    []Image
+	ReplyTo   int64
 }
 
 type fakeBackend struct {
@@ -140,10 +143,10 @@ func (f *fakeBackend) PageMessages(_ context.Context, topicID string, before int
 	return f.page, nil
 }
 
-func (f *fakeBackend) SendMessage(_ context.Context, channelID, topicID, text string) error {
+func (f *fakeBackend) SendMessage(_ context.Context, channelID, topicID, text string, images []Image, replyTo int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.sends = append(f.sends, sendCall{ChannelID: channelID, TopicID: topicID, Text: text})
+	f.sends = append(f.sends, sendCall{ChannelID: channelID, TopicID: topicID, Text: text, Images: images, ReplyTo: replyTo})
 	return f.sendErr
 }
 
@@ -851,12 +854,15 @@ func TestSendMessageThroughFakeIPC(t *testing.T) {
 		{`{"group_id":"g1","topic_id":"t1","text":"@dev hello","members":["dev"]}`, http.StatusBadRequest, ""},
 		{`{"group_id":"g1","topic_id":"t1","text":"@dev hello","images":["x"]}`, http.StatusBadRequest, ""},
 		{`{"group_id":"g1","topic_id":"t1","text":"@dev hello","immediate":true}`, http.StatusBadRequest, ""},
-		{`{"group_id":"g1","topic_id":"t1","text":"@dev hello","reply_to":1}`, http.StatusBadRequest, ""},
 		{`{"group_id":"g1","topic_id":"t1","text":"@dev hello","channel_id":"g1"}`, http.StatusBadRequest, ""},
+		{`{"group_id":"g1","topic_id":"t1","text":"@dev hello","reply_to":-1}`, http.StatusBadRequest, ""},
+		{`{"group_id":"g1","topic_id":"t1","text":"@dev hello","images":[{"mime_type":"text/plain","data":"aGk="}]}`, http.StatusBadRequest, ""},
+		{`{"group_id":"g1","topic_id":"t1","text":"@dev hello","images":[{"mime_type":"image/png","data":"not-base64"}]}`, http.StatusBadRequest, ""},
 		{`{"group_id":"g1","topic_id":"t1","text":"   "}`, http.StatusBadRequest, ""},
 		{`{"group_id":"g1","topic_id":"t1","text":""}`, http.StatusBadRequest, ""},
 		{`{"group_id":"g1","topic_id":"t1","text":"` + strings.Repeat("a", DefaultMaxTextBytes+1) + `"}`, http.StatusBadRequest, ""},
-		{`{"group_id":"g1","topic_id":"t1","text":"` + strings.Repeat("a", 70<<10) + `"}`, http.StatusRequestEntityTooLarge, ""},
+		{`{"group_id":"g1","topic_id":"t1","text":"` + strings.Repeat("a", 70<<10) + `"}`, http.StatusBadRequest, ""},
+		{`{"group_id":"g1","topic_id":"t1","text":"` + strings.Repeat("a", DefaultMaxSendBodyBytes+10) + `"}`, http.StatusRequestEntityTooLarge, ""},
 		{`{"group_id":"g1","topic_id":"t1","text":"hi"}`, http.StatusUnsupportedMediaType, "text/plain"},
 		{`{"group_id":"g1","topic_id":"t1"}`, http.StatusBadRequest, ""},
 		{`not-json`, http.StatusBadRequest, ""},
@@ -877,6 +883,30 @@ func TestSendMessageThroughFakeIPC(t *testing.T) {
 	}
 	if fake.Count(protocol.MethodChannelsSend) != 1 {
 		t.Fatalf("send calls changed: %d", fake.Count(protocol.MethodChannelsSend))
+	}
+
+	// Quote replies and bounded images are forwarded to the desktop once.
+	tiny := base64.StdEncoding.EncodeToString([]byte("png-bytes"))
+	rec = request(server, http.MethodPost, "/v1/messages",
+		`{"group_id":"g1","topic_id":"t1","text":"","reply_to":12,"images":[{"mime_type":"image/png","data":"`+tiny+`"}]}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("image send status = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	var extended recordedIPCCall
+	for _, c := range fake.Calls() {
+		if c.Method == protocol.MethodChannelsSend {
+			extended = c
+		}
+	}
+	var gotReply int64
+	decodeParam(t, extended, "reply_to", &gotReply)
+	var gotImages []struct {
+		MimeType string `json:"mimeType"`
+		Data     string `json:"data"`
+	}
+	decodeParam(t, extended, "images", &gotImages)
+	if gotReply != 12 || len(gotImages) != 1 || gotImages[0].MimeType != "image/png" || gotImages[0].Data != tiny {
+		t.Fatalf("extended send = reply=%d images=%+v", gotReply, gotImages)
 	}
 
 	// Write failures are not retried and never leak upstream details.

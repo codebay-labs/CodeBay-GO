@@ -95,16 +95,20 @@ class ChatRepository(private val call: suspend (String, Map<String, Any?>) -> JV
         return MessagePageDto(messages = rows.toList(), hasMore = more)
     }
 
-    suspend fun send(route: Route, text: String) {
+    suspend fun send(route: Route, text: String, images: List<DraftImage> = emptyList(), replyTo: Long = 0L) {
+        val args = linkedMapOf<String, Any?>(
+            "group_id" to route.groupId,
+            "topic_id" to route.topicId,
+            "text" to text,
+        )
+        if (images.isNotEmpty()) {
+            args["images"] = images.map {
+                linkedMapOf("mime_type" to it.mimeType, "data" to it.data)
+            }
+        }
+        if (replyTo > 0L) args["reply_to"] = replyTo
         ApiParsing.parseOk(
-            call(
-                "send",
-                linkedMapOf(
-                    "group_id" to route.groupId,
-                    "topic_id" to route.topicId,
-                    "text" to text,
-                ),
-            ),
+            call("send", args),
         )
     }
 

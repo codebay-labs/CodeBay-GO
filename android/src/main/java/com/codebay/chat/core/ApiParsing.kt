@@ -19,7 +19,7 @@ object ApiParsing {
             name = item.optString("name") ?: "",
             remote = item.optString("remote") ?: "",
             agentKind = item.optString("agent_kind") ?: "",
-            model = item.optString("model") ?: "",
+            model = ChatFormat.modelDisplay(item.optString("model") ?: ""),
         )
     }
 
@@ -50,10 +50,13 @@ object ApiParsing {
         return TopicDto(
             id = id,
             title = item.optString("title") ?: "",
+            kind = item.optString("kind")?.ifEmpty { "general" } ?: "general",
+            status = item.optString("status")?.ifEmpty { "open" } ?: "open",
             isMain = item.optBool("is_main", false),
             parentMsgId = item.optLong("parent_msg_id", 0L),
             doneMeans = item.optString("done_means") ?: "",
             verifyState = item.optString("verify_state") ?: "",
+            updatedAt = item.optLong("updated_at", 0L),
         )
     }
 
@@ -92,7 +95,55 @@ object ApiParsing {
         val item = obj(value)
         val id = item.optLong("id", 0L)
         if (id <= 0L) throw ApiException("message id")
-        val tools = item.get("tool_names")?.let { arr(it).strings() } ?: emptyList()
+        val toolNames = item.get("tool_names")?.let { runCatching { arr(it).strings() }.getOrNull() } ?: emptyList()
+        val tools = item.get("tools")?.let { raw ->
+            arr(raw).items.mapNotNull { entry ->
+                val row = entry as? JValue.Obj ?: return@mapNotNull null
+                val name = row.optString("name")?.trim().orEmpty()
+                if (name.isEmpty()) return@mapNotNull null
+                ToolDto(
+                    name = name,
+                    kind = row.optString("kind") ?: "",
+                    status = row.optString("status") ?: "",
+                    detail = row.optString("detail") ?: "",
+                    command = row.optString("command") ?: "",
+                    output = row.optString("output") ?: "",
+                    phaseIdx = row.optLong("phase_idx", 0L).toInt(),
+                    phase = row.optString("phase") ?: "",
+                    startedMs = row.optLong("started_ms", 0L),
+                    endedMs = row.optLong("ended_ms", 0L),
+                    savedTokens = row.optLong("saved_tokens", 0L),
+                )
+            }
+        } ?: emptyList()
+        val names = if (tools.isNotEmpty()) tools.map { it.name } else toolNames
+        val images = item.get("images")?.let { raw ->
+            runCatching {
+                arr(raw).items.mapNotNull { entry ->
+                    val row = entry as? JValue.Obj ?: return@mapNotNull null
+                    val mime = row.optString("mime_type")?.trim().orEmpty()
+                    val data = row.optString("data") ?: ""
+                    if (mime.isEmpty() || data.isEmpty() || data.length > 4_000_000) return@mapNotNull null
+                    MessageImageDto(mime, data)
+                }
+            }.getOrNull() ?: emptyList()
+        } ?: emptyList()
+        val mentions = item.get("mentions")?.let { raw ->
+            runCatching { arr(raw).strings().filter { it.isNotBlank() }.take(32) }.getOrNull() ?: emptyList()
+        } ?: emptyList()
+        val context = (item.get("context") as? JValue.Obj)?.let { row ->
+            val size = row.optLong("size", 0L)
+            if (size <= 0L) null else TurnContextDto(
+                used = row.optLong("used", 0L),
+                size = size,
+                managed = row.optBool("managed", false),
+                proxyInput = row.optLong("proxy_input", 0L),
+                proxyOutput = row.optLong("proxy_output", 0L),
+                compact = row.optString("compact") ?: "",
+                afterUsed = row.optLong("after_used", 0L),
+                afterSize = row.optLong("after_size", 0L),
+            )
+        }
         return MessageDto(
             id = id,
             senderId = item.optString("sender_id") ?: "",
@@ -102,7 +153,16 @@ object ApiParsing {
             text = item.optString("text") ?: "",
             status = item.optString("status") ?: "",
             createdAt = item.optLong("created_at", 0L),
-            toolNames = tools,
+            toolNames = names,
+            tools = if (tools.isNotEmpty()) tools else names.map { ToolDto(name = it) },
+            images = images,
+            mentions = mentions,
+            triggerId = item.optLong("trigger_id", 0L),
+            durationMs = item.optLong("duration_ms", 0L),
+            workAction = item.optString("work_action") ?: "",
+            dispatchMode = item.optString("dispatch_mode") ?: "",
+            hop = item.optLong("hop", 0L).toInt(),
+            context = context,
         )
     }
 

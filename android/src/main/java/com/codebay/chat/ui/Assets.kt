@@ -22,6 +22,10 @@ object AppAssets {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap?>?): Boolean =
             size > 24
     }
+    private val imageCache = object : LinkedHashMap<String, Bitmap?>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap?>?): Boolean =
+            size > 32
+    }
 
     @Volatile
     private var people: Bitmap? = null
@@ -56,9 +60,13 @@ object AppAssets {
 
     fun uiIcon(name: String): SvgGraphic? = synchronized(iconCache) {
         iconCache.getOrPut(name) {
-            val inner = UI_ICONS[name] ?: return@getOrPut fallbackGraphic()
-            val xml = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">$inner</svg>"""
-            SvgParser.parse(ByteArrayInputStream(xml.toByteArray()), true) ?: fallbackGraphic()
+            val inner = UI_ICONS[name]
+            if (inner != null) {
+                val xml = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">$inner</svg>"""
+                SvgParser.parse(ByteArrayInputStream(xml.toByteArray()), true) ?: fallbackGraphic()
+            } else {
+                assetSvg("uiicons/$name.svg", true) ?: fallbackGraphic()
+            }
         }
     }
 
@@ -112,6 +120,20 @@ object AppAssets {
         return bitmap
     }
 
+    fun base64Bitmap(data: String): Bitmap? {
+        synchronized(imageCache) {
+            if (imageCache.containsKey(data)) return imageCache[data]
+        }
+        val bitmap = try {
+            val bytes = Base64.decode(data, Base64.DEFAULT)
+            if (bytes.size > 3 * 1024 * 1024) null else BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } catch (_: Exception) {
+            null
+        }
+        synchronized(imageCache) { imageCache[data] = bitmap }
+        return bitmap
+    }
+
     private val UI_ICONS = mapOf(
         "system" to """<rect x="2.5" y="4" width="19" height="13" rx="3"/><path d="M12 17v3m-4 0h8"/>""",
         "sun" to """<circle cx="12" cy="12" r="4.3"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>""",
@@ -136,6 +158,7 @@ object AppAssets {
         "contacts" to """<circle cx="9.5" cy="8" r="3.7"/><path d="M2.7 19.5c.1-3.5 3-5.3 6.8-5.3s6.7 1.8 6.8 5.3M16 4.6a3.6 3.6 0 0 1 0 6.8m2 3.3c2.1.7 3.2 2.3 3.3 4.6"/>""",
         "user" to """<circle cx="12" cy="7.6" r="4"/><path d="M4.5 19c0-3.2 3.3-5.1 7.5-5.1s7.5 1.9 7.5 5.1c0 1-1 1.5-2.1 1.5H6.6c-1.1 0-2.1-.5-2.1-1.5Z"/>""",
         "hash" to """<path d="M9.8 4 6.9 20M17 4l-2.9 16M5 9h15M4 15h15"/>""",
+        "image" to """<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M4 17l5-5 4 4 2.5-2.5L20 18"/>""",
     )
 }
 

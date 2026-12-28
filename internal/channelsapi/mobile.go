@@ -1,16 +1,38 @@
 package channelsapi
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	_ "image/gif"
+	"image/jpeg"
+	_ "image/png"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
+	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 )
 
-const mobilePageBudget = 900 << 10
+const (
+	mobilePageBudget       = 900 << 10
+	mobileMaxTools         = 20
+	mobileMaxImages        = 4
+	mobileImageBudget      = 420 << 10
+	mobileCommandLimit     = 4 << 10
+	mobileOutputLimit      = 8 << 10
+	mobileDetailLimit      = 2 << 10
+	mobilePhaseLimit       = 512
+	mobileImageMaxSide     = 960
+	mobileImageQuality     = 70
+	mobileImageFallbackMax = 640
+)
 
 // A continuation pins the message and its revision so edits cannot mix chunks.
 func mobileTextPart(m channels.Message, offset int, revision string) (map[string]any, error) {
@@ -33,6 +55,298 @@ func mobileTextPart(m channels.Message, offset int, revision string) (map[string
 	return part, nil
 }
 
+func clipMobileText(raw string, limit int, tail bool) string {
+	if raw == "" || limit <= 0 {
+		return ""
+	}
+	s := strings.ToValidUTF8(raw, "")
+	if len(s) <= limit {
+		return s
+	}
+	if tail {
+		start := len(s) - limit
+		for start < len(s) && !utf8.RuneStart(s[start]) {
+			start++
+		}
+		return "…" + s[start:]
+	}
+	end := limit
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end] + "…"
+}
+
+func mobileTools(tools []channels.ToolSummary) []map[string]any {
+	if len(tools) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, 0, min(len(tools), mobileMaxTools))
+	for _, tool := range tools {
+		if len(out) >= mobileMaxTools {
+			break
+		}
+		name := strings.TrimSpace(clipMobileText(tool.Name, 2048, false))
+		if name == "" {
+			continue
+		}
+		row := map[string]any{"name": name}
+		if v := strings.TrimSpace(tool.Kind); v != "" {
+			row["kind"] = clipMobileText(v, 64, false)
+		}
+		if v := strings.TrimSpace(tool.Status); v != "" {
+			row["status"] = clipMobileText(v, 64, false)
+		}
+		if v := strings.TrimSpace(tool.Detail); v != "" {
+			row["detail"] = clipMobileText(v, mobileDetailLimit, false)
+		}
+		if v := strings.TrimSpace(tool.Command); v != "" {
+			row["command"] = clipMobileText(v, mobileCommandLimit, false)
+		}
+		if v := strings.TrimSpace(tool.Output); v != "" {
+			row["output"] = clipMobileText(v, mobileOutputLimit, true)
+		}
+		if tool.PhaseIdx > 0 {
+			row["phase_idx"] = tool.PhaseIdx
+		}
+		if v := strings.TrimSpace(tool.Phase); v != "" {
+			row["phase"] = clipMobileText(v, mobilePhaseLimit, false)
+		}
+		if tool.StartedMs > 0 {
+			row["started_ms"] = tool.StartedMs
+		}
+		if tool.EndedMs > 0 {
+			row["ended_ms"] = tool.EndedMs
+		}
+		if tool.SavedTokens > 0 {
+			row["saved_tokens"] = tool.SavedTokens
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+type mobileImage struct {
+	MimeType string `json:"mime_type"`
+	Data     string `json:"data"`
+}
+
+var (
+	mobileImageMu    sync.Mutex
+	mobileImageCache = map[string]mobileImage{}
+	mobileImageOrder []string
+)
+
+func cacheMobileImage(key string, value mobileImage) {
+	mobileImageMu.Lock()
+	defer mobileImageMu.Unlock()
+	if _, ok := mobileImageCache[key]; !ok {
+		mobileImageOrder = append(mobileImageOrder, key)
+	}
+	mobileImageCache[key] = value
+	for len(mobileImageOrder) > 64 {
+		oldest := mobileImageOrder[0]
+		mobileImageOrder = mobileImageOrder[1:]
+		delete(mobileImageCache, oldest)
+	}
+}
+
+func lookupMobileImage(key string) (mobileImage, bool) {
+	mobileImageMu.Lock()
+	defer mobileImageMu.Unlock()
+	value, ok := mobileImageCache[key]
+	return value, ok
+}
+
+func encodeMobileImage(data []byte, mime string, maxSide, quality int) (mobileImage, bool) {
+	src, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return mobileImage{}, false
+	}
+	bounds := src.Bounds()
+	w, h := bounds.Dx(), bounds.Dy()
+	if w <= 0 || h <= 0 {
+		return mobileImage{}, false
+	}
+	scale := 1.0
+	if side := max(w, h); side > maxSide {
+		scale = float64(maxSide) / float64(side)
+	}
+	dw, dh := max(1, int(float64(w)*scale)), max(1, int(float64(h)*scale))
+	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
+	draw.Draw(dst, dst.Bounds(), &image.Uniform{C: color.White}, image.Point{}, draw.Src)
+	for y := 0; y < dh; y++ {
+		sy := bounds.Min.Y + int(float64(y)/scale)
+		if sy >= bounds.Max.Y {
+			sy = bounds.Max.Y - 1
+		}
+		for x := 0; x < dw; x++ {
+			sx := bounds.Min.X + int(float64(x)/scale)
+			if sx >= bounds.Max.X {
+				sx = bounds.Max.X - 1
+			}
+			dst.Set(x, y, color.NRGBAModel.Convert(src.At(sx, sy)).(color.NRGBA))
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: quality}); err != nil {
+		return mobileImage{}, false
+	}
+	return mobileImage{MimeType: "image/jpeg", Data: base64.StdEncoding.EncodeToString(buf.Bytes())}, true
+}
+
+func mobileImageRecord(img acp.Image, maxSide, quality int) (mobileImage, bool) {
+	mime := strings.ToLower(strings.TrimSpace(img.MimeType))
+	switch mime {
+	case "image/png", "image/jpeg", "image/webp", "image/gif":
+	default:
+		return mobileImage{}, false
+	}
+	data, err := base64.StdEncoding.DecodeString(img.Data)
+	if err != nil || len(data) == 0 || len(data) > 8<<20 {
+		return mobileImage{}, false
+	}
+	key := fmt.Sprintf("%s:%d:%d:%x", mime, maxSide, quality, sha256.Sum256(data))
+	if cached, ok := lookupMobileImage(key); ok {
+		return cached, true
+	}
+	var result mobileImage
+	if mime == "image/gif" {
+		if len(data) > 160<<10 {
+			return mobileImage{}, false
+		}
+		result = mobileImage{MimeType: mime, Data: base64.StdEncoding.EncodeToString(data)}
+	} else if cfg, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil &&
+		max(cfg.Width, cfg.Height) <= maxSide && len(data) <= 160<<10 {
+		result = mobileImage{MimeType: mime, Data: base64.StdEncoding.EncodeToString(data)}
+	} else if encoded, ok := encodeMobileImage(data, mime, maxSide, quality); ok {
+		result = encoded
+	} else if len(data) <= 160<<10 {
+		result = mobileImage{MimeType: mime, Data: base64.StdEncoding.EncodeToString(data)}
+	} else {
+		return mobileImage{}, false
+	}
+	cacheMobileImage(key, result)
+	return result, true
+}
+
+func mobileImages(images []acp.Image) []map[string]any {
+	if len(images) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, 0, min(len(images), mobileMaxImages))
+	total := 0
+	for _, img := range images {
+		if len(out) >= mobileMaxImages {
+			break
+		}
+		rec, ok := mobileImageRecord(img, mobileImageMaxSide, mobileImageQuality)
+		if !ok {
+			continue
+		}
+		if total+len(rec.Data) > mobileImageBudget {
+			if len(out) > 0 {
+				continue
+			}
+			rec, ok = mobileImageRecord(img, mobileImageFallbackMax, 55)
+			if !ok || len(rec.Data) > mobileImageBudget {
+				continue
+			}
+		}
+		total += len(rec.Data)
+		out = append(out, map[string]any{"mime_type": rec.MimeType, "data": rec.Data})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func mobileContext(ctx *acp.TurnContext) map[string]any {
+	if ctx == nil || ctx.Size == 0 {
+		return nil
+	}
+	out := map[string]any{"used": ctx.Used, "size": ctx.Size}
+	if ctx.Managed {
+		out["managed"] = true
+	}
+	if ctx.ProxyInput > 0 {
+		out["proxy_input"] = ctx.ProxyInput
+	}
+	if ctx.ProxyOutput > 0 {
+		out["proxy_output"] = ctx.ProxyOutput
+	}
+	if ctx.Compact != "" {
+		out["compact"] = ctx.Compact
+	}
+	if ctx.AfterUsed > 0 {
+		out["after_used"] = ctx.AfterUsed
+	}
+	if ctx.AfterSize > 0 {
+		out["after_size"] = ctx.AfterSize
+	}
+	return out
+}
+
+func mobileMentions(handles []string) []string {
+	if len(handles) == 0 {
+		return nil
+	}
+	out := make([]string, 0, min(len(handles), 32))
+	for _, handle := range handles {
+		handle = strings.TrimSpace(handle)
+		if handle == "" || len(handle) > 200 || !utf8.ValidString(handle) {
+			continue
+		}
+		out = append(out, handle)
+		if len(out) == 32 {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func mobileMessageFields(m channels.Message) map[string]any {
+	fields := map[string]any{
+		"id": m.ID, "sender_type": m.SenderType, "sender_id": m.SenderID,
+		"sender_name": m.SenderName, "sender_handle": m.SenderHandle, "sender_remote": m.SenderRemote,
+		"text": m.Text, "status": m.Status, "created_at": m.CreatedAt,
+	}
+	if tools := mobileTools(m.Tools); len(tools) > 0 {
+		fields["tools"] = tools
+	}
+	if images := mobileImages(m.Images); len(images) > 0 {
+		fields["images"] = images
+	}
+	if mentions := mobileMentions(m.Mentions); len(mentions) > 0 {
+		fields["mentions"] = mentions
+	}
+	if m.TriggerID > 0 {
+		fields["trigger_id"] = m.TriggerID
+	}
+	if m.DurationMs > 0 {
+		fields["duration_ms"] = m.DurationMs
+	}
+	if m.Hop > 0 {
+		fields["hop"] = m.Hop
+	}
+	if m.Source == "channel_mcp" && m.Status == channels.MessageDone && len(m.Tools) == 0 && len(m.Images) == 0 {
+		if v := strings.TrimSpace(m.WorkAction); v != "" {
+			fields["work_action"] = v
+		}
+		if v := strings.TrimSpace(m.DispatchMode); v != "" {
+			fields["dispatch_mode"] = v
+		}
+	}
+	if ctx := mobileContext(m.Context); len(ctx) > 0 {
+		fields["context"] = ctx
+	}
+	return fields
+}
+
 // Project before IPC encoding. The normal timeline includes full tool logs,
 // images and work history, which can exceed the frame limit in one turn.
 func mobilePage(msgs []channels.Message, older bool) (map[string]any, error) {
@@ -42,20 +356,7 @@ func mobilePage(msgs []channels.Message, older bool) (map[string]any, error) {
 	size := 0
 	for i := len(msgs) - 1; i >= 0; i-- {
 		m := msgs[i]
-		tools := make([]map[string]string, 0, min(20, len(m.Tools)))
-		for _, tool := range m.Tools {
-			if name := strings.TrimSpace(tool.Name); name != "" {
-				tools = append(tools, map[string]string{"name": name})
-				if len(tools) == 20 {
-					break
-				}
-			}
-		}
-		fields := map[string]any{
-			"id": m.ID, "sender_type": m.SenderType, "sender_id": m.SenderID,
-			"sender_name": m.SenderName, "sender_handle": m.SenderHandle, "sender_remote": m.SenderRemote,
-			"text": m.Text, "status": m.Status, "created_at": m.CreatedAt, "tools": tools,
-		}
+		fields := mobileMessageFields(m)
 		row, err := json.Marshal(fields)
 		if err != nil {
 			return nil, err
@@ -109,10 +410,19 @@ func mobileChannels(list []channels.Channel) []map[string]any {
 		topics := make([]map[string]any, 0, len(ch.Topics))
 		main, _ := ch.MainTopic()
 		for _, t := range ch.Topics {
-			topics = append(topics, map[string]any{
+			status := t.Status
+			if status == "" {
+				status = channels.TopicOpen
+			}
+			row := map[string]any{
 				"id": t.ID, "title": t.Title, "is_main": t.ID == main.ID, "parent_msg_id": t.ParentMsgID,
+				"kind": string(channels.NormalizeTopicKind(t.Kind)), "status": string(status),
 				"done_means": t.DoneMeans, "verify": map[string]any{"state": t.Verify.State},
-			})
+			}
+			if !t.UpdatedAt.IsZero() {
+				row["updated_at"] = t.UpdatedAt.UnixMilli()
+			}
+			topics = append(topics, row)
 		}
 		out = append(out, map[string]any{
 			"id": ch.ID, "name": ch.Name, "avatar": ch.Avatar, "kind": ch.Kind,

@@ -24,10 +24,13 @@ data class GroupDto(
 data class TopicDto(
     val id: String,
     val title: String = "",
+    val kind: String = "general",
+    val status: String = "open",
     val isMain: Boolean = false,
     val parentMsgId: Long = 0L,
     val doneMeans: String = "",
     val verifyState: String = "",
+    val updatedAt: Long = 0L,
 )
 
 data class PreviewDto(
@@ -43,6 +46,36 @@ data class InboxDto(
     val previews: Map<String, PreviewDto>,
 )
 
+data class ToolDto(
+    val name: String,
+    val kind: String = "",
+    val status: String = "",
+    val detail: String = "",
+    val command: String = "",
+    val output: String = "",
+    val phaseIdx: Int = 0,
+    val phase: String = "",
+    val startedMs: Long = 0L,
+    val endedMs: Long = 0L,
+    val savedTokens: Long = 0L,
+)
+
+data class MessageImageDto(
+    val mimeType: String,
+    val data: String,
+)
+
+data class TurnContextDto(
+    val used: Long = 0L,
+    val size: Long = 0L,
+    val managed: Boolean = false,
+    val proxyInput: Long = 0L,
+    val proxyOutput: Long = 0L,
+    val compact: String = "",
+    val afterUsed: Long = 0L,
+    val afterSize: Long = 0L,
+)
+
 data class MessageDto(
     val id: Long,
     val senderId: String = "",
@@ -53,6 +86,15 @@ data class MessageDto(
     val status: String = "",
     val createdAt: Long = 0L,
     val toolNames: List<String> = emptyList(),
+    val tools: List<ToolDto> = emptyList(),
+    val images: List<MessageImageDto> = emptyList(),
+    val mentions: List<String> = emptyList(),
+    val triggerId: Long = 0L,
+    val durationMs: Long = 0L,
+    val workAction: String = "",
+    val dispatchMode: String = "",
+    val hop: Int = 0,
+    val context: TurnContextDto? = null,
 )
 
 data class MessagePageDto(

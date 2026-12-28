@@ -41,7 +41,12 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -60,6 +65,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -69,6 +75,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -79,17 +88,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.codebay.chat.core.AvatarLogic
+import com.codebay.chat.core.ChatFormat
 import com.codebay.chat.core.ChatHelpers
 import com.codebay.chat.core.ChatKeys
 import com.codebay.chat.core.ChatUiState
 import com.codebay.chat.core.ChatViewModel
 import com.codebay.chat.core.Conversation
+import com.codebay.chat.core.DraftImage
 import com.codebay.chat.core.GroupDto
 import com.codebay.chat.core.HomeFilter
 import com.codebay.chat.core.Loc
 import com.codebay.chat.core.MdBlock
 import com.codebay.chat.core.MdInline
 import com.codebay.chat.core.Markdown
+import com.codebay.chat.core.MentionLogic
 import com.codebay.chat.core.MemberView
 import com.codebay.chat.core.MessageDto
 import com.codebay.chat.core.Overlay
@@ -98,8 +110,10 @@ import com.codebay.chat.core.Route
 import com.codebay.chat.core.Screen
 import com.codebay.chat.core.ThemeMode
 import com.codebay.chat.core.TopicView
+import com.codebay.chat.core.ToolDto
 import com.codebay.chat.core.Variant
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun Modifier.tap(enabled: Boolean = true, onClick: () -> Unit): Modifier {
@@ -256,11 +270,23 @@ fun Avatar(
 ) {
     val palette = LocalPalette.current
     if (type == "topic") {
+        val topic = ChatHelpers.topicOf(state, ref)
+        val style = ChatFormat.topicKind(topic?.kind ?: "", topic?.title ?: "")
+        val tint = when (style.icon) {
+            "bug" -> palette.red
+            "search", "clock" -> palette.warning
+            "sparkles" -> palette.primary
+            else -> palette.text2
+        }
         Box(
-            modifier = modifier.size(size).clip(CircleShape).background(palette.primarySoft),
+            modifier = modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(tint.copy(alpha = 0.14f))
+                .testTag("topic-avatar-${style.icon}"),
             contentAlignment = Alignment.Center,
         ) {
-            UiIcon("hash", size * 0.5f, palette.primary, strokeWidth = 2f)
+            UiIcon(style.icon, size * 0.5f, tint, strokeWidth = 1.9f)
         }
         return
     }
@@ -473,28 +499,48 @@ private fun InlineText(
     ownBubble: Boolean,
     fontSize: TextUnit,
     color: Color,
+    mentionMembers: List<MemberView> = emptyList(),
     modifier: Modifier = Modifier,
 ) {
-    val annotated = remember(nodes, palette, ownBubble, fontSize, color) {
+    val mentionKey = mentionMembers.joinToString("|") { "${it.key}:${it.name}:${it.handle}" }
+    val annotated = remember(nodes, palette, ownBubble, fontSize, color, mentionKey) {
         buildAnnotatedString {
+            fun appendMentionStyled(value: String, fallbackMention: Boolean) {
+                val ranges = if (mentionMembers.isNotEmpty()) MentionLogic.ranges(value, mentionMembers) else emptyList()
+                if (ranges.isNotEmpty()) {
+                    var position = 0
+                    for (range in ranges) {
+                        if (range.start > position) append(value.substring(position, range.start))
+                        pushStyle(
+                            SpanStyle(
+                                color = if (ownBubble) Color.White else palette.mention,
+                                fontWeight = FontWeight.SemiBold,
+                                textDecoration = if (ownBubble) TextDecoration.Underline else null,
+                            ),
+                        )
+                        append(value.substring(range.start, range.end))
+                        pop()
+                        position = range.end
+                    }
+                    if (position < value.length) append(value.substring(position))
+                } else if (fallbackMention && mentionMembers.isEmpty()) {
+                    pushStyle(
+                        SpanStyle(
+                            color = if (ownBubble) Color.White else palette.mention,
+                            fontWeight = FontWeight.SemiBold,
+                            textDecoration = if (ownBubble) TextDecoration.Underline else null,
+                        ),
+                    )
+                    append(value)
+                    pop()
+                } else {
+                    append(value)
+                }
+            }
             fun append(nodes: List<MdInline>) {
                 for (node in nodes) {
                     when (node) {
-                        is MdInline.Text -> {
-                            if (node.mention) {
-                                pushStyle(
-                                    SpanStyle(
-                                        color = if (ownBubble) Color.White else palette.mention,
-                                        fontWeight = FontWeight.SemiBold,
-                                        textDecoration = if (ownBubble) TextDecoration.Underline else null,
-                                    ),
-                                )
-                                append(node.value)
-                                pop()
-                            } else {
-                                append(node.value)
-                            }
-                        }
+                        is MdInline.Text -> appendMentionStyled(node.value, node.mention)
                         is MdInline.Bold -> {
                             pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
                             append(node.children)
@@ -550,12 +596,13 @@ private fun MarkdownBlocks(
     ownBubble: Boolean,
     baseSize: TextUnit,
     color: Color,
+    mentionMembers: List<MemberView> = emptyList(),
     modifier: Modifier = Modifier,
 ) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         for (block in blocks) {
             when (block) {
-                is MdBlock.Paragraph -> InlineText(block.inline, palette, ownBubble, baseSize, color)
+                is MdBlock.Paragraph -> InlineText(block.inline, palette, ownBubble, baseSize, color, mentionMembers)
                 is MdBlock.Heading -> {
                     val scale = when (block.level) {
                         1 -> 1.3f
@@ -568,6 +615,7 @@ private fun MarkdownBlocks(
                         ownBubble,
                         baseSize * scale,
                         color,
+                        mentionMembers,
                         Modifier.fillMaxWidth(),
                     )
                 }
@@ -588,6 +636,7 @@ private fun MarkdownBlocks(
                                     ownBubble,
                                     baseSize,
                                     color,
+                                    mentionMembers,
                                     Modifier.weight(1f),
                                 )
                             }
@@ -608,6 +657,7 @@ private fun MarkdownBlocks(
                             ownBubble,
                             baseSize,
                             color.copy(alpha = 0.86f),
+                            mentionMembers,
                             Modifier.padding(start = 10.dp),
                         )
                     }
@@ -657,7 +707,7 @@ private fun MarkdownBlocks(
                                         .border(0.5.dp, palette.line)
                                         .padding(horizontal = 8.dp, vertical = 5.dp),
                                 ) {
-                                    InlineText(cell, palette, ownBubble, baseSize * 0.92f, color)
+                                    InlineText(cell, palette, ownBubble, baseSize * 0.92f, color, mentionMembers)
                                 }
                             }
                         }
@@ -670,7 +720,7 @@ private fun MarkdownBlocks(
                                             .border(0.5.dp, palette.line)
                                             .padding(horizontal = 8.dp, vertical = 5.dp),
                                     ) {
-                                        InlineText(cell, palette, ownBubble, baseSize * 0.92f, color)
+                                        InlineText(cell, palette, ownBubble, baseSize * 0.92f, color, mentionMembers)
                                     }
                                 }
                             }
@@ -694,11 +744,12 @@ fun MarkdownView(
     text: String,
     ownBubble: Boolean,
     modifier: Modifier = Modifier,
+    mentionMembers: List<MemberView> = emptyList(),
 ) {
     val palette = LocalPalette.current
     val blocks = remember(text) { Markdown.parse(text) }
     val color = if (ownBubble) palette.bubbleMeText else palette.text
-    MarkdownBlocks(blocks, palette, ownBubble, 14.5.sp, color, modifier)
+    MarkdownBlocks(blocks, palette, ownBubble, 14.5.sp, color, mentionMembers, modifier)
 }
 
 // ---------- Message list ----------
@@ -738,64 +789,135 @@ private fun MessageItem(
     chatKey: String,
     mode: String,
     palette: Palette,
+    routeGroupId: String,
+    messagesById: Map<Long, MessageDto>,
 ) {
     val message = item.message
-    val mine = message.kind == "user"
-    if (mine) {
+    val context = LocalContext.current
+    val mentionMembers = remember(state.members, routeGroupId) {
+        state.members.values.filter { it.group == routeGroupId }.sortedBy { it.name }
+    }
+    if (message.kind == "member" && message.workAction.isNotEmpty()) {
+        val target = message.mentions.firstOrNull()?.let { handle ->
+            mentionMembers.firstOrNull { it.handle == handle || it.name == handle }?.name
+                ?: ChatHelpers.memberLabel(handle)
+        } ?: ""
+        StatusRowCard(message, item.sender.name, target)
+        return
+    }
+    val quoted = if (message.triggerId > 0L) {
+        val source = messagesById[message.triggerId]
+        val author = when {
+            source == null -> ""
+            source.kind == "user" -> Loc.t("你", "You")
+            source.kind == "member" -> {
+                val sender = mentionMembers.firstOrNull { it.id == source.senderId }
+                    ?: mentionMembers.firstOrNull { it.name == source.sender || it.handle == source.sender }
+                sender?.name ?: source.sender
+            }
+            else -> source.sender
+        }
+        val preview = source?.let { ChatFormat.quotePreview(it.text, it.images.isNotEmpty()) }
+            ?: Loc.t("原消息不可用", "Original message unavailable")
+        Triple(message.triggerId, author, preview)
+    } else null
+    if (message.kind == "user") {
+        val hasText = message.text.trim().isNotEmpty()
+        val images = message.images
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                val bubbleMax = maxWidth * 0.84f
-                Column(
-                    modifier = Modifier.widthIn(max = bubbleMax),
-                    horizontalAlignment = Alignment.End,
-                ) {
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(14.dp, 4.dp, 14.dp, 14.dp))
-                            .background(palette.bubbleMe)
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.Top,
+            ) {
+                BoxWithConstraints(Modifier.weight(1f, fill = false), contentAlignment = Alignment.CenterEnd) {
+                    val bubbleMax = maxWidth * 0.88f
+                    Column(
+                        modifier = Modifier.widthIn(max = bubbleMax),
+                        horizontalAlignment = Alignment.End,
                     ) {
-                        MarkdownView(message.text, ownBubble = true)
-                    }
-                    if (message.status == "failed") {
-                        AppText(
-                            Loc.t("发送失败", "Send failed"),
-                            color = palette.red,
-                            size = 11.5.sp,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(14.dp, 4.dp, 14.dp, 14.dp))
+                                .background(palette.bubbleMe)
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                if (quoted != null) {
+                                    QuoteCard(quoted.second, quoted.first, quoted.third, ownBubble = true)
+                                }
+                                if (images.isNotEmpty()) MessageImages(message.id, images)
+                                if (hasText) {
+                                    MarkdownView(
+                                        message.text,
+                                        ownBubble = true,
+                                        mentionMembers = mentionMembers,
+                                    )
+                                }
+                                if (hasText || images.isNotEmpty() || quoted != null || message.status != "running") {
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .height(1.dp)
+                                            .background(Color.White.copy(alpha = 0.18f)),
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (hasText) {
+                                            FooterIconAction(
+                                                "copy",
+                                                Loc.t("复制", "Copy"),
+                                                "msg-copy-${message.id}",
+                                                Color.White.copy(alpha = 0.86f),
+                                            ) {
+                                                copyText(context, message.text)
+                                                vm.notify(Loc.t("消息已复制", "Message copied"))
+                                            }
+                                        }
+                                        FooterIconAction(
+                                            "quote",
+                                            Loc.t("引用", "Quote"),
+                                            "msg-quote-${message.id}",
+                                            Color.White.copy(alpha = 0.86f),
+                                        ) { vm.quoteMessage(message) }
+                                    }
+                                }
+                                if (message.status == "failed") {
+                                    AppText(
+                                        Loc.t("发送失败", "Send failed"),
+                                        color = Color.White.copy(alpha = 0.9f),
+                                        size = 11.5.sp,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
+                Spacer(Modifier.width(6.dp))
+                Avatar("self", "self", 30.dp, state, Modifier.testTag("self-avatar"))
             }
             if (item.thread != null) ThreadChip(item.thread, vm)
         }
         return
     }
     val hasText = message.text.trim().isNotEmpty()
-    val tools = message.toolNames
+    val images = message.images
+    val tools = message.tools
     val toolKey = "$chatKey:${message.id}"
     val opened = state.openTools[toolKey] == true
-    val status = when (message.status) {
-        "running" -> if (hasText) {
-            AppText(
-                Loc.t("回复中…", "Replying…"),
-                color = palette.text3,
-                size = 11.5.sp,
-            )
-        } else null
-        "failed" -> AppText(Loc.t("发送失败", "Send failed"), color = palette.red, size = 11.5.sp)
-        "canceled" -> AppText(Loc.t("已取消", "Canceled"), color = palette.text3, size = 11.5.sp)
-        else -> null
-    }
     val showBubbleOrStatus = hasText || message.status == "running" || message.status == "failed" ||
-        message.status == "canceled" || tools.isNotEmpty() || item.thread != null
+        message.status == "canceled" || tools.isNotEmpty() || images.isNotEmpty() || item.thread != null ||
+        quoted != null
     if (!showBubbleOrStatus) return
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val maxColumn = maxWidth * 0.86f
+        val maxColumn = maxWidth * 0.9f
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Top,
@@ -826,64 +948,124 @@ private fun MessageItem(
                         }
                     }
                 }
-                if (tools.isNotEmpty()) {
-                    val summary = "${Loc.t("工具调用", "Tools")} · ${tools.size}"
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(palette.surface)
-                            .border(1.dp, palette.hairline, RoundedCornerShape(7.dp))
-                            .testTag("tool-toggle")
-                            .tap { vm.toggleTool(toolKey) }
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                    ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    if (message.id > 0L) {
                         AppText(
-                            (if (opened) "▾ " else "▸ ") + summary,
-                            color = if (opened) palette.primary else palette.text3,
-                            size = 11.sp,
+                            "#${message.id} · ${ChatHelpers.clock(message.createdAt)}",
+                            color = palette.text3,
+                            size = 10.5.sp,
                             fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
                         )
                     }
-                    if (opened) {
-                        Box(
-                            Modifier
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(palette.surface)
-                                .border(1.dp, palette.hairline, RoundedCornerShape(9.dp))
-                                .testTag("tool-box")
-                                .padding(horizontal = 9.dp, vertical = 7.dp),
-                        ) {
-                            AppText(
-                                tools.joinToString("\n"),
-                                color = palette.text2,
-                                size = 11.sp,
-                                lineHeight = 17.sp,
-                                fontFamily = FontFamily.Monospace,
-                            )
+                    if (message.durationMs > 0L) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            UiIcon("clock", 11.dp, palette.text3)
+                            AppText(ChatFormat.duration(message.durationMs), color = palette.text3, size = 10.5.sp, maxLines = 1)
+                        }
+                    }
+                    message.context?.let { ctx ->
+                        ContextBadge(ctx) { detail -> vm.notify(detail) }
+                    }
+                    if (message.hop > 0) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            UiIcon("workflow", 11.dp, palette.text3)
+                            AppText("${message.hop}", color = palette.text3, size = 10.5.sp, maxLines = 1)
                         }
                     }
                 }
-                if (hasText) {
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(4.dp, 14.dp, 14.dp, 14.dp))
-                            .background(palette.bubbleOther)
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                    ) {
-                        MarkdownView(message.text, ownBubble = false)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(4.dp, 14.dp, 14.dp, 14.dp))
+                        .background(palette.bubbleOther)
+                        .border(1.dp, palette.hairline, RoundedCornerShape(4.dp, 14.dp, 14.dp, 14.dp))
+                        .padding(horizontal = 11.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    if (tools.isNotEmpty()) {
+                        ToolGroup(
+                            messageId = message.id,
+                            tools = tools,
+                            expanded = opened,
+                            onToggle = { vm.toggleTool(toolKey) },
+                            onCopy = { text, messageText ->
+                                copyText(context, text)
+                                vm.notify(messageText)
+                            },
+                        )
                     }
-                }
-                if (message.status == "running") {
+                    if (quoted != null) {
+                        QuoteCard(quoted.second, quoted.first, quoted.third, ownBubble = false)
+                    }
+                    if (images.isNotEmpty()) MessageImages(message.id, images)
                     if (hasText) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            TypingDots(palette.text3)
-                            AppText(Loc.t("回复中…", "Replying…"), color = palette.text3, size = 11.5.sp)
-                        }
-                    } else {
-                        ThinkingStatus(tools.isNotEmpty())
+                        MarkdownView(
+                            message.text,
+                            ownBubble = false,
+                            mentionMembers = mentionMembers,
+                        )
                     }
-                } else if (status != null) {
-                    status
+                    if (message.status == "running") {
+                        if (hasText) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                TypingDots(palette.text3)
+                                AppText(Loc.t("回复中…", "Replying…"), color = palette.text3, size = 11.5.sp)
+                            }
+                        } else {
+                            ThinkingStatus(tools.isNotEmpty())
+                        }
+                    } else if (message.status == "canceled") {
+                        AppText(Loc.t("已中断", "Cancelled"), color = palette.text3, size = 11.5.sp)
+                    } else if (message.status == "failed") {
+                        AppText(Loc.t("回复失败", "Reply failed"), color = palette.red, size = 11.5.sp)
+                    }
+                    if (message.status != "running" && (tools.isNotEmpty() || hasText || images.isNotEmpty() || quoted != null)) {
+                        HLine()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            val mentions = message.mentions.map { handle ->
+                                mentionMembers.firstOrNull { it.handle == handle || it.name == handle }?.name
+                                    ?: ChatHelpers.memberLabel(handle)
+                            }.filter { it.isNotBlank() }
+                            if (mentions.isNotEmpty()) {
+                                AppText("→", color = palette.text3, size = 10.5.sp)
+                                mentions.take(3).forEach { label ->
+                                    AppText("@$label", color = palette.primary, size = 10.5.sp, weight = FontWeight.Medium, maxLines = 1)
+                                }
+                            }
+                            Spacer(Modifier.weight(1f))
+                            if (hasText) {
+                                FooterIconAction(
+                                    "copy",
+                                    Loc.t("复制", "Copy"),
+                                    "msg-copy-${message.id}",
+                                ) {
+                                    copyText(context, message.text)
+                                    vm.notify(Loc.t("消息已复制", "Message copied"))
+                                }
+                            }
+                            FooterIconAction(
+                                "quote",
+                                Loc.t("引用", "Quote"),
+                                "msg-quote-${message.id}",
+                            ) { vm.quoteMessage(message) }
+                            if (mode != "dm" && item.sender.handle.isNotBlank()) {
+                                FooterIconAction(
+                                    "reply",
+                                    Loc.t("回复 @", "Reply @") + item.sender.name,
+                                    "msg-reply-${message.id}",
+                                ) { vm.insertMention(item.sender.handle) }
+                            }
+                        }
+                    }
                 }
                 if (mode != "dm" && item.thread != null) ThreadChip(item.thread, vm)
             }
@@ -927,6 +1109,7 @@ fun MessageArea(
     val items = remember(messages, state.members, state.topics, route.groupId, chatKey, state.pages[chatKey]?.busy) {
         buildDisplayItems(state, route, chatKey, messages)
     }
+    val messagesById = remember(messages) { messages.associateBy { it.id } }
     if (messages.isEmpty()) {
         if (state.variant == Variant.Offline) {
             Box(modifier.fillMaxSize().background(palette.chatBg))
@@ -960,7 +1143,7 @@ fun MessageArea(
                     is DisplayItem.Time -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         AppText(item.text, color = palette.text3, size = 11.sp)
                     }
-                    is DisplayItem.Message -> MessageItem(item, state, vm, chatKey, mode, palette)
+                    is DisplayItem.Message -> MessageItem(item, state, vm, chatKey, mode, palette, route.groupId, messagesById)
                 }
             }
             item(key = "older") {
@@ -1067,6 +1250,25 @@ fun Composer(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPalette.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val members = remember(group?.id, group?.memberKeys, state.members) {
+        group?.memberKeys?.mapNotNull { state.members[it] }?.sortedBy { it.name } ?: emptyList()
+    }
+    val draft = state.drafts[chatKey] ?: ""
+    val draftImages = state.draftImages[chatKey].orEmpty()
+    val quote = state.quotes[chatKey]
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                loadChatImage(context, uri)
+                    .onSuccess { vm.addDraftImage(it) }
+                    .onFailure {
+                        vm.notify(Loc.t("图片读取失败或超过大小限制", "Could not read image or image too large"))
+                    }
+            }
+        }
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -1101,7 +1303,47 @@ fun Composer(
             }
             return@Column
         }
-        if (mode != "dm" && group != null) {
+        if (quote != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 2.dp, end = 2.dp, bottom = 7.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.surface2)
+                    .border(1.dp, palette.hairline, RoundedCornerShape(8.dp))
+                    .testTag("quote-bar")
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Box(Modifier.width(3.dp).height(26.dp).clip(RoundedCornerShape(2.dp)).background(palette.primary))
+                Column(Modifier.weight(1f)) {
+                    AppText(
+                        Loc.t("引用 ${quote.author} · #${quote.id}", "Quoting ${quote.author} · #${quote.id}"),
+                        color = palette.primary,
+                        size = 11.sp,
+                        weight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    AppText(
+                        quote.preview,
+                        color = palette.text3,
+                        size = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+                Box(
+                    Modifier.size(24.dp).clip(CircleShape).testTag("quote-cancel").tap { vm.clearQuote() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    UiIcon("xmark", 13.dp, palette.text3)
+                }
+            }
+        }
+        if (mode != "dm" && group != null && members.isNotEmpty()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1109,19 +1351,79 @@ fun Composer(
                     .padding(start = 2.dp, end = 2.dp, bottom = 7.dp),
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                group.memberKeys.forEach { key ->
-                    val member = ChatHelpers.memberOf(state, key)
-                    Box(
-                        Modifier
+                members.forEach { member ->
+                    val selected = MentionLogic.isMentioned(draft, member, members)
+                    val shape = RoundedCornerShape(13.dp)
+                    Row(
+                        modifier = Modifier
                             .height(26.dp)
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(palette.surface2)
+                            .clip(shape)
+                            .background(if (selected) palette.primarySoft else palette.surface2)
+                            .then(
+                                if (selected) Modifier.border(1.dp, palette.primary.copy(alpha = 0.45f), shape)
+                                else Modifier,
+                            )
                             .testTag("mention-${member.handle}")
-                            .tap { vm.insertMention(member.handle) }
-                            .padding(horizontal = 10.dp),
-                        contentAlignment = Alignment.Center,
+                            .tap { vm.toggleMention(member.key) }
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        AppText("@${member.handle}", color = palette.text2, size = 11.5.sp, weight = FontWeight.Medium)
+                        Avatar("dm", member.key, 17.dp, state, modelOverride = member)
+                        AppText(
+                            "@${member.name}",
+                            color = if (selected) palette.primary else palette.text2,
+                            size = 11.5.sp,
+                            weight = FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+        if (draftImages.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(start = 2.dp, end = 2.dp, bottom = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                draftImages.forEachIndexed { index, image ->
+                    val bitmap = remember(image.data) { AppAssets.base64Bitmap(image.data) }
+                    Box(
+                        modifier = Modifier
+                            .size(66.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.surface2)
+                            .border(1.dp, palette.hairline, RoundedCornerShape(10.dp))
+                            .testTag("draft-image-$index"),
+                    ) {
+                        if (bitmap != null) {
+                            Image(
+                                bitmap = bitmap.asImageBitmap(),
+                                contentDescription = Loc.t("已选图片 ${index + 1}", "Selected image ${index + 1}"),
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                UiIcon("image", 22.dp, palette.text3)
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(2.dp)
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.58f))
+                                .testTag("draft-image-remove-$index")
+                                .tap { vm.removeDraftImage(chatKey, index) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            UiIcon("xmark", 10.dp, Color.White)
+                        }
                     }
                 }
             }
@@ -1141,8 +1443,11 @@ fun Composer(
                 AppText(Loc.t("发送失败，草稿已保留", "Send failed. Draft saved."), color = palette.red, size = 12.sp)
             }
         }
-        val draft = state.drafts[chatKey] ?: ""
-        val hasDraft = draft.trim().isNotEmpty() && !state.sending.contains(chatKey)
+        val hasDraft = (draft.trim().isNotEmpty() || draftImages.isNotEmpty()) && !state.sending.contains(chatKey)
+        val mentionKey = members.joinToString("|") { "${it.key}:${it.name}:${it.handle}" }
+        val transformer = remember(mentionKey, palette.primary) {
+            MentionVisualTransformation(members, palette.primary)
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Bottom,
@@ -1157,6 +1462,17 @@ fun Composer(
                 contentAlignment = Alignment.Center,
             ) {
                 UiIcon("plus", 20.dp, palette.text2)
+            }
+            Box(
+                Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(palette.surface2)
+                    .testTag("pick-image")
+                    .tap { picker.launch("image/*") },
+                contentAlignment = Alignment.Center,
+            ) {
+                UiIcon("paperclip", 19.dp, palette.text2)
             }
             Row(
                 modifier = Modifier
@@ -1182,6 +1498,7 @@ fun Composer(
                     ),
                     cursorBrush = SolidColor(palette.primary),
                     maxLines = 5,
+                    visualTransformation = transformer,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Text,
                         imeAction = ImeAction.Send,
@@ -1215,6 +1532,24 @@ fun Composer(
                 }
             }
         }
+    }
+}
+
+private class MentionVisualTransformation(
+    private val members: List<MemberView>,
+    private val color: Color,
+) : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        if (text.text.isEmpty() || members.isEmpty()) return TransformedText(text, OffsetMapping.Identity)
+        val ranges = MentionLogic.ranges(text.text, members)
+        if (ranges.isEmpty()) return TransformedText(text, OffsetMapping.Identity)
+        val styled = buildAnnotatedString {
+            append(text)
+            for (range in ranges) {
+                addStyle(SpanStyle(color = color, fontWeight = FontWeight.Medium), range.start, range.end)
+            }
+        }
+        return TransformedText(styled, OffsetMapping.Identity)
     }
 }
 

@@ -13,6 +13,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.codebay.chat.core.ChatViewModel
+import com.codebay.chat.core.DraftImage
 import com.codebay.chat.core.Loc
 import com.codebay.chat.core.Overlay
 import com.codebay.chat.core.Screen
@@ -33,6 +34,7 @@ import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
 import java.net.URLStreamHandler
+import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
 
 private object FakeServer {
@@ -42,14 +44,20 @@ private object FakeServer {
 
     @Volatile var status = 200
     @Volatile var sent = ""
+    @Volatile var sentImages = 0
+    @Volatile var sentReplyTo = 0L
 
-    private val group = """{"id":"g","name":"Team","avatar":"group:9","members":[{"id":"m","profile_id":"agent1","name":"Dev","avatar":"portrait:12","handle":"dev"}]}"""
-    private val second = """{"id":"g2","name":"Review","members":[{"id":"m2","profile_id":"agent1","name":"Dev","handle":"review"}]}"""
+    private val modelJson = com.codebay.chat.core.Json.stringify("[\"deepseek-official\",\"deepseek-v4.1-flash\"]")
+    private val group = """{"id":"g","name":"Team","avatar":"group:9","members":[{"id":"m","profile_id":"agent1","name":"Dev","avatar":"portrait:12","handle":"dev"},{"id":"m2","profile_id":"agent2","name":"Mac1","avatar":"portrait:14","handle":"local-02","model":$modelJson}]}"""
+    private val second = """{"id":"g2","name":"Review","members":[{"id":"r1","profile_id":"agent1","name":"Dev","handle":"review"}]}"""
     private val dm = """{"id":"d","kind":"dm","members":[{"id":"p","profile_id":"agent1","name":"Dev","avatar":"portrait:12","handle":"dev"}]}"""
+    private val toolsJson = """[{"name":"bash","kind":"execute","status":"completed","command":"cd /tmp && ls -la","output":"file-a\nfile-b","started_ms":1000,"ended_ms":2500,"phase_idx":1,"phase":"检查文件"}]"""
 
     fun reset() {
         status = 200
         sent = ""
+        sentImages = 0
+        sentReplyTo = 0L
     }
 
     private class Fixture(url: URL) : HttpURLConnection(url) {
@@ -74,25 +82,27 @@ private object FakeServer {
                     check(payload == "{}" && requestMethod == "POST")
                     """{"ok":true}"""
                 }
-                "inbox" -> """{"self_avatar":"portrait:14","groups":[$group,$second],"topics":{"g":[{"id":"a","is_main":true}]},"previews":{"a":{"id":1,"text":"hello","created_at":1700000000000}}}"""
+                "inbox" -> """{"self_avatar":"portrait:14","groups":[$group,$second],"topics":{"g":[{"id":"a","kind":"feature","is_main":true},{"id":"t0","title":"Feature topic","kind":"feature","status":"open"}]},"previews":{"a":{"id":1,"text":"hello","created_at":1700000000000}}}"""
                 "messages" -> if (requestMethod == "POST") {
                     val json = com.codebay.chat.core.Json.parse(payload) as com.codebay.chat.core.JValue.Obj
                     sent = json.string("text")
+                    sentImages = (json.get("images") as? com.codebay.chat.core.JValue.Arr)?.items?.size ?: 0
+                    sentReplyTo = json.optLong("reply_to", 0L)
                     """{"ok":true}"""
                 } else if (url.query.contains("part=next")) {
                     """{"id":3,"text":"body"}"""
                 } else if (url.query.contains("before=3")) {
-                    """{"has_more":true,"messages":[{"id":2,"kind":"user","text":"batch","created_at":1700000000000}]}"""
+                    """{"has_more":true,"messages":[{"id":2,"kind":"user","text":"batch","trigger_id":3,"created_at":1700000000000}]}"""
                 } else if (url.query.contains("before=2")) {
-                    """{"messages":[{"id":1,"kind":"user","text":"older","created_at":1699999990000}]}"""
+                    """{"messages":[{"id":1,"kind":"member","sender":"Mac1","sender_id":"m2","text":"older","work_action":"member_assign","dispatch_mode":"assign_review","mentions":["dev"],"created_at":1699999990000}]}"""
                 } else {
-                    """{"split":true,"has_more":true,"next_part":"next","messages":[{"id":3,"kind":"member","sender":"Other","sender_id":"m","text":"<img src=x>","tool_names":["read"],"created_at":1700000000000}]}"""
+                    """{"split":true,"has_more":true,"next_part":"next","messages":[{"id":3,"kind":"member","sender":"Other","sender_id":"m","text":"<img src=x>","tools":$toolsJson,"duration_ms":1500,"mentions":["dev"],"context":{"used":1200,"size":4000},"created_at":1700000000000}]}"""
                 }
                 "topics" -> if (requestMethod == "POST") {
                     val json = com.codebay.chat.core.Json.parse(payload) as com.codebay.chat.core.JValue.Obj
                     check(json.string("title") == "Test")
-                    """{"id":"t","title":"Test"}"""
-                } else """{"topics":[{"id":"b","is_main":true}]}"""
+                    """{"id":"t","title":"Test","kind":"general","status":"open"}"""
+                } else """{"topics":[{"id":"b","is_main":true},{"id":"t0","title":"Feature topic","kind":"feature","status":"open"}]}"""
                 "groups" -> """{"groups":[$group,$dm]}"""
                 "dm" -> {
                     val json = com.codebay.chat.core.Json.parse(payload) as com.codebay.chat.core.JValue.Obj
@@ -217,19 +227,41 @@ class ChatCheck {
 
         rule.onNodeWithTag("tab-messages").performClick()
         waitTag("screen-home")
-        rule.onNodeWithText("Team").performClick()
+        rule.onNodeWithTag("conv-group-g").performClick()
         waitTag("screen-group")
         waitText("batch")
         waitText("<img src=x>body")
+        waitText(Loc.t("上下文 ", "Context ") + "30%")
+        waitTag("mention-dev")
+        waitTag("mention-local-02")
+        waitText("@Mac1")
         rule.onNodeWithTag("tool-toggle").performClick()
         waitTag("tool-box")
-        waitText("read")
+        waitText("检查文件")
+        waitText("1.5s")
+        rule.onNodeWithTag("tool-item-toggle-3-0").performClick()
+        waitTag("tool-output")
+        waitText("file-b")
         rule.onNodeWithTag("load-older").performClick()
         waitText("older")
+        waitText(Loc.t("派单 · 回复后自动验收", "Assignment · Review on reply"))
+        waitTag("self-avatar")
+        waitText(Loc.t("引用 Dev · #3", "Quoting Dev · #3"))
         rule.onNodeWithTag("mention-dev").performClick()
         rule.waitForIdle()
+        rule.onNodeWithTag("msg-quote-3").performClick()
+        waitTag("quote-bar")
+        rule.runOnIdle {
+            vm.addDraftImage(DraftImage("image", "image/png", Base64.getEncoder().encodeToString(byteArrayOf(1, 2, 3))))
+        }
+        waitTag("draft-image-0")
         rule.onNodeWithTag("send-btn").performClick()
-        rule.waitUntil(5000) { FakeServer.sent == "@dev" }
+        rule.waitUntil(5000) {
+            FakeServer.sent == "@Dev" && FakeServer.sentImages == 1 && FakeServer.sentReplyTo == 3L
+        }
+        rule.waitForIdle()
+        check(!vm.state.quotes.containsKey("group:g"))
+        check(vm.state.draftImages["group:g"].orEmpty().isEmpty())
 
         rule.onNodeWithText(Loc.t("话题", "Topic")).performClick()
         waitText(Loc.t("新建话题", "New topic"))
@@ -242,8 +274,14 @@ class ChatCheck {
 
         rule.runOnIdle { vm.openHome() }
         waitTag("screen-home")
+        rule.waitUntil(8000) {
+            rule.onAllNodesWithTag("topic-avatar-sparkles", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        check(vm.state.topics.getValue("g").any { it.title == "Feature topic" && it.kind == "feature" })
         rule.onNodeWithTag("tab-contacts").performClick()
         waitTag("screen-contacts")
+        waitText("Mac1")
+        waitText("deepseek-official / deepseek-v4.1-flash")
         rule.onNodeWithText("Dev").performClick()
         waitTag("screen-dm-chat")
         FakeServer.status = 503
@@ -275,7 +313,7 @@ class ChatCheck {
         }
         waitTag("screen-home")
         waitText("hello")
-        rule.onNodeWithText("Team").performClick()
+        rule.onNodeWithTag("conv-group-g").performClick()
         waitTag("screen-group")
         waitText("batch")
         FakeServer.status = 401

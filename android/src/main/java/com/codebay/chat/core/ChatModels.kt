@@ -50,6 +50,8 @@ data class TopicView(
     val rawId: String,
     val groupId: String,
     val title: String,
+    val kind: String = "general",
+    val status: String = "open",
     val doneMeans: String = "",
     val parent: Long = 0L,
     val verify: String = "",
@@ -86,6 +88,18 @@ data class PageState(
 
 data class ToastMessage(val id: Long, val text: String)
 
+data class DraftImage(
+    val name: String,
+    val mimeType: String,
+    val data: String,
+)
+
+data class QuoteTarget(
+    val id: Long,
+    val author: String,
+    val preview: String,
+)
+
 data class ChatUiState(
     val screen: Screen = Screen.Connect,
     val overlay: Overlay = Overlay.None,
@@ -108,6 +122,8 @@ data class ChatUiState(
     val routes: Map<String, Route> = emptyMap(),
     val pages: Map<String, PageState> = emptyMap(),
     val drafts: Map<String, String> = emptyMap(),
+    val draftImages: Map<String, List<DraftImage>> = emptyMap(),
+    val quotes: Map<String, QuoteTarget> = emptyMap(),
     val openTools: Map<String, Boolean> = emptyMap(),
     val sending: Set<String> = emptySet(),
     val failedKey: String = "",
@@ -155,6 +171,12 @@ object ChatHelpers {
         }
     }
 
+    fun clock(ms: Long): String {
+        if (ms <= 0L) return ""
+        val time = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault())
+        return "%02d:%02d".format(time.hour, time.minute)
+    }
+
     fun findGroup(state: ChatUiState, id: String): GroupDto? =
         state.groups.firstOrNull { it.id == id } ?: state.groups.firstOrNull()
 
@@ -178,6 +200,20 @@ object ChatHelpers {
         state.members[key]?.let { return it }
         state.members.values.firstOrNull { it.handle == key }?.let { return it }
         return MemberView(key = key, name = key, color = "c1")
+    }
+
+    fun membersOf(state: ChatUiState, groupId: String): List<MemberView> =
+        state.members.values.filter { it.group == groupId }
+
+    fun topicOf(state: ChatUiState, topicKey: String): TopicView? {
+        for (list in state.topics.values) {
+            list.firstOrNull { it.id == topicKey || it.rawId == topicKey }?.let { return it }
+        }
+        return null
+    }
+
+    fun memberLabel(handleOrName: String): String {
+        return handleOrName.trim().trimStart('@')
     }
 
     fun memberKeyOf(state: ChatUiState, handleOrKey: String): String {
@@ -268,4 +304,191 @@ object ChatHelpers {
         Screen.DmChat -> memberOf(state, state.dmKey).name
         else -> ""
     }
+}
+
+object ChatFormat {
+    private fun flattenModel(value: JValue): List<String> = when (value) {
+        is JValue.Str -> listOf(modelDisplay(value.value))
+        is JValue.Arr -> value.items.flatMap(::flattenModel)
+        else -> emptyList()
+    }
+
+    /** Unwraps JSON-quoted strings and string arrays into one readable label. */
+    fun modelDisplay(raw: String): String {
+        var value = raw.trim()
+        var guard = 0
+        while (guard++ < 6 && value.isNotEmpty()) {
+            val direct = runCatching { Json.parse(value) }.getOrNull()
+            val parsed = direct ?: runCatching {
+                Json.parse(value.replace("\\\"", "\""))
+            }.getOrNull()
+            if (parsed is JValue.Str) {
+                val next = parsed.value.trim()
+                if (next == value) break
+                value = next
+                continue
+            }
+            if (parsed is JValue.Arr) {
+                val parts = parsed.items.flatMap(::flattenModel)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                value = parts.joinToString(" / ")
+                break
+            }
+            if (value.length >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+                value = value.substring(1, value.length - 1).trim()
+                continue
+            }
+            break
+        }
+        return value.trim('"', ' ', '\\')
+    }
+
+    fun duration(ms: Long): String {
+        if (ms <= 0L) return ""
+        if (ms < 1000L) return "${ms}ms"
+        if (ms < 60_000L) return String.format(java.util.Locale.ROOT, "%.1fs", ms / 1000.0)
+        val sec = ms / 1000L
+        if (ms < 3_600_000L) return "${sec / 60}m${(sec % 60).toString().padStart(2, '0')}s"
+        return "${sec / 3600}h${((sec % 3600) / 60).toString().padStart(2, '0')}m"
+    }
+
+    fun tokenCount(n: Long): String = when {
+        n >= 1_000_000L -> String.format(java.util.Locale.ROOT, "%.1fM", n / 1_000_000.0)
+        n >= 10_000L -> "${Math.round(n / 1000.0)}k"
+        n >= 1_000L -> String.format(java.util.Locale.ROOT, "%.1fk", n / 1000.0)
+        else -> n.toString()
+    }
+
+    fun contextUsed(ctx: TurnContextDto): Long =
+        if (ctx.proxyInput > 0L) ctx.proxyInput + ctx.proxyOutput else ctx.used
+
+    fun contextPercent(ctx: TurnContextDto): Int {
+        if (ctx.size <= 0L) return 0
+        val pct = 100.0 * contextUsed(ctx) / ctx.size
+        return pct.toInt().coerceIn(0, 100)
+    }
+
+    fun quotePreview(text: String, hasImages: Boolean): String {
+        val cleaned = text.replace(Regex("\\[\\[topic:[^\\]\\n]*\\]\\]"), "")
+            .replace(Regex("\\s+"), " ").trim()
+        val base = if (cleaned.isEmpty() && hasImages) Loc.t("图片或附件", "Image or attachment") else cleaned
+        if (base.isEmpty()) return Loc.t("空消息", "Empty message")
+        val cps = base.codePoints().toArray()
+        return if (cps.size > 96) String(cps, 0, 96) + "…" else base
+    }
+
+    data class TopicKindStyle(
+        val icon: String,
+        val zh: String,
+        val en: String,
+    )
+
+    fun topicKind(kind: String, title: String): TopicKindStyle {
+        if (title.startsWith("[定时]")) return TopicKindStyle("clock", "定时", "Cron")
+        return when (kind.trim().lowercase()) {
+            "feature" -> TopicKindStyle("sparkles", "需求", "Feature")
+            "bug" -> TopicKindStyle("bug", "Bug", "Bug")
+            "investigate" -> TopicKindStyle("search", "排查", "Debug")
+            else -> TopicKindStyle("channels", "常规", "General")
+        }
+    }
+}
+
+object MentionLogic {
+    data class MentionRange(val start: Int, val end: Int, val memberKey: String)
+    private data class Candidate(val token: String, val memberKey: String, val lower: String)
+
+    private fun isHandleChar(ch: Char): Boolean =
+        ch.code < 128 && (ch.isLetterOrDigit() || ch == '_' || ch == '-')
+
+    private fun candidates(members: List<MemberView>): List<Candidate> {
+        val out = mutableListOf<Candidate>()
+        val seen = HashSet<String>()
+        for (member in members) {
+            for (raw in listOf(member.name, member.handle)) {
+                val token = raw.trim().trimStart('@')
+                if (token.isEmpty()) continue
+                val full = "@$token"
+                val key = full.lowercase()
+                if (!seen.add(key)) continue
+                out.add(Candidate(full, member.key, key))
+            }
+        }
+        return out.sortedWith(compareByDescending<Candidate> { it.token.length }.thenBy { it.lower })
+    }
+
+    fun ranges(text: String, members: List<MemberView>): List<MentionRange> {
+        if ('@' !in text || members.isEmpty()) return emptyList()
+        val cands = candidates(members)
+        val out = mutableListOf<MentionRange>()
+        var i = 0
+        while (i < text.length) {
+            if (text[i] != '@') {
+                i++
+                continue
+            }
+            if (i > 0 && isHandleChar(text[i - 1])) {
+                i++
+                continue
+            }
+            var matched: Candidate? = null
+            for (cand in cands) {
+                if (i + cand.token.length > text.length) continue
+                if (!text.regionMatches(i, cand.token, 0, cand.token.length, ignoreCase = true)) continue
+                val end = i + cand.token.length
+                if (end < text.length && isHandleChar(text[end])) continue
+                matched = cand
+                break
+            }
+            if (matched != null) {
+                val end = i + matched.token.length
+                out.add(MentionRange(i, end, matched.memberKey))
+                i = end
+            } else {
+                i++
+            }
+        }
+        return out
+    }
+
+    fun isMentioned(text: String, member: MemberView, members: List<MemberView>): Boolean =
+        ranges(text, members).any { it.memberKey == member.key }
+
+    fun tokenFor(member: MemberView, members: List<MemberView>): String {
+        val label = "@" + member.name.trim()
+        if (member.name.isNotBlank()) {
+            val hits = ranges(label, members)
+            if (hits.size == 1 && hits[0].start == 0 && hits[0].end == label.length && hits[0].memberKey == member.key) {
+                return label
+            }
+        }
+        return "@" + member.handle
+    }
+
+    fun insert(text: String, member: MemberView, members: List<MemberView>): String {
+        val token = tokenFor(member, members) + " "
+        return when {
+            text.isEmpty() -> token
+            text.endsWith(" ") || text.endsWith("\n") -> text + token
+            else -> "$text $token"
+        }
+    }
+
+    fun remove(text: String, memberKey: String, members: List<MemberView>): String {
+        val hits = ranges(text, members).filter { it.memberKey == memberKey }
+        if (hits.isEmpty()) return text
+        val sb = StringBuilder(text)
+        for (hit in hits.sortedByDescending { it.start }) {
+            var end = hit.end
+            if (end < sb.length && sb[end] == ' ') end++
+            sb.delete(hit.start, end)
+        }
+        return sb.toString()
+    }
+
+    fun toggle(text: String, member: MemberView, members: List<MemberView>): String =
+        if (isMentioned(text, member, members)) remove(text, member.key, members)
+        else insert(text, member, members)
 }

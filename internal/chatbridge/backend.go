@@ -2,6 +2,7 @@ package chatbridge
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
@@ -33,7 +35,7 @@ type Backend interface {
 	GetChannel(ctx context.Context, id string) (ChannelInfo, error)
 	CreateTopic(ctx context.Context, channelID, title string) (TopicInfo, error)
 	PageMessages(ctx context.Context, topicID string, before int64, limit int) (MessagePage, error)
-	SendMessage(ctx context.Context, channelID, topicID, text string) error
+	SendMessage(ctx context.Context, channelID, topicID, text string, images []Image, replyTo int64) error
 }
 
 // IPCBackend talks to the desktop daemon over its local unix socket.
@@ -70,6 +72,8 @@ type wireTopic struct {
 	ID          string          `json:"id"`
 	ChannelID   string          `json:"channel_id"`
 	Title       string          `json:"title"`
+	Kind        string          `json:"kind"`
+	Status      string          `json:"status"`
 	IsMain      bool            `json:"is_main"`
 	ParentMsgID int64           `json:"parent_msg_id"`
 	DoneMeans   string          `json:"done_means"`
@@ -89,7 +93,33 @@ type wireChannel struct {
 }
 
 type wireTool struct {
-	Name string `json:"name"`
+	Name        string `json:"name"`
+	Kind        string `json:"kind"`
+	Status      string `json:"status"`
+	Detail      string `json:"detail"`
+	Command     string `json:"command"`
+	Output      string `json:"output"`
+	PhaseIdx    int    `json:"phase_idx"`
+	Phase       string `json:"phase"`
+	StartedMs   int64  `json:"started_ms"`
+	EndedMs     int64  `json:"ended_ms"`
+	SavedTokens int64  `json:"saved_tokens"`
+}
+
+type wireImage struct {
+	MimeType string `json:"mime_type"`
+	Data     string `json:"data"`
+}
+
+type wireContext struct {
+	Used        uint64 `json:"used"`
+	Size        uint64 `json:"size"`
+	Managed     bool   `json:"managed"`
+	ProxyInput  uint64 `json:"proxy_input"`
+	ProxyOutput uint64 `json:"proxy_output"`
+	Compact     string `json:"compact"`
+	AfterUsed   uint64 `json:"after_used"`
+	AfterSize   uint64 `json:"after_size"`
 }
 
 // wireMessage decodes only the message fields exposed to the phone.
@@ -104,6 +134,14 @@ type wireMessage struct {
 	Status       string            `json:"status"`
 	CreatedAt    time.Time         `json:"created_at"`
 	Tools        []json.RawMessage `json:"tools"`
+	Images       []json.RawMessage `json:"images"`
+	Mentions     []string          `json:"mentions"`
+	TriggerID    int64             `json:"trigger_id"`
+	DurationMs   int64             `json:"duration_ms"`
+	WorkAction   string            `json:"work_action"`
+	DispatchMode string            `json:"dispatch_mode"`
+	Hop          int               `json:"hop"`
+	Context      json.RawMessage   `json:"context"`
 }
 
 type wireMessagePage struct {
@@ -137,6 +175,83 @@ func sanitizeVerifyState(raw json.RawMessage) string {
 	}
 }
 
+// normalizeModel unwraps JSON-quoted model values, including nested strings
+// and string arrays, so the phone never renders escaped quotes or brackets.
+func normalizeModel(raw string) string {
+	v := strings.TrimSpace(raw)
+	for i := 0; i < 6 && v != ""; i++ {
+		var quoted string
+		if err := json.Unmarshal([]byte(v), &quoted); err == nil {
+			next := strings.TrimSpace(quoted)
+			if next == v {
+				break
+			}
+			v = next
+			continue
+		}
+		var parts []any
+		if err := json.Unmarshal([]byte(v), &parts); err == nil {
+			cleaned := make([]string, 0, len(parts))
+			for _, item := range parts {
+				switch value := item.(type) {
+				case string:
+					if s := normalizeModel(value); s != "" {
+						cleaned = append(cleaned, s)
+					}
+				}
+			}
+			v = strings.Join(cleaned, " / ")
+			break
+		}
+		break
+	}
+	v = strings.TrimSpace(v)
+	if len(v) > 300 {
+		v = clipChatText(v, 300, false)
+	}
+	return v
+}
+
+func clipChatText(raw string, limit int, tail bool) string {
+	if raw == "" || limit <= 0 {
+		return ""
+	}
+	s := strings.ToValidUTF8(raw, "")
+	if len(s) <= limit {
+		return s
+	}
+	if tail {
+		start := len(s) - limit
+		for start < len(s) && !utf8.RuneStart(s[start]) {
+			start++
+		}
+		return "…" + s[start:]
+	}
+	end := limit
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end] + "…"
+}
+
+func sanitizeTopicKind(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "feature", "bug", "investigate", "general":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}
+
+func sanitizeTopicStatus(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "open", "resolved":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}
+
 func sanitizeChannel(w wireChannel) ChannelInfo {
 	out := ChannelInfo{
 		Avatar: safeAvatar(w.Avatar),
@@ -160,7 +275,7 @@ func sanitizeChannel(w wireChannel) ChannelInfo {
 			Name:      name,
 			Remote:    strings.TrimSpace(m.Remote),
 			AgentKind: strings.TrimSpace(m.AgentKind),
-			Model:     strings.TrimSpace(m.Model),
+			Model:     normalizeModel(m.Model),
 		})
 	}
 	out.Topics = make([]TopicInfo, 0, len(w.Topics))
@@ -174,6 +289,8 @@ func sanitizeTopic(w wireTopic) TopicInfo {
 	return TopicInfo{
 		ID:          w.ID,
 		Title:       w.Title,
+		Kind:        sanitizeTopicKind(w.Kind),
+		Status:      sanitizeTopicStatus(w.Status),
 		IsMain:      w.IsMain,
 		ParentMsgID: w.ParentMsgID,
 		DoneMeans:   strings.TrimSpace(w.DoneMeans),
@@ -205,29 +322,154 @@ func mapMessageStatus(status string) string {
 	}
 }
 
-func sanitizeToolNames(raw []json.RawMessage) []string {
+func sanitizeTools(raw []json.RawMessage) ([]Tool, []string) {
 	if len(raw) == 0 {
-		return nil
+		return nil, nil
 	}
 	const maxTools = 20
-	out := make([]string, 0, min(len(raw), maxTools))
+	tools := make([]Tool, 0, min(len(raw), maxTools))
+	names := make([]string, 0, min(len(raw), maxTools))
 	for _, item := range raw {
-		if len(out) >= maxTools {
+		if len(tools) >= maxTools {
 			break
 		}
 		var wt wireTool
 		if err := json.Unmarshal(item, &wt); err != nil {
 			continue
 		}
-		name := strings.TrimSpace(wt.Name)
-		if name != "" {
-			out = append(out, name)
+		name := strings.TrimSpace(clipChatText(wt.Name, 2048, false))
+		if name == "" {
+			continue
+		}
+		tool := Tool{
+			Name:        name,
+			Kind:        strings.TrimSpace(clipChatText(wt.Kind, 64, false)),
+			Status:      strings.TrimSpace(clipChatText(wt.Status, 64, false)),
+			Detail:      strings.TrimSpace(clipChatText(wt.Detail, 2<<10, false)),
+			Command:     strings.TrimSpace(clipChatText(wt.Command, 4<<10, false)),
+			Output:      strings.TrimSpace(clipChatText(wt.Output, 8<<10, true)),
+			PhaseIdx:    max(0, wt.PhaseIdx),
+			Phase:       strings.TrimSpace(clipChatText(wt.Phase, 512, false)),
+			StartedMs:   max(0, wt.StartedMs),
+			EndedMs:     max(0, wt.EndedMs),
+			SavedTokens: max(0, wt.SavedTokens),
+		}
+		tools = append(tools, tool)
+		names = append(names, tool.Name)
+	}
+	if len(tools) == 0 {
+		return nil, nil
+	}
+	return tools, names
+}
+
+func sanitizeImages(raw []json.RawMessage) []Image {
+	if len(raw) == 0 {
+		return nil
+	}
+	const maxImages = 4
+	const maxImageBudget = 600 << 10
+	out := make([]Image, 0, min(len(raw), maxImages))
+	total := 0
+	for _, item := range raw {
+		if len(out) >= maxImages {
+			break
+		}
+		var wi wireImage
+		if err := json.Unmarshal(item, &wi); err != nil {
+			continue
+		}
+		mime := strings.ToLower(strings.TrimSpace(wi.MimeType))
+		switch mime {
+		case "image/png", "image/jpeg", "image/webp", "image/gif":
+		default:
+			continue
+		}
+		data := strings.TrimSpace(wi.Data)
+		decoded, err := base64.StdEncoding.DecodeString(data)
+		if err != nil || len(decoded) == 0 || len(decoded) > 2<<20 {
+			continue
+		}
+		if base64.StdEncoding.EncodeToString(decoded) != data {
+			continue
+		}
+		if total+len(data) > maxImageBudget {
+			continue
+		}
+		total += len(data)
+		out = append(out, Image{MimeType: mime, Data: data})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func sanitizeContext(raw json.RawMessage) *ContextUsage {
+	if len(raw) == 0 {
+		return nil
+	}
+	var wc wireContext
+	if err := json.Unmarshal(raw, &wc); err != nil || wc.Size == 0 {
+		return nil
+	}
+	compact := strings.ToLower(strings.TrimSpace(wc.Compact))
+	switch compact {
+	case "compacted", "sent", "unsupported", "failed":
+	default:
+		compact = ""
+	}
+	return &ContextUsage{
+		Used:        wc.Used,
+		Size:        wc.Size,
+		Managed:     wc.Managed,
+		ProxyInput:  wc.ProxyInput,
+		ProxyOutput: wc.ProxyOutput,
+		Compact:     compact,
+		AfterUsed:   wc.AfterUsed,
+		AfterSize:   wc.AfterSize,
+	}
+}
+
+func sanitizeMentions(handles []string) []string {
+	if len(handles) == 0 {
+		return nil
+	}
+	out := make([]string, 0, min(len(handles), 32))
+	for _, handle := range handles {
+		handle = strings.TrimSpace(handle)
+		if handle == "" || len(handle) > 200 || !utf8.ValidString(handle) {
+			continue
+		}
+		out = append(out, handle)
+		if len(out) == 32 {
+			break
 		}
 	}
 	if len(out) == 0 {
 		return nil
 	}
 	return out
+}
+
+func sanitizeWorkAction(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case "verify_request", "member_assign", "member_ask", "member_notify",
+		"verify_report", "task_complete", "task_block", "task_request_decision",
+		"artifact_publish", "change_publish":
+		return strings.TrimSpace(raw)
+	default:
+		return ""
+	}
+}
+
+func sanitizeDispatchMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "ask", "assign", "notify", "followup", "assign_review", "verify":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
 }
 
 func sanitizeMessage(w wireMessage) MessageInfo {
@@ -239,6 +481,19 @@ func sanitizeMessage(w wireMessage) MessageInfo {
 	if !w.CreatedAt.IsZero() {
 		createdAt = w.CreatedAt.UnixMilli()
 	}
+	tools, toolNames := sanitizeTools(w.Tools)
+	images := sanitizeImages(w.Images)
+	mentions := sanitizeMentions(w.Mentions)
+	context := sanitizeContext(w.Context)
+	triggerID := max(0, w.TriggerID)
+	durationMs := max(0, w.DurationMs)
+	hop := w.Hop
+	if hop < 0 {
+		hop = 0
+	}
+	if hop > 100 {
+		hop = 100
+	}
 	return MessageInfo{
 		SenderID:     w.SenderID,
 		ID:           w.ID,
@@ -248,7 +503,16 @@ func sanitizeMessage(w wireMessage) MessageInfo {
 		Text:         w.Text,
 		Status:       mapMessageStatus(w.Status),
 		CreatedAt:    createdAt,
-		ToolNames:    sanitizeToolNames(w.Tools),
+		ToolNames:    toolNames,
+		Tools:        tools,
+		Images:       images,
+		Mentions:     mentions,
+		TriggerID:    triggerID,
+		DurationMs:   durationMs,
+		WorkAction:   sanitizeWorkAction(w.WorkAction),
+		DispatchMode: sanitizeDispatchMode(w.DispatchMode),
+		Hop:          hop,
+		Context:      context,
 	}
 }
 
@@ -436,11 +700,24 @@ func (b *IPCBackend) messagePart(ctx context.Context, topic, part string) (textP
 }
 
 // SendMessage maps channels.send exactly once; callers must not retry writes.
-func (b *IPCBackend) SendMessage(ctx context.Context, channelID, topicID, text string) error {
-	params := map[string]string{
+func (b *IPCBackend) SendMessage(ctx context.Context, channelID, topicID, text string, images []Image, replyTo int64) error {
+	params := map[string]any{
 		"channel_id": channelID,
 		"topic_id":   topicID,
 		"text":       text,
+	}
+	if len(images) > 0 {
+		wireImages := make([]map[string]string, 0, len(images))
+		for _, img := range images {
+			wireImages = append(wireImages, map[string]string{
+				"mimeType": img.MimeType,
+				"data":     img.Data,
+			})
+		}
+		params["images"] = wireImages
+	}
+	if replyTo > 0 {
+		params["reply_to"] = replyTo
 	}
 	if err := b.call(ctx, protocol.MethodChannelsSend, params, nil); err != nil {
 		return fmt.Errorf("send message: %w", err)

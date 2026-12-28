@@ -1,11 +1,19 @@
 package channelsapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/codebay-labs/codebay-go/internal/acp"
 
 	"github.com/codebay-labs/codebay-go/internal/channels"
 )
@@ -46,8 +54,78 @@ func TestMobilePageProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, err = json.Marshal(page)
-	if err != nil || len(raw) > 1024 || !strings.Contains(string(raw), "reply") || !strings.Contains(string(raw), "read") || !strings.Contains(string(raw), m.ID) {
+	if err != nil || len(raw) > 16<<10 || !strings.Contains(string(raw), "reply") || !strings.Contains(string(raw), "read") || !strings.Contains(string(raw), m.ID) {
 		t.Fatalf("invalid mobile response, size=%d err=%v", len(raw), err)
+	}
+}
+
+func TestMobileRichProjection(t *testing.T) {
+	store, err := channels.Open(filepath.Join(t.TempDir(), "chat.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	svc := &Service{store: store}
+	ch, err := store.CreateChannel(channels.Channel{ProjectKey: "demo", Name: "team", Avatar: "group:9"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic := ch.Topics[0].ID
+	updatedTopic := ch.Topics[0]
+	updatedTopic.Kind = channels.TopicFeature
+	updatedTopic.Status = channels.TopicOpen
+	if _, err := store.UpdateTopic(updatedTopic); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := svc.list(context.Background(), json.RawMessage(`{"mobile":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, ok := raw.([]map[string]any)
+	if !ok {
+		t.Fatalf("list type = %T", raw)
+	}
+	if len(list) != 1 {
+		t.Fatalf("mobileChannels = %d", len(list))
+	}
+	topics := list[0]["topics"].([]map[string]any)
+	if topics[0]["kind"] != "feature" || topics[0]["status"] != "open" {
+		t.Fatalf("topic projection = %#v", topics[0])
+	}
+
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	img.Set(0, 0, color.RGBA{R: 30, G: 120, B: 220, A: 255})
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := store.AppendMessage(channels.Message{
+		ChannelID: ch.ID, TopicID: topic, SenderType: channels.SenderMember, SenderID: "m", SenderName: "Dev",
+		Text: "done", Status: channels.MessageDone, DurationMs: 8700, Mentions: []string{"dev"},
+		Images: []acp.Image{{MimeType: "image/png", Data: base64.StdEncoding.EncodeToString(pngBuf.Bytes())}},
+		Tools: []channels.ToolSummary{{
+			Name: "bash", Kind: "execute", Status: "completed", Command: "ls -la", Output: "a\nb",
+			StartedMs: 100, EndedMs: 250, PhaseIdx: 1, Phase: "check",
+		}},
+		Context:   &acp.TurnContext{Used: 1200, Size: 8000, Managed: true},
+		CreatedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := mobilePage([]channels.Message{msg}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(page["messages"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(encoded)
+	for _, want := range []string{`"duration_ms":8700`, `"mentions":["dev"]`, `"command":"ls -la"`, `"output":"a\nb"`, `"mime_type":"image/png"`, `"size":8000`, `"used":1200`} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("mobile page missing %s: %s", want, text)
+		}
 	}
 }
 

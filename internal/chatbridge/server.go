@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -26,10 +27,14 @@ const (
 	DefaultUpstreamTimeout = 10 * time.Second
 	// DefaultMaxBodyBytes bounds JSON request bodies.
 	DefaultMaxBodyBytes = 64 << 10
+	// DefaultMaxSendBodyBytes bounds message sends that may carry images.
+	DefaultMaxSendBodyBytes = 4 << 20
 	// DefaultMaxTextBytes bounds message text.
 	DefaultMaxTextBytes = 16 << 10
 	// DefaultMaxTitleBytes bounds topic titles.
 	DefaultMaxTitleBytes = 512
+	maxSendImages        = 4
+	maxSendDecodedImages = 2 << 20
 	defaultMaxIDBytes    = 200
 )
 
@@ -42,6 +47,7 @@ type Config struct {
 	UpstreamTimeout  time.Duration
 	TailscaleTimeout time.Duration
 	MaxBodyBytes     int64
+	MaxSendBodyBytes int64
 	MaxTextBytes     int
 	MaxTitleBytes    int
 }
@@ -55,6 +61,7 @@ type Server struct {
 	upstreamTimeout  time.Duration
 	tailscaleTimeout time.Duration
 	maxBodyBytes     int64
+	maxSendBodyBytes int64
 	maxTextBytes     int
 	maxTitleBytes    int
 }
@@ -83,6 +90,7 @@ func NewServer(cfg Config) (*Server, error) {
 		upstreamTimeout:  cfg.UpstreamTimeout,
 		tailscaleTimeout: cfg.TailscaleTimeout,
 		maxBodyBytes:     cfg.MaxBodyBytes,
+		maxSendBodyBytes: cfg.MaxSendBodyBytes,
 		maxTextBytes:     cfg.MaxTextBytes,
 		maxTitleBytes:    cfg.MaxTitleBytes,
 	}
@@ -94,6 +102,12 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 	if s.maxBodyBytes <= 0 {
 		s.maxBodyBytes = DefaultMaxBodyBytes
+	}
+	if s.maxSendBodyBytes <= 0 {
+		s.maxSendBodyBytes = DefaultMaxSendBodyBytes
+	}
+	if s.maxSendBodyBytes < s.maxBodyBytes {
+		s.maxSendBodyBytes = s.maxBodyBytes
 	}
 	if s.maxTextBytes <= 0 {
 		s.maxTextBytes = DefaultMaxTextBytes
@@ -326,10 +340,10 @@ func (s *Server) callPageMessages(r *http.Request, topicID string, before int64)
 	return s.backend.PageMessages(ctx, topicID, before, PageLimit)
 }
 
-func (s *Server) callSendMessage(r *http.Request, channelID, topicID, text string) error {
+func (s *Server) callSendMessage(r *http.Request, channelID, topicID, text string, images []Image, replyTo int64) error {
 	ctx, cancel := s.upstreamContext(r)
 	defer cancel()
-	return s.backend.SendMessage(ctx, channelID, topicID, text)
+	return s.backend.SendMessage(ctx, channelID, topicID, text, images, replyTo)
 }
 
 func (s *Server) handleGroups(w http.ResponseWriter, r *http.Request) {
@@ -404,6 +418,8 @@ func publicTopics(ch ChannelInfo) []Topic {
 		topics = append(topics, Topic{
 			ID:          t.ID,
 			Title:       t.Title,
+			Kind:        t.Kind,
+			Status:      t.Status,
 			IsMain:      t.IsMain,
 			ParentMsgID: t.ParentMsgID,
 			DoneMeans:   t.DoneMeans,
@@ -455,6 +471,8 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, Topic{
 		ID:          topic.ID,
 		Title:       topic.Title,
+		Kind:        topic.Kind,
+		Status:      topic.Status,
 		IsMain:      topic.IsMain,
 		ParentMsgID: topic.ParentMsgID,
 		DoneMeans:   topic.DoneMeans,
@@ -539,6 +557,15 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 			Status:       m.Status,
 			CreatedAt:    m.CreatedAt,
 			ToolNames:    m.ToolNames,
+			Tools:        m.Tools,
+			Images:       m.Images,
+			Mentions:     m.Mentions,
+			TriggerID:    m.TriggerID,
+			DurationMs:   m.DurationMs,
+			WorkAction:   m.WorkAction,
+			DispatchMode: m.DispatchMode,
+			Hop:          m.Hop,
+			Context:      m.Context,
 		})
 	}
 	writeJSON(w, http.StatusOK, messagesResponse{Messages: messages, HasMore: page.HasMore, Split: page.Split, NextPart: page.NextPart})
@@ -550,15 +577,25 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req sendMessageRequest
-	if !s.decodeJSON(w, r, &req) {
+	if !s.decodeSendJSON(w, r, &req) {
 		return
 	}
 	if !validID(req.GroupID) || !validID(req.TopicID) {
 		writeError(w, http.StatusBadRequest, "invalid group_id or topic_id")
 		return
 	}
-	if len(req.Text) > s.maxTextBytes || !utf8.ValidString(req.Text) || strings.TrimSpace(req.Text) == "" {
+	if len(req.Text) > s.maxTextBytes || !utf8.ValidString(req.Text) ||
+		(strings.TrimSpace(req.Text) == "" && len(req.Images) == 0) {
 		writeError(w, http.StatusBadRequest, "invalid text")
+		return
+	}
+	if req.ReplyTo < 0 {
+		writeError(w, http.StatusBadRequest, "invalid reply_to")
+		return
+	}
+	images, ok := validateSendImages(req.Images)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid images")
 		return
 	}
 	ch, err := s.callGetChannel(r, req.GroupID)
@@ -574,15 +611,52 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
-	if err := s.callSendMessage(r, req.GroupID, req.TopicID, req.Text); err != nil {
+	if err := s.callSendMessage(r, req.GroupID, req.TopicID, req.Text, images, req.ReplyTo); err != nil {
 		writeBackendError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, okResponse{OK: true})
 }
 
+func validateSendImages(raw []Image) ([]Image, bool) {
+	if len(raw) == 0 {
+		return nil, true
+	}
+	if len(raw) > maxSendImages {
+		return nil, false
+	}
+	out := make([]Image, 0, len(raw))
+	totalDecoded := 0
+	for _, img := range raw {
+		mime := strings.ToLower(strings.TrimSpace(img.MimeType))
+		switch mime {
+		case "image/png", "image/jpeg", "image/webp", "image/gif":
+		default:
+			return nil, false
+		}
+		data := img.Data
+		if data == "" {
+			return nil, false
+		}
+		decoded, err := base64.StdEncoding.DecodeString(data)
+		if err != nil || len(decoded) == 0 || base64.StdEncoding.EncodeToString(decoded) != data {
+			return nil, false
+		}
+		totalDecoded += len(decoded)
+		if totalDecoded > maxSendDecodedImages {
+			return nil, false
+		}
+		out = append(out, Image{MimeType: mime, Data: data})
+	}
+	return out, true
+}
+
 func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
-	return s.decodeJSONBody(w, r, dst, false)
+	return s.decodeJSONBodyLimit(w, r, dst, false, s.maxBodyBytes)
+}
+
+func (s *Server) decodeSendJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	return s.decodeJSONBodyLimit(w, r, dst, false, s.maxSendBodyBytes)
 }
 
 // decodePairJSON tightens the pairing body contract without changing group
@@ -598,10 +672,10 @@ func (s *Server) decodePairJSON(w http.ResponseWriter, r *http.Request, dst any)
 		writeError(w, http.StatusUnsupportedMediaType, "content type must be application/json")
 		return false
 	}
-	return s.decodeJSONBody(w, r, dst, true)
+	return s.decodeJSONBodyLimit(w, r, dst, true, s.maxBodyBytes)
 }
 
-func (s *Server) decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any, requireObject bool) bool {
+func (s *Server) decodeJSONBodyLimit(w http.ResponseWriter, r *http.Request, dst any, requireObject bool, limit int64) bool {
 	if !requireObject {
 		if ct := r.Header.Get("Content-Type"); ct != "" {
 			mediaType, _, err := mime.ParseMediaType(ct)
@@ -611,7 +685,7 @@ func (s *Server) decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any,
 			}
 		}
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, s.maxBodyBytes)
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		var tooLarge *http.MaxBytesError

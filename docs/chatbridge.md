@@ -60,24 +60,24 @@
   - `channels.topic.create`：`{"channel_id":"<group_id>","title":"<title>"}`（仅群聊，私聊返回 `403`）
   - `channels.messages.page`：`{"topic_id":"<topic_id>","anchor":<before-1 或 int64 最大值>,"mobile":true,"forward":false,"limit":50}`；续传文本片段时发送 `{"topic_id":"<topic_id>","mobile":true,"part":"<part>"}`
   - `channels.open_dm`：`{"group_id":"<group_id>","member_id":"<member_id>"}`（仅 `/v1/dm` 使用）
-  - `channels.send`：`{"channel_id":"<group_id 或 dm_id>","topic_id":"<topic_id>","text":"<text>"}`
+  - `channels.send`：`{"channel_id":"<group_id 或 dm_id>","topic_id":"<topic_id>","text":"<text>"}`；带引用/图片时另附白名单字段 `reply_to` 与 `images`（`mimeType`/`data`）
 - 写入（发送消息、新建话题、打开私聊）只调用一次，不自动重试；失败时由手机端保留草稿并提示用户。
 - 私聊只能由桌面端按群组与成员 ID 解析已启用成员并复用或创建，手机不能提交工作目录、模型、策略或提示词。
 
 ### 数据过滤
 
-桥接端独立解码桌面 RPC 结果，只保留固定 DTO 字段，不透传 `work_dir`、`session_id`、`model`、`persona`、`policies`、`context`、`tools` 原始项、`images`、`error` 等任何内部或敏感字段。
+桥接端独立解码桌面 RPC 结果，只保留固定 DTO 字段，不透传 `work_dir`、`session_id`、`persona`、`policies`、原始 `context`/`tools`/`images` 对象、`error` 等任何内部或敏感字段。手机端展示所需的工具摘要、图片缩略图、上下文用量、耗时、提及、引用和派发状态经过重新投影与体积裁剪后再输出。
 
 | 桌面字段 | `/v1` 输出 |
 |---|---|
 | 频道 | `avatar`、`id`、`kind`（`dm` 或 `group`）、`pinned`、`name`、`members`、`topics`（仅话题接口） |
-| 成员 | `profile_id`、`avatar`、`id`、`handle`、`name`、`remote`、`agent_kind`、`model` |
-| 话题 | `id`、`title`、`is_main`、`parent_msg_id`、`done_means`、`verify_state`（仅白名单 `running`/`pass`/`fail`/`error`）；不透传 `verify` 详情、命令、输出、远程主机或工作目录 |
+| 成员 | `profile_id`、`avatar`、`id`、`handle`、`name`、`remote`、`agent_kind`、`model`（递归去掉 JSON 引号/数组包装，多个模型用 ` / ` 连接） |
+| 话题 | `id`、`title`、`kind`（`general`/`feature`/`bug`/`investigate`）、`status`（`open`/`resolved`）、`is_main`、`parent_msg_id`、`done_means`、`verify_state`（仅白名单 `running`/`pass`/`fail`/`error`）；不透传 `verify` 详情、命令、输出、远程主机或工作目录 |
 | 头像 | 仅内置键 `portrait:1..16`、`group:1..16`、`text:solid:0..6`、`text:ring:0..6`，或 `photo:` 前缀的 160×160 JPEG（解码后不超过 128 KiB）；其他值丢弃为空字符串 |
 | `sender_type` | `kind`：`user`、`member` 保持；`external` 及其他值映射为 `system` |
 | `status` | `streaming`/`running`→`running`；`error`/`failed`→`failed`；`cancelled`/`canceled`→`canceled`；`done`/空/未知→`done` |
 | `sender_name` / `sender_handle` / `sender_id` / `sender_remote` | `sender` 取非空 `sender_name` 否则 `sender_handle`；另输出 `sender_id`、`sender_remote` |
-| 消息元数据 | `id`、`text`、`created_at`（桌面时间转 Unix 毫秒，零值省略）；`tools[]` 仅输出最多 20 个非空 `name` 到 `tool_names`，原始命令、输出、调用 ID 等不透传 |
+| 消息元数据 | `id`、`text`、`created_at`（桌面时间转 Unix 毫秒，零值省略）；另输出 `tool_names` 与 `tools`（最多 20 个：`name`、`kind`、`status`、`detail`、`command`、`output`、`phase_idx`、`phase`、`started_ms`、`ended_ms`、`saved_tokens`，命令/详情/输出分别裁剪到 4/2/8 KiB）、`images`（最多 4 张，`mime_type`+`data`，移动端投影压到 1024 长边 JPEG 并限制总预算）、`mentions`、`trigger_id`、`duration_ms`、`work_action`、`dispatch_mode`、`hop`、`context`（仅数值用量字段：`used`、`size`、`proxy_input`、`proxy_output`、`compact`、`after_used`、`after_size`、`managed`） |
 | 最新预览 | `/v1/inbox` 的 `previews[topic_id]` 仅含 `id`、`text`（桌面数据库截取最新可见消息前 120 字符）、`created_at` |
 
 当前状态映射用于手机端展示：`running` 可在前台轮询时更新为最终状态，`failed`/`canceled` 为终态。
@@ -245,7 +245,7 @@ Content-Type: application/json
 请求：
 
 ```json
-{"group_id":"g","topic_id":"t","text":"@dev hello"}
+{"group_id":"g","topic_id":"t","text":"@dev hello","reply_to":12,"images":[{"mime_type":"image/jpeg","data":"<base64>"}]}
 ```
 
 成功返回 `200`：
@@ -254,9 +254,10 @@ Content-Type: application/json
 {"ok":true}
 ```
 
-- `text` 去除首尾空白后不能为空，最长 16 KiB；`@` 解析和成员派发沿用桌面 daemon 语义。
-- 只转发上述三个字段；出现 `members`、`images`、`immediate`、`reply_to` 等额外字段会被 `400` 拒绝。
-- 写入不会自动重试；超时或上游失败时手机端应保留草稿，由用户决定是否重发。
+- `text` 最长 16 KiB；去掉首尾空白后为空时只允许与 `images` 一起发送；`@` 解析和成员派发沿用桌面 daemon 语义。
+- `reply_to` 为正整数时引用该话题内可见消息，否则省略；`images` 最多 4 张，每张 MIME 仅允许 `image/png`、`image/jpeg`、`image/webp`、`image/gif`，标准 base64，解码后总大小不超过 2 MiB。
+- 只转发 `group_id`、`topic_id`、`text`、`reply_to`、`images`（转为桌面 `mimeType`/`data`）；出现 `members`、`immediate` 等额外字段会被 `400` 拒绝。
+- 写入不会自动重试；超时或上游失败时手机端应保留草稿、图片和引用，由用户决定是否重发。
 
 ### 错误
 
@@ -270,7 +271,7 @@ Content-Type: application/json
 
 ## 尺寸与超时限制
 
-- 请求体最大 64 KiB；文本最大 16 KiB；标题最大 512 字节；各类 ID 最长 200 字节，不能含控制字符或首尾空白。
+- 配对与其他请求体最大 64 KiB；发送消息（可带图片）请求体最大 4 MiB；文本最大 16 KiB；标题最大 512 字节；各类 ID 最长 200 字节，不能含控制字符或首尾空白。
 - JSON 请求必须为单个对象，拒绝未知字段；`Content-Type` 如提供必须为 `application/json`。
 - 查询参数拒绝未知键、重复键和非法转义。
 - 单次上游 IPC 调用默认 10s 超时；每个请求内的多次 IPC 调用各自计超时。HTTP 服务设置读头 5s、读 15s、写 `upstream-timeout + 10s`、空闲 60s，请求头最大 16 KiB。

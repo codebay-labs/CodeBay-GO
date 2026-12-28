@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -215,7 +216,7 @@ func TestIPCBackendMapsWhitelistedCalls(t *testing.T) {
 		t.Fatalf("before=1 anchor = %d, want 0", gotAnchor)
 	}
 
-	if err := backend.SendMessage(ctx, "g1", "t1", "@dev hello"); err != nil {
+	if err := backend.SendMessage(ctx, "g1", "t1", "@dev hello", nil, 0); err != nil {
 		t.Fatalf("SendMessage: %v", err)
 	}
 	sendCall := fake.Calls()[6]
@@ -230,6 +231,25 @@ func TestIPCBackendMapsWhitelistedCalls(t *testing.T) {
 	decodeParam(t, sendCall, "text", &gotText)
 	if gotText != "@dev hello" {
 		t.Fatalf("send text = %q", gotText)
+	}
+	img := Image{MimeType: "image/png", Data: "aGk="}
+	if err := backend.SendMessage(ctx, "g1", "t1", "", []Image{img}, 42); err != nil {
+		t.Fatalf("SendMessage with image: %v", err)
+	}
+	extended := fake.Calls()[7]
+	extKeys := paramKeys(extended)
+	if len(extKeys) != 5 || !extKeys["images"] || !extKeys["reply_to"] {
+		t.Fatalf("extended send params keys = %#v", extKeys)
+	}
+	var gotImages []struct {
+		MimeType string `json:"mimeType"`
+		Data     string `json:"data"`
+	}
+	decodeParam(t, extended, "images", &gotImages)
+	var gotReply int64
+	decodeParam(t, extended, "reply_to", &gotReply)
+	if gotReply != 42 || len(gotImages) != 1 || gotImages[0].MimeType != "image/png" || gotImages[0].Data != "aGk=" {
+		t.Fatalf("extended send = %+v reply=%d", gotImages, gotReply)
 	}
 }
 
@@ -277,7 +297,7 @@ func TestIPCBackendErrorMappingAndNoRetry(t *testing.T) {
 		}
 	}
 	mode.Store("internal")
-	if err := backend.SendMessage(ctx, "g1", "t1", "hello"); !errors.Is(err, ErrUpstream) {
+	if err := backend.SendMessage(ctx, "g1", "t1", "hello", nil, 0); !errors.Is(err, ErrUpstream) {
 		t.Fatalf("send internal err = %v", err)
 	}
 	if n := fake.Count(protocol.MethodChannelsSend); n != 1 {
@@ -320,5 +340,80 @@ func TestIPCBackendRejectsMissingSocket(t *testing.T) {
 	backend := NewIPCBackend("", time.Second)
 	if _, err := backend.ListChannels(context.Background()); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("missing socket err = %v", err)
+	}
+}
+
+func TestIPCBackendSanitizesRichMessageMetadata(t *testing.T) {
+	fake := newFakeIPC(t, func(method string, _ json.RawMessage) (any, error) {
+		switch method {
+		case protocol.MethodChannelsList:
+			return []map[string]any{{
+				"id": "g1", "kind": "group", "name": "Team",
+				"members": []map[string]any{{"handle": "mac1", "display_name": "Mac1", "model": "\"[\\\"deepseek-official\\\",\\\"deepseek-v4.1-flash\\\"]\""}},
+				"topics":  []map[string]any{{"id": "t1", "title": "Feature", "kind": "feature", "status": "open"}},
+			}}, nil
+		case protocol.MethodChannelsMessagesPage:
+			out := strings.Repeat("z", 9<<10)
+			return map[string]any{
+				"messages": []map[string]any{
+					{
+						"id": 1, "sender_type": "member", "sender_name": "Mac1", "sender_handle": "mac1",
+						"text": "done", "status": "done", "duration_ms": 8700, "trigger_id": 9,
+						"mentions": []string{"dev"}, "hop": 2, "work_action": "member_assign",
+						"dispatch_mode": "assign_review",
+						"context":       map[string]any{"used": 1200, "size": 8000, "managed": true, "proxy_input": 1300, "proxy_output": 50, "compact": "compacted", "after_used": 300, "after_size": 8000, "secret": "drop-me"},
+						"tools": []any{
+							map[string]any{"name": "bash", "kind": "execute", "status": "completed", "detail": "run", "command": "cd /tmp && ls -la", "output": out, "phase_idx": 1, "phase": "check", "started_ms": 10, "ended_ms": 20, "saved_tokens": 12, "call_id": "drop-me"},
+							"malformed-tool",
+						},
+						"images": []any{
+							map[string]any{"mime_type": "image/png", "data": "aGk="},
+							map[string]any{"mime_type": "text/plain", "data": "aGk="},
+							"malformed-image",
+						},
+					},
+					{"id": 2, "sender_type": "member", "text": "bad", "status": "done", "context": "not-object", "tools": []any{"nope"}},
+				},
+				"older": false,
+			}, nil
+		default:
+			return nil, protocol.Errorf(protocol.CodeMethodNotFound, "unexpected %s", method)
+		}
+	})
+	backend := NewIPCBackend(fake.socket, time.Second)
+	ctx := context.Background()
+	chs, err := backend.ListChannels(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := chs[0].Members[0]
+	if m.Model != "deepseek-official / deepseek-v4.1-flash" || strings.ContainsAny(m.Model, "\"[]\\") {
+		t.Fatalf("model = %q", m.Model)
+	}
+	if chs[0].Topics[0].Kind != "feature" || chs[0].Topics[0].Status != "open" {
+		t.Fatalf("topic = %+v", chs[0].Topics[0])
+	}
+	page, err := backend.PageMessages(ctx, "t1", 0, PageLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := page.Messages[0]
+	if msg.DurationMs != 8700 || msg.TriggerID != 9 || msg.Hop != 2 || msg.WorkAction != "member_assign" || msg.DispatchMode != "assign_review" {
+		t.Fatalf("metadata = %+v", msg)
+	}
+	if len(msg.Mentions) != 1 || msg.Mentions[0] != "dev" || len(msg.Images) != 1 || msg.Images[0].MimeType != "image/png" {
+		t.Fatalf("mentions/images = %+v %+v", msg.Mentions, msg.Images)
+	}
+	if len(msg.Tools) != 1 || msg.Tools[0].Name != "bash" || msg.Tools[0].Command != "cd /tmp && ls -la" || !strings.HasSuffix(msg.Tools[0].Output, "z") || len(msg.Tools[0].Output) > (8<<10)+8 {
+		t.Fatalf("tools = %+v", msg.Tools)
+	}
+	if len(msg.ToolNames) != 1 || msg.ToolNames[0] != "bash" {
+		t.Fatalf("tool names = %+v", msg.ToolNames)
+	}
+	if msg.Context == nil || msg.Context.Size != 8000 || msg.Context.Used != 1200 || msg.Context.Compact != "compacted" || msg.Context.ProxyInput != 1300 {
+		t.Fatalf("context = %+v", msg.Context)
+	}
+	if len(page.Messages[1].Tools) != 0 || page.Messages[1].Context != nil {
+		t.Fatalf("malformed metadata was not dropped: %+v", page.Messages[1])
 	}
 }

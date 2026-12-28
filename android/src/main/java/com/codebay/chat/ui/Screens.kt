@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.codebay.chat.R
+import com.codebay.chat.core.ChatFormat
 import com.codebay.chat.core.ChatHelpers
 import com.codebay.chat.core.ChatUiState
 import com.codebay.chat.core.ChatViewModel
@@ -728,7 +729,9 @@ private fun ConversationRow(conv: Conversation, state: ChatUiState, vm: ChatView
                         TagLabel(member.host, "host", Modifier.padding(start = 6.dp))
                     }
                 } else if (conv.type == "topic") {
-                    TagLabel(Loc.t("话题", "Topic"), "topic", Modifier.padding(start = 6.dp))
+                    val topic = ChatHelpers.topicOf(state, conv.ref)
+                    val style = ChatFormat.topicKind(topic?.kind.orEmpty(), topic?.title ?: conv.title)
+                    TagLabel(Loc.t(style.zh, style.en), "topic", Modifier.padding(start = 6.dp))
                 }
             }
             AppText(
@@ -882,7 +885,7 @@ private fun MemberRow(member: MemberView, state: ChatUiState, vm: ChatViewModel)
                 }
             }
             AppText(
-                "${member.model} · @${member.handle}",
+                "${ChatFormat.modelDisplay(member.model).ifEmpty { member.agent }} · @${member.handle}",
                 color = palette.text3,
                 size = 12.sp,
                 maxLines = 1,
@@ -1120,7 +1123,7 @@ private fun GroupTopics(
             }
         }
         items(topics, key = { it.id }) { topic ->
-            TopicCard(topic, palette, vm)
+            TopicCard(topic, state, palette, vm)
         }
         if (topics.isEmpty()) {
             item(key = "empty") {
@@ -1145,7 +1148,7 @@ private fun GroupTopics(
 }
 
 @Composable
-private fun TopicCard(topic: TopicView, palette: Palette, vm: ChatViewModel) {
+private fun TopicCard(topic: TopicView, state: ChatUiState, palette: Palette, vm: ChatViewModel) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1157,12 +1160,7 @@ private fun TopicCard(topic: TopicView, palette: Palette, vm: ChatViewModel) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(11.dp),
     ) {
-        Box(
-            Modifier.size(40.dp).clip(RoundedCornerShape(11.dp)).background(palette.primarySoft),
-            contentAlignment = Alignment.Center,
-        ) {
-            UiIcon("hash", 20.dp, palette.primary, strokeWidth = 2f)
-        }
+        Avatar("topic", topic.id, 40.dp, state)
         Column(Modifier.weight(1f)) {
             AppText(
                 topic.title,

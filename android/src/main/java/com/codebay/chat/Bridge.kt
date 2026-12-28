@@ -127,9 +127,12 @@ class Bridge private constructor(val address: String, private val token: String)
                 val group = args["group_id"] as? String ?: throw IllegalArgumentException("group")
                 val raw = args[if (action == "send") "text" else "title"] as? String
                     ?: throw IllegalArgumentException("text")
-                val text = raw.trim()
-                require(text.isNotEmpty() && '\u0000' !in text)
                 if (action == "send") {
+                    val images = validateSendImages(args["images"])
+                    val replyTo = (args["reply_to"] as? Number)?.toLong() ?: 0L
+                    require(replyTo >= 0L)
+                    val text = raw.trim()
+                    require((text.isNotEmpty() || images.isNotEmpty()) && '\u0000' !in text)
                     require(text.codePointCount(0, text.length) <= 16000)
                     require(text.toByteArray(Charsets.UTF_8).size <= 16384)
                     val topic = args["topic_id"] as? String ?: throw IllegalArgumentException("topic")
@@ -138,6 +141,8 @@ class Bridge private constructor(val address: String, private val token: String)
                         "topic_id" to topic,
                         "text" to text,
                     )
+                    if (replyTo > 0L) payload["reply_to"] = replyTo
+                    if (images.isNotEmpty()) payload["images"] = images
                     // Validate ids exactly like the read paths before sending.
                     payload["group_id"] = args["group_id"]
                     payload["topic_id"] = args["topic_id"]
@@ -145,6 +150,8 @@ class Bridge private constructor(val address: String, private val token: String)
                     checkedId(payload, "topic_id")
                     request("messages", payload)
                 } else {
+                    val text = raw.trim()
+                    require(text.isNotEmpty() && '\u0000' !in text)
                     require(text.codePointCount(0, text.length) <= 200)
                     require(text.toByteArray(Charsets.UTF_8).size <= 512)
                     val payload = linkedMapOf<String, Any?>(
@@ -158,6 +165,31 @@ class Bridge private constructor(val address: String, private val token: String)
             else -> throw IllegalArgumentException("operation")
         }
         return response
+    }
+
+    private fun validateSendImages(raw: Any?): List<Map<String, String>> {
+        if (raw == null) return emptyList()
+        val list = raw as? List<*> ?: throw IllegalArgumentException("images")
+        require(list.size <= 4)
+        var total = 0
+        val out = ArrayList<Map<String, String>>(list.size)
+        for (item in list) {
+            val row = item as? Map<*, *> ?: throw IllegalArgumentException("images")
+            val mime = (row["mime_type"] as? String)?.trim()?.lowercase()
+                ?: throw IllegalArgumentException("images")
+            require(mime in setOf("image/png", "image/jpeg", "image/webp", "image/gif"))
+            val data = row["data"] as? String ?: throw IllegalArgumentException("images")
+            val decoded = try {
+                Base64.getDecoder().decode(data)
+            } catch (_: Exception) {
+                throw IllegalArgumentException("images")
+            }
+            require(decoded.isNotEmpty() && Base64.getEncoder().encodeToString(decoded) == data)
+            total += decoded.size
+            require(total <= 2 * 1024 * 1024)
+            out.add(linkedMapOf("mime_type" to mime, "data" to data))
+        }
+        return out
     }
 
     private fun request(path: String, payload: Map<String, Any?>? = null): JValue {

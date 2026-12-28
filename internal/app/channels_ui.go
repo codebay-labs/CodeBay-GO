@@ -4416,8 +4416,15 @@ func (a *App) insertChannelMention(channelID, topicID, handle string) {
 	a.channels.refocus = true
 }
 
-func appendMention(draft, handle string) string {
-	token := "@" + channels.NormalizeHandle(handle) + " "
+func appendMention(draft, mention string) string {
+	mention = strings.TrimSpace(mention)
+	if mention == "" || mention == "@" {
+		return draft
+	}
+	if !strings.HasPrefix(mention, "@") {
+		mention = "@" + channels.NormalizeHandle(mention)
+	}
+	token := mention + " "
 	if strings.TrimSpace(draft) == "" {
 		return token
 	}

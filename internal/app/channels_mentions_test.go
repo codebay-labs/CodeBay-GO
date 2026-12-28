@@ -63,6 +63,46 @@ func TestChannelMentionSpansHighlightTokens(t *testing.T) {
 	}
 }
 
+func TestMentionTokenPrefersSpacedDisplayName(t *testing.T) {
+	ch := channels.Channel{Members: []channels.Member{
+		{ID: "m1", Handle: "cc", DisplayName: "Claude Code", Enabled: true},
+		{ID: "m2", Handle: "local-02", DisplayName: "DeepSeek", Enabled: true},
+	}}
+	if got := draftMentionToken(ch, ch.Members[0]); got != "@Claude Code " {
+		t.Fatalf("draftMentionToken(Claude Code) = %q, want @Claude Code", got)
+	}
+	if got := draftMentionToken(ch, ch.Members[1]); got != "@DeepSeek " {
+		t.Fatalf("draftMentionToken(DeepSeek) = %q, want @DeepSeek", got)
+	}
+	ranges := draftMentionRanges(ch, "@Claude Code 你好", Light())
+	if len(ranges) != 1 {
+		t.Fatalf("draftMentionRanges = %+v, want 1 range for @Claude Code", ranges)
+	}
+	if got := string([]rune("@Claude Code 你好")[ranges[0].Start:ranges[0].End]); got != "@Claude Code" {
+		t.Fatalf("highlighted range = %q, want @Claude Code", got)
+	}
+	got := channelMentionMarkdown(ch, "请 @Claude Code 看一下")
+	if !strings.Contains(got, "[@Claude Code](cb-mention:cc)") {
+		t.Fatalf("markdown rewrite = %q, want spaced display name link", got)
+	}
+	if targets, kind := ch.ResolveUserTargets("@Claude Code 看一下", nil); kind != "mention" || len(targets) != 1 || targets[0].ID != "m1" {
+		t.Fatalf("ResolveUserTargets = %v (%q), want mention m1", targets, kind)
+	}
+	var joined strings.Builder
+	for _, span := range channelUserSpans(ch, "请 @Claude Code 看一下", []string{"cc"}, ui.Span{}, ui.Span{}) {
+		joined.WriteString(span.Text)
+	}
+	if joined.String() != "请 @Claude Code 看一下" {
+		t.Fatalf("bubble spans = %q, want text intact without duplicated legacy mention", joined.String())
+	}
+	if got := appendMention("", "@Claude Code"); got != "@Claude Code " {
+		t.Fatalf("appendMention display name = %q, want @Claude Code", got)
+	}
+	if got := appendMention("你好", "cc"); got != "你好 @cc " {
+		t.Fatalf("appendMention handle = %q, want 你好 @cc", got)
+	}
+}
+
 // The view highlights an @token and the router wakes it; they must agree. A
 // highlighted @ that wakes nobody is the bug this pins — 汉字 glued to the token
 // used to light up in the bubble while ExtractMentions refused to trigger a turn.
@@ -70,6 +110,7 @@ func TestChannelMentionHighlightMatchesRouting(t *testing.T) {
 	ch := channels.Channel{Members: []channels.Member{
 		{ID: "m1", Handle: "local-01", DisplayName: "Mac", Enabled: true},
 		{ID: "m2", Handle: "cc-01", DisplayName: "开发主力", Enabled: true},
+		{ID: "m3", Handle: "cc", DisplayName: "Claude Code", Enabled: true},
 	}}
 	base := ui.Span{Style: style.FontSize(13)}
 	hi := ui.Span{Style: style.Of(style.FontSize(13), style.FontWeight(600))}
@@ -78,6 +119,8 @@ func TestChannelMentionHighlightMatchesRouting(t *testing.T) {
 		"改完代码交给@Mac进行编译或单测",
 		"验证完成后@开发主力，将结果告诉他",
 		"请 @Mac 编译",
+		"请 @Claude Code 看一下",
+		"请 @claude code 看一下",
 		"邮箱 foo@Mac.com 不该匹配",
 		"@Macbook 不是 Mac",
 	} {

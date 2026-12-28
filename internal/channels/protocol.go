@@ -53,7 +53,8 @@ func mentionRanges(text string, members []Member, selfHandle string, includeDisa
 	}
 
 	// Sort all candidate tokens (both Handle and DisplayName) longest-first so
-	// "@remote-api-helper" matches before "@remote-api" and "@Dev" matches DisplayName.
+	// "@remote-api-helper" matches before "@remote-api" and "@Claude Code"
+	// matches before a shorter "@Claude" alias.
 	type candidate struct {
 		index int
 		lower string
@@ -63,7 +64,7 @@ func mentionRanges(text string, members []Member, selfHandle string, includeDisa
 		if selfID != "" && m.ID == selfID {
 			continue
 		}
-		addToken := func(raw string) {
+		addHandle := func(raw string) {
 			h := NormalizeHandle(raw)
 			if h == "" {
 				return
@@ -74,9 +75,22 @@ func mentionRanges(text string, members []Member, selfHandle string, includeDisa
 			}
 			cands = append(cands, candidate{index: idx, lower: lh})
 		}
-		addToken(m.Handle)
-		if !strings.EqualFold(NormalizeHandle(m.DisplayName), NormalizeHandle(m.Handle)) {
-			addToken(m.DisplayName)
+		addDisplayName := func(raw string) {
+			// Display names are human labels (for example "Claude Code"), so
+			// keep interior spaces instead of normalizing them like handles.
+			h := strings.TrimSpace(raw)
+			if h == "" {
+				return
+			}
+			lh := strings.ToLower(h)
+			if lh == selfNorm {
+				return
+			}
+			cands = append(cands, candidate{index: idx, lower: lh})
+		}
+		addHandle(m.Handle)
+		if !strings.EqualFold(strings.TrimSpace(m.DisplayName), strings.TrimSpace(m.Handle)) {
+			addDisplayName(m.DisplayName)
 		}
 	}
 	sort.Slice(cands, func(i, j int) bool {

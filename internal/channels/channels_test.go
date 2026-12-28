@@ -265,6 +265,34 @@ func TestExtractMentionsChineseAdjacency(t *testing.T) {
 	}
 }
 
+func TestExtractMentionsDisplayNameWithSpaces(t *testing.T) {
+	members := []Member{
+		{ID: "m1", Handle: "cc", DisplayName: "Claude Code", Enabled: true},
+		{ID: "m2", Handle: "local-02", DisplayName: "DeepSeek", Enabled: true},
+		{ID: "m3", Handle: "claude", DisplayName: "Claude", Enabled: true},
+	}
+	cases := []struct {
+		text string
+		want string
+	}{
+		{"请 @Claude Code 检查一下", "m1"},
+		{"请@Claude Code，检查一下", "m1"},
+		{"请 @claude code 检查一下", "m1"},
+		{"请 @Claude 检查一下", "m3"},
+		{"@ClaudeCode 不应匹配", ""},
+		{"@DeepSeek 和 @local-02", "m2"},
+	}
+	for _, tc := range cases {
+		var ids []string
+		for _, m := range ExtractMentions(tc.text, members, "") {
+			ids = append(ids, m.ID)
+		}
+		if got := strings.Join(ids, ","); got != tc.want {
+			t.Errorf("%q -> %q, want %q", tc.text, got, tc.want)
+		}
+	}
+}
+
 // Private instructions are for the member alone. The roster shares availability.
 func TestRosterCarriesStateAndPersona(t *testing.T) {
 	ch := Channel{Members: []Member{

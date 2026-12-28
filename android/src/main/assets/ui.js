@@ -370,13 +370,21 @@ function messagesHTML(view, chatKey, mode){
       return '<div class="msg-me"><div class="bubble-me">'+fmt(m.text)+'</div>'+st+threadBlock+'</div>';
     }
     var sender = memberOf(view, m.sender);
+    var text = m.text == null ? '' : String(m.text);
+    var hasText = text.trim() !== '';
     var status = '';
     if(m.status === 'running'){
-      status = '<span class="msg-status running"><span class="typing-dots"><i></i><i></i><i></i></span>'+t('回复中…','Replying…')+'</span>';
+      if(hasText){
+        status = '<span class="msg-status running"><span class="typing-dots"><i></i><i></i><i></i></span>'+t('回复中…','Replying…')+'</span>';
+      } else {
+        var thinkingLabel = m.tools ? t('正在处理…','Working…') : t('思考中…','Thinking…');
+        status = '<div class="msg-thinking" role="status"><span class="typing-dots"><i></i><i></i><i></i></span><span>'+thinkingLabel+'</span></div>';
+      }
     } else if(m.status === 'failed'){
       status = '<span class="msg-status failed">'+t('发送失败','Send failed')+'</span>';
     }
     if(m.status==='canceled') status='<span class="msg-status">'+t('已取消','Canceled')+'</span>';
+    var bubble = hasText ? '<div class="bubble-other">'+fmt(text)+'</div>' : '';
     var toolBlock = '';
     if(m.tools){
       var toolKey = chatKey + ':' + m.id;
@@ -384,14 +392,15 @@ function messagesHTML(view, chatKey, mode){
       toolBlock = '<button class="tool-toggle" data-action="toggle-tool" data-tool-key="'+escapeHtml(toolKey)+'">'+(opened?'▾ ':'▸ ')+escapeHtml(m.tools.summary)+'</button>' +
         '<div class="tool-box'+(opened?' open':'')+'">'+m.tools.lines.map(function(l){return escapeHtml(l);}).join('<br>')+'</div>';
     }
+    if(!bubble && !toolBlock && !status && !threadBlock) return '';
     if(mode === 'dm'){
       return '<div class="msg-other">'+avatarHTML(view, 'dm', m.sender, 'sm') +
-        '<div class="msg-col">'+toolBlock+'<div class="bubble-other">'+fmt(m.text)+'</div>'+status+'</div></div>';
+        '<div class="msg-col">'+toolBlock+bubble+status+'</div></div>';
     }
     return '<div class="msg-other">'+avatarHTML(view, 'dm', m.sender, 'sm') +
       '<div class="msg-col"><div class="msg-sender"><span>'+escapeHtml(sender.name)+'</span><span class="host">'+escapeHtml(sender.host)+'</span></div>' +
       toolBlock +
-      '<div class="bubble-other">'+fmt(m.text)+'</div>'+status+threadBlock+'</div></div>';
+      bubble+status+threadBlock+'</div></div>';
   }).join('');
 }
 function composerHTML(view, chatKey, opts){

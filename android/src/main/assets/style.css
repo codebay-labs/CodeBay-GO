@@ -378,6 +378,11 @@ button{color:inherit;}
 .msg-status{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--text3);padding-right:2px;}
 .msg-status.running{color:var(--text3);}
 .msg-status.failed{color:var(--red);}
+.msg-thinking{
+  display:inline-flex;align-items:center;gap:6px;min-height:34px;padding:2px;
+  font-size:12.5px;line-height:1.3;color:var(--text3);align-self:flex-start;
+}
+.msg-thinking .typing-dots{color:currentColor;}
 
 
 .tool-toggle{

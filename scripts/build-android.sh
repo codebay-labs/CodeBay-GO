@@ -8,5 +8,5 @@ if [[ -z "${JAVA_HOME:-}" && -d "/Applications/Android Studio.app/Contents/jbr/C
 fi
 ./gradlew assembleDebug "$@"
 mkdir -p ../build/android
-cp build/outputs/apk/debug/CodeBayChat-debug.apk ../build/android/CodeBay-Chat.apk
-ls -lh ../build/android/CodeBay-Chat.apk
+cp build/outputs/apk/debug/CodeBay-debug.apk ../build/android/CodeBay.apk
+ls -lh ../build/android/CodeBay.apk

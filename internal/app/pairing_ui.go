@@ -717,7 +717,7 @@ func (a *App) pairingStateCopy(st *pairingUIState) (string, string) {
 		return t("添加新设备", "Add a device"), t("已连接的手机无需重扫。手机提示配对失效时，请重新扫码。", "Connected phones need no scan. Scan again if your phone reports an expired pairing.")
 	case st.snap.Running && st.snap.State == "active":
 		return t("请用手机扫码配对", "Scan with your phone to pair"),
-			t("打开手机 CodeBay Chat，点击“扫码配对”扫描上方二维码。", "Open CodeBay Chat on your phone, tap Scan to Pair, and scan the code above.")
+			t("打开手机 CodeBay，点击“扫码配对”扫描上方二维码。", "Open CodeBay on your phone, tap Scan to Pair, and scan the code above.")
 	case st.snap.Running && st.snap.State == "expired":
 		return t("二维码已过期", "QR code expired"),
 			t("已配对的手机不受影响。添加设备时请刷新二维码。", "Paired phones are unaffected. Refresh the code to add a device.")

@@ -3,7 +3,7 @@
     <uses-permission android:name="android.permission.CAMERA"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <application android:allowBackup="false" android:usesCleartextTraffic="true"
-        android:icon="@mipmap/launcher" android:label="CodeBay Chat"
+        android:icon="@mipmap/launcher" android:label="CodeBay"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|uiMode"

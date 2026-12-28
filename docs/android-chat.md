@@ -1,6 +1,6 @@
-# CodeBay Chat Android 客户端
+# CodeBay Android 客户端
 
-Android 主构建入口为 `scripts/build-android.sh`。Kotlin 负责 CameraX 扫码、配对、HTTP 请求、系统返回和键盘避让。WebView 只渲染 APK 内的 HTML、CSS 和 JavaScript，禁止网络加载、文件访问与外部导航。页面样式和图标取自 `designs/codebay-mobile-prototype.html`，状态栏、导航栏和相机画面由设备提供。
+Android 主构建入口为 `scripts/build-android.sh`。应用名与桌面端一致为 `CodeBay`，启动图标复用桌面端的 `resources/icon.png`（居中放入自适应图标安全区）。Kotlin 负责 CameraX 扫码、配对、HTTP 请求、系统返回和键盘避让。WebView 只渲染 APK 内的 HTML、CSS 和 JavaScript，禁止网络加载、文件访问与外部导航。页面样式和图标取自 `designs/codebay-mobile-prototype.html`，状态栏、导航栏和相机画面由设备提供。
 
 ## 代码结构
 
@@ -18,7 +18,7 @@ Android 主构建入口为 `scripts/build-android.sh`。Kotlin 负责 CameraX �
 
 ```bash
 scripts/build-android.sh
-adb install -r build/android/CodeBay-Chat.apk
+adb install -r build/android/CodeBay.apk
 ```
 
 产物为本地调试签名 APK，包名 `com.codebay.chat`。旧版签名不同时 Android 会拒绝覆盖安装。桌面端执行 `make build` 后，使用新构建的应用和后台服务。已有后台服务若仍运行旧版本，需在电脑端重启该服务才能使用新接口。
@@ -29,7 +29,7 @@ adb install -r build/android/CodeBay-Chat.apk
 
 ```bash
 scripts/build-android.sh assembleDebugAndroidTest
-adb install -r build/android/CodeBay-Chat.apk
+adb install -r build/android/CodeBay.apk
 adb install -r android/build/outputs/apk/androidTest/debug/*apk
 adb shell am instrument -w com.codebay.chat.test/com.codebay.chat.ChatCheck
 ```
@@ -79,7 +79,7 @@ adb shell am instrument -w com.codebay.chat.test/com.codebay.chat.ChatCheck
 ## 扫码配对流程
 
 1. 在 CodeBay Go 主 App 左侧栏点击“手机配对”，等待悬浮面板显示一次性二维码。
-2. 手机与电脑端加入同一 Tailscale 网络；打开 CodeBay Chat，点击“扫码配对”。
+2. 手机与电脑端加入同一 Tailscale 网络；打开 CodeBay，点击“扫码配对”。
 3. 首次进入扫码页会请求相机权限；授权后显示取景预览。
 4. 将电脑端二维码放入取景框。识别成功后立即关闭相机并展示“正在配对…”，
    自动向二维码中的 Tailscale 地址兑换会话令牌，成功即直接进入群列表。

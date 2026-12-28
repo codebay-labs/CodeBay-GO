@@ -86,7 +86,7 @@ function connectInner(v){
     '<div class="welcome">' +
       '<div class="welcome-hero">' +
         '<div class="app-icon">'+APP_MARK+'</div>' +
-        '<h1 class="welcome-title">CodeBay Chat</h1>' +
+        '<h1 class="welcome-title">CodeBay</h1>' +
         '<p class="welcome-sub">'+t('群聊、话题与私聊，','Groups, topics and chats')+'<br>'+t('随身在线。','on the go.')+'</p>' +
         '<p class="welcome-desc">'+(Native.pairedBefore()?t('上次配对已失效，请在电脑端打开手机配对并重新扫码。','Previous pairing expired. Open pairing on your computer and scan again.'):t('当前未配对。请在电脑端打开手机配对并扫码。','Not paired. Open pairing on your computer and scan the code.'))+'</p>' +
       '</div>' +
@@ -133,7 +133,7 @@ function deniedInner(v){
     '<div class="denied-body">' +
       '<div class="icon-circle-dark">'+svg('camera-off',30,1.6)+'</div>' +
       '<h2>'+t('需要相机权限','Camera permission needed')+'</h2>' +
-      '<p>'+t('请允许 CodeBay Chat 使用相机，用于扫描电脑端配对二维码。','Allow CodeBay Chat to scan the pairing code on your computer.')+'</p>' +
+      '<p>'+t('请允许 CodeBay 使用相机，用于扫描电脑端配对二维码。','Allow CodeBay to scan the pairing code on your computer.')+'</p>' +
       '<button class="btn-outline-white" data-action="open-settings">'+t('打开系统设置','Open settings')+'</button>' +
       '<button class="denied-retry" data-action="retry-scan">'+t('重试','Retry')+'</button>' +
     '</div>' +
@@ -324,7 +324,7 @@ function meInner(v){
       '<div class="profile-card">' +
         avatarHTML(v,'self',null,'lg') +
         '<div style="min-width:0;flex:1">' +
-          '<div class="profile-name">CodeBay Chat</div>' +
+          '<div class="profile-name">CodeBay</div>' +
           '<div class="profile-status"><span class="dot"></span><span>'+t('已配对 · 无需重新扫码','Paired · No scan needed')+'</span></div>' +
           '<div class="profile-sub">'+t('手机进程退出或电脑后台重启后需重新扫码。','Scan again after the app process exits or the desktop service restarts.')+'</div>' +
         '</div>' +

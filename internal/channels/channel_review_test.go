@@ -3,6 +3,7 @@ package channels
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -126,6 +127,26 @@ func TestChannelQuoteScope(t *testing.T) {
 	r, ok := d.pop()
 	if !ok || !strings.Contains(r.Prompt, "[回复 #") || r.Member.ID != m.ID {
 		t.Fatal("missing citation")
+	}
+	// Cancelled, failed and still-streaming cards are visible in the timeline
+	// and can be quoted; only missing/archived targets are rejected.
+	for _, status := range []MessageStatus{MessageCancelled, MessageError, MessageStreaming} {
+		target, err := h.store.AppendMessage(Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: SenderMember, SenderID: m.ID, SenderName: m.Label(), Text: "target", Status: status})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reply, err := h.SendUserReply(context.Background(), ch.ID, top.ID, "follow-up", []string{m.ID}, nil, false, target.ID)
+		if err != nil {
+			t.Fatalf("quote %s: %v", status, err)
+		}
+		if reply.TriggerID != target.ID {
+			t.Fatalf("quote %s: trigger=%d want %d", status, reply.TriggerID, target.ID)
+		}
+		d.pop()
+	}
+	_, err = h.SendUserReply(context.Background(), ch.ID, top.ID, "missing", []string{m.ID}, nil, false, 999999)
+	if err == nil || errors.Is(err, ErrNotFound) || !strings.Contains(err.Error(), "引用") {
+		t.Fatalf("missing quote error = %v, want quote-specific error", err)
 	}
 }
 

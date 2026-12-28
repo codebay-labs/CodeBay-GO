@@ -459,11 +459,14 @@ func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, s
 	}
 	if replyTo != 0 {
 		var exists bool
-		if err := h.store.db.QueryRow("SELECT EXISTS(SELECT 1 FROM channel_messages WHERE topic_id=? AND id=? AND status='done')", topicID, replyTo).Scan(&exists); err != nil {
+		// Quoting is allowed for any visible message in the topic, including
+		// cancelled, failed and still-streaming cards. Only archived messages
+		// are hidden from the timeline and must not be quoted.
+		if err := h.store.db.QueryRow("SELECT EXISTS(SELECT 1 FROM channel_messages WHERE topic_id=? AND id=? AND status!='archived')", topicID, replyTo).Scan(&exists); err != nil {
 			return Message{}, err
 		}
 		if !exists {
-			return Message{}, ErrNotFound
+			return Message{}, fmt.Errorf("引用的消息已不可用，请取消引用后重试")
 		}
 	}
 	routeText := text

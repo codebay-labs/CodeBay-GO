@@ -600,6 +600,7 @@ func (s *Store) GetChannel(id string) (Channel, error) {
 		return Channel{}, err
 	}
 	ch.Members = members
+	ch.syncDMName()
 
 	rules, err := s.ListPolicies(ch.ID)
 	if err != nil {
@@ -718,6 +719,9 @@ func (s *Store) ListChannels() ([]Channel, error) {
 		return nil, err
 	}
 	mRows.Close()
+	for i := range out {
+		out[i].syncDMName()
+	}
 
 	// Bulk-load policies.
 	pRows, err := s.db.Query(
@@ -1643,7 +1647,18 @@ func (s *Store) UpdateMember(m Member) (updated Member, endpointChanged bool, er
 	}
 	_, _ = s.db.Exec(`UPDATE channels SET roster_version=roster_version+1, updated_at=? WHERE id=?`, now, m.ChannelID)
 	fresh, err := s.GetMember(m.ID)
-	return fresh, endpointChanged, err
+	if err != nil {
+		return fresh, endpointChanged, err
+	}
+	var channelKind string
+	if qerr := s.db.QueryRow(`SELECT kind FROM channels WHERE id=?`, m.ChannelID).Scan(&channelKind); qerr == nil && NormalizeChannelKind(ChannelKind(channelKind)) == ChannelDM {
+		if name := fresh.Label(); name != "" {
+			if _, err := s.db.Exec(`UPDATE channels SET name=? WHERE id=?`, name, m.ChannelID); err != nil {
+				return Member{}, endpointChanged, fmt.Errorf("channels: sync dm name: %w", err)
+			}
+		}
+	}
+	return fresh, endpointChanged, nil
 }
 
 // GetMember loads one member by ID.

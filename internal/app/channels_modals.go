@@ -82,6 +82,7 @@ func (a *App) openAddMemberModal(channelID string) {
 	st.memModalEditID = ""
 	st.memModalProfileID = ""
 	st.memModalProfileOnly = false
+	st.memModalOverrides = nil
 	st.memModalHandle = ""
 	st.memModalDisplay = ""
 	st.memModalAvatar = ""
@@ -133,6 +134,16 @@ func (a *App) openEditMemberModal(m channels.Member) {
 	st.memModalEditID = m.ID
 	st.memModalProfileID = m.ProfileID
 	st.memModalProfileOnly = false
+	st.memModalOverrides = nil
+	if len(m.ProfileOverrides) > 0 {
+		ov := make(map[string]bool, len(m.ProfileOverrides))
+		for k, v := range m.ProfileOverrides {
+			if v {
+				ov[k] = true
+			}
+		}
+		st.memModalOverrides = ov
+	}
 	st.memModalHandle = m.Handle
 	st.memModalDisplay = m.DisplayName
 	st.memModalAvatar = m.Avatar
@@ -197,6 +208,7 @@ func (a *App) openEditProfileModal(e botDirectoryEntry) {
 	st.memModalProfileID = prof.ID
 	st.memModalChannelID = ""
 	st.memModalEditID = ""
+	st.memModalOverrides = nil
 	st.avatarRequest++
 	st.avatarLoading = false
 	handle := channels.NormalizeHandle(prof.Handle)
@@ -295,6 +307,7 @@ func (a *App) channelsModals() {
 		channelEditID, topicEditID string
 		memberEditID               string
 		deleteChannel, deleteTopic string
+		syncConfirm                string
 	}
 	channelRegion(a, func() modalKey {
 		return modalKey{
@@ -308,6 +321,7 @@ func (a *App) channelsModals() {
 			memberEditID:      st.memModalEditID,
 			deleteChannel:     st.confirmDeleteID,
 			deleteTopic:       st.confirmDeleteTopicID,
+			syncConfirm:       st.syncConfirmAction,
 		}
 	}, a.channelsModalContent)
 	a.feishuTopicModal()
@@ -606,6 +620,9 @@ func (a *App) channelsModalContent() {
 			st.confirmDeleteTopicID = ""
 		})
 	}
+
+	// 6. Sync confirmation modal (preview before syncing profile fields).
+	a.channelSyncConfirmModal()
 }
 
 func (a *App) commitChannelModal() bool {

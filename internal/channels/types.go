@@ -294,6 +294,19 @@ func (c Channel) DMMember() (Member, bool) {
 	return Member{}, false
 }
 
+// syncDMName keeps a DM's cached title in step with its bot's resolved label:
+// a profile rename must show in the conversation list and pinned grid at once.
+func (c *Channel) syncDMName() {
+	if !c.IsDM() {
+		return
+	}
+	if m, ok := c.DMMember(); ok {
+		if name := m.Label(); name != "" {
+			c.Name = name
+		}
+	}
+}
+
 // MainTopic returns the channel's main feed topic. For legacy channels created
 // before is_main existed, it falls back to the "默认对话" topic or the oldest
 // open general topic.

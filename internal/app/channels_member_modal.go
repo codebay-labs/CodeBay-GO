@@ -468,6 +468,151 @@ func (a *App) profileSyncSummary(profileID string) (groupCount int, hasDM bool, 
 	return groupCount, hasDM, linked, overridden
 }
 
+// profileSyncFieldOrder is the canonical display order of member fields that a
+// global profile drives. Handle and Enabled always stay channel-local.
+var profileSyncFieldOrder = []string{
+	"display_name", "avatar", "agent_kind", "model", "thought_level",
+	"permission_mode", "kind", "role_kind", "remote", "work_dir",
+	"role", "persona", "skill_mode", "skills", "auto_approve",
+	"compact_percent", "billion_context",
+}
+
+func profileSyncFieldLabel(key string) string {
+	switch key {
+	case "display_name":
+		return t("名称", "name")
+	case "avatar":
+		return t("头像", "avatar")
+	case "agent_kind":
+		return t("执行引擎", "engine")
+	case "model":
+		return t("默认模型", "model")
+	case "thought_level":
+		return t("思考等级", "thinking level")
+	case "permission_mode":
+		return t("运行权限", "permission")
+	case "kind":
+		return t("成员类型", "type")
+	case "role_kind":
+		return t("工种", "trade")
+	case "remote":
+		return t("SSH 主机", "host")
+	case "work_dir":
+		return t("项目目录", "directory")
+	case "role":
+		return t("职责", "role")
+	case "persona":
+		return t("补充指令", "instructions")
+	case "skill_mode":
+		return t("技能来源", "skill source")
+	case "skills":
+		return t("技能", "skills")
+	case "auto_approve":
+		return t("自动放行审批", "auto-approve")
+	case "compact_percent":
+		return t("自动压缩", "auto-compact")
+	case "billion_context":
+		return t("超长上下文", "billion-context")
+	default:
+		return key
+	}
+}
+
+func profileSyncFieldLabels(keys map[string]bool) []string {
+	if len(keys) == 0 {
+		return nil
+	}
+	var out []string
+	for _, k := range profileSyncFieldOrder {
+		if keys[k] {
+			out = append(out, profileSyncFieldLabel(k))
+		}
+	}
+	return out
+}
+
+// profileOverrideKeys aggregates local override fields across every member
+// linked to the profile.
+func (a *App) profileOverrideKeys(profileID string) map[string]bool {
+	if a.channels == nil || profileID == "" {
+		return nil
+	}
+	merged := map[string]bool{}
+	for _, ch := range a.channels.list {
+		for _, m := range ch.Members {
+			if m.ProfileID != profileID {
+				continue
+			}
+			for k, v := range m.ProfileOverrides {
+				if v {
+					merged[k] = true
+				}
+			}
+		}
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	return merged
+}
+
+// memberModalOverrideMap returns the fields that will not follow the global
+// profile for whatever the member modal is currently editing.
+func (a *App) memberModalOverrideMap(st *channelsState) map[string]bool {
+	if st == nil {
+		return nil
+	}
+	if st.memModalProfileOnly {
+		return a.profileOverrideKeys(st.memModalProfileID)
+	}
+	return st.memModalOverrides
+}
+
+func (a *App) memberModalOverridden(st *channelsState, keys ...string) bool {
+	ov := a.memberModalOverrideMap(st)
+	for _, k := range keys {
+		if ov[k] {
+			return true
+		}
+	}
+	return false
+}
+
+func memberOverrideKey(st *channelsState) string {
+	if st == nil || len(st.memModalOverrides) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(st.memModalOverrides))
+	for k, v := range st.memModalOverrides {
+		if v {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return strings.Join(keys, ",")
+}
+
+// memberOverrideChip renders an inline "local override" badge when any of the
+// given fields is overridden locally.
+func (a *App) memberOverrideChip(st *channelsState, keys ...string) {
+	if !a.memberModalOverridden(st, keys...) {
+		return
+	}
+	p := a.palette
+	ui.Text(t("本地覆写", "local override")).
+		Style(s.FontSize(10), s.FontWeight(600), s.TextColor(p.Amber), s.Padding(1, 5), s.Radius(5), s.Background(hexaAlpha(p.Amber, 0.12))).
+		Tooltip(t("该字段已本地覆写，不会跟随全局档案更新", "Overridden locally; does not follow the global profile"))
+}
+
+// memberFieldLabel renders a field label with its sync-state badge.
+func (a *App) memberFieldLabel(st *channelsState, label string, keys ...string) {
+	p := a.palette
+	ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Text(label).Style(s.FontSize(11), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…"))
+		a.memberOverrideChip(st, keys...)
+	})
+}
+
 func (a *App) copyProfileToChannel(profileID, targetID string) (channels.Member, error) {
 	st := a.channels
 	if st == nil || st.store == nil {
@@ -567,51 +712,11 @@ func (a *App) duplicateProfileByID(profileID string) (channels.MemberProfile, er
 }
 
 func (a *App) syncProfileToAllLinked(st *channelsState) (int, error) {
-	if st == nil || st.store == nil || st.memModalProfileID == "" {
-		return 0, errors.New(t("群聊存储尚未就绪。", "Group store is not ready."))
+	draft, err := a.memberModalProfileDraft(st)
+	if err != nil {
+		return 0, err
 	}
-	name := strings.TrimSpace(st.memModalDisplay)
-	if name == "" {
-		name = strings.TrimSpace(st.memModalHandle)
-	}
-	if name == "" {
-		st.memModalTab = 1
-		return 0, errors.New(t("请填写机器人名称。", "Bot name is required."))
-	}
-	agentKind := strings.TrimSpace(st.memModalAgent)
-	if agentKind == "" {
-		agentKind = string(launch.Claude)
-	}
-	remote := strings.TrimSpace(st.memModalRemote)
-	old, _ := st.store.GetMemberProfile(st.memModalProfileID)
-	if st.memModalBillionContext && !a.biliHostReady(remote) && (!old.BillionContext || strings.TrimSpace(old.Remote) != remote) {
-		return 0, errors.New(t("请先在对应机器设置中安装 billion-context", "Install billion-context on this machine first"))
-	}
-	handle := channels.NormalizeHandle(st.memModalHandle)
-	if handle == "" {
-		handle = channels.NormalizeHandle(name)
-	}
-	saved, err := st.store.UpdateMemberProfile(channels.MemberProfile{
-		ID:             st.memModalProfileID,
-		Handle:         handle,
-		Name:           name,
-		Avatar:         st.memModalAvatar,
-		AgentKind:      agentKind,
-		Model:          strings.TrimSpace(st.memModalModel),
-		ThoughtLevel:   strings.TrimSpace(st.memModalThought),
-		PermissionMode: st.memModalMode,
-		Kind:           st.memModalKind,
-		RoleKind:       st.memModalRoleKind,
-		Remote:         remote,
-		WorkDir:        strings.TrimSpace(st.memModalWorkDir),
-		Role:           strings.TrimSpace(st.memModalRole),
-		Persona:        st.memModalPersona,
-		SkillMode:      st.memSkillMode,
-		Skills:         splitSkillsInput(st.memModalSkills),
-		AutoApprove:    st.memModalAutoApprove,
-		CompactPercent: st.memModalCompactPercent,
-		BillionContext: st.memModalBillionContext,
-	})
+	saved, err := st.store.UpdateMemberProfile(draft)
 	if err != nil {
 		return 0, err
 	}
@@ -670,6 +775,102 @@ func (a *App) unlinkAllProfileMembers(st *channelsState) (int, error) {
 	a.refreshChannelsCache(st.activeID, st.activeTopicID)
 	a.notifyChannelsUI()
 	return count, nil
+}
+
+// pushMemberToProfile writes the current member modal draft into the linked
+// global profile and clears this member's local overrides so it follows the
+// profile again.
+func (a *App) pushMemberToProfile(st *channelsState) (channels.MemberProfile, error) {
+	if st == nil || st.store == nil || st.memModalProfileID == "" {
+		return channels.MemberProfile{}, errors.New(t("群聊存储尚未就绪。", "Group store is not ready."))
+	}
+	prof, err := st.store.GetMemberProfile(st.memModalProfileID)
+	if err != nil {
+		return channels.MemberProfile{}, err
+	}
+	prof = pushMemberDraftFromModal(st, prof)
+	saved, err := st.store.UpdateMemberProfile(prof)
+	if err != nil {
+		return channels.MemberProfile{}, err
+	}
+	if st.memModalEditID != "" {
+		if cur, err := st.store.GetMember(st.memModalEditID); err == nil {
+			cur.DisplayName = saved.Name
+			cur.Avatar = saved.Avatar
+			cur.AgentKind = saved.AgentKind
+			cur.Model = saved.Model
+			cur.ThoughtLevel = saved.ThoughtLevel
+			cur.PermissionMode = saved.PermissionMode
+			cur.Kind = saved.Kind
+			cur.RoleKind = saved.RoleKind
+			cur.Remote = saved.Remote
+			cur.WorkDir = saved.WorkDir
+			cur.Role = saved.Role
+			cur.Persona = saved.Persona
+			cur.SkillMode = saved.SkillMode
+			cur.Skills = append([]string(nil), saved.Skills...)
+			cur.AutoApprove = saved.AutoApprove
+			cur.CompactPercent = saved.CompactPercent
+			cur.BillionContext = saved.BillionContext
+			cur.ProfileID = saved.ID
+			cur.ProfileOverrides = nil
+			if _, _, err := st.store.UpdateMember(cur); err != nil {
+				return saved, err
+			}
+		}
+	}
+	st.memModalOverrides = nil
+	return saved, nil
+}
+
+// restoreMemberToProfile drops this member's local overrides and reloads the
+// draft from the global profile so every field follows it again.
+func (a *App) restoreMemberToProfile(st *channelsState) error {
+	if st == nil || st.store == nil || st.memModalEditID == "" || st.memModalProfileID == "" {
+		return errors.New(t("该成员未关联全局档案。", "This member is not linked to a global profile."))
+	}
+	cur, err := st.store.GetMember(st.memModalEditID)
+	if err != nil {
+		return err
+	}
+	prof, err := st.store.GetMemberProfile(st.memModalProfileID)
+	if err != nil {
+		return err
+	}
+	if name := strings.TrimSpace(prof.Name); name != "" {
+		cur.DisplayName = name
+	}
+	cur.Avatar = prof.Avatar
+	if kind := strings.TrimSpace(prof.AgentKind); kind != "" {
+		cur.AgentKind = kind
+	}
+	cur.Model = prof.Model
+	cur.ThoughtLevel = prof.ThoughtLevel
+	cur.PermissionMode = prof.PermissionMode
+	cur.Kind = channels.NormalizeMemberKind(prof.Kind)
+	cur.RoleKind = channels.NormalizeRoleKind(prof.RoleKind)
+	cur.Remote = prof.Remote
+	if strings.TrimSpace(prof.WorkDir) != "" {
+		cur.WorkDir = prof.WorkDir
+	}
+	cur.Role = prof.Role
+	cur.Persona = prof.Persona
+	cur.SkillMode = prof.SkillMode
+	cur.Skills = append([]string(nil), prof.Skills...)
+	cur.AutoApprove = prof.AutoApprove
+	cur.CompactPercent = channels.NormalizeCompactPercent(prof.CompactPercent)
+	cur.BillionContext = prof.BillionContext
+	cur.ProfileID = prof.ID
+	cur.ProfileOverrides = nil
+	if _, _, err := st.store.UpdateMember(cur); err != nil {
+		return err
+	}
+	st.memModalOverrides = nil
+	a.refreshChannelsCache(st.memModalChannelID, st.activeTopicID)
+	if refreshed, err := st.store.GetMember(st.memModalEditID); err == nil {
+		a.openEditMemberModal(refreshed)
+	}
+	return nil
 }
 
 func (a *App) profileModalActions(st *channelsState, closeModal func()) {
@@ -825,7 +1026,7 @@ func (a *App) memberModalEnvCard(st *channelsState) {
 				host.Style(s.Width(166), s.Shrink(0))
 			}
 			host.Children(func() {
-				ui.Text(t("SSH 主机", "SSH host")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+				a.memberFieldLabel(st, t("SSH 主机", "SSH host"), "remote")
 				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 					ui.TextInput(bindUI(&st.memModalRemote)).
 						Label(t("SSH 主机", "SSH host")).
@@ -847,7 +1048,7 @@ func (a *App) memberModalEnvCard(st *channelsState) {
 				dir.Style(s.Grow(1))
 			}
 			dir.Children(func() {
-				ui.Text(t("项目目录", "Project directory")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+				a.memberFieldLabel(st, t("项目目录", "Project directory"), "work_dir")
 				ui.TextInput(bindUI(&st.memModalWorkDir)).
 					Label(t("项目目录", "Project directory")).
 					Placeholder(t("输入项目的绝对路径", "Absolute project path")).
@@ -1072,6 +1273,7 @@ func (a *App) memberModalAgentCard(st *channelsState, width float32) {
 				}
 			}
 			ui.Text(label).Style(s.FontSize(11), s.TextColor(p.Muted), s.SingleLine(true))
+			a.memberOverrideChip(st, "agent_kind")
 		})
 
 		if st.memModalAgentNotice != "" {
@@ -1195,7 +1397,7 @@ func (a *App) memberModalIdentityCard(st *channelsState) {
 		memberSectionTitle(p, t("群内身份与工种", "Identity & trade"), nil)
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Start), s.Padding(0, 0, 2, 0)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
-				ui.Text(t("@ 标识 · 群聊内唯一", "@Handle · unique in group")).
+				ui.Text(t("@ 标识 · 仅本群", "@Handle · group only")).
 					Style(s.FontSize(11), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…"))
 				ui.TextInput(bindUI(&st.memModalHandle)).
 					Label(t("@ 标识", "@Handle")).
@@ -1203,8 +1405,7 @@ func (a *App) memberModalIdentityCard(st *channelsState) {
 					Style(s.Width(s.Fill))
 			})
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
-				ui.Text(t("显示名", "Display name · shown first")).
-					Style(s.FontSize(11), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…"))
+				a.memberFieldLabel(st, t("显示名", "Display name · shown first"), "display_name")
 				ui.TextInput(bindUI(&st.memModalDisplay)).
 					Label(t("显示名", "Display name")).
 					Placeholder(t("如 Dev / Mac", "e.g. Dev / Mac")).Style(s.Width(s.Fill))
@@ -1212,8 +1413,7 @@ func (a *App) memberModalIdentityCard(st *channelsState) {
 		})
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			ui.Text(t("工种 · 决定默认模型与该派什么活", "Trade · default model and what work fits")).
-				Style(s.FontSize(11), s.TextColor(p.Muted))
+			a.memberFieldLabel(st, t("工种 · 决定默认模型与该派什么活", "Trade · default model and what work fits"), "role_kind")
 			type roleKey struct {
 				role    channels.RoleKind
 				choices string
@@ -1293,7 +1493,7 @@ func (a *App) memberModalIdentityCard(st *channelsState) {
 
 		watchUI(func() channels.MemberKind { return st.memModalKind }, func(curKind channels.MemberKind) {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				ui.Text(t("成员类型", "Member type")).Style(s.FontSize(11), s.TextColor(p.Muted))
+				a.memberFieldLabel(st, t("成员类型", "Member type"), "kind")
 				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
 					kindCard := func(mk channels.MemberKind, title, desc string) {
 						active := curKind == mk
@@ -1505,6 +1705,7 @@ func (a *App) memberModalDutiesCard(st *channelsState) {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
 			ui.Text(t("描述负责的工作和范围，其他成员会据此分工。", "Describe the scope of this member’s work to guide assignments.")).
 				Style(s.FontSize(11), s.TextColor(p.Muted))
+			a.memberFieldLabel(st, t("职责描述", "Role description"), "role")
 			ui.TextArea(bindUI(&st.memModalRole)).
 				Placeholder(t("例如：负责编写与重构代码 / 负责本机编译验证与查测试库",
 					"e.g. Implement code / Local build verification & DB queries")).Style(s.Height(62), s.FontSize(12), s.Width(s.Fill))
@@ -1532,7 +1733,9 @@ func (a *App) memberModalDutiesCard(st *channelsState) {
 			}
 		}, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				memberSectionTitle(p, t("技能来源", "Skill source"), nil)
+				memberSectionTitle(p, t("技能来源", "Skill source"), func() {
+					a.memberOverrideChip(st, "skill_mode", "skills")
+				})
 				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
 					for _, mode := range []channels.SkillMode{channels.SkillAuto, channels.SkillManual, channels.SkillOff} {
 						label := skillModeLabel(mode)
@@ -1721,7 +1924,7 @@ func (a *App) memberModalDutiesCard(st *channelsState) {
 			}
 			a.channelDisclosure("gear", t("高级设置", "Advanced settings"), summary, &st.memAdvancedOpen)
 			if open {
-				ui.Text(t("补充指令 · 仅提供给本成员", "Additional instructions · this member only")).Style(s.FontSize(11), s.TextColor(p.Muted))
+				a.memberFieldLabel(st, t("补充指令 · 仅提供给本成员", "Additional instructions · this member only"), "persona")
 				ui.TextArea(bindUI(&st.memModalPersona)).Placeholder(t("例如：列出原始证据，注明还未验证的推测。", "Example: Cite evidence and mark unverified assumptions.")).Style(s.Width(s.Fill), s.Height(96), s.FontSize(12))
 				ui.Text(t("保留原有自定义内容。分派和接力遵循群聊规则，无需填写 @ 成员。", "Existing instructions are preserved. Group rules govern handoffs. No mentions needed.")).Style(s.Width(s.Fill), s.FontSize(11), s.TextColor(p.Muted))
 			}
@@ -1820,115 +2023,96 @@ func (a *App) channelMemberModal(open *ui.Signal[bool], panel ui.Element) {
 				a.memberModalTabs(st)
 				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(p.Separator))
 				watchUI(func() string {
-					return fmt.Sprintf("%v\x00%s\x00%s\x00%d", st.memModalProfileOnly, st.memModalProfileID, st.memModalEditID, st.revision)
+					return fmt.Sprintf("%v\x00%s\x00%s\x00%d\x00%s", st.memModalProfileOnly, st.memModalProfileID, st.memModalEditID, st.revision, memberOverrideKey(st))
 				}, func(string) {
 					if st.memModalProfileOnly && st.memModalProfileID != "" {
-						groupCount, hasDM, linked, overridden := a.profileSyncSummary(st.memModalProfileID)
-						summary := t("全局档案 · 尚未同步到群聊或私聊", "Global profile · not linked to any group or DM yet")
+						groupCount, hasDM, linked, _ := a.profileSyncSummary(st.memModalProfileID)
+						summary := t("全局档案 · 尚未关联任何群聊或私聊", "Global profile · not linked to any group or DM yet")
 						switch {
 						case groupCount > 0 && hasDM:
-							summary = fmt.Sprintf(t("全局档案 · 已同步至 %d 个群聊与私聊", "Global profile · synced to %d groups and DM"), groupCount)
+							summary = fmt.Sprintf(t("全局档案 · 已关联 %d 个群聊与私聊", "Global profile · linked to %d groups and DMs"), groupCount)
 						case hasDM:
-							summary = t("全局档案 · 已同步至私聊", "Global profile · synced to DM")
+							summary = t("全局档案 · 已关联私聊", "Global profile · linked to DM")
 						case groupCount > 0:
-							summary = fmt.Sprintf(t("全局档案 · 已同步至 %d 个群聊", "Global profile · synced to %d groups"), groupCount)
+							summary = fmt.Sprintf(t("全局档案 · 已关联 %d 个群聊", "Global profile · linked to %d groups"), groupCount)
 						}
-						if overridden > 0 {
-							summary += fmt.Sprintf(t("（%d 处本地覆写）", " (%d local overrides)"), overridden)
+						overrideLabels := profileSyncFieldLabels(a.profileOverrideKeys(st.memModalProfileID))
+						status := t("关联成员会跟随档案更新；在此修改并保存后，所有关联成员中未覆写的字段一起更新。",
+							"Linked members follow the profile; saving here updates every linked member except locally overridden fields.")
+						if len(linked) == 0 {
+							status = t("尚未关联成员，保存只更新档案本身。", "No linked members yet; saving only updates this profile.")
+						} else if len(overrideLabels) > 0 {
+							status = fmt.Sprintf(t("以下字段在部分关联成员有本地覆写，修改档案不会同步到它们：%s。点「覆盖关联成员」可清除覆写并强制同步。",
+								"These fields are locally overridden on some linked members and will not follow profile changes: %s. Use “Overwrite linked” to clear overrides and force sync."),
+								strings.Join(overrideLabels, "、"))
 						}
-						ui.Row().Key("mem-profile-bar").Style(s.Width(s.Fill), s.Padding(7, 16), s.Gap(8), s.Align(s.Center), s.Background(hexaAlpha(p.Brand, 0.06))).Children(func() {
-							ui.Text(summary).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(p.Brand), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
-							if len(linked) > 0 {
-								ui.Button(t("同步到关联成员", "Sync to linked")).Style(s.Height(24), s.FontSize(11.5)).OnClick(func() {
-									count, err := a.syncProfileToAllLinked(st)
-									if err != nil {
-										st.memModalErr = err.Error()
-										return
-									}
-									st.memModalErr = ""
-									c.AddToast(ui.Toast{
-										ID:      "channel-profile-sync",
-										Title:   fmt.Sprintf(t("已同步档案到 %d 个关联成员", "Synced profile to %d linked members"), count),
-										Type:    "success",
-										Timeout: 3 * time.Second,
+						ui.Column().Key("mem-profile-bar").Style(s.Width(s.Fill), s.Padding(7, 16), s.Gap(6), s.Background(hexaAlpha(p.Brand, 0.06))).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+								ui.Text(summary).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(p.Brand), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…")).Tooltip(status)
+								if len(linked) > 0 {
+									ui.Button(t("覆盖关联成员", "Overwrite linked")).Style(s.Height(24), s.FontSize(11.5)).Tooltip(t("把全局档案写入所有关联成员，并清除它们的本地覆写", "Write the global profile to every linked member and clear their local overrides")).OnClick(func() {
+										a.openSyncConfirm(st, syncConfirmOverwriteLinked)
 									})
-								})
-								ui.Button(t("解除全部关联", "Unlink all")).Style(s.Height(24), s.FontSize(11.5)).OnClick(func() {
-									count, err := a.unlinkAllProfileMembers(st)
-									if err != nil {
-										st.memModalErr = err.Error()
-										return
-									}
-									st.memModalErr = ""
-									c.AddToast(ui.Toast{
-										ID:      "channel-profile-unlink",
-										Title:   fmt.Sprintf(t("已解除 %d 个成员的档案关联", "Unlinked %d members from profile"), count),
-										Type:    "success",
-										Timeout: 3 * time.Second,
+									ui.Button(t("解除全部关联", "Unlink all")).Style(s.Height(24), s.FontSize(11.5)).Tooltip(t("断开所有关联成员；成员保留当前配置", "Unlink every member; they keep their current settings")).OnClick(func() {
+										count, err := a.unlinkAllProfileMembers(st)
+										if err != nil {
+											st.memModalErr = err.Error()
+											return
+										}
+										st.memModalErr = ""
+										c.AddToast(ui.Toast{
+											ID:      "channel-profile-unlink",
+											Title:   fmt.Sprintf(t("已解除 %d 个成员的档案关联", "Unlinked %d members from profile"), count),
+											Type:    "success",
+											Timeout: 3 * time.Second,
+										})
 									})
-								})
-							} else {
-								ui.Button(t("发起私聊", "Start DM")).Style(s.Height(24), s.FontSize(11.5)).OnClick(func() {
-									if st.store == nil {
-										return
-									}
-									prof, err := st.store.GetMemberProfile(st.memModalProfileID)
-									if err != nil {
-										st.memModalErr = err.Error()
-										return
-									}
-									a.openOrCreateDMWithProfile(prof)
-									closeModal()
-								})
-							}
+								} else {
+									ui.Button(t("发起私聊", "Start DM")).Style(s.Height(24), s.FontSize(11.5)).OnClick(func() {
+										if st.store == nil {
+											return
+										}
+										prof, err := st.store.GetMemberProfile(st.memModalProfileID)
+										if err != nil {
+											st.memModalErr = err.Error()
+											return
+										}
+										a.openOrCreateDMWithProfile(prof)
+										closeModal()
+									})
+								}
+							})
+							ui.Text(status).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.Width(s.Fill), s.MaxLines(2)).Tooltip(status)
 						})
 						return
 					}
 					if !st.memModalProfileOnly && st.memModalProfileID != "" && st.memModalEditID != "" {
-						ui.Row().Key("mem-profile-bar").Style(s.Width(s.Fill), s.Padding(7, 16), s.Gap(8), s.Align(s.Center), s.Background(hexaAlpha(p.Brand, 0.06))).Children(func() {
-							ui.Text(t("同步自全局档案", "Synced from global profile")).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(p.Brand), s.Grow(1))
-							ui.Button(t("同步回档案", "Push to profile")).Style(s.Height(24), s.FontSize(11.5)).OnClick(func() {
-								if st.store == nil {
-									return
+						syncedLabel := t("同步自全局档案", "Synced from global profile")
+						overrideLabels := profileSyncFieldLabels(st.memModalOverrides)
+						status := t("全部字段跟随全局档案；在本页修改并保存的字段会变成本地覆写，之后不再跟随档案。",
+							"All fields follow the global profile; fields edited and saved here become local overrides and stop following it.")
+						if len(overrideLabels) > 0 {
+							status = fmt.Sprintf(t("以下字段已本地覆写，不会跟随全局档案：%s；其余字段跟随档案。在本页修改并保存的字段同样会变成本地覆写。",
+								"Locally overridden and will not follow the global profile: %s. Other fields follow the profile; fields edited and saved here also become local overrides."),
+								strings.Join(overrideLabels, "、"))
+						}
+						ui.Column().Key("mem-profile-bar").Style(s.Width(s.Fill), s.Padding(7, 16), s.Gap(6), s.Background(hexaAlpha(p.Brand, 0.06))).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+								ui.Text(syncedLabel).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(p.Brand), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+								if len(st.memModalOverrides) > 0 {
+									ui.Button(t("恢复跟随档案", "Follow profile")).Style(s.Height(24), s.FontSize(11.5)).Tooltip(t("清除本成员的所有本地覆写，全部字段重新跟随全局档案", "Clear this member's local overrides and follow the global profile again")).OnClick(func() {
+										a.openSyncConfirm(st, syncConfirmFollowProfile)
+									})
 								}
-								prof, err := st.store.GetMemberProfile(st.memModalProfileID)
-								if err != nil {
-									st.memModalErr = err.Error()
-									return
-								}
-								prof.Handle = channels.NormalizeHandle(st.memModalHandle)
-								prof.Name = strings.TrimSpace(st.memModalDisplay)
-								if prof.Name == "" {
-									prof.Name = st.memModalHandle
-								}
-								if prof.Handle == "" {
-									prof.Handle = channels.NormalizeHandle(prof.Name)
-								}
-								prof.Avatar = st.memModalAvatar
-								prof.AgentKind = st.memModalAgent
-								prof.Model = strings.TrimSpace(st.memModalModel)
-								prof.ThoughtLevel = strings.TrimSpace(st.memModalThought)
-								prof.PermissionMode = st.memModalMode
-								prof.Kind = st.memModalKind
-								prof.RoleKind = st.memModalRoleKind
-								prof.Remote = strings.TrimSpace(st.memModalRemote)
-								prof.WorkDir = strings.TrimSpace(st.memModalWorkDir)
-								prof.Role = strings.TrimSpace(st.memModalRole)
-								prof.Persona = st.memModalPersona
-								prof.SkillMode = st.memSkillMode
-								prof.Skills = splitSkillsInput(st.memModalSkills)
-								prof.AutoApprove = st.memModalAutoApprove
-								prof.CompactPercent = st.memModalCompactPercent
-								prof.BillionContext = st.memModalBillionContext
-								if _, err := st.store.UpdateMemberProfile(prof); err != nil {
-									st.memModalErr = err.Error()
-									return
-								}
-								a.refreshChannelsCache(st.memModalChannelID, st.activeTopicID)
+								ui.Button(t("写回全局档案", "Save to profile")).Style(s.Height(24), s.FontSize(11.5)).Tooltip(t("用当前配置覆盖全局档案；其他关联成员会一起更新（有本地覆写的字段除外）", "Overwrite the global profile with these settings; other linked members update (except fields with local overrides)")).OnClick(func() {
+									a.openSyncConfirm(st, syncConfirmPushProfile)
+								})
+								ui.Button(t("断开关联", "Unlink")).Style(s.Height(24), s.FontSize(11.5)).Tooltip(t("保存后断开与全局档案的关联；成员保留当前配置并停止跟随档案更新", "Unlink on save; this member keeps its current settings and stops following the profile")).OnClick(func() {
+									st.memModalProfileID = ""
+									st.memModalOverrides = nil
+								})
 							})
-							ui.Button(t("解除同步", "Detach")).Style(s.Height(24), s.FontSize(11.5)).OnClick(func() {
-								st.memModalProfileID = ""
-							})
+							ui.Text(status).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.Width(s.Fill), s.MaxLines(2)).Tooltip(status)
 						})
 					}
 				})
@@ -1954,7 +2138,7 @@ func (a *App) channelMemberModal(open *ui.Signal[bool], panel ui.Element) {
 								nameHint := t("必填 · 留空 @标识 自动生成", "Required · @handle auto-generated")
 								if st.memModalProfileOnly {
 									nameTitle = t("机器人名称", "Bot name")
-									nameHint = t("必填 · 修改后同步至关联群成员", "Required · synced to linked group members")
+									nameHint = t("必填 · 保存后更新关联成员（本地覆写的字段除外）", "Required · updates linked members on save (except locally overridden fields)")
 								}
 								ui.Column().Key("mem-quick-name").Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 									memberSectionTitle(p, nameTitle, func() {

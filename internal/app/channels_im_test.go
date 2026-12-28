@@ -1,6 +1,8 @@
 package app
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -112,6 +114,336 @@ func TestChannelIMFeishuQuickGridPinnedAndTimeFormat(tst *testing.T) {
 	if !a.channels.pinnedGridCollapsed {
 		tst.Fatalf("expected pinnedGridCollapsed=true")
 	}
+}
+
+func TestChannelSidebarReflectsDMProfileRename(tst *testing.T) {
+	a, _, _, _ := policyTestApp(tst, nil)
+	a.switchMode(workspace.Channels)
+	a.railCollapsed = false
+	a.dockCollapsed = false
+	prof, err := a.channels.store.CreateMemberProfile(channels.MemberProfile{
+		Name:      "OldBotName",
+		AgentKind: "claude",
+		WorkDir:   tst.TempDir(),
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	dm, err := a.channels.store.FindOrCreateDMByProfile(prof)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	if err := a.channels.store.SetChannelPinned(dm.ID, true); err != nil {
+		tst.Fatal(err)
+	}
+	a.refreshChannelsCache(dm.ID, "")
+	tt := ui.NewTester(a.View, 1400, 900)
+	tt.Frame()
+	if count := countText(tt, "OldBotName"); count == 0 {
+		tst.Fatalf("expected old DM name in sidebar/pinned grid before rename; texts=%v", tt.Texts())
+	}
+
+	prof.Name = "NewBotName"
+	if _, err := a.channels.store.UpdateMemberProfile(prof); err != nil {
+		tst.Fatal(err)
+	}
+	a.refreshChannelsCache(dm.ID, a.channels.activeTopicID)
+	tt.Frame()
+	if old := countText(tt, "OldBotName"); old != 0 {
+		tst.Fatalf("old DM name still shown %d times after profile rename; texts=%v", old, tt.Texts())
+	}
+	if got := countText(tt, "NewBotName"); got < 2 {
+		tst.Fatalf("new DM name shown %d times, want it in both pinned grid and conversation list; texts=%v", got, tt.Texts())
+	}
+}
+
+func TestPushMemberToProfileClearsOverridesAndRenamesDM(tst *testing.T) {
+	a, _, _, _ := policyTestApp(tst, nil)
+	prof, err := a.channels.store.CreateMemberProfile(channels.MemberProfile{
+		Name:      "ArchiveBot",
+		AgentKind: "claude",
+		WorkDir:   tst.TempDir(),
+		Role:      "Archive role",
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	dm, err := a.channels.store.FindOrCreateDMByProfile(prof)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	dmCh, err := a.channels.store.GetChannel(dm.ID)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	dmMem, ok := dmCh.DMMember()
+	if !ok {
+		tst.Fatal("DM member missing")
+	}
+	dmMem.DisplayName = "LocalName"
+	dmMem.Role = "Local role"
+	dmMem.ProfileOverrides = map[string]bool{"display_name": true, "role": true}
+	if _, _, err := a.channels.store.UpdateMember(dmMem); err != nil {
+		tst.Fatal(err)
+	}
+	current, err := a.channels.store.GetMember(dmMem.ID)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	a.refreshChannelsCache(dm.ID, "")
+	a.openEditMemberModal(current)
+	a.channels.memModalDisplay = "PushedName"
+	a.channels.memModalRole = "Pushed role"
+	saved, err := a.pushMemberToProfile(a.channels)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	if saved.Name != "PushedName" || saved.Role != "Pushed role" {
+		tst.Fatalf("saved profile = %+v, want pushed values", saved)
+	}
+	got, err := a.channels.store.GetChannel(dm.ID)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	if got.Name != "PushedName" {
+		tst.Fatalf("DM name after push = %q, want PushedName", got.Name)
+	}
+	mem, err := a.channels.store.GetMember(dmMem.ID)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	if len(mem.ProfileOverrides) != 0 || mem.Label() != "PushedName" || mem.Role != "Pushed role" {
+		tst.Fatalf("member after push = display:%q role:%q ov:%+v, want no overrides and pushed values", mem.Label(), mem.Role, mem.ProfileOverrides)
+	}
+}
+
+func TestMemberModalExplainsSyncStateAndRestoresFollow(tst *testing.T) {
+	a, _, _, _ := policyTestApp(tst, nil)
+	prof, err := a.channels.store.CreateMemberProfile(channels.MemberProfile{
+		Name:      "GlobalBot",
+		AgentKind: "claude",
+		WorkDir:   tst.TempDir(),
+		Role:      "Global role",
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	dm, err := a.channels.store.FindOrCreateDMByProfile(prof)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	dmCh, err := a.channels.store.GetChannel(dm.ID)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	dmMem, ok := dmCh.DMMember()
+	if !ok {
+		tst.Fatal("DM member missing")
+	}
+	dmMem.DisplayName = "LocalBot"
+	dmMem.Role = "Local role"
+	dmMem.ProfileOverrides = map[string]bool{"display_name": true, "role": true}
+	if _, _, err := a.channels.store.UpdateMember(dmMem); err != nil {
+		tst.Fatal(err)
+	}
+	a.refreshChannelsCache(dm.ID, "")
+	a.switchMode(workspace.Channels)
+	cur, err := a.channels.store.GetMember(dmMem.ID)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	a.openEditMemberModal(cur)
+	tt := ui.NewTester(a.View, 1400, 900)
+	tt.Frame()
+	foundStatus, foundFollow := false, false
+	for _, text := range tt.Texts() {
+		if strings.Contains(text, t("以下字段已本地覆写，不会跟随全局档案：名称、职责", "Locally overridden and will not follow the global profile: name、role")) {
+			foundStatus = true
+		}
+		if strings.Contains(text, t("恢复跟随档案", "Follow profile")) {
+			foundFollow = true
+		}
+	}
+	if !foundStatus || !foundFollow {
+		tst.Fatalf("expected member sync banner to list overridden fields and offer Follow profile; texts=%v", tt.Texts())
+	}
+	a.channels.memModalTab = 1
+	tt.Frame()
+	if !tt.HasText(t("本地覆写", "local override")) {
+		tst.Fatalf("expected local override badge on overridden field; texts=%v", tt.Texts())
+	}
+	a.channels.memModalTab = 0
+	tt.Frame()
+	if err := tt.Click(t("恢复跟随档案", "Follow profile")); err != nil {
+		tst.Fatalf("open follow-profile confirm: %v; texts=%v", err, tt.Texts())
+	}
+	waitUntil(tst, tt, func() bool {
+		return tt.HasText(fmt.Sprintf(t("将丢弃本成员的本地覆写，并按全局档案「%s」恢复以下字段：", "Discard this member's local overrides and restore these fields from global profile %q:"), "GlobalBot")) &&
+			tt.HasText(t("将按全局档案恢复的字段", "Fields restored from the profile")) &&
+			tt.HasText(t("恢复跟随", "Follow profile"))
+	}, "follow-profile preview dialog")
+	if !tt.HasText(t("名称", "name")) || !tt.HasText(t("职责", "role")) {
+		tst.Fatalf("expected follow preview to list overridden fields; texts=%v", tt.Texts())
+	}
+	if err := tt.Click(t("恢复跟随", "Follow profile")); err != nil {
+		tst.Fatalf("confirm follow-profile: %v; texts=%v", err, tt.Texts())
+	}
+	waitUntil(tst, tt, func() bool {
+		got, err := a.channels.store.GetMember(dmMem.ID)
+		return err == nil && len(got.ProfileOverrides) == 0 && got.Label() == "GlobalBot" && got.Role == "Global role"
+	}, "member restored to profile")
+	got, err := a.channels.store.GetMember(dmMem.ID)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	if len(got.ProfileOverrides) != 0 || got.Label() != "GlobalBot" || got.Role != "Global role" {
+		tst.Fatalf("member after restore = label:%q role:%q ov:%+v, want profile values and no overrides", got.Label(), got.Role, got.ProfileOverrides)
+	}
+}
+
+func TestSyncConfirmOverwriteLinkedPreviewsAndApplies(tst *testing.T) {
+	a, _, _, _ := policyTestApp(tst, nil)
+	prof, err := a.channels.store.CreateMemberProfile(channels.MemberProfile{
+		Name:      "GlobalBot",
+		AgentKind: "claude",
+		WorkDir:   tst.TempDir(),
+		Role:      "Old role",
+		Model:     "old-model",
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	dm, err := a.channels.store.FindOrCreateDMByProfile(prof)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	dmCh, err := a.channels.store.GetChannel(dm.ID)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	dmMem, ok := dmCh.DMMember()
+	if !ok {
+		tst.Fatal("DM member missing")
+	}
+	dmMem.DisplayName = "LocalBot"
+	dmMem.Role = "Local role"
+	dmMem.ProfileOverrides = map[string]bool{"display_name": true, "role": true}
+	if _, _, err := a.channels.store.UpdateMember(dmMem); err != nil {
+		tst.Fatal(err)
+	}
+	a.refreshChannelsCache(dm.ID, "")
+	a.switchMode(workspace.Channels)
+	prof, err = a.channels.store.GetMemberProfile(prof.ID)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	a.openEditProfileModal(botDirectoryEntry{profile: prof})
+	a.channels.memModalRole = "New role"
+	tt := ui.NewTester(a.View, 1400, 900)
+	tt.Frame()
+	if err := tt.Click(t("覆盖关联成员", "Overwrite linked")); err != nil {
+		tst.Fatalf("open overwrite-linked confirm: %v; texts=%v", err, tt.Texts())
+	}
+	waitUntil(tst, tt, func() bool {
+		return tt.HasText(t("将用当前档案覆盖 1 个关联成员（GlobalBot），并清除它们的本地覆写。",
+			"Will overwrite 1 linked members with profile \"GlobalBot\" and clear their local overrides.")) &&
+			tt.HasText(t("将同步的字段", "Fields to sync")) &&
+			tt.HasText(t("将清除 1 个成员的本地覆写：", "Local overrides to clear on 1 members:")) &&
+			tt.HasText(t("覆盖 1 个成员", "Overwrite 1 members"))
+	}, "overwrite-linked preview dialog")
+	if !tt.HasText(t("名称", "name")) || !tt.HasText(t("职责", "role")) {
+		tst.Fatalf("expected overwrite preview to list synced fields; texts=%v", tt.Texts())
+	}
+	if !strings.Contains(strings.Join(tt.Texts(), "\n"), "LocalBot") {
+		tst.Fatalf("expected overwrite preview to name the member whose overrides clear; texts=%v", tt.Texts())
+	}
+	if err := tt.Click(t("覆盖 1 个成员", "Overwrite 1 members")); err != nil {
+		tst.Fatalf("confirm overwrite-linked: %v; texts=%v", err, tt.Texts())
+	}
+	waitUntil(tst, tt, func() bool {
+		saved, err := a.channels.store.GetMemberProfile(prof.ID)
+		got, merr := a.channels.store.GetMember(dmMem.ID)
+		return err == nil && merr == nil && saved.Role == "New role" && got.Role == "New role" && got.Label() == "GlobalBot" && len(got.ProfileOverrides) == 0
+	}, "overwrite linked member applied")
+}
+
+func TestSyncConfirmPushMemberPreviewsAndApplies(tst *testing.T) {
+	a, _, _, _ := policyTestApp(tst, nil)
+	prof, err := a.channels.store.CreateMemberProfile(channels.MemberProfile{
+		Name:      "GlobalBot",
+		AgentKind: "claude",
+		WorkDir:   tst.TempDir(),
+		Role:      "Global role",
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	dm, err := a.channels.store.FindOrCreateDMByProfile(prof)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	dmCh, err := a.channels.store.GetChannel(dm.ID)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	dmMem, ok := dmCh.DMMember()
+	if !ok {
+		tst.Fatal("DM member missing")
+	}
+	dmMem.DisplayName = "LocalBot"
+	dmMem.Role = "Local role"
+	dmMem.ProfileOverrides = map[string]bool{"display_name": true, "role": true}
+	if _, _, err := a.channels.store.UpdateMember(dmMem); err != nil {
+		tst.Fatal(err)
+	}
+	a.refreshChannelsCache(dm.ID, "")
+	a.switchMode(workspace.Channels)
+	cur, err := a.channels.store.GetMember(dmMem.ID)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	a.openEditMemberModal(cur)
+	tt := ui.NewTester(a.View, 1400, 900)
+	tt.Frame()
+	if err := tt.Click(t("写回全局档案", "Save to profile")); err != nil {
+		tst.Fatalf("open push-profile confirm: %v; texts=%v", err, tt.Texts())
+	}
+	waitUntil(tst, tt, func() bool {
+		return tt.HasText(t("将把当前成员配置写入全局档案「GlobalBot」，并清除本成员的本地覆写；其他关联成员会跟随档案更新（有本地覆写的字段除外）。",
+			"Write this member's settings to global profile \"GlobalBot\" and clear this member's local overrides; other linked members follow the profile except fields overridden locally.")) &&
+			tt.HasText(t("将写入档案的字段", "Fields to write to the profile")) &&
+			tt.HasText(t("将清除本成员的本地覆写：名称、职责", "Local overrides to clear on this member: name、role")) &&
+			tt.HasText(t("写回档案", "Save to profile"))
+	}, "push-profile preview dialog")
+	if !tt.HasText(t("名称", "name")) || !tt.HasText(t("职责", "role")) {
+		tst.Fatalf("expected push preview to list name and role as changed fields; texts=%v", tt.Texts())
+	}
+	// Cancel leaves the profile and member untouched.
+	if err := tt.Click(t("取消", "Cancel")); err != nil {
+		tst.Fatalf("cancel push-profile: %v; texts=%v", err, tt.Texts())
+	}
+	waitUntil(tst, tt, func() bool {
+		_, err := a.channels.store.GetMemberProfile(prof.ID)
+		m, merr := a.channels.store.GetMember(dmMem.ID)
+		return err == nil && merr == nil && len(m.ProfileOverrides) == 2 && !tt.HasText(t("将写入档案的字段", "Fields to write to the profile"))
+	}, "push-profile cancel")
+	savedBefore, _ := a.channels.store.GetMemberProfile(prof.ID)
+	if savedBefore.Name != "GlobalBot" || savedBefore.Role != "Global role" {
+		tst.Fatalf("profile changed after cancel: %+v", savedBefore)
+	}
+	// Reopen and confirm.
+	if err := tt.Click(t("写回全局档案", "Save to profile")); err != nil {
+		tst.Fatalf("reopen push-profile confirm: %v; texts=%v", err, tt.Texts())
+	}
+	waitUntil(tst, tt, func() bool { return tt.HasText(t("写回档案", "Save to profile")) }, "push-profile preview reopened")
+	if err := tt.Click(t("写回档案", "Save to profile")); err != nil {
+		tst.Fatalf("confirm push-profile: %v; texts=%v", err, tt.Texts())
+	}
+	waitUntil(tst, tt, func() bool {
+		saved, err := a.channels.store.GetMemberProfile(prof.ID)
+		m, merr := a.channels.store.GetMember(dmMem.ID)
+		return err == nil && merr == nil && saved.Name == "LocalBot" && saved.Role == "Local role" && len(m.ProfileOverrides) == 0 && m.Role == "Local role"
+	}, "push-profile applied")
 }
 
 func TestChannelIMGroupAvatarPickerAndNameGenerate(tst *testing.T) {

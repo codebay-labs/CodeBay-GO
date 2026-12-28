@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -114,7 +115,7 @@ func TestBotDirectoryCreateEditJoinGroupAndDelete(tst *testing.T) {
 		tst.Fatalf("expected unified edit profile modal; open=%v profileOnly=%v", a.channels.memModalOpen, a.channels.memModalProfileOnly)
 	}
 	// Header actions and global profile sync bar must be visible when editing a profile.
-	if !tt.HasText(t("复制到…", "Copy…")) || !tt.HasText(t("更多操作", "More")) || !tt.HasText(t("全局档案 · 尚未同步到群聊或私聊", "Global profile · not linked to any group or DM yet")) {
+	if !tt.HasText(t("复制到…", "Copy…")) || !tt.HasText(t("更多操作", "More")) || !tt.HasText(t("全局档案 · 尚未关联任何群聊或私聊", "Global profile · not linked to any group or DM yet")) {
 		tst.Fatalf("expected Copy…, More, and profile sync bar when editing profile; texts=%v", tt.Texts())
 	}
 	// Tab 0 in profile edit mode must match member edit mode (no duplicate quick name/role blocks).
@@ -129,7 +130,7 @@ func TestBotDirectoryCreateEditJoinGroupAndDelete(tst *testing.T) {
 	// Tab 1 is unified across profile and member editing: both @handle and display name appear.
 	a.channels.memModalTab = 1
 	tt.Frame()
-	if !tt.HasText(t("@ 标识 · 群聊内唯一", "@Handle · unique in group")) || !tt.HasText(t("显示名", "Display name · shown first")) {
+	if !tt.HasText(t("@ 标识 · 仅本群", "@Handle · group only")) || !tt.HasText(t("显示名", "Display name · shown first")) {
 		tst.Fatalf("expected unified @handle and display name fields on tab 1; texts=%v", tt.Texts())
 	}
 	// Tab 2 shows member responsibilities.
@@ -210,7 +211,7 @@ func TestBotDirectoryCreateEditJoinGroupAndDelete(tst *testing.T) {
 	// Re-open profile edit modal while linked: sync bar shows linked status and actions.
 	a.openEditProfileModal(entry)
 	tt.Frame()
-	if !tt.HasText(t("同步到关联成员", "Sync to linked")) || !tt.HasText(t("解除全部关联", "Unlink all")) {
+	if !tt.HasText(t("覆盖关联成员", "Overwrite linked")) || !tt.HasText(t("解除全部关联", "Unlink all")) {
 		tst.Fatalf("expected sync bar actions when linked; texts=%v", tt.Texts())
 	}
 	// Override linked member locally, then sync from profile to clear override and propagate role.
@@ -224,6 +225,20 @@ func TestBotDirectoryCreateEditJoinGroupAndDelete(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	a.refreshChannelsCache(ch.ID, ch.Topics[0].ID)
+	a.openEditProfileModal(entry)
+	tt.Frame()
+	foundStatus, foundSummary := false, false
+	for _, text := range tt.Texts() {
+		if strings.Contains(text, t("以下字段在部分关联成员有本地覆写，修改档案不会同步到它们：职责", "These fields are locally overridden on some linked members and will not follow profile changes: role")) {
+			foundStatus = true
+		}
+		if strings.Contains(text, t("已关联", "linked")) {
+			foundSummary = true
+		}
+	}
+	if !foundStatus || !foundSummary {
+		tst.Fatalf("expected profile sync bar to show linked summary and name the locally overridden field; texts=%v", tt.Texts())
+	}
 	a.channels.memModalRole = "Synced global role"
 	if count, err := a.syncProfileToAllLinked(a.channels); err != nil || count != 1 {
 		tst.Fatalf("syncProfileToAllLinked count=%d err=%v", count, err)

@@ -205,3 +205,95 @@ func TestMemberProfileHandleAndEnsureAllMembersHaveProfiles(t *testing.T) {
 		t.Fatalf("expected FindOrCreateDMByProfile to reuse DM %s, got %s err=%v", dm.ID, dm2.ID, err)
 	}
 }
+
+func TestProfileRenameUpdatesDMChannelName(t *testing.T) {
+	st := openTestStore(t)
+	prof, err := st.CreateMemberProfile(MemberProfile{
+		Name:      "OldBotName",
+		AgentKind: "claude",
+		WorkDir:   "/repo-demo",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dm, err := st.FindOrCreateDMByProfile(prof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dm.Name != "OldBotName" {
+		t.Fatalf("initial DM name = %q, want OldBotName", dm.Name)
+	}
+
+	prof.Name = "NewBotName"
+	if _, err := st.UpdateMemberProfile(prof); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetChannel(dm.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "NewBotName" {
+		t.Fatalf("DM name after profile rename = %q, want NewBotName", got.Name)
+	}
+	list, err := st.ListChannels()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, ch := range list {
+		if ch.ID == dm.ID {
+			found = true
+			if ch.Name != "NewBotName" {
+				t.Fatalf("listed DM name after profile rename = %q, want NewBotName", ch.Name)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("renamed DM missing from ListChannels")
+	}
+
+	// A per-channel display_name override keeps its own title while the profile
+	// keeps changing underneath.
+	dmMem, ok := got.DMMember()
+	if !ok {
+		t.Fatal("DM member missing")
+	}
+	dmMem.DisplayName = "LocalDMBot"
+	dmMem.ProfileOverrides = map[string]bool{"display_name": true}
+	if _, _, err := st.UpdateMember(dmMem); err != nil {
+		t.Fatal(err)
+	}
+	prof.Name = "RenamedAgainBot"
+	if _, err := st.UpdateMemberProfile(prof); err != nil {
+		t.Fatal(err)
+	}
+	got, err = st.GetChannel(dm.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "LocalDMBot" {
+		t.Fatalf("DM name with local override = %q, want LocalDMBot", got.Name)
+	}
+
+	// Even a cached channel row left stale from before this fix resolves to the
+	// member's current label on read.
+	if _, err := st.db.Exec(`UPDATE channels SET name=? WHERE id=?`, "StaleOldName", dm.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err = st.GetChannel(dm.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "LocalDMBot" {
+		t.Fatalf("stale DM row resolved to %q, want LocalDMBot", got.Name)
+	}
+	list, err = st.ListChannels()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range list {
+		if ch.ID == dm.ID && ch.Name != "LocalDMBot" {
+			t.Fatalf("listed stale DM row resolved to %q, want LocalDMBot", ch.Name)
+		}
+	}
+}

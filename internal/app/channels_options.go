@@ -304,15 +304,15 @@ func (a *App) memberOptionsSection(st *channelsState, width float32) {
 		}
 		ui.Box().Style(style.Width(style.Fill), style.Columns(style.Repeat(cols, style.Fr(1))), style.Gap(12)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
-				ui.Text(t("默认模型配置", "Default model")).Style(style.FontSize(11), style.TextColor(p.Muted))
+				a.memberFieldLabel(st, t("默认模型配置", "Default model"), "model")
 				a.memberModelPicker(st, choices)
 			})
 			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
-				ui.Text(t("思考等级", "Thinking level")).Style(style.FontSize(11), style.TextColor(p.Muted))
+				a.memberFieldLabel(st, t("思考等级", "Thinking level"), "thought_level")
 				a.memberThoughtPicker(st, choices.thoughts)
 			})
 			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
-				ui.Text(t("运行权限模式", "Permission mode")).Style(style.FontSize(11), style.TextColor(p.Muted))
+				a.memberFieldLabel(st, t("运行权限模式", "Permission mode"), "permission_mode", "auto_approve")
 				fallback := t("跟随默认设置", "Use default")
 				autoLabel := t("自动放行单次工具调用", "Auto-approve tool calls")
 				label := fallback
@@ -345,7 +345,7 @@ func (a *App) memberOptionsSection(st *channelsState, width float32) {
 			})
 			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
 				compactTitle := t("自动压缩上下文", "Auto-compact context")
-				ui.Text(compactTitle).Style(style.FontSize(11), style.TextColor(p.Muted))
+				a.memberFieldLabel(st, compactTitle, "compact_percent")
 				curCompact := channels.NormalizeCompactPercent(st.memModalCompactPercent)
 				displayLabel := channelCompactPercentLabel(curCompact)
 				if st.memModalBillionContext {
@@ -379,7 +379,10 @@ func (a *App) memberOptionsSection(st *channelsState, width float32) {
 			biliEnabled := st.memModalBillionContext
 			ui.Row().Key("member-opt-bili-context").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(2, 0)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(t("超长上下文 (billion-context)", "Billion Context")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(p.Ink))
+					ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+						ui.Text(t("超长上下文 (billion-context)", "Billion Context")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(p.Ink))
+						a.memberOverrideChip(st, "billion_context")
+					})
 					subtitle := t("使用该机器已安装的 billion-context 代理增量折叠历史（启用后自动停用 /compact）", "Uses billion-context installed on this machine for incremental folding (disables /compact)")
 					subColor := p.Muted
 					if !biliReady {

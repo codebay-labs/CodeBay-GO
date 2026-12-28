@@ -323,6 +323,46 @@ func (s *Store) UpdateMemberProfile(p MemberProfile) (MemberProfile, error) {
 	); err != nil {
 		return MemberProfile{}, fmt.Errorf("channels: bump roster for profile: %w", err)
 	}
+	// A DM's cached title follows its bot's resolved label; keep it in step so
+	// the conversation list and pinned grid update when the profile is renamed.
+	dmNames := map[string]string{}
+	rows, err := tx.Query(
+		`SELECT c.id, m.display_name, m.handle, m.overrides_json
+		 FROM channels c JOIN channel_members m ON m.channel_id = c.id
+		 WHERE c.kind=? AND m.profile_id=?
+		 ORDER BY m.created_at ASC, m.rowid ASC`,
+		string(ChannelDM), p.ID,
+	)
+	if err != nil {
+		return MemberProfile{}, fmt.Errorf("channels: list linked dm names: %w", err)
+	}
+	for rows.Next() {
+		var channelID, displayName, handle, overridesJSON string
+		if err := rows.Scan(&channelID, &displayName, &handle, &overridesJSON); err != nil {
+			rows.Close()
+			return MemberProfile{}, fmt.Errorf("channels: scan linked dm name: %w", err)
+		}
+		name := p.Name
+		if decodeProfileOverrides(overridesJSON)["display_name"] {
+			name = strings.TrimSpace(displayName)
+			if name == "" {
+				name = strings.TrimSpace(handle)
+			}
+		}
+		if name != "" {
+			dmNames[channelID] = name
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return MemberProfile{}, fmt.Errorf("channels: list linked dm names: %w", err)
+	}
+	rows.Close()
+	for channelID, name := range dmNames {
+		if _, err := tx.Exec(`UPDATE channels SET name=? WHERE id=?`, name, channelID); err != nil {
+			return MemberProfile{}, fmt.Errorf("channels: sync dm name: %w", err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return MemberProfile{}, err
 	}

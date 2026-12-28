@@ -287,6 +287,7 @@ type channelsState struct {
 	memModalEditID                 string
 	memModalProfileID              string
 	memModalProfileOnly            bool
+	memModalOverrides              map[string]bool
 	memModalHandle                 string
 	memModalDisplay                string
 	memModalAvatar                 string
@@ -331,6 +332,10 @@ type channelsState struct {
 	memModalSkillsErr              string
 	memModalSkillsSeq              int
 	memModalSkillsTimer            *time.Timer
+
+	// Sync confirmation modal: overwrite linked members, write back to the
+	// global profile, or restore this member to follow the profile.
+	syncConfirmAction string
 
 	// Delete confirmation modals.
 	confirmDeleteID         string

@@ -1,0 +1,111 @@
+name: Android
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0"
+
+      - name: Read version
+        id: version
+        run: |
+          version=$(jq -r .version mygo.json)
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match mygo.json version $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Decode signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -z "$ANDROID_KEYSTORE_BASE64" || -z "$ANDROID_KEYSTORE_PASSWORD" || -z "$ANDROID_KEY_ALIAS" || -z "$ANDROID_KEY_PASSWORD" ]]; then
+            echo "::error::Android signing secrets are missing: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD"
+            exit 1
+          fi
+          keystore="$RUNNER_TEMP/codebay-release.p12"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          chmod 600 "$keystore"
+
+      - name: Run unit tests
+        run: cd android && ./gradlew testDebugUnitTest --console=plain
+
+      - name: Build signed release APK
+        env:
+          ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/codebay-release.p12
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/.android/sdk}}"
+          version="${{ steps.version.outputs.version }}"
+          expected_cert="26d1b908279404333246ec3aa7e958e38024c72a40dd291f8433577e458ab360"
+          ./scripts/build-android.sh --release
+          mkdir -p dist
+          apk="dist/CodeBay-${version}-android.apk"
+          cp build/android/CodeBay.apk "$apk"
+          badging=$("$sdk/build-tools/36.0.0/aapt" dump badging "$apk" | head -n 1)
+          echo "$badging"
+          echo "$badging" | grep -q "versionName='${version}'"
+          "$sdk/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk" | tee /tmp/apksigner.txt
+          grep -q "Signer #1 certificate SHA-256 digest: ${expected_cert}" /tmp/apksigner.txt
+          (cd dist && sha256sum "CodeBay-${version}-android.apk" | tee "CodeBay-${version}-android.apk.sha256")
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: CodeBay-${{ steps.version.outputs.version }}-android-apk
+          path: |
+            dist/CodeBay-${{ steps.version.outputs.version }}-android.apk
+            dist/CodeBay-${{ steps.version.outputs.version }}-android.apk.sha256
+          if-no-files-found: error
+
+      - name: Attach APK to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          for attempt in $(seq 1 60); do
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              break
+            fi
+            if [[ "$attempt" -eq 60 ]]; then
+              echo "::error::Release $tag was not created by the release workflow"
+              exit 1
+            fi
+            sleep 10
+          done
+          gh release upload "$tag" \
+            "dist/CodeBay-${VERSION}-android.apk" \
+            "dist/CodeBay-${VERSION}-android.apk.sha256" \
+            --repo "$GITHUB_REPOSITORY" --clobber

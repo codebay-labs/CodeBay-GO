@@ -24,7 +24,29 @@ scripts/build-android.sh
 adb install -r build/android/CodeBay.apk
 ```
 
-产物为本地调试签名 APK，包名 `com.codebay.chat`。旧版签名不同时 Android 会拒绝覆盖安装。桌面端执行 `make build` 后，使用新构建的应用和后台服务。已有后台服务若仍运行旧版本，需在电脑端重启该服务才能使用新接口。
+默认产物为本地调试签名 APK，包名 `com.codebay.chat`。旧版签名不同时 Android 会拒绝覆盖安装。桌面端执行 `make build` 后，使用新构建的应用和后台服务。已有后台服务若仍运行旧版本，需在电脑端重启该服务才能使用新接口。
+
+### CI 打包与固定发布签名
+
+`.github/workflows/android.yml` 在推送 `v*` Tag 或手动触发时打包 Android 客户端：运行 JVM 单元测试、构建 release 签名 APK、校验包名与 `versionName`、校验签名及固定证书指纹并上传工作流产物；Tag 触发时还会把 `CodeBay-<version>-android.apk` 及 `.sha256` 附加到对应的 GitHub Release。
+
+CI 使用固定的 release 签名证书，证书与口令保存在仓库 Actions Secrets 中：
+
+`ANDROID_KEYSTORE_BASE64`（PKCS12 keystore 的 Base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。密钥材料不得提交到仓库；请妥善备份，丢失后已安装的 release 版将无法覆盖升级。
+
+工作流会校验 APK 签名证书的 SHA-256 指纹为 `26d1b908279404333246ec3aa7e958e38024c72a40dd291f8433577e458ab360`，避免误用其他证书。
+
+本地构建 release 签名 APK 时，将 keystore 文件放在仓库外，并设置环境变量：
+
+```bash
+ANDROID_KEYSTORE_FILE=/secure/keystore.p12 \
+ANDROID_KEYSTORE_PASSWORD=... \
+ANDROID_KEY_ALIAS=... \
+ANDROID_KEY_PASSWORD=... \
+scripts/build-android.sh --release
+```
+
+产物仍为 `build/android/CodeBay.apk`。release 与 debug 签名不同，从旧调试包切换到 release 包时需要先卸载旧版；后续 release 包可覆盖升级。
 
 ## 定向验证
 

@@ -23,3 +23,8 @@ resources/codebay-linux-arm64.xz
 resources/cbvfsagent-linux-amd64
 resources/cbvfsagent-linux-arm64
 .gocache/
+
+# Android signing material must never be committed.
+*.jks
+*.keystore
+android/*.p12

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -1127,18 +1128,28 @@ func TestGitWorkbenchFolderGroupFilterAndTooltips(tst *testing.T) {
 		t("贮藏改动…", "Stash changes…"),
 		t("刷新全部仓库 (⌘R)", "Refresh all repositories (⌘R)"),
 	}
+	// mygo beta.17 no longer duplicates a tooltip into the accessible
+	// description when it repeats the element's label, so verify the labels
+	// here and check one tooltip through an actual hover.
 	tipsFound := map[string]bool{}
 	for _, info := range scopeTT.AccessAll() {
 		for _, tip := range wantTips {
-			if info.Name == tip && info.Description != "" {
+			if info.Name == tip {
 				tipsFound[tip] = true
 			}
 		}
 	}
 	for _, tip := range wantTips {
 		if !tipsFound[tip] {
-			tst.Errorf("header button %q missing accessible label/tooltip; access = %+v", tip, scopeTT.AccessAll())
+			tst.Errorf("header button %q missing accessible label; access = %+v", tip, scopeTT.AccessAll())
 		}
+	}
+	if err := scopeTT.Hover(wantTips[0]); err != nil {
+		tst.Fatal(err)
+	}
+	scopeTT.Advance(600 * time.Millisecond)
+	if !scopeTT.HasText(wantTips[0]) {
+		tst.Fatalf("header button tooltip did not show on hover; texts = %v", scopeTT.Texts())
 	}
 }
 

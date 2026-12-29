@@ -1180,7 +1180,10 @@ fun MessageArea(
         val listState = remember(chatKey) { LazyListState() }
         val newestId = messages.lastOrNull()?.id
         LaunchedEffect(newestId) {
-            if (newestId != null && listState.firstVisibleItemIndex <= 1) {
+            // A local echo and its timestamp can shift the old anchor by two rows.
+            if (newestId != null && newestId < 0L) {
+                listState.scrollToItem(0)
+            } else if (newestId != null && listState.firstVisibleItemIndex <= 1) {
                 listState.animateScrollToItem(0)
             }
         }

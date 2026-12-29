@@ -1,6 +1,8 @@
 package com.codebay.chat.core
 
 import com.codebay.chat.Bridge
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 enum class RouteMode { None, Relay, Tailscale, Lan, LanDirect }
 
@@ -48,7 +50,8 @@ fun interface ChatTransport {
 
 object BridgeTransport : ChatTransport {
     override suspend fun call(bridge: Bridge, action: String, args: Map<String, Any?>): JValue =
-        bridge.call(action, args)
+        // Bridge uses blocking sockets for both direct HTTP and relay WebSockets.
+        withContext(Dispatchers.IO) { bridge.call(action, args) }
 }
 
 object DirectRouting {

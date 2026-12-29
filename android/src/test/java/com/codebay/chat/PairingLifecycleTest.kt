@@ -15,6 +15,7 @@ import com.codebay.chat.core.UpdateResponse
 import java.io.File
 import java.io.IOException
 import java.util.Base64
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestDispatcher
@@ -90,6 +91,27 @@ class PairingLifecycleTest {
         )
         settle()
         return vm
+    }
+
+    @Test
+    fun lateUnauthorizedInboxCannotClearNewLinkPairing() {
+        val oldRequest = CompletableDeferred<Unit>()
+        val sessions = FakeSessions(SavedSession(relayOne, oldToken, fingerprint))
+        val vm = viewModel(sessions, transport = ChatTransport { bridge, _, _ ->
+            if (bridge.address == relayOne) {
+                oldRequest.await()
+                throw HttpFailure(401)
+            }
+            JValue.Obj(emptyList())
+        })
+        vm.openManualRelay()
+        vm.submitQr("codebay://pair#" + Base64.getUrlEncoder().withoutPadding().encodeToString(qr(relayTwo).toByteArray()))
+        settle()
+        oldRequest.complete(Unit)
+        settle()
+        assertEquals(relayTwo, sessions.saved?.endpoint)
+        assertTrue(vm.state.inboxLoaded)
+        assertTrue(vm.state.active)
     }
 
     @Test

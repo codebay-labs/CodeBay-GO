@@ -732,6 +732,10 @@ class ChatViewModel internal constructor(
             save = { session -> sessions.saveSession(session) },
             apply = {
                 generation++
+                // Outstanding jobs belong to the old pairing and cannot finish the new refresh.
+                refreshing = false
+                opening = false
+                creating = false
                 stopPairedDiscovery()
                 bridge = paired
                 savedRoutes = adoptedRoutes
@@ -1098,6 +1102,7 @@ class ChatViewModel internal constructor(
                 state = state.copy(pageError = 0, variant = Variant.Normal)
                 if (ChatHelpers.showingMessages(state)) loadMessages()
             } catch (failure: HttpFailure) {
+                if (gen != generation) return@launch
                 if (failure.status == 401) {
                     handleUnauthorized(ChatHelpers.showingMessages(state))
                     return@launch
@@ -1425,6 +1430,7 @@ class ChatViewModel internal constructor(
                     }
                 }
             } catch (failure: HttpFailure) {
+                if (gen != generation) return@launch
                 if (failure.status == 401) {
                     handleUnauthorized(ChatHelpers.showingMessages(state))
                     return@launch
@@ -1437,7 +1443,7 @@ class ChatViewModel internal constructor(
                     }
                 }
             } catch (_: Exception) {
-                if (key == ChatHelpers.currentChatKey(state)) {
+                if (gen == generation && key == ChatHelpers.currentChatKey(state)) {
                     state = state.copy(pageError = 0)
                     backoff()
                     if (state.variant != Variant.Offline) {
@@ -1536,6 +1542,7 @@ class ChatViewModel internal constructor(
                     )
                 }
             } catch (failure: HttpFailure) {
+                if (gen != generation) return@launch
                 if (failure.status == 401) {
                     if (gen == generation) restoreDraft()
                     handleUnauthorized(ChatHelpers.showingMessages(state))
@@ -1616,6 +1623,7 @@ class ChatViewModel internal constructor(
                     openTopicChat(topic.id)
                 }
             } catch (failure: HttpFailure) {
+                if (gen != generation) return@launch
                 if (failure.status == 401) {
                     handleUnauthorized(ChatHelpers.showingMessages(state))
                 } else if (gen == generation) {
@@ -1684,6 +1692,7 @@ class ChatViewModel internal constructor(
                 )
                 if (state.screen == page && state.overlay == origin) openDmChat(key)
             } catch (failure: HttpFailure) {
+                if (gen != generation) return@launch
                 if (failure.status == 401) {
                     handleUnauthorized(ChatHelpers.showingMessages(state))
                 } else if (gen == generation) {
@@ -1822,6 +1831,7 @@ class ChatViewModel internal constructor(
                 openScreen(Screen.Connect)
                 toast(Loc.t("已取消配对", "Unpaired"))
             } catch (failure: HttpFailure) {
+                if (gen != generation) return@launch
                 if (failure.status == 401) {
                     handleUnauthorized(ChatHelpers.showingMessages(state))
                 } else if (gen == generation) {
@@ -1885,6 +1895,7 @@ class ChatViewModel internal constructor(
                 }
                 state = state.copy(pages = state.pages + (key to latestPage.copy(list = updated)))
             } catch (failure: HttpFailure) {
+                if (gen != generation) return@launch
                 if (failure.status == 401) {
                     handleUnauthorized(ChatHelpers.showingMessages(state))
                     return@launch

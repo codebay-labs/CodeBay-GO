@@ -2,6 +2,8 @@ package com.codebay.chat
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.Looper
+import android.os.NetworkOnMainThreadException
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
@@ -72,6 +74,7 @@ private object FakeServer {
     @Volatile var holdSend: CountDownLatch? = null
     @Volatile var emptyChat = false
     @Volatile var status = 200
+    val mainThreadRequests = AtomicInteger(0)
     val inboxFailures = AtomicInteger(0)
     val messagesFailures = AtomicInteger(0)
     @Volatile var sent = ""
@@ -98,6 +101,7 @@ private object FakeServer {
         holdSend = null
         emptyChat = false
         status = 200
+        mainThreadRequests.set(0)
         inboxFailures.set(0)
         messagesFailures.set(0)
         sent = ""
@@ -112,8 +116,13 @@ private object FakeServer {
         override fun disconnect() {}
         override fun connect() {}
         override fun getResponseCode(): Int {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                mainThreadRequests.incrementAndGet()
+                throw NetworkOnMainThreadException()
+            }
             if (status != 200) return status
             val op = url.path.removePrefix("/v1/")
+            if (op == "direct") return if (getRequestProperty("Authorization") == "Bearer $TOKEN") 404 else 401
             if (op == "inbox" && consume(inboxFailures)) return 503
             if (op == "messages" && requestMethod == "GET" && consume(messagesFailures)) return 503
             return 200
@@ -379,6 +388,18 @@ class ChatCheck {
             hold.countDown()
             FakeServer.reset()
         }
+    }
+
+    @Test
+    fun pairedInboxRunsOffMainThread() {
+        rule.runOnIdle {
+            vm.openScan()
+            vm.submitQr(FakeServer.QR)
+        }
+        rule.waitUntil(8000) { vm.state.inboxLoaded || FakeServer.mainThreadRequests.get() > 0 }
+        assertEquals(0, FakeServer.mainThreadRequests.get())
+        assertEquals(Variant.Normal, vm.state.variant)
+        waitText("hello")
     }
 
     @Test

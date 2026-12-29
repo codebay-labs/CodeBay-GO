@@ -1173,12 +1173,8 @@ fun MeScreen(state: ChatUiState, vm: ChatViewModel) {
                 InsetDivider(start = 14.dp)
                 InfoRow(
                     Loc.t("连接状态", "Status"),
-                    if (state.variant == Variant.Offline && state.route.mode == RouteMode.None) {
-                        Loc.t("离线", "Offline")
-                    } else {
-                        routeLabel(state.route, state.computer, state.variant == Variant.Offline)
-                    },
-                    dot = true,
+                    routeLabel(state.route, state.computer, state.variant == Variant.Offline),
+                    dotColor = if (state.variant == Variant.Offline) palette.warning else palette.green,
                 )
                 if (state.route.reason.isNotBlank()) {
                     InsetDivider(start = 14.dp)
@@ -1286,7 +1282,7 @@ private fun connectionLabel(address: String): String {
 }
 
 @Composable
-private fun InfoRow(key: String, value: String, dot: Boolean = false) {
+private fun InfoRow(key: String, value: String, dotColor: Color? = null) {
     val palette = LocalPalette.current
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp),
@@ -1294,9 +1290,10 @@ private fun InfoRow(key: String, value: String, dot: Boolean = false) {
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         AppText(key, color = palette.text, size = 14.5.sp, weight = FontWeight.Medium)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (dot) {
-                Box(Modifier.size(7.dp).clip(CircleShape).background(palette.green))
+        Spacer(Modifier.width(12.dp))
+        Row(modifier = Modifier.weight(1f, fill = false), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (dotColor != null) {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor))
             }
             AppText(value, color = palette.text3, size = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
@@ -1709,18 +1706,15 @@ fun NewTopicScreen(state: ChatUiState, vm: ChatViewModel) {
 }
 
 private fun routeLabel(route: RouteStatus, address: String, offline: Boolean): String {
-    val label = when (route.mode) {
+    val name = when (route.mode) {
         RouteMode.LanDirect -> Loc.t("局域网直连", "LAN direct")
-        RouteMode.Lan -> Loc.t("局域网已连接", "LAN connected")
-        RouteMode.Tailscale -> "Tailscale " + Loc.t("已连接", "Connected")
-        RouteMode.Relay -> Loc.t("中继已连接", "Relay connected")
-        RouteMode.None -> if (offline) Loc.t("离线", "Offline") else connectionLabel(address)
+        RouteMode.Lan -> Loc.t("局域网", "LAN")
+        RouteMode.Tailscale -> "Tailscale"
+        RouteMode.Relay -> Loc.t("中继", "Relay")
+        RouteMode.None -> return if (offline) Loc.t("离线", "Offline") else connectionLabel(address)
     }
-    return if (offline && route.mode != RouteMode.None) {
-        Loc.t("离线 · 上次线路：", "Offline · last route: ") + label
-    } else {
-        label
-    }
+    return if (offline) Loc.t("离线 · $name", "Offline · $name")
+    else Loc.t("$name 已连接", "$name connected")
 }
 
 private fun routeReasonLabel(reason: String): String = when (reason) {

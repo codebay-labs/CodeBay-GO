@@ -130,6 +130,7 @@ func TestChannelAdvancedPreferences(tst *testing.T) {
 	if a.channels.memAdvancedOpen || a.channels.memModalPersona != "" || a.channels.memSkillMode != channels.SkillAuto {
 		tst.Fatal("leaked previous editor state")
 	}
+	a.channels.memModalDisplay = "数据核对员"
 	a.channels.memModalWorkDir = m.WorkDir
 	a.channels.memModalRole = "负责测试数据核对"
 	if !a.commitMemberModal() {

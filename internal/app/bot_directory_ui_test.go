@@ -78,7 +78,6 @@ func TestBotDirectoryCreateEditJoinGroupAndDelete(tst *testing.T) {
 	if !tt.HasText(t("新建机器人档案", "New bot profile")) {
 		tst.Fatalf("expected profile modal title; texts=%v", tt.Texts())
 	}
-	a.channels.memModalHandle = "reviewer-bot"
 	a.channels.memModalDisplay = "ReviewerBot"
 	a.channels.memModalWorkDir = member.WorkDir
 	a.channels.memModalRole = "Code review"
@@ -100,8 +99,8 @@ func TestBotDirectoryCreateEditJoinGroupAndDelete(tst *testing.T) {
 			break
 		}
 	}
-	if createdProf.ID == "" || createdProf.Handle != "reviewer-bot" || createdProf.Model != "claude-sonnet-4-6" {
-		tst.Fatalf("expected created profile ReviewerBot with handle/model, got %+v", createdProf)
+	if createdProf.ID == "" || !strings.HasPrefix(createdProf.Handle, "bot-") || createdProf.Model != "claude-sonnet-4-6" {
+		tst.Fatalf("expected created profile ReviewerBot with generated bot-* handle and model, got %+v", createdProf)
 	}
 
 	// Edit profile through the same unified modal.
@@ -127,11 +126,11 @@ func TestBotDirectoryCreateEditJoinGroupAndDelete(tst *testing.T) {
 		tt.HasText(t("机器人名称", "Bot name")) {
 		tst.Fatalf("unexpected duplicate quick name/role block on tab 0 when editing profile; texts=%v", tt.Texts())
 	}
-	// Tab 1 is unified across profile and member editing: both @handle and display name appear.
+	// Tab 1 shows read-only system @handle and editable display name.
 	a.channels.memModalTab = 1
 	tt.Frame()
-	if !tt.HasText(t("@ 标识 · 仅本群", "@Handle · group only")) || !tt.HasText(t("显示名", "Display name · shown first")) {
-		tst.Fatalf("expected unified @handle and display name fields on tab 1; texts=%v", tt.Texts())
+	if !tt.HasText(t("@ 标识 · 系统生成（不可修改）", "@Handle · auto-generated (immutable)")) || !tt.HasText("@"+createdProf.Handle) || !tt.HasText(t("显示名", "Display name · shown first")) {
+		tst.Fatalf("expected read-only @handle and display name fields on tab 1; texts=%v", tt.Texts())
 	}
 	// Tab 2 shows member responsibilities.
 	a.channels.memModalTab = 2
@@ -141,14 +140,11 @@ func TestBotDirectoryCreateEditJoinGroupAndDelete(tst *testing.T) {
 	}
 	// Clearing name in edit mode jumps validation back to tab 1.
 	savedName := a.channels.memModalDisplay
-	savedHandle := a.channels.memModalHandle
 	a.channels.memModalDisplay = ""
-	a.channels.memModalHandle = ""
 	if a.commitMemberModal() || a.channels.memModalTab != 1 {
 		tst.Fatalf("expected empty name in edit mode to fail and jump to tab 1, got tab=%d", a.channels.memModalTab)
 	}
 	a.channels.memModalDisplay = savedName
-	a.channels.memModalHandle = savedHandle
 	a.channels.memModalErr = ""
 	a.channels.memModalRole = "Strict code review"
 	a.channels.memModalThought = "high"
@@ -157,7 +153,7 @@ func TestBotDirectoryCreateEditJoinGroupAndDelete(tst *testing.T) {
 	}
 	a.channels.memModalOpen = false
 	updated, err := a.channels.store.GetMemberProfile(createdProf.ID)
-	if err != nil || updated.Role != "Strict code review" || updated.ThoughtLevel != "high" || updated.Handle != "reviewer-bot" {
+	if err != nil || updated.Role != "Strict code review" || updated.ThoughtLevel != "high" || updated.Handle != createdProf.Handle {
 		tst.Fatalf("expected updated profile, got %+v err=%v", updated, err)
 	}
 
@@ -174,10 +170,9 @@ func TestBotDirectoryCreateEditJoinGroupAndDelete(tst *testing.T) {
 		a.channels.memModalOpen = false
 	}
 
-	// Adding a member in a group automatically creates and links a global profile.
+	// Adding a member in a group directly creates an independent member (no auto global profile).
 	a.openAddMemberModal(ch.ID)
-	a.channels.memModalHandle = "auto-global"
-	a.channels.memModalDisplay = "AutoGlobal"
+	a.channels.memModalDisplay = "LocalOnlyMember"
 	a.channels.memModalWorkDir = member.WorkDir
 	if !a.commitMemberModal() {
 		tst.Fatalf("commitMemberModal add group member failed: %s", a.channels.memModalErr)
@@ -185,13 +180,13 @@ func TestBotDirectoryCreateEditJoinGroupAndDelete(tst *testing.T) {
 	chAfter, _ := a.channels.store.GetChannel(ch.ID)
 	var addedMem channels.Member
 	for _, m := range chAfter.Members {
-		if m.Handle == "auto-global" {
+		if m.DisplayName == "LocalOnlyMember" {
 			addedMem = m
 			break
 		}
 	}
-	if addedMem.ID == "" || addedMem.ProfileID == "" {
-		tst.Fatalf("expected newly added member to auto-create and link a global profile, got %+v", addedMem)
+	if addedMem.ID == "" || addedMem.ProfileID != "" || !strings.HasPrefix(addedMem.Handle, "bot-") {
+		tst.Fatalf("expected newly added group member to stay independent with bot-* handle, got %+v", addedMem)
 	}
 
 	// Duplicate profile.
@@ -317,5 +312,62 @@ func TestFormatModelAndThoughtDisplay(tst *testing.T) {
 	}
 	if tt.HasText(`"gemini-pro-orchestrator-neon"`) || tt.HasText(`"high"`) {
 		tst.Fatalf("unexpected quoted raw value rendered; texts=%v", tt.Texts())
+	}
+}
+
+func TestCopyProfileSwitchesModalAndCrossGroupCopyDecouples(tst *testing.T) {
+	a, ch1, _, member := policyTestApp(tst, nil)
+	ch2, err := a.channels.store.CreateChannel(channels.Channel{ProjectKey: "my-app", Name: "group-2"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	prof, err := a.channels.store.CreateMemberProfile(channels.MemberProfile{
+		Name: "OriginalBot", AgentKind: "claude", WorkDir: member.WorkDir, Role: "original",
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	linkedMem, err := a.copyProfileToChannel(prof.ID, ch1.ID)
+	if err != nil || linkedMem.ProfileID != prof.ID {
+		tst.Fatalf("copyProfileToChannel failed: %+v err=%v", linkedMem, err)
+	}
+	// Cross-group copy must decouple from the original profile and generate a fresh handle.
+	copied, err := a.copyMemberToChannel(linkedMem, ch2.ID)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	if copied.ProfileID != "" || copied.Handle == linkedMem.Handle || !strings.HasPrefix(copied.Handle, "bot-") {
+		tst.Fatalf("cross-group copy must be independent with fresh handle: orig=%+v copy=%+v", linkedMem, copied)
+	}
+
+	// Duplicating from the profile modal switches the modal to the new copy.
+	a.refreshChannelsCache(ch1.ID, ch1.Topics[0].ID)
+	a.switchMode(workspace.Channels)
+	a.openEditProfileModal(botDirectoryEntry{profile: prof})
+	tt := ui.NewTester(a.View, 1400, 900)
+	tt.Frame()
+	if err := tt.Click(t("复制到…", "Copy…")); err != nil {
+		tst.Fatalf("open copy menu: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click(t("复制为新档案", "Duplicate profile")); err != nil {
+		tst.Fatalf("click duplicate profile: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	if a.channels.memModalProfileID == prof.ID || a.channels.memModalProfileID == "" {
+		tst.Fatalf("modal must switch to duplicated profile, still editing %q", a.channels.memModalProfileID)
+	}
+	a.channels.memModalDisplay = "CopyEdited"
+	a.channels.memModalRole = "copy role"
+	if !a.commitMemberModal() {
+		tst.Fatalf("commit duplicate failed: %s", a.channels.memModalErr)
+	}
+	origAfter, _ := a.channels.store.GetMemberProfile(prof.ID)
+	if origAfter.Name != "OriginalBot" || origAfter.Role != "original" {
+		tst.Fatalf("editing duplicate mutated original profile: %+v", origAfter)
+	}
+	copyAfter, _ := a.channels.store.GetMemberProfile(a.channels.memModalProfileID)
+	if copyAfter.Name != "CopyEdited" || copyAfter.Role != "copy role" || copyAfter.Handle == prof.Handle {
+		tst.Fatalf("duplicate did not save cleanly: %+v", copyAfter)
 	}
 }

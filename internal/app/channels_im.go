@@ -63,7 +63,7 @@ func (a *App) openOrCreateDMWithProfile(prof channels.MemberProfile) {
 	if st == nil || st.store == nil {
 		return
 	}
-	ch, err := st.store.FindOrCreateDMByProfile(prof)
+	ch, err := a.channelOpenDMByProfile(prof)
 	if err != nil {
 		st.dmCreateErr = err.Error()
 		a.notifyChannelsUI()
@@ -90,7 +90,7 @@ func (a *App) openOrCreateDMFromMember(m channels.Member) {
 	if st == nil || st.store == nil {
 		return
 	}
-	ch, err := st.store.CreateDMChannel(m, m.ProfileID)
+	ch, err := a.channelOpenDMFromMember(m)
 	if err != nil {
 		st.dmCreateErr = err.Error()
 		a.err = err.Error()

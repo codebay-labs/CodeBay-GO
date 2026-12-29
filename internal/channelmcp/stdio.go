@@ -26,7 +26,7 @@ var specs = []spec{
 	{"artifact_publish", "Share a project file or unified patch up to 16 MiB.", "path kind? name? text?", "files"},
 	{"artifact_read", "List files or read by id. Download requires a destination filename. For image use message id and 1-based version.", "action? id? version? path? patches_only?", "files"},
 	{"cron_manage", "Manage CodeBay Go persistent daemon scheduled tasks (cron jobs) for this channel that survive window close and restart. Actions: list, create, update, toggle, delete, run_now, runs. Schedule supports 5-field cron or @hourly/@daily/@weekly/@monthly/@every 30m.", "action job_id? name? schedule? text? mode? timezone? enabled? overlap? limit?", "cron"},
-	{"member_manage", "Inspect, create, or update channel members and global bot profiles (roles, persona, skills, engine, model, workdir). Actions: get, create, update, profiles, create_profile, update_profile. Permission settings (auto_approve, permission_mode) are read-only and deletion is disabled.", "action member_id? target? profile_id? handle? display_name? name? agent_kind? model? thought_level? member_kind? role_kind? remote? work_dir? role? persona? skill_mode? skills? enabled? compact_percent? text?", ""},
+	{"member_manage", "Inspect, create, or update channel members and global bot profiles (roles, persona, skills, engine, model, workdir). Actions: get, create, update, profiles, create_profile, update_profile. Handles are auto-generated and immutable after creation (use display_name/name to rename). Permission settings (auto_approve, permission_mode) are read-only and deletion is disabled.", "action member_id? target? profile_id? handle? display_name? name? agent_kind? model? thought_level? member_kind? role_kind? remote? work_dir? role? persona? skill_mode? skills? enabled? compact_percent? text?", ""},
 	{"topic_manage", "List, create, update, or assign tasks inside isolated topics of this channel (e.g. spin up a dedicated bug/feature/investigate topic and assign members to work there). Actions: list, create, assign, update.", "action topic_id? title? kind? description? done_means? status? target? targets? text? immediate? limit?", ""},
 }
 
@@ -269,12 +269,15 @@ func Validate(c Call) error {
 				return fmt.Errorf("get requires member_id or target")
 			}
 		case "create":
-			if strings.TrimSpace(a.Handle) == "" && strings.TrimSpace(a.ProfileID) == "" {
-				return fmt.Errorf("create requires handle or profile_id")
+			if strings.TrimSpace(a.DisplayName) == "" && strings.TrimSpace(a.Name) == "" && strings.TrimSpace(a.ProfileID) == "" && strings.TrimSpace(a.Handle) == "" {
+				return fmt.Errorf("create requires display_name, name, or profile_id")
 			}
 		case "update":
 			if strings.TrimSpace(a.MemberID) == "" && strings.TrimSpace(a.Target) == "" {
 				return fmt.Errorf("update requires member_id or target")
+			}
+			if strings.TrimSpace(a.Handle) != "" {
+				return fmt.Errorf("handle cannot be modified after creation")
 			}
 		case "create_profile":
 			if strings.TrimSpace(a.Name) == "" && strings.TrimSpace(a.DisplayName) == "" {
@@ -283,6 +286,9 @@ func Validate(c Call) error {
 		case "update_profile":
 			if strings.TrimSpace(a.ProfileID) == "" {
 				return fmt.Errorf("update_profile requires profile_id")
+			}
+			if strings.TrimSpace(a.Handle) != "" {
+				return fmt.Errorf("handle cannot be modified after creation")
 			}
 		}
 	case "topic_manage":

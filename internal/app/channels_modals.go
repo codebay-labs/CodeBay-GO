@@ -211,11 +211,7 @@ func (a *App) openEditProfileModal(e botDirectoryEntry) {
 	st.memModalOverrides = nil
 	st.avatarRequest++
 	st.avatarLoading = false
-	handle := channels.NormalizeHandle(prof.Handle)
-	if handle == "" {
-		handle = channels.NormalizeHandle(prof.Name)
-	}
-	st.memModalHandle = handle
+	st.memModalHandle = channels.NormalizeHandle(prof.Handle)
 	st.memModalDisplay = prof.Name
 	st.memModalAvatar = prof.Avatar
 	st.memModalAgent = prof.AgentKind
@@ -879,9 +875,6 @@ func (a *App) commitMemberModal() bool {
 	if st.memModalProfileOnly {
 		name := strings.TrimSpace(st.memModalDisplay)
 		if name == "" {
-			name = strings.TrimSpace(st.memModalHandle)
-		}
-		if name == "" {
 			st.memModalErr = t("请填写机器人名称。", "Bot name is required.")
 			if st.memModalIsEditing() {
 				st.memModalTab = 1
@@ -895,13 +888,8 @@ func (a *App) commitMemberModal() bool {
 			agentKind = string(launch.Claude)
 		}
 		remote := strings.TrimSpace(st.memModalRemote)
-		handle := channels.NormalizeHandle(st.memModalHandle)
-		if handle == "" {
-			handle = channels.NormalizeHandle(name)
-		}
 		prof := channels.MemberProfile{
 			ID:             st.memModalProfileID,
-			Handle:         handle,
 			Name:           name,
 			Avatar:         st.memModalAvatar,
 			AgentKind:      agentKind,
@@ -933,9 +921,10 @@ func (a *App) commitMemberModal() bool {
 				st.memModalErr = t("请先在对应机器设置中安装 billion-context", "Install billion-context on this machine first")
 				return false
 			}
-			saved, err = st.store.CreateMemberProfile(prof)
+			saved, err = a.channelSaveProfile(prof)
 		} else {
 			old, _ := st.store.GetMemberProfile(prof.ID)
+			prof.Handle = old.Handle
 			firstEnable := prof.BillionContext && (!old.BillionContext || strings.TrimSpace(old.Remote) != strings.TrimSpace(prof.Remote))
 			if firstEnable {
 				if err := a.ensureContextEngineDefault(prof.Remote); err != nil {
@@ -947,7 +936,7 @@ func (a *App) commitMemberModal() bool {
 				st.memModalErr = t("请先在对应机器设置中安装 billion-context", "Install billion-context on this machine first")
 				return false
 			}
-			saved, err = st.store.UpdateMemberProfile(prof)
+			saved, err = a.channelSaveProfile(prof)
 		}
 		if err != nil {
 			st.memModalErr = err.Error()
@@ -961,22 +950,17 @@ func (a *App) commitMemberModal() bool {
 		a.refreshChannelsCache(st.activeID, st.activeTopicID)
 		return true
 	}
-	handle := channels.NormalizeHandle(st.memModalHandle)
-	workDir := strings.TrimSpace(st.memModalWorkDir)
-	if handle == "" && st.memModalEditID == "" {
-		base := strings.TrimSpace(st.memModalDisplay)
-		if base == "" && strings.TrimSpace(st.memModalRole) != "" {
-			base = st.memModalAgent
+	displayName := strings.TrimSpace(st.memModalDisplay)
+	if displayName == "" {
+		st.memModalErr = t("请填写成员显示名。", "Member display name is required.")
+		if st.memModalIsEditing() {
+			st.memModalTab = 1
+		} else {
+			st.memModalTab = 0
 		}
-		if base != "" {
-			handle = uniqueMemberHandleInChannel(a.memberModalTargetChannel(st), base)
-		}
-	}
-	if handle == "" {
-		st.memModalErr = t("请填写成员的 @标识。", "Member @handle is required.")
-		st.memModalTab = 1
 		return false
 	}
+	workDir := strings.TrimSpace(st.memModalWorkDir)
 	if workDir == "" {
 		st.memModalErr = t("请填写项目目录。", "Member project directory is required.")
 		st.memModalTab = 0
@@ -991,8 +975,7 @@ func (a *App) commitMemberModal() bool {
 	mem := channels.Member{
 		ID:             st.memModalEditID,
 		ChannelID:      st.memModalChannelID,
-		Handle:         handle,
-		DisplayName:    strings.TrimSpace(st.memModalDisplay),
+		DisplayName:    displayName,
 		Avatar:         st.memModalAvatar,
 		AgentKind:      agentKind,
 		Model:          strings.TrimSpace(st.memModalModel),
@@ -1012,11 +995,6 @@ func (a *App) commitMemberModal() bool {
 		BillionContext: st.memModalBillionContext,
 		Enabled:        st.memModalEnabled,
 	}
-	if mem.ProfileID != "" {
-		if prof, perr := st.store.GetMemberProfile(mem.ProfileID); perr == nil {
-			mem.ProfileOverrides = channels.ComputeProfileOverrides(mem, prof)
-		}
-	}
 
 	if st.memModalEditID == "" {
 		if mem.BillionContext {
@@ -1029,39 +1007,19 @@ func (a *App) commitMemberModal() bool {
 			st.memModalErr = t("请先在对应机器设置中安装 billion-context", "Install billion-context on this machine first")
 			return false
 		}
-		if mem.ProfileID == "" {
-			profName := mem.Label()
-			if profName == "" {
-				profName = mem.Handle
+		// New group members stay independent unless the user explicitly linked
+		// a global profile. When linked, reuse the profile's handle if unused.
+		if mem.ProfileID != "" {
+			if prof, perr := st.store.GetMemberProfile(mem.ProfileID); perr == nil {
+				target := a.memberModalTargetChannel(st)
+				if h := channels.NormalizeHandle(prof.Handle); h != "" {
+					if _, taken := target.MemberByHandle(h); !taken {
+						mem.Handle = h
+					}
+				}
 			}
-			prof, err := st.store.CreateMemberProfile(channels.MemberProfile{
-				Handle:         mem.Handle,
-				Name:           profName,
-				Avatar:         mem.Avatar,
-				AgentKind:      mem.AgentKind,
-				Model:          mem.Model,
-				ThoughtLevel:   mem.ThoughtLevel,
-				PermissionMode: mem.PermissionMode,
-				Kind:           mem.Kind,
-				RoleKind:       mem.RoleKind,
-				Remote:         mem.Remote,
-				WorkDir:        mem.WorkDir,
-				Role:           mem.Role,
-				Persona:        mem.Persona,
-				SkillMode:      mem.SkillMode,
-				Skills:         append([]string(nil), mem.Skills...),
-				AutoApprove:    mem.AutoApprove,
-				CompactPercent: mem.CompactPercent,
-				BillionContext: mem.BillionContext,
-			})
-			if err != nil {
-				st.memModalErr = err.Error()
-				return false
-			}
-			mem.ProfileID = prof.ID
-			mem.ProfileOverrides = nil
 		}
-		if _, err := st.store.AddMember(mem); err != nil {
+		if _, err := a.channelAddMember(mem); err != nil {
 			st.memModalErr = err.Error()
 			return false
 		}
@@ -1070,6 +1028,7 @@ func (a *App) commitMemberModal() bool {
 	}
 
 	old, _ := st.store.GetMember(mem.ID)
+	mem.Handle = old.Handle
 	firstEnable := mem.BillionContext && (!old.BillionContext || strings.TrimSpace(old.Remote) != strings.TrimSpace(mem.Remote))
 	if firstEnable {
 		if err := a.ensureContextEngineDefault(mem.Remote); err != nil {
@@ -1081,22 +1040,10 @@ func (a *App) commitMemberModal() bool {
 		st.memModalErr = t("请先在对应机器设置中安装 billion-context", "Install billion-context on this machine first")
 		return false
 	}
-	updated, endpointChanged, err := st.store.UpdateMember(mem)
+	updated, _, err := a.channelUpdateMember(mem)
 	if err != nil {
 		st.memModalErr = err.Error()
 		return false
-	}
-	if endpointChanged {
-		st.skills.drop(updated.ID)
-	}
-	if endpointChanged && st.hub != nil {
-		st.hub.NotifyMemberEndpointChanged(updated.ChannelID, updated.ID)
-	}
-	if !endpointChanged {
-		a.pushMemberSettings(old, updated)
-	}
-	if old.Enabled && !updated.Enabled {
-		a.channelMemberDisabled(updated.ChannelID, updated.ID)
 	}
 	a.refreshChannelsCache(updated.ChannelID, st.activeTopicID)
 	return true

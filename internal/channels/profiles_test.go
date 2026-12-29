@@ -194,15 +194,33 @@ func TestMemberProfileHandleAndEnsureAllMembersHaveProfiles(t *testing.T) {
 		t.Fatalf("expected DM member linked to %s, got %+v", profs[0].ID, dmMem)
 	}
 
-	// Updating handle persists cleanly.
+	// Handle is immutable once assigned; trying to change it returns ErrHandleImmutable.
+	origHandle := profs[0].Handle
 	profs[0].Handle = "boss-handle"
-	updated, err := st.UpdateMemberProfile(profs[0])
-	if err != nil || updated.Handle != "boss-handle" {
-		t.Fatalf("UpdateMemberProfile handle failed: %+v err=%v", updated, err)
+	if _, err := st.UpdateMemberProfile(profs[0]); err != ErrHandleImmutable {
+		t.Fatalf("expected ErrHandleImmutable when changing profile handle, got %v", err)
 	}
-	dm2, err := st.FindOrCreateDMByProfile(updated)
+	reloadedProf, err := st.GetMemberProfile(profs[0].ID)
+	if err != nil || reloadedProf.Handle != origHandle {
+		t.Fatalf("profile handle changed despite error: got %q want %q err=%v", reloadedProf.Handle, origHandle, err)
+	}
+	dm2, err := st.FindOrCreateDMByProfile(reloadedProf)
 	if err != nil || dm2.ID != dm.ID {
 		t.Fatalf("expected FindOrCreateDMByProfile to reuse DM %s, got %s err=%v", dm.ID, dm2.ID, err)
+	}
+
+	// After unlinking, subsequent EnsureAllMembersHaveProfiles calls (restarts)
+	// must NOT rebind the independent member.
+	if _, err := st.UnlinkAllProfileMembers(reloadedProf.ID); err != nil {
+		t.Fatalf("UnlinkAllProfileMembers failed: %v", err)
+	}
+	if err := st.EnsureAllMembersHaveProfiles(); err != nil {
+		t.Fatalf("second EnsureAllMembersHaveProfiles failed: %v", err)
+	}
+	unlinkedM, _ := st.GetMember(m.ID)
+	unlinkedDM, _ := st.GetChannel(dm.ID)
+	if unlinkedM.ProfileID != "" || unlinkedDM.DMProfileID != "" {
+		t.Fatalf("expected members to stay unlinked after restart backfill, got m.ProfileID=%q dm.DMProfileID=%q", unlinkedM.ProfileID, unlinkedDM.DMProfileID)
 	}
 }
 
@@ -295,5 +313,218 @@ func TestProfileRenameUpdatesDMChannelName(t *testing.T) {
 		if ch.ID == dm.ID && ch.Name != "LocalDMBot" {
 			t.Fatalf("listed stale DM row resolved to %q, want LocalDMBot", ch.Name)
 		}
+	}
+}
+
+func TestHandleAutoGenerationAndImmutability(t *testing.T) {
+	st := openTestStore(t)
+	ch, err := st.CreateChannel(Channel{ProjectKey: "my-app", Name: "team"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := st.AddMember(Member{
+		ChannelID: ch.ID, DisplayName: "Dev One", AgentKind: "claudeCode",
+		WorkDir: "/repo/my-app", Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Handle) < 5 || m.Handle[:4] != "bot-" {
+		t.Fatalf("expected auto-generated bot-* handle, got %q", m.Handle)
+	}
+	origHandle := m.Handle
+	m.Handle = "renamed-handle"
+	if _, _, err := st.UpdateMember(m); err != ErrHandleImmutable {
+		t.Fatalf("expected ErrHandleImmutable on member update, got %v", err)
+	}
+	m.Handle = origHandle
+	m.DisplayName = "Dev Renamed"
+	updated, _, err := st.UpdateMember(m)
+	if err != nil || updated.Handle != origHandle || updated.DisplayName != "Dev Renamed" {
+		t.Fatalf("display name update failed: %+v err=%v", updated, err)
+	}
+
+	prof, err := st.CreateMemberProfile(MemberProfile{
+		Name: "Architect", AgentKind: "codex", WorkDir: "/repo/my-app",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prof.Handle) < 5 || prof.Handle[:4] != "bot-" {
+		t.Fatalf("expected auto-generated profile bot-* handle, got %q", prof.Handle)
+	}
+	dup, err := st.DuplicateMemberProfile(prof.ID, " (Copy)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dup.ID == prof.ID || dup.Handle == prof.Handle {
+		t.Fatalf("duplicate profile must get new ID and handle: orig=%+v dup=%+v", prof, dup)
+	}
+	prof.Handle = "other-handle"
+	if _, err := st.UpdateMemberProfile(prof); err != ErrHandleImmutable {
+		t.Fatalf("expected ErrHandleImmutable on profile update, got %v", err)
+	}
+}
+
+func TestComputeProfileOverridesNoGhostsAndAutoRecompute(t *testing.T) {
+	st := openTestStore(t)
+	ch, err := st.CreateChannel(Channel{ProjectKey: "my-app", Name: "team"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prof, err := st.CreateMemberProfile(MemberProfile{
+		Name: "Helper", AgentKind: "claudeCode", WorkDir: "", SkillMode: "",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := st.AddMember(Member{
+		ChannelID: ch.ID, DisplayName: "Helper", AgentKind: "claudeCode",
+		WorkDir: "/repo/my-app", SkillMode: SkillAuto, ProfileID: prof.ID, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.ProfileOverrides) != 0 {
+		t.Fatalf("empty profile work_dir and auto skill_mode must not create ghost overrides: %+v", m.ProfileOverrides)
+	}
+	// Quick toggle updates without caller setting ProfileOverrides must still persist overrides.
+	m.AutoApprove = true
+	m.SkillMode = SkillManual
+	m.Skills = []string{"lint"}
+	updated, _, err := st.UpdateMember(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !updated.ProfileOverrides["auto_approve"] || !updated.ProfileOverrides["skill_mode"] || !updated.ProfileOverrides["skills"] {
+		t.Fatalf("expected auto-recomputed overrides, got %+v", updated.ProfileOverrides)
+	}
+	if !updated.AutoApprove || updated.SkillMode != SkillManual || len(updated.Skills) != 1 {
+		t.Fatalf("quick toggle values were washed out by profile: %+v", updated)
+	}
+	// Updating profile must keep local overrides intact.
+	prof.AutoApprove = false
+	prof.SkillMode = SkillAuto
+	if _, err := st.UpdateMemberProfile(prof); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, _ := st.GetMember(m.ID)
+	if !reloaded.AutoApprove || reloaded.SkillMode != SkillManual {
+		t.Fatalf("profile update overwrote local overrides: %+v", reloaded)
+	}
+}
+
+func TestProfileCascadeResetSyncUnlinkAndDeleteDMProfile(t *testing.T) {
+	st := openTestStore(t)
+	prof, err := st.CreateMemberProfile(MemberProfile{
+		Name: "Worker", AgentKind: "claudeCode", WorkDir: "/repo/one", Role: "v1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := st.CreateChannel(Channel{ProjectKey: "my-app", Name: "group"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := st.AddMember(Member{
+		ChannelID: ch.ID, DisplayName: "Worker", AgentKind: "claudeCode",
+		WorkDir: "/repo/one", Role: "v1", ProfileID: prof.ID, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dm, err := st.FindOrCreateDMByProfile(prof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dmMem, _ := dm.DMMember()
+	if err := st.UpdateTopicMemberSession(ch.Topics[0].ID, m.ID, "sess-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateTopicMemberSession(dm.Topics[0].ID, dmMem.ID, "sess-dm"); err != nil {
+		t.Fatal(err)
+	}
+	st.setQuotaCooldown(m.ID, "quota")
+
+	// Non-endpoint profile edit bumps config_version without clearing session.
+	prof.Role = "v2"
+	_, affected, err := st.UpdateMemberProfileWithEffects(prof)
+	if err != nil || len(affected) != 2 {
+		t.Fatalf("expected 2 affected members, got %d err=%v", len(affected), err)
+	}
+	for _, eff := range affected {
+		if eff.EndpointChanged {
+			t.Fatalf("role-only change must not mark endpoint changed: %+v", eff)
+		}
+	}
+	if sid, _, _ := st.GetTopicMemberState(ch.Topics[0].ID, m.ID); sid != "sess-1" {
+		t.Fatalf("role change cleared session unexpectedly: %q", sid)
+	}
+
+	// Endpoint change (BillionContext) resets topic session state and clears quota cooldown.
+	prof.BillionContext = true
+	_, affected, err = st.UpdateMemberProfileWithEffects(prof)
+	if err != nil || len(affected) != 2 {
+		t.Fatalf("expected 2 affected members on bili change, got %d err=%v", len(affected), err)
+	}
+	for _, eff := range affected {
+		if !eff.EndpointChanged {
+			t.Fatalf("billion_context change must mark endpoint changed: %+v", eff)
+		}
+	}
+	if sid, _, _ := st.GetTopicMemberState(ch.Topics[0].ID, m.ID); sid != "" {
+		t.Fatalf("expected group session cleared on endpoint change, got %q", sid)
+	}
+	if sid, _, _ := st.GetTopicMemberState(dm.Topics[0].ID, dmMem.ID); sid != "" {
+		t.Fatalf("expected DM session cleared on endpoint change, got %q", sid)
+	}
+	var quotaCount int
+	if err := st.db.QueryRow(`SELECT COUNT(1) FROM channel_member_quota WHERE member_id=?`, m.ID).Scan(&quotaCount); err != nil || quotaCount != 0 {
+		t.Fatalf("expected quota cooldown cleared on endpoint change, got %d err=%v", quotaCount, err)
+	}
+
+	// Unlinking a single DM member clears channels.dm_profile_id.
+	dmMemReloaded, _ := st.GetMember(dmMem.ID)
+	dmMemReloaded.ProfileID = ""
+	if _, _, err := st.UpdateMember(dmMemReloaded); err != nil {
+		t.Fatal(err)
+	}
+	dmAfter, _ := st.GetChannel(dm.ID)
+	if dmAfter.DMProfileID != "" {
+		t.Fatalf("expected dm_profile_id cleared when DM member unlinked, got %q", dmAfter.DMProfileID)
+	}
+
+	// DeleteMemberProfileWithChannels freezes group member and clears any remaining dm_profile_id.
+	dm2, err := st.FindOrCreateDMByProfile(prof)
+	if err != nil || dm2.ID == dm.ID {
+		t.Fatalf("expected a new DM for profile after unlink, got dm2=%s dm=%s err=%v", dm2.ID, dm.ID, err)
+	}
+	chIDs, err := st.DeleteMemberProfileWithChannels(prof.ID)
+	if err != nil || len(chIDs) != 2 {
+		t.Fatalf("expected 2 affected channels on delete, got %v err=%v", chIDs, err)
+	}
+	dm2After, _ := st.GetChannel(dm2.ID)
+	mAfter, _ := st.GetMember(m.ID)
+	if dm2After.DMProfileID != "" || mAfter.ProfileID != "" || !mAfter.BillionContext || mAfter.Role != "v2" {
+		t.Fatalf("delete freeze/cleanup failed: dm2=%q member=%+v", dm2After.DMProfileID, mAfter)
+	}
+}
+
+func TestMentionAndPromptWithGeneratedHandle(t *testing.T) {
+	members := []Member{
+		{ID: "m1", Handle: "bot-111111", DisplayName: "Dev", Enabled: true},
+		{ID: "m2", Handle: "bot-222222", DisplayName: "Dev", Enabled: true},
+	}
+	hits := ExtractMentions("@bot-222222 please check", members, "bot-111111")
+	if len(hits) != 1 || hits[0].ID != "m2" {
+		t.Fatalf("expected exact handle self-exclusion to keep m2, got %+v", hits)
+	}
+	got := formatSender(Message{
+		SenderType:   SenderMember,
+		SenderName:   "Dev",
+		SenderHandle: "bot-222222",
+	})
+	if got != "Dev (@bot-222222, 本地)" {
+		t.Fatalf("formatSender = %q, want %q", got, "Dev (@bot-222222, 本地)")
 	}
 }

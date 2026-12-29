@@ -71,7 +71,39 @@ func initProfilesSchema(db *sql.DB) error {
 	}); err != nil {
 		return err
 	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS channel_schema_meta (
+		key TEXT PRIMARY KEY,
+		value TEXT NOT NULL
+	);`); err != nil {
+		return fmt.Errorf("channels: init channel_schema_meta: %w", err)
+	}
 	return nil
+}
+
+const profilesBackfillMetaKey = "profiles_backfill_v1"
+
+type queryRower interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+func generateUniqueProfileHandle(q queryRower) string {
+	for {
+		cand := GenerateHandle()
+		var count int
+		if err := q.QueryRow(`SELECT COUNT(1) FROM member_profiles WHERE LOWER(handle)=LOWER(?)`, cand).Scan(&count); err != nil || count == 0 {
+			return cand
+		}
+	}
+}
+
+func generateUniqueMemberHandle(q queryRower, channelID string) string {
+	for {
+		cand := GenerateHandle()
+		var count int
+		if err := q.QueryRow(`SELECT COUNT(1) FROM channel_members WHERE channel_id=? AND LOWER(handle)=LOWER(?)`, channelID, cand).Scan(&count); err != nil || count == 0 {
+			return cand
+		}
+	}
 }
 
 func encodeProfileOverrides(ov map[string]bool) string {
@@ -195,7 +227,7 @@ func ComputeProfileOverrides(m Member, p MemberProfile) map[string]bool {
 	if strings.TrimSpace(m.Remote) != strings.TrimSpace(p.Remote) {
 		ov["remote"] = true
 	}
-	if strings.TrimSpace(m.WorkDir) != strings.TrimSpace(p.WorkDir) {
+	if strings.TrimSpace(p.WorkDir) != "" && strings.TrimSpace(m.WorkDir) != strings.TrimSpace(p.WorkDir) {
 		ov["work_dir"] = true
 	}
 	if strings.TrimSpace(m.Role) != strings.TrimSpace(p.Role) {
@@ -204,7 +236,7 @@ func ComputeProfileOverrides(m Member, p MemberProfile) map[string]bool {
 	if m.Persona != p.Persona {
 		ov["persona"] = true
 	}
-	if m.SkillMode != p.SkillMode {
+	if m.EffectiveSkillMode() != p.EffectiveSkillMode() {
 		ov["skill_mode"] = true
 	}
 	if !slices.Equal(CleanSkills(m.Skills), CleanSkills(p.Skills)) {
@@ -240,7 +272,7 @@ func (s *Store) CreateMemberProfile(p MemberProfile) (MemberProfile, error) {
 	}
 	p.Handle = NormalizeHandle(p.Handle)
 	if p.Handle == "" {
-		p.Handle = NormalizeHandle(p.Name)
+		p.Handle = generateUniqueProfileHandle(s.db)
 	}
 	p.Kind = NormalizeMemberKind(p.Kind)
 	p.RoleKind = NormalizeRoleKind(p.RoleKind)
@@ -250,6 +282,7 @@ func (s *Store) CreateMemberProfile(p MemberProfile) (MemberProfile, error) {
 	p.WorkDir = strings.TrimSpace(p.WorkDir)
 	p.Role = strings.TrimSpace(p.Role)
 	p.Skills = CleanSkills(p.Skills)
+	p.SkillMode = p.EffectiveSkillMode()
 	p.CompactPercent = NormalizeCompactPercent(p.CompactPercent)
 	skillsJSON, _ := json.Marshal(p.Skills)
 	now := time.Now().UnixMilli()
@@ -271,18 +304,98 @@ func (s *Store) CreateMemberProfile(p MemberProfile) (MemberProfile, error) {
 	return p, nil
 }
 
-// UpdateMemberProfile updates a global profile and bumps roster_version on every
-// channel referencing it so active sessions refresh their context on the next turn.
+// UpdateMemberProfile updates a global profile and cascades endpoint resets and
+// version bumps to every linked member.
 func (s *Store) UpdateMemberProfile(p MemberProfile) (MemberProfile, error) {
+	updated, _, err := s.UpdateMemberProfileWithEffects(p)
+	return updated, err
+}
+
+// UpdateMemberProfileWithEffects updates a global profile, enforces handle
+// immutability, cascades endpoint session resets and config_version bumps to
+// linked members, syncs linked DM names, and returns the affected member diffs.
+func (s *Store) UpdateMemberProfileWithEffects(p MemberProfile) (MemberProfile, []ProfileAffectedMember, error) {
+	return s.updateMemberProfileTx(p, false)
+}
+
+// SyncProfileToLinked updates a global profile and forcefully overwrites every
+// linked member's synced fields, clearing all local overrides while keeping
+// empty profile WorkDir values from blanking member directories.
+func (s *Store) SyncProfileToLinked(p MemberProfile) (MemberProfile, []ProfileAffectedMember, error) {
+	return s.updateMemberProfileTx(p, true)
+}
+
+func scanProfileRow(row interface{ Scan(dest ...any) error }) (MemberProfile, error) {
+	var p MemberProfile
+	var memberKind, roleKind, skillsJSON, skillMode string
+	var autoApprove, biliCtx int
+	var created, updated int64
+	if err := row.Scan(
+		&p.ID, &p.Handle, &p.Name, &p.Avatar, &p.AgentKind, &p.Model, &p.ThoughtLevel, &p.PermissionMode,
+		&memberKind, &roleKind, &p.Remote, &p.WorkDir, &p.Role, &p.Persona, &skillMode, &skillsJSON, &autoApprove, &p.CompactPercent, &biliCtx, &created, &updated,
+	); err != nil {
+		return MemberProfile{}, err
+	}
+	_ = json.Unmarshal([]byte(skillsJSON), &p.Skills)
+	p.Kind = NormalizeMemberKind(MemberKind(memberKind))
+	p.RoleKind = NormalizeRoleKind(RoleKind(roleKind))
+	p.SkillMode = SkillMode(skillMode)
+	p.AutoApprove = autoApprove != 0
+	p.CompactPercent = NormalizeCompactPercent(p.CompactPercent)
+	p.BillionContext = biliCtx != 0
+	p.CreatedAt = time.UnixMilli(created)
+	p.UpdatedAt = time.UnixMilli(updated)
+	return p, nil
+}
+
+func (s *Store) loadLinkedMembersRawTx(tx *sql.Tx, profileID string) ([]Member, error) {
+	rows, err := tx.Query(
+		`SELECT id, channel_id, handle, display_name, avatar, agent_kind, model, thought_level, permission_mode, kind, role_kind, remote, work_dir,
+		        role, persona, skills_json, skill_mode, auto_approve, compact_percent, billion_context, enabled, session_id,
+		        config_version, last_seen_msg_id, profile_id, overrides_json, created_at, updated_at
+		 FROM channel_members WHERE profile_id=? ORDER BY created_at ASC, rowid ASC`,
+		profileID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("channels: list linked members: %w", err)
+	}
+	defer rows.Close()
+	var out []Member
+	for rows.Next() {
+		var m Member
+		var memberKind, roleKind, skillsJSON, skillMode, ovJSON string
+		var autoApprove, biliCtx, enabled int
+		var created, updated int64
+		if err := rows.Scan(
+			&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.Avatar, &m.AgentKind, &m.Model, &m.ThoughtLevel, &m.PermissionMode,
+			&memberKind, &roleKind, &m.Remote, &m.WorkDir, &m.Role, &m.Persona, &skillsJSON, &skillMode,
+			&autoApprove, &m.CompactPercent, &biliCtx, &enabled, &m.SessionID,
+			&m.ConfigVersion, &m.LastSeenMsgID, &m.ProfileID, &ovJSON, &created, &updated,
+		); err != nil {
+			return nil, fmt.Errorf("channels: scan linked member: %w", err)
+		}
+		_ = json.Unmarshal([]byte(skillsJSON), &m.Skills)
+		m.Kind = NormalizeMemberKind(MemberKind(memberKind))
+		m.RoleKind = NormalizeRoleKind(RoleKind(roleKind))
+		m.SkillMode = SkillMode(skillMode)
+		m.AutoApprove = autoApprove != 0
+		m.CompactPercent = NormalizeCompactPercent(m.CompactPercent)
+		m.BillionContext = biliCtx != 0
+		m.Enabled = enabled != 0
+		m.ProfileOverrides = decodeProfileOverrides(ovJSON)
+		m.CreatedAt = time.UnixMilli(created)
+		m.UpdatedAt = time.UnixMilli(updated)
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) updateMemberProfileTx(p MemberProfile, forceOverwrite bool) (MemberProfile, []ProfileAffectedMember, error) {
 	p.ID = strings.TrimSpace(p.ID)
 	p.Name = strings.TrimSpace(p.Name)
 	p.AgentKind = strings.TrimSpace(p.AgentKind)
 	if p.ID == "" || p.Name == "" || p.AgentKind == "" {
-		return MemberProfile{}, errors.New("channels: profile id, name and agent_kind are required")
-	}
-	p.Handle = NormalizeHandle(p.Handle)
-	if p.Handle == "" {
-		p.Handle = NormalizeHandle(p.Name)
+		return MemberProfile{}, nil, errors.New("channels: profile id, name and agent_kind are required")
 	}
 	p.Kind = NormalizeMemberKind(p.Kind)
 	p.RoleKind = NormalizeRoleKind(p.RoleKind)
@@ -292,15 +405,48 @@ func (s *Store) UpdateMemberProfile(p MemberProfile) (MemberProfile, error) {
 	p.WorkDir = strings.TrimSpace(p.WorkDir)
 	p.Role = strings.TrimSpace(p.Role)
 	p.Skills = CleanSkills(p.Skills)
+	p.SkillMode = p.EffectiveSkillMode()
 	p.CompactPercent = NormalizeCompactPercent(p.CompactPercent)
 	skillsJSON, _ := json.Marshal(p.Skills)
 	now := time.Now().UnixMilli()
 
 	tx, err := s.db.Begin()
 	if err != nil {
-		return MemberProfile{}, err
+		return MemberProfile{}, nil, err
 	}
 	defer tx.Rollback()
+
+	existing, err := scanProfileRow(tx.QueryRow(
+		`SELECT id, handle, name, avatar, agent_kind, model, thought_level, permission_mode, kind, role_kind, remote, work_dir,
+		        role, persona, skill_mode, skills_json, auto_approve, compact_percent, billion_context, created_at, updated_at
+		 FROM member_profiles WHERE id=?`, p.ID,
+	))
+	if errors.Is(err, sql.ErrNoRows) {
+		return MemberProfile{}, nil, ErrNotFound
+	}
+	if err != nil {
+		return MemberProfile{}, nil, fmt.Errorf("channels: load existing profile: %w", err)
+	}
+	reqHandle := NormalizeHandle(p.Handle)
+	existingHandle := NormalizeHandle(existing.Handle)
+	if existingHandle != "" {
+		if reqHandle != "" && !strings.EqualFold(reqHandle, existingHandle) {
+			return MemberProfile{}, nil, ErrHandleImmutable
+		}
+		p.Handle = existing.Handle
+	} else {
+		if reqHandle != "" {
+			p.Handle = reqHandle
+		} else {
+			p.Handle = generateUniqueProfileHandle(tx)
+		}
+	}
+
+	rawLinked, err := s.loadLinkedMembersRawTx(tx, p.ID)
+	if err != nil {
+		return MemberProfile{}, nil, err
+	}
+
 	res, err := tx.Exec(
 		`UPDATE member_profiles
 		 SET handle=?, name=?, avatar=?, agent_kind=?, model=?, thought_level=?, permission_mode=?, kind=?, role_kind=?, remote=?, work_dir=?,
@@ -311,17 +457,83 @@ func (s *Store) UpdateMemberProfile(p MemberProfile) (MemberProfile, error) {
 		string(p.SkillMode), string(skillsJSON), boolInt(p.AutoApprove), p.CompactPercent, boolInt(p.BillionContext), now, p.ID,
 	)
 	if err != nil {
-		return MemberProfile{}, fmt.Errorf("channels: update member profile: %w", err)
+		return MemberProfile{}, nil, fmt.Errorf("channels: update member profile: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return MemberProfile{}, ErrNotFound
+		return MemberProfile{}, nil, ErrNotFound
 	}
-	if _, err := tx.Exec(
-		`UPDATE channels SET roster_version=roster_version+1, updated_at=?
-		 WHERE id IN (SELECT DISTINCT channel_id FROM channel_members WHERE profile_id=?)`,
-		now, p.ID,
-	); err != nil {
-		return MemberProfile{}, fmt.Errorf("channels: bump roster for profile: %w", err)
+
+	affected := make([]ProfileAffectedMember, 0, len(rawLinked))
+	affectedCh := make(map[string]bool, len(rawLinked))
+	for _, raw := range rawLinked {
+		before := applyProfile(raw, existing)
+		var after Member
+		if forceOverwrite {
+			cleared := raw
+			cleared.ProfileOverrides = nil
+			after = applyProfile(cleared, p)
+			after.ProfileOverrides = nil
+			if strings.TrimSpace(p.WorkDir) == "" {
+				after.WorkDir = before.WorkDir
+			}
+		} else {
+			after = applyProfile(raw, p)
+		}
+		epChanged := before.EndpointChanged(after)
+		modelChanged := before.Model != after.Model
+		if epChanged {
+			if _, err := tx.Exec(`UPDATE channel_topic_member_state SET session_id='', read_seq=0, last_seen_msg_id=0 WHERE member_id=?`, raw.ID); err != nil {
+				return MemberProfile{}, nil, fmt.Errorf("channels: reset member topic state: %w", err)
+			}
+			if _, err := tx.Exec(`DELETE FROM channel_member_quota WHERE member_id=?`, raw.ID); err != nil {
+				return MemberProfile{}, nil, fmt.Errorf("channels: clear member quota: %w", err)
+			}
+			after.SessionID = ""
+		} else if modelChanged {
+			if _, err := tx.Exec(`DELETE FROM channel_member_quota WHERE member_id=?`, raw.ID); err != nil {
+				return MemberProfile{}, nil, fmt.Errorf("channels: clear member quota: %w", err)
+			}
+		}
+		if forceOverwrite {
+			afterSkillsJSON, _ := json.Marshal(CleanSkills(after.Skills))
+			if _, err := tx.Exec(
+				`UPDATE channel_members
+				 SET display_name=?, avatar=?, agent_kind=?, model=?, thought_level=?, permission_mode=?, kind=?, role_kind=?, remote=?, work_dir=?,
+				     role=?, persona=?, skills_json=?, skill_mode=?, auto_approve=?, compact_percent=?, billion_context=?,
+				     session_id=CASE WHEN ? THEN '' ELSE session_id END, overrides_json='{}', config_version=config_version+1, updated_at=?
+				 WHERE id=?`,
+				after.DisplayName, after.Avatar, after.AgentKind, after.Model, after.ThoughtLevel, after.PermissionMode,
+				string(after.Kind), string(after.RoleKind), after.Remote, after.WorkDir,
+				after.Role, after.Persona, string(afterSkillsJSON), string(after.EffectiveSkillMode()),
+				boolInt(after.AutoApprove), NormalizeCompactPercent(after.CompactPercent), boolInt(after.BillionContext),
+				boolInt(epChanged), now, raw.ID,
+			); err != nil {
+				return MemberProfile{}, nil, fmt.Errorf("channels: sync linked member: %w", err)
+			}
+		} else {
+			if _, err := tx.Exec(
+				`UPDATE channel_members
+				 SET session_id=CASE WHEN ? THEN '' ELSE session_id END, config_version=config_version+1, updated_at=?
+				 WHERE id=?`,
+				boolInt(epChanged), now, raw.ID,
+			); err != nil {
+				return MemberProfile{}, nil, fmt.Errorf("channels: bump linked member config: %w", err)
+			}
+		}
+		after.ConfigVersion = raw.ConfigVersion + 1
+		affectedCh[raw.ChannelID] = true
+		affected = append(affected, ProfileAffectedMember{
+			ChannelID:       raw.ChannelID,
+			MemberID:        raw.ID,
+			Before:          before,
+			After:           after,
+			EndpointChanged: epChanged,
+		})
+	}
+	for chID := range affectedCh {
+		if _, err := tx.Exec(`UPDATE channels SET roster_version=roster_version+1, updated_at=? WHERE id=?`, now, chID); err != nil {
+			return MemberProfile{}, nil, fmt.Errorf("channels: bump roster for profile: %w", err)
+		}
 	}
 	// A DM's cached title follows its bot's resolved label; keep it in step so
 	// the conversation list and pinned grid update when the profile is renamed.
@@ -334,16 +546,16 @@ func (s *Store) UpdateMemberProfile(p MemberProfile) (MemberProfile, error) {
 		string(ChannelDM), p.ID,
 	)
 	if err != nil {
-		return MemberProfile{}, fmt.Errorf("channels: list linked dm names: %w", err)
+		return MemberProfile{}, nil, fmt.Errorf("channels: list linked dm names: %w", err)
 	}
 	for rows.Next() {
 		var channelID, displayName, handle, overridesJSON string
 		if err := rows.Scan(&channelID, &displayName, &handle, &overridesJSON); err != nil {
 			rows.Close()
-			return MemberProfile{}, fmt.Errorf("channels: scan linked dm name: %w", err)
+			return MemberProfile{}, nil, fmt.Errorf("channels: scan linked dm name: %w", err)
 		}
 		name := p.Name
-		if decodeProfileOverrides(overridesJSON)["display_name"] {
+		if !forceOverwrite && decodeProfileOverrides(overridesJSON)["display_name"] {
 			name = strings.TrimSpace(displayName)
 			if name == "" {
 				name = strings.TrimSpace(handle)
@@ -355,86 +567,196 @@ func (s *Store) UpdateMemberProfile(p MemberProfile) (MemberProfile, error) {
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return MemberProfile{}, fmt.Errorf("channels: list linked dm names: %w", err)
+		return MemberProfile{}, nil, fmt.Errorf("channels: list linked dm names: %w", err)
 	}
 	rows.Close()
 	for channelID, name := range dmNames {
 		if _, err := tx.Exec(`UPDATE channels SET name=? WHERE id=?`, name, channelID); err != nil {
-			return MemberProfile{}, fmt.Errorf("channels: sync dm name: %w", err)
+			return MemberProfile{}, nil, fmt.Errorf("channels: sync dm name: %w", err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return MemberProfile{}, err
+		return MemberProfile{}, nil, err
 	}
-	return s.GetMemberProfile(p.ID)
+	fresh, err := s.GetMemberProfile(p.ID)
+	if err != nil {
+		return fresh, affected, err
+	}
+	return fresh, affected, nil
 }
 
-// DeleteMemberProfile freezes every linked member's resolved values onto its
-// channel row, unbinds profile_id/overrides_json, and deletes the profile.
-func (s *Store) DeleteMemberProfile(id string) error {
-	prof, err := s.GetMemberProfile(id)
+// UnlinkAllProfileMembers freezes every member linked to profileID onto its
+// channel row, clears profile_id/overrides_json and channels.dm_profile_id, and
+// returns the affected member descriptors.
+func (s *Store) UnlinkAllProfileMembers(profileID string) ([]ProfileAffectedMember, error) {
+	prof, err := s.GetMemberProfile(profileID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 
-	rows, err := tx.Query(
-		`SELECT id, channel_id, handle, display_name, avatar, agent_kind, model, thought_level, permission_mode, kind, role_kind, remote, work_dir,
-		        role, persona, skills_json, skill_mode, auto_approve, compact_percent, billion_context, enabled, overrides_json
-		 FROM channel_members WHERE profile_id=?`, id,
-	)
+	rawLinked, err := s.loadLinkedMembersRawTx(tx, profileID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var linked []Member
-	for rows.Next() {
-		var m Member
-		var memberKind, roleKind, skillsJSON, ovJSON string
-		var autoApprove, biliCtx, enabled int
-		if err := rows.Scan(
-			&m.ID, &m.ChannelID, &m.Handle, &m.DisplayName, &m.Avatar, &m.AgentKind, &m.Model, &m.ThoughtLevel, &m.PermissionMode,
-			&memberKind, &roleKind, &m.Remote, &m.WorkDir, &m.Role, &m.Persona, &skillsJSON, &m.SkillMode, &autoApprove, &m.CompactPercent, &biliCtx, &enabled, &ovJSON,
-		); err != nil {
-			rows.Close()
-			return err
-		}
-		_ = json.Unmarshal([]byte(skillsJSON), &m.Skills)
-		m.Kind = NormalizeMemberKind(MemberKind(memberKind))
-		m.RoleKind = NormalizeRoleKind(RoleKind(roleKind))
-		m.AutoApprove = autoApprove != 0
-		m.CompactPercent = NormalizeCompactPercent(m.CompactPercent)
-		m.BillionContext = biliCtx != 0
-		m.Enabled = enabled != 0
-		m.ProfileOverrides = decodeProfileOverrides(ovJSON)
-		linked = append(linked, applyProfile(m, prof))
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-
 	now := time.Now().UnixMilli()
-	for _, m := range linked {
+	affected := make([]ProfileAffectedMember, 0, len(rawLinked))
+	affectedCh := make(map[string]bool, len(rawLinked))
+	for _, raw := range rawLinked {
+		resolved := applyProfile(raw, prof)
+		resolved.ProfileID = ""
+		resolved.ProfileOverrides = nil
+		skillsJSON, _ := json.Marshal(CleanSkills(resolved.Skills))
+		if _, err := tx.Exec(
+			`UPDATE channel_members
+			 SET display_name=?, avatar=?, agent_kind=?, model=?, thought_level=?, permission_mode=?, kind=?, role_kind=?, remote=?, work_dir=?,
+			     role=?, persona=?, skills_json=?, skill_mode=?, auto_approve=?, compact_percent=?, billion_context=?, profile_id='', overrides_json='{}', config_version=config_version+1, updated_at=?
+			 WHERE id=?`,
+			resolved.DisplayName, resolved.Avatar, resolved.AgentKind, resolved.Model, resolved.ThoughtLevel, resolved.PermissionMode,
+			string(resolved.Kind), string(resolved.RoleKind), resolved.Remote, resolved.WorkDir,
+			resolved.Role, resolved.Persona, string(skillsJSON), string(resolved.EffectiveSkillMode()),
+			boolInt(resolved.AutoApprove), NormalizeCompactPercent(resolved.CompactPercent), boolInt(resolved.BillionContext), now, raw.ID,
+		); err != nil {
+			return nil, fmt.Errorf("channels: unlink member from profile: %w", err)
+		}
+		affectedCh[raw.ChannelID] = true
+		affected = append(affected, ProfileAffectedMember{
+			ChannelID: raw.ChannelID,
+			MemberID:  raw.ID,
+			Before:    resolved,
+			After:     resolved,
+		})
+	}
+	dmRows, err := tx.Query(`SELECT id FROM channels WHERE dm_profile_id=?`, profileID)
+	if err == nil {
+		for dmRows.Next() {
+			var cid string
+			if dmRows.Scan(&cid) == nil && cid != "" {
+				affectedCh[cid] = true
+			}
+		}
+		dmRows.Close()
+	}
+	if _, err := tx.Exec(`UPDATE channels SET dm_profile_id='', updated_at=? WHERE dm_profile_id=?`, now, profileID); err != nil {
+		return nil, fmt.Errorf("channels: clear dm_profile_id: %w", err)
+	}
+	for chID := range affectedCh {
+		if _, err := tx.Exec(`UPDATE channels SET roster_version=roster_version+1, updated_at=? WHERE id=?`, now, chID); err != nil {
+			return nil, fmt.Errorf("channels: bump roster after unlink: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return affected, nil
+}
+
+// DuplicateMemberProfile clones a global profile with a freshly generated handle.
+func (s *Store) DuplicateMemberProfile(id, nameSuffix string) (MemberProfile, error) {
+	prof, err := s.GetMemberProfile(id)
+	if err != nil {
+		return MemberProfile{}, err
+	}
+	if nameSuffix == "" {
+		nameSuffix = " (Copy)"
+	}
+	return s.CreateMemberProfile(MemberProfile{
+		Handle:         "",
+		Name:           prof.Name + nameSuffix,
+		Avatar:         prof.Avatar,
+		AgentKind:      prof.AgentKind,
+		Model:          prof.Model,
+		ThoughtLevel:   prof.ThoughtLevel,
+		PermissionMode: prof.PermissionMode,
+		Kind:           prof.Kind,
+		RoleKind:       prof.RoleKind,
+		Remote:         prof.Remote,
+		WorkDir:        prof.WorkDir,
+		Role:           prof.Role,
+		Persona:        prof.Persona,
+		SkillMode:      prof.EffectiveSkillMode(),
+		Skills:         append([]string(nil), prof.Skills...),
+		AutoApprove:    prof.AutoApprove,
+		CompactPercent: prof.CompactPercent,
+		BillionContext: prof.BillionContext,
+	})
+}
+
+// DeleteMemberProfile freezes every linked member's resolved values onto its
+// channel row, unbinds profile_id/overrides_json/dm_profile_id, and deletes the profile.
+func (s *Store) DeleteMemberProfile(id string) error {
+	_, err := s.DeleteMemberProfileWithChannels(id)
+	return err
+}
+
+// DeleteMemberProfileWithChannels deletes a profile while freezing linked
+// members and clearing dm_profile_id, returning all affected channel IDs.
+func (s *Store) DeleteMemberProfileWithChannels(id string) ([]string, error) {
+	prof, err := s.GetMemberProfile(id)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	rawLinked, err := s.loadLinkedMembersRawTx(tx, id)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UnixMilli()
+	affectedCh := make(map[string]bool, len(rawLinked))
+	for _, raw := range rawLinked {
+		m := applyProfile(raw, prof)
 		skillsJSON, _ := json.Marshal(CleanSkills(m.Skills))
 		if _, err := tx.Exec(
 			`UPDATE channel_members
 			 SET display_name=?, avatar=?, agent_kind=?, model=?, thought_level=?, permission_mode=?, kind=?, role_kind=?, remote=?, work_dir=?,
-			     role=?, persona=?, skills_json=?, skill_mode=?, auto_approve=?, compact_percent=?, billion_context=?, profile_id='', overrides_json='{}', updated_at=?
+			     role=?, persona=?, skills_json=?, skill_mode=?, auto_approve=?, compact_percent=?, billion_context=?, profile_id='', overrides_json='{}', config_version=config_version+1, updated_at=?
 			 WHERE id=?`,
 			m.DisplayName, m.Avatar, m.AgentKind, m.Model, m.ThoughtLevel, m.PermissionMode, string(m.Kind), string(m.RoleKind),
-			m.Remote, m.WorkDir, m.Role, m.Persona, string(skillsJSON), string(m.SkillMode), boolInt(m.AutoApprove), NormalizeCompactPercent(m.CompactPercent), boolInt(m.BillionContext), now, m.ID,
+			m.Remote, m.WorkDir, m.Role, m.Persona, string(skillsJSON), string(m.EffectiveSkillMode()), boolInt(m.AutoApprove), NormalizeCompactPercent(m.CompactPercent), boolInt(m.BillionContext), now, m.ID,
 		); err != nil {
-			return err
+			return nil, err
+		}
+		affectedCh[raw.ChannelID] = true
+	}
+	dmRows, err := tx.Query(`SELECT id FROM channels WHERE dm_profile_id=?`, id)
+	if err == nil {
+		for dmRows.Next() {
+			var cid string
+			if dmRows.Scan(&cid) == nil && cid != "" {
+				affectedCh[cid] = true
+			}
+		}
+		dmRows.Close()
+	}
+	if _, err := tx.Exec(`UPDATE channels SET dm_profile_id='', updated_at=? WHERE dm_profile_id=?`, now, id); err != nil {
+		return nil, fmt.Errorf("channels: clear dm_profile_id on delete: %w", err)
+	}
+	for chID := range affectedCh {
+		if _, err := tx.Exec(`UPDATE channels SET roster_version=roster_version+1, updated_at=? WHERE id=?`, now, chID); err != nil {
+			return nil, fmt.Errorf("channels: bump roster on profile delete: %w", err)
 		}
 	}
 	if _, err := tx.Exec(`DELETE FROM member_profiles WHERE id=?`, id); err != nil {
-		return fmt.Errorf("channels: delete member profile: %w", err)
+		return nil, fmt.Errorf("channels: delete member profile: %w", err)
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(affectedCh))
+	for chID := range affectedCh {
+		out = append(out, chID)
+	}
+	slices.Sort(out)
+	return out, nil
 }
 
 // GetMemberProfile loads one global member profile by ID.
@@ -560,13 +882,29 @@ func (s *Store) PromoteMemberToProfile(memberID, name string) (MemberProfile, Me
 	return prof, updated, nil
 }
 
-// EnsureAllMembersHaveProfiles upgrades any channel or DM member without a
-// profile_id into a global MemberProfile (reusing an existing matching profile
-// when available) and links dm_profile_id on DM channels.
+// EnsureAllMembersHaveProfiles performs a one-time legacy backfill upgrading
+// members without a profile_id into global MemberProfiles when no profiles
+// exist yet. Subsequent calls are no-ops so unlinked or independent members are
+// never silently rebound on restart.
 func (s *Store) EnsureAllMembersHaveProfiles() error {
+	var done string
+	if err := s.db.QueryRow(`SELECT value FROM channel_schema_meta WHERE key=?`, profilesBackfillMetaKey).Scan(&done); err == nil {
+		return nil
+	}
+	markDone := func() error {
+		_, err := s.db.Exec(
+			`INSERT INTO channel_schema_meta(key, value) VALUES(?, 'done')
+			 ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+			profilesBackfillMetaKey,
+		)
+		return err
+	}
 	profiles, err := s.ListMemberProfiles()
 	if err != nil {
 		return err
+	}
+	if len(profiles) > 0 {
+		return markDone()
 	}
 	sigOf := func(handle, agent, remote, workDir string) string {
 		return strings.ToLower(strings.TrimSpace(NormalizeHandle(handle)) + "|" +
@@ -627,7 +965,7 @@ func (s *Store) EnsureAllMembersHaveProfiles() error {
 		return err
 	}
 	if len(list) == 0 {
-		return nil
+		return markDone()
 	}
 
 	now := time.Now().UnixMilli()
@@ -686,5 +1024,5 @@ func (s *Store) EnsureAllMembersHaveProfiles() error {
 			}
 		}
 	}
-	return nil
+	return markDone()
 }

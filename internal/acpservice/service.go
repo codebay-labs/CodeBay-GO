@@ -2279,6 +2279,23 @@ type SetPoliciesParams struct {
 	PolicyHost string        `json:"policy_host,omitempty"`
 }
 
+// SessionConfigOptions returns a snapshot of a live session's config options,
+// permission modes, and current mode so callers can target exact option IDs.
+func (s *Service) SessionConfigOptions(id string) ([]acp.ConfigOption, []acp.ModeOption, string, bool) {
+	sess := s.session(id)
+	if sess == nil {
+		return nil, nil, "", false
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if sess.closed || sess.retired {
+		return nil, nil, "", false
+	}
+	cfg := append([]acp.ConfigOption(nil), sess.config...)
+	modes := append([]acp.ModeOption(nil), sess.modes...)
+	return cfg, modes, sess.currentMode, true
+}
+
 // SetPolicies replaces a live session's prohibitions. Editing a rule must not
 // cost the member its conversation, so the swap happens in place and the next
 // tool call is judged by the new rules.

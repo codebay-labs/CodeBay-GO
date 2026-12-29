@@ -241,6 +241,7 @@ func (s *Service) Register(reg *rpc.Registry) {
 	reg.Register(protocol.MethodChannelsMemberAdd, s.memberAdd)
 	reg.Register(protocol.MethodChannelsMemberUpdate, s.memberUpdate)
 	reg.Register(protocol.MethodChannelsMemberDelete, s.memberDelete)
+	reg.Register(protocol.MethodChannelsMemberSetEnabled, s.memberSetEnabled)
 	reg.Register(protocol.MethodChannelsPolicyAdd, s.policyAdd)
 	reg.Register(protocol.MethodChannelsPolicyUpdate, s.policyUpdate)
 	reg.Register(protocol.MethodChannelsPolicyRemove, s.policyRemove)
@@ -274,6 +275,10 @@ func (s *Service) Register(reg *rpc.Registry) {
 	reg.Register(protocol.MethodChannelsProfilesList, s.profilesList)
 	reg.Register(protocol.MethodChannelsProfilesSave, s.profilesSave)
 	reg.Register(protocol.MethodChannelsProfilesDelete, s.profilesDelete)
+	reg.Register(protocol.MethodChannelsProfilesSync, s.profilesSync)
+	reg.Register(protocol.MethodChannelsProfilesUnlinkAll, s.profilesUnlinkAll)
+	reg.Register(protocol.MethodChannelsProfilesPromote, s.profilesPromote)
+	reg.Register(protocol.MethodChannelsProfilesDuplicate, s.profilesDuplicate)
 	reg.Register(protocol.MethodChannelsKnowledgeList, s.knowledgeList)
 	reg.Register(protocol.MethodChannelsKnowledgeSave, s.knowledgeSave)
 	reg.Register(protocol.MethodChannelsKnowledgeDelete, s.knowledgeDelete)
@@ -376,17 +381,47 @@ func (s *Service) delete(_ context.Context, raw json.RawMessage) (any, error) {
 	return map[string]bool{"ok": err == nil}, err
 }
 
-// Resolve the member locally. Never accept agent settings from a phone.
+// memberRPCPayload carries Avatar explicitly on the control-plane RPC wire
+// while keeping channels.Member.Avatar json:"-" out of agent prompts.
+type memberRPCPayload struct {
+	channels.Member
+	Avatar *string `json:"avatar,omitempty"`
+}
+
+type memberRPCResponse struct {
+	channels.Member
+	Avatar string `json:"avatar,omitempty"`
+}
+
+func memberWithAvatar(m channels.Member) memberRPCResponse {
+	return memberRPCResponse{Member: m, Avatar: m.Avatar}
+}
+
+// Resolve the member or profile locally. Never accept arbitrary agent settings
+// from a phone client.
 func (s *Service) openDM(_ context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
-		GroupID  string `json:"group_id"`
-		MemberID string `json:"member_id"`
+		ProfileID string `json:"profile_id"`
+		GroupID   string `json:"group_id"`
+		MemberID  string `json:"member_id"`
 	}
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
 	s.dmMu.Lock()
 	defer s.dmMu.Unlock()
+	if pid := strings.TrimSpace(p.ProfileID); pid != "" {
+		prof, err := s.store.GetMemberProfile(pid)
+		if err != nil {
+			return nil, err
+		}
+		dm, err := s.store.FindOrCreateDMByProfile(prof)
+		if err != nil {
+			return nil, err
+		}
+		s.emitMeta(dm.ID, "")
+		return map[string]string{"id": dm.ID}, nil
+	}
 	ch, err := s.store.GetChannel(p.GroupID)
 	if err != nil {
 		return nil, err
@@ -465,40 +500,69 @@ func (s *Service) topicClear(_ context.Context, raw json.RawMessage) (any, error
 }
 
 func (s *Service) memberAdd(_ context.Context, raw json.RawMessage) (any, error) {
-	var m channels.Member
-	if err := decodeParams(raw, &m); err != nil {
+	var p memberRPCPayload
+	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
+	}
+	m := p.Member
+	if p.Avatar != nil {
+		m.Avatar = *p.Avatar
 	}
 	out, err := s.store.AddMember(m)
 	if err == nil {
 		s.emitMeta(out.ChannelID, "")
 	}
-	return out, err
+	return memberWithAvatar(out), err
 }
 
 func (s *Service) memberUpdate(_ context.Context, raw json.RawMessage) (any, error) {
-	var m channels.Member
-	if err := decodeParams(raw, &m); err != nil {
+	var p memberRPCPayload
+	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
+	m := p.Member
 	old, err := s.store.GetMember(m.ID)
 	if err != nil {
 		return nil, err
 	}
-	// Avatar is deliberately absent from the wire format.
-	m.Avatar = old.Avatar
+	if p.Avatar != nil {
+		m.Avatar = *p.Avatar
+	} else {
+		m.Avatar = old.Avatar
+	}
 	updated, endpointChanged, err := s.store.UpdateMember(m)
 	if err != nil {
 		return nil, err
 	}
 	if endpointChanged {
 		s.hub.NotifyMemberEndpointChanged(updated.ChannelID, updated.ID)
+	} else if ch, err := s.store.GetChannel(updated.ChannelID); err == nil {
+		s.driver.PushMemberSettings(ch, old, updated)
 	}
 	if old.Enabled && !updated.Enabled {
 		s.hub.CancelMemberAllTopics(updated.ChannelID, updated.ID)
 	}
 	s.emitMeta(updated.ChannelID, "")
-	return map[string]any{"member": updated, "endpoint_changed": endpointChanged}, nil
+	return map[string]any{"member": memberWithAvatar(updated), "endpoint_changed": endpointChanged}, nil
+}
+
+func (s *Service) memberSetEnabled(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ChannelID string `json:"channel_id"`
+		MemberID  string `json:"member_id"`
+		Enabled   bool   `json:"enabled"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	if err := s.store.SetMemberEnabled(p.ChannelID, p.MemberID, p.Enabled); err != nil {
+		return nil, err
+	}
+	if !p.Enabled {
+		s.hub.CancelMemberAllTopics(p.ChannelID, p.MemberID)
+	}
+	s.emitMeta(p.ChannelID, "")
+	return map[string]bool{"ok": true}, nil
 }
 
 func (s *Service) memberDelete(_ context.Context, raw json.RawMessage) (any, error) {
@@ -917,20 +981,50 @@ func (s *Service) profilesList(context.Context, json.RawMessage) (any, error) {
 	return s.store.ListMemberProfiles()
 }
 
+func (s *Service) applyProfileEffects(affected []channels.ProfileAffectedMember) {
+	seen := map[string]bool{}
+	chCache := map[string]channels.Channel{}
+	for _, eff := range affected {
+		seen[eff.ChannelID] = true
+		if eff.EndpointChanged {
+			s.hub.NotifyMemberEndpointChanged(eff.ChannelID, eff.MemberID)
+			continue
+		}
+		ch, ok := chCache[eff.ChannelID]
+		if !ok {
+			if loaded, err := s.store.GetChannel(eff.ChannelID); err == nil {
+				ch = loaded
+				chCache[eff.ChannelID] = loaded
+			}
+		}
+		if ch.ID != "" {
+			s.driver.PushMemberSettings(ch, eff.Before, eff.After)
+		}
+	}
+	if len(seen) == 0 {
+		s.emitMeta("", "")
+		return
+	}
+	for chID := range seen {
+		s.emitMeta(chID, "")
+	}
+}
+
 func (s *Service) profilesSave(_ context.Context, raw json.RawMessage) (any, error) {
 	var p channels.MemberProfile
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
-	var out channels.MemberProfile
-	var err error
 	if p.ID == "" {
-		out, err = s.store.CreateMemberProfile(p)
-	} else {
-		out, err = s.store.UpdateMemberProfile(p)
+		out, err := s.store.CreateMemberProfile(p)
+		if err == nil {
+			s.emitMeta("", "")
+		}
+		return out, err
 	}
+	out, affected, err := s.store.UpdateMemberProfileWithEffects(p)
 	if err == nil {
-		s.emitMeta("", "")
+		s.applyProfileEffects(affected)
 	}
 	return out, err
 }
@@ -942,11 +1036,87 @@ func (s *Service) profilesDelete(_ context.Context, raw json.RawMessage) (any, e
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
-	err := s.store.DeleteMemberProfile(p.ID)
+	chIDs, err := s.store.DeleteMemberProfileWithChannels(p.ID)
 	if err == nil {
-		s.emitMeta("", "")
+		if len(chIDs) == 0 {
+			s.emitMeta("", "")
+		} else {
+			for _, chID := range chIDs {
+				s.emitMeta(chID, "")
+			}
+		}
 	}
 	return map[string]bool{"ok": err == nil}, err
+}
+
+func (s *Service) profilesSync(_ context.Context, raw json.RawMessage) (any, error) {
+	var p channels.MemberProfile
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	saved, affected, err := s.store.SyncProfileToLinked(p)
+	if err != nil {
+		return nil, err
+	}
+	s.applyProfileEffects(affected)
+	return map[string]any{"profile": saved, "count": len(affected)}, nil
+}
+
+func (s *Service) profilesUnlinkAll(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ID string `json:"id"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	affected, err := s.store.UnlinkAllProfileMembers(p.ID)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, eff := range affected {
+		seen[eff.ChannelID] = true
+	}
+	if len(seen) == 0 {
+		s.emitMeta("", "")
+	} else {
+		for chID := range seen {
+			s.emitMeta(chID, "")
+		}
+	}
+	return map[string]any{"count": len(affected)}, nil
+}
+
+func (s *Service) profilesPromote(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		MemberID string `json:"member_id"`
+		Name     string `json:"name"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	prof, updated, err := s.store.PromoteMemberToProfile(p.MemberID, p.Name)
+	if err != nil {
+		return nil, err
+	}
+	s.emitMeta(updated.ChannelID, "")
+	return map[string]any{"profile": prof, "member": memberWithAvatar(updated)}, nil
+}
+
+func (s *Service) profilesDuplicate(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ID     string `json:"id"`
+		Suffix string `json:"suffix"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	out, err := s.store.DuplicateMemberProfile(p.ID, p.Suffix)
+	if err != nil {
+		return nil, err
+	}
+	s.emitMeta("", "")
+	return out, nil
 }
 
 func (s *Service) knowledgeList(_ context.Context, raw json.RawMessage) (any, error) {

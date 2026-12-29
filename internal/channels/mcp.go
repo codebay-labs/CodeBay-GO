@@ -445,7 +445,7 @@ func (h *Hub) channelTool(remote string, t channelmcp.Ticket, c channelmcp.Call)
 		return channelmcp.Result{Data: data, Mime: file.Mime}, nil
 	case "member_skills":
 		ch = h.withSkills(ch)
-		p, ok := ch.MemberByHandle(a.Target)
+		p, ok := resolveMemberInChannel(ch, "", a.Target)
 		if !ok || !p.Enabled {
 			return zero, ErrNotFound
 		}
@@ -592,6 +592,23 @@ func resolveMemberInChannel(ch Channel, memberID, target string) (Member, bool) 
 		if m, ok := ch.MemberByHandle(t); ok {
 			return m, true
 		}
+		label := strings.TrimSpace(strings.TrimPrefix(t, "@"))
+		if label != "" {
+			var match Member
+			found := false
+			for _, m := range ch.Members {
+				if strings.EqualFold(strings.TrimSpace(m.Label()), label) || strings.EqualFold(strings.TrimSpace(m.DisplayName), label) {
+					if found && match.ID != m.ID {
+						return Member{}, false
+					}
+					match = m
+					found = true
+				}
+			}
+			if found {
+				return match, true
+			}
+		}
 	}
 	return Member{}, false
 }
@@ -639,7 +656,11 @@ func (h *Hub) handleMemberManage(ch Channel, top Topic, caller Member, a channel
 				return zero, err
 			}
 			prof, hasProfile = loaded, true
-			m.Handle = prof.Handle
+			if prof.Handle != "" {
+				if _, taken := ch.MemberByHandle(prof.Handle); !taken {
+					m.Handle = prof.Handle
+				}
+			}
 			m.DisplayName = prof.Name
 			m.Avatar = prof.Avatar
 			m.AgentKind = prof.AgentKind
@@ -651,16 +672,15 @@ func (h *Hub) handleMemberManage(ch Channel, top Topic, caller Member, a channel
 			m.WorkDir = prof.WorkDir
 			m.Role = prof.Role
 			m.Persona = prof.Persona
-			m.SkillMode = prof.SkillMode
+			m.SkillMode = prof.EffectiveSkillMode()
 			m.Skills = append([]string(nil), prof.Skills...)
 			m.CompactPercent = prof.CompactPercent
 			m.BillionContext = prof.BillionContext
 			m.ProfileID = prof.ID
 			// Never inherit AutoApprove or PermissionMode from a profile.
 		}
-		if v := strings.TrimSpace(a.Handle); v != "" {
-			m.Handle = NormalizeHandle(v)
-		}
+		// Incoming handle is intentionally ignored on create: handles are
+		// system-generated and immutable.
 		if a.Model != nil {
 			m.Model = strings.TrimSpace(*a.Model)
 		}
@@ -706,16 +726,10 @@ func (h *Hub) handleMemberManage(ch Channel, top Topic, caller Member, a channel
 		if strings.TrimSpace(m.WorkDir) == "" {
 			m.WorkDir = caller.WorkDir
 		}
-		if m.Handle == "" && hasProfile {
-			m.Handle = NormalizeHandle(prof.Name)
-		}
 		if v := strings.TrimSpace(a.DisplayName); v != "" {
 			m.DisplayName = v
 		} else if v := strings.TrimSpace(a.Name); v != "" {
 			m.DisplayName = v
-		}
-		if m.DisplayName == "" {
-			m.DisplayName = m.Handle
 		}
 		if a.Enabled != nil {
 			m.Enabled = *a.Enabled
@@ -756,8 +770,8 @@ func (h *Hub) handleMemberManage(ch Channel, top Topic, caller Member, a channel
 		if ch.IsDM() && a.Enabled != nil && !*a.Enabled {
 			return zero, errors.New("cannot disable the bot in a direct message channel")
 		}
-		if v := strings.TrimSpace(a.Handle); v != "" {
-			target.Handle = NormalizeHandle(v)
+		if strings.TrimSpace(a.Handle) != "" {
+			return zero, ErrHandleImmutable
 		}
 		if v := strings.TrimSpace(a.DisplayName); v != "" {
 			target.DisplayName = v
@@ -842,7 +856,6 @@ func (h *Hub) handleMemberManage(ch Channel, top Topic, caller Member, a channel
 			Name:      name,
 			AgentKind: agentKind,
 			Remote:    remote,
-			Handle:    strings.TrimSpace(a.Handle),
 			WorkDir:   strings.TrimSpace(a.WorkDir),
 			SkillMode: SkillMode(strings.TrimSpace(a.SkillMode)),
 		}
@@ -879,18 +892,17 @@ func (h *Hub) handleMemberManage(ch Channel, top Topic, caller Member, a channel
 		return jsonResult(map[string]any{"profile": profileSnapshot(created)})
 
 	case "update_profile":
+		if strings.TrimSpace(a.Handle) != "" {
+			return zero, ErrHandleImmutable
+		}
 		prof, err := h.store.GetMemberProfile(strings.TrimSpace(a.ProfileID))
 		if err != nil {
 			return zero, err
 		}
-		oldAgent, oldRemote, oldWorkDir := prof.AgentKind, prof.Remote, prof.WorkDir
 		if v := strings.TrimSpace(a.Name); v != "" {
 			prof.Name = v
 		} else if v := strings.TrimSpace(a.DisplayName); v != "" {
 			prof.Name = v
-		}
-		if v := strings.TrimSpace(a.Handle); v != "" {
-			prof.Handle = v
 		}
 		if v := strings.TrimSpace(a.AgentKind); v != "" {
 			if err := validMemberAgentKind(v); err != nil {
@@ -933,41 +945,16 @@ func (h *Hub) handleMemberManage(ch Channel, top Topic, caller Member, a channel
 		}
 		// AutoApprove and PermissionMode are read-only and intentionally untouched.
 		if caller.ProfileID == prof.ID {
+			oldAgent, oldRemote, oldWorkDir, oldBili := caller.AgentKind, caller.Remote, caller.WorkDir, caller.BillionContext
 			if (strings.TrimSpace(prof.AgentKind) != strings.TrimSpace(oldAgent) && !caller.ProfileOverrides["agent_kind"]) ||
 				(strings.TrimSpace(prof.Remote) != strings.TrimSpace(oldRemote) && !caller.ProfileOverrides["remote"]) ||
-				(strings.TrimSpace(prof.WorkDir) != strings.TrimSpace(oldWorkDir) && !caller.ProfileOverrides["work_dir"]) {
+				(strings.TrimSpace(prof.WorkDir) != strings.TrimSpace(oldWorkDir) && !caller.ProfileOverrides["work_dir"]) ||
+				(prof.BillionContext != oldBili && !caller.ProfileOverrides["billion_context"]) {
 				return zero, errors.New("cannot change the runtime endpoint of your own linked profile during an active turn")
 			}
 		}
-		updated, err := h.store.UpdateMemberProfile(prof)
+		updated, affectedMembers, err := h.store.UpdateMemberProfileWithEffects(prof)
 		if err != nil {
-			return zero, err
-		}
-		agentChanged := strings.TrimSpace(updated.AgentKind) != strings.TrimSpace(oldAgent)
-		remoteChanged := strings.TrimSpace(updated.Remote) != strings.TrimSpace(oldRemote)
-		workDirChanged := strings.TrimSpace(updated.WorkDir) != strings.TrimSpace(oldWorkDir)
-		type linkedMember struct {
-			id        string
-			channelID string
-			overrides map[string]bool
-		}
-		rows, err := h.store.db.Query(`SELECT id, channel_id, overrides_json FROM channel_members WHERE profile_id=?`, updated.ID)
-		if err != nil {
-			return zero, err
-		}
-		linked := []linkedMember{}
-		for rows.Next() {
-			var lm linkedMember
-			var overridesJSON string
-			if err := rows.Scan(&lm.id, &lm.channelID, &overridesJSON); err != nil {
-				rows.Close()
-				return zero, err
-			}
-			lm.overrides = decodeProfileOverrides(overridesJSON)
-			linked = append(linked, lm)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
 			return zero, err
 		}
 		affected := []string{ch.ID}
@@ -978,13 +965,10 @@ func (h *Hub) handleMemberManage(ch Channel, top Topic, caller Member, a channel
 				affected = append(affected, id)
 			}
 		}
-		for _, lm := range linked {
-			addAffected(lm.channelID)
-			notify := (agentChanged && !lm.overrides["agent_kind"]) ||
-				(remoteChanged && !lm.overrides["remote"]) ||
-				(workDirChanged && !lm.overrides["work_dir"])
-			if notify {
-				h.NotifyMemberEndpointChanged(lm.channelID, lm.id)
+		for _, eff := range affectedMembers {
+			addAffected(eff.ChannelID)
+			if eff.EndpointChanged {
+				h.NotifyMemberEndpointChanged(eff.ChannelID, eff.MemberID)
 			}
 		}
 		for _, channelID := range affected {

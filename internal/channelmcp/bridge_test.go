@@ -319,6 +319,8 @@ func TestMemberManageValidation(t *testing.T) {
 		{Name: "member_manage", Args: Args{Action: "update", MemberID: "mem_1", CompactPercent: intPtr(100)}},
 		{Name: "member_manage", Args: Args{Action: "update", MemberID: "mem_1", Skills: skillsPtr(make([]string, 101))}},
 		{Name: "member_manage", Args: Args{Action: "update", MemberID: "mem_1", Skills: skillsPtr([]string{strings.Repeat("s", 129)})}},
+		{Name: "member_manage", Args: Args{Action: "update", MemberID: "mem_1", Handle: "renamed"}},
+		{Name: "member_manage", Args: Args{Action: "update_profile", ProfileID: "prof_1", Handle: "renamed"}},
 	}
 	for _, c := range bad {
 		if err := Validate(c); err == nil {
@@ -331,6 +333,7 @@ func TestMemberManageValidation(t *testing.T) {
 		{Name: "member_manage", Args: Args{Action: "profiles"}},
 		{Name: "member_manage", Args: Args{Action: "profiles", Text: "helper"}},
 		{Name: "member_manage", Args: Args{Action: "create", Handle: "helper"}},
+		{Name: "member_manage", Args: Args{Action: "create", DisplayName: "Helper Bot"}},
 		{Name: "member_manage", Args: Args{Action: "create", ProfileID: "prof_1"}},
 		{Name: "member_manage", Args: Args{Action: "update", MemberID: "mem_1", CompactPercent: intPtr(0)}},
 		{Name: "member_manage", Args: Args{Action: "update", Target: "helper", CompactPercent: intPtr(99)}},

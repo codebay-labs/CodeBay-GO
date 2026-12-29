@@ -1328,12 +1328,12 @@ func TestMemberReuseAndCrossChannelCopy(tst *testing.T) {
 	st := state.channels
 	state.applyMemberReuseToModal(st, src, srcCh.Name)
 
-	if st.memModalHandle != "docs" || st.memModalDisplay != "文档编写" || st.memModalModel != "strong-model" ||
+	if st.memModalHandle != "" || st.memModalProfileID != "" || st.memModalDisplay != "文档编写" || st.memModalModel != "strong-model" ||
 		st.memModalKind != channels.MemberDesign || st.memModalRoleKind != channels.RoleDesign ||
 		st.memModalRole != src.Role || st.memModalPersona != src.Persona ||
 		!slices.Equal(splitSkillsInput(st.memModalSkills), src.Skills) {
-		tst.Fatalf("reused modal did not copy config: handle=%q model=%q kind=%q skills=%v",
-			st.memModalHandle, st.memModalModel, st.memModalKind, splitSkillsInput(st.memModalSkills))
+		tst.Fatalf("reused modal did not copy config: handle=%q profile=%q model=%q kind=%q skills=%v",
+			st.memModalHandle, st.memModalProfileID, st.memModalModel, st.memModalKind, splitSkillsInput(st.memModalSkills))
 	}
 	if st.memModalTab != 1 || !strings.Contains(st.memModalReuseNotice, "#文档频道") || !strings.Contains(st.memModalReuseNotice, "@docs") {
 		tst.Fatalf("reuse feedback = tab %d notice %q", st.memModalTab, st.memModalReuseNotice)
@@ -1349,21 +1349,22 @@ func TestMemberReuseAndCrossChannelCopy(tst *testing.T) {
 	if err != nil {
 		tst.Fatal(err)
 	}
-	if clone.ID == src.ID || clone.ChannelID != dstCh.ID || clone.Handle != "docs" ||
+	if clone.ID == src.ID || clone.ChannelID != dstCh.ID || clone.Handle == "" || clone.Handle == src.Handle ||
+		clone.ProfileID != "" || len(clone.ProfileOverrides) != 0 ||
 		clone.DisplayName != src.DisplayName || clone.Model != src.Model || clone.Role != src.Role ||
 		clone.Persona != src.Persona || !slices.Equal(clone.Skills, src.Skills) || clone.SessionID != "" {
-		tst.Fatalf("copied member = %+v, want cloned config with new identity/empty session", clone)
+		tst.Fatalf("copied member = %+v, want decoupled clone with generated handle/empty session", clone)
 	}
 
 	state.applyMemberReuseToModal(st, src, srcCh.Name)
-	if st.memModalHandle != "docs-2" {
-		tst.Fatalf("handle after conflict = %q, want docs-2", st.memModalHandle)
+	if st.memModalHandle != "" || st.memModalProfileID != "" {
+		tst.Fatalf("reuse modal must clear handle/profile, got handle=%q profile=%q", st.memModalHandle, st.memModalProfileID)
 	}
 	second, err := state.copyMemberToChannel(src, dstCh.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
-	if second.Handle != "docs-2" || second.ID == clone.ID {
+	if second.Handle == "" || second.Handle == clone.Handle || second.Handle == src.Handle || second.ID == clone.ID || second.ProfileID != "" {
 		tst.Fatalf("second copy = %+v", second)
 	}
 	if srcChAfter, err := state.channels.store.GetChannel(srcCh.ID); err != nil || len(srcChAfter.Members) != 1 {
@@ -1476,7 +1477,7 @@ func TestCustomTradeTopicRecencyAndDelete(tst *testing.T) {
 	if got := state.channels.memModalRoleKind; got != channels.RoleKind("编译验证") {
 		tst.Fatalf("typed trade = %q, want 编译验证", got)
 	}
-	state.channels.memModalHandle = "build"
+	state.channels.memModalDisplay = "编译验证员"
 	state.channels.memModalWorkDir = root
 	if !state.commitMemberModal() {
 		tst.Fatalf("member not saved: %s", state.channels.memModalErr)
@@ -2070,10 +2071,10 @@ func TestMemberEditorAgentAndWorkspace(tst *testing.T) {
 		tst.Fatalf("member update failed: %v, %v", saved, err)
 	}
 	state.openAddMemberModal(ch.ID)
-	if state.commitMemberModal() || st.memModalTab != 1 {
-		tst.Fatal("missing handle must open the profile tab")
+	if state.commitMemberModal() || st.memModalTab != 0 {
+		tst.Fatal("missing display name on new member must open tab 0")
 	}
-	st.memModalHandle = "new"
+	st.memModalDisplay = "NewMember"
 	st.memModalWorkDir = ""
 	if state.commitMemberModal() || st.memModalTab != 0 {
 		tst.Fatal("missing directory must open the environment tab")

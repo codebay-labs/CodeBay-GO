@@ -326,3 +326,154 @@ func TestDaemonChannelContextSnapshot(t *testing.T) {
 		t.Fatal("wrong historical usage", rows, err)
 	}
 }
+
+func TestMemberAvatarAndProfileLifecycleRPCs(t *testing.T) {
+	var evMu sync.Mutex
+	var events []channels.ChangeEvent
+	svc, err := New(Options{
+		DBPath: filepath.Join(t.TempDir(), "channels.sqlite"),
+		Broadcast: func(kind string, payload any) {
+			if kind == protocol.EventChannelEvent {
+				if ce, ok := payload.(channels.ChangeEvent); ok {
+					evMu.Lock()
+					events = append(events, ce)
+					evMu.Unlock()
+				}
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	reg := rpc.NewRegistry()
+	svc.Register(reg)
+	call := func(method string, params any) json.RawMessage {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{"id": "1", "method": method, "params": params})
+		respRaw := reg.Handle(context.Background(), raw)
+		var resp struct {
+			Result json.RawMessage `json:"result"`
+			Error  *protocol.Error `json:"error"`
+		}
+		if err := json.Unmarshal(respRaw, &resp); err != nil || resp.Error != nil {
+			t.Fatalf("%s failed: err=%v resp=%s", method, err, string(respRaw))
+		}
+		return resp.Result
+	}
+
+	ch, err := svc.store.CreateChannel(channels.Channel{ProjectKey: "my-app", Name: "rpc-team"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir1 := t.TempDir()
+	dir2 := t.TempDir()
+
+	// Add member with explicit avatar via RPC.
+	var added memberRPCResponse
+	res := call(protocol.MethodChannelsMemberAdd, map[string]any{
+		"channel_id":   ch.ID,
+		"display_name": "Dev",
+		"agent_kind":   "codex",
+		"work_dir":     dir1,
+		"enabled":      true,
+		"avatar":       "portrait:3",
+	})
+	if err := json.Unmarshal(res, &added); err != nil || added.Avatar != "portrait:3" || !strings.HasPrefix(added.Handle, "bot-") {
+		t.Fatalf("unexpected member add response: %s err=%v", string(res), err)
+	}
+
+	// Update omitting avatar keeps existing avatar; explicit avatar updates it.
+	var updResp struct {
+		Member memberRPCResponse `json:"member"`
+	}
+	res = call(protocol.MethodChannelsMemberUpdate, map[string]any{
+		"id":           added.ID,
+		"channel_id":   ch.ID,
+		"display_name": "Dev Updated",
+		"agent_kind":   "codex",
+		"work_dir":     dir1,
+		"enabled":      true,
+	})
+	if err := json.Unmarshal(res, &updResp); err != nil || updResp.Member.Avatar != "portrait:3" {
+		t.Fatalf("expected omitted avatar preserved: %s err=%v", string(res), err)
+	}
+	res = call(protocol.MethodChannelsMemberUpdate, map[string]any{
+		"id":           added.ID,
+		"channel_id":   ch.ID,
+		"display_name": "Dev Updated",
+		"agent_kind":   "codex",
+		"work_dir":     dir1,
+		"enabled":      true,
+		"avatar":       "portrait:9",
+	})
+	if err := json.Unmarshal(res, &updResp); err != nil || updResp.Member.Avatar != "portrait:9" {
+		t.Fatalf("expected explicit avatar updated: %s err=%v", string(res), err)
+	}
+
+	// Promote, duplicate, open DM by profile_id, sync endpoint change, unlinkAll, delete.
+	var promResp struct {
+		Profile channels.MemberProfile `json:"profile"`
+		Member  memberRPCResponse      `json:"member"`
+	}
+	res = call(protocol.MethodChannelsProfilesPromote, map[string]string{"member_id": added.ID, "name": "Dev Profile"})
+	if err := json.Unmarshal(res, &promResp); err != nil || promResp.Profile.ID == "" || promResp.Member.ProfileID != promResp.Profile.ID {
+		t.Fatalf("promote RPC failed: %s err=%v", string(res), err)
+	}
+	var dupProf channels.MemberProfile
+	res = call(protocol.MethodChannelsProfilesDuplicate, map[string]string{"id": promResp.Profile.ID, "suffix": " (Copy)"})
+	if err := json.Unmarshal(res, &dupProf); err != nil || dupProf.ID == promResp.Profile.ID || dupProf.Handle == promResp.Profile.Handle {
+		t.Fatalf("duplicate RPC failed: %s err=%v", string(res), err)
+	}
+	var dmResp struct {
+		ID string `json:"id"`
+	}
+	res = call(protocol.MethodChannelsOpenDM, map[string]string{"profile_id": promResp.Profile.ID})
+	if err := json.Unmarshal(res, &dmResp); err != nil || dmResp.ID == "" {
+		t.Fatalf("openDM by profile_id failed: %s err=%v", string(res), err)
+	}
+	if err := svc.store.UpdateTopicMemberSession(ch.Topics[0].ID, added.ID, "sess-old"); err != nil {
+		t.Fatal(err)
+	}
+	prof := promResp.Profile
+	prof.WorkDir = dir2
+	evMu.Lock()
+	events = nil
+	evMu.Unlock()
+	call(protocol.MethodChannelsProfilesSync, prof)
+	if sid, _, _ := svc.store.GetTopicMemberState(ch.Topics[0].ID, added.ID); sid != "" {
+		t.Fatalf("profiles.sync endpoint change did not reset session: %q", sid)
+	}
+	evMu.Lock()
+	seenCh := map[string]bool{}
+	for _, ev := range events {
+		if ev.Kind == channels.ChangeMeta && ev.ChannelID != "" {
+			seenCh[ev.ChannelID] = true
+		}
+	}
+	evMu.Unlock()
+	if !seenCh[ch.ID] || !seenCh[dmResp.ID] {
+		t.Fatalf("expected ChangeMeta broadcast for both group %s and DM %s, got %+v", ch.ID, dmResp.ID, seenCh)
+	}
+
+	call(protocol.MethodChannelsMemberSetEnabled, map[string]any{"channel_id": ch.ID, "member_id": added.ID, "enabled": false})
+	if got, _ := svc.store.GetMember(added.ID); got.Enabled {
+		t.Fatal("member.setEnabled did not disable member")
+	}
+
+	var unlinkResp struct {
+		Count int `json:"count"`
+	}
+	res = call(protocol.MethodChannelsProfilesUnlinkAll, map[string]string{"id": prof.ID})
+	if err := json.Unmarshal(res, &unlinkResp); err != nil || unlinkResp.Count != 2 {
+		t.Fatalf("unlinkAll RPC count = %s err=%v", string(res), err)
+	}
+	if dmAfter, _ := svc.store.GetChannel(dmResp.ID); dmAfter.DMProfileID != "" {
+		t.Fatalf("unlinkAll left dangling dm_profile_id: %q", dmAfter.DMProfileID)
+	}
+
+	call(protocol.MethodChannelsProfilesDelete, map[string]string{"id": dupProf.ID})
+	if _, err := svc.store.GetMemberProfile(dupProf.ID); err == nil {
+		t.Fatal("profiles.delete did not remove duplicate profile")
+	}
+}

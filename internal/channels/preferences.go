@@ -17,16 +17,27 @@ const (
 	SkillOff    SkillMode = "off"
 )
 
-// Old rows with selected skills keep the owner's explicit choices.
-func (m Member) EffectiveSkillMode() SkillMode {
-	switch m.SkillMode {
+// NormalizeSkillMode resolves legacy or unset skill modes consistently for
+// both members and global profiles.
+func NormalizeSkillMode(mode SkillMode, skills []string) SkillMode {
+	switch mode {
 	case SkillAuto, SkillManual, SkillOff:
-		return m.SkillMode
+		return mode
 	}
-	if len(m.Skills) > 0 {
+	if len(skills) > 0 {
 		return SkillManual
 	}
 	return SkillAuto
+}
+
+// Old rows with selected skills keep the owner's explicit choices.
+func (m Member) EffectiveSkillMode() SkillMode {
+	return NormalizeSkillMode(m.SkillMode, m.Skills)
+}
+
+// EffectiveSkillMode resolves the normalized skill mode for a global profile.
+func (p MemberProfile) EffectiveSkillMode() SkillMode {
+	return NormalizeSkillMode(p.SkillMode, p.Skills)
 }
 
 // RecommendedSkills is a runtime projection. Switching modes never discards

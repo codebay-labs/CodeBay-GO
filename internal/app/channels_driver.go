@@ -132,6 +132,7 @@ type channelsState struct {
 	store             *channels.Store
 	hub               *channels.Hub
 	daemonBacked      bool // true when local daemon owns channels Hub & SQLite lifecycle
+	daemonMethods     map[string]bool
 	daemonSideQuery   bool // true when connected daemon registers channels.side.* RPCs
 	daemonRuntime     channelRuntimeSnapshot
 	runtimeFetching   bool
@@ -454,10 +455,11 @@ func (a *App) probeDaemonChannels(client *agentClient) {
 		return
 	}
 	supported := false
+	methods := make(map[string]bool, len(desc.Methods))
 	for _, m := range desc.Methods {
+		methods[m] = true
 		if m == protocol.MethodChannelsList {
 			supported = true
-			break
 		}
 	}
 	if !supported {
@@ -471,6 +473,7 @@ func (a *App) probeDaemonChannels(client *agentClient) {
 			a.initChannels()
 		}
 		a.channels.daemonBacked = true
+		a.channels.daemonMethods = methods
 		a.channels.daemonSideQuery = sideSupported
 		a.channels.daemonRuntime = snap
 		a.refreshChannelsCache("", "")
@@ -1248,9 +1251,6 @@ func (a *App) ensureChannelsLoaded() {
 		return
 	}
 	a.channels.loaded = true
-	if a.channels.store != nil {
-		_ = a.channels.store.EnsureAllMembersHaveProfiles()
-	}
 	a.refreshChannelsCache("", "")
 }
 
@@ -3041,14 +3041,18 @@ func (a *App) channelSetMemberAutoApprove(chID string, m channels.Member, enable
 	if st == nil || st.store == nil {
 		return
 	}
-	old := m
-	m.AutoApprove = enabled
-	updated, _, err := st.store.UpdateMember(m)
-	if err != nil {
+	cur := m
+	if fresh, err := st.store.GetMember(m.ID); err == nil {
+		cur = fresh
+	}
+	if cur.AutoApprove == enabled {
+		return
+	}
+	cur.AutoApprove = enabled
+	if _, _, err := a.channelUpdateMember(cur); err != nil {
 		a.err = err.Error()
 		return
 	}
-	a.pushMemberSettings(old, updated)
 	a.refreshChannelsCache(chID, st.activeTopicID)
 }
 
@@ -3071,12 +3075,7 @@ func (a *App) channelSetMemberCompactPercent(chID string, m channels.Member, per
 		return
 	}
 	cur.CompactPercent = percent
-	if cur.ProfileID != "" {
-		if prof, err := st.store.GetMemberProfile(cur.ProfileID); err == nil {
-			cur.ProfileOverrides = channels.ComputeProfileOverrides(cur, prof)
-		}
-	}
-	if _, _, err := st.store.UpdateMember(cur); err != nil {
+	if _, _, err := a.channelUpdateMember(cur); err != nil {
 		a.err = err.Error()
 		return
 	}
@@ -3109,18 +3108,9 @@ func (a *App) channelSetMemberBillionContext(chID string, m channels.Member, ena
 		return
 	}
 	cur.BillionContext = enabled
-	if cur.ProfileID != "" {
-		if prof, err := st.store.GetMemberProfile(cur.ProfileID); err == nil {
-			cur.ProfileOverrides = channels.ComputeProfileOverrides(cur, prof)
-		}
-	}
-	updated, endpointChanged, err := st.store.UpdateMember(cur)
-	if err != nil {
+	if _, _, err := a.channelUpdateMember(cur); err != nil {
 		a.err = err.Error()
 		return
-	}
-	if endpointChanged && st.hub != nil {
-		st.hub.NotifyMemberEndpointChanged(updated.ChannelID, updated.ID)
 	}
 	a.refreshChannelsCache(chID, st.activeTopicID)
 }
@@ -3139,12 +3129,9 @@ func (a *App) channelSetMemberEnabled(chID string, m channels.Member, enabled bo
 			return
 		}
 	}
-	if err := st.store.SetMemberEnabled(chID, m.ID, enabled); err != nil {
+	if err := a.channelSetMemberEnabledWrite(chID, m.ID, enabled); err != nil {
 		a.err = err.Error()
 		return
-	}
-	if !enabled {
-		a.channelMemberDisabled(chID, m.ID)
 	}
 	a.refreshChannelsCache(chID, st.activeTopicID)
 }

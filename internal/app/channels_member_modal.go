@@ -78,10 +78,12 @@ func (a *App) memberModalTargetChannel(st *channelsState) channels.Channel {
 }
 
 // applyMemberReuseToModal copies another member's configuration into the open
-// add form. The copy stays independent: no topic sessions are carried over.
+// add form. The copy stays independent: no profile link, handle, or topic
+// sessions are carried over.
 func (a *App) applyMemberReuseToModal(st *channelsState, src channels.Member, srcChannelName string) {
-	target := a.memberModalTargetChannel(st)
-	st.memModalHandle = uniqueMemberHandleInChannel(target, src.Handle)
+	st.memModalProfileID = ""
+	st.memModalOverrides = nil
+	st.memModalHandle = ""
 	st.memModalDisplay = src.DisplayName
 	st.avatarRequest++
 	st.avatarLoading = false
@@ -132,27 +134,26 @@ func (a *App) openMemberReuseModal(targetChannelID string, src channels.Member) 
 	a.applyMemberReuseToModal(st, src, srcChannelName)
 }
 
-// copyMemberToChannel clones one member's configuration into another channel.
+// copyMemberToChannel clones one member's configuration into another channel as
+// a fully independent member with a freshly generated handle.
 func (a *App) copyMemberToChannel(src channels.Member, targetID string) (channels.Member, error) {
 	c := a.channels
 	if c == nil || c.store == nil {
 		return channels.Member{}, fmt.Errorf("channel store is not ready")
 	}
-	target, err := c.store.GetChannel(targetID)
-	if err != nil {
-		return channels.Member{}, err
-	}
 	clone := src
 	clone.ID = ""
 	clone.ChannelID = targetID
-	clone.Handle = uniqueMemberHandleInChannel(target, src.Handle)
+	clone.Handle = ""
+	clone.ProfileID = ""
+	clone.ProfileOverrides = nil
 	clone.Skills = append([]string(nil), src.Skills...)
 	clone.SessionID = ""
 	clone.ConfigVersion = 0
 	clone.LastSeenMsgID = 0
 	clone.CreatedAt = time.Time{}
 	clone.UpdatedAt = time.Time{}
-	created, err := c.store.AddMember(clone)
+	created, err := a.channelAddMember(clone)
 	if err != nil {
 		return channels.Member{}, err
 	}
@@ -251,9 +252,9 @@ func (a *App) memberModalHeader(st *channelsState, closeModal func(), compact bo
 						for _, prof := range profiles {
 							pr := prof
 							menu.Item("★ " + pr.Name).ID("mem-profile:" + pr.ID).OnClick(func() {
-								target := a.memberModalTargetChannel(st)
 								st.memModalProfileID = pr.ID
-								st.memModalHandle = uniqueMemberHandleInChannel(target, pr.Name)
+								st.memModalOverrides = nil
+								st.memModalHandle = ""
 								st.memModalDisplay = pr.Name
 								st.memModalAvatar = pr.Avatar
 								st.memModalAgent = pr.AgentKind
@@ -400,12 +401,13 @@ func (a *App) memberModalActions(st *channelsState, ch channels.Channel, m chann
 		menu.MaxWidth(260)
 		if st.memModalProfileID == "" && st.store != nil {
 			menu.Item(t("存为全局档案", "Save as global profile")).ID("mem-more:promote").OnClick(func() {
-				prof, updated, err := st.store.PromoteMemberToProfile(m.ID, m.Label())
+				prof, updated, err := a.channelPromoteMemberToProfile(m.ID, m.Label())
 				if err != nil {
 					st.memModalErr = err.Error()
 					return
 				}
 				st.memModalProfileID = updated.ProfileID
+				st.memModalOverrides = updated.ProfileOverrides
 				a.refreshChannelsCache(ch.ID, st.activeTopicID)
 				c.AddToast(ui.Toast{
 					ID:      "channel-member-profile",
@@ -633,14 +635,16 @@ func (a *App) copyProfileToChannel(profileID, targetID string) (channels.Member,
 	if workDir == "" {
 		return channels.Member{}, errors.New(t("该机器人尚未设置工作目录，请先填写后再复制到群聊。", "Set a working directory before copying this bot to a group."))
 	}
-	baseHandle := channels.NormalizeHandle(prof.Handle)
-	if baseHandle == "" {
-		baseHandle = prof.Name
+	handle := ""
+	if baseHandle := channels.NormalizeHandle(prof.Handle); baseHandle != "" {
+		if _, taken := target.MemberByHandle(baseHandle); !taken {
+			handle = baseHandle
+		}
 	}
-	created, err := st.store.AddMember(channels.Member{
+	created, err := a.channelAddMember(channels.Member{
 		ChannelID:      targetID,
 		ProfileID:      prof.ID,
-		Handle:         uniqueMemberHandleInChannel(target, baseHandle),
+		Handle:         handle,
 		DisplayName:    prof.Name,
 		Avatar:         prof.Avatar,
 		AgentKind:      prof.AgentKind,
@@ -653,7 +657,7 @@ func (a *App) copyProfileToChannel(profileID, targetID string) (channels.Member,
 		WorkDir:        workDir,
 		Role:           prof.Role,
 		Persona:        prof.Persona,
-		SkillMode:      prof.SkillMode,
+		SkillMode:      prof.EffectiveSkillMode(),
 		Skills:         append([]string(nil), prof.Skills...),
 		AutoApprove:    prof.AutoApprove,
 		CompactPercent: prof.CompactPercent,
@@ -675,30 +679,7 @@ func (a *App) duplicateProfileByID(profileID string) (channels.MemberProfile, er
 	if st == nil || st.store == nil {
 		return channels.MemberProfile{}, fmt.Errorf("channel store is not ready")
 	}
-	prof, err := st.store.GetMemberProfile(profileID)
-	if err != nil {
-		return channels.MemberProfile{}, err
-	}
-	saved, err := st.store.CreateMemberProfile(channels.MemberProfile{
-		Handle:         prof.Handle,
-		Name:           prof.Name + t("（副本）", " (Copy)"),
-		Avatar:         prof.Avatar,
-		AgentKind:      prof.AgentKind,
-		Model:          prof.Model,
-		ThoughtLevel:   prof.ThoughtLevel,
-		PermissionMode: prof.PermissionMode,
-		Kind:           prof.Kind,
-		RoleKind:       prof.RoleKind,
-		Remote:         prof.Remote,
-		WorkDir:        prof.WorkDir,
-		Role:           prof.Role,
-		Persona:        prof.Persona,
-		SkillMode:      prof.SkillMode,
-		Skills:         append([]string(nil), prof.Skills...),
-		AutoApprove:    prof.AutoApprove,
-		CompactPercent: prof.CompactPercent,
-		BillionContext: prof.BillionContext,
-	})
+	saved, err := a.channelDuplicateProfile(profileID)
 	if err != nil {
 		return channels.MemberProfile{}, err
 	}
@@ -716,38 +697,9 @@ func (a *App) syncProfileToAllLinked(st *channelsState) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	saved, err := st.store.UpdateMemberProfile(draft)
+	_, count, err := a.channelSyncProfileToLinked(draft)
 	if err != nil {
-		return 0, err
-	}
-	_, _, linked, _ := a.profileSyncSummary(saved.ID)
-	count := 0
-	for _, m := range linked {
-		m.DisplayName = saved.Name
-		m.Avatar = saved.Avatar
-		m.AgentKind = saved.AgentKind
-		m.Model = saved.Model
-		m.ThoughtLevel = saved.ThoughtLevel
-		m.PermissionMode = saved.PermissionMode
-		m.Kind = saved.Kind
-		m.RoleKind = saved.RoleKind
-		m.Remote = saved.Remote
-		if strings.TrimSpace(saved.WorkDir) != "" {
-			m.WorkDir = saved.WorkDir
-		}
-		m.Role = saved.Role
-		m.Persona = saved.Persona
-		m.SkillMode = saved.SkillMode
-		m.Skills = append([]string(nil), saved.Skills...)
-		m.AutoApprove = saved.AutoApprove
-		m.CompactPercent = saved.CompactPercent
-		m.BillionContext = saved.BillionContext
-		m.ProfileID = saved.ID
-		m.ProfileOverrides = nil
-		if _, _, err := st.store.UpdateMember(m); err != nil {
-			return count, err
-		}
-		count++
+		return count, err
 	}
 	st.botDir.rev++
 	st.revision++
@@ -760,15 +712,9 @@ func (a *App) unlinkAllProfileMembers(st *channelsState) (int, error) {
 	if st == nil || st.store == nil || st.memModalProfileID == "" {
 		return 0, errors.New(t("群聊存储尚未就绪。", "Group store is not ready."))
 	}
-	_, _, linked, _ := a.profileSyncSummary(st.memModalProfileID)
-	count := 0
-	for _, m := range linked {
-		m.ProfileID = ""
-		m.ProfileOverrides = nil
-		if _, _, err := st.store.UpdateMember(m); err != nil {
-			return count, err
-		}
-		count++
+	count, err := a.channelUnlinkAllProfileMembers(st.memModalProfileID)
+	if err != nil {
+		return count, err
 	}
 	st.botDir.rev++
 	st.revision++
@@ -789,32 +735,16 @@ func (a *App) pushMemberToProfile(st *channelsState) (channels.MemberProfile, er
 		return channels.MemberProfile{}, err
 	}
 	prof = pushMemberDraftFromModal(st, prof)
-	saved, err := st.store.UpdateMemberProfile(prof)
+	saved, err := a.channelSaveProfile(prof)
 	if err != nil {
 		return channels.MemberProfile{}, err
 	}
 	if st.memModalEditID != "" {
 		if cur, err := st.store.GetMember(st.memModalEditID); err == nil {
-			cur.DisplayName = saved.Name
-			cur.Avatar = saved.Avatar
-			cur.AgentKind = saved.AgentKind
-			cur.Model = saved.Model
-			cur.ThoughtLevel = saved.ThoughtLevel
-			cur.PermissionMode = saved.PermissionMode
-			cur.Kind = saved.Kind
-			cur.RoleKind = saved.RoleKind
-			cur.Remote = saved.Remote
-			cur.WorkDir = saved.WorkDir
-			cur.Role = saved.Role
-			cur.Persona = saved.Persona
-			cur.SkillMode = saved.SkillMode
-			cur.Skills = append([]string(nil), saved.Skills...)
-			cur.AutoApprove = saved.AutoApprove
-			cur.CompactPercent = saved.CompactPercent
-			cur.BillionContext = saved.BillionContext
+			applyProfileFieldsOntoMember(&cur, saved)
 			cur.ProfileID = saved.ID
 			cur.ProfileOverrides = nil
-			if _, _, err := st.store.UpdateMember(cur); err != nil {
+			if _, _, err := a.channelUpdateMember(cur); err != nil {
 				return saved, err
 			}
 		}
@@ -837,32 +767,10 @@ func (a *App) restoreMemberToProfile(st *channelsState) error {
 	if err != nil {
 		return err
 	}
-	if name := strings.TrimSpace(prof.Name); name != "" {
-		cur.DisplayName = name
-	}
-	cur.Avatar = prof.Avatar
-	if kind := strings.TrimSpace(prof.AgentKind); kind != "" {
-		cur.AgentKind = kind
-	}
-	cur.Model = prof.Model
-	cur.ThoughtLevel = prof.ThoughtLevel
-	cur.PermissionMode = prof.PermissionMode
-	cur.Kind = channels.NormalizeMemberKind(prof.Kind)
-	cur.RoleKind = channels.NormalizeRoleKind(prof.RoleKind)
-	cur.Remote = prof.Remote
-	if strings.TrimSpace(prof.WorkDir) != "" {
-		cur.WorkDir = prof.WorkDir
-	}
-	cur.Role = prof.Role
-	cur.Persona = prof.Persona
-	cur.SkillMode = prof.SkillMode
-	cur.Skills = append([]string(nil), prof.Skills...)
-	cur.AutoApprove = prof.AutoApprove
-	cur.CompactPercent = channels.NormalizeCompactPercent(prof.CompactPercent)
-	cur.BillionContext = prof.BillionContext
+	applyProfileFieldsOntoMember(&cur, prof)
 	cur.ProfileID = prof.ID
 	cur.ProfileOverrides = nil
-	if _, _, err := st.store.UpdateMember(cur); err != nil {
+	if _, _, err := a.channelUpdateMember(cur); err != nil {
 		return err
 	}
 	st.memModalOverrides = nil
@@ -884,11 +792,17 @@ func (a *App) profileModalActions(st *channelsState, closeModal func()) {
 				st.memModalErr = err.Error()
 				return
 			}
+			a.openEditProfileModal(botDirectoryEntry{profile: saved})
+			st.memModalReuseNotice = fmt.Sprintf(
+				t("已切换到新档案副本「%s」，当前编辑不会影响原档案。",
+					"Switched to duplicated profile %q; edits here will not affect the original."),
+				saved.Name)
 			c.AddToast(ui.Toast{
-				ID:      "channel-profile-copy",
-				Title:   fmt.Sprintf(t("已复制档案「%s」", "Duplicated profile %q"), saved.Name),
-				Type:    "success",
-				Timeout: 3 * time.Second,
+				ID:          "channel-profile-copy",
+				Title:       fmt.Sprintf(t("已复制档案「%s」", "Duplicated profile %q"), saved.Name),
+				Description: t("已切换到新副本，可放心继续编辑。", "Switched to the new copy for editing."),
+				Type:        "success",
+				Timeout:     3 * time.Second,
 			})
 		})
 		menu.Separator()
@@ -897,7 +811,7 @@ func (a *App) profileModalActions(st *channelsState, closeModal func()) {
 				continue
 			}
 			tgt := target
-			label := fmt.Sprintf(t("复制到 #%s", "Copy to #%s"), tgt.Name)
+			label := fmt.Sprintf(t("加入 #%s（关联档案）", "Join #%s (linked)"), tgt.Name)
 			menu.Item(label).ID("prof-copy:" + tgt.ID).OnClick(func() {
 				created, err := a.copyProfileToChannel(profileID, tgt.ID)
 				if err != nil {
@@ -906,7 +820,7 @@ func (a *App) profileModalActions(st *channelsState, closeModal func()) {
 				}
 				c.AddToast(ui.Toast{
 					ID:          "channel-profile-copy",
-					Title:       fmt.Sprintf(t("已复制 @%s 到 #%s", "Copied @%s to #%s"), created.Handle, tgt.Name),
+					Title:       fmt.Sprintf(t("已加入 #%s（@%s）", "Joined #%s (@%s)"), tgt.Name, created.Handle),
 					Description: t("已关联当前全局档案。", "Linked to this global profile."),
 					Type:        "success",
 					Timeout:     3 * time.Second,
@@ -986,13 +900,6 @@ func (a *App) memberModalWorkspace(st *channelsState) {
 					item.OnClick(func() {
 						st.memModalRemote = pr.Remote
 						st.memModalWorkDir = pr.Path
-						if strings.TrimSpace(st.memModalHandle) == "" {
-							prefix := t("本机-", "local-")
-							if pr.Remote != "" {
-								prefix = t("远端-", "remote-")
-							}
-							st.memModalHandle = prefix + pr.Name
-						}
 						st.memModalProjectPopover = false
 					})
 				}
@@ -1384,18 +1291,28 @@ func (a *App) memberModalIdentityCard(st *channelsState) {
 		memberSectionTitle(p, t("群内身份与工种", "Identity & trade"), nil)
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Start), s.Padding(0, 0, 2, 0)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
-				ui.Text(t("@ 标识 · 仅本群", "@Handle · group only")).
+				ui.Text(t("@ 标识 · 系统生成（不可修改）", "@Handle · auto-generated (immutable)")).
 					Style(s.FontSize(11), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…"))
-				ui.TextInput(bindUI(&st.memModalHandle)).
-					Label(t("@ 标识", "@Handle")).
-					Placeholder(t("新成员留空时自动生成", "Generated for new members if blank")).AutoFocus().
-					Style(s.Width(s.Fill))
+				handleText := t("保存后自动生成", "Generated on save")
+				handleColor := p.Faint
+				if st.memModalIsEditing() {
+					if h := channels.NormalizeHandle(st.memModalHandle); h != "" {
+						handleText = "@" + h
+						handleColor = p.Ink
+					}
+				}
+				ui.Row().Key("mem-handle-readonly").Style(s.Width(s.Fill), s.Height(panelControlHeight), s.Padding(0, 10), s.Gap(6), s.Radius(panelControlRadius), s.Background(p.Raised), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Align(s.Center)).Tooltip(t("@标识由系统自动生成且不可修改；如需改名请编辑显示名", "@Handle is system-generated and immutable; edit Display name to rename")).Children(func() {
+					if svg := Chrome("lock"); svg != nil {
+						ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.Muted), s.NoShrink(true))
+					}
+					ui.Text(handleText).Style(s.Font(homeMonoFont), s.FontSize(12), s.TextColor(handleColor), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+				})
 			})
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
 				a.memberFieldLabel(st, t("显示名", "Display name · shown first"), "display_name")
 				ui.TextInput(bindUI(&st.memModalDisplay)).
 					Label(t("显示名", "Display name")).
-					Placeholder(t("如 Dev / Mac", "e.g. Dev / Mac")).Style(s.Width(s.Fill))
+					Placeholder(t("如 Dev / Mac", "e.g. Dev / Mac")).AutoFocus().Style(s.Width(s.Fill))
 			})
 		})
 
@@ -2210,7 +2127,8 @@ func (a *App) channelMemberModal(open *ui.Signal[bool], panel ui.Element) {
 
 			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(p.Separator))
 			ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Wrap(true), s.Padding(12, 20), s.Gap(10), s.Align(s.Center)).Children(func() {
-				if !st.memModalProfileOnly {
+				editCh, _, isEdit := a.memberModalEditing(st)
+				if !st.memModalProfileOnly && !(isEdit && editCh.IsDM()) {
 					ui.Row().Style(s.Wrap(true), s.Gap(10), s.Align(s.Center)).Children(func() {
 						ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
 							a.switchControl(&st.memModalEnabled, a.notifyChannelsUI)

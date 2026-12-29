@@ -44,10 +44,17 @@ func mentionRanges(text string, members []Member, selfHandle string, includeDisa
 	selfID := ""
 	if selfNorm != "" {
 		for _, m := range members {
-			if strings.EqualFold(NormalizeHandle(m.Handle), selfNorm) ||
-				strings.EqualFold(NormalizeHandle(m.DisplayName), selfNorm) {
+			if strings.EqualFold(NormalizeHandle(m.Handle), selfNorm) {
 				selfID = m.ID
 				break
+			}
+		}
+		if selfID == "" {
+			for _, m := range members {
+				if strings.EqualFold(NormalizeHandle(m.DisplayName), selfNorm) {
+					selfID = m.ID
+					break
+				}
 			}
 		}
 	}
@@ -766,11 +773,16 @@ func formatSender(msg Message) string {
 		if strings.TrimSpace(msg.SenderRemote) != "" {
 			loc = "远端·" + msg.SenderRemote
 		}
-		if h := NormalizeHandle(msg.SenderHandle); h != "" {
+		name := strings.TrimSpace(msg.SenderName)
+		h := NormalizeHandle(msg.SenderHandle)
+		if name != "" && h != "" && !strings.EqualFold(name, h) {
+			return fmt.Sprintf("%s (@%s, %s)", name, h, loc)
+		}
+		if h != "" {
 			return fmt.Sprintf("@%s (%s)", h, loc)
 		}
-		if msg.SenderName != "" {
-			return fmt.Sprintf("%s (%s)", msg.SenderName, loc)
+		if name != "" {
+			return fmt.Sprintf("%s (%s)", name, loc)
 		}
 		return "成员"
 	default:

@@ -7,12 +7,29 @@ package channels
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"strings"
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/policy"
 )
+
+// ErrHandleImmutable is returned when a caller attempts to change an already
+// assigned member or profile @handle.
+var ErrHandleImmutable = errors.New("channels: handle cannot be modified after creation")
+
+// ProfileAffectedMember captures one linked member changed by a global profile
+// update, forced sync, or unlink operation.
+type ProfileAffectedMember struct {
+	ChannelID       string
+	MemberID        string
+	Before          Member
+	After           Member
+	EndpointChanged bool
+}
 
 // DefaultMaxAutoHops bounds autonomous member-to-member relay hops after one
 // user turn so two agents cannot loop forever.
@@ -542,6 +559,13 @@ type ChannelAdapter interface {
 	Name() string
 	Start(ctx context.Context, onInbound func(InboundMessage)) error
 	Push(ctx context.Context, ev OutboundEvent) error
+}
+
+// GenerateHandle returns a short, ASCII-only immutable member or profile handle.
+func GenerateHandle() string {
+	var buf [3]byte
+	_, _ = rand.Read(buf[:])
+	return "bot-" + hex.EncodeToString(buf[:])
 }
 
 // NormalizeHandle strips leading '@' markers and whitespace so handles compare

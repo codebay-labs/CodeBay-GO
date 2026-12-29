@@ -564,7 +564,8 @@ func TestChannelMCPMemberManage(t *testing.T) {
 		return resp.Profile
 	}
 
-	// Create a channel member inheriting the caller's runtime endpoint.
+	// Create a channel member inheriting the caller's runtime endpoint; incoming
+	// handle is ignored and a stable bot-* handle is auto-generated.
 	created, _ := decodeMember(must(channelmcp.Args{
 		Action:      "create",
 		Handle:      "dev-helper",
@@ -576,7 +577,7 @@ func TestChannelMCPMemberManage(t *testing.T) {
 		RoleKind:    strPtr("dev"),
 		MemberKind:  "design",
 	}))
-	if created.ID == "" || created.ChannelID != ch.ID || created.Handle != "dev-helper" || created.DisplayName != "Dev Helper" {
+	if created.ID == "" || created.ChannelID != ch.ID || !strings.HasPrefix(created.Handle, "bot-") || created.DisplayName != "Dev Helper" {
 		t.Fatalf("created member identity = %+v", created)
 	}
 	if created.AgentKind != a.AgentKind || created.Remote != a.Remote || created.WorkDir != a.WorkDir {
@@ -588,10 +589,15 @@ func TestChannelMCPMemberManage(t *testing.T) {
 	if !created.Enabled || created.AutoApprove || created.PermissionMode != "" || created.ProfileID != "" || created.ConfigVersion == 0 {
 		t.Fatalf("created member defaults = %+v", created)
 	}
-	if res := call(channelmcp.Args{Action: "create", Handle: "dev-helper"}); res.Error == "" {
-		t.Fatal("duplicate handle accepted")
+	// Creating with only display_name (no handle) succeeds with a distinct generated handle.
+	second, _ := decodeMember(must(channelmcp.Args{
+		Action:      "create",
+		DisplayName: "Second Helper",
+	}))
+	if !strings.HasPrefix(second.Handle, "bot-") || second.Handle == created.Handle {
+		t.Fatalf("expected distinct auto-generated handle, got %+v vs %+v", second, created)
 	}
-	if res := call(channelmcp.Args{Action: "create", Handle: "bad-agent", AgentKind: "bogus"}); res.Error == "" {
+	if res := call(channelmcp.Args{Action: "create", DisplayName: "Bad Agent", AgentKind: "bogus"}); res.Error == "" {
 		t.Fatal("invalid agent_kind accepted")
 	}
 
@@ -609,16 +615,25 @@ func TestChannelMCPMemberManage(t *testing.T) {
 	if got.Role != "协助开发" || got.Persona != "保持简洁" || len(got.Skills) != 2 || !got.AutoApprove || got.PermissionMode != "acceptEdits" {
 		t.Fatalf("get member config = %+v", got)
 	}
-	byHandle, _ := decodeMember(must(channelmcp.Args{Action: "get", Target: "dev-helper"}))
+	byHandle, _ := decodeMember(must(channelmcp.Args{Action: "get", Target: created.Handle}))
 	if byHandle.ID != created.ID {
 		t.Fatalf("get by handle returned %+v", byHandle)
+	}
+	byDisplay, _ := decodeMember(must(channelmcp.Args{Action: "get", Target: "Dev Helper"}))
+	if byDisplay.ID != created.ID {
+		t.Fatalf("get by display_name returned %+v", byDisplay)
+	}
+
+	// Updating handle is strictly rejected.
+	if res := call(channelmcp.Args{Action: "update", MemberID: created.ID, Handle: "new-handle"}); res.Error == "" || !strings.Contains(res.Error, "handle") {
+		t.Fatalf("expected handle change rejection, got %+v", res)
 	}
 
 	// Partial update keeps persona/work_dir and privilege fields; explicit []
 	// clears skills without touching other fields.
 	updated, endpointChanged := decodeMember(must(channelmcp.Args{
 		Action: "update",
-		Target: "dev-helper",
+		Target: created.Handle,
 		Role:   strPtr("负责代码审查"),
 		Skills: skillsPtr([]string{"review"}),
 	}))
@@ -653,8 +668,11 @@ func TestChannelMCPMemberManage(t *testing.T) {
 		Skills:         skillsPtr([]string{"review"}),
 		CompactPercent: intPtr(50),
 	}))
-	if prof.ID == "" || prof.Name != "Reviewer" || prof.Handle != "reviewer" || prof.AgentKind != "codex" || prof.AutoApprove || prof.PermissionMode != "" {
+	if prof.ID == "" || prof.Name != "Reviewer" || !strings.HasPrefix(prof.Handle, "bot-") || prof.AgentKind != "codex" || prof.AutoApprove || prof.PermissionMode != "" {
 		t.Fatalf("created profile = %+v", prof)
+	}
+	if res := call(channelmcp.Args{Action: "update_profile", ProfileID: prof.ID, Handle: "custom"}); res.Error == "" || !strings.Contains(res.Error, "handle") {
+		t.Fatalf("expected handle change rejection on update_profile, got %+v", res)
 	}
 	helperProf := decodeProfile(must(channelmcp.Args{
 		Action:      "create_profile",

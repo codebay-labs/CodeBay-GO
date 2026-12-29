@@ -120,10 +120,11 @@ type daemonSession struct {
 }
 
 type daemonDriver struct {
-	svc    *Service
-	mu     sync.Mutex
-	sess   map[string]*daemonSession
-	remote RemoteBridge
+	svc        *Service
+	mu         sync.Mutex
+	sess       map[string]*daemonSession
+	remote     RemoteBridge
+	pushLocked chan struct{}
 }
 
 func newDaemonDriver(svc *Service) *daemonDriver {
@@ -352,6 +353,112 @@ func (d *daemonDriver) sessionHost(channelID, memberID, key string, closing bool
 		return m.Remote
 	}
 	return ""
+}
+
+// PushMemberSettings pushes non-endpoint member updates (policies,
+// auto-approve, model, thought level, permission mode) to every live local
+// session for next across topics in ch.
+func (d *daemonDriver) PushMemberSettings(ch channels.Channel, old, next channels.Member) {
+	if d == nil || d.svc == nil || d.svc.agents == nil {
+		return
+	}
+	agents := d.svc.agents
+	autoChanged := old.AutoApprove != next.AutoApprove
+	kindChanged := old.Kind != next.Kind
+	modelChanged := next.Model != "" && next.Model != old.Model
+	thoughtChanged := next.ThoughtLevel != "" && (next.ThoughtLevel != old.ThoughtLevel || modelChanged)
+	modeChanged := next.PermissionMode != "" && next.PermissionMode != old.PermissionMode
+	if !autoChanged && !kindChanged && !modelChanged && !thoughtChanged && !modeChanged {
+		return
+	}
+	prefix := "chan:" + next.ChannelID + ":"
+	suffix := ":" + next.ID
+	var keys []string
+	d.mu.Lock()
+	for key, sess := range d.sess {
+		if sess != nil && sess.started && sess.remote == "" && strings.HasPrefix(key, prefix) && strings.HasSuffix(key, suffix) {
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) == 0 {
+		d.mu.Unlock()
+		return
+	}
+	prev := d.pushLocked
+	done := make(chan struct{})
+	d.pushLocked = done
+	d.mu.Unlock()
+
+	policies := channels.MemberEffectivePolicies(ch, next)
+	go func() {
+		defer close(done)
+		if prev != nil {
+			<-prev
+		}
+		ctx := context.Background()
+		for _, key := range keys {
+			cfg, modes, _, ok := agents.SessionConfigOptions(key)
+			if !ok {
+				continue
+			}
+			if kindChanged {
+				_ = d.callJSON(ctx, agents.SetPolicies, acpservice.SetPoliciesParams{
+					ID:         key,
+					Policies:   policies,
+					PolicyHost: next.Remote,
+				})
+			}
+			if autoChanged {
+				_ = d.callJSON(ctx, agents.SetAutoApprove, acpservice.AutoApproveParams{
+					ID:      key,
+					Enabled: next.AutoApprove,
+				})
+			}
+			var modelID, thoughtID, modeID string
+			if modelChanged {
+				if opt, found := acp.FindConfig(cfg, "model"); found {
+					modelID = opt.ID
+				}
+			}
+			if thoughtChanged {
+				if opt, found := acp.FindConfig(cfg, "thought_level"); found && modelID == "" {
+					thoughtID = opt.ID
+				} else if modelID != "" {
+					thoughtID = "thought_level"
+				}
+			}
+			if modeChanged {
+				for _, opt := range cfg {
+					if (opt.Category == "mode" || opt.ID == "mode") && len(opt.Options) > 0 {
+						for _, v := range opt.Options {
+							if v.Value == next.PermissionMode {
+								modeID = opt.ID
+								break
+							}
+						}
+						break
+					}
+				}
+				if modeID == "" {
+					for _, mo := range modes {
+						if mo.ID == next.PermissionMode {
+							modeID = "mode"
+							break
+						}
+					}
+				}
+			}
+			for _, opt := range []acpservice.SetConfigParams{
+				{ID: key, ConfigID: modelID, Value: next.Model},
+				{ID: key, ConfigID: thoughtID, Value: next.ThoughtLevel},
+				{ID: key, ConfigID: modeID, Value: next.PermissionMode},
+			} {
+				if opt.ConfigID != "" {
+					_ = d.callJSON(ctx, agents.SetConfig, opt)
+				}
+			}
+		}
+	}()
 }
 
 func (d *daemonDriver) CancelMember(channelID, topicID, memberID string) {

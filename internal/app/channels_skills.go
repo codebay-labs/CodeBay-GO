@@ -249,14 +249,18 @@ func (a *App) adoptSkill(chID string, m channels.Member, name string) {
 	if st == nil || st.store == nil {
 		return
 	}
-	for _, have := range m.Skills {
+	cur := m
+	if fresh, err := st.store.GetMember(m.ID); err == nil {
+		cur = fresh
+	}
+	for _, have := range cur.Skills {
 		if strings.EqualFold(have, name) {
 			return
 		}
 	}
-	m.SkillMode = channels.SkillManual
-	m.Skills = append(m.Skills, name)
-	if _, _, err := st.store.UpdateMember(m); err != nil {
+	cur.SkillMode = channels.SkillManual
+	cur.Skills = append(cur.Skills, name)
+	if _, _, err := a.channelUpdateMember(cur); err != nil {
 		a.err = err.Error()
 		return
 	}

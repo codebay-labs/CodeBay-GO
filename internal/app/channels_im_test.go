@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/codebay-labs/codebay-go/internal/bilicontext"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
@@ -747,5 +748,61 @@ func TestBotDirectorySearchKeepsFocusWhileTyping(tst *testing.T) {
 	}
 	if !tt.HasText("SoloBot") {
 		tst.Fatalf("expected SoloBot visible after filtering; texts=%v", tt.Texts())
+	}
+}
+
+func TestQuickTogglesRecordOverridesAndStayUnlinkedAfterRestart(tst *testing.T) {
+	a, ch, _, member := policyTestApp(tst, nil)
+	a.setBiliHostStatus("", bilicontext.Status{Ready: true})
+	a.settingsValues = map[string]any{"contextEngine": "builtin"}
+	prof, err := a.channels.store.CreateMemberProfile(channels.MemberProfile{
+		Name:           "SyncedBot",
+		AgentKind:      "claudeCode",
+		WorkDir:        member.WorkDir,
+		SkillMode:      channels.SkillAuto,
+		AutoApprove:    false,
+		CompactPercent: 0,
+		BillionContext: false,
+	})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	linked, err := a.copyProfileToChannel(prof.ID, ch.ID)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	a.refreshChannelsCache(ch.ID, ch.Topics[0].ID)
+
+	// Quick toggles must write ProfileOverrides and survive profile reads.
+	a.channelSetMemberAutoApprove(ch.ID, linked, true)
+	got, _ := a.channels.store.GetMember(linked.ID)
+	if !got.AutoApprove || !got.ProfileOverrides["auto_approve"] {
+		tst.Fatalf("auto_approve toggle lost override: %+v", got)
+	}
+	a.channelSetMemberCompactPercent(ch.ID, got, 75)
+	got, _ = a.channels.store.GetMember(linked.ID)
+	if got.CompactPercent != 75 || !got.ProfileOverrides["compact_percent"] {
+		tst.Fatalf("compact_percent toggle lost override: %+v", got)
+	}
+	a.adoptSkill(ch.ID, got, "lint")
+	got, _ = a.channels.store.GetMember(linked.ID)
+	if got.SkillMode != channels.SkillManual || len(got.Skills) != 1 || !got.ProfileOverrides["skill_mode"] || !got.ProfileOverrides["skills"] {
+		tst.Fatalf("adoptSkill lost override: %+v", got)
+	}
+	a.channelSetMemberBillionContext(ch.ID, got, true)
+	got, _ = a.channels.store.GetMember(linked.ID)
+	if !got.BillionContext || !got.ProfileOverrides["billion_context"] {
+		tst.Fatalf("billion_context toggle lost override: %+v", got)
+	}
+
+	// Unlinking and simulating restart (loaded=false -> ensureChannelsLoaded) must not rebind.
+	if _, err := a.channels.store.UnlinkAllProfileMembers(prof.ID); err != nil {
+		tst.Fatal(err)
+	}
+	a.channels.loaded = false
+	a.ensureChannelsLoaded()
+	afterRestart, _ := a.channels.store.GetMember(linked.ID)
+	if afterRestart.ProfileID != "" {
+		tst.Fatalf("unlinked member was rebound on restart: %+v", afterRestart)
 	}
 }

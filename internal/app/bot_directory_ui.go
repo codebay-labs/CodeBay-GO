@@ -201,7 +201,7 @@ func (a *App) botDirDeleteProfile(profileID string) {
 	if st == nil || st.store == nil || profileID == "" {
 		return
 	}
-	if err := st.store.DeleteMemberProfile(profileID); err != nil {
+	if err := a.channelDeleteProfile(profileID); err != nil {
 		st.botDir.err = err.Error()
 		st.botDir.rev++
 		return
@@ -236,15 +236,22 @@ func (a *App) botDirRemoveFromGroup(memberID string) {
 	if st == nil || st.store == nil || memberID == "" {
 		return
 	}
-	if _, err := st.store.DeleteMember(memberID); err != nil {
+	m, err := st.store.GetMember(memberID)
+	if err != nil {
 		st.botDir.err = err.Error()
+		st.botDir.rev++
+		return
+	}
+	a.err = ""
+	a.deleteChannelMember(m.ChannelID, memberID)
+	if a.err != "" {
+		st.botDir.err = a.err
 		st.botDir.rev++
 		return
 	}
 	st.botDir.err = ""
 	st.botDir.rev++
 	st.revision++
-	a.refreshChannelsCache(st.activeID, st.activeTopicID)
 	a.notifyChannelsUI()
 }
 

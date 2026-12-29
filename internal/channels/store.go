@@ -1225,12 +1225,6 @@ func (s *Store) FindOrCreateDMByProfile(profile MemberProfile) (Channel, error) 
 		}
 	}
 	handle := NormalizeHandle(profile.Handle)
-	if handle == "" {
-		handle = NormalizeHandle(profile.Name)
-	}
-	if handle == "" {
-		handle = "bot"
-	}
 	member := Member{
 		Handle:         handle,
 		DisplayName:    profile.Name,
@@ -1245,7 +1239,7 @@ func (s *Store) FindOrCreateDMByProfile(profile MemberProfile) (Channel, error) 
 		WorkDir:        profile.WorkDir,
 		Role:           profile.Role,
 		Persona:        profile.Persona,
-		SkillMode:      profile.SkillMode,
+		SkillMode:      profile.EffectiveSkillMode(),
 		Skills:         append([]string(nil), profile.Skills...),
 		AutoApprove:    profile.AutoApprove,
 		CompactPercent: profile.CompactPercent,
@@ -1268,10 +1262,16 @@ func (s *Store) CreateDMChannel(member Member, profileID string) (Channel, error
 		if !ch.IsDM() {
 			continue
 		}
-		if profileID != "" && ch.DMProfileID == profileID {
-			return ch, nil
+		if profileID != "" {
+			if ch.DMProfileID == profileID {
+				return ch, nil
+			}
+			continue
 		}
-		if m, ok := ch.DMMember(); ok {
+		if ch.DMProfileID != "" {
+			continue
+		}
+		if m, ok := ch.DMMember(); ok && m.ProfileID == "" {
 			if strings.EqualFold(NormalizeHandle(m.Handle), NormalizeHandle(member.Handle)) &&
 				strings.EqualFold(strings.TrimSpace(m.AgentKind), strings.TrimSpace(member.AgentKind)) &&
 				strings.TrimSpace(m.Remote) == strings.TrimSpace(member.Remote) &&
@@ -1283,18 +1283,14 @@ func (s *Store) CreateDMChannel(member Member, profileID string) (Channel, error
 	member.ID = newID("mem")
 	member.ChannelID = ""
 	member.Enabled = true
-	if strings.TrimSpace(member.ProfileID) == "" {
-		member.ProfileID = profileID
-	}
-	if strings.TrimSpace(member.Handle) == "" {
-		member.Handle = NormalizeHandle(member.Label())
-		if member.Handle == "" {
-			member.Handle = "bot"
-		}
-	}
+	member.ProfileID = profileID
+	member.Handle = NormalizeHandle(member.Handle)
 	name := strings.TrimSpace(member.Label())
 	if name == "" {
 		name = member.Handle
+	}
+	if name == "" {
+		name = "Bot"
 	}
 	ch, err := s.CreateChannel(Channel{
 		Kind:          ChannelDM,
@@ -1600,7 +1596,7 @@ func (s *Store) AddMember(m Member) (Member, error) {
 		return Member{}, errors.New("channels: channel_id is required")
 	}
 	if m.Handle == "" {
-		return Member{}, errors.New("channels: handle is required")
+		m.Handle = generateUniqueMemberHandle(s.db, m.ChannelID)
 	}
 	if m.AgentKind == "" {
 		return Member{}, errors.New("channels: agent_kind is required")
@@ -1610,6 +1606,16 @@ func (s *Store) AddMember(m Member) (Member, error) {
 	}
 	if err := s.ensureHandleUnique(m.ChannelID, m.Handle, ""); err != nil {
 		return Member{}, err
+	}
+	m.ProfileID = strings.TrimSpace(m.ProfileID)
+	if m.ProfileID != "" {
+		if len(m.ProfileOverrides) == 0 {
+			if prof, perr := s.GetMemberProfile(m.ProfileID); perr == nil {
+				m.ProfileOverrides = ComputeProfileOverrides(m, prof)
+			}
+		}
+	} else {
+		m.ProfileOverrides = nil
 	}
 	if m.ID == "" {
 		m.ID = newID("mem")
@@ -1667,8 +1673,9 @@ func (s *Store) SetMemberEnabled(channelID, memberID string, enabled bool) error
 	return tx.Commit()
 }
 
-// UpdateMember edits a member's persona, role, skills, handle, endpoint, or
-// flags. When endpoint (agent_kind/remote/work_dir) changes, all per-topic
+// UpdateMember edits a member's persona, role, skills, display name, endpoint,
+// or flags. Handle is immutable once assigned. When endpoint
+// (agent_kind/remote/work_dir/billion_context) changes, all per-topic
 // session_id bindings for this member are cleared and endpointChanged is true.
 func (s *Store) UpdateMember(m Member) (updated Member, endpointChanged bool, err error) {
 	existing, err := s.GetMember(m.ID)
@@ -1676,7 +1683,12 @@ func (s *Store) UpdateMember(m Member) (updated Member, endpointChanged bool, er
 		return Member{}, false, err
 	}
 	m.ChannelID = existing.ChannelID
-	m.Handle = NormalizeHandle(m.Handle)
+	reqHandle := NormalizeHandle(m.Handle)
+	existingHandle := NormalizeHandle(existing.Handle)
+	if existingHandle != "" && reqHandle != "" && !strings.EqualFold(reqHandle, existingHandle) {
+		return Member{}, false, ErrHandleImmutable
+	}
+	m.Handle = existing.Handle
 	m.DisplayName = strings.TrimSpace(m.DisplayName)
 	m.AgentKind = strings.TrimSpace(m.AgentKind)
 	normalizeMemberClasses(&m)
@@ -1685,15 +1697,20 @@ func (s *Store) UpdateMember(m Member) (updated Member, endpointChanged bool, er
 	m.Role = strings.TrimSpace(m.Role)
 	m.Skills = CleanSkills(m.Skills)
 	m.CompactPercent = NormalizeCompactPercent(m.CompactPercent)
+	m.ProfileID = strings.TrimSpace(m.ProfileID)
 
 	if m.Handle == "" || m.AgentKind == "" || m.WorkDir == "" {
 		return Member{}, false, errors.New("channels: handle, agent_kind and work_dir are required")
 	}
-	if err := s.ensureHandleUnique(m.ChannelID, m.Handle, m.ID); err != nil {
-		return Member{}, false, err
-	}
 	if m.DisplayName == "" {
 		m.DisplayName = m.Handle
+	}
+	if m.ProfileID != "" {
+		if prof, perr := s.GetMemberProfile(m.ProfileID); perr == nil {
+			m.ProfileOverrides = ComputeProfileOverrides(m, prof)
+		}
+	} else {
+		m.ProfileOverrides = nil
 	}
 	endpointChanged = existing.EndpointChanged(m)
 	sessionID := existing.SessionID
@@ -1707,13 +1724,13 @@ func (s *Store) UpdateMember(m Member) (updated Member, endpointChanged bool, er
 
 	_, err = s.db.Exec(
 		`UPDATE channel_members
-		 SET handle=?, display_name=?, avatar=?, agent_kind=?, model=?, thought_level=?, permission_mode=?, kind=?, role_kind=?, remote=?, work_dir=?,
+		 SET display_name=?, avatar=?, agent_kind=?, model=?, thought_level=?, permission_mode=?, kind=?, role_kind=?, remote=?, work_dir=?,
 		     role=?, persona=?, skills_json=?,skill_mode=?, auto_approve=?, compact_percent=?, billion_context=?, enabled=?,
 		     session_id=?, config_version=?, profile_id=?, overrides_json=?, updated_at=?
 		 WHERE id=?`,
-		m.Handle, m.DisplayName, m.Avatar, m.AgentKind, m.Model, m.ThoughtLevel, m.PermissionMode, string(m.Kind), string(m.RoleKind), m.Remote, m.WorkDir,
+		m.DisplayName, m.Avatar, m.AgentKind, m.Model, m.ThoughtLevel, m.PermissionMode, string(m.Kind), string(m.RoleKind), m.Remote, m.WorkDir,
 		m.Role, m.Persona, string(skillsJSON), m.EffectiveSkillMode(), boolInt(m.AutoApprove), m.CompactPercent, boolInt(m.BillionContext), boolInt(m.Enabled),
-		sessionID, nextVer, strings.TrimSpace(m.ProfileID), encodeProfileOverrides(m.ProfileOverrides), now, m.ID,
+		sessionID, nextVer, m.ProfileID, encodeProfileOverrides(m.ProfileOverrides), now, m.ID,
 	)
 	if err != nil {
 		return Member{}, false, fmt.Errorf("channels: update member: %w", err)
@@ -1722,12 +1739,19 @@ func (s *Store) UpdateMember(m Member) (updated Member, endpointChanged bool, er
 		s.clearQuotaCooldown(m.ID)
 	}
 	_, _ = s.db.Exec(`UPDATE channels SET roster_version=roster_version+1, updated_at=? WHERE id=?`, now, m.ChannelID)
+	var channelKind string
+	if qerr := s.db.QueryRow(`SELECT kind FROM channels WHERE id=?`, m.ChannelID).Scan(&channelKind); qerr == nil && NormalizeChannelKind(ChannelKind(channelKind)) == ChannelDM {
+		if existing.ProfileID != "" && m.ProfileID == "" {
+			if _, err := s.db.Exec(`UPDATE channels SET dm_profile_id='' WHERE id=?`, m.ChannelID); err != nil {
+				return Member{}, endpointChanged, fmt.Errorf("channels: clear dm profile: %w", err)
+			}
+		}
+	}
 	fresh, err := s.GetMember(m.ID)
 	if err != nil {
 		return fresh, endpointChanged, err
 	}
-	var channelKind string
-	if qerr := s.db.QueryRow(`SELECT kind FROM channels WHERE id=?`, m.ChannelID).Scan(&channelKind); qerr == nil && NormalizeChannelKind(ChannelKind(channelKind)) == ChannelDM {
+	if NormalizeChannelKind(ChannelKind(channelKind)) == ChannelDM {
 		if name := fresh.Label(); name != "" {
 			if _, err := s.db.Exec(`UPDATE channels SET name=? WHERE id=?`, name, m.ChannelID); err != nil {
 				return Member{}, endpointChanged, fmt.Errorf("channels: sync dm name: %w", err)

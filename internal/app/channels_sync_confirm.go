@@ -44,9 +44,6 @@ func (a *App) memberModalProfileDraft(st *channelsState) (channels.MemberProfile
 	}
 	name := strings.TrimSpace(st.memModalDisplay)
 	if name == "" {
-		name = strings.TrimSpace(st.memModalHandle)
-	}
-	if name == "" {
 		st.memModalTab = 1
 		return channels.MemberProfile{}, errors.New(t("请填写机器人名称。", "Bot name is required."))
 	}
@@ -59,13 +56,9 @@ func (a *App) memberModalProfileDraft(st *channelsState) (channels.MemberProfile
 	if st.memModalBillionContext && !a.biliHostReady(remote) && (!old.BillionContext || strings.TrimSpace(old.Remote) != remote) {
 		return channels.MemberProfile{}, errors.New(t("请先在对应机器设置中安装 billion-context", "Install billion-context on this machine first"))
 	}
-	handle := channels.NormalizeHandle(st.memModalHandle)
-	if handle == "" {
-		handle = channels.NormalizeHandle(name)
-	}
 	return channels.MemberProfile{
 		ID:             st.memModalProfileID,
-		Handle:         handle,
+		Handle:         old.Handle,
 		Name:           name,
 		Avatar:         st.memModalAvatar,
 		AgentKind:      agentKind,
@@ -87,15 +80,11 @@ func (a *App) memberModalProfileDraft(st *channelsState) (channels.MemberProfile
 }
 
 // pushMemberDraftFromModal returns the profile that "Save to profile" would
-// persist from the current member draft.
+// persist from the current member draft. Handle is immutable and always stays
+// on the target profile.
 func pushMemberDraftFromModal(st *channelsState, prof channels.MemberProfile) channels.MemberProfile {
-	prof.Handle = channels.NormalizeHandle(st.memModalHandle)
-	prof.Name = strings.TrimSpace(st.memModalDisplay)
-	if prof.Name == "" {
-		prof.Name = st.memModalHandle
-	}
-	if prof.Handle == "" {
-		prof.Handle = channels.NormalizeHandle(prof.Name)
+	if name := strings.TrimSpace(st.memModalDisplay); name != "" {
+		prof.Name = name
 	}
 	prof.Avatar = st.memModalAvatar
 	prof.AgentKind = st.memModalAgent

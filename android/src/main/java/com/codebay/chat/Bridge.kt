@@ -590,7 +590,13 @@ class Bridge private constructor(
                     linkedMapOf("group_id" to group, "topic_id" to topic, "status" to status),
                 )
             }
-            else -> com.codebay.chat.core.MemberBridgeActions.dispatch(action, args, ::request, ::encodeQuery)
+            else -> {
+                if (action in com.codebay.chat.core.RuntimeBridgeActions.WRITE_ACTIONS || action == "runtime") {
+                    com.codebay.chat.core.RuntimeBridgeActions.dispatch(action, args, ::request, ::encodeQuery)
+                } else {
+                    com.codebay.chat.core.MemberBridgeActions.dispatch(action, args, ::request, ::encodeQuery)
+                }
+            }
         }
         return response
     }

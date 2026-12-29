@@ -100,6 +100,7 @@ import com.codebay.chat.core.Overlay
 import com.codebay.chat.core.RouteMode
 import com.codebay.chat.core.RoutePreference
 import com.codebay.chat.core.RouteStatus
+import com.codebay.chat.core.RuntimeHelpers
 import com.codebay.chat.core.Screen
 import com.codebay.chat.core.ThemeMode
 import com.codebay.chat.core.TopicView
@@ -698,6 +699,7 @@ fun FailedScreen(vm: ChatViewModel) {
 fun HomeScreen(state: ChatUiState, vm: ChatViewModel) {
     val palette = LocalPalette.current
     val unread = ChatHelpers.unreadTotal(state)
+    val pendingTotal = RuntimeHelpers.totalPending(state)
     val filtered = ChatHelpers.filteredConvs(state, state.homeQuery)
     Column(Modifier.fillMaxSize().testTag("screen-home")) {
         if (state.variant == Variant.Offline) {
@@ -721,6 +723,9 @@ fun HomeScreen(state: ChatUiState, vm: ChatViewModel) {
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.testTag("unread-badge-total"),
                         )
+                    }
+                    if (pendingTotal > 0) {
+                        RuntimePendingBadge(pendingTotal, Modifier.testTag("runtime-pending-home"))
                     }
                     Row(
                         modifier = Modifier
@@ -932,6 +937,7 @@ private fun ConversationRow(
     val palette = LocalPalette.current
     val topicView = if (conv.type == "topic") ChatHelpers.topicOf(state, conv.ref) else null
     val resolved = conv.type == "topic" && conv.status == "resolved"
+    val pendingCount = RuntimeHelpers.pendingForConv(state, conv).size
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -988,6 +994,12 @@ private fun ConversationRow(
         ) {
             if (conv.time.isNotEmpty()) {
                 AppText(conv.time, color = palette.text3, size = 11.sp, maxLines = 1)
+            }
+            if (pendingCount > 0) {
+                RuntimePendingBadge(
+                    pendingCount,
+                    Modifier.testTag("runtime-pending-conv-${conv.type}-${conv.ref}"),
+                )
             }
             when {
                 conv.unread > 0 -> UnreadBadge(
@@ -1431,8 +1443,10 @@ fun GroupScreen(state: ChatUiState, vm: ChatViewModel) {
             val key = "group:${group.id}"
             val route = state.routes[key]
             ChatBanner(state.variant, state.pageError, vm::retryConnection, vm::openConnect)
+            RuntimeBar(state, vm, group.id, route?.topicId.orEmpty())
             if (route != null) {
                 MessageArea(state, vm, route, key, "group", Modifier.weight(1f))
+                RuntimePendingCards(state, vm, group.id, route.topicId)
                 Composer(state, vm, key, "group", group)
             } else {
                 LoadingMessages(
@@ -1683,9 +1697,13 @@ fun TopicChatScreen(state: ChatUiState, vm: ChatViewModel) {
         }
         val key = "topic:${state.topicId}"
         val route = state.routes[key]
+        val runtimeGroupId = group?.id.orEmpty()
+        val runtimeTopicId = topic?.rawId ?: state.topicId
         ChatBanner(state.variant, state.pageError, vm::retryConnection, vm::openConnect)
+        RuntimeBar(state, vm, runtimeGroupId, runtimeTopicId)
         if (route != null && group != null) {
             MessageArea(state, vm, route, key, "group", Modifier.weight(1f))
+            RuntimePendingCards(state, vm, runtimeGroupId, runtimeTopicId)
             Composer(state, vm, key, "group", group)
         } else {
             LoadingMessages(
@@ -1711,9 +1729,13 @@ fun DmChatScreen(state: ChatUiState, vm: ChatViewModel) {
         )
         val chatKey = "dm:$key"
         val route = state.routes[chatKey]
+        val runtimeGroupId = peer.dmId.orEmpty()
+        val runtimeTopicId = route?.topicId.orEmpty()
         ChatBanner(state.variant, state.pageError, vm::retryConnection, vm::openConnect)
+        RuntimeBar(state, vm, runtimeGroupId, runtimeTopicId)
         if (route != null) {
             MessageArea(state, vm, route, chatKey, "dm", Modifier.weight(1f))
+            RuntimePendingCards(state, vm, runtimeGroupId, runtimeTopicId)
             Composer(state, vm, chatKey, "dm", null)
         } else {
             LoadingMessages(

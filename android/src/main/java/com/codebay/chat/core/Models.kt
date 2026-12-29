@@ -103,6 +103,9 @@ data class MessageDto(
     val dispatchMode: String = "",
     val hop: Int = 0,
     val context: TurnContextDto? = null,
+    val editable: Boolean = false,
+    val retryable: Boolean = false,
+    val deletable: Boolean = false,
 )
 
 data class MessagePageDto(

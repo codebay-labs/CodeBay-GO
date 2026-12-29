@@ -613,7 +613,7 @@ fun MemberManagementOverlayHost(state: ChatUiState, vm: ChatViewModel) {
 }
 
 @Composable
-private fun MgmtSheetContainer(
+internal fun MgmtSheetContainer(
     title: String,
     subtitle: String? = null,
     onDismiss: () -> Unit,
@@ -668,7 +668,7 @@ private fun MgmtSheetContainer(
 }
 
 @Composable
-private fun MgmtSheetRow(text: String, icon: String, danger: Boolean = false, onClick: () -> Unit) {
+internal fun MgmtSheetRow(text: String, icon: String, danger: Boolean = false, onClick: () -> Unit) {
     val palette = LocalPalette.current
     Row(
         modifier = Modifier
@@ -711,7 +711,7 @@ private fun MgmtEmptyHint(text: String) {
 }
 
 @Composable
-private fun MgmtConfirmDialog(
+internal fun MgmtConfirmDialog(
     title: String,
     detail: String,
     confirmText: String,

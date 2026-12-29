@@ -168,6 +168,7 @@ type wireMessage struct {
 	SenderID     string            `json:"sender_id"`
 	ID           int64             `json:"id"`
 	SenderType   string            `json:"sender_type"`
+	Source       string            `json:"source"`
 	SenderName   string            `json:"sender_name"`
 	SenderHandle string            `json:"sender_handle"`
 	SenderRemote string            `json:"sender_remote"`
@@ -568,14 +569,24 @@ func sanitizeMessage(w wireMessage) MessageInfo {
 	if hop > 100 {
 		hop = 100
 	}
+	kind := mapMessageKind(w.SenderType)
+	status := mapMessageStatus(w.Status)
+	rawStatus := strings.ToLower(strings.TrimSpace(w.Status))
+	editable := kind == "user" && strings.TrimSpace(w.Source) == "codebay_ui" && rawStatus == "done" &&
+		(strings.TrimSpace(w.Text) != "" || len(images) > 0)
+	retryable := kind == "member" && (rawStatus == "error" || rawStatus == "failed" || rawStatus == "cancelled" || rawStatus == "canceled")
+	deletable := rawStatus == "error" || rawStatus == "failed"
 	return MessageInfo{
 		SenderID:     w.SenderID,
 		ID:           w.ID,
 		Sender:       sender,
 		SenderRemote: strings.TrimSpace(w.SenderRemote),
-		Kind:         mapMessageKind(w.SenderType),
+		Kind:         kind,
 		Text:         w.Text,
-		Status:       mapMessageStatus(w.Status),
+		Status:       status,
+		Editable:     editable,
+		Retryable:    retryable,
+		Deletable:    deletable,
 		CreatedAt:    createdAt,
 		ToolNames:    toolNames,
 		Tools:        tools,
@@ -699,6 +710,9 @@ func classifyRPCError(rawCode json.RawMessage, message string) error {
 		}
 		if trimmed := strings.TrimSpace(message); strings.HasPrefix(trimmed, "channels: ") &&
 			(strings.Contains(trimmed, "is required") || strings.Contains(trimmed, "already exists")) {
+			return ErrInvalid
+		}
+		if isRuntimeValidationError(message) {
 			return ErrInvalid
 		}
 		return ErrUpstream

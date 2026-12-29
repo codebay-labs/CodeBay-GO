@@ -2466,6 +2466,7 @@ class ChatViewModel internal constructor(
     fun goBack(): Boolean {
         val current = state
         if (current.unpairing || current.manualRelayBusy) return true
+        if (runtimeActions.handleBack()) return true
         if (memberActions.handleBack()) return true
         if (current.overlay != Overlay.None) {
             state = current.copy(overlay = Overlay.None)
@@ -2514,6 +2515,7 @@ class ChatViewModel internal constructor(
     private fun poll() {
         if (!state.active || !foreground || state.unpairing || creating || opening) return
         if (now() < retryAt) return
+        runtimeActions.poll()
         val showing = ChatHelpers.showingMessages(state)
         if (showing) {
             loadMessages()
@@ -2530,6 +2532,31 @@ class ChatViewModel internal constructor(
     }
 
     val memberActions: MemberController by lazy { MemberController(this) }
+
+    val runtimeActions: RuntimeController by lazy { RuntimeController(this) }
+
+    internal fun currentRuntimeGeneration(): Int = generation
+
+    internal fun guardRuntimeUnauthorized(): Boolean = guardUnauthorized()
+
+    internal fun onRuntimeUnauthorized() = handleUnauthorized(ChatHelpers.showingMessages(state))
+
+    internal fun showRuntimeToast(text: String) = toast(text)
+
+    internal fun updateRuntimeState(transform: (RuntimeUiState) -> RuntimeUiState) {
+        state = state.copy(runtime = transform(state.runtime))
+    }
+
+    internal fun launchRuntime(block: suspend () -> Unit) {
+        viewModelScope.launch { block() }
+    }
+
+    internal suspend fun callRuntimeRaw(action: String, args: Map<String, Any?>): JValue =
+        repository.callRaw(action, args)
+
+    internal fun refreshRuntimeMessages() {
+        if (ChatHelpers.showingMessages(state)) loadMessages(false, true)
+    }
 
     internal fun currentMemberGeneration(): Int = generation
 

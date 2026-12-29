@@ -358,6 +358,26 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		default:
 			methodNotAllowed(w, "GET, POST")
 		}
+	case "/v1/messages/resend":
+		s.handleRuntimeResend(w, r)
+	case "/v1/messages/edit":
+		s.handleRuntimeEdit(w, r)
+	case "/v1/messages/delete":
+		s.handleRuntimeDelete(w, r)
+	case "/v1/runtime":
+		s.handleRuntimeSnapshot(w, r)
+	case "/v1/runtime/approve":
+		s.handleRuntimeApprove(w, r)
+	case "/v1/runtime/elicit":
+		s.handleRuntimeElicit(w, r)
+	case "/v1/runtime/cancel":
+		s.handleRuntimeCancel(w, r)
+	case "/v1/runtime/pause":
+		s.handleRuntimePause(w, r)
+	case "/v1/runtime/reset":
+		s.handleRuntimeReset(w, r)
+	case "/v1/runtime/queue":
+		s.handleRuntimeQueue(w, r)
 	case "/v1/channel/hide":
 		s.handleHideChannel(w, r)
 	case "/v1/topics/status":
@@ -851,6 +871,9 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 			Kind:         m.Kind,
 			Text:         m.Text,
 			Status:       m.Status,
+			Editable:     m.Editable,
+			Retryable:    m.Retryable,
+			Deletable:    m.Deletable,
 			CreatedAt:    m.CreatedAt,
 			ToolNames:    m.ToolNames,
 			Tools:        m.Tools,

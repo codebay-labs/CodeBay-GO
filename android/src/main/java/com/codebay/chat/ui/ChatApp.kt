@@ -141,6 +141,7 @@ fun ChatApp(vm: ChatViewModel, activity: ComponentActivity) {
             }
             OverlayHost(state, vm)
             MemberManagementOverlayHost(state, vm)
+            RuntimeOverlayHost(state, vm)
             ToastHost(state, vm)
         }
     }

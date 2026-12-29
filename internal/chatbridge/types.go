@@ -83,6 +83,9 @@ type Message struct {
 	Kind         string        `json:"kind"`
 	Text         string        `json:"text"`
 	Status       string        `json:"status"`
+	Editable     bool          `json:"editable,omitempty"`
+	Retryable    bool          `json:"retryable,omitempty"`
+	Deletable    bool          `json:"deletable,omitempty"`
 	CreatedAt    int64         `json:"created_at,omitempty"`
 	ToolNames    []string      `json:"tool_names,omitempty"`
 	Tools        []Tool        `json:"tools,omitempty"`
@@ -198,6 +201,9 @@ type MessageInfo struct {
 	Kind         string
 	Text         string
 	Status       string
+	Editable     bool
+	Retryable    bool
+	Deletable    bool
 	CreatedAt    int64
 	ToolNames    []string
 	Tools        []Tool

@@ -656,6 +656,6 @@ class ChatRepository private constructor(
 
     private companion object {
         val WRITE_ACTIONS = setOf("send", "create", "dm", "unpair", "hide_channel", "topic_status") +
-            MemberBridgeActions.WRITE_ACTIONS
+            MemberBridgeActions.WRITE_ACTIONS + RuntimeBridgeActions.WRITE_ACTIONS
     }
 }

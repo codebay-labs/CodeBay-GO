@@ -353,6 +353,25 @@ fun Avatar(
     modifier: Modifier = Modifier,
     modelOverride: MemberView? = null,
 ) {
+    val model = when (type) {
+        "group", "self", "topic" -> null
+        else -> modelOverride ?: ChatHelpers.memberOf(state, ref)
+    }
+    Box(modifier = modifier.size(size), contentAlignment = Alignment.TopEnd) {
+        AvatarCore(type, ref, size, state, Modifier, modelOverride)
+        if (model != null) RuntimeAvatarBadge(state, model, size)
+    }
+}
+
+@Composable
+private fun AvatarCore(
+    type: String,
+    ref: String,
+    size: Dp,
+    state: ChatUiState,
+    modifier: Modifier = Modifier,
+    modelOverride: MemberView? = null,
+) {
     val palette = LocalPalette.current
     if (type == "topic") {
         val topic = ChatHelpers.topicOf(state, ref)
@@ -986,6 +1005,7 @@ private fun MessageItem(
     mode: String,
     palette: Palette,
     routeGroupId: String,
+    routeTopicId: String,
     messagesById: Map<Long, MessageDto>,
 ) {
     val message = item.message
@@ -1077,7 +1097,7 @@ private fun MessageItem(
                                         }
                                     },
                                     actions = {
-                                        if (hasText || images.isNotEmpty() || quoted != null || message.status != "running") {
+                                        if (hasText || images.isNotEmpty() || quoted != null || message.status != "running" || message.editable || message.deletable) {
                                             Row(
                                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
@@ -1100,6 +1120,22 @@ private fun MessageItem(
                                                         "msg-quote-${message.id}",
                                                         palette.bubbleMeText.copy(alpha = 0.62f),
                                                     ) { vm.quoteMessage(message) }
+                                                }
+                                                if (message.editable && message.id > 0L) {
+                                                    FooterIconAction(
+                                                        "pencil",
+                                                        Loc.t("编辑并重跑", "Edit & rerun"),
+                                                        "msg-edit-${message.id}",
+                                                        palette.bubbleMeText.copy(alpha = 0.62f),
+                                                    ) { vm.runtimeActions.openEdit(routeGroupId, routeTopicId, message) }
+                                                }
+                                                if (message.deletable && message.id > 0L) {
+                                                    FooterIconAction(
+                                                        "trash",
+                                                        Loc.t("删除", "Delete"),
+                                                        "msg-delete-${message.id}",
+                                                        palette.bubbleMeText.copy(alpha = 0.62f),
+                                                    ) { vm.runtimeActions.requestDelete(routeGroupId, routeTopicId, message.id) }
                                                 }
                                                 if (message.status == "sending") {
                                                     AppText(
@@ -1238,7 +1274,7 @@ private fun MessageItem(
                     } else if (message.status == "failed") {
                         AppText(Loc.t("回复失败", "Reply failed"), color = palette.red, size = 11.5.sp)
                     }
-                    if (message.status != "running" && (tools.isNotEmpty() || hasText || images.isNotEmpty() || quoted != null)) {
+                    if (message.status != "running" && (tools.isNotEmpty() || hasText || images.isNotEmpty() || quoted != null || message.retryable || message.deletable)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1282,6 +1318,20 @@ private fun MessageItem(
                                     Loc.t("回复 @", "Reply @") + item.sender.name,
                                     "msg-reply-${message.id}",
                                 ) { vm.insertMention(item.sender.handle) }
+                            }
+                            if (message.retryable && message.id > 0L) {
+                                FooterIconAction(
+                                    "refresh",
+                                    Loc.t("重新发送", "Resend"),
+                                    "msg-resend-${message.id}",
+                                ) { vm.runtimeActions.resend(routeGroupId, routeTopicId, message.id) }
+                            }
+                            if (message.deletable && message.id > 0L) {
+                                FooterIconAction(
+                                    "trash",
+                                    Loc.t("删除", "Delete"),
+                                    "msg-delete-${message.id}",
+                                ) { vm.runtimeActions.requestDelete(routeGroupId, routeTopicId, message.id) }
                             }
                         }
                     }
@@ -1371,7 +1421,7 @@ fun MessageArea(
                     is DisplayItem.Time -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         AppText(item.text, color = palette.text3, size = 11.sp)
                     }
-                    is DisplayItem.Message -> MessageItem(item, state, vm, chatKey, mode, palette, route.groupId, messagesById)
+                    is DisplayItem.Message -> MessageItem(item, state, vm, chatKey, mode, palette, route.groupId, route.topicId, messagesById)
                 }
             }
             item(key = "older") {

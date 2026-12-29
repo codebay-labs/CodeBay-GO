@@ -193,6 +193,7 @@ data class ChatUiState(
     val highlightMessageId: Long = 0L,
     val highlightSeq: Long = 0L,
     val memberMgmt: MemberManagementState = MemberManagementState(),
+    val runtime: RuntimeUiState = RuntimeUiState(),
     val toast: ToastMessage? = null,
 )
 

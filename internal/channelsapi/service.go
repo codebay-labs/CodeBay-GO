@@ -286,6 +286,7 @@ func (s *Service) Register(reg *rpc.Registry) {
 	reg.Register(protocol.MethodChannelsRemoveWorktree, s.removeWorktree)
 	reg.Register(protocol.MethodChannelsRuntimeSnapshot, s.runtimeSnapshot)
 	reg.Register(protocol.MethodChannelsRemoteStatus, s.remoteStatus)
+	reg.Register(protocol.MethodChannelsPendingInputs, s.pendingInputs)
 	reg.Register(protocol.MethodChannelsProfilesList, s.profilesList)
 	reg.Register(protocol.MethodChannelsProfilesSave, s.profilesSave)
 	reg.Register(protocol.MethodChannelsProfilesDelete, s.profilesDelete)

@@ -187,6 +187,9 @@ object ApiParsing {
             dispatchMode = item.optString("dispatch_mode") ?: "",
             hop = item.optLong("hop", 0L).toInt(),
             context = context,
+            editable = item.optBool("editable", false),
+            retryable = item.optBool("retryable", false),
+            deletable = item.optBool("deletable", false),
         )
     }
 

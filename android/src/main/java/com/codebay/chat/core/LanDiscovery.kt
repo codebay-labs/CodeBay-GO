@@ -98,6 +98,7 @@ class LanDiscovery(context: Context) {
                                 deviceId = txt("id"),
                                 version = txt("v"),
                                 fingerprint = txt("fp").lowercase(),
+                                passwordPairing = txt("password") != "false",
                             )
                             onUpdate?.invoke(resolved.values.toList())
                         }

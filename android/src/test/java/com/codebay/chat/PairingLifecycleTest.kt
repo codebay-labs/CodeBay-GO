@@ -197,25 +197,29 @@ class PairingLifecycleTest {
         settle()
         assertEquals(Screen.ManualRelay, vm.state.screen)
 
+        val link = "codebay://pair#" + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(qr().toByteArray())
+        vm.submitQr("invalid")
+        assertTrue(vm.state.manualRelayError.isNotEmpty())
+        assertTrue(pairing.calls.isEmpty())
         pairing.failure = HttpFailure(502)
-        vm.submitManualRelay(relayOne, "device-12345678", code, fingerprint)
+        vm.submitQr(link)
         settle()
         assertEquals(Screen.ManualRelay, vm.state.screen)
         assertTrue(vm.state.manualRelayError.isNotEmpty())
         var call = pairing.calls.last()
-        assertEquals("manual", call.kind)
+        assertEquals("qr", call.kind)
         assertEquals(oldToken, call.proof?.token)
         assertEquals(oldToken, call.sentProof)
         assertEquals(SavedSession(relayOne, oldToken, fingerprint), sessions.saved)
 
         pairing.failure = null
-        vm.submitManualRelay(relayOne, "device-12345678", code, fingerprint)
+        vm.submitQr(link)
         settle()
         assertEquals(Screen.Home, vm.state.screen)
         val manualToken = sessions.saved?.token ?: error("missing rotated token")
         assertNotEquals(oldToken, manualToken)
         call = pairing.calls.last()
-        assertEquals("manual", call.kind)
+        assertEquals("qr", call.kind)
         assertEquals(oldToken, call.sentProof)
 
         vm.openConnect()
@@ -590,17 +594,6 @@ class PairingLifecycleTest {
             val route = invite.routes.first()
             val routeFingerprint = if (Bridge.requiresFingerprint(route.endpoint)) invite.fingerprint else null
             return complete("qr", route.endpoint, routeFingerprint, proof, invite.fingerprint)
-        }
-
-        override fun pairManual(
-            relayInput: String,
-            deviceId: String,
-            code: String,
-            fingerprint: String,
-            proof: PairingProof?,
-        ): Bridge {
-            val invite = Bridge.manualInvite(relayInput, deviceId, code, fingerprint)
-            return complete("manual", invite.endpoint, invite.fingerprint, proof)
         }
 
         override fun pairLan(

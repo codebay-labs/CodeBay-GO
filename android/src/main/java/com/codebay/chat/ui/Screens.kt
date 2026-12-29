@@ -328,7 +328,7 @@ fun ConnectScreen(state: ChatUiState, vm: ChatViewModel) {
                 icon = "qr",
             )
             AppText(
-                Loc.t("手动配置中继", "Set up relay manually"),
+                Loc.t("粘贴配对链接", "Paste pairing link"),
                 color = palette.primary,
                 size = 13.5.sp,
                 weight = FontWeight.SemiBold,
@@ -523,7 +523,7 @@ fun PairingScreen(vm: ChatViewModel) {
                 modifier = Modifier.padding(top = 24.dp),
             )
             AppText(
-                Loc.t("正在通过 Tailscale 建立安全连接，请稍候。", "Connecting securely over Tailscale. Please wait."),
+                Loc.t("正在检查局域网并连接电脑…", "Checking local connectivity and connecting…"),
                 color = palette.text3,
                 size = 14.sp,
                 lineHeight = 22.sp,
@@ -1206,7 +1206,7 @@ fun MeScreen(state: ChatUiState, vm: ChatViewModel) {
                     Loc.t("系统密钥库加密保存", "Encrypted in system keystore"),
                 )
             }
-            SectionLabel(Loc.t("线路选择", "Route"), Loc.t("无需重新配对即可切换", "Switch without pairing again"))
+            SectionLabel(Loc.t("线路选择", "Route"), Loc.t("局域网可用时优先直连", "LAN takes priority when reachable"))
             ListCard {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
@@ -1242,7 +1242,7 @@ fun MeScreen(state: ChatUiState, vm: ChatViewModel) {
             }
             SectionLabel(Loc.t("操作", "Actions"))
             ListCard {
-                ActionRow("shield", Loc.t("手动配置中继", "Set up relay manually"), false) { vm.openManualRelay() }
+                ActionRow("shield", Loc.t("粘贴配对链接", "Paste pairing link"), false) { vm.openManualRelay() }
                 InsetDivider(start = 14.dp)
                 ActionRow("refresh", Loc.t("更新代理", "Update proxy"), false) { vm.openUpdateProxy() }
                 InsetDivider(start = 14.dp)
@@ -2024,15 +2024,11 @@ private fun FormHeader(title: String, onBack: () -> Unit) {
 @Composable
 fun ManualRelayScreen(state: ChatUiState, vm: ChatViewModel) {
     val palette = LocalPalette.current
-    var relay by remember { mutableStateOf("") }
-    var deviceId by remember { mutableStateOf("") }
-    var code by remember { mutableStateOf("") }
-    var fingerprint by remember { mutableStateOf("") }
-    val busy = state.manualRelayBusy
+    var link by remember { mutableStateOf("") }
     Column(
         Modifier.fillMaxSize().background(palette.grouped).testTag("screen-manual-relay"),
     ) {
-        FormHeader(Loc.t("手动配置中继", "Manual relay"), vm::goBack)
+        FormHeader(Loc.t("粘贴配对链接", "Paste pairing link"), vm::goBack)
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -2051,14 +2047,14 @@ fun ManualRelayScreen(state: ChatUiState, vm: ChatViewModel) {
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 AppText(
-                    Loc.t("无需扫码，通过中继配对", "Pair through the relay without scanning"),
+                    Loc.t("在电脑端打开手机配对", "Open phone pairing on your computer"),
                     size = 14.5.sp,
                     weight = FontWeight.SemiBold,
                 )
                 AppText(
                     Loc.t(
-                        "在电脑端 CodeBay Go 的配对弹窗中复制完整中继地址、证书指纹和一次性配对码，或在下方填写服务器地址与设备 ID。请核对电脑端显示的证书指纹与下方一致；配对码 120 秒内有效且只能使用一次。",
-                        "Copy the full relay address, certificate fingerprint and one-time code from the CodeBay Go pairing panel, or enter the relay server and device ID below. Verify the fingerprint matches the one shown on your computer; codes expire in 120s and work once.",
+                        "选择局域网、Tailscale 或中继，按提示配置后点击“复制配对链接”。保持配对面板打开，将链接粘贴到下方。",
+                        "Choose LAN, Tailscale or relay, follow the setup instructions and copy the pairing link. Keep the panel open and paste the link below.",
                     ),
                     color = palette.text3,
                     size = 12.5.sp,
@@ -2066,52 +2062,17 @@ fun ManualRelayScreen(state: ChatUiState, vm: ChatViewModel) {
                 )
             }
             RelayTextField(
-                label = Loc.t("中继地址", "Relay address"),
-                value = relay,
-                placeholder = "https://relay.example.com/r/dev-12345678",
-                tag = "manual-relay-server",
+                label = Loc.t("配对链接", "Pairing link"),
+                value = link,
+                placeholder = "codebay://pair#…",
+                tag = "pairing-link",
                 onValueChange = {
-                    relay = it
+                    link = it
                     vm.clearManualRelayError()
                 },
-                enabled = !busy,
+                enabled = !state.manualRelayBusy,
+                maxLength = 768,
                 keyboardType = KeyboardType.Uri,
-            )
-            RelayTextField(
-                label = Loc.t("设备 ID（地址已含 /r/ 时可留空）", "Device ID (leave empty if the address has /r/)"),
-                value = deviceId,
-                placeholder = "dev-12345678",
-                tag = "manual-relay-device",
-                onValueChange = {
-                    deviceId = it
-                    vm.clearManualRelayError()
-                },
-                enabled = !busy,
-                maxLength = 64,
-            )
-            RelayTextField(
-                label = Loc.t("一次性配对码", "One-time pairing code"),
-                value = code,
-                placeholder = Loc.t("43 位配对码", "43-character pairing code"),
-                tag = "manual-relay-code",
-                onValueChange = {
-                    code = it
-                    vm.clearManualRelayError()
-                },
-                enabled = !busy,
-                maxLength = 128,
-            )
-            RelayTextField(
-                label = Loc.t("电脑端证书指纹（64 位十六进制）", "Computer certificate fingerprint (64 hex characters)"),
-                value = fingerprint,
-                placeholder = Loc.t("电脑端配对弹窗显示的 64 位证书指纹", "64-character fingerprint shown in the computer pairing panel"),
-                tag = "manual-relay-fingerprint",
-                onValueChange = {
-                    fingerprint = it
-                    vm.clearManualRelayError()
-                },
-                enabled = !busy,
-                maxLength = 64,
             )
             if (state.manualRelayError.isNotEmpty()) {
                 AppText(
@@ -2123,16 +2084,16 @@ fun ManualRelayScreen(state: ChatUiState, vm: ChatViewModel) {
                 )
             }
             PrimaryButton(
-                if (busy) Loc.t("连接中…", "Connecting…") else Loc.t("连接并配对", "Pair & connect"),
-                { vm.submitManualRelay(relay, deviceId, code, fingerprint) },
+                if (state.manualRelayBusy) Loc.t("连接中…", "Connecting…") else Loc.t("连接并配对", "Pair & connect"),
+                { vm.submitQr(link.trim()) },
                 modifier = Modifier.fillMaxWidth(),
-                enabled = !busy && relay.trim().isNotEmpty() && code.trim().isNotEmpty() && fingerprint.trim().isNotEmpty(),
+                enabled = !state.manualRelayBusy && link.isNotBlank(),
                 height = 44.dp,
             )
             AppText(
                 Loc.t(
-                    "只需填写配对码与证书指纹，不要填写服务器密钥；中继只转发端到端加密的密文。配对成功后会在电脑端显示新设备；取消配对后需重新扫码或输入新的配对码。",
-                    "Only enter the pairing code and certificate fingerprint, never a server key; the relay forwards only end-to-end encrypted bytes. A successful pairing appears on the computer; re-pair after unpairing.",
+                    "链接仅可使用一次，请勿转发。只粘贴自己电脑生成的链接，无需输入服务器密钥。",
+                    "Keep this one-time link private. Only paste links from your own computer. No server key is needed.",
                 ),
                 color = palette.text3,
                 size = 11.5.sp,

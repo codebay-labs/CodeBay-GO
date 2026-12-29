@@ -530,3 +530,22 @@ func TestTunnelForwardsEncryptedRequestsThroughRelay(t *testing.T) {
 		t.Fatalf("after reconnect status=%d", status)
 	}
 }
+
+func TestRelayBurstDoesNotDropPendingResponse(t *testing.T) {
+	dc := &desktopConn{}
+	ps := &phoneStream{dc: dc, out: make(chan []byte, 1), done: make(chan struct{})}
+	ps.once.Do(func() {}) // No live socket in this queue test.
+	s := NewServer("shared-key")
+	s.streams[1] = ps
+	ps.out <- []byte("first")
+	go func() { time.Sleep(20 * time.Millisecond); <-ps.out }()
+	s.dispatchBinary(dc, encodeStreamFrame(1, []byte("last")))
+	select {
+	case data := <-ps.out:
+		if string(data) != "last" {
+			t.Fatal("lost response")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("response stalled")
+	}
+}

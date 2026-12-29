@@ -28,26 +28,11 @@ import kotlin.math.min
 
 internal interface PairingOperations {
     fun pairQr(qr: String, proof: PairingProof?): Bridge
-    fun pairManual(
-        relayInput: String,
-        deviceId: String,
-        code: String,
-        fingerprint: String,
-        proof: PairingProof?,
-    ): Bridge
     fun pairLan(endpoint: String, password: String, fingerprint: String, proof: PairingProof?): Bridge
 }
 
 private object BridgePairingOperations : PairingOperations {
     override fun pairQr(qr: String, proof: PairingProof?): Bridge = Bridge.pair(qr, proof)
-
-    override fun pairManual(
-        relayInput: String,
-        deviceId: String,
-        code: String,
-        fingerprint: String,
-        proof: PairingProof?,
-    ): Bridge = Bridge.pairManual(relayInput, deviceId, code, fingerprint, proof)
 
     override fun pairLan(endpoint: String, password: String, fingerprint: String, proof: PairingProof?): Bridge =
         Bridge.pairLan(endpoint, password, fingerprint, proof)
@@ -386,7 +371,7 @@ class ChatViewModel internal constructor(
             callback = { services ->
                 postMain {
                     if (gen == generation && state.screen == Screen.Connect && state.lanScanning) {
-                        state = state.copy(lanServices = services)
+                        state = state.copy(lanServices = services.filter { it.passwordPairing })
                     }
                 }
             },
@@ -433,77 +418,6 @@ class ChatViewModel internal constructor(
         return PairingProof(saved.token, saved.endpoint, saved.desktopFingerprintValue())
     }
 
-    fun submitManualRelay(relayInput: String, deviceId: String, code: String, fingerprint: String) {
-        if (state.manualRelayBusy) return
-        val trimmedCode = code.trim()
-        val trimmedFingerprint = fingerprint.trim().lowercase()
-        val invite = try {
-            Bridge.manualInvite(relayInput, deviceId, trimmedCode, trimmedFingerprint)
-        } catch (_: IllegalArgumentException) {
-            state = state.copy(
-                manualRelayError = Loc.t(
-                    "请填写有效的中继地址、设备 ID、64 位证书指纹与 43 位配对码",
-                    "Enter a valid relay address, device ID, 64-character certificate fingerprint and 43-character code",
-                ),
-            )
-            return
-        }
-        val gen = generation
-        state = state.copy(manualRelayBusy = true, manualRelayError = "")
-        viewModelScope.launch {
-            val result = withContext(ioDispatcher) {
-                val proof = loadPairingProof()
-                runCatching {
-                    pairing.pairManual(
-                        invite.endpoint,
-                        "",
-                        invite.code,
-                        invite.fingerprint ?: trimmedFingerprint,
-                        proof,
-                    )
-                }
-            }
-            if (gen != generation) return@launch
-            val paired = result.getOrNull()
-            if (paired == null) {
-                val failure = result.exceptionOrNull()
-                val message = when {
-                    failure != null && RelayE2ee.isPinFailure(failure) ->
-                        Loc.t(
-                            "证书指纹不匹配或连接被篡改，请核对电脑端显示的证书指纹后重试",
-                            "Certificate fingerprint mismatch or tampered connection; verify the fingerprint shown on your computer",
-                        )
-                    failure is HttpFailure && failure.status in 400..404 ->
-                        Loc.t("配对码无效或已过期，请在电脑上重新生成", "Pairing code is invalid or expired. Generate a new one on the computer.")
-                    failure is HttpFailure && failure.status == 429 ->
-                        Loc.t("尝试次数过多，请稍后再试", "Too many attempts. Try again later")
-                    failure is RouteWriteUncertainException ->
-                        Loc.t(
-                            "配对结果未确认，请先在电脑端查看已配对设备后再重试",
-                            "Pairing result unconfirmed; check the paired devices on your computer before retrying",
-                        )
-                    else -> Loc.t("无法连接中继服务器，请检查地址和网络", "Cannot reach the relay server. Check the address and network.")
-                }
-                state = state.copy(manualRelayBusy = false, manualRelayError = message)
-                return@launch
-            }
-            if (!adoptPaired(paired, clearOldCache = true, routes = listOf(PairRoute(PairRouteKind.Relay, invite.endpoint)))) {
-                state = state.copy(
-                    manualRelayBusy = false,
-                    manualRelayError = Loc.t(
-                        "无法保存配对信息，请重试",
-                        "Could not save the pairing. Please try again.",
-                    ),
-                )
-                return@launch
-            }
-            state = state.copy(manualRelayBusy = false, manualRelayError = "")
-            openScreen(Screen.Home)
-            refresh()
-            startPairedDiscovery()
-        }
-    }
-
     fun onNetworkChanged() {
         repository.onNetworkChanged()
         if (!foreground || bridge == null) return
@@ -515,7 +429,7 @@ class ChatViewModel internal constructor(
         if (!foreground) return
         val current = bridge ?: return
         val activeAddress = repository.currentAddress().ifEmpty { current.address }
-        if (!activeAddress.startsWith("https://")) return
+        if (Bridge.routeKind(activeAddress) == PairRouteKind.Lan) return
         if (state.screen == Screen.Connect || state.screen == Screen.Scan ||
             state.screen == Screen.Pairing || state.screen == Screen.ManualRelay
         ) {
@@ -720,36 +634,47 @@ class ChatViewModel internal constructor(
     }
 
     fun submitQr(qr: String) {
-        if (state.screen != Screen.Scan) return
+        val pasted = state.screen == Screen.ManualRelay
+        if (state.screen != Screen.Scan && !pasted) return
         val invite = runCatching { Bridge.parseInvite(qr) }.getOrNull()
+        if (pasted && (invite == null || !qr.startsWith("codebay://pair#"))) {
+            state = state.copy(manualRelayError = Loc.t("请粘贴电脑端复制的完整配对链接", "Paste the complete pairing link from your computer"))
+            return
+        }
+        if (pasted && state.manualRelayBusy) return
         val parsedRoutes = invite?.routes.orEmpty()
         val gen = generation
-        state = state.copy(screen = Screen.Pairing, overlay = Overlay.None)
+        state = if (pasted) state.copy(manualRelayBusy = true, manualRelayError = "")
+        else state.copy(screen = Screen.Pairing, overlay = Overlay.None)
         viewModelScope.launch {
             val result = withContext(ioDispatcher) {
                 val proof = loadPairingProof()
                 runCatching { pairing.pairQr(qr, proof) }
             }
-            if (gen != generation) return@launch
+            if (gen != generation || (pasted && state.screen != Screen.ManualRelay)) return@launch
             val paired = result.getOrNull()
-            if (paired == null) {
-                val failure = result.exceptionOrNull()
-                state = state.copy(screen = Screen.Failed)
-                if (failure != null && RelayE2ee.isPinFailure(failure)) {
-                    toast(
-                        Loc.t(
-                            "证书指纹不匹配或连接被篡改，请刷新电脑端二维码后重试",
-                            "Certificate fingerprint mismatch or tampered connection; refresh the QR code on your computer and retry",
-                        ),
-                    )
+            val failure = result.exceptionOrNull()
+            if (paired == null || !adoptPaired(paired, clearOldCache = true, routes = parsedRoutes, desktopFingerprint = invite?.fingerprint)) {
+                val message = when {
+                    paired != null -> Loc.t("无法保存配对信息，请重试", "Could not save pairing. Please retry.")
+                    failure != null && RelayE2ee.isPinFailure(failure) ->
+                        Loc.t("证书指纹不匹配，请检查电脑端链接", "Certificate mismatch. Check the link on your computer.")
+                    failure is RouteWriteUncertainException ->
+                        Loc.t("配对结果未确认，请先检查电脑端设备列表", "Pairing unconfirmed. Check the computer's device list first.")
+                    failure is HttpFailure && failure.status == 429 ->
+                        Loc.t("尝试次数过多，请稍后再试", "Too many attempts. Try again later.")
+                    failure is HttpFailure && failure.status in 400..404 ->
+                        Loc.t("配对码已失效，请刷新二维码", "Pairing code invalid. Refresh the QR code.")
+                    else -> Loc.t("无法连接电脑，请检查所选线路和网络", "Cannot reach your computer. Check the selected mode and network.")
+                }
+                if (pasted) state = state.copy(manualRelayBusy = false, manualRelayError = message)
+                else {
+                    state = state.copy(screen = if (paired == null) Screen.Failed else Screen.Scan)
+                    toast(message)
                 }
                 return@launch
             }
-            if (!adoptPaired(paired, clearOldCache = true, routes = parsedRoutes, desktopFingerprint = invite?.fingerprint)) {
-                state = state.copy(screen = Screen.Scan, overlay = Overlay.None)
-                toast(Loc.t("无法保存配对信息，请重试", "Could not save the pairing. Please try again."))
-                return@launch
-            }
+            state = state.copy(manualRelayBusy = false, manualRelayError = "")
             openScreen(Screen.Home)
             refresh()
             startPairedDiscovery()
@@ -2111,7 +2036,7 @@ class ChatViewModel internal constructor(
 
     fun goBack(): Boolean {
         val current = state
-        if (current.unpairing) return true
+        if (current.unpairing || current.manualRelayBusy) return true
         if (current.overlay != Overlay.None) {
             state = current.copy(overlay = Overlay.None)
             return true

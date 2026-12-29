@@ -206,9 +206,15 @@ class Bridge private constructor(
         }
 
         fun parseInvite(qr: String): PairingInvite {
-            require(qr.toByteArray(Charsets.UTF_8).size <= 512)
+            val prefix = "codebay://pair#"
+            val payload = if (qr.startsWith(prefix)) {
+                require(qr.length <= 700)
+                val data = Base64.getUrlDecoder().decode(qr.removePrefix(prefix))
+                data.decodeToString(throwOnInvalidSequence = true)
+            } else qr
+            require(payload.toByteArray(Charsets.UTF_8).size <= 512)
             val root = try {
-                Json.parse(qr)
+                Json.parse(payload)
             } catch (_: Exception) {
                 throw IllegalArgumentException("invite")
             } as? JValue.Obj ?: throw IllegalArgumentException("invite")
@@ -276,7 +282,7 @@ class Bridge private constructor(
                 listOf(PairRoute(routeKind(invite.endpoint), invite.endpoint))
             }
             var lastFailure: Throwable = IllegalArgumentException("endpoint")
-            for (route in routes) {
+            for (route in routes.sortedBy { it.kind != PairRouteKind.Lan }) {
                 val fp = if (requiresFingerprint(route.endpoint)) invite.fingerprint else null
                 val client = try {
                     Bridge(route.endpoint, invite.code, fp, connectTimeoutMs = 4000, readTimeoutMs = 10000)
@@ -326,7 +332,8 @@ class Bridge private constructor(
          * (401/403/404) proves that a server is listening at the endpoint.
          */
         private fun probeReachable(client: Bridge): Boolean {
-            val unauth = Bridge(client.address, "", client.tlsFingerprint, 2500, 3000)
+            val local = routeKind(client.address) == PairRouteKind.Lan
+            val unauth = Bridge(client.address, "", client.tlsFingerprint, if (local) 850 else 4000, if (local) 2000 else 10000)
             return try {
                 unauth.call("direct", emptyMap())
                 true
@@ -383,30 +390,9 @@ class Bridge private constructor(
             } else {
                 require(tlsFingerprint == null)
             }
-            return Bridge(endpoint, token, tlsFingerprint)
-        }
-
-        fun pairManual(
-            relayInput: String,
-            deviceId: String,
-            code: String,
-            fingerprint: String,
-            proof: PairingProof? = null,
-        ): Bridge {
-            val invite = manualInvite(relayInput, deviceId, code, fingerprint)
-            val client = Bridge(invite.endpoint, invite.code, invite.fingerprint, connectTimeoutMs = 4000, readTimeoutMs = 10000)
-            val response = try {
-                if (!probeReachable(client)) throw IllegalArgumentException("endpoint")
-                requestPair(
-                    client,
-                    "pair",
-                    emptyMap(),
-                    matchingProofToken(proof, invite.endpoint, invite.fingerprint),
-                )
-            } catch (e: java.io.IOException) {
-                throw com.codebay.chat.core.RouteWriteUncertainException(e)
-            }
-            return Bridge(invite.endpoint, parsePairResponse(response), invite.fingerprint)
+            return if (routeKind(endpoint) == PairRouteKind.Lan) {
+                Bridge(endpoint, token, tlsFingerprint, connectTimeoutMs = 1000)
+            } else Bridge(endpoint, token, tlsFingerprint)
         }
 
         fun pairLan(

@@ -270,6 +270,10 @@ func (c *pairingController) resumeLocked(delay time.Duration) {
 // same port with an active code is idempotent; a different port replaces the
 // listener (and drops sessions for the old endpoint).
 func (c *pairingController) Start(port int) (pairingSnapshot, error) {
+	return c.start(port, false)
+}
+
+func (c *pairingController) start(port int, lanFirst bool) (pairingSnapshot, error) {
 	if port < 1 || port > 65535 {
 		return pairingSnapshot{}, protocol.Errorf(protocol.CodeInvalidParams, "port must be between 1 and 65535")
 	}
@@ -281,12 +285,23 @@ func (c *pairingController) Start(port int) (pairingSnapshot, error) {
 	if !c.enabled || c.backend == nil {
 		return pairingSnapshot{}, pairingUnavailableError()
 	}
-	if c.tailscale == nil && !c.canStandaloneLocked() {
-		return pairingSnapshot{}, pairingUnavailableError()
-	}
 
 	if err := c.loadLocked(); err != nil {
 		return pairingSnapshot{}, err
+	}
+	// Enable QR-only LAN on first interactive setup. Respect an explicit opt-out.
+	if lanFirst && c.sessionFile != "" {
+		if _, err := os.Stat(c.lanConfigPath()); os.IsNotExist(err) {
+			if err := c.saveLANLocked(true, 0, nil); err != nil {
+				return pairingSnapshot{}, err
+			}
+			if c.running {
+				c.startLANLocked(false)
+			}
+		}
+	}
+	if c.tailscale == nil && !c.canStandaloneLocked() {
+		return pairingSnapshot{}, pairingUnavailableError()
 	}
 	endpoint := ""
 	var tsErr error
@@ -305,7 +320,7 @@ func (c *pairingController) Start(port int) (pairingSnapshot, error) {
 // canStandaloneLocked reports whether a usable LAN or relay path is configured,
 // allowing pairing to run without a Tailscale endpoint.
 func (c *pairingController) canStandaloneLocked() bool {
-	return (c.lanEnabled && c.lanAuth != nil) || (c.relay.URL != "" && c.relay.Key != "")
+	return c.lanEnabled || (c.relay.URL != "" && c.relay.Key != "")
 }
 
 func (c *pairingController) localEndpoint(port int) (string, error) {
@@ -331,6 +346,9 @@ func (c *pairingController) bindLocked(port int, endpoint string, issueCode bool
 	c.cleanupExitedLocked()
 
 	if c.running && c.port == port && c.endpoint == endpoint {
+		if issueCode && c.lanEnabled && c.lanRun == nil {
+			c.startLANLocked(false)
+		}
 		c.syncRoutesLocked(issueCode)
 		if issueCode {
 			if snap := c.pairing.Snapshot(); snap.State != chatbridge.PairStateActive && c.hasPairingRouteLocked() {
@@ -438,6 +456,16 @@ func (c *pairingController) Refresh() (pairingSnapshot, error) {
 	c.cleanupExitedLocked()
 	if c.closed || !c.running || c.pairing == nil {
 		return pairingSnapshot{}, pairingNotRunningError()
+	}
+	// The user may have installed or connected Tailscale while the panel
+	// was already serving LAN or relay invitations.
+	if c.endpoint == "" && c.tailscale != nil {
+		if endpoint, err := c.localEndpoint(c.port); err == nil {
+			return c.bindLocked(c.port, endpoint, true)
+		}
+	}
+	if c.lanEnabled && c.lanRun == nil {
+		c.startLANLocked(false)
 	}
 	c.syncRoutesLocked(false)
 	if !c.hasPairingRouteLocked() {
@@ -634,13 +662,16 @@ func (h *handler) registerPairingRPCs() {
 	})
 	h.rpc.Register(protocol.MethodChatPairStart, func(_ context.Context, raw json.RawMessage) (any, error) {
 		port := defaultPairingPort
+		var lanFirst bool
 		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && string(trimmed) != "null" {
 			var p struct {
-				Port *int `json:"port"`
+				Port     *int `json:"port"`
+				LANFirst bool `json:"lan_first"`
 			}
 			if err := json.Unmarshal(trimmed, &p); err != nil {
 				return nil, protocol.Errorf(protocol.CodeInvalidParams, "port must be an integer between 1 and 65535")
 			}
+			lanFirst = p.LANFirst
 			if p.Port != nil {
 				port = *p.Port
 			}
@@ -651,7 +682,7 @@ func (h *handler) registerPairingRPCs() {
 		if h.pairing == nil {
 			return nil, pairingUnavailableError()
 		}
-		return h.pairing.Start(port)
+		return h.pairing.start(port, lanFirst)
 	})
 	h.rpc.Register(protocol.MethodChatPairSnapshot, func(context.Context, json.RawMessage) (any, error) {
 		if h.pairing == nil {

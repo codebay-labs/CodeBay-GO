@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -17,6 +18,11 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+)
+
+var (
+	ErrUnauthorized    = errors.New("relay rejected registration: unauthorized")
+	ErrUpgradeRequired = errors.New("relay requires upgrade")
 )
 
 // TunnelConfig configures the desktop outbound relay tunnel.
@@ -117,6 +123,9 @@ func (t *Tunnel) Run(ctx context.Context) {
 			return
 		}
 		err := t.runOnce(ctx)
+		if t.connected.Swap(false) {
+			backoff = time.Second
+		}
 		t.notify(false, err)
 		if ctx.Err() != nil {
 			return
@@ -148,13 +157,29 @@ func (t *Tunnel) runOnce(ctx context.Context) error {
 		return fmt.Errorf("relay connection failed")
 	}
 	conn.SetReadLimit(MaxStreamFrameBytes + 8 + 1024)
+	// Control frames keep idle proxies alive and bound silent half-open connections.
+	const pingInterval = 15 * time.Second
+	renew := func(string) error { return conn.SetReadDeadline(time.Now().Add(3 * pingInterval)) }
+	conn.SetPongHandler(renew)
+	_ = renew("")
 	stopWatch := make(chan struct{})
 	defer close(stopWatch)
 	go func() {
-		select {
-		case <-ctx.Done():
-			_ = conn.Close()
-		case <-stopWatch:
+		ticker := time.NewTicker(pingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				if conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)) != nil {
+					_ = conn.Close()
+					return
+				}
+			case <-ctx.Done():
+				_ = conn.Close()
+				return
+			case <-stopWatch:
+				return
+			}
 		}
 	}()
 
@@ -203,7 +228,6 @@ func (t *Tunnel) runOnce(ctx context.Context) error {
 	var streamsMu sync.Mutex
 	streams := make(map[uint64]*tunnelStream)
 	defer func() {
-		t.connected.Store(false)
 		listener.Close()
 		streamsMu.Lock()
 		remaining := make([]*tunnelStream, 0, len(streams))
@@ -254,7 +278,7 @@ func (t *Tunnel) runOnce(ctx context.Context) error {
 		switch f.Type {
 		case "registered":
 			if f.Protocol != TunnelProtocolVersion {
-				return fmt.Errorf("relay protocol mismatch; upgrade relay")
+				return ErrUpgradeRequired
 			}
 			if !registered {
 				registered = true
@@ -263,10 +287,10 @@ func (t *Tunnel) runOnce(ctx context.Context) error {
 			}
 		case "error":
 			if f.Error == "upgrade_required" {
-				return fmt.Errorf("relay requires upgrade")
+				return ErrUpgradeRequired
 			}
 			if f.Error == "unauthorized" {
-				return fmt.Errorf("relay rejected registration: unauthorized")
+				return ErrUnauthorized
 			}
 			return fmt.Errorf("relay rejected registration")
 		case "open":

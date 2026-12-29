@@ -108,6 +108,7 @@ data class LanService(
     val deviceId: String = "",
     val version: String = "",
     val fingerprint: String = "",
+    val passwordPairing: Boolean = true,
 )
 
 data class ChatUiState(

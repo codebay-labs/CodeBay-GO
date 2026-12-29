@@ -1,5 +1,8 @@
 package com.codebay.chat
 
+import com.codebay.chat.ui.decodeQr
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
 import com.codebay.chat.core.ChatRepository
 import com.codebay.chat.core.ChatTransport
 import com.codebay.chat.core.JValue
@@ -118,6 +121,26 @@ class MultiRouteTest {
         )
     }
 
+    @Test
+    fun linkRoundTripUsesQrValidation() {
+        val qr = qrV3("""{"r":"$relay","l":["$lanOne"]}""")
+        val link = "codebay://pair#" + Base64.getUrlEncoder().withoutPadding().encodeToString(qr.toByteArray())
+        assertEquals(Bridge.parseInvite(qr), Bridge.parseInvite(link))
+        assertThrows(IllegalArgumentException::class.java) { Bridge.parseInvite(link + "?extra") }
+    }
+
+    @Test
+    fun denseQrDecodesFromPaddedLandscapeCameraFrame() {
+        val payload = qrV3("""{"r":"$relay","l":["$lanOne","$lanTwo"]}""")
+        val matrix = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, 320, 320)
+        val stride = 1312
+        val frame = ByteArray(stride * 960) { 0xff.toByte() }
+        for (y in 0 until 320) for (x in 0 until 320) {
+            if (matrix[x, y]) frame[(320 + x) * stride + 799 - y] = 0
+        }
+        assertEquals(payload, decodeQr(frame, stride, 1280, 960))
+    }
+
     private class FakeTransport : ChatTransport {
         val calls = mutableListOf<Pair<String, String>>()
         var handler: suspend (Bridge, String) -> JValue = { _, _ -> throw AssertionError("unexpected call") }
@@ -126,6 +149,22 @@ class MultiRouteTest {
             calls += bridge.address to action
             return handler(bridge, action)
         }
+    }
+
+    @Test
+    fun relayRecoversOneInterruptedReadAndNeverRetriesSend() = runBlocking {
+        val transport = FakeTransport()
+        val repo = ChatRepository(transport) {}
+        repo.updatePairing(Bridge.restore(relay, token, fingerprint))
+        transport.handler = { _, action ->
+            if (transport.calls.size == 1 || action == "send") throw IOException("reset")
+            Json.parse("""{"messages":[],"has_more":false}""")
+        }
+        repo.fetchPage(Route("g", "t"), 0, { true })
+        assertThrows(RouteWriteUncertainException::class.java) {
+            runBlocking { repo.send(Route("g", "t"), "hello") }
+        }
+        assertEquals(listOf("messages", "messages", "send"), transport.calls.map { it.second })
     }
 
     @Test
@@ -144,6 +183,7 @@ class MultiRouteTest {
         // Auto read fails over from Tailscale to the relay without a new pairing.
         transport.handler = { bridge, action ->
             when {
+                bridge.address == lanOne -> throw IOException("LAN down")
                 bridge.address == tailscale -> throw IOException("tailscale down")
                 bridge.address == relay && action == "messages" ->
                     Json.parse("""{"messages":[{"id":7,"sender":"Dev","text":"hi"}],"has_more":false}""")
@@ -153,7 +193,7 @@ class MultiRouteTest {
         val page = repo.fetchPage(Route("g", "t"), 0, { true })
         assertEquals(listOf(7L), page?.messages?.map { it.id })
         assertEquals(
-            listOf(tailscale to "messages", relay to "messages"),
+            listOf(lanOne to "messages", tailscale to "messages", relay to "messages"),
             transport.calls,
         )
         assertEquals(RouteMode.Relay, repo.routeStatus().mode)
@@ -178,7 +218,7 @@ class MultiRouteTest {
         transport.calls.clear()
         repo.updatePairing(
             Bridge.restore(tailscale, token),
-            listOf(PairRoute(PairRouteKind.Tailscale, tailscale), PairRoute(PairRouteKind.Lan, lanOne)),
+            listOf(PairRoute(PairRouteKind.Tailscale, tailscale)),
             RoutePreference.Relay,
             fingerprint,
         )

@@ -52,7 +52,7 @@ type Config struct {
 	MaxSendBodyBytes int64
 	MaxTextBytes     int
 	MaxTitleBytes    int
-	// AllowLAN enables private-network requests authenticated by LANAuth
+	// AllowLAN permits QR pairing and bearer sessions on private networks
 	// instead of the Tailscale peer check. Tailscale requests keep the peer
 	// check when both transports share a handler.
 	AllowLAN bool
@@ -249,7 +249,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			lanIP, lanOK := remoteIP(r.RemoteAddr)
-			if !s.allowLAN || s.lanAuth == nil || !lanOK || !isLANPeerIP(lanIP) {
+			if !s.allowLAN || (s.lanAuth == nil && s.pairing == nil) || !lanOK || !isLANPeerIP(lanIP) {
 				writeError(w, http.StatusForbidden, "forbidden")
 				return
 			}

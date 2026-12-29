@@ -14,7 +14,9 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/chatbridge"
@@ -25,6 +27,7 @@ import (
 )
 
 const (
+	lanPortAttempts = 16
 	lanConfigName   = "phone-pairing-lan.json"
 	relayConfigName = "phone-pairing-relay.json"
 )
@@ -200,6 +203,9 @@ func (c *pairingController) desiredLANPortLocked() (int, error) {
 	port := c.lanPort
 	if port == 0 {
 		port = c.port + 1
+		if c.port > 65535-lanPortAttempts {
+			port = c.port - 1
+		}
 	}
 	if port < 1 || port > 65535 || port == c.port {
 		return 0, errors.New("invalid lan port")
@@ -335,7 +341,7 @@ func (c *pairingController) hasPairingRouteLocked() bool {
 	if c.pairing == nil || !c.running {
 		return false
 	}
-	return (c.run != nil && c.endpoint != "") || (c.lanActive && c.lanRun != nil && c.lanFingerprint != "") || (c.relayConnected && c.relayFingerprint != "")
+	return (c.run != nil && c.endpoint != "") || (c.lanActive && c.lanRun != nil && c.lanFingerprint != "" && len(c.lanHostsLocked()) > 0) || (c.relayConnected && c.relayFingerprint != "")
 }
 
 // syncDirectLocked publishes LAN/TLS direct state without taking any lock that
@@ -354,8 +360,8 @@ func (c *pairingController) syncDirectLocked() {
 }
 
 func (c *pairingController) startLANLocked(force bool) {
-	if !c.running || !c.lanEnabled || c.lanAuth == nil || c.lanAuth == c.lanRunAuth && !force && c.lanRun != nil {
-		if !c.lanEnabled || c.lanAuth == nil {
+	if !c.running || !c.lanEnabled || c.lanAuth == c.lanRunAuth && !force && c.lanRun != nil {
+		if !c.lanEnabled {
 			c.stopLANLocked()
 		} else {
 			c.syncDirectLocked()
@@ -375,12 +381,29 @@ func (c *pairingController) startLANLocked(force bool) {
 		c.syncDirectLocked()
 		return
 	}
-	addr := fmt.Sprintf("0.0.0.0:%d", port)
-	ln, err := c.listen("tcp4", addr)
-	if err != nil {
-		c.lanErr = "lan listener unavailable"
-		c.syncDirectLocked()
-		return
+	// Bind each candidate directly so another process cannot take a probed
+	// port between selection and use. Never move an explicitly chosen port.
+	var ln net.Listener
+	for attempt := 0; ; attempt++ {
+		ln, err = c.listen("tcp4", fmt.Sprintf("0.0.0.0:%d", port))
+		if err == nil {
+			break
+		}
+		// Windows reports Winsock WSAEADDRINUSE for TCP listeners.
+		busy := errors.Is(err, syscall.EADDRINUSE) || (runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(10048)))
+		if !busy {
+			c.lanErr = "lan listener unavailable"
+			return
+		}
+		if c.lanPort != 0 || attempt+1 >= lanPortAttempts {
+			c.lanErr = "lan port in use"
+			return
+		}
+		if c.port > 65535-lanPortAttempts {
+			port--
+		} else {
+			port++
+		}
 	}
 	srv, err := chatbridge.NewServer(chatbridge.Config{
 		Backend:          c.backend,
@@ -422,8 +445,9 @@ func (c *pairingController) startLANLocked(force bool) {
 		Port:     port,
 		ID:       c.relay.ID,
 		TXT: map[string]string{
-			"name": "CodeBay Go",
-			"fp":   material.fingerprint,
+			"name":     "CodeBay Go",
+			"fp":       material.fingerprint,
+			"password": fmt.Sprint(c.lanAuth != nil),
 		},
 	})
 	if err == nil {
@@ -515,6 +539,8 @@ func (c *pairingController) startRelayLocked() {
 			TLSClientConfig:  &tls.Config{RootCAs: c.relayRootCAs},
 		}
 	}
+	gen := c.relayGen + 1
+	pairing := c.pairing
 	tunnel, err := relay.NewTunnel(relay.TunnelConfig{
 		URL:       c.relay.URL,
 		Key:       c.relay.Key,
@@ -523,6 +549,32 @@ func (c *pairingController) startRelayLocked() {
 		Handler:   handler,
 		TLSConfig: tlsCfg,
 		Dialer:    dialer,
+		OnChange: func(connected bool, err error) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if c.relayGen != gen || c.pairing != pairing {
+				return
+			}
+			switch {
+			case connected:
+				c.relayErr = ""
+			case errors.Is(err, relay.ErrUnauthorized):
+				c.relayErr = "unauthorized"
+			case errors.Is(err, relay.ErrUpgradeRequired):
+				c.relayErr = "upgrade_required"
+			default:
+				c.relayErr = "reconnecting"
+			}
+			if c.relayConnected == connected {
+				return
+			}
+			c.relayConnected = connected
+			issue := c.awaitInitialCode && connected
+			c.syncRoutesLocked(issue)
+			if issue && pairing.Snapshot().State == chatbridge.PairStateActive {
+				c.awaitInitialCode = false
+			}
+		},
 	})
 	if err != nil {
 		c.relayErr = "invalid relay settings"
@@ -532,47 +584,8 @@ func (c *pairingController) startRelayLocked() {
 	c.relayCancel = cancel
 	c.relayConnected = false
 	c.relayErr = ""
-	gen := c.relayGen + 1
 	c.relayGen = gen
-	pairing := c.pairing
-	fingerprint := material.fingerprint
-	base := strings.TrimRight(c.relay.URL, "/") + "/r/" + c.relay.ID
 	go tunnel.Run(ctx)
-	// OnChange callback is attached separately via a tiny adapter below.
-	go c.watchRelay(ctx, gen, base, fingerprint, pairing, tunnel)
-}
-
-// watchRelay waits for the tunnel's connection state through a shared flag.
-func (c *pairingController) watchRelay(ctx context.Context, gen int, base, fingerprint string, pairing *chatbridge.Pairing, tunnel *relay.Tunnel) {
-	connected := false
-	for {
-		state := tunnel.Connected()
-		if state != connected {
-			connected = state
-			c.mu.Lock()
-			if c.relayGen == gen && c.pairing == pairing {
-				c.relayConnected = connected
-				c.relayFingerprint = fingerprint
-				if connected {
-					c.relayErr = ""
-				} else {
-					c.relayErr = "reconnecting"
-				}
-				_ = base
-				issue := c.awaitInitialCode && connected
-				c.syncRoutesLocked(issue)
-				if issue && c.pairing.Snapshot().State == chatbridge.PairStateActive {
-					c.awaitInitialCode = false
-				}
-			}
-			c.mu.Unlock()
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(250 * time.Millisecond):
-		}
-	}
 }
 
 func (c *pairingController) stopRelayLocked() {
@@ -647,9 +660,6 @@ func (c *pairingController) configureLAN(enabled *bool, password *string, port *
 			return pairingSnapshot{}, protocol.Errorf(protocol.CodeInvalidParams, "lan password must be 8 to 128 characters")
 		}
 		nextAuth = auth
-	}
-	if nextEnabled && nextAuth == nil {
-		return pairingSnapshot{}, protocol.Errorf(protocol.CodeInvalidParams, "lan password is required")
 	}
 	if password == nil && port == nil && enabled == nil {
 		return pairingSnapshot{}, protocol.Errorf(protocol.CodeInvalidParams, "missing lan options")

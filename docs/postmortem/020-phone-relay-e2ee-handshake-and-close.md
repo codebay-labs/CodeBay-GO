@@ -38,3 +38,11 @@ ps.drainAndClose()
 - `RelayFrameTest` / `RelayMessageTest` 校验三种长度与 close 帧的 MASK 位，并覆盖分片重组、交错 ping/pong、非法控制/续帧、掩码服务端帧与关闭帧。
 - `TestKotlinAndroidClientInterop` 使用真实 Android 编译产物 `RelayE2ee` 对接 Go `NewServer`/`NewTunnel`，连续完成 140 KiB 请求响应、`pair`、`requestJson` 与 401 错误路径。
 - 修改 Android 后按序执行 Gradle 单测/构建；Go 侧定向运行 `./internal/relay/` 并更新 `make build`。
+
+## 后续排查：慢速手机和空闲隧道
+
+手机端写出速度低于桌面端时，32 帧队列短暂满载就会触发关闭，已排队的响应也被丢弃。即使桌面没有主动关闭流，手机仍可能读到截断的响应。另一个风险是无心跳的空闲 WebSocket 被代理回收，桌面无法及时发现，且每次断线后等待重连的时间不断累积。
+
+中继队列满时最多等待 500 毫秒腾出空间，避免长期阻塞同一桌面的其他流。桌面每 15 秒发出 Ping，45 秒未收到 Pong 则重新连接，成功注册后重置退避。Android 对中继只读传输失败补试一次，证书错误和写入不重试。
+
+`TestRelayBurstDoesNotDropPendingResponse` 覆盖满队列短暂阻塞，`relayRecoversOneInterruptedReadAndNeverRetriesSend` 覆盖只读恢复和写入不重放。中继端队列修复需要更新自建服务器。

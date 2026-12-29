@@ -4,10 +4,12 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -285,4 +287,99 @@ func TestPairingRoutesSyncAcrossTailscaleLANAndRelay(t *testing.T) {
 		t.Fatal("shared QR code did not produce a valid session over LAN")
 	}
 	ctrl.Shutdown()
+}
+
+func TestPairingQRWithoutPassword(t *testing.T) {
+	ln := &pairTLSListener{}
+	c := newPairingController(pairingDeps{enabled: true, backend: fakePairingBackend{}, sessionFile: filepath.Join(t.TempDir(), "phone.json"), listen: ln.listen, lanAddrs: func() []string { return []string{"192.168.1.20"} }})
+	defer c.Shutdown()
+	enabled := true
+	if _, err := c.configureLAN(&enabled, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := c.Start(8787)
+	if err != nil || !snap.LanRunning || snap.LanPasswordSet || snap.Payload == "" {
+		t.Fatalf("QR-only LAN failed: %v", err)
+	}
+	addr := ln.lanListener(t).Addr().String()
+	client := newPairTLSHTTPClient(t, addr, c.direct.Get().TLSFingerprint)
+	postPairingCodeTLS(t, client, "https://"+addr, snap.Code)
+}
+
+func TestPairingFirstSetupLANAndLaterTailscale(t *testing.T) {
+	ln := &pairTLSListener{}
+	ts := &fakePairingTailscale{}
+	c := newPairingController(pairingDeps{
+		enabled: true, backend: fakePairingBackend{}, sessionFile: filepath.Join(t.TempDir(), "phone.json"),
+		listen: ln.listen, tailscale: ts, lanAddrs: func() []string { return []string{"192.168.1.20"} },
+	})
+	defer c.Shutdown()
+	initial, err := c.start(8787, true)
+	if err != nil || initial.Endpoint != "" || !initial.LanRunning || initial.Code == "" {
+		t.Fatalf("first setup: %v", err)
+	}
+	ts.setStatus(testTailscaleStatus())
+	refreshed, err := c.Refresh()
+	if err != nil || refreshed.Endpoint == "" || !refreshed.LanRunning || refreshed.Code == initial.Code {
+		t.Fatalf("refresh after Tailscale start: %v", err)
+	}
+	off := false
+	if _, err := c.configureLAN(&off, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	next, err := c.start(8787, true)
+	if err != nil || next.LanRunning || next.LanEnabled {
+		t.Fatal("LAN opt-out lost")
+	}
+}
+
+func TestPairingRelayReportsRejectedRegistration(t *testing.T) {
+	server := httptest.NewTLSServer(relay.NewServer("test-key"))
+	defer server.Close()
+	pool := x509.NewCertPool()
+	pool.AddCert(server.Certificate())
+	c := newPairingController(pairingDeps{enabled: true, sessionFile: filepath.Join(t.TempDir(), "phone.json"), backend: fakePairingBackend{}, relayRootCAs: pool})
+	defer c.Shutdown()
+	if _, err := c.configureRelay(server.URL, "wrong-key"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Start(8787); err != nil {
+		t.Fatal(err)
+	}
+	snap := waitPairingSnapshot(t, c, 2*time.Second, func(s pairingSnapshot) bool { return s.RelayError == "unauthorized" })
+	if snap.RelayConnected || snap.Payload != "" {
+		t.Fatal("rejected relay must not offer an invite")
+	}
+	if _, err := c.configureRelay(server.URL, "test-key"); err != nil {
+		t.Fatal(err)
+	}
+	waitPairingSnapshot(t, c, 3*time.Second, func(s pairingSnapshot) bool { return s.RelayConnected && s.RelayError == "" && s.Payload != "" })
+}
+
+func TestPairingLANPortConflict(t *testing.T) {
+	ln := &pairTLSListener{}
+	attempts := 0
+	c := newPairingController(pairingDeps{
+		enabled: true, backend: fakePairingBackend{}, sessionFile: filepath.Join(t.TempDir(), "phone.json"),
+		lanAddrs: func() []string { return []string{"192.168.1.20"} },
+		listen: func(network, address string) (net.Listener, error) {
+			attempts++
+			if address == "0.0.0.0:8788" {
+				return nil, &net.OpError{Op: "listen", Net: network, Err: syscall.EADDRINUSE}
+			}
+			return ln.listen(network, address)
+		},
+	})
+	defer c.Shutdown()
+	snap, err := c.start(8787, true)
+	if err != nil || !snap.LanRunning || snap.LanPort != 8789 || attempts != 2 || c.direct.Get().TLSPort != 8789 || !strings.Contains(snap.Payload, "192.168.1.20:8789") {
+		t.Fatalf("auto port: running=%v port=%d attempts=%d err=%v", snap.LanRunning, snap.LanPort, attempts, err)
+	}
+	addr := ln.lanListener(t).Addr().String()
+	postPairingCodeTLS(t, newPairTLSHTTPClient(t, addr, c.direct.Get().TLSFingerprint), "https://"+addr, snap.Code)
+	fixed := 8788
+	snap, err = c.configureLAN(nil, nil, &fixed)
+	if err != nil || snap.LanRunning || snap.LanError != "lan port in use" || attempts != 3 {
+		t.Fatalf("fixed port: running=%v attempts=%d reason=%q err=%v", snap.LanRunning, attempts, snap.LanError, err)
+	}
 }

@@ -4,7 +4,7 @@ import com.codebay.chat.Bridge
 
 enum class RouteMode { None, Relay, Tailscale, Lan, LanDirect }
 
-/** User-selectable transport preference; Auto tries Tailscale, relay, then LAN. */
+/** User-selectable transport preference; Verified LAN takes priority over remote transports. */
 enum class RoutePreference(val wire: String) {
     Auto("auto"),
     Tailscale("tailscale"),

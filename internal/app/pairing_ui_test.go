@@ -182,9 +182,9 @@ func TestPairingErrorMessageSanitizesDaemonText(tst *testing.T) {
 	}{
 		{"invalid_params", protocol.Errorf(protocol.CodeInvalidParams, secret), t("1–65535", "1 and 65535")},
 		{"invalid_request", protocol.Errorf(protocol.CodeInvalidRequest, secret), t("仅本机", "local daemon")},
-		{"internal", protocol.Errorf(protocol.CodeInternal, secret), "Tailscale"},
-		{"busy", protocol.Errorf(protocol.CodeBusy, secret), "Tailscale"},
-		{"timeout", protocol.Errorf(protocol.CodeTimeout, secret), "Tailscale"},
+		{"internal", protocol.Errorf(protocol.CodeInternal, secret), t("端口", "port")},
+		{"busy", protocol.Errorf(protocol.CodeBusy, secret), t("端口", "port")},
+		{"timeout", protocol.Errorf(protocol.CodeTimeout, secret), t("端口", "port")},
 		{"method_not_found", protocol.Errorf(protocol.CodeMethodNotFound, secret), t("不支持", "support")},
 		{"plain", errors.New(secret), t("无法连接", "Cannot reach")},
 	}
@@ -765,7 +765,7 @@ func TestPairingPopoverSanitizesStartError(tst *testing.T) {
 		tst.Fatal("failed start must not show a QR")
 	}
 	joined := strings.Join(tt.Texts(), "\n")
-	if !strings.Contains(joined, t("配对服务暂时不可用，请检查本机 Tailscale 与端口后重试", "Pairing is unavailable; check Tailscale and the port, then retry")) {
+	if !strings.Contains(joined, t("配对服务暂时不可用，请检查所选线路与端口", "Pairing unavailable. Check the selected route and port.")) {
 		tst.Fatalf("localized error missing: %q", joined)
 	}
 	for _, forbidden := range []string{"secret", payload, "/opt/example", "token=abc"} {

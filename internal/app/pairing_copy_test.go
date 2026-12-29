@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/base64"
 	"strings"
 	"testing"
 	"time"
@@ -9,98 +10,41 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func TestPairingPopoverCopiesRelayAddressAndShowsCode(tst *testing.T) {
-	a := newPairingTestApp(tst)
-	st := a.pairingState()
-	st.pollInterval = time.Hour
-	const code = "MANUAL-CODE-1234"
-	payload := testPairPayload("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB")
-	snap := activePairSnapshot(payload, 120000, 0)
-	snap.RelayURL = "https://relay.example.com/"
-	snap.RelayID = "relay123"
-	snap.RelayFingerprint = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
-	snap.Code = code
-	st.startFn = func(context.Context, int) (daemonPairingSnapshot, error) {
-		return snap, nil
-	}
-	st.stopFn = func(context.Context) error { return nil }
-	tt := newPairingTester(a)
-	if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
-		tst.Fatal(err)
-	}
-	waitUntil(tst, tt, func() bool { return st.open && !st.loading && st.qr != nil }, "pairing copy card")
-	fullRelay := "https://relay.example.com/r/relay123"
-	joined := strings.Join(tt.Texts(), "\n")
-	for _, want := range []string{
-		wrapPairingDisplay(fullRelay, 34),
-		wrapPairingDisplay(code, 28),
-		t("中继地址", "Relay address"),
-		t("证书指纹（SHA-256）", "Certificate fingerprint (SHA-256)"),
-		wrapPairingDisplay(snap.RelayFingerprint, 28),
-		t("一次性配对码", "One-time pairing code"),
-		t("手动复制连接信息", "Copy connection details"),
-	} {
-		if !strings.Contains(joined, want) {
-			tst.Errorf("pairing copy card missing %q; texts = %q", want, joined)
+func TestPairingPopoverCopiesOnlyActiveLink(tst *testing.T) {
+	for _, relay := range []bool{false, true} {
+		a := newPairingTestApp(tst)
+		st := a.pairingState()
+		st.pollInterval = time.Hour
+		code := strings.Repeat("A", 43)
+		snap := activePairSnapshot(testPairPayload(code), 120000, 0)
+		if relay {
+			snap.Endpoint = ""
+			snap.RelayURL = "https://relay.example.com"
+			snap.RelayID = "relay123"
+			snap.RelayFingerprint = strings.Repeat("c", 64)
+			snap.RelayConnected = true
+			snap.Payload = `{"type":"codebay.chat.pair","v":2,"endpoint":"https://relay.example.com/r/relay123","code":"` + code + `","fingerprint":"` + snap.RelayFingerprint + `"}`
 		}
-	}
-	for _, forbidden := range []string{payload, "codebay.chat.pair", "BBBB"} {
-		if strings.Contains(joined, forbidden) {
-			tst.Fatalf("pairing UI leaked %q; texts = %q", forbidden, joined)
+		snap.Code = code
+		st.startFn = func(context.Context, int) (daemonPairingSnapshot, error) { return snap, nil }
+		st.stopFn = func(context.Context) error { return nil }
+		tt := newPairingTester(a)
+		if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
+			tst.Fatal(err)
 		}
-	}
-	tt.Scroll(ui.Point{X: 260, Y: 500}, 0, 200)
-	tt.Frame()
-	if err := tt.Click(t("复制", "Copy")); err != nil {
-		tst.Fatalf("copy relay address: %v", err)
-	}
-	if got := tt.Clipboard(); got != fullRelay {
-		tst.Fatalf("relay clipboard = %q, want %q", got, fullRelay)
-	}
-	tt.Key(0, ui.KeyEscape)
-	waitUntil(tst, tt, func() bool { return !st.open }, "pairing closed")
-}
-
-func TestPairingPopoverCopiesCodeWithoutRelay(tst *testing.T) {
-	a := newPairingTestApp(tst)
-	st := a.pairingState()
-	st.pollInterval = time.Hour
-	const code = "MANUAL-CODE-5678"
-	payload := testPairPayload("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB")
-	snap := activePairSnapshot(payload, 120000, 0)
-	snap.Code = code
-	st.startFn = func(context.Context, int) (daemonPairingSnapshot, error) {
-		return snap, nil
-	}
-	st.stopFn = func(context.Context) error { return nil }
-	tt := newPairingTester(a)
-	if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
-		tst.Fatal(err)
-	}
-	waitUntil(tst, tt, func() bool { return st.open && !st.loading && st.qr != nil }, "pairing code copy")
-	joined := strings.Join(tt.Texts(), "\n")
-	for _, want := range []string{
-		code,
-		t("尚未配置中继地址", "No relay address configured"),
-		t("一次性配对码", "One-time pairing code"),
-	} {
-		if !strings.Contains(joined, want) {
-			tst.Errorf("pairing copy card missing %q; texts = %q", want, joined)
+		waitUntil(tst, tt, func() bool { return st.qr != nil }, "active QR")
+		if strings.Contains(strings.Join(tt.Texts(), " "), code) {
+			tst.Fatal("raw code exposed")
 		}
+		if err := tt.Click(t("复制配对链接", "Copy pairing link")); err != nil {
+			tst.Fatal(err)
+		}
+		if tt.Clipboard() != "codebay://pair#"+base64.RawURLEncoding.EncodeToString([]byte(snap.Payload)) {
+			tst.Fatal("clipboard does not match QR")
+		}
+		tt.Key(0, ui.KeyEscape)
+		waitUntil(tst, tt, func() bool { return !st.open && st.invite == "" }, "cleared invite")
 	}
-	if strings.Contains(joined, "https://relay.example.com/r/") {
-		tst.Fatalf("unexpected relay address in texts = %q", joined)
-	}
-	tt.Scroll(ui.Point{X: 260, Y: 500}, 0, 200)
-	tt.Frame()
-	if err := tt.Click(t("复制", "Copy")); err != nil {
-		tst.Fatalf("copy pairing code: %v", err)
-	}
-	if got := tt.Clipboard(); got != code {
-		tst.Fatalf("code clipboard = %q, want %q", got, code)
-	}
-	tt.Key(0, ui.KeyEscape)
-	waitUntil(tst, tt, func() bool { return !st.open }, "pairing closed")
 }
 
 func TestPairingPopoverHidesCodeWhenNotActive(tst *testing.T) {
@@ -138,8 +82,8 @@ func TestPairingPopoverHidesCodeWhenNotActive(tst *testing.T) {
 			tst.Fatalf("pairing UI rendered code label while inactive; texts = %q", joined)
 		}
 	}
-	if !strings.Contains(joined, wrapPairingDisplay("https://relay.example.com/r/relay123", 34)) {
-		tst.Fatalf("pairing UI missing relay address; texts = %q", joined)
+	if strings.Contains(joined, t("复制配对链接", "Copy pairing link")) {
+		tst.Fatalf("inactive link shown; texts = %q", joined)
 	}
 	tt.Key(0, ui.KeyEscape)
 	waitUntil(tst, tt, func() bool { return !st.open }, "pairing closed")

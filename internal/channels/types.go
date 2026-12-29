@@ -133,12 +133,15 @@ func NormalizeChannelKind(k ChannelKind) ChannelKind {
 // Channel is one project-scoped collaboration team or a 1v1 bot DM. It owns
 // the shared ACP member roster and hosts multiple isolated Topics.
 type Channel struct {
-	Collaboration  Collaboration `json:"collaboration"`
-	ID             string        `json:"id"`
-	Kind           ChannelKind   `json:"kind,omitempty"`
-	DMProfileID    string        `json:"dm_profile_id,omitempty"`
-	Avatar         string        `json:"avatar,omitempty"`
-	Pinned         bool          `json:"pinned,omitempty"`
+	Collaboration Collaboration `json:"collaboration"`
+	ID            string        `json:"id"`
+	Kind          ChannelKind   `json:"kind,omitempty"`
+	DMProfileID   string        `json:"dm_profile_id,omitempty"`
+	Avatar        string        `json:"avatar,omitempty"`
+	Pinned        bool          `json:"pinned,omitempty"`
+	// HiddenInAll keeps a DM or group row out of the "All" list until a new
+	// message arrives in its main conversation.
+	HiddenInAll    bool          `json:"hidden_in_all,omitempty"`
 	ProjectKey     string        `json:"project_key"`
 	Name           string        `json:"name"`
 	Description    string        `json:"description,omitempty"`

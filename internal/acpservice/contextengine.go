@@ -60,6 +60,11 @@ type ContextUsageQuery struct {
 // ContextReading reports the last main request input/output and optional
 // compression/recovery counters for a turn.
 type ContextReading struct {
+	Folds        int
+	StorageBytes int64
+	Health       string
+	Window       int
+
 	Input       uint64
 	Output      uint64
 	Compression int

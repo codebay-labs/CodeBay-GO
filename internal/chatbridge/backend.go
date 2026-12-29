@@ -36,6 +36,8 @@ type Backend interface {
 	CreateTopic(ctx context.Context, channelID, title string) (TopicInfo, error)
 	PageMessages(ctx context.Context, topicID string, before int64, limit int) (MessagePage, error)
 	SendMessage(ctx context.Context, channelID, topicID, text string, images []Image, replyTo int64) error
+	SetChannelHiddenInAll(ctx context.Context, channelID string, hidden bool) error
+	SetTopicStatus(ctx context.Context, topicID, status string) error
 }
 
 // IPCBackend talks to the desktop daemon over its local unix socket.
@@ -78,18 +80,52 @@ type wireTopic struct {
 	ParentMsgID int64           `json:"parent_msg_id"`
 	DoneMeans   string          `json:"done_means"`
 	Verify      json.RawMessage `json:"verify"`
+	CreatedAt   wireMillis      `json:"created_at"`
+	UpdatedAt   wireMillis      `json:"updated_at"`
+}
+
+// wireMillis accepts both the mobile API's Unix milliseconds and the desktop
+// store's RFC3339 timestamps, exposing one integer millisecond shape.
+type wireMillis int64
+
+func (m *wireMillis) UnmarshalJSON(raw []byte) error {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" || trimmed == `""` {
+		*m = 0
+		return nil
+	}
+	var n int64
+	if err := json.Unmarshal(raw, &n); err == nil {
+		*m = wireMillis(n)
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		if strings.TrimSpace(s) == "" {
+			*m = 0
+			return nil
+		}
+		if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+			*m = wireMillis(t.UnixMilli())
+			return nil
+		}
+	}
+	return fmt.Errorf("chatbridge: invalid timestamp %s", trimmed)
 }
 
 // wireChannel deliberately decodes only whitelisted fields. Sensitive upstream
 // fields (paths, persona, policies, session ids, bindings, ...) are dropped.
 type wireChannel struct {
-	Avatar  string       `json:"avatar"`
-	ID      string       `json:"id"`
-	Kind    string       `json:"kind"`
-	Pinned  bool         `json:"pinned"`
-	Name    string       `json:"name"`
-	Members []wireMember `json:"members"`
-	Topics  []wireTopic  `json:"topics"`
+	Avatar      string       `json:"avatar"`
+	ID          string       `json:"id"`
+	Kind        string       `json:"kind"`
+	Pinned      bool         `json:"pinned"`
+	HiddenInAll bool         `json:"hidden_in_all"`
+	Name        string       `json:"name"`
+	CreatedAt   wireMillis   `json:"created_at"`
+	UpdatedAt   wireMillis   `json:"updated_at"`
+	Members     []wireMember `json:"members"`
+	Topics      []wireTopic  `json:"topics"`
 }
 
 type wireTool struct {
@@ -262,11 +298,14 @@ func sanitizeTopicStatus(raw string) string {
 
 func sanitizeChannel(w wireChannel) ChannelInfo {
 	out := ChannelInfo{
-		Avatar: safeAvatar(w.Avatar),
-		ID:     w.ID,
-		Kind:   normalizeChannelKind(w.Kind),
-		Pinned: w.Pinned,
-		Name:   w.Name,
+		Avatar:      safeAvatar(w.Avatar),
+		ID:          w.ID,
+		Kind:        normalizeChannelKind(w.Kind),
+		Pinned:      w.Pinned,
+		HiddenInAll: w.HiddenInAll,
+		Name:        w.Name,
+		CreatedAt:   int64(w.CreatedAt),
+		UpdatedAt:   int64(w.UpdatedAt),
 	}
 	out.Members = make([]MemberInfo, 0, len(w.Members))
 	for _, m := range w.Members {
@@ -303,6 +342,8 @@ func sanitizeTopic(w wireTopic) TopicInfo {
 		ParentMsgID: w.ParentMsgID,
 		DoneMeans:   strings.TrimSpace(w.DoneMeans),
 		VerifyState: sanitizeVerifyState(w.Verify),
+		CreatedAt:   int64(w.CreatedAt),
+		UpdatedAt:   int64(w.UpdatedAt),
 	}
 }
 
@@ -689,6 +730,19 @@ func (b *IPCBackend) CreateTopic(ctx context.Context, channelID, title string) (
 		return TopicInfo{}, err
 	}
 	return sanitizeTopic(wire), nil
+}
+
+// SetChannelHiddenInAll maps channels.setHiddenInAll to hide or restore a
+// DM/group row in the mobile "All" list.
+func (b *IPCBackend) SetChannelHiddenInAll(ctx context.Context, channelID string, hidden bool) error {
+	params := map[string]any{"id": channelID, "hidden": hidden}
+	return b.call(ctx, protocol.MethodChannelsSetHiddenInAll, params, nil)
+}
+
+// SetTopicStatus maps channels.topic.setStatus to resolve or reopen a topic.
+func (b *IPCBackend) SetTopicStatus(ctx context.Context, topicID, status string) error {
+	params := map[string]any{"topic_id": topicID, "status": status}
+	return b.call(ctx, protocol.MethodChannelsTopicSetStatus, params, nil)
 }
 
 // PageMessages maps channels.messages.page. before is strictly exclusive.

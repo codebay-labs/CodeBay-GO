@@ -473,6 +473,7 @@ func mobileChannels(list []channels.Channel) []map[string]any {
 				"id": t.ID, "title": t.Title, "is_main": t.ID == main.ID, "parent_msg_id": t.ParentMsgID,
 				"kind": string(channels.NormalizeTopicKind(t.Kind)), "status": string(status),
 				"done_means": t.DoneMeans, "verify": map[string]any{"state": t.Verify.State},
+				"created_at": t.CreatedAt.UnixMilli(),
 			}
 			if !t.UpdatedAt.IsZero() {
 				row["updated_at"] = t.UpdatedAt.UnixMilli()
@@ -482,6 +483,9 @@ func mobileChannels(list []channels.Channel) []map[string]any {
 		out = append(out, map[string]any{
 			"id": ch.ID, "name": ch.Name, "avatar": ch.Avatar, "kind": ch.Kind,
 			"pinned": ch.Pinned, "members": members, "topics": topics,
+			"hidden_in_all": ch.HiddenInAll,
+			"created_at":    ch.CreatedAt.UnixMilli(),
+			"updated_at":    ch.UpdatedAt.UnixMilli(),
 		})
 	}
 	return out

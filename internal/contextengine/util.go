@@ -69,7 +69,7 @@ func snippet(line, needle string) string {
 	}
 	// Work on runes so a match near multibyte text does not split a code point.
 	runes := []rune(line)
-	idxRunes := utf8.RuneCountInString(line[:idx])
+	idxRunes := utf8.RuneCountInString(lower[:idx])
 	start := idxRunes - radius
 	if start < 0 {
 		start = 0
@@ -131,11 +131,32 @@ func makeSummary(ref, raw string) string {
 			b.WriteByte('\n')
 		}
 	}
-	if last := headTail(raw, false, summaryLastChars); last != "" && !strings.HasSuffix(b.String(), last) {
+	// Surface decisions and constraints buried between the excerpts.
+	if len(lines) > 8 {
+		count := 0
+		for _, line := range lines[4 : len(lines)-4] {
+			lower := strings.ToLower(line)
+			for _, term := range []string{"decision", "must ", "todo", "constraint", "requirement", "决定", "必须", "禁止", "约束", "待办", "结论"} {
+				if strings.Contains(lower, term) {
+					b.WriteString("\n• " + truncateRunes(strings.TrimSpace(line), summaryLineChars))
+					count++
+					break
+				}
+			}
+			if count == 4 {
+				break
+			}
+		}
+	}
+	last := headTail(raw, false, summaryLastChars)
+	if len(lines) == 1 && utf8.RuneCountInString(raw) > summaryLineChars {
+		last = tailText(raw, summaryLineChars)
+	}
+	if last != "" && !strings.HasSuffix(b.String(), last) {
 		b.WriteString("\nLast:\n")
 		b.WriteString(last)
 	}
-	fmt.Fprintf(&b, "\nUse context_read(ref=%q) for the original (paginated by lines); context_search searches only this session.", ref)
+	fmt.Fprintf(&b, "\nUse context_read(ref=%q) for the original (paginated by lines); context_search searches only this session. Read originals and proactively consolidate related refs with context_compress.", ref)
 	return b.String()
 }
 

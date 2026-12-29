@@ -587,7 +587,14 @@ class ChatRepository private constructor(
         val created = ApiParsing.parseTopicCreate(
             call("create", linkedMapOf("group_id" to groupId, "title" to title)),
         )
-        return TopicDto(id = created.id, title = created.title.ifEmpty { title })
+        return TopicDto(
+            id = created.id,
+            title = created.title.ifEmpty { title },
+            kind = created.kind,
+            status = created.status,
+            createdAt = created.createdAt,
+            updatedAt = created.updatedAt,
+        )
     }
 
     suspend fun openDm(groupId: String, memberId: String): DmLookup {
@@ -608,7 +615,22 @@ class ChatRepository private constructor(
         ApiParsing.parseOk(call("unpair", emptyMap()))
     }
 
+    suspend fun setChannelHiddenInAll(groupId: String, hidden: Boolean) {
+        ApiParsing.parseOk(
+            call("hide_channel", linkedMapOf("group_id" to groupId, "hidden" to hidden)),
+        )
+    }
+
+    suspend fun setTopicStatus(groupId: String, topicId: String, status: String) {
+        ApiParsing.parseOk(
+            call(
+                "topic_status",
+                linkedMapOf("group_id" to groupId, "topic_id" to topicId, "status" to status),
+            ),
+        )
+    }
+
     private companion object {
-        val WRITE_ACTIONS = setOf("send", "create", "dm", "unpair")
+        val WRITE_ACTIONS = setOf("send", "create", "dm", "unpair", "hide_channel", "topic_status")
     }
 }

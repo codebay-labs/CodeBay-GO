@@ -70,6 +70,14 @@ func (fakePairingBackend) SendMessage(context.Context, string, string, string, [
 	return nil
 }
 
+func (fakePairingBackend) SetChannelHiddenInAll(context.Context, string, bool) error {
+	return nil
+}
+
+func (fakePairingBackend) SetTopicStatus(context.Context, string, string) error {
+	return nil
+}
+
 type addrOverrideListener struct {
 	net.Listener
 	remote net.Addr

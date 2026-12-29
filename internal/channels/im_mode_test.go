@@ -172,7 +172,7 @@ func TestStoreMainTopicAndMessageThreadSummaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pv, ok := previews[ch.ID]; !ok || pv.Text != "已定位索引缺失" {
+	if pv, ok := previews[ch.ID]; !ok || pv.Text != "请排查线上标签导出超时的问题" {
 		t.Fatalf("unexpected channel preview: ok=%v pv=%+v", ok, pv)
 	}
 }

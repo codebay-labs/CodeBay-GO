@@ -31,6 +31,66 @@ func (st *channelsState) hasDaemonMethod(method string) bool {
 	return st != nil && st.daemonMethods != nil && st.daemonMethods[method]
 }
 
+// channelSetHiddenInAll hides or restores a DM/group conversation in the
+// sidebar's All list without changing the active conversation.
+func (a *App) channelSetHiddenInAll(channelID string, hidden bool) error {
+	st := a.channels
+	if st == nil || st.store == nil {
+		return errors.New(t("群聊存储尚未就绪。", "Channel store is not ready."))
+	}
+	if st.daemonBacked {
+		if a.agentRPC == nil {
+			return errors.New(t("群聊服务未连接，操作失败", "Group service disconnected. Operation failed."))
+		}
+		if st.hasDaemonMethod(protocol.MethodChannelsSetHiddenInAll) {
+			if err := a.agentRPC.callRPC(protocol.MethodChannelsSetHiddenInAll, map[string]any{
+				"id":     channelID,
+				"hidden": hidden,
+			}, nil); err != nil {
+				return err
+			}
+		} else if err := st.store.SetChannelHiddenInAll(channelID, hidden); err != nil {
+			return err
+		}
+	} else if err := st.store.SetChannelHiddenInAll(channelID, hidden); err != nil {
+		return err
+	}
+	a.refreshChannelsCache(st.activeID, st.activeTopicID)
+	return nil
+}
+
+// channelSetTopicStatus resolves or reopens a topic without changing the
+// active conversation.
+func (a *App) channelSetTopicStatus(chID, topicID string, status channels.TopicStatus) error {
+	st := a.channels
+	if st == nil || st.store == nil {
+		return errors.New(t("群聊存储尚未就绪。", "Channel store is not ready."))
+	}
+	normalized := channels.TopicOpen
+	if status == channels.TopicResolved {
+		normalized = channels.TopicResolved
+	}
+	if st.daemonBacked {
+		if a.agentRPC == nil {
+			return errors.New(t("群聊服务未连接，操作失败", "Group service disconnected. Operation failed."))
+		}
+		if st.hasDaemonMethod(protocol.MethodChannelsTopicSetStatus) {
+			if err := a.agentRPC.callRPC(protocol.MethodChannelsTopicSetStatus, map[string]any{
+				"topic_id": topicID,
+				"status":   string(normalized),
+			}, nil); err != nil {
+				return err
+			}
+		} else if err := st.store.SetTopicStatus(topicID, normalized); err != nil {
+			return err
+		}
+	} else if err := st.store.SetTopicStatus(topicID, normalized); err != nil {
+		return err
+	}
+	a.refreshChannelsCache(st.activeID, st.activeTopicID)
+	return nil
+}
+
 func (a *App) dropSkillsForProfileChange(p channels.MemberProfile) {
 	st := a.channels
 	if st == nil || p.ID == "" {

@@ -81,8 +81,13 @@ func Open(path string) (*Store, error) {
 		"dm_profile_id":      "TEXT NOT NULL DEFAULT ''",
 		"avatar":             "TEXT NOT NULL DEFAULT ''",
 		"pinned":             "INTEGER NOT NULL DEFAULT 0",
+		"hidden_in_all":      "INTEGER NOT NULL DEFAULT 0",
 	}); err != nil {
 		db.Close()
+		return nil, err
+	}
+	if err := migrateMainTopics(db); err != nil {
+		_ = db.Close()
 		return nil, err
 	}
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS channel_topic_worktrees (
@@ -403,6 +408,69 @@ func migrateKnownSessions(db *sql.DB) error {
 	return nil
 }
 
+// migrateMainTopics marks a main topic for legacy channels that predate
+// is_main, using the same fallback rule as Channel.MainTopic so later SQL can
+// reliably identify each channel's main conversation.
+func migrateMainTopics(db *sql.DB) error {
+	rows, err := db.Query(`SELECT c.id FROM channels c WHERE NOT EXISTS (
+		SELECT 1 FROM channel_topics t WHERE t.channel_id=c.id AND t.is_main=1
+	)`)
+	if err != nil {
+		return fmt.Errorf("channels: migrate list mainless channels: %w", err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, id := range ids {
+		tRows, err := db.Query(
+			`SELECT id, title, kind, status, is_main, parent_msg_id, created_at
+			 FROM channel_topics WHERE channel_id=?`, id,
+		)
+		if err != nil {
+			return fmt.Errorf("channels: migrate load topics: %w", err)
+		}
+		var topics []Topic
+		for tRows.Next() {
+			var t Topic
+			var kind, status string
+			var isMain int
+			var created int64
+			if err := tRows.Scan(&t.ID, &t.Title, &kind, &status, &isMain, &t.ParentMsgID, &created); err != nil {
+				tRows.Close()
+				return err
+			}
+			t.IsMain = isMain != 0
+			t.Kind = NormalizeTopicKind(TopicKind(kind))
+			t.Status = TopicStatus(status)
+			t.CreatedAt = time.UnixMilli(created)
+			topics = append(topics, t)
+		}
+		if err := tRows.Err(); err != nil {
+			tRows.Close()
+			return err
+		}
+		tRows.Close()
+		ch := Channel{ID: id, Topics: topics}
+		if main, ok := ch.MainTopic(); ok {
+			if _, err := db.Exec(`UPDATE channel_topics SET is_main=1 WHERE id=?`, main.ID); err != nil {
+				return fmt.Errorf("channels: migrate main topic: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
 func tableHasColumn(db *sql.DB, table, column string) (bool, error) {
 	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
 	if err != nil {
@@ -565,6 +633,23 @@ func (s *Store) SetChannelPinned(id string, pinned bool) error {
 	return nil
 }
 
+// SetChannelHiddenInAll toggles whether a channel row stays out of the "All"
+// list without bumping updated_at or roster_version so message ordering and
+// active sessions stay untouched.
+func (s *Store) SetChannelHiddenInAll(id string, hidden bool) error {
+	if strings.TrimSpace(id) == "" {
+		return errors.New("channels: id is required")
+	}
+	res, err := s.db.Exec(`UPDATE channels SET hidden_in_all=? WHERE id=?`, boolInt(hidden), id)
+	if err != nil {
+		return fmt.Errorf("channels: set channel hidden_in_all: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // DeleteChannel deletes a channel along with its topics, members, messages, and bindings.
 func (s *Store) DeleteChannel(id string) error {
 	res, err := s.db.Exec(`DELETE FROM channels WHERE id=?`, id)
@@ -581,14 +666,15 @@ func (s *Store) DeleteChannel(id string) error {
 func (s *Store) GetChannel(id string) (Channel, error) {
 	var ch Channel
 	var created, updated int64
-	var rosterVer, pinned int
+	var rosterVer, pinned, hidden int
 	var isoMode, kind string
 	err := s.db.QueryRow(
-		`SELECT id, kind, dm_profile_id, avatar, pinned, project_key, name, description, lead_member_id, max_auto_hops, collaboration_json, isolation_mode, roster_version, created_at, updated_at,
+		`SELECT id, kind, dm_profile_id, avatar, pinned, hidden_in_all, project_key, name, description, lead_member_id, max_auto_hops, collaboration_json, isolation_mode, roster_version, created_at, updated_at,
              (SELECT COUNT(*) FROM channel_knowledge k WHERE k.channel_id=channels.id)
 		 FROM channels WHERE id=?`, id,
-	).Scan(&ch.ID, &kind, &ch.DMProfileID, &ch.Avatar, &pinned, &ch.ProjectKey, &ch.Name, &ch.Description, &ch.LeadMemberID, &ch.MaxAutoHops, &ch.Collaboration, &isoMode, &rosterVer, &created, &updated, &ch.KnowledgeCount)
+	).Scan(&ch.ID, &kind, &ch.DMProfileID, &ch.Avatar, &pinned, &hidden, &ch.ProjectKey, &ch.Name, &ch.Description, &ch.LeadMemberID, &ch.MaxAutoHops, &ch.Collaboration, &isoMode, &rosterVer, &created, &updated, &ch.KnowledgeCount)
 	ch.Pinned = pinned != 0
+	ch.HiddenInAll = hidden != 0
 	ch.Kind = NormalizeChannelKind(ChannelKind(kind))
 	ch.IsolationMode = NormalizeIsolationMode(IsolationMode(isoMode))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -640,7 +726,7 @@ func (s *Store) ChannelRosterVersion(channelID string) int {
 // Child collections are loaded in bulk (5 queries total) to avoid N+1 scans.
 func (s *Store) ListChannels() ([]Channel, error) {
 	rows, err := s.db.Query(
-		`SELECT id, kind, dm_profile_id, avatar, pinned, project_key, name, description, lead_member_id, max_auto_hops, collaboration_json, isolation_mode, created_at, updated_at,
+		`SELECT id, kind, dm_profile_id, avatar, pinned, hidden_in_all, project_key, name, description, lead_member_id, max_auto_hops, collaboration_json, isolation_mode, created_at, updated_at,
              (SELECT COUNT(*) FROM channel_knowledge k WHERE k.channel_id=channels.id)
 		 FROM channels ORDER BY LOWER(project_key) ASC, LOWER(name) ASC, created_at ASC`,
 	)
@@ -654,12 +740,13 @@ func (s *Store) ListChannels() ([]Channel, error) {
 	for rows.Next() {
 		var ch Channel
 		var kind, isoMode string
-		var pinned int
+		var pinned, hidden int
 		var created, updated int64
-		if err := rows.Scan(&ch.ID, &kind, &ch.DMProfileID, &ch.Avatar, &pinned, &ch.ProjectKey, &ch.Name, &ch.Description, &ch.LeadMemberID, &ch.MaxAutoHops, &ch.Collaboration, &isoMode, &created, &updated, &ch.KnowledgeCount); err != nil {
+		if err := rows.Scan(&ch.ID, &kind, &ch.DMProfileID, &ch.Avatar, &pinned, &hidden, &ch.ProjectKey, &ch.Name, &ch.Description, &ch.LeadMemberID, &ch.MaxAutoHops, &ch.Collaboration, &isoMode, &created, &updated, &ch.KnowledgeCount); err != nil {
 			return nil, fmt.Errorf("channels: scan channel: %w", err)
 		}
 		ch.Pinned = pinned != 0
+		ch.HiddenInAll = hidden != 0
 		ch.Kind = NormalizeChannelKind(ChannelKind(kind))
 		ch.IsolationMode = NormalizeIsolationMode(IsolationMode(isoMode))
 		ch.CreatedAt = time.UnixMilli(created)
@@ -905,6 +992,25 @@ func (s *Store) UpdateTopicNextHint(topicID, hint string) error {
 	}
 	_, err := s.db.Exec(`UPDATE channel_topics SET next_hint=? WHERE id=?`, strings.TrimSpace(hint), topicID)
 	return err
+}
+
+// SetTopicStatus changes only a topic's open/resolved status without bumping
+// updated_at so resolving or reopening never rewrites historical ordering.
+func (s *Store) SetTopicStatus(topicID string, status TopicStatus) error {
+	if strings.TrimSpace(topicID) == "" {
+		return errors.New("channels: topic id is required")
+	}
+	if status != TopicResolved {
+		status = TopicOpen
+	}
+	res, err := s.db.Exec(`UPDATE channel_topics SET status=? WHERE id=?`, string(status), topicID)
+	if err != nil {
+		return fmt.Errorf("channels: set topic status: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // DeleteTopic removes a topic along with its messages and per-topic member states.
@@ -1177,10 +1283,13 @@ func (s *Store) ListChannelPreviews() (map[string]ChannelPreview, error) {
 		`SELECT m.channel_id, m.sender_name, m.sender_type, m.text, m.created_at
 		 FROM channel_messages m
 		 JOIN (
-		   SELECT channel_id, MAX(id) AS max_id
-		   FROM channel_messages
-		   WHERE sender_type<>'system' AND source<>'channel_mcp'
-		   GROUP BY channel_id
+		   SELECT t.channel_id, MAX(m.id) AS max_id
+		   FROM channel_topics t
+		   JOIN channels c ON c.id = t.channel_id
+		   JOIN channel_messages m ON m.topic_id = t.id
+		   WHERE (c.kind='dm' OR t.is_main=1)
+		     AND m.status!='archived' AND m.sender_type!='system' AND m.source!='channel_mcp'
+		   GROUP BY t.channel_id
 		 ) latest ON latest.max_id = m.id`,
 	)
 	if err != nil {
@@ -1904,6 +2013,16 @@ func (s *Store) AppendMessage(msg Message) (Message, error) {
 	ts := msg.CreatedAt.UnixMilli()
 	_, _ = s.db.Exec(`UPDATE channel_topics SET updated_at=? WHERE id=?`, ts, msg.TopicID)
 	_, _ = s.db.Exec(`UPDATE channels SET updated_at=? WHERE id=?`, ts, msg.ChannelID)
+	// A fresh message in a DM or a group's main topic un-hides the channel in
+	// the "All" list; standalone sub-topics must not restore the group row.
+	if msg.SenderType != SenderSystem && msg.Source != "channel_mcp" && string(msg.Status) != "archived" {
+		_, _ = s.db.Exec(
+			`UPDATE channels SET hidden_in_all=0
+			 WHERE id=? AND hidden_in_all!=0
+			   AND (kind='dm' OR EXISTS(SELECT 1 FROM channel_topics WHERE id=? AND is_main=1))`,
+			msg.ChannelID, msg.TopicID,
+		)
+	}
 	return msg, nil
 }
 

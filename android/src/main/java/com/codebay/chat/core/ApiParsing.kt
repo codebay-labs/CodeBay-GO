@@ -32,8 +32,11 @@ object ApiParsing {
             id = id,
             kind = item.optString("kind") ?: "",
             pinned = item.optBool("pinned", false),
+            hiddenInAll = item.optBool("hidden_in_all", false),
             name = item.optString("name") ?: "",
             avatar = item.optString("avatar") ?: "",
+            createdAt = item.optLong("created_at", 0L),
+            updatedAt = item.optLong("updated_at", 0L),
             members = members,
         )
     }
@@ -56,6 +59,7 @@ object ApiParsing {
             parentMsgId = item.optLong("parent_msg_id", 0L),
             doneMeans = item.optString("done_means") ?: "",
             verifyState = item.optString("verify_state") ?: "",
+            createdAt = item.optLong("created_at", 0L),
             updatedAt = item.optLong("updated_at", 0L),
         )
     }
@@ -230,7 +234,14 @@ object ApiParsing {
         val root = obj(value)
         val id = root.optString("id") ?: throw ApiException("topic id")
         if (id.isEmpty()) throw ApiException("topic id")
-        return TopicCreateDto(id = id, title = root.optString("title") ?: "")
+        return TopicCreateDto(
+            id = id,
+            title = root.optString("title") ?: "",
+            kind = root.optString("kind")?.ifEmpty { "general" } ?: "general",
+            status = root.optString("status")?.ifEmpty { "open" } ?: "open",
+            createdAt = root.optLong("created_at", 0L),
+            updatedAt = root.optLong("updated_at", 0L),
+        )
     }
 
     fun parseDmCreate(value: JValue): DmCreateDto {

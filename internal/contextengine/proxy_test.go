@@ -584,8 +584,8 @@ func TestQuotaExhaustionStopsFolding(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status=%d", resp.StatusCode)
 	}
-	if !rt.engine.foldBlocked.Load() {
-		t.Fatalf("foldBlocked not set after quota failure")
+	if rt.statusSnapshot().Storage != "paused" {
+		t.Fatalf("route not paused after quota failure")
 	}
 	if len(refsIn(up.last().Body)) != 0 {
 		t.Fatalf("folded despite quota failure")

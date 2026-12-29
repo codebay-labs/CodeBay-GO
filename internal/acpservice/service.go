@@ -1116,7 +1116,13 @@ func (s *Service) onUpdate(sess *Session, u acp.Update) {
 			append: c.Append, created: c.Created,
 		})
 	}
+	reportWindow := !replaying && sess.builtinContext && u.SessionUpdate == "usage_update" && u.Size >= 1024 && u.Size <= 1<<30
 	sess.mu.Unlock()
+	if reportWindow {
+		if engine := s.getContextEngine(); engine != nil {
+			_ = engine.UpdateRoute(sess.id, ContextRouteUpdate{Window: int(u.Size)})
+		}
+	}
 	if watch {
 		tc := acp.ToolCall{
 			ToolCallID: u.ToolCallID, Title: u.Title, Kind: u.Kind, RawInput: u.RawInput, Locations: u.Locations,
@@ -1744,6 +1750,7 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 		sess.mu.Lock()
 		sess.stopIdleTimerLocked()
 		var reading bilicontext.Reading
+		var cr ContextReading
 		if sess.channelMember() && err == nil && !sess.closed {
 			builtin := sess.builtinContext
 			hasRoute := sess.contextRoute != nil
@@ -1751,7 +1758,7 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 				if engine := s.getContextEngine(); engine != nil && hasRoute {
 					turn := ContextUsageQuery{SessionID: sess.id, ProviderID: sessionID, Start: start, End: time.Now().UnixMilli()}
 					sess.mu.Unlock()
-					cr := engine.Usage(context.Background(), turn)
+					cr = engine.Usage(context.Background(), turn)
 					reading = bilicontext.Reading{Input: cr.Input, Output: cr.Output}
 					sess.mu.Lock()
 				}
@@ -1763,7 +1770,17 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 			}
 		}
 		tokens, cost := sess.turnDelta()
-		sess.finishChannelContextLocked(p, err == nil && result.StopReason == "end_turn")
+		sess.finishChannelContextLocked(p, err == nil && result.StopReason == "end_turn", cr)
+		if sess.builtinContext && sess.turnContext == nil && cr.Input > 0 && cr.Window > 0 {
+			sess.turnContext = &acp.TurnContext{Managed: true, Size: uint64(cr.Window)}
+		}
+		if snapshot := sess.turnContext; snapshot != nil && sess.builtinContext {
+			snapshot.BuiltinHealth = cr.Health
+			if snapshot.BuiltinHealth == "" {
+				snapshot.BuiltinHealth = "missing"
+			}
+			snapshot.FoldedItems, snapshot.SavedTokens, snapshot.StorageBytes = cr.Folds, cr.Compression, cr.StorageBytes
+		}
 		if snapshot := sess.turnContext; snapshot != nil && snapshot.Managed && reading.Input > 0 {
 			snapshot.ProxyInput, snapshot.ProxyOutput = reading.Input, reading.Output
 		}

@@ -750,7 +750,11 @@ func (a *App) buildFeishuQuickTiles() (tiles []feishuQuickTile, hasPinned bool) 
 		}
 	}
 	sort.SliceStable(pinned, func(i, j int) bool {
-		return a.channelLastActivity(pinned[i]).After(a.channelLastActivity(pinned[j]))
+		ti, tj := a.channelConversationTime(pinned[i]), a.channelConversationTime(pinned[j])
+		if !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		return strings.ToLower(pinned[i].Name) < strings.ToLower(pinned[j].Name)
 	})
 	if len(pinned) > 0 {
 		hasPinned = true
@@ -773,7 +777,11 @@ func (a *App) buildFeishuQuickTiles() (tiles []feishuQuickTile, hasPinned bool) 
 	seenSig := map[string]bool{}
 	sortedCh := append([]channels.Channel(nil), st.list...)
 	sort.SliceStable(sortedCh, func(i, j int) bool {
-		return a.channelLastActivity(sortedCh[i]).After(a.channelLastActivity(sortedCh[j]))
+		ti, tj := a.channelConversationTime(sortedCh[i]), a.channelConversationTime(sortedCh[j])
+		if !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		return strings.ToLower(sortedCh[i].Name) < strings.ToLower(sortedCh[j].Name)
 	})
 	for _, ch := range sortedCh {
 		if len(tiles) >= maxTiles {

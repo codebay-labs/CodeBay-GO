@@ -550,6 +550,24 @@ class Bridge private constructor(
                     request("topics", payload)
                 }
             }
+            "hide_channel" -> {
+                val group = args["group_id"] as? String ?: throw IllegalArgumentException("group")
+                val hidden = args["hidden"] as? Boolean ?: throw IllegalArgumentException("hidden")
+                checkedId(args, "group_id")
+                request("channel/hide", linkedMapOf("group_id" to group, "hidden" to hidden))
+            }
+            "topic_status" -> {
+                val group = args["group_id"] as? String ?: throw IllegalArgumentException("group")
+                val topic = args["topic_id"] as? String ?: throw IllegalArgumentException("topic")
+                val status = args["status"] as? String ?: throw IllegalArgumentException("status")
+                require(status == "open" || status == "resolved")
+                checkedId(args, "group_id")
+                checkedId(args, "topic_id")
+                request(
+                    "topics/status",
+                    linkedMapOf("group_id" to group, "topic_id" to topic, "status" to status),
+                )
+            }
             else -> throw IllegalArgumentException("operation")
         }
         return response

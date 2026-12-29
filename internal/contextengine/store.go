@@ -82,12 +82,13 @@ type planRange struct {
 // store owns the SQLite file and serializes all access to it. When opening or
 // migrating fails, store is disabled and the engine degrades to passthrough.
 type store struct {
-	mu       sync.Mutex
-	db       *sql.DB
-	path     string
-	maxBytes int64
-	disabled bool
-	lastErr  error
+	mu        sync.Mutex
+	db        *sql.DB
+	path      string
+	maxBytes  int64
+	disabled  bool
+	lastErr   error
+	lastPrune time.Time
 }
 
 func openStore(dir string, maxBytes int64) *store {
@@ -219,31 +220,12 @@ func (s *store) dirSizeLocked() int64 {
 	return total
 }
 
-// putContent stores an original output. Existing rows with the same ID are
-// accepted as idempotent retries. Returns errQuota when the configured size
-// limit would be exceeded.
-func (s *store) putContent(row contentRow) error {
-	if !s.available() {
-		return errors.New("context-engine: storage unavailable")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var exists int
-	if err := s.db.QueryRow(`SELECT 1 FROM contents WHERE id=?`, row.ID).Scan(&exists); err == nil {
-		return nil
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if s.maxBytes > 0 && s.dirSizeLocked()+int64(len(row.Raw))+4096 > s.maxBytes {
-		return errQuota
-	}
-	_, err := s.db.Exec(`INSERT OR IGNORE INTO contents
-		(id, session_id, conversation, branch, call_id, content_hash, raw, line_count, summary, created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?)`,
-		row.ID, row.SessionID, row.Conversation, row.Branch, row.CallID, row.ContentHash,
-		row.Raw, row.LineCount, row.Summary, row.CreatedAt)
-	s.secureFiles()
-	return err
+// SQLite reuses free pages. Counting the WAL and free list as live data
+// would leave the engine permanently full after a session was cleared.
+func usedPages(tx *sql.Tx) (int64, error) {
+	var bytes int64
+	err := tx.QueryRow("SELECT (page_count-freelist_count)*page_size FROM pragma_page_count,pragma_freelist_count,pragma_page_size").Scan(&bytes)
+	return bytes, err
 }
 
 func (s *store) setSummary(id, summary string) error {
@@ -372,7 +354,7 @@ func (s *store) loadPlan(sessionID, conversation, branch string) (plan, error) {
 
 // savePlan writes the plan only when expectedVersion still matches, enforcing
 // optimistic concurrency between requests on the same branch.
-func (s *store) savePlan(sessionID, conversation, branch string, p plan, expectedVersion int) error {
+func (s *store) savePlan(sessionID, conversation, branch string, p plan, expectedVersion int, originals ...contentRow) error {
 	if !s.available() {
 		return errors.New("context-engine: storage unavailable")
 	}
@@ -382,30 +364,50 @@ func (s *store) savePlan(sessionID, conversation, branch string, p plan, expecte
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := time.Now().UnixMilli()
-	if expectedVersion == 0 {
-		res, err := s.db.Exec(`INSERT INTO plans (session_id, conversation, branch, version, entries, updated_at)
-			VALUES (?,?,?,?,?,?)
-			ON CONFLICT(session_id, conversation, branch) DO UPDATE SET
-				version=excluded.version, entries=excluded.entries, updated_at=excluded.updated_at
-			WHERE plans.version=?`, sessionID, conversation, branch, p.Version, encoded, now, expectedVersion)
-		if err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Fold references must never become visible without their originals.
+	for _, r := range originals {
+		if _, err = tx.Exec(`INSERT INTO contents(id,session_id,conversation,branch,call_id,content_hash,raw,line_count,summary,created_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, r.ID, sessionID, conversation, branch, r.CallID, r.ContentHash, r.Raw, r.LineCount, r.Summary, r.CreatedAt); err != nil {
 			return err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return errPlanConflict
-		}
-		s.secureFiles()
-		return nil
 	}
-	res, err := s.db.Exec(`UPDATE plans SET version=?, entries=?, updated_at=?
-		WHERE session_id=? AND conversation=? AND branch=? AND version=?`,
-		p.Version, encoded, now, sessionID, conversation, branch, expectedVersion)
+	args := []any{sessionID, conversation, branch, p.Version, encoded, time.Now().UnixMilli(), expectedVersion}
+	res, err := tx.Exec(`INSERT INTO plans(session_id,conversation,branch,version,entries,updated_at)
+ SELECT ?1,?2,?3,?4,?5,?6 WHERE ?7=0 OR EXISTS(SELECT 1 FROM plans WHERE session_id=?1 AND conversation=?2 AND branch=?3)
+ ON CONFLICT(session_id,conversation,branch) DO UPDATE SET version=excluded.version,entries=excluded.entries,updated_at=excluded.updated_at
+ WHERE plans.version=?7`, args...)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return errPlanConflict
+	}
+	if s.maxBytes > 0 {
+		used, err := usedPages(tx)
+		if err != nil {
+			return err
+		}
+		if used > s.maxBytes {
+			return errQuota
+		}
+		// Reserve room for other routes before one session consumes the store.
+		if used > s.maxBytes/2 && len(originals) > 0 {
+			var size int64
+			if err = tx.QueryRow("SELECT COALESCE(SUM(length(CAST(raw AS BLOB))+length(CAST(summary AS BLOB))),0) FROM contents WHERE session_id=?", sessionID).Scan(&size); err != nil {
+				return err
+			}
+			if size > s.maxBytes/2 {
+				return errQuota
+			}
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return err
 	}
 	s.secureFiles()
 	return nil
@@ -423,6 +425,12 @@ func (s *store) addUsage(row usageRow) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Expire old metering only, never recoverable history or saved plans.
+	if time.Since(s.lastPrune) > time.Hour {
+		if _, err := s.db.Exec("DELETE FROM usage WHERE ended_at>0 AND ended_at<?", time.Now().AddDate(0, 0, -30).UnixMilli()); err == nil {
+			s.lastPrune = time.Now()
+		}
+	}
 	if row.RequestID != "" && !strings.HasPrefix(row.RequestID, "gen-") {
 		var exists int
 		if err := s.db.QueryRow(`SELECT 1 FROM usage WHERE session_id=? AND request_id=? LIMIT 1`,

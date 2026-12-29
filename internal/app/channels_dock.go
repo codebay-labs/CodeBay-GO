@@ -1469,7 +1469,7 @@ func (a *App) channelMemberDetails(ch channels.Channel, top channels.Topic, m ch
 				subColor = p.Amber
 			}
 			if !biliReady {
-				subtitle = t("请先在对应机器上安装 billion-context", "Install billion-context on this machine first")
+				subtitle = t("请在机器设置中选择内置引擎，或安装 billion-context", "Choose the built-in engine or install billion-context in machine settings")
 				if m.BillionContext {
 					subColor = p.Amber
 				}
@@ -1481,11 +1481,7 @@ func (a *App) channelMemberDetails(ch channels.Channel, top channels.Topic, m ch
 				a.channelSetMemberBillionContext(ch.ID, m, !m.BillionContext)
 			})
 		}
-		if !biliReady {
-			a.settingsSmallButton(t("前往机器安装", "Install on machine"), "plain").OnClick(func() {
-				a.openAgentSettingsFor(m.Remote)
-			})
-		}
+		a.settingsSmallButton(t("引擎设置", "Engine settings"), "plain").OnClick(func() { a.openAgentSettingsFor(m.Remote) })
 	})
 	compactTitle := t("自动压缩上下文", "Auto-compact context")
 	curCompact := channels.NormalizeCompactPercent(m.CompactPercent)
@@ -1494,7 +1490,7 @@ func (a *App) channelMemberDetails(ch channels.Channel, top channels.Topic, m ch
 	if m.BillionContext {
 		if a.biliBuiltinSelected(m.Remote) {
 			compactDisplay = t("由内置上下文引擎接管", "Managed by built-in context engine")
-			compactSubtitle = t("已由内置上下文引擎接管，自动停用 /compact", "Managed by built-in context engine; /compact is disabled")
+			compactSubtitle = t("内置引擎折叠历史，容量不足时可使用 /compact 兜底", "Built-in folding with /compact fallback under pressure")
 		} else {
 			compactDisplay = t("由 billion-context 接管", "Managed by billion-context")
 			compactSubtitle = t("已由 billion-context 接管，自动停用 /compact", "Managed by billion-context; /compact is disabled")

@@ -56,10 +56,14 @@ type fakeBackend struct {
 	page        MessagePage
 	pageErr     error
 	sendErr     error
+	hideErr     error
+	statusErr   error
 	gets        []string
 	creates     []createTopicCall
 	pages       []pageCall
 	sends       []sendCall
+	hides       []hideChannelRequest
+	statuses    []topicStatusRequest
 }
 
 func newFakeBackend() *fakeBackend {
@@ -149,6 +153,20 @@ func (f *fakeBackend) SendMessage(_ context.Context, channelID, topicID, text st
 	defer f.mu.Unlock()
 	f.sends = append(f.sends, sendCall{ChannelID: channelID, TopicID: topicID, Text: text, Images: images, ReplyTo: replyTo})
 	return f.sendErr
+}
+
+func (f *fakeBackend) SetChannelHiddenInAll(_ context.Context, channelID string, hidden bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hides = append(f.hides, hideChannelRequest{GroupID: channelID, Hidden: &hidden})
+	return f.hideErr
+}
+
+func (f *fakeBackend) SetTopicStatus(_ context.Context, topicID, status string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.statuses = append(f.statuses, topicStatusRequest{TopicID: topicID, Status: status})
+	return f.statusErr
 }
 
 func (f *fakeBackend) counts() (gets, creates, pages, sends int) {

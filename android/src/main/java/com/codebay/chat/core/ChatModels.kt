@@ -59,6 +59,8 @@ data class TopicView(
     val preview: String = "",
     val time: String = "",
     val unread: Int = 0,
+    val timestamp: Long = 0L,
+    val createdAt: Long = 0L,
 )
 
 data class Conversation(
@@ -76,6 +78,9 @@ data class Conversation(
     val topicRaw: String = "",
     val doneMeans: String = "",
     val parent: Long = 0L,
+    val channelId: String = "",
+    val status: String = "open",
+    val hiddenInAll: Boolean = false,
 )
 
 data class Route(val groupId: String, val topicId: String)
@@ -258,7 +263,8 @@ object ChatHelpers {
         return state.members.values.firstOrNull { it.handle == handleOrKey }?.key ?: handleOrKey
     }
 
-    fun unreadTotal(state: ChatUiState): Int = state.convs.sumOf { it.unread }
+    fun unreadTotal(state: ChatUiState): Int =
+        state.convs.filterNot { it.type == "topic" && it.status == "resolved" }.sumOf { it.unread }
 
     fun unreadBadgeText(count: Int): String = when {
         count > 99 -> "99+"
@@ -292,7 +298,12 @@ object ChatHelpers {
     fun filteredConvs(state: ChatUiState, query: String): List<Conversation> {
         val q = query.trim().lowercase()
         return state.convs.filter { conv ->
-            if (state.homeFilter != HomeFilter.All && conv.type != state.homeFilter.key) return@filter false
+            val filter = state.homeFilter
+            if (filter != HomeFilter.All && conv.type != filter.key) return@filter false
+            if (filter == HomeFilter.All && q.isEmpty()) {
+                if (conv.type == "topic" && conv.status == "resolved") return@filter false
+                if ((conv.type == "group" || conv.type == "dm") && conv.hiddenInAll) return@filter false
+            }
             if (q.isEmpty()) return@filter true
             var extra = conv.host
             if (conv.type == "group") {
@@ -305,6 +316,8 @@ object ChatHelpers {
             "${conv.title} ${conv.preview} $extra".lowercase().contains(q)
         }
     }
+
+    fun firstTimestamp(vararg values: Long): Long = values.firstOrNull { it > 0L } ?: 0L
 
     fun contactGroups(state: ChatUiState, query: String): List<GroupDto> {
         val q = query.trim().lowercase()

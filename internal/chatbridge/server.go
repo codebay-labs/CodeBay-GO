@@ -347,6 +347,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		default:
 			methodNotAllowed(w, "GET, POST")
 		}
+	case "/v1/channel/hide":
+		s.handleHideChannel(w, r)
+	case "/v1/topics/status":
+		s.handleTopicStatus(w, r)
 	case "/v1/tools":
 		if r.Method != http.MethodGet {
 			methodNotAllowed(w, "GET")
@@ -517,12 +521,15 @@ func (s *Server) handleGroups(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		out = append(out, Group{
-			Avatar:  ch.Avatar,
-			ID:      ch.ID,
-			Kind:    normalizeChannelKind(ch.Kind),
-			Pinned:  ch.Pinned,
-			Name:    ch.Name,
-			Members: members,
+			Avatar:      ch.Avatar,
+			ID:          ch.ID,
+			Kind:        normalizeChannelKind(ch.Kind),
+			Pinned:      ch.Pinned,
+			HiddenInAll: ch.HiddenInAll,
+			Name:        ch.Name,
+			CreatedAt:   ch.CreatedAt,
+			UpdatedAt:   ch.UpdatedAt,
+			Members:     members,
 		})
 	}
 	if r.URL.Path == "/v1/inbox" {
@@ -567,6 +574,8 @@ func publicTopics(ch ChannelInfo) []Topic {
 			ParentMsgID: t.ParentMsgID,
 			DoneMeans:   t.DoneMeans,
 			VerifyState: t.VerifyState,
+			CreatedAt:   t.CreatedAt,
+			UpdatedAt:   t.UpdatedAt,
 		})
 	}
 	return topics
@@ -620,7 +629,103 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 		ParentMsgID: topic.ParentMsgID,
 		DoneMeans:   topic.DoneMeans,
 		VerifyState: topic.VerifyState,
+		CreatedAt:   topic.CreatedAt,
+		UpdatedAt:   topic.UpdatedAt,
 	})
+}
+
+func (s *Server) handleHideChannel(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, "POST")
+		return
+	}
+	if _, err := parseQuery(r.URL.RawQuery, map[string]bool{}); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid query")
+		return
+	}
+	var req hideChannelRequest
+	if !s.decodeJSON(w, r, &req) {
+		return
+	}
+	if !validID(req.GroupID) {
+		writeError(w, http.StatusBadRequest, "invalid group_id")
+		return
+	}
+	if req.Hidden == nil {
+		writeError(w, http.StatusBadRequest, "invalid hidden")
+		return
+	}
+	ch, err := s.callGetChannel(r, req.GroupID)
+	if err != nil {
+		writeBackendError(w, err)
+		return
+	}
+	if ch.ID != req.GroupID {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	ctx, cancel := s.upstreamContext(r)
+	defer cancel()
+	if err := s.backend.SetChannelHiddenInAll(ctx, req.GroupID, *req.Hidden); err != nil {
+		writeBackendError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, okResponse{OK: true})
+}
+
+func (s *Server) handleTopicStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, "POST")
+		return
+	}
+	if _, err := parseQuery(r.URL.RawQuery, map[string]bool{}); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid query")
+		return
+	}
+	var req topicStatusRequest
+	if !s.decodeJSON(w, r, &req) {
+		return
+	}
+	if !validID(req.GroupID) || !validID(req.TopicID) {
+		writeError(w, http.StatusBadRequest, "invalid group_id or topic_id")
+		return
+	}
+	if req.Status != "open" && req.Status != "resolved" {
+		writeError(w, http.StatusBadRequest, "invalid status")
+		return
+	}
+	ch, err := s.callGetChannel(r, req.GroupID)
+	if err != nil {
+		writeBackendError(w, err)
+		return
+	}
+	if ch.ID != req.GroupID {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	var target TopicInfo
+	found := false
+	for _, t := range ch.Topics {
+		if t.ID == req.TopicID {
+			target, found = t, true
+			break
+		}
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if target.IsMain {
+		writeError(w, http.StatusBadRequest, "main topic cannot change status")
+		return
+	}
+	ctx, cancel := s.upstreamContext(r)
+	defer cancel()
+	if err := s.backend.SetTopicStatus(ctx, req.TopicID, req.Status); err != nil {
+		writeBackendError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, okResponse{OK: true})
 }
 
 func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {

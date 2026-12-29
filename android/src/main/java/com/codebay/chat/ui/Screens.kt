@@ -821,6 +821,9 @@ fun HomeScreen(state: ChatUiState, vm: ChatViewModel) {
                 }
             }
         }
+        val topicTab = state.homeFilter == HomeFilter.Topic
+        val openTopics = if (topicTab) filtered.filter { it.type == "topic" && it.status != "resolved" } else emptyList()
+        val resolvedTopics = if (topicTab) filtered.filter { it.type == "topic" && it.status == "resolved" } else emptyList()
         if (!state.inboxLoaded) {
             LoadingMessages(
                 Modifier.weight(1f),
@@ -839,16 +842,66 @@ fun HomeScreen(state: ChatUiState, vm: ChatViewModel) {
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 4.dp),
             ) {
-                itemsIndexed(filtered, key = { _, c -> "${c.type}:${c.ref}" }) { index, conv ->
-                    Column {
-                        if (index > 0) {
-                            InsetDivider(start = 67.dp, end = 10.dp)
+                if (topicTab) {
+                    if (openTopics.isNotEmpty()) {
+                        item(key = "home-section-open") {
+                            HomeSectionHeader(
+                                Loc.t("进行中 (${openTopics.size})", "In progress (${openTopics.size})"),
+                                "home-section-open-title",
+                            )
                         }
-                        ConversationRow(conv, state, vm)
+                        itemsIndexed(openTopics, key = { _, c -> "${c.type}:${c.ref}" }) { index, conv ->
+                            Column {
+                                if (index > 0) InsetDivider(start = 67.dp, end = 10.dp)
+                                ConversationRow(conv, state, vm, ConvAction.Resolve)
+                            }
+                        }
+                    }
+                    if (resolvedTopics.isNotEmpty()) {
+                        item(key = "home-section-resolved") {
+                            HomeSectionHeader(
+                                Loc.t("已完成 (${resolvedTopics.size})", "Completed (${resolvedTopics.size})"),
+                                "home-section-resolved-title",
+                            )
+                        }
+                        itemsIndexed(resolvedTopics, key = { _, c -> "${c.type}:${c.ref}" }) { index, conv ->
+                            Column {
+                                if (index > 0) InsetDivider(start = 67.dp, end = 10.dp)
+                                ConversationRow(conv, state, vm, ConvAction.Reopen)
+                            }
+                        }
+                    }
+                } else {
+                    itemsIndexed(filtered, key = { _, c -> "${c.type}:${c.ref}" }) { index, conv ->
+                        val action = when {
+                            state.homeFilter != HomeFilter.All -> ConvAction.None
+                            conv.type != "topic" -> if (conv.hiddenInAll) ConvAction.Unhide else ConvAction.Hide
+                            conv.status == "resolved" -> ConvAction.Reopen
+                            else -> ConvAction.Resolve
+                        }
+                        Column {
+                            if (index > 0) {
+                                InsetDivider(start = 67.dp, end = 10.dp)
+                            }
+                            ConversationRow(conv, state, vm, action)
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HomeSectionHeader(text: String, tag: String) {
+    val palette = LocalPalette.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 10.dp, top = 10.dp, bottom = 4.dp)
+            .testTag(tag),
+    ) {
+        AppText(text, color = palette.text3, size = 12.sp, weight = FontWeight.Medium)
     }
 }
 
@@ -867,9 +920,18 @@ private fun openConversation(conv: Conversation, vm: ChatViewModel) {
     }
 }
 
+private enum class ConvAction { None, Hide, Unhide, Resolve, Reopen }
+
 @Composable
-private fun ConversationRow(conv: Conversation, state: ChatUiState, vm: ChatViewModel) {
+private fun ConversationRow(
+    conv: Conversation,
+    state: ChatUiState,
+    vm: ChatViewModel,
+    action: ConvAction = ConvAction.None,
+) {
     val palette = LocalPalette.current
+    val topicView = if (conv.type == "topic") ChatHelpers.topicOf(state, conv.ref) else null
+    val resolved = conv.type == "topic" && conv.status == "resolved"
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -885,13 +947,19 @@ private fun ConversationRow(conv: Conversation, state: ChatUiState, vm: ChatView
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AppText(
                     conv.title,
-                    color = palette.text,
+                    color = if (resolved) palette.text3 else palette.text,
                     size = 15.5.sp,
-                    weight = FontWeight.SemiBold,
+                    weight = if (resolved) FontWeight.Medium else FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
+                if (resolved) {
+                    TagLabel(Loc.t("已完成", "Done"), "done", Modifier.padding(start = 6.dp))
+                }
+                if (conv.type != "topic" && conv.hiddenInAll) {
+                    TagLabel(Loc.t("已隐藏", "Hidden"), "done", Modifier.padding(start = 6.dp))
+                }
                 if (conv.type == "dm") {
                     TagLabel(Loc.t("私聊", "DM"), "dm", Modifier.padding(start = 6.dp))
                     val member = ChatHelpers.memberOf(state, conv.ref)
@@ -932,6 +1000,51 @@ private fun ConversationRow(conv: Conversation, state: ChatUiState, vm: ChatView
                 )
                 conv.verify.isNotEmpty() -> VerifyBadge(conv.verify)
                 conv.pinned -> AppText(Loc.t("置顶", "Pinned"), color = palette.text3, size = 10.5.sp)
+            }
+        }
+        if (action != ConvAction.None) {
+            val tag = when (action) {
+                ConvAction.Hide -> "conv-hide-${conv.type}-${conv.ref}"
+                ConvAction.Unhide -> "conv-unhide-${conv.type}-${conv.ref}"
+                ConvAction.Resolve -> "conv-resolve-${conv.ref}"
+                ConvAction.Reopen -> "conv-reopen-${conv.ref}"
+                ConvAction.None -> ""
+            }
+            val icon = when (action) {
+                ConvAction.Reopen, ConvAction.Unhide -> "rotate-back"
+                else -> "check"
+            }
+            val tint = if (action == ConvAction.Reopen || action == ConvAction.Unhide) palette.text3 else palette.text2
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(palette.surface2)
+                    .testTag(tag)
+                    .tap {
+                        when (action) {
+                            ConvAction.Hide -> vm.setChannelHiddenInAll(conv, true)
+                            ConvAction.Unhide -> vm.setChannelHiddenInAll(conv, false)
+                            ConvAction.Resolve -> {
+                                if (topicView != null) {
+                                    vm.setTopicStatus(topicView.groupId, topicView.rawId, topicView.id, "resolved")
+                                } else {
+                                    vm.setTopicStatus(conv.channelId, conv.topicRaw, conv.ref, "resolved")
+                                }
+                            }
+                            ConvAction.Reopen -> {
+                                if (topicView != null) {
+                                    vm.setTopicStatus(topicView.groupId, topicView.rawId, topicView.id, "open")
+                                } else {
+                                    vm.setTopicStatus(conv.channelId, conv.topicRaw, conv.ref, "open")
+                                }
+                            }
+                            ConvAction.None -> Unit
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                UiIcon(icon, if (icon == "check") 15.dp else 14.dp, tint)
             }
         }
     }
@@ -1378,6 +1491,11 @@ private fun GroupTopics(
         return
     }
     val topics = state.topics[group.id] ?: emptyList()
+    val sorted = topics.sortedWith(
+        compareByDescending<TopicView> { it.timestamp }.thenBy { it.title.lowercase() },
+    )
+    val openTopics = sorted.filter { it.status != "resolved" }
+    val resolvedTopics = sorted.filter { it.status == "resolved" }
     LazyColumn(
         modifier = modifier.fillMaxWidth().background(palette.chatBg),
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 24.dp),
@@ -1412,8 +1530,35 @@ private fun GroupTopics(
                 UiIcon("chevron-right", 17.dp, palette.text3.copy(alpha = 0.7f))
             }
         }
-        items(topics, key = { it.id }) { topic ->
-            TopicCard(topic, state, palette, vm)
+        if (openTopics.isNotEmpty()) {
+            item(key = "group-topics-open") {
+                Box(Modifier.fillMaxWidth().padding(start = 4.dp, top = 6.dp, bottom = 2.dp).testTag("group-topics-open-title")) {
+                    AppText(
+                        Loc.t("进行中 (${openTopics.size})", "In progress (${openTopics.size})"),
+                        color = palette.text3,
+                        size = 12.sp,
+                        weight = FontWeight.Medium,
+                    )
+                }
+            }
+            items(openTopics, key = { it.id }) { topic ->
+                TopicCard(topic, state, palette, vm)
+            }
+        }
+        if (resolvedTopics.isNotEmpty()) {
+            item(key = "group-topics-resolved") {
+                Box(Modifier.fillMaxWidth().padding(start = 4.dp, top = 6.dp, bottom = 2.dp).testTag("group-topics-resolved-title")) {
+                    AppText(
+                        Loc.t("已完成 (${resolvedTopics.size})", "Completed (${resolvedTopics.size})"),
+                        color = palette.text3,
+                        size = 12.sp,
+                        weight = FontWeight.Medium,
+                    )
+                }
+            }
+            items(resolvedTopics, key = { it.id }) { topic ->
+                TopicCard(topic, state, palette, vm)
+            }
         }
         if (topics.isEmpty()) {
             item(key = "empty") {
@@ -1439,6 +1584,7 @@ private fun GroupTopics(
 
 @Composable
 private fun TopicCard(topic: TopicView, state: ChatUiState, palette: Palette, vm: ChatViewModel) {
+    val resolved = topic.status == "resolved"
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1452,14 +1598,20 @@ private fun TopicCard(topic: TopicView, state: ChatUiState, palette: Palette, vm
     ) {
         Avatar("topic", topic.id, 40.dp, state)
         Column(Modifier.weight(1f)) {
-            AppText(
-                topic.title,
-                color = palette.text,
-                size = 14.5.sp,
-                weight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AppText(
+                    topic.title,
+                    color = if (resolved) palette.text3 else palette.text,
+                    size = 14.5.sp,
+                    weight = if (resolved) FontWeight.Medium else FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (resolved) {
+                    TagLabel(Loc.t("已完成", "Done"), "done", Modifier.padding(start = 6.dp))
+                }
+            }
             AppText(
                 topic.preview.ifEmpty { Loc.t("群内话题 · 点击进入讨论", "Group topic · Join discussion") },
                 color = palette.text3,
@@ -1484,6 +1636,28 @@ private fun TopicCard(topic: TopicView, state: ChatUiState, palette: Palette, vm
                 )
                 topic.verify.isNotEmpty() -> VerifyBadge(topic.verify)
             }
+        }
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(palette.surface2)
+                .testTag("topic-toggle-${topic.id}")
+                .tap {
+                    vm.setTopicStatus(
+                        topic.groupId,
+                        topic.rawId,
+                        topic.id,
+                        if (resolved) "open" else "resolved",
+                    )
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            UiIcon(
+                if (resolved) "rotate-back" else "check",
+                if (resolved) 14.dp else 15.dp,
+                if (resolved) palette.text3 else palette.text2,
+            )
         }
     }
 }

@@ -130,6 +130,61 @@ func TestMobileRichProjection(t *testing.T) {
 	}
 }
 
+func TestMobileProjectionCarriesVisibilityAndTimestamps(t *testing.T) {
+	store, err := channels.Open(filepath.Join(t.TempDir(), "chat.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	svc := &Service{store: store}
+	ch, err := store.CreateChannel(channels.Channel{ProjectKey: "demo", Name: "team"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic, err := store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "follow-up", Kind: channels.TopicGeneral, Status: channels.TopicOpen})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetChannelHiddenInAll(ch.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := svc.list(context.Background(), json.RawMessage(`{"mobile":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, ok := raw.([]map[string]any)
+	if !ok || len(list) != 1 {
+		t.Fatalf("mobile list = %#v", raw)
+	}
+	row := list[0]
+	if row["hidden_in_all"] != true {
+		t.Fatalf("hidden_in_all = %#v", row["hidden_in_all"])
+	}
+	for _, key := range []string{"created_at", "updated_at"} {
+		if v, ok := row[key].(int64); !ok || v <= 0 {
+			t.Fatalf("%s = %#v, want positive unix millis", key, row[key])
+		}
+	}
+	topics := row["topics"].([]map[string]any)
+	if len(topics) != 2 {
+		t.Fatalf("topics = %#v", topics)
+	}
+	var found bool
+	for _, tp := range topics {
+		if tp["id"] == topic.ID {
+			found = true
+			for _, key := range []string{"created_at", "updated_at"} {
+				if v, ok := tp[key].(int64); !ok || v <= 0 {
+					t.Fatalf("topic %s = %#v, want positive unix millis", key, tp[key])
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("new topic missing from mobile projection: %#v", topics)
+	}
+}
+
 func TestMobilePageByteBudget(t *testing.T) {
 	msgs := []channels.Message{{ID: 1}, {ID: 2}, {ID: 3}}
 	for i := range msgs {

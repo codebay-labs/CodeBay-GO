@@ -272,14 +272,18 @@ func FindConfig(options []ConfigOption, category string) (ConfigOption, bool) {
 type TurnContext struct {
 	// Keep raw ACP usage intact for accounting. The proxy reports the
 	// final model request, whose input already includes cached tokens.
-	Managed     bool   `json:"managed,omitempty"`
-	ProxyInput  uint64 `json:"proxy_input,omitempty"`
-	ProxyOutput uint64 `json:"proxy_output,omitempty"`
-	Used        uint64 `json:"used"`
-	Size        uint64 `json:"size"`
-	Compact     string `json:"compact,omitempty"`
-	AfterUsed   uint64 `json:"after_used,omitempty"`
-	AfterSize   uint64 `json:"after_size,omitempty"`
+	Managed       bool   `json:"managed,omitempty"`
+	ProxyInput    uint64 `json:"proxy_input,omitempty"`
+	ProxyOutput   uint64 `json:"proxy_output,omitempty"`
+	BuiltinHealth string `json:"builtin_health,omitempty"`
+	FoldedItems   int    `json:"folded_items,omitempty"`
+	SavedTokens   int    `json:"saved_tokens,omitempty"`
+	StorageBytes  int64  `json:"storage_bytes,omitempty"`
+	Used          uint64 `json:"used"`
+	Size          uint64 `json:"size"`
+	Compact       string `json:"compact,omitempty"`
+	AfterUsed     uint64 `json:"after_used,omitempty"`
+	AfterSize     uint64 `json:"after_size,omitempty"`
 }
 
 // WindowUsed is the occupied window, independent of cumulative turn costs.

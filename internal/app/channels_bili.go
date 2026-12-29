@@ -30,7 +30,7 @@ func latestBiliContext(messages []channels.Message, member string) *acp.TurnCont
 
 // Enrich older rows without changing stored history or moving the token baseline.
 func applyBiliReading(msg *channels.Message, item biliHistoryItem) bool {
-	if msg.Context == nil || msg.Context.ProxyInput != 0 || item.reading.Input == 0 ||
+	if msg.Context == nil || msg.Context.BuiltinHealth != "" || msg.Context.ProxyInput != 0 || item.reading.Input == 0 ||
 		msg.CreatedAt.UnixMilli() != item.turn.Start || msg.DurationMs != item.turn.End-item.turn.Start {
 		return false
 	}
@@ -64,7 +64,7 @@ func (a *App) resolveBiliHistory(topic string, msgs []channels.Message) {
 	var turns []bilicontext.Turn
 	for i := range msgs {
 		m := &msgs[i]
-		if m.Context == nil || m.Context.ProxyInput != 0 || m.DurationMs <= 0 || m.Status != channels.MessageDone {
+		if m.Context == nil || m.Context.BuiltinHealth != "" || m.Context.ProxyInput != 0 || m.DurationMs <= 0 || m.Status != channels.MessageDone {
 			continue
 		}
 		member, ok := ch.MemberByID(m.SenderID)

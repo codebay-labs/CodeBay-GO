@@ -2,12 +2,15 @@ package chatbridge
 
 // Group is the public /v1/groups item shape (covers both group chats and 1v1 DMs).
 type Group struct {
-	Avatar  string   `json:"avatar,omitempty"`
-	ID      string   `json:"id"`
-	Kind    string   `json:"kind,omitempty"`
-	Pinned  bool     `json:"pinned,omitempty"`
-	Name    string   `json:"name"`
-	Members []Member `json:"members"`
+	Avatar      string   `json:"avatar,omitempty"`
+	ID          string   `json:"id"`
+	Kind        string   `json:"kind,omitempty"`
+	Pinned      bool     `json:"pinned,omitempty"`
+	HiddenInAll bool     `json:"hidden_in_all,omitempty"`
+	Name        string   `json:"name"`
+	CreatedAt   int64    `json:"created_at,omitempty"`
+	UpdatedAt   int64    `json:"updated_at,omitempty"`
+	Members     []Member `json:"members"`
 }
 
 // Member is the public group member shape.
@@ -32,6 +35,8 @@ type Topic struct {
 	ParentMsgID int64  `json:"parent_msg_id,omitempty"`
 	DoneMeans   string `json:"done_means,omitempty"`
 	VerifyState string `json:"verify_state,omitempty"`
+	CreatedAt   int64  `json:"created_at,omitempty"`
+	UpdatedAt   int64  `json:"updated_at,omitempty"`
 }
 
 // Tool is the phone-facing summary of one tool call in a member turn. The
@@ -119,6 +124,17 @@ type sendMessageRequest struct {
 	ReplyTo int64   `json:"reply_to,omitempty"`
 }
 
+type hideChannelRequest struct {
+	GroupID string `json:"group_id"`
+	Hidden  *bool  `json:"hidden"`
+}
+
+type topicStatusRequest struct {
+	GroupID string `json:"group_id"`
+	TopicID string `json:"topic_id"`
+	Status  string `json:"status"`
+}
+
 type okResponse struct {
 	OK bool `json:"ok"`
 }
@@ -133,13 +149,16 @@ type errorResponse struct {
 
 // ChannelInfo is the sanitized view of one desktop channel.
 type ChannelInfo struct {
-	Avatar  string
-	ID      string
-	Kind    string
-	Pinned  bool
-	Name    string
-	Members []MemberInfo
-	Topics  []TopicInfo
+	Avatar      string
+	ID          string
+	Kind        string
+	Pinned      bool
+	HiddenInAll bool
+	Name        string
+	CreatedAt   int64
+	UpdatedAt   int64
+	Members     []MemberInfo
+	Topics      []TopicInfo
 }
 
 // MemberInfo is the sanitized view of one channel member.
@@ -164,6 +183,8 @@ type TopicInfo struct {
 	ParentMsgID int64
 	DoneMeans   string
 	VerifyState string
+	CreatedAt   int64
+	UpdatedAt   int64
 }
 
 // MessageInfo is the sanitized view of one message.

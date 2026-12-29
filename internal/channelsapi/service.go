@@ -234,8 +234,10 @@ func (s *Service) Register(reg *rpc.Registry) {
 	reg.Register(protocol.MethodChannelsCreate, s.create)
 	reg.Register(protocol.MethodChannelsUpdate, s.update)
 	reg.Register(protocol.MethodChannelsDelete, s.delete)
+	reg.Register(protocol.MethodChannelsSetHiddenInAll, s.channelSetHiddenInAll)
 	reg.Register(protocol.MethodChannelsTopicCreate, s.topicCreate)
 	reg.Register(protocol.MethodChannelsTopicUpdate, s.topicUpdate)
+	reg.Register(protocol.MethodChannelsTopicSetStatus, s.topicSetStatus)
 	reg.Register(protocol.MethodChannelsTopicDelete, s.topicDelete)
 	reg.Register(protocol.MethodChannelsTopicClear, s.topicClear)
 	reg.Register(protocol.MethodChannelsMemberAdd, s.memberAdd)
@@ -460,6 +462,53 @@ func (s *Service) topicUpdate(_ context.Context, raw json.RawMessage) (any, erro
 		s.emitMeta(out.ChannelID, out.ID)
 	}
 	return out, err
+}
+
+func (s *Service) channelSetHiddenInAll(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ID     string `json:"id"`
+		Hidden bool   `json:"hidden"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(p.ID) == "" {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "id is required")
+	}
+	if err := s.store.SetChannelHiddenInAll(p.ID, p.Hidden); err != nil {
+		return nil, err
+	}
+	s.emitMeta(p.ID, "")
+	return map[string]bool{"ok": true}, nil
+}
+
+func (s *Service) topicSetStatus(_ context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		TopicID string `json:"topic_id"`
+		Status  string `json:"status"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(p.TopicID) == "" {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "topic_id is required")
+	}
+	top, err := s.store.GetTopic(p.TopicID)
+	if err != nil {
+		return nil, err
+	}
+	if top.IsMain {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "main topic status cannot be changed")
+	}
+	if err := s.store.SetTopicStatus(top.ID, channels.TopicStatus(p.Status)); err != nil {
+		return nil, err
+	}
+	out, err := s.store.GetTopic(top.ID)
+	if err != nil {
+		return nil, err
+	}
+	s.emitMeta(top.ChannelID, top.ID)
+	return out, nil
 }
 
 func (s *Service) topicDelete(_ context.Context, raw json.RawMessage) (any, error) {

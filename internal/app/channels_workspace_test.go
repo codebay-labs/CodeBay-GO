@@ -488,8 +488,8 @@ func TestChannelContextUsageAndThreshold(tst *testing.T) {
 	}
 	a.biliGen++
 	tt.Frame()
-	if !tt.HasText(t("前往机器安装", "Install on machine")) {
-		tst.Fatalf("expected machine install button when bili not installed; texts = %v", tt.Texts())
+	if !tt.HasText(t("引擎设置", "Engine settings")) {
+		tst.Fatalf("expected engine settings before installation; texts = %v", tt.Texts())
 	}
 	a.channelSetMemberBillionContext(ch.ID, saved, true)
 	if saved, err = a.channels.store.GetMember(mac.ID); err != nil || saved.BillionContext {
@@ -504,6 +504,9 @@ func TestChannelContextUsageAndThreshold(tst *testing.T) {
 	// Once installed on the machine, toggle BillionContext in member dock and edit modal.
 	a.setBiliHostStatus("", bilicontext.Status{Ready: true, NodeInstalled: true, NodeVersion: "v22.14.0", BiliInstalled: true, BiliVersion: "0.1.219"})
 	tt.Frame()
+	if !tt.HasText(t("引擎设置", "Engine settings")) {
+		tst.Fatal("expected engine settings after installation")
+	}
 	click(t("切换超长上下文", "Toggle Billion Context"))
 	if saved, err = a.channels.store.GetMember(mac.ID); err != nil || !saved.BillionContext {
 		tst.Fatalf("dock toggle did not enable BillionContext: %+v err=%v", saved, err)

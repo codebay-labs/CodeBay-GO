@@ -205,6 +205,15 @@ func (rt *Route) recordUsage(meta *prepareResult, sample usageSample, ttftMs int
 	}
 	rt.mu.Lock()
 	providerID := rt.providerID
+	// Calibrate on full main requests only. Never enlarge a window on an
+	// optimistic sample, and bound the influence of a single outlier.
+	if meta.Main && meta.Budget > 0 && meta.EstTokens >= 1024 && sample.input > 0 && rt.status.LastModel == meta.Model {
+		ratio := min(200, max(100, sample.input*100/meta.EstTokens))
+		if rt.calibrationModel == meta.Model {
+			ratio = (rt.calibration + ratio) / 2
+		}
+		rt.calibrationModel, rt.calibration = meta.Model, ratio
+	}
 	rt.mu.Unlock()
 	reqID := meta.RequestID
 	if sample.requestID != "" && strings.HasPrefix(reqID, "gen-") {

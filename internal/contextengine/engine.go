@@ -14,7 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
+
 	"time"
 )
 
@@ -62,6 +62,11 @@ type UsageQuery struct {
 
 // Reading is the metering snapshot returned for a session turn.
 type Reading struct {
+	Folds        int
+	StorageBytes int64
+	Health       string
+	Window       int
+
 	Input       uint64
 	Output      uint64
 	Compression int
@@ -99,8 +104,7 @@ type Engine struct {
 	closed   bool
 	shutdown chan struct{}
 
-	foldBlocked atomic.Bool
-	wg          sync.WaitGroup
+	wg sync.WaitGroup
 
 	httpClientOnce sync.Once
 	httpClientVal  *http.Client
@@ -125,9 +129,7 @@ func New(opts Options) *Engine {
 		shutdown: make(chan struct{}),
 	}
 	e.models = loadModelWindows(opts.Models)
-	if e.store.disabled {
-		e.foldBlocked.Store(true)
-	}
+
 	return e
 }
 
@@ -232,6 +234,32 @@ func (e *Engine) Usage(ctx context.Context, q UsageQuery) Reading {
 		out.Output = uint64(max(row.Output, 0))
 	}
 	out.Compression, out.Recovery = e.store.usageWindowStats(ctx, q.SessionID, q.ProviderID, q.Start, q.End)
+	e.mu.Lock()
+	rt := e.bySess[q.SessionID]
+	e.mu.Unlock()
+	if rt != nil {
+		rt.mu.Lock()
+		provider := rt.providerID
+		st := rt.status
+		rt.mu.Unlock()
+		if (q.ProviderID == "" || provider == "" || provider == q.ProviderID) && st.At > 0 && st.At >= q.Start && st.At <= q.End {
+			out.Folds = st.LastApplied
+			out.Window = st.Window
+			out.StorageBytes = e.store.dirSizeLocked()
+			switch {
+			case st.Storage != "ok":
+				out.Health = "storage"
+			case !st.Tools:
+				out.Health = "tools"
+			case st.OverBudget:
+				out.Health = "budget"
+			case st.LastReason != "":
+				out.Health = "observe"
+			default:
+				out.Health = "ok"
+			}
+		}
+	}
 	return out
 }
 

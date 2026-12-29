@@ -162,6 +162,7 @@ type channelsState struct {
 	threadTopicID        string                                      // topic currently open in right slide-over drawer
 	threadSummaries      map[string]map[int64]channels.ThreadSummary // channelID -> parentMsgID -> summary
 	channelPreviews      map[string]channels.ChannelPreview          // channelID -> latest non-system message
+	topicPreviews        map[string]channels.TopicPreview            // topicID -> latest non-system message
 	profilesModalOpen    bool
 	profilesModalQuery   string
 	dmCreateErr          string
@@ -1267,6 +1268,9 @@ func (a *App) refreshChannelsCache(channelID, topicID string) {
 	if previews, pErr := st.store.ListChannelPreviews(); pErr == nil {
 		st.channelPreviews = previews
 	}
+	if previews, tErr := st.store.TopicPreviews(context.Background()); tErr == nil {
+		st.topicPreviews = previews
+	}
 	st.revision++
 	a.notifyChannelsUI()
 	defer func() {
@@ -1413,6 +1417,24 @@ func (a *App) onChannelHubEvent(ev channels.ChangeEvent) {
 				return
 			}
 			a.refreshTopicMessages(ev.TopicID)
+			if ev.Kind == channels.ChangeMessage && st.store != nil {
+				if previews, err := st.store.ListChannelPreviews(); err == nil {
+					st.channelPreviews = previews
+				}
+				if topicPreviews, err := st.store.TopicPreviews(context.Background()); err == nil {
+					st.topicPreviews = topicPreviews
+				}
+				if ev.ChannelID != "" {
+					for i := range st.list {
+						if st.list[i].ID == ev.ChannelID && st.list[i].HiddenInAll {
+							if updated, err := st.store.GetChannel(ev.ChannelID); err == nil {
+								st.list[i].HiddenInAll = updated.HiddenInAll
+							}
+							break
+						}
+					}
+				}
+			}
 			st.revision++
 			a.notifyChannelsUI()
 			a.syncChannelTimeline()

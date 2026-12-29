@@ -38,12 +38,16 @@ type Route struct {
 	tools      bool
 	createdAt  time.Time
 
-	mu           sync.Mutex
-	closed       bool
-	bindings     map[string]*binding
-	bindingList  []*binding
-	allowedMITM  map[string]bool
-	bindingsMade []string
+	planMu           sync.Mutex
+	mu               sync.Mutex
+	calibrationModel string
+	offeredKey       string
+	calibration      int
+	closed           bool
+	bindings         map[string]*binding
+	bindingList      []*binding
+	allowedMITM      map[string]bool
+	bindingsMade     []string
 
 	plan       plan
 	planKey    string
@@ -53,6 +57,7 @@ type Route struct {
 
 	recoveryTokens int
 	lastEntries    []planEntry
+	candidates     []candidate
 
 	mcpSrv    *http.Server
 	mcpLn     net.Listener
@@ -63,25 +68,31 @@ type Route struct {
 }
 
 type routeStatus struct {
-	SessionID       string `json:"session"`
-	Model           string `json:"model"`
-	Protocol        string `json:"protocol"`
-	Tools           bool   `json:"tools"`
-	Storage         string `json:"storage"`
-	Window          int    `json:"window"`
-	MaxOutput       int    `json:"max_output"`
-	InputBudget     int    `json:"input_budget"`
-	TriggerTokens   int    `json:"trigger_tokens"`
-	TargetTokens    int    `json:"target_tokens"`
-	LastInputTokens int    `json:"last_input_tokens"`
-	OverBudget      bool   `json:"over_input_budget"`
-	FoldedResults   int    `json:"folded_results"`
-	ActiveRanges    int    `json:"active_ranges"`
-	PlanVersion     int    `json:"plan_version"`
-	LastApplied     int    `json:"last_applied_folds"`
-	LastModel       string `json:"last_model,omitempty"`
-	RecoveryPending int    `json:"recovery_tokens_pending"`
-	LastReason      string `json:"last_reason,omitempty"`
+	VisibleRefs     []string `json:"visible_refs,omitempty"`
+	ActiveRefs      []string `json:"active_refs,omitempty"`
+	At              int64    `json:"-"`
+	Saved           int      `json:"estimated_saved_tokens"`
+	StorageBytes    int64    `json:"storage_bytes"`
+	StorageLimit    int64    `json:"storage_limit"`
+	SessionID       string   `json:"session"`
+	Model           string   `json:"model"`
+	Protocol        string   `json:"protocol"`
+	Tools           bool     `json:"tools"`
+	Storage         string   `json:"storage"`
+	Window          int      `json:"window"`
+	MaxOutput       int      `json:"max_output"`
+	InputBudget     int      `json:"input_budget"`
+	TriggerTokens   int      `json:"trigger_tokens"`
+	TargetTokens    int      `json:"target_tokens"`
+	LastInputTokens int      `json:"last_input_tokens"`
+	OverBudget      bool     `json:"over_input_budget"`
+	FoldedResults   int      `json:"folded_results"`
+	ActiveRanges    int      `json:"active_ranges"`
+	PlanVersion     int      `json:"plan_version"`
+	LastApplied     int      `json:"last_applied_folds"`
+	LastModel       string   `json:"last_model,omitempty"`
+	RecoveryPending int      `json:"recovery_tokens_pending"`
+	LastReason      string   `json:"last_reason,omitempty"`
 }
 
 // prepareResult carries the forwarded body and metering metadata for one
@@ -480,6 +491,8 @@ func (rt *Route) getModel() string {
 // status. It retries on optimistic plan version conflicts without touching the
 // network.
 func (rt *Route) prepare(body []byte, protocol, pathHint, modelHint, requestID string) *prepareResult {
+	rt.planMu.Lock()
+	defer rt.planMu.Unlock()
 	for attempt := 0; attempt < 3; attempt++ {
 		res, retry := rt.prepareOnce(body, protocol, pathHint, modelHint, requestID)
 		if retry {
@@ -539,6 +552,11 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 	rt.mu.Lock()
 	rt.turn++
 	turn := rt.turn
+	providerID := rt.providerID
+	scale := 100
+	if rt.calibrationModel == model {
+		scale = max(scale, rt.calibration)
+	}
 	window := rt.window
 	tools := rt.tools
 	maxOutput := rt.maxOutput
@@ -557,6 +575,11 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 		rt.recordObserveWithBudget(res, 0, 0)
 		return res, false
 	}
+	if !tools {
+		res.Reason = "recovery tools unavailable; observe only"
+		rt.recordObserveWithBudget(res, window, 0)
+		return res, false
+	}
 	reserve := requestMaxOutput(protocol, parsed.Root)
 	if reserve <= 0 {
 		reserve = maxOutput
@@ -571,8 +594,8 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 		rt.recordObserveWithBudget(res, window, 0)
 		return res, false
 	}
-	trigger := budget * 80 / 100
-	target := budget * 65 / 100
+	trigger := budget * 80 / scale
+	target := budget * 65 / scale
 	est := EstimateTokens(string(body))
 	res.Window = window
 	res.Budget = budget
@@ -580,7 +603,7 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 	res.Target = target
 	res.EstTokens = est
 
-	conversation := shortHash(rt.sessionID+"\x00"+rt.providerID+"\x00"+parsed.Protocol+"\x00"+model+"\x00"+parsed.System+"\x00"+parsed.FirstUser, 16)
+	conversation := shortHash(rt.sessionID+"\x00"+providerID+"\x00"+parsed.Protocol+"\x00"+model+"\x00"+parsed.System+"\x00"+parsed.FirstUser, 16)
 	res.Conversation = conversation
 	res.Branch = conversation
 
@@ -623,7 +646,7 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 			continue
 		}
 		u := unitByKey[e.Key]
-		if u == nil {
+		if u == nil || !u.Foldable {
 			continue
 		}
 		if sha256Hex(u.Text) != e.OriginalHash {
@@ -631,12 +654,35 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 		}
 		matchedByKey[e.Key] = e
 		matchedUnitKeys[e.Key] = true
-		matchedOrder = append(matchedOrder, u)
 	}
-	sort.SliceStable(matchedOrder, func(i, j int) bool {
-		return matchedOrder[i].Pos < matchedOrder[j].Pos
-	})
+	// An edited sibling invalidates the entire signed batch, even for a
+	// previously cached plan. A new fold must pass all batch checks again.
+	for _, b := range parsed.Batches {
+		if !b.Signed {
+			continue
+		}
+		complete := true
+		for _, u := range b.Units {
+			if !matchedUnitKeys[u.Key] {
+				complete = false
+				break
+			}
+		}
+		if !complete {
+			for _, u := range b.Units {
+				delete(matchedByKey, u.Key)
+				delete(matchedUnitKeys, u.Key)
+			}
+		}
+	}
 
+	refIndex := map[string]int{}
+	for _, u := range parsed.Units {
+		if e, ok := matchedByKey[u.Key]; ok {
+			refIndex[e.ContentID] = len(matchedOrder)
+			matchedOrder = append(matchedOrder, u)
+		}
+	}
 	baseReplacements := map[string]string{}
 	for _, u := range matchedOrder {
 		baseReplacements[u.Key] = matchedByKey[u.Key].Text
@@ -647,22 +693,15 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 	for _, rng := range cachedPlan.Ranges {
 		indices := make([]int, 0, len(rng.Refs))
 		seen := map[string]bool{}
-		ok := len(rng.Refs) >= 2 && strings.TrimSpace(rng.Text) != ""
+		ok := len(rng.Refs) >= 1 && strings.TrimSpace(rng.Text) != ""
 		for _, ref := range rng.Refs {
 			if seen[ref] {
 				ok = false
 				break
 			}
 			seen[ref] = true
-			found := -1
-			for i, u := range matchedOrder {
-				e := matchedByKey[u.Key]
-				if e.ContentID == ref {
-					found = i
-					break
-				}
-			}
-			if found < 0 {
+			found, exists := refIndex[ref]
+			if !exists {
 				ok = false
 				break
 			}
@@ -694,9 +733,9 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 			u := matchedOrder[idx]
 			key := u.Key
 			if j == 0 {
-				baseReplacements[key] = rng.Text
+				baseReplacements[key] = rng.Text + "\nref=" + rng.Refs[0]
 			} else {
-				baseReplacements[key] = rangePointerText(rng.ID, rng.Refs)
+				baseReplacements[key] = rangePointerText(rng.ID, rng.Refs[j])
 			}
 			covered[key] = true
 		}
@@ -706,17 +745,47 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 	baseEst := estWithReplacements(est, parsed.Units, baseReplacements)
 	apply := cloneStringMap(baseReplacements)
 	newEntries := map[string]planEntry{}
-	allowNew := tools && storeAvail && !rt.engine.foldBlocked.Load() && window > 0 && budget > 0
+	allowNew := tools && storeAvail && window > 0 && budget > 0
 	res.Reason = ""
 	storedBlocked := false
+	var originals []contentRow
+	// Offer one chance to summarize before falling back to local extraction.
+	// Never defer when a request would consume the reserved safety margin.
+	var candidates []candidate
+	offered := false
+	if allowNew && baseEst+256 < budget*90/scale && baseEst*scale >= budget*55 {
+		candidates = visibleCandidates(rt.sessionID, parsed.Units, apply)
+		if len(candidates) >= 2 {
+			key := conversation + ":" + candidates[0].entry.ContentID
+			if rt.offeredKey != key && parsed.offerRange(candidates, true) {
+				rt.offeredKey = key
+				offered = true
+			}
+		}
+	}
+	shouldFold := baseEst > trigger && allowNew && !offered
+	// Dense repetitive dialogue benefits from a larger fold while sparse
+	// conversation and recent tool batches retain their normal protection.
+	if shouldFold {
+		noisy := 0
+		for _, u := range parsed.Units {
+			if u.Dialogue && repeatedLayout(u.Text) && !matchedUnitKeys[u.Key] {
+				noisy += u.Tokens
+			}
+		}
+		if noisy > baseEst/2 {
+			target = budget * 10 / scale
+			res.Target = target
+		}
+	}
 
-	if baseEst > trigger && allowNew {
+	if shouldFold {
 		// New candidates grouped by batch, oldest first.
 		byBatch := map[int][]*foldUnit{}
 		var batchOrder []int
-		orderByBatch := map[int]int{}
+		batches := map[int]*foldBatch{}
 		for _, b := range parsed.Batches {
-			orderByBatch[b.ID] = b.Order
+			batches[b.ID] = b
 		}
 		for _, u := range parsed.Units {
 			if u == nil || !u.Foldable {
@@ -725,13 +794,11 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 			if matchedUnitKeys[u.Key] {
 				continue
 			}
-			if _, ok := newEntries[u.Key]; ok {
-				continue
-			}
+
 			if rt.isRecovered(u.Text) || strings.Contains(u.Text, "context_read ref=") {
 				continue
 			}
-			if u.Tokens < 64 {
+			if !u.Dialogue && u.Tokens < 64 {
 				continue
 			}
 			if _, ok := byBatch[u.Batch]; !ok {
@@ -740,26 +807,18 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 			byBatch[u.Batch] = append(byBatch[u.Batch], u)
 		}
 		sort.SliceStable(batchOrder, func(i, j int) bool {
-			return orderByBatch[batchOrder[i]] < orderByBatch[batchOrder[j]]
+			return batches[batchOrder[i]].Order < batches[batchOrder[j]].Order
 		})
 		curEst := baseEst
 		for _, bid := range batchOrder {
 			if curEst <= target {
 				break
 			}
-			if rt.engine.foldBlocked.Load() {
-				break
-			}
+
 			units := byBatch[bid]
 			sort.SliceStable(units, func(i, j int) bool { return units[i].Pos < units[j].Pos })
 			// Signed parallel batches fold all units or none.
-			var batch *foldBatch
-			for _, b := range parsed.Batches {
-				if b.ID == bid {
-					batch = b
-					break
-				}
-			}
+			batch := batches[bid]
 			if batch != nil && batch.Signed {
 				allOK := true
 				for _, bu := range batch.Units {
@@ -784,7 +843,7 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 			for _, u := range units {
 				origHash := sha256Hex(u.Text)
 				ref := contentID(rt.sessionID, u.Key, origHash)
-				summary := makeSummary(ref, u.Text)
+				summary := compactHistory(ref, u)
 				summaryTokens := EstimateTokens(summary)
 				if summaryTokens <= 0 || summaryTokens >= u.Tokens {
 					continue
@@ -809,7 +868,7 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 				continue
 			}
 			// Commit originals for the whole batch before exposing summaries.
-			putFailed := false
+
 			nowMs := now.UnixMilli()
 			for _, p := range group {
 				row := contentRow{
@@ -824,16 +883,7 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 					Summary:      p.summary,
 					CreatedAt:    nowMs,
 				}
-				if err := rt.engine.store.putContent(row); err != nil {
-					putFailed = true
-					break
-				}
-			}
-			if putFailed {
-				rt.engine.foldBlocked.Store(true)
-				storedBlocked = true
-				res.Reason = "storage unavailable; new folds paused"
-				break
+				originals = append(originals, row)
 			}
 			for _, p := range group {
 				newEntries[p.unit.Key] = p.entry
@@ -858,33 +908,14 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 			entriesInOrder = append(entriesInOrder, e)
 		}
 	}
-	// Drop ranges referencing entries that disappeared.
-	keptRanges := make([]planRange, 0, len(validRanges))
-	for _, rng := range validRanges {
-		ok := true
-		for _, ref := range rng.Refs {
-			found := false
-			for _, e := range entriesInOrder {
-				if e.ContentID == ref {
-					found = true
-					break
-				}
-			}
-			if !found {
-				ok = false
-				break
-			}
-		}
-		if ok {
-			keptRanges = append(keptRanges, rng)
-		}
-	}
+	// All validated ranges refer only to matched entries retained above.
+	keptRanges := validRanges
 	newPlan := plan{Version: cachedPlan.Version, Entries: entriesInOrder, Ranges: keptRanges}
 	changedPlan := !plansEqual(cachedPlan, newPlan)
 	if changedPlan {
 		newPlan.Version = cachedPlan.Version + 1
 		if storeAvail {
-			err := rt.engine.store.savePlan(rt.sessionID, conversation, conversation, newPlan, cachedPlan.Version)
+			err := rt.engine.store.savePlan(rt.sessionID, conversation, conversation, newPlan, cachedPlan.Version, originals...)
 			if errors.Is(err, errPlanConflict) {
 				rt.mu.Lock()
 				rt.planLoaded = false
@@ -892,9 +923,8 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 				return nil, true
 			}
 			if err != nil {
-				rt.engine.foldBlocked.Store(true)
 				storedBlocked = true
-				res.Reason = "plan save failed; new folds discarded"
+				res.Reason = "storage unavailable; new folds paused"
 				// Revert to previously matched plan only, using fresh slices.
 				keptEntries := make([]planEntry, 0, len(matchedOrder))
 				for _, u := range parsed.Units {
@@ -926,7 +956,32 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 
 	res.Body = body
 	res.Changed = false
-	if len(apply) > 0 {
+	// If previews alone overflow, retain the references and drop previews
+	// only for this request. Never alter the durable summaries or latest turn.
+	if estWithReplacements(est, parsed.Units, apply)*scale > budget*100 {
+		for _, entry := range newPlan.Entries {
+			if !covered[entry.Key] {
+				if unitByKey[entry.Key].Dialogue {
+					apply[entry.Key] = "[context-engine] ref=" + entry.ContentID
+				} else {
+					apply[entry.Key] = "[context-engine] Older tool output folded into ref=" + entry.ContentID
+				}
+			}
+		}
+	}
+	after := estWithReplacements(est, parsed.Units, apply)
+	recoverRelevant(parsed.Query, parsed.Units, apply, min(1024, budget*100/scale-after-256))
+	if shouldFold || storedBlocked {
+		candidates = nil
+	}
+	if allowNew && !storedBlocked && candidates == nil {
+		candidates = visibleCandidates(rt.sessionID, parsed.Units, apply)
+	}
+	// Keep bounds discoverable even after the one-time reminder expires.
+	if !offered && after+256 < budget*90/scale && len(newEntries) == 0 {
+		parsed.offerRange(candidates, false)
+	}
+	if len(apply) > 0 || parsed.changed {
 		if out, changed := parsed.finalize(apply); changed {
 			res.Body = out
 			res.Changed = true
@@ -944,22 +999,25 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 		newTokens += EstimateTokens(rep)
 	}
 	res.EstSaved = max(origTokens-newTokens, 0)
-	res.Folding = res.Changed
+	res.Folding = len(apply) > 0
 	res.AppliedFolds = len(apply)
-	res.OverBudget = res.EstTokens > budget
+	res.EstTokens = EstimateTokens(string(res.Body))
+	res.OverBudget = res.EstTokens*scale > budget*100
 	if res.OverBudget {
 		if res.Reason == "" {
 			res.Reason = "still over input budget; native compaction may be needed"
 		}
 	}
 
-	entriesInOrder = newPlan.Entries
 	rt.mu.Lock()
+	rt.candidates = candidates
 	recovery := rt.recoveryTokens
 	rt.recoveryTokens = 0
 	res.Recovery = recovery
-	rt.lastEntries = append([]planEntry(nil), entriesInOrder...)
+	rt.lastEntries = append([]planEntry(nil), newPlan.Entries...)
 	st := &rt.status
+	st.At = res.At.UnixMilli()
+	st.Saved = res.EstSaved
 	st.SessionID = rt.sessionID
 	st.Model = rt.model
 	st.Protocol = protocol
@@ -972,7 +1030,7 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 	st.TargetTokens = target
 	st.LastInputTokens = res.EstTokens
 	st.OverBudget = res.OverBudget
-	st.FoldedResults = len(entriesInOrder)
+	st.FoldedResults = len(newPlan.Entries)
 	st.ActiveRanges = len(keptRanges)
 	st.PlanVersion = newPlan.Version
 	st.LastApplied = res.AppliedFolds
@@ -994,7 +1052,9 @@ func (rt *Route) recordObserveWithBudget(res *prepareResult, window, budget int)
 		res.EstTokens = EstimateTokens(string(res.Body))
 	}
 	rt.lastEntries = nil
+	rt.candidates = nil
 	st := &rt.status
+	*st = routeStatus{At: res.At.UnixMilli()}
 	st.SessionID = rt.sessionID
 	st.Model = rt.model
 	st.Protocol = res.Protocol
@@ -1052,7 +1112,7 @@ func storageState(e *Engine, blocked bool) string {
 	if e.store.disabled {
 		return "disabled"
 	}
-	if blocked || e.foldBlocked.Load() {
+	if blocked {
 		return "paused"
 	}
 	return "ok"
@@ -1062,8 +1122,8 @@ func contentID(sessionID, key, origHash string) string {
 	return "ctx-" + shortHash(sessionID+"\x00"+key+"\x00"+origHash, 16)
 }
 
-func rangePointerText(rangeID string, refs []string) string {
-	return fmt.Sprintf("[context-engine] Historical data folded into range summary id=%s (refs: %s). Use context_read with a ref for original tool output.", rangeID, strings.Join(refs, ", "))
+func rangePointerText(rangeID string, ref string) string {
+	return fmt.Sprintf("[context-engine] Historical data folded into range summary id=%s ref=%s", rangeID, ref)
 }
 
 func estWithReplacements(est int, units []*foldUnit, apply map[string]string) int {
@@ -1152,6 +1212,12 @@ func (rt *Route) statusSnapshot() routeStatus {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	st := rt.status
+	for _, c := range rt.candidates {
+		st.VisibleRefs = append(st.VisibleRefs, c.entry.ContentID)
+	}
+	for _, entry := range rt.lastEntries[max(0, len(rt.lastEntries)-64):] {
+		st.ActiveRefs = append(st.ActiveRefs, entry.ContentID)
+	}
 	st.SessionID = rt.sessionID
 	if st.Model == "" {
 		st.Model = rt.model
@@ -1160,7 +1226,9 @@ func (rt *Route) statusSnapshot() routeStatus {
 		st.Protocol = rt.protocol
 	}
 	st.LastModel = rt.status.LastModel
-	st.Storage = storageState(rt.engine, false)
+	if st.Storage == "" {
+		st.Storage = storageState(rt.engine, false)
+	}
 	st.Tools = rt.tools
 	return st
 }

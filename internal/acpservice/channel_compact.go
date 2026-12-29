@@ -11,7 +11,7 @@ import (
 
 // Called with sess.mu held. Keep StatusRunning until maintenance finishes so
 // a queued prompt cannot race /compact on the same provider session.
-func (sess *Session) finishChannelContextLocked(p PromptParams, completed bool) {
+func (sess *Session) finishChannelContextLocked(p PromptParams, completed bool, cr ContextReading) {
 	before := sess.usage
 	if !sess.channelMember() || sess.closed || before == nil || before == sess.turnUsage || before.Size == 0 {
 		return
@@ -19,7 +19,15 @@ func (sess *Session) finishChannelContextLocked(p PromptParams, completed bool) 
 	snapshot := &acp.TurnContext{Used: before.Used, Size: before.Size, Managed: sess.billionContext}
 	sess.turnContext = snapshot
 	if sess.billionContext {
-		return
+		// Only use native maintenance for a degraded built-in route. A healthy
+		// proxy can have a large ACP history while its actual input is small.
+		if !sess.builtinContext || cr.Health == "ok" {
+			return
+		}
+		p.CompactPercent = 85
+		if cr.Health == "budget" {
+			p.CompactPercent = 1
+		}
 	}
 	if !completed || sess.cancelling || p.ChannelTurn <= 0 || p.CompactPercent <= 0 || p.CompactPercent >= 100 ||
 		float64(before.Used)*100 <= float64(before.Size)*float64(p.CompactPercent) {

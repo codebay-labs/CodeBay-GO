@@ -13,7 +13,7 @@ type TopicPreview struct {
 func (s *Store) TopicPreviews(ctx context.Context) (map[string]TopicPreview, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT t.id,m.id,substr(m.text,1,120),m.created_at
  FROM channel_topics t JOIN channel_messages m ON m.id=(
- SELECT id FROM channel_messages WHERE topic_id=t.id AND status!='archived' ORDER BY id DESC LIMIT 1
+ SELECT id FROM channel_messages WHERE topic_id=t.id AND status!='archived' AND sender_type!='system' AND source!='channel_mcp' ORDER BY id DESC LIMIT 1
  ) AND m.channel_id=t.channel_id`)
 	if err != nil {
 		return nil, err

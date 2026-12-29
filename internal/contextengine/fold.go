@@ -18,6 +18,7 @@ type foldUnit struct {
 	Apply    func(summary string)
 	Reason   string // why the unit is protected; empty while foldable
 	Foldable bool
+	Dialogue bool
 }
 
 type foldBatch struct {
@@ -44,6 +45,7 @@ type parsedRequest struct {
 	Batches    []*foldBatch
 	System     string
 	FirstUser  string
+	Query      string
 
 	changed bool
 	write   func() []byte
@@ -259,7 +261,6 @@ func parseAnthropic(raw []byte) (*parsedRequest, error) {
 	pending := map[string]*foldBatch{}
 	allCalls := map[string]*foldBatch{}
 	batchSeq := 0
-	pos := 0
 	for i, am := range msgs {
 		role := rawString(am.raw, "role")
 		if role == "assistant" {
@@ -277,8 +278,7 @@ func parseAnthropic(raw []byte) (*parsedRequest, error) {
 			}
 			if len(uses) > 0 {
 				batchSeq++
-				b := &foldBatch{ID: batchSeq, Order: pos, Expected: len(uses), Complete: true, AllText: true, CallIDs: append([]string(nil), uses...)}
-				pos++
+				b := &foldBatch{ID: batchSeq, Order: i, Expected: len(uses), Complete: true, AllText: true, CallIDs: append([]string(nil), uses...)}
 				for _, id := range uses {
 					if pending[id] != nil || allCalls[id] != nil {
 						b.Complete = false
@@ -331,9 +331,8 @@ func parseAnthropic(raw []byte) (*parsedRequest, error) {
 				b.Complete = false
 			}
 			b.Next++
-			pos++
 			text, ok := anthropicResultText(bm["content"])
-			u := &foldUnit{Key: id, Batch: b.ID, Pos: pos, Text: text, Tokens: EstimateTokens(text), Foldable: ok}
+			u := &foldUnit{Key: id, Batch: b.ID, Pos: i, Text: text, Tokens: EstimateTokens(text), Foldable: ok}
 			if !ok {
 				b.AllText = false
 			}
@@ -354,6 +353,7 @@ func parseAnthropic(raw []byte) (*parsedRequest, error) {
 		}
 	}
 	finishBatches(p)
+	p.addDialogue(msgsRaw, "content")
 	p.write = func() []byte {
 		for i, am := range msgs {
 			if !am.mod {
@@ -478,7 +478,6 @@ func parseChatCompletions(raw []byte, modelHint string) (*parsedRequest, error) 
 	}
 	pending := map[string]*foldBatch{}
 	batchSeq := 0
-	pos := 0
 	for i := range msgs {
 		m := msgs[i]
 		role := rawString(m.raw, "role")
@@ -489,8 +488,7 @@ func parseChatCompletions(raw []byte, modelHint string) (*parsedRequest, error) 
 			}
 			if json.Unmarshal(m.raw["tool_calls"], &calls) == nil && len(calls) > 0 {
 				batchSeq++
-				b := &foldBatch{ID: batchSeq, Order: pos, Expected: len(calls), Complete: true, AllText: true}
-				pos++
+				b := &foldBatch{ID: batchSeq, Order: i, Expected: len(calls), Complete: true, AllText: true}
 				for _, c := range calls {
 					b.CallIDs = append(b.CallIDs, c.ID)
 					if c.ID == "" || pending[c.ID] != nil {
@@ -524,9 +522,8 @@ func parseChatCompletions(raw []byte, modelHint string) (*parsedRequest, error) 
 				b.Complete = false
 			}
 			b.Next++
-			pos++
 			text, ok := openAITextContent(m.raw["content"])
-			u := &foldUnit{Key: id, Batch: b.ID, Pos: pos, Text: text, Tokens: EstimateTokens(text), Foldable: ok}
+			u := &foldUnit{Key: id, Batch: b.ID, Pos: i, Text: text, Tokens: EstimateTokens(text), Foldable: ok}
 			if !ok {
 				b.AllText = false
 			}
@@ -541,6 +538,7 @@ func parseChatCompletions(raw []byte, modelHint string) (*parsedRequest, error) 
 		}
 	}
 	finishBatches(p)
+	p.addDialogue(msgsRaw, "content")
 	p.write = func() []byte {
 		for i, m := range msgs {
 			if m.mod {
@@ -638,7 +636,6 @@ func parseResponses(raw []byte, modelHint string) (*parsedRequest, error) {
 	callBatch := map[string]*foldBatch{}
 	var batches []*foldBatch
 	batchSeq := 0
-	pos := 0
 	byCall := map[string]*foldUnit{}
 	var current *foldBatch
 	for i, it := range items {
@@ -679,9 +676,8 @@ func parseResponses(raw []byte, modelHint string) (*parsedRequest, error) {
 			b.Complete = false
 		}
 		b.Next++
-		pos++
 		text, ok := openAITextContent(it.raw["output"])
-		u := &foldUnit{Key: callID, Batch: b.ID, Pos: pos, Text: text, Tokens: EstimateTokens(text), Foldable: ok}
+		u := &foldUnit{Key: callID, Batch: b.ID, Pos: i, Text: text, Tokens: EstimateTokens(text), Foldable: ok}
 		if !ok {
 			b.AllText = false
 		}
@@ -696,6 +692,7 @@ func parseResponses(raw []byte, modelHint string) (*parsedRequest, error) {
 	}
 	p.Batches = batches
 	finishBatches(p)
+	p.addDialogue(itemsRaw, "content")
 	p.write = func() []byte {
 		for i, it := range items {
 			if it.mod {
@@ -772,7 +769,6 @@ func parseGoogle(raw []byte, pathHint, modelHint string) (*parsedRequest, error)
 	}
 	var pending *googlePending
 	batchSeq := 0
-	pos := 0
 	for ci, gc := range contents {
 		role := rawString(gc.raw, "role")
 		if role == "model" {
@@ -885,10 +881,9 @@ func parseGoogle(raw []byte, pathHint, modelHint string) (*parsedRequest, error)
 				continue
 			}
 			text, respKey, okText := googleResponseText(rm["response"])
-			pos++
 			u.Text = text
 			u.Tokens = EstimateTokens(text)
-			u.Pos = pos
+			u.Pos = ci
 			u.Foldable = okText
 			u.Reason = ""
 			if !okText {
@@ -953,6 +948,7 @@ func parseGoogle(raw []byte, pathHint, modelHint string) (*parsedRequest, error)
 	}
 	p.Units = filtered
 	finishBatches(p)
+	p.addDialogue(contentsRaw, "parts")
 	p.write = func() []byte {
 		for i, gc := range contents {
 			if gc.mod {

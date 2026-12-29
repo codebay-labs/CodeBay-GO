@@ -71,7 +71,7 @@ func (e *fakeContextEngine) Usage(_ context.Context, q ContextUsageQuery) Contex
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.usageQueries = append(e.usageQueries, q)
-	return ContextReading{Input: 321, Output: 54}
+	return ContextReading{Input: 321, Output: 54, Health: "ok", Folds: 4, Compression: 123, StorageBytes: 456}
 }
 
 func (e *fakeContextEngine) Close() error {
@@ -155,7 +155,7 @@ func TestBuiltinContextEngineLifecycleAndUsage(t *testing.T) {
 	sess.mu.Lock()
 	snap := sess.turnContext
 	sess.mu.Unlock()
-	if snap == nil || !snap.Managed || snap.ProxyInput != 321 || snap.ProxyOutput != 54 {
+	if snap == nil || !snap.Managed || snap.ProxyInput != 321 || snap.ProxyOutput != 54 || snap.BuiltinHealth != "ok" || snap.FoldedItems != 4 || snap.SavedTokens != 123 || snap.StorageBytes != 456 {
 		t.Fatalf("turn context = %+v", snap)
 	}
 	if len(queries) != 1 || queries[0].SessionID != id || queries[0].ProviderID != "s1" || queries[0].Start == 0 || queries[0].End < queries[0].Start {

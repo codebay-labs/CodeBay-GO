@@ -38,6 +38,18 @@ private object BridgePairingOperations : PairingOperations {
         Bridge.pairLan(endpoint, password, fingerprint, proof)
 }
 
+internal fun sortConvs(list: List<Conversation>): List<Conversation> =
+    list.sortedWith(
+        compareByDescending<Conversation> { it.timestamp }
+            .thenBy { it.title.lowercase() },
+    )
+
+internal fun sortTopics(list: List<TopicView>): List<TopicView> =
+    list.sortedWith(
+        compareByDescending<TopicView> { it.timestamp }
+            .thenBy { it.title.lowercase() },
+    )
+
 class ChatViewModel internal constructor(
     private val prefs: SharedPreferences,
     private val sessions: SessionStore,
@@ -1166,6 +1178,11 @@ class ChatViewModel internal constructor(
                 groups.add(group.copy(memberKeys = memberViews.map { it.key }))
             }
             if (main != null) routes["$type:$ref"] = Route(group.id, main.id)
+            val fallback = ChatHelpers.firstTimestamp(
+                main?.createdAt ?: 0L,
+                group.createdAt,
+                group.updatedAt,
+            )
             convs.add(
                 Conversation(
                     type = type,
@@ -1174,10 +1191,16 @@ class ChatViewModel internal constructor(
                     title = if (dm) peer!!.name else group.name,
                     preview = if (dm) peer!!.model else memberViews.joinToString("、") { it.name },
                     host = memberViews.joinToString(" ") { it.host },
+                    timestamp = fallback,
+                    time = ChatHelpers.stamp(fallback),
+                    channelId = group.id,
+                    status = "open",
+                    hiddenInAll = group.hiddenInAll,
                 ),
             )
             if (dm) continue
             val topicList = groupTopics.filter { !it.isMain }.map { topic ->
+                val topicFallback = ChatHelpers.firstTimestamp(topic.createdAt, topic.updatedAt)
                 TopicView(
                     id = ChatKeys.topicKey(group.id, topic.id),
                     rawId = topic.id,
@@ -1188,6 +1211,9 @@ class ChatViewModel internal constructor(
                     doneMeans = topic.doneMeans,
                     parent = topic.parentMsgId,
                     verify = ChatKeys.verifyState(topic.verifyState),
+                    timestamp = topicFallback,
+                    createdAt = topic.createdAt,
+                    time = ChatHelpers.stamp(topicFallback),
                 )
             }
             topics[group.id] = topicList
@@ -1204,6 +1230,11 @@ class ChatViewModel internal constructor(
                         doneMeans = topic.doneMeans,
                         parent = topic.parent,
                         verify = topic.verify,
+                        timestamp = topic.timestamp,
+                        time = topic.time,
+                        channelId = group.id,
+                        status = topic.status,
+                        hiddenInAll = false,
                     ),
                 )
             }
@@ -1236,29 +1267,37 @@ class ChatViewModel internal constructor(
                 seen[key] = preview.id
             }
             val unread = if (preview.id > (seen[key] ?: 0L)) 1 else 0
-            val time = ChatHelpers.stamp(preview.createdAt)
+            val timestamp = if (preview.createdAt > 0L) preview.createdAt else conv.timestamp
+            val time = ChatHelpers.stamp(timestamp)
             if (conv.type == "topic") {
                 val list = updatedTopics[conv.groupId]
                 val index = list?.indexOfFirst { it.id == conv.ref } ?: -1
                 if (list != null && index >= 0) {
-                    list[index] = list[index].copy(preview = preview.text, time = time, unread = unread)
+                    list[index] = list[index].copy(
+                        preview = preview.text,
+                        time = time,
+                        unread = unread,
+                        timestamp = timestamp,
+                    )
                 }
             }
             conv.copy(
                 unread = unread,
                 preview = preview.text,
-                timestamp = preview.createdAt,
+                timestamp = timestamp,
                 time = time,
             )
-        }.sortedWith(compareByDescending { it.timestamp })
+        }
+        val sortedConvs = sortConvs(updatedConvs)
+        val sortedTopics = updatedTopics.mapValues { sortTopics(it.value) }
 
         state = state.copy(
             groups = groups,
             members = members,
             inboxLoaded = true,
             memberList = ChatHelpers.rebuildDirectory(members),
-            topics = updatedTopics,
-            convs = updatedConvs,
+            topics = sortedTopics,
+            convs = sortedConvs,
             routes = routes,
             previews = inbox.previews,
             selfAvatar = inbox.selfAvatar,
@@ -1290,30 +1329,188 @@ class ChatViewModel internal constructor(
             seen[key] = preview.id
         }
         val unread = if (preview.id > (seen[key] ?: 0L)) 1 else 0
-        val time = ChatHelpers.stamp(preview.createdAt)
+        val timestamp = if (preview.createdAt > 0L) preview.createdAt else conv.timestamp
+        val time = ChatHelpers.stamp(timestamp)
         var updatedTopics = state.topics
         if (conv.type == "topic") {
             val list = state.topics[conv.groupId]?.toMutableList()
             val index = list?.indexOfFirst { it.id == conv.ref } ?: -1
             if (list != null && index >= 0) {
-                list[index] = list[index].copy(preview = preview.text, time = time, unread = unread)
-                updatedTopics = state.topics + (conv.groupId to list)
+                list[index] = list[index].copy(
+                    preview = preview.text,
+                    time = time,
+                    unread = unread,
+                    timestamp = timestamp,
+                )
+                updatedTopics = state.topics + (conv.groupId to sortTopics(list))
             }
         }
-        state = state.copy(
-            seen = seen,
-            convs = state.convs.map {
+        val updatedConvs = sortConvs(
+            state.convs.map {
                 if (it === conv) {
                     it.copy(
                         unread = unread,
                         preview = preview.text,
-                        timestamp = preview.createdAt,
+                        timestamp = timestamp,
                         time = time,
                     )
                 } else it
             },
+        )
+        state = state.copy(
+            seen = seen,
+            convs = updatedConvs,
             topics = updatedTopics,
         )
+    }
+
+    private fun bumpConversationPreview(key: String, text: String, at: Long) {
+        val conv = state.convs.firstOrNull { "${it.type}:${it.ref}" == key } ?: return
+        val previewText = text.trim().ifEmpty { conv.preview }
+        val time = ChatHelpers.stamp(at)
+        var updatedTopics = state.topics
+        if (conv.type == "topic") {
+            val list = state.topics[conv.groupId]?.toMutableList()
+            val index = list?.indexOfFirst { it.id == conv.ref } ?: -1
+            if (list != null && index >= 0) {
+                list[index] = list[index].copy(preview = previewText, timestamp = at, time = time)
+                updatedTopics = state.topics + (conv.groupId to sortTopics(list))
+            }
+        }
+        state = state.copy(
+            topics = updatedTopics,
+            convs = sortConvs(
+                state.convs.map {
+                    if ("${it.type}:${it.ref}" == key) {
+                        it.copy(preview = previewText, timestamp = at, time = time)
+                    } else it
+                },
+            ),
+        )
+    }
+
+    private fun markChannelVisible(channelId: String) {
+        if (channelId.isEmpty()) return
+        state = state.copy(
+            groups = state.groups.map {
+                if (it.id == channelId && it.hiddenInAll) it.copy(hiddenInAll = false) else it
+            },
+            convs = state.convs.map {
+                if (it.type != "topic" && it.channelId == channelId && it.hiddenInAll) {
+                    it.copy(hiddenInAll = false)
+                } else it
+            },
+        )
+    }
+
+    private fun setChannelHiddenLocal(channelId: String, hidden: Boolean) {
+        state = state.copy(
+            groups = state.groups.map { if (it.id == channelId) it.copy(hiddenInAll = hidden) else it },
+            convs = state.convs.map {
+                if (it.type != "topic" && it.channelId == channelId) it.copy(hiddenInAll = hidden) else it
+            },
+        )
+    }
+
+    private fun rollbackChannelHidden(channelId: String, previous: Boolean, expected: Boolean) {
+        val current = state.groups.firstOrNull { it.id == channelId }?.hiddenInAll
+            ?: state.convs.firstOrNull { it.type != "topic" && it.channelId == channelId }?.hiddenInAll
+            ?: return
+        if (current != expected) return
+        setChannelHiddenLocal(channelId, previous)
+    }
+
+    fun hideChannelInAll(conv: Conversation) = setChannelHiddenInAll(conv, true)
+
+    fun setChannelHiddenInAll(conv: Conversation, hidden: Boolean) {
+        if (conv.type != "group" && conv.type != "dm") return
+        val channelId = conv.channelId.ifEmpty { if (conv.type == "group") conv.ref else "" }
+        if (channelId.isEmpty()) return
+        val current = state.convs.firstOrNull { it.type == conv.type && it.ref == conv.ref } ?: conv
+        val previous = state.groups.firstOrNull { it.id == channelId }?.hiddenInAll ?: current.hiddenInAll
+        if (previous == hidden) return
+        setChannelHiddenLocal(channelId, hidden)
+        val gen = generation
+        viewModelScope.launch {
+            try {
+                repository.setChannelHiddenInAll(channelId, hidden)
+            } catch (failure: HttpFailure) {
+                if (gen != generation) return@launch
+                rollbackChannelHidden(channelId, previous, hidden)
+                if (failure.status == 401) {
+                    handleUnauthorized(ChatHelpers.showingMessages(state))
+                } else if (failure.status == 404) {
+                    toast(Loc.t("请先更新电脑端", "Update desktop app first"))
+                } else {
+                    toast(Loc.t("隐藏失败，请重试", "Hide failed. Try again."))
+                }
+            } catch (_: Exception) {
+                if (gen != generation) return@launch
+                rollbackChannelHidden(channelId, previous, hidden)
+                toast(Loc.t("隐藏失败，请重试", "Hide failed. Try again."))
+            }
+        }
+    }
+
+    private fun setTopicStatusLocal(groupId: String, topicRawId: String, topicKey: String, status: String) {
+        val list = state.topics[groupId] ?: return
+        val updatedList = list.map {
+            if (it.id == topicKey || it.rawId == topicRawId) it.copy(status = status) else it
+        }
+        state = state.copy(
+            topics = state.topics + (groupId to updatedList),
+            convs = state.convs.map {
+                if (it.type == "topic" &&
+                    (it.ref == topicKey || (it.channelId == groupId && it.topicRaw == topicRawId))
+                ) {
+                    it.copy(status = status)
+                } else it
+            },
+        )
+    }
+
+    private fun rollbackTopicStatus(
+        groupId: String,
+        topicRawId: String,
+        topicKey: String,
+        previous: String,
+        expected: String,
+    ) {
+        val current = state.topics[groupId]
+            ?.firstOrNull { it.id == topicKey || it.rawId == topicRawId }
+            ?.status ?: return
+        if (current != expected) return
+        setTopicStatusLocal(groupId, topicRawId, topicKey, previous)
+    }
+
+    fun setTopicStatus(groupId: String, topicRawId: String, topicKey: String, status: String) {
+        if (status != "open" && status != "resolved") return
+        val list = state.topics[groupId] ?: return
+        val topic = list.firstOrNull { it.id == topicKey || it.rawId == topicRawId } ?: return
+        if (topic.status == status) return
+        val key = topic.id
+        val previous = topic.status
+        setTopicStatusLocal(groupId, topicRawId, key, status)
+        val gen = generation
+        viewModelScope.launch {
+            try {
+                repository.setTopicStatus(groupId, topic.rawId, status)
+            } catch (failure: HttpFailure) {
+                if (gen != generation) return@launch
+                rollbackTopicStatus(groupId, topicRawId, key, previous, status)
+                if (failure.status == 401) {
+                    handleUnauthorized(ChatHelpers.showingMessages(state))
+                } else if (failure.status == 404) {
+                    toast(Loc.t("请先更新电脑端", "Update desktop app first"))
+                } else {
+                    toast(Loc.t("操作失败，请重试", "Action failed. Try again."))
+                }
+            } catch (_: Exception) {
+                if (gen != generation) return@launch
+                rollbackTopicStatus(groupId, topicRawId, key, previous, status)
+                toast(Loc.t("操作失败，请重试", "Action failed. Try again."))
+            }
+        }
     }
 
     private fun backoff() {
@@ -1529,6 +1726,11 @@ class ChatViewModel internal constructor(
                 if (pendingSent.isNotEmpty()) {
                     state = state.copy(pendingMessages = state.pendingMessages + (key to pendingSent))
                 }
+                val sentAt = now()
+                bumpConversationPreview(key, text, sentAt)
+                if (key.startsWith("dm:") || key.startsWith("group:")) {
+                    markChannelVisible(route.groupId)
+                }
                 if (ChatHelpers.currentChatKey(state) == key) loadMessages(false, true)
             } catch (_: RouteWriteUncertainException) {
                 if (gen == generation) {
@@ -1597,6 +1799,7 @@ class ChatViewModel internal constructor(
                 val item = repository.createTopic(groupId, title)
                 if (gen != generation) return@launch
                 val group = ChatHelpers.findGroup(state, groupId) ?: throw ApiException("group")
+                val topicTime = ChatHelpers.firstTimestamp(item.createdAt, item.updatedAt, now())
                 val topic = TopicView(
                     id = ChatKeys.topicKey(groupId, item.id),
                     rawId = item.id,
@@ -1604,8 +1807,11 @@ class ChatViewModel internal constructor(
                     title = item.title,
                     kind = item.kind,
                     status = item.status,
+                    timestamp = topicTime,
+                    createdAt = item.createdAt,
+                    time = ChatHelpers.stamp(topicTime),
                 )
-                val topicList = listOf(topic) + (state.topics[groupId] ?: emptyList())
+                val topicList = sortTopics(listOf(topic) + (state.topics[groupId] ?: emptyList()))
                 val conv = Conversation(
                     type = "topic",
                     ref = topic.id,
@@ -1613,10 +1819,15 @@ class ChatViewModel internal constructor(
                     preview = group.name,
                     groupId = groupId,
                     topicRaw = item.id,
+                    timestamp = topicTime,
+                    time = ChatHelpers.stamp(topicTime),
+                    channelId = groupId,
+                    status = item.status,
+                    hiddenInAll = false,
                 )
                 state = state.copy(
                     topics = state.topics + (groupId to topicList),
-                    convs = listOf(conv) + state.convs,
+                    convs = sortConvs(listOf(conv) + state.convs),
                     routes = state.routes + ("topic:${topic.id}" to Route(groupId, item.id)),
                 )
                 if (state.screen == Screen.NewTopic && state.newTopicGroup == groupId) {
@@ -1674,6 +1885,11 @@ class ChatViewModel internal constructor(
                 val members = state.members + (key to peer)
                 var convs = state.convs
                 if (convs.none { it.type == "dm" && it.ref == key }) {
+                    val fallback = ChatHelpers.firstTimestamp(
+                        lookup.topic.createdAt,
+                        group.createdAt,
+                        group.updatedAt,
+                    )
                     convs = listOf(
                         Conversation(
                             type = "dm",
@@ -1681,9 +1897,15 @@ class ChatViewModel internal constructor(
                             title = peer.name,
                             host = peer.host,
                             preview = peer.model,
+                            timestamp = fallback,
+                            time = ChatHelpers.stamp(fallback),
+                            channelId = group.id,
+                            status = "open",
+                            hiddenInAll = group.hiddenInAll,
                         ),
                     ) + convs
                 }
+                convs = sortConvs(convs)
                 state = state.copy(
                     members = members,
                     memberList = ChatHelpers.rebuildDirectory(members),

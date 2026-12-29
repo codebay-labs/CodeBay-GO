@@ -201,30 +201,29 @@ func (a *App) channelsSidebarContent() {
 	}, a.channelsSidebarList)
 }
 
-func (a *App) channelLastActivity(ch channels.Channel) time.Time {
-	ts := ch.UpdatedAt
-	if pv, ok := a.channels.channelPreviews[ch.ID]; ok && pv.CreatedAt.After(ts) {
-		ts = pv.CreatedAt
-	}
-	for _, top := range ch.Topics {
-		if top.UpdatedAt.After(ts) {
-			ts = top.UpdatedAt
+// channelConversationTime is the single activity timestamp for a group or DM
+// row, shared by list sorting and the time label on the row.
+func (a *App) channelConversationTime(ch channels.Channel) time.Time {
+	if st := a.channels; st != nil {
+		if pv, ok := st.channelPreviews[ch.ID]; ok && !pv.CreatedAt.IsZero() {
+			return pv.CreatedAt
 		}
 	}
-	return ts
+	if main, ok := ch.MainTopic(); ok && !main.CreatedAt.IsZero() {
+		return main.CreatedAt
+	}
+	return ch.CreatedAt
 }
 
-func (a *App) channelGroupMainActivity(ch channels.Channel) time.Time {
-	if ch.IsDM() {
-		return a.channelLastActivity(ch)
+// channelTopicTime is the single activity timestamp for a standalone topic
+// row, shared by list sorting and the time label on the row.
+func (a *App) channelTopicTime(top channels.Topic) time.Time {
+	if st := a.channels; st != nil {
+		if pv, ok := st.topicPreviews[top.ID]; ok && pv.CreatedAt > 0 {
+			return time.UnixMilli(pv.CreatedAt)
+		}
 	}
-	if main, ok := ch.MainTopic(); ok && !main.UpdatedAt.IsZero() {
-		return main.UpdatedAt
-	}
-	if pv, ok := a.channels.channelPreviews[ch.ID]; ok && pv.CreatedAt.After(ch.UpdatedAt) {
-		return pv.CreatedAt
-	}
-	return ch.UpdatedAt
+	return top.CreatedAt
 }
 
 func channelTopicMatchesQuery(ch channels.Channel, top channels.Topic, query string) bool {
@@ -319,8 +318,9 @@ func (a *App) channelsSidebarList() {
 		}
 		sortTopicEntries := func(items []topicEntry) {
 			sort.SliceStable(items, func(i, j int) bool {
-				if !items[i].top.UpdatedAt.Equal(items[j].top.UpdatedAt) {
-					return items[i].top.UpdatedAt.After(items[j].top.UpdatedAt)
+				ti, tj := a.channelTopicTime(items[i].top), a.channelTopicTime(items[j].top)
+				if !ti.Equal(tj) {
+					return ti.After(tj)
 				}
 				return strings.ToLower(items[i].top.Title) < strings.ToLower(items[j].top.Title)
 			})
@@ -338,24 +338,21 @@ func (a *App) channelsSidebarList() {
 			if filter == "dm" && !ch.IsDM() {
 				continue
 			}
+			showChannel := !(filter == "" && query == "" && ch.HiddenInAll)
 			matchedCh := query == "" || channelMatchesQuery(ch, query)
 			if !matchedCh {
 				if pv, ok := st.channelPreviews[ch.ID]; ok && strings.Contains(strings.ToLower(pv.Text), query) {
 					matchedCh = true
 				}
 			}
-			if matchedCh {
-				ts := a.channelLastActivity(ch)
-				if !ch.IsDM() {
-					ts = a.channelGroupMainActivity(ch)
-				}
-				feedItems = append(feedItems, feedItem{ch: ch, ts: ts, name: ch.Name})
+			if showChannel && matchedCh {
+				feedItems = append(feedItems, feedItem{ch: ch, ts: a.channelConversationTime(ch), name: ch.Name})
 			}
 			// In 全部 (All), show open (non-resolved) topics directly in the list;
 			// resolved topics live exclusively under the 话题 tab.
 			if filter == "" && !ch.IsDM() {
 				for _, top := range ch.NonMainTopics() {
-					if top.Status == channels.TopicResolved {
+					if top.Status == channels.TopicResolved && query == "" {
 						continue
 					}
 					if !channelTopicMatchesQuery(ch, top, query) {
@@ -365,7 +362,7 @@ func (a *App) channelsSidebarList() {
 						isTopic: true,
 						ch:      ch,
 						top:     top,
-						ts:      top.UpdatedAt,
+						ts:      a.channelTopicTime(top),
 						name:    top.Title,
 					})
 				}
@@ -426,7 +423,7 @@ func (a *App) channelsSidebarList() {
 			if item.isTopic {
 				a.channelIMTopicRow(item.ch, item.top)
 			} else {
-				a.channelIMConversationRow(item.ch)
+				a.channelIMConversationRow(item.ch, filter == "")
 			}
 		}
 	})
@@ -567,17 +564,17 @@ func (a *App) channelIMTopicRow(ch channels.Channel, top channels.Topic) {
 				})
 				actBtn.OnClick(func() {
 					actionClicked = true
-					updated := top
+					nextStatus := channels.TopicResolved
 					if resolved {
-						updated.Status = channels.TopicOpen
-					} else {
-						updated.Status = channels.TopicResolved
+						nextStatus = channels.TopicOpen
 					}
-					a.saveTopicQuickUpdate(updated)
+					if err := a.channelSetTopicStatus(ch.ID, top.ID, nextStatus); err != nil {
+						a.err = err.Error()
+					}
 				})
 				return
 			}
-			ts := feishuTimeLabel(top.UpdatedAt)
+			ts := feishuTimeLabel(a.channelTopicTime(top))
 			if ts != "" || resolved || running > 0 {
 				ui.Column().Style(style.Align(style.End), style.Justify(style.Center), style.Gap(4), style.NoShrink(true)).Children(func() {
 					if ts != "" {
@@ -604,9 +601,9 @@ func (a *App) channelIMTopicRow(ch channels.Channel, top channels.Topic) {
 			nextStatus = channels.TopicOpen
 		}
 		m.Item(statusLabel).OnClick(func() {
-			updated := top
-			updated.Status = nextStatus
-			a.saveTopicQuickUpdate(updated)
+			if err := a.channelSetTopicStatus(ch.ID, top.ID, nextStatus); err != nil {
+				a.err = err.Error()
+			}
 		})
 		m.Item(t("飞书同步…", "Feishu sync…")).OnClick(func() {
 			a.openFeishuTopicModal(ch.ID, top.ID)
@@ -628,7 +625,7 @@ func (a *App) channelIMTopicRow(ch channels.Channel, top channels.Topic) {
 	})
 }
 
-func (a *App) channelIMConversationRow(ch channels.Channel) {
+func (a *App) channelIMConversationRow(ch channels.Channel, inAllTab bool) {
 	st := a.channels
 	p := a.palette
 	active := !st.cronOpen && !st.profilesModalOpen && st.activeID == ch.ID
@@ -653,6 +650,11 @@ func (a *App) channelIMConversationRow(ch channels.Channel) {
 		Tooltip(tip)
 	if !active {
 		row.Style(style.Hover(style.Background(p.SidebarHoverFill)))
+	}
+	var hovered *ui.Signal[bool]
+	actionClicked := false
+	if inAllTab {
+		hovered = hoverSignal(row)
 	}
 
 	row.Children(func() {
@@ -681,10 +683,6 @@ func (a *App) channelIMConversationRow(ch channels.Channel) {
 					ui.Row().Style(style.Height(20), style.Padding(0, 6), style.Radius(panelBadgeRadius), style.Background(hexaAlpha(p.Green, 0.14)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 						ui.Text(t("私聊", "DM")).Style(style.FontSize(badgeFont), style.FontWeight(600), style.TextColor(p.Green), style.SingleLine(true))
 					})
-				}
-				ui.Spacer()
-				if ts := feishuTimeLabel(a.channelLastActivity(ch)); ts != "" {
-					ui.Text(ts).Style(style.FontSize(10.5), style.TextColor(p.DrawerFaint), style.SingleLine(true), style.NoShrink(true))
 				}
 			})
 
@@ -715,19 +713,68 @@ func (a *App) channelIMConversationRow(ch channels.Channel) {
 					}
 				}
 				ui.Text(sub).Style(style.FontSize(11.5), style.TextColor(p.DrawerMuted), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
-				if ch.Pinned {
-					ui.Text(t("置顶", "Pinned")).Style(style.FontSize(badgeFont), style.TextColor(p.DrawerFaint), style.NoShrink(true))
-				} else if running > 0 {
-					ui.Text(t("执行中", "Live")).Style(style.FontSize(badgeFont), style.FontWeight(500), style.TextColor(p.Brand), style.NoShrink(true))
-				}
 			})
 		})
+		rightMeta := func() {
+			ts := feishuTimeLabel(a.channelConversationTime(ch))
+			if ts == "" && !ch.Pinned && running <= 0 {
+				return
+			}
+			ui.Column().Style(style.Align(style.End), style.Justify(style.Center), style.Gap(4), style.NoShrink(true)).Children(func() {
+				if ts != "" {
+					ui.Text(ts).Style(style.FontSize(10.5), style.TextColor(p.DrawerFaint), style.SingleLine(true))
+				}
+				if ch.Pinned {
+					ui.Text(t("置顶", "Pinned")).Style(style.FontSize(badgeFont), style.TextColor(p.DrawerFaint), style.SingleLine(true))
+				} else if running > 0 {
+					ui.Text(t("执行中", "Live")).Style(style.FontSize(badgeFont), style.FontWeight(500), style.TextColor(p.Brand), style.SingleLine(true))
+				}
+			})
+		}
+		if inAllTab {
+			ui.DynamicOn(hovered.Get, func(isHovered bool) {
+				if isHovered {
+					hideLabel := t("从全部隐藏", "Hide from All")
+					btnIcon := "check"
+					btnHoverBg := hexaAlpha(p.Green, 0.16)
+					var iconSize float32 = 16
+					if ch.HiddenInAll {
+						hideLabel = t("在全部中显示", "Show in All")
+						btnIcon = "rotate-back"
+						btnHoverBg = hexaAlpha(p.Brand, 0.14)
+						iconSize = 14
+					}
+					actBtn := ui.ButtonBase().Key("ch-im-ch-hide:"+ch.ID).
+						Label(hideLabel+" "+ch.Name).Tooltip(hideLabel).
+						Style(style.Width(28), style.Height(28), style.Radius(7), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Hover(style.Background(btnHoverBg)))
+					actBtn.Children(func() {
+						if svg := Chrome(btnIcon); svg != nil {
+							ui.Icon(svg).Style(style.Width(iconSize), style.Height(iconSize), style.TextColor(p.Muted))
+						}
+					})
+					actBtn.OnClick(func() {
+						actionClicked = true
+						if err := a.channelSetHiddenInAll(ch.ID, !ch.HiddenInAll); err != nil {
+							a.err = err.Error()
+						}
+					})
+					return
+				}
+				rightMeta()
+			})
+		} else {
+			rightMeta()
+		}
 	})
 
 	row.ContextMenu(func(m *ui.Menu) {
 		a.channelIMContextMenu(m, ch)
 	})
 	row.OnClick(func() {
+		if actionClicked {
+			actionClicked = false
+			return
+		}
 		a.selectChannel(ch.ID)
 	})
 }
@@ -745,6 +792,15 @@ func (a *App) channelIMContextMenu(m *ui.Menu, ch channels.Channel) {
 	}
 	m.Item(pinLabel).OnClick(func() {
 		a.toggleChannelPinned(ch)
+	})
+	hideLabel := t("从全部隐藏", "Hide from All")
+	if ch.HiddenInAll {
+		hideLabel = t("在全部中显示", "Show in All")
+	}
+	m.Item(hideLabel).OnClick(func() {
+		if err := a.channelSetHiddenInAll(ch.ID, !ch.HiddenInAll); err != nil {
+			a.err = err.Error()
+		}
 	})
 	if ch.IsDM() {
 		if dmMem, ok := ch.DMMember(); ok {
@@ -995,8 +1051,9 @@ func (a *App) channelTopicFinishAction(top channels.Topic) (label, icon string, 
 		next = channels.TopicOpen
 	}
 	run = func() {
-		top.Status = next
-		a.saveTopicQuickUpdate(top)
+		if err := a.channelSetTopicStatus(top.ChannelID, top.ID, next); err != nil {
+			a.err = err.Error()
+		}
 	}
 	return label, icon, color, run
 }
@@ -1789,6 +1846,25 @@ func (a *App) channelContextLabel(usage acp.TurnContext) {
 		ink = p.Amber
 		badge = "failed"
 		tip += t("\n/compact 执行失败，已保留本轮回复", "\n/compact failed. The reply was preserved.")
+	}
+	if usage.BuiltinHealth != "" {
+		prefix = t("内置 ", "Built-in ")
+		tip += fmt.Sprintf(t("\n末次请求折叠 %d 项，本轮累计预计节省 %d tokens。引擎存储占用 %.1f MiB。", "\nLast request folded %d items. Estimated turn savings: %d tokens. Engine storage: %.1f MiB."), usage.FoldedItems, usage.SavedTokens, float64(usage.StorageBytes)/(1<<20))
+		switch usage.BuiltinHealth {
+		case "budget":
+			tip += t("\n折叠后仍超出预估输入预算。", "\nStill above estimated input budget.")
+		case "storage":
+			tip += t("\n存储不足或写入失败，下次请求会重试。", "\nStorage is full or unavailable. Retrying on the next request.")
+		case "tools":
+			tip += t("\n恢复工具不可用，已暂停新增折叠。", "\nRecovery tools unavailable. New folds paused.")
+		case "observe":
+			tip += t("\n无法确定可用窗口或请求不支持改写，仅观察。", "\nUnknown budget or unsupported request. Observing only.")
+		case "missing":
+			tip += t("\n未收到本轮内置引擎状态。", "\nNo built-in status for this turn.")
+		}
+		if usage.BuiltinHealth != "ok" {
+			ink = p.Amber
+		}
 	}
 	ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Label(prefix + fmt.Sprintf(t("上下文 %.0f%%", "Context %.0f%%"), ringPct)).Tooltip(tip).Children(func() {
 		ui.Box().Style(style.Width(14), style.Height(14), style.NoShrink(true)).Draw(func(canvas *ui.Painter, r ui.Rect) {

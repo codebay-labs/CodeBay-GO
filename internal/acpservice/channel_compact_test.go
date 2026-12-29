@@ -87,10 +87,28 @@ func TestChannelAutoCompactSkippedForBillionContext(t *testing.T) {
 		commands:       []acp.Command{{Name: "compact"}},
 	}
 	sess.mu.Lock()
-	sess.finishChannelContextLocked(PromptParams{ChannelTurn: 1, CompactPercent: 50}, true)
+	sess.finishChannelContextLocked(PromptParams{ChannelTurn: 1, CompactPercent: 50}, true, ContextReading{})
 	snap := sess.turnContext
 	sess.mu.Unlock()
 	if snap == nil || !snap.Managed || snap.Used != 90 || snap.Size != 100 || snap.Compact != "" {
 		t.Fatalf("expected usage snapshot without /compact when billionContext=true, got %+v", snap)
+	}
+}
+
+func TestBuiltinContextEmergencyCompact(t *testing.T) {
+	for _, tc := range []struct {
+		health string
+		used   uint64
+		want   string
+	}{
+		{"ok", 98, ""}, {"storage", 60, ""}, {"storage", 95, "unsupported"}, {"budget", 80, "unsupported"},
+	} {
+		sess := &Session{id: "chan:c:t:builtin", project: "ch:c", billionContext: true, builtinContext: true, usage: &acp.Usage{Used: tc.used, Size: 100}}
+		sess.mu.Lock()
+		sess.finishChannelContextLocked(PromptParams{ChannelTurn: 1}, true, ContextReading{Health: tc.health})
+		sess.mu.Unlock()
+		if sess.turnContext == nil || sess.turnContext.Compact != tc.want {
+			t.Fatalf("%v got %+v", tc, sess.turnContext)
+		}
 	}
 }

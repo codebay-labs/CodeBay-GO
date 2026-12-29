@@ -356,7 +356,7 @@ func (a *App) settingsBiliCard(writeErr *string) {
 			ui.Text(t("内置引擎无需安装外部组件；billion-context 需要 Node.js 与对应安装包。切换后仅新会话使用新引擎，已有会话保持原引擎，不删除历史或压缩引用。", "Built-in needs no external components; billion-context requires Node.js and the package. Switching applies to new sessions only; existing sessions keep their engine and no history or compression references are deleted.")).
 				Style(s.FontSize(10.5), s.TextColor(p.Faint), s.MaxLines(4))
 			if acpservice.ContextEngineFromValues(a.settingsValuesForHost(host)) == "" {
-				ui.Text(t("尚未配置：已有开启成员保留 billion-context，新启用成员默认使用内置引擎。", "Not configured yet: existing enabled members keep billion-context; newly enabled members default to the built-in engine.")).
+				ui.Text(t("尚未配置：该机器已有启用成员时继续使用 billion-context。没有启用成员时，首次开启将选择内置引擎。", "Not configured yet: hosts with enabled members keep billion-context. The first activation on an empty host selects the built-in engine.")).
 					Style(s.FontSize(10.5), s.TextColor(p.Amber), s.MaxLines(3))
 			}
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {

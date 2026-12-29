@@ -15,8 +15,11 @@ data class GroupDto(
     val id: String,
     val kind: String = "",
     val pinned: Boolean = false,
+    val hiddenInAll: Boolean = false,
     val name: String = "",
     val avatar: String = "",
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
     val members: List<MemberDto> = emptyList(),
     val memberKeys: List<String> = emptyList(),
 )
@@ -30,6 +33,7 @@ data class TopicDto(
     val parentMsgId: Long = 0L,
     val doneMeans: String = "",
     val verifyState: String = "",
+    val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
 )
 
@@ -120,6 +124,13 @@ data class MessageToolPageDto(
     val hasMore: Boolean = false,
 )
 
-data class TopicCreateDto(val id: String, val title: String = "")
+data class TopicCreateDto(
+    val id: String,
+    val title: String = "",
+    val kind: String = "general",
+    val status: String = "open",
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+)
 
 data class DmCreateDto(val id: String)

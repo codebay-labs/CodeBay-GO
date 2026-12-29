@@ -385,11 +385,11 @@ func (a *App) memberOptionsSection(st *channelsState, width float32) {
 					})
 					subtitle := t("使用该机器已安装的 billion-context 代理增量折叠历史（启用后自动停用 /compact）", "Uses billion-context installed on this machine for incremental folding (disables /compact)")
 					if a.biliBuiltinSelected(curHost) {
-						subtitle = t("使用内置上下文引擎增量折叠历史（启用后自动停用 /compact）", "Uses the built-in context engine for incremental folding (disables /compact)")
+						subtitle = t("使用内置引擎折叠历史，容量不足时可使用 /compact 兜底", "Uses built-in folding with /compact fallback under pressure")
 					}
 					subColor := p.Muted
 					if !biliReady {
-						subtitle = t("需先在对应机器上安装 billion-context 后才能开启", "Install billion-context on this machine before enabling")
+						subtitle = t("请在机器设置中选择内置引擎，或安装 billion-context", "Choose the built-in engine or install billion-context in machine settings")
 						if st.memModalBillionContext {
 							subColor = p.Amber
 						}
@@ -411,11 +411,7 @@ func (a *App) memberOptionsSection(st *channelsState, width float32) {
 						st.memModalBillionContext = !st.memModalBillionContext
 					})
 				}
-				if !biliReady {
-					a.settingsSmallButton(t("前往机器安装", "Install on machine"), "plain").OnClick(func() {
-						a.openAgentSettingsFor(curHost)
-					})
-				}
+				a.settingsSmallButton(t("引擎设置", "Engine settings"), "plain").OnClick(func() { a.openAgentSettingsFor(curHost) })
 			})
 		})
 		hint := t("保存后更新成员配置，运行中的权限变更在下轮生效。", "Save to apply. Permission changes during a turn take effect next turn.")

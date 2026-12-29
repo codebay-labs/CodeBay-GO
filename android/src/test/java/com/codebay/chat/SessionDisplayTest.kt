@@ -13,6 +13,7 @@ import com.codebay.chat.core.GroupDto
 import com.codebay.chat.core.HomeFilter
 import com.codebay.chat.core.JValue
 import com.codebay.chat.core.Json
+import com.codebay.chat.core.Loc
 import com.codebay.chat.core.PairingOperations
 import com.codebay.chat.core.PreviewDto
 import com.codebay.chat.core.SavedSession
@@ -293,7 +294,7 @@ class SessionDisplayTest {
         settle()
         assertFalse(vm.state.convs.first { it.title == "Alpha" }.hiddenInAll)
         assertFalse(vm.state.groups.first { it.id == "g1" }.hiddenInAll)
-        assertEquals("请先更新电脑端", vm.state.toast?.text)
+        assertEquals(Loc.t("请先更新电脑端", "Update desktop app first"), vm.state.toast?.text)
     }
 
     @Test
@@ -309,7 +310,7 @@ class SessionDisplayTest {
         transport.gate?.complete(Unit)
         settle()
         assertFalse(vm.state.convs.first { it.title == "Alpha" }.hiddenInAll)
-        assertEquals("隐藏失败，请重试", vm.state.toast?.text)
+        assertEquals(Loc.t("隐藏失败，请重试", "Hide failed. Try again."), vm.state.toast?.text)
     }
 
     @Test
@@ -348,7 +349,7 @@ class SessionDisplayTest {
         settle()
         assertTrue(vm.state.convs.first { it.title == "Beta" }.hiddenInAll)
         assertTrue(vm.state.groups.first { it.id == "g2" }.hiddenInAll)
-        assertEquals("请先更新电脑端", vm.state.toast?.text)
+        assertEquals(Loc.t("请先更新电脑端", "Update desktop app first"), vm.state.toast?.text)
     }
 
     @Test
@@ -415,7 +416,7 @@ class SessionDisplayTest {
         settle()
         assertEquals("open", vm.state.topics["g1"]?.first { it.id == key }?.status)
         assertEquals("open", vm.state.convs.first { it.ref == key }.status)
-        assertEquals("操作失败，请重试", vm.state.toast?.text)
+        assertEquals(Loc.t("操作失败，请重试", "Action failed. Try again."), vm.state.toast?.text)
     }
 
     @Test

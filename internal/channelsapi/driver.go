@@ -12,6 +12,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
+	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/gitapi"
 	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/gitwriteapi"
@@ -31,6 +32,12 @@ type RemoteBridge interface {
 	CloseMember(remote, sessionKey string)
 	EnsureWorktree(ctx context.Context, remote, repoDir, topicID, handle string) (repoRoot, wtPath, branch string, err error)
 	RemoveWorktree(ctx context.Context, remote, repoRoot, wtPath string, force bool) error
+}
+
+// RemoteFileBridge extends RemoteBridge with bounded file previews read on the
+// remote host without streaming the whole file across the wire.
+type RemoteFileBridge interface {
+	PreviewFile(ctx context.Context, remote string, req files.PreviewRequest) (files.Preview, error)
 }
 
 // RemoteInputBridge extends RemoteBridge with pending approval/elicitation

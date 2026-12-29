@@ -459,7 +459,7 @@ func mobileChannels(list []channels.Channel) []map[string]any {
 			members = append(members, map[string]any{
 				"profile_id": profile,
 				"id":         m.ID, "avatar": m.Avatar, "handle": m.Handle, "display_name": m.DisplayName,
-				"remote": m.Remote, "agent_kind": m.AgentKind, "model": m.Model,
+				"remote": m.Remote, "agent_kind": m.AgentKind, "model": m.Model, "enabled": m.Enabled,
 			})
 		}
 		topics := make([]map[string]any, 0, len(ch.Topics))

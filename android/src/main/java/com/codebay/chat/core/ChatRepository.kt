@@ -630,6 +630,27 @@ class ChatRepository private constructor(
         )
     }
 
+    suspend fun fetchFilePreview(
+        groupId: String,
+        topicId: String,
+        messageId: Long,
+        path: String,
+        line: Int = 0,
+        endLine: Int = 0,
+        offset: Int = 0,
+    ): FilePreviewDto {
+        val args = linkedMapOf<String, Any?>(
+            "group_id" to groupId,
+            "message_id" to messageId,
+            "path" to path,
+        )
+        if (topicId.isNotEmpty()) args["topic_id"] = topicId
+        if (line > 0) args["line"] = line
+        if (endLine > 0) args["end_line"] = endLine
+        if (offset > 0) args["offset"] = offset
+        return ApiParsing.parseFilePreview(call("file_preview", args))
+    }
+
     private companion object {
         val WRITE_ACTIONS = setOf("send", "create", "dm", "unpair", "hide_channel", "topic_status")
     }

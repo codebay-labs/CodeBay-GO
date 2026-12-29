@@ -64,6 +64,9 @@ type fakeBackend struct {
 	sends       []sendCall
 	hides       []hideChannelRequest
 	statuses    []topicStatusRequest
+	preview     FilePreview
+	previewErr  error
+	previews    []FilePreviewRequest
 }
 
 func newFakeBackend() *fakeBackend {
@@ -167,6 +170,16 @@ func (f *fakeBackend) SetTopicStatus(_ context.Context, topicID, status string) 
 	defer f.mu.Unlock()
 	f.statuses = append(f.statuses, topicStatusRequest{TopicID: topicID, Status: status})
 	return f.statusErr
+}
+
+func (f *fakeBackend) FilePreview(_ context.Context, req FilePreviewRequest) (FilePreview, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.previews = append(f.previews, req)
+	if f.previewErr != nil {
+		return FilePreview{}, f.previewErr
+	}
+	return f.preview, nil
 }
 
 func (f *fakeBackend) counts() (gets, creates, pages, sends int) {

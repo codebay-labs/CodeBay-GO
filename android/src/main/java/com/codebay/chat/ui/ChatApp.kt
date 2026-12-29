@@ -133,6 +133,7 @@ fun ChatApp(vm: ChatViewModel, activity: ComponentActivity) {
                 Screen.TopicChat -> TopicChatScreen(state, vm)
                 Screen.DmChat -> DmChatScreen(state, vm)
                 Screen.NewTopic -> NewTopicScreen(state, vm)
+                Screen.FilePreview -> FilePreviewScreen(state, vm)
                 Screen.ManualRelay -> ManualRelayScreen(state, vm)
                 Screen.UpdateProxy -> UpdateProxyScreen(state, vm)
             }

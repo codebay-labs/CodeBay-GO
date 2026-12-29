@@ -1,6 +1,9 @@
 package com.codebay.chat.ui
 
 import android.graphics.Bitmap
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -56,6 +59,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -76,9 +80,11 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -88,6 +94,7 @@ import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.LineHeightStyle
@@ -109,6 +116,8 @@ import com.codebay.chat.core.Conversation
 import com.codebay.chat.core.DraftImage
 import com.codebay.chat.core.GroupDto
 import com.codebay.chat.core.HomeFilter
+import com.codebay.chat.core.LinkParser
+import com.codebay.chat.core.LinkTarget
 import com.codebay.chat.core.Loc
 import com.codebay.chat.core.MdBlock
 import com.codebay.chat.core.MdInline
@@ -127,6 +136,19 @@ import com.codebay.chat.core.ToolDto
 import com.codebay.chat.core.Variant
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+internal fun openExternalUrl(context: Context, raw: String): Boolean {
+    val target = raw.trim()
+    val lower = target.lowercase()
+    val allowed = lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("mailto:")
+    if (!allowed) return false
+    return runCatching {
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW, Uri.parse(target)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        true
+    }.getOrDefault(false)
+}
 
 @Composable
 fun Modifier.tap(enabled: Boolean = true, onClick: () -> Unit): Modifier {
@@ -563,76 +585,136 @@ private fun InlineText(
     color: Color,
     mentionMembers: List<MemberView> = emptyList(),
     modifier: Modifier = Modifier,
+    onTargetClick: ((LinkTarget) -> Unit)? = null,
 ) {
     val mentionKey = mentionMembers.joinToString("|") { "${it.key}:${it.name}:${it.handle}" }
-    val annotated = remember(nodes, palette, ownBubble, fontSize, color, mentionKey) {
+    val enabledKey = mentionMembers.filter { it.enabled }.joinToString("|") { it.key }
+    val clickState = rememberUpdatedState(onTargetClick)
+    val clickable = onTargetClick != null
+    val annotated = remember(nodes, palette, ownBubble, fontSize, color, mentionKey, enabledKey, clickable) {
         buildAnnotatedString {
-            fun appendMentionStyled(value: String, fallbackMention: Boolean) {
+            val primaryColor = if (ownBubble) color else palette.primary
+            val linkStyle = SpanStyle(color = primaryColor, textDecoration = TextDecoration.Underline)
+            val mentionStyle = SpanStyle(
+                color = palette.mention,
+                fontWeight = FontWeight.SemiBold,
+                textDecoration = if (ownBubble) TextDecoration.Underline else null,
+            )
+            fun appendLinked(target: LinkTarget, style: SpanStyle, onAppend: () -> Unit) {
+                if (clickable) {
+                    withLink(
+                        LinkAnnotation.Clickable(
+                            tag = "cb:" + LinkParser.describe(target),
+                            styles = TextLinkStyles(style = style),
+                            linkInteractionListener = { clickState.value?.invoke(target) },
+                        ),
+                    ) {
+                        pushStyle(style)
+                        onAppend()
+                        pop()
+                    }
+                } else {
+                    pushStyle(style)
+                    onAppend()
+                    pop()
+                }
+            }
+            fun appendPlain(value: String, fallbackMention: Boolean, inLink: Boolean) {
+                if (inLink) {
+                    append(value)
+                    return
+                }
+                if (fallbackMention && mentionMembers.isEmpty()) {
+                    pushStyle(mentionStyle)
+                    append(value)
+                    pop()
+                    return
+                }
+                val urls = LinkParser.urlMatches(value)
+                val refs = LinkParser.messageRefs(value)
+                if (urls.isEmpty() && refs.isEmpty()) {
+                    append(value)
+                    return
+                }
+                val spans = ArrayList<Pair<IntRange, LinkTarget>>()
+                for ((range, url) in urls) spans.add(range to LinkTarget.Url(url))
+                for ((range, id) in refs) spans.add(range to LinkTarget.MessageRef(id))
+                spans.sortBy { it.first.first }
+                var position = 0
+                for ((range, target) in spans) {
+                    if (range.first < position) continue
+                    if (range.first > position) append(value.substring(position, range.first))
+                    val label = value.substring(range.first, range.last + 1)
+                    appendLinked(target, linkStyle) { append(label) }
+                    position = range.last + 1
+                }
+                if (position < value.length) append(value.substring(position))
+            }
+            fun appendMentionStyled(value: String, fallbackMention: Boolean, inLink: Boolean) {
+                if (inLink) {
+                    append(value)
+                    return
+                }
                 val ranges = if (mentionMembers.isNotEmpty()) MentionLogic.ranges(value, mentionMembers) else emptyList()
                 if (ranges.isNotEmpty()) {
                     var position = 0
                     for (range in ranges) {
-                        if (range.start > position) append(value.substring(position, range.start))
-                        pushStyle(
-                            SpanStyle(
-                                color = palette.mention,
-                                fontWeight = FontWeight.SemiBold,
-                                textDecoration = if (ownBubble) TextDecoration.Underline else null,
-                            ),
-                        )
-                        append(value.substring(range.start, range.end))
-                        pop()
+                        if (range.start > position) appendPlain(value.substring(position, range.start), false, false)
+                        val label = value.substring(range.start, range.end)
+                        val member = mentionMembers.firstOrNull { it.key == range.memberKey }
+                        if (member != null && member.enabled) {
+                            val handle = member.handle.ifBlank { member.name.trim().trimStart('@') }
+                            appendLinked(LinkTarget.Mention(handle), mentionStyle) { append(label) }
+                        } else {
+                            pushStyle(mentionStyle)
+                            append(label)
+                            pop()
+                        }
                         position = range.end
                     }
-                    if (position < value.length) append(value.substring(position))
-                } else if (fallbackMention && mentionMembers.isEmpty()) {
-                    pushStyle(
-                        SpanStyle(
-                            color = palette.mention,
-                            fontWeight = FontWeight.SemiBold,
-                            textDecoration = if (ownBubble) TextDecoration.Underline else null,
-                        ),
-                    )
-                    append(value)
-                    pop()
+                    if (position < value.length) appendPlain(value.substring(position), false, false)
                 } else {
-                    append(value)
+                    appendPlain(value, fallbackMention, false)
                 }
             }
-            fun append(nodes: List<MdInline>) {
+            fun append(nodes: List<MdInline>, inLink: Boolean = false) {
                 for (node in nodes) {
                     when (node) {
-                        is MdInline.Text -> appendMentionStyled(node.value, node.mention)
+                        is MdInline.Text -> if (inLink) append(node.value) else appendMentionStyled(node.value, node.mention, false)
                         is MdInline.Bold -> {
                             pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
-                            append(node.children)
+                            append(node.children, inLink)
                             pop()
                         }
                         is MdInline.Italic -> {
                             pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
-                            append(node.children)
+                            append(node.children, inLink)
                             pop()
                         }
                         is MdInline.Code -> {
-                            pushStyle(
-                                SpanStyle(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = fontSize * 0.86f,
-                                    background = if (ownBubble) palette.bubbleMeText.copy(alpha = 0.07f) else palette.surface2,
-                                ),
+                            val style = SpanStyle(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = fontSize * 0.86f,
+                                background = if (ownBubble) palette.bubbleMeText.copy(alpha = 0.07f) else palette.surface2,
                             )
-                            append(node.value)
-                            pop()
+                            val target = if (inLink) null else LinkParser.parseInlinePath(node.value)
+                            if (target != null && clickable) {
+                                appendLinked(target, style) { append(node.value) }
+                            } else {
+                                pushStyle(style)
+                                append(node.value)
+                                pop()
+                            }
                         }
                         is MdInline.Link -> {
-                            pushStyle(
-                                SpanStyle(
-                                    color = if (ownBubble) color else palette.primary,
-                                    textDecoration = TextDecoration.Underline,
-                                ),
-                            )
-                            append(node.children)
-                            pop()
+                            val target = if (inLink) null else LinkParser.parseTarget(node.url)
+                            if (target != null && clickable) {
+                                appendLinked(target, linkStyle) { append(node.children, true) }
+                            } else {
+                                pushStyle(linkStyle)
+                                append(node.children, inLink)
+                                pop()
+                            }
                         }
                         is MdInline.Br -> append('\n')
                     }
@@ -660,11 +742,12 @@ private fun MarkdownBlocks(
     color: Color,
     mentionMembers: List<MemberView> = emptyList(),
     modifier: Modifier = Modifier,
+    onTargetClick: ((LinkTarget) -> Unit)? = null,
 ) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         for (block in blocks) {
             when (block) {
-                is MdBlock.Paragraph -> InlineText(block.inline, palette, ownBubble, baseSize, color, mentionMembers)
+                is MdBlock.Paragraph -> InlineText(block.inline, palette, ownBubble, baseSize, color, mentionMembers, onTargetClick = onTargetClick)
                 is MdBlock.Heading -> {
                     val scale = when (block.level) {
                         1 -> 1.3f
@@ -679,6 +762,7 @@ private fun MarkdownBlocks(
                         color,
                         mentionMembers,
                         Modifier.fillMaxWidth(),
+                        onTargetClick = onTargetClick,
                     )
                 }
                 is MdBlock.ListBlock -> {
@@ -700,6 +784,7 @@ private fun MarkdownBlocks(
                                     color,
                                     mentionMembers,
                                     Modifier.weight(1f),
+                                    onTargetClick = onTargetClick,
                                 )
                             }
                         }
@@ -721,6 +806,7 @@ private fun MarkdownBlocks(
                             color.copy(alpha = 0.86f),
                             mentionMembers,
                             Modifier.padding(start = 10.dp),
+                            onTargetClick = onTargetClick,
                         )
                     }
                 }
@@ -769,7 +855,7 @@ private fun MarkdownBlocks(
                                         .border(0.5.dp, palette.line)
                                         .padding(horizontal = 8.dp, vertical = 5.dp),
                                 ) {
-                                    InlineText(cell, palette, ownBubble, baseSize * 0.92f, color, mentionMembers)
+                                    InlineText(cell, palette, ownBubble, baseSize * 0.92f, color, mentionMembers, onTargetClick = onTargetClick)
                                 }
                             }
                         }
@@ -782,7 +868,7 @@ private fun MarkdownBlocks(
                                             .border(0.5.dp, palette.line)
                                             .padding(horizontal = 8.dp, vertical = 5.dp),
                                     ) {
-                                        InlineText(cell, palette, ownBubble, baseSize * 0.92f, color, mentionMembers)
+                                        InlineText(cell, palette, ownBubble, baseSize * 0.92f, color, mentionMembers, onTargetClick = onTargetClick)
                                     }
                                 }
                             }
@@ -807,11 +893,12 @@ fun MarkdownView(
     ownBubble: Boolean,
     modifier: Modifier = Modifier,
     mentionMembers: List<MemberView> = emptyList(),
+    onTargetClick: ((LinkTarget) -> Unit)? = null,
 ) {
     val palette = LocalPalette.current
     val blocks = remember(text) { Markdown.parse(text) }
     val color = if (ownBubble) palette.bubbleMeText else palette.text
-    MarkdownBlocks(blocks, palette, ownBubble, 14.5.sp, color, mentionMembers, modifier)
+    MarkdownBlocks(blocks, palette, ownBubble, 14.5.sp, color, mentionMembers, modifier, onTargetClick)
 }
 
 // ---------- Message list ----------
@@ -843,11 +930,12 @@ private fun ThinkingStatus(tools: Boolean) {
     }
 }
 
-private fun Modifier.messageSurface(color: Color): Modifier {
+private fun Modifier.messageSurface(color: Color, highlight: Color? = null): Modifier {
     val shape = RoundedCornerShape(18.dp)
     return dropShadow(shape, Shadow(radius = 5.dp, color = Color.Black.copy(alpha = 0.055f), offset = DpOffset(0.dp, 2.dp)))
         .clip(shape)
         .background(color)
+        .then(if (highlight != null) Modifier.border(1.5.dp, highlight, shape) else Modifier)
         .padding(start = 13.dp, end = 13.dp, top = 11.dp, bottom = 7.dp)
 }
 
@@ -902,8 +990,27 @@ private fun MessageItem(
 ) {
     val message = item.message
     val context = LocalContext.current
+    val highlighted = state.highlightMessageId == message.id
     val mentionMembers = remember(state.members, routeGroupId) {
         state.members.values.filter { it.group == routeGroupId }.sortedBy { it.name }
+    }
+    val onTargetClick: (LinkTarget) -> Unit = { target ->
+        when (target) {
+            is LinkTarget.File -> vm.openFilePreview(target.path, target.line, target.endLine, message.id)
+            is LinkTarget.Url -> {
+                if (!openExternalUrl(context, target.url)) {
+                    vm.notify(Loc.t("无法打开该链接", "Could not open link"))
+                }
+            }
+            is LinkTarget.Mention -> vm.insertMention(target.handle)
+            is LinkTarget.MessageRef -> {
+                if (messagesById.containsKey(target.id)) {
+                    vm.jumpToMessage(target.id)
+                } else {
+                    vm.notify(Loc.t("未找到该消息", "Message not found"))
+                }
+            }
+        }
     }
     if (message.kind == "member" && message.workAction.isNotEmpty()) {
         val target = message.mentions.firstOrNull()?.let { handle ->
@@ -950,7 +1057,10 @@ private fun MessageItem(
                     ) {
                         Box(
                             Modifier
-                                .messageSurface(palette.bubbleMe),
+                                .messageSurface(
+                                    palette.bubbleMe,
+                                    highlight = if (highlighted) palette.primary else null,
+                                ),
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                 OutgoingContent(
@@ -962,6 +1072,7 @@ private fun MessageItem(
                                                 message.text,
                                                 ownBubble = true,
                                                 mentionMembers = mentionMembers,
+                                                onTargetClick = onTargetClick,
                                             )
                                         }
                                     },
@@ -1080,7 +1191,10 @@ private fun MessageItem(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .messageSurface(palette.bubbleOther),
+                        .messageSurface(
+                            palette.bubbleOther,
+                            highlight = if (highlighted) palette.primary else null,
+                        ),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (tools.isNotEmpty()) {
@@ -1107,6 +1221,7 @@ private fun MessageItem(
                             message.text,
                             ownBubble = false,
                             mentionMembers = mentionMembers,
+                            onTargetClick = onTargetClick,
                         )
                     }
                     if (message.status == "running") {
@@ -1161,7 +1276,7 @@ private fun MessageItem(
                                 Loc.t("引用", "Quote"),
                                 "msg-quote-${message.id}",
                             ) { vm.quoteMessage(message) }
-                            if (mode != "dm" && item.sender.handle.isNotBlank()) {
+                            if (mode != "dm" && item.sender.enabled && item.sender.handle.isNotBlank()) {
                                 FooterIconAction(
                                     "reply",
                                     Loc.t("回复 @", "Reply @") + item.sender.name,
@@ -1275,6 +1390,15 @@ fun MessageArea(
                 }
             }
         }
+        val targetId = state.highlightMessageId
+        val highlightSeq = state.highlightSeq
+        LaunchedEffect(targetId, highlightSeq) {
+            if (targetId > 0L) {
+                val reversed = items.asReversed()
+                val index = reversed.indexOfFirst { it is DisplayItem.Message && it.message.id == targetId }
+                if (index >= 0) listState.animateScrollToItem(index)
+            }
+        }
     }
 }
 
@@ -1378,9 +1502,10 @@ fun Composer(
     val palette = LocalPalette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val members = remember(group?.id, group?.memberKeys, state.members) {
+    val rawMembers = remember(group?.id, group?.memberKeys, state.members) {
         group?.memberKeys?.mapNotNull { state.members[it] }?.sortedBy { it.name } ?: emptyList()
     }
+    val members = remember(rawMembers) { rawMembers.filter { it.enabled } }
     val draft = state.drafts[chatKey] ?: ""
     val draftImages = state.draftImages[chatKey].orEmpty()
     val quote = state.quotes[chatKey]
@@ -1503,6 +1628,22 @@ fun Composer(
                         )
                     }
                 }
+            }
+        }
+        if (mode != "dm" && group != null && rawMembers.isNotEmpty() && members.isEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 2.dp, end = 2.dp, bottom = 7.dp)
+                    .testTag("mention-all-disabled"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                AppText(
+                    Loc.t("成员均已停用，暂不可 @", "All members are disabled"),
+                    color = palette.text3,
+                    size = 11.5.sp,
+                )
             }
         }
         if (draftImages.isNotEmpty()) {

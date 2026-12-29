@@ -38,6 +38,9 @@ const (
 	maxSendImages        = 4
 	maxSendDecodedImages = 2 << 20
 	defaultMaxIDBytes    = 200
+	maxFilePreviewBytes  = 1 << 20
+	maxFilePreviewLine   = 10_000_000
+	maxFilePreviewPath   = 2048
 )
 
 // Config holds the bridge handler dependencies and safety limits.
@@ -357,6 +360,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleMessageTools(w, r)
+	case "/v1/file/preview":
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w, "GET")
+			return
+		}
+		s.handleFilePreview(w, r)
 	default:
 		writeError(w, http.StatusNotFound, "not found")
 	}
@@ -518,6 +527,7 @@ func (s *Server) handleGroups(w http.ResponseWriter, r *http.Request) {
 				Remote:    m.Remote,
 				AgentKind: m.AgentKind,
 				Model:     m.Model,
+				Enabled:   m.Enabled,
 			})
 		}
 		out = append(out, Group{
@@ -887,6 +897,126 @@ func (s *Server) handleMessageTools(w http.ResponseWriter, r *http.Request) {
 		Start:   page.Start,
 		HasMore: page.HasMore,
 	})
+}
+
+func (s *Server) handleFilePreview(w http.ResponseWriter, r *http.Request) {
+	q, err := parseQuery(r.URL.RawQuery, map[string]bool{
+		"channel_id": true,
+		"topic_id":   true,
+		"message_id": true,
+		"path":       true,
+		"line":       true,
+		"end_line":   true,
+		"offset":     true,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid query")
+		return
+	}
+	channelID := q["channel_id"]
+	if !validID(channelID) {
+		writeError(w, http.StatusBadRequest, "invalid channel_id")
+		return
+	}
+	messageID, err := parsePositiveInt64(q["message_id"])
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid message_id")
+		return
+	}
+	rawPath := q["path"]
+	if rawPath == "" || len(rawPath) > maxFilePreviewPath || !utf8.ValidString(rawPath) ||
+		strings.IndexFunc(rawPath, unicode.IsControl) >= 0 {
+		writeError(w, http.StatusBadRequest, "invalid path")
+		return
+	}
+	req := FilePreviewRequest{
+		ChannelID: channelID,
+		MessageID: messageID,
+		Path:      rawPath,
+	}
+	if rawTopic, ok := q["topic_id"]; ok {
+		if !validID(rawTopic) {
+			writeError(w, http.StatusBadRequest, "invalid topic_id")
+			return
+		}
+		req.TopicID = rawTopic
+	}
+	parseLine := func(raw string) (int, bool) {
+		n, err := parsePositiveInt64(raw)
+		if err != nil || n > maxFilePreviewLine {
+			return 0, false
+		}
+		return int(n), true
+	}
+	if raw, ok := q["line"]; ok {
+		line, ok := parseLine(raw)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "invalid line")
+			return
+		}
+		req.Line = line
+	}
+	if raw, ok := q["end_line"]; ok {
+		endLine, ok := parseLine(raw)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "invalid end_line")
+			return
+		}
+		req.EndLine = endLine
+	}
+	if req.EndLine > 0 && req.Line > 0 && req.EndLine < req.Line {
+		writeError(w, http.StatusBadRequest, "invalid line range")
+		return
+	}
+	if raw, ok := q["offset"]; ok {
+		offset, ok := parseLine(raw)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "invalid offset")
+			return
+		}
+		req.Offset = offset
+	}
+	ch, err := s.callGetChannel(r, channelID)
+	if err != nil {
+		writeBackendError(w, err)
+		return
+	}
+	if ch.ID != channelID {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	if req.TopicID != "" && !channelHasTopic(ch, req.TopicID) {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	ctx, cancel := s.upstreamContext(r)
+	defer cancel()
+	preview, err := s.backend.FilePreview(ctx, req)
+	if err != nil {
+		writeBackendError(w, err)
+		return
+	}
+	s.writeFilePreview(w, preview)
+}
+
+func (s *Server) writeFilePreview(w http.ResponseWriter, preview FilePreview) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(preview); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if buf.Len() > maxFilePreviewBytes {
+		writeError(w, http.StatusBadGateway, "preview exceeds limit")
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "application/json; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(buf.Bytes())
 }
 
 func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {

@@ -6,7 +6,7 @@ import java.time.ZoneId
 
 enum class Screen {
     Connect, Scan, Pairing, Denied, Failed, Home, Contacts, Me, Group, TopicChat, DmChat, NewTopic,
-    ManualRelay, UpdateProxy,
+    ManualRelay, UpdateProxy, FilePreview,
 }
 
 enum class Overlay { None, Groups, Menu, DmPicker, GroupInfo, DmInfo, Confirm }
@@ -44,6 +44,7 @@ data class MemberView(
     val color: String = "c1",
     val dmId: String? = null,
     val aliases: String = "",
+    val enabled: Boolean = true,
 )
 
 data class TopicView(
@@ -105,6 +106,25 @@ data class QuoteTarget(
     val id: Long,
     val author: String,
     val preview: String,
+)
+
+data class FilePreviewUi(
+    val loading: Boolean = false,
+    val loadingMore: Boolean = false,
+    val error: String = "",
+    val channelId: String = "",
+    val topicId: String = "",
+    val messageId: Long = 0L,
+    val path: String = "",
+    val line: Int = 0,
+    val endLine: Int = 0,
+    val offset: Int = 0,
+    val backScreen: Screen = Screen.Home,
+    val dto: FilePreviewDto? = null,
+    val content: String = "",
+    val startLine: Int = 0,
+    val hasMore: Boolean = false,
+    val nextOffset: Int = 0,
 )
 
 data class LanService(
@@ -169,6 +189,9 @@ data class ChatUiState(
     val manualRelayError: String = "",
     val update: UpdateUiState = UpdateUiState(),
     val updateProxy: UpdateProxyConfig = UpdateProxyConfig(),
+    val preview: FilePreviewUi = FilePreviewUi(),
+    val highlightMessageId: Long = 0L,
+    val highlightSeq: Long = 0L,
     val toast: ToastMessage? = null,
 )
 
@@ -290,7 +313,12 @@ object ChatHelpers {
             }
             val entry = entries.getOrPut(id) { Entry(member, linkedSetOf()) }
             entry.aliases.add(member.handle)
-            if (member.dmId != null) entry.member = member
+            val replace = when {
+                member.enabled && !entry.member.enabled -> true
+                !member.enabled && entry.member.enabled -> false
+                else -> member.dmId != null
+            }
+            if (replace) entry.member = member
         }
         return entries.values.map { it.member.copy(aliases = it.aliases.joinToString(" ")) }
     }
@@ -336,6 +364,7 @@ object ChatHelpers {
     fun contactMembers(state: ChatUiState, query: String): List<MemberView> {
         val q = query.trim().lowercase()
         return state.memberList.filter { member ->
+            if (!member.enabled) return@filter false
             if (q.isEmpty()) true
             else "${member.name} ${member.handle} ${member.aliases} ${member.host} ${member.model}"
                 .lowercase().contains(q)

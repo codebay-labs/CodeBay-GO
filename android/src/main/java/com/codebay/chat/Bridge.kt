@@ -511,6 +511,28 @@ class Bridge private constructor(
                 val suffix = if (before > 0) "&before=$before" else ""
                 request("tools?group_id=$group&topic_id=$topic&message_id=$messageId$suffix")
             }
+            "file_preview" -> {
+                val group = checkedId(args, "group_id")
+                val messageId = (args["message_id"] as? Number)?.toLong() ?: 0L
+                require(messageId > 0L)
+                val path = args["path"] as? String ?: throw IllegalArgumentException("path")
+                require(path.isNotEmpty() && path.none { it.isISOControl() })
+                require(path.toByteArray(Charsets.UTF_8).size <= 2048)
+                val line = ((args["line"] as? Number)?.toInt() ?: 0).also { require(it >= 0) }
+                val endLine = ((args["end_line"] as? Number)?.toInt() ?: 0).also { require(it >= 0) }
+                val offset = ((args["offset"] as? Number)?.toInt() ?: 0).also { require(it >= 0) }
+                if (line > 0 && endLine > 0) require(endLine >= line)
+                val topicValue = args["topic_id"] as? String ?: ""
+                val topicQuery = if (topicValue.isEmpty()) "" else "&topic_id=" + checkedId(args, "topic_id")
+                var suffix = ""
+                if (line > 0) suffix += "&line=$line"
+                if (endLine > 0) suffix += "&end_line=$endLine"
+                if (offset > 0) suffix += "&offset=$offset"
+                request(
+                    "file/preview?channel_id=$group$topicQuery&message_id=$messageId" +
+                        "&path=${encodeQuery(path)}$suffix",
+                )
+            }
             "create", "send" -> {
                 val group = args["group_id"] as? String ?: throw IllegalArgumentException("group")
                 val raw = args[if (action == "send") "text" else "title"] as? String

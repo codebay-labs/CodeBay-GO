@@ -48,6 +48,7 @@ const (
 	MethodFilesRename  = "files.rename"
 	MethodFilesMkdir   = "files.mkdir"
 	MethodFilesCopy    = "files.copy"
+	MethodFilesPreview = "files.preview"
 
 	MethodSettingsGet     = "settings.get"
 	MethodSettingsPatch   = "settings.patch"
@@ -120,6 +121,7 @@ const (
 	MethodChannelsMessagesList      = "channels.messages.list"
 	MethodChannelsMessagesPage      = "channels.messages.page"
 	MethodChannelsMessageTools      = "channels.messages.tools"
+	MethodChannelsFilePreview       = "channels.file.preview"
 	MethodChannelsSend              = "channels.send"
 	MethodChannelsSideStart         = "channels.side.start"
 	MethodChannelsSidePoll          = "channels.side.poll"

@@ -23,6 +23,7 @@ type Member struct {
 	Remote    string `json:"remote,omitempty"`
 	AgentKind string `json:"agent_kind,omitempty"`
 	Model     string `json:"model,omitempty"`
+	Enabled   bool   `json:"enabled"`
 }
 
 // Topic is the public topic shape.
@@ -171,6 +172,7 @@ type MemberInfo struct {
 	Remote    string
 	AgentKind string
 	Model     string
+	Enabled   bool
 }
 
 // TopicInfo is the sanitized view of one topic.
@@ -231,4 +233,38 @@ type toolPageResponse struct {
 	Total   int    `json:"total"`
 	Start   int    `json:"start"`
 	HasMore bool   `json:"has_more"`
+}
+
+// FilePreviewRequest describes one bounded preview lookup for a message file.
+type FilePreviewRequest struct {
+	ChannelID string `json:"channel_id"`
+	TopicID   string `json:"topic_id,omitempty"`
+	MessageID int64  `json:"message_id"`
+	Path      string `json:"path"`
+	Line      int    `json:"line,omitempty"`
+	EndLine   int    `json:"end_line,omitempty"`
+	Offset    int    `json:"offset,omitempty"`
+}
+
+// FilePreview is the bounded preview payload returned over HTTP.
+type FilePreview struct {
+	Path          string `json:"path"`
+	Name          string `json:"name"`
+	Remote        string `json:"remote,omitempty"`
+	Kind          string `json:"kind"`
+	MimeType      string `json:"mime_type,omitempty"`
+	Bytes         int64  `json:"bytes"`
+	ModTime       int64  `json:"mod_time"`
+	Text          string `json:"text,omitempty"`
+	StartLine     int    `json:"start_line,omitempty"`
+	EndLine       int    `json:"end_line,omitempty"`
+	TotalLines    int    `json:"total_lines,omitempty"`
+	TargetLine    int    `json:"target_line,omitempty"`
+	TargetEndLine int    `json:"target_end_line,omitempty"`
+	Truncated     bool   `json:"truncated,omitempty"`
+	HasMore       bool   `json:"has_more,omitempty"`
+	NextOffset    int    `json:"next_offset,omitempty"`
+	Data          string `json:"data,omitempty"`
+	Width         int    `json:"width,omitempty"`
+	Height        int    `json:"height,omitempty"`
 }

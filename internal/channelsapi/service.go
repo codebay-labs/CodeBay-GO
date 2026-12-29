@@ -16,9 +16,11 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/feishu"
+	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/gitapi"
 	"github.com/codebay-labs/codebay-go/internal/gitwriteapi"
 	"github.com/codebay-labs/codebay-go/internal/policy"
+	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/rpc"
 	"github.com/codebay-labs/codebay-go/internal/settings"
@@ -34,6 +36,8 @@ type Options struct {
 	GitWrite   *gitwriteapi.Service
 	Settings   *settings.Store
 	Broadcast  func(kind string, payload any)
+	Projects   *projects.Store
+	Files      *files.Service
 }
 
 // Service owns the daemon-side channels Store, Hub and RPC handlers.
@@ -50,6 +54,8 @@ type Service struct {
 	gitWrite   *gitwriteapi.Service
 	settings   *settings.Store
 	broadcast  func(kind string, payload any)
+	projects   *projects.Store
+	files      *files.Service
 }
 
 // New opens dbPath, recovers turns interrupted by a previous daemon crash, and
@@ -70,6 +76,11 @@ func New(opts Options) (*Service, error) {
 		gitWrite:  opts.GitWrite,
 		settings:  opts.Settings,
 		broadcast: opts.Broadcast,
+		projects:  opts.Projects,
+		files:     opts.Files,
+	}
+	if svc.files == nil {
+		svc.files = files.New()
 	}
 	svc.driver = newDaemonDriver(svc)
 	svc.hub = channels.NewHub(store, svc.driver, nil)
@@ -250,6 +261,7 @@ func (s *Service) Register(reg *rpc.Registry) {
 	reg.Register(protocol.MethodChannelsMessagesList, s.messagesList)
 	reg.Register(protocol.MethodChannelsMessagesPage, s.messagesPage)
 	reg.Register(protocol.MethodChannelsMessageTools, s.messagesTools)
+	reg.Register(protocol.MethodChannelsFilePreview, s.filePreview)
 	reg.Register(protocol.MethodChannelsSend, s.send)
 	reg.Register(protocol.MethodChannelsSideStart, s.sideStart)
 	reg.Register(protocol.MethodChannelsSidePoll, s.sidePoll)

@@ -493,6 +493,7 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	h.rpc.Register(protocol.MethodFilesRename, filesAPI.Rename)
 	h.rpc.Register(protocol.MethodFilesMkdir, filesAPI.Mkdir)
 	h.rpc.Register(protocol.MethodFilesCopy, filesAPI.Copy)
+	h.rpc.Register(protocol.MethodFilesPreview, filesAPI.Preview)
 
 	syncSettingsSideEffects := func() {
 		if h.power != nil {
@@ -656,6 +657,7 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		GitWrite:   gitWrites,
 		Settings:   settingsStore,
 		Broadcast:  h.broadcast,
+		Projects:   projectStore,
 	}); err == nil {
 		h.channels = chSvc
 		remoteBridge := remotessh.NewBridge(remotessh.Options{

@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
@@ -197,16 +198,26 @@ private fun MenuSheet(state: ChatUiState, vm: ChatViewModel) {
 @Composable
 private fun DmPickerSheet(state: ChatUiState, vm: ChatViewModel) {
     val palette = LocalPalette.current
+    val members = state.memberList.filter { it.enabled }
     SheetHeader(
         Loc.t("发起私聊", "Start chat"),
         Loc.t("选择一位成员开始单聊", "Choose a member"),
         divider = true,
     )
     Column(Modifier.padding(vertical = 5.dp)) {
-        state.memberList.forEach { member ->
+        if (members.isEmpty()) {
+            AppText(
+                Loc.t("暂无可私聊的启用成员", "No enabled members yet"),
+                color = palette.text3,
+                size = 13.5.sp,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp).testTag("dm-picker-empty"),
+            )
+        }
+        members.forEach { member ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .testTag("dm-pick-${member.key}")
                     .tap { vm.openDmChat(member.key) }
                     .padding(horizontal = 18.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -243,11 +254,12 @@ private fun GroupInfoSheet(state: ChatUiState, vm: ChatViewModel) {
     val palette = LocalPalette.current
     val group = ChatHelpers.findGroup(state, state.groupId) ?: return
     val topics = state.topics[group.id] ?: emptyList()
+    val enabledCount = group.memberKeys.count { ChatHelpers.memberOf(state, it).enabled }
     Column(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Avatar("group", group.id, 58.dp, state)
         AppText(group.name, color = palette.text, size = 17.sp, weight = FontWeight.SemiBold, modifier = Modifier.padding(top = 10.dp))
         AppText(
-            "${group.memberKeys.size} ${Loc.t("位成员 · ", "members · ")}${topics.size} ${Loc.t("个话题", "topics")}",
+            "$enabledCount ${Loc.t("位成员 · ", "members · ")}${topics.size} ${Loc.t("个话题", "topics")}",
             color = palette.text3,
             size = 12.sp,
             modifier = Modifier.padding(top = 3.dp),
@@ -259,19 +271,39 @@ private fun GroupInfoSheet(state: ChatUiState, vm: ChatViewModel) {
                 row.forEach { key ->
                     val member = ChatHelpers.memberOf(state, key)
                     Column(
-                        modifier = Modifier.weight(1f).tap { vm.openDmChat(key) }.padding(vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("group-member-${member.key}")
+                            .tap(enabled = member.enabled) { vm.openDmChat(key) }
+                            .padding(vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Avatar("dm", key, 44.dp, state, modelOverride = member)
+                        Avatar(
+                            "dm",
+                            key,
+                            44.dp,
+                            state,
+                            modelOverride = member,
+                            modifier = Modifier.alpha(if (member.enabled) 1f else 0.4f),
+                        )
                         AppText(
                             member.name,
-                            color = palette.text2,
+                            color = if (member.enabled) palette.text2 else palette.text3,
                             size = 11.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(top = 6.dp),
                         )
+                        if (!member.enabled) {
+                            AppText(
+                                Loc.t("已停用", "Disabled"),
+                                color = palette.text3,
+                                size = 9.5.sp,
+                                maxLines = 1,
+                                modifier = Modifier.padding(top = 1.dp).testTag("member-disabled-${member.key}"),
+                            )
+                        }
                     }
                 }
                 repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }

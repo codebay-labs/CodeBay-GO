@@ -73,6 +73,9 @@ private object FakeServer {
     @Volatile var holdMessages: CountDownLatch? = null
     @Volatile var holdSend: CountDownLatch? = null
     @Volatile var emptyChat = false
+    @Volatile var withLinks = false
+    @Volatile var withDisabled = false
+    @Volatile var allDisabled = false
     @Volatile var status = 200
     @Volatile var previewId = 1L
     val mainThreadRequests = AtomicInteger(0)
@@ -85,12 +88,21 @@ private object FakeServer {
 
     private val modelJson = com.codebay.chat.core.Json.stringify("[\"deepseek-official\",\"deepseek-v4.1-flash\"]")
     private val group: String
-        get() = if (longHeader) {
+        get() = if (allDisabled) {
+            """{"id":"g","name":"Team","avatar":"group:9","members":[{"id":"m","profile_id":"agent1","name":"Dev","avatar":"portrait:12","handle":"dev","enabled":false}]}"""
+        } else if (withDisabled) {
+            """{"id":"g","name":"Team","avatar":"group:9","members":[{"id":"m","profile_id":"agent1","name":"Dev","avatar":"portrait:12","handle":"dev","enabled":true},{"id":"m2","profile_id":"agent2","name":"Mac1","avatar":"portrait:14","handle":"local-02","enabled":true,"model":$modelJson},{"id":"m3","profile_id":"agent3","name":"Idle","handle":"idle","enabled":false}]}"""
+        } else if (longHeader) {
             """{"id":"g","name":"Team","avatar":"group:9","members":[{"id":"m","profile_id":"agent1","name":"$LONG_NAME","avatar":"portrait:12","handle":"dev","remote":"$LONG_HOST"},{"id":"m2","profile_id":"agent2","name":"Mac1","avatar":"portrait:14","handle":"local-02","model":$modelJson}]}"""
         } else {
             """{"id":"g","name":"Team","avatar":"group:9","members":[{"id":"m","profile_id":"agent1","name":"Dev","avatar":"portrait:12","handle":"dev"},{"id":"m2","profile_id":"agent2","name":"Mac1","avatar":"portrait:14","handle":"local-02","model":$modelJson}]}"""
         }
-    private val second = """{"id":"g2","name":"Review","members":[{"id":"r1","profile_id":"agent1","name":"Dev","handle":"review"}]}"""
+    private val second: String
+        get() = if (allDisabled) {
+            """{"id":"g2","name":"Review","members":[{"id":"r1","profile_id":"agent1","name":"Dev","handle":"review","enabled":false}]}"""
+        } else {
+            """{"id":"g2","name":"Review","members":[{"id":"r1","profile_id":"agent1","name":"Dev","handle":"review","enabled":true}]}"""
+        }
     private val dm = """{"id":"d","kind":"dm","members":[{"id":"p","profile_id":"agent1","name":"Dev","avatar":"portrait:12","handle":"dev"}]}"""
     private val toolsJson = """[{"name":"bash","kind":"execute","status":"completed","command":"cd /tmp && ls -la","output":"file-a\nfile-b","started_ms":1000,"ended_ms":2500,"phase_idx":1,"phase":"检查文件"}]"""
 
@@ -101,6 +113,9 @@ private object FakeServer {
         holdMessages = null
         holdSend = null
         emptyChat = false
+        withLinks = false
+        withDisabled = false
+        allDisabled = false
         status = 200
         previewId = 1L
         mainThreadRequests.set(0)
@@ -165,6 +180,15 @@ private object FakeServer {
                     """{"has_more":true,"messages":[{"id":2,"kind":"user","text":"batch","trigger_id":3,"created_at":1700000000000}]}"""
                 } else if (url.query.contains("before=2")) {
                     """{"messages":[{"id":1,"kind":"member","sender":"Mac1","sender_id":"m2","text":"older","work_action":"member_assign","dispatch_mode":"assign_review","mentions":["dev"],"created_at":1699999990000}]}"""
+                } else if (withLinks) {
+                    """{"split":false,"has_more":false,"messages":[
+                        {"id":8,"kind":"member","sender":"Other","sender_id":"m","text":"@Dev","created_at":1700000008000},
+                        {"id":7,"kind":"member","sender":"Other","sender_id":"m","text":"#2","created_at":1700000007000},
+                        {"id":6,"kind":"member","sender":"Other","sender_id":"m","text":"[openmd](README.md)","created_at":1700000006000},
+                        {"id":5,"kind":"member","sender":"Other","sender_id":"m","text":"`internal/app/foo.go:3`","created_at":1700000005000},
+                        {"id":4,"kind":"member","sender":"Other","sender_id":"m","text":"[openbig](backend/api/big.go#L2-L2)","created_at":1700000004000},
+                        {"id":2,"kind":"user","sender":"你","text":"target two","created_at":1699999999000}
+                    ]}"""
                 } else if (longHeader) {
                     """{"split":true,"has_more":true,"next_part":"next","messages":[{"id":3,"kind":"member","sender":"Other","sender_id":"m","text":"<img src=x>","tools":$toolsJson,"duration_ms":1500,"hop":2,"mentions":["dev"],"context":{"used":100000,"size":128000,"proxy_input":100000,"proxy_output":8900,"compact":"compacted","after_used":85000,"after_size":128000},"created_at":1700000000000}]}"""
                 } else if (withImage) {
@@ -178,6 +202,23 @@ private object FakeServer {
                     """{"has_more":false,"messages":[{"id":3,"kind":"member","sender":"Other","sender_id":"m","text":"<img src=x>body","tools":$toolsJson,"duration_ms":1500,"mentions":["dev"],"context":{"used":1200,"size":4000},"created_at":1700000000000}$separator$extra]}"""
                 } else {
                     """{"split":true,"has_more":true,"next_part":"next","messages":[{"id":3,"kind":"member","sender":"Other","sender_id":"m","text":"<img src=x>","tools":$toolsJson,"duration_ms":1500,"mentions":["dev"],"context":{"used":1200,"size":4000},"created_at":1700000000000}]}"""
+                }
+                "file/preview" -> {
+                    val params = url.query.orEmpty().split("&").mapNotNull { part ->
+                        val idx = part.indexOf('=')
+                        if (idx <= 0) null else part.substring(0, idx) to java.net.URLDecoder.decode(part.substring(idx + 1), "UTF-8")
+                    }.toMap()
+                    val path = params["path"].orEmpty()
+                    val offset = params["offset"]?.toIntOrNull() ?: 0
+                    val line = params["line"]?.toIntOrNull() ?: 0
+                    val endLine = params["end_line"]?.toIntOrNull()?.takeIf { it > 0 } ?: line
+                    val safePath = path.replace("\\", "\\\\").replace("\"", "\\\"")
+                    when {
+                        path.endsWith("big.go") && offset > 0 -> """{"path":"$safePath","name":"big.go","remote":"dev-box","kind":"text","bytes":20,"mod_time":1700000000000,"text":"line six\nline seven","start_line":6,"end_line":7,"total_lines":7,"target_line":$line,"target_end_line":$endLine,"truncated":false,"has_more":false,"next_offset":0}"""
+                        path.endsWith("big.go") -> """{"path":"$safePath","name":"big.go","remote":"dev-box","kind":"text","bytes":50,"mod_time":1700000000000,"text":"line one\nline two\nline three\nline four\nline five","start_line":1,"end_line":5,"total_lines":7,"target_line":$line,"target_end_line":$endLine,"truncated":true,"has_more":true,"next_offset":6}"""
+                        path.endsWith(".md") -> """{"path":"$safePath","name":"README.md","remote":"","kind":"text","bytes":32,"mod_time":1700000000000,"text":"# Title\n\n[Guide](./helper.go#L2)","start_line":1,"end_line":3,"total_lines":3,"target_line":1,"target_end_line":1,"truncated":false,"has_more":false,"next_offset":0}"""
+                        else -> """{"path":"$safePath","name":"${path.substringAfterLast('/')}","remote":"","kind":"text","bytes":40,"mod_time":1700000000000,"text":"line one\nline two\nline three\nline four\nline five","start_line":1,"end_line":5,"total_lines":5,"target_line":$line,"target_end_line":$endLine,"truncated":false,"has_more":false,"next_offset":0}"""
+                    }
                 }
                 "topics" -> if (requestMethod == "POST") {
                     val json = com.codebay.chat.core.Json.parse(payload) as com.codebay.chat.core.JValue.Obj
@@ -586,6 +627,135 @@ class ChatCheck {
             rule.runOnIdle {
                 check(vm.state.groupTab == GroupTab.Topics) { "expected topics tab, got ${vm.state.groupTab}" }
             }
+        } finally {
+            FakeServer.reset()
+        }
+    }
+
+
+    @Test
+    fun disabledMembersHiddenFromMentionsPickerAndGreyedInGroupInfo() {
+        FakeServer.withDisabled = true
+        try {
+            rule.runOnIdle {
+                vm.openScan()
+                vm.submitQr(FakeServer.QR)
+            }
+            waitTag("screen-home")
+            waitText("hello")
+            rule.onNodeWithTag("conv-group-g").performClick()
+            waitTag("screen-group")
+            waitText("batch")
+            waitTag("mention-dev")
+            val keys = rule.runOnIdle {
+                mapOf(
+                    "idle" to vm.state.members.values.first { it.handle == "idle" }.key,
+                    "dev" to vm.state.members.values.first { it.handle == "dev" }.key,
+                )
+            }
+            rule.onAllNodesWithTag("mention-idle").assertCountEquals(0)
+            rule.onAllNodesWithTag("mention-local-02").assertCountEquals(1)
+            waitText(Loc.t("2 位成员", "2 members"))
+            rule.runOnIdle { vm.openOverlay(Overlay.GroupInfo) }
+            rule.waitUntil(8000) {
+                rule.onAllNodesWithTag("member-disabled-${keys.getValue("idle")}", useUnmergedTree = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            rule.onAllNodesWithText(Loc.t("已停用", "Disabled"), useUnmergedTree = true)
+                .fetchSemanticsNodes().also { check(it.isNotEmpty()) { "missing disabled label" } }
+            rule.onNodeWithTag("group-member-${keys.getValue("idle")}", useUnmergedTree = true).performClick()
+            rule.waitForIdle()
+            check(vm.state.screen == Screen.Group) { "disabled member opened chat" }
+            rule.runOnIdle { vm.closeOverlay() }
+            rule.waitForIdle()
+            rule.runOnIdle { vm.openOverlay(Overlay.DmPicker) }
+            rule.waitForIdle()
+            rule.onAllNodesWithTag("dm-pick-${keys.getValue("idle")}").assertCountEquals(0)
+            rule.onAllNodesWithTag("dm-picker-empty").assertCountEquals(0)
+            rule.runOnIdle { vm.closeOverlay() }
+        } finally {
+            FakeServer.reset()
+        }
+    }
+
+    @Test
+    fun allDisabledGroupHidesMentionBarWithHint() {
+        FakeServer.allDisabled = true
+        try {
+            rule.runOnIdle {
+                vm.openScan()
+                vm.submitQr(FakeServer.QR)
+            }
+            waitTag("screen-home")
+            waitText("hello")
+            rule.onNodeWithTag("conv-group-g").performClick()
+            waitTag("screen-group")
+            waitText("batch")
+            waitTag("mention-all-disabled")
+            rule.onAllNodesWithTag("mention-dev").assertCountEquals(0)
+            rule.onAllNodesWithTag("mention-local-02").assertCountEquals(0)
+            rule.runOnIdle { vm.openOverlay(Overlay.DmPicker) }
+            waitTag("dm-picker-empty")
+            waitText(Loc.t("暂无可私聊的启用成员", "No enabled members yet"))
+        } finally {
+            FakeServer.reset()
+        }
+    }
+
+    @Test
+    fun messageFileLinksOpenPreviewAndMessageRefJumps() {
+        FakeServer.withLinks = true
+        try {
+            rule.runOnIdle {
+                vm.openScan()
+                vm.submitQr(FakeServer.QR)
+            }
+            waitTag("screen-home")
+            waitText("hello")
+            rule.onNodeWithTag("conv-group-g").performClick()
+            waitTag("screen-group")
+            waitText("openbig")
+
+            rule.onNodeWithTag("message-list").performScrollToKey("m-4")
+            rule.onNodeWithText("openbig").performClick()
+            waitTag("screen-file-preview")
+            waitTag("preview-line-2")
+            waitText("line two")
+            rule.waitUntil(8000) { vm.state.preview.dto?.name == "big.go" && !vm.state.preview.loading }
+            waitText("dev-box")
+            rule.onNodeWithTag("preview-load-more").performScrollTo().performClick()
+            waitText("line seven")
+            rule.onNodeWithTag("preview-back").performClick()
+            waitTag("screen-group")
+
+            rule.onNodeWithTag("message-list").performScrollToKey("m-5")
+            rule.onNodeWithText("internal/app/foo.go:3").performClick()
+            waitTag("screen-file-preview")
+            rule.waitUntil(8000) {
+                vm.state.preview.dto?.path == "internal/app/foo.go" && !vm.state.preview.loading
+            }
+            waitText("foo.go")
+            rule.onNodeWithTag("preview-back").performClick()
+            waitTag("screen-group")
+
+            rule.onNodeWithTag("message-list").performScrollToKey("m-6")
+            rule.onNodeWithText("openmd").performClick()
+            waitTag("screen-file-preview")
+            waitTag("preview-markdown")
+            waitText("Title")
+            rule.onNodeWithTag("preview-mode").performClick()
+            waitTag("preview-code")
+            waitTag("preview-line-1")
+            rule.onNodeWithTag("preview-back").performClick()
+            waitTag("screen-group")
+
+            rule.onNodeWithTag("message-list").performScrollToKey("m-7")
+            rule.onNodeWithText("#2").performClick()
+            rule.waitUntil(8000) { vm.state.highlightMessageId == 2L }
+
+            rule.onNodeWithTag("message-list").performScrollToKey("m-8")
+            rule.onNode(hasText("@Dev") and hasAnyAncestor(hasTestTag("message-list"))).performClick()
+            rule.waitUntil(8000) { vm.state.drafts["group:g"].orEmpty().contains("@Dev") }
         } finally {
             FakeServer.reset()
         }

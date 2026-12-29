@@ -15,6 +15,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
+	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/launch"
@@ -1130,4 +1131,20 @@ func (b *Bridge) DiffSnapshot(ctx context.Context, remote, dir, fromTree, toTree
 		return "", err
 	}
 	return res.Patch, nil
+}
+
+// PreviewFile reads a bounded, root-confined file preview on the remote host.
+func (b *Bridge) PreviewFile(ctx context.Context, remote string, req files.PreviewRequest) (files.Preview, error) {
+	link, err := b.ensureLink(ctx, remote)
+	if err != nil {
+		return files.Preview{}, err
+	}
+	if link == nil {
+		return files.Preview{}, fmt.Errorf("remote host %s is unavailable", remote)
+	}
+	var res files.Preview
+	if err := link.callRPC(protocol.MethodFilesPreview, req, &res); err != nil {
+		return files.Preview{}, err
+	}
+	return res, nil
 }

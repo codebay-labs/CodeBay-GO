@@ -9,6 +9,7 @@ data class MemberDto(
     val remote: String = "",
     val agentKind: String = "",
     val model: String = "",
+    val enabled: Boolean = true,
 )
 
 data class GroupDto(
@@ -134,3 +135,25 @@ data class TopicCreateDto(
 )
 
 data class DmCreateDto(val id: String)
+
+data class FilePreviewDto(
+    val path: String = "",
+    val name: String = "",
+    val remote: String = "",
+    val kind: String = "text",
+    val mimeType: String = "",
+    val bytes: Long = 0L,
+    val modTime: Long = 0L,
+    val text: String = "",
+    val startLine: Int = 0,
+    val endLine: Int = 0,
+    val totalLines: Int = 0,
+    val targetLine: Int = 0,
+    val targetEndLine: Int = 0,
+    val truncated: Boolean = false,
+    val hasMore: Boolean = false,
+    val nextOffset: Int = 0,
+    val data: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
+)

@@ -1116,7 +1116,7 @@ fun ContactsScreen(state: ChatUiState, vm: ChatViewModel) {
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     AppText(
-                                        "${group.memberKeys.size} ${Loc.t("位成员 · 点击进入群聊", "members · Open group")}",
+                                        "${group.memberKeys.count { ChatHelpers.memberOf(state, it).enabled }} ${Loc.t("位成员 · 点击进入群聊", "members · Open group")}",
                                         color = palette.text3,
                                         size = 12.sp,
                                         maxLines = 1,
@@ -1447,10 +1447,17 @@ fun GroupScreen(state: ChatUiState, vm: ChatViewModel) {
         if (!tabMessages && state.variant == Variant.Offline) {
             ChatBanner(Variant.Offline, state.pageError, vm::retryConnection, vm::openConnect)
         }
-        val hosts = group.memberKeys.map { ChatHelpers.memberOf(state, it).host }.filter { it.isNotEmpty() }.distinct().joinToString(" / ")
+        val enabledMembers = group.memberKeys.map { ChatHelpers.memberOf(state, it) }.filter { it.enabled }
+        val enabledCount = enabledMembers.size
+        val hosts = enabledMembers.map { it.host }.filter { it.isNotEmpty() }.distinct().joinToString(" / ")
+        val groupSubtitle = if (hosts.isEmpty()) {
+            "$enabledCount ${Loc.t("位成员", "members")}"
+        } else {
+            "$enabledCount ${Loc.t("位成员 · ", "members · ")}$hosts"
+        }
         NavBar(
             title = group.name,
-            subtitle = "${group.memberKeys.size} ${Loc.t("位成员 · ", "members · ")}$hosts",
+            subtitle = groupSubtitle,
             onBack = vm::openHome,
             onMenu = { vm.openOverlay(Overlay.GroupInfo) },
         )

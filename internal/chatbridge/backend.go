@@ -38,6 +38,7 @@ type Backend interface {
 	SendMessage(ctx context.Context, channelID, topicID, text string, images []Image, replyTo int64) error
 	SetChannelHiddenInAll(ctx context.Context, channelID string, hidden bool) error
 	SetTopicStatus(ctx context.Context, topicID, status string) error
+	FilePreview(ctx context.Context, req FilePreviewRequest) (FilePreview, error)
 }
 
 // IPCBackend talks to the desktop daemon over its local unix socket.
@@ -64,6 +65,7 @@ type wireMember struct {
 	Remote      string `json:"remote"`
 	AgentKind   string `json:"agent_kind"`
 	Model       string `json:"model"`
+	Enabled     bool   `json:"enabled"`
 }
 
 type wireVerify struct {
@@ -323,6 +325,7 @@ func sanitizeChannel(w wireChannel) ChannelInfo {
 			Remote:    strings.TrimSpace(m.Remote),
 			AgentKind: strings.TrimSpace(m.AgentKind),
 			Model:     normalizeModel(m.Model),
+			Enabled:   m.Enabled,
 		})
 	}
 	out.Topics = make([]TopicInfo, 0, len(w.Topics))
@@ -838,4 +841,30 @@ func (b *IPCBackend) SendMessage(ctx context.Context, channelID, topicID, text s
 		return fmt.Errorf("send message: %w", err)
 	}
 	return nil
+}
+
+// FilePreview maps channels.file.preview: a bounded, root-confined file read.
+func (b *IPCBackend) FilePreview(ctx context.Context, req FilePreviewRequest) (FilePreview, error) {
+	params := map[string]any{
+		"channel_id": req.ChannelID,
+		"message_id": req.MessageID,
+		"path":       req.Path,
+	}
+	if req.TopicID != "" {
+		params["topic_id"] = req.TopicID
+	}
+	if req.Line > 0 {
+		params["line"] = req.Line
+	}
+	if req.EndLine > 0 {
+		params["end_line"] = req.EndLine
+	}
+	if req.Offset > 0 {
+		params["offset"] = req.Offset
+	}
+	var out FilePreview
+	if err := b.call(ctx, protocol.MethodChannelsFilePreview, params, &out); err != nil {
+		return FilePreview{}, err
+	}
+	return out, nil
 }

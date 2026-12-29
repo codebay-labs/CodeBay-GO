@@ -78,6 +78,10 @@ func (fakePairingBackend) SetTopicStatus(context.Context, string, string) error 
 	return nil
 }
 
+func (fakePairingBackend) FilePreview(context.Context, chatbridge.FilePreviewRequest) (chatbridge.FilePreview, error) {
+	return chatbridge.FilePreview{}, nil
+}
+
 type addrOverrideListener struct {
 	net.Listener
 	remote net.Addr

@@ -20,6 +20,7 @@ object ApiParsing {
             remote = item.optString("remote") ?: "",
             agentKind = item.optString("agent_kind") ?: "",
             model = ChatFormat.modelDisplay(item.optString("model") ?: ""),
+            enabled = item.optBool("enabled", true),
         )
     }
 
@@ -249,6 +250,32 @@ object ApiParsing {
         val id = root.optString("id") ?: throw ApiException("dm id")
         if (id.isEmpty()) throw ApiException("dm id")
         return DmCreateDto(id)
+    }
+
+    fun parseFilePreview(value: JValue): FilePreviewDto {
+        val root = obj(value)
+        val kind = root.optString("kind")?.ifEmpty { "text" } ?: "text"
+        return FilePreviewDto(
+            path = root.optString("path") ?: "",
+            name = root.optString("name") ?: "",
+            remote = root.optString("remote") ?: "",
+            kind = kind,
+            mimeType = root.optString("mime_type") ?: "",
+            bytes = root.optLong("bytes", 0L),
+            modTime = root.optLong("mod_time", 0L),
+            text = root.optString("text") ?: "",
+            startLine = root.optLong("start_line", 0L).toInt(),
+            endLine = root.optLong("end_line", 0L).toInt(),
+            totalLines = root.optLong("total_lines", 0L).toInt(),
+            targetLine = root.optLong("target_line", 0L).toInt(),
+            targetEndLine = root.optLong("target_end_line", 0L).toInt(),
+            truncated = root.optBool("truncated", false),
+            hasMore = root.optBool("has_more", false),
+            nextOffset = root.optLong("next_offset", 0L).toInt(),
+            data = root.optString("data") ?: "",
+            width = root.optLong("width", 0L).toInt(),
+            height = root.optLong("height", 0L).toInt(),
+        )
     }
 
     fun parseOk(value: JValue) {

@@ -5,7 +5,7 @@ sealed class MdInline {
     data class Bold(val children: List<MdInline>) : MdInline()
     data class Italic(val children: List<MdInline>) : MdInline()
     data class Code(val value: String) : MdInline()
-    data class Link(val children: List<MdInline>) : MdInline()
+    data class Link(val children: List<MdInline>, val url: String = "") : MdInline()
     data class Br(val hard: Boolean = true) : MdInline()
 }
 
@@ -345,7 +345,7 @@ object Markdown {
                 val parsed = parseBracketLink(text, index)
                 if (parsed != null) {
                     flush()
-                    out.add(MdInline.Link(parseInline(parsed.label)))
+                    out.add(MdInline.Link(parseInline(parsed.label), parsed.url))
                     index = parsed.next
                     continue
                 }

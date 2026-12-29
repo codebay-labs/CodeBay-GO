@@ -18,6 +18,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/channelsapi"
+	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
@@ -87,6 +88,8 @@ type fakeRemoteDaemon struct {
 	settingsFail     bool
 	settingsNoMethod bool
 	capabilities     []string
+	lastPreview      files.PreviewRequest
+	preview          files.Preview
 }
 
 func newFakeRemoteDaemon() *fakeRemoteDaemon {
@@ -185,6 +188,14 @@ func (f *fakeRemoteDaemon) serve(c *ipc.Client) {
 			res = map[string]any{"settings": vals}
 		case protocol.MethodAgentsResolve:
 			res = map[string]any{"argv": []string{"fake-agent", "acp"}}
+		case protocol.MethodFilesPreview:
+			var p files.PreviewRequest
+			_ = json.Unmarshal(req.Params, &p)
+			f.mu.Lock()
+			f.lastPreview = p
+			result := f.preview
+			f.mu.Unlock()
+			res = result
 		case protocol.MethodAgentStart:
 			var p acpservice.StartParams
 			_ = json.Unmarshal(req.Params, &p)
@@ -997,5 +1008,36 @@ func TestBridgeResumesWithRecordedContextEngine(t *testing.T) {
 	}
 	if settingsCalls != 0 {
 		t.Fatalf("resume with recorded engine must not consult fresh settings, calls=%d", settingsCalls)
+	}
+}
+
+func TestBridgePreviewFile(t *testing.T) {
+	fake := newFakeRemoteDaemon()
+	fake.preview = files.Preview{
+		Path: "internal/app/foo.go", Name: "foo.go", Kind: "text", Text: "package app",
+		StartLine: 1, EndLine: 1, TotalLines: 1,
+	}
+	bridge := NewBridge(Options{
+		DialHost: func(_ context.Context, _ string) (func() (*ipc.Client, error), func(), error) {
+			return fake.dial, nil, nil
+		},
+		PulseInterval: -1,
+	})
+	defer bridge.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req := files.PreviewRequest{Roots: []string{"/srv/app"}, Path: "internal/app/foo.go", Line: 1}
+	got, err := bridge.PreviewFile(ctx, "devbox", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Path != "internal/app/foo.go" || got.Text != "package app" || got.Kind != "text" {
+		t.Fatalf("unexpected preview: %+v", got)
+	}
+	fake.mu.Lock()
+	last := fake.lastPreview
+	fake.mu.Unlock()
+	if last.Path != req.Path || last.Line != 1 || len(last.Roots) != 1 || last.Roots[0] != "/srv/app" {
+		t.Fatalf("remote params = %+v", last)
 	}
 }

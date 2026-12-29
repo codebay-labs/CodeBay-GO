@@ -103,3 +103,28 @@ func asError(err error, target **protocol.Error) bool {
 	}
 	return false
 }
+
+func TestPreviewBoundsAndErrorCodes(t *testing.T) {
+	service, root := newService(t)
+	body, _ := json.Marshal(map[string]any{"roots": []string{root}, "path": "a.txt", "line": 1})
+	got, err := service.Preview(context.Background(), body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview := got.(files.Preview); preview.Kind != "text" || preview.Text != "hello" {
+		t.Fatalf("preview %+v", preview)
+	}
+	escape, _ := json.Marshal(map[string]any{"roots": []string{root}, "path": "../x"})
+	var coded *protocol.Error
+	if _, err := service.Preview(context.Background(), escape); !asError(err, &coded) || coded.Code != protocol.CodeInvalidParams {
+		t.Fatalf("escape err = %v", err)
+	}
+	missing, _ := json.Marshal(map[string]any{"roots": []string{root}, "path": "missing.txt"})
+	coded = nil
+	if _, err := service.Preview(context.Background(), missing); !asError(err, &coded) || coded.Code != protocol.CodeNotFound {
+		t.Fatalf("missing err = %v", err)
+	}
+	if _, err := service.Preview(context.Background(), json.RawMessage(`{"path":"a.txt"}`)); !asError(err, &coded) || coded.Code != protocol.CodeInvalidParams {
+		t.Fatalf("no roots err = %v", err)
+	}
+}

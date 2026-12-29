@@ -106,6 +106,8 @@ class ChatViewModel internal constructor(
     private var routePreference = RoutePreference.Auto
     private var desktopFingerprint: String? = null
     private var generation = 0
+    private var previewSeq = 0L
+    private var highlightJob: Job? = null
     private var refreshing = false
     private var creating = false
     private var opening = false
@@ -348,7 +350,7 @@ class ChatViewModel internal constructor(
             resetSession(screen)
             return
         }
-        state = state.copy(screen = screen, overlay = Overlay.None)
+        state = state.copy(screen = screen, overlay = Overlay.None, highlightMessageId = 0L)
         if (ChatHelpers.showingMessages(state)) loadMessages()
     }
 
@@ -1159,6 +1161,7 @@ class ChatViewModel internal constructor(
                 host = member.remote.ifEmpty { Loc.t("本机", "Local") },
                 model = ChatFormat.modelDisplay(member.model).ifEmpty { member.agentKind.ifEmpty { "Agent" } },
                 color = "c${1 + (members.size % 5)}",
+                enabled = member.enabled,
             )
             members[key] = view
             return view
@@ -1881,6 +1884,7 @@ class ChatViewModel internal constructor(
                     host = peerDto.remote.ifEmpty { Loc.t("本机", "Local") },
                     model = ChatFormat.modelDisplay(peerDto.model).ifEmpty { peerDto.agentKind.ifEmpty { "Agent" } },
                     color = "c${1 + (state.members.size % 5)}",
+                    enabled = peerDto.enabled,
                 )).copy(dmId = group.id)
                 val members = state.members + (key to peer)
                 var convs = state.convs
@@ -1934,14 +1938,14 @@ class ChatViewModel internal constructor(
         if (guardUnauthorized()) return
         val id = groupId.ifEmpty { state.groupId }
         val tab = if (state.routes.containsKey("group:$id")) GroupTab.Messages else GroupTab.Topics
-        state = state.copy(groupId = id, groupTab = tab, screen = Screen.Group, overlay = Overlay.None)
+        state = state.copy(groupId = id, groupTab = tab, screen = Screen.Group, overlay = Overlay.None, highlightMessageId = 0L)
         if (ChatHelpers.showingMessages(state)) loadMessages()
     }
 
     fun openGroupTopics(groupId: String? = null) {
         if (guardUnauthorized()) return
         val id = groupId ?: state.groupId
-        state = state.copy(groupId = id, groupTab = GroupTab.Topics, screen = Screen.Group, overlay = Overlay.None)
+        state = state.copy(groupId = id, groupTab = GroupTab.Topics, screen = Screen.Group, overlay = Overlay.None, highlightMessageId = 0L)
     }
 
     fun openTopicChat(topicKey: String) {
@@ -1959,6 +1963,7 @@ class ChatViewModel internal constructor(
             screen = Screen.TopicChat,
             topicFromHome = fromHome,
             overlay = Overlay.None,
+            highlightMessageId = 0L,
         )
         if (ChatHelpers.showingMessages(state)) loadMessages()
     }
@@ -1966,11 +1971,15 @@ class ChatViewModel internal constructor(
     fun openDmChat(memberKey: String) {
         if (guardUnauthorized()) return
         val key = ChatHelpers.memberKeyOf(state, memberKey)
+        if (state.members[key]?.enabled == false) {
+            toast(Loc.t("该成员已停用", "This member is disabled"))
+            return
+        }
         if (!state.routes.containsKey("dm:$key")) {
             openDM(key)
             return
         }
-        state = state.copy(dmKey = key, screen = Screen.DmChat, overlay = Overlay.None)
+        state = state.copy(dmKey = key, screen = Screen.DmChat, overlay = Overlay.None, highlightMessageId = 0L)
         if (ChatHelpers.showingMessages(state)) loadMessages()
     }
 
@@ -1985,6 +1994,7 @@ class ChatViewModel internal constructor(
             newTopicDraft = "",
             screen = Screen.NewTopic,
             overlay = Overlay.None,
+            highlightMessageId = 0L,
         )
     }
 
@@ -2013,9 +2023,8 @@ class ChatViewModel internal constructor(
     }
 
     fun openDmPicker() {
-        if (state.memberList.isEmpty()) {
-            toast(Loc.t("暂无成员", "No members yet"))
-            return
+        if (state.memberList.none { it.enabled }) {
+            toast(Loc.t("暂无可私聊的启用成员", "No enabled members yet"))
         }
         openOverlay(Overlay.DmPicker)
     }
@@ -2160,6 +2169,10 @@ class ChatViewModel internal constructor(
         val route = state.routes[key]
         val members = route?.let { ChatHelpers.membersOf(state, it.groupId) }.orEmpty()
         val member = members.firstOrNull { it.handle == handle || it.key == handle || it.name == handle }
+        if (member != null && !member.enabled) {
+            toast(Loc.t("该成员已停用", "This member is disabled"))
+            return
+        }
         if (member != null) {
             val current = state.drafts[key] ?: ""
             if (MentionLogic.isMentioned(current, member, members)) return
@@ -2180,7 +2193,7 @@ class ChatViewModel internal constructor(
         val key = ChatHelpers.currentChatKey(state)
         if (key.isEmpty()) return
         val route = state.routes[key] ?: return
-        val members = ChatHelpers.membersOf(state, route.groupId)
+        val members = ChatHelpers.membersOf(state, route.groupId).filter { it.enabled }
         val member = members.firstOrNull { it.key == memberKey || it.handle == memberKey } ?: return
         val current = state.drafts[key] ?: ""
         val next = MentionLogic.toggle(current, member, members)
@@ -2237,7 +2250,7 @@ class ChatViewModel internal constructor(
         }
         val preview = ChatFormat.quotePreview(message.text, message.images.isNotEmpty())
         state = state.copy(quotes = state.quotes + (key to QuoteTarget(message.id, author, preview)))
-        if (message.kind == "member" && sender != null && state.screen != Screen.DmChat) {
+        if (message.kind == "member" && sender != null && sender.enabled && state.screen != Screen.DmChat) {
             val draft = state.drafts[key] ?: ""
             if (!MentionLogic.isMentioned(draft, sender, members)) {
                 val next = MentionLogic.insert(draft, sender, members)
@@ -2250,6 +2263,185 @@ class ChatViewModel internal constructor(
         val key = ChatHelpers.currentChatKey(state)
         if (key.isEmpty() || !state.quotes.containsKey(key)) return
         state = state.copy(quotes = state.quotes - key)
+    }
+
+    private fun startFilePreview(
+        channelId: String,
+        topicId: String,
+        messageId: Long,
+        path: String,
+        line: Int,
+        endLine: Int,
+        back: Screen,
+    ) {
+        if (channelId.isEmpty() || messageId <= 0L || path.isBlank()) {
+            toast(Loc.t("无法预览该文件", "Could not preview this file"))
+            return
+        }
+        val safeBack = when (back) {
+            Screen.Group, Screen.TopicChat, Screen.DmChat, Screen.Home -> back
+            else -> Screen.Home
+        }
+        val preview = FilePreviewUi(
+            loading = true,
+            channelId = channelId,
+            topicId = topicId,
+            messageId = messageId,
+            path = path,
+            line = line.coerceAtLeast(0),
+            endLine = endLine.coerceAtLeast(0),
+            offset = 0,
+            backScreen = safeBack,
+        )
+        state = state.copy(screen = Screen.FilePreview, preview = preview, highlightMessageId = 0L)
+        loadFilePreview(preview, append = false)
+    }
+
+    fun openFilePreview(path: String, line: Int = 0, endLine: Int = 0, messageId: Long = 0L) {
+        if (guardUnauthorized()) return
+        if (messageId <= 0L) {
+            toast(Loc.t("消息发送后可预览文件", "Preview is available after the message is sent"))
+            return
+        }
+        val route = state.routes[ChatHelpers.currentChatKey(state)]
+        if (route == null) {
+            toast(Loc.t("无法预览该文件", "Could not preview this file"))
+            return
+        }
+        startFilePreview(route.groupId, route.topicId, messageId, path, line, endLine, state.screen)
+    }
+
+    fun openPreviewRelative(rawPath: String, line: Int = 0, endLine: Int = 0) {
+        if (guardUnauthorized()) return
+        val current = state.preview
+        if (state.screen != Screen.FilePreview || current.channelId.isEmpty()) {
+            toast(Loc.t("无法预览该文件", "Could not preview this file"))
+            return
+        }
+        val basePath = current.dto?.path?.takeIf { it.isNotBlank() } ?: current.path
+        val resolved = LinkParser.resolveRelative(basePath, rawPath)
+        startFilePreview(
+            current.channelId,
+            current.topicId,
+            current.messageId,
+            resolved,
+            line,
+            endLine,
+            current.backScreen,
+        )
+    }
+
+    fun retryFilePreview() {
+        if (guardUnauthorized()) return
+        val current = state.preview
+        if (state.screen != Screen.FilePreview || current.channelId.isEmpty()) return
+        state = state.copy(preview = current.copy(loading = true, error = "", offset = 0))
+        loadFilePreview(state.preview, append = false)
+    }
+
+    fun loadMoreFilePreview() {
+        if (guardUnauthorized()) return
+        val current = state.preview
+        if (state.screen != Screen.FilePreview || current.loading || current.loadingMore || !current.hasMore) return
+        val offset = current.nextOffset
+        if (offset <= 0) return
+        val next = current.copy(loadingMore = true, offset = offset)
+        state = state.copy(preview = next)
+        loadFilePreview(next, append = true)
+    }
+
+    private fun loadFilePreview(preview: FilePreviewUi, append: Boolean) {
+        val gen = generation
+        val seq = ++previewSeq
+        viewModelScope.launch {
+            try {
+                val dto = repository.fetchFilePreview(
+                    groupId = preview.channelId,
+                    topicId = preview.topicId,
+                    messageId = preview.messageId,
+                    path = preview.path,
+                    line = preview.line,
+                    endLine = preview.endLine,
+                    offset = preview.offset,
+                )
+                if (gen != generation || seq != previewSeq) return@launch
+                val current = state.preview
+                if (state.screen != Screen.FilePreview || current.path != preview.path ||
+                    current.channelId != preview.channelId || current.messageId != preview.messageId
+                ) {
+                    return@launch
+                }
+                val content = if (append) {
+                    val fresh = dto.text
+                    when {
+                        current.content.isEmpty() -> fresh
+                        fresh.isEmpty() -> current.content
+                        else -> current.content + "\n" + fresh
+                    }
+                } else {
+                    dto.text
+                }
+                state = state.copy(
+                    preview = current.copy(
+                        loading = false,
+                        loadingMore = false,
+                        error = "",
+                        dto = dto,
+                        content = content,
+                        startLine = if (append) current.startLine else dto.startLine.takeIf { it > 0 } ?: 1,
+                        hasMore = dto.hasMore,
+                        nextOffset = dto.nextOffset,
+                    ),
+                )
+            } catch (failure: HttpFailure) {
+                if (gen != generation || seq != previewSeq) return@launch
+                if (failure.status == 401) {
+                    handleUnauthorized(false)
+                    return@launch
+                }
+                val message = if (failure.status == 404) {
+                    Loc.t("文件不存在或不可访问", "File not found or not accessible")
+                } else {
+                    Loc.t("无法预览该文件", "Could not preview this file")
+                }
+                failFilePreview(preview, append, message)
+            } catch (_: Exception) {
+                if (gen != generation || seq != previewSeq) return@launch
+                failFilePreview(preview, append, Loc.t("无法预览该文件", "Could not preview this file"))
+            }
+        }
+    }
+
+    private fun failFilePreview(preview: FilePreviewUi, append: Boolean, message: String) {
+        val current = state.preview
+        if (state.screen != Screen.FilePreview || current.path != preview.path ||
+            current.channelId != preview.channelId || current.messageId != preview.messageId
+        ) {
+            return
+        }
+        if (append && current.dto != null) {
+            state = state.copy(preview = current.copy(loading = false, loadingMore = false))
+            toast(message)
+            return
+        }
+        state = state.copy(preview = current.copy(loading = false, loadingMore = false, error = message))
+    }
+
+    fun jumpToMessage(id: Long) {
+        if (id <= 0L) return
+        val seq = state.highlightSeq + 1
+        state = state.copy(highlightMessageId = id, highlightSeq = seq)
+        highlightJob?.cancel()
+        highlightJob = viewModelScope.launch {
+            delay(2700L)
+            if (state.highlightSeq == seq) clearHighlight()
+        }
+    }
+
+    fun clearHighlight() {
+        highlightJob?.cancel()
+        highlightJob = null
+        if (state.highlightMessageId != 0L) state = state.copy(highlightMessageId = 0L)
     }
 
     fun notify(text: String) {
@@ -2300,6 +2492,16 @@ class ChatViewModel internal constructor(
             openGroupTopics(current.newTopicGroup)
             return true
         }
+        if (current.screen == Screen.FilePreview) {
+            val back = current.preview.backScreen
+            previewSeq++
+            state = current.copy(
+                screen = if (back == Screen.Group || back == Screen.TopicChat || back == Screen.DmChat) back else Screen.Home,
+                preview = FilePreviewUi(),
+                highlightMessageId = 0L,
+            )
+            return true
+        }
         openScreen(Screen.Home)
         return true
     }
@@ -2311,7 +2513,8 @@ class ChatViewModel internal constructor(
         if (showing) {
             loadMessages()
         } else if ((state.variant == Variant.Offline || ++ticks % 6 == 0) &&
-            state.overlay == Overlay.None && state.screen != Screen.NewTopic && focusedInputs.isEmpty()
+            state.overlay == Overlay.None && state.screen != Screen.NewTopic &&
+            state.screen != Screen.FilePreview && focusedInputs.isEmpty()
         ) {
             refresh()
         }

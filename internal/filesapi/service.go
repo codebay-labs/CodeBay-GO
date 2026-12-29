@@ -212,6 +212,22 @@ func (s *Service) Copy(ctx context.Context, raw json.RawMessage) (any, error) {
 	return map[string]bool{"ok": true}, nil
 }
 
+// Preview answers files.preview: a bounded, root-confined file preview.
+func (s *Service) Preview(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p files.PreviewRequest
+	if err := decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if len(p.Roots) == 0 || p.Path == "" {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "roots and path are required")
+	}
+	preview, err := s.files.Preview(ctx, p)
+	if err != nil {
+		return nil, fileError(err)
+	}
+	return preview, nil
+}
+
 func decode(raw json.RawMessage, into any) error {
 	if len(raw) == 0 || string(raw) == "null" {
 		return protocol.Errorf(protocol.CodeInvalidParams, "params are required")
@@ -224,7 +240,8 @@ func decode(raw json.RawMessage, into any) error {
 
 func fileError(err error) error {
 	switch {
-	case errors.Is(err, files.ErrNotADirectory), errors.Is(err, files.ErrOutsideRoot), errors.Is(err, files.ErrExists):
+	case errors.Is(err, files.ErrNotADirectory), errors.Is(err, files.ErrOutsideRoot), errors.Is(err, files.ErrExists),
+		errors.Is(err, files.ErrInvalid), errors.Is(err, files.ErrNotAFile):
 		return protocol.Errorf(protocol.CodeInvalidParams, "%v", err)
 	case errors.Is(err, files.ErrNotFound):
 		return protocol.Errorf(protocol.CodeNotFound, "%v", err)

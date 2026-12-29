@@ -634,6 +634,7 @@ class ChatViewModel internal constructor(
     }
 
     fun openHome() {
+        workspaceActions.clearAnchor()
         if (!guardUnauthorized()) openScreen(Screen.Home)
     }
 
@@ -1552,6 +1553,7 @@ class ChatViewModel internal constructor(
     fun loadMessages(older: Boolean = false, force: Boolean = false) {
         val key = ChatHelpers.currentChatKey(state)
         if (!state.active || !ChatHelpers.showingMessages(state)) return
+        if (!older && !force && workspaceActions.isAnchored(key)) return
         val route = state.routes[key]
         if (route == null) {
             refresh(manual = true)
@@ -1684,6 +1686,7 @@ class ChatViewModel internal constructor(
         val key = ChatHelpers.currentChatKey(state)
         val route = state.routes[key]
         if (!state.active || route == null || state.sending.contains(key)) return
+        workspaceActions.clearAnchor(key)
         val text = (state.drafts[key] ?: "").replace('\u00a0', ' ').trim()
         val images = state.draftImages[key].orEmpty()
         if (text.isEmpty() && images.isEmpty()) return
@@ -1949,6 +1952,7 @@ class ChatViewModel internal constructor(
 
     fun openGroup(groupId: String) {
         if (guardUnauthorized()) return
+        workspaceActions.clearAnchor()
         val id = groupId.ifEmpty { state.groupId }
         val tab = if (state.routes.containsKey("group:$id")) GroupTab.Messages else GroupTab.Topics
         state = state.copy(groupId = id, groupTab = tab, screen = Screen.Group, overlay = Overlay.None, highlightMessageId = 0L)
@@ -1963,6 +1967,7 @@ class ChatViewModel internal constructor(
 
     fun openTopicChat(topicKey: String) {
         if (guardUnauthorized()) return
+        workspaceActions.clearAnchor()
         val found = ChatHelpers.findTopic(state, topicKey) ?: return
         val group = found.second ?: return
         val fromHome = when (state.screen) {
@@ -1983,6 +1988,7 @@ class ChatViewModel internal constructor(
 
     fun openDmChat(memberKey: String) {
         if (guardUnauthorized()) return
+        workspaceActions.clearAnchor()
         val key = ChatHelpers.memberKeyOf(state, memberKey)
         if (state.members[key]?.enabled == false) {
             toast(Loc.t("该成员已停用", "This member is disabled"))
@@ -2349,6 +2355,10 @@ class ChatViewModel internal constructor(
         if (guardUnauthorized()) return
         val current = state.preview
         if (state.screen != Screen.FilePreview || current.channelId.isEmpty()) return
+        if (current.artifactId > 0L) {
+            workspaceActions.retryArtifactPreview()
+            return
+        }
         state = state.copy(preview = current.copy(loading = true, error = "", offset = 0))
         loadFilePreview(state.preview, append = false)
     }
@@ -2357,6 +2367,10 @@ class ChatViewModel internal constructor(
         if (guardUnauthorized()) return
         val current = state.preview
         if (state.screen != Screen.FilePreview || current.loading || current.loadingMore || !current.hasMore) return
+        if (current.artifactId > 0L) {
+            workspaceActions.loadMoreArtifactPreview()
+            return
+        }
         val offset = current.nextOffset
         if (offset <= 0) return
         val next = current.copy(loadingMore = true, offset = offset)
@@ -2478,6 +2492,7 @@ class ChatViewModel internal constructor(
         if (current.unpairing || current.manualRelayBusy) return true
         if (runtimeActions.handleBack()) return true
         if (memberActions.handleBack()) return true
+        if (workspaceActions.handleBack()) return true
         if (current.overlay != Overlay.None) {
             state = current.copy(overlay = Overlay.None)
             return true
@@ -2512,7 +2527,7 @@ class ChatViewModel internal constructor(
             val back = current.preview.backScreen
             previewSeq++
             state = current.copy(
-                screen = if (back == Screen.Group || back == Screen.TopicChat || back == Screen.DmChat) back else Screen.Home,
+                screen = if (back == Screen.Group || back == Screen.TopicChat || back == Screen.DmChat || back == Screen.WorkspaceOutputs) back else Screen.Home,
                 preview = FilePreviewUi(),
                 highlightMessageId = 0L,
             )
@@ -2534,8 +2549,14 @@ class ChatViewModel internal constructor(
             state.screen != Screen.NewTopic &&
             state.screen != Screen.FilePreview &&
             state.screen != Screen.MemberEditor &&
+            state.screen != Screen.GroupSettings &&
+            state.screen != Screen.TopicSettings &&
+            state.screen != Screen.MessageSearch &&
+            state.screen != Screen.WorkspaceOutputs &&
+            state.screen != Screen.SnapshotDiff &&
             state.memberMgmt.sheet == MemberSheetState.None &&
             state.runtime.sheet == RuntimeSheet.None &&
+            state.workspaceMgmt.sheet == WorkspaceSheetState.None &&
             focusedInputs.isEmpty()
         ) {
             refresh()
@@ -2543,6 +2564,7 @@ class ChatViewModel internal constructor(
     }
 
     val memberActions: MemberController by lazy { MemberController(this) }
+    val workspaceActions: WorkspaceManageController by lazy { WorkspaceManageController(this) }
 
     internal fun currentRuntimeGeneration(): Int = generation
 

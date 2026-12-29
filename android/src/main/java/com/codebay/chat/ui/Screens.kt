@@ -1442,6 +1442,8 @@ fun GroupScreen(state: ChatUiState, vm: ChatViewModel) {
         } else {
             val key = "group:${group.id}"
             val route = state.routes[key]
+            GroupChatQuickStrip(state, group, vm)
+            SearchContextBanner(state, vm)
             ChatBanner(state.variant, state.pageError, vm::retryConnection, vm::openConnect)
             RuntimeBar(state, vm, group.id, route?.topicId.orEmpty())
             if (route != null) {
@@ -1706,6 +1708,8 @@ fun TopicChatScreen(state: ChatUiState, vm: ChatViewModel) {
         val route = state.routes[key]
         val runtimeGroupId = group?.id.orEmpty()
         val runtimeTopicId = topic?.rawId ?: state.topicId
+        TopicChatQuickStrip(state, topic, group, vm)
+        SearchContextBanner(state, vm)
         ChatBanner(state.variant, state.pageError, vm::retryConnection, vm::openConnect)
         RuntimeBar(state, vm, runtimeGroupId, runtimeTopicId)
         if (route != null && group != null) {
@@ -1738,6 +1742,7 @@ fun DmChatScreen(state: ChatUiState, vm: ChatViewModel) {
         val route = state.routes[chatKey]
         val runtimeGroupId = peer.dmId.orEmpty()
         val runtimeTopicId = route?.topicId.orEmpty()
+        SearchContextBanner(state, vm)
         ChatBanner(state.variant, state.pageError, vm::retryConnection, vm::openConnect)
         RuntimeBar(state, vm, runtimeGroupId, runtimeTopicId)
         if (route != null) {
@@ -1784,7 +1789,7 @@ fun NewTopicScreen(state: ChatUiState, vm: ChatViewModel) {
                 color = if (empty) palette.text3.copy(alpha = 0.55f) else palette.primary,
                 size = 14.5.sp,
                 weight = FontWeight.SemiBold,
-                modifier = Modifier.tap(enabled = !empty) { vm.createTopic() }.padding(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.tap(enabled = !empty) { vm.workspaceActions.createTopic() }.padding(horizontal = 8.dp, vertical = 8.dp),
             )
         }
         Column(
@@ -1841,7 +1846,7 @@ fun NewTopicScreen(state: ChatUiState, vm: ChatViewModel) {
                     cursorBrush = SolidColor(palette.primary),
                     maxLines = 5,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { if (!empty) vm.createTopic() }),
+                    keyboardActions = KeyboardActions(onDone = { if (!empty) vm.workspaceActions.createTopic() }),
                     decorationBox = { inner ->
                         Box {
                             if (draft.isEmpty()) {
@@ -1873,6 +1878,7 @@ fun NewTopicScreen(state: ChatUiState, vm: ChatViewModel) {
                 lineHeight = 19.sp,
                 modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 10.dp),
             )
+            NewTopicOptionsSection(state, vm)
         }
     }
 }

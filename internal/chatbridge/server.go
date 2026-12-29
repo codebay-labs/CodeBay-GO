@@ -424,6 +424,38 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleUnlinkProfile(w, r)
 	case "/v1/member-options":
 		s.handleMemberOptions(w, r)
+	case "/v1/groups/detail":
+		s.handleGroupDetail(w, r)
+	case "/v1/groups/create":
+		s.handleCreateGroup(w, r)
+	case "/v1/groups/update":
+		s.handleUpdateGroup(w, r)
+	case "/v1/groups/delete":
+		s.handleDeleteGroup(w, r)
+	case "/v1/topics/detail":
+		s.handleTopicDetail(w, r)
+	case "/v1/topics/update":
+		s.handleUpdateTopic(w, r)
+	case "/v1/topics/clear":
+		s.handleClearTopic(w, r)
+	case "/v1/topics/delete":
+		s.handleDeleteTopic(w, r)
+	case "/v1/topics/verify":
+		s.handleVerifyTopic(w, r)
+	case "/v1/workspace/search":
+		s.handleWorkspaceSearch(w, r)
+	case "/v1/messages/context":
+		s.handleMessageContext(w, r)
+	case "/v1/workspace/artifacts":
+		s.handleWorkspaceArtifacts(w, r)
+	case "/v1/workspace/artifact/read":
+		s.handleWorkspaceArtifactRead(w, r)
+	case "/v1/workspace/artifact/upload":
+		s.handleWorkspaceArtifactUpload(w, r)
+	case "/v1/workspace/snapshots":
+		s.handleWorkspaceSnapshots(w, r)
+	case "/v1/workspace/snapshot/diff":
+		s.handleWorkspaceSnapshotDiff(w, r)
 	default:
 		writeError(w, http.StatusNotFound, "not found")
 	}
@@ -650,56 +682,7 @@ func publicTopics(ch ChannelInfo) []Topic {
 }
 
 func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
-	if _, err := parseQuery(r.URL.RawQuery, map[string]bool{}); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid query")
-		return
-	}
-	var req createTopicRequest
-	if !s.decodeJSON(w, r, &req) {
-		return
-	}
-	if !validID(req.GroupID) {
-		writeError(w, http.StatusBadRequest, "invalid group_id")
-		return
-	}
-	title := strings.TrimSpace(req.Title)
-	if title == "" || !utf8.ValidString(title) || len(title) > s.maxTitleBytes {
-		writeError(w, http.StatusBadRequest, "invalid title")
-		return
-	}
-	ch, err := s.callGetChannel(r, req.GroupID)
-	if err != nil {
-		writeBackendError(w, err)
-		return
-	}
-	if strings.EqualFold(ch.Kind, "dm") || ch.ID != req.GroupID {
-		writeError(w, http.StatusForbidden, "forbidden")
-		return
-	}
-	topic, err := s.callCreateTopic(r, req.GroupID, title)
-	if err != nil {
-		writeBackendError(w, err)
-		return
-	}
-	if topic.ID == "" {
-		writeError(w, http.StatusBadGateway, "upstream error")
-		return
-	}
-	if topic.Title == "" {
-		topic.Title = title
-	}
-	writeJSON(w, http.StatusOK, Topic{
-		ID:          topic.ID,
-		Title:       topic.Title,
-		Kind:        topic.Kind,
-		Status:      topic.Status,
-		IsMain:      topic.IsMain,
-		ParentMsgID: topic.ParentMsgID,
-		DoneMeans:   topic.DoneMeans,
-		VerifyState: topic.VerifyState,
-		CreatedAt:   topic.CreatedAt,
-		UpdatedAt:   topic.UpdatedAt,
-	})
+	s.handleCreateTopicWithOptions(w, r)
 }
 
 func (s *Server) handleHideChannel(w http.ResponseWriter, r *http.Request) {

@@ -138,10 +138,16 @@ fun ChatApp(vm: ChatViewModel, activity: ComponentActivity) {
                 Screen.UpdateProxy -> UpdateProxyScreen(state, vm)
                 Screen.ProfileDetail -> ProfileDetailScreen(state, vm)
                 Screen.MemberEditor -> MemberEditorScreen(state, vm)
+                Screen.GroupSettings -> GroupSettingsScreen(state, vm)
+                Screen.TopicSettings -> TopicSettingsScreen(state, vm)
+                Screen.MessageSearch -> MessageSearchScreen(state, vm)
+                Screen.WorkspaceOutputs -> WorkspaceOutputsScreen(state, vm)
+                Screen.SnapshotDiff -> SnapshotDiffScreen(state, vm)
             }
             OverlayHost(state, vm)
             MemberManagementOverlayHost(state, vm)
             RuntimeOverlayHost(state, vm)
+            WorkspaceManageOverlayHost(state, vm)
             ToastHost(state, vm)
         }
     }

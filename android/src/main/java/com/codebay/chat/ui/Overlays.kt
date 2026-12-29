@@ -188,6 +188,7 @@ private fun MenuSheet(state: ChatUiState, vm: ChatViewModel) {
     )
     Spacer(Modifier.height(4.dp))
     SheetAction(Loc.t("发起私聊", "Start chat"), { vm.openDmPicker() }, icon = "message", trailing = false)
+    SheetAction(Loc.t("新建群聊", "New group"), { vm.workspaceActions.openCreateGroup() }, icon = "users", trailing = false)
     SheetAction(Loc.t("新建话题", "New topic"), { vm.goNewTopic() }, icon = "hash", trailing = false)
     SheetDivider()
     SheetAction(Loc.t("刷新列表", "Refresh chats"), { vm.refreshAction() }, icon = "refresh", trailing = false)
@@ -265,6 +266,7 @@ private fun GroupInfoSheet(state: ChatUiState, vm: ChatViewModel) {
         )
     }
     GroupMembersManagementSection(state, group, vm)
+    GroupWorkspaceActionsSection(state, group, vm)
     SheetDivider()
     SheetAction(Loc.t("群内话题", "Group topics"), { vm.openGroupTopics(state.groupId) }, icon = "hash")
     SheetAction(Loc.t("新建话题", "New topic"), { vm.goNewTopic() }, icon = "plus")
@@ -285,6 +287,7 @@ private fun DmInfoSheet(state: ChatUiState, vm: ChatViewModel) {
             modifier = Modifier.padding(top = 3.dp),
         )
     }
+    DmManagementActionsSection(state, peer, vm)
     SheetDivider()
     SheetAction(Loc.t("查看通讯录", "View contacts"), { vm.openContacts() }, icon = "contacts")
     SheetAction(Loc.t("连接状态", "Status"), { vm.openMe() }, icon = "shield")

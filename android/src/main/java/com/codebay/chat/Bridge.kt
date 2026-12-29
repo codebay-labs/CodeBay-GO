@@ -591,7 +591,12 @@ class Bridge private constructor(
                 )
             }
             else -> {
-                if (action in com.codebay.chat.core.RuntimeBridgeActions.WRITE_ACTIONS || action == "runtime") {
+                com.codebay.chat.core.WorkspaceManageBridgeActions.dispatchOrNull(
+                    action,
+                    args,
+                    ::request,
+                    ::encodeQuery,
+                ) ?: if (action in com.codebay.chat.core.RuntimeBridgeActions.WRITE_ACTIONS || action == "runtime") {
                     com.codebay.chat.core.RuntimeBridgeActions.dispatch(action, args, ::request, ::encodeQuery)
                 } else {
                     com.codebay.chat.core.MemberBridgeActions.dispatch(action, args, ::request, ::encodeQuery)

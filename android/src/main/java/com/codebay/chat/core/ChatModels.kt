@@ -7,6 +7,7 @@ import java.time.ZoneId
 enum class Screen {
     Connect, Scan, Pairing, Denied, Failed, Home, Contacts, Me, Group, TopicChat, DmChat, NewTopic,
     ManualRelay, UpdateProxy, FilePreview, ProfileDetail, MemberEditor,
+    GroupSettings, TopicSettings, MessageSearch, WorkspaceOutputs, SnapshotDiff,
 }
 
 enum class Overlay { None, Groups, Menu, DmPicker, GroupInfo, DmInfo, Confirm }
@@ -125,6 +126,8 @@ data class FilePreviewUi(
     val startLine: Int = 0,
     val hasMore: Boolean = false,
     val nextOffset: Int = 0,
+    val artifactId: Long = 0L,
+    val artifactVersion: Int = 0,
 )
 
 data class LanService(
@@ -194,6 +197,7 @@ data class ChatUiState(
     val highlightSeq: Long = 0L,
     val memberMgmt: MemberManagementState = MemberManagementState(),
     val runtime: RuntimeUiState = RuntimeUiState(),
+    val workspaceMgmt: WorkspaceManageState = WorkspaceManageState(),
     val toast: ToastMessage? = null,
 )
 
